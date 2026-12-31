@@ -1,0 +1,361 @@
+namespace state
+
+priv fn speech_setup_priv_installed(setup: Option<protocol.SpeechSetupInfo>) -> bool {
+    let .Some(info) = setup else { return false }
+    info.engine.state == .Installed
+}
+
+priv fn speech_setup_priv_preparing(setup: Option<protocol.SpeechSetupInfo>) -> bool {
+    let .Some(info) = setup else { return false }
+    let .Some(prep) = info.preparation else { return false }
+    prep.phase == .Preparing
+}
+
+priv fn speech_setup_priv_update_available(info: protocol.SpeechSetupInfo) -> bool {
+    if info.engine.state != .Installed || info.engine.source != .Managed { return false }
+    match info.engine.version {
+        .None => false
+        .Some(version) => !version.is_empty() && version != info.engine.available_version
+    }
+}
+
+priv fn speech_setup_priv_parse(raw: str) -> Option<protocol.SpeechSetupResponse> {
+    let parsed: Option<protocol.SpeechSetupResponse> = try protocol.speech_setup_parse_response(raw)
+    parsed
+}
+
+priv fn speech_setup_priv_send(mut c: Connection, payload: str) -> Option<u64> {
+    let token: Option<u64> = try c.call(protocol.SPEECH_SETUP_PROCEDURE, payload)
+    token
+}
+
+priv fn speech_setup_priv_receipt_code(r: Receipt) -> protocol.SpeechSetupErrorCode {
+    if r.error == "invalid-result" || r.error == "invalid-response" || r.error == "invalid-envelope" {
+        return .Incompatible
+    }
+    if r.code == 404 || r.error == "procedure_not_found" { return .Incompatible }
+    if r.code == 0 || r.code == 502 || r.code == 504 || r.error == "network" ||
+        r.error == "disconnected" { return .Disconnected }
+    .Failed
+}
+
+priv fn speech_setup_priv_set_error(mut s: SpeechSetupController, step: SpeechSetupStep,
+    code: protocol.SpeechSetupErrorCode) {
+    s.error = .Some(SpeechSetupActionError {
+        step, message: protocol.speech_setup_error_message(code, s.extension_build), code: .Some(code)
+    })
+    s.revision += 1
+}
+
+priv fn speech_setup_priv_action_fail(mut s: SpeechSetupController, step: SpeechSetupStep,
+    code: protocol.SpeechSetupErrorCode) {
+    s.error = .Some(SpeechSetupActionError {
+        step, message: protocol.speech_setup_error_message(code, s.extension_build), code: .Some(code)
+    })
+    s.busy = false
+    s.revision += 1
+}
+
+priv fn speech_setup_priv_set_connection_error(mut s: SpeechSetupController,
+    code: protocol.SpeechSetupErrorCode) {
+    s.connection_error = .Some(code)
+    s.revision += 1
+}
+
+priv fn speech_setup_priv_issue_action(mut s: SpeechSetupController, mut c: Connection,
+    kind: SpeechSetupCommandKind, step: SpeechSetupStep, payload: str, job_id: str) -> bool {
+    let .Some(token) = speech_setup_priv_send(mut c, payload) else {
+        speech_setup_priv_action_fail(mut s, step, .Failed)
+        return false
+    }
+    s.action_pending = SpeechSetupPending { token, owner: CatalogAuthority.capture(c) }
+    s.action_kind = kind
+    s.action_job_id = job_id.clone()
+    s.error = .None
+    s.busy = true
+    s.revision += 1
+    true
+}
+
+priv fn speech_setup_priv_release_catalog(mut s: SpeechSetupController, mut c: Connection) {
+    if s.catalog_pending.token != 0 {
+        if s.catalog_pending.owner.matches(c) { c.release_read(s.catalog_pending.token) }
+        s.catalog_pending.token = 0
+    }
+    s.catalog_waits_refresh = false
+}
+
+priv fn speech_setup_priv_fetch_catalog(mut s: SpeechSetupController, mut c: Connection,
+    waits_refresh: bool, step: SpeechSetupStep) -> bool {
+    if s.catalog_pending.token != 0 {
+        if s.catalog_pending.owner.matches(c) { c.release_read(s.catalog_pending.token) }
+        s.catalog_pending.token = 0
+    }
+    s.catalog_waits_refresh = waits_refresh
+    s.catalog_loaded = true
+    if !speech_setup_can_call(c) {
+        let code = speech_setup_blocked_code(c)
+        if waits_refresh { speech_setup_priv_action_fail(mut s, step, code) }
+        else { speech_setup_priv_set_error(mut s, .Model, code) }
+        return false
+    }
+    let language = s.language.clone()
+    let .Some(payload) = protocol.speech_setup_request_list(language) else {
+        if waits_refresh { speech_setup_priv_action_fail(mut s, step, .InvalidRequest) }
+        else { speech_setup_priv_set_error(mut s, .Model, .InvalidRequest) }
+        return false
+    }
+    let .Some(token) = speech_setup_priv_send(mut c, payload) else {
+        if waits_refresh { speech_setup_priv_action_fail(mut s, step, .Failed) }
+        else { speech_setup_priv_set_error(mut s, .Model, .Failed) }
+        return false
+    }
+    s.catalog_pending = SpeechSetupPending { token, owner: CatalogAuthority.capture(c) }
+    s.revision += 1
+    true
+}
+
+priv fn speech_setup_priv_start_refresh(mut s: SpeechSetupController, mut c: Connection,
+    step: SpeechSetupStep) -> bool {
+    let payload = protocol.speech_setup_request_setup()
+    let .Some(token) = speech_setup_priv_send(mut c, payload) else {
+        speech_setup_priv_action_fail(mut s, step, .Failed)
+        return false
+    }
+    s.refresh_pending = SpeechSetupPending { token, owner: CatalogAuthority.capture(c) }
+    s.refresh_step = step
+    s.busy = true
+    s.revision += 1
+    true
+}
+
+priv fn speech_setup_priv_issue_poll(mut s: SpeechSetupController, mut c: Connection) -> bool {
+    if !speech_setup_can_call(c) {
+        speech_setup_priv_set_connection_error(mut s, speech_setup_blocked_code(c))
+        s.next_poll_ms = c.clock() + protocol.SPEECH_SETUP_POLL_MS
+        return false
+    }
+    let payload = protocol.speech_setup_request_setup()
+    let .Some(token) = speech_setup_priv_send(mut c, payload) else {
+        speech_setup_priv_set_connection_error(mut s, .Failed)
+        s.next_poll_ms = c.clock() + protocol.SPEECH_SETUP_POLL_MS
+        return false
+    }
+    s.setup_pending = SpeechSetupPending { token, owner: CatalogAuthority.capture(c) }
+    s.revision += 1
+    true
+}
+
+priv fn speech_setup_priv_consume_action(mut s: SpeechSetupController, mut c: Connection) -> bool {
+    if s.action_pending.token == 0 { return false }
+    let token = s.action_pending.token
+    let .Some(receipt) = c.receipt(token) else { return false }
+    s.action_pending.token = 0
+    let kind = s.action_kind
+    s.action_kind = .None
+    let job_id = s.action_job_id.clone()
+    s.action_job_id = ""
+    let step: SpeechSetupStep = if kind == .Prepare || kind == .CancelPreparation { .Model } else { .Engine }
+    if !receipt.ok() {
+        speech_setup_priv_action_fail(mut s, step, speech_setup_priv_receipt_code(receipt))
+        return true
+    }
+    let parsed = speech_setup_priv_parse(receipt.data)
+    let .Some(response) = parsed else {
+        speech_setup_priv_action_fail(mut s, step, .Incompatible)
+        return true
+    }
+    match response {
+        .Error { code } => speech_setup_priv_action_fail(mut s, step, code)
+        .Setup { setup } => {
+            if kind == .Install || kind == .CancelInstall || kind == .RemoveEngine {
+                if kind == .RemoveEngine {
+                    s.models.clear()
+                    s.confirm_remove = false
+                }
+                s.setup = .Some(setup.clone())
+                s.revision += 1
+                speech_setup_priv_start_refresh(mut s, mut c, step)
+            } else {
+                speech_setup_priv_action_fail(mut s, step, .Failed)
+            }
+        }
+        .Job { job } => {
+            if kind == .Prepare && job.id == job_id {
+                speech_setup_priv_start_refresh(mut s, mut c, step)
+            } else {
+                speech_setup_priv_action_fail(mut s, step, .Failed)
+            }
+        }
+        .Cancelled => {
+            if kind == .CancelPreparation {
+                speech_setup_priv_start_refresh(mut s, mut c, step)
+            } else {
+                speech_setup_priv_action_fail(mut s, step, .Failed)
+            }
+        }
+        .Catalog { models } => {
+            let _ = models
+            speech_setup_priv_action_fail(mut s, step, .Failed)
+        }
+    }
+    true
+}
+
+priv fn speech_setup_priv_consume_refresh(mut s: SpeechSetupController, mut c: Connection) -> bool {
+    if s.refresh_pending.token == 0 { return false }
+    let token = s.refresh_pending.token
+    let .Some(receipt) = c.receipt(token) else { return false }
+    s.refresh_pending.token = 0
+    let step = s.refresh_step
+    if !receipt.ok() {
+        speech_setup_priv_action_fail(mut s, step, speech_setup_priv_receipt_code(receipt))
+        return true
+    }
+    let parsed = speech_setup_priv_parse(receipt.data)
+    let .Some(response) = parsed else {
+        speech_setup_priv_action_fail(mut s, step, .Incompatible)
+        return true
+    }
+    match response {
+        .Error { code } => speech_setup_priv_action_fail(mut s, step, code)
+        .Setup { setup } => {
+            s.setup = .Some(setup.clone())
+            s.revision += 1
+            let installed = speech_setup_priv_installed(s.setup)
+            let preparing = speech_setup_priv_preparing(s.setup)
+            if installed && !preparing {
+                let _ = speech_setup_priv_fetch_catalog(mut s, mut c, true, step)
+            } else if !installed {
+                s.models.clear()
+                s.catalog_loaded = false
+                s.catalog_waits_refresh = false
+                s.busy = false
+                s.revision += 1
+            } else {
+                s.catalog_loaded = false
+                s.catalog_waits_refresh = false
+                s.busy = false
+                s.revision += 1
+            }
+        }
+        .Job { job } => {
+            let _ = job
+            speech_setup_priv_action_fail(mut s, step, .Failed)
+        }
+        .Catalog { models } => {
+            let _ = models
+            speech_setup_priv_action_fail(mut s, step, .Failed)
+        }
+        .Cancelled => speech_setup_priv_action_fail(mut s, step, .Failed)
+    }
+    true
+}
+
+priv fn speech_setup_priv_consume_catalog(mut s: SpeechSetupController, mut c: Connection) -> bool {
+    if s.catalog_pending.token == 0 { return false }
+    let token = s.catalog_pending.token
+    let .Some(receipt) = c.receipt(token) else { return false }
+    s.catalog_pending.token = 0
+    let waits_refresh = s.catalog_waits_refresh
+    s.catalog_waits_refresh = false
+    let step = s.refresh_step
+    if !receipt.ok() {
+        let code = speech_setup_priv_receipt_code(receipt)
+        if waits_refresh { speech_setup_priv_action_fail(mut s, step, code) }
+        else { speech_setup_priv_set_error(mut s, .Model, code) }
+        return true
+    }
+    let parsed = speech_setup_priv_parse(receipt.data)
+    let .Some(response) = parsed else {
+        if waits_refresh { speech_setup_priv_action_fail(mut s, step, .Incompatible) }
+        else { speech_setup_priv_set_error(mut s, .Model, .Incompatible) }
+        return true
+    }
+    match response {
+        .Error { code } => {
+            if waits_refresh { speech_setup_priv_action_fail(mut s, step, code) }
+            else { speech_setup_priv_set_error(mut s, .Model, code) }
+        }
+        .Catalog { models } => {
+            s.models = models
+            s.catalog_loaded = true
+            s.error = .None
+            if waits_refresh { s.busy = false }
+            s.revision += 1
+        }
+        .Setup { setup } => {
+            let _ = setup
+            if waits_refresh { speech_setup_priv_action_fail(mut s, step, .Failed) }
+            else { speech_setup_priv_set_error(mut s, .Model, .Failed) }
+        }
+        .Job { job } => {
+            let _ = job
+            if waits_refresh { speech_setup_priv_action_fail(mut s, step, .Failed) }
+            else { speech_setup_priv_set_error(mut s, .Model, .Failed) }
+        }
+        .Cancelled => {
+            if waits_refresh { speech_setup_priv_action_fail(mut s, step, .Failed) }
+            else { speech_setup_priv_set_error(mut s, .Model, .Failed) }
+        }
+    }
+    true
+}
+
+priv fn speech_setup_priv_consume_setup(mut s: SpeechSetupController, mut c: Connection) -> bool {
+    if s.setup_pending.token == 0 { return false }
+    let token = s.setup_pending.token
+    let .Some(receipt) = c.receipt(token) else { return false }
+    s.setup_pending.token = 0
+    s.next_poll_ms = c.clock() + protocol.SPEECH_SETUP_POLL_MS
+    if !receipt.ok() {
+        speech_setup_priv_set_connection_error(mut s, speech_setup_priv_receipt_code(receipt))
+        return true
+    }
+    let parsed = speech_setup_priv_parse(receipt.data)
+    let .Some(response) = parsed else {
+        speech_setup_priv_set_connection_error(mut s, .Incompatible)
+        return true
+    }
+    match response {
+        .Error { code } => speech_setup_priv_set_connection_error(mut s, code)
+        .Setup { setup } => {
+            s.setup = .Some(setup.clone())
+            s.connection_error = .None
+            s.revision += 1
+        }
+        .Catalog { models } => {
+            let _ = models
+            speech_setup_priv_set_connection_error(mut s, .Failed)
+        }
+        .Job { job } => {
+            let _ = job
+            speech_setup_priv_set_connection_error(mut s, .Failed)
+        }
+        .Cancelled => speech_setup_priv_set_connection_error(mut s, .Failed)
+    }
+    true
+}
+
+priv fn speech_setup_priv_sync_catalog(mut s: SpeechSetupController, mut c: Connection) {
+    let installed = speech_setup_priv_installed(s.setup)
+    let preparing = speech_setup_priv_preparing(s.setup)
+    if !installed || preparing {
+        if s.catalog_pending.token != 0 && !s.catalog_waits_refresh {
+            if s.catalog_pending.owner.matches(c) { c.release_read(s.catalog_pending.token) }
+            s.catalog_pending.token = 0
+            s.revision += 1
+        }
+        if !s.catalog_waits_refresh {
+            s.catalog_loaded = false
+        }
+        if !installed && !s.models.is_empty() {
+            s.models.clear()
+            s.revision += 1
+        }
+        return
+    }
+    if s.catalog_pending.token != 0 { return }
+    if s.catalog_loaded { return }
+    let _ = speech_setup_priv_fetch_catalog(mut s, mut c, false, .Model)
+}

@@ -1,0 +1,67 @@
+namespace state
+
+/// Tree entries, watch subscriptions and outstanding operations belong to
+/// one host and client. A different client can reuse a numeric request id.
+priv struct TreeSession {
+    host:str=""
+    endpoint:str=""
+    client:str=""
+    epoch:u64=0
+    readable:bool=false
+    bound:bool=false
+}
+
+priv fn TreeOps.same_client(ops:TreeOps,c:Connection) -> bool {
+    ops.session.bound && ops.session.host==c.host_id && ops.session.client==c.nonce && ops.session.endpoint==c.endpoint
+}
+
+fn TreeOps.current(ops:TreeOps,c:Connection) -> bool {
+    ops.same_client(c) && ops.session.epoch==c.epoch && c.phase==.Live &&
+        (!ops.session.readable || c.can_call("listProjectTree"))
+}
+
+/// Drop consumers before detaching the owner. The connection reaps its own
+/// discarded replies after credential rotation and HTTP completion.
+pub fn TreeOps.detach(mut ops:TreeOps,mut c:Connection) {
+    if ops.same_client(c) && ops.session.epoch==c.epoch {
+        for view in ops.views {
+            if view.search_epoch==c.epoch {c.release_read(view.search_ticket)}
+        }
+        for request in ops.names.requests {
+            if request.epoch==c.epoch {c.release_read(request.token)}
+        }
+        for worker in ops.loaders {
+            if worker.epoch!=c.epoch {continue}
+            if worker.batch is .Some(batch) {
+                for request in batch.requests {
+                    if !request.root && !request.settled {c.release_read(request.token)}
+                }
+            }
+        }
+        for mutation in ops.mutations {
+            if mutation.epoch==c.epoch {c.release_read(mutation.token)}
+        }
+    }
+    // Never recycle a view or subscriber id that can still be in a UI event.
+    ops=TreeOps {next_view_id:ops.next_view_id,next_chat_id:ops.next_chat_id,
+        next_mutation_id:ops.next_mutation_id}
+}
+
+fn TreeOps.bind_client(mut ops:TreeOps,mut c:Connection) {
+    let readable=c.can_call("listProjectTree")
+    if ops.session.bound && (!ops.same_client(c) || c.phase==.Disconnected || c.phase==.Refused ||
+        (c.phase==.Live && ops.session.readable && !readable)) {
+        ops.detach(mut c)
+    }
+    if !ops.session.bound {
+        ops.session=TreeSession {host:c.host_id.clone(),endpoint:c.endpoint.clone(),client:c.nonce.clone(),epoch:c.epoch,readable,bound:true}
+    } else {
+        if c.phase==.Live {ops.session.readable=readable}
+        if ops.session.epoch!=c.epoch {
+            ops.effects.clear()
+            ops.notices.clear()
+            ops.names.by_key.clear()
+            ops.session.epoch=c.epoch
+        }
+    }
+}

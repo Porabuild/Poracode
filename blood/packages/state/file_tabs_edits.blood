@@ -1,0 +1,138 @@
+namespace state
+
+/// Update a ready, loaded buffer's draft text; editing promotes preview.
+pub fn FileTabs.update_buffer(mut tabs: FileTabs, path: str, content: str) {
+    let .Some(index) = file_tabs_buffer_index(tabs, path) else { return }
+    if tabs.buffers[index].status != "ready" || tabs.buffers[index].loading || tabs.buffers[index].awaiting_owner { return }
+    let saved = tabs.buffers[index].saved.clone()
+    let instance = file_tabs_next_instance(mut tabs)
+    if tabs.preview is .Some(current) && current == path { tabs.preview = .None }
+    tabs.buffers[index].text = content.clone()
+    tabs.buffers[index].dirty = content != saved
+    tabs.buffers[index].instance = instance
+    tabs.revision += 1
+}
+
+/// Discard unsaved edits back to the saved baseline.
+pub fn FileTabs.discard_file_changes(mut tabs: FileTabs, path: str) {
+    let .Some(index) = file_tabs_buffer_index(tabs, path) else { return }
+    if tabs.buffers[index].status != "ready" || !tabs.buffers[index].dirty { return }
+    let saved = tabs.buffers[index].saved.clone()
+    let instance = file_tabs_next_instance(mut tabs)
+    tabs.buffers[index].text = saved
+    tabs.buffers[index].dirty = false
+    tabs.buffers[index].instance = instance
+    tabs.revision += 1
+}
+
+/// Close one open tab, switching to the last remaining tab when it was active.
+pub fn FileTabs.close(mut tabs: FileTabs, path: str) -> bool {
+    if !tabs.tabs.contains(path) { return false }
+    let targets: Vec<str> = []
+    targets.push(path.clone())
+    file_tabs_apply_close(mut tabs, targets)
+}
+
+/// Close multiple tabs atomically; unknown or duplicate paths are ignored.
+pub fn FileTabs.close_many(mut tabs: FileTabs, paths: Vec<str>) -> bool {
+    if paths.is_empty() { return false }
+    file_tabs_apply_close(mut tabs, paths)
+}
+
+/// Reorder tabs by moving one index onto another.
+pub fn FileTabs.reorder_tabs(mut tabs: FileTabs, from_index: u64, to_index: u64) {
+    if from_index == to_index || from_index >= tabs.tabs.len() || to_index >= tabs.tabs.len() { return }
+    let moved = tabs.tabs[from_index].clone()
+    let next: Vec<str> = []
+    for i in 0..tabs.tabs.len() {
+        if i == from_index { continue }
+        if next.len() == to_index { next.push(moved.clone()) }
+        next.push(tabs.tabs[i].clone())
+    }
+    if next.len() < tabs.tabs.len() { next.push(moved) }
+    tabs.tabs = move next
+    tabs.revision += 1
+}
+
+/// Remap tabs, buffers, selections, preview and reveal across a file or folder
+/// rename while retaining pending load/save leases.
+pub fn FileTabs.rename_path(mut tabs: FileTabs, old_path: str, next_path: str) {
+    let prefix = "${old_path}/"
+    let current = std.mem.replace(mut tabs.buffers, [])
+    let next_buffers: Vec<FileTabsBuffer> = []
+    for i in 0..current.len() {
+        let buffer = current[i].clone()
+        if buffer.path == old_path || buffer.path.starts_with(prefix) {
+            let remapped = if buffer.path == old_path {
+                next_path.clone()
+            } else {
+                "${next_path}/${buffer.path[prefix.len()..buffer.path.len()]}"
+            }
+            let moved = FileTabsBuffer {
+                path: remapped, status: buffer.status, modified_at: buffer.modified_at
+                text: buffer.text, saved: buffer.saved, line_ending: buffer.line_ending
+                bom: buffer.bom, dirty: buffer.dirty, loading: buffer.loading
+                binary: buffer.binary, size_bytes: buffer.size_bytes
+                save_id: buffer.save_id, load_id: buffer.load_id
+                instance: file_tabs_next_instance(mut tabs), git_diff: buffer.git_diff
+            }
+            next_buffers.push(move moved)
+        } else { next_buffers.push(buffer) }
+    }
+    tabs.buffers = move next_buffers
+    let next_tabs: Vec<str> = []
+    for tab in tabs.tabs {
+        next_tabs.push(file_tabs_remap_path(tab, old_path, next_path))
+    }
+    tabs.tabs = move next_tabs
+    tabs.active = file_tabs_remap_option(tabs.active, old_path, next_path)
+    tabs.preview = file_tabs_remap_option(tabs.preview, old_path, next_path)
+    tabs.markdown_preview = file_tabs_remap_option(tabs.markdown_preview, old_path, next_path)
+    if tabs.reveal is .Some(reveal) {
+        let moved = FileTabsReveal {
+            path: file_tabs_remap_path(reveal.path, old_path, next_path)
+            line: reveal.line, token: reveal.token
+        }
+        tabs.reveal = .Some(move moved)
+    }
+    tabs.refresh_token += 1
+    tabs.revision += 1
+}
+
+/// Remove a file or folder's tabs and buffers, advancing active selection.
+pub fn FileTabs.remove_path(mut tabs: FileTabs, path: str) {
+    let prefix = "${path}/"
+    let active_removed = if tabs.active is .Some(value) {
+        value == path || value.starts_with(prefix)
+    } else { false }
+    let preview_removed = if tabs.preview is .Some(value) {
+        value == path || value.starts_with(prefix)
+    } else { false }
+    let markdown_removed = if tabs.markdown_preview is .Some(value) {
+        value == path || value.starts_with(prefix)
+    } else { false }
+    tabs.tabs.retain { tab => tab != path && !tab.starts_with(prefix) }
+    tabs.buffers.retain { buffer => buffer.path != path && !buffer.path.starts_with(prefix) }
+    if active_removed {
+        tabs.active = if tabs.tabs.is_empty() { .None } else { .Some(tabs.tabs[tabs.tabs.len() - 1].clone()) }
+    }
+    if preview_removed { tabs.preview = .None }
+    if markdown_removed { tabs.markdown_preview = .None }
+    if tabs.tabs.is_empty() && tabs.overlay != .Fullscreen { tabs.overlay = .None }
+    tabs.refresh_token += 1
+    tabs.revision += 1
+}
+
+/// Consume one pending reveal token so repeated opens can trigger again.
+pub fn FileTabs.consume_reveal(mut tabs: FileTabs, token: u64) {
+    if tabs.reveal is .Some(reveal) && reveal.token == token {
+        tabs.reveal = .None
+        tabs.revision += 1
+    }
+}
+
+/// Increment the watcher refresh token.
+pub fn FileTabs.bump_refresh_token(mut tabs: FileTabs) {
+    tabs.refresh_token += 1
+    tabs.revision += 1
+}

@@ -1,0 +1,126 @@
+namespace state
+
+priv fn recovery_event(seq: u64) -> str {
+    "{\"type\":\"event\",\"seq\":$seq,\"event\":{\"type\":\"noop\",\"seq\":$seq}}"
+}
+
+test "closes the leg without a synchronous parse burst and reconnects on the bounded cadence" {
+    let leg = IntakeFlowDecodeLeg {
+        options: IntakeFlowDecodeRetryOptions { base_ms: 100 }
+    }
+    let d = IntakeFlowDrain.new()
+    let socket1 = leg.open_socket()
+    assert socket1 == 1
+    leg.socket_opened(socket1)
+    assert leg.active && leg.active_log == [true]
+
+    d.push(recovery_event(1), 0)
+    let first = intake_flow_drain_take_request(mut d) ?? IntakeFlowDecodeRequest {}
+    let gen1 = first.generation
+    let seq1 = first.sequence
+    // The decoder refuses the frame: no synchronous route occurs.
+    intake_flow_drain_fail(mut d, gen1, seq1, .Worker)
+    assert d.routed.is_empty() && intake_flow_drain_is_unavailable(d)
+    let delay1 = leg.decode_failed(0)
+    assert delay1 == .Some(100)
+    assert !leg.active && leg.active_log == [true, false]
+    assert leg.close_count == 1 && leg.socket == 0
+
+    // A close callback caused by our own shutdown is fenced. It must not
+    // spend the transport retry budget or create another replacement.
+    assert !leg.socket_closed(socket1)
+    assert !leg.retry_due(99)
+    assert leg.retry_due(100)
+    let socket2 = leg.open_socket()
+    assert socket2 == 2 && leg.attempts == 1
+    leg.socket_opened(socket2)
+    assert leg.active
+
+    // The engine recovers: the same leg resumes decoding on the new socket.
+    d.reset()
+    d.push(recovery_event(2), 101)
+    let second = intake_flow_drain_take_request(mut d) ?? IntakeFlowDecodeRequest {}
+    let gen2 = second.generation
+    let seq2 = second.sequence
+    let frame2 = protocol.intake_flow_parse_frame(recovery_event(2))
+    intake_flow_drain_complete(mut d, gen2, seq2, true, frame2)
+    leg.healthy()
+    assert leg.attempts == 0
+    let routed = intake_flow_drain_take_routed(mut d)
+    assert routed.len() == 1 && routed[0].seq == 2
+
+    // Late callbacks from the superseded socket are inert.
+    leg.socket_opened(socket1)
+    assert leg.active
+    assert !leg.socket_closed(socket1)
+
+    leg.dispose()
+    assert leg.disposed && !leg.active
+    assert leg.close_count == 2
+    assert leg.active_log == [true, false, true, false]
+}
+
+test "backs the reduced-state cadence off instead of retrying tightly" {
+    let leg = IntakeFlowDecodeLeg {
+        options: IntakeFlowDecodeRetryOptions { base_ms: 100 }
+    }
+    let socket1 = leg.open_socket()
+    leg.socket_opened(socket1)
+    assert leg.decode_failed(0) == .Some(100)
+    assert !leg.retry_due(99)
+    assert leg.retry_due(100)
+    let socket2 = leg.open_socket()
+    leg.socket_opened(socket2)
+    assert socket2 == 2
+
+    // 100 ms, then 200 ms, then 400 ms — never a tight loop.
+    assert leg.decode_failed(100) == .Some(200)
+    assert !leg.retry_due(250)
+    assert !leg.retry_due(299)
+    assert leg.retry_due(300)
+    let socket3 = leg.open_socket()
+    leg.socket_opened(socket3)
+    assert socket3 == 3
+    assert leg.decode_failed(300) == .Some(400)
+    assert !leg.retry_due(699)
+    assert leg.retry_due(700)
+    let socket4 = leg.open_socket()
+    leg.socket_opened(socket4)
+    assert socket4 == 4 && leg.active
+}
+
+test "decode recovery uses the production cadence, caps it, resets on health and stops on dispose" {
+    let leg = IntakeFlowDecodeLeg.new()
+    assert leg.options.base_ms == 5000 && leg.options.max_ms == 30000
+    let socket = leg.open_socket()
+    leg.socket_opened(socket)
+    assert leg.decode_failed(0) == .Some(5000)
+    assert !leg.retry_due(4999)
+    assert leg.retry_due(5000)
+    let second = leg.open_socket()
+    leg.socket_opened(second)
+    assert leg.decode_failed(5000) == .Some(10000)
+    assert leg.retry_due(15000)
+    let third = leg.open_socket()
+    leg.socket_opened(third)
+    assert leg.decode_failed(15000) == .Some(20000)
+    assert leg.retry_due(35000)
+    let fourth = leg.open_socket()
+    leg.socket_opened(fourth)
+    assert leg.decode_failed(35000) == .Some(30000)
+    assert leg.retry_due(65000)
+    let fifth = leg.open_socket()
+    leg.socket_opened(fifth)
+    assert leg.decode_failed(65000) == .Some(30000)
+    assert leg.retry_due(95000)
+    let sixth = leg.open_socket()
+    leg.socket_opened(sixth)
+
+    leg.healthy()
+    assert leg.attempts == 0 && leg.retry_at_ms.is_none()
+    assert leg.decode_failed(100000) == .Some(5000)
+    leg.dispose()
+    assert !leg.retry_due(200000)
+    assert leg.disposed && !leg.active
+    assert leg.open_socket() == 0
+}

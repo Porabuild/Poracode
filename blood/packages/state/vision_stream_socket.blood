@@ -1,0 +1,56 @@
+namespace state
+
+/// The hub lives with the authenticated connection. The visible dock and
+/// a detached window share one server watch and retire independent tokens.
+pub fn Connection.subscribe_vision(mut c:Connection,thread_id:str) -> u64 {
+    if thread_id.is_empty() || c.host_id.is_empty() || !c.permits("thread-agent-vision") {return 0}
+    let key=c.host_id.clone()
+    let h=std.mem.replace(mut c.vision,VisionStreamHub.new())
+    vision_stream_attach(mut h,key,mut c)
+    let token=vision_stream_subscribe(mut h,key,thread_id,mut c)
+    c.vision=move h
+    token
+}
+
+pub fn Connection.unsubscribe_vision(mut c:Connection,token:u64) -> bool {
+    let h=std.mem.replace(mut c.vision,VisionStreamHub.new())
+    let removed=vision_stream_unsubscribe(mut h,token,mut c)
+    c.vision=move h
+    removed
+}
+
+fn Connection.suspend_vision(mut c:Connection) {
+    if !c.vision.needed() {return}
+    let key=c.host_id.clone()
+    let now=c.clock()
+    vision_stream_detach(mut c.vision,key,now)
+}
+
+fn Connection.restore_vision(mut c:Connection) {
+    if !c.vision.needed() {return}
+    let key=c.host_id.clone()
+    let h=std.mem.replace(mut c.vision,VisionStreamHub.new())
+    vision_stream_attach(mut h,key,mut c)
+    c.vision=move h
+}
+
+fn Connection.accept_vision(mut c:Connection,raw:str) -> bool {
+    let key=c.host_id.clone()
+    let h=std.mem.replace(mut c.vision,VisionStreamHub.new())
+    let accepted=vision_stream_receive(mut h,key,mut c,raw)
+    c.vision=move h
+    if accepted && c.vision.needed() {c.revision+=1}
+    accepted
+}
+
+pub fn Connection.vision_deadline(c:Connection) -> u64 {
+    c.vision.deadline()
+}
+
+pub fn Connection.vision_listening(c:Connection,token:u64) -> bool {
+    c.vision.listening(token)
+}
+
+pub fn Connection.vision_snapshot(c:Connection,token:u64) -> Option<VisionStreamSnapshot> {
+    vision_stream_snapshot(c.vision,token)
+}

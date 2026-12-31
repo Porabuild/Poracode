@@ -1,0 +1,76 @@
+namespace ui_app
+
+priv fn terminal_arguments_field(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,disabled:bool) {
+    let value=s.terminal_prefs.shell_args_draft.clone()
+    let label=s.catalog.text("Terminal shell arguments")
+    let placeholder=s.catalog.text("e.g. -NoProfile")
+    v.stack("field",ui.Box {w:.Fixed(width),h:.Fixed(36.0),style:v.style(ui.Style {
+        bg:.Some(poraui.ink(t.field)),border:.Some(poraui.ink(t.field_border)),border_w:t.field_border_width,
+        radius:t.field_radius,opacity:if disabled {t.disabled_opacity} else {1.0}
+    })}) { mut v =>
+        let show_text=!value.is_empty()
+        let field_style=ui.Style {
+            color:.Some(if show_text {poraui.ink(t.foreground)} else {ui.Color.clear()})
+            caret_ink:.Some(poraui.ink(t.accent)),bg:.Some(ui.Color.clear()),text_trim:.Cap
+            font:ui.Font {size_pt:t.font_xs,face:ui.FACE_MONO,explicit_face:true}
+            pad:ui.Insets {left:12.0,right:12.0,top:0.0,bottom:0.0}
+        }
+        v.field("action",label,value,ui.FieldSpec {w:.Fill,h:.Fill,style:v.style(field_style)}) { move next =>
+            .TerminalPrefs(.ShellArgs {value:move next})
+        }
+        if disabled {v.describe(ui.DISABLED,"")}
+        if !show_text {
+            v.row("placeholder",ui.Box {h:.Fill,align:.Center,pad:ui.Insets {left:12.0,right:12.0}}) { mut v =>
+                v.decorative()
+                v.text_box("text",placeholder,.Fill,.Hug,v.style(ui.Style {
+                    font:ui.Font {size_pt:t.font_xs,face:ui.FACE_MONO,explicit_face:true},
+                    color:.Some(poraui.ink(t.field_placeholder)),text_trim:.Cap
+                }))
+            }
+        }
+    }
+}
+
+priv fn terminal_shell_controls(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
+    let input_width=std.f32.clamp(width-row_padding(s,phone).left*2.0,80.0,280.0)
+    let t=s.theme
+    let values=s.terminal_prefs.values
+    if s.remote_session && !values.host_settings_present {
+        v.row("unavailable",ui.Box {pad:row_padding(s,phone)}) { mut v =>
+            poraui.text(mut v,"status",s.catalog.text("Settings unavailable"),t,poraui.Text {size:12.0,muted:true,width:.Fill,line_height:16.0})
+        }
+        return
+    }
+    if s.remote_session && !values.windows_fields_present {
+        v.row("upgrade",ui.Box {pad:row_padding(s,phone)}) { mut v =>
+            poraui.text(mut v,"status",s.catalog.text("Update this host to configure Windows shells remotely."),t,
+                poraui.Text {size:12.0,muted:true,width:.Fill,line_height:16.0})
+        }
+        return
+    }
+    let busy=s.prefs.pending
+    let read_only=!s.connection.permits("settings-write")
+    let shells_ready=s.terminal_prefs.shells.loaded && !s.terminal_prefs.shells.loading
+    let can_shell=shells_ready && s.terminal_ui.shell.data.len()>0 && !busy && !read_only
+    let can_internal=shells_ready && s.terminal_ui.internal_shell.data.len()>0 && !busy && !read_only
+    terminal_section(s,mut v,"shells","Windows shells") { mut v =>
+        scoped_setting_row(s,mut v,"shell",s.catalog.text("Terminal panel shell"),s.catalog.text("Shell for interactive terminal sessions."),phone,
+                settings_stack(s, width, input_width, phone)) { mut v =>
+            settings_select(s,mut v,"select",s.catalog.text("Terminal panel shell"),s.terminal_ui.shell,
+                poraui.Picker {width:input_width,rows:6,disabled:!can_shell}) { move event =>
+                .TerminalPrefs(.Picker {kind:"shell",event:move event})
+            }
+        }
+        scoped_setting_row(s,mut v,"internal",s.catalog.text("Internal commands and agents"),s.catalog.text("Shell for agents, installs, and internal commands."),phone,
+                settings_stack(s, width, input_width, phone)) { mut v =>
+            settings_select(s,mut v,"select",s.catalog.text("Internal commands and agents"),s.terminal_ui.internal_shell,
+                poraui.Picker {width:input_width,rows:6,disabled:!can_internal}) { move event =>
+                .TerminalPrefs(.Picker {kind:"internal_shell",event:move event})
+            }
+        }
+        scoped_setting_row(s,mut v,"arguments",s.catalog.text("Terminal shell arguments"),s.catalog.text("Extra flags passed to new terminal shells."),phone,
+                settings_stack(s, width, input_width, phone)) { mut v =>
+            terminal_arguments_field(s,mut v,t,input_width,read_only)
+        }
+    }
+}

@@ -1,0 +1,247 @@
+namespace ui_app
+
+priv fn terminal_save_device(mut s:Model,key:str,value:str) -> bool {
+    if s.prefs.pending {return false}
+    if !s.prefs.start(mut s.connection,key,value) {
+        s.prefs.failed=true
+        return false
+    }
+    true
+}
+
+priv fn terminal_save_host(mut s:Model,key:str,value:str) -> bool {
+    if s.prefs.pending {return false}
+    if !s.connection.permits("settings-write") {return false}
+    let values=s.terminal_prefs.values
+    if s.remote_session && (!values.host_settings_present || !values.windows_fields_present) {return false}
+    if !s.prefs.start(mut s.connection,key,value) {
+        s.prefs.failed=true
+        return false
+    }
+    true
+}
+
+priv fn terminal_pick_picker(mut s:Model,kind:str,event:poraui.PickerEvent,mut cmds:ui.Cmds<Msg>) {
+    let picked:Option<str>=match kind {
+        "position"=>picker_key(mut s.terminal_ui.position,event,mut cmds)
+        "cli"=>picker_key(mut s.terminal_ui.cli,event,mut cmds)
+        "agent_size"=>picker_key(mut s.terminal_ui.agent_size,event,mut cmds)
+        "panel_size"=>picker_key(mut s.terminal_ui.panel_size,event,mut cmds)
+        "scroll"=>picker_key(mut s.terminal_ui.scroll,event,mut cmds)
+        "shell"=>picker_key(mut s.terminal_ui.shell,event,mut cmds)
+        "internal_shell"=>picker_key(mut s.terminal_ui.internal_shell,event,mut cmds)
+        _=>.None
+    }
+    let .Some(key)=picked else {return}
+    let values=s.terminal_prefs.values
+    let saved=match kind {
+        "position"=>if key!=values.position && (key=="right" || key=="bottom") {
+            terminal_save_device(mut s,"terminalPosition",std.json.encode(key))
+        } else {true}
+        "cli"=>if key!=values.cli_picker_target && (key=="ask" || key=="terminal" || key=="composer") {
+            terminal_save_device(mut s,"cliPickerTarget",std.json.encode(key))
+        } else {true}
+        "agent_size"=>{
+            let n=std.num.parse_u64(key) catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+            if n<protocol.TERMINAL_FONT_SIZE_MIN || n>protocol.TERMINAL_FONT_SIZE_MAX {true}
+            else if n!=values.agent_font_size {terminal_save_device(mut s,"agentTerminalFontSize","$n")} else {true}
+        }
+        "panel_size"=>{
+            let n=std.num.parse_u64(key) catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+            if n<protocol.TERMINAL_FONT_SIZE_MIN || n>protocol.TERMINAL_FONT_SIZE_MAX {true}
+            else if n!=values.panel_font_size {terminal_save_device(mut s,"terminalPanelFontSize","$n")} else {true}
+        }
+        "scroll"=>{
+            let n=std.num.parse_u64(key) catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+            if n<protocol.TERMINAL_SCROLL_SPEED_MIN || n>protocol.TERMINAL_SCROLL_SPEED_MAX {true}
+            else if n!=values.scroll_speed {terminal_save_device(mut s,"scrollSpeed","$n")} else {true}
+        }
+        "shell"=>if key!=values.windows_shell_path && !key.is_empty() {
+            terminal_save_host(mut s,"windowsShellPath",std.json.encode(key))
+        } else {true}
+        "internal_shell"=>if key!=values.windows_internal_shell_path && !key.is_empty() {
+            terminal_save_host(mut s,"windowsInternalShellPath",std.json.encode(key))
+        } else {true}
+        _=>true
+    }
+    if !saved {s.terminal_prefs_sync_pickers()}
+}
+
+pub fn Model.terminal_prefs_action(mut s:Model,action:TerminalPrefsAction,mut cmds:ui.Cmds<Msg>) {
+    if s.page!=.Settings || s.directory.active!="terminal" {return}
+    let busy=s.prefs.pending
+    match action {
+        .SetPosition { value }=>{
+            if busy || (value!="right" && value!="bottom") || value==s.terminal_prefs.values.position {return}
+            if !terminal_save_device(mut s,"terminalPosition",std.json.encode(value)) {s.terminal_prefs_sync_pickers()}
+        }
+        .SetAutoShow { value }=>{
+            if busy || value==s.terminal_prefs.values.auto_show {return}
+            let encoded=if value {"true"} else {"false"}
+            let _=terminal_save_device(mut s,"autoShowTerminalPanel",encoded)
+        }
+        .SetCollapse { value }=>{
+            if busy || value==s.terminal_prefs.values.collapse_composer {return}
+            let encoded=if value {"true"} else {"false"}
+            let _=terminal_save_device(mut s,"collapseTerminalComposer",encoded)
+        }
+        .SetCliPicker { value }=>{
+            if busy || (value!="ask" && value!="terminal" && value!="composer") ||
+                value==s.terminal_prefs.values.cli_picker_target {return}
+            if !terminal_save_device(mut s,"cliPickerTarget",std.json.encode(value)) {s.terminal_prefs_sync_pickers()}
+        }
+        .SetAgentFontSize { value }=>{
+            if busy || value<protocol.TERMINAL_FONT_SIZE_MIN || value>protocol.TERMINAL_FONT_SIZE_MAX ||
+                value==s.terminal_prefs.values.agent_font_size {return}
+            let _=terminal_save_device(mut s,"agentTerminalFontSize","$value")
+        }
+        .SetPanelFontSize { value }=>{
+            if busy || value<protocol.TERMINAL_FONT_SIZE_MIN || value>protocol.TERMINAL_FONT_SIZE_MAX ||
+                value==s.terminal_prefs.values.panel_font_size {return}
+            let _=terminal_save_device(mut s,"terminalPanelFontSize","$value")
+        }
+        .SetScrollSpeed { value }=>{
+            if busy || value<protocol.TERMINAL_SCROLL_SPEED_MIN || value>protocol.TERMINAL_SCROLL_SPEED_MAX ||
+                value==s.terminal_prefs.values.scroll_speed {return}
+            let _=terminal_save_device(mut s,"scrollSpeed","$value")
+        }
+        .Picker { kind, event }=>terminal_pick_picker(mut s,kind,event,mut cmds)
+        .ScrollFonts(offset)=>{
+            if offset.is_finite() && s.terminal_prefs.picker.open {s.terminal_ui.font_offset=offset}
+        }
+        .FontToggle=>{
+            if busy {return}
+            s.terminal_ui.font_offset=0.0
+            let family=s.terminal_prefs.values.font_family.clone()
+            s.terminal_prefs.picker.toggle(family)
+            cmds.focus(terminal_font_input_id(s))
+        }
+        .FontDraft { value }=>{
+            if busy {return}
+            s.terminal_ui.font_offset=0.0
+            s.terminal_prefs.picker.draft_change(value)
+        }
+        .FontComposing { text }=>{
+            if busy {return}
+            s.terminal_prefs.picker.compose(text)
+        }
+        .FontImeCommit { text }=>{
+            if busy {return}
+            s.terminal_prefs.picker.compose_commit(text)
+        }
+        .FontBlur=>{
+            if s.terminal_prefs.picker.composing {return}
+            s.terminal_prefs.picker.cancel()
+        }
+        .FontCancel=>{
+            if s.terminal_prefs.picker.composing {return}
+            s.terminal_prefs.picker.cancel()
+        }
+        .FontArrow { up }=>{
+            if busy || s.terminal_prefs.picker.composing {return}
+            let picker=s.terminal_prefs.picker
+            if !picker.open {
+                let family=s.terminal_prefs.values.font_family.clone()
+                s.terminal_prefs.picker.toggle(family)
+            }
+            let default_label=s.catalog.text("Default").to_owned()
+            let family=s.terminal_prefs.values.font_family.clone()
+            let filtered=s.terminal_prefs.fonts.filtered(family,default_label,s.terminal_prefs.picker.filter)
+            if filtered.is_empty() {return}
+            let current=s.terminal_prefs.picker.active_id.clone()
+            let at:Option<u64>=if current.is_empty() {.None} else {
+                let found:Option<u64>=.None
+                for i in 0..filtered.len() {
+                    if filtered[i].id==current {found=.Some(i);break}
+                }
+                found
+            }
+            let index=if at is .Some(pos) {
+                if up {if pos==0 {filtered.len()-1} else {pos-1}}
+                else {(pos+1)%filtered.len()}
+            } else if up {filtered.len()-1} else {0}
+            let top=index.to_f32()*40.0
+            let offset=s.terminal_ui.font_offset
+            if top<offset {s.terminal_ui.font_offset=top}
+            else if top+40.0>offset+240.0 {s.terminal_ui.font_offset=top-200.0}
+            s.terminal_prefs.picker.set_active(filtered[index].id.clone())
+        }
+        .FontEnter=>{
+            if busy || s.terminal_prefs.picker.composing {return}
+            let family=s.terminal_prefs.values.font_family.clone()
+            let active=s.terminal_prefs.picker.active_id.clone()
+            let picked=if s.terminal_prefs.picker.open && !active.is_empty() {
+                s.terminal_prefs.picker.pick(active)
+            } else {
+                s.terminal_prefs.picker.commit_draft()
+            }
+            let .Some(next)=picked else {return}
+            if next!=family {
+                if !terminal_save_device(mut s,"terminalFontFamily",std.json.encode(next)) {
+                    s.terminal_prefs_sync_pickers()
+                }
+            }
+        }
+        .FontPick { id }=>{
+            if busy || s.terminal_prefs.picker.composing {return}
+            let family=s.terminal_prefs.values.font_family.clone()
+            let picked=s.terminal_prefs.picker.pick(id)
+            let .Some(next)=picked else {return}
+            cmds.focus(terminal_font_input_id(s))
+            if next!=family {
+                if !terminal_save_device(mut s,"terminalFontFamily",std.json.encode(next)) {
+                    s.terminal_prefs_sync_pickers()
+                }
+            }
+        }
+        .FontLoad=>{
+            if s.terminal_prefs.fonts.can_load() {
+                let _=s.terminal_prefs.fonts.request_load()
+            }
+        }
+        .FontToggleDefault=>{
+            if busy {return}
+            let family=s.terminal_prefs.values.font_family.clone()
+            s.terminal_prefs.picker.draft=""
+            s.terminal_prefs.picker.open=false
+            s.terminal_prefs.picker.filter=""
+            s.terminal_prefs.picker.active_id=""
+            s.terminal_prefs.picker.invalid=false
+            s.terminal_prefs.picker.composing=false
+            s.terminal_prefs.picker.composing_base=""
+            s.terminal_prefs.picker.composing_text=""
+            if !family.is_empty() {
+                if !terminal_save_device(mut s,"terminalFontFamily",std.json.encode("")) {
+                    s.terminal_prefs_sync_pickers()
+                }
+            }
+        }
+        .ShellPick { target, path }=>{
+            if busy || path.is_empty() {return}
+            let key=protocol.windows_shell_field(target)
+            let values=s.terminal_prefs.values
+            let same=if target=="internal" {path==values.windows_internal_shell_path} else {path==values.windows_shell_path}
+            if same {return}
+            if !terminal_save_host(mut s,key,std.json.encode(path)) {s.terminal_prefs_sync_pickers()}
+        }
+        .ShellArgs { value }=>{
+            let values=s.terminal_prefs.values
+            if s.remote_session && (!values.host_settings_present || !values.windows_fields_present) {return}
+            if !s.connection.permits("settings-write") {return}
+            if protocol.utf16_len(value)>protocol.TERMINAL_SHELL_ARGUMENTS_MAX {return}
+            if value==s.terminal_prefs.values.windows_shell_arguments {
+                s.terminal_prefs.shell_args_draft=value.clone()
+                return
+            }
+            s.terminal_prefs.shell_args_draft=value.clone()
+            if s.prefs.pending {
+                s.terminal_prefs.shell_args_queued=value.clone()
+                s.terminal_prefs.shell_args_has_queued=true
+                return
+            }
+            if !terminal_save_host(mut s,"windowsShellArguments",std.json.encode(value)) {
+                s.terminal_prefs.shell_args_draft=s.terminal_prefs.values.windows_shell_arguments.clone()
+            }
+        }
+    }
+}

@@ -1,0 +1,345 @@
+namespace state
+
+pub fn git_refresh_is_home_id(id: str) -> bool {
+    if id == GIT_REFRESH_HOME_PROJECT { return true }
+    id.starts_with("remote:") && id.ends_with(":project:${GIT_REFRESH_HOME_PROJECT}")
+}
+
+pub fn git_refresh_world_project(project_id: str, world: GitRefreshWorld) -> Option<GitRefreshProject> {
+    for project in world.projects {
+        if project.id == project_id { return .Some(project.clone()) }
+    }
+    .None
+}
+
+pub fn git_refresh_world_thread(thread_id: str, world: GitRefreshWorld) -> Option<GitRefreshThread> {
+    for thread in world.threads {
+        if thread.id == thread_id { return .Some(thread.clone()) }
+    }
+    .None
+}
+
+pub fn git_refresh_world_pr_slot(key: str, world: GitRefreshWorld) -> protocol.GitRefreshSlot {
+    if world.pr_data.get_view(key) is .Some(slot) { return slot.to_owned() }
+    .Missing
+}
+
+pub fn git_refresh_world_should_poll(project_id: str, world: GitRefreshWorld) -> bool {
+    let .Some(project) = git_refresh_world_project(project_id, world) else { return false }
+    if project.location.kind != "wsl" { return true }
+    for thread in world.threads {
+        if thread.project == project_id && thread.status != "inactive" { return true }
+    }
+    world.terminal.is_open && world.terminal.active_project == project_id
+}
+
+pub fn git_refresh_remote_reachable(project: GitRefreshProject, world: GitRefreshWorld) -> bool {
+    if project.remote.is_empty() { return true }
+    if world.host_status.get_view(project.remote) is .Some(status) {
+        return status == "online" || status == "error"
+    }
+    false
+}
+
+pub fn git_refresh_has_known_repositories(project: GitRefreshProject) -> bool {
+    if !project.repo_layout.is_empty() { return project.repo_layout != "single" }
+    project.repo_known
+}
+
+pub fn git_refresh_has_no_repository_at_root(project: GitRefreshProject) -> bool {
+    project.repo_layout == "folder" || project.repo_layout == "separate"
+}
+
+/// Whether the Git review root (main checkout for an empty path, or one
+/// worktree) is actually painted on the current surface. Compact uses only the
+/// rendered phone workspace; desktop uses docks only while the terminal owns
+/// the bottom edge.
+pub fn git_refresh_review_root_visible(world: GitRefreshWorld, project_id: str, worktree_path: str) -> bool {
+    let panel = world.panel
+    let visible = if world.ui.compact {
+        panel.mobile_utility_page == "workspace" && panel.right_panel_tab != "files"
+    } else {
+        (panel.git_review_as_panel && (panel.right_panel_tab == "git" || panel.right_panel_split_git)) ||
+            (world.terminal.position == "bottom" && (panel.bottom_left_git || panel.bottom_right_git))
+    }
+    panel.git_review_project == project_id && panel.git_review_worktree == worktree_path &&
+        (panel.git_overlay_open || visible)
+}
+
+priv fn gr_mdl_path_push(mut paths: Vec<str>, value: str) {
+    if value.is_empty() { return }
+    if paths.contains(value) { return }
+    paths.push(value.clone())
+}
+
+priv fn gr_mdl_turn_active(status: str) -> bool {
+    status == "launching" || status == "working" || status == "needs_approval" || status == "needs_reply"
+}
+
+priv struct GrMdlEntry {
+    pub kind: str = "thread"
+    pub path: str = ""
+    pub group_id: str = ""
+    pub threads: Vec<u64> = []
+    pub latest: str = ""
+}
+
+priv fn gr_mdl_entry_protected(world: GitRefreshWorld, entry: GrMdlEntry) -> bool {
+    for index in entry.threads {
+        let thread = world.threads[index]
+        if thread.starred || gr_mdl_turn_active(thread.status) || thread.status == "error" { return true }
+    }
+    false
+}
+
+priv fn gr_mdl_entry_done(world: GitRefreshWorld, entry: GrMdlEntry) -> bool {
+    for index in entry.threads { if !world.threads[index].done { return false } }
+    true
+}
+
+priv fn gr_mdl_entry_starred(world: GitRefreshWorld, entry: GrMdlEntry) -> bool {
+    for index in entry.threads { if world.threads[index].starred { return true } }
+    false
+}
+
+priv fn gr_mdl_entry_latest(world: GitRefreshWorld, entry: GrMdlEntry) -> str {
+    let latest = ""
+    for index in entry.threads {
+        let value = world.threads[index].updated_at
+        if latest.is_empty() || std.text.cmp(value, latest) == .Greater { latest = value.clone() }
+    }
+    move latest
+}
+
+priv fn gr_mdl_entry_key(entry: GrMdlEntry) -> str {
+    if entry.kind == "wt" { return "wt:${entry.path}" }
+    if entry.kind == "group" { return "group:${entry.group_id}" }
+    if entry.threads.len() > 0 { return "t:${entry.threads[0]}" }
+    ""
+}
+
+priv fn gr_mdl_group_collapsed(sidebar: GitRefreshSidebar, key: str) -> bool {
+    if sidebar.collapsed_worktrees.contains(key) { return true }
+    if sidebar.expanded_worktrees.contains(key) { return false }
+    !key.starts_with("group:")
+}
+
+priv fn gr_mdl_select_entries(entries: Vec<GrMdlEntry>, limit: u64, world: GitRefreshWorld) -> Vec<GrMdlEntry> {
+    let selected: Vec<GrMdlEntry> = []
+    if entries.len() <= limit {
+        for entry in entries { selected.push(entry.clone()) }
+        return move selected
+    }
+    let chosen = std.OrderedMap.new<str, bool>()
+    for entry in entries.clone() {
+        if gr_mdl_entry_protected(world, entry) {
+            let _ = chosen.insert(gr_mdl_entry_key(entry), true)
+            selected.push(entry.clone())
+        }
+    }
+    for entry in entries {
+        if selected.len() >= limit { break }
+        let key = gr_mdl_entry_key(entry)
+        if chosen.contains(key) { continue }
+        let _ = chosen.insert(key, true)
+        selected.push(entry.clone())
+    }
+    move selected
+}
+
+priv fn gr_mdl_emit_entries(mut result: Vec<str>, entries: Vec<GrMdlEntry>, selected: Vec<GrMdlEntry>, world: GitRefreshWorld) {
+    for entry in entries {
+        let key = gr_mdl_entry_key(entry)
+        let chosen = for picked in selected { if gr_mdl_entry_key(picked) == key { break true } } else { false }
+        if !chosen { continue }
+        if entry.kind == "wt" {
+            gr_mdl_path_push(mut result, entry.path)
+            if gr_mdl_group_collapsed(world.sidebar, entry.path) { continue }
+        }
+        if entry.kind == "group" && gr_mdl_group_collapsed(world.sidebar, "group:${entry.group_id}") {
+            continue
+        }
+        for index in entry.threads {
+            let thread = world.threads[index]
+            gr_mdl_path_push(mut result, thread.worktree_path)
+        }
+    }
+}
+
+/// Sidebar worktree roots that survive grouping, collapse and paging, matching
+/// the visible thread-list rows used by the sidebar.
+priv fn gr_mdl_sidebar_paths(project_id: str, world: GitRefreshWorld) -> Vec<str> {
+    let result: Vec<str> = []
+    let .Some(project) = git_refresh_world_project(project_id, world) else { return move result }
+    if project.disabled || world.sidebar.collapsed_projects.contains(project_id) {
+        return move result
+    }
+    let indexes: Vec<u64> = []
+    for i in 0..world.threads.len() {
+        let thread = world.threads[i]
+        if thread.project == project_id && !thread.archived { indexes.push(i) }
+    }
+    let sort_mode = world.panel.thread_sort_mode
+    let manual = sort_mode == "manual"
+    let created = sort_mode == "created"
+    let sorted = indexes
+    if !manual {
+        sorted.sort_by { left, right =>
+            if created {
+                std.text.cmp(world.threads[right].created_at, world.threads[left].created_at)
+            } else {
+                std.text.cmp(world.threads[right].updated_at, world.threads[left].updated_at)
+            }
+        }
+    } else {
+        sorted.sort_by { left, right =>
+            let a = if world.threads[left].starred { "0" } else { "1" }
+            let b = if world.threads[right].starred { "0" } else { "1" }
+            std.text.cmp(a, b)
+        }
+    }
+    let worktree_groups = std.OrderedMap.new<str, Vec<u64>>()
+    if !manual {
+        for index in sorted {
+            let path = world.threads[index].worktree_path
+            if path.is_empty() { continue }
+            let group: Vec<u64> = if worktree_groups.get_view(path) is .Some(found) { found.to_owned() } else { [] }
+            group.push(index)
+            let _ = worktree_groups.insert(path.clone(), move group)
+        }
+    }
+    let consumed = std.OrderedMap.new<u64, bool>()
+    for path in worktree_groups.keys() {
+        let .Some(members) = worktree_groups.get_view(path) else { continue }
+        if members.len() < 2 { continue }
+        for index in members.to_owned() { let _ = consumed.insert(index, true) }
+    }
+    let group_ids = std.OrderedMap.new<str, Vec<u64>>()
+    if !manual {
+        for index in sorted {
+            if consumed.contains(index) { continue }
+            let thread = world.threads[index]
+            if thread.group_id.is_empty() { continue }
+            let group: Vec<u64> = if group_ids.get_view(thread.group_id) is .Some(found) { found.to_owned() } else { [] }
+            group.push(index)
+            let _ = group_ids.insert(thread.group_id.clone(), move group)
+        }
+    }
+    let group_consumed = std.OrderedMap.new<u64, bool>()
+    for gid in group_ids.keys() {
+        let .Some(members) = group_ids.get_view(gid) else { continue }
+        if members.len() < 2 { continue }
+        for index in members.to_owned() { let _ = group_consumed.insert(index, true) }
+    }
+    let entries: Vec<GrMdlEntry> = []
+    let emitted_wt = std.OrderedMap.new<str, bool>()
+    let emitted_group = std.OrderedMap.new<str, bool>()
+    for index in sorted {
+        let thread = world.threads[index]
+        if !manual && !thread.worktree_path.is_empty() && worktree_groups.contains(thread.worktree_path) {
+            let .Some(members) = worktree_groups.get_view(thread.worktree_path) else { continue }
+            if members.len() >= 2 {
+                if !emitted_wt.contains(thread.worktree_path) {
+                    let _ = emitted_wt.insert(thread.worktree_path.clone(), true)
+                    entries.push(GrMdlEntry { kind: "wt", path: thread.worktree_path.clone(), threads: members.to_owned() })
+                }
+                continue
+            }
+        }
+        if !manual && !thread.group_id.is_empty() && group_ids.contains(thread.group_id) {
+            let .Some(members) = group_ids.get_view(thread.group_id) else { continue }
+            if members.len() >= 2 {
+                if !emitted_group.contains(thread.group_id) {
+                    let _ = emitted_group.insert(thread.group_id.clone(), true)
+                    entries.push(GrMdlEntry { kind: "group", group_id: thread.group_id.clone(), threads: members.to_owned() })
+                }
+                continue
+            }
+        }
+        entries.push(GrMdlEntry { threads: [index] })
+    }
+    if entries.is_empty() { return move result }
+    let starred_entries: Vec<GrMdlEntry> = []
+    let active_entries: Vec<GrMdlEntry> = []
+    let done_entries: Vec<GrMdlEntry> = []
+    for entry in entries {
+        if gr_mdl_entry_done(world, entry) {
+            let item = entry.clone()
+            item.latest = gr_mdl_entry_latest(world, entry)
+            done_entries.push(move item)
+        } else if gr_mdl_entry_starred(world, entry) {
+            starred_entries.push(entry.clone())
+        } else {
+            active_entries.push(entry.clone())
+        }
+    }
+    done_entries.sort_by { left, right => std.text.cmp(right.latest, left.latest) }
+    let live: Vec<GrMdlEntry> = []
+    for entry in starred_entries { live.push(entry.clone()) }
+    for entry in active_entries { live.push(entry.clone()) }
+    let done_key = "done:$project_id"
+    let done_collapsed = gr_mdl_group_collapsed(world.sidebar, done_key)
+    let listed_done: Vec<GrMdlEntry> = if done_collapsed { [] } else { done_entries }
+    let visible_limit = world.sidebar.thread_list_limits.get_view(project_id) ?? GIT_REFRESH_THREAD_PAGE_SIZE
+    let main_entries: Vec<GrMdlEntry> = []
+    for entry in live.clone() { main_entries.push(entry.clone()) }
+    if !done_collapsed { for entry in listed_done.clone() { main_entries.push(entry.clone()) } }
+    let selected = gr_mdl_select_entries(main_entries, visible_limit, world)
+    gr_mdl_emit_entries(mut result, live, selected, world)
+    if !done_collapsed { gr_mdl_emit_entries(mut result, listed_done, selected, world) }
+    move result
+}
+
+/// Worktree roots active for a project: running or viewed experiment
+/// candidates, visible sidebar rows, open panes/windows, the visible Git/Files
+/// panel context and the active terminal checkout. Returned sorted and unique.
+pub fn git_refresh_active_worktree_paths(project_id: str, world: GitRefreshWorld) -> Vec<str> {
+    let paths: Vec<str> = []
+    for experiment in world.experiments {
+        if experiment.project != project_id { continue }
+        let running = experiment.status == "running"
+        let viewed = world.view.kind == "experiment" && world.view.experiment == experiment.id
+        if !running && !viewed { continue }
+        for candidate in experiment.candidates {
+            let .Some(thread) = git_refresh_world_thread(candidate, world) else { continue }
+            gr_mdl_path_push(mut paths, thread.worktree_path)
+        }
+    }
+    for path in gr_mdl_sidebar_paths(project_id, world) {
+        gr_mdl_path_push(mut paths, path)
+    }
+    let pane_ids: Vec<str> = []
+    if world.view.kind == "thread" {
+        for pane in world.view.panes { pane_ids.push(pane.clone()) }
+    }
+    for id in world.own_window_threads { pane_ids.push(id.clone()) }
+    for thread in world.threads {
+        if thread.project == project_id && pane_ids.contains(thread.id) {
+            gr_mdl_path_push(mut paths, thread.worktree_path)
+        }
+    }
+    let panel = world.panel
+    if panel.git_review_project == project_id && !panel.git_review_worktree.is_empty() &&
+        git_refresh_review_root_visible(world, project_id, panel.git_review_worktree) {
+        gr_mdl_path_push(mut paths, panel.git_review_worktree)
+    }
+    if panel.right_panel_tab == "files" && panel.files_project == project_id && !panel.files_worktree.is_empty() {
+        gr_mdl_path_push(mut paths, panel.files_worktree)
+    }
+    let terminal = world.terminal
+    if terminal.is_open && (terminal.position == "bottom" || panel.right_panel_tab == "terminal") &&
+        terminal.active_project == project_id && !terminal.active_worktree.is_empty() {
+        gr_mdl_path_push(mut paths, terminal.active_worktree)
+    }
+    paths.sort_by { left, right => std.text.cmp(left, right) }
+    move paths
+}
+
+/// Mode a watcher refresh uses: a project whose cached status says "not a
+/// repository" must run a full refresh so metadata can discover a new repo.
+pub fn git_refresh_watcher_mode(project_id: str, world: GitRefreshWorld) -> GitRefreshMode {
+    if world.statuses.get_view(project_id) is .Some(status) {
+        if !status.repo { return .Full }
+    }
+    .Status
+}

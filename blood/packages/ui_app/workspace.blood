@@ -1,0 +1,332 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum Page { Start, Home, Draft, Conversation, Settings }
+
+pub fn icon_button(s:Model,mut v: ui.View<Msg>, key: str, label: str, icon: poraui.theme.IconName,
+    t: poraui.theme.Theme, move event: Msg, options:IconOptions=IconOptions {}, variant:poraui.core.Variant=poraui.core.Variant.Ghost) {
+    app_button(s,mut v, key, label, t,
+        poraui.Button {variant,size:.Sm,icon_only:true,icon:.Some(icon)},move event,.Icon(options))
+}
+
+priv fn welcome(s: Model, mut v: ui.View<Msg>) {
+    let t = page_theme(s)
+    let size = std.f32.clamp(v.width() * 0.08, 52.0, 100.0)
+    let width = std.f32.clamp(v.width() - 48.0, 240.0, 680.0)
+    poraui.page(mut v, "welcome", t) { mut v =>
+        v.col("stage", ui.Box { align: .Center, w: .Fixed(width), gap: 32.0 }) { mut v =>
+            app_icon(mut v)
+            v.col("headline", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                wordmark(mut v, t, size)
+                poraui.text(mut v, "begin", s.catalog.text("Where do you want to begin?"), t, poraui.Text { muted: true, size: 14.0 })
+            }
+            v.row("actions", ui.Box { w: .Fixed(std.f32.min(width, 460.0)), gap: 12.0, justify: .Center }) { mut v =>
+                let button = poraui.Button { size: .Lg, variant: .Tertiary, full_width: true }
+                app_button(s,mut v, "ask", s.catalog.text("Ask Question"), t, poraui.Button { icon: .Some(.MessageSquare), ..button }, .NewThread)
+                app_button(s,mut v, "add", s.catalog.text("Add Project"), t, poraui.Button { icon: .Some(.FolderPlus), ..button }, .AddProject)
+            }
+        }
+    }
+}
+
+priv fn home(s: Model, mut v: ui.View<Msg>) {
+    let t = page_theme(s)
+    let small = compact(s.surface, v.width())
+    let data = s.connection.workspace
+    let entry = poraui.Button { variant: .Ghost, full_width: true, radius: .Lg }
+    v.scroll("overview", ui.Box { h: .Fill, pad: ui.Insets.all(if small { 16.0 } else { 32.0 }), gap: 14.0 }) { mut v =>
+        poraui.text(mut v, "projects-title", s.catalog.text("Projects"), t, poraui.Text { muted: true, size: 12.0, face: ui.FACE_SEMIBOLD })
+        for i in 0..data.projects.len() {
+            v.col_at("project", i, ui.Box {}) { mut v =>
+                app_button(s,mut v, "open", data.projects[i].name, t, poraui.Button { icon: .Some(.Folder), ..entry }, .Project(i))
+            }
+        }
+        app_button(s,mut v, "add", s.catalog.text("Add Project"), t, poraui.Button { icon: .Some(.FolderPlus), ..entry }, .AddProject)
+        poraui.text(mut v, "recent-title", s.catalog.text("Recent threads"), t, poraui.Text { muted: true, size: 12.0, face: ui.FACE_SEMIBOLD })
+        for i in 0..std.num.min(30u64, data.threads.len()) {
+            v.col_at("thread", i, ui.Box {}) { mut v =>
+                app_button(s,mut v, "open", data.threads[i].title, t, entry, .Thread(i))
+            }
+        }
+    }
+}
+
+priv fn heading(s: Model) -> view str from { s } {
+    if s.page == .Conversation { return s.title }
+    s.catalog.text(s.title)
+}
+
+priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let small = compact(s.surface, v.width())
+    if small && s.page == .Conversation && !s.terminal_open { phone_header(s, mut v); return }
+    let t = page_theme(s)
+    let inset=if small {6.0f32} else {8.0f32}
+    let left=if !small && has_inset_chrome(s) && sidebar_width(v.width(),s.sidebar)==48.0 {inset+28.0} else {inset}
+    let height=if small {48.0f32} else {32.0f32}
+    v.row("top",ui.Box {h:.Fixed(height),pad:ui.Insets {left,right:inset},align:.Center}) {mut v=>
+        if small {icon_button(s,mut v,"menu",s.catalog.text("Home"),.ChevronLeft,t,.Home)}
+        else if s.page==.Conversation && s.project_index() is .Some(i) {
+            let project=s.connection.workspace.projects[i]
+            let tight=width<400.0
+            let maximum=if width<560.0 {128.0f32} else {160.0f32}
+            let extent=advance(s,mut v,project.name,ui.Font {size_pt:13.0,face:ui.FACE_REGULAR,explicit_face:true})
+            let target=if tight {24.0f32} else {std.f32.min(maximum,extent+34.0)}
+            let name:view str=if s.project_caption.is_empty() {project.name} else {s.project_caption}
+            let ground=control_ground(mut v,t.background)
+            let crumb=poraui.theme.Theme {muted:grouped_ink(poraui.core.with_alpha(t.muted,0.8),ground),..t}
+            action_with_leading(mut v,"project",name,project.name,crumb,ActionStyle {
+                width:target,height:24.0,radius:5.0,inset:if tight {0.0} else {6.0},gap:6.0,
+                project_context:true,muted:true,face:ui.FACE_REGULAR,size:13.0,center:tight,label:!tight
+            },.Project(i)) {mut v=>project_avatar(s,mut v,"avatar",project,t)}
+            poraui.text(mut v,"separator","/",t,poraui.Text {size:12.0,muted:true,width:.Fixed(18.0),align:.Center})
+        }
+        let font=ui.Font {size_pt:if small {14.0} else {12.0},face:ui.FACE_SEMIBOLD,explicit_face:true}
+        if !small && s.page==.Conversation {
+            thread_status_button(s,mut v,24.0)
+        }
+        if !small && s.page == .Conversation && s.sticky_prompt_shown() {
+            sticky_prompt_desktop(s, mut v, t)
+        } else {
+            v.text_box("title",heading(s),.Fill,.Fixed(21.0),v.style(ui.Style {font,color:.Some(poraui.ink(t.foreground))}))
+        }
+        if small {compact_action(mut v,"more",s.catalog.text("More"),.Ellipsis,t,32.0,.Navigate(.More))}
+        else if s.page==.Conversation {
+            thread_done_control(s,mut v,t)
+            if s.tool_header_visible(width,ToolRailContext {}) {thread_header_tools_button(s,mut v,24.0)}
+            let ground=control_ground(mut v,t.background)
+            let subtle_ink=grouped_ink(poraui.core.with_alpha(t.muted,poraui.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
+            let close_t=poraui.theme.Theme {muted:if v.is_hovered(v.scope_id().child("back").child("action")) {t.foreground} else {subtle_ink},..t}
+            header_action(s,mut v,"back",s.catalog.text("Close pane"),.Builtin(.X),close_t,false,.Home,.None,false)
+        } else {compact_action(mut v,"new",s.catalog.text("New thread"),.SquarePen,t,24.0,.NewThread)}
+    }
+}
+
+pub fn workspace(s: Model, mut v: ui.View<Msg>) {
+    let t = page_theme(s)
+    let small = compact(s.surface, v.width())
+    install_keys(s, mut v)
+    if s.gh_actions.open { gh_actions_view(s, mut v); return }
+    if s.project_options.open { project_options_view(s, mut v); return }
+    if s.pullreq.view().open {pullreq_view(s,mut v);return}
+    if s.automations.open { automations_view(s, mut v); return }
+    if s.page==.Settings { settings_view(s,mut v); return }
+    let width = v.width()
+    let editing=s.explorer.session.active()
+    if editing && (small || s.explorer.session.tabs.overlay==.Fullscreen) {
+        editor_surface(s,mut v)
+        return
+    }
+    if small && s.notes.open {
+        notes_page(s,mut v)
+        notes_layers(s,mut v)
+        return
+    }
+    if small && s.devices.open {
+        devices_phone_page(s,mut v,width)
+        devices_layers(s,mut v)
+        if s.vision.preview_open && state.device_vision_current(s.vision.state).is_some() {agent_vision_preview(s,mut v)}
+        return
+    }
+    if small && s.side_chat_open() {
+        v.row("workspace",ui.Box {h:.Fill}) {mut v=>side_chat_compact_page(s,mut v,width)}
+        side_chat_picker_layer(s,mut v)
+        return
+    }
+    if small && s.thread_docks.panel=="thread-info" {
+        v.row("workspace",ui.Box {h:.Fill}) {mut v=>thread_tool_panel(s,mut v,width)}
+        return
+    }
+    if small && s.ports.open {
+        ports_content(s,mut v,width)
+        ports_layers(s,mut v)
+        return
+    }
+    if small && s.workflow.open { workflow_view(s,mut v,width) }
+    else if small && s.mobile_pages.page == .Workspace { mobile_workspace(s, mut v) }
+    else if small && s.mobile_pages.page != .None { mobile_utility_page_view(s, mut v) }
+    else if small && s.git.visible { mobile_workspace(s, mut v) }
+    else if !editing && s.page == .Start && s.managed && s.connection.workspace.threads.is_empty() &&
+        (s.connection.workspace.projects.is_empty() ||
+         (s.connection.workspace.projects.len() == 1 && s.connection.workspace.projects[0].id == "__lightcode_home__")) {
+        welcome(s, mut v)
+    } else {
+        let desktop_web = !small && s.surface != .Desktop
+        let browser_home = desktop_web && (s.page == .Start || s.page == .Home) && !s.terminal_open
+        let draft = !s.terminal_open && (s.page == .Draft || (s.page == .Start && !desktop_web && !small))
+        let sidebar = if !small { sidebar_width(v.width(), s.sidebar) } else { 0.0 }
+        let browser=s.browser.requested && !small
+        let usage=s.usage_rail.open && !browser
+        // An inline document is the main content. Preserve the selected
+        // right panel and its visibility independently of the editor.
+        let panel=if browser {if v.width()-sidebar>=1020.0 {480.0} else {0.0}}
+            else if usage {if !small && v.width()-sidebar>=900.0 {360.0} else {0.0}}
+            else if s.workflow.open { if v.width()-sidebar-480.0<540.0 { 0.0 } else { 480.0 } }
+            else { panel_width(s, v.width(), sidebar) }
+        let panels=s.terminal_hub_open()
+        let tools=s.notes.open || s.devices.open || !s.thread_docks.panel.is_empty() || s.side_chat_open()
+        let right_terminal=panels && !small && !browser && !tools && s.terminal_prefs.values.position=="right"
+        if right_terminal {
+            panel=std.f32.min(std.f32.max(1.0,v.width()-sidebar),if panel>0.0 {panel} else {380.0})
+        }
+        let content = v.width() - sidebar - panel
+        let mobile = small && !s.terminal_open && (s.page == .Draft || s.page == .Home || s.page == .Start)
+        let bg = if small { phone_theme(s).background } else { t.background }
+        let glass=glass_enabled(s)
+        if glass {sidebar_backdrop(mut v,sidebar,t)}
+        v.row("workspace", ui.Box { h: .Fill, style: v.style(ui.Style { bg: if glass {.None} else {.Some(poraui.ink(bg))} }) }) { mut v =>
+            if !small { rail(s, mut v) }
+            if content > 1.0 {
+                v.col("body", ui.Box { h: .Fill }) { mut v =>
+                    if small && panels {
+                        terminal_hub_compact_header(s,mut v)
+                        v.col("terminal-hub",ui.Box {w:.Fill,h:.Fill}) {mut v=>
+                            terminal_hub_view_for(s,mut v,.Mobile)
+                        }
+                        return
+                    }
+                    if editing {editor_inline(s,mut v,t,content)}
+                    else if mobile {mobile_home(s,mut v)}
+                    else if browser_home || (!small && s.page==.Home && !s.terminal_open) {
+                        web_overview(s,mut v,content)
+                    } else {
+                        if !draft {chat_header(s,mut v,content)}
+                        let visible = if s.terminal_open {
+                            for pane in s.connection.terminals {
+                                if pane.id == s.connection.active_terminal { terminal(s, mut v, pane.tape); break true }
+                            } else { false }
+                        } else { false }
+                        if !visible {
+                            if !draft && terminal_thread_presentation(s) {terminal_thread_content(s,mut v)}
+                            else if draft || s.page==.Conversation {chat_stage(s,mut v,sidebar+panel,draft)}
+                            else {home(s,mut v)}
+                        }
+                    }
+                    if panels && s.terminal_prefs.values.position!="right" {
+                        let height=std.f32.min(v.height()*0.5,300.0)
+                        v.col("terminal-hub",ui.Box {h:.Fixed(height),w:.Fill}) {mut v=>
+                            terminal_hub_view_for(s,mut v,.Bottom)
+                        }
+                    }
+                }
+            }
+            if right_terminal {
+                v.col("panel",ui.Box {w:.Fixed(panel),h:.Fill}) {mut v=>
+                    v.col("terminal-hub",ui.Box {w:.Fill,h:.Fill}) {mut v=>
+                        terminal_hub_view_for(s,mut v,.Right)
+                    }
+                }
+            }
+            else if browser && panel>0.0 {browser_view(s,mut v,panel,false)}
+            else if panel>0.0 && s.notes.open {notes_panel_desktop(s,mut v,panel)}
+            else if panel>0.0 && s.devices.open {devices_content(s,mut v,panel,false)}
+            else if panel>0.0 && s.side_chat_open() {side_chat_panel_desktop(s,mut v,panel)}
+            else if panel>0.0 && !s.thread_docks.panel.is_empty() {thread_tool_panel(s,mut v,panel)}
+            else if panel>0.0 && s.workflow.open && !usage { workflow_view(s,mut v,panel) }
+            else if usage && panel>0.0 {usage_rail_panel(s,mut v,panel)}
+            else if s.ports.open && panel>0.0 {ports_content(s,mut v,panel)}
+            else if panel > 0.0 { git_panel(s, mut v, panel) }
+        }
+        if panel==0.0 {
+            if browser {browser_drawer(s,mut v)}
+            else if s.notes.open {notes_overlay(s,mut v)}
+            else if s.devices.open {devices_drawer(s,mut v)}
+            else if s.side_chat_open() {side_chat_overlay(s,mut v)}
+            else if !s.thread_docks.panel.is_empty() {thread_tool_panel_overlay(s,mut v)}
+            else if usage {usage_rail_overlay(s,mut v)}
+            else if s.workflow.open {
+                let drawer_w=std.f32.clamp(v.width()-32.0,1.0,480.0)
+                app_drawer(s,mut v,"workflow-panel",.Right,poraui.Panel {
+                    width:drawer_w,padding:0.0,gap:0.0,close_button:false
+                },.Workflow(.Close)) {mut v=>workflow_view(s,mut v,drawer_w)}
+            }
+            else if s.ports.open {ports_drawer(s,mut v)}
+            else if s.git.visible {git_overlay(s,mut v)}
+        }
+        if s.tool_rail_visible(v.width()-sidebar,ToolRailContext {small,editing}) {thread_tool_rail(s,mut v)}
+        prompt_rail_overlay(s,mut v,sidebar,content)
+        if s.usage_rail.chooser {usage_rail_host(s,mut v)}
+        if !small {rail_tooltip(s,mut v,t);side_caption(s,mut v,t);alert_tooltip(s,mut v,t);worktree_tip(s,mut v,t)}
+        if !small && s.usage_hint.visible {usage_hover(s,mut v)}
+        if !small && s.context_hover.visible {context_hover_card(s,mut v)}
+    }
+    if s.side_chat_open() && s.side_chat.menu != .Closed {side_chat_picker_layer(s,mut v)}
+    if s.page==.Conversation && s.thread_docks.usage_hover_visible {usage_hover_popover(s,mut v)}
+    if s.thread_docks.tool_menu {thread_tool_menu(s,mut v)}
+    if s.thread_docks.tool_hover_visible {thread_tool_preview_card(s,mut v)}
+    if s.thread_docks.status_open {thread_status_popover(s,mut v)}
+    if s.sticky_prompt_popover_shown() {sticky_prompt_popover(s,mut v)}
+    prompt_rail_toast(s,mut v,t)
+    if !small && s.notes.open {notes_layers(s,mut v)}
+    if s.devices.open && (s.devices.tools_open || s.devices.workspace.confirm_power_off) {devices_layers(s,mut v)}
+    if s.vision.preview_open && state.device_vision_current(s.vision.state).is_some() {agent_vision_preview(s,mut v)}
+    terminal_hub_toast(s,mut v)
+    if s.project_context_visible() {project_context_menu(s,mut v)}
+    if s.context_menu_open() {context_menu(s,mut v)}
+    if s.edit_menu_open() {edit_menu(s,mut v)}
+    if s.thread_removal.asking {thread_removal_dialog(s,mut v)}
+    if s.group_removal.asking() {group_removal_dialog(s,mut v)}
+    if s.side.confirm_done {done_removal(s,mut v)}
+    if !s.command_feedback.is_empty() {
+        let notice=poraui.Toast {key:"command",title:s.command_feedback.clone(),color:.Danger}
+        poraui.toast_region(mut v,"thread-command",[notice],t) {_key=>.DismissThreadCommand}
+    }
+    if !s.side_chat.delete_error.is_empty() && !s.side_chat.actions.view().panels.pending_disposals.is_empty() && s.side_chat.delete_token == 0 {
+        v.col("side-chat-delete-retry", ui.Box {
+            h: .Fill, w: .Fill, align: .End, justify: .End, pad: ui.Insets { right: 16.0, bottom: 68.0 }
+            style: v.style(ui.Style { blocks_input: false })
+        }) { mut v =>
+            app_button(s, mut v, "retry", s.catalog.text("Retry"), t,
+                poraui.Button { size: .Sm, variant: .Secondary }, .SideChat(.RetryDelete))
+        }
+    }
+    if s.workspaces_ui.switcher_open {workspace_switcher_overlay(s,mut v)}
+    if small && !s.workflow.open && !s.git.visible && !s.terminal_open && !s.side_chat_open() && !s.find_any_open() && !s.image_viewer.open && s.mobile_pages.page==.None && (s.page == .Draft || (s.page == .Conversation && s.composer.expanded)) {
+        v.key(.Escape, ui.Mods {}, .CloseComposer)
+        if !s.error_expanded && !s.requests.panel.visible() {
+            let outer: f32 = if s.page == .Draft { 184.0 } else { 92.0 }
+            let m=control_metrics(s,v.width())
+            let first=if s.page==.Draft {m.composer_draft_height} else {m.composer_reply_height}
+            let line=if s.page==.Draft {m.composer_draft_line} else {m.composer_reply_line}
+            let editor=first+line*(editor_rows(s.composer.current.doc.value(),true)-1).to_f32()
+            let estimate=std.f32.max(1.0,v.height()-outer-editor)
+            let blank=if s.composer.scrim_height>0.0 {std.f32.min(s.composer.scrim_height,estimate)} else {estimate}
+            let clear = ui.Color.clear()
+            let hit = ui.Style {
+                color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero()
+                hover_bg: .Some(clear), pressed_bg: .Some(clear)
+            }
+            v.button_box("collapse", s.catalog.text("Collapse composer"), .Fill, .Fixed(blank), v.style(hit), Msg.CloseComposer)
+        }
+    }
+    if s.feedback_open() { feedback_dialog(s, mut v) }
+    else if s.speech_setup_overlay_open() { speech_setup_modals(s, mut v) }
+    else if editing && editor_prompt_open(s) {editor_prompts(s,mut v,t)}
+    else if s.page==.Conversation && s.requests.panel.plan.open {plan_review(s,mut v)}
+    else if s.media.menu {attachment_menu(s,mut v)}
+    else if s.releases.open { whats_new(s,mut v) }
+    else if s.meter.detail { usage_dialog(s,mut v) }
+    else if s.fork.stage != .Closed { fork_dialog(s,mut v) }
+    else if s.revert.open { revert_dialog(s,mut v) }
+    else if s.thread_transfer.view().open { thread_transfer_dialog(s,mut v) }
+    else if !s.prompts.sheet.is_empty() { prompt_sheet(s,mut v) }
+    else if s.add_project {
+        if s.navigation.expanded_overlay && s.project_form.page==.Menu {navigation_menu(s,mut v)}
+        project_dialog(s, mut v)
+    }
+    else if s.explorer.dialog != .Closed { file_dialog(s, mut v) }
+    else if s.git.dialog != .Closed { git_dialog(s, mut v) }
+    else if s.mobile_new_thread_menu { new_thread_menu(s, mut v) }
+    else if s.mobile_notes_picker { mobile_notes_picker_menu(s, mut v) }
+    else if s.navigation.menu != .Closed || s.navigation.expanded_overlay { navigation_menu(s, mut v) }
+    else if s.composer.menu!=.Closed {choose_menu(s,mut v)}
+    else if s.checkout.menu {checkout_mode_menu(s,mut v)}
+    else if s.ports.open && (s.ports.modal() || !s.ports.toast.is_empty()) {ports_layers(s,mut v)}
+    else if !s.composer.selection_error.is_empty() {
+        let toast=poraui.Toast {key:"selection",title:s.composer.selection_error.clone(),color:.Danger}
+        poraui.toast_region(mut v,"selection-error",[toast],t) {_name=>Msg.DismissSelectionError}
+    }
+    else if s.requests.panel.visible() && s.request_ui.tip.visible && s.can_answer(s.request_ui.generation) {
+        request_tooltip(s,mut v,t)
+    }
+    else {mention_menu(s,mut v);voice_feedback(s,mut v,t)}
+}

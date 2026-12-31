@@ -1,0 +1,116 @@
+namespace state
+
+pub struct DiscoveryNotPromoted {
+    pub key: str
+    pub reason: str
+}
+
+pub struct DiscoverySurfaceCoverage {
+    pub surface: str = ""
+    pub promoted: bool = false
+    pub skipped: bool = false
+    pub feature: str = ""
+    pub reason: str = ""
+}
+
+/// Fixed Settings sections from the shared settings contract.
+pub fn discovery_settings_sections() -> Vec<str> {
+    ["profile","workspaces","general","audio","appearance","terminal","threads","git",
+     "worktrees","notifications","privacy","ai","acpRegistry","agentsGeneral","remoteAccess",
+     "remoteServers","search","shortcuts","agents","skills","memory","mcpServers","plugins",
+     "crews","browser","usage","import","archived","changelog","about","dev"]
+}
+
+/// Fixed sidebar shortcut ids from shared settings.
+pub fn discovery_sidebar_shortcuts() -> Vec<str> {
+    ["pullRequests","githubActions","schedules"]
+}
+
+/// Built-in MCP server ids.
+pub fn discovery_mcp_server_ids() -> Vec<str> {
+    ["browser","crossagents","chrome","computer-use","app-controls"]
+}
+
+/// Every surface that needs an explicit promote-or-skip decision.
+pub fn discovery_surfaces() -> Vec<str> {
+    let out: Vec<str> = []
+    for id in discovery_settings_sections() { out.push("settings:${id}") }
+    for id in discovery_sidebar_shortcuts() { out.push("sidebar:${id}") }
+    for id in discovery_mcp_server_ids() { out.push("mcp:${id}") }
+    move out
+}
+
+/// Surfaces deliberately not promoted, with their product reason.
+pub fn discovery_not_promoted() -> Vec<DiscoveryNotPromoted> {
+    [
+        DiscoveryNotPromoted { key: "settings:profile", reason: "Activity insights already link to Profile" },
+        DiscoveryNotPromoted { key: "settings:general", reason: "Preferences, not a feature" },
+        DiscoveryNotPromoted { key: "settings:terminal", reason: "Preferences, not a feature" },
+        DiscoveryNotPromoted { key: "settings:threads", reason: "Preferences, not a feature" },
+        DiscoveryNotPromoted { key: "settings:notifications", reason: "Preferences, not a feature" },
+        DiscoveryNotPromoted { key: "settings:privacy", reason: "Consent controls surfaced at first run, not promoted" },
+        DiscoveryNotPromoted { key: "settings:ai", reason: "AI helper preferences, not a feature" },
+        DiscoveryNotPromoted { key: "settings:memory", reason: "Memory controls live in Settings and the composer menu" },
+        DiscoveryNotPromoted { key: "settings:acpRegistry", reason: "Reached while adding agents" },
+        DiscoveryNotPromoted { key: "settings:agentsGeneral", reason: "Agent preferences, not a feature" },
+        DiscoveryNotPromoted { key: "settings:agents", reason: "Every user sets up agents during onboarding" },
+        DiscoveryNotPromoted { key: "settings:search", reason: "Preferences, not a feature" },
+        DiscoveryNotPromoted { key: "settings:shortcuts", reason: "Keyboard tips promote shortcuts" },
+        DiscoveryNotPromoted { key: "settings:usage", reason: "Usage-limit items link to Usage" },
+        DiscoveryNotPromoted { key: "settings:archived", reason: "Housekeeping, not a feature" },
+        DiscoveryNotPromoted { key: "settings:changelog", reason: "Changelog highlights cover release notes" },
+        DiscoveryNotPromoted { key: "settings:about", reason: "Not a feature" },
+        DiscoveryNotPromoted { key: "settings:dev", reason: "Development builds only" },
+        DiscoveryNotPromoted { key: "sidebar:githubActions", reason: "Niche and hidden by default" },
+        DiscoveryNotPromoted { key: "mcp:app-controls", reason: "Always on; agents use it without setup" }
+    ]
+}
+
+pub fn discovery_surface_known(surface: str) -> bool {
+    discovery_surfaces().contains(surface)
+}
+
+/// Coverage decision for one surface. A surface is promoted through a catalog
+/// entry or skipped in NOT_PROMOTED, never both and never neither.
+pub fn discovery_surface_coverage(surface: str) -> DiscoverySurfaceCoverage {
+    let out = DiscoverySurfaceCoverage { surface: surface.clone() }
+    for feature in discovery_catalog() {
+        if feature.covers.contains(surface) {
+            out.promoted = true
+            if out.feature.is_empty() { out.feature = feature.id.clone() }
+        }
+    }
+    for skipped in discovery_not_promoted() {
+        if skipped.key == surface {
+            out.skipped = true
+            if out.reason.is_empty() { out.reason = skipped.reason.clone() }
+        }
+    }
+    out
+}
+
+/// Decision keys that no longer exist on any known surface.
+pub fn discovery_removed_surfaces() -> Vec<str> {
+    let known = discovery_surfaces()
+    let out: Vec<str> = []
+    for feature in discovery_catalog() {
+        for key in feature.covers {
+            if !known.contains(key) && !out.contains(key) { out.push(key.clone()) }
+        }
+    }
+    for skipped in discovery_not_promoted() {
+        if !known.contains(skipped.key) && !out.contains(skipped.key) { out.push(skipped.key.clone()) }
+    }
+    move out
+}
+
+/// True when every known surface has exactly one decision (promoted or
+/// skipped) and every listed decision targets a current surface.
+pub fn discovery_coverage_complete() -> bool {
+    if !discovery_removed_surfaces().is_empty() { return false }
+    for surface in discovery_surfaces() {
+        let row = discovery_surface_coverage(surface)
+        if row.promoted == row.skipped { return false }
+    }
+    true
+}

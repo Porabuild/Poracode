@@ -1,0 +1,171 @@
+namespace state
+
+priv fn server_page_finish_read(mut p: ServerPage, mut c: Connection) {
+    if p.read_token == 0 { return }
+    if p.read_epoch != c.epoch {
+        p.read_token = 0
+        p.read_epoch = 0
+        p.loading = false
+        p.wants_read = false
+        return
+    }
+    let token = p.read_token
+    let reply_opt = c.receipt(token)
+    let .Some(reply) = reply_opt else { return }
+    p.read_token = 0
+    p.read_epoch = 0
+    p.loading = false
+    p.wants_read = false
+    p.missing_route_message=""
+    if !reply.ok() {
+        p.failed = true
+        p.error = server_page_read_error(reply.error)
+        if p.error=="read-not-found" && reply.message.len()<=256 {
+            p.missing_route_message=reply.message.clone()
+        }
+        p.revision += 1
+        return
+    }
+    let parsed: Option<Vec<protocol.McpServer>> = try protocol.mcp_read_servers(reply.data)
+    let .Some(servers) = parsed else {
+        p.failed = true
+        p.error = "invalid-response"
+        p.revision += 1
+        return
+    }
+    p.global = move servers
+    p.loaded = true
+    p.failed = false
+    p.error = ""
+    p.revision += 1
+}
+
+priv fn server_page_finish_project(mut p: ServerPage, mut c: Connection) {
+    if p.project_token == 0 { return }
+    if p.project_epoch != c.epoch {
+        p.project_token = 0
+        p.project_epoch = 0
+        p.project_loading = false
+        return
+    }
+    let token = p.project_token
+    let reply_opt = c.receipt(token)
+    let .Some(reply) = reply_opt else { return }
+    p.project_token = 0
+    p.project_epoch = 0
+    p.project_loading = false
+    if !reply.ok() {
+        p.project_failed = true
+        p.project_error = server_page_read_error(reply.error)
+        p.project_revision += 1
+        return
+    }
+    let parsed: Option<Vec<protocol.McpServer>> = try protocol.mcp_project_servers(reply.data)
+    let .Some(servers) = parsed else {
+        p.project_failed = true
+        p.project_error = "invalid-response"
+        p.project_revision += 1
+        return
+    }
+    p.project_servers = move servers
+    p.project_loaded = true
+    p.project_failed = false
+    p.project_error = ""
+    p.project_revision += 1
+}
+
+priv fn server_page_finish_discovery(mut p: ServerPage, mut c: Connection) {
+    if p.import.token == 0 { return }
+    if p.import.epoch != c.epoch {
+        p.import.token = 0
+        p.import.epoch = 0
+        return
+    }
+    let token = p.import.token
+    let reply_opt = c.receipt(token)
+    let .Some(reply) = reply_opt else { return }
+    p.import.token = 0
+    p.import.epoch = 0
+    if !p.import.open { return }
+    if !reply.ok() {
+        p.import.status = "error"
+        p.import.error = "discover-error"
+        p.revision += 1
+        return
+    }
+    let parsed: Option<Vec<protocol.McpGroup>> = try protocol.mcp_parse_discovery(reply.data)
+    let .Some(groups) = parsed else {
+        p.import.status = "error"
+        p.import.error = "discover-error"
+        p.revision += 1
+        return
+    }
+    p.import.groups = move groups
+    p.import.status = "success"
+    p.import.error = ""
+    p.revision += 1
+}
+
+priv fn server_page_finish_import_read(mut p: ServerPage, mut c: Connection) {
+    if p.import.read_token == 0 { return }
+    if p.import.read_epoch != c.epoch {
+        p.import.read_token = 0
+        p.import.read_epoch = 0
+        p.import.busy = false
+        p.import.pending_servers = []
+        return
+    }
+    let token = p.import.read_token
+    let reply_opt = c.receipt(token)
+    let .Some(reply) = reply_opt else { return }
+    p.import.read_token = 0
+    p.import.read_epoch = 0
+    if !reply.ok() {
+        p.import.busy = false
+        p.import.import_error = server_page_read_error(reply.error)
+        p.write_error = server_page_read_error(reply.error)
+        p.import.pending_servers = []
+        p.revision += 1
+        return
+    }
+    let existing_opt: Option<Vec<protocol.McpServer>> = if p.import.read_scope.is_empty() {
+        try protocol.mcp_read_servers(reply.data)
+    } else {
+        try protocol.mcp_project_servers(reply.data)
+    }
+    let .Some(existing) = existing_opt else {
+        p.import.busy = false
+        p.import.import_error = "invalid-response"
+        p.write_error = "invalid-response"
+        p.import.pending_servers = []
+        p.revision += 1
+        return
+    }
+    let new_servers = protocol.mcp_import_new(existing, p.import.pending_servers)
+    p.import.pending_servers = move new_servers
+    p.import.import_error = ""
+    if p.import.pending_servers.is_empty() {
+        p.import.busy = false
+    }
+    p.revision += 1
+}
+
+priv fn server_page_next_import_write(mut p: ServerPage, mut c: Connection) {
+    if p.import.pending_servers.is_empty() {
+        p.import.busy = false
+        return
+    }
+    let server_opt = p.import.pending_servers.try_remove(0)
+    let .Some(server) = server_opt else { p.import.busy = false; return }
+    let scope = p.import.read_scope.clone()
+    let body = protocol.mcp_command_upsert(server_page_scope(scope), server)
+    let started = server_page_start_write(mut p, mut c, ServerWriteIntent {
+        kind: "import", scope: scope.clone()
+    }, false, true, false, false, false, [], body)
+    if !started {
+        p.import.busy = false
+        p.import.import_error = p.write_error.clone()
+        p.import.pending_servers = []
+        p.revision += 1
+    }
+}

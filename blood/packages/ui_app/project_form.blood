@@ -1,0 +1,198 @@
+namespace ui_app
+
+pub enum ProjectFormAction {
+    Begin {page:state.ProjectFormPage}
+    Abort
+    Environments
+    SwitchRuntime
+    UseRuntime {index:u64}
+    Name {value:str}
+    Path {value:str}
+    CloneUrl {value:str}
+    ChangeSource {url:bool}
+    ToggleAccount
+    UseAccount {index:u64,revision:u64}
+    PickRepo {index:u64,revision:u64}
+    Filter {value:str}
+    ScrollRepos {offset:f32,revision:u64}
+    Browse {purpose:state.FolderPurpose}
+    Remove {index:u64}
+    Submit
+}
+
+pub fn Model.open_create_menu(mut s:Model) {
+    if s.connection.phase!=.Live || s.quick_drawing || s.project_form.submitted {return}
+    let expanded=s.navigation.expanded_overlay
+    s.close_navigation()
+    s.navigation.expanded_overlay=expanded
+    s.composer.menu=.Closed
+    s.clone_tabs=[poraui.Item {key:"github",label:"GitHub"},poraui.Item {key:"url",label:s.catalog.text("Clone URL").to_owned()}]
+    s.project_form.open(mut s.connection,s.surface==.Desktop && s.managed && !s.remote_session,s.platform)
+    s.add_project=true
+    s.invalid=false
+}
+
+/// The global Open Folder command bypasses the Add Project menu, even
+/// on the welcome screen. A browser can only browse its paired owner.
+fn Model.open_existing_folder(mut s:Model) {
+    if s.add_project || !s.connection.permits("project-command") {return}
+    s.open_create_menu()
+    if !s.add_project {return}
+    let _=s.project_form.begin(mut s.connection,.Existing,s.prefs)
+    s.update_create_menu()
+}
+
+fn Model.close_create_menu(mut s:Model) {
+    s.project_form.close(mut s.connection)
+    s.add_project=false
+}
+
+fn Model.track_add_project(mut s:Model,scene:ui.Scene<Msg>) {
+    if s.add_project {return}
+    let root=ui.Id.root().child("surface")
+    let shell=root.child("workspace")
+    for id in [root.child("rail").child("place").child("panel").child("sidebar").child("actions").child("add"),
+        shell.child("sidebar").child("actions").child("add"),
+        shell.child("sidebar").child("add"),shell.child("rail").child("add"),
+        root.child("welcome").child("stage").child("actions").child("add"),
+        shell.child("body").child("overview").child("add"),
+        shell.child("body").child("stage").child("target").child("add")] {
+        if scene.rect_of(id) is .Some(anchor) {s.project_anchor=anchor;return}
+    }
+}
+
+pub fn Model.create_action(mut s:Model,event:ProjectFormAction) {
+    if !s.add_project || !s.project_form.active() || s.project_form.submitted {return}
+    if event is .Abort {s.close_create_menu();return}
+    if event is .Environments && s.project_form.page==.Menu {
+        s.close_create_menu()
+        s.open_options("remoteServers",true)
+        return
+    }
+    if !s.project_form.available(s.connection) {return}
+    match event {
+        .Begin {page}=>{
+            if page==.Existing && s.project_form.local && s.wsls.live_for(s.connection) && !s.wsls.names.is_empty() {
+                s.project_form.selecting_runtime=true
+            } else {let _=s.project_form.begin(mut s.connection,page,s.prefs)}
+        }
+        .SwitchRuntime=>s.project_form.selecting_runtime=!s.project_form.selecting_runtime
+        .UseRuntime {index}=>{
+            if !s.project_form.local || !s.project_form.selecting_runtime || index>s.wsls.names.len() || (index>0 && !s.wsls.live_for(s.connection)) {return}
+            let choice=if index==0 {protocol.project_create_choice_native()}
+                else {protocol.project_create_choice_wsl(s.wsls.names[index-1])}
+            if s.project_form.page==.Menu {s.project_form.page=.Existing}
+            let _=s.project_form.change_runtime(mut s.connection,choice,s.prefs)
+        }
+        .Name {value}=>s.project_form.edit_name(value)
+        .Path {value}=>if s.project_form.page==.Existing {
+            s.project_form.parent=value.clone()
+            s.project_form.changed()
+        }
+        .CloneUrl {value}=>s.project_form.edit_url(value)
+        .ChangeSource {url}=>{
+            s.project_form.sources.mode(url)
+            s.project_form.selecting_account=false
+            s.project_form.changed()
+        }
+        .ToggleAccount=>s.project_form.selecting_account=!s.project_form.selecting_account
+        .UseAccount {index,revision}=>{
+            s.project_form.selecting_account=false
+            let _=s.project_form.sources.use_account(mut s.connection,index,revision)
+            s.project_form.changed()
+        }
+        .PickRepo {index,revision}=>s.project_form.pick_repository(index,revision)
+        .Filter {value}=>s.project_form.sources.filter(value)
+        .ScrollRepos {offset,revision}=>if s.project_form.sources.revision==revision && offset.is_finite() {
+            s.project_form.sources.offset=std.f32.max(0.0,offset)
+        }
+        .Browse {purpose}=>s.project_form.browse(mut s.connection,purpose)
+        .Remove {index}=>{
+            let _=s.project_form.members.try_remove(index)
+            s.project_form.changed()
+        }
+        .Submit=>{
+            if s.project_form.page==.Existing && s.project_form.local && !s.project_form.controller.error.is_empty() {
+                let choice=s.project_form.runtime.clone()
+                let _=s.project_form.change_runtime(mut s.connection,choice,s.prefs)
+            } else {let _=s.project_form.submit(mut s.connection,s.workspaces.filter.current(false).to_owned())}
+        }
+        _=>()
+    }
+    s.update_create_menu()
+}
+
+fn Model.create_folder_action(mut s:Model,event:TreePrefsAction) {
+    if !s.add_project || !s.project_form.browser.open || s.project_form.submitted {return}
+    if event is .CloseBrowser {s.close_create_menu();return}
+    if !s.project_form.available(s.connection) {return}
+    match event {
+        .Search {value}=>s.project_form.browser.search(value)
+        .UseFolder=>{
+            if s.project_form.parent.trim_view().is_empty() {
+                let .Some(path)=s.project_form.browser.selectable() else {return}
+                s.project_form.parent=move path
+                s.project_form.changed()
+            }
+            let _=s.project_form.submit(mut s.connection,s.workspaces.filter.current(false).to_owned())
+        }
+        .Retry=>{let _=s.project_form.browser.retry(mut s.connection)}
+        .Browse {path}=>{
+            if s.project_form.browser.browse(mut s.connection,path) {s.project_form.parent=""}
+        }
+        .OpenFirstMatch=>{if s.project_form.browser.open_first(mut s.connection) {s.project_form.parent=""}}
+        .GoUp=>{if s.project_form.browser.up(mut s.connection) {s.project_form.parent=""}}
+        .GoHome=>{if s.project_form.browser.home(mut s.connection) {s.project_form.parent=""}}
+        _=>()
+    }
+    s.update_create_menu()
+}
+
+pub fn Model.update_create_menu(mut s:Model) {
+    s.setup_read.update(mut s.connection)
+    if !s.add_project {return}
+    if s.project_form.page!=.Menu {s.navigation.expanded_overlay=false}
+    s.project_form.tick(mut s.connection)
+    if !s.project_form.active() {s.add_project=false;return}
+    let target=""
+    let refreshed=false
+    let events=s.project_form.controller.take_effects()
+    for event in events {
+        match event.kind {
+            .PickFolder=>if s.project_form.local && s.project_form.controller.picker_open {
+                s.project_form.parent=event.default_dir.clone()
+                s.project_form.browse(mut s.connection,.Existing)
+            }
+            .OpenDraft=>target=event.project_id.clone()
+            .AutoDetectSetup=>if s.project_form.local {s.setup_read.begin(mut s.connection,event.project_id)}
+            .SetLastUsedDir=>if s.project_form.local {
+                s.prefs.remember_project_dir(mut s.connection,event.runtime_key,event.dir)
+            }
+            .RefreshCatalog=>{
+                refreshed=true
+                let seq=s.connection.cursor
+                if (try s.connection.refresh_projects(seq)).is_err() {s.setup_read.failed=true}
+            }
+            .ToastDanger=>{
+                s.project_form.controller.error=event.message.clone()
+                s.project_form.submitted=false
+            }
+            _=>()
+        }
+    }
+    if !target.is_empty() || refreshed {
+        s.close_create_menu()
+        if !target.is_empty() && (s.connection.workspace.projects.any {p=>p.id==target}) {s.draft(target)}
+    }
+}
+
+/// Native control projections and the transparent browser DOM must agree
+/// on which rows are menu commands. Outside dismissal is a separate action.
+pub fn project_menu_command(id:ui.Id) -> bool {
+    let list=ui.Id.root().child("surface").child("project-menu").child("place").child("panel").child("choices")
+    if id==list.child("existing").child("item").child("action") {return true}
+    for key in ["new","clone","remote"] {
+        if id==list.child(key).child("action") {return true}
+    }
+    false
+}

@@ -1,0 +1,328 @@
+namespace state
+
+priv fn pr_write_same_review(s: PrWriteActions, job: PrWriteJob) -> bool {
+    let .Some(pr) = s.store.row(job.pr_key) else { return false }
+    pr.number == job.number && protocol.source_identity(pr.source) == job.source_id
+}
+
+priv fn pr_write_same_number(s: PrWriteActions, job: PrWriteJob) -> bool {
+    let .Some(pr) = s.store.row(job.pr_key) else { return false }
+    pr.number == job.number
+}
+
+// ---- Public action entry points ----
+
+pub fn PrWriteActions.handle_merge(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext,
+    method: str, admin: bool) -> bool {
+    pr_write_sync_owner(mut s, mut c)
+    let .Some(row) = s.store.row(ctx.pr_key) else { return false }
+    s.store.set_merge_method(method)
+    s.revision += 1
+    let row_version = s.store.row_version(ctx.pr_key)
+    let expected_head: Option<str> = if row.head_sha.is_empty() { .None } else { .Some(row.head_sha.clone()) }
+    let location = GitRefreshLocation.json(ctx.location)
+    let job = pr_write_begin(mut s, "merge", ctx)
+    let next = job.clone()
+    next.number = row.number
+    next.source = row.source.clone()
+    next.source_id = protocol.source_identity(row.source)
+    next.row_version = row_version
+    next.method = method.clone()
+    next.admin = admin
+    next.head = row.head_sha.clone()
+    let payload_opt: Option<str> = try protocol.pr_write_merge_payload(row.source, location, row.number, method, admin, expected_head)
+    let .Some(payload) = payload_opt else {
+        pr_write_merge_fail_immediately(mut s, next, "Invalid request")
+        return false
+    }
+    let operation = protocol.pr_write_merge_operation(row.source, expected_head)
+    let job2 = next.clone()
+    let issued = pr_write_issue(mut job2, mut c, operation, payload, "merge-send")
+    if !issued {
+        let error=if c.phase==.Live && c.can_call(operation) {"Invalid request"} else {"Permission denied"}
+        pr_write_merge_fail_immediately(mut s, next, error)
+        return false
+    }
+    s.jobs.push(job2)
+    true
+}
+
+priv fn pr_write_merge_fail_immediately(mut s: PrWriteActions, job: PrWriteJob, message: str) {
+    if pr_write_row_current(s, job) {
+        let can_bypass = !job.admin && protocol.pr_write_admin_merge_allowed(job.source) &&
+            protocol.pr_write_admin_bypass_message(message)
+        if can_bypass {
+            let action = PrWriteNoticeAction {
+                kind: "admin-merge-retry", label: "Retry with admin", method: job.method.clone(),
+                pr_key: job.pr_key.clone(), expected_row: job.row_version, owner: pr_write_owner_tag(s)
+            }
+            pr_write_notice(mut s, "danger", message, "Branch protection rules blocked this merge.", .Some(action), true)
+        } else {
+            pr_write_danger(mut s, message)
+        }
+    }
+    pr_write_finish(mut s, job.generation)
+}
+
+pub fn PrWriteActions.handle_close(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext) -> bool {
+    pr_write_start_state_change(mut s, mut c, ctx, "close")
+}
+
+pub fn PrWriteActions.handle_reopen(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext) -> bool {
+    pr_write_start_state_change(mut s, mut c, ctx, "reopen")
+}
+
+pub fn PrWriteActions.handle_draft(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext) -> bool {
+    pr_write_start_state_change(mut s, mut c, ctx, "draft")
+}
+
+priv fn pr_write_start_state_change(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext, kind: str) -> bool {
+    pr_write_sync_owner(mut s, mut c)
+    let .Some(row) = s.store.row(ctx.pr_key) else { return false }
+    if kind == "draft" {
+        let .Some(src) = row.source else { return false }
+        if src.account is .None || !src.capabilities.convert_to_draft { return false }
+    }
+    let operation = protocol.state_operation(row.source, kind)
+    let payload_opt: Option<str> = try protocol.state_payload(row.source, GitRefreshLocation.json(ctx.location), row.number)
+    let .Some(payload) = payload_opt else {
+        pr_write_danger(mut s, "Invalid request")
+        return false
+    }
+    let row_version = s.store.row_version(ctx.pr_key)
+    let job = pr_write_begin(mut s, kind, ctx)
+    job.number = row.number
+    job.source = row.source.clone()
+    job.source_id = protocol.source_identity(row.source)
+    job.row_version = row_version
+    job.previous = .Some(row.clone())
+    let optimistic = row.clone()
+    if kind == "close" { optimistic.state = "closed" }
+    else if kind == "reopen" { optimistic.state = "open" }
+    else if kind == "draft" { optimistic.state = "draft"; optimistic.is_draft = true }
+    job.optimistic_version = s.store.set_row(ctx.pr_key, optimistic)
+    let issued = pr_write_issue(mut job, mut c, operation, payload, "state-send")
+    if !issued {
+        if pr_write_same_review(s, job) {
+            if job.previous is .Some(previous) {
+                let _ = s.store.set_row(ctx.pr_key, previous)
+            }
+            pr_write_danger(mut s, "Permission denied")
+        }
+        pr_write_finish(mut s, job.generation)
+        return false
+    }
+    s.jobs.push(job)
+    true
+}
+
+pub fn PrWriteActions.handle_ready(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext) -> bool {
+    pr_write_sync_owner(mut s, mut c)
+    let .Some(row) = s.store.row(ctx.pr_key) else { return false }
+    let operation = protocol.state_operation(row.source, "ready")
+    let payload_opt: Option<str> = try protocol.state_payload(row.source, GitRefreshLocation.json(ctx.location), row.number)
+    let .Some(payload) = payload_opt else {
+        pr_write_danger(mut s, "Invalid request")
+        return false
+    }
+    let job = pr_write_begin(mut s, "ready", ctx)
+    job.number = row.number
+    job.source = row.source.clone()
+    job.source_id = protocol.source_identity(row.source)
+    job.row_version = s.store.row_version(ctx.pr_key)
+    let issued = pr_write_issue(mut job, mut c, operation, payload, "ready-send")
+    if !issued {
+        if pr_write_row_current(s, job) { pr_write_danger(mut s, "Permission denied") }
+        pr_write_finish(mut s, job.generation)
+        return false
+    }
+    s.jobs.push(job)
+    true
+}
+
+pub fn PrWriteActions.handle_update_branch(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext,
+    rebase: bool) -> bool {
+    pr_write_sync_owner(mut s, mut c)
+    let .Some(row) = s.store.row(ctx.pr_key) else { return false }
+    let operation = protocol.update_branch_operation(row.source)
+    let payload_opt: Option<str> = try protocol.update_branch_payload(row.source,
+        GitRefreshLocation.json(ctx.location), row.number, rebase)
+    let .Some(payload) = payload_opt else {
+        pr_write_danger(mut s, "Invalid request")
+        return false
+    }
+    let job = pr_write_begin(mut s, "update", ctx)
+    job.number = row.number
+    job.source = row.source.clone()
+    job.source_id = protocol.source_identity(row.source)
+    job.row_version = s.store.row_version(ctx.pr_key)
+    job.rebase = rebase
+    let issued = pr_write_issue(mut job, mut c, operation, payload, "update-send")
+    if !issued {
+        if pr_write_row_current(s, job) { pr_write_danger(mut s, "Permission denied") }
+        pr_write_finish(mut s, job.generation)
+        return false
+    }
+    s.jobs.push(job)
+    true
+}
+
+pub fn PrWriteActions.handle_edit(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext,
+    input: protocol.PrWriteEditInput) -> bool {
+    pr_write_sync_owner(mut s, mut c)
+    let .Some(row) = s.store.row(ctx.pr_key) else { return false }
+    if !protocol.pr_write_edit_allowed(row.source) { return false }
+    if !protocol.pr_write_edit_has_change(input) { return false }
+    let operation = protocol.read_operation(row.source, "details")
+    let payload_opt: Option<str> = try protocol.read_payload(row.source,
+        GitRefreshLocation.json(ctx.location), row.number)
+    let job = pr_write_begin(mut s, "edit", ctx)
+    job.number = row.number
+    job.source = row.source.clone()
+    job.source_id = protocol.source_identity(row.source)
+    job.row_version = s.store.row_version(ctx.pr_key)
+    if input.title is .Some(value) {
+        job.title_changed = true
+        job.title_value = value.clone()
+    }
+    if input.body is .Some(value) {
+        job.body_changed = true
+        job.body_value = value.clone()
+    }
+    if input.expected_body is .Some(value) {
+        job.has_expected_body = true
+        job.expected_body = value.clone()
+    }
+    let .Some(payload) = payload_opt else {
+        pr_write_edit_finish(mut s, job, false)
+        pr_write_finish(mut s, job.generation)
+        return false
+    }
+    let issued = pr_write_issue(mut job, mut c, operation, payload, "edit-read")
+    if !issued {
+        if pr_write_same_review(s, job) { pr_write_danger(mut s, "Permission denied") }
+        pr_write_edit_finish(mut s, job, false)
+        pr_write_finish(mut s, job.generation)
+        return false
+    }
+    s.jobs.push(job)
+    true
+}
+
+pub fn PrWriteActions.handle_enqueue(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext) -> bool {
+    pr_write_start_queue(mut s, mut c, ctx, "enqueue")
+}
+
+pub fn PrWriteActions.handle_dequeue(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext) -> bool {
+    pr_write_start_queue(mut s, mut c, ctx, "dequeue")
+}
+
+priv fn pr_write_start_queue(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext, kind: str) -> bool {
+    pr_write_sync_owner(mut s, mut c)
+    let .Some(row) = s.store.row(ctx.pr_key) else { return false }
+    let action = protocol.PrFlowThreadControlAction { kind: kind.clone() }
+    let operation = protocol.pr_flow_thread_control_operation(row.source, action, row.head_sha)
+    let payload_opt: Option<str> = try protocol.pr_flow_thread_control_payload(row.source,
+        GitRefreshLocation.json(ctx.location), row.number, action, row.head_sha)
+    let .Some(payload) = payload_opt else {
+        pr_write_danger(mut s, "Invalid request")
+        return false
+    }
+    let job = pr_write_begin(mut s, kind, ctx)
+    job.number = row.number
+    job.source = row.source.clone()
+    job.source_id = protocol.source_identity(row.source)
+    job.row_version = s.store.row_version(ctx.pr_key)
+    job.head = row.head_sha.clone()
+    let issued = pr_write_issue(mut job, mut c, operation, payload, "queue-send")
+    if !issued {
+        if pr_write_row_current(s, job) { pr_write_danger(mut s, "Permission denied") }
+        pr_write_finish(mut s, job.generation)
+        return false
+    }
+    s.jobs.push(job)
+    true
+}
+
+pub fn PrWriteActions.handle_link_stack(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext) -> bool {
+    pr_write_sync_owner(mut s, mut c)
+    let .Some(row) = s.store.row(ctx.pr_key) else { return false }
+    let payload_opt: Option<str> = try protocol.pr_flow_stack_payload(row.source,
+        GitRefreshLocation.json(ctx.location), row.number)
+    let .Some(payload) = payload_opt else {
+        pr_write_danger(mut s, "Invalid request")
+        return false
+    }
+    let job = pr_write_begin(mut s, "link-stack", ctx)
+    job.number = row.number
+    job.source = row.source.clone()
+    job.source_id = protocol.source_identity(row.source)
+    job.row_version = s.store.row_version(ctx.pr_key)
+    let issued = pr_write_issue(mut job, mut c, "forgeLinkPrStack", payload, "link-stack-send")
+    if !issued {
+        if pr_write_row_current(s, job) { pr_write_danger(mut s, "Permission denied") }
+        pr_write_finish(mut s, job.generation)
+        return false
+    }
+    s.jobs.push(job)
+    true
+}
+
+pub fn PrWriteActions.handle_restack(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext,
+    pins: Vec<protocol.PrFlowStackPin>, target_base: str) -> bool {
+    pr_write_sync_owner(mut s, mut c)
+    let .Some(row) = s.store.row(ctx.pr_key) else { return false }
+    let payload_opt: Option<str> = try protocol.pr_flow_restack_payload(row.source,
+        GitRefreshLocation.json(ctx.location), row.number, pins, target_base)
+    let .Some(payload) = payload_opt else {
+        pr_write_danger(mut s, "Invalid request")
+        return false
+    }
+    let job = pr_write_begin(mut s, "restack", ctx)
+    job.number = row.number
+    job.source = row.source.clone()
+    job.source_id = protocol.source_identity(row.source)
+    job.row_version = s.store.row_version(ctx.pr_key)
+    job.pins = pins.clone()
+    job.target_base = target_base.clone()
+    let issued = pr_write_issue(mut job, mut c, "forgeRestackPr", payload, "restack-send")
+    if !issued {
+        if pr_write_same_number(s, job) { pr_write_danger(mut s, "Permission denied") }
+        if pr_write_restack_follow(mut s, mut c, mut job) {
+            s.jobs.push(job)
+            return true
+        }
+        pr_write_finish(mut s, job.generation)
+        return false
+    }
+    s.jobs.push(job)
+    true
+}
+
+pub fn PrWriteActions.handle_merge_stack(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext,
+    pins: Vec<protocol.PrFlowStackPin>, method: str, stack_number: Option<u64>) -> bool {
+    pr_write_sync_owner(mut s, mut c)
+    let .Some(row) = s.store.row(ctx.pr_key) else { return false }
+    let payload_opt: Option<str> = try protocol.pr_flow_merge_stack_payload(row.source,
+        GitRefreshLocation.json(ctx.location), row.number, pins, method, stack_number)
+    let .Some(payload) = payload_opt else {
+        pr_write_danger(mut s, "Invalid request")
+        return false
+    }
+    let job = pr_write_begin(mut s, "merge-stack", ctx)
+    job.number = row.number
+    job.source = row.source.clone()
+    job.source_id = protocol.source_identity(row.source)
+    job.row_version = s.store.row_version(ctx.pr_key)
+    job.pins = pins.clone()
+    job.method = method.clone()
+    job.stack_number = stack_number
+    let issued = pr_write_issue(mut job, mut c, "forgeMergePrStack", payload, "merge-stack-send")
+    if !issued {
+        if pr_write_row_current(s, job) { pr_write_danger(mut s, "Permission denied") }
+        pr_write_finish(mut s, job.generation)
+        return false
+    }
+    s.jobs.push(job)
+    true
+}

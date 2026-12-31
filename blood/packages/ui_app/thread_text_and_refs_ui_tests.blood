@@ -1,0 +1,24 @@
+/// Live UI-boundary integration test for reverted prompt restoration,
+/// notes preview extraction, internal Markdown path reference URLs, and user
+/// prompt preview formatting mounted on `TranscriptRuntimeUi`.
+namespace ui_app
+
+test "transcript runtime wires reverted prompt draft restore, notes preview, path ref urls, and prompt preview" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let restored = m.transcript_reverted_prompt_to_draft([
+        state.RevertedContentBlock { kind: "text", text: "Check " },
+        state.RevertedContentBlock { kind: "file", path: "src/index.ts", source: "mention" },
+    ], [])
+    assert restored.segments.len() == 2 && restored.attachments.is_empty()
+
+    let line = m.transcript_first_notes_line(r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"First note"}]}]}"#)
+    assert line == .Some("First note")
+
+    let url = m.transcript_path_ref_url(state.ProjectPathRef { kind: "file", path: "/tmp/a:b", line: .Some(5) })
+    assert m.transcript_parse_path_ref_url(url) == .Some(state.ProjectPathRef { kind: "file", path: "/tmp/a:b", line: .Some(5) })
+
+    let prev = m.transcript_user_prompt_preview([
+        state.RevertedContentBlock { kind: "text", text: "  Run\nchecks  " }
+    ])
+    assert prev == .Some("Run checks")
+}

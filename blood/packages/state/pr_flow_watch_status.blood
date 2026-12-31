@@ -1,0 +1,106 @@
+/// Watch status event projection into the cached pull-request snapshots.
+/// Keeps worktree, branch-name and checked-out project rows in step while
+/// never replacing a cached row that already holds a newer pull request.
+namespace state
+
+pub struct PrFlowSyncThread {
+    pub project_id: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub pr_number: u64 = 0
+}
+
+pub struct PrFlowWatchStatusEvent {
+    pub project_id: str = ""
+    pub pr_number: u64 = 0
+    pub head_branch: str = ""
+    pub worktree_path: str = ""
+    pub pr: protocol.PrData = protocol.PrData {}
+    pub details: Option<protocol.Details> = .None
+}
+
+pub struct PrFlowWatchSyncStore {
+    pub pr_data: std.OrderedMap<str, protocol.PrData> = std.OrderedMap.new<str, protocol.PrData>()
+    pub pr_details: std.OrderedMap<str, protocol.Details> = std.OrderedMap.new<str, protocol.Details>()
+    pub branch_by_project: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub threads: Vec<PrFlowSyncThread> = []
+    pub revision: u64 = 0
+}
+
+pub fn pr_flow_branch_pr_key(project_id: str) -> str {
+    "__branch:$project_id"
+}
+
+pub fn PrFlowWatchSyncStore.set_status(mut s: PrFlowWatchSyncStore, project_id: str, branch: str) {
+    let _ = s.branch_by_project.insert(project_id.clone(), branch.clone())
+    s.revision += 1
+}
+
+pub fn PrFlowWatchSyncStore.set_pr_data(mut s: PrFlowWatchSyncStore, key: str, pr: protocol.PrData) {
+    let _ = s.pr_data.insert(key.clone(), pr.clone())
+    s.revision += 1
+}
+
+pub fn PrFlowWatchSyncStore.set_details(mut s: PrFlowWatchSyncStore, key: str, details: protocol.Details) {
+    let _ = s.pr_details.insert(key.clone(), details.clone())
+    s.revision += 1
+}
+
+pub fn PrFlowWatchSyncStore.add_thread(mut s: PrFlowWatchSyncStore, thread: PrFlowSyncThread) {
+    s.threads.push(thread.clone())
+    s.revision += 1
+}
+
+pub fn PrFlowWatchSyncStore.get_pr(s: PrFlowWatchSyncStore, key: str) -> Option<protocol.PrData> {
+    let view = s.pr_data.get_view(key)
+    let .Some(value) = view else { return .None }
+    .Some(value.to_owned())
+}
+
+pub fn PrFlowWatchSyncStore.get_details(s: PrFlowWatchSyncStore, key: str) -> Option<protocol.Details> {
+    let view = s.pr_details.get_view(key)
+    let .Some(value) = view else { return .None }
+    .Some(value.to_owned())
+}
+
+pub fn pr_flow_watch_status_keys(event: PrFlowWatchStatusEvent, status_branch: str,
+    threads: Vec<PrFlowSyncThread>) -> Vec<str> {
+    let keys: Vec<str> = [protocol.branch_pr_key(event.project_id, event.head_branch)]
+    if !event.worktree_path.is_empty() {
+        if !keys.contains(event.worktree_path.clone()) { keys.push(event.worktree_path.clone()) }
+    }
+    if !status_branch.is_empty() && status_branch == event.head_branch {
+        let branch_key = pr_flow_branch_pr_key(event.project_id)
+        if !keys.contains(branch_key.clone()) { keys.push(branch_key) }
+    }
+    for thread in threads {
+        if thread.project_id != event.project_id { continue }
+        if thread.worktree_path.is_empty() { continue }
+        if thread.worktree_branch == event.head_branch || thread.pr_number == event.pr_number {
+            if !keys.contains(thread.worktree_path.clone()) { keys.push(thread.worktree_path.clone()) }
+        }
+    }
+    move keys
+}
+
+pub fn PrFlowWatchSyncStore.apply(mut s: PrFlowWatchSyncStore, event: PrFlowWatchStatusEvent) {
+    let mut_branch = ""
+    let branch_view = s.branch_by_project.get_view(event.project_id.clone())
+    if branch_view is .Some(value) { mut_branch = value.to_owned().clone() }
+    let keys = pr_flow_watch_status_keys(event, mut_branch, s.threads)
+    let mut_changed = false
+    for key in keys {
+        let existing = s.pr_data.get_view(key.clone())
+        if existing is .Some(cached) {
+            if cached.number != event.pr_number { continue }
+        }
+        let _ = s.pr_data.insert(key.clone(), event.pr.clone())
+        mut_changed = true
+    }
+    if event.details is .Some(details) {
+        let detail_key = "${event.project_id}#${event.pr_number}"
+        let _ = s.pr_details.insert(detail_key.clone(), details.clone())
+        mut_changed = true
+    }
+    if mut_changed { s.revision += 1 }
+}

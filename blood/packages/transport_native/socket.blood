@@ -1,0 +1,120 @@
+/// One authenticated stream per connection. Keep surplus bytes from the
+/// upgrade read: hostd can send ready in the same packet as the 101.
+namespace transport_native
+
+pub struct Socket {
+    priv stream: Stream
+    priv reader: Input
+    priv fragment: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv fragmented: bool = false
+}
+
+priv fn expected_accept(key: str) -> str needs { Network } fails { Failure } {
+    let source = "${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    let digest = [0u8; 20]
+    if Network.ws_digest(source, mut digest) != 1 { fail .Invalid }
+    std.enc.base64_str(digest, .Standard)
+}
+
+pub fn Socket.open(req: protocol.Request) -> Socket needs { Network, std.sys.Clock } fails { Failure } {
+    let target = protocol.address(req.endpoint) catch { protocol.InvalidLink { .. } => fail .Address }
+    let path = "${target.prefix}${req.path}"
+    if !req.path.starts_with("/ws?ticket=") || !protocol.valid_path(path) || !req.bearer.is_empty() {
+        fail .Address
+    }
+    let nonce = [0u8; 16]
+    random(mut nonce)?
+    let key = std.enc.base64_str(nonce, .Standard)
+    let request = "GET $path HTTP/1.1\r\nHost: ${target.authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\nx-poracode-protocol-version: ${protocol.VERSION}\r\n\r\n"
+    let stream = connect(target, req.pin)?
+    errdefer { Stream.close(move stream) }
+    stream.write(request)?
+    let input = Input { deadline: std.sys.Clock.now() + 15000000000 }
+    let response = read_head(mut input, mut stream)?
+    if response.status != 101 || !response.upgrade || !response.connection_upgrade ||
+        response.accept != expected_accept(key)? || response.chunked || response.length.is_some() {
+        fail .Invalid
+    }
+    input.deadline = 0
+    Socket { stream: move stream, reader: move input }
+}
+
+pub fn Socket.close(move ws: Socket) needs { Network } {
+    let Socket { stream, .. } = move ws
+    Stream.close(move stream)
+}
+
+pub fn Socket.version(ws: Socket) -> u32 needs { Network } { ws.stream.version() }
+pub fn Socket.fingerprint(ws: Socket) -> str needs { Network } { ws.stream.fingerprint() }
+
+priv fn control_frame(mut s: Stream, opcode: u8, data: [u8]) needs { Network } fails { Failure } {
+    if data.len() > 16777216 || (opcode >= 8 && data.len() > 125) { fail .Limit }
+    let mask = [0u8; 4]
+    random(mut mask)?
+    let frame = std.bytes.Bytes.with_capacity(14 + data.len())
+    frame.push_byte(128 | opcode)
+    if data.len() <= 125 {
+        frame.push_byte(128 | data.len().to_u8())
+    } else if data.len() <= 65535 {
+        frame.push_byte(254)
+        frame.push_u16_be(data.len().to_u16())
+    } else {
+        frame.push_byte(255)
+        frame.push_u64_be(data.len())
+    }
+    frame.push_bytes(mask)
+    for i in 0..data.len() { frame.push_byte(data[i] ^ mask[i % 4]) }
+    s.write(frame.view_of())?
+}
+
+pub fn Socket.send(mut ws: Socket, text: str) needs { Network } fails { Failure } {
+    control_frame(mut ws.stream, 1, text)?
+}
+
+priv fn frame_length(mut ws: Socket, small: u8) -> u64 needs { Network, std.sys.Clock } fails { Failure } {
+    if small < 126 { return small.to_u64() }
+    let n = 0u64
+    let size = if small == 126 { 2u64 } else { 8u64 }
+    for _i in 0..size {
+        n = n * 256 + read_byte(mut ws.reader, mut ws.stream)?.to_u64()
+        if n > 16777216 { fail .Limit }
+    }
+    if n < 126 || (size == 8 && n <= 65535) { fail .Invalid }
+    n
+}
+
+pub fn Socket.receive(mut ws: Socket, timeout_ms: u32) -> str needs { Network, std.sys.Clock } fails { Failure } {
+    ws.reader.deadline = if timeout_ms == 0 { 0u64 } else { std.sys.Clock.now() + timeout_ms.to_u64() * 1000000 }
+    loop {
+        let first = read_byte(mut ws.reader, mut ws.stream)?
+        if ws.reader.deadline == 0 { ws.reader.deadline = std.sys.Clock.now() + 15000000000 }
+        let second = read_byte(mut ws.reader, mut ws.stream)?
+        let opcode = first & 15
+        let final_frame = (first & 128) != 0
+        if (first & 112) != 0 || (second & 128) != 0 { fail .Invalid }
+        let len = frame_length(mut ws, second)?
+        if opcode >= 8 {
+            if len > 125 || !final_frame { fail .Invalid }
+            let payload = std.bytes.Bytes.new()
+            read_count(mut ws.reader, mut ws.stream, mut payload, len)?
+            if opcode == 8 {
+                if len == 1 { fail .Invalid }
+                control_frame(mut ws.stream, 8, payload.view_of())?
+                fail .Closed
+            }
+            if opcode == 9 { control_frame(mut ws.stream, 10, payload.view_of())? }
+            else if opcode != 10 { fail .Invalid }
+            if timeout_ms == 0 && !ws.fragmented { ws.reader.deadline = 0 }
+            continue
+        }
+        if (opcode != 0 && opcode != 1) || (opcode == 0) != ws.fragmented { fail .Invalid }
+        if ws.fragment.len() + len > 16777216 { fail .Limit }
+        read_count(mut ws.reader, mut ws.stream, mut ws.fragment, len)?
+        ws.fragmented = !final_frame
+        if final_frame {
+            let text = ws.fragment.to_str() catch { std.Malformed { .. } => fail .Invalid }
+            ws.fragment.clear()
+            return move text
+        }
+    }
+}

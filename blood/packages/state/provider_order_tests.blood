@@ -1,0 +1,42 @@
+namespace state
+
+test "client-provider-order: explicit profile identities, stable base grouping, duplicate pins and unranked entries" {
+    let json = provide { std.sys.Host } { read_case("client-provider-order")? }
+    // This compatibility oracle is test input only. The client itself has no
+    // dependency on the registered adapters of another client or machine.
+    let registry = provide { std.sys.Host } {
+        std.sys.Fs.read_text("../ios/App/App/Features/ProviderUI/ProviderUIRegistry.json")?
+    }
+    let descriptors = std.json.Cursor.new(registry).field("providers")?
+    let defaults = std.OrderedMap.new<str,u64>()
+    while descriptors.next_field()? is .Some(field) {
+        defaults.insert(field.key_str()?,field.value.field("order")?.as_u64()?)
+    }
+    let root = std.json.Cursor.new(json)
+    assert root.field("version")?.as_u64()? == 1
+    let list = root.field("cases")?
+    let n = 0u64
+    while list.next_elem()? is .Some(row) {
+        let names = row.field("providers")?.decode<Vec<str>>()?
+        let order = row.field("order")?.decode<Vec<str>>()?
+        let sorted = provider_order(names,order,defaults)
+        let actual: Vec<str> = []
+        for i in sorted { actual.push(names[i].clone()) }
+        assert actual == row.field("expected")?.decode<Vec<str>>()?
+        n += 1
+    }
+    assert n == 6
+}
+
+test "provider discovery order remains host-local and utility ranking never controls the picker order" {
+    let agents: Vec<Agent> = []
+    for (name,rank) in [("custom",30u64),("custom:work",30u64),("other",10u64)] {
+        let raw = "{\"kind\":\"$name\",\"label\":\"Sample\",\"installed\":true,\"capabilities\":{\"utilityRank\":${100 - rank},\"modelPickerRank\":$rank}}"
+        agents.push(agent(std.json.Cursor.new(raw))?)
+    }
+    assert ordered_agents(agents,[]) == [2u64,0,1]
+    assert ordered_agents(agents,["custom:work","custom:work"]) == [1u64,2,0]
+    for item in mut agents { item.rank = .None }
+    assert ordered_agents(agents,[]) == [0u64,1,2]
+    assert base_identity(":opaque") == ":opaque"
+}

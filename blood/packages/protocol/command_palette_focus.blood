@@ -1,0 +1,229 @@
+/// Focus, suggestion-trigger and insertion effects for the slash-command
+/// palette. Pure text/caret and key-descriptor transitions; no DOM or UI types.
+namespace protocol
+
+@derive(Copy, Eq)
+pub enum CommandPaletteKey { ArrowDown, ArrowUp, Enter, Tab, Space, Escape, Other }
+
+@derive(Copy, Eq)
+pub struct CommandPaletteKeyInput {
+    pub key: CommandPaletteKey = .Other
+    pub shift: bool = false
+    pub ctrl: bool = false
+    pub meta: bool = false
+    pub alt: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum CommandPaletteKeyEffect {
+    Ignore
+    MoveActive { index: u64 }
+    Accept { index: u64 }
+    Dismiss
+}
+
+pub struct CommandPaletteInvocation {
+    pub text: str = ""
+    pub caret_unit: u64 = 0
+    pub start_unit: u64 = 0
+    pub end_unit: u64 = 0
+    pub chip_text: str = ""
+    pub prompt_token: str = ""
+    pub skill: Option<PromptSegment> = .None
+}
+
+priv struct PaletteTrigger {
+    start_byte: u64 = 0
+    start_unit: u64 = 0
+    end_byte: u64 = 0
+    query: str = ""
+}
+
+pub fn command_palette_key_from_name(name: str) -> CommandPaletteKey {
+    match name {
+        "ArrowDown" => .ArrowDown
+        "ArrowUp" => .ArrowUp
+        "Enter" => .Enter
+        "Tab" => .Tab
+        " " => .Space
+        "Space" => .Space
+        "Escape" => .Escape
+        _ => .Other
+    }
+}
+
+/// Mirror the editor trigger scan over one text node: `@`/`$` open after start
+/// of the node or whitespace, `/` only at the editor start; a whitespace or
+/// trigger scan stops backward searching.
+priv fn pal_trigger(text: str, caret: u64, trigger_cp: u32, at_editor_start: bool,
+    collapsed: bool) -> Option<PaletteTrigger> {
+    if !collapsed { return .None }
+    let .Some(caret_byte) = byte_offset(text, caret) else { return .None }
+    // Keep only the most recent eligible delimiter. This scans the
+    // selected prefix once and never builds per-codepoint vectors.
+    let start_byte = 0u64
+    let start_unit = 0u64
+    let query_start = 0u64
+    let pos = 0u64
+    let unit = 0u64
+    let boundary = true
+    while pos < caret_byte {
+        let decoded = std.text.decode_char(text, pos)
+        let space = js_space(decoded.c)
+        if decoded.c == trigger_cp {
+            let eligible = if trigger_cp == 47u32 {pos == 0 && at_editor_start} else {boundary}
+            start_byte = pos
+            start_unit = unit
+            query_start = if eligible {pos + decoded.len} else {0u64}
+        } else if space {
+            query_start = 0
+        }
+        boundary = space
+        pos += decoded.len
+        unit += if decoded.c > 65535 {2u64} else {1u64}
+    }
+    if query_start == 0 {return .None}
+    .Some(PaletteTrigger {
+        start_byte,
+        start_unit,
+        end_byte: caret_byte,
+        query: text[query_start..caret_byte].clone()
+    })
+}
+
+/// The active slash query for the composer selection: an active `@` mention
+/// suppresses suggestions, `$` queries keep their prefix, and `/` opens only
+/// at the editor start.
+pub fn command_palette_slash_query(text: str, caret: u64, at_editor_start: bool,
+    collapsed: bool) -> Option<str> {
+    if !collapsed { return .None }
+    if pal_trigger(text, caret, 64u32, at_editor_start, collapsed) is .Some(_) {
+        return .None
+    }
+    if pal_trigger(text, caret, 36u32, at_editor_start, collapsed) is .Some(found) {
+        let out = "$"
+        out.push(found.query)
+        return .Some(out)
+    }
+    if pal_trigger(text, caret, 47u32, at_editor_start, collapsed) is .Some(found) {
+        return .Some(found.query.clone())
+    }
+    .None
+}
+
+/// First command matching the typed command name or display name after
+/// stripping one leading dollar sign.
+pub fn command_palette_exact_index(commands: [SlashCommand], query: Option<str>) -> Option<u64> {
+    let raw = if query is .Some(value) { value.clone() } else { "" }
+    let trimmed = if raw.starts_with("$") { raw[1..raw.len()].clone() } else { raw.clone() }
+    let typed = std.text.lower(trimmed)
+    for i in 0..commands.len() {
+        let command = commands[i].clone()
+        let display = std.text.lower(slash_command_display_id(command))
+        let id = std.text.lower(command.id)
+        if display == typed || id == typed { return .Some(i) }
+    }
+    .None
+}
+
+pub fn command_palette_clamp_active(active: u64, count: u64) -> u64 {
+    if count == 0 { return 0 }
+    if active >= count { return count - 1 }
+    active
+}
+
+pub fn command_palette_query_changed(previous: Option<str>, next: Option<str>) -> bool {
+    if previous is .Some(left) {
+        if next is .Some(right) { return left != right }
+        return true
+    }
+    if next is .Some(_) { return true }
+    false
+}
+
+pub fn command_palette_active_after_query(previous: Option<str>, next: Option<str>, active: u64) -> u64 {
+    if command_palette_query_changed(previous, next) { return 0 }
+    active
+}
+
+/// Pure keyboard effect: arrows wrap over visible commands, Enter/Tab accept
+/// the selected item (without Shift), Space accepts an exact name match without
+/// modifiers, and Escape dismisses the palette.
+pub fn command_palette_key_effect(input: CommandPaletteKeyInput, query: Option<str>,
+    active_index: u64, commands: [SlashCommand]) -> CommandPaletteKeyEffect {
+    let count = commands.len()
+    if input.key == .ArrowDown {
+        if count == 0 { return .Ignore }
+        let next = ((active_index % count) + 1) % count
+        return .MoveActive { index: next }
+    }
+    if input.key == .ArrowUp {
+        if count == 0 { return .Ignore }
+        let current = active_index % count
+        let previous = if current == 0 { count - 1 } else { current - 1 }
+        return .MoveActive { index: previous }
+    }
+    if (input.key == .Enter || input.key == .Tab) && !input.shift {
+        if active_index < count { return .Accept { index: active_index } }
+    }
+    if input.key == .Space && !input.shift && !input.ctrl && !input.meta && !input.alt {
+        let exact = command_palette_exact_index(commands, query)
+        if exact is .Some(index) { return .Accept { index: index } }
+    }
+    if input.key == .Escape { return .Dismiss }
+    .Ignore
+}
+
+/// Visual text of the inserted command chip: plain commands show `/id`, skill
+/// and plugin chips show their short or plugin display name.
+priv fn pal_command_chip_text(command: SlashCommand) -> str {
+    let plugin_name = if command.plugin_name is .Some(value) { value.clone() } else { "" }
+    let plugin_id = if command.plugin_id is .Some(value) { value.clone() } else { "" }
+    let skill_name = if command.skill_name is .Some(value) { value.clone() } else { "" }
+    let prefix = "/"
+    if !plugin_name.is_empty() && !plugin_id.is_empty() { prefix = "" }
+    else if !skill_name.is_empty() { prefix = "" }
+    else if command.id == "goal" { prefix = "" }
+    let name = if !plugin_name.is_empty() { plugin_name.clone() }
+        else if !skill_name.is_empty() { skill_name.clone() }
+        else { command.id.clone() }
+    let out = prefix.clone()
+    out.push(name)
+    move out
+}
+
+/// Replace the active trigger range with the command chip and trailing space.
+/// Complete skill metadata serializes to the skill invocation token; incomplete
+/// skill descriptors serialize as their literal `/wire-id` token.
+pub fn command_palette_invoke_effect(text: str, caret: u64, at_editor_start: bool,
+    collapsed: bool, command: SlashCommand) -> Option<CommandPaletteInvocation> {
+    let found: Option<PaletteTrigger> = .None
+    if pal_trigger(text, caret, 36u32, at_editor_start, collapsed) is .Some(value) {
+        found = .Some(value)
+    } else if pal_trigger(text, caret, 47u32, at_editor_start, collapsed) is .Some(value) {
+        found = .Some(value)
+    }
+    let .Some(trigger) = found else { return .None }
+    let chip_text = pal_command_chip_text(command)
+    let token_skill = command_palette_skill_segment(command)
+    let prompt_token = if token_skill is .Some(segment) {
+        segment.invocation.clone()
+    } else {
+        "/${command.id}"
+    }
+    let skill = command_palette_skill_segment(command)
+    let out = text[0..trigger.start_byte].clone()
+    out.push(chip_text)
+    out.push(" ")
+    out.push(text[trigger.end_byte..text.len()].clone())
+    let caret_unit = trigger.start_unit + utf16_len(chip_text) + 1
+    .Some(CommandPaletteInvocation {
+        text: move out,
+        caret_unit: caret_unit,
+        start_unit: trigger.start_unit,
+        end_unit: caret,
+        chip_text: chip_text,
+        prompt_token: prompt_token,
+        skill: skill
+    })
+}

@@ -1,0 +1,160 @@
+namespace state
+
+priv fn tph_task(id: str, description: str, started: Option<f64>) -> protocol.Task {
+    protocol.Task {
+        task_id: id.clone(), kind: "command", description: description.clone()
+        started_at: started
+    }
+}
+
+priv fn tph_ended(id: str, description: str, started: Option<f64>) -> TaskProgressEndedEntry {
+    TaskProgressEndedEntry { task: tph_task(id, description, started), ended_by: "completed" }
+}
+
+priv fn tph_ids(s: TaskProgress, thread: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for entry in task_progress_finished_for_thread(s, thread) { out.push(entry.task_id.clone()) }
+    move out
+}
+
+priv fn tph_mixed_payload() -> str {
+    r#"{"state":{"collapsed":false,"finishedByThread":{"thread-1":[{"id":"ok:1","taskId":"ok","kind":"command","category":"command","description":"Valid task","finishedAt":100,"status":"completed","stopAction":{"id":"should.strip","payload":{}},"outputAction":{"id":"should.strip","payload":{}}},{"id":"ok:1","taskId":"ok-dup","kind":"command","description":"Duplicate id should be skipped","finishedAt":101,"status":"completed"},{"id":"","taskId":"bad","kind":"command","description":"bad","finishedAt":1,"status":"completed"},{"id":"bad-kind","taskId":"bad","kind":"bogus","description":"bad","finishedAt":1,"status":"completed"},{"id":"bad-status","taskId":"bad","kind":"command","description":"bad","finishedAt":1,"status":"running"},{"id":"bad-time","taskId":"bad","kind":"command","description":"bad","finishedAt":-10,"status":"completed"}],"thread-old":[{"id":"old:1","taskId":"old","kind":"other","description":"Preserved thread","finishedAt":90,"status":"stopped"}],"thread-deleted":[{"id":"del:1","taskId":"del","kind":"other","description":"Should not resurrect","finishedAt":80,"status":"completed"}]}},"version":1}"#
+}
+
+test "rehydrates pre-upgrade v1 payloads, sanitizes malformed entries, and flushes merged async hydration safely" {
+    let legacy_raw = r#"{"state":{"collapsed":true},"version":1}"#
+    let legacy = TaskProgress {}
+    let legacy_token = task_progress_hydration_begin(mut legacy)
+    let legacy_payload = task_progress_parse_persisted(legacy_raw)
+    assert legacy_payload.collapsed && legacy_payload.collapsed_valid && legacy_payload.finished.is_empty()
+    assert task_progress_hydration_merge(mut legacy, legacy_payload)
+    assert !task_progress_hydration_complete(mut legacy, legacy_token, true)
+    assert legacy.collapsed && tph_ids(legacy, "thread-1").is_empty()
+
+    let parsed = task_progress_parse_persisted(tph_mixed_payload())
+    assert parsed.collapsed_valid && !parsed.collapsed
+    let thread_one = task_progress_finished_for_thread(
+        TaskProgress { finished: parsed.finished.clone() }, "thread-1")
+    assert thread_one.len() == 1 && thread_one[0].id == "ok:1" && thread_one[0].description == "Valid task"
+    assert thread_one[0].status == "completed"
+    let .Some(category) = thread_one[0].category.clone() else { assert false; return }
+    assert category == "command"
+    assert task_progress_finished_for_thread(
+        TaskProgress { finished: parsed.finished.clone() }, "thread-old").len() == 1
+    assert task_progress_finished_for_thread(
+        TaskProgress { finished: parsed.finished.clone() }, "thread-deleted").len() == 1
+
+    let p = TaskProgress {}
+    let token = task_progress_hydration_begin(mut p)
+    task_progress_record_finished(mut p, "thread-1",
+        [tph_ended("live-mid-hydrate", "Live mid hydrate", .Some(50.0))], 250.0)
+    task_progress_clear_thread(mut p, "unrelated-empty")
+    task_progress_clear_thread(mut p, "thread-deleted")
+    task_progress_set_collapsed(mut p, true)
+    assert task_progress_hydration_merge(mut p, task_progress_parse_persisted(tph_mixed_payload()))
+    let flushed = task_progress_hydration_complete(mut p, token, true)
+    assert flushed && p.collapsed && !p.hydrating
+    assert tph_ids(p, "thread-1") == ["live-mid-hydrate", "ok"]
+    assert tph_ids(p, "thread-old") == ["old"]
+    assert task_progress_finished_for_thread(p, "thread-deleted").is_empty()
+    let encoded = task_progress_encode_persisted(p)
+    assert !encoded.contains("stopAction") && !encoded.contains("outputAction")
+    let after_second = TaskProgress {}
+    let second_token = task_progress_hydration_begin(mut after_second)
+    assert task_progress_hydration_merge(mut after_second,
+        task_progress_parse_persisted(encoded))
+    assert !task_progress_hydration_complete(mut after_second, second_token, true)
+    assert after_second.collapsed && tph_ids(after_second, "thread-1") == ["live-mid-hydrate", "ok"]
+    assert tph_ids(after_second, "thread-old") == ["old"]
+    let roundtrip = task_progress_parse_persisted(encoded)
+    let roundtrip_thread = task_progress_finished_for_thread(
+        TaskProgress { finished: roundtrip.finished.clone() }, "thread-1")
+    assert roundtrip_thread.len() == 2 && roundtrip_thread[1].id == "ok:1"
+
+    let corrupt = task_progress_parse_persisted(
+        r#"{"state":{"collapsed":"yes","finishedByThread":"corrupt"},"version":1}"#)
+    assert !corrupt.collapsed_valid && corrupt.finished.is_empty()
+    let clean = TaskProgress {}
+    let corrupt_token = task_progress_hydration_begin(mut clean)
+    assert task_progress_hydration_merge(mut clean, corrupt)
+    assert !task_progress_hydration_complete(mut clean, corrupt_token, true)
+    assert !clean.collapsed && clean.finished.is_empty()
+
+    let key_action = protocol.TaskAction {
+        id: "a",
+        payload: [
+            protocol.TaskActionField { key: "b", value: "2" },
+            protocol.TaskActionField { key: "a", value: "1" }
+        ]
+    }
+    assert protocol.task_action_key(key_action) == r#"["a",[["a","1"],["b","2"]]]"#
+}
+
+test "preserves persisted finished tasks across pre-hydration mutations" {
+    let disk = r#"{"state":{"collapsed":false,"finishedByThread":{"t-old":[{"id":"old:1","taskId":"old","kind":"command","description":"Old persisted task","finishedAt":100,"status":"completed"}]}},"version":1}"#
+    let p = TaskProgress {}
+    let token = task_progress_hydration_begin(mut p)
+    task_progress_record_finished(mut p, "t-live",
+        [tph_ended("live", "Live", .Some(200.0))], 300.0)
+    assert task_progress_hydration_merge(mut p, task_progress_parse_persisted(disk))
+    assert task_progress_hydration_complete(mut p, token, true) && p.hydrating == false
+    assert tph_ids(p, "t-old") == ["old"]
+    assert tph_ids(p, "t-live") == ["live"]
+    let encoded = task_progress_encode_persisted(p)
+    let saved = task_progress_parse_persisted(encoded)
+    let saved_state = TaskProgress { finished: saved.finished }
+    assert tph_ids(saved_state, "t-old") == ["old"]
+    assert tph_ids(saved_state, "t-live") == ["live"]
+    assert !task_progress_persist_request(mut p)
+}
+
+test "handles overlapping rehydrate(), persist.clearStorage(), and reset during in-flight hydration" {
+    let overlap_disk = r#"{"state":{"collapsed":false,"finishedByThread":{"t-keep":[{"id":"keep:1","taskId":"keep","kind":"command","description":"Kept","finishedAt":100,"status":"completed"}],"t-drop":[{"id":"drop:1","taskId":"drop","kind":"command","description":"Dropped","finishedAt":90,"status":"completed"}]}},"version":1}"#
+    let p = TaskProgress {}
+    let first_token = task_progress_hydration_begin(mut p)
+    task_progress_record_finished(mut p, "t-keep",
+        [tph_ended("live-1", "Live", .Some(50.0))], 200.0)
+    task_progress_clear_thread(mut p, "t-drop")
+    task_progress_set_collapsed(mut p, true)
+    let second_token = task_progress_hydration_begin(mut p)
+    assert first_token != second_token && p.hydrating
+    let parsed = task_progress_parse_persisted(overlap_disk)
+    assert task_progress_hydration_merge(mut p, parsed)
+    assert !task_progress_hydration_complete(mut p, first_token, true)
+    assert p.hydrating && p.dirty_while_hydrating
+    assert task_progress_hydration_merge(mut p, parsed)
+    assert task_progress_hydration_complete(mut p, second_token, true)
+    assert p.collapsed && !p.hydrating
+    assert tph_ids(p, "t-keep") == ["live-1", "keep"]
+    assert task_progress_finished_for_thread(p, "t-drop").is_empty()
+    let overlap_encoded = task_progress_encode_persisted(p)
+    let overlap_snapshot = task_progress_parse_persisted(overlap_encoded)
+    let overlap_saved = TaskProgress { finished: overlap_snapshot.finished.clone() }
+    assert tph_ids(overlap_saved, "t-keep") == ["live-1", "keep"]
+    assert task_progress_finished_for_thread(overlap_saved, "t-drop").is_empty()
+
+    let cleared = TaskProgress {}
+    let cleared_token = task_progress_hydration_begin(mut cleared)
+    let stale_read = task_progress_parse_persisted(overlap_disk)
+    task_progress_hydration_clear_storage(mut cleared)
+    assert !cleared.hydrating
+    assert !task_progress_hydration_merge(mut cleared, stale_read)
+    assert !task_progress_hydration_complete(mut cleared, cleared_token, true)
+    task_progress_record_finished(mut cleared, "t-after-clear",
+        [tph_ended("post-clear", "Post clear", .None)], 300.0)
+    assert task_progress_persist_request(mut cleared)
+    let cleared_encoded = task_progress_encode_persisted(cleared)
+    let cleared_snapshot = task_progress_parse_persisted(cleared_encoded)
+    let cleared_saved = TaskProgress { finished: cleared_snapshot.finished.clone() }
+    assert tph_ids(cleared_saved, "t-after-clear") == ["post-clear"]
+    assert tph_ids(cleared_saved, "t-keep").is_empty()
+
+    let reset_state = TaskProgress {}
+    let stale_token = task_progress_hydration_begin(mut reset_state)
+    let late_read = task_progress_parse_persisted(overlap_disk)
+    task_progress_reset(mut reset_state)
+    assert !reset_state.hydrating && !reset_state.collapsed
+    assert !task_progress_hydration_merge(mut reset_state, late_read)
+    assert !task_progress_hydration_complete(mut reset_state, stale_token, true)
+    assert !reset_state.collapsed && reset_state.finished.is_empty()
+}

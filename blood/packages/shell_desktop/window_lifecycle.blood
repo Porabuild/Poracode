@@ -1,0 +1,222 @@
+namespace shell_desktop
+
+pub const MIN_VISIBLE_WINDOW_OVERLAP_PX: i64 = 50
+pub const DEFAULT_WINDOW_CHROME_HEIGHT: u32 = 36
+pub const FIRST_PAINT_GRACE_MS: u64 = 250
+
+@derive(Copy, Eq, Show)
+pub struct WindowRect {
+    pub x: i64
+    pub y: i64
+    pub width: i64
+    pub height: i64
+}
+
+/// True when `rect` overlaps `work_area` by at least `min_overlap` px on both axes.
+priv fn rect_overlaps_work_area(rect: WindowRect, work_area: WindowRect, min_overlap: i64) -> bool {
+    let overlap_x = std.num.max(
+        0i64,
+        std.num.min(rect.x + rect.width, work_area.x + work_area.width) - std.num.max(rect.x, work_area.x),
+    )
+    let overlap_y = std.num.max(
+        0i64,
+        std.num.min(rect.y + rect.height, work_area.y + work_area.height) - std.num.max(rect.y, work_area.y),
+    )
+    overlap_x >= min_overlap && overlap_y >= min_overlap
+}
+
+/// Windows 11 22H2 (build 22621) is the first build with stable DWM acrylic.
+priv fn is_windows11_acrylic_capable(platform: str, os_release: str) -> bool {
+    if platform != "win32" { return false }
+    if os_release.is_empty() { return true }
+    let parts = os_release.split(".")
+    if parts.len() < 3 { return false }
+    let build = 0u64
+    let raw = parts[2]
+    if raw.is_empty() { return false }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b < 48 || b > 57 { return false }
+        build = build.saturating_mul(10).saturating_add((b - 48).to_u64())
+    }
+    build >= 22621
+}
+
+/// Whether the current OS can render a native blur material behind the window.
+priv fn supports_native_window_material(platform: str, os_release: str) -> bool {
+    platform == "darwin" || is_windows11_acrylic_capable(platform, os_release)
+}
+
+@derive(Copy, Eq, Show)
+pub struct WindowDragSession {
+    pub start_cursor_x: i64
+    pub start_cursor_y: i64
+    pub start_bounds: WindowRect
+}
+
+@derive(Eq, Show)
+pub struct WindowDragStart {
+    pub session: WindowDragSession
+    pub unmaximize: bool
+    pub initial_bounds: Option<WindowRect>
+}
+
+priv fn round_f64_to_i64(v: f64) -> i64 {
+    if v >= 0.0 { (v + 0.5).to_i64() } else { (v - 0.5).to_i64() }
+}
+
+/// Begin an explicit header-control window drag, unmaximizing maximized windows
+/// under the cursor by horizontal grab ratio clamped to [0.1, 0.9].
+priv fn window_drag_start(
+    cursor_x: i64,
+    cursor_y: i64,
+    movable: bool,
+    fullscreen: bool,
+    minimized: bool,
+    maximized: bool,
+    bounds: WindowRect,
+    restored_bounds: WindowRect,
+) -> Option<WindowDragStart> {
+    if !movable || fullscreen || minimized { return .None }
+    if maximized {
+        let raw_ratio = if bounds.width > 0 {
+            (cursor_x - bounds.x).to_f64() / bounds.width.to_f64()
+        } else {
+            0.5
+        }
+        let ratio = if raw_ratio < 0.1 { 0.1 } else if raw_ratio > 0.9 { 0.9 } else { raw_ratio }
+        let grab_y = std.num.max(8i64, std.num.min(24i64, cursor_y - bounds.y))
+        let start = WindowRect {
+            x: round_f64_to_i64(cursor_x.to_f64() - restored_bounds.width.to_f64() * ratio)
+            y: cursor_y - grab_y
+            width: restored_bounds.width
+            height: restored_bounds.height
+        }
+        return .Some(WindowDragStart {
+            session: WindowDragSession { start_cursor_x: cursor_x, start_cursor_y: cursor_y, start_bounds: start }
+            unmaximize: true
+            initial_bounds: .Some(start)
+        })
+    }
+    .Some(WindowDragStart {
+        session: WindowDragSession { start_cursor_x: cursor_x, start_cursor_y: cursor_y, start_bounds: bounds }
+        unmaximize: false
+        initial_bounds: .None
+    })
+}
+
+/// Compute next drag bounds preserving exact width/height across DPI scaling.
+priv fn window_drag_move(
+    drag: Option<WindowDragSession>,
+    cursor_x: i64,
+    cursor_y: i64,
+    movable: bool,
+    fullscreen: bool,
+    minimized: bool,
+) -> Option<WindowRect> {
+    let .Some(active) = drag else { return .None }
+    if !movable || fullscreen || minimized { return .None }
+    .Some(WindowRect {
+        x: active.start_bounds.x + (cursor_x - active.start_cursor_x)
+        y: active.start_bounds.y + (cursor_y - active.start_cursor_y)
+        width: active.start_bounds.width
+        height: active.start_bounds.height
+    })
+}
+
+@derive(Copy, Eq, Show)
+pub enum CloseDecision { PassThrough, HideToTray, ArmQuit }
+
+/// Coordinates main-window close vs close-to-tray and orderly app quit.
+@derive(Copy, Eq, Show)
+pub struct MainWindowCloseLifecycle {
+    pub quit_after_close: bool = false
+}
+
+priv fn main_window_handle_close(
+    mut s: MainWindowCloseLifecycle,
+    is_quitting: bool,
+    close_to_tray: bool,
+) -> CloseDecision {
+    if is_quitting { return .PassThrough }
+    if close_to_tray { return .HideToTray }
+    s.quit_after_close = true
+    .ArmQuit
+}
+
+priv fn main_window_handle_closed(mut s: MainWindowCloseLifecycle) -> bool {
+    if !s.quit_after_close { return false }
+    s.quit_after_close = false
+    true
+}
+
+/// Reveal gate for ready-to-show vs Linux Wayland did-finish-load fallback.
+pub struct WindowReadyGate {
+    pub platform: str
+    pub revealed: bool = false
+    pub destroyed: bool = false
+    pub grace_deadline_ms: Option<u64> = .None
+}
+
+priv fn window_ready_gate_new(platform: str) -> WindowReadyGate {
+    WindowReadyGate { platform: platform.clone() }
+}
+
+priv fn window_ready_on_show(mut g: WindowReadyGate) -> bool {
+    if g.revealed || g.destroyed { return false }
+    g.revealed = true
+    g.grace_deadline_ms = .None
+    true
+}
+
+priv fn window_ready_on_load(mut g: WindowReadyGate, now_ms: u64) {
+    if g.platform != "linux" || g.revealed || g.destroyed { return }
+    g.grace_deadline_ms = .Some(now_ms.saturating_add(FIRST_PAINT_GRACE_MS))
+}
+
+priv fn window_ready_on_tick(mut g: WindowReadyGate, now_ms: u64) -> bool {
+    if g.revealed || g.destroyed { return false }
+    let .Some(due) = g.grace_deadline_ms else { return false }
+    if now_ms < due { return false }
+    g.revealed = true
+    g.grace_deadline_ms = .None
+    true
+}
+
+priv fn window_ready_on_destroyed(mut g: WindowReadyGate) {
+    g.destroyed = true
+    g.grace_deadline_ms = .None
+}
+
+@derive(Copy, Eq, Show)
+pub struct WindowFocusAction {
+    pub restore: bool = false
+    pub show: bool = false
+    pub focus: bool = false
+}
+
+/// One-way quit reveal guard matching showAndFocusWindow + quitUiConceal.
+@derive(Copy, Eq, Show)
+pub struct WindowFocusGate {
+    pub hidden_for_quit: bool = false
+}
+
+priv fn window_focus_keep_hidden(mut g: WindowFocusGate) {
+    g.hidden_for_quit = true
+}
+
+priv fn window_focus_plan(
+    g: WindowFocusGate,
+    minimized: bool,
+    visible: bool,
+) -> WindowFocusAction {
+    if g.hidden_for_quit { return WindowFocusAction {} }
+    WindowFocusAction { restore: minimized, show: !visible, focus: true }
+}
+
+@derive(Copy, Eq, Show)
+pub enum QuitConcealStrategy { HideApp, HideVisibleWindows }
+
+priv fn quit_conceal_strategy(platform: str) -> QuitConcealStrategy {
+    if platform == "darwin" { .HideApp } else { .HideVisibleWindows }
+}

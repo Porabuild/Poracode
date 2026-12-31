@@ -1,0 +1,160 @@
+/// Remote browser owner bridge Wasm adapter (`state.BrowserOwnerBridge`).
+/// Mounted strictly in `app_web` (`caps: []`).
+namespace app_web
+
+priv const BROWSER_OWNER_MAX_BYTES: u64 = 4194304u64
+
+priv fn bo_copy_out(text: str, mut out: [u8]) -> u32 {
+    let n = text.len()
+    if n == 0 || n > out.len() { return 0u32 }
+    for i in 0..n { out[i] = text.byte(i) }
+    n.to_u32()
+}
+
+priv fn bo_str(cur: std.json.Cursor, key: str, fallback: str) -> str {
+    cur.str_or(key, fallback) catch { std.json.Bad { .. } => fallback }
+}
+
+priv fn bo_bool(cur: std.json.Cursor, key: str, fallback: bool) -> bool {
+    cur.bool_or(key, fallback) catch { std.json.Bad { .. } => fallback }
+}
+
+priv fn bo_parse_caps(cur: std.json.Cursor) -> protocol.BrowserOwnerCapabilities {
+    let parsed: Option<protocol.BrowserOwnerCapabilities> = try {
+        match cur.get_field("hostCapabilities")? {
+            .Some(caps) => protocol.BrowserOwnerCapabilities {
+                ssh: bo_bool(caps, "ssh", false),
+                browser_panel: bo_bool(caps, "browserPanel", false),
+                chrome_bridge: bo_bool(caps, "chromeBridge", false),
+                computer_use: bo_bool(caps, "computerUse", false),
+                native_secrets: bo_bool(caps, "nativeSecrets", false),
+                port_forward: bo_bool(caps, "portForward", false),
+                auto_update: bo_bool(caps, "autoUpdate", false),
+                os_notifications: bo_bool(caps, "osNotifications", false),
+            }
+            .None => protocol.browser_owner_capabilities_unknown()
+        }
+    }
+    parsed ?? protocol.browser_owner_capabilities_unknown()
+}
+
+priv fn bo_parse_servers(raw: str) -> Vec<state.BrowserOwnerServer> {
+    let parsed: Option<Vec<state.BrowserOwnerServer>> = try {
+        let cur = std.json.Cursor.new(raw)
+        if !(cur.kind()? is .Array) { return [] }
+        let items: Vec<state.BrowserOwnerServer> = []
+        while cur.next_elem()? is .Some(entry) {
+            let access_token = bo_str(entry, "accessToken", "")
+            let authorized = bo_bool(entry, "authorized", !access_token.is_empty())
+            items.push(state.BrowserOwnerServer {
+                connection_key: bo_str(entry, "connectionKey", ""),
+                desktop_id: bo_str(entry, "desktopId", ""),
+                endpoint: bo_str(entry, "endpoint", ""),
+                access_token,
+                authorized,
+                platform: bo_str(entry, "platform", "linux"),
+                app_version: bo_str(entry, "appVersion", ""),
+                status: bo_str(entry, "status", "offline"),
+                environment_transport: bo_bool(entry, "environmentTransport", false),
+                environment_session: bo_bool(entry, "environmentSession", false),
+                host_capabilities: bo_parse_caps(entry),
+            })
+        }
+        move items
+    }
+    parsed ?? []
+}
+
+priv fn bo_parse_results(raw: str) -> Vec<state.BrowserOwnerStorageResult> {
+    let parsed: Option<Vec<state.BrowserOwnerStorageResult>> = try {
+        let cur = std.json.Cursor.new(raw)
+        if !(cur.kind()? is .Array) { return [] }
+        let items: Vec<state.BrowserOwnerStorageResult> = []
+        while cur.next_elem()? is .Some(entry) {
+            items.push(state.BrowserOwnerStorageResult {
+                key: bo_str(entry, "key", ""),
+                ok: bo_bool(entry, "ok", true),
+                error: bo_str(entry, "error", ""),
+            })
+        }
+        move items
+    }
+    parsed ?? []
+}
+
+priv struct BrowserOwnerWebHandle {
+    bridge: state.BrowserOwnerBridge = state.browser_owner_bridge_new()
+    last_plan: state.BrowserOwnerSyncPlan = state.BrowserOwnerSyncPlan {}
+    last_warning: str = ""
+    offline_cache: state.BrowserOfflineCache = state.browser_offline_cache_new()
+}
+
+@export("poracode_browser_owner_open")
+pub fn browser_owner_open() -> u64 {
+    std.hot.box_new<BrowserOwnerWebHandle>(BrowserOwnerWebHandle {})
+}
+
+@export("poracode_browser_owner_close")
+pub fn browser_owner_close(handle: u64) -> bool {
+    std.hot.try_box_drop<BrowserOwnerWebHandle>(handle)
+}
+
+@export("poracode_browser_owner_choose")
+pub fn browser_owner_choose_host(handle: u64, key_bytes: [u8]) -> bool {
+    if key_bytes.len() > 512 { return false }
+    let .Some(h) = std.hot.try_box_take<BrowserOwnerWebHandle>(handle) else { return false }
+    defer { std.hot.box_put<BrowserOwnerWebHandle>(handle, move h) }
+    let key = std.text.from_utf8_slice(key_bytes) ?? ""
+    h.bridge.choose(key)
+    true
+}
+
+@export("poracode_browser_owner_sync")
+pub fn browser_owner_sync(handle: u64, servers_bytes: [u8], pref_present: bool, pref_bytes: [u8]) -> u64 {
+    if servers_bytes.len() > BROWSER_OWNER_MAX_BYTES || pref_bytes.len() > 4096 { return 0u64 }
+    let .Some(h) = std.hot.try_box_take<BrowserOwnerWebHandle>(handle) else { return 0u64 }
+    defer { std.hot.box_put<BrowserOwnerWebHandle>(handle, move h) }
+    let servers = bo_parse_servers(std.text.from_utf8_slice(servers_bytes) ?? "[]")
+    let pref = std.text.from_utf8_slice(pref_bytes) ?? ""
+    let shell = state.BrowserOwnerShell { bridged: true, transport: "remote-http-websocket" }
+    h.last_plan = h.bridge.sync(servers.view_of(), shell, pref_present, pref)
+    h.bridge.revision
+}
+
+@export("poracode_browser_owner_commit")
+pub fn browser_owner_commit(handle: u64, results_bytes: [u8]) -> u64 {
+    if results_bytes.len() > 65536 { return 0u64 }
+    let .Some(h) = std.hot.try_box_take<BrowserOwnerWebHandle>(handle) else { return 0u64 }
+    defer { std.hot.box_put<BrowserOwnerWebHandle>(handle, move h) }
+    let results = bo_parse_results(std.text.from_utf8_slice(results_bytes) ?? "[]")
+    h.bridge.commit(h.last_plan, results.view_of())
+    h.last_warning = if !h.bridge.warnings.is_empty() {
+        state.browser_owner_warning_line(h.bridge.warnings[0])
+    } else { "" }
+    h.bridge.warnings.len()
+}
+
+@export("poracode_browser_owner_selected")
+pub fn browser_owner_selected(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<BrowserOwnerWebHandle>(handle) else { return 0u32 }
+    defer { std.hot.box_put<BrowserOwnerWebHandle>(handle, move h) }
+    bo_copy_out(h.last_plan.selected_connection_key, mut out)
+}
+
+@export("poracode_browser_owner_warning")
+pub fn browser_owner_warning(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<BrowserOwnerWebHandle>(handle) else { return 0u32 }
+    defer { std.hot.box_put<BrowserOwnerWebHandle>(handle, move h) }
+    bo_copy_out(h.last_warning, mut out)
+}
+
+@export("poracode_browser_owner_purge_recent")
+pub fn browser_owner_purge_recent(handle: u64, conn_bytes: [u8]) -> bool {
+    if conn_bytes.len() > 512 { return false }
+    let .Some(h) = std.hot.try_box_take<BrowserOwnerWebHandle>(handle) else { return false }
+    defer { std.hot.box_put<BrowserOwnerWebHandle>(handle, move h) }
+    let conn = std.text.from_utf8_slice(conn_bytes) ?? ""
+    if conn.is_empty() { return false }
+    h.offline_cache.recent.purge_for_connection(conn)
+    true
+}

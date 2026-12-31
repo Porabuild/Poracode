@@ -1,0 +1,74 @@
+namespace state
+
+test "WorktreeSetupQueue runs serially, cancels removed worktree, adopts host shell, keeps failed tabs and skips exited shells" {
+    let q = WorktreeSetupQueue.new()
+    assert !q.enqueue(SetupJob { worktree_path: "/wt/exited", script: "npm i", exited_before_adopt: true })
+    assert q.enqueue(SetupJob { worktree_path: "/wt/1", script: "npm i", host_shell_id: "shell-1" })
+    assert q.adopted_shells.len() == 1 && q.started_ptys == 0
+    assert !q.enqueue(SetupJob { worktree_path: "/wt/2", script: "npm i" })
+    assert !q.enqueue(SetupJob { worktree_path: "/wt/3", script: "npm i" })
+    q.cancel_worktree("/wt/2")
+    let next = q.finish_active(false)
+    assert next is .Some(j) && j.worktree_path == "/wt/3"
+    assert q.kept_failed_tabs.contains("/wt/1") && q.started_ptys == 1
+    assert q.finish_active(true).is_none()
+    assert !q.kept_failed_tabs.contains("/wt/3")
+}
+
+test "WorktreeRepoPlanner and MoveThreadPlanner enforce base-branch blocks, setup ordering, safe runtime stop and uncertain-reply invariants" {
+    let repos: Vec<ProjectRepoEntry> = [
+        ProjectRepoEntry { id: "root", name: "app", path: "/app", is_root: true, branch: "main", base_branch: "main", kept: true, uncommitted: 2 },
+        ProjectRepoEntry { id: "sub", name: "sub", path: "/app/sub", branch: "feat", base_branch: "main", base_branch_missing: true },
+    ]
+    let blocked = plan_repo_worktree_launch(false, repos.clone(), ["root", "sub"], false, true, false, "op-1", false, "op-2")
+    assert !blocked.allowed && blocked.blocked_repo == "sub" && blocked.operation_id == "op-2"
+    let branch_ok = plan_repo_worktree_launch(true, repos.clone(), ["root"], false, true, false, "op-1", true, "op-2")
+    assert branch_ok.allowed && branch_ok.use_main_checkout && branch_ok.operation_id == "op-1"
+    let search_block = plan_repo_worktree_launch(false, repos.clone(), ["root"], true, true, false, "", false, "op-3")
+    assert !search_block.allowed
+    let first_fail_ok = plan_repo_worktree_launch(false, repos.clone(), ["root"], true, false, false, "", false, "op-4")
+    assert first_fail_ok.allowed
+    let repos_ok: Vec<ProjectRepoEntry> = [
+        ProjectRepoEntry { id: "root", name: "app", path: "/app", is_root: true },
+        ProjectRepoEntry { id: "sub", name: "sub", path: "/app/sub" },
+    ]
+    let multi = plan_repo_worktree_launch(false, repos_ok, ["root", "sub"], false, true, false, "", false, "op-5")
+    assert multi.allowed && multi.setup_order.len() == 2 && multi.setup_order[0] == "__project__" && multi.setup_order[1] == "sub"
+    // Move thread safety invariants
+    let mv_active = plan_move_thread_to_worktree(true, false, false, true, false, repos.clone(), false, true)
+    assert mv_active.allowed && mv_active.relaunch_after_move && mv_active.wait_for_stop_first && mv_active.ask_repo_picker && mv_active.kept_change_repos.contains("app")
+    let mv_uncertain = plan_move_thread_to_worktree(true, false, false, true, true, repos.clone(), false, true)
+    assert mv_uncertain.allowed && !mv_uncertain.relaunch_after_move && !mv_uncertain.reopen_source_on_create_error && mv_uncertain.preserve_worktree_on_error
+    assert !plan_move_thread_to_worktree(true, true, false, false, false, repos.clone(), false, false).allowed
+    assert !plan_move_thread_to_worktree(true, false, true, false, false, repos, false, false).allowed
+}
+
+test "WorktreeRemoval, SwitchBranch, ThreadPrControls and worktree/git procedures verify all remaining host mutations" {
+    let loss = WorktreeLoss.new()
+    loss.rows.push(RepositoryWork { id: "r1", name: "app", uncommitted: 3, unpushed: 1, kept: false })
+    let rem = plan_worktree_removal("/wt/feat", "feat/x", false, loss)
+    assert rem.needs_confirm && rem.label == "feat/x" && rem.consent_worktrees.contains("/wt/feat")
+    let clean_single = plan_worktree_removal("/wt/clean", "feat/y", true, WorktreeLoss.new())
+    assert !clean_single.needs_confirm
+    // Switch branch & thread PR controls
+    let sw = plan_switch_branch("main", "feat/a", true, false)
+    assert sw.allowed && sw.needs_stash_or_confirm
+    assert !plan_switch_branch("main", "main", false, false).allowed
+    let caps = derive_git_capabilities(true, true, "feat/a", "origin/feat/a", 0, "https://github.com/o/r", .None)
+    let ctrl = derive_thread_pr_controls(caps, false, false, false)
+    assert ctrl.can_create && !ctrl.can_merge
+    let ro = derive_thread_pr_controls(caps, true, true, true)
+    assert !ro.can_create && !ro.can_merge && ro.can_watch && !ro.can_automate
+    // Dispatch every remaining git / worktree / repository-worktree host procedure
+    let c = provide { std.sys.Host } { rw_live_conn(false)? }
+    let ops = [
+        "addWorktreeRepositories", "createRepositoryWorktree", "inspectWorktreeRemoval",
+        "listWorktreeRepositories", "moveThreadToRepositoryWorktree", "restoreRepositoryBranch",
+        "gitAddRemote", "gitDeleteBranch", "gitGetWorktreeOwner", "gitInit", "gitPruneWorktrees",
+    ]
+    for op in ops {
+        assert protocol.procedure(op).is_some()
+        let run = dispatch_worktree_or_git_procedure(mut c, op, "{}")
+        assert run.queued && run.token != 0
+    }
+}

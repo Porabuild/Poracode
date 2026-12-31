@@ -1,0 +1,117 @@
+namespace ui_app
+
+priv fn compact_surface(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, width: f32, height: f32) {
+    let p = s.pullreq.view()
+    let _ = height
+    v.col("compact", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+        if p.selected && s.pr_ask_open() {
+            pr_ask_compact_page(s, mut v, t, width)
+        } else if p.selected {
+            compact_detail(s, mut v, t, width)
+        } else {
+            compact_header(s, mut v, t, false)
+            list_panel(s, mut v, t, true, true)
+            compact_list_bar(s, mut v, t)
+        }
+    }
+}
+
+priv fn compact_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, detail: bool) {
+    if !detail {
+        let title=s.catalog.text("Pull requests")
+        let width=std.f32.min(v.width()-70.0,50.0+advance(s,mut v,title,ui.Font {size_pt:14.0,face:ui.FACE_SEMIBOLD}))
+        v.row("compact-header",ui.Box {h:.Fixed(48.0),align:.Center,pad:ui.Insets {left:3.2,right:11.2}}) {mut v=>
+            v.stack("back",ui.Box {w:.Fixed(width),h:.Fixed(44.0)}) {mut v=>
+                let style=ui.Style {color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),pad:ui.Insets.zero()}
+                v.button_box("action",s.catalog.text("Return to app"),.Fill,.Fill,v.style(style),.PullRequests(.Close))
+                v.describe(0,title)
+                v.row("content",ui.Box {h:.Fill,gap:8.0,align:.Center,pad:ui.Insets {left:12.0,top:2.0}}) {mut v=>
+                    draw_icon(mut v,"chevron",.ChevronLeft,20.0,t.foreground,"")
+                    poraui.text(mut v,"title",title,t,poraui.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:20.0})
+                }
+            }
+            v.spacer("grow",.Fill,.Hug)
+            action(mut v,"refresh",s.catalog.text("Refresh"),"",t,ActionStyle {
+                icon:.Some(.RefreshCw),width:44.0,height:44.0,label:false,center:true,glyph:18.0,disabled:s.pullreq.view().loading
+            },.PullRequests(.RefreshList))
+        }
+        return
+    }
+    let p = s.pullreq.view()
+    let title = detail_title(s)
+    let repo = if p.detail_source is .Some(source) { source.repository.clone() } else { "" }
+    v.row("compact-header", ui.Box { h:.Fixed(48.0),align:.Center,pad:ui.Insets {left:3.2,right:11.2} }) { mut v =>
+        let back_label = s.catalog.text("Back")
+        action(mut v, "back", back_label, "", t, ActionStyle {
+            icon:.Some(.ChevronLeft),width:44.0,height:44.0,glyph:20.0, label: false, center: true
+        }, .PullRequests(.Back))
+        v.col("heading", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+            poraui.text(mut v, "title", title, t, poraui.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:20.0})
+            let subtitle = if repo.is_empty() { "#${p.detail_number}" } else { "$repo #${p.detail_number}" }
+            v.row("status",ui.Box {h:.Fixed(14.0),align:.Center,gap:6.0}) {mut v=>
+                if p.pr is .Some(pr) {
+                    let tone=protocol.pr_status_tone(protocol.merge_facts(pr),pr.is_in_merge_queue && pr.state=="open")
+                    v.col("dot",ui.Box {h:.Fixed(6.0),w:.Fixed(6.0),style:v.style(ui.Style {
+                        radius:3.0,bg:.Some(poraui.ink(pr_mark_tint(s,t,pr_neutral_tone(tone,.Success))))
+                    })}) {mut _v=>}
+                }
+                poraui.text(mut v,"subtitle",subtitle,t,poraui.Text {size:10.0,muted:true,width:.Fill,line_height:14.0})
+            }
+        }
+        let more = s.catalog.text("More actions")
+        action(mut v, "more", more, "", t, ActionStyle {
+            icon:.Some(.Ellipsis),width:44.0,height:44.0,glyph:18.0, label: false, center: true
+        }, .PullRequests(.OpenMenu { menu: "more" }))
+    }
+}
+
+priv fn detail_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, width: f32) {
+    let p = s.pullreq.view()
+    let ready = p.readiness()
+    let pr_state = if p.pr is .Some(pr) { pr.state.clone() } else { "" }
+    let repo = if p.details is .Some(details) && details.source is .Some(src) { src.repository.clone() }
+        else if p.detail_source is .Some(src) { src.repository.clone() } else { "" }
+    let queued_label = if ready.is_in_merge_queue && pr_state == "open" {
+        if p.pr is .Some(pr) && pr.merge_queue is .Some(queue) && queue.position is .Some(position) && position > 0 {
+            "${ready.status_label} #$position"
+        } else { ready.status_label.clone() }
+    } else { ready.status_label.clone() }
+    let rail=if width<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
+    let room=width-(if rail {48.0} else {350.0})
+    let tight=room<664.0
+    let icon=ActionStyle {height:32.0,width:32.0,label:false,center:true,muted:false,glyph:14.0,inset:0.0}
+    let label=s.catalog.text(queued_label).to_owned()
+    let state_width=if tight {32.0f32} else {advance(s,mut v,label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+56.0}
+    let status=PrStateFlags {is_draft:if p.pr is .Some(pr) {pr.is_draft} else {false},in_merge_queue:ready.is_in_merge_queue}
+    let where_text=if repo.is_empty() {"#${p.detail_number}"} else {"$repo #${p.detail_number}"}
+    let location=advance(s,mut v,where_text,ui.Font {size_pt:12.0})+2.0
+    v.row("header",ui.Box {h:.Fixed(36.0),align:.Center,gap:6.0,
+        pad:ui.Insets {left:if tight {6.0} else {14.0},right:8.0}}) {mut v=>
+        let tone=if p.pr is .Some(value) {protocol.pr_status_tone(protocol.merge_facts(value),ready.is_in_merge_queue)} else {"draft"}
+        let paint=poraui.theme.Theme {foreground:pr_mark_tint(s,t,pr_neutral_tone(tone,.Success)),..t}
+        action_with_leading(mut v,"state",s.catalog.text("Change state"),label,paint,ActionStyle {
+            height:32.0,width:state_width,glyph:14.0,center:true,label:!tight,size:12.0
+            trailing:if tight || state_items(s).is_empty() {.None} else {.Some(.ChevronDown)}
+        },.PullRequests(.OpenMenu("state"))) {mut v=>pr_state_icon(s,mut v,"icon",t,pr_state,status,tone)}
+        if !tight {
+            poraui.text(mut v,"where",where_text,t,poraui.Text {size:12.0,muted:true,width:.Fixed(std.f32.min(location,room-540.0))})
+        }
+        if p.loading_detail && p.details.is_none() {
+            pixel_loader(s, mut v, "loading-label", 16.0, t.muted, s.catalog.text("Loading"))
+        }
+        if p.pr is .Some(pr) && !pr.url.is_empty() && (!tight || room>=430.0) {
+            v.row("links",ui.Box {w:.Hug,align:.Center}) {mut v=>
+                action(mut v,"copy-link",s.catalog.text("Copy link"),"",t,ActionStyle {icon:.Some(.Copy),..icon},.PullRequests(.CopyLink))
+                if protocol.external_link(pr.url) {
+                    action(mut v,"open",s.catalog.text("Open on source host"),"",t,ActionStyle {icon:.Some(.ExternalLink),..icon},
+                        .PullRequests(.OpenSource(p.detail_generation)))
+                }
+            }
+        }
+        v.spacer("gap",.Fill,.Hug)
+        if room>=268.0 {checkout_button(s,mut v,t,room)}
+        if room>=236.0 {merge_control(s,mut v,t,false)}
+        action(mut v,"more",s.catalog.text("More actions"),"",t,
+            ActionStyle {icon:.Some(.Ellipsis),..icon},.PullRequests(.OpenMenu("more")))
+    }
+}

@@ -1,0 +1,221 @@
+namespace state
+
+priv const PALETTE_SCAN:str=r#"{"skills":[{"id":"s1","name":"review","description":"Review changes","folderName":"review","absolutePath":"/skills/review","skillFilePath":"/skills/review/SKILL.md","rootPath":"/skills","providerId":"agents","providerLabel":"Shared agents","scope":"global","scopeLabel":"Global","origin":"managed","enabled":true,"mutable":true,"valid":true,"portable":true,"linked":false}],"effectiveSkillIds":["s1"],"invocation":"dollar","issues":[],"canLinkToGlobal":true}"#
+
+priv fn palette_connection(kind:str,commands:str) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = selection_connection()?
+    c.scopes = protocol.ALL_SCOPES
+    while c.take() is .Some(_) {}
+    c.providers.clear()
+    let extra = if commands.is_empty() { "" } else { ",\"slashCommands\":$commands" }
+    let wire = "{\"kind\":\"$kind\",\"installed\":true,\"label\":\"Fixture\",\"capabilities\":{\"presentationMode\":\"gui\",\"modes\":[\"agent\",\"plan\"],\"models\":[{\"id\":\"basic\"},{\"id\":\"advanced\"}],\"efforts\":[\"low\",\"high\"],\"fastModels\":[\"advanced\"]$extra}}"
+    c.providers.push(agent(std.json.Cursor.new(wire))?)
+    c.refresh_picker()?
+    c.workspace.threads[0].provider = kind.clone()
+    move c
+}
+
+priv fn palette_choice(kind:str) -> Selection { Selection { provider: kind.clone(), presentation: "gui", model: "advanced" } }
+
+priv fn palette_registrations() -> state.CommandRegistrations {
+    state.CommandRegistrations {
+        entries: [
+            state.LocalCommands { kind: "alpha", extras: [("goal", "Set or view an experimental goal")] }
+            state.LocalCommands { kind: "beta", runtime: "SDK", session: true }
+            state.LocalCommands {
+                kind: "gamma", omit: ["plan", "agent", "fast"]
+                extras: [("compact", "Compact the conversation context"), ("goal", "Set or view the session goal")]
+            }
+        ]
+    }
+}
+
+priv fn palette_for(c:Connection,thread:bool) -> ComposerPalette {
+    let p = ComposerPalette.new()
+    p.registrations = palette_registrations()
+    p.follow(c, PaletteOwner {
+        composer: "one", generation: 1, thread: if thread { c.workspace.threads[0].id.clone() } else { "" }
+        location: r#"{"kind":"posix","path":"/work"}"#
+    })
+    move p
+}
+
+priv fn palette_type(mut p:ComposerPalette,mut c:Connection,kind:str,text:str,rev:u64) {
+    p.update(mut c, palette_choice(kind), Catalog.source(), text, rev, text.len(), text.len(), true)
+}
+
+priv fn palette_ids(p:ComposerPalette) -> str {
+    let out = ""
+    for row in p.rows { if !out.is_empty() { out.push(",") }; out.push(row.id) }
+    move out
+}
+
+test "a provider's registration decides its local commands and actions without shared branches" {
+    let c = provide { std.sys.Host } { palette_connection("alpha","")? }
+    let p = palette_for(c,false)
+    palette_type(mut p,mut c,"alpha","/",2)
+    assert palette_ids(p) == "model,crew,plan,agent,goal,effort,fast"
+    assert p.local_action("/plan") is .Some(action) && action.mode == "plan"
+    assert p.local_action(" /FAST ") is .Some(fast) && fast.kind == .ToggleFast
+    assert p.local_action("/goal ship it").is_none() && p.local_action("/plan now").is_none()
+    let limited = provide { std.sys.Host } { palette_connection("gamma","")? }
+    let other = palette_for(limited,false)
+    palette_type(mut other,mut limited,"gamma","/",2)
+    assert palette_ids(other) == "model,crew,compact,goal,effort"
+    assert other.local_action("/plan").is_none() && other.local_action("/model").is_some()
+    let sdk = provide { std.sys.Host } { palette_connection("beta","")? }
+    sdk.providers[0].capabilities = "{\"presentationMode\":\"gui\",\"runtimeLabel\":\"SDK\",\"modes\":[\"agent\",\"plan\"],\"models\":[{\"id\":\"advanced\"}]}"
+    sdk.providers[0].surfaces[0].raw = sdk.providers[0].capabilities.clone()
+    let sp = palette_for(sdk,true)
+    sdk.workspace.threads[0].raw = "{\"slashCommands\":[{\"id\":\"summarize\",\"label\":\"summarize\"}]}"
+    sdk.revision += 1
+    palette_type(mut sp,mut sdk,"beta","/",2)
+    assert palette_ids(sp) == "model,crew,plan,agent,summarize"
+}
+
+test "a provider without a registration offers its own catalogue, and a live session's list replaces it" {
+    let listed = "[{\"id\":\"init\",\"label\":\"init\",\"description\":\"Create guide\"},{\"id\":\"compact\",\"label\":\"compact\"}]"
+    let c = provide { std.sys.Host } { palette_connection("sample",listed)? }
+    let p = palette_for(c,true)
+    palette_type(mut p,mut c,"sample","/",2)
+    assert palette_ids(p) == "init,compact" && p.local_action("/init").is_none()
+    // The host publishes the session's commands while the menu is open.
+    c.workspace.threads[0].raw = "{\"slashCommands\":[{\"id\":\"status\",\"label\":\"status\"}]}"
+    c.revision += 1
+    palette_type(mut p,mut c,"sample","/",2)
+    assert palette_ids(p) == "status"
+    c.workspace.threads[0].raw = "{\"slashCommands\":[]}"
+    c.revision += 1
+    palette_type(mut p,mut c,"sample","/",2)
+    assert !p.open()
+}
+
+test "typing filters, wraps, dismisses until the next edit and closes away from the start" {
+    let c = provide { std.sys.Host } { palette_connection("alpha","")? }
+    let p = palette_for(c,false)
+    palette_type(mut p,mut c,"alpha","/",2)
+    let version = p.revision
+    p.focus(version,3)
+    palette_type(mut p,mut c,"alpha","/",2)
+    assert p.active == 3 && p.revision == version
+    palette_type(mut p,mut c,"alpha","/pl",3)
+    assert palette_ids(p) == "plan" && p.active == 0
+    assert p.pick(version,0,"/pl").is_none()
+    p.dismiss()
+    palette_type(mut p,mut c,"alpha","/pl",3)
+    assert !p.open()
+    palette_type(mut p,mut c,"alpha","/pla",4)
+    assert p.open()
+    palette_type(mut p,mut c,"alpha","say /pla",5)
+    assert !p.open()
+    // A selected range is not a caret.
+    p.update(mut c,palette_choice("alpha"),Catalog.source(),"/pl",6,0,3,true)
+    assert !p.open()
+    p.update(mut c,palette_choice("alpha"),Catalog.source(),"/pl",7,3,3,false)
+    assert !p.open()
+}
+
+test "skills are read once per project when the text can name one, then sent as typed references" {
+    let c = provide { std.sys.Host } { palette_connection("alpha","")? }
+    let p = palette_for(c,false)
+    palette_type(mut p,mut c,"alpha","hello",2)
+    assert c.take().is_none()
+    palette_type(mut p,mut c,"alpha","/",3)
+    let .Some(read) = c.take() else { assert false; return }
+    assert protocol.call_name(read.body)? == "scanSkills"
+    let body = std.json.Cursor.new(read.body).field("payload")?
+    assert body.field("agentKind")?.as_str()? == "alpha" && body.field("presentationMode")?.as_str()? == "gui"
+    assert body.field("projectLocation")?.field("path")?.as_str()? == "/work"
+    assert !palette_ids(p).contains("review") && p.open()
+    assert c.accept(read,200,"{\"result\":$PALETTE_SCAN}","")
+    palette_type(mut p,mut c,"alpha","/",3)
+    assert palette_ids(p).ends_with("review") && c.take().is_none()
+    palette_type(mut p,mut c,"alpha","/rev",4)
+    let .Some(entry) = p.pick(p.revision,0,"/rev") else { assert false; return }
+    assert entry.text == "$$review " && entry.start == 0 && entry.end == 4 && !p.open()
+    let sending = p.outgoing("$$review the diff")
+    assert sending.text == "$$review the diff" && sending.links.len() == 1 && sending.links[0].skill_path == "/skills/review/SKILL.md"
+    // The same skill typed by hand binds to the provider's own token.
+    let typed = palette_for(c,false)
+    typed.available = p.available.clone()
+    typed.registration = p.registration.clone()
+    typed.presentation = "gui"
+    let bound = typed.outgoing("/review the diff")
+    assert bound.text == "$$review the diff" && bound.links.len() == 1
+    assert typed.outgoing("/plan").links.is_empty() && typed.outgoing("cost is $$5").links.is_empty()
+}
+
+test "a failed skill read is not repeated by typing and another draft keeps its own references" {
+    let c = provide { std.sys.Host } { palette_connection("alpha","")? }
+    let p = palette_for(c,false)
+    palette_type(mut p,mut c,"alpha","/",2)
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read,500,"{}","")
+    palette_type(mut p,mut c,"alpha","/m",3)
+    palette_type(mut p,mut c,"alpha","/mo",4)
+    assert c.take().is_none() && p.open()
+    p.remember(protocol.PromptSegment { kind: "file", path: "src/a.ts" })
+    assert p.outgoing("see @src/a.ts").links.len() == 1
+    p.follow(c,PaletteOwner { composer: "two" })
+    assert p.outgoing("see @src/a.ts").links.is_empty()
+    p.follow(c,PaletteOwner { composer: "one" })
+    assert p.outgoing("see @src/a.ts").links.len() == 1
+    p.sent("one")
+    assert p.outgoing("see @src/a.ts").links.is_empty()
+}
+
+test "a new host session drops the menu, its reads and its references" {
+    let c = provide { std.sys.Host } { palette_connection("alpha","")? }
+    let p = palette_for(c,false)
+    palette_type(mut p,mut c,"alpha","/",2)
+    p.remember(protocol.PromptSegment { kind: "file", path: "a" })
+    // Reconnecting to the same host keeps typed references while retiring reads.
+    c.epoch += 1
+    assert !p.follows(c,"one",1,"")
+    p.follow(c,PaletteOwner { composer: "one", generation: 1 })
+    assert !p.open() && p.outgoing("@a").links.len() == 1 && p.follows(c,"one",1,"")
+    assert p.registrations.entries.len() == 3
+    // Switching to another host drops the typed references too.
+    c.host_id = "other-host"
+    c.epoch += 1
+    assert !p.follows(c,"one",1,"")
+    p.follow(c,PaletteOwner { composer: "one", generation: 1 })
+    assert !p.open() && p.outgoing("@a").links.is_empty() && p.follows(c,"one",1,"")
+    assert p.registrations.entries.len() == 3
+}
+
+test "composer palette shares one in-flight scan across mention and slash readers, rescans on expire and scopes presentationMode" {
+    let c = provide { std.sys.Host } { palette_connection("alpha","")? }
+    let p = palette_for(c,false)
+    // Mention menu reader starts one scanSkills read; slash reader shares the same in-flight scan.
+    p.wants_skills = true
+    palette_type(mut p,mut c,"alpha","hello",2)
+    let .Some(first) = c.take() else { assert false; return }
+    assert protocol.call_name(first.body)? == "scanSkills"
+    palette_type(mut p,mut c,"alpha","/",3)
+    assert c.take().is_none()
+    assert c.accept(first,200,"{\"result\":$PALETTE_SCAN}","")
+    palette_type(mut p,mut c,"alpha","/",3)
+    assert palette_ids(p).ends_with("review") && p.skills_ready(c)
+
+    // Expiring skills (plugin state change or catalog refresh) immediately queues a fresh rescan.
+    p.expire()
+    palette_type(mut p,mut c,"alpha","/",3)
+    let .Some(refresh) = c.take() else { assert false; return }
+    assert protocol.call_name(refresh.body)? == "scanSkills"
+    let empty_scan = r#"{"result":{"skills":[],"effectiveSkillIds":[],"invocation":"dollar","issues":[],"canLinkToGlobal":true}}"#
+    assert c.accept(refresh,200,empty_scan,"")
+    palette_type(mut p,mut c,"alpha","/",3)
+    assert !palette_ids(p).contains("review") && p.skills_ready(c)
+
+    // Switching presentation mode scopes the scanSkills request payload to the active presentation.
+    let term_wire = "{\"kind\":\"beta\",\"installed\":true,\"label\":\"Fixture\",\"capabilities\":{\"presentationMode\":\"terminal\",\"models\":[{\"id\":\"basic\"}]}}"
+    c.providers.push(agent(std.json.Cursor.new(term_wire))?)
+    c.refresh_picker()?
+    let term_choice = Selection { provider: "beta", presentation: "terminal", model: "basic" }
+    p.update(mut c, term_choice, Catalog.source(), "/", 4, 1, 1, false)
+    let .Some(term_read) = c.take() else { assert false; return }
+    let term_body = std.json.Cursor.new(term_read.body).field("payload")?
+    assert term_body.field("presentationMode")?.as_str()? == "terminal"
+}

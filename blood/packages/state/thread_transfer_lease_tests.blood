@@ -1,0 +1,95 @@
+namespace state
+
+priv fn lease_to_first_part(mut source:Connection,mut target:Connection,mut m:ThreadTransferMoveState) -> ThreadTransferClientCommand {
+    let sha=std.text.repeat("d",64)
+    assert m.begin(mut source,mut target,tt_test_move_input(false,false,false,"","","","",""))
+    m.step(mut source,mut target,0)
+    let .Some(plan)=target.take() else {assert false;return ThreadTransferClientCommand {}}
+    assert tt_test_body_kind(plan)=="plan"
+    assert target.accept(plan,200,tt_test_plan("project-b","Bee",true),"")
+    m.step(mut source,mut target,0)
+    let .Some(exported)=source.take() else {assert false;return ThreadTransferClientCommand {}}
+    assert tt_test_body_kind(exported)=="export"
+    assert source.accept(exported,200,tt_test_export(1,6,sha),"")
+    m.step(mut source,mut target,0)
+    let .Some(read)=source.take() else {assert false;return ThreadTransferClientCommand {}}
+    assert tt_test_body_kind(read)=="read"
+    assert source.accept(read,200,tt_test_read(0,4),"")
+    m.step(mut source,mut target,0)
+    let .Some(cmd)=m.take_command() else {assert false;return ThreadTransferClientCommand {}}
+    assert cmd.kind==.UploadChunk && cmd.data.len()==4 && cmd.data[0]==97 && cmd.data[3]==100
+    move cmd
+}
+
+test "transfer package dispatch binds both authorities, the canonical route and the leased byte count" {
+    let source=provide {std.sys.Host} {tt_test_conn("source-host","source-device","http://source.test",1)?}
+    let target=provide {std.sys.Host} {tt_test_conn("target-host","target-device","http://target.test",2)?}
+    let m=ThreadTransferMoveState {}
+    let first=lease_to_first_part(mut source,mut target,mut m)
+    assert m.issue_upload(source,mut target,first,0).is_none()
+    let tampered=first.clone()
+    tampered.path.push("&offset=9")
+    assert m.issue_upload(source,mut target,tampered,8).is_none()
+    assert target.take().is_none()
+    let .Some(ticket)=m.issue_upload(source,mut target,first,8) else {assert false;return}
+    assert !ticket.poll(mut m,source,mut target) && ticket.lease==8
+    assert m.issue_upload(source,mut target,first,9).is_none()
+    assert !m.note_upload_result(first.id,true,4,"")
+    let .Some(req)=target.take() else {assert false;return}
+    assert req.operation=="thread-transfer-upload" && req.method=="POST"
+    assert req.endpoint==target.endpoint && req.path==first.path && req.body.is_empty()
+    assert req.required==protocol.scope_bit("session:operate") && req.bearer==target.grant.access
+    let .Some(part)=req.upload else {assert false;return}
+    assert part.transfer && part.handle==8 && part.count==4 && part.total==6 && part.offset==0
+    assert !part.valid("attachment-upload") && !part.valid("attachment-upload-chunk")
+    assert protocol.transfer_part_matches(part,req.path)
+    assert !protocol.transfer_part_matches(part,req.path.replace("total=6","total=7"))
+    assert !protocol.transfer_part_matches(part,req.path.replace("/package","/other"))
+    assert !protocol.transfer_part_matches(part,"/api/thread-transfers/id/package?sha256=🛑")
+    assert target.accept(req,200,r#"{"received":4}"#,"")
+    assert ticket.poll(mut m,source,mut target) && m.upload_result_ready && m.upload_received==4
+    m.step(mut source,mut target,1)
+    let .Some(read)=source.take() else {assert false;return}
+    assert tt_test_body_kind(read)=="read" && m.offset==4
+    assert source.accept(read,200,tt_test_read(4,2),"")
+    m.step(mut source,mut target,2)
+    let .Some(second)=m.take_command() else {assert false;return}
+    assert second.offset==4 && second.data==[101u8,102u8]
+    let .Some(chunk)=m.issue_upload(source,mut target,second,9) else {assert false;return}
+    // Replay of an old release cannot finish or cancel a later chunk.
+    assert ticket.poll(mut m,source,mut target)
+    ticket.cancel(mut m,mut target)
+    assert !m.upload_result_ready && m.token==chunk.token
+    let .Some(finish)=target.take() else {assert false;return}
+    let .Some(last)=finish.upload else {assert false;return}
+    assert last.offset==4 && last.count==2 && last.total==6 && last.handle==9
+    assert target.accept(finish,200,r#"{"received":6}"#,"")
+    assert chunk.poll(mut m,source,mut target)
+    m.step(mut source,mut target,3)
+    let .Some(commit)=target.take() else {assert false;return}
+    assert tt_test_body_kind(commit)=="commit" && m.offset==6
+}
+
+test "a transfer lease cannot read an attachment, survive cancellation, or advance through replacement" {
+    let source=provide {std.sys.Host} {tt_test_conn("source-host","source-device","http://source.test",1)?}
+    let target=provide {std.sys.Host} {tt_test_conn("target-host","target-device","http://target.test",2)?}
+    let m=ThreadTransferMoveState {}
+    let first=lease_to_first_part(mut source,mut target,mut m)
+    let file=protocol.UploadRange {handle:8,offset:0,count:4,total:6}
+    assert !file.valid("thread-transfer-upload") && !protocol.transfer_part_matches(file,first.path)
+    let illegal:Option<u64> = try target.request_json("thread-transfer-upload",Command {
+        path:first.path.clone(),upload:.Some(file)
+    })
+    assert illegal.is_none() && target.take().is_none()
+    let .Some(ticket)=m.issue_upload(source,mut target,first,8) else {assert false;return}
+    ticket.cancel(mut m,mut target)
+    assert m.upload_result_ready && !m.upload_ok
+    assert target.take().is_none() && target.receipts_idle()
+    let next=ThreadTransferMoveState {}
+    let command=lease_to_first_part(mut source,mut target,mut next)
+    let .Some(queued)=next.issue_upload(source,mut target,command,12) else {assert false;return}
+    source.nonce="replacement"
+    assert queued.poll(mut next,source,mut target)
+    assert next.upload_result_ready && !next.upload_ok && target.take().is_none()
+    assert target.receipts_idle()
+}

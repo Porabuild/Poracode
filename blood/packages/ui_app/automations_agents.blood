@@ -1,0 +1,178 @@
+namespace ui_app
+
+fn automation_agents(s: Model) -> Vec<protocol.GuiAgent> {
+    state.gui_agents(s.connection)
+}
+
+fn automation_selected_agent(s: Model, kind: str) -> Option<protocol.GuiAgent> {
+    if kind.is_empty() { return .None }
+    state.gui_agent_of(automation_agents(s), kind)
+}
+
+fn automation_effort_label(s: Model, value: str) -> str {
+    let canonical = protocol.effort_canonical(value)
+    match canonical {
+        "auto" => s.catalog.text("Auto").to_owned()
+        "none" => s.catalog.text("None").to_owned()
+        "minimal" => s.catalog.text("Minimal").to_owned()
+        "low" => s.catalog.text("Low").to_owned()
+        "medium" => s.catalog.text("Medium").to_owned()
+        "high" => s.catalog.text("High").to_owned()
+        "xhigh" => s.catalog.text("Extra High").to_owned()
+        "max" => s.catalog.text("Max").to_owned()
+        "ultracode" => "Ultracode"
+        _ => if value.is_empty() { s.catalog.text("Default").to_owned() } else { value.clone() }
+    }
+}
+
+fn automation_model_label(s: Model, task: protocol.ScheduledTask) -> str {
+    if automation_selected_agent(s, task.agent_kind) is .Some(agent) {
+        return protocol.model_label(agent, task.config.model)
+    }
+    task.config.model.clone()
+}
+
+fn automation_heartbeat_threads(s: Model, draft: protocol.ScheduleDraft) -> Vec<state.Thread> {
+    let project = draft.project_id ?? protocol.AUTOMATION_HOME_PROJECT
+    let rows: Vec<state.Thread> = []
+    for thread in s.connection.workspace.threads {
+        if thread.project != project || thread.provider != draft.agent_kind || thread.presentation != "gui" ||
+            thread.archived { continue }
+        rows.push(thread.clone())
+    }
+    rows.sort_by { left, right => std.text.cmp(right.updated, left.updated) }
+    move rows
+}
+
+fn automation_heartbeat_valid(s: Model, draft: protocol.ScheduleDraft) -> bool {
+    if draft.action != "agent" || draft.automation_mode != "heartbeat" { return true }
+    for thread in automation_heartbeat_threads(s, draft) {
+        if thread.id == draft.heartbeat_target { return true }
+    }
+    false
+}
+
+fn automation_completion_available(s: Model, draft: protocol.ScheduleDraft) -> bool {
+    if draft.action != "agent" || draft.automation_mode != "heartbeat" || draft.completion_kind != "ai-evaluated" {
+        return true
+    }
+    if automation_selected_agent(s, draft.agent_kind) is .Some(agent) { return agent.one_shot }
+    false
+}
+
+fn automation_issue_text(s: Model, draft: protocol.ScheduleDraft) -> str {
+    let issue = protocol.draft_automation_issue(draft)
+    if issue == "time-limit" { return s.catalog.text("Use a time limit between 1 and 1440 minutes.").to_owned() }
+    if issue == "iterations" { return s.catalog.text("Use a run limit between 1 and 100, or leave it empty.").to_owned() }
+    if issue == "target" || !automation_heartbeat_valid(s, draft) {
+        return s.catalog.text("Choose an available conversation in this project.").to_owned()
+    }
+    if issue == "retry-ceiling" {
+        return s.catalog.text("Maximum retry delay must be at least the initial delay.").to_owned()
+    }
+    if issue == "retry" { return s.catalog.text("Use 2 to 6 attempts and delays between 1 and 3600 seconds.").to_owned() }
+    if issue == "completion" { return s.catalog.text("Enter a stop condition and a confidence between 0% and 100%.").to_owned() }
+    if !automation_completion_available(s, draft) {
+        return s.catalog.text("This agent cannot run completion checks. Choose another agent or remove the stop condition.").to_owned()
+    }
+    if protocol.draft_ends_too_soon(draft, automation_now(s)) {
+        return s.catalog.text("Choose an end date after the next run.").to_owned()
+    }
+    if draft.action == "shell" && !draft.command.trim().is_empty() && !protocol.draft_command_valid(draft) {
+        return s.catalog.text("Enter a command of up to 8,000 characters.").to_owned()
+    }
+    ""
+}
+
+fn automation_can_save(s: Model, draft: protocol.ScheduleDraft) -> bool {
+    if !automation_issue_text(s, draft).is_empty() { return false }
+    protocol.draft_is_valid(draft, protocol.draft_recurrence_valid(draft), automation_now(s)) &&
+        automation_heartbeat_valid(s, draft) && automation_completion_available(s, draft)
+}
+
+fn automation_preset_list(s: Model) -> Vec<protocol.SchedulePreset> {
+    let out: Vec<protocol.SchedulePreset> = []
+    for preset in protocol.presets() {
+        let title = s.catalog.text(preset.title).to_owned()
+        let exists = for task in s.automations.data.view().schedules {
+            if task.name == title { break true }
+        } else { false }
+        if !exists { out.push(preset.clone()) }
+    }
+    move out
+}
+
+fn automation_blank_draft(s: Model) -> protocol.ScheduleDraft {
+    let agents = automation_agents(s)
+    let draft = if !agents.is_empty() {
+        let agent = agents[0]
+        let model = if agent.models.is_empty() { "" } else { agent.models[0].id.clone() }
+        let effort = if model.is_empty() { "" } else { protocol.resolve_effort(agent, model, "") }
+        protocol.new_draft(agent.kind, model, effort, false, s.device_zone, automation_now(s))
+    } else {
+        protocol.new_draft("", "", "", false, s.device_zone, automation_now(s))
+    }
+    if agents.is_empty() && s.automations.data.view().supports_options {
+        return protocol.draft_with_action(draft, "shell", Option.None)
+    }
+    move draft
+}
+
+fn automation_create_with_agent(mut s: Model) {
+    let candidates = s.connection.workspace.projects
+    let selected_ok = (candidates.any { project => project.id == s.selected_project }) &&
+        !s.selected_project.is_empty() && s.selected_project != protocol.AUTOMATION_HOME_PROJECT
+    let target = if selected_ok { s.selected_project.clone() }
+        else if (candidates.any { project => project.id != protocol.AUTOMATION_HOME_PROJECT }) {
+            let found = ""
+            for project in candidates {
+                if project.id != protocol.AUTOMATION_HOME_PROJECT { found = project.id.clone(); break }
+            }
+            move found
+        } else if (candidates.any { project => project.id == protocol.AUTOMATION_HOME_PROJECT }) {
+            protocol.AUTOMATION_HOME_PROJECT.clone()
+        } else { "" }
+    if target.is_empty() {
+        let data = s.automations.data.view_of_mut()
+        data[0].error = s.catalog.text("Add a project to start").to_owned()
+        data[0].revision += 1
+        return
+    }
+    let seed = s.catalog.text("Help me create an automation. Ask for any missing details, then use the Poracode schedule controls to create it for me.").to_owned()
+    s.close_automations()
+    s.draft(target)
+    s.composer.current.doc = poraui.TextAreaState.new(seed)
+    s.composer.current.invalid = false
+}
+
+/// Group discovered host agents into provider-agnostic cards; profile-capable
+/// drivers arrive through `profiles`.
+pub fn automation_agent_groups(
+    s: Model,
+    profiles: [state.AgentProfileDriverDescriptor],
+) -> Vec<state.AgentDiscoveryGroup> {
+    state.group_discovered_agents(s.connection.providers, profiles)
+}
+
+/// Count installed base and standalone discovered agents (excluding profiles
+/// and duplicate environments).
+pub fn automation_discovered_agent_count(
+    s: Model,
+    profiles: [state.AgentProfileDriverDescriptor],
+) -> u64 {
+    state.count_discovered_agent_groups(s.connection.providers, profiles)
+}
+
+/// Project one discovered-agent card into header, optional base badge, and
+/// detail rows (profiles only in single-env, every status in multi-env).
+pub fn automation_discovery_card(
+    group: state.AgentDiscoveryGroup,
+    multi_env: bool,
+) -> Option<state.DiscoveryCardRows> {
+    state.discovery_card_rows(group, multi_env)
+}
+
+/// Short display label for a profile status nested under its base agent card.
+pub fn automation_profile_label(status: state.Agent, base_label: str) -> str {
+    state.profile_row_label(status, base_label)
+}

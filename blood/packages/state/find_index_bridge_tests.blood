@@ -1,0 +1,49 @@
+namespace state
+
+test "cleanup releases only the editor that still owns Find" {
+    let bridge = FindEditorBridge {}
+    set_active_find_editor(mut bridge, .Some(1))
+    set_active_find_editor(mut bridge, .Some(2))
+    clear_active_find_editor(mut bridge, 1)
+    assert bridge.owner == .Some(2)
+    let open = open_editor_find(bridge, true)
+    assert open.opened && open.owner == .Some(2)
+    assert open.effects.len() == 2 && open.effects[0] == .Focus && open.effects[1] == .RunFind
+    clear_active_find_editor(mut bridge, 2)
+    assert bridge.owner.is_none()
+    let closed = open_editor_find(bridge, true)
+    assert !closed.opened && closed.owner.is_none() && closed.effects.is_empty()
+}
+
+test "find editor bridge focuses before action lookup and clears on null registration" {
+    let bridge = FindEditorBridge {}
+    let none = open_editor_find(bridge, true)
+    assert !none.opened && none.owner.is_none() && none.effects.is_empty()
+    set_active_find_editor(mut bridge, .Some(7))
+    let missing = open_editor_find(bridge, false)
+    assert !missing.opened && missing.owner == .Some(7)
+    assert missing.effects.len() == 1 && missing.effects[0] == .Focus
+    let present = open_editor_find(bridge, true)
+    assert present.opened && present.owner == .Some(7) && present.effects.len() == 2
+    clear_active_find_editor(mut bridge, 99)
+    assert bridge.owner == .Some(7)
+    set_active_find_editor(mut bridge, .None)
+    let cleared = open_editor_find(bridge, true)
+    assert !cleared.opened && cleared.effects.is_empty()
+}
+
+test "find terminal bridge open follows only the active controller registration" {
+    let bridge = FindTerminalBridge {}
+    let none = open_terminal_find(bridge)
+    assert !none.opened && none.owner.is_none()
+    set_active_terminal_find(mut bridge, .Some(3))
+    set_active_terminal_find(mut bridge, .Some(4))
+    clear_active_terminal_find(mut bridge, 3)
+    assert bridge.owner == .Some(4)
+    let open = open_terminal_find(bridge)
+    assert open.opened && open.owner == .Some(4)
+    clear_active_terminal_find(mut bridge, 4)
+    assert bridge.owner.is_none()
+    let closed = open_terminal_find(bridge)
+    assert !closed.opened && closed.owner.is_none()
+}

@@ -1,0 +1,100 @@
+namespace protocol
+
+pub const PRESENTATION_BYTES: u64 = 4194304
+pub const PRESENTATION_NODES: u64 = 16384
+pub const PRESENTATION_DEPTH: u64 = 64
+
+@derive(Copy, Eq)
+pub enum EncodingError { Bytes, Nodes, Depth, NonJson }
+
+priv struct PresentationEncoder {
+    data: str = ""
+    nodes: u64 = 0
+}
+
+priv fn PresentationEncoder.put(mut e: PresentationEncoder, text: str) fails { EncodingError } {
+    if text.len() > PRESENTATION_BYTES - e.data.len() { fail .Bytes }
+    e.data.push(text)
+}
+
+priv fn PresentationEncoder.string(mut e: PresentationEncoder, text: str) fails { EncodingError } {
+    e.put("s${text.len()}:")?
+    e.put(text)?
+}
+
+priv fn encode_member(mut e: PresentationEncoder, value: std.json.Value, depth: u64) fails { EncodingError } {
+    e.nodes += 1
+    if e.nodes > PRESENTATION_NODES { fail .Nodes }
+    if depth > PRESENTATION_DEPTH { fail .Depth }
+    match value {
+        .Null => e.put("n")?
+        .Bool(flag) => e.put(if flag { "b1" } else { "b0" })?
+        .Str(text) => e.string(text)?
+        .Number(_) => {
+            let .Some(n) = value.as_f64() else { fail .NonJson }
+            if !n.is_finite() { fail .NonJson }
+            let bytes = [0u8; 8]
+            std.bytes.store_u64_be_slice(mut bytes, 0, if n == 0.0 { 0u64 } else { n.to_bits() })
+            e.put("d${std.enc.hex_str(bytes)}")?
+        }
+        .List(items) => {
+            if items.len() > PRESENTATION_NODES - e.nodes { fail .Nodes }
+            e.put("a${items.len()}[")?
+            for i in 0..items.len() { encode_member(mut e, items[i], depth + 1)? }
+            e.put("]")?
+        }
+        .Object { keys, values } => {
+            if keys.len() > PRESENTATION_NODES - e.nodes { fail .Nodes }
+            let order: Vec<u64> = []
+            let seen = Set.new<str>()
+            let bytes = 0u64
+            for i in 0..keys.len() {
+                bytes += keys[i].len()
+                if bytes > PRESENTATION_BYTES - e.data.len() { fail .Bytes }
+                if !seen.insert(keys[i].clone()) { fail .NonJson }
+                order.push(i)
+            }
+            order.sort_by_key { index => std.utf16.utf8_to_utf16(keys[index]) }
+            e.put("o${order.len()}{")?
+            for index in order {
+                e.string(keys[index])?
+                encode_member(mut e, values[index], depth + 1)?
+            }
+            e.put("}")?
+        }
+    }
+}
+
+/// A host-published presentation is reusable only for the exact canonical
+/// input. Lengths count UTF-8 bytes and field order compares UTF-16 units.
+pub fn presentation_input(value: std.json.Value) -> str fails { EncodingError } {
+    let encoder = PresentationEncoder {}
+    encode_member(mut encoder, value, 0)?
+    std.mem.replace(mut encoder.data, "")
+}
+
+pub fn presentation_digest(value: std.json.Value) -> str fails { EncodingError } {
+    let encoded = presentation_input(value)?
+    sha256_hex(encoded)
+}
+
+priv fn root_hash(project: Projection, kind: str, phase: str, doc: ToolDocument) -> str
+    fails { EncodingError, Rejection, std.json.Bad } {
+    let e = PresentationEncoder { nodes: 4 }
+    e.put("a${project.inputs.len() + 3}[")?
+    e.string("runtime-item-header-v${project.version}")?
+    e.string(kind)?
+    e.string(phase)?
+    for input in project.inputs {
+        e.nodes += 2
+        e.put("a3[")?
+        e.string(input.root)?
+        let path = std.json.Value.parse(std.json.encode(input.path))?
+        encode_member(mut e, path, 2)?
+        if source_value(doc, input)? is .Some(value) { encode_member(mut e, value, 2)? }
+        else { encode_member(mut e, .Null, 2)? }
+        e.put("]")?
+    }
+    e.put("]")?
+    sha256_hex(e.data)
+}

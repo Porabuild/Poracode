@@ -1,0 +1,406 @@
+namespace state
+
+/// Inclusive range of the currently selected lines, if a selection exists.
+pub fn RequestPlanState.request_plan_range(s: RequestPlanState) -> Option<protocol.RequestPlanLineRange> {
+    let anchor = s.anchor
+    let .Some(a) = anchor else { return .None }
+    let focus = s.focus_line
+    let .Some(f) = focus else { return .None }
+    .Some(protocol.request_plan_normalize_range(a, f))
+}
+
+/// The comment form is open once a selection exists and dragging has ended.
+pub fn RequestPlanState.request_plan_form_open(s: RequestPlanState) -> bool {
+    if s.dragging { return false }
+    s.request_plan_range().is_some()
+}
+
+/// Trimmed text currently typed in the open comment form.
+pub fn RequestPlanState.request_plan_pending_text(s: RequestPlanState) -> str {
+    if !s.request_plan_form_open() { return "" }
+    protocol.trim_js(s.body)
+}
+
+pub fn RequestPlanState.request_plan_comment_count(s: RequestPlanState) -> u64 {
+    s.request_plan_draft().notes.len()
+}
+
+pub fn RequestPlanState.request_plan_status_label(s: RequestPlanState) -> str {
+    protocol.request_plan_comment_status(s.request_plan_comment_count())
+}
+
+pub fn RequestPlanState.request_plan_range_label(s: RequestPlanState) -> str {
+    let range = s.request_plan_range()
+    let .Some(value) = range else { return "" }
+    protocol.request_plan_range_label(value)
+}
+
+/// Whether the footer comment/revision action may submit: there is feedback
+/// and the request is not resolving, and review was available.
+pub fn RequestPlanState.request_plan_can_request_revision(s: RequestPlanState) -> bool {
+    if !s.review_available || s.phase != .Idle { return false }
+    if s.request_plan_draft().notes.len() > 0 { return true }
+    if !s.request_plan_pending_text().is_empty() { return true }
+    !protocol.trim_js(s.request_plan_overall()).is_empty()
+}
+
+/// Notes in review order.
+pub fn RequestPlanState.request_plan_ordered_notes(s: RequestPlanState) -> Vec<protocol.RequestPlanLineNote> {
+    protocol.request_plan_sort_notes(s.request_plan_draft().notes)
+}
+
+/// Notes displayed inline under one line (the note being edited stays in the
+/// form instead of rendering twice).
+pub fn RequestPlanState.request_plan_notes_at(s: RequestPlanState, line: u64) -> Vec<protocol.RequestPlanLineNote> {
+    let out: Vec<protocol.RequestPlanLineNote> = []
+    for note in s.request_plan_ordered_notes() {
+        if note.end_line == line && note.id != s.editing_id { out.push(note.clone()) }
+    }
+    move out
+}
+
+pub fn RequestPlanState.request_plan_is_line_selected(s: RequestPlanState, line: u64) -> bool {
+    let range = s.request_plan_range()
+    let .Some(value) = range else { return false }
+    line >= value.start_line && line <= value.end_line
+}
+
+pub fn RequestPlanState.request_plan_is_line_noted(s: RequestPlanState, line: u64) -> bool {
+    for note in s.request_plan_draft().notes {
+        if line >= note.start_line && line <= note.end_line { return true }
+    }
+    false
+}
+
+/// Prepared views for every plan line, one per source line.
+pub fn RequestPlanState.request_plan_views(s: RequestPlanState) -> Vec<protocol.RequestPlanLineView> {
+    protocol.request_plan_describe_lines(s.lines)
+}
+
+/// One prepared line view; out-of-range line ids return `.None`.
+pub fn RequestPlanState.request_plan_line_view(s: RequestPlanState, line: u64) -> Option<protocol.RequestPlanLineView> {
+    if line < 1 || line > s.lines.len() { return .None }
+    let views = s.request_plan_views()
+    .Some(views[line - 1].clone())
+}
+
+/// Text content of a prepared line, as concatenated by its rows (a list's
+/// marker and text are adjacent, matching accessible description text).
+pub fn RequestPlanState.request_plan_line_description(s: RequestPlanState, line: u64) -> str {
+    let view = s.request_plan_line_view(line)
+    let .Some(value) = view else { return "" }
+    match value {
+        .Blank => return ""
+        .Rule => return ""
+        .Heading { text } => return text
+        .Quote { text } => return text
+        .Fence { text } => return text
+        .Code { text } => return text
+        .Text { text } => return text
+        .List { marker, text, .. } => return "${marker}${text}"
+    }
+}
+
+pub fn RequestPlanState.request_plan_line_is_tab_stop(s: RequestPlanState, line: u64) -> bool {
+    line == s.tab_line
+}
+
+/// Roving tab index for a line-number button: one line is tabbable.
+pub fn RequestPlanState.request_plan_line_tab_index(s: RequestPlanState, line: u64) -> i64 {
+    if line == s.tab_line { 0 } else { -1 }
+}
+
+pub fn RequestPlanState.request_plan_open_review(mut s: RequestPlanState) -> bool {
+    if !s.review_available || s.phase != .Idle { return false }
+    s.open = true
+    s.review_effects.clear()
+    let count = s.request_plan_line_count()
+    if s.tab_line < 1 { s.tab_line = 1 }
+    if s.tab_line > count { s.tab_line = count }
+    true
+}
+
+/// Return to the plan without answering the review; local drafts survive.
+pub fn RequestPlanState.request_plan_close_review(mut s: RequestPlanState) {
+    s.open = false
+    s.review_effects.clear()
+}
+
+/// Focus moved to a line-number control (native focus event).
+pub fn RequestPlanState.request_plan_line_focused(mut s: RequestPlanState, line: u64) -> u64 {
+    let count = s.request_plan_line_count()
+    let target = std.num.min(count, std.num.max(1, line))
+    s.tab_line = target
+    target
+}
+
+priv fn rp_review_same_range(a: Option<protocol.RequestPlanLineRange>, b: Option<protocol.RequestPlanLineRange>) -> bool {
+    match a {
+        .Some(left) => {
+            let .Some(right) = b else { return false }
+            left.start_line == right.start_line && left.end_line == right.end_line
+        }
+        .None => b.is_none()
+    }
+}
+
+priv fn rp_review_push_open_effects(mut s: RequestPlanState) {
+    let range = s.request_plan_range()
+    let .Some(value) = range else { return }
+    s.review_effects.push(RequestPlanReviewEffect { kind: .FocusCommentInput, line: value.end_line })
+    s.review_effects.push(RequestPlanReviewEffect { kind: .ScrollCommentForm, line: value.end_line })
+}
+
+/// Clicking another line with unposted form text keeps the form and its text
+/// and returns focus to the comment input instead of switching selection.
+priv fn rp_review_keeps_typed(mut s: RequestPlanState, extend: bool) -> bool {
+    if extend { return false }
+    if s.request_plan_pending_text().is_empty() { return false }
+    s.review_effects.push(RequestPlanReviewEffect { kind: .FocusCommentInput, line: 0 })
+    true
+}
+
+priv fn rp_review_select(mut s: RequestPlanState, line: u64, extend: bool) -> bool {
+    if rp_review_keeps_typed(mut s, extend) { return false }
+    let count = s.request_plan_line_count()
+    let target = std.num.min(count, std.num.max(1, line))
+    if extend && s.anchor.is_some() {
+        s.focus_line = .Some(target)
+        return true
+    }
+    s.anchor = .Some(target)
+    s.focus_line = .Some(target)
+    s.body = ""
+    s.editing_id = ""
+    true
+}
+
+/// Line-number mouse down: right- and modifier-clicks are ignored and never
+/// start a drag; pressed typed text wins; otherwise start a drag selection.
+pub fn RequestPlanState.request_plan_line_mouse_down(mut s: RequestPlanState, press: RequestPlanLinePress) -> bool {
+    if !s.open || !s.review_available || s.phase != .Idle { return false }
+    if press.button != 0 || press.ctrl || press.meta { return false }
+    if rp_review_keeps_typed(mut s, press.shift) { return false }
+    s.dragging = true
+    let _ = rp_review_select(mut s, press.line, press.shift)
+    true
+}
+
+/// Dragging over another line extends the selection focus.
+pub fn RequestPlanState.request_plan_line_mouse_enter(mut s: RequestPlanState, line: u64) -> bool {
+    if !s.open || !s.review_available || s.phase != .Idle || !s.dragging { return false }
+    let count = s.request_plan_line_count()
+    s.focus_line = .Some(std.num.min(count, std.num.max(1, line)))
+    true
+}
+
+/// Window mouse up ends the drag and reveals the comment form.
+pub fn RequestPlanState.request_plan_mouse_up(mut s: RequestPlanState) -> bool {
+    let was_open = s.request_plan_form_open()
+    s.dragging = false
+    let now_open = s.request_plan_form_open()
+    if !was_open && now_open {
+        rp_review_push_open_effects(mut s)
+        return true
+    }
+    false
+}
+
+/// Clicking a line's text selects that line unless text is being copied or
+/// the click is ignored while resolving.
+pub fn RequestPlanState.request_plan_line_click(mut s: RequestPlanState, click: RequestPlanLineClick) -> bool {
+    if !s.open || !s.review_available || s.phase != .Idle || click.has_text_selection { return false }
+    let was_open = s.request_plan_form_open()
+    let before_range = s.request_plan_range()
+    let _ = rp_review_select(mut s, click.line, click.shift)
+    let now_open = s.request_plan_form_open()
+    let after_range = s.request_plan_range()
+    if now_open && (!was_open || !rp_review_same_range(before_range, after_range)) {
+        rp_review_push_open_effects(mut s)
+        return true
+    }
+    false
+}
+
+/// Gutter keyboard: arrows/Home/End move the roving tab stop and focus; Enter
+/// or Space selects the line. Other keys are left to the platform.
+pub fn RequestPlanState.request_plan_line_key(mut s: RequestPlanState, line: u64, key: str, shift: bool) -> bool {
+    if !s.open || !s.review_available || s.phase != .Idle { return false }
+    let count = s.request_plan_line_count()
+    let current = std.num.min(count, std.num.max(1, line))
+    if key == "ArrowDown" || key == "ArrowUp" || key == "Home" || key == "End" {
+        let target = if key == "ArrowDown" { current + 1 }
+            else if key == "ArrowUp" { current - 1 }
+            else if key == "Home" { 1 }
+            else { count }
+        let next = std.num.min(count, std.num.max(1, target))
+        s.tab_line = next
+        s.review_effects.push(RequestPlanReviewEffect { kind: .FocusLine, line: next })
+        return true
+    }
+    if key == "Enter" || key == " " {
+        let was_open = s.request_plan_form_open()
+        let before_range = s.request_plan_range()
+        let _ = rp_review_select(mut s, line, shift)
+        let now_open = s.request_plan_form_open()
+        let after_range = s.request_plan_range()
+        if now_open && (!was_open || !rp_review_same_range(before_range, after_range)) {
+            rp_review_push_open_effects(mut s)
+        }
+        return true
+    }
+    false
+}
+
+pub fn RequestPlanState.request_plan_comment_body(mut s: RequestPlanState, value: str) {
+    s.body = value.clone()
+}
+
+pub fn RequestPlanState.request_plan_overall_feedback(mut s: RequestPlanState, value: str) {
+    let thread = s.thread_id.clone()
+    let request = s.request_id.clone()
+    let _ = s.drafts.request_plan_set_overall(thread, request, value)
+}
+
+/// Cancel the open form, returning focus to the selection's last line.
+pub fn RequestPlanState.request_plan_cancel_form(mut s: RequestPlanState) {
+    let range = s.request_plan_range()
+    if range is .Some(value) {
+        s.review_effects.push(RequestPlanReviewEffect { kind: .FocusLine, line: value.end_line })
+    }
+    s.anchor = .None
+    s.focus_line = .None
+    s.body = ""
+    s.editing_id = ""
+}
+
+/// Escape closes only the comment form; when no form is open the dialog may
+/// handle Escape itself.
+pub fn RequestPlanState.request_plan_escape(mut s: RequestPlanState) -> bool {
+    if !s.request_plan_form_open() { return false }
+    s.request_plan_cancel_form()
+    true
+}
+
+/// Comment-input key handling: Escape cancels the form, Ctrl/Cmd+Enter posts
+/// the trimmed comment when non-empty. Returns whether the key was consumed.
+pub fn RequestPlanState.request_plan_form_key(mut s: RequestPlanState, key: str, modifier: RequestPlanKeyModifier) -> bool {
+    if key == "Escape" {
+        if !s.request_plan_form_open() { return false }
+        s.request_plan_cancel_form()
+        return true
+    }
+    if key == "Enter" && modifier != .None {
+        if !s.request_plan_pending_text().is_empty() {
+            let _ = s.request_plan_submit_comment()
+        }
+        return true
+    }
+    false
+}
+
+priv fn rp_review_note_id(mut s: RequestPlanState, notes: Vec<protocol.RequestPlanLineNote>) -> str {
+    loop {
+        s.note_seq += 1
+        let candidate = "request-plan-note-${s.note_seq}"
+        let taken = notes.any { note => note.id == candidate }
+        if !taken { return candidate }
+    }
+}
+
+/// Notes with the open form's text applied: appended as a new note or
+/// replacing the edited note. Returns the input notes unchanged when there is
+/// no range or empty text.
+priv fn rp_review_notes_with_comment(mut s: RequestPlanState, notes: Vec<protocol.RequestPlanLineNote>, range: protocol.RequestPlanLineRange, text: str) -> Vec<protocol.RequestPlanLineNote> {
+    let out = notes.clone()
+    if text.is_empty() { return out }
+    let editing = s.editing_id.clone()
+    if editing.is_empty() {
+        let id = rp_review_note_id(mut s, out)
+        out.push(protocol.RequestPlanLineNote {
+            id: id, start_line: range.start_line, end_line: range.end_line, text: text.clone()
+        })
+        return move out
+    }
+    for i in 0..out.len() {
+        if out[i].id == editing {
+            out[i].start_line = range.start_line
+            out[i].end_line = range.end_line
+            out[i].text = text.clone()
+        }
+    }
+    move out
+}
+
+/// Save the open form as a draft (new note or in-place edit) without closing
+/// the form. Used by revision submit so typed feedback is never lost.
+pub fn RequestPlanState.request_plan_save_pending_comment(mut s: RequestPlanState) -> Vec<protocol.RequestPlanLineNote> {
+    let current = s.request_plan_notes()
+    let pending = s.request_plan_pending_text()
+    if pending.is_empty() { return current }
+    let range = s.request_plan_range()
+    let .Some(value) = range else { return current }
+    let updated = rp_review_notes_with_comment(mut s, current, value, pending)
+    let thread = s.thread_id.clone()
+    let request = s.request_id.clone()
+    let _ = s.drafts.request_plan_set_notes(thread, request, updated)
+    move updated
+}
+
+/// Post the open form's trimmed text as a new note or as an in-place edit of
+/// the note named by `editing_id`, then close the form and return focus.
+pub fn RequestPlanState.request_plan_submit_comment(mut s: RequestPlanState) -> bool {
+    if !s.open || s.phase != .Idle { return false }
+    let pending = s.request_plan_pending_text()
+    if pending.is_empty() { return false }
+    let range = s.request_plan_range()
+    let .Some(value) = range else { return false }
+    let notes = s.request_plan_notes()
+    let updated = rp_review_notes_with_comment(mut s, notes, value, pending)
+    let thread = s.thread_id.clone()
+    let request = s.request_id.clone()
+    let _ = s.drafts.request_plan_set_notes(thread, request, updated)
+    s.request_plan_cancel_form()
+    true
+}
+
+/// Start editing a posted note in place. Pending text in an already open form
+/// wins and receives focus instead, preserving what the user typed.
+pub fn RequestPlanState.request_plan_edit_note(mut s: RequestPlanState, note_id: str) -> bool {
+    if !s.open || !s.review_available || s.phase != .Idle { return false }
+    if rp_review_keeps_typed(mut s, false) { return false }
+    let notes = s.request_plan_notes()
+    let found: Option<protocol.RequestPlanLineNote> = .None
+    for note in notes {
+        if note.id == note_id { found = .Some(note.clone()) ; break }
+    }
+    let .Some(value) = found else { return false }
+    let was_open = s.request_plan_form_open()
+    let before_range = s.request_plan_range()
+    s.anchor = .Some(value.start_line)
+    s.focus_line = .Some(value.end_line)
+    s.body = value.text.clone()
+    s.editing_id = value.id.clone()
+    let now_open = s.request_plan_form_open()
+    let after_range = s.request_plan_range()
+    if now_open && (!was_open || !rp_review_same_range(before_range, after_range)) {
+        rp_review_push_open_effects(mut s)
+    }
+    true
+}
+
+/// Remove a posted note by id.
+pub fn RequestPlanState.request_plan_remove_note(mut s: RequestPlanState, note_id: str) -> bool {
+    if !s.open || s.phase != .Idle { return false }
+    let notes = s.request_plan_notes()
+    let kept: Vec<protocol.RequestPlanLineNote> = []
+    let removed = false
+    for note in notes {
+        if note.id == note_id { removed = true } else { kept.push(note.clone()) }
+    }
+    if !removed { return false }
+    let thread = s.thread_id.clone()
+    let request = s.request_id.clone()
+    let _ = s.drafts.request_plan_set_notes(thread, request, kept)
+    true
+}

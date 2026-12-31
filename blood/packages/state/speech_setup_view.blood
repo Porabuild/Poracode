@@ -1,0 +1,453 @@
+namespace state
+
+/// Visual tone attached to a setup detail or row status.
+@derive(Copy, Eq)
+pub enum SpeechSetupTone { Muted, Success, Danger }
+
+pub struct SpeechSetupProgressTrack {
+    pub active: bool = false
+    pub label: str = ""
+    pub value: Option<u64> = .None
+}
+
+pub struct SpeechSetupButton {
+    pub action: str = ""
+    pub label: str = ""
+    pub disabled: bool = false
+}
+
+pub struct SpeechSetupModelOption {
+    pub id: str = ""
+    pub label: str = ""
+    pub detail: str = ""
+}
+
+pub struct SpeechSetupSectionView {
+    pub number: u64 = 0
+    pub title: str = ""
+    pub complete: bool = false
+    pub detail: str = ""
+    pub tone: SpeechSetupTone = .Muted
+    pub buttons: Vec<SpeechSetupButton> = []
+    pub progress: SpeechSetupProgressTrack = SpeechSetupProgressTrack {}
+}
+
+/// Pure presentation data for the setup row and dialog. Both progress tracks
+/// are always present (inactive tracks are hidden by the view) so dialog
+/// height never changes when engine or model work starts.
+pub struct SpeechSetupView {
+    pub title: str = "Hex setup"
+    pub row_button_label: str = ""
+    pub status_text: str = ""
+    pub status_tone: SpeechSetupTone = .Muted
+    pub current_error: Option<str> = .None
+    pub processing_location: str = ""
+    pub host_line: str = ""
+    pub host_line_present: bool = false
+    pub dialog_open: bool = false
+    pub connection_error: Option<str> = .None
+    pub busy: bool = false
+    pub engine_section: SpeechSetupSectionView = SpeechSetupSectionView {}
+    pub model_section: SpeechSetupSectionView = SpeechSetupSectionView {}
+    pub progress_tracks: Vec<SpeechSetupProgressTrack> = []
+    pub model_options: Vec<SpeechSetupModelOption> = []
+    pub model_value: str = ""
+    pub model_select_disabled: bool = true
+    pub model_placeholder: str = ""
+    pub confirm_open: bool = false
+    pub confirm_title: str = "Remove Hex engine?"
+    pub confirm_body: str = "This removes only the engine installed by Poracode. Downloaded models and external Hex installations are kept."
+    pub confirm_label: str = "Remove engine"
+    pub confirm_pending: bool = false
+    pub engine_installed: bool = false
+    pub installing: bool = false
+    pub preparing: bool = false
+    pub ready: bool = false
+    pub update_available: bool = false
+    pub selected: Option<protocol.SpeechSetupModel> = .None
+    pub preparing_name: str = ""
+    pub models: Vec<protocol.SpeechSetupModel> = []
+}
+
+priv fn speech_setup_priv_view_engine_buttons(s: SpeechSetupController, busy: bool)
+    -> Vec<SpeechSetupButton> {
+    let buttons: Vec<SpeechSetupButton> = []
+    let .Some(info) = s.setup else { return buttons }
+    let engine = info.engine.clone()
+    let preparing = speech_setup_priv_preparing(s.setup)
+    if engine.state == .Installing {
+        buttons.push(SpeechSetupButton { action: "cancel_install", label: "Cancel", disabled: busy })
+    } else if engine.state == .Unsupported {
+        // Unsupported hosts offer no installation action.
+    } else if engine.state != .Installed {
+        let label = match protocol.speech_setup_size_mb(engine.download_bytes) {
+            .Some(size) => "Install · ${size} MB"
+            .None => "Install"
+        }
+        buttons.push(SpeechSetupButton { action: "install", label: label.clone(), disabled: busy || preparing })
+    } else if engine.source == .External {
+        // External installations are never modified or removed.
+    } else {
+        if speech_setup_priv_update_available(info) {
+            buttons.push(SpeechSetupButton { action: "install", label: "Update", disabled: busy || preparing })
+        }
+        buttons.push(SpeechSetupButton { action: "remove", label: "Remove", disabled: busy || preparing })
+    }
+    buttons
+}
+
+priv fn speech_setup_priv_view_model_buttons(s: SpeechSetupController, busy: bool,
+    preparing: bool, ready: bool, selected_model: str) -> Vec<SpeechSetupButton> {
+    let buttons: Vec<SpeechSetupButton> = []
+    if preparing {
+        buttons.push(SpeechSetupButton { action: "cancel_preparation", label: "Cancel", disabled: busy })
+        return buttons
+    }
+    if !speech_setup_priv_installed(s.setup) || ready { return buttons }
+    let .Some(item) = speech_setup_selected_model(s, selected_model) else { return buttons }
+    let label = if item.installed {
+        "Verify"
+    } else {
+        match protocol.speech_setup_size_mb(item.download_bytes) {
+            .Some(size) => "Download · ${size} MB"
+            .None => "Download"
+        }
+    }
+    buttons.push(SpeechSetupButton { action: "prepare", label: label.clone(), disabled: busy })
+    buttons
+}
+
+priv fn speech_setup_priv_view_status(connection_message: Option<str>,
+    error_message: Option<str>, installing: bool, engine_progress: Option<f64>,
+    preparing: bool, prep_progress: Option<f64>, preparing_name: str, ready: bool,
+    selected: Option<protocol.SpeechSetupModel>, current_error: Option<str>,
+    engine_installed: bool) -> str {
+    if connection_message is .Some(message) {
+        return message.clone()
+    }
+    if error_message is .Some(message) {
+        return message.clone()
+    }
+    if installing {
+        match protocol.speech_setup_progress_percent(engine_progress) {
+            .Some(pct) => return "Installing engine… ${pct}%"
+            .None => return "Installing engine…"
+        }
+    }
+    if preparing {
+        match protocol.speech_setup_progress_percent(prep_progress) {
+            .Some(pct) => return "Preparing ${preparing_name}… ${pct}%"
+            .None => return "Preparing ${preparing_name}…"
+        }
+    }
+    if ready && selected is .Some(item) {
+        return "Ready · ${item.name}"
+    }
+    if current_error is .Some(message) {
+        return message.clone()
+    }
+    if engine_installed {
+        return "Download a voice model to finish setup."
+    }
+    "Setup required"
+}
+
+priv fn speech_setup_priv_view_engine_detail(s: SpeechSetupController,
+    unsupported: bool, platform: str, engine_error: Option<protocol.SpeechSetupErrorCode>,
+    installing: bool, engine_progress: Option<f64>, engine_installed: bool,
+    engine_source: protocol.SpeechSetupSource, engine_version: Option<str>,
+    available_version: str, update_available: bool, connection_message: Option<str>) -> str {
+    let ext = s.extension_build
+    if s.setup is .None {
+        if connection_message is .Some(_) { return "" }
+        return "Checking this host…"
+    }
+    if s.error is .Some(err) && err.step == .Engine {
+        return err.message.clone()
+    }
+    if installing {
+        match protocol.speech_setup_progress_percent(engine_progress) {
+            .Some(pct) => return "Installing engine… ${pct}%. Continues if you close this dialog."
+            .None => return "Installing engine… Continues if you close this dialog."
+        }
+    }
+    if unsupported {
+        let incompatible = match engine_error {
+            .Some(code) => code == .Incompatible
+            .None => false
+        }
+        if platform == "linux" && incompatible {
+            if ext {
+                return "This Hex release requires glibc 2.36 or newer on Linux. Install a compatible external Hex engine."
+            }
+            return "This Hex release requires glibc 2.36 or newer on Linux. Use the built-in engine instead."
+        }
+        if ext {
+            return "Managed installation is not available on this host. Use a compatible external Hex engine."
+        }
+        return "Managed installation is not available on this host. Use a compatible external Hex engine or the built-in engine."
+    }
+    if engine_error is .Some(code) {
+        return protocol.speech_setup_error_message(code, ext)
+    }
+    if engine_installed {
+        if engine_source == .External {
+            return "Using your existing Hex installation. Poracode will not modify it."
+        }
+        if update_available {
+            match engine_version {
+                .Some(version) => return "Hex ${version} · Update to ${available_version} available."
+                .None => ()
+            }
+        }
+        match engine_version {
+            .Some(version) => if !version.is_empty() {
+                return "Hex ${version} · Managed by Poracode."
+            }
+            .None => ()
+        }
+        return "Managed by Poracode. No separate app to open."
+    }
+    "Poracode downloads and verifies Hex on this host. No administrator access is needed."
+}
+
+priv fn speech_setup_priv_view_model_detail(s: SpeechSetupController,
+    engine_installed: bool, preparing: bool, prep_progress: Option<f64>,
+    preparing_name: str, prep_phase_error: bool,
+    prep_error: Option<protocol.SpeechSetupErrorCode>, ready: bool,
+    selected: Option<protocol.SpeechSetupModel>) -> str {
+    if !engine_installed {
+        return "Available models appear after the engine is installed."
+    }
+    if s.error is .Some(err) && err.step == .Model {
+        return err.message.clone()
+    }
+    if preparing {
+        match protocol.speech_setup_progress_percent(prep_progress) {
+            .Some(pct) => return "Preparing ${preparing_name}… ${pct}%. Continues if you close this dialog."
+            .None => return "Preparing ${preparing_name}… Continues if you close this dialog."
+        }
+    }
+    if prep_phase_error && prep_error is .Some(code) {
+        return protocol.speech_setup_error_message(code, s.extension_build)
+    }
+    if ready {
+        return "Ready for dictation."
+    }
+    if selected is .Some(item) {
+        let languages: str = ""
+        for i in 0..item.languages.len() {
+            if i > 0 { languages.push(", ") }
+            languages.push(item.languages[i].clone())
+        }
+        return "Check the supported languages before downloading. Languages: ${languages}"
+    }
+    "Select an available model for this language."
+}
+
+priv fn speech_setup_priv_view_location(setup: Option<protocol.SpeechSetupInfo>, remote: bool) -> str {
+    if remote {
+        let host_name = match setup {
+            .Some(info) => info.host_name.clone()
+            .None => ""
+        }
+        if host_name.is_empty() {
+            return "Connect to your host to set up Hex."
+        }
+        return "Recordings are processed on ${host_name}, not on this device."
+    }
+    "Recordings are processed locally on this host."
+}
+
+@derive(Copy)
+pub struct SpeechSetupViewContext {
+    pub remote: bool = false
+    pub has_session: bool = true
+}
+
+pub fn speech_setup_view(s: SpeechSetupController, selected_model: str,
+    context: SpeechSetupViewContext) -> SpeechSetupView {
+    let ext = s.extension_build
+    let remote = context.remote
+    let has_session = context.has_session
+    let engine_opt: Option<protocol.SpeechSetupEngine> = match s.setup {
+        .Some(info) => .Some(info.engine.clone())
+        .None => .None
+    }
+    let prep_opt: Option<protocol.SpeechSetupPreparation> = match s.setup {
+        .Some(info) => match info.preparation {
+            .Some(prep) => .Some(prep.clone())
+            .None => .None
+        }
+        .None => .None
+    }
+    let engine_installed = false
+    let installing = false
+    let unsupported = false
+    let engine_error: Option<protocol.SpeechSetupErrorCode> = .None
+    let engine_version: Option<str> = .None
+    let engine_source = protocol.SpeechSetupSource.Unset
+    let engine_progress: Option<f64> = .None
+    match engine_opt {
+        .Some(engine) => {
+            if engine.state == .Installed { engine_installed = true }
+            if engine.state == .Installing { installing = true }
+            if engine.state == .Unsupported { unsupported = true }
+            engine_source = engine.source
+            engine_version = engine.version.clone()
+            engine_progress = engine.progress
+            engine_error = engine.error
+        }
+        .None => ()
+    }
+    let preparing = false
+    let prep_progress: Option<f64> = .None
+    let prep_error: Option<protocol.SpeechSetupErrorCode> = .None
+    let prep_phase_error = false
+    let prep_model = ""
+    match prep_opt {
+        .Some(prep) => {
+            if prep.phase == .Preparing { preparing = true }
+            if prep.phase == .Error { prep_phase_error = true }
+            prep_progress = prep.progress
+            prep_error = prep.error
+            prep_model = prep.model.clone()
+        }
+        .None => ()
+    }
+    let selected = speech_setup_selected_model(s, selected_model)
+    let ready = match selected {
+        .Some(item) => engine_installed && !preparing && item.installed && item.verified
+        .None => false
+    }
+    let update_available = match s.setup {
+        .Some(info) => speech_setup_priv_update_available(info)
+        .None => false
+    }
+    let preparing_name = prep_model.clone()
+    for item in s.models {
+        if item.id == prep_model {
+            preparing_name = item.name.clone()
+            break
+        }
+    }
+    let available_version = match s.setup {
+        .Some(info) => info.engine.available_version.clone()
+        .None => ""
+    }
+    let platform = match s.setup {
+        .Some(info) => info.platform.clone()
+        .None => ""
+    }
+    let connection_message: Option<str> = if !has_session {
+        .Some(protocol.speech_setup_error_message(.Disconnected, ext))
+    } else {
+        match s.connection_error {
+            .Some(code) => .Some(protocol.speech_setup_error_message(code, ext))
+            .None => .None
+        }
+    }
+    let error_message: Option<str> = match s.error {
+        .Some(err) => .Some(err.message.clone())
+        .None => .None
+    }
+    let current_error: Option<str> = if connection_message is .Some(_) {
+        connection_message.clone()
+    } else if error_message is .Some(_) {
+        error_message.clone()
+    } else if engine_error is .Some(code) {
+        .Some(protocol.speech_setup_error_message(code, ext))
+    } else if prep_phase_error && prep_error is .Some(code) {
+        .Some(protocol.speech_setup_error_message(code, ext))
+    } else {
+        .None
+    }
+    let effective_busy = s.busy || connection_message is .Some(_)
+    let status_text = speech_setup_priv_view_status(connection_message, error_message, installing,
+        engine_progress, preparing, prep_progress, preparing_name, ready, selected, current_error,
+        engine_installed)
+    let status_tone: SpeechSetupTone = .Muted
+    if connection_message is .Some(_) {
+        status_tone = .Danger
+    } else if s.error is .Some(_) {
+        status_tone = .Danger
+    } else if installing || preparing {
+        status_tone = .Muted
+    } else if ready && selected is .Some(_) {
+        status_tone = .Success
+    } else if current_error is .Some(_) {
+        status_tone = .Danger
+    }
+    let engine_detail = speech_setup_priv_view_engine_detail(s, unsupported, platform, engine_error,
+        installing, engine_progress, engine_installed, engine_source, engine_version,
+        available_version, update_available, connection_message)
+    let engine_tone: SpeechSetupTone = .Muted
+    if s.error is .Some(err) && err.step == .Engine {
+        engine_tone = .Danger
+    } else if !unsupported && !installing && s.setup is .Some(_) && engine_error is .Some(_) {
+        engine_tone = .Danger
+    }
+    let model_detail = speech_setup_priv_view_model_detail(s, engine_installed, preparing,
+        prep_progress, preparing_name, prep_phase_error, prep_error, ready, selected)
+    let model_tone: SpeechSetupTone = .Muted
+    if engine_installed && s.error is .Some(err) && err.step == .Model {
+        model_tone = .Danger
+    } else if engine_installed && !preparing && prep_phase_error && prep_error is .Some(_) {
+        model_tone = .Danger
+    } else if engine_installed && ready {
+        model_tone = .Success
+    }
+    let engine_track = SpeechSetupProgressTrack {
+        active: installing
+        label: protocol.SPEECH_SETUP_ENGINE_PROGRESS_LABEL
+        value: if installing { protocol.speech_setup_progress_percent(engine_progress) } else { .None }
+    }
+    let model_track = SpeechSetupProgressTrack {
+        active: preparing
+        label: protocol.SPEECH_SETUP_MODEL_PROGRESS_LABEL
+        value: if preparing { protocol.speech_setup_progress_percent(prep_progress) } else { .None }
+    }
+    let progress_tracks: Vec<SpeechSetupProgressTrack> = [engine_track.clone(), model_track.clone()]
+    let engine_buttons = speech_setup_priv_view_engine_buttons(s, effective_busy)
+    let model_buttons = speech_setup_priv_view_model_buttons(s, effective_busy, preparing, ready, selected_model)
+    let options: Vec<SpeechSetupModelOption> = []
+    for item in s.models {
+        let label = if item.installed && item.verified { "${item.name} · Installed" } else { item.name.clone() }
+        let detail = match protocol.speech_setup_size_mb(item.download_bytes) {
+            .Some(size) => "${size} MB download"
+            .None => "Download size unavailable"
+        }
+        options.push(SpeechSetupModelOption { id: item.id.clone(), label: label.clone(), detail: detail.clone() })
+    }
+    let host_line = match s.setup {
+        .Some(info) => "${info.host_name} · ${info.platform} · ${info.arch}"
+        .None => ""
+    }
+    let processing_location = speech_setup_priv_view_location(s.setup, remote)
+    let row_button_label = if engine_installed || installing { "Manage…" } else { "Set up…" }
+    let model_placeholder = if engine_installed { "Select a model" } else { "Install the engine first" }
+    SpeechSetupView {
+        row_button_label: row_button_label.clone(), status_text: status_text.clone(), status_tone
+        current_error: current_error.clone(), processing_location: processing_location.clone()
+        host_line: host_line.clone()
+        host_line_present: s.setup is .Some(_)
+        dialog_open: s.dialog_open, connection_error: connection_message.clone(), busy: effective_busy
+        engine_section: SpeechSetupSectionView {
+            number: 1, title: "Engine", complete: engine_installed
+            detail: engine_detail.clone(), tone: engine_tone, buttons: move engine_buttons
+            progress: move engine_track
+        }
+        model_section: SpeechSetupSectionView {
+            number: 2, title: "Voice model", complete: ready
+            detail: model_detail.clone(), tone: model_tone, buttons: move model_buttons
+            progress: move model_track
+        }
+        progress_tracks: move progress_tracks, model_options: move options
+        model_value: selected_model.clone()
+        model_select_disabled: effective_busy || !engine_installed || preparing || s.models.is_empty()
+        model_placeholder: model_placeholder.clone()
+        confirm_open: s.confirm_remove, confirm_pending: s.busy
+        engine_installed, installing, preparing, ready, update_available, selected: selected
+        preparing_name: preparing_name.clone(), models: s.models.clone()
+    }
+}

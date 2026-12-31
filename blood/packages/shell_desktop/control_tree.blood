@@ -1,0 +1,101 @@
+namespace shell_desktop
+
+@derive(std.Json)
+priv struct Control {
+    role: str
+    label: str
+    text: str = ""
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+}
+
+// v0.2.0 distinguishes Hero checkboxes, switches and radios using
+// semantic state. Only read state markers on choices, never field text.
+// UPSTREAM(bloodheroui/choice-subrole): choice_role recovers control kind from the native role, flags and value.
+priv fn choice_role(role:ui.engine.Role,flags:u8,value:str) -> str {
+    if role is .TextField {
+        return if (flags & (ui.SELECTABLE | ui.EXPANDED))!=0 {"combobox"} else {"textbox"}
+    }
+    if role is .Switch {
+        return if value.is_empty() || value=="mixed" {"checkbox"} else {"switch"}
+    }
+    if (flags & ui.SELECTABLE)!=0 && value=="Radio option" {return "radio"}
+    "button"
+}
+
+/// Project the same visible hit rectangles and semantic names as ui.web.
+/// Exclude field values and inherited controls underneath modal backdrops.
+// UPSTREAM(blood/web-semantic-roles): controls projects the visible native owners and excludes sensitive edit values.
+priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h:f32,profile:bool,menu:ui_app.Menu=.Closed,visibility:bool=false) -> Vec<Control> {
+    let capacity = std.num.max<u64>(scene.slab.v.decl.len(),scene.slab.shown.ghost_cap)
+    let mirror = ui.engine.Projected { hits:Vec.with_capacity<ui.engine.Hit>(capacity), runs:[], quads:[] }
+    scene.project_controls(mut mirror)
+    let bytes = scene.a11y.curr.name_bytes()
+    let list: Vec<Control> = []
+    let modal = mirror.hits.any { entry => entry.overlay && entry.blocks }
+    for hit in mirror.hits {
+        if !(hit.kind is .Button) || (modal && !hit.overlay) { continue }
+        let .Some(node) = scene.a11y.node(hit.id) else { continue }
+        let at = hit.at
+        if at.x >= w || at.y >= h || at.w <= 0.0 || at.h <= 0.0 ||
+            at.x + at.w <= 0.0 || at.y + at.h <= 0.0 { continue }
+        let tab = node.role is .Button && node.label_len==0 && node.value_len>0 && (node.flags & ui.SELECTABLE)!=0
+        let mode_tab=node.role is .Button && (node.flags&ui.SELECTABLE)!=0 && ui_app.presentation_tab(hit.id)
+        let form_tab=profile && !modal && node.role is .Button && node.label_len>0 && node.value_len>0 &&
+            (node.flags & ui.SELECTABLE)!=0
+        let option=node.role is .ListItem && node.label_len==0 && node.value_len>0 && (node.flags & ui.SELECTABLE)!=0
+        let marker=if node.role is .Switch || (node.role is .Button && (node.flags&ui.SELECTABLE)!=0) {
+            let from=node.value_at.to_u64()
+            let to=from+node.value_len.to_u64()
+            if to<=bytes.len() {std.text.from_utf8_slice(bytes[from..to]) ?? ""} else {""}
+        } else {""}
+        let choice=hit.overlay && node.role is .Button && (node.flags&ui.SELECTABLE)!=0
+        let role = if menu==.Models && hit.id==ui_app.composer_query_id() {"combobox"}
+            else if hit.overlay && (ui_app.project_menu_command(hit.id) || ui_app.port_menu_command(hit.id)) {"menuitem"}
+            else if choice && ui_app.is_list_option(scene.slab.v.decl,hit.id) {"option"}
+            else if menu==.Project && choice {"menuitemradio"}
+            else if (menu==.Models || menu==.Effort || menu==.Permissions || visibility) && choice {"option"}
+            else if option {"option"} else if tab || mode_tab || form_tab || ui_app.review_section_control(hit.id) || ui_app.project_source_tab(hit.id) { "tab" }
+            else if node.role is .Button && node.value_len>0 && ui_app.split_handle(scene.slab.v.decl,hit.id) {"separator"}
+            else if node.role is .Button && node.value_len>0 && ui_app.settings_slider(hit.id.bits)>0 {"slider"}
+            else if (node.flags & ui.SELECTABLE)!=0 && (ui_app.appearance_group(hit.id.bits)>0 || ui_app.helper_group(hit.id.bits)>0) {"radio"}
+            else {choice_role(node.role,node.flags,marker)}
+        let first = if tab || option { node.value_at.to_u64() } else { node.label_at.to_u64() }
+        let end = first + (if tab || option { node.value_len.to_u64() } else { node.label_len.to_u64() })
+        if end > bytes.len() { continue }
+        let label = std.text.from_utf8_slice(bytes[first..end]) ?? ""
+        // Preserve the displayed button value separately from its accessible
+        // label. Never export private field contents, toggle state or hints.
+        // A named tab carries its list's title as the semantic value.
+        // Its visible text is the label, never that group title.
+        let text=if mode_tab {label.clone()} else {""}
+        if role!="separator" && node.role is .Button && node.value_len>0 && (tab || (node.flags&ui.SELECTABLE)==0) {
+            let begin=node.value_at.to_u64()
+            let stop=begin+node.value_len.to_u64()
+            if stop<=bytes.len() {text=std.text.from_utf8_slice(bytes[begin..stop]) ?? ""}
+        }
+        list.push(Control { role, label:move label, text:move text, x:at.x, y:at.y, w:at.w, h:at.h })
+    }
+    move list
+}
+
+/// poraui.capture leaves the app at its final scripted state. Measure that
+/// state using the native Retina font and clip pipeline, never outline text.
+pub fn write_controls(mut model: ui_app.Model, size: poraui.capture.Size, path: str)
+    needs { ui.WindowHost, std.sys.Fs } fails { Startup } {
+    let w = size.width.to_f32()
+    let h = size.height.to_f32()
+    let platform = ui.Window.open(w,h,"Poracode",if model.theme.is_dark() { .Dark } else { .Light },
+        .Headless { scale:.Retina2x })
+    if !platform.is_open() { fail .Install }
+    defer platform.close()
+    let scene = ui.Scene.open<ui_app.Msg>(512,w,h)
+    defer scene.close()
+    scene.prefer(.Instant)
+    scene.input(mut model,.Tick(1000000000))
+    let _ = scene.step_host_with(model,mut platform) { state,mut v => ui.App.draw(state,mut v) }
+    let data = std.json.encode(controls(scene,w,h,model.profile.open,model.composer.menu,model.usage_prefs_ui.visibility_open))
+    std.sys.Fs.write_atomic(path,data) catch { std.sys.IoError { .. } => fail .Install }
+}

@@ -1,0 +1,137 @@
+namespace ui_app
+
+pub const FEEDBACK_ISSUES_URL: str = "https://github.com/Porabuild/Poracode/issues"
+
+pub enum FeedbackAction {
+    Open
+    Close
+    Kind { kind: str }
+    Title { value: str }
+    Details { change: ui.FieldChange }
+    PickFiles
+    AddFiles { files: Vec<protocol.FeedbackFile> }
+    RemoveFile { index: u64 }
+    Send
+    OpenIssues
+    OpenIssue
+}
+
+pub struct FeedbackDialogUi {
+    pub app_version: str = "0.0.0"
+    pub details_area: poraui.TextAreaState = poraui.TextAreaState.new("")
+    pub pick_files_requested: bool = false
+    pub external_url: str = ""
+}
+
+pub fn Model.feedback_open(s: Model) -> bool {
+    s.feedback.open
+}
+
+pub fn Model.feedback_deadline(s: Model) -> u64 {
+    let due = 0u64
+    if s.feedback.config_pending && s.feedback.config_deadline != 0 {
+        due = s.feedback.config_deadline
+    }
+    if s.feedback.busy && s.feedback.deadline_ms != 0 {
+        if due == 0 || s.feedback.deadline_ms < due { due = s.feedback.deadline_ms }
+    }
+    due
+}
+
+pub fn Model.feedback_tick(mut s: Model, now_ms: u64) {
+    if !s.feedback.config_pending && !s.feedback.busy { return }
+    state.feedback_delivery_tick(mut s.feedback, now_ms)
+}
+
+pub fn Model.take_feedback_effects(mut s: Model) -> Vec<state.FeedbackEffect> {
+    state.feedback_delivery_take_effects(mut s.feedback)
+}
+
+pub fn Model.feedback_upload_grant(s: Model, request_id: u64) -> Option<protocol.FeedbackGrant> {
+    state.feedback_delivery_upload_grant(s.feedback, request_id)
+}
+
+pub fn Model.feedback_config_reply(mut s: Model, request_id: u64, status: u64, body: str) -> bool {
+    state.feedback_delivery_config_reply(mut s.feedback, request_id, status, body)
+}
+
+pub fn Model.feedback_reply(mut s: Model, request_id: u64, status: u64, body: str) -> bool {
+    let ok = state.feedback_delivery_reply(mut s.feedback, request_id, status, body, s.connection.clock())
+    if ok && !s.feedback.url.is_empty() {
+        s.feedback_ui.details_area = poraui.TextAreaState.new("")
+    }
+    ok
+}
+
+pub fn Model.feedback_upload_done(mut s: Model, request_id: u64, ok: bool, message: str) -> bool {
+    state.feedback_delivery_upload_done(mut s.feedback, request_id, ok, message, s.connection.clock())
+}
+
+pub fn Model.feedback_add_files(mut s: Model, files: Vec<protocol.FeedbackFile>) -> bool {
+    state.feedback_delivery_add_files(mut s.feedback, files)
+}
+
+pub fn Model.take_feedback_file_pick(mut s: Model) -> bool {
+    std.mem.replace(mut s.feedback_ui.pick_files_requested, false)
+}
+
+pub fn Model.take_feedback_external_url(mut s: Model) -> str {
+    std.mem.replace(mut s.feedback_ui.external_url, "")
+}
+
+pub fn Model.feedback_action(mut s: Model, action: FeedbackAction) {
+    match action {
+        .Open => {
+            s.close_navigation()
+            let version = if s.feedback_ui.app_version.is_empty() { "0.0.0" } else { s.feedback_ui.app_version.clone() }
+            state.feedback_delivery_open(mut s.feedback, version, s.platform, s.connection.clock())
+            if s.feedback_ui.details_area.value() != s.feedback.details {
+                s.feedback_ui.details_area = poraui.TextAreaState.new(s.feedback.details.clone())
+            }
+        }
+        .Close => {
+            if state.feedback_delivery_close(mut s.feedback) {
+                s.feedback_ui.pick_files_requested = false
+                if s.feedback.details.is_empty() {
+                    s.feedback_ui.details_area = poraui.TextAreaState.new("")
+                }
+            }
+        }
+        .Kind { kind } => {
+            let _ = state.feedback_delivery_set_kind(mut s.feedback, kind)
+        }
+        .Title { value } => {
+            let _ = state.feedback_delivery_set_title(mut s.feedback, value)
+        }
+        .Details { change } => {
+            if s.feedback.busy || s.feedback.delivery.is_some() { return }
+            let next = s.feedback_ui.details_area.clone()
+            if !next.apply(change) { return }
+            let value = next.value().to_owned()
+            if protocol.utf16_len(value) > protocol.FEEDBACK_DETAILS_MAX { return }
+            s.feedback_ui.details_area = move next
+            let _ = state.feedback_delivery_set_details(mut s.feedback, value)
+        }
+        .PickFiles => {
+            if s.feedback.busy || s.feedback.delivery.is_some() { return }
+            s.feedback_ui.pick_files_requested = true
+        }
+        .AddFiles { files } => {
+            let _ = state.feedback_delivery_add_files(mut s.feedback, files)
+        }
+        .RemoveFile { index } => {
+            let _ = state.feedback_delivery_remove_file(mut s.feedback, index)
+        }
+        .Send => {
+            let _ = state.feedback_delivery_send(mut s.feedback, s.connection.clock())
+        }
+        .OpenIssues => {
+            s.feedback_ui.external_url = FEEDBACK_ISSUES_URL.clone()
+        }
+        .OpenIssue => {
+            if !s.feedback.url.is_empty() && protocol.feedback_issue_url_valid(s.feedback.url) {
+                s.feedback_ui.external_url = s.feedback.url.clone()
+            }
+        }
+    }
+}

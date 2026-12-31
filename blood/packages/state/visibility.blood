@@ -1,0 +1,172 @@
+namespace state
+
+/// Each display row references exact host model IDs. Fold casing only when
+/// matching rows across presentations, never when editing hidden IDs.
+pub struct ModelTarget {
+    pub surface: u64
+    pub choice: u64
+    pub key: str
+    pub ids: Vec<str>
+}
+
+pub struct ModelRow {
+    pub label: str
+    pub vendor: str
+    pub targets: Vec<ModelTarget> = []
+}
+
+pub struct ModelGroup {
+    pub provider: u64
+    pub surfaces: Vec<u64> = []
+    pub rows: Vec<ModelRow> = []
+}
+
+pub struct Visibility {
+    pub groups: Vec<ModelGroup> = []
+    pub hidden: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new<str, Vec<str>>()
+}
+
+@derive(Copy, Eq)
+pub enum Check { All, Some, None }
+
+pub fn Visibility.check(v: Visibility, row: ModelRow) -> Check {
+    let count = 0u64
+    for target in row.targets {
+        if v.hidden.get_view(target.key) is .Some(ids) && (target.ids.all { id => ids.contains(id) }) {
+            count += 1
+        }
+    }
+    if count == 0 { return .All }
+    if count < row.targets.len() { return .Some }
+    .None
+}
+
+pub fn Visibility.toggle(v: Visibility, row: ModelRow, hide: bool) -> std.OrderedMap<str, Vec<str>> {
+    let changes = std.OrderedMap.new<str, Vec<str>>()
+    for target in row.targets {
+        let ids: Vec<str> = []
+        if changes.remove(target.key) is .Some(previous) { ids = move previous }
+        else if v.hidden.get_view(target.key) is .Some(saved) { ids = saved.to_owned() }
+        if hide {
+            for id in target.ids { if !ids.contains(id) { ids.push(id.clone()) } }
+        } else { ids.retain { id => !target.ids.contains(id) } }
+        changes.insert(target.key.clone(), move ids)
+    }
+    move changes
+}
+
+priv struct RowIndex {
+    positions: std.OrderedMap<str, Vec<u64>> = std.OrderedMap.new<str, Vec<u64>>()
+}
+
+priv fn index_row(mut index: RowIndex, move key: str, position: u64) {
+    let ids = index.positions.remove(key) ?? []
+    if !ids.contains(position) { ids.push(position) }
+    index.positions.insert(move key, move ids)
+}
+
+priv fn locate(index: RowIndex, key: str, rows: Vec<ModelRow>, surface: u64, vendor: str) -> u64 {
+    let .Some(bucket) = index.positions.get_view(key) else { return rows.len() }
+    let found = rows.len()
+    for k in 0..bucket.len() {
+        let i = bucket[k]
+        if i >= found || (rows[i].targets.any { t => t.surface == surface }) { continue }
+        if !vendor.is_empty() && !rows[i].vendor.is_empty() && rows[i].vendor != vendor { continue }
+        found = i
+    }
+    found
+}
+
+priv fn add_surface(mut rows: Vec<ModelRow>, mut index: RowIndex, surface: RuntimeSurface, slot: u64) {
+    for i in 0..surface.choices.len() {
+        let model = surface.choices[i]
+        if model.id == "auto" { continue }
+        let prefix = if model.family { "family" } else { "model" }
+        let vendor = std.text.lower(model.vendor)
+        let label = "$prefix:label:${std.text.lower(model.label.trim_view())}\n${std.text.lower(model.context.trim_view())}"
+        let keys: Vec<str> = []
+        let position = rows.len()
+        for id in model.ids {
+            let key = "$prefix:id:${std.text.lower(id)}"
+            position = std.num.min(position, locate(index, key, rows, slot, ""))
+            keys.push(move key)
+        }
+        if position == rows.len() { position = locate(index, label, rows, slot, vendor) }
+        if position == rows.len() { rows.push(ModelRow { label: model.label.clone(), vendor: move vendor }) }
+        rows[position].targets.push(ModelTarget {
+            surface: slot, choice: i, key: surface.key.clone(), ids: model.ids.clone()
+        })
+        for key in keys { index_row(mut index, key.clone(), position) }
+        index_row(mut index, move label, position)
+    }
+}
+
+priv fn distinct(models: Vec<RuntimeSurface>) -> bool {
+    if models.len() <= 1 { return false }
+    let first = models[0]
+    for i in 1..models.len() {
+        let next = models[i]
+        if !next.runtime.is_empty() || !first.runtime.is_empty() || first.choices.len() != next.choices.len() { return true }
+        for item in next.choices { if !first.supports(item.id) { return true } }
+    }
+    false
+}
+
+priv fn build_group(agent: Agent, provider: u64) -> ModelGroup {
+    let result = ModelGroup { provider }
+    let separate = distinct(agent.surfaces)
+    for i in 0..agent.surfaces.len() {
+        let surface = agent.surfaces[i]
+        if !separate && surface.presentation != agent.presentation && !agent.presentation.is_empty() { continue }
+        if (surface.choices.any { item => item.id != "auto" }) { result.surfaces.push(i) }
+    }
+    let index = RowIndex {}
+    for mode in ["gui", "terminal"] {
+        for i in result.surfaces {
+            let surface = agent.surfaces[i]
+            if surface.presentation == mode { add_surface(mut result.rows, mut index, surface, i) }
+        }
+    }
+    move result
+}
+
+priv fn effective_hidden(group: ModelGroup, agent: Agent, saved: std.json.Cursor,
+    mut hidden: std.OrderedMap<str, Vec<str>>) fails { std.json.Bad } {
+    for slot in group.surfaces {
+        let key = agent.surfaces[slot].key
+        if hidden.contains(key) { continue }
+        if saved.get_field(key)? is .Some(explicit) {
+            hidden.insert(key.clone(), explicit.decode<Vec<str>>()?)
+            continue
+        }
+        let visible = Set.new<str>()
+        let collected: Vec<str> = []
+        for i in group.surfaces {
+            let surface = agent.surfaces[i]
+            if surface.key != key { continue }
+            for id in surface.hidden {
+                if !collected.contains(id) { collected.push(id.clone()) }
+            }
+            for option in surface.choices {
+                for id in option.ids {
+                    if !surface.hidden.contains(id) { let _ = visible.insert(id.clone()) }
+                }
+            }
+        }
+        collected.retain { id => !visible.contains(id) }
+        hidden.insert(key.clone(), move collected)
+    }
+}
+
+pub fn visibility(providers: Vec<Agent>, order: Vec<str>, saved: std.json.Cursor)
+    -> Visibility fails { std.json.Bad } {
+    let result = Visibility {}
+    let ranks = ordered_agents(providers,order)
+    for i in ranks {
+        let group = build_group(providers[i], i)
+        if group.surfaces.is_empty() { continue }
+        effective_hidden(group, providers[i], saved, mut result.hidden)?
+        result.groups.push(move group)
+    }
+    move result
+}

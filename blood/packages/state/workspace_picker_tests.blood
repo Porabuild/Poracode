@@ -1,0 +1,401 @@
+namespace state
+
+priv fn wp_test_project(id: str, name: str, location: str, extra: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location,\"createdAt\":\"2026-07-01T00:00:00.000Z\"$extra}"
+    let row = std.json.Cursor.new(raw)
+    project(row)?
+}
+
+priv fn wp_test_windows(path: str) -> str {
+    "{\"kind\":\"windows\",\"path\":${std.json.encode(path)}}"
+}
+
+priv fn wp_test_posix(path: str) -> str {
+    "{\"kind\":\"posix\",\"path\":${std.json.encode(path)}}"
+}
+
+priv fn wp_test_posix_remote(path: str, server: str) -> str {
+    "{\"kind\":\"posix\",\"path\":${std.json.encode(path)},\"remoteServerId\":${std.json.encode(server)}}"
+}
+
+priv fn wp_test_remote(server: str, remote: str) -> str {
+    ",\"remoteServerId\":${std.json.encode(server)},\"remoteId\":${std.json.encode(remote)}"
+}
+
+priv fn wp_test_remote_ws(server: str, remote: str, workspace: str) -> str {
+    "${wp_test_remote(server, remote)}${wp_test_extra("workspaceId", workspace)}"
+}
+
+priv fn wp_test_extra(field: str, value: str) -> str {
+    ",\"${field}\":${std.json.encode(value)}"
+}
+
+priv fn wp_test_true(field: str) -> str {
+    ",\"${field}\":true"
+}
+
+priv fn wp_test_index(projects: Vec<Project>) -> WorkspacePickerGroupIndex {
+    let entries = workspace_picker_entries(projects, std.OrderedMap.new<str, str>())
+    workspace_picker_derive_groups(entries, std.OrderedMap.new<str, str>())
+}
+
+priv fn wp_test_index_manual(projects: Vec<Project>, manual: std.OrderedMap<str, str>) -> WorkspacePickerGroupIndex {
+    let entries = workspace_picker_entries(projects, std.OrderedMap.new<str, str>())
+    workspace_picker_derive_groups(entries, manual)
+}
+
+priv fn wp_test_ids(ids: [str]) -> Set<str> {
+    let set = Set.new<str>()
+    for id in ids { let _ = set.insert(id.clone()) }
+    move set
+}
+
+priv fn wp_test_selection(ids: [str]) -> Option<Vec<str>> {
+    let list: Vec<str> = []
+    for id in ids { list.push(id.clone()) }
+    let result: Option<Vec<str>> = .Some(move list)
+    move result
+}
+
+priv fn wp_test_picker(projects: Vec<Project>, filterable: Set<str>) -> WorkspacePicker {
+    let result = WorkspacePicker.new()
+    result.projects = projects.clone()
+    result.filterable_ids = filterable.clone()
+    move result
+}
+
+priv fn wp_test_counts() -> Vec<WorkspacePickerThreadCount> {
+    let counts: Vec<WorkspacePickerThreadCount> = [
+        WorkspacePickerThreadCount { project_id: "a", count: 2 }
+        WorkspacePickerThreadCount { project_id: "b", count: 1 }
+        WorkspacePickerThreadCount { project_id: "c", count: 0 }
+    ]
+    move counts
+}
+
+priv fn wp_test_server(desktop: str, label: str, status: str) -> WorkspacePickerServer {
+    WorkspacePickerServer { desktop_id: desktop.clone(), label: label.clone(), status: status.clone() }
+}
+
+priv fn wp_test_items(rows: [WorkspacePickerRowView]) -> Vec<str> {
+    let names: Vec<str> = []
+    for i in 0..rows.len() { names.push(rows[i].name.clone()) }
+    move names
+}
+
+priv fn wp_test_item(items: [WorkspacePickerMenuItemView], id: str) -> Option<WorkspacePickerMenuItemView> {
+    for i in 0..items.len() {
+        if items[i].id == id { return .Some(items[i].clone()) }
+    }
+    .None
+}
+
+priv fn wp_test_row(rows: [WorkspacePickerRowView], name: str) -> Option<WorkspacePickerRowView> {
+    for i in 0..rows.len() {
+        if rows[i].name == name { return .Some(rows[i].clone()) }
+    }
+    .None
+}
+
+priv fn wp_test_workspaces() -> str {
+    r#"[{"id":"w1","name":"Work","createdAt":"2026-01-01T00:00:00.000Z","icon":"briefcase"},{"id":"w2","name":"Side Hustle","createdAt":"2026-01-01T00:00:00.000Z","icon":"rocket"}]"#
+}
+
+priv fn wp_test_connection(projects: Vec<Project>) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(source)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.epoch = 7
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    let rows: Vec<Project> = []
+    for i in 0..projects.len() { rows.push(projects[i].clone()) }
+    c.workspace.projects = move rows
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn wp_test_base() -> Vec<Project> fails { std.json.Bad, protocol.Rejection } {
+    let a = wp_test_project("a", "Alpha", wp_test_windows("C:\\a"), "")?
+    let b = wp_test_project("b", "Beta", wp_test_windows("C:\\b"), "")?
+    let c = wp_test_project("c", "Gamma", wp_test_windows("C:\\c"), "")?
+    let rows: Vec<Project> = [a, b, c]
+    move rows
+}
+
+priv fn wp_test_mirrored_alpha(extra: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let tail = if extra.is_empty() { "" } else { wp_test_extra("workspaceId", extra) }
+    let extra_json = "${wp_test_remote("desktop-1", "rp-1")}$tail"
+    wp_test_project("r", "Alpha", wp_test_posix_remote("/Users/me/alpha", "desktop-1"), extra_json)?
+}
+
+test "workspace picker: moves the hosting machine into a connection tooltip while preserving the selected label" {
+    let a = wp_test_project("a", "Alpha", wp_test_windows("C:\\a"), "")?
+    let mirrored = wp_test_project("r", "Alpha", wp_test_windows("C:\\r"), wp_test_remote("desktop-1", "rp-1"))?
+    let list: Vec<Project> = [a, mirrored]
+    let picker = wp_test_picker(list, wp_test_ids(["a", "r"]))
+    picker.selection = wp_test_selection(["r"])
+    picker.servers.push(wp_test_server("desktop-1", "Poracode on MacBook 16", "online"))
+    let catalog = Catalog.source()
+    picker.open_filter()
+    let view = picker.view(catalog)
+    assert view.trigger.text == "Alpha · MacBook 16"
+    assert view.trigger.label.kind == "project" && view.trigger.label.project_name == "Alpha"
+    assert view.trigger.label.machine == "MacBook 16"
+    assert view.desktop_menu is .Some(menu0) && menu0.filterable.len() == 2
+    let .Some(menu) = view.desktop_menu else { assert false; return }
+    assert menu.filterable[0].name == "Alpha" && menu.filterable[1].name == "Alpha"
+    assert menu.filterable[0].connection.indicator == false
+    assert !menu.filterable[0].name.contains("MacBook 16") && !menu.filterable[1].name.contains("MacBook 16")
+    let remote_row = menu.filterable[1]
+    assert remote_row.project_id == "r"
+    assert remote_row.connection.indicator && remote_row.connection.aria_label == "MacBook 16"
+    assert remote_row.connection.kind == "remote" && remote_row.connection.status == "online"
+    assert remote_row.connection.status_title_key == "Online"
+    assert picker.hover_connection("r", true)
+    let hovered = picker.view(catalog)
+    let .Some(tooltip) = hovered.connection_details else { assert false; return }
+    assert tooltip.entries.len() == 1 && tooltip.entries[0].machine_label == "MacBook 16"
+    assert tooltip.entries[0].status == "online" && tooltip.entries[0].status_title_key == "Online"
+    assert tooltip.visible_text.contains("MacBook 16") && !tooltip.visible_text.contains("Online")
+    assert tooltip.aria_label == "MacBook 16"
+    assert picker.hover_connection("r", false)
+    assert picker.view(catalog).connection_details.is_none()
+}
+
+test "workspace picker: lists a project on several environments as one row that toggles every environment" {
+    let base = wp_test_base()?
+    let mirrored = wp_test_mirrored_alpha("")?
+    let mut_list: Vec<Project> = []
+    mut_list.push(base[0].clone())
+    mut_list.push(mirrored)
+    mut_list.push(base[1].clone())
+    let picker = wp_test_picker(mut_list, wp_test_ids(["a", "r", "b"]))
+    picker.group_index = .Some(wp_test_index(mut_list))
+    picker.thread_counts = wp_test_counts()
+    picker.servers.push(wp_test_server("desktop-1", "Poracode on MacBook 16", "online"))
+    let catalog = Catalog.source()
+    picker.open_filter()
+    let view = picker.view(catalog)
+    let .Some(menu) = view.desktop_menu else { assert false; return }
+    assert menu.filterable.len() == 2 && menu.unavailable.is_empty()
+    assert wp_test_items(menu.filterable) == ["Alpha", "Beta"]
+    let alpha = menu.filterable[0]
+    assert alpha.name == "Alpha" && alpha.icon_kind == "folder-open" && alpha.icon_show_environment == false
+    assert alpha.connection.indicator && alpha.connection.aria_label == "Local, MacBook 16"
+    assert alpha.connection.description.contains("/Users/me/alpha")
+    assert !alpha.name.contains("Local") && !alpha.name.contains("MacBook 16")
+    let beta = menu.filterable[1]
+    assert beta.name == "Beta" && beta.connection.indicator == false
+    assert beta.connection.aria_label.is_empty() && beta.description.is_empty()
+    assert picker.hover_connection("a", true)
+    let hovered = picker.view(catalog)
+    let .Some(tooltip) = hovered.connection_details else { assert false; return }
+    assert tooltip.entries.len() == 2
+    assert tooltip.entries[0].machine_label == "Local" && tooltip.entries[0].status_title_key.is_empty()
+    assert tooltip.entries[1].machine_label == "MacBook 16" && tooltip.entries[1].status_title_key == "Online"
+    assert tooltip.visible_text.contains("Local") && tooltip.visible_text.contains("MacBook 16")
+    assert tooltip.visible_text.contains("/Users/me/alpha")
+    let online = 0u64
+    for tooltip_entry in tooltip.entries { if tooltip_entry.status_title_key == "Online" { online += 1 } }
+    assert online == 1 && !tooltip.visible_text.contains("Online")
+    picker.servers[0].status = "offline"
+    let offline_view = picker.view(catalog)
+    let .Some(offline_tip) = offline_view.connection_details else { assert false; return }
+    let online_after = 0u64
+    let offline_after = 0u64
+    for tooltip_entry in offline_tip.entries {
+        if tooltip_entry.status_title_key == "Online" { online_after += 1 }
+        if tooltip_entry.status_title_key == "Offline" { offline_after += 1 }
+    }
+    assert online_after == 0 && offline_after == 1
+    assert offline_tip.entries[1].status_title_key == "Offline"
+    assert offline_tip.entries[1].status == "offline"
+    assert !offline_tip.visible_text.contains("Online") && !offline_tip.visible_text.contains("Offline")
+    let .Some(offline_menu) = offline_view.desktop_menu else { assert false; return }
+    assert offline_menu.filterable[0].connection.status == "offline"
+    assert offline_menu.filterable[0].connection.status_title_key == "Offline"
+    assert picker.hover_connection("a", false)
+    assert picker.choose_row("a")
+    assert picker.selection == .Some(["b"]) && picker.selection_change_seq == 1
+}
+
+test "workspace picker: dismisses keyboard connection details before closing the project filter" {
+    let base = wp_test_base()?
+    let mirrored = wp_test_mirrored_alpha("")?
+    let list: Vec<Project> = [base[0].clone(), mirrored, base[1].clone()]
+    let picker = wp_test_picker(list, wp_test_ids(["a", "r", "b"]))
+    picker.group_index = .Some(wp_test_index(list))
+    picker.servers.push(wp_test_server("desktop-1", "MacBook", "online"))
+    picker.open_filter()
+    let catalog = Catalog.source()
+    let view = picker.view(catalog)
+    let .Some(menu) = view.desktop_menu else { assert false; return }
+    let alpha = menu.filterable[0]
+    let local_pos = alpha.description.find("Local") ?? 999u64
+    let mac_pos = alpha.description.find("MacBook") ?? 0u64
+    assert local_pos < mac_pos && mac_pos > 0
+    assert alpha.connection.description.contains("Local") && alpha.connection.description.contains("MacBook")
+    assert picker.focus_row("a")
+    let focused = picker.view(catalog)
+    let .Some(tooltip) = focused.connection_details else { assert false; return }
+    assert tooltip.visible_text.contains("MacBook") && focused.desktop_menu.is_some()
+    assert picker.escape()
+    let after_details = picker.view(catalog)
+    assert after_details.connection_details.is_none() && after_details.filter_open
+    assert after_details.desktop_menu.is_some()
+    assert picker.escape()
+    let closed = picker.view(catalog)
+    assert !closed.filter_open && closed.desktop_menu.is_none()
+}
+
+test "workspace picker: uses the same Home, local, remote ordering as the new-thread pickers" {
+    let base = wp_test_base()?
+    let remote = wp_test_project("r", "Remote", wp_test_windows("C:\\r"), wp_test_remote("desktop-1", "rp-1"))?
+    let home = wp_test_project("__lightcode_home__", "Home", wp_test_windows("C:\\Users\\me"), "")?
+    let list: Vec<Project> = [remote, base[0].clone(), home, base[1].clone()]
+    let picker = wp_test_picker(list, wp_test_ids(["r", "a", "__lightcode_home__", "b"]))
+    picker.group_index = .Some(wp_test_index(list))
+    picker.servers.push(wp_test_server("desktop-1", "MacBook", "online"))
+    picker.open_filter()
+    let view = picker.view(Catalog.source())
+    let .Some(menu) = view.desktop_menu else { assert false; return }
+    let names: Vec<str> = ["All projects"]
+    let row_names = wp_test_items(menu.filterable)
+    for name in row_names { names.push(name.clone()) }
+    assert names == ["All projects", "Home", "Alpha", "Beta", "Remote"]
+}
+
+test "workspace picker: keeps Home first without disturbing the other projects' order" {
+    let base = wp_test_base()?
+    let home = wp_test_project("__lightcode_home__", "Home", wp_test_windows("C:\\Users\\me"), "")?
+    let list: Vec<Project> = [base[0].clone(), base[1].clone(), base[2].clone(), home]
+    let picker = wp_test_picker(list, wp_test_ids(["a", "b", "c", "__lightcode_home__"]))
+    picker.group_index = .Some(wp_test_index(list))
+    picker.open_filter()
+    let view = picker.view(Catalog.source())
+    let .Some(menu) = view.desktop_menu else { assert false; return }
+    assert menu.filterable.len() + menu.unavailable.len() == 4
+    assert wp_test_items(menu.filterable) == ["Home", "Alpha", "Beta", "Gamma"]
+}
+
+test "workspace picker: keeps Home first in the mobile project sheet" {
+    let base = wp_test_base()?
+    let home = wp_test_project("__lightcode_home__", "Home", wp_test_windows("C:\\Users\\me"), "")?
+    let list: Vec<Project> = [base[0].clone(), base[1].clone(), base[2].clone(), home]
+    let picker = wp_test_picker(list, wp_test_ids(["a", "b", "c", "__lightcode_home__"]))
+    picker.mobile = true
+    picker.group_index = .Some(wp_test_index(list))
+    picker.trigger_press()
+    let view = picker.view(Catalog.source())
+    let .Some(sheet) = view.sheet else { assert false; return }
+    assert sheet.has_projects_section && !sheet.has_workspace_section && !sheet.has_status
+    assert sheet.all_projects_label == "All projects"
+    assert wp_test_items(sheet.filterable) == ["Home", "Alpha", "Beta", "Gamma"]
+    assert sheet.slots[0] == .AllProjects && sheet.slots[1] == .Filterable(0u64)
+    assert sheet.slots[2] == .Filterable(1u64) && sheet.slots[4] == .Filterable(3u64)
+}
+
+test "workspace picker: offers Active and Done views above the projects in the compact sheet" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.mobile = true
+    picker.mobile_icon_trigger = true
+    picker.has_status_view = true
+    picker.done_count = 7
+    picker.trigger_press()
+    let view = picker.view(Catalog.source())
+    assert view.trigger.sheet_label_key == "Filter threads" && view.trigger.sheet_label == "Filter threads"
+    let .Some(sheet) = view.sheet else { assert false; return }
+    assert sheet.label == "Filter threads"
+    assert sheet.has_status && sheet.has_projects_section && !sheet.has_workspace_section
+    assert sheet.status_active_label == "Active" && sheet.status_done_label == "Done"
+    assert sheet.status_done_count == 7 && sheet.status_active_selected && !sheet.status_done_selected
+    assert sheet.all_projects_label == "All projects"
+    assert sheet.slots[0] == .Active && sheet.slots[1] == .Done && sheet.slots[2] == .Separator
+    assert sheet.slots[3] == .AllProjects && sheet.slots[4] == .Filterable(0u64)
+    assert sheet.filterable[0].name == "Alpha"
+    assert picker.select_status(true) && picker.view_change_seq == 1 && picker.show_done
+    let after = picker.view(Catalog.source())
+    let .Some(done_sheet) = after.sheet else { assert false; return }
+    assert done_sheet.status_done_selected && !done_sheet.status_active_selected
+}
+
+test "workspace picker: marks the compact filter trigger active while Done is selected" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.mobile = true
+    picker.mobile_icon_trigger = true
+    picker.has_status_view = true
+    picker.show_done = false
+    let idle = picker.view(Catalog.source())
+    assert !idle.trigger.filtered && !idle.trigger.accent
+    picker.show_done = true
+    picker.done_count = 1
+    let active = picker.view(Catalog.source())
+    assert active.trigger.filtered && active.trigger.accent
+    assert active.trigger.sheet_label_key == "Filter threads"
+}
+
+test "workspace picker: keeps connection details out of the mobile sheet's dialog description" {
+    let base = wp_test_base()?
+    let mirrored = wp_test_mirrored_alpha("")?
+    let list: Vec<Project> = [base[0].clone(), mirrored, base[1].clone()]
+    let picker = wp_test_picker(list, wp_test_ids(["a", "r", "b"]))
+    picker.mobile = true
+    picker.group_index = .Some(wp_test_index(list))
+    picker.servers.push(wp_test_server("desktop-1", "Poracode on MacBook 16", "online"))
+    picker.trigger_press()
+    let catalog = Catalog.source()
+    let view = picker.view(catalog)
+    let .Some(sheet) = view.sheet else { assert false; return }
+    assert sheet.label == "Filter by project" && !sheet.label.contains("MacBook")
+    let alpha = sheet.filterable[0]
+    assert alpha.name == "Alpha" && alpha.mobile_indicator
+    assert alpha.connection.aria_label == "Local, MacBook 16"
+    assert alpha.description.is_empty()
+    for i in 0..sheet.filterable.len() { assert sheet.filterable[i].description.is_empty() }
+    assert !alpha.connection.aria_label.is_empty()
+}
+
+test "workspace picker: keeps the machine name on a single-machine row in the mobile sheet" {
+    let remote_only = wp_test_project("r2", "RemoteOnly", wp_test_posix_remote("/srv/only", "desktop-1"), wp_test_remote("desktop-1", "rp-9"))?
+    let list: Vec<Project> = [remote_only]
+    let picker = wp_test_picker(list, wp_test_ids(["r2"]))
+    picker.mobile = true
+    picker.group_index = .Some(wp_test_index(list))
+    picker.servers.push(wp_test_server("desktop-1", "Poracode on MacBook 16", "online"))
+    picker.trigger_press()
+    let view = picker.view(Catalog.source())
+    let .Some(sheet) = view.sheet else { assert false; return }
+    let row = sheet.filterable[0]
+    assert row.name == "RemoteOnly" && row.mobile_text == "MacBook 16"
+    assert !row.mobile_indicator && row.mobile_text == "MacBook 16"
+    assert row.icon_kind == "remote-server" && row.icon_show_environment && row.icon_status == "online"
+    assert row.role == "button"
+}
+
+test "workspace picker: groups canonical and mirrored Home into one row" {
+    let base = wp_test_base()?
+    let home = wp_test_project("__lightcode_home__", "Home", wp_test_windows("C:\\Users\\me"), "")?
+    let mirrored_home = wp_test_project("remote:desktop-1:project:__lightcode_home__", "Home", wp_test_posix_remote("/Users/me", "desktop-1"), wp_test_remote("desktop-1", "__lightcode_home__"))?
+    let list: Vec<Project> = [base[0].clone(), home, mirrored_home, base[1].clone()]
+    let picker = wp_test_picker(list, wp_test_ids(["a", "__lightcode_home__", "remote:desktop-1:project:__lightcode_home__", "b"]))
+    picker.group_index = .Some(wp_test_index(list))
+    picker.open_filter()
+    let view = picker.view(Catalog.source())
+    let .Some(menu) = view.desktop_menu else { assert false; return }
+    assert menu.filterable.len() + menu.unavailable.len() == 3
+    assert menu.filterable[0].name == "Home" && menu.filterable[0].home
+    assert menu.filterable[0].connection.entries.len() == 2
+    assert menu.filterable[0].connection.aria_label.contains("Local")
+    assert menu.filterable[1].name == "Alpha" && menu.filterable[2].name == "Beta"
+    let homes = 0u64
+    for i in 0..menu.filterable.len() { if menu.filterable[i].name == "Home" { homes += 1 } }
+    assert homes == 1
+    assert !menu.filterable[0].name.contains("Local")
+}

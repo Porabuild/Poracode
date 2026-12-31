@@ -1,0 +1,146 @@
+namespace protocol
+
+priv fn sk_scan_fixture() -> str {
+    r#"{"skills":[{"id":"global:agents:review:on","name":"review","description":"Review changes","folderName":"review","absolutePath":"C:\\Users\\me\\.agents\\skills\\review","skillFilePath":"C:\\Users\\me\\.agents\\skills\\review\\SKILL.md","rootPath":"C:\\Users\\me\\.agents\\skills","providerId":"agents","providerLabel":"Shared agents","scope":"global","scopeLabel":"Global","origin":"managed","enabled":true,"mutable":true,"valid":true,"linked":false,"futureField":"ignored"},{"id":"global:cedar:testing:off","name":"testing","description":"","folderName":"testing","absolutePath":"C:\\Users\\me\\.cedar\\skills.poracode-disabled\\testing","skillFilePath":"C:\\Users\\me\\.cedar\\skills\\testing\\SKILL.md","rootPath":"C:\\Users\\me\\.cedar\\skills","providerId":"cedar","providerLabel":"Cedar Code","providerGroupId":"cedar","providerGroupLabel":"Cedar","providerGroupOrder":-1,"scope":"global","scopeLabel":"Global","origin":"external","enabled":false,"mutable":true,"valid":false,"portable":false,"linked":true,"importState":"available","invalidReason":"missing-description"}],"effectiveSkillIds":["global:agents:review:on"],"invocation":"slash","issues":[{"providerId":"agents","path":"C:\\bad","message":"denied"}],"canLinkToGlobal":true}"#
+}
+
+test "skill-page-validation: valid names and repository sources match the shared rules" {
+    for name in ["review","a","skill-1","abc123","x-y-z"] {
+        assert skill_valid_name(name)
+    }
+    for name in ["","Review","not valid","-lead","trail-","double--hyphen","under_score","a/b","rêview"] {
+        assert !skill_valid_name(name)
+    }
+    for source in ["vercel-labs/skills","A_b.c-d/e.f"] {
+        assert skill_github_source(source)
+    }
+    for source in ["","noslash","a/b/c","/lead","trail/","owner/space name","owner/repo@v1"] {
+        assert !skill_github_source(source)
+    }
+    assert skill_invalid_msgid("missing-description") == "The skill description is missing."
+    assert skill_invalid_msgid("description-too-long") == "The skill description is too long."
+    assert skill_invalid_msgid("unknown") == ""
+}
+
+test "skill-page-scan: parse normalized entries, optional fields and issues" {
+    let scan = skill_scan(sk_scan_fixture())?
+    assert scan.skills.len() == 2 && scan.invocation == "slash" && scan.can_link_to_global
+    let first = scan.skills[0]
+    assert first.name == "review" && first.origin == "managed" && first.enabled && first.mutable
+    assert first.scope == "global" && first.scope_label == "Global" && first.import_state == ""
+    let second = scan.skills[1]
+    assert second.provider_group_order == -1i64 && second.provider_group_label == "Cedar"
+    assert !second.enabled && !second.valid && !second.portable && second.linked
+    assert second.import_state == "available" && second.invalid_reason == "missing-description"
+    assert scan.effective == ["global:agents:review:on"]
+    assert scan.issues.len() == 1 && scan.issues[0].message == "denied"
+    let minimal = skill_scan(r#"{"skills":[],"effectiveSkillIds":[],"invocation":null,"issues":[],"canLinkToGlobal":false}"#)?
+    assert minimal.skills.is_empty() && minimal.invocation == "" && !minimal.can_link_to_global
+    let bad:Option<SkillScan> = try skill_scan(r#"{"skills":[{"id":"x","name":"n","folderName":"n","absolutePath":"/a","skillFilePath":"/a/SKILL.md","rootPath":"/a","providerId":"p","providerLabel":"P","scope":"other","scopeLabel":"G","origin":"managed"}]}"#)
+    assert bad.is_none()
+    let bad2:Option<SkillScan> = try skill_scan(r#"{"skills":[{"id":"x","name":"n","folderName":"n","absolutePath":"/a","skillFilePath":"/a/SKILL.md","rootPath":"/a","providerId":"p","providerLabel":"P","scope":"global","scopeLabel":"G","origin":"managed"}],"effectiveSkillIds":[],"invocation":"bogus","issues":[],"canLinkToGlobal":true}"#)
+    assert bad2.is_none()
+    let over:Option<SkillScan> = try skill_scan("not json")
+    assert over.is_none()
+}
+
+test "skill-page-marketplace: parse metrics, weekly installs and reject cross-marketplace rows" {
+    let raw = r#"{"marketplace":"skills-sh","total":2,"skills":[{"id":"vercel-labs/skills/find-skills","marketplace":"skills-sh","name":"find-skills","source":"vercel-labs/skills","skillId":"find-skills","installs":24531,"weeklyInstalls":[100,200],"official":true,"rank":1},{"id":"example/community/review-code","marketplace":"skills-sh","name":"review-code","description":"Check code","source":"example/community","skillId":"review-code","installs":120,"weeklyInstalls":[5,9],"official":false,"rank":2,"securityGrade":"A"}]}"#
+    let result = skill_marketplace_result(raw)?
+    assert result.marketplace == "skills-sh" && result.total == 2 && result.skills.len() == 2
+    assert result.skills[0].installs == .Some(24531u64) && result.skills[0].weekly == [100u64,200u64]
+    assert result.skills[0].official && result.skills[1].security_grade == "A" && result.skills[1].stars.is_none()
+    let dir = skill_marketplace_result(r#"{"marketplace":"skills-directory","skills":[{"id":"x","marketplace":"skills-directory","name":"Secure review","source":"example/skills","skillId":"secure-review","stars":120,"official":true,"rank":1}],"total":96920}"#)?
+    assert dir.skills[0].stars == .Some(120u64) && dir.total == 96920
+    let mixed:Option<MarketplaceResult> = try skill_marketplace_result(r#"{"marketplace":"skills-sh","skills":[{"id":"x","marketplace":"skills-directory","name":"x","source":"a/b","skillId":"x","rank":1}],"total":1}"#)
+    assert mixed.is_none()
+    let zero:Option<MarketplaceResult> = try skill_marketplace_result(r#"{"marketplace":"skills-sh","skills":[{"id":"x","marketplace":"skills-sh","name":"x","source":"a/b","skillId":"x","rank":0}],"total":1}"#)
+    assert zero.is_none()
+}
+
+test "skill-page-payloads: global, project and WSL scopes render exact authorized procedure payloads" {
+    let project = r#"{"kind":"posix","path":"/Users/dev/app","remoteServerId":"remote-mac"}"#
+    assert skill_target_fields("", "") == ""
+    assert skill_location_payload(project) == r#"{"kind":"posix","path":"/Users/dev/app"}"#
+    assert skill_scan_payload("", "") == "{}"
+    assert skill_scan_payload(project, "") == r#"{"projectLocation":{"kind":"posix","path":"/Users/dev/app"}}"#
+    assert skill_scan_payload("", "Ubuntu") == r#"{"wslDistro":"Ubuntu"}"#
+    assert skill_toggle_payload(r"C:\Users\me\.agents\skills\review", false, "", "") == r#"{"absolutePath":"C:\\Users\\me\\.agents\\skills\\review","enabled":false}"#
+    assert skill_toggle_payload("/home/alice/.agents/skills/x", true, project, "") == r#"{"absolutePath":"/home/alice/.agents/skills/x","enabled":true,"projectLocation":{"kind":"posix","path":"/Users/dev/app"}}"#
+    assert skill_delete_payload("/skills/x", "", "Ubuntu") == r#"{"absolutePath":"/skills/x","wslDistro":"Ubuntu"}"#
+    let item = skill_import_item(SkillImportItem {
+        source_path:"/src/a", source_location:project, destination_scope:"global", availability:"poracode"
+    })
+    assert item == r#"{"sourcePath":"/src/a","sourceProjectLocation":{"kind":"posix","path":"/Users/dev/app"},"destinationScope":"global","availability":"poracode","mode":"copy","replace":false}"#
+    let payload = skill_import_payload([item])
+    assert payload == r#"{"skills":[{"sourcePath":"/src/a","sourceProjectLocation":{"kind":"posix","path":"/Users/dev/app"},"destinationScope":"global","availability":"poracode","mode":"copy","replace":false}]}"#
+    let linked = skill_import_item(SkillImportItem {
+        source_path:"/src/a", mode:"link", replace:true, wsl:"Ubuntu"
+    })
+    assert linked == r#"{"sourcePath":"/src/a","destinationScope":"global","availability":"shared","mode":"link","replace":true,"wslDistro":"Ubuntu"}"#
+}
+
+test "skill-page-marketplace-and-file-payloads: search queries, installs and external file locations are exact" {
+    assert skill_marketplace_payload("skills-sh", "  ", "rank") == r#"{"marketplace":"skills-sh","sort":"rank"}"#
+    assert skill_marketplace_payload("skills-directory", " review ", "rank") == r#"{"marketplace":"skills-directory","query":"review","sort":"rank"}"#
+    assert skill_marketplace_payload("unknown", "x", "bogus") == r#"{"marketplace":"skills-sh","query":"x","sort":"rank"}"#
+    let long = ""
+    for _ in 0..220 { long.push("a") }
+    let bounded = skill_marketplace_payload("skills-directory", long, "stars")
+    let parsed = std.json.Cursor.new(bounded)
+    assert parsed.field("query")?.as_str()?.len() == 200 && parsed.field("sort")?.as_str()? == "stars"
+    assert skill_install_payload(SkillInstallRequest {
+        skill_id:"vercel-labs/skills/find-skills", availability:"poracode", wsl:"Ubuntu"
+    }) == r#"{"marketplace":"skills-sh","marketplaceSkillId":"vercel-labs/skills/find-skills","destinationScope":"global","availability":"poracode","replace":false,"wslDistro":"Ubuntu"}"#
+    let project = r#"{"kind":"windows","path":"C:\\Demo","remoteServerId":"remote-mac"}"#
+    assert skill_external_read_payload(project, r"C:\Demo\SKILL.md") == r#"{"projectLocation":{"kind":"windows","path":"C:\\Demo"},"absolutePath":"C:\\Demo\\SKILL.md"}"#
+    let written = skill_external_write_payload(SkillFileTarget {location:project.clone(),path:r"C:\Demo\SKILL.md"}, "# Updated\n", "1")
+    assert written == "{\"projectLocation\":{\"kind\":\"windows\",\"path\":\"C:\\\\Demo\"},\"absolutePath\":\"C:\\\\Demo\\\\SKILL.md\",\"content\":\"# Updated\\n\",\"baseModifiedAtMs\":1}"
+    let view = skill_view_location(SkillViewContext { skill_path:r"C:\Users\me\.agents\skills\review", platform:"win32" })
+    assert view == r#"{"kind":"windows","path":"C:\\Users\\me\\.agents\\skills\\review"}"#
+    let posix = skill_view_location(SkillViewContext { skill_path:"/home/me/.agents/skills/review", platform:"linux" })
+    assert posix == r#"{"kind":"posix","path":"/home/me/.agents/skills/review"}"#
+    let wsl = skill_view_location(SkillViewContext {
+        skill_path:r"\\wsl.localhost\Ubuntu\home\alice\.agents\skills\agent-browser", platform:"win32", wsl:"Ubuntu"
+    })
+    let row = std.json.Cursor.new(wsl)
+    assert row.field("kind")?.as_str()? == "wsl" && row.field("distro")?.as_str()? == "Ubuntu"
+    assert row.field("linuxPath")?.as_str()? == "/" && row.field("uncPath")?.as_str()? == r#"\\wsl.localhost\Ubuntu\"#
+    let project_view = skill_view_location(SkillViewContext { skill_path:"/ignored", platform:"win32", project_location:project })
+    assert project_view == r#"{"kind":"windows","path":"C:\\Demo"}"#
+    assert skill_wsl_unc("Ubuntu") == r#"\\wsl.localhost\Ubuntu\"#
+    assert skill_markdown_body("---\nname: review\ndescription: x\n---\n\n# Review\n") == "# Review\n"
+    assert skill_markdown_body("# Plain\n") == "# Plain\n"
+    assert skill_external_file(r#"{"path":"/a/SKILL.md","status":"ready","modifiedAtMs":1,"content":"ok"}"#)?.content == "ok"
+    assert skill_modified_at(r#"{"modifiedAtMs":2}"#)? == "2"
+    assert skill_imported(r#"{"imported":["C:\\a"]}"#)? == [r#"C:\a"#]
+    assert skill_installed(r#"{"installed":"C:\\a"}"#)? == r#"C:\a"#
+}
+
+test "Skills preserve exact fractional file revisions and refuse missing or injected write baselines" {
+    let raw=r#"{"path":"SKILL.md","content":"instructions","status":"ready","modifiedAtMs":1798375861625.1038}"#
+    let file=skill_external_file(raw)?
+    assert file.modified_at_ms=="1798375861625.1038"
+    let location=r#"{"kind":"posix","path":"/tmp/skills"}"#
+    let next=skill_external_write_payload(SkillFileTarget {location:location.clone(),path:"/tmp/skills/SKILL.md"},"next",file.modified_at_ms)
+    assert field_json(std.json.Cursor.new(next),"baseModifiedAtMs")?=="1798375861625.1038"
+    assert skill_modified_at(r#"{"modifiedAtMs":1798375899999.253}"#)?=="1798375899999.253"
+    let read_only=skill_external_file(r#"{"path":"SKILL.md","content":"preview","status":"ready"}"#)?
+    assert read_only.has_content && read_only.modified_at_ms.is_empty()
+    for value in ["","-2","null","1e9999","true","1,\"injected\":1","\"123\"","[1]"] {
+        assert skill_external_write_payload(SkillFileTarget {location:location.clone(),path:"/tmp/skills/SKILL.md"},"next",value).is_empty()
+    }
+}
+
+test "skill action identities and paths are rejected rather than silently shortened" {
+    let overflow = ""
+    for i in 0..1025 { overflow.push("0123456789abcdef") }
+    for field in ["id","providerId","folderName","absolutePath","skillFilePath","rootPath"] {
+        let start = "\"$field\":\""
+        let altered = sk_scan_fixture().replace(start,"$start$overflow")
+        let scan:Option<SkillScan> = try skill_scan(altered)
+        assert scan.is_none()
+    }
+    let item:Option<MarketplaceResult> = try skill_marketplace_result("{\"marketplace\":\"skills-sh\",\"skills\":[{\"id\":\"x\",\"marketplace\":\"skills-sh\",\"name\":\"x\",\"source\":\"org/repo\",\"skillId\":\"$overflow\",\"rank\":1}]}")
+    assert item.is_none()
+}

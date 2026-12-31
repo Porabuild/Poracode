@@ -1,0 +1,384 @@
+namespace ui_app
+
+priv fn hm_heading_key(domain: str) -> str {
+    match domain {
+        "titleGen" => "Title Generation"
+        "commitGen" => "Commit Message Generation"
+        "conflictResolver" => "Conflict Resolver"
+        _ => "AI Helpers"
+    }
+}
+
+priv fn hm_description_key(domain: str) -> str {
+    match domain {
+        "titleGen" => "Generates short titles for new threads."
+        "commitGen" => "Generates commit messages from staged changes."
+        "conflictResolver" => "Resolves merge conflicts during rebase or merge."
+        _ => ""
+    }
+}
+
+priv fn hm_card_style(mut v: ui.View<Msg>, t: poraui.theme.Theme) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(poraui.ink(t.surface)), radius: 8.0, border_w: 1.0,
+        border: .Some(poraui.ink(poraui.core.mix_oklab(t.surface, t.foreground, 0.03)))
+    })
+}
+
+priv fn hm_radio_style(mut v: ui.View<Msg>, t: poraui.theme.Theme, selected: bool, disabled: bool,
+    radius: f32, radii: Option<ui.CornerRadii>) -> ui.StyleId {
+    let bg = if selected { css_over(t.surface, t.soft(.Accent, false)) } else { t.default }
+    let hover = if selected { css_over(t.surface, t.soft(.Accent, true)) } else { t.hover(.Default) }
+    let fg = if selected { t.soft_foreground(.Accent) } else { t.foreground }
+    v.style(ui.Style {
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
+        color: .Some(poraui.ink(fg))
+        bg: .Some(poraui.ink(bg))
+        hover_bg: if disabled { .None } else { .Some(poraui.ink(hover)) }
+        pressed_bg: if disabled { .None } else { .Some(poraui.ink(hover)) }
+        radius, radii
+        pad: ui.Insets.zero()
+        text_trim: .Cap, text_align: .Some(.Center)
+        opacity: if disabled { t.disabled_opacity } else { 1.0 }
+    })
+}
+
+priv fn hm_edge_radius(index: u64, count: u64, radius: f32) -> Option<ui.CornerRadii> {
+    if count <= 1u64 { return .Some(ui.CornerRadii { tl: radius, tr: radius, br: radius, bl: radius }) }
+    if index == 0u64 { return .Some(ui.CornerRadii { tl: radius, tr: 0.0, br: 0.0, bl: radius }) }
+    if index + 1u64 >= count { return .Some(ui.CornerRadii { tl: 0.0, tr: radius, br: radius, bl: 0.0 }) }
+    .Some(ui.CornerRadii {})
+}
+
+// Temporary writes keep the radio focusable. The reducer still rejects
+// concurrent changes and assistive technology announces it as read-only.
+priv fn helper_radio_lock(disabled:bool,pending:bool)->u8 {
+    if !disabled {return 0}
+    if pending {ui.READ_ONLY} else {ui.DISABLED}
+}
+
+priv fn hm_mode_group(s: Model, mut v: ui.View<Msg>, key: str, domain: str, wsl: bool,
+    view: state.HelperDomainView, t: poraui.theme.Theme) {
+    let labels = ["Auto", "Custom", "Disabled"]
+    let ids = ["auto", "custom", "disabled"]
+    let count: u64 = if protocol.utility_domain_allows_disabled(domain) { 3u64 } else { 2u64 }
+    let heading = s.catalog.text(hm_heading_key(domain))
+    let pattern = s.catalog.text("{heading} mode").to_owned()
+    let group_label = pattern.replace("{heading}", heading)
+    let font = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    poraui.button_group(mut v,key,.Horizontal) {mut v=>
+        v.describe(0, group_label)
+        for i in 0..count {
+            let id = ids[i].clone()
+            let label = s.catalog.text(labels[i]).to_owned()
+            let selected = view.mode == id
+            let disabled = view.base_read_only || s.helper_models.write.active || (id == "custom" && !view.custom_available)
+            let width = std.f32.max(1.0, advance(s, mut v, label.clone(), font) - 0.8) + 16.0
+            let style = hm_radio_style(mut v, t, selected, disabled, 14.0, hm_edge_radius(i, count, 14.0))
+            let msg = Msg.HelperModels(.Mode { domain: domain.clone(), wsl, mode: id.clone() })
+            v.row(id.clone(), ui.Box { w: .Fixed(width), h: .Fixed(28.0) }) { mut v =>
+                v.button_box("action", label, .Fill, .Fill, style, move msg)
+                let flags = ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }) |
+                    helper_radio_lock(disabled,s.helper_models.write.active)
+                v.describe(flags, group_label)
+                if !disabled {helper_mode_keys(mut v,domain,wsl,i,count,view.custom_available)}
+            }
+        }
+    }
+}
+
+priv fn hm_presentation_group(s: Model, mut v: ui.View<Msg>, wsl: bool, view: state.HelperDomainView,
+    t: poraui.theme.Theme) {
+    let labels = ["Chat", "CLI"]
+    let ids = ["gui", "terminal"]
+    let group_label = s.catalog.text("Open conflict resolver in")
+    let font = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    let disabled = view.base_read_only || s.helper_models.write.active
+    poraui.button_group(mut v,"presentation",.Horizontal) {mut v=>
+        v.describe(0, group_label)
+        for i in 0..2u64 {
+            let id = ids[i].clone()
+            let label = s.catalog.text(labels[i]).to_owned()
+            let selected = view.presentation_mode == id
+            let width = std.f32.max(1.0, advance(s, mut v, label.clone(), font) - 0.8) + 16.0
+            let style = hm_radio_style(mut v, t, selected, disabled, 14.0, hm_edge_radius(i, 2u64, 14.0))
+            let msg = Msg.HelperModels(.Presentation { wsl, mode: id.clone() })
+            v.row(id.clone(), ui.Box { w: .Fixed(width), h: .Fixed(28.0) }) { mut v =>
+                v.button_box("action", label, .Fill, .Fill, style, move msg)
+                let flags = ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }) |
+                    helper_radio_lock(disabled,s.helper_models.write.active)
+                v.describe(flags, group_label)
+                if !disabled {
+                    let other=Msg.HelperModels(.Presentation {wsl,mode:if i==0 {"terminal"} else {"gui"}})
+                    helper_choice_keys(mut v,other.clone(),move other,.HelperModels(.Presentation {wsl,mode:"gui"}),
+                        .HelperModels(.Presentation {wsl,mode:"terminal"}))
+                }
+            }
+        }
+    }
+}
+
+priv fn hm_windows_icon(s: Model, mut v: ui.View<Msg>, env: str, selected: bool, disabled: bool,
+    t: poraui.theme.Theme, width: f32, icon_only: bool) {
+    let label = s.catalog.text(if env == "wsl" { "WSL" } else { "Windows" }).to_owned()
+    let bg = if selected { css_over(t.surface, t.soft(.Accent, false)) } else { t.default }
+    let hover = if selected { css_over(t.surface, t.soft(.Accent, true)) } else { t.hover(.Default) }
+    let fg = if selected { t.soft_foreground(.Accent) } else { t.foreground }
+    let radii: Option<ui.CornerRadii> = if env == "wsl" { .Some(ui.CornerRadii { tl: 0.0, tr: 14.0, br: 14.0, bl: 0.0 }) } else { .Some(ui.CornerRadii { tl: 14.0, tr: 0.0, br: 0.0, bl: 14.0 }) }
+    let style = ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(poraui.ink(bg))
+        hover_bg: if disabled { .None } else { .Some(poraui.ink(hover)) }
+        pressed_bg: if disabled { .None } else { .Some(poraui.ink(hover)) }
+        radius: 14.0, radii, pad: ui.Insets.zero()
+        opacity: if disabled { t.disabled_opacity } else { 1.0 }
+    }
+    let msg = Msg.HelperModels(.Env { env: env.clone() })
+    v.stack(env.clone(), ui.Box { w: .Fixed(width), h: .Fixed(28.0) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, v.style(style), move msg)
+        let flags = ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }) |
+            helper_radio_lock(disabled,s.helper_models.write.active)
+        v.describe(flags, s.catalog.text("Environment"))
+        if !disabled {
+            let other=Msg.HelperModels(.Env(if env=="wsl" {"windows"} else {"wsl"}))
+            helper_choice_keys(mut v,other.clone(),move other,.HelperModels(.Env("windows")),.HelperModels(.Env("wsl")))
+        }
+        v.row("content", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            if env == "wsl" {
+                poraui.text(mut v, "tux", "WSL", t, poraui.Text {
+                    size: 11.0, line_height: 16.0, face: ui.FACE_SEMIBOLD,
+                    color: .Some(fg)
+                })
+            } else {
+                draw_icon(mut v, "monitor", .Monitor, 14.0, fg, "")
+            }
+        }
+    }
+}
+
+priv fn hm_environment_group(s: Model, mut v: ui.View<Msg>, small: bool, t: poraui.theme.Theme) {
+    let wsl = s.helper_models.env == "wsl"
+    let disabled = !state.HelperModelsState.can_write(s.connection) || s.helper_models.write.active
+    let width: f32 = if small { 36.0 } else { 32.0 }
+    poraui.button_group(mut v,"environment",.Horizontal) {mut v=>
+        v.describe(0, s.catalog.text("Environment"))
+        hm_windows_icon(s, mut v, "windows", !wsl, disabled, t, width, true)
+        hm_windows_icon(s, mut v, "wsl", wsl, disabled, t, width, true)
+    }
+}
+
+priv fn hm_model_trigger(s: Model, mut v: ui.View<Msg>, domain: str, wsl: bool,
+    view: state.HelperDomainView, t: poraui.theme.Theme, small: bool) {
+    let disabled = view.read_only || view.base_read_only || s.helper_models.write.active
+    let name = view.model_trigger_name.clone()
+    let sub = view.model_trigger_sub.clone()
+    let name_font = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    let sub_font = ui.Font { size_pt: 10.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    let name_w = advance(s, mut v, name, name_font)
+    let sub_w = if sub.is_empty() { 0.0 } else { advance(s, mut v, sub, sub_font) }
+    let content_w = std.f32.max(1.0, std.f32.max(name_w, sub_w))
+    let pad_x: f32 = if small { 8.0 } else { 10.0 }
+    let trigger_h: f32 = if small { 32.0 } else { 36.0 }
+    let width = 2.0 * pad_x + 14.0 + 5.6 + content_w + 5.6 + 14.0
+    let fg = if disabled { t.muted } else { t.foreground }
+    let style = ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear())
+        hover_bg: if disabled { .None } else { .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.09))) }
+        pressed_bg: if disabled { .None } else { .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.13))) }
+        radius: 18.0, pad: ui.Insets.zero()
+    }
+    let msg = Msg.HelperModels(.OpenPicker { domain: domain.clone(), wsl, kind: "model" })
+    v.stack("model", ui.Box { w: .Fixed(width), h: .Fixed(trigger_h) }) { mut v =>
+        v.button_box("action", s.catalog.text("Select model"), .Fill, .Fill, v.style(style), move msg)
+        v.describe(if disabled { ui.DISABLED } else { 0u8 }, name)
+        v.row("content", ui.Box {
+            h: .Fill, gap: 5.6, align: .Center, pad: ui.Insets.xy(pad_x, 0.0)
+            style: v.style(ui.Style { opacity: 1.0 })
+        }) { mut v =>
+            v.decorative()
+            agent_mark(s, mut v, "agent", view.display_agent_kind.clone(), 14.0, fg)
+            v.col("labels", ui.Box { gap: 2.0 }) { mut v =>
+                poraui.text(mut v, "name", name, t, poraui.Text {
+                    size: 12.0, line_height: 15.0, face: ui.FACE_MEDIUM,
+                    color: .Some(fg), width: .Fixed(content_w)
+                })
+                if !sub.is_empty() {
+                    poraui.text(mut v, "sub", sub, t, poraui.Text {
+                        size: 10.0, line_height: 12.5, face: ui.FACE_MEDIUM,
+                        muted: true, width: .Fixed(content_w)
+                    })
+                }
+            }
+            draw_icon(mut v, "chevron", .ChevronDown, 14.0, t.muted, "")
+        }
+    }
+}
+
+priv fn hm_effort_trigger(s: Model, mut v: ui.View<Msg>, domain: str, wsl: bool,
+    view: state.HelperDomainView, t: poraui.theme.Theme, small: bool) {
+    let disabled = view.read_only || view.base_read_only || s.helper_models.write.active
+    let label = if view.effort_trigger.is_empty() {
+        if view.thinking_supported { s.catalog.text("Thinking").to_owned() }
+        else { s.catalog.text("Options").to_owned() }
+    } else { view.effort_trigger.clone() }
+    let font = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    let text_w = advance(s, mut v, label, font)
+    let pad_x: f32 = if small { 8.0 } else { 10.0 }
+    let trigger_h: f32 = if small { 32.0 } else { 36.0 }
+    let width = 2.0 * pad_x + 16.0 + 5.6 + text_w + 5.6 + 14.0
+    let fg = if disabled { t.muted } else { t.foreground }
+    let style = ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear())
+        hover_bg: if disabled { .None } else { .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.09))) }
+        pressed_bg: if disabled { .None } else { .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.13))) }
+        radius: 18.0, pad: ui.Insets.zero()
+    }
+    let msg = Msg.HelperModels(.OpenPicker { domain: domain.clone(), wsl, kind: "options" })
+    v.stack("options", ui.Box { w: .Fixed(width), h: .Fixed(trigger_h) }) { mut v =>
+        v.button_box("action", s.catalog.text("Effort and context"), .Fill, .Fill, v.style(style), move msg)
+        v.describe(if disabled { ui.DISABLED } else { 0u8 }, label)
+        v.row("content", ui.Box {
+            h: .Fill, gap: 5.6, align: .Center, pad: ui.Insets.xy(pad_x, 0.0)
+            style: v.style(ui.Style { opacity: 1.0 })
+        }) { mut v =>
+            v.decorative()
+            if !view.effort_options.is_empty() {effort_icon(mut v,"icon",view.effort_scale,16.0,fg)}
+            else {draw_icon(mut v,"icon",.SlidersHorizontal,16.0,fg,"")}
+            poraui.text(mut v, "label", label, t, poraui.Text {
+                size: 12.0, line_height: 15.0, face: ui.FACE_MEDIUM,
+                color: .Some(fg), width: .Fixed(text_w)
+            })
+            draw_icon(mut v, "chevron", .ChevronDown, 14.0, t.muted, "")
+        }
+    }
+}
+
+priv fn hm_fast_toggle(s: Model, mut v: ui.View<Msg>, domain: str, wsl: bool,
+    view: state.HelperDomainView, t: poraui.theme.Theme, small: bool) {
+    let disabled = view.read_only || view.base_read_only || s.helper_models.write.active
+    let gated = view.fast_gated
+    let selected = view.fast_selected
+    let fg = if disabled || gated {
+        t.muted
+    } else if selected { t.foreground } else { t.muted }
+    let style = ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear())
+        hover_bg: if disabled || gated { .None } else { .Some(poraui.ink(t.default)) }
+        pressed_bg: if disabled || gated { .None } else { .Some(poraui.ink(t.hover(.Default))) }
+        radius: 18.0, pad: ui.Insets.zero()
+    }
+    let value = !selected
+    let side: f32 = if small { 32.0 } else { 36.0 }
+    let msg = Msg.HelperModels(.ToggleFast { domain: domain.clone(), wsl, value })
+    v.stack("fast", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        v.button_box("action", s.catalog.text("Fast"), .Fill, .Fill, v.style(style), move msg)
+        let flags = ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }) |
+            (if disabled || gated { ui.DISABLED } else { 0u8 })
+        v.describe(flags, if selected { "Selected" } else { "Not selected" })
+        v.row("content", ui.Box {
+            h: .Fill, align: .Center, justify: .Center
+            style: v.style(ui.Style { opacity: if disabled || gated { 0.5 } else { 1.0 } })
+        }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, "icon", .Zap, 14.0, fg, "")
+        }
+    }
+}
+
+priv fn hm_section(s: Model, mut v: ui.View<Msg>, width: f32, domain: str, small: bool,
+    has_wsl: bool, t: poraui.theme.Theme) {
+    let wsl = s.helper_models.env == "wsl"
+    let view = state.helper_models_domain_view(s.connection, domain, wsl)
+    let card_style = hm_card_style(mut v, t)
+    let heading = s.catalog.text(hm_heading_key(domain)).to_owned()
+    let description = s.catalog.text(hm_description_key(domain)).to_owned()
+    v.col(domain.clone(), ui.Box {
+        gap: if small { 10.0 } else { 12.0 }, pad: ui.Insets.all(17.0), style: card_style
+    }) { mut v =>
+        v.row("header", ui.Box { gap: 16.0, align: .Start }) { mut v =>
+            let text_pad = ui.Insets { left: 0.0, right: 0.0, top: if small { 4.3 } else { 2.5 }, bottom: if small { 1.2 } else { 0.0 } }
+            v.col("text", ui.Box { gap: if small { 4.5 } else { 2.0 }, w: .Fill, pad: text_pad }) { mut v =>
+                poraui.text(mut v, "heading", heading, t, poraui.Text {
+                    size: if small { 13.0 } else { 14.0 }, line_height: if small { 16.25 } else { 20.0 },
+                    face: ui.FACE_SEMIBOLD, width: .Fill
+                })
+                poraui.text(mut v, "description", description, t, poraui.Text {
+                    size: if small { 11.0 } else { 12.0 }, line_height: if small { 14.85 } else { 16.0 },
+                    muted: true, width: .Fill
+                })
+            }
+            v.row("controls", ui.Box { gap: 8.0, align: .Center, w: .Hug }) { mut v =>
+                if domain == "conflictResolver" && view.mode != "disabled" {
+                    hm_presentation_group(s, mut v, wsl, view.clone(), t)
+                }
+                hm_mode_group(s, mut v, "mode", domain.clone(), wsl, view.clone(), t)
+            }
+        }
+        if view.show_toolbar {
+            let side: f32 = if small { 8.0 } else { 9.6 }
+            let top: f32 = if small { 2.0 } else { 1.6 }
+            let bottom: f32 = if small { 8.0 } else { 9.6 }
+            let toolbar_h: f32 = 36.0 + top + bottom
+            v.row("toolbar", ui.Box {
+                gap: 4.0, align: .Center, h: .Fixed(toolbar_h),
+                pad: ui.Insets { left: side, right: side, top, bottom }
+            }) { mut v =>
+                hm_model_trigger(s, mut v, domain.clone(), wsl, view.clone(), t, small)
+                if view.has_effort_context {
+                    hm_effort_trigger(s, mut v, domain.clone(), wsl, view.clone(), t, small)
+                }
+                if view.has_fast {
+                    hm_fast_toggle(s, mut v, domain.clone(), wsl, view.clone(), t, small)
+                }
+            }
+        }
+    }
+}
+
+pub fn helper_models_content(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = page_theme(s)
+    let small = compact(s.surface, v.width())
+    let has_wsl = state.helper_models_has_wsl(s.connection.providers)
+    v.col("ai", ui.Box { gap: if small { 12.0 } else { 16.0 }, w: .Fill }) { mut v =>
+        if !small {
+            v.row("header", ui.Box {
+                h: .Hug, align: .Center, gap: 16.0,
+                pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 8.0 }
+            }) { mut v =>
+                poraui.text(mut v, "title", s.catalog.text("AI Helpers"), t, poraui.Text {
+                    size: 18.0, line_height: 28.0, face: ui.FACE_SEMIBOLD, width: .Fill
+                })
+                if has_wsl { hm_environment_group(s, mut v, false, t) }
+            }
+        } else if has_wsl {
+            v.row("header", ui.Box {
+                h: .Hug, justify: .End, align: .Center, gap: 10.0,
+                pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 6.0 }
+            }) { mut v =>
+                hm_environment_group(s, mut v, true, t)
+            }
+        }
+        if state.helper_models_settings_loading(s.connection) {
+            v.row("loading", ui.Box { h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                pixel_loader(s, mut v, "spinner", 16.0, t.muted, s.catalog.text("Loading"))
+            }
+            return
+        }
+        if state.helper_models_settings_unavailable(s.connection) {
+            poraui.text(mut v, "unavailable", s.catalog.text("Settings unavailable"), t,
+                poraui.Text { size: 13.0, muted: true, width: .Fill })
+            return
+        }
+        if s.helper_models.failed {
+            poraui.field_error(mut v, "problem",
+                s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."), t)
+        }
+        if !s.helper_models.rejection.is_empty() {
+            poraui.field_error(mut v, "rejection",
+                s.catalog.text("That combination isn’t available"), t)
+        }
+        hm_section(s, mut v, width, "titleGen", small, has_wsl, t)
+        hm_section(s, mut v, width, "commitGen", small, has_wsl, t)
+        hm_section(s, mut v, width, "conflictResolver", small, has_wsl, t)
+    }
+}

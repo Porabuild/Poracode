@@ -1,0 +1,135 @@
+namespace protocol
+
+test "browser-mirror: HTTP state, command scopes, routes and every registered discriminator" {
+    let source = provide { std.sys.Host } { fixture("browser-mirror")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let http = std.json.Cursor.new(source).field("http")?
+    let .Some(read) = route("browser-state") else { assert false; return }
+    let .Some(write) = route("browser-command") else { assert false; return }
+    assert read.method == "GET" && read.path == "/api/browser/state" && read.body == "empty"
+    assert read.scopes == scope_bit("session:read")
+    assert write.method == "POST" && write.path == "/api/browser/command" && write.body == "json"
+    assert write.scopes == scope_bit("session:operate")
+    for key in ["browser-state", "browser-command"] {
+        let response = check_projection(schema, "route.$key.response", http.field("stateResponse")?)?
+        let data = std.json.Cursor.new(response).field("state")?.decode<BrowserState>()?
+        assert data.tabs.len() == 2 && data.active == .Some("tab-main")
+        assert data.tabs[0].title == "Poracode — 東京" && data.tabs[1].loading
+    }
+    let commands = http.field("commands")?
+    let seen = Set.new<str>()
+    for kind in ["create-tab","create-tab","close-tab","activate-tab","move-tab","move-tab","navigate","back","forward","reload"] {
+        let .Some(item) = commands.next_elem()? else { assert false; return }
+        let request = schema.prepare("browser-command", "{}", field_json(item, "request")?)?
+        let payload = std.json.Cursor.new(request.body)
+        assert required(payload, "kind")? == kind && same_json(payload, item.field("request")?)?
+        assert request.required == write.scopes && request.path == write.path
+        let again = check_projection(schema, "route.browser-command.request", payload)?
+        assert again == request.body
+        let _ = seen.insert(kind.clone())
+    }
+    assert commands.next_elem()?.is_none() && seen.len() == 8
+}
+
+test "browser-mirror: client input order and the full safe keyboard allowlist" {
+    let source = provide { std.sys.Host } { fixture("browser-mirror")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let entries = std.json.Cursor.new(source).field("webSocket")?.field("client")?
+    let kinds: Vec<str> = []
+    let keys: Vec<str> = []
+    let count = 0u64
+    while entries.next_elem()? is .Some(entry) {
+        let parsed = schema.browser_control(field_json(entry,"message")?)?
+        let message = std.json.Cursor.new(parsed)
+        assert same_json(message, entry.field("message")?)?
+        let kind = required(message, "type")?
+        if count == 0 { assert kind == "browser-watch" }
+        else if count == 1 { assert kind == "browser-unwatch" }
+        else {
+            assert kind == "browser-input"
+            let data = message.field("input")?
+            let input = required(data,"kind")?
+            if input == "key" { keys.push(required(data, "key")?) }
+            kinds.push(move input)
+        }
+        count += 1
+    }
+    assert count == 13 && kinds == ["tap","scroll","insert-text","key","key","key","key","key","key","key","key"]
+    assert keys == ["enter","backspace","tab","escape","arrow-up","arrow-down","arrow-left","arrow-right"]
+}
+
+test "browser-mirror: tab state, frame metadata, all statuses and letterbox coordinate mapping" {
+    let source = provide { std.sys.Host } { fixture("browser-mirror")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let root = std.json.Cursor.new(source)
+    let messages = root.field("webSocket")?.field("server")?
+    let count = 0u64
+    let statuses: Vec<str> = []
+    while messages.next_elem()? is .Some(row) {
+        let data = field_json(row, "message")?
+        let message = schema.browser_update(data)?
+        match message {
+            .State(page) => { assert count == 0 && page.active == .Some("tab-main") && page.tabs.len() == 1 }
+            .Frame(frame) => {
+                let info = frame.metadata
+                assert count == 1 && info.width == 1280.0 && info.height == 720.0
+                assert info.scale == 2.0 && info.top == 24.5 && info.scroll_x == 10.0 && info.scroll_y == 512.25
+                assert frame.tab == "tab-main" && frame.data == required(std.json.Cursor.new(data), "data")?
+            }
+            .Status(state) => {
+                assert count > 1
+                statuses.push(state.status.clone())
+            }
+        }
+        count += 1
+    }
+    assert count == 5 && statuses == ["starting", "active", "unavailable"]
+    let cases = root.field("coordinateMapping")?
+    for _i in 0..3u64 {
+        let .Some(item) = cases.next_elem()? else { assert false; return }
+        let content = item.field("image")?.decode<ImageBounds>()?
+        let device = item.field("device")?
+        let point = item.field("point")?.decode<ViewportPoint>()?
+        let result = page_point(content, device.field("width")?.as_f64()?, device.field("height")?.as_f64()?, point)
+        assert result == item.field("expectedPagePoint")?.decode<Option<ViewportPoint>>()?
+    }
+    assert cases.next_elem()?.is_none()
+    assert page_point(ImageBounds { left: 0.0, top: 0.0, width: 0.0, height: 5.0 }, 5.0, 5.0,
+        ViewportPoint { x: 2.0, y: 1.0 }).is_none()
+}
+
+test "browser-mirror: reject unsafe commands, unsupported keys and malformed frame metadata" {
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let close_wire = "{\"kind\":\"close-tab\",\"tabId\":\"\"}"
+    let close: Option<str> = try schema.project("route.browser-command.request", close_wire)
+    let .Some(close_reason) = schema.explain_rejection("route.browser-command.request", close_wire) else { assert false; return }
+    assert close_reason.explain().contains("expected string to have >=1 characters")
+    assert close.is_none()
+    let prefix = "{\"type\":\"browser-input\",\"input\":{\"kind\":\"insert-text\",\"text\":\""
+    let text = std.text.repeat("x", 1024)
+    let valid = schema.browser_control("$prefix$text\"}}")?
+    assert valid.contains(text)
+    let large_wire = "$prefix${text}x\"}}"
+    let large: Option<str> = try schema.browser_control(large_wire)
+    let .Some(large_reason) = schema.explain_rejection("websocket.client.browser-input", large_wire) else { assert false; return }
+    assert large_reason.explain().contains("expected string to have <=1024 characters")
+    let nope_wire = "{\"type\":\"browser-input\",\"input\":{\"kind\":\"key\",\"key\":\"delete\"}}"
+    let nope: Option<str> = try schema.browser_control(nope_wire)
+    let .Some(nope_reason) = schema.explain_rejection("websocket.client.browser-input", nope_wire) else { assert false; return }
+    assert nope_reason.explain().contains("expected one of")
+    assert large.is_none() && nope.is_none()
+    let meta = "{\"deviceWidth\":1280,\"deviceHeight\":720,\"pageScaleFactor\":1,\"offsetTop\":0,\"scrollOffsetX\":0,\"scrollOffsetY\":0}"
+    let empty_wire = "{\"type\":\"browser-frame\",\"tabId\":\"tab-main\",\"data\":\"\",\"metadata\":$meta}"
+    let empty: Option<BrowserUpdate> = try schema.browser_update(empty_wire)
+    let .Some(empty_reason) = schema.explain_rejection("websocket.server.browser-frame", empty_wire) else { assert false; return }
+    assert empty_reason.explain().contains("expected string to have >=1 characters")
+    let unknown_wire = "{\"type\":\"browser-mirror-status\",\"status\":{\"status\":\"stopped\",\"tabId\":null}}"
+    let unknown: Option<BrowserUpdate> = try schema.browser_update(unknown_wire)
+    let .Some(unknown_reason) = schema.explain_rejection("websocket.server.browser-mirror-status", unknown_wire) else { assert false; return }
+    assert unknown_reason.explain().contains("expected one of")
+    assert empty.is_none() && unknown.is_none()
+}

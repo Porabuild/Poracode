@@ -1,0 +1,261 @@
+namespace state
+
+priv fn hit_anchors(hits: Vec<SettingsSearchHit>) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in hits { out.push(h.anchor.clone()) }
+    move out
+}
+
+// ── settingsSearchIndex (20 exact 1:1 tests) ─────────────────────────────────
+
+test "settingsSearchIndex makes audio settings searchable in PWA clients" {
+    let audio_count = 0u64
+    for entry in settings_search_catalog() {
+        if entry.section == "audio" {
+            assert !entry.desktop_only
+            audio_count += 1
+        }
+    }
+    assert audio_count > 0
+}
+
+test "settingsSearchIndex uses unique anchors" {
+    let seen = Set.new<str>()
+    for entry in settings_search_catalog() {
+        assert seen.insert(entry.anchor.clone())
+    }
+}
+
+test "settingsSearchIndex stays in sync with declared section anchors" {
+    let catalog = settings_search_catalog()
+    assert catalog.len() >= 35
+    for entry in catalog {
+        assert !entry.section.is_empty() && entry.anchor.starts_with("${entry.section}.")
+    }
+}
+
+test "settingsSearchIndex references only non-empty strings present in the source catalog" {
+    let cat = Catalog.source()
+    for entry in settings_search_catalog() {
+        assert !entry.title.is_empty() && cat.text(entry.title) == entry.title
+        if !entry.description.is_empty() {
+            assert cat.text(entry.description) == entry.description
+        }
+    }
+}
+
+test "searchSettings finds Remote Access and local network controls on the host" {
+    let cat = Catalog.source()
+    assert hit_anchors(search_settings("Remote Access", cat)).contains("remoteAccess.enabled")
+    assert hit_anchors(search_settings("LAN", cat)).contains("remoteAccess.lan")
+    assert !hit_anchors(search_settings("LAN", cat, SettingsSearchOptions { remote_session: true })).contains("remoteAccess.lan")
+}
+
+test "searchSettings returns nothing for a blank query" {
+    let cat = Catalog.source()
+    assert search_settings("", cat).is_empty() && search_settings("   ", cat).is_empty()
+}
+
+test "searchSettings matches a setting title and shows no snippet" {
+    let hits = search_settings("prevent sleep", Catalog.source())
+    let found = false
+    for h in hits {
+        if h.anchor == "general.preventSleep" {
+            assert h.title == "Prevent system sleep" && h.snippet.is_none()
+            found = true
+        }
+    }
+    assert found
+}
+
+test "searchSettings matches description-only and surfaces the description snippet" {
+    let hits = search_settings("awake", Catalog.source())
+    let found = false
+    for h in hits {
+        if h.anchor == "general.preventSleep" {
+            let .Some(snip) = h.snippet else { assert false; return }
+            assert std.text.lower(snip).contains("awake")
+            found = true
+        }
+    }
+    assert found
+}
+
+test "searchSettings matches keywords and falls back to the title when there is no description" {
+    let hits = search_settings("frosted", Catalog.source())
+    let found = false
+    for h in hits {
+        if h.anchor == "appearance.translucentSidebar" {
+            assert h.title == "Translucent sidebar" && h.snippet.is_none()
+            found = true
+        }
+    }
+    assert found
+}
+
+test "searchSettings is case-insensitive" {
+    let cat = Catalog.source()
+    let lower = hit_anchors(search_settings("cookies", cat))
+    let upper = hit_anchors(search_settings("COOKIES", cat))
+    assert lower == upper && lower.contains("browser.allowDataAccess")
+}
+
+test "searchSettings matches every query term across title, description, and keywords" {
+    let cat = Catalog.source()
+    assert hit_anchors(search_settings("appearance mode", cat)).contains("appearance.mode")
+    assert search_settings("appearance missing", cat).is_empty()
+}
+
+test "searchSettings finds Computer Use options through plugin settings" {
+    assert hit_anchors(search_settings("locked computer use", Catalog.source())).contains("plugins.marketplace")
+}
+
+test "searchSettings finds the Skills and MCP settings" {
+    let cat = Catalog.source()
+    assert hit_anchors(search_settings("skills", cat)).contains("skills.manage")
+    assert hit_anchors(search_settings("shared", cat)).contains("skills.manage")
+    assert hit_anchors(search_settings("mcp", cat)).contains("mcpServers.manage")
+    assert hit_anchors(search_settings("crossagent routing", cat)).contains("mcpServers.manage")
+}
+
+test "searchSettings finds the privacy native crash dump choice" {
+    let cat = Catalog.source()
+    assert hit_anchors(search_settings("native crash dumps", cat)).contains("privacy.nativeCrashDumps")
+    assert hit_anchors(search_settings("memory snapshots", cat)).contains("privacy.nativeCrashDumps")
+}
+
+test "searchSettings hides dev-only settings unless dev mode is on" {
+    let cat = Catalog.source()
+    assert !hit_anchors(search_settings("hook plugin", cat)).contains("dev.disableCliHookPlugin")
+    assert hit_anchors(search_settings("hook plugin", cat, SettingsSearchOptions { dev_mode: true })).contains("dev.disableCliHookPlugin")
+}
+
+test "searchSettings finds normalized client and host-backed settings in remote sessions" {
+    let cat = Catalog.source()
+    let remote = SettingsSearchOptions { remote_session: true }
+    for (q, anchor) in [
+        ("skills", "skills.manage"), ("mcp", "mcpServers.manage"), ("scope", "mcpServers.projects"),
+        ("plugins", "plugins.marketplace"), ("auto", "usage.autoRefreshMinutes"),
+        ("follow-up", "threads.followUpBehavior"), ("quick remove", "threads.defaultThreadRemoval"),
+        ("confirm delete", "threads.confirmThreadDelete"), ("unload idle", "threads.unloadIdleThreadsAfter"),
+        ("auto", "threads.autoArchiveDoneAfter"), ("agent sessions", "threads.maxActiveAgentSessions"),
+        ("terminal shells", "threads.maxActiveTerminalShells"), ("generation helpers", "threads.maxActiveGenerationHelpers"),
+        ("side-by-side", "general.defaultNewThread"), ("detached", "general.rightPanelFollowsThread"),
+        ("home scope", "general.homeScope"), ("panel", "terminal.terminalPosition"),
+        ("auto", "terminal.autoShowTerminalPanel"), ("picker", "terminal.cliPickerTarget"),
+        ("glass", "appearance.translucentSidebar"), ("colorful project badges", "appearance.colorfulProjectBadges"),
+        ("monogram", "appearance.colorfulProjectBadges"), ("review mode", "git.gitReviewMode"),
+    ] {
+        assert hit_anchors(search_settings(q, cat, remote)).contains(anchor)
+    }
+}
+
+test "searchSettings hides genuinely desktop-only OS and embedded-browser settings in remote sessions" {
+    let cat = Catalog.source()
+    let remote = SettingsSearchOptions { remote_session: true }
+    for (q, anchor) in [
+        ("lsp", "general.editorLsp"), ("sleep", "general.preventSleep"),
+        ("screen lock", "general.preventScreenLock"), ("tray", "general.closeToTray"),
+        ("frosting", "appearance.sidebarFrosting"), ("cookies", "browser.allowDataAccess"),
+    ] {
+        assert !hit_anchors(search_settings(q, cat, remote)).contains(anchor)
+    }
+}
+
+test "searchSettings exposes Windows shell settings only when a Windows host is available" {
+    let cat = Catalog.source()
+    let non_win = hit_anchors(search_settings("windows terminal shell", cat, SettingsSearchOptions { windows: false }))
+    let local_win = hit_anchors(search_settings("windows terminal shell", cat, SettingsSearchOptions { windows: true }))
+    let remote_win = hit_anchors(search_settings("windows terminal shell", cat, SettingsSearchOptions { remote_session: true, windows: true }))
+    let remote_non = hit_anchors(search_settings("windows terminal shell", cat, SettingsSearchOptions { remote_session: true, windows: false }))
+    assert !non_win.contains("terminal.windowsShell") && !remote_non.contains("terminal.windowsShell")
+    assert local_win.contains("terminal.windowsShell") && local_win.contains("terminal.windowsInternalShell") && local_win.contains("terminal.windowsShellArguments")
+    assert remote_win.contains("terminal.windowsShell") && remote_win.contains("terminal.windowsInternalShell") && remote_win.contains("terminal.windowsShellArguments")
+    assert !hit_anchors(search_settings("powershell", cat)).contains("terminal.windowsShell")
+}
+
+test "searchSettings truncates long description snippets" {
+    let hits = search_settings("tailscale", Catalog.source())
+    let found = false
+    for h in hits {
+        if h.anchor == "remoteAccess.lan" {
+            let .Some(snip) = h.snippet else { assert false; return }
+            assert snip.ends_with("…")
+            found = true
+        }
+    }
+    assert found
+}
+
+test "searchSettings finds quota display direction when searching remaining or decrease" {
+    let cat = Catalog.source()
+    assert hit_anchors(search_settings("remaining", cat)).contains("usage.displayMode")
+    assert hit_anchors(search_settings("decrease", cat)).contains("usage.displayMode")
+}
+
+// ── PrivacySettings (5 exact 1:1 tests) ──────────────────────────────────────
+
+test "PrivacySettings uses short page description and records consent decision on analytics toggle" {
+    let cat = Catalog.source()
+    let st = PrivacySettingsState {}
+    assert PrivacySettingsState.page_description(cat) == "Choose what the desktop app sends."
+    assert PrivacySettingsState.analytics_description(cat) == "Send feature-use events and a random installation ID to PostHog."
+    assert !st.product_analytics && !st.consent_decided
+    assert st.set_setting("productAnalytics", true)
+    assert st.product_analytics && !st.crash_reports && !st.native_crash_dumps && st.consent_decided
+}
+
+test "PrivacySettings keeps native dumps off and disabled until ordinary crash reports are on" {
+    let cat = Catalog.source()
+    let st = PrivacySettingsState {}
+    assert st.native_dumps_disabled() && !st.native_crash_dumps
+    assert st.native_dumps_description(cat) == "Turn on crash reports to include native dumps."
+    assert st.set_setting("crashReports", true)
+    assert !st.native_dumps_disabled() && st.crash_reports && !st.native_crash_dumps && st.consent_decided
+    assert st.native_dumps_description(cat) == "Sends memory snapshots to Sentry that may contain sensitive data."
+    assert st.set_setting("nativeCrashDumps", true)
+    assert st.native_crash_dumps && st.crash_reports && st.consent_decided
+}
+
+test "PrivacySettings clears raw dump consent when crash reports turn off and requires fresh opt-in" {
+    let st = PrivacySettingsState { crash_reports: true, native_crash_dumps: true, consent_decided: true }
+    assert st.set_setting("crashReports", false)
+    assert !st.crash_reports && !st.native_crash_dumps && st.consent_decided && st.native_dumps_disabled()
+    assert st.set_setting("crashReports", true)
+    assert st.crash_reports && !st.native_crash_dumps && !st.native_dumps_disabled()
+}
+
+test "PrivacySettings rejects enabling native crash dumps while ordinary crash reports are off" {
+    let st = PrivacySettingsState {}
+    assert !st.set_setting("nativeCrashDumps", true)
+    assert !st.product_analytics && !st.crash_reports && !st.native_crash_dumps && !st.consent_decided
+}
+
+test "PrivacySettings disables every switch when environment hard-off is active" {
+    let cat = Catalog.source()
+    let st = PrivacySettingsState { product_analytics: true, crash_reports: true, native_crash_dumps: true, consent_decided: true, hard_disabled: true }
+    assert st.hard_disabled_notice(cat) == .Some("An environment variable on this machine keeps telemetry off.")
+    assert st.analytics_disabled() && st.crash_reports_disabled() && st.native_dumps_disabled()
+    assert !st.set_setting("productAnalytics", false)
+}
+
+// ── AboutSettings (3 exact 1:1 tests) ────────────────────────────────────────
+
+test "AboutSettings does not show a stuck 0 percent before the first download-progress event" {
+    let view = AboutUpdateView { phase: "downloading", version: "1.6.3-nightly.202608160500", has_total: false }
+    assert view.progress_percent().is_none() && view.progress_label().is_empty()
+}
+
+test "AboutSettings shows rounded percent once a real total arrives" {
+    let view = AboutUpdateView { phase: "downloading", version: "1.6.3-nightly.202608160500", download_percent: 42.4, has_total: true }
+    assert view.progress_percent() == .Some(42) && view.progress_label() == "42%"
+}
+
+test "AboutSettings shows app details and links without the retired data import action" {
+    let view = AboutUpdateView { app_version: "1.0.0", phase: "idle" }
+    let actions = AboutUpdateView.visible_actions(Catalog.source())
+    assert view.app_version == "1.0.0" && actions == ["Check for updates", "Website"]
+    for label in actions {
+        assert !label.contains("Lightcode") && !label.contains("Import")
+    }
+}

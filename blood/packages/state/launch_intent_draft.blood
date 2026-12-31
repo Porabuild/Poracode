@@ -1,0 +1,457 @@
+namespace state
+
+/// Draft creation, project draft intent, worktree provisioning and deferred
+/// refresh orchestration for the active draft.
+pub fn launch_intent_begin_draft(mut s: LaunchIntent, mut c: Connection,
+    input: LaunchDraftInput) -> bool {
+    s.draft = LaunchDraft {}
+    s.episode = LaunchEpisode {}
+    s.retry_count = 0
+    s.deferred_refreshes.clear()
+    let project = input.project.clone()
+    let host = launch_effective_host(project, input.host)
+    let remote_server = launch_project_remote_server(project)
+    if (!remote_server.is_empty() || host.kind == .Paired) && !host.online {
+        s.draft.active = true
+        s.draft.phase = "failed"
+        s.draft.result = "failed"
+        s.draft.error = QUICK_DRAFT_OFFLINE_MESSAGE.clone()
+        s.draft.error_code = "offline"
+        s.draft.error_status = 0
+        return false
+    }
+    let is_home = launch_project_is_home(project)
+    let worktree_path = if is_home { "" } else { input.existing_worktree_path.clone() }
+    let worktree_branch = if is_home { "" } else { input.worktree_branch.clone() }
+    let creates_worktree = !is_home && worktree_path.is_empty() && !input.worktree_branch.is_empty()
+    let is_new_worktree = creates_worktree
+    let draft_config = protocol.launch_intent_project_draft_config(
+        input.agent_kind.clone(), input.config.clone(),
+        !is_home && input.worktree_is_new_branch
+    )
+    s.effects.project_drafts.push(LaunchProjectDraft {
+        project_id: project.id.clone(), config: draft_config
+    })
+    let local_id = if input.thread_id.is_empty() {
+        let value = "launch-thread-${s.next_item}"
+        s.next_item += 1
+        value
+    } else {
+        input.thread_id.clone()
+    }
+    let identity = launch_project_identity(project, host, local_id)
+    let create_workspace: Option<str> = if is_home && !input.active_workspace_id.is_empty() {
+        .Some(input.active_workspace_id.clone())
+    } else { .None }
+    let title_prompt = launch_intent_draft_title_prompt(input)
+    let thread_title = launch_intent_draft_thread_title(input)
+    let create = LaunchThreadCreate {
+        thread_id: identity.id.clone(), project_id: project.id.clone(),
+        workspace_id: create_workspace.clone(), agent_kind: input.agent_kind.clone(),
+        config: input.config.clone(), prompt: title_prompt.clone(), title: thread_title.clone(),
+        presentation: input.presentation.clone(),
+        worktree_path: if !creates_worktree { worktree_path.clone() } else { "" },
+        worktree_branch: worktree_branch.clone(), worktree_provisioning: creates_worktree,
+        remote_server_id: identity.remote_server_id.clone(),
+        remote_id: identity.remote_id.clone(), replace_pane_id: input.replace_pane_id.clone()
+    }
+    s.effects.thread_creates.push(create)
+    let existing_pending = s.intents.peek(identity.id)
+    if existing_pending.is_none() {
+        let command_id = li_command_id(mut s, "command")
+        s.intents.note(identity.id.clone(), creates_worktree, command_id)
+    }
+    let pending_now = s.intents.peek(identity.id)
+    let replay_user_id = ""
+    if pending_now is .Some(pending) {
+        if pending.has_replay { replay_user_id = pending.replay.user_message_id.clone() }
+    }
+    if !replay_user_id.is_empty() {
+        s.draft.user_message_item_id = replay_user_id
+        s.draft.optimistic_painted = false
+    } else if input.presentation == "gui" && li_has_sendable(input.prompt, input.segments) {
+        let item_id = li_item_id(mut s, "user")
+        li_emit_optimistic(mut s, identity.id.clone(), item_id.clone(), input.prompt.clone(),
+            input.segments.clone(), input.config.clone(), false)
+        s.draft.user_message_item_id = item_id
+        s.draft.optimistic_painted = true
+    }
+    let thread_value = li_draft_thread_value(project, identity, input,
+        worktree_path, worktree_branch, false)
+    s.draft.active = true
+    s.draft.input = .Some(input.clone())
+    s.draft.project = .Some(project.clone())
+    s.draft.host = host.clone()
+    s.draft.thread = identity.clone()
+    s.draft.thread_value = thread_value.clone()
+    s.draft.is_home = is_home
+    s.draft.creates_worktree = creates_worktree
+    s.draft.worktree_path = worktree_path.clone()
+    s.draft.worktree_branch = worktree_branch.clone()
+    s.draft.is_new_worktree = is_new_worktree
+    s.draft.host_current = input.host_current && host.current
+    if host.kind != .Local {
+        let host_project_id = identity.host_project_id.clone()
+        let workspace_id = ""
+        if host.shares_client_workspaces && create_workspace is .Some(value) {
+            workspace_id = value.clone()
+        }
+        let create_body = protocol.launch_intent_create_body(protocol.LaunchIntentCreate {
+            project_id: host_project_id, title: thread_title, agent_kind: input.agent_kind.clone(),
+            config: input.config.clone(), presentation: input.presentation.clone(),
+            workspace_id: workspace_id,
+            worktree_path: if !creates_worktree { worktree_path.clone() } else { "" },
+            worktree_branch: worktree_branch.clone(), group_id: input.group_id.clone(),
+            group_name: input.group_name.clone(), parent_thread_id: input.parent_thread_id.clone(),
+            pr_number: input.pr_number
+        })
+        let command_id = li_command_id(mut s, "create")
+        let path = "/api/threads/${protocol.encode_param(identity.host_thread_id)}/command"
+        let issued: Option<u64> = try c.request_json("thread-command",
+            Command { path: path, body: create_body, id: command_id.clone() })
+        let .Some(token) = issued else {
+            s.draft.phase = "failed"
+            s.draft.result = "failed"
+            s.draft.error = "Could not create the thread on its host."
+            s.draft.error_code = "create_rejected"
+            li_mark_thread_failed(mut s, identity.id.clone(), s.draft.error.clone(), thread_value.clone())
+            return false
+        }
+        s.draft.host_create_token = token
+        s.draft.host_create_owner = handoff_outcome_owner_capture(c)
+        s.draft.host_create_command_id = command_id
+        s.draft.phase = "creating"
+        return true
+    }
+    li_draft_title_emit(mut s, project.clone(), identity.id.clone(), title_prompt.clone(),
+        thread_title.clone())
+    if creates_worktree {
+        li_draft_worktree_request(mut s, project.clone(), identity.id.clone(), input.clone())
+        s.draft.phase = "waiting_worktree"
+        return true
+    }
+    s.draft.phase = "launching"
+    launch_draft_start_episode(mut s, mut c, 0)
+}
+
+priv fn launch_draft_start_episode(mut s: LaunchIntent, mut c: Connection, now_ms: u64) -> bool {
+    let .Some(input) = s.draft.input.clone() else { return false }
+    let .Some(project) = s.draft.project.clone() else { return false }
+    let .Some(thread_value) = s.draft.thread_value.clone() else { return false }
+    s.draft.inline_launch = true
+    s.draft.launch_started = true
+    let pending_thread = s.draft.pending_thread.clone()
+    let episode_thread = thread_value
+    if pending_thread is .Some(current) {
+        episode_thread.archived = current.archived
+        episode_thread.status = current.status
+    }
+    let location = protocol.launch_intent_project_location(project.location,
+        s.draft.worktree_path)
+    let initial = LaunchInitialInput {
+        thread: episode_thread, host: s.draft.host.clone(),
+        host_thread_id: s.draft.thread.host_thread_id.clone(),
+        project_location: location, project: .Some(project.clone()),
+        agent_kind: input.agent_kind.clone(), config: input.config.clone(),
+        prompt: input.prompt.clone(), segments: input.segments.clone(),
+        presentation: input.presentation.clone(),
+        user_message_item_id: s.draft.user_message_item_id.clone(),
+        client_context: input.client_context.clone(),
+        mcp_servers: input.mcp_servers.clone(),
+        disabled_built_in_mcp_servers: input.disabled_built_in_mcp_servers.clone(),
+        disabled_built_in_mcp_tools: input.disabled_built_in_mcp_tools.clone(),
+        host_current: s.draft.host_current, include_mcp_snapshot: s.draft.host.kind == .Local
+    }
+    launch_episode_issue(mut s, mut c, initial, now_ms)
+}
+
+pub fn launch_intent_worktree_ready(mut s: LaunchIntent, mut c: Connection, path: str,
+    branch: str, thread: Option<Thread>, now_ms: u64) -> bool {
+    if !s.draft.active || s.draft.phase != "waiting_worktree" { return false }
+    let .Some(project) = s.draft.project.clone() else { return false }
+    let thread_id = s.draft.thread.id.clone()
+    s.draft.worktree_path = path.clone()
+    if !branch.is_empty() { s.draft.worktree_branch = branch.clone() }
+    let worktree_branch = s.draft.worktree_branch.clone()
+    let .Some(current_thread) = thread else {
+        s.effects.worktree_removals.push(LaunchWorktreeRemoval {
+            project: project, thread_id: thread_id.clone(), path: path.clone(), branch: worktree_branch
+        })
+        s.draft.phase = "cancelled"
+        s.draft.result = "cancelled"
+        return true
+    }
+    s.draft.thread_value = .Some(current_thread.clone())
+    s.effects.thread_worktree_updates.push(LaunchThreadWorktreeUpdate {
+        thread_id: thread_id.clone(), path: path.clone(), branch: worktree_branch.clone(),
+        preserve_provisioning: true
+    })
+    s.draft.pending_thread = .Some(current_thread.clone())
+    if s.draft.host.kind != .Local {
+        let body = protocol.launch_intent_set_worktree_body(path, worktree_branch, true)
+        let command_id = li_command_id(mut s, "worktree")
+        let command_path = "/api/threads/${protocol.encode_param(s.draft.thread.host_thread_id)}/command"
+        let issued: Option<u64> = try c.request_json("thread-command",
+            Command { path: command_path, body: body, id: command_id.clone() })
+        let .Some(token) = issued else {
+            s.draft.phase = "failed"
+            s.draft.result = "failed"
+            s.draft.error = "Could not record the worktree on the host."
+            s.draft.error_code = "set_worktree_rejected"
+            li_mark_thread_failed(mut s, thread_id, s.draft.error.clone(), .Some(current_thread.clone()))
+            return false
+        }
+        s.draft.set_worktree_token = token
+        s.draft.set_worktree_owner = handoff_outcome_owner_capture(c)
+        s.draft.set_worktree_command_id = command_id
+        s.draft.phase = "setting_worktree"
+        return true
+    }
+    if current_thread.archived {
+        s.effects.provisioning_finished.push(thread_id.clone())
+        s.effects.runtime_updates.push(LaunchRuntimeUpdate {
+            thread: thread_id.clone(), status: "inactive", attention: "none",
+            can_resume_with_config: .Some(false)
+        })
+        s.draft.phase = "cancelled"
+        s.draft.result = "cancelled"
+        return true
+    }
+    s.draft.phase = "launching"
+    launch_draft_start_episode(mut s, mut c, now_ms)
+}
+
+pub fn launch_intent_worktree_failed(mut s: LaunchIntent, mut c: Connection,
+    message: str, error: protocol.HandoffOutcomeError) -> bool {
+    if !s.draft.active || s.draft.phase != "waiting_worktree" { return false }
+    let thread_id = s.draft.thread.id.clone()
+    let uncertain = protocol.handoff_outcome_error_may_have_committed(error)
+    li_mark_thread_failed(mut s, thread_id, message, s.draft.thread_value.clone())
+    s.draft.phase = "failed"
+    s.draft.result = "failed"
+    s.draft.error = message.clone()
+    s.draft.error_code = "worktree_failed"
+    if uncertain {
+        s.draft.uncertain = true
+        li_note(mut s, "command_outcome_uncertain", "")
+    }
+    let _ = c
+    true
+}
+
+priv fn li_draft_finish_success(mut s: LaunchIntent, thread_id: str) {
+    if s.draft.phase == "accepted" || s.draft.phase == "failed" || s.draft.phase == "cancelled" ||
+        s.draft.phase == "uncertain" { return }
+    let .Some(project) = s.draft.project.clone() else { return }
+    if !s.draft.worktree_path.is_empty() {
+        let path = s.draft.worktree_path.clone()
+        s.effects.prime_worktrees.push(LaunchPrimeWorktree { project: project.clone(), path: path.clone() })
+        if s.draft.is_new_worktree {
+            let script = li_project_setup_script(project)
+            if !script.is_empty() {
+                s.effects.setup_scripts.push(LaunchSetupScript {
+                    project: project.clone(), path: path.clone(), script: script
+                })
+            }
+            s.deferred_refreshes.push(LaunchDeferredRefresh {
+                project_id: project.id.clone(), delay_ms: 250, identity_only: false,
+                reason: "manual", scope: "full"
+            })
+        } else {
+            s.effects.git_refreshes.push(LaunchGitRefresh {
+                project: project.clone(), project_id: project.id.clone(),
+                location: project.location.clone(), reason: "manual", scope: "full",
+                delay_ms: 0, identity_only: true
+            })
+        }
+    }
+    if s.draft.creates_worktree {
+        s.effects.provisioning_finished.push(thread_id.clone())
+    }
+    let _ = thread_id
+    s.draft.phase = "accepted"
+    s.draft.result = "accepted"
+    s.draft.uncertain = false
+    s.draft.error = ""
+    s.draft.error_code = ""
+    s.draft.error_status = 0
+}
+
+priv fn li_project_setup_script(project: Project) -> str {
+    if project.raw.is_empty() { return "" }
+    let root = std.json.Cursor.new(project.raw)
+    let scripts_opt = root.get_field("scripts") catch { std.json.Bad { .. } => .None }
+    let .Some(scripts) = scripts_opt else { return "" }
+    let script_opt = scripts.get_field("setupScript") catch { std.json.Bad { .. } => .None }
+    let .Some(script) = script_opt else { return "" }
+    let kind = script.kind() catch { std.json.Bad { .. } => return "" }
+    if !(kind is .Str) { return "" }
+    script.as_str() ?? ""
+}
+
+pub fn launch_intent_update_draft(mut s: LaunchIntent, mut c: Connection, now_ms: u64) -> bool {
+    if !s.draft.active { return false }
+    launch_intent_sync_draft_thread(mut s, c)
+    let phase = s.draft.phase.clone()
+    if phase == "creating" {
+        if s.draft.host_create_token == 0 { return false }
+        if !handoff_outcome_owner_current(s.draft.host_create_owner, c) {
+            return false
+        }
+        let reply_opt = c.receipt(s.draft.host_create_token)
+        let .Some(reply) = reply_opt else { return false }
+        s.draft.host_create_token = 0
+        let thread_id = s.draft.thread.id.clone()
+        if reply.ok() {
+            s.intents.mark_created(thread_id.clone())
+            let .Some(project) = s.draft.project.clone() else { return true }
+            let .Some(input) = s.draft.input.clone() else { return true }
+            let title_prompt = launch_intent_draft_title_prompt(input)
+            let thread_title = launch_intent_draft_thread_title(input)
+            li_draft_title_emit(mut s, project.clone(), thread_id.clone(), title_prompt,
+                thread_title)
+            if s.draft.creates_worktree {
+                li_draft_worktree_request(mut s, project, thread_id, input)
+                s.draft.phase = "waiting_worktree"
+            } else {
+                s.draft.phase = "launching"
+                let _ = launch_draft_start_episode(mut s, mut c, now_ms)
+            }
+            return true
+        }
+        let message = if !reply.explanation().is_empty() {
+            reply.explanation().to_owned()
+        } else if !reply.error.is_empty() { reply.error.clone() } else { "Could not create the thread on its host." }
+        let uncertain = reply.possibly_applied()
+        if uncertain { s.intents.mark_creation_uncertain(thread_id.clone()) }
+        li_mark_thread_failed(mut s, thread_id.clone(), message.clone(), s.draft.thread_value.clone())
+        if uncertain { li_note(mut s, "command_outcome_uncertain", "") }
+        s.draft.phase = "failed"
+        s.draft.result = "failed"
+        s.draft.error = message
+        s.draft.error_code = reply.error
+        s.draft.error_status = reply.code
+        s.draft.uncertain = uncertain
+        return true
+    }
+    if phase == "setting_worktree" {
+        if s.draft.set_worktree_token == 0 { return false }
+        if !handoff_outcome_owner_current(s.draft.set_worktree_owner, c) { return false }
+        let reply_opt = c.receipt(s.draft.set_worktree_token)
+        let .Some(reply) = reply_opt else { return false }
+        s.draft.set_worktree_token = 0
+        let thread_id = s.draft.thread.id.clone()
+        if reply.ok() {
+            let current = s.draft.pending_thread.clone()
+            if current is .Some(row) && row.archived {
+                s.effects.provisioning_finished.push(thread_id.clone())
+                s.effects.runtime_updates.push(LaunchRuntimeUpdate {
+                    thread: thread_id.clone(), status: "inactive", attention: "none",
+                    can_resume_with_config: .Some(false)
+                })
+                s.draft.phase = "cancelled"
+                s.draft.result = "cancelled"
+                return true
+            }
+            s.draft.phase = "launching"
+            let _ = launch_draft_start_episode(mut s, mut c, now_ms)
+            return true
+        }
+        let message = if !reply.explanation().is_empty() {
+            reply.explanation().to_owned()
+        } else if !reply.error.is_empty() { reply.error.clone() } else { "Could not record the worktree on the host." }
+        let uncertain = reply.possibly_applied()
+        s.draft.error = message.clone()
+        s.draft.error_code = reply.error
+        s.draft.error_status = reply.code
+        if uncertain {
+            s.draft.phase = "uncertain"
+            s.draft.result = "uncertain"
+            s.draft.uncertain = true
+            li_note(mut s, "command_outcome_uncertain", "")
+        } else {
+            li_mark_thread_failed(mut s, thread_id, message, s.draft.pending_thread.clone())
+            s.draft.phase = "failed"
+            s.draft.result = "failed"
+        }
+        return true
+    }
+    if phase == "launching" || phase == "reconciling" {
+        let changed = launch_intent_episode_update(mut s, mut c, now_ms)
+        if !changed { return false }
+        li_draft_observe_episode(mut s)
+        return true
+    }
+    false
+}
+
+pub fn launch_intent_observe_episode(mut s: LaunchIntent) {
+    li_draft_observe_episode(mut s)
+}
+
+priv fn li_draft_observe_episode(mut s: LaunchIntent) {
+    if !s.draft.active { return }
+    let status = s.episode.status.clone()
+    let thread_id = s.episode.view_id.clone()
+    if status == "reconciling" {
+        s.draft.phase = "reconciling"
+        s.draft.uncertain = true
+        s.draft.error = s.episode.error_message.clone()
+        s.draft.error_code = s.episode.error_code.clone()
+        s.draft.error_status = s.episode.error_status
+        return
+    }
+    if status == "pending" { return }
+    if status == "accepted" {
+        li_draft_finish_success(mut s, thread_id)
+        return
+    }
+    if status == "uncertain" {
+        s.draft.phase = "uncertain"
+        s.draft.result = "uncertain"
+        s.draft.uncertain = true
+        s.draft.error = s.episode.error_message.clone()
+        s.draft.error_code = s.episode.error_code.clone()
+        s.draft.error_status = s.episode.error_status
+        return
+    }
+    if status == "failed" || status == "refused" {
+        s.draft.error = s.episode.error_message.clone()
+        s.draft.error_code = s.episode.error_code.clone()
+        s.draft.error_status = s.episode.error_status
+        s.draft.uncertain = s.episode.uncertain
+        if status == "refused" && s.draft.phase == "snapshot_waiting" { return }
+        if !s.episode.failure_marked {
+            s.episode.failure_marked = true
+            li_mark_thread_failed(mut s, thread_id, s.episode.error_message.clone(),
+                s.draft.thread_value.clone())
+        }
+        s.draft.phase = "failed"
+        s.draft.result = "failed"
+    }
+}
+
+pub fn launch_intent_deferred_refresh_due(mut s: LaunchIntent, project_id: str,
+    current_project: Option<Project>) -> Option<LaunchGitRefresh> {
+    let .Some(index) = li_deferred_index(s, project_id) else { return .None }
+    let entry = s.deferred_refreshes.try_remove(index)
+    let .Some(deferred) = entry else { return .None }
+    let .Some(project) = current_project else { return .None }
+    if project.id != project_id { return .None }
+    let location = match s.draft.project.clone() {
+        .Some(stored) => stored.location,
+        .None => project.location.clone()
+    }
+    .Some(LaunchGitRefresh {
+        project: project.clone(), project_id: project_id.clone(), location: location,
+        reason: deferred.reason, scope: deferred.scope,
+        delay_ms: deferred.delay_ms, identity_only: deferred.identity_only
+    })
+}
+
+priv fn li_deferred_index(s: LaunchIntent, project_id: str) -> Option<u64> {
+    for index in 0..s.deferred_refreshes.len() {
+        if s.deferred_refreshes[index].project_id == project_id { return .Some(index) }
+    }
+    .None
+}

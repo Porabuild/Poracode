@@ -1,0 +1,121 @@
+/// Inline, per-line diff highlighting for a changed line pair.
+///
+/// The modes and limits follow `lineDiffType` and `maxLineDiffLength` in
+/// `@pierre/diffs`. Ranges are UTF-8 byte offsets into the original lines and
+/// never include a trailing line ending. Pure Blood with `caps: []`: no host,
+/// UI, provider or wire dependencies, and the token LCS is delegated to
+/// `pkg/diff`.
+namespace poradiff
+
+/// How changed text inside one modified line is highlighted.
+///
+/// Names and behavior follow `lineDiffType` in `@pierre/diffs`.
+@derive(Copy, Eq)
+pub enum LineDiffType {
+    /// Word units, joining changes separated by a single unchanged character
+    /// (for example the shared space between `old value` and `new thing`).
+    /// Also the fallback for unknown configuration values.
+    WordAlt
+    /// Word units without single-character gap joining; unchanged whitespace
+    /// and punctuation between changes stay unhighlighted.
+    Word
+    /// Extended grapheme clusters as units, keeping combining marks, CRLF and
+    /// ZWJ emoji sequences whole.
+    Char
+    /// No inline highlighting; the line-level change still marks the pair.
+    None
+}
+
+/// One changed span in a line as a half-open UTF-8 byte range `[start, end)`.
+/// Spans are ordered and nonoverlapping; adjacent runs stay separate when the
+/// diff produced separate change items.
+@derive(Copy, Eq)
+pub struct Highlight {
+    /// Byte offset of the first changed byte.
+    pub start: u64
+    /// Byte offset one past the last changed byte.
+    pub end: u64
+}
+
+/// Changed spans for the old (`deletions`) and new (`additions`) line, both
+/// measured in UTF-8 bytes of their own original input line.
+pub struct InlineDiff {
+    /// Highlight spans in the `before` line.
+    pub deletions: Vec<Highlight>
+    /// Highlight spans in the `after` line.
+    pub additions: Vec<Highlight>
+}
+
+/// Longest cleaned line, in UTF-16 code units, that receives inline
+/// highlighting. Longer lines return empty spans in every mode, matching the
+/// default `maxLineDiffLength` in `@pierre/diffs`.
+pub const MAX_LINE_DIFF_LENGTH: u64 = 1000
+
+/// Parse a `lineDiffType` configuration string into a mode.
+///
+/// `word-alt`, `word`, `char` and `none` are recognized. Any other value,
+/// including an empty string, wrong casing or `word-line` (not represented by
+/// [[LineDiffType]]), falls back to [[LineDiffType.WordAlt]] so bad
+/// configuration never fails highlighting.
+pub fn line_diff_type_from_config(value: str) -> LineDiffType {
+    match value {
+        "word-alt" => LineDiffType.WordAlt
+        "word" => LineDiffType.Word
+        "char" => LineDiffType.Char
+        "none" => LineDiffType.None
+        _ => LineDiffType.WordAlt
+    }
+}
+
+priv fn inline_empty() -> InlineDiff {
+    let deletions: Vec<Highlight> = []
+    let additions: Vec<Highlight> = []
+    InlineDiff { deletions: move deletions, additions: move additions }
+}
+
+/// Highlight the changed portions of one old/new line pair.
+///
+/// A trailing `\n` and an optional preceding `\r` are ignored, as rendered
+/// lines omit their line ending. If either cleaned line exceeds
+/// [[MAX_LINE_DIFF_LENGTH]] UTF-16 code units, the result is empty in every
+/// mode; this is the bounded fallback for huge or adversarial lines. Otherwise
+/// the line is split into tokens:
+///
+/// - `WordAlt` and `Word` split out word characters, whitespace runs, `\r?\n`
+///   and single punctuation or symbol code points. When either line contains
+///   letters, marks or numbers outside the Latin word set, both lines use the
+///   Unicode rules and keep non-Latin words and Indic/combining marks whole;
+///   Han, Hiragana, Katakana, Thai, Lao, Khmer and Myanmar characters are one
+///   unit each plus following marks. `WordAlt` merges changed units across one
+///   unchanged character when that character is not the final change item;
+///   `Word` never merges gaps.
+/// - `Char` uses extended grapheme clusters from `std.text.next_grapheme`.
+/// - `None` returns empty spans immediately.
+///
+/// The token sequence is compared with `diff.diff_lines` from `pkg/diff` by
+/// encoding one token per line, so the bounded Myers/patience engine supplies
+/// the LCS and falls back to a replacement script if its work budget runs out.
+/// The UTF-16 length cap bounds each side to at most 1,000 tokens, keeping
+/// work and memory linear-ish and small. Returned ranges are ordered,
+/// nonoverlapping, start and end on UTF-8 character boundaries, and exclude
+/// the ignored trailing newline.
+pub fn inline_diff(before: str, after: str, mode: LineDiffType) -> InlineDiff {
+    if mode == LineDiffType.None { return inline_empty() }
+    let before_end = inline_line_end(before)
+    let after_end = inline_line_end(after)
+    if inline_utf16_len(before, before_end) > MAX_LINE_DIFF_LENGTH ||
+        inline_utf16_len(after, after_end) > MAX_LINE_DIFF_LENGTH {
+        return inline_empty()
+    }
+    let ta = if mode == LineDiffType.Char {
+        inline_grapheme_tokens(before, before_end)
+    } else {
+        inline_word_tokens(before, before_end)
+    }
+    let tb = if mode == LineDiffType.Char {
+        inline_grapheme_tokens(after, after_end)
+    } else {
+        inline_word_tokens(after, after_end)
+    }
+    inline_highlight(before, after, ta, tb, mode == LineDiffType.WordAlt)
+}

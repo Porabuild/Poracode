@@ -1,0 +1,169 @@
+namespace protocol
+
+/// A provider may expose several native policies, one unrestricted policy,
+/// and an automatic reviewer. Only the advertised options are actionable.
+@derive(Copy, Eq)
+pub enum PermissionKind { Native, Auto, Trusted }
+
+@derive(Eq)
+pub struct PermissionConfig {
+    pub policy:str=""
+    pub reviewer:str=""
+    pub sandbox:str=""
+}
+
+/// Resolved once per descriptor. Native IDs and companion settings are
+/// data from the selected host, never inferred from a provider's name.
+pub struct PermissionRules {
+    pub defaults:PermissionConfig=PermissionConfig {}
+    pub trusted:PermissionConfig=PermissionConfig {}
+    pub automatic:PermissionConfig=PermissionConfig {}
+    pub unrestricted_pair:PermissionConfig=PermissionConfig {}
+    pub sandbox_ids:Vec<str>=[]
+}
+
+pub fn permission_rules(caps:str,options:Vec<str>) -> PermissionRules fails {std.json.Bad} {
+    let source=std.json.Cursor.new(caps)
+    let rules=PermissionRules {defaults:PermissionConfig {
+        policy:source.str_or("defaultApprovalPolicy","")?,
+        reviewer:source.str_or("defaultApprovalsReviewer","")?,
+        sandbox:source.str_or("defaultSandboxMode","")?
+    }}
+    let sandboxes=qd_labeled_ids(caps,"sandboxModes")
+    let unrestricted=qd_unrestricted_approval(caps,options)
+    let declared=qd_bypass_field(caps,"sandboxMode")
+    // If approval and sandbox are independent axes, a policy ID alone
+    // cannot imply a full grant. Require the host's companion declaration.
+    let combination=sandboxes.is_empty() || !qd_bypass_field(caps,"approvalPolicy").is_empty()
+    if combination && !unrestricted.is_empty() && options.contains(unrestricted) &&
+        (declared.is_empty() || sandboxes.is_empty() || sandboxes.contains(declared)) {
+        rules.trusted=PermissionConfig {policy:unrestricted.clone(),sandbox:declared.clone()}
+    }
+    if source.opt_field("autoApproval")? is .Some(auto) {
+        let id=auto.str_or("approvalPolicy","")?
+        if !id.is_empty() && options.contains(id) && rules.trusted.policy!=id {
+            let mode=auto.str_or("sandboxMode","")?
+            if !sandboxes.is_empty() && !sandboxes.contains(mode) {mode=""}
+            rules.automatic=PermissionConfig {
+                policy:move id,reviewer:auto.str_or("approvalsReviewer","")?,sandbox:move mode
+            }
+        }
+    }
+    // Older inventories can advertise the two independent axes without
+    // declaring a combined default. The shared unrestrictedPermissions
+    // vocabulary still identifies an explicit option when both are present.
+    // Keep this separate from trusted so it never widens the initial choice.
+    if !combination && declared.is_empty() && rules.automatic.policy.is_empty() &&
+        !unrestricted.is_empty() && options.contains(unrestricted) {
+        for id in ["danger-full-access","yolo"] {
+            if sandboxes.contains(id) {
+                rules.unrestricted_pair=PermissionConfig {policy:unrestricted.clone(),sandbox:id.clone()}
+                break
+            }
+        }
+    }
+    rules.sandbox_ids=move sandboxes
+    move rules
+}
+
+pub fn PermissionRules.kind(r:PermissionRules,id:str) -> PermissionKind {
+    if !id.is_empty() {
+        if id==r.trusted.policy {return .Trusted}
+        if id==r.automatic.policy {return .Auto}
+    }
+    .Native
+}
+
+pub fn PermissionRules.classify(r:PermissionRules,active:PermissionConfig) -> PermissionKind {
+    let kind=r.kind(active.policy)
+    if kind==.Native {return .Native}
+    let sandbox:view str=if active.sandbox.is_empty() {r.defaults.sandbox} else {active.sandbox}
+    let reviewer:view str=if active.reviewer.is_empty() {r.defaults.reviewer} else {active.reviewer}
+    if kind==.Trusted {
+        if !r.trusted.sandbox.is_empty() && r.trusted.sandbox!=sandbox {return .Native}
+    } else {
+        if !r.automatic.sandbox.is_empty() && r.automatic.sandbox!=sandbox {return .Native}
+        if !r.automatic.reviewer.is_empty() && r.automatic.reviewer!=reviewer {return .Native}
+    }
+    kind
+}
+
+/// Only new inputs without a saved policy use the composer's collapsed
+/// default. Existing configurations retain the posture chosen by the user.
+pub fn PermissionRules.initial(r:PermissionRules,show_all:bool) -> PermissionConfig {
+    if show_all || r.classify(r.defaults)!=.Native {return r.defaults.clone()}
+    let declared=r.kind(r.defaults.policy)
+    if declared==.Auto {return r.for_policy(r.automatic.policy)}
+    if !r.trusted.policy.is_empty() {return r.for_policy(r.trusted.policy)}
+    if !r.automatic.policy.is_empty() {return r.for_policy(r.automatic.policy)}
+    r.defaults.clone()
+}
+
+pub fn PermissionRules.for_policy(r:PermissionRules,id:str) -> PermissionConfig {
+    let choice=PermissionConfig {policy:id.clone()}
+    match r.kind(id) {
+        .Trusted=>{
+            choice.sandbox=if r.trusted.sandbox.is_empty() {r.defaults.sandbox.clone()} else {r.trusted.sandbox.clone()}
+        }
+        .Auto=>{
+            choice.reviewer=if r.automatic.reviewer.is_empty() {r.defaults.reviewer.clone()} else {r.automatic.reviewer.clone()}
+            choice.sandbox=if r.automatic.sandbox.is_empty() {r.defaults.sandbox.clone()} else {r.automatic.sandbox.clone()}
+        }
+        .Native=>{
+            choice.reviewer=r.defaults.reviewer.clone()
+            choice.sandbox=r.defaults.sandbox.clone()
+        }
+    }
+    move choice
+}
+
+@derive(Copy,Eq)
+pub struct PermissionControl {
+    pub current:Option<u64> = .None
+    pub next:Option<u64> = .None
+    pub toggle:bool=false
+    pub visible:u64=0
+    pub all:bool=false
+}
+
+pub fn PermissionRules.offered(r:PermissionRules,id:str,current:str,show_all:bool) -> bool {
+    show_all || (r.trusted.policy.is_empty() && r.automatic.policy.is_empty()) || id==current || r.kind(id)!=.Native
+}
+
+/// Return only stable option indexes. No JSON or model allocation happens
+/// when an unchanged toolbar is laid out repeatedly.
+@budget(max_heap_allocs: 0)
+pub fn PermissionRules.control(r:PermissionRules,ids:Vec<str>,current:str,show_all:bool) -> PermissionControl {
+    let out=PermissionControl {all:show_all}
+    let first:Option<u64> = .None
+    let fallback:Option<u64> = .None
+    let trusted:Option<u64> = .None
+    let automatic:Option<u64> = .None
+    for i in 0..ids.len() {
+        let id=ids[i]
+        if id==current {out.current=.Some(i)}
+        match r.kind(id) {
+            .Trusted=>trusted=.Some(i)
+            .Auto=>automatic=.Some(i)
+            .Native=>{
+                if fallback.is_none() || id==r.defaults.policy ||
+                    (id=="default" && fallback is .Some(j) && ids[j]!=r.defaults.policy) {fallback=.Some(i)}
+            }
+        }
+        if !r.offered(id,current,show_all) {continue}
+        out.visible+=1
+        if first.is_none() {first=.Some(i)}
+        if out.next.is_none() && out.current is .Some(on) && i>on {out.next=.Some(i)}
+    }
+    if out.next.is_none() {out.next=first}
+    if !show_all && trusted is .Some(on) {
+        if automatic is .Some(off) && out.visible==2 {
+            out.toggle=true
+            out.next=if out.current==.Some(on) {.Some(off)} else {trusted}
+        } else if automatic.is_none() && fallback.is_some() {
+            out.toggle=true
+            out.next=if out.current==.Some(on) {fallback} else {trusted}
+        }
+    }
+    out
+}

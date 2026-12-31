@@ -1,0 +1,174 @@
+namespace state
+
+test "falls back to chat in a thread view" {
+    let routing = FindRouting { app_thread: true }
+    assert resolve_find_target(routing, .None) == .Some(.Chat)
+}
+
+test "routes browser chrome focus to browser find" {
+    let routing = FindRouting { app_thread: true, focus: FindFocusElement { browser: true } }
+    assert resolve_find_target(routing, .None) == .Some(.Browser)
+}
+
+test "does not open browser find on an app-owned internal page" {
+    let tabs: Vec<FindBrowserTab> = []
+    tabs.push(FindBrowserTab { tab_id: "tab-1", internal_page: true })
+    let routing = FindRouting {
+        focus: FindFocusElement { browser: true },
+        native_browser: true, active_tab: .Some("tab-1"), browser_tabs: move tabs
+    }
+    let chrome = FindChrome {}
+    let effects = open_find_for_active_surface(routing, mut chrome, .None)
+    assert effects.is_empty() && chrome.browser.tab_id.is_none()
+}
+
+test "requires a native browser for the Find command: true and false" {
+    for native in [true, false] {
+        let tabs: Vec<FindBrowserTab> = []
+        tabs.push(FindBrowserTab { tab_id: "tab-1" })
+        let routing = FindRouting {
+            focus: FindFocusElement { browser: true },
+            native_browser: native, active_tab: .Some("tab-1"), browser_tabs: move tabs
+        }
+        let chrome = FindChrome {}
+        let effects = open_find_for_active_surface(routing, mut chrome, .None)
+        if native {
+            assert chrome.browser.tab_id == .Some("tab-1")
+            assert chrome.browser.cursor.open_token == 1
+            assert effects.len() == 1 && effects[0] == .OpenBrowser
+        } else {
+            assert chrome.browser.tab_id.is_none() && effects.is_empty()
+        }
+    }
+}
+
+test "lets the command palette keep Ctrl+F" {
+    let routing = FindRouting { app_thread: true, command_palette_open: true }
+    assert resolve_find_target(routing, .None).is_none()
+}
+
+test "does not search the thread behind a remote folder picker" {
+    let routing = FindRouting { app_thread: true, remote_folder_picker_open: true }
+    assert resolve_find_target(routing, .None).is_none()
+}
+
+test "routes from a provided originating target after focus moves" {
+    let routing = FindRouting { command_palette_open: true }
+    let origin = FindFocusElement { scope: .Some(.Settings) }
+    assert resolve_find_target(routing, .None).is_none()
+    assert resolve_find_target(routing, .Some(origin)) == .Some(.Settings)
+    let chrome = FindChrome {}
+    let effects = open_find_for_active_surface(routing, mut chrome, .Some(origin))
+    assert chrome.settings_focus_token == 1
+    assert effects.len() == 1 && effects[0] == .RequestSettingsFocus
+}
+
+test "find controller focus precedence and blocked overlays choose the right surface" {
+    let editor_terminal = FindFocusElement { editor: true, terminal: true, browser: true }
+    assert resolve_find_target(FindRouting { focus: editor_terminal }, .None) == .Some(.Editor)
+    let terminal_scope = FindFocusElement { terminal: true, scope: .Some(.Git), browser: true }
+    assert resolve_find_target(FindRouting { focus: terminal_scope }, .None) == .Some(.Terminal)
+    for target in [FindTarget.Git, FindTarget.Settings, FindTarget.Tree, FindTarget.Chat] {
+        let focus = FindFocusElement { scope: .Some(target), browser: true }
+        assert resolve_find_target(FindRouting { focus: focus }, .None) == .Some(target)
+    }
+    let invalid_scope = FindFocusElement { scope: .Some(.Browser), browser: true }
+    assert resolve_find_target(FindRouting { focus: invalid_scope }, .None) == .Some(.Browser)
+    assert resolve_find_target(FindRouting { create_project_modal_open: true, app_thread: true }, .None).is_none()
+    assert resolve_find_target(FindRouting { clone_project_modal_open: true, app_thread: true }, .None).is_none()
+    assert resolve_find_target(FindRouting { settings_open: true, git_overlay_open: true }, .None) == .Some(.Settings)
+    assert resolve_find_target(FindRouting { project_settings_open: true }, .None) == .Some(.Settings)
+    assert resolve_find_target(FindRouting { git_overlay_open: true, file_editor_overlay_open: true }, .None) == .Some(.Git)
+    assert resolve_find_target(FindRouting { pr_overlay_open: true }, .None) == .Some(.Git)
+    assert resolve_find_target(FindRouting { file_editor_overlay_open: true, app_thread: true }, .None) == .Some(.Tree)
+    assert resolve_find_target(FindRouting { app_thread: true }, .None) == .Some(.Chat)
+    assert resolve_find_target(FindRouting {}, .None).is_none()
+    let origin = FindFocusElement { scope: .Some(.Tree) }
+    assert resolve_find_target(FindRouting { command_palette_open: true }, .Some(origin)) == .Some(.Tree)
+}
+
+test "find controller open updates each target session and emits its effect" {
+    let chrome = FindChrome {}
+    let editor_effects = open_find_for_active_surface(
+        FindRouting { focus: FindFocusElement { editor: true } }, mut chrome, .None)
+    assert editor_effects.len() == 1 && editor_effects[0] == .OpenEditor
+    let terminal_effects = open_find_for_active_surface(
+        FindRouting { focus: FindFocusElement { terminal: true } }, mut chrome, .None)
+    assert terminal_effects.len() == 1 && terminal_effects[0] == .OpenTerminal
+    let git_effects = open_find_for_active_surface(FindRouting { git_overlay_open: true }, mut chrome, .None)
+    assert git_effects.len() == 1 && git_effects[0] == .OpenGit
+    assert chrome.git.is_open && chrome.git.cursor.open_token == 1
+    let tree_effects = open_find_for_active_surface(FindRouting { file_editor_overlay_open: true }, mut chrome, .None)
+    assert tree_effects.len() == 1 && tree_effects[0] == .RequestTreeFocus
+    assert chrome.tree_focus_token == 1
+    let settings_effects = open_find_for_active_surface(FindRouting { settings_open: true }, mut chrome, .None)
+    assert settings_effects.len() == 1 && settings_effects[0] == .RequestSettingsFocus
+    assert chrome.settings_focus_token == 1
+    let home_effects = open_find_for_active_surface(FindRouting {}, mut chrome, .None)
+    assert home_effects.is_empty() && chrome.settings_focus_token == 1 && chrome.tree_focus_token == 1
+}
+
+test "find controller chat open honors pane membership and skips an empty thread" {
+    let panes: Vec<str> = []
+    panes.push("thread-a")
+    panes.push("thread-b")
+    let chrome = FindChrome {}
+    let chosen = open_find_for_active_surface(FindRouting {
+        app_thread: true, panes: panes.clone(), focused_pane: .Some("thread-b")
+    }, mut chrome, .None)
+    assert chosen.len() == 1 && chosen[0] == .OpenChat
+    assert chrome.chat.active_thread == .Some("thread-b") && chrome.chat.cursor.open_token == 1
+    let fallback = open_find_for_active_surface(FindRouting {
+        app_thread: true, panes: panes.clone(), focused_pane: .Some("not-a-pane")
+    }, mut chrome, .None)
+    assert fallback.len() == 1 && fallback[0] == .OpenChat
+    assert chrome.chat.active_thread == .Some("thread-a") && chrome.chat.cursor.open_token == 2
+    let no_panes: Vec<str> = []
+    let missing = open_find_for_active_surface(FindRouting {
+        app_thread: true, panes: move no_panes, focused_pane: .Some("thread-b")
+    }, mut chrome, .None)
+    assert missing.is_empty() && chrome.chat.active_thread == .Some("thread-a")
+    let empty_panes: Vec<str> = []
+    empty_panes.push("")
+    let empty = open_find_for_active_surface(FindRouting {
+        app_thread: true, panes: move empty_panes, focused_pane: .None
+    }, mut chrome, .None)
+    assert empty.is_empty() && chrome.chat.cursor.open_token == 2
+    let resolved = resolve_focused_thread_id(FindRouting {
+        app_thread: true, panes: panes.clone(), focused_pane: .None
+    })
+    assert resolved == .Some("thread-a")
+    assert resolve_focused_thread_id(FindRouting { app_thread: false, panes: move panes }).is_none()
+}
+
+test "find controller browser open requires a matching active external tab" {
+    let chrome = FindChrome {}
+    let tabs: Vec<FindBrowserTab> = []
+    tabs.push(FindBrowserTab { tab_id: "tab-1" })
+    let missing_active = open_find_for_active_surface(FindRouting {
+        focus: FindFocusElement { browser: true }, native_browser: true,
+        active_tab: .None, browser_tabs: tabs.clone()
+    }, mut chrome, .None)
+    assert missing_active.is_empty() && chrome.browser.tab_id.is_none()
+    let no_match = open_find_for_active_surface(FindRouting {
+        focus: FindFocusElement { browser: true }, native_browser: true,
+        active_tab: .Some("tab-other"), browser_tabs: tabs.clone()
+    }, mut chrome, .None)
+    assert no_match.is_empty() && chrome.browser.tab_id.is_none()
+    let opened = open_find_for_active_surface(FindRouting {
+        focus: FindFocusElement { browser: true }, native_browser: true,
+        active_tab: .Some("tab-1"), browser_tabs: move tabs
+    }, mut chrome, .None)
+    assert opened.len() == 1 && opened[0] == .OpenBrowser
+    assert chrome.browser.tab_id == .Some("tab-1") && chrome.browser.cursor.open_token == 1
+    chrome.browser.set_query("needle")
+    let tabs_again: Vec<FindBrowserTab> = []
+    tabs_again.push(FindBrowserTab { tab_id: "tab-1" })
+    let reopened = open_find_for_active_surface(FindRouting {
+        focus: FindFocusElement { browser: true }, native_browser: true,
+        active_tab: .Some("tab-1"), browser_tabs: move tabs_again
+    }, mut chrome, .None)
+    assert reopened.len() == 1 && reopened[0] == .OpenBrowser
+    assert chrome.browser.tab_id == .Some("tab-1") && chrome.browser.cursor.open_token == 2
+    assert chrome.browser.cursor.query == "needle"
+}

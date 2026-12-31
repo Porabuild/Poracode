@@ -1,0 +1,133 @@
+namespace protocol
+
+@derive(std.Json, Eq)
+pub struct ToolText {
+    pub text: str = ""
+    pub language: str = "plain"
+}
+
+pub struct ToolDocument {
+    pub payload: std.json.Value = .Null
+    pub streams: std.json.Value = .Null
+}
+
+@derive(std.Json)
+pub struct ToolSource {
+    pub root: str
+    pub path: Vec<std.json.Value>
+    pub format: str
+    pub accept: str = ""
+    @std.Json(rename: "eachPath") pub each: Vec<std.json.Value> = []
+}
+
+priv fn path_key(value: std.json.Value) -> str fails { Rejection } {
+    if value.as_str() is .Some(k) {
+        if !bounded_length(k,0,128) { fail .Limit }
+        return move k
+    }
+    if value.as_u64() is .Some(n) && n <= 1000000 { return "$n" }
+    fail .Invalid
+}
+
+pub fn tool_value(root: std.json.Value, path: Vec<std.json.Value>, index: u64)
+    -> Option<view std.json.Value> from { root } fails { Rejection } {
+    if path.len() > 12 { fail .Limit }
+    if index >= path.len() { return .Some(root) }
+    let key = path_key(path[index])?
+    if root.is_array() {
+        let i = std.num.parse_u64(key) ?? root.len()
+        if i >= root.len() || "$i" != key { return .None }
+        let .Some(child) = root.at_view(i) else { return .None }
+        return tool_value(child, path, index + 1)?
+    }
+    if !root.is_object() { return .None }
+    let .Some(child) = root.get_view(key) else { return .None }
+    tool_value(child, path, index + 1)?
+}
+
+priv fn allow_value(input: std.json.Value, kind: str) -> bool {
+    if input.is_null() { return false }
+    match kind {
+        "string" => input.is_str()
+        "non-string" => !input.is_str()
+        "scalar" => input.is_str() || input.is_bool() || input.is_number()
+        "object" => input.is_array() || input.is_object()
+        "" => true
+        _ => false
+    }
+}
+
+pub fn pretty_value(value: std.json.Value) -> str fails { std.json.Bad } {
+    std.json.format_pretty_with(value.encode(), std.json.PrettyOptions { max_output: DECODE_LIMIT })?
+}
+
+pub fn tool_text(move value: str) -> ToolText {
+    let clean = trim_js(value)
+    if (clean.starts_with("{") && clean.ends_with("}")) || (clean.starts_with("[") && clean.ends_with("]")) {
+        if (try std.json.Value.parse(clean)) is .Ok(json) && (try pretty_value(json)) is .Ok(pretty) {
+            return ToolText { text: move pretty, language: "json" }
+        }
+    }
+    let lang = if unified_diff(value) { "diff" } else { "plain" }
+    ToolText { text: move value, language: move lang }
+}
+
+priv fn format_source(value: std.json.Value, spec: ToolSource) -> ToolText fails { std.json.Bad, Rejection } {
+    if !allow_value(value,spec.accept) { return ToolText {} }
+    if spec.format == "terminal" {
+        if value.as_str() is .Some(text) { return ToolText { text: terminal_text(move text)? } }
+        return ToolText {}
+    }
+    if spec.format == "text-list" {
+        if !value.is_array() { return ToolText {} }
+        let combined = ""
+        let structured = true
+        for i in 0..value.len() {
+            let .Some(row) = value.at_view(i) else { continue }
+            let .Some(item) = tool_value(row, spec.each, 0)? else { continue }
+            let .Some(text) = item.as_str() else { continue }
+            if text.is_empty() { continue }
+            let part = tool_text(move text)
+            if part.language != "json" { structured = false }
+            if !combined.is_empty() { combined.push("\n\n") }
+            if combined.len() + part.text.len() > DECODE_LIMIT { fail .Limit }
+            combined.push(part.text)
+        }
+        let language = if structured && !combined.is_empty() { "json" } else { "plain" }
+        return ToolText { text: move combined, language: move language }
+    }
+    if spec.format != "value" && spec.format != "json" { fail .Invalid }
+    if spec.format == "json" || value.is_object() || value.is_array() {
+        return ToolText { text: pretty_value(value)?, language: "json" }
+    }
+    if value.as_str() is .Some(text) { return tool_text(move text) }
+    if value.as_f64() is .Some(n) { return ToolText { text: number_label(n) } }
+    ToolText { text: value.encode() }
+}
+
+priv fn project_source(doc: ToolDocument, source: std.json.Cursor) -> ToolText fails { std.json.Bad, Rejection } {
+    let spec = source.decode<ToolSource>()?
+    if spec.root == "payload" {
+        let .Some(value) = tool_value(doc.payload, spec.path, 0)? else { return ToolText {} }
+        return format_source(value, spec)?
+    }
+    if spec.root != "streams" { fail .Invalid }
+    let .Some(value) = tool_value(doc.streams, spec.path, 0)? else { return ToolText {} }
+    format_source(value, spec)?
+}
+
+pub fn project_text(doc: ToolDocument, source: std.json.Cursor) -> ToolText fails { std.json.Bad, Rejection } {
+    if source.get_field("firstNonempty")? is .Some(rows) {
+        let alternatives = rows
+        let n = 0u64
+        while alternatives.next_elem()? is .Some(spec) {
+            if n >= 8 { fail .Limit }
+            let result = project_source(doc, spec)?
+            if !result.text.is_empty() { return move result }
+            n += 1
+        }
+        if n == 0 { fail .Invalid }
+        return ToolText {}
+    }
+    project_source(doc, source)?
+}

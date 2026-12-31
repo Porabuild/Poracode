@@ -1,0 +1,232 @@
+namespace state
+
+// Comparison preflight: verify every candidate still sits on its recorded
+// experiment branch through the real `getGitStatus` procedure, then hand the
+// verified comparison to `JudgeReview`. A candidate that switched branches is
+// refused before any judge provider work is requested.
+
+@derive(Copy, Eq)
+pub enum TrialWinnerCompareStatus {
+    Idle
+    Checking
+    Accepted
+    BranchChanged
+    Unavailable
+    Stale
+    Busy
+    Failed
+}
+
+pub struct TrialWinnerCompare {
+    pub status: TrialWinnerCompareStatus = .Idle
+    pub active: bool = false
+    pub experiment_id: str = ""
+    pub judge_started: bool = false
+    pub judge_start_calls: u64 = 0
+    pub error_kind: TrialWinnerErrorKind = .None
+    pub error: str = ""
+    pub error_thread_id: str = ""
+    priv owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    priv generation: u64 = 0
+    priv token: u64 = 0
+    priv revision: str = ""
+    priv revision_seq: u64 = 0
+    priv next_index: u64 = 0
+    priv thread_id: str = ""
+    priv branch: str = ""
+    priv project_location: str = ""
+    priv experiment: Option<protocol.Experiment> = .None
+    priv selection: Option<JudgeReviewSelection> = .None
+}
+
+pub fn TrialWinnerCompare.new() -> TrialWinnerCompare { TrialWinnerCompare {} }
+
+pub fn trial_winner_compare_busy(g: TrialWinnerCompare) -> bool { g.active }
+
+priv fn twc_release(mut g: TrialWinnerCompare, mut c: Connection) {
+    if g.token != 0 {
+        c.release_read(g.token)
+        g.token = 0
+    }
+}
+
+priv fn twc_fail(mut g: TrialWinnerCompare, mut c: Connection, status: TrialWinnerCompareStatus,
+    kind: TrialWinnerErrorKind, message: str, thread_id: str) {
+    twc_release(mut g, mut c)
+    g.active = false
+    g.status = status
+    g.error_kind = kind
+    g.error = message.clone()
+    g.error_thread_id = thread_id.clone()
+    g.token = 0
+    g.judge_started = false
+}
+
+priv fn twc_check_next(mut g: TrialWinnerCompare, mut c: Connection) -> bool {
+    let .Some(record) = g.experiment.clone() else {
+        twc_fail(mut g, mut c, .Failed, .Invalid, "The experiment could not be verified.", "")
+        return false
+    }
+    if g.next_index >= record.candidates.len() {
+        twc_fail(mut g, mut c, .Unavailable, .Unavailable, "The experiment has no candidates to compare.", "")
+        return false
+    }
+    let candidate = record.candidates[g.next_index].clone()
+    if candidate.worktree_path.is_empty() {
+        twc_fail(mut g, mut c, .Unavailable, .Unavailable, "The experiment candidate worktree is unavailable.", candidate.thread_id)
+        return false
+    }
+    let location = protocol.trial_winner_worktree_location(g.project_location, candidate.worktree_path)
+    if location is .None {
+        twc_fail(mut g, mut c, .Unavailable, .Unavailable, "The experiment candidate worktree is unavailable.", candidate.thread_id)
+        return false
+    }
+    let payload = protocol.trial_winner_location_payload(location ?? "")
+    if payload is .None {
+        twc_fail(mut g, mut c, .Failed, .Invalid, "The candidate branch request could not be prepared.", candidate.thread_id)
+        return false
+    }
+    if !c.can_call("getGitStatus") {
+        twc_fail(mut g, mut c, .Failed, .Permission, "The desktop's own server refused the change.", candidate.thread_id)
+        return false
+    }
+    let issued: Option<u64> = try c.call("getGitStatus", payload ?? "")
+    let .Some(token) = issued else {
+        twc_fail(mut g, mut c, .Failed, .Permission, "The desktop's own server refused the change.", candidate.thread_id)
+        return false
+    }
+    g.token = token
+    g.thread_id = candidate.thread_id.clone()
+    g.branch = candidate.worktree_branch.clone()
+    true
+}
+
+/// Start one comparison preflight. Returns true while status checks are in
+/// flight (or immediately accepted); false when refused before any effect.
+pub fn trial_winner_compare_start(mut g: TrialWinnerCompare, mut c: Connection, j: JudgeReview,
+    experiments: Experiments, experiment_id: str, selection: Option<JudgeReviewSelection>) -> bool {
+    twc_release(mut g, mut c)
+    let next_generation = g.generation + 1
+    g = TrialWinnerCompare { generation: next_generation, experiment_id: experiment_id.clone() }
+    if j.active || j.snapshot.active {
+        twc_fail(mut g, mut c, .Busy, .Busy, "Another operation for this experiment is still running.", "")
+        return false
+    }
+    let authority = trial_winner_authority_error(c)
+    if authority != .None {
+        let message = if authority == .Authority { "The desktop's own server could not be verified." } else { trial_winner_authority_message(authority) }
+        twc_fail(mut g, mut c, .Failed, authority, message, "")
+        return false
+    }
+    if !Experiments.ready(experiments, c) {
+        twc_fail(mut g, mut c, .Unavailable, .Unavailable, "The experiment state could not be verified.", "")
+        return false
+    }
+    let .Some(index) = experiments.find_index(experiment_id) else {
+        twc_fail(mut g, mut c, .Unavailable, .NotFound, "The experiment no longer exists on the host.", "")
+        return false
+    }
+    let record = experiments.records[index].clone()
+    let .Some(project_location) = trial_winner_project_location(c, record.project_id) else {
+        twc_fail(mut g, mut c, .Unavailable, .Refused, "The experiment project is unavailable.", "")
+        return false
+    }
+    if trial_winner_has_active(c, record) {
+        twc_fail(mut g, mut c, .Busy, .Active, "Wait for every candidate to finish before comparing them.", "")
+        return false
+    }
+    g.owner = CatalogAuthority.capture(c)
+    g.revision = experiments.revision.clone()
+    g.revision_seq = experiments.revision_seq
+    g.next_index = 0
+    g.project_location = project_location
+    g.experiment = .Some(record.clone())
+    g.selection = selection.clone()
+    g.status = .Checking
+    g.active = true
+    g.error_kind = .None
+    g.error = ""
+    g.error_thread_id = ""
+    g.judge_started = false
+    g.judge_start_calls = 0
+    twc_check_next(mut g, mut c)
+}
+
+priv fn twc_finish(mut g: TrialWinnerCompare, mut c: Connection, mut j: JudgeReview, experiments: Experiments) -> bool {
+    if !CatalogAuthority.matches(g.owner, c) || c.phase != .Live || !c.experiment_authority() {
+        twc_fail(mut g, mut c, .Stale, .Stale, "Connection changed while verifying candidate branches.", "")
+        return true
+    }
+    if !Experiments.ready(experiments, c) || experiments.revision != g.revision || experiments.revision_seq != g.revision_seq {
+        twc_fail(mut g, mut c, .Stale, .Stale, "The experiment state changed while verifying candidate branches.", "")
+        return true
+    }
+    g.judge_start_calls += 1
+    let started = judge_review_start(mut j, mut c, experiments, g.experiment_id, g.selection)
+    if !started {
+        let kind = trial_winner_error_from_judge(j.error_kind)
+        let message = if j.error.is_empty() { "Unable to compare candidates." } else { j.error.clone() }
+        let thread_id = j.error_thread_id.clone()
+        twc_fail(mut g, mut c, .Failed, kind, message, thread_id)
+        return true
+    }
+    g.active = false
+    g.status = .Accepted
+    g.judge_started = true
+    g.error_kind = .None
+    g.error = ""
+    g.error_thread_id = ""
+    true
+}
+
+/// Advance one branch verification receipt. Returns true when the compare
+/// state changed.
+pub fn trial_winner_compare_update(mut g: TrialWinnerCompare, mut c: Connection, mut j: JudgeReview,
+    mut experiments: Experiments) -> bool {
+    if !g.active { return false }
+    if !CatalogAuthority.matches(g.owner, c) || c.phase != .Live || !c.experiment_authority() {
+        twc_fail(mut g, mut c, .Stale, .Stale, "Connection changed while verifying candidate branches.", "")
+        return true
+    }
+    if !Experiments.ready(experiments, c) || experiments.revision != g.revision || experiments.revision_seq != g.revision_seq {
+        twc_fail(mut g, mut c, .Stale, .Stale, "The experiment state changed while verifying candidate branches.", "")
+        return true
+    }
+    if g.token == 0 { return false }
+    let .Some(reply) = c.receipt(g.token) else { return false }
+    g.token = 0
+    if !reply.ok() {
+        let detail = protocol.trial_winner_error_message(reply.data)
+        let message = if detail.is_empty() { "The candidate branch could not be verified." } else { detail }
+        let kind: TrialWinnerErrorKind = if reply.code == 401 || reply.code == 403 { .Permission } else { .Host }
+        twc_fail(mut g, mut c, .Failed, kind, message, g.thread_id.clone())
+        return true
+    }
+    let row = std.json.Cursor.new(reply.data)
+    let parsed: Option<protocol.GitStatus> = try protocol.git_status(row)
+    let .Some(status) = parsed else {
+        twc_fail(mut g, mut c, .Failed, .Invalid, "The candidate branch could not be verified.", g.thread_id.clone())
+        return true
+    }
+    if status.branch != g.branch {
+        twc_fail(mut g, mut c, .BranchChanged, .BranchChanged, "A candidate is no longer on its experiment branch.", g.thread_id.clone())
+        return true
+    }
+    g.next_index += 1
+    let .Some(record) = g.experiment.clone() else {
+        twc_fail(mut g, mut c, .Failed, .Invalid, "The experiment could not be verified.", "")
+        return true
+    }
+    if g.next_index >= record.candidates.len() {
+        return twc_finish(mut g, mut c, mut j, experiments)
+    }
+    let _ = twc_check_next(mut g, mut c)
+    true
+}
+
+/// Release any pending branch-check receipt and forget the preflight state.
+pub fn trial_winner_compare_reset(mut g: TrialWinnerCompare, mut c: Connection) {
+    twc_release(mut g, mut c)
+    let next_generation = g.generation + 1
+    g = TrialWinnerCompare { generation: next_generation }
+}

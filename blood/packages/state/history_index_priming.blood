@@ -1,0 +1,71 @@
+namespace state
+
+/// Pure focus priming for the thread history index: mirrors the renderer hook's
+/// dependency tuple (focused thread id, readable history generation) and asks
+/// the loader to ensure the newly focused thread. Background panes never prime;
+/// repeated renders with the same tuple and explicit transcript paging are
+/// no-ops; the loader itself dedupes complete/loading walks.
+pub struct HistoryIndexViewFocus {
+    pub kind: str = "draft"
+    pub panes: Vec<str> = []
+    pub focused_pane: Option<str> = .None
+}
+
+pub struct HistoryIndexPrimer {
+    pub initialized: bool = false
+    pub last_thread_id: str = ""
+    pub last_has_readable: bool = false
+    pub last_readable_generation: u64 = 0
+    pub prime_count: u64 = 0
+    pub last_primed_thread: str = ""
+}
+
+pub struct HistoryIndexPrimeResult {
+    pub primed_thread: Option<str> = .None
+    pub changed: bool = false
+    pub state: HistoryIndexLoadState = .Idle
+}
+
+pub fn history_index_focused_thread(view: HistoryIndexViewFocus) -> Option<str> {
+    resolve_focused_thread_id(FindRouting {
+        app_thread: view.kind == "thread",
+        panes: view.panes.clone(),
+        focused_pane: view.focused_pane.clone()
+    })
+}
+
+/// Observe one render's focus and readable-history identity. Only a changed
+/// tuple with a focused thread asks the loader to ensure that thread; `None`
+/// results mean no new prime attempt happened on this observation.
+pub fn history_index_prime(mut primer: HistoryIndexPrimer,
+    mut state: HistoryIndexState, mut c: Connection,
+    view: HistoryIndexViewFocus, live_ids: Vec<str>) -> HistoryIndexPrimeResult {
+    let focused = history_index_focused_thread(view)
+    let thread_id = match focused.clone() {
+        .Some(id) => id,
+        .None => ""
+    }
+    let readable = history_index_readable_generation(state, thread_id)
+    let has_readable = readable is .Some(_)
+    let readable_generation = readable ?? 0u64
+    let changed = !primer.initialized || primer.last_thread_id != thread_id ||
+        primer.last_has_readable != has_readable ||
+        primer.last_readable_generation != readable_generation
+    if !changed { return HistoryIndexPrimeResult {} }
+    primer.initialized = true
+    primer.last_thread_id = thread_id.clone()
+    primer.last_has_readable = has_readable
+    primer.last_readable_generation = readable_generation
+    match focused.clone() {
+        .Some(id) => {
+            if id.is_empty() { return HistoryIndexPrimeResult {} }
+            primer.prime_count += 1
+            primer.last_primed_thread = id.clone()
+            let load_state = history_index_load_start(mut state, mut c, id, live_ids)
+            HistoryIndexPrimeResult {
+                primed_thread: .Some(id), changed: true, state: load_state
+            }
+        }
+        .None => HistoryIndexPrimeResult { changed: true }
+    }
+}

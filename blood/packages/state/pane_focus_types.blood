@@ -1,0 +1,370 @@
+// Shared panel vocabulary and value equality for the portable panel store,
+// dock actions, focus scoping and pane session. Pure values only.
+namespace state
+
+@derive(Copy, Eq)
+pub enum PaneFocusTab { Git, Files, Terminal, Browser, Usage, Notes, Devices, Ports, Docks, Subagent, SideChat }
+
+pub fn PaneFocusTab.id(tab: PaneFocusTab) -> str {
+    match tab {
+        .Git => "git", .Files => "files", .Terminal => "terminal", .Browser => "browser"
+        .Usage => "usage", .Notes => "notes", .Devices => "devices", .Ports => "ports"
+        .Docks => "docks", .Subagent => "subagent", .SideChat => "sideChat"
+    }
+}
+
+pub fn pane_focus_tab_from_id(id: str) -> Option<PaneFocusTab> {
+    match id {
+        "git" => .Some(.Git), "files" => .Some(.Files), "terminal" => .Some(.Terminal)
+        "browser" => .Some(.Browser), "usage" => .Some(.Usage), "notes" => .Some(.Notes)
+        "devices" => .Some(.Devices), "ports" => .Some(.Ports), "docks" => .Some(.Docks)
+        "subagent" => .Some(.Subagent), "sideChat" => .Some(.SideChat), _ => .None
+    }
+}
+
+/// Tabs that can be dragged into a dock zone. Thread-transient tabs and ports stay fixed.
+pub fn PaneFocusTab.dockable(tab: PaneFocusTab) -> bool {
+    match tab { .Git | .Files | .Terminal | .Browser | .Usage | .Notes => true, _ => false }
+}
+
+@derive(Copy, Eq)
+pub enum PaneFocusScopedTab { Git, Files, Terminal }
+
+pub fn PaneFocusScopedTab.id(tab: PaneFocusScopedTab) -> str {
+    match tab { .Git => "git", .Files => "files", .Terminal => "terminal" }
+}
+
+pub fn PaneFocusScopedTab.as_tab(tab: PaneFocusScopedTab) -> PaneFocusTab {
+    match tab { .Git => .Git, .Files => .Files, .Terminal => .Terminal }
+}
+
+pub fn PaneFocusTab.as_scoped(tab: PaneFocusTab) -> Option<PaneFocusScopedTab> {
+    match tab { .Git => .Some(.Git), .Files => .Some(.Files), .Terminal => .Some(.Terminal), _ => .None }
+}
+
+@derive(Copy, Eq)
+pub enum PaneFocusSplitPlacement { Top, Bottom }
+
+@derive(Copy, Eq)
+pub enum PaneFocusDockSide { Left, Right }
+
+@derive(Copy, Eq)
+pub enum PaneFocusDockTarget {
+    RightPanel { placement: PaneFocusSplitPlacement }
+    BottomPanel { placement: PaneFocusDockSide }
+}
+
+@derive(Copy, Eq)
+pub enum PaneFocusProjectSettingsSection { General, Repositories, Worktrees, Actions, Skills, Memory, Mcp, Plugins, Search }
+
+pub fn PaneFocusProjectSettingsSection.id(section: PaneFocusProjectSettingsSection) -> str {
+    match section {
+        .General => "general", .Repositories => "repositories", .Worktrees => "worktrees"
+        .Actions => "actions", .Skills => "skills", .Memory => "memory", .Mcp => "mcp"
+        .Plugins => "plugins", .Search => "search"
+    }
+}
+
+pub fn pane_focus_project_settings_section_from_id(id: str) -> Option<PaneFocusProjectSettingsSection> {
+    match id {
+        "general" => .Some(.General), "repositories" => .Some(.Repositories), "worktrees" => .Some(.Worktrees)
+        "actions" => .Some(.Actions), "skills" => .Some(.Skills), "memory" => .Some(.Memory)
+        "mcp" => .Some(.Mcp), "plugins" => .Some(.Plugins), "search" => .Some(.Search), _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PaneFocusSortMode { Updated, Created, Manual }
+
+pub fn PaneFocusSortMode.id(mode: PaneFocusSortMode) -> str {
+    match mode { .Updated => "updated", .Created => "created", .Manual => "manual" }
+}
+
+pub fn pane_focus_sanitize_sort_mode(value: Option<str>) -> PaneFocusSortMode {
+    if value is .Some(text) {
+        match text { "updated" => return .Updated, "created" => return .Created, "manual" => return .Manual, _ => () }
+    }
+    .Updated
+}
+
+@derive(Copy, Eq)
+pub enum PaneFocusListLayout { Flat, Grouped }
+
+pub fn PaneFocusListLayout.id(layout: PaneFocusListLayout) -> str {
+    match layout { .Flat => "flat", .Grouped => "grouped" }
+}
+
+pub fn pane_focus_sanitize_list_layout(value: Option<str>) -> PaneFocusListLayout {
+    if value is .Some(text) {
+        match text { "flat" => return .Flat, "grouped" => return .Grouped, _ => () }
+    }
+    .Flat
+}
+
+@derive(Copy, Eq)
+pub enum PaneFocusThreadDockFocus {
+    Plan, Agents, Crossagents, Workflows, BackgroundTasks, Changes, Info, Context, Usage, Images, Files, Artifacts
+}
+
+pub fn PaneFocusThreadDockFocus.id(focus: PaneFocusThreadDockFocus) -> str {
+    match focus {
+        .Plan => "plan", .Agents => "agents", .Crossagents => "crossagents", .Workflows => "workflows"
+        .BackgroundTasks => "backgroundTasks", .Changes => "changes", .Info => "info"
+        .Context => "context", .Usage => "usage", .Images => "images", .Files => "files", .Artifacts => "artifacts"
+    }
+}
+
+pub fn pane_focus_thread_dock_focus_from_id(id: str) -> Option<PaneFocusThreadDockFocus> {
+    match id {
+        "plan" => .Some(.Plan), "agents" => .Some(.Agents), "crossagents" => .Some(.Crossagents)
+        "workflows" => .Some(.Workflows), "backgroundTasks" => .Some(.BackgroundTasks)
+        "changes" => .Some(.Changes), "info" => .Some(.Info), "context" => .Some(.Context)
+        "usage" => .Some(.Usage), "images" => .Some(.Images), "files" => .Some(.Files)
+        "artifacts" => .Some(.Artifacts), _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PaneFocusMobileUtilityPage {
+    Profile, Usage, Projects, Terminal, Browser, Ports, Notes, Workspace, PullRequests, Schedules,
+    GithubActions, Subagent, ProjectSettings, Settings
+}
+
+pub fn PaneFocusMobileUtilityPage.id(page: PaneFocusMobileUtilityPage) -> str {
+    match page {
+        .Profile => "profile", .Usage => "usage", .Projects => "projects", .Terminal => "terminal"
+        .Browser => "browser", .Ports => "ports", .Notes => "notes", .Workspace => "workspace"
+        .PullRequests => "pullRequests", .Schedules => "schedules", .GithubActions => "githubActions"
+        .Subagent => "subagent", .ProjectSettings => "projectSettings", .Settings => "settings"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PaneFocusOverlayMode { Modal, Fullscreen }
+
+@derive(Copy, Eq)
+pub enum PaneFocusTerminalPosition { Right, Bottom }
+
+@derive(Copy, Eq)
+pub enum PaneFocusGitReviewMode { Panel, Overlay }
+
+@derive(Copy, Eq)
+pub enum PaneFocusPresentationMode { Terminal, Gui }
+
+@derive(Copy, Eq)
+pub enum PaneFocusTerminalSource { Project, Global }
+
+@derive(Copy, Eq)
+pub enum PaneFocusProjectLocationKind { Posix, Windows, Wsl }
+
+pub struct PaneFocusProjectLocation {
+    pub kind: PaneFocusProjectLocationKind = .Posix
+    pub path: str = ""
+    pub distro: str = ""
+    pub linux_path: str = ""
+    pub unc_path: str = ""
+}
+
+pub fn pane_focus_location_posix(path: str) -> PaneFocusProjectLocation {
+    PaneFocusProjectLocation { kind: .Posix, path: path.clone() }
+}
+
+pub fn pane_focus_location_windows(path: str) -> PaneFocusProjectLocation {
+    PaneFocusProjectLocation { kind: .Windows, path: path.clone() }
+}
+
+pub fn pane_focus_location_wsl(distro: str, linux_path: str, unc_path: str) -> PaneFocusProjectLocation {
+    PaneFocusProjectLocation { kind: .Wsl, distro: distro.clone(), linux_path: linux_path.clone(), unc_path: unc_path.clone() }
+}
+
+pub fn pane_focus_project_location_equal(a: PaneFocusProjectLocation, b: PaneFocusProjectLocation) -> bool {
+    if a.kind != b.kind { return false }
+    if a.kind == .Wsl { return a.distro == b.distro && a.linux_path == b.linux_path && a.unc_path == b.unc_path }
+    a.path == b.path
+}
+
+pub fn pane_focus_opt_location_equal(a: Option<PaneFocusProjectLocation>, b: Option<PaneFocusProjectLocation>) -> bool {
+    if a is .Some(left) && b is .Some(right) { return pane_focus_project_location_equal(left, right) }
+    a.is_none() && b.is_none()
+}
+
+pub fn pane_focus_opt_str_equal(a: Option<str>, b: Option<str>) -> bool {
+    if a is .Some(left) && b is .Some(right) { return left == right }
+    a.is_none() && b.is_none()
+}
+
+pub fn pane_focus_opt_u64_equal(a: Option<u64>, b: Option<u64>) -> bool {
+    if a is .Some(left) && b is .Some(right) { return left == right }
+    a.is_none() && b.is_none()
+}
+
+/// A present, non-empty worktree path has the reference's truthy meaning.
+pub fn pane_focus_worktree_present(path: Option<str>) -> bool {
+    path is .Some(value) && !value.is_empty()
+}
+
+pub struct PaneFocusGitReviewContext {
+    pub project_id: str = ""
+    pub worktree_path: Option<str> = .None
+    pub origin_composer_id: Option<str> = .None
+}
+
+pub fn pane_focus_git_review_context_equal(a: PaneFocusGitReviewContext, b: PaneFocusGitReviewContext) -> bool {
+    a.project_id == b.project_id && pane_focus_opt_str_equal(a.worktree_path, b.worktree_path) &&
+        pane_focus_opt_str_equal(a.origin_composer_id, b.origin_composer_id)
+}
+
+pub struct PaneFocusPrReviewContext {
+    pub project_id: str = ""
+    pub worktree_path: Option<str> = .None
+    pub pr_number: u64 = 0
+    pub skip_local_sync: bool = false
+    pub pr_key: Option<str> = .None
+}
+
+pub fn pane_focus_pr_review_context_equal(a: PaneFocusPrReviewContext, b: PaneFocusPrReviewContext) -> bool {
+    a.project_id == b.project_id && pane_focus_opt_str_equal(a.worktree_path, b.worktree_path) &&
+        a.pr_number == b.pr_number && a.skip_local_sync == b.skip_local_sync &&
+        pane_focus_opt_str_equal(a.pr_key, b.pr_key)
+}
+
+pub struct PaneFocusGithubActionsContext {
+    pub project_id: Option<str> = .None
+    pub run_id: Option<u64> = .None
+}
+
+pub fn pane_focus_github_actions_context_equal(a: PaneFocusGithubActionsContext, b: PaneFocusGithubActionsContext) -> bool {
+    pane_focus_opt_str_equal(a.project_id, b.project_id) && pane_focus_opt_u64_equal(a.run_id, b.run_id)
+}
+
+pub struct PaneFocusFilesPanelContext {
+    pub project_id: str = ""
+    pub project_name: str = ""
+    pub worktree_path: Option<str> = .None
+    pub root_label: str = ""
+}
+
+pub fn pane_focus_files_context_equal(a: PaneFocusFilesPanelContext, b: PaneFocusFilesPanelContext) -> bool {
+    a.project_id == b.project_id && a.project_name == b.project_name &&
+        pane_focus_opt_str_equal(a.worktree_path, b.worktree_path) && a.root_label == b.root_label
+}
+
+pub struct PaneFocusSubAgentPanelContext {
+    pub thread_id: str = ""
+    pub parent_item_id: str = ""
+    pub project_location: Option<PaneFocusProjectLocation> = .None
+}
+
+pub fn pane_focus_sub_agent_context_equal(a: PaneFocusSubAgentPanelContext, b: PaneFocusSubAgentPanelContext) -> bool {
+    a.thread_id == b.thread_id && a.parent_item_id == b.parent_item_id &&
+        pane_focus_opt_location_equal(a.project_location, b.project_location)
+}
+
+@derive(Copy, Eq)
+pub struct PaneFocusRightPanelSplit {
+    pub tab: PaneFocusTab = .Git
+    pub placement: PaneFocusSplitPlacement = .Bottom
+}
+
+pub fn pane_focus_right_panel_split_equal(a: PaneFocusRightPanelSplit, b: PaneFocusRightPanelSplit) -> bool {
+    a.tab == b.tab && a.placement == b.placement
+}
+
+@derive(Copy, Eq)
+pub struct PaneFocusBottomDocks {
+    pub left: Option<PaneFocusTab> = .None
+    pub right: Option<PaneFocusTab> = .None
+}
+
+pub fn pane_focus_bottom_docks_equal(a: PaneFocusBottomDocks, b: PaneFocusBottomDocks) -> bool {
+    a.left == b.left && a.right == b.right
+}
+
+pub struct PaneFocusRightPanelRevealed {
+    pub focus_key: str = ""
+    pub tabs: Vec<PaneFocusScopedTab> = []
+}
+
+pub fn pane_focus_revealed_equal(a: Option<PaneFocusRightPanelRevealed>, b: Option<PaneFocusRightPanelRevealed>) -> bool {
+    if a is .Some(left) && b is .Some(right) {
+        if left.focus_key != right.focus_key || left.tabs.len() != right.tabs.len() { return false }
+        for i in 0..left.tabs.len() { if left.tabs[i] != right.tabs[i] { return false } }
+        return true
+    }
+    a.is_none() && b.is_none()
+}
+
+pub struct PaneFocusDeviceSession {
+    pub raw: str = ""
+}
+
+pub struct PaneFocusPendingAdoptedDeviceSession {
+    pub thread_id: str = ""
+    pub session: PaneFocusDeviceSession = PaneFocusDeviceSession {}
+}
+
+/// Focus input for panel visibility and reveal scoping, built from the focused
+/// view by the client. Multi-pane views resolve their active pane first.
+pub struct PaneFocusFocus {
+    pub key: str = ""
+    pub is_draft: bool = false
+    pub thread_id: Option<str> = .None
+    pub project_id: Option<str> = .None
+    pub followable: bool = false
+}
+
+/// External terminal scope mirrored from the client terminal store. Panel
+/// actions read and update it without owning or spawning any process.
+pub struct PaneFocusTerminalScope {
+    pub is_open: bool = false
+    pub source: PaneFocusTerminalSource = .Project
+    pub explicitly_opened: bool = false
+    pub active_project_id: Option<str> = .None
+    pub active_worktree_path: Option<str> = .None
+}
+
+pub fn PaneFocusTerminalScope.open_project(mut t: PaneFocusTerminalScope, project_id: str) {
+    t.is_open = true
+    t.source = .Project
+    t.explicitly_opened = true
+    t.active_project_id = .Some(project_id.clone())
+    t.active_worktree_path = .None
+}
+
+pub fn PaneFocusTerminalScope.open_worktree(mut t: PaneFocusTerminalScope, project_id: str, worktree_path: str) {
+    t.is_open = true
+    t.source = .Project
+    t.explicitly_opened = true
+    t.active_project_id = .Some(project_id.clone())
+    t.active_worktree_path = .Some(worktree_path.clone())
+}
+
+pub fn PaneFocusTerminalScope.open_global(mut t: PaneFocusTerminalScope) {
+    t.is_open = true
+    t.source = .Global
+    t.explicitly_opened = true
+}
+
+pub fn PaneFocusTerminalScope.close_panel(mut t: PaneFocusTerminalScope) {
+    t.is_open = false
+    t.explicitly_opened = false
+    if t.source == .Project {
+        t.active_project_id = .None
+        t.active_worktree_path = .None
+    }
+}
+
+pub fn PaneFocusTerminalScope.hide_panel(mut t: PaneFocusTerminalScope) {
+    t.is_open = false
+    t.explicitly_opened = false
+}
+
+pub fn PaneFocusTerminalScope.close_for_slot_conflict(mut t: PaneFocusTerminalScope) {
+    t.close_panel()
+}
+
+pub fn pane_focus_terminal_scope_same_scope(t: PaneFocusTerminalScope, project_id: str, worktree_path: Option<str>) -> bool {
+    if t.active_project_id is .Some(active) && active != project_id { return false }
+    if t.active_project_id.is_none() { return false }
+    pane_focus_opt_str_equal(t.active_worktree_path, worktree_path)
+}

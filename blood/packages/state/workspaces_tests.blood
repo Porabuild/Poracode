@@ -1,0 +1,622 @@
+namespace state
+
+priv const WS_PEOPLE_GROUPS: str = r#"[{"id":"work","name":"Work","createdAt":"2026-01-01T00:00:00.000Z","icon":"briefcase"},{"id":"personal","name":"Side Hustle","createdAt":"2026-01-01T00:00:00.000Z","icon":"rocket"}]"#
+
+priv fn ws_t_project(id: str, name: str, extra: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":{\"kind\":\"posix\",\"path\":\"/work/$id\"},\"createdAt\":\"2026-01-01T00:00:00.000Z\"$extra}"
+    project(std.json.Cursor.new(raw))?
+}
+
+priv fn ws_t_filed(id: str, name: str, workspace: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    ws_t_project(id, name, ",\"workspaceId\":${std.json.encode(workspace)}")?
+}
+
+priv fn ws_t_connection(projects: Vec<Project>) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(source)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.epoch = 7
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    c.nonce = "device-1"
+    let rows: Vec<Project> = []
+    for i in 0..projects.len() { rows.push(projects[i].clone()) }
+    c.workspace.projects = move rows
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn ws_t_installed() -> Workspaces {
+    let w = Workspaces.new()
+    assert w.install_list(WS_PEOPLE_GROUPS)
+    assert w.filter.names.len() == 2
+    move w
+}
+
+test "workspaces: creates a workspace and switches to it" {
+    let w = Workspaces.new()
+    assert w.create("Work", "ws-work", "2026-01-01T00:00:00.000Z")
+    assert w.create("Side Hustle", "ws-side", "2026-01-01T00:00:00.000Z")
+    assert w.filter.names.len() == 2
+    assert w.filter.names[0].name == "Work" && w.filter.names[1].name == "Side Hustle"
+    assert w.filter.names[0].icon == "briefcase" && w.filter.names[1].icon == "rocket"
+    assert w.filter.names[0].id != w.filter.names[1].id
+    assert w.filter.current(false) == "ws-side"
+}
+
+test "workspaces: refuses a blank name" {
+    let w = Workspaces.new()
+    assert !w.create("   ", "ws-blank", "2026-01-01T00:00:00.000Z")
+    assert w.filter.names.is_empty() && w.filter.current(false).is_empty()
+    assert !w.rename("missing", "Name")
+    assert w.create("Work", "ws-work", "2026-01-01T00:00:00.000Z")
+    assert !w.rename("ws-work", " \t ")
+    assert w.filter.names[0].name == "Work"
+}
+
+test "workspaces: trims names on create and rename" {
+    let w = Workspaces.new()
+    assert w.create("  Work  ", "ws-work", "2026-01-01T00:00:00.000Z")
+    assert w.filter.names[0].name == "Work"
+    assert w.rename("ws-work", "  Client  ")
+    assert w.filter.names[0].name == "Client"
+    assert !w.rename("ws-work", "  Client  ")
+    assert w.filter.names[0].name == "Client"
+}
+
+test "workspaces: follows a project filed in another workspace" {
+    let w = ws_t_installed()
+    let c = provide { std.sys.Host } { ws_t_connection([ws_t_project("alpha", "Alpha", "")?, ws_t_filed("beta", "Beta", "personal")?])? }
+    let _ = w.sync_rows(c)
+    assert w.filter.select("work", false)
+    assert w.follow_project("beta")
+    assert w.filter.current(false) == "personal"
+}
+
+test "workspaces: stays put for projects the active workspace already shows" {
+    let w = ws_t_installed()
+    let c = provide { std.sys.Host } { ws_t_connection([ws_t_filed("alpha", "Alpha", "work")?, ws_t_project("gamma", "Gamma", "")?])? }
+    let _ = w.sync_rows(c)
+    assert w.filter.select("work", false)
+    assert !w.follow_project("alpha")
+    assert !w.follow_project("gamma")
+    assert !w.follow_project("missing-project")
+    assert w.filter.current(false) == "work"
+}
+
+test "workspaces: moves projects to another workspace when one is deleted" {
+    let w = ws_t_installed()
+    let c = provide { std.sys.Host } { ws_t_connection([ws_t_filed("alpha", "Alpha", "work")?, ws_t_filed("beta", "Beta", "personal")?])? }
+    let _ = w.sync_rows(c)
+    let outcome = w.delete(mut c, "work")
+    let .Some(result) = outcome else { assert false; return }
+    assert result.fallback_id == "personal" && result.fallback_name == "Side Hustle"
+    assert result.moved.len() == 1 && result.moved[0].id == "alpha"
+    assert w.filter.names.len() == 1 && w.filter.names[0].id == "personal"
+    assert c.workspace.projects.len() == 2
+    let _ = w.sync_rows(c)
+    assert w.assignment_for("alpha") == "personal"
+    assert w.assignment_for("beta") == "personal"
+    assert w.project_count("personal") == 2
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "project-command"
+    assert request.body.contains("\"kind\":\"set-workspace\"")
+    assert request.body.contains("\"projectId\":\"alpha\"")
+    assert request.body.contains("\"workspaceId\":\"personal\"")
+}
+
+test "workspaces: moves the active workspace off a deleted one" {
+    let w = ws_t_installed()
+    let c = provide { std.sys.Host } { ws_t_connection([])? }
+    assert w.filter.select("personal", false)
+    let outcome = w.delete(mut c, "personal")
+    let .Some(result) = outcome else { assert false; return }
+    assert result.fallback_id == "work"
+    assert w.filter.current(false) == "work"
+    assert w.filter.names.len() == 1 && w.filter.names[0].id == "work"
+}
+
+test "workspaces: refuses to delete the last workspace" {
+    let w = Workspaces.new()
+    let c = provide { std.sys.Host } { ws_t_connection([ws_t_filed("alpha", "Alpha", "only")?])? }
+    assert w.install_list(r#"[{"id":"only","name":"Only","createdAt":"2026-01-01T00:00:00.000Z","icon":"heart"}]"#)
+    let outcome = w.delete(mut c, "only")
+    assert outcome.is_none()
+    assert w.filter.names.len() == 1 && w.filter.names[0].id == "only"
+    assert c.workspace.projects[0].raw.contains("\"workspaceId\":\"only\"")
+}
+
+test "workspaces selectors: passes real-project threads regardless of their tag" {
+    let w = ws_t_installed()
+    assert w.visible_thread("regular", "", false)
+    assert w.visible_thread("regular", "personal", false)
+    assert w.filter.contains_thread("regular", "personal", true)
+}
+
+test "workspaces selectors: scopes Home threads to the active workspace, keeping untagged and dangling ones" {
+    let w = ws_t_installed()
+    assert w.visible_thread("__lightcode_home__", "work", false)
+    assert !w.visible_thread("__lightcode_home__", "personal", false)
+    assert w.visible_thread("__lightcode_home__", "", false)
+    assert w.visible_thread("__lightcode_home__", "w-gone", false)
+}
+
+test "workspaces selectors: shows every group on compact web and restores desktop filtering after resize" {
+    let w = ws_t_installed()
+    let c = provide { std.sys.Host } { ws_t_connection([ws_t_filed("side-project", "Side project", "personal")?, ws_t_project("unfiled", "Unfiled", "")?])? }
+    w.host = c.host_id.clone()
+    let _ = w.sync_rows(c)
+    assert w.filter.select("work", false)
+    assert !w.visible_project("side-project", false)
+    assert w.visible_project("unfiled", false)
+    assert !w.visible_thread("__lightcode_home__", "personal", false)
+    assert w.filter.current(true).is_empty()
+    assert w.visible_project("side-project", true)
+    assert w.visible_thread("__lightcode_home__", "personal", true)
+    assert !w.visible_project("side-project", false)
+    assert !w.visible_thread("__lightcode_home__", "personal", false)
+    let _ = c
+}
+
+test "workspaces selectors: filters projects and Home threads in compact layout when a workspace is selected" {
+    let w = ws_t_installed()
+    let c = provide { std.sys.Host } { ws_t_connection([ws_t_filed("side-project", "Side project", "personal")?])? }
+    let _ = w.sync_rows(c)
+    assert w.filter.current(true).is_empty()
+    assert w.visible_project("side-project", true)
+    assert w.visible_thread("__lightcode_home__", "personal", true)
+    assert w.filter.select("work", true)
+    assert !w.visible_project("side-project", true)
+    assert !w.visible_thread("__lightcode_home__", "personal", true)
+    assert w.filter.select("personal", true)
+    assert w.visible_project("side-project", true)
+    assert w.visible_thread("__lightcode_home__", "personal", true)
+    assert w.filter.select("", true)
+    assert w.visible_project("side-project", true)
+    assert w.visible_thread("__lightcode_home__", "personal", true)
+    assert w.filter.current(true).is_empty()
+    assert w.filter.current(false) == "personal"
+}
+
+test "workspaces store: keeps a stored id that still resolves" {
+    let w = ws_t_installed()
+    w.filter.restore(r#"{"version":1,"state":{"activeWorkspaceId":"personal"}}"#)?
+    assert w.filter.current(false) == "personal"
+    assert w.filter.current(true).is_empty()
+}
+
+test "workspaces store: falls back to the first workspace when the stored id is stale" {
+    let w = ws_t_installed()
+    w.filter.restore(r#"{"version":1,"state":{"activeWorkspaceId":"gone"}}"#)?
+    assert w.filter.current(false) == "work"
+    assert w.repair_active()
+    assert w.filter.active == "work"
+}
+
+test "workspaces store: returns null when there are no workspaces at all" {
+    let w = Workspaces.new()
+    assert w.filter.current(false).is_empty()
+    assert w.filter.current(true).is_empty()
+    w.filter.restore(r#"{"version":1,"state":{"activeWorkspaceId":"a"}}"#)?
+    assert w.filter.current(false).is_empty()
+    assert w.filter.ids.is_empty()
+}
+
+test "workspaces store: keeps a pick per workspace" {
+    let w = ws_t_installed()
+    assert w.filter.select("work", false)
+    w.filter.remember("p1")
+    assert w.filter.select("personal", false)
+    w.filter.remember("p2")
+    assert w.filter.last() is .Some(pick) && pick == "p2"
+    assert w.filter.select("work", false)
+    assert w.filter.last() is .Some(pick) && pick == "p1"
+}
+
+test "workspaces store: reads nothing for a workspace with no pick yet" {
+    let w = ws_t_installed()
+    assert w.filter.select("personal", false)
+    assert w.filter.last().is_none()
+}
+
+test "workspaces store: rehydrates a payload written before the field existed" {
+    let w = ws_t_installed()
+    w.filter.restore(r#"{"version":1,"state":{"activeWorkspaceId":"personal"}}"#)?
+    assert w.filter.current(false) == "personal"
+    assert w.filter.picks.len() == 0
+    w.filter.remember("p1")
+    assert w.filter.last() is .Some(pick) && pick == "p1"
+    let saved = w.filter.saved()
+    let fresh = ws_t_installed()
+    fresh.filter.restore(saved)?
+    assert fresh.filter.current(false) == "personal"
+    assert fresh.filter.last() is .Some(pick) && pick == "p1"
+}
+
+test "workspaces store: seeds defaults when the stored workspace list is empty" {
+    let w = Workspaces.new()
+    let c = provide { std.sys.Host } { ws_t_connection([ws_t_project("alpha", "Alpha", "")?])? }
+    assert !w.sync_preferences("{\"workspaces\":[]}", false)
+    assert !w.initialized && w.filter.names.is_empty()
+    assert w.seed_defaults(c, "device-1", 1767225600000i64)
+    assert w.filter.names.len() == 2 && w.save_wanted
+}
+
+test "workspaces store: seeds the default workspaces in a single settings write" {
+    let w = Workspaces.new()
+    let c = provide { std.sys.Host } { ws_t_connection([ws_t_project("alpha", "Alpha", "")?])? }
+    assert w.seed_defaults(c, "device-1", 1767225600000i64)
+    assert w.filter.names.len() == 2
+    assert w.filter.names[0].name == "Work" && w.filter.names[1].name == "Side Hustle"
+    assert w.filter.names[0].icon == "briefcase" && w.filter.names[1].icon == "rocket"
+    assert w.filter.current(false) == w.filter.names[0].id.clone()
+    assert w.save_wanted && w.desired_raw.contains("\"name\":\"Work\"")
+    assert w.desired_raw.contains("\"name\":\"Side Hustle\"")
+    assert !w.save_user
+}
+
+test "workspaces store: files pre-existing projects into the first workspace" {
+    let w = Workspaces.new()
+    let c = provide { std.sys.Host } { ws_t_connection([ws_t_project("alpha", "Alpha", "")?, ws_t_project("beta", "Beta", "")?])? }
+    assert w.seed_defaults(c, "device-1", 1767225600000i64)
+    let primary = w.filter.names[0].id.clone()
+    let _ = w.sync_rows(c)
+    assert w.assignment_for("alpha") == primary && w.assignment_for("beta") == primary
+    assert w.project_count(primary) == 2
+}
+
+test "workspaces store: leaves the synthetic Home project unfiled" {
+    let w = Workspaces.new()
+    let c = provide { std.sys.Host } { ws_t_connection([ws_t_project("__lightcode_home__", "Home", "")?, ws_t_project("alpha", "Alpha", "")?])? }
+    assert w.seed_defaults(c, "device-1", 1767225600000i64)
+    let _ = w.sync_rows(c)
+    assert w.rows.len() == 1 && w.rows[0].id == "alpha"
+    assert w.assignment_for("__lightcode_home__").is_empty()
+    assert w.filing("__lightcode_home__").is_none()
+}
+
+test "workspaces store: is idempotent once workspaces exist" {
+    let w = Workspaces.new()
+    let c = provide { std.sys.Host } { ws_t_connection([ws_t_project("alpha", "Alpha", "")?])? }
+    assert w.seed_defaults(c, "device-1", 1767225600000i64)
+    let before = w.desired_raw.clone()
+    let revision = w.filter.revision
+    assert !w.seed_defaults(c, "device-2", 1767225601000i64)
+    assert w.filter.names.len() == 2 && w.desired_raw == before
+    assert w.filter.revision == revision
+}
+
+test "workspaces store: repairs a stale active id instead of reseeding" {
+    let w = ws_t_installed()
+    w.filter.restore(r#"{"version":1,"state":{"activeWorkspaceId":"gone"}}"#)?
+    let before_ids = w.filter.names[0].id.clone()
+    assert w.repair_active()
+    assert w.filter.active == before_ids
+    assert w.filter.names.len() == 2
+    let c = provide { std.sys.Host } { ws_t_connection([])? }
+    assert !w.seed_defaults(c, "device-1", 1767225600000i64)
+    assert w.filter.names.len() == 2 && w.filter.names[0].id == before_ids
+}
+
+test "workspaces store: defaults to All workspaces and drops stale or single-workspace filters" {
+    let w = ws_t_installed()
+    assert w.filter.current(true).is_empty()
+    assert w.filter.select("personal", true)
+    let saved = w.filter.saved()
+    assert saved.contains("\"compactWorkspaceFilter\":\"personal\"")
+    assert w.filter.select("", true)
+    let saved_all = w.filter.saved()
+    assert saved_all.contains("\"compactWorkspaceFilter\":null")
+    assert w.filter.current(true).is_empty() && w.filter.current(false) == "personal"
+    w.filter.restore(r#"{"version":1,"state":{"activeWorkspaceId":"work","compactWorkspaceFilter":"stale"}}"#)?
+    assert w.filter.current(true).is_empty()
+    assert w.filter.current(false) == "work"
+    assert w.install_list(r#"[{"id":"only","name":"Only","createdAt":"2026-01-01T00:00:00.000Z"}]"#)
+    assert w.filter.select("only", true)
+    assert w.filter.current(true).is_empty()
+}
+
+test "workspaces store: aligns activeWorkspaceId when selecting a specific compact workspace without losing it on All" {
+    let w = ws_t_installed()
+    assert w.filter.select("personal", true)
+    assert w.filter.current(true) == "personal" && w.filter.current(false) == "personal"
+    assert w.filter.select("", true)
+    assert w.filter.current(true).is_empty() && w.filter.current(false) == "personal"
+    let saved = w.filter.saved()
+    assert saved.contains("\"activeWorkspaceId\":\"personal\"")
+    assert saved.contains("\"compactWorkspaceFilter\":null")
+}
+
+test "workspaces store: keeps the update when the persist write is rejected" {
+    let w = Workspaces.new()
+    let source = "{\"workspaces\":$WS_PEOPLE_GROUPS}"
+    assert w.sync_preferences(source, false)
+    assert w.filter.select("personal", true)
+    assert w.filter.current(true) == "personal" && w.filter.current(false) == "personal"
+    let c = provide { std.sys.Host } { ws_t_connection([ws_t_filed("alpha", "Alpha", "work")?])? }
+    let _ = w.sync_rows(c)
+    assert w.create("Client", "ws-client", "2026-02-01T00:00:00.000Z")
+    assert w.filter.current(false) == "ws-client"
+    w.save_failed = true
+    w.save_wanted = false
+    let stale = "{\"workspaces\":[{\"id\":\"work\",\"name\":\"Work\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"icon\":\"briefcase\"}]}"
+    assert !w.sync_preferences(stale, false)
+    assert w.filter.names.len() == 3 && w.filter.current(false) == "ws-client"
+    assert w.filter.select_persisting("personal", true, { _ => .Some("QuotaExceededError") })
+    assert w.filter.compact == "personal" && w.filter.current(true) == "personal"
+    assert w.filter.persist_error == "QuotaExceededError"
+    assert w.filter.select_persisting("work", true, { _ => .None })
+    assert w.filter.compact == "work" && w.filter.persist_error.is_empty()
+}
+
+test "workspaces: assignment commands are fenced, retryable and roll back on failure" {
+    let w = ws_t_installed()
+    let c = provide { std.sys.Host } { ws_t_connection([ws_t_filed("alpha", "Alpha", "work")?])? }
+    let _ = w.sync_rows(c)
+    assert w.assign_project(mut c, "alpha", "personal")
+    let .Some(pending) = w.assignments.pending else { assert false; return }
+    assert pending.request.project_id == "alpha" && pending.request.workspace_id == "personal"
+    assert pending.host_id == "host-1" && pending.epoch == 7
+    assert w.assignments.pending_target("alpha") is .Some(target) && target == "personal"
+    let _ = w.sync_rows(c)
+    assert w.assignment_for("alpha") == "personal"
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "project-command" && request.method == "POST"
+    assert request.path == "/api/projects/command"
+    assert request.body == "{\"kind\":\"set-workspace\",\"projectId\":\"alpha\",\"workspaceId\":\"personal\"}"
+    let moved = ws_t_filed("alpha", "Alpha", "personal")?
+    let response = "{\"projects\":[${moved.raw}]}"
+    assert c.accept(request, 200, response, "")
+    assert w.reconcile(mut c, true)
+    assert w.assignments.applied_count == 1 && w.assignments.last_applied
+    assert w.assignments.applied_project == "alpha" && w.assignments.applied_workspace == "personal"
+    assert !w.assignments.pending_project("alpha")
+    assert w.assignment_for("alpha") == "personal" && w.rows[0].authoritative == "personal"
+    assert c.revision == 1 && c.receipts_idle()
+
+    // A host refusal reverts the optimistic assignment and keeps the exact retry.
+    assert w.assign_project(mut c, "alpha", "work")
+    let .Some(fail_req) = c.take() else { assert false; return }
+    assert c.accept(fail_req, 500, "{\"code\":\"host_error\",\"message\":\"Host refused\"}", "")
+    assert w.reconcile(mut c, true)
+    assert w.assignments.error == "Host refused" && w.assignments.error_kind == "host_error"
+    let .Some(retry) = w.assignments.retry else { assert false; return }
+    assert retry.project_id == "alpha" && retry.workspace_id == "work"
+    assert w.assignment_for("alpha") == "personal"
+    assert w.assignments.retry(mut c)
+    let .Some(retry_req) = c.take() else { assert false; return }
+    assert retry_req.body == "{\"kind\":\"set-workspace\",\"projectId\":\"alpha\",\"workspaceId\":\"work\"}"
+    let back = ws_t_filed("alpha", "Alpha", "work")?
+    assert c.accept(retry_req, 200, "{\"projects\":[${back.raw}]}", "")
+    assert w.reconcile(mut c, true)
+    assert w.assignments.error.is_empty() && w.assignments.retry.is_none()
+    assert w.assignment_for("alpha") == "work" && w.assignments.applied_count == 2
+
+    // Missing permission refuses dispatch without changing the selection.
+    c.scopes = protocol.scope_bit("session:read")
+    assert !w.assign_project(mut c, "alpha", "personal")
+    assert w.assignments.error_kind == "permission_denied" && w.assignments.pending is .None
+    assert c.take().is_none()
+    assert w.assignment_for("alpha") == "work"
+    c.scopes = protocol.ALL_SCOPES
+    assert w.assignments.retry(mut c)
+    let .Some(allowed) = c.take() else { assert false; return }
+    assert c.accept(allowed, 200, response, "")
+    assert w.reconcile(mut c, true) && w.assignment_for("alpha") == "personal"
+}
+
+test "workspaces: stale replies, reconnect retries and host changes stay fenced" {
+    let w = ws_t_installed()
+    let c = provide { std.sys.Host } { ws_t_connection([ws_t_filed("alpha", "Alpha", "work")?])? }
+    let _ = w.sync_rows(c)
+    assert w.assign_project(mut c, "alpha", "personal")
+    c.epoch += 1
+    assert w.reconcile(mut c, true)
+    assert w.assignments.error_kind == "connection_changed"
+    assert w.assignments.pending is .None
+    let .Some(interrupted) = w.assignments.retry else { assert false; return }
+    assert interrupted.workspace_id == "personal"
+    assert !c.receive(7u64, 1u64, false, 200u64, "{\"projects\":[]}", "")
+    assert w.assignments.retry(mut c)
+    let .Some(retry_req) = c.take() else { assert false; return }
+    assert retry_req.epoch == 8 && retry_req.body.contains("\"workspaceId\":\"personal\"")
+    let moved = ws_t_filed("alpha", "Alpha", "personal")?
+    assert c.accept(retry_req, 200, "{\"projects\":[${moved.raw}]}", "")
+    assert w.reconcile(mut c, true) && w.assignment_for("alpha") == "personal"
+
+    // A newer project event after dispatch outranks the acknowledgement.
+    assert w.assign_project(mut c, "alpha", "work")
+    let .Some(stale_req) = c.take() else { assert false; return }
+    let event = "{\"type\":\"remote-projects-changed\",\"projects\":[${moved.raw}]}"
+    assert c.apply(std.json.Cursor.new(event), 9u64)?
+    assert c.project_seq == 9
+    assert c.accept(stale_req, 200, "{\"projects\":[${moved.raw}]}", "")
+    assert w.reconcile(mut c, true)
+    assert w.assignments.last_stale && !w.assignments.last_applied && w.assignments.stale_rejected == 1
+    assert w.assignment_for("alpha") == "personal"
+
+    // Re-pairing to another host drops the pending call, retry and local filings.
+    assert w.assign_project(mut c, "alpha", "work")
+    let .Some(host_req) = c.take() else { assert false; return }
+    let generation = w.assignments.generation
+    c.host_id = "host-2"
+    assert w.reconcile(mut c, true)
+    assert w.assignments.host_id == "host-2" && w.assignments.generation == generation + 1
+    assert w.assignments.pending is .None && w.assignments.retry is .None && w.assignments.error.is_empty()
+    assert w.filings.is_empty()
+    assert c.accept(host_req, 200, "{\"projects\":[${moved.raw}]}", "")
+    assert !w.assignments.retry(mut c)
+}
+
+test "workspaces: mirrored projects file locally without a host command" {
+    let w = ws_t_installed()
+    let mirrored = ws_t_project("mirror", "Mirror", ",\"remoteServerId\":\"desktop-1\",\"remoteId\":\"rp-1\"")?
+    let c = provide { std.sys.Host } { ws_t_connection([mirrored])? }
+    let _ = w.sync_rows(c)
+    assert w.assign_project(mut c, "mirror", "personal")
+    assert w.assignments.pending is .None && c.take().is_none()
+    let _ = w.sync_rows(c)
+    assert w.assignment_for("mirror") == "personal"
+}
+
+test "workspaces: device preference carries the list through field projection and transactions" {
+    assert device_field("workspaces")
+    let raw = "{\"workspaces\":[{\"id\":\"w1\",\"name\":\"Work\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"icon\":\"briefcase\"}],\"privacy\":true}"
+    let safe = device_fields(raw)?
+    assert safe.contains("\"workspaces\"") && !safe.contains("privacy")
+    let change = "{\"key\":\"workspaces\",\"base\":\"[]\",\"patch\":{\"workspaces\":[{\"id\":\"w1\",\"name\":\"Work\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"icon\":\"briefcase\"}]}}"
+    let snapshot = "{\"settings\":{\"workspaces\":[]},\"authorityId\":\"host\",\"revisions\":{}}"
+    let command = device_transaction(change, snapshot)?
+    assert command.contains("\"field\":\"workspaces\"") && command.contains("\"operation\":\"set\"")
+    let p = Preferences {}
+    assert p.accept_local(raw)
+    assert p.local.contains("\"workspaces\"")
+}
+
+test "workspaces: property loops preserve unique ids, a live active id and moved projects" {
+    for seed in 0..8u64 {
+        let w = Workspaces.new()
+        let c = provide { std.sys.Host } { ws_t_connection([ws_t_filed("p1", "P1", "")?, ws_t_filed("p2", "P2", "")?])? }
+        assert w.create("First", "first", "2026-01-01T00:00:00.000Z")
+        let index = 1u64
+        for step in 0..10u64 {
+            if (seed + step) % 3u64 == 0 {
+                index += 1
+                let id = "ws-$index"
+                assert w.create("Group $index", id, "2026-01-01T00:00:00.000Z")
+                assert w.filter.ids.len() == w.filter.names.len()
+            } else if (seed + step) % 3u64 == 1 && w.filter.names.len() > 1 {
+                let victim = w.filter.names[w.filter.names.len() - 1].id.clone()
+                let outcome = w.delete(mut c, victim)
+                let .Some(result) = outcome else { assert false; return }
+                assert !w.filter.ids.contains(victim)
+                assert w.filter.names.len() == w.filter.ids.len()
+            } else if w.filter.names.len() > 0 {
+                let target = w.filter.names[0].id.clone()
+                assert w.filter.select(target, false)
+                assert !w.filter.current(false).is_empty()
+            }
+            assert w.filter.names.len() >= 1
+            let active = w.filter.current(false)
+            assert !active.is_empty() && w.filter.ids.contains(active.to_owned())
+        }
+    }
+}
+
+test "workspace window restores an older v1 file, preserves compact independence and refuses a future record" {
+    let source=r#"{"version":1,"state":{"activeWorkspaceId":"personal"}}"#
+    let w=Workspaces.new()
+    assert w.restore_window(source)
+    assert !w.restore_window(r#"{"version":1,"state":{"activeWorkspaceId":"work"}}"#)
+    assert w.sync_preferences("{\"workspaces\":$WS_PEOPLE_GROUPS}",false)
+    assert w.filter.current(false)=="personal" && w.filter.current(true).is_empty()
+    assert w.filter.select("work",true)
+    assert w.filter.select("personal",false)
+    w.filter.remember("unavailable")
+    let next=w.window_snapshot()
+    assert !next.is_empty() && w.window_snapshot().is_empty()
+    let fresh=Workspaces.new()
+    assert fresh.restore_window(next) && fresh.sync_preferences("{\"workspaces\":$WS_PEOPLE_GROUPS}",false)
+    assert fresh.filter.current(false)=="personal" && fresh.filter.current(true)=="work"
+    assert fresh.filter.last() is .Some(id) && id=="unavailable"
+    let other=Workspaces.new()
+    assert !other.restore_window(r#"{"version":2,"state":{"activeWorkspaceId":"work"}}"#)
+    assert other.sync_preferences("{\"workspaces\":$WS_PEOPLE_GROUPS}",false)
+    assert other.filter.select("personal",false)
+    assert !other.window_changed() && other.window_snapshot().is_empty()
+}
+
+test "workspace targets follow the selected filing, preserve all-projects and reject remembered removals" {
+    let a=ws_t_filed("a","One","work")?
+    let b=ws_t_filed("b","Two","personal")?
+    let common=ws_t_project("shared","Common","")?
+    let c=provide {std.sys.Host} {ws_t_connection([a,b,common])?}
+    let w=ws_t_installed()
+    let _=w.sync_rows(c)
+    assert w.filter.select("work",false)
+    assert w.visible_project("a",false) && w.visible_project("shared",false) && !w.visible_project("b",false)
+    assert w.visible_project("b",true)
+    assert w.draft_project(c,"b",false)=="a"
+    w.filter.remember("shared")
+    assert w.draft_project(c,"a",false)=="shared"
+    assert w.follow_project("b") && w.draft_project(c,"a",false)=="b"
+    assert w.filter.select("work",false)
+    c.workspace.projects.retain {p=>p.id!="shared"}
+    c.project_seq+=1
+    assert w.reconcile(mut c,false)
+    assert w.draft_project(c,"shared",false)=="a"
+    let home=thread(std.json.Cursor.new(r#"{"id":"h","projectId":"__lightcode_home__","workspaceId":"personal"}"#))?
+    assert !w.thread_visible(home,false) && w.thread_visible(home,true)
+}
+
+test "a replacement endpoint with identical host and receipt ids cannot lose its own queued command" {
+    let w=ws_t_installed()
+    let project=ws_t_filed("a","Example","work")?
+    let c=provide {std.sys.Host} {ws_t_connection([project.clone()])?}
+    c.endpoint="https://first.example.test"
+    let _=w.reconcile(mut c,true)
+    assert w.assign_project(mut c,"a","personal")
+    let .Some(first)=w.assignments.pending else {assert false;return}
+    let old_id=first.token
+    let other=provide {std.sys.Host} {ws_t_connection([project.clone()])?}
+    other.endpoint="https://second.example.test"
+    let body=protocol.workspace_project_body("a","work")?
+    let id=other.request_json("project-command",Command {body:body.clone()})?
+    assert id==old_id
+    assert w.reconcile(mut other,true)
+    assert w.assignments_idle() && w.assignment_for("a")=="work"
+    let .Some(request)=other.take() else {assert false;return}
+    assert request.body==body
+    assert other.accept(request,403,"{}","")
+    assert other.receipt(id).is_some()
+}
+
+test "bounded workspace receipts preserve siblings and never resurrect rows or cross a newer event" {
+    let w = ws_t_installed()
+    let alpha = ws_t_filed("alpha", "Alpha", "work")?
+    let beta = ws_t_filed("beta", "Beta", "work")?
+    let c = provide { std.sys.Host } { ws_t_connection([alpha.clone(),beta.clone()])? }
+    let _ = w.sync_rows(c)
+    assert w.assign_project(mut c, "alpha", "personal")
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.command == "workspace-device-1-7-1"
+    let moved = ws_t_filed("alpha", "Alpha", "personal")?
+    assert c.accept(first, 200, "{\"ok\":true,\"project\":${moved.raw}}", "")
+    assert w.reconcile(mut c, true)
+    assert w.assignments.last_applied && w.assignments.error.is_empty()
+    assert c.workspace.projects.len() == 2 && c.workspace.projects[1].raw==beta.raw
+    assert w.assignment_for("alpha") == "personal"
+    assert w.assign_project(mut c, "alpha", "work")
+    let .Some(other) = c.take() else { assert false; return }
+    assert first.command != other.command
+    assert c.accept(other, 200, "{\"ok\":true,\"project\":${beta.raw}}", "")
+    assert w.reconcile(mut c, true)
+    assert w.assignments.error_kind=="invalid_response" && !w.assignments.last_applied
+    assert w.assignment_for("alpha") == "personal" && w.assignments.retry(mut c)
+    let .Some(stale) = c.take() else { assert false; return }
+    assert c.apply(std.json.Cursor.new("{\"type\":\"remote-projects-changed\",\"projects\":[${beta.raw}]}"),9u64)?
+    assert c.accept(stale, 200, "{\"ok\":true,\"project\":${alpha.raw}}", "")
+    assert w.reconcile(mut c, true) && w.assignments.last_stale && c.receipts_idle()
+    assert c.workspace.projects.len()==1 && c.workspace.projects[0].id=="beta"
+}
+
+test "workspace filtering refreshes after a same-cursor snapshot arrives outside Settings" {
+    let c = provide {std.sys.Host} {ws_t_connection([])?}
+    let w=ws_t_installed()
+    let _=w.reconcile(mut c,false)
+    assert w.rows.is_empty()
+    let t=thread(std.json.Cursor.new(r#"{"id":"test","projectId":"a","title":"Personal task"}"#))?
+    let a=ws_t_filed("a","Alpha","personal")?
+    assert c.apply(std.json.Cursor.new("{\"type\":\"remote-projects-changed\",\"projects\":[${a.raw}]}"),0u64)?
+    assert w.reconcile(mut c,false) && w.rows.len()==1
+    assert !w.thread_visible(t,false) && w.thread_visible(t,true)
+    assert w.filter.select("personal",false) && w.thread_visible(t,false)
+    let moved=ws_t_filed("a","Alpha","work")?
+    assert c.apply(std.json.Cursor.new("{\"type\":\"remote-projects-changed\",\"projects\":[${moved.raw}]}"),0u64)?
+    assert w.reconcile(mut c,false) && !w.thread_visible(t,false)
+    assert w.filter.select("work",false) && w.thread_visible(t,false)
+}

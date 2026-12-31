@@ -1,0 +1,332 @@
+namespace protocol
+
+priv fn mcc_kind(row: std.json.Cursor) -> Option<std.json.Kind> {
+    let kind: Option<std.json.Kind> = try row.kind()
+    kind
+}
+
+priv fn mcc_is_object(row: std.json.Cursor) -> bool {
+    mcc_kind(row) is .Some(.Object)
+}
+
+priv fn mcc_is_array(row: std.json.Cursor) -> bool {
+    mcc_kind(row) is .Some(.Array)
+}
+
+/// Localized effort label for a host-declared effort id.
+pub fn model_choice_effort_label(value: str) -> str {
+    let key = crew_policy_effort_canonical(value)
+    match key {
+        "auto" => "Auto"
+        "none" => "None"
+        "minimal" => "Minimal"
+        "low" => "Low"
+        "medium" => "Medium"
+        "high" => "High"
+        "xhigh" => "Extra High"
+        "max" => "Max"
+        "" => value.clone()
+        _ => {
+            if value.is_empty() { return "" }
+            let first = value[0..1].clone()
+            let rest = value[1..value.len()].clone()
+            "${std.text.upper(first)}$rest"
+        }
+    }
+}
+
+/// Read an optional string field from a capability or config document.
+pub fn model_choice_capability_string(raw: str, key: str) -> Option<str> {
+    let row = std.json.Cursor.new(raw)
+    let value = row.opt_str(key) catch { std.json.Bad { .. } => return .None }
+    value
+}
+
+pub fn model_choice_thinking_supported(caps_json: str, model: str) -> bool {
+    let caps = std.json.Cursor.new(caps_json)
+    let present = caps.opt_field("thinkingModels") catch { std.json.Bad { .. } => return false }
+    let .Some(list) = present else { return false }
+    let values: Option<Vec<str>> = try list.decode<Vec<str>>()
+    match values {
+        .Some(items) => items.contains(model),
+        .None => false
+    }
+}
+
+pub fn model_choice_workflow_supported(caps_json: str, model: str) -> bool {
+    let caps = std.json.Cursor.new(caps_json)
+    let present = caps.opt_field("workflowModels") catch { std.json.Bad { .. } => return false }
+    let .Some(list) = present else { return false }
+    let values: Option<Vec<str>> = try list.decode<Vec<str>>()
+    match values {
+        .Some(items) => items.contains(model),
+        .None => false
+    }
+}
+
+pub fn model_choice_workflow_label(caps_json: str) -> str {
+    let caps = std.json.Cursor.new(caps_json)
+    let label = caps.str_or("workflowLabel", "") catch { std.json.Bad { .. } => return "Workflows" }
+    if label.is_empty() { return "Workflows" }
+    move label
+}
+
+pub fn model_choice_has_family_relation(caps_json: str) -> bool {
+    let caps = std.json.Cursor.new(caps_json)
+    let present = caps.opt_field("modelFamilies") catch { std.json.Bad { .. } => return false }
+    let .Some(rows) = present else { return false }
+    if !mcc_is_array(rows) { return false }
+    let first = rows.next_elem() catch { std.json.Bad { .. } => return false }
+    first.is_some()
+}
+
+/// Whether a context-size change on this surface needs a confirmation and
+/// whether the declared consequence is stopping running subagents. Only a
+/// started session whose provider declares reload behavior confirms.
+pub fn model_choice_context_reload(caps_json: str, session_started: bool) -> ModelChoiceContextReload {
+    if !session_started { return ModelChoiceContextReload {} }
+    let caps = std.json.Cursor.new(caps_json)
+    let reloads = caps.bool_or("contextSizeChangeReloadsSession", false) catch { std.json.Bad { .. } => false }
+    if !reloads { return ModelChoiceContextReload {} }
+    let stops = caps.bool_or("contextSizeReloadStopsSubagents", false) catch { std.json.Bad { .. } => false }
+    ModelChoiceContextReload { confirm: true, stops_subagents: stops }
+}
+
+pub fn model_choice_usable_fast(caps_json: str, model: str) -> bool {
+    crew_policy_capability_usable_fast(caps_json, model) catch { std.json.Bad { .. } => false }
+}
+
+/// Model ids and raw JSON entries in host declaration order. Keeping the raw
+/// entry preserves optional descriptions when a filtered catalog is rebuilt.
+priv struct MccModelEntry {
+    id: str
+    raw: str
+}
+
+priv fn mcc_raw_strict(row: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed } {
+    let bytes = row.raw()?
+    std.text.from_utf8_slice(bytes)?
+}
+
+priv fn mcc_raw(row: std.json.Cursor) -> str {
+    let value: Option<str> = try mcc_raw_strict(row)
+    value ?? ""
+}
+
+priv fn mcc_resolve_effort(caps_json: str, model: str, preferred: Option<str>) -> str {
+    let value: Option<str> = try crew_policy_capability_resolve_effort(caps_json, model, preferred)
+    match value {
+        .Some(found) => found,
+        .None => ""
+    }
+}
+
+priv fn mcc_model_entries(caps_json: str) -> Vec<MccModelEntry> {
+    let entries: Vec<MccModelEntry> = []
+    let caps = std.json.Cursor.new(caps_json)
+    if !mcc_is_object(caps) { return move entries }
+    let present = caps.opt_field("models") catch { std.json.Bad { .. } => return move entries }
+    let .Some(list) = present else { return move entries }
+    if !mcc_is_array(list) { return move entries }
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => return move entries }
+        let .Some(item) = next else { break }
+        let kind = mcc_kind(item)
+        let id = ""
+        if kind is .Some(.Str) { id = item.as_str() catch { std.json.Bad { .. } => return move entries } }
+        else if kind is .Some(.Object) { id = item.str_or("id", "") catch { std.json.Bad { .. } => return move entries } }
+        if id.is_empty() { continue }
+        if entries.len() >= 8192 { break }
+        entries.push(MccModelEntry { id: move id, raw: mcc_raw(item) })
+    }
+    move entries
+}
+
+priv fn mcc_entries_json(entries: Vec<MccModelEntry>) -> str {
+    let out = "["
+    for entry in entries {
+        if out.len() > 1 { out.push(",") }
+        out.push(entry.raw)
+    }
+    out.push("]")
+    move out
+}
+
+priv fn mcc_default_hidden(caps_json: str) -> Vec<str> {
+    let caps = std.json.Cursor.new(caps_json)
+    let present = caps.opt_field("defaultHiddenModels") catch { std.json.Bad { .. } => return [] }
+    let .Some(list) = present else { return [] }
+    let values: Option<Vec<str>> = try list.decode<Vec<str>>()
+    values ?? []
+}
+
+/// Remove hidden ids, or provider-declared defaults when no explicit list is
+/// supplied. The unfiltered document is returned when nothing is hidden.
+pub fn model_choice_filter_hidden_models(caps_json: str, hidden: Option<Vec<str>>) -> str {
+    let ids: Vec<str> = match hidden {
+        .Some(list) => list,
+        .None => mcc_default_hidden(caps_json)
+    }
+    if ids.is_empty() { return caps_json.clone() }
+    let kept: Vec<MccModelEntry> = []
+    for entry in mcc_model_entries(caps_json) {
+        if !ids.contains(entry.id) { kept.push(entry.clone()) }
+    }
+    model_choice_json_set(caps_json, "models", mcc_entries_json(kept))
+}
+
+/// Re-admit the running model in source order when hidden filtering removed
+/// it; models the source no longer advertises stay absent.
+pub fn model_choice_with_model_visible(filtered_json: str, source_json: str, model: str) -> str {
+    if model.is_empty() { return filtered_json.clone() }
+    let filtered_entries = mcc_model_entries(filtered_json)
+    let present = for i in 0..filtered_entries.len() {
+        if filtered_entries[i].id == model { break true }
+    } else { false }
+    if present { return filtered_json.clone() }
+    let source_entries = mcc_model_entries(source_json)
+    let found = for i in 0..source_entries.len() {
+        if source_entries[i].id == model { break true }
+    } else { false }
+    if !found { return filtered_json.clone() }
+    let out: Vec<MccModelEntry> = []
+    for entry in source_entries {
+        let keep = entry.id == model
+        let visible_match = for i in 0..filtered_entries.len() {
+            if filtered_entries[i].id == entry.id { break true }
+        } else { false }
+        if keep || visible_match { out.push(entry.clone()) }
+    }
+    model_choice_json_set(filtered_json, "models", mcc_entries_json(out))
+}
+
+priv fn mcc_model_contexts(caps_json: str, model: str) -> Option<Vec<str>> {
+    let caps = std.json.Cursor.new(caps_json)
+    let present = caps.opt_field("modelContextSizes") catch { std.json.Bad { .. } => return .None }
+    let .Some(map) = present else { return .None }
+    if !mcc_is_object(map) { return .None }
+    let entry = map.opt_field(model) catch { std.json.Bad { .. } => return .None }
+    let .Some(list) = entry else { return .None }
+    let values: Option<Vec<str>> = try list.decode<Vec<str>>()
+    match values {
+        .Some(items) => .Some(items),
+        .None => .None
+    }
+}
+
+/// Resolve one config patch for a model switch: valid effort or the model's
+/// declared default, shared/first/default context, usable Fast or off, and
+/// whether the destination model supports thinking.
+pub fn model_choice_patch_config_for_model_change(caps_json: str, model: str, current: ModelChoiceCurrentConfig, provider: ModelChoiceProviderSpec) -> ModelChoiceConfigPatch {
+    let effort = mcc_resolve_effort(caps_json, model, current.effort)
+    let context_list: Option<Vec<str>> = mcc_model_contexts(caps_json, model)
+    let next_context = ""
+    match context_list {
+        .Some(ids) => {
+            let inherited: Option<str> = .None
+            if current.context_size is .Some(value) && !value.is_empty() && ids.contains(value) {
+                inherited = .Some(value.clone())
+            }
+            if inherited is .Some(value) { next_context = value.clone() }
+            else if ids.len() > 0 { next_context = ids[0].clone() }
+            else { next_context = "" }
+        }
+        .None => {
+            next_context = model_choice_capability_string(caps_json, "defaultContextSize") ?? ""
+        }
+    }
+    let fast = if model_choice_usable_fast(caps_json, model) {
+        match current.fast {
+            .Some(value) => value,
+            .None => provider.default_fast_enabled
+        }
+    } else { false }
+    let thinking = model_choice_thinking_supported(caps_json, model)
+    let patch = ModelChoiceConfigPatch {
+        model: .Some(model.clone()),
+        effort: .Some(move effort),
+        context_size: .Some(move next_context),
+        fast: .Some(fast),
+        thinking: .Some(thinking)
+    }
+    if current.normalized_approval_policy is .Some(value) {
+        let unchanged = current.approval_policy is .Some(previous) && previous == value
+        if !unchanged {
+            patch.approval_policy = .Some(value.clone())
+        }
+    }
+    move patch
+}
+
+/// Resolve a picked model's config patch using saved preferences, bracketed
+/// hints and explicit overrides. Bracketed thinking is honored only on a
+/// thinking-capable model; a model without workflow support clears a stale
+/// workflow request.
+pub fn model_choice_patch_config_for_picked(caps_json: str, picked: ModelChoicePicked, preference: Option<ModelChoicePreference>, fallback: ModelChoiceFallback, overrides: Option<ModelChoiceOverrides>, provider: ModelChoiceProviderSpec) -> ModelChoiceConfigPatch {
+    let override_effort: Option<str> = .None
+    let override_context: Option<str> = .None
+    let override_fast: Option<bool> = .None
+    if overrides is .Some(o) {
+        override_effort = o.effort.clone()
+        override_context = o.context_size.clone()
+        override_fast = o.fast
+    }
+    let pref_effort: Option<str> = .None
+    let pref_fast: Option<bool> = .None
+    if preference is .Some(p) {
+        pref_effort = p.effort.clone()
+        pref_fast = p.fast
+    }
+    let effort: Option<str> = .None
+    if override_effort is .Some(value) { effort = .Some(value.clone()) }
+    else if pref_effort is .Some(value) { effort = .Some(value.clone()) }
+    else if picked.effort is .Some(value) { effort = .Some(value.clone()) }
+    else if fallback.effort is .Some(value) { effort = .Some(value.clone()) }
+    let context = ""
+    if override_context is .Some(value) && !value.is_empty() { context = value.clone() }
+    else if picked.context_size is .Some(value) && !value.is_empty() { context = value.clone() }
+    else if fallback.context_size is .Some(value) && !value.is_empty() { context = value.clone() }
+    let fast: Option<bool> = .None
+    if override_fast is .Some(value) { fast = .Some(value) }
+    else if pref_fast is .Some(value) { fast = .Some(value) }
+    else if picked.fast is .Some(value) { fast = .Some(value) }
+    else if fallback.fast is .Some(value) { fast = .Some(value) }
+    let current = ModelChoiceCurrentConfig {
+        effort,
+        context_size: if context.is_empty() { .None } else { .Some(move context) },
+        fast,
+        approval_policy: fallback.approval_policy.clone(),
+        normalized_approval_policy: fallback.normalized_approval_policy.clone()
+    }
+    let patch = model_choice_patch_config_for_model_change(caps_json, picked.model, current, provider)
+    if picked.thinking is .Some(value) {
+        let supported = model_choice_thinking_supported(caps_json, picked.model) && value
+        patch.thinking = .Some(supported)
+    }
+    if fallback.workflows == .Some(true) && !model_choice_workflow_supported(caps_json, picked.model) {
+        patch.workflows = .Some(false)
+    }
+    move patch
+}
+
+/// Resolve one model-selection edit through the shared family helper, then
+/// clear a stale config-bound Fast carrier when the target has no usable Fast.
+pub fn model_choice_resolve_selection_edit(caps_json: str, config: ModelChoiceConfig, edit: CrewPolicyFamilyEdit) -> Option<ModelChoiceConfigPatch> {
+    let family_config = CrewPolicyFamilyConfig {
+        model: if config.model.is_empty() { .None } else { .Some(config.model.clone()) },
+        effort: config.effort.clone(),
+        fast: config.fast,
+        thinking: config.thinking,
+        context_size: config.context_size.clone()
+    }
+    let applied = crew_policy_apply_family_edit(caps_json, .Some(family_config), edit)
+    let .Some(patch) = applied else { return .None }
+    let result = ModelChoiceConfigPatch {
+        model: patch.model.clone(), effort: patch.effort.clone(), fast: patch.fast
+    }
+    if patch.model is .Some(target_model) && patch.fast is .None && config.fast == .Some(true) &&
+        !model_choice_usable_fast(caps_json, target_model) {
+        result.fast = .Some(false)
+    }
+    .Some(move result)
+}

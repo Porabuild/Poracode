@@ -1,0 +1,413 @@
+/// Cross-host thread read wire contracts: scoped route paths, registration
+/// bodies, bounded history/conversation response parsing and typed failures.
+///
+/// Pages are parsed independently of any transport so the authoritative host
+/// response is validated before a single byte is projected for display. A
+/// conversation page is fenced to user/assistant top-level items; a history
+/// snapshot stays fenced to the requested source thread.
+namespace protocol
+
+pub const MENTION_BRIDGE_READS: str = "bounded-v1"
+pub const MENTION_BRIDGE_WIRE_MAX_BYTES: u64 = 33554432
+pub const MENTION_BRIDGE_DECODE_MAX_BYTES: u64 = 67108864
+pub const MENTION_BRIDGE_HISTORY_TIMELINE_ENTRIES: u64 = 100
+pub const MENTION_BRIDGE_HISTORY_COMPLETED_TURNS_LIMIT: u64 = 200
+pub const MENTION_BRIDGE_HISTORY_PROJECTION: str = "details-v1"
+pub const MENTION_BRIDGE_HISTORY_DEFER_BODIES: str = "file_change"
+pub const MENTION_BRIDGE_CONVERSATION_DEFAULT_LIMIT: u64 = 30
+pub const MENTION_BRIDGE_CONVERSATION_REQUEST_MAX_LIMIT: u64 = 100
+pub const MENTION_BRIDGE_CONVERSATION_MAX_PAGE_LIMIT: u64 = 500
+pub const MENTION_BRIDGE_PROBE_LIMIT: u64 = 1
+pub const MENTION_BRIDGE_DEFAULT_MAX_CHARS: u64 = 2000
+pub const MENTION_BRIDGE_MAX_CHARS_MIN: u64 = 500
+pub const MENTION_BRIDGE_MAX_CHARS_MAX: u64 = 10000
+pub const MENTION_BRIDGE_SAFE_INTEGER_MAX: u64 = 9007199254740991
+
+pub const MENTION_BRIDGE_ERROR_BOUNDED: str = "bounded_read_protocol_error"
+pub const MENTION_BRIDGE_ERROR_UNSUPPORTED_CONVERSATION: str = "thread_conversation_reads_unsupported"
+pub const MENTION_BRIDGE_ERROR_HOST_IDENTITY: str = "host_identity_mismatch"
+pub const MENTION_BRIDGE_ERROR_CANCELLED: str = "cancelled"
+pub const MENTION_BRIDGE_ERROR_TIMEOUT: str = "timeout"
+pub const MENTION_BRIDGE_ERROR_INVALID_RESPONSE: str = "invalid_response"
+pub const MENTION_BRIDGE_STATUS_CANCELLED: u64 = 499
+
+pub const MENTION_BRIDGE_MSG_SOURCE_IDENTITY_MISMATCH: str = "Source host identity does not match the paired host."
+pub const MENTION_BRIDGE_MSG_SOURCE_IDENTITY_UNAVAILABLE: str = "Source host identity is unavailable."
+pub const MENTION_BRIDGE_MSG_RELAY_DIFFERENT_SOURCE: str = "Relay registration returned a different source."
+pub const MENTION_BRIDGE_MSG_HOST_NOT_CONNECTED: str = "The thread's host is not connected."
+pub const MENTION_BRIDGE_MSG_HISTORY_DIFFERENT_THREAD: str = "The host returned history for a different thread."
+pub const MENTION_BRIDGE_MSG_INVALID_CONVERSATION: str = "The host returned an invalid conversation page."
+pub const MENTION_BRIDGE_MSG_CONVERSATION_UNSUPPORTED: str = "The host does not support bounded conversation reads."
+
+/// Typed cross-host failure preserving protocol code, HTTP status, localized
+/// message id and bounded-read violation without transport details.
+pub struct MentionBridgeError {
+    pub code: str = ""
+    pub status: u64 = 0
+    pub message: str = ""
+    pub msgid: str = ""
+    pub violation: str = ""
+    pub remote: bool = false
+    pub transport: bool = false
+}
+
+/// A non-remote failure such as an offline connection.
+pub fn mention_bridge_error_plain(message: str) -> MentionBridgeError {
+    MentionBridgeError { message: message.clone(), msgid: message.clone() }
+}
+
+/// A remote client error. `transport` records an unresolved transport cause;
+/// callers still apply the answered-status rule first.
+pub fn mention_bridge_error_remote(code: str, status: u64, message: str, transport: bool) -> MentionBridgeError {
+    MentionBridgeError {
+        code: code.clone(), status, message: message.clone(), msgid: message.clone(),
+        remote: true, transport
+    }
+}
+
+/// The 409 source-identity refusal shared by registration and history reads.
+pub fn mention_bridge_error_host_identity(msgid: str) -> MentionBridgeError {
+    MentionBridgeError {
+        code: MENTION_BRIDGE_ERROR_HOST_IDENTITY.clone(), status: 409,
+        message: msgid.clone(), msgid: msgid.clone(), remote: true
+    }
+}
+
+/// A bounded-read protocol violation from the host response parser.
+pub fn mention_bridge_error_bounded(violation: str, message: str, msgid: str) -> MentionBridgeError {
+    MentionBridgeError {
+        code: MENTION_BRIDGE_ERROR_BOUNDED.clone(), status: 500,
+        message: message.clone(), msgid: msgid.clone(), violation: violation.clone(), remote: true
+    }
+}
+
+/// The exact protocol error the client raises when history belongs to another thread.
+pub fn mention_bridge_error_history_thread_mismatch() -> MentionBridgeError {
+    mention_bridge_error_bounded(
+        "bounded_response_invalid",
+        MENTION_BRIDGE_MSG_HISTORY_DIFFERENT_THREAD.clone(),
+        MENTION_BRIDGE_MSG_HISTORY_DIFFERENT_THREAD.clone()
+    )
+}
+
+/// The exact protocol error for an invalid conversation page.
+pub fn mention_bridge_error_invalid_conversation() -> MentionBridgeError {
+    mention_bridge_error_bounded(
+        "bounded_response_invalid",
+        MENTION_BRIDGE_MSG_INVALID_CONVERSATION.clone(),
+        MENTION_BRIDGE_MSG_INVALID_CONVERSATION.clone()
+    )
+}
+
+/// One projected runtime item read from a bounded host page. `payload` and
+/// `streams` keep the host JSON text; consumers never invent missing content.
+pub struct MentionBridgeRuntimeItem {
+    pub id: str = ""
+    pub kind: str = ""
+    pub state: str = ""
+    pub has_parent_item_id: bool = false
+    pub parent_item_id: str = ""
+    pub payload: str = ""
+    pub streams: str = "{}"
+}
+
+/// Thread header of a bounded history snapshot.
+pub struct MentionBridgeSnapshotThread {
+    pub id: str = ""
+    pub project_id: str = ""
+    pub title: str = ""
+    pub provider: str = ""
+    pub worktree_branch: str = ""
+    pub presentation: str = ""
+    pub raw: str = ""
+}
+
+/// One validated bounded history snapshot.
+pub struct MentionBridgeHistoryPage {
+    pub thread: MentionBridgeSnapshotThread = MentionBridgeSnapshotThread {}
+    pub items: Vec<MentionBridgeRuntimeItem> = []
+    pub terminal_scrollback: str = ""
+    pub runtime_notice: bool = false
+    pub bounded: bool = false
+}
+
+/// History parse result: either a page or a typed bounded-read failure.
+pub struct MentionBridgeHistoryResult {
+    pub ok: bool = false
+    pub page: MentionBridgeHistoryPage = MentionBridgeHistoryPage {}
+    pub error: MentionBridgeError = MentionBridgeError {}
+}
+
+/// One validated conversation page. `has_next` mirrors a non-null host cursor.
+pub struct MentionBridgeConversationPage {
+    pub items: Vec<MentionBridgeRuntimeItem> = []
+    pub has_next: bool = false
+    pub next_cursor: u64 = 0
+    pub reads: str = ""
+}
+
+/// Conversation parse result: either a page or a typed bounded-read failure.
+pub struct MentionBridgeConversationResult {
+    pub ok: bool = false
+    pub page: MentionBridgeConversationPage = MentionBridgeConversationPage {}
+    pub error: MentionBridgeError = MentionBridgeError {}
+}
+
+/// Validated relay-registration response.
+pub struct MentionBridgeRegistrationResponse {
+    pub reference: str = ""
+}
+
+/// Bounded history request path used for mention snapshots. Query order
+/// mirrors the desktop client contract for one tracked thread.
+pub fn mention_bridge_history_path(thread_id: str, notices_capable: bool) -> Option<str> {
+    if thread_id.is_empty() { return .None }
+    let path = "/api/threads/${encode_param(thread_id)}/history?projection=${MENTION_BRIDGE_HISTORY_PROJECTION}&deferBodies=${MENTION_BRIDGE_HISTORY_DEFER_BODIES}&reads=${MENTION_BRIDGE_READS}&runtimePage=1&completedTurnsLimit=${MENTION_BRIDGE_HISTORY_COMPLETED_TURNS_LIMIT}&targetTimelineEntryCount=${MENTION_BRIDGE_HISTORY_TIMELINE_ENTRIES}"
+    if notices_capable { path.push("&notices=v1") }
+    path.push("&maxBytes=${MENTION_BRIDGE_WIRE_MAX_BYTES}&maxDecodeBytes=${MENTION_BRIDGE_DECODE_MAX_BYTES}")
+    .Some(move path)
+}
+
+/// Bounded conversation page path. A continuation carries `beforePosition`
+/// and is always negotiated by the caller before reading the page.
+pub fn mention_bridge_conversation_path(thread_id: str, limit: u64,
+    has_before: bool, before: u64) -> Option<str> {
+    if thread_id.is_empty() || limit == 0 ||
+        limit > MENTION_BRIDGE_CONVERSATION_MAX_PAGE_LIMIT { return .None }
+    let path = "/api/threads/${encode_param(thread_id)}/history/conversation?reads=${MENTION_BRIDGE_READS}&limit=$limit"
+    if has_before { path.push("&beforePosition=$before") }
+    path.push("&maxBytes=${MENTION_BRIDGE_WIRE_MAX_BYTES}&maxDecodeBytes=${MENTION_BRIDGE_DECODE_MAX_BYTES}")
+    .Some(move path)
+}
+
+/// Canonical managed relay registration body. Identifiers stay host-scoped;
+/// the TTL never exceeds the one-hour maximum.
+pub fn mention_bridge_relay_registration_body(target_thread_id: str, source_host_id: str,
+    source_thread_id: str, grant_id: str, responder: str) -> Option<str> {
+    if target_thread_id.is_empty() || source_host_id.is_empty() || source_thread_id.is_empty() ||
+        !mention_bridge_uuid_v4(grant_id) ||
+        (responder != "managed" && responder != "relay") { return .None }
+    if target_thread_id.len() > 512 || source_host_id.len() > 256 ||
+        source_thread_id.len() > 512 { return .None }
+    let body = "{\"targetThreadId\":${std.json.encode(target_thread_id)},\"sourceHostId\":${std.json.encode(source_host_id)},\"sourceThreadId\":${std.json.encode(source_thread_id)},\"grantId\":${std.json.encode(grant_id)},\"responder\":${std.json.encode(responder)},\"ttlMs\":${MENTION_BRIDGE_READ_RELAY_MAX_TTL_MS}}"
+    .Some(move body)
+}
+
+/// Parse one strict relay-registration response `{ok:true, reference}`.
+pub fn mention_bridge_relay_registration_parse(text: str) -> Option<MentionBridgeRegistrationResponse> {
+    let parsed: Option<MentionBridgeRegistrationResponse> = try mbw_parse_registration(text)
+    parsed
+}
+
+priv fn mbw_parse_registration(text: str) -> MentionBridgeRegistrationResponse
+    fails { std.json.Bad, Rejection } {
+    if text.len() > MENTION_BRIDGE_WIRE_MAX_BYTES { fail .Limit }
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let walk = std.json.Cursor.new(text)
+    let count = 0u64
+    let ok_flag = false
+    let reference = ""
+    while walk.next_field()? is .Some(entry) {
+        count += 1
+        let key = entry.key_str()?
+        if key == "ok" {
+            ok_flag = entry.value.as_bool()?
+        } else if key == "reference" {
+            reference = entry.value.as_str()?
+        } else {
+            fail .Invalid
+        }
+    }
+    if count != 2 || !ok_flag || reference.is_empty() { fail .Invalid }
+    MentionBridgeRegistrationResponse { reference: move reference }
+}
+
+priv fn mbw_optional_string(row: std.json.Cursor, key: str) -> str
+    fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        return value.as_str()?
+    }
+    ""
+}
+
+priv fn mbw_parse_thread(row: std.json.Cursor) -> MentionBridgeSnapshotThread
+    fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let id = required(row, "id")?
+    let raw = std.text.from_utf8_slice(row.raw()?) ?? ""
+    MentionBridgeSnapshotThread {
+        id: move id,
+        project_id: mbw_optional_string(row, "projectId")?,
+        title: mbw_optional_string(row, "title")?,
+        provider: mbw_optional_string(row, "agentKind")?,
+        worktree_branch: mbw_optional_string(row, "worktreeBranch")?,
+        presentation: mbw_optional_string(row, "presentationMode")?,
+        raw: move raw
+    }
+}
+
+priv fn mbw_parse_item(row: std.json.Cursor) -> MentionBridgeRuntimeItem
+    fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let id = required(row, "id")?
+    let kind = required(row, "type")?
+    let state = required(row, "state")?
+    if state != "started" && state != "updated" && state != "completed" { fail .Invalid }
+    let streams_cursor = row.field("streams")?
+    if !(streams_cursor.kind()? is .Object) { fail .Invalid }
+    let streams_walk = row.field("streams")?
+    while streams_walk.next_field()? is .Some(entry) {
+        let _ = entry.key_str()?
+        let _ = entry.value.as_str()?
+    }
+    let streams = field_json(row, "streams")?
+    let item = MentionBridgeRuntimeItem {
+        id: move id, kind: move kind, state: move state,
+        payload: field_json(row, "payload")?,
+        streams: move streams
+    }
+    if row.get_field("parentItemId")? is .Some(parent) {
+        item.has_parent_item_id = true
+        item.parent_item_id = parent.as_str()?
+    }
+    move item
+}
+
+priv fn mbw_history_fail(violation: str, message: str) -> MentionBridgeHistoryResult {
+    MentionBridgeHistoryResult {
+        error: mention_bridge_error_bounded(violation, message, message)
+    }
+}
+
+priv fn mbw_decode_history(text: str, expected_thread_id: str) -> MentionBridgeHistoryResult
+    fails { std.json.Bad, Rejection } {
+    if text.len() > MENTION_BRIDGE_WIRE_MAX_BYTES {
+        return mbw_history_fail("bounded_response_invalid",
+            "The host returned a history response larger than the bounded wire budget.")
+    }
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let page = MentionBridgeHistoryPage {}
+    if row.get_field("reads")? is .Some(echo) {
+        if !(echo.kind()? is .Str) {
+            return mbw_history_fail("reads_echo_mismatch",
+                "The host echoed an unknown reads capability on a thread history response.")
+        }
+        let value = echo.as_str()?
+        if value != MENTION_BRIDGE_READS {
+            return mbw_history_fail("reads_echo_mismatch",
+                "The host echoed an unknown reads capability on a thread history response.")
+        }
+        page.bounded = true
+    }
+    let thread = mbw_parse_thread(row.field("thread")?)?
+    if thread.id != expected_thread_id {
+        return MentionBridgeHistoryResult { error: mention_bridge_error_history_thread_mismatch() }
+    }
+    page.thread = move thread
+    let items_cursor = row.field("runtimeItems")?
+    if !(items_cursor.kind()? is .Array) { fail .Invalid }
+    let items_walk = row.field("runtimeItems")?
+    while items_walk.next_elem()? is .Some(raw_item) {
+        if page.items.len() >= 250000 { fail .Limit }
+        page.items.push(mbw_parse_item(raw_item)?)
+    }
+    if row.get_field("terminalScrollback")? is .Some(scrollback) {
+        page.terminal_scrollback = scrollback.as_str()?
+    }
+    if row.get_field("runtimeNotice")? is .Some(notice) {
+        page.runtime_notice = !(notice.kind()? is .Null)
+    }
+    MentionBridgeHistoryResult { ok: true, page: move page, error: MentionBridgeError {} }
+}
+
+/// Parse one bounded history snapshot and fence it to `expected_thread_id`.
+/// A different thread yields the exact protocol mismatch error; malformed
+/// payloads fail closed as a bounded read violation.
+pub fn mention_bridge_history_parse(text: str, expected_thread_id: str) -> MentionBridgeHistoryResult {
+    let parsed: Option<MentionBridgeHistoryResult> = try mbw_decode_history(text, expected_thread_id)
+    match parsed {
+        .Some(result) => move result,
+        .None => mbw_history_fail("bounded_response_invalid",
+            "The host returned an invalid bounded thread history page.")
+    }
+}
+
+priv fn mbw_conversation_fail(violation: str, message: str) -> MentionBridgeConversationResult {
+    MentionBridgeConversationResult {
+        error: mention_bridge_error_bounded(violation, message, message)
+    }
+}
+
+priv fn mbw_decode_conversation(text: str, limit: u64,
+    has_before: bool, before: u64) -> MentionBridgeConversationResult
+    fails { std.json.Bad, Rejection } {
+    if text.len() > MENTION_BRIDGE_WIRE_MAX_BYTES {
+        return MentionBridgeConversationResult { error: mention_bridge_error_invalid_conversation() }
+    }
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    if row.get_field("reads")? is .None {
+        return mbw_conversation_fail("reads_echo_absent_after_negotiation",
+            "The host omitted the bounded reads echo on a thread conversation page response after negotiation.")
+    }
+    let echo = row.field("reads")?
+    if !(echo.kind()? is .Str) || echo.as_str()? != MENTION_BRIDGE_READS {
+        return mbw_conversation_fail("reads_echo_mismatch",
+            "The host echoed an unknown reads capability on a thread conversation page response.")
+    }
+    let page = MentionBridgeConversationPage { reads: MENTION_BRIDGE_READS.clone() }
+    let items_cursor = row.field("items")?
+    if !(items_cursor.kind()? is .Array) {
+        return mbw_conversation_fail("bounded_response_invalid",
+            "The host echoed bounded-v1 but sent a thread conversation page response missing required bounded fields.")
+    }
+    let items_walk = row.field("items")?
+    while items_walk.next_elem()? is .Some(raw_item) {
+        if page.items.len() >= 250000 { fail .Limit }
+        page.items.push(mbw_parse_item(raw_item)?)
+    }
+    let cursor = row.field("nextCursor")?
+    match cursor.kind()? {
+        .Null => { page.has_next = false },
+        .Number => {
+            let value = cursor.as_u64()?
+            if value > MENTION_BRIDGE_SAFE_INTEGER_MAX { fail .Invalid }
+            page.has_next = true
+            page.next_cursor = value
+        },
+        _ => fail .Invalid
+    }
+    let invalid = page.items.len() > limit ||
+        (page.items.len() == 0 && page.has_next) ||
+        (page.has_next && has_before && page.next_cursor >= before)
+    if invalid {
+        return MentionBridgeConversationResult { error: mention_bridge_error_invalid_conversation() }
+    }
+    for i in 0..page.items.len() {
+        let item = page.items[i].clone()
+        if item.has_parent_item_id ||
+            (item.kind != "user_message" && item.kind != "assistant_message") {
+            return MentionBridgeConversationResult { error: mention_bridge_error_invalid_conversation() }
+        }
+    }
+    MentionBridgeConversationResult { ok: true, page: move page, error: MentionBridgeError {} }
+}
+
+/// Parse one fenced conversation page. The page is refused when it exceeds
+/// the requested limit, contains a non-message or nested item, returns a cursor
+/// on an empty page, or fails to move a continuation cursor strictly older.
+pub fn mention_bridge_conversation_parse(text: str, limit: u64,
+    has_before: bool, before: u64) -> MentionBridgeConversationResult {
+    if limit == 0 || limit > MENTION_BRIDGE_CONVERSATION_MAX_PAGE_LIMIT {
+        return MentionBridgeConversationResult { error: mention_bridge_error_invalid_conversation() }
+    }
+    let parsed: Option<MentionBridgeConversationResult> =
+        try mbw_decode_conversation(text, limit, has_before, before)
+    match parsed {
+        .Some(result) => move result,
+        .None => mbw_conversation_fail("bounded_response_invalid",
+            "The host echoed bounded-v1 but sent a thread conversation page response missing required bounded fields.")
+    }
+}

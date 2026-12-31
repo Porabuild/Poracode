@@ -1,0 +1,414 @@
+namespace state
+
+priv fn cr_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let schema = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(schema)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.endpoint="https://first.example.test"
+    c.nonce="viewer-session"
+    c.epoch = 7
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    move c
+}
+
+priv fn cr_payload(text: str) -> protocol.ChildRunToolPayload {
+    protocol.child_run_parse_tool_payload(text)
+}
+
+priv fn cr_item(
+    id: str,
+    parent: str,
+    item_type: str,
+    state_value: str,
+    payload_json: str,
+    observed_live: bool,
+) -> ChildRunItem {
+    ChildRunItem {
+        id: id.clone(),
+        parent_item_id: parent.clone(),
+        item_type: item_type.clone(),
+        state: state_value.clone(),
+        payload: protocol.child_run_parse_tool_payload(payload_json),
+        observed_live: observed_live
+    }
+}
+
+priv fn cr_task_json(status: str, desc: str, subagent_type: str) -> str {
+    "{\"name\":\"Task\",\"status\":${std.json.encode(status)},\"args\":{\"description\":${std.json.encode(desc)},\"subagent_type\":${std.json.encode(subagent_type)}}}"
+}
+
+priv fn cr_settled(id: str, desc: str, failed: bool) -> ChildRunItem {
+    let status = if failed { "error" } else { "success" }
+    cr_item(id, "", "tool_call", "completed", cr_task_json(status, desc, "Explore"), false)
+}
+
+priv fn cr_live(id: str, desc: str) -> ChildRunItem {
+    cr_item(id, "", "tool_call", "started", cr_task_json("running", desc, "Explore"), false)
+}
+
+priv fn cr_crossagent_settled(
+    id: str,
+    desc: str,
+    status: str,
+    crossagent_status: str,
+) -> ChildRunItem {
+    let cross = if crossagent_status.is_empty() { "" } else { ",\"crossagentStatus\":${std.json.encode(crossagent_status)}" }
+    let json = "{\"name\":\"Task\",\"status\":${std.json.encode(status)},\"isCrossagent\":true$cross,\"args\":{\"description\":${std.json.encode(desc)},\"subagent_type\":\"Explore\"}}"
+    cr_item(id, "", "tool_call", "completed", json, false)
+}
+
+priv fn cr_view_query(
+    thread_id: str,
+    window_ids: [str],
+    window_items: [ChildRunItem],
+    window_revision: u64,
+    structural_version: u64,
+    index_items: [ChildRunItem],
+    index_revision: u64,
+    index_current: bool,
+) -> ChildRunTerminalViewQuery {
+    let owned_ids: Vec<str> = []
+    for id in window_ids { owned_ids.push(id.clone()) }
+    let owned_window: Vec<ChildRunItem> = []
+    for item in window_items { owned_window.push(item.clone()) }
+    let owned_index: Vec<ChildRunItem> = []
+    for item in index_items { owned_index.push(item.clone()) }
+    ChildRunTerminalViewQuery {
+        thread_id: thread_id.clone(),
+        window_ids: owned_ids,
+        window_items: owned_window,
+        window_revision: window_revision,
+        structural_version: structural_version,
+        index_items: owned_index,
+        index_revision: index_revision,
+        index_current: index_current
+    }
+}
+
+priv fn cr_dummy_request() -> protocol.Request {
+    protocol.Request {
+        epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: ""
+    }
+}
+
+priv fn cr_take_procedure(mut c: Connection, name: str) -> protocol.Request {
+    let .Some(request) = c.take() else { assert false; return cr_dummy_request() }
+    assert request.operation == "procedure-call"
+    let called: Option<str> = try protocol.call_name(request.body)
+    let .Some(actual) = called else { assert false; return cr_dummy_request() }
+    assert actual == name
+    move request
+}
+
+priv fn cr_request_viewer_id(request: protocol.Request) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(request.body)
+    let payload = row.field("payload")?
+    payload.str_or("viewerId", "")?
+}
+
+priv fn cr_accept_procedure(mut c: Connection, name: str, body: str) -> protocol.Request {
+    let request = cr_take_procedure(mut c, name)
+    assert c.accept(request, 200, body, "")
+    move request
+}
+
+priv fn cr_accept_subscribe(mut c: Connection, lease_ms: Option<u64>) -> protocol.Request {
+    let lease = match lease_ms {
+        .Some(value) => ",\"leaseMs\":$value",
+        .None => ""
+    }
+    let body = "{\"result\":{\"history\":[]$lease}}"
+    cr_accept_procedure(mut c, "subagentSubscribe", body)
+}
+
+priv fn cr_accept_subscribe_history(mut c: Connection, history_json: str, lease_ms: Option<u64>) -> protocol.Request {
+    let lease = match lease_ms {
+        .Some(value) => ",\"leaseMs\":$value",
+        .None => ""
+    }
+    let body = "{\"result\":{\"history\":$history_json$lease}}"
+    cr_accept_procedure(mut c, "subagentSubscribe", body)
+}
+
+priv fn cr_accept_unsubscribe(mut c: Connection) -> protocol.Request {
+    cr_accept_procedure(mut c, "subagentUnsubscribe", "{}")
+}
+
+priv fn cr_start_viewer(
+    mut views: ChildRunViewers,
+    mut c: Connection,
+    thread_id: str,
+    parent_id: str,
+    viewer_id: str,
+    now_ms: u64,
+    parent_active: bool,
+) -> u64 {
+    let mounted = views.mount(c,thread_id, parent_id, viewer_id)
+    let .Some(handle) = mounted else { assert false; return 0u64 }
+    let report = views.attempt(handle, mut c, now_ms, parent_active)
+    assert report.pending
+    handle
+}
+
+// ---------------------------------------------------------------------------
+// Selection, history-index merge, recency and dock state (suite 423 cases 21-33
+// and suite 466 cases 25-51).
+// ---------------------------------------------------------------------------
+
+test "child runs: drops workflows hydrated from history and keeps live workflow background rows" {
+    let hydrated = cr_item("wf:old", "", "tool_call", "completed",
+        "{\"name\":\"Workflow\",\"status\":\"success\"}", false)
+    let live = cr_item("wf:new", "", "tool_call", "started",
+        "{\"name\":\"Workflow\",\"status\":\"running\"}", true)
+    let failed = cr_item("wf:bad", "", "tool_call", "started",
+        "{\"name\":\"Workflow\",\"status\":\"error\"}", true)
+    let selection = child_run_select_active([hydrated, live, failed])
+    assert selection.item_ids == ["wf:new"]
+    assert selection.kinds == [.Workflow] && !selection.has_active_native
+}
+
+test "child runs: tracks running delegated calls without retaining completed ones" {
+    let running = cr_live("agent-running", "Running task")
+    let completed = cr_settled("agent-completed", "Completed task", false)
+    let workflow = cr_item("workflow-completed", "", "tool_call", "completed",
+        "{\"name\":\"Workflow\",\"status\":\"success\"}", true)
+    let active = child_run_select_active([running.clone(), completed.clone(), workflow.clone()])
+    assert active.item_ids == ["agent-running", "workflow-completed"]
+    assert active.has_active_native
+    let settled_running = ChildRunItem {
+        id: "agent-running", parent_item_id: "", item_type: "tool_call",
+        state: "completed", payload: running.payload.clone(), observed_live: false
+    }
+    let second = child_run_select_active([settled_running, completed, workflow])
+    assert second.item_ids == ["workflow-completed"] && !second.has_active_native
+    assert second.kinds == [.Workflow]
+}
+
+test "child runs: hides Crossagent spawn calls and only treats the synthetic tile as an agent" {
+    let raw_running = cr_item("raw-run", "", "mcp_tool_call", "started",
+        "{\"name\":\"mcp__crossagents__run_agent\",\"status\":\"running\"}", false)
+    let failed = cr_item("failed-run", "", "mcp_tool_call", "completed",
+        "{\"name\":\"mcp__crossagents__run_agent\",\"status\":\"error\"}", false)
+    let listing = cr_item("list-1", "", "mcp_tool_call", "completed",
+        "{\"name\":\"mcp__crossagents__list_agents\",\"status\":\"success\"}", false)
+    let tile = cr_item("sub:run-1", "", "tool_call", "started",
+        "{\"name\":\"Routing · Model\",\"status\":\"running\",\"isCrossagent\":true}", false)
+    let spawn = cr_item("raw-spawn", "", "tool_call", "completed",
+        "{\"name\":\"spawn_agent\",\"serverId\":\"crossagents\",\"status\":\"success\"}", false)
+    let active = child_run_select_active([
+        raw_running.clone(), failed.clone(), listing.clone(), tile.clone(), spawn.clone()
+    ])
+    assert active.item_ids == ["sub:run-1"] && active.kinds == [.Crossagent] && active.has_active_native
+    let terminal = child_run_select_terminal_window(
+        ["raw-run", "failed-run", "list-1", "sub:run-1", "raw-spawn"],
+        [raw_running, failed, listing, tile, spawn]
+    )
+    assert terminal.item_ids == []
+}
+
+test "child runs: keeps provider-native subagents nested inside their Crossagent" {
+    let parent = cr_crossagent_settled("sub:run-1", "Routing run", "error", "")
+    let north = cr_item("nested-1", "sub:run-1", "tool_call", "started",
+        "{\"name\":\"Agent (explore): nested-1\",\"status\":\"running\",\"isSubAgent\":true}", false)
+    let south = cr_item("nested-2", "sub:run-1", "tool_call", "started",
+        "{\"name\":\"Agent (explore): nested-2\",\"status\":\"running\",\"isSubAgent\":true}", false)
+    let active = child_run_select_active([parent, north.clone(), south.clone()])
+    assert active.item_ids == [] && !active.has_active_native
+    let nested = child_run_select_terminal_window(["nested-1", "nested-2"], [north, south])
+    assert nested.item_ids == []
+}
+
+test "child runs: collects settled delegated-agent rows newest-first for the Older disclosure" {
+    let old = cr_settled("sub:old", "Audit the dock", false)
+    let live = cr_live("sub:live", "Live task")
+    let running_payload = cr_item("sub:running-payload", "", "tool_call", "completed",
+        cr_task_json("running", "Still running", "Explore"), false)
+    let workflow = cr_item("wf:done", "", "tool_call", "completed",
+        "{\"name\":\"Workflow\",\"status\":\"success\"}", true)
+    let nested = cr_item("nested:child", "sub:old", "tool_call", "completed",
+        "{\"name\":\"Task\",\"status\":\"success\",\"isSubAgent\":true}", false)
+    let plain = cr_item("plain:tool", "", "tool_call", "completed",
+        "{\"name\":\"Read\",\"status\":\"success\"}", false)
+    let newest = cr_crossagent_settled("sub:new", "Reviewed", "success", "completed")
+    let ids = ["sub:old", "sub:live", "sub:running-payload", "wf:done", "nested:child", "plain:tool", "sub:new"]
+    let items = [old.clone(), live, running_payload, workflow, nested, plain, newest.clone()]
+    let first = child_run_select_terminal_window(ids, items.clone())
+    assert first.item_ids == ["sub:new", "sub:old"]
+    assert first.kinds == [.Crossagent, .Subagent]
+    assert first.failed == [false, false]
+    let again = child_run_select_terminal_window(ids, items)
+    assert again.item_ids == first.item_ids && again.kinds == first.kinds && again.failed == first.failed
+}
+
+test "child runs: selects terminal agent rows with dock kinds over the runtime view" {
+    let sub = cr_settled("sub:a", "Audit", false)
+    let cross = cr_crossagent_settled("xa:b", "Review", "success", "completed")
+    let live = cr_live("sub:live", "Live")
+    let ids = ["sub:a", "xa:b", "sub:live"]
+    let items = [sub.clone(), cross.clone(), live]
+    let cache = child_run_terminal_view_cache()
+    let first = cache.select(cr_view_query("t-view", ids.clone(), items.clone(), 1, 1, [], 0, false))
+    assert first.selection.item_ids == ["xa:b", "sub:a"] && first.selection.kinds == [.Crossagent, .Subagent]
+    assert !first.window_cache_hit
+    let repeat = cache.select(cr_view_query("t-view", ids, items.clone(), 1, 1, [], 0, false))
+    assert repeat.window_cache_hit && repeat.selection.item_ids == first.selection.item_ids
+    let grown_ids = ["msg:older", "sub:a", "xa:b", "sub:live"]
+    let grown = cache.select(cr_view_query("t-view", grown_ids, items, 2, 2, [], 0, false))
+    assert !grown.window_cache_hit && grown.selection.item_ids == ["xa:b", "sub:a"]
+}
+
+test "child runs: merges window and history-index terminal rows newest-first with window dedupe" {
+    let window_sub = cr_settled("sub:window", "Window run", false)
+    let overlap = cr_settled("sub:overlap", "Overlap run", false)
+    let index_old = cr_settled("sub:indexed-old", "Old run", false)
+    let index_cross = cr_crossagent_settled("xa:indexed-xa", "Indexed cross", "success", "completed")
+    let window_ids = ["sub:overlap", "sub:window"]
+    let window_items = [overlap.clone(), window_sub]
+    let index_items = [index_old, overlap, index_cross]
+    let query = cr_view_query("t-merge", window_ids, window_items, 1, 1, index_items, 1, true)
+    let selection = child_run_select_terminal_view(query)
+    assert selection.item_ids == ["sub:window", "sub:overlap", "xa:indexed-xa", "sub:indexed-old"]
+    assert selection.kinds == [.Subagent, .Subagent, .Crossagent, .Subagent]
+}
+
+test "child runs: flags failed settled runs across the merged view with window precedence" {
+    let window_failed = cr_settled("sub:window-failed", "Window failed", true)
+    let window_ok = cr_settled("sub:overlap", "Window copy succeeded", false)
+    let index_failed = cr_settled("sub:indexed-failed", "Index failed", true)
+    let index_overlap_failed = cr_settled("sub:overlap", "Stale index failed copy", true)
+    let index_ok = cr_settled("sub:indexed-ok", "Index ok", false)
+    let query = cr_view_query(
+        "t-failed",
+        ["sub:overlap", "sub:window-failed"],
+        [window_ok, window_failed],
+        1, 1,
+        [index_failed, index_overlap_failed, index_ok],
+        1, true
+    )
+    let selection = child_run_select_terminal_view(query)
+    assert selection.item_ids == ["sub:window-failed", "sub:overlap", "sub:indexed-ok", "sub:indexed-failed"]
+    assert selection.failed == [true, false, false, true]
+}
+
+test "child runs: lets any live window copy shadow a stale terminal index copy of the same run" {
+    let running = cr_live("sub:running", "Running")
+    let both = cr_settled("sub:both", "Both", false)
+    let stale_running = cr_settled("sub:running", "Stale running copy", false)
+    let stale_both = cr_settled("sub:both", "Stale both copy", false)
+    let indexed = cr_settled("sub:indexed", "Indexed only", false)
+    let query = cr_view_query(
+        "t-shadow",
+        ["sub:running", "sub:both"],
+        [running, both],
+        1, 1,
+        [stale_running, stale_both, indexed],
+        1, true
+    )
+    let selection = child_run_select_terminal_view(query)
+    assert selection.item_ids == ["sub:both", "sub:indexed"]
+    let active = child_run_select_active([
+        cr_live("sub:running", "Running"),
+        cr_settled("sub:both", "Both", false)
+    ])
+    assert active.item_ids.contains("sub:running")
+}
+
+test "child runs: ignores a stale history-index boundary for terminal rows" {
+    let window_item = cr_settled("sub:window", "Window run", false)
+    let indexed = cr_settled("sub:indexed", "Stale indexed", true)
+    let cache = child_run_terminal_view_cache()
+    let query = cr_view_query("t-stale", ["sub:window"], [window_item], 1, 1, [indexed], 1, false)
+    let result = cache.select(query)
+    assert result.selection.item_ids == ["sub:window"]
+    assert cache.index_scan_count == 0 && !result.index_scanned
+}
+
+test "child runs: does not rescan history index for content-only window deltas" {
+    let live = cr_live("msg:1", "Live text")
+    let sub_live = cr_live("sub:live", "Live task")
+    let indexed_one = cr_settled("sub:indexed-1", "Indexed one", false)
+    let indexed_two = cr_crossagent_settled("sub:indexed-2", "Indexed two", "success", "completed")
+    let cache = child_run_terminal_view_cache()
+    let first = cache.select(cr_view_query(
+        "t-delta",
+        ["msg:1", "sub:live"],
+        [live.clone(), sub_live.clone()],
+        1, 1,
+        [indexed_one.clone(), indexed_two.clone()],
+        10, true
+    ))
+    assert cache.index_scan_count == 1 && first.index_scanned
+    assert first.selection.item_ids == ["sub:indexed-2", "sub:indexed-1"]
+    let delta_text = ChildRunItem {
+        id: "msg:1", parent_item_id: "", item_type: "assistant_message",
+        state: "started",
+        payload: cr_payload("{\"content\":[{\"kind\":\"text\",\"text\":\"hello world\"}]}"),
+        observed_live: false
+    }
+    let after_delta = cache.select(cr_view_query(
+        "t-delta",
+        ["msg:1", "sub:live"],
+        [delta_text, sub_live.clone()],
+        1, 1,
+        [indexed_one.clone(), indexed_two.clone()],
+        10, true
+    ))
+    assert cache.index_scan_count == 1 && !after_delta.index_scanned
+    assert after_delta.window_cache_hit && after_delta.index_cache_hit
+    assert after_delta.selection.item_ids == first.selection.item_ids
+    let index_three = cr_settled("sub:indexed-3", "Indexed three", false)
+    let after_publish = cache.select(cr_view_query(
+        "t-delta",
+        ["msg:1", "sub:live"],
+        [live, sub_live],
+        1, 1,
+        [indexed_one, indexed_two, index_three],
+        11, true
+    ))
+    assert cache.index_scan_count == 2 && after_publish.index_scanned
+    assert after_publish.selection.item_ids == ["sub:indexed-3", "sub:indexed-2", "sub:indexed-1"]
+}
+
+priv fn cr_lru_query(thread: str) -> ChildRunTerminalViewQuery {
+    let window_id = "${thread}:sub"
+    let index_id = "${thread}:indexed"
+    cr_view_query(
+        thread,
+        [window_id.clone()],
+        [cr_settled(window_id, "Window", false)],
+        1, 1,
+        [cr_settled(index_id, "Indexed", false)],
+        1, true
+    )
+}
+
+test "child runs: bounds terminal view-cache retention with an insertion-order LRU" {
+    let cache = child_run_terminal_view_cache()
+    let first = cache.select(cr_lru_query("t-lru-1"))
+    for index in 2..=10 {
+        let thread = "t-lru-$index"
+        let _ = cache.select(cr_lru_query(thread))
+    }
+    assert cache.index_scan_count == 10
+    let again = cache.select(cr_lru_query("t-lru-1"))
+    assert cache.index_scan_count == 11 && again.index_scanned
+    assert !again.index_cache_hit && again.selection.item_ids == first.selection.item_ids
+    let recent = cache.select(cr_lru_query("t-lru-10"))
+    assert recent.index_cache_hit && !recent.index_scanned && cache.index_scan_count == 11
+    let repeat_recent = cache.select(cr_lru_query("t-lru-10"))
+    assert cache.index_scan_count == 11 && repeat_recent.index_cache_hit
+}
+
+test "child runs: returns no terminal agent rows for threads without settled delegated items" {
+    let plain = cr_item("tool-1", "", "tool_call", "completed",
+        "{\"name\":\"Read\",\"status\":\"success\"}", false)
+    let selection = child_run_select_terminal_view(
+        cr_view_query("t1", ["tool-1"], [plain], 1, 1, [], 0, false))
+    assert selection.item_ids == [] && selection.kinds == [] && selection.failed == []
+    let missing = child_run_select_terminal_view(cr_view_query("missing", [], [], 1, 1, [], 0, false))
+    assert missing.item_ids == []
+}

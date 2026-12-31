@@ -1,0 +1,297 @@
+namespace state
+
+/// Platform reply for a microphone request. A late reply to a cancelled
+/// request releases its opaque stream handle immediately and never prepares a
+/// thread, creates a peer, or surfaces an error.
+pub fn call_media_media_reply(mut s: CallMediaState, mut c: Connection, request_id: str, ok: bool, handle: str, error_tag: str) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    let current_opt = call_media_current(s)
+    if current_opt is .Some(cur) {
+        if cur.stage == .AwaitMicrophone && cur.media_request == request_id {
+            if !ok {
+                let failed = cur
+                failed.media_request = ""
+                s.current = .Some(move failed)
+                call_media_fail(mut s, mut c, .Microphone, error_tag)
+                return true
+            }
+            if handle.is_empty() {
+                let failed = cur
+                failed.media_request = ""
+                s.current = .Some(move failed)
+                call_media_fail(mut s, mut c, .ConnectionFailed, "invalid-media-handle")
+                return true
+            }
+            let thread_id = cur.thread_id.clone()
+            let scope_id = cur.scope_id.clone()
+            let connection_id = cur.connection_id.clone()
+            let prepare_flag = cur.prepare
+            let thread_exists = cur.thread_exists
+            let enabled = !s.muted
+            let prepare_request = if prepare_flag { call_media_next_id(mut s, "prepare") } else { "" }
+            let next = cur
+            next.media_request = ""
+            next.media_handle = handle.clone()
+            if prepare_flag {
+                next.stage = .AwaitPrepare
+                next.prepare_request = prepare_request.clone()
+            }
+            s.current = .Some(move next)
+            s.intents.push(.SetMicrophoneEnabled {
+                thread_id: thread_id.clone(),
+                connection_id,
+                handle: handle.clone(),
+                enabled
+            })
+            if prepare_flag {
+                s.intents.push(.PrepareThread { request_id: prepare_request, thread_id, scope_id })
+                return true
+            }
+            if !thread_exists {
+                call_media_fail(mut s, mut c, .Unavailable, "")
+                return true
+            }
+            let ready = call_media_current(s) ?? CallMediaSession {}
+            call_media_begin_peer(mut s, mut c, ready)
+            return true
+        }
+    }
+    for i in 0..s.abandoned.len() {
+        if s.abandoned[i].request_id == request_id {
+            let record = s.abandoned.try_remove(i) ?? CallMediaAbandoned {}
+            if ok && !handle.is_empty() {
+                s.intents.push(.ReleaseMicrophone {
+                    thread_id: record.thread_id.clone(),
+                    connection_id: record.connection_id.clone(),
+                    handle: handle.clone()
+                })
+            }
+            return true
+        }
+    }
+    false
+}
+
+/// Platform reply for the draft handoff intent. Stale replies are ignored;
+/// success continues into peer negotiation only after the thread exists.
+priv fn call_media_prepare_reply(mut s: CallMediaState, mut c: Connection, request_id: str, ok: bool, thread_exists: bool, error_tag: str) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if cur.stage != .AwaitPrepare || cur.prepare_request != request_id { return false }
+    if !ok {
+        call_media_fail(mut s, mut c, .Handoff, error_tag)
+        return true
+    }
+    if !thread_exists {
+        call_media_fail(mut s, mut c, .Unavailable, "")
+        return true
+    }
+    let next = cur
+    next.prepare_request = ""
+    next.thread_exists = true
+    s.current = .Some(move next)
+    let ready = call_media_current(s) ?? CallMediaSession {}
+    call_media_begin_peer(mut s, mut c, ready)
+    true
+}
+
+/// Platform reply for the offer intent. The resulting SDP is sent once to the
+/// local description step and never logged.
+pub fn call_media_offer_reply(mut s: CallMediaState, mut c: Connection, request_id: str, ok: bool, sdp: str, error_tag: str) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if cur.stage != .AwaitOffer || cur.offer_request != request_id { return false }
+    if !ok || sdp.is_empty() {
+        let tag = error_tag.clone()
+        if tag.is_empty() { tag = "offer-failed" }
+        call_media_fail(mut s, mut c, .ConnectionFailed, tag)
+        return true
+    }
+    let local_request = call_media_next_id(mut s, "local")
+    let peer_id = cur.peer_id.clone()
+    let next = cur
+    next.offer_request = ""
+    next.offer_sdp = sdp.clone()
+    next.local_request = local_request.clone()
+    next.stage = .AwaitLocalDescription
+    s.current = .Some(move next)
+    s.intents.push(.SetLocalDescription { request_id: local_request, peer_id, sdp: sdp.clone() })
+    true
+}
+
+/// Platform reply for setting the local description. A complete candidate set
+/// skips gathering; otherwise an ICE wait intent is issued and the 8s timeout
+/// starts at the current logical clock.
+priv fn call_media_local_description_reply(mut s: CallMediaState, mut c: Connection, request_id: str, ok: bool, local_sdp: str, ice_complete: bool, error_tag: str) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if cur.stage != .AwaitLocalDescription || cur.local_request != request_id { return false }
+    if !ok || local_sdp.is_empty() {
+        let tag = error_tag.clone()
+        if tag.is_empty() { tag = "local-description-failed" }
+        call_media_fail(mut s, mut c, .ConnectionFailed, tag)
+        return true
+    }
+    let ice = CallMediaIce.new()
+    let outcome = ice.begin(s.now_ms, ice_complete, false)
+    let next = cur
+    next.local_request = ""
+    next.offer_sdp = local_sdp.clone()
+    next.ice = ice
+    if outcome == .Complete {
+        s.current = .Some(move next)
+        let ready = call_media_current(s) ?? CallMediaSession {}
+        call_media_issue_connect(mut s, mut c, ready)
+        return true
+    }
+    let ice_request = call_media_next_id(mut s, "ice")
+    let peer_id = next.peer_id.clone()
+    next.ice_request = ice_request.clone()
+    next.stage = .AwaitIce
+    s.current = .Some(move next)
+    s.intents.push(.GatherIce { request_id: ice_request, peer_id })
+    true
+}
+
+/// Platform reply for ICE gathering. Completion moves to host signaling;
+/// failure surfaces a connection failure; late replies are ignored.
+pub fn call_media_ice_reply(mut s: CallMediaState, mut c: Connection, request_id: str, ok: bool, error_tag: str) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if cur.stage != .AwaitIce || cur.ice_request != request_id { return false }
+    if !ok {
+        let tag = error_tag.clone()
+        if tag.is_empty() { tag = "ice-failed" }
+        call_media_fail(mut s, mut c, .ConnectionFailed, tag)
+        return true
+    }
+    let ice = cur.ice
+    let outcome = ice.complete()
+    if outcome != .Complete { return false }
+    let next = cur
+    next.ice = ice
+    next.ice_request = ""
+    s.current = .Some(move next)
+    let ready = call_media_current(s) ?? CallMediaSession {}
+    call_media_issue_connect(mut s, mut c, ready)
+    true
+}
+
+/// Platform reply for applying the host answer SDP. Failure ends the attempt
+/// with a connection failure and one host disconnect.
+pub fn call_media_remote_description_reply(mut s: CallMediaState, mut c: Connection, request_id: str, ok: bool, error_tag: str) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if cur.stage != .AwaitRemoteDescription || cur.remote_request != request_id { return false }
+    if !ok {
+        let tag = error_tag.clone()
+        if tag.is_empty() { tag = "remote-description-failed" }
+        call_media_fail(mut s, mut c, .ConnectionFailed, tag)
+        return true
+    }
+    let next = cur
+    next.remote_request = ""
+    next.stage = .Negotiating
+    s.current = .Some(move next)
+    true
+}
+
+/// Platform reply for starting remote playback. A rejected autoplay fails the
+/// attempt; a stale reply is ignored.
+pub fn call_media_playback_reply(mut s: CallMediaState, mut c: Connection, request_id: str, ok: bool, error_tag: str) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if cur.playback_request.is_empty() || cur.playback_request != request_id { return false }
+    if !ok {
+        let tag = error_tag.clone()
+        if tag.is_empty() { tag = "playback-failed" }
+        call_media_fail(mut s, mut c, .ConnectionFailed, tag)
+        return true
+    }
+    let next = cur
+    next.playback_request = ""
+    s.current = .Some(move next)
+    true
+}
+
+/// Route a peer connection state change by opaque peer id. This owns the 40s
+/// connect timeout and the 8s disconnected grace period.
+pub fn call_media_peer_state(mut s: CallMediaState, mut c: Connection, peer_id: str, state: CallMediaPeerState) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if cur.peer_id.is_empty() || cur.peer_id != peer_id { return false }
+    if state == .Connected {
+        let next = cur
+        next.connect_deadline_ms = 0
+        next.disconnected_deadline_ms = 0
+        s.current = .Some(move next)
+        if s.phase != .Connected {
+            s.phase = .Connected
+            s.revision += 1
+        }
+        return true
+    }
+    if state == .Disconnected {
+        let next = cur
+        next.connect_deadline_ms = 0
+        next.disconnected_deadline_ms = call_media_deadline(s.now_ms, CALL_MEDIA_DISCONNECTED_TIMEOUT_MS)
+        s.current = .Some(move next)
+        return true
+    }
+    if state == .Failed || state == .Closed {
+        let tag = if state == .Failed { "peer-failed" } else { "peer-closed" }
+        call_media_fail(mut s, mut c, .ConnectionFailed, tag)
+        return true
+    }
+    false
+}
+
+/// Route a data-channel close/error event by opaque peer id.
+pub fn call_media_channel_event(mut s: CallMediaState, mut c: Connection, peer_id: str, event: CallMediaChannelEvent) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if cur.peer_id.is_empty() || cur.peer_id != peer_id { return false }
+    if event == .Closed {
+        call_media_stop_now(mut s, mut c)
+        return true
+    }
+    call_media_fail(mut s, mut c, .ConnectionFailed, "channel-error")
+    true
+}
+
+/// Route a remote track event by opaque peer id and stream/track handle.
+/// Starts playback through an explicit intent with an opaque request id.
+pub fn call_media_peer_track(mut s: CallMediaState, mut c: Connection, peer_id: str, stream_id: str) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if cur.peer_id.is_empty() || cur.peer_id != peer_id || cur.playback_id.is_empty() || stream_id.is_empty() {
+        return false
+    }
+    let request_id = call_media_next_id(mut s, "play")
+    let playback_id = cur.playback_id.clone()
+    let next = cur
+    next.playback_request = request_id.clone()
+    s.current = .Some(move next)
+    s.intents.push(.PlayPlayback { request_id, playback_id, stream_id: stream_id.clone() })
+    true
+}
+
+/// Route the capture track ending by opaque media handle. Only the current
+/// owner's handle stops the session.
+pub fn call_media_media_ended(mut s: CallMediaState, mut c: Connection, handle: str) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if cur.media_handle.is_empty() || cur.media_handle != handle { return false }
+    call_media_stop_now(mut s, mut c)
+    true
+}

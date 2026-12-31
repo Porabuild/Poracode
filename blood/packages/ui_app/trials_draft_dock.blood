@@ -1,0 +1,102 @@
+/// Live composer ExperimentDraftTargets dock rendering candidate picker
+/// labels, Crew helper capacity warnings, and Add/Cancel/Remove actions.
+namespace ui_app
+
+priv fn trial_effort_label(s: Model, effort: str) -> view str from { s } {
+    match effort {
+        "low" => s.catalog.text("Low")
+        "medium" => s.catalog.text("Medium")
+        "high" => s.catalog.text("High")
+        "max" => s.catalog.text("Max")
+        _ => ""
+    }
+}
+
+priv fn trial_candidate_primary(s: Model, c: TrialDraftCandidate) -> str {
+    if !c.crew_name.is_empty() { return c.crew_name.clone() }
+    let base = if !c.model_label.is_empty() { c.model_label.clone() } else { c.model_id.clone() }
+    let effort = trial_effort_label(s, c.effort)
+    let out = if !effort.is_empty() { "$base · $effort" } else { base }
+    if c.fast {
+        let fast = s.catalog.text("Fast")
+        return "$out · $fast"
+    }
+    move out
+}
+
+priv fn trial_candidate_secondary(s: Model, c: TrialDraftCandidate) -> str {
+    if !c.crew_name.is_empty() && c.crew_helpers > 0u64 {
+        let lead = if !c.model_id.is_empty() { c.model_id.clone() } else { c.model_label.clone() }
+        return "$lead + ${c.crew_helpers}"
+    }
+    let mode = if c.presentation == "terminal" { s.catalog.text("Terminal") } else { s.catalog.text("Chat") }
+    let agent = if !c.agent_label.is_empty() { c.agent_label.clone() } else { c.agent_kind.clone() }
+    "$agent · $mode"
+}
+
+pub fn trials_draft_dock(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let ops = s.trials_ops.view()
+    if !ops.draft_active { return }
+    let t = page_theme(s)
+    let count = ops.draft_candidates.len()
+    let total_agents = trial_draft_total_agents(ops.draft_candidates.view_of())
+    let over_limit = total_agents > TRIAL_DRAFT_AGENT_LIMIT
+    let surface = v.style(ui.Style {
+        bg: .Some(poraui.ink(t.surface)),
+        border: .Some(poraui.ink(t.border)),
+        border_w: 1.0,
+        radius: 8.0
+    })
+    v.col("experiment-dock", ui.Box {
+        w: .Fixed(width), gap: 6.0, pad: ui.Insets.xy(10.0, 8.0), style: surface
+    }) { mut v =>
+        v.row("header", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            poraui.text(mut v, "title", s.catalog.text("Experiment"), t, poraui.Text {
+                size: 13.0, face: ui.FACE_SEMIBOLD
+            })
+            if count > 0u64 {
+                let summary = if over_limit {
+                    "$count candidates · up to $total_agents agents"
+                } else {
+                    "$count candidates"
+                }
+                let tone = if over_limit { poraui.theme.Theme { foreground: t.danger, muted: t.danger, ..t } } else { t }
+                poraui.text(mut v, "summary", summary, tone, poraui.Text {
+                    size: 12.0, muted: !over_limit, width: .Fill
+                })
+            } else {
+                v.spacer("gap", .Fill, .Hug)
+            }
+            app_button(s, mut v, "add", s.catalog.text("Add candidate"), t, poraui.Button {
+                size: .Sm, variant: .Tertiary, disabled: ops.draft_submitting
+            }, .TrialsDraft(.Open))
+            app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button {
+                size: .Sm, variant: .Ghost, disabled: ops.draft_submitting
+            }, .TrialsDraft(.Cancel))
+        }
+        if count > 0u64 {
+            v.col("rows", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                for i in 0..count {
+                    let row = ops.draft_candidates[i]
+                    let primary = trial_candidate_primary(s, row)
+                    let secondary = trial_candidate_secondary(s, row)
+                    let remove_label = "Remove candidate ${i + 1u64}"
+                    v.row_at("candidate", i, ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.col("labels", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                            poraui.text(mut v, "primary", primary, t, poraui.Text {
+                                size: 13.0, face: ui.FACE_MEDIUM, width: .Fill
+                            })
+                            poraui.text(mut v, "secondary", secondary, t, poraui.Text {
+                                size: 12.0, muted: true, width: .Fill
+                            })
+                        }
+                        app_button(s, mut v, "remove", remove_label, t, poraui.Button {
+                            size: .Sm, variant: .Ghost, icon: .Some(.X), icon_only: true,
+                            disabled: ops.draft_submitting
+                        }, .TrialsDraft(.RemoveCandidate { id: row.id.clone() }))
+                    }
+                }
+            }
+        }
+    }
+}

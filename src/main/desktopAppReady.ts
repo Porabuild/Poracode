@@ -52,6 +52,11 @@ import {
   registerDesktopAppLifecycle,
 } from "./desktopAppLifecycle";
 import { captureMainException } from "./diagnostics/sentry";
+import type {
+  DesktopBloodFrontend,
+  LaunchBloodFrontendOptions,
+} from "./backend/desktopBloodFrontend";
+import type { ManagedLoopbackBootstrap } from "@/shared/managedLoopback";
 import { safeStorageHealth } from "./safeStorageHealth";
 import { hostServiceCapabilities } from "@/shared/hostControlProtocol";
 import {
@@ -62,6 +67,74 @@ import {
   RELEASE_REMOTE_RUNTIME_SCRIPT,
   PROBE_REMOTE_RUNTIME_SCRIPT,
 } from "@/shared/sshRemoteScripts";
+
+export interface LaunchManagedBloodFrontendDeps {
+  readonly bloodFrontend: Pick<DesktopBloodFrontend, "launch" | "recordFallback">;
+  readonly backendHost: {
+    callService(
+      procedure: "getManagedLoopbackBootstrap",
+      payload: Record<string, never>,
+    ): Promise<ManagedLoopbackBootstrap | null>;
+  };
+  readonly ownerLease: LaunchBloodFrontendOptions["ownerLease"];
+  readonly rootDir: string;
+  readonly channel: string;
+  readonly showOnReady: boolean;
+  readonly isQuitting: () => boolean;
+  readonly assignWindowsJobPid?: LaunchBloodFrontendOptions["assignWindowsJobPid"];
+  readonly openElectronStartupWindow: () => void;
+  readonly showAndFocusElectronWindow: () => void;
+  readonly onCleanExit: () => void;
+}
+
+export async function launchManagedBloodFrontend(
+  deps: LaunchManagedBloodFrontendDeps,
+): Promise<void> {
+  let pairingUrl: string | undefined;
+  let bootstrapError: string | undefined;
+  try {
+    const bootstrap = await deps.backendHost.callService("getManagedLoopbackBootstrap", {});
+    const candidate = typeof bootstrap?.pairingUrl === "string" ? bootstrap.pairingUrl.trim() : "";
+    if (candidate) {
+      pairingUrl = candidate;
+    }
+  } catch (error) {
+    bootstrapError = error instanceof Error ? error.message : String(error);
+  }
+
+  if (deps.isQuitting()) return;
+
+  if (!pairingUrl) {
+    const detail = bootstrapError
+      ? `Managed loopback bootstrap failed: ${bootstrapError}`
+      : "Managed loopback bootstrap did not provide a pairing URL.";
+    deps.bloodFrontend.recordFallback("handshake", detail);
+    deps.openElectronStartupWindow();
+    return;
+  }
+
+  await deps.bloodFrontend.launch({
+    ownerLease: deps.ownerLease,
+    rootDir: deps.rootDir,
+    channel: deps.channel,
+    pairingUrl,
+    showOnReady: deps.showOnReady,
+    ...(deps.assignWindowsJobPid ? { assignWindowsJobPid: deps.assignWindowsJobPid } : {}),
+    onFallback: ({ afterReady, wasVisible }) => {
+      if (deps.isQuitting()) return;
+      const effectiveVisible = wasVisible ?? afterReady;
+      if (
+        (afterReady && effectiveVisible) ||
+        (!afterReady && effectiveVisible && deps.showOnReady === false)
+      ) {
+        deps.showAndFocusElectronWindow();
+      } else {
+        deps.openElectronStartupWindow();
+      }
+    },
+    onCleanExit: deps.onCleanExit,
+  });
+}
 
 export async function startDesktopApp(): Promise<void> {
   // Seam 1: authority admission (attach mode returns after its own startup).
@@ -325,24 +398,23 @@ export async function startDesktopApp(): Promise<void> {
   });
 
   // Launch the optional Blood Frontend only after the single host owner lease
-  // is ready and published. Any handshake timeout or crash falls back to the
-  // Electron window without restarting the backend host.
+  // is ready and published. Any bootstrap failure, handshake timeout, or crash
+  // falls back to the Electron window without restarting the backend host.
   if (shell.bloodFrontend.shouldLaunch() && !desktopApp.isQuitting) {
-    await shell.bloodFrontend.launch({
+    await launchManagedBloodFrontend({
+      bloodFrontend: shell.bloodFrontend,
+      backendHost,
       ownerLease,
       rootDir: shell.paths.baseDir,
       channel,
       showOnReady: shell.showMainWindowOnReady,
+      isQuitting: () => desktopApp.isQuitting,
       assignWindowsJobPid: async (pid) => {
         await desktopApp.windowsJobObjectManager?.assignPid(pid);
       },
-      onFallback: ({ afterReady }) => {
-        if (desktopApp.isQuitting) return;
-        if (afterReady) {
-          showAndFocusWindow(ensureMainWindow(true));
-        } else {
-          openElectronStartupWindow();
-        }
+      openElectronStartupWindow,
+      showAndFocusElectronWindow: () => {
+        showAndFocusWindow(ensureMainWindow(true));
       },
       onCleanExit: () => {
         if (desktopApp.isQuitting) return;

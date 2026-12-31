@@ -1,0 +1,183 @@
+/// Exact 1:1 behavioral tests for `revertedPrompt.test.ts` (3 cases),
+/// `notesPreviewText.test.ts` (4 cases), `markdownPathRefs.test.ts` (4 cases),
+/// and `userPromptText.test.ts` (6 cases).
+namespace state
+
+// ---- revertedPrompt.test.ts (3/3) ----
+
+test "restores editor chips and keeps attachments separate with their MIME type" {
+    let draft = reverted_prompt_to_draft([
+        RevertedContentBlock { kind: "text", text: "Look at " },
+        RevertedContentBlock { kind: "file", path: "src/app.ts", source: "mention" },
+        RevertedContentBlock { kind: "thread", thread_id: "other-thread", title: "Design review" },
+        RevertedContentBlock { kind: "mcp", name: "Browser" },
+        RevertedContentBlock {
+            kind: "diff_comment", path: "src/app.ts", line_number: 12,
+            side: "new", staged: false, body: "Why?",
+        },
+        RevertedContentBlock {
+            kind: "image", path: "C:\\tmp\\shot", mime_type: "image/png", source: "attachment",
+        },
+        RevertedContentBlock {
+            kind: "file", path: "C:\\tmp\\notes.md", mime_type: "text/markdown", source: "attachment",
+        },
+    ], [])
+    assert draft.segments.len() == 5
+    assert draft.segments[0].kind == "text" && draft.segments[0].content == "Look at "
+    assert draft.segments[1].kind == "file" && draft.segments[1].path == "src/app.ts"
+    assert draft.segments[2].kind == "thread" && draft.segments[2].thread_id == "other-thread"
+    assert draft.segments[3].kind == "mcp" && draft.segments[3].id == "Browser"
+    assert draft.segments[4].kind == "diff_comment" && draft.segments[4].line_number == 12
+    assert draft.attachments.len() == 2
+    assert draft.attachments[0].name == "shot" && draft.attachments[0].mime_type == "image/png" && draft.attachments[0].is_image
+    assert draft.attachments[1].name == "notes.md" && draft.attachments[1].mime_type == "text/markdown" && !draft.attachments[1].is_image
+}
+
+test "resolves skills by plugin identity and cannot rebind an unavailable skill on send" {
+    let cmd = PasteSlashCommand {
+        id: "review", label: "Review", section: "skills", skill_name: "review",
+        skill_invocation: "/skill:review", skill_path: "/skills/review/SKILL.md",
+        skill_provider: "Example", skill_scope: "project", plugin_id: "review-plugin",
+    }
+    let skill = RevertedContentBlock { kind: "skill", name: "review", invocation: "/review", plugin_id: "review-plugin" }
+    let restored = reverted_prompt_to_draft([
+        RevertedContentBlock { kind: "text", text: "Please " },
+        skill.clone(),
+        skill.clone(),
+    ], [cmd.clone()])
+    assert restored.segments.len() == 3
+    assert restored.segments[1].kind == "skill" && restored.segments[1].invocation == "/skill:review"
+    assert restored.segments[2].path == "/skills/review/SKILL.md" && restored.segments[2].plugin_id == "review-plugin"
+
+    let unavailable = reverted_prompt_to_draft([
+        RevertedContentBlock { kind: "skill", name: "review", invocation: "/review", plugin_id: "other-plugin" }
+    ], [cmd.clone()])
+    assert unavailable.segments.len() == 1 && unavailable.segments[0].kind == "text" && unavailable.segments[0].content == "`/review`"
+    let rebound = bind_leading_skill_invocation(unavailable.segments, [cmd])
+    assert rebound.len() == 1 && rebound[0].kind == "text" && rebound[0].content == "`/review`"
+}
+
+test "restores a plugin mention as the plugin, not its core skill" {
+    let cmd = PasteSlashCommand {
+        id: "app-controls", label: "Poracode", section: "skills", skill_name: "app-controls",
+        skill_invocation: "/app-controls", skill_provider: "Poracode",
+        skill_scope: "global", plugin_id: "app-controls",
+    }
+    let restored = reverted_prompt_to_draft([
+        RevertedContentBlock {
+            kind: "skill", name: "app-controls", invocation: "/app-controls",
+            plugin_id: "app-controls", plugin_name: "Poracode",
+        }
+    ], [cmd])
+    assert restored.segments.len() == 1
+    assert restored.segments[0].kind == "skill" && restored.segments[0].plugin_name == "Poracode"
+    assert restored.segments[0].path.is_empty()
+}
+
+// ---- notesPreviewText.test.ts (4/4) ----
+
+test "returns undefined for empty or malformed docs" {
+    assert first_notes_line("null").is_none()
+    assert first_notes_line("\"doc\"").is_none()
+    assert first_notes_line(r#"{"type":"doc"}"#).is_none()
+    assert first_notes_line(r#"{"type":"doc","content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"   "}]}]}"#).is_none()
+}
+
+test "returns the first non-empty block, joining its inline text" {
+    let doc = r#"{"type":"doc","content":[{"type":"paragraph"},{"type":"heading","content":[{"type":"text","text":"Release "},{"type":"text","text":"plan"}]},{"type":"paragraph","content":[{"type":"text","text":"Second line"}]}]}"#
+    assert first_notes_line(doc) == .Some("Release plan")
+}
+
+test "splits on hard breaks and descends into nested blocks" {
+    let doc = r#"{"type":"doc","content":[{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"  "},{"type":"hardBreak"},{"type":"text","text":"  Ship it  "}]}]}]}]}"#
+    assert first_notes_line(doc) == .Some("Ship it")
+}
+
+test "keeps adjacent blocks on separate lines" {
+    let doc = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"One"}]},{"type":"paragraph","content":[{"type":"text","text":"Two"}]}]}"#
+    assert first_notes_line(doc) == .Some("One")
+}
+
+// ---- markdownPathRefs.test.ts (4/4) ----
+
+test "roundtrips the v2 format without changing the reference" {
+    let refs: Vec<ProjectPathRef> = [
+        ProjectPathRef { kind: "file", path: "/tmp/report:2026" },
+        ProjectPathRef { kind: "file", path: "/tmp/report:20-26" },
+        ProjectPathRef { kind: "file", path: "C:\\Reports\\draft (final)?#100%:2026.txt", line: .Some(20), end_line: .Some(26) },
+        ProjectPathRef { kind: "folder", path: "C:\\Reports\\draft (final)?#100%" },
+    ]
+    for r in refs {
+        assert parse_path_ref_url(path_ref_url(r)) == .Some(r.clone())
+    }
+}
+
+test "keeps the path opaque and metadata explicit" {
+    assert path_ref_url(ProjectPathRef { kind: "file", path: "/tmp/report:2026" }) ==
+        "${AUTO_PATH_FILE_HREF_PREFIX}v2/%2Ftmp%2Freport%3A2026"
+    assert path_ref_url(ProjectPathRef { kind: "file", path: "/tmp/report:2026", line: .Some(20), end_line: .Some(26) }) ==
+        "${AUTO_PATH_FILE_HREF_PREFIX}v2/%2Ftmp%2Freport%3A2026?line=20&endLine=26"
+    assert path_ref_url(ProjectPathRef { kind: "folder", path: "/tmp/reports" }) ==
+        "${AUTO_PATH_FOLDER_HREF_PREFIX}v2/%2Ftmp%2Freports"
+}
+
+test "reads a legacy stored reference" {
+    assert parse_path_ref_url("${AUTO_PATH_FILE_HREF_PREFIX}src%2Fmain.ts%3A12-18") ==
+        .Some(ProjectPathRef { kind: "file", path: "src/main.ts", line: .Some(12), end_line: .Some(18) })
+    assert parse_path_ref_url("${AUTO_PATH_FOLDER_HREF_PREFIX}src%2Fcomponents") ==
+        .Some(ProjectPathRef { kind: "folder", path: "src/components" })
+    assert parse_path_ref_url("${AUTO_PATH_FILE_PREFIX}src%2Fmain.ts%3A12-18") ==
+        .Some(ProjectPathRef { kind: "file", path: "src/main.ts", line: .Some(12), end_line: .Some(18) })
+    assert parse_path_ref_url("${AUTO_PATH_FOLDER_PREFIX}src%2Fcomponents") ==
+        .Some(ProjectPathRef { kind: "folder", path: "src/components" })
+}
+
+test "rejects malformed and unsupported versioned references safely" {
+    assert parse_path_ref_url("${AUTO_PATH_FILE_HREF_PREFIX}v3/%2Ftmp%2Freport.ts").is_none()
+    assert parse_path_ref_url("${AUTO_PATH_FILE_HREF_PREFIX}v2/%E0%A4").is_none()
+    assert parse_path_ref_url("${AUTO_PATH_FILE_HREF_PREFIX}v2/%2Ftmp%2Freport.ts?line=20&line=21").is_none()
+    assert parse_path_ref_url("${AUTO_PATH_FOLDER_HREF_PREFIX}v2/%2Ftmp%2Freports?line=20").is_none()
+    assert parse_path_ref_url("${AUTO_PATH_FILE_PREFIX}src%2Fbad%ZZ") ==
+        .Some(ProjectPathRef { kind: "file", path: "src%2Fbad%ZZ" })
+    assert parse_path_ref_url("${AUTO_PATH_FOLDER_HREF_PREFIX}src%2Fbad%ZZ") ==
+        .Some(ProjectPathRef { kind: "folder", path: "src%2Fbad%ZZ" })
+}
+
+// ---- userPromptText.test.ts (6/6) ----
+
+test "collapses newlines and whitespace runs into single spaces" {
+    assert build_user_prompt_preview([
+        RevertedContentBlock { kind: "text", text: "  Fix the\n\nlogin   bug\tplease  " }
+    ]) == .Some("Fix the login bug please")
+}
+
+test "keeps skill and mention tokens inline" {
+    assert build_user_prompt_preview([
+        RevertedContentBlock { kind: "skill", name: "review", invocation: "/review" },
+        RevertedContentBlock { kind: "text", text: " this with " },
+        RevertedContentBlock { kind: "mcp", name: "github" },
+    ]) == .Some("/review this with @github")
+}
+
+test "drops browser selector payloads" {
+    let text = "Make this red\n```lc-selector\n{\"selector\":\"#save\",\"name\":\"shot.png\"}\n```"
+    assert build_user_prompt_preview([RevertedContentBlock { kind: "text", text }]) == .Some("Make this red")
+}
+
+test "falls back to the first attachment name when there is no text" {
+    assert build_user_prompt_preview([
+        RevertedContentBlock { kind: "text", text: "\n" },
+        RevertedContentBlock { kind: "image", mime_type: "image/png", path: "/tmp/uploads/screenshot.png", source: "attachment" },
+        RevertedContentBlock { kind: "file", path: "/tmp/notes.md", name: "notes.md", source: "attachment" },
+    ]) == .Some("screenshot.png")
+}
+
+test "returns null when there is neither text nor a named attachment (empty array)" {
+    assert build_user_prompt_preview([]).is_none()
+}
+
+test "returns null when there is neither text nor a named attachment (unnamed image)" {
+    assert build_user_prompt_preview([
+        RevertedContentBlock { kind: "image", mime_type: "image/png", data_url: "data:," }
+    ]).is_none()
+}

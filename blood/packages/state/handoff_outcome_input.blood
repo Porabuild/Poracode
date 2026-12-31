@@ -1,0 +1,533 @@
+/// Thread input submission outcome ownership: optimistic paint effects, real
+/// Connection thread-send/launch requests, rollback, bounded connecting state
+/// and unknown-session relaunch with the freshest thread snapshot. No UI or
+/// transport IO lives here; callers drain typed effects and drive Connection.
+namespace state
+
+pub struct HandoffOutcomeOptimisticEvent {
+    pub thread: str = ""
+    pub kind: str = ""
+    pub item_id: str = ""
+    pub item_type: str = ""
+    pub payload_json: str = ""
+    pub json: str = ""
+}
+
+pub struct HandoffOutcomeRuntimeUpdate {
+    pub thread: str = ""
+    pub status: str = ""
+    pub attention: str = ""
+    pub can_resume_with_config: bool = false
+    pub session_ref: str = ""
+    pub force_close_active_turn: bool = false
+    pub has_interrupted_turn: bool = false
+    pub interrupted_turn: str = ""
+}
+
+pub struct HandoffOutcomeConnectingEffect {
+    pub thread: str = ""
+    pub token: str = ""
+    pub begin: bool = true
+}
+
+pub struct HandoffOutcomeWarningEffect {
+    pub thread: str = ""
+    pub code: str = ""
+    pub message: str = ""
+}
+
+/// Exact checkpoint upsert the shell applies after a successful checkpoint
+/// reply (mirrors upsertThreadFileCheckpoint(threadId, result.checkpoint)).
+pub struct HandoffOutcomeCheckpointUpsert {
+    pub thread: str = ""
+    pub item_id: str = ""
+    pub ref: str = ""
+    pub commit: str = ""
+    pub captured_at: str = ""
+    pub raw: str = ""
+}
+
+/// Prepared optimistic input consumed by `performThreadInputSubmit`
+/// (`optimisticInput`): the shell painted these ids before dispatch.
+pub struct HandoffOutcomeOptimisticInput {
+    pub thread_before_submit: Option<Thread> = .None
+    pub user_message_item_id: str = ""
+    pub model_switch_item_id: Option<str> = .None
+    pub previous_turn_model: Option<str> = .None
+    pub interrupted_turn_statements_at_send: u64 = 0
+}
+
+pub struct HandoffOutcomeInputEffects {
+    pub events: Vec<HandoffOutcomeOptimisticEvent> = []
+    pub runtime_updates: Vec<HandoffOutcomeRuntimeUpdate> = []
+    pub connecting: Vec<HandoffOutcomeConnectingEffect> = []
+    pub warnings: Vec<HandoffOutcomeWarningEffect> = []
+    pub checkpoints: Vec<HandoffOutcomeCheckpointUpsert> = []
+    pub touched_threads: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+pub enum HandoffOutcomeInputStage { Idle, Sending, Resuming, Done }
+
+pub struct HandoffOutcomeSubmitOptions {
+    pub prompt: str = ""
+    pub segments: Vec<protocol.PromptSegment> = []
+    pub client_context: str = ""
+    pub question_answer: str = ""
+    pub automatic_prompt: bool = false
+    pub allow_resume: bool = true
+    pub resolve_resume: bool = false
+    pub project_location: str = ""
+    pub capture_checkpoint: str = ""
+    pub optimistic_input: Option<HandoffOutcomeOptimisticInput> = .None
+}
+
+pub struct HandoffOutcomeInput {
+    pub stage: HandoffOutcomeInputStage = .Idle
+    pub thread: str = ""
+    pub prompt: str = ""
+    pub client_context: str = ""
+    pub user_message_item_id: str = ""
+    pub model_switch_item_id: Option<str> = .None
+    pub previous_turn_model: Option<str> = .None
+    pub question_answer: str = ""
+    pub optimistic: bool = false
+    pub delivery: str = ""
+    pub error: str = ""
+    pub error_code: str = ""
+    pub uncertain: bool = false
+    pub unknown_session: bool = false
+    pub resume_attempted: bool = false
+    pub resumed: bool = false
+    pub connecting_token: str = ""
+    pub pending_input_released: bool = false
+    pub pending_released_before_resume: bool = false
+    pub revision: u64 = 0
+    pub effects: HandoffOutcomeInputEffects = HandoffOutcomeInputEffects {}
+    pub reconcile: HandoffOutcomeReconcile = HandoffOutcomeReconcile {}
+    priv token: u64 = 0
+    priv checkpoint_token: u64 = 0
+    priv kind: str = ""
+    priv owner: HandoffOutcomeOwner = HandoffOutcomeOwner {}
+    priv thread_row: Option<Thread> = .None
+    priv segments: Vec<protocol.PromptSegment> = []
+    priv automatic_prompt: bool = false
+    priv before_status: str = "idle"
+    priv before_attention: str = "none"
+    priv before_can_resume: bool = false
+    priv before_session_ref: str = ""
+    priv before_interrupted: str = ""
+    priv marked_working: bool = false
+    priv updated_at_before_send: str = ""
+    priv thread_updated_at: str = ""
+    priv allow_resume: bool = true
+    priv resolve_resume: bool = false
+    priv project_location: str = ""
+    priv capture_checkpoint: str = ""
+}
+
+pub fn HandoffOutcomeInput.new() -> HandoffOutcomeInput { HandoffOutcomeInput {} }
+
+pub fn HandoffOutcomeInput.checkpoint_pending(input: HandoffOutcomeInput) -> bool { input.checkpoint_token != 0 }
+
+pub fn handoff_outcome_input_take_effects(mut input: HandoffOutcomeInput) -> HandoffOutcomeInputEffects {
+    std.mem.replace(mut input.effects, HandoffOutcomeInputEffects {})
+}
+
+priv fn ho_finish_with_failure(mut input: HandoffOutcomeInput, message: str, code: str,
+    resume_failed: bool) {
+    input.error = message.clone()
+    input.error_code = code.clone()
+    input.delivery = "failed"
+    ho_release_pending(mut input)
+    ho_rollback(mut input, resume_failed)
+    input.stage = .Done
+    input.revision += 1
+}
+
+priv fn ho_begin_resume(mut input: HandoffOutcomeInput, mut c: Connection) -> bool {
+    ho_begin_connecting(mut input, c)
+    // The relaunch owns the same prompt's pending admission from here on.
+    ho_release_pending(mut input)
+    input.pending_released_before_resume = true
+    let .Some(initial) = input.thread_row.clone() else {
+        ho_finish_connecting(mut input)
+        ho_finish_with_failure(mut input, "Thread not found.", "thread_not_found", true)
+        return false
+    }
+    // A stored row must still exist on the same owning host. A sessionRef
+    // discovered after the send started is copied from this fresh snapshot.
+    let target: Option<Thread> = .None
+    if input.resolve_resume {
+        let latest = handoff_outcome_thread_lookup(c, input.thread)
+        match latest {
+            .Some(fresh) => {
+                if handoff_outcome_thread_owned(fresh) ==
+                    handoff_outcome_thread_owned(initial) {
+                    target = .Some(fresh)
+                }
+            }
+            .None => ()
+        }
+    } else {
+        target = .Some(initial.clone())
+    }
+    let .Some(thread) = target else {
+        ho_finish_connecting(mut input)
+        ho_finish_with_failure(mut input, "Thread not found.", "thread_not_found", true)
+        return false
+    }
+    let location = if input.resolve_resume {
+        handoff_outcome_project_location(c, thread)
+    } else {
+        input.project_location.clone()
+    }
+    if location.is_empty() {
+        ho_finish_connecting(mut input)
+        ho_finish_with_failure(mut input, "Thread not found.", "thread_not_found", true)
+        return false
+    }
+    let owner = input.owner.clone()
+    if !handoff_outcome_owner_current(owner, c) {
+        ho_finish_connecting(mut input)
+        ho_finish_with_failure(mut input, "Thread not found.", "thread_not_found", true)
+        return false
+    }
+    let config = if thread.config.is_empty() { "{}" } else { thread.config.clone() }
+    let body = "{\"threadId\":${std.json.encode(thread.id)},\"projectLocation\":$location,\"agentKind\":${std.json.encode(thread.provider)},\"config\":$config,\"initialSize\":{\"cols\":120,\"rows\":30},\"prompt\":${std.json.encode(input.prompt)}"
+    if !thread.presentation.is_empty() {
+        body.push(",\"presentationMode\":${std.json.encode(thread.presentation)}")
+    }
+    if !input.segments.is_empty() {
+        body.push(",\"segments\":${protocol.encode_prompt_segments(input.segments)}")
+    }
+    if !input.user_message_item_id.is_empty() {
+        body.push(",\"userMessageItemId\":${std.json.encode(input.user_message_item_id)}")
+    }
+    if input.model_switch_item_id is .Some(value) {
+        body.push(",\"modelSwitchItemId\":${std.json.encode(value)}")
+    }
+    if input.previous_turn_model is .Some(value) {
+        body.push(",\"previousTurnModel\":${std.json.encode(value)}")
+    }
+    if !input.question_answer.is_empty() {
+        body.push(",\"questionAnswer\":${input.question_answer}")
+    }
+    if !input.client_context.is_empty() {
+        body.push(",\"clientContext\":${input.client_context}")
+    }
+    if input.automatic_prompt { body.push(",\"automaticPrompt\":true") }
+    let session_ref = handoff_outcome_thread_session_ref_json(thread)
+    if !session_ref.is_empty() { body.push(",\"sessionRef\":$session_ref") }
+    body.push("}")
+    input.resume_attempted = true
+    input.revision += 1
+    let .Ok(token) = try c.request_json("thread-start-existing",
+        Command { path: "/api/threads/start", body: move body }) else {
+        ho_finish_connecting(mut input)
+        ho_finish_with_failure(mut input, "The thread could not be relaunched.",
+            "relaunch_rejected", true)
+        return false
+    }
+    input.token = token
+    input.kind = "resume"
+    input.stage = .Resuming
+    input.unknown_session = true
+    input.resumed = false
+    input.error = ""
+    input.error_code = ""
+    input.revision += 1
+    true
+}
+
+/// Perform-level submission (the thread row is supplied by the caller).
+pub fn handoff_outcome_input_submit_perform(mut input: HandoffOutcomeInput, mut c: Connection,
+    thread: Thread, options: HandoffOutcomeSubmitOptions) -> bool {
+    if input.stage != .Idle { return false }
+    let prepared = options.optimistic_input.clone()
+    let before_thread = thread.clone()
+    match prepared.clone() {
+        .Some(prep) => match prep.thread_before_submit {
+            .Some(prior) => { before_thread = prior.clone() }
+            .None => ()
+        }
+        .None => ()
+    }
+    let updated_before = thread.updated.clone()
+    match handoff_outcome_thread_lookup(c, thread.id) {
+        .Some(row) => { updated_before = row.updated.clone() }
+        .None => ()
+    }
+    input.thread = thread.id.clone()
+    input.prompt = options.prompt.clone()
+    input.client_context = options.client_context.clone()
+    input.question_answer = options.question_answer.clone()
+    input.owner = handoff_outcome_owner_capture(c)
+    input.thread_row = .Some(thread.clone())
+    input.segments = options.segments.clone()
+    input.automatic_prompt = options.automatic_prompt
+    input.before_status = before_thread.status.clone()
+    input.before_attention = before_thread.attention.clone()
+    input.before_can_resume = handoff_outcome_thread_can_resume(thread)
+    input.before_session_ref = handoff_outcome_thread_session_ref_json(thread)
+    input.before_interrupted = ho_thread_interrupted(before_thread)
+    input.thread_updated_at = thread.updated.clone()
+    input.updated_at_before_send = updated_before
+    input.allow_resume = options.allow_resume
+    input.resolve_resume = options.resolve_resume
+    input.project_location = options.project_location.clone()
+    input.capture_checkpoint = options.capture_checkpoint.clone()
+    input.delivery = "pending"
+    let sendable = !protocol.trim_js(options.prompt).is_empty() ||
+        options.segments.any { segment => segment.kind == "attachment" }
+    let presentation = thread.presentation.clone()
+    match prepared.clone() {
+        .Some(prep) => {
+            input.optimistic = true
+            input.marked_working = true
+            input.user_message_item_id = prep.user_message_item_id.clone()
+            input.model_switch_item_id = prep.model_switch_item_id.clone()
+            input.previous_turn_model = prep.previous_turn_model.clone()
+            if !options.segments.is_empty() || !options.prompt.is_empty() {
+                let content = ho_prompt_content_json(options.prompt, options.segments)
+                let payload = ho_optimistic_payload(thread, content, false,
+                    options.question_answer)
+                let json = "{\"type\":\"item.updated\",\"threadId\":${std.json.encode(input.thread)},\"itemId\":${std.json.encode(input.user_message_item_id)},\"payload\":$payload}"
+                ho_event(mut input, HandoffOutcomeOptimisticEvent {
+                    item_id:input.user_message_item_id.clone(), kind:"item.updated",
+                    payload_json:move payload, json:move json
+                })
+            }
+        }
+        .None => {
+            if presentation == "gui" && sendable {
+                input.optimistic = true
+                input.marked_working = true
+                input.user_message_item_id = c.identity("user")
+                ho_paint_model_switch(mut input, c, thread.clone())
+                let content = ho_prompt_content_json(options.prompt, options.segments)
+                let payload = ho_optimistic_payload(thread, content,
+                    options.automatic_prompt, options.question_answer)
+                let started = "{\"type\":\"item.started\",\"threadId\":${std.json.encode(input.thread)},\"itemId\":${std.json.encode(input.user_message_item_id)},\"itemType\":\"user_message\",\"payload\":$payload}"
+                let completed = "{\"type\":\"item.completed\",\"threadId\":${std.json.encode(input.thread)},\"itemId\":${std.json.encode(input.user_message_item_id)}}"
+                ho_event(mut input,HandoffOutcomeOptimisticEvent {
+                    kind:"item.started",item_type:"user_message",payload_json:move payload,json:move started
+                })
+                ho_event(mut input,HandoffOutcomeOptimisticEvent {kind:"item.completed",json:move completed})
+                ho_runtime_update(mut input, "working", "working", input.before_can_resume,
+                    input.before_session_ref.clone(), false, .None)
+            }
+        }
+    }
+    if !input.capture_checkpoint.is_empty() && !input.user_message_item_id.is_empty() {
+        let checkpoint_body = "{\"threadId\":${std.json.encode(input.thread)},\"checkpointItemId\":${std.json.encode(input.user_message_item_id)},\"projectLocation\":${input.capture_checkpoint}}"
+        let checkpoint: Option<u64> = try c.call("createFileCheckpoint", checkpoint_body)
+        if checkpoint is .Some(token) { input.checkpoint_token = token }
+    }
+    let config = if thread.config.is_empty() { "{}" } else { thread.config.clone() }
+    let body = ho_send_body(input, options, config)
+    let path = "/api/threads/${protocol.encode_param(thread.id)}/send"
+    let issued: Option<u64> = try c.request_json("thread-send",
+        Command { path: move path, body, id: input.user_message_item_id.clone() })
+    let .Some(token) = issued else {
+        ho_finish_with_failure(mut input, "The message could not be sent.",
+            "send_rejected", false)
+        return false
+    }
+    input.token = token
+    input.kind = "send"
+    input.stage = .Sending
+    input.revision += 1
+    true
+}
+
+/// Submit-level entry with the current renderer's optional context inputs.
+pub fn handoff_outcome_input_submit_thread_options(mut input: HandoffOutcomeInput,
+    mut c: Connection, thread_id: str, prompt: str, segments: Vec<protocol.PromptSegment>,
+    client_context: str, question_answer: str,
+    optimistic_input: Option<HandoffOutcomeOptimisticInput>) -> bool {
+    if input.stage != .Idle { return false }
+    let thread_opt = handoff_outcome_thread_lookup(c, thread_id)
+    let .Some(thread) = thread_opt else {
+        input.error = "Thread not found."
+        input.error_code = "thread_not_found"
+        input.stage = .Done
+        input.revision += 1
+        return false
+    }
+    let location = handoff_outcome_project_location(c, thread)
+    if location.is_empty() {
+        input.error = "Thread not found."
+        input.error_code = "thread_not_found"
+        input.stage = .Done
+        input.revision += 1
+        return false
+    }
+    let home = sidebar_rows_is_home_id(thread.project)
+    let capture = if home { "" } else { location.clone() }
+    let options = HandoffOutcomeSubmitOptions {
+        prompt:prompt.clone(), segments:segments.clone(), client_context:client_context.clone(),
+        question_answer:question_answer.clone(), optimistic_input:optimistic_input.clone(),
+        allow_resume: true, resolve_resume: true,
+        project_location: location, capture_checkpoint: capture
+    }
+    handoff_outcome_input_submit_perform(mut input, mut c, thread, options)
+}
+
+/// Submit-level entry: resolve the thread and project from the live workspace,
+/// re-resolve at resume time, and capture the file checkpoint for non-home
+/// projects.
+pub fn handoff_outcome_input_submit_thread(mut input: HandoffOutcomeInput, mut c: Connection,
+    thread_id: str, prompt: str, segments: Vec<protocol.PromptSegment>,
+    client_context: str) -> bool {
+    handoff_outcome_input_submit_thread_options(mut input, mut c, thread_id, prompt,
+        segments, client_context, "", .None)
+}
+
+/// Poll the in-flight send or resume request and the optional reconcile read.
+/// Late replies from a replaced host/epoch never apply.
+pub fn handoff_outcome_input_update(mut input: HandoffOutcomeInput, mut c: Connection,
+    now_ms: u64) -> bool {
+    let changed = false
+    if input.checkpoint_token != 0 {
+        let token = input.checkpoint_token
+        let reply_opt = c.receipt(token)
+        if reply_opt is .Some(reply) {
+            input.checkpoint_token = 0
+            changed = true
+            input.revision += 1
+            if reply.ok() {
+                let parsed = ho_checkpoint_from_reply(reply.data)
+                if parsed is .Some(upsert) {
+                    if upsert.thread == input.thread {
+                        input.effects.checkpoints.push(upsert)
+                    }
+                }
+            }
+        } else if !(c.jobs.any { job => job.token == token }) {
+            input.checkpoint_token = 0
+            changed = true
+            input.revision += 1
+        }
+    }
+    if input.reconcile.active &&
+        handoff_outcome_reconcile_update(mut input.reconcile, mut c, now_ms) {
+        changed = true
+        input.revision += 1
+    }
+    if input.stage == .Sending && input.token != 0 {
+        let owner = input.owner.clone()
+        if !handoff_outcome_owner_current(owner, c) {
+            ho_cleanup_token(input, mut c)
+            input.token = 0
+            input.stage = .Done
+            input.revision += 1
+            ho_set_uncertain(mut input, mut c, now_ms, true)
+            return true
+        }
+        let reply_opt = c.receipt(input.token)
+        let .Some(reply) = reply_opt else {
+            let live_job = c.jobs.any { job => job.token == input.token }
+            if !live_job || c.phase == .Disconnected || c.phase == .Refused {
+                input.token = 0
+                input.stage = .Done
+                input.revision += 1
+                ho_set_uncertain(mut input, mut c, now_ms, true)
+                return true
+            }
+            return changed
+        }
+        input.token = 0
+        if reply.ok() {
+            let was_working = input.before_status == "working"
+            ho_accept(mut input)
+            if was_working { ho_start_working_reconcile(mut input, mut c, now_ms) }
+            ho_maybe_touch(mut input, c)
+            return true
+        }
+        let explanation = reply.explanation().to_owned()
+        let message = if explanation.is_empty() { reply.error.clone() } else { explanation }
+        if handoff_outcome_receipt_uncertain(reply) {
+            input.error = message.clone()
+            input.error_code = reply.error.clone()
+            input.stage = .Done
+            input.revision += 1
+            ho_set_uncertain(mut input, mut c, now_ms, true)
+            return true
+        }
+        let unknown = protocol.handoff_outcome_unknown_session(
+            reply.error, reply.message)
+        if unknown && input.allow_resume && ho_row_resumable(input) {
+            let _ = ho_begin_resume(mut input, mut c)
+            return true
+        }
+        if unknown { input.unknown_session = true }
+        ho_finish_with_failure(mut input, message, reply.error.clone(), false)
+        return true
+    }
+    if input.stage == .Resuming && input.token != 0 {
+        let owner = input.owner.clone()
+        if !handoff_outcome_owner_current(owner, c) {
+            ho_cleanup_token(input, mut c)
+            input.token = 0
+            input.stage = .Done
+            input.revision += 1
+            ho_finish_connecting(mut input)
+            ho_set_uncertain(mut input, mut c, now_ms, false)
+            return true
+        }
+        let reply_opt = c.receipt(input.token)
+        let .Some(reply) = reply_opt else {
+            let live_job = c.jobs.any { job => job.token == input.token }
+            if !live_job || c.phase == .Disconnected || c.phase == .Refused {
+                input.token = 0
+                input.stage = .Done
+                input.revision += 1
+                ho_finish_connecting(mut input)
+                ho_set_uncertain(mut input, mut c, now_ms, false)
+                return true
+            }
+            return changed
+        }
+        input.token = 0
+        input.kind = ""
+        ho_finish_connecting(mut input)
+        if reply.ok() {
+            input.resumed = true
+            ho_accept(mut input)
+            ho_maybe_touch(mut input, c)
+            return true
+        }
+        let explanation = reply.explanation().to_owned()
+        let message = if explanation.is_empty() { reply.error.clone() } else { explanation }
+        if handoff_outcome_receipt_uncertain(reply) {
+            input.error = message.clone()
+            input.error_code = reply.error.clone()
+            input.stage = .Done
+            input.revision += 1
+            ho_set_uncertain(mut input, mut c, now_ms, false)
+            return true
+        }
+        ho_finish_with_failure(mut input, message, reply.error.clone(), true)
+        return true
+    }
+    changed
+}
+
+/// Release any in-flight request and close a pending connecting state.
+pub fn handoff_outcome_input_reset(mut input: HandoffOutcomeInput, mut c: Connection) {
+    ho_cleanup_token(input, mut c)
+    if input.checkpoint_token != 0 {
+        let owner = input.owner.clone()
+        if handoff_outcome_owner_current(owner, c) {
+            c.release_read(input.checkpoint_token)
+        } else if handoff_outcome_owner_same_connection(owner, c) {
+            c.retire_epoch(input.checkpoint_token, input.owner.epoch)
+        }
+        input.checkpoint_token = 0
+    }
+    ho_finish_connecting(mut input)
+    input.token = 0
+    input.stage = .Done
+    input.revision += 1
+}

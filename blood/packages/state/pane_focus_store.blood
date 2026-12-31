@@ -1,0 +1,483 @@
+// Portable panel store: session UI state, saved preference slice, dock/split
+// slots, panel content ownership and close/reset semantics. All host/project
+// context enters through explicit action arguments; this module owns no
+// connection, storage or renderer authority.
+namespace state
+
+pub const PANE_FOCUS_DEFAULT_RAIL_OFFSET: i64 = 56
+pub const PANE_FOCUS_DEFAULT_DRAWER_WIDTH: i64 = 640
+pub const PANE_FOCUS_MIN_DRAWER_WIDTH: i64 = 420
+pub const PANE_FOCUS_MAX_DRAWER_WIDTH: i64 = 1400
+
+pub struct PaneFocusPanelState {
+    pub git_review_context: Option<PaneFocusGitReviewContext> = .None
+    pub git_review_as_panel: bool = false
+    pub git_overlay_open: bool = false
+    pub pr_review_context: Option<PaneFocusPrReviewContext> = .None
+    pub pull_requests_overlay_open: bool = false
+    pub automations_overlay_open: bool = false
+    pub github_actions_context: Option<PaneFocusGithubActionsContext> = .None
+    pub files_panel_context: Option<PaneFocusFilesPanelContext> = .None
+    pub sub_agent_panel_context: Option<PaneFocusSubAgentPanelContext> = .None
+    pub sub_agent_history_stack: Vec<PaneFocusSubAgentPanelContext> = []
+    pub sub_agent_panel_open: bool = false
+    pub right_panel_tab: PaneFocusTab = .Git
+    pub right_panel_split: Option<PaneFocusRightPanelSplit> = .None
+    pub bottom_panel_docks: PaneFocusBottomDocks = PaneFocusBottomDocks {}
+    pub right_panel_follows_thread: bool = true
+    pub right_panel_revealed: Option<PaneFocusRightPanelRevealed> = .None
+    pub thread_tool_rail_offset: i64 = PANE_FOCUS_DEFAULT_RAIL_OFFSET
+    pub browser_panel_open: bool = false
+    pub usage_panel_open: bool = false
+    pub notes_panel_open: bool = false
+    pub device_workspace_thread_id: Option<str> = .None
+    pub device_workspace_detached: bool = false
+    pub pending_adopted_device_session: Option<PaneFocusPendingAdoptedDeviceSession> = .None
+    pub ports_panel_open: bool = false
+    pub side_chat_panel_open: bool = false
+    pub thread_docks_panel_open: bool = false
+    pub thread_docks_return_thread_id: Option<str> = .None
+    pub thread_docks_focus: Option<PaneFocusThreadDockFocus> = .None
+    pub thread_docks_focus_thread_id: Option<str> = .None
+    pub browser_overlay_open: bool = false
+    pub browser_overlay_maximized: bool = false
+    pub browser_overlay_drawer_width: i64 = PANE_FOCUS_DEFAULT_DRAWER_WIDTH
+    pub settings_open: bool = false
+    pub settings_section: Option<str> = .None
+    pub active_settings_section: Option<str> = .None
+    pub settings_anchor: Option<str> = .None
+    pub settings_machine_id: Option<str> = .None
+    pub project_settings_id: Option<str> = .None
+    pub project_settings_section: Option<PaneFocusProjectSettingsSection> = .None
+    pub thread_sort_mode: PaneFocusSortMode = .Updated
+    pub thread_list_layout: PaneFocusListLayout = .Flat
+    pub create_project_modal_open: bool = false
+    pub clone_project_modal_open: bool = false
+    pub remote_folder_picker_connection_key: Option<str> = .None
+    pub mobile_utility_page: Option<PaneFocusMobileUtilityPage> = .None
+    /// Client presentation authority set from responsive transitions; Electron
+    /// and sidebar surfaces never set it. Never persisted.
+    pub compact_layout: bool = false
+}
+
+pub fn PaneFocusPanelState.new() -> PaneFocusPanelState { PaneFocusPanelState {} }
+
+pub fn pane_focus_sanitize_rail_offset(value: f64) -> i64 {
+    if !std.f64.is_finite(value) { return PANE_FOCUS_DEFAULT_RAIL_OFFSET }
+    let rounded = std.f64.round(value)
+    if rounded <= 0.0 { return 0 }
+    rounded.to_i64()
+}
+
+pub fn pane_focus_clamp_drawer_width(value: f64) -> i64 {
+    if !std.f64.is_finite(value) { return PANE_FOCUS_DEFAULT_DRAWER_WIDTH }
+    let rounded = std.f64.round(value)
+    if rounded < PANE_FOCUS_MIN_DRAWER_WIDTH.to_f64() { return PANE_FOCUS_MIN_DRAWER_WIDTH }
+    if rounded > PANE_FOCUS_MAX_DRAWER_WIDTH.to_f64() { return PANE_FOCUS_MAX_DRAWER_WIDTH }
+    rounded.to_i64()
+}
+
+priv fn pane_focus_load_drawer_width(raw: Option<str>) -> i64 {
+    if raw is .Some(text) {
+        if protocol.pane_focus_parse_int_prefix(text) is .Some(value) { return pane_focus_clamp_drawer_width(value) }
+    }
+    PANE_FOCUS_DEFAULT_DRAWER_WIDTH
+}
+
+/// Seed a fresh store from the persisted preference slice (or legacy keys).
+/// Session-only panels, overlays, docks and tabs stay at their clean defaults.
+pub fn pane_focus_hydrate(persisted: Option<protocol.PaneFocusPersistedSlice>, legacy_git_json: Option<str>, legacy_drawer_raw: Option<str>) -> PaneFocusPanelState {
+    let s = PaneFocusPanelState.new()
+    if persisted is .Some(slice) {
+        if slice.git_review_context is .Some(ctx) {
+            s.git_review_context = .Some(PaneFocusGitReviewContext {
+                project_id: ctx.project_id.clone(), worktree_path: ctx.worktree_path.clone(), origin_composer_id: .None
+            })
+        }
+        s.right_panel_follows_thread = protocol.pane_focus_resolve_follows_thread(persisted)
+        s.thread_tool_rail_offset = pane_focus_sanitize_rail_offset(slice.thread_tool_rail_offset ?? PANE_FOCUS_DEFAULT_RAIL_OFFSET.to_f64())
+        if slice.browser_overlay_drawer_width is .Some(width) {
+            s.browser_overlay_drawer_width = pane_focus_clamp_drawer_width(width)
+        } else {
+            s.browser_overlay_drawer_width = pane_focus_load_drawer_width(legacy_drawer_raw)
+        }
+        s.thread_sort_mode = pane_focus_sanitize_sort_mode(slice.thread_sort_mode)
+        s.thread_list_layout = pane_focus_sanitize_list_layout(slice.thread_list_layout)
+        return s
+    }
+    if legacy_git_json is .Some(raw) {
+        if protocol.pane_focus_legacy_git_context(raw) is .Some(ctx) {
+            s.git_review_context = .Some(PaneFocusGitReviewContext {
+                project_id: ctx.project_id.clone(), worktree_path: ctx.worktree_path.clone(),
+                origin_composer_id: ctx.origin_composer_id.clone()
+            })
+        }
+    }
+    s.right_panel_follows_thread = true
+    s.thread_tool_rail_offset = PANE_FOCUS_DEFAULT_RAIL_OFFSET
+    s.browser_overlay_drawer_width = pane_focus_load_drawer_width(legacy_drawer_raw)
+    s.thread_sort_mode = .Updated
+    s.thread_list_layout = .Flat
+    return s
+}
+
+/// Extract only the cross-launch persisted whitelist from live state; session
+/// tabs, docks and device contexts are excluded by construction.
+pub fn pane_focus_persisted_slice(s: PaneFocusPanelState) -> protocol.PaneFocusPersistedSlice {
+    let git: Option<protocol.PaneFocusPersistedGitContext> = if s.git_review_context is .Some(ctx) {
+        .Some(protocol.PaneFocusPersistedGitContext {
+            project_id: ctx.project_id.clone(), worktree_path: ctx.worktree_path.clone(), origin_composer_id: .None
+        })
+    } else { .None }
+    protocol.PaneFocusPersistedSlice {
+        version: .Some(protocol.PANE_FOCUS_PERSIST_VERSION),
+        git_review_context: git,
+        browser_overlay_drawer_width: .Some(s.browser_overlay_drawer_width.to_f64()),
+        right_panel_follows_thread: .Some(s.right_panel_follows_thread),
+        thread_tool_rail_offset: .Some(s.thread_tool_rail_offset.to_f64()),
+        thread_sort_mode: .Some(s.thread_sort_mode.id().clone()),
+        thread_list_layout: .Some(s.thread_list_layout.id().clone())
+    }
+}
+
+pub fn pane_focus_persisted_json(s: PaneFocusPanelState) -> str {
+    protocol.pane_focus_persisted_slice_json(pane_focus_persisted_slice(s))
+}
+
+priv fn pane_focus_is_docked(s: PaneFocusPanelState, tab: PaneFocusTab) -> bool {
+    (s.bottom_panel_docks.left is .Some(left) && left == tab) ||
+        (s.bottom_panel_docks.right is .Some(right) && right == tab)
+}
+
+/// A dock slot or right-panel split may only hold content that is still open.
+priv fn pane_focus_release_closed_tab(mut s: PaneFocusPanelState, tab: PaneFocusTab) {
+    let left = s.bottom_panel_docks.left
+    let right = s.bottom_panel_docks.right
+    if left is .Some(left_tab) && left_tab == tab { s.bottom_panel_docks.left = .None }
+    if right is .Some(right_tab) && right_tab == tab { s.bottom_panel_docks.right = .None }
+    if s.right_panel_split is .Some(split) && split.tab == tab { s.right_panel_split = .None }
+}
+
+pub fn pane_focus_set_git_review_context(mut s: PaneFocusPanelState, ctx: Option<PaneFocusGitReviewContext>) -> bool {
+    let same = if s.git_review_context is .Some(prev) && ctx is .Some(next) {
+        pane_focus_git_review_context_equal(prev, next)
+    } else { s.git_review_context.is_none() && ctx.is_none() }
+    if same { return false }
+    s.git_review_context = ctx.clone()
+    if ctx.is_none() { pane_focus_release_closed_tab(mut s, .Git) }
+    true
+}
+
+pub fn pane_focus_set_git_review_as_panel(mut s: PaneFocusPanelState, value: bool) -> bool {
+    if s.git_review_as_panel == value { return false }
+    s.git_review_as_panel = value
+    true
+}
+
+pub fn pane_focus_set_git_overlay_open(mut s: PaneFocusPanelState, value: bool) -> bool {
+    if s.git_overlay_open == value { return false }
+    s.git_overlay_open = value
+    true
+}
+
+pub fn pane_focus_set_files_panel_context(mut s: PaneFocusPanelState, ctx: Option<PaneFocusFilesPanelContext>) -> bool {
+    let same = if s.files_panel_context is .Some(prev) && ctx is .Some(next) {
+        pane_focus_files_context_equal(prev, next)
+    } else { s.files_panel_context.is_none() && ctx.is_none() }
+    if same { return false }
+    s.files_panel_context = ctx.clone()
+    if ctx.is_none() { pane_focus_release_closed_tab(mut s, .Files) }
+    true
+}
+
+pub fn pane_focus_set_right_panel_tab(mut s: PaneFocusPanelState, tab: PaneFocusTab) -> bool {
+    let reopen_sub_agent = tab == .Subagent && s.sub_agent_panel_context.is_some() && !s.sub_agent_panel_open
+    let reopen_side_chat = tab == .SideChat && !s.side_chat_panel_open
+    if s.right_panel_tab == tab && !reopen_sub_agent && !reopen_side_chat { return false }
+    s.right_panel_tab = tab
+    if reopen_sub_agent { s.sub_agent_panel_open = true }
+    if reopen_side_chat { s.side_chat_panel_open = true }
+    true
+}
+
+pub fn pane_focus_set_right_panel_split(mut s: PaneFocusPanelState, split: Option<PaneFocusRightPanelSplit>) -> bool {
+    let same = if s.right_panel_split is .Some(prev) && split is .Some(next) {
+        pane_focus_right_panel_split_equal(prev, next)
+    } else { s.right_panel_split.is_none() && split.is_none() }
+    if same { return false }
+    s.right_panel_split = split
+    true
+}
+
+pub fn pane_focus_set_bottom_panel_dock(mut s: PaneFocusPanelState, placement: PaneFocusDockSide, tab: Option<PaneFocusTab>) -> bool {
+    let current_placement = if placement == .Left { s.bottom_panel_docks.left } else { s.bottom_panel_docks.right }
+    let other_tab = if placement == .Left { s.bottom_panel_docks.right } else { s.bottom_panel_docks.left }
+    if tab is .Some(dropped) && other_tab is .Some(other) && other == dropped { other_tab = .None }
+    if current_placement == tab && (if placement == .Left { s.bottom_panel_docks.right } else { s.bottom_panel_docks.left }) == other_tab {
+        return false
+    }
+    if placement == .Left {
+        s.bottom_panel_docks.left = tab
+        s.bottom_panel_docks.right = other_tab
+    } else {
+        s.bottom_panel_docks.right = tab
+        s.bottom_panel_docks.left = other_tab
+    }
+    true
+}
+
+pub fn pane_focus_clear_bottom_panel_dock_tab(mut s: PaneFocusPanelState, tab: PaneFocusTab) -> bool {
+    let left = s.bottom_panel_docks.left
+    let right = s.bottom_panel_docks.right
+    let match_left = left is .Some(value) && value == tab
+    let match_right = right is .Some(value) && value == tab
+    if !match_left && !match_right { return false }
+    if match_left { s.bottom_panel_docks.left = .None }
+    if match_right { s.bottom_panel_docks.right = .None }
+    true
+}
+
+pub fn pane_focus_clear_bottom_panel_docks(mut s: PaneFocusPanelState) -> bool {
+    if s.bottom_panel_docks.left.is_none() && s.bottom_panel_docks.right.is_none() { return false }
+    s.bottom_panel_docks = PaneFocusBottomDocks {}
+    true
+}
+
+pub fn pane_focus_set_right_panel_follows_thread(mut s: PaneFocusPanelState, follows: bool) -> bool {
+    if s.right_panel_follows_thread == follows { return false }
+    s.right_panel_follows_thread = follows
+    true
+}
+
+pub fn pane_focus_set_right_panel_revealed(mut s: PaneFocusPanelState, revealed: Option<PaneFocusRightPanelRevealed>) -> bool {
+    if pane_focus_revealed_equal(s.right_panel_revealed, revealed) { return false }
+    s.right_panel_revealed = revealed.clone()
+    true
+}
+
+pub fn pane_focus_set_thread_tool_rail_offset(mut s: PaneFocusPanelState, offset: f64) -> bool {
+    let clamped = pane_focus_sanitize_rail_offset(offset)
+    if s.thread_tool_rail_offset == clamped { return false }
+    s.thread_tool_rail_offset = clamped
+    true
+}
+
+pub fn pane_focus_set_browser_panel_open(mut s: PaneFocusPanelState, value: bool) -> bool {
+    if s.browser_panel_open == value { return false }
+    s.browser_panel_open = value
+    if !value { pane_focus_release_closed_tab(mut s, .Browser) }
+    true
+}
+
+pub fn pane_focus_open_browser_panel(mut s: PaneFocusPanelState) -> bool {
+    if s.browser_panel_open && s.right_panel_tab == .Browser { return false }
+    s.browser_panel_open = true
+    s.right_panel_tab = .Browser
+    true
+}
+
+pub fn pane_focus_set_usage_panel_open(mut s: PaneFocusPanelState, value: bool) -> bool {
+    if s.usage_panel_open == value { return false }
+    s.usage_panel_open = value
+    if !value { pane_focus_release_closed_tab(mut s, .Usage) }
+    true
+}
+
+pub fn pane_focus_open_usage_panel(mut s: PaneFocusPanelState) -> bool {
+    if s.usage_panel_open && s.right_panel_tab == .Usage { return false }
+    s.usage_panel_open = true
+    s.right_panel_tab = .Usage
+    true
+}
+
+pub fn pane_focus_set_notes_panel_open(mut s: PaneFocusPanelState, value: bool) -> bool {
+    if s.notes_panel_open == value { return false }
+    s.notes_panel_open = value
+    if !value { pane_focus_release_closed_tab(mut s, .Notes) }
+    true
+}
+
+pub fn pane_focus_open_notes_panel(mut s: PaneFocusPanelState) -> bool {
+    if s.notes_panel_open && s.right_panel_tab == .Notes { return false }
+    s.notes_panel_open = true
+    s.right_panel_tab = .Notes
+    true
+}
+
+pub fn pane_focus_set_ports_panel_open(mut s: PaneFocusPanelState, value: bool) -> bool {
+    if s.ports_panel_open == value { return false }
+    s.ports_panel_open = value
+    true
+}
+
+pub fn pane_focus_open_ports_panel(mut s: PaneFocusPanelState) -> bool {
+    if s.ports_panel_open && s.right_panel_tab == .Ports { return false }
+    s.ports_panel_open = true
+    s.right_panel_tab = .Ports
+    true
+}
+
+pub fn pane_focus_set_device_workspace_thread_id(mut s: PaneFocusPanelState, thread_id: Option<str>) -> bool {
+    let same_id = pane_focus_opt_str_equal(s.device_workspace_thread_id, thread_id)
+    if same_id && !s.device_workspace_detached && (thread_id.is_none() || s.right_panel_tab == .Devices) {
+        return false
+    }
+    s.device_workspace_thread_id = thread_id.clone()
+    s.device_workspace_detached = false
+    if thread_id.is_none() {
+        s.pending_adopted_device_session = .None
+        pane_focus_release_closed_tab(mut s, .Devices)
+    } else {
+        s.right_panel_tab = .Devices
+    }
+    true
+}
+
+pub fn pane_focus_open_adopted_device_workspace(mut s: PaneFocusPanelState, thread_id: str, session: PaneFocusDeviceSession) -> bool {
+    s.device_workspace_thread_id = .Some(thread_id.clone())
+    s.device_workspace_detached = false
+    s.right_panel_tab = .Devices
+    s.pending_adopted_device_session = .Some(PaneFocusPendingAdoptedDeviceSession { thread_id: thread_id.clone(), session: session.clone() })
+    true
+}
+
+pub fn pane_focus_consume_pending_adopted_device_session(mut s: PaneFocusPanelState, thread_id: str) -> Option<PaneFocusDeviceSession> {
+    if s.pending_adopted_device_session is .Some(pending) && pending.thread_id == thread_id {
+        let session = pending.session.clone()
+        s.pending_adopted_device_session = .None
+        return .Some(session)
+    }
+    .None
+}
+
+pub fn pane_focus_set_device_workspace_detached(mut s: PaneFocusPanelState, detached: bool) -> bool {
+    if s.device_workspace_thread_id.is_none() { return false }
+    let changed = s.device_workspace_detached != detached || (!detached && s.right_panel_tab != .Devices)
+    s.device_workspace_detached = detached
+    if !detached { s.right_panel_tab = .Devices }
+    changed
+}
+
+pub fn pane_focus_set_sub_agent_panel_context(mut s: PaneFocusPanelState, ctx: Option<PaneFocusSubAgentPanelContext>) -> bool {
+    let same = if s.sub_agent_panel_context is .Some(prev) && ctx is .Some(next) {
+        pane_focus_sub_agent_context_equal(prev, next)
+    } else { s.sub_agent_panel_context.is_none() && ctx.is_none() }
+    if same {
+        if ctx.is_some() && !s.sub_agent_panel_open {
+            s.sub_agent_panel_open = true
+            return true
+        }
+        return false
+    }
+    s.sub_agent_panel_context = ctx.clone()
+    s.sub_agent_panel_open = ctx.is_some()
+    if ctx.is_none() && !s.sub_agent_history_stack.is_empty() { s.sub_agent_history_stack.clear() }
+    true
+}
+
+pub fn pane_focus_push_sub_agent_panel_context(mut s: PaneFocusPanelState, ctx: PaneFocusSubAgentPanelContext) -> bool {
+    if s.sub_agent_panel_context is .Some(prev) && pane_focus_sub_agent_context_equal(prev, ctx) {
+        if s.sub_agent_panel_open { return false }
+        s.sub_agent_panel_open = true
+        return true
+    }
+    if s.sub_agent_panel_context is .Some(prev) { s.sub_agent_history_stack.push(prev.clone()) }
+    s.sub_agent_panel_context = .Some(ctx.clone())
+    s.sub_agent_panel_open = true
+    true
+}
+
+pub fn pane_focus_pop_sub_agent_panel_context(mut s: PaneFocusPanelState) -> bool {
+    let .Some(previous) = s.sub_agent_history_stack.try_pop() else { return false }
+    s.sub_agent_panel_context = .Some(previous)
+    s.sub_agent_panel_open = true
+    true
+}
+
+pub fn pane_focus_set_thread_docks_panel_open(mut s: PaneFocusPanelState, value: bool) -> bool {
+    if s.thread_docks_panel_open == value { return false }
+    s.thread_docks_panel_open = value
+    if !value {
+        s.thread_docks_focus = .None
+        s.thread_docks_focus_thread_id = .None
+        s.thread_docks_return_thread_id = .None
+    }
+    true
+}
+
+pub fn pane_focus_open_thread_docks_panel(mut s: PaneFocusPanelState, focus: Option<PaneFocusThreadDockFocus>, thread_id: Option<str>) -> bool {
+    s.thread_docks_panel_open = true
+    s.right_panel_tab = .Docks
+    s.thread_docks_focus = focus
+    s.thread_docks_focus_thread_id = if focus.is_some() { thread_id.clone() } else { .None }
+    s.thread_docks_return_thread_id = .None
+    true
+}
+
+pub fn pane_focus_clear_thread_docks_focus(mut s: PaneFocusPanelState) -> bool {
+    if s.thread_docks_focus.is_none() && s.thread_docks_focus_thread_id.is_none() { return false }
+    s.thread_docks_focus = .None
+    s.thread_docks_focus_thread_id = .None
+    true
+}
+
+pub fn pane_focus_return_to_thread_docks_panel(mut s: PaneFocusPanelState, thread_id: str) -> bool {
+    s.sub_agent_panel_context = .None
+    s.sub_agent_panel_open = false
+    s.thread_docks_panel_open = true
+    s.thread_docks_return_thread_id = .Some(thread_id.clone())
+    s.thread_docks_focus = .None
+    s.thread_docks_focus_thread_id = .None
+    s.right_panel_tab = .Docks
+    true
+}
+
+pub fn pane_focus_set_thread_sort_mode(mut s: PaneFocusPanelState, mode: PaneFocusSortMode) -> bool {
+    if s.thread_sort_mode == mode { return false }
+    s.thread_sort_mode = mode
+    true
+}
+
+pub fn pane_focus_set_thread_list_layout(mut s: PaneFocusPanelState, layout: PaneFocusListLayout) -> bool {
+    if s.thread_list_layout == layout { return false }
+    s.thread_list_layout = layout
+    true
+}
+
+/// Close the right-panel surface. Bottom-docked panels keep their content open
+/// and their contexts, the standalone browser overlay is untouched, and a
+/// detached device preview survives. A temporary subagent target is hidden
+/// without forgetting its context so its tab can reopen it.
+pub fn pane_focus_close_all_panels(mut s: PaneFocusPanelState) -> bool {
+    let docked_git = pane_focus_is_docked(s, .Git)
+    let docked_files = pane_focus_is_docked(s, .Files)
+    let docked_browser = pane_focus_is_docked(s, .Browser)
+    let docked_usage = pane_focus_is_docked(s, .Usage)
+    let docked_notes = pane_focus_is_docked(s, .Notes)
+    let already_closed =
+        (docked_git || s.git_review_context.is_none()) &&
+        (docked_files || s.files_panel_context.is_none()) &&
+        !s.sub_agent_panel_open && !s.side_chat_panel_open && !s.thread_docks_panel_open &&
+        (docked_browser || !s.browser_panel_open) &&
+        (docked_usage || !s.usage_panel_open) &&
+        (docked_notes || !s.notes_panel_open) &&
+        !s.ports_panel_open &&
+        (s.device_workspace_thread_id.is_none() || s.device_workspace_detached) &&
+        s.right_panel_split.is_none()
+    if already_closed { return false }
+    if !docked_git { s.git_review_context = .None }
+    if !docked_files { s.files_panel_context = .None }
+    if !docked_browser { s.browser_panel_open = false }
+    if !docked_usage { s.usage_panel_open = false }
+    if !docked_notes { s.notes_panel_open = false }
+    s.ports_panel_open = false
+    if !s.device_workspace_detached { s.device_workspace_thread_id = .None }
+    s.sub_agent_panel_open = false
+    s.side_chat_panel_open = false
+    s.thread_docks_panel_open = false
+    s.thread_docks_return_thread_id = .None
+    s.thread_docks_focus = .None
+    s.thread_docks_focus_thread_id = .None
+    s.right_panel_split = .None
+    true
+}

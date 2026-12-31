@@ -1,0 +1,113 @@
+namespace ui_app
+
+priv fn browser_sheet_client(surface:Surface)->Model needs {std.sys.Fs}
+    fails {protocol.InvalidLink,protocol.Rejection,std.sys.IoError,std.Malformed,std.json.Bad} {
+    let m=prepared_composer_model(surface,true)?
+    m.connection.scopes=protocol.scope_bit("session:read") | protocol.scope_bit("session:operate")
+    m.mount_browser()
+    m.sync_browser()
+    let .Some(describe)=m.connection.take() else {fail .Invalid}
+    assert describe.operation=="host-describe"
+    let host=r#"{"capabilities":{"ssh":false,"browserPanel":true,"chromeBridge":false,"computerUse":false,"nativeSecrets":false,"portForward":false,"autoUpdate":false,"osNotifications":false}}"#
+    assert m.connection.accept(describe,200,host,"")
+    m.sync_browser()
+    assert m.browser.available(m.connection)
+    move m
+}
+
+priv fn browser_sheet_watch(mut m:Model) needs {std.sys.Fs}
+    fails {protocol.Rejection,std.sys.IoError,std.Malformed,std.json.Bad} {
+    let .Some(watch)=m.connection.take() else {fail .Invalid}
+    assert watch.operation=="send" && watch.body==r#"{"type":"browser-watch"}"#
+    let .Some(read)=m.connection.take() else {fail .Invalid}
+    assert read.operation=="browser-state"
+    let fixture=std.sys.Fs.read_text("../protocol/remote/v3/fixtures/browser-mirror.json")?
+    assert m.connection.accept(read,200,protocol.field_json(std.json.Cursor.new(fixture).field("http")?,"stateResponse")?,"")
+    m.sync_browser()
+    assert m.browser.requested && m.browser.commands.presentation.tabs.len()==2
+}
+
+test "desktop browsers and native desktop attach the selected browser to the final right column and return to the same files tab" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        let m=provide {std.sys.Host} {browser_sheet_client(surface)?}
+        m.git.visible=true
+        m.git.files=true
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+        h.redraw()
+        let root="surface/workspace"
+        let header="$root/sidebar/actions"
+        assert h.find("$header/terminal/action").is_some()==(surface==.Desktop)
+        assert h.click("$header/browser/action")
+        provide {std.sys.Host} {browser_sheet_watch(mut h.model)?}
+        h.redraw()
+        let .Some(center)=h.find("$root/body") else {assert false;return}
+        let .Some(panel)=h.find("$root/browser") else {assert false;return}
+        assert center.x+center.w==panel.x && panel.x+panel.w==1440.0
+        assert h.find("$root/browser/navigation/field/address/edit").is_some()
+        assert h.model.git.visible && h.model.git.files
+        assert h.click("$root/browser/tab-strip/dismiss/action")
+        h.redraw()
+        assert !h.model.browser.requested && h.model.git.visible && h.model.git.files
+        assert h.find("$root/browser").is_none()
+        let .Some(unwatch)=h.model.connection.take() else {assert false;return}
+        assert unwatch.body==r#"{"type":"browser-unwatch"}"#
+    }
+}
+
+test "resizing an attached browser preserves a single subscription across the two PWA layouts" {
+    let m=provide {std.sys.Host} {browser_sheet_client(.Browser)?}
+    m.mobile_history_activate(false)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+    h.redraw()
+    assert h.click("surface/workspace/sidebar/actions/browser/action")
+    provide {std.sys.Host} {browser_sheet_watch(mut h.model)?}
+    for width in [390.0f32,1440.0f32,767.0f32] {
+        h.model.mobile_history_activate(width<768.0)
+        h.input(.Resize {width,height:844.0})
+        h.redraw()
+        assert h.model.browser.requested && h.model.browser.commands.presentation.tabs.len()==2
+        assert h.find("surface/workspace/body/mobile-page/browser").is_some()==(width<768.0)
+        assert h.find("surface/workspace/browser").is_some()==(width>=768.0)
+        assert h.model.connection.take().is_none()
+    }
+    assert h.click("surface/workspace/body/mobile-page/header/back/action")
+    h.redraw()
+    assert !h.model.browser.requested && h.model.mobile_pages.page==.None
+    let .Some(unwatch)=h.model.connection.take() else {assert false;return}
+    assert unwatch.body==r#"{"type":"browser-unwatch"}"#
+    assert h.model.connection.take().is_none()
+}
+
+test "Enter belongs to the browser address edit and opens only the typed address on the negotiated host" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        let m=provide {std.sys.Host} {browser_sheet_client(surface)?}
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+        h.redraw()
+        assert h.click("surface/workspace/sidebar/actions/browser/action")
+        let .Some(watch)=h.model.connection.take() else {assert false;return}
+        assert watch.body==r#"{"type":"browser-watch"}"#
+        let .Some(read)=h.model.connection.take() else {assert false;return}
+        assert read.operation=="browser-state"
+        assert h.model.connection.accept(read,200,r#"{"state":{"tabs":[],"activeTabId":null}}"#,"")
+        h.model.sync_browser()
+        h.redraw()
+        let root="surface/workspace/browser"
+        let path="$root/navigation/field/address/edit"
+        assert h.find(path).is_some()
+        assert h.speak("$root/viewport/status").contains("No browser tab open")
+        assert (h.flags("$root/viewport")??0u8)&ui.READ_ONLY!=0
+        h.input(.Focus(poraui.scene.id(path)))
+        h.input(.Commit {text:"http://127.0.0.1:8080/fixture"})
+        h.redraw()
+        assert h.model.browser.address=="http://127.0.0.1:8080/fixture"
+        h.input(.Key {key:.Enter,mods:ui.Mods {shift:true}})
+        assert h.model.connection.take().is_none()
+        h.key(.Enter)
+        let .Some(action)=h.model.connection.take() else {assert false;return}
+        assert action.operation=="browser-command"
+        let request=std.json.Cursor.new(action.body)
+        assert request.field("kind")?.as_str()?=="create-tab"
+        assert request.field("url")?.as_str()?=="http://127.0.0.1:8080/fixture"
+        assert h.model.connection.take().is_none()
+    }
+}

@@ -1,0 +1,163 @@
+namespace protocol
+
+/// Normalized skill records from the host's scanSkills procedure.
+/// Unknown or future fields are ignored; every displayed value is bounded.
+pub struct SkillEntry {
+    pub id:str = ""
+    pub name:str = ""
+    pub description:str = ""
+    pub folder_name:str = ""
+    pub absolute_path:str = ""
+    pub skill_file_path:str = ""
+    pub root_path:str = ""
+    pub provider_id:str = ""
+    pub provider_label:str = ""
+    pub provider_group_id:str = ""
+    pub provider_group_label:str = ""
+    pub provider_group_order:i64 = 0
+    pub scope:str = "global"
+    pub scope_label:str = ""
+    pub availability:str = "shared"
+    pub origin:str = "external"
+    pub plugin_id:str = ""
+    pub plugin_name:str = ""
+    pub enabled:bool = false
+    pub mutable:bool = false
+    pub valid:bool = true
+    pub portable:bool = true
+    pub linked:bool = false
+    pub import_state:str = ""
+    pub source_path:str = ""
+    pub invalid_reason:str = ""
+    pub invocation:str = ""
+}
+
+pub struct SkillIssue {
+    pub provider_id:str = ""
+    pub path:str = ""
+    pub message:str = ""
+}
+
+pub struct SkillScan {
+    pub skills:Vec<SkillEntry> = []
+    pub effective:Vec<str> = []
+    pub invocation:str = ""
+    pub issues:Vec<SkillIssue> = []
+    pub can_link_to_global:bool = true
+}
+
+pub struct MarketplaceSkill {
+    pub id:str = ""
+    pub marketplace:str = ""
+    pub name:str = ""
+    pub description:str = ""
+    pub source:str = ""
+    pub skill_id:str = ""
+    pub source_ref:str = ""
+    pub source_path:str = ""
+    pub installs:Option<u64> = .None
+    pub weekly:Vec<u64> = []
+    pub stars:Option<u64> = .None
+    pub votes:Option<u64> = .None
+    pub security_grade:str = ""
+    pub updated_at:str = ""
+    pub official:bool = false
+    pub rank:u64 = 0
+}
+
+pub struct MarketplaceResult {
+    pub marketplace:str = ""
+    pub skills:Vec<MarketplaceSkill> = []
+    pub total:u64 = 0
+}
+
+pub struct ExternalFile {
+    pub path:str = ""
+    pub status:str = ""
+    pub modified_at_ms:str = ""
+    pub has_content:bool = false
+    pub content:str = ""
+}
+
+pub struct SkillImportItem {
+    pub source_path:str = ""
+    pub source_location:str = ""
+    pub source_wsl:str = ""
+    pub destination_scope:str = "global"
+    pub availability:str = "shared"
+    pub mode:str = "copy"
+    pub replace:bool = false
+    pub location:str = ""
+    pub wsl:str = ""
+}
+
+pub struct SkillInstallRequest {
+    pub marketplace:str = "skills-sh"
+    pub skill_id:str = ""
+    pub destination_scope:str = "global"
+    pub availability:str = "shared"
+    pub replace:bool = false
+    pub location:str = ""
+    pub wsl:str = ""
+}
+
+pub struct SkillViewContext {
+    pub skill_path:str = ""
+    pub platform:str = "linux"
+    pub project_location:str = ""
+    pub wsl:str = ""
+}
+
+/// Mirrors `isValidSkillName`: lowercase ASCII letters, digits and single hyphens.
+pub fn skill_valid_name(name:str) -> bool {
+    if name.is_empty() || name.len() > 256 { return false }
+    let last_hyphen = false
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let lower = c >= 97 && c <= 122
+        let digit = c >= 48 && c <= 57
+        if c == 45 {
+            if i == 0 || last_hyphen || i + 1 == name.len() { return false }
+            last_hyphen = true
+            continue
+        }
+        if !(lower || digit) { return false }
+        last_hyphen = false
+    }
+    true
+}
+
+/// Mirrors `isGitHubRepositorySource`: owner/repository with GitHub-safe characters.
+pub fn skill_github_source(source:str) -> bool {
+    if source.is_empty() || source.len() > 256 { return false }
+    let slash = std.u64.MAX
+    let slashes = 0u64
+    for i in 0..source.len() {
+        let c = source.byte(i)
+        if c == 47 {
+            slashes += 1
+            slash = i
+            continue
+        }
+        let alpha = (c >= 97 && c <= 122) || (c >= 65 && c <= 90)
+        let digit = c >= 48 && c <= 57
+        if !(alpha || digit || c == 46 || c == 95 || c == 45) { return false }
+    }
+    if slashes != 1 || slash == 0 || slash + 1 == source.len() { return false }
+    true
+}
+
+pub fn skill_invalid_msgid(reason:str) -> str {
+    match reason {
+        "read-error" => "SKILL.md couldn't be read."
+        "missing-file" => "SKILL.md is missing."
+        "too-large" => "SKILL.md is too large."
+        "missing-frontmatter" => "SKILL.md is missing YAML frontmatter."
+        "missing-name" => "The skill name is missing."
+        "invalid-name" => "The skill name must use lowercase letters, numbers, and hyphens."
+        "name-mismatch" => "The skill name must match its folder name."
+        "missing-description" => "The skill description is missing."
+        "description-too-long" => "The skill description is too long."
+        _ => ""
+    }
+}

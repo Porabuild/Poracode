@@ -1,0 +1,272 @@
+namespace ui_app
+
+// Settings -> Archived Threads page, machine picker and confirmations.
+// The page reuses the shared scoped settings surfaces and modal primitives,
+// and dispatches restore/delete through the receipt-bound archive controller.
+
+pub enum ArchivePrefsAction {
+    OpenMachine
+    CloseMachine
+    PickMachine { id: str }
+    ClearAll
+    ClearDay { key: str }
+    DeleteThread { id: str }
+    CancelConfirm
+    ConfirmDelete
+    Restore { id: str }
+    Retry
+}
+
+pub struct ArchiveUi {
+    pub active: bool = false
+    pub machine_id: str = "local"
+    pub picker_open: bool = false
+    pub confirm_key: str = ""
+    pub confirm_kind: str = ""
+    pub confirm_label: str = ""
+    pub confirm_thread_ids: Vec<str> = []
+    pub confirm_targets: state.ArchiveTargets = state.ArchiveTargets.empty()
+    pub confirm_has_worktrees: bool = false
+    pub confirm_machine_id: str = ""
+    pub confirm_generation: u64 = 0
+    pub confirm_owner: state.ArchiveOwner = state.ArchiveOwner {}
+}
+
+pub fn archive_local_machine() -> state.ArchiveMachine {
+    state.ArchiveMachine { id: "local", remote: false, status: "online" }
+}
+
+priv fn archive_remote_session(s: Model) -> bool {
+    s.remote_session || s.surface != .Desktop
+}
+
+priv fn archive_pref_machines(s: Model) -> Vec<state.ArchiveMachine> {
+    let rows: Vec<state.ArchiveMachine> = []
+    if s.archive_machines.is_empty() && archive_remote_session(s) && !s.connection.host_id.is_empty() {
+        let online = s.connection.phase == .Live
+        rows.push(state.ArchiveMachine {
+            id: s.connection.host_id.clone(),
+            label: s.connection.label.clone(),
+            remote: true,
+            status: if online { "online" } else { "offline" },
+            scopes: s.connection.scopes,
+            host_id: s.connection.host_id.clone(),
+            endpoint: s.connection.endpoint.clone(),
+            generation: 0u64,
+            derived: true
+        })
+        return rows
+    }
+    for machine in s.archive_machines { rows.push(machine.clone()) }
+    move rows
+}
+
+priv fn archive_unscoped_machine(s: Model, machines: [state.ArchiveMachine]) -> str {
+    if s.archive_machines.is_empty() && archive_remote_session(s) && machines.len() == 1 && machines[0].derived {
+        return machines[0].id.clone()
+    }
+    ""
+}
+
+priv fn archive_view_for(s: Model, machines: [state.ArchiveMachine]) -> state.ArchiveView {
+    let unscoped = archive_unscoped_machine(s, machines)
+    let view = state.archive_prefs_view(machines, s.connection.workspace.threads, s.connection.workspace.projects,
+        state.ArchiveContext {remote:archive_remote_session(s),selected_id:s.archive_ui.machine_id.clone(),
+            zone:s.device_zone.clone(),locale:s.catalog.locale.clone(),unscoped})
+    if !s.connection.archive_catalog_ready() || !state.archive_actions_idle(s.archive_actions) {
+        view.can_operate = false
+    }
+    move view
+}
+
+priv fn archive_option_label(s: Model, option: state.ArchiveMachineOption) -> str {
+    if option.local { return s.catalog.text("This machine").to_owned() }
+    if option.label.is_empty() { return option.id.clone() }
+    option.label.clone()
+}
+
+priv fn archive_selected_label(s: Model, view: state.ArchiveView) -> str {
+    if view.selected_local { return s.catalog.text("This machine").to_owned() }
+    if view.selected_label.is_empty() { return view.selected_id.clone() }
+    view.selected_label.clone()
+}
+
+priv fn archive_clear_confirm_fields(mut s: Model) {
+    s.archive_ui.confirm_key = ""
+    s.archive_ui.confirm_kind = ""
+    s.archive_ui.confirm_label = ""
+    s.archive_ui.confirm_thread_ids.clear()
+    s.archive_ui.confirm_targets = state.ArchiveTargets.empty()
+    s.archive_ui.confirm_has_worktrees = false
+    s.archive_ui.confirm_machine_id = ""
+    s.archive_ui.confirm_generation = 0u64
+    s.archive_ui.confirm_owner = state.ArchiveOwner {}
+}
+
+pub fn archive_prefs_dialog_open(s: Model) -> bool {
+    !s.archive_ui.confirm_key.is_empty() || s.archive_ui.picker_open
+}
+
+pub fn Model.archive_prefs_enter(mut s: Model) {
+    s.archive_ui.active = true
+    s.archive_ui.picker_open = false
+    s.update_archive_prefs()
+}
+
+pub fn Model.archive_prefs_leave(mut s: Model) {
+    s.archive_actions.dispose(mut s.connection)
+    s.archive_ui.active = false
+    s.archive_ui.picker_open = false
+    archive_clear_confirm_fields(mut s)
+}
+
+pub fn Model.update_archive_prefs(mut s: Model) {
+    let active = s.page == .Settings && s.directory.active == "archived" && !s.directory.suspended
+    if !active {
+        if s.archive_ui.active || state.archive_actions_pending(s.archive_actions) {
+            s.archive_prefs_leave()
+        }
+        return
+    }
+    s.archive_ui.active = true
+    let machines = archive_pref_machines(s)
+    let view = archive_view_for(s, machines)
+    if !s.archive_ui.confirm_key.is_empty() && s.archive_ui.confirm_machine_id != view.selected_id {
+        archive_clear_confirm_fields(mut s)
+    }
+    if s.archive_ui.picker_open && !view.show_picker {
+        s.archive_ui.picker_open = false
+    }
+    s.archive_actions.reconcile(mut s.connection, machines)
+}
+
+priv fn archive_row_by_id(view: state.ArchiveView, id: str) -> Option<state.ArchiveThread> {
+    for group in view.groups {
+        for row in group.threads {
+            if row.id == id { return .Some(row.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn archive_group_by_key(view: state.ArchiveView, key: str) -> Option<state.ArchiveDayGroup> {
+    for group in view.groups {
+        if group.key == key { return .Some(group.clone()) }
+    }
+    .None
+}
+
+priv fn archive_capture_confirm(mut s: Model, view: state.ArchiveView, machines: [state.ArchiveMachine],
+    key: str, kind: str, label: str, ids: Vec<str>, has_worktrees: bool) {
+    let owner = state.archive_owner_capture_view(view, machines, s.connection) ?? state.ArchiveOwner {}
+    let .Some(targets) = state.archive_targets(s.connection, ids) else {return}
+    s.archive_ui.confirm_targets = move targets
+    s.archive_ui.confirm_key = key.clone()
+    s.archive_ui.confirm_kind = kind.clone()
+    s.archive_ui.confirm_label = label.clone()
+    s.archive_ui.confirm_thread_ids = ids.clone()
+    s.archive_ui.confirm_has_worktrees = has_worktrees
+    s.archive_ui.confirm_machine_id = view.selected_id.clone()
+    s.archive_ui.confirm_generation = view.selected_generation
+    s.archive_ui.confirm_owner = owner
+}
+
+pub fn Model.archive_prefs_action(mut s: Model, action: ArchivePrefsAction) {
+    if s.page != .Settings || s.directory.active != "archived" || s.directory.suspended { return }
+    let machines = archive_pref_machines(s)
+    let view = archive_view_for(s, machines)
+    match action {
+        .OpenMachine => {
+            if view.show_picker { s.archive_ui.picker_open = true }
+        }
+        .CloseMachine => s.archive_ui.picker_open = false
+        .PickMachine { id } => {
+            if !(view.options.any {option=>option.id==id}) {return}
+            s.archive_ui.picker_open = false
+            if s.archive_ui.machine_id == id { return }
+            s.archive_ui.machine_id = id.clone()
+            archive_clear_confirm_fields(mut s)
+            s.archive_actions.dispose(mut s.connection)
+        }
+        .ClearAll => {
+            if !view.show_bulk_actions || !view.can_operate || view.total == 0 { return }
+            let ids: Vec<str> = []
+            let has_worktrees = false
+            for group in view.groups {
+                for row in group.threads {
+                    ids.push(row.id.clone())
+                    if !row.worktree_path.is_empty() { has_worktrees = true }
+                }
+            }
+            let label = archive_selected_label(s, view)
+            archive_capture_confirm(mut s, view, machines, "all", "all", label, ids, has_worktrees)
+        }
+        .ClearDay { key } => {
+            if !view.show_bulk_actions || !view.can_operate { return }
+            let .Some(group) = archive_group_by_key(view, key) else { return }
+            if group.threads.is_empty() { return }
+            let ids: Vec<str> = []
+            let has_worktrees = false
+            for row in group.threads {
+                ids.push(row.id.clone())
+                if !row.worktree_path.is_empty() { has_worktrees = true }
+            }
+            archive_capture_confirm(mut s, view, machines, "day:$key", "day",
+                group.day_label, ids, has_worktrees)
+        }
+        .DeleteThread { id } => {
+            if !view.can_operate { return }
+            let .Some(row) = archive_row_by_id(view, id) else { return }
+            let label = archive_selected_label(s, view)
+            archive_capture_confirm(mut s, view, machines, "thread:$id", "thread", label,
+                [row.id.clone()], !row.worktree_path.is_empty())
+        }
+        .CancelConfirm => archive_clear_confirm_fields(mut s)
+        .ConfirmDelete => {
+            if s.archive_ui.confirm_key.is_empty() { return }
+            let valid = s.archive_ui.confirm_targets.current(s.connection, s.archive_ui.confirm_thread_ids)
+            let ids = s.archive_ui.confirm_thread_ids.clone()
+            let machine_id = s.archive_ui.confirm_machine_id.clone()
+            let generation = s.archive_ui.confirm_generation
+            let owner = s.archive_ui.confirm_owner.clone()
+            archive_clear_confirm_fields(mut s)
+            if !valid || !view.can_operate || view.selected_id != machine_id { return }
+            if view.selected_generation != generation { return }
+            if !state.archive_owner_is_current(owner, machines, s.connection) { return }
+            if ids.is_empty() { return }
+            let targets: Vec<state.ArchiveThread> = []
+            for group in view.groups {
+                for row in group.threads {
+                    if ids.contains(row.id.clone()) { targets.push(row.clone()) }
+                }
+            }
+            if targets.len() != ids.len() { return }
+            let all_rows = state.archive_threads(s.connection.workspace.threads,
+                s.connection.workspace.projects, s.device_zone, s.catalog.locale)
+            let commands = state.archive_delete_plan(targets, all_rows, s.connection.workspace.projects)
+            if commands.is_empty() { return }
+            let local = view.selected_local
+            let machine = if local { archive_local_machine() } else {
+                state.archive_machine_by_id(machines, view.selected_id) ?? state.ArchiveMachine {}
+            }
+            let _ = s.archive_actions.start(mut s.connection, machine, local, commands)
+        }
+        .Restore { id } => {
+            if !view.can_operate { return }
+            if archive_row_by_id(view, id) is .None { return }
+            let .Some(owner) = state.archive_owner_capture_view(view, machines, s.connection) else { return }
+            if !state.archive_owner_is_current(owner, machines, s.connection) { return }
+            let .Some(command) = state.archive_unarchive_command(id) else { return }
+            let local = view.selected_local
+            let machine = if local { archive_local_machine() } else {
+                state.archive_machine_by_id(machines, view.selected_id) ?? state.ArchiveMachine {}
+            }
+            let command_list: Vec<state.ArchiveCommand> = [command]
+            let _ = s.archive_actions.start(mut s.connection, machine, local, command_list)
+        }
+        .Retry => {
+            if !s.archive_actions.retry_available { return }
+            let _ = s.archive_actions.retry(mut s.connection, machines)
+        }
+    }
+}

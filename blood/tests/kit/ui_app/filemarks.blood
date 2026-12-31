@@ -1,0 +1,85 @@
+namespace ui_app
+
+priv const FILEMARK_NAMES: [str; 6] = ["guide.md", "README.md", "app.js", "main.ts", "scratch", "notes.unknown"]
+priv const FILEMARK_DIRECTORIES: [bool; 6] = [false, false, false, false, true, false]
+priv const FILEMARK_SIZES: [f32; 3] = [12.0, 14.0, 16.0]
+priv const FILEMARK_KEYS: [str; 3] = ["strip-12", "strip-14", "strip-16"]
+
+fn kit_filemarks(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let phone = compact(s.surface, v.width())
+    let width: f32 = if phone { 344.0 } else { 528.0 }
+    let cell: f32 = if phone { 156.0 } else { 248.0 }
+    v.col("filemarks", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("strips", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+            for g in 0..3u64 {
+                let size = FILEMARK_SIZES[g]
+                content_panel(s, mut v, FILEMARK_KEYS[g], ui.Box { w: .Fill, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+                    v.col("grid", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        for row in 0..3u64 {
+                            v.row_at("row", row, ui.Box { w: .Fill, h: .Fixed(20.0), gap: 6.0 }) { mut v =>
+                                for col in 0..2u64 {
+                                    let index = row * 2u64 + col
+                                    v.row_at("cell", col, ui.Box { w: .Fixed(cell), h: .Fixed(20.0), align: .Center, gap: 6.0 }) { mut v =>
+                                        file_mark(s,mut v,"mark",FILEMARK_NAMES[index],FILEMARK_DIRECTORIES[index],size,t)
+                                        poraui.text(mut v, "label", FILEMARK_NAMES[index], t, poraui.Text {
+                                            size: 12.0, line_height: 16.0, muted: true, width: .Fill
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "isolated kit file marks resolve all installed formats on desktop and compact mobile" {
+    let source=provide {std.sys.Host} {std.sys.Fs.read_regular_bounded_nofollow("file-marks.pack",8388608)?}
+    let s=new(.Desktop,true)
+    assert !s.kit_open(KitSpec {scene:"kit-chrome",variant:"filemarks"},1280.0)
+    assert s.install_file_marks(source.view_of())
+    assert !s.install_file_marks(source.view_of()[0..64])
+    let .Some(a)=s.file_marks else {assert false;return}
+    assert a.len()==869 && a.side==64
+    let (names,types,folders,languages,extensions)=a.catalog.counts()
+    assert names==2137 && types==1391 && folders==4659 && languages==200 && extensions==83
+    for (name,id) in [("Guide.md","markdown"),("readme.MD","readme"),("app.js","javascript"),
+        ("main.ts","typescript"),("widget.test.ts","test-ts"),("COMPONENT.TSX","react_ts"),
+        ("package.json","nodejs"),("notes.unknown","file")] {
+        assert a.find(id)==.Some(a.entry(name,false))
+    }
+    assert a.find("folder-src")==.Some(a.entry("src",true))
+    assert a.find("folder")==.Some(a.entry("scratch",true))
+    let oracle=provide {std.sys.Host} {std.sys.Fs.read_text("file-marks.tsv")?}
+    let checked=0u64
+    for line in oracle.split("\n") {
+        if line.is_empty() {continue}
+        let sep=line.find("\t") ?? line.len()
+        assert sep>1 && sep<line.len()
+        let picked=a.entry(line[1..sep],line.byte(0)=='D')
+        let expected=a.find(line[sep+1..line.len()])
+        assert expected==.Some(picked)
+        checked+=1
+    }
+    assert checked==19291
+    assert s.kit_open(KitSpec {scene:"kit-chrome",variant:"filemarks"},1280.0)
+    let h=poraui.scene.Harness.open<Model,Msg>(move s,1280.0,800.0,true)
+    h.redraw()
+    for size in [12u64,14u64,16u64] {
+        let path="kit/filemarks/strips/strip-$size/grid/row/#0/cell/#0"
+        let .Some(bounds)=h.find("$path/mark") else {assert false;return}
+        assert bounds.w==size.to_f32() && bounds.h==size.to_f32()
+        assert h.speak("$path/label").contains("guide.md")
+    }
+    h.model.surface=.Browser
+    assert h.model.kit_open(KitSpec {scene:"kit-chrome",variant:"filemarks",scale:3.0},390.0)
+    h.input(.Resize {width:390.0,height:844.0})
+    for _ in 0..6 {h.redraw()}
+    let .Some(compact)=h.find("kit/filemarks/strips") else {assert false;return}
+    assert compact.w==344.0
+    let before=std.perf.heap_allocs()
+    for _ in 0..4 {h.redraw()}
+    assert before==std.perf.heap_allocs()
+}

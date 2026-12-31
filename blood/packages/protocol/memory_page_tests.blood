@@ -1,0 +1,190 @@
+namespace protocol
+
+priv fn mpp_contract() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("contracts/v3.schema")?
+}
+
+test "memory settings parse clamps invalid values and serializes all fields" {
+    let defaults = memory_settings_parse("not json")
+    assert !defaults.enabled && defaults.learning && defaults.sync_enabled
+    assert defaults.capture_timing == "settle-2m" && defaults.capture_custom_minutes == 10
+    assert defaults.delete_policy == "spool" && defaults.dream_cadence == "daily"
+    assert defaults.suggest_skills && defaults.skill_threshold == 3 && defaults.session_token_budget == 2000
+    assert defaults.archive_unused_days == 60 && !defaults.suppress_native
+    assert defaults.capture_provider == "auto" && defaults.capture_model == ""
+    let raw = "{\"memory\":{\"enabled\":true,\"learning\":false,\"syncEnabled\":false,\"captureTiming\":\"lifecycle\",\"captureCustomMinutes\":240,\"deletePolicy\":\"lifecycle\",\"dreamCadence\":\"3d\",\"suggestSkills\":false,\"skillThreshold\":20,\"sessionTokenBudget\":8000,\"archiveUnusedDays\":3650,\"suppressNative\":true,\"captureProvider\":\"kind\",\"captureModel\":\"m1\",\"captureEffort\":\"high\",\"captureFast\":true,\"dreamProvider\":\"kind\",\"dreamModel\":\"m2\",\"dreamEffort\":\"low\",\"dreamFast\":true}}"
+    let parsed = memory_settings_parse(raw)
+    assert parsed.enabled && !parsed.learning && !parsed.sync_enabled
+    assert parsed.capture_timing == "lifecycle" && parsed.capture_custom_minutes == 240
+    assert parsed.delete_policy == "lifecycle" && parsed.dream_cadence == "3d"
+    assert !parsed.suggest_skills && parsed.skill_threshold == 20 && parsed.session_token_budget == 8000
+    assert parsed.archive_unused_days == 3650 && parsed.suppress_native
+    assert parsed.capture_provider == "kind" && parsed.capture_model == "m1"
+    assert parsed.capture_effort == "high" && parsed.capture_fast
+    assert parsed.dream_provider == "kind" && parsed.dream_model == "m2"
+    assert parsed.dream_effort == "low" && parsed.dream_fast
+    let encoded = memory_settings_json(parsed)
+    let reparsed = memory_settings_parse("{\"memory\":$encoded}")
+    assert memory_settings_json(reparsed) == encoded
+    let fields = ["enabled", "learning", "syncEnabled", "captureTiming", "captureCustomMinutes",
+        "deletePolicy", "dreamCadence", "suggestSkills", "skillThreshold", "sessionTokenBudget",
+        "archiveUnusedDays", "suppressNative", "captureProvider", "captureModel", "captureEffort",
+        "captureFast", "dreamProvider", "dreamModel", "dreamEffort", "dreamFast"]
+    for field in fields {
+        assert encoded.contains("\"$field\":")
+    }
+    let bad = memory_settings_parse("{\"memory\":{\"captureTiming\":\"x\",\"captureCustomMinutes\":999,\"deletePolicy\":\"x\",\"dreamCadence\":\"x\",\"skillThreshold\":0,\"sessionTokenBudget\":1,\"archiveUnusedDays\":99999}}")
+    assert bad.capture_timing == "settle-2m" && bad.capture_custom_minutes == 10
+    assert bad.delete_policy == "spool" && bad.dream_cadence == "daily"
+    assert bad.skill_threshold == 3 && bad.session_token_budget == 2000 && bad.archive_unused_days == 60
+}
+
+test "memory catalog request bodies pass the strict v3 contract and reject invalid shapes" {
+    let schema = provide { std.sys.Host } { Schema.load(mpp_contract()?)? }
+    let bodies = [
+        memory_catalog_status_body(""),
+        memory_catalog_status_body("project-1"),
+        memory_catalog_list_body(""),
+        memory_catalog_list_body("project-1"),
+        memory_catalog_delete_body("mem-1", "") ?? "",
+        memory_catalog_delete_body("mem-1", "project-1") ?? "",
+        memory_catalog_save_create_body("global", .None, "user", "Use bun", true) ?? "",
+        memory_catalog_save_create_body("project", .Some("p"), "project", "Rule", false) ?? "",
+        memory_catalog_save_edit_body(MemoryEntry { id: "m", scope: "project", project_id: .Some("p"),
+            category: "project", summary: "Old", body: "Old", polarity: "fact", quote: .Some("q"),
+            pinned: false }, "project", .Some("p"), "project", "New", true) ?? "",
+        memory_catalog_save_edit_body(MemoryEntry { id: "m", scope: "global", project_id: .None,
+            category: "user", summary: "Old", body: "Original", polarity: "positive", quote: .None,
+            pinned: false }, "global", .None, "user", "New", false) ?? "",
+        memory_catalog_save_pin_body(MemoryEntry { id: "m", scope: "global", project_id: .None,
+            category: "user", summary: "Old", body: "Original", polarity: "positive", quote: .None,
+            pinned: false }, true) ?? "",
+    ]
+    for body in bodies {
+        assert !body.is_empty()
+        let projected = Schema.project(schema, "route.memory-catalog.request", body)?
+        assert !projected.is_empty()
+    }
+    let with_repo = "{\"action\":\"save\",\"entry\":{\"scope\":\"global\",\"category\":\"user\",\"summary\":\"x\",\"body\":\"x\",\"polarity\":\"positive\",\"pinned\":false,\"repoKey\":\"r\"}}"
+    let rejected: Option<str> = try Schema.project(schema, "route.memory-catalog.request", with_repo)
+    assert rejected.is_none()
+    let extra = "{\"action\":\"status\",\"projectId\":\"p\",\"extra\":1}"
+    let rejected2: Option<str> = try Schema.project(schema, "route.memory-catalog.request", extra)
+    assert rejected2.is_none()
+    assert memory_catalog_delete_body("", "").is_none()
+    assert memory_catalog_save_create_body("global", .None, "other", "x", false).is_none()
+    assert memory_catalog_save_create_body("other", .None, "user", "x", false).is_none()
+    assert memory_catalog_save_create_body("global", .None, "user", "  ", false).is_none()
+}
+
+test "memory catalog response parsers enforce action, status and entry shapes" {
+    let status = memory_status_response("{\"action\":\"status\",\"result\":{\"enabled\":true,\"learning\":true,\"syncEnabled\":false,\"captureTiming\":\"custom\",\"pendingCandidates\":2,\"entryCount\":7,\"suggestionCount\":1,\"lastDreamAt\":\"2026-01-02T00:00:00.000Z\",\"lastDreamSummary\":\"Promoted 3.\",\"lastDreamRunId\":\"run-9\",\"lastDreamCounts\":{\"promoted\":3,\"suggested\":1,\"retired\":2},\"threadMode\":\"learn\"}}")
+    let .Some(value) = status else { assert false; return }
+    assert value.enabled && value.learning && !value.sync_enabled
+    assert value.capture_timing == "custom" && value.pending_candidates == 2u64
+    assert value.entry_count == 7u64 && value.suggestion_count == 1u64
+    assert value.last_dream_run_id == "run-9" && value.last_dream_summary == "Promoted 3."
+    assert value.last_dream_at == "2026-01-02T00:00:00.000Z" && value.thread_mode == "learn"
+    let .Some(counts) = value.last_dream_counts else { assert false; return }
+    assert counts.promoted == 3u64 && counts.suggested == 1u64 && counts.retired == 2u64
+    assert memory_status_response("{\"action\":\"list\",\"result\":{}}") is .None
+    assert memory_status_response("{\"action\":\"status\",\"result\":{\"enabled\":true}}") is .None
+    let bad_timing = "{\"action\":\"status\",\"result\":{\"enabled\":true,\"learning\":true,\"syncEnabled\":true,\"captureTiming\":\"nope\",\"pendingCandidates\":0,\"entryCount\":0,\"suggestionCount\":0,\"lastDreamAt\":null,\"lastDreamSummary\":null,\"threadMode\":null}}"
+    assert memory_status_response(bad_timing) is .None
+    let bad_mode = "{\"action\":\"status\",\"result\":{\"enabled\":true,\"learning\":true,\"syncEnabled\":true,\"captureTiming\":\"settle-2m\",\"pendingCandidates\":0,\"entryCount\":0,\"suggestionCount\":0,\"lastDreamAt\":null,\"lastDreamSummary\":null,\"threadMode\":\"loud\"}}"
+    assert memory_status_response(bad_mode) is .None
+    let entry = "{\"id\":\"m-1\",\"scope\":\"project\",\"projectId\":\"p\",\"repoKey\":\"github.com/a/b\",\"category\":\"feedback\",\"summary\":\"Use bun\",\"body\":\"Use bun for scripts\",\"confidence\":0.9,\"polarity\":\"fact\",\"quote\":\"kept\",\"lockedByUser\":true,\"pinned\":true,\"archived\":false,\"usageCount\":2,\"lastUsedAt\":null,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-02T00:00:00.000Z\",\"source\":\"user\"}"
+    let parsed_entry = memory_entry_parse(entry)
+    let .Some(item) = parsed_entry else { assert false; return }
+    assert item.id == "m-1" && item.scope == "project" && item.project_id is .Some("p")
+    assert item.repo_key is .Some("github.com/a/b") && item.category == "feedback"
+    assert item.summary == "Use bun" && item.body == "Use bun for scripts"
+    assert item.polarity == "fact" && item.quote is .Some("kept")
+    assert item.locked_by_user && item.pinned && !item.archived
+    let list = memory_list_response("{\"action\":\"list\",\"result\":[$entry]}")
+    let .Some(entries) = list else { assert false; return }
+    assert entries.len() == 1u64 && entries[0].id == "m-1"
+    assert memory_list_response("{\"action\":\"save\",\"result\":[$entry]}") is .None
+    let saved = memory_save_response("{\"action\":\"save\",\"result\":$entry}")
+    let .Some(saved_entry) = saved else { assert false; return }
+    assert saved_entry.id == "m-1" && saved_entry.pinned
+    assert memory_save_response("{\"action\":\"delete\",\"result\":{\"ok\":true}}") is .None
+    assert memory_delete_response("{\"action\":\"delete\",\"result\":{\"ok\":true}}")
+    assert !memory_delete_response("{\"action\":\"delete\",\"result\":{\"ok\":false}}")
+    assert !memory_delete_response("{\"action\":\"save\",\"result\":{\"ok\":true}}")
+    let bad_category = "{\"id\":\"m\",\"scope\":\"global\",\"projectId\":null,\"category\":\"other\",\"summary\":\"s\",\"body\":\"b\",\"polarity\":\"positive\",\"pinned\":false}"
+    assert memory_entry_parse(bad_category) is .None
+    let bad_scope = "{\"id\":\"m\",\"scope\":\"team\",\"projectId\":null,\"category\":\"user\",\"summary\":\"s\",\"body\":\"b\",\"polarity\":\"positive\",\"pinned\":false}"
+    assert memory_entry_parse(bad_scope) is .None
+}
+
+test "memory device command bodies and result parsers validate managed actions" {
+    assert memory_device_dream_body() == "{\"action\":\"dream\"}"
+    let undo = memory_device_undo_body("dream-1")
+    assert undo is .Some("{\"action\":\"undo\",\"runId\":\"dream-1\"}")
+    assert memory_device_undo_body("").is_none()
+    let export = memory_device_sync_export_body("")
+    assert export is .Some("{\"action\":\"sync-export\",\"projectRepoKeys\":{}}")
+    assert memory_device_sync_export_body("[1]").is_none()
+    let state = "{\"entries\":[],\"tombstones\":[]}"
+    let merge = memory_device_sync_merge_body(state, "{\"p\":\"repo\"}")
+    assert merge is .Some("{\"action\":\"sync-merge\",\"state\":{\"entries\":[],\"tombstones\":[]},\"projectRepoKeys\":{\"p\":\"repo\"}}")
+    assert memory_device_sync_merge_body("{}", "{}").is_none()
+    assert memory_device_sync_merge_body(state, "not json").is_none()
+    assert memory_sync_state_valid(state) && !memory_sync_state_valid("{\"entries\":[]}")
+    let exported = memory_device_sync_export_state(state)
+    let .Some(exported_state) = exported else { assert false; return }
+    assert exported_state == state
+    assert memory_device_sync_export_state("{\"entries\":[]}") is .None
+    let merged = memory_device_sync_merge_parse("{\"synced\":true,\"changed\":false,\"state\":{\"entries\":[],\"tombstones\":[]}}")
+    let .Some(result) = merged else { assert false; return }
+    assert result.synced && !result.changed && result.state == state
+    assert memory_device_sync_merge_parse("{\"synced\":false,\"changed\":false,\"state\":{\"entries\":[],\"tombstones\":[]}}") is .None
+    assert memory_device_sync_merge_parse("{\"synced\":true,\"state\":{}}") is .None
+    let report = memory_device_dream_report("{\"report\":\"Promoted 2.\",\"runId\":\"r\"}")
+    assert report is .Some("Promoted 2.")
+    assert memory_device_dream_report("{}") is .Some("")
+    assert memory_device_dream_report("not json") is .None
+    assert memory_error_text("{\"message\":\"Wait for the current Dream run to finish before undoing.\",\"code\":\"busy\"}") == "Wait for the current Dream run to finish before undoing."
+    assert memory_error_text("{\"code\":\"offline\"}") == "offline"
+    assert memory_error_text("Peer disconnected") == "Peer disconnected"
+    assert memory_error_text("") == "host-error"
+    let long = "x"
+    for _i in 0..500 { long.push("x") }
+    assert memory_error_text(long) == "host-error"
+    assert memory_category_valid("reference") && !memory_category_valid("other")
+    assert memory_scope_valid("project") && !memory_scope_valid("team")
+    assert memory_timing_valid("settle-90s") && memory_policy_valid("never") && memory_cadence_valid("weekly")
+}
+
+test "memory settings and catalog request builders round-trip generated inputs" {
+    let schema = provide { std.sys.Host } { Schema.load(mpp_contract()?)? }
+    let seed = 0x9E3779B97F4A7C15u64
+    for _trial in 0..24u64 {
+        seed = seed.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+        let r = (seed >> 16u64) & 0xFFFFu64
+        let summary = "Note ${r} with \"quotes\" and \\ slash"
+        let scope = if r % 2u64 == 0u64 { "global" } else { "project" }
+        let category = if scope == "project" { "project" } else { "user" }
+        let pinned = r % 3u64 == 0u64
+        let body = memory_catalog_save_create_body(scope, if scope == "project" { .Some("p") } else { .None },
+            category, summary, pinned) ?? ""
+        assert !body.is_empty()
+        let projected = Schema.project(schema, "route.memory-catalog.request", body)?
+        assert !projected.is_empty()
+        let entry = MemoryEntry { id: "m-$r", scope: scope.clone(), project_id: if scope == "project" { .Some("p") } else { .None },
+            category: category.clone(), summary: summary.clone(), body: "captured body", polarity: "negative",
+            quote: .Some("quote"), pinned }
+        let edit = memory_catalog_save_edit_body(entry, scope.clone(), if scope == "project" { .Some("p") } else { .None },
+            category, summary, !pinned) ?? ""
+        assert !edit.is_empty() && edit.contains("\"body\":\"captured body\"")
+        assert edit.contains("\"polarity\":\"negative\"") && edit.contains("\"quote\":\"quote\"")
+        let edit_projected = Schema.project(schema, "route.memory-catalog.request", edit)?
+        assert !edit_projected.is_empty()
+        let settings = MemorySettings { enabled: r % 4u64 == 0u64, capture_timing: "custom",
+            capture_custom_minutes: (r % 240u64) + 1u64, dream_cadence: "weekly" }
+        let encoded = memory_settings_json(settings)
+        let reparsed = memory_settings_parse("{\"memory\":$encoded}")
+        assert memory_settings_json(reparsed) == encoded
+    }
+}

@@ -1,0 +1,42 @@
+namespace shell_desktop
+
+test "theme files import once, export atomically and reject invalid documents without touching a destination" {
+    provide {std.sys.Host} {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let root=std.path.resolve("../tmp/blood")?
+        let area=std.test.TempDir.new_in(root,"theme-")?
+        defer {std.test.TempDir.close_quiet(move area)}
+        let path=area.join("Theme Ω.json")?
+        let original=protocol.theme_presets()?[0].json(false)
+        let saved=store_theme(path,14,original)
+        assert saved.status==200 && saved.theme_export && saved.serial==14
+        assert std.sys.Fs.read_text(path)?==original
+        let rejected=store_theme(path,15,r#"{"version":2}"#)
+        assert rejected.status==507 && rejected.serial==15
+        assert std.sys.Fs.read_text(path)?==original
+        let model=ui_app.new(.Desktop,true)
+        model.page=.Settings
+        model.directory.active="appearance"
+        model.appearance.begin_import()
+        let ticket=model.appearance.take_import()
+        assert ticket>0 && model.appearance.take_import()==0
+        let read=load_theme(path,ticket)
+        assert read.theme_import && read.status==200 && read.data==original
+        assert theme_result(mut model,read)
+        assert model.appearance.editor.is_some() && !model.appearance.import_awaiting
+        model.appearance.close_editor()
+        model.appearance.begin_import()
+        assert theme_result(mut model,read)
+        assert model.appearance.editor.is_none() && model.appearance.import_awaiting
+        let later=model.appearance.take_import()
+        assert later>ticket
+        let limit=std.text.repeat("x",protocol.THEME_BYTES+1)
+        std.sys.Fs.write_atomic(path,limit)?
+        let too_large=load_theme(path,later)
+        assert too_large.status==422 && too_large.data.is_empty()
+        assert theme_result(mut model,too_large) && model.appearance.import_error
+        model.page=.Home
+        assert !theme_result(mut model,read)
+        assert model.appearance.editor.is_none() && model.connection.take().is_none()
+    }
+}

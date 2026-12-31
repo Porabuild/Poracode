@@ -1,0 +1,491 @@
+/// The desktop conversation list: which rows it has, in what order, and what
+/// each one shows. Frames only draw what is kept here.
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum SideKind { Project, New, Thread, Worktree, Group, Experiment, Done, More }
+
+/// What each control of a row is called, kept so that frames build no text.
+pub struct SideNames {
+    pub files: str = ""
+    pub terminal: str = ""
+    pub git: str = ""
+    pub sync: str = ""
+    pub remove: str = ""
+    pub done: str = ""
+    pub pulls: str = ""
+    /// The numbers beside the marks.
+    pub ahead: str = ""
+    pub behind: str = ""
+    pub added: str = ""
+    pub removed: str = ""
+    pub linked: str = ""
+    pub count: str = ""
+}
+
+/// A row by position. The serial makes a press on a list that has since been
+/// rebuilt do nothing.
+@derive(Copy, Eq)
+pub struct SideSlot {
+    pub index: u64
+    pub done: bool = false
+    pub header: bool = false
+    pub serial: u64 = 0
+}
+
+pub struct SideRow {
+    pub kind: SideKind
+    /// Stable for the life of the row, whatever its position.
+    pub key: str
+    /// Conversation, group, experiment, project or worktree path.
+    pub id: str = ""
+    /// The conversation it shows, or the newest one it holds.
+    pub thread: u64 = 0
+    pub project: str = ""
+    pub project_name: str = ""
+    pub project_slot: Option<u64> = .None
+    pub title: str = ""
+    pub worktree: str = ""
+    pub height: f32 = 28.0
+    /// Space above it, apart from the usual gap.
+    pub lead: f32 = 0.0
+    /// Two lines, the second with the project. Only the flat list has those.
+    pub tagged: bool = false
+    pub nested: bool = false
+    pub first: bool = false
+    pub last: bool = false
+    pub done: bool = false
+    pub starred: bool = false
+    pub collapsed: bool = false
+    pub disabled: bool = false
+    /// An experiment owns the conversation.
+    pub candidate: bool = false
+    pub files: bool = false
+    pub terminal: bool = false
+    pub badges: bool = false
+    pub count: u64 = 0
+    pub protected: bool = false
+    pub scope: str = ""
+    pub members: Vec<str> = []
+    pub names: SideNames = SideNames {}
+    pub tone: state.ThreadTone = .Inactive
+    pub git: state.RowGit = state.RowGit {}
+    pub pulls: state.RowPulls = state.RowPulls {}
+}
+
+priv struct SideInputs {
+    bound: bool = false
+    revision: u64 = 0
+    stamp: u64 = 0
+    trials: u64 = 0
+    spaces: u64 = 0
+    open: str = ""
+    prefs: u64 = 0
+    locale: str = ""
+    owner: state.TreeAuthority = state.TreeAuthority {}
+}
+
+@derive(Eq)
+priv struct SideProject { id: str, name: str, raw: str }
+
+pub struct SideList {
+    pub rows: Vec<SideRow> = []
+    /// The flat list keeps Done under its own scroll, below the others.
+    pub done: Vec<SideRow> = []
+    pub header: Option<SideRow> = .None
+    pub grouped: bool = false
+    /// More than one project can be chosen, so the list has a project filter.
+    pub filtered: bool = false
+    /// What the project filter's button says.
+    pub filter_name: str = ""
+    /// Set by every change of filter, layout, order or collapsed state.
+    pub stamp: u64 = 1
+    /// Its row keeps the controls visible for the keyboard.
+    pub focused: ui.Id = ui.Id.none()
+    pub confirm_done: bool = false
+    pub done_anchor: ui.Rect = ui.Rect.zero()
+    /// Grows with every rebuild of the rows.
+    pub serial: u64 = 1
+    pub tip: SideTip = SideTip {}
+    /// The control under the pointer or the focus, for what opens beside it.
+    pub hot: ui.Id = ui.Id.none()
+    pub hot_rect: ui.Rect = ui.Rect.zero()
+    /// How tall the whole list is, since Done takes at most half of it.
+    pub room: f32 = 0.0
+    pub collapsed_projects: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    /// What this device last kept, and the change it was kept at.
+    pub saved: u64 = 1
+    pub written: str = ""
+    /// True after reading a newer-schema file so subsequent changes never clobber it.
+    pub writes_blocked: bool = false
+    facts: Vec<state.SidebarRowsThread> = []
+    /// Each project as the host last described it, in catalog order.
+    projects: Vec<SideProject> = []
+    inputs: SideInputs = SideInputs {}
+}
+
+pub fn SideList.new() -> SideList { SideList {} }
+
+pub fn SideList.facts_view(l: SideList) -> view Vec<state.SidebarRowsThread> from { l } { l.facts }
+
+/// Another host has other rows. The reader's arrangement stays.
+fn Model.forget_side_rows(mut s: Model) {
+    s.side.rows = []
+    s.side.done = []
+    s.side.header = .None
+    s.side.facts = []
+    s.side.projects = []
+    s.side.inputs = SideInputs {}
+    s.side.confirm_done = false
+    s.side.tip = SideTip {}
+    s.side.serial += 1
+}
+
+fn Model.side_changed(mut s: Model) { s.side.stamp += 1 }
+
+fn Model.open_thread_id(s: Model) -> view str from { s } {
+    if s.page == .Conversation { s.connection.timeline.thread } else { "" }
+}
+
+/// Bring the kept facts up to date. True when a row the list depends on changed.
+priv fn Model.side_facts(mut s: Model) -> bool {
+    let rows = s.connection.workspace.threads.len()
+    let changed = s.side.facts.len() != rows
+    let projects = s.connection.workspace.projects.len()
+    if s.side.projects.len() > projects { s.side.projects.truncate(projects); changed = true }
+    for i in 0..projects {
+        let live = s.connection.workspace.projects[i]
+        if i < s.side.projects.len() {
+            let kept = s.side.projects[i]
+            if kept.id == live.id && kept.name == live.name && kept.raw == live.raw { continue }
+        }
+        let next = SideProject { id: live.id.clone(), name: live.name.clone(), raw: live.raw.clone() }
+        if i < s.side.projects.len() { s.side.projects[i] = move next } else { s.side.projects.push(move next) }
+        changed = true
+    }
+    if s.side.facts.len() > rows { s.side.facts.truncate(rows) }
+    for i in 0..rows {
+        if i < s.side.facts.len() && state.sidebar_rows_facts_match(s.side.facts[i], s.connection.workspace.threads[i]) { continue }
+        let fact = state.sidebar_rows_thread_facts(s.connection.workspace.threads[i])
+        if i < s.side.facts.len() { s.side.facts[i] = move fact } else { s.side.facts.push(move fact) }
+        changed = true
+    }
+    changed
+}
+
+fn Model.sync_side_list(mut s: Model) {
+    if s.quick_drawing || s.workspace_phone { return }
+    let old = s.side.inputs
+    let owned = old.bound && state.tree_authority_matches(old.owner, s.connection)
+    let open = s.open_thread_id()
+    let same = owned && old.stamp == s.side.stamp && old.trials == s.trials.revision_seq &&
+        old.spaces == s.workspaces.filter.revision && old.open == open &&
+        old.prefs == s.prefs.revision && old.locale == s.catalog.locale
+    if same && old.revision == s.connection.revision { return }
+    let switched = old.open != open
+    let next = SideInputs {
+        bound: true, revision: s.connection.revision, stamp: s.side.stamp, trials: s.trials.revision_seq
+        spaces: s.workspaces.filter.revision, open: open.to_owned(), prefs: s.prefs.revision, locale: s.catalog.locale.clone()
+        owner: state.tree_authority_capture(s.connection)
+    }
+    if !owned { s.side.facts = []; s.side.projects = [] }
+    if s.side_facts() || !same {
+        if switched { s.reveal_open_row() }
+        s.build_side_list()
+    }
+    s.side.inputs = move next
+    s.refresh_side_badges()
+}
+
+/// Opening a conversation opens the project and the worktree that hold it.
+priv fn Model.reveal_open_row(mut s: Model) {
+    let .Some(i) = s.thread_row(s.open_thread_id().to_owned()) else { return }
+    let row = s.connection.workspace.threads[i]
+    let project = row.project.clone()
+    let worktree = row.worktree.clone()
+    if s.side.collapsed_projects.get_cloned(project) ?? false { s.side.collapsed_projects.insert(project, false) }
+    if !worktree.is_empty() { state.sidebar_rows_ui_set_collapsed(mut s.mobile_ui, worktree, false) }
+}
+
+/// The row a control was drawn for, unless the list has been rebuilt since.
+fn Model.side_at(s: Model, slot: SideSlot) -> Option<SideRow> {
+    if slot.serial != s.side.serial { return .None }
+    if slot.header { return if s.side.header is .Some(row) { .Some(row.clone()) } else { .None } }
+    if slot.done { return if slot.index < s.side.done.len() { .Some(s.side.done[slot.index].clone()) } else { .None } }
+    if slot.index < s.side.rows.len() { .Some(s.side.rows[slot.index].clone()) } else { .None }
+}
+
+priv fn Model.refresh_side_badges(mut s: Model) {
+    for part in 0..2u64 {
+        let count = if part == 0 { s.side.rows.len() } else { s.side.done.len() }
+        for i in 0..count {
+            let row = if part == 0 { s.side.rows[i] } else { s.side.done[i] }
+            if !row.badges && row.kind != .Thread { continue }
+            let source = if row.kind == .Project { s.project_checkout(row.project) } else { row.members[0].clone() }
+            let git = if row.badges { state.row_git(s.connection.workspace, source) } else { state.RowGit {} }
+            let pulls = if row.kind == .Thread && row.thread < s.connection.workspace.threads.len() {
+                state.row_pulls(s.connection.workspace.threads[row.thread])
+            } else { state.RowPulls {} }
+            if git == row.git && pulls == row.pulls && !row.names.git.is_empty() { continue }
+            let names = s.badge_names(row, git, pulls)
+            if part == 0 { s.side.rows[i].git = move git; s.side.rows[i].pulls = move pulls; s.side.rows[i].names = move names }
+            else { s.side.done[i].git = move git; s.side.done[i].pulls = move pulls; s.side.done[i].names = move names }
+        }
+    }
+}
+
+priv fn Model.side_text(s: Model, key: str, value: str) -> str { s.catalog.text(key).to_owned().replace("{0}", value) }
+
+priv fn Model.badge_names(s: Model, row: SideRow, git: state.RowGit, pulls: state.RowPulls) -> SideNames {
+    let names = row.names.clone()
+    let place = if row.kind == .Thread && row.worktree.is_empty() { row.project_name.clone() }
+        else if row.worktree.is_empty() { row.title.clone() } else { s.worktree_branch(row) }
+    names.git = if git.known && !git.repo { s.side_text("Git status for {0}: not a Git repository", place) }
+        else if !git.pr_phrase.is_empty() {
+            let status = s.catalog.text(protocol.pr_status_label(git.pr_phrase)).to_owned()
+            s.side_text("Git status for {0}: {prStatusLabel}", place).replace("{prStatusLabel}", status)
+        } else { s.side_text("Git status for {0}", place) }
+    let sync = match state.row_sync_command(git.ahead, git.behind) {
+        "gitPush" => s.catalog.text("Push ↑{ahead}").to_owned()
+        "gitPull" => s.catalog.text("Pull ↓{behind}").to_owned()
+        "gitSync" => s.catalog.text("Sync ↓{behind} ↑{ahead}").to_owned()
+        _ => ""
+    }
+    sync = sync.replace("{ahead}", "${git.ahead}").replace("{behind}", "${git.behind}")
+    if !git.fetch_remote.is_empty() {
+        sync = if sync.is_empty() {
+            s.catalog.text("Couldn't fetch from {fetchProblemRemote}; ahead and behind counts may be out of date.").to_owned()
+                .replace("{fetchProblemRemote}", git.fetch_remote)
+        } else {
+            s.side_text("{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date.", git.fetch_remote).replace("{label}", sync)
+        }
+    }
+    names.sync = move sync
+    names.ahead = "↑${git.ahead}"
+    names.behind = "↓${git.behind}"
+    names.added = "+${git.additions}"
+    names.removed = "−${git.deletions}"
+    names.linked = "${pulls.count}"
+    names.pulls = if pulls.count > 1 { s.side_text("{0} linked pull requests", "${pulls.count}") }
+        else if pulls.count == 1 { s.side_text("Linked pull request #{0}", "${pulls.number}") } else { "" }
+    names
+}
+
+/// The branch a worktree row stands for, or its folder when none is known.
+priv fn Model.worktree_branch(s: Model, row: SideRow) -> str {
+    if row.kind == .Worktree { return row.title.clone() }
+    if row.thread < s.connection.workspace.threads.len() && !s.connection.workspace.threads[row.thread].worktree_branch.is_empty() {
+        return s.connection.workspace.threads[row.thread].worktree_branch.clone()
+    }
+    row.title.clone()
+}
+
+/// Names that depend only on which row it is.
+priv fn Model.name_rows(mut s: Model) {
+    let archive = s.removes_by_archiving()
+    for part in 0..2u64 {
+        let count = if part == 0 { s.side.rows.len() } else { s.side.done.len() }
+        for i in 0..count {
+            let row = if part == 0 { s.side.rows[i] } else { s.side.done[i] }
+            let names = SideNames {}
+            if row.files || row.terminal {
+                let place = if row.kind == .Project || row.kind == .Worktree { row.title.clone() }
+                    else if row.worktree.is_empty() { row.project_name.clone() } else { s.worktree_branch(row) }
+                names.files = s.side_text("Files for {0}", place)
+                names.terminal = s.side_text("Terminal for {0}", place)
+            }
+            names.remove = match row.kind {
+                .Worktree => s.side_text("Delete worktree {0}", row.title)
+                .Thread | .Group | .Experiment => s.side_text(if archive { "Archive {0}" } else { "Delete {0}" }, row.title)
+                _ => ""
+            }
+            if row.kind == .Thread { names.done = s.side_text("Mark {0} done", row.title) }
+            names.count = "${row.count}"
+            if part == 0 { s.side.rows[i].names = move names } else { s.side.done[i].names = move names }
+        }
+    }
+}
+
+fn Model.removes_by_archiving(s: Model) -> bool { state.thread_prefs_remove_action(s.prefs.local) == "archive" }
+
+/// A conversation on the project's own checkout, whose summary speaks for it.
+fn Model.project_checkout(s: Model, project: str) -> str {
+    for row in s.connection.workspace.threads {
+        if row.project == project && row.worktree.is_empty() && s.connection.workspace.summaries.contains(row.id) { return row.id.clone() }
+    }
+    ""
+}
+
+fn Model.side_grouped(s: Model) -> bool { s.side.grouped }
+
+priv fn Model.build_side_list(mut s: Model) {
+    let order = if s.connection.experiment_authority() { s.trials.candidate_order("") } else { std.OrderedMap.new<str, u64>() }
+    let index = std.OrderedMap.new<str, u64>()
+    let projects = Set.new<str>()
+    for row in s.connection.workspace.projects { if s.workspaces.visible_project(row.id, false) { let _ = projects.insert(row.id.clone()) } }
+    s.side.filtered = s.connection.workspace.projects.len() > 1
+    s.name_filter()
+    let listed: Vec<state.SidebarRowsThread> = []
+    for i in 0..s.side.facts.len() {
+        let row = s.connection.workspace.threads[i]
+        if row.archived || s.is_auxiliary_thread(row.id) || !s.workspaces.thread_visible(row, false) { continue }
+        index.insert(row.id.clone(), i)
+        listed.push(s.side.facts[i].clone())
+    }
+    s.side.rows = []
+    s.side.done = []
+    s.side.header = .None
+    let build = SideBuild { index, order }
+    if s.side.grouped { s.build_grouped(build, listed) } else { s.build_flat(build, listed) }
+    s.side.serial += 1
+    if s.side.header is .Some(header) { s.side.header = .Some(SideRow { names: SideNames { count: "${header.count}" }, ..header.clone() }) }
+    s.name_rows()
+}
+
+priv struct SideBuild {
+    index: std.OrderedMap<str, u64>
+    order: std.OrderedMap<str, u64>
+}
+
+priv fn Model.build_flat(mut s: Model, build: SideBuild, listed: Vec<state.SidebarRowsThread>) {
+    let threads: Vec<state.SidebarRowsThread> = []
+    for row in listed {
+        if s.mobile_ui.flat_filter is .Some(ids) && !ids.contains(row.project_id) { continue }
+        threads.push(row.clone())
+    }
+    let rows = state.sidebar_rows_build(s.side_input(state.SIDEBAR_ROWS_FLAT_ID, move threads, build,
+        state.SIDEBAR_ROWS_FLAT_PAGE_SIZE, .Some(state.sidebar_rows_ui_limit(s.mobile_ui,
+            state.SIDEBAR_ROWS_FLAT_DONE_SCOPE, state.SIDEBAR_ROWS_FLAT_PAGE_SIZE))))
+    let gap = state.sidebar_rows_pinned_gap(rows, build.order)
+    let below = false
+    for i in 0..rows.len() {
+        let .Some(row) = s.side_row(rows[i], build, state.SIDEBAR_ROWS_FLAT_ID, true) else { continue }
+        if gap == .Some(i) { row.lead = 16.0 }
+        if row.kind == .Done { s.side.header = .Some(move row); below = true; continue }
+        if below { s.side.done.push(move row) } else { s.side.rows.push(move row) }
+    }
+}
+
+priv fn Model.build_grouped(mut s: Model, build: SideBuild, listed: Vec<state.SidebarRowsThread>) {
+    let home = std.json.Cursor.new(s.prefs.local).bool_or("homeScopeEnabled", true) ?? true
+    for pass in 0..2u64 {
+        for i in 0..s.connection.workspace.projects.len() {
+            let project = s.connection.workspace.projects[i].clone()
+            let own = state.sidebar_rows_is_home_id(project.id)
+            if own != (pass == 0) || (own && !home) || !s.workspaces.visible_project(project.id, false) { continue }
+            let closed = s.side.collapsed_projects.get_cloned(project.id) ?? false
+            let disabled = protocol.parse_project_disabled(project.raw)
+            s.side.rows.push(SideRow {
+                kind: .Project, key: "project:${project.id}", id: project.id.clone(), project: project.id.clone()
+                project_name: project.name.clone(), project_slot: .Some(i), title: project.name.clone(), height: 32.0
+                lead: if s.side.rows.is_empty() { 0.0 } else { 16.0 }, collapsed: closed || disabled, disabled
+                files: true, terminal: true, badges: true
+            })
+            if closed || disabled { continue }
+            s.side.rows.push(SideRow {
+                kind: .New, key: "new:${project.id}", id: project.id.clone(), project: project.id.clone()
+            })
+            let threads: Vec<state.SidebarRowsThread> = []
+            for row in listed { if row.project_id == project.id { threads.push(row.clone()) } }
+            let rows = state.sidebar_rows_build(s.side_input(project.id, move threads, build, state.SIDEBAR_ROWS_PAGE_SIZE, .None))
+            let gap = state.sidebar_rows_pinned_gap(rows, build.order)
+            for at in 0..rows.len() {
+                let .Some(row) = s.side_row(rows[at], build, project.id, false) else { continue }
+                if gap == .Some(at) { row.lead = 16.0 }
+                s.side.rows.push(move row)
+            }
+        }
+    }
+}
+
+priv fn Model.side_input(s: Model, list: str, move threads: Vec<state.SidebarRowsThread>, build: SideBuild,
+    page: u64, done_limit: Option<u64>) -> state.SidebarRowsInput {
+    let open = s.open_thread_id()
+    state.SidebarRowsInput {
+        project_id: list.clone(), project_threads: move threads, sort_mode: s.mobile_sort
+        collapsed_worktrees: s.mobile_ui.collapsed_worktrees.clone()
+        visible_limit: state.sidebar_rows_ui_limit(s.mobile_ui, list, page)
+        open_thread_ids: if open.is_empty() { [] } else { [open.to_owned()] }
+        experiment_candidate_order: build.order.clone(), done_visible_limit: done_limit
+    }
+}
+
+priv fn Model.side_row(s: Model, row: state.SidebarRowsRow, build: SideBuild, list: str, flat: bool) -> Option<SideRow> {
+    match row {
+        .Thread { key, thread, show_worktree_badge, show_worktree_files_button, in_group, first_in_group, last_in_group, .. } => {
+            let .Some(at) = build.index.get_cloned(thread.id) else { return .None }
+            let source = s.connection.workspace.threads[at]
+            let tagged = flat && !in_group
+            let own = show_worktree_badge && !thread.worktree_path.is_empty()
+            .Some(SideRow {
+                kind: .Thread, key: "thread:${thread.id}", id: thread.id.clone(), thread: at, project: thread.project_id.clone()
+                project_name: source.project_name.clone(), project_slot: source.project_slot, title: thread.title.clone()
+                worktree: if own { thread.worktree_path.clone() } else { "" }, height: if tagged { 46.0 } else { 28.0 }
+                lead: if first_in_group { 6.0 } else { 0.0 }, tagged, nested: in_group, first: first_in_group, last: last_in_group
+                done: thread.done, starred: thread.starred, candidate: build.order.contains(thread.id)
+                files: (own && show_worktree_files_button) || (tagged && thread.worktree_path.is_empty())
+                terminal: own || (tagged && thread.worktree_path.is_empty())
+                badges: own || (tagged && thread.worktree_path.is_empty()), members: [thread.id.clone()]
+            })
+        }
+        .WorktreeGroup { group, .. } => s.side_group(.Worktree, SideGroupSpec { id: group.worktree_path.clone(), title: group.worktree_branch.clone(), worktree: group.worktree_path.clone() }, group.threads, build, flat)
+        .ThreadGroup { entry, .. } => {
+            let group = entry.group
+            let trial = s.trials.record(group.group_id)
+            let kind: SideKind = if trial.is_some() { .Experiment } else { .Group }
+            let title = if trial is .Some(record) && !record.title.is_empty() { record.title.clone() }
+                else if !group.group_name.is_empty() { group.group_name.clone() }
+                else { group.threads[0].title.clone() }
+            s.side_group(kind, SideGroupSpec { id: group.group_id.clone(), title: move title, worktree: "" }, group.threads, build, false)
+        }
+        .SectionLabel { done_threads, has_protected_done_threads, collapse_key, collapsed, done_count, .. } => {
+            let ids: Vec<str> = []
+            for thread in done_threads { ids.push(thread.id.clone()) }
+            .Some(SideRow {
+                kind: .Done, key: "done:$list", id: list.clone(), title: s.catalog.text("Done").to_owned()
+                lead: 4.0, scope: collapse_key.clone(), collapsed, count: done_count, protected: has_protected_done_threads, members: move ids
+            })
+        }
+        .SeeMore { section, .. } => .Some(SideRow {
+            kind: .More, key: "more:$list:$section", title: s.catalog.text("See more").to_owned()
+            scope: if section == "done" { state.SIDEBAR_ROWS_FLAT_DONE_SCOPE } else { list.clone() }
+        })
+    }
+}
+
+priv struct SideGroupSpec {
+    id: str
+    title: str
+    worktree: str
+}
+
+priv fn Model.side_group(s: Model, kind: SideKind, spec: SideGroupSpec,
+    threads: Vec<state.SidebarRowsThread>, build: SideBuild, tagged: bool) -> Option<SideRow> {
+    let ids: Vec<str> = []
+    let newest: Option<u64> = .None
+    let done = true
+    let starred = false
+    let working = false
+    let finished = false
+    for thread in threads {
+        let .Some(at) = build.index.get_cloned(thread.id) else { continue }
+        let row = s.connection.workspace.threads[at]
+        ids.push(thread.id.clone())
+        done = done && row.done
+        starred = starred || row.starred
+        match row.tone() { .Working => working = true, .Finished => finished = true, _ => () }
+        if newest is .Some(best) && s.connection.workspace.threads[best].updated >= row.updated { continue }
+        newest = .Some(at)
+    }
+    let .Some(at) = newest else { return .None }
+    let scope = if kind == .Worktree { spec.id.clone() } else { "group:${spec.id}" }
+    let first = s.connection.workspace.threads[at]
+    .Some(SideRow {
+        kind, key: "${if kind == .Worktree { "worktree" } else { "group" }}:${spec.id}", id: spec.id.clone(), thread: at
+        project: first.project.clone(), project_name: first.project_name.clone(), project_slot: first.project_slot
+        title: spec.title.clone(), worktree: spec.worktree.clone(), height: if tagged { 46.0 } else { 32.0 }, tagged
+        done, starred, collapsed: state.sidebar_rows_ui_is_collapsed(s.mobile_ui, scope), scope, count: ids.len()
+        files: !spec.worktree.is_empty(), terminal: !spec.worktree.is_empty(), badges: !spec.worktree.is_empty(), members: move ids
+        tone: if finished { .Finished } else if working { .Working } else { .Active }
+    })
+}

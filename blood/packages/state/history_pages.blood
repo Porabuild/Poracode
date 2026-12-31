@@ -1,0 +1,471 @@
+/// Pure lifecycle for live history pages: cursor/rebuild boundaries, canonical
+/// continuation, bounded window retention, inactive transcript eviction and
+/// hydration compaction. The canonical item cache remains `ChatWindowStore`;
+/// this state keeps only disposable per-thread metadata, pending read tokens
+/// and retention/window ledgers. Network reads use `Connection.request_json`
+/// through the bounded reads core; nothing here touches storage or FFI.
+namespace state
+
+pub const HISTORY_PAGES_MAX_WINDOW_PAGE_READS: u64 = 16
+pub const HISTORY_PAGES_PAGE_SCAN_SIZE: u64 = 500
+pub const HISTORY_PAGES_TIMELINE_ENTRIES: u64 = 40
+pub const HISTORY_PAGES_VISIBLE_WINDOW_TAIL_BYTES: u64 = 6 * 1024 * 1024
+pub const HISTORY_PAGES_PAGED_PROTECTED_BYTES: u64 = 2 * 1024 * 1024
+pub const HISTORY_PAGES_MAX_CACHED_ITEMS: u64 = 5000
+pub const HISTORY_PAGES_MAX_CACHED_TRANSCRIPTS: u64 = 10
+pub const HISTORY_PAGES_MAX_INACTIVE_THREAD_BYTES: u64 = 16 * 1024 * 1024
+pub const HISTORY_PAGES_MAX_INACTIVE_RUNTIME_BYTES: u64 = 64 * 1024 * 1024
+pub const HISTORY_PAGES_MAX_COMPLETED_TURN_RECORDS: u64 = 500
+pub const HISTORY_PAGES_WINDOW_BOUND_MIN_GROWTH_ITEMS: u64 = 400
+pub const HISTORY_PAGES_WINDOW_BOUND_PASS_INTERVAL_MS: u64 = 5000
+
+@derive(Copy, Eq)
+pub enum HistoryPagesPosition { Unknown, At(u64), Exhausted }
+
+@derive(Copy, Eq)
+pub enum HistoryPagesLoadOutcome { Idle, Pending, Progress, Ready, Loaded, Exhausted, Failed, Cancelled }
+
+@derive(Copy, Eq)
+pub enum HistoryPagesAlignOutcome { Idle, Pending, Progress, Found, Failed, Cancelled }
+
+@derive(Copy, Eq)
+pub enum HistoryPagesHydrateOutcome { Idle, Pending, Installed, Cached, Failed, Stale, Cancelled }
+
+pub struct HistoryPagesScan {
+    pub before_position: u64 = 0
+    pub boundary_item_id: str = ""
+    pub finding_boundary: bool = false
+}
+
+pub struct HistoryPagesUnlocatedControl {
+    pub id: str = ""
+    pub before_item_id: str = ""
+    pub cursor: u64 = 0
+}
+
+/// One view's disposable history proof. `generation` changes on every
+/// authoritative installation or cursor seed; pending page reads fence on it.
+pub struct HistoryPagesBoundary {
+    pub generation: u64 = 0
+    pub position: HistoryPagesPosition = .Unknown
+    pub sparse_control_ids: Vec<str> = []
+    pub needs_rebase: bool = false
+    pub scan: Option<HistoryPagesScan> = .None
+    pub obsolete_goal_id: Option<str> = .None
+    pub unlocated_control: Option<HistoryPagesUnlocatedControl> = .None
+    pub hydrated: bool = false
+    pub summary_sources: Map<str, str> = Map.new<str, str>()
+}
+
+pub struct HistoryPagesPagedProtection {
+    pub id: str = ""
+    pub bytes: u64 = 0
+}
+
+pub struct HistoryPagesWindowLedger {
+    pub measured_count: u64 = 0
+    pub last_pass_at_ms: u64 = 0
+    pub paged_protected: Vec<HistoryPagesPagedProtection> = []
+    pub paging: bool = false
+    pub pinned_live_item_id: Option<str> = .None
+}
+
+pub struct HistoryPagesRetention {
+    priv readers: Map<str, u64> = Map.new<str, u64>()
+    pub inactive_lru: Vec<str> = []
+}
+
+pub struct HistoryPagesPendingLoad {
+    pub thread_id: str = ""
+    pub generation: u64 = 0
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub origin: str = ""
+    pub token: u64 = 0
+    pub active: bool = true
+    pub initial_tail_id: str = ""
+    pub before_position: u64 = 0
+    pub finding_boundary: bool = false
+    pub source_id: str = ""
+    pub boundary_item_id: str = ""
+    pub batch_reads: u64 = 0
+    pub yielded: bool = false
+    pub hold_before_prepend: bool = false
+    pub page_ready: bool = false
+    pub ready_items: Vec<ChatWindowItem> = []
+    pub ready_page_ids: Vec<str> = []
+    pub ready_next_cursor: Option<u64> = .None
+    pub ready_before_position: u64 = 0
+    pub ready_boundary_item_id: str = ""
+}
+
+pub struct HistoryPagesPendingAlign {
+    pub thread_id: str = ""
+    pub generation: u64 = 0
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub origin: str = ""
+    pub control: HistoryPagesUnlocatedControl = HistoryPagesUnlocatedControl {}
+    pub token: u64 = 0
+    pub cursor: u64 = 0
+    pub following_id: str = ""
+    pub source_ids: Vec<(str, str)> = []
+    pub tail_id: str = ""
+    pub reads: u64 = 0
+    pub yielded: bool = false
+}
+
+pub struct HistoryPagesPendingHydration {
+    pub thread_id: str = ""
+    pub token: u64 = 0
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub origin: str = ""
+    pub generation: u64 = 0
+    pub recovery_owned: bool = false
+    pub active: bool = true
+}
+
+pub struct HistoryPagesState {
+    pub boundaries: Map<str, HistoryPagesBoundary> = Map.new<str, HistoryPagesBoundary>()
+    pub retention: HistoryPagesRetention = HistoryPagesRetention {}
+    pub window_ledgers: Map<str, HistoryPagesWindowLedger> = Map.new<str, HistoryPagesWindowLedger>()
+    pub pending_loads: Vec<HistoryPagesPendingLoad> = []
+    pub pending_aligns: Vec<HistoryPagesPendingAlign> = []
+    pub pending_hydrations: Vec<HistoryPagesPendingHydration> = []
+    pub last_load_outcomes: Map<str, HistoryPagesLoadOutcome> = Map.new<str, HistoryPagesLoadOutcome>()
+    pub last_align_outcomes: Map<str, HistoryPagesAlignOutcome> = Map.new<str, HistoryPagesAlignOutcome>()
+    pub workflow_status: Map<str, str> = Map.new<str, str>()
+    priv next_generation: u64 = 0
+}
+
+pub fn history_pages_new() -> HistoryPagesState { HistoryPagesState {} }
+
+pub fn history_pages_boundary(state: HistoryPagesState, thread_id: str) -> HistoryPagesBoundary {
+    state.boundaries.get_cloned(thread_id) ?? HistoryPagesBoundary {}
+}
+
+pub fn history_pages_boundary_put(mut state: HistoryPagesState, thread_id: str,
+    boundary: HistoryPagesBoundary) {
+    state.boundaries.insert(thread_id.clone(), boundary.clone())
+}
+
+pub fn history_pages_peak_boundary(state: HistoryPagesState, thread_id: str) -> Option<HistoryPagesBoundary> {
+    state.boundaries.get_cloned(thread_id)
+}
+
+pub fn history_pages_forget_boundary(mut state: HistoryPagesState, thread_id: str) {
+    let _ = state.boundaries.remove(thread_id)
+}
+
+pub fn history_pages_next_generation(mut state: HistoryPagesState) -> u64 {
+    state.next_generation += 1
+    state.next_generation
+}
+
+pub fn history_pages_anchor(item: ChatWindowItem) -> bool {
+    item.item_type != "error" && item.item_type != "goal"
+}
+
+pub fn history_pages_control(item: ChatWindowItem) -> bool {
+    item.item_type == "goal" || item.item_type == "plan"
+}
+
+pub fn history_pages_sparse_has(ids: [str], needle: str) -> bool {
+    for id in ids { if id == needle { return true } }
+    false
+}
+
+pub fn history_pages_sparse_remove(ids: [str], needle: str) -> Vec<str> {
+    let kept: Vec<str> = []
+    for id in ids { if id != needle { kept.push(id.clone()) } }
+    move kept
+}
+
+pub fn history_pages_source_start(boundary: HistoryPagesBoundary, item: ChatWindowItem) -> str {
+    if boundary.summary_sources.get_view(item.id) is .Some(source) { source.to_owned() }
+    else { item.id.clone() }
+}
+
+pub fn history_pages_item_stream_text(item: ChatWindowItem, role: str) -> str {
+    if role == "assistant_text" { return item.streams.assistant_text.clone() }
+    if role == "reasoning_text" { return item.streams.reasoning_text.clone() }
+    if role == "plan_text" { return item.streams.plan_text.clone() }
+    if role == "command_output" { return item.streams.command_output.clone() }
+    if role == "file_change_output" { return item.streams.file_change_output.clone() }
+    ""
+}
+
+pub fn history_pages_item_stream_units(item: ChatWindowItem) -> u64 {
+    protocol.utf16_len(item.streams.assistant_text) +
+        protocol.utf16_len(item.streams.reasoning_text) +
+        protocol.utf16_len(item.streams.plan_text) +
+        protocol.utf16_len(item.streams.command_output) +
+        protocol.utf16_len(item.streams.file_change_output)
+}
+
+/// Visible-window estimate: payload JSON length plus stream text lengths and
+/// per-item base, matching the renderer's bounded tail budget.
+pub fn history_pages_window_item_bytes(item: ChatWindowItem) -> u64 {
+    96u64 + protocol.utf16_len(item.payload_json) + history_pages_item_stream_units(item)
+}
+
+/// Admission estimate: UTF-16 units including per-string overhead, plus the
+/// id slot in the per-thread index.
+pub fn history_pages_admission_item_bytes(item: ChatWindowItem) -> u64 {
+    let payload_bytes = if item.payload_json.is_empty() { 0u64 }
+        else { 16u64 + protocol.utf16_len(item.payload_json) * 2u64 }
+    let bytes = 96u64 + payload_bytes +
+        protocol.utf16_len(item.streams.assistant_text) * 2u64 + 16u64 +
+        protocol.utf16_len(item.streams.reasoning_text) * 2u64 + 16u64 +
+        protocol.utf16_len(item.streams.plan_text) * 2u64 + 16u64 +
+        protocol.utf16_len(item.streams.command_output) * 2u64 + 16u64 +
+        protocol.utf16_len(item.streams.file_change_output) * 2u64 + 16u64
+    bytes
+}
+
+pub fn history_pages_admission_entry_bytes(item: ChatWindowItem) -> u64 {
+    16u64 + protocol.utf16_len(item.id) * 2u64 + history_pages_admission_item_bytes(item)
+}
+
+pub fn history_pages_json_str(text: str, key: str) -> str {
+    if text.is_empty() { return "" }
+    let parsed: Option<str> = try {
+        let row = std.json.Cursor.new(text)
+        if row.kind()? is .Object { .Some(row.str_or(key, "")?) } else { .None }
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? ""
+}
+
+pub fn history_pages_json_bool(text: str, key: str) -> bool {
+    if text.is_empty() { return false }
+    let parsed: Option<bool> = try {
+        let row = std.json.Cursor.new(text)
+        if row.kind()? is .Object { .Some(row.bool_or(key, false)?) } else { .None }
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? false
+}
+
+pub fn history_pages_json_has_field(text: str, key: str) -> bool {
+    if text.is_empty() { return false }
+    let parsed: Option<bool> = try {
+        let row = std.json.Cursor.new(text)
+        if row.kind()? is .Object { .Some(row.get_field(key)?.is_some()) } else { .None }
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? false
+}
+
+pub fn history_pages_json_number(text: str, key: str) -> Option<f64> {
+    if text.is_empty() { return .None }
+    let parsed: Option<Option<f64>> = try {
+        let row = std.json.Cursor.new(text)
+        if !(row.kind()? is .Object) { .Some(.None) }
+        else if row.get_field(key)? is .Some(field) && !(field.kind()? is .Null) {
+            .Some(.Some(field.as_f64()?))
+        } else { .Some(.None) }
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? .None
+}
+
+pub fn history_pages_thread(store: ChatWindowStore, thread_id: str) -> Option<ChatWindowThreadRuntime> {
+    store.threads.get_cloned(thread_id)
+}
+
+pub fn history_pages_store_thread(mut store: ChatWindowStore, thread: ChatWindowThreadRuntime) {
+    store.threads.insert(thread.thread_id.clone(), thread.clone())
+}
+
+pub fn history_pages_store_thread_items(thread_id: str, items: Vec<ChatWindowItem>) -> ChatWindowThreadRuntime {
+    let ids: Vec<str> = []
+    let map = Map.new<str, ChatWindowItem>()
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        ids.push(item.id.clone())
+        map.insert(item.id.clone(), item)
+    }
+    ChatWindowThreadRuntime {
+        thread_id: thread_id.clone(),
+        item_ids: ids,
+        items: map,
+        structural_version: 1,
+        item_ids_identity: 1,
+        completed_turns_identity: 1
+    }
+}
+
+pub fn history_pages_remove_store_thread(mut store: ChatWindowStore, thread_id: str) -> bool {
+    if !store.threads.contains(thread_id) { return false }
+    let _ = store.threads.remove(thread_id)
+    chat_window_store_recover_items(mut store)
+    true
+}
+
+pub fn history_pages_set_items(mut thread: ChatWindowThreadRuntime, items: Vec<ChatWindowItem>) {
+    let ids: Vec<str> = []
+    let map = Map.new<str, ChatWindowItem>()
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        ids.push(item.id.clone())
+        map.insert(item.id.clone(), item)
+    }
+    thread.item_ids = move ids
+    thread.items = move map
+    thread.structural_version += 1
+    thread.item_ids_identity += 1
+    thread.structural_hint = .None
+}
+
+/// Prepend unique older rows in canonical order. Existing rows keep their
+/// values; only sparse controls already resident may relocate to the prefix.
+pub fn history_pages_prepend_items(mut store: ChatWindowStore, thread_id: str,
+    items: Vec<ChatWindowItem>, sparse: [str]) -> bool {
+    if items.is_empty() { return false }
+    let thread_opt = store.threads.get_cloned(thread_id)
+    let existing = thread_opt ?? ChatWindowThreadRuntime { thread_id: thread_id.clone() }
+    let existing_ids: Vec<str> = []
+    for id in existing.item_ids { existing_ids.push(id.clone()) }
+    let existing_items = Map.new<str, bool>()
+    for id in existing_ids.view_of() { existing_items.insert(id.clone(), true) }
+    let seen = Set.new<str>()
+    let incoming: Vec<ChatWindowItem> = []
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        if !seen.insert(item.id.clone()) { continue }
+        let in_sparse = history_pages_sparse_has(sparse, item.id)
+        let known = existing_items.contains(item.id.clone())
+        if !known || in_sparse { incoming.push(item) }
+    }
+    if incoming.is_empty() { return false }
+    let incoming_ids = Set.new<str>()
+    for i in 0..incoming.len() { let _ = incoming_ids.insert(incoming[i].id.clone()) }
+    let controls: Vec<str> = []
+    for id in existing_ids.view_of() {
+        let in_sparse = history_pages_sparse_has(sparse, id)
+        let incoming_has = incoming_ids.contains(id.clone())
+        if in_sparse && !incoming_has { controls.push(id.clone()) }
+    }
+    let tail: Vec<str> = []
+    for id in existing_ids.view_of() {
+        if !history_pages_sparse_has(sparse, id) { tail.push(id.clone()) }
+    }
+    let next_ids: Vec<str> = []
+    for id in controls { next_ids.push(id.clone()) }
+    for i in 0..incoming.len() { next_ids.push(incoming[i].id.clone()) }
+    for id in tail { next_ids.push(id.clone()) }
+    let next_map = Map.new<str, ChatWindowItem>()
+    for id in next_ids.view_of() {
+        if existing.items.get_view(id.clone()) is .Some(prior) {
+            next_map.insert(id.clone(), prior.to_owned())
+        }
+    }
+    for item in incoming {
+        if !existing_items.contains(item.id.clone()) || history_pages_sparse_has(sparse, item.id) {
+            if !existing.items.contains(item.id.clone()) {
+                next_map.insert(item.id.clone(), item.clone())
+            }
+        } else if !next_map.contains(item.id.clone()) {
+            next_map.insert(item.id.clone(), item.clone())
+        }
+    }
+    let next_thread = ChatWindowThreadRuntime {
+        thread_id: existing.thread_id.clone(),
+        item_ids: next_ids,
+        items: next_map,
+        structural_version: existing.structural_version + 1,
+        structural_hint: .None,
+        completed_turns: existing.completed_turns,
+        item_ids_identity: existing.item_ids_identity + 1,
+        completed_turns_identity: existing.completed_turns_identity
+    }
+    store.threads.insert(thread_id.clone(), next_thread)
+    chat_window_store_recover_items(mut store)
+    true
+}
+
+pub fn history_pages_move_before(mut store: ChatWindowStore, thread_id: str,
+    item_id: str, before_item_id: str) -> bool {
+    if item_id == before_item_id { return false }
+    let thread_opt = store.threads.get_cloned(thread_id)
+    let .Some(thread) = thread_opt else { return false }
+    if !thread.item_ids.contains(item_id) || !thread.item_ids.contains(before_item_id) { return false }
+    let next: Vec<str> = []
+    for i in 0..thread.item_ids.len() {
+        let id = thread.item_ids[i].clone()
+        if id != item_id { next.push(id.clone()) }
+    }
+    let placed: Vec<str> = []
+    let inserted = false
+    for id in next {
+        if !inserted && id == before_item_id {
+            placed.push(item_id.clone())
+            inserted = true
+            placed.push(id.clone())
+            continue
+        }
+        placed.push(id.clone())
+    }
+    let next_map = Map.new<str, ChatWindowItem>()
+    for id in placed.view_of() {
+        if thread.items.get_view(id.clone()) is .Some(value) {
+            next_map.insert(id.clone(), value.to_owned())
+        }
+    }
+    let next_thread = ChatWindowThreadRuntime {
+        thread_id: thread.thread_id.clone(),
+        item_ids: placed,
+        items: next_map,
+        structural_version: thread.structural_version + 1,
+        structural_hint: .None,
+        completed_turns: thread.completed_turns,
+        item_ids_identity: thread.item_ids_identity + 1,
+        completed_turns_identity: thread.completed_turns_identity
+    }
+    store.threads.insert(thread_id.clone(), next_thread)
+    chat_window_store_recover_items(mut store)
+    true
+}
+
+pub fn history_pages_observe_goal_era(mut boundary: HistoryPagesBoundary,
+    store: ChatWindowStore, thread_id: str) {
+    if boundary.unlocated_control.is_some() { return }
+    let .Some(thread) = store.threads.get_cloned(thread_id) else { return }
+    let saw_handoff = false
+    let index = thread.item_ids.len()
+    while index > 0 {
+        index -= 1
+        let id = thread.item_ids[index].clone()
+        let .Some(item) = thread.items.get_cloned(id) else { continue }
+        if item.item_type == "provider_handoff" { saw_handoff = true }
+        if item.item_type == "goal" {
+            boundary.obsolete_goal_id = if saw_handoff { .Some(item.id.clone()) } else { .None }
+            return
+        }
+    }
+}
+
+/// The current-era goal shown by the dock, including cleared suppression.
+pub fn history_pages_goal_dock_source(state: HistoryPagesState,
+    store: ChatWindowStore, thread_id: str) -> Option<str> {
+    if history_pages_boundary(state, thread_id).unlocated_control.is_some() { return .None }
+    let .Some(thread) = store.threads.get_cloned(thread_id) else { return .None }
+    let index = thread.item_ids.len()
+    while index > 0 {
+        index -= 1
+        let id = thread.item_ids[index].clone()
+        let .Some(item) = thread.items.get_cloned(id) else { continue }
+        if item.item_type == "provider_handoff" { return .None }
+        if item.item_type != "goal" { continue }
+        let action = history_pages_json_str(item.payload_json, "action")
+        if action == "cleared" { return .None }
+        let objective = history_pages_json_str(item.payload_json, "objective")
+        if protocol.trim_js(objective).is_empty() { return .None }
+        return .Some(item.id.clone())
+    }
+    .None
+}
+
+pub fn history_pages_observe_goal_payload(item: ChatWindowItem) -> Option<str> {
+    if item.item_type != "goal" { return .None }
+    let action = history_pages_json_str(item.payload_json, "action")
+    if action == "cleared" { return .None }
+    let objective = history_pages_json_str(item.payload_json, "objective")
+    if protocol.trim_js(objective).is_empty() { return .None }
+    .Some(item.id.clone())
+}

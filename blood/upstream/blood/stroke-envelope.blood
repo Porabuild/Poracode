@@ -1,0 +1,27 @@
+namespace ui.canvas
+
+priv fn pulse_sample(time:u64,delay:f32)->f32 {
+    let c=Ctx.new(ui.Rect.new(0.0,0.0,20.0,20.0),0)
+    c.line(Pt.new(1.0,2.0),Pt.new(6.0,2.0),StrokeStyle {
+        width:2.0,ink:ui.Color {r:1.0,g:1.0,b:1.0,a:1.0}
+    })
+    let d=Drift.Envelope {
+        period_ns:1000,origin_ns:100,low:0.25,
+        rise_start:delay,rise_end:delay+0.1,fall_start:0.8,fall_end:0.9,
+        curve:.Bezier {x1:0.4,y1:0.0,x2:0.2,y2:1.0}
+    }
+    let ink=std.simd.f16x4.to_array(drifted(c.strokes[0],d,time).ink)
+    assert ink[0]==ink[3]
+    ink[3].to_f32()
+}
+
+test "envelope proposal staggers two drawing layers on one paint clock" {
+    assert pulse_sample(0,0.15)==0.25
+    assert pulse_sample(400,0.15)==1.0
+    assert pulse_sample(400,0.45)==0.25
+    assert pulse_sample(750,0.45)==1.0
+    assert pulse_sample(950,0.45)>0.25 && pulse_sample(950,0.45)<1.0
+    assert pulse_sample(1100,0.45)==0.25
+    assert pulse_sample(1400,0.15)==1.0
+    assert pulse_sample(400,0.9)==1.0
+}

@@ -1,0 +1,124 @@
+namespace protocol
+
+priv const SHA256_K: [u32; 64] = [
+    0x428a2f98u32, 0x71374491u32, 0xb5c0fbcfu32, 0xe9b5dba5u32,
+    0x3956c25bu32, 0x59f111f1u32, 0x923f82a4u32, 0xab1c5ed5u32,
+    0xd807aa98u32, 0x12835b01u32, 0x243185beu32, 0x550c7dc3u32,
+    0x72be5d74u32, 0x80deb1feu32, 0x9bdc06a7u32, 0xc19bf174u32,
+    0xe49b69c1u32, 0xefbe4786u32, 0x0fc19dc6u32, 0x240ca1ccu32,
+    0x2de92c6fu32, 0x4a7484aau32, 0x5cb0a9dcu32, 0x76f988dau32,
+    0x983e5152u32, 0xa831c66du32, 0xb00327c8u32, 0xbf597fc7u32,
+    0xc6e00bf3u32, 0xd5a79147u32, 0x06ca6351u32, 0x14292967u32,
+    0x27b70a85u32, 0x2e1b2138u32, 0x4d2c6dfcu32, 0x53380d13u32,
+    0x650a7354u32, 0x766a0abbu32, 0x81c2c92eu32, 0x92722c85u32,
+    0xa2bfe8a1u32, 0xa81a664bu32, 0xc24b8b70u32, 0xc76c51a3u32,
+    0xd192e819u32, 0xd6990624u32, 0xf40e3585u32, 0x106aa070u32,
+    0x19a4c116u32, 0x1e376c08u32, 0x2748774cu32, 0x34b0bcb5u32,
+    0x391c0cb3u32, 0x4ed8aa4au32, 0x5b9cca4fu32, 0x682e6ff3u32,
+    0x748f82eeu32, 0x78a5636fu32, 0x84c87814u32, 0x8cc70208u32,
+    0x90befffau32, 0xa4506cebu32, 0xbef9a3f7u32, 0xc67178f2u32,
+]
+
+@budget(max_heap_allocs: 0)
+priv fn rotr32(x: u32, n: u32) -> u32 {
+    (x >> n) | (x << (32u32 - n))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sha256_compress(mut state: [u32; 8], mut w: [u32; 64]) {
+    for i in 16u64..64u64 {
+        let x = w[i - 15]
+        let y = w[i - 2]
+        let s0 = rotr32(x, 7u32) ^ rotr32(x, 18u32) ^ (x >> 3u32)
+        let s1 = rotr32(y, 17u32) ^ rotr32(y, 19u32) ^ (y >> 10u32)
+        w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1)
+    }
+    let a = state[0]
+    let b = state[1]
+    let c = state[2]
+    let d = state[3]
+    let e = state[4]
+    let f = state[5]
+    let g = state[6]
+    let h = state[7]
+    for i in 0u64..64u64 {
+        let s1 = rotr32(e, 6u32) ^ rotr32(e, 11u32) ^ rotr32(e, 25u32)
+        let ch = (e & f) ^ ((e ^ 0xffffffffu32) & g)
+        let temp1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(SHA256_K[i]).wrapping_add(w[i])
+        let s0 = rotr32(a, 2u32) ^ rotr32(a, 13u32) ^ rotr32(a, 22u32)
+        let maj = (a & b) ^ (a & c) ^ (b & c)
+        let temp2 = s0.wrapping_add(maj)
+        h = g
+        g = f
+        f = e
+        e = d.wrapping_add(temp1)
+        d = c
+        c = b
+        b = a
+        a = temp1.wrapping_add(temp2)
+    }
+    state[0] = state[0].wrapping_add(a)
+    state[1] = state[1].wrapping_add(b)
+    state[2] = state[2].wrapping_add(c)
+    state[3] = state[3].wrapping_add(d)
+    state[4] = state[4].wrapping_add(e)
+    state[5] = state[5].wrapping_add(f)
+    state[6] = state[6].wrapping_add(g)
+    state[7] = state[7].wrapping_add(h)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn word_be(b0: u8, b1: u8, b2: u8, b3: u8) -> u32 {
+    (b0.to_u32() << 24u32) | (b1.to_u32() << 16u32) | (b2.to_u32() << 8u32) | b3.to_u32()
+}
+
+/// Pure FIPS 180-4 SHA-256 digest of UTF-8 text as a 64-char lowercase hex string.
+/// Used for content, schema, diff, and deterministic identifier digests (never auth/TLS).
+pub fn sha256_hex(text: str) -> str {
+    let state: [u32; 8] = [
+        0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32,
+        0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32,
+    ]
+    let w: [u32; 64] = [0u32; 64]
+    let total = text.len()
+    let offset = 0u64
+    while offset + 64u64 <= total {
+        for i in 0u64..16u64 {
+            let p = offset + i * 4u64
+            w[i] = word_be(text.byte(p), text.byte(p + 1), text.byte(p + 2), text.byte(p + 3))
+        }
+        sha256_compress(mut state, mut w)
+        offset += 64u64
+    }
+    let rem = total - offset
+    let tail: [u8; 128] = [0u8; 128]
+    for i in 0u64..rem {
+        tail[i] = text.byte(offset + i)
+    }
+    tail[rem] = 0x80u8
+    let pad_len = if rem < 56u64 { 64u64 } else { 128u64 }
+    let bits = total * 8u64
+    for i in 0u64..8u64 {
+        let shift = (7u64 - i) * 8u64
+        tail[pad_len - 8u64 + i] = ((bits >> shift) & 0xffu64).to_u8()
+    }
+    let block = 0u64
+    while block < pad_len {
+        for i in 0u64..16u64 {
+            let p = block + i * 4u64
+            w[i] = word_be(tail[p], tail[p + 1], tail[p + 2], tail[p + 3])
+        }
+        sha256_compress(mut state, mut w)
+        block += 64u64
+    }
+    let digest: [u8; 32] = [0u8; 32]
+    for i in 0u64..8u64 {
+        let v = state[i]
+        let p = i * 4u64
+        digest[p] = ((v >> 24u32) & 0xffu32).to_u8()
+        digest[p + 1] = ((v >> 16u32) & 0xffu32).to_u8()
+        digest[p + 2] = ((v >> 8u32) & 0xffu32).to_u8()
+        digest[p + 3] = (v & 0xffu32).to_u8()
+    }
+    std.enc.hex_str(digest)
+}

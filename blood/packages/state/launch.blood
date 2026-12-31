@@ -1,0 +1,82 @@
+namespace state
+
+/// An explicit runtime must not pass through the legacy parser, even when
+/// discovery and submission happen on different sides of a host upgrade.
+pub fn explicit_runtime(body: str) -> bool {
+    let source = std.json.Cursor.new(body)
+    let .Some(config) = source.opt_field("config") ?? .None else { return false }
+    if (config.get_field("runtimeVariant") ?? .None).is_some() { return true }
+    let .Some(crew) = config.opt_field("crew") ?? .None else { return false }
+    let version = crew.u64_or("version",0) ?? 0u64
+    version == 2 || version == 3
+}
+
+pub fn Connection.supports_runtime(s: Connection) -> bool {
+    s.descriptor is .Some(host) && host.runtime_selection
+}
+
+priv fn check_runtime(s: Connection, operation: str, data: str) -> bool {
+    let command = operation == "thread-command" || operation == "thread-runtime-command"
+    let existing = operation == "thread-start-existing" || operation == "thread-runtime-start"
+    let call = operation == "procedure-call" || operation == "thread-runtime-procedure"
+    if !command && !existing && !call { return true }
+    let dedicated = operation.starts_with("thread-runtime-")
+    if dedicated && !s.supports_runtime() { return false }
+    let input = std.json.Cursor.new(data)
+    if call {
+        let name = input.str_or("procedure","") ?? ""
+        if name != "startThread" && name != "ensureThreadRunning" { return !dedicated }
+        let payload = protocol.field_json(input,"payload") ?? ""
+        return dedicated == explicit_runtime(payload)
+    }
+    if command && (input.str_or("kind","") ?? "") != "start" { return !dedicated }
+    if command && (input.get_field("providerSwitch") ?? .None).is_some() { return false }
+    dedicated == explicit_runtime(data)
+}
+
+priv fn restricted(config: std.json.Cursor) -> bool {
+    (config.str_or("approvalPolicy","") ?? "") == "read-only" || (config.str_or("sandboxMode","") ?? "") == "read-only"
+}
+
+pub fn Connection.handoff(mut s: Connection, row: Thread, choice: Selection, prompt: str) -> bool {
+    s.handoff_files(row,choice,prompt,[])
+}
+
+pub fn Connection.handoff_files(mut s:Connection,row:Thread,choice:Selection,prompt:str,files:Vec<protocol.AttachedFile>,notes:Vec<protocol.PromptSegment>=[]) -> bool {
+    if !s.active_model(choice) || row.presentation != "gui" || choice.presentation != "gui" ||
+        row.id != s.timeline.thread || row.provider.is_empty() || row.provider == choice.provider ||
+        s.phase != .Live || s.sending || !s.timeline.open_turn.is_empty() ||
+        (row.status != "idle" && row.status != "inactive" && row.status != "error") { return false }
+    let .Some(project) = s.workspace.projects.find_index { item => item.id == row.project } else { return false }
+    let location = s.workspace.projects[project].location
+    let previous = std.json.Cursor.new(row.config)
+    let prior_distro: Option<str> = try protocol.execution_distro(previous)
+    if prior_distro.is_none() || prior_distro != .Some(choice.distro.clone()) { return false }
+    let message = s.identity("message")
+    let handoff = s.identity("handoff")
+    let draft = choice.draft(choice,row.project,prompt)
+    draft.attachments=files.clone()
+    draft.notes=notes.clone()
+    let .Some(surface)=s.controls(choice) else {return false}
+    let wsl=(std.json.Cursor.new(location).str_or("kind","")??"")=="wsl"
+    let .Ok(flags)=try protocol.carried_tools(surface.raw,choice.presentation,wsl,row.config) else {return false}
+    let .Ok(pinned)=try protocol.explicit_tools(flags) else {return false}
+    let saved:Option<str> = try launch_tools(draft.saved,pinned)
+    let .Some(defaults)=saved else {return false}
+    draft.saved=move defaults
+    let .Ok(segments)=try protocol.prompt_segments(prompt,files,notes) else {return false}
+    let plain=protocol.review_prompt(prompt,notes)
+    let .Ok(start) = try start_body(draft,message) else { return false }
+    let config = protocol.field_json(std.json.Cursor.new(start),"config") ?? ""
+    if config.is_empty() || (restricted(previous) && !restricted(std.json.Cursor.new(config))) { return false }
+    let switch = "{\"fromAgentKind\":${std.json.encode(row.provider)},\"handoffItemId\":${std.json.encode(handoff)},\"contextStrategy\":\"thread-transcript\"}"
+    let body = "{\"threadId\":${std.json.encode(row.id)},\"projectLocation\":$location,\"agentKind\":${std.json.encode(choice.provider)},\"config\":$config,\"presentationMode\":\"gui\",\"initialSize\":{\"cols\":120,\"rows\":30},\"prompt\":${std.json.encode(plain)},\"segments\":$segments,\"userMessageItemId\":${std.json.encode(message)},\"providerSwitch\":$switch}"
+    let op = if explicit_runtime(body) { "thread-runtime-start" } else { "thread-start-existing" }
+    if (try s.enqueue(op, Command { body:move body, id:"thread-start-item:$message" })).is_err() { return false }
+    s.sending = true
+    s.send_failed = false
+    s.starting = false
+    s.sending_to = row.id.clone()
+    s.pending_prompt = move plain
+    true
+}

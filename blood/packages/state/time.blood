@@ -1,0 +1,91 @@
+namespace state
+
+/// Match the renderer's three choices of message timestamp. Parse a local
+/// civil value per instant so a summer message in winter retains its DST.
+@derive(std.Json)
+pub struct TimeFormat {
+    today: str
+    week: str
+    older: str
+    weekdays: Vec<str>
+    morning: str
+    afternoon: str
+    units:Vec<str>
+}
+
+pub fn time_format(locale: str) -> TimeFormat {
+    let source = std.json.Cursor.new(protocol.MESSAGE_TIMES)
+    let variants = source.get_field(locale) ?? .None
+    if variants is .Some(pattern) && (try pattern.decode<TimeFormat>()) is .Ok(format) { return move format }
+    TimeFormat {
+        today:"{twelve}:{minute} {period}", week:"{weekday} {twelve}:{minute} {period}"
+        older:"{month}/{day}/{yy}, {twelve}:{minute} {period}", morning:"AM", afternoon:"PM"
+        units:["{n}s","{n}m","{n}h"]
+        weekdays:["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]
+    }
+}
+
+priv fn day_index(date: std.time.Date) -> u64 {
+    match std.time.weekday(date) { .Mon => 0, .Tue => 1, .Wed => 2, .Thu => 3, .Fri => 4, .Sat => 5, .Sun => 6 }
+}
+
+priv fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn TimeFormat.display(f: TimeFormat, actual: std.time.DateTime, now: std.time.Date) -> str {
+    let date = actual.date
+    let today = std.time.days_from_civil(now)
+    let day = std.time.days_from_civil(date)
+    let template = if day >= today { f.today }
+        else if day >= today - day_index(now).to_i64() { f.week } else { f.older }
+    render_clock(f,actual,template)
+}
+
+/// Format just the clock using the same ICU pattern as today's messages.
+pub fn TimeFormat.clock(f:TimeFormat,actual:std.time.DateTime)->str {
+    render_clock(f,actual,f.today)
+}
+
+priv fn render_clock(f:TimeFormat,actual:std.time.DateTime,template:str)->str {
+    let date=actual.date
+    let h = actual.time.hour.to_u64()
+    let twelve = (h + 11) % 12 + 1
+    let y = date.year.to_u64()
+    let m = date.month.to_u64()
+    let d = date.day.to_u64()
+    template.replace("{year}", "$y").replace("{yy}", two_digits(y % 100))
+        .replace("{month}", "$m").replace("{mm}",two_digits(m))
+        .replace("{day}", "$d").replace("{dd}",two_digits(d))
+        .replace("{twelve}", "$twelve").replace("{hour}", "$h").replace("{hh}",two_digits(h))
+        .replace("{minute}",two_digits(actual.time.minute.to_u64()))
+        .replace("{weekday}", f.weekdays[day_index(date)]).replace("{period}",if h < 12 { f.morning } else { f.afternoon })
+}
+
+/// Every turn end, then every turn start: the client supplies local offsets.
+pub fn Timeline.turn_times(t: Timeline) -> Vec<i64> {
+    let result: Vec<i64> = []
+    for turn in t.turns {
+        if (try std.time.parse_rfc3339(turn.end)) is .Ok(time) { result.push(time.ns / 1000000) }
+        else { result.push(0) }
+    }
+    for turn in t.turns {
+        if (try std.time.parse_rfc3339(turn.start)) is .Ok(time) { result.push(time.ns / 1000000) }
+        else { result.push(0) }
+    }
+    move result
+}
+
+pub fn Timeline.labels(mut t: Timeline, locale: str, now: std.time.Date, times: Vec<std.time.DateTime>) {
+    let count = t.turns.len()
+    if times.len() != count * 2 { return }
+    let labels = time_format(locale)
+    for i in 0..t.turns.len() {
+        let turn = t.turns[i]
+        let .Some(position) = t.index(turn.anchor) else { continue }
+        if (try std.time.parse_rfc3339(turn.end)).is_err() { continue }
+        t.items[position].timestamp = labels.display(times[i], now)
+    }
+    for (index, turn) in t.prompt_turns() {
+        if (try std.time.parse_rfc3339(t.turns[turn].start)).is_ok() { t.items[index].timestamp = labels.display(times[count + turn], now) }
+    }
+    t.pending_time = false
+}

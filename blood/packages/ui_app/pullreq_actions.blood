@@ -1,0 +1,111 @@
+namespace ui_app
+
+priv fn checkout_button(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, width: f32) {
+    let tight=width<530.0
+    let label = s.catalog.text("Check out")
+    let button_width=61.0+advance(s,mut v,label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})
+    action(mut v, "checkout", label, label, t, ActionStyle {
+        icon:.Some(.GitBranch),trailing:if tight {.None} else {.Some(.ChevronDown)},
+        height:32.0,width:if tight {32.0} else {std.f32.clamp(button_width,116.0,180.0)},
+        label:!tight,center:true,glyph:14.0,size:12.0,muted:true
+        disabled: s.pullreq.view().busy() || s.pullreq.view().read_only() || s.pullreq.view().details.is_none()
+    }, .PullRequests(.OpenMenu { menu: "checkout" }))
+}
+
+priv fn merge_control(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, compact_mode: bool) {
+    let p = s.pullreq.view()
+    let ready = p.readiness()
+    if p.pr is .None { return }
+    let pr = if p.pr is .Some(value) { value } else { return }
+    if pr.state != "open" { return }
+    let queue_only = ready.uses_queue && !ready.can_bypass
+    let in_queue = ready.is_in_merge_queue && ready.supports_merge_queue
+    let font = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    if in_queue {
+        let label = s.catalog.text("Remove from merge queue").to_owned()
+        let pending = p.action_kind == "dequeue"
+        let disabled = p.busy() || p.read_only()
+        let width: f32 = if compact_mode { 0.0 } else { advance(s, mut v, label, font) + 38.0 }
+        let warn = poraui.theme.Theme { foreground: t.warning, ..t }
+        action_with_leading(mut v, "dequeue", label, label, warn, ActionStyle {
+            width, height: 32.0, size: 12.0, glyph: 14.0, center: true, disabled
+        }, .PullRequests(.Dequeue)) { mut v =>
+            if pending { pixel_loader(s, mut v, "spinner", 14.0, t.warning) }
+            else { pr_state_icon(s, mut v, "icon", t, "open", PrStateFlags { is_draft: false, in_merge_queue: true }, "warning", 14.0) }
+        }
+        return
+    }
+    let uses_queue = ready.uses_queue
+    let main_label = if uses_queue { s.catalog.text("Add to merge queue") } else { s.catalog.text("Merge") }.to_owned()
+    let disabled = if uses_queue {
+        p.enqueue_disabled() && (queue_only || p.merge_trigger_disabled())
+    } else { p.merge_trigger_disabled() }
+    let pending = p.action_kind == "merge" || p.action_kind == "enqueue"
+    let width: f32 = if compact_mode { 0.0 } else {
+        advance(s, mut v, main_label, font) + (if queue_only { 38.0 } else { 56.0 })
+    }
+    let msg = if queue_only { Msg.PullRequests(.AskEnqueue) } else { Msg.PullRequests(.OpenMenu { menu: "merge" }) }
+    action_with_leading(mut v, "merge", main_label, main_label, t, ActionStyle {
+        trailing: if queue_only { .None } else { .Some(.ChevronDown) }
+        width, height: 32.0, size: 12.0, glyph: 14.0, trailing_size: 12.0
+        center: true, muted: true, disabled
+    }, move msg) { mut v =>
+        if pending { pixel_loader(s, mut v, "spinner", 14.0, t.muted) }
+        else if uses_queue { pr_state_icon(s, mut v, "icon", t, "open", PrStateFlags { is_draft: false, in_merge_queue: true }, "warning", 14.0) }
+        else { draw_icon(mut v, "icon", .GitMerge, 14.0, t.muted, "") }
+    }
+}
+
+pub fn pullreq_tab_count(s: Model) -> u64 {
+    if s.pullreq.view().details is .Some(details) {
+        let count = details.comments.len()
+        for review in details.reviews {
+            if !review.body.is_empty() || review.state == "APPROVED" || review.state == "CHANGES_REQUESTED" { count += 1 }
+        }
+        return count + details.threads.len()
+    }
+    0
+}
+
+priv fn review_message(s:Model,key:str) -> str {
+    let checkout=s.pullreq.view().checkout
+    s.catalog.text(key).to_owned().replace("{branch}",checkout.branch).replace("{headBranch}",checkout.branch).replace("{remote}",checkout.remote)
+}
+
+priv fn notice_area(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let p = s.pullreq.view()
+    let pf = s.pr_flow.view()
+    let err_text = if !p.action_error.is_empty() { review_message(s, p.action_error) } else { pf.error.clone() }
+    let note_text = if !p.action_notice.is_empty() { review_message(s, p.action_notice) } else { pf.notice.clone() }
+    if !err_text.is_empty() {
+        v.row("error", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 4.0 } }) { mut v =>
+            draw_icon(mut v, "icon", .CircleAlert, 14.0, t.danger, "")
+            poraui.text(mut v, "text", err_text, t, poraui.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
+            if p.retry_admin {
+                app_button(s,mut v, "retry-admin", s.catalog.text("Retry with admin"), t,
+                    poraui.Button { size: .Sm, variant: .Tertiary }, .PullRequests(.RetryWithAdmin))
+            }
+        }
+    }
+    if !note_text.is_empty() {
+        v.row("notice", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 4.0 } }) { mut v =>
+            poraui.text(mut v, "text", note_text, t, poraui.Text { size: 12.0, color: .Some(t.muted), width: .Fill })
+            action(mut v, "dismiss", s.catalog.text("Dismiss"), "", t, ActionStyle {
+                icon: .Some(.X), width: 24.0, height: 24.0, label: false, center: true, muted: true
+            }, .PullRequests(.DismissNotice))
+        }
+    }
+}
+
+priv fn detail_desktop(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, width: f32) {
+    v.col("detail-pane", ui.Box { h: .Fill }) { mut v =>
+        detail_header(s, mut v, t, width)
+        notice_area(s, mut v, t)
+        v.scroll("content", ui.Box {
+            h: .Fill, gap: 8.0
+            pad: ui.Insets { left: 20.0, right: 20.0, top: 6.0, bottom: 20.0 }
+        }) { mut v =>
+            detail_content(s, mut v, t, false)
+        }
+    }
+}

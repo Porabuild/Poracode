@@ -1,0 +1,91 @@
+namespace protocol
+
+test "client-resolved-tool-body: five digest-bound disclosures preserve complete typed values, markdown, code and empty results" {
+    let source = provide { std.sys.Host } { fixture("client-resolved-tool-body")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let root = std.json.Cursor.new(source)
+    assert root.field("version")?.as_u64()? == 1
+    let catalog = schema.tool_catalog(field_json(root, "catalog")?)?
+    let rows = root.field("cases")?
+    for id in ["findings","plain","json","empty","unlabeled"] {
+        let .Some(sample) = rows.next_elem()? else { assert false; return }
+        assert required(sample, "id")? == id
+        let kind = required(sample, "type")?
+        let phase = required(sample, "state")?
+        let layout = catalog.layout(kind).to_owned()
+        let doc = ToolDocument { payload: sample.field("payload")?.decode<std.json.Value>()? }
+        let hash = item_digest(layout, 5, kind, phase, doc)?
+        let row = sample.field("entry")?
+        assert hash == required(row, "inputDigest")?
+        let expected = AdviceRequest { version: 5, items: [ItemRead { id: id.clone(), digest: hash.clone() }] }
+        let wire = "{\"version\":5,\"items\":[${field_json(sample, "entry")?}]}"
+        let _ = check_projection(schema, "route.thread-item-presentations.response", std.json.Cursor.new(wire))?
+        let entries = schema.read_advice(wire, expected)?
+        assert entries.len() == 1 && same_json(row, std.json.Cursor.new(entries[0].raw))?
+        let .Some(body) = entries[0].body else { assert false; return }
+        if id == "empty" { assert body.blocks.is_empty(); continue }
+        assert body.blocks.len() == 1
+        let block = body.blocks[0]
+        if id == "findings" {
+            assert block.kind == "disclosure-list" && block.count_label == "2 titles" && block.rows.len() == 2
+            let first = block.rows[0]
+            assert first.title == "Layout" && first.detail == "Keep **both panes** readable. 東京 🧭" && first.summary == first.detail
+            assert first.fields.len() == 5 && first.fields[0].text == "high" && first.fields[0].kind == "text"
+            assert first.fields[1].text == "0" && first.fields[2].text == "false" && first.fields[3].text == "null"
+            assert first.fields[4].text == "{\"path\":\"src/App.tsx\",\"line\":12}"
+            assert block.rows[1].fields[0].text == "[\"portrait\",\"landscape\"]"
+        } else if id == "unlabeled" {
+            assert block.kind == "disclosure-list" && block.count_label == "2 results" && block.rows.len() == 2
+            assert block.rows[0].summary == "score: 0 · enabled: false"
+        } else {
+            let display = tool_display(layout, doc)?
+            let .Some(i) = display.sections.find_index { item => item.label == "result" } else { assert false; return }
+            let canonical = display.sections[i].part.text
+            if id == "plain" {
+                assert block.kind == "markdown" && block.text == "Review **complete**.\n\n- Keep all content."
+                assert canonical == "  ${block.text}  " && block.text == trim_js(canonical)
+            } else {
+                assert block.kind == "code" && block.language == "json" && block.text == canonical
+            }
+        }
+        let stale = AdviceRequest { version: 5, items: [ItemRead { id: id.clone(), digest: std.text.repeat("0",64) }] }
+        assert schema.read_advice(wire, stale)?.is_empty()
+    }
+    assert rows.next_elem()?.is_none()
+}
+
+test "client-resolved-tool-body: ignore unrelated scripts, fence stale data and reject oversized or ineligible projections" {
+    let source = provide { std.sys.Host } { fixture("client-resolved-tool-body")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let root = std.json.Cursor.new(source)
+    let catalog = schema.tool_catalog(field_json(root,"catalog")?)?
+    let layout = catalog.layout("tool_call").to_owned()
+    let cases = root.field("cases")?
+    let .Some(sample) = cases.next_elem()? else { assert false; return }
+    let payload = field_json(sample,"payload")?
+    let doc = ToolDocument { payload: std.json.Value.parse(payload)? }
+    let digest = item_digest(layout, 5, "tool_call", "completed", doc)?
+    assert !digest.is_empty()
+    for phase in ["started", "updated"] {
+        assert item_digest(layout, 5, "tool_call", phase, doc)?.is_empty()
+    }
+    let compact = doc.payload.encode()
+    let end = compact.len() - 1
+    let changed = "${compact[0..end]},\"args\":{\"script\":\"unrelated\"}}"
+    doc.payload = std.json.Value.parse(changed)?
+    assert item_digest(layout, 5, "tool_call", "completed", doc)? == digest
+    let name = field_json(sample.field("payload")?, "name")?
+    let prefix = "{\"name\":$name,"
+    doc.payload = std.json.Value.parse("$prefix\"result\":\"new\"}")?
+    assert item_digest(layout, 5, "tool_call", "completed", doc)? != digest
+    for extra in ["\"status\":\"running\"", "\"serverId\":\"external\"", "\"serverId\":\"other\""] {
+        doc.payload = std.json.Value.parse("$prefix$extra}")?
+        assert item_digest(layout, 5, "tool_call", "completed", doc)?.is_empty()
+    }
+    let huge = std.text.repeat("x",4194304)
+    doc.payload = std.json.Value.parse("$prefix\"result\":\"$huge\"}")?
+    let oversized: Option<str> = try item_digest(layout, 5, "tool_call", "completed", doc)
+    assert oversized.is_none()
+}

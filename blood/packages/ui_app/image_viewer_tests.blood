@@ -1,0 +1,141 @@
+namespace ui_app
+
+priv const TEST_PNG_1X1: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="
+priv const TEST_PNG_2X2: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAQAAAD4168rAAAADklEQVR42mNk+M9QDwAEhgGAWjR9awAAAABJRU5ErkJggg=="
+priv const TEST_SVG_WIDE: str = "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%221200%22%20height%3D%22900%22%3E%3C%2Fsvg%3E"
+
+priv fn viewer_test_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = ready_model(surface)?
+    model.page = .Conversation
+    model.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
+    model.connection.timeline.append(state.Item {
+        id: "img-1", kind: "assistant_message", status: "completed"
+        payload: "{\"content\":[{\"kind\":\"text\",\"text\":\"First diagram\"},{\"kind\":\"image\",\"dataUrl\":\"$TEST_PNG_1X1\",\"name\":\"first.png\"}]}"
+    })?
+    model.connection.timeline.append(state.Item {
+        id: "img-2", kind: "image_view", status: "completed"
+        payload: "{\"images\":[\"$TEST_PNG_2X2\"],\"prompt\":\"Second screenshot\"}"
+    })?
+    model.connection.timeline.append(state.Item {
+        id: "img-3", kind: "assistant_message", status: "completed"
+        payload: "{\"content\":[{\"kind\":\"text\",\"text\":\"Third chart\"},{\"kind\":\"image\",\"dataUrl\":\"$TEST_SVG_WIDE\",\"name\":\"third.svg\"}]}"
+    })?
+    model.reconcile()
+    let _ = model.connection.take()
+    move model
+}
+
+test "clicking a chat image opens the viewer, pages across thread images, zooms, pans, and closes on Escape and backdrop" {
+    let model = provide { std.sys.Host } { viewer_test_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    assert !h.model.image_viewer.open
+    assert h.find("surface/image-viewer").is_none()
+
+    let card0 = "surface/workspace/body/timeline/transcript/item/#0/line/message/images/image-card/#0/open"
+    let card1 = "surface/workspace/body/timeline/transcript/item/#1/images/image-card/#0/open"
+    assert h.find(card0).is_some()
+    assert h.find(card1).is_some()
+
+    assert h.click(card1)
+    h.redraw()
+    prepare_frame(mut h.model, mut h.scene)
+    h.redraw()
+    assert h.model.image_viewer.open
+    assert h.model.image_viewer.slides.len() == 3
+    assert h.model.image_viewer.index == 1
+    assert h.find("surface/image-viewer").is_some()
+    assert h.speak("surface/image-viewer/footer-wrap/controls/counter/value").contains("2 / 3")
+
+    assert h.click("surface/image-viewer/nav/next/action")
+    h.redraw()
+    assert h.model.image_viewer.index == 2
+    assert h.speak("surface/image-viewer/footer-wrap/controls/counter/value").contains("3 / 3")
+
+    h.input(.Key { key: .Left, mods: ui.Mods {} })
+    h.redraw()
+    assert h.model.image_viewer.index == 1
+    h.input(.Key { key: .Left, mods: ui.Mods {} })
+    h.redraw()
+    assert h.model.image_viewer.index == 0
+    assert h.speak("surface/image-viewer/footer-wrap/controls/counter/value").contains("1 / 3")
+
+    assert h.click("surface/image-viewer/footer-wrap/strip/thumb/#2/select")
+    h.redraw()
+    assert h.model.image_viewer.index == 2
+
+    let before_scale = h.model.image_viewer.motion.zoom.canvas.scale
+    assert h.click("surface/image-viewer/footer-wrap/controls/zoom-bar/zoom-in/action")
+    h.redraw()
+    assert h.click("surface/image-viewer/footer-wrap/controls/zoom-bar/zoom-in/action")
+    h.redraw()
+    assert h.model.image_viewer.motion.zoom.canvas.scale > before_scale
+    let .Some(img_box) = h.find("surface/image-viewer/stage/slide/image") else { assert false; return }
+    let cx = img_box.x + img_box.w * 0.5
+    let cy = img_box.y + img_box.h * 0.5
+    h.input(.Down { x: cx, y: cy })
+    h.input(.Move { x: cx + 40.0, y: cy + 20.0 })
+    h.input(.Up { x: cx + 40.0, y: cy + 20.0 })
+    h.redraw()
+    assert h.model.image_viewer.open
+    assert h.model.image_viewer.motion.zoom.canvas.pan.x > 0.0
+
+    assert h.click("surface/image-viewer/footer-wrap/controls/zoom-bar/zoom-reset/action")
+    h.redraw()
+    assert h.model.image_viewer.motion.zoom.canvas.scale <= 1.001
+
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert !h.model.image_viewer.open
+    assert h.find("surface/image-viewer").is_none()
+
+    assert h.click(card0)
+    h.redraw()
+    assert h.model.image_viewer.open && h.model.image_viewer.index == 0
+    h.input(.Down { x: 20.0, y: 20.0 })
+    h.input(.Up { x: 20.0, y: 20.0 })
+    h.redraw()
+    assert !h.model.image_viewer.open
+    assert h.model.connection.take().is_none()
+}
+
+test "image viewer fits Electron, desktop PWA, and compact mobile viewports and replaces duplicate attachment preview" {
+    let cases = [
+        (Surface.Desktop, 1280.0f32, 800.0f32),
+        (Surface.Browser, 900.0f32, 768.0f32),
+        (Surface.Browser, 390.0f32, 844.0f32),
+    ]
+    for entry in cases {
+        let (surface, width, height) = entry
+        let model = provide { std.sys.Host } { viewer_test_model(surface)? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, width, height, true)
+        h.redraw()
+        let card = "surface/workspace/body/timeline/transcript/item/#0/line/message/images/image-card/#0/open"
+        assert h.click(card)
+        h.redraw()
+        let .Some(close_box) = h.find("surface/image-viewer/close-wrap/close/action") else { assert false; return }
+        assert close_box.x >= 0.0 && close_box.x + close_box.w <= width + 1.0
+        let .Some(zoom_bar) = h.find("surface/image-viewer/footer-wrap/controls/zoom-bar") else { assert false; return }
+        assert zoom_bar.x >= 0.0 && zoom_bar.x + zoom_bar.w <= width + 1.0
+        assert zoom_bar.y + zoom_bar.h <= height + 1.0
+        assert h.click("surface/image-viewer/close-wrap/close/action")
+        h.redraw()
+        assert !h.model.image_viewer.open
+    }
+
+    let am = provide { std.sys.Host } { attachment_editor(.Desktop)? }
+    let grant = am.request_files(true)
+    assert am.attach(grant, state.LocalFile { handle: 55, name: "draft.png", size: 12, mime: "image/png" })
+    let ah = poraui.scene.Harness.open<Model, Msg>(move am, 1280.0, 800.0, true)
+    ah.redraw()
+    let thumb = "surface/workspace/body/stage/compose/attachments/chosen/file/#55/thumbnail/show/action"
+    assert ah.click(thumb)
+    ah.redraw()
+    assert ah.model.image_viewer.open && ah.model.media.preview == 0
+    assert ah.find("surface/image-viewer").is_some()
+    assert ah.find("surface/preview").is_none()
+    ah.input(.Key { key: .Escape, mods: ui.Mods {} })
+    ah.redraw()
+    assert !ah.model.image_viewer.open
+}

@@ -1,0 +1,516 @@
+/// Portable agent inventory store: native and WSL status pools, discovery
+/// lifecycle, deferred bulk timers, scoped revisions and atomic publication.
+/// Only host-normalized status records and existing location vocabulary are
+/// used; no vendor names or view code live here.
+namespace state
+
+/// Discovery scope carried by startup/discovery sessions.
+pub struct AgentInventoryScope {
+    pub kind: str = "native"
+    pub distro: str = ""
+    pub wsl_distros: Vec<str> = []
+}
+
+/// One deferred terminal bulk event waiting for the first-launch animation.
+pub struct AgentInventoryDeferred {
+    pub statuses: Vec<protocol.AgentInventoryStatus> = []
+    pub remaining_ms: u64 = 0
+}
+
+/// The complete portable store state. Session-only fields stay out of the
+/// persisted snapshot; generation counters expose whether a list was replaced.
+pub struct AgentInventoryState {
+    pub agent_statuses: Vec<protocol.AgentInventoryStatus> = []
+    pub wsl_agent_statuses: Vec<protocol.AgentInventoryStatus> = []
+    pub windows_loaded: bool = false
+    pub wsl_loaded: bool = false
+    pub native_revision: u64 = 0
+    pub wsl_revision: u64 = 0
+    pub has_completed_discovery: bool = false
+    pub in_first_launch_discovery: bool = false
+    pub discovery_scanning: bool = false
+    pub discovery_auto_hide_cancelled: bool = false
+    pub discovery_hidden: bool = false
+    pub discovery_scope: Option<AgentInventoryScope> = .None
+    pub discovered_agents: Vec<protocol.AgentInventoryStatus> = []
+    pub native_list_generation: u64 = 0
+    pub wsl_list_generation: u64 = 0
+    pub discovered_list_generation: u64 = 0
+    pub publication: u64 = 0
+    pub deferred_native: Option<AgentInventoryDeferred> = .None
+    pub deferred_wsl: Option<AgentInventoryDeferred> = .None
+}
+
+@derive(Copy, Eq)
+pub struct AgentInventoryApply {
+    pub changed: bool = false
+    pub list_replaced: bool = false
+}
+
+/// Supervisor event shape consumed by the store.
+pub enum AgentInventoryEvent {
+    Detected { status: protocol.AgentInventoryStatus }
+    Updated { status: protocol.AgentInventoryStatus }
+    Windows { statuses: Vec<protocol.AgentInventoryStatus> }
+    Wsl { statuses: Vec<protocol.AgentInventoryStatus> }
+}
+
+/// Host refresh / partial read response.
+pub struct AgentInventoryStatusesResponse {
+    pub windows: Vec<protocol.AgentInventoryStatus> = []
+    pub wsl: Vec<protocol.AgentInventoryStatus> = []
+    pub from_cache: bool = false
+}
+
+pub fn AgentInventoryState.new() -> AgentInventoryState {
+    AgentInventoryState {}
+}
+
+pub fn agent_inventory_scope_equal(a: Option<AgentInventoryScope>, b: Option<AgentInventoryScope>) -> bool {
+    if a is .Some(left) && b is .Some(right) {
+        if left.kind != right.kind || left.distro != right.distro { return false }
+        if left.wsl_distros.len() != right.wsl_distros.len() { return false }
+        for i in 0..left.wsl_distros.len() {
+            if left.wsl_distros[i] != right.wsl_distros[i] { return false }
+        }
+        return true
+    }
+    a.is_none() && b.is_none()
+}
+
+priv fn ais_is_wsl(status: protocol.AgentInventoryStatus) -> bool {
+    if status.env_kind is .Some(env) { return env == "wsl" }
+    false
+}
+
+/// Whether a status falls inside a discovery scope.
+pub fn agent_inventory_status_in_scope(status: protocol.AgentInventoryStatus, scope: Option<AgentInventoryScope>) -> bool {
+    if scope is .Some(active) {
+        if active.kind == "all" {
+            if ais_is_wsl(status) {
+                let distro = status.env_distro ?? ""
+                return active.wsl_distros.contains(distro)
+            }
+            return true
+        }
+        if active.kind == "wsl" {
+            if !ais_is_wsl(status) { return false }
+            return (status.env_distro ?? "") == active.distro
+        }
+    }
+    !ais_is_wsl(status)
+}
+
+priv fn ais_find_target(statuses: Vec<protocol.AgentInventoryStatus>, status: protocol.AgentInventoryStatus) -> Option<u64> {
+    for i in 0..statuses.len() {
+        if protocol.agent_inventory_target_equal(statuses[i], status) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn agent_inventory_find_status(statuses: Vec<protocol.AgentInventoryStatus>, status: protocol.AgentInventoryStatus) -> Option<u64> {
+    ais_find_target(statuses, status)
+}
+
+priv fn ais_upsert_into(mut statuses: Vec<protocol.AgentInventoryStatus>, status: protocol.AgentInventoryStatus) -> bool {
+    let found = ais_find_target(statuses, status)
+    if found is .Some(index) {
+        if protocol.agent_inventory_status_equal(statuses[index], status) { return false }
+        statuses[index] = status.clone()
+        return true
+    }
+    statuses.push(status.clone())
+    true
+}
+
+/// Mutably merge a batch into a discovered row list.
+pub fn agent_inventory_merge_discovered_batch(mut current: Vec<protocol.AgentInventoryStatus>,
+    incoming: Vec<protocol.AgentInventoryStatus>, scope: Option<AgentInventoryScope>, backfill_only: bool) -> bool {
+    let changed = false
+    for status in incoming {
+        if !agent_inventory_status_in_scope(status, scope) { continue }
+        let found = ais_find_target(current, status)
+        if found is .None {
+            current.push(status.clone())
+            changed = true
+        } else if found is .Some(index) {
+            if !backfill_only && !protocol.agent_inventory_status_equal(current[index], status) {
+                current[index] = status.clone()
+                changed = true
+            }
+        }
+    }
+    changed
+}
+
+priv fn ais_clear_deferred(mut state: AgentInventoryState) {
+    state.deferred_native = .None
+    state.deferred_wsl = .None
+}
+
+priv fn ais_build_status_update(mut state: AgentInventoryState, incoming: Vec<protocol.AgentInventoryStatus>,
+    is_wsl: bool, backfill_only: bool) -> AgentInventoryApply {
+    let equal = if is_wsl {
+        protocol.agent_inventory_statuses_equal(state.wsl_agent_statuses, incoming)
+    } else {
+        protocol.agent_inventory_statuses_equal(state.agent_statuses, incoming)
+    }
+    let current_loaded = if is_wsl { state.wsl_loaded } else { state.windows_loaded }
+    let scan_completes = if state.discovery_scanning {
+        if is_wsl {
+            if state.discovery_scope is .Some(scope) { scope.kind == "wsl" } else { false }
+        } else {
+            if state.discovery_scope is .Some(scope) { scope.kind != "wsl" } else { true }
+        }
+    } else { false }
+    if state.in_first_launch_discovery {
+        let scope: Option<AgentInventoryScope> = if state.discovery_scope is .Some(value) { Option.Some(value.clone()) } else { .None }
+        if agent_inventory_merge_discovered_batch(mut state.discovered_agents, incoming, scope, backfill_only) {
+            state.discovered_list_generation += 1
+        }
+    }
+    if is_wsl { state.wsl_revision += 1 } else { state.native_revision += 1 }
+    if scan_completes { state.discovery_scanning = false }
+    if !is_wsl && !state.has_completed_discovery { state.has_completed_discovery = true }
+    if equal && current_loaded {
+        return AgentInventoryApply { changed: true, list_replaced: false }
+    }
+    if !equal {
+        if is_wsl {
+            state.wsl_agent_statuses = incoming.clone()
+            state.wsl_list_generation += 1
+        } else {
+            state.agent_statuses = incoming.clone()
+            state.native_list_generation += 1
+        }
+    }
+    if is_wsl { state.wsl_loaded = true } else { state.windows_loaded = true }
+    AgentInventoryApply { changed: true, list_replaced: !equal }
+}
+
+pub fn agent_inventory_set_agent_statuses(mut state: AgentInventoryState,
+    incoming: Vec<protocol.AgentInventoryStatus>) -> AgentInventoryApply {
+    state.deferred_native = .None
+    let outcome = ais_build_status_update(mut state, incoming, false, false)
+    if outcome.changed { state.publication += 1 }
+    outcome
+}
+
+pub fn agent_inventory_set_wsl_agent_statuses(mut state: AgentInventoryState,
+    incoming: Vec<protocol.AgentInventoryStatus>) -> AgentInventoryApply {
+    state.deferred_wsl = .None
+    let outcome = ais_build_status_update(mut state, incoming, true, false)
+    if outcome.changed { state.publication += 1 }
+    outcome
+}
+
+/// Apply a complete refresh response, replacing only the requested WSL distro
+/// pools and the native pool atomically.
+pub fn agent_inventory_apply_refresh_agent_statuses(mut state: AgentInventoryState,
+    response: AgentInventoryStatusesResponse, wsl_distros: Vec<str>) -> AgentInventoryApply {
+    ais_clear_deferred(mut state)
+    let next_wsl: Vec<protocol.AgentInventoryStatus> = []
+    for status in state.wsl_agent_statuses {
+        let distro = status.env_distro ?? ""
+        if !wsl_distros.contains(distro) { next_wsl.push(status.clone()) }
+    }
+    for status in response.wsl { next_wsl.push(status.clone()) }
+    let native_patch = ais_build_status_update(mut state, response.windows, false, false)
+    let wsl_patch = ais_build_status_update(mut state, next_wsl, true, false)
+    state.publication += 1
+    AgentInventoryApply {
+        changed: true,
+        list_replaced: native_patch.list_replaced || wsl_patch.list_replaced
+    }
+}
+
+pub fn agent_inventory_hydrate_from_cache(mut state: AgentInventoryState,
+    windows: Vec<protocol.AgentInventoryStatus>, wsl: Vec<protocol.AgentInventoryStatus>) -> bool {
+    ais_clear_deferred(mut state)
+    state.agent_statuses = windows.clone()
+    state.wsl_agent_statuses = wsl.clone()
+    state.windows_loaded = true
+    state.wsl_loaded = true
+    state.native_revision += 1
+    state.wsl_revision += 1
+    state.has_completed_discovery = true
+    state.in_first_launch_discovery = false
+    state.discovery_scanning = false
+    state.discovery_auto_hide_cancelled = false
+    state.discovery_scope = .None
+    state.native_list_generation += 1
+    state.wsl_list_generation += 1
+    state.publication += 1
+    true
+}
+
+pub fn agent_inventory_begin_first_launch_discovery(mut state: AgentInventoryState,
+    scope: Option<AgentInventoryScope>) -> bool {
+    ais_clear_deferred(mut state)
+    let next_scope = if scope is .Some(value) { value.clone() } else { AgentInventoryScope { kind: "native" } }
+    if next_scope.kind == "native" && state.windows_loaded { return false }
+    state.in_first_launch_discovery = true
+    state.discovery_scanning = true
+    state.discovery_auto_hide_cancelled = false
+    state.discovery_hidden = false
+    if next_scope.kind == "wsl" { state.wsl_loaded = false }
+    state.discovery_scope = .Some(next_scope)
+    state.discovered_agents = []
+    state.discovered_list_generation += 1
+    state.publication += 1
+    true
+}
+
+/// Startup discovery gate. `skip_onboarding` carries the existing dev-only
+/// testing override chosen by the consumer.
+pub fn agent_inventory_begin_startup_discovery(mut state: AgentInventoryState,
+    scope: Option<AgentInventoryScope>, skip_onboarding: bool) -> bool {
+    if skip_onboarding {
+        let wsl_scope = if scope is .Some(value) { value.kind == "wsl" } else { false }
+        if wsl_scope && state.wsl_loaded {
+            state.wsl_loaded = false
+            state.publication += 1
+            return true
+        }
+        return false
+    }
+    if !state.has_completed_discovery {
+        return agent_inventory_begin_first_launch_discovery(mut state, scope)
+    }
+    let wsl_scope = if scope is .Some(value) { value.kind == "wsl" } else { false }
+    if wsl_scope && state.wsl_loaded {
+        state.wsl_loaded = false
+        state.publication += 1
+        return true
+    }
+    false
+}
+
+pub fn agent_inventory_reset_discovered_agents(mut state: AgentInventoryState) -> AgentInventoryApply {
+    ais_clear_deferred(mut state)
+    let clean = state.discovered_agents.is_empty() && !state.in_first_launch_discovery &&
+        !state.discovery_scanning && !state.discovery_auto_hide_cancelled &&
+        state.discovery_scope.is_none()
+    if clean { return AgentInventoryApply { changed: false, list_replaced: false } }
+    state.discovered_agents = []
+    state.discovered_list_generation += 1
+    state.in_first_launch_discovery = false
+    state.discovery_scanning = false
+    state.discovery_auto_hide_cancelled = false
+    state.discovery_scope = .None
+    state.discovery_hidden = false
+    state.publication += 1
+    AgentInventoryApply { changed: true, list_replaced: true }
+}
+
+pub fn agent_inventory_push_discovered_agent(mut state: AgentInventoryState,
+    status: protocol.AgentInventoryStatus) -> bool {
+    if !state.in_first_launch_discovery { return false }
+    if !agent_inventory_status_in_scope(status, state.discovery_scope) { return false }
+    if !ais_upsert_into(mut state.discovered_agents, status) { return false }
+    state.discovered_list_generation += 1
+    state.publication += 1
+    true
+}
+
+pub fn agent_inventory_set_discovery_hidden(mut state: AgentInventoryState, hidden: bool) -> bool {
+    if state.discovery_hidden == hidden { return false }
+    state.discovery_hidden = hidden
+    state.publication += 1
+    true
+}
+
+pub fn agent_inventory_merge_agent_status(mut state: AgentInventoryState, status: protocol.AgentInventoryStatus,
+    mark_loaded: bool) -> bool {
+    let listed = ais_find_target(state.discovered_agents, status).is_some()
+    let in_scope = state.in_first_launch_discovery &&
+        agent_inventory_status_in_scope(status, state.discovery_scope)
+    let update_discovery = listed || (!mark_loaded && in_scope)
+    let is_wsl = ais_is_wsl(status)
+    let changed = false
+    if is_wsl {
+        if ais_upsert_into(mut state.wsl_agent_statuses, status) {
+            state.wsl_list_generation += 1
+            changed = true
+        }
+        if mark_loaded && !state.wsl_loaded {
+            state.wsl_loaded = true
+            changed = true
+        }
+    } else {
+        if ais_upsert_into(mut state.agent_statuses, status) {
+            state.native_list_generation += 1
+            changed = true
+        }
+        if mark_loaded && !state.windows_loaded {
+            state.windows_loaded = true
+            changed = true
+        }
+    }
+    if update_discovery {
+        if ais_upsert_into(mut state.discovered_agents, status) {
+            state.discovered_list_generation += 1
+            changed = true
+        }
+    }
+    if changed { state.publication += 1 }
+    changed
+}
+
+pub fn agent_inventory_remove_agent_status(mut state: AgentInventoryState, kind: str) -> bool {
+    let native_before = state.agent_statuses.len()
+    let wsl_before = state.wsl_agent_statuses.len()
+    let discovered_before = state.discovered_agents.len()
+    state.agent_statuses.retain { status => status.kind != kind }
+    state.wsl_agent_statuses.retain { status => status.kind != kind }
+    state.discovered_agents.retain { status => status.kind != kind }
+    let changed = false
+    if state.agent_statuses.len() != native_before {
+        state.native_list_generation += 1
+        changed = true
+    }
+    if state.wsl_agent_statuses.len() != wsl_before {
+        state.wsl_list_generation += 1
+        changed = true
+    }
+    if state.discovered_agents.len() != discovered_before {
+        state.discovered_list_generation += 1
+        changed = true
+    }
+    if changed { state.publication += 1 }
+    changed
+}
+
+/// Apply one supervisor event. Returns whether the published state changed.
+pub fn agent_inventory_apply_event(mut state: AgentInventoryState, event: AgentInventoryEvent,
+    defer_first_launch_bulk: bool) -> bool {
+    match event {
+        .Detected { status } => agent_inventory_merge_agent_status(mut state, status, false)
+        .Updated { status } => agent_inventory_merge_agent_status(mut state, status, true)
+        .Windows { statuses } => {
+            let first_launch = state.in_first_launch_discovery
+            let native_scope = if state.discovery_scope is .Some(scope) { scope.kind != "wsl" } else { true }
+            if defer_first_launch_bulk && first_launch && native_scope {
+                state.deferred_native = .Some(AgentInventoryDeferred { statuses: statuses.clone(), remaining_ms: 1000 })
+                return false
+            }
+            let outcome = agent_inventory_set_agent_statuses(mut state, statuses)
+            outcome.changed
+        }
+        .Wsl { statuses } => {
+            let first_launch = state.in_first_launch_discovery
+            let wsl_scope = if state.discovery_scope is .Some(scope) { scope.kind == "wsl" } else { false }
+            if defer_first_launch_bulk && first_launch && wsl_scope {
+                state.deferred_wsl = .Some(AgentInventoryDeferred { statuses: statuses.clone(), remaining_ms: 1000 })
+                return false
+            }
+            let outcome = agent_inventory_set_wsl_agent_statuses(mut state, statuses)
+            outcome.changed
+        }
+    }
+}
+
+/// Advance deferred first-launch timers by `elapsed_ms`; expired bulk events
+/// apply with backfill-only discovery merging.
+pub fn agent_inventory_advance_timers(mut state: AgentInventoryState, elapsed_ms: u64) -> bool {
+    let changed = false
+    let mut_native: Option<AgentInventoryDeferred> = .None
+    let fire_native = false
+    if state.deferred_native is .Some(deferred) {
+        if elapsed_ms >= deferred.remaining_ms {
+            fire_native = true
+        } else {
+            mut_native = .Some(AgentInventoryDeferred {
+                statuses: deferred.statuses.clone(),
+                remaining_ms: deferred.remaining_ms - elapsed_ms
+            })
+        }
+    }
+    if fire_native {
+        let pending = std.mem.replace(mut state.deferred_native, .None)
+        let .Some(timer) = pending else { return false }
+        if ais_build_status_update(mut state, timer.statuses, false, true).changed {
+            state.publication += 1
+            changed = true
+        }
+    } else {
+        state.deferred_native = mut_native
+    }
+    let mut_wsl: Option<AgentInventoryDeferred> = .None
+    let fire_wsl = false
+    if state.deferred_wsl is .Some(deferred) {
+        if elapsed_ms >= deferred.remaining_ms {
+            fire_wsl = true
+        } else {
+            mut_wsl = .Some(AgentInventoryDeferred {
+                statuses: deferred.statuses.clone(),
+                remaining_ms: deferred.remaining_ms - elapsed_ms
+            })
+        }
+    }
+    if fire_wsl {
+        let pending = std.mem.replace(mut state.deferred_wsl, .None)
+        let .Some(timer) = pending else { return changed }
+        if ais_build_status_update(mut state, timer.statuses, true, true).changed {
+            state.publication += 1
+            changed = true
+        }
+    } else {
+        state.deferred_wsl = mut_wsl
+    }
+    changed
+}
+
+priv fn ais_partial_row_unchanged(current: Vec<protocol.AgentInventoryStatus>, before: Vec<protocol.AgentInventoryStatus>,
+    status: protocol.AgentInventoryStatus) -> bool {
+    let existing = ais_find_target(current, status)
+    let previous = ais_find_target(before, status)
+    if existing is .None && previous is .None { return true }
+    if existing is .Some(ei) && previous is .Some(prior_index) {
+        return protocol.agent_inventory_status_equal(current[ei], before[prior_index])
+    }
+    false
+}
+
+/// Merge partial RPC observations without rolling back fresher events that
+/// crossed their read, nor completing startup (progressive markLoaded=false).
+pub fn agent_inventory_apply_partial_statuses(mut state: AgentInventoryState,
+    response: AgentInventoryStatusesResponse, before: AgentInventoryState) -> bool {
+    let changed = false
+    for status in response.windows {
+        if state.native_revision != before.native_revision { continue }
+        if ais_partial_row_unchanged(state.agent_statuses, before.agent_statuses, status) {
+            if agent_inventory_merge_agent_status(mut state, status, false) { changed = true }
+        }
+    }
+    for status in response.wsl {
+        if state.wsl_revision != before.wsl_revision { continue }
+        if ais_partial_row_unchanged(state.wsl_agent_statuses, before.wsl_agent_statuses, status) {
+            if agent_inventory_merge_agent_status(mut state, status, false) { changed = true }
+        }
+    }
+    changed
+}
+
+/// Whether the requested project environment is still detecting.
+pub fn agent_inventory_is_detecting_for_location(state: AgentInventoryState,
+    location: Option<PaneFocusProjectLocation>) -> bool {
+    let .Some(place) = location else { return false }
+    if place.kind == .Wsl { !state.wsl_loaded } else { !state.windows_loaded }
+}
+
+/// Whether first-launch discovery is active for the requested project location.
+pub fn agent_inventory_is_discovery_active_for_location(state: AgentInventoryState,
+    location: PaneFocusProjectLocation) -> bool {
+    if !state.in_first_launch_discovery { return false }
+    if state.discovery_scope is .Some(scope) {
+        if scope.kind == "all" { return true }
+        if location.kind == .Wsl {
+            return scope.kind == "wsl" && scope.distro == location.distro
+        }
+        return scope.kind != "wsl"
+    }
+    location.kind != .Wsl
+}

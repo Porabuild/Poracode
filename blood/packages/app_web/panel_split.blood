@@ -1,0 +1,17 @@
+namespace app_web
+
+@export("poracode_split_restore")
+pub fn restore_split(handle:u64,percent:f64) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if !s.model.panel_split.restore(percent) {return false}
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_split_change")
+pub fn split_change(handle:u64) -> f64 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0.0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    s.model.panel_split.take_change()
+}

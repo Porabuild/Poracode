@@ -1,0 +1,6 @@
+/// Matched to the existing host database registry at build time.
+namespace shell_desktop
+
+pub const SCHEMA: u64 = 86
+pub const REGISTRY_DIGEST: str = "39742151f53bff3e637e772b7a54e9704952a31702f92b02959430c5699eed1f"
+pub const APP_VERSION: str = "2.0.0"

@@ -1,0 +1,40 @@
+namespace state
+
+/// JavaScript-compatible numeric helpers shared by the canvas and lightbox
+/// algorithms. The renderer constants and edge cases rely on NaN propagation
+/// and signed-zero behavior matching `Math.min` and `Math.max`.
+priv fn canvas_marks_js_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { return std.f64.NAN }
+    if a == 0.0 && b == 0.0 {
+        if a.to_bits() == 0x8000_0000_0000_0000 || b.to_bits() == 0x8000_0000_0000_0000 {
+            return std.f64.from_bits(0x8000_0000_0000_0000)
+        }
+        return 0.0
+    }
+    if a < b { a } else { b }
+}
+
+priv fn canvas_marks_js_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { return std.f64.NAN }
+    if a == 0.0 && b == 0.0 {
+        if a.to_bits() == 0x8000_0000_0000_0000 && b.to_bits() == 0x8000_0000_0000_0000 {
+            return std.f64.from_bits(0x8000_0000_0000_0000)
+        }
+        return 0.0
+    }
+    if a > b { a } else { b }
+}
+
+priv fn canvas_marks_clamp(value: f64, low: f64, high: f64) -> f64 {
+    canvas_marks_js_min(high, canvas_marks_js_max(low, value))
+}
+
+priv fn canvas_marks_sign(value: f64) -> f64 {
+    if value > 0.0 { 1.0 }
+    else if value < 0.0 { -1.0 }
+    else { value }
+}
+
+priv fn canvas_marks_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}

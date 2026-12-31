@@ -1,0 +1,245 @@
+/// ui.web ABI adapted from Blood 0.0.23 tools/ui-preview/frame.blood (MIT, 2026 Anomaly).
+namespace app_web
+
+/// Changes arriving outside the event router must refresh all projections,
+/// including accessibility labels and IME state on an otherwise idle tick.
+priv fn invalidate_frame(mut s: State) {
+    s.dirty = true
+    s.surface.win.invalidate()
+}
+
+/// A second pass for focus or geometry always needs a fresh projection.
+// UPSTREAM(blood/web-metrics): relayout enters the specialized frame path to retain device text metrics.
+priv fn relayout(mut s: State, now_ns:u64) -> ui.web.FrameHeader {
+    s.dirty = true
+    let (h, _) = step_web_surface(mut s, now_ns, 0, 0, 0, 0)
+    move h
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    let surface = ui.web.Surface.open<ui_app.Msg>(width, height, reduced)
+    surface.win.escape_keeps_pointer_focus=true
+    poraui.scene.reserve_motion(mut surface.win)
+    let model=ui_app.new(.Browser,true)
+    model.mount_browser()
+    let _=model.theme_viewport(width)
+    model.mobile_history_activate(ui_app.compact(model.surface,width))
+    std.hot.box_new<State>(State { model: move model, surface: move surface, last_header: web_quit_header() })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool {
+    std.hot.try_box_drop<State>(handle)
+}
+
+@export("step_surface")
+pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.news.advance(now_ns/1000000)
+    if kind==ui.engine.EV_RESIZE && a>0 {
+        let width=a.to_f32()/16.0
+        if s.model.theme_viewport(width) {invalidate_frame(mut s)}
+        let compact=ui_app.compact(s.model.surface,width)
+        if compact!=s.model.mobile_compact {
+            s.model.mobile_history_activate(compact)
+            invalidate_frame(mut s)
+        }
+    }
+    let dark = s.model.theme.is_dark()
+    s.surface.shell.core.theme = poraui.kit(s.model.theme)
+    let expanding = !s.model.composer.expanded
+    let drafting = s.model.page != .Draft
+    let (h, changed) = step_web_surface(mut s, now_ns, kind, mods, a, b)
+    // An unchanged header already contains the application labels. Never
+    // append them twice, and still forward the revised wakeup deadline.
+    if !changed || h.quit {return ui.web.write_header(h, mut header)}
+    if s.model.pair_width(s.surface.win.slab.v.vw) {
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
+    if s.model.sync_news(s.surface.win.slab.v.vw,now_ns/1000000) {
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
+    if s.model.resume_wide_settings(s.surface.win) {
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
+    if !s.model.composer.expanded && s.model.page==.Conversation &&
+        s.surface.win.focused()==ui_app.compact_editor() && s.model.can_edit() {
+        s.model.composer.expanded=true
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
+    // Browser IMEs require focus inside the initiating gesture. A newly
+    // exposed field only has a valid route after its first committed frame.
+    if (expanding && s.model.composer.expanded && s.model.page == .Conversation) ||
+        (drafting && s.model.page == .Draft) {
+        // field_route is only defined for a field that already has focus.
+        // Select the actual live declaration before changing focus.
+        let prompt=if s.surface.win.rect_of(s.model.prompt_id()).is_some() {s.model.prompt_id()}
+            else {s.model.prompt_for(true)}
+        if s.model.can_edit() && s.surface.win.focused()!=prompt && s.surface.win.control(prompt).is_some() {
+            s.surface.win.input(mut s.model, .Focus(prompt))
+            h = relayout(mut s, now_ns)
+        }
+    }
+    if s.model.track_scrim(s.surface.win) {
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
+    s.model.fit_terminal(s.surface.win)
+    if s.model.fit_pictures(s.surface.win) {
+        // The slot must match the measured stage on its first visible frame.
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
+    if s.model.track_transcript(s.surface.win) {
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
+    let old_mic=s.model.composer.microphone_layout
+    let news=s.model.news.revision
+    s.model.track_controls(s.surface.win)
+    if news!=s.model.news.revision {
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
+    if old_mic!=s.model.composer.microphone_layout && (s.model.voice.active() || !s.model.voice.failure.is_empty()) {
+        // Expose the record/discard controls only with their current hit
+        // boxes, even on the first frame with an additional Send button.
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
+    project_controls(mut s, mut h)
+    let theme_changed = dark != s.model.theme.is_dark()
+    if theme_changed {
+        invalidate_frame(mut s)
+        h.wakeup = .Now
+    }
+    s.has_frame = !h.quit
+    s.dirty = theme_changed
+    s.last_header = clone_header(h)
+    s.frame_seq = (s.frame_seq + 1u32) & 0x0fffffffu32
+    ui.web.write_header(h, mut header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.surface.win.field_route(ui.Id { bits: id }) is .Some(field) && field.kind is .MultiLine {
+        if field.text_rev != basis { return false }
+        return multiline(mut s, id, basis, command, anchor, caret, time_ns, data)
+    }
+    let ok=s.surface.edit(mut s.model, id, time_ns, basis, command, anchor, caret, data)
+    if ok && s.model.terminal_prefs.active && id==ui_app.terminal_font_input_id(s.model).bits &&
+        (command==ui.web.EDIT_TYPE || command==ui.web.EDIT_PASTE || command==ui.web.EDIT_COMMIT) {
+        s.model.terminal_prefs.picker.validate_insert(data)
+    }
+    if ok {s.dirty=true}
+    if ok && s.sel_override && s.sel_focus.bits==id {s.sel_override=false}
+    ok
+}
+
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0..len])
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    let copied=s.surface.copy_quads(mut out[0..len])
+    if copied>0 && copied.to_u64()<=len {
+        ui_app.align_button_paint(mut out[0..copied.to_u64()],s.surface.controls.view_of())
+    }
+    copied
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0..len])
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0..len])
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0..len])
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0..len])
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0..len])
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0..len])
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0..len])
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0..len])
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0..len])
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0..len])
+}

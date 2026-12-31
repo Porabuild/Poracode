@@ -1,0 +1,91 @@
+namespace state
+
+test "the plan action follows the declared runtime even for a retired model and rejects a different environment" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let choice=c.workspace.threads[0].selection()
+    choice.model="retired"
+    assert c.resolve(choice).is_none() && c.can_plan(choice)
+    assert c.toggle_plan(mut choice) && choice.mode=="plan" && choice.edits==EDIT_MODE
+    assert !c.send_selection("stale",choice) && c.take().is_none()
+    c.workspace.threads[0].config=c.workspace.threads[0].config.replace("basic","retired")
+    assert c.send_selection("make a plan",choice)
+    let .Some(send)=c.take() else {assert false;return}
+    let cfg=std.json.Cursor.new(send.body).field("config")?
+    assert cfg.field("model")?.as_str()?=="retired" && cfg.field("mode")?.as_str()?=="plan"
+    assert cfg.field("approvalPolicy")?.as_str()?=="read-only" && !send.body.contains("modelSwitchItemId")
+    assert c.accept(send,200,r#"{"ok":true}"#,"")
+    assert c.toggle_plan(mut choice) && choice.mode=="agent"
+    choice.environment="elsewhere"
+    assert !c.can_plan(choice) && !c.toggle_plan(mut choice)
+    choice.environment=""
+    c.providers[0].surfaces[0].modes=["plan"]
+    assert !c.can_plan(choice) && !c.toggle_plan(mut choice)
+}
+
+test "an active run shows only enabled built-ins and does not change future launch settings" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let choice=c.workspace.threads[0].selection()
+    c.workspace.threads[0].config=r#"{"model":"basic","browserMcp":true,"chromeMcp":true,"computerUse":true}"#
+    c.settings=r#"{"enabledMcpServers":{"crossagents":true}}"#
+    let menu=ToolMenu {}
+    let prefs=Preferences {}
+    let labels=Catalog.source()
+    let project=c.workspace.projects[0].id.clone()
+    menu.bind(c,choice,project,c.timeline.thread,false,labels)
+    assert menu.plugins.len()==3 && menu.plugins_badge=="3" && menu.plugins[0].id=="browser" && menu.active
+    menu.pane=.Plugins
+    assert !menu.toggle(mut c,mut prefs,0,menu.generation)
+    c.workspace.projects[0].location=r#"{"kind":"wsl","distro":"Ubuntu"}"#
+    menu.bind(c,choice,project,c.timeline.thread,false,labels)
+    assert menu.plugins.len()==1 && menu.plugins[0].id=="browser" && c.take().is_none()
+}
+
+test "a draft changes only a declared standing default and the launched config uses the latest host scope" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let choice=c.workspace.threads[0].selection()
+    c.settings=r#"{"enabledMcpServers":{"browser":false,"crossagents":true},"disabledBuiltInMcpServers":{"chrome":true}}"#
+    let m=ToolMenu {}
+    let prefs=Preferences {}
+    let labels=Catalog.source()
+    let project=c.workspace.projects[0].id.clone()
+    m.bind(c,choice,project,"",false,labels)
+    assert !m.active && !m.owner && m.plugins.len()==3 && m.plugins_badge=="1"
+    m.pane=.Plugins
+    let stale=m.generation
+    c.refresh_picker()?
+    m.bind(c,choice,project,"",false,labels)
+    assert m.generation!=stale && !m.toggle(mut c,mut prefs,0,stale) && c.take().is_none()
+    assert !m.toggle(mut c,mut prefs,0,m.generation+1)
+    assert m.toggle(mut c,mut prefs,0,m.generation)
+    assert !m.toggle(mut c,mut prefs,1,m.generation)
+    let .Some(edit)=c.take() else {assert false;return}
+    assert edit.operation=="settings-write"
+    assert protocol.map_flag(std.json.Cursor.new(edit.body),"enabledMcpServers","browser")
+    assert protocol.map_flag(std.json.Cursor.new(edit.body),"enabledMcpServers","crossagents")
+    assert !edit.body.contains("disabledBuiltInMcpServers")
+    assert c.accept(edit,403,"{}","")
+    prefs.complete(mut c)
+    assert prefs.failed && !prefs.pending
+    let d=Draft {project:project.clone(),provider:"sample",presentation:"gui",model:"basic",prompt:"new",
+        saved:r#"{"model":"basic","browserMcp":true,"chromeMcp":true,"approvalPolicy":"read-only"}"#}
+    assert c.start_thread(d)
+    let .Some(follow)=c.take() else {assert false;return}
+    assert follow.method=="SEND" && follow.body.contains("\"type\":\"thread-item-interests\"")
+    let .Some(start)=c.take() else {assert false;return}
+    let cfg=std.json.Cursor.new(start.body).field("config")?
+    assert cfg.get_field("browserMcp")?.is_none() && cfg.get_field("chromeMcp")?.is_none()
+    assert cfg.field("crossagentMcp")?.as_bool()? && cfg.field("approvalPolicy")?.as_str()?=="read-only"
+}
+
+test "switching agents carries only reachable tools and the destination's saved grants cannot turn more on" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.workspace.threads[0].config=r#"{"model":"basic","crossagentMcp":true}"#
+    let choice=Selection {provider:"second",presentation:"gui",model:"advanced",edits:EDIT_MODEL,
+        saved:r#"{"model":"advanced","browserMcp":true,"computerUse":true}"#}
+    assert c.send_selection("continue",choice)
+    let .Some(start)=c.take() else {assert false;return}
+    assert start.operation=="thread-start-existing"
+    let cfg=std.json.Cursor.new(start.body).field("config")?
+    assert cfg.field("crossagentMcp")?.as_bool()?
+    assert !cfg.field("browserMcp")?.as_bool()? && !cfg.field("computerUse")?.as_bool()? && !cfg.field("chromeMcp")?.as_bool()?
+}

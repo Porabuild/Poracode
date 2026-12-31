@@ -1,0 +1,51 @@
+namespace ui_app
+
+/// Use the same labels and marks when a slot moves into More.
+fn panel_tab_style(tab:state.PaneFocusTab) -> (str,Lucide) {
+    match tab {
+        .Docks=>("Docks",.Builtin(.LayoutList))
+        .Subagent=>("Subagent",.Builtin(.Bot))
+        .SideChat=>("Side chat",.Builtin(.MessagesSquare))
+        .Terminal=>("Terminal",.Builtin(.SquareTerminal))
+        .Files=>("Files",.Builtin(.FolderOpen))
+        .Git=>("Git",.Builtin(.FileDiff))
+        .Usage=>("Usage",.Builtin(.Gauge))
+        .Notes=>("Notes",.Builtin(.NotebookPen))
+        .Devices=>("Devices",.Extra(.Smartphone))
+        .Ports=>("Ports",.Builtin(.Waypoints))
+        .Browser=>("Browser",.Builtin(.Globe))
+    }
+}
+
+/// Render the two navigation groups independently so title-bar offsets
+/// apply to the surrounding pill only. The close button remains pinned.
+fn panel_navigation(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,strip:state.PanelStrip,
+    measure:state.PanelMeasure,disabled:bool,send:(state.PanelNav)->Msg) {
+    let layout=strip.layout(measure)
+    let root=v.scope_id()
+    let items=strip.overflow(layout)
+    let expanded=layout.trigger && s.panel_menu.open && s.panel_menu.root==root && !disabled &&
+        s.panel_menu.items==items && s.panel_menu.epoch==s.connection.epoch
+    if layout.shown>0 {
+        panel_pill(s,mut v,"group",t) {mut v,theme=>
+            for i in 0..strip.count {
+                let .Some(tab)=strip.item(i) else {continue}
+                if layout.folded(tab.header_slot()) {continue}
+                let (name,mark)=panel_tab_style(tab)
+                let level=if strip.active==tab {PanelEmphasis.Selected}
+                    else if strip.split==.Some(tab) {PanelEmphasis.Split} else {PanelEmphasis.Rest}
+                panel_icon(s,mut v,tab.id(),s.catalog.text(name),mark,theme,level,disabled,send(strip.press(tab)))
+            }
+        }
+    }
+    v.spacer("space",.Fill,.Hug)
+    panel_pill(s,mut v,"end",t) {mut v,theme=>
+        if layout.trigger {
+            let level=if layout.active(strip.active,strip.split,[]) {PanelEmphasis.Selected} else {PanelEmphasis.Rest}
+            let open=Msg.PanelMore(.Open {root,epoch:s.connection.epoch,items})
+            panel_icon(s,mut v,"more",s.catalog.text("More"),.Builtin(.Ellipsis),theme,level,disabled,move open,.Some(expanded))
+        }
+        panel_icon(s,mut v,"close",s.catalog.text("Hide panel"),.Builtin(.PanelRightClose),theme,.Rest,disabled,send(.Close))
+    }
+    if expanded {overflow_choices(s,mut v,t,strip,send)}
+}

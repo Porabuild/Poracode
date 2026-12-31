@@ -1,0 +1,16 @@
+namespace protocol
+
+test "command lifecycle wire builders emit exact path-scoped bodies and reject empty worktree paths" {
+    assert command_lifecycle_acknowledge_body() == "{\"kind\":\"acknowledge\"}"
+    assert command_lifecycle_set_done_body(true) == "{\"kind\":\"set-done\",\"done\":true}"
+    assert command_lifecycle_set_done_body(false) == "{\"kind\":\"set-done\",\"done\":false}"
+    assert command_lifecycle_set_starred_body(true) == "{\"kind\":\"set-starred\",\"starred\":true}"
+    assert command_lifecycle_set_starred_body(false) == "{\"kind\":\"set-starred\",\"starred\":false}"
+    assert command_lifecycle_set_worktree_body("/repo/wt", "feature/x", true)? == "{\"kind\":\"set-worktree\",\"worktreePath\":\"/repo/wt\",\"worktreeBranch\":\"feature/x\",\"isNewWorktree\":true}"
+    assert command_lifecycle_set_worktree_body("/repo/wt", "", false)? == "{\"kind\":\"set-worktree\",\"worktreePath\":\"/repo/wt\"}"
+    assert command_lifecycle_set_worktree_body("/repo/wt", "feature/x", false)? == "{\"kind\":\"set-worktree\",\"worktreePath\":\"/repo/wt\",\"worktreeBranch\":\"feature/x\"}"
+    let empty: Option<str> = try command_lifecycle_set_worktree_body("", "feature/x", true)
+    assert empty.is_none()
+    let blank: Option<str> = try command_lifecycle_set_worktree_body("   ", "", false)
+    assert blank.is_none()
+}

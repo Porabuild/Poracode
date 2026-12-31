@@ -1,0 +1,162 @@
+namespace poradrag
+
+priv fn kbd_board() -> Vec<SortableGroup> {
+    let board: Vec<SortableGroup> = [SortableGroup.from_ids("g", ["a", "b", "c"])]
+    board
+}
+
+priv fn kbd_locked_board() -> Vec<SortableGroup> {
+    let items: Vec<SortableItem> = [
+        SortableItem.new("a"),
+        SortableItem.locked("b"),
+        SortableItem.new("c"),
+        SortableItem.locked("d"),
+        SortableItem.new("e"),
+    ]
+    let board: Vec<SortableGroup> = [SortableGroup { id: "g", items }]
+    board
+}
+
+priv fn kbd_ok(result: Result<KeyboardMove, ReorderError>) -> KeyboardMove {
+    match result {
+        .Ok(value) => value.clone(),
+        .Err(_) => {
+            assert false
+            KeyboardMove { intent: MoveIntent.none(), wrapped: false }
+        }
+    }
+}
+
+priv fn kbd_err(result: Result<KeyboardMove, ReorderError>, expected: ReorderError) -> bool {
+    match result {
+        .Err(error) => error == expected,
+        .Ok(_) => false,
+    }
+}
+
+priv fn kbd_ids_are(groups: Vec<SortableGroup>, expected: [str]) -> bool {
+    let items = groups[0].items.view_of()
+    if items.len() != expected.len() { return false }
+    for i in 0..items.len() {
+        if items[i].id != expected[i] { return false }
+    }
+    true
+}
+
+priv fn kbd_apply_outcome(
+    board: Vec<SortableGroup>,
+    source: str,
+    key: NavKey,
+    policy: KeyboardPolicy,
+) -> ReorderOutcome {
+    let displaced = keyboard_displace(board, source, key, policy)
+    let step = kbd_ok(displaced)
+    let result = apply_move(board, source, step.intent, ReorderRules {})
+    match result {
+        .Ok(value) => value.clone(),
+        .Err(_) => {
+            assert false
+            ReorderOutcome {}
+        }
+    }
+}
+
+priv fn kbd_apply_ids_are(
+    board: Vec<SortableGroup>,
+    source: str,
+    key: NavKey,
+    policy: KeyboardPolicy,
+    expected: [str],
+) -> bool {
+    let outcome = kbd_apply_outcome(board, source, key, policy)
+    kbd_ids_are(outcome.groups, expected)
+}
+
+test "vertical and horizontal arrows displace one enabled step and ignore perpendicular keys" {
+    let board = kbd_board()
+    let vertical = KeyboardPolicy {}
+    assert kbd_apply_ids_are(board, "a", .Down, vertical, ["b", "a", "c"])
+    assert kbd_apply_ids_are(board, "c", .Up, vertical, ["a", "c", "b"])
+    assert kbd_apply_ids_are(board, "a", .Up, vertical, ["a", "b", "c"])
+    assert kbd_apply_ids_are(board, "c", .Down, vertical, ["a", "b", "c"])
+    assert kbd_apply_ids_are(board, "a", .Right, vertical, ["a", "b", "c"])
+    assert kbd_apply_ids_are(board, "b", .Left, vertical, ["a", "b", "c"])
+    assert kbd_apply_ids_are(board, "b", .Other, vertical, ["a", "b", "c"])
+    let horizontal = KeyboardPolicy { axis: .Horizontal, wrap: false }
+    assert kbd_apply_ids_are(board, "a", .Right, horizontal, ["b", "a", "c"])
+    assert kbd_apply_ids_are(board, "c", .Left, horizontal, ["a", "c", "b"])
+    assert kbd_apply_ids_are(board, "a", .Down, horizontal, ["a", "b", "c"])
+    assert kbd_apply_ids_are(board, "b", .Up, horizontal, ["a", "b", "c"])
+    let down = kbd_ok(keyboard_displace(board, "b", .Down, vertical))
+    assert !down.wrapped && down.intent.kind == .Item
+    assert down.intent.target_id == "c" && down.intent.placement == .After
+    let up = kbd_ok(keyboard_displace(board, "b", .Up, vertical))
+    assert !up.wrapped && up.intent.target_id == "a" && up.intent.placement == .Before
+}
+
+test "wrap crosses to the opposite enabled edge and reports wrapped" {
+    let board = kbd_board()
+    let wrapping = KeyboardPolicy { axis: .Vertical, wrap: true }
+    let backward_wrap = kbd_ok(keyboard_displace(board, "c", .Down, wrapping))
+    assert backward_wrap.wrapped
+    assert backward_wrap.intent.kind == .Item
+    assert backward_wrap.intent.target_id == "a"
+    assert backward_wrap.intent.placement == .Before
+    assert kbd_apply_ids_are(board, "c", .Down, wrapping, ["c", "a", "b"])
+    let forward_wrap = kbd_ok(keyboard_displace(board, "a", .Up, wrapping))
+    assert forward_wrap.wrapped
+    assert forward_wrap.intent.target_id == "c"
+    assert forward_wrap.intent.placement == .After
+    assert kbd_apply_ids_are(board, "a", .Up, wrapping, ["b", "c", "a"])
+    let middle = kbd_ok(keyboard_displace(board, "a", .Down, wrapping))
+    assert !middle.wrapped && middle.intent.target_id == "b"
+    let single: Vec<SortableGroup> = [SortableGroup.from_ids("solo", ["only"])]
+    let solo = kbd_ok(keyboard_displace(single, "only", .Down, wrapping))
+    assert !solo.wrapped && solo.intent.kind == .None
+    assert kbd_apply_ids_are(single, "only", .Up, wrapping, ["only"])
+}
+
+test "disabled items are skipped as targets and invalid inputs are rejected" {
+    let board = kbd_locked_board()
+    let policy = KeyboardPolicy {}
+    assert kbd_apply_ids_are(board, "a", .Down, policy, ["b", "c", "a", "d", "e"])
+    assert kbd_apply_ids_are(board, "e", .Up, policy, ["a", "b", "e", "c", "d"])
+    assert kbd_apply_ids_are(board, "c", .Home, policy, ["c", "a", "b", "d", "e"])
+    assert kbd_apply_ids_are(board, "c", .End, policy, ["a", "b", "d", "e", "c"])
+    assert kbd_apply_ids_are(board, "e", .End, policy, ["a", "b", "c", "d", "e"])
+    assert kbd_err(keyboard_displace(board, "b", .Down, policy), .DisabledItem)
+    assert kbd_err(keyboard_displace(board, "missing", .Down, policy), .MissingSource)
+    let wrapping = KeyboardPolicy { axis: .Vertical, wrap: true }
+    assert kbd_apply_ids_are(board, "a", .Up, wrapping, ["b", "c", "d", "e", "a"])
+    assert kbd_apply_ids_are(board, "e", .Down, wrapping, ["e", "a", "b", "c", "d"])
+    let duplicate: Vec<SortableGroup> = [SortableGroup.from_ids("g", ["a", "a"])]
+    assert kbd_err(keyboard_displace(duplicate, "a", .Down, policy), .DuplicateId)
+    let horizontal = KeyboardPolicy { axis: .Horizontal, wrap: true }
+    assert kbd_apply_ids_are(board, "a", .Left, horizontal, ["b", "c", "d", "e", "a"])
+}
+
+test "Home and End keys produce start and end-zone intents" {
+    let board = kbd_board()
+    let home = kbd_ok(keyboard_displace(board, "b", .Home, KeyboardPolicy {}))
+    assert !home.wrapped
+    assert home.intent.kind == .Item && home.intent.target_id == "a"
+    assert home.intent.placement == .Before
+    assert kbd_apply_ids_are(board, "b", .Home, KeyboardPolicy {}, ["b", "a", "c"])
+    let end = kbd_ok(keyboard_displace(board, "b", .End, KeyboardPolicy {}))
+    assert !end.wrapped
+    assert end.intent.kind == .End && end.intent.group == "g"
+    assert kbd_apply_ids_are(board, "b", .End, KeyboardPolicy {}, ["a", "c", "b"])
+    let from_first = kbd_ok(keyboard_displace(board, "a", .End, KeyboardPolicy {}))
+    assert from_first.intent.kind == .End
+    let first_outcome = kbd_apply_outcome(board, "a", .End, KeyboardPolicy {})
+    assert first_outcome.moved && first_outcome.to_index == 2
+    assert kbd_ids_are(first_outcome.groups, ["b", "c", "a"])
+    let last_outcome = match apply_move(board, "c", MoveIntent.end_of("g"), ReorderRules {}) {
+        .Ok(value) => value.clone(),
+        .Err(_) => {
+            assert false
+            ReorderOutcome {}
+        }
+    }
+    assert !last_outcome.moved && last_outcome.groups == board
+}

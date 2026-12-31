@@ -1,0 +1,25 @@
+namespace vt
+
+test "popping a saved window title also publishes the restored title" {
+    let grid=Terminal.new(24,80)
+    grid.feed_str("\x1b]0;FIRST\x07\x1b[22;0t\x1b]0;SECOND\x07\x1b[23;0t")
+    let events:Vec<Event>=[]
+    grid.drain_events(mut events)
+    let titles:Vec<str>=[]
+    for entry in events {
+        if entry is .Title(name) {titles.push(name.clone())}
+    }
+    assert titles==["FIRST","SECOND","FIRST"]
+    assert grid.icon_title()=="FIRST"
+}
+
+test "icon and title stacks are independent bounded and cleared on reset" {
+    let grid=Terminal.new(24,80)
+    grid.feed_str("\x1b]0;Old\x07\x1b[22;1t\x1b]0;New\x07\x1b[23;1t")
+    assert grid.title()=="New" && grid.icon_title()=="Old"
+    for i in 0..11 {grid.feed_str("\x1b]2;$i\x07\x1b[22;2t")}
+    for _ in 0..11 {grid.feed_str("\x1b[23;2t")}
+    assert grid.title()=="1"
+    grid.feed_str("\x1b[22;0t\x1bc\x1b[23;0t")
+    assert grid.title().is_empty() && grid.icon_title().is_empty()
+}

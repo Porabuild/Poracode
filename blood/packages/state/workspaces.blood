@@ -1,0 +1,461 @@
+namespace state
+
+/// A client-local project filing. Bootstrap filings fill only projects the
+/// host never filed; later explicit filings (a deletion's fallback move) stay
+/// visible until the host confirms the same workspace assignment.
+@derive(Eq)
+pub struct WorkspaceFiling {
+    pub project_id: str = ""
+    pub workspace_id: str = ""
+    pub override: bool = false
+}
+
+@derive(Eq)
+pub struct WorkspaceProjectRow {
+    pub id: str = ""
+    pub name: str = ""
+    pub workspace_id: str = ""
+    pub authoritative: str = ""
+    pub home: bool = false
+    pub mirrored: bool = false
+    pub disabled: bool = false
+}
+
+pub struct WorkspaceAssignment {
+    pub project_id: str = ""
+    pub workspace_id: str = ""
+}
+
+pub struct WorkspaceAssignmentPending {
+    pub token: u64 = 0
+    pub request: WorkspaceAssignment = WorkspaceAssignment {}
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub seq: u64 = 0
+}
+
+/// Retryable, receipt-fenced project workspace assignments for one host.
+/// Tokens, replies and retries are fenced by host, epoch, generation and the
+/// connection's project event sequence. A changed host drops everything;
+/// a reconnect retains the interrupted request as an explicit retry.
+pub struct WorkspaceAssignments {
+    pub client:str=""
+    pub endpoint:str=""
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub pending: Option<WorkspaceAssignmentPending> = .None
+    pub queue: Vec<WorkspaceAssignment> = []
+    pub retry: Option<WorkspaceAssignment> = .None
+    pub error: str = ""
+    pub error_kind: str = ""
+    pub applied_count: u64 = 0
+    pub stale_rejected: u64 = 0
+    pub applied_events: u64 = 0
+    pub applied_project: str = ""
+    pub applied_workspace: str = ""
+    pub last_applied: bool = false
+    pub last_stale: bool = false
+    pub last_project: str = ""
+    pub last_workspace: str = ""
+    pub revision: u64 = 0
+}
+
+pub struct WorkspaceDeleteOutcome {
+    pub fallback_id: str = ""
+    pub fallback_name: str = ""
+    pub moved: Vec<WorkspaceProjectRow> = []
+}
+
+/// Client-owned workspace definitions, active/compact selection, project
+/// membership projections and the active host's assignment controller.
+/// Workspace definitions travel through the shared device preferences field;
+/// project filing is host-owned and goes through `project-command`.
+pub struct Workspaces {
+    pub window:WorkspaceWindow=WorkspaceWindow {}
+    pub row_by_id:std.OrderedMap<str,u64> =std.OrderedMap.new<str,u64>()
+    pub rows_project_seq:u64=0
+    pub rows_project_generation:u64=0
+    pub filter: WorkspaceFilter = WorkspaceFilter {}
+    pub initialized: bool = false
+    pub source_raw: str = ""
+    pub desired_raw: str = ""
+    pub save_wanted: bool = false
+    pub save_inflight: bool = false
+    pub save_failed: bool = false
+    pub save_error: bool = false
+    pub save_user: bool = false
+    pub next_id: u64 = 0
+    pub filings: Vec<WorkspaceFiling> = []
+    pub assignments: WorkspaceAssignments = WorkspaceAssignments {}
+    pub rows: Vec<WorkspaceProjectRow> = []
+    pub rows_stale: bool = true
+    pub rows_connection_revision: u64 = 0
+    pub rows_filter_revision: u64 = 0
+    pub rows_assignment_revision: u64 = 0
+    pub host: str = ""
+    pub revision: u64 = 0
+    pub toast: str = ""
+    pub toast_tone: str = ""
+    pub toast_serial: u64 = 0
+    pub server_labels: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub server_runtime: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+}
+
+pub fn Workspaces.new() -> Workspaces {
+    Workspaces {}
+}
+
+priv fn ws_raw_str(raw: str, key: str) -> str {
+    let source = std.json.Cursor.new(if raw.is_empty() { "{}" } else { raw })
+    source.str_or(key, "") ?? ""
+}
+
+pub fn workspace_project_assignment(raw: str) -> str {
+    ws_raw_str(raw, "workspaceId")
+}
+
+pub fn workspace_project_mirrored(raw: str) -> bool {
+    !ws_raw_str(raw, "remoteServerId").is_empty() || !ws_raw_str(raw, "remoteId").is_empty()
+}
+
+pub fn workspace_project_home(id: str, raw: str) -> bool {
+    let remote = ws_raw_str(raw, "remoteId")
+    protocol.workspace_picker_is_home(id, remote)
+}
+
+pub fn Workspaces.active_index(w: Workspaces) -> Option<u64> {
+    let id = w.filter.current(false)
+    for i in 0..w.filter.names.len() { if w.filter.names[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Workspaces.has_workspace(w: Workspaces, id: str) -> bool {
+    w.filter.ids.contains(id)
+}
+
+pub fn Workspaces.filing(w: Workspaces, project_id: str) -> Option<WorkspaceFiling> {
+    for item in w.filings { if item.project_id == project_id { return .Some(item.clone()) } }
+    .None
+}
+
+priv fn ws_set_filing(mut w: Workspaces, project_id: str, workspace_id: str, override: bool) {
+    for i in 0..w.filings.len() {
+        if w.filings[i].project_id == project_id {
+            if workspace_id.is_empty() { let _ = w.filings.try_remove(i) }
+            else {
+                w.filings[i].workspace_id = workspace_id.clone()
+                w.filings[i].override = override
+            }
+            w.rows_stale = true
+            return
+        }
+    }
+    if !workspace_id.is_empty() {
+        w.filings.push(WorkspaceFiling { project_id: project_id.clone(), workspace_id: workspace_id.clone(), override })
+        w.rows_stale = true
+    }
+}
+
+priv fn ws_remove_filing(mut w: Workspaces, project_id: str) {
+    for i in 0..w.filings.len() {
+        if w.filings[i].project_id == project_id {
+            let _ = w.filings.try_remove(i)
+            w.rows_stale = true
+            return
+        }
+    }
+}
+
+/// Effective membership shown for one project. A live pending or queued
+/// assignment paints first; then a local filing; then the host's workspaceId.
+pub fn Workspaces.effective_assignment(w: Workspaces, project_id: str, authoritative: str) -> str {
+    let value = authoritative.clone()
+    if w.filing(project_id) is .Some(item) {
+        if item.override || value.is_empty() { value = item.workspace_id.clone() }
+    }
+    if w.assignments.pending_target(project_id) is .Some(target) { value = target }
+    move value
+}
+
+pub fn Workspaces.assignment_for(w: Workspaces, project_id: str) -> str {
+    for row in w.rows { if row.id == project_id { return row.workspace_id.clone() } }
+    ""
+}
+
+pub fn Workspaces.project_count(w: Workspaces, workspace_id: str) -> u64 {
+    let count = 0u64
+    for row in w.rows { if row.workspace_id == workspace_id { count += 1 } }
+    count
+}
+
+pub fn Workspaces.visible_project(w: Workspaces, project_id: str, small: bool) -> bool {
+    let .Some(index)=w.row_by_id.get_view(project_id) else {return true}
+    let i=index
+    if i>=w.rows.len() || w.rows[i].id!=project_id {return true}
+    w.filter.contains_project(project_id,w.rows[i].workspace_id,small)
+}
+
+pub fn Workspaces.visible_thread(w: Workspaces, project: str, assignment: str, small: bool) -> bool {
+    w.filter.contains_thread(project, assignment, small)
+}
+
+/// Follow an opened project into its known workspace when the active one
+/// would hide it. Unfiled, dangling and missing projects stay put.
+pub fn Workspaces.follow_project(mut w: Workspaces, project_id: str) -> bool {
+    if project_id.is_empty() { return false }
+    let assignment = w.assignment_for(project_id)
+    if assignment.is_empty() || !w.filter.ids.contains(assignment) { return false }
+    if w.filter.current(false) == assignment { return false }
+    w.filter.select(assignment, false)
+}
+
+fn wa_busy(a: WorkspaceAssignments) -> bool {
+    a.pending is .Some(_)
+}
+
+pub fn Workspaces.assignments_idle(w: Workspaces) -> bool {
+    w.assignments.pending is .None && w.assignments.queue.is_empty() && w.assignments.retry is .None
+}
+
+pub fn Workspaces.assignments_error(w: Workspaces) -> bool {
+    !w.assignments.error.is_empty() || w.assignments.retry is .Some(_)
+}
+
+/// Install a validated workspace list and repair a dangling active id to the
+/// first surviving workspace without reseeding.
+pub fn Workspaces.install_list(mut w: Workspaces, raw: str) -> bool {
+    if raw.is_empty() { return false }
+    let installed = try { w.filter.install(raw)?; true } catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => false
+    }
+    if !installed { return false }
+    w.repair_active()
+    w.rows_stale = true
+    w.revision += 1
+    true
+}
+
+pub fn Workspaces.repair_active(mut w: Workspaces) -> bool {
+    if w.filter.names.is_empty() { return false }
+    let current = w.filter.current(false).to_owned()
+    if w.filter.active == current { return false }
+    w.filter.active = current
+    w.filter.revision += 1
+    true
+}
+
+/// Read the shared `workspaces` device preference field. A pending local edit
+/// (or a rejected one) keeps the optimistic list until the matching source
+/// arrives; an external change is adopted only while idle.
+pub fn Workspaces.sync_preferences(mut w: Workspaces, local: str, pending_save: bool) -> bool {
+    let source = std.json.Cursor.new(if local.is_empty() { "{}" } else { local })
+    let plain = protocol.field_json(source, "workspaces") ?? ""
+    let raw = if plain == "null" { "" } else { plain }
+    if raw == w.source_raw { return false }
+    if raw.is_empty() || raw.trim() == "[]" { return false }
+    if w.save_wanted || w.save_inflight || pending_save || w.save_failed {
+        if raw != w.desired_raw { return false }
+        if !w.install_list(raw.clone()) { return false }
+        w.source_raw = raw
+        w.save_wanted = false
+        w.save_failed = false
+        w.save_error = false
+        w.initialized = true
+        return true
+    }
+    if w.install_list(raw.clone()) {
+        w.source_raw = raw
+        w.desired_raw = w.filter.export_names()
+        w.initialized = true
+        w.save_wanted = false
+        w.save_failed = false
+        w.save_error = false
+        return true
+    }
+    w.source_raw = raw
+    false
+}
+
+/// Seed the two default workspaces on first run, file every unfiled non-Home
+/// project into the first workspace locally, and request one serialized write.
+pub fn Workspaces.seed_defaults(mut w: Workspaces, c: Connection, nonce: str, now_ms: i64) -> bool {
+    if w.initialized || !w.filter.names.is_empty() { w.initialized = true; return false }
+    let prefix = if nonce.is_empty() { "local" } else { nonce }
+    let stamp = if now_ms > 0 { now_ms } else { 0i64 }
+    let created = protocol.iso_from_ms(stamp)
+    if !w.filter.bootstrap(prefix, created) { w.initialized = true; return false }
+    let primary = w.filter.names[0].id.clone()
+    for i in 0..c.workspace.projects.len() {
+        let id = c.workspace.projects[i].id.clone()
+        let raw = c.workspace.projects[i].raw.clone()
+        if workspace_project_home(id, raw) { continue }
+        if !workspace_project_assignment(raw).is_empty() { continue }
+        ws_set_filing(mut w, id, primary, false)
+    }
+    w.initialized = true
+    w.desired_raw = w.filter.export_names()
+    w.save_wanted = true
+    w.save_user = false
+    w.rows_stale = true
+    w.revision += 1
+    true
+}
+
+priv fn ws_after_mutation(mut w: Workspaces) {
+    w.desired_raw = w.filter.export_names()
+    w.save_wanted = true
+    w.save_user = true
+    w.save_failed = false
+    w.save_error = false
+    w.rows_stale = true
+    w.revision += 1
+}
+
+/// Create a workspace with the caller's identity/clock and switch to it.
+pub fn Workspaces.create(mut w: Workspaces, name: str, id: str, created_at: str) -> bool {
+    if !w.filter.add(id, name, created_at) { return false }
+    let _ = w.filter.select(id, false)
+    ws_after_mutation(mut w)
+    true
+}
+
+pub fn Workspaces.rename(mut w: Workspaces, id: str, name: str) -> bool {
+    if !w.filter.rename(id, name) { return false }
+    ws_after_mutation(mut w)
+    true
+}
+
+/// Remove a workspace after moving its projects to the first surviving one.
+/// Host-known projects are queued for retryable assignment; client-only
+/// filings move immediately and stay visible while the host confirms.
+pub fn Workspaces.delete(mut w: Workspaces, mut c: Connection, id: str) -> Option<WorkspaceDeleteOutcome> {
+    if w.filter.names.len() <= 1 { return .None }
+    let .Some(fallback_id) = w.filter.remove(id) else { return .None }
+    let fallback_opt: Option<str> = .None
+    for item in w.filter.names { if item.id == fallback_id { fallback_opt = .Some(item.name.clone()); break } }
+    let .Some(fallback_name) = fallback_opt else { return .None }
+    w.assignments.cancel(mut c)
+    let moved: Vec<WorkspaceProjectRow> = []
+    let host_rows: Vec<WorkspaceProjectRow> = []
+    for i in 0..c.workspace.projects.len() {
+        let id_value = c.workspace.projects[i].id.clone()
+        let name = c.workspace.projects[i].name.clone()
+        let raw = c.workspace.projects[i].raw.clone()
+        if workspace_project_home(id_value, raw) { continue }
+        let authoritative = workspace_project_assignment(raw)
+        let effective = w.effective_assignment(id_value, authoritative)
+        if effective != id { continue }
+        let row = WorkspaceProjectRow {
+            id: id_value.clone(), name, workspace_id: fallback_id.clone()
+            authoritative: authoritative.clone(), mirrored: workspace_project_mirrored(raw)
+            disabled: ws_raw_str(raw, "disabled") == "true"
+        }
+        ws_set_filing(mut w, id_value, fallback_id, true)
+        if !row.mirrored && authoritative == id { host_rows.push(row.clone()) }
+        moved.push(move row)
+    }
+    ws_after_mutation(mut w)
+    for row in host_rows {
+        w.assignments.set_workspace(mut c, row.id, fallback_id)
+    }
+    .Some(WorkspaceDeleteOutcome { fallback_id, fallback_name, moved })
+}
+
+/// Update one project's effective membership. A mirrored project is filed
+/// client-locally; a host project uses the retryable set-workspace command.
+pub fn Workspaces.assign_project(mut w: Workspaces, mut c: Connection, project_id: str, workspace_id: str) -> bool {
+    if project_id.is_empty() { return false }
+    if !workspace_id.is_empty() && !w.filter.ids.contains(workspace_id) { return false }
+    if w.assignments.pending_project(project_id) { return false }
+    if w.assignments.retry is .Some(retry) {
+        if retry.project_id == project_id { w.assignments.dismiss_error() }
+    }
+    let found = false
+    let index = 0u64
+    for i in 0..c.workspace.projects.len() {
+        if c.workspace.projects[i].id == project_id { index = i; found = true; break }
+    }
+    if !found { return false }
+    let raw = c.workspace.projects[index].raw.clone()
+    if workspace_project_home(project_id, raw) { return false }
+    let authoritative = workspace_project_assignment(raw)
+    let current = w.effective_assignment(project_id, authoritative)
+    if current == workspace_id { return false }
+    if workspace_project_mirrored(raw) {
+        ws_set_filing(mut w, project_id, workspace_id, true)
+        w.revision += 1
+        return true
+    }
+    let accepted = w.assignments.set_workspace(mut c, project_id, workspace_id)
+    w.rows_stale = true
+    w.revision += 1
+    accepted
+}
+
+/// Advance host reconciliation, clear local filings confirmed by the host,
+/// and keep cached settings rows current when requested.
+pub fn Workspaces.reconcile(mut w: Workspaces, mut c: Connection, refresh_rows: bool) -> bool {
+    let changed = false
+    let replaced=!w.assignments.host_id.is_empty() &&
+        (w.assignments.endpoint!=c.endpoint || w.assignments.client!=c.nonce)
+    if w.host != c.host_id || replaced {
+        if !w.host.is_empty() {
+            w.filings.clear()
+            w.rows_stale = true
+            changed = true
+        }
+        w.host = c.host_id.clone()
+        w.rows_stale = true
+    }
+    let applied = w.assignments.applied_events
+    if w.assignments.reconcile(mut c) { changed = true }
+    if w.assignments.applied_events != applied {
+        ws_remove_filing(mut w, w.assignments.applied_project.clone())
+        w.rows_stale = true
+        changed = true
+    }
+    if w.rows_stale || w.rows_project_seq!=c.project_seq || w.rows_project_generation!=c.project_generation || (refresh_rows && (w.rows_connection_revision != c.revision ||
+        w.rows_filter_revision != w.filter.revision || w.rows_assignment_revision != w.assignments.revision)) {
+        if w.sync_rows(c) { changed = true }
+    }
+    changed
+}
+
+pub fn Workspaces.sync_rows(mut w: Workspaces, c: Connection) -> bool {
+    let rows: Vec<WorkspaceProjectRow> = []
+    for i in 0..c.workspace.projects.len() {
+        let id = c.workspace.projects[i].id.clone()
+        let name = c.workspace.projects[i].name.clone()
+        let raw = c.workspace.projects[i].raw.clone()
+        if workspace_project_home(id, raw) { continue }
+        let authoritative = workspace_project_assignment(raw)
+        let workspace_id = w.effective_assignment(id, authoritative)
+        rows.push(WorkspaceProjectRow {
+            id, name, workspace_id, authoritative, home: false
+            mirrored: workspace_project_mirrored(raw)
+            disabled: ws_raw_str(raw, "disabled") == "true"
+        })
+    }
+    let index=std.OrderedMap.new<str,u64>()
+    for i in 0..rows.len() {index.insert(rows[i].id.clone(),i)}
+    w.row_by_id=move index
+    w.rows_project_seq=c.project_seq
+    w.rows_project_generation=c.project_generation
+    w.rows = move rows
+    w.rows_stale = false
+    w.rows_connection_revision = c.revision
+    w.rows_filter_revision = w.filter.revision
+    w.rows_assignment_revision = w.assignments.revision
+    true
+}
+
+pub fn Workspaces.set_toast(mut w: Workspaces, message: str, tone: str) {
+    w.toast = message.clone()
+    w.toast_tone = tone.clone()
+    w.toast_serial += 1
+    w.revision += 1
+}

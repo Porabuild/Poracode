@@ -1,0 +1,55 @@
+namespace protocol
+
+/// A host-bound, single-use effect. Shells deliver it unchanged and feed the
+/// tagged result back to the same epoch. No URL from a response can retarget it.
+@derive(std.Json)
+pub struct Request {
+    pub epoch: u64
+    pub serial: u64
+    pub operation: str
+    pub endpoint: str
+    pub path: str
+    pub method: str
+    pub body: str = ""
+    pub bearer: str = ""
+    pub pin: str = ""
+    pub command: str = ""
+    pub project_command_result: str = ""
+    pub required: u64 = 0
+    pub upload:Option<UploadRange> = .None
+}
+
+pub struct Address {
+    pub host: str
+    pub authority: str
+    pub port: u32
+    pub prefix: str
+    pub secure: bool
+}
+
+pub fn address(endpoint: str) -> Address fails { InvalidLink } {
+    let u = url(endpoint)?
+    if !u.fragment.is_empty() || !u.query.is_empty() || endpoint.contains("@") { fail InvalidLink {} }
+    let secure = u.scheme == "https"
+    let host = if u.hostname.starts_with("[") { u.hostname[1..u.hostname.len() - 1].clone() } else { u.hostname.clone() }
+    let port = if u.port.is_empty() {
+        if secure { 443u64 } else { 80u64 }
+    } else { std.num.parse_u64(u.port[1..u.port.len()]) ?? 0u64 }
+    if port < 1 || port > 65535 { fail InvalidLink {} }
+    let prefix = if u.path.ends_with("/") { u.path[0..u.path.len() - 1].clone() } else { u.path.clone() }
+    Address { host: move host, authority: "${u.hostname}${u.port}", port: port.to_u32(), prefix: move prefix, secure }
+}
+
+pub fn valid_path(path: str) -> bool {
+    if !path.starts_with("/") || path.starts_with("//") || path.len() > 65536 { return false }
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c < 33 || c > 126 || c == 35 || c == 92 { return false }
+    }
+    let n = path.find("?") ?? path.len()
+    for part in path[0..n].clone().split("/") {
+        let decoded = decode_param(part) ?? ".."
+        if decoded == "." || decoded == ".." { return false }
+    }
+    true
+}

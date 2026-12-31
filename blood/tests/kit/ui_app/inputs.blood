@@ -1,0 +1,194 @@
+namespace ui_app
+
+fn kit_inputs(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let phone=compact(s.surface,v.width())
+    let w=if phone {344.0} else {416.0}
+    let m=control_metrics(s,v.width())
+    let disabled=s.kit.spec.disabled
+    v.col("inputs",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center}) {mut v=>
+        v.col("form",ui.Box {w:.Fixed(w),gap:16.0}) {mut v=>
+            app_input(s,mut v,"name","Name",s.kit.name,t,poraui.Input {disabled}) {move value=>.Kit(.Name {value:move value})}
+            app_search(s,mut v,"search","Search repositories",s.kit.value,t,poraui.Input {disabled},"Search repositories…") {move edit=>
+                .Kit(.Type {edit:move edit})
+            }
+            app_area(s,mut v,"description","Description",s.kit.area,t,AreaOptions {input:poraui.Input {disabled}}) {move change=>
+                .Kit(.Edit {value:move change})
+            }
+            app_select(s,mut v,"branch","Branch",s.kit.picker,t,poraui.Picker {width:w,rows:2,disabled}) {move event=>
+                .Kit(.Pick {event:move event})
+            }
+            v.row("alerts",ui.Box {w:.Fill,h:.Fixed(m.switch_hit_height),align:.Center,justify:.SpaceBetween}) {mut v=>
+                poraui.text(mut v,"label","Enable alerts",t,poraui.Text {size:m.text_sm.size,line_height:m.text_sm.line_height,width:.Hug})
+                app_switch(s,mut v,"toggle","Enable alerts",s.kit.selected,t,poraui.Choice {compact:true,disabled},.Kit(.Toggle))
+            }
+            app_checkbox(s,mut v,"include","Include changes",s.kit.checked,t,poraui.Choice {disabled},.Kit(.Check),true)
+            app_button(s,mut v,"choose","Choose folder",t,poraui.Button {
+                variant:.Tertiary,size:.Md,full_width:true,disabled,icon:.Some(.Folder)
+            },.Kit(.Activate),.Field)
+        }
+    }
+}
+
+test "isolated kit inputs keep responsive fields and a 40x20 switch pointer owner" {
+    let model=new(.Desktop,true)
+    assert model.kit_open(KitSpec {scene:"kit-inputs",dark:true},1280.0)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let _=h.settle(80)
+    h.redraw()
+    let .Some(name)=h.find("kit/inputs/form/name/edit") else {assert false;return}
+    assert name.w==416.0 && name.h==36.0
+    let .Some(search)=h.find("kit/inputs/form/search/search-input/edit") else {assert false;return}
+    assert search.w==360.0 && search.h==36.0
+    let .Some(area)=h.find("kit/inputs/form/description/field") else {assert false;return}
+    assert area.w==416.0 && area.h==76.0
+    let .Some(select)=h.find("kit/inputs/form/branch/field/control/action") else {assert false;return}
+    assert select.w==416.0 && select.h==36.0
+    let .Some(track)=h.find("kit/inputs/form/alerts/toggle/indicator/track") else {assert false;return}
+    assert track.w==40.0 && track.h==20.0
+    let .Some(owner)=h.find("kit/inputs/form/alerts/toggle/action") else {assert false;return}
+    assert owner.w==40.0 && owner.h==20.0
+    let .Some(choose)=h.find("kit/inputs/form/choose/action") else {assert false;return}
+    assert choose.w==416.0 && choose.h==36.0
+
+    let small=new(.Browser,true)
+    assert small.kit_open(KitSpec {scene:"kit-inputs",dark:true},390.0)
+    let c=poraui.scene.Harness.open<Model,Msg>(move small,390.0,844.0,true)
+    c.redraw()
+    let _=c.settle(80)
+    c.redraw()
+    let .Some(cname)=c.find("kit/inputs/form/name/edit") else {assert false;return}
+    assert cname.w==344.0 && cname.h==44.0
+    let .Some(csearch)=c.find("kit/inputs/form/search/search-input/edit") else {assert false;return}
+    assert csearch.w==288.0 && csearch.h==36.0
+    let .Some(carea)=c.find("kit/inputs/form/description/field") else {assert false;return}
+    assert carea.w==344.0 && carea.h==88.0
+    let .Some(cselect)=c.find("kit/inputs/form/branch/field/control/action") else {assert false;return}
+    assert cselect.w==344.0 && cselect.h==44.0
+    let .Some(ctrack)=c.find("kit/inputs/form/alerts/toggle/indicator/track") else {assert false;return}
+    assert ctrack.w==40.0 && ctrack.h==20.0
+    let .Some(cowner)=c.find("kit/inputs/form/alerts/toggle/action") else {assert false;return}
+    assert cowner.w==40.0 && cowner.h==20.0
+    let .Some(cchoose)=c.find("kit/inputs/form/choose/action") else {assert false;return}
+    assert cchoose.w==344.0 && cchoose.h==44.0
+}
+
+test "isolated kit inputs edit, select, toggle, check, and activate live controls" {
+    let model=new(.Desktop,true)
+    assert model.kit_open(KitSpec {scene:"kit-inputs",dark:true},1280.0)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let _=h.settle(80)
+    h.redraw()
+    h.input(.Focus(poraui.scene.id("kit/inputs/form/name/edit")))
+    h.input(.Commit {text:"Alpha"})
+    h.redraw()
+    assert h.model.kit.name=="Alpha"
+    let search="kit/inputs/form/search/search-input/edit"
+    h.input(.Focus(poraui.scene.id(search)))
+    h.input(.Commit {text:"repo"})
+    h.redraw()
+    assert h.model.kit.value=="repo"
+    assert h.click("kit/inputs/form/search/trailing/clear/action")
+    h.redraw()
+    assert h.model.kit.value.is_empty() && h.scene.focused()==poraui.scene.id(search)
+    let area="kit/inputs/form/description/field"
+    h.input(.Focus(poraui.scene.id(area)))
+    h.input(.Commit {text:"Notes"})
+    h.redraw()
+    assert h.model.kit.area.value()=="Notes"
+    assert h.click("kit/inputs/form/alerts/toggle/action")
+    h.redraw()
+    assert h.model.kit.selected
+    assert h.click("kit/inputs/form/include/action")
+    h.redraw()
+    assert h.model.kit.checked
+    assert h.click("kit/inputs/form/choose/action")
+    h.redraw()
+    assert h.model.kit.activations==1
+
+    let trigger="kit/inputs/form/branch/field/control/action"
+    assert h.click(trigger)
+    h.redraw()
+    let _=h.settle(80)
+    h.redraw()
+    let option="kit/inputs/form/branch/place/panel/menu/rows/#1"
+    assert h.find(option).is_some()
+    assert h.click(option)
+    h.redraw()
+    let _=h.settle(80)
+    h.redraw()
+    assert h.model.kit.picker.data.selected.contains("b")
+}
+
+test "isolated kit inputs keep disabled controls inert" {
+    let model=new(.Desktop,true)
+    assert model.kit_open(KitSpec {scene:"kit-inputs",dark:true,disabled:true},1280.0)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let _=h.settle(80)
+    h.redraw()
+    let _=h.click("kit/inputs/form/alerts/toggle/action")
+    let _=h.click("kit/inputs/form/include/action")
+    let _=h.click("kit/inputs/form/choose/action")
+    let _=h.click("kit/inputs/form/branch/field/control/action")
+    h.redraw()
+    assert !h.model.kit.selected && !h.model.kit.checked && h.model.kit.activations==0
+    assert h.find("kit/inputs/form/branch/place/panel/menu/rows/#0").is_none()
+}
+
+test "isolated kit resizes the text area without changing the document or leaking a new click target" {
+    let model=new(.Browser,false)
+    assert model.kit_open(KitSpec {scene:"kit-inputs",dark:false},1280.0)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let path="kit/inputs/form/description"
+    let .Some(box)=h.find("$path/resize/grip") else {assert false;return}
+    assert box.w==16.0 && box.h==16.0
+    let x=box.x+box.w/2.0
+    let y=box.y+box.h/2.0
+    h.input(.Move {x,y})
+    h.input(.Down {x,y})
+    h.input(.Move {x,y:y+22.0})
+    h.input(.Up {x,y:y+36.0})
+    h.redraw()
+    let .Some(resized)=h.find("$path/field") else {assert false;return}
+    assert resized.h==112.0 && h.model.kit.area.value().is_empty()
+    assert h.flags("$path/resize/grip").is_none()
+}
+
+test "isolated kit Tab skips the resize decoration in both directions" {
+    let s=new(.Desktop,true)
+    assert s.kit_open(KitSpec {scene:"kit-inputs"},1280.0)
+    let h=poraui.scene.Harness.open<Model,Msg>(move s,1280.0,800.0,true)
+    h.redraw()
+    for field in ["name/edit","search/search-input/edit","description/field","branch/field/control/action",
+            "alerts/toggle/action","include/action","choose/action"] {
+        h.key(.Tab)
+        h.redraw()
+        assert h.scene.focused()==poraui.scene.id("kit/inputs/form/$field")
+    }
+    h.input(.Focus(poraui.scene.id("kit/inputs/form/branch/field/control/action")))
+    h.input(.Key {key:.Tab,mods:ui.Mods {shift:true}})
+    h.redraw()
+    assert h.scene.focused()==poraui.scene.id("kit/inputs/form/description/field")
+}
+
+fn Model.kit_document(mut s:Model,id:ui.Id,change:ui.FieldChange) -> bool {
+    if s.kit.spec.scene!="kit-inputs" || s.kit.spec.disabled ||
+        id!=poraui.scene.id("kit/inputs/form/description/field") {return false}
+    s.kit.area.apply(change)
+}
+
+test "isolated kit routes only current textarea revisions to its typed form owner" {
+    let model=new(.Browser,true)
+    assert model.kit_open(KitSpec {scene:"kit-inputs"},1280.0)
+    let id=poraui.scene.id("kit/inputs/form/description/field")
+    let edit=ui.FieldChange {operation:.Type,text:"Привіт 👏\nline 2",basis:.Some(model.kit.area.revision()),
+        selection:ui.doc.Selection {anchor:0,caret:0}}
+    assert !model.edit_document(id.child("wrong"),edit)
+    assert model.edit_document(id,edit) && model.kit.area.value()==edit.text
+    assert !model.edit_document(id,edit)
+    assert model.kit_open(KitSpec {scene:"kit-inputs",disabled:true},1280.0)
+    assert !model.edit_document(id,edit) && model.kit.area.value().is_empty()
+}

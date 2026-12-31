@@ -1,0 +1,350 @@
+/// Legacy payload migration, explicit-removal cleanup, and degraded-memory
+/// read flows for the metadata cache state machine. Legacy keys remain
+/// fingerprint-bound: bytes rewritten by another session are preserved.
+namespace state
+
+priv fn mops_settle_memory_read(
+    mut cache: MetadataOpsCache,
+    idx: u64,
+    request_id: u64,
+    mut out: MetadataOpsCacheOutput,
+) {
+    if cache.slots[idx].has_memory && !cache.slots[idx].memory.is_null() {
+        let value = cache.slots[idx].memory.clone()
+        let identity = cache.slots[idx].memory_identity
+        mops_push_read_settlement(mut out, request_id, true, value, identity)
+    } else {
+        mops_push_read_settlement(mut out, request_id, false, .Null, 0)
+    }
+}
+
+priv fn mops_start_remove_legacy(
+    mut cache: MetadataOpsCache,
+    idx: u64,
+    op_id: u64,
+    final_status: MetadataOpsWriteStatus,
+    mut out: MetadataOpsCacheOutput,
+) {
+    let scope = mops_slot_scope(cache, idx)
+    let pending = MetadataOpsPending {
+        kind: .RemoveLegacyRead,
+        op_id: op_id,
+        final_status: final_status
+    }
+    let _ = mops_emit_effect(mut cache, scope, .ReadLegacy, pending,
+        protocol.MetadataOpsRecordWriteInput {}, "", mut out)
+}
+
+priv fn mops_finish_remove_legacy(
+    mut cache: MetadataOpsCache,
+    idx: u64,
+    op_id: u64,
+    final_status: MetadataOpsWriteStatus,
+    mut out: MetadataOpsCacheOutput,
+) {
+    if mops_settle_active(mut cache, idx, op_id, final_status, mut out) {
+        mops_drain_continue(mut cache, idx, mut out)
+    }
+}
+
+/// Issue a degraded-memory legacy read for a request.
+priv fn mops_start_degraded_read(
+    mut cache: MetadataOpsCache,
+    idx: u64,
+    request_id: u64,
+    generation_at_start: u64,
+    mut out: MetadataOpsCacheOutput,
+) {
+    let scope = mops_slot_scope(cache, idx)
+    let pending = MetadataOpsPending {
+        kind: .DegradedRead,
+        request_id: request_id,
+        generation_at_start: generation_at_start
+    }
+    let _ = mops_emit_effect(mut cache, scope, .ReadLegacy, pending,
+        protocol.MetadataOpsRecordWriteInput {}, "", mut out)
+}
+
+/// Issue a one-time migration legacy read for a missing durable record.
+priv fn mops_start_migration_read(
+    mut cache: MetadataOpsCache,
+    idx: u64,
+    request_id: u64,
+    generation_at_start: u64,
+    mut out: MetadataOpsCacheOutput,
+) {
+    let scope = mops_slot_scope(cache, idx)
+    let pending = MetadataOpsPending {
+        kind: .MigrateRead,
+        request_id: request_id,
+        generation_at_start: generation_at_start
+    }
+    let _ = mops_emit_effect(mut cache, scope, .ReadLegacy, pending,
+        protocol.MetadataOpsRecordWriteInput {}, "", mut out)
+}
+
+/// Finish the migration read after its queued write settles. Committed or
+/// removed writes trigger fingerprint-bound legacy cleanup before the read
+/// settles; any other status settles immediately from current memory.
+priv fn mops_settle_migration_wait(
+    mut cache: MetadataOpsCache,
+    idx: u64,
+    wait: MetadataOpsInternalWait,
+    status: MetadataOpsWriteStatus,
+    mut out: MetadataOpsCacheOutput,
+) {
+    if status == .Committed || status == .Removed {
+        let has_value = cache.slots[idx].has_memory && !cache.slots[idx].memory.is_null()
+        let value: std.json.Value = if has_value { cache.slots[idx].memory.clone() } else { .Null }
+        let identity = if has_value { cache.slots[idx].memory_identity } else { 0u64 }
+        let fingerprint = cache.slots[idx].legacy_fingerprint.clone()
+        let pending = MetadataOpsPending {
+            kind: .LegacyRemoveAfterMigration,
+            request_id: wait.request_id,
+            generation_at_start: wait.generation_at_start,
+            has_value: has_value,
+            value: value,
+            identity: identity
+        }
+        let scope = mops_slot_scope(cache, idx)
+        let _ = mops_emit_effect(mut cache, scope, .RemoveLegacyIfMatch, pending,
+            protocol.MetadataOpsRecordWriteInput {}, fingerprint, mut out)
+        return
+    }
+    mops_settle_memory_read(mut cache, idx, wait.request_id, mut out)
+}
+
+/// Complete a durable record read. A generation change discards the late disk
+/// value; future records freeze the slot; missing records migrate legacy bytes;
+/// hydrated values install a fresh identity token and finish any interrupted
+/// migration cleanup before settling.
+pub fn metadata_ops_cache_complete_record_read(
+    mut cache: MetadataOpsCache,
+    effect_id: u64,
+    existing: Option<protocol.MetadataOpsRecord>,
+    failed: bool,
+    message: str,
+) -> MetadataOpsCacheOutput {
+    let out = MetadataOpsCacheOutput {}
+    let taken = mops_take_pending(mut cache, effect_id, .ReadRecord)
+    if taken is .None { return out }
+    let .Some(pending) = taken else { return out }
+    let slot = mops_slot_index(cache, pending.scope)
+    if slot is .None { return out }
+    let .Some(found) = slot else { return out }
+    let idx = found
+    if failed {
+        mops_disable_host(mut cache, pending.scope.host)
+        let detail = if message.is_empty() { "Unable to read the browser metadata cache." } else { message.clone() }
+        mops_report_degradation(mut cache, pending.scope.host, "read of browser metadata cache \"${pending.scope.name}\"", detail, mut out)
+        mops_start_degraded_read(mut cache, idx, pending.request_id, pending.generation_at_start, mut out)
+        return out
+    }
+    if cache.slots[idx].generation != pending.generation_at_start {
+        mops_settle_memory_read(mut cache, idx, pending.request_id, mut out)
+        return out
+    }
+    if existing is .None {
+        mops_start_migration_read(mut cache, idx, pending.request_id, pending.generation_at_start, mut out)
+        return out
+    }
+    let .Some(record) = existing else { return out }
+    if record.format_version != protocol.METADATA_OPS_RECORD_FORMAT_VERSION {
+        cache.slots[idx].frozen = true
+        mops_push_read_settlement(mut out, pending.request_id, false, .Null, 0)
+        return out
+    }
+    if record.value.is_null() {
+        mops_push_read_settlement(mut out, pending.request_id, false, .Null, 0)
+        return out
+    }
+    let token = mops_generate_identity(mut cache)
+    cache.slots[idx].has_memory = true
+    cache.slots[idx].memory = record.value.clone()
+    cache.slots[idx].memory_identity = token
+    cache.slots[idx].committed_revision = record.revision
+    let value_is_object = record.value.is_object() || record.value.is_array()
+    if cache.identity_dedupe && value_is_object {
+        cache.slots[idx].committed_has_state = true
+        cache.slots[idx].committed_state_id = token
+    } else {
+        cache.slots[idx].committed_has_state = false
+        cache.slots[idx].committed_state_id = 0
+    }
+    let has_cleanup = if record.migrated_from is .Some(source) {
+        source == pending.scope.name && record.migrated_fingerprint is .Some(_)
+    } else { false }
+    if has_cleanup {
+        let fingerprint_opt = record.migrated_fingerprint.clone()
+        if fingerprint_opt is .None { return out }
+        let .Some(fingerprint) = fingerprint_opt else { return out }
+        cache.slots[idx].legacy_has_fingerprint = true
+        cache.slots[idx].legacy_fingerprint = fingerprint.clone()
+        let pending_cleanup = MetadataOpsPending {
+            kind: .LegacyRemoveAfterRead,
+            request_id: pending.request_id,
+            generation_at_start: pending.generation_at_start,
+            has_value: true,
+            value: record.value.clone(),
+            identity: token
+        }
+        let scope = mops_slot_scope(cache, idx)
+        let _ = mops_emit_effect(mut cache, scope, .RemoveLegacyIfMatch, pending_cleanup,
+            protocol.MetadataOpsRecordWriteInput {}, fingerprint, mut out)
+        return out
+    }
+    mops_push_read_settlement(mut out, pending.request_id, true, record.value, token)
+    out
+}
+
+/// Complete a legacy read effect used by degraded reads, migration, or
+/// explicit removal cleanup.
+pub fn metadata_ops_cache_complete_legacy_read(
+    mut cache: MetadataOpsCache,
+    effect_id: u64,
+    reply: MetadataOpsLegacyReadReply,
+) -> MetadataOpsCacheOutput {
+    let out = MetadataOpsCacheOutput {}
+    let selected: Option<u64> = for i in 0..cache.pending.len() {
+        if cache.pending[i].id == effect_id &&
+            (cache.pending[i].kind == .DegradedRead ||
+             cache.pending[i].kind == .MigrateRead ||
+             cache.pending[i].kind == .RemoveLegacyRead) {
+            break .Some(i)
+        }
+    } else { .None }
+    if selected is .None { return out }
+    let .Some(index) = selected else { return out }
+    let taken = cache.pending.try_remove(index)
+    if taken is .None { return out }
+    let .Some(pending) = taken else { return out }
+    let parsed_opt = reply.parsed.clone()
+    let slot = mops_slot_index(cache, pending.scope)
+    if slot is .None { return out }
+    let .Some(found_slot) = slot else { return out }
+    let idx = found_slot
+    if pending.kind == .RemoveLegacyRead {
+        if !reply.has_raw {
+            mops_finish_remove_legacy(mut cache, idx, pending.op_id, pending.final_status, mut out)
+            return out
+        }
+        let fingerprint = protocol.metadata_ops_legacy_fingerprint(reply.raw)
+        if cache.slots[idx].legacy_has_fingerprint && cache.slots[idx].legacy_fingerprint != fingerprint {
+            mops_finish_remove_legacy(mut cache, idx, pending.op_id, pending.final_status, mut out)
+            return out
+        }
+        let parsed_ok = if parsed_opt is .Some(parsed) {
+            protocol.metadata_ops_is_persisted_state_value(parsed)
+        } else { false }
+        if !parsed_ok {
+            mops_finish_remove_legacy(mut cache, idx, pending.op_id, pending.final_status, mut out)
+            return out
+        }
+        let cleanup = MetadataOpsPending {
+            kind: .LegacyRemoveAfterRemove,
+            op_id: pending.op_id,
+            final_status: pending.final_status
+        }
+        let scope = mops_slot_scope(cache, idx)
+        let _ = mops_emit_effect(mut cache, scope, .RemoveLegacyIfMatch, cleanup,
+            protocol.MetadataOpsRecordWriteInput {}, fingerprint, mut out)
+        return out
+    }
+
+    // A newer write or removal supersedes every async legacy-read outcome,
+    // including missing or unparsable legacy bytes; never settle stale null.
+    if cache.slots[idx].generation != pending.generation_at_start {
+        mops_settle_memory_read(mut cache, idx, pending.request_id, mut out)
+        return out
+    }
+    if !reply.has_raw {
+        mops_push_read_settlement(mut out, pending.request_id, false, .Null, 0)
+        return out
+    }
+    if parsed_opt is .None {
+        mops_push_read_settlement(mut out, pending.request_id, false, .Null, 0)
+        return out
+    }
+    let .Some(parsed_value) = parsed_opt else {
+        mops_push_read_settlement(mut out, pending.request_id, false, .Null, 0)
+        return out
+    }
+    if !protocol.metadata_ops_is_persisted_state_value(parsed_value) {
+        mops_push_read_settlement(mut out, pending.request_id, false, .Null, 0)
+        return out
+    }
+    let fingerprint = protocol.metadata_ops_legacy_fingerprint(reply.raw)
+    cache.slots[idx].has_memory = true
+    cache.slots[idx].memory = parsed_value.clone()
+    let token = mops_generate_identity(mut cache)
+    cache.slots[idx].memory_identity = token
+    cache.slots[idx].legacy_has_fingerprint = true
+    cache.slots[idx].legacy_fingerprint = fingerprint
+    if pending.kind == .DegradedRead {
+        mops_push_read_settlement(mut out, pending.request_id, true, parsed_value, token)
+        return out
+    }
+    // MigrateRead: enqueue the one-time migration write with an internal waiter
+    // that resumes this pending read when the write settles.
+    cache.next_request += 1
+    let wait_id = cache.next_request
+    let scope = mops_slot_scope(cache, idx)
+    cache.internal_waits.push(MetadataOpsInternalWait {
+        id: wait_id,
+        scope: scope,
+        request_id: pending.request_id,
+        generation_at_start: pending.generation_at_start
+    })
+    cache.next_op += 1
+    let op = MetadataOpsOp {
+        id: cache.next_op,
+        kind: .Write,
+        value: parsed_value.clone(),
+        state_id: token,
+        migrated_from: .Some(pending.scope.name.clone()),
+        migrated_fingerprint: .Some(cache.slots[idx].legacy_fingerprint.clone()),
+        waiters: [wait_id]
+    }
+    mops_enqueue_op(mut cache, idx, op, mut out)
+    out
+}
+
+/// Complete a fingerprint-bound legacy removal effect. Success and failure are
+/// deliberately indistinguishable to the cache: a failed removeItem leaves the
+/// legacy bytes for the next session to retry.
+pub fn metadata_ops_cache_complete_legacy_remove(
+    mut cache: MetadataOpsCache,
+    effect_id: u64,
+) -> MetadataOpsCacheOutput {
+    let out = MetadataOpsCacheOutput {}
+    let selected: Option<u64> = for i in 0..cache.pending.len() {
+        if cache.pending[i].id == effect_id &&
+            (cache.pending[i].kind == .LegacyRemoveAfterRead ||
+             cache.pending[i].kind == .LegacyRemoveAfterMigration ||
+             cache.pending[i].kind == .LegacyRemoveAfterRemove) {
+            break .Some(i)
+        }
+    } else { .None }
+    if selected is .None { return out }
+    let .Some(index) = selected else { return out }
+    let taken = cache.pending.try_remove(index)
+    if taken is .None { return out }
+    let .Some(pending) = taken else { return out }
+    let slot = mops_slot_index(cache, pending.scope)
+    if slot is .None { return out }
+    let .Some(found) = slot else { return out }
+    let idx = found
+    if pending.kind == .LegacyRemoveAfterRemove {
+        mops_finish_remove_legacy(mut cache, idx, pending.op_id, pending.final_status, mut out)
+        return out
+    }
+    // Interrupted-migration cleanup is synchronous in the renderer before the
+    // read resolves; if a newer write/remove landed while our cleanup effect
+    // was pending, settle the current memory snapshot instead of the old one.
+    if cache.slots[idx].generation != pending.generation_at_start {
+        mops_settle_memory_read(mut cache, idx, pending.request_id, mut out)
+        return out
+    }
+    mops_push_read_settlement(mut out, pending.request_id, pending.has_value, pending.value, pending.identity)
+    out
+}

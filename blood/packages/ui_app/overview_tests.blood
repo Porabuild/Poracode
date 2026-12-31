@@ -1,0 +1,37 @@
+namespace ui_app
+
+test "Home exposes project filters separately from the per-row draft action and ignores retired targets" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        let model=provide {std.sys.Host} {ready_model(surface)?}
+        model.page=.Home
+        model.connection.workspace.projects=[
+            state.project(std.json.Cursor.new(r#"{"id":"a","name":"Blue"}"#))?,
+            state.project(std.json.Cursor.new(r#"{"id":"b","name":"Green"}"#))?
+        ]
+        model.connection.workspace.threads=[
+            state.thread(std.json.Cursor.new(r#"{"id":"one","projectId":"a","title":"First project thread","updatedAt":"2026-02-01"}"#))?,
+            state.thread(std.json.Cursor.new(r#"{"id":"two","projectId":"b","title":"Second project thread","updatedAt":"2026-02-02"}"#))?
+        ]
+        model.connection.workspace.index_threads()
+        model.connection.revision+=1
+        model.update_workspaces()
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        h.redraw()
+        let root="surface/workspace/body/overview/columns"
+        let entry="$root/projects/items/section/#0/entry/#1"
+        let toggle="$entry/project/action"
+        assert h.speak(toggle).contains("Green")
+        assert h.speak("$entry/new/action").contains("New thread in Green")
+        assert h.model.overview.recent==[1u64,0u64]
+        let generation=h.model.overview.generation
+        assert h.click(toggle)
+        h.redraw()
+        assert h.model.overview.filter=="b" && h.model.overview.recent==[1u64]
+        assert h.model.overview.choose(h.model.connection,generation,0,1,true).is_none()
+        assert h.click(toggle)
+        h.redraw()
+        assert h.model.overview.filter.is_empty() && h.model.overview.recent==[1u64,0u64]
+        assert h.click("$entry/new/action")
+        assert h.model.page==.Draft && h.model.selected_project=="b"
+    }
+}

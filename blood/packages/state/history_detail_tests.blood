@@ -1,0 +1,745 @@
+namespace state
+
+priv fn hd_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let c = Connection.new()
+    c.phase = .Live
+    c.epoch = 3
+    c.cursor = 7
+    c.endpoint = "https://host.example.test"
+    c.host_id = "host-a"
+    c.nonce = "hd-client"
+    c.origin = "epoch-1"
+    c.socket = 1
+    c.scopes = protocol.ALL_SCOPES
+    c.grant = protocol.Tokens { access: "access", expires: "soon" }
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    move c
+}
+
+priv fn hd_thread_json(id: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"projectId\":\"project-1\",\"title\":\"History\",\"agentKind\":\"sample\",\"config\":{\"model\":\"default\"},\"status\":\"idle\",\"attention\":\"none\",\"canResumeWithConfig\":true,\"archived\":false,\"done\":false,\"starred\":false,\"createdAt\":\"2026-01-01T00:00:00Z\",\"updatedAt\":\"2026-01-01T00:00:00Z\"}"
+}
+
+priv fn hd_join(mut out: str, items: Vec<str>) {
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        out.push(items[i].clone())
+    }
+}
+
+priv fn hd_snapshot(thread_id: str, seq: u64, runtime_next: Option<u64>,
+    items: Vec<str>, compact: bool) -> str {
+    let out = "{\"snapshotSeq\":$seq,\"thread\":${hd_thread_json(thread_id)},\"runtimeItems\":["
+    hd_join(mut out, items)
+    out.push("],\"runtimeNextCursor\":")
+    if runtime_next is .Some(cursor) { out.push("$cursor") } else { out.push("null") }
+    out.push(",\"completedTurns\":[],\"contextUsage\":null,\"updatedAt\":\"2026-01-01T00:00:00.000Z\",\"reads\":\"bounded-v1\",\"completedTurnsNextCursor\":null")
+    if compact { out.push(",\"historyProjection\":\"details-v1\"") }
+    out.push("}")
+    move out
+}
+
+priv fn hd_command_item(id: str, output: str, deferred: bool) -> str {
+    let streams = if deferred { "{}" } else {
+        "{\"command_output\":${std.json.encode(output)}}"
+    }
+    let deferred_field = if deferred { ",\"detailsDeferred\":true" } else { "" }
+    "{\"id\":${std.json.encode(id)},\"type\":\"command_execution\",\"state\":\"completed\",\"payload\":{\"command\":\"echo history\",\"exitCode\":0},\"streams\":${streams}${deferred_field}}"
+}
+
+priv fn hd_detail_response(id: str, kind: str, output: str) -> str {
+    let item = if kind == "command_execution" {
+        "{\"id\":${std.json.encode(id)},\"type\":\"command_execution\",\"state\":\"completed\",\"payload\":{\"command\":\"echo history\",\"exitCode\":0},\"streams\":{\"command_output\":${std.json.encode(output)}}}"
+    } else {
+        "{\"id\":${std.json.encode(id)},\"type\":\"assistant_message\",\"state\":\"completed\",\"payload\":{},\"streams\":{\"assistant_text\":${std.json.encode(output)}}}"
+    }
+    "{\"item\":$item,\"position\":3}"
+}
+
+priv fn hd_item_stream(item: Item, role: str) -> str {
+    for i in 0..item.streams.len() {
+        if item.streams[i].role == role { return item.streams[i].materialize() }
+    }
+    ""
+}
+
+priv fn hd_timeline_item(c: Connection, id: str) -> Option<Item> {
+    for i in 0..c.timeline.items.len() {
+        if c.timeline.items[i].id == id { return .Some(c.timeline.items[i].clone()) }
+    }
+    .None
+}
+
+test "history detail: fetches a deferred item on demand over the bounded detail route and caches it" {
+    let c = provide { std.sys.Host } { hd_connection()? }
+    let state = HistoryDetailState {}
+    let source = HistoryDetailSource {
+        view_thread_id: "thread space", host_thread_id: "thread space",
+        item_id: "command/id", source: 1u64
+    }
+    assert history_detail_cache_len(state) == 0u64 && c.take().is_none()
+    let call = history_detail_acquire(mut state, mut c, source)
+    assert call != 0u64 && history_detail_pending_count(state) == 1u64
+    let .Some(pending) = history_detail_call(state, call) else { assert false; return }
+    assert pending.state == .Pending && pending.item.is_none() && pending.pending != 0u64
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "thread-history-item" && request.method == "GET"
+    assert request.path == "/api/threads/thread%20space/history/items/command%2Fid?notices=v1&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert request.bearer == "access" && c.take().is_none()
+    assert c.accept(request, 200, hd_detail_response("command/id", "command_execution", "Stored command output"), "")
+    assert history_detail_poll(mut state, mut c)
+    assert history_detail_pending_count(state) == 0u64 && !history_detail_poll(mut state, mut c)
+    let .Some(done) = history_detail_call(state, call) else { assert false; return }
+    assert done.state == .Ready && done.status == 200u64 && done.error.is_empty()
+    let .Some(item) = done.item else { assert false; return }
+    let expected_bytes = history_detail_estimate_item_bytes(item)
+    assert item.id == "command/id" && !item.details_deferred
+    assert hd_item_stream(item, "command_output") == "Stored command output"
+    assert history_detail_cache_len(state) == 1u64
+    assert history_detail_cache_bytes(state) == expected_bytes && expected_bytes > 0u64
+    assert c.receipts_idle()
+    let again = history_detail_acquire(mut state, mut c, source)
+    let .Some(cached) = history_detail_call(state, again) else { assert false; return }
+    assert cached.state == .Cached && cached.pending == 0u64
+    let .Some(cached_item) = cached.item else { assert false; return }
+    assert hd_item_stream(cached_item, "command_output") == "Stored command output"
+    assert c.take().is_none()
+    assert history_detail_release(mut state, mut c, call)
+    assert history_detail_release(mut state, mut c, again)
+    assert !history_detail_release(mut state, mut c, again)
+    assert history_detail_call(state, again).is_none() && history_detail_cache_len(state) == 1u64
+    assert history_detail_cache_bytes(state) == expected_bytes
+    let retained = history_detail_acquire(mut state, mut c, source)
+    let .Some(retained_call) = history_detail_call(state, retained) else { assert false; return }
+    assert retained_call.state == .Cached
+    let .Some(retained_item) = retained_call.item else { assert false; return }
+    assert hd_item_stream(retained_item, "command_output") == "Stored command output"
+    assert history_detail_cache_len(state) == 1u64 && history_detail_cache_bytes(state) == expected_bytes
+    assert c.take().is_none()
+    assert history_detail_release(mut state, mut c, retained)
+}
+
+test "history detail: emits details-v1 for default compact history hydration and retrieves the deferred row detail" {
+    let c = provide { std.sys.Host } { hd_connection()? }
+    let bstore = BoundedHistoryStore {}
+    let opened = bounded_reads_open_begin(mut bstore, mut c, "thread-1", "thread-1", BoundedOpenOptions {})
+    assert opened.state == .Pending && opened.open
+    let .Some(open_request) = c.take() else { assert false; return }
+    assert open_request.operation == "thread-history" && open_request.method == "GET"
+    assert open_request.path.contains("projection=details-v1&deferBodies=file_change")
+    assert open_request.path.contains("reads=bounded-v1&runtimePage=1")
+    let snapshot = hd_snapshot("thread-1", 1u64, .Some(5u64),
+        [hd_command_item("command", "", true)], true)
+    assert snapshot.len() < 50_000u64
+    assert c.accept(open_request, 200, snapshot, "")
+    assert bounded_reads_open_update(mut bstore, mut c, opened.token).state == .Installed
+    let .Some(deferred) = hd_timeline_item(c, "command") else { assert false; return }
+    assert deferred.details_deferred && deferred.streams.is_empty()
+    let state = HistoryDetailState {}
+    let source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1",
+        item_id: "command", source: 1u64
+    }
+    let output = std.text.repeat("Stored command output\n", 100_000u64)
+    let call = history_detail_acquire(mut state, mut c, source)
+    assert call != 0u64
+    let .Some(detail_request) = c.take() else { assert false; return }
+    assert detail_request.operation == "thread-history-item" && detail_request.method == "GET"
+    assert detail_request.path == "/api/threads/thread-1/history/items/command?notices=v1&maxBytes=33554432&maxDecodeBytes=67108864"
+    let response = hd_detail_response("command", "command_execution", output)
+    assert response.len() > 50_000u64
+    assert c.accept(detail_request, 200, response, "")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(done) = history_detail_call(state, call) else { assert false; return }
+    assert done.state == .Ready && done.error.is_empty()
+    let .Some(item) = done.item else { assert false; return }
+    assert hd_item_stream(item, "command_output") == output
+    assert history_detail_cache_len(state) == 1u64 && c.take().is_none() && c.receipts_idle()
+}
+
+test "history detail: keeps the explicit compact override, surfaces absent items and does not retry typed refusals" {
+    let c = provide { std.sys.Host } { hd_connection()? }
+    let bstore = BoundedHistoryStore {}
+    let opened = bounded_reads_open_begin(mut bstore, mut c, "thread-1", "thread-1",
+        BoundedOpenOptions { compact_details: false })
+    assert opened.state == .Pending
+    let .Some(open_request) = c.take() else { assert false; return }
+    assert !open_request.path.contains("projection=") && !open_request.path.contains("deferBodies=")
+    assert open_request.path.contains("reads=bounded-v1&runtimePage=1")
+    let legacy = hd_snapshot("thread-1", 1u64, .None,
+        [hd_command_item("command", "Legacy stored output", false)], false)
+    assert c.accept(open_request, 200, legacy, "")
+    assert bounded_reads_open_update(mut bstore, mut c, opened.token).state == .Installed
+    let .Some(legacy_item) = hd_timeline_item(c, "command") else { assert false; return }
+    assert !legacy_item.details_deferred
+    assert hd_item_stream(legacy_item, "command_output") == "Legacy stored output"
+    let state = HistoryDetailState {}
+    let absent = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "absent", source: 1u64
+    }
+    let absent_call = history_detail_acquire(mut state, mut c, absent)
+    let .Some(absent_request) = c.take() else { assert false; return }
+    assert absent_request.path == "/api/threads/thread-1/history/items/absent?notices=v1&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert c.accept(absent_request, 404,
+        "{\"error\":{\"code\":\"runtime_item_not_found\",\"message\":\"History item not found.\"}}", "")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(missing) = history_detail_call(state, absent_call) else { assert false; return }
+    assert missing.state == .Failed && missing.status == 404u64
+    assert missing.error == "runtime_item_not_found" && missing.item.is_none()
+    assert missing.message == "History item not found."
+    assert history_detail_cache_len(state) == 0u64 && c.take().is_none() && c.receipts_idle()
+    let refused = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "large", source: 1u64
+    }
+    let refused_call = history_detail_acquire(mut state, mut c, refused)
+    let .Some(refused_request) = c.take() else { assert false; return }
+    let refused_path = refused_request.path.clone()
+    assert c.accept(refused_request, 422,
+        "{\"error\":{\"code\":\"read_item_too_large\",\"message\":\"Too large.\"}}", "")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(denied) = history_detail_call(state, refused_call) else { assert false; return }
+    assert denied.state == .Failed && denied.status == 422u64
+    assert denied.error == "read_item_too_large" && denied.message == "Too large."
+    assert denied.item.is_none() && history_detail_cache_len(state) == 0u64
+    assert c.take().is_none() && c.receipts_idle()
+    let retried = history_detail_retry(mut state, mut c, refused_call)
+    assert retried != 0u64 && retried != refused_call
+    let .Some(retry_request) = c.take() else { assert false; return }
+    assert retry_request.path == refused_path && c.take().is_none()
+    assert c.accept(retry_request, 200, hd_detail_response("large", "command_execution", "Recovered"), "")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(recovered) = history_detail_call(state, retried) else { assert false; return }
+    assert recovered.state == .Ready && recovered.error.is_empty()
+    let .Some(recovered_item) = recovered.item else { assert false; return }
+    assert hd_item_stream(recovered_item, "command_output") == "Recovered"
+    assert history_detail_cache_len(state) == 1u64 && c.receipts_idle()
+    assert history_detail_retry(mut state, mut c, retried) == 0u64 && c.take().is_none()
+}
+
+test "history detail: shares one pending read and retains it when the first caller releases" {
+    let c = provide { std.sys.Host } { hd_connection()? }
+    let state = HistoryDetailState {}
+    let source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "command", source: 1u64
+    }
+    let first = history_detail_acquire(mut state, mut c, source)
+    let second = history_detail_acquire(mut state, mut c, source)
+    assert first != 0u64 && second != 0u64 && first != second
+    assert history_detail_pending_count(state) == 1u64
+    let .Some(first_call) = history_detail_call(state, first) else { assert false; return }
+    let .Some(second_call) = history_detail_call(state, second) else { assert false; return }
+    assert first_call.state == .Pending && second_call.state == .Pending
+    assert first_call.pending == second_call.pending && first_call.pending != 0u64
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.take().is_none() && c.jobs.len() == 1u64 && !c.jobs[0].discarded
+    assert history_detail_release(mut state, mut c, first)
+    assert history_detail_pending_count(state) == 1u64 && !c.jobs[0].discarded
+    assert history_detail_call(state, first).is_none()
+    let .Some(still) = history_detail_call(state, second) else { assert false; return }
+    assert still.state == .Pending
+    assert c.accept(request, 200, hd_detail_response("command", "command_execution", "Shared"), "")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(done) = history_detail_call(state, second) else { assert false; return }
+    assert done.state == .Ready
+    let .Some(item) = done.item else { assert false; return }
+    assert hd_item_stream(item, "command_output") == "Shared"
+    assert history_detail_cache_len(state) == 1u64 && history_detail_pending_count(state) == 0u64
+    assert c.receipts_idle()
+    assert history_detail_release(mut state, mut c, second)
+    assert history_detail_call(state, second).is_none()
+}
+
+test "history detail: cancels only after the last caller releases and discards the late reply" {
+    let c = provide { std.sys.Host } { hd_connection()? }
+    let state = HistoryDetailState {}
+    let source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "command", source: 1u64
+    }
+    let first = history_detail_acquire(mut state, mut c, source)
+    let second = history_detail_acquire(mut state, mut c, source)
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.jobs.len() == 1u64 && !c.jobs[0].discarded
+    assert history_detail_release(mut state, mut c, first)
+    assert !c.jobs[0].discarded && history_detail_pending_count(state) == 1u64
+    assert history_detail_release(mut state, mut c, second)
+    assert history_detail_pending_count(state) == 0u64
+    assert c.jobs.len() == 1u64 && c.jobs[0].discarded
+    assert c.accept(request, 200, hd_detail_response("command", "command_execution", "Late"), "")
+    assert history_detail_cache_len(state) == 0u64 && c.receipts_idle()
+    assert history_detail_call(state, first).is_none() && history_detail_call(state, second).is_none()
+    let queued_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "queued", source: 1u64
+    }
+    let third = history_detail_acquire(mut state, mut c, queued_source)
+    let fourth = history_detail_acquire(mut state, mut c, queued_source)
+    assert history_detail_pending_count(state) == 1u64 && c.jobs.len() == 1u64
+    assert history_detail_release(mut state, mut c, third)
+    assert history_detail_pending_count(state) == 1u64 && !c.jobs.is_empty()
+    assert history_detail_release(mut state, mut c, fourth)
+    assert history_detail_pending_count(state) == 0u64
+    assert c.take().is_none() && c.jobs.is_empty() && c.receipts_idle()
+    assert history_detail_cache_len(state) == 0u64
+}
+
+test "history detail: keeps a late old-source reply from replacing the newer row cache" {
+    let c = provide { std.sys.Host } { hd_connection()? }
+    let state = HistoryDetailState {}
+    let old_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "command", source: 1u64
+    }
+    let new_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "command", source: 2u64
+    }
+    let first = history_detail_acquire(mut state, mut c, old_source)
+    assert first != 0u64 && history_detail_pending_count(state) == 1u64
+    let .Some(old_request) = c.take() else { assert false; return }
+    let old_path = old_request.path.clone()
+    let old_serial = old_request.serial
+    let second = history_detail_acquire(mut state, mut c, new_source)
+    assert second != 0u64 && second != first && history_detail_pending_count(state) == 2u64
+    let .Some(pending_second) = history_detail_call(state, second) else { assert false; return }
+    assert pending_second.state == .Pending
+    assert c.accept(old_request, 200, hd_detail_response("command", "command_execution", "Old"), "")
+    let .Some(new_request) = c.take() else { assert false; return }
+    assert new_request.path == old_path && new_request.serial != old_serial
+    assert c.accept(new_request, 200, hd_detail_response("command", "command_execution", "New"), "")
+    assert c.take().is_none()
+    assert history_detail_poll(mut state, mut c)
+    let .Some(first_done) = history_detail_call(state, first) else { assert false; return }
+    assert first_done.state == .Ready
+    let .Some(old_item) = first_done.item else { assert false; return }
+    assert hd_item_stream(old_item, "command_output") == "Old"
+    let .Some(second_done) = history_detail_call(state, second) else { assert false; return }
+    assert second_done.state == .Ready
+    let .Some(new_item) = second_done.item else { assert false; return }
+    assert hd_item_stream(new_item, "command_output") == "New"
+    assert history_detail_cache_len(state) == 1u64
+    let third = history_detail_acquire(mut state, mut c, new_source)
+    let .Some(cached) = history_detail_call(state, third) else { assert false; return }
+    assert cached.state == .Cached
+    let .Some(cached_item) = cached.item else { assert false; return }
+    assert hd_item_stream(cached_item, "command_output") == "New"
+    assert c.take().is_none()
+    let fourth = history_detail_acquire(mut state, mut c, old_source)
+    let .Some(old_miss) = history_detail_call(state, fourth) else { assert false; return }
+    assert old_miss.state == .Pending
+    let .Some(old_miss_request) = c.take() else { assert false; return }
+    assert old_miss_request.operation == "thread-history-item"
+    assert history_detail_release(mut state, mut c, fourth)
+    assert c.take().is_none() && !c.receipts_idle()
+    assert c.jobs.len() == 1u64 && c.jobs[0].discarded
+    assert history_detail_call(state, fourth).is_none()
+    assert c.accept(old_miss_request, 200, hd_detail_response("command", "command_execution", "Late old"), "")
+    assert c.receipts_idle() && !history_detail_poll(mut state, mut c)
+    assert history_detail_cache_len(state) == 1u64
+    let after_late = history_detail_acquire(mut state, mut c, new_source)
+    let .Some(after_late_call) = history_detail_call(state, after_late) else { assert false; return }
+    assert after_late_call.state == .Cached
+    let .Some(after_late_item) = after_late_call.item else { assert false; return }
+    assert hd_item_stream(after_late_item, "command_output") == "New"
+    assert c.take().is_none()
+    assert history_detail_release(mut state, mut c, after_late)
+    assert history_detail_release(mut state, mut c, first)
+    assert history_detail_release(mut state, mut c, second)
+    assert history_detail_release(mut state, mut c, third)
+}
+
+test "history detail: rejects malformed or wrong-identity replies without caching and retries explicitly" {
+    let c = provide { std.sys.Host } { hd_connection()? }
+    let state = HistoryDetailState {}
+    let source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "command", source: 1u64
+    }
+    let first = history_detail_acquire(mut state, mut c, source)
+    let .Some(request) = c.take() else { assert false; return }
+    let detail_path = request.path.clone()
+    assert c.accept(request, 200, hd_detail_response("foreign", "command_execution", "Wrong"), "")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(bad) = history_detail_call(state, first) else { assert false; return }
+    assert bad.state == .Failed && bad.status == 200u64 && bad.error == "invalid_response"
+    assert bad.item.is_none() && history_detail_cache_len(state) == 0u64
+    assert c.take().is_none() && c.receipts_idle()
+    let second = history_detail_retry(mut state, mut c, first)
+    assert second != 0u64 && second != first
+    let .Some(request2) = c.take() else { assert false; return }
+    assert request2.path == detail_path && c.take().is_none()
+    assert history_detail_retry(mut state, mut c, second) == 0u64
+    let .Some(still) = history_detail_call(state, second) else { assert false; return }
+    assert still.state == .Pending
+    assert c.accept(request2, 200, "{\"item\":{\"id\":\"command\"}}", "")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(malformed) = history_detail_call(state, second) else { assert false; return }
+    assert malformed.state == .Failed && malformed.error == "invalid-response"
+    assert malformed.item.is_none() && history_detail_cache_len(state) == 0u64
+    assert c.receipts_idle()
+    let third = history_detail_retry(mut state, mut c, second)
+    assert third != 0u64
+    let .Some(request3) = c.take() else { assert false; return }
+    assert request3.path == detail_path
+    assert c.accept(request3, 200, hd_detail_response("command", "command_execution", "Complete"), "")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(done) = history_detail_call(state, third) else { assert false; return }
+    assert done.state == .Ready
+    let .Some(item) = done.item else { assert false; return }
+    assert hd_item_stream(item, "command_output") == "Complete"
+    assert history_detail_cache_len(state) == 1u64 && c.receipts_idle()
+    assert history_detail_retry(mut state, mut c, third) == 0u64 && c.take().is_none()
+}
+
+test "history detail: rejects a reply from a replaced connection without consuming its receipt" {
+    let c = provide { std.sys.Host } { hd_connection()? }
+    let state = HistoryDetailState {}
+    let source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "command", source: 1u64
+    }
+    let first = history_detail_acquire(mut state, mut c, source)
+    let .Some(old_request) = c.take() else { assert false; return }
+    let old_serial = old_request.serial
+    assert c.accept(old_request, 200, hd_detail_response("command", "command_execution", "Old"), "")
+    assert c.jobs.len() == 1u64 && c.retained > 0u64
+    c.epoch += 1u64
+    assert history_detail_poll(mut state, mut c)
+    let .Some(stale) = history_detail_call(state, first) else { assert false; return }
+    assert stale.state == .Stale && stale.error == "connection_changed" && stale.item.is_none()
+    assert history_detail_pending_count(state) == 0u64 && history_detail_cache_len(state) == 0u64
+    assert c.jobs.len() == 1u64 && c.jobs[0].token == old_serial && c.retained > 0u64
+    let second = history_detail_acquire(mut state, mut c, source)
+    assert second != 0u64
+    let .Some(request2) = c.take() else { assert false; return }
+    assert request2.epoch == c.epoch && request2.operation == "thread-history-item"
+    assert request2.serial != old_serial
+    assert c.accept(request2, 200, hd_detail_response("command", "command_execution", "Refreshed"), "")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(done) = history_detail_call(state, second) else { assert false; return }
+    assert done.state == .Ready
+    let .Some(item) = done.item else { assert false; return }
+    assert hd_item_stream(item, "command_output") == "Refreshed"
+    assert history_detail_cache_len(state) == 1u64
+    assert c.jobs.len() == 1u64 && c.jobs[0].token == old_serial && c.retained > 0u64
+    assert history_detail_release(mut state, mut c, first)
+    assert history_detail_release(mut state, mut c, second)
+}
+
+test "history detail: fences origin, phase and permission changes and resumes on retry" {
+    let c = provide { std.sys.Host } { hd_connection()? }
+    let state = HistoryDetailState {}
+    let origin_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "origin", source: 1u64
+    }
+    let origin_call = history_detail_acquire(mut state, mut c, origin_source)
+    let .Some(origin_request) = c.take() else { assert false; return }
+    assert c.accept(origin_request, 200, hd_detail_response("origin", "command_execution", "Origin"), "")
+    c.origin = "epoch-2"
+    assert history_detail_poll(mut state, mut c)
+    let .Some(origin_done) = history_detail_call(state, origin_call) else { assert false; return }
+    assert origin_done.state == .Stale && origin_done.error == "origin_changed"
+    assert origin_done.item.is_none() && history_detail_cache_len(state) == 0u64
+    assert c.jobs.is_empty() && c.retained == 0u64 && c.receipts_idle()
+    let phase_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "phase", source: 1u64
+    }
+    let phase_call = history_detail_acquire(mut state, mut c, phase_source)
+    let .Some(phase_request) = c.take() else { assert false; return }
+    assert c.accept(phase_request, 200, hd_detail_response("phase", "command_execution", "Phase"), "")
+    c.phase = .Recovering
+    assert history_detail_poll(mut state, mut c)
+    let .Some(phase_done) = history_detail_call(state, phase_call) else { assert false; return }
+    assert phase_done.state == .Stale && phase_done.error == "offline" && phase_done.item.is_none()
+    assert c.jobs.is_empty() && c.receipts_idle()
+    let offline_call = history_detail_acquire(mut state, mut c, phase_source)
+    let .Some(offline_done) = history_detail_call(state, offline_call) else { assert false; return }
+    assert offline_done.state == .Stale && offline_done.error == "offline"
+    assert c.take().is_none()
+    let still_offline = history_detail_retry(mut state, mut c, offline_call)
+    let .Some(offline_retry) = history_detail_call(state, still_offline) else { assert false; return }
+    assert offline_retry.state == .Stale && offline_retry.error == "offline"
+    assert c.take().is_none() && history_detail_release(mut state, mut c, still_offline)
+    c.phase = .Live
+    let resumed = history_detail_retry(mut state, mut c, phase_call)
+    assert resumed != 0u64
+    let .Some(resume_request) = c.take() else { assert false; return }
+    assert c.accept(resume_request, 200, hd_detail_response("phase", "command_execution", "Resumed"), "")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(resumed_done) = history_detail_call(state, resumed) else { assert false; return }
+    assert resumed_done.state == .Ready
+    let .Some(resumed_item) = resumed_done.item else { assert false; return }
+    assert hd_item_stream(resumed_item, "command_output") == "Resumed"
+    let scope_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "scope", source: 1u64
+    }
+    let scope_call = history_detail_acquire(mut state, mut c, scope_source)
+    let .Some(scope_request) = c.take() else { assert false; return }
+    assert c.accept(scope_request, 200, hd_detail_response("scope", "command_execution", "Scope"), "")
+    c.scopes = protocol.scope_bit("session:operate")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(scope_done) = history_detail_call(state, scope_call) else { assert false; return }
+    assert scope_done.state == .Stale && scope_done.error == "scopes" && scope_done.item.is_none()
+    assert c.jobs.is_empty() && c.receipts_idle()
+    let denied_call = history_detail_acquire(mut state, mut c, scope_source)
+    let .Some(denied_done) = history_detail_call(state, denied_call) else { assert false; return }
+    assert denied_done.state == .Failed && denied_done.error == "scopes"
+    assert c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    let retried_scope = history_detail_retry(mut state, mut c, denied_call)
+    assert retried_scope != 0u64
+    let .Some(scope_request2) = c.take() else { assert false; return }
+    assert c.accept(scope_request2, 200, hd_detail_response("scope", "command_execution", "Scoped"), "")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(scoped_done) = history_detail_call(state, retried_scope) else { assert false; return }
+    assert scoped_done.state == .Ready
+    let .Some(scoped_item) = scoped_done.item else { assert false; return }
+    assert hd_item_stream(scoped_item, "command_output") == "Scoped"
+    assert history_detail_cache_len(state) == 2u64 && c.take().is_none() && c.receipts_idle()
+}
+
+test "history detail: cleanup never touches a replacement connection's colliding token" {
+    let first_connection = provide { std.sys.Host } { hd_connection()? }
+    let second_connection = provide { std.sys.Host } { hd_connection()? }
+    second_connection.nonce = "hd-client-b"
+    let state = HistoryDetailState {}
+    let source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "command", source: 1u64
+    }
+    let first = history_detail_acquire(mut state, mut first_connection, source)
+    let second = history_detail_acquire(mut state, mut second_connection, source)
+    assert first != 0u64 && second != 0u64 && first != second
+    assert history_detail_pending_count(state) == 2u64
+    let .Some(first_request) = first_connection.take() else { assert false; return }
+    let .Some(second_request) = second_connection.take() else { assert false; return }
+    assert first_request.serial == second_request.serial
+    assert second_connection.accept(second_request, 200, hd_detail_response("command", "command_execution", "Fresh"), "")
+    assert history_detail_poll(mut state, mut second_connection)
+    let .Some(old_call) = history_detail_call(state, first) else { assert false; return }
+    assert old_call.state == .Stale && old_call.error == "connection_changed" && old_call.item.is_none()
+    let .Some(fresh_call) = history_detail_call(state, second) else { assert false; return }
+    assert fresh_call.state == .Ready
+    let .Some(item) = fresh_call.item else { assert false; return }
+    assert hd_item_stream(item, "command_output") == "Fresh"
+    assert history_detail_cache_len(state) == 1u64 && history_detail_pending_count(state) == 0u64
+    assert second_connection.receipts_idle()
+    assert first_connection.jobs.len() == 1u64 && !first_connection.jobs[0].discarded
+    assert history_detail_release(mut state, mut second_connection, second)
+    assert history_detail_release(mut state, mut first_connection, first)
+}
+
+test "history detail: bounds the detail cache by entries and bytes" {
+    let c = provide { std.sys.Host } { hd_connection()? }
+    let state = HistoryDetailState {}
+    let sizes: Vec<u64> = []
+    for i in 0..33u64 {
+        let item_id = "item-$i"
+        let source = HistoryDetailSource {
+            view_thread_id: "thread-1", host_thread_id: "thread-1",
+            item_id: item_id.clone(), source: 1u64
+        }
+        let call = history_detail_acquire(mut state, mut c, source)
+        let .Some(request) = c.take() else { assert false; return }
+        assert request.operation == "thread-history-item"
+        assert c.accept(request, 200, hd_detail_response(item_id, "assistant_message", "Body $i"), "")
+        assert history_detail_poll(mut state, mut c)
+        let .Some(done) = history_detail_call(state, call) else { assert false; return }
+        assert done.state == .Ready
+        let .Some(done_item) = done.item else { assert false; return }
+        sizes.push(history_detail_estimate_item_bytes(done_item))
+        assert history_detail_release(mut state, mut c, call)
+    }
+    assert sizes.len() == 33u64
+    let expected = 0u64
+    for i in 1..33u64 { expected = expected.saturating_add(sizes[i]) }
+    assert history_detail_cache_len(state) == HISTORY_DETAIL_MAX_CACHE_ENTRIES
+    assert history_detail_cache_bytes(state) == expected
+    assert history_detail_cache_bytes(state) <= HISTORY_DETAIL_MAX_CACHE_BYTES
+    let evicted_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "item-0", source: 1u64
+    }
+    let evicted = history_detail_acquire(mut state, mut c, evicted_source)
+    let .Some(evicted_call) = history_detail_call(state, evicted) else { assert false; return }
+    assert evicted_call.state == .Pending
+    let .Some(evicted_request) = c.take() else { assert false; return }
+    assert history_detail_release(mut state, mut c, evicted)
+    assert c.take().is_none() && !c.receipts_idle()
+    assert c.jobs.len() == 1u64 && c.jobs[0].discarded
+    assert history_detail_call(state, evicted).is_none()
+    assert c.accept(evicted_request, 200, hd_detail_response("item-0", "assistant_message", "Evicted body"), "")
+    assert c.receipts_idle() && !history_detail_poll(mut state, mut c)
+    assert history_detail_cache_len(state) == HISTORY_DETAIL_MAX_CACHE_ENTRIES
+    assert history_detail_cache_bytes(state) == expected
+    let kept_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "item-32", source: 1u64
+    }
+    let kept = history_detail_acquire(mut state, mut c, kept_source)
+    let .Some(kept_call) = history_detail_call(state, kept) else { assert false; return }
+    assert kept_call.state == .Cached && c.take().is_none()
+    assert history_detail_cache_bytes(state) == expected
+    assert history_detail_release(mut state, mut c, kept)
+    let oldest_kept_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "item-1", source: 1u64
+    }
+    let oldest_kept = history_detail_acquire(mut state, mut c, oldest_kept_source)
+    let .Some(oldest_call) = history_detail_call(state, oldest_kept) else { assert false; return }
+    assert oldest_call.state == .Cached && c.take().is_none()
+    assert history_detail_release(mut state, mut c, oldest_kept)
+    let fresh_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "item-33", source: 1u64
+    }
+    let fresh = history_detail_acquire(mut state, mut c, fresh_source)
+    let .Some(fresh_call) = history_detail_call(state, fresh) else { assert false; return }
+    assert fresh_call.state == .Pending
+    let .Some(fresh_request) = c.take() else { assert false; return }
+    assert c.accept(fresh_request, 200, hd_detail_response("item-33", "assistant_message", "Body 33"), "")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(fresh_done) = history_detail_call(state, fresh) else { assert false; return }
+    assert fresh_done.state == .Ready
+    let .Some(fresh_item) = fresh_done.item else { assert false; return }
+    let fresh_bytes = history_detail_estimate_item_bytes(fresh_item)
+    assert c.receipts_idle()
+    assert history_detail_release(mut state, mut c, fresh)
+    let expected_after_fresh = expected.saturating_sub(sizes[2]).saturating_add(fresh_bytes)
+    assert history_detail_cache_len(state) == HISTORY_DETAIL_MAX_CACHE_ENTRIES
+    assert history_detail_cache_bytes(state) == expected_after_fresh
+    assert history_detail_cache_bytes(state) <= HISTORY_DETAIL_MAX_CACHE_BYTES
+    let retained_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "item-1", source: 1u64
+    }
+    let retained = history_detail_acquire(mut state, mut c, retained_source)
+    let .Some(retained_call) = history_detail_call(state, retained) else { assert false; return }
+    assert retained_call.state == .Cached && c.take().is_none()
+    assert history_detail_release(mut state, mut c, retained)
+    let miss_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "item-2", source: 1u64
+    }
+    let miss = history_detail_acquire(mut state, mut c, miss_source)
+    let .Some(miss_call) = history_detail_call(state, miss) else { assert false; return }
+    assert miss_call.state == .Pending
+    let .Some(miss_request) = c.take() else { assert false; return }
+    assert history_detail_release(mut state, mut c, miss)
+    assert c.take().is_none() && !c.receipts_idle()
+    assert c.jobs.len() == 1u64 && c.jobs[0].discarded
+    assert c.accept(miss_request, 200, hd_detail_response("item-2", "assistant_message", "Late body"), "")
+    assert c.receipts_idle() && !history_detail_poll(mut state, mut c)
+    assert history_detail_cache_len(state) == HISTORY_DETAIL_MAX_CACHE_ENTRIES
+    assert history_detail_cache_bytes(state) == expected_after_fresh
+    let big_state = HistoryDetailState {}
+    let big_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "big", source: 1u64
+    }
+    let big_call = history_detail_acquire(mut big_state, mut c, big_source)
+    let .Some(big_request) = c.take() else { assert false; return }
+    let big_output = std.text.repeat("x", 4_200_000u64)
+    assert c.accept(big_request, 200, hd_detail_response("big", "command_execution", big_output), "")
+    assert history_detail_poll(mut big_state, mut c)
+    let .Some(big_done) = history_detail_call(big_state, big_call) else { assert false; return }
+    assert big_done.state == .Ready
+    let .Some(big_item) = big_done.item else { assert false; return }
+    assert hd_item_stream(big_item, "command_output").len() == 4_200_000u64
+    assert history_detail_estimate_item_bytes(big_item) > HISTORY_DETAIL_MAX_CACHE_BYTES
+    assert history_detail_cache_len(big_state) == 0u64
+    assert history_detail_cache_bytes(big_state) == 0u64 && c.receipts_idle()
+    let retry_big = history_detail_acquire(mut big_state, mut c, big_source)
+    let .Some(retry_call) = history_detail_call(big_state, retry_big) else { assert false; return }
+    assert retry_call.state == .Pending
+    let .Some(retry_request) = c.take() else { assert false; return }
+    assert history_detail_release(mut big_state, mut c, retry_big)
+    assert c.take().is_none() && !c.receipts_idle()
+    assert c.jobs.len() == 1u64 && c.jobs[0].discarded
+    assert c.accept(retry_request, 200, hd_detail_response("big", "command_execution", "Late big"), "")
+    assert c.receipts_idle() && !history_detail_poll(mut big_state, mut c)
+    assert history_detail_call(big_state, retry_big).is_none()
+    assert history_detail_cache_len(big_state) == 0u64
+    assert history_detail_cache_bytes(big_state) == 0u64
+}
+
+test "history detail: replaces cached bytes for the same row when the source identity changes" {
+    let c = provide { std.sys.Host } { hd_connection()? }
+    let state = HistoryDetailState {}
+    let first_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "command", source: 1u64
+    }
+    let newer_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "command", source: 2u64
+    }
+    let first = history_detail_acquire(mut state, mut c, first_source)
+    let .Some(first_request) = c.take() else { assert false; return }
+    assert c.accept(first_request, 200, hd_detail_response("command", "command_execution", "First body"), "")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(first_done) = history_detail_call(state, first) else { assert false; return }
+    assert first_done.state == .Ready
+    let .Some(first_item) = first_done.item else { assert false; return }
+    let first_bytes = history_detail_estimate_item_bytes(first_item)
+    assert history_detail_cache_len(state) == 1u64
+    assert history_detail_cache_bytes(state) == first_bytes && c.receipts_idle()
+    assert history_detail_release(mut state, mut c, first)
+    let second = history_detail_acquire(mut state, mut c, newer_source)
+    let .Some(second_call) = history_detail_call(state, second) else { assert false; return }
+    assert second_call.state == .Pending
+    let .Some(second_request) = c.take() else { assert false; return }
+    assert c.accept(second_request, 200, hd_detail_response("command", "command_execution", "Newer body with more bytes"), "")
+    assert history_detail_poll(mut state, mut c)
+    let .Some(second_done) = history_detail_call(state, second) else { assert false; return }
+    assert second_done.state == .Ready
+    let .Some(second_item) = second_done.item else { assert false; return }
+    let second_bytes = history_detail_estimate_item_bytes(second_item)
+    assert second_bytes > first_bytes
+    assert history_detail_cache_len(state) == 1u64
+    assert history_detail_cache_bytes(state) == second_bytes && c.receipts_idle()
+    assert history_detail_release(mut state, mut c, second)
+    let cached = history_detail_acquire(mut state, mut c, newer_source)
+    let .Some(cached_call) = history_detail_call(state, cached) else { assert false; return }
+    assert cached_call.state == .Cached && c.take().is_none()
+    let .Some(cached_item) = cached_call.item else { assert false; return }
+    assert hd_item_stream(cached_item, "command_output") == "Newer body with more bytes"
+    assert history_detail_release(mut state, mut c, cached)
+    let old_miss = history_detail_acquire(mut state, mut c, first_source)
+    let .Some(old_call) = history_detail_call(state, old_miss) else { assert false; return }
+    assert old_call.state == .Pending
+    let .Some(old_request) = c.take() else { assert false; return }
+    assert history_detail_release(mut state, mut c, old_miss)
+    assert c.take().is_none() && !c.receipts_idle()
+    assert c.jobs.len() == 1u64 && c.jobs[0].discarded
+    assert c.accept(old_request, 200, hd_detail_response("command", "command_execution", "Late first"), "")
+    assert c.receipts_idle() && !history_detail_poll(mut state, mut c)
+    assert history_detail_cache_len(state) == 1u64
+    assert history_detail_cache_bytes(state) == second_bytes
+    let final = history_detail_acquire(mut state, mut c, newer_source)
+    let .Some(final_call) = history_detail_call(state, final) else { assert false; return }
+    assert final_call.state == .Cached && c.take().is_none()
+    let .Some(final_item) = final_call.item else { assert false; return }
+    assert hd_item_stream(final_item, "command_output") == "Newer body with more bytes"
+    assert history_detail_release(mut state, mut c, final)
+}
+
+test "history detail: dispose cancels its owner's pending reads and clears cached details" {
+    let c = provide { std.sys.Host } { hd_connection()? }
+    let state = HistoryDetailState {}
+    let cached_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "cached", source: 1u64
+    }
+    let cached_call = history_detail_acquire(mut state, mut c, cached_source)
+    let .Some(cached_request) = c.take() else { assert false; return }
+    assert c.accept(cached_request, 200, hd_detail_response("cached", "command_execution", "Cached"), "")
+    assert history_detail_poll(mut state, mut c)
+    assert history_detail_cache_len(state) == 1u64
+    assert history_detail_release(mut state, mut c, cached_call)
+    let pending_source = HistoryDetailSource {
+        view_thread_id: "thread-1", host_thread_id: "thread-1", item_id: "pending", source: 1u64
+    }
+    let pending_call = history_detail_acquire(mut state, mut c, pending_source)
+    let shared_call = history_detail_acquire(mut state, mut c, pending_source)
+    assert history_detail_pending_count(state) == 1u64 && c.jobs.len() == 1u64
+    history_detail_dispose(mut state, mut c)
+    assert history_detail_cache_len(state) == 0u64 && history_detail_cache_bytes(state) == 0u64
+    assert history_detail_pending_count(state) == 0u64
+    assert c.take().is_none() && c.jobs.is_empty() && c.receipts_idle()
+    let .Some(cancelled) = history_detail_call(state, pending_call) else { assert false; return }
+    assert cancelled.state == .Cancelled && cancelled.error == "disposed"
+    assert cancelled.item.is_none() && cancelled.pending == 0u64
+    let .Some(cancelled_shared) = history_detail_call(state, shared_call) else { assert false; return }
+    assert cancelled_shared.state == .Cancelled && cancelled_shared.error == "disposed"
+    let again = history_detail_acquire(mut state, mut c, cached_source)
+    let .Some(miss) = history_detail_call(state, again) else { assert false; return }
+    assert miss.state == .Pending
+    assert history_detail_release(mut state, mut c, again)
+    assert c.take().is_none() && c.receipts_idle()
+}

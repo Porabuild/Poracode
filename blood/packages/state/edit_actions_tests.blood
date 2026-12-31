@@ -1,0 +1,839 @@
+namespace state
+
+priv fn eat_bridge_caps(present: bool, browser: bool) -> protocol.EditClientCapabilities {
+    protocol.EditClientCapabilities {
+        has_bridge: present,
+        browser_client: browser,
+        native_shell: present && !browser,
+        native_browser_web_contents: present && !browser,
+        bridge_show_emoji_panel: present,
+        bridge_open_external: present,
+        bridge_open_external_native: present,
+    }
+}
+
+priv fn eat_input(key: str, value: str, start: u64, end: u64) -> protocol.EditEditableCandidate {
+    protocol.EditEditableCandidate {
+        key: key.clone(), value: value.clone(), start, end,
+    }
+}
+
+priv fn eat_rich(key: str, text: str) -> protocol.EditEditableCandidate {
+    protocol.EditEditableCandidate {
+        key: key.clone(), kind: "contenteditable", field_kind: "contenteditable",
+        text: text.clone(), html: text.clone(),
+    }
+}
+
+priv fn eat_open(input: protocol.EditContextInput) -> EditActionsSession {
+    let s = EditActionsSession {}
+    assert edit_actions_open(mut s, input)
+    s
+}
+
+priv fn eat_resolve(input: protocol.EditContextInput) -> protocol.EditContextMenu {
+    let .Some(menu) = edit_actions_resolve(input) else {
+        assert false
+        return protocol.EditContextMenu {}
+    }
+    menu
+}
+
+priv fn eat_tokens(entries: Vec<protocol.EditMenuEntry>) -> Vec<str> {
+    let out: Vec<str> = []
+    for entry in entries {
+        if entry.separator { out.push("separator") } else { out.push(entry.id.clone()) }
+    }
+    move out
+}
+
+priv fn eat_action_ids(entries: Vec<protocol.EditMenuEntry>) -> Vec<str> {
+    let out: Vec<str> = []
+    for entry in entries {
+        if !entry.separator { out.push(entry.id.clone()) }
+    }
+    move out
+}
+
+priv fn eat_enabled_ids(entries: Vec<protocol.EditMenuEntry>) -> Vec<str> {
+    let out: Vec<str> = []
+    for entry in entries {
+        if !entry.separator && entry.enabled { out.push(entry.id.clone()) }
+    }
+    move out
+}
+
+priv fn eat_enabled_has(entries: Vec<protocol.EditMenuEntry>, id: str) -> bool {
+    for entry in entries {
+        if !entry.separator && entry.enabled && entry.id == id { return true }
+    }
+    false
+}
+
+priv fn eat_has_id(entries: Vec<protocol.EditMenuEntry>, id: str) -> bool {
+    for entry in entries {
+        if !entry.separator && entry.id == id { return true }
+    }
+    false
+}
+
+priv fn eat_commands(s: EditActionsSession) -> Vec<str> {
+    let out: Vec<str> = []
+    for effect in s.effects {
+        match effect {
+            .Command { command, .. } => out.push(command.clone()),
+            _ => {}
+        }
+    }
+    move out
+}
+
+priv fn eat_clipboard_writes(s: EditActionsSession) -> Vec<str> {
+    let out: Vec<str> = []
+    for effect in s.effects {
+        match effect {
+            .WriteClipboard { text } => out.push(text.clone()),
+            _ => {}
+        }
+    }
+    move out
+}
+
+test "offers the grouped editing commands for a text field" {
+    let request = eat_resolve(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "hello", start: 1, end: 4, focused: true,
+        })
+    })
+    assert eat_tokens(request.entries) == [
+        "undo", "redo", "separator", "cut", "copy", "paste", "delete",
+        "separator", "select-all", "clear"
+    ]
+    assert eat_enabled_ids(request.entries) == [
+        "cut", "copy", "paste", "delete", "select-all", "clear"
+    ]
+}
+
+test "enables undo and redo when native history commands are available on a focused field" {
+    let request = eat_resolve(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "hello", focused: true,
+            history_query_available: true, history_undo_enabled: true,
+        })
+    })
+    assert eat_enabled_ids(request.entries) == ["undo", "paste", "select-all", "clear"]
+}
+
+test "disables mutating commands in a read-only field" {
+    let request = eat_resolve(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "hello", start: 0, end: 5, read_only: true,
+        })
+    })
+    assert eat_enabled_ids(request.entries) == ["copy", "select-all"]
+}
+
+test "does not offer copy or cut for a password while allowing delete and clear" {
+    let request = eat_resolve(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "password", input_type: "password", value: "secret", start: 0, end: 6,
+        })
+    })
+    assert eat_enabled_ids(request.entries) == ["paste", "delete", "select-all", "clear"]
+}
+
+test "offers paste as plain text, undo/redo, emoji, and voice input on a registered contenteditable composer" {
+    let request = eat_resolve(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "composer", kind: "contenteditable", field_kind: "contenteditable",
+            text: "hello", html: "hello",
+            controller: protocol.EditControllerSnapshot {
+                registered: true, can_undo: true, can_redo: false, has_content: true,
+                has_voice: true, voice_can_toggle: true, voice_active: true,
+            },
+        }),
+        platform: "win32",
+        capabilities: eat_bridge_caps(true, false),
+    })
+    assert eat_tokens(request.entries) == [
+        "emoji", "voice-input", "separator", "undo", "redo", "separator", "cut",
+        "copy", "paste", "paste-plain", "delete", "separator", "select-all", "clear"
+    ]
+    assert eat_enabled_ids(request.entries) == [
+        "emoji", "voice-input", "undo", "paste", "paste-plain", "select-all", "clear"
+    ]
+    let found = false
+    for entry in request.entries {
+        if !entry.separator && entry.id == "voice-input" {
+            let .Some(active) = entry.active else { assert false; return }
+            assert active
+            found = true
+        }
+    }
+    assert found
+}
+
+test "hides emoji on Linux and on desktop browser clients" {
+    let candidate = protocol.EditEditableCandidate { key: "field", value: "hello" }
+    let linux = eat_resolve(protocol.EditContextInput {
+        editable: .Some(candidate.clone()), platform: "linux",
+        capabilities: eat_bridge_caps(true, false),
+    })
+    assert !eat_has_id(linux.entries, "emoji")
+    let browser = eat_resolve(protocol.EditContextInput {
+        editable: .Some(candidate), platform: "win32",
+        capabilities: eat_bridge_caps(true, true),
+    })
+    assert !eat_has_id(browser.entries, "emoji")
+}
+
+test "offers cut, copy, paste, and select all on selected page text" {
+    let request = eat_resolve(protocol.EditContextInput {
+        text_block_text: "Review the README",
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: false, text: "Review",
+            has_anchor: true, has_focus: true,
+        },
+    })
+    assert eat_action_ids(request.entries) == ["cut", "copy", "paste", "select-all"]
+    assert eat_enabled_ids(request.entries) == ["copy", "select-all"]
+}
+
+test "puts link actions ahead of the editing commands" {
+    let request = eat_resolve(protocol.EditContextInput {
+        text_block_text: "#2220",
+        link: .Some(protocol.EditLinkSnapshot { raw_href: "https://example.com/pr/2220" }),
+    })
+    assert eat_tokens(request.entries) == [
+        "copy-link", "separator", "cut", "copy", "paste", "select-all"
+    ]
+    assert eat_enabled_ids(request.entries) == ["copy-link", "select-all"]
+}
+
+test "offers the Poracode browser and the system browser when both can open the link" {
+    let input = protocol.EditContextInput {
+        text_block_text: "#2220",
+        link: .Some(protocol.EditLinkSnapshot { raw_href: "https://example.com/pr/2220" }),
+        capabilities: eat_bridge_caps(true, false),
+    }
+    let s = eat_open(input)
+    let app_ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_OPEN_IN_APP_BROWSER)
+    let sys_ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_OPEN_IN_SYSTEM_BROWSER)
+    assert edit_actions_complete_host(mut s, app_ticket, "")
+    assert edit_actions_complete_host(mut s, sys_ticket, "")
+    let refreshed = eat_resolve(input)
+    assert eat_enabled_ids(refreshed.entries) == [
+        "open-in-app-browser", "open-in-system-browser", "copy-link", "select-all"
+    ]
+    let app_seen = false
+    let sys_seen = false
+    for effect in s.effects {
+        match effect {
+            .OpenInAppBrowser { url, activate, reveal, .. } => {
+                assert url == "https://example.com/pr/2220"
+                assert activate && reveal
+                app_seen = true
+            }
+            .OpenInSystemBrowser { url, method, .. } => {
+                assert url == "https://example.com/pr/2220"
+                assert method == "openExternalNative"
+                sys_seen = true
+            }
+            _ => {}
+        }
+    }
+    assert app_seen && sys_seen
+}
+
+test "opens links through the browser client without offering a native browser panel" {
+    let input = protocol.EditContextInput {
+        link: .Some(protocol.EditLinkSnapshot { raw_href: "https://example.com" }),
+        capabilities: eat_bridge_caps(true, true),
+    }
+    let request = eat_resolve(input)
+    assert !eat_has_id(request.entries, "open-in-app-browser")
+    assert eat_has_id(request.entries, "open-in-system-browser")
+    let s = eat_open(input)
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_OPEN_IN_SYSTEM_BROWSER)
+    let browser_seen = false
+    for effect in s.effects {
+        match effect {
+            .OpenInSystemBrowser { url, method, .. } => {
+                assert url == "https://example.com/"
+                assert method == "openExternal"
+                browser_seen = true
+            }
+            .OpenInAppBrowser { .. } => assert false,
+            _ => {}
+        }
+    }
+    assert browser_seen
+}
+
+test "adds selected thread text to its own composer, including a side chat" {
+    let first = protocol.EditContextInput {
+        text_block_text: "Review the README",
+        thread_pane_id: "thread-1",
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: false, text: "Review",
+            has_anchor: true, has_focus: true, anchor_inside_thread: true,
+            focus_inside_thread: true,
+        },
+    }
+    let request = eat_resolve(first)
+    let .Some(quote) = request.thread_quote.clone() else { assert false; return }
+    assert quote.thread_id == "thread-1" && quote.text == "Review"
+    assert eat_enabled_has(request.entries, "add-to-chat")
+    assert !eat_enabled_has(request.entries, "add-to-side-chat")
+    let s = eat_open(first)
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_ADD_TO_CHAT)
+    let inbox = s.inbox.clone()
+    let batches = inbox.drain("thread-1")
+    assert batches.len() == 1 && batches[0].len() == 1
+    let segment = batches[0][0]
+    assert segment.kind == "text" && segment.content == "Review" && segment.selection
+    assert s.focused_composer == "thread-1"
+
+    let side = protocol.EditContextInput {
+        thread_pane_id: "child",
+        text_block_text: "side note",
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: false, text: "side note",
+            has_anchor: true, has_focus: true, anchor_inside_thread: true,
+            focus_inside_thread: true,
+        },
+    }
+    let side_request = eat_resolve(side)
+    let .Some(side_quote) = side_request.thread_quote.clone() else { assert false; return }
+    assert side_quote.thread_id == "child"
+    let paragraph_again = eat_resolve(protocol.EditContextInput {
+        text_block_text: "Review the README",
+        thread_pane_id: "thread-1",
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: false, text: "side note",
+            has_anchor: true, has_focus: true,
+        },
+    })
+    assert paragraph_again.thread_quote.is_none()
+}
+
+test "leaves a button, a foreign editor, and an already-handled click alone" {
+    assert edit_actions_resolve(protocol.EditContextInput {
+        chrome_control: true, text_block_text: "Save",
+    }).is_none()
+    assert edit_actions_resolve(protocol.EditContextInput {
+        foreign_surface: true, text_block_text: "const value = 1",
+    }).is_none()
+    assert edit_actions_resolve(protocol.EditContextInput {
+        default_prevented: true, text_block_text: "Already claimed",
+    }).is_none()
+}
+
+test "ignores text the user cannot select" {
+    assert edit_actions_resolve(protocol.EditContextInput {
+        text_block_text: "Pinned", user_select: "none",
+    }).is_none()
+}
+
+test "cuts a field selection when the browser command is unavailable" {
+    let s = eat_open(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "hello", start: 1, end: 4, focused: true,
+        })
+    })
+    let ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_CUT)
+    assert edit_actions_complete_command(mut s, ticket, false)
+    assert eat_clipboard_writes(s) == ["ell"]
+    let .Some(live) = s.live.clone() else { assert false; return }
+    assert live.value == "ho"
+    let replaces = 0u64
+    for effect in s.effects {
+        match effect {
+            .ReplaceInputRange { key, start, end, insert, value, caret } => {
+                assert key == "field" && start == 1 && end == 4 && insert == ""
+                assert value == "ho" && caret == 1
+                replaces += 1
+            }
+            _ => {}
+        }
+    }
+    assert replaces == 1
+}
+
+test "deletes a selection and clears an input field with fallback editing" {
+    let s = eat_open(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "hello world", start: 5, end: 11, focused: true,
+        })
+    })
+    let ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_DELETE)
+    assert edit_actions_complete_command(mut s, ticket, false)
+    let .Some(live) = s.live.clone() else { assert false; return }
+    assert live.value == "hello"
+    let delete_replaces = 0u64
+    for effect in s.effects {
+        match effect {
+            .ReplaceInputRange { start, end, insert, value, caret, .. } => {
+                assert start == 5 && end == 11 && insert == "" && value == "hello" && caret == 5
+                delete_replaces += 1
+            }
+            _ => {}
+        }
+    }
+    assert delete_replaces == 1
+    assert edit_actions_open(mut s, protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: live.value.clone(), start: live.start, end: live.end,
+            focused: true,
+        })
+    })
+    let clear_ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_CLEAR)
+    assert edit_actions_complete_command(mut s, clear_ticket, false)
+    let .Some(cleared) = s.live.clone() else { assert false; return }
+    assert cleared.value == ""
+    let replace_total = 0u64
+    let clear_replaces = 0u64
+    for effect in s.effects {
+        match effect {
+            .ReplaceInputRange { start, end, insert, value, caret, .. } => {
+                if start == 0 && end == 5 {
+                    assert insert == "" && value == "" && caret == 0
+                    clear_replaces += 1
+                }
+                replace_total += 1
+            }
+            _ => {}
+        }
+    }
+    assert replace_total == 2 && clear_replaces == 1
+}
+
+test "runs native undo and redo on a standard text field" {
+    let s = eat_open(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate { key: "field", value: "hello", focused: true })
+    })
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_UNDO)
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_REDO)
+    assert eat_commands(s) == ["undo", "redo"]
+}
+
+test "delegates undo, redo, plain paste, delete, clear, voice, and emoji to a registered composer controller" {
+    let s = eat_open(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "composer", kind: "contenteditable", field_kind: "contenteditable",
+            text: "hello world", html: "hello world",
+            controller: protocol.EditControllerSnapshot {
+                registered: true, can_undo: true, can_redo: true, has_content: true,
+                has_voice: true, voice_can_toggle: true, voice_active: false,
+            },
+        }),
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: false, text: "hello",
+            has_anchor: true, has_focus: true, anchor_inside_editable: true,
+            end_inside_editable: true, range_start: 0, range_end: 5,
+        },
+        platform: "darwin",
+        capabilities: eat_bridge_caps(true, false),
+    })
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_UNDO)
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_REDO)
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_DELETE)
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_CLEAR)
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_VOICE_INPUT)
+    let emoji_ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_EMOJI)
+    assert edit_actions_complete_host(mut s, emoji_ticket, "")
+    let paste_ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_PASTE_PLAIN)
+    assert edit_actions_complete_clipboard(mut s, paste_ticket, "/goal literal")
+    let undos = 0u64
+    let redos = 0u64
+    let deletes = 0u64
+    let clears = 0u64
+    let voices = 0u64
+    let pastes = 0u64
+    let emojis = 0u64
+    for effect in s.effects {
+        match effect {
+            .ControllerUndo { .. } => undos += 1,
+            .ControllerRedo { .. } => redos += 1,
+            .ControllerDeleteSelection { start, end, .. } => {
+                assert start == 0 && end == 5
+                deletes += 1
+            }
+            .ControllerClear { .. } => clears += 1,
+            .ControllerToggleVoice { .. } => voices += 1,
+            .ControllerPastePlainText { text, .. } => {
+                assert text == "/goal literal"
+                pastes += 1
+            }
+            .ShowEmojiPanel { .. } => emojis += 1,
+            _ => {}
+        }
+    }
+    assert undos == 1 && redos == 1 && deletes == 1 && clears == 1 && voices == 1
+    assert pastes == 1 && emojis == 1
+}
+
+test "pastes clipboard text into a field when the browser command is unavailable" {
+    let s = eat_open(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "ab", start: 1, end: 1, focused: true,
+        })
+    })
+    let command_ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_PASTE)
+    let read_ticket = s.next_ticket
+    assert edit_actions_complete_command(mut s, command_ticket, false)
+    assert edit_actions_pending_count(s) == 1
+    assert edit_actions_complete_clipboard(mut s, read_ticket, "X")
+    let .Some(live) = s.live.clone() else { assert false; return }
+    assert live.value == "aXb"
+    let replaces = 0u64
+    for effect in s.effects {
+        match effect {
+            .ReplaceInputRange { key, start, end, insert, value, caret } => {
+                assert key == "field" && start == 1 && end == 1 && insert == "X"
+                assert value == "aXb" && caret == 2
+                replaces += 1
+            }
+            _ => {}
+        }
+    }
+    assert replaces == 1
+}
+
+test "delivers fallback paste to the contenteditable handler at the saved selection" {
+    let s = eat_open(protocol.EditContextInput {
+        editable: .Some(eat_rich("editor", "ab")),
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: true, text: "",
+            has_anchor: true, has_focus: true, anchor_inside_editable: true,
+            end_inside_editable: true, range_start: 1, range_end: 1,
+        },
+    })
+    let command_ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_PASTE)
+    let read_ticket = s.next_ticket
+    assert edit_actions_complete_command(mut s, command_ticket, false)
+    let paste_event_ticket = s.next_ticket
+    assert edit_actions_complete_clipboard(mut s, read_ticket, "X")
+    let .Some(before_event) = s.live.clone() else { assert false; return }
+    assert before_event.value == "ab" && before_event.html == "ab"
+    let restores = 0u64
+    let last_restore = 0u64
+    let dispatch_count = 0u64
+    let dispatch_position = 0u64
+    let position = 0u64
+    for effect in s.effects {
+        match effect {
+            .RestoreRichSelection { key, start, end } => {
+                assert key == "editor" && start == 1 && end == 1
+                restores += 1
+                last_restore = position
+            }
+            .DispatchPasteEvent { key, text, .. } => {
+                assert key == "editor" && text == "X"
+                dispatch_count += 1
+                dispatch_position = position
+            }
+            .CollapseRichSelection { .. } => assert false,
+            _ => {}
+        }
+        position += 1
+    }
+    assert restores == 2 && dispatch_count == 1 && last_restore < dispatch_position
+    let handler_result = before_event.clone()
+    handler_result.value = "aXb"
+    handler_result.html = "aXb"
+    assert edit_actions_complete_paste_event(mut s, paste_event_ticket, true, handler_result)
+    let .Some(final_live) = s.live.clone() else { assert false; return }
+    assert final_live.value == "aXb"
+    assert eat_commands(s) == ["paste"]
+    let dispatches = 0u64
+    for effect in s.effects {
+        match effect {
+            .DispatchPasteEvent { text, .. } => {
+                assert text == "X"
+                dispatches += 1
+            }
+            _ => {}
+        }
+    }
+    assert dispatches == 1
+}
+
+test "shows a side chat failure instead of leaving a rejected action unhandled" {
+    let s = eat_open(protocol.EditContextInput {
+        text_block_text: "Review",
+        thread_pane_id: "thread-1",
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: false, text: "Review",
+            has_anchor: true, has_focus: true, anchor_inside_thread: true,
+            focus_inside_thread: true,
+        },
+    })
+    let ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_ADD_TO_SIDE_CHAT)
+    let called = false
+    for effect in s.effects {
+        match effect {
+            .AddSelectionToSideChat { thread_id, text, .. } => {
+                assert thread_id == "thread-1" && text == "Review"
+                called = true
+            }
+            _ => {}
+        }
+    }
+    assert called
+    assert edit_actions_complete_host(mut s, ticket, "Side chat unavailable")
+    assert s.notices.len() == 1 && s.notices[0].danger
+    assert s.notices[0].text == "Side chat unavailable"
+    let toasted = false
+    for effect in s.effects {
+        match effect {
+            .ToastDanger { message } => {
+                assert message == "Side chat unavailable"
+                toasted = true
+            }
+            _ => {}
+        }
+    }
+    assert toasted
+}
+
+test "keeps unfocused contenteditable plain paste inside the target editor" {
+    let s = eat_open(protocol.EditContextInput {
+        editable: .Some(eat_rich("editor", "hello ")),
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: false, text: "keep untouched",
+            has_anchor: true, has_focus: true,
+        },
+    })
+    let read_ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_PASTE_PLAIN)
+    let insert_ticket = s.next_ticket
+    assert edit_actions_complete_clipboard(mut s, read_ticket, "world")
+    assert edit_actions_complete_command(mut s, insert_ticket, false)
+    let .Some(live) = s.live.clone() else { assert false; return }
+    assert live.value == "hello world"
+    assert s.page_selection_text == "keep untouched"
+    let commands = eat_commands(s)
+    assert commands == ["insertText"]
+    let insert_seen = false
+    let command_value = ""
+    let collapse_count = 0u64
+    let foreign_effect = false
+    for effect in s.effects {
+        match effect {
+            .Command { command, value, has_value, .. } => {
+                if command == "insertText" {
+                    assert has_value
+                    command_value = value.clone()
+                }
+            }
+            .FocusEditable { key } => {
+                if key != "editor" { foreign_effect = true }
+            }
+            .ReadClipboard { .. } => {}
+            .CollapseRichSelection { key, offset } => {
+                assert key == "editor" && offset == 6
+                collapse_count += 1
+            }
+            .InsertRichText { key, value, input_type, .. } => {
+                assert key == "editor"
+                assert value == "hello world" && input_type == "insertFromPaste"
+                insert_seen = true
+            }
+            _ => { foreign_effect = true }
+        }
+    }
+    assert command_value == "world" && insert_seen
+    assert collapse_count == 1 && !foreign_effect
+    assert s.page_selection_text == "keep untouched"
+}
+
+test "rejects cross-boundary contenteditable selections for delete, cut, and copy" {
+    let input = protocol.EditContextInput {
+        editable: .Some(eat_rich("editor", "inside")),
+        text_block_text: "inside",
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: false, text: "outsideinside",
+            has_anchor: true, has_focus: true, anchor_inside_editable: false,
+            end_inside_editable: true, range_start: 0, range_end: 3,
+        },
+    }
+    let request = eat_resolve(input)
+    let enabled = eat_enabled_ids(request.entries)
+    assert !enabled.contains("delete")
+    assert !enabled.contains("cut")
+    assert !enabled.contains("copy")
+    let s = eat_open(input)
+    assert !edit_actions_run(mut s, protocol.EDIT_ACTION_DELETE)
+    assert !edit_actions_run(mut s, protocol.EDIT_ACTION_CUT)
+    assert !edit_actions_run(mut s, protocol.EDIT_ACTION_COPY)
+    assert s.effects.is_empty()
+    let .Some(live) = s.live.clone() else { assert false; return }
+    assert live.value == "inside"
+}
+
+test "does not mutate an input that becomes disabled before sync or async actions complete" {
+    let input = protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "hello", start: 0, end: 5, focused: true,
+        })
+    }
+    let s = eat_open(input)
+    let .Some(live) = s.live.clone() else { assert false; return }
+    live.disabled = true
+    s.live = .Some(live)
+    assert !edit_actions_run(mut s, protocol.EDIT_ACTION_DELETE)
+    assert !edit_actions_run(mut s, protocol.EDIT_ACTION_CLEAR)
+    let .Some(still) = s.live.clone() else { assert false; return }
+    assert still.value == "hello"
+    still.disabled = false
+    s.live = .Some(still)
+    assert edit_actions_open(mut s, input)
+    let command_ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_PASTE)
+    let read_ticket = s.next_ticket
+    assert edit_actions_complete_command(mut s, command_ticket, false)
+    let .Some(editable) = s.live.clone() else { assert false; return }
+    editable.read_only = true
+    s.live = .Some(editable)
+    assert !edit_actions_complete_clipboard(mut s, read_ticket, "replaced")
+    let .Some(final_live) = s.live.clone() else { assert false; return }
+    assert final_live.value == "hello"
+}
+
+test "delegates contenteditable cut deletion to a registered controller" {
+    let s = eat_open(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "editor", kind: "contenteditable", field_kind: "contenteditable",
+            contenteditable: "true", text: "hello world", html: "hello world",
+            controller: protocol.EditControllerSnapshot {
+                registered: true, has_content: true,
+            },
+        }),
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: false, text: "hello",
+            has_anchor: true, has_focus: true, anchor_inside_editable: true,
+            end_inside_editable: true, range_start: 0, range_end: 5,
+        },
+    })
+    let .Some(menu) = s.request.clone() else { assert false; return }
+    assert eat_enabled_has(menu.entries, protocol.EDIT_ACTION_CUT)
+    let ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_CUT)
+    assert edit_actions_complete_command(mut s, ticket, false)
+    assert eat_clipboard_writes(s) == ["hello"]
+    let deletes = 0u64
+    for effect in s.effects {
+        match effect {
+            .ControllerDeleteSelection { start, end, .. } => {
+                assert start == 0 && end == 5
+                deletes += 1
+            }
+            _ => {}
+        }
+    }
+    assert deletes == 1
+}
+
+test "rich cut refuses a stale value or stale markup without copying or deleting" {
+    for changed_text in [false, true] {
+        let s = eat_open(protocol.EditContextInput {
+            editable: .Some(protocol.EditEditableCandidate {
+                key: "editor", kind: "contenteditable", field_kind: "contenteditable",
+                text: "hello world", html: "hello world",
+                controller: protocol.EditControllerSnapshot { registered: true, has_content: true },
+            }),
+            selection: protocol.EditSelectionSnapshot {
+                present: true, range_count: true, collapsed: false, text: "hello",
+                has_anchor: true, has_focus: true, anchor_inside_editable: true,
+                end_inside_editable: true, range_start: 0, range_end: 5,
+            },
+        })
+        let ticket = s.next_ticket
+        assert edit_actions_run(mut s, protocol.EDIT_ACTION_CUT)
+        let .Some(live) = s.live.clone() else { assert false; return }
+        if changed_text { live.value = "changed" } else { live.html = "<b>hello</b> world" }
+        s.live = .Some(live)
+        let before = s.effects.len()
+        assert !edit_actions_complete_command(mut s, ticket, false)
+        assert s.effects.len() == before && eat_clipboard_writes(s).is_empty()
+        assert s.pending.is_empty()
+    }
+}
+
+test "shows a toast when opening the OS emoji panel rejects" {
+    let s = eat_open(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate { key: "field", value: "" }),
+        platform: "darwin",
+        capabilities: eat_bridge_caps(true, false),
+    })
+    let ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_EMOJI)
+    assert edit_actions_complete_host(mut s, ticket, "Emoji panel unavailable")
+    assert s.notices.len() == 1 && s.notices[0].danger
+    assert s.notices[0].text == "Emoji panel unavailable"
+    let panels = 0u64
+    let toasted = false
+    for effect in s.effects {
+        match effect {
+            .ShowEmojiPanel { .. } => panels += 1,
+            .ToastDanger { message } => {
+                assert message == "Emoji panel unavailable"
+                toasted = true
+            }
+            _ => {}
+        }
+    }
+    assert panels == 1 && toasted
+}
+
+test "copies a page selection and opens a link" {
+    let s = eat_open(protocol.EditContextInput {
+        text_block_text: "pull request",
+        link: .Some(protocol.EditLinkSnapshot { raw_href: "https://example.com/pr/2220" }),
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: false, text: "pull request",
+            has_anchor: true, has_focus: true,
+        },
+        menu_generation: 7,
+        page_selection_handle: "range-handle-1",
+        select_all_root_handle: "root-handle-1",
+    })
+    assert s.menu_generation == 7 && s.page_selection_handle == "range-handle-1"
+    assert s.select_all_root_handle == "root-handle-1"
+    let ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_COPY)
+    assert edit_actions_complete_command(mut s, ticket, true)
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_SELECT_ALL)
+    assert eat_commands(s) == ["copy"]
+    assert eat_clipboard_writes(s).is_empty()
+    assert s.page_selection_text == "pull request"
+    let restored = false
+    let selected = false
+    for effect in s.effects {
+        match effect {
+            .RestorePageSelection { generation, handle, text } => {
+                assert text == "pull request"
+                assert generation == 7 && handle == "range-handle-1"
+                restored = true
+            }
+            .SelectPageContents { generation, handle, text } => {
+                assert text == "pull request"
+                assert generation == 7 && handle == "root-handle-1"
+                selected = true
+            }
+            _ => {}
+        }
+    }
+    assert restored && selected
+}

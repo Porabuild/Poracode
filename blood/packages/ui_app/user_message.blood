@@ -1,0 +1,161 @@
+/// A sent prompt in the transcript: attached files, text with inline chips,
+/// a fold for long messages and its copy and revert actions.
+namespace ui_app
+
+/// A long prompt first shows this many lines.
+priv const PROMPT_LINES:f32=4.0
+priv const PROMPT_FOLD_SLACK:f32=2.0
+
+fn prompt_strip_id(item:ui.Id) -> ui.Id {
+    item.child("line").child("bubble").child("strip").child("actions")
+}
+
+priv fn prompt_actions_shown(s:Model,mut v:ui.View<Msg>,item:ui.Id) -> bool {
+    let strip=prompt_strip_id(item)
+    let focus=s.keys.focus
+    (s.surface==.Browser && !s.hover_capable) || s.hovered_answer==item || v.hover_within(item) ||
+        focus==strip.child("copy").child("action") || focus==strip.child("revert").child("action")
+}
+
+priv fn prompt_file_chips(s:Model,mut v:ui.View<Msg>,files:Vec<protocol.PromptFile>,width:f32) {
+    let t=page_theme(s)
+    let font=ui.Font {size_pt:13.0,face:ui.FACE_REGULAR,explicit_face:true,line_height:18.0}
+    let paint=v.style(ui.Style {bg:.Some(poraui.ink(css_over(content_fill(s),t.default))),radius:6.4,clip_children:true})
+    let label=v.style(ui.Style {font,color:.Some(poraui.ink(t.foreground))})
+    let row=0u64
+    let x=0.0f32
+    let group=v.open_row_ix(row,ui.Box {gap:5.6})
+    for i in 0..files.len() {
+        let wide=std.f32.min(std.f32.min(192.0,width),std.f32.ceil(advance(s,mut v,files[i].name,font))+13.0+5.2+11.7)
+        if x>0.0 && x+wide>width {
+            v.end(move group)
+            row+=1
+            group=v.open_row_ix(row,ui.Box {gap:5.6,pad:ui.Insets {top:5.6}})
+            x=0.0
+        }
+        v.row_at("file",i,ui.Box {w:.Fixed(wide),h:.Fixed(24.5),align:.Center,gap:5.2,pad:ui.Insets.xy(5.85,0.0),style:paint}) {mut v=>
+            v.row("lead",ui.Box {w:.Fixed(13.0),h:.Fill,align:.Center}) {mut v=>
+                v.decorative()
+                if files[i].image {draw_icon(mut v,"mark",.Image,13.0,t.muted)}
+                else {file_mark(s,mut v,"mark",files[i].name,false,13.0,t)}
+            }
+            v.text_box("name",files[i].name,.Fill,.Hug,label)
+        }
+        x+=wide+5.6
+    }
+    v.end(move group)
+}
+
+/// Draws the text and reports whether it is taller than the folded size.
+priv fn prompt_text(s:Model,mut v:ui.View<Msg>,index:u64,item:state.Item,width:f32) -> bool {
+    let step=s.chat_size*1.375
+    let limit=PROMPT_LINES*step
+    let .Some(doc)=item.rich else {return false}
+    if doc.blocks.is_empty() {return false}
+    if item.unfolded {
+        let height=0.0f32
+        let most=v.height()*0.5
+        v.scroll("body",ui.Box {max_h:most}) {mut v=>
+            height=render_markdown(s,mut v,doc,index,width)
+        }
+        return height>limit+PROMPT_FOLD_SLACK
+    }
+    let height=0.0f32
+    let id=v.scope_id().child("body")
+    v.stack("body",ui.Box {style:v.style(ui.Style {clip_children:true})}) {mut v=>
+        v.col("text",ui.Box {}) {mut v=>
+            height=render_markdown(s,mut v,doc,index,width,limit+PROMPT_FOLD_SLACK)
+        }
+        if height>limit+PROMPT_FOLD_SLACK {
+            let fill=content_fill(s)
+            let fade=ui.Gradient {from:poraui.ink(poraui.core.with_alpha(fill,0.0)),to:poraui.ink(fill),vertical:true}
+            v.col("fade",ui.Box {h:.Fixed(limit),justify:.End}) {mut v=>
+                v.decorative()
+                v.row("shade",ui.Box {h:.Fixed(limit*0.35),style:v.style(ui.Style {gradient:.Some(fade)})}) {mut _v=>}
+            }
+        }
+    }
+    let folded=height>limit+PROMPT_FOLD_SLACK
+    if folded {control_height_at(mut v,id,limit)}
+    folded
+}
+
+priv fn prompt_strip(s:Model,mut v:ui.View<Msg>,index:u64,item:state.Item,revertable:bool) {
+    let t=page_theme(s)
+    let revision=s.feed_revision(index)
+    let line=s.chat_size*1.375
+    let copied=s.selection.owner==item.id && s.selection.block.is_none()
+    v.row("strip",ui.Box {h:.Fixed(8.0+line),justify:.End,align:.Start,pad:ui.Insets {top:8.0,right:8.0}}) {mut v=>
+        let paint=v.style(ui.Style {bg:.Some(poraui.ink(content_fill(s))),radius:line*0.5})
+        v.row("actions",ui.Box {w:.Hug,h:.Fixed(line),align:.Center,gap:2.0,pad:ui.Insets {left:4.0},style:paint}) {mut v=>
+            let meta=std.f32.max(8.0,s.chat_size-2.0)
+            if copied && s.selection.failed {
+                poraui.text(mut v,"error",s.catalog.text("Copy failed"),t,poraui.Text {size:11.0,color:.Some(t.danger)})
+            } else if !item.timestamp.is_empty() {
+                let font=ui.Font {size_pt:meta,explicit_face:true,tabular_digits:true}
+                v.text_box("time",item.timestamp,.Hug,.Fixed(line),v.style(ui.Style {
+                    font,color:.Some(poraui.ink(t.muted)),pad:ui.Insets {right:4.0}}))
+            }
+            let button=ActionStyle {glyph:14.0,width:24.0,height:24.0,center:true,inset:0.0,muted:true,label:false}
+            if revertable {
+                action(mut v,"revert",s.catalog.text("Revert to this checkpoint"),"",t,ActionStyle {icon:.Some(.RotateCcw),..button},
+                    .Prompt(.Revert {index,revision}))
+            }
+            let mark=if copied && s.selection.copied {poraui.theme.IconName.Check} else {poraui.theme.IconName.Copy}
+            action(mut v,"copy",s.catalog.text("Copy message"),"",t,ActionStyle {icon:.Some(mark),..button},
+                .Transcript(.CopyMessage {item:index,revision}))
+        }
+    }
+}
+
+fn user_message(s:Model,mut v:ui.View<Msg>,index:u64,item:state.Item,max_width:f32) {
+    // Nothing to read and nothing attached, such as a prompt made only of
+    // canvas areas that belong to a missing picture.
+    if item.typeset_at.is_some() && item.rich.is_none() && item.files.is_empty() {return}
+    let small=compact(s.surface,v.width())
+    let is_main=feed_of(index)==FEED_MAIN
+    let revertable=is_main && s.prompts.rows.allows(index)
+    let owner=v.scope_id()
+    let width=std.f32.max(1.0,max_width-26.0)
+    let room=std.f32.max(1.0,width-(if !small && revertable {48.0} else {28.0}))
+    v.row("line",ui.Box {pad:ui.Insets {left:1.0,right:1.0,top:2.0,bottom:2.0}}) {mut v=>
+        v.stack("bubble",ui.Box {style:v.style(content_surface_style(s,ui.Style {}))}) {mut v=>
+            let long=false
+            v.col("content",ui.Box {pad:ui.Insets.xy(12.0,8.0),gap:6.0}) {mut v=>
+                if !item.files.is_empty() {
+                    v.col("files",ui.Box {}) {mut v=>prompt_file_chips(s,mut v,item.files,width)}
+                }
+                if item.typeset_at.is_none() && !item.body().is_empty() {
+                    poraui.text(mut v,"text",item.body(),s.theme,poraui.Text {size:s.chat_size,width:.Fill,line_height:s.chat_size*1.375})
+                } else {
+                    v.col("wrap",ui.Box {w:.Fixed(room)}) {mut v=>long=prompt_text(s,mut v,index,item,room)}
+                }
+                transcript_item_images(s,mut v,item,width)
+            }
+            if long {
+                v.col("fold",ui.Box {h:.Fill,justify:.End,align:.End,pad:ui.Insets {right:8.0,bottom:4.0}}) {mut v=>
+                    let label=if item.unfolded {"Show less"} else {"Show more"}
+                    action(mut v,"toggle",s.catalog.text(label),"",page_theme(s),ActionStyle {
+                        icon:.Some(if item.unfolded {.ChevronUp} else {.ChevronDown}),glyph:14.0,width:20.0,height:20.0
+                        center:true,inset:0.0,muted:true,label:false,toggle:.Some(item.unfolded)
+                    },.Prompt(.Unfold {index,revision:s.feed_revision(index)}))
+                }
+            }
+            if !small && prompt_actions_shown(s,mut v,owner) {prompt_strip(s,mut v,index,item,revertable)}
+        }
+        if small && is_main {
+            let revision=s.feed_revision(index)
+            v.on_input {move event=>
+                let x=event.rect.x+event.x
+                let y=event.rect.y+event.y
+                match event.kind {
+                    .Down {button:.Left,..}=>.Send(Msg.Prompt {action:.Press {index,revision,x,y}})
+                    .Move=>if s.prompts.pressing {.Send(Msg.Prompt {action:.Drag {x,y}})} else {.Pass}
+                    .Up {..}=>if s.prompts.pressing {.Send(Msg.Prompt {action:.Release})} else {.Pass}
+                    .Cancel=>.Send(Msg.Prompt {action:.Release})
+                    _=>.Pass
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,246 @@
+namespace state
+
+test "submits typed values and excludes hidden and empty optional fields" {
+    let raw = r#"{"structuredElicitation":{"mode":"form","message":"Settings","sourceText":"Test agent","requestedSchema":{"type":"object","required":["enabled","count","detail"],"properties":{"enabled":{"type":"boolean","title":"Enabled","default":false},"count":{"type":"integer","title":"Count","minimum":1,"maximum":5},"detail":{"type":"string","title":"Detail","visibleWhen":[{"field":"enabled","equals":true}]},"optional":{"type":"string","title":"Optional"}}}}}"#
+    let state = re_test_state(raw, false)?
+    assert request_elicitation_source_line(state) == "Test agent · Settings"
+    assert request_elicitation_visible_ids(state) == ["enabled", "count", "optional"]
+    assert request_elicitation_steps(state).len() == 3
+    assert !request_elicitation_checked(state, "enabled")
+    assert request_elicitation_can_submit(state) == false
+    let .Some(count_index) = request_elicitation_field_index(state, "count") else { assert false; return }
+    let .Some(minimum) = state.request.fields[count_index].minimum else { assert false; return }
+    let .Some(maximum) = state.request.fields[count_index].maximum else { assert false; return }
+    assert minimum == 1.0 && maximum == 5.0
+    assert request_elicitation_select_step(mut state, 1)
+    assert request_elicitation_active_title(state) == "Count"
+    assert request_elicitation_set_number_text(mut state, "count", "1.5")
+    assert request_elicitation_active_invalid(state)
+    assert request_elicitation_value_text(state, "count") == "1.5"
+    assert !request_elicitation_can_submit(state)
+    assert !request_elicitation_active_can_advance(state)
+    assert request_elicitation_set_number_text(mut state, "count", "2")
+    assert !request_elicitation_active_invalid(state)
+    assert request_elicitation_value_text(state, "count") == "2"
+    assert request_elicitation_active_can_advance(state)
+    assert request_elicitation_select_step(mut state, 0)
+    assert request_elicitation_toggle_boolean(mut state, "enabled")
+    assert request_elicitation_checked(state, "enabled")
+    assert request_elicitation_visible_ids(state) == ["enabled", "count", "detail", "optional"]
+    assert request_elicitation_steps(state).len() == 4
+    assert !request_elicitation_can_submit(state)
+    assert request_elicitation_select_step(mut state, 2)
+    assert request_elicitation_active_id(state) == "detail"
+    assert request_elicitation_active_required(state)
+    assert request_elicitation_set_text(mut state, "detail", "typed then hidden")
+    assert request_elicitation_active_can_advance(state)
+    assert request_elicitation_select_step(mut state, 0)
+    assert request_elicitation_toggle_boolean(mut state, "enabled")
+    assert !request_elicitation_checked(state, "enabled")
+    assert request_elicitation_visible_ids(state) == ["enabled", "count", "optional"]
+    assert !request_elicitation_is_visible(state, "detail")
+    assert request_elicitation_value_text(state, "detail") == "typed then hidden"
+    assert request_elicitation_select_step(mut state, 2)
+    assert request_elicitation_active_title(state) == "Optional"
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"enabled":false,"count":2}}"#
+    assert result.outcome == "answered"
+    assert request_elicitation_toggle_boolean(mut state, "enabled")
+    assert request_elicitation_visible_ids(state) == ["enabled", "count", "detail", "optional"]
+    assert request_elicitation_value_text(state, "detail") == "typed then hidden"
+}
+
+test "accepts custom multi-select values and enforces cardinality" {
+    let raw = r#"{"structuredElicitation":{"mode":"form","message":"Tags","sourceText":"Test agent","requestedSchema":{"type":"object","required":["tags"],"properties":{"tags":{"type":"array","title":"Tags","minItems":1,"maxItems":1,"allowCustom":true,"items":{"enum":["existing"]}}}}}}"#
+    let state = re_test_state(raw, false)?
+    assert !request_elicitation_custom_input_disabled(state, "tags")
+    assert !request_elicitation_custom_draft_pending(state, "tags")
+    assert !request_elicitation_custom_can_add(state, "tags")
+    assert request_elicitation_set_custom_draft(mut state, "tags", "custom")
+    assert request_elicitation_custom_draft_pending(state, "tags")
+    assert request_elicitation_custom_can_add(state, "tags")
+    assert request_elicitation_add_custom_value(mut state, "tags")
+    assert request_elicitation_selected_values(state, "tags") == ["custom"]
+    assert request_elicitation_custom_values(state, "tags") == ["custom"]
+    assert request_elicitation_custom_draft(state, "tags") == ""
+    assert !request_elicitation_custom_draft_pending(state, "tags")
+    assert request_elicitation_custom_at_limit(state, "tags")
+    assert request_elicitation_custom_input_disabled(state, "tags")
+    assert !request_elicitation_custom_can_add(state, "tags")
+    assert request_elicitation_can_submit(state)
+    assert request_elicitation_toggle_option(mut state, "tags", "existing")
+    assert request_elicitation_selected_values(state, "tags") == ["custom", "existing"]
+    assert !request_elicitation_can_submit(state)
+    assert request_elicitation_set_custom_draft(mut state, "tags", "extra")
+    assert !request_elicitation_add_custom_value(mut state, "tags")
+    assert request_elicitation_custom_draft(state, "tags") == "extra"
+    assert request_elicitation_toggle_option(mut state, "tags", "existing")
+    assert request_elicitation_selected_values(state, "tags") == ["custom"]
+    assert request_elicitation_can_submit(state)
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"tags":["custom"]}}"#
+    assert result.outcome == "answered"
+}
+
+test "Enter in a custom multi-select editor adds the draft instead of submitting an old selection" {
+    let raw = r#"{"structuredElicitation":{"mode":"form","message":"Tags","sourceText":"Agent","requestedSchema":{"type":"object","required":["tags"],"properties":{"tags":{"type":"array","title":"Tags","allowCustom":true,"default":["existing"],"items":{"enum":["existing"]}}}}}}"#
+    let state = re_test_state(raw, false)?
+    assert request_elicitation_selected_values(state, "tags") == ["existing"]
+    assert request_elicitation_custom_values(state, "tags").is_empty()
+    assert request_elicitation_active_id(state) == "tags"
+    assert request_elicitation_set_custom_draft(mut state, "tags", "new value")
+    assert request_elicitation_custom_draft_pending(state, "tags")
+    assert request_elicitation_add_custom_value(mut state, "tags")
+    assert request_elicitation_selected_values(state, "tags") == ["existing", "new value"]
+    assert request_elicitation_custom_values(state, "tags") == ["new value"]
+    assert request_elicitation_custom_draft(state, "tags") == ""
+    assert request_elicitation_can_submit(state)
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"tags":["existing","new value"]}}"#
+    assert result.outcome == "answered"
+}
+
+test "submits a typed custom answer for a one-choice string that allows another value" {
+    let raw = r#"{"acpElicitation":{"mode":"form","message":"Color","requestedSchema":{"type":"object","required":["q0"],"properties":{"q0":{"type":"string","title":"Color","allowCustom":true,"oneOf":[{"const":"Blue","title":"Blue"},{"const":"Green","title":"Green"}]}}}}}"#
+    let state = re_test_state(raw, false)?
+    let .Some(index) = request_elicitation_field_index(state, "q0") else { assert false; return }
+    assert state.request.fields[index].options.len() == 2
+    assert state.request.fields[index].options[0].id == "Blue"
+    assert state.request.fields[index].options[1].id == "Green"
+    assert request_elicitation_active_title(state) == "Color"
+    assert request_elicitation_custom_selected(state, "q0")
+    assert request_elicitation_custom_answer_text(state, "q0") == ""
+    assert !request_elicitation_option_selected(state, "q0", "Blue")
+    assert !request_elicitation_option_selected(state, "q0", "Green")
+    assert request_elicitation_set_text(mut state, "q0", "Q17_OTHER")
+    assert request_elicitation_custom_answer_text(state, "q0") == "Q17_OTHER"
+    assert request_elicitation_option_selected(state, "q0", "Blue") == false
+    assert request_elicitation_value_text(state, "q0") == "Q17_OTHER"
+    assert request_elicitation_can_submit(state)
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"q0":"Q17_OTHER"}}"#
+    assert result.outcome == "answered"
+}
+
+test "keeps option selection separate from custom text for fieldKey with default defaultValue" {
+    let cases = [
+        ("build", "")
+        ("build", "keep")
+        ("build", "Custom initial value")
+        ("constructor", "keep")
+        ("toString", "keep")
+        ("__proto__", "keep")
+    ]
+    for case in cases {
+        let field_key = case.0
+        let default_value = case.1
+        let has_default = !default_value.is_empty()
+        let default_part = if has_default { ",\"default\":${std.json.encode(default_value)}" } else { "" }
+        let raw = "{\"structuredElicitation\":{\"mode\":\"form\",\"message\":\"Questions\",\"sourceText\":\"Agent\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{${std.json.encode(field_key)}:{\"type\":\"string\",\"title\":\"Build path\",\"description\":\"Which build change should I leave in the working tree?\",\"allowCustom\":true$default_part,\"oneOf\":[{\"const\":\"local\",\"title\":\"Oxc + local maps off\"},{\"const\":\"keep\",\"title\":\"Oxc, keep source maps\"},{\"const\":\"filter\",\"title\":\"Narrow Babel filter only\"},{\"const\":\"revert\",\"title\":\"Revert experiments\"}]}}}}}"
+        let state = re_test_state(raw, false)?
+        let .Some(index) = request_elicitation_field_index(state, field_key) else { assert false; return }
+        assert state.request.fields[index].placeholder == ""
+        assert !state.request.fields[index].has_placeholder
+        let expected_initial = if default_value == "Custom initial value" { default_value.clone() } else { "" }
+        assert request_elicitation_custom_answer_text(state, field_key) == expected_initial
+        assert request_elicitation_option_selected(state, field_key, "keep") == (default_value == "keep")
+        assert request_elicitation_set_text(mut state, field_key, "keep")
+        assert request_elicitation_custom_answer_text(state, field_key) == "keep"
+        assert !request_elicitation_option_selected(state, field_key, "keep")
+        let _ = request_elicitation_choose_option(mut state, field_key, "keep", false)
+        assert request_elicitation_option_selected(state, field_key, "keep")
+        assert request_elicitation_custom_answer_text(state, field_key) == ""
+        assert request_elicitation_set_text(mut state, field_key, "another build")
+        assert !request_elicitation_option_selected(state, field_key, "keep")
+        assert request_elicitation_custom_answer_text(state, field_key) == "another build"
+        assert request_elicitation_set_text(mut state, field_key, "")
+        assert !request_elicitation_option_selected(state, field_key, "keep")
+        let _ = request_elicitation_choose_option(mut state, field_key, "keep", false)
+        assert request_elicitation_option_selected(state, field_key, "keep")
+        assert request_elicitation_custom_answer_text(state, field_key) == ""
+        let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+        assert result.response_json == "{\"action\":\"accept\",\"content\":{${std.json.encode(field_key)}:\"keep\"}}"
+        assert result.outcome == "answered"
+    }
+}
+
+test "preserves custom text equal to an option id when revisiting a question" {
+    let state = re_test_state(re_test_question_form_allow_custom(), false)?
+    assert request_elicitation_set_text(mut state, "q0", "Paste a token")
+    assert request_elicitation_custom_selected(state, "q0")
+    assert !request_elicitation_option_selected(state, "q0", "Paste a token")
+    assert request_elicitation_custom_answer_text(state, "q0") == "Paste a token"
+    assert request_elicitation_enter(mut state).is_none()
+    assert request_elicitation_active_id(state) == "q1"
+    assert request_elicitation_toggle_option(mut state, "q1", "Tests")
+    assert request_elicitation_select_step(mut state, 0)
+    assert request_elicitation_active_id(state) == "q0"
+    assert request_elicitation_custom_answer_text(state, "q0") == "Paste a token"
+    assert !request_elicitation_option_selected(state, "q0", "Paste a token")
+    assert request_elicitation_select_step(mut state, 1)
+    assert request_elicitation_active_id(state) == "q1"
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"q0":"Paste a token","q1":["Tests"]}}"#
+    assert result.outcome == "answered"
+}
+
+test "uses numbered rows and arrow keys when choices also allow a custom answer" {
+    let state = re_test_state(re_test_question_form_allow_custom(), false)?
+    assert request_elicitation_active_id(state) == "q0"
+    assert request_elicitation_custom_answer_text(state, "q0") == ""
+    assert !request_elicitation_option_selected(state, "q0", "Paste a token")
+    let _ = request_elicitation_choose_option(mut state, "q0", "Log in via browser", false)
+    assert request_elicitation_active_id(state) == "q1"
+    assert request_elicitation_select_step(mut state, 0)
+    assert request_elicitation_option_selected(state, "q0", "Log in via browser")
+    assert request_elicitation_custom_answer_text(state, "q0") == ""
+    assert request_elicitation_set_text(mut state, "q0", "custom 12")
+    assert !request_elicitation_option_selected(state, "q0", "Log in via browser")
+    assert request_elicitation_custom_answer_text(state, "q0") == "custom 12"
+    assert request_elicitation_enter(mut state).is_none()
+    assert request_elicitation_active_id(state) == "q1"
+    assert request_elicitation_toggle_option(mut state, "q1", "Tests")
+    assert request_elicitation_can_submit(state)
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"q0":"custom 12","q1":["Tests"]}}"#
+    assert result.outcome == "answered"
+}
+
+test "opens http(s) elicitation links through openExternal and omits unsafe schemes" {
+    let raw = r#"{"structuredElicitation":{"mode":"form","message":"Read the setup guide","sourceText":"Test agent","links":[{"url":"https://example.test/docs","title":"Docs"},{"url":"javascript:alert(1)","title":"Bad"}],"requestedSchema":{"type":"object","properties":{}}}}"#
+    let state = re_test_state(raw, false)?
+    assert state.request.links.len() == 1
+    assert state.request.links[0].url == "https://example.test/docs"
+    assert state.request.links[0].title == "Docs"
+    assert state.request.links[0].description == ""
+    assert request_elicitation_active_field_index(state).is_none()
+    assert request_elicitation_source_line(state) == "Test agent"
+    assert request_elicitation_can_submit(state)
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{}}"#
+    assert result.outcome == "answered"
+}
+
+test "opens URL-mode elicitation through openExternal" {
+    let raw = r#"{"mcpElicitation":{"mode":"url","message":"Auth","serverName":"example","url":"https://example.test/login","elicitationId":"e1"}}"#
+    let state = re_test_state(raw, false)?
+    assert state.request.mode == .Url
+    assert state.request.url == "https://example.test/login"
+    assert state.request.elicitation_id == "e1"
+    assert state.request.source_text == "MCP server \"example\""
+    assert state.request.fields.is_empty()
+    assert request_elicitation_visible_ids(state).is_empty()
+    assert request_elicitation_steps(state).is_empty()
+    assert request_elicitation_active_field_index(state).is_none()
+    assert request_elicitation_active_title(state) == "Auth"
+    assert request_elicitation_source_line(state) == "MCP server \"example\""
+    assert request_elicitation_active_is_last(state)
+    assert !request_elicitation_footer_is_last(state)
+    assert request_elicitation_can_submit(state)
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept"}"#
+    assert result.outcome == "answered"
+    let .Some(declined) = request_elicitation_decline(state) else { assert false; return }
+    assert declined.response_json == r#"{"action":"decline"}"#
+    assert declined.outcome == "declined"
+}

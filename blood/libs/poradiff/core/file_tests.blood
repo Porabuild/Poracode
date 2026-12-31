@@ -1,0 +1,91 @@
+namespace poradiff
+
+test "single patch coordinates include exact context, markers, old and new sides and no ending newline" {
+    let patch="--- old\r\n+++ new\r\n@@ -7,2 +7,3 @@ foo\r\n const a = 1\r\n-x\r\n+y\r\n+z\r\n\\ No newline at end of file\r\n"
+    let f=FileDiff.from_patch("sample.ts",patch.clone())?
+    assert f.partial && f.source==patch && f.hunks.len()==1 && f.lines.len()==8
+    assert f.hunks[0].row==2 && f.hunks[0].old_start==7 && f.hunks[0].new_count==3
+    assert f.additions==2 && f.deletions==1
+    assert f.lines[3].kind==.Context && f.lines[3].code()=="const a = 1"
+    assert f.lines[3].tokens.any {span=>span.tone==.Keyword}
+    assert f.lines[4].before=="8" && f.lines[4].text=="-x"
+    assert f.lines[5].after=="8" && f.lines[6].after=="9"
+    assert f.lines[7].kind==.NoNewline
+    assert f.view.row(.Split,4)==.Some(Row {left:.Some(4),right:.Some(5)})
+    assert f.view.row(.Split,5)==.Some(Row {right:.Some(6)})
+    assert f.view.row(.Unified,5)==.Some(Row {right:.Some(5)})
+    assert f.view.count(.Unified)==8 && f.view.count(.Split)==7
+    assert f.index_of(.Split,Position {side:.Additions,line:9})==.Some(5)
+    assert f.index_of(.Unified,Position {side:.Deletions,line:9}).is_none()
+    assert (try f.expand_unchanged(f.revision)).is_err()
+    assert abi_version()==1 && patch_stat(patch)==4294967298
+}
+
+test "file pairs expand unchanged lines from either edge without stale clicks or moving source coordinates" {
+    let before="0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n"
+    let after= "0\n1\nA\n3\n4\n5\n6\n7\n8\nB\n10\n11\n"
+    let f=FileDiff.from_files("text",before,after,1)?
+    assert !f.partial && f.additions==2 && f.deletions==2 && f.lines.len()==14
+    assert f.view.gaps.len()==3 && f.view.gaps[1].remaining()==4
+    let pos=Position {side:.Additions,line:6}
+    assert f.index_of(.Split,pos).is_none()
+    let rev=f.revision
+    assert f.expand_hunk(rev,1,.Start,1)?
+    assert (try f.expand_hunk(rev,1,.End,1)).is_err()
+    assert f.view.gaps[1].remaining()==3
+    assert f.expand_hunk(f.revision,1,.End,1)?
+    assert f.view.gaps[1].remaining()==2
+    assert f.expand_unchanged(f.revision)?
+    assert !f.expand_unchanged(f.revision)?
+    assert f.index_of(.Split,pos)==.Some(5)
+    assert f.view.count(.Unified)==14 && f.view.count(.Split)==12
+    assert f.view.row(.Unified,std.u64.MAX).is_none()
+    assert change_stat(before,after)==8589934594
+}
+
+test "patch hydration checks both files, retains the original patch and changes only the matching revision" {
+    let before="a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\n"
+    let after="a\nb\nc\nd\nE\nf\ng\nh\ni\nj\nk\n"
+    let patch=diff.format_unified(before,after,"a","b",1).to_str()?
+    let f=FileDiff.from_patch("file.py",patch.clone())?
+    assert (try f.hydrate(0,before,after)).is_err()
+    assert (try f.hydrate(f.revision,before,before)).is_err()
+    assert (try f.hydrate(f.revision,after,before)).is_err()
+    assert f.partial && f.source==patch && f.revision==1
+    f.hydrate(1,before,after)?
+    assert f.source==patch && f.revision==2 && !f.partial
+    assert f.expand_unchanged(2)?
+    assert f.view.split.len()==11
+}
+
+test "blank source lines and grammar state survive a fold, bounds and metadata are checked" {
+    let f=FileDiff.code("a.ts","/* open\n\nclose */\nconst café = 2\n")?
+    assert f.lines.len()==4 && f.lines[1].code().is_empty()
+    assert f.lines[2].tokens[0].tone==.Comment && f.lines[3].tokens[0].tone==.Keyword
+    assert f.view.gaps.is_empty() && f.view.unified.len()==4
+    assert (try FileDiff.code("x","a\nb\n","",Limits {lines:1})).is_err()
+    assert (try FileDiff.from_files("x","a","b",1,"",Limits {lines:1})).is_err()
+    assert (try FileDiff.from_patch("x","--- a\n+++ b\n--- c\n+++ d\n")).is_err()
+    let empty=FileDiff.from_files("empty","","")?
+    assert empty.lines.is_empty() && empty.view.count(.Split)==0
+    let identical=FileDiff.from_files("same","one","one",0)?
+    assert identical.view.count(.Unified)==1 && identical.view.gaps[0].remaining()==1
+    assert identical.expand_unchanged(identical.revision)?
+    assert identical.lines[0].code()=="one"
+}
+
+test "inline spans, typed annotations and layout share one file coordinate system" {
+    let f=FileDiff.from_files("sample.rs","let value = 2;","let value = 3;")?
+    assert f.view.split.len()==1 && f.view.unified.len()==2
+    assert f.lines[0].highlights==[Highlight {start:12,end:13}]
+    assert f.lines[1].highlights==[Highlight {start:12,end:13}]
+    f.set_line_diff_type(.None)
+    assert f.lines[0].highlights.is_empty() && f.lines[1].highlights.is_empty()
+    f.set_line_diff_type(.Char)
+    assert f.lines[0].highlights==[Highlight {start:12,end:13}]
+    let note=LineAnnotation<str> {line:0,metadata:"File"}
+    let comment=DiffLineAnnotation<str> {side:.Additions,line:1,metadata:"Update the value"}
+    assert note.line==0 && note.metadata=="File" && comment.metadata=="Update the value"
+    assert f.index_of(.Split,Position {side:comment.side,line:comment.line})==.Some(0)
+    assert f.index_of(.Unified,Position {side:comment.side,line:comment.line})==.Some(1)
+}

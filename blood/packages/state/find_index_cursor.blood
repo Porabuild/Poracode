@@ -1,0 +1,169 @@
+/// Pure Find cursor transitions and per-surface session ownership. Cursor
+/// fields mirror the shared in-content Find bar; sessions mirror the chat,
+/// git and browser Find stores, including query reset and stale ownership.
+namespace state
+
+/// Shared match-navigation state for every in-content Find bar.
+pub struct FindCursor {
+    pub query: str = ""
+    pub case_sensitive: bool = false
+    pub match_count: u64 = 0
+    /// True while a bounded scan hit its cap so more matches may exist.
+    pub match_count_capped: bool = false
+    /// Zero-based active match, or -1 when there are no matches.
+    pub current_index: i64 = -1
+    /// Bumped on each session open; never bumped by query/navigation edits.
+    pub open_token: u64 = 0
+}
+
+pub fn FindCursor.set_query(mut c: FindCursor, query: str) {
+    c.query = query.clone()
+    c.match_count_capped = false
+    c.current_index = 0
+}
+
+pub fn FindCursor.toggle_case_sensitive(mut c: FindCursor) {
+    c.case_sensitive = !c.case_sensitive
+    c.match_count_capped = false
+    c.current_index = 0
+}
+
+pub fn FindCursor.next(mut c: FindCursor) {
+    if c.match_count == 0 { return }
+    let count = c.match_count.to_i64()
+    c.current_index = (c.current_index + 1) % count
+}
+
+pub fn FindCursor.prev(mut c: FindCursor) {
+    if c.match_count == 0 { return }
+    let count = c.match_count.to_i64()
+    c.current_index = (c.current_index - 1 + count) % count
+}
+
+/// Reconcile the cursor with a new total. Zero keeps `current_index` at -1; a
+/// negative index becomes 0; otherwise the index clamps to the last match.
+pub fn FindCursor.set_match_count(mut c: FindCursor, count: u64) {
+    let max_index = if count == 0 { -1i64 } else { (count - 1).to_i64() }
+    let next = if count == 0 { -1i64 } else if c.current_index < 0 { 0i64 } else if c.current_index > max_index { max_index } else { c.current_index }
+    if c.match_count == count && c.current_index == next { return }
+    c.match_count = count
+    c.current_index = next
+}
+
+/// Reconcile the cursor with a bounded scan result and its cap flag.
+pub fn FindCursor.set_match_count_capped(mut c: FindCursor, count: u64, capped: bool) {
+    c.match_count_capped = count > 0 && capped
+    c.set_match_count(count)
+}
+
+/// In-chat Find session tied to the focused thread.
+pub struct FindChatSession {
+    pub cursor: FindCursor = FindCursor {}
+    pub active_thread: Option<str> = .None
+}
+
+pub fn FindChatSession.open(mut s: FindChatSession, thread_id: str) {
+    s.active_thread = .Some(thread_id.clone())
+    s.cursor.open_token += 1
+}
+
+pub fn FindChatSession.close(mut s: FindChatSession) {
+    if s.active_thread is .None { return }
+    s.active_thread = .None
+}
+
+pub fn FindChatSession.visible(s: FindChatSession, thread_id: str) -> bool {
+    if s.active_thread is .Some(active) { return active == thread_id }
+    false
+}
+
+/// Git diff Find session. Reopening keeps the previous query and cursor
+/// values and bumps only `open_token`.
+pub struct FindGitSession {
+    pub cursor: FindCursor = FindCursor {}
+    pub is_open: bool = false
+}
+
+pub fn FindGitSession.open(mut s: FindGitSession) {
+    s.is_open = true
+    s.cursor.open_token += 1
+}
+
+pub fn FindGitSession.close(mut s: FindGitSession) {
+    if !s.is_open { return }
+    s.is_open = false
+}
+
+/// Browser Find result delivered by the host for one tab.
+pub struct FindBrowserResult {
+    pub tab_id: str
+    pub matches: u64
+    pub active_match_ordinal: i64
+}
+
+/// Browser in-page Find session. Switching tabs resets query/matches/index but
+/// preserves match case; closing resets query/matches/index; late results for
+/// any non-owning tab are discarded.
+pub struct FindBrowserSession {
+    pub cursor: FindCursor = FindCursor {}
+    pub tab_id: Option<str> = .None
+}
+
+pub fn FindBrowserSession.open(mut s: FindBrowserSession, tab_id: str) {
+    let same = if s.tab_id is .Some(current) { current == tab_id } else { false }
+    s.tab_id = .Some(tab_id.clone())
+    if !same {
+        s.cursor.query = ""
+        s.cursor.match_count = 0
+        s.cursor.match_count_capped = false
+        s.cursor.current_index = -1
+    }
+    s.cursor.open_token += 1
+}
+
+pub fn FindBrowserSession.close(mut s: FindBrowserSession) {
+    if s.tab_id is .None { return }
+    s.tab_id = .None
+    s.cursor.query = ""
+    s.cursor.match_count = 0
+    s.cursor.match_count_capped = false
+    s.cursor.current_index = -1
+}
+
+pub fn FindBrowserSession.close_if_owner(mut s: FindBrowserSession, tab_id: str) -> bool {
+    if s.tab_id is .Some(current) && current == tab_id {
+        s.close()
+        return true
+    }
+    false
+}
+
+pub fn FindBrowserSession.visible(s: FindBrowserSession, active_tab: Option<str>, active_internal: bool) -> bool {
+    if active_internal { return false }
+    if s.tab_id is .Some(current) && active_tab is .Some(active) { return current == active }
+    false
+}
+
+pub fn FindBrowserSession.set_query(mut s: FindBrowserSession, query: str) {
+    if s.cursor.query == query { return }
+    s.cursor.query = query.clone()
+    s.cursor.match_count = 0
+    s.cursor.current_index = -1
+}
+
+pub fn FindBrowserSession.toggle_match_case(mut s: FindBrowserSession) {
+    s.cursor.case_sensitive = !s.cursor.case_sensitive
+    s.cursor.match_count = 0
+    s.cursor.current_index = -1
+}
+
+/// Apply a host result only when it belongs to the owning tab. Returns true
+/// when cursor state changed; duplicate results are ignored.
+pub fn FindBrowserSession.apply_result(mut s: FindBrowserSession, result: FindBrowserResult) -> bool {
+    if !(s.tab_id is .Some(current) && current == result.tab_id) { return false }
+    let next_index = if result.active_match_ordinal > 0 { result.active_match_ordinal - 1 } else { -1i64 }
+    if s.cursor.match_count == result.matches && s.cursor.current_index == next_index { return false }
+    s.cursor.match_count = result.matches
+    s.cursor.current_index = next_index
+    true
+}

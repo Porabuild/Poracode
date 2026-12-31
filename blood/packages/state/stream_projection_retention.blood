@@ -1,0 +1,28 @@
+namespace state
+
+/// Read up to `limit` UTF-16 code units from the retained stream tail without
+/// materializing the head or its local elision notice.
+pub fn Stream.tail_text(s: Stream, limit: u64) -> str {
+    let tail = s.tail()
+    let total = protocol.utf16_len(tail)
+    if limit >= total { return tail.to_owned() }
+    if limit == 0 { return "" }
+    let start = total - limit
+    let units = start
+    while units <= total {
+        if protocol.byte_offset(tail, units) is .Some(byte) {
+            return tail[byte..tail.len()]
+        }
+        units += 1
+    }
+    ""
+}
+
+/// Rehydrate a stream during item remount or prepend. An item that already
+/// carries its paired local projection keeps it unchanged; fresh host history
+/// receives the hydration head allowance.
+pub fn Stream.hydrate_retained(role: str, data: str, previous: Option<Stream> = .None) -> Stream {
+    let .Some(existing) = previous else { return Stream.hydrate(role, data) }
+    if existing.role == role && existing.materialize() == data { return existing.clone() }
+    Stream.hydrate(role, data)
+}

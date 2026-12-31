@@ -1,0 +1,101 @@
+namespace state
+
+/// Row kinds in the provider/model/crew menu payload.
+@derive(Copy, Eq)
+pub enum ChoiceIndexItemKind {
+    HeaderPlain
+    HeaderCrews
+    HeaderProvider
+    HeaderSub
+    Model
+    Crew
+    NewCrew
+}
+
+/// One menu row. Fields not applicable to a row kind stay at their defaults
+/// (empty strings / `.None` / `false`) so consumers can read one shape.
+pub struct ChoiceIndexItem {
+    pub kind: ChoiceIndexItemKind = .HeaderPlain
+    pub id: str = ""
+    pub label: str = ""
+    pub provider_kind: str = ""
+    pub provider_key: str = ""
+    pub hidden_models_key: str = ""
+    pub provider_label: str = ""
+    pub presentation_mode: str = ""
+    pub runtime_variant: str = ""
+    pub runtime_label: str = ""
+    pub model_id: str = ""
+    pub sub_id: str = ""
+    pub sub_provider_label: Option<str> = .None
+    pub context_description: Option<str> = .None
+    pub price_line: Option<str> = .None
+    pub tooltip_description: Option<str> = .None
+    pub supports_fast: Option<bool> = .None
+    pub show_provider_icon: bool = false
+    pub provider_icon: Option<str> = .None
+    pub family_model_ids: Option<Vec<str>> = .None
+    pub favorite_ref: Option<protocol.ChoiceIndexRef> = .None
+    pub recent_ref: Option<protocol.ChoiceIndexRef> = .None
+    pub is_favorite: bool = false
+    pub crew_id: str = ""
+    pub name: str = ""
+    pub lead_label: str = ""
+    pub lead_kind: str = ""
+    pub helper_kinds: Vec<str> = []
+    pub details: str = ""
+    pub is_current: bool = false
+    pub is_recent: bool = false
+    pub last_used_at: Option<u64> = .None
+    pub meta: str = ""
+}
+
+/// Host-declared provider surface facts for the menu. Capabilities are the
+/// raw remote-v3 capability JSON; label/price/primary facts are host-owned.
+pub struct ChoiceIndexProvider {
+    pub kind: str = ""
+    pub label: str = ""
+    pub icon: Option<str> = .None
+    pub presentation_mode: str = ""
+    pub runtime_variant: str = ""
+    pub grouped_runtime_label: str = ""
+    pub model_picker_key: str = ""
+    pub hidden_models_key: str = ""
+    pub capabilities: str = "{}"
+    pub legacy_terminal_runtime_label: str = ""
+    pub legacy_gui_runtime_variant: str = ""
+    pub show_sub_providers_before_ungrouped: bool = false
+    pub primary_models: Vec<str> = []
+    pub label_rules: protocol.ChoiceIndexLabelRules = protocol.ChoiceIndexLabelRules {}
+}
+
+/// Host manifest rank for a provider base kind; unknown kinds sort last.
+pub struct ChoiceIndexProviderRank {
+    pub kind: str
+    pub rank: u64
+}
+
+/// Explicit hidden-model list persisted for one visibility key. An empty list
+/// means the user unhid all models for that surface.
+pub struct ChoiceIndexHiddenModels {
+    pub key: str
+    pub hidden: Vec<str> = []
+}
+
+/// Input for `choice_index_build_provider_model_items`.
+pub struct ChoiceIndexMenuInput {
+    pub providers: Vec<ChoiceIndexProvider> = []
+    pub search: str = ""
+    pub locked_agent_kind: str = ""
+    pub current_agent_kind: str = ""
+    pub current_provider_key: str = ""
+    pub current_model: str = ""
+    pub favorites: Vec<protocol.ChoiceIndexRef> = []
+    pub favorite_state_refs: Option<Vec<protocol.ChoiceIndexRef>> = .None
+    pub recents: Vec<protocol.ChoiceIndexRef> = []
+    pub recents_limit: u64 = 5
+    pub hidden_models: Vec<ChoiceIndexHiddenModels> = []
+    pub provider_order: Vec<str> = []
+    pub provider_ranks: Vec<ChoiceIndexProviderRank> = []
+    pub description_facts: Vec<protocol.ChoiceIndexDescriptionFact> = []
+}

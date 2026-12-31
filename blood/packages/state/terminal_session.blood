@@ -1,0 +1,57 @@
+namespace state
+
+/// Socket effects have their own bounded queue. Baseline credit must be
+/// returned even while a slower HTTP request is outstanding.
+pub fn Connection.send_frame(mut s: Connection, move data: str) fails { protocol.Rejection } {
+    if s.awaiting_baseline() {fail .Stale}
+    if s.socket == 0 || data.is_empty() || data.len() > 1048576 { fail .Transport }
+    if s.frames.len() >= 1024 || data.len() > 4194304 - s.frame_bytes { fail .Limit }
+    s.frame_bytes += data.len()
+    s.frames.push(protocol.Request {
+        epoch: s.epoch, serial: s.socket, endpoint: s.endpoint.clone(), path: "/ws"
+        operation: "send", method: "SEND", body: move data
+    })
+}
+
+pub fn Connection.request_terminal(mut s: Connection, project_id: str) -> bool {
+    if s.phase != .Live || !s.permits("terminal-start") || s.nonce.is_empty() || s.terminals.len() >= 24 { return false }
+    let location = ""
+    for p in s.workspace.projects {
+        if p.id == project_id { location = p.location.clone(); break }
+    }
+    if location.is_empty() { return false }
+    let shell = "shell-${s.nonce}-${s.epoch}-${s.next_id + 1}"
+    s.start_shell(shell,location,.None,.Some(TerminalTabsSize {cols:120,rows:30}),false)
+}
+
+pub fn Connection.restore_terminals(mut s: Connection) fails { protocol.Rejection } {
+    for i in 0..s.terminals.len() {
+        let id = s.terminals[i].id.clone()
+        s.watch_terminal(id, false)?
+    }
+}
+
+pub fn Connection.terminal_resize(mut s: Connection, id: str, cols: u64, rows: u64) fails { protocol.Rejection } {
+    if !protocol.valid_size(cols, rows) { fail .Limit }
+    s.enqueue("terminal-resize", Command {
+        path: "/api/threads/${protocol.encode_param(id)}/terminal/resize", body: "{\"cols\":$cols,\"rows\":$rows}"
+    })?
+    for pane in mut s.terminals {
+        if pane.id == id { pane.tape.resize(cols, rows); break }
+    }
+}
+
+pub fn Connection.terminal_close(mut s: Connection, id: str) fails { protocol.Rejection } {
+    s.enqueue("terminal-close", Command { path: "/api/threads/${protocol.encode_param(id)}/terminal/close" })?
+}
+
+pub fn Connection.close_received(mut s: Connection, path: str) fails { protocol.Rejection } {
+    for i in 0..s.terminals.len() {
+        let id = s.terminals[i].id.clone()
+        if path != "/api/threads/${protocol.encode_param(id)}/terminal/close" { continue }
+        s.send_frame("{\"type\":\"terminal-unwatch\",\"id\":${std.json.encode(id)}}")?
+        let _ = s.terminals.try_remove(i)
+        if s.active_terminal == id { s.active_terminal = "" }
+        break
+    }
+}

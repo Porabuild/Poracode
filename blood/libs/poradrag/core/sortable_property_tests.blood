@@ -1,0 +1,623 @@
+namespace poradrag
+
+priv fn prop_next(mut state: u64) -> u64 {
+    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (state >> 16) & 0xFFFF_FFFF
+}
+
+priv fn prop_board(seed: u64, group_count: u64, item_count: u64) -> Vec<SortableGroup> {
+    let state = seed
+    let groups: Vec<SortableGroup> = []
+    for gi in 0..group_count {
+        let items: Vec<SortableItem> = []
+        for ii in 0..item_count {
+            let roll = prop_next(mut state)
+            let id = "g${gi}-i${ii}"
+            if roll % 6 == 0 {
+                items.push(SortableItem.locked(id))
+            } else {
+                items.push(SortableItem.new(id))
+            }
+        }
+        let group_id = "group-${gi}"
+        groups.push(SortableGroup { id: group_id, items })
+    }
+    groups
+}
+
+priv fn prop_all_ids(groups: Vec<SortableGroup>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for group in groups {
+        for item in group.items {
+            ids.push(item.id.clone())
+        }
+    }
+    ids
+}
+
+priv fn prop_total(groups: Vec<SortableGroup>) -> u64 {
+    let total = 0u64
+    for group in groups {
+        total += group.items.len()
+    }
+    total
+}
+
+priv fn prop_count_id(groups: Vec<SortableGroup>, id: str) -> u64 {
+    let count = 0u64
+    for group in groups {
+        for item in group.items {
+            if item.id == id { count += 1 }
+        }
+    }
+    count
+}
+
+priv fn prop_plain_board(group_count: u64, item_count: u64) -> Vec<SortableGroup> {
+    let groups: Vec<SortableGroup> = []
+    for gi in 0..group_count {
+        let items: Vec<SortableItem> = []
+        for ii in 0..item_count {
+            items.push(SortableItem.new("p${gi}-${ii}"))
+        }
+        groups.push(SortableGroup { id: "plain-${gi}", items })
+    }
+    groups
+}
+
+priv fn prop_pick_enabled(groups: Vec<SortableGroup>, start: u64) -> Option<str> {
+    let ids = prop_all_ids(groups)
+    if ids.len() == 0 { return .None }
+    let n = ids.len()
+    for step in 0..n {
+        let idx = (start + step) % n
+        if locate_item(groups, ids[idx]) is .Some(loc) {
+            if !groups[loc.group_index].items[loc.item_index].disabled {
+                return .Some(ids[idx].clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn prop_pick_locked(groups: Vec<SortableGroup>, start: u64) -> Option<str> {
+    let ids = prop_all_ids(groups)
+    if ids.len() == 0 { return .None }
+    let n = ids.len()
+    for step in 0..n {
+        let idx = (start + step) % n
+        if locate_item(groups, ids[idx]) is .Some(loc) {
+            if groups[loc.group_index].items[loc.item_index].disabled {
+                return .Some(ids[idx].clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn prop_others_keep_order(
+    before: [SortableItem],
+    after: [SortableItem],
+    moved_id: str,
+) -> bool {
+    let before_ids: Vec<str> = []
+    for item in before {
+        if item.id != moved_id { before_ids.push(item.id.clone()) }
+    }
+    let after_ids: Vec<str> = []
+    for item in after {
+        if item.id != moved_id { after_ids.push(item.id.clone()) }
+    }
+    if before_ids.len() != after_ids.len() { return false }
+    for i in 0..before_ids.len() {
+        if before_ids[i] != after_ids[i] { return false }
+    }
+    true
+}
+
+priv fn prop_check_outcome(
+    before: Vec<SortableGroup>,
+    source_id: str,
+    outcome: ReorderOutcome,
+) -> bool {
+    if validate_groups(outcome.groups).is_err() { return false }
+    if before.len() != outcome.groups.len() { return false }
+    if prop_total(before) != prop_total(outcome.groups) { return false }
+    let before_ids = prop_all_ids(before)
+    let after_ids = prop_all_ids(outcome.groups)
+    if before_ids.len() != after_ids.len() { return false }
+    for i in 0..before_ids.len() {
+        if prop_count_id(outcome.groups, before_ids[i]) != 1 { return false }
+    }
+    for gi in 0..before.len() {
+        if before[gi].id != outcome.groups[gi].id { return false }
+        if !prop_others_keep_order(
+            before[gi].items.view_of(),
+            outcome.groups[gi].items.view_of(),
+            source_id,
+        ) {
+            return false
+        }
+    }
+    if !outcome.moved { return outcome.groups == before }
+    if locate_item(outcome.groups, source_id) is .Some(loc) {
+        if outcome.groups[loc.group_index].id != outcome.to_group { return false }
+        if loc.item_index != outcome.to_index { return false }
+        true
+    } else {
+        false
+    }
+}
+
+priv fn prop_ok_outcome(result: Result<ReorderOutcome, ReorderError>) -> ReorderOutcome {
+    match result {
+        .Ok(value) => value.clone(),
+        .Err(_) => {
+            assert false
+            ReorderOutcome {}
+        }
+    }
+}
+
+priv fn prop_ok_keyboard(result: Result<KeyboardMove, ReorderError>) -> KeyboardMove {
+    match result {
+        .Ok(value) => value.clone(),
+        .Err(_) => {
+            assert false
+            KeyboardMove { intent: MoveIntent.none(), wrapped: false }
+        }
+    }
+}
+
+priv fn prop_error_is(result: Result<ReorderOutcome, ReorderError>, expected: ReorderError) -> bool {
+    match result {
+        .Err(error) => error == expected,
+        .Ok(_) => false,
+    }
+}
+
+priv fn prop_is_reorder_error(error: DragError) -> bool {
+    match error {
+        .Reorder(_) => true,
+        _ => false,
+    }
+}
+
+priv fn prop_first_enabled_index(items: [SortableItem]) -> Option<u64> {
+    for i in 0..items.len() {
+        if !items[i].disabled { return .Some(i) }
+    }
+    .None
+}
+
+priv fn prop_random_intent(
+    board: Vec<SortableGroup>,
+    source: str,
+    kind_roll: u64,
+    target_roll: u64,
+    extra_roll: u64,
+) -> MoveIntent {
+    let ids = prop_all_ids(board)
+    let kind = kind_roll % 4
+    if kind == 0 { return MoveIntent.none() }
+    if ids.len() == 0 { return MoveIntent.none() }
+    if kind == 1 {
+        let target = ids[target_roll % ids.len()].clone()
+        let placement: Placement = if extra_roll % 2 == 0 { .Before } else { .After }
+        return MoveIntent.item(target, placement)
+    }
+    if kind == 2 {
+        if locate_item(board, source) is .Some(found) {
+            let count = board[found.group_index].items.len()
+            return MoveIntent.at_index(target_roll % (count + 1))
+        }
+        return MoveIntent.at_index(0)
+    }
+    let group_id = board[target_roll % board.len()].id.clone()
+    MoveIntent.end_of(group_id)
+}
+
+test "property: moves preserve item multiset group identity and untouched relative order" {
+    let state = 0xC0FFEEu64
+    let iterations = 96u64
+    let step = 0u64
+    let verified = 0u64
+    while step < iterations {
+        let seed = prop_next(mut state)
+        let group_count = 1 + prop_next(mut state) % 3
+        let item_count = 1 + prop_next(mut state) % 4
+        let board = prop_board(seed, group_count, item_count)
+        let ids = prop_all_ids(board)
+        let source_index = prop_next(mut state) % ids.len()
+        let source = ids[source_index].clone()
+        let intent_roll = prop_next(mut state) % 4
+        let target_roll = prop_next(mut state)
+        let extra_roll = prop_next(mut state)
+        let allow_cross = extra_roll % 2 == 0
+        let intent = prop_random_intent(board, source, intent_roll, target_roll, extra_roll)
+        let rules = ReorderRules { allow_cross_group: allow_cross }
+        match apply_move(board, source, intent, rules) {
+            .Ok(outcome) => {
+                assert prop_check_outcome(board, source, outcome)
+                if outcome.moved { verified += 1 }
+            }
+            .Err(error) => {
+                if locate_item(board, source) is .Some(found) {
+                    if board[found.group_index].items[found.item_index].disabled {
+                        assert error == .DisabledItem
+                    } else {
+                        assert error != .DuplicateId
+                        assert error != .MissingSource
+                        assert error != .MissingTarget
+                    }
+                } else {
+                    assert false
+                }
+            }
+        }
+        step += 1
+    }
+    assert verified > 0
+}
+
+test "property: declared no-op moves leave every board equal" {
+    let state = 0xBADCAFEu64
+    let iterations = 64u64
+    let checks = 0u64
+    let step = 0u64
+    while step < iterations {
+        let seed = prop_next(mut state)
+        let group_count = 1 + prop_next(mut state) % 3
+        let item_count = 1 + prop_next(mut state) % 4
+        let start = prop_next(mut state)
+        let board = prop_board(seed, group_count, item_count)
+        if prop_pick_enabled(board, start) is .Some(source) {
+            if locate_item(board, source) is .Some(found) {
+                let group_index = found.group_index
+                let index = found.item_index
+                let items = board[group_index].items.view_of()
+                let group_id = board[group_index].id.clone()
+                let none_outcome = prop_ok_outcome(apply_move(
+                    board,
+                    source,
+                    MoveIntent.none(),
+                    ReorderRules {},
+                ))
+                assert !none_outcome.moved && none_outcome.groups == board
+                assert none_outcome.from_index == index && none_outcome.to_index == index
+                let self_outcome = prop_ok_outcome(apply_move(
+                    board,
+                    source,
+                    MoveIntent.item(source, .After),
+                    ReorderRules {},
+                ))
+                assert !self_outcome.moved && self_outcome.groups == board
+                let index_outcome = prop_ok_outcome(apply_move(
+                    board,
+                    source,
+                    MoveIntent.at_index(index),
+                    ReorderRules {},
+                ))
+                assert !index_outcome.moved && index_outcome.groups == board
+                assert index_outcome.to_index == index
+                if index + 1 < items.len() && !items[index + 1].disabled {
+                    let next_id = items[index + 1].id.clone()
+                    let next_outcome = prop_ok_outcome(apply_move(
+                        board,
+                        source,
+                        MoveIntent.item(next_id, .Before),
+                        ReorderRules {},
+                    ))
+                    assert !next_outcome.moved && next_outcome.groups == board
+                }
+                if index > 0 && !items[index - 1].disabled {
+                    let prev_id = items[index - 1].id.clone()
+                    let prev_outcome = prop_ok_outcome(apply_move(
+                        board,
+                        source,
+                        MoveIntent.item(prev_id, .After),
+                        ReorderRules {},
+                    ))
+                    assert !prev_outcome.moved && prev_outcome.groups == board
+                }
+                if index + 1 == items.len() {
+                    let end_outcome = prop_ok_outcome(apply_move(
+                        board,
+                        source,
+                        MoveIntent.end_of(group_id),
+                        ReorderRules {},
+                    ))
+                    assert !end_outcome.moved && end_outcome.groups == board
+                    assert end_outcome.to_index == index
+                }
+                checks += 1
+            } else {
+                assert false
+                return
+            }
+        }
+        step += 1
+    }
+    assert checks > 0
+}
+
+test "property: keyboard displacement is deterministic wraps safely and keeps invariants" {
+    let state = 0x1234_5678u64
+    let iterations = 64u64
+    let end_count = 0u64
+    let step = 0u64
+    while step < iterations {
+        let seed = prop_next(mut state)
+        let group_count = 1 + prop_next(mut state) % 3
+        let item_count = 1 + prop_next(mut state) % 4
+        let start = prop_next(mut state)
+        let axis_roll = prop_next(mut state)
+        let wrap_roll = prop_next(mut state)
+        let key_roll = prop_next(mut state) % 7
+        let board = prop_board(seed, group_count, item_count)
+        if prop_pick_enabled(board, start) is .Some(source) {
+            if locate_item(board, source) is .Some(found) {
+                let group_index = found.group_index
+                let items = board[group_index].items.view_of()
+                let axis: Axis = if axis_roll % 2 == 0 { .Vertical } else { .Horizontal }
+                let wrap = wrap_roll % 2 == 0
+                let policy = KeyboardPolicy { axis, wrap }
+                let key: NavKey = if key_roll == 0 {
+                    .Up
+                } else if key_roll == 1 {
+                    .Down
+                } else if key_roll == 2 {
+                    .Left
+                } else if key_roll == 3 {
+                    .Right
+                } else if key_roll == 4 {
+                    .Home
+                } else if key_roll == 5 {
+                    .End
+                } else {
+                    .Other
+                }
+                let first = prop_ok_keyboard(keyboard_displace(board, source, key, policy))
+                let second = prop_ok_keyboard(keyboard_displace(board, source, key, policy))
+                assert first == second
+                if first.wrapped { assert wrap && first.intent.kind == .Item }
+                let outcome = prop_ok_outcome(apply_move(
+                    board,
+                    source,
+                    first.intent,
+                    ReorderRules {},
+                ))
+                assert prop_check_outcome(board, source, outcome)
+                if !outcome.moved { assert outcome.groups == board }
+                if key == .End {
+                    if locate_item(outcome.groups, source) is .Some(final_loc) {
+                        let group_len = outcome.groups[final_loc.group_index].items.len()
+                        assert final_loc.item_index + 1 == group_len
+                    } else {
+                        assert false
+                    }
+                    assert outcome.to_group == board[group_index].id
+                    end_count += 1
+                }
+                if key == .Home {
+                    if prop_first_enabled_index(items) is .Some(first_enabled) {
+                        assert outcome.to_index == first_enabled
+                    } else {
+                        assert false
+                    }
+                }
+            } else {
+                assert false
+                return
+            }
+        }
+        step += 1
+    }
+    assert end_count > 0
+    let wrap_state = 0x0F1E_2D3Cu64
+    let wrap_iterations = 24u64
+    let wrap_hits = 0u64
+    let wrap_step = 0u64
+    while wrap_step < wrap_iterations {
+        let group_count = 1 + prop_next(mut wrap_state) % 3
+        let item_count = 2 + prop_next(mut wrap_state) % 4
+        let group_roll = prop_next(mut wrap_state)
+        let axis_roll = prop_next(mut wrap_state)
+        let direction_roll = prop_next(mut wrap_state)
+        let board = prop_plain_board(group_count, item_count)
+        let group_index = group_roll % group_count
+        let backward = direction_roll % 2 == 0
+        let axis: Axis = if axis_roll % 2 == 0 { .Vertical } else { .Horizontal }
+        let key: NavKey = if axis == .Vertical {
+            if backward { .Up } else { .Down }
+        } else {
+            if backward { .Left } else { .Right }
+        }
+        let items = board[group_index].items.view_of()
+        let source = if backward { items[0].id.clone() } else { items[item_count - 1].id.clone() }
+        let policy = KeyboardPolicy { axis, wrap: true }
+        let moved = prop_ok_keyboard(keyboard_displace(board, source, key, policy))
+        assert moved.wrapped
+        let outcome = prop_ok_outcome(apply_move(board, source, moved.intent, ReorderRules {}))
+        assert prop_check_outcome(board, source, outcome)
+        assert outcome.moved
+        assert outcome.to_group == board[group_index].id
+        if backward {
+            assert outcome.to_index == item_count - 1
+        } else {
+            assert outcome.to_index == 0
+        }
+        wrap_hits += 1
+        wrap_step += 1
+    }
+    assert wrap_hits == wrap_iterations
+}
+
+test "property: stale generations reject and cancel restores baseline after previews" {
+    let state = 0xFEEDF00Du64
+    let iterations = 48u64
+    let restored_count = 0u64
+    let stale_count = 0u64
+    let step = 0u64
+    while step < iterations {
+        let seed = prop_next(mut state)
+        let group_count = 1 + prop_next(mut state) % 3
+        let item_count = 1 + prop_next(mut state) % 4
+        let start = prop_next(mut state)
+        let generation = prop_next(mut state) % 100
+        let board = prop_board(seed, group_count, item_count)
+        if prop_pick_enabled(board, start) is .Some(source) {
+            let session = DragSession.new(generation, source, board)
+            let previews = 1 + prop_next(mut state) % 3
+            let p = 0u64
+            while p < previews {
+                let kind_roll = prop_next(mut state)
+                let target_roll = prop_next(mut state)
+                let extra_roll = prop_next(mut state)
+                let intent = prop_random_intent(board, source, kind_roll, target_roll, extra_roll)
+                let preview = session.preview(
+                    generation,
+                    intent,
+                    ReorderRules { allow_cross_group: true },
+                )
+                if preview is .Ok(outcome) {
+                    assert prop_check_outcome(board, source, outcome)
+                } else if preview is .Err(error) {
+                    assert prop_is_reorder_error(error)
+                }
+                p += 1
+            }
+            let stale_generation = generation + 1
+            let stale_preview = session.preview(
+                stale_generation,
+                MoveIntent.none(),
+                ReorderRules {},
+            )
+            if stale_preview is .Err(error) {
+                assert error == .StaleGeneration
+                stale_count += 1
+            } else {
+                assert false
+            }
+            let stale_confirm = session.confirm(
+                stale_generation,
+                MoveIntent.none(),
+                ReorderRules {},
+            )
+            if stale_confirm is .Err(error) {
+                assert error == .StaleGeneration
+            } else {
+                assert false
+            }
+            let stale_cancel = session.cancel(stale_generation)
+            if stale_cancel is .Err(error) {
+                assert error == .StaleGeneration
+            } else {
+                assert false
+            }
+            let canceled = session.cancel(generation)
+            if canceled is .Ok(restored) {
+                assert restored == board
+                restored_count += 1
+            } else {
+                assert false
+            }
+            let after_cancel = session.confirm(generation, MoveIntent.none(), ReorderRules {})
+            if after_cancel is .Err(error) {
+                assert error == .Canceled
+            } else {
+                assert false
+            }
+            let second_session = DragSession.new(generation, source, board)
+            let kind_roll = prop_next(mut state)
+            let target_roll = prop_next(mut state)
+            let extra_roll = prop_next(mut state)
+            let intent = prop_random_intent(board, source, kind_roll, target_roll, extra_roll)
+            let confirmed = second_session.confirm(
+                generation,
+                intent,
+                ReorderRules { allow_cross_group: true },
+            )
+            if confirmed is .Ok(outcome) {
+                assert prop_check_outcome(board, source, outcome)
+            } else if confirmed is .Err(error) {
+                assert prop_is_reorder_error(error)
+            }
+        }
+        step += 1
+    }
+    assert restored_count > 0
+    assert stale_count > 0
+}
+
+test "property: duplicate missing and disabled items are rejected deterministically" {
+    let state = 0xA5A5_5A5Au64
+    let iterations = 32u64
+    let duplicate_count = 0u64
+    let missing_count = 0u64
+    let disabled_count = 0u64
+    let step = 0u64
+    while step < iterations {
+        let seed = prop_next(mut state)
+        let group_count = 1 + prop_next(mut state) % 3
+        let item_count = 1 + prop_next(mut state) % 4
+        let start = prop_next(mut state)
+        let board = prop_board(seed, group_count, item_count)
+        let ids = prop_all_ids(board)
+        let copy = board.clone()
+        let last = copy.len() - 1
+        copy[last].items.push(SortableItem.new(ids[0]))
+        let duplicate = apply_move(copy, ids[0], MoveIntent.none(), ReorderRules {})
+        assert prop_error_is(duplicate, .DuplicateId)
+        duplicate_count += 1
+        let missing_source = apply_move(board, "absent-id", MoveIntent.none(), ReorderRules {})
+        assert prop_error_is(missing_source, .MissingSource)
+        missing_count += 1
+        if prop_pick_enabled(board, start) is .Some(source) {
+            let missing_target = apply_move(
+                board,
+                source,
+                MoveIntent.item("absent-target", .After),
+                ReorderRules {},
+            )
+            assert prop_error_is(missing_target, .MissingTarget)
+            if prop_pick_locked(board, start) is .Some(locked_id) {
+                let locked_source = apply_move(
+                    board,
+                    locked_id,
+                    MoveIntent.end_of(board[0].id),
+                    ReorderRules {},
+                )
+                assert prop_error_is(locked_source, .DisabledItem)
+                let locked_target = apply_move(
+                    board,
+                    source,
+                    MoveIntent.item(locked_id, .Before),
+                    ReorderRules { allow_cross_group: true },
+                )
+                assert prop_error_is(locked_target, .DisabledItem)
+                let locked_index = locate_item(board, locked_id)
+                if locked_index is .Some(loc) {
+                    let source_index = locate_item(board, source)
+                    if source_index is .Some(source_loc) {
+                        if loc.group_index == source_loc.group_index &&
+                            loc.item_index != source_loc.item_index {
+                            let by_index = apply_move(
+                                board,
+                                source,
+                                MoveIntent.at_index(loc.item_index),
+                                ReorderRules {},
+                            )
+                            assert prop_error_is(by_index, .DisabledItem)
+                        }
+                    }
+                }
+                disabled_count += 1
+            }
+        }
+        step += 1
+    }
+    assert duplicate_count == iterations
+    assert missing_count == iterations
+    assert disabled_count > 0
+}

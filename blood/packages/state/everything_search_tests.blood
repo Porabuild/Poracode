@@ -1,0 +1,95 @@
+/// 1:1 behavioral parity tests for:
+/// - `src/renderer/commands/everythingSearch.test.ts` (7/7)
+/// - `src/renderer/commands/searchNavigation.test.ts` (3/3)
+namespace state
+
+// everythingSearch.test.ts (1-7)
+test "matches thread and project/worktree metadata with AND semantics" {
+    let threads: Vec<SearchThreadEntry> = [
+        SearchThreadEntry { id: "t1", title: "Fix auth", project_id: "p1", project_name: "Web", worktree_branch: "feat/oauth" },
+        SearchThreadEntry { id: "t2", title: "Fix auth", project_id: "p1", project_name: "Web", worktree_branch: "main" }
+    ]
+    let hits = filter_threads_for_search(threads, ["p1"], "auth oauth")
+    assert hits.len() == 1 && hits[0].id == "t1"
+}
+
+test "excludes archived threads and keeps starred threads ahead of newer threads" {
+    let threads: Vec<SearchThreadEntry> = [
+        SearchThreadEntry { id: "t-arch", title: "Deploy", project_id: "p1", archived: true, updated_at_ms: 500 },
+        SearchThreadEntry { id: "t-new", title: "Deploy", project_id: "p1", starred: false, updated_at_ms: 400 },
+        SearchThreadEntry { id: "t-star", title: "Deploy", project_id: "p1", starred: true, updated_at_ms: 100 }
+    ]
+    let hits = filter_threads_for_search(threads, ["p1"], "deploy")
+    assert hits.len() == 2 && hits[0].id == "t-star" && hits[1].id == "t-new"
+}
+
+test "prefers relevant titles to starred metadata matches and supports abbreviations" {
+    let threads: Vec<SearchThreadEntry> = [
+        SearchThreadEntry { id: "t-meta", title: "Unrelated", project_id: "p1", project_name: "Release", starred: true, updated_at_ms: 900 },
+        SearchThreadEntry { id: "t-title", title: "Release", project_id: "p1", project_name: "App", starred: false, updated_at_ms: 100 },
+        SearchThreadEntry { id: "t-abbr", title: "Quick Composer Overlay", project_id: "p1", project_name: "App" }
+    ]
+    let rel = filter_threads_for_search(threads.clone(), ["p1"], "release")
+    assert rel.len() == 2 && rel[0].id == "t-title"
+    let abbr = filter_threads_for_search(threads, ["p1"], "qco")
+    assert abbr.len() == 1 && abbr[0].id == "t-abbr"
+}
+
+test "excludes threads whose project was removed" {
+    let threads: Vec<SearchThreadEntry> = [
+        SearchThreadEntry { id: "t-live", title: "Alpha", project_id: "p1" },
+        SearchThreadEntry { id: "t-gone", title: "Alpha", project_id: "p-removed" }
+    ]
+    let hits = filter_threads_for_search(threads, ["p1"], "alpha")
+    assert hits.len() == 1 && hits[0].id == "t-live"
+}
+
+test "keeps project actions out of command results and actions out of command results" {
+    let cmds: Vec<SearchCommandEntry> = [
+        SearchCommandEntry { id: "settings.open", title: "Build Settings" },
+        SearchCommandEntry { id: "script.build.run", title: "Build App" }
+    ]
+    let only_cmds = filter_commands_for_search(cmds, "build", false)
+    let only_acts = filter_commands_for_search(cmds, "build", true)
+    assert only_cmds.len() == 1 && only_cmds[0].id == "settings.open"
+    assert only_acts.len() == 1 && only_acts[0].id == "script.build.run"
+}
+
+test "matches every query term across command metadata and hides non-runnable results" {
+    let cmds: Vec<SearchCommandEntry> = [
+        SearchCommandEntry { id: "theme.dark", title: "Dark Theme", group: "Appearance", keywords: ["night"], runnable: true },
+        SearchCommandEntry { id: "theme.disabled", title: "Dark Theme", group: "Appearance", keywords: ["night"], runnable: false },
+        SearchCommandEntry { id: "theme.hidden", title: "Dark Theme", show_in_palette: false, runnable: true }
+    ]
+    let hits = filter_commands_for_search(cmds, "appearance night", false)
+    assert hits.len() == 1 && hits[0].id == "theme.dark"
+}
+
+test "ranks command titles ahead of keywords while retaining literal matches" {
+    let cmds: Vec<SearchCommandEntry> = [
+        SearchCommandEntry { id: "other.cmd", title: "Palette", keywords: ["settings"] },
+        SearchCommandEntry { id: "settings.open", title: "Settings" }
+    ]
+    let hits = filter_commands_for_search(cmds, "settings", false)
+    assert hits.len() == 2 && hits[0].id == "settings.open" && hits[1].id == "other.cmd"
+}
+
+// searchNavigation.test.ts (1-3)
+test "reveals a thread over Settings/editor while retaining unsaved buffers and docked panels" {
+    let r = SearchOverlayReveal { settings_open: true, editor_overlay_visible: true, git_overlay_open: true }
+    reveal_search_destination(mut r, .Thread)
+    assert !r.settings_open && !r.editor_overlay_visible && !r.git_overlay_open
+    assert r.unsaved_buffers_kept && r.docked_panels_kept
+}
+
+test "dismisses Settings for a file destination without hiding the file editor" {
+    let r = SearchOverlayReveal { settings_open: true, project_settings_open: true, editor_overlay_visible: true }
+    reveal_search_destination(mut r, .File)
+    assert !r.settings_open && !r.project_settings_open && r.editor_overlay_visible
+}
+
+test "reveals a setting over the editor and maximized browser without closing docked panels" {
+    let r = SearchOverlayReveal { editor_overlay_visible: true, browser_overlay_open: true }
+    reveal_search_destination(mut r, .Setting)
+    assert r.settings_open && !r.editor_overlay_visible && !r.browser_overlay_open && r.docked_panels_kept
+}

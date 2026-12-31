@@ -1,0 +1,242 @@
+namespace ui_app
+
+priv fn tt_now_ms(s: Model) -> u64 {
+    if s.connection.wall_ms > 0 { s.connection.wall_ms.to_u64() } else { s.connection.clock() }
+}
+
+priv fn tt_source_host(c: state.Connection, managed: bool, remote_session: bool, tt: ThreadTransferUi) -> state.ThreadTransferHostView {
+    let kind = if !tt.source_host_kind.is_empty() { tt.source_host_kind.clone() }
+        else if managed && !remote_session { "managed" } else { "paired" }
+    state.ThreadTransferHostView {
+        key: tt.source_host_key.clone(), kind: move kind, host_id: c.host_id.clone(),
+        desktop_id: tt_desktop_id(c), label: tt_conn_label(c), online: c.phase == .Live,
+        capability: tt_host_capability(c)
+    }
+}
+
+priv fn tt_target_host(target: state.Connection, picked: Option<state.ThreadTransferResolvedTarget>) -> state.ThreadTransferHostView {
+    let key = if picked is .Some(res) { res.target.key.clone() } else { "" }
+    let kind = if picked is .Some(res) && !res.member.host_kind.is_empty() { res.member.host_kind.clone() } else { "paired" }
+    let label = if picked is .Some(res) && !res.target.label.is_empty() { res.target.label.clone() } else { tt_conn_label(target) }
+    state.ThreadTransferHostView {
+        key: move key, kind: move kind, host_id: target.host_id.clone(),
+        desktop_id: tt_desktop_id(target), label: move label, online: target.phase == .Live,
+        capability: tt_host_capability(target)
+    }
+}
+
+fn Model.thread_transfer_targets_for(s: Model, project_id: str) -> Vec<state.ThreadTransferResolvedTarget> {
+    let tt = s.thread_transfer.view()
+    if tt.members.is_empty() { return [] }
+    if !tt.source_project_id.is_empty() && tt.source_project_id != project_id { return [] }
+    let known = tt.source_host_known && !s.connection.host_id.is_empty()
+    state.thread_transfer_resolved_targets(known, tt.source_host_key, tt.members)
+}
+
+priv fn tt_resolved(tt: ThreadTransferUi, source: state.Connection) -> Vec<state.ThreadTransferResolvedTarget> {
+    if tt.members.is_empty() { return [] }
+    let known = tt.source_host_known && !source.host_id.is_empty()
+    state.thread_transfer_resolved_targets(known, tt.source_host_key, tt.members)
+}
+
+priv fn tt_restore_from(
+    mut tt: ThreadTransferUi,
+    resolved: Vec<state.ThreadTransferResolvedTarget>,
+) -> Option<state.ThreadTransferResolvedTarget> {
+    let picked = tt.chooser.restore(resolved, tt.runtime_statuses)
+    if picked is .Some(res) {
+        tt.destination_project_id = res.member.id.clone()
+        tt.target_project_id = res.target.host_project_id.clone()
+        tt.target_label = res.target.label.clone()
+    } else {
+        tt.destination_project_id = ""; tt.target_project_id = ""; tt.target_label = ""
+    }
+    move picked
+}
+
+priv fn tt_restore_selection(mut tt: ThreadTransferUi, source: state.Connection) -> Option<state.ThreadTransferResolvedTarget> {
+    tt_restore_from(mut tt, tt_resolved(tt, source))
+}
+
+priv fn tt_validate_destination(mut tt: ThreadTransferUi, source: state.Connection) -> Option<state.ThreadTransferResolvedTarget> {
+    let resolved = tt_resolved(tt, source)
+    let .Some(selected) = tt_restore_from(mut tt, resolved) else {
+        tt.error_message = state.THREAD_TRANSFER_MSG_CHOOSE_ONLINE.clone(); return .None
+    }
+    let dest_error = state.thread_transfer_app_destination_error(resolved, selected.member.id)
+    if !dest_error.is_empty() || !tt_target_online(selected, tt.runtime_statuses) {
+        tt.error_message = if dest_error.is_empty() { state.THREAD_TRANSFER_MSG_CHOOSE_ONLINE.clone() } else { move dest_error }
+        return .None
+    }
+    .Some(move selected)
+}
+
+priv fn tt_clear_non_broker_ids(mut tt: ThreadTransferUi) {
+    if !tt.broker_ids { tt.transfer_id = ""; tt.target_thread_id = "" }
+}
+
+priv fn tt_clear_feedback(mut tt: ThreadTransferUi) {
+    tt.selected_agent_kind = ""; tt.selected_agent_config = ""
+    tt.precheck_error = ""; tt.error_message = ""; tt.status_message = ""
+}
+
+priv fn tt_reset_preview_selection(mut tt: ThreadTransferUi, mut source: state.Connection) {
+    tt_cancel_preview_and_recovery(mut tt, mut source)
+    tt_clear_feedback(mut tt)
+    tt_clear_non_broker_ids(mut tt)
+}
+
+priv fn tt_release_lock(mut tt: ThreadTransferUi) {
+    if !tt.moved_lock_thread.is_empty() { tt.locks.finish(tt.moved_lock_thread); tt.moved_lock_thread = "" }
+}
+
+priv fn tt_cancel_upload(mut tt: ThreadTransferUi, mut target: state.Connection) {
+    if tt.upload is .Some(ticket) { ticket.cancel(mut tt.move_state, mut target); tt.upload = .None }
+    tt.upload_bytes.clear()
+}
+
+priv fn tt_start_preview_inner(mut tt: ThreadTransferUi, mut source: state.Connection, managed: bool, remote_session: bool, retry: bool) {
+    tt.source_host = tt_source_host(source, managed, remote_session, tt)
+    if !state.thread_transfer_app_source_owned(tt.source_host.kind) {
+        tt.error_message = state.THREAD_TRANSFER_MSG_THREAD_NOT_OWNED.clone(); return
+    }
+    let .Some(selected) = tt_validate_destination(mut tt, source) else { return }
+    let attempt = if retry { tt.chooser.preview_retry() } else { tt.chooser.preview_begin(selected.member.id) }
+    if attempt == 0 { tt.error_message = state.THREAD_TRANSFER_MSG_CHOOSE_ONLINE.clone(); return }
+    tt_clear_feedback(mut tt)
+    tt.status_message = "Checking destination…"
+    let .Some(target) = std.mem.replace(mut tt.target_connection, .None) else {
+        let _ = tt.chooser.preview_fail(selected.member.id, attempt, state.THREAD_TRANSFER_MSG_UNAVAILABLE)
+        tt.error_message = state.THREAD_TRANSFER_MSG_UNAVAILABLE.clone(); tt.status_message = ""; return
+    }
+    tt.target_host = tt_target_host(target, .Some(selected.clone()))
+    let thread_ref = state.ThreadTransferThreadRef {
+        host_id: tt.source_thread_id.clone(), store_id: tt.store_thread_id.clone(),
+        agent_kind: tt.source_agent_kind.clone(), model: tt.source_model.clone()
+    }
+    if !tt.preview.begin(mut source, mut target, tt.source_host, tt.target_host, thread_ref, selected.target.host_project_id) {
+        let reason = tt.preview.error.clone()
+        let _ = tt.chooser.preview_fail(selected.member.id, attempt, reason)
+        tt.error_message = move reason; tt.status_message = ""
+    }
+    tt.target_connection = .Some(move target)
+}
+
+priv fn tt_advance_preview(mut tt: ThreadTransferUi, mut source: state.Connection, mut target: state.Connection) {
+    if tt.preview.idle() { return }
+    let before = tt.preview.stage
+    tt.preview.update(mut source, mut target)
+    if before == tt.preview.stage { return }
+    if tt.preview.stage == .Ready {
+        let .Some(result) = tt.preview.result.clone() else { return }
+        let dest = tt.destination_project_id.clone()
+        let attempt = tt.chooser.preview_attempt
+        if tt.chooser.preview_complete(dest, attempt, result) {
+            if tt.selected_agent_kind.is_empty() && !result.agents.is_empty() {
+                tt.selected_agent_kind = result.agents[0].kind.clone()
+                tt.selected_agent_config = tt_default_agent_config(result.agents[0], tt.source_model)
+            }
+            tt.status_message = ""
+            tt.error_message = ""
+        }
+    } else if tt.preview.stage == .Failed {
+        let dest = tt.destination_project_id.clone()
+        let attempt = tt.chooser.preview_attempt
+        let err = tt.preview.error.clone()
+        if tt.chooser.preview_fail(dest, attempt, err) {
+            tt.error_message = move err
+            tt.status_message = ""
+        }
+    }
+}
+
+priv fn tt_consume_commands(mut tt: ThreadTransferUi, source: state.Connection, mut target: state.Connection) -> bool {
+    let reenter = false
+    while tt.move_state.take_command() is .Some(cmd) {
+        match cmd.kind {
+            .UploadChunk => {
+                let lease = tt.next_lease
+                tt.next_lease = if lease == std.u32.MAX { 1u32 } else { lease + 1u32 }
+                tt.upload_bytes = cmd.data.clone()
+                if tt.move_state.issue_upload(source, mut target, cmd, lease) is .Some(issued) {
+                    tt.upload = .Some(issued)
+                } else {
+                    tt.upload_bytes.clear()
+                    let _ = tt.move_state.note_upload_result(cmd.id, false, 0, state.THREAD_TRANSFER_MSG_UNAVAILABLE)
+                    reenter = true
+                }
+            }
+            .AdoptThread => {
+                tt.adopted_thread_id = cmd.thread_id.clone()
+                tt.adopted_project_id = tt.target_project_id.clone()
+                tt.adopted_raw = cmd.raw.clone()
+                if tt.move_state.note_adopted(cmd.id, cmd.thread_id) { reenter = true }
+            }
+            .ArchiveSource => {
+                if state.thread_transfer_authority_live(tt.move_state.source_authority, source) {
+                    tt.pending_archive_thread = cmd.thread_id.clone()
+                }
+            }
+            .OpenThread => { tt.pending_open_thread = cmd.thread_id.clone() }
+            .SubmitPrompt => {
+                tt.pending_submit_prompt = cmd.prompt.clone()
+                tt.pending_submit_auto = cmd.automatic_prompt
+                tt.pending_continue_cmd = cmd.id
+            }
+            .FocusComposer => { tt.pending_focus_thread = cmd.thread_id.clone() }
+        }
+    }
+    reenter
+}
+
+priv fn tt_advance_move(mut tt: ThreadTransferUi, mut source: state.Connection, mut target: state.Connection, cat: state.Catalog, now_ms: u64) {
+    if tt.upload is .Some(ticket) && ticket.poll(mut tt.move_state, source, mut target) {
+        tt.upload = .None; tt.upload_bytes.clear()
+    }
+    if tt.move_state.busy() {
+        tt.move_state.step(mut source, mut target, now_ms)
+        if tt_consume_commands(mut tt, source, mut target) && tt.move_state.busy() {
+            tt.move_state.step(mut source, mut target, now_ms)
+            let _ = tt_consume_commands(mut tt, source, mut target)
+        }
+    }
+    let progress = tt.move_state.take_progress()
+    if !progress.is_empty() {
+        tt.status_message = tt_progress_label(cat, progress[progress.len() - 1].phase, tt.target_label)
+        tt.last_progress = move progress
+    }
+    if tt.move_state.stage == .Done {
+        tt_cancel_upload(mut tt, mut target)
+        if tt.move_state.outcome is .Some(outcome) {
+            tt.last_result = .Some(state.thread_transfer_app_move_result(outcome, tt.destination_project_id, tt.target_thread_id))
+        }
+        tt_clear_non_broker_ids(mut tt); tt_release_lock(mut tt)
+        tt.status_message = "Move complete."; tt.error_message = ""
+    } else if tt.move_state.stage == .Failed {
+        tt_cancel_upload(mut tt, mut target)
+        tt_clear_non_broker_ids(mut tt); tt_release_lock(mut tt)
+        tt.error_message = tt.move_state.error.clone(); tt.status_message = ""
+    }
+}
+
+priv fn tt_advance_recovery(mut tt: ThreadTransferUi, mut target: state.Connection) {
+    if tt.recovery.stage != .Reading { return }
+    tt.recovery.update(mut target)
+    if tt.recovery.stage == .Ready {
+        if tt.recovery.admitted(mut target) {
+            tt.last_result = state.thread_transfer_app_recovery_result(tt.recovery)
+            tt.status_message = "Recovered transferred thread."; tt.error_message = ""
+        } else { tt.error_message = tt.recovery.error.clone(); tt.status_message = "" }
+    } else if tt.recovery.stage == .Failed {
+        tt.error_message = tt.recovery.error.clone(); tt.status_message = ""
+    }
+}
+
+priv fn tt_clear_pending_outputs(mut tt: ThreadTransferUi) {
+    tt.last_result = .None
+    tt.adopted_thread_id = ""; tt.adopted_project_id = ""; tt.adopted_raw = ""
+    tt.pending_open_thread = ""; tt.pending_archive_thread = ""
+    tt.pending_submit_prompt = ""; tt.pending_submit_auto = false; tt.pending_continue_cmd = 0
+    tt.pending_focus_thread = ""
+}
+

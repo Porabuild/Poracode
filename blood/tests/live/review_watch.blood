@@ -1,0 +1,46 @@
+namespace live
+
+priv fn watch_call(mut c:state.Connection,mut ws:transport_native.Socket,name:str,cmd:state.Command) -> str
+    needs {transport_native.Network,std.sys.Clock}
+    fails {Check,protocol.Rejection,transport_native.Failure,std.Malformed} {
+    let token=c.request_json(name,cmd)?
+    flush(mut c,mut ws)?
+    let .Some(reply)=c.receipt(token) else {fail Check {step:"$name receipt"}}
+    if !reply.ok() {fail Check {step:"$name ${reply.code} ${reply.error}"}}
+    reply.data.clone()
+}
+
+/// The disposable repository has no forge remote. A disabled watch is a
+/// local owner record and cannot start a background helper or merge a PR.
+priv fn review_watch(mut c:state.Connection,mut ws:transport_native.Socket,project:str)
+    needs {transport_native.Network,std.sys.Clock}
+    fails {Check,protocol.Rejection,transport_native.Failure,std.Malformed,std.json.Bad} {
+    let number=42u64
+    let path=protocol.pr_flow_watch_read_path(project,number)
+    for step in 0..3 {
+        let data=watch_call(mut c,mut ws,"pr-watch-read",state.Command {path:path.clone()})?
+        let .Some(read)=protocol.pr_flow_decode_watch_read(data) else {fail Check {step:"watch decode"}}
+        if step==1 {
+            let .Some(found)=read.watch else {fail Check {step:"missing watch after save"}}
+            if found.project_id!=project || found.pr_number!=number || found.watch_enabled || found.auto_merge || found.head_branch!="main" {
+                fail Check {step:"watch identity or mode"}
+            }
+            let key=protocol.pr_flow_watch_key_body(project,number)
+            let _=watch_call(mut c,mut ws,"pr-watch-delete",state.Command {body:move key})?
+        } else {
+            if read.watch.is_some() || !(std.json.Cursor.new(data).field("watch")?.kind()? is .Null) {
+                fail Check {step:"expected absent watch"}
+            }
+            if step==0 {
+                let body=protocol.pr_flow_watch_input_body(protocol.PrFlowWatchInput {
+                    project_id:project.clone(),pr_number:number,head_branch:"main"
+                })?
+                let saved=watch_call(mut c,mut ws,"pr-watch-upsert",state.Command {body:move body})?
+                let .Some(row)=protocol.pr_flow_decode_watch_upsert(saved) else {fail Check {step:"missing watch receipt"}}
+                if row.project_id!=project || row.pr_number!=number || row.watch_enabled || row.auto_merge {
+                    fail Check {step:"wrong watch saved"}
+                }
+            }
+        }
+    }
+}

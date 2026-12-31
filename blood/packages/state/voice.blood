@@ -1,0 +1,154 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum VoiceStage { Idle, Starting, Recording, Transcribing }
+
+@derive(std.Json)
+pub struct AudioSettings {
+    pub showVoiceInputButton:bool=true
+    pub microphoneDeviceId:str=""
+    pub transcriptionLanguage:str="en"
+    pub transcriptionModel:str="tiny"
+    pub transcriptionBackend:str="transformers"
+    pub hexModel:str="parakeet_v3"
+    pub useWebGpu:bool=true
+}
+
+pub fn AudioSettings.read(local:str) -> AudioSettings {
+    let source=std.json.Cursor.new(local)
+    let doc=protocol.field_json(source,"audio")??""
+    let audio=std.json.decode<AudioSettings>(doc)??AudioSettings {}
+    if audio.transcriptionModel!="base" {audio.transcriptionModel="tiny"}
+    if audio.transcriptionBackend!="hex" {audio.transcriptionBackend="transformers"}
+    if !protocol.bounded_length(audio.transcriptionLanguage,1,32) {audio.transcriptionLanguage="en"}
+    if !protocol.bounded_length(audio.hexModel,1,128) {audio.hexModel="parakeet_v3"}
+    move audio
+}
+
+pub struct Voice {
+    pub stage:VoiceStage = .Idle
+    pub serial:u32 = 0
+    pub device:u32 = 0
+    pub host:str = ""
+    pub endpoint:str = ""
+    pub client:str = ""
+    pub epoch:u64=0
+    pub owner:str = ""
+    pub generation:u64 = 0
+    pub submit:bool = false
+    pub elapsed:u64=0
+    pub started:u64=0
+    pub preview:str = ""
+    pub failure:str = ""
+    pub enabled:bool = false
+    pub active_options:AudioSettings=AudioSettings {}
+}
+
+pub fn Voice.active(mic:Voice) -> bool {mic.stage!=.Idle}
+
+/// Starting and local inference are busy. An active recorder and a
+/// cancellable host transcription can always be stopped by their owner.
+pub fn Voice.can_stop(mic:Voice) -> bool {
+    mic.stage==.Recording || (mic.stage==.Transcribing && mic.active_options.transcriptionBackend=="hex")
+}
+
+pub fn Voice.can_toggle(mic:Voice,disabled:bool) -> bool {
+    mic.can_stop() || (mic.enabled && mic.stage==.Idle && !disabled)
+}
+
+pub fn Voice.reset(mut mic:Voice,cancel:bool) {
+    let interrupt=cancel && (mic.active() || mic.device==3)
+    mic=Voice {serial:mic.serial,enabled:mic.enabled,device:if interrupt {3u32} else {0u32}}
+}
+
+pub fn Voice.owner_matches(mic:Voice,c:Connection,owner:str,generation:u64) -> bool {
+    mic.active() && c.phase==.Live && mic.host==c.host_id && mic.epoch==c.epoch &&
+        mic.client==c.nonce && mic.endpoint==c.endpoint && mic.owner==owner && mic.generation==generation
+}
+
+pub fn Voice.begin(mut mic:Voice,c:Connection,owner:str,generation:u64,settings:AudioSettings) -> bool {
+    if !mic.enabled || mic.active() || c.phase!=.Live || c.sending || !settings.showVoiceInputButton {return false}
+    mic=Voice {
+        serial:mic.serial.wrapping_add(1),stage:.Starting,device:if settings.transcriptionBackend=="hex" {4u32} else {1u32}
+        enabled:true,host:c.host_id.clone(),endpoint:c.endpoint.clone(),client:c.nonce.clone(),epoch:c.epoch
+        owner:owner.clone(),generation,active_options:settings.clone()
+    }
+    true
+}
+
+pub fn Voice.stop(mut mic:Voice) {
+    if mic.stage==.Recording {
+        mic.stage=.Transcribing
+        mic.device=2
+    }
+}
+
+pub fn Voice.finish_on_send(mut mic:Voice) {
+    if mic.active() && !mic.submit {
+        mic.submit=true
+        mic.stop()
+    }
+}
+
+pub fn Voice.take(mut mic:Voice) -> u64 {
+    if mic.device==0 {return 0}
+    let code=mic.serial.to_u64()*8+mic.device.to_u64()
+    mic.device=0
+    code
+}
+
+pub fn Voice.progress(mut mic:Voice,kind:u32,text:str) -> bool {
+    if !mic.active() {return false}
+    match kind {
+        1=>{
+            if mic.stage!=.Starting {return false}
+            mic.stage=.Recording
+            if mic.submit {mic.stop()}
+        }
+        2=>{
+            if mic.stage!=.Transcribing && mic.stage!=.Recording {return false}
+            mic.stage=.Transcribing
+        }
+        3=>{
+            if mic.stage!=.Transcribing {return false}
+            mic.preview=protocol.trim_js(text)
+        }
+        _=>{
+            mic.reset(false)
+            mic.failure=match kind {
+                6=>"Microphone permission was denied."
+                7=>"Microphone access requires HTTPS or localhost. Open Poracode over a secure connection."
+                8=>"Voice input is not available in this environment."
+                12=>"No microphone found."
+                13=>"Hex timed out. Please try again."
+                _=>"Voice input needs attention"
+            }
+        }
+    }
+    true
+}
+
+pub struct FinalVoice {
+    pub text:str
+    pub send:bool
+}
+
+pub fn Voice.finish(mut mic:Voice,kind:u32,text:str) -> Option<FinalVoice> {
+    if mic.stage!=.Transcribing || (kind!=4 && kind!=5) {return .None}
+    let queued=mic.submit
+    let clean=if kind==4 {protocol.trim_js(text)} else {""}
+    mic.reset(false)
+    if clean.is_empty() {mic.failure="No speech detected."}
+    .Some(FinalVoice {text:move clean,send:queued})
+}
+
+/// Refresh the elapsed display only during active capture. Once the device
+/// stops producing samples, transcription and idle have no periodic timer.
+pub fn Voice.timer(mic:Voice) -> u64 {
+    if mic.stage!=.Recording {return 0}
+    mic.started+(mic.elapsed+1)*1000
+}
+
+pub fn Voice.clock(mut mic:Voice,now:u64) {
+    if mic.stage==.Recording {mic.elapsed=now.saturating_sub(mic.started)/1000}
+}

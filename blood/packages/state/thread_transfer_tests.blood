@@ -1,0 +1,356 @@
+namespace state
+
+priv fn tt_test_conn(host: str, nonce: str, endpoint: str, epoch: u64) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    let rules = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(rules) { fail .Invalid }
+    c.phase = .Live
+    c.host_id = host.clone()
+    c.nonce = nonce.clone()
+    c.endpoint = endpoint.clone()
+    c.epoch = epoch
+    c.grant.access = "fixture-token"
+    c.scopes = protocol.ALL_SCOPES
+    move c
+}
+
+priv fn tt_test_cap(crew: bool) -> protocol.ThreadTransferCapability {
+    let json = "{\"threadTransfer\":{\"versions\":[1],\"carriesCrew\":${if crew { "true" } else { "false" }}}}"
+    protocol.thread_transfer_capability_from_capabilities(json)
+}
+
+priv fn tt_test_host(
+    key: str, kind: str, host_id: str, desktop_id: str, label: str, crew: bool,
+) -> ThreadTransferHostView {
+    ThreadTransferHostView {
+        key: key.clone(), kind: kind.clone(), host_id: host_id.clone(), desktop_id: desktop_id.clone(),
+        label: label.clone(), online: true, capability: tt_test_cap(crew)
+    }
+}
+
+priv fn tt_test_body_kind(req: protocol.Request) -> str {
+    std.json.Cursor.new(req.body).str_or("kind", "") ?? ""
+}
+
+priv fn tt_test_agent(kind: str, label: str, model: str, mode: str) -> str {
+    let models = if model.is_empty() { "[]" } else { "[{\"id\":${std.json.encode(model)},\"label\":${std.json.encode(model)}}]" }
+    let caps = "{\"presentationMode\":${std.json.encode(mode)},\"presentationModes\":[${std.json.encode(mode)}],\"models\":$models}"
+    "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(label)},\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":$caps}"
+}
+
+priv fn tt_test_agents_response(windows: Vec<str>) -> str {
+    let out = "{\"windows\":["
+    for i in 0..windows.len() {
+        if i > 0 { out.push(",") }
+        out.push(windows[i].clone())
+    }
+    out.push("],\"wsl\":[],\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}")
+    move out
+}
+
+priv fn tt_test_describe(git: bool, blocker: str) -> str {
+    let blocker_field = if blocker.is_empty() { "" } else { ",\"blocker\":${std.json.encode(blocker)}" }
+    let git_field = if git {
+        "{\"branch\":\"feature\",\"head\":${std.json.encode(std.text.repeat("a", 40))},\"changedFiles\":1,\"repoIdentities\":[\"git.example.test/team/repo\"]}"
+    } else { "null" }
+    "{\"kind\":\"describe\",\"source\":{\"threadId\":\"host-thread-1\",\"title\":\"Fixture thread\",\"agentKind\":\"fixture-source\",\"presentationMode\":\"gui\",\"git\":$git_field$blocker_field}}"
+}
+
+priv fn tt_test_plan(project_id: str, name: str, has_have: bool) -> str {
+    let haves = if has_have { "[\"${std.text.repeat("b", 40)}\"]" } else { "[]" }
+    "{\"kind\":\"plan\",\"projects\":[{\"projectId\":${std.json.encode(project_id)},\"name\":${std.json.encode(name)},\"matched\":true,\"git\":true}],\"haves\":$haves}"
+}
+
+priv fn tt_test_export(basis: u64, total: u64, sha: str) -> str {
+    let head = std.json.encode(std.text.repeat("a", 40))
+    "{\"kind\":\"export\",\"transferId\":\"fixture-transfer-01\",\"byteLength\":$total,\"sha256\":${std.json.encode(sha)},\"summary\":{\"itemCount\":2,\"turnCount\":1,\"attachmentCount\":0,\"git\":{\"head\":$head,\"changedFiles\":1,\"basisCount\":$basis,\"bundleBytes\":10}}}"
+}
+
+priv fn tt_test_read(offset: u64, count: u64) -> str {
+    let bytes = std.bytes.of_str("abcdef")
+    let part = bytes.slice(offset, offset + count)
+    let encoded = std.enc.base64_str(part, .Standard)
+    "{\"kind\":\"read\",\"offset\":$offset,\"data\":\"$encoded\"}"
+}
+
+priv fn tt_test_thread_raw(thread_id: str, project_id: str) -> str {
+    "{\"id\":${std.json.encode(thread_id)},\"projectId\":${std.json.encode(project_id)},\"title\":\"Fixture\",\"agentKind\":\"fixture-source\",\"config\":{\"model\":\"model-b\"},\"status\":\"inactive\",\"attention\":\"none\",\"canResumeWithConfig\":false,\"archived\":false,\"done\":false,\"starred\":false,\"presentationMode\":\"gui\",\"createdAt\":\"2026-11-01T10:00:00.000Z\",\"updatedAt\":\"2026-11-01T10:00:00.000Z\"}"
+}
+
+priv fn tt_test_commit(
+    thread_id: str, project_id: str, branch: str, renamed: bool, replayed: bool,
+) -> str {
+    let branch_field = if branch.is_empty() { "" } else { ",\"branch\":${std.json.encode(branch)}" }
+    let thread = tt_test_thread_raw(thread_id, project_id)
+    "{\"kind\":\"commit\",\"thread\":$thread$branch_field,\"branchRenamed\":${if renamed { "true" } else { "false" }},\"replayed\":${if replayed { "true" } else { "false" }}}"
+}
+
+priv fn tt_test_history(
+    target_thread_id: str, project_id: str, source_thread_id: str, transfer_id: str,
+    source_host_id: str, branch: str,
+) -> str {
+    let branch_field = if branch.is_empty() { "" } else { ",\"worktreeBranch\":${std.json.encode(branch)}" }
+    let thread = "{\"id\":${std.json.encode(target_thread_id)},\"projectId\":${std.json.encode(project_id)},\"title\":\"Fixture\",\"agentKind\":\"fixture-source\",\"config\":{\"model\":\"model-b\"},\"status\":\"inactive\",\"attention\":\"none\",\"canResumeWithConfig\":false,\"archived\":false,\"done\":false,\"starred\":false,\"presentationMode\":\"gui\"$branch_field,\"createdAt\":\"2026-11-01T10:00:00.000Z\",\"updatedAt\":\"2026-11-01T10:00:00.000Z\",\"forkedFrom\":{\"version\":1,\"threadId\":${std.json.encode(source_thread_id)},\"title\":\"Fixture\",\"throughItemId\":\"fixture-item\",\"inheritedTurnCount\":1,\"contextStrategy\":\"transcript\",\"transfer\":{\"version\":1,\"transferId\":${std.json.encode(transfer_id)},\"sourceHostId\":${std.json.encode(source_host_id)},\"sourceHostLabel\":\"Local\",\"transferredAt\":\"2026-11-01T10:00:00.000Z\"}}}"
+    "{\"snapshotSeq\":1,\"thread\":$thread,\"runtimeItems\":[],\"completedTurns\":[],\"contextUsage\":null,\"updatedAt\":\"2026-11-01T10:00:00.000Z\"}"
+}
+
+priv fn tt_test_member(
+    id: str, name: str, host_key: str, host_id: str, kind: str, server_label: str,
+    connected: bool, via_computer: bool,
+) -> ThreadTransferMemberView {
+    ThreadTransferMemberView {
+        id: id.clone(), name: name.clone(),
+        remote_server_id: if kind == "paired" { host_key.clone() } else { "" },
+        location_kind: "posix", distro: "", disabled: false, host_kind: kind.clone(),
+        host_key: host_key.clone(), host_id: host_id.clone(), host_connected: connected,
+        host_online: connected, server_label: server_label.clone(), environment_label: "",
+        via_this_computer: via_computer
+    }
+}
+
+priv fn tt_test_move_input(
+    stop_first: bool, without_navigation: bool, broker_ids: bool, continue_prompt: str,
+    agent_kind: str, agent_config: str, transfer_id: str, target_thread_id: str,
+) -> ThreadTransferMoveInput {
+    ThreadTransferMoveInput {
+        store_thread_id: "thread-1", source_thread_id: "host-thread-1",
+        source_host: tt_test_host("", "managed", "source-host", "source-host", "Local", true),
+        target_host: tt_test_host("server", "paired", "target-host", "target-host", "Server", true),
+        target_project_id: "project-b", target_label: "Server",
+        transfer_id: transfer_id.clone(), target_thread_id: target_thread_id.clone(), broker_ids,
+        continue_prompt: continue_prompt.clone(), stop_first,
+        agent_kind: agent_kind.clone(), agent_config: agent_config.clone(), without_navigation
+    }
+}
+
+priv fn tt_test_progress_phases(progress: Vec<ThreadTransferProgress>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..progress.len() {
+        let phase = match progress[i].phase {
+            .Stopping => "stopping", .Packaging => "packaging",
+            .Transferring => "transferring", .Restoring => "restoring", .Finishing => "finishing"
+        }
+        out.push(phase)
+    }
+    move out
+}
+
+priv fn tt_test_preview_ref() -> ThreadTransferThreadRef {
+    ThreadTransferThreadRef {
+        host_id: "host-thread-1", store_id: "thread-1",
+        agent_kind: "fixture-source", model: "model-source"
+    }
+}
+
+priv fn tt_test_preview_carries_crew(
+    source_cap: protocol.ThreadTransferCapability,
+    target_cap: protocol.ThreadTransferCapability,
+) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.Malformed, protocol.Rejection
+} {
+    let source = tt_test_conn("source-host", "source-device", "http://source.test", 1)?
+    let target = tt_test_conn("target-host", "target-device", "http://target.test", 2)?
+    let p = ThreadTransferPreviewState {}
+    assert p.begin(mut source, mut target,
+        ThreadTransferHostView {
+            key: "", kind: "managed", host_id: "source-host",
+            desktop_id: "source-host", label: "Local", online: true,
+            capability: source_cap.clone()
+        },
+        ThreadTransferHostView {
+            key: "server", kind: "paired", host_id: "target-host",
+            desktop_id: "target-host", label: "Server", online: true,
+            capability: target_cap.clone()
+        }, tt_test_preview_ref(), "project-b")
+    let .Some(describe_req) = source.take() else { assert false; return false }
+    assert source.accept(describe_req, 200, tt_test_describe(false, ""), "")
+    p.update(mut source, mut target)
+    let .Some(plan_req) = target.take() else { assert false; return false }
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", false), "")
+    let .Some(agents_req) = target.take() else { assert false; return false }
+    assert target.accept(agents_req, 200, tt_test_agents_response([]), "")
+    p.update(mut source, mut target)
+    let result = p.result.clone() ?? ThreadTransferPreviewResult {}
+    result.target_carries_crew
+}
+
+test "plans against the chosen project and returns the target's ready chat agents, source first" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let p = ThreadTransferPreviewState {}
+    assert p.begin(mut source, mut target,
+        tt_test_host("", "managed", "source-host", "source-host", "Local", false),
+        tt_test_host("server", "paired", "target-host", "target-host", "Server", false),
+        tt_test_preview_ref(), "project-b")
+    let .Some(describe_req) = source.take() else { assert false; return }
+    assert describe_req.operation == "thread-transfer-command" && describe_req.method == "POST"
+    assert describe_req.path == "/api/thread-transfers/command"
+    assert tt_test_body_kind(describe_req) == "describe"
+    assert std.json.Cursor.new(describe_req.body).field("threadId")?.as_str()? == "host-thread-1"
+    assert source.accept(describe_req, 200, tt_test_describe(false, ""), "")
+    p.update(mut source, mut target)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert plan_req.operation == "thread-transfer-command" && tt_test_body_kind(plan_req) == "plan"
+    let plan_row = std.json.Cursor.new(plan_req.body)
+    assert plan_row.field("projectId")?.as_str()? == "project-b"
+    let identities = plan_row.field("repoIdentities")?
+    assert identities.next_elem()? is .None
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", false), "")
+    let .Some(agents_req) = target.take() else { assert false; return }
+    assert agents_req.operation == "agent-statuses" && agents_req.method == "GET"
+    assert agents_req.path == "/api/agent-statuses?slashCommands=0"
+    let other = tt_test_agent("fixture-other", "Fixture Other", "model-other", "gui")
+    let source_agent = tt_test_agent("fixture-source", "Fixture Source", "model-source", "gui")
+    let helper = tt_test_agent("fixture-helper", "Fixture Helper", "model-fast", "terminal")
+    assert target.accept(agents_req, 200, tt_test_agents_response([other, source_agent, helper]), "")
+    p.update(mut source, mut target)
+    assert p.stage == .Ready
+    let result = p.result.clone() ?? ThreadTransferPreviewResult {}
+    assert result.project is .Some(project) && project.project_id == "project-b" && project.name == "Bee" && project.git
+    assert result.agents.len() == 2
+    assert result.agents[0].kind == "fixture-source" && result.agents[0].label == "Fixture Source"
+    assert result.agents[0].capabilities.contains("\"models\"")
+    assert result.agents[1].kind == "fixture-other"
+    assert result.source_agent_ready
+    let roster = result.roster_agents.clone() ?? []
+    assert result.roster_agents.is_some() && roster.len() == 3
+    assert roster[0].kind == "fixture-other" && roster[1].kind == "fixture-source" && roster[2].kind == "fixture-helper"
+    assert !result.target_carries_crew
+    assert source.take().is_none() && target.take().is_none()
+    assert source.jobs.is_empty() && target.jobs.is_empty() && source.retained == 0 && target.retained == 0
+}
+
+test "returns no project when the chosen one is gone from the target" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let p = ThreadTransferPreviewState {}
+    assert p.begin(mut source, mut target,
+        tt_test_host("", "managed", "source-host", "source-host", "Local", false),
+        tt_test_host("server", "paired", "target-host", "target-host", "Server", false),
+        tt_test_preview_ref(), "project-b")
+    let .Some(describe_req) = source.take() else { assert false; return }
+    assert source.accept(describe_req, 200, tt_test_describe(false, ""), "")
+    p.update(mut source, mut target)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert target.accept(plan_req, 200, tt_test_plan("other", "Other", false), "")
+    let .Some(agents_req) = target.take() else { assert false; return }
+    assert target.accept(agents_req, 200, tt_test_agents_response([]), "")
+    p.update(mut source, mut target)
+    let result = p.result.clone() ?? ThreadTransferPreviewResult {}
+    assert p.stage == .Ready && result.project.is_none()
+}
+
+test "reports whether the target host carries a moved thread's crew" {
+    let enabled = provide { std.sys.Host } {
+        tt_test_preview_carries_crew(tt_test_cap(true), tt_test_cap(true))?
+    }
+    assert enabled
+    let disabled = provide { std.sys.Host } {
+        tt_test_preview_carries_crew(tt_test_cap(true), tt_test_cap(false))?
+    }
+    assert !disabled
+    let omitted = protocol.thread_transfer_capability_from_capabilities("{\"threadTransfer\":{\"versions\":[1]}}")
+    let older = provide { std.sys.Host } {
+        tt_test_preview_carries_crew(tt_test_cap(true), omitted)?
+    }
+    assert !older
+}
+
+test "refuses a host without the transfer capability before any command" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let missing = protocol.thread_transfer_capability_from_capabilities("{\"threadTransfer\":{\"versions\":[]}}")
+    let p = ThreadTransferPreviewState {}
+    assert !p.begin(mut source, mut target,
+        tt_test_host("", "managed", "source-host", "source-host", "Local", false),
+        ThreadTransferHostView {
+            key: "server", kind: "paired", host_id: "target-host",
+            desktop_id: "target-host", label: "Server", online: true,
+            capability: missing
+        }, tt_test_preview_ref(), "project-b")
+    assert p.stage == .Failed && p.error_code == "capability"
+    assert p.error == "Update Server to move threads between machines."
+    assert source.take().is_none() && target.take().is_none()
+    assert source.jobs.is_empty() && target.jobs.is_empty()
+}
+
+test "keeps the preview usable when the target's agent roster cannot be read" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let p = ThreadTransferPreviewState {}
+    assert p.begin(mut source, mut target,
+        tt_test_host("", "managed", "source-host", "source-host", "Local", false),
+        tt_test_host("server", "paired", "target-host", "target-host", "Server", false),
+        tt_test_preview_ref(), "project-b")
+    let .Some(describe_req) = source.take() else { assert false; return }
+    assert source.accept(describe_req, 200, tt_test_describe(false, ""), "")
+    p.update(mut source, mut target)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", false), "")
+    let .Some(agents_req) = target.take() else { assert false; return }
+    assert target.accept(agents_req, 500, "{\"error\":{\"code\":\"roster_unavailable\",\"message\":\"roster unavailable\"}}", "")
+    p.update(mut source, mut target)
+    assert p.stage == .Ready
+    let result = p.result.clone() ?? ThreadTransferPreviewResult {}
+    assert result.agents.is_empty() && result.roster_agents.is_none()
+    assert result.source_agent_ready && result.project is .Some(project) && project.project_id == "project-b"
+}
+
+test "thread transfer preview refuses the same desktop and forwards source repo identities" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let same = ThreadTransferPreviewState {}
+    assert !same.begin(mut source, mut target,
+        tt_test_host("", "managed", "source-host", "shared-desktop", "Local", false),
+        ThreadTransferHostView {
+            key: "server", kind: "paired", host_id: "target-host", desktop_id: "shared-desktop",
+            label: "Server", online: true, capability: tt_test_cap(false)
+        },
+        tt_test_preview_ref(), "project-b")
+    assert same.stage == .Failed && same.error == "This thread is already on Server."
+    assert source.take().is_none() && target.take().is_none()
+    let p = ThreadTransferPreviewState {}
+    assert p.begin(mut source, mut target,
+        tt_test_host("", "managed", "source-host", "source-host", "Local", false),
+        tt_test_host("server", "paired", "target-host", "target-host", "Server", false),
+        tt_test_preview_ref(), "project-b")
+    let .Some(describe_req) = source.take() else { assert false; return }
+    assert source.accept(describe_req, 200, tt_test_describe(true, ""), "")
+    p.update(mut source, mut target)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    let identities = std.json.Cursor.new(plan_req.body).field("repoIdentities")?
+    assert identities.next_elem()? is .Some(item) && item.as_str()? == "git.example.test/team/repo"
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", false), "")
+    let .Some(agents_req) = target.take() else { assert false; return }
+    assert target.accept(agents_req, 200, tt_test_agents_response([]), "")
+    p.update(mut source, mut target)
+    assert p.stage == .Ready
+}
+
+test "thread transfer preview requires explicit permission and ignores stale receipts" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    target.scopes = protocol.scope_bit("session:read")
+    let denied = ThreadTransferPreviewState {}
+    assert !denied.begin(mut source, mut target,
+        tt_test_host("", "managed", "source-host", "source-host", "Local", false),
+        tt_test_host("server", "paired", "target-host", "target-host", "Server", false),
+        tt_test_preview_ref(), "project-b")
+    assert denied.stage == .Failed && denied.error_code == "permission_denied"
+    assert source.take().is_none() && target.take().is_none()
+    target.scopes = protocol.ALL_SCOPES
+    let p = ThreadTransferPreviewState {}
+    assert p.begin(mut source, mut target,
+        tt_test_host("", "managed", "source-host", "source-host", "Local", false),
+        tt_test_host("server", "paired", "target-host", "target-host", "Server", false),
+        tt_test_preview_ref(), "project-b")
+    let .Some(describe_req) = source.take() else { assert false; return }
+    assert source.accept(describe_req, 200, tt_test_describe(false, ""), "")
+    let token = p.describe_token
+    source.nonce = "replacement-client"
+    p.update(mut source, mut target)
+    assert p.stage == .Failed && p.error_code == "pairing_changed"
+    assert p.result.is_none() && p.error == THREAD_TRANSFER_MSG_PREVIEW_PAIRING_CHANGED
+    assert token != 0 && p.describe_token == 0
+}

@@ -1,0 +1,84 @@
+namespace protocol
+
+priv fn profile_fixture(name:str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn profile_schema() -> Schema needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Rejection } {
+    let text = std.sys.Fs.read_text("contracts/v3.schema")?
+    Schema.load(text)?
+}
+
+test "profile payloads match the packaged v3 contract projections and request builders" {
+    let schema = provide { std.sys.Host } { profile_schema()? }
+    let raw = provide { std.sys.Host } { profile_fixture("native-settings")? }
+    let root = std.json.Cursor.new(raw)
+    let cases:Vec<(str,str)> = [
+        ("route.profile-devices.response", "profileDevices"),
+        ("route.profile-core-stats.request", "statsRequest"),
+        ("route.profile-core-stats.response", "profileCoreStats"),
+        ("route.profile-token-stats.response", "profileTokenStats"),
+        ("route.profile-identity.request", "profileIdentityRequest"),
+        ("route.profile-identity.response", "profileIdentityResponse")
+    ]
+    for (route, key) in cases {
+        let projected = schema.project(route, field_json(root, key)?)?
+        assert !projected.is_empty()
+    }
+    let parsed_devices = std.json.Cursor.new(schema.project("route.profile-devices.response", field_json(root, "profileDevices")?)?).decode<ProfileDevices>()?
+    assert parsed_devices.current_device == "device-1"
+    assert parsed_devices.devices.len() == 1 && parsed_devices.devices[0].label == "Fixture Host"
+    assert parsed_devices.devices[0].is_current_device()
+    let core_wire = schema.project("route.profile-core-stats.response", field_json(root, "profileCoreStats")?)?
+    let core = profile_core_stats(core_wire)
+    let .Some(core) = core else { assert false; return }
+    assert core.scope == "device" && core.totals.total_prompts == 2u64
+    assert core.identity.name == "Fixture User" && core.identity.handle == "fixture"
+    assert core.device.id == "device-1" && core.prompt_heatmap.window_days == 7u64
+    let token_wire = schema.project("route.profile-token-stats.response", field_json(root, "profileTokenStats")?)?
+    let tokens = profile_token_stats(token_wire)
+    let .Some(tokens) = tokens else { assert false; return }
+    assert !tokens.available && tokens.lifetime_tokens == 0u64 && tokens.device.id == "device-1"
+    let identity_wire = schema.project("route.profile-identity.response", field_json(root, "profileIdentityResponse")?)?
+    let .Some(identity) = profile_identity_response(identity_wire) else { assert false; return }
+    assert identity.identity.avatar_color == "#663399" && identity.device.id == "device-1"
+
+    let body = profile_stats_body(ProfileStatsQuery { scope:"device", window:"30d", device_id:"device/\"1", provider:"acct-b:work", offset_minutes:-420 })
+    let checked = schema.project("route.profile-core-stats.request", body)?
+    let cursor = std.json.Cursor.new(checked)
+    assert cursor.field("utcOffsetMinutes")?.as_i64()? == -420i64
+    assert cursor.field("scope")?.as_str()? == "device" && cursor.field("window")?.as_str()? == "30d"
+    assert cursor.field("deviceId")?.as_str()? == "device/\"1"
+    assert cursor.field("provider")?.as_str()? == "acct-b:work"
+    let minimal = schema.project("route.profile-core-stats.request", profile_stats_body(ProfileStatsQuery { scope:"all", window:"7d", offset_minutes:0 }))?
+    let min_cursor = std.json.Cursor.new(minimal)
+    assert min_cursor.get_field("deviceId")?.is_none() && min_cursor.get_field("provider")?.is_none()
+    let invalid:Option<str> = try schema.project("route.profile-core-stats.request", r#"{"utcOffsetMinutes":0,"scope":"other","window":"7d"}"#)
+    assert invalid.is_none()
+
+    let who = ProfileIdentity { name:"Fixture User", handle:"fixture", avatar_color:"#663399", plan:"Local" }
+    let identity_body = profile_identity_body(who)
+    let checked_identity = schema.project("route.profile-identity.request", identity_body)?
+    assert std.json.Cursor.new(checked_identity).field("plan")?.as_str()? == "Local"
+}
+
+test "profile helpers validate identity fields and sanitize handles" {
+    let palette = profile_avatar_palette()
+    assert palette.len() == 6u64 && palette[0] == "oklch(0.62 0.11 245)"
+    assert profile_handle_filter("Work-01_Ünicode 2") == "work01nicode2"
+    let long_name = ""
+    for _i in 0..80u64 { long_name.push("a") }
+    let valid = ProfileIdentity { name:long_name.clone(), handle:"work01", avatar_color:"#663399" }
+    assert bounded_length(valid.name, 1, 80) && profile_identity_valid(valid)
+    long_name.push("a")
+    valid.name = move long_name
+    assert !profile_identity_valid(valid)
+    valid.name = "Ok"
+    valid.avatar_color = ""
+    assert !profile_identity_valid(valid)
+    valid.avatar_color = "x"
+    valid.handle = ""
+    assert profile_identity_valid(valid)
+    let no_plan = profile_identity_body(ProfileIdentity { name:"A", handle:"a", avatar_color:"#fff" })
+    assert !no_plan.contains("\"plan\"")
+}

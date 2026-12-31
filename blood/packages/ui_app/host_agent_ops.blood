@@ -1,0 +1,120 @@
+/// Live host, agent-profile, slash-command, ACP registry, model-provider,
+/// credential, memory-sync, and project relocation operations routed through
+/// `state.Connection` with schema-checked requests and permission guards.
+namespace ui_app
+
+priv fn host_http_call(mut c: state.Connection, operation: str, cmd: state.Command) -> Option<u64> {
+    if operation == "healthz" || operation == "metrics" {
+        let ok: Option<()> = try c.enqueue(operation, cmd)
+        return if ok.is_some() { .Some(1u64) } else { .None }
+    }
+    if !c.permits(operation) { return .None }
+    let sent: Option<u64> = try c.request_json(operation, cmd)
+    sent
+}
+
+priv fn host_proc_call(mut c: state.Connection, name: str, payload_json: str) -> Option<u64> {
+    if !c.can_call(name) { return .None }
+    let sent: Option<u64> = try c.call(name, payload_json)
+    sent
+}
+
+pub fn Model.host_read_agent_profiles(mut s: Model) -> Option<u64> {
+    host_http_call(mut s.connection, "agent-profiles-read", state.Command {})
+}
+
+pub fn Model.host_send_agent_profile_command(mut s: Model, payload_json: str) -> Option<u64> {
+    host_http_call(mut s.connection, "agent-profiles-command", state.Command { body: payload_json.clone() })
+}
+
+pub fn Model.host_read_agent_slash_commands(mut s: Model, kind: str) -> Option<u64> {
+    if kind.is_empty() || kind.contains("/") || kind.contains("..") { return .None }
+    let path = "/api/agents/${protocol.encode_param(kind)}/slash-commands"
+    host_http_call(mut s.connection, "agent-slash-commands", state.Command { path })
+}
+
+pub fn Model.host_read_healthz(mut s: Model) -> Option<u64> {
+    host_http_call(mut s.connection, "healthz", state.Command {})
+}
+
+pub fn Model.host_read_metrics(mut s: Model) -> Option<u64> {
+    host_http_call(mut s.connection, "metrics", state.Command {})
+}
+
+pub fn Model.host_read_update_status(mut s: Model) -> Option<u64> {
+    host_http_call(mut s.connection, "host-update", state.Command {})
+}
+
+pub fn Model.host_check_update(mut s: Model) -> Option<u64> {
+    host_http_call(mut s.connection, "host-update-check", state.Command {})
+}
+
+pub fn Model.host_install_update(mut s: Model) -> Option<u64> {
+    host_http_call(mut s.connection, "host-update-install", state.Command {})
+}
+
+pub fn Model.host_sync_memory(mut s: Model, payload_json: str) -> Option<u64> {
+    host_http_call(mut s.connection, "memory-sync", state.Command { body: payload_json.clone() })
+}
+
+pub fn Model.host_agent_config_defaults(mut s: Model, agent_kind: str) -> Option<u64> {
+    if agent_kind.is_empty() { return .None }
+    host_proc_call(mut s.connection, "getAgentConfigDefaults", "{\"agentKind\":${std.json.encode(agent_kind)}}")
+}
+
+pub fn Model.host_latest_agent_version(mut s: Model, agent_kind: str) -> Option<u64> {
+    if agent_kind.is_empty() { return .None }
+    host_proc_call(mut s.connection, "getLatestAgentVersion", "{\"agentKind\":${std.json.encode(agent_kind)}}")
+}
+
+pub fn Model.host_manage_agent_credentials(mut s: Model, payload_json: str) -> Option<u64> {
+    host_proc_call(mut s.connection, "manageAgentCredentials", payload_json)
+}
+
+pub fn Model.host_resolve_agent_account(mut s: Model, agent_kind: str) -> Option<u64> {
+    if agent_kind.is_empty() { return .None }
+    host_proc_call(mut s.connection, "resolveAgentAccount", "{\"agentKind\":${std.json.encode(agent_kind)}}")
+}
+
+pub fn Model.host_update_agent_binary(mut s: Model, agent_kind: str, env_kind: str) -> Option<u64> {
+    if agent_kind.is_empty() || env_kind.is_empty() { return .None }
+    let body = "{\"agentKind\":${std.json.encode(agent_kind)},\"envKind\":${std.json.encode(env_kind)}}"
+    host_proc_call(mut s.connection, "updateAgentBinary", body)
+}
+
+pub fn Model.host_list_acp_registry(mut s: Model) -> Option<u64> {
+    host_proc_call(mut s.connection, "listAcpRegistry", "{}")
+}
+
+pub fn Model.host_install_acp_registry_agent(mut s: Model, agent_id: str) -> Option<u64> {
+    if agent_id.is_empty() { return .None }
+    host_proc_call(mut s.connection, "installAcpRegistryAgent", "{\"agentId\":${std.json.encode(agent_id)}}")
+}
+
+pub fn Model.host_update_acp_registry_agent(mut s: Model, agent_id: str) -> Option<u64> {
+    if agent_id.is_empty() { return .None }
+    host_proc_call(mut s.connection, "updateAcpRegistryAgent", "{\"agentId\":${std.json.encode(agent_id)}}")
+}
+
+pub fn Model.host_remove_acp_registry_agent(mut s: Model, agent_id: str) -> Option<u64> {
+    if agent_id.is_empty() { return .None }
+    host_proc_call(mut s.connection, "removeAcpRegistryAgent", "{\"agentId\":${std.json.encode(agent_id)}}")
+}
+
+pub fn Model.host_set_acp_registry_agent_auth(mut s: Model, agent_id: str, env_json: str) -> Option<u64> {
+    if agent_id.is_empty() { return .None }
+    let body = "{\"agentId\":${std.json.encode(agent_id)},\"environment\":${env_json}}"
+    host_proc_call(mut s.connection, "setAcpRegistryAgentAuth", body)
+}
+
+pub fn Model.host_manage_model_providers(mut s: Model, payload_json: str) -> Option<u64> {
+    host_proc_call(mut s.connection, "manageModelProviders", payload_json)
+}
+
+pub fn Model.host_move_project_entry(mut s: Model, payload_json: str) -> Option<u64> {
+    host_proc_call(mut s.connection, "moveProjectEntry", payload_json)
+}
+
+pub fn Model.host_relocate_project(mut s: Model, payload_json: str) -> Option<u64> {
+    host_proc_call(mut s.connection, "relocateProject", payload_json)
+}

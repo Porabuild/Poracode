@@ -1,0 +1,131 @@
+namespace shell_desktop
+
+test "owner admission accepts valid UUID generations and classifies busy or malformed replies" {
+    let gen = "12345678-9abc-def0-1234-56789abcdef0"
+    assert admission("{\"generation\":\"$gen\"}")? == gen
+
+    assert (admission("{\"code\":\"owner-busy\"}") catch {
+        Startup.AlreadyOwned => "already-owned"
+        _ => ?
+    }) == "already-owned"
+    assert (admission("{\"code\":\"data-busy\"}") catch {
+        Startup.AlreadyOwned => "already-owned"
+        _ => ?
+    }) == "already-owned"
+    assert (admission("{\"code\":\"other\"}") catch {
+        Startup.Admission => "admission"
+        _ => ?
+    }) == "admission"
+    for bad in [
+        "{\"generation\":\"short\"}"
+        "{\"generation\":\"12345678X9abc-def0-1234-56789abcdef0\"}"
+        "{\"generation\":\"12345678-9abc-def0-1234-56789abcdeg0\"}"
+    ] {
+        assert (admission(bad) catch {
+            Startup.Admission => "admission"
+            _ => ?
+        }) == "admission"
+    }
+}
+
+test "owner prepare initializes host-root manifest, stays idempotent, publishes owner phases and refuses corrupt roots" {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let parent = std.path.resolve("../tmp/blood")?
+        let area = std.test.TempDir.new_in(parent, "owner-prep-")?
+        defer { std.test.TempDir.close_quiet(move area) }
+        let base = area.join("profile")?
+        let root = "$base.host-v1"
+        let started = "2026-12-30T12:00:00.000Z"
+        let p = Paths { base: base.clone(), root: root.clone(), bin: area.path(), started: started.clone() }
+
+        prepare(p)?
+        let manifest_path = local_path(root, "host-root.json")
+        let manifest_raw = read_private(manifest_path)?
+        let m = std.json.Cursor.new(manifest_raw)
+        assert m.field("profileNamespace")?.as_str()? == base
+        assert m.field("dataRoot")?.as_str()? == root
+        assert m.field("source")?.field("activation")?.as_str()? == "ready"
+        assert m.field("source")?.field("kind")?.as_str()? == "empty"
+        // Re-preparing an already-ready root leaves its manifest intact.
+        prepare(p)?
+        assert read_private(manifest_path)? == manifest_raw
+
+        // Publishing owner records writes atomic desktop lifecycle phases.
+        let gen = "12345678-9abc-def0-1234-56789abcdef0"
+        publish(p, gen, "ready")?
+        let owner_raw = std.sys.Fs.read_text("$base.host-owner.json")?
+        let rec = std.json.Cursor.new(owner_raw)
+        assert rec.field("kind")?.as_str()? == "desktop"
+        assert rec.field("generation")?.as_str()? == gen
+        assert rec.field("phase")?.as_str()? == "ready"
+
+        // Backend args bind the delegated owner generation, data fence, and root.
+        let args = backend_args(p, gen)
+        assert args.contains("--desktop-ipc") && args.contains("--delegated-owner")
+        assert args.contains("--owner-generation") && args.contains(gen)
+        assert args.contains("--data-fence") && args.contains("$base.host-data.sqlite")
+
+        // Corrupting the namespace in host-root.json fails closed with Profile.
+        let foreign = manifest_raw.replace(base, "/foreign/profile")
+        std.sys.Fs.write_atomic(manifest_path, foreign)?
+        let bad_ns = false
+        prepare(p) catch {
+            Startup.Profile => { bad_ns = true }
+            _ => ?
+        }
+        assert bad_ns
+
+        // A non-empty root without host-root.json is refused without overwriting.
+        let dirty_base = area.join("dirty")?
+        let dirty_root = "$dirty_base.host-v1"
+        std.sys.Fs.create_dir_mode(dirty_root, 448u32)?
+        std.sys.Fs.write_atomic(local_path(dirty_root, "stray.txt"), "keep")?
+        let dirty_p = Paths { base: dirty_base, root: dirty_root.clone(), bin: area.path(), started }
+        let bad_dirty = false
+        prepare(dirty_p) catch {
+            Startup.Profile => { bad_dirty = true }
+            _ => ?
+        }
+        assert bad_dirty
+        assert std.sys.Fs.read_text(local_path(dirty_root, "stray.txt"))? == "keep"
+    }
+}
+
+test "credential storage codec bounds private files, formats seal/unseal calls and refuses legacy secret files" {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let parent = std.path.resolve("../tmp/blood")?
+        let area = std.test.TempDir.new_in(parent, "cred-codec-")?
+        defer { std.test.TempDir.close_quiet(move area) }
+
+        // read_private rejects directories and files over 4096 bytes.
+        assert (read_private(area.path()) catch {
+            Startup.Profile => "profile-err"
+            _ => ?
+        }) == "profile-err"
+        let big = area.join("big.json")?
+        let pad = ""
+        for _ in 0u64..130u64 { pad.push("01234567890123456789012345678901") }
+        std.sys.Fs.write_atomic(big, pad)?
+        assert (read_private(big) catch {
+            Startup.Profile => "profile-err"
+            _ => ?
+        }) == "profile-err"
+
+        // record_call produces strict NDJSON envelopes for unseal and seal.
+        let unseal = record_call("/tmp/root", "os-native-abc", "")
+        assert unseal.ends_with("\n")
+        let u = std.json.Cursor.new(unseal)
+        assert u.field("op")?.as_str()? == "unseal"
+        assert u.field("service")?.as_str()? == "poracode-host-credentials"
+        assert u.field("recordId")?.as_str()? == "os-native-abc"
+        assert u.get_field("keyBase64")?.is_none()
+
+        let seal = record_call("/tmp/root", "os-native-abc", "AAAA")
+        let sc = std.json.Cursor.new(seal)
+        assert sc.field("op")?.as_str()? == "seal"
+        assert sc.field("createIfAbsent")?.as_bool()?
+        assert sc.field("keyBase64")?.as_str()? == "AAAA"
+    }
+}

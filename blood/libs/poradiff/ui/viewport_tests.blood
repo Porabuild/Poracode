@@ -1,0 +1,215 @@
+namespace poradiff.ui
+
+/// Headless portable fixture, exercising the same public APIs as an app.
+priv struct Reader {
+    docs:poradiff.CodeView
+    labels:Labels=Labels {}
+    top:f32=0.0
+    column:u64=0
+    dark:bool=true
+    conflict:Option<poradiff.UnresolvedFile>=.None
+    mark:poradiff.DiffLineAnnotation<u64>=poradiff.DiffLineAnnotation<u64> {line:2,side:.Additions,metadata:93}
+}
+
+impl ui.App<Action> for Reader {
+    fn draw(s:Reader,mut v:ui.View<Action>) {
+        let t=if s.dark {poraui.theme.Theme.dark()} else {poraui.theme.Theme.light()}
+        v.col("review",ui.Box {h:.Fill}) {mut v=>
+            if s.conflict is .Some(merge) {
+                if merge.has_conflicts() {
+                    conflict_actions(mut v,merge,0,s.labels,t,{event=>event})
+                    return
+                }
+            }
+            layout_control(mut v,s.docs.layout,s.labels,t,{event=>event})
+            let frame=Viewport {
+                width:v.width(),height:v.height()-32.0,top:s.top,
+                metrics:Metrics {column:s.column,compact:v.width()<768.0}
+            }
+            code_view(mut v,"code",s.docs,frame,s.labels,t,{event=>event}) {mut v,move slot=>
+                if slot.position is .Some(at) && at.line==s.mark.line && at.side==s.mark.side && s.mark.metadata==93 {
+                    poraui.text(mut v,"annotation","Review note",t,poraui.Text {size:11.0,align:.Right,width:.Fill})
+                }
+            }
+        }
+    }
+
+    fn on(mut s:Reader,event:Action,mut _cmd:ui.Cmds<Action>) {
+        match event {
+            .Scroll {top,column}=>{s.top=top;s.column=column}
+            .Layout(next)=>s.docs.set_layout(next)
+            .Select {revision,item,position,extend}=>{let _=s.docs.select(revision,item,position,extend)}
+            .Expand {revision,item,gap}=>{let _=s.docs.expand(revision,item,gap,.All,0)??false}
+            .Resolve {generation,index,choice}=>{
+                if s.conflict is .Some(file) {
+                    let merge=file.clone()
+                    let _=merge.resolve_at(index,choice,generation)
+                    s.conflict=.Some(move merge)
+                }
+            }
+        }
+    }
+}
+
+priv fn reader(dark:bool,width:f32) -> poraui.scene.Harness<Reader,Action> fails {poradiff.ViewError} {
+    let patch=poradiff.FileDiff.from_files("test.py","a\nprint('before')\nz\n","a\nprint('after')\nz\n")?
+    let big=poradiff.FileDiff.code("long.txt",std.text.repeat("0123456789\n",10000))?
+    let docs=poradiff.CodeView.new([
+        poradiff.CodeItem {key:"one",version:1,file:move patch}
+        poradiff.CodeItem {key:"two",version:1,file:move big,plain:true}
+    ])?
+    poraui.scene.Harness.open<Reader,Action>(Reader {docs:move docs,dark},width,400.0,dark)
+}
+
+@budget(max_heap_allocs:0)
+priv fn paint(mut h:poraui.scene.Harness<Reader,Action>) {h.redraw()}
+
+test "only visible code lines are mounted and fixed viewports allocate nothing after warmup" {
+    for w in [390.0f32,1280.0] {
+        let h=reader(w>768.0,w)?
+        h.redraw()
+        h.redraw()
+        let main="review/code"
+        assert h.find("$main/#0/file").is_some()
+        assert h.find("$main/#3/single/annotation").is_some()
+        assert h.find("$main/#50").is_none()
+        let before=std.perf.heap_allocs()
+        paint(mut h)
+        assert before==std.perf.heap_allocs()
+        assert h.click("$main/#3/single/select")
+        h.redraw()
+        assert h.model.docs.selection is .Some(range) && range.range.focus.line==2 && range.range.focus.side==.Additions
+        h.input(.Wheel {x:42.0,y:132.0,dy:2000.0})
+        h.redraw()
+        assert h.model.top==2000.0 && h.find("$main/#0/file").is_none()
+        assert h.find("$main/#100/single/line/source").is_some()
+        h.redraw()
+        let warm=std.perf.heap_allocs()
+        paint(mut h)
+        assert warm==std.perf.heap_allocs()
+    }
+}
+
+test "switch layouts without losing the selected revision or side and extend a keyboard selection" {
+    let h=reader(true,1280.0)?
+    h.redraw()
+    assert h.click("review/code/#2/single/select")
+    h.redraw()
+    assert h.model.docs.selection is .Some(current) && current.range.anchor.side==.Deletions
+    assert h.click("review/layout/split/action")
+    h.redraw()
+    assert h.model.docs.layout==.Split
+    assert h.find("review/code/#2/left/line/source").is_some()
+    assert h.find("review/code/#2/right/annotation").is_some()
+    h.input(.Focus(poraui.scene.id("review/code/#2/right/select")))
+    h.input(.Key {key:.Enter,mods:ui.Mods {shift:true}})
+    h.redraw()
+    assert h.model.docs.selection is .Some(ended) && ended.range.anchor.side==.Deletions && ended.range.focus.side==.Additions
+    h.redraw()
+    let warm=std.perf.heap_allocs()
+    paint(mut h)
+    assert std.perf.heap_allocs()==warm
+    assert h.click("review/layout/unified/action")
+    h.redraw()
+    assert h.model.docs.layout==.Unified
+}
+
+test "hunk expansion and all three conflict choices operate through real controls" {
+    for index in 0..3 {
+        let h=reader(false,720.0)?
+        let model=poradiff.FileDiff.from_files("a","first\nsecond\nthird\n","first\nsecond\nend\n",0)?
+        h.model.docs.update(poradiff.CodeItem {key:"one",version:2,file:move model})?
+        h.redraw()
+        assert h.click("review/code/#1/expand")
+        h.redraw()
+        assert h.find("review/code/#1/expand").is_none()
+        assert h.find("review/code/#1/single/line/source").is_some()
+        h.model.conflict=.Some(poradiff.UnresolvedFile.parse("<<<<<<< ours\nA\n=======\nB\n>>>>>>> theirs\n"))
+        h.redraw()
+        let labels=["current","incoming","both"]
+        let expected=["A\n","B\n","A\nB\n"]
+        assert h.click("review/resolve/#0/${labels[index]}/action")
+        h.redraw()
+        assert h.model.conflict is .Some(result) && !result.has_conflicts() && result.source==expected[index]
+    }
+}
+
+test "the gutter fits the largest source number with three digits minimum in both projections" {
+    let widths:Vec<f32>=[]
+    for n in [9u64,999,12345] {
+        let start=n-1
+        let text="--- a/file.txt\n+++ b/file.txt\n@@ -$start,2 +$start,2 @@\n line\n-old\n+new\n"
+        let file=poradiff.FileDiff.from_patch("file.txt",text.clone())?
+        let digits=if n==9 {1u64} else if n==999 {3u64} else {5u64}
+        assert file.digits==digits
+        let m=Metrics {}.for_file(file)
+        let ink=m.font*0.60*std.num.max(3u64,digits).to_f32()
+        assert m.gutter-ink>=10.0 && m.gutter-ink<=14.0
+        widths.push(m.gutter)
+        for layout in [poradiff.Layout.Unified,poradiff.Layout.Split] {
+            let item=poradiff.CodeItem {key:"example",version:1,file:file.clone()}
+            let docs=poradiff.CodeView.new([move item])?
+            docs.set_layout(layout)
+            let h=poraui.scene.Harness.open<Reader,Action>(Reader {docs:move docs},390.0,400.0,true)
+            h.redraw()
+            let row=if layout==.Unified {"review/code/#6/single/line"} else {"review/code/#5/right/line"}
+            let .Some(box)=h.find("$row/number") else {assert false;return}
+            let .Some(label)=h.find("$row/number/digits") else {assert false;return}
+            let .Some(source)=h.find("$row/source") else {assert false;return}
+            let control=if layout==.Unified {"review/code/#6/single/select"} else {"review/code/#5/right/select"}
+            assert h.speak(control).contains("+new") && h.speak(control).contains(", $n")
+            assert box.w==m.gutter && label.x+label.w<=box.x+box.w-4.0
+            assert label.w-ink>=4.0 && source.x+source.w<=390.0
+        }
+    }
+    assert widths[0]==widths[1] && widths[2]>widths[1]
+}
+
+test "plain rows inherit the surface and active syntax remains legible in either theme" {
+    for t in [poraui.theme.Theme.dark(),poraui.theme.Theme.light()] {
+        let plain=colors(t,.Context,false)
+        let added=colors(t,.Add,false)
+        let removed=colors(t,.Delete,false)
+        assert plain.background==t.surface && plain.rail==t.surface
+        assert added.background!=plain.background && removed.background!=added.background
+        assert added.background!=added.rail && removed.background!=removed.rail
+        assert added.sign==t.foreground && removed.sign==t.foreground
+        assert colors(t,.Context,true).background!=plain.background
+    }
+}
+
+test "a thirty-line replacement exposes each side of line fifteen and reveals line five only after expansion" {
+    let source=""
+    for n in 1..31u64 {source.push("line $n\n")}
+    let newer=source.replace("line 15\n","line fifteen\n")
+    let file=poradiff.FileDiff.from_files("f.txt",source,newer)?
+    let docs=poradiff.CodeView.new([poradiff.CodeItem {key:"one",version:1,file:move file}])?
+    let h=poraui.scene.Harness.open<Reader,Action>(Reader {docs:move docs,labels:Labels {expand:"Expand all"}},480.0,720.0,true)
+    h.redraw()
+    assert h.find("review/code/#5/single/line/source/runs/#0/text").is_some()
+    assert h.find("review/code/#6/single/line/source/runs/#0/text").is_some()
+    assert h.speak("review/code/#5/single/select").contains("-line 15")
+    assert h.speak("review/code/#6/single/select").contains("+line fifteen")
+    for i in 1..11u64 {
+        assert !h.speak("review/code/#$i/single/select").contains("line 5")
+    }
+    assert h.speak("review/code/#1/expand").contains("Expand all")
+    assert h.click("review/code/#1/expand")
+    h.redraw()
+    assert h.speak("review/code/#5/single/select").contains("line 5")
+    assert h.find("review/code/#5/single/line/source/runs/#0/text").is_some()
+}
+
+test "a focus coordinate selects the requested side of split context and the matching unified row" {
+    let line=poradiff.Line {kind:.Context,text:" same",old_line:8,new_line:12}
+    let left=Metrics {focus:.Some(poradiff.Position {side:.Deletions,line:8})}
+    assert left.focused(line,.Some(.Deletions)) && left.focused(line,.None)
+    assert !left.focused(line,.Some(.Additions))
+    let right=Metrics {focus:.Some(poradiff.Position {side:.Additions,line:12})}
+    assert right.focused(line,.Some(.Additions)) && right.focused(line,.None)
+    assert !right.focused(line,.Some(.Deletions))
+    let blank=Metrics {}
+    assert !blank.focused(line,.None)
+    let other=poradiff.Line {kind:.Add,text:"+added",new_line:8}
+    assert !left.focused(other,.None) && !right.focused(other,.None)
+}

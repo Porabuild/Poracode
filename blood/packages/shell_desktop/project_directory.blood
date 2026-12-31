@@ -1,0 +1,79 @@
+namespace shell_desktop
+
+@derive(Eq, Show)
+pub struct ProjectDirError {
+    pub code: str
+    pub message: str
+}
+
+/// Translate a directory-creation error code into a user-facing message.
+priv fn describe_mkdir_error(code: str, fallback: str, name: str) -> str {
+    match code {
+        "EACCES" | "EPERM" => "You don't have permission to create \"$name\" there."
+        "ENOSPC" => "There isn't enough disk space to create the folder."
+        "ENOENT" => "That parent folder no longer exists. Pick another location."
+        "ENOTDIR" => "The chosen location is not a folder."
+        "EEXIST" => "A folder named \"$name\" already exists here."
+        _ => if !fallback.is_empty() { fallback.clone() } else { "Couldn't create \"$name\"." }
+    }
+}
+
+/// Join a parent directory and folder name using the separator appropriate to
+/// the scratch location kind (`posix` uses `/`; `windows` and WSL UNC use `\`).
+priv fn join_project_directory(parent: str, name: str, kind: str) -> str {
+    if kind == "posix" {
+        std.path.join_in(.Posix, parent, name)
+    } else {
+        std.path.join_in(.Windows, parent, name)
+    }
+}
+
+priv fn io_error_code(kind: str) -> str {
+    if kind.contains("PermissionDenied") { return "EACCES" }
+    if kind.contains("AlreadyExists") { return "EEXIST" }
+    if kind.contains("NotFound") { return "ENOENT" }
+    if kind.contains("NotADirectory") { return "ENOTDIR" }
+    if kind.contains("StorageFull") { return "ENOSPC" }
+    kind.clone()
+}
+
+/// Create the directory for a "start from scratch" project without clobbering
+/// an existing folder or silently creating a missing parent chain.
+priv fn create_project_directory(parent: str, name: str, kind: str) -> str
+    needs { std.sys.Fs } fails { ProjectDirError } {
+    let target = join_project_directory(parent, name, kind)
+    let parent_exists = std.sys.Fs.exists(parent) catch {
+        std.sys.IoError { kind: k, .. } => {
+            let code = io_error_code("$k")
+            fail ProjectDirError { code: code.clone(), message: describe_mkdir_error(code, "$k", name) }
+        }
+    }
+    if !parent_exists {
+        fail ProjectDirError { code: "ENOENT", message: describe_mkdir_error("ENOENT", "", name) }
+    }
+    let parent_stat = std.sys.Fs.lstat(parent) catch {
+        std.sys.IoError { kind: k, .. } => {
+            let code = io_error_code("$k")
+            fail ProjectDirError { code: code.clone(), message: describe_mkdir_error(code, "$k", name) }
+        }
+    }
+    if parent_stat.kind != .Dir {
+        fail ProjectDirError { code: "ENOTDIR", message: describe_mkdir_error("ENOTDIR", "", name) }
+    }
+    let target_exists = std.sys.Fs.exists(target) catch {
+        std.sys.IoError { kind: k, .. } => {
+            let code = io_error_code("$k")
+            fail ProjectDirError { code: code.clone(), message: describe_mkdir_error(code, "$k", name) }
+        }
+    }
+    if target_exists {
+        fail ProjectDirError { code: "EEXIST", message: describe_mkdir_error("EEXIST", "", name) }
+    }
+    std.sys.Fs.create_dir_mode(target, 493u32) catch {
+        std.sys.IoError { kind: k, .. } => {
+            let code = io_error_code("$k")
+            fail ProjectDirError { code: code.clone(), message: describe_mkdir_error(code, "$k", name) }
+        }
+    }
+    move target
+}

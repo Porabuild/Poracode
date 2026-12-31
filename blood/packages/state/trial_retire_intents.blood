@@ -1,0 +1,254 @@
+namespace state
+
+priv fn tr_start_closing(mut job: TrialRetireJob, mut c: Connection) {
+    let closes: Vec<TrialRetireClose> = []
+    for i in 0..job.candidates.len() {
+        let thread_id = job.candidates[i].thread_id.clone()
+        let path = protocol.trial_retire_close_path(thread_id) ?? ""
+        let issued: Option<u64> = .None
+        if !path.is_empty() {
+            let sent: Option<u64> = try c.request_json("thread-close", Command { path, body: "{}" })
+            issued = sent
+        }
+        if issued is .Some(token) {
+            closes.push(TrialRetireClose { thread_id, token, done: false, closed: false })
+        } else {
+            closes.push(TrialRetireClose { thread_id, token: 0, done: true, closed: false })
+        }
+    }
+    job.closes = move closes
+    job.results = []
+    for _ in 0..job.candidates.len() { job.results.push(false) }
+}
+
+priv fn tr_prepared_unknown(job: TrialRetireJob) -> Vec<TrialRetirePreparedEntry> {
+    let out: Vec<TrialRetirePreparedEntry> = []
+    for idx in job.active {
+        let candidate = job.candidates[idx].clone()
+        out.push(TrialRetirePreparedEntry {
+            target_index: idx, thread_id: candidate.thread_id, branch: candidate.worktree_branch,
+            owner_token: candidate.worktree_owner_token
+        })
+    }
+    move out
+}
+
+priv fn tr_queue_remove_intent(mut t: TrialRetirement, mut job: TrialRetireJob) {
+    let list: Vec<protocol.TrialRetirePrepared> = []
+    for entry in job.prepared {
+        list.push(protocol.TrialRetirePrepared {
+            thread_id: entry.thread_id.clone(), branch: entry.branch.clone(),
+            owner_token: entry.owner_token.clone(), worktree_path: entry.worktree_path.clone()
+        })
+    }
+    let payload = protocol.trial_retire_remove_worktrees_payload(job.project_location, list) ?? ""
+    let body = protocol.trial_retire_remove_supervisor_body(payload) ?? ""
+    if payload.is_empty() || body.is_empty() {
+        tr_fail(mut job, "invalid-removal-request", "The experiment cleanup request could not be prepared.")
+        return
+    }
+    let id = t.next_intent_id
+    t.next_intent_id += 1
+    t.queue.push(TrialRetireIntent {
+        id, op_id: job.op_id, experiment_id: job.experiment_id.clone(), kind: .RemoveWorktrees,
+        operation: "removeExperimentWorktrees", payload, body, owner: job.owner.clone(),
+        generation: job.generation
+    })
+    job.remove_intent_id = id
+    job.remove_done = false
+    job.stage = .RemovingWorktrees
+}
+
+priv fn tr_start_prepare_phase(mut t: TrialRetirement, mut job: TrialRetireJob) {
+    if job.prepared.is_empty() {
+        job.stage = .FinishingCleanup
+        return
+    }
+    let need_prepare = false
+    for entry in job.prepared {
+        if !entry.worktree_path.is_empty() { need_prepare = true }
+    }
+    if !need_prepare {
+        tr_queue_remove_intent(mut t, mut job)
+        return
+    }
+    for i in 0..job.prepared.len() {
+        if job.prepared[i].worktree_path.is_empty() { continue }
+        let path = job.prepared[i].worktree_path.clone()
+        let payload = protocol.trial_retire_prepare_payload(job.project_id,
+            job.project_location, path) ?? ""
+        if payload.is_empty() {
+            job.prepared[i].prepare_done = true
+            job.prepared[i].prepare_ok = false
+            continue
+        }
+        let id = t.next_intent_id
+        t.next_intent_id += 1
+        t.queue.push(TrialRetireIntent {
+            id, op_id: job.op_id, experiment_id: job.experiment_id.clone(), kind: .PrepareWorktree,
+            operation: "prepareWorktreeRemoval", payload, body: "", owner: job.owner.clone(),
+            generation: job.generation, worktree_path: path
+        })
+        job.prepared[i].intent_id = id
+        job.prepared[i].prepare_done = false
+        job.prepared[i].prepare_ok = true
+    }
+    job.stage = .Preparing
+}
+
+priv fn tr_merge_plan(job: TrialRetireJob, ex: Experiments, at: str) -> Option<(protocol.Experiment, str)> {
+    if ex.revision.is_empty() { return .None }
+    let .Some(index) = ex.find_index(job.experiment_id) else { return .None }
+    let base = ex.records[index].clone()
+    let planned = protocol.trial_retire_apply_cleanup(base, job.cleaned,
+        job.winner_thread_id, true, at)
+    let .Some(next) = planned else { return .None }
+    let rows = protocol.trial_retire_cleanup_rows(base, job.cleaned)
+    let body = protocol.replace_body(ex.revision, next.encode(), rows)
+    .Some((next, body))
+}
+
+priv fn tr_merge_projection_confirmed(ex: Experiments, job: TrialRetireJob) -> bool {
+    let .Some(index) = ex.find_index(job.experiment_id) else { return false }
+    let record = ex.records[index].clone()
+    if record.status != .Decided || record.winner_thread_id != job.winner_thread_id { return false }
+    for i in 0..job.cleaned.len() {
+        let id = job.cleaned[i].clone()
+        let .Some(ci) = record.candidate_index(id) else { return false }
+        if record.candidates[ci].worktree_state != .Removed ||
+            !record.candidates[ci].worktree_path.is_empty() { return false }
+    }
+    true
+}
+
+// ── Reducer update and intent completion ───────────────────────────────────
+
+/// Pump connection receipts, the existing Experiments reducer, and every
+/// active retirement job. Call when the connection/experiments change or a
+/// reply/intent completion arrives.
+pub fn TrialRetirement.update(mut t: TrialRetirement, mut c: Connection, mut ex: Experiments) {
+    tr_fail_stale_jobs(mut t, mut c)
+    ex.update(mut c)
+    let index = 0u64
+    while index < t.jobs.len() {
+        let job = t.jobs[index].clone()
+        let done = tr_step_job(mut job, mut t, mut c, mut ex)
+        if done {
+            let _ = t.jobs.try_remove(index)
+            tr_finish_job(mut t, mut c, job)
+            continue
+        }
+        t.jobs[index] = job
+        index += 1
+    }
+}
+
+priv fn tr_fail_stale_jobs(mut t: TrialRetirement, mut c: Connection) {
+    let index = 0u64
+    while index < t.jobs.len() {
+        let job = t.jobs[index].clone()
+        let matches = CatalogAuthority.matches(job.owner, c)
+        let auth = tr_authority_error(c)
+        if !matches || !auth.is_empty() {
+            let _ = t.jobs.try_remove(index)
+            let failed = job
+            let code = if !matches { "stale-authority" } else { auth }
+            failed.out_success = false
+            failed.out_cleanup_complete = false
+            failed.out_record_confirmed = false
+            failed.out_removal_confirmed = false
+            failed.out_dismissed = false
+            failed.out_error_code = code
+            failed.out_error = "Connection changed while cleaning up the experiment."
+            failed.stage = .Failed
+            tr_finish_job(mut t, mut c, failed)
+            continue
+        }
+        index += 1
+    }
+}
+
+/// Take one queued local-desktop intent for the authenticated owner. Stale
+/// authority drops the intent and fails the owning operation.
+pub fn TrialRetirement.take_intent(mut t: TrialRetirement, mut c: Connection) -> Option<TrialRetireIntent> {
+    if t.inflight.len() >= 8 { return .None }
+    while !t.queue.is_empty() {
+        let .Some(intent) = t.queue.try_remove(0) else { return .None }
+        let authorized = CatalogAuthority.matches(intent.owner, c) && c.phase == .Live &&
+            tr_authority_error(c).is_empty()
+        if !authorized {
+            let _ = tr_abort_job_by_op(mut t, mut c, intent.op_id, "stale-authority",
+                "Connection changed while cleaning up the experiment.")
+            continue
+        }
+        t.inflight.push(intent.clone())
+        return .Some(intent)
+    }
+    .None
+}
+
+/// Complete one inflight local-desktop intent. Returns false for unknown,
+/// already-retired, or stale-authority intents; stale intents never mutate
+/// the active job.
+pub fn TrialRetirement.complete_intent(mut t: TrialRetirement, mut c: Connection,
+    id: u64, ok: bool, data: str) -> bool {
+    let found: Option<u64> = .None
+    for i in 0..t.inflight.len() {
+        if t.inflight[i].id == id { found = .Some(i); break }
+    }
+    let .Some(index) = found else { return false }
+    let .Some(intent) = t.inflight.try_remove(index) else { return false }
+    let authorized = CatalogAuthority.matches(intent.owner, c) && c.phase == .Live &&
+        tr_authority_error(c).is_empty()
+    if !authorized {
+        let _ = tr_abort_job_by_op(mut t, mut c, intent.op_id, "stale-authority",
+            "Connection changed while cleaning up the experiment.")
+        return false
+    }
+    let job_found = false
+    for i in 0..t.jobs.len() {
+        if t.jobs[i].op_id != intent.op_id { continue }
+        job_found = true
+        if intent.kind == .PrepareWorktree {
+            for j in 0..t.jobs[i].prepared.len() {
+                if t.jobs[i].prepared[j].intent_id == id {
+                    t.jobs[i].prepared[j].prepare_done = true
+                    t.jobs[i].prepared[j].prepare_ok = ok
+                }
+            }
+        } else {
+            t.jobs[i].remove_done = true
+            t.jobs[i].remove_ok = ok
+            t.jobs[i].remove_data = data.clone()
+        }
+        break
+    }
+    job_found
+}
+
+/// Cancel one experiment's active retirement. Pending receipts are released
+/// and queued intents are dropped; already-confirmed host writes stay truth.
+pub fn TrialRetirement.cancel(mut t: TrialRetirement, mut c: Connection, experiment_id: str) -> bool {
+    let found: Option<u64> = .None
+    for i in 0..t.jobs.len() {
+        if t.jobs[i].experiment_id == experiment_id { found = .Some(i); break }
+    }
+    let .Some(index) = found else { return false }
+    let .Some(removed) = t.jobs.try_remove(index) else { return false }
+    let failed = removed
+    tr_fail(mut failed, "cancelled", "The experiment cleanup was cancelled.")
+    tr_finish_job(mut t, mut c, failed)
+    true
+}
+
+/// Release every pending read, queued intent and active operation gate on
+/// disposal. Completed outcomes remain available to the caller.
+pub fn TrialRetirement.close(mut t: TrialRetirement, mut c: Connection) {
+    let jobs = std.mem.replace(mut t.jobs, [])
+    for job in jobs { tr_release_job_tokens(mut c, job) }
+    t.queue.clear()
+    t.inflight.clear()
+    t.operations.clear()
+}
+
+// ── Job stage machine ──────────────────────────────────────────────────────

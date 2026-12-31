@@ -1,0 +1,121 @@
+namespace state
+
+/// A section carries its own change count so views can retain unaffected
+/// materializations across unrelated updates to the global revision.
+pub struct GitSection {
+    pub revision: u64 = 0
+    pub rows: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+}
+
+pub struct GitState {
+    pub revision: u64 = 0
+    pub projects: GitSection = GitSection {}
+    pub targets: GitSection = GitSection {}
+    pub requests: GitSection = GitSection {}
+    pub branches: GitSection = GitSection {}
+    pub lists: GitSection = GitSection {}
+    pub tree_changed: str = ""
+}
+
+priv struct SectionUpdate {
+    removed: Vec<str> = []
+    entries: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+}
+
+priv fn changes(row: std.json.Cursor, key: str, remove: str, full: bool) -> SectionUpdate
+    fails { std.json.Bad, protocol.Rejection } {
+    let patch = SectionUpdate {}
+    if !remove.is_empty() && !full && row.get_field(remove)? is .Some(items) { patch.removed = items.decode<Vec<str>>()? }
+    let .Some(fields) = row.get_field(key)? else {
+        if full { fail .Invalid }
+        return move patch
+    }
+    while fields.next_field()? is .Some(pair) {
+        if patch.entries.len() > 250000 { fail .Limit }
+        let id = pair.key_str()?
+        if key == "pullRequestKeyByBranch" {
+            if !full && pair.value.kind()? is .Null { patch.removed.push(move id); continue }
+            let _ = pair.value.as_str()?
+        }
+        patch.entries.insert(move id, std.text.from_utf8_slice(pair.value.raw()?) ?? "")
+    }
+    move patch
+}
+
+priv fn revise(mut section: GitSection, change: SectionUpdate, revision: u64) {
+    for name in change.removed {
+        if section.rows.remove(name).is_some() { section.revision = revision }
+    }
+    if !change.entries.is_empty() {
+        change.entries.for_each { id, raw => section.rows.insert(id.clone(), raw.clone()) }
+        section.revision = revision
+    }
+}
+
+priv fn apply_git(mut git: GitState, row: std.json.Cursor, full: bool) -> bool
+    fails { std.json.Bad, protocol.Rejection } {
+    let seq = row.field("revision")?.as_u64()?
+    if seq > 9007199254740991 || (!full && seq == 0) { fail .Invalid }
+    if row.get_field("treeChanged")? is .Some(tree) {
+        let _ = tree.field("hostId")?.as_str()?
+        let _ = tree.field("projectId")?.as_str()?
+        if tree.get_field("worktreePath")? is .Some(path) { let _ = path.as_str()? }
+    }
+    let projects = changes(row, "projects", "removeProjects", full)?
+    let targets = changes(row, "targets", "removeTargets", full)?
+    let requests = changes(row, "pullRequests", "removePullRequests", full)?
+    let branches = changes(row, "pullRequestKeyByBranch", "", full)?
+    let lists = changes(row, "projectPullRequestLists", "removeProjectPullRequestLists", full)?
+    if !full && seq <= git.revision { return false }
+    git.tree_changed = protocol.field_json(row, "treeChanged")?
+    revise(mut git.projects, projects, seq)
+    revise(mut git.targets, targets, seq)
+    revise(mut git.requests, requests, seq)
+    revise(mut git.branches, branches, seq)
+    revise(mut git.lists, lists, seq)
+    git.revision = seq
+    true
+}
+
+pub fn git_snapshot(row: std.json.Cursor) -> GitState fails { std.json.Bad, protocol.Rejection } {
+    let git = GitState {}
+    let _ = apply_git(mut git, row, true)?
+    move git
+}
+
+pub fn GitState.patch(mut state: GitState, row: std.json.Cursor) -> bool fails { std.json.Bad, protocol.Rejection } {
+    apply_git(mut state, row, false)?
+}
+
+pub const TARGET_LIMIT: u64 = 4
+
+pub fn Thread.active(row: Thread) -> bool {
+    row.status == "launching" || row.status == "working" || row.status == "needs_approval" || row.status == "needs_reply"
+}
+
+pub fn git_interests(threads: Vec<Thread>, selected: str, recent: bool, limit: u64) -> Vec<protocol.Interest> {
+    let result: Vec<protocol.Interest> = []
+    if limit == 0 { return move result }
+    let ordered: Vec<u64> = []
+    for i in 0..threads.len() {
+        let row = threads[i]
+        if !row.archived && (row.id == selected || row.active() || recent) { ordered.push(i) }
+    }
+    prioritize_git(threads, move ordered, selected, limit)
+}
+
+pub fn prioritize_git(threads: Vec<Thread>, move ordered: Vec<u64>, selected: str, limit: u64) -> Vec<protocol.Interest> {
+    let result: Vec<protocol.Interest> = []
+    ordered.sort_by { left, right => std.text.cmp(threads[right].updated, threads[left].updated) }
+    for priority in 0..3u64 {
+        for i in ordered {
+            let item = threads[i]
+            let rank: u64 = if item.id == selected { 0 } else if item.active() { 1 } else { 2 }
+            if rank != priority || item.project.is_empty() { continue }
+            if (result.any { target => target.project == item.project && target.path == item.worktree }) { continue }
+            result.push(protocol.Interest { project: item.project.clone(), path: item.worktree.clone(), details: .Some(true) })
+            if result.len() >= limit { return move result }
+        }
+    }
+    move result
+}

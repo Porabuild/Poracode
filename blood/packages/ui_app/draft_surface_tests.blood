@@ -1,0 +1,170 @@
+namespace ui_app
+
+priv fn family_draft(surface:Surface,mode:str,fast_supported:bool) -> Model needs {std.sys.Fs}
+    fails {protocol.InvalidLink,protocol.Rejection,std.sys.IoError,std.Malformed,std.json.Bad} {
+    let m=ready_model(surface)?
+    let models=r#"[{"id":"plain"},{"id":"x-low"},{"id":"x-low-fast"},{"id":"y-low"}]"#
+    let selectors=r#"[{"id":"key","labelKey":"modelSelection.lead","options":[{"id":"x","label":"First"},{"id":"y","label":"Second"}]}]"#
+    let codings=r#"[{"model":"x-low","selections":{"key":"x"},"effort":"low","fast":false},{"model":"x-low-fast","selections":{"key":"x"},"effort":"low","fast":true},{"model":"y-low","selections":{"key":"y"},"effort":"low","fast":false}]"#
+    let independent=r#"[{"model":"pair-x","selections":{"key":"x"}},{"model":"pair-y","selections":{"key":"y"}}]"#
+    let fast=if fast_supported {r#"["pair-x","pair-y"]"#} else {"[]"}
+    let terminal="{\"models\":$models,\"modelFamilies\":[{\"model\":\"x-low\",\"label\":\"Encoded\",\"selectors\":$selectors,\"bindings\":{\"effort\":\"model\",\"fast\":\"model\"},\"redundantValues\":{\"effort\":[\"\",\"default\"],\"fast\":[false]},\"members\":$codings}]}"
+    let chat="{\"models\":[{\"id\":\"plain\"},{\"id\":\"pair-x\"},{\"id\":\"pair-y\"}],\"efforts\":[\"low\",\"high\"],\"fastModels\":$fast,\"modelFamilies\":[{\"model\":\"pair-x\",\"label\":\"Pair\",\"selectors\":$selectors,\"bindings\":{\"effort\":\"config\",\"fast\":\"config\"},\"members\":$independent}]}"
+    let data="{\"kind\":\"sample\",\"label\":\"Sample\",\"installed\":true,\"capabilities\":{\"presentationModes\":[\"terminal\",\"gui\"],\"modes\":[\"agent\",\"plan\"],\"presentationCapabilities\":{\"gui\":$chat,\"terminal\":$terminal}}}"
+    m.connection.providers=[state.agent(std.json.Cursor.new(data))?]
+    m.connection.settings="{}"
+    m.connection.refresh_picker()?
+    let config=if mode=="gui" {r#"{"model":"pair-x","effort":"low","fast":true,"mode":"agent"}"#} else {
+        r#"{"model":"x-low-fast","effort":"","fast":false,"mode":"agent"}"#
+    }
+    m.preferences=protocol.composer_preferences("{\"lastPresentationModeByAgent\":{\"sample\":\"$mode\"},\"providerConfigs\":{\"sample\":$config}}")?
+    m.page=.Draft
+    m.composer.current=Editor {key:"draft:${m.selected_project}",doc:poraui.TextAreaState.new("Keep my unsent draft")}
+    m.restore_draft()
+    move m
+}
+
+priv fn check_draft_tuple(s:Model,model:str,effort:str,fast:bool) fails {std.json.Bad,protocol.Rejection} {
+    let choice=s.composer.current.selection
+    let .Some(key)=s.connection.resolve(choice) else {assert false;return}
+    let .Some(resolved)=s.connection.selection(key) else {assert false;return}
+    assert choice.model==model && choice.effort==effort && choice.fast==.Some(fast)
+    let draft=choice.draft(resolved,s.selected_project,s.composer.current.doc.value().to_owned())
+    let body=state.start_body(draft,"test-message")?
+    let posted=std.json.Cursor.new(body)
+    assert posted.field("presentationMode")?.as_str()?==choice.presentation
+    assert posted.field("prompt")?.as_str()?=="Keep my unsent draft"
+    let config=posted.field("config")?
+    assert config.field("model")?.as_str()?==model
+    assert config.field("effort")?.as_str()?==effort
+    assert config.field("fast")?.as_bool()?==fast
+    assert s.composer.current.doc.value()=="Keep my unsent draft"
+}
+
+test "explicit Chat change maps encoded effort and Fast before selecting the tab and the picker row" {
+    let model=provide {std.sys.Host} {family_draft(.Desktop,"terminal",true)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    h.redraw()
+    let tab="surface/workspace/body/stage/compose/target/chat/action"
+    check_draft_tuple(h.model,"x-low-fast","",false)?
+    assert h.click(tab)
+    h.redraw()
+    check_draft_tuple(h.model,"pair-x","low",true)?
+    assert h.model.composer.selection_error.is_empty()
+    assert h.model.composer.current.selection.presentation=="gui"
+    assert (h.flags(tab)??0u8)&ui.SELECTED!=0
+    let .Some(slot)=h.model.connection.resolve(h.model.composer.current.selection) else {assert false;return}
+    assert slot.choice==1
+}
+
+test "a missing target Fast capability retains CLI and the exact persisted draft behind one failure" {
+    let model=provide {std.sys.Host} {family_draft(.Browser,"terminal",false)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let path="surface/workspace/body/stage/compose/target"
+    let before=h.model.composer.current.selection.saved.clone()
+    let previous=h.model.preferences.clone()
+    assert h.click("$path/chat/action")
+    h.redraw()
+    assert (h.flags("$path/cli/action")??0u8)&ui.SELECTED!=0
+    assert h.model.composer.current.selection.presentation=="terminal"
+    assert h.model.composer.current.selection.saved==before && h.model.preferences==previous
+    assert !h.model.prefs.pending && h.model.composer.selection_error=="Can't use this model selection on that surface"
+    check_draft_tuple(h.model,"x-low-fast","",false)?
+}
+
+test "compact CLI transition stores inert carriers and the correct member owner before launch" {
+    let model=provide {std.sys.Host} {family_draft(.Browser,"gui",false)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    check_draft_tuple(h.model,"pair-x","low",true)?
+    let button="surface/workspace/body/stage/sheet/compose/target/surface/action"
+    assert h.click(button)
+    h.redraw()
+    assert h.speak(button).contains("CLI")
+    assert h.model.composer.current.selection.presentation=="terminal"
+    assert h.model.composer.selection_error.is_empty()
+    check_draft_tuple(h.model,"x-low-fast","",false)?
+    let selected=h.model.composer.current.selection
+    let stamp=protocol.field_json(std.json.Cursor.new(selected.saved),"selectionBinding")?
+    let owner=protocol.ModelChoiceBindingOwner {agent_kind:"sample",presentation_mode:"terminal"}
+    assert protocol.model_choice_selection_binding_matches(stamp,owner,selected.saved)
+}
+
+test "a family row on the opposite surface maps the selected tuple while a stale or hidden row does nothing" {
+    let s=provide {std.sys.Host} {family_draft(.Browser,"terminal",true)?}
+    let .Some(index)=s.connection.picker.find_index {entry=>entry.surface==1 && entry.choice==1} else {assert false;return}
+    let key=s.connection.picker[index]
+    s.composer.current.selection.model="x-low"
+    s.composer.current.selection.saved=r#"{"model":"x-low","effort":"","fast":false}"#
+    assert s.choose_model(key)
+    assert s.composer.current.selection.presentation=="gui" && s.composer.selection_error.is_empty()
+    check_draft_tuple(s,"pair-x","low",false)?
+    let revision=s.connection.model_revision
+    s.connection.settings=r#"{"hiddenModels":{"sample":["x-low","x-low-fast","y-low"]}}"#
+    s.connection.refresh_picker()?
+    assert !s.choose_model(key)
+    assert !s.switch_presentation(false,revision)
+    assert !s.switch_presentation(false,s.connection.model_revision)
+    assert s.composer.current.selection.presentation=="gui"
+    check_draft_tuple(s,"pair-x","low",false)?
+}
+
+test "a terminal-only provider appears once in a live draft and changes the selected model and tab together" {
+    let m=provide {std.sys.Host} {family_draft(.Desktop,"gui",true)?}
+    let current=m.connection.resolve(m.composer.current.selection)
+    let before=m.connection.picker.len()
+    let wire=r#"{"kind":"shell-only","label":"Shell","installed":true,"capabilities":{"presentationMode":"terminal","models":[{"id":"only","label":"Default Shell"}]}}"#
+    m.connection.providers.push(state.agent(std.json.Cursor.new(wire))?)
+    m.connection.refresh_picker()?
+    assert m.connection.picker.len()==before+1
+    let row=m.connection.picker[before]
+    assert !m.connection.offers_model(current,row,true)
+    let active=m.connection.resolve(m.composer.current.selection)
+    assert m.connection.offers_model(active,row,true)
+    assert !m.connection.offers_model(active,row,false)
+    assert !m.connection.offers_model(active,m.connection.picker[0],true)
+    assert m.composer.current.selection.model=="pair-x"
+    assert m.choose_model(row)
+    let chosen=m.composer.current.selection
+    assert chosen.provider=="shell-only" && chosen.presentation=="terminal" && chosen.model=="only"
+    assert chosen.fast.is_none() && chosen.effort=="" && m.composer.selection_error.is_empty()
+    assert m.composer.current.doc.value()=="Keep my unsent draft"
+}
+
+test "a different provider's exact row wins even when a family on the target can also represent the source" {
+    let m=provide {std.sys.Host} {family_draft(.Browser,"terminal",true)?}
+    let other=m.connection.providers[0].clone()
+    other.kind="second"
+    other.name="Other"
+    m.connection.providers.push(move other)
+    m.connection.refresh_picker()?
+    let .Some(index)=m.connection.picker.find_index {entry=>entry.provider==1 && entry.surface==1 && entry.choice==0} else {assert false;return}
+    assert m.choose_model(m.connection.picker[index])
+    let chosen=m.composer.current.selection
+    assert chosen.presentation=="gui" && chosen.provider=="second" && chosen.model=="plain"
+    assert m.composer.selection_error=="" && !chosen.saved.contains("selectionBinding")
+    let edit=std.json.Cursor.new(m.prefs.take())
+    assert edit.field("entry")?.as_str()?=="second"
+    assert edit.field("patch")?.field("providerConfigs")?.field("model")?.as_str()?=="plain"
+}
+
+test "a clicked family across profiles starts from its representative even when the previous profile used the same member UID" {
+    let m=provide {std.sys.Host} {family_draft(.Desktop,"terminal",true)?}
+    let other=m.connection.providers[0].clone()
+    other.kind="second"
+    other.name="Other"
+    m.connection.providers.push(move other)
+    m.connection.refresh_picker()?
+    let .Some(index)=m.connection.picker.find_index {entry=>entry.provider==1 && entry.surface==0 && entry.choice==1} else {assert false;return}
+    assert m.composer.current.selection.model=="x-low-fast"
+    assert m.choose_model(m.connection.picker[index])
+    let chosen=m.composer.current.selection
+    assert chosen.provider=="second" && chosen.presentation=="terminal"
+    check_draft_tuple(m,"x-low","",false)?
+    let stamp=protocol.field_json(std.json.Cursor.new(chosen.saved),"selectionBinding")?
+    assert protocol.model_choice_selection_binding_matches(stamp,protocol.ModelChoiceBindingOwner {
+        agent_kind:"second",presentation_mode:"terminal"
+    },chosen.saved)
+    assert !m.prefs.take().contains("x-low-fast")
+}

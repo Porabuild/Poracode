@@ -1,0 +1,377 @@
+/// Terminal panel and shell-exit action controller. Every panel mutation goes
+/// through the shared panel store value; shell-only work is returned as typed
+/// effects and launch marks, never executed here.
+namespace state
+
+@derive(Copy, Eq)
+pub enum TerminalTabsOpenMode { Toggle, Show, NewTab }
+
+pub struct TerminalTabsOpenOutcome {
+    pub opened: bool = false
+    pub hidden: bool = false
+    pub created_tab_id: Option<str> = .None
+    pub selected_tab_id: Option<str> = .None
+    pub close_all_panels: bool = false
+}
+
+@derive(Copy)
+pub struct TerminalTabsToggleOutcome {
+    pub opened: bool = false
+    pub hidden: bool = false
+    pub close_all_panels: bool = false
+    pub closed_split_section: bool = false
+    pub promoted_split_tab: bool = false
+}
+
+@derive(Copy)
+pub struct TerminalTabsRemoveOptions {
+    pub panel_shows_tab: Option<bool> = .None
+    pub position: Option<TerminalTabsPosition> = .None
+}
+
+@derive(Copy)
+pub struct TerminalTabsRemoveResult {
+    pub hidden: bool = false
+    pub removed: bool = false
+    pub closed_project: bool = false
+    pub close_all_panels: bool = false
+    pub closed_split_section: bool = false
+    pub promoted_split_tab: bool = false
+}
+
+@derive(Copy)
+pub struct TerminalTabsCloseExitedResult {
+    pub global: bool = false
+    pub removed: bool = false
+    pub closed_split: bool = false
+    pub main_exited: bool = false
+    pub action_kept: bool = false
+    pub hidden: bool = false
+}
+
+fn tt_panel_scope(d: TerminalTabsDevState) -> PaneFocusTerminalScope {
+    PaneFocusTerminalScope {
+        is_open: d.is_open,
+        source: if d.source == .Global { .Global } else { .Project },
+        explicitly_opened: d.explicitly_opened,
+        active_project_id: d.active_project_id.clone(),
+        active_worktree_path: d.active_worktree_path.clone()
+    }
+}
+
+/// Project/worktree scope label shown in the terminal header: `Project` or
+/// `Project / feature` using the worktree folder basename.
+pub fn terminal_tabs_scope_label(project_name: str, worktree_path: Option<str>) -> str {
+    if worktree_path is .Some(path) && !path.is_empty() {
+        let name = protocol.file_tabs_basename(path)
+        if !name.is_empty() { return "$project_name / $name" }
+    }
+    project_name.clone()
+}
+
+/// The label for a newly created scoped tab (worktree basename or project).
+pub fn terminal_tabs_scoped_tab_label(project: TerminalTabsProject, worktree_path: Option<str>) -> str {
+    if worktree_path is .Some(path) && !path.is_empty() {
+        let name = protocol.file_tabs_basename(path)
+        if !name.is_empty() { return name }
+    }
+    project.name.clone()
+}
+
+/// Add and activate a new shell tab for the project/worktree scope.
+pub fn terminal_tabs_create_scoped_tab(mut dev: TerminalTabsDevState, project: TerminalTabsProject, worktree_path: Option<str>) -> TerminalTabsTab {
+    let wt = tt_norm_worktree(worktree_path)
+    let label = terminal_tabs_scoped_tab_label(project, wt)
+    let tab = terminal_tabs_dev_add_tab(mut dev, project.id, label, wt, .None)
+    terminal_tabs_dev_set_active_tab(mut dev, tab.id)
+    tab
+}
+
+fn tt_close_all_panels(env: PaneFocusActionEnv, mut panel: PaneFocusPanelState) -> bool {
+    pane_focus_close_all_panels_with(env.terminal_position, mut panel)
+}
+
+fn tt_position_for_panel(env: PaneFocusActionEnv) -> TerminalTabsPosition {
+    if env.terminal_position == .Bottom { .Bottom } else { .Right }
+}
+
+/// Toggle the project terminal panel for the given project/worktree scope.
+/// Repeating the action while its panel is visible closes the panel and any
+/// right-panel surface the terminal owns; otherwise it shows the scope's
+/// existing tab or creates its first tab.
+pub fn terminal_tabs_open_project_terminal(mut dev: TerminalTabsDevState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, projects: Vec<TerminalTabsProject>, project_id: str, worktree_path: Option<str>, mode: TerminalTabsOpenMode, target_tab_id: Option<str>) -> TerminalTabsOpenOutcome {
+    let .Some(project) = terminal_tabs_find_project(projects, project_id) else { return TerminalTabsOpenOutcome {} }
+    let wt = tt_norm_worktree(worktree_path)
+    let is_bottom = env.terminal_position == .Bottom
+    let compact = panel.compact_layout
+    if mode == .Toggle {
+        let same_scope = dev.is_open && dev.source == .Project &&
+            dev.active_project_id == .Some(project_id.clone()) &&
+            tt_worktree_key(dev.active_worktree_path) == tt_worktree_key(wt)
+        let hidden_for_focus = pane_focus_is_right_panel_hidden_for_focus(panel, env.focus, tt_panel_scope(dev), env.side_chat_thread_id, env.terminal_position)
+        let terminal_visible = if compact {
+            panel.mobile_utility_page == .Some(.Terminal)
+        } else {
+            is_bottom || (panel.right_panel_tab == .Terminal && !hidden_for_focus)
+        }
+        if same_scope && terminal_visible {
+            let closed_all = false
+            if compact {
+                let _ = pane_focus_close_mobile_utility_page(mut panel)
+            } else if !is_bottom {
+                if tt_close_all_panels(env, mut panel) { closed_all = true }
+            }
+            terminal_tabs_dev_close_panel(mut dev)
+            return TerminalTabsOpenOutcome { hidden: true, close_all_panels: closed_all }
+        }
+    }
+    if wt is .Some(path) { terminal_tabs_dev_open_worktree_panel(mut dev, project_id, path) }
+    else { terminal_tabs_dev_open_panel(mut dev, project_id) }
+    if compact {
+        let _ = pane_focus_open_mobile_utility_page(mut panel, .Terminal)
+    } else if !is_bottom {
+        let _ = pane_focus_set_right_panel_tab(mut panel, .Terminal)
+    }
+    let _ = pane_focus_reveal_right_panel_tab(mut panel, env.focus, .Terminal, tt_panel_scope(dev), env.side_chat_thread_id, env.terminal_position)
+    if mode != .NewTab && target_tab_id is .Some(target) {
+        for tab in dev.tabs {
+            if tab.id == target && terminal_tabs_tab_in_scope(tab, .Some(project_id.clone()), wt) {
+                terminal_tabs_dev_set_active_tab(mut dev, tab.id.clone())
+                return TerminalTabsOpenOutcome { opened: true, selected_tab_id: .Some(tab.id.clone()) }
+            }
+        }
+    }
+    if mode != .NewTab {
+        for tab in dev.tabs {
+            if terminal_tabs_tab_in_scope(tab, .Some(project_id.clone()), wt) {
+                terminal_tabs_dev_set_active_tab(mut dev, tab.id.clone())
+                return TerminalTabsOpenOutcome { opened: true, selected_tab_id: .Some(tab.id.clone()) }
+            }
+        }
+    }
+    let tab = terminal_tabs_create_scoped_tab(mut dev, project, wt)
+    TerminalTabsOpenOutcome {
+        opened: true, created_tab_id: .Some(tab.id.clone()), selected_tab_id: .Some(tab.id)
+    }
+}
+
+pub fn terminal_tabs_open_terminal(mut dev: TerminalTabsDevState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, projects: Vec<TerminalTabsProject>, project_id: str) -> TerminalTabsOpenOutcome {
+    terminal_tabs_open_project_terminal(mut dev, mut panel, env, projects, project_id, .None, .Toggle, .None)
+}
+
+pub fn terminal_tabs_open_worktree_terminal(mut dev: TerminalTabsDevState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, projects: Vec<TerminalTabsProject>, project_id: str, worktree_path: str) -> TerminalTabsOpenOutcome {
+    terminal_tabs_open_project_terminal(mut dev, mut panel, env, projects, project_id, .Some(worktree_path.clone()), .Toggle, .None)
+}
+
+pub fn terminal_tabs_show_terminal_panel(mut dev: TerminalTabsDevState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, projects: Vec<TerminalTabsProject>, project_id: str, worktree_path: Option<str>, target_tab_id: Option<str>) -> TerminalTabsOpenOutcome {
+    terminal_tabs_open_project_terminal(mut dev, mut panel, env, projects, project_id, worktree_path, .Show, target_tab_id)
+}
+
+/// Show this scope's terminal panel on a new shell tab. The first call in a
+/// scope creates its only tab; later calls add and activate another.
+pub fn terminal_tabs_open_new_terminal_tab(mut dev: TerminalTabsDevState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, projects: Vec<TerminalTabsProject>, project_id: str, worktree_path: Option<str>) -> TerminalTabsOpenOutcome {
+    terminal_tabs_open_project_terminal(mut dev, mut panel, env, projects, project_id, worktree_path, .NewTab, .None)
+}
+
+/// Hide the global terminal surface. Right-panel mode returns the split or
+/// right panel to its sibling first and closes the right panel when the
+/// terminal owns it alone; bottom mode only hides the terminal panel.
+pub fn terminal_tabs_hide_global_terminal(mut dev: TerminalTabsDevState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv) -> TerminalTabsToggleOutcome {
+    let outcome = TerminalTabsToggleOutcome { hidden: true }
+    if env.terminal_position == .Right {
+        let split_tab = panel.right_panel_split
+        if split_tab is .Some(split) && split.tab == .Terminal {
+            let _ = pane_focus_set_right_panel_split(mut panel, .None)
+            outcome.closed_split_section = true
+        } else if panel.right_panel_tab == .Terminal {
+            if split_tab is .Some(split) {
+                let _ = pane_focus_set_right_panel_tab(mut panel, split.tab)
+                let _ = pane_focus_set_right_panel_split(mut panel, .None)
+                outcome.promoted_split_tab = true
+            } else {
+                if tt_close_all_panels(env, mut panel) { outcome.close_all_panels = true }
+            }
+        }
+    }
+    terminal_tabs_dev_close_panel(mut dev)
+    outcome
+}
+
+/// Toggle the global terminal panel. Opening lazily creates the first home tab
+/// and switches the right panel to the terminal when it is not docked at the
+/// bottom; toggling a visible global terminal hides it.
+pub fn terminal_tabs_toggle_global_terminal(mut dev: TerminalTabsDevState, mut global: TerminalTabsGlobalState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv) -> TerminalTabsToggleOutcome {
+    let is_bottom = env.terminal_position == .Bottom
+    let split_visible = panel.right_panel_split is .Some(split) && split.tab == .Terminal &&
+        !pane_focus_is_right_panel_hidden_for_focus(panel, env.focus, tt_panel_scope(dev), env.side_chat_thread_id, env.terminal_position)
+    if dev.is_open && dev.source == .Global && (is_bottom || panel.right_panel_tab == .Terminal || split_visible) {
+        return terminal_tabs_hide_global_terminal(mut dev, mut panel, env)
+    }
+    let _ = terminal_tabs_global_open(mut global)
+    terminal_tabs_dev_open_global_panel(mut dev)
+    if !is_bottom { let _ = pane_focus_set_right_panel_tab(mut panel, .Terminal) }
+    TerminalTabsToggleOutcome { opened: true }
+}
+
+/// Close one global terminal tab. Closing the last global tab hides the global
+/// panel only while the global source is showing; a project panel stays open.
+pub fn terminal_tabs_close_global_terminal_tab(mut dev: TerminalTabsDevState, mut global: TerminalTabsGlobalState, mut launches: TerminalTabsLaunchRegistry, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, tab_id: str, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    let owned = for tab in global.tabs {
+        if tab.id == tab_id { break true }
+    } else { false }
+    if !owned { return false }
+    let _ = terminal_tabs_global_remove_tab(mut global, mut launches, tab_id, mut effects)
+    if global.tabs.is_empty() && dev.source == .Global {
+        let _ = terminal_tabs_hide_global_terminal(mut dev, mut panel, env)
+    }
+    true
+}
+
+fn tt_close_right_panel_terminal(mut panel: PaneFocusPanelState, env: PaneFocusActionEnv) -> TerminalTabsRemoveResult {
+    let result = TerminalTabsRemoveResult {}
+    let split_tab = panel.right_panel_split
+    if split_tab is .Some(split) && split.tab == .Terminal {
+        let _ = pane_focus_set_right_panel_split(mut panel, .None)
+        result.closed_split_section = true
+        return result
+    }
+    if panel.right_panel_tab != .Terminal { return result }
+    if split_tab is .Some(split) {
+        let _ = pane_focus_set_right_panel_tab(mut panel, split.tab)
+        let _ = pane_focus_set_right_panel_split(mut panel, .None)
+        result.promoted_split_tab = true
+        return result
+    }
+    result.close_all_panels = true
+    let _ = tt_close_all_panels(env, mut panel)
+    result
+}
+
+/// Remove a terminal tab from the store. When the panel was showing that tab's
+/// scope and no tabs remain in the scope, hide the panel too; right-panel mode
+/// releases the right-panel surface (or split section) when it owns it.
+/// Returns the hidden flag and panel release details. This never closes the
+/// tab's shells.
+pub fn terminal_tabs_remove_terminal_tab(mut dev: TerminalTabsDevState, mut launches: TerminalTabsLaunchRegistry, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, tab: TerminalTabsTab, options: TerminalTabsRemoveOptions) -> TerminalTabsRemoveResult {
+    let inferred = dev.is_open && dev.source == .Project &&
+        dev.active_project_id == tab.project_id &&
+        tt_worktree_key(dev.active_worktree_path) == tt_worktree_key(tab.worktree_path)
+    let panel_shows = dev.source == .Project && (options.panel_shows_tab ?? inferred)
+    let result = TerminalTabsRemoveResult {}
+    result.removed = terminal_tabs_dev_remove_tab(mut dev, mut launches, tab.id)
+    if !panel_shows { return result }
+    let scope_project = if tab.project_id is .Some(pid) { pid.clone() } else { "" }
+    let scope_has_tabs = terminal_tabs_dev_scope_has_tab(dev, scope_project, tab.worktree_path)
+    if scope_has_tabs { return result }
+    let position: TerminalTabsPosition = if options.position is .Some(value) { value } else { tt_position_for_panel(env) }
+    if position != .Bottom {
+        let panel_result = tt_close_right_panel_terminal(mut panel, env)
+        result.close_all_panels = panel_result.close_all_panels
+        result.closed_split_section = panel_result.closed_split_section
+        result.promoted_split_tab = panel_result.promoted_split_tab
+        if panel_result.close_all_panels {
+            terminal_tabs_dev_close_panel(mut dev)
+            result.closed_project = true
+        } else {
+            terminal_tabs_dev_hide_panel(mut dev)
+        }
+    } else {
+        terminal_tabs_dev_hide_panel(mut dev)
+    }
+    result.hidden = true
+    result
+}
+
+/// Handle a shell exit: global tab shells close their tab and panel; dev
+/// splits collapse to the main shell (or fill the tab when the main exited
+/// first); an action shell keeps its tab and output; a tab with no split is
+/// removed with the shared remove policy.
+pub fn terminal_tabs_close_exited_shell(mut dev: TerminalTabsDevState, mut global: TerminalTabsGlobalState, mut launches: TerminalTabsLaunchRegistry, mut actions: TerminalTabsActionState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, shell_id: str, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsCloseExitedResult {
+    let result = TerminalTabsCloseExitedResult {}
+    let global_owned = for tab in global.tabs {
+        if tab.id == shell_id { break true }
+    } else { false }
+    if global_owned {
+        result.global = true
+        let _ = terminal_tabs_close_global_terminal_tab(mut dev, mut global, mut launches, mut panel, env, shell_id, mut effects)
+        return result
+    }
+    let _ = terminal_tabs_dev_mark_shell_exited(mut dev, shell_id)
+    terminal_tabs_launches_clear_eager(mut launches, shell_id)
+    terminal_tabs_actions_dispose_shell(mut actions, shell_id)
+    let tab_opt: Option<TerminalTabsTab> = .None
+    for tab in dev.tabs {
+        if tab.id == shell_id || (tab.split_id is .Some(split) && split == shell_id) {
+            tab_opt = .Some(tab.clone())
+            break
+        }
+    }
+    let .Some(tab) = tab_opt else { return result }
+    if tab.split_id is .Some(split) && split == shell_id {
+        if tab.main_exited {
+            let removed = terminal_tabs_remove_terminal_tab(mut dev, mut launches, mut panel, env, tab, TerminalTabsRemoveOptions {})
+            result.removed = removed.removed
+            result.hidden = removed.hidden
+        } else {
+            let _ = terminal_tabs_dev_close_split(mut dev, mut launches, tab.id)
+            result.closed_split = true
+        }
+        return result
+    }
+    if tab.run_action_id is .Some(_) {
+        result.action_kept = true
+        return result
+    }
+    if tab.split_id is .Some(_) {
+        terminal_tabs_dev_mark_main_shell_exited(mut dev, tab.id)
+        result.main_exited = true
+    } else {
+        let removed = terminal_tabs_remove_terminal_tab(mut dev, mut launches, mut panel, env, tab, TerminalTabsRemoveOptions {})
+        result.removed = removed.removed
+        result.hidden = removed.hidden
+    }
+    result
+}
+
+/// Panel-mount deferred spawn gate: only the first measured resize for a live
+/// tab starts a shell. Exited main shells, idle action tabs and already
+/// marked shells are skipped so remounts never respawn or kill a PTY.
+pub fn terminal_tabs_dev_panel_resize(mut dev: TerminalTabsDevState, mut launches: TerminalTabsLaunchRegistry, projects: Vec<TerminalTabsProject>, terminal_id: str, size: TerminalTabsSize, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    if terminal_tabs_launches_was_launched(launches, terminal_id) || terminal_tabs_launches_was_eager(launches, terminal_id) { return false }
+    let tab_opt: Option<TerminalTabsTab> = .None
+    for tab in dev.tabs {
+        if tab.id == terminal_id || (tab.split_id is .Some(split) && split == terminal_id) {
+            tab_opt = .Some(tab.clone())
+            break
+        }
+    }
+    let .Some(tab) = tab_opt else { return false }
+    if tab.id == terminal_id && tab.run_action_id is .Some(_) { return false }
+    if tab.id == terminal_id && tab.main_exited { return false }
+    let .Some(project_id) = tab.project_id else { return false }
+    let .Some(project) = terminal_tabs_find_project(projects, project_id) else { return false }
+    let location = if tab.worktree_path is .Some(path) && !path.is_empty() {
+        protocol.side_chat_build_worktree_location(project.location_json, path)
+    } else { project.location_json.clone() }
+    let effect_worktree: Option<str> = if tab.worktree_path is .Some(path) && !path.is_empty() { .Some(path.clone()) } else { .None }
+    let token = terminal_tabs_launches_begin(mut launches, terminal_id)
+    effects.push(TerminalTabsEffect.StartShell(TerminalTabsStartShell {
+        shell_id: terminal_id.clone(), request: token, token, project_location: location,
+        worktree_path: effect_worktree, initial_size: .Some(size), label: "",
+        mode: .Deferred
+    }))
+    true
+}
+
+/// Settle a deferred panel spawn: a failed start clears the mark and reports
+/// the failure (allowing the next resize to retry); success keeps the mark.
+pub fn terminal_tabs_panel_start_result(mut launches: TerminalTabsLaunchRegistry, shell_id: str, token: u64, outcome: TerminalTabsStartOutcome, labels: TerminalTabsLabels, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    if outcome.success {
+        terminal_tabs_launches_finish(mut launches, shell_id, token)
+        return true
+    }
+    terminal_tabs_launches_fail(mut launches, shell_id, token)
+    let message = if outcome.error.is_empty() { labels.unable_start.replace("{label}", labels.terminal) } else { outcome.error.clone() }
+    effects.push(TerminalTabsEffect.ToastDanger(message))
+    false
+}

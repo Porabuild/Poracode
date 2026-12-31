@@ -1,0 +1,77 @@
+namespace protocol
+
+priv fn esm_v1_document() -> str {
+    r#"{"servers":[{"desktopId":"desk-1","label":"Desk One","endpoint":"http://127.0.0.1:49153/","accessToken":"acc-1","scopes":["session:read","projects:manage"]},{"desktopId":"desk-2","label":"SSH box","endpoint":"http://127.0.0.1:49154/","accessToken":"acc-2","scopes":["session:read"],"transport":{"kind":"ssh","connection":{"id":"conn-2","target":"user@host"}}}],"excludedProjectIds":{"desk-1":["p1"]},"projectWorkspaceIds":{},"projectNameOverrides":{},"lastKnownProjects":{"desk-1":[]}}"#
+}
+
+priv fn esm_v1_migrated() -> str {
+    r#"{"servers":[{"desktopId":"desk-1","label":"Desk One","endpoint":"http://127.0.0.1:49153/","accessToken":"acc-1","scopes":["session:read","projects:manage"],"connectionId":"desk-1"},{"desktopId":"desk-2","label":"SSH box","endpoint":"http://127.0.0.1:49154/","accessToken":"acc-2","scopes":["session:read"],"transport":{"kind":"ssh","connection":{"id":"conn-2","target":"user@host"}},"connectionId":"desk-2"}],"excludedProjectIds":{"desk-1":["p1"]},"projectWorkspaceIds":{},"projectNameOverrides":{},"lastKnownProjects":{"desk-1":[]}}"#
+}
+
+test "sets connectionId = desktopId for every v1 record and leaves the rest byte-identical" {
+    let migrated = environment_scope_migrate_servers(esm_v1_document(), 1u64)
+    let .Some(result) = migrated else { assert false; return }
+    assert result.changed && result.server_count == 2 && result.document == esm_v1_migrated()
+    assert result.document.contains("\"excludedProjectIds\":{\"desk-1\":[\"p1\"]}")
+    assert result.document.contains("\"transport\":{\"kind\":\"ssh\",\"connection\":{\"id\":\"conn-2\",\"target\":\"user@host\"}}")
+    let root = std.json.Cursor.new(result.document)
+    let servers = root.field("servers")?
+    let .Some(first) = servers.next_elem()? else { assert false; return }
+    assert first.field("connectionId")?.as_str()? == "desk-1"
+    let .Some(second) = servers.next_elem()? else { assert false; return }
+    assert second.field("connectionId")?.as_str()? == "desk-2"
+    assert servers.next_elem()?.is_none()
+}
+
+test "never invents a connection id for an unknown record shape" {
+    let source = r#"{"servers":[{"desktopId":"desk-1","label":"Desk One","endpoint":"http://127.0.0.1:49153/","accessToken":"acc-1","scopes":["session:read","projects:manage"],"connectionId":"local-1"}]}"#
+    let migrated = environment_scope_migrate_servers(source, 1u64)
+    let .Some(result) = migrated else { assert false; return }
+    assert result.document == source
+    let root = std.json.Cursor.new(result.document)
+    let servers = root.field("servers")?
+    let .Some(first) = servers.next_elem()? else { assert false; return }
+    assert first.field("connectionId")?.as_str()? == "local-1"
+}
+
+test "passes a v2 document through unchanged" {
+    let v2 = r#"{"servers":[{"desktopId":"desk-1","label":"Desk One","endpoint":"http://127.0.0.1:49153/","accessToken":"acc-1","scopes":["session:read","projects:manage"]}],"excludedProjectIds":{}}"#
+    let migrated = environment_scope_migrate_servers(v2, 2u64)
+    let .Some(result) = migrated else { assert false; return }
+    assert !result.changed && result.document == v2
+}
+
+test "tolerates a document with no servers array" {
+    let migrated = environment_scope_migrate_servers("{}", 1u64)
+    let .Some(result) = migrated else { assert false; return }
+    assert result.changed && result.document == "{\"servers\":[]}"
+    let root = std.json.Cursor.new(result.document)
+    let servers = root.field("servers")?
+    assert servers.kind()? is .Array && servers.next_elem()?.is_none()
+}
+
+test "migration fails closed on malformed documents and preserves unknown shapes" {
+    for bad in ["", "{", "[]", "null", r#"{"servers":{}}"#, r#"{"servers":[]} trailing"#,
+        r#"{"servers":[{"desktopId":"desk-1"}"#] {
+        assert environment_scope_migrate_servers(bad, 1u64).is_none()
+    }
+    let null_servers = environment_scope_migrate_servers(r#"{"servers":null,"x":1}"#, 1u64)
+    let .Some(null_result) = null_servers else { assert false; return }
+    assert null_result.document == r#"{"servers":[],"x":1}"#
+    let unknown = r#"{"servers":[{"label":"x"},"raw",1]}"#
+    let unknown_result = environment_scope_migrate_servers(unknown, 1u64)
+    let .Some(shape) = unknown_result else { assert false; return }
+    assert shape.document == unknown
+    let mixed = environment_scope_migrate_servers(
+        r#"{"servers":[{"desktopId":"desk-1","connectionId":null},{"desktopId":"desk-2","connectionId":7},{"connectionId":null,"label":"x"}]}"#,
+        1u64)
+    let .Some(mixed_result) = mixed else { assert false; return }
+    let root = std.json.Cursor.new(mixed_result.document)
+    let servers = root.field("servers")?
+    let .Some(first) = servers.next_elem()? else { assert false; return }
+    assert first.field("connectionId")?.as_str()? == "desk-1"
+    let .Some(second) = servers.next_elem()? else { assert false; return }
+    assert second.field("connectionId")?.as_u64()? == 7
+    let .Some(third) = servers.next_elem()? else { assert false; return }
+    assert third.field("connectionId")?.kind()? is .Null
+}

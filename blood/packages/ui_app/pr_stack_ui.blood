@@ -1,0 +1,147 @@
+/// Live PR Stack actions and confirmation dialogs wired to `PrFlowStackActions`:
+/// lower-layer merge-readiness validation, Link on GitHub, Restack confirmation,
+/// and Merge stack confirmation (zero steady-state frame allocations).
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum PrStackConfirmKind { None, Restack, MergeStack }
+
+/// Returns the layers from the base up to and including `current_pr_number`
+/// (or all layers if `current_pr_number` is not found in the stack).
+pub fn pr_stack_merge_targets(stack: protocol.StackInfo, current_pr_number: u64) -> Vec<protocol.StackLayer> {
+    let out: Vec<protocol.StackLayer> = []
+    for layer in stack.layers {
+        out.push(layer.clone())
+        if layer.number == current_pr_number { return out }
+    }
+    out
+}
+
+/// Validates whether a stack up to `current_pr_number` can be merged.
+/// Returns `""` when mergeable or the exact localized message key otherwise.
+pub fn pr_stack_merge_block_reason(stack: protocol.StackInfo, current_pr_number: u64) -> str {
+    let targets = pr_stack_merge_targets(stack, current_pr_number)
+    for layer in targets {
+        let lower = layer.number != current_pr_number
+        if lower && (layer.is_draft || layer.state == "draft") {
+            return "Lower layers include a draft PR."
+        }
+        if lower && layer.state == "closed" {
+            return "Lower layers include a closed PR."
+        }
+    }
+    for layer in targets {
+        if layer.head_sha.is_empty() {
+            return "Refresh to load head commits before merging the stack."
+        }
+    }
+    ""
+}
+
+priv fn pr_stack_pins(layers: Vec<protocol.StackLayer>) -> Vec<protocol.PrFlowStackPin> {
+    let pins: Vec<protocol.PrFlowStackPin> = []
+    for layer in layers {
+        pins.push(protocol.PrFlowStackPin {
+            number: layer.number, head_branch: layer.head_branch.clone(), head_sha: layer.head_sha.clone()
+        })
+    }
+    pins
+}
+
+pub fn pr_stack_card_actions(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, stack: protocol.StackInfo) {
+    let p = s.pullreq.view()
+    let supports_stacks = p.detail_source is .Some(src) && src.capabilities.stacks
+    let supports_actions = p.detail_source is .Some(src) && src.capabilities.stack_actions
+    if !supports_stacks && !supports_actions { return }
+    let busy = p.busy() || p.read_only() || s.pr_flow.view().sidebar.view().stack_actions.busy
+    let block_reason = pr_stack_merge_block_reason(stack, p.detail_number)
+    v.col("stack-actions", ui.Box { gap: 4.0 }) { mut v =>
+        if supports_stacks && stack.kind != "native" {
+            app_button(s, mut v, "link-stack", s.catalog.text("Link on GitHub"), t,
+                poraui.Button { size: .Sm, variant: .Tertiary, disabled: busy },
+                .PrFlow(.Activity { action: .LinkStack }))
+        }
+        if supports_actions {
+            app_button(s, mut v, "restack", s.catalog.text("Restack"), t,
+                poraui.Button { size: .Sm, variant: .Tertiary, disabled: busy },
+                .PrFlow(.Activity { action: .AskRestack }))
+            app_button(s, mut v, "merge-stack", s.catalog.text("Merge stack"), t,
+                poraui.Button { size: .Sm, variant: .Primary, disabled: busy || !block_reason.is_empty() },
+                .PrFlow(.Activity { action: .AskMergeStack }))
+        }
+    }
+    if supports_actions && !block_reason.is_empty() {
+        poraui.text(mut v, "merge-block-reason", s.catalog.text(block_reason), t,
+            poraui.Text { size: 11.0, muted: true, width: .Fill })
+    }
+}
+
+pub fn pr_stack_confirm_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let kind = s.pr_flow.view().activity_ui.stack_confirm
+    if kind == .None { return }
+    let p = s.pullreq.view()
+    let summary = s.pr_activity.summary(p, s.catalog.locale)
+    let .Some(stack) = summary.stack else { return }
+    let count = if kind == .MergeStack {
+        pr_stack_merge_targets(stack, p.detail_number).len()
+    } else {
+        stack.layers.len()
+    }
+    let title = if kind == .Restack {
+        s.catalog.text("Restack {layerCount} pull requests?").to_owned().replace("{layerCount}", "$count")
+    } else {
+        s.catalog.text("Merge {layerCount} pull requests?").to_owned().replace("{layerCount}", "$count")
+    }
+    let confirm_label = if kind == .Restack { s.catalog.text("Restack") } else { s.catalog.text("Confirm merge") }
+    let icon: poraui.theme.IconName = if kind == .Restack { .Layers } else { .GitMerge }
+    let panel = poraui.Panel { header_icon: .Some(icon), padding: 16.0, gap: 10.0, close_button: false }
+    modal(s, mut v, "pullreq-stack-confirm", title, t, panel, .PrFlow(.Activity { action: .CancelStackConfirm })) { mut v =>
+        v.row("actions", ui.Box { gap: 8.0, justify: .End, align: .Center }) { mut v =>
+            app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
+                poraui.Button { variant: .Ghost, size: .Sm }, .PrFlow(.Activity { action: .CancelStackConfirm }))
+            app_button(s, mut v, "confirm", confirm_label, t,
+                poraui.Button { variant: .Primary, size: .Sm }, .PrFlow(.Activity { action: .ConfirmStackAction }))
+        }
+    }
+    let _ = small
+}
+
+pub fn Model.pr_stack_dispatch_link(mut s: Model) {
+    let p = s.pullreq.view()
+    if !p.selected || p.read_only() { return }
+    let src = p.detail_source.clone()
+    let loc = p.detail_location.clone()
+    let num = p.detail_number
+    let pf = s.pr_flow.view_of_mut()
+    let sb = pf[0].sidebar.view_of_mut()
+    let _ = sb[0].stack_actions.request_link_stack(mut s.connection, src, loc, num)
+}
+
+pub fn Model.pr_stack_dispatch_confirm(mut s: Model) {
+    let kind = s.pr_flow.view().activity_ui.stack_confirm
+    {
+        let pf = s.pr_flow.view_of_mut()
+        pf[0].activity_ui.stack_confirm = .None
+    }
+    if kind == .None { return }
+    let p = s.pullreq.view()
+    if !p.selected || p.read_only() { return }
+    let summary = s.pr_activity.summary(p, s.catalog.locale)
+    let .Some(stack) = summary.stack else { return }
+    let src = p.detail_source.clone()
+    let loc = p.detail_location.clone()
+    let num = p.detail_number
+    let preferred = p.readiness().preferred.clone()
+    let method = if preferred.is_empty() { "squash" } else { preferred }
+    let stack_num: Option<u64> = if stack.number > 0 { .Some(stack.number) } else { .None }
+    let pf = s.pr_flow.view_of_mut()
+    let sb = pf[0].sidebar.view_of_mut()
+    if kind == .Restack {
+        let pins = pr_stack_pins(stack.layers)
+        let _ = sb[0].stack_actions.request_restack(mut s.connection, src, loc, num, pins, stack.base)
+    } else {
+        let targets = pr_stack_merge_targets(stack, num)
+        let pins = pr_stack_pins(targets)
+        let _ = sb[0].stack_actions.request_merge_stack(mut s.connection, src, loc, num, pins, method, stack_num)
+    }
+}

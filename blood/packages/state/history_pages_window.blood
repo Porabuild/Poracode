@@ -1,0 +1,450 @@
+/// Bounded visible-window retention over the canonical `ChatWindowStore`
+/// thread: recent byte tail, reader-page protection, live/delegated/workflow
+/// pins, ancestry closure, sparse goal/plan controls and completed-turn caps.
+namespace state
+
+pub struct HistoryPagesWindowContext {
+    pub has_thread: bool = false
+    pub thread_status: str = ""
+    pub open_turn_closed: bool = false
+    pub interrupted_turn: bool = false
+}
+
+pub struct HistoryPagesWindowResult {
+    pub removed_ids: Vec<str> = []
+    pub kept_ids: Vec<str> = []
+    pub pinned_live_item_id: Option<str> = .None
+}
+
+pub fn history_pages_set_paging(mut state: HistoryPagesState, thread_id: str, paging: bool) {
+    if paging {
+        let existing = state.window_ledgers.get_cloned(thread_id)
+        let .Some(ledger) = existing else {
+            state.window_ledgers.insert(thread_id.clone(), HistoryPagesWindowLedger { paging: true })
+            return
+        }
+        ledger.paging = true
+        state.window_ledgers.insert(thread_id.clone(), ledger)
+        return
+    }
+    let existing = state.window_ledgers.get_cloned(thread_id)
+    let .Some(ledger) = existing else { return }
+    ledger.paging = false
+    state.window_ledgers.insert(thread_id.clone(), ledger)
+}
+
+pub fn history_pages_window_ledger_remove(mut state: HistoryPagesState, thread_id: str) {
+    let _ = state.window_ledgers.remove(thread_id)
+}
+
+pub fn history_pages_window_ledger(state: HistoryPagesState, thread_id: str) -> HistoryPagesWindowLedger {
+    state.window_ledgers.get_cloned(thread_id) ?? HistoryPagesWindowLedger {}
+}
+
+fn history_pages_window_cap_protected(mut ledger: HistoryPagesWindowLedger) {
+    let total = 0u64
+    for entry in ledger.paged_protected.view_of() { total += entry.bytes }
+    while total > HISTORY_PAGES_PAGED_PROTECTED_BYTES && ledger.paged_protected.len() > 1u64 {
+        let first = ledger.paged_protected[0]
+        total -= first.bytes
+        let _ = ledger.paged_protected.try_remove(0)
+    }
+}
+
+pub fn history_pages_mark_paged(mut state: HistoryPagesState, thread_id: str,
+    items: [ChatWindowItem]) {
+    if items.len() == 0u64 { return }
+    let existing = state.window_ledgers.get_cloned(thread_id)
+    let ledger = existing ?? HistoryPagesWindowLedger {}
+    for item in items {
+        if item.item_type == "goal" || item.item_type == "plan" { continue }
+        let bytes = history_pages_window_item_bytes(item)
+        let found = for i in 0..ledger.paged_protected.len() {
+            if ledger.paged_protected[i].id == item.id {
+                ledger.paged_protected[i].bytes = bytes
+                break true
+            }
+        } else { false }
+        if !found {
+            ledger.paged_protected.push(HistoryPagesPagedProtection {
+                id: item.id.clone()
+                bytes
+            })
+        }
+    }
+    history_pages_window_cap_protected(mut ledger)
+    state.window_ledgers.insert(thread_id.clone(), ledger)
+}
+
+fn history_pages_has_id(ids: [str], needle: str) -> bool {
+    for id in ids { if id == needle { return true } }
+    false
+}
+
+fn history_pages_add_id(mut ids: Vec<str>, needle: str) {
+    if history_pages_has_id(ids.view_of(), needle) { return }
+    ids.push(needle.clone())
+}
+
+fn history_pages_index_of(ids: [str], needle: str) -> Option<u64> {
+    for i in 0..ids.len() {
+        if ids[i] == needle { return .Some(i) }
+    }
+    .None
+}
+
+fn history_pages_workflow_manifest(item: ChatWindowItem) -> bool {
+    if item.payload_json.is_empty() { return false }
+    let parsed: Option<bool> = try {
+        let row = std.json.Cursor.new(item.payload_json)
+        if !(row.kind()? is .Object) { .Some(false) }
+        else if row.get_field("workflow")? is .Some(workflow) && (workflow.kind()? is .Object) {
+            let run_id = workflow.str_or("runId", "")?
+            let directory = workflow.str_or("transcriptDir", "")?
+            .Some(protocol.workflow_reference(run_id, directory).is_some())
+        } else { .Some(false) }
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? false
+}
+
+fn history_pages_is_live_item(item: ChatWindowItem, index: u64,
+    ctx: HistoryPagesWindowContext, last_anchor: i64,
+    workflow_status: Map<str, str>) -> bool {
+    if item.item_type == "goal" || item.item_type == "plan" { return false }
+    let terminated = ctx.has_thread && (ctx.thread_status == "inactive" ||
+        ctx.thread_status == "error" || ctx.thread_status == "finished" ||
+        (ctx.interrupted_turn && !history_pages_status_active(ctx.thread_status)))
+    if item.item_type == "tool_call" {
+        if item.name == "Workflow" {
+            if item.state != "completed" || item.status == "running" {
+                return item.observed_live && !terminated
+            }
+            if !item.observed_live { return false }
+            if !history_pages_workflow_manifest(item) { return false }
+            let run_status = workflow_status.get_cloned(item.id) ?? ""
+            if run_status.is_empty() { return true }
+            return run_status == "running" || run_status == "unknown"
+        }
+        let payload = protocol.child_run_parse_tool_payload(item.payload_json)
+        if child_run_is_delegated_payload(payload) {
+            return !terminated && (item.state != "completed" || item.status == "running")
+        }
+        if item.state == "completed" && item.status != "running" { return false }
+    } else if item.state == "completed" {
+        return false
+    }
+    if terminated { return false }
+    let turn_independent = history_pages_json_bool(item.payload_json, "turnIndependent")
+    if turn_independent && item.observed_live { return true }
+    if ctx.open_turn_closed { return false }
+    if last_anchor >= 0i64 && index.to_i64() <= last_anchor { return false }
+    if item.observed_live { return true }
+    ctx.has_thread && history_pages_status_active(ctx.thread_status)
+}
+
+fn history_pages_context_rows_item(item: ChatWindowItem) -> ContextRowsItem {
+    let streams: Vec<ContextRowsStream> = []
+    if !item.streams.assistant_text.is_empty() {
+        streams.push(ContextRowsStream { role: "assistant_text", text: item.streams.assistant_text.clone() })
+    }
+    if !item.streams.reasoning_text.is_empty() {
+        streams.push(ContextRowsStream { role: "reasoning_text", text: item.streams.reasoning_text.clone() })
+    }
+    if !item.streams.plan_text.is_empty() {
+        streams.push(ContextRowsStream { role: "plan_text", text: item.streams.plan_text.clone() })
+    }
+    if !item.streams.command_output.is_empty() {
+        streams.push(ContextRowsStream { role: "command_output", text: item.streams.command_output.clone() })
+    }
+    if !item.streams.file_change_output.is_empty() {
+        streams.push(ContextRowsStream { role: "file_change_output", text: item.streams.file_change_output.clone() })
+    }
+    ContextRowsItem {
+        id: item.id.clone()
+        kind: item.item_type.clone()
+        status: item.state.clone()
+        parent: item.parent_item_id.clone()
+        payload: item.payload_json.clone()
+        streams
+        details_deferred: false
+    }
+}
+
+fn history_pages_context_snapshot(thread: ChatWindowThreadRuntime) -> ContextRowsThreadSnapshot {
+    let ids: Vec<str> = []
+    let rows: Vec<ContextRowsItem> = []
+    for i in 0..thread.item_ids.len() {
+        let id = thread.item_ids[i].clone()
+        let .Some(item) = thread.items.get_cloned(id.clone()) else { continue }
+        ids.push(id.clone())
+        rows.push(history_pages_context_rows_item(item))
+    }
+    context_rows_snapshot(ids.view_of(), rows.view_of())
+}
+
+fn history_pages_bound_completed_turns(mut store: ChatWindowStore, thread_id: str,
+    removed_ids: [str]) {
+    let .Some(thread) = store.threads.get_cloned(thread_id) else { return }
+    if thread.completed_turns.is_empty() { return }
+    let kept: Vec<ChatWindowCompletedTurn> = []
+    for i in 0..thread.completed_turns.len() {
+        let turn = thread.completed_turns[i].clone()
+        let removed = match turn.anchor_item_id.clone() {
+            .Some(anchor) => history_pages_has_id(removed_ids, anchor),
+            .None => false
+        }
+        if !removed { kept.push(turn) }
+    }
+    let capped: Vec<ChatWindowCompletedTurn> = []
+    let start = if kept.len() > HISTORY_PAGES_MAX_COMPLETED_TURN_RECORDS {
+        kept.len() - HISTORY_PAGES_MAX_COMPLETED_TURN_RECORDS
+    } else { 0u64 }
+    for i in start..kept.len() { capped.push(kept[i].clone()) }
+    if capped.len() == thread.completed_turns.len() { return }
+    thread.completed_turns = capped
+    thread.completed_turns_identity += 1
+    store.threads.insert(thread_id.clone(), thread)
+}
+
+pub fn history_pages_todo_dock_state(store: ChatWindowStore,
+    thread_id: str) -> Option<ContextRowsTodoDockState> {
+    let .Some(thread) = store.threads.get_cloned(thread_id) else { return .None }
+    context_rows_todo_dock_state(history_pages_context_snapshot(thread))
+}
+
+pub fn history_pages_bound_thread_window(mut state: HistoryPagesState,
+    mut store: ChatWindowStore, thread_id: str,
+    ctx: HistoryPagesWindowContext, now_ms: u64) -> HistoryPagesWindowResult {
+    let thread_opt = store.threads.get_cloned(thread_id)
+    let .Some(thread) = thread_opt else {
+        history_pages_window_ledger_remove(mut state, thread_id)
+        history_pages_forget_boundary(mut state, thread_id)
+        return HistoryPagesWindowResult {}
+    }
+    let existing_ledger = state.window_ledgers.get_cloned(thread_id)
+    let ledger = existing_ledger ?? HistoryPagesWindowLedger {}
+    if ledger.paging {
+        history_pages_bound_completed_turns(mut store, thread_id, [])
+        return HistoryPagesWindowResult {}
+    }
+    let ids: Vec<str> = thread.item_ids.clone()
+    if ids.is_empty() {
+        history_pages_window_ledger_remove(mut state, thread_id)
+        return HistoryPagesWindowResult {}
+    }
+    let items_map = thread.items.clone()
+    let sizes: Vec<u64> = []
+    for i in 0..ids.len() {
+        let .Some(item) = items_map.get_view(ids[i].clone()) else {
+            sizes.push(0u64)
+            continue
+        }
+        sizes.push(history_pages_window_item_bytes(item))
+    }
+    let last_anchor = -1i64
+    for i in 0..thread.completed_turns.len() {
+        let turn = thread.completed_turns[i].clone()
+        if turn.anchor_item_id is .Some(anchor) {
+            if history_pages_index_of(ids.view_of(), anchor) is .Some(anchor_index) {
+                if anchor_index.to_i64() > last_anchor { last_anchor = anchor_index.to_i64() }
+            }
+        }
+    }
+    let live_pin_released = false
+    if ledger.pinned_live_item_id is .Some(pin_id_value) {
+        if !items_map.contains(pin_id_value.clone()) {
+            live_pin_released = true
+        } else if history_pages_index_of(ids.view_of(), pin_id_value) is .Some(pin_index) {
+            let pinned_opt = items_map.get_view(pin_id_value.clone())
+            if pinned_opt is .Some(pinned_item) {
+                live_pin_released = !history_pages_is_live_item(pinned_item, pin_index, ctx,
+                    last_anchor, state.workflow_status)
+            } else {
+                live_pin_released = true
+            }
+        } else {
+            live_pin_released = true
+        }
+    }
+    if !live_pin_released &&
+        // Browser wall time is always well beyond the initial interval.
+        // Our relative clock can start at zero even for an old thread.
+        (ledger.last_pass_at_ms>0 || ledger.measured_count>0) &&
+        now_ms.saturating_sub(ledger.last_pass_at_ms) < HISTORY_PAGES_WINDOW_BOUND_PASS_INTERVAL_MS &&
+        ids.len().saturating_sub(ledger.measured_count) < HISTORY_PAGES_WINDOW_BOUND_MIN_GROWTH_ITEMS {
+        state.window_ledgers.insert(thread_id.clone(), ledger)
+        return HistoryPagesWindowResult {}
+    }
+    ledger.last_pass_at_ms = now_ms
+    let boundary = history_pages_boundary(state, thread_id)
+    history_pages_observe_goal_era(mut boundary, store, thread_id)
+    let kept_plan_ids = context_rows_retained_plan_control_ids(
+        history_pages_context_snapshot(thread))
+    let refreshed: Vec<HistoryPagesPagedProtection> = []
+    for entry in ledger.paged_protected.view_of() {
+        if history_pages_index_of(ids.view_of(), entry.id.clone()) is .Some(idx) {
+            refreshed.push(HistoryPagesPagedProtection {
+                id: entry.id.clone()
+                bytes: sizes[idx]
+            })
+        }
+    }
+    ledger.paged_protected = refreshed
+    history_pages_window_cap_protected(mut ledger)
+    let keep: Vec<str> = []
+    for entry in ledger.paged_protected.view_of() { keep.push(entry.id.clone()) }
+    if boundary.scan is .Some(scan) && !scan.boundary_item_id.is_empty() {
+        history_pages_add_id(mut keep, scan.boundary_item_id)
+    }
+    let unpinned_keep: Vec<str> = []
+    for id in keep.view_of() { unpinned_keep.push(id.clone()) }
+    let tail_bytes = 0u64
+    let tail_full = false
+    let seeking_goal = true
+    let current_goal_id = ""
+    let earliest_live_id = ""
+    let i = ids.len()
+    while i > 0 {
+        i -= 1
+        let id = ids[i].clone()
+        let .Some(item) = items_map.get_view(id.clone()) else { continue }
+        if item.item_type == "provider_handoff" { seeking_goal = false }
+        if item.item_type == "goal" && seeking_goal {
+            current_goal_id = id.clone()
+            seeking_goal = false
+        }
+        if history_pages_is_live_item(item, i, ctx, last_anchor, state.workflow_status) {
+            history_pages_add_id(mut keep, id)
+            earliest_live_id = id.clone()
+        }
+        if history_pages_has_id(boundary.sparse_control_ids.view_of(), id) { continue }
+        let bytes = sizes[i]
+        if !tail_full && (i == ids.len() - 1 || tail_bytes + bytes <= HISTORY_PAGES_VISIBLE_WINDOW_TAIL_BYTES) {
+            history_pages_add_id(mut keep, id)
+            history_pages_add_id(mut unpinned_keep, id)
+            tail_bytes += bytes
+        } else {
+            tail_full = true
+        }
+    }
+    for id in kept_plan_ids { history_pages_add_id(mut keep, id) }
+    if !current_goal_id.is_empty() { history_pages_add_id(mut keep, current_goal_id) }
+    let first_protected = -1i64
+    for entry in ledger.paged_protected.view_of() {
+        if history_pages_index_of(ids.view_of(), entry.id.clone()) is .Some(idx) {
+            if first_protected < 0i64 || idx.to_i64() < first_protected { first_protected = idx.to_i64() }
+        }
+    }
+    if boundary.scan is .Some(scan) && !scan.boundary_item_id.is_empty() {
+        if history_pages_index_of(ids.view_of(), scan.boundary_item_id) is .Some(idx) {
+            if first_protected < 0i64 || idx.to_i64() < first_protected { first_protected = idx.to_i64() }
+        }
+    }
+    if first_protected >= 0i64 {
+        let start_protected = first_protected.to_u64()
+        for j in start_protected..ids.len() { history_pages_add_id(mut keep, ids[j].clone()) }
+    }
+    let j = ids.len()
+    while j > 0 {
+        j -= 1
+        let id = ids[j].clone()
+        if !history_pages_has_id(keep.view_of(), id) { continue }
+        let .Some(item) = items_map.get_cloned(id) else { continue }
+        if !item.parent_item_id.is_empty() && items_map.contains(item.parent_item_id.clone()) {
+            history_pages_add_id(mut keep, item.parent_item_id)
+        }
+    }
+    let first_kept = -1i64
+    for j in 0..ids.len() {
+        if history_pages_has_id(keep.view_of(), ids[j].clone()) {
+            first_kept = j.to_i64()
+            break
+        }
+    }
+    let first_unpinned = -1i64
+    for j in 0..ids.len() {
+        if history_pages_has_id(unpinned_keep.view_of(), ids[j].clone()) {
+            first_unpinned = j.to_i64()
+            break
+        }
+    }
+    let resolved_first_kept = if first_kept < 0i64 { 0i64 } else { first_kept }
+    if resolved_first_kept >= 0i64 &&
+        (first_unpinned < 0i64 || resolved_first_kept < first_unpinned) &&
+        !earliest_live_id.is_empty() {
+        ledger.pinned_live_item_id = .Some(earliest_live_id.clone())
+    } else {
+        ledger.pinned_live_item_id = .None
+    }
+    let first_ordinary_kept = -1i64
+    for j in 0..ids.len() {
+        let id = ids[j].clone()
+        if !history_pages_has_id(keep.view_of(), id) { continue }
+        let .Some(item) = items_map.get_view(id) else { continue }
+        if item.item_type != "goal" && item.item_type != "plan" {
+            first_ordinary_kept = j.to_i64()
+            break
+        }
+    }
+    let ordinary_index = if first_ordinary_kept < 0i64 {
+        resolved_first_kept.to_u64()
+    } else { first_ordinary_kept.to_u64() }
+    let ordinary = ordinary_index
+    if ordinary_index > 0u64 {
+        let ordinary_opt = items_map.get_view(ids[ordinary].clone())
+        if ordinary_opt is .Some(item) {
+            if !history_pages_anchor(item) {
+                ordinary = ordinary_index - 1u64
+                history_pages_add_id(mut keep, ids[ordinary].clone())
+            }
+        }
+    }
+    let controls: Vec<str> = []
+    if ordinary > 0u64 {
+        for j in 0..ordinary {
+            let id = ids[j].clone()
+            if !history_pages_has_id(keep.view_of(), id) { continue }
+            let .Some(item) = items_map.get_view(id.clone()) else { continue }
+            if item.item_type == "goal" || item.item_type == "plan" { controls.push(id.clone()) }
+        }
+    }
+    let removed: Vec<str> = []
+    for id in ids.view_of() {
+        if !history_pages_has_id(keep.view_of(), id) { removed.push(id.clone()) }
+    }
+    if removed.len() > 0u64 {
+        let removed_ordinary = for j in 0..ordinary {
+            let id = ids[j].clone()
+            if history_pages_has_id(controls.view_of(), id) { continue }
+            if history_pages_sparse_has(boundary.sparse_control_ids.view_of(), id) { continue }
+            break true
+        } else { false }
+        boundary.sparse_control_ids = controls
+        if removed_ordinary {
+            boundary.needs_rebase = true
+            boundary.scan = .None
+        }
+        let kept_items: Vec<ChatWindowItem> = []
+        for j in 0..ids.len() {
+            let .Some(item) = items_map.get_cloned(ids[j].clone()) else { continue }
+            if history_pages_has_id(keep.view_of(), ids[j].clone()) { kept_items.push(item) }
+        }
+        let latest_thread = store.threads.get_cloned(thread_id) ?? thread
+        history_pages_set_items(mut latest_thread, kept_items)
+        store.threads.insert(thread_id.clone(), latest_thread)
+    }
+    ledger.measured_count = ids.len() - removed.len()
+    history_pages_bound_completed_turns(mut store, thread_id, removed.view_of())
+    let pinned_result = ledger.pinned_live_item_id.clone()
+    state.window_ledgers.insert(thread_id.clone(), ledger)
+    history_pages_boundary_put(mut state, thread_id, boundary)
+    let kept_ids: Vec<str> = []
+    for id in ids.view_of() {
+        if history_pages_has_id(keep.view_of(), id) { kept_ids.push(id.clone()) }
+    }
+    HistoryPagesWindowResult {
+        removed_ids: removed
+        kept_ids
+        pinned_live_item_id: pinned_result
+    }
+}

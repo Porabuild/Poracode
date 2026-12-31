@@ -1,0 +1,160 @@
+namespace ui_app
+
+priv fn sk_modal(s:Model, mut v:ui.View<Msg>, key:str, title:str, t:poraui.theme.Theme, spec:poraui.Panel, move dismiss:Msg, body:(mut ui.View<Msg>) -> ()) {
+    modal(s, mut v, key, s.catalog.text(title), t, spec, move dismiss) { mut v => body(mut v) }
+}
+
+priv fn sk_picker_option(s:Model, mut v:ui.View<Msg>, t:poraui.theme.Theme, index:u64, label:str, selected:bool, move msg:Msg) {
+    v.col_ix(index, ui.Box {}) { mut v =>
+        action(mut v,"option",label,label,t,ActionStyle {
+            height:40.0, size:14.0, active:selected,
+            trailing:if selected {.Some(.Check)} else {.None}
+        }, move msg)
+    }
+}
+
+priv fn sk_picker_dialog(s:Model, mut v:ui.View<Msg>) {
+    let p = s.skill_page
+    let .Some(pick) = p.picker else { return }
+    let t = page_theme(s)
+    let workspace = s.connection.workspace
+    let destinations = state.skill_destinations(workspace, p.discovered)
+    let close = Msg.SkillPage(.Picker { pick:.None })
+    let (title, width):(str, f32) = match pick {
+        .Destination => ("Skills location", 280.0f32)
+        .AddDestination => ("Add skill destination", 280.0)
+        .ImportDestination => ("Import destination", 280.0)
+        .Status => ("Filter skills by status", 200.0)
+        .MarketSource => ("Filter marketplace by source", 240.0)
+        .MarketSort => ("Sort marketplace skills", 220.0)
+        .MarketAvailability => ("Skill availability", 220.0)
+        .MarketKind => ("Skill marketplace source", 240.0)
+        .ImportMode => ("Import method", 240.0)
+    }
+    sk_modal(s, mut v, "skill-picker", title, t, poraui.Panel { width, padding:12.0, gap:6.0, close_button:true }, close) { mut v =>
+        v.scroll("options", ui.Box { max_h:std.f32.min(360.0, v.height() - 160.0), gap:4.0 }) { mut v =>
+            if pick == .Destination || pick == .AddDestination || pick == .ImportDestination {
+                let current = if pick == .Destination { p.destination.clone() }
+                    else if pick == .ImportDestination { p.import_destination.clone() } else { "" }
+                for i in 0..destinations.len() {
+                    let item = destinations[i].clone()
+                    let label = if item.kind == "project" { item.name.clone() }
+                        else if item.kind == "wsl" { "WSL ${item.wsl}" }
+                        else { s.catalog.text(state.skill_global_msgid(p.platform)).to_owned() }
+                    let selected = if pick == .AddDestination { false } else { current == item.id }
+                    let msg = if pick == .Destination { Msg.SkillPage(.PickDestination { id:item.id.clone() }) }
+                        else if pick == .AddDestination { Msg.SkillPage(.PickAdd { id:item.id.clone() }) }
+                        else { Msg.SkillPage(.ImportDestination { id:item.id.clone() }) }
+                    sk_picker_option(s, mut v, t, i, label, selected, msg)
+                }
+            } else if pick == .Status {
+                let options = state.skill_filter_options()
+                for i in 0..options.len() {
+                    let label = s.catalog.text(options[i].1)
+                    sk_picker_option(s, mut v, t, i, label, p.filter == options[i].0,
+                        Msg.SkillPage(.Filter { value:options[i].0.clone() }))
+                }
+            } else if pick == .MarketSource {
+                sk_picker_option(s, mut v, t, 0, s.catalog.text("All sources"), p.market_source == "all", Msg.SkillPage(.MarketSource { value:"all" }))
+                let sources = p.market_sources()
+                for i in 0..sources.len() {
+                    let source = sources[i].clone()
+                    sk_picker_option(s, mut v, t, i + 1, source, p.market_source == sources[i],
+                        Msg.SkillPage(.MarketSource { value:source.clone() }))
+                }
+            } else if pick == .MarketSort {
+                let options = [("rank","Marketplace rank"),("installs","Most popular"),("trending","Trending now"),("name","Name")]
+                for i in 0..options.len() {
+                    sk_picker_option(s, mut v, t, i, s.catalog.text(options[i].1), p.market_sort == options[i].0,
+                        Msg.SkillPage(.MarketSort { value:options[i].0.clone() }))
+                }
+            } else if pick == .MarketAvailability {
+                sk_picker_option(s, mut v, t, 0, s.catalog.text("All agent apps"), p.market_availability == "shared", Msg.SkillPage(.MarketAvailability { value:"shared" }))
+                sk_picker_option(s, mut v, t, 1, s.catalog.text("Poracode only"), p.market_availability == "poracode", Msg.SkillPage(.MarketAvailability { value:"poracode" }))
+            } else if pick == .MarketKind {
+                sk_picker_option(s, mut v, t, 0, s.catalog.text("Skills.sh"), p.market == "skills-sh", Msg.SkillPage(.MarketKind { value:"skills-sh" }))
+                sk_picker_option(s, mut v, t, 1, s.catalog.text("Skills Directory"), p.market == "skills-directory", Msg.SkillPage(.MarketKind { value:"skills-directory" }))
+            } else if pick == .ImportMode {
+                sk_picker_option(s, mut v, t, 0, s.catalog.text("Copy (recommended)"), p.import_mode == "copy", Msg.SkillPage(.ImportMode { value:"copy" }))
+                if p.import_can_link(workspace) {
+                    sk_picker_option(s, mut v, t, 1, s.catalog.text("Link to source"), p.import_mode == "link", Msg.SkillPage(.ImportMode { value:"link" }))
+                }
+            }
+        }
+    }
+}
+
+priv fn sk_delete_dialog(s:Model, mut v:ui.View<Msg>) {
+    let p = s.skill_page
+    let .Some(skill) = p.confirm_delete else { return }
+    let t = page_theme(s)
+    let body = if skill.linked {
+        s.catalog.text("Remove the linked skill “{0}”? Its source folder will not be deleted.").to_owned().replace("{0}", skill.name)
+    } else if skill.origin == "external" {
+        s.catalog.text("Delete “{0}” from {1}? This removes its source folder and cannot be undone.").to_owned()
+            .replace("{0}", skill.name).replace("{1}", skill.provider_label)
+    } else {
+        s.catalog.text("Delete “{0}” from {1}? This cannot be undone.").to_owned()
+            .replace("{0}", skill.name).replace("{1}", skill.absolute_path)
+    }
+    sk_modal(s, mut v, "skill-delete", "Delete skill", t, poraui.Panel { width:448.0, padding:24.0, gap:16.0, close_button:true }, .SkillPage(.DeleteCancel)) { mut v =>
+        poraui.text(mut v,"message",body,t,poraui.Text { size:14.0, line_height:20.0, muted:true, width:.Fill })
+        v.row("actions", ui.Box { gap:8.0, justify:.End, w:.Fill }) { mut v =>
+            app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {variant:.Tertiary},.SkillPage(.DeleteCancel))
+            app_button(s,mut v,"confirm",s.catalog.text("Delete"),t,poraui.Button {variant:.Danger,disabled:p.pending_delete_busy()},.SkillPage(.DeleteConfirm))
+        }
+    }
+}
+
+priv fn sk_view_dialog(s:Model, mut v:ui.View<Msg>) {
+    let p = s.skill_page
+    let .Some(view) = p.view else { return }
+    let t = page_theme(s)
+    let height = std.f32.max(240.0, std.f32.min(v.height() * 0.7, 576.0))
+    let panel = poraui.Panel { width:720.0, padding:24.0, gap:12.0, close_button:true }
+    sk_modal(s, mut v, "skill-view", view.display_name, t, panel, .SkillPage(.ViewClose)) { mut v =>
+        poraui.text(mut v,"path",view.skill.skill_file_path,t,poraui.Text { size:12.0, face:ui.FACE_MONO, muted:true, width:.Fill })
+        let surface = ui.Style { bg:.Some(poraui.ink(t.background)), radius:8.0, clip_children:true, border:.Some(poraui.ink(poraui.core.with_alpha(t.foreground,0.08))), border_w:1.0 }
+        v.col("content", ui.Box { h:.Fixed(height), style:v.style(surface), w:.Fill }) { mut v =>
+            if view.error {
+                v.col("error", ui.Box { h:.Fill, align:.Center, justify:.Center, pad:ui.Insets.all(24.0) }) { mut v =>
+                    poraui.text(mut v,"text",s.catalog.text("Couldn't load the skill."),t,poraui.Text { size:14.0, color:.Some(t.danger), align:.Center })
+                }
+            } else if !view.loaded {
+                v.col("loading", ui.Box { h:.Fill, align:.Center, justify:.Center, pad:ui.Insets.all(24.0) }) { mut v =>
+                    poraui.text(mut v,"text",s.catalog.text("Loading skill…"),t,poraui.Text { size:14.0, muted:true, align:.Center })
+                }
+            } else if view.editing {
+                let .Some(doc)=s.skill_ui.draft else {return}
+                v.col("editor", ui.Box { h:.Fill, w:.Fill, pad:ui.Insets.all(12.0) }) { mut v =>
+                    poraui.text_area(mut v,"draft",view.display_name,doc,height - 24.0,t,poraui.Input {}) { move change =>
+                        .SkillPage(.ViewChange { change:move change })
+                    }
+                }
+            } else if view.raw {
+                v.scroll("raw", ui.Box { h:.Fill, gap:0.0, pad:ui.Insets.all(16.0), w:.Fill }) { mut v =>
+                    poraui.text(mut v,"text",view.content,t,poraui.Text { size:12.0, line_height:18.0, face:ui.FACE_MONO, width:.Fill })
+                }
+            } else {
+                v.scroll("rendered", ui.Box { h:.Fill, gap:8.0, pad:ui.Insets.all(16.0), w:.Fill }) { mut v =>
+                    full_text(mut v,"text",protocol.skill_markdown_body(view.content),false,t)
+                }
+            }
+        }
+        if view.save_error {
+            poraui.text(mut v,"save-error",s.catalog.text("Couldn't update the skill."),t,poraui.Text { size:12.0, color:.Some(t.danger), width:.Fill })
+        }
+        v.row("footer", ui.Box { gap:8.0, align:.Center, justify:.End, w:.Fill }) { mut v =>
+            if view.editing {
+                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {variant:.Ghost,disabled:view.saving},.SkillPage(.ViewCancelEdit))
+                app_button(s,mut v,"save",s.catalog.text("Save"),t,poraui.Button {disabled:view.saving || view.modified_at_ms.is_empty(),pending:view.saving},.SkillPage(.ViewSave))
+            } else {
+                if view.skill.mutable && view.loaded {
+                    app_button(s,mut v,"edit-button",s.catalog.text("Edit"),t,poraui.Button {variant:.Ghost},.SkillPage(.ViewEdit))
+                }
+                app_button(s,mut v,"raw-toggle",s.catalog.text(if view.raw {"View rendered"} else {"View raw"}),t,poraui.Button {variant:.Ghost},.SkillPage(.ViewRaw))
+            }
+            app_button(s,mut v,"close",s.catalog.text("Close"),t,poraui.Button {variant:.Ghost},.SkillPage(.ViewClose))
+        }
+    }
+}

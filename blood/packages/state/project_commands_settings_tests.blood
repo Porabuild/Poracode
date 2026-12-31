@@ -1,0 +1,299 @@
+namespace state
+
+priv fn pcts_project_raw() -> str {
+    r#"{"id":"remote:d1:project:p1","name":"Remote App","remoteServerId":"d1","remoteId":"p1","location":{"kind":"posix","path":"/r/app","remoteServerId":"d1"},"createdAt":"2026-01-01T00:00:00.000Z"}"#
+}
+
+priv fn pcts_project() -> Project fails { std.json.Bad, protocol.Rejection } {
+    project_sync_row_from_raw(pcts_project_raw())?
+}
+
+priv fn pcts_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(source)
+    c.phase = .Live
+    c.host_id = "d1"
+    c.nonce = "client-1"
+    c.endpoint = "https://d1.example.test"
+    c.epoch = 1
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.workspace.projects = [pcts_project()?]
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn pcts_server(id: str, name: str) -> protocol.McpServer {
+    protocol.McpServer {
+        id: id.clone(), name: name.clone(), description: "Memory tools", enabled: true,
+        timeout_ms: 30000,
+        transport: protocol.McpTransport {
+            kind: "stdio", command: "node", args: ["server.js"], env: []
+        }
+    }
+}
+
+priv fn pcts_settings_response(servers: [protocol.McpServer]) -> str {
+    let out = "{\"mcpServers\":["
+    for i in 0..servers.len() {
+        if i > 0 { out.push(",") }
+        out.push(protocol.mcp_server_json(servers[i].clone()))
+    }
+    out.push("]}")
+    move out
+}
+
+priv fn pcts_outcome(outcomes: Vec<ProjectSettingsOutcome>, id: u64) -> Option<ProjectSettingsOutcome> {
+    for outcome in outcomes {
+        if outcome.id == id { return .Some(outcome.clone()) }
+    }
+    .None
+}
+
+priv fn pcts_row(c: Connection, project_id: str) -> Project {
+    let found = c.workspace.projects.find_index { row => row.id == project_id }
+    let .Some(index) = found else {
+        assert false
+        return Project { id: "", name: "", path: "", location: "", raw: "{}" }
+    }
+    c.workspace.projects[index].clone()
+}
+
+test "project settings loader reads sensitive settings into the projected row once" {
+    let c = provide { std.sys.Host } { pcts_connection()? }
+    let settings = ProjectSettings.new()
+    let project_id = "remote:d1:project:p1"
+    assert !project_settings_loaded_for_id(settings, c, project_id)
+    let start = project_settings_ensure_loaded(mut settings, mut c, project_id)
+    assert start.pending && start.id != 0 && start.kind == .Display
+    assert !start.ok && !start.fenced && start.error.is_empty()
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "project-settings" && request.method == "GET"
+    assert request.path == "/api/projects/p1/settings" && request.body == ""
+    assert request.command == "" && !project_settings_loaded_for_id(settings, c, project_id)
+    let memory = pcts_server("memory-id", "memory")
+    let response = pcts_settings_response([memory.clone()])
+    assert c.accept(request, 200, response, "")
+    project_settings_update(mut settings, mut c)
+    let outcomes = settings.take_outcomes()
+    assert outcomes.len() == 1
+    let .Some(done) = pcts_outcome(outcomes, start.id) else { assert false; return }
+    assert done.ok && !done.pending && !done.fenced && done.kind == .Display
+    assert done.project_id == project_id && done.error.is_empty() && done.servers.is_empty()
+    assert project_settings_loaded_for_id(settings, c, project_id)
+    assert c.workspace.projects.len() == 1
+    assert project_sync_row_has_mcp_servers(c.workspace.projects[0].raw)
+    let loaded = project_sync_row_mcp_list(c.workspace.projects[0].raw)
+    assert loaded.len() == 1 && loaded[0].id == "memory-id"
+    assert loaded[0].name == "memory" && loaded[0].transport.command == "node"
+    let again = project_settings_ensure_loaded(mut settings, mut c, project_id)
+    assert again.ok && !again.pending && !again.fenced && again.error.is_empty()
+    assert c.take().is_none() && c.receipts_idle()
+
+    // A catalog-only row replacement omits private settings; the catalog
+    // merge keeps them and never loses the loaded marker under the same owner.
+    let fresh = pcts_project()?
+    let merged = project_settings_catalog_row(settings, c, fresh)
+    assert project_sync_row_has_mcp_servers(merged.raw)
+    c.workspace.projects = [merged]
+    c.revision += 1
+    project_settings_update(mut settings, mut c)
+    assert settings.take_outcomes().is_empty()
+    assert project_settings_loaded_for_id(settings, c, project_id)
+    assert project_sync_row_has_mcp_servers(c.workspace.projects[0].raw)
+    let retained = project_sync_row_mcp_list(c.workspace.projects[0].raw)
+    assert retained.len() == 1 && retained[0].id == "memory-id"
+}
+
+test "retired project's late settings response never paints or marks it loaded" {
+    let c = provide { std.sys.Host } { pcts_connection()? }
+    let settings = ProjectSettings.new()
+    let project_id = "remote:d1:project:p1"
+    let start = project_settings_ensure_loaded(mut settings, mut c, project_id)
+    assert start.pending && start.id != 0
+    let .Some(request) = c.take() else { assert false; return }
+    c.workspace.projects.clear()
+    c.revision += 1
+    let memory = pcts_server("memory-id", "memory")
+    assert c.accept(request, 200, pcts_settings_response([memory.clone()]), "")
+    project_settings_update(mut settings, mut c)
+    let outcomes = settings.take_outcomes()
+    assert outcomes.len() == 1
+    let .Some(dropped) = pcts_outcome(outcomes, start.id) else { assert false; return }
+    assert dropped.ok && dropped.fenced && !dropped.pending && dropped.kind == .Display
+    assert dropped.project_id == project_id && dropped.error.is_empty()
+    assert settings.entry_count() == 0
+    assert !project_settings_loaded_for_id(settings, c, project_id)
+    assert c.workspace.projects.is_empty() && c.receipts_idle()
+    assert c.take().is_none()
+    let after = settings.take_outcomes()
+    assert after.is_empty() && settings.entry_count() == 0
+
+    // Re-projecting the same id under the same owner re-reads instead of
+    // trusting a fenced response as a loaded-empty row.
+    c.workspace.projects.push(pcts_project()?)
+    c.revision += 1
+    assert !project_sync_row_has_mcp_servers(c.workspace.projects[0].raw)
+    assert !project_settings_loaded_for_id(settings, c, project_id)
+    let second = project_settings_ensure_loaded(mut settings, mut c, project_id)
+    assert second.pending && second.id != 0 && second.id != start.id
+    assert second.kind == .Display && !second.fenced && second.error.is_empty()
+    let .Some(request2) = c.take() else { assert false; return }
+    assert request2.operation == "project-settings" && request2.path == "/api/projects/p1/settings"
+    assert c.accept(request2, 200, "{}", "")
+    project_settings_update(mut settings, mut c)
+    let outcomes2 = settings.take_outcomes()
+    assert outcomes2.len() == 1
+    let .Some(done) = pcts_outcome(outcomes2, second.id) else { assert false; return }
+    assert done.ok && !done.pending && !done.fenced && done.kind == .Display
+    assert done.servers.is_empty() && settings.entry_count() == 1
+    assert !project_sync_row_has_mcp_servers(c.workspace.projects[0].raw)
+    assert project_settings_loaded_for_id(settings, c, project_id) && c.receipts_idle()
+}
+
+test "reconnect to the same host retires the loaded marker and re-reads" {
+    let c = provide { std.sys.Host } { pcts_connection()? }
+    let settings = ProjectSettings.new()
+    let project_id = "remote:d1:project:p1"
+    let first = project_settings_ensure_loaded(mut settings, mut c, project_id)
+    assert first.pending && first.id != 0
+    let .Some(request) = c.take() else { assert false; return }
+    let memory = pcts_server("memory-id", "memory")
+    assert c.accept(request, 200, pcts_settings_response([memory.clone()]), "")
+    project_settings_update(mut settings, mut c)
+    let outcomes = settings.take_outcomes()
+    assert outcomes.len() == 1
+    let .Some(done) = pcts_outcome(outcomes, first.id) else { assert false; return }
+    assert done.ok && !done.pending && !done.fenced
+    assert project_settings_loaded_for_id(settings, c, project_id) && c.receipts_idle()
+
+    // The same host reconnects at a new connection epoch; the cached marker
+    // belongs to the retired session and cannot suppress an authoritative read.
+    c.epoch += 1
+    assert !project_settings_loaded_for_id(settings, c, project_id)
+    project_settings_update(mut settings, mut c)
+    let retired = settings.take_outcomes()
+    assert retired.is_empty() && settings.entry_count() == 0
+    let second = project_settings_ensure_loaded(mut settings, mut c, project_id)
+    assert second.pending && second.id != 0 && second.id != first.id
+    assert second.kind == .Display && !second.fenced
+    let .Some(request2) = c.take() else { assert false; return }
+    assert request2.operation == "project-settings" && request2.path == "/api/projects/p1/settings"
+    let replacement = pcts_server("second-id", "second")
+    assert c.accept(request2, 200, pcts_settings_response([replacement]), "")
+    project_settings_update(mut settings, mut c)
+    let updated = settings.take_outcomes()
+    assert updated.len() == 1
+    let .Some(done2) = pcts_outcome(updated, second.id) else { assert false; return }
+    assert done2.ok && !done2.pending && !done2.fenced
+    assert project_settings_loaded_for_id(settings, c, project_id)
+    let loaded = project_sync_row_mcp_list(c.workspace.projects[0].raw)
+    assert loaded.len() == 1 && loaded[0].id == "second-id"
+    assert c.take().is_none() && c.receipts_idle() && settings.entry_count() == 1
+}
+
+test "project settings loader rejects malformed or refused reads and re-reads authoritatively" {
+    let c = provide { std.sys.Host } { pcts_connection()? }
+    let settings = ProjectSettings.new()
+    let project_id = "remote:d1:project:p1"
+    let first = project_settings_ensure_loaded(mut settings, mut c, project_id)
+    assert first.pending && first.id != 0
+    let .Some(malformed_request) = c.take() else { assert false; return }
+    assert c.accept(malformed_request, 200, "{\"mcpServers\":42}", "")
+    project_settings_update(mut settings, mut c)
+    let malformed_outcomes = settings.take_outcomes()
+    assert malformed_outcomes.len() == 1
+    let .Some(malformed) = pcts_outcome(malformed_outcomes, first.id) else { assert false; return }
+    assert !malformed.ok && !malformed.fenced && !malformed.pending && malformed.error == "invalid-response"
+    assert !project_settings_loaded_for_id(settings, c, project_id)
+    assert !project_sync_row_has_mcp_servers(c.workspace.projects[0].raw)
+    assert c.receipts_idle()
+
+    c.scopes = 0u64
+    let denied = project_settings_ensure_loaded(mut settings, mut c, project_id)
+    assert !denied.ok && !denied.pending && !denied.fenced
+    assert denied.error == PROJECT_OPTIONS_MCP_ERROR
+    assert denied.error.contains("MCP server settings")
+    assert c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+
+    let refused_read = project_settings_load_authoritative(mut settings, mut c, project_id)
+    assert refused_read.pending && refused_read.kind == .Authoritative && refused_read.id != 0
+    let .Some(refused_request) = c.take() else { assert false; return }
+    assert refused_request.path == "/api/projects/p1/settings"
+    let failure = "{\"error\":{\"code\":\"host_error\",\"message\":\"refused\"}}"
+    assert c.accept(refused_request, 500, failure, "")
+    project_settings_update(mut settings, mut c)
+    let refused_outcomes = settings.take_outcomes()
+    assert refused_outcomes.len() == 1
+    let .Some(refused) = pcts_outcome(refused_outcomes, refused_read.id) else { assert false; return }
+    assert !refused.ok && !refused.fenced && !refused.pending && refused.error == "refused"
+    assert !project_settings_loaded_for_id(settings, c, project_id)
+    assert !project_sync_row_has_mcp_servers(c.workspace.projects[0].raw)
+    assert c.receipts_idle()
+
+    let memory = pcts_server("memory-id", "memory")
+    let auth_first = project_settings_load_authoritative(mut settings, mut c, project_id)
+    assert auth_first.pending && auth_first.kind == .Authoritative && auth_first.id != 0
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.path == "/api/projects/p1/settings"
+    assert c.accept(request, 200, pcts_settings_response([memory.clone()]), "")
+    project_settings_update(mut settings, mut c)
+    let applied_outcomes = settings.take_outcomes()
+    assert applied_outcomes.len() == 1
+    let .Some(applied) = pcts_outcome(applied_outcomes, auth_first.id) else { assert false; return }
+    assert applied.ok && !applied.pending && !applied.fenced
+    assert applied.servers.len() == 1 && applied.servers[0].id == "memory-id"
+    let loaded = project_sync_row_mcp_list(c.workspace.projects[0].raw)
+    assert loaded.len() == 1 && loaded[0].id == "memory-id"
+    assert project_settings_loaded_for_id(settings, c, project_id) && c.receipts_idle()
+
+    // The display path trusts the loaded marker, while a commit-path read
+    // always goes back to the authoritative endpoint.
+    let cached = project_settings_ensure_loaded(mut settings, mut c, project_id)
+    assert cached.ok && !cached.pending && !cached.fenced && cached.error.is_empty()
+    assert c.take().is_none()
+    let auth_second = project_settings_load_authoritative(mut settings, mut c, project_id)
+    assert auth_second.pending && auth_second.kind == .Authoritative
+    assert auth_second.id != 0 && auth_second.id != auth_first.id
+    let .Some(request2) = c.take() else { assert false; return }
+    assert request2.path == "/api/projects/p1/settings"
+    let replacement = pcts_server("second-id", "second")
+    assert c.accept(request2, 200, pcts_settings_response([replacement.clone()]), "")
+    project_settings_update(mut settings, mut c)
+    let refreshed_outcomes = settings.take_outcomes()
+    assert refreshed_outcomes.len() == 1
+    let .Some(refreshed) = pcts_outcome(refreshed_outcomes, auth_second.id) else { assert false; return }
+    assert refreshed.ok && !refreshed.pending && !refreshed.fenced
+    assert refreshed.servers.len() == 1 && refreshed.servers[0].id == "second-id"
+    let updated = project_sync_row_mcp_list(c.workspace.projects[0].raw)
+    assert updated.len() == 1 && updated[0].id == "second-id"
+    assert project_settings_loaded_for_id(settings, c, project_id) && c.receipts_idle()
+
+    // A reconnect during a pending authoritative read retires the entry and
+    // fences the receipt; the late reply cannot restore the marker.
+    let pending = project_settings_load_authoritative(mut settings, mut c, project_id)
+    assert pending.pending && pending.id != 0 && pending.kind == .Authoritative
+    let .Some(stale_request) = c.take() else { assert false; return }
+    c.disconnect()
+    c.phase = .Live
+    c.host_id = "d1"
+    c.endpoint = "https://d1.example.test"
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.workspace.projects = [pcts_project()?]
+    c.workspace.index_threads()
+    project_settings_update(mut settings, mut c)
+    let stale_outcomes = settings.take_outcomes()
+    assert stale_outcomes.len() == 1
+    let .Some(stale) = pcts_outcome(stale_outcomes, pending.id) else { assert false; return }
+    assert !stale.ok && stale.fenced && !stale.pending && stale.kind == .Authoritative
+    assert stale.error == PROJECT_OPTIONS_MCP_ERROR
+    assert stale.error.contains("MCP server settings")
+    assert !project_settings_loaded_for_id(settings, c, project_id)
+    assert !project_sync_row_has_mcp_servers(pcts_row(c, project_id).raw)
+    assert !c.accept(stale_request, 200, pcts_settings_response([memory.clone()]), "")
+    assert c.receipts_idle()
+}

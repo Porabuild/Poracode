@@ -1,0 +1,65 @@
+namespace state
+
+/// The right panel remembers the first sheet's height. A selection or
+/// placement change can move a different tool into that slot. It never
+/// changes the center document or the persisted panel visibility.
+pub struct PanelSplit {
+    pub size:poradrag.Split=right_split_default()
+    pub spoken:str="50"
+    pub persist:Option<f64> = .None
+    priv initialized:bool=false
+}
+
+priv fn right_split_default() -> poradrag.Split {
+    poradrag.Split.new(poradrag.SplitPolicy {minimum:20.0})
+}
+
+pub fn PanelSplit.new() -> PanelSplit {PanelSplit {}}
+
+priv fn PanelSplit.describe(mut p:PanelSplit) {
+    p.spoken="${std.f64.floor(p.size.percent+0.5).to_u64()}"
+}
+
+/// Read once per client window. A late preference cannot overwrite a
+/// user gesture, including a live preview that has not been committed.
+pub fn PanelSplit.restore(mut p:PanelSplit,stored:f64) -> bool {
+    if p.initialized || p.size.dragging || !stored.is_finite() {return false}
+    p.initialized=true
+    p.size=poradrag.Split.new(p.size.policy,.Some(stored))
+    p.describe()
+    true
+}
+
+pub fn PanelSplit.update(mut p:PanelSplit,event:poradrag.SplitEvent) {
+    let before=p.size.percent
+    let value=p.size.apply(event)
+    if value.is_some() {
+        p.persist=value
+        p.initialized=true
+    }
+    if p.size.percent!=before {p.describe()}
+}
+
+/// Zero is outside the 20..80 range. No write is scheduled at rest.
+@budget(max_heap_allocs:0)
+pub fn PanelSplit.take_change(mut p:PanelSplit) -> f64 {
+    std.mem.replace(mut p.persist,.None)??0.0
+}
+
+@derive(Copy)
+pub struct PanelHeights {
+    pub first:f32
+    pub second:f32
+    pub secondary_first:bool
+}
+
+/// Match a flex basis on the full container. The second pane surrenders
+/// the divider thickness. The first pane stays independent of placement.
+@budget(max_heap_allocs:0)
+pub fn PanelSplit.heights(p:PanelSplit,extent:f32,grip:f32,placement:Option<PaneFocusSplitPlacement>) -> PanelHeights {
+    let total=if extent.is_finite() {std.f32.max(0.0,extent)} else {0.0f32}
+    let gap=if grip.is_finite() {std.f32.clamp(grip,0.0,total)} else {0.0f32}
+    let first=if placement.is_none() {total} else {std.f32.min(total-gap,total*p.size.percent.to_f32()/100.0)}
+    let second=std.f32.max(0.0,total-first-gap)
+    PanelHeights {first,second,secondary_first:placement==.Some(PaneFocusSplitPlacement.Top)}
+}

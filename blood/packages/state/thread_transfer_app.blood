@@ -1,0 +1,338 @@
+// Portable App action layer for `runAppThreadTransfer`: destinations, move
+// preflight validation with explicit admission, and read-only recovery that
+// confirms a saved transfer through the target's bounded history snapshot.
+// Recovery never packages, uploads or mutates authoritative host data.
+namespace state
+
+@derive(Copy, Eq)
+pub enum ThreadTransferRecoveryStage { Idle, Reading, Ready, Failed }
+
+pub struct ThreadTransferRecoveryResult {
+    pub thread_id: str = ""
+    pub destination_project_id: str = ""
+    pub target_label: str = ""
+    pub branch: str = ""
+    pub thread_raw: str = ""
+    pub recovered: bool = false
+}
+
+pub struct ThreadTransferRecoveryState {
+    pub stage: ThreadTransferRecoveryStage = .Idle
+    pub revision: u64 = 0
+    pub authority: ThreadTransferAuthority = ThreadTransferAuthority {}
+    pub target_host: ThreadTransferHostView = ThreadTransferHostView {}
+    pub destination_project_id: str = ""
+    pub target_project_id: str = ""
+    pub source_thread_id: str = ""
+    pub target_thread_id: str = ""
+    pub transfer_id: str = ""
+    pub source_host_id: str = ""
+    pub token: u64 = 0
+    pub snapshot: protocol.ThreadTransferLineage = protocol.ThreadTransferLineage {}
+    pub result: Option<ThreadTransferRecoveryResult> = .None
+    pub error_code: str = ""
+    pub error: str = ""
+}
+
+pub struct ThreadTransferAppMoveCheck {
+    pub error: str = ""
+    pub begin_allowed: bool = false
+}
+
+pub struct ThreadTransferAppMoveResult {
+    pub action: str = "move"
+    pub thread_id: str = ""
+    pub destination_project_id: str = ""
+    pub target_label: str = ""
+    pub branch: str = ""
+    pub branch_renamed: bool = false
+    pub source_archived: bool = false
+    pub continue_failed: bool = false
+    pub recovered: bool = false
+}
+
+/// App actions only address a thread owned by this desktop's managed host.
+pub fn thread_transfer_app_source_owned(source_host_kind: str) -> bool {
+    source_host_kind == "managed"
+}
+
+/// Validate whether a destination member can be previewed or moved. The App
+/// layer uses the resolved target's snapshot online flag here.
+pub fn thread_transfer_app_destination_error(
+    resolved: Vec<ThreadTransferResolvedTarget>,
+    destination_project_id: str,
+) -> str {
+    for i in 0..resolved.len() {
+        if resolved[i].member.id == destination_project_id {
+            if resolved[i].target.online { return "" }
+            return THREAD_TRANSFER_MSG_CHOOSE_ONLINE.clone()
+        }
+    }
+    THREAD_TRANSFER_MSG_CHOOSE_ONLINE.clone()
+}
+
+/// An explicit confirmation of the selected destination, runtime and stop behavior.
+pub struct TransferAdmission {
+    pub has_ids:bool
+    pub preview_project_present:bool
+    pub agents:Vec<protocol.ThreadTransferAgentSlim>
+    pub has_agent:bool
+    pub agent_kind:str
+    pub agent_config:str
+    pub source_blocker:str
+    pub stop_first:bool
+}
+
+/// Preflight validation in the same order as the App move action: broker ids,
+/// project availability, optional destination agent selection, then explicit
+/// stop consent for a working source. Admission (`begin`) is only allowed
+/// when this returns an empty error.
+pub fn thread_transfer_app_move_precheck(options:TransferAdmission) -> ThreadTransferAppMoveCheck {
+    let has_ids=options.has_ids
+    let preview_project_present=options.preview_project_present
+    let agents=options.agents
+    let has_agent=options.has_agent
+    let agent_kind=options.agent_kind
+    let agent_config=options.agent_config
+    let source_blocker=options.source_blocker
+    let stop_first=options.stop_first
+    if !has_ids {
+        return ThreadTransferAppMoveCheck {
+            error: "The owning host did not assign transfer identities.", begin_allowed: false
+        }
+    }
+    if !preview_project_present {
+        return ThreadTransferAppMoveCheck {
+            error: THREAD_TRANSFER_MSG_PROJECT_GONE.clone(), begin_allowed: false
+        }
+    }
+    if has_agent {
+        let invalid = thread_transfer_validate_agent_selection(agents, agent_kind, agent_config)
+        if !invalid.is_empty() {
+            return ThreadTransferAppMoveCheck { error: move invalid, begin_allowed: false }
+        }
+    }
+    if !thread_transfer_source_blocker_permits(source_blocker, stop_first) {
+        return ThreadTransferAppMoveCheck {
+            error: thread_transfer_source_blocker_message(source_blocker), begin_allowed: false
+        }
+    }
+    ThreadTransferAppMoveCheck { error: "", begin_allowed: true }
+}
+
+/// Re-check both selected connections after the admission callback resolves.
+pub fn thread_transfer_app_connections_unchanged(
+    source_authority: ThreadTransferAuthority,
+    target_authority: ThreadTransferAuthority,
+    source: Connection,
+    target: Connection,
+) -> bool {
+    thread_transfer_authority_matches(source_authority, source) &&
+        thread_transfer_authority_matches(target_authority, target)
+}
+
+/// The portable App move result: the destination's raw host thread id is
+/// portable to tools on that host, and navigation never archives from here.
+pub fn thread_transfer_app_move_result(
+    outcome: ThreadTransferMoveOutcome,
+    destination_project_id: str,
+    target_thread_id: str,
+) -> ThreadTransferAppMoveResult {
+    ThreadTransferAppMoveResult {
+        action: "move", thread_id: target_thread_id.clone(), destination_project_id: destination_project_id.clone(),
+        target_label: outcome.target_label.clone(), branch: outcome.branch.clone(),
+        branch_renamed: outcome.branch_renamed, source_archived: false,
+        continue_failed: outcome.continue_failed, recovered: false
+    }
+}
+
+pub fn thread_transfer_app_recovery_result(
+    state: ThreadTransferRecoveryState,
+) -> Option<ThreadTransferAppMoveResult> {
+    let .Some(result) = state.result else { return .None }
+    .Some(ThreadTransferAppMoveResult {
+        action: "move", thread_id: result.thread_id.clone(),
+        destination_project_id: result.destination_project_id.clone(),
+        target_label: result.target_label.clone(), branch: result.branch.clone(),
+        branch_renamed: false, source_archived: false, continue_failed: false, recovered: true
+    })
+}
+
+/// Only reconciliation after an admitted move may read the destination history.
+pub struct RecoveryIntent {
+    pub reconcile:bool
+    pub action:str
+    pub has_ids:bool
+}
+
+/// Whether a reconcile request carries the required action and identities.
+pub fn thread_transfer_app_recovery_request_valid(options:RecoveryIntent, transfer_id: str, target_thread_id: str, source_host_id: str) -> bool {
+    let reconcile=options.reconcile
+    let action=options.action
+    let has_ids=options.has_ids
+    reconcile && action == "move" && has_ids && !transfer_id.is_empty() &&
+        !target_thread_id.is_empty() && !source_host_id.is_empty()
+}
+
+priv fn thread_transfer_recovery_release(mut r: ThreadTransferRecoveryState, mut target: Connection) {
+    if r.token != 0 {
+        if thread_transfer_authority_matches(r.authority, target) {
+            target.release_read(r.token)
+        }
+        r.token = 0
+    }
+}
+
+priv fn thread_transfer_recovery_fail(
+    mut r: ThreadTransferRecoveryState,
+    mut target: Connection,
+    code: str,
+    message: str,
+) {
+    thread_transfer_recovery_release(mut r, mut target)
+    r.stage = .Failed
+    r.result = .None
+    r.error_code = code.clone()
+    r.error = protocol.thread_transfer_safe_reason(code, message)
+    r.revision += 1
+}
+
+pub fn ThreadTransferRecoveryState.cancel(mut r: ThreadTransferRecoveryState, mut target: Connection) {
+    thread_transfer_recovery_release(mut r, mut target)
+    r.stage = .Idle
+    r.result = .None
+    r.revision += 1
+}
+
+/// A bounded lookup of a previous move on the authenticated receiving host.
+pub struct RecoveryLookup {
+    pub destination_project_id:str
+    pub target_project_id:str
+    pub source_thread_id:str
+    pub transfer_id:str
+    pub target_thread_id:str
+    pub source_host_id:str
+    pub reconcile:bool
+    pub action:str
+    pub has_ids:bool
+}
+
+/// Begin read-only recovery. An invalid recovery request is refused before any
+/// host read; an offline/non-paired destination is unavailable. The single
+/// `thread-history` read is addressed only to the selected target authority.
+pub fn ThreadTransferRecoveryState.begin(mut r: ThreadTransferRecoveryState, mut target: Connection, target_host: ThreadTransferHostView, options:RecoveryLookup) -> bool {
+    let destination_project_id=options.destination_project_id
+    let target_project_id=options.target_project_id
+    let source_thread_id=options.source_thread_id
+    let transfer_id=options.transfer_id
+    let target_thread_id=options.target_thread_id
+    let source_host_id=options.source_host_id
+    let reconcile=options.reconcile
+    let action=options.action
+    let has_ids=options.has_ids
+    thread_transfer_recovery_release(mut r, mut target)
+    let generation_revision = r.revision + 1
+    r = ThreadTransferRecoveryState {
+        stage: .Reading, revision: generation_revision, target_host: target_host.clone(),
+        destination_project_id: destination_project_id.clone(), target_project_id: target_project_id.clone(),
+        source_thread_id: source_thread_id.clone(), transfer_id: transfer_id.clone(),
+        target_thread_id: target_thread_id.clone(), source_host_id: source_host_id.clone()
+    }
+    r.authority = thread_transfer_authority_capture(target)
+    if !thread_transfer_app_recovery_request_valid(RecoveryIntent {reconcile:reconcile, action:action.clone(), has_ids:has_ids}, transfer_id, target_thread_id, source_host_id) || destination_project_id.is_empty() ||
+        target_project_id.is_empty() || source_thread_id.is_empty() {
+        thread_transfer_recovery_fail(mut r, mut target, "invalid_recovery",
+            THREAD_TRANSFER_MSG_INVALID_RECOVERY)
+        return false
+    }
+    if target_host.kind != "paired" || !target_host.online || target_host.key.is_empty() {
+        thread_transfer_recovery_fail(mut r, mut target, "destination_unavailable",
+            THREAD_TRANSFER_MSG_DESTINATION_UNAVAILABLE)
+        return false
+    }
+    if !thread_transfer_authority_ready(target) || target.phase != .Live ||
+        (!target_host.host_id.is_empty() && target_host.host_id != target.host_id) {
+        thread_transfer_recovery_fail(mut r, mut target, "destination_changed",
+            THREAD_TRANSFER_MSG_DESTINATION_CHANGED)
+        return false
+    }
+    if !target.permits("thread-history") {
+        thread_transfer_recovery_fail(mut r, mut target, "permission_denied",
+            THREAD_TRANSFER_MSG_PERMISSION_DENIED)
+        return false
+    }
+    let path_opt = protocol.thread_transfer_history_path(target_thread_id)
+    let .Some(path) = path_opt else {
+        thread_transfer_recovery_fail(mut r, mut target, "destination_unconfirmed",
+            THREAD_TRANSFER_MSG_DESTINATION_UNCONFIRMED)
+        return false
+    }
+    let ticket: Option<u64> = try target.request_json("thread-history", Command { path: move path })
+    let .Some(value) = ticket else {
+        thread_transfer_recovery_fail(mut r, mut target, "permission_denied",
+            THREAD_TRANSFER_MSG_PERMISSION_DENIED)
+        return false
+    }
+    r.token = value
+    r.stage = .Reading
+    true
+}
+
+/// Advance recovery by consuming the target history receipt after verifying
+/// the selected host, client nonce, endpoint and epoch. A mismatched pairing
+/// drops the token without releasing or reading receipts on the new client.
+pub fn ThreadTransferRecoveryState.update(mut r: ThreadTransferRecoveryState, mut target: Connection) {
+    if r.stage != .Reading || r.token == 0 { return }
+    if !thread_transfer_authority_matches(r.authority, target) {
+        r.token = 0
+        thread_transfer_recovery_fail(mut r, mut target, "destination_changed",
+            THREAD_TRANSFER_MSG_DESTINATION_CHANGED)
+        return
+    }
+    let .Some(reply) = target.receipt(r.token) else { return }
+    r.token = 0
+    if !reply.ok() {
+        thread_transfer_recovery_fail(mut r, mut target, reply.error.clone(),
+            reply.explanation().to_owned())
+        return
+    }
+    let parsed: Option<protocol.ThreadTransferLineage> = try protocol.thread_transfer_history_from_result(reply.data)
+    let .Some(snapshot) = parsed else {
+        thread_transfer_recovery_fail(mut r, mut target, "destination_unconfirmed",
+            THREAD_TRANSFER_MSG_DESTINATION_UNCONFIRMED)
+        return
+    }
+    if !thread_transfer_authority_matches(r.authority, target) ||
+        !protocol.thread_transfer_history_confirms(
+        snapshot,
+        protocol.ExpectedTransfer {thread_id:r.target_thread_id.clone(), project_id:r.target_project_id.clone(), source_thread_id:r.source_thread_id.clone(), transfer_id:r.transfer_id.clone(), source_host_id:r.source_host_id.clone()}
+    ) {
+        thread_transfer_recovery_fail(mut r, mut target, "destination_unconfirmed",
+            THREAD_TRANSFER_MSG_DESTINATION_UNCONFIRMED)
+        return
+    }
+    let branch = snapshot.worktree_branch.clone()
+    r.snapshot = move snapshot
+    r.result = .Some(ThreadTransferRecoveryResult {
+        thread_id: r.target_thread_id.clone(),
+        destination_project_id: r.destination_project_id.clone(),
+        target_label: r.target_host.label.clone(), branch,
+        thread_raw: r.snapshot.thread_raw.clone(), recovered: true
+    })
+    r.stage = .Ready
+    r.error = ""
+    r.error_code = ""
+    r.revision += 1
+}
+
+/// Parent calls this after the admission callback resolves; recovery only
+/// succeeds while the destination authority is still current.
+pub fn ThreadTransferRecoveryState.admitted(mut r: ThreadTransferRecoveryState, mut target: Connection) -> bool {
+    if r.stage != .Ready { return false }
+    if !thread_transfer_authority_matches(r.authority, target) {
+        thread_transfer_recovery_fail(mut r, mut target, "destination_changed",
+            THREAD_TRANSFER_MSG_DESTINATION_CHANGED)
+        return false
+    }
+    true
+}

@@ -1,0 +1,166 @@
+/// Lifetime of the lease, delegated backend and short-lived OS credential helper.
+/// No provider, agent or PTY process is ever started by the shell.
+namespace shell_desktop
+
+pub extern service Installation {
+    fn share_image(png:[u8],rgba:[u8],width:u32,height:u32) -> u32 = "pc_share_image"
+    fn open_listener(link:[u8]) -> u32 = "pc_open_listener"
+    fn open_https(link:[u8]) -> u32 = "pc_open_https"
+    fn open_mic_settings() -> u32 = "pc_open_mic_settings"
+    fn open_authorization(link:[u8]) -> u32 = "pc_open_authorization"
+    fn folder(mut out:[u8],initial:[u8])->u32 = "pc_pick_folder"
+    fn json_path(mut out:[u8],kind:u32) -> u32 = "pc_json_path"
+    fn choose(mut out:[u8]) -> u32 = "pc_pick_files"
+    fn zone(mut out:[u8]) -> u32 = "pc_calendar_zone"
+    fn locale(mut out: [u8]) -> u32 = "pc_preferred_locale"
+    fn executable(mut out: [u8]) -> u32 = "pc_executable_path"
+    fn arch(mut out: [u8]) -> u32 = "pc_target_arch"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Startup {
+    Install, Profile, AlreadyOwned, Registry, Credentials, Admission, Deadline, Grant, IPC, Bootstrap
+}
+
+pub struct Paths {
+    pub base: str
+    pub root: str
+    pub bin: str
+    pub started: str
+}
+
+/// Blood's unsuffixed path helpers intentionally use POSIX syntax even
+/// when cross-compiled. Hostd compares the native absolute paths verbatim.
+pub fn local_path(parent: str, child: str) -> str {
+    let flavor = std.path.host_flavor()
+    std.path.normalize_in(flavor, std.path.join_in(flavor, parent, child))
+}
+
+priv fn install_dir() -> str needs { Installation } fails { Startup } {
+    let path = Vec.filled<u8>(32768, 0)
+    let len = Installation.executable(mut path)
+    if len == 0 { fail .Install }
+    let file = std.text.from_utf8_slice(path[0..len.to_u64()]) ?? ""
+    std.path.parent_in(std.path.host_flavor(), file) catch { NotFound { .. } => fail .Install }
+}
+
+/// Candidate runtime asset roots in priority order for an executable directory.
+/// Standalone builds keep assets beside the executable (`dist/desktop-blood/`);
+/// staged Electron bundles place binaries under `resources/blood-frontend/<target>/`
+/// and shared runtime assets under `resources/blood-frontend/assets/`.
+pub fn asset_dir_candidates(flavor: std.path.PathFlavor, exe_dir: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if exe_dir.trim().is_empty() { return move out }
+    let direct = std.path.normalize_in(flavor, exe_dir)
+    out.push(direct.clone())
+    let parent = std.path.parent_in(flavor, direct) catch { NotFound { .. } => return move out }
+    if parent != direct && !parent.is_empty() {
+        out.push(std.path.normalize_in(flavor, std.path.join_in(flavor, parent, "assets")))
+    }
+    move out
+}
+
+pub fn resolve_asset_dir_fs(exe_dir: str) -> str needs { std.sys.Fs } fails { Startup, std.sys.IoError } {
+    for candidate in asset_dir_candidates(std.path.host_flavor(), exe_dir) {
+        if std.sys.Fs.exists(local_path(candidate, "contract.json"))? {
+            return candidate.clone()
+        }
+    }
+    fail .Install
+}
+
+priv fn asset_dir() -> str needs { Installation, std.sys.Fs } fails { Startup, std.sys.IoError } {
+    resolve_asset_dir_fs(install_dir()?)?
+}
+
+/// Rust host manifests require exactly three fractional digits, even at
+/// whole seconds. The generic RFC 3339 formatter trims trailing zeroes.
+pub fn timestamp(wall: std.time.Timestamp) -> str {
+    let second = std.time.format_rfc3339(wall)
+    let ms = (wall.ns / 1000000) % 1000
+    let fraction = "${ms + 1000}"
+    "${second[0..19]}.${fraction[1..4]}Z"
+}
+
+pub fn Paths.local() -> Paths needs { Installation, std.sys.Env, std.sys.Fs, std.sys.Clock }
+    fails { Startup, std.sys.IoError } {
+    let bin = install_dir()?
+    let home = std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""
+    let raw = std.sys.Env.var("PORACODE_BASE_DIR") ?? local_path(home, ".poracode-blood")
+    if raw.trim().is_empty() || home.is_empty() { fail .Profile }
+    let name = std.path.normalize_in(std.path.host_flavor(), raw)
+    let parent = std.path.parent_in(std.path.host_flavor(), name) catch { NotFound { .. } => fail .Profile }
+    if name == parent || name.ends_with(".host-v1") || name.ends_with(".client-v1") ||
+        name.ends_with(".poracode") || name.ends_with(".poracode-nightly") { fail .Profile }
+    std.sys.Fs.make_dir_all(parent)?
+    let base = std.path.resolve(name)?
+    if base.ends_with(".poracode") || base.ends_with(".poracode-nightly") ||
+        base.ends_with(".host-v1") || std.sys.Fs.exists(local_path(base, "host-root.json"))? { fail .Profile }
+    let root = "$base.host-v1"
+    let wall = std.sys.Clock.wall()
+    let started = timestamp(wall)
+    Paths { base: move base, root: move root, bin: move bin, started: move started }
+}
+
+pub fn Paths.helper(p: Paths, name: str) -> str {
+    let suffix = if std.os.target() is .Windows { ".exe" } else { "" }
+    local_path(p.bin, "libexec/$name$suffix")
+}
+
+pub fn spawn_helper(p: Paths, name: str, move args: Vec<str>) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(p.helper(name))
+    cmd.args = move args
+    let opts = std.sys.SpawnOptions.piped()
+    // Never leave an unread stderr pipe. hostd logs to its own profile.
+    opts.stderr = .Null
+    std.sys.spawn_io(cmd, opts)?
+}
+
+pub fn read_line(mut child: std.sys.IoChild) -> str needs { std.sys.Clock }
+    fails { Startup, std.sys.IoError, std.Malformed } {
+    let output = std.bytes.Bytes.new()
+    let start = std.sys.Clock.now()
+    while output.len() <= 16384 {
+        let elapsed = std.sys.Clock.now() - start
+        if elapsed >= 30000000000 { fail .Deadline }
+        let len = child.read_stdout_within(mut output, 30000000000 - elapsed)?
+        if len == 0 { fail .Admission }
+        if output.len() > 16384 { fail .Admission }
+        if output.view_of()[output.len() - 1] == 10 { return output.to_str()? }
+    }
+    fail .Admission
+}
+
+pub fn retire(move child: std.sys.IoChild) needs { std.sys.Process } {
+    child.close_stdin()
+    let exited = child.wait_within(BACKEND_HOST_DISPOSE_TIMEOUT_MS * 1000000) ?? .None
+    if exited.is_none() {
+        std.sys.IoChild.abort(move child)
+    } else {
+        let _ = std.sys.IoChild.wait(move child) catch { std.sys.IoError { .. } => return }
+    }
+}
+
+pub fn dictionary(preference:str) -> state.Catalog needs { Installation, std.sys.Env, std.sys.Fs }
+    fails { Startup, std.sys.IoError, std.Malformed } {
+    let choices: Vec<str> = []
+    let tag = [0u8; 256]
+    let length = Installation.locale(mut tag).to_u64()
+    if length > 0 && length <= tag.len() { choices.push(std.text.from_utf8_slice(tag[0..length])?) }
+    for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+        if std.sys.Env.var(key) is .Some(values) {
+            for item in values.split(":") {
+                let limit = item.find(".") ?? item.len()
+                choices.push(item[0..limit].clone())
+            }
+        }
+    }
+    let pref = if is_valid_locale_setting(preference) { preference.clone() } else { "system" }
+    let locale = state.resolve_locale(pref, choices)
+    let path = local_path(asset_dir()?, "locales/$locale.json")
+    let content = std.sys.Fs.read_regular_bounded_nofollow(path, 4194304)?.to_str()?
+    let parsed: Option<state.Catalog> = try state.Catalog.parse(content, locale)
+    let .Some(catalog) = parsed else { fail .Install }
+    move catalog
+}

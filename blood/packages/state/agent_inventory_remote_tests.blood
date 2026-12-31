@@ -1,0 +1,241 @@
+namespace state
+
+priv fn airt_caps() -> str {
+    "{\"models\":[],\"efforts\":[],\"modelEfforts\":{},\"modes\":[],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"presentationMode\":\"gui\",\"settingDefs\":[]}"
+}
+
+priv fn airt_status(kind: str, env_kind: str, distro: str) -> str {
+    let env = if env_kind.is_empty() { "" } else { ",\"envKind\":${std.json.encode(env_kind)}" }
+    let distro_field = if distro.is_empty() { "" } else { ",\"envDistro\":${std.json.encode(distro)}" }
+    "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(kind)},\"installed\":true,\"authState\":\"authenticated\"$env$distro_field,\"capabilities\":${airt_caps()}}"
+}
+
+priv fn airt_reply(windows: Vec<str>, wsl: Vec<str>) -> str {
+    "{\"updatedAt\":\"2026-11-04T00:00:00.000Z\",\"detecting\":false,\"windows\":[${std.text.join(windows, ",")}],\"wsl\":[${std.text.join(wsl, ",")}]}"
+}
+
+priv fn airt_connection(source: str) -> Connection {
+    let connection = Connection.new()
+    assert connection.install_contract(source)
+    connection.phase = .Live
+    connection.grant.access = "test-access"
+    connection.scopes = protocol.ALL_SCOPES
+    connection.host_id = "host-fixture"
+    connection.endpoint = "https://host.example.test"
+    connection.nonce = "client-fixture"
+    move connection
+}
+
+priv fn airt_source() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("contracts/v3.schema")?
+}
+
+priv fn airt_kinds(statuses: Vec<protocol.AgentInventoryStatus>) -> Vec<str> {
+    let out: Vec<str> = []
+    for status in statuses { out.push(status.kind.clone()) }
+    move out
+}
+
+test "agent inventory remote read issues a scoped request, consumes its receipt and projects host pools" {
+    let source = provide { std.sys.Host } { airt_source()? }
+    let connection = airt_connection(source)
+    let remote = AgentInventoryRemoteState {}
+    assert agent_inventory_remote_refresh(mut remote, mut connection)
+    assert remote.pending && remote.detecting && remote.token != 0
+    assert remote.host_id == "host-fixture" && remote.endpoint == "https://host.example.test"
+    assert remote.request_seq == 1 && remote.generation == 1
+    let .Some(request) = connection.take() else { assert false; return }
+    assert request.method == "GET" && request.path == "/api/agent-statuses"
+    assert request.bearer == "test-access"
+    let pending_runtime = agent_inventory_remote_host_runtime(remote, "online")
+    let managed = AgentInventoryState.new()
+    assert agent_inventory_host_agents_detecting(.Some("studio"), managed,
+        .Some(aiht_native_location()), .Some(pending_runtime))
+    let body = airt_reply([airt_status("native-one", "windows", "")], [airt_status("wsl-one", "wsl", "Ubuntu")])
+    assert connection.accept(request, 200, body, "")
+    assert agent_inventory_remote_poll(mut remote, mut connection)
+    assert remote.loaded && remote.has_statuses && !remote.pending && !remote.detecting && !remote.failed
+    assert remote.updated_at == "2026-11-04T00:00:00.000Z" && remote.revision == 1
+    assert airt_kinds(remote.windows) == ["native-one"] && airt_kinds(remote.wsl) == ["wsl-one"]
+    assert remote.wsl[0].env_kind is .Some("wsl")
+    let runtime = agent_inventory_remote_host_runtime(remote, "online")
+    let selected = agent_inventory_select_host_statuses(.None, .Some("studio"), managed,
+        .Some(runtime.clone()), .Some(aiht_ubuntu_location()), false)
+    assert airt_kinds(selected.selection.statuses) == ["wsl-one"]
+    assert !agent_inventory_host_agents_detecting(.Some("studio"), managed,
+        .Some(aiht_native_location()), .Some(runtime))
+}
+
+test "agent inventory remote read enforces session scopes and retries after permission recovery" {
+    let source = provide { std.sys.Host } { airt_source()? }
+    let connection = airt_connection(source)
+    connection.scopes = protocol.scope_bit("session:operate")
+    let remote = AgentInventoryRemoteState {}
+    assert !agent_inventory_remote_refresh(mut remote, mut connection)
+    assert !remote.pending && remote.failed && remote.error == "scopes" && remote.token == 0
+    assert connection.take().is_none()
+    connection.scopes = protocol.ALL_SCOPES
+    assert agent_inventory_remote_refresh(mut remote, mut connection)
+    assert remote.pending && !remote.failed && remote.error.is_empty()
+    let .Some(request) = connection.take() else { assert false; return }
+    assert connection.accept(request, 200, airt_reply([airt_status("native-one", "windows", "")], []), "")
+    assert agent_inventory_remote_poll(mut remote, mut connection)
+    assert remote.loaded && airt_kinds(remote.windows) == ["native-one"]
+}
+
+test "agent inventory remote read releases a superseded receipt so stale replies cannot overwrite" {
+    let source = provide { std.sys.Host } { airt_source()? }
+    let connection = airt_connection(source)
+    let remote = AgentInventoryRemoteState {}
+    assert agent_inventory_remote_refresh(mut remote, mut connection)
+    let first_token = remote.token
+    let .Some(first_request) = connection.take() else { assert false; return }
+    assert agent_inventory_remote_refresh(mut remote, mut connection)
+    assert remote.token != first_token && remote.pending && remote.request_seq == 2
+    assert connection.accept(first_request, 200, airt_reply([airt_status("stale-one", "windows", "")], []), "")
+    assert !agent_inventory_remote_poll(mut remote, mut connection)
+    assert remote.windows.is_empty() && !remote.loaded && remote.pending
+    let .Some(second_request) = connection.take() else { assert false; return }
+    assert connection.accept(second_request, 200, airt_reply([airt_status("fresh-one", "windows", "")], []), "")
+    assert agent_inventory_remote_poll(mut remote, mut connection)
+    assert remote.loaded && airt_kinds(remote.windows) == ["fresh-one"]
+    assert !remote.windows[0].raw.contains("stale-one")
+}
+
+test "agent inventory remote read drops pending work when epoch authority changes and binds a fresh host" {
+    let source = provide { std.sys.Host } { airt_source()? }
+    let connection = airt_connection(source)
+    let remote = AgentInventoryRemoteState {}
+    assert agent_inventory_remote_refresh(mut remote, mut connection)
+    let .Some(old_request) = connection.take() else { assert false; return }
+    let old_epoch = connection.epoch
+    connection.disconnect()
+    assert connection.epoch > old_epoch
+    assert !connection.accept(old_request, 200, airt_reply([airt_status("stale-one", "windows", "")], []), "")
+    assert !agent_inventory_remote_poll(mut remote, mut connection)
+    assert !remote.pending && !remote.loaded && remote.windows.is_empty() && remote.generation == 2
+    connection.phase = .Live
+    connection.grant.access = "test-access"
+    connection.scopes = protocol.ALL_SCOPES
+    connection.host_id = "host-second"
+    connection.endpoint = "https://second.example.test"
+    connection.nonce = "client-second"
+    assert agent_inventory_remote_refresh(mut remote, mut connection)
+    assert remote.host_id == "host-second" && remote.epoch == connection.epoch
+    let .Some(fresh_request) = connection.take() else { assert false; return }
+    assert connection.accept(fresh_request, 200, airt_reply([airt_status("fresh-one", "windows", "")], []), "")
+    assert agent_inventory_remote_poll(mut remote, mut connection)
+    assert remote.loaded && airt_kinds(remote.windows) == ["fresh-one"]
+    assert remote.windows[0].env_kind is .Some("windows")
+}
+
+test "agent inventory remote read records failed receipts without altering pools and retries cleanly" {
+    let source = provide { std.sys.Host } { airt_source()? }
+    let connection = airt_connection(source)
+    let remote = AgentInventoryRemoteState {}
+    assert agent_inventory_remote_refresh(mut remote, mut connection)
+    let .Some(first_request) = connection.take() else { assert false; return }
+    assert connection.accept(first_request, 403,
+        "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Denied\"}}", "")
+    assert !agent_inventory_remote_poll(mut remote, mut connection)
+    assert remote.failed && remote.error == "permission_denied" && !remote.loaded && remote.windows.is_empty()
+    assert !remote.pending && !remote.detecting
+    assert connection.receipts_idle()
+    assert agent_inventory_remote_refresh(mut remote, mut connection)
+    assert !remote.failed && remote.error.is_empty() && remote.pending
+    let .Some(second_request) = connection.take() else { assert false; return }
+    assert connection.accept(second_request, 200, airt_reply([airt_status("fresh-one", "windows", "")], []), "")
+    assert agent_inventory_remote_poll(mut remote, mut connection)
+    assert remote.loaded && remote.has_statuses && airt_kinds(remote.windows) == ["fresh-one"]
+    assert connection.receipts_idle()
+}
+
+test "agent inventory remote read rejects a malformed success response without changing pools" {
+    let source = provide { std.sys.Host } { airt_source()? }
+    let connection = airt_connection(source)
+    let remote = AgentInventoryRemoteState {}
+    assert agent_inventory_remote_refresh(mut remote, mut connection)
+    let .Some(first_request) = connection.take() else { assert false; return }
+    assert connection.accept(first_request, 400,
+        "{\"error\":{\"code\":\"bad_request\",\"message\":\"Bad request\"}}", "")
+    assert !agent_inventory_remote_poll(mut remote, mut connection)
+    assert remote.failed && remote.error == "bad_request" && remote.windows.is_empty()
+    assert agent_inventory_remote_refresh(mut remote, mut connection)
+    let .Some(second_request) = connection.take() else { assert false; return }
+    assert connection.accept(second_request, 200, "{}", "")
+    assert !agent_inventory_remote_poll(mut remote, mut connection)
+    assert remote.failed && remote.error == "invalid-response" && !remote.loaded && remote.windows.is_empty()
+}
+
+test "agent inventory remote read cancels and disposes pending receipts on the same authority" {
+    let source = provide { std.sys.Host } { airt_source()? }
+    let connection = airt_connection(source)
+    let remote = AgentInventoryRemoteState {}
+    assert agent_inventory_remote_refresh(mut remote, mut connection)
+    let .Some(request) = connection.take() else { assert false; return }
+    assert agent_inventory_remote_cancel(mut remote, mut connection)
+    assert !remote.pending && remote.token == 0 && !remote.detecting
+    assert connection.accept(request, 200, airt_reply([airt_status("stale-one", "windows", "")], []), "")
+    assert connection.receipts_idle() && !agent_inventory_remote_poll(mut remote, mut connection)
+    assert remote.windows.is_empty()
+    assert agent_inventory_remote_refresh(mut remote, mut connection)
+    let .Some(second_request) = connection.take() else { assert false; return }
+    agent_inventory_remote_dispose(mut remote, mut connection)
+    assert !remote.pending && remote.host_id.is_empty() && remote.windows.is_empty()
+    assert connection.accept(second_request, 200, airt_reply([airt_status("fresh-one", "windows", "")], []), "")
+    assert connection.receipts_idle() && !agent_inventory_remote_poll(mut remote, mut connection)
+}
+
+test "agent inventory keeps live progress ahead of a delayed catalog without dropping unrelated results" {
+    let source=provide {std.sys.Host} {airt_source()?}
+    let c=airt_connection(source)
+    let r=AgentInventoryRemoteState {}
+    assert agent_inventory_remote_refresh(mut r,mut c)
+    let .Some(read)=c.take() else {assert false;return}
+    let base=airt_status("first","windows","")
+    let fresh=base.replace("\"installed\":true","\"installed\":false")
+    let event="{\"type\":\"agent-status-updated\",\"status\":$fresh}"
+    assert c.apply(std.json.Cursor.new(event),5)?
+    let body=airt_reply([base,airt_status("other","windows","")],[])
+    let warmup=body.replace("\"detecting\":false","\"detecting\":true")
+    assert c.accept(read,200,warmup,"")
+    assert agent_inventory_remote_poll(mut r,mut c)
+    assert r.detecting && r.windows.len()==2 && !r.windows[0].installed
+    assert airt_kinds(r.windows)==["first","other"]
+    assert c.receipts_idle()
+    assert agent_inventory_remote_refresh(mut r,mut c)
+    let .Some(next)=c.take() else {assert false;return}
+    let terminal="{\"type\":\"windows-agent-statuses\",\"statuses\":[${airt_status("finished","windows","")}]}"
+    assert c.apply(std.json.Cursor.new(terminal),6)?
+    let both=airt_reply([airt_status("first","windows","")],[airt_status("aux","wsl","Ubuntu")])
+    assert c.accept(next,200,both.replace("\"detecting\":false","\"detecting\":true"),"")
+    assert agent_inventory_remote_poll(mut r,mut c)
+    assert !r.detecting && airt_kinds(r.windows)==["finished"] && airt_kinds(r.wsl)==["aux"]
+}
+
+test "agent inventory withdraws loaded rows after scope loss and fences a replacement client's receipt" {
+    let source=provide {std.sys.Host} {airt_source()?}
+    let c=airt_connection(source)
+    let r=AgentInventoryRemoteState {}
+    assert agent_inventory_remote_refresh(mut r,mut c)
+    let .Some(prior)=c.take() else {assert false;return}
+    let sample=airt_reply([airt_status("first","windows","")],[])
+    assert c.accept(prior,200,sample,"") && agent_inventory_remote_poll(mut r,mut c)
+    assert r.has_statuses && r.windows.len()==1
+    c.scopes=0
+    assert !agent_inventory_remote_poll(mut r,mut c)
+    assert !r.loaded && !r.has_statuses && r.windows.is_empty()
+
+    let old=airt_connection(source)
+    let replacement=airt_connection(source)
+    replacement.nonce="new-reader"
+    let live=AgentInventoryRemoteState {}
+    assert agent_inventory_remote_refresh(mut r,mut old)
+    assert agent_inventory_remote_refresh(mut live,mut replacement)
+    assert r.token==live.token
+    let .Some(req)=replacement.take() else {assert false;return}
+    assert replacement.accept(req,200,sample,"")
+    assert !agent_inventory_remote_poll(mut r,mut replacement)
+    assert agent_inventory_remote_poll(mut live,mut replacement) && live.loaded
+    assert airt_kinds(live.windows)==["first"] && replacement.receipts_idle()
+}

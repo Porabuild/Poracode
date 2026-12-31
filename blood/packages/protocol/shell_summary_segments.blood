@@ -1,0 +1,219 @@
+namespace protocol
+
+priv fn ss_last_ampersand_segment(s: str) -> Option<str> {
+    let found = false
+    let tail_start = 0u64
+    let i = 0u64
+    let n = s.len()
+    while i + 1 < n {
+        if s.byte(i) == 38 && s.byte(i + 1) == 38 {
+            let prev_ok = i > 0 && ss_prev_space(s, i)
+            if prev_ok && i + 2 < n {
+                let after = std.text.decode_char(s, i + 2)
+                if js_space(after.c) {
+                    found = true
+                    tail_start = ss_skip_space(s, i + 2)
+                    i += 2
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    if !found { return .None }
+    let tail = trim_js(s[tail_start..n])
+    if tail.is_empty() { return .None }
+    .Some(move tail)
+}
+
+priv fn ss_has_space_command(s: str) -> bool {
+    let search = 0u64
+    while ss_find_fold(s, "-command", search) is .Some(idx) {
+        let boundary = idx + 8 >= s.len() ||
+            !ss_ascii_word(std.text.decode_char(s, idx + 8).c)
+        if idx > 0 && ss_prev_space(s, idx) && boundary { return true }
+        search = idx + 1
+    }
+    false
+}
+
+priv fn ss_has_space_c(s: str) -> bool {
+    let search = 0u64
+    while ss_find_fold(s, "-c", search) is .Some(idx) {
+        if idx > 0 && ss_prev_space(s, idx) && idx + 2 < s.len() {
+            let after = std.text.decode_char(s, idx + 2)
+            if js_space(after.c) { return true }
+        }
+        search = idx + 1
+    }
+    false
+}
+
+priv fn ss_looks_like_bare_executable(segment: str) -> bool {
+    let t = trim_js(segment)
+    if t.len() < 6 || t.byte(0) != 34 { return false }
+    let close = for i in 1..t.len() {
+        if t.byte(i) == 34 { break i }
+    } else { 0u64 }
+    if close < 6 { return false }
+    let content = t[1..close]
+    let suffix = if content.len() >= 4 { content[content.len() - 4..content.len()] } else { "" }
+    if !ss_eq_fold(suffix, ".exe") && !ss_eq_fold(suffix, ".bat") && !ss_eq_fold(suffix, ".cmd") {
+        return false
+    }
+    if ss_has_space_command(t) { return false }
+    if ss_has_space_c(t) { return false }
+    true
+}
+
+/// Extract the inner script or the final command from a wrapped shell command.
+/// This is pure text classification: nothing is executed or probed.
+pub fn shell_summary_extract_command(full: str) -> str {
+    let s = trim_js(full).replace("\r\n", "\n")
+    if s.is_empty() { return "(command)" }
+
+    let work = s.clone()
+    let round = 0u64
+    while round < 4 {
+        if ss_extract_powershell_quoted_command(work) is .Some(found) {
+            if !found.is_empty() { return ss_collapse_whitespace(trim_js(found)) }
+        }
+        if ss_extract_dash_c_quoted(work) is .Some(found) {
+            if !found.is_empty() { return ss_collapse_whitespace(trim_js(found)) }
+        }
+        let next_amp = ss_strip_leading_cd(work, true)
+        let next_semi = ss_strip_leading_cd(work, false)
+        let next = if next_amp != work { next_amp } else if next_semi != work { next_semi } else { work.clone() }
+        if next == work { break }
+        work = move next
+        round += 1
+    }
+
+    let command = ss_skip_environment_setup(work)
+    if command != work { return ss_collapse_whitespace(command) }
+
+    if ss_last_ampersand_segment(work) is .Some(tail) {
+        if tail.len() < work.len() {
+            if ss_extract_powershell_quoted_command(tail) is .Some(nested) && !nested.is_empty() {
+                return ss_collapse_whitespace(trim_js(nested))
+            }
+            if ss_extract_dash_c_quoted(tail) is .Some(nested) && !nested.is_empty() {
+                return ss_collapse_whitespace(trim_js(nested))
+            }
+            if !ss_looks_like_bare_executable(tail) {
+                return ss_collapse_whitespace(trim_js(tail))
+            }
+        }
+    }
+
+    ss_collapse_whitespace(trim_js(work))
+}
+
+/// Short command line for an expanded command block.
+pub fn shell_summary_summarize_command(full: str) -> str {
+    shell_summary_finalize_title(shell_summary_extract_command(full))
+}
+
+/// Bound a title fragment to the reference 72-unit inline limit.
+pub fn shell_summary_truncate_inline(text: str) -> str {
+    ss_truncate_title(text, SS_INLINE_TITLE_LIMIT)
+}
+
+/// Format a cwd-prefixed invocation the way command payloads are displayed.
+pub fn shell_summary_format_invocation(cwd: Option<str>, command: str) -> str {
+    let cmd = trim_js(command)
+    if cmd.is_empty() { return "" }
+    if cwd is .Some(dir) {
+        if !dir.is_empty() {
+            let needs_cd = !ss_starts_with_fold(cmd, "cd ")
+            if needs_cd && ss_starts_quoted_chain(cmd) { needs_cd = false }
+            if needs_cd && ss_starts_paren_cd(cmd) { needs_cd = false }
+            if needs_cd {
+                let shown = if dir.contains(" ") { std.json.encode(dir) } else { dir.clone() }
+                return "cd $shown && $cmd"
+            }
+        }
+    }
+    move cmd
+}
+
+priv fn ss_starts_quoted_chain(cmd: str) -> bool {
+    if cmd.is_empty() { return false }
+    let quote = cmd.byte(0)
+    if quote != 39 && quote != 34 { return false }
+    let i = 1u64
+    let n = cmd.len()
+    while i < n {
+        let d = std.text.decode_char(cmd, i)
+        if ss_is_line_terminator(d.c) { return false }
+        if d.c == quote {
+            let after = ss_skip_space(cmd, i + d.len)
+            if after > i + d.len && after + 1 < n && cmd.byte(after) == 38 && cmd.byte(after + 1) == 38 {
+                let tail = ss_skip_space(cmd, after + 2)
+                if tail > after + 2 { return true }
+            }
+        }
+        i += d.len
+    }
+    false
+}
+
+priv fn ss_starts_paren_cd(cmd: str) -> bool {
+    if cmd.is_empty() || cmd.byte(0) != 40 { return false }
+    let p = ss_skip_space(cmd, 1)
+    if p + 2 > cmd.len() || !ss_starts_with_fold(cmd[p..cmd.len()], "cd") { return false }
+    ss_skip_space_required(cmd, p + 2).is_some()
+}
+
+priv fn ss_payload_string(row: std.json.Cursor, key: str) -> Option<str> {
+    let found = row.get_field(key) catch { std.json.Bad { .. } => return .None }
+    if found is .Some(value) {
+        let kind = value.kind() catch { std.json.Bad { .. } => return .None }
+        if kind is .Str {
+            let text = value.as_str() catch { std.json.Bad { .. } => return .None }
+            return .Some(text)
+        }
+    }
+    .None
+}
+
+priv fn ss_payload_args_string(row: std.json.Cursor, key: str) -> Option<str> {
+    let found = row.get_field("args") catch { std.json.Bad { .. } => return .None }
+    if found is .Some(args) { return ss_payload_string(args, key) }
+    .None
+}
+
+priv fn ss_prefer_nonempty(first: Option<str>, second: Option<str>) -> str {
+    match first {
+        .Some(value) => if !value.is_empty() { value.clone() } else {
+            match second {
+                .Some(other) => other.clone(),
+                .None => ""
+            }
+        },
+        .None => match second {
+            .Some(other) => other.clone(),
+            .None => ""
+        }
+    }
+}
+
+/// Read the command text and cwd from a command payload cursor as data.
+/// Malformed field types are treated as absent; nested `args` fields are used
+/// when the top-level fields are missing or not strings.
+pub fn shell_summary_read_command_invocation(payload: std.json.Cursor) -> str {
+    let top_command = ss_payload_string(payload, "command")
+    let nested_command = ss_payload_args_string(payload, "command")
+    let command = ss_prefer_nonempty(top_command, nested_command)
+
+    let top_cwd = ss_payload_string(payload, "cwd")
+    let nested_cwd = ss_payload_args_string(payload, "cwd")
+    let cwd: Option<str> = match top_cwd {
+        .Some(value) => .Some(trim_js(value)),
+        .None => match nested_cwd {
+            .Some(value) => .Some(trim_js(value)),
+            .None => .None
+        }
+    }
+    shell_summary_format_invocation(cwd, command)
+}

@@ -1,0 +1,98 @@
+namespace ui_app
+
+@derive(Copy)
+pub enum VoiceAction { Toggle, Discard, OpenSettings }
+
+pub fn Model.voice_owner(s:Model) -> bool {
+    s.voice.owner_matches(s.connection,s.composer.current.key,s.composer.generation) &&
+        (s.quick_drawing || !s.explorer.session.active()) && !s.terminal_open && (s.page==.Draft || s.page==.Conversation || s.page==.Start)
+}
+
+fn Model.voice_can_toggle(s:Model) -> bool {
+    let disabled=s.connection.sending || s.connection.phase!=.Live || s.composer.current.blocked ||
+        (s.page!=.Home && !s.can_edit())
+    s.voice.can_toggle(disabled || !s.voice_unavailable.is_empty())
+}
+
+pub fn Model.voice_action(mut s:Model, action:VoiceAction) {
+    if action is .OpenSettings {
+        if s.can_open_mic_settings() {
+            s.mic_settings_requested=true
+            s.voice.reset(false)
+        }
+        return
+    }
+    if action is .Discard {s.voice_job.close(mut s.connection);s.voice.reset(true);return}
+    if s.voice.active() {
+        if s.voice_owner() {
+            if s.voice.stage==.Transcribing && s.voice.active_options.transcriptionBackend=="hex" {
+                s.voice_job.close(mut s.connection)
+                s.voice.reset(true)
+            } else {s.voice.stop()}
+        }
+        return
+    }
+    if !s.can_edit() || !s.voice_can_toggle() {return}
+    if s.audio.transcriptionBackend=="hex" && s.speech_setup.setup.is_some() && !s.speech_setup_ready() {
+        s.speech_setup_open_from_mic()
+        return
+    }
+    if s.voice.begin(s.connection,s.composer.current.key,s.composer.generation,s.audio) {
+        s.news.device.record("command:composer.start-dictation",s.news.now)
+    }
+}
+
+pub fn Model.take_voice(mut s:Model) -> u64 {
+    if s.voice.active() && !s.voice_owner() {s.voice_action(.Discard)}
+    s.voice.take()
+}
+
+pub fn Model.voice_result(mut s:Model,serial:u32,kind:u32,text:str) -> bool {
+    if !s.voice_owner() || s.voice.serial!=serial {return false}
+    if kind==10 {
+        if s.voice.stage!=.Starting || s.voice_job.phase!=.Idle {return false}
+        if s.voice_job.begin(mut s.connection,text,serial,s.voice.active_options) {return true}
+        s.voice_job.close(mut s.connection)
+        return s.voice.progress(8,"")
+    }
+    if kind==1 && s.voice.stage==.Starting {s.voice.started=s.connection.clock()}
+    if kind>=4 {s.voice_job.close(mut s.connection)}
+    if kind!=4 && kind!=5 {return s.voice.progress(kind,text)}
+    let .Some(finalized)=s.voice.finish(kind,text) else {return false}
+    if !finalized.text.is_empty() {
+        let current=s.composer.current.doc.range()
+        let boundary=std.num.min(current.anchor,current.caret)
+        let value=s.composer.current.doc.value()
+        let prefix=if boundary>0 && value.byte(boundary-1)>32 {" "} else {""}
+        let change=ui.FieldChange {operation:.Commit,selection:current,text:"$prefix${finalized.text}"}
+        if !s.composer.current.doc.apply(change) {
+            s.voice.failure="Voice input needs attention"
+            return true
+        }
+        s.composer.current.invalid=false
+    }
+    if finalized.send {s.send()}
+    true
+}
+
+pub fn Model.voice_audio(mut s:Model,serial:u32,id:str,samples:[u8]) -> bool {
+    if !s.voice_owner() || serial!=s.voice.serial || s.voice.stage!=.Transcribing {return false}
+    if s.voice_job.transcribe(mut s.connection,id,serial,s.voice.active_options,samples) {return true}
+    s.voice_result(serial,9,"")
+}
+
+pub fn Model.voice_tick(mut s:Model) {
+    s.speech_setup_reconcile()
+    s.voice.clock(s.connection.clock())
+    if s.voice.active() && !s.voice_owner() {s.voice_action(.Discard);return}
+    if s.voice_job.phase==.Idle {return}
+    if !s.voice_owner() || s.voice_job.serial!=s.voice.serial {s.voice_job.close(mut s.connection);return}
+    let id=s.voice.serial
+    match s.voice_job.update(mut s.connection) {
+        .Ready => s.voice.device=5
+        .Pending=>()
+        .Failed=>{let _=s.voice_result(id,9,"")}
+        .Timeout=>{let _=s.voice_result(id,13,"")}
+        .Done(text)=>{let _=s.voice_result(id,if text.is_empty() {5u32} else {4u32},text)}
+    }
+}

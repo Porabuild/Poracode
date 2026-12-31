@@ -1,0 +1,122 @@
+namespace state
+
+priv fn prose_policy_language_alias(token: str) -> Option<str> {
+    match token {
+        "json" => .Some("json"),
+        "jsonc" => .Some("jsonc"),
+        "json5" => .Some("jsonc"),
+        "geojson" => .Some("json"),
+        "javascript" => .Some("javascript"),
+        "js" => .Some("javascript"),
+        "mjs" => .Some("javascript"),
+        "cjs" => .Some("javascript"),
+        "jsx" => .Some("jsx"),
+        "typescript" => .Some("typescript"),
+        "ts" => .Some("typescript"),
+        "mts" => .Some("typescript"),
+        "cts" => .Some("typescript"),
+        "tsx" => .Some("tsx"),
+        "python" => .Some("python"),
+        "py" => .Some("python"),
+        "pyw" => .Some("python"),
+        "bash" => .Some("bash"),
+        "sh" => .Some("bash"),
+        "shell" => .Some("shell"),
+        "zsh" => .Some("shell"),
+        "fish" => .Some("shell"),
+        "yaml" => .Some("yaml"),
+        "yml" => .Some("yaml"),
+        "html" => .Some("html"),
+        "htm" => .Some("html"),
+        "css" => .Some("css"),
+        "go" => .Some("go"),
+        "rust" => .Some("rust"),
+        "rs" => .Some("rust"),
+        "markdown" => .Some("markdown"),
+        "md" => .Some("markdown"),
+        "mdx" => .Some("markdown"),
+        "sql" => .Some("sql"),
+        "diff" => .Some("diff"),
+        "patch" => .Some("diff"),
+        _ => .None
+    }
+}
+
+priv fn prose_policy_strip_line_prefix(token: str) -> str {
+    let n = token.len()
+    let i = 0u64
+    while i < n && token.byte(i) >= 48 && token.byte(i) <= 57 { i += 1 }
+    if i == 0 || i >= n || token.byte(i) != 58 { return token.clone() }
+    let after = i + 1
+    let j = after
+    while j < n && token.byte(j) >= 48 && token.byte(j) <= 57 { j += 1 }
+    if j > after && j < n && token.byte(j) == 58 { return token[j + 1..n].clone() }
+    token[after..n].clone()
+}
+
+priv fn prose_policy_infer_fence_language(token: str) -> Option<str> {
+    let path = prose_policy_strip_line_prefix(token)
+    let dot = path.rfind(".") ?? path.len()
+    if dot >= path.len() { return .None }
+    let ext = std.text.ascii_lower_str(path[dot + 1..path.len()].clone())
+    prose_policy_language_alias(ext)
+}
+
+pub fn prose_policy_normalize_highlight_language(value: Option<str>) -> Option<str> {
+    if value is .Some(raw_value) {
+        if raw_value.is_empty() { return .None }
+        let trimmed = protocol.trim_js(raw_value)
+        if trimmed.is_empty() { return .None }
+        let tokens: Vec<str> = []
+        let start = 0u64
+        let i = 0u64
+        while i < trimmed.len() {
+            let step = std.text.decode_char(trimmed, i)
+            if protocol.js_space(step.c) {
+                if i > start { tokens.push(trimmed[start..i].clone()) }
+                i += step.len
+                start = i
+            } else {
+                i += step.len
+            }
+        }
+        if i > start { tokens.push(trimmed[start..i].clone()) }
+        for raw_token in tokens {
+            if raw_token.is_empty() { continue }
+            let normalized = std.text.lower(raw_token)
+            let token = if normalized.starts_with("language-") {
+                normalized[9..normalized.len()].clone()
+            } else if normalized.starts_with("lang-") {
+                normalized[5..normalized.len()].clone()
+            } else {
+                normalized.clone()
+            }
+            if token.is_empty() { continue }
+            if prose_policy_language_alias(token) is .Some(language) {
+                return .Some(language.clone())
+            }
+            if prose_policy_infer_fence_language(token) is .Some(language) {
+                return .Some(language.clone())
+            }
+        }
+    }
+    .None
+}
+
+pub fn prose_policy_detect_language_from_path(path: Option<str>) -> str {
+    if path is .Some(value) {
+        if value.is_empty() { return "plain" }
+        let n = value.len()
+        let base_start = 0u64
+        for i in 0..n {
+            let b = value.byte(i)
+            if b == 47 || b == 92 { base_start = i + 1 }
+        }
+        let base = value[base_start..n]
+        let dot = base.rfind(".") ?? base.len()
+        if dot >= base.len() { return "plain" }
+        let ext = std.text.ascii_lower_str(base[dot + 1..base.len()].clone())
+        return prose_policy_normalize_highlight_language(.Some(ext)) ?? "plain"
+    }
+    "plain"
+}

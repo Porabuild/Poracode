@@ -1,0 +1,147 @@
+namespace state
+
+/// Pure terminal settings state: device/host value projection, installed-font
+/// inventory requests and the editable font picker, plus Windows shell probes
+/// whose remote reads go through the real Connection receipt/scope path.
+@derive(Copy, Eq)
+pub enum TerminalFontStatus { Idle, Loading, Ready, Failed }
+
+@derive(Copy, Eq)
+pub enum TerminalFontDetail { None, SavedFont, Unavailable }
+
+pub struct TerminalFontOption {
+    pub id:str
+    pub family:str
+    pub detail:TerminalFontDetail = .None
+}
+
+pub struct TerminalFontCapabilities {
+    pub supported:bool = true
+    pub native:bool = false
+    pub permission:str = "prompt"
+}
+
+pub struct TerminalFontState {
+    pub capabilities:TerminalFontCapabilities = TerminalFontCapabilities {}
+    pub status:TerminalFontStatus = .Idle
+    pub families:Vec<str> = []
+    pub request:u64 = 0
+    pub loading:bool = false
+    pub active:bool = false
+}
+
+pub struct TerminalFontPickerState {
+    pub committed:str = ""
+    pub draft:str = ""
+    pub open:bool = false
+    pub filter:str = ""
+    pub active_id:str = ""
+    pub invalid:bool = false
+    pub composing:bool = false
+    pub composing_base:str = ""
+    pub composing_text:str = ""
+}
+
+@derive(Eq)
+pub struct TerminalValues {
+    pub position:str = "bottom"
+    pub auto_show:bool = true
+    pub collapse_composer:bool = true
+    pub cli_picker_target:str = "ask"
+    pub scroll_speed:u64 = 2
+    pub font_family:str = ""
+    pub agent_font_size:u64 = 12
+    pub panel_font_size:u64 = 12
+    pub windows_shell_path:str = "auto"
+    pub windows_internal_shell_path:str = "auto"
+    pub windows_shell_arguments:str = ""
+    pub host_settings_present:bool = true
+    pub windows_fields_present:bool = true
+}
+
+pub struct TerminalAuthority {
+    pub host:str = ""
+    pub epoch:u64 = 0
+    pub nonce:str = ""
+    pub endpoint:str = ""
+}
+
+pub struct TerminalShellProbe {
+    pub loaded:bool = false
+    pub loading:bool = false
+    pub failed:bool = false
+    pub local:bool = false
+    pub shells:Vec<protocol.WindowsShell> = []
+    pub token:u64 = 0
+    pub authority:TerminalAuthority = TerminalAuthority {}
+    pub has_authority:bool = false
+    pub scope:str = ""
+    pub revision:u64 = 0
+}
+
+pub struct TerminalPrefs {
+    pub active:bool = false
+    pub values:TerminalValues = TerminalValues {}
+    pub fonts:TerminalFontState = TerminalFontState {}
+    pub picker:TerminalFontPickerState = TerminalFontPickerState {}
+    pub shells:TerminalShellProbe = TerminalShellProbe {}
+    pub shell_args_draft:str = ""
+    pub shell_args_queued:str = ""
+    pub shell_args_has_queued:bool = false
+    pub synced_local:str = ""
+    pub synced_settings:str = ""
+    pub synced_remote:bool = false
+    pub synced_once:bool = false
+    pub prefs_revision:u64 = 0
+    pub prefs_pending:bool = false
+    pub prefs_key:str = ""
+    pub remote:bool = false
+    pub values_revision:u64 = 0
+    pub font_revision:u64 = 0
+}
+
+pub fn TerminalPrefs.sync_values(mut t:TerminalPrefs,local_raw:str,settings_raw:str,remote_mode:str,prefs_revision:u64,prefs_pending:bool,prefs_key:str) -> bool {
+    let remote=remote_mode=="remote"
+    let first=!t.synced_once
+    let inputs_changed=first || t.synced_local!=local_raw || t.synced_settings!=settings_raw || t.synced_remote!=remote
+    if !inputs_changed && t.prefs_revision==prefs_revision && t.prefs_pending==prefs_pending &&
+        t.prefs_key==prefs_key {return false}
+    let previous=t.values.clone()
+    let previous_pending=t.prefs_pending
+    let previous_key=t.prefs_key.clone()
+    t.synced_local=local_raw.clone()
+    t.synced_settings=settings_raw.clone()
+    t.synced_remote=remote
+    t.synced_once=true
+    t.prefs_revision=prefs_revision
+    t.prefs_pending=prefs_pending
+    t.prefs_key=prefs_key.clone()
+    t.remote=remote
+    let next=read_terminal_values(local_raw,settings_raw,remote)
+    let changed=first || previous!=next
+    if previous.font_family!=next.font_family || previous.agent_font_size!=next.agent_font_size ||
+        previous.panel_font_size!=next.panel_font_size {t.font_revision+=1}
+    t.values=move next
+    let committed=t.values.font_family.clone()
+    let finished=previous_pending && !prefs_pending
+    let font_finished=finished && previous_key=="terminalFontFamily"
+    if first || font_finished || t.picker.committed!=committed {
+        t.picker.sync(committed,true)
+    }
+    if first || previous.windows_shell_arguments!=t.values.windows_shell_arguments {
+        t.shell_args_draft=t.values.windows_shell_arguments.clone()
+        t.shell_args_queued=""
+        t.shell_args_has_queued=false
+    } else if finished && previous_key=="windowsShellArguments" {
+        // A completed host write resynchronizes the field. On failure this
+        // restores the committed host value instead of retrying silently.
+        t.shell_args_has_queued=false
+        t.shell_args_queued=""
+        t.shell_args_draft=t.values.windows_shell_arguments.clone()
+    }
+    if changed || finished {
+        t.values_revision+=1
+        return true
+    }
+    false
+}

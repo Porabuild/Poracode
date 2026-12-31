@@ -1,0 +1,344 @@
+/// Per-project notes state and pure editing operations. Networking, debounce
+/// dispatch, guarded revisions and recovery live in project_notes_sync.blood.
+namespace state
+
+pub const PROJECT_NOTES_DEBOUNCE_MS: u64 = 600
+pub const PROJECT_NOTES_RETRY_MS: u64 = 500
+pub const PROJECT_NOTES_LOAD_ERROR: str = "Couldn't load project notes."
+pub const PROJECT_NOTES_SAVE_ERROR: str = "Couldn't save project notes."
+pub const PROJECT_NOTES_UNREADABLE_ERROR: str = "The host returned unreadable project notes."
+pub const PROJECT_NOTES_CONFIRM_ERROR: str = "The host did not confirm the guarded Notes save."
+
+@derive(Copy, Eq)
+pub enum ProjectNotesStatus { Unloaded, Loading, Ready }
+
+@derive(Copy, Eq)
+pub enum ProjectNotesNoticeKind { Load, Save }
+
+pub struct ProjectNotesNotice {
+    pub project_id: str = ""
+    pub kind: ProjectNotesNoticeKind = .Load
+    pub message: str = ""
+}
+
+pub struct ProjectNotesTodoInput {
+    pub text: str = ""
+    pub id: str = ""
+    pub created_at: str = ""
+}
+
+@derive(Copy)
+pub struct ProjectNotesRefreshOptions {
+    pub discard_draft: bool = false
+    pub quiet: bool = false
+}
+
+priv struct PnOwner {
+    host: str = ""
+    endpoint: str = ""
+    nonce: str = ""
+    epoch: u64 = 0
+}
+
+priv struct PnSnapshot {
+    project_id: str = ""
+    status: ProjectNotesStatus = .Ready
+    doc: str = "null"
+    todos: Vec<protocol.ProjectNotesTodo> = []
+    conflict: bool = false
+    version: u64 = 0
+    confirmed: bool = false
+    confirmed_version: u64 = 0
+    revision: Option<str> = .None
+    legacy_writes: bool = false
+}
+
+priv struct PnPendingLoad {
+    token: u64 = 0
+    owner: PnOwner = PnOwner {}
+    attempt: u8 = 0
+    retry_due: u64 = 0
+    generation: u64 = 0
+    quiet: bool = false
+    previous: Option<PnSnapshot> = .None
+}
+
+priv struct PnPendingWrite {
+    token: u64 = 0
+    owner: PnOwner = PnOwner {}
+    attempt: u8 = 0
+    retry_due: u64 = 0
+    generation: u64 = 0
+    version: u64 = 0
+    doc: str = "null"
+    todos: Vec<protocol.ProjectNotesTodo> = []
+    base_revision: Option<str> = .None
+    legacy_writes: bool = false
+    updated_at: str = ""
+}
+
+pub struct ProjectNotesEntry {
+    pub project_id: str = ""
+    pub status: ProjectNotesStatus = .Ready
+    /// Exact JSON text for the editor document, `"null"` when empty.
+    pub doc: str = "null"
+    pub todos: Vec<protocol.ProjectNotesTodo> = []
+    pub conflict: bool = false
+    priv version: u64 = 0
+    priv confirmed: bool = false
+    priv confirmed_version: u64 = 0
+    priv revision: Option<str> = .None
+    priv legacy_writes: bool = false
+    priv timer_due: u64 = 0
+    priv load: Option<PnPendingLoad> = .None
+    priv write: Option<PnPendingWrite> = .None
+    priv queued: bool = false
+}
+
+pub struct ProjectNotesStore {
+    pub entries: Vec<ProjectNotesEntry> = []
+    /// User-visible failures consumed by the client as toasts in FIFO order.
+    pub notices: Vec<ProjectNotesNotice> = []
+    priv generation: u64 = 0
+    priv owner: PnOwner = PnOwner {}
+    priv owner_set: bool = false
+    priv todo_seq: u64 = 0
+}
+
+pub fn ProjectNotesStore.new() -> ProjectNotesStore {
+    ProjectNotesStore {}
+}
+
+priv fn pn_find(s: ProjectNotesStore, project_id: str) -> Option<u64> {
+    s.entries.find_index { entry => entry.project_id == project_id }
+}
+
+priv fn pn_slot(mut s: ProjectNotesStore, project_id: str) -> u64 {
+    let .Some(index) = pn_find(s, project_id) else {
+        s.entries.push(ProjectNotesEntry { project_id: project_id.clone() })
+        return s.entries.len() - 1
+    }
+    index
+}
+
+priv fn pn_schedule(mut s: ProjectNotesStore, index: u64, now_ms: u64) {
+    s.entries[index].timer_due = now_ms.saturating_add(PROJECT_NOTES_DEBOUNCE_MS)
+}
+
+priv fn pn_touch(mut s: ProjectNotesStore, index: u64, now_ms: u64) {
+    s.entries[index].version += 1
+    pn_schedule(mut s, index, now_ms)
+}
+
+priv fn pn_notice(mut s: ProjectNotesStore, project_id: str, kind: ProjectNotesNoticeKind, message: str) {
+    s.notices.push(ProjectNotesNotice { project_id: project_id.clone(), kind, message: message.clone() })
+    while s.notices.len() > 32 {
+        let _ = s.notices.try_remove(0)
+    }
+}
+
+pub fn ProjectNotesStore.entry_index(s: ProjectNotesStore, project_id: str) -> Option<u64> {
+    pn_find(s, project_id)
+}
+
+pub fn ProjectNotesStore.status(s: ProjectNotesStore, project_id: str) -> ProjectNotesStatus {
+    let .Some(index) = pn_find(s, project_id) else { return .Unloaded }
+    s.entries[index].status
+}
+
+pub fn ProjectNotesStore.entry(s: ProjectNotesStore, project_id: str) -> Option<ProjectNotesEntry> {
+    let .Some(index) = pn_find(s, project_id) else { return .None }
+    .Some(s.entries[index].clone())
+}
+
+pub fn ProjectNotesStore.is_dirty(s: ProjectNotesStore, project_id: str) -> bool {
+    let .Some(index) = pn_find(s, project_id) else { return false }
+    !s.entries[index].confirmed || s.entries[index].version != s.entries[index].confirmed_version
+}
+
+pub fn ProjectNotesStore.has_pending_write(s: ProjectNotesStore, project_id: str) -> bool {
+    let .Some(index) = pn_find(s, project_id) else { return false }
+    s.entries[index].write.is_some()
+}
+
+pub fn ProjectNotesStore.take_notice(mut s: ProjectNotesStore) -> Option<ProjectNotesNotice> {
+    if s.notices.is_empty() { return .None }
+    s.notices.try_remove(0)
+}
+
+pub fn ProjectNotesStore.first_line(s: ProjectNotesStore, project_id: str) -> Option<str> {
+    let .Some(index) = pn_find(s, project_id) else { return .None }
+    protocol.project_notes_first_line(s.entries[index].doc)
+}
+
+/// Next debounce or retry timestamp for the host scheduler, or 0 when idle.
+pub fn ProjectNotesStore.deadline(s: ProjectNotesStore) -> u64 {
+    let next = 0u64
+    for entry in s.entries {
+        if entry.timer_due > 0 && (next == 0 || entry.timer_due < next) { next = entry.timer_due }
+        if entry.load is .Some(load) && load.retry_due > 0 && (next == 0 || load.retry_due < next) {
+            next = load.retry_due
+        }
+        if entry.write is .Some(write) && write.retry_due > 0 && (next == 0 || write.retry_due < next) {
+            next = write.retry_due
+        }
+    }
+    next
+}
+
+pub fn ProjectNotesStore.set_doc(
+    mut s: ProjectNotesStore,
+    project_id: str,
+    doc: str,
+    now_ms: u64,
+) -> bool {
+    if !protocol.project_notes_doc_valid(doc) { return false }
+    let index = pn_slot(mut s, project_id)
+    s.entries[index].doc = doc.clone()
+    pn_touch(mut s, index, now_ms)
+    true
+}
+
+pub fn ProjectNotesStore.clear_doc(mut s: ProjectNotesStore, project_id: str, now_ms: u64) -> bool {
+    s.set_doc(project_id, protocol.PROJECT_NOTES_EMPTY_DOC, now_ms)
+}
+
+pub fn ProjectNotesStore.add_todo(
+    mut s: ProjectNotesStore,
+    project_id: str,
+    text: str,
+    now_ms: u64,
+) -> bool {
+    let trimmed = protocol.trim_js(text)
+    if trimmed.is_empty() { return false }
+    s.todo_seq += 1
+    let id = "todo-${now_ms}-${s.todo_seq}"
+    let created_at = protocol.iso_from_ms(now_ms.to_i64())
+    s.add_todo_with_id(project_id, ProjectNotesTodoInput {
+        text: trimmed, id, created_at
+    }, now_ms)
+}
+
+pub fn ProjectNotesStore.add_todo_with_id(
+    mut s: ProjectNotesStore,
+    project_id: str,
+    input: ProjectNotesTodoInput,
+    now_ms: u64,
+) -> bool {
+    let trimmed = protocol.trim_js(input.text)
+    if trimmed.is_empty() || input.id.is_empty() || input.created_at.is_empty() { return false }
+    let index = pn_slot(mut s, project_id)
+    s.entries[index].todos.push(protocol.ProjectNotesTodo {
+        id: input.id.clone(), text: move trimmed, done: false, created_at: input.created_at.clone()
+    })
+    pn_touch(mut s, index, now_ms)
+    true
+}
+
+pub fn ProjectNotesStore.toggle_todo(
+    mut s: ProjectNotesStore,
+    project_id: str,
+    todo_id: str,
+    now_ms: u64,
+) -> bool {
+    let index = pn_slot(mut s, project_id)
+    let changed = false
+    for i in 0..s.entries[index].todos.len() {
+        if s.entries[index].todos[i].id == todo_id {
+            s.entries[index].todos[i].done = !s.entries[index].todos[i].done
+            changed = true
+        }
+    }
+    pn_touch(mut s, index, now_ms)
+    changed
+}
+
+pub fn ProjectNotesStore.update_todo_text(
+    mut s: ProjectNotesStore,
+    project_id: str,
+    todo_id: str,
+    text: str,
+    now_ms: u64,
+) -> bool {
+    let index = pn_slot(mut s, project_id)
+    let changed = false
+    for i in 0..s.entries[index].todos.len() {
+        if s.entries[index].todos[i].id == todo_id {
+            s.entries[index].todos[i].text = text.clone()
+            changed = true
+        }
+    }
+    pn_touch(mut s, index, now_ms)
+    changed
+}
+
+pub fn ProjectNotesStore.remove_todo(
+    mut s: ProjectNotesStore,
+    project_id: str,
+    todo_id: str,
+    now_ms: u64,
+) -> bool {
+    let index = pn_slot(mut s, project_id)
+    let kept: Vec<protocol.ProjectNotesTodo> = []
+    let removed = false
+    for todo in s.entries[index].todos {
+        if todo.id == todo_id { removed = true; continue }
+        kept.push(todo.clone())
+    }
+    s.entries[index].todos = move kept
+    pn_touch(mut s, index, now_ms)
+    removed
+}
+
+/// Move a to-do by index, matching drag-and-drop ordering. Out-of-range or
+/// equal indices leave an existing clean draft unchanged but still refresh
+/// the persistence debounce.
+pub fn ProjectNotesStore.move_todo(
+    mut s: ProjectNotesStore,
+    project_id: str,
+    from_index: i64,
+    to_index: i64,
+    now_ms: u64,
+) -> bool {
+    let existed = pn_find(s, project_id).is_some()
+    let index = pn_slot(mut s, project_id)
+    let count = s.entries[index].todos.len().to_i64()
+    if from_index == to_index || from_index < 0 || to_index < 0 || from_index >= count || to_index >= count {
+        if existed { pn_schedule(mut s, index, now_ms) }
+        return false
+    }
+    let from = from_index.to_u64()
+    let to = to_index.to_u64()
+    let moved = s.entries[index].todos[from].clone()
+    let remaining: Vec<protocol.ProjectNotesTodo> = []
+    for i in 0..s.entries[index].todos.len() {
+        if i == from { continue }
+        remaining.push(s.entries[index].todos[i].clone())
+    }
+    let result: Vec<protocol.ProjectNotesTodo> = []
+    for j in 0..remaining.len() + 1 {
+        if j == to { result.push(moved.clone()) }
+        if j < remaining.len() { result.push(remaining[j].clone()) }
+    }
+    s.entries[index].todos = move result
+    pn_touch(mut s, index, now_ms)
+    true
+}
+
+priv fn pn_snapshot(e: ProjectNotesEntry) -> PnSnapshot {
+    PnSnapshot {
+        project_id: e.project_id.clone(), status: e.status, doc: e.doc.clone(),
+        todos: e.todos.clone(), conflict: e.conflict, version: e.version,
+        confirmed: e.confirmed, confirmed_version: e.confirmed_version,
+        revision: e.revision.clone(), legacy_writes: e.legacy_writes
+    }
+}
+
+priv fn pn_restore_snapshot(mut s: ProjectNotesStore, index: u64, snap: PnSnapshot, conflict: bool) {
+    s.entries[index] = ProjectNotesEntry {
+        project_id: snap.project_id.clone(), status: snap.status, doc: snap.doc.clone(),
+        todos: snap.todos.clone(), conflict: conflict || snap.conflict, version: snap.version,
+        confirmed: snap.confirmed, confirmed_version: snap.confirmed_version,
+        revision: snap.revision.clone(), legacy_writes: snap.legacy_writes
+    }
+}

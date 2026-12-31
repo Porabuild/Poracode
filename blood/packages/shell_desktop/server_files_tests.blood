@@ -1,0 +1,21 @@
+namespace shell_desktop
+
+test "MCP documents respect the one-megabyte import limit and an invalid export leaves the destination intact" {
+    provide {std.sys.Host} {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let root=std.path.resolve("../tmp/blood")?
+        let area=std.test.TempDir.new_in(root,"mcp-files-")?
+        defer {std.test.TempDir.close_quiet(move area)}
+        let path=area.join("Servers Ω.json")?
+        let original=r#"{"mcpServers":{"sample":{"type":"stdio","command":"example","enabled":false}}}"#
+        let ok=store_servers(path,5,original)
+        assert ok.server_write && ok.server_document && ok.status==200 && ok.serial==5
+        let read=load_servers(path,6)
+        assert read.server_document && !read.server_write && read.data==original && read.serial==6
+        let failed=store_servers(path,7,r#"{"mcpServers":{}}{}"#)
+        assert failed.status==507 && std.sys.Fs.read_text(path)?==original
+        std.sys.Fs.write_atomic(path,std.text.repeat("x",protocol.MCP_MAX_JSON+1))?
+        let too_large=load_servers(path,8)
+        assert too_large.status==422 && too_large.data.is_empty()
+    }
+}

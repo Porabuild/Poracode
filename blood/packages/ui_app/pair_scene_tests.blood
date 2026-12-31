@@ -1,0 +1,125 @@
+namespace ui_app
+
+test "scan and install remain primary on compact touch and fine pointers only" {
+    for pointer in [true,false] {
+        for width in [390.0f32,767.0f32,768.0f32,1440.0f32] {
+            let model=new(.Browser,true)
+            model.coarse_pointer=pointer
+            model.pairing.install_available=true
+            let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+            h.redraw()
+            let small=width<768.0
+            assert h.find("page/pair/scan/open").is_some()==small
+            assert h.find("page/pair/manual/action").is_some()==small
+            assert h.find("page/pair/link/url/edit").is_some()!=small
+            assert h.find("page/pair/link/connect/action").is_some()!=small
+            let install="page/pair/install/action/action"
+            assert h.speak(install).contains(if small {"Add to Home Screen"} else {"Install app"})
+            assert h.click(install) && h.model.pairing.take()==.Install && h.model.pairing.take()==.None
+        }
+    }
+}
+
+test "camera permission failures expose fallback actions, drawer tokens stay masked, and resize releases ownership" {
+    let h=poraui.scene.Harness.open<Model,Msg>(new(.Browser,false),390.0,844.0,false)
+    h.redraw()
+    assert h.click("page/pair/scan/open")
+    assert h.model.pairing.take()==.Start
+    let first=h.model.pairing.generation
+    assert !h.model.pair_result(first,.Blocked,"")
+    assert h.model.pairing.camera==.Blocked
+    h.redraw()
+    let _=h.settle(200)
+    let scanner="page/scanner/place/panel"
+    assert h.speak("$scanner/body/error").contains("Camera access blocked")
+    let .Some(photo)=h.find("$scanner/body/controls/photo/action") else {assert false;return}
+    let .Some(paste)=h.find("$scanner/body/controls/paste/action") else {assert false;return}
+    let .Some(close)=h.find("$scanner/header/close/action") else {assert false;return}
+    assert photo.h==48.0 && paste.h==48.0 && photo.y==paste.y+56.0 && photo.w==320.0
+    assert close.x==334.0 && close.y==12.0 && close.w==44.0 && close.h==44.0
+    assert h.click("$scanner/body/controls/paste/action")
+    assert h.model.pairing.take()==.Stop && h.model.pairing.panel==.Manual
+    h.redraw()
+    let _=h.settle(200)
+    let token=pair_token_id()
+    assert h.scene.rect_of(token).is_some()
+    let commit=ui.FieldChange {operation:.Type,selection:ui.doc.Selection {},text:"abc🌱"}
+    assert h.model.edit_document(token,commit)
+    assert h.model.pairing.token==commit.text && h.model.pair_token.value()=="••••"
+    assert h.model.pair_width(768.0) && h.model.pairing.token.is_empty() && h.model.pair_token.value().is_empty()
+    assert !h.model.edit_document(token,commit)
+    assert !h.model.pair_result(first,.Scanned,"https://example.test/#token=late") && h.model.connection.take().is_none()
+}
+
+test "only the first valid QR frame starts the normal pairing flow and handshake" {
+    let h=poraui.scene.Harness.open<Model,Msg>(new(.Browser,true),390.0,844.0,true)
+    h.redraw()
+    assert h.click("page/pair/scan/open")
+    let serial=h.model.pairing.generation
+    assert h.model.pairing.take()==.Start
+    assert !h.model.pair_result(serial,.Playing,"")
+    assert !h.model.pair_result(serial,.Scanned,"not a pairing code")
+    assert h.model.pairing.panel==.Scanner && h.model.pairing.issue==.Unrelated
+    let url="https://example.test/relay/#token=sample"
+    assert h.model.pair_result(serial,.Scanned,url)
+    assert !h.model.pair_result(serial,.Scanned,url)
+    assert h.model.pairing.take()==.Stop && h.model.link.is_empty()
+    h.redraw()
+    assert h.find("page/pair/hero/progress").is_some() && h.find("page/pair/hero/icon").is_none()
+    let .Some(req)=h.model.connection.take() else {assert false;return}
+    assert req.operation=="environment" && req.endpoint=="https://example.test/relay" && h.model.connection.take().is_none()
+}
+
+test "the pointer light is decorative and never a full screen button or a source of idle frames" {
+    let h=poraui.scene.Harness.open<Model,Msg>(new(.Browser,true),1280.0,800.0,true)
+    h.redraw()
+    let _=h.settle(200)
+    assert h.flags("page").is_none() || !h.speak("page").contains("button")
+    assert h.flags("page/backdrop").is_none()
+    h.input(.Move {x:1160.0,y:33.0})
+    h.redraw()
+    assert h.model.glow_x==1160.0 && h.model.glow_y==33.0
+    assert h.find("page/backdrop/code").is_some()
+    assert h.settle(200)
+    assert !h.scene.wants_frame_now() && h.find("page/pair/link/url/edit").is_some()
+}
+
+test "Safari installation recipe gives way to the browser prompt and never auto opens a drawer" {
+    let model=new(.Browser,true)
+    model.pairing.safari_recipe=true
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    let prefix="page/pair/install"
+    assert h.speak("$prefix/recipe").contains("In Safari, tap Share, then Add to Home Screen.")
+    assert h.speak("$prefix/about").contains("Install Poracode for faster access and offline launch.")
+    assert h.find("$prefix/action/action").is_none()
+    assert h.model.pairing.panel==.Start && h.model.pairing.take()==.None
+    h.model.pairing.install_available=true
+    h.redraw()
+    assert h.find("$prefix/recipe").is_none()
+    assert h.click("$prefix/action/action") && h.model.pairing.take()==.Install
+}
+
+test "desktop link handoff shows pairing progress in the icon slot and disables repeat submission" {
+    let h=poraui.scene.Harness.open<Model,Msg>(new(.Browser,false),1280.0,800.0,false)
+    h.model.link="https://example.test/relay/#token=sample"
+    h.redraw()
+    assert h.find("page/pair/icon").is_some()
+    let send="page/pair/link/connect/action"
+    assert h.click(send)
+    h.redraw()
+    assert h.find("page/pair/icon").is_none() && h.find("page/pair/progress").is_some()
+    let _=h.settle(200)
+    let .Some(node)=h.scene.a11y.node(poraui.scene.id(send)) else {assert false;return}
+    // UPSTREAM(blood/utf8-speech): Desktop link handoff checks the actual UTF-8 label and the spoken state separately.
+    let bytes=h.scene.a11y.curr.name_bytes()
+    let at=node.label_at.to_u64()
+    assert std.text.from_utf8_slice(bytes[at..at+node.label_len.to_u64()])?=="Pairing…"
+    assert h.speak(send).ends_with(", button, Busy, dimmed")
+    assert (node.flags&ui.DISABLED)!=0u8
+    assert h.model.link.is_empty()
+    let .Some(req)=h.model.connection.take() else {assert false;return}
+    assert req.operation=="environment" && req.endpoint=="https://example.test/relay"
+    h.model.pair_submit()
+    assert h.model.connection.take().is_none()
+}

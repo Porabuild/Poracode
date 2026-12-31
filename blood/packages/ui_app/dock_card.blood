@@ -1,0 +1,250 @@
+namespace ui_app
+
+// Shared thread dock card, header, drag-to-reorder, collapse, progress ring,
+// and placement toggle chrome. Mirrors `blood/packages/ui_app/thread_info.blood`
+// lines 7-22, 34-46, and 82-166 so `thread_info.blood` can reuse these helpers
+// once the integrator wires them in.
+
+priv fn dock_card_style(s: Model, t: poraui.theme.Theme) -> ui.Style {
+    ui.Style {
+        bg: .Some(poraui.ink(t.surface)), radius: s.appearance_ui.css.view().metrics.card_radius
+        border: .Some(poraui.ink(surface_edge(s, t.surface, t.foreground, true))), border_w: 1.0
+        clip_children: true
+    }
+}
+
+priv fn dock_composer_strip_style(s: Model, t: poraui.theme.Theme) -> ui.Style {
+    ui.Style {
+        bg: .Some(ui.Color.clear())
+        border: .Some(poraui.ink(surface_edge(s, t.background, t.foreground, true)))
+        border_w: 1.0
+    }
+}
+
+priv fn dock_plain_button() -> ui.Style {
+    let clear = ui.Color.clear()
+    ui.Style {
+        color: .Some(clear), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear)
+        pad: ui.Insets.zero()
+    }
+}
+
+priv fn dock_tone_color(t: poraui.theme.Theme, tone: str) -> poraui.core.RgbaColor {
+    if tone == "danger" { return t.danger }
+    if tone == "warning" { return t.warning }
+    if tone == "success" { return t.success }
+    if tone == "unknown" { return t.muted }
+    t.foreground
+}
+
+priv fn dock_tone_ink(t: poraui.theme.Theme, tone: str) -> ui.Color {
+    poraui.ink(dock_tone_color(t, tone))
+}
+
+priv fn dock_ring_arc(
+    mut ctx: ui.canvas.Ctx,
+    center: ui.canvas.Pt,
+    radius: f32,
+    stroke: f32,
+    fraction: f32,
+    tone: str,
+    t: poraui.theme.Theme,
+    has_value: bool,
+    exists: bool,
+) {
+    let track = if exists { poraui.core.with_alpha(t.foreground, 0.18) }
+        else if tone == "danger" { poraui.core.with_alpha(t.danger, 0.38) }
+        else { poraui.core.with_alpha(t.foreground, 0.18) }
+    ctx.arc(center, radius, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: stroke, ink: poraui.ink(track) })
+    if !has_value { return }
+    let clamped = std.f32.clamp(fraction, 0.0, 1.0)
+    if clamped <= 0.0 { return }
+    let start = -std.f32.TAU * 0.25
+    ctx.arc(center, radius, start, start + clamped * std.f32.TAU,
+        ui.canvas.StrokeStyle { width: stroke, ink: poraui.ink(dock_tone_color(t, tone)), caps: ui.CAP_ROUND })
+}
+
+priv fn dock_progress_ring(
+    mut v: ui.View<Msg>,
+    key: str,
+    percent: f32,
+    size: f32,
+    radius: f32,
+    stroke: f32,
+    t: poraui.theme.Theme,
+    tone: str,
+) {
+    let center = ui.canvas.Pt.new(size * 0.5, size * 0.5)
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut ctx =>
+        dock_ring_arc(mut ctx, center, radius, stroke, percent / 100.0, tone, t, true, true)
+    }
+}
+
+priv fn dock_divider(s: Model, mut v: ui.View<Msg>, key: str, t: poraui.theme.Theme) {
+    v.rect(key, ui.Box {
+        w: .Fill, h: .Fixed(1.0)
+        style: v.style(ui.Style { bg: .Some(poraui.ink(surface_edge(s, t.surface, t.foreground, true))) })
+    })
+}
+
+priv fn dock_count_badge(mut v: ui.View<Msg>, key: str, count_text: view str, t: poraui.theme.Theme) {
+    let pill = ui.Style {
+        bg: .Some(poraui.ink(t.default)), radius: 9.0
+        pad: ui.Insets.xy(6.0, 0.0)
+    }
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, justify: .Center, style: v.style(pill) }) { mut v =>
+        poraui.text(mut v, "value", count_text, t, poraui.Text { size: 11.0, line_height: 16.0, face: ui.FACE_MEDIUM, muted: true, width: .Hug })
+    }
+}
+
+priv fn dock_icon_button(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    mark: Lucide,
+    t: poraui.theme.Theme,
+    danger: bool,
+    disabled: bool,
+    compact_btn: bool,
+    expanded: Option<bool>,
+    move message: Msg,
+) {
+    let side: f32 = if compact_btn { 20.0 } else { 24.0 }
+    let glyph_side: f32 = if compact_btn { 12.0 } else { 14.0 }
+    let hover_bg = if danger { poraui.core.with_alpha(t.danger, 0.10) } else { t.default }
+    let style = ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), radius: side * 0.5
+        pad: ui.Insets.zero(), hover_bg: .Some(poraui.ink(hover_bg))
+        opacity: if disabled { t.disabled_opacity } else { 1.0 }
+    }
+    let tint = if danger { t.danger } else { t.muted }
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, v.style(style), move message)
+        let flags = if disabled { ui.DISABLED } else { 0u8 } |
+            (if expanded == .Some(true) { ui.EXPANDED } else { 0u8 })
+        v.describe(flags, "")
+        v.row("glyph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_lucide(mut v, "mark", mark, glyph_side, tint)
+        }
+    }
+}
+
+priv fn dock_collapse_button(
+    mut v: ui.View<Msg>,
+    key: str,
+    collapsed: bool,
+    label: str,
+    t: poraui.theme.Theme,
+    move message: Msg,
+) {
+    dock_icon_button(
+        mut v, key, label,
+        if collapsed { .Builtin(.ChevronRight) } else { .Builtin(.ChevronDown) },
+        t, false, false, false, .Some(!collapsed), move message,
+    )
+}
+
+priv fn dock_placement_toggle(s: Model, mut v: ui.View<Msg>, to_right: bool, t: poraui.theme.Theme) {
+    let label = s.catalog.text(if to_right { "Show docks in the right panel" } else { "Show docks above the composer" }).to_owned()
+    dock_icon_button(
+        mut v, "placement", label, .Builtin(.ArrowLeftRight), t,
+        false, false, false, .None, .DockItem(.TogglePlacement),
+    )
+}
+
+struct DockCardHeaderSpec {
+    kind: str
+    title: str
+    collapse_label: str = ""
+    icon: Lucide = .Builtin(.Activity)
+    provider: str = ""
+    provider_label: str = ""
+    expanded: bool = false
+    can_collapse: bool = true
+    from: u64 = 0
+    description: str = ""
+    hover_usage: bool = false
+    toggle_msg: Msg = .Docks(.ClosePanel)
+    use_custom_toggle: bool = false
+    use_custom_icon: bool = false
+    right_card: bool = true
+}
+
+priv fn dock_header(
+    s: Model,
+    mut v: ui.View<Msg>,
+    t: poraui.theme.Theme,
+    spec: DockCardHeaderSpec,
+    draw_icon_slot: (mut ui.View<Msg>) -> (),
+    draw_summary: (mut ui.View<Msg>) -> (),
+    draw_actions: (mut ui.View<Msg>) -> (),
+) {
+    let expanded = spec.expanded
+    let flags = if spec.can_collapse && expanded { ui.EXPANDED } else { 0u8 }
+    let plain = dock_plain_button()
+    let toggle_action = if spec.use_custom_toggle { spec.toggle_msg.clone() }
+        else { Msg.Docks(.Toggle { kind: spec.kind.clone() }) }
+    let height: f32 = if spec.right_card { 36.0 } else { 32.0 }
+    let pad = if spec.right_card { ui.Insets { left: 12.0, right: 6.0 } }
+        else { ui.Insets { left: 8.0, right: 8.0 } }
+    v.row("header", ui.Box { h: .Fixed(height), align: .Center, gap: 6.0, pad }) { mut v =>
+        v.stack("toggle", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+            if spec.can_collapse {
+                v.button_box("action", spec.title.clone(), .Fill, .Fill, v.style(plain), toggle_action.clone())
+                v.describe(flags, spec.description.clone())
+            }
+            if spec.hover_usage {
+                poraui.hover_target(mut v, s.thread_docks.usage_hover_active) { event =>
+                    match event {
+                        .Enter(rect) => .Docks(.UsageHover { enter: true, rect: rect })
+                        .Leave => .Docks(.UsageHover { enter: false })
+                    }
+                }
+            }
+            if spec.right_card {
+                let custom_toggle = spec.use_custom_toggle
+                let can_collapse = spec.can_collapse
+                let click_msg = toggle_action.clone()
+                v.on_drag { event =>
+                    let dx = event.x - event.start_x
+                    let dy = event.y - event.start_y
+                    if custom_toggle && event.kind == .End && dx * dx + dy * dy <= 25.0 {
+                        if can_collapse { return .Some(click_msg.clone()) }
+                        return .None
+                    }
+                    if event.kind == .Start || event.kind == .Move || event.kind == .End || event.kind == .Cancel {
+                        return .Some(.Docks(.Gesture { kind: spec.kind.clone(), from: spec.from, event }))
+                    }
+                    .None
+                }
+            }
+            v.row("content", ui.Box { h: .Fill, w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                if spec.can_collapse { v.decorative() }
+                v.stack("icon", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v =>
+                    v.col("glyph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        if spec.use_custom_icon {
+                            draw_icon_slot(mut v)
+                        } else if !spec.provider.is_empty() {
+                            agent_mark(s, mut v, "mark", spec.provider, 14.0, dock_tone_color(t, "normal"))
+                        } else {
+                            draw_lucide(mut v, "mark", spec.icon, 14.0, t.muted)
+                        }
+                    }
+                }
+                poraui.text(mut v, "title", spec.title.clone(), t, poraui.Text {
+                    size: 12.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, width: .Hug
+                })
+                v.spacer("space", .Fill, .Hug)
+                draw_summary(mut v)
+            }
+        }
+        v.row("actions", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 2.0 }) { mut v =>
+            draw_actions(mut v)
+        }
+        if spec.can_collapse && !spec.collapse_label.is_empty() {
+            dock_collapse_button(mut v, "collapse", !expanded, spec.collapse_label.clone(), t, toggle_action)
+        }
+    }
+}

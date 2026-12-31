@@ -1,0 +1,194 @@
+/// Project Notes documents, to-do items and guarded host-write wire values.
+/// The editor document is kept as opaque JSON text so unfamiliar nodes, marks
+/// and attributes survive loading and every unrelated to-do edit unchanged.
+namespace protocol
+
+pub const PROJECT_NOTES_READ_OPERATION: str = "project-notes-read"
+pub const PROJECT_NOTES_WRITE_OPERATION: str = "project-notes-write"
+pub const PROJECT_NOTES_CONFLICT_CODE: str = "project_notes_conflict"
+pub const PROJECT_NOTES_EMPTY_DOC: str = "null"
+
+@derive(Eq, std.Json)
+pub struct ProjectNotesTodo {
+    pub id: str
+    pub text: str
+    pub done: bool
+    @std.Json(rename: "createdAt") pub created_at: str
+}
+
+@derive(Eq)
+pub struct ProjectNotesRecord {
+    pub project_id: str
+    /// Exact JSON text for the editor document, `"null"` when empty.
+    pub doc: str
+    pub todos: Vec<ProjectNotesTodo>
+    pub updated_at: str
+    pub revision: Option<str> = .None
+}
+
+pub struct ProjectNotesReadResult {
+    pub notes: Option<ProjectNotesRecord> = .None
+    /// The host advertised guarded compare-and-set writes (`guardedWrites: 1`).
+    pub guarded_writes: bool = false
+}
+
+/// Parsed `project-notes-write` response body. `Missing` is the legacy `{}`
+/// acknowledgement; guarded writes must return `Saved` or `Conflict`.
+pub enum ProjectNotesWriteOutcome {
+    Missing
+    Saved(ProjectNotesRecord)
+    Conflict(Option<ProjectNotesRecord>)
+}
+
+pub fn project_notes_doc_valid(raw: str) -> bool {
+    if raw.is_empty() || raw.len() > DECODE_LIMIT { return false }
+    let _ = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return false }
+    true
+}
+
+pub fn project_notes_doc_empty(raw: str) -> bool {
+    if !project_notes_doc_valid(raw) { return false }
+    let parsed = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return false }
+    parsed.is_null()
+}
+
+pub fn project_notes_todo_valid(todo: ProjectNotesTodo) -> bool {
+    !todo.id.is_empty() && !todo.created_at.is_empty()
+}
+
+priv fn pn_parse_todo(row: std.json.Cursor) -> ProjectNotesTodo fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let id = required(row, "id")?
+    let text = row.field("text")?.as_str()?
+    let done = row.field("done")?.as_bool()?
+    let created_at = required(row, "createdAt")?
+    ProjectNotesTodo { id: move id, text: move text, done, created_at: move created_at }
+}
+
+pub fn project_notes_parse_todo(row: std.json.Cursor) -> ProjectNotesTodo fails { std.json.Bad, Rejection } {
+    pn_parse_todo(row)?
+}
+
+priv fn pn_parse_record(row: std.json.Cursor) -> ProjectNotesRecord fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let project_id = required(row, "projectId")?
+    let .Some(doc_cursor) = row.get_field("doc")? else { fail .Invalid }
+    let raw_doc = std.text.from_utf8_slice(doc_cursor.raw()?) catch { std.Malformed { .. } => fail .Invalid, _ => ? }
+    if !project_notes_doc_valid(raw_doc) { fail .Invalid }
+    let todo_list = row.field("todos")?
+    if !(todo_list.kind()? is .Array) { fail .Invalid }
+    let todos: Vec<ProjectNotesTodo> = []
+    while todo_list.next_elem()? is .Some(item) {
+        if todos.len() >= 65536 { fail .Limit }
+        todos.push(pn_parse_todo(item)?)
+    }
+    let updated_at = required(row, "updatedAt")?
+    let revision: Option<str> = .None
+    if row.get_field("revision")? is .Some(rev_cursor) {
+        let rev = rev_cursor.as_str()?
+        if rev.is_empty() { fail .Invalid }
+        revision = .Some(move rev)
+    }
+    ProjectNotesRecord {
+        project_id: move project_id, doc: move raw_doc, todos: move todos,
+        updated_at: move updated_at, revision
+    }
+}
+
+pub fn project_notes_parse_record(row: std.json.Cursor) -> ProjectNotesRecord fails { std.json.Bad, Rejection } {
+    pn_parse_record(row)?
+}
+
+pub fn project_notes_read_result(raw: str) -> ProjectNotesReadResult fails { std.json.Bad, Rejection } {
+    if raw.len() > DECODE_LIMIT { fail .Limit }
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let .Some(notes_cursor) = root.get_field("notes")? else { fail .Invalid }
+    let notes: Option<ProjectNotesRecord> = .None
+    if !(notes_cursor.kind()? is .Null) {
+        notes = .Some(pn_parse_record(notes_cursor)?)
+    }
+    let guarded_writes = false
+    if root.get_field("guardedWrites")? is .Some(flag) {
+        if !(flag.kind()? is .Number) || flag.as_f64()? != 1.0 { fail .Invalid }
+        guarded_writes = true
+    }
+    ProjectNotesReadResult { notes, guarded_writes }
+}
+
+pub fn project_notes_write_outcome(raw: str) -> ProjectNotesWriteOutcome fails { std.json.Bad, Rejection } {
+    if raw.len() > DECODE_LIMIT { fail .Limit }
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let .Some(result) = root.get_field("result")? else { return .Missing }
+    if !(result.kind()? is .Object) { fail .Invalid }
+    let status = required(result, "status")?
+    let .Some(notes_cursor) = result.get_field("notes")? else { fail .Invalid }
+    if status == "saved" {
+        if notes_cursor.kind()? is .Null { fail .Invalid }
+        return .Saved(pn_parse_record(notes_cursor)?)
+    }
+    if status == "conflict" {
+        if notes_cursor.kind()? is .Null { return .Conflict(.None) }
+        return .Conflict(.Some(pn_parse_record(notes_cursor)?))
+    }
+    fail .Invalid
+}
+
+priv fn pn_todo_list_json(todos: Vec<ProjectNotesTodo>) -> str fails { Rejection } {
+    if todos.len() >= 65536 { fail .Limit }
+    let out = "["
+    for i in 0..todos.len() {
+        let todo = todos[i]
+        if !project_notes_todo_valid(todo) { fail .Invalid }
+        if i != 0 { out.push(",") }
+        out.push("{\"id\":${std.json.encode(todo.id)},\"text\":${std.json.encode(todo.text)},")
+        out.push("\"done\":${if todo.done { "true" } else { "false" }},")
+        out.push("\"createdAt\":${std.json.encode(todo.created_at)}}")
+    }
+    out.push("]")
+    move out
+}
+
+pub fn project_notes_write_body(
+    project_id: str,
+    base_revision: Option<str>,
+    doc: str,
+    todos: Vec<ProjectNotesTodo>,
+) -> str fails { Rejection } {
+    if project_id.is_empty() { fail .Invalid }
+    if !project_notes_doc_valid(doc) { fail .Invalid }
+    if base_revision is .Some(rev) {
+        if rev.is_empty() || rev.len() > 128 { fail .Invalid }
+    }
+    let out = "{\"baseRevision\":"
+    if base_revision is .Some(rev) { out.push(std.json.encode(rev)) } else { out.push("null") }
+    out.push(",\"replacement\":{\"doc\":$doc,\"todos\":")
+    out.push(pn_todo_list_json(todos)?)
+    out.push("}}")
+    if out.len() > 16777216 { fail .Limit }
+    move out
+}
+
+pub fn project_notes_legacy_write_body(
+    doc: str,
+    todos: Vec<ProjectNotesTodo>,
+    updated_at: str,
+) -> str fails { Rejection } {
+    if !project_notes_doc_valid(doc) || updated_at.is_empty() { fail .Invalid }
+    let out = "{\"doc\":$doc,\"todos\":${pn_todo_list_json(todos)?},\"updatedAt\":${std.json.encode(updated_at)}}"
+    if out.len() > 16777216 { fail .Limit }
+    move out
+}
+
+pub fn project_notes_write_body_for(
+    project_id: str,
+    legacy: bool,
+    base_revision: Option<str>,
+    doc: str,
+    todos: Vec<ProjectNotesTodo>,
+    updated_at: str,
+) -> str fails { Rejection } {
+    if legacy { return project_notes_legacy_write_body(doc, todos, updated_at)? }
+    project_notes_write_body(project_id, base_revision, doc, todos)?
+}

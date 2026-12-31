@@ -1,0 +1,323 @@
+namespace state
+
+pub fn CatalogWalk.new() -> CatalogWalk { CatalogWalk {} }
+
+pub fn CatalogWalk.removal_mark(w: CatalogWalk) -> u64 { w.removal_clock }
+
+fn cw_live_index(w: CatalogWalk, key: str) -> Option<u64> {
+    for i in 0..w.live.len() { if w.live[i].key == key { return .Some(i) } }
+    .None
+}
+
+fn cw_conn_index(w: CatalogWalk, key: str) -> Option<u64> {
+    for i in 0..w.connections.len() { if w.connections[i].key == key { return .Some(i) } }
+    .None
+}
+
+pub fn CatalogWalk.connection_exists(w: CatalogWalk, key: str) -> bool { cw_conn_index(w, key).is_some() }
+
+pub fn CatalogWalk.connection_index(w: CatalogWalk, key: str) -> Option<u64> { cw_conn_index(w, key) }
+
+pub fn CatalogWalk.connection_owner(w: CatalogWalk, key: str) -> str {
+    let .Some(index) = cw_conn_index(w, key) else { return "" }
+    w.connections[index].owner_id.clone()
+}
+
+pub fn CatalogWalk.runtime_thread_ids(w: CatalogWalk, key: str) -> Vec<str> {
+    let .Some(index) = cw_conn_index(w, key) else { return [] }
+    catalog_walk_thread_ids(w.connections[index].runtime_threads)
+}
+
+pub fn CatalogWalk.runtime_project_ids(w: CatalogWalk, key: str) -> Vec<str> {
+    let .Some(index) = cw_conn_index(w, key) else { return [] }
+    catalog_walk_project_ids(w.connections[index].runtime_projects)
+}
+
+pub fn CatalogWalk.app_thread_ids(w: CatalogWalk, key: str) -> Vec<str> {
+    let .Some(index) = cw_conn_index(w, key) else { return [] }
+    catalog_walk_thread_ids(w.connections[index].app_threads)
+}
+
+pub fn CatalogWalk.app_project_ids(w: CatalogWalk, key: str) -> Vec<str> {
+    let .Some(index) = cw_conn_index(w, key) else { return [] }
+    catalog_walk_project_ids(w.connections[index].app_projects)
+}
+
+pub fn CatalogWalk.connection_status(w: CatalogWalk, key: str) -> str {
+    let .Some(index) = cw_conn_index(w, key) else { return "" }
+    w.connections[index].status.clone()
+}
+
+pub fn CatalogWalk.connection_message(w: CatalogWalk, key: str) -> str {
+    let .Some(index) = cw_conn_index(w, key) else { return "" }
+    w.connections[index].message.clone()
+}
+
+pub fn CatalogWalk.set_live(mut w: CatalogWalk, key: str, generation: u64, identity: str) {
+    let _ = w.retired.remove(key)
+    let entry = CatalogWalkLive { key: key.clone(), generation, identity: identity.clone() }
+    if cw_live_index(w, key) is .Some(index) { w.live[index] = move entry }
+    else { w.live.push(move entry) }
+}
+
+pub fn CatalogWalk.clear_live(mut w: CatalogWalk, key: str) {
+    if cw_live_index(w, key) is .Some(index) { let _ = w.live.try_remove(index) }
+}
+
+pub fn CatalogWalk.set_online(mut w: CatalogWalk, key: str, online: bool) {
+    if cw_conn_index(w, key) is .Some(index) { w.connections[index].online = online }
+}
+
+pub fn CatalogWalk.set_protected_threads(mut w: CatalogWalk, key: str, ids: Vec<str>) {
+    if cw_conn_index(w, key) is .Some(index) {
+        let set = Set.new<str>()
+        for i in 0..ids.len() { let _ = set.insert(ids[i].clone()) }
+        w.connections[index].protected_thread_ids = move set
+    }
+}
+
+pub fn CatalogWalk.note_thread_applied_seq(mut w: CatalogWalk, key: str, id: str, seq: u64) {
+    if cw_conn_index(w, key) is .Some(index) { w.connections[index].applied_thread_seq.insert(id.clone(), seq) }
+}
+
+/// Record a live per-thread update (title/status/updatedAt) and its applied
+/// sequence. The app mirror keeps the fresh row; optionally the runtime cache
+/// is also replaced, matching a consumer root that updates its own store.
+pub fn CatalogWalk.note_thread_live(mut w: CatalogWalk, key: str, row: Thread, seq: u64, update_runtime: bool) {
+    let .Some(ci) = cw_conn_index(w, key) else { return }
+    w.connections[ci].applied_thread_seq.insert(row.id.clone(), seq)
+    let found = for i in 0..w.connections[ci].app_threads.len() {
+        if w.connections[ci].app_threads[i].id == row.id {
+            w.connections[ci].app_threads[i] = row.clone()
+            break true
+        }
+    } else { false }
+    if !found { w.connections[ci].app_threads.push(row.clone()) }
+    if update_runtime {
+        let in_runtime = for i in 0..w.connections[ci].runtime_threads.len() {
+            if w.connections[ci].runtime_threads[i].id == row.id {
+                w.connections[ci].runtime_threads[i] = row.clone()
+                break true
+            }
+        } else { false }
+        if !in_runtime { w.connections[ci].runtime_threads.push(row.clone()) }
+    }
+}
+
+pub fn CatalogWalk.take_request(mut w: CatalogWalk) -> Option<CatalogWalkRequest> {
+    if w.requests.is_empty() { return .None }
+    .Some(w.requests.try_remove(0) ?? CatalogWalkRequest {})
+}
+
+pub fn CatalogWalk.has_job(w: CatalogWalk, id: u64) -> bool {
+    for i in 0..w.jobs.len() { if w.jobs[i].id == id { return true } }
+    false
+}
+
+fn cw_remove_job(mut w: CatalogWalk, id: u64) -> Option<CatalogWalkJob> {
+    for i in 0..w.jobs.len() {
+        if w.jobs[i].id == id { return w.jobs.try_remove(i) }
+    }
+    .None
+}
+
+fn cw_remove_outbox(mut w: CatalogWalk, id: u64) {
+    for i in 0..w.requests.len() {
+        if w.requests[i].id == id { let _ = w.requests.try_remove(i); return }
+    }
+}
+
+fn cw_hidden_rows(w: CatalogWalk, key: str) -> Vec<Project> {
+    for i in 0..w.hidden_projects.len() {
+        if w.hidden_projects[i].key == key { return w.hidden_projects[i].rows.clone() }
+    }
+    []
+}
+
+fn cw_apply_hidden_project_rows(mut w: CatalogWalk, ci: u64, rows: Vec<Project>) {
+    let next = Set.new<str>()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let id = row.id.clone()
+        let _ = next.insert(id.clone())
+        let found = for j in 0..w.connections[ci].runtime_projects.len() {
+            if w.connections[ci].runtime_projects[j].id == id {
+                w.connections[ci].runtime_projects[j] = row.clone()
+                break true
+            }
+        } else { false }
+        if !found { w.connections[ci].runtime_projects.push(row.clone()) }
+        w.connections[ci].app_projects.retain { entry => entry.id != id }
+    }
+    let previous = w.connections[ci].hidden_project_ids.clone()
+    for id in previous.items_view() {
+        let lifted = id.clone()
+        if next.contains(lifted.clone()) { continue }
+        let found_index = w.connections[ci].runtime_projects.find_index { entry => entry.id == lifted }
+        if found_index is .Some(index) {
+            let row = w.connections[ci].runtime_projects[index].clone()
+            let mirrored = for j in 0..w.connections[ci].app_projects.len() {
+                if w.connections[ci].app_projects[j].id == row.id {
+                    w.connections[ci].app_projects[j] = row.clone()
+                    break true
+                }
+            } else { false }
+            if !mirrored { w.connections[ci].app_projects.push(row.clone()) }
+        }
+    }
+    w.connections[ci].hidden_project_ids = next
+}
+
+fn cw_update_hidden_project_row(mut w: CatalogWalk, key: str, row: Project) {
+    for i in 0..w.hidden_projects.len() {
+        if w.hidden_projects[i].key != key { continue }
+        for j in 0..w.hidden_projects[i].rows.len() {
+            if w.hidden_projects[i].rows[j].id == row.id {
+                w.hidden_projects[i].rows[j] = row.clone()
+                return
+            }
+        }
+        return
+    }
+}
+
+fn cw_forget_hidden_project_rows(mut w: CatalogWalk, key: str, ids: Vec<str>) {
+    for i in 0..w.hidden_projects.len() {
+        if w.hidden_projects[i].key == key {
+            w.hidden_projects[i].rows.retain { row => !ids.contains(row.id) }
+        }
+    }
+    let .Some(ci) = cw_conn_index(w, key) else { return }
+    let remaining = Set.new<str>()
+    for id in w.connections[ci].hidden_project_ids.items_view() {
+        let kept = id.clone()
+        if !ids.contains(kept.clone()) { let _ = remaining.insert(kept) }
+    }
+    w.connections[ci].hidden_project_ids = remaining
+}
+
+/// Pending project removals stay resident for membership reconciliation while
+/// remaining absent from the visible app mirror. Pass the owner's current
+/// pending removal rows before catalog reads (and again after any change);
+/// rows retained across a connection rebuild are reapplied automatically.
+pub fn CatalogWalk.set_hidden_project_rows(mut w: CatalogWalk, key: str, rows: Vec<Project>) {
+    let updated = for i in 0..w.hidden_projects.len() {
+        if w.hidden_projects[i].key == key {
+            w.hidden_projects[i].rows = rows.clone()
+            break true
+        }
+    } else { false }
+    if !updated {
+        w.hidden_projects.push(CatalogWalkHiddenProjects { key: key.clone(), rows: rows.clone() })
+    }
+    let .Some(ci) = cw_conn_index(w, key) else { return }
+    cw_apply_hidden_project_rows(mut w, ci, rows)
+    w.connections[ci].pending_projects = true
+    if w.connections[ci].passes_started {
+        cw_schedule_inventory(mut w, ci, .Projects, 0)
+    }
+}
+
+pub fn CatalogWalk.hidden_project_rows(w: CatalogWalk, key: str) -> Vec<Project> {
+    cw_hidden_rows(w, key)
+}
+
+fn cw_emit(mut w: CatalogWalk, move job: CatalogWalkJob, move request: CatalogWalkRequest) {
+    let id = w.next_id + 1
+    w.next_id = id
+    job.id=id
+    request.id=id
+    // Continuation pages and membership probes share the exact owner
+    // generation of their initial shell, even across token rotations.
+    if cw_conn_index(w,request.connection) is .Some(i) {
+        job.generation=w.connections[i].generation
+        request.generation=job.generation
+    }
+    w.jobs.push(move job)
+    w.requests.push(move request)
+}
+
+fn cw_resolve_live_index(mut w: CatalogWalk, key: str) -> Option<u64> {
+    if w.retired.contains(key) { return .None }
+    if cw_live_index(w, key) is .Some(index) { return .Some(index) }
+    w.live.push(CatalogWalkLive { key: key.clone(), generation: 1, identity: key.clone() })
+    cw_live_index(w, key)
+}
+
+fn cw_ensure_connection(mut w: CatalogWalk, key: str) -> Option<u64> {
+    if w.retired.contains(key) { return .None }
+    let consumer_index = catalog_walk_resolve_consumer(w, key)
+    let .Some(ci) = consumer_index else { return .None }
+    let .Some(li) = cw_resolve_live_index(mut w, key) else { return .None }
+    let generation = w.live[li].generation
+    let identity = w.live[li].identity.clone()
+    let hidden = cw_hidden_rows(w, key)
+    if cw_conn_index(w, key) is .Some(existing) {
+        let conn = w.connections[existing]
+        let owner_valid = w.consumers[ci].id == conn.owner_id &&
+            catalog_walk_state_consumer(w, conn.owner_id, key).is_some()
+        if owner_valid && conn.generation == generation && conn.identity == identity {
+            return .Some(existing)
+        }
+        let attempt = conn.attempt + 1
+        let _ = w.connections.try_remove(existing)
+        let owner_id = w.consumers[ci].id.clone()
+        w.connections.push(CatalogWalkConnection {
+            key: key.clone(), owner_id, generation, identity, attempt, last_reconcile_at: w.clock
+        })
+        let .Some(ci) = cw_conn_index(w, key) else { return .None }
+        cw_apply_hidden_project_rows(mut w, ci, hidden)
+        return .Some(ci)
+    }
+    let owner_id = w.consumers[ci].id.clone()
+    w.connections.push(CatalogWalkConnection {
+        key: key.clone(), owner_id, generation, identity, attempt: 1, last_reconcile_at: w.clock
+    })
+    let .Some(ci) = cw_conn_index(w, key) else { return .None }
+    cw_apply_hidden_project_rows(mut w, ci, hidden)
+    .Some(ci)
+}
+
+fn cw_is_manual_order(w: CatalogWalk, ci: u64) -> bool {
+    let conn = w.connections[ci]
+    let .Some(consumer) = catalog_walk_state_consumer(w, conn.owner_id, conn.key) else { return false }
+    w.consumers[consumer].manual_order
+}
+
+fn cw_report_protocol(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, code: str, background: bool) {
+    let key = w.connections[ci].key.clone()
+    w.errors.push(CatalogWalkError {
+        connection: key, kind, code: code.clone(), message: CATALOG_WALK_ERROR_MESSAGE, background
+    })
+    w.connections[ci].status = "error"
+    w.connections[ci].message = CATALOG_WALK_ERROR_MESSAGE
+    w.connections[ci].status_history.push(CATALOG_WALK_ERROR_MESSAGE.clone())
+}
+
+fn cw_publish_online(mut w: CatalogWalk, ci: u64) {
+    w.connections[ci].status = "online"
+    w.connections[ci].message = ""
+}
+
+pub fn CatalogWalk.note_agent_status_error(mut w: CatalogWalk, key: str, message: str) {
+    let .Some(ci) = cw_conn_index(w, key) else { return }
+    w.connections[ci].agent_status_error = message.clone()
+    let keep_existing = w.connections[ci].status == "error" && !w.connections[ci].message.is_empty()
+    if !keep_existing {
+        w.connections[ci].status = "error"
+        w.connections[ci].message = message.clone()
+        w.connections[ci].status_history.push(message.clone())
+    }
+}
+
+/// Confirmed project removals retire the hidden pending-removal rows, release
+/// drafts/thread panes and return the updated navigation view.
+pub fn catalog_walk_finalize_project_removals(
+    mut s: ProjectSync, mut c: Connection, mut view: ProjectSyncView, ids: Vec<str>,
+) -> ProjectSyncView {
+    for i in 0..ids.len() {
+        let id = ids[i].clone()
+        view = s.finalize_project_removal(mut c, id, view)
+    }
+    view.clone()
+}

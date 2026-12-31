@@ -1,0 +1,77 @@
+namespace shell_desktop
+
+@derive(std.Json)
+priv struct KitCapture {
+    spec:ui_app.KitSpec
+    file:str
+    tree:str
+    script:str=""
+    frames:u64=0
+    width:u64
+    height:u64
+}
+
+/// Register the bundled faces via poraui.capture.Face before measuring a kit or host-backed capture.
+fn capture_faces(root:str) -> Vec<poraui.capture.Face> {
+    let faces:Vec<poraui.capture.Face>=[]
+    for i in 0..7u64 {
+        let face=i.to_u8()
+        faces.push(poraui.capture.Face {slot:ui.FACE_USER+face,spec:bundled_face(root,face)})
+        let digits=bundled_figures(root,face)
+        if !digits.is_empty() {
+            faces.push(poraui.capture.Face {slot:ui.FACE_USER+face+ui_app.TABULAR_OFFSET,spec:digits})
+        }
+    }
+    move faces
+}
+
+priv fn kit_batch() -> u8
+    needs {ui.WindowHost,Installation,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio}
+    fails {Startup,std.sys.IoError,std.Malformed,std.json.Bad} {
+    let .Some(plan)=std.sys.Env.var("BLOOD_KIT_PLAN") else {fail .Install}
+    let bytes=std.sys.Fs.read_regular_bounded_nofollow(plan,1048576)?
+    let shots=std.json.decode<Vec<KitCapture>>(bytes.to_str()?)?
+    if shots.is_empty() || shots.len()>512 {fail .Install}
+    let root=install_dir()?
+    let platform=match std.os.target() {.MacOs=>"darwin",.Windows=>"win32",_=>"linux"}
+    for shot in shots {
+        let size=poraui.capture.Size {width:shot.width,height:shot.height}
+        let dark=shot.spec.dark
+        let model=ui_app.for_platform(.Desktop,dark,platform)
+        let chrome = shot.spec.scene=="kit-chrome" && shot.spec.variant=="main"
+        if chrome || shot.spec.variant=="filemarks" {
+            let tiles=std.sys.Fs.read_regular_bounded_nofollow(local_path(root,"file-marks.pack"),8388608)?
+            if !model.install_file_marks(tiles.view_of()) {fail .Install}
+        }
+        if chrome || shot.spec.variant=="artmarks" || shot.spec.variant=="indicators" {
+            let text=std.sys.Fs.read_regular_bounded_nofollow(local_path(root,"artwork.json"),1048576)?.to_str()?
+            let installed:Option<ui_app.Artwork> = try ui_app.Artwork.load(text)
+            let .Some(artwork)=installed else {fail .Install}
+            model.artwork=move artwork
+        }
+        if !model.kit_open(shot.spec.clone(),shot.width.to_f32()) {fail .Install}
+        let faces=capture_faces(root)
+        model.appearance_ui.faces=BUNDLED_FACES
+        let options=poraui.capture.Options {
+            faces:move faces
+            scene:shot.spec.scene.clone(),size:.Some(size),dark,scale:2,motion:.Instant
+            snap:shot.file.clone(),script:shot.script.clone(),frames:if shot.script.is_empty() {2} else if shot.frames>0 {shot.frames} else {10}
+    }
+        let status=poraui.capture.run<ui_app.Model,ui_app.Msg>("UI kit",size,options,mut model)
+        if status!=0 {return status}
+        write_controls(mut model,size,shot.tree)?
+    }
+    0
+}
+
+fn kit_main() -> u8 needs {ui.WindowHost,Installation,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio} {
+    kit_batch() catch {
+        Startup.Install=>refused("Invalid kit fixture.")
+        std.json.Bad {at,..}=>refused("Invalid kit request at byte $at.")
+        std.Malformed {..}=>refused("Invalid kit encoding.")
+        std.sys.IoError {kind,..}=>refused("Kit I/O error ($kind).")
+        Startup.Profile | Startup.AlreadyOwned | Startup.Registry | Startup.Credentials |
+        Startup.Admission | Startup.Deadline | Startup.Grant | Startup.IPC | Startup.Bootstrap =>
+                refused("Unexpected host operation in the isolated kit.")
+    }
+}

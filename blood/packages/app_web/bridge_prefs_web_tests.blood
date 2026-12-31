@@ -1,0 +1,53 @@
+namespace app_web
+
+priv fn bp_test_read_str(buf: [u8], len: u32) -> str {
+    let n = len.to_u64()
+    if n == 0 || n > buf.len() { return "" }
+    let bytes: Vec<u8> = []
+    for i in 0..n { bytes.push(buf[i]) }
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+test "app_web bridge_prefs filters device-local keys, mirrors generations, and fences unbound surfaces" {
+    let app = open_surface(1280.0, 800.0, false)
+    let bp = bridge_prefs_open()
+    let usage = std.bytes.of_str(r#"{"showInSidebar":false,"providerOrder":["local-only"]}"#)
+    assert bridge_prefs_set_local_usage(bp, usage.view_of())
+
+    // Disconnected browser surface refuses refresh/push cleanly without emitting a store view.
+    assert !bridge_prefs_refresh(bp, app)
+    let edit = std.bytes.of_str(r#"{"titleGenProvider":"v1"}"#)
+    assert !bridge_prefs_push(bp, app, edit.view_of())
+    assert bridge_prefs_update(bp, app) == 0u64
+
+    // Mirror on current generation hydrates host-owned keys while keeping device-local keys out.
+    let gen = bridge_prefs_generation(bp)
+    let keys = std.bytes.of_str(r#"["titleGenProvider","terminalFontFamily"]"#)
+    let doc = std.bytes.of_str(r#"{"titleGenProvider":"v0","terminalFontFamily":"Menlo"}"#)
+    let rev1 = bridge_prefs_mirror(bp, gen, keys.view_of(), doc.view_of())
+    assert rev1 == 1u64
+    let view_buf = [0u8; 4096]
+    let view_len = bridge_prefs_store_view(bp, mut view_buf)
+    let view_str = bp_test_read_str(view_buf, view_len)
+    assert view_str.contains("titleGenProvider")
+    assert !view_str.contains("terminalFontFamily")
+
+    // Stale generation mirror is ignored without advancing store_revision.
+    let rev_stale = bridge_prefs_mirror(bp, gen + 1u64, keys.view_of(), doc.view_of())
+    assert rev_stale == 1u64
+
+    // Current-generation incremental mirror merges new host key.
+    let keys2 = std.bytes.of_str(r#"["searchUseIgnoreFiles"]"#)
+    let doc2 = std.bytes.of_str(r#"{"titleGenProvider":"v0","searchUseIgnoreFiles":false}"#)
+    let rev2 = bridge_prefs_mirror(bp, gen, keys2.view_of(), doc2.view_of())
+    assert rev2 == 2u64
+    let view_len2 = bridge_prefs_store_view(bp, mut view_buf)
+    assert bp_test_read_str(view_buf, view_len2).contains("searchUseIgnoreFiles")
+
+    // No notice has been emitted for clean operations.
+    let notice_buf = [0u8; 256]
+    assert bridge_prefs_notice(bp, mut notice_buf) == 0u32
+
+    assert bridge_prefs_close(bp, app)
+    assert close_surface(app)
+}

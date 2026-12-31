@@ -1,0 +1,129 @@
+namespace state
+
+priv fn revision_barrier_authority(c: Connection, thread: str) -> bool {
+    c.phase == .Live && c.socket != 0 && c.timeline.thread == thread &&
+        c.permits("thread-history")
+}
+
+priv fn revision_barrier_begin_read(mut rb: RevisionBarrier, mut c: Connection, index: u64,
+    repeat: bool) -> bool {
+    let thread = rb.threads[index].thread.clone()
+    if !revision_barrier_authority(c, thread) { return false }
+    let issued: Option<()> = try c.read_thread(thread)
+    if issued.is_none() { return false }
+    let serial = c.history_read
+    if serial == 0 { return false }
+    let start_ipc = rb.threads[index].latest_ipc
+    let start_loopback = rb.threads[index].latest_loopback
+    if repeat {
+        let .Some(previous) = rb.threads[index].recovery else { return false }
+        let next = RevisionRecovery {
+            generation: previous.generation, epoch: c.epoch, read_serial: serial,
+            invalidated: false, read_attempts: previous.read_attempts + 1,
+            start_ipc: start_ipc, start_loopback: start_loopback,
+            start_revision: c.revision
+        }
+        rb.threads[index].recovery = .Some(next)
+    } else {
+        rb.threads[index].recovery = .Some(RevisionRecovery {
+            generation: rb.generation, epoch: c.epoch, read_serial: serial, invalidated: false,
+            read_attempts: 1, start_ipc: start_ipc, start_loopback: start_loopback,
+            start_revision: c.revision
+        })
+    }
+    rb.threads[index].blocked = true
+    rb.threads[index].retry_due_ms = .None
+    rb.threads[index].read_count += 1
+    rb.read_count += 1
+    true
+}
+
+/// Failure to even issue the host read follows the same retry budget as a
+/// rejected snapshot; no success is synthesized and the queue stays blocked.
+priv fn revision_barrier_note_read_unavailable(mut rb: RevisionBarrier, index: u64) {
+    let attempt = rb.threads[index].retry_attempts
+    if attempt < rb.policy.retry_delays_ms.len() {
+        let delay = rb.policy.retry_delays_ms[attempt]
+        rb.threads[index].retry_attempts = attempt + 1
+        rb.threads[index].retry_due_ms = .Some(rb.clock_ms + delay)
+    } else {
+        rb.threads[index].retry_attempts = 0
+        rb.threads[index].retry_due_ms = .None
+        rb.threads[index].hydration = .Failed
+    }
+}
+
+priv fn revision_barrier_fail_recovery(mut rb: RevisionBarrier, index: u64) {
+    rb.threads[index].recovery = .None
+    rb.threads[index].blocked = true
+    revision_barrier_note_read_unavailable(mut rb, index)
+}
+
+priv fn revision_barrier_finish_recovery(mut rb: RevisionBarrier, index: u64) {
+    rb.threads[index].recovery = .None
+    rb.threads[index].blocked = false
+    rb.threads[index].hydration = .None
+    rb.threads[index].retry_attempts = 0
+    rb.threads[index].retry_due_ms = .None
+    if rb.threads[index].queued_events > 0 {
+        if rb.scheduler_due_ms is .Some(due) {
+            if rb.clock_ms < due { rb.scheduler_due_ms = .Some(rb.clock_ms) }
+        } else { rb.scheduler_due_ms = .Some(rb.clock_ms) }
+    }
+}
+
+priv fn revision_barrier_start_manual(mut rb: RevisionBarrier, mut c: Connection, index: u64)
+    -> bool {
+    rb.threads[index].hydration = .Pending
+    rb.threads[index].retry_due_ms = .None
+    rb.threads[index].blocked = true
+    if !revision_barrier_begin_read(mut rb, mut c, index, false) {
+        revision_barrier_note_read_unavailable(mut rb, index)
+        return false
+    }
+    true
+}
+
+/// Landed read recovery. A sequenced event observed during the read repeats
+/// the read before accepting the snapshot; an unsequenced queued tail refuses
+/// the snapshot; every accepted snapshot discards only the queued prefix its
+/// own applied sequence covers.
+priv fn revision_barrier_reconcile_one(mut rb: RevisionBarrier, mut c: Connection, index: u64)
+    -> u64 {
+    let .Some(recovery) = rb.threads[index].recovery else { return 0 }
+    let landed = !c.timeline.loading && c.history_read != recovery.read_serial
+    if !landed { return 0 }
+    let thread = rb.threads[index].thread.clone()
+    let success = c.timeline.thread == thread && c.timeline.last_error != "history" &&
+        c.epoch == recovery.epoch && c.revision > recovery.start_revision
+    if !success {
+        revision_barrier_fail_recovery(mut rb, index)
+        return 0
+    }
+    if recovery.invalidated || recovery.generation != rb.generation {
+        revision_barrier_fail_recovery(mut rb, index)
+        return 0
+    }
+    let changed = rb.threads[index].latest_ipc != recovery.start_ipc ||
+        rb.threads[index].latest_loopback != recovery.start_loopback
+    if rb.policy.repeat_reads && changed {
+        if recovery.read_attempts < rb.policy.max_read_repeats &&
+            revision_barrier_begin_read(mut rb, mut c, index, true) {
+            return 1
+        }
+        revision_barrier_fail_recovery(mut rb, index)
+        return 0
+    }
+    if rb.policy.refuse_unsequenced && rb.threads[index].queue.len() > 0 &&
+        revision_barrier_thread_has_unsequenced(rb, index) {
+        revision_barrier_fail_recovery(mut rb, index)
+        return 0
+    }
+    let snapshot_seq = c.timeline.seq
+    let _ = revision_barrier_discard_through_snapshot(mut rb, index, snapshot_seq)
+    if rb.threads[index].incorporated_seq is .Some(previous) {
+        rb.threads[index].incorporated_seq = .Some(std.num.max(previous, snapshot_seq))
+    } else { rb.threads[index].incorporated_seq = .Some(snapshot_seq) }
+    revision_barrier_finish_recovery(mut rb, index)
+    0
+}

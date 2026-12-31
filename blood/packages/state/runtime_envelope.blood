@@ -1,0 +1,156 @@
+namespace state
+
+/// All sub-batches of one socket sequence must decode before observations
+/// from the first thread become visible to any other reader.
+struct RuntimeEnvelope {
+    events:Vec<protocol.RuntimeEvent> = []
+    waiting:Vec<Deferred> = []
+    selected:bool=false
+}
+
+fn runtime_rows(thread:str,events:std.json.Cursor,mut rows:Vec<protocol.RuntimeEvent>)
+    fails {std.json.Bad,protocol.Rejection} {
+    if thread.is_empty() || !(events.kind()? is .Array) {fail .Invalid}
+    let list=events
+    while list.next_elem()? is .Some(row) {
+        if rows.len()>=65536 {fail .Limit}
+        let event=protocol.runtime(row)?
+        if event.thread!=thread {fail .Stale}
+        rows.push(move event)
+    }
+}
+
+fn RuntimeEnvelope.read(mut packet:RuntimeEnvelope,s:Connection,id:str,seq:u64,events:str)
+    fails {std.json.Bad,protocol.Rejection} {
+    runtime_rows(id,std.json.Cursor.new(events),mut packet.events)?
+    if id!=s.timeline.thread {return}
+    packet.selected=true
+    if s.timeline.loading {
+        if s.backlog.owner!=id {fail .Stale}
+        packet.waiting.push(Deferred {
+            seq, events:if events.len()<=s.backlog.limits.bytes {events.clone()} else {""},
+            bytes:events.len(),at_ms:s.backlog.clock
+        })
+    }
+}
+
+priv fn runtime_observed(event:protocol.RuntimeEvent) -> bool {
+    match event.kind {
+        "request.opened" | "request.resolved" | "session.started" | "session.exited" |
+        "turn.started" | "turn.completed" => true
+        _=>false
+    }
+}
+
+// Most messages are a stream of infallible deltas. Only a fallible edit
+// after another change needs a preview. Limit its footprint to the items
+// addressed by this packet. A truncation depends on the full item order.
+fn Timeline.validate_packet(t:Timeline,rows:[protocol.RuntimeEvent])
+    fails {std.json.Bad,protocol.Rejection} {
+    let count=0u64
+    let preview=false
+    let truncates=false
+    for event in rows {
+        if event.thread!=t.thread {continue}
+        if event.kind=="runtime.truncated" {truncates=true}
+        if count>0 && (event.kind=="item.started" || event.kind=="item.updated" ||
+            event.kind=="item.completed" || event.kind=="request.opened" || event.kind=="context.updated" ||
+            event.kind=="error" || (event.kind=="warning" && event.category=="notice")) {preview=true}
+        count+=1
+    }
+    if !preview {return}
+    let target=if truncates {t.clone()} else {Timeline.new(t.thread,"")}
+    if !truncates {
+        for event in rows {
+            if event.thread!=t.thread || event.item.is_empty() || target.index(event.item).is_some() {continue}
+            if t.index(event.item) is .Some(i) {target.append(t.items[i].clone())?}
+        }
+        target.requests=t.requests.clone()
+        target.context=t.context.clone()
+    }
+    let unchanged=t.items.len()-target.items.len()
+    for event in rows {
+        if event.thread!=t.thread {continue}
+        target.apply(event)?
+        if unchanged+target.items.len()>100000 {fail .Limit}
+    }
+}
+
+// Limits apply to identities. At capacity, a resolution and a replacement
+// in the same envelope can still succeed without growing either collection.
+priv fn runtime_capacity(s:Connection,rows:[protocol.RuntimeEvent],seq:u64) fails {protocol.Rejection} {
+    if s.requests.len()+rows.len()<=4096 && s.controls.len()+rows.len()<=250000 {return}
+    let scratch=Connection.new()
+    scratch.requests=s.requests.clone()
+    if s.controls.len()+rows.len()>250000 {
+        for control in s.controls {scratch.controls.push(ThreadControl {thread:control.thread.clone()})}
+    }
+    for event in rows {
+        if runtime_observed(event) {scratch.observe(event,seq)?}
+    }
+}
+
+fn Connection.publish_envelope(mut s:Connection,seq:u64,move packet:RuntimeEnvelope)
+    fails {std.json.Bad,protocol.Rejection} {
+    let selected_live=packet.selected && seq>s.timeline.cut
+    let active=selected_live && !s.timeline.loading
+    let changes=PendingTaskChanges.prepare(packet.events,s.wall_ms)?
+    runtime_capacity(s,packet.events,seq)?
+    let rebaseline=false
+    if packet.selected && seq>s.timeline.cut {
+        for event in packet.events {
+            if event.kind=="runtime.truncated" && event.thread==s.timeline.thread &&
+                (s.timeline.loading || s.timeline.index(event.item).is_none()) {
+                rebaseline=true
+                break
+            }
+        }
+    }
+    if active {
+        s.timeline.validate_packet(packet.events)?
+        // Reserve the read before changing rows. A full queue must not
+        // advance the socket cursor or publish a partial envelope.
+        if rebaseline {
+            let thread=s.timeline.thread.clone()
+            s.read_thread(thread)?
+        }
+        s.timeline.apply_selected(packet.events)?
+        s.timeline.seq=seq
+        s.timeline.project_tools(s.tools)
+    }
+    if rebaseline {s.backlog.required_cut=std.num.max(s.backlog.required_cut,seq)}
+    changes.publish(mut s,seq)
+    for event in packet.events {
+        if runtime_observed(event) {s.observe(event,seq)?}
+    }
+    for frame in packet.waiting {
+        if !s.backlog.append(frame.clone()) {fail .Stale}
+    }
+    // Track every live sequenced event for the selected thread, not only task
+    // events, so history snapshot staleness matches the reference rule.
+    if selected_live && seq>s.task_sequence {s.task_sequence=seq}
+    if !s.aux_threads.is_empty() {
+        for tid in s.aux_threads.clone() {
+            if tid == s.timeline.thread { continue }
+            let matched: Vec<protocol.RuntimeEvent> = []
+            for event in packet.events {
+                if event.thread == tid { matched.push(event.clone()) }
+            }
+            if matched.is_empty() { continue }
+            if s.aux_events.len() >= 512 {
+                s.aux_events.retain { batch => batch.thread != tid }
+                if !s.aux_overflow.contains(tid) { s.aux_overflow.push(tid.clone()) }
+            } else {
+                s.aux_events.push(AuxEventBatch { thread: tid.clone(), seq, events: move matched })
+            }
+        }
+    }
+}
+
+/// Multiple batches from one envelope can address the same thread.
+pub fn Connection.runtime_batch(mut s:Connection,id:str,seq:u64,events:str)
+    fails {std.json.Bad,protocol.Rejection} {
+    let packet=RuntimeEnvelope {}
+    packet.read(s,id,seq,events)?
+    s.publish_envelope(seq,move packet)?
+}

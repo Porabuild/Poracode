@@ -1,0 +1,510 @@
+namespace ui_app
+
+// Thread info / context window / agent usage cards and the right-panel body.
+// Shared card, header, ring, and tone chrome live in `dock_card.blood`.
+
+/// 18px circular context ring: track plus progress arc when a percentage is
+/// known. Tone thresholds match the renderer (>=90 danger, >=70 warning).
+pub fn context_ring_draw(s: Model, mut v: ui.View<Msg>, percent: Option<u64>) {
+    let t = page_theme(s)
+    let tone = state.context_tone_for_percent(percent)
+    let fraction = if percent is .Some(value) { value.to_f32() / 100.0 } else { 0.0 }
+    v.canvas_static("ring", ui.Size { w: 18.0, h: 18.0 }) { mut ctx =>
+        dock_ring_arc(mut ctx, ui.canvas.Pt.new(9.0, 9.0), 7.333, 1.166,
+            fraction, tone, t, percent is .Some(_), true)
+    }
+}
+
+priv fn td_usage_ring_draw(s: Model, mut v: ui.View<Msg>, view: state.AgentUsageView) {
+    let t = page_theme(s)
+    let has_windows = view.has_windows
+    let highest = if view.ring_tone == "danger" { 100.0f32 } else if view.ring_tone == "warning" { 75.0f32 } else { 40.0f32 }
+    v.canvas_static("ring", ui.Size { w: 18.0, h: 18.0 }) { mut ctx =>
+        if has_windows {
+            let pct = if view.windows.len() > 0u64 { view.windows[0].used_percent.to_f32() } else { 0.0 }
+            dock_ring_arc(mut ctx, ui.canvas.Pt.new(9.0, 9.0), 7.333, 1.166,
+                pct / 100.0, view.ring_tone, t, true, true)
+            if view.windows.len() > 1u64 {
+                let inner = view.windows[1].used_percent.to_f32()
+                dock_ring_arc(mut ctx, ui.canvas.Pt.new(9.0, 9.0), 5.0, 1.166,
+                    inner / 100.0, view.ring_tone, t, true, true)
+            }
+        } else {
+            dock_ring_arc(mut ctx, ui.canvas.Pt.new(9.0, 9.0), 7.333, 1.166,
+                0.0, "unknown", t, false, false)
+        }
+        let _ = highest
+    }
+}
+
+priv fn td_copy_value_button(s: Model, mut v: ui.View<Msg>, owner: str, value: str, t: poraui.theme.Theme) {
+    let copied = s.selection.owner == owner && s.selection.copied
+    let plain = dock_plain_button()
+    v.stack("copy", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
+        v.button_box("action", s.catalog.text("Copy"), .Fill, .Fill, v.style(plain), .Docks(.Copy { owner: owner.clone(), value: value.clone() }))
+        v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, "mark", if copied { .Check } else { .Copy }, 12.0, t.muted, "")
+        }
+    }
+}
+
+pub fn thread_info_section(s: Model, mut v: ui.View<Msg>, thread: state.Thread, project: Option<state.Project>, branch: str, from: u64) {
+    let t = page_theme(s)
+    let expanded = s.thread_docks.is_expanded("info")
+    let title = s.catalog.text("Thread info").to_owned()
+    let collapse_label = s.catalog.text(if expanded { "Collapse thread info" } else { "Expand thread info" }).to_owned()
+    let has_branch = !branch.is_empty()
+    let rows = state.thread_info_rows(thread, project, branch, s.catalog)
+    let summary = state.thread_info_summary(thread, project, branch)
+    v.col("info", ui.Box { gap: 0.0, style: v.style(dock_card_style(s, t)) }) { mut v =>
+        dock_header(s, mut v, t, DockCardHeaderSpec {
+            kind: "info", title: move title, collapse_label: move collapse_label,
+            icon: .Builtin(.Info), expanded, from,
+            description: if expanded { "" } else { summary.clone() }
+        }, { mut _v => () }, { mut v =>
+            if !expanded && !summary.is_empty() {
+                let pill = ui.Style {
+                    bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.04))), radius: 12.0
+                    pad: ui.Insets { left: 6.0, right: 7.0, top: 0.0, bottom: 0.0 }
+                    border: .Some(poraui.ink(surface_edge(s, t.background, t.foreground, true))), border_w: 1.0
+                }
+                v.row("summary", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, gap: 4.0, style: v.style(pill) }) { mut v =>
+                    v.decorative()
+                    if has_branch {
+                        draw_icon(mut v, "branch", .GitBranch, 12.0, t.muted, "")
+                    }
+                    poraui.text(mut v, "text", summary.clone(), t, poraui.Text {
+                        size: 11.0, line_height: 16.0, muted: true, width: .Hug,
+                        face: if has_branch { ui.FACE_MONO } else { ui.FACE_MEDIUM }
+                    })
+                }
+            }
+        }, { mut _v => () })
+        if expanded {
+            v.col("body", ui.Box { gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 2.0, bottom: 10.0 } }) { mut v =>
+                if rows.is_empty() {
+                    poraui.text(mut v, "empty", s.catalog.text("No workspace metadata."), t, poraui.Text { size: 11.0, muted: true })
+                }
+                for i in 0..rows.len() {
+                    let row = rows[i]
+                    let owner = "thread-info:${row.label}"
+                    if row.stacked {
+                        v.col_at("row", i, ui.Box { gap: 2.0 }) { mut v =>
+                            v.row("label-row", ui.Box { h: .Fixed(18.0), align: .Center }) { mut v =>
+                                poraui.text(mut v, "label", row.label.clone(), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+                                if row.copyable { td_copy_value_button(s, mut v, owner.clone(), row.value.clone(), t) }
+                            }
+                            poraui.text(mut v, "value", row.value.clone(), t, poraui.Text {
+                                size: 11.0, line_height: 16.0, width: .Fill, face: ui.FACE_MONO, color: .Some(poraui.core.with_alpha(t.foreground, 0.9))
+                            })
+                        }
+                    } else {
+                        v.row_at("row", i, ui.Box { min_h: 20.0, align: .Center, gap: 8.0 }) { mut v =>
+                            poraui.text(mut v, "label", row.label.clone(), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true })
+                            v.spacer("space", .Fill, .Hug)
+                            poraui.text(mut v, "value", row.value.clone(), t, poraui.Text {
+                                size: if row.mono { 11.0 } else { 12.0 },
+                                line_height: 16.0,
+                                face: if row.mono { ui.FACE_MONO } else { ui.FACE_MEDIUM },
+                                color: .Some(t.foreground), width: .Hug
+                            })
+                            if row.copyable { td_copy_value_button(s, mut v, owner.clone(), row.value.clone(), t) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn context_window_section(s: Model, mut v: ui.View<Msg>, thread: state.Thread, from: u64) {
+    let t = page_theme(s)
+    let expanded = s.thread_docks.is_expanded("context")
+    let summary = s.dock_context_summary(thread)
+    let title = s.catalog.text("Context window").to_owned()
+    let collapse_label = s.catalog.text(if expanded { "Collapse context window" } else { "Expand context window" }).to_owned()
+    v.col("context", ui.Box { gap: 0.0, style: v.style(dock_card_style(s, t)) }) { mut v =>
+        dock_header(s, mut v, t, DockCardHeaderSpec {
+            kind: "context", title: move title, collapse_label: move collapse_label,
+            icon: .Builtin(.Activity), expanded, from, description: summary.detail.clone()
+        }, { mut _v => () }, { mut v =>
+            if !expanded {
+                v.row("summary", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, gap: 6.0 }) { mut v =>
+                    v.decorative()
+                    context_ring_draw(s, mut v, summary.percent)
+                    if summary.percent is .Some(percent) {
+                        poraui.text(mut v, "percent", "${percent}%", t, poraui.Text {
+                            size: 11.0, line_height: 16.0, face: ui.FACE_MEDIUM,
+                            color: .Some(dock_tone_color(t, summary.tone))
+                        })
+                    } else if summary.has_used {
+                        poraui.text(mut v, "detail", summary.detail.clone(), t, poraui.Text {
+                            size: 11.0, line_height: 16.0, muted: true
+                        })
+                    } else {
+                        poraui.text(mut v, "unknown", "—", t, poraui.Text { size: 11.0, line_height: 16.0, muted: true })
+                    }
+                }
+            }
+        }, { mut _v => () })
+        if expanded {
+            let fill_fraction = if summary.has_used && summary.has_limit && summary.limit > 0u64 {
+                (summary.used.to_f64() / summary.limit.to_f64()).to_f32()
+            } else { 0.0 }
+            v.col("body", ui.Box { gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 2.0, bottom: 10.0 } }) { mut v =>
+                v.row("totals", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    poraui.text(mut v, "used", s.catalog.text("{used} used").to_owned().replace("{used}", summary.used_label.clone()), t,
+                        poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM })
+                    poraui.text(mut v, "dot", "·", t, poraui.Text { size: 12.0, line_height: 16.0, muted: true })
+                    poraui.text(mut v, "limit", s.catalog.text("{max} limit").to_owned().replace("{max}", summary.limit_label.clone()), t,
+                        poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                    if summary.percent is .Some(percent) {
+                        poraui.text(mut v, "percent", "${percent}%", t, poraui.Text {
+                            size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM,
+                            color: .Some(dock_tone_color(t, summary.tone))
+                        })
+                    }
+                }
+                let bar_w = std.f32.max(1.0, v.width())
+                let track = ui.Style { bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.12))), radius: 3.0, clip_children: true }
+                v.row("bar", ui.Box { h: .Fixed(6.0), style: v.style(track) }) { mut v =>
+                    if fill_fraction > 0.0 {
+                        v.row("fill", ui.Box {
+                            w: .Fixed(bar_w * std.f32.clamp(fill_fraction, 0.0, 1.0)), h: .Fill
+                            style: v.style(ui.Style { bg: .Some(poraui.ink(dock_tone_color(t, summary.tone))), radius: 3.0 })
+                        }) { mut _v => () }
+                    }
+                }
+                if !summary.breakdown.is_empty() {
+                    v.col("breakdown", ui.Box { gap: 4.0 }) { mut v =>
+                        for i in 0..summary.breakdown.len() {
+                            let entry = summary.breakdown[i]
+                            v.row_at("row", i, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                                poraui.text(mut v, "label", entry.label.clone(), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+                                poraui.text(mut v, "tokens", state.usage_format_count(entry.tokens), t,
+                                    poraui.Text { size: 11.0, line_height: 16.0, face: ui.FACE_MEDIUM })
+                            }
+                        }
+                    }
+                } else {
+                    poraui.text(mut v, "empty", s.catalog.text("Provider has not reported token usage."), t,
+                        poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                }
+            }
+        }
+    }
+}
+
+pub fn agent_usage_section(s: Model, mut v: ui.View<Msg>, view: state.AgentUsageView, from: u64) {
+    let t = page_theme(s)
+    let expanded = s.thread_docks.is_expanded("usage")
+    let title = s.catalog.text("Usage").to_owned()
+    let collapse_label = s.catalog.text(if expanded { "Collapse agent usage" } else { "Expand agent usage" }).to_owned()
+    let summary_text = if view.has_windows { view.window_summary.clone() } else { view.nonwindow_summary.clone() }
+    let description = if view.label.is_empty() { summary_text }
+        else if summary_text.is_empty() { view.label.clone() }
+        else { "${view.label} · $summary_text" }
+    v.col("usage", ui.Box { gap: 0.0, style: v.style(dock_card_style(s, t)) }) { mut v =>
+        dock_header(s, mut v, t, DockCardHeaderSpec {
+            kind: "usage", title: move title, collapse_label: move collapse_label,
+            icon: .Builtin(.Activity), provider: view.provider_id.clone(), provider_label: view.label.clone(),
+            expanded, from, description: description.clone(), hover_usage: !expanded && view.has_windows
+        }, { mut _v => () }, { mut v =>
+            if !expanded {
+                v.row("summary", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, gap: 6.0 }) { mut v =>
+                    v.decorative()
+                    if view.has_windows {
+                        td_usage_ring_draw(s, mut v, view.clone())
+                        poraui.text(mut v, "values", view.ring_summary.clone(), t, poraui.Text {
+                            size: 11.0, line_height: 16.0, face: ui.FACE_MEDIUM,
+                            color: .Some(dock_tone_color(t, view.ring_tone))
+                        })
+                    } else if !view.nonwindow_summary.is_empty() {
+                        poraui.text(mut v, "values", view.nonwindow_summary.clone(), t, poraui.Text {
+                            size: 11.0, line_height: 16.0, muted: true
+                        })
+                    }
+                }
+            }
+        }, { mut _v => () })
+        if expanded {
+            v.col("body", ui.Box { gap: 10.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 2.0, bottom: 10.0 } }) { mut v =>
+                if !view.label.is_empty() || !view.plan.is_empty() {
+                    v.row("identity", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        poraui.text(mut v, "label", view.label.clone(), t, poraui.Text { size: 11.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
+                        if !view.plan.is_empty() {
+                            poraui.text(mut v, "plan", view.plan.clone(), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true })
+                        }
+                    }
+                }
+                let widest = std.f32.max(1.0, v.width())
+                if view.has_windows {
+                    v.col("windows", ui.Box { gap: 10.0 }) { mut v =>
+                        for i in 0..view.windows.len() {
+                            let item = view.windows[i]
+                            v.col_at("window", i, ui.Box { gap: 4.0 }) { mut v =>
+                                v.row("label-row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                                    poraui.text(mut v, "label", item.label.clone(), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                                    let prefix = if !item.reset_text.is_empty() && !item.secondary.is_empty() {
+                                        "${item.reset_text} · ${item.secondary} · "
+                                    } else if !item.reset_text.is_empty() { "${item.reset_text} · " }
+                                    else if !item.secondary.is_empty() { "${item.secondary} · " } else { "" }
+                                    if !prefix.is_empty() {
+                                        poraui.text(mut v, "meta", prefix, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true })
+                                    }
+                                    poraui.text(mut v, "value", item.value_text.clone(), t, poraui.Text {
+                                        size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM,
+                                        color: .Some(dock_tone_color(t, item.tone))
+                                    })
+                                }
+                                v.col("bar-wrap", ui.Box { gap: 0.0 }) { mut v =>
+                                    v.describe(ui.READ_ONLY, item.value_text.clone())
+                                    let track = ui.Style {
+                                        bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.12))), radius: 3.0, clip_children: true
+                                    }
+                                    v.row("bar", ui.Box { h: .Fixed(6.0), style: v.style(track) }) { mut v =>
+                                        let fraction = std.f32.clamp((item.bar_fraction / 100.0).to_f32(), 0.0, 1.0)
+                                        if fraction > 0.0 {
+                                            v.row("fill", ui.Box {
+                                                w: .Fixed(widest * fraction), h: .Fill
+                                                style: v.style(ui.Style { bg: .Some(poraui.ink(dock_tone_color(t, item.tone))), radius: 3.0 })
+                                            }) { mut _v => () }
+                                        }
+                                    }
+                                }
+                                if !item.pace_text.is_empty() {
+                                    poraui.text(mut v, "pace", item.pace_text.clone(), t, poraui.Text {
+                                        size: 11.0, line_height: 16.0, muted: true, width: .Fill
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+                if view.has_credits {
+                    v.row("credits", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        poraui.text(mut v, "label", s.catalog.text("Credits"), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+                        poraui.text(mut v, "value", view.credits_line.clone(), t, poraui.Text { size: 11.0, line_height: 16.0 })
+                    }
+                }
+                if view.has_footer {
+                    v.col("footer", ui.Box { gap: 4.0 }) { mut v =>
+                        if view.show_tokens_line {
+                            poraui.text(mut v, "tokens", view.tokens_line.clone(), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true })
+                        }
+                        if view.show_cost && !view.cost_line.is_empty() {
+                            poraui.text(mut v, "cost", view.cost_line.clone(), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                        }
+                        if view.remote && !view.status_message.is_empty() {
+                            poraui.text(mut v, "host", view.status_message.clone(), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn usage_hover_popover(s: Model, mut v: ui.View<Msg>) {
+    if !s.thread_docks.usage_hover_visible || s.thread_docks.is_expanded("usage") || s.thread_docks.panel != "thread-info" { return }
+    let .Some(thread) = s.dock_thread() else { return }
+    let view = s.dock_usage_view(thread)
+    if !view.visible || !view.has_windows { return }
+    let t = page_theme(s)
+    let width = std.f32.min(v.width() - 16.0, 300.0)
+    let height = std.f32.min(120.0 + view.windows.len().to_f32() * 46.0, v.height() - 16.0)
+    let anchor = if s.thread_docks.usage_anchor_w > 0.0 {
+        ui.Rect.new(s.thread_docks.usage_anchor_x, s.thread_docks.usage_anchor_y, s.thread_docks.usage_anchor_w, s.thread_docks.usage_anchor_h)
+    } else { ui.Rect.new(v.width() - 100.0, 60.0, 24.0, 24.0) }
+    let spec = poraui.Popover { anchor, width, height, placement: .Top, offset: 8.0, padding: 10.0 }
+    app_hover_card(s,mut v, "usage-hover", t, spec, .Docks(.UsageHover { enter: false })) { mut v =>
+        poraui.text(mut v, "account", view.label.clone(), t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+        if !view.plan.is_empty() {
+            poraui.text(mut v, "plan", view.plan.clone(), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        }
+        let widest = std.f32.max(1.0, width - 20.0)
+        for i in 0..view.windows.len() {
+            let item = view.windows[i]
+            v.row_at("row", i, ui.Box { h: .Fixed(40.0), align: .Center }) { mut v =>
+                poraui.text(mut v, "name", item.label.clone(), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                poraui.text(mut v, "value", item.value_text.clone(), t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM })
+                let _ = widest
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Right-panel surface (Thread info body + Notes/Devices mounting hooks)
+
+priv fn td_tool_panel_title(s: Model, panel: str) -> str {
+    if panel == "notes" { s.catalog.text("Notes").to_owned() }
+    else if panel == "devices" { s.catalog.text("Devices").to_owned() }
+    else { s.catalog.text("Thread info").to_owned() }
+}
+
+priv fn td_tool_panel_header(s: Model, mut v: ui.View<Msg>, title: str, compact_page: bool,width:f32) {
+    let t = page_theme(s)
+    if compact_page {
+        v.row("header", ui.Box {
+            h: .Fixed(48.0), align: .Center, gap: 8.0
+            pad: ui.Insets { left: 12.0, right: 8.0 }
+        }) { mut v =>
+            poraui.text(mut v, "title", title, t, poraui.Text { size: 14.0, line_height: 20.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            compact_action(mut v, "close", s.catalog.text("Hide panel"), .X, t, 36.0, .Docks(.ClosePanel))
+        }
+        return
+    }
+    thread_panel_tabs(s,mut v,.Docks,width)
+    v.row("heading", ui.Box {
+        h: .Fixed(38.0), align: .Center
+        pad: ui.Insets { left: 20.0, right: 12.0 }
+    }) { mut v =>
+        poraui.text(mut v, "title", title, t, poraui.Text { size: 12.0, line_height: 15.0, face: ui.FACE_MEDIUM, width: .Fill })
+    }
+}
+
+pub fn thread_info_panel_body(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let .Some(thread) = s.dock_thread() else {
+        poraui.empty_state(mut v, "empty", page_theme(s), poraui.EmptyState { title: s.catalog.text("No active tasks.").to_owned() }) { mut _v => () }
+        return
+    }
+    let project = s.dock_project()
+    let branch = s.dock_thread_branch(thread)
+    let visible = s.dock_visible_sections(thread)
+    let narrow = width < 420.0
+    let pad = if narrow { ui.Insets.all(10.0) }
+        else { ui.Insets { left: 20.0, right: 20.0, top: 10.0, bottom: 10.0 } }
+    v.scroll("body", ui.Box { h: .Fill, gap: if narrow { 8.0 } else { 10.0 }, pad: pad }) { mut v =>
+        if visible.is_empty() {
+            poraui.text(mut v, "empty", s.catalog.text("No active tasks."), page_theme(s), poraui.Text { size: 12.0, muted: true, width: .Fill })
+        }
+        for i in 0..visible.len() {
+            let kind = visible[i]
+            if kind=="vision" {
+                agent_vision_dock(s,mut v,std.f32.max(1.0,width-pad.left-pad.right),right_panel_theme(s))
+            } else if kind == "info" {
+                thread_info_section(s, mut v, thread.clone(), project.clone(), branch.clone(), i)
+            } else if kind == "context" {
+                context_window_section(s, mut v, thread.clone(), i)
+            } else if kind == "usage" {
+                let usage = s.dock_usage_view(thread)
+                if usage.visible { agent_usage_section(s, mut v, usage, i) }
+            } else {
+                let _ = s.dock_items_render_section(mut v, kind, std.f32.max(1.0, width - pad.left - pad.right), i)
+            }
+        }
+    }
+}
+
+pub fn thread_tool_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = page_theme(s)
+    let compact_page = compact(s.surface, v.width())
+    let panel = s.thread_docks.panel.clone()
+    let title = td_tool_panel_title(s, panel)
+    v.col("thread-tool-panel", ui.Box {
+        w: .Fixed(width), h: .Fill
+        style: v.style(ui.Style { bg: .Some(poraui.ink(t.background)) })
+        gap: 0.0
+    }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Docks(.ClosePanel))
+        td_tool_panel_header(s, mut v, title, compact_page,width)
+        v.col("content", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+            thread_info_panel_body(s,mut v,width)
+        }
+    }
+}
+
+pub fn thread_tool_panel_overlay(s: Model, mut v: ui.View<Msg>) {
+    let width = std.f32.clamp(v.width() - 32.0, 1.0, 480.0)
+    let compact_page = compact(s.surface, v.width())
+    let panel = s.thread_docks.panel.clone()
+    let title = td_tool_panel_title(s, panel)
+    app_drawer(s,mut v,"thread-tool-panel",.Right,poraui.Panel {
+        width, padding: 0.0, gap: 0.0, close_button: false
+    }, .Docks(.ClosePanel)) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Docks(.ClosePanel))
+        td_tool_panel_header(s, mut v, title.clone(), compact_page,width)
+        v.col("content", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+            thread_info_panel_body(s,mut v,width)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tool hover previews
+
+pub fn tool_preview_body(s: Model, mut v: ui.View<Msg>, tool: str, width: f32) {
+    let t = page_theme(s)
+    match tool {
+        "git" => {
+            poraui.text(mut v, "title", s.catalog.text("Git"), t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            let branch = s.git.repo.snapshot.status.branch.clone()
+            if !branch.is_empty() {
+                poraui.text(mut v, "branch", branch, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+            }
+            let counts = thread_changes(s, s.connection.timeline.thread.clone())
+            let line = if counts.is_empty() { s.catalog.text("No changes") } else { counts }
+            poraui.text(mut v, "changes", line, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+        }
+        "files" => {
+            poraui.text(mut v, "title", s.catalog.text("Files"), t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            let status = s.git.repo.snapshot.status
+            let count = status.staged.len() + status.unstaged.len()
+            let line = if count == 0u64 { s.catalog.text("No changes").to_owned() } else { s.catalog.text("{count} changed files").to_owned().replace("{count}", "$count") }
+            poraui.text(mut v, "changes", line, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+        }
+        "terminal" => {
+            poraui.text(mut v, "title", s.catalog.text("Terminal"), t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            for pane in s.connection.terminals {
+                if pane.id == s.connection.active_terminal {
+                    poraui.text(mut v, "pane", s.catalog.text("Terminal"), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+                    break
+                }
+            }
+        }
+        "notes" => {
+            poraui.text(mut v, "title", s.catalog.text("Notes"), t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            let (proj_id, name) = if s.dock_project() is .Some(project) {
+                (project.id.clone(), project.name.clone())
+            } else { ("", "") }
+            if !name.is_empty() {
+                poraui.text(mut v, "project", name, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+            }
+            if !proj_id.is_empty() {
+                let preview = state.project_notes_preview(s.notes.store, proj_id)
+                if preview.note_line is .Some(line) && !line.is_empty() {
+                    poraui.text(mut v, "note-line", line, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+                }
+                if preview.open_count > 0u64 {
+                    let count_line = "${preview.open_count} open todos"
+                    poraui.text(mut v, "todo-count", count_line, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+                }
+            }
+        }
+        "devices" => {
+            poraui.text(mut v, "title", s.catalog.text("Devices"), t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            poraui.text(mut v, "thread", s.title.clone(), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+        }
+        "thread-info" => {
+            let .Some(thread) = s.dock_thread() else { return }
+            let project = s.dock_project()
+            poraui.text(mut v, "title", s.catalog.text("Thread info"), t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            let branch = s.dock_thread_branch(thread)
+            let rows = state.thread_info_rows(thread, project, branch, s.catalog)
+            for ri in 0..rows.len() {
+                let row = rows[ri]
+                v.row_at("row", ri, ui.Box { h: .Fixed(18.0), align: .Center, gap: 8.0 }) { mut v =>
+                    poraui.text(mut v, "label", row.label.clone(), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true })
+                    v.spacer("space", .Fill, .Hug)
+                    poraui.text(mut v, "value", row.value.clone(), t, poraui.Text { size: 11.0, line_height: 16.0, width: .Hug })
+                }
+            }
+            let summary = s.dock_context_summary(thread)
+            poraui.text(mut v, "context", summary.detail.clone(), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+            let _ = width
+        }
+        _ => ()
+    }
+}

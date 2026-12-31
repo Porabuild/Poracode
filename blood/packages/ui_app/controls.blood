@@ -1,0 +1,387 @@
+namespace ui_app
+
+@derive(Copy)
+pub struct ActionStyle {
+    pub extra: Option<Glyph> = .None
+    pub icon: Option<poraui.theme.IconName> = .None
+    pub trailing: Option<poraui.theme.IconName> = .None
+    pub width: f32 = 0.0
+    pub height: f32 = 32.0
+    pub size: f32 = 12.0
+    pub line_height:f32=0.0
+    pub option:bool=false
+    pub baseline:f32=0.0
+    pub glyph: f32 = 15.0
+    pub trailing_size:f32=12.0
+    /// Place the trailing mark next to the caption. Keep the whole row
+    /// clickable even when its visible label uses only part of the width.
+    pub inline_trailing:bool=false
+    pub project_context:bool=false
+    pub rail_hint:Option<RailTrigger> = .None
+    pub stroke_width:f32=2.0
+    pub inset: f32 = 8.0
+    pub gap: f32 = 6.0
+    pub radius:f32=6.0
+    pub muted_icon:bool=false
+    pub toggle:Option<bool> = .None
+    pub tab:bool=false
+    pub face: u8 = ui.FACE_MEDIUM
+    pub muted: bool = false
+    pub active: bool = false
+    pub disabled: bool = false
+    pub label: bool = true
+    pub center: bool = false
+    pub expanded: bool = false
+}
+
+/// Match a small renderer button at each density. Only compact web uses
+/// the larger touch target. Narrow native windows keep desktop controls.
+fn small_action_size(surface: Surface, viewport: f32) -> f32 {
+    let small=compact(surface,viewport)
+    let m=protocol.theme_metrics(theme_surface(surface,small),"comfortable")
+    if !small && viewport<768.0 {m.narrow_button_sm_height} else {m.button_sm_height}
+}
+
+@budget(max_heap_allocs:0)
+priv fn button_bucket(x:f32,y:f32) -> u64 {
+    let a=x.to_bits()
+    let b=y.to_bits()
+    (((a>>12)^(b>>11)^(a>>18)^(b>>17))&511u32).to_u64()
+}
+
+/// A single accessible hit target with a leading icon, start-aligned text
+/// and optional trailing affordance, shared by menus and navigation rows.
+pub fn action(mut v: ui.View<Msg>, key: str, name: str, value: str, t: poraui.theme.Theme, spec: ActionStyle, move message: Msg) {
+    action_with_leading(mut v,key,name,value,t,spec,move message) {mut _v=>()}
+}
+
+/// The semantic tree may elide unnamed visual wrappers. Resolve the
+/// actual parent from the frame, leaving ordinary toggle buttons alone.
+pub fn is_list_option(tree:ui.engine.Decl,id:ui.Id) -> bool {
+    let .Some(child)=tree.find(id) else {return false}
+    let parent=tree.parent[child.to_u64()].to_u64()
+    parent<child.to_u64() && tree.id[parent].child("option")==id
+}
+
+/// An owner-supplied icon shares the row's label, focus and press target.
+pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:poraui.theme.Theme,
+    spec:ActionStyle,move message:Msg,leading:(mut ui.View<Msg>)->()) {
+    let width: ui.Sizing = if spec.width > 0.0 { .Fixed(spec.width) } else { .Fill }
+    let ink = if spec.muted || spec.disabled { t.muted } else { t.foreground }
+    let icon_ink=if spec.muted_icon {t.muted} else {ink}
+    let ground = if spec.active && spec.disabled { control_ground(mut v, t.background) } else { t.background }
+    let surface = if spec.active {
+        poraui.ink(if spec.disabled { control_tint(ground, css_over(ground, t.default), t.disabled_opacity.to_f64()) } else { t.default })
+    } else { ui.Color.clear() }
+    let style = ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(surface), pad: ui.Insets.zero(), radius: spec.radius
+        hover_bg: .Some(if spec.disabled { surface } else { poraui.ink(t.default_hover ?? t.default) })
+        pressed_bg: .Some(if spec.disabled { surface } else { poraui.ink(t.surface_secondary) })
+    }
+    v.stack(key, ui.Box { w: width, h: .Fixed(spec.height) }) { mut v =>
+        let caption:view str=if spec.tab {value} else {name}
+        v.button_box(if spec.option {"option"} else if spec.inline_trailing {"visible-caption"} else {"action"}, caption, .Fill, .Fill, v.style(style), move message)
+        let flags=if spec.disabled { ui.DISABLED } else { 0u8 } | (if spec.expanded { ui.EXPANDED } else { 0u8 })
+        if spec.toggle is .Some(on) {flags=flags|ui.SELECTABLE|(if on {ui.SELECTED} else {0u8})}
+        if spec.tab && !spec.disabled && spec.toggle==.Some(true) {
+            v.on_key(.Left,ui.Mods {},.PresentationTab)
+            v.on_key(.Right,ui.Mods {},.PresentationTab)
+        }
+        if spec.tab {v.describe(flags,name)} else if name==value { v.describe(flags,"") } else { v.describe(flags,value) }
+        if spec.rail_hint is .Some(target) && !spec.disabled {rail_trigger(mut v,target)}
+        if spec.project_context && !spec.disabled {project_context_input(mut v)}
+        let inner = ui.Style { clip_children: true, opacity: if spec.disabled { t.disabled_opacity } else { 1.0 } }
+        v.row("content", ui.Box {
+            h: .Fill, gap: spec.gap, pad: ui.Insets.xy(spec.inset, 0.0), align: .Center
+            justify: if spec.center { .Center } else { .Start }, style: v.style(inner)
+        }) { mut v =>
+            v.decorative()
+            leading(mut v)
+            if spec.extra is .Some(symbol) { glyph(mut v,"icon",symbol,spec.glyph,icon_ink,spec.stroke_width) }
+            else if spec.icon is .Some(icon) { draw_icon(mut v, "icon", icon, spec.glyph, icon_ink, "",spec.stroke_width) }
+            if spec.label {
+                let style = ui.Style {
+                    font: ui.Font { size_pt: spec.size, face: spec.face, explicit_face: true }
+                    color: .Some(poraui.ink(ink)), text_trim:.Cap
+                }
+                let line=if spec.line_height>0.0 {spec.line_height} else {spec.size+5.0}
+                if spec.baseline!=0.0 {
+                    style.pad=ui.Insets {top:std.f32.max(0.0,spec.baseline*2.0),bottom:std.f32.max(0.0,-spec.baseline*2.0)}
+                }
+                v.text_box("value",value,if spec.center || spec.inline_trailing {.Hug} else {.Fill},.Fixed(line),v.style(style))
+            }
+            if spec.trailing is .Some(mark) { draw_icon(mut v, "end", mark, spec.trailing_size, t.muted, "") }
+        }
+    }
+}
+
+pub fn compact_action(mut v: ui.View<Msg>, key: str, name: str, icon: poraui.theme.IconName, t: poraui.theme.Theme, side: f32, move msg: Msg) {
+    action(mut v, key, name, "", t, ActionStyle {
+        icon: .Some(icon), muted: true, width: side, height: side, inset: 0.0, label: false, center: true
+    }, move msg)
+}
+
+/// Project localized labels onto children of composite controls where PoraUI v0.4.0
+/// still lacks a dedicated name/hint option (single-line input placeholder, number_field steppers).
+// UPSTREAM(bloodheroui/composite-labels): label_control writes the child name into the declaration text storage.
+fn label_control(mut v:ui.View<Msg>,toggle:ui.Id,name:str) {
+    let .Some(node)=v.decl.find(toggle) else {return}
+    let i=node.to_u64()
+    v.decl.text_at[i]=v.decl.bytes.len().to_u32()
+    v.decl.text_len[i]=name.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items,name)
+}
+
+/// The default palette's content fill is one layer above the CSS surface.
+/// Derive neutral tracks from the underlying theme, keeping checked roles,
+/// disabled states, animation and semantics in HeroUI.
+priv fn switch_theme(s: Model, t: poraui.theme.Theme) -> poraui.theme.Theme {
+    let dark = t.is_dark()
+    let paint = css_swatch(t)
+    let track = poraui.core.rgba32(paint.switch_track)
+    let hover = poraui.core.rgba32(paint.switch_track_hover)
+    if s.appearance.preset != protocol.DEFAULT_THEME_ID {
+        // Embedded previews may supply a different, unsaved surface.
+        let base = if t.surface == poraui.core.rgba32(s.appearance_ui.css.view().paint.content_surface_fill) {
+            s.theme.surface
+        } else { t.surface }
+        track = if dark { poraui.core.mix_oklab(base, t.foreground, 0.30) }
+            else { control_tint(base, t.foreground, 0.60) }
+        hover = if dark { poraui.core.with_alpha(track, hover.a) }
+            else { control_tint(base, t.foreground, 0.65) }
+    }
+    poraui.theme.Theme {
+        default: track, border_width: 0.0, muted: poraui.core.rgba32(paint.switch_thumb)
+        default_hover: .Some(hover), ..t
+    }
+}
+
+/// The selected item and the indicator are both inside the same control.
+/// HeroUI owns keyboard traversal, expansion, selection and dismissal.
+pub fn app_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:poraui.PickerState,
+    t:poraui.theme.Theme,spec:poraui.Picker,send:(move poraui.PickerEvent)->Msg) {
+    let m=control_metrics(s,v.width())
+    let font=m.form_select
+    let h=m.trigger_height
+    let offset=m.trigger_glyph_end
+    let ft=field_surface(s,mut v,t,font.size)
+    let theme=poraui.theme.Theme {muted:poraui.core.rgba32(s.appearance_ui.css.view().paint.trigger_glyph),..ft}
+    let base=v.scope_id().child(key)
+    let control=base.child("field").child("control")
+    poraui.select(mut v,key,label,picker,theme,spec,send)
+    control_height_at(mut v,base,h)
+    control_height_at(mut v,control,h)
+    let remaining=std.f32.max(0.0,h-2.0*m.trigger_top-font.line_height)
+    let pad=ui.Insets {left:m.trigger_inset,right:m.trigger_trailing,bottom:remaining}
+    field_material(s,mut v,control.child("action"),theme,poraui.Input {disabled:spec.disabled,invalid:spec.invalid},pad,h)
+    if v.decl.find(control.child("icon")) is .Some(icon) {
+        v.decl.pad[icon.to_u64()]=ui.Insets {right:offset}
+    }
+}
+
+/// Switch uses PoraUI's track_height and min_height while applying Poracode's
+/// CSS 2px thumb inset, shadowless thumb, and compact focus border.
+priv fn app_switch(s: Model, mut v: ui.View<Msg>, key: str, label: str, checked: bool,
+    t: poraui.theme.Theme, spec: poraui.Choice, move change: Msg) {
+    let m=control_metrics(s,v.width())
+    let id=v.scope_id().child(key)
+    let sw=switch_theme(s,t)
+    let dimmed_track=sw.default
+    let dimmed_thumb=sw.muted
+    let theme=sw
+    if spec.disabled {
+        // Precomposite checked/unchecked tracks and thumb in display sRGB so linear-light GPU alpha doesn't wash them out.
+        let base=control_ground(mut v,t.background)
+        let alpha=t.disabled_opacity.to_f64()
+        let opaque_track=css_over(base,if checked {sw.accent} else {sw.default})
+        dimmed_track=control_tint(base,opaque_track,alpha)
+        dimmed_thumb=control_tint(base,css_over(opaque_track,sw.muted),alpha)
+        theme=poraui.theme.Theme {
+            accent:dimmed_track,default:dimmed_track
+            foreground:control_tint(base,css_over(base,sw.foreground),alpha)
+            disabled_opacity:1.0,..sw
+        }
+    }
+    let choice_spec=poraui.Choice {min_height:m.switch_hit_height,track_height:m.switch_height,..spec}
+    poraui.switch(mut v, key, label, checked, theme, choice_spec, move change)
+    let track=id.child("indicator").child("track")
+    let .Some(index)=v.decl.find(track) else {return}
+    let i=index.to_u64()
+    let style=v.decl.styles[v.decl.style[i].to_u64()]
+    style.radius=m.switch_height*0.5
+    style.corners=.Capsule
+    if spec.disabled {
+        let ink=poraui.ink(dimmed_track)
+        style.bg=.Some(ink)
+        style.hover_bg=.Some(ink)
+        style.pressed_bg=.Some(ink)
+        style.opacity=1.0
+        for target in [id,id.child("indicator"),id.child("action")] {
+            if v.decl.find(target) is .Some(node) {
+                let n=node.to_u64()
+                let node_style=v.decl.styles[v.decl.style[n].to_u64()]
+                if node_style.opacity<1.0 {
+                    node_style.opacity=1.0
+                    v.decl.style[n]=v.decl.intern_style(node,node_style)
+                }
+            }
+        }
+    }
+    if spec.compact && !spec.disabled && !spec.invalid && v.decl.find(id.child("action")) is .Some(action) {
+        // The entire track is the compact action. Paint its material on
+        // that action so the thumb stays above pointer and focus feedback.
+        let a=action.to_u64()
+        let hit=v.decl.styles[v.decl.style[a].to_u64()]
+        let track_ink=style.bg??ui.Color.clear()
+        hit.corners=.Capsule
+        hit.radius=m.switch_height*0.5
+        hit.bg=style.bg
+        hit.pressed_bg=style.bg
+        hit.border_w=m.card_border
+        hit.border=.Some(track_ink)
+        hit.pressed_border=.Some(poraui.ink(css_over(t.surface,t.focus)))
+        hit.focus_for=ui.Id.none()
+        v.decl.style[a]=v.decl.intern_style(action,hit)
+        style.bg=.Some(ui.Color.clear())
+        style.focus_for=ui.Id.none()
+    }
+    v.decl.style[i]=v.decl.intern_style(index,style)
+    v.decl.h[i]=.Fixed(m.switch_height)
+    v.decl.w[i]=.Fixed(m.switch_width)
+    control_height_at(mut v,id,m.switch_hit_height)
+    if spec.compact {
+        for target in [id,id.child("indicator")] {
+            if v.decl.find(target) is .Some(at) {v.decl.w[at.to_u64()]=.Fixed(m.switch_width)}
+        }
+    }
+    let .Some(thumb)=v.decl.find(track.child("thumb")) else {return}
+    let ix=thumb.to_u64()
+    let paint=v.decl.styles[v.decl.style[ix].to_u64()]
+    paint.shadow_alpha=0.0
+    paint.shadow_blur=0.0
+    paint.shadow_dy=0.0
+    if spec.disabled {
+        paint.bg=.Some(poraui.ink(dimmed_thumb))
+        paint.opacity=1.0
+    }
+    v.decl.style[ix]=v.decl.intern_style(thumb,paint)
+    let stretch=if spec.disabled || !v.is_hovered(id.child("action")) {0.0} else {m.switch_thumb_inset}
+    let width=m.switch_thumb_width+stretch
+    v.decl.w[ix]=.Fixed(width)
+    v.decl.h[ix]=.Fixed(m.switch_thumb_height)
+    let tail=m.switch_width-width-m.switch_thumb_inset
+    let x=v.spring(key,if checked {tail} else {m.switch_thumb_inset},motion.SWIFT)
+    if v.decl.find(track.child("lead")) is .Some(lead) {v.decl.w[lead.to_u64()]=.Fixed(x)}
+}
+
+/// Checkbox.Content owns the entire label row. Compact icon-only
+/// checkboxes keep their own natural width and their accessible label.
+priv fn app_checkbox(s:Model,mut v:ui.View<Msg>,key:str,label:str,checked:bool,t:poraui.theme.Theme,
+    spec:poraui.Choice,move change:Msg,full_width:bool=false) {
+    let m=control_metrics(s,v.width())
+    let p=s.appearance_ui.css.view().paint
+    let id=v.scope_id().child(key)
+    let fill=poraui.core.rgba32(p.checkbox_fill)
+    let theme=poraui.theme.Theme {
+        field:fill,border:css_over(fill,poraui.core.rgba32(p.checkbox_edge)),border_width:m.checkbox_border,..t
+    }
+    poraui.checkbox(mut v,key,label,checked,theme,spec,move change)
+    control_height_at(mut v,id,m.checkbox_row_height)
+    let indicator=id.child("indicator")
+    if full_width && !spec.compact {
+        for target in [id,indicator] {
+            if v.decl.find(target) is .Some(at) {v.decl.w[at.to_u64()]=.Fill}
+        }
+    }
+    if v.decl.find(indicator.child("track")) is .Some(index) {
+        let i=index.to_u64()
+        let style=v.decl.styles[v.decl.style[i].to_u64()]
+        style.radius=m.checkbox_radius
+        v.decl.style[i]=v.decl.intern_style(index,style)
+        v.decl.w[i]=.Fixed(m.checkbox_side)
+        v.decl.h[i]=.Fixed(m.checkbox_side)
+    }
+    if !spec.compact && v.decl.find(id.child("action")) is .Some(index) {
+        let i=index.to_u64()
+        let style=v.decl.styles[v.decl.style[i].to_u64()]
+        style.pad.left=m.checkbox_side+m.checkbox_gap
+        if !spec.disabled {
+            let base=control_ground(mut v,t.background)
+            style.pressed_bg=.Some(poraui.ink(css_over(base,poraui.core.rgba32(p.row_active))))
+            style.radius=m.field_radius
+        }
+        v.decl.pad[i]=style.pad
+        v.decl.style[i]=v.decl.intern_style(index,style)
+    }
+}
+
+/// Validation for an actively edited field is announced immediately.
+/// A fading label is absent from the first browser accessibility frame.
+priv fn field_alert(mut v:ui.View<Msg>, key:str, text:str, t:poraui.theme.Theme) {
+    if text.is_empty() {return}
+    poraui.text(mut v,key,text,t,poraui.Text {size:t.font_xs,line_height:16.0,color:.Some(t.danger),width:.Fill})
+    v.describe(poraui.INVALID,"")
+}
+
+/// Keep the field's accessible name and its editing route while showing a
+/// separate localized hint in the empty document. A value always wins.
+fn secondary_area(mut v:ui.View<Msg>,key:str,title:str,hint:str,doc:poraui.TextAreaState,
+    height:f32,t:poraui.theme.Theme,send:(move ui.FieldChange)->Msg) {
+    let field=poraui.theme.Theme {fill:t.surface,field_radius:4.0,field_placeholder:t.muted,field_foreground:t.foreground,..t}
+    poraui.text_area_with_hint(mut v,key,title,hint,doc,height,field,poraui.Input {size:.Sm,secondary:true},send)
+}
+
+/// Small text actions in inline forms have 12px horizontal padding.
+/// The hit target grows with the phone layout, including disabled actions.
+fn form_action(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Theme,disabled:bool,move event:Msg) {
+    let touch=compact(s.surface,v.width())
+    let face=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true}
+    let width=std.f32.ceil(advance(s,mut v,label,face)+24.0)
+    let fill=control_tint(t.background,t.foreground,0.12)
+    let theme=poraui.theme.Theme {default:fill,..t}
+    action(mut v,key,label,label,theme,ActionStyle {
+        height:if touch {44.0} else {36.0},width,size:12.0,face:ui.FACE_MEDIUM,center:true,radius:5.0,
+        inset:0.0,active:true,disabled
+    },move event)
+}
+
+fn form_primary_action(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Theme,disabled:bool,move event:Msg) {
+    app_button(s,mut v,key,label,t,poraui.Button {size:.Sm,variant:.Primary,disabled},move event)
+}
+
+/// Keep the action and trailing hint in one accessibility target. A
+/// column of checked options can reserve the same inset on every row.
+fn hinted_action(mut v:ui.View<Msg>,key:str,name:str,t:poraui.theme.Theme,label:str,hint:str,
+    style:ActionStyle,check:bool,move event:Msg) {
+    v.stack(key,ui.Box {h:.Fixed(style.height)}) {mut v=>
+        action(mut v,"item",name,label,t,style,move event)
+        if !hint.is_empty() {
+            let end=style.inset+(if check || style.trailing.is_some() {20.0f32} else {0.0f32})
+            v.row("extra",ui.Box {h:.Fill,align:.Center,justify:.End,pad:ui.Insets {right:end}}) {mut v=>
+                v.decorative()
+                poraui.text(mut v,"hint",hint,t,poraui.Text {muted:true,size:12.0})
+            }
+        }
+    }
+}
+
+/// HeroUI wraps the editable node in a stack. Route Enter to the
+/// focused edit leaf, leaving the dialog's other actions independent.
+// UPSTREAM(blood/focus-key-owner): input_enter routes Enter to the named edit owner.
+fn input_enter(mut v:ui.View<Msg>,key:str,move event:Msg) {
+    input_key(mut v,key,.Enter,move event)
+}
+
+fn input_key(mut v:ui.View<Msg>,key:str,code:ui.KeyIn,move event:Msg) {
+    owner_key(mut v,v.scope_id().child(key).child("edit"),code,ui.Mods {},move event)
+}
+
+fn owner_key(mut v:ui.View<Msg>,owner:ui.Id,code:ui.KeyIn,mods:ui.Mods,move event:Msg) {
+    if v.decl.find(owner).is_none() {return}
+    let i=v.decl.keys.len()
+    v.on_key(code,mods,move event)
+    if i<v.decl.keys.len() {
+        v.decl.keys[i].owner=owner
+        v.decl.keys[i].scope=owner
+    }
+}

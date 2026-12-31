@@ -1,0 +1,63 @@
+/// Live wiring of `state.WorkflowWatch` and `state.WorkflowRuns` behind boxed
+/// `WorkflowTabs.watch`. Keeps idle deadline & frame allocation cost at zero.
+namespace ui_app
+
+pub struct WorkflowWatchUi {
+    pub live: state.WorkflowWatch = state.WorkflowWatch.new()
+    pub runs: state.WorkflowRuns = state.WorkflowRuns.new()
+    pub active_sub: Option<u64> = .None
+}
+
+pub fn workflow_watch_ui_new() -> WorkflowWatchUi { WorkflowWatchUi {} }
+
+pub fn Model.workflow_watch_deadline(s: Model) -> u64 {
+    let w = s.phases.watch.view()
+    let a = w.live.deadline()
+    let b = w.runs.deadline()
+    if a == 0 { b } else if b == 0 || a < b { a } else { b }
+}
+
+pub fn Model.workflow_watch_update(mut s: Model) {
+    let due = s.workflow_watch_deadline()
+    let has_sub = s.phases.watch.view().active_sub.is_some()
+    if due == 0 && !has_sub && !s.workflow.open { return }
+    let w = s.phases.watch.view_of_mut()
+    w[0].live.update(mut s.connection)
+    w[0].live.tick(mut s.connection)
+    w[0].runs.update(mut s.connection)
+    w[0].runs.tick(mut s.connection)
+}
+
+pub fn Model.workflow_watch_register(mut s: Model, thread: str, item: str, manifest: str,
+    location: str, transcript: Option<str>) -> bool {
+    let w = s.phases.watch.view_of_mut()
+    w[0].live.register(mut s.connection, state.WorkflowWatchInput {
+        thread: thread.clone(), item: item.clone(), manifest: manifest.clone()
+        location: location.clone(), transcript: transcript.clone()
+    })
+}
+
+pub fn Model.workflow_watch_subscribe(mut s: Model, item: str, manifest: str,
+    location: str, transcript: Option<str>, include_chats: bool) -> Option<u64> {
+    let w = s.phases.watch.view_of_mut()
+    let sub = w[0].runs.subscribe(mut s.connection, item, manifest, location, transcript, include_chats)
+    if sub.is_some() { w[0].active_sub = sub }
+    sub
+}
+
+pub fn Model.workflow_watch_release(mut s: Model, sub_id: u64) {
+    let w = s.phases.watch.view_of_mut()
+    w[0].runs.release(mut s.connection, sub_id)
+    if w[0].active_sub == .Some(sub_id) { w[0].active_sub = .None }
+}
+
+pub fn Model.workflow_watch_clear(mut s: Model) {
+    let w = s.phases.watch.view_of_mut()
+    w[0].live.clear(mut s.connection)
+    w[0].runs.clear(mut s.connection)
+    w[0].active_sub = .None
+}
+
+pub fn Model.workflow_is_thread_live(s: Model, thread: str) -> bool {
+    s.phases.watch.view().live.is_live(thread)
+}

@@ -1,0 +1,581 @@
+namespace state
+
+priv const MBRT_GRANT: str = "5704a46b-a965-44fe-983e-e00a0d2288b0"
+
+priv fn mbrt_connection(desktop_id: str, scopes: u64) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let rules = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    if !c.install_contract(rules) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "source-host"
+    c.nonce = "device"
+    c.endpoint = "http://source.test"
+    c.grant.access = "token-a"
+    c.scopes = scopes
+    c.descriptor = .Some(protocol.Environment {
+        id: desktop_id.clone(), label: "Source", mode: "standalone", version: "1",
+        platform: "darwin", scopes: [], terminal_input: false, terminal_sync: 0,
+        tool_presentation: ""
+    })
+    move c
+}
+
+priv fn mbrt_reference(source_host: str, source_thread: str) -> Option<str> {
+    protocol.mention_bridge_reference_encode_portable(protocol.MentionBridgeThreadReference {
+        source_host_id: source_host.clone(), source_thread_id: source_thread.clone(),
+        grant_id: MBRT_GRANT.clone()
+    })
+}
+
+priv fn mbrt_source(host_id: str, connected: bool, current: bool, supports: bool) -> MentionBridgeReadSource {
+    MentionBridgeReadSource {
+        host_id: host_id.clone(), connected, current, supports_conversation: supports
+    }
+}
+
+priv fn mbrt_registry(reference: str, source: MentionBridgeReadSource) -> MentionBridgeReadRegistry {
+    let registry = mention_bridge_read_registry_new()
+    mention_bridge_read_remember(mut registry, reference, "target", source)
+    move registry
+}
+
+priv fn mbrt_item(id: str, kind: str, text: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"type\":${std.json.encode(kind)},\"state\":\"completed\",\"streams\":{},\"payload\":{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]}}"
+}
+
+priv fn mbrt_page(items: Vec<str>, cursor: str) -> str {
+    let list = std.text.join(items, ",")
+    "{\"reads\":\"bounded-v1\",\"items\":[$list],\"nextCursor\":$cursor}"
+}
+
+priv fn mbrt_read_request(thread_id: str, limit: u64, has_limit: bool,
+    has_before: bool, before: u64) -> MentionBridgeReadRequest {
+    MentionBridgeReadRequest {
+        version: 1, thread_id: thread_id.clone(), receiving_thread_id: "target",
+        has_limit, limit, has_before, before, has_max_chars: false, max_chars: 0
+    }
+}
+
+test "refuses an unregistered receiving thread even for an otherwise valid reference" {
+    let .Some(reference) = mbrt_reference("owner", "source") else { assert false; return }
+    let registry = mention_bridge_read_registry_new()
+    let connection = provide { std.sys.Host } {
+        mbrt_connection("owner", protocol.scope_bit("session:read"))?
+    }
+    let op = MentionBridgeReadOp {}
+    let request = MentionBridgeReadRequest {
+        version: 1, thread_id: reference.clone(), receiving_thread_id: "other"
+    }
+    assert !mention_bridge_read_begin_registered(mut op, mut connection, registry, request)
+    assert op.done && !op.ok && op.code == "unavailable"
+    assert op.error.message == MENTION_BRIDGE_READ_MSG_UNAVAILABLE
+    assert connection.take().is_none() && connection.receipts_idle()
+}
+
+test "uses one fenced source page per call, preserving order and independent cursors" {
+    let .Some(reference) = mbrt_reference("owner", "source") else { assert false; return }
+    let registry = mbrt_registry(reference, mbrt_source("source", true, true, true))
+    let connection = provide { std.sys.Host } {
+        mbrt_connection("owner", protocol.scope_bit("session:read"))?
+    }
+    let first = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut first, mut connection, registry.clone(),
+        mbrt_read_request(reference, 2, true, false, 0))
+    let .Some(req1) = connection.take() else { assert false; return }
+    assert req1.operation == MENTION_BRIDGE_READ_ROUTE && req1.method == "GET"
+    assert req1.path == "/api/threads/source/history/conversation?reads=bounded-v1&limit=2&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert !req1.path.contains("notices")
+    let items1: Vec<str> = []
+    items1.push(mbrt_item("5", "user_message", "next"))
+    items1.push(mbrt_item("7", "assistant_message", "latest"))
+    let _ = connection.accept(req1, 200, mbrt_page(items1, "5"), "")
+    assert mention_bridge_read_poll_registered(mut first, mut connection, registry.clone())
+    assert first.ok && first.result.message_count == 2 && first.result.has_next_cursor
+    assert first.result.next_cursor == 5 && first.result.thread_id == reference
+    assert first.result.items.len() == 2 && first.result.items[0].item_id == "5" &&
+        first.result.items[0].text == "next" && first.result.items[1].item_id == "7" &&
+        first.result.items[1].text == "latest"
+    assert connection.receipts_idle() && connection.retained == 0
+
+    let older = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut older, mut connection, registry.clone(),
+        mbrt_read_request(reference, 2, true, true, 5))
+    let .Some(req2) = connection.take() else { assert false; return }
+    assert req2.path == "/api/threads/source/history/conversation?reads=bounded-v1&limit=2&beforePosition=5&maxBytes=33554432&maxDecodeBytes=67108864"
+    let items2: Vec<str> = []
+    items2.push(mbrt_item("1", "user_message", "first"))
+    items2.push(mbrt_item("3", "assistant_message", "answer"))
+    let _ = connection.accept(req2, 200, mbrt_page(items2, "null"), "")
+    assert mention_bridge_read_poll_registered(mut older, mut connection, registry.clone())
+    assert older.ok && older.result.items.len() == 2 && !older.result.has_next_cursor
+    assert older.result.items[0].item_id == "1" && older.result.items[1].item_id == "3"
+
+    let updated = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut updated, mut connection, registry.clone(),
+        mbrt_read_request(reference, 1, true, false, 0))
+    let .Some(req3) = connection.take() else { assert false; return }
+    assert req3.path.contains("limit=1&") && !req3.path.contains("beforePosition")
+    let items3: Vec<str> = []
+    items3.push(mbrt_item("8", "user_message", "added after send"))
+    let _ = connection.accept(req3, 200, mbrt_page(items3, "null"), "")
+    assert mention_bridge_read_poll_registered(mut updated, mut connection, registry)
+    assert updated.ok && updated.result.message_count == 1
+    assert updated.result.items[0].item_id == "8" &&
+        updated.result.items[0].text == "added after send"
+    assert connection.receipts_idle() && connection.retained == 0
+}
+
+test "refuses a connection to a different source host before reading" {
+    let .Some(reference) = mbrt_reference("owner", "source") else { assert false; return }
+    let registry = mbrt_registry(reference, mbrt_source("source", true, true, true))
+    let connection = provide { std.sys.Host } {
+        mbrt_connection("other-host", protocol.scope_bit("session:read"))?
+    }
+    let op = MentionBridgeReadOp {}
+    let request = MentionBridgeReadRequest {
+        version: 1, thread_id: reference.clone(), receiving_thread_id: "target"
+    }
+    assert !mention_bridge_read_begin_registered(mut op, mut connection, registry, request)
+    assert op.done && op.code == protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY
+    assert op.error.status == 409 &&
+        op.error.message == protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_MISMATCH
+    assert connection.take().is_none() && connection.receipts_idle()
+}
+
+test "rechecks the host identity if the registered source supplies a new client" {
+    let .Some(reference) = mbrt_reference("owner", "source") else { assert false; return }
+    let registry = mbrt_registry(reference, mbrt_source("source", true, true, true))
+    let first = provide { std.sys.Host } {
+        mbrt_connection("owner", protocol.scope_bit("session:read"))?
+    }
+    let op1 = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut op1, mut first, registry.clone(),
+        mbrt_read_request(reference, 0, false, false, 0))
+    let .Some(req1) = first.take() else { assert false; return }
+    let empty: Vec<str> = []
+    let _ = first.accept(req1, 200, mbrt_page(empty, "null"), "")
+    assert mention_bridge_read_poll_registered(mut op1, mut first, registry.clone())
+    assert op1.ok && op1.result.message_count == 0
+
+    let replacement = provide { std.sys.Host } {
+        mbrt_connection("other-host", protocol.scope_bit("session:read"))?
+    }
+    let op2 = MentionBridgeReadOp {}
+    assert !mention_bridge_read_begin_registered(mut op2, mut replacement, registry,
+        mbrt_read_request(reference, 0, false, false, 0))
+    assert op2.done && op2.code == protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY
+    assert replacement.take().is_none() && replacement.receipts_idle()
+}
+
+test "omits the cursor when the conversation route proves there is no older message" {
+    let .Some(reference) = mbrt_reference("owner", "source") else { assert false; return }
+    let registry = mbrt_registry(reference, mbrt_source("source", true, true, true))
+    let connection = provide { std.sys.Host } {
+        mbrt_connection("owner", protocol.scope_bit("session:read"))?
+    }
+    let op = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut op, mut connection, registry.clone(),
+        mbrt_read_request(reference, 1, true, false, 0))
+    let .Some(req) = connection.take() else { assert false; return }
+    let items: Vec<str> = []
+    items.push(mbrt_item("5", "user_message", "latest"))
+    let _ = connection.accept(req, 200, mbrt_page(items, "null"), "")
+    assert mention_bridge_read_poll_registered(mut op, mut connection, registry)
+    assert op.ok && !op.result.has_next_cursor && op.result.items.len() == 1
+    assert op.result.items[0].item_id == "5" && op.result.message_count == 1
+    assert connection.receipts_idle() && connection.retained == 0
+}
+
+test "propagates a conversation page refused by the bounded client" {
+    let .Some(reference) = mbrt_reference("owner", "source") else { assert false; return }
+    let registry = mbrt_registry(reference, mbrt_source("source", true, true, true))
+    let connection = provide { std.sys.Host } {
+        mbrt_connection("owner", protocol.scope_bit("session:read"))?
+    }
+    let op = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut op, mut connection, registry.clone(),
+        mbrt_read_request(reference, 1, true, false, 0))
+    let .Some(req) = connection.take() else { assert false; return }
+    let _ = connection.accept(req, 500,
+        "{\"error\":{\"code\":\"bounded_read_protocol_error\",\"message\":\"invalid page\"}}", "")
+    assert mention_bridge_read_poll_registered(mut op, mut connection, registry.clone())
+    assert op.done && !op.ok && op.code == "500" && op.result.items.is_empty()
+
+    // A 200 page whose shape violates the bounded client parser is refused too.
+    let op2 = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut op2, mut connection, registry.clone(),
+        mbrt_read_request(reference, 2, true, false, 0))
+    let .Some(req2) = connection.take() else { assert false; return }
+    let bad: Vec<str> = []
+    bad.push(mbrt_item("x", "tool_call", "not a message"))
+    let _ = connection.accept(req2, 200, mbrt_page(bad, "null"), "")
+    assert mention_bridge_read_poll_registered(mut op2, mut connection, registry)
+    assert !op2.ok && op2.code == "500" && op2.error.code == protocol.MENTION_BRIDGE_ERROR_BOUNDED
+}
+
+test "refuses malformed, unpaired, disconnected, and legacy hosts" {
+    let malformed = MentionBridgeReadOp {}
+    let conn_a = provide { std.sys.Host } {
+        mbrt_connection("owner", protocol.scope_bit("session:read"))?
+    }
+    let registry_a = mention_bridge_read_registry_new()
+    let bad_request = MentionBridgeReadRequest {
+        version: 1, thread_id: "remote::thread:x", receiving_thread_id: "target"
+    }
+    assert !mention_bridge_read_begin_registered(mut malformed, mut conn_a, registry_a, bad_request)
+    assert malformed.code == "unavailable" && malformed.error.message == MENTION_BRIDGE_READ_MSG_INVALID
+    assert conn_a.take().is_none()
+
+    let .Some(reference) = mbrt_reference("owner", "source") else { assert false; return }
+    let registry = mbrt_registry(reference, mbrt_source("source", false, false, true))
+    let conn_b = provide { std.sys.Host } {
+        mbrt_connection("owner", protocol.scope_bit("session:read"))?
+    }
+    let unpaired = MentionBridgeReadOp {}
+    assert !mention_bridge_read_begin_registered(mut unpaired, mut conn_b, registry.clone(),
+        mbrt_read_request(reference, 0, false, false, 0))
+    assert unpaired.error.message == MENTION_BRIDGE_READ_MSG_NOT_CONNECTED && conn_b.take().is_none()
+    mention_bridge_read_set_connection(mut registry, "target", reference, true, false)
+    let current_false = MentionBridgeReadOp {}
+    assert !mention_bridge_read_begin_registered(mut current_false, mut conn_b, registry.clone(),
+        mbrt_read_request(reference, 0, false, false, 0))
+    assert current_false.error.message == MENTION_BRIDGE_READ_MSG_NOT_CONNECTED
+
+    mention_bridge_read_set_connection(mut registry, "target", reference, true, true)
+    let legacy = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut legacy, mut conn_b, registry.clone(),
+        mbrt_read_request(reference, 0, false, false, 0))
+    let .Some(legacy_req) = conn_b.take() else { assert false; return }
+    let _ = conn_b.accept(legacy_req, 501,
+        "{\"error\":{\"code\":\"thread_conversation_reads_unsupported\",\"message\":\"unsupported\"}}", "")
+    assert mention_bridge_read_poll_registered(mut legacy, mut conn_b, registry.clone())
+    assert !legacy.ok && legacy.code == "unavailable" &&
+        legacy.error.message == MENTION_BRIDGE_READ_MSG_TOO_OLD
+
+    let unsupported_registry = mbrt_registry(reference,
+        mbrt_source("source", true, true, false))
+    let unsupported = MentionBridgeReadOp {}
+    assert !mention_bridge_read_begin_registered(mut unsupported, mut conn_b,
+        unsupported_registry, mbrt_read_request(reference, 0, false, false, 0))
+    assert unsupported.error.message == MENTION_BRIDGE_READ_MSG_TOO_OLD
+    assert conn_b.take().is_none()
+}
+
+test "reports source HTTP %s without leaking transport details" {
+    let .Some(reference) = mbrt_reference("owner", "source") else { assert false; return }
+    let statuses: Vec<u64> = []
+    statuses.push(401u64)
+    statuses.push(403u64)
+    statuses.push(404u64)
+    statuses.push(409u64)
+    let phrases: Vec<str> = []
+    phrases.push("refused access")
+    phrases.push("refused access")
+    phrases.push("no longer exists")
+    phrases.push("could not provide complete")
+    let codes: Vec<str> = []
+    codes.push("401")
+    codes.push("403")
+    codes.push("404")
+    codes.push("409")
+    for i in 0..statuses.len() {
+        let registry = mbrt_registry(reference, mbrt_source("source", true, true, true))
+        let connection = provide { std.sys.Host } {
+            mbrt_connection("owner", protocol.scope_bit("session:read"))?
+        }
+        let op = MentionBridgeReadOp {}
+        assert mention_bridge_read_begin_registered(mut op, mut connection, registry.clone(),
+            mbrt_read_request(reference, 0, false, false, 0))
+        let .Some(req) = connection.take() else { assert false; return }
+        let _ = connection.accept(req, statuses[i],
+            "{\"error\":{\"code\":\"missing_scope\",\"message\":\"token=private\"}}", "")
+        assert mention_bridge_read_poll_registered(mut op, mut connection, registry)
+        assert !op.ok && op.code == codes[i]
+        assert op.error.status == statuses[i]
+        assert op.error.message.contains(phrases[i])
+        assert !op.error.message.contains("private")
+    }
+}
+
+test "propagates a refused cursor and detects a host that disconnects during a read" {
+    let .Some(reference) = mbrt_reference("owner", "source") else { assert false; return }
+    let registry = mbrt_registry(reference, mbrt_source("source", true, true, true))
+    let connection = provide { std.sys.Host } {
+        mbrt_connection("owner", protocol.scope_bit("session:read"))?
+    }
+    let refused = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut refused, mut connection, registry.clone(),
+        mbrt_read_request(reference, 0, false, true, 5))
+    let .Some(req1) = connection.take() else { assert false; return }
+    assert req1.path.contains("beforePosition=5")
+    let _ = connection.accept(req1, 500,
+        "{\"error\":{\"code\":\"bounded_read_protocol_error\",\"message\":\"invalid cursor\"}}", "")
+    assert mention_bridge_read_poll_registered(mut refused, mut connection, registry.clone())
+    assert !refused.ok && refused.code == "500"
+
+    let disconnected = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut disconnected, mut connection, registry.clone(),
+        mbrt_read_request(reference, 0, false, false, 0))
+    let .Some(req2) = connection.take() else { assert false; return }
+    let items: Vec<str> = []
+    items.push(mbrt_item("1", "user_message", "late page"))
+    let _ = connection.accept(req2, 200, mbrt_page(items, "null"), "")
+    mention_bridge_read_set_connection(mut registry, "target", reference, true, false)
+    assert mention_bridge_read_poll_registered(mut disconnected, mut connection, registry)
+    assert !disconnected.ok && disconnected.code == "unavailable" &&
+        disconnected.error.message == MENTION_BRIDGE_READ_MSG_DISCONNECTED
+    assert disconnected.result.items.is_empty()
+    assert connection.receipts_idle() && connection.retained == 0
+}
+
+test "aborts the source HTTP read when the relay is cancelled" {
+    let .Some(reference) = mbrt_reference("owner", "source") else { assert false; return }
+    let registry = mbrt_registry(reference, mbrt_source("source", true, true, true))
+    let connection = provide { std.sys.Host } {
+        mbrt_connection("owner", protocol.scope_bit("session:read"))?
+    }
+    let op = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut op, mut connection, registry.clone(),
+        mbrt_read_request(reference, 0, false, false, 0))
+    let queued_owner = op.owner_token
+    assert op.owner_active && queued_owner != 0
+    assert mention_bridge_read_take_owner_effect(mut op) is .None
+    mention_bridge_read_cancel(mut op, mut connection)
+    assert op.done && op.code == "cancelled" &&
+        op.error.message == MENTION_BRIDGE_READ_MSG_CANCELLED
+    assert !op.owner_active
+    let queued_effect = mention_bridge_read_take_owner_effect(mut op)
+    assert queued_effect is .Some(_)
+    let .Some(queued_abort) = queued_effect else { assert false; return }
+    assert queued_abort.kind == .AbortTransport && queued_abort.owner_token == queued_owner &&
+        queued_abort.reason == MENTION_BRIDGE_READ_ABORT_CANCELLED &&
+        queued_abort.nonce == "device" && queued_abort.host == "source-host" &&
+        queued_abort.endpoint == "http://source.test" && queued_abort.epoch == 1
+    assert mention_bridge_read_take_owner_effect(mut op) is .None
+    assert connection.take().is_none() && connection.receipts_idle()
+
+    // Cancelling after dispatch releases the receipt, emits one abort effect
+    // and discards the late reply without retaining its body.
+    let active = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut active, mut connection, registry.clone(),
+        mbrt_read_request(reference, 0, false, false, 0))
+    let active_owner = active.owner_token
+    let .Some(req) = connection.take() else { assert false; return }
+    mention_bridge_read_cancel(mut active, mut connection)
+    let active_effect = mention_bridge_read_take_owner_effect(mut active)
+    assert active_effect is .Some(_)
+    let .Some(active_abort) = active_effect else { assert false; return }
+    assert active_abort.owner_token == active_owner &&
+        active_abort.reason == MENTION_BRIDGE_READ_ABORT_CANCELLED
+    let items: Vec<str> = []
+    items.push(mbrt_item("1", "user_message", "too late"))
+    let _ = connection.accept(req, 200, mbrt_page(items, "null"), "")
+    assert active.code == "cancelled" && !active.ok && active.result.items.is_empty()
+    assert connection.receipts_idle() && connection.retained == 0
+    assert mention_bridge_read_take_owner_effect(mut active) is .None
+
+    // A timed-out read maps to timeout and emits its own single abort effect.
+    let timeout_op = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut timeout_op, mut connection, registry.clone(),
+        mbrt_read_request(reference, 0, false, false, 0))
+    let timeout_owner = timeout_op.owner_token
+    mention_bridge_read_timeout(mut timeout_op, mut connection)
+    assert timeout_op.code == "timeout" && timeout_op.error.message == MENTION_BRIDGE_READ_MSG_TIMEOUT
+    let timeout_effect = mention_bridge_read_take_owner_effect(mut timeout_op)
+    assert timeout_effect is .Some(_)
+    let .Some(timeout_abort) = timeout_effect else { assert false; return }
+    assert timeout_abort.owner_token == timeout_owner &&
+        timeout_abort.reason == MENTION_BRIDGE_READ_ABORT_TIMEOUT
+    assert mention_bridge_read_take_owner_effect(mut timeout_op) is .None
+    assert connection.receipts_idle()
+
+    // A replaced generation maps to disconnect and emits one replaced effect.
+    let replaced = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut replaced, mut connection, registry.clone(),
+        mbrt_read_request(reference, 0, false, false, 0))
+    let replaced_owner = replaced.owner_token
+    let .Some(req3) = connection.take() else { assert false; return }
+    mention_bridge_read_replace(mut replaced, mut connection)
+    assert replaced.code == "unavailable" &&
+        replaced.error.message == MENTION_BRIDGE_READ_MSG_DISCONNECTED
+    let replaced_effect = mention_bridge_read_take_owner_effect(mut replaced)
+    assert replaced_effect is .Some(_)
+    let .Some(replaced_abort) = replaced_effect else { assert false; return }
+    assert replaced_abort.owner_token == replaced_owner &&
+        replaced_abort.reason == MENTION_BRIDGE_READ_ABORT_REPLACED
+    assert mention_bridge_read_take_owner_effect(mut replaced) is .None
+    let _ = connection.accept(req3, 200, mbrt_page(items, "null"), "")
+    assert connection.receipts_idle() && connection.retained == 0
+}
+
+test "mention bridge read: owner abort effect is one-shot across reentrant callbacks and late replies" {
+    let .Some(reference) = mbrt_reference("owner", "source") else { assert false; return }
+    let registry = mbrt_registry(reference, mbrt_source("source", true, true, true))
+    let connection = provide { std.sys.Host } {
+        mbrt_connection("owner", protocol.scope_bit("session:read"))?
+    }
+    let request = mbrt_read_request(reference, 0, false, false, 0)
+    let first = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut first, mut connection, registry.clone(),
+        request.clone())
+    let owner_a = first.owner_token
+    assert first.owner_active && owner_a != 0
+    let .Some(req_a) = connection.take() else { assert false; return }
+    mention_bridge_read_cancel(mut first, mut connection)
+    let first_effect = mention_bridge_read_take_owner_effect(mut first)
+    assert first_effect is .Some(_)
+    let .Some(abort_a) = first_effect else { assert false; return }
+    assert abort_a.owner_token == owner_a && abort_a.kind == .AbortTransport &&
+        abort_a.reason == MENTION_BRIDGE_READ_ABORT_CANCELLED
+
+    // A synchronous abort callback that reenters poll/timeout/replace/cancel
+    // must observe a settled operation and can never emit a second abort.
+    assert !mention_bridge_read_poll(mut first, mut connection, true, true)
+    mention_bridge_read_timeout(mut first, mut connection)
+    mention_bridge_read_replace(mut first, mut connection)
+    mention_bridge_read_cancel(mut first, mut connection)
+    assert first.code == "cancelled" && first.done && !first.owner_active
+    assert mention_bridge_read_take_owner_effect(mut first) is .None
+    assert !mention_bridge_read_poll(mut first, mut connection, true, true)
+
+    // Start a second read while the aborted request's late reply is still in
+    // flight. The late reply must not satisfy the new owner or settle either op.
+    let second = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut second, mut connection, registry.clone(),
+        request.clone())
+    assert second.owner_active && second.owner_token != 0 && second.owner_token != owner_a
+    let items: Vec<str> = []
+    items.push(mbrt_item("1", "user_message", "late from aborted request"))
+    let _ = connection.accept(req_a, 200, mbrt_page(items, "null"), "")
+    assert !mention_bridge_read_poll(mut first, mut connection, true, true)
+    assert !mention_bridge_read_poll(mut second, mut connection, true, true)
+    assert !second.done && second.result.items.is_empty()
+    let .Some(req_b) = connection.take() else { assert false; return }
+    assert req_b.operation == MENTION_BRIDGE_READ_ROUTE
+    let second_items: Vec<str> = []
+    second_items.push(mbrt_item("2", "assistant_message", "second owner page"))
+    let _ = connection.accept(req_b, 200, mbrt_page(second_items, "null"), "")
+    assert mention_bridge_read_poll(mut second, mut connection, true, true)
+    assert second.ok && second.result.message_count == 1 && !second.owner_active
+    assert mention_bridge_read_take_owner_effect(mut second) is .None
+    assert connection.receipts_idle() && connection.retained == 0
+
+    // Normal completion consumed the owner: later cancellation is a no-op and
+    // emits no abort effect.
+    mention_bridge_read_cancel(mut second, mut connection)
+    assert second.ok && mention_bridge_read_take_owner_effect(mut second) is .None
+
+    // A stale connection generation emits one stale abort effect and fences
+    // any late reply from the old owner.
+    let stale = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut stale, mut connection, registry.clone(),
+        request.clone())
+    let stale_owner = stale.owner_token
+    let .Some(req_stale) = connection.take() else { assert false; return }
+    connection.endpoint = "http://moved.test"
+    assert mention_bridge_read_poll(mut stale, mut connection, true, true)
+    assert stale.done && !stale.ok && stale.code == "unavailable" &&
+        stale.error.message == MENTION_BRIDGE_READ_MSG_DISCONNECTED
+    let stale_effect = mention_bridge_read_take_owner_effect(mut stale)
+    assert stale_effect is .Some(_)
+    let .Some(stale_abort) = stale_effect else { assert false; return }
+    assert stale_abort.owner_token == stale_owner &&
+        stale_abort.reason == MENTION_BRIDGE_READ_ABORT_STALE &&
+        stale_abort.endpoint == "http://source.test"
+    assert mention_bridge_read_take_owner_effect(mut stale) is .None
+    assert !mention_bridge_read_poll(mut stale, mut connection, true, true)
+    let _ = connection.accept(req_stale, 200, mbrt_page(second_items, "null"), "")
+    assert stale.result.items.is_empty()
+    // The stale owner's discarded receipt is dropped when the late reply
+    // arrives; retained body bytes are released, not accepted.
+    assert connection.receipt(stale_owner) is .None
+    assert connection.receipts_idle() && connection.retained == 0
+}
+
+test "mention bridge read: missing scope, bearer rotation, identity recheck, projection limits and registry bounds" {
+    let .Some(reference) = mbrt_reference("owner", "source") else { assert false; return }
+    let registry = mbrt_registry(reference, mbrt_source("source", true, true, true))
+    let no_scope = provide { std.sys.Host } {
+        mbrt_connection("owner", protocol.scope_bit("terminal:read"))?
+    }
+    let denied = MentionBridgeReadOp {}
+    assert !mention_bridge_read_begin_registered(mut denied, mut no_scope, registry.clone(),
+        mbrt_read_request(reference, 0, false, false, 0))
+    assert denied.code == "403" && denied.error.message == MENTION_BRIDGE_READ_MSG_REFUSED
+    assert no_scope.take().is_none() && no_scope.receipts_idle()
+
+    // Bearer rotation keeps the stable receipt token and rotates once.
+    let rotated = provide { std.sys.Host } {
+        mbrt_connection("owner", protocol.scope_bit("session:read"))?
+    }
+    rotated.grant.refresh = "refresh-a"
+    let op = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut op, mut rotated, registry.clone(),
+        mbrt_read_request(reference, 0, false, false, 0))
+    let .Some(first) = rotated.take() else { assert false; return }
+    let _ = rotated.accept(first, 401,
+        "{\"error\":{\"code\":\"unauthorized\",\"message\":\"expired\"}}", "")
+    let .Some(rotate) = rotated.take() else { assert false; return }
+    assert rotate.operation == "token-exchange"
+    let _ = rotated.accept(rotate, 200,
+        "{\"tokenType\":\"Bearer\",\"accessToken\":\"token-b\",\"expiresAt\":\"2099-01-01T00:00:00.000Z\",\"refreshToken\":\"refresh-b\",\"scopes\":[\"session:read\"]}", "")
+    let .Some(retry) = rotated.take() else { assert false; return }
+    assert retry.operation == MENTION_BRIDGE_READ_ROUTE && retry.bearer == "token-b"
+    let items: Vec<str> = []
+    items.push(mbrt_item("1", "user_message", "after rotation"))
+    let _ = rotated.accept(retry, 200, mbrt_page(items, "null"), "")
+    assert mention_bridge_read_poll_registered(mut op, mut rotated, registry.clone())
+    assert op.ok && op.result.message_count == 1 && rotated.receipts_idle()
+
+    // A descriptor replaced during the read fails closed after receipt.
+    let changed = provide { std.sys.Host } {
+        mbrt_connection("owner", protocol.scope_bit("session:read"))?
+    }
+    let changed_op = MentionBridgeReadOp {}
+    assert mention_bridge_read_begin_registered(mut changed_op, mut changed, registry.clone(),
+        mbrt_read_request(reference, 0, false, false, 0))
+    let .Some(req) = changed.take() else { assert false; return }
+    changed.descriptor = .Some(protocol.Environment {
+        id: "other-host", label: "Source", mode: "standalone", version: "1",
+        platform: "darwin", scopes: [], terminal_input: false, terminal_sync: 0,
+        tool_presentation: ""
+    })
+    let _ = changed.accept(req, 200, mbrt_page(items, "null"), "")
+    assert mention_bridge_read_poll_registered(mut changed_op, mut changed, registry.clone())
+    assert !changed_op.ok && changed_op.code == protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY
+
+    // Truncation follows the request maxChars budget and marks the projection.
+    let long_text = std.text.repeat("y", 620)
+    let long_items: Vec<str> = []
+    long_items.push(mbrt_item("1", "user_message", long_text))
+    let capped = provide { std.sys.Host } {
+        mbrt_connection("owner", protocol.scope_bit("session:read"))?
+    }
+    let capped_op = MentionBridgeReadOp {}
+    let capped_request = MentionBridgeReadRequest {
+        version: 1, thread_id: reference.clone(), receiving_thread_id: "target",
+        has_limit: true, limit: 5, has_max_chars: true, max_chars: 500
+    }
+    assert mention_bridge_read_begin_registered(mut capped_op, mut capped, registry.clone(), capped_request)
+    let .Some(capped_req) = capped.take() else { assert false; return }
+    let _ = capped.accept(capped_req, 200, mbrt_page(long_items, "null"), "")
+    assert mention_bridge_read_poll_registered(mut capped_op, mut capped, registry)
+    assert capped_op.ok && capped_op.result.items[0].truncated &&
+        capped_op.result.items[0].text.ends_with("…")
+    assert protocol.utf16_len(capped_op.result.items[0].text) == 501
+
+    // The managed source registry keeps its 4096-entry insertion bound.
+    let bound_registry = mention_bridge_read_registry_new()
+    for i in 0..4100u64 {
+        let key = "ref-$i"
+        mention_bridge_read_remember(mut bound_registry, key, "target",
+            mbrt_source("source", true, true, true))
+    }
+    assert bound_registry.entries.len() == 4096
+    assert mention_bridge_read_lookup(bound_registry, "target", "ref-0").is_none()
+    assert mention_bridge_read_lookup(bound_registry, "target", "ref-4") is .Some(_)
+    assert mention_bridge_read_forget(mut bound_registry, "target", "ref-4")
+    assert mention_bridge_read_lookup(bound_registry, "target", "ref-4").is_none()
+}

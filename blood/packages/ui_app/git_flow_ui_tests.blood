@@ -1,0 +1,31 @@
+namespace ui_app
+
+test "git_flow live UI wires step projection, commit/sync controls, cache persist, refresh and remote reconcile" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let project_id = model.connection.workspace.projects[0].id.clone()
+    let location = model.connection.workspace.projects[0].location.clone()
+    model.git.visible = true
+    model.git.repo.project = move project_id
+    model.git.repo.location = move location
+    model.git.repo.snapshot.status.repo = true
+    model.git.repo.snapshot.status.branch = "feat/git-flow"
+    model.git.repo.snapshot.status.has_remote = true
+    model.git.repo.snapshot.status.tracking = "origin/feat/git-flow"
+    model.git.repo.snapshot.status.ahead = 2
+    model.git.repo.snapshot.status.behind = 0
+    model.git_flow_update()
+    assert model.git.flow.view().last_step == .Some(.PushPr)
+    assert !model.git.flow.view().last_sync_label.is_empty()
+    assert !model.git.flow.view().last_commit_caption.is_empty()
+    // Hydrate + persist cache through GitCacheStore
+    let writes = model.git_flow_hydrate_and_persist([], 1000)
+    assert writes == 0
+    // Refresh scheduler lifecycle stays bounded and updates world cleanly
+    let _ = model.git_flow_sync_refresh(2000)
+    assert model.git.flow.view().bound_host == model.connection.host_id
+    // Conflict resolver capability check runs cleanly on live providers
+    let _ = model.git_flow_conflict_ready()
+    // Reset cleanly disposes reconcile & cache
+    model.git_flow_reset()
+    assert model.git.flow.view().last_step.is_none()
+}

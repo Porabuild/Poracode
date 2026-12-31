@@ -1,0 +1,70 @@
+/// 1:1 behavioral parity tests for:
+/// - `src/renderer/analytics/productAnalytics.test.ts` (2/2)
+/// - `src/renderer/analytics/posthogProperties.test.ts` (4/4)
+namespace state
+
+// productAnalytics.test.ts (1-2)
+test "reads runtime config, normalizes the host, and adds app properties" {
+    let target = analytics_configure_target(ProductAnalyticsRuntimeConfig {
+        enabled: true
+        host: "https://posthog.test///"
+        api_key: "phc_test"
+        app_version: "0.1.7"
+        channel: "stable"
+        platform: "darwin"
+        consented: true
+    })
+    assert target.active && target.batch_url == "https://posthog.test/batch/"
+    assert target.api_key == "phc_test" && target.app_version == "0.1.7"
+    assert target.channel == "stable" && target.platform == "darwin"
+    assert target.geoip_disabled && target.ip_stripped
+}
+
+test "stays silent until the user opts in" {
+    let target = analytics_configure_target(ProductAnalyticsRuntimeConfig {
+        enabled: true
+        host: "https://posthog.test///"
+        api_key: "phc_test"
+        app_version: "0.1.7"
+        channel: "stable"
+        platform: "darwin"
+        consented: false
+    })
+    assert !target.active && target.batch_url.is_empty()
+}
+
+// posthogProperties.test.ts (1-4)
+test "describes privacy-safe thread configuration and prompt feature usage" {
+    assert analytics_safe_provider_family("agent-a:private-profile") == "agent-a"
+    let props = analytics_prompt_properties([
+        PromptSegmentKindInput { kind: "text" },
+        PromptSegmentKindInput { kind: "file" },
+        PromptSegmentKindInput { kind: "skill" },
+        PromptSegmentKindInput { kind: "mcp" }
+    ], true)
+    assert props.attachment_segment_count == 0 && props.file_segment_count == 1
+    assert props.skill_segment_count == 1 && props.mcp_segment_count == 1
+    assert !props.leaks_private_model && !props.leaks_private_path
+}
+
+test "distinguishes new launches and privacy-safe prompt submissions" {
+    let launch = analytics_prompt_properties([PromptSegmentKindInput { kind: "text" }], true)
+    let reply = analytics_prompt_properties([PromptSegmentKindInput { kind: "text" }], false)
+    assert launch.is_new_launch && !reply.is_new_launch
+}
+
+test "uses private entity IDs only as local view fingerprints" {
+    let vd = analytics_view_definition("thread", "private-thread-uuid-123")
+    assert vd.view_name == "thread" && vd.local_fingerprint == "thread:private-thread-uuid-123"
+    assert vd.exposed_entity_id.is_empty()
+}
+
+test "classifies prompts from canonical segments without counting paths" {
+    let props = analytics_prompt_properties([
+        PromptSegmentKindInput { kind: "file", source: "attachment" },
+        PromptSegmentKindInput { kind: "file", source: "mention" },
+        PromptSegmentKindInput { kind: "skill" }
+    ], false)
+    assert props.attachment_segment_count == 1 && props.file_segment_count == 1 && props.skill_segment_count == 1
+    assert !props.leaks_private_path
+}

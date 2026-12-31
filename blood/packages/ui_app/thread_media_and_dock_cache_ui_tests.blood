@@ -1,0 +1,39 @@
+/// Live `ui_app.Model` wiring checks for thumbnail cache, dock snapshot cache,
+/// and thread video collection mounted on `TranscriptRuntimeUi.media_cache`.
+namespace ui_app
+
+test "transcript runtime wires image thumb cache, dock snapshot hints, and video collection" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let tid = m.transcript_thumb_store("poraui.png", "160", "blob:hero")
+    assert m.transcript_thumb_peek("poraui.png", "160") is .Some(found) && found == tid
+    m.transcript_thumb_retain(tid)
+    m.transcript_thumb_clear()
+    m.transcript_thumb_release(tid)
+    assert m.transcript_thumb_peek("poraui.png", "160") is .None
+
+    let store = state.DockThreadStore { outer_id: 1, inner_id: 1, ids: ["g1"] }
+    let _ = store.items.insert("g1", state.DockRuntimeItem {
+        id: "g1",
+        kind: "goal",
+        objective: "Ship parity",
+        status: "active",
+    })
+    let .Some(g1) = m.transcript_select_dock_state("goal", "t1", mut store) else { assert false; return }
+    assert g1.objective == "Ship parity"
+    m.transcript_record_dock_hint(1, 2, ["t-bg"])
+    store.outer_id = 2
+    store.reads = 0
+    let .Some(g2) = m.transcript_select_dock_state("goal", "t1", mut store) else { assert false; return }
+    assert g2.version == g1.version
+    assert store.reads == 0
+
+    let live = state.VideoRuntimeItem {
+        id: "v1",
+        kind: "assistant_message",
+        state: "completed",
+        blocks: [state.RevertedContentBlock { kind: "text", text: "[Demo](demo.mp4)" }],
+    }
+    let vids = m.transcript_select_videos([live], .None, 1, state.ThreadVideoResolvers {})
+    assert vids.len() == 1
+    assert vids[0].name == "Demo"
+}

@@ -1,0 +1,43 @@
+namespace ui_app
+
+pub fn change_actions(s: Model, mut v: ui.View<Msg>) {
+    let t = page_theme(s)
+    let dialog = s.git.dialog
+    if dialog == .RevertFile || dialog == .RevertGroup {
+        let title = s.catalog.text(if dialog == .RevertFile { "Revert changes" } else { "Revert all changes" })
+        modal(s, mut v, "revert", title, t, poraui.Panel { header_icon: .Some(.RotateCcw) }, Msg.Dismiss) { mut v =>
+            if dialog == .RevertFile && s.git.subject is .Some(slot) && s.git.file(slot) is .Some(file) {
+                poraui.text(mut v, "path", file.path, t, poraui.Text { width: .Fill })
+            }
+            v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost }, .Dismiss)
+                dialog_button(s,mut v, "revert", s.catalog.text("Revert"), t, poraui.Button { variant: .Danger }, .Git(.ConfirmRevert))
+            }
+        }
+        return
+    }
+    let group = dialog == .GroupActions
+    let staged = if group { s.git.group_staged } else if s.git.subject is .Some(slot) { slot.staged } else { return }
+    let panel = poraui.Panel { height: if group || staged { 206.0 } else { 256.0 }, padding: 14.0, gap: 5.0 }
+    compact_layer(s, mut v, "sheet", s.catalog.text(if staged { "Staged" } else { "Changes" }), t, panel, true, Msg.Dismiss) { mut v =>
+        let entry = ActionStyle { height: 44.0, size: 14.0 }
+        if !group {
+            let edit = s.catalog.text("Open in editor")
+            action(mut v, "edit", edit, edit, t, ActionStyle { icon: .Some(.Pencil), ..entry }, .Git(.EditFile(compact(s.surface,v.width()))))
+        }
+        let label = if group { if staged { "Unstage all" } else { "Stage all" } }
+            else if staged { "Unstage" } else { "Stage" }
+        let value = s.catalog.text(label)
+        let event: GitMessage = if group { .StageAll(!staged) }
+            else if s.git.subject is .Some(slot) { .ToggleFile(slot) } else { return }
+        let operation = if group { if staged { "gitUnstageAll" } else { "gitStageAll" } }
+            else if staged { "gitUnstage" } else { "gitStage" }
+        action(mut v, "stage", value, value, t, ActionStyle { icon: .Some(if staged { .Minus } else { .Plus }),
+            disabled: !s.connection.can_call(operation), ..entry }, .Git(move event))
+        if !staged {
+            let name = s.catalog.text(if group { "Revert all" } else { "Revert changes" })
+            action(mut v, "revert", name, name, t, ActionStyle { icon: .Some(.RotateCcw), disabled: !s.connection.can_call("gitRevert"), ..entry },
+                .Git(.Show(if group { .RevertGroup } else { .RevertFile })))
+        }
+    }
+}

@@ -1,0 +1,123 @@
+namespace protocol
+
+priv fn mcp_pairs_from_cursor(row: std.json.Cursor) -> Vec<McpPair> fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let pairs: Vec<McpPair> = []
+    let fields = row
+    while fields.next_field()? is .Some(entry) {
+        let key = entry.key_str()?
+        let value = entry.value.as_str()?
+        if key.len() > 4096 || value.len() > MCP_MAX_TEXT || pairs.len() >= 1024 { fail .Limit }
+        mcp_set_pair(mut pairs, key, value)
+    }
+    move pairs
+}
+
+priv fn mcp_strings_from_cursor(row: std.json.Cursor) -> Vec<str> fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Array) { fail .Invalid }
+    let values: Vec<str> = []
+    let items = row
+    while items.next_elem()? is .Some(item) {
+        if values.len() >= 4096 { fail .Limit }
+        if !(item.kind()? is .Str) { fail .Invalid }
+        let text = item.as_str()?
+        if text.len() > MCP_MAX_TEXT { fail .Limit }
+        values.push(move text)
+    }
+    move values
+}
+
+priv fn mcp_opt_string(row: std.json.Cursor, key: str, fallback: str) -> str fails { std.json.Bad, Rejection } {
+    let .Some(value) = row.get_field(key)? else { return fallback.clone() }
+    if !(value.kind()? is .Str) { fail .Invalid }
+    let text = value.as_str()?
+    if text.len() > MCP_MAX_TEXT { fail .Limit }
+    move text
+}
+
+priv fn mcp_opt_bool(row: std.json.Cursor, key: str, fallback: bool) -> bool fails { std.json.Bad, Rejection } {
+    let .Some(value) = row.get_field(key)? else { return fallback }
+    if !(value.kind()? is .Bool) { fail .Invalid }
+    value.as_bool()?
+}
+
+priv fn mcp_opt_integer(row: std.json.Cursor, key: str, fallback: u64) -> u64 fails { std.json.Bad, Rejection } {
+    let .Some(value) = row.get_field(key)? else { return fallback }
+    if !(value.kind()? is .Number) { fail .Invalid }
+    let number = value.as_f64()?
+    if !number.is_finite() || number.trunc() != number || number < 0.0 || number > 9007199254740991.0 {
+        fail .Invalid
+    }
+    number.to_u64()
+}
+
+priv fn mcp_opt_timeout(row: std.json.Cursor, key: str) -> u64 fails { std.json.Bad, Rejection } {
+    let value = mcp_opt_integer(row, key, MCP_DEFAULT_TIMEOUT)?
+    if value == 0 { fail .Invalid }
+    value
+}
+
+priv fn mcp_transport_from_cursor(row: std.json.Cursor) -> McpTransport fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let kind = required(row, "type")?
+    if kind == "stdio" {
+        let command = required(row, "command")?
+        let args = if row.get_field("args")? is .Some(value) { mcp_strings_from_cursor(value)? } else { [] }
+        let env = if row.get_field("env")? is .Some(value) { mcp_pairs_from_cursor(value)? } else { [] }
+        let cwd = mcp_opt_string(row, "cwd", "")?
+        if row.get_field("cwd")? is .Some(_) && cwd.is_empty() { fail .Invalid }
+        return McpTransport { kind: "stdio", command: move command, args: move args, env: move env, cwd: move cwd }
+    }
+    if kind == "http" || kind == "sse" {
+        let url = required(row, "url")?
+        if !mcp_valid_url(url) { fail .Invalid }
+        let headers = if row.get_field("headers")? is .Some(value) { mcp_pairs_from_cursor(value)? } else { [] }
+        return McpTransport { kind: move kind, url: move url, headers: move headers }
+    }
+    fail .Invalid
+}
+
+priv fn mcp_server_from_cursor(row: std.json.Cursor, allow_reserved: bool) -> McpServer fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let id = required(row, "id")?
+    let name = required(row, "name")?
+    if !mcp_name_pattern(name) || (!allow_reserved && mcp_reserved_name(name)) { fail .Invalid }
+    let description = mcp_opt_string(row, "description", "")?
+    let enabled = mcp_opt_bool(row, "enabled", true)?
+    let timeout = mcp_opt_timeout(row, "timeoutMs")?
+    let disabled_tools = if row.get_field("disabledTools")? is .Some(value) { mcp_strings_from_cursor(value)? } else { [] }
+    let trans = row.field("transport")?
+    let transport = mcp_transport_from_cursor(trans)?
+    McpServer {
+        id: move id, name: move name, description: move description, enabled: enabled, timeout_ms: timeout
+        disabled_tools: move disabled_tools, transport: move transport
+    }
+}
+
+pub fn mcp_read_servers(data: str) -> Vec<McpServer> fails { std.json.Bad, Rejection } {
+    if data.len() > MCP_MAX_TEXT * 64 { fail .Limit }
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let list = root.field("servers")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let result: Vec<McpServer> = []
+    while list.next_elem()? is .Some(item) {
+        if result.len() >= MCP_MAX_SERVERS { fail .Limit }
+        result.push(mcp_server_from_cursor(item, false)?)
+    }
+    move result
+}
+
+pub fn mcp_project_servers(data: str) -> Vec<McpServer> fails { std.json.Bad, Rejection } {
+    if data.len() > MCP_MAX_TEXT * 64 { fail .Limit }
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let .Some(list) = root.get_field("mcpServers")? else { return [] }
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let result: Vec<McpServer> = []
+    while list.next_elem()? is .Some(item) {
+        if result.len() >= MCP_MAX_SERVERS { fail .Limit }
+        result.push(mcp_server_from_cursor(item, false)?)
+    }
+    move result
+}

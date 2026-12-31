@@ -1,0 +1,360 @@
+namespace state
+
+priv fn login_session_test_case(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn login_session_test_connection() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, login_session_test_case("environment")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, login_session_test_case("pairing-token-response")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, login_session_test_case("shell-snapshot")?, "")?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _socket = s.take()
+    s.phase = .Live
+    s.nonce = "login-client"
+    s.scopes = protocol.ALL_SCOPES
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    s.contract = .Some(protocol.Schema.load(source)?)
+    move s
+}
+
+priv fn login_session_test_caps() -> str {
+    r#"{"models":[],"efforts":[],"modelEfforts":{},"modes":[],"approvalPolicies":[],"sandboxModes":[],"liveInputMode":"server","presentationMode":"gui","settingDefs":[],"supportsDirectInput":false,"supportsResume":false}"#
+}
+
+priv fn login_session_test_status_wire(kind: str, label: str, auth_state: str, env_kind: str, env_distro: str, login_command: str, prefer: bool, methods_json: str) -> str {
+    let out = "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(label)},\"installed\":true,\"authState\":${std.json.encode(auth_state)},\"capabilities\":${login_session_test_caps()}"
+    if !env_kind.is_empty() { out.push(",\"envKind\":${std.json.encode(env_kind)}") }
+    if !env_distro.is_empty() { out.push(",\"envDistro\":${std.json.encode(env_distro)}") }
+    if !login_command.is_empty() { out.push(",\"loginCommand\":${std.json.encode(login_command)}") }
+    if prefer { out.push(",\"preferTerminalLogin\":true") }
+    if !methods_json.is_empty() { out.push(",\"authMethods\":$methods_json") }
+    out.push("}")
+    move out
+}
+
+priv fn login_session_test_statuses_envelope(status_json: str) -> str {
+    let inner = "{\"fromCache\":false,\"windows\":[],\"wsl\":["
+    inner.push(status_json)
+    inner.push("]}")
+    let envelope = "{\"result\":"
+    envelope.push(inner)
+    envelope.push("}")
+    move envelope
+}
+
+priv fn login_session_test_usage_envelope(provider_id: str, status: str, plan: str) -> str {
+    let snap = "{\"providerId\":${std.json.encode(provider_id)},\"status\":${std.json.encode(status)},\"fetchedAt\":2,\"windows\":[]"
+    if !plan.is_empty() { snap.push(",\"plan\":${std.json.encode(plan)}") }
+    snap.push("}")
+    "{\"result\":{\"snapshots\":[$snap],\"fromCache\":false}}"
+}
+
+priv fn login_session_test_intent(intents: Vec<LoginSessionIntent>, kind: str) -> Option<LoginSessionIntent> {
+    for i in 0..intents.len() {
+        if intents[i].kind == kind { return .Some(intents[i].clone()) }
+    }
+    .None
+}
+
+priv fn login_session_test_count(intents: Vec<LoginSessionIntent>, kind: str) -> u64 {
+    let count = 0u64
+    for i in 0..intents.len() {
+        if intents[i].kind == kind { count += 1 }
+    }
+    count
+}
+
+priv fn login_session_test_intent_for(intents: Vec<LoginSessionIntent>, kind: str, shell_id: str) -> Option<LoginSessionIntent> {
+    for i in 0..intents.len() {
+        if intents[i].kind == kind && intents[i].shell_id == shell_id { return .Some(intents[i].clone()) }
+    }
+    .None
+}
+
+priv fn login_session_test_active_shell(s: LoginSessionState) -> str {
+    if s.active is .Some(active) { return active.shell_id.clone() }
+    ""
+}
+
+priv fn login_session_test_failed(s: LoginSessionState) -> Option<i64> {
+    if s.active is .Some(active) { return active.failed_exit_code }
+    .None
+}
+
+priv fn login_session_test_unwrap_bash(script: str) -> str {
+    let prefix = "command bash -lc "
+    assert script.starts_with(prefix)
+    let quoted = script[prefix.len()..script.len()].clone()
+    assert quoted.starts_with("'") && quoted.ends_with("'")
+    quoted[1..quoted.len() - 1].clone().replace("'\\''", "'")
+}
+
+priv fn login_session_test_posix_project() -> LoginSessionProject {
+    login_session_project(
+        LoginProjectSource {id:"posix-project", name:"Posix Project", location:r#"{"kind":"posix","path":"/Users/demo/project"}"#, remote_server_id:""}
+    )
+}
+
+priv fn login_session_test_wsl_project() -> LoginSessionProject {
+    login_session_project(
+        LoginProjectSource {id:"project", name:"Project", location:r#"{"kind":"wsl","distro":"Ubuntu","linuxPath":"/home/demo/project","uncPath":"\\\\wsl.localhost\\Ubuntu\\home\\demo\\project"}"#, remote_server_id:""}
+    )
+}
+
+priv fn login_session_test_windows_project() -> LoginSessionProject {
+    login_session_project(
+        LoginProjectSource {id:"windows-project", name:"Windows Project", location:r#"{"kind":"windows","path":"C:\\repo"}"#, remote_server_id:""}
+    )
+}
+
+priv fn login_session_test_remote_project() -> LoginSessionProject {
+    login_session_project(
+        LoginProjectSource {id:"remote-project", name:"Remote Project", location:r#"{"kind":"posix","path":"/remote/project","remoteServerId":"desktop-1"}"#, remote_server_id:"desktop-1"}
+    )
+}
+
+priv fn login_session_test_usage_snap(provider_id: str, status: str, captured: Option<u64>) -> protocol.LoginSessionUsageSnapshot {
+    protocol.LoginSessionUsageSnapshot {
+        provider_id: provider_id.clone(), status: status.clone(), fetched_at: 2, window_count: 0
+        has_credits: captured.is_some(), credits_captured_at: captured
+    }
+}
+
+priv fn login_session_test_browser_desc() -> protocol.LoginSessionUsageDescriptor {
+    protocol.LoginSessionUsageDescriptor { id:"fixture-browser", needs_login:true, browser_login:true }
+}
+
+priv fn login_session_test_api_desc() -> protocol.LoginSessionUsageDescriptor {
+    protocol.LoginSessionUsageDescriptor { id:"fixture-api", needs_login:true, mechanism_api_key:true }
+}
+
+test "agent login: provider confirmation closes once and dismisses the active shell" {
+    let s = LoginSessionState.new()
+    s.register_auth_completion("fixture-server")
+    let status = protocol.LoginSessionAgentStatus { kind:"fixture-server", label:"Server agent", installed:true, auth_state:"unknown" }
+    let shell = s.start_login(login_session_test_windows_project(), "Server agent", "fixture web", [], .Some(status), LoginSessionUrlPolicy {}, 0)
+    assert !shell.is_empty() && login_session_test_active_shell(s) == shell
+    let opened = s.take_intents()
+    let start = login_session_test_intent(opened, "shell-start")
+    assert start is .Some(intent) && intent.start_in_home && intent.windows_shell_runtime == "powershell"
+    let write = login_session_test_intent(opened, "shell-write")
+    assert write is .Some(intent) && intent.command.contains("Clear-Host; fixture web")
+    assert s.shell_result(shell, true, "", 0)
+    let watch = s.take_intents()
+    assert login_session_test_intent(watch, "auth-watch") is .Some(intent) && intent.target == "fixture-server"
+    assert s.authenticated(shell, 0)
+    assert !s.authenticated(shell, 0)
+    let outcomes = s.take_intents()
+    assert login_session_test_count(outcomes, "command-complete") == 1
+    assert login_session_test_count(outcomes, "auth-watch-stop") == 1
+    let completed = login_session_test_intent(outcomes, "command-complete")
+    assert completed is .Some(intent) && intent.exit_code == 0 && intent.shell_id == shell
+    let closed = login_session_test_intent(outcomes, "shell-close")
+    assert closed is .Some(intent) && intent.shell_id == shell
+    assert s.active.is_none()
+}
+
+test "agent login: old close timers cannot dismiss a replacement login or second install" {
+    let s = LoginSessionState.new()
+    let first = s.start_login(login_session_test_windows_project(), "Agent", "agent login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let token = s.flows[0].completion_token.clone()
+    let marker = "\x1b]777;poracode-login-complete=${token}:0\x07"
+    assert s.on_output(first, marker, 0)
+    let second = s.start_login(login_session_test_windows_project(), "Agent", "agent login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let _ = s.take_intents()
+    s.advance(1200)
+    assert login_session_test_active_shell(s) == second && second != first
+    let s2 = LoginSessionState.new()
+    let install1 = s2.start_install(login_session_test_posix_project(), "First agent", "first-agent install", [], "install", 0)
+    let token2 = s2.flows[0].completion_token.clone()
+    let marker2 = "\x1b]777;poracode-login-complete=${token2}:0\x07"
+    assert s2.on_output(install1, marker2, 0)
+    let install2 = s2.start_install(login_session_test_posix_project(), "Second agent", "second-agent install", [], "install", 0)
+    let _ = s2.take_intents()
+    s2.advance(1200)
+    assert login_session_test_active_shell(s2) == install2 && install2 != install1
+}
+
+test "agent login: WSL URL handoff opens wrapped and long auth links after debounce" {
+    let s = LoginSessionState.new()
+    let shell = s.start_login(login_session_test_wsl_project(), "Fixture", "fixture login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let opened = s.take_intents()
+    let write = login_session_test_intent(opened, "shell-write")
+    assert write.is_some()
+    let script = if write is .Some(intent) { intent.command.clone() } else { "" }
+    assert !script.contains("cmd.exe /c start")
+    let inner = login_session_test_unwrap_bash(script)
+    assert inner.contains("clear; BROWSER='/bin/true' DISPLAY='' WAYLAND_DISPLAY='' fixture login")
+    assert !s.on_output(shell, "Open https://auth.example.test/oauth2/authorize?response_type=code\n", 0)
+    s.advance(250)
+    assert s.take_intents().is_empty()
+    assert !s.on_output(shell, "&client_id=fixture\n&redirect_uri=http%3A%2F%2F127.0.0.1%3A3000%2Fcallback\n", 250)
+    s.advance(500)
+    let intents = s.take_intents()
+    let open = login_session_test_intent(intents, "browser-open")
+    assert open is .Some(intent) && intent.target == "https://auth.example.test/oauth2/authorize?response_type=code&client_id=fixture&redirect_uri=http%3A%2F%2F127.0.0.1%3A3000%2Fcallback"
+    let s2 = LoginSessionState.new()
+    let shell2 = s2.start_login(login_session_test_wsl_project(), "Fixture", "fixture login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let _ = s2.take_intents()
+    let long_url = "https://auth.example.test/oauth2/authorize?response_type=code&client_id=b1a00492-073a-47ea-816f-4c329264a828&redirect_uri=http%3A%2F%2F127.0.0.1%3A45417%2Fcallback&scope=openid%20profile%20email%20offline_access%20fixture-cli%3Aaccess&code_challenge=MDPixKrsA5K4QIgvDtSEPlQniofqpd2Rr8wT5HEzo5I&code_challenge_method=S256&state=019e5ddb-3198-7542-8504-714899198f01"
+    assert !s2.on_output(shell2, "Open this URL to sign in:\n  ${long_url}\n", 0)
+    s2.advance(250)
+    let open2 = login_session_test_intent(s2.take_intents(), "browser-open")
+    assert open2 is .Some(intent) && intent.target == long_url
+}
+
+test "agent login: Windows PowerShell env and WSL POSIX env prefix" {
+    let windows = LoginSessionState.new()
+    let env: Vec<protocol.LoginSessionEnvVar> = [protocol.LoginSessionEnvVar { key:"FIXTURE_CONFIG_DIR", value:"C:\\Users\\demo\\.fixture\\profiles\\home" }]
+    let _ = windows.start_login(login_session_test_windows_project(), "Fixture", "fixture auth login", env, .None, LoginSessionUrlPolicy {}, 0)
+    let intents = windows.take_intents()
+    let write = login_session_test_intent(intents, "shell-write")
+    assert write is .Some(intent) && intent.command.contains("Clear-Host; $$env:FIXTURE_CONFIG_DIR = 'C:\\Users\\demo\\.fixture\\profiles\\home'; fixture auth login")
+    assert write is .Some(intent) && !intent.command.contains("FIXTURE_CONFIG_DIR=C:")
+    let start = login_session_test_intent(intents, "shell-start")
+    assert start is .Some(intent) && intent.start_in_home && intent.windows_shell_runtime == "powershell"
+    assert start is .Some(intent) && intent.project_location.contains("\"kind\":\"windows\"")
+    let wsl = LoginSessionState.new()
+    let env2: Vec<protocol.LoginSessionEnvVar> = [protocol.LoginSessionEnvVar { key:"FIXTURE_CONFIG_DIR", value:"/home/demo/.fixture-profiles/home" }]
+    let _ = wsl.start_login(login_session_test_wsl_project(), "Fixture", "fixture auth login", env2, .None, LoginSessionUrlPolicy {}, 0)
+    let write2 = login_session_test_intent(wsl.take_intents(), "shell-write")
+    assert write2.is_some()
+    let script = if write2 is .Some(intent) { intent.command.clone() } else { "" }
+    let inner = login_session_test_unwrap_bash(script)
+    assert inner.contains("clear; FIXTURE_CONFIG_DIR='/home/demo/.fixture-profiles/home' BROWSER='/bin/true' DISPLAY='' WAYLAND_DISPLAY='' fixture auth login")
+}
+
+test "agent login: native Windows does not intercept login URLs" {
+    let s = LoginSessionState.new()
+    let shell = s.start_login(login_session_test_windows_project(), "Fixture", "fixture login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let intents = s.take_intents()
+    let write = login_session_test_intent(intents, "shell-write")
+    assert write is .Some(intent) && intent.command.contains("Clear-Host; fixture login")
+    let url = "https://auth.example.test/oauth2/authorize?response_type=code&client_id=fixture&redirect_uri=http%3A%2F%2Flocalhost%3A37155%2Fcallback"
+    assert !s.on_output(shell, "Open this URL to sign in:\n  ${url}\n", 0)
+    s.advance(250)
+    assert s.take_intents().is_empty()
+}
+
+test "agent login: device URL normalization clips prompt text and trailing path digits" {
+    let clipped = LoginSessionUrlPolicy { intercept:true, clip_device_user_code:true }
+    let s = LoginSessionState.new()
+    let shell = s.start_login(login_session_test_wsl_project(), "Fixture", "fixture login --device", [], .None, clipped, 0)
+    let _ = s.take_intents()
+    assert !s.on_output(shell, "To sign in, open this URL in your browser:\n\n  https://accounts.example.test/oauth2/device?user_code=E9YP-N7CQIf prompted, confirm this code:\n\n  E9YP-N7CQ\n", 0)
+    s.advance(250)
+    let open = login_session_test_intent(s.take_intents(), "browser-open")
+    assert open is .Some(intent) && intent.target == "https://accounts.example.test/oauth2/device?user_code=E9YP-N7CQ"
+    let stripped = LoginSessionUrlPolicy { intercept:true, strip_device_path_digits:true }
+    let s2 = LoginSessionState.new()
+    let shell2 = s2.start_login(login_session_test_wsl_project(), "Fixture", "fixture login --device", [], .None, stripped, 0)
+    let _ = s2.take_intents()
+    assert !s2.on_output(shell2, "1. Open this link in your browser and sign in to your account\n   https://auth.example.test/agent/device2. Enter this one-time code\n", 0)
+    s2.advance(250)
+    let open2 = login_session_test_intent(s2.take_intents(), "browser-open")
+    assert open2 is .Some(intent) && intent.target == "https://auth.example.test/agent/device"
+}
+
+test "agent login: skips loopback callbacks and opens a generic WSL link" {
+    let s = LoginSessionState.new()
+    let shell = s.start_login(login_session_test_wsl_project(), "Fixture", "fixture login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let _ = s.take_intents()
+    let auth_url = "https://auth.example.test/oauth/authorize?response_type=code&client_id=fixture&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback"
+    assert !s.on_output(shell, "Starting local login server on http://localhost:1455.\nIf your browser did not open, navigate to this URL to authenticate:\n\n${auth_url}\n", 0)
+    s.advance(250)
+    let intents = s.take_intents()
+    assert login_session_test_count(intents, "browser-open") == 1
+    let open = login_session_test_intent(intents, "browser-open")
+    assert open is .Some(intent) && intent.target == auth_url
+    let s2 = LoginSessionState.new()
+    let shell2 = s2.start_login(login_session_test_wsl_project(), "Fixture", "fixture login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let _ = s2.take_intents()
+    let generic = "https://login.example.test/entry?challenge=C_abc&uuid=801&mode=login&redirectTarget=cli"
+    assert !s2.on_output(shell2, "Open a browser and navigate to this link: ${generic}\n", 0)
+    s2.advance(250)
+    let open2 = login_session_test_intent(s2.take_intents(), "browser-open")
+    assert open2 is .Some(intent) && intent.target == generic
+}
+
+test "agent login: repeated device link opens once and disabled interception opens nothing" {
+    let s = LoginSessionState.new()
+    let shell = s.start_login(login_session_test_wsl_project(), "Fixture", "'/home/demo/.fixture/bin/fixture' login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let intents = s.take_intents()
+    let write = login_session_test_intent(intents, "shell-write")
+    assert write.is_some()
+    let script = if write is .Some(intent) { intent.command.clone() } else { "" }
+    let inner = login_session_test_unwrap_bash(script)
+    assert inner.contains("clear; BROWSER='/bin/true' DISPLAY='' WAYLAND_DISPLAY='' '/home/demo/.fixture/bin/fixture' login")
+    let url = "https://www.example.test/code/authorize_device?user_code=ABCD-EFGH"
+    assert !s.on_output(shell, "Opening browser for fixture device login: ${url}\n", 0)
+    s.advance(250)
+    assert !s.on_output(shell, "If the browser did not open, paste this URL: ${url}\n", 250)
+    s.advance(500)
+    let opened = s.take_intents()
+    assert login_session_test_count(opened, "browser-open") == 1
+    let open = login_session_test_intent(opened, "browser-open")
+    assert open is .Some(intent) && intent.target == url
+    let s2 = LoginSessionState.new()
+    let shell2 = s2.start_login(login_session_test_wsl_project(), "Fixture", "fixture /auth", [], .None, LoginSessionUrlPolicy { intercept:false }, 0)
+    let intents2 = s2.take_intents()
+    let write2 = login_session_test_intent(intents2, "shell-write")
+    assert write2.is_some()
+    let script2 = if write2 is .Some(intent) { intent.command.clone() } else { "" }
+    let inner2 = login_session_test_unwrap_bash(script2)
+    assert inner2.contains("clear; BROWSER='/bin/true' DISPLAY='' WAYLAND_DISPLAY='' fixture /auth")
+    assert !s2.on_output(shell2, "https://docs.example.test/guide\n", 0)
+    s2.advance(250)
+    assert s2.take_intents().is_empty()
+}
+
+test "agent login: nonzero exit marks failed and zero exit auto-closes after 1200ms" {
+    let s = LoginSessionState.new()
+    let shell = s.start_login(login_session_test_wsl_project(), "Fixture", "fixture login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let _ = s.take_intents()
+    let token = s.flows[0].completion_token.clone()
+    assert s.on_output(shell, "\x1b]777;poracode-login-complete=${token}:1\x07", 0)
+    s.advance(1200)
+    assert login_session_test_active_shell(s) == shell && login_session_test_failed(s) is .Some(1)
+    let intents = s.take_intents()
+    assert login_session_test_count(intents, "toast-danger") == 0
+    assert login_session_test_count(intents, "shell-close") == 0
+    let s2 = LoginSessionState.new()
+    let shell2 = s2.start_login(login_session_test_wsl_project(), "Fixture", "fixture login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let _ = s2.take_intents()
+    let token2 = s2.flows[0].completion_token.clone()
+    assert s2.on_output(shell2, "\x1b]777;poracode-login-complete=${token2}:0\x07", 0)
+    assert login_session_test_active_shell(s2) == shell2
+    assert login_session_test_failed(s2).is_none()
+    s2.advance(1199)
+    assert login_session_test_active_shell(s2) == shell2
+    s2.advance(1200)
+    assert s2.active.is_none()
+}
+
+test "login URL capture rejects incomplete authorities, credentials and insecure navigation before producing an intent" {
+    let policy = LoginSessionUrlPolicy {}
+    for link in [
+        "https://[::1", "https://", "https://auth.example.test@127.0.0.1/code",
+        "https://payload@site.example.test/path", "http://auth.example.test/start",
+        "https://auth.example.test:65536/start", "https://localhost:3447/continue",
+        "https://[::1]:3447/continue", "https://auth.example.test\\bad/continue"
+    ] {
+        let c=login_session_url_start(policy, 1)
+        let _=login_session_url_normalize(link,policy)
+        login_session_url_consume(mut c,link,2)
+        assert login_session_url_scan(mut c,policy).is_empty()
+        assert c.opened.is_empty()
+    }
+    let c=login_session_url_start(policy,1)
+    login_session_url_consume(mut c,"https://auth.example.test/start?next=https%3A%2F%2Fexample.test",2)
+    assert login_session_url_scan(mut c,policy).len()==1
+    assert login_session_url_scan(mut c,policy).is_empty()
+}

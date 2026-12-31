@@ -1,0 +1,29 @@
+namespace state
+
+/// Apply one reported context-usage update without dropping fields the new
+/// report omitted, such as the context limit or a compacted breakdown. Top-level
+/// keys overlay the previous object; an explicit breakdown replaces the old one.
+pub fn stream_projection_context_usage(previous: str, next: str) -> str
+    fails { std.json.Bad, protocol.Rejection } {
+    if next.is_empty() || next=="{}" {return previous.clone()}
+    if previous.is_empty() || previous=="null" {return next.clone()}
+    merge(previous, next)?
+}
+
+/// Drop trailing reasoning rows when a turn is interrupted or cancelled.
+/// Plan and error rows and nested child rows are skipped without ending the
+/// scan, matching the renderer's trailing-reasoning rule.
+pub fn stream_projection_prune_trailing_reasoning(mut t: Timeline) {
+    let drop_ids: Vec<str> = []
+    let index = t.items.len()
+    while index > 0 {
+        index -= 1
+        let item = t.items[index]
+        if !item.parent.is_empty() || item.kind == "plan" || item.kind == "error" { continue }
+        if item.kind != "reasoning" { break }
+        drop_ids.push(item.id.clone())
+    }
+    for id in drop_ids {
+        if t.index(id) is .Some(position) { drop_item(mut t, position) }
+    }
+}

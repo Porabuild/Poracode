@@ -1,0 +1,154 @@
+namespace state
+
+// Stop action lifecycle for instance-bound provider actions. The mark is set
+// before the RPC and cleared on refusal/error; identity is thread + taskId +
+// startedAt + canonical stop action so output-action churn, thread switches or
+// reused task ids never leak a pending Stop into another row or run.
+
+pub struct TaskStopAttempt {
+    pub identity: str = ""
+    pub thread: str = ""
+    pub task_id: str = ""
+    pub action_key: str = ""
+    pub task: protocol.Task = protocol.Task {}
+    pub pending: bool = false
+    pub token: u64 = 0
+    pub error_kind: str = ""
+    pub error: str = ""
+    pub owner: TreeAuthority = TreeAuthority {}
+}
+
+pub struct TaskStopView {
+    pub can_stop: bool = false
+    pub stopping: bool = false
+    pub error_kind: str = ""
+    pub error: str = ""
+}
+
+pub fn task_progress_stop_identity(thread: str, task: protocol.Task) -> str {
+    let action_key = match task.stop_action.clone() {
+        .Some(action) => protocol.task_action_key(action),
+        .None => ""
+    }
+    let started = protocol.task_progress_opt_number_text(task.started_at)
+    "[${std.json.encode(thread)},${std.json.encode(task.task_id)},$started,${std.json.encode(action_key)}]"
+}
+
+pub fn task_progress_stop_view(s: TaskProgress, thread: str, task: protocol.Task) -> TaskStopView {
+    let identity = task_progress_stop_identity(thread, task)
+    let view = TaskStopView { can_stop: task.stop_action.is_some() }
+    for row in s.stop_attempts {
+        if row.identity != identity { continue }
+        view.stopping = row.pending
+        if !row.pending {
+            view.error_kind = row.error_kind.clone()
+            view.error = row.error.clone()
+        }
+        return move view
+    }
+    move view
+}
+
+priv fn task_progress_set_stop_attempt(mut p: TaskProgress, move attempt: TaskStopAttempt) {
+    let identity = attempt.identity.clone()
+    for i in 0..p.stop_attempts.len() {
+        if p.stop_attempts[i].identity == identity {
+            p.stop_attempts[i] = move attempt
+            return
+        }
+    }
+    while p.stop_attempts.len() >= TASK_PROGRESS_MAX_STOP_ATTEMPTS {
+        let _ = p.stop_attempts.try_remove(0)
+    }
+    p.stop_attempts.push(move attempt)
+}
+
+/// Mark stop intent then issue the generated session-action procedure. A
+/// failed enqueue clears the mark immediately and records an error; a queued
+/// request stays pending until polled.
+pub fn task_progress_request_stop(mut p: TaskProgress, mut c: Connection,
+    thread: str, task: protocol.Task) -> bool {
+    let .Some(action) = task.stop_action.clone() else { return false }
+    let identity = task_progress_stop_identity(thread, task)
+    for row in p.stop_attempts {
+        if row.identity == identity && row.pending { return false }
+    }
+    let action_key = protocol.task_action_key(action)
+    let owner = tree_authority_capture(c)
+    task_progress_mark_stop_requested(mut p, thread, task)
+    let payload = protocol.task_action_request(thread, action)
+    let token: Option<u64> = try c.call("invokeThreadSessionAction", payload)
+    let .Some(id) = token else {
+        task_progress_clear_stop_requested(mut p, thread, task)
+        let failed = TaskStopAttempt {
+            identity: identity.clone(), thread: thread.clone(), task_id: task.task_id.clone()
+            action_key, task: task.clone(), pending: false, token: 0
+            error_kind: "request-failed", error: "", owner: owner.clone()
+        }
+        task_progress_set_stop_attempt(mut p, move failed)
+        return false
+    }
+    let pending = TaskStopAttempt {
+        identity, thread: thread.clone(), task_id: task.task_id.clone(), action_key
+        task: task.clone(), pending: true, token: id, error_kind: "", error: "", owner
+    }
+    task_progress_set_stop_attempt(mut p, move pending)
+    true
+}
+
+/// Poll pending stop receipts backwards so removals do not shift live indexes.
+/// Success leaves the stop mark for the eventual finish; rejection clears it
+/// and stores the host explanation for inline retry.
+pub fn task_progress_poll_stops(mut p: TaskProgress, mut c: Connection) -> bool {
+    let changed = false
+    let count = p.stop_attempts.len()
+    let i = count
+    while i > 0 {
+        i -= 1
+        let row = p.stop_attempts[i].clone()
+        if !row.pending || row.token == 0 { continue }
+        if !tree_authority_matches(row.owner, c) {
+            task_progress_retire_call(mut c, row.owner, row.token)
+            task_progress_clear_stop_requested(mut p, row.thread, row.task)
+            let next = row
+            next.pending = false
+            next.token = 0
+            next.owner = TreeAuthority {}
+            next.error_kind = "owner-changed"
+            next.error = ""
+            p.stop_attempts[i] = move next
+            changed = true
+            continue
+        }
+        let reply = c.receipt(row.token)
+        if reply is .Some(receipt) {
+            if receipt.ok() {
+                let _ = p.stop_attempts.try_remove(i)
+                changed = true
+            } else {
+                task_progress_clear_stop_requested(mut p, row.thread, row.task)
+                let next = row
+                next.pending = false
+                next.token = 0
+                next.owner = TreeAuthority {}
+                next.error_kind = "rejected"
+                next.error = receipt.explanation().to_owned()
+                p.stop_attempts[i] = move next
+                changed = true
+            }
+            continue
+        }
+        if !(c.jobs.any { job => job.token == row.token }) {
+            task_progress_clear_stop_requested(mut p, row.thread, row.task)
+            let next = row
+            next.pending = false
+            next.token = 0
+            next.owner = TreeAuthority {}
+            next.error_kind = "request-failed"
+            next.error = ""
+            p.stop_attempts[i] = move next
+            changed = true
+        }
+    }
+    changed
+}

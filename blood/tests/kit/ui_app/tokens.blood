@@ -1,0 +1,86 @@
+namespace ui_app
+
+priv fn swatch(s:Model,t:poraui.theme.Theme,i:u64) -> (str,u32) {
+    let c=s.appearance_ui.css.view().paint
+    let raw=s.theme
+    match i {
+        0=>("Window",raw.background.packed())
+        1=>("Content",t.background.packed())
+        2=>("Surface",raw.surface.packed())
+        3=>("Secondary",raw.surface_secondary.packed())
+        4=>("Card",t.surface.packed())
+        5=>("Overlay",raw.overlay.packed())
+        6=>("Sidebar",c.sidebar_background)
+        7=>("Sidebar panel",c.sidebar_panel_background)
+        8=>("Right panel",right_panel_theme(s).overlay.packed())
+        9=>("Composer",app_composer_color(s).packed())
+        10=>("Field",raw.field.packed())
+        11=>("Default",raw.default.packed())
+        12=>("Foreground",raw.foreground.packed())
+        13=>("Muted",raw.muted.packed())
+        14=>("Placeholder",raw.field_placeholder.packed())
+        15=>("Field border",raw.field_border.packed())
+        16=>("Border",raw.border.packed())
+        17=>("Separator",raw.separator.packed())
+        18=>("Accent",raw.accent.packed())
+        19=>("Accent ink",raw.accent_foreground.packed())
+        20=>("Danger",raw.danger.packed())
+        21=>("Warning",raw.warning.packed())
+        22=>("Success",raw.success.packed())
+        23=>("Info",c.info)
+        24=>("Soft",c.hairline_soft)
+        25=>("Hairline",c.hairline)
+        26=>("Strong",c.hairline_strong)
+        27=>("Hover",c.row_hover)
+        28=>("Active",c.row_active)
+        29=>("Selected",c.sidebar_row_active)
+        30=>("Button",c.button_bg)
+        31=>("Hovered",c.button_bg_hover)
+        32=>("Pressed",c.button_bg_pressed)
+        33=>("Ghost hover",c.ghost_button_bg_hover)
+        34=>("Switch",c.switch_track)
+        _=>("Backdrop",raw.backdrop.packed())
+    }
+}
+
+fn kit_tokens(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let phone=compact(s.surface,v.width())
+    let count=if phone {3u64} else {6u64}
+    let gap:f32=if phone {8.0} else {16.0}
+    let w=std.f32.floor(std.f32.min(if phone {112.0} else {172.0},
+        (v.width()-32.0-gap*(count-1).to_f32())/count.to_f32()))
+    let h:f32=if phone {28.0} else {60.0}
+    let m=s.appearance_ui.css.view().metrics
+    let p=s.appearance_ui.css.view().paint
+    v.col("tokens",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center,gap:gap}) {mut v=>
+        for row in 0..(36u64/count) {
+            v.row_at("row",row,ui.Box {w:.Hug,gap:gap}) {mut v=>
+                for col in 0..count {
+                    let (name,value)=swatch(s,t,row*count+col)
+                    let paint=css_over(t.background,poraui.core.rgba32(value))
+                    v.col_at("role",col,ui.Box {w:.Fixed(w),gap:4.0}) {mut v=>
+                        v.rect("color",ui.Box {w:.Fill,h:.Fixed(h),style:v.style(ui.Style {
+                            bg:.Some(poraui.ink(paint)),radius:m.card_radius
+                        })})
+                        poraui.text(mut v,"label",name,t,poraui.Text {size:m.text_xs.size,line_height:m.text_xs.line_height})
+                    }
+                }
+            }
+        }
+        v.row("status",ui.Box {w:.Hug,gap:gap}) {mut v=>
+            for i in 0..4 {
+                let (name,fill,fg)=match i {
+                    0=>("Danger",p.inline_alert_danger_bg,p.inline_alert_danger_fg)
+                    1=>("Warning",p.inline_alert_warning_bg,p.inline_alert_warning_fg)
+                    2=>("Success",p.inline_alert_success_bg,p.inline_alert_success_fg)
+                    _=>("Info",p.inline_alert_info_bg,p.inline_alert_info_fg)
+                }
+                let bg=css_over(t.background,poraui.core.rgba32(fill))
+                v.row_at("badge",i,ui.Box {w:.Fixed(74.0),h:.Fixed(24.0),align:.Center,justify:.Center,
+                    style:v.style(ui.Style {bg:.Some(poraui.ink(bg)),radius:m.card_radius})}) {mut v=>
+                    poraui.text(mut v,"label",name,t,poraui.Text {size:m.text_xs.size,line_height:m.text_xs.line_height,color:.Some(poraui.core.rgba32(fg)),width:.Fill,align:.Center})
+                }
+            }
+        }
+    }
+}

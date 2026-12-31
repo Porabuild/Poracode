@@ -1,0 +1,325 @@
+namespace state
+
+priv fn port_panel_forward_drain_jobs(mut f: PortPanelForward, mut c: Connection, now: u64) {
+    let progressed = true
+    while progressed {
+        progressed = false
+        let i = 0u64
+        while i < f.jobs.len() {
+            let job = f.jobs[i].clone()
+            let same = port_panel_same_connection(c, job.host, job.client, job.endpoint)
+            if !same || job.epoch != c.epoch {
+                let _ = f.jobs.try_remove(i)
+                if same { c.retire_epoch(job.token, job.epoch) }
+                progressed = true
+                break
+            }
+            let reply = c.receipt(job.token)
+            let .Some(receipt) = reply else { i += 1; continue }
+            let _ = f.jobs.try_remove(i)
+            port_panel_forward_handle_job(mut f, mut c, job, receipt, now)
+            progressed = true
+            break
+        }
+    }
+}
+
+priv fn port_panel_forward_handle_job(
+    mut f: PortPanelForward,
+    mut c: Connection,
+    job: PortPanelForwardJob,
+    reply: Receipt,
+    now: u64,
+) {
+    if job.kind == .Load { port_panel_forward_handle_load(mut f, mut c, job, reply, now); return }
+    if job.kind == .Start { port_panel_forward_handle_start(mut f, mut c, job, reply); return }
+    if job.kind == .Stop { port_panel_forward_handle_stop(mut f, mut c, job, reply); return }
+    if job.kind == .Open { port_panel_forward_handle_open(mut f, mut c, job, reply); return }
+    if job.kind == .CopyLink { port_panel_forward_handle_copy_link(mut f, mut c, job, reply); return }
+    if job.kind == .CopyRaw { port_panel_forward_handle_copy_raw(mut f, mut c, job, reply); return }
+}
+
+priv fn port_panel_forward_handle_load(
+    mut f: PortPanelForward,
+    mut c: Connection,
+    job: PortPanelForwardJob,
+    reply: Receipt,
+    now: u64,
+) {
+    if job.generation != f.generation { return }
+    f.loading = false
+    f.revision += 1
+    if reply.ok() {
+        let parsed: Option<protocol.PortPanelSnapshot> = try protocol.port_panel_parse_snapshot(reply.data)
+        if parsed is .Some(snapshot) {
+            f.detected = snapshot.detected.clone()
+            f.forwards = snapshot.forwards.clone()
+            f.loaded = true
+            f.notice = PortPanelMessage {}
+            f.retry_at = 0
+            f.retry_generation = 0
+            f.retry_attempt = 0
+        } else {
+            f.notice = PortPanelMessage { text: "Request failed" }
+        }
+        return
+    }
+    if job.attempt == 0 && port_panel_transport_failure(reply) {
+        f.retry_at = now.saturating_add(PORT_PANEL_RETRY_MS)
+        f.retry_generation = f.generation
+        f.retry_attempt = 1
+        f.notice = PortPanelMessage {}
+        return
+    }
+    f.notice = port_panel_receipt_message(reply)
+}
+
+priv fn port_panel_forward_handle_start(
+    mut f: PortPanelForward,
+    mut c: Connection,
+    job: PortPanelForwardJob,
+    reply: Receipt,
+) {
+    if f.busy_port == job.target_port { f.busy_port = 0 }
+    f.revision += 1
+    if !reply.ok() {
+        port_panel_forward_push_message_toast(mut f, .Danger, port_panel_receipt_message(reply))
+        return
+    }
+    let parsed: Option<protocol.PortPanelForwardReply> = try protocol.port_panel_parse_forward(reply.data)
+    let .Some(result) = parsed else {
+        port_panel_forward_push_toast(mut f, .Danger, "", "Request failed")
+        return
+    }
+    if result.forward.target_port!=job.target_port {
+        port_panel_forward_push_toast(mut f,.Danger,"Request failed","")
+        return
+    }
+    let fresh = result.forward.clone()
+    let fresh_id=fresh.id.clone()
+    let enter_path = result.enter_path.clone()
+    let updated: Vec<protocol.PortPanelForwardInfo> = []
+    for i in 0..f.forwards.len() {
+        let row = f.forwards[i].clone()
+        if row.id == fresh.id || row.target_port == job.target_port { continue }
+        updated.push(row)
+    }
+    updated.push(fresh)
+    f.forwards = move updated
+    port_panel_forward_invalidate_load(mut f, mut c)
+    port_panel_forward_open_target(mut f,fresh_id,enter_path)
+    let _ = port_panel_forward_start_load(mut f, mut c, 0)
+}
+
+priv fn port_panel_forward_handle_stop(
+    mut f: PortPanelForward,
+    mut c: Connection,
+    job: PortPanelForwardJob,
+    reply: Receipt,
+) {
+    if f.stopping_id == job.forward_id { f.stopping_id = "" }
+    f.revision += 1
+    if !reply.ok() {
+        port_panel_forward_push_message_toast(mut f, .Danger, port_panel_receipt_message(reply))
+        return
+    }
+    let accepted = protocol.port_panel_parse_unforward(reply.data) ?? false
+    if !accepted {
+        port_panel_forward_push_toast(mut f, .Danger, "", "Request failed")
+        return
+    }
+    let kept: Vec<protocol.PortPanelForwardInfo> = []
+    for i in 0..f.forwards.len() {
+        if f.forwards[i].id == job.forward_id { continue }
+        kept.push(f.forwards[i].clone())
+    }
+    f.forwards = move kept
+    if f.action_forward_id == job.forward_id {
+        f.action_forward_id = ""
+        f.action_has_position = false
+    }
+    port_panel_forward_invalidate_load(mut f, mut c)
+    let _ = port_panel_forward_start_load(mut f, mut c, 0)
+}
+
+priv fn port_panel_forward_handle_open(
+    mut f: PortPanelForward,
+    mut c: Connection,
+    job: PortPanelForwardJob,
+    reply: Receipt,
+) {
+    if f.opening_id == job.forward_id { f.opening_id = "" }
+    f.revision += 1
+    if reply.ok() {
+        let parsed: Option<str> = try protocol.port_panel_parse_enter(reply.data)
+        let .Some(enter_path) = parsed else {
+            port_panel_forward_push_toast(mut f, .Danger, "", "Request failed")
+            return
+        }
+        let .Some(server) = f.server.clone() else {
+            port_panel_forward_push_toast(mut f, .Danger, "", "Request failed")
+            return
+        }
+        if !server.browser_forward_available() {
+            port_panel_forward_push_toast(mut f, .Warning, "Browser forwarding isn't set up on this desktop.", "")
+            return
+        }
+        let url = protocol.port_panel_bound_url(server.endpoint,job.forward_id,enter_path) ?? ""
+        if url.is_empty() {
+            port_panel_forward_push_toast(mut f, .Warning, "Browser forwarding isn't set up on this desktop.", "")
+            return
+        }
+        let id = port_panel_forward_next_effect(mut f)
+        f.pending_open = id
+        f.effects.push(PortPanelEffect.OpenExternalBrowser { id, url })
+        return
+    }
+    if reply.error == "forward_not_found" {
+        f.revision += 1
+        port_panel_forward_start_load(mut f, mut c, 0)
+        return
+    }
+    let message = port_panel_receipt_message(reply)
+    if reply.error == "forward_browser_unavailable" {
+        port_panel_forward_push_message_toast(mut f, .Warning, message)
+    } else {
+        port_panel_forward_push_message_toast(mut f, .Danger, message)
+    }
+}
+
+priv fn port_panel_forward_handle_copy_link(
+    mut f: PortPanelForward,
+    mut c: Connection,
+    job: PortPanelForwardJob,
+    reply: Receipt,
+) {
+    f.revision += 1
+    if reply.ok() {
+        let parsed: Option<str> = try protocol.port_panel_parse_enter(reply.data)
+        let .Some(enter_path) = parsed else {
+            if f.copying_id == job.forward_id { f.copying_id = "" }
+            port_panel_forward_push_toast(mut f, .Danger, "", "Request failed")
+            return
+        }
+        let .Some(server) = f.server.clone() else {
+            if f.copying_id == job.forward_id { f.copying_id = "" }
+            port_panel_forward_push_toast(mut f, .Danger, "", "Request failed")
+            return
+        }
+        let url = if server.browser_forward_available() {
+            protocol.port_panel_bound_url(server.endpoint,job.forward_id,enter_path) ?? ""
+        } else {
+            ""
+        }
+        if url.is_empty() {
+            if f.copying_id == job.forward_id { f.copying_id = "" }
+            port_panel_forward_push_toast(mut f, .Warning, "Browser forwarding isn't set up on this desktop.", "")
+            return
+        }
+        let id = port_panel_forward_next_effect(mut f)
+        f.pending_copy = .Some(PortPanelPendingCopy { effect: id, forward_id: job.forward_id.clone(), raw: false })
+        f.effects.push(PortPanelEffect.CopyText { id, text: url })
+        return
+    }
+    if f.copying_id == job.forward_id { f.copying_id = "" }
+    if reply.error == "forward_not_found" {
+        port_panel_forward_start_load(mut f, mut c, 0)
+        return
+    }
+    let message = port_panel_receipt_message(reply)
+    if reply.error == "forward_browser_unavailable" {
+        port_panel_forward_push_message_toast(mut f, .Warning, message)
+    } else {
+        port_panel_forward_push_message_toast(mut f, .Danger, message)
+    }
+}
+
+priv fn port_panel_forward_handle_copy_raw(
+    mut f: PortPanelForward,
+    mut c: Connection,
+    job: PortPanelForwardJob,
+    reply: Receipt,
+) {
+    f.revision += 1
+    if !reply.ok() {
+        if f.copying_id == job.forward_id { f.copying_id = "" }
+        port_panel_forward_push_message_toast(mut f, .Danger, port_panel_friendly_receipt_message(reply))
+        return
+    }
+    let parsed: Option<protocol.PortPanelForwardReply> = try protocol.port_panel_parse_forward(reply.data)
+    let .Some(result) = parsed else {
+        if f.copying_id == job.forward_id { f.copying_id = "" }
+        port_panel_forward_push_toast(mut f, .Danger, "", "Request failed")
+        return
+    }
+    let .Some(server) = f.server.clone() else {
+        if f.copying_id == job.forward_id { f.copying_id = "" }
+        port_panel_forward_push_toast(mut f, .Danger, "", "Request failed")
+        return
+    }
+    if result.forward.id!=job.forward_id || result.forward.target_port!=job.target_port ||
+        result.forward.listen_port!=job.listen_port || !port_panel_forward_has(f,job.forward_id) ||
+        result.connect_ticket.len()>8192 || !protocol.header_value(result.connect_ticket) {
+        f.copying_id=""
+        port_panel_forward_push_toast(mut f,.Danger,"Request failed","")
+        return
+    }
+    let host = protocol.port_panel_endpoint_host(server.endpoint) ?? ""
+    let raw = if host.is_empty() {
+        ""
+    } else {
+        protocol.port_panel_build_raw_tcp_url(host, job.listen_port) ?? ""
+    }
+    if raw.is_empty() {
+        if f.copying_id == job.forward_id { f.copying_id = "" }
+        port_panel_forward_push_toast(mut f, .Danger, "", "Invalid forwarded address")
+        return
+    }
+    let ticket = result.connect_ticket.clone()
+    let text = "$raw\n$ticket"
+    let id = port_panel_forward_next_effect(mut f)
+    f.pending_copy = .Some(PortPanelPendingCopy { effect: id, forward_id: job.forward_id.clone(), raw: true })
+    f.effects.push(PortPanelEffect.CopyText { id, text })
+}
+
+/// Stop observing a completed shell effect for this exact effect id.
+pub fn PortPanelForward.complete_open(mut f: PortPanelForward, id: u64, ok: bool, error: str) -> bool {
+    if id == 0 || f.pending_open != id { return false }
+    f.pending_open = 0
+    if !ok {
+        port_panel_forward_push_toast(mut f, .Danger, "", if error.is_empty() { "Request failed" } else { error.clone() })
+    }
+    f.revision += 1
+    true
+}
+
+/// Stop observing a completed copy effect for this exact effect id.
+pub fn PortPanelForward.complete_copy(mut f: PortPanelForward, id: u64, ok: bool, error: str) -> bool {
+    let .Some(pending) = f.pending_copy.clone() else { return false }
+    if id == 0 || pending.effect != id { return false }
+    f.pending_copy = .None
+    if f.copying_id == pending.forward_id { f.copying_id = "" }
+    if ok {
+        if pending.raw {
+            port_panel_forward_push_toast(mut f, .Success, "Copied raw TCP address + connect ticket (LAN only) — send the ticket as the first line.", "")
+        } else {
+            port_panel_forward_push_toast(mut f, .Success, "Copied", "")
+        }
+    } else {
+        port_panel_forward_push_toast(mut f, .Danger, "", if error.is_empty() { "Request failed" } else { error.clone() })
+    }
+    f.revision += 1
+    true
+}
+
+/// Consume one ephemeral shell effect, if any.
+pub fn PortPanelForward.take_effect(mut f: PortPanelForward) -> Option<PortPanelEffect> {
+    if f.effects.is_empty() { return .None }
+    f.effects.try_remove(0)
+}
+
+/// Consume one pending toast, if any.
+pub fn PortPanelForward.take_toast(mut f: PortPanelForward) -> Option<PortPanelToast> {
+    if f.toasts.is_empty() { return .None }
+    f.toasts.try_remove(0)
+}

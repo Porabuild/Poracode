@@ -1,0 +1,199 @@
+namespace state
+
+priv struct ProfileDayAcc {
+    day:str
+    count:u64
+    order:u64
+}
+
+priv struct ProfileHeatmapMerge {
+    heatmap:protocol.ProfileHeatmap
+    active_days:u64
+    active_strings:Vec<str>
+}
+
+priv fn merge_heatmaps(heatmaps:[protocol.ProfileHeatmap]) -> ProfileHeatmapMerge {
+    let days:Vec<ProfileDayAcc> = []
+    let window = 0u64
+    let metric = "prompts"
+    let any = false
+    for heatmap in heatmaps {
+        if !any { metric = heatmap.metric.clone(); any = true }
+        if heatmap.window_days > window { window = heatmap.window_days }
+        for cell in heatmap.cells {
+            let found:Option<u64> = .None
+            for i in 0u64..days.len() {
+                if days[i].day == cell.day { found = .Some(i); break }
+            }
+            if found is .Some(index) { days[index].count += cell.count }
+            else { days.push(ProfileDayAcc { day:cell.day.clone(), count:cell.count, order:days.len() }) }
+        }
+    }
+    days.sort_by { a, b => std.text.cmp(a.day, b.day) }
+    let cells:Vec<protocol.ProfileHeatmapCell> = []
+    let max = 0u64
+    for item in days {
+        if item.count > max { max = item.count }
+    }
+    let active = 0u64
+    let active_strings:Vec<str> = []
+    for item in days {
+        if item.count > 0u64 {
+            active += 1u64
+            active_strings.push(item.day.clone())
+        }
+        cells.push(protocol.ProfileHeatmapCell {
+            day:item.day.clone(), count:item.count, intensity:profile_heatmap_intensity(item.count, max)
+        })
+    }
+    ProfileHeatmapMerge {
+        heatmap:protocol.ProfileHeatmap { metric:move metric, window_days:window, cells:move cells, max }
+        active_days:active, active_strings:move active_strings
+    }
+}
+
+priv fn day_epoch_index(day:str) -> i64 {
+    let date = std.time.parse_date(day) catch { std.Malformed { .. } => return -1 }
+    std.time.days_from_civil(date)
+}
+
+priv fn compute_streaks(active_in:Vec<i64>, today:i64) -> (u64, u64) {
+    if active_in.is_empty() { return (0u64, 0u64) }
+    let active = active_in.clone()
+    active.sort()
+    let longest = 1u64
+    let run = 1u64
+    for i in 1u64..active.len() {
+        if active[i] == active[i - 1u64] + 1i64 { run += 1u64 } else { run = 1u64 }
+        if run > longest { longest = run }
+    }
+    let set = Set.new<i64>()
+    for value in active { let _ = set.insert(value) }
+    let anchor = if set.contains(today) { today }
+        else if set.contains(today - 1i64) { today - 1i64 }
+        else { today }
+    let current = 0u64
+    if set.contains(anchor) {
+        let cursor = anchor
+        while set.contains(cursor) {
+            current += 1u64
+            cursor -= 1i64
+        }
+    }
+    (current, longest)
+}
+
+
+priv fn merge_period_snapshots(snapshots:[protocol.ProfilePeriodSnapshot]) -> protocol.ProfilePeriodSnapshot {
+    if snapshots.len() == 1u64 { return snapshots[0].clone() }
+    if snapshots.is_empty() { return protocol.ProfilePeriodSnapshot {} }
+    let out = protocol.ProfilePeriodSnapshot { days:snapshots[0].days }
+    let mut_active = 0u64
+    for snap in snapshots {
+        if snap.active_days > mut_active { mut_active = snap.active_days }
+        out.threads += snap.threads
+        out.prompts += snap.prompts
+        out.messages += snap.messages
+        out.goals += snap.goals
+        if snap.longest_task_ms > out.longest_task_ms { out.longest_task_ms = snap.longest_task_ms }
+        out.total_turn_ms += snap.total_turn_ms
+        out.fast_turns += snap.fast_turns
+        out.effort_turns += snap.effort_turns
+        out.skills_used += snap.skills_used
+        out.workflow_runs += snap.workflow_runs
+        out.subagent_runs += snap.subagent_runs
+        out.mcp_tool_calls += snap.mcp_tool_calls
+        out.weekday_prompts += snap.weekday_prompts
+        out.weekend_prompts += snap.weekend_prompts
+    }
+    out.active_days = mut_active
+    let providers:Vec<ProfileBreakdownAcc> = []
+    let models:Vec<ProfileBreakdownAcc> = []
+    let modes:Vec<ProfileBreakdownAcc> = []
+    let efforts:Vec<ProfileBreakdownAcc> = []
+    let hours:Vec<protocol.ProfileHourBucket> = []
+    let skills:Vec<ProfileSkillAcc> = []
+    let mcps:Vec<ProfileSkillAcc> = []
+    let ai_actions:Vec<protocol.ProfileAiAction> = []
+    for snap in snapshots {
+        add_breakdown(mut providers, snap.providers)
+        add_breakdown(mut models, snap.models)
+        add_breakdown(mut modes, snap.modes)
+        add_breakdown(mut efforts, snap.efforts)
+        add_hour_buckets(mut hours, snap.hours)
+        add_skills(mut skills, snap.skills)
+        add_skills(mut mcps, snap.mcps)
+        add_ai_actions(mut ai_actions, snap.ai_actions)
+    }
+    out.providers = breakdown_result(providers, out.prompts.to_f64())
+    out.models = breakdown_result(models, out.prompts.to_f64())
+    out.modes = breakdown_result(modes, out.threads.to_f64())
+    out.efforts = breakdown_result(efforts, out.effort_turns.to_f64())
+    out.hours = hours_result(hours)
+    out.skills = skills_result(skills)
+    out.mcps = skills_result(mcps)
+    out.ai_actions = ai_actions_result(ai_actions)
+    move out
+}
+
+priv fn active_days_window(heatmap:protocol.ProfileHeatmap, days:u64, offset_end:u64) -> Option<u64> {
+    if heatmap.cells.len() < days + offset_end { return .None }
+    let end = heatmap.cells.len() - offset_end
+    let start = end - days
+    let active = 0u64
+    for i in start..end {
+        if heatmap.cells[i].count > 0u64 { active += 1u64 }
+    }
+    .Some(active)
+}
+
+priv fn merge_recent_field(blobs:[protocol.ProfileCoreStats], field:str) -> Option<protocol.ProfilePeriodSnapshot> {
+    let list:Vec<protocol.ProfilePeriodSnapshot> = []
+    for blob in blobs {
+        let recent = blob.recent.clone()
+        let .Some(rec) = recent else { continue }
+        match field {
+            "today" => list.push(rec.today.clone())
+            "yesterday" => list.push(rec.yesterday.clone())
+            "last7d" => list.push(rec.last_7d.clone())
+            "prev7d" => list.push(rec.prev_7d.clone())
+            "last30d" => list.push(rec.last_30d.clone())
+            "prev30d" => list.push(rec.prev_30d.clone())
+            _ => ()
+        }
+    }
+    if list.is_empty() { return .None }
+    let merged = merge_period_snapshots(list)
+    .Some(move merged)
+}
+
+priv fn merge_recent_activity(blobs:[protocol.ProfileCoreStats], heatmap:protocol.ProfileHeatmap) -> Option<protocol.ProfileRecentActivity> {
+    let has = false
+    for blob in blobs { if blob.recent.is_some() { has = true } }
+    if !has { return .None }
+    let today = merge_recent_field(blobs, "today") ?? protocol.ProfilePeriodSnapshot {}
+    let yesterday = merge_recent_field(blobs, "yesterday") ?? protocol.ProfilePeriodSnapshot {}
+    let last7d = merge_recent_field(blobs, "last7d") ?? protocol.ProfilePeriodSnapshot { days:7 }
+    let prev7d = merge_recent_field(blobs, "prev7d") ?? protocol.ProfilePeriodSnapshot { days:7 }
+    let last30d = merge_recent_field(blobs, "last30d") ?? protocol.ProfilePeriodSnapshot { days:30 }
+    let prev30d = merge_recent_field(blobs, "prev30d") ?? protocol.ProfilePeriodSnapshot { days:30 }
+    if active_days_window(heatmap, 7u64, 0u64) is .Some(value) { last7d.active_days = value }
+    if active_days_window(heatmap, 7u64, 7u64) is .Some(value) { prev7d.active_days = value }
+    if active_days_window(heatmap, 30u64, 0u64) is .Some(value) { last30d.active_days = value }
+    if active_days_window(heatmap, 30u64, 30u64) is .Some(value) { prev30d.active_days = value }
+    let window_hours:Option<Vec<protocol.ProfileHourBucket>> = .None
+    let all_hours = true
+    let hours:Vec<protocol.ProfileHourBucket> = []
+    for blob in blobs {
+        let recent = blob.recent.clone()
+        let .Some(rec) = recent else { all_hours = false; continue }
+        let h = rec.window_hours.clone()
+        let .Some(values) = h else { all_hours = false; continue }
+        add_hour_buckets(mut hours, values)
+    }
+    if all_hours { window_hours = .Some(hours_result(hours)) }
+    .Some(protocol.ProfileRecentActivity {
+        today:move today, yesterday:move yesterday, last_7d:move last7d, prev_7d:move prev7d
+        last_30d:move last30d, prev_30d:move prev30d, window_hours:move window_hours
+    })
+}

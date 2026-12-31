@@ -1,0 +1,320 @@
+namespace state
+
+priv fn boc_item(id: str, kind: str = "assistant_message", byte_size: u64 = 64u64) -> OfflineHistoryItem {
+    OfflineHistoryItem { id: id.clone(), kind: kind.clone(), byte_size }
+}
+
+priv fn boc_ids(items: Vec<OfflineHistoryItem>) -> Vec<str> {
+    let out: Vec<str> = []
+    for it in items { out.push(it.id.clone()) }
+    move out
+}
+
+// --- offlineThreadHistoryWindow.test.ts (7/7) ---
+
+test "offline history window requires a located cached raw boundary before accepting a rebase scan" {
+    let cached = OfflineThreadSnapshot { items: [boc_item("tail")], next_cursor: .Some(80u64) }
+    let page = OfflineRuntimePage {
+        before_position: OFFLINE_REBASE_SENTINEL,
+        next_cursor: .Some(78u64),
+        items: [boc_item("older"), boc_item("tail"), boc_item("newer")],
+    }
+    assert prepend_cached_runtime_page(cached, page).is_none()
+    let bad = OfflineRuntimePage { boundary_item_id: .Some("missing"), ..page.clone() }
+    assert prepend_cached_runtime_page(cached, bad).is_none()
+    let ok = OfflineRuntimePage { boundary_item_id: .Some("tail"), ..page }
+    let .Some(merged) = prepend_cached_runtime_page(cached, ok) else { assert false; return }
+    assert boc_ids(merged.items) == ["older", "tail"] && merged.next_cursor == .Some(78u64)
+}
+
+test "offline history window locates a previously detached goal at its canonical page position" {
+    let goal = boc_item("goal", "goal")
+    let cached = OfflineThreadSnapshot { items: [goal.clone(), boc_item("tail")] }
+    let .Some(merged) = prepend_cached_runtime_page(cached, OfflineRuntimePage {
+        before_position: 20u64, next_cursor: .None,
+        items: [boc_item("before-goal"), goal, boc_item("after-goal")],
+    }) else { assert false; return }
+    assert boc_ids(merged.items) == ["before-goal", "goal", "after-goal", "tail"]
+}
+
+test "offline history window keeps an unlocated global goal detached at the front" {
+    let cached = OfflineThreadSnapshot { items: [boc_item("pin", "goal"), boc_item("tail")] }
+    let .Some(merged) = prepend_cached_runtime_page(cached, OfflineRuntimePage {
+        before_position: 20u64, next_cursor: .Some(10u64), items: [boc_item("older")],
+    }) else { assert false; return }
+    assert boc_ids(merged.items) == ["pin", "older", "tail"]
+}
+
+test "offline history window refuses non-advancing cursors and deduplicates overlapping raw ids" {
+    let cached = OfflineThreadSnapshot { items: [boc_item("tail")] }
+    assert prepend_cached_runtime_page(cached, OfflineRuntimePage {
+        before_position: 20u64, next_cursor: .Some(20u64), items: [],
+    }).is_none()
+    let .Some(merged) = prepend_cached_runtime_page(cached, OfflineRuntimePage {
+        before_position: 20u64, next_cursor: .Some(10u64),
+        items: [boc_item("older"), boc_item("older"), boc_item("tail")],
+    }) else { assert false; return }
+    assert boc_ids(merged.items) == ["older", "tail"]
+}
+
+test "offline history window refuses a cache window beyond the logical content budget" {
+    let cached = OfflineThreadSnapshot { items: [boc_item("tail")] }
+    let large = boc_item("large", "assistant_message", OFFLINE_WINDOW_MAX_BYTES + 1u64)
+    assert prepend_cached_runtime_page(cached, OfflineRuntimePage {
+        before_position: 20u64, next_cursor: .None, items: [large],
+    }).is_none()
+}
+
+test "offline history window replaces disjoint resets and sparse-control tails instead of guessing an overlap" {
+    let cached = OfflineThreadSnapshot { items: [boc_item("older"), boc_item("tail")], next_cursor: .None }
+    let reset = OfflineThreadSnapshot { items: [boc_item("reset")] }
+    let sparse = OfflineThreadSnapshot { items: [boc_item("pin", "goal"), boc_item("tail")] }
+    assert boc_ids(merge_cached_thread_snapshot(cached, reset).items) == ["reset"]
+    assert boc_ids(merge_cached_thread_snapshot(cached, sparse).items) == ["pin", "tail"]
+}
+
+test "offline history window accepts an authoritative reset after a host restarts its event sequence" {
+    let cached = OfflineThreadSnapshot { snapshot_seq: 2u64, items: [boc_item("new")] }
+    let restarted = OfflineThreadSnapshot { snapshot_seq: 0u64, items: [boc_item("reset")], next_cursor: .None }
+    let merged = merge_cached_thread_snapshot(cached, restarted)
+    assert merged.snapshot_seq == 0u64 && boc_ids(merged.items) == ["reset"]
+}
+
+// --- offlineReviewCache.test.ts (5/5) ---
+
+test "offline review cache reopens a validated snapshot after restart and rejects malformed data" {
+    let c = browser_review_cache_new()
+    assert c.read_snapshot("first-release").is_none()
+    assert c.write_snapshot("owner-a", r#"{"value":"cached"}"#, true)
+    assert c.read_snapshot("owner-a") == .Some(r#"{"value":"cached"}"#)
+    assert c.read_snapshot("owner-b").is_none()
+    assert c.write_snapshot("bad", r#"{"value":7}"#, false)
+    assert c.read_snapshot("bad").is_none()
+}
+
+test "offline review cache serves cached reads while offline and rejects writes or account mismatches" {
+    let c = browser_review_cache_new()
+    c.active_owner = "owner-a"
+    c.online = true
+    let r1 = c.call_procedure(BrowserReviewCallInput {
+        cache_key: "alice:pr7", owner: "owner-a", host_payload: r#"{"storage":"host"}"#,
+    })
+    assert r1.ok && r1.payload == r#"{"storage":"host"}"#
+    c.online = false
+    let r2 = c.call_procedure(BrowserReviewCallInput { cache_key: "alice:pr7", owner: "owner-a" })
+    assert r2.ok && r2.payload == r#"{"storage":"host"}"#
+    let r3 = c.call_procedure(BrowserReviewCallInput { cache_key: "bob:pr7", owner: "owner-a" })
+    assert !r3.ok && r3.code == "offline"
+    let r4 = c.call_procedure(BrowserReviewCallInput { cache_key: "alice:pr7", owner: "owner-a", is_write: true })
+    assert !r4.ok && r4.code == "offline"
+    assert c.host_calls == 1u64
+    c.active_owner = "owner-other"
+    let r5 = c.call_procedure(BrowserReviewCallInput { cache_key: "alice:pr7", owner: "owner-a" })
+    assert !r5.ok && r5.code == "cancelled" && c.host_calls == 1u64
+}
+
+test "offline review cache never substitutes a cache for 403 auth rejection or replays uncertain writes" {
+    let c = browser_review_cache_new()
+    c.active_owner = "owner-a"
+    let _ = c.call_procedure(BrowserReviewCallInput {
+        cache_key: "alice:pr7", owner: "owner-a", host_payload: r#"{"storage":"host"}"#,
+    })
+    let denied = c.call_procedure(BrowserReviewCallInput {
+        cache_key: "alice:pr7", owner: "owner-a", host_ok: false, host_status: 403u64, host_code: "forbidden",
+    })
+    assert !denied.ok && denied.status == 403u64
+    let uncertain = c.call_procedure(BrowserReviewCallInput {
+        cache_key: "alice:pr7", owner: "owner-a", is_write: true, host_ok: false, host_status: 0u64, host_code: "network",
+    })
+    assert !uncertain.ok && uncertain.status == 0u64 && c.host_calls == 3u64
+}
+
+test "offline review cache preserves future row and database versions without overwriting or deleting them" {
+    let c = browser_review_cache_new()
+    assert c.write_snapshot("future", r#"{"value":"old"}"#, true)
+    c.put_raw_row(BrowserReviewCacheRow { id: "future", version: 2u64, serialized: "future bytes", valid_shape: true })
+    assert c.read_snapshot("future").is_none()
+    assert !c.write_snapshot("future", r#"{"value":"replacement"}"#, true)
+    assert c.rows[0].version == 2u64 && c.rows[0].serialized == "future bytes"
+    c.db_version = 2u64
+    assert c.read_snapshot("future").is_none()
+    assert !c.write_snapshot("future", r#"{"value":"replacement"}"#, true)
+}
+
+test "offline review cache discards a host response when its owner changes during cache persistence" {
+    let c = browser_review_cache_new()
+    c.active_owner = "owner-a"
+    let res = c.call_procedure(BrowserReviewCallInput {
+        cache_key: "alice:pr7", owner: "owner-a", host_payload: r#"{"storage":"host"}"#,
+        owner_changes_during_write: true,
+    })
+    assert !res.ok && res.code == "cancelled" && c.host_calls == 1u64
+}
+
+// --- recentHistoryCache.test.ts (14/14) ---
+
+test "recent history cache survives restart and binds rows to verified host and thread" {
+    let c = browser_recent_history_new()
+    assert c.write(RecentHistoryWriteArgs {
+        authority: "host-a", thread_id: "thread", updated_at: 1u64, bytes: 128u64, item_count: 1u64, payload_json: "tail-a",
+    })
+    assert c.read("host-a", "thread") == .Some("tail-a")
+    assert c.read("host-b", "thread").is_none()
+    assert c.read("host-a", "other").is_none()
+}
+
+test "recent history cache retains a bounded initial window containing a large completed tool group" {
+    let c = browser_recent_history_new()
+    assert c.write(RecentHistoryWriteArgs {
+        authority: "host", thread_id: "thread", updated_at: 1u64, bytes: 180_000u64, item_count: 1_002u64, payload_json: "tools-1000",
+    })
+    assert c.read("host", "thread") == .Some("tools-1000")
+}
+
+test "recent history cache reads existing v2 records written under the original 500-item allowance" {
+    let c = browser_recent_history_new()
+    c.put_raw(RecentHistoryRecord {
+        version: 2u64, key: recent_history_cache_key("host", "thread"),
+        authority: "host", thread_id: "thread", updated_at: 1u64, bytes: 64_000u64, item_count: 500u64, payload_json: "v2-500",
+    })
+    assert c.read("host", "thread") == .Some("v2-500")
+}
+
+test "recent history cache ignores pre-upgrade or invalid derived records" {
+    let c = browser_recent_history_new()
+    let k = recent_history_cache_key("host", "thread")
+    for bad in [
+        RecentHistoryRecord { version: 0u64, key: k.clone(), authority: "host", thread_id: "thread", bytes: 100u64, item_count: 1u64, payload_json: "x" },
+        RecentHistoryRecord { version: 1u64, key: k.clone(), authority: "host", thread_id: "thread", bytes: 100u64, item_count: 1u64, payload_json: "x" },
+        RecentHistoryRecord { version: 3u64, key: k.clone(), authority: "host", thread_id: "thread", bytes: 100u64, item_count: 1u64, payload_json: "x" },
+        RecentHistoryRecord { version: 2u64, key: k.clone(), authority: "host", thread_id: "wrong", bytes: 100u64, item_count: 1u64, payload_json: "x" },
+        RecentHistoryRecord { version: 2u64, key: k.clone(), authority: "host", thread_id: "thread", bytes: 0u64, item_count: 1u64, payload_json: "x" },
+        RecentHistoryRecord { version: 2u64, key: k.clone(), authority: "host", thread_id: "thread", bytes: 100u64, item_count: 1u64, payload_valid: false, payload_json: "x" },
+    ] {
+        c.put_raw(bad)
+        assert c.read("host", "thread").is_none()
+    }
+}
+
+test "recent history cache removes an old tail when new initial response exceeds byte or item budget" {
+    let c = browser_recent_history_new()
+    assert c.write(RecentHistoryWriteArgs {
+        authority: "host", thread_id: "thread", updated_at: 1u64, bytes: 128u64, item_count: 1u64, payload_json: "ok",
+    })
+    assert !c.write(RecentHistoryWriteArgs {
+        authority: "host", thread_id: "thread", updated_at: 2u64, bytes: RECENT_HISTORY_MAX_BYTES + 1u64, item_count: 1u64, payload_json: "huge",
+    })
+    assert c.read("host", "thread").is_none()
+    assert c.write(RecentHistoryWriteArgs {
+        authority: "host", thread_id: "thread", updated_at: 3u64, bytes: 128u64, item_count: 1u64, payload_json: "ok2",
+    })
+    assert !c.write(RecentHistoryWriteArgs {
+        authority: "host", thread_id: "thread", updated_at: 4u64, bytes: 100_000u64, item_count: 10_000u64, payload_json: "many",
+    })
+    assert c.read("host", "thread").is_none()
+}
+
+test "recent history cache rejects previous released unverified v1 tail even below old byte cap" {
+    let c = browser_recent_history_new()
+    c.put_raw(RecentHistoryRecord {
+        version: 1u64, key: recent_history_cache_key("host", "old"),
+        authority: "host", thread_id: "old", updated_at: 1u64, bytes: 900_000u64, item_count: 1u64, payload_json: "v1-tail",
+    })
+    assert c.read("host", "old").is_none()
+}
+
+test "recent history cache keeps an initial tail above the former 1 MiB cap" {
+    let c = browser_recent_history_new()
+    assert c.write(RecentHistoryWriteArgs {
+        authority: "host", thread_id: "thread", updated_at: 1u64, bytes: 1_500_000u64, item_count: 1u64, payload_json: "1.5MiB",
+    })
+    assert c.read("host", "thread") == .Some("1.5MiB")
+}
+
+test "recent history cache rejects an oversized item count even when stored byte count is valid" {
+    let c = browser_recent_history_new()
+    c.put_raw(RecentHistoryRecord {
+        version: 2u64, key: recent_history_cache_key("host", "thread"),
+        authority: "host", thread_id: "thread", updated_at: 1u64, bytes: 500_000u64, item_count: 10_000u64, payload_json: "oversized",
+    })
+    assert c.read("host", "thread").is_none()
+}
+
+test "recent history cache keeps twenty equal-time records without double-charging the current entry" {
+    let c = browser_recent_history_new()
+    for i in 0..20u64 {
+        assert c.write(RecentHistoryWriteArgs {
+            authority: "host", thread_id: "$i", updated_at: 1u64, bytes: 128u64, item_count: 1u64, payload_json: "p-$i",
+        })
+    }
+    assert c.rows.len() == 20u64
+    assert c.write(RecentHistoryWriteArgs {
+        authority: "host", thread_id: "newest", updated_at: 1u64, bytes: 128u64, item_count: 1u64, payload_json: "p-newest",
+    })
+    assert c.rows.len() == 20u64 && c.read("host", "newest") == .Some("p-newest")
+}
+
+test "recent history cache prunes aggregate bytes while retaining the newly accepted tail" {
+    let c = browser_recent_history_new()
+    let sz = RECENT_HISTORY_MAX_BYTES - 50_000u64
+    for i in 0..10u64 {
+        assert c.write(RecentHistoryWriteArgs {
+            authority: "host", thread_id: "$i", updated_at: i + 1u64, bytes: sz, item_count: 1u64, payload_json: "big-$i",
+        })
+    }
+    let total = 0u64
+    for r in c.rows { total += r.bytes }
+    assert c.rows.len() < 10u64 && total <= RECENT_HISTORY_MAX_TOTAL_BYTES
+    assert c.read("host", "9") == .Some("big-9")
+}
+
+test "recent history cache does not admit a retired owner write" {
+    let c = browser_recent_history_new()
+    assert !c.write(RecentHistoryWriteArgs {
+        authority: "host", thread_id: "thread", updated_at: 1u64, bytes: 128u64, item_count: 1u64,
+        payload_json: "retired", is_current_start: true, is_current_commit: false,
+    })
+    assert c.read("host", "thread").is_none()
+}
+
+test "recent history cache purges only the named paired connection leaving others and managed tails" {
+    let c = browser_recent_history_new()
+    let mine = paired_recent_history_authority("conn", "pair-1", "desktop")
+    let next_p = paired_recent_history_authority("conn", "pair-2", "desktop")
+    let longer = paired_recent_history_authority("conn:2", "pair-1", "desktop")
+    let other = paired_recent_history_authority("elsewhere", "pair-1", "desktop")
+    for auth in [mine.clone(), next_p.clone(), longer.clone(), other.clone(), "managed:desktop"] {
+        assert c.write(RecentHistoryWriteArgs {
+            authority: auth.clone(), thread_id: "thread", updated_at: 1u64, bytes: 128u64, item_count: 1u64, payload_json: "ok",
+        })
+    }
+    c.purge_for_connection("conn")
+    assert c.read(mine, "thread").is_none()
+    assert c.read(next_p, "thread").is_none()
+    assert c.read(longer, "thread") == .Some("ok")
+    assert c.read(other, "thread") == .Some("ok")
+    assert c.read("managed:desktop", "thread") == .Some("ok")
+}
+
+test "recent history cache separates paired authorities by connection pairing and host never managed" {
+    let a = paired_recent_history_authority("conn", "pair-1", "desktop")
+    assert a != paired_recent_history_authority("conn", "pair-2", "desktop")
+    assert a != paired_recent_history_authority("conn", "pair-1", "other")
+    assert a != paired_recent_history_authority("other", "pair-1", "desktop")
+    assert !a.starts_with("managed:")
+    assert paired_recent_history_authority("a:b", "c", "d") != paired_recent_history_authority("a", "b:c", "d")
+}
+
+test "recent history cache never reads a tail written under an earlier pairing or pre-id paired key" {
+    let c = browser_recent_history_new()
+    let pre_id = "paired:conn:desktop"
+    assert c.write(RecentHistoryWriteArgs {
+        authority: pre_id.clone(), thread_id: "thread", updated_at: 1u64, bytes: 128u64, item_count: 1u64, payload_json: "old-key",
+    })
+    assert c.write(RecentHistoryWriteArgs {
+        authority: paired_recent_history_authority("conn", "old", "desktop"),
+        thread_id: "thread", updated_at: 2u64, bytes: 128u64, item_count: 1u64, payload_json: "old-pair",
+    })
+    assert c.read(paired_recent_history_authority("conn", "new", "desktop"), "thread").is_none()
+    assert c.rows.any { row => row.version == 2u64 && row.key == recent_history_cache_key(pre_id, "thread") }
+}

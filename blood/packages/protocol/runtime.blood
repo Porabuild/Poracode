@@ -1,0 +1,128 @@
+namespace protocol
+
+pub struct RuntimeEvent {
+    pub kind: str
+    pub thread: str
+    pub item: str = ""
+    pub parent: str = ""
+    pub category: str = ""
+    pub payload: str = ""
+    pub stream: str = ""
+    pub delta: str = ""
+    pub replace: bool = false
+    pub request: str = ""
+    // Local incarnation of an observed prompt. Never serialized.
+    pub opened: u64 = 0
+    pub received_at:str=""
+    pub turn: str = ""
+    pub outcome: str = ""
+    pub message: str = ""
+    pub reason: str = ""
+}
+
+pub struct TypeIssue {
+    pub code: str
+    pub path: str
+}
+
+pub fn replacement(row: std.json.Cursor) -> bool fails { std.json.Bad, TypeIssue } {
+    let .Some(raw) = row.get_field("replace")? else { return false }
+    if !(raw.kind()? is .Bool) { fail TypeIssue { code: "invalid_type", path: "replace" } }
+    raw.as_bool()?
+}
+
+pub fn runtime(row: std.json.Cursor) -> RuntimeEvent fails { std.json.Bad, Rejection } {
+    let e = RuntimeEvent { kind: required(row, "type")?, thread: required(row, "threadId")? }
+    if !runtime_event(e.kind) { fail .Invalid }
+    match e.kind {
+        "item.started" | "item.updated" | "item.completed" => {
+            e.item = row.field("itemId")?.as_str()?
+            if e.kind == "item.started" {
+                e.category = required(row, "itemType")?
+                if !item_type(e.category) { fail .Invalid }
+                e.parent = row.str_or("parentItemId", "")?
+            }
+            e.payload = field_json(row, "payload")?
+            if e.kind == "item.updated" && e.payload.is_empty() { fail .Invalid }
+        }
+        "content.delta" => {
+            e.item = row.field("itemId")?.as_str()?
+            e.stream = required(row, "stream")?
+            if !stream_kind(e.stream) { fail .Invalid }
+            e.delta = row.field("delta")?.as_str()?
+            e.replace = replacement(row) catch { TypeIssue { .. } => fail .Invalid, _ => ? }
+        }
+        "turn.started" | "turn.completed" => {
+            e.turn = row.field("turnId")?.as_str()?
+            if e.kind == "turn.completed" {
+                e.outcome = required(row, "state")?
+                if !turn_state(e.outcome) { fail .Invalid }
+            }
+        }
+        "session.started" => e.turn = row.str_or("turnId", "")?
+        "session.exited" => e.message = row.str_or("reason", "")?
+        "request.opened" | "request.resolved" => {
+            e.request = row.field("requestId")?.as_str()?
+            if e.kind == "request.opened" {
+                e.category = required(row, "requestType")?
+                if !request_type(e.category) { fail .Invalid }
+                e.payload = field_json(row, "payload")?
+                e.message = row.field("payload")?.field("summary")?.as_str()?
+            } else {
+                e.outcome = required(row, "outcome")?
+                if !request_outcome(e.outcome) { fail .Invalid }
+            }
+        }
+        "context.updated" | "usage.spent" => {
+            let usage = row.field("usage")?
+            if !(usage.kind()? is .Object) { fail .Invalid }
+            if e.kind == "context.updated" {
+                let _ = usage.opt_u64("usedTokens")?
+                if usage.u64_or("maxTokens", 1)? == 0 { fail .Invalid }
+            } else {
+                let counter = required(usage, "counterKind")?
+                if counter != "per-call" && counter != "cumulative" { fail .Invalid }
+                let _ = required(usage, "scopeId")?
+                let _ = required(usage, "sampleId")?
+                let _ = usage.field("counter")?.as_u64()?
+                let _ = usage.field("epoch")?.as_u64()?
+            }
+            e.payload = field_json(row, "usage")?
+        }
+        "background_tasks.changed" => {
+            if !(row.field("tasks")?.kind()? is .Array) { fail .Invalid }
+            e.payload = field_json(row, "tasks")?
+        }
+        "runtime.truncated" => {
+            e.item = row.field("itemId")?.as_str()?
+            let _ = row.field("removedCompletedTurnAnchors")?.decode<Vec<str>>()?
+            e.payload = field_json(row, "removedCompletedTurnAnchors")?
+        }
+        "warning" | "error" => {
+            e.message = row.field("message")?.as_str()?
+            if e.kind == "warning" {
+                if row.get_field("presentation")?.is_some() {
+                    e.category = required(row,"presentation")?
+                    if e.category != "notice" { fail .Invalid }
+                }
+            } else if row.get_field("reason")?.is_some() {
+                e.reason = required(row,"reason")?
+            }
+        }
+        _ => fail .Invalid
+    }
+    move e
+}
+
+pub struct Pong {
+    pub id: str
+    pub sent: Option<f64>
+    pub received: f64
+}
+
+pub fn pong(row: std.json.Cursor) -> Pong fails { std.json.Bad, Rejection } {
+    if required(row, "type")? != "pong" { fail .Invalid }
+    let id = if row.get_field("id")?.is_some() { required(row, "id")? } else { "" }
+    let sent: Option<f64> = if row.get_field("sentAt")? is .Some(at) { .Some(at.as_f64()?) } else { .None }
+    Pong { id: move id, sent, received: row.field("receivedAt")?.as_f64()? }
+}

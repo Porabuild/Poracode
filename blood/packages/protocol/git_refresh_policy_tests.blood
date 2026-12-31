@@ -1,0 +1,219 @@
+namespace protocol
+
+priv fn grp_pr(number: u64, move state: str, move updated: str) -> GitRefreshPr {
+    GitRefreshPr {
+        data: PrData { number, state, title: "PR $number", url: "https://example.test/pull/$number", base_branch: "main", updated_at: updated }
+        viewer_did_author: false, viewer_did_author_set: false
+    }
+}
+
+priv fn grp_pr_author(number: u64, move state: str, move updated: str, author: bool) -> GitRefreshPr {
+    let pr = grp_pr(number, move state, move updated)
+    pr.data.viewer_did_author = author
+    pr.viewer_did_author = author
+    pr.viewer_did_author_set = true
+    move pr
+}
+
+priv fn grp_file(move path: str, staged: bool, move status: str, additions: i64, deletions: i64) -> FileChange {
+    FileChange { path, old_path: "", status, staged, additions, deletions, counts: "" }
+}
+
+priv fn grp_status(full: bool, move staged: Vec<FileChange>, move unstaged: Vec<FileChange>, additions: i64, deletions: i64) -> GitStatus {
+    GitStatus {
+        repo: true, full, branch: "feature/checks", additions, deletions, staged, unstaged
+    }
+}
+
+priv fn grp_source(move login: str, move repository: str) -> Source {
+    Source {
+        forge: "gitlab", host: "https://git.example", repository, remote: "origin"
+        account: .Some(PrAccount { forge: "gitlab", host: "https://git.example", login })
+        capabilities: Capabilities { checks: true, merge_queue: true, review_threads: true }
+    }
+}
+
+test "summary backfill matches rows by section, path and status and misses new rows" {
+    let previous: Option<GitStatus> = .Some(grp_status(false
+        [grp_file("src/a.ts", true, "M", 4, 2)]
+        [grp_file("src/b.ts", false, "M", 3, 1), grp_file("new.ts", false, "?", 7, 0)], 14, 3))
+    let summary = grp_status(false
+        [grp_file("src/a.ts", true, "M", 0, 0)]
+        [grp_file("src/b.ts", false, "M", 0, 0), grp_file("new.ts", false, "?", 0, 0)], 0, 0)
+    assert !git_refresh_summary_backfill_missed(true, previous, summary)
+    let merged = git_refresh_merge_summary(true, previous, summary)
+    assert merged.full == false && merged.staged[0].additions == 4 && merged.staged[0].deletions == 2
+    assert merged.unstaged[0].additions == 3 && merged.unstaged[1].additions == 7
+    assert merged.additions == 14 && merged.deletions == 3
+    // A row that moved sections or changed status cannot be backfilled.
+    let moved = grp_status(false, [grp_file("src/b.ts", true, "M", 0, 0)], [], 0, 0)
+    assert git_refresh_summary_backfill_missed(true, previous, moved)
+    let changed = grp_status(false, [], [grp_file("src/b.ts", false, "M", 0, 0)], 0, 0)
+    assert !git_refresh_summary_backfill_missed(true, previous, changed)
+    let replaced = grp_status(false, [], [grp_file("src/b.ts", false, "D", 0, 0)], 0, 0)
+    assert git_refresh_summary_backfill_missed(true, previous, replaced)
+    // Full snapshots never backfill from a summary cache and never report a miss.
+    let full = grp_status(true, [], [grp_file("src/b.ts", false, "M", 8, 4)], 8, 4)
+    assert !git_refresh_summary_backfill_missed(true, previous, full)
+    assert git_refresh_merge_summary(true, previous, full).additions == 8
+}
+
+test "dirty summary with no recoverable rows keeps prior totals and clean summaries clear them" {
+    let previous: Option<GitStatus> = .Some(grp_status(true
+        [grp_file("src/a.ts", true, "M", 8, 2)]
+        [grp_file("src/b.ts", false, "M", 5, 1)], 13, 3))
+    // External staging moved src/b.ts between sections; counts cannot be recovered.
+    let moved = grp_status(false
+        [grp_file("src/a.ts", true, "M", 0, 0), grp_file("src/b.ts", true, "M", 0, 0)], [], 0, 0)
+    assert git_refresh_summary_backfill_missed(true, previous, moved)
+    let merged = git_refresh_merge_summary(true, previous, moved)
+    assert merged.additions == 8 && merged.deletions == 2
+    assert merged.staged[0].additions == 8 && merged.staged[1].additions == 0
+    // A summary whose dirty rows all miss keeps the previous totals.
+    let all_staged_moved: Option<GitStatus> = .Some(grp_status(true
+        [], [grp_file("src/b.ts", false, "M", 5, 1)], 5, 1))
+    let staged_only = grp_status(false
+        [grp_file("src/b.ts", true, "M", 0, 0)], [], 0, 0)
+    assert git_refresh_summary_backfill_missed(true, all_staged_moved, staged_only)
+    let kept = git_refresh_merge_summary(true, all_staged_moved, staged_only)
+    assert kept.additions == 5 && kept.deletions == 1 && kept.staged[0].additions == 0
+    // A clean tree with no dirty rows legitimately clears to zero.
+    let clean = grp_status(false, [], [], 0, 0)
+    assert !git_refresh_summary_backfill_missed(true, previous, clean)
+    let cleared = git_refresh_merge_summary(true, previous, clean)
+    assert cleared.additions == 0 && cleared.deletions == 0 && cleared.counts.is_empty()
+    // First read has no prior snapshot to merge.
+    let first = git_refresh_merge_summary(false, .None, grp_status(false, [], [], 0, 0))
+    assert first.additions == 0 && first.full == false
+    // Status equality ignores the requested detail marker and derived counts.
+    let full_a: Option<GitStatus> = .Some(grp_status(true, [grp_file("x", true, "M", 1, 1)], [], 1, 1))
+    let summary_base = grp_status(true, [grp_file("x", true, "M", 1, 1)], [], 1, 1)
+    summary_base.full = false
+    summary_base.counts = "+1 -1"
+    assert git_refresh_status_equal(full_a, .Some(summary_base))
+    let other_branch = grp_status(true, [grp_file("x", true, "M", 1, 1)], [], 1, 1)
+    other_branch.branch = "other"
+    assert !git_refresh_status_equal(full_a, .Some(other_branch))
+}
+
+test "prefetch visibility honours timestamps, missing rows and author field presence" {
+    let existing = grp_pr_author(101, "open", "2026-04-03T00:00:00.000Z", true)
+    let existing_slot: GitRefreshSlot = .Current { pr: existing }
+    let newer = grp_pr(101, "open", "2026-04-04T00:00:00.000Z")
+    assert git_refresh_should_apply_prefetched(existing_slot, newer, false)
+    let merged = git_refresh_merge_prefetched(existing_slot, newer.clone())
+    assert merged.viewer_did_author_set && merged.viewer_did_author && merged.data.updated_at == newer.data.updated_at
+    // Equal timestamps do not replace an existing row.
+    let same = grp_pr(101, "clip", "2026-04-03T00:00:00.000Z")
+    assert !git_refresh_should_apply_prefetched(existing_slot, same, false)
+    let older = grp_pr(101, "merged", "2026-04-02T00:00:00.000Z")
+    assert !git_refresh_should_apply_prefetched(existing_slot, older, false)
+    // A changed PR number always replaces; absent timestamps never erase one.
+    let renumbered = grp_pr(102, "open", "2026-04-01T00:00:00.000Z")
+    assert git_refresh_should_apply_prefetched(existing_slot, renumbered, false)
+    let no_time = grp_pr_author(101, "open", "", true)
+    assert !git_refresh_should_apply_prefetched(existing_slot, no_time, false)
+    assert git_refresh_should_apply_prefetched(existing_slot, newer, false)
+    // Cache reapplication fills missing rows only, never overwrites an existing null or row.
+    assert git_refresh_should_apply_prefetched(.Missing, newer, true)
+    assert !git_refresh_should_apply_prefetched(.Empty, newer, true)
+    assert !git_refresh_should_apply_prefetched(existing_slot, newer, true)
+    // Incoming author flag, or a mismatched row, is never rewritten from cache.
+    let own = grp_pr_author(101, "open", "2026-04-04T00:00:00.000Z", false)
+    let kept = git_refresh_merge_prefetched(existing_slot, own.clone())
+    assert kept.viewer_did_author_set && !kept.viewer_did_author
+    let other = grp_pr(102, "open", "2026-04-04T00:00:00.000Z")
+    let unmatched = git_refresh_merge_prefetched(existing_slot, other)
+    assert !unmatched.viewer_did_author_set
+    let plain = grp_pr_author(1, "open", "", false)
+    assert git_refresh_should_apply_prefetched(.Current { pr: plain }, grp_pr(1, "open", ""), false)
+}
+
+test "merged rows are canonical against delayed earlier snapshots" {
+    let merged = grp_pr_author(42, "merged", "2026-04-04T00:00:00.000Z", true)
+    let open = grp_pr(42, "open", "2026-04-04T00:00:00.000Z")
+    let merged_slot: GitRefreshSlot = .Current { pr: merged }
+    let open_slot: GitRefreshSlot = .Current { pr: open }
+    // A delayed open snapshot for the same PR cannot replace a merged row.
+    assert git_refresh_is_merged_regression(merged_slot, open_slot, false)
+    // A delayed empty response cannot clear a merged row whose baseline was open.
+    assert git_refresh_is_merged_regression(merged_slot, .Empty, false)
+    // Store writes pass the same row as baseline: null keeps the merged row, but a differing row may update.
+    assert !git_refresh_is_merged_regression(merged_slot, .Empty, true)
+    assert !git_refresh_is_merged_regression(merged_slot, .Missing, true)
+    // Another PR or a merged incoming row is not a regression.
+    let other: GitRefreshSlot = .Current { pr: grp_pr(43, "open", "2026-04-04T00:00:00.000Z") }
+    assert !git_refresh_is_merged_regression(merged_slot, other, false)
+    assert !git_refresh_is_merged_regression(merged_slot, merged_slot, false)
+    assert !git_refresh_is_merged_regression(open_slot, open_slot, false)
+    assert !git_refresh_is_merged_regression(.Missing, open_slot, true)
+    // Slot equality distinguishes missing, empty and current rows.
+    assert git_refresh_slot_equal(.Missing, .Missing) && !git_refresh_slot_equal(.Missing, .Empty)
+    assert git_refresh_slot_equal(open_slot, open_slot)
+    assert git_refresh_slot_equal(.Empty, .Empty)
+    assert !git_refresh_slot_equal(merged_slot, .Empty)
+}
+
+test "combined checks and pending settle match loaded details priority" {
+    let pr = grp_pr(42, "open", "2026-04-04T00:00:00.000Z")
+    pr.data.checks_status = "FAILURE"
+    let pending: Option<Details> = .Some(Details { checks: [Check { name: "CI", state: "PENDING", conclusion: "" }] })
+    assert git_refresh_combined_checks(pending, pr) == "PENDING"
+    let pr_slot: GitRefreshSlot = .Current { pr: pr.clone() }
+    assert !git_refresh_pending_settled(pr_slot, pending, 42)
+    let success: Option<Details> = .Some(Details { checks: [Check { name: "CI", state: "COMPLETED", conclusion: "SUCCESS" }] })
+    assert git_refresh_combined_checks(success, pr) == "FAILURE"
+    assert git_refresh_pending_settled(pr_slot, success, 42)
+    let failure: Option<Details> = .Some(Details { checks: [Check { name: "CI", state: "COMPLETED", conclusion: "FAILURE" }] })
+    assert git_refresh_combined_checks(failure, pr) == "FAILURE"
+    assert git_refresh_pending_settled(pr_slot, failure, 42)
+    // A summary row that already failed with pending loaded details keeps polling.
+    let stale_failed = grp_pr(42, "open", "2026-04-04T00:00:00.000Z")
+    stale_failed.data.checks_status = "FAILURE"
+    assert git_refresh_combined_checks(pending, stale_failed) == "PENDING"
+    let stale_slot: GitRefreshSlot = .Current { pr: stale_failed }
+    assert !git_refresh_pending_settled(stale_slot, pending, 42)
+    assert git_refresh_pending_settled(stale_slot, .None, 42)
+    // Pending status without details is still pending; success settles.
+    let pending_pr = grp_pr(42, "open", "")
+    pending_pr.data.checks_status = "PENDING"
+    assert !git_refresh_pending_settled(.Current { pr: pending_pr }, .None, 42)
+    let success_pr = grp_pr(42, "open", "")
+    success_pr.data.checks_status = "SUCCESS"
+    assert git_refresh_pending_settled(.Current { pr: success_pr }, .None, 42)
+    // Explicit null settles; absent or renumbered rows do not.
+    assert git_refresh_pending_settled(.Empty, .None, 42)
+    assert !git_refresh_pending_settled(.Missing, .None, 42)
+    let renumbered = grp_pr(43, "open", "")
+    renumbered.data.checks_status = "SUCCESS"
+    assert !git_refresh_pending_settled(.Current { pr: renumbered }, .None, 42)
+}
+
+test "source identity and details equality separate identity from capabilities" {
+    let source = grp_source("alice", "team/app")
+    let changed = source.clone()
+    changed.capabilities.checks = false
+    let source_slot: Option<Source> = .Some(source)
+    let changed_slot: Option<Source> = .Some(changed)
+    let other_account: Option<Source> = .Some(grp_source("bob", "team/app"))
+    let other_repo: Option<Source> = .Some(grp_source("alice", "team/other"))
+    let identity = git_refresh_source_identity(source_slot)
+    assert identity != git_refresh_source_identity(other_account)
+    assert identity != git_refresh_source_identity(other_repo)
+    assert git_refresh_source_identity(.None) == "" && git_refresh_source_identity(source_slot) == identity
+    assert git_refresh_is_identity_refusal("repository_changed") && git_refresh_is_identity_refusal("account_mismatch")
+    assert git_refresh_is_identity_refusal("host_mismatch") && !git_refresh_is_identity_refusal("network_failed")
+    assert !git_refresh_source_equal(source_slot, changed_slot)
+    assert git_refresh_source_equal(source_slot, source_slot)
+    assert !git_refresh_source_equal(source_slot, .None)
+    let details_a = Details { number: 42, title: "PR", source: .Some(grp_source("alice", "team/app"))
+        checks: [Check { name: "CI", state: "PENDING", conclusion: "" }] }
+    let details_b = details_a.clone()
+    details_b.body = "changed"
+    assert !git_refresh_details_equal(details_a, details_b)
+    let details_c = details_a.clone()
+    details_c.checks[0].conclusion = "SUCCESS"
+    assert !git_refresh_details_equal(details_a, details_c)
+    let details_d = details_a.clone()
+    assert git_refresh_details_equal(details_a, details_d)
+}

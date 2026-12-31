@@ -1,0 +1,55 @@
+namespace state
+
+/// A linked project has two useful disambiguators. The phone shows the
+/// owner. Wider browser pickers include its path in the accessible name.
+pub struct ProjectChoice {
+    pub id:str
+    pub path:str
+    pub name:str
+    pub owner:str
+    pub phone:str
+    pub wide:str
+}
+
+pub struct ProjectChoices {
+    pub revision:u64=0
+    pub rows:Vec<ProjectChoice>=[]
+    priv host:str=""
+    priv endpoint:str=""
+    priv client:str=""
+    priv version:u64=0
+}
+
+pub fn ProjectChoices.new()->ProjectChoices {ProjectChoices {}}
+
+priv fn ProjectChoices.current(p:ProjectChoices,c:Connection)->bool {
+    p.host==c.host_id && p.endpoint==c.endpoint && p.client==c.nonce && p.version==c.epoch
+}
+
+/// Derive the spoken labels only on entry or when the owner changes the
+/// project list. A selection made before a reorder cannot pick another row.
+pub fn ProjectChoices.refresh(mut p:ProjectChoices,c:Connection) {
+    let list=c.workspace.projects
+    if p.current(c) && p.rows.len()==list.len() {
+        let same=for i in 0..list.len() {
+            if p.rows[i].id!=list[i].id || p.rows[i].name!=list[i].name || p.rows[i].owner!=c.label ||
+                p.rows[i].path!=list[i].path {break false}
+        } else {true}
+        if same {return}
+    }
+    p=ProjectChoices {revision:p.revision+1,host:c.host_id.clone(),client:c.nonce.clone(),
+        version:c.epoch,endpoint:c.endpoint.clone()}
+    for project in list {
+        let owner=c.label.clone()
+        let phone=if owner.is_empty() {project.name.clone()} else {"${project.name} $owner"}
+        let wide=if project.path.is_empty() || owner.is_empty() {phone.clone()} else {"$phone: ${project.path}"}
+        p.rows.push(ProjectChoice {id:project.id.clone(),path:project.path.clone(),name:project.name.clone(),owner,phone,wide})
+    }
+}
+
+pub fn ProjectChoices.resolve(p:ProjectChoices,c:Connection,index:u64,revision:u64)->Option<str> {
+    if !p.current(c) || revision!=p.revision || index>=p.rows.len() || index>=c.workspace.projects.len() {return .None}
+    let item=c.workspace.projects[index]
+    if item.id!=p.rows[index].id || protocol.parse_project_disabled(item.raw) {return .None}
+    .Some(item.id.clone())
+}

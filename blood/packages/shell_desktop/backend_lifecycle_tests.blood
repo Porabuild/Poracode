@@ -1,0 +1,83 @@
+namespace shell_desktop
+
+test "BackendStateStore preloads, writes through, commits durable writes after ack, drains on close and logs failures" {
+    let store = ShellStateCache {}
+    shell_state_preload(mut store, "window-bounds", .Some("{\"w\":1200}"))
+    shell_state_preload(mut store, "missing", .None)
+    assert shell_state_get(store, "window-bounds") == .Some("{\"w\":1200}")
+    assert shell_state_get(store, "missing").is_none()
+
+    assert shell_state_begin_set(mut store, "theme", "dark")
+    assert store.pending_writes == 1 && shell_state_get(store, "theme") == .Some("dark")
+    shell_state_finish_set(mut store, "theme", .Some("disk busy"))
+    assert store.pending_writes == 0 && store.failed_warnings.len() == 1
+
+    // Durable write updates cache only after backend commits.
+    assert shell_state_begin_durable(mut store)
+    assert shell_state_get(store, "cred-id").is_none()
+    assert !shell_state_finish_durable(mut store, "cred-id", "rec-1", false)
+    assert shell_state_get(store, "cred-id").is_none()
+    assert shell_state_begin_durable(mut store)
+    assert shell_state_finish_durable(mut store, "cred-id", "rec-1", true)
+    assert shell_state_get(store, "cred-id") == .Some("rec-1")
+
+    // Closing drains pending writes and rejects late window-close saves.
+    assert shell_state_begin_set(mut store, "bounds", "1")
+    assert shell_state_close(mut store) == 1
+    assert !shell_state_begin_set(mut store, "late", "2")
+    assert !shell_state_begin_durable(mut store)
+    assert shell_state_get(store, "late").is_none()
+}
+
+test "desktopBackendInitialize passes dataFencePath verbatim and includes devServerUrl only when set" {
+    let prod = build_desktop_backend_initialize(DesktopBackendInitInput {
+        base_dir: "/profiles/base.host-v1", db_path: "/profiles/base.host-v1/poracode.db"
+        channel: "stable", settings_path: "/profiles/base.host-v1/settings.json"
+        data_fence_path: "/profiles/base.host-data.sqlite"
+    })
+    let c1 = std.json.Cursor.new(prod)
+    assert c1.field("desktop")?.field("dataFencePath")?.as_str()? == "/profiles/base.host-data.sqlite"
+    assert c1.field("desktop")?.get_field("devServerUrl")?.is_none()
+
+    let dev = build_desktop_backend_initialize(DesktopBackendInitInput {
+        base_dir: "/profiles/base.host-v1", db_path: "/profiles/base.host-v1/poracode.db"
+        channel: "stable", settings_path: "/profiles/base.host-v1/settings.json"
+        data_fence_path: "/profiles/base.host-data.sqlite"
+        dev_server_url: .Some("http://127.0.0.1:5173")
+    })
+    let c2 = std.json.Cursor.new(dev)
+    assert c2.field("desktop")?.field("devServerUrl")?.as_str()? == "http://127.0.0.1:5173"
+}
+
+test "desktopBackendShutdown bounds state drain and grants remaining retirement budget only when saves settle" {
+    assert SHELL_STATE_QUIT_DRAIN_MS == 1000
+    // Final save never settles -> retire backend immediately with 0ms timeout.
+    let hung = plan_desktop_backend_shutdown(8000, 1000, false)
+    assert hung.drain_budget_ms == 1000 && hung.dispose_timeout_ms == 0
+
+    // Save settles inside window -> backend receives remaining caller budget.
+    let settled = plan_desktop_backend_shutdown(8000, 250, true)
+    assert settled.drain_budget_ms == 1000 && settled.dispose_timeout_ms == 7750
+
+    // Drain budget never exceeds caller's outer budget.
+    let tight = plan_desktop_backend_shutdown(400, 100, true)
+    assert tight.drain_budget_ms == 400 && tight.dispose_timeout_ms == 300
+}
+
+test "startupFailureDialog builds Retry/Quit spec, maps choices and suppresses modals under CI or CDP harness" {
+    let spec = describe_startup_failure_dialog("Another owner is still starting.")
+    assert spec.title == "Poracode couldn't start"
+    assert spec.message.contains("Another owner is still starting.")
+    assert spec.retry_label == "Retry" && spec.quit_label == "Quit"
+
+    assert startup_failure_choice_for_button(0) == .Retry
+    assert startup_failure_choice_for_button(1) == .Quit
+    assert plan_startup_failure_action(.Retry) == StartupFailureAction { relaunch: true, quit: true }
+    assert plan_startup_failure_action(.Quit) == StartupFailureAction { relaunch: false, quit: true }
+
+    assert should_show_startup_failure_dialog("", "", "")
+    assert !should_show_startup_failure_dialog("quiet", "", "")
+    assert !should_show_startup_failure_dialog(" QUIET ", "", "")
+    assert !should_show_startup_failure_dialog("", "true", "")
+    assert !should_show_startup_failure_dialog("", "", "9222")
+}

@@ -1,0 +1,221 @@
+namespace state
+
+priv fn project_path_url_middle(cp: u32) -> bool {
+    if cp < 32 || cp == 127 { return false }
+    if cp >= 128 { return !protocol.js_space(cp) }
+    if protocol.js_space(cp) { return false }
+    cp != 34 && cp != 39 && cp != 33 && cp != 42 && cp != 40 && cp != 41 && cp != 123 &&
+        cp != 125 && cp != 124 && cp != 92 && cp != 94 && cp != 60 && cp != 62 && cp != 96
+}
+
+priv fn project_path_url_final(cp: u32) -> bool {
+    if cp < 32 || cp == 127 { return false }
+    if cp >= 128 { return !protocol.js_space(cp) }
+    if protocol.js_space(cp) { return false }
+    cp != 34 && cp != 39 && cp != 58 && cp != 44 && cp != 46 && cp != 33 && cp != 63 &&
+        cp != 123 && cp != 125 && cp != 124 && cp != 92 && cp != 94 && cp != 126 &&
+        cp != 91 && cp != 93 && cp != 96 && cp != 40 && cp != 41 && cp != 60 && cp != 62
+}
+
+priv fn project_path_url_scheme_len(text: str, at: u64) -> u64 {
+    if at + 7 <= text.len() && text.byte(at) == 104 && text.byte(at + 1) == 116 &&
+        text.byte(at + 2) == 116 && text.byte(at + 3) == 112 && text.byte(at + 4) == 58 &&
+        text.byte(at + 5) == 47 && text.byte(at + 6) == 47 {
+        return 7
+    }
+    if at + 8 <= text.len() && text.byte(at) == 104 && text.byte(at + 1) == 116 &&
+        text.byte(at + 2) == 116 && text.byte(at + 3) == 112 && text.byte(at + 4) == 115 &&
+        text.byte(at + 5) == 58 && text.byte(at + 6) == 47 && text.byte(at + 7) == 47 {
+        return 8
+    }
+    if at + 7 <= text.len() && text.byte(at) == 72 && text.byte(at + 1) == 84 &&
+        text.byte(at + 2) == 84 && text.byte(at + 3) == 80 && text.byte(at + 4) == 58 &&
+        text.byte(at + 5) == 47 && text.byte(at + 6) == 47 {
+        return 7
+    }
+    if at + 8 <= text.len() && text.byte(at) == 72 && text.byte(at + 1) == 84 &&
+        text.byte(at + 2) == 84 && text.byte(at + 3) == 80 && text.byte(at + 4) == 83 &&
+        text.byte(at + 5) == 58 && text.byte(at + 6) == 47 && text.byte(at + 7) == 47 {
+        return 8
+    }
+    0
+}
+
+priv fn project_path_url_match_end_at(text: str, at: u64) -> Option<u64> {
+    let scheme = project_path_url_scheme_len(text, at)
+    if scheme == 0 { return .None }
+    let after_scheme = at + scheme
+    let q = after_scheme
+    while q < text.len() {
+        let decoded = std.text.decode_char(text, q)
+        if !project_path_url_middle(decoded.c) { break }
+        q += decoded.len
+    }
+    if q < text.len() {
+        let decoded = std.text.decode_char(text, q)
+        if project_path_url_final(decoded.c) { return .Some(q + decoded.len) }
+    }
+    let end = q
+    while end > after_scheme {
+        let prev = std.text.char_start_before(text, end)
+        let decoded = std.text.decode_char(text, prev)
+        if project_path_url_final(decoded.c) { return .Some(end) }
+        end = prev
+    }
+    .None
+}
+
+priv fn project_path_scan_urls(text: str) -> Vec<ProjectPathUrlSpan> {
+    let spans: Vec<ProjectPathUrlSpan> = []
+    let i = 0u64
+    let cursor16 = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 104 || b == 72 {
+            if project_path_url_match_end_at(text, i) is .Some(end_byte) {
+                let raw = text[i..end_byte]
+                let units = protocol.utf16_len(raw)
+                spans.push(ProjectPathUrlSpan {
+                    start: cursor16, end: cursor16 + units, text: raw.clone()
+                })
+                cursor16 += units
+                i = end_byte
+                continue
+            }
+        }
+        let decoded = std.text.decode_char(text, i)
+        cursor16 += if decoded.c > 65535 { 2u64 } else { 1u64 }
+        i += decoded.len
+    }
+    move spans
+}
+
+priv fn project_path_last_url_end(text: str) -> Option<u64> {
+    let i = 0u64
+    let cursor16 = 0u64
+    let last: Option<u64> = .None
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 104 || b == 72 {
+            if project_path_url_match_end_at(text, i) is .Some(end_byte) {
+                let units = protocol.utf16_len(text[i..end_byte])
+                cursor16 += units
+                last = .Some(cursor16)
+                i = end_byte
+                continue
+            }
+        }
+        let decoded = std.text.decode_char(text, i)
+        cursor16 += if decoded.c > 65535 { 2u64 } else { 1u64 }
+        i += decoded.len
+    }
+    last
+}
+
+priv fn project_path_hex_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+priv fn project_path_is_http_url(text: str) -> bool {
+    let lower = std.text.lower(text)
+    let scheme_len = if lower.starts_with("http://") { 7u64 }
+        else if lower.starts_with("https://") { 8u64 }
+        else { return false }
+    let mut_end = scheme_len
+    while mut_end < text.len() {
+        let b = text.byte(mut_end)
+        if b == 47 || b == 63 || b == 35 { break }
+        mut_end += 1
+    }
+    let authority = text[scheme_len..mut_end]
+    if authority.is_empty() { return false }
+    let at_pos = authority.len()
+    let has_at = false
+    let scan = 0u64
+    while scan < authority.len() {
+        if authority.byte(scan) == 64 {
+            has_at = true
+            at_pos = scan
+        }
+        scan += 1
+    }
+    let hostport = if has_at { authority[at_pos + 1..authority.len()] } else { authority }
+    if hostport.is_empty() { return false }
+    let host = ""
+    let port_text = ""
+    let has_port = false
+    if hostport.starts_with("[") {
+        let close = hostport.find("]") ?? hostport.len()
+        if close == hostport.len() || close == 1 { return false }
+        let inside = hostport[1..close]
+        let has_colon = false
+        let k = 0u64
+        while k < inside.len() {
+            let b = inside.byte(k)
+            if b == 58 { has_colon = true }
+            else if !project_path_hex_byte(b) && b != 46 { return false }
+            k += 1
+        }
+        if !has_colon { return false }
+        host = hostport[0..close + 1].clone()
+        if close + 1 < hostport.len() {
+            if hostport.byte(close + 1) != 58 { return false }
+            has_port = true
+            port_text = hostport[close + 2..hostport.len()].clone()
+        }
+    } else {
+        let colon_pos = hostport.len()
+        let colons = 0u64
+        let k = 0u64
+        while k < hostport.len() {
+            let b = hostport.byte(k)
+            if b == 91 || b == 93 { return false }
+            if b == 58 {
+                colons += 1
+                if colon_pos == hostport.len() { colon_pos = k }
+            }
+            k += 1
+        }
+        if colons > 1 { return false }
+        if colons == 1 {
+            host = hostport[0..colon_pos].clone()
+            port_text = hostport[colon_pos + 1..hostport.len()].clone()
+            has_port = true
+        } else {
+            host = hostport.clone()
+        }
+    }
+    if host.is_empty() { return false }
+    if has_port && !port_text.is_empty() {
+        let port = 0u64
+        for k in 0..port_text.len() {
+            let b = port_text.byte(k)
+            if b < 48 || b > 57 { return false }
+            port = port * 10 + (b - 48).to_u64()
+            if port > 65535 { return false }
+        }
+    }
+    let base = if scheme_len == 8 { "https://" } else { "http://" }
+    if has_at {
+        let userinfo = authority[0..at_pos]
+        if userinfo.is_empty() { return false }
+        let colon = userinfo.find(":") ?? userinfo.len()
+        let username = userinfo[0..colon]
+        if username.is_empty() { return false }
+        base.push(std.text.lower(username))
+        if colon < userinfo.len() {
+            let password = userinfo[colon + 1..userinfo.len()]
+            if !password.is_empty() {
+                base.push(":")
+                base.push(std.text.lower(password))
+            }
+        }
+        base.push("@")
+    }
+    base.push(std.text.lower(host))
+    if has_port && !port_text.is_empty() {
+        base.push(":")
+        base.push(port_text)
+    }
+    lower.starts_with(base)
+}

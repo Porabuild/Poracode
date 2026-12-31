@@ -1,0 +1,450 @@
+/// Keeps a transcript in place while it changes. It follows the newest message
+/// until the reader scrolls away, holds the reader's row when rows above it
+/// change size, keeps a new prompt at the top while its reply fills the space
+/// below, and leaves rows far from the view undrawn.
+namespace ui_app
+
+/// Space between two rows of the transcript column.
+pub const TRANSCRIPT_GAP: f32 = 2.0
+/// Space below the last row.
+pub const TRANSCRIPT_FOOT: f32 = 16.0
+/// The row of bubbles above the composer: its height and the gap below it.
+pub const BUBBLE_BAND: f32 = 34.0
+
+/// The bubbles float over a wide transcript, so its end stays clear of them.
+/// A phone lays its chips out above the composer instead.
+fn transcript_foot(phone: bool) -> f32 { if phone { TRANSCRIPT_FOOT } else { TRANSCRIPT_FOOT + BUBBLE_BAND } }
+priv const CLOSED_GROUP: f32 = 28.0
+priv const GLIDE_NS: u64 = 180000000
+/// Longer than any transcript. The scene stops a scroll at the real end.
+priv const PAST_END: f32 = 10000000.0
+
+pub struct PromptAnchor {
+    pub thread: str
+    pub item: str
+}
+
+pub struct TranscriptView {
+    pub thread: str = ""
+    /// Keep the newest message in view as it grows.
+    pub following: bool = true
+    /// The reader left the end, so the way back is offered.
+    pub away: bool = false
+    /// The first loaded row touches the top of the view.
+    pub at_start: bool = false
+    pub first_visible: Option<u64> = .None
+    pub last_visible: Option<u64> = .None
+    pub top: f32 = 0.0
+    pub height: f32 = 0.0
+    pub most: f32 = 0.0
+    pub width: f32 = 0.0
+    /// Prompts that hold the top of their conversation, newest last.
+    pub anchors: Vec<PromptAnchor> = []
+    /// Space above the first row.
+    head: f32 = 6.0
+    /// Space below the last one.
+    foot: f32 = TRANSCRIPT_FOOT
+    /// Rows the last build covered, in points from the first row.
+    from: f32 = 0.0
+    to: f32 = 0.0
+    revision: u64 = 0
+    pinned: bool = false
+    /// The row at the top of the view and where it was.
+    hold: str = ""
+    hold_y: f32 = 0.0
+    /// A prompt is on its way; `before` was the newest one until then.
+    waiting: bool = false
+    before: str = ""
+    glide_from: f32 = 0.0
+    glide_at: u64 = 0
+    measurements: std.Box<state.RowWindowMeasurementCache> = std.Box.new(state.RowWindowMeasurementCache.new())
+    tool_shift: std.Box<state.ChatWindowToolShiftRig> = std.Box.new(state.ChatWindowToolShiftRig.new())
+    bounded: std.Box<TranscriptBoundedUi> = std.Box.new(transcript_bounded_new())
+    cached_revision: u64 = std.u64.MAX
+    cached_width: f32 = 0.0
+}
+
+/// One entry of the column: a row, or a run of calls behind one summary.
+@derive(Copy)
+struct TranscriptUnit {
+    first: u64
+    end: u64
+    group: Option<u64>
+}
+
+/// What one build draws, in points from the first row.
+@derive(Copy)
+struct TranscriptPlan {
+    lo: f32
+    hi: f32
+    over: f32
+    reserve: f32
+}
+
+@derive(Copy, Eq)
+enum UnitRole { Draw, Measure, Skip }
+
+fn transcript_hidden(item: state.Item) -> bool {
+    item.prompt_record() || item.kind == "error" || (item.is_note() && !item.note_shown())
+}
+
+fn transcript_unit(t: state.Timeline, grouped: bool, mut i: u64, mut gi: u64) -> Option<TranscriptUnit> {
+    while i < t.items.len() {
+        if grouped && gi < t.groups.len() && t.groups[gi].first == i {
+            let unit = TranscriptUnit { first: i, end: t.groups[gi].end, group: .Some(gi) }
+            i = unit.end
+            gi += 1
+            return .Some(unit)
+        }
+        let at = i
+        i += 1
+        if !transcript_hidden(t.items[at]) { return .Some(TranscriptUnit { first: at, end: i, group: .None }) }
+    }
+    .None
+}
+
+/// Height to plan with until a row has been drawn once.
+priv fn row_guess(item: state.Item, width: f32) -> f32 {
+    if item.tool.is_some() || item.kind == "reasoning" { return 26.0 }
+    if item.is_note() { return 32.0 }
+    let per_line = std.f32.max(8.0, (width - 24.0) / 7.2)
+    let lines = std.f32.floor(item.body().len().to_f32() / per_line) + 1.0
+    let user = item.kind == "user_message"
+    std.f32.clamp(14.0 + lines * 22.0, 30.0, if user { 240.0 } else { 6000.0 })
+}
+
+fn unit_known(t: state.Timeline, unit: TranscriptUnit) -> bool {
+    if unit.group is .Some(g) && !t.groups[g].open { return true }
+    t.items[unit.first].drawn_h > 0.0
+}
+
+fn unit_height(t: state.Timeline, unit: TranscriptUnit, width: f32) -> f32 {
+    if unit.group is .Some(g) && !t.groups[g].open { return CLOSED_GROUP }
+    let drawn = t.items[unit.first].drawn_h
+    if drawn > 0.0 { return drawn }
+    if unit.group is .Some(g) { return CLOSED_GROUP + 26.0 * std.f32.min(9.0, t.groups[g].segments.len().to_f32()) }
+    row_guess(t.items[unit.first], width)
+}
+
+/// Height of the whole column, and where the row holding `index` starts.
+priv fn transcript_extent(t: state.Timeline, grouped: bool, width: f32, index: Option<u64>) -> (f32, Option<f32>) {
+    let y = 0.0f32
+    let found: Option<f32> = .None
+    let i = 0u64
+    let gi = 0u64
+    while transcript_unit(t, grouped, mut i, mut gi) is .Some(unit) {
+        if index is .Some(at) && at >= unit.first && at < unit.end { found = .Some(y) }
+        y += unit_height(t, unit, width) + TRANSCRIPT_GAP
+    }
+    (std.f32.max(0.0, y - TRANSCRIPT_GAP), found)
+}
+
+priv fn TranscriptView.anchor(tv: TranscriptView, t: state.Timeline) -> Option<u64> {
+    for entry in tv.anchors {
+        if entry.thread == t.thread { return t.index(entry.item) }
+    }
+    .None
+}
+
+fn TranscriptView.set_anchor(mut tv: TranscriptView, thread: str, item: str) {
+    tv.anchors.retain { entry => entry.thread != thread }
+    if tv.anchors.len() >= 32 { let _ = tv.anchors.try_remove(0) }
+    tv.anchors.push(PromptAnchor { thread: thread.clone(), item: item.clone() })
+}
+
+/// Rows to draw, and the space that keeps the newest prompt at the top.
+fn TranscriptView.plan(tv: TranscriptView, t: state.Timeline, grouped: bool, width: f32, screen: f32, foot: f32) -> TranscriptPlan {
+    let current = tv.thread == t.thread
+    let height = if current && tv.height > 0.0 { tv.height } else { screen }
+    let anchor = tv.anchor(t)
+    let (total, start) = transcript_extent(t, grouped, width, anchor)
+    let reserve = if start is .Some(y) { std.f32.max(0.0, height - TRANSCRIPT_GAP - foot - (total - y)) } else { 0.0 }
+    let end = std.f32.max(0.0, tv.head + total + foot - height)
+    let top = if current && (!tv.following || reserve > 0.0) { tv.top } else { end }
+    TranscriptPlan { lo: top - tv.head, hi: top - tv.head + height, over: std.f32.max(400.0, height), reserve }
+}
+
+/// A row that was never drawn is first measured out of sight, so putting it
+/// into the column and correcting the scroll happen in the same frame.
+fn TranscriptPlan.role(plan: TranscriptPlan, y: f32, h: f32, known: bool) -> UnitRole {
+    // The sliver above the reader's row does not count: drawing a row there
+    // before it was measured would move the reader.
+    let edge = if known { 0.0 } else { 6.0 }
+    if y + h >= plan.lo + edge && y <= plan.hi { return .Draw }
+    if y + h < plan.lo - plan.over || y > plan.hi + plan.over { return .Skip }
+    if known { .Draw } else { .Measure }
+}
+
+priv fn newest_prompt(t: state.Timeline) -> str {
+    let i = t.items.len()
+    while i > 0 {
+        i -= 1
+        if t.items[i].kind == "user_message" && t.items[i].parent.is_empty() && !t.items[i].prompt_record() { return t.items[i].id.clone() }
+    }
+    ""
+}
+
+/// A prompt was sent: go to the end, and hold its row at the top once it exists.
+fn TranscriptView.expect_prompt(mut tv: TranscriptView, t: state.Timeline) {
+    tv.waiting = true
+    tv.before = newest_prompt(t)
+    tv.following = true
+}
+
+/// Return to the newest message and follow it.
+fn TranscriptView.resume(mut tv: TranscriptView) {
+    tv.following = true
+    tv.away = false
+    tv.glide_at = 0
+}
+
+priv fn TranscriptView.enter(mut tv: TranscriptView, thread: str) {
+    let anchors = std.mem.replace(mut tv.anchors, [])
+    let measurements = std.mem.replace(mut tv.measurements, std.Box.new(state.RowWindowMeasurementCache.new()))
+    let tool_shift = std.mem.replace(mut tv.tool_shift, std.Box.new(state.ChatWindowToolShiftRig.new()))
+    let bounded = std.mem.replace(mut tv.bounded, std.Box.new(transcript_bounded_new()))
+    let (height, width, head) = (tv.height, tv.width, tv.head)
+    tv = TranscriptView {
+        thread: thread.clone(), anchors: move anchors, height, width, head, revision: std.u64.MAX,
+        measurements: move measurements, tool_shift: move tool_shift, bounded: move bounded
+    }
+}
+
+/// Bring one row into view without knowing its drawn size yet.
+fn TranscriptView.seek(mut tv: TranscriptView, t: state.Timeline, grouped: bool, index: u64,
+    mut scene: ui.Scene<Msg>, scroller: ui.Id) -> bool {
+    let (_total, start) = transcript_extent(t, grouped, tv.width, .Some(index))
+    let .Some(y) = start else { return false }
+    let want = std.f32.max(0.0, tv.head + y - tv.height * 0.3)
+    let _ = scene.eph.scroll_by(scroller, want - scene.scroll_of(scroller), PAST_END, scene.now_ns)
+    tv.following = false
+    tv.glide_at = 0
+    tv.top = want
+    tv.hold = ""
+    scene.invalidate()
+    true
+}
+
+/// Runs before a frame is built: read what the reader did, then place the scroll
+/// for the rows as they are now.
+fn TranscriptView.prepare(mut tv: TranscriptView, t: state.Timeline, grouped: bool, mut scene: ui.Scene<Msg>, scroller: ui.Id) {
+    if tv.thread != t.thread { tv.enter(t.thread) }
+    tv.pinned = false
+    if t.items.is_empty() { return }
+    let at = scene.scroll_of(scroller)
+    if tv.height > 0.0 && std.f32.abs(at - tv.top) > 0.5 {
+        let end = tv.most - at <= state.ROW_WINDOW_BOTTOM_EPSILON_PX.to_f32()
+        if state.row_window_should_release_stick_to_bottom(state.RowWindowReleaseInput {
+            prev_scroll_top: tv.top.to_f64(), next_scroll_top: at.to_f64(), is_at_bottom: end
+            is_programmatic_scroll: false, scroll_height_shrunk: false, scroll_height_grew: false
+            viewport_height_changed: false, is_virtualizer_layout_change: false, has_recent_user_scroll_intent: true
+        }) { tv.following = false }
+        else if state.row_window_should_reenable_stick_to_bottom(state.RowWindowReenableInput {
+            prev_scroll_top: tv.top.to_f64(), next_scroll_top: at.to_f64(), is_at_bottom: end, has_recent_user_scroll_intent: true
+        }) { tv.following = true }
+        tv.glide_at = 0
+        tv.top = at
+        tv.hold = ""
+    }
+    if tv.waiting {
+        let newest = newest_prompt(t)
+        if !newest.is_empty() && newest != tv.before {
+            tv.waiting = false
+            tv.set_anchor(t.thread, newest)
+            tv.following = true
+            tv.glide_from = at
+            tv.glide_at = std.num.max(1u64, scene.now_ns)
+        }
+    }
+    let plan = tv.plan(t, grouped, tv.width, tv.height, tv.foot)
+    let want: Option<f32> = .None
+    if tv.following {
+        if plan.reserve > 0.0 {
+            let anchor_idx = tv.anchor(t)
+            let (_total, start) = transcript_extent(t, grouped, tv.width, anchor_idx)
+            let mounted_top: Option<f32> = if anchor_idx is .Some(ai) && ai < t.items.len() {
+                transcript_prompt_anchor_top(t, t.items[ai].id, scene, scroller, at)
+            } else { .None }
+            let target = mounted_top ?? (tv.head + (start ?? 0.0))
+            if tv.glide_at != 0 {
+                let passed = scene.now_ns.saturating_sub(tv.glide_at)
+                let left = 1.0 - std.f32.min(1.0, passed.to_f32() / GLIDE_NS.to_f32())
+                target = tv.glide_from + (target - tv.glide_from) * (1.0 - left * left * left)
+                if left <= 0.0 { tv.glide_at = 0 } else { scene.invalidate() }
+            }
+            if std.f32.abs(target - at) > 0.5 { want = .Some(target) }
+        } else if t.revision != tv.revision || tv.most - at > 0.5 {
+            tv.pinned = true
+            want = .Some(at + PAST_END)
+        }
+    } else if !tv.hold.is_empty() && t.index(tv.hold) is .Some(index) {
+        let (_total, start) = transcript_extent(t, grouped, tv.width, .Some(index))
+        if start is .Some(y) && std.f32.abs(y - tv.hold_y) > 0.5 {
+            want = .Some(at + y - tv.hold_y)
+            tv.hold_y = y
+        }
+    }
+    tv.revision = t.revision
+    if want is .Some(to) {
+        let resolved = transcript_scroll_delta_top(at, to - at)
+        let _ = scene.eph.scroll_by(scroller, resolved - at, PAST_END, scene.now_ns)
+        if !tv.pinned { tv.top = std.f32.max(0.0, resolved) }
+        scene.invalidate()
+    }
+    let next = tv.plan(t, grouped, tv.width, tv.height, tv.foot)
+    let room = next.over * 0.5
+    if (next.lo - room < tv.from && tv.from > 0.0) || next.hi + room > tv.to {
+        tv.from = std.f32.max(0.0, next.lo - next.over)
+        tv.to = next.hi + next.over
+        scene.invalidate()
+    }
+}
+
+/// Runs after a frame was laid out: remember the drawn sizes. True when what
+/// was learned changes the picture.
+fn TranscriptView.track(mut tv: TranscriptView, mut t: state.Timeline, grouped: bool, scene: ui.Scene<Msg>, scroller: ui.Id) -> bool {
+    let .Some(view_box) = scene.rect_of(scroller) else { return false }
+    let column = scroller.child("transcript")
+    let .Some(body) = scene.rect_of(column) else { return false }
+    if t.items.is_empty() || tv.thread != t.thread { return false }
+    let at = scene.scroll_of(scroller)
+    let was = tv.plan(t, grouped, body.w, tv.height, tv.foot)
+    let again = false
+    let hold: Option<u64> = .None
+    let hold_y = 0.0f32
+    let hold_known = false
+    let y = 0.0f32
+    let i = 0u64
+    let gi = 0u64
+    let open: Option<(u64, f32)> = .None
+    let first_vis: Option<u64> = .None
+    let last_vis: Option<u64> = .None
+    while transcript_unit(t, grouped, mut i, mut gi) is .Some(unit) {
+        let h = unit_height(t, unit, body.w)
+        if y + h > at - tv.head && y < at - tv.head + view_box.h {
+            first_vis = match first_vis { .Some(f) => .Some(std.num.min(f, unit.first)), .None => .Some(unit.first) }
+            last_vis = match last_vis { .Some(l) => .Some(std.num.max(l, unit.end - 1)), .None => .Some(unit.end - 1) }
+        }
+        // Hold the first row in view. A sliver of a row that was never drawn
+        // still has a guessed height, so the row after it is the steadier one.
+        if y + h > at - tv.head && (hold.is_none() || !hold_known) && !(hold.is_some() && y > at - tv.head + 6.0) {
+            hold = .Some(unit.first)
+            hold_y = y
+            hold_known = unit_known(t, unit)
+        }
+        let near = y + h >= was.lo - was.over && y <= was.hi + was.over
+        let next = y + h + TRANSCRIPT_GAP
+        y = next
+        if !near && open.is_none() { continue }
+        let id = column.child(if unit.group.is_some() { "group" } else { "item" }).index(unit.first)
+        let shown = scene.rect_of(id)
+        let edge = if shown.is_some() { shown } else { scene.rect_of(column.child("skip").index(unit.first)) }
+        if open is .Some(prior) && edge is .Some(rect) {
+            t.items[prior.0].drawn_h = std.f32.max(CLOSED_GROUP, rect.y - prior.1 - TRANSCRIPT_GAP)
+            open = .None
+        }
+        if unit.group is .Some(g) {
+            if t.groups[g].open && shown is .Some(rect) { open = .Some((unit.first, rect.y)) }
+            continue
+        }
+        if shown is .Some(rect) {
+            t.items[unit.first].drawn_h = std.f32.max(0.01, rect.h)
+        } else if scene.rect_of(scroller.child("measure").child("item").index(unit.first)) is .Some(rect) {
+            t.items[unit.first].drawn_h = std.f32.max(0.01, rect.h)
+            again = true
+        } else if next - TRANSCRIPT_GAP >= at - tv.head && next - TRANSCRIPT_GAP - h <= at - tv.head + view_box.h {
+            again = true
+        }
+    }
+    if open is .Some(prior) {
+        let end = if scene.rect_of(column.child("reserve")) is .Some(rect) { rect.y - TRANSCRIPT_GAP } else { body.y + body.h }
+        t.items[prior.0].drawn_h = std.f32.max(CLOSED_GROUP, end - prior.1)
+    }
+    tv.head = std.f32.max(0.0, body.y - view_box.y + at)
+    tv.width = body.w
+    tv.height = view_box.h
+    tv.most = if tv.pinned { at } else { std.f32.max(0.0, body.h + tv.head + tv.foot - view_box.h) }
+    tv.top = at
+    tv.hold = if !tv.following && hold is .Some(index) { t.items[index].id.clone() } else { "" }
+    tv.hold_y = hold_y
+    let end = tv.most - at <= state.ROW_WINDOW_BOTTOM_EPSILON_PX.to_f32()
+    let away = state.row_window_next_show_scroll_down(state.RowWindowScrollDownInput { stick_to_bottom: tv.following, is_at_bottom: end })
+    let at_start = at.to_f64() <= state.ROW_WINDOW_HISTORY_START_EDGE_PX
+    if away != tv.away || at_start != tv.at_start || first_vis != tv.first_visible || last_vis != tv.last_visible { again = true }
+    tv.away = away
+    tv.at_start = at_start
+    tv.first_visible = first_vis
+    tv.last_visible = last_vis
+    // A glide moves on every frame until it arrives.
+    again || tv.glide_at != 0 || (tv.following && was.reserve <= 0.0 && tv.most - at > 0.5)
+}
+
+fn transcript_scroller() -> ui.Id { ui.Id.root().child("surface").child("workspace").child("body").child("timeline") }
+
+fn Model.prepare_transcript(mut s: Model, mut scene: ui.Scene<Msg>) {
+    // The quick composer draws the same model in a window without a transcript.
+    if s.page != .Conversation || scene.rect_of(ui.Id.root().child("surface").child("workspace")).is_none() { return }
+    let sending = s.connection.sending && s.connection.sending_to == s.connection.timeline.thread
+    if sending && !s.transcript_sending { s.transcript.expect_prompt(s.connection.timeline) }
+    s.transcript_sending = sending
+    s.transcript.foot = transcript_foot(compact(s.surface, scene.slab.v.vw))
+    s.transcript.prepare(s.connection.timeline, true, mut scene, transcript_scroller())
+}
+
+/// Shared work both hosts run after a frame was laid out. True asks for another.
+pub fn Model.track_transcript(mut s: Model, scene: ui.Scene<Msg>) -> bool {
+    if s.page != .Conversation { return false }
+    let scroller = transcript_scroller()
+    if s.transcript.cached_revision == std.u64.MAX && s.transcript.width > 0.0 {
+        transcript_hydrate_measurements(mut s.transcript, mut s.connection.timeline, s.transcript.width, s.chat_size)
+    }
+    s.transcript.foot = transcript_foot(compact(s.surface, scene.slab.v.vw))
+    let again = s.transcript.track(mut s.connection.timeline, true, scene, scroller)
+    if s.transcript.cached_revision != s.connection.timeline.revision || s.transcript.cached_width != s.transcript.width {
+        s.transcript.cached_revision = s.connection.timeline.revision
+        s.transcript.cached_width = s.transcript.width
+        transcript_record_measurements(
+            mut s.transcript, s.connection.timeline, true, scene, scroller,
+            s.transcript.width, s.chat_size, s.pixel_scale
+        )
+        transcript_bounded_sync(mut s.transcript, mut s.connection)
+    }
+    let near_start = s.transcript.height > 0.0 && !s.connection.timeline.items.is_empty() &&
+        s.transcript.thread == s.connection.timeline.thread && s.transcript.top <= s.transcript.height * 0.75
+    let rail_again = s.track_prompt_rail(scene)
+    if near_start && !s.older.failed && s.older.begin(mut s.connection) { return true }
+    again || rail_again || s.find.reveal_pending
+}
+
+fn Model.jump_to_end(mut s: Model) { s.transcript.resume() }
+
+/// The way back to the newest message, and the state of earlier pages.
+fn transcript_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let loading = s.older.loading() && s.transcript.at_start
+    let retry = s.older.failed && s.transcript.at_start
+    if !s.transcript.away && !loading && !retry { return }
+    let t = page_theme(s)
+    let lift: f32 = if !compact(s.surface, v.width()) && bubbles_lift_control(s, mut v, width) { BUBBLE_BAND } else { 0.0 }
+    v.row("jump", ui.Box { h: .Fixed(0.0), align: .End, justify: .Center, pad: ui.Insets { bottom: lift } }) { mut v =>
+        let style = ui.Style { bg: .Some(poraui.ink(t.surface)), border: .Some(poraui.ink(t.border)), border_w: 1.0, radius: 14.0, overlay: true }
+        if retry {
+            v.row("retry", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, gap: 8.0, max_w: width, pad: ui.Insets { left: 12.0, right: 4.0 }, style: v.style(style) }) { mut v =>
+                poraui.text(mut v, "label", s.catalog.text("Couldn’t load earlier messages"), t, poraui.Text { size: 12.0 })
+                app_button(s, mut v, "again", s.catalog.text("Retry"), t, poraui.Button { variant: .Ghost, size: .Sm }, .RetryOlder)
+            }
+            return
+        }
+        v.stack("end", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: v.style(style) }) { mut v =>
+            let clear = ui.Color.clear()
+            v.button_box("action", s.catalog.text("Scroll to bottom"), .Fill, .Fill, v.style(ui.Style {
+                color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: 14.0
+            }), .JumpToEnd)
+            if loading { v.describe(0u8, s.catalog.text("Loading earlier messages…")) }
+            v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                if loading { pixel_loader(s, mut v, "loader", 12.0, t.muted) }
+                else { draw_icon(mut v, "icon", .ArrowDown, 14.0, t.muted, "") }
+            }
+        }
+    }
+}

@@ -1,0 +1,45 @@
+namespace ui_app
+
+pub fn Model.device_values(mut s:Model) {
+    s.links.refresh(s.directory,s.prefs,s.catalog)
+    let source=std.json.Cursor.new(s.prefs.local)
+    if s.surface==.Browser {s.push.preference(mut s.connection,source.bool_or("notificationsEnabled",true)??false)}
+    s.audio=state.AudioSettings.read(s.prefs.local)
+    s.voice.enabled=s.audio.showVoiceInputButton
+    if !s.voice.enabled && s.voice.active() {s.voice_action(.Discard)}
+    s.usage_remaining=(source.str_or("usageDisplayMode","")??"")=="remaining"
+    s.appearance_values()
+    s.terminal_prefs_values()
+    s.usage_prefs_sync_ui()
+    if s.page==.Settings {s.form.populate(s.connection,s.prefs,s.directory.active)}
+    if s.page==.Settings && s.directory.active=="notifications" {s.notification_prefs_sync()}
+    s.update_workspaces()
+    s.refresh_mobile()
+}
+
+pub fn Model.device_result(mut s:Model,revision:u64,ok:bool,raw:str) {
+    if s.prefs.composer_reply(mut s.preferences,revision,ok,raw) {
+        if s.prefs.failed {s.composer.history.failed_device=true}
+        s.sync_draft_history()
+        return
+    }
+    let committed=s.prefs.commit_local(revision,ok,raw)
+    if committed || !s.prefs.pending {s.device_values()}
+    s.sync_draft_history()
+    if s.page==.Settings {s.form.populate(s.connection,s.prefs,s.directory.active)}
+    if s.page==.Settings && s.directory.active=="notifications" {s.notification_prefs_sync()}
+}
+
+pub fn Model.take_external_url(mut s:Model) -> str {
+    if !s.request_ui.link.is_empty() {return s.take_request_link()}
+    if !s.login_terminal.links.is_empty() {return s.login_terminal.links.try_remove(0) ?? ""}
+    if !s.news.device.external.is_empty() {
+        let url=std.mem.replace(mut s.news.device.external,"")
+        if protocol.allowed_news_url(url) {return move url}
+    }
+    match std.mem.replace(mut s.directory.link,0) {
+        1=>"https://poracode.com/privacy"
+        2=>"https://poracode.com/support"
+        _=>if s.pullreq.view().open { let pr = s.pullreq.view_of_mut(); pr[0].take_link(s.connection) } else {s.take_gh_external_url()}
+    }
+}

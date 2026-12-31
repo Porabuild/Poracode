@@ -1,0 +1,177 @@
+namespace state
+
+/// Device-local notification preferences. Missing or malformed values fall
+/// back to the renderer's shared settings defaults. Nothing here reads or
+/// writes the caller's operating-system notification configuration.
+pub const NOTIFICATION_FILTER_ALL: str = "all"
+pub const NOTIFICATION_FILTER_UNFOCUSED: str = "unfocused"
+
+@derive(Copy, Eq)
+pub struct NotificationStatuses {
+    pub done: bool = true
+    pub needs_attention: bool = true
+    pub error: bool = true
+}
+
+@derive(Eq)
+pub struct NotificationPrefsView {
+    pub enabled: bool = true
+    pub sound: bool = true
+    pub filter: str = "all"
+    pub statuses: NotificationStatuses = NotificationStatuses {}
+    pub notify_l2_cli: bool = true
+}
+
+/// Browser system-notification permission as seen by the browser shell.
+@derive(Copy, Eq)
+pub enum NotificationPermission { Unsupported, Undecided, Granted, Blocked }
+
+pub fn notification_filter_ok(value: str) -> bool {
+    value == NOTIFICATION_FILTER_ALL || value == NOTIFICATION_FILTER_UNFOCUSED
+}
+
+pub fn notification_permission_from(supported: bool, permission: str) -> NotificationPermission {
+    if !supported { return .Unsupported }
+    if permission == "granted" { return .Granted }
+    if permission == "denied" { return .Blocked }
+    if permission == "default" { return .Undecided }
+    .Unsupported
+}
+
+priv fn np_opt_bool(source: std.json.Cursor, key: str) -> Option<bool> {
+    let .Some(child) = source.get_field(key) catch { std.json.Bad { .. } => .None } else { return .None }
+    match child.kind() catch { std.json.Bad { .. } => return .None } {
+        .Bool => .Some(child.as_bool() catch { std.json.Bad { .. } => return .None })
+        _ => .None
+    }
+}
+
+priv fn np_statuses(source: std.json.Cursor) -> NotificationStatuses {
+    let result = NotificationStatuses {}
+    let .Some(group) = source.get_field("notificationStatuses") catch { std.json.Bad { .. } => .None } else {
+        return result
+    }
+    match group.kind() catch { std.json.Bad { .. } => return result } {
+        .Object => ()
+        _ => return result
+    }
+    result.done = np_opt_bool(group, "done") ?? true
+    result.needs_attention = np_opt_bool(group, "needsAttention") ?? true
+    result.error = np_opt_bool(group, "error") ?? true
+    move result
+}
+
+pub fn notification_prefs_view(local: str) -> NotificationPrefsView {
+    let raw = if local.trim_view().is_empty() { "{}" } else { local }
+    let source = std.json.Cursor.new(raw)
+    let filter = source.str_or("notificationFilter", "") ?? ""
+    NotificationPrefsView {
+        enabled: source.bool_or("notificationsEnabled", true) ?? true
+        sound: source.bool_or("notificationSound", true) ?? true
+        filter: if notification_filter_ok(filter) { filter.clone() } else { NOTIFICATION_FILTER_ALL.clone() }
+        statuses: np_statuses(source)
+        notify_l2_cli: source.bool_or("notifyL2Cli", true) ?? true
+    }
+}
+
+/// Strict canonical JSON validation for the device preference keys owned by
+/// the Notifications page. Unrelated preference keys pass through.
+pub fn notification_preference_json_ok(key: str, encoded: str) -> bool {
+    match key {
+        "notificationsEnabled" | "notificationSound" | "notifyL2Cli" => {
+            encoded == "true" || encoded == "false"
+        }
+        "notificationFilter" => {
+            encoded == "\"all\"" || encoded == "\"unfocused\""
+        }
+        "notificationStatuses" => {
+            let root = std.json.Cursor.new(encoded)
+            match root.kind() catch { std.json.Bad { .. } => return false } {
+                .Object => ()
+                _ => return false
+            }
+            let done = false
+            let needs = false
+            let error = false
+            loop {
+                let next = root.next_field() catch { std.json.Bad { .. } => return false }
+                let .Some(field) = next else { break }
+                let name = field.key_str() catch { std.json.Bad { .. } => return false }
+                match field.value.kind() catch { std.json.Bad { .. } => return false } {
+                    .Bool => ()
+                    _ => return false
+                }
+                if name == "done" {
+                    if done { return false }
+                    done = true
+                } else if name == "needsAttention" {
+                    if needs { return false }
+                    needs = true
+                } else if name == "error" {
+                    if error { return false }
+                    error = true
+                } else { return false }
+            }
+            done && needs && error
+        }
+        _ => true
+    }
+}
+
+pub fn notification_statuses_json(statuses: NotificationStatuses) -> str {
+    let done = if statuses.done { "true" } else { "false" }
+    let needs = if statuses.needs_attention { "true" } else { "false" }
+    let error = if statuses.error { "true" } else { "false" }
+    "{\"done\":$done,\"needsAttention\":$needs,\"error\":$error}"
+}
+
+pub fn notification_set_bool(mut p: Preferences, mut c: Connection, key: str, value: bool) -> bool {
+    if key != "notificationsEnabled" && key != "notificationSound" && key != "notifyL2Cli" {
+        return false
+    }
+    let view = notification_prefs_view(p.local)
+    let current = if key == "notificationsEnabled" { view.enabled }
+        else if key == "notificationSound" { view.sound }
+        else { view.notify_l2_cli }
+    if current == value { return true }
+    if p.pending { return false }
+    let encoded = if value { "true" } else { "false" }
+    if !p.start(mut c, key, encoded) {
+        p.failed = true
+        return false
+    }
+    true
+}
+
+pub fn notification_set_filter(mut p: Preferences, mut c: Connection, value: str) -> bool {
+    if !notification_filter_ok(value) { return false }
+    let view = notification_prefs_view(p.local)
+    if view.filter == value { return true }
+    if p.pending { return false }
+    if !p.start(mut c, "notificationFilter", std.json.encode(value)) {
+        p.failed = true
+        return false
+    }
+    true
+}
+
+/// Toggle one status flag and queue the complete statuses object so concurrent
+/// readers never observe a partial object.
+pub fn notification_toggle_status(mut p: Preferences, mut c: Connection, key: str, value: bool) -> bool {
+    if key != "done" && key != "needsAttention" && key != "error" { return false }
+    let view = notification_prefs_view(p.local)
+    let next = view.statuses
+    let current = if key == "done" { next.done }
+        else if key == "needsAttention" { next.needs_attention }
+        else { next.error }
+    if current == value { return true }
+    if key == "done" { next.done = value }
+    else if key == "needsAttention" { next.needs_attention = value }
+    else { next.error = value }
+    if p.pending { return false }
+    if !p.start(mut c, "notificationStatuses", notification_statuses_json(next)) {
+        p.failed = true
+        return false
+    }
+    true
+}

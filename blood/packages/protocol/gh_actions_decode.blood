@@ -1,0 +1,233 @@
+namespace protocol
+
+pub fn account_ref(row: std.json.Cursor) -> AccountRef fails { std.json.Bad, Rejection } {
+    let host = required(row, "host")?
+    let login = required(row, "login")?
+    if host.len() > 512 || login.len() > 512 { fail .Limit }
+    AccountRef { host: move host, login: move login }
+}
+
+priv fn project_account_raw(raw: str) -> AccountRef fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(raw)
+    let field = row.get_field("ghAccount")?
+    let .Some(account) = field else { fail .Invalid }
+    account_ref(account)?
+}
+
+/// Read the optional per-project account override carried by a project row.
+pub fn project_account(raw: str) -> Option<AccountRef> {
+    if raw.is_empty() || raw.len() > 1048576 { return .None }
+    let parsed: Option<AccountRef> = try project_account_raw(raw)
+    parsed
+}
+
+pub fn accounts(data: str) -> Vec<Account> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    let list = row.field("accounts")?
+    let result: Vec<Account> = []
+    while list.next_elem()? is .Some(item) {
+        if result.len() >= 64 { fail .Limit }
+        let host = required(item, "host")?
+        let login = required(item, "login")?
+        if host.len() > 512 || login.len() > 512 { fail .Limit }
+        result.push(Account { host: move host, login: move login, active: item.bool_or("active", false)? })
+    }
+    move result
+}
+
+pub fn workflows(data: str) -> WorkflowRead fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    let list = row.field("workflows")?
+    let result: Vec<Workflow> = []
+    while list.next_elem()? is .Some(item) {
+        if result.len() >= GH_MAX_WORKFLOWS { fail .Limit }
+        let id = item.u64_or("id", 0)?
+        if id == 0 { fail .Invalid }
+        result.push(Workflow {
+            id
+            name: text_or(item, "name", "")?
+            path: text_or(item, "path", "")?
+            state: text_or(item, "state", "active")?
+        })
+    }
+    let account: Option<AccountRef> = .None
+    if row.get_field("account")? is .Some(value) {
+        if !(value.kind()? is .Null) { account = .Some(account_ref(value)?) }
+    }
+    WorkflowRead { workflows: move result, account }
+}
+
+priv fn steps(mut list: std.json.Cursor) -> Vec<Step> fails { std.json.Bad, Rejection } {
+    let result: Vec<Step> = []
+    while list.next_elem()? is .Some(item) {
+        if result.len() >= GH_MAX_STEPS { fail .Limit }
+        let step = Step {
+            number: item.u64_or("number", 0)?
+            name: text_or(item, "name", "")?
+            status: text_or(item, "status", "")?
+            conclusion: text_or(item, "conclusion", "")?
+        }
+        if item.get_field("startedAt")? is .Some(value) && !(value.kind()? is .Null) {
+            let text = value.as_str()?
+            if text.len() > GH_MAX_TEXT { fail .Limit }
+            step.started_at = move text
+        }
+        if item.get_field("completedAt")? is .Some(value) && !(value.kind()? is .Null) {
+            let text = value.as_str()?
+            if text.len() > GH_MAX_TEXT { fail .Limit }
+            step.completed_at = move text
+        }
+        result.push(move step)
+    }
+    move result
+}
+
+priv fn jobs(mut list: std.json.Cursor) -> Vec<Job> fails { std.json.Bad, Rejection } {
+    let result: Vec<Job> = []
+    while list.next_elem()? is .Some(item) {
+        if result.len() >= GH_MAX_JOBS { fail .Limit }
+        let job = Job {
+            id: item.u64_or("id", 0)?
+            name: text_or(item, "name", "")?
+            status: text_or(item, "status", "")?
+            conclusion: text_or(item, "conclusion", "")?
+        }
+        if item.get_field("startedAt")? is .Some(value) && !(value.kind()? is .Null) {
+            let text = value.as_str()?
+            if text.len() > GH_MAX_TEXT { fail .Limit }
+            job.started_at = move text
+        }
+        if item.get_field("completedAt")? is .Some(value) && !(value.kind()? is .Null) {
+            let text = value.as_str()?
+            if text.len() > GH_MAX_TEXT { fail .Limit }
+            job.completed_at = move text
+        }
+        job.url = opt_text(item, "url")?
+        let steps_field = item.get_field("steps")?
+        if steps_field is .Some(value) {
+            let items = value
+            if !(items.kind()? is .Null) { job.steps = steps(mut items)? }
+        }
+        result.push(move job)
+    }
+    move result
+}
+
+priv fn run_row(item: std.json.Cursor) -> Run fails { std.json.Bad, Rejection } {
+    let run = Run {
+        id: item.u64_or("id", 0)?
+        workflow_id: item.u64_or("workflowId", 0)?
+        workflow_name: text_or(item, "workflowName", "")?
+        name: text_or(item, "name", "")?
+        number: item.u64_or("number", 0)?
+        attempt: item.u64_or("attempt", 1)?
+        title: text_or(item, "title", "")?
+        event: text_or(item, "event", "")?
+        head_branch: text_or(item, "headBranch", "")?
+        head_sha: text_or(item, "headSha", "")?
+        status: text_or(item, "status", "")?
+        conclusion: text_or(item, "conclusion", "")?
+        created_at: text_or(item, "createdAt", "")?
+        started_at: text_or(item, "startedAt", "")?
+        updated_at: text_or(item, "updatedAt", "")?
+        url: text_or(item, "url", "")?
+    }
+    if run.id == 0 { fail .Invalid }
+    let jobs_field = item.get_field("jobs")?
+    if jobs_field is .Some(value) {
+        let list = value
+        if !(list.kind()? is .Null) { run.jobs = jobs(mut list)? }
+    }
+    move run
+}
+
+pub fn runs(data: str) -> Vec<Run> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    let list = row.field("runs")?
+    let result: Vec<Run> = []
+    while list.next_elem()? is .Some(item) {
+        if result.len() >= GH_MAX_RUNS { fail .Limit }
+        result.push(run_row(item)?)
+    }
+    move result
+}
+
+pub fn run_data(data: str) -> Run fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    run_row(row.field("run")?)?
+}
+
+priv fn input_row(item: std.json.Cursor) -> WorkflowInput fails { std.json.Bad, Rejection } {
+    let input = WorkflowInput {
+        name: required(item, "name")?
+        description: text_or(item, "description", "")?
+        required: item.bool_or("required", false)?
+        kind: text_or(item, "type", "string")?
+    }
+    if input.kind.len() > 64 { fail .Limit }
+    let options_field = item.get_field("options")?
+    if options_field is .Some(value) {
+        let list = value
+        if !(list.kind()? is .Null) {
+            while list.next_elem()? is .Some(entry) {
+                if input.options.len() >= GH_MAX_OPTIONS { fail .Limit }
+                let text = entry.as_str()?
+                if text.len() > GH_MAX_TEXT { fail .Limit }
+                input.options.push(move text)
+            }
+        }
+    }
+    if item.get_field("defaultValue")? is .Some(value) {
+        let kind = value.kind()?
+        if kind is .Bool {
+            input.default_bool = value.as_bool()?
+            input.default_text = if input.default_bool { "true" } else { "false" }
+            input.has_default = true
+        } else if kind is .Number {
+            let raw = std.text.from_utf8_slice(value.raw()?) catch { std.Malformed { .. } => fail .Invalid, _ => ? }
+            if raw.len() > GH_MAX_TEXT { fail .Limit }
+            input.default_text = move raw
+            input.has_default = true
+        } else if kind is .Str {
+            input.default_text = value.as_str()?
+            if input.default_text.len() > GH_MAX_TEXT { fail .Limit }
+            input.has_default = true
+        } else if !(kind is .Null) { fail .Invalid }
+    }
+    move input
+}
+
+pub fn definition(data: str) -> Definition fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    let body = row.field("definition")?
+    let def = Definition {
+        workflow_id: body.u64_or("workflowId", 0)?
+        ref: text_or(body, "ref", "")?
+        default_branch: text_or(body, "defaultBranch", "")?
+        dispatchable: body.bool_or("dispatchable", false)?
+    }
+    if def.workflow_id == 0 { fail .Invalid }
+    let triggers_field = body.get_field("triggers")?
+    if triggers_field is .Some(value) {
+        let list = value
+        if !(list.kind()? is .Null) {
+            while list.next_elem()? is .Some(entry) {
+                if def.triggers.len() >= 64 { fail .Limit }
+                let text = entry.as_str()?
+                if text.len() > 64 { fail .Limit }
+                def.triggers.push(move text)
+            }
+        }
+    }
+    let inputs_field = body.get_field("inputs")?
+    if inputs_field is .Some(value) {
+        let list = value
+        if !(list.kind()? is .Null) {
+            while list.next_elem()? is .Some(item) {
+                if def.inputs.len() >= GH_MAX_INPUTS { fail .Limit }
+                def.inputs.push(input_row(item)?)
+            }
+        }
+    }
+    move def
+}

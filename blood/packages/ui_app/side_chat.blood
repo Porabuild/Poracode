@@ -1,0 +1,561 @@
+/// Side chat lifecycle, actions, independent composer state, parent context
+/// capture, launch/follow-up dispatch and reconcile loop.
+namespace ui_app
+
+pub enum SideChatAction {
+    Show
+    ToggleBubble
+    OpenWithPrompt { prompt: str }
+    AddSelection { text: str }
+    Hide
+    Delete
+    Detach
+    Edit { generation: u64, change: ui.FieldChange }
+    Submit
+    Stop
+    OpenMenu { menu: Menu }
+    CloseMenu
+    ChooseModel { slot: state.Slot }
+    ChooseEffort { target: state.RuntimeKey, index: u64 }
+    ChooseMode { target: state.RuntimeKey, index: u64 }
+    RetryHistory
+    RetryDelete
+    SwitchTab
+}
+
+pub struct SideChatUi {
+    /// Set by a shell that can give the side chat its own window.
+    pub can_detach: bool = false
+    pub actions: std.Box<state.SideChatActions> = std.Box.new(state.SideChatActions {})
+    pub composer: std.Box<state.SideChatComposer> = std.Box.new(state.SideChatComposer {})
+    pub launch: std.Box<state.SideChatLaunchState> = std.Box.new(state.SideChatLaunchState {})
+    pub turn: std.Box<state.SideChatTurnContext> = std.Box.new(state.SideChatTurnContext {})
+    pub transcript: std.Box<AuxTranscript> = std.Box.new(AuxTranscript {})
+    pub doc: poraui.TextAreaState = poraui.TextAreaState.new("")
+    pub generation: u64 = 1
+    pub selection: std.Box<state.Selection> = std.Box.new(state.Selection {})
+    pub menu: Menu = .Closed
+    pub model_anchor: ui.Rect = ui.Rect.zero()
+    pub effort_anchor: ui.Rect = ui.Rect.zero()
+    pub mode_anchor: ui.Rect = ui.Rect.zero()
+    pub pending_mode: str = ""
+    pub pending_prompt: str = ""
+    pub pending_segments: Vec<protocol.PromptSegment> = []
+    pub pending_source: str = ""
+    pub pending_thread: str = ""
+    pub pending_msg_id: str = ""
+    pub pending_sub_id: str = ""
+    pub send_token: u64 = 0
+    pub send_host: str = ""
+    pub send_epoch: u64 = 0
+    pub send_client: str = ""
+    pub interrupt_token: u64 = 0
+    pub interrupt_host: str = ""
+    pub interrupt_epoch: u64 = 0
+    pub interrupt_client: str = ""
+    pub delete_token: u64 = 0
+    pub delete_thread: str = ""
+    pub delete_host: str = ""
+    pub delete_epoch: u64 = 0
+    pub delete_client: str = ""
+    pub delete_error: str = ""
+    pub delete_failed_thread: str = ""
+    pub delete_retry_epoch: u64 = 0
+    pub unread: bool = false
+    pub was_running: bool = false
+    pub last_ended: str = ""
+    pub model_caption: str = ""
+    pub cached_entry_id: str = ""
+    pub cached_model_rev: u64 = 0
+    pub cached_conn_rev: u64 = 0
+    pub error: str = ""
+    pub next_entry: u64 = 1
+}
+
+pub fn Model.side_chat_capability_json(s: Model) -> str {
+    let .Some(host) = s.connection.descriptor else { return "" }
+    if host.capabilities_raw.is_empty() { return "" }
+    "{\"capabilities\":${host.capabilities_raw}}"
+}
+
+pub fn Model.side_chat_host_capable(s: Model) -> bool {
+    protocol.side_chat_host_supports(s.side_chat_capability_json())
+}
+
+pub fn Model.side_chat_thread_presentation(s: Model, thread_id: str) -> str {
+    for row in s.connection.workspace.threads {
+        if row.id == thread_id { return row.presentation.clone() }
+    }
+    ""
+}
+
+pub fn Model.side_chat_available_for(s: Model, thread_id: str) -> bool {
+    if s.connection.phase != .Live || thread_id.is_empty() { return false }
+    if !s.side_chat_host_capable() { return false }
+    let mode = s.side_chat_thread_presentation(thread_id)
+    state.side_chat_available(s.side_chat.actions.view(), thread_id, mode)
+}
+
+pub fn Model.side_chat_open(s: Model) -> bool {
+    let panels = s.side_chat.actions.view().panels
+    panels.panel_open && panels.entry.is_some()
+}
+
+pub fn Model.side_chat_has_entry(s: Model) -> bool {
+    s.side_chat.actions.view().panels.entry.is_some()
+}
+
+pub fn Model.side_chat_running(s: Model) -> bool {
+    if !s.side_chat.pending_mode.is_empty() || s.side_chat.launch.view().status == "requested" || s.side_chat.send_token != 0 {
+        return true
+    }
+    let .Some(entry) = s.side_chat.actions.view().panels.entry else { return false }
+    if entry.existing_thread_id.is_empty() { return false }
+    for row in s.connection.workspace.threads {
+        if row.id == entry.existing_thread_id {
+            return row.status == "working" || row.status == "launching"
+        }
+    }
+    false
+}
+
+pub fn Model.is_auxiliary_thread(s: Model, thread_id: str) -> bool {
+    if thread_id.is_empty() { return false }
+    state.side_chat_auxiliary_has(s.side_chat.actions.view().panels, thread_id) ||
+        state.pr_ask_thread_hidden(s.pr_ask.session, thread_id)
+}
+
+pub fn side_chat_prompt_id(s: Model, surface_kind: u64) -> ui.Id {
+    let root = ui.Id.root().child("surface")
+    let host = if surface_kind == 2 {
+        root.child("workspace").child("side-chat-page")
+    } else if surface_kind == 1 {
+        root.child("side-chat-overlay").child("place").child("panel").child("side-chat-panel").child("sheet")
+    } else {
+        root.child("workspace").child("side-chat-panel").child("sheet")
+    }
+    host.child("body").child("compose").child("card").child("entry").index(s.side_chat.generation).child("prompt")
+}
+
+pub fn Model.is_side_chat_input(s: Model, id: ui.Id) -> bool {
+    if !s.side_chat_open() { return false }
+    id == side_chat_prompt_id(s, 0) || id == side_chat_prompt_id(s, 1) || id == side_chat_prompt_id(s, 2)
+}
+
+priv fn Model.side_chat_focus_prompt(s: Model, mut cmds: ui.Cmds<Msg>) {
+    let kind = if s.workspace_phone { 2u64 } else { 0u64 }
+    cmds.focus(side_chat_prompt_id(s, kind))
+}
+
+priv fn side_chat_selection_from_source(c: state.Connection, source: protocol.SideChatSource) -> state.Selection {
+    let parsed: Option<str> = try protocol.side_chat_source_selection_config(source)
+    let cfg = parsed ?? source.config.clone()
+    let row = state.Thread {
+        id: source.id.clone(), title: source.title.clone(), provider: source.provider.clone()
+        presentation: "gui", status: "idle", attention: "none", updated: "", raw: ""
+        config: move cfg, project: source.project_id.clone(), worktree: source.worktree_path.clone()
+    }
+    let sel = row.selection()
+    if sel.mode == "plan" {
+        sel.mode = "agent"
+        sel.edits = sel.edits | state.EDIT_MODE
+    }
+    if c.resolve(sel).is_some() { return move sel }
+    if !c.picker.is_empty() {
+        let first = c.picker[0]
+        if c.selection(first) is .Some(resolved) {
+            return state.Selection {
+                provider: resolved.provider.clone(), model: resolved.model.clone()
+                runtime: resolved.runtime.clone(), environment: resolved.environment.clone()
+                distro: resolved.distro.clone(), effort: resolved.effort.clone()
+                fast: resolved.fast, thinking: resolved.thinking, context: resolved.context.clone()
+                approval: sel.approval.clone(), reviewer: sel.reviewer.clone(), sandbox: sel.sandbox.clone()
+                saved: sel.saved.clone(), presentation: "gui", mode: "agent", edits: state.EDIT_MODEL | state.EDIT_MODE
+            }
+        }
+    }
+    move sel
+}
+
+fn Model.side_chat_config_json(s: Model, entry: protocol.SideChatBootstrap) -> str {
+    let parsed: Option<str> = try protocol.side_chat_source_selection_config(entry.source)
+    let source_cfg = parsed ?? entry.source.config.clone()
+    state.side_chat_config(s.connection, entry.source.provider, source_cfg, s.side_chat.selection.view(), entry.existing_thread_id)
+}
+
+priv fn Model.side_chat_clear_other_panels(mut s: Model) {
+    s.close_conversation_tools()
+    if s.git.visible { s.git.visible = false }
+    if s.usage_rail.open { s.usage_rail.open = false; s.usage_rail.chooser = false; s.usage_rail.selected = "" }
+    if s.ports.open { s.ports.close(mut s.connection) }
+    if s.workflow.open { s.workflow_action(.Close) }
+    if s.browser.requested { s.browser.close(mut s.connection) }
+    s.close_navigation()
+}
+
+priv fn Model.side_chat_apply_pending_panel(mut s: Model) -> Option<protocol.SideChatBootstrap> {
+    let effects = s.side_chat.actions.view().effects.clone()
+    let act = s.side_chat.actions.view_of_mut()
+    state.side_chat_clear_effects(mut act[0])
+    if !effects.open_panel.is_empty() {
+        let last = effects.open_panel[effects.open_panel.len() - 1].clone()
+        let parsed: Option<protocol.SideChatBootstrap> = try protocol.side_chat_bootstrap_parse(last)
+        if parsed is .Some(entry) {
+            if entry.id.is_empty() {
+                entry.id = "side-${s.side_chat.next_entry}"
+                s.side_chat.next_entry += 1
+            }
+            let act2 = s.side_chat.actions.view_of_mut()
+            state.side_chat_apply_panel(mut act2[0].panels, .Some(entry.clone()), .None, .None)
+            return .Some(move entry)
+        }
+    }
+    if !effects.reopen_tabs.is_empty() {
+        let act2 = s.side_chat.actions.view_of_mut()
+        state.side_chat_set_right_panel_tab(mut act2[0].panels, "sideChat")
+        return act2[0].panels.entry.clone()
+    }
+    .None
+}
+
+priv fn Model.side_chat_sync_entry_state(mut s: Model, entry: protocol.SideChatBootstrap) {
+    let changed = s.side_chat.cached_entry_id != entry.id
+    s.side_chat.cached_entry_id = entry.id.clone()
+    s.side_chat.unread = false
+    s.side_chat.error = ""
+    s.side_chat.menu = .Closed
+    if changed {
+        let next_sel = side_chat_selection_from_source(s.connection, entry.source)
+        let sel_slot = s.side_chat.selection.view_of_mut()
+        sel_slot[0] = move next_sel
+        let initial = if entry.auto_start == .Some(true) { "" } else { entry.prompt.clone() }
+        s.side_chat.doc = poraui.TextAreaState.new(initial)
+        s.side_chat.generation += 1
+        let tr = s.side_chat.transcript.view_of_mut()
+        if !entry.existing_thread_id.is_empty() {
+            tr[0].bind(mut s.connection, entry.existing_thread_id)
+        } else {
+            tr[0].reset(mut s.connection)
+        }
+    } else {
+        if !entry.existing_thread_id.is_empty() && !s.connection.aux_following(entry.existing_thread_id) {
+            let _ = s.connection.follow_aux(entry.existing_thread_id)
+            let tr = s.side_chat.transcript.view_of_mut()
+            let _ = tr[0].load(mut s.connection)
+        }
+        if !entry.append_text.is_empty() {
+            let cur = s.side_chat.doc.value().to_owned()
+            let next = if cur.trim_view().is_empty() { entry.append_text.clone() } else { "$cur\n\n${entry.append_text}" }
+            s.side_chat.doc = poraui.TextAreaState.new(next)
+            s.side_chat.generation += 1
+        }
+    }
+    s.side_chat_refresh_caption()
+}
+
+fn Model.side_chat_refresh_caption(mut s: Model) {
+    let .Some(entry) = s.side_chat.actions.view().panels.entry else {
+        s.side_chat.model_caption = ""
+        return
+    }
+    let provider = s.side_chat.selection.view().provider.clone()
+    let model = s.side_chat.selection.view().model.clone()
+    if !entry.existing_thread_id.is_empty() {
+        for row in s.connection.workspace.threads {
+            if row.id == entry.existing_thread_id {
+                provider = row.provider.clone()
+                let sel = row.selection()
+                if !sel.model.is_empty() { model = sel.model.clone() }
+                break
+            }
+        }
+    }
+    let label = provider.clone()
+    let model_label = model.clone()
+    for agent in s.connection.providers {
+        if agent.kind != provider { continue }
+        if !agent.name.is_empty() { label = agent.name.clone() }
+        for surface in agent.surfaces {
+            for choice in surface.choices {
+                if choice.id == model || choice.ids.contains(model) {
+                    if !choice.label.is_empty() { model_label = choice.label.clone() }
+                    break
+                }
+            }
+        }
+        break
+    }
+    s.side_chat.model_caption = if !label.is_empty() && !model_label.is_empty() { "$label · $model_label" }
+        else if !label.is_empty() { label } else { model_label }
+}
+
+priv fn Model.side_chat_start_context_turn(mut s: Model, mode: str, prompt: str,
+    segments: Vec<protocol.PromptSegment>, sub_id: str) -> bool {
+    let .Some(entry) = s.side_chat.actions.view().panels.entry.clone() else { return false }
+    let source = entry.source.clone()
+    let msg_id = s.connection.identity("message")
+    s.side_chat.pending_mode = mode.clone()
+    s.side_chat.pending_prompt = prompt.clone()
+    s.side_chat.pending_segments = segments.clone()
+    s.side_chat.pending_source = source.id.clone()
+    s.side_chat.pending_thread = entry.existing_thread_id.clone()
+    s.side_chat.pending_msg_id = msg_id.clone()
+    s.side_chat.pending_sub_id = sub_id.clone()
+    s.side_chat.error = ""
+    let tr = s.side_chat.transcript.view_of_mut()
+    tr[0].append_optimistic_user(msg_id, prompt, s.code_wrap)
+    let parent = state.SideChatParent {
+        source_id: source.id.clone(), provider: source.provider.clone()
+        session_id: protocol.side_chat_source_session_id(source), worktree_path: source.worktree_path.clone()
+        config: if source.config.is_empty() { "{}" } else { source.config.clone() }
+    }
+    let turn = s.side_chat.turn.view_of_mut()
+    if !state.side_chat_turn_begin(mut turn[0], mut s.connection, move parent) {
+        let turn_err = turn[0].error.clone()
+        s.side_chat_recover_failed_send(SideChatFailedSend { msg_id: msg_id.clone(), prompt: prompt.clone(), sub_id: sub_id.clone(), error: turn_err })
+        s.side_chat.pending_mode = ""
+        return false
+    }
+    true
+}
+
+pub fn Model.side_chat_handle_btw(mut s: Model, prompt: str, mut cmds: ui.Cmds<Msg>) -> bool {
+    if s.page != .Conversation || s.connection.timeline.thread.is_empty() { return false }
+    let source_id = s.connection.timeline.thread.clone()
+    let row_title = ""
+    for row in s.connection.workspace.threads {
+        if row.id == source_id { row_title = row.title.clone(); break }
+    }
+    let title = s.catalog.text("Side chat: {0}").to_owned().replace("{0}", row_title)
+    let clean = protocol.trim_js(prompt)
+    let segments: Vec<protocol.PromptSegment> = []
+    if !clean.is_empty() { segments.push(protocol.prompt_text(clean)) }
+    let sub_id = "side-${s.side_chat.next_entry}"
+    s.side_chat.next_entry += 1
+    let opts = state.SideChatOpenOptions {
+        auto_start: .Some(!clean.is_empty()), client_submission_id: sub_id.clone(), title: move title
+    }
+    let cap_json = s.side_chat_capability_json()
+    let act = s.side_chat.actions.view_of_mut()
+    let opened = state.side_chat_open(mut act[0], mut s.connection, source_id,
+        clean, segments, !segments.is_empty(), opts, cap_json)
+    if !opened {
+        let last_err = act[0].last_error.clone()
+        if !last_err.is_empty() {
+            s.command_feedback = s.catalog.text(last_err).to_owned()
+        }
+        return !last_err.is_empty()
+    }
+    s.side_chat_clear_other_panels()
+    if s.side_chat_apply_pending_panel() is .Some(entry) {
+        s.side_chat_sync_entry_state(entry)
+        if !clean.is_empty() {
+            let _ = s.side_chat_start_context_turn("launch", clean, segments, sub_id)
+        }
+        s.side_chat_focus_prompt(mut cmds)
+    }
+    true
+}
+
+pub fn Model.side_chat_action(mut s: Model, action: SideChatAction, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        .Show => {
+            if s.page != .Conversation || s.connection.timeline.thread.is_empty() { return }
+            let source_id = s.connection.timeline.thread.clone()
+            let cap_json = s.side_chat_capability_json()
+            let act = s.side_chat.actions.view_of_mut()
+            let opened = state.side_chat_show(mut act[0], mut s.connection, source_id, cap_json)
+            if !opened {
+                let last_err = act[0].last_error.clone()
+                if !last_err.is_empty() {
+                    s.command_feedback = s.catalog.text(last_err).to_owned()
+                }
+                return
+            }
+            s.side_chat_clear_other_panels()
+            if s.side_chat_apply_pending_panel() is .Some(entry) {
+                s.side_chat_sync_entry_state(entry)
+                s.side_chat_focus_prompt(mut cmds)
+            }
+        }
+        .ToggleBubble => {
+            if s.page != .Conversation || s.connection.timeline.thread.is_empty() { return }
+            let active = s.connection.timeline.thread.clone()
+            let selected = s.side_chat.actions.view().panels.entry is .Some(e) && e.source.id == active
+            if selected && s.side_chat_open() {
+                let act = s.side_chat.actions.view_of_mut()
+                state.side_chat_close_all_panels(mut act[0].panels)
+                s.side_chat.menu = .Closed
+            } else {
+                s.side_chat_action(.Show, mut cmds)
+            }
+        }
+        .OpenWithPrompt { prompt } => { let _ = s.side_chat_handle_btw(prompt, mut cmds) }
+        .AddSelection { text } => {
+            if s.page != .Conversation || s.connection.timeline.thread.is_empty() { return }
+            let source_id = s.connection.timeline.thread.clone()
+            let cap_json = s.side_chat_capability_json()
+            let act = s.side_chat.actions.view_of_mut()
+            if !state.side_chat_add_selection(mut act[0], mut s.connection, source_id, text, cap_json) {
+                let last_err = act[0].last_error.clone()
+                if !last_err.is_empty() {
+                    s.command_feedback = s.catalog.text(last_err).to_owned()
+                }
+                return
+            }
+            s.side_chat_clear_other_panels()
+            if s.side_chat_apply_pending_panel() is .Some(entry) {
+                s.side_chat_sync_entry_state(entry)
+                s.side_chat_focus_prompt(mut cmds)
+            }
+        }
+        .SwitchTab => {
+            if s.side_chat.actions.view().panels.entry.is_none() { return }
+            s.side_chat_clear_other_panels()
+            let act = s.side_chat.actions.view_of_mut()
+            state.side_chat_set_right_panel_tab(mut act[0].panels, "sideChat")
+            s.side_chat.unread = false
+            if act[0].panels.entry.clone() is .Some(entry) && !entry.existing_thread_id.is_empty() {
+                let _ = s.connection.follow_aux(entry.existing_thread_id)
+                let tr = s.side_chat.transcript.view_of_mut()
+                let _ = tr[0].load(mut s.connection)
+            }
+            s.side_chat_focus_prompt(mut cmds)
+        }
+        .Hide => {
+            let act = s.side_chat.actions.view_of_mut()
+            state.side_chat_close_all_panels(mut act[0].panels)
+            s.side_chat.menu = .Closed
+            if act[0].panels.entry.clone() is .Some(entry) {
+                state.side_chat_update_draft(mut act[0].panels, entry.id,
+                    s.side_chat.doc.value().to_owned(), .None, .None, entry.existing_thread_id)
+                if !entry.existing_thread_id.is_empty() {
+                    s.connection.unfollow_aux(entry.existing_thread_id)
+                }
+            }
+        }
+        .Delete => {
+            s.side_chat.menu = .Closed
+            let .Some(entry) = s.side_chat.actions.view().panels.entry.clone() else { return }
+            let tid = entry.existing_thread_id.clone()
+            let source_id = entry.source.id.clone()
+            let remaining: Vec<protocol.SideChatBootstrap> = []
+            for item in s.side_chat.actions.view().panels.entries {
+                if item.source.id != source_id { remaining.push(item.clone()) }
+            }
+            let act = s.side_chat.actions.view_of_mut()
+            if !tid.is_empty() {
+                state.side_chat_queue_disposal(mut act[0].panels, tid.clone())
+            }
+            state.side_chat_apply_panel(mut act[0].panels, .None, .Some(remaining), .None)
+            let turn = s.side_chat.turn.view_of_mut()
+            state.side_chat_turn_cancel(mut turn[0], mut s.connection)
+            let launch = s.side_chat.launch.view_of_mut()
+            state.side_chat_launch_cancel(mut launch[0], mut s.connection)
+            let tr = s.side_chat.transcript.view_of_mut()
+            tr[0].reset(mut s.connection)
+            s.side_chat.doc = poraui.TextAreaState.new("")
+            s.side_chat.generation += 1
+            s.side_chat.pending_mode = ""
+            s.side_chat.pending_msg_id = ""
+            s.side_chat.pending_prompt = ""
+            s.side_chat.pending_sub_id = ""
+            s.side_chat.cached_entry_id = ""
+            s.side_chat.unread = false
+            s.side_chat.error = ""
+            if !tid.is_empty() {
+                let _ = s.side_chat_start_disposal(tid)
+            }
+        }
+        .RetryDelete => {
+            if s.side_chat.delete_token != 0 { return }
+            if state.side_chat_next_disposal(s.side_chat.actions.view().panels) is .Some(tid) {
+                let _ = s.side_chat_start_disposal(tid)
+            }
+        }
+        .Detach => {
+            if s.side_chat.actions.view().panels.entry.clone() is .Some(entry) {
+                let next = entry.clone()
+                next.prompt = s.side_chat.doc.value().to_owned()
+                next.auto_start = .Some(false)
+                let act = s.side_chat.actions.view_of_mut()
+                act[0].effects.open_window.push(protocol.side_chat_bootstrap_json(next))
+            }
+        }
+        .Edit { generation, change } => {
+            if generation != s.side_chat.generation { return }
+            let _ = s.side_chat.doc.apply(change)
+            if s.side_chat.actions.view().panels.entry.clone() is .Some(entry) {
+                let act = s.side_chat.actions.view_of_mut()
+                state.side_chat_update_draft(mut act[0].panels, entry.id,
+                    s.side_chat.doc.value().to_owned(), .None, .None, entry.existing_thread_id)
+            }
+        }
+        .Submit => {
+            if !s.side_chat_open() || s.connection.phase != .Live || s.side_chat_running() { return }
+            let prompt = protocol.trim_js(s.side_chat.doc.value().to_owned())
+            if prompt.is_empty() { return }
+            let .Some(entry) = s.side_chat.actions.view().panels.entry.clone() else { return }
+            let segments: Vec<protocol.PromptSegment> = [protocol.prompt_text(prompt)]
+            let mode = if entry.existing_thread_id.is_empty() { "launch" } else { "send" }
+            let config = s.side_chat_config_json(entry)
+            let comp = s.side_chat.composer.view_of_mut()
+            let sub_id = state.side_chat_outbox_preserve(mut comp[0].outbox,
+                if entry.existing_thread_id.is_empty() { entry.source.id.clone() } else { entry.existing_thread_id.clone() },
+                mode.clone(), segments.clone(), segments.clone(), [], config)
+            let _ = state.side_chat_outbox_claim(mut comp[0].outbox, sub_id.clone())
+            s.side_chat.doc = poraui.TextAreaState.new("")
+            s.side_chat.generation += 1
+            let _ = s.side_chat_start_context_turn(mode, prompt, segments, sub_id)
+            s.side_chat_focus_prompt(mut cmds)
+        }
+        .Stop => {
+            let .Some(entry) = s.side_chat.actions.view().panels.entry else { return }
+            if entry.existing_thread_id.is_empty() || s.connection.phase != .Live || !s.connection.permits("thread-interrupt") {
+                return
+            }
+            let path = "/api/threads/${protocol.encode_param(entry.existing_thread_id)}/interrupt"
+            let issued: Option<u64> = try s.connection.request_json("thread-interrupt", state.Command { path: move path, body: "{}" })
+            if issued is .Some(token) {
+                s.side_chat.interrupt_token = token
+                s.side_chat.interrupt_host = s.connection.host_id.clone()
+                s.side_chat.interrupt_epoch = s.connection.epoch
+                s.side_chat.interrupt_client = s.connection.nonce.clone()
+            }
+        }
+        .OpenMenu { menu } => { s.side_chat.menu = if s.side_chat.menu == menu { .Closed } else { menu } }
+        .CloseMenu => { s.side_chat.menu = .Closed }
+        .ChooseModel { slot } => {
+            if s.connection.selection(slot) is .Some(resolved) {
+                let sel = s.side_chat.selection.view_of_mut()
+                sel[0].provider = resolved.provider.clone()
+                sel[0].model = resolved.model.clone()
+                sel[0].runtime = resolved.runtime.clone()
+                sel[0].environment = resolved.environment.clone()
+                sel[0].distro = resolved.distro.clone()
+                sel[0].effort = resolved.effort.clone()
+                sel[0].fast = resolved.fast
+                sel[0].thinking = resolved.thinking
+                sel[0].context = resolved.context.clone()
+                sel[0].presentation = "gui"
+                sel[0].edits = sel[0].edits | state.EDIT_MODEL
+                s.side_chat_refresh_caption()
+            }
+            s.side_chat.menu = .Closed
+        }
+        .ChooseEffort { target, index } => {
+            let sel = s.side_chat.selection.view_of_mut()
+            let _ = s.connection.select_reasoning(mut sel[0], target, index)
+            s.side_chat.menu = .Closed
+        }
+        .ChooseMode { target, index } => {
+            let sel = s.side_chat.selection.view_of_mut()
+            let _ = s.connection.select_mode(mut sel[0], target, index)
+            s.side_chat.menu = .Closed
+        }
+        .RetryHistory => {
+            let tr = s.side_chat.transcript.view_of_mut()
+            let _ = tr[0].load(mut s.connection)
+        }
+    }
+}

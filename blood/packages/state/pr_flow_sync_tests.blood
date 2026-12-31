@@ -1,0 +1,81 @@
+namespace state
+
+test "flips a stale open snapshot to the observed merged state" {
+    let store = PrFlowWatchSyncStore {}
+    let open_pr = prf_pr(7, "open", "SUCCESS")
+    let merged = prf_pr(7, "merged", "SUCCESS")
+    let details = prf_details_with(7, "feature/wt", [])
+    store.set_pr_data("/repo-wt", open_pr)
+    store.apply(PrFlowWatchStatusEvent {
+        project_id: "p1", pr_number: 7, head_branch: "feature/wt", worktree_path: "/repo-wt",
+        pr: merged, details: .Some(details)
+    })
+    let .Some(by_worktree) = store.get_pr("/repo-wt") else { assert false; return }
+    assert by_worktree.state == "merged"
+    let .Some(by_branch) = store.get_pr(protocol.branch_pr_key("p1", "feature/wt")) else { assert false; return }
+    assert by_branch.state == "merged"
+    let .Some(stored_details) = store.get_details("p1#7") else { assert false; return }
+    assert stored_details.head_branch == "feature/wt" && stored_details.number == 7
+}
+
+test "updates a terminal summary without replacing cached details" {
+    let store = PrFlowWatchSyncStore {}
+    let details = prf_details_with(7, "feature/wt", [])
+    store.set_details("p1#7", details)
+    let merged = prf_pr(7, "merged", "SUCCESS")
+    store.apply(PrFlowWatchStatusEvent {
+        project_id: "p1", pr_number: 7, head_branch: "feature/wt",
+        pr: merged, details: .None
+    })
+    let .Some(by_branch) = store.get_pr(protocol.branch_pr_key("p1", "feature/wt")) else { assert false; return }
+    assert by_branch.state == "merged"
+    let .Some(stored) = store.get_details("p1#7") else { assert false; return }
+    assert stored.head_branch == "feature/wt" && stored.number == 7
+}
+
+test "reaches worktree threads on the head branch when the watch has no worktree path" {
+    let store = PrFlowWatchSyncStore {}
+    store.set_pr_data("/repo-wt", prf_pr(7, "open", "SUCCESS"))
+    store.add_thread(PrFlowSyncThread {
+        project_id: "p1", worktree_path: "/repo-wt", worktree_branch: "feature/wt", pr_number: 7
+    })
+    store.apply(PrFlowWatchStatusEvent {
+        project_id: "p1", pr_number: 7, head_branch: "feature/wt",
+        pr: prf_pr(7, "merged", "SUCCESS")
+    })
+    let .Some(row) = store.get_pr("/repo-wt") else { assert false; return }
+    assert row.state == "merged"
+}
+
+test "updates the project row when the head branch is checked out" {
+    let store = PrFlowWatchSyncStore {}
+    store.set_status("p1", "feature/wt")
+    store.apply(PrFlowWatchStatusEvent {
+        project_id: "p1", pr_number: 7, head_branch: "feature/wt",
+        pr: prf_pr(7, "merged", "SUCCESS")
+    })
+    let .Some(row) = store.get_pr(pr_flow_branch_pr_key("p1")) else { assert false; return }
+    assert row.state == "merged"
+}
+
+test "leaves the project row alone on another branch" {
+    let store = PrFlowWatchSyncStore {}
+    store.set_status("p1", "master")
+    store.apply(PrFlowWatchStatusEvent {
+        project_id: "p1", pr_number: 7, head_branch: "feature/wt",
+        pr: prf_pr(7, "merged", "SUCCESS")
+    })
+    assert store.get_pr(pr_flow_branch_pr_key("p1")) is .None
+}
+
+test "keeps a newer PR cached for the same worktree" {
+    let store = PrFlowWatchSyncStore {}
+    let newer = prf_pr(9, "open", "SUCCESS")
+    store.set_pr_data("/repo-wt", newer)
+    store.apply(PrFlowWatchStatusEvent {
+        project_id: "p1", pr_number: 7, head_branch: "feature/wt", worktree_path: "/repo-wt",
+        pr: prf_pr(7, "merged", "SUCCESS")
+    })
+    let .Some(kept) = store.get_pr("/repo-wt") else { assert false; return }
+    assert kept.number == 9 && kept.state == "open"
+}

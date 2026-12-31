@@ -1,0 +1,124 @@
+namespace protocol
+
+priv fn vs_rules() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("contracts/v3.schema")?
+}
+
+test "validates watch and unwatch client frames against the canonical schema" {
+    let rules = provide { std.sys.Host } { vs_rules()? }
+    let schema = Schema.load(rules)?
+    let watch = schema.vision_stream_watch("thread-1", "watch-1")?
+    assert watch == "{\"type\":\"agent-vision-watch\",\"version\":1,\"threadId\":\"thread-1\",\"watchId\":\"watch-1\"}"
+    let long_thread = std.text.repeat("t", 256)
+    let max_watch = std.text.repeat("w", 128)
+    let boundary = schema.vision_stream_watch(long_thread, max_watch)?
+    assert boundary.contains(long_thread) && boundary.contains(max_watch)
+    let unwatch = schema.vision_stream_unwatch("watch-1")?
+    assert unwatch == "{\"type\":\"agent-vision-unwatch\",\"watchId\":\"watch-1\"}"
+    let long_thread_bad = std.text.repeat("t", 257)
+    let long_watch_bad = std.text.repeat("w", 129)
+    let bad_watch_versions: Vec<Option<str>> = []
+    let bad1: Option<str> = try schema.vision_stream_watch("", "watch-1")
+    let bad2: Option<str> = try schema.vision_stream_watch(long_thread_bad, "watch-1")
+    let bad3: Option<str> = try schema.vision_stream_watch("thread-1", "")
+    let bad4: Option<str> = try schema.vision_stream_watch("thread-1", long_watch_bad)
+    let bad5: Option<str> = try schema.vision_stream_unwatch("")
+    let bad6: Option<str> = try schema.vision_stream_unwatch(long_watch_bad)
+    bad_watch_versions.push(bad1)
+    bad_watch_versions.push(bad2)
+    bad_watch_versions.push(bad3)
+    bad_watch_versions.push(bad4)
+    bad_watch_versions.push(bad5)
+    bad_watch_versions.push(bad6)
+    for rejected in bad_watch_versions { assert rejected.is_none() }
+    let wrong_version = "{\"type\":\"agent-vision-watch\",\"version\":2,\"threadId\":\"thread-1\",\"watchId\":\"watch-1\"}"
+    let rejected_version: Option<str> = try schema.project("websocket.client.agent-vision-watch", wrong_version)
+    assert rejected_version.is_none()
+    let wrong_type = "{\"type\":\"browser-watch\",\"version\":1,\"threadId\":\"thread-1\",\"watchId\":\"watch-1\"}"
+    let rejected_type: Option<str> = try schema.project("websocket.client.agent-vision-watch", wrong_type)
+    assert rejected_type.is_none()
+    let stripped: Option<str> = try schema.project("websocket.client.agent-vision-watch", "{\"type\":\"agent-vision-watch\",\"version\":1,\"threadId\":\"thread-1\",\"watchId\":\"watch-1\",\"extra\":true}")
+    let .Some(clean) = stripped else { assert false; return }
+    assert clean == watch
+}
+
+test "validates pushed vision frames and rejects malformed vision payloads" {
+    let rules = provide { std.sys.Host } { vs_rules()? }
+    let schema = Schema.load(rules)?
+    let minimal = "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":null}"
+    let frame = schema.vision_stream_frame(minimal)?
+    assert frame.watch_id == "watch" && frame.vision.is_none()
+    let full = "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch-1\",\"vision\":{\"version\":1,\"streamVersion\":1,\"source\":\"browser\",\"toolName\":\"press\",\"status\":\"running\",\"updatedAt\":1,\"target\":\"https://example.test\",\"image\":\"data:image/jpeg;base64,aGVsbG8=\",\"capturedAt\":1}}"
+    let parsed = schema.vision_stream_frame(full)?
+    assert parsed.watch_id == "watch-1"
+    let .Some(vision) = parsed.vision else { assert false; return }
+    assert vision.version == 1 && vision.stream_version == .Some(1) && vision.source == "browser"
+    assert vision.tool_name == "press" && vision.status == "running" && vision.updated_at == 1.0
+    assert vision.target == .Some("https://example.test")
+    assert vision.image == .Some("data:image/jpeg;base64,aGVsbG8=")
+    if vision.captured_at is .Some(at) { assert at == 1.0 } else { assert false }
+    let other_source = full.replace("\"source\":\"browser\"", "\"source\":\"computer\"")
+    let parsed_other = schema.vision_stream_frame(other_source)?
+    let .Some(vision_other) = parsed_other.vision else { assert false; return }
+    assert vision_other.source == "computer" && vision_other.stream_version == .Some(1)
+    let stripped = schema.vision_stream_frame("{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":null,\"extra\":1}")?
+    assert stripped.watch_id == "watch" && stripped.vision.is_none()
+    let long_watch = std.text.repeat("w", 129)
+    let bad_inputs = [
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\"}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"\",\"vision\":null}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"$long_watch\",\"vision\":null}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":[]}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":2,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"streamVersion\":2,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"unknown\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"unknown\",\"updatedAt\":1}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":\"now\"}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1,\"target\":null}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1,\"capturedAt\":\"now\"}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1,\"image\":\"https://invalid\"}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1,\"image\":\"data:image/gif;base64,AAAA\"}}",
+        "{\"type\":\"agent-vision-frame\",\"watchId\":\"watch\",\"vision\":{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1,\"image\":\"data:image/png;base64,\"}}",
+        "{\"type\":\"other\",\"watchId\":\"watch\",\"vision\":null}",
+        "not json"
+    ]
+    for bad in bad_inputs {
+        let rejected: Option<VisionFrame> = try schema.vision_stream_frame(bad)
+        assert rejected.is_none()
+    }
+}
+
+test "validates the fallback thread vision read path and nullable response" {
+    let rules = provide { std.sys.Host } { vs_rules()? }
+    let schema = Schema.load(rules)?
+    let .Some(spec) = route("thread-agent-vision") else { assert false; return }
+    assert spec.method == "GET" && spec.path == "/api/threads/{threadId}/agent-vision"
+    assert spec.auth == "bearer" && spec.scopes == 1 && spec.body == "empty"
+    assert spec.wire == "json" && spec.status == 200 && !spec.dynamic
+    assert schema.vision_stream_read_path("thread-1", true)? == "/api/threads/thread-1/agent-vision?preview=1"
+    assert schema.vision_stream_read_path("thread-1", false)? == "/api/threads/thread-1/agent-vision?preview=0"
+    assert schema.vision_stream_read_path("a/b c", true)? == "/api/threads/a%2Fb%20c/agent-vision?preview=1"
+    let empty_bad: Option<str> = try schema.vision_stream_read_path("", true)
+    let dot_bad: Option<str> = try schema.vision_stream_read_path(".", false)
+    let dotdot_bad: Option<str> = try schema.vision_stream_read_path("..", false)
+    assert empty_bad.is_none() && dot_bad.is_none() && dotdot_bad.is_none()
+    let absent = schema.vision_stream_read_response("null")?
+    assert absent.vision.is_none()
+    let full = "{\"version\":1,\"source\":\"browser\",\"toolName\":\"press\",\"status\":\"running\",\"updatedAt\":1,\"target\":\"https://example.test\",\"image\":\"data:image/jpeg;base64,aGVsbG8=\",\"capturedAt\":1}"
+    let parsed = schema.vision_stream_read_response(full)?
+    let .Some(vision) = parsed.vision else { assert false; return }
+    assert vision.tool_name == "press" && vision.stream_version.is_none()
+    let malformed = [
+        "[]",
+        "{\"version\":1}",
+        "{\"version\":2,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1}",
+        "{\"version\":1,\"source\":\"unknown\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1}",
+        "{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"unknown\",\"updatedAt\":1}",
+        "{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":\"now\"}",
+        "{\"version\":1,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1,\"image\":\"https://invalid\"}"
+    ]
+    for bad in malformed {
+        let rejected: Option<VisionRead> = try schema.vision_stream_read_response(bad)
+        assert rejected.is_none()
+    }
+}

@@ -1,0 +1,101 @@
+namespace ui_app
+
+priv fn line_marker(s:Model,mut v:ui.View<Msg>,key:str,slot:Option<u64>,side:poradiff.Side,m:poradiff.ui.Metrics,t:poraui.theme.Theme) {
+    let patch=s.git.repo.patch
+    let .Some(index)=slot else {v.spacer(key,.Fixed(m.gutter),.Fill);return}
+    // A second editor cannot replace an unfinished note. Keep the
+    // existing line number visible without exposing an inert action.
+    let current=s.git.note
+    if current.active && ((current.index==index && current.position.side==side) ||
+        !current.doc.value().trim_view().is_empty()) {
+        v.spacer(key,.Fixed(m.gutter),.Fill)
+        return
+    }
+    let line=patch.doc.lines[index]
+    let number=if side==.Deletions {line.before} else {line.after}
+    if number.is_empty() {v.spacer(key,.Fixed(m.gutter),.Fill);return}
+    let id=v.scope_id().child(key).child("action")
+    let show=v.is_hovered(id) || id==s.keys.focus
+    let icon:Option<poraui.theme.IconName>=if show {.Some(.Plus)} else {.None}
+    action(mut v,key,s.catalog.text("Leave a comment"),number,t,
+        ActionStyle {width:m.gutter,height:m.height,icon,center:true,label:false,inset:0.0,active:show,glyph:13.0},
+        .ReviewNote(.Open {epoch:s.connection.epoch,revision:s.git.repo.revision,version:patch.doc.revision,index,side}))
+}
+
+/// The invisible resting target shares its line number with screen readers.
+/// Hover and keyboard focus reveal the add button without moving the text.
+priv fn note_markers(s:Model,mut v:ui.View<Msg>,layout:poradiff.Layout,row:poradiff.Row,width:f32,m:poradiff.ui.Metrics,t:poraui.theme.Theme) {
+    if s.git.repo.loading || s.git.repo.dirty || s.connection.phase!=.Live {return}
+    let file=s.git.repo.patch.doc
+    let slot=if row.right.is_some() {row.right} else {row.left}
+    let .Some(pos)=slot else {return}
+    let line=file.lines[pos]
+    if line.old_line==0 && line.new_line==0 {return}
+    let metrics=m.for_file(file)
+    v.row("notes",ui.Box {h:.Fixed(m.height),align:.Center}) {mut v=>
+        if layout==.Split {
+            let half=std.f32.max(1.0,width*0.5)
+            v.row("old",ui.Box {w:.Fixed(half),h:.Fill}) {mut v=>
+                line_marker(s,mut v,"comment",row.left,.Deletions,metrics,t)
+            }
+            line_marker(s,mut v,"new",row.right,.Additions,metrics,t)
+        } else if line.kind==.Delete {
+            line_marker(s,mut v,"old",row.left,.Deletions,metrics,t)
+        } else {
+            if !metrics.compact {v.spacer("old",.Fixed(metrics.gutter),.Fill)}
+            line_marker(s,mut v,"new",.Some(pos),.Additions,metrics,t)
+        }
+    }
+}
+
+priv fn note_editor_height(phone:bool)->f32 {if phone {150.0} else {138.0}}
+
+priv fn note_editor(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let editor=s.git.note
+    if !matches_note(editor,s.git.repo) {return}
+    let generation=editor.generation
+    let disabled=s.connection.phase!=.Live || s.git.repo.loading || s.git.repo.dirty || editor.doc.value().trim_view().is_empty()
+    let field=poraui.theme.Theme {default:s.theme.default,..t}
+    let height=note_editor_height(compact(s.surface,v.width()))
+    let border=ui.Style {bg:.Some(poraui.ink(t.border))}
+    v.col_at("annotation",generation,ui.Box {h:.Fixed(height),gap:0.0,
+        style:v.style(ui.Style {bg:.Some(poraui.ink(t.background))})}) {mut v=>
+        v.rect("top-border",ui.Box {w:.Fill,h:.Fixed(1.0),style:v.style(border)})
+        v.col("field",ui.Box {h:.Fixed(96.0),pad:ui.Insets.xy(12.0,8.0)}) {mut v=>
+            secondary_area(mut v,"comment",s.catalog.text("Review comment"),s.catalog.text("Leave a comment"),editor.doc,80.0,field) {move change=>
+                .ReviewNote(.Edit {generation,change:move change})
+            }
+            v.on_key(.Enter,ui.Mods {ctrl:true},.ReviewNote(.Submit(generation)))
+            v.on_key(.Enter,ui.Mods {cmd:true},.ReviewNote(.Submit(generation)))
+            v.on_key(.Escape,ui.Mods {},.ReviewNote(.Cancel(generation)))
+        }
+        v.row("actions",ui.Box {h:.Fill,justify:.End,gap:8.0,pad:ui.Insets {left:12.0,right:12.0,bottom:8.0}}) {mut v=>
+            app_button(s,mut v,"cancel",s.catalog.text("Cancel"),field,
+                poraui.Button {size:.Sm,variant:.Tertiary},.ReviewNote(.Cancel(generation)))
+            app_button(s,mut v,"submit",s.catalog.text("Comment"),field,
+                poraui.Button {size:.Sm,variant:.Primary,disabled},.ReviewNote(.Submit(generation)))
+        }
+        v.rect("bottom-border",ui.Box {w:.Fill,h:.Fixed(1.0),style:v.style(border)})
+    }
+}
+
+pub fn review_chips(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let files=s.composer.current.files
+    let generation=s.composer.generation
+    for i in 0..files.notes.len() {
+        let item=files.notes[i]
+        v.row_at("comment",i,ui.Box {h:.Fixed(32.0),gap:6.0,align:.Center,pad:ui.Insets.xy(8.0,2.0),
+            style:v.style(ui.Style {bg:.Some(poraui.ink(t.surface)),radius:8.0})}) {mut v=>
+            draw_icon(mut v,"note",.MessageSquare,14.0,t.muted,"")
+            poraui.text(mut v,"target",item.label,t,poraui.Text {size:12.0,face:ui.FACE_MEDIUM})
+            v.text_box("body",item.note.body,.Fill,.Fixed(18.0),v.style(ui.Style {
+                color:.Some(poraui.ink(t.muted)),font:ui.Font {size_pt:12.0},text_trim:.Cap
+            }))
+            if !s.connection.sending && !s.media.transfer.busy() {
+                action(mut v,"remove",s.catalog.text("Remove comment"),item.title,t,
+                    ActionStyle {width:28.0,height:28.0,icon:.Some(.X),glyph:14.0,inset:0.0,label:false,center:true},
+                    .ReviewNote(.Remove {generation,revision:files.revision,index:i}))
+            }
+        }
+    }
+}

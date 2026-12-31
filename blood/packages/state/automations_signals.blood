@@ -1,0 +1,61 @@
+namespace state
+
+/// The snapshot, history and open run are independent subscriptions.
+/// One burst costs one read. A signal while that read is running queues
+/// a single follow-up after the request settles, with no idle timer.
+@derive(Copy)
+priv struct ScheduleSignal {
+    priv due:u64=0
+    priv trailing:bool=false
+}
+
+fn reset_schedule_signals(mut a:Automations) {
+    a.inbox_signal=ScheduleSignal {}
+    a.history_signal=ScheduleSignal {}
+    a.detail_signal=ScheduleSignal {}
+}
+
+priv fn signal(mut edge:ScheduleSignal,now:u64,busy:bool) {
+    if edge.due!=0 {return}
+    if busy {edge.trailing=true}
+    else {edge.due=now.saturating_add(100)}
+}
+
+fn schedule_change(mut a:Automations,id:str,now:u64) {
+    signal(mut a.inbox_signal,now,a.snapshot_ticket!=0 || a.inbox_ticket!=0)
+    if !a.selected.is_empty() && (id.is_empty() || id==a.selected) {
+        signal(mut a.history_signal,now,a.history_ticket!=0)
+    }
+    if !a.opened_run.is_empty() && (id.is_empty() || id==a.detail_schedule) {
+        signal(mut a.detail_signal,now,a.detail_ticket!=0)
+    }
+}
+
+priv fn ready(mut edge:ScheduleSignal,now:u64,busy:bool) -> bool {
+    if busy {
+        if edge.due!=0 {edge.due=0;edge.trailing=true}
+        return false
+    }
+    if edge.trailing {
+        edge.trailing=false
+        edge.due=now.saturating_add(100)
+    }
+    if edge.due==0 || edge.due>now {return false}
+    edge.due=0
+    true
+}
+
+fn refresh_due_schedules(mut a:Automations,mut s:Connection) {
+    let now=s.clock()
+    if ready(mut a.inbox_signal,now,a.snapshot_ticket!=0 || a.inbox_ticket!=0) {a.refresh_snapshot(mut s)}
+    if ready(mut a.history_signal,now,a.history_ticket!=0) {issue_history(mut a,mut s)}
+    if ready(mut a.detail_signal,now,a.detail_ticket!=0) {issue_detail(mut a,mut s)}
+}
+
+pub fn Automations.deadline(a:Automations) -> u64 {
+    if !a.open {return 0}
+    let next=a.inbox_signal.due
+    if next==0 || (a.history_signal.due!=0 && a.history_signal.due<next) {next=a.history_signal.due}
+    if next==0 || (a.detail_signal.due!=0 && a.detail_signal.due<next) {next=a.detail_signal.due}
+    next
+}

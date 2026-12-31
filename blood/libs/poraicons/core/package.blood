@@ -1,0 +1,7 @@
+Package {
+    name: "poraicons"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi { symbols: ["poraicons_abi_version","poraicons_resolve","poraicons_raster"] }
+    deps: [Dep { name: "image", source: .Blood }]
+}

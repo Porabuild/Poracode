@@ -1,0 +1,81 @@
+namespace state
+
+/// Only finalized controls from pkg/vt's CSI parser reach these two
+/// compatibility operations. OSC/DCS payload bytes are always opaque.
+struct TerminalControls {
+    titles:Vec<str>=[]
+    icons:Vec<str>=[]
+}
+
+// UPSTREAM(blood/vt-decxcpr): hand the private cursor reply to the same bounded event sink and replay gate as ordinary CPR.
+priv fn terminal_private_position(mut grid:vt.Terminal) {
+    let pos=grid.cursor()
+    let response=std.bytes.Bytes.new()
+    response.push_str("\x1b[?")
+    response.push_u64(pos.row+1)
+    response.push_byte(59)
+    response.push_u64(pos.col+1)
+    response.push_byte(82)
+    grid.sink.push_event(.Reply(move response))
+}
+
+priv fn save_title(mut stack:Vec<str>, value:str) {
+    if stack.len()>=10 {let _=stack.try_remove(0)}
+    stack.push(value.clone())
+}
+
+// UPSTREAM(blood/vt-window-titles): keep the bounded title and icon stacks across input fragments until reset.
+priv fn TerminalControls.title_request(mut t:TerminalControls,mut grid:vt.Terminal,op:u64,which:u64) {
+    if which>2 {return}
+    if op==22 {
+        if which!=1 {save_title(mut t.titles,grid.sink.title_str)}
+        if which!=2 {save_title(mut t.icons,grid.sink.icon_str)}
+    } else if op==23 {
+        if which!=1 && t.titles.try_pop() is .Some(title) {
+            grid.sink.title_str=title.clone()
+            grid.sink.push_event(.Title(move title))
+        }
+        if which!=2 && t.icons.try_pop() is .Some(icon) {
+            grid.sink.icon_str=icon.clone()
+            grid.sink.push_event(.IconTitle(move icon))
+        }
+    }
+}
+
+fn TerminalControls.before(mut t:TerminalControls,mut grid:vt.Terminal,byte:u8) {
+    if grid.parser.state==.Escape && byte==99 {
+        t.titles.clear()
+        t.icons.clear()
+        return
+    }
+    if grid.parser.state!=.CsiParam || (byte!=110 && byte!=116) {return}
+    if grid.parser.csi.inter_len!=0 || grid.parser.csi.overflow || grid.parser.csi.sub_mask!=0 {return}
+    let op=grid.parser.csi.primary_val(0,0)
+    if grid.parser.csi.private_prefix==63 && byte==110 && op==6 {
+        terminal_private_position(mut grid)
+    } else if grid.parser.csi.private_prefix==0 && byte==116 && (op==22 || op==23) {
+        let which=grid.parser.csi.primary_val(1,0)
+        t.title_request(mut grid,op,which)
+    }
+}
+
+/// Replay can arrive split across any escape. Advance the library directly
+/// over the bulk runs, examining only candidate final bytes, never decoding
+/// an escape sequence a second time.
+fn TerminalControls.write(mut t:TerminalControls,mut grid:vt.Terminal,data:str) {
+    let at=0u64
+    while at<data.len() {
+        if grid.parser.state==.Ground {
+            let escape=data.find_from("\x1b",at) ?? data.len()
+            let end=if escape<data.len() {escape+1} else {escape}
+            grid.feed_str(data[at..end])
+            at=end
+        } else {
+            let c=data.byte(at)
+            t.before(mut grid,c)
+            let end=if c<128 {at+1} else {at+std.text.decode_char(data,at).len}
+            grid.feed_str(data[at..end])
+            at=end
+        }
+    }
+}

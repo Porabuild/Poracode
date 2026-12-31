@@ -1,0 +1,837 @@
+namespace ui_app
+
+priv fn mht_project(id: str, name: str, remote: str) -> state.Project {
+    let raw = if remote.is_empty() {
+        "{\"id\":\"$id\",\"name\":\"$name\"}"
+    } else {
+        "{\"id\":\"$id\",\"name\":\"$name\",\"remoteServerId\":\"$remote\"}"
+    }
+    let location = if remote.is_empty() {
+        "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+    } else {
+        "{\"kind\":\"posix\",\"path\":\"/repo\",\"remoteServerId\":\"$remote\"}"
+    }
+    state.Project { id: id.clone(), name: name.clone(), path: "/repo", location: move location, raw: move raw }
+}
+
+priv fn mht_thread(id: str, project: str, updated: str) -> state.Thread {
+    state.Thread {
+        id: id.clone(), project: project.clone(), title: "Thread $id", provider: "custom",
+        presentation: "gui", status: "inactive", attention: "none", updated: updated.clone(),
+        raw: "{\"id\":\"$id\",\"projectId\":\"$project\",\"title\":\"Thread $id\",\"createdAt\":\"$updated\",\"updatedAt\":\"$updated\",\"status\":\"inactive\"}",
+    }
+}
+
+priv fn mht_take_start(mut c: state.Connection) -> Option<protocol.Request> {
+    for _i in 0..24u64 {
+        let .Some(request) = c.take() else { return .None }
+        if request.operation == "thread-command" || request.operation == "thread-runtime-command" ||
+            request.operation == "thread-start-existing" || request.operation == "thread-runtime-start" {
+            return .Some(request)
+        }
+        if request.method == "SEND" || request.method == "WS" { continue }
+        if request.operation == "procedure-call" {
+            let _ = c.accept(request, 200, "{\"result\":{\"status\":null,\"branches\":null,\"worktrees\":null,\"ghAvailable\":null}}", "")
+            continue
+        }
+        let _ = c.accept(request, 400, "{}", "")
+    }
+    .None
+}
+
+priv fn mht_model(projects: Vec<state.Project>, threads: Vec<state.Thread>) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = ready_model(.Browser)?
+    m.connection.workspace.projects = projects.clone()
+    m.connection.workspace.threads = threads.clone()
+    m.connection.workspace.updated = "2026-08-10T10:00:00.000Z"
+    m.connection.workspace.index_threads()
+    m.connection.revision += 1
+    let first = ""
+    for project in m.connection.workspace.projects {
+        if project.id != "__lightcode_home__" && first.is_empty() { first = project.id.clone() }
+    }
+    m.selected_project = move first
+    m.refresh_mobile()
+    move m
+}
+
+priv fn mht_prompt(h: poraui.scene.Harness<Model, Msg>, sheet: bool) -> str {
+    if sheet {
+        "surface/workspace/body/stage/sheet/compose/card/entry/#${h.model.composer.generation}/prompt"
+    } else {
+        "surface/workspace/body/stage/compose/card/entry/#${h.model.composer.generation}/prompt"
+    }
+}
+
+
+
+test "compact home harness lists active threads flat and opens one through its control" {
+    let project = mht_project("local-1", "Poracode", "")
+    let a = mht_thread("a", "local-1", "2026-08-01T10:00:00.000Z")
+    let b = mht_thread("b", "local-1", "2026-08-02T10:00:00.000Z")
+    b.done = true
+    let w1 = mht_thread("w1", "local-1", "2026-08-03T10:00:00.000Z")
+    w1.worktree = "/wt"
+    let w2 = mht_thread("w2", "local-1", "2026-08-04T10:00:00.000Z")
+    w2.worktree = "/wt"
+    let model = provide { std.sys.Host } { mht_model([project], [a, b, w1, w2])? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    let base = "surface/workspace/body/threads/thread"
+    let first = "$base/#0/open"
+    assert h.find(first).is_some()
+    assert h.find("$base/#1/open").is_some()
+    assert h.find("$base/#2/open").is_some()
+    assert h.find("$base/#3/open").is_none()
+    assert h.speak(first).contains("Thread w2")
+    // The title button owns the row semantics. The project is its
+    // accessible value and also a separately painted decorative caption.
+    assert twu_value(h,first)=="Poracode"
+    assert file_row_text(h.scene.slab.v.decl,"$base/#0/item/info/project/caption/label")=="Poracode"
+    assert h.click(first)
+    h.redraw()
+    assert h.model.page == .Conversation && h.model.connection.timeline.thread == "w2"
+}
+
+test "compact home harness keeps starred rows first with a gap and honors created and manual sort" {
+    let project = mht_project("local-1", "Poracode", "")
+    let old = mht_thread("old", "local-1", "2026-08-01T10:00:00.000Z")
+    old.raw = r#"{"id":"old","projectId":"local-1","title":"Thread old","createdAt":"2026-08-09T10:00:00.000Z","updatedAt":"2026-08-01T10:00:00.000Z","status":"inactive"}"#
+    let fresh = mht_thread("new", "local-1", "2026-08-08T10:00:00.000Z")
+    fresh.raw = r#"{"id":"new","projectId":"local-1","title":"Thread new","createdAt":"2026-08-02T10:00:00.000Z","updatedAt":"2026-08-08T10:00:00.000Z","status":"inactive"}"#
+    let pin = mht_thread("pin", "local-1", "2026-07-01T10:00:00.000Z")
+    pin.starred = true
+    let model = provide { std.sys.Host } { mht_model([project], [old, fresh, pin])? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    let base = "surface/workspace/body/threads/thread"
+    assert h.speak("$base/#0/open").contains("Thread pin")
+    assert h.speak("$base/#1/open").contains("Thread new")
+    assert h.speak("$base/#2/open").contains("Thread old")
+    let .Some(first) = h.find("$base/#0/open") else { assert false; return }
+    let .Some(gap) = h.find("surface/workspace/body/threads/gap") else { assert false; return }
+    let .Some(second) = h.find("$base/#1/open") else { assert false; return }
+    assert first.y < gap.y && gap.y < second.y
+
+    h.model.mobile_sort = .Created
+    h.model.refresh_mobile()
+    h.redraw()
+    assert h.speak("$base/#1/open").contains("Thread old")
+    assert h.speak("$base/#2/open").contains("Thread new")
+    h.model.mobile_sort = .Manual
+    h.model.refresh_mobile()
+    h.redraw()
+    assert h.speak("$base/#1/open").contains("Thread old")
+}
+
+test "compact home harness explains empty lists and shows Done rows from the filter sheet" {
+    let project = mht_project("local-1", "Poracode", "")
+    let done = mht_thread("d", "local-1", "2026-08-03T10:00:00.000Z")
+    done.done = true
+    let model = provide { std.sys.Host } { mht_model([project], [done])? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.speak("surface/workspace/body/threads/empty/title").contains("No active threads")
+    assert h.speak("surface/workspace/body/threads/empty/detail").contains("Select Done in the filter to see finished threads.")
+    assert h.click("surface/workspace/body/heading/filter/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    let done_action = "surface/context-menu/place/panel/items/done/action"
+    assert h.find(done_action).is_some()
+    assert h.click(done_action)
+    h.redraw()
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert !h.model.context_menu_open()
+    assert h.model.mobile_home.show_done
+    assert h.speak("surface/workspace/body/threads/thread/#0/open").contains("Thread d")
+}
+
+test "compact home harness applies the project filter to active and done views" {
+    let first = mht_project("local-1", "Poracode", "")
+    let second = mht_project("local-2", "Side Project", "")
+    let a = mht_thread("a", "local-1", "2026-08-01T10:00:00.000Z")
+    let b = mht_thread("b", "local-2", "2026-08-02T10:00:00.000Z")
+    let d = mht_thread("d", "local-2", "2026-08-03T10:00:00.000Z")
+    d.done = true
+    let model = provide { std.sys.Host } { mht_model([first, second], [a, b, d])? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.click("surface/workspace/body/heading/filter/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    let .Some(first_row) = h.model.context_menu.entries.find_index({ entry => entry.project == "local-1" }) else { assert false; return }
+    let kept = h.model.context_menu.entries[first_row].id.clone()
+    // Every project starts out chosen, so a press takes one away and the sheet stays.
+    assert h.click("surface/context-menu/place/panel/items/$kept/action")
+    h.redraw()
+    assert h.model.context_menu_open() && h.model.mobile_ui.flat_filter == .Some(["local-2"])
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.model.refresh_mobile()
+    h.redraw()
+    assert h.model.mobile_home.rows.len() == 1
+    assert h.speak("surface/workspace/body/threads/thread/#0/open").contains("Thread b")
+
+    assert h.click("surface/workspace/body/heading/filter/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/context-menu/place/panel/items/done/action")
+    h.redraw()
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert h.model.mobile_home.rows.len() == 1
+    assert h.speak("surface/workspace/body/threads/thread/#0/open").contains("Thread d")
+}
+
+test "compact home harness explains filtered and done empty views" {
+    let first = mht_project("local-1", "Poracode", "")
+    let second = mht_project("local-2", "Side Project", "")
+    let model = provide { std.sys.Host } { mht_model([first, second], [])? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.speak("surface/workspace/body/threads/empty/title").contains("No conversations yet")
+    assert h.speak("surface/workspace/body/threads/empty/detail").contains("Conversations from all paired desktops will appear here.")
+
+    let _ = state.mobile_home_set_project(mut h.model.mobile_ui, "local-2")
+    h.model.refresh_mobile()
+    h.redraw()
+    assert h.speak("surface/workspace/body/threads/empty/title").contains("No matching threads")
+    assert h.speak("surface/workspace/body/threads/empty/detail").contains("Adjust your project filter.")
+
+    let _ = state.mobile_home_set_done(mut h.model.mobile_ui, true)
+    h.model.refresh_mobile()
+    h.redraw()
+    assert h.speak("surface/workspace/body/threads/empty/title").contains("No done threads")
+    assert h.speak("surface/workspace/body/threads/empty/detail").contains("Adjust your project filter.")
+
+    let _ = state.mobile_home_set_project(mut h.model.mobile_ui, "")
+    h.model.refresh_mobile()
+    h.redraw()
+    assert h.speak("surface/workspace/body/threads/empty/title").contains("No done threads")
+    assert h.find("surface/workspace/body/threads/empty/detail").is_none()
+}
+
+test "compact home harness pages long active lists behind See more" {
+    let project = mht_project("local-1", "Poracode", "")
+    let threads: Vec<state.Thread> = []
+    for i in 0..25u64 {
+        let minute = if i < 10 { "0$i" } else { "$i" }
+        threads.push(mht_thread("t$i", "local-1", "2026-08-01T10:$minute:00.000Z"))
+    }
+    let model = provide { std.sys.Host } { mht_model([project], threads)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.find("surface/workspace/body/threads/thread/#19/open").is_some()
+    assert h.find("surface/workspace/body/threads/thread/#20/open").is_none()
+    h.input(.Wheel { x: 195.0, y: 400.0, dy: 20000.0 })
+    h.redraw()
+    assert h.click("surface/workspace/body/threads/more/action")
+    h.redraw()
+    assert h.find("surface/workspace/body/threads/thread/#24/open").is_some()
+    assert h.find("surface/workspace/body/threads/more/action").is_none()
+}
+
+test "compact home harness pages Done separately and keeps starred rows past the limit" {
+    let project = mht_project("local-1", "Poracode", "")
+    let threads: Vec<state.Thread> = []
+    for i in 0..25u64 {
+        let minute = if i < 10 { "0$i" } else { "$i" }
+        let row = mht_thread("d$i", "local-1", "2026-08-01T10:$minute:00.000Z")
+        row.done = true
+        threads.push(move row)
+    }
+    let star = mht_thread("old-star", "local-1", "2026-01-01T10:00:00.000Z")
+    star.done = true
+    star.starred = true
+    threads.push(star)
+    let model = provide { std.sys.Host } { mht_model([project], threads)? }
+    model.mobile_ui.flat_list_show_done = true
+    model.refresh_mobile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.model.mobile_home.rows.len() == 20
+    let present = false
+    for row in h.model.mobile_home.rows { if row.thread_id == "old-star" { present = true } }
+    assert present
+    assert h.find("surface/workspace/body/threads/thread/#19/open").is_some()
+    assert h.find("surface/workspace/body/threads/thread/#20/open").is_none()
+    h.input(.Wheel { x: 195.0, y: 400.0, dy: 20000.0 })
+    h.redraw()
+    assert h.click("surface/workspace/body/threads/more/action")
+    h.redraw()
+    assert h.model.mobile_home.rows.len() == 26
+    assert h.find("surface/workspace/body/threads/thread/#25/open").is_some()
+    assert !h.model.mobile_ui.thread_list_limits.contains(state.SIDEBAR_ROWS_FLAT_ID)
+}
+
+test "compact home harness keeps cached remote threads and targets a reachable project" {
+    let local = mht_project("local-1", "Poracode", "")
+    let remote = mht_project("remote-1", "Mac Poracode", "desktop-1")
+    let p1 = mht_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let r1 = mht_thread("r1", "remote-1", "2026-08-03T10:00:00.000Z")
+    let model = provide { std.sys.Host } { mht_model([local, remote], [p1, r1])? }
+    model.connection.phase = .Refused
+    model.refresh_mobile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.model.mobile_home.compose_project == "local-1"
+    assert h.speak("surface/workspace/body/threads/thread/#0/open").contains("Thread r1")
+    assert twu_value(h,"surface/workspace/body/threads/thread/#0/open")=="Mac Poracode"
+    assert file_row_text(h.scene.slab.v.decl,"surface/workspace/body/threads/thread/#0/item/info/project/caption/label")=="Mac Poracode"
+    assert h.speak("surface/workspace/body/threads/thread/#1/open").contains("Thread p1")
+    assert h.click("surface/workspace/body/dock/compose/new/action")
+    h.redraw()
+    assert h.model.page == .Draft && h.model.selected_project == "local-1"
+}
+
+test "compact More sheet opens the pinned Profile page once without a paired desktop" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    model.connection.host_id = ""
+    model.connection.label = ""
+    assert model.prefs.accept_local(r#"{"sidebarShortcutOrder":["settings:profile"],"sidebarHiddenShortcuts":[]}"#)
+    model.device_values()
+    model.refresh_mobile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/more/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    let panel = "surface/navigate/place/panel"
+    assert h.find("$panel/more/more-fixed/profile/action").is_none()
+    let key = 0u64
+    for entry in h.model.links.all {
+        if entry.shown && entry.id == "settings:profile" { key = entry.key }
+    }
+    let link = "$panel/more/links/link/#$key/visit/action"
+    assert h.find(link).is_some() && h.speak(link).contains("Profile")
+    assert h.click(link)
+    h.redraw()
+    assert h.model.page == .Settings && h.model.directory.active == "profile" && h.model.directory.detail
+    assert h.find("surface/settings/detail").is_some()
+}
+
+test "compact More sheet is a bottom sheet with Notes and Settings" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/more/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    let panel = "surface/navigate/place/panel"
+    let .Some(box) = h.find(panel) else { assert false; return }
+    assert box.y > 80.0 && box.h <= 701.0 && box.y + box.h <= 844.0
+    assert h.speak("$panel/title/header/caption/text").contains("More")
+    assert h.find("$panel/more/more-fixed/notes/action").is_some()
+    assert h.find("$panel/more/more-tail/settings/action").is_some()
+}
+
+test "compact More sheet opens the mobile Settings list without changing the sidebar preference" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    model.sidebar = false
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/more/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/navigate/place/panel/more/more-tail/settings/action")
+    h.redraw()
+    assert h.model.navigation.menu == .Closed
+    assert h.model.page == .Settings && !h.model.directory.detail
+    assert !h.model.sidebar
+    assert h.find("surface/settings/sidebar/device/option/#0/open/action").is_some()
+}
+
+test "compact More sheet keeps offline paired destinations enabled" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    model.connection.phase = .Refused
+    model.refresh_mobile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert !h.model.mobile_more.remote_tools_disabled
+    assert h.click("surface/workspace/body/dock/more/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    let panel = "surface/navigate/place/panel"
+    let profile = "$panel/more/more-fixed/profile/action"
+    assert h.find(profile).is_some() && ((h.flags(profile) ?? 0u8) & ui.DISABLED) == 0u8
+    let usage = "$panel/more/more-fixed/usage/action"
+    assert h.find(usage).is_some() && ((h.flags(usage) ?? 0u8) & ui.DISABLED) == 0u8
+    let connections = "$panel/more/more-fixed/connections/action"
+    assert h.find(connections).is_some() && ((h.flags(connections) ?? 0u8) & ui.DISABLED) == 0u8
+    let projects = "$panel/more/more-fixed/projects/action"
+    assert h.find(projects).is_some() && ((h.flags(projects) ?? 0u8) & ui.DISABLED) == 0u8
+    let ports = "$panel/more/more-fixed/ports/action"
+    assert h.find(ports).is_some() && ((h.flags(ports) ?? 0u8) & ui.DISABLED) == 0u8
+    let notes = "$panel/more/more-fixed/notes/action"
+    assert h.find(notes).is_some() && ((h.flags(notes) ?? 0u8) & ui.DISABLED) == 0u8
+    let settings = "$panel/more/more-tail/settings/action"
+    assert h.find(settings).is_some() && ((h.flags(settings) ?? 0u8) & ui.DISABLED) == 0u8
+    assert h.click("$panel/more/more-tail/settings/action")
+    h.redraw()
+    assert h.model.navigation.menu == .Closed && h.model.page == .Settings
+}
+
+test "compact More sheet opens restored PWA tools from the sheet" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/more/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/navigate/place/panel/more/more-fixed/ports/action")
+    h.redraw()
+    assert h.model.navigation.menu == .Closed && h.model.ports.open
+    assert h.find("surface/workspace/body/mobile-page").is_none()
+}
+
+test "compact More sheet keeps the shared order and opens Projects full-screen" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    assert model.prefs.accept_local(r#"{"sidebarShortcutOrder":["schedules","githubActions","pullRequests"],"sidebarHiddenShortcuts":["githubActions"]}"#)
+    model.device_values()
+    model.refresh_mobile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/more/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    let panel = "surface/navigate/place/panel"
+    let .Some(profile) = h.find("$panel/more/more-fixed/profile/action") else { assert false; return }
+    let .Some(usage) = h.find("$panel/more/more-fixed/usage/action") else { assert false; return }
+    let .Some(connections) = h.find("$panel/more/more-fixed/connections/action") else { assert false; return }
+    let .Some(projects) = h.find("$panel/more/more-fixed/projects/action") else { assert false; return }
+    let .Some(browser) = h.find("$panel/more/more-fixed/browser/action") else { assert false; return }
+    assert profile.y < usage.y && usage.y < connections.y && connections.y < projects.y && projects.y < browser.y
+    assert h.click("$panel/more/more-fixed/projects/action")
+    h.redraw()
+    assert h.model.navigation.menu == .Closed
+    assert h.model.mobile_pages.page == .Projects
+    let .Some(page) = h.find("surface/workspace/body/mobile-page") else { assert false; return }
+    assert page.w >= 380.0 && page.h > 700.0
+    assert h.speak("surface/workspace/body/mobile-page/header/title").contains("Projects")
+    assert h.click("surface/workspace/body/mobile-page/header/back/action")
+    h.redraw()
+    assert h.model.mobile_pages.page == .None
+    assert h.find("surface/workspace/body/mobile-page").is_none()
+}
+
+test "compact quick compose expands around the canonical draft and launches through current actions" {
+    let p1 = mht_project("project-fixture-001", "One", "")
+    let p2 = mht_project("p2", "Two", "")
+    let model = provide { std.sys.Host } { mht_model([p1, p2], [])? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.find("surface/workspace/body/dock/compose/new/action").is_some()
+    assert h.model.mobile_home.compose_project == "project-fixture-001"
+    assert h.click("surface/workspace/body/dock/compose/new/action")
+    h.redraw()
+    assert h.model.page == .Draft && h.model.selected_project == "project-fixture-001"
+    let compose = "surface/workspace/body/stage/sheet/compose"
+    assert h.find(compose).is_some()
+    assert h.model.composer.current.doc.value().is_empty()
+    assert h.click("$compose/target/project/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/picker/place/panel/choices/#1/pick/action")
+    h.redraw()
+    assert h.model.selected_project == "p2" && h.model.composer.current.key == "draft:p2"
+    let prompt = mht_prompt(h, true)
+    h.input(.Focus(poraui.scene.id(prompt)))
+    h.input(.Commit { text: "Ship it" })
+    h.redraw()
+    assert h.click("$compose/card/tools/send/action")
+    h.redraw()
+    assert h.model.connection.sending
+    let .Some(command) = mht_take_start(mut h.model.connection) else { assert false; return }
+    assert command.operation.starts_with("thread-")
+    assert std.json.Cursor.new(command.body).field("prompt")?.as_str()? == "Ship it"
+    assert h.model.connection.accept(command, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.connection.send_failed
+    assert h.model.page == .Conversation && h.model.composer.current.doc.value().is_empty()
+}
+
+test "compact quick compose starts a fresh editor after a successful launch in the same project" {
+    let p1 = mht_project("project-fixture-001", "One", "")
+    let model = provide { std.sys.Host } { mht_model([p1], [])? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/compose/new/action")
+    h.redraw()
+    let compose = "surface/workspace/body/stage/sheet/compose"
+    let first = mht_prompt(h, true)
+    h.input(.Focus(poraui.scene.id(first)))
+    h.input(.Commit { text: "First prompt" })
+    h.redraw()
+    assert h.click("$compose/card/tools/send/action")
+    h.redraw()
+    let .Some(command) = mht_take_start(mut h.model.connection) else { assert false; return }
+    assert h.model.connection.accept(command, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.page == .Conversation && h.model.composer.current.doc.value().is_empty()
+    let generation = h.model.composer.generation
+    assert h.click("surface/workspace/body/top/menu/action")
+    h.redraw()
+    assert h.model.page == .Home
+    assert h.click("surface/workspace/body/dock/compose/new/action")
+    h.redraw()
+    assert h.model.page == .Draft && h.model.composer.current.doc.value().is_empty()
+    assert h.model.composer.generation > generation
+    let second = mht_prompt(h, true)
+    h.input(.Focus(poraui.scene.id(second)))
+    h.input(.Commit { text: "Second prompt" })
+    h.redraw()
+    assert h.click("$compose/card/tools/send/action")
+    h.redraw()
+    let .Some(next) = mht_take_start(mut h.model.connection) else { assert false; return }
+    assert std.json.Cursor.new(next.body).field("prompt")?.as_str()? == "Second prompt"
+}
+
+test "compact quick compose retains the editor and prompt when launch fails" {
+    let p1 = mht_project("project-fixture-001", "One", "")
+    let model = provide { std.sys.Host } { mht_model([p1], [])? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/compose/new/action")
+    h.redraw()
+    let compose = "surface/workspace/body/stage/sheet/compose"
+    let prompt = mht_prompt(h, true)
+    h.input(.Focus(poraui.scene.id(prompt)))
+    h.input(.Commit { text: "Retry this prompt" })
+    h.redraw()
+    let generation = h.model.composer.generation
+    assert h.click("$compose/card/tools/send/action")
+    h.redraw()
+    let .Some(command) = mht_take_start(mut h.model.connection) else { assert false; return }
+    assert h.model.connection.accept(command, 403, "{}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.page == .Draft && h.model.composer.current.invalid
+    assert h.model.composer.current.doc.value() == "Retry this prompt"
+    assert h.model.composer.generation == generation
+    assert h.find(prompt).is_some() && h.model.can_submit()
+}
+
+test "compact quick compose keeps another project's editor when an earlier launch finishes" {
+    let p1 = mht_project("project-fixture-001", "One", "")
+    let p2 = mht_project("p2", "Two", "")
+    let model = provide { std.sys.Host } { mht_model([p1, p2], [])? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/compose/new/action")
+    h.redraw()
+    let compose = "surface/workspace/body/stage/sheet/compose"
+    let first = mht_prompt(h, true)
+    h.input(.Focus(poraui.scene.id(first)))
+    h.input(.Commit { text: "First project" })
+    h.redraw()
+    assert h.click("$compose/card/tools/send/action")
+    h.redraw()
+    let .Some(command) = mht_take_start(mut h.model.connection) else { assert false; return }
+    assert h.click("$compose/target/project/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/picker/place/panel/choices/#1/pick/action")
+    h.redraw()
+    assert h.model.selected_project == "p2"
+    let second = mht_prompt(h, true)
+    h.input(.Focus(poraui.scene.id(second)))
+    h.input(.Commit { text: "Keep this unsent" })
+    h.redraw()
+    assert h.model.connection.accept(command, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.page == .Draft && h.model.selected_project == "p2"
+    assert h.model.composer.current.doc.value() == "Keep this unsent"
+    assert h.find(second).is_some()
+}
+
+test "compact quick compose keeps a newer draft when returning to the launching project" {
+    let p1 = mht_project("project-fixture-001", "One", "")
+    let p2 = mht_project("p2", "Two", "")
+    let model = provide { std.sys.Host } { mht_model([p1, p2], [])? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/compose/new/action")
+    h.redraw()
+    let compose = "surface/workspace/body/stage/sheet/compose"
+    let first = mht_prompt(h, true)
+    h.input(.Focus(poraui.scene.id(first)))
+    h.input(.Commit { text: "Submitted prompt" })
+    h.redraw()
+    assert h.click("$compose/card/tools/send/action")
+    h.redraw()
+    let .Some(command) = mht_take_start(mut h.model.connection) else { assert false; return }
+    assert h.click("$compose/target/project/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/picker/place/panel/choices/#1/pick/action")
+    h.redraw()
+    assert h.click("$compose/target/project/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/picker/place/panel/choices/#0/pick/action")
+    h.redraw()
+    assert h.model.selected_project == "project-fixture-001"
+    let newer = mht_prompt(h, true)
+    assert newer!=first && h.model.composer.current.doc.value()=="Submitted prompt"
+    h.input(.Focus(poraui.scene.id(newer)))
+    // fireEvent.change replaces the DOM value. Replace the whole restored
+    // draft with one IME edit and prove the earlier receipt cannot clear it.
+    h.input(.Key {key:.Char(97),mods:ui.Mods {cmd:true}})
+    h.input(.Commit { text: "New unsent prompt" })
+    h.redraw()
+    assert h.model.composer.current.doc.value() == "New unsent prompt"
+    assert h.model.connection.accept(command, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.page == .Draft && h.model.selected_project == "project-fixture-001"
+    assert h.model.composer.current.doc.value() == "New unsent prompt"
+    assert h.find(newer).is_some()
+}
+
+test "compact quick compose preserves an unsent editor when the dock is collapsed and reopened" {
+    let p1 = mht_project("project-fixture-001", "One", "")
+    let model = provide { std.sys.Host } { mht_model([p1], [])? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/compose/new/action")
+    h.redraw()
+    let prompt = mht_prompt(h, true)
+    h.input(.Focus(poraui.scene.id(prompt)))
+    h.input(.Commit { text: "Unsent prompt" })
+    h.redraw()
+    assert h.find("surface/collapse").is_some()
+    assert h.speak("surface/collapse").contains("Collapse composer")
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert h.model.page == .Home
+    assert h.model.composer.current.doc.value() == "Unsent prompt"
+    assert h.click("surface/workspace/body/dock/compose/new/action")
+    h.redraw()
+    assert h.find(prompt).is_some()
+    assert h.model.composer.current.doc.value() == "Unsent prompt"
+}
+
+test "compact home draft shows staged attachments immediately and removes them" {
+    let p1 = mht_project("project-fixture-001", "One", "")
+    let model = provide { std.sys.Host } { mht_model([p1], [])? }
+    model.media.available = true
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/compose/new/action")
+    h.redraw()
+    let add = "surface/workspace/body/stage/sheet/compose/card/tools/add-file/add/action"
+    assert h.find(add).is_some()
+    assert h.click(add)
+    h.redraw()
+    assert h.model.media.menu
+    h.model.media_action(.File)
+    let grant = h.model.request_files(true)
+    assert grant != 0
+    assert h.model.attach(grant, state.LocalFile { handle: 42u32, name: "draft.png", size: 9u64, mime: "image/png" })
+    h.redraw()
+    let row = "surface/workspace/body/stage/sheet/compose/attachments/chosen/file/#42"
+    assert h.find(row).is_some()
+    assert h.speak("$row/name").contains("draft.png")
+    assert h.click("$row/remove/action")
+    h.redraw()
+    assert h.find(row).is_none()
+    assert h.model.composer.current.files.files.is_empty()
+}
+
+test "compact home dock exposes the microphone only when voice input is enabled" {
+    let p1 = mht_project("project-fixture-001", "One", "")
+    let model = provide { std.sys.Host } { mht_model([p1], [])? }
+    model.voice.enabled = false
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.find("surface/workspace/body/dock/compose/voice/action").is_none()
+    h.model.voice.enabled = true
+    h.redraw()
+    let voice = "surface/workspace/body/dock/compose/voice/action"
+    assert h.find(voice).is_some()
+    assert h.speak(voice).contains("voice")
+    assert h.find("surface/workspace/body/dock/search/action").is_some()
+    assert h.find("surface/workspace/body/heading/filter/action").is_some()
+}
+
+struct NewThreadTestApp {
+    pub model: Model
+    pub presses: u64 = 0
+    pub open_panel: u64 = 0
+    pub inline: bool = false
+}
+
+impl ui.App<Msg> for NewThreadTestApp {
+    fn draw(s: NewThreadTestApp, mut v: ui.View<Msg>) {
+        v.stack("surface", ui.Box { h: .Fill }) { mut v =>
+            v.col("test", ui.Box { h: .Fill }) { mut v =>
+                new_thread_button(s.model, mut v, s.inline, s.model.catalog.text("Plan, ask, build…"))
+            }
+            if s.model.mobile_new_thread_menu { new_thread_menu(s.model, mut v) }
+        }
+    }
+    fn on(mut s: NewThreadTestApp, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .NewThread => { s.presses += 1; s.model.draft("p1") }
+            .Mobile(event) => match event {
+                .NewThreadOpenPanel { project_id } => {
+                    s.open_panel += 1
+                    s.model.mobile_new_thread_menu = false
+                    s.model.draft(project_id)
+                    s.model.composer.expanded = true
+                }
+                .NewThreadChoose { project_id } => {
+                    s.model.mobile_new_thread_menu = false
+                    s.model.selected_project = project_id.clone()
+                    s.model.draft(project_id)
+                }
+                .NewThreadMenu { open } => s.model.mobile_new_thread_menu = open
+                .NewThreadDrag { menu, project_id } => {
+                    s.model.mobile_new_thread_drag = state.mobile_new_thread_drag(menu, project_id)
+                    s.model.mobile_new_thread_menu = false
+                }
+                _ => {}
+            }
+            _ => {}
+        }
+        let _ = cmds
+    }
+}
+
+priv fn mht_new_thread_app(inline: bool) -> NewThreadTestApp needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let alpha = mht_project("p1", "Alpha", "")
+    let beta = mht_project("p2", "Beta", "")
+    let model = ready_model(.Browser)?
+    model.connection.workspace.projects = [alpha, beta]
+    model.connection.workspace.threads = []
+    model.connection.workspace.index_threads()
+    model.selected_project = "p1"
+    model.mobile_new_thread_inline = inline
+    model.refresh_mobile()
+    NewThreadTestApp { model: move model, inline: inline }
+}
+
+test "shared New thread button renders a single labelled row by default" {
+    let app = provide { std.sys.Host } { mht_new_thread_app(false)? }
+    let h = poraui.scene.Harness.open<NewThreadTestApp, Msg>(move app, 390.0, 844.0, true)
+    h.redraw()
+    assert h.find("surface/test/new/action").is_some()
+    assert h.find("surface/test/new/icon/action").is_none()
+    assert h.speak("surface/test/new/action").contains("New thread")
+    assert h.model.model.mobile_new_thread.label_count == 1
+}
+
+test "shared New thread button renders labelled and icon controls when inline and creates from either" {
+    let app = provide { std.sys.Host } { mht_new_thread_app(true)? }
+    let h = poraui.scene.Harness.open<NewThreadTestApp, Msg>(move app, 390.0, 844.0, true)
+    h.redraw()
+    let full = "surface/test/new/full/action"
+    let icon = "surface/test/new/icon/action"
+    assert h.find(full).is_some() && h.find(icon).is_some()
+    assert h.speak(full).contains("New thread") && h.speak(icon).contains("New thread")
+    assert h.model.model.mobile_new_thread.label_count == 2
+    assert h.click(full)
+    h.redraw()
+    assert h.click(icon)
+    h.redraw()
+    assert h.model.presses == 2
+    assert h.model.model.page == .Draft
+}
+
+test "shared New thread context menu keeps Open as Panel and flat project items" {
+    let app = provide { std.sys.Host } { mht_new_thread_app(true)? }
+    let h = poraui.scene.Harness.open<NewThreadTestApp, Msg>(move app, 390.0, 844.0, true)
+    h.model.model.mobile_new_thread_menu = true
+    h.redraw()
+    let _ = h.settle(200)
+    h.redraw()
+    let list = "surface/new-thread-menu/place/panel/list"
+    assert h.find("$list/#0/pick/action").is_some() && h.speak("$list/#0/pick/action").contains("Alpha")
+    assert h.find("$list/#1/pick/action").is_some() && h.speak("$list/#1/pick/action").contains("Beta")
+    assert h.find("$list/heading").is_none()
+    assert h.model.model.mobile_new_thread.show_select_project_heading == false
+    assert h.click("$list/#1/pick/action")
+    h.redraw()
+    assert h.model.model.selected_project == "p2"
+    assert h.model.model.mobile_new_thread_menu == false
+
+    h.model.model.mobile_new_thread_menu = true
+    h.redraw()
+    let _ = h.settle(200)
+    h.redraw()
+    assert h.click("$list/open-panel/action")
+    h.redraw()
+    assert h.model.open_panel == 1 && h.model.model.composer.expanded
+    assert h.model.model.page == .Draft
+    let drag = state.mobile_new_thread_drag(true, "p2")
+    assert drag.id == "new-thread-menu:p2" && drag.project_id == "p2"
+    h.model.model.mobile_action(.NewThreadDrag { menu: true, project_id: "p1" })
+    assert h.model.model.mobile_new_thread_drag.id == "new-thread-menu:p1"
+    assert h.model.model.mobile_new_thread_drag.kind == "new-thread"
+    assert h.model.model.mobile_new_thread_drag.project_id == "p1"
+}
+
+@budget(max_heap_allocs:0)
+priv fn mht_redraw_home(mut h: poraui.scene.Harness<Model, Msg>) { h.redraw() }
+
+test "compact home steady redraw keeps rendering free of heap allocations" {
+    let project = mht_project("local-1", "Poracode", "")
+    let a = mht_thread("a", "local-1", "2026-08-01T10:00:00.000Z")
+    let b = mht_thread("b", "local-1", "2026-08-02T10:00:00.000Z")
+    b.starred = true
+    let model = provide { std.sys.Host } { mht_model([project], [a, b])? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    let before = std.perf.heap_allocs()
+    mht_redraw_home(mut h)
+    assert std.perf.heap_allocs() == before
+}
+
+test "holding a phone row opens its menu and lifting the finger does not open the chat" {
+    let model = provide { std.sys.Host } { mht_model([mht_project("local-1", "Poracode", "")], [mht_thread("a", "local-1", "2026-08-01T10:00:00.000Z")])? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    let .Some(row) = h.find("surface/workspace/body/threads/thread/#0/open") else { assert false; return }
+    let page = h.model.page
+    h.input(.Down { x: row.x + 40.0, y: row.y + 20.0 })
+    h.redraw()
+    h.model.track_controls(h.scene)
+    let due = h.model.hold_deadline()
+    assert due != 0 && h.model.deadline() <= due
+    h.model.tick_reads(due)
+    h.model.reconcile()
+    assert h.model.context_menu.target == .Thread { id: "a" }
+    h.input(.Up { x: row.x + 40.0, y: row.y + 20.0 })
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.model.page == page && h.model.context_menu_open() && h.model.hold_deadline() == 0
+
+    // A quick press still opens the chat.
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    let _ = h.settle(300)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.click("surface/workspace/body/threads/thread/#0/open")
+    assert h.model.page == .Conversation
+}

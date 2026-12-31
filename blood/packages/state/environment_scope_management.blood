@@ -1,0 +1,153 @@
+/// Environment management actions over a real scoped Connection: reactive
+/// parent buckets, cached CAS revisions, single-flight identical actions,
+/// localized conflict/identity errors, pairing identity fence, generation
+/// bumps and reconnect intents. Host transport and credential exchange remain
+/// platform adapter calls.
+/// Overlap hook: remote_hub_environments owns create/disconnect/upgrade/trust/
+/// adopt-legacy actions and managed-parent routing; compose through
+/// environment_scope_consume/intents rather than duplicating those actions or
+/// a second management store here.
+namespace state
+
+pub struct EnvironmentScopeProjection {
+    pub environment_id: str = ""
+    pub revision: u64 = 0
+    pub label: str = ""
+    pub target: str = ""
+    pub state: str = "disconnected"
+    pub raw: str = ""
+}
+
+pub struct EnvironmentScopeBucket {
+    pub parent_key: str = ""
+    pub status: str = "idle"
+    pub error: str = ""
+    pub environments: Vec<EnvironmentScopeProjection> = []
+    pub last_loaded_at: u64 = 0
+}
+
+pub struct EnvironmentScopeRevision {
+    pub parent_key: str = ""
+    pub environment_id: str = ""
+    pub revision: u64 = 0
+}
+
+pub struct EnvironmentScopeGeneration {
+    pub connection_id: str = ""
+    pub generation: u64 = 0
+}
+
+pub struct EnvironmentScopeIntent {
+    pub kind: str = ""
+    pub connection_id: str = ""
+    pub generation: u64 = 0
+}
+
+pub struct EnvironmentScopePairingClient {
+    pub id: u64 = 0
+    pub disposed: bool = false
+    pub dispose_count: u64 = 0
+    pub pin: Option<str> = .None
+}
+
+pub struct EnvironmentScopeAction {
+    pub id: u64 = 0
+    pub key: str = ""
+    pub kind: str = ""
+    pub parent_key: str = ""
+    pub environment_id: str = ""
+    pub patch: str = ""
+    pub phase: str = ""
+    pub operation: str = ""
+    pub path: str = ""
+    pub body: str = ""
+    pub token: u64 = 0
+    pub authority: Option<CatalogAuthority> = .None
+    pub active: bool = false
+    pub done: bool = false
+    pub ok: bool = false
+    pub error: str = ""
+    pub retryable: bool = false
+    pub joins: u64 = 1
+    pub expected_revision: u64 = 0
+    pub result_connection_id: str = ""
+    pub result_generation: u64 = 0
+    pub pair_parent_kind: str = ""
+    pub pair_parent_id: str = ""
+    pub pair_endpoint: str = ""
+    pub pair_credential: str = ""
+    pub pair_child_desktop_id: str = ""
+    pub pair_existing_connection_id: str = ""
+    pub pair_connection_id: str = ""
+    pub pair_has_client: bool = false
+    pub pair_client_index: u64 = 0
+    pub pair_grant_owner: u64 = 0
+}
+
+pub struct EnvironmentScopeManagement {
+    pub buckets: Vec<EnvironmentScopeBucket> = []
+    pub revisions: Vec<EnvironmentScopeRevision> = []
+    pub actions: Vec<EnvironmentScopeAction> = []
+    pub generations: Vec<EnvironmentScopeGeneration> = []
+    pub intents: Vec<EnvironmentScopeIntent> = []
+    pub pairing_clients: Vec<EnvironmentScopePairingClient> = []
+    pub next_id: u64 = 0
+}
+
+pub fn environment_scope_management_new() -> EnvironmentScopeManagement {
+    EnvironmentScopeManagement {}
+}
+
+pub fn environment_scope_bucket(
+    management: EnvironmentScopeManagement, parent_key: str,
+) -> Option<EnvironmentScopeBucket> {
+    for bucket in management.buckets {
+        if bucket.parent_key == parent_key { return .Some(bucket.clone()) }
+    }
+    .None
+}
+
+pub fn environment_scope_action(
+    management: EnvironmentScopeManagement, id: u64,
+) -> Option<EnvironmentScopeAction> {
+    for action in management.actions {
+        if action.id == id { return .Some(action.clone()) }
+    }
+    .None
+}
+
+pub fn environment_scope_generation(
+    management: EnvironmentScopeManagement, connection_id: str,
+) -> u64 {
+    for entry in management.generations {
+        if entry.connection_id == connection_id { return entry.generation }
+    }
+    0
+}
+
+pub fn environment_scope_bump_generation(
+    mut management: EnvironmentScopeManagement, connection_id: str,
+) -> u64 {
+    for i in 0..management.generations.len() {
+        if management.generations[i].connection_id == connection_id {
+            management.generations[i].generation += 1
+            return management.generations[i].generation
+        }
+    }
+    management.generations.push(EnvironmentScopeGeneration {
+        connection_id: connection_id.clone(), generation: 1
+    })
+    1
+}
+
+pub fn environment_scope_take_intents(
+    mut management: EnvironmentScopeManagement,
+) -> Vec<EnvironmentScopeIntent> {
+    std.mem.replace(mut management.intents, [])
+}
+
+priv fn environment_scope_next_management_id(mut management: EnvironmentScopeManagement) -> u64 {
+    management.next_id += 1
+    if management.next_id == 0 { management.next_id = 1 }
+    management.next_id
+}

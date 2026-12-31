@@ -1,0 +1,205 @@
+namespace state
+
+/// A visible browser can only operate the tab it actually displayed.
+/// Geometry and text gestures are invalid after a tab or owner change.
+@derive(Copy,Eq)
+pub struct BrowserTarget {
+    pub generation:u64=0
+    pub revision:u64=0
+}
+
+@derive(Copy,Eq)
+pub enum BrowserIntent { ClosePanel, Select, Close, New, Navigate, Back, Forward, Reload, Earlier, Later }
+
+pub struct BrowserPane {
+    pub panel:MirrorPanel=MirrorPanel.new()
+    pub commands:MirrorCommands=MirrorCommands.new()
+    pub address:str=""
+    pub dirty:bool=false
+    pub attached:bool=false
+    pub requested:bool=false
+    pub revision:u64=0
+    pub frame_serial:u64=0
+    // A previous frame can stay on screen during decode only while the
+    // owner, active tab, dimensions and mirror lifetime are unchanged.
+    pub frame_lease:u64=0
+    priv frame_width:f64=0.0
+    priv frame_height:f64=0.0
+    priv showing:bool=false
+    priv epoch:u64=0
+    priv owner:u64=0
+    priv projection:u64=0
+    priv observed:u64=0
+    priv current:str=""
+    priv location:str=""
+    priv content:u64=0
+    priv gesture:MirrorInputsGesture=MirrorInputsGesture.new()
+}
+
+pub fn BrowserPane.new()->BrowserPane {BrowserPane {}}
+
+pub fn BrowserPane.target(b:BrowserPane)->BrowserTarget {
+    BrowserTarget {generation:b.panel.generation,revision:b.revision}
+}
+
+pub fn BrowserPane.available(b:BrowserPane,c:Connection)->bool {
+    b.attached && b.panel.owner.available(c)
+}
+
+pub fn BrowserPane.active(b:BrowserPane)->Option<u64> {
+    let .Some(id)=b.commands.presentation.active_tab else {return .None}
+    b.commands.presentation.tabs.find_index {entry=>entry.id==id}
+}
+
+pub fn BrowserPane.frame(b:BrowserPane,c:Connection) -> Option<view protocol.BrowserFrame> from {c} {
+    if !b.requested || !b.available(c) || !b.panel.ready(c) || c.mirror.status!="active" ||
+        c.mirror.page.active!=b.commands.presentation.active_tab {return .None}
+    if c.mirror.frame is .Some(frame) && frame.tab==b.current && !frame.data.is_empty() {return .Some(frame)}
+    .None
+}
+
+pub fn BrowserPane.can_operate(b:BrowserPane,c:Connection) -> bool {
+    b.panel.ready(c) && c.permits("browser-command") && b.requested
+}
+
+fn BrowserPane.project(mut b:BrowserPane,c:Connection) {
+    let p=b.commands.presentation
+    let invalid=b.owner!=b.panel.generation || b.epoch!=c.epoch
+    let catalog=invalid || b.projection!=b.commands.presentation_revision || b.observed!=c.mirror.revision
+    let switched=false
+    if catalog {
+        b.owner=b.panel.generation
+        b.epoch=c.epoch
+        b.projection=b.commands.presentation_revision
+        b.observed=c.mirror.revision
+        b.revision+=1
+        let key:view str=if p.active_tab is .Some(id) {id} else {""}
+        let changed=invalid || key!=b.current
+        let address:view str=if b.active() is .Some(index) {p.tabs[index].url} else {""}
+        if changed {
+            switched=true
+            b.current=key.to_owned()
+            b.gesture=MirrorInputsGesture.new()
+            b.dirty=false
+        }
+        if changed || address!=b.location {
+            b.location=address.to_owned()
+            if !b.dirty {b.address=if address=="about:blank" {""} else {address.to_owned()}}
+        }
+    }
+    let current=b.frame(c)
+    let w=if current is .Some(it) {it.metadata.width} else {0.0}
+    let h=if current is .Some(it) {it.metadata.height} else {0.0}
+    let barrier=switched || b.showing!=current.is_some() || w!=b.frame_width || h!=b.frame_height
+    if barrier {
+        b.frame_lease+=1
+        b.frame_width=w
+        b.frame_height=h
+        b.showing=current.is_some()
+        b.gesture=MirrorInputsGesture.new()
+    }
+    if barrier || c.mirror.content!=b.content {
+        b.content=c.mirror.content
+        b.frame_serial+=1
+    }
+}
+
+pub fn BrowserPane.sync(mut b:BrowserPane,mut c:Connection) {
+    if !b.attached {return}
+    b.panel.update(mut c)
+    if b.requested && !b.panel.open && b.panel.visible && !b.panel.owner.pending && c.phase==.Live {
+        b.requested=false
+    }
+    b.commands.update(b.panel,mut c)
+    b.project(c)
+}
+
+pub fn BrowserPane.close(mut b:BrowserPane,mut c:Connection) {
+    b.panel.close(mut c)
+    b.requested=false
+    b.commands.clear()
+    b.gesture=MirrorInputsGesture.new()
+    b.current=""
+    b.frame_lease+=1
+    b.address=""
+    b.location=""
+    b.dirty=false
+    b.frame_serial+=1
+    b.revision+=1
+    b.project(c)
+}
+
+pub fn BrowserPane.toggle(mut b:BrowserPane,mut c:Connection,owner:BrowserTarget) -> bool {
+    if b.target()!=owner {return false}
+    if b.requested {b.close(mut c);return true}
+    if !b.available(c) || !b.panel.toggle(mut c,owner.generation) {return false}
+    b.requested=true
+    b.commands.update(b.panel,mut c)
+    b.project(c)
+    true
+}
+
+pub fn BrowserPane.change_address(mut b:BrowserPane,c:Connection,target:BrowserTarget,text:str) -> bool {
+    if b.target()!=target || !b.can_operate(c) || text.len()>16384 {return false}
+    b.address=text.clone()
+    b.dirty=true
+    true
+}
+
+pub fn BrowserPane.apply(mut b:BrowserPane,mut c:Connection,owner:BrowserTarget,
+    kind:BrowserIntent,index:u64) -> bool {
+    if b.target()!=owner {return false}
+    if kind==.ClosePanel {b.close(mut c);return true}
+    if !b.can_operate(c) {return false}
+    let tabs=b.commands.presentation.tabs
+    let action:MirrorAction=if kind==.New {.Create("")}
+    else if kind==.Navigate {
+        let address=protocol.trim_js(b.address)
+        if address.is_empty() {return false}
+        if b.current.is_empty() {.Create(move address)} else {.Navigate {tab:b.current.clone(),url:move address}}
+    } else {
+        if index>=tabs.len() {return false}
+        let row=tabs[index]
+        match kind {
+            .Select=>.Select(row.id.clone())
+            .Close=>.Close(row.id.clone())
+            .Back=>{if !row.back || b.current!=row.id {return false};.Back(row.id.clone())}
+            .Forward=>{if !row.forward || b.current!=row.id {return false};.Forward(row.id.clone())}
+            .Reload=>{if b.current!=row.id {return false};.Reload(row.id.clone())}
+            .Earlier | .Later=>{
+                let before=kind==.Earlier
+                if (before && index==0) || (!before && index+1>=tabs.len()) {return false}
+                let at=if before {index-1} else {index+1}
+                .Move {tab:row.id.clone(),target:tabs[at].id.clone(),before}
+            }
+            _=>return false
+        }
+    }
+    if !b.commands.issue(b.panel,mut c,owner.generation,action) {return false}
+    if kind==.Navigate {b.dirty=false}
+    b.project(c)
+    true
+}
+
+pub fn BrowserPane.send(mut b:BrowserPane,mut c:Connection,target:BrowserTarget,
+    input:protocol.MirrorInputsInput) -> bool {
+    b.target()==target && b.frame(c).is_some() && b.panel.send(mut c,target.generation,b.current,input)
+}
+
+pub fn BrowserPane.pointer(mut b:BrowserPane,mut c:Connection,target:BrowserTarget,bounds:protocol.ImageBounds,
+    sample:MirrorInputsPointerEvent) -> bool {
+    if b.target()!=target || !b.can_operate(c) {return false}
+    let .Some(frame)=b.frame(c) else {return false}
+    let effect=mirror_inputs_gesture_pointer(mut b.gesture,bounds,frame.metadata,sample)
+    if effect.input is .Some(input) {return b.send(mut c,target,input)}
+    effect.capture_pointer
+}
+
+pub fn BrowserPane.wheel(mut b:BrowserPane,mut c:Connection,target:BrowserTarget,bounds:protocol.ImageBounds,
+    point:protocol.ViewportPoint,delta:protocol.ViewportPoint) -> bool {
+    if b.target()!=target || !b.can_operate(c) {return false}
+    let .Some(frame)=b.frame(c) else {return false}
+    let effect=mirror_inputs_gesture_wheel(bounds,frame.metadata,point.x,point.y,delta.x,delta.y)
+    if effect.input is .Some(input) {return b.send(mut c,target,input)}
+    false
+}

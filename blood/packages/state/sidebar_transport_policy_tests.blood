@@ -1,0 +1,309 @@
+namespace state
+
+priv fn sample_proof(ch: str = "a", endpoint: str = "http://127.0.0.1:43210/") -> WorkerProofDescriptor {
+    WorkerProofDescriptor { version: 1, session: std.text.repeat(ch, 64), endpoint: endpoint.clone() }
+}
+
+priv fn sample_bootstrap() -> SidebarBootstrapReply {
+    SidebarBootstrapReply {
+        endpoint: "http://127.0.0.1:43210/"
+        pairing_url: "http://127.0.0.1:43210/pair#token=fixture"
+    }
+}
+
+priv fn bearer_req(epoch: u64, endpoint: str, token: str, ticket: str = "") -> SidebarBearerRequest {
+    SidebarBearerRequest {
+        client_epoch: epoch, endpoint: endpoint.clone(), token: token.clone(), ticket: ticket.clone()
+    }
+}
+
+priv fn refresh_req(
+    epoch: u64, endpoint: str, refresh_token: str, next_access: str, next_refresh: str,
+) -> SidebarRefreshRequest {
+    SidebarRefreshRequest {
+        client_epoch: epoch, endpoint: endpoint.clone(), refresh_token: refresh_token.clone(),
+        next_access: next_access.clone(), next_refresh: next_refresh.clone()
+    }
+}
+
+// --- agentReadiness.test.ts (2/2) ---
+
+test "re-reads an empty startup cache until the host publishes a verdict, then stops" {
+    let r = SidebarAgentReadinessState {}
+    assert (r.start(0, 0) && r.refresh_calls == 1 && r.include_agent_statuses)
+    assert (r.on_reply_and_tick(1000, 0, 0) && r.refresh_calls == 2)
+    assert (!sidebar_agents_pending(1, 0))
+    assert (!r.on_reply_and_tick(10000, 1, 0) && r.refresh_calls == 2)
+    r.stop()
+}
+
+test "does not poll a ready host or let an unmounted client's late reply start another read" {
+    let r1 = SidebarAgentReadinessState {}
+    assert (!r1.start(1, 0) && r1.refresh_calls == 0)
+
+    let r2 = SidebarAgentReadinessState {}
+    assert (r2.start(0, 0) && r2.refresh_calls == 1)
+    r2.stop()
+    assert (!r2.on_reply_and_tick(10000, 0, 0) && r2.refresh_calls == 1)
+}
+
+// --- sidebarConnection.test.ts (3/3) ---
+
+test "connects once, after saved servers hydrate, however often it is started" {
+    let c = SidebarConnectionState {}
+    c.start(); c.start()
+    assert (c.install_calls == 0 && !c.checked && c.rehydrate_calls == 1)
+    c.finish_hydration(false)
+    assert (c.install_calls == 1 && c.checked && c.issue.is_none() && c.connect_all_calls == 0)
+}
+
+test "starts at once when the store already hydrated, and still connects if hydration fails" {
+    let c = SidebarConnectionState { hydrated: true }
+    c.start()
+    assert (c.install_calls == 1 && c.rehydrate_calls == 0)
+    c.reset()
+    assert (c.stop_calls == 1)
+    c.hydrated = false
+    c.start()
+    c.finish_hydration(true)
+    assert (c.install_calls == 2)
+}
+
+test "reports known issues as themselves and anything else as a connection failure" {
+    let c = SidebarConnectionState { hydrated: true }
+    c.start()
+    c.report_status(.Some("inUseElsewhere")); assert (c.issue == .Some("inUseElsewhere"))
+    c.report_status(.Some(SIDEBAR_VERSION_MISMATCH)); assert (c.issue == .Some(SIDEBAR_VERSION_MISMATCH))
+    c.report_status(.Some("refused")); assert (c.issue == .Some("connection"))
+    c.report_status(.None); assert (c.issue.is_none())
+}
+
+// --- autoConnect.test.ts (8/8) ---
+
+test "reports an old host distinctly and keeps waiting without attempting to pair" {
+    let a = SidebarAutoConnectState {}
+    a.start()
+    assert (a.tick(0))
+    a.apply_bootstrap(SidebarBootstrapReply { issue: "upgradeRequired" })
+    assert (a.status_issue == .Some("upgradeRequired") && a.pair_calls == 0)
+    assert (a.tick(4000))
+    a.apply_bootstrap(sample_bootstrap())
+    assert (a.pair_calls == 1 && a.status_issue.is_none())
+}
+
+test "asks to take the connection back from another browser only when the user does" {
+    let a = SidebarAutoConnectState {}
+    a.start()
+    assert (a.tick(0) && !a.last_take_over_sent)
+    a.apply_bootstrap(SidebarBootstrapReply { issue: "inUseElsewhere" })
+    assert (a.tick(4000) && !a.last_take_over_sent)
+    a.apply_bootstrap(SidebarBootstrapReply { issue: "inUseElsewhere" })
+    assert (a.status_issue == .Some("inUseElsewhere"))
+
+    a.request_take_over()
+    assert (a.tick(0) && a.last_take_over_sent)
+    a.apply_bootstrap(sample_bootstrap())
+    assert (a.pair_calls == 1 && a.status_issue.is_none())
+}
+
+test "waits for the local app, pairs without a screen, then stops issuing credentials while online" {
+    let a = SidebarAutoConnectState {}
+    a.start()
+    assert (a.tick(0))
+    a.apply_bootstrap(SidebarBootstrapReply { absent: true })
+    assert (a.pair_calls == 0)
+    assert (a.tick(4000))
+    a.apply_bootstrap(sample_bootstrap())
+    assert (a.pair_calls == 1 && a.last_paired_endpoint == "http://127.0.0.1:43210/")
+    assert (!a.tick(12000) && a.bootstrap_calls == 2 && a.status_issue.is_none())
+}
+
+test "retries a failed pairing and reconnects after the host goes away" {
+    let a = SidebarAutoConnectState {}
+    a.start()
+    assert (a.tick(0))
+    a.apply_bootstrap(sample_bootstrap(), "app restarted")
+    assert (a.error_events == 1)
+    assert (a.tick(4000))
+    a.apply_bootstrap(sample_bootstrap())
+    assert (a.status_issue.is_none() && a.online)
+    a.proven = false; a.online = false
+    assert (a.tick(4000))
+    a.apply_bootstrap(sample_bootstrap())
+    assert (a.pair_calls == 3)
+}
+
+test "clears a transient pairing error after recovery and an ordinary app shutdown" {
+    let a = SidebarAutoConnectState {}
+    a.start()
+    assert (a.tick(0))
+    a.apply_bootstrap(sample_bootstrap(), "app restarted")
+    assert (a.status_issue == .Some("app restarted"))
+    assert (a.tick(4000))
+    a.apply_bootstrap(sample_bootstrap())
+    assert (a.status_issue.is_none())
+    a.online = false; a.proven = false
+    assert (a.tick(4000))
+    a.apply_bootstrap(SidebarBootstrapReply { absent: true })
+    assert (a.status_issue.is_none())
+}
+
+test "reports a different remote protocol distinctly and retries it rarely" {
+    let a = SidebarAutoConnectState {}
+    a.start()
+    assert (a.tick(0))
+    a.apply_bootstrap(sample_bootstrap(), "protocol_version_mismatch")
+    assert (a.status_issue == .Some(SIDEBAR_VERSION_MISMATCH) && a.pair_calls == 1)
+    assert (!a.tick(56000) && a.pair_calls == 1)
+    assert (a.tick(4000))
+    a.apply_bootstrap(sample_bootstrap())
+    assert (a.pair_calls == 2 && a.status_issue.is_none())
+}
+
+test "does not trust an online flag after worker proof is lost" {
+    let a = SidebarAutoConnectState { online: true, proven: false }
+    a.start()
+    assert (a.tick(0) && a.bootstrap_calls == 1 && a.pair_calls == 0 && a.connect_all_calls == 0)
+}
+
+test "does not pair from a late worker response after the sidebar closes" {
+    let a = SidebarAutoConnectState {}
+    a.start()
+    assert (a.tick(0) && a.bootstrap_calls == 1)
+    a.stop()
+    a.apply_bootstrap(sample_bootstrap())
+    assert (!a.tick(8000) && a.pair_calls == 0)
+}
+
+// --- savedReconnect.test.ts (1/1) ---
+
+test "mount, resume, explicit retry, autonomous refresh and event reconnect never send restored or retired credentials" {
+    let ep = "http://127.0.0.1:43210/"
+    let stale_ep = "http://127.0.0.1:43211/"
+    let p = SidebarTransportPolicy {}
+    assert (p.dispatch_bearer(.None, bearer_req(0, ep, "saved-access-saved-0")) == .Unverified)
+    assert (p.dispatch_bearer(.None, bearer_req(0, stale_ep, "saved-access-saved-1")) == .Unverified)
+    assert (p.refresh_grant(.None, refresh_req(0, ep, "saved-refresh-saved-0", "x", "y")) == .Unverified)
+    assert (p.peer_dispatches == 0 && p.socket_opens == 0)
+
+    let pr1 = sample_proof("a", ep)
+    let .Some(g1) = p.authorize_and_exchange(pr1, "access-1", "refresh-1") else { assert (false); return }
+    assert (p.mint_ticket(.Some(pr1.clone()), bearer_req(g1, ep, "access-1", "ticket-1")) == .Admitted)
+    assert (p.open_socket(.Some(pr1.clone()), bearer_req(g1, ep, "", "ticket-1")) == .Admitted && p.socket_opens == 1)
+
+    assert (p.refresh_grant(.None, refresh_req(g1, ep, "refresh-1", "a", "r")) == .Unverified)
+    assert (p.closed_sockets == 1)
+
+    let pr2 = sample_proof("b", ep)
+    let .Some(g2) = p.authorize_and_exchange(pr2, "access-2", "refresh-2") else { assert (false); return }
+    assert (p.mint_ticket(.Some(pr2.clone()), bearer_req(g2, ep, "access-2", "ticket-2")) == .Admitted)
+    assert (p.open_socket(.Some(pr2.clone()), bearer_req(g2, ep, "", "ticket-2")) == .Admitted && p.socket_opens == 2)
+    assert (p.refresh_grant(.Some(pr2.clone()), refresh_req(g2, ep, "refresh-2", "access-2", "refresh-3")) == .Admitted)
+    assert (p.mint_ticket(.Some(pr2.clone()), bearer_req(g2, ep, "access-2", "ticket-3")) == .Admitted)
+    assert (p.mint_ticket(.Some(pr2.clone()), bearer_req(g1, ep, "access-1", "ticket-old")) == .Unverified)
+}
+
+// --- transportPolicy.test.ts (7/7) ---
+
+test "hydrates actual encrypted pre-upgrade vault records without dispatching saved access or refresh to a hostile peer" {
+    let ep = "http://127.0.0.1:43210/"
+    let p = SidebarTransportPolicy {}
+    assert (p.dispatch_bearer(.None, bearer_req(0, ep, "old-access-saved-0")) == .Unverified)
+    assert (p.refresh_grant(.None, refresh_req(0, ep, "old-refresh-saved-0", "a", "r")) == .Unverified)
+    assert (p.peer_dispatches == 0)
+    let pr = sample_proof("a", ep)
+    let .Some(g) = p.authorize_and_exchange(pr, "fresh-access", "fresh-refresh") else { assert (false); return }
+    let after_pair = p.peer_dispatches
+    assert (p.dispatch_bearer(.Some(pr.clone()), bearer_req(0, ep, "old-access-saved-0")) == .Unverified)
+    assert (p.dispatch_bearer(.Some(pr.clone()), bearer_req(g, ep, "old-access-saved-0")) == .Unverified)
+    assert (p.peer_dispatches == after_pair)
+}
+
+test "admits only the current endpoint's fresh pairing and checks a read-only descriptor per dispatch" {
+    let ep = "http://127.0.0.1:43210/"
+    let pr = sample_proof("a", ep)
+    let p = SidebarTransportPolicy {}
+    let .Some(g) = p.authorize_and_exchange(pr, "fresh-access", "fresh-refresh") else { assert (false); return }
+    assert (p.last_auth_header.is_empty())
+    assert (p.mint_ticket(.Some(pr.clone()), bearer_req(g, ep, "fresh-access", "fresh-ticket")) == .Admitted)
+    assert (p.last_auth_header == "Bearer fresh-access")
+    assert (p.open_socket(.Some(pr.clone()), bearer_req(g, ep, "", "fresh-ticket")) == .Admitted && p.socket_opens == 1)
+    let before = p.peer_dispatches
+    assert (p.dispatch_bearer(.Some(pr.clone()), bearer_req(g, "http://127.0.0.1:43211/", "fresh-access")) == .Unverified)
+    assert (p.peer_dispatches == before && p.descriptor_checks >= 3)
+}
+
+test "denies cached clients, refresh and unspent event tickets after loss, and permanently retires old clients after reproof" {
+    let ep = "http://127.0.0.1:43210/"
+    let pr = sample_proof("a", ep)
+    let p = SidebarTransportPolicy {}
+    let .Some(g1) = p.authorize_and_exchange(pr, "fresh-access", "fresh-refresh") else { assert (false); return }
+    assert (p.mint_ticket(.Some(pr.clone()), bearer_req(g1, ep, "fresh-access", "fresh-ticket")) == .Admitted)
+    assert (p.open_socket(.Some(pr.clone()), bearer_req(g1, ep, "", "fresh-ticket")) == .Admitted)
+    assert (p.mint_ticket(.Some(pr.clone()), bearer_req(g1, ep, "fresh-access", "unspent-ticket")) == .Admitted)
+    let before_loss = p.peer_dispatches
+
+    assert (p.dispatch_bearer(.None, bearer_req(g1, ep, "fresh-access")) == .Unverified)
+    assert (p.closed_sockets == 1)
+    assert (p.refresh_grant(.None, refresh_req(g1, ep, "fresh-refresh", "n1", "n2")) == .Unverified)
+    assert (p.open_socket(.None, bearer_req(g1, ep, "", "unspent-ticket")) == .Unverified)
+    assert (p.peer_dispatches == before_loss && p.socket_opens == 1)
+
+    let .Some(_g2) = p.authorize_and_exchange(pr, "fresh-access", "fresh-refresh") else { assert (false); return }
+    let after_reproof = p.peer_dispatches
+    assert (p.mint_ticket(.Some(pr.clone()), bearer_req(g1, ep, "fresh-access", "stale")) == .Unverified)
+    assert (p.peer_dispatches == after_reproof)
+}
+
+test "rechecks proof after a 401 so a disconnected peer never receives the refresh grant" {
+    let ep = "http://127.0.0.1:43210/"
+    let pr = sample_proof("a", ep)
+    let p = SidebarTransportPolicy {}
+    let .Some(g) = p.authorize_and_exchange(pr, "fresh-access", "fresh-refresh") else { assert (false); return }
+    assert (p.dispatch_bearer(.Some(pr.clone()), bearer_req(g, ep, "fresh-access")) == .Admitted)
+    let after_401 = p.peer_dispatches
+    assert (p.refresh_grant(.None, refresh_req(g, ep, "fresh-refresh", "n1", "n2")) == .Unverified)
+    assert (p.peer_dispatches == after_401)
+}
+
+test "rotates only this grant's refresh token and admits the resulting new bearer" {
+    let ep = "http://127.0.0.1:43210/"
+    let pr = sample_proof("a", ep)
+    let p = SidebarTransportPolicy {}
+    let .Some(g) = p.authorize_and_exchange(pr, "fresh-access", "fresh-refresh") else { assert (false); return }
+    let before = p.peer_dispatches
+    assert (p.refresh_grant(.Some(pr.clone()), refresh_req(g, ep, "saved-refresh", "x", "y")) == .Unverified)
+    assert (p.peer_dispatches == before)
+
+    assert (p.refresh_grant(.Some(pr.clone()), refresh_req(g, ep, "fresh-refresh", "rotated-access", "rotated-refresh")) == .Admitted)
+    assert (p.mint_ticket(.Some(pr.clone()), bearer_req(g, ep, "rotated-access", "t2")) == .Admitted)
+    assert (p.last_auth_header == "Bearer rotated-access")
+}
+
+test "denies a ticket opening after worker authority changes" {
+    let ep = "http://127.0.0.1:43210/"
+    let pr = sample_proof("a", ep)
+    let bad_cases: Vec<Option<WorkerProofDescriptor>> = [
+        .None,
+        .Some(sample_proof("b", ep)),
+        .Some(sample_proof("a", "http://127.0.0.1:43211/")),
+        .Some(WorkerProofDescriptor { version: 0, session: std.text.repeat("a", 64), endpoint: ep.clone() }),
+    ]
+    for changed in bad_cases {
+        let p = SidebarTransportPolicy {}
+        let .Some(g) = p.authorize_and_exchange(pr, "fresh-access", "fresh-refresh") else { assert (false); return }
+        assert (p.mint_ticket(.Some(pr.clone()), bearer_req(g, ep, "fresh-access", "fresh-ticket")) == .Admitted)
+        assert (p.open_socket(changed, bearer_req(g, ep, "", "fresh-ticket")) == .Unverified && p.socket_opens == 0)
+    }
+}
+
+test "fences a pending proof result against retirement" {
+    let ep = "http://127.0.0.1:43210/"
+    let pr = sample_proof("a", ep)
+    let p = SidebarTransportPolicy {}
+    let .Some(g) = p.authorize_and_exchange(pr, "fresh-access", "fresh-refresh") else { assert (false); return }
+    let before = p.peer_dispatches
+    p.retire()
+    assert (p.mint_ticket(.Some(pr.clone()), bearer_req(g, ep, "fresh-access", "late-ticket")) == .Unverified)
+    assert (p.peer_dispatches == before)
+}

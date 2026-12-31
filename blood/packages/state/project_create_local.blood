@@ -1,0 +1,223 @@
+namespace state
+
+/// Commit the "New project" modal for this computer: `mode` is `"scratch"`
+/// (create a folder under `dir`) or `"existing"` (register `dir`).
+pub fn ProjectCreateState.commit_create(
+    mut s: ProjectCreateState, mut c: Connection, mode: str,
+    choice: protocol.ProjectCreateChoice, dir: str, name: str, workspace_id: str,
+) -> bool {
+    let _ = pc_bind(mut s, mut c)
+    if !pc_can_start(s) { return false }
+    s.error = ""
+    if !protocol.project_create_choice_valid(choice) {
+        s.error = "Invalid runtime"
+        return false
+    }
+    if dir.is_empty() {
+        s.error = "Choose a parent folder."
+        return false
+    }
+    if mode == "existing" {
+        return pc_request_existing(mut s, mut c, dir, name, workspace_id, .Modal)
+    }
+    if mode != "scratch" {
+        s.error = "Invalid request"
+        return false
+    }
+    let trimmed = protocol.trim_js(name)
+    let name_error = protocol.project_create_validate_name(trimmed)
+    if name_error is .Some(message) {
+        s.error = message.clone()
+        return false
+    }
+    let kind = protocol.project_create_scratch_kind(choice, s.platform)
+    let target = protocol.project_create_build_scratch_target_path(dir, trimmed, kind)
+    let location_opt = protocol.project_create_derive_location(target, s.platform)
+    let .Some(location) = location_opt else {
+        s.error = "Choose a parent folder."
+        return false
+    }
+    let body_opt: Option<str> = try protocol.project_create_create_body(dir, trimmed)
+    let .Some(body) = body_opt else {
+        s.error = "Invalid request"
+        return false
+    }
+    let request = ProjectCreateRequest {
+        flow: .CreateLocal
+        operation: "project-command"
+        body
+        error_mode: .Modal
+        source: "scratch"
+        connection_key: ""
+        name: trimmed
+        workspace_id: workspace_id.clone()
+        last_used_key: protocol.project_create_runtime_key_location(location)
+        last_used_dir: dir.clone()
+        location_kind: location.kind
+        platform: s.platform.clone()
+    }
+    pc_dispatch(mut s, mut c, request)
+}
+
+/// Open the "Add folder" picker at the last-used directory or the runtime's
+/// home. A WSL choice starts inside its distro; a native choice without a
+/// last-used directory asks the host for its home directory first.
+pub fn ProjectCreateState.add_existing(
+    mut s: ProjectCreateState, mut c: Connection,
+    choice: protocol.ProjectCreateChoice, last_used_dir: Option<str>,
+) -> bool {
+    let _ = pc_bind(mut s, mut c)
+    if !pc_can_start(s) { return false }
+    if !protocol.project_create_choice_valid(choice) {
+        s.error = "Invalid runtime"
+        return false
+    }
+    s.error = ""
+    let saved = if last_used_dir is .Some(value) { value.clone() } else { "" }
+    if choice.kind == "wsl" {
+        let default_dir = if !saved.is_empty() { saved } else {
+            protocol.project_create_wsl_home_dir(choice.distro)
+        }
+        pc_open_picker(mut s, choice, default_dir)
+        return true
+    }
+    if !saved.is_empty() {
+        pc_open_picker(mut s, choice, saved)
+        return true
+    }
+    s.picker_choice = choice.clone()
+    let request = ProjectCreateRequest {
+        flow: .HomeForPicker
+        operation: "browseHostDirectory"
+        body: protocol.project_create_browse_payload("")
+        error_mode: .Silent
+        connection_key: ""
+        platform: s.platform.clone()
+    }
+    pc_dispatch(mut s, mut c, request)
+}
+
+/// Complete the shell folder dialog for `add_existing`. `.None` (or an empty
+/// path) cancels without any host request or effect.
+pub fn ProjectCreateState.pick_folder_result(
+    mut s: ProjectCreateState, mut c: Connection, picked: Option<str>, workspace_id: str,
+) -> bool {
+    let _ = pc_bind(mut s, mut c)
+    if !s.picker_open { return false }
+    s.picker_open = false
+    s.picker_default_dir = ""
+    if picked is .None { return true }
+    let .Some(path) = picked else { return true }
+    if path.is_empty() { return true }
+    if s.pending.is_some() { return false }
+    s.error = ""
+    pc_request_existing(mut s, mut c, path, "", workspace_id, .Toast)
+}
+
+/// Clone a repository on this computer through the `cloneRepo` procedure,
+/// then register the returned folder with `project-command`.
+pub fn ProjectCreateState.clone_project(
+    mut s: ProjectCreateState, mut c: Connection, choice: protocol.ProjectCreateChoice,
+    parent_dir: str, name: str, source: protocol.ProjectCreateCloneSource, workspace_id: str,
+) -> bool {
+    let _ = pc_bind(mut s, mut c)
+    if !pc_can_start(s) { return false }
+    s.error = ""
+    if !protocol.project_create_choice_valid(choice) {
+        s.error = "Invalid runtime"
+        return false
+    }
+    let trimmed = protocol.trim_js(name)
+    let name_error = protocol.project_create_validate_name(trimmed)
+    if name_error is .Some(message) {
+        s.error = message.clone()
+        return false
+    }
+    if parent_dir.is_empty() {
+        s.error = "Choose a parent folder."
+        return false
+    }
+    let parent_opt = protocol.project_create_derive_location(parent_dir, s.platform)
+    let .Some(parent_location) = parent_opt else {
+        s.error = "Choose a parent folder."
+        return false
+    }
+    let payload_opt: Option<str> = try protocol.project_create_clone_repo_payload(parent_location, trimmed, source)
+    let .Some(payload) = payload_opt else {
+        s.error = "Invalid request"
+        return false
+    }
+    let request = ProjectCreateRequest {
+        flow: .CloneRepo
+        operation: "cloneRepo"
+        body: payload
+        error_mode: .Modal
+        source: "clone"
+        connection_key: ""
+        name: trimmed
+        workspace_id: workspace_id.clone()
+        last_used_key: ""
+        last_used_dir: parent_dir.clone()
+        location_kind: ""
+        platform: s.platform.clone()
+    }
+    pc_dispatch(mut s, mut c, request)
+}
+
+/// Create a project from existing folders on this computer or a paired
+/// machine. One local folder registers through "Add existing"; several
+/// folders use the host's `createProjectFromFolders` procedure.
+pub fn ProjectCreateState.project_from_folders(
+    mut s: ProjectCreateState, mut c: Connection, connection_key: str,
+    choice: protocol.ProjectCreateChoice, name: str, paths: Vec<str>, workspace_id: str,
+) -> bool {
+    let _ = pc_bind(mut s, mut c)
+    if !pc_can_start(s) { return false }
+    s.error = ""
+    if !protocol.project_create_choice_valid(choice) {
+        s.error = "Invalid runtime"
+        return false
+    }
+    if paths.is_empty() {
+        s.error = "Choose a folder."
+        return false
+    }
+    let trimmed = protocol.trim_js(name)
+    if paths.len() == 1 && connection_key.is_empty() {
+        return pc_request_existing(mut s, mut c, paths[0].clone(), trimmed, workspace_id, .Modal)
+    }
+    if paths.len() == 1 {
+        let body_opt: Option<str> = try protocol.project_create_add_existing_body(paths[0].clone(), trimmed, "")
+        let .Some(body) = body_opt else {
+            s.error = "Invalid request"
+            return false
+        }
+        let request = ProjectCreateRequest {
+            flow: .RemoteCommand, operation: "project-command", body, error_mode: .Modal,
+            source: "existing", connection_key: connection_key.clone(), name: trimmed, last_used_dir: "", platform: s.platform.clone()
+        }
+        return pc_dispatch(mut s, mut c, request)
+    }
+    if trimmed.is_empty() {
+        s.error = "Enter a project name."
+        return false
+    }
+    let remote = !connection_key.is_empty()
+    let payload_opt: Option<str> = try protocol.project_create_from_folders_payload(trimmed, paths, if remote { "" } else { workspace_id })
+    let .Some(payload) = payload_opt else {
+        s.error = "Invalid request"
+        return false
+    }
+    let request = ProjectCreateRequest {
+        flow: if remote { .FromFoldersRemote } else { .FromFoldersLocal }
+        operation: "createProjectFromFolders"
+        body: payload
+        error_mode: .Modal
+        source: "existing"
+        connection_key: connection_key.clone()
+        name: trimmed
+        workspace_id: workspace_id.clone()
+        platform: s.platform.clone()
+    }
+    pc_dispatch(mut s, mut c, request)
+}

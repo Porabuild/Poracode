@@ -1,0 +1,308 @@
+/// Hydration compaction for persisted runtime items: drop transient errors and
+/// empty completed reasoning, fold completed tool-call runs into one summary
+/// while keeping failed, child, delegated and inline-image rows discrete.
+namespace state
+
+pub struct HistoryPagesCompactResult {
+    pub items: Vec<Item> = []
+    pub summary_sources: Map<str, str> = Map.new<str, str>()
+}
+
+pub fn history_pages_compact_items(items: Vec<Item>) -> HistoryPagesCompactResult {
+    history_pages_compact_items_with_sources(items, Map.new<str, str>())
+}
+
+pub fn history_pages_compact_items_with_sources(items: Vec<Item>,
+    sources: Map<str, str>) -> HistoryPagesCompactResult {
+    let user_paths = gallery_items_collect_user_attachment_paths(items.view_of())
+    let compacted: Vec<Item> = []
+    let next_sources = Map.new<str, str>()
+    for key in sources.keys_view() {
+        next_sources.insert(key.clone(), sources.get_cloned(key.clone()) ?? "")
+    }
+    let idx = 0u64
+    while idx < items.len() {
+        let item = items[idx].clone()
+        if item.kind == "error" || history_pages_compact_empty_reasoning(item) {
+            idx += 1
+            continue
+        }
+        if !history_pages_compact_tool_group(item, user_paths.view_of()) ||
+            item.status != "completed" || item.details_deferred {
+            compacted.push(item)
+            idx += 1
+            continue
+        }
+        let run: Vec<Item> = []
+        run.push(item.clone())
+        idx += 1
+        while idx < items.len() {
+            let next = items[idx].clone()
+            if !history_pages_compact_tool_group(next, user_paths.view_of()) ||
+                next.status != "completed" || next.details_deferred { break }
+            run.push(next)
+            idx += 1
+        }
+        if run.len() == 1 {
+            let first = run[0].clone()
+            let normalized = history_pages_compact_normalize_summary(first)
+            compacted.push(normalized)
+            if sources.contains(first.id.clone()) {
+                next_sources.insert(first.id.clone(),
+                    sources.get_cloned(first.id.clone()) ?? first.id.clone())
+            }
+        } else {
+            let first = run[0].clone()
+            let last = run[run.len() - 1].clone()
+            let summary = history_pages_compact_summarize(run, first, last)
+            let source = history_pages_compact_source_for(sources, first)
+            next_sources.insert(summary.id.clone(), source)
+            compacted.push(summary)
+        }
+    }
+    HistoryPagesCompactResult { items: compacted, summary_sources: next_sources }
+}
+
+fn history_pages_compact_source_for(sources: Map<str, str>, item: Item) -> str {
+    if sources.get_view(item.id) is .Some(value) { value.to_owned() } else { item.id.clone() }
+}
+
+fn history_pages_compact_empty_reasoning(item: Item) -> bool {
+    if item.kind != "reasoning" || item.status != "completed" { return false }
+    protocol.trim_js(history_pages_compact_stream_text(item, "reasoning_text")).is_empty()
+}
+
+fn history_pages_compact_stream_text(item: Item, role: str) -> str {
+    for i in 0..item.streams.len() {
+        if item.streams[i].role == role { return item.streams[i].materialize() }
+    }
+    ""
+}
+
+fn history_pages_compact_payload_failed(item: Item) -> bool {
+    if history_pages_json_str(item.payload, "status") == "error" { return true }
+    if item.kind == "command_execution" {
+        if history_pages_json_number(item.payload, "exitCode") is .Some(code) {
+            if code != 0.0 { return true }
+        }
+    }
+    false
+}
+
+fn history_pages_compact_tool_group(item: Item, user_paths: [str]) -> bool {
+    if item.details_deferred { return false }
+    if history_pages_compact_payload_failed(item) { return false }
+    if !item.parent.is_empty() { return false }
+    if item.kind == "tool_call" {
+        let payload = protocol.child_run_parse_tool_payload(item.payload)
+        if child_run_is_delegated_payload(payload) { return false }
+    }
+    if item.kind == "tool_call" || item.kind == "mcp_tool_call" ||
+        item.kind == "image_view" || item.kind == "dynamic_tool_call" {
+        if gallery_items_image_view_renders_inline(item.payload, user_paths) { return false }
+    }
+    item.kind == "tool_call" || item.kind == "mcp_tool_call" ||
+        item.kind == "image_view" || item.kind == "dynamic_tool_call" ||
+        item.kind == "command_execution" || item.kind == "file_change" ||
+        item.kind == "web_search"
+}
+
+fn history_pages_compact_normalize_summary(item: Item) -> Item {
+    if item.kind != "tool_call" || !item.id.starts_with("tool-call-summary:") { return item.clone() }
+    let existing_name = history_pages_json_str(item.payload, "name")
+    let name = if existing_name.is_empty() { "Tool calls" } else { existing_name }
+    let patch = "{\"name\":${std.json.encode(name)},\"status\":\"success\"}"
+    let payload = merge(item.payload,patch) ?? patch
+    let result = item.clone()
+    result.payload = payload
+    move result
+}
+
+fn history_pages_compact_priority(category: str) -> u64 {
+    if category == "viewed" { 0 }
+    else if category == "searched" { 1 }
+    else if category == "edited" { 2 }
+    else if category == "executed" { 3 }
+    else { 4 }
+}
+
+fn history_pages_compact_categories() -> Vec<str> {
+    let cats: Vec<str> = []
+    cats.push("viewed")
+    cats.push("searched")
+    cats.push("edited")
+    cats.push("executed")
+    cats.push("other")
+    move cats
+}
+
+fn history_pages_compact_label(category: str, singular: bool) -> str {
+    if category == "viewed" {
+        if singular { "view" } else { "views" }
+    } else if category == "searched" {
+        if singular { "search" } else { "searches" }
+    } else if category == "edited" {
+        if singular { "edit" } else { "edits" }
+    } else if category == "executed" {
+        if singular { "command" } else { "commands" }
+    } else {
+        if singular { "tool" } else { "tools" }
+    }
+}
+
+fn history_pages_compact_label_category(label: str) -> Option<str> {
+    let normalized = std.text.lower(label)
+    if normalized == "view" || normalized == "views" { .Some("viewed") }
+    else if normalized == "search" || normalized == "searches" { .Some("searched") }
+    else if normalized == "edit" || normalized == "edits" { .Some("edited") }
+    else if normalized == "command" || normalized == "commands" { .Some("executed") }
+    else if normalized == "tool" || normalized == "tools" { .Some("other") }
+    else { .None }
+}
+
+fn history_pages_compact_persisted_summary(name: str) -> Option<str> {
+    let parts = name.split(",")
+    let counts = Map.new<str, u64>()
+    let valid = true
+    let any = false
+    for part in parts {
+        let trimmed = protocol.trim_js(part)
+        if trimmed.is_empty() { continue }
+        let space = trimmed.find(" ") ?? trimmed.len()
+        if space == 0 || space >= trimmed.len() { valid = false; break }
+        let count_text = trimmed[0..space].clone()
+        let label_text = protocol.trim_js(trimmed[space + 1..trimmed.len()])
+        let count = std.num.parse_u64(count_text) catch {
+            std.Malformed { .. } => { valid = false; 0u64 },
+            std.Overflow { .. } => { valid = false; 0u64 }
+        }
+        if !valid { break }
+        if history_pages_compact_label_category(label_text) is .Some(category) {
+            let prior = counts.get_cloned(category.clone()) ?? 0u64
+            counts.insert(category, prior + count)
+            any = true
+        } else {
+            valid = false
+            break
+        }
+    }
+    if !valid || !any { return .None }
+    let chosen = ""
+    let chosen_count = 0u64
+    let chosen_priority = 99u64
+    for category in history_pages_compact_categories() {
+        let count = counts.get_cloned(category.clone()) ?? 0u64
+        if count == 0u64 { continue }
+        let priority = history_pages_compact_priority(category)
+        if chosen.is_empty() || count > chosen_count ||
+            (count == chosen_count && priority < chosen_priority) {
+            chosen = category.clone()
+            chosen_count = count
+            chosen_priority = priority
+        }
+    }
+    if chosen.is_empty() { .None } else { .Some(move chosen) }
+}
+
+fn history_pages_compact_verb_category(name: str) -> str {
+    let text = std.text.lower(protocol.trim_js(name))
+    if text.starts_with("viewing") || text.starts_with("reading") || text.starts_with("read ") {
+        "viewed"
+    } else if text.starts_with("searching") || text.starts_with("finding") ||
+        text.starts_with("grep") || text.starts_with("listing") || text.starts_with("fetch") {
+        "searched"
+    } else if text.starts_with("editing") || text.starts_with("writing") ||
+        text.starts_with("patching") || text.starts_with("creating") ||
+        text.starts_with("deleting") || text.starts_with("removing") {
+        "edited"
+    } else if text.starts_with("running") || text.starts_with("executing") ||
+        text.starts_with("shell") {
+        "executed"
+    } else { "other" }
+}
+
+fn history_pages_compact_name_category(name: str) -> str {
+    if name == "Read" || name == "NotebookRead" { "viewed" }
+    else if name == "Grep" || name == "Glob" || name == "LS" || name == "List" ||
+        name == "WebSearch" || name == "WebFetch" || name == "ToolSearch" { "searched" }
+    else if name == "Edit" || name == "Write" || name == "MultiEdit" ||
+        name == "NotebookEdit" || name == "Patch" { "edited" }
+    else if name == "Bash" || name == "BashOutput" || name == "KillBash" ||
+        name == "KillShell" { "executed" }
+    else { "other" }
+}
+
+fn history_pages_compact_item_category(item: Item) -> str {
+    if item.kind == "command_execution" { return "executed" }
+    if item.kind == "file_change" { return "edited" }
+    if item.kind == "web_search" { return "searched" }
+    if item.payload.is_empty() { return "other" }
+    let payload = protocol.child_run_parse_tool_payload(item.payload)
+    if child_run_is_delegated_payload(payload) { return "executed" }
+    let kind = history_pages_json_str(item.payload, "kind")
+    if kind == "read" { return "viewed" }
+    if kind == "search" || kind == "fetch" { return "searched" }
+    if kind == "edit" || kind == "delete" || kind == "move" { return "edited" }
+    if kind == "execute" { return "executed" }
+    let name = history_pages_json_str(item.payload, "name")
+    if history_pages_compact_persisted_summary(name) is .Some(summary) { return summary }
+    let named = history_pages_compact_name_category(name)
+    if named != "other" { return named }
+    history_pages_compact_verb_category(name)
+}
+
+fn history_pages_compact_summary_name(items: Vec<Item>) -> str {
+    let counts = Map.new<str, u64>()
+    for i in 0..items.len() {
+        let category = history_pages_compact_item_category(items[i].clone())
+        let prior = counts.get_cloned(category.clone()) ?? 0u64
+        counts.insert(category, prior + 1u64)
+    }
+    let ordered: Vec<str> = []
+    let used = Set.new<str>()
+    let cats = history_pages_compact_categories()
+    let remaining = cats.len()
+    while ordered.len() < remaining {
+        let best = ""
+        let best_count = 0u64
+        let best_priority = 99u64
+        for category in cats.view_of() {
+            let cat = category.clone()
+            if used.contains(cat.clone()) { continue }
+            let count = counts.get_cloned(cat.clone()) ?? 0u64
+            if count == 0u64 { continue }
+            let priority = history_pages_compact_priority(cat)
+            if best.is_empty() || count > best_count ||
+                (count == best_count && priority < best_priority) {
+                best = cat
+                best_count = count
+                best_priority = priority
+            }
+        }
+        if best.is_empty() { break }
+        let _ = used.insert(best.clone())
+        ordered.push(best)
+    }
+    if ordered.is_empty() { return "${items.len()} tools" }
+    let out = ""
+    for i in 0..ordered.len() {
+        let category = ordered[i].clone()
+        let count = counts.get_cloned(category.clone()) ?? 0u64
+        if i > 0 { out.push(", ") }
+        out.push("$count ")
+        out.push(history_pages_compact_label(category, count == 1u64))
+    }
+    move out
+}
+
+fn history_pages_compact_summarize(items: Vec<Item>, first: Item, last: Item) -> Item {
+    let name = history_pages_compact_summary_name(items)
+    let payload = "{\"name\":${std.json.encode(name)},\"status\":\"success\"}"
+    Item {
+        id: "tool-call-summary:${first.id}:${last.id}:${items.len()}",
+        kind: "tool_call",
+        status: "completed",
+        payload,
+        streams: [],
+    }
+}

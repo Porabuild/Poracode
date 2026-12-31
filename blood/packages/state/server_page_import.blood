@@ -1,0 +1,90 @@
+namespace state
+
+pub fn ServerPage.import_submit(mut p: ServerPage, mut c: Connection) -> bool {
+    if !p.import.open || p.import.busy || p.write.active { return false }
+    if p.import.mode == "json" {
+        let parsed = protocol.mcp_parse_json(p.import.json_text, p.next_id)
+        if !parsed.ok {
+            p.import.json_error = parsed.error.clone()
+            return false
+        }
+        p.import.json_error = ""
+        if parsed.servers.is_empty() {
+            p.import.json_error = "invalid-shape"
+            return false
+        }
+        let pending: Vec<protocol.McpServer> = []
+        for item in parsed.servers {
+            if protocol.mcp_redacted(item) {
+                p.import.import_error = "redacted"
+                return false
+            }
+            let copy = item.clone()
+            copy.enabled = false
+            pending.push(move copy)
+        }
+        return server_page_start_import_read(mut p, mut c, pending, false)
+    }
+    let rows = p.import_candidate_rows(c)
+    let selected = protocol.mcp_selected_servers(rows, p.import.picks, p.next_id)
+    if selected.is_empty() { return false }
+    server_page_start_import_read(mut p, mut c, selected, true)
+}
+
+priv fn server_page_start_import_read(mut p: ServerPage, mut c: Connection, pending: Vec<protocol.McpServer>, use_imports: bool) -> bool {
+    let scope = p.import.destination.clone()
+    if !p.active || c.phase != .Live || c.host_id != p.host || p.client!=c.nonce || p.epoch!=c.epoch {
+        p.import.import_error = "permission-denied"
+        return false
+    }
+    let token_opt: Option<u64> = if scope.is_empty() {
+        if !c.permits("mcp-settings-read") {
+            p.import.import_error = "permission-denied"
+            return false
+        }
+        try c.request_json("mcp-settings-read", Command {})
+    } else {
+        if !c.permits("project-settings") {
+            p.import.import_error = "permission-denied"
+            return false
+        }
+        let path = "/api/projects/${protocol.encode_param(scope)}/settings"
+        try c.request_json("project-settings", Command { path: move path })
+    }
+    let .Some(token) = token_opt else {
+        p.import.import_error = "permission-denied"
+        return false
+    }
+    // Parsed file keys and discovery ids are local to the source. Never
+    // reuse them for an upsert on another host, session or destination.
+    let created=pending.clone()
+    for server in mut created {
+        p.next_id+=1
+        server.id="mcp-${c.nonce}-${c.epoch}-${p.next_id}"
+    }
+    p.import.pending_servers=move created
+    p.import.pending_enabled = use_imports
+    p.import.read_token = token
+    p.import.read_epoch = p.epoch
+    p.import.read_scope = move scope
+    p.import.busy = true
+    p.import.import_error = ""
+    if p.import.token!=0 && p.import.epoch==c.epoch {c.release_read(p.import.token)}
+    p.import.token=0
+    p.import.epoch=0
+    p.import.json_text=""
+    p.import.open = false
+    p.import.groups = []
+    p.import.picks = []
+    p.revision += 1
+    true
+}
+
+pub fn ServerPage.import_cancel(mut p: ServerPage,mut c:Connection) {
+    if p.import.busy { return }
+    if p.import.token!=0 && p.import.epoch==c.epoch {c.release_read(p.import.token)}
+    p.import = ServerImportState {}
+    p.revision += 1
+}
+
+// Update loop

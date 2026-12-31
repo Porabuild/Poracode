@@ -1,0 +1,187 @@
+/// Agent vision dock model: scoped poll over thread-agent-vision, stream
+/// handoff for the shell bridge, and a typed large-preview overlay state.
+namespace ui_app
+
+pub struct AgentVisionUi {
+    pub collapsed: bool = false,
+    pub preview_open: bool = false,
+    pub state: state.DeviceVisionState = state.DeviceVisionState.new(),
+    pub source_label: str = "",
+    pub status_text: str = "",
+    pub cached_revision: u64 = 0,
+    pub revision: u64 = 0,
+    pub stream_token: u64 = 0,
+    pub stream_updates: u64 = 0,
+    pub stream_thread: str = "",
+    pub stream_host: str = "",
+    pub stream_epoch: u64 = 0,
+    pub stream_feed: std.Box<AgentVisionStreamUi> = std.Box.new(agent_vision_stream_new()),
+}
+
+@derive(Copy)
+pub enum VisionAction {
+    ToggleCollapse,
+    OpenPreview,
+    ClosePreview,
+}
+
+pub fn vision_ui_new() -> AgentVisionUi { AgentVisionUi {} }
+
+priv fn Model.vision_clear_stream(mut s: Model) {
+    s.vision.stream_token = 0
+    s.vision.stream_updates = 0
+    s.vision.stream_thread = ""
+    s.vision.stream_host = ""
+    s.vision.stream_epoch = 0
+}
+
+pub fn Model.vision_visible(s: Model) -> bool {
+    s.page==.Conversation && s.thread_docks.panel=="thread-info" &&
+        !s.terminal_open && !s.quick_drawing && !s.pullreq.view().open && !s.automations.open &&
+        !s.gh_actions.open && !s.project_options.open && !s.browser.requested &&
+        s.connection.phase==.Live && !s.connection.timeline.thread.is_empty()
+}
+
+pub fn Model.vision_deadline(s: Model) -> u64 {
+    if !s.vision_visible() { return 0 }
+    if s.vision.state.thread_id != s.connection.timeline.thread || !s.vision.state.visible { return 0 }
+    state.device_vision_deadline(s.vision.state)
+}
+
+pub fn Model.reconcile_vision(mut s: Model) {
+    let visible = s.vision_visible()
+    let thread = if visible { s.connection.timeline.thread.clone() } else { "" }
+    let host = if visible { s.connection.host_id.clone() } else { "" }
+    let epoch = if visible { s.connection.epoch } else { 0 }
+    let preview = !s.vision.collapsed
+    let now = s.connection.clock()
+    let _ = state.device_vision_sync(
+        mut s.vision.state, mut s.connection, thread, visible, preview, now,
+    )
+    let stale_owner = !visible || s.vision.stream_thread != thread ||
+        s.vision.stream_host != host || s.vision.stream_epoch != epoch
+    if stale_owner && s.vision.stream_token != 0 {
+        let token = s.vision.stream_token
+        s.vision_clear_stream()
+        let _ = s.connection.unsubscribe_vision(token)
+    }
+    if visible {
+        if s.vision.stream_token != 0 && s.connection.vision_snapshot(s.vision.stream_token).is_none() {
+            s.vision_clear_stream()
+        }
+        if s.vision.stream_token == 0 {
+            let token = s.connection.subscribe_vision(thread)
+            if token != 0 {
+                s.vision.stream_token = token
+                s.vision.stream_thread = thread.clone()
+                s.vision.stream_host = move host
+                s.vision.stream_epoch = epoch
+                s.vision.stream_updates = if s.connection.vision_snapshot(token) is .Some(snap) { snap.updates } else { 0 }
+            }
+        }
+        let listening = s.vision.stream_token != 0 && s.connection.vision_listening(s.vision.stream_token)
+        let _ = state.device_vision_set_stream_active(mut s.vision.state, thread, listening, now)
+        if s.vision.stream_token != 0 && s.connection.vision_snapshot(s.vision.stream_token) is .Some(snap) {
+            if snap.updates != s.vision.stream_updates {
+                s.vision.stream_updates = snap.updates
+                if listening || snap.vision.is_none() {
+                    let _ = state.device_vision_apply_value(
+                        mut s.vision.state, mut s.connection, thread, snap.vision, now,
+                    )
+                }
+            }
+        }
+        let _ = state.device_vision_tick(mut s.vision.state, mut s.connection, now)
+    } else if s.vision.preview_open {
+        s.vision.preview_open = false
+        s.vision.revision += 1
+    }
+    if s.vision.state.revision != s.vision.cached_revision {
+        s.vision.cached_revision = s.vision.state.revision
+        s.vision_cache()
+    }
+    s.vision_stream_sync(visible, thread, now)
+}
+
+priv fn Model.vision_cache(mut s: Model) {
+    match state.device_vision_current(s.vision.state) {
+        .Some(vision) => {
+            let source_msgid = state.device_vision_source_label(vision.source)
+            let source = s.catalog.text(source_msgid).to_owned()
+            let action_msgid = state.device_vision_action_label(vision.tool_name)
+            let action = s.catalog.text(action_msgid).to_owned()
+            let state_text = if s.vision.state.reconnecting {
+                s.catalog.text("Reconnecting").to_owned()
+            } else if vision.status == "error" {
+                s.catalog.text("Failed").to_owned()
+            } else {
+                action
+            }
+            s.vision.source_label = source.clone()
+            s.vision.status_text = "$source: $state_text"
+            s.vision.revision += 1
+        }
+        .None => {
+            let changed = !s.vision.source_label.is_empty() || !s.vision.status_text.is_empty() ||
+                s.vision.preview_open
+            s.vision.source_label = ""
+            s.vision.status_text = ""
+            s.vision.preview_open = false
+            if changed { s.vision.revision += 1 }
+        }
+    }
+}
+
+pub fn Model.vision_action(mut s: Model, action: VisionAction) {
+    match action {
+        .ToggleCollapse => {
+            s.vision.collapsed = !s.vision.collapsed
+            s.vision.revision += 1
+            s.reconcile_vision()
+        }
+        .OpenPreview => {
+            if state.device_vision_current(s.vision.state) is .Some(vision) && vision.image is .Some(_) {
+                s.vision.preview_open = true
+                s.vision.revision += 1
+            }
+        }
+        .ClosePreview => {
+            if s.vision.preview_open {
+                s.vision.preview_open = false
+                s.vision.revision += 1
+            }
+        }
+    }
+}
+
+pub fn Model.vision_set_stream_active(mut s: Model, active: bool) {
+    if !s.vision_visible() { return }
+    let thread = s.connection.timeline.thread.clone()
+    let now = s.connection.clock()
+    let _ = state.device_vision_set_stream_active(mut s.vision.state, thread, active, now)
+    if s.vision.state.revision != s.vision.cached_revision {
+        s.vision.cached_revision = s.vision.state.revision
+        s.vision_cache()
+    }
+}
+
+pub fn Model.vision_apply_stream_frame(mut s: Model, raw: str) -> bool {
+    if !s.vision_visible() { return false }
+    let thread = s.connection.timeline.thread.clone()
+    let now = s.connection.clock()
+    let changed = state.device_vision_apply_frame(
+        mut s.vision.state, mut s.connection, thread, raw, now,
+    )
+    if changed || s.vision.state.revision != s.vision.cached_revision {
+        s.vision.cached_revision = s.vision.state.revision
+        s.vision_cache()
+    }
+    changed
+}
+
+pub fn Model.vision_close_overlay(mut s: Model) {
+    if s.vision.preview_open || !s.vision.collapsed {
+        s.vision.preview_open = false
+        s.vision.revision += 1
+    }
+}

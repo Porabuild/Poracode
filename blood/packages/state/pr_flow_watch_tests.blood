@@ -1,0 +1,356 @@
+namespace state
+
+priv fn prf_watch_ctx(agent: protocol.PrFlowWatchAgent, settings: protocol.PrFlowWatchSettings) -> PrFlowWatchResolutionContext {
+    let empty: Vec<protocol.PrFlowWatchAgent> = []
+    PrFlowWatchResolutionContext {
+        location_kind: "posix", windows_agents: [agent.clone()], wsl_agents: empty, settings: settings.clone()
+    }
+}
+
+priv fn prf_default_watch_ctx() -> PrFlowWatchResolutionContext {
+    prf_watch_ctx(prf_agent("helper-a", ["model-a", "model-b"]), prf_settings("helper-a", "model-a"))
+}
+
+test "sends canonical controls from the automation slider without utility intent" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .None, "", .None, .None, .None, 0)
+    let .Some(read) = c.take() else { assert false; return }
+    assert read.operation == "pr-watch-read"
+    assert read.path == "/api/pr-watches?projectId=project-1&prNumber=42"
+    let null_lookup = protocol.pr_flow_decode_watch_read("{\"watch\":null}")
+    assert null_lookup is .Some(_)
+    let .Some(parsed_null) = null_lookup else { assert false; return }
+    assert parsed_null.watch is .None
+    let off_watch = prf_watch_obj("project-1", 42, "feature/pr-watch", false, false, "", "", prf_scope_source_json(), "")
+    assert c.accept(read, 200, "{\"watch\":$off_watch}", "")
+    state.update(mut c)
+    assert state.watch_loaded && state.trigger().label == "PR automation"
+    let selection = "{\"model\":\"model-a\",\"effort\":\"\",\"fast\":false,\"thinking\":false,\"contextSize\":\"\",\"selectionBinding\":{\"version\":1,\"kind\":\"family-member\"}}"
+    let settings = prf_settings("helper-a", "")
+    settings.selection_json = selection
+    let ctx = prf_watch_ctx(prf_agent("helper-a", ["model-a"]), settings)
+    state.toggle_popover()
+    assert state.popover_open
+    assert state.set_mode(mut c, "merge", ctx)
+    let .Some(upsert) = c.take() else { assert false; return }
+    assert upsert.operation == "pr-watch-upsert"
+    let body = std.json.Cursor.new(upsert.body)
+    assert body.field("projectId")?.as_str()? == "project-1"
+    assert body.field("prNumber")?.as_u64()? == 42
+    assert body.field("headBranch")?.as_str()? == "feature/pr-watch"
+    assert body.field("watchEnabled")?.as_bool()? && body.field("autoMerge")?.as_bool()?
+    assert body.field("agentKind")?.as_str()? == "helper-a"
+    let config = body.field("config")?
+    assert config.field("model")?.as_str()? == "model-a"
+    assert config.field("effort")?.as_str()? == ""
+    assert config.field("fast")?.as_bool()? == false
+    assert config.field("thinking")?.as_bool()? == false
+    assert config.field("contextSize")?.as_str()? == ""
+    assert (config.opt_field("selectionBinding")? is .None)
+    assert config.get_field("utilityIntent")? is .None
+    let expected_config = "{\"model\":\"model-a\",\"effort\":\"\",\"fast\":false,\"thinking\":false,\"contextSize\":\"\"}"
+    let watch_json = prf_watch_obj("project-1", 42, "feature/pr-watch", true, true, "helper-a", expected_config, "", "")
+    assert c.accept(upsert, 200, prf_watch_read(watch_json), "")
+    state.update(mut c)
+    assert state.watch is .Some(_) && !state.busy && state.toast_error.is_empty()
+}
+
+test "pauses a legacy watch until an explicit re-arm pins its public source scope" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    let source = prf_watch_source()
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .Some(source), "", .None, .None, .None, 0)
+    let legacy = prf_watch_obj("project-1", 42, "feature/pr-watch", true, false, "helper-a", "{\"model\":\"model-b\"}", "", "")
+    assert prf_watch_accept_read(mut c, legacy)
+    state.update(mut c)
+    assert state.scope_warning().contains("no source scope")
+    let trigger = state.trigger()
+    assert trigger.label == "PR automation paused: Auto Fix" && trigger.tone == "warning"
+    assert trigger.enabled && trigger.blocked && state.blocked()
+    assert state.rearm_available()
+    assert c.take() is .None
+    let ctx = prf_default_watch_ctx()
+    assert state.rearm(mut c, ctx)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "pr-watch-scoped-upsert"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("watchEnabled")?.as_bool()? && !body.field("autoMerge")?.as_bool()?
+    assert body.field("agentKind")?.as_str()? == "helper-a"
+    let config = body.field("config")?
+    assert config.field("model")?.as_str()? == "model-a"
+    let scope = body.field("reviewScope")?
+    assert scope.field("version")?.as_u64()? == 1
+    assert scope.field("forge")?.as_str()? == "gitlab"
+    assert scope.field("host")?.as_str()? == "https://git.example"
+    assert scope.field("repository")?.as_str()? == "example/poracode"
+    assert scope.field("account")?.field("login")?.as_str()? == "alice"
+    let watch_json = prf_watch_obj("project-1", 42, "feature/pr-watch", true, false, "helper-a", "{\"model\":\"model-a\"}", prf_scope_source_json(), "")
+    assert c.accept(req, 200, prf_watch_read(watch_json), "")
+    state.update(mut c)
+    assert state.scope_warning().is_empty() && !state.rearm_available()
+    let .Some(watch) = state.current_watch() else { assert false; return }
+    assert !watch.review_scope_json.is_empty() && watch.watch_enabled && !watch.auto_merge
+}
+
+test "does not re-arm an unsupported future scope" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .Some(prf_watch_source()), "", .None, .None, .None, 0)
+    let future = prf_watch_obj("project-1", 42, "feature/pr-watch", true, false, "helper-a", "{\"model\":\"model-a\"}", "", ",\"reviewScopeUnsupported\":true")
+    assert prf_watch_accept_read(mut c, future)
+    state.update(mut c)
+    assert state.scope_warning().contains("unsupported source-scope version")
+    assert !state.rearm_available()
+    let trigger = state.trigger()
+    assert trigger.label == "PR automation paused: Auto Fix" && trigger.tone == "warning"
+    let ctx = prf_default_watch_ctx()
+    assert !state.set_mode(mut c, "merge", ctx)
+    assert !state.set_mode(mut c, "fix", ctx)
+    assert c.take() is .None
+}
+
+test "caps the automation slider when the host cannot guard an automatic merge" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .Some(prf_watch_source()), "", .None, .None, .Some(false), 0)
+    assert prf_watch_accept_read(mut c, "")
+    state.update(mut c)
+    assert state.watch_loaded && state.slider_max() == 1
+    assert protocol.pr_flow_watch_slider_max(.Some(false)) == 1
+    let ctx = prf_default_watch_ctx()
+    assert !state.set_mode(mut c, "merge", ctx)
+    assert c.take() is .None
+    assert state.set_mode(mut c, "fix", ctx)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "pr-watch-scoped-upsert"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("watchEnabled")?.as_bool()? && !body.field("autoMerge")?.as_bool()?
+    assert body.get_field("reviewScope")? is .Some(_)
+    let watch_json = prf_watch_obj("project-1", 42, "feature/pr-watch", true, false, "helper-a", "{\"model\":\"model-a\",\"effort\":\"high\"}", prf_scope_source_json(), "")
+    assert c.accept(req, 200, prf_watch_read(watch_json), "")
+    state.update(mut c)
+    assert state.watch is .Some(_)
+}
+
+test "shows a newly created PR's automation immediately while reconciling it" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    let initial = protocol.PrFlowWatch {
+        project_id: "project-1", pr_number: 42, head_branch: "feature/pr-watch",
+        watch_enabled: true, auto_merge: true, agent_kind: "helper-a",
+        config_json: "{\"model\":\"model-a\",\"effort\":\"high\"}",
+        review_scope_json: prf_scope_source_json()
+    }
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .None, "", .Some(initial), .None, .None, 0)
+    assert state.watch_loaded && state.initial_watch_used == 1
+    let trigger = state.trigger()
+    assert trigger.label == "PR automation: Auto Merge" && trigger.icon == "merge"
+    assert trigger.tone == "foreground" && trigger.enabled && !trigger.blocked
+    assert state.slider_value() == 2 && !state.slider_disabled()
+    state.toggle_popover()
+    assert state.popover_open
+    let .Some(read) = c.take() else { assert false; return }
+    assert read.operation == "pr-watch-read"
+    assert state.current_watch() is .Some(_)
+}
+
+test "indicates the selected automation mode on the trigger icon and label" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .None, "", .None, .None, .None, 0)
+    let watch_json = prf_watch_obj("project-1", 42, "feature/pr-watch", true, false, "helper-a", "{\"model\":\"model-a\",\"effort\":\"high\"}", prf_scope_source_json(), "")
+    assert prf_watch_accept_read(mut c, watch_json)
+    state.update(mut c)
+    let trigger = state.trigger()
+    assert trigger.label == "PR automation: Auto Fix" && trigger.icon == "wrench" && trigger.icon != "merge"
+    assert trigger.tone == "foreground" && trigger.enabled && !trigger.blocked
+    assert state.slider_value() == 1
+    let ctx = prf_default_watch_ctx()
+    assert state.set_mode(mut c, "off", ctx)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "pr-watch-delete"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("projectId")?.as_str()? == "project-1" && body.field("prNumber")?.as_u64()? == 42
+}
+
+test "enables watching with the AI Helpers conflict resolver model" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .None, "/repo-worktree", .None, .None, .None, 0)
+    assert prf_watch_accept_read(mut c, "")
+    state.update(mut c)
+    assert state.watch_loaded && !state.trigger().enabled
+    assert !state.slider_disabled()
+    let ctx = prf_default_watch_ctx()
+    assert state.set_mode(mut c, "fix", ctx)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "pr-watch-upsert"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("projectId")?.as_str()? == "project-1"
+    assert body.field("prNumber")?.as_u64()? == 42
+    assert body.field("headBranch")?.as_str()? == "feature/pr-watch"
+    assert body.field("worktreePath")?.as_str()? == "/repo-worktree"
+    assert body.field("watchEnabled")?.as_bool()? && !body.field("autoMerge")?.as_bool()?
+    assert body.field("agentKind")?.as_str()? == "helper-a"
+    let config = body.field("config")?
+    assert config.field("model")?.as_str()? == "model-a" && config.field("effort")?.as_str()? == "high"
+    let watch_json = prf_watch_obj("project-1", 42, "feature/pr-watch", true, false, "helper-a", "{\"model\":\"model-a\",\"effort\":\"high\"}", prf_scope_source_json(), "")
+    assert c.accept(req, 200, prf_watch_read(watch_json), "")
+    state.update(mut c)
+    assert state.trigger().label == "PR automation: Auto Fix"
+}
+
+test "watches and fixes blockers before auto-merging" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .None, "", .None, .None, .None, 0)
+    assert prf_watch_accept_read(mut c, "")
+    state.update(mut c)
+    let ctx = prf_default_watch_ctx()
+    assert state.set_mode(mut c, "merge", ctx)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "pr-watch-upsert"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("watchEnabled")?.as_bool()? && body.field("autoMerge")?.as_bool()?
+    assert body.field("agentKind")?.as_str()? == "helper-a"
+    assert body.get_field("worktreePath")? is .None
+    let config = body.field("config")?
+    assert config.field("model")?.as_str()? == "model-a" && config.field("effort")?.as_str()? == "high"
+    let watch_json = prf_watch_obj("project-1", 42, "feature/pr-watch", true, true, "helper-a", "{\"model\":\"model-a\",\"effort\":\"high\"}", prf_scope_source_json(), "")
+    assert c.accept(req, 200, prf_watch_read(watch_json), "")
+    state.update(mut c)
+    assert state.trigger().label == "PR automation: Auto Merge"
+}
+
+test "shows the remote connection error when an automation action fails" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .None, "", .None, .None, .None, 0)
+    assert prf_watch_accept_read(mut c, "")
+    state.update(mut c)
+    let ctx = prf_default_watch_ctx()
+    assert state.set_mode(mut c, "merge", ctx)
+    assert state.busy
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 503, "{\"error\":{\"code\":\"unavailable\",\"message\":\"Can't reach the remote server. Check that it is online, then reconnect it.\"}}", "")
+    state.update(mut c)
+    assert !state.busy && state.watch_loaded
+    assert state.toast_error == "Can't reach the remote server. Check that it is online, then reconnect it."
+    state.clear_toast()
+    assert state.toast_error.is_empty() && state.toast_warning.is_empty()
+}
+
+test "refreshes the visible PR while Poracode is watching it" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .None, "", .None, .None, .None, 0)
+    let watch_json = prf_watch_obj("project-1", 42, "feature/pr-watch", true, false, "helper-a", "{\"model\":\"model-a\",\"effort\":\"high\"}", prf_scope_source_json(), ",\"activeThreadId\":\"thread-1\"")
+    assert prf_watch_accept_read(mut c, watch_json)
+    state.update(mut c)
+    assert state.refresh_requests == 1
+    assert c.take() is .None
+    let .Some(watch) = state.current_watch() else { assert false; return }
+    assert watch.active_thread_id == "thread-1"
+}
+
+test "explains why automation is holding off instead of looking watched" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .None, "", .None, .None, .None, 0)
+    let watch_json = prf_watch_obj("project-1", 42, "feature/pr-watch", true, false, "helper-a", "{\"model\":\"model-a\",\"effort\":\"high\"}", prf_scope_source_json(), ",\"blockedReason\":\"worktree-unavailable\"")
+    assert prf_watch_accept_read(mut c, watch_json)
+    state.update(mut c)
+    let trigger = state.trigger()
+    assert trigger.label == "PR automation paused: Auto Fix" && trigger.tone == "warning"
+    assert trigger.enabled && trigger.blocked && state.blocked()
+    let status = state.status()
+    assert status.kind == "warning" && status.role == "status" && status.warning
+    assert status.text.contains("this PR's branch could not be checked out")
+}
+
+test "describes an unavailable configured helper without assuming it is disconnected" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .None, "", .None, .None, .None, 0)
+    let watch_json = prf_watch_obj("project-1", 42, "feature/pr-watch", true, false, "helper-a", "{\"model\":\"model-a\",\"effort\":\"high\"}", prf_scope_source_json(), ",\"blockedReason\":\"agent-unavailable\"")
+    assert prf_watch_accept_read(mut c, watch_json)
+    state.update(mut c)
+    assert state.trigger().label == "PR automation paused: Auto Fix"
+    let status = state.status()
+    assert status.kind == "warning" && status.role == "status"
+    assert status.text.contains("configured helper agent is unavailable")
+    assert !status.text.contains("Connect")
+}
+
+test "explains the explicit resume needed after conflicting duplicate watches" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .None, "", .None, .None, .None, 0)
+    let watch_json = prf_watch_obj("project-1", 42, "feature/pr-watch", false, false, "", "", prf_scope_source_json(), ",\"blockedReason\":\"duplicate-project-watches\"")
+    assert prf_watch_accept_read(mut c, watch_json)
+    state.update(mut c)
+    let trigger = state.trigger()
+    assert trigger.label == "PR automation paused" && trigger.icon == "workflow"
+    assert trigger.tone == "warning" && !trigger.enabled && trigger.blocked
+    let status = state.status()
+    assert status.kind == "warning" && status.role == "status" && status.warning
+    assert status.text == "Duplicate projects had different automation threads. Review those threads, then choose an automation mode to resume."
+}
+
+test "shows a fresh launch error instead of a stale block" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .None, "", .None, .None, .None, 0)
+    let watch_json = prf_watch_obj("project-1", 42, "feature/pr-watch", true, false, "helper-a", "{\"model\":\"model-a\",\"effort\":\"high\"}", prf_scope_source_json(), ",\"lastError\":\"supervisor rejected the launch\",\"blockedReason\":\"agent-unavailable\"")
+    assert prf_watch_accept_read(mut c, watch_json)
+    state.update(mut c)
+    let trigger = state.trigger()
+    assert trigger.label == "PR automation: Auto Fix" && !trigger.blocked && trigger.tone == "foreground"
+    let status = state.status()
+    assert status.kind == "error" && status.text == "supervisor rejected the launch"
+    assert !status.text.contains("configured helper agent is unavailable")
+}
+
+test "falls back to the watch's stored agent when resolution is transiently empty" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .None, "", .None, .None, .None, 0)
+    let watch_json = prf_watch_obj("project-1", 42, "feature/pr-watch", true, false, "helper-b", "{\"model\":\"model-b\",\"effort\":\"high\"}", prf_scope_source_json(), "")
+    assert prf_watch_accept_read(mut c, watch_json)
+    state.update(mut c)
+    let ctx = prf_watch_ctx(prf_agent("helper-b", ["model-b"]), prf_settings("helper-a", "model-a"))
+    assert state.set_mode(mut c, "merge", ctx)
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("agentKind")?.as_str()? == "helper-b"
+    assert body.field("autoMerge")?.as_bool()?
+    let config = body.field("config")?
+    assert config.field("model")?.as_str()? == "model-b" && config.field("effort")?.as_str()? == "high"
+    let updated = prf_watch_obj("project-1", 42, "feature/pr-watch", true, true, "helper-b", "{\"model\":\"model-b\",\"effort\":\"high\"}", prf_scope_source_json(), "")
+    assert c.accept(req, 200, prf_watch_read(updated), "")
+    state.update(mut c)
+    assert state.trigger().label == "PR automation: Auto Merge"
+}
+
+test "re-resolves the current helper agent when the mode changes" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .None, "", .None, .None, .None, 0)
+    let watch_json = prf_watch_obj("project-1", 42, "feature/pr-watch", true, false, "helper-a", "{\"model\":\"model-a\",\"effort\":\"high\"}", prf_scope_source_json(), "")
+    assert prf_watch_accept_read(mut c, watch_json)
+    state.update(mut c)
+    let settings = prf_settings("helper-a", "model-b")
+    let ctx = prf_watch_ctx(prf_agent("helper-a", ["model-a", "model-b"]), settings)
+    assert state.set_mode(mut c, "merge", ctx)
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("agentKind")?.as_str()? == "helper-a"
+    assert body.field("autoMerge")?.as_bool()?
+    let config = body.field("config")?
+    assert config.field("model")?.as_str()? == "model-b" && config.field("effort")?.as_str()? == "high"
+    let updated = prf_watch_obj("project-1", 42, "feature/pr-watch", true, true, "helper-a", "{\"model\":\"model-b\",\"effort\":\"high\"}", prf_scope_source_json(), "")
+    assert c.accept(req, 200, prf_watch_read(updated), "")
+    state.update(mut c)
+    assert state.current_watch() is .Some(_)
+}

@@ -1,0 +1,64 @@
+namespace protocol
+
+/// Bounded catalog changes upgrade declaration (`catalogChanges=bounded-v1`).
+/// Only the exact version advertised by the same fresh descriptor counts.
+pub const SOCKET_CATALOG_CHANGES: str = "bounded-v1"
+pub const SOCKET_CATALOG_CHANGES_PARAM: str = "catalogChanges"
+pub const SOCKET_CATALOG_CHANGES_VERSION: u64 = 1
+
+/// Close code and reason the host uses for a refused or expired authorization.
+/// The deadline close is routine: the next ticket mint renews the same session.
+pub const SOCKET_CLOSE_POLICY_VIOLATION: u64 = 1008
+pub const SOCKET_SESSION_EXPIRED_REASON: str = "Remote access session expired"
+
+/// A policy-violation close, or the host's routine session-deadline reason on
+/// any close code, is an authorization close rather than a transport loss.
+pub fn socket_epochs_unauthorized_close(code: u64, reason: str) -> bool {
+    code == SOCKET_CLOSE_POLICY_VIOLATION || reason == SOCKET_SESSION_EXPIRED_REASON
+}
+
+/// Encode the correlated health ping accepted by the socket's client schema.
+/// The caller supplies a unique non-empty id so a pong can only answer its own
+/// outstanding probe.
+pub fn socket_epochs_ping(id: str, sent_at_ms: u64) -> str {
+    "{\"type\":\"ping\",\"id\":${std.json.encode(id)},\"sentAt\":$sent_at_ms}"
+}
+
+/// Read the v1 bounded-catalog-changes capability from a validated environment
+/// descriptor. A malformed descriptor fails closed rather than declaring.
+pub fn socket_epochs_catalog_changes_supported(environment_json: str) -> bool
+    fails { std.json.Bad, Rejection } {
+    let _ = environment(environment_json)?
+    let row = std.json.Cursor.new(environment_json)
+    if row.opt_field("capabilities")? is .Some(caps) {
+        if caps.opt_field("boundedCatalogChanges")? is .Some(capability) {
+            return capability.field("versions")?.decode<Vec<u64>>()?.contains(SOCKET_CATALOG_CHANGES_VERSION)
+        }
+    }
+    false
+}
+
+/// Add or remove the declaration on an existing `/ws?` upgrade path without
+/// rewriting any other query parameter. Any stale declaration is removed first,
+/// making the helper idempotent and fail closed on a non-upgrade path or fragment.
+pub fn socket_epochs_catalog_changes_path(path: str, declare: bool) -> str fails { Rejection } {
+    if !path.starts_with("/ws?") || path.len() > 16384 || path.contains("#") { fail .Invalid }
+    let query = path[4..path.len()].clone()
+    if query.is_empty() { fail .Invalid }
+    let kept: Vec<str> = []
+    for pair in query.split("&") {
+        if pair.is_empty() { continue }
+        let at = pair.find("=") ?? pair.len()
+        let key = pair[0..at]
+        if key == SOCKET_CATALOG_CHANGES_PARAM { continue }
+        kept.push(pair.clone())
+    }
+    if declare { kept.push("${SOCKET_CATALOG_CHANGES_PARAM}=${SOCKET_CATALOG_CHANGES}") }
+    if kept.is_empty() { fail .Invalid }
+    let out = "/ws?"
+    for i in 0..kept.len() {
+        if i > 0 { out.push("&") }
+        out.push(kept[i])
+    }
+    move out
+}

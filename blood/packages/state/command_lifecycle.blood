@@ -1,0 +1,316 @@
+namespace state
+
+/// Pure coordinator for thread done/archive/removal, host command
+/// acknowledgement and safe close. Optimistic fields are revision-fenced and
+/// rollback restores only fields this write owned. Host commands go through
+/// `Connection.request_json("thread-command", ...)` with captured
+/// `CatalogAuthority`; receipts are consumed or released on every path.
+pub struct CommandLifecyclePaneSlot {
+    pub pane_id: str = ""
+    pub slot_id: str = ""
+}
+
+pub struct CommandLifecycleVisual {
+    pub key: str = ""
+    pub host: str = ""
+    pub thread: str = ""
+}
+
+pub struct CommandLifecycleServerHost {
+    pub connection: str = ""
+    pub desktop: str = ""
+}
+
+pub struct CommandLifecycleEffect {
+    pub kind: str = ""
+    pub thread: str = ""
+    pub host: str = ""
+    pub message: str = ""
+    pub project: str = ""
+    pub worktree: str = ""
+    pub thread_ids: Vec<str> = []
+    pub return_to_main: bool = false
+}
+
+pub struct CommandLifecycleDeleteDialog {
+    pub kind: str = "single-thread"
+    pub thread_id: str = ""
+    pub project_id: str = ""
+    pub worktree_path: Option<str> = .None
+    pub worktree_branch: Option<str> = .None
+    pub anchor_x: i64 = 0
+    pub anchor_y: i64 = 0
+    pub has_anchor: bool = false
+}
+
+pub struct CommandLifecycleEdit {
+    pub thread_id: str = ""
+    pub base_raw: str = ""
+    pub fields: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+}
+
+pub struct CommandLifecycleJob {
+    pub id: u64 = 0
+    pub token: u64 = 0
+    pub owner: Option<CatalogAuthority> = .None
+    pub kind: str = ""
+    pub thread_id: str = ""
+    pub host_thread_id: str = ""
+    pub project_id: str = ""
+    pub host_project_id: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub worktree_is_new: bool = false
+    pub preserve_provisioning: bool = false
+    pub affected: Vec<str> = []
+    pub revision: u64 = 0
+    pub fields: Vec<str> = []
+    pub old_view: SidebarRowsView = .Home
+    pub painted_view: SidebarRowsView = .Home
+    pub old_pane_layout: Option<CommandLifecyclePaneSlot> = .None
+    pub restore_view: bool = false
+    pub close_window: bool = false
+    pub cleanup_done: bool = false
+    pub done_value: bool = false
+    pub forget_visual: bool = false
+    pub visual_host: str = ""
+    pub visual_thread: str = ""
+    pub old_status: str = ""
+    pub painted_status: str = ""
+    pub now: str = ""
+    pub group_action_id: u64 = 0
+    pub body: str = ""
+}
+
+pub struct CommandLifecycleRetry {
+    pub kind: str = ""
+    pub thread_id: str = ""
+    pub project_id: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub worktree_is_new: bool = false
+    pub preserve_provisioning: bool = false
+}
+
+pub struct CommandLifecycleGroupAction {
+    pub id: u64 = 0
+    pub project_id: str = ""
+    pub host_project_id: str = ""
+    pub worktree_path: str = ""
+    pub thread_ids: Vec<str> = []
+    pub host_key: str = ""
+    pub host_thread_id: str = ""
+    pub remote: bool = false
+    pub has_threads_changed: bool = true
+    pub active: bool = true
+    pub job_id: u64 = 0
+}
+
+pub struct CommandLifecycle {
+    // A direct host's ids have no remote projection fields. Keep this
+    // distinction explicit so the browser and managed shell always use
+    // the same versioned command route for bare thread ids.
+    pub attached:Option<CatalogAuthority> = .None
+    pub host_key: str = ""
+    pub view: SidebarRowsView = .Home
+    pub pane_layout: Option<CommandLifecyclePaneSlot> = .None
+    pub dialog: Option<CommandLifecycleDeleteDialog> = .None
+    pub delete_pref: str = ""
+    /// Work the reader agreed to lose with the next worktree removal, as JSON.
+    pub confirmed_work: str = ""
+    pub jobs: Vec<CommandLifecycleJob> = []
+    pub edits: Vec<CommandLifecycleEdit> = []
+    pub effects: Vec<CommandLifecycleEffect> = []
+    pub retries: Vec<CommandLifecycleRetry> = []
+    pub terminal: CommandLifecycleTerminal = CommandLifecycleTerminal {}
+    pub visuals: Vec<CommandLifecycleVisual> = []
+    pub server_hosts: Vec<CommandLifecycleServerHost> = []
+    pub own_windows: Vec<str> = []
+    pub hidden: Vec<str> = []
+    pub provisioning: Vec<str> = []
+    pub launch_created: Vec<str> = []
+    pub launch_uncertain: Vec<str> = []
+    pub pending_launches: Vec<str> = []
+    pub in_thread_window: bool = false
+    pub reopen_enabled: bool = true
+    pub group_actions: Vec<CommandLifecycleGroupAction> = []
+    pub workspaces: Vec<SidebarRowsWorkspace> = []
+    pub active_workspace: str = ""
+    pub sort_mode: SidebarRowsSortMode = .Updated
+    pub list_layout: str = "grouped"
+    pub flat_filter: Option<Vec<str>> = .None
+    pub home_scope_enabled: bool = false
+    pub runtime: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub next_id: u64 = 1
+    pub next_revision: u64 = 1
+    pub revision: u64 = 0
+}
+
+pub fn command_lifecycle_new(host_key: str) -> CommandLifecycle {
+    CommandLifecycle { host_key: host_key.clone() }
+}
+
+pub fn command_lifecycle_attached(c:Connection) -> CommandLifecycle {
+    CommandLifecycle {host_key:c.host_id.clone(),attached:.Some(CatalogAuthority.capture(c))}
+}
+
+pub fn CommandLifecycle.current(s:CommandLifecycle,c:Connection)->bool {
+    s.attached is .Some(owner) && owner.matches(c)
+}
+
+pub fn command_lifecycle_set_server_host(
+    mut s: CommandLifecycle,
+    connection: str,
+    desktop: str,
+) {
+    for i in 0..s.server_hosts.len() {
+        if s.server_hosts[i].connection == connection {
+            s.server_hosts[i].desktop = desktop.clone()
+            return
+        }
+    }
+    s.server_hosts.push(CommandLifecycleServerHost {
+        connection: connection.clone(),
+        desktop: desktop.clone(),
+    })
+}
+
+pub fn command_lifecycle_visual_host(s: CommandLifecycle, connection: str) -> Option<str> {
+    if connection.is_empty() { return .None }
+    for entry in s.server_hosts {
+        if entry.connection == connection && !entry.desktop.is_empty() {
+            return .Some(entry.desktop.clone())
+        }
+    }
+    .None
+}
+
+pub fn command_lifecycle_add_visual(
+    mut s: CommandLifecycle,
+    key: str,
+    host: str,
+    thread: str,
+) {
+    s.visuals.push(CommandLifecycleVisual {
+        key: key.clone(),
+        host: host.clone(),
+        thread: thread.clone(),
+    })
+}
+
+pub fn command_lifecycle_has_visual(s: CommandLifecycle, key: str) -> bool {
+    for entry in s.visuals {
+        if entry.key == key { return true }
+    }
+    false
+}
+
+pub fn command_lifecycle_set_own_windows(mut s: CommandLifecycle, ids: Vec<str>) {
+    s.own_windows = ids.clone()
+}
+
+pub fn command_lifecycle_set_delete_pref(mut s: CommandLifecycle, pref: str) {
+    s.delete_pref = pref.clone()
+}
+
+pub fn command_lifecycle_set_provisioning(mut s: CommandLifecycle, thread_id: str) {
+    if !s.provisioning.contains(thread_id.clone()) { s.provisioning.push(thread_id.clone()) }
+}
+
+pub fn command_lifecycle_mark_launch_created(mut s: CommandLifecycle, thread_id: str) {
+    if !s.launch_created.contains(thread_id.clone()) { s.launch_created.push(thread_id.clone()) }
+}
+
+pub fn command_lifecycle_mark_launch_uncertain(mut s: CommandLifecycle, thread_id: str) {
+    if !s.launch_uncertain.contains(thread_id.clone()) { s.launch_uncertain.push(thread_id.clone()) }
+}
+
+pub fn command_lifecycle_take_effects(mut s: CommandLifecycle) -> Vec<CommandLifecycleEffect> {
+    std.mem.replace(mut s.effects, [])
+}
+
+pub fn command_lifecycle_pending(s: CommandLifecycle) -> bool {
+    !s.jobs.is_empty()
+}
+
+pub fn command_lifecycle_pending_count(s: CommandLifecycle) -> u64 {
+    s.jobs.len()
+}
+
+pub fn command_lifecycle_should_confirm_delete(pref: str) -> bool {
+    pref != "thread-and-worktree"
+}
+
+pub fn command_lifecycle_archive_threads(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_ids: Vec<str>,
+    now: str,
+) -> bool {
+    let ok = false
+    for thread_id in thread_ids {
+        if command_lifecycle_archive_thread(mut c, mut s, thread_id, now) { ok = true }
+    }
+    ok
+}
+
+pub fn command_lifecycle_delete_threads(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_ids: Vec<str>,
+    now: str,
+) -> bool {
+    let ok = false
+    for thread_id in thread_ids {
+        if command_lifecycle_delete_thread(mut c, mut s, thread_id, "", "", now) {
+            ok = true
+        }
+    }
+    ok
+}
+
+pub fn command_lifecycle_project_thread(
+    c: Connection,
+    s: CommandLifecycle,
+    incoming: Thread,
+) -> Thread {
+    let edit_index = cl_find_edit(s, incoming.id)
+    let .Some(ei) = edit_index else { return incoming.clone() }
+    let source = cl_lookup(c, incoming.id)
+    let .Some(current) = source else { return incoming.clone() }
+    let raw = incoming.raw.clone()
+    for field in s.edits[ei].fields.keys() {
+        if protocol.agent_inventory_object_has_field(current.raw, field) {
+            let value = protocol.agent_inventory_object_field_raw(current.raw, field)
+            raw = protocol.agent_inventory_patch_object(raw, field, .Some(value))
+        } else {
+            raw = protocol.agent_inventory_patch_object(raw, field, .None)
+        }
+    }
+    let parsed = cl_parse_thread(raw)
+    if parsed is .Some(row) { return row }
+    incoming.clone()
+}
+
+pub fn command_lifecycle_complete_group_action(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    action_id: u64,
+) -> bool {
+    let found: Option<u64> = .None
+    for i in 0..s.group_actions.len() {
+        if s.group_actions[i].id == action_id { found = .Some(i); break }
+    }
+    let .Some(index) = found else { return false }
+    if !s.group_actions[index].active { return false }
+    let action = s.group_actions[index].clone()
+    for thread_id in action.thread_ids.clone() {
+        let _ = cl_remove_row(mut c, thread_id)
+        cl_view_remove_thread(mut s, thread_id)
+    }
+    cl_cleanup_worktree_ui(mut s, action.worktree_path)
+    s.group_actions[index].active = false
+    s.revision += 1
+    true
+}
+

@@ -1,0 +1,313 @@
+/// Revert a thread to the checkpoint before one of its prompts. The host owns
+/// the whole operation: provider rollback, file restore and transcript cut.
+namespace state
+
+@derive(Copy, Eq)
+pub enum RevertError { None, Failed, Ambiguous }
+
+pub struct RevertRepository {
+    pub id: str
+    pub name: str
+    pub files: u64
+}
+
+priv struct UnsettledRevert {
+    item: str
+    key: str
+}
+
+pub struct CheckpointRevert {
+    pub open: bool = false
+    pub thread: str = ""
+    pub checkpoint: str = ""
+    pub token: u64 = 0
+    pub skip: bool = false
+    pub error: RevertError = .None
+    pub message: str = ""
+    /// Unknown until the host lists the thread's file checkpoints.
+    pub files_known: bool = false
+    pub has_files: bool = false
+    pub repositories: Vec<RevertRepository> = []
+    pub left_alone: str = ""
+    /// The provider kept its own copy of the removed messages.
+    pub local_only: bool = false
+    pub serial: u64 = 0
+    pub ops: std.Box<CheckpointOps> = std.Box.new(CheckpointOps.new())
+    priv key: str = ""
+    priv prompt: Vec<protocol.Block> = []
+    priv listing: u64 = 0
+    priv naming: u64 = 0
+    priv saved: Vec<str> = []
+    priv changed: Vec<protocol.Change> = []
+    /// Attempts whose reply was lost. The same key asks the host about the same
+    /// operation instead of reverting twice.
+    priv unsettled: Vec<UnsettledRevert> = []
+    host: str = ""
+    epoch: u64 = 0
+}
+
+pub struct RevertedDraft {
+    pub thread: str
+    pub content: Vec<protocol.Block>
+}
+
+pub fn CheckpointRevert.new() -> CheckpointRevert { CheckpointRevert {} }
+
+pub fn CheckpointRevert.busy(r: CheckpointRevert) -> bool { r.token != 0 }
+
+/// The thread row's fork boundary: its inherited history is not its own to revert.
+priv fn inherited_until(raw: str) -> str {
+    let found: Option<str> = try {
+        let row = std.json.Cursor.new(raw)
+        let out = ""
+        if row.opt_field("forkedFrom")? is .Some(fork) { out = fork.str_or("throughItemId", "")? }
+        .Some(move out)
+    } catch { std.json.Bad { .. } => .None }
+    found ?? ""
+}
+
+/// The checkpoint item a prompt can revert to, or none while a turn runs, in
+/// the home scope, or when only inherited messages come before it.
+pub fn Connection.revert_target(c: Connection, index: u64) -> Option<u64> {
+    if c.phase != .Live || c.timeline.loading || !c.permits("thread-checkpoint-revert") { return .None }
+    let .Some(at) = c.timeline.checkpoint_before(index) else { return .None }
+    let .Some(slot) = c.workspace.threads.find_index { row => row.id == c.timeline.thread } else { return .None }
+    let row = c.workspace.threads[slot]
+    if !c.timeline.open_turn.is_empty() || row.status == "working" { return .None }
+    if c.workspace.projects.find_index({ project => project.id == row.project && project.home }).is_some() { return .None }
+    if row.raw.contains("\"forkedFrom\"") {
+        let boundary = inherited_until(row.raw)
+        if !boundary.is_empty() {
+            let .Some(edge) = c.timeline.index(boundary) else { return .None }
+            if at <= edge { return .None }
+        }
+    }
+    .Some(at)
+}
+
+/// Which rows offer the revert action, kept between frames.
+pub struct RevertRows {
+    priv thread: str = ""
+    priv revision: u64 = 0
+    priv count: u64 = 0
+    priv open: bool = false
+    priv rows: Vec<bool> = []
+}
+
+pub fn RevertRows.new() -> RevertRows { RevertRows {} }
+
+@budget(max_heap_allocs: 0)
+pub fn RevertRows.allows(r: RevertRows, index: u64) -> bool { r.open && index < r.rows.len() && r.rows[index] }
+
+/// The part of `revert_target` every row shares, cheap enough for each reply.
+priv fn revert_offered(c: Connection) -> bool {
+    if c.phase != .Live || c.timeline.loading || !c.timeline.open_turn.is_empty() || !c.permits("thread-checkpoint-revert") { return false }
+    let .Some(slot) = c.workspace.threads.find_index { row => row.id == c.timeline.thread } else { return false }
+    c.workspace.threads[slot].status != "working"
+}
+
+pub fn RevertRows.review(mut r: RevertRows, c: Connection) {
+    r.open = revert_offered(c)
+    if !r.open || (r.thread == c.timeline.thread && r.revision == c.timeline.revision && r.count == c.timeline.items.len()) { return }
+    r.thread = c.timeline.thread.clone()
+    r.revision = c.timeline.revision
+    r.count = c.timeline.items.len()
+    r.rows.clear()
+    let .Some(slot) = c.workspace.threads.find_index { row => row.id == r.thread } else { return }
+    let row = c.workspace.threads[slot]
+    if c.workspace.projects.find_index({ project => project.id == row.project && project.home }).is_some() { return }
+    let from = 0u64
+    if row.raw.contains("\"forkedFrom\"") {
+        let boundary = inherited_until(row.raw)
+        if !boundary.is_empty() {
+            let .Some(edge) = c.timeline.index(boundary) else { return }
+            from = edge + 1
+        }
+    }
+    // One pass: a prompt can revert once a visible row of its own precedes it.
+    let anchored = false
+    for i in 0..c.timeline.items.len() {
+        let item = c.timeline.items[i]
+        let prompt = item.kind == "user_message" && item.parent.is_empty()
+        r.rows.push(prompt && anchored)
+        if !anchored && i >= from && item.kind != "user_message" && item.parent.is_empty() && transcript_images_item_visible(item) { anchored = true }
+    }
+}
+
+/// Other open chats working in the same folder.
+pub fn CheckpointRevert.sharing(r: CheckpointRevert, c: Connection) -> u64 {
+    let .Some(slot) = c.workspace.threads.find_index { row => row.id == r.thread } else { return 0 }
+    let own = c.workspace.threads[slot]
+    let count = 0u64
+    for row in c.workspace.threads {
+        if row.id != own.id && !row.archived && row.project == own.project && row.worktree == own.worktree { count += 1 }
+    }
+    count
+}
+
+pub fn CheckpointRevert.begin(mut r: CheckpointRevert, mut c: Connection, index: u64, ask: bool) -> bool {
+    if r.busy() { return false }
+    let .Some(at) = c.revert_target(index) else { return false }
+    let id = c.timeline.items[at].id.clone()
+    let retained = r.unsettled.find_index { row => row.item == id }
+    let key = if retained is .Some(i) { r.unsettled[i].key.clone() } else { c.identity("ckpt-revert") }
+    let kept_ops = std.mem.replace(mut r.ops, std.Box.new(CheckpointOps.new()))
+    r = CheckpointRevert { open: ask, thread: c.timeline.thread.clone(), checkpoint: move id, key: move key
+        prompt: c.timeline.items[index].blocks.clone(), unsettled: std.mem.replace(mut r.unsettled, [])
+        serial: r.serial + 1, ops: move kept_ops, host: c.host_id.clone(), epoch: c.epoch }
+    if ask { read_checkpoints(mut r, mut c) } else { r.confirm(mut c) }
+    true
+}
+
+priv fn read_checkpoints(mut r: CheckpointRevert, mut c: Connection) {
+    let .Some(slot) = c.workspace.threads.find_index { row => row.id == r.thread } else { return }
+    let row = c.workspace.threads[slot]
+    let .Some(place) = c.workspace.projects.find_index { project => project.id == row.project } else { return }
+    let location = c.workspace.projects[place].location.clone()
+    if !row.worktree.is_empty() { location = protocol.launch_intent_project_location(location, row.worktree) }
+    let body = "{\"projectLocation\":$location,\"threadId\":${std.json.encode(r.thread)}}"
+    let issued: Option<u64> = try c.call("listFileCheckpoints", body)
+    r.listing = issued ?? 0
+}
+
+pub fn CheckpointRevert.confirm(mut r: CheckpointRevert, mut c: Connection) {
+    if r.busy() || r.thread.is_empty() || r.host != c.host_id || r.thread != c.timeline.thread || !c.timeline.open_turn.is_empty() { return }
+    let command = Command { path: "/api/threads/${protocol.encode_param(r.thread)}/checkpoint-revert"
+        id: "checkpoint-revert:${r.key}"
+        body: "{\"checkpointItemId\":${std.json.encode(r.checkpoint)},\"operationKey\":${std.json.encode(r.key)}}" }
+    let issued: Option<u64> = try c.request_json("thread-checkpoint-revert", command)
+    r.message = ""
+    r.error = .None
+    if issued is .Some(token) { r.token = token; r.epoch = c.epoch } else { r.error = .Failed }
+}
+
+pub fn CheckpointRevert.dismiss(mut r: CheckpointRevert) {
+    if r.busy() { return }
+    let kept_ops = std.mem.replace(mut r.ops, std.Box.new(CheckpointOps.new()))
+    r = CheckpointRevert { unsettled: std.mem.replace(mut r.unsettled, []), serial: r.serial + 1, ops: move kept_ops, host: r.host.clone() }
+}
+
+priv fn name_repositories(mut r: CheckpointRevert, listed: protocol.ProjectOptionsRepositories, root: str) {
+    r.repositories = []
+    let seen = Set.new<str>()
+    for change in r.changed {
+        let id = change.repo.clone()
+        if !r.saved.contains(id) || !seen.insert("$id\n${change.path}") { continue }
+        if r.repositories.find_index({ row => row.id == id }) is .Some(i) { r.repositories[i].files += 1; continue }
+        // The project folder itself has an empty id.
+        let name = if id.is_empty() { root.clone() } else { id.clone() }
+        r.repositories.push(RevertRepository { id: move id, name: move name, files: 1 })
+    }
+    let ordered: Vec<RevertRepository> = []
+    let alone = ""
+    for entry in listed.repositories {
+        if r.repositories.find_index({ row => row.id == entry.id }) is .Some(i) {
+            let row = r.repositories.try_remove(i)
+            if row is .Some(value) { ordered.push(RevertRepository { id: value.id.clone(), name: entry.name.clone(), files: value.files }) }
+        } else if !entry.hidden && !r.saved.contains(entry.id) {
+            if !alone.is_empty() { alone.push(", ") }
+            alone.push(entry.name)
+        }
+    }
+    for row in r.repositories { ordered.push(RevertRepository { id: row.id.clone(), name: row.name.clone(), files: row.files }) }
+    r.repositories = move ordered
+    r.left_alone = move alone
+}
+
+priv fn accept_checkpoints(mut r: CheckpointRevert, mut c: Connection, raw: str) {
+    let parsed: Option<protocol.Checkpoints> = try { .Some(protocol.checkpoints(std.json.Cursor.new(raw), r.thread)?) } catch { std.json.Bad { .. } | protocol.Rejection.Version | protocol.Rejection.Invalid | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => .None }
+    let .Some(list) = parsed else { return }
+    r.files_known = true
+    let .Some(slot) = list.captures.find_index { row => row.id == r.checkpoint } else { return }
+    r.has_files = true
+    r.saved = list.captures[slot].repos.clone()
+    if r.saved.is_empty() { r.saved.push("") }
+    let .Some(start) = c.timeline.index(r.checkpoint) else { return }
+    let many = r.saved.len() > 1
+    for turn in list.turns {
+        if !(c.timeline.index(turn.base) is .Some(at) && at >= start) { continue }
+        for change in turn.changes {
+            many = many || !change.repo.is_empty()
+            r.changed.push(protocol.Change { path: change.path.clone(), old: change.old.clone(), status: change.status.clone(), repo: change.repo.clone() })
+        }
+    }
+    // One repository needs no list: the dialog already says files come back.
+    if !many { return }
+    let .Some(thread) = c.workspace.threads.find_index { row => row.id == r.thread } else { return }
+    let payload: Option<str> = try protocol.project_options_repo_list_payload(c.workspace.threads[thread].project, false)
+    let .Some(body) = payload else { return }
+    let issued: Option<u64> = try c.call("listProjectRepositories", body)
+    r.naming = issued ?? 0
+}
+
+/// Consume replies. Returns the prompt to put back once a revert is settled.
+pub fn CheckpointRevert.update(mut r: CheckpointRevert, mut c: Connection) -> Option<RevertedDraft> {
+    {
+        let ops = r.ops.view_of_mut()
+        ops[0].update(mut c)
+    }
+    if r.host.is_empty() { return .None }
+    if r.host != c.host_id {
+        let kept_ops = std.mem.replace(mut r.ops, std.Box.new(CheckpointOps.new()))
+        r = CheckpointRevert { serial: r.serial + 1, ops: move kept_ops }
+        return .None
+    }
+    if r.epoch != c.epoch {
+        // The connection was replaced, so a sent revert has no readable outcome.
+        r.listing = 0
+        r.naming = 0
+        if r.token != 0 { r.token = 0; r.error = .Ambiguous; keep_key(mut r) }
+        r.epoch = c.epoch
+    }
+    if !r.busy() && r.open && r.thread != c.timeline.thread { r.dismiss(); return .None }
+    if r.listing != 0 && c.receipt(r.listing) is .Some(reply) {
+        r.listing = 0
+        if reply.ok() { accept_checkpoints(mut r, mut c, reply.data) }
+    }
+    if r.naming != 0 && c.receipt(r.naming) is .Some(reply) {
+        r.naming = 0
+        let slot = c.workspace.threads.find_index { row => row.id == r.thread }
+        if reply.ok() && slot is .Some(i) {
+            let id = c.workspace.threads[i].project.clone()
+            let root = ""
+            for project in c.workspace.projects { if project.id == id { root = project.name.clone() } }
+            let listed: Option<protocol.ProjectOptionsRepositories> = try { .Some(protocol.project_options_repositories(id, reply.data)?) } catch { std.json.Bad { .. } | protocol.Rejection.Version | protocol.Rejection.Invalid | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => .None }
+            if listed is .Some(rows) { name_repositories(mut r, rows, root) }
+        }
+    }
+    if r.token == 0 { return .None }
+    let .Some(reply) = c.receipt(r.token) else { return .None }
+    r.token = 0
+    if !reply.ok() {
+        keep_key(mut r)
+        r.error = .Failed
+        r.message = reply.explanation().to_owned()
+        return .None
+    }
+    let outcome: Option<str> = try { .Some(std.json.Cursor.new(reply.data).str_or("outcome", "")?) } catch { std.json.Bad { .. } => .None }
+    let result = outcome ?? ""
+    match result {
+        "completed" | "completed_local_only" | "noop" => {
+            settle_key(mut r)
+            let draft = RevertedDraft { thread: r.thread.clone(), content: std.mem.replace(mut r.prompt, []) }
+            let kept_ops = std.mem.replace(mut r.ops, std.Box.new(CheckpointOps.new()))
+            r = CheckpointRevert { unsettled: std.mem.replace(mut r.unsettled, []), serial: r.serial + 1, ops: move kept_ops, host: r.host.clone()
+                epoch: r.epoch, skip: r.skip, local_only: result == "completed_local_only" }
+            .Some(move draft)
+        }
+        "ambiguous" => { settle_key(mut r); r.error = .Ambiguous; .None }
+        "failed" => { settle_key(mut r); r.error = .Failed; .None }
+        _ => { keep_key(mut r); r.error = .Ambiguous; .None }
+    }
+}
+
+priv fn settle_key(mut r: CheckpointRevert) {
+    let id = r.checkpoint.clone()
+    r.unsettled.retain { row => row.item != id }
+}
+
+priv fn keep_key(mut r: CheckpointRevert) {
+    settle_key(mut r)
+    if r.unsettled.len() >= 32 { let _ = r.unsettled.try_remove(0) }
+    r.unsettled.push(UnsettledRevert { item: r.checkpoint.clone(), key: r.key.clone() })
+}

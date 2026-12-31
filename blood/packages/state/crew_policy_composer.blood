@@ -1,0 +1,347 @@
+namespace state
+
+/// Portable shared-composer crew model: bindings, edits, role mutations,
+/// summaries and picker rows. UI callbacks live in ui_app; this module owns
+/// the data transitions and version/limit constraints.
+pub struct CrewPolicyRolePatch {
+    pub label: Option<str> = .None
+    pub brief: Option<str> = .None
+    pub no_edits: Option<bool> = .None
+    pub selection: Option<protocol.CrewPolicySelection> = .None
+    pub fallbacks: Option<Vec<protocol.CrewPolicySelection>> = .None
+    pub parallel: Option<u64> = .None
+}
+
+pub struct CrewPolicyAddResult {
+    pub binding: protocol.CrewPolicyBinding
+    pub role_id: Option<str> = .None
+}
+
+pub struct CrewPolicyPickerLabels {
+    pub lead: str
+    pub read_only: str
+}
+
+pub struct CrewPolicyPickerEntry {
+    pub crew_id: str
+    pub name: str
+    pub lead_label: str
+    pub lead_kind: str
+    pub helper_kinds: Vec<str> = []
+    pub details: str
+}
+
+priv fn cp_lead_selection_strict(agent_kind: str, config: str) -> protocol.CrewPolicySelection fails { std.json.Bad } {
+    let row = std.json.Cursor.new(config)
+    let model = row.str_or("model", "")?
+    let selection = protocol.CrewPolicySelection { agent_kind: agent_kind.clone(), model: move model }
+    if row.opt_field("runtimeVariant")? is .Some(value) {
+        let text = value.as_str()?
+        if !text.is_empty() { selection.runtime_variant = .Some(move text) }
+    }
+    if row.opt_field("effort")? is .Some(value) {
+        selection.effort = .Some(value.as_str()?)
+    }
+    if row.opt_field("fast")? is .Some(value) {
+        selection.fast = .Some(value.as_bool()?)
+    }
+    if row.opt_field("contextSize")? is .Some(value) {
+        let text = value.as_str()?
+        if !text.is_empty() { selection.context_size = .Some(move text) }
+    }
+    move selection
+}
+
+pub fn crew_policy_lead_selection(agent_kind: str, config: str) -> protocol.CrewPolicySelection {
+    let parsed: Option<protocol.CrewPolicySelection> = try cp_lead_selection_strict(agent_kind, config)
+    if parsed is .Some(value) { return value }
+    protocol.CrewPolicySelection { agent_kind: agent_kind.clone(), model: "" }
+}
+
+pub fn crew_policy_saved_index(binding: Option<protocol.CrewPolicyBinding>, crews: Vec<protocol.CrewPolicySaved>) -> Option<u64> {
+    let .Some(current) = binding else { return .None }
+    let .Some(id) = current.crew_id else { return .None }
+    for i in 0..crews.len() {
+        if crews[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn crew_policy_saved_for(binding: Option<protocol.CrewPolicyBinding>, crews: Vec<protocol.CrewPolicySaved>) -> Option<protocol.CrewPolicySaved> {
+    let index = crew_policy_saved_index(binding, crews)
+    let .Some(i) = index else { return .None }
+    .Some(crews[i].clone())
+}
+
+/// Resolve a saved draft from its thread config: refresh a saved crew by id,
+/// retain an unsaved/deleted binding, and drop unsupported or invalid crews.
+pub fn crew_policy_draft_from_config(crew_json: str, crews: Vec<protocol.CrewPolicySaved>) -> Option<protocol.CrewPolicyBinding> {
+    let binding = protocol.crew_policy_binding_from_config(crew_json)
+    let .Some(current) = binding else { return .None }
+    let index = crew_policy_saved_index(.Some(current.clone()), crews)
+    if index is .Some(i) {
+        let refreshed = protocol.crew_policy_binding_from_saved(crews[i].clone())
+        if refreshed is .Some(saved) { return .Some(saved) }
+    }
+    .Some(current)
+}
+
+pub fn crew_policy_role_edited(role: protocol.CrewPolicyRole, saved: Option<protocol.CrewPolicySaved>) -> bool {
+    let .Some(crew) = saved else { return false }
+    for candidate in crew.roles {
+        if candidate.id == role.id {
+            return !protocol.crew_policy_role_equal(role, candidate)
+        }
+    }
+    true
+}
+
+pub fn crew_policy_lead_edited(lead: protocol.CrewPolicySelection, saved: Option<protocol.CrewPolicySaved>) -> bool {
+    let .Some(crew) = saved else { return false }
+    !protocol.crew_policy_selection_equal(lead, crew.lead)
+}
+
+pub fn crew_policy_crew_edited(binding: Option<protocol.CrewPolicyBinding>, lead: protocol.CrewPolicySelection, saved: Option<protocol.CrewPolicySaved>) -> bool {
+    let .Some(current) = binding else { return false }
+    let .Some(crew) = saved else { return false }
+    if current.policy != crew.policy || crew_policy_lead_edited(lead, .Some(crew.clone())) { return true }
+    if current.roles.len() != crew.roles.len() { return true }
+    for role in current.roles {
+        if crew_policy_role_edited(role, .Some(crew.clone())) { return true }
+    }
+    false
+}
+
+pub fn crew_policy_new_binding(helper: protocol.CrewPolicySelection, template: protocol.CrewPolicyRoleTemplate) -> protocol.CrewPolicyBinding {
+    let roles: Vec<protocol.CrewPolicyRole> = [
+        protocol.crew_policy_role_from_template(template, helper, .None)
+    ]
+    protocol.crew_policy_pin_version(protocol.CrewPolicyBinding {
+        version: protocol.CREW_POLICY_LEGACY_VERSION, policy: "crew-only", roles: move roles
+    })
+}
+
+/// Add the first ready role the crew lacks, or a numbered helper once none is
+/// left. Implementing templates share one slot so a crew never receives two
+/// builder-tone roles.
+pub fn crew_policy_add_role(binding: protocol.CrewPolicyBinding, templates: Vec<protocol.CrewPolicyRoleTemplate>, default_helper: protocol.CrewPolicySelection) -> CrewPolicyAddResult {
+    if binding.roles.len() >= protocol.CREW_POLICY_MAX_ROLES {
+        return CrewPolicyAddResult { binding: binding.clone() }
+    }
+    let ids = Set.new<str>()
+    let labels = Set.new<str>()
+    for role in binding.roles.clone() {
+        let _ = ids.insert(role.id.clone())
+        let _ = labels.insert(std.text.lower(protocol.trim_js(role.label)))
+    }
+    let has_implementer=templates.any {candidate=>candidate.tone is .Builder && ids.contains(candidate.id)}
+    let chosen: Option<protocol.CrewPolicyRoleTemplate> = .None
+    for candidate in templates.clone() {
+        if candidate.id == "helper" { continue }
+        if has_implementer && candidate.tone is .Builder { continue }
+        if ids.contains(candidate.id) { continue }
+        if labels.contains(std.text.lower(protocol.trim_js(candidate.label))) { continue }
+        chosen = .Some(candidate.clone())
+        break
+    }
+    let helper_template: Option<protocol.CrewPolicyRoleTemplate> = .None
+    for candidate in templates.clone() {
+        if candidate.id == "helper" { helper_template = .Some(candidate.clone()); break }
+    }
+    let role = protocol.CrewPolicyRoleTemplate { id: "", label: "" }
+    if chosen is .Some(template) {
+        role = template
+    } else {
+        let helper_label = if helper_template is .Some(value) { value.label.clone() } else { "Helper" }
+        let suffix = 1u64
+        let label = helper_label.clone()
+        while labels.contains(std.text.lower(protocol.trim_js(label))) {
+            suffix += 1
+            label = "$helper_label $suffix"
+        }
+        let base_id = if helper_template is .Some(value) { value.id.clone() } else { "helper" }
+        let role_id = if ids.contains(base_id) {
+            let existing: Vec<str> = []
+            for id in ids.items_view() { existing.push(id.clone()) }
+            protocol.crew_policy_next_role_id(existing, label)
+        } else { base_id }
+        let tone = if helper_template is .Some(value) { value.tone } else { protocol.CrewPolicyTone.Custom }
+        let brief: Option<str> = if helper_template is .Some(value) { value.brief.clone() } else { .None }
+        role = protocol.CrewPolicyRoleTemplate { id: role_id, label: label.clone(), brief, tone }
+    }
+    let role_id = role.id.clone()
+    let roles = binding.roles.clone()
+    roles.push(protocol.crew_policy_role_from_template(role, default_helper, .None))
+    let next = protocol.crew_policy_pin_version(protocol.CrewPolicyBinding {
+        version: binding.version, crew_id: binding.crew_id.clone(), name: binding.name.clone(),
+        policy: binding.policy.clone(), roles: move roles
+    })
+    CrewPolicyAddResult { binding: move next, role_id: .Some(role_id) }
+}
+
+pub fn crew_policy_update_role(binding: protocol.CrewPolicyBinding, role_id: str, patch: CrewPolicyRolePatch) -> protocol.CrewPolicyBinding {
+    let roles: Vec<protocol.CrewPolicyRole> = []
+    for role in binding.roles.clone() {
+        if role.id != role_id { roles.push(role.clone()); continue }
+        let next = role.clone()
+        if patch.label is .Some(value) { next.label = value.clone() }
+        if patch.brief is .Some(value) { next.brief = .Some(value.clone()) }
+        if patch.no_edits is .Some(value) { next.no_edits = value }
+        if patch.selection is .Some(value) { next.selection = value.clone() }
+        if patch.fallbacks is .Some(value) { next.fallbacks = value.clone() }
+        if patch.parallel is .Some(value) { next.parallel = .Some(value) }
+        roles.push(move next)
+    }
+    protocol.crew_policy_pin_version(protocol.CrewPolicyBinding {
+        version: binding.version, crew_id: binding.crew_id.clone(), name: binding.name.clone(),
+        policy: binding.policy.clone(), roles: move roles
+    })
+}
+
+pub fn crew_policy_remove_role(binding: protocol.CrewPolicyBinding, role_id: str) -> protocol.CrewPolicyBinding {
+    if binding.roles.len() <= 1 { return binding.clone() }
+    let roles: Vec<protocol.CrewPolicyRole> = []
+    for role in binding.roles.clone() {
+        if role.id != role_id { roles.push(role.clone()) }
+    }
+    protocol.crew_policy_pin_version(protocol.CrewPolicyBinding {
+        version: binding.version, crew_id: binding.crew_id.clone(), name: binding.name.clone(),
+        policy: binding.policy.clone(), roles: move roles
+    })
+}
+
+pub fn crew_policy_set_policy(binding: protocol.CrewPolicyBinding, policy: str) -> protocol.CrewPolicyBinding {
+    if binding.policy == policy { return binding.clone() }
+    let next = binding.clone()
+    next.policy = policy.clone()
+    move next
+}
+
+pub fn crew_policy_reset_binding(saved: protocol.CrewPolicySaved) -> Option<protocol.CrewPolicyBinding> {
+    protocol.crew_policy_binding_from_saved(saved)
+}
+
+pub fn crew_policy_save_to_crew(saved: protocol.CrewPolicySaved, binding: protocol.CrewPolicyBinding, lead: protocol.CrewPolicySelection, updated_at: u64) -> protocol.CrewPolicySaved {
+    protocol.CrewPolicySaved {
+        id: saved.id.clone(), name: saved.name.clone(), lead: lead.clone(),
+        roles: binding.roles.clone(), policy: binding.policy.clone(), updated_at: .Some(updated_at)
+    }
+}
+
+pub fn crew_policy_save_as_new(name: str, binding: protocol.CrewPolicyBinding, lead: protocol.CrewPolicySelection, id: str, updated_at: u64) -> protocol.CrewPolicySaved {
+    let trimmed = protocol.trim_js(name)
+    let resolved_id = if !id.is_empty() {
+        id.clone()
+    } else {
+        let digest = protocol.sha256_hex("$trimmed|${protocol.crew_policy_binding_json(binding)}|${protocol.crew_policy_selection_json(lead)}|$updated_at")
+        "crew-${digest[0..10].clone()}"
+    }
+    protocol.CrewPolicySaved {
+        id: move resolved_id, name: move trimmed, lead: lead.clone(), roles: binding.roles.clone(),
+        policy: binding.policy.clone(), updated_at: .Some(updated_at)
+    }
+}
+
+pub fn crew_policy_name_valid(name: str) -> bool {
+    let trimmed = protocol.trim_js(name)
+    let n = protocol.utf16_len(trimmed)
+    n >= 1 && n <= protocol.CREW_POLICY_NAME_MAX
+}
+
+pub fn crew_policy_summary(lead_label: str, helper_labels: Vec<str>) -> str {
+    if helper_labels.len() == 1 {
+        return "${lead_label} + ${helper_labels[0]}"
+    }
+    "${lead_label} + ${helper_labels.len()}"
+}
+
+pub fn crew_policy_menu_meta(crew: protocol.CrewPolicySaved, lead_label: str, helper_labels: Vec<str>) -> str {
+    crew_policy_summary(lead_label, helper_labels)
+}
+
+pub fn crew_policy_effort_label(value: str, catalog: Catalog) -> str {
+    let canonical = protocol.crew_policy_effort_canonical(value)
+    match canonical {
+        "auto" => catalog.text("Auto").to_owned()
+        "none" => catalog.text("None").to_owned()
+        "minimal" => catalog.text("Minimal").to_owned()
+        "low" => catalog.text("Low").to_owned()
+        "medium" => catalog.text("Medium").to_owned()
+        "high" => catalog.text("High").to_owned()
+        "xhigh" => catalog.text("Extra High").to_owned()
+        "max" => catalog.text("Max").to_owned()
+        "ultracode" => "Ultracode"
+        _ => protocol.capitalize(value)
+    }
+}
+
+fn cp_member_line(label: str, selection: protocol.CrewPolicySelection, catalog: Catalog) -> str {
+    let line = label.clone()
+    if selection.effort is .Some(value) && !value.is_empty() {
+        line.push(" · ")
+        line.push(crew_policy_effort_label(value, catalog))
+    }
+    if selection.context_size is .Some(value) && !value.is_empty() {
+        line.push(" · ")
+        line.push(value)
+    }
+    move line
+}
+
+pub fn crew_policy_picker_entry(crew: protocol.CrewPolicySaved, lead_label: str, role_labels: Vec<str>, catalog: Catalog, labels: CrewPolicyPickerLabels) -> CrewPolicyPickerEntry {
+    let role_lines: Vec<str> = []
+    for i in 0..crew.roles.len() {
+        let role = crew.roles[i]
+        let mut_name = role.label.clone()
+        if role.parallel is .Some(value) && value > 1 { mut_name = "${role.label} ×$value" }
+        let read_only = if role.no_edits { " · ${labels.read_only}" } else { "" }
+        let base_label = if i < role_labels.len() { role_labels[i].clone() } else { role.selection.model.clone() }
+        role_lines.push("${mut_name}: ${cp_member_line(base_label, role.selection, catalog)}$read_only")
+    }
+    let helper_kinds: Vec<str> = []
+    for role in crew.roles.clone() {
+        let kind = role.selection.agent_kind.clone()
+        if !helper_kinds.contains(kind) { helper_kinds.push(kind) }
+    }
+    let details = "${labels.lead}: ${cp_member_line(lead_label, crew.lead, catalog)}"
+    for line in role_lines {
+        details.push("\n")
+        details.push(line)
+    }
+    CrewPolicyPickerEntry {
+        crew_id: crew.id.clone(), name: crew.name.clone(),
+        lead_label: lead_label.clone(), lead_kind: crew.lead.agent_kind.clone(),
+        helper_kinds, details
+    }
+}
+
+fn cp_runtime_capabilities(status: Agent, runtime_variant: Option<str>) -> Option<str> {
+    let .Some(variant) = runtime_variant else { return .Some(status.capabilities.clone()) }
+    if variant.is_empty() { return .Some(status.capabilities.clone()) }
+    let raw = std.json.Cursor.new(status.raw)
+    let result: Option<str> = try cp_runtime_variant_caps(raw, variant)
+    result
+}
+
+priv fn cp_runtime_variant_caps(raw: std.json.Cursor, variant: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    let .Some(variants) = raw.opt_field("runtimeVariants")? else { fail .Invalid }
+    let .Some(entry) = variants.opt_field(variant)? else { fail .Invalid }
+    let .Some(caps) = entry.opt_field("capabilities")? else { fail .Invalid }
+    std.text.from_utf8_slice(caps.raw()?) ?? ""
+}
+
+/// Display label for one member under the active host statuses, scoped to the
+/// GUI presentation surface and the selected runtime variant.
+pub fn crew_policy_model_label(statuses: Vec<Agent>, selection: protocol.CrewPolicySelection) -> str {
+    for status in statuses {
+        if status.kind != selection.agent_kind || !status.installed { continue }
+        let caps = cp_runtime_capabilities(status, selection.runtime_variant)
+        let .Some(caps_json) = caps else { return selection.model.clone() }
+        let presented: Option<str> = try protocol.crew_policy_capability_presented(caps_json, "gui")
+        let .Some(gui_caps) = presented else { return selection.model.clone() }
+        let label: Option<str> = try protocol.crew_policy_capability_model_label(gui_caps, selection.model)
+        if label is .Some(value) { return value }
+        return selection.model.clone()
+    }
+    selection.model.clone()
+}

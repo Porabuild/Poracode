@@ -1,0 +1,108 @@
+namespace state
+
+/// Only immutable summary fields are rendered in the composer. Catalog
+/// entries, candidate text and background jobs belong to their own view.
+pub struct ThreadLearning {
+    pub host:str=""
+    pub thread:str=""
+    pub epoch:u64=0
+    pub serial:u64=0
+    pub managed:bool=false
+    pub action:protocol.LearningAction = .Status
+    pub requested:bool=false
+    pub waiting:bool=false
+    pub failed:bool=false
+    pub enabled:bool=false
+    pub learning:bool=true
+    pub label:str=""
+    pub name:str=""
+    pub status:Option<protocol.LearningSummary> = .None
+}
+
+priv fn learning_label(catalog:Catalog,managed:bool,enabled:bool,status:Option<protocol.LearningSummary>) -> str {
+    if !managed {return catalog.text("Managed on this host").to_owned()}
+    if !enabled {return catalog.text("Off").to_owned()}
+    let .Some(s)=status else {return catalog.text("On").to_owned()}
+    if s.waiting>0 {return catalog.text("{count} waiting").to_owned().replace("{count}","${s.waiting}")}
+    if s.counts {
+        if s.promoted>0 || s.suggested>0 || s.retired>0 || s.saved==0 {
+            return catalog.text("Promoted {promoted}. Suggested {suggested} skills.").to_owned()
+                .replace("{promoted}","${s.promoted}").replace("{suggested}","${s.suggested}")
+        }
+    } else if !s.summary.is_empty() && (s.saved==0 || !s.summary.starts_with("Promoted 0. Suggested 0")) {
+        return s.summary.clone()
+    }
+    catalog.text("{count} saved").to_owned().replace("{count}","${s.saved}")
+}
+
+pub fn ThreadLearning.bind(mut m:ThreadLearning,c:Connection,managed:bool,thread:str,locale:Catalog) {
+    if c.host_id!=m.host || c.epoch!=m.epoch || m.managed!=managed || m.thread!=thread {
+        m=ThreadLearning {
+            serial:m.serial+1,host:c.host_id.clone(),thread:thread.clone(),epoch:c.epoch,managed
+        }
+    }
+    let value=protocol.field_json(std.json.Cursor.new(c.settings),"memory")??""
+    let settings=std.json.Cursor.new(value)
+    m.enabled=settings.bool_or("enabled",false)??false
+    m.learning=settings.bool_or("learning",true)??true
+    let flag=if m.enabled {"On"} else {"Off"}
+    let title=locale.text("Memory")
+    m.name="$title ${locale.text(flag)}"
+    m.label=learning_label(locale,managed,m.enabled,m.status)
+}
+
+pub fn ThreadLearning.request(mut m:ThreadLearning,c:Connection,action:protocol.LearningAction) -> bool {
+    if !m.managed || m.waiting || m.host!=c.host_id || m.epoch!=c.epoch || c.phase!=.Live || c.host_id.is_empty() {return false}
+    if action!=.Status && (!m.enabled || m.status.is_none() || m.thread.is_empty() || m.thread!=c.timeline.thread) {return false}
+    m.requested=true
+    m.waiting=true
+    m.failed=false
+    m.action=action
+    m.serial+=1
+    true
+}
+
+pub struct LearningJob {
+    pub revision:u64
+    pub kind:protocol.LearningAction
+    pub thread:str
+}
+
+pub fn ThreadLearning.take(mut m:ThreadLearning,c:Connection) -> Option<LearningJob> {
+    if !m.requested || !m.managed {return .None}
+    m.requested=false
+    if c.epoch!=m.epoch || c.host_id!=m.host || (!m.thread.is_empty() && m.thread!=c.timeline.thread) {
+        m.waiting=false
+        return .None
+    }
+    .Some(LearningJob {revision:m.serial,kind:m.action,thread:m.thread.clone()})
+}
+
+pub fn ThreadLearning.accept(mut m:ThreadLearning,c:Connection,serial:u64,body:str,locale:Catalog) -> bool {
+    if !m.waiting || m.requested || !m.managed || m.serial!=serial || m.epoch!=c.epoch || m.host!=c.host_id ||
+        (!m.thread.is_empty() && m.thread!=c.timeline.thread) {return false}
+    m.waiting=false
+    let result:Option<protocol.LearningSummary> = try protocol.learning_response(m.action,body)
+    if result is .Some(value) {
+        if m.action==.Status {m.status=.Some(move value)}
+        else if m.status.take() is .Some(previous) {
+            let updated=move previous
+            updated.learns=value.learns
+            m.status=.Some(move updated)
+        }
+    } else if m.action!=.Status {m.failed=true}
+    m.label=learning_label(locale,m.managed,m.enabled,m.status)
+    true
+}
+
+pub fn ThreadLearning.toggle(m:ThreadLearning,mut c:Connection,mut p:Preferences,flag:str) -> bool {
+    if m.epoch!=c.epoch || m.host!=c.host_id || (flag!="enabled" && flag!="learning") ||
+        (flag=="learning" && !m.enabled) {return false}
+    let current=protocol.field_json(std.json.Cursor.new(c.settings),"memory")??""
+    if current.is_empty() {return false}
+    let raw=std.json.Cursor.new(current)
+    let next=!(raw.bool_or(flag,flag=="learning")??false)
+    let patch:Option<str> = try merge(current,"{\"$flag\":$next}")
+    let .Some(value)=patch else {return false}
+    p.start(mut c,"memory",value)
+}

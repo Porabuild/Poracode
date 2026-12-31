@@ -1,0 +1,82 @@
+namespace state
+
+test "MCP per-tool writes preserve unknown owner entries and compare the selected revision" {
+    let source=r#"{"authorityId":"owner-2","revisions":{"[\"entry\",\"disabledBuiltInMcpTools\",\"browser\"]":"r17"},"settings":{"private":"must not leave the owner","disabledBuiltInMcpTools":{"browser":["future"],"other":["remote"]}}}"#
+    let disabled=ToolAccessJob {id:7,server:"browser",tool:"click",enabled:false}
+    let body=tool_access_transaction(disabled,source)?
+    assert !body.contains("other") && !body.contains("private") && !body.contains("must not leave")
+    let json=std.json.Cursor.new(body)
+    assert json.field("authorityId")?.as_str()?=="owner-2"
+    assert json.field("version")?.as_u64()?==1
+    let edits=json.field("edits")?
+    let .Some(edit)=edits.next_elem()? else {assert false;return}
+    assert edit.field("operation")?.as_str()?=="set"
+    assert edit.field("expectedRevision")?.as_str()?=="r17"
+    let subject=edit.field("subject")?
+    assert subject.field("kind")?.as_str()?=="entry" && subject.field("field")?.as_str()?=="disabledBuiltInMcpTools"
+    assert subject.field("key")?.as_str()?=="browser"
+    assert edit.field("value")?.decode<Vec<str>>()?==["future","click"]
+    assert edits.next_elem()?.is_none()
+    assert tool_access_document(source)?==r#"{"disabledBuiltInMcpTools":{"browser":["future"],"other":["remote"]}}"#
+    let enabled=ToolAccessJob {enabled:true,..disabled.clone()}
+    assert tool_access_transaction(enabled,source)?.is_empty()
+    let last=r#"{"authorityId":"owner-2","revisions":{},"settings":{"disabledBuiltInMcpTools":{"browser":["click"]}}}"#
+    let clear=tool_access_transaction(enabled,last)?
+    assert clear.contains("\"operation\":\"delete\"") && clear.contains("\"expectedRevision\":\"missing\"")
+    for invalid in [ToolAccessJob {server:"arbitrary",..disabled.clone()},ToolAccessJob {tool:"arbitrary",..disabled}] {
+        let refusal:Option<str>=try tool_access_transaction(invalid,source)
+        assert refusal.is_none()
+    }
+    let malformed:Option<str>=try tool_access_document("{\"settings\":{\"disabledBuiltInMcpTools\":false}}")
+    assert malformed.is_none()
+}
+
+test "MCP tool permission jobs are single-flight and cannot reappear after changing scopes" {
+    let p=ServerPage {active:true,builtins:protocol.mcp_built_ins()}
+    p.read_tool_access()
+    let .Some(first)=p.take_tool_access() else {assert false;return}
+    assert p.take_tool_access().is_none()
+    p.clear_tool_access()
+    assert !p.tool_access_result(first.id,true,"{}")
+    assert !p.access.available && p.access.values.is_empty()
+    p.project_scope=true
+    p.read_tool_access()
+    assert p.take_tool_access().is_none()
+    p.project_scope=false
+    p.read_tool_access()
+    let .Some(second)=p.take_tool_access() else {assert false;return}
+    assert !p.tool_access_result(first.id,true,"{}") && p.access.in_flight
+    assert p.tool_access_result(second.id,true,"{}")
+    assert !p.toggle_builtin_tool("browser","arbitrary",false)
+    assert p.toggle_builtin_tool("browser","click",false)
+    let .Some(disable)=p.take_tool_access() else {assert false;return}
+    assert !p.toggle_builtin_tool("browser","click",true)
+    assert p.builtin_tools("browser").is_empty()
+    assert p.tool_access_result(disable.id,false,"{\"disabledBuiltInMcpTools\":{\"browser\":[\"type\"]}}")
+    assert p.write_error=="conflict" && p.builtin_tools("browser")==["type"]
+    assert !p.tool_access_result(disable.id,true,"{}")
+    assert p.builtin_tools("browser")==["type"]
+}
+
+test "MCP redirects only survive the exact live pairing and an explicit open request" {
+    let c=provide {std.sys.Host} {sp_connection()?}
+    let p=ServerPage {active:true,host:c.host_id.clone(),epoch:c.epoch,client:c.nonce.clone()}
+    let link="https://login.example.test/"
+    p.oauth_flow=ServerOauthFlow {active:true,authorization_url:link.clone()}
+    assert p.take_authorization(c).is_empty()
+    p.request_authorization()
+    assert p.take_authorization(c)==link
+    assert p.take_authorization(c).is_empty()
+    p.request_authorization()
+    c.epoch+=1
+    assert p.take_authorization(c).is_empty()
+    c.epoch-=1
+    assert p.take_authorization(c).is_empty()
+    p.request_authorization()
+    p.close_oauth_flow()
+    assert p.take_authorization(c).is_empty()
+    assert p.oauth_flow.authorization_url.is_empty() && p.oauth_flow.callback.is_empty()
+    p.oauth_flow=ServerOauthFlow {active:true,authorization_url:"http://login.example.test/"}
+    p.request_authorization()
+    assert p.take_authorization(c).is_empty()
+}

@@ -1,0 +1,276 @@
+namespace state
+
+/// Drop live tasks without fabricating finished rows (thread projection reset
+/// and runtime eviction preserve the finished history).
+pub fn task_progress_drop_live_thread(mut s: TaskProgress, thread: str) {
+    task_progress_remove_active(mut s, thread)
+}
+
+pub fn task_progress_drop_live_prefix(mut s: TaskProgress, prefix: str) {
+    if prefix.is_empty() { return }
+    s.active.retain { row => !row.thread.starts_with(prefix) }
+}
+
+/// Session exit or provider switch: every live task is finished as stopped
+/// once; a repeated call is inert because the live list is already gone.
+pub fn task_progress_exit_thread(mut s: TaskProgress, thread: str, finished_at: f64) {
+    let current = task_progress_active_tasks(s, thread)
+    if current.is_empty() { return }
+    task_progress_remove_active(mut s, thread)
+    for task in current {
+        let _ = task_progress_finish_one(mut s, thread, task, true, finished_at)
+    }
+}
+
+priv fn task_progress_apply_changed(mut s: TaskProgress, thread: str, tasks: [protocol.Task], at_ms: u64) {
+    let previous = task_progress_active_tasks(s, thread)
+    if !previous.is_empty() {
+        for prev in previous {
+            let kept = for next_task in tasks {
+                if protocol.task_same_run(prev, next_task) { break true }
+            } else { false }
+            if !kept {
+                let _ = task_progress_finish_one(mut s, thread, prev, false, at_ms.to_f64())
+            }
+        }
+    }
+    if tasks.is_empty() {
+        task_progress_remove_active(mut s, thread)
+        return
+    }
+    if !previous.is_empty() && protocol.tasks_equal(previous, tasks) { return }
+    task_progress_set_active(mut s, thread, tasks)
+}
+
+priv fn task_progress_apply_op(mut s: TaskProgress, op: TaskProgressOp) {
+    if op.kind == "session.exited" {
+        task_progress_exit_thread(mut s, op.thread, op.at_ms.to_f64())
+        return
+    }
+    if op.kind == "background_tasks.changed" {
+        task_progress_apply_changed(mut s, op.thread, op.tasks, op.at_ms)
+    }
+}
+
+priv fn task_progress_push_event_op(mut ops: Vec<TaskProgressOp>, thread: str,
+    event: protocol.RuntimeEvent, fallback_ms: u64) fails { std.json.Bad, protocol.Rejection } {
+    if event.thread != thread { fail .Stale }
+    if event.kind == "background_tasks.changed" {
+        if ops.len() >= 8192 { fail .Limit }
+        let tasks = protocol.task_list_payload(event.payload)?
+        ops.push(TaskProgressOp {
+            thread: thread.clone(), kind: "background_tasks.changed", tasks: move tasks
+            at_ms: task_progress_event_time(event, fallback_ms)
+        })
+    } else if event.kind == "session.exited" {
+        if ops.len() >= 8192 { fail .Limit }
+        ops.push(TaskProgressOp {
+            thread: thread.clone(), kind: "session.exited"
+            at_ms: task_progress_event_time(event, fallback_ms)
+        })
+    }
+}
+
+priv fn task_progress_apply_ops(mut s:TaskProgress,ops:Vec<TaskProgressOp>) {
+    if ops.len()==1 {task_progress_apply_op(mut s,ops[0]);return}
+    if ops.is_empty() {return}
+    let ordered=Map.new<str,u64>()
+    let groups:Vec<Vec<u64>>=[]
+    for i in 0..ops.len() {
+        let id=ops[i].thread.clone()
+        if ordered.lookup_str(id) is .Some(index) {groups[index].push(i)}
+        else {
+            let _=ordered.insert(id,groups.len())
+            groups.push([i].to_vec())
+        }
+    }
+    for group in groups {
+        for index in group {task_progress_apply_op(mut s,ops[index])}
+    }
+}
+
+/// Parse the complete update before either the transcript or its task dock
+/// changes. Runtime batches that only carry text use the empty fast path.
+struct PendingTaskChanges {
+    ops:Vec<TaskProgressOp>=[]
+}
+
+fn PendingTaskChanges.prepare(events:[protocol.RuntimeEvent],wall_ms:i64)
+    -> PendingTaskChanges fails {std.json.Bad,protocol.Rejection} {
+    let next=PendingTaskChanges {}
+    let at=std.num.max(0i64,wall_ms).to_u64()
+    for e in events {
+        if e.kind!="background_tasks.changed" && e.kind!="session.exited" {continue}
+        task_progress_push_event_op(mut next.ops,e.thread,e,at)?
+    }
+    move next
+}
+
+fn TaskProgress.park(mut p:TaskProgress,thread:str,seq:u64) {
+    if thread.is_empty() || seq==0 || seq<=p.cut_for(thread) {return}
+    // An authority can outlive many deleted threads. At the same ceiling
+    // as the control registry, forget keys only behind a conservative floor.
+    if p.parked.len()>=250000 {
+        for key in p.parked.keys_view() {
+            if p.parked.lookup_str(key) is .Some(prior) {p.watermark=std.num.max(p.watermark,prior)}
+        }
+        p.parked=Map.new<str,u64>()
+    }
+    p.parked.insert(thread.clone(),seq)
+}
+
+fn TaskProgress.cut_for(p:TaskProgress,thread:str) -> u64 {
+    std.num.max(p.watermark,p.parked.lookup_str(thread) ?? 0u64)
+}
+
+fn PendingTaskChanges.publish(changes:PendingTaskChanges,mut c:Connection,seq:u64) {
+    if changes.ops.is_empty() {return}
+    let selected=c.timeline.thread.clone()
+    let cut=std.num.max(c.timeline.cut,c.task_sequence)
+    let admitted:Vec<TaskProgressOp>=[]
+    for row in changes.ops {
+        if row.thread==selected {
+            if seq<=cut {continue}
+        } else {
+            if seq<=c.progress.cut_for(row.thread) {continue}
+            c.progress.park(row.thread,seq)
+        }
+        admitted.push(row.clone())
+    }
+    task_progress_apply_ops(mut c.progress,admitted)
+}
+
+pub fn Connection.progress_tick(mut c:Connection) {
+    if c.progress.output_rows.is_empty() && c.progress.stop_attempts.is_empty() {return}
+    let state=std.mem.replace(mut c.progress,TaskProgress {})
+    let time=c.clock()
+    task_progress_output_tick(mut state,mut c,time)
+    let _=task_progress_poll_stops(mut state,mut c)
+    c.progress=move state
+}
+
+fn Connection.drop_active_tasks(mut c:Connection) {
+    c.release_task_owner()
+}
+
+/// Apply one runtime event. Only `background_tasks.changed` and
+/// `session.exited` mutate task state; other event kinds are inert. The
+/// event's received_at wins when present, otherwise the explicit clock is used.
+pub fn task_progress_apply_event(mut s: TaskProgress, event: protocol.RuntimeEvent,
+    fallback_ms: u64) fails { std.json.Bad, protocol.Rejection } {
+    if event.thread.is_empty() { fail .Invalid }
+    let ops: Vec<TaskProgressOp> = []
+    task_progress_push_event_op(mut ops, event.thread, event, fallback_ms)?
+    task_progress_apply_ops(mut s, ops)
+}
+
+/// Apply every runtime event from one validated socket envelope, grouping
+/// transitions by thread in first-seen order before touching state. All rows
+/// parse before any mutation so a malformed later event leaves state intact.
+pub fn task_progress_apply_envelope(mut s: TaskProgress, events: [protocol.RuntimeEvent],
+    fallback_ms: u64) fails { std.json.Bad, protocol.Rejection } {
+    let ops: Vec<TaskProgressOp> = []
+    for event in events {
+        if event.thread.is_empty() { fail .Invalid }
+        task_progress_push_event_op(mut ops, event.thread, event, fallback_ms)?
+    }
+    task_progress_apply_ops(mut s, ops)
+}
+
+/// Batched variant used when callers already hold per-thread batches (the
+/// reference runtime batch reducer shape). Each event must match its batch.
+pub fn task_progress_apply_batches(mut s: TaskProgress, batches: [TaskProgressBatch],
+    fallback_ms: u64) fails { std.json.Bad, protocol.Rejection } {
+    let ops: Vec<TaskProgressOp> = []
+    for batch in batches {
+        if batch.thread.is_empty() { fail .Invalid }
+        for event in batch.events {
+            task_progress_push_event_op(mut ops, batch.thread, event, fallback_ms)?
+        }
+    }
+    task_progress_apply_ops(mut s, ops)
+}
+
+/// Match the reference stale-snapshot rule: a snapshot built before a live
+/// event already applied for the same thread must not replace its task level.
+/// A zero last-seen value means the caller has no live sequence to order by
+/// (one-shot snapshots), matching the optional reference guard.
+pub fn task_progress_snapshot_is_stale(snapshot_seq: u64,
+    last_seen_event_seq: u64) -> bool {
+    snapshot_seq < last_seen_event_seq
+}
+
+/// Cut-aware snapshot replacement. Returns false without mutating live or
+/// finished state when `last_seen_event_seq` supersedes `snapshot_seq`.
+pub fn task_progress_apply_snapshot_cut(mut s: TaskProgress, thread: str,
+    tasks: [protocol.Task], at_ms: u64, snapshot_seq: u64,
+    last_seen_event_seq: u64) -> bool {
+    if thread.is_empty() ||
+        task_progress_snapshot_is_stale(snapshot_seq, last_seen_event_seq) {
+        return false
+    }
+    task_progress_apply_changed(mut s, thread, tasks, at_ms)
+    true
+}
+
+/// Replace one thread's live list from an already validated authoritative
+/// snapshot. Removed runs finish as completed; an empty snapshot drops the key.
+/// Optional sequence options apply the reference stale-snapshot guard; omit
+/// them only for one-shot snapshots with no live sequence to order against.
+pub fn task_progress_apply_snapshot(mut s: TaskProgress, thread: str, tasks: [protocol.Task],
+    at_ms: u64, snapshot_seq: u64 = 0, last_seen_event_seq: u64 = 0) {
+    let _ = task_progress_apply_snapshot_cut(mut s, thread, tasks, at_ms, snapshot_seq,
+        last_seen_event_seq)
+}
+
+pub fn task_progress_apply_snapshot_payload(mut s: TaskProgress, thread: str, payload: str,
+    at_ms: u64, snapshot_seq: u64 = 0, last_seen_event_seq: u64 = 0)
+    fails { std.json.Bad, protocol.Rejection } {
+    if thread.is_empty() { fail .Invalid }
+    let tasks = protocol.task_list_payload(payload)?
+    task_progress_apply_snapshot(mut s, thread, tasks, at_ms, snapshot_seq, last_seen_event_seq)
+}
+
+/// Apply one validated snapshot payload under the connection's per-thread
+/// live cut. Selected threads use the connection cut; parked threads use the
+/// per-thread watermark. Stale snapshots leave tasks, finished history and
+/// the cut untouched. Accepted snapshots advance the matching cut.
+pub fn Connection.apply_task_snapshot(mut c: Connection, thread: str,
+    tasks: [protocol.Task], at_ms: u64, snapshot_seq: u64) -> bool {
+    if thread.is_empty() { return false }
+    let last_seen = if thread == c.timeline.thread {
+        c.task_sequence
+    } else {
+        c.progress.cut_for(thread)
+    }
+    if !task_progress_apply_snapshot_cut(mut c.progress, thread, tasks, at_ms,
+        snapshot_seq, last_seen) {
+        return false
+    }
+    if thread == c.timeline.thread {
+        if snapshot_seq > c.task_sequence { c.task_sequence = snapshot_seq }
+    } else {
+        c.progress.park(thread, snapshot_seq)
+    }
+    true
+}
+
+pub fn Connection.apply_task_snapshot_payload(mut c: Connection, thread: str,
+    payload: str, at_ms: u64, snapshot_seq: u64)
+    -> bool fails { std.json.Bad, protocol.Rejection } {
+    if thread.is_empty() { fail .Invalid }
+    let tasks = protocol.task_list_payload(payload)?
+    c.apply_task_snapshot(thread, tasks, at_ms, snapshot_seq)
+}
+
+/// Record a live sequenced event for task snapshot arbitration. Selected
+/// threads advance the connection cut; other threads keep a per-thread
+/// watermark across thread switches so late history cannot undo live tasks.
+pub fn Connection.note_task_sequence(mut c: Connection, thread: str, seq: u64) {
+    if thread.is_empty() || seq == 0 { return }
+    if thread == c.timeline.thread {
+        if seq > c.task_sequence { c.task_sequence = seq }
+    } else {
+        c.progress.park(thread, seq)
+    }
+}

@@ -1,0 +1,254 @@
+namespace state
+
+/// Portable host-request state for ACP agent authentication, sign-out and
+/// status refresh. Authenticate success immediately chains one scoped
+/// refreshAgentStatuses read; receipts are consumed only for the exact issuing
+/// host, client nonce, endpoint and epoch.
+pub struct LoginSessionAgentState {
+    pub pending: LoginSessionPending = LoginSessionPending {}
+    pub generation: u64 = 0
+    pub phase: str = ""
+    pub action: str = ""
+    pub agent_kind: str = ""
+    pub label: str = ""
+    pub status_env_kind: str = ""
+    pub status_distro: str = ""
+    pub method_id: str = ""
+    pub wsl_distros: Vec<str> = []
+    pub status: Option<protocol.LoginSessionAgentStatus> = .None
+    pub refreshed: bool = false
+    pub post_auth_refresh: bool = false
+    pub notify_success: bool = false
+    pub error: str = ""
+    pub intents: Vec<LoginSessionIntent> = []
+    pub revision: u64 = 0
+}
+
+pub fn LoginSessionAgentState.new() -> LoginSessionAgentState { LoginSessionAgentState {} }
+
+pub fn LoginSessionAgentState.take_intent(mut a: LoginSessionAgentState) -> Option<LoginSessionIntent> {
+    if a.intents.is_empty() { return .None }
+    .Some(a.intents.try_remove(0) ?? LoginSessionIntent {})
+}
+
+priv fn login_session_agent_clear(mut a: LoginSessionAgentState, mut c: Connection) {
+    let pending = a.pending.clone()
+    login_session_pending_release(mut pending, mut c)
+    a.pending = LoginSessionPending {}
+}
+
+priv fn login_session_agent_toast(mut a: LoginSessionAgentState, kind: str, message: str) {
+    a.intents.push(LoginSessionIntent { kind: kind.clone(), label: a.label.clone(), value: message.clone() })
+}
+
+priv fn login_session_agent_fail(mut a: LoginSessionAgentState, code: str, message: str, toast: bool) {
+    a.phase = "failed"
+    a.error = code.clone()
+    if toast { login_session_agent_toast(mut a, "toast-danger", message) }
+    a.revision += 1
+}
+
+priv fn login_session_agent_start_refresh_request(mut a: LoginSessionAgentState, mut c: Connection) -> bool {
+    if !c.can_call("refreshAgentStatuses") {
+        login_session_agent_fail(mut a, "Permission denied", "Unable to authenticate ${a.label}.", a.post_auth_refresh)
+        return false
+    }
+    let status = if a.status is .Some(value) { value.clone() } else { protocol.LoginSessionAgentStatus {} }
+    let payload = protocol.login_session_refresh_agent_payload(status, a.wsl_distros)
+    let issued: Option<u64> = try c.call("refreshAgentStatuses", payload)
+    let .Some(token) = issued else {
+        login_session_agent_fail(mut a, "unavailable", "Unable to authenticate ${a.label}.", a.post_auth_refresh)
+        return false
+    }
+    a.pending = login_session_pending(login_session_authority(c), token)
+    a.action = "refresh"
+    a.phase = "refreshing"
+    a.revision += 1
+    true
+}
+
+pub fn LoginSessionAgentState.start_authenticate(mut a: LoginSessionAgentState, mut c: Connection, status: protocol.LoginSessionAgentStatus, method_id: str, wsl_distros: Vec<str>) -> bool {
+    login_session_agent_clear(mut a, mut c)
+    a.generation += 1
+    a.action = "authenticate"
+    a.phase = "authenticating"
+    a.agent_kind = status.kind.clone()
+    a.label = status.label.clone()
+    a.status_env_kind = status.env_kind.clone()
+    a.status_distro = status.env_distro.clone()
+    a.method_id = method_id.clone()
+    a.wsl_distros = wsl_distros.clone()
+    a.status = .Some(status.clone())
+    a.refreshed = false
+    a.post_auth_refresh = false
+    a.notify_success = true
+    a.error = ""
+    a.revision += 1
+    if !c.can_call("authenticateAcpAgent") {
+        login_session_agent_fail(mut a, "Permission denied", "Unable to authenticate ${a.label}.", true)
+        return false
+    }
+    let payload = protocol.login_session_authenticate_payload(status, method_id)
+    let issued: Option<u64> = try c.call("authenticateAcpAgent", payload)
+    let .Some(token) = issued else {
+        login_session_agent_fail(mut a, "unavailable", "Unable to authenticate ${a.label}.", true)
+        return false
+    }
+    a.pending = login_session_pending(login_session_authority(c), token)
+    true
+}
+
+/// Read the host status for one agent/env target. `notify_success` emits the
+/// post-sign-in success toast after the host read resolves.
+pub fn LoginSessionAgentState.start_status_refresh(mut a: LoginSessionAgentState, mut c: Connection, status: protocol.LoginSessionAgentStatus, wsl_distros: Vec<str>, notify_success: bool) -> bool {
+    login_session_agent_clear(mut a, mut c)
+    a.generation += 1
+    a.action = "refresh"
+    a.phase = "refreshing"
+    a.agent_kind = status.kind.clone()
+    a.label = status.label.clone()
+    a.status_env_kind = status.env_kind.clone()
+    a.status_distro = status.env_distro.clone()
+    a.method_id = ""
+    a.wsl_distros = wsl_distros.clone()
+    a.status = .Some(status.clone())
+    a.refreshed = false
+    a.post_auth_refresh = false
+    a.notify_success = notify_success
+    a.error = ""
+    a.revision += 1
+    if !c.can_call("refreshAgentStatuses") {
+        login_session_agent_fail(mut a, "Permission denied", "", false)
+        return false
+    }
+    let stored = if a.status is .Some(value) { value.clone() } else { protocol.LoginSessionAgentStatus {} }
+    let payload = protocol.login_session_refresh_agent_payload(stored, a.wsl_distros)
+    let issued: Option<u64> = try c.call("refreshAgentStatuses", payload)
+    let .Some(token) = issued else {
+        login_session_agent_fail(mut a, "unavailable", "", false)
+        return false
+    }
+    a.pending = login_session_pending(login_session_authority(c), token)
+    true
+}
+
+pub fn LoginSessionAgentState.start_logout(mut a: LoginSessionAgentState, mut c: Connection, status: protocol.LoginSessionAgentStatus) -> bool {
+    login_session_agent_clear(mut a, mut c)
+    a.generation += 1
+    a.action = "logout"
+    a.phase = "logging-out"
+    a.agent_kind = status.kind.clone()
+    a.label = status.label.clone()
+    a.status_env_kind = status.env_kind.clone()
+    a.status_distro = status.env_distro.clone()
+    a.method_id = ""
+    a.status = .Some(status.clone())
+    a.refreshed = false
+    a.post_auth_refresh = false
+    a.notify_success = false
+    a.error = ""
+    a.revision += 1
+    if !c.can_call("logoutAcpAgent") {
+        login_session_agent_fail(mut a, "Permission denied", "", false)
+        return false
+    }
+    let payload = protocol.login_session_logout_payload(status)
+    let issued: Option<u64> = try c.call("logoutAcpAgent", payload)
+    let .Some(token) = issued else {
+        login_session_agent_fail(mut a, "unavailable", "", false)
+        return false
+    }
+    a.pending = login_session_pending(login_session_authority(c), token)
+    true
+}
+
+/// Consume one pending host reply, if ready. Late or duplicate calls no-op.
+pub fn LoginSessionAgentState.update(mut a: LoginSessionAgentState, mut c: Connection) -> bool {
+    let pending = a.pending.clone()
+    if pending.token == 0 { return false }
+    if !login_session_authority_matches(pending.authority, c) {
+        a.pending = LoginSessionPending {}
+        login_session_agent_fail(mut a, "Connection changed.", "", false)
+        return true
+    }
+    let .Some(receipt) = c.receipt(pending.token) else { return false }
+    a.pending = LoginSessionPending {}
+    let action = a.action.clone()
+    if action == "authenticate" {
+        if !receipt.ok() {
+            let detail = receipt.explanation().to_owned()
+            let message = if detail.is_empty() { "Unable to authenticate ${a.label}." } else { detail }
+            let code = if receipt.error.is_empty() { "authentication-failed" } else { receipt.error.clone() }
+            login_session_agent_fail(mut a, code, message, true)
+            return true
+        }
+        a.post_auth_refresh = true
+        a.notify_success = true
+        let _ = login_session_agent_start_refresh_request(mut a, mut c)
+        return true
+    }
+    if action == "refresh" {
+        if !receipt.ok() {
+            let detail = receipt.explanation().to_owned()
+            let message = if detail.is_empty() { "Unable to authenticate ${a.label}." } else { detail }
+            let code = if receipt.error.is_empty() { "refresh-failed" } else { receipt.error.clone() }
+            login_session_agent_fail(mut a, code, message, a.post_auth_refresh)
+            return true
+        }
+        let parsed: Option<protocol.LoginSessionStatuses> = try protocol.login_session_statuses_response(receipt.data)
+        if parsed is .Some(statuses) {
+            let target_env = if a.status_env_kind == "wsl" && !a.status_distro.is_empty() { "wsl" } else { "native" }
+            let found = protocol.login_session_status_for_target(statuses, a.agent_kind, target_env, a.status_distro)
+            if found is .Some(value) {
+                let current_opt = a.status.clone()
+                if current_opt is .Some(current) {
+                    let updated = current.clone()
+                    updated.auth_state = value.auth_state.clone()
+                    updated.login_command = value.login_command.clone()
+                    updated.login_command_display = value.login_command_display.clone()
+                    updated.prefer_terminal_login = value.prefer_terminal_login
+                    updated.auth_methods = value.auth_methods.clone()
+                    updated.auth_logout_supported = value.auth_logout_supported
+                    updated.model_count = value.model_count
+                    a.status = .Some(updated)
+                    a.refreshed = true
+                }
+            }
+        }
+        a.phase = "succeeded"
+        a.error = ""
+        if a.notify_success {
+            login_session_agent_toast(mut a, "toast-success", "${a.label} authenticated.")
+        }
+        a.revision += 1
+        return true
+    }
+    if action == "logout" {
+        if receipt.ok() {
+            a.phase = "succeeded"
+            a.error = ""
+            let current_opt = a.status.clone()
+            if current_opt is .Some(current) {
+                let updated = current.clone()
+                updated.auth_state = "missing"
+                a.status = .Some(updated)
+            }
+        } else {
+            let code = if receipt.error.is_empty() { "logout-failed" } else { receipt.error.clone() }
+            a.phase = "failed"
+            a.error = code
+        }
+        a.revision += 1
+        return true
+    }
+    true
+}
+
+/// Release an unfinished read for the current authority and abandon it.
+pub fn LoginSessionAgentState.cancel(mut a: LoginSessionAgentState, mut c: Connection) {
+    login_session_agent_clear(mut a, mut c)
+    if a.phase == "authenticating" || a.phase == "refreshing" || a.phase == "logging-out" {
+        a.phase = "cancelled"
+    }
+    a.revision += 1
+}

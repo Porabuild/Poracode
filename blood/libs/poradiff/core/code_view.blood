@@ -1,0 +1,228 @@
+namespace poradiff
+
+/// An entry in a mixed file/diff viewport. Version belongs to the caller
+/// and must increase when replacing the content of a retained key.
+pub struct CodeItem {
+    pub key:str
+    pub version:u64
+    pub file:FileDiff
+    pub plain:bool=false
+}
+
+/// One row address in the cached layout. A missing row is the file heading.
+@derive(Copy, Eq)
+pub struct Address {
+    pub item:u64
+    pub row:Option<u64>=.None
+}
+
+/// Fixed-pitch window, clipped to real content. Coordinates are in points.
+/// top is the location of first, relative to the viewport.
+@derive(Copy, Eq)
+pub struct Window {
+    pub first:u64=0
+    pub end:u64=0
+    pub top:f32=0.0
+    pub count:u64=0
+    pub offset:f32=0.0
+    pub height:f32=0.0
+}
+
+/// Compute a frame without walking or copying any source lines. Include
+/// one extra row on either edge to cover sub-pixel scroll transitions.
+@budget(max_heap_allocs:0)
+pub fn visible_rows(count:u64,pitch:f32,height:f32,offset:f32) -> Window {
+    if !pitch.is_finite() || pitch<1.0 || !height.is_finite() || height<=0.0 ||
+        !offset.is_finite() || count==0 || count>9007199254740991u64 {return Window {}}
+    let total=count.to_f32()*pitch
+    if !total.is_finite() {return Window {}}
+    let y=std.f32.clamp(offset,0.0,std.f32.max(0.0,total-height))
+    let start=std.num.min((y/pitch).to_u64(),count-1).saturating_sub(1)
+    let bottom=std.f32.min(y+height,total)
+    let end=std.num.min(std.f32.ceil(bottom/pitch).to_u64()+1,count)
+    Window {first:start,end,top:start.to_f32()*pitch-y,count,offset:y,height:total}
+}
+
+/// A line selection follows a stable file key across reordering. The
+/// selection is discarded when that exact file version is replaced.
+pub struct Selection {
+    pub key:str
+    pub version:u64
+    pub range:LineRange
+}
+
+/// A single scrolling coordinate space over code and diff documents.
+/// Two prefix indices give constant-time layout toggles and logarithmic
+/// random access to a visible row, even across many files.
+pub struct CodeView {
+    priv items:Vec<CodeItem>=[]
+    priv unified:Vec<u64>=[]
+    priv split:Vec<u64>=[]
+    pub layout:Layout=.Unified
+    pub revision:u64=0
+    pub selection:Option<Selection>=.None
+}
+
+/// Build a view and verify unique application keys before installation.
+pub fn CodeView.new(move items:Vec<CodeItem>,layout:Layout=.Unified) -> CodeView fails {ViewError} {
+    let v=CodeView {layout}
+    v.set_items(move items)?
+    move v
+}
+
+priv fn CodeView.refresh(mut v:CodeView) {
+    v.split.clear()
+    v.unified.clear()
+    v.split.push(0)
+    v.unified.push(0)
+    let a=0u64
+    let b=0u64
+    let keep=false
+    for item in v.items {
+        a+=1+item.file.view.unified.len()
+        b+=1+item.file.view.split.len()
+        v.unified.push(a)
+        v.split.push(b)
+        if v.selection is .Some(selected) && selected.key==item.key && selected.version==item.version {
+            keep=true
+        }
+    }
+    if !keep {v.selection=.None}
+    v.revision+=1
+}
+
+/// Replace a whole controlled list in one transaction. Duplicate or
+/// empty keys are refused before changing the document or selection.
+pub fn CodeView.set_items(mut v:CodeView,move items:Vec<CodeItem>) fails {ViewError} {
+    let keys=std.OrderedMap.new<str,u64>()
+    for i in 0..items.len() {
+        let key=items[i].key
+        if key.is_empty() || keys.get_view(key).is_some() {fail .DuplicateKey}
+        keys.insert(key.clone(),i)
+    }
+    v.items=move items
+    v.refresh()
+}
+
+/// Number of files, independent of the current pane layout.
+pub fn CodeView.len(v:CodeView) -> u64 {v.items.len()}
+
+/// Read a document without cloning its contents.
+pub fn CodeView.item(v:CodeView,i:u64) -> Option<view CodeItem> from {v} {
+    if i>=v.items.len() {return .None}
+    .Some(v.items[i])
+}
+
+/// Look up the current index for a stable key.
+pub fn CodeView.locate(v:CodeView,key:str) -> Option<u64> {
+    v.items.find_index {entry=>entry.key==key}
+}
+
+/// Append a unique file without replacing an earlier one.
+pub fn CodeView.add(mut v:CodeView,move item:CodeItem) fails {ViewError} {
+    if item.key.is_empty() || v.locate(item.key).is_some() {fail .DuplicateKey}
+    v.items.push(move item)
+    v.refresh()
+}
+
+/// Replace an item on a newer caller version.
+pub fn CodeView.update(mut v:CodeView,move item:CodeItem) fails {ViewError} {
+    let .Some(index)=v.locate(item.key) else {fail .UnknownItem}
+    if item.version<=v.items[index].version {fail .Stale}
+    v.items[index]=move item
+    v.refresh()
+}
+
+/// Remove only the specified version and preserve all other selections.
+pub fn CodeView.remove(mut v:CodeView,key:str,version:u64) -> bool {
+    let .Some(index)=v.locate(key) else {return false}
+    if v.items[index].version!=version {return false}
+    let _=v.items.try_remove(index)
+    v.refresh()
+    true
+}
+
+/// Height in rows, including one header for each file.
+@budget(max_heap_allocs:0)
+pub fn CodeView.count(v:CodeView) -> u64 {
+    if v.items.is_empty() {return 0}
+    if v.layout==.Split {v.split[v.items.len()]} else {v.unified[v.items.len()]}
+}
+
+/// Return the global row number of a file header.
+@budget(max_heap_allocs:0)
+pub fn CodeView.header(v:CodeView,index:u64) -> Option<u64> {
+    if index>=v.items.len() {return .None}
+    .Some(if v.layout==.Split {v.split[index]} else {v.unified[index]})
+}
+
+/// Resolve a global scroll row in O(log number of files).
+@budget(max_heap_allocs:0)
+pub fn CodeView.address(v:CodeView,row:u64) -> Option<Address> {
+    if row>=v.count() {return .None}
+    let lo=0u64
+    let hi=v.items.len()
+    while lo+1<hi {
+        let mid=lo+(hi-lo)/2
+        let header=if v.layout==.Split {v.split[mid]} else {v.unified[mid]}
+        if header<=row {lo=mid} else {hi=mid}
+    }
+    let base=if v.layout==.Split {v.split[lo]} else {v.unified[lo]}
+    .Some(Address {item:lo,row:if row==base {.None} else {.Some(row-base-1)}})
+}
+
+/// Find a global scroll target by file and source coordinate. Line zero
+/// always targets the file header.
+pub fn CodeView.scroll_to(v:CodeView,key:str,position:Position) -> Option<u64> {
+    let .Some(i)=v.locate(key) else {return .None}
+    let .Some(base)=v.header(i) else {return .None}
+    if position.line==0 {return .Some(base)}
+    let .Some(local)=v.items[i].file.index_of(v.layout,position) else {return .None}
+    .Some(base+local+1)
+}
+
+/// Select a line or extend an existing selection in this file. A stale
+/// pointer, keyboard or accessibility action never changes the selection.
+pub fn CodeView.select(mut v:CodeView,revision:u64,index:u64,position:Position,extend:bool) -> bool {
+    if revision!=v.revision || index>=v.items.len() ||
+        v.items[index].file.index_of(v.layout,position).is_none() {return false}
+    let anchor=position
+    if extend && v.selection is .Some(previous) && previous.key==v.items[index].key {
+        anchor=previous.range.anchor
+    }
+    v.selection=.Some(Selection {
+        key:v.items[index].key.clone(),version:v.items[index].version
+        range:LineRange {anchor,focus:position}
+    })
+    true
+}
+
+/// Change the presentation while fencing events from a previous layout.
+@budget(max_heap_allocs:0)
+pub fn CodeView.set_layout(mut v:CodeView,layout:Layout) {
+    if layout==v.layout {return}
+    v.layout=layout
+    v.revision+=1
+}
+
+/// Expand one or all unchanged spans and refresh mixed-list offsets.
+pub fn CodeView.expand(mut v:CodeView,revision:u64,index:u64,gap:Option<u64>,edge:Edge,count:u64) -> bool fails {ViewError} {
+    if v.revision!=revision {fail .Stale}
+    if index>=v.items.len() {fail .UnknownItem}
+    let rev=v.items[index].file.revision
+    let changed=if gap is .Some(which) {
+        v.items[index].file.expand_hunk(rev,which,edge,count)?
+    } else {v.items[index].file.expand_unchanged(rev)?}
+    if changed {v.refresh()}
+    changed
+}
+
+/// Install both verified sides of a partial diff and update its offsets.
+/// Resolve by stable key even when the caller reordered the list in flight.
+pub fn CodeView.hydrate(mut v:CodeView,key:str,version:u64,before:str,after:str) fails {ViewError} {
+    let .Some(index)=v.locate(key) else {fail .UnknownItem}
+    if v.items[index].version!=version {fail .Stale}
+    let rev=v.items[index].file.revision
+    v.items[index].file.hydrate(rev,before,after)?
+    v.refresh()
+}

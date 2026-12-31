@@ -1,0 +1,476 @@
+namespace poradrag
+
+priv fn reord_board() -> Vec<SortableGroup> {
+    let board: Vec<SortableGroup> = [SortableGroup.from_ids("g", ["a", "b", "c"])]
+    board
+}
+
+priv fn reord_locked_board() -> Vec<SortableGroup> {
+    let items: Vec<SortableItem> = [
+        SortableItem.new("a"),
+        SortableItem.locked("b"),
+        SortableItem.new("c"),
+    ]
+    let board: Vec<SortableGroup> = [SortableGroup { id: "g", items }]
+    board
+}
+
+priv fn reord_two_groups() -> Vec<SortableGroup> {
+    let board: Vec<SortableGroup> = [
+        SortableGroup.from_ids("g", ["a", "b"]),
+        SortableGroup.from_ids("h", ["x", "y"]),
+    ]
+    board
+}
+
+priv fn reord_ok(result: Result<ReorderOutcome, ReorderError>) -> ReorderOutcome {
+    match result {
+        .Ok(value) => value.clone(),
+        .Err(_) => {
+            assert false
+            ReorderOutcome {}
+        }
+    }
+}
+
+priv fn reord_err(result: Result<ReorderOutcome, ReorderError>, expected: ReorderError) -> bool {
+    match result {
+        .Err(error) => error == expected,
+        .Ok(_) => false,
+    }
+}
+
+priv fn reord_ids_are(groups: Vec<SortableGroup>, group_index: u64, expected: [str]) -> bool {
+    let items = groups[group_index].items.view_of()
+    if items.len() != expected.len() { return false }
+    for i in 0..items.len() {
+        if items[i].id != expected[i] { return false }
+    }
+    true
+}
+
+priv fn reord_assert_noop(
+    board: Vec<SortableGroup>,
+    source: str,
+    intent: MoveIntent,
+    index: u64,
+) {
+    let outcome = reord_ok(apply_move(board, source, intent, ReorderRules {}))
+    assert !outcome.moved
+    assert outcome.groups == board
+    assert outcome.from_group == "g" && outcome.to_group == "g"
+    assert outcome.from_index == index && outcome.to_index == index
+}
+
+test "item moves before and after target while preserving other items" {
+    let board = reord_board()
+    let move_after = reord_ok(apply_move(
+        board,
+        "a",
+        MoveIntent.item("c", .After),
+        ReorderRules {},
+    ))
+    assert move_after.moved
+    assert move_after.from_group == "g" && move_after.to_group == "g"
+    assert move_after.from_index == 0 && move_after.to_index == 2
+    assert reord_ids_are(move_after.groups, 0, ["b", "c", "a"])
+    let move_before = reord_ok(apply_move(
+        board,
+        "c",
+        MoveIntent.item("a", .Before),
+        ReorderRules {},
+    ))
+    assert move_before.moved
+    assert move_before.from_index == 2 && move_before.to_index == 0
+    assert reord_ids_are(move_before.groups, 0, ["c", "a", "b"])
+    let middle = reord_ok(apply_move(
+        board,
+        "b",
+        MoveIntent.item("c", .After),
+        ReorderRules {},
+    ))
+    assert middle.moved
+    assert middle.from_index == 1 && middle.to_index == 2
+    assert reord_ids_are(middle.groups, 0, ["a", "c", "b"])
+    assert reord_ids_are(board, 0, ["a", "b", "c"])
+}
+
+test "adjacent placements that already hold and same-item targets are no-ops" {
+    let board = reord_board()
+    reord_assert_noop(board, "b", MoveIntent.none(), 1)
+    reord_assert_noop(board, "a", MoveIntent.item("b", .Before), 0)
+    reord_assert_noop(board, "c", MoveIntent.item("b", .After), 2)
+    reord_assert_noop(board, "b", MoveIntent.item("c", .Before), 1)
+    reord_assert_noop(board, "b", MoveIntent.item("a", .After), 1)
+    reord_assert_noop(board, "b", MoveIntent.item("b", .Before), 1)
+    reord_assert_noop(board, "a", MoveIntent.item("a", .After), 0)
+    reord_assert_noop(board, "c", MoveIntent.item("c", .Before), 2)
+}
+
+test "index moves follow final-index semantics and reject out of range" {
+    let board = reord_board()
+    let to_end = reord_ok(apply_move(
+        board,
+        "a",
+        MoveIntent.at_index(2),
+        ReorderRules {},
+    ))
+    assert to_end.moved && to_end.to_index == 2
+    assert reord_ids_are(to_end.groups, 0, ["b", "c", "a"])
+    let to_start = reord_ok(apply_move(
+        board,
+        "c",
+        MoveIntent.at_index(0),
+        ReorderRules {},
+    ))
+    assert to_start.moved && to_start.to_index == 0
+    assert reord_ids_are(to_start.groups, 0, ["c", "a", "b"])
+    let middle = reord_ok(apply_move(
+        board,
+        "a",
+        MoveIntent.at_index(1),
+        ReorderRules {},
+    ))
+    assert middle.moved && middle.to_index == 1
+    assert reord_ids_are(middle.groups, 0, ["b", "a", "c"])
+    let same = reord_ok(apply_move(
+        board,
+        "b",
+        MoveIntent.at_index(1),
+        ReorderRules {},
+    ))
+    assert !same.moved && same.to_index == 1 && same.groups == board
+    assert reord_err(
+        apply_move(board, "a", MoveIntent.at_index(3), ReorderRules {}),
+        .IndexOutOfRange,
+    )
+    assert reord_err(
+        apply_move(board, "a", MoveIntent.at_index(99), ReorderRules {}),
+        .IndexOutOfRange,
+    )
+}
+
+test "end-zone appends within a group and is a no-op for the last item" {
+    let board = reord_board()
+    let appended = reord_ok(apply_move(
+        board,
+        "a",
+        MoveIntent.end_of("g"),
+        ReorderRules {},
+    ))
+    assert appended.moved
+    assert appended.from_group == "g" && appended.to_group == "g"
+    assert appended.from_index == 0 && appended.to_index == 2
+    assert reord_ids_are(appended.groups, 0, ["b", "c", "a"])
+    let already_last = reord_ok(apply_move(
+        board,
+        "c",
+        MoveIntent.end_of("g"),
+        ReorderRules {},
+    ))
+    assert !already_last.moved
+    assert already_last.to_index == 2
+    assert already_last.groups == board
+    let single: Vec<SortableGroup> = [SortableGroup.from_ids("solo", ["only"])]
+    let solo_end = reord_ok(apply_move(
+        single,
+        "only",
+        MoveIntent.end_of("solo"),
+        ReorderRules {},
+    ))
+    assert !solo_end.moved && solo_end.to_index == 0 && solo_end.groups == single
+    assert reord_err(
+        apply_move(board, "a", MoveIntent.end_of("missing"), ReorderRules {}),
+        .MissingTarget,
+    )
+}
+
+test "missing duplicate and locked items are rejected without partial changes" {
+    let board = reord_board()
+    assert reord_err(
+        apply_move(board, "missing", MoveIntent.item("c", .After), ReorderRules {}),
+        .MissingSource,
+    )
+    assert reord_err(
+        apply_move(board, "a", MoveIntent.item("missing", .After), ReorderRules {}),
+        .MissingTarget,
+    )
+    assert reord_ids_are(board, 0, ["a", "b", "c"])
+    let duplicate_group: Vec<SortableGroup> = [
+        SortableGroup.from_ids("g", ["a", "a"]),
+    ]
+    assert reord_err(
+        apply_move(duplicate_group, "a", MoveIntent.none(), ReorderRules {}),
+        .DuplicateId,
+    )
+    let duplicate_item: Vec<SortableGroup> = [
+        SortableGroup.from_ids("g", ["a", "b"]),
+        SortableGroup.from_ids("h", ["b", "c"]),
+    ]
+    assert reord_err(
+        apply_move(duplicate_item, "a", MoveIntent.none(), ReorderRules {}),
+        .DuplicateId,
+    )
+    let duplicate_name: Vec<SortableGroup> = [
+        SortableGroup.from_ids("g", ["a"]),
+        SortableGroup.from_ids("g", ["b"]),
+    ]
+    assert reord_err(
+        apply_move(duplicate_name, "a", MoveIntent.none(), ReorderRules {}),
+        .DuplicateId,
+    )
+    let locked = reord_locked_board()
+    assert reord_err(
+        apply_move(locked, "b", MoveIntent.item("a", .Before), ReorderRules {}),
+        .DisabledItem,
+    )
+    assert reord_err(
+        apply_move(locked, "b", MoveIntent.none(), ReorderRules {}),
+        .DisabledItem,
+    )
+    assert reord_err(
+        apply_move(locked, "a", MoveIntent.item("b", .After), ReorderRules {}),
+        .DisabledItem,
+    )
+    assert reord_err(
+        apply_move(locked, "a", MoveIntent.at_index(1), ReorderRules {}),
+        .DisabledItem,
+    )
+    assert reord_err(
+        apply_move(locked, "b", MoveIntent.end_of("g"), ReorderRules {}),
+        .DisabledItem,
+    )
+    assert reord_ids_are(locked, 0, ["a", "b", "c"])
+}
+
+test "cross-group moves require policy and preserve both groups" {
+    let board = reord_two_groups()
+    assert reord_err(
+        apply_move(board, "a", MoveIntent.item("y", .After), ReorderRules {}),
+        .CrossGroupForbidden,
+    )
+    assert reord_err(
+        apply_move(board, "a", MoveIntent.end_of("h"), ReorderRules {}),
+        .CrossGroupForbidden,
+    )
+    let rules = ReorderRules { allow_cross_group: true }
+    let moved = reord_ok(apply_move(board, "a", MoveIntent.item("y", .After), rules))
+    assert moved.moved
+    assert moved.from_group == "g" && moved.to_group == "h"
+    assert moved.from_index == 0 && moved.to_index == 2
+    assert reord_ids_are(moved.groups, 0, ["b"])
+    assert reord_ids_are(moved.groups, 1, ["x", "y", "a"])
+    let to_front = reord_ok(apply_move(board, "b", MoveIntent.item("x", .Before), rules))
+    assert to_front.moved && to_front.to_index == 0
+    assert reord_ids_are(to_front.groups, 0, ["a"])
+    assert reord_ids_are(to_front.groups, 1, ["b", "x", "y"])
+    let end_move = reord_ok(apply_move(board, "b", MoveIntent.end_of("h"), rules))
+    assert end_move.moved && end_move.to_index == 2
+    assert reord_ids_are(end_move.groups, 0, ["a"])
+    assert reord_ids_are(end_move.groups, 1, ["x", "y", "b"])
+    let single: Vec<SortableGroup> = [
+        SortableGroup.from_ids("g", ["a"]),
+        SortableGroup.from_ids("h", ["x"]),
+    ]
+    let emptied = reord_ok(apply_move(single, "a", MoveIntent.end_of("h"), rules))
+    assert emptied.moved
+    assert emptied.groups.len() == 2
+    assert emptied.groups[0].items.len() == 0
+    assert reord_ids_are(emptied.groups, 1, ["x", "a"])
+}
+
+test "drop resolution prefers usable hovered targets then index fallback" {
+    let board = reord_board()
+    let hovered = resolve_drop_intent(
+        board,
+        "a",
+        .Some(HoverTarget.new("c", .After)),
+        .Some(0),
+        DropResolutionRules {},
+    )
+    assert hovered.kind == .Item && hovered.target_id == "c"
+    assert hovered.placement == .After
+    let hovered_outcome = reord_ok(apply_move(board, "a", hovered, ReorderRules {}))
+    assert hovered_outcome.moved
+    assert reord_ids_are(hovered_outcome.groups, 0, ["b", "c", "a"])
+
+    let fallback = resolve_drop_intent(board, "c", .None, .Some(0), DropResolutionRules {})
+    assert fallback.kind == .Index && fallback.index == 0
+    let fallback_outcome = reord_ok(apply_move(board, "c", fallback, ReorderRules {}))
+    assert fallback_outcome.moved
+    assert fallback_outcome.from_index == 2 && fallback_outcome.to_index == 0
+    assert reord_ids_are(fallback_outcome.groups, 0, ["c", "a", "b"])
+
+    let manual = resolve_drop_intent(board, "a", .None, .Some(1), DropResolutionRules {})
+    let manual_outcome = reord_ok(apply_move(board, "a", manual, ReorderRules {}))
+    assert manual_outcome.moved
+    assert reord_ids_are(manual_outcome.groups, 0, ["b", "a", "c"])
+
+    let locked = reord_locked_board()
+    let locked_hover = resolve_drop_intent(
+        locked,
+        "a",
+        .Some(HoverTarget.new("b", .After)),
+        .Some(2),
+        DropResolutionRules { allow_index_fallback: true, allow_cross_group: false },
+    )
+    assert locked_hover.kind == .Index && locked_hover.index == 2
+    let locked_hover_outcome = reord_ok(apply_move(locked, "a", locked_hover, ReorderRules {}))
+    assert locked_hover_outcome.moved
+    assert reord_ids_are(locked_hover_outcome.groups, 0, ["b", "c", "a"])
+
+    let no_fallback = resolve_drop_intent(
+        locked,
+        "a",
+        .Some(HoverTarget.new("b", .After)),
+        .Some(2),
+        DropResolutionRules { allow_index_fallback: false, allow_cross_group: false },
+    )
+    assert no_fallback.kind == .None
+    let no_fallback_outcome = reord_ok(apply_move(locked, "a", no_fallback, ReorderRules {}))
+    assert !no_fallback_outcome.moved && no_fallback_outcome.groups == locked
+
+    let missing_hover = resolve_drop_intent(
+        board,
+        "a",
+        .Some(HoverTarget.new("absent", .Before)),
+        .None,
+        DropResolutionRules { allow_index_fallback: false, allow_cross_group: false },
+    )
+    assert missing_hover.kind == .None
+
+    let self_hover = resolve_drop_intent(
+        board,
+        "a",
+        .Some(HoverTarget.new("a", .After)),
+        .Some(1),
+        DropResolutionRules { allow_index_fallback: true, allow_cross_group: false },
+    )
+    assert self_hover.kind == .Index && self_hover.index == 1
+
+    let locked_source = resolve_drop_intent(
+        locked,
+        "b",
+        .Some(HoverTarget.new("a", .Before)),
+        .Some(0),
+        DropResolutionRules { allow_index_fallback: true, allow_cross_group: false },
+    )
+    assert locked_source.kind == .None
+    assert reord_err(
+        apply_move(locked, "b", locked_source, ReorderRules {}),
+        .DisabledItem,
+    )
+}
+
+test "drop fallback honors group rules and locked hovered targets" {
+    let board = reord_two_groups()
+    let cross_disabled = resolve_drop_intent(
+        board,
+        "a",
+        .Some(HoverTarget.new("x", .Before)),
+        .None,
+        DropResolutionRules { allow_index_fallback: true, allow_cross_group: false },
+    )
+    assert cross_disabled.kind == .None
+    let fallback = resolve_drop_intent(
+        board,
+        "a",
+        .Some(HoverTarget.new("x", .Before)),
+        .Some(1),
+        DropResolutionRules { allow_index_fallback: true, allow_cross_group: false },
+    )
+    assert fallback.kind == .Index && fallback.index == 1
+    let fallback_outcome = reord_ok(apply_move(board, "a", fallback, ReorderRules {}))
+    assert fallback_outcome.moved && fallback_outcome.to_group == "g"
+    assert reord_ids_are(fallback_outcome.groups, 0, ["b", "a"])
+    assert reord_ids_are(fallback_outcome.groups, 1, ["x", "y"])
+    let cross_enabled = resolve_drop_intent(
+        board,
+        "a",
+        .Some(HoverTarget.new("x", .Before)),
+        .Some(0),
+        DropResolutionRules { allow_index_fallback: true, allow_cross_group: true },
+    )
+    assert cross_enabled.kind == .Item && cross_enabled.target_id == "x"
+    assert cross_enabled.placement == .Before
+    assert reord_err(
+        apply_move(board, "a", cross_enabled, ReorderRules {}),
+        .CrossGroupForbidden,
+    )
+    let cross_outcome = reord_ok(apply_move(
+        board,
+        "a",
+        cross_enabled,
+        ReorderRules { allow_cross_group: true },
+    ))
+    assert cross_outcome.moved && cross_outcome.to_group == "h"
+    assert reord_ids_are(cross_outcome.groups, 0, ["b"])
+    assert reord_ids_are(cross_outcome.groups, 1, ["a", "x", "y"])
+    let locked = reord_locked_board()
+    let locked_no_fallback = resolve_drop_intent(
+        locked,
+        "a",
+        .Some(HoverTarget.new("b", .After)),
+        .Some(1),
+        DropResolutionRules { allow_index_fallback: false, allow_cross_group: false },
+    )
+    assert locked_no_fallback.kind == .None
+    let locked_fallback = resolve_drop_intent(
+        locked,
+        "a",
+        .Some(HoverTarget.new("b", .After)),
+        .Some(2),
+        DropResolutionRules { allow_index_fallback: true, allow_cross_group: false },
+    )
+    assert locked_fallback.kind == .Index && locked_fallback.index == 2
+}
+
+test "global order moves keep unrelated items and latest snapshot indices resolve by target" {
+    let flat: Vec<SortableGroup> = [
+        SortableGroup.from_ids("flat", ["a1", "b1", "a2", "b2"]),
+    ]
+    let hovered = HoverTarget.new("a2", .Before)
+    let resolved = resolve_drop_intent(
+        flat,
+        "b2",
+        .Some(hovered),
+        .None,
+        DropResolutionRules { allow_index_fallback: false, allow_cross_group: false },
+    )
+    assert resolved.kind == .Item && resolved.target_id == "a2"
+    let outcome = reord_ok(apply_move(flat, "b2", resolved, ReorderRules {}))
+    assert outcome.moved
+    assert reord_ids_are(outcome.groups, 0, ["a1", "b1", "b2", "a2"])
+
+    let skipped_locked: Vec<SortableGroup> = [
+        SortableGroup.from_ids("pool", ["a", "b", "c", "archived"]),
+    ]
+    let filtered: Vec<SortableGroup> = [
+        SortableGroup.from_ids("pool", ["a", "b", "c"]),
+    ]
+    let fallback = resolve_drop_intent(
+        filtered,
+        "a",
+        .None,
+        .Some(1),
+        DropResolutionRules { allow_index_fallback: true, allow_cross_group: false },
+    )
+    let skipped = reord_ok(apply_move(filtered, "a", fallback, ReorderRules {}))
+    assert skipped.moved
+    assert reord_ids_are(skipped.groups, 0, ["b", "a", "c"])
+    assert reord_ids_are(skipped_locked, 0, ["a", "b", "c", "archived"])
+
+    let appended: Vec<SortableGroup> = [
+        SortableGroup.from_ids("queue", ["first", "second", "third", "new"]),
+    ]
+    let index_zero = resolve_drop_intent(
+        appended,
+        "third",
+        .None,
+        .Some(0),
+        DropResolutionRules { allow_index_fallback: true, allow_cross_group: false },
+    )
+    let queue_outcome = reord_ok(apply_move(appended, "third", index_zero, ReorderRules {}))
+    assert queue_outcome.moved && queue_outcome.to_index == 0
+    assert reord_ids_are(queue_outcome.groups, 0, ["third", "first", "second", "new"])
+}

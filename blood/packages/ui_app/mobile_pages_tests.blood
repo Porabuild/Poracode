@@ -1,0 +1,322 @@
+namespace ui_app
+
+priv fn mpt_project(id: str, name: str, remote: str) -> state.Project {
+    let raw = if remote.is_empty() {
+        "{\"id\":\"$id\",\"name\":\"$name\"}"
+    } else {
+        "{\"id\":\"$id\",\"name\":\"$name\",\"remoteServerId\":\"$remote\"}"
+    }
+    let location = if remote.is_empty() {
+        "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+    } else {
+        "{\"kind\":\"posix\",\"path\":\"/repo\",\"remoteServerId\":\"$remote\"}"
+    }
+    state.Project { id: id.clone(), name: name.clone(), path: "/repo", location: move location, raw: move raw }
+}
+
+
+test "compact settings consumes the internal section back before closing Settings" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    model.open_options("general", false)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.model.page == .Settings && !h.model.directory.detail
+    assert h.click("surface/settings/sidebar/device/option/#0/open/action")
+    h.redraw()
+    assert h.model.page == .Settings && h.model.directory.detail && h.model.directory.active == "general"
+    assert h.click("surface/settings/detail/header/back/nav/action")
+    h.redraw()
+    assert h.model.page == .Settings && !h.model.directory.detail
+    assert h.click("surface/settings/sidebar/header/back/nav/action")
+    h.redraw()
+    assert h.model.page != .Settings
+}
+
+test "compact project settings page renders and closes through its back action" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    let _ = state.mobile_pages_open_project_settings(mut model.mobile_pages, "project-fixture-001", "")
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.model.mobile_pages.page == .ProjectSettings
+    assert h.speak("surface/workspace/body/mobile-page/header/title").contains("Project Settings")
+    assert h.speak("surface/workspace/body/mobile-page/project-settings/project").contains("Fixture Project")
+    assert h.click("surface/workspace/body/mobile-page/header/back/action")
+    h.redraw()
+    assert h.model.mobile_pages.page == .None && h.model.mobile_pages.project_settings_id.is_empty()
+    assert h.find("surface/workspace/body/mobile-page").is_none()
+}
+
+test "compact Git and Files behave as a top-level mobile page and close" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    model.mobile_pages.page = .Workspace
+    model.git.visible = true
+    model.git.files = false
+    model.refresh_mobile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.find("surface/workspace-page").is_some()
+    assert h.find("surface/workspace-page/header").is_some()
+    assert h.click("surface/workspace-page/header/actions/back/action")
+    h.redraw()
+    assert !h.model.git.visible && h.model.mobile_pages.page == .None
+    assert h.find("surface/workspace-page").is_none()
+}
+
+test "compact Projects bottom controls identify the active remote" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/more/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/navigate/place/panel/more/more-fixed/projects/action")
+    h.redraw()
+    assert h.model.mobile_pages.page == .Projects
+    let action = "surface/workspace/body/mobile-page/bottom/center/action"
+    let label = "surface/workspace/body/mobile-page/bottom/center/content/label"
+    assert h.find(action).is_some()
+    assert h.speak(action).contains("Connections")
+    assert h.speak(label).contains("Fixture Mac")
+}
+
+test "compact Browser header identifies the active connection" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/more/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/navigate/place/panel/more/more-fixed/browser/action")
+    h.redraw()
+    assert h.model.mobile_pages.page == .Browser
+    let action = "surface/workspace/body/mobile-page/header/actions/connections/action"
+    let label = "surface/workspace/body/mobile-page/header/actions/connections/content/label"
+    assert h.find(action).is_some()
+    assert h.speak(action).contains("Connections")
+    assert h.speak(label).contains("Fixture Mac")
+    let body="surface/workspace/body/mobile-page"
+    assert h.speak("$body/header/title").contains("Browser")
+    assert h.speak("$body/browser/viewport/status").contains("Browser")
+    assert h.find("$body/browser/navigation/field/address/edit").is_some()
+    assert h.click("$body/header/back/action")
+    h.redraw()
+    assert h.model.mobile_pages.page==.None && !h.model.browser.requested
+}
+
+test "compact Terminal opens as a dedicated page and closes through Back" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/more/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/navigate/place/panel/more/more-fixed/terminal/action")
+    h.redraw()
+    assert h.model.mobile_pages.page == .Terminal
+    assert h.speak("surface/workspace/body/mobile-page/header/title").contains("Terminal")
+    assert h.find("surface/workspace/body/mobile-page/terminal").is_none()
+    assert h.find("surface/workspace/body/mobile-page/empty").is_some()
+    assert h.click("surface/workspace/body/mobile-page/header/back/action")
+    h.redraw()
+    assert h.model.mobile_pages.page == .None && !h.model.terminal_open
+}
+
+test "compact Notes mounts a remote project page while its cached runtime is offline" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    let project_id = "remote:desktop-1:project:project-1"
+    let project = mpt_project(project_id, "Poracode", "desktop-1")
+    model.connection.workspace.projects = [project]
+    model.connection.workspace.threads = []
+    model.connection.workspace.index_threads()
+    model.selected_project = project_id
+    model.connection.phase = .Refused
+    model.mobile_pages.page = .Notes
+    model.refresh_mobile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.find("surface/workspace/body/mobile-page/project-notes").is_some()
+    assert h.speak("surface/workspace/body/mobile-page/project-notes/project").contains("Poracode")
+    assert h.find("surface/workspace/body/mobile-page/empty/message").is_none()
+    let selector = "surface/workspace/body/mobile-page/bottom/project/action"
+    assert h.find(selector).is_some()
+    assert h.speak(selector).contains("Project")
+}
+
+test "compact Notes switches between project-scoped notes from the bottom selector" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    let first_id = "remote:desktop-1:project:project-1"
+    let second_id = "remote:desktop-1:project:project-2"
+    let first = mpt_project(first_id, "Poracode", "desktop-1")
+    let second = mpt_project(second_id, "Website", "desktop-1")
+    model.connection.workspace.projects = [first, second]
+    model.connection.workspace.threads = []
+    model.connection.workspace.index_threads()
+    model.selected_project = first_id
+    model.mobile_pages.page = .Notes
+    model.refresh_mobile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    let selector = "surface/workspace/body/mobile-page/bottom/project/action"
+    assert h.speak(selector).contains("Project")
+    assert h.click(selector)
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.find("surface/project-picker/place/panel/projects/#0/pick/action").is_some()
+    assert h.speak("surface/project-picker/place/panel/projects/#1/pick/action").contains("Website")
+    assert h.click("surface/project-picker/place/panel/projects/#1/pick/action")
+    h.redraw()
+    assert h.model.mobile_pages.notes_project == second_id
+    assert h.find("surface/project-picker/place/panel").is_none()
+    assert h.speak("surface/workspace/body/mobile-page/project-notes/project").contains("Website")
+    assert h.speak(selector).contains("Project")
+}
+
+test "compact utility page is hidden from keyboard and screen readers while covered" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    model.mobile_pages.page = .Notes
+    model.refresh_mobile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.find("surface/workspace/body/mobile-page").is_some()
+    assert !h.model.mobile_page_covered()
+    { let pr = h.model.pullreq.view_of_mut(); pr[0].open = true }
+    h.redraw()
+    assert h.model.mobile_page_covered()
+    assert h.find("surface/workspace/body/mobile-page").is_none()
+    { let pr = h.model.pullreq.view_of_mut(); pr[0].open = false }
+    h.redraw()
+    assert h.find("surface/workspace/body/mobile-page").is_some()
+    { let pr = h.model.pullreq.view_of_mut(); pr[0].selected = true }
+    h.redraw()
+    assert h.model.mobile_page_covered()
+    assert h.find("surface/workspace/body/mobile-page").is_none()
+    { let pr = h.model.pullreq.view_of_mut(); pr[0].selected = false }
+    h.redraw()
+    assert h.find("surface/workspace/body/mobile-page").is_some()
+}
+
+test "compact subagent page keeps missing context and missing owner dismissable or retryable" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    model.mobile_pages.page = .Subagent
+    model.mobile_pages.subagent.context = .None
+    model.mobile_action(.Open { page: .Subagent })
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.model.mobile_pages.page == .Subagent
+    assert h.speak("surface/workspace/body/mobile-page/subagent/message").contains("Subagent not found.")
+    assert h.find("surface/workspace/body/mobile-page/subagent/retry/action").is_none()
+    assert h.click("surface/workspace/body/mobile-page/header/back/action")
+    h.redraw()
+    assert h.model.mobile_pages.page == .None
+
+    h.model.mobile_pages.page = .Subagent
+    h.model.mobile_pages.subagent.context = .Some(state.mobile_subagent_context("remote:desktop-1:thread:thread-1", "parent-1"))
+    h.model.connection.workspace.threads = []
+    h.model.mobile_action(.Open { page: .Subagent })
+    h.redraw()
+    assert h.model.mobile_pages.page == .Subagent
+    assert h.speak("surface/workspace/body/mobile-page/subagent/message").contains("Subagent not found.")
+    let retry = "surface/workspace/body/mobile-page/subagent/retry/action"
+    assert h.find(retry).is_some()
+    assert h.click(retry)
+    h.redraw()
+    assert h.model.mobile_pages.page == .Subagent
+}
+
+test "compact workspace harness switches Git and Files panes" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    model.mobile_pages.page = .Workspace
+    model.git.visible = true
+    model.git.files = false
+    model.refresh_mobile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    let git_tab = "surface/workspace-page/bottom/tabs/git/action"
+    let files_tab = "surface/workspace-page/bottom/tabs/files/action"
+    assert h.find(git_tab).is_some() && h.find(files_tab).is_some()
+    assert h.find("surface/workspace-page/changes").is_some()
+    assert ((h.flags(git_tab) ?? 0u8) & ui.SELECTED) != 0u8
+    assert ((h.flags(files_tab) ?? 0u8) & ui.SELECTED) == 0u8
+    let .Some(git_box) = h.find(git_tab) else { assert false; return }
+    let .Some(files_box) = h.find(files_tab) else { assert false; return }
+    assert files_box.x < git_box.x && git_box.y == files_box.y
+    assert h.click(files_tab)
+    h.redraw()
+    assert h.model.git.files && h.model.mobile_pages.workspace.tab == .Files
+    assert h.find("surface/workspace-page/files").is_some()
+    assert ((h.flags(files_tab) ?? 0u8) & ui.SELECTED) != 0u8
+    assert h.click(git_tab)
+    h.redraw()
+    assert !h.model.git.files && h.model.mobile_pages.workspace.tab == .Git
+    assert h.find("surface/workspace-page/changes").is_some()
+}
+
+test "compact workspace opens Files from files context and derives Git context on switch" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    let _ = state.mobile_workspace_show_files(mut model.mobile_pages.workspace, state.MobileFilesContext { project_id: "project-2", project_name: "Second Repo", worktree_path: "/second-repo/.poracode/worktrees/next-worktree", root_label: "next-worktree" })
+    model.mobile_pages.page = .Workspace
+    model.git.visible = true
+    model.git.files = true
+    model.refresh_mobile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    let files_tab = "surface/workspace-page/bottom/tabs/files/action"
+    assert ((h.flags(files_tab) ?? 0u8) & ui.SELECTED) != 0u8
+    assert h.find("surface/workspace-page/files").is_some()
+    assert h.model.mobile_pages.workspace.files is .Some(context) && context.root_label == "next-worktree"
+    assert h.click("surface/workspace-page/bottom/tabs/git/action")
+    h.redraw()
+    assert !h.model.git.files && h.model.mobile_pages.workspace.tab == .Git
+    assert h.model.mobile_pages.workspace.git is .Some(git) && git.project_id == "project-2" && git.worktree_path == "/second-repo/.poracode/worktrees/next-worktree"
+}
+
+test "compact workspace lifts bottom padding while an input is focused and drops it when the keyboard closes" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    model.mobile_pages.page = .Workspace
+    model.git.visible = true
+    model.mobile_pages.workspace.keyboard_remembered = 340
+    model.mobile_pages.workspace.input_focused = true
+    model.mobile_pages.workspace.keyboard_measured = 340
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    let tab = "surface/workspace-page/bottom/tabs/git/action"
+    let .Some(lifted) = h.find(tab) else { assert false; return }
+    assert state.mobile_workspace_keyboard_lift(h.model.mobile_pages.workspace) == 340
+    h.model.mobile_action(.WorkspaceKeyboard { measured: 0u64 })
+    h.redraw()
+    assert !h.model.mobile_pages.workspace.input_focused
+    assert state.mobile_workspace_keyboard_lift(h.model.mobile_pages.workspace) == 0
+    let .Some(dropped) = h.find(tab) else { assert false; return }
+    assert dropped.y > lifted.y + 200.0
+    h.model.mobile_action(.WorkspaceFocus { focused: true })
+    h.redraw()
+    let .Some(restored) = h.find(tab) else { assert false; return }
+    assert state.mobile_workspace_keyboard_lift(h.model.mobile_pages.workspace) == 340
+    assert restored.y < dropped.y - 200.0
+    h.model.mobile_action(.WorkspaceFocus { focused: false })
+    h.redraw()
+    let .Some(released) = h.find(tab) else { assert false; return }
+    assert released.y > restored.y + 200.0
+}
+
+test "compact workspace close clears desktop panel visibility" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    model.mobile_pages.page = .Workspace
+    model.git.visible = true
+    model.git.files = false
+    let _ = state.mobile_workspace_show_git(mut model.mobile_pages.workspace, "project-fixture-001", "/repo")
+    model.mobile_pages.workspace.git_overlay_open = true
+    model.refresh_mobile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("surface/workspace-page/header/actions/back/action")
+    h.redraw()
+    assert !h.model.git.visible && h.model.mobile_pages.page == .None
+    assert h.model.mobile_pages.workspace.git.is_none() && h.model.mobile_pages.workspace.files.is_none()
+    assert !h.model.mobile_pages.workspace.git_overlay_open
+    assert h.find("surface/workspace-page").is_none()
+}

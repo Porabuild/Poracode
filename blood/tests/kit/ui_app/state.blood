@@ -1,0 +1,119 @@
+namespace ui_app
+
+/// Linked only into the isolated kit build. No host session or command queue.
+@derive(std.Json)
+pub struct KitSpec {
+    scene:str=""
+    variant:str="main"
+    scale:f32=2.0
+    dark:bool=true
+    disabled:bool=false
+}
+
+pub struct KitState {
+    spec:KitSpec=KitSpec {}
+    activations:u64=0
+    narrow_tabs:bool=false
+    selected_tool:Option<state.PaneFocusTab> = .None
+    placement:Option<state.PaneFocusSplitPlacement> = .Some(.Bottom)
+    kinds:Vec<str> = []
+    selected:bool=false
+    checked:bool=false
+    dismissed:bool=false
+    name:str=""
+    value:str=""
+    area:poraui.TextAreaState=poraui.TextAreaState.new("")
+    picker:poraui.PickerState=poraui.PickerState.new([poraui.Item {key:"a",label:"Default"}])
+}
+
+pub enum KitAction {
+    Activate
+    PanelTab {tab:state.PaneFocusTab}
+    Toggle
+    Check
+    Dismiss
+    Reopen
+    Name {value:str}
+    Type {edit:SearchChange}
+    Edit {value:ui.FieldChange}
+    Pick {event:poraui.PickerEvent}
+}
+
+pub fn Model.kit_open(mut s:Model,move spec:KitSpec,width:f32) -> bool {
+    if spec.scene!="kit-buttons" && spec.scene!="kit-surfaces" && spec.scene!="kit-inputs" && spec.scene!="kit-chrome" && spec.scene!="kit-overlays" && spec.scene!="kit-tokens" {return false}
+    s.appearance.mode=if spec.dark {"dark"} else {"light"}
+    s.appearance.translucent=false
+    s.appearance_ui.system_dark=spec.dark
+    s.appearance_ui.phone=compact(s.surface,width)
+    let _=s.set_display_scale(spec.scale)
+    s.kit=KitState {spec:move spec}
+    let chrome=s.kit.spec.scene=="kit-chrome" && s.kit.spec.variant=="main"
+    if (chrome || s.kit.spec.variant=="filemarks") && s.file_marks.is_none() {return false}
+    if chrome || s.kit.spec.variant=="artmarks" {s.kit.kinds=s.artwork.kinds()}
+    if chrome {
+        if s.kit.kinds.is_empty() {return false}
+        s.appearance.colorful_badges=false
+        s.connection.workspace.projects.push(state.Project {
+            id:"kit-project",name:"Poracode",initial:"P",mark_slot:protocol.badge_slot("kit-project"),path:"",raw:"",location:""
+        })
+    }
+    if s.kit.spec.scene=="kit-chrome" && (s.kit.spec.variant=="projects" || s.kit.spec.variant=="colorful") {
+        project_examples(mut s,s.kit.spec.variant=="colorful")
+    }
+    if s.kit.spec.scene=="kit-inputs" {
+        let items:Vec<poraui.Item> = [poraui.Item {key:"a",label:"Collapsed"},poraui.Item {key:"b",label:"Expanded"}]
+        let picker=poraui.PickerState.new(move items)
+        let keys:Vec<str> = []
+        keys.push("a")
+        picker.data.selected=poraui.core.SelectedKeys.from_keys(keys.view_of(),.Single)
+        s.kit.picker=picker
+    }
+    s.apply_theme()
+    true
+}
+
+fn Model.kit_on(mut s:Model,action:KitAction,mut cmds:ui.Cmds<Msg>) {
+    match action {
+        .PanelTab(tab)=>{
+            s.panel_menu.open=false
+            s.kit.selected_tool=.Some(tab)
+        }
+        .Activate=>{s.cancel_rail_hint();s.kit.activations+=1}
+        .Toggle=>s.kit.selected=!s.kit.selected
+        .Check=>s.kit.checked=!s.kit.checked
+        .Dismiss=>s.kit.dismissed=true
+        .Reopen=>s.kit.dismissed=false
+        .Name(value)=>s.kit.name=value.clone()
+        .Type(edit)=>{
+            edit.focus(mut cmds)
+            s.kit.value=edit.value.clone()
+        }
+        .Edit(value)=>{let _=s.kit.area.apply(value)}
+        .Pick(event)=>{let _=s.kit.picker.apply(event,mut cmds)}
+    }
+}
+
+fn kit_draw(s:Model,mut v:ui.View<Msg>) {
+    let t=page_theme(s)
+    v.stack("kit",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {bg:.Some(poraui.ink(t.background))})}) {mut v=>
+        match s.kit.spec.scene {
+            "kit-tokens"=>kit_tokens(s,mut v,t)
+            "kit-overlays"=>kit_overlays(s,mut v,t)
+            "kit-chrome"=>{kit_chrome(s,mut v,t);rail_tooltip(s,mut v,t)}
+            "kit-inputs"=>kit_inputs(s,mut v,t)
+            "kit-surfaces"=>kit_surfaces(s,mut v,t)
+            "kit-buttons"=>kit_buttons(s,mut v,t)
+            _=>()
+        }
+    }
+}
+
+test "isolated kit cannot open an unknown scene or replace a desktop with the compact layout" {
+    let model=new(.Desktop,true)
+    assert !model.kit_open(KitSpec {scene:"unknown"},390.0)
+    assert model.kit_open(KitSpec {scene:"kit-tokens",dark:false},390.0)
+    assert !model.appearance_ui.phone && !model.theme.is_dark()
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    assert h.find("kit/tokens").is_some()
+}

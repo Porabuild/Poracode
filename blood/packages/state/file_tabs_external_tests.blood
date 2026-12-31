@@ -1,0 +1,309 @@
+namespace state
+
+test "reads and writes remote files outside the project through the owning host" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/remote/project\"}", true))
+    let path = "/remote/plan.md"
+    tabs.open(mut s, path, FileTabsOpenOptions { overlay: .Modal })
+    let .Some(read) = s.take() else { assert false; return }
+    assert protocol.call_name(read.body)? == "readExternalFile"
+    let read_text = file_tabs_host_payload(read)?
+    let read_payload = std.json.Cursor.new(read_text)
+    assert read_payload.field("projectLocation")?.field("path")?.as_str()? == "/remote/project"
+    assert read_payload.field("absolutePath")?.as_str()? == path
+    assert s.accept(read, 200, file_tabs_host_ready_response(path, "remote plan", "1"), "")
+    tabs.update(mut s)
+    let .Some(buffer) = tabs.buffer(path) else { assert false; return }
+    assert buffer.text == "remote plan" && buffer.saved == "remote plan"
+    tabs.update_buffer(path, "updated plan")
+    let .Some(op) = tabs.save(mut s, path) else { assert false; return }
+    let .Some(write) = s.take() else { assert false; return }
+    assert protocol.call_name(write.body)? == "writeExternalFile"
+    let write_text = file_tabs_host_payload(write)?
+    let write_payload = std.json.Cursor.new(write_text)
+    assert write_payload.field("projectLocation")?.field("path")?.as_str()? == "/remote/project"
+    assert write_payload.field("absolutePath")?.as_str()? == path
+    assert write_payload.field("content")?.as_str()? == "updated plan"
+    assert write_payload.field("baseModifiedAtMs")?.as_f64()? == 1.0
+    assert s.accept(write, 200, file_tabs_host_write_ok("2"), "")
+    tabs.update(mut s)
+    let .Some(outcome) = tabs.outcome(op) else { assert false; return }
+    assert outcome.kind == .Saved
+    let .Some(saved) = tabs.buffer(path) else { assert false; return }
+    assert saved.saved == "updated plan" && !saved.dirty && saved.modified_at == "2"
+}
+
+test "does not apply a file read that resolves after the root session clears" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/remote/project\"}", true))
+    tabs.open(mut s, "README.md", FileTabsOpenOptions { overlay: .Modal })
+    let .Some(req) = s.take() else { assert false; return }
+    tabs.clear(mut s)
+    let cleared_revision = tabs.revision
+    assert s.accept(req, 200, file_tabs_host_ready_response("README.md", "from the previous desktop", "2"), "")
+    tabs.update(mut s)
+    assert tabs.root is .None && tabs.tabs.is_empty() && tabs.buffers.is_empty()
+    assert tabs.revision == cleared_revision
+}
+
+test "refreshes binary and large media while keeping dirty source edits" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("media-project", "{\"kind\":\"posix\",\"path\":\"/media\"}", false))
+    tabs.tabs = ["image.png", "clip.mp4", "dirty.svg"]
+    tabs.active = .Some("image.png")
+    let image = file_tabs_host_buffer("image.png")
+    image.status = "binary"
+    let clip = file_tabs_host_buffer("clip.mp4")
+    clip.status = "too_large"
+    tabs.buffers = [image, clip, file_tabs_host_dirty("dirty.svg", "dirty.svg", "dirty.svg", "1")]
+    assert tabs.refresh(mut s, .None)
+    assert s.jobs.len() == 2
+    let .Some(first) = s.take() else { assert false; return }
+    let first_text = file_tabs_host_payload(first)?
+    let first_payload = std.json.Cursor.new(first_text)
+    assert first_payload.field("path")?.as_str()? == "image.png"
+    assert s.accept(first, 200, file_tabs_host_media_response("image.png", "binary", "2", .None), "")
+    tabs.update(mut s)
+    let .Some(second) = s.take() else { assert false; return }
+    let second_text = file_tabs_host_payload(second)?
+    let second_payload = std.json.Cursor.new(second_text)
+    assert second_payload.field("path")?.as_str()? == "clip.mp4"
+    assert s.accept(second, 200, file_tabs_host_media_response("clip.mp4", "binary", "2", .None), "")
+    tabs.update(mut s)
+    let .Some(image_now) = tabs.buffer("image.png") else { assert false; return }
+    assert image_now.modified_at == "2" && image_now.status == "binary"
+    let .Some(clip_now) = tabs.buffer("clip.mp4") else { assert false; return }
+    assert clip_now.modified_at == "2" && clip_now.status == "binary"
+    let .Some(svg) = tabs.buffer("dirty.svg") else { assert false; return }
+    assert svg.text == "dirty.svg" && svg.dirty
+    assert s.take().is_none()
+}
+
+test "preserves unchanged media buffer and map identity while refreshing an actual disk stat change" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("media", "{\"kind\":\"posix\",\"path\":\"/media\"}", false))
+    tabs.tabs = ["clip.mp4"]
+    let buffer = file_tabs_host_buffer("clip.mp4")
+    buffer.status = "binary"
+    tabs.buffers = [buffer]
+    let revision = tabs.revision
+    assert tabs.refresh(mut s, .None)
+    let .Some(first) = s.take() else { assert false; return }
+    assert s.accept(first, 200, file_tabs_host_media_response("clip.mp4", "binary", "1", .None), "")
+    tabs.update(mut s)
+    assert tabs.revision == revision
+    let .Some(unchanged) = tabs.buffer("clip.mp4") else { assert false; return }
+    assert unchanged.instance == 0 && unchanged.modified_at == "1"
+    assert tabs.refresh(mut s, .None)
+    let .Some(second) = s.take() else { assert false; return }
+    assert s.accept(second, 200, file_tabs_host_media_response("clip.mp4", "binary", "2", .None), "")
+    tabs.update(mut s)
+    let .Some(changed) = tabs.buffer("clip.mp4") else { assert false; return }
+    assert changed.instance != 0 && changed.modified_at == "2" && tabs.revision > revision
+}
+
+test "keeps the size of an image the editor can't open" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    let op = tabs.open(mut s, "logo.png", FileTabsOpenOptions { overlay: .Modal })
+    let .Some(read) = s.take() else { assert false; return }
+    assert s.accept(read, 200, file_tabs_host_media_response("logo.png", "too_large", "5", .Some(2000000)), "")
+    tabs.update(mut s)
+    let .Some(buffer) = tabs.buffer("logo.png") else { assert false; return }
+    assert buffer.status == "too_large" && buffer.modified_at == "5" && buffer.size_bytes == .Some(2000000)
+    let .Some(outcome) = tabs.outcome(op) else { assert false; return }
+    assert outcome.status == "too_large" && outcome.size_bytes == .Some(2000000)
+    let cached = tabs.open(mut s, "logo.png", FileTabsOpenOptions { overlay: .Modal })
+    let .Some(cached_outcome) = tabs.outcome(cached) else { assert false; return }
+    assert cached_outcome.status == "too_large" && cached_outcome.size_bytes == .Some(2000000)
+    assert s.take().is_none() && s.queue.is_empty() && s.jobs.is_empty()
+}
+
+test "keeps an external image's size through the shared file-read normalization" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    let path = "/outside/logo.png"
+    let op = tabs.open(mut s, path, FileTabsOpenOptions { overlay: .Modal })
+    let .Some(read) = s.take() else { assert false; return }
+    assert protocol.call_name(read.body)? == "readExternalFile"
+    assert s.accept(read, 200, file_tabs_host_media_response(path, "too_large", "5", .Some(2000000)), "")
+    tabs.update(mut s)
+    let .Some(buffer) = tabs.buffer(path) else { assert false; return }
+    assert buffer.status == "too_large" && buffer.size_bytes == .Some(2000000)
+    let .Some(outcome) = tabs.outcome(op) else { assert false; return }
+    assert outcome.status == "too_large" && outcome.size_bytes == .Some(2000000)
+}
+
+test "refreshes an open image when the file changes on disk" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    tabs.tabs = ["logo.png", "notes.bin"]
+    tabs.buffers = [
+        file_tabs_host_viewer("logo.png", "binary", "1", .Some(10)),
+        file_tabs_host_viewer("notes.bin", "binary", "1", .Some(10)),
+    ]
+    assert tabs.refresh(mut s, .None)
+    let .Some(read) = s.take() else { assert false; return }
+    let payload_text = file_tabs_host_payload(read)?
+    let payload = std.json.Cursor.new(payload_text)
+    assert payload.field("path")?.as_str()? == "logo.png"
+    assert s.accept(read, 200, file_tabs_host_media_response("logo.png", "binary", "9", .Some(12)), "")
+    tabs.update(mut s)
+    let .Some(logo) = tabs.buffer("logo.png") else { assert false; return }
+    assert logo.modified_at == "9" && logo.size_bytes == .Some(12)
+    let .Some(notes) = tabs.buffer("notes.bin") else { assert false; return }
+    assert notes.modified_at == "1" && notes.size_bytes == .Some(10)
+    assert s.take().is_none() && s.jobs.is_empty()
+}
+
+test "leaves an unchanged image buffer untouched" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    tabs.tabs = ["logo.png"]
+    let buffer = file_tabs_host_viewer("logo.png", "binary", "1", .Some(10))
+    tabs.buffers = [buffer]
+    let revision = tabs.revision
+    assert tabs.refresh(mut s, .None)
+    let .Some(read) = s.take() else { assert false; return }
+    assert s.accept(read, 200, file_tabs_host_media_response("logo.png", "binary", "1", .Some(10)), "")
+    tabs.update(mut s)
+    let .Some(same) = tabs.buffer("logo.png") else { assert false; return }
+    assert same.instance == 0 && same.modified_at == "1" && same.size_bytes == .Some(10)
+    assert tabs.revision == revision
+}
+
+test "refreshes image size metadata even if the mtime is unchanged" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    tabs.tabs = ["logo.png"]
+    tabs.buffers = [file_tabs_host_viewer("logo.png", "binary", "1", .Some(10))]
+    let revision = tabs.revision
+    assert tabs.refresh(mut s, .None)
+    let .Some(read) = s.take() else { assert false; return }
+    assert s.accept(read, 200, file_tabs_host_media_response("logo.png", "binary", "1", .Some(12)), "")
+    tabs.update(mut s)
+    let .Some(resized) = tabs.buffer("logo.png") else { assert false; return }
+    assert resized.size_bytes == .Some(12) && resized.modified_at == "1"
+    assert resized.instance != 0 && tabs.revision > revision
+}
+
+test "does not overwrite a reopened image buffer with a stale refresh" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    tabs.tabs = ["logo.png"]
+    let old = file_tabs_host_viewer("logo.png", "binary", "1", .Some(10))
+    old.instance = 4
+    tabs.buffers = [old]
+    assert tabs.refresh(mut s, .None)
+    let .Some(read) = s.take() else { assert false; return }
+    let reopened = file_tabs_host_viewer("logo.png", "binary", "7", .Some(10))
+    reopened.instance = 9
+    tabs.buffers = [reopened]
+    let revision = tabs.revision
+    assert s.accept(read, 200, file_tabs_host_media_response("logo.png", "binary", "9", .Some(12)), "")
+    tabs.update(mut s)
+    let .Some(buffer) = tabs.buffer("logo.png") else { assert false; return }
+    assert buffer.instance == 9 && buffer.modified_at == "7" && buffer.size_bytes == .Some(10)
+    assert tabs.revision == revision
+}
+
+test "replaces the existing preview tab at the same position" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    tabs.tabs = ["a.ts", "b.ts", "c.ts"]
+    tabs.active = .Some("b.ts")
+    tabs.preview = .Some("b.ts")
+    tabs.overlay = .Modal
+    tabs.buffers = [
+        file_tabs_host_buffer("a.ts"), file_tabs_host_buffer("b.ts"), file_tabs_host_buffer("c.ts"),
+    ]
+    tabs.open(mut s, "d.ts", FileTabsOpenOptions { overlay: .Modal, preview: true })
+    assert tabs.tabs == ["a.ts", "d.ts", "c.ts"]
+    let .Some(active) = tabs.active else { assert false; return }
+    assert active == "d.ts"
+    let .Some(preview) = tabs.preview else { assert false; return }
+    assert preview == "d.ts" && tabs.buffer("b.ts").is_none()
+    let .Some(loading) = tabs.buffer("d.ts") else { assert false; return }
+    assert loading.loading
+    let .Some(read) = s.take() else { assert false; return }
+    assert s.accept(read, 200, file_tabs_host_ready_response("d.ts", "d content", "1"), "")
+    tabs.update(mut s)
+    let .Some(buffer) = tabs.buffer("d.ts") else { assert false; return }
+    assert buffer.text == "d content" && !buffer.loading
+}
+
+test "enforces host ownership, permissions and stale epochs" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    s.scopes = protocol.scope_bit("session:read")
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    let external = tabs.open(mut s, "/outside/a.md", FileTabsOpenOptions { overlay: .Modal })
+    let .Some(outcome) = tabs.outcome(external) else { assert false; return }
+    assert outcome.kind == .OpenFailed && outcome.error_code == "scopes"
+    assert tabs.buffers.is_empty() && s.take().is_none()
+    tabs.tabs = ["README.md"]
+    tabs.buffers = [file_tabs_host_dirty("README.md", "edit", "saved", "1")]
+    let .Some(save_op) = tabs.save(mut s, "README.md") else { assert false; return }
+    let .Some(save_outcome) = tabs.outcome(save_op) else { assert false; return }
+    assert save_outcome.kind == .SaveFailed && save_outcome.error_code == "scopes"
+    let .Some(buffer) = tabs.buffer("README.md") else { assert false; return }
+    assert buffer.dirty && buffer.save_id == 0 && s.take().is_none()
+    s.scopes = 0
+    let unreadable = tabs.open(mut s, "blocked.md", FileTabsOpenOptions { overlay: .Modal })
+    let .Some(read_outcome) = tabs.outcome(unreadable) else { assert false; return }
+    assert read_outcome.kind == .OpenFailed && read_outcome.error_code == "scopes"
+    assert s.take().is_none()
+    s.scopes = protocol.ALL_SCOPES
+    let wrong_root = FileTabs.new()
+    wrong_root.set_root(FileTabsRoot {
+        host: "other-host", project: "p1", project_name: "Project", root_label: "Project"
+        location: "{\"kind\":\"posix\",\"path\":\"/repo\"}", worktree: "", remote: false
+    })
+    let wrong = wrong_root.open(mut s, "README.md", FileTabsOpenOptions { overlay: .Modal })
+    let .Some(wrong_outcome) = wrong_root.outcome(wrong) else { assert false; return }
+    assert wrong_outcome.kind == .OpenFailed && wrong_outcome.error_code == "host"
+    assert s.take().is_none()
+    let epoch_tabs = FileTabs.new()
+    epoch_tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    let pending = epoch_tabs.open(mut s, "README.md", FileTabsOpenOptions { overlay: .Modal })
+    let .Some(req) = s.take() else { assert false; return }
+    s.epoch += 1
+    epoch_tabs.update(mut s)
+    assert epoch_tabs.pending_opens.is_empty() && epoch_tabs.outcome(pending).is_none()
+    assert !s.accept(req, 200, file_tabs_host_ready_response("README.md", "stale", "1"), "")
+}
+
+test "releases stale refresh reads and pending opens on cleanup without retaining bytes" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    tabs.tabs = ["README.md"]
+    tabs.buffers = [file_tabs_host_buffer("README.md")]
+    assert tabs.refresh(mut s, .None)
+    let .Some(refresh_req) = s.take() else { assert false; return }
+    tabs.clear(mut s)
+    let cleared_revision = tabs.revision
+    assert s.accept(refresh_req, 200, file_tabs_host_ready_response("README.md", "late refresh", "2"), "")
+    assert s.retained == 0 && s.jobs.is_empty() && s.receipts_idle()
+    tabs.update(mut s)
+    assert tabs.root is .None && tabs.buffers.is_empty() && tabs.revision == cleared_revision
+    let pending = FileTabs.new()
+    pending.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    pending.open(mut s, "README.md", FileTabsOpenOptions { overlay: .Modal })
+    let .Some(open_req) = s.take() else { assert false; return }
+    pending.dispose(mut s)
+    assert pending.pending_opens.is_empty() && pending.buffers.is_empty()
+    assert s.accept(open_req, 200, file_tabs_host_ready_response("README.md", "late open", "2"), "")
+    assert s.retained == 0 && s.jobs.is_empty() && s.receipts_idle()
+}

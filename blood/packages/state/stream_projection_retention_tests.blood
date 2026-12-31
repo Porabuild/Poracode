@@ -1,0 +1,376 @@
+namespace state
+
+priv const SRET_HEAD: u64 = 256000
+priv const SRET_TAIL: u64 = 4000000
+priv const SRET_HYDRATED_HEAD: u64 = 256128
+
+priv fn sret_without_trailing_partial_line(text: str) -> str {
+    if text.is_empty() || text.ends_with("\n") { return text.clone() }
+    let index = text.len()
+    while index > 0 {
+        index -= 1
+        if text.byte(index) == 10 { return text[0..index + 1].clone() }
+    }
+    text.clone()
+}
+
+priv fn sret_without_leading_partial_line(text: str) -> str {
+    if text.is_empty() { return text.clone() }
+    let at = text.find("\n") ?? text.len()
+    if at >= text.len() { return text.clone() }
+    text[at + 1..text.len()].clone()
+}
+
+priv fn sret_join_elision(head: str, tail: str, elided: u64) -> str {
+    if elided == 0 { return head.clone() }
+    let aligned_head = sret_without_trailing_partial_line(head)
+    let aligned_tail = sret_without_leading_partial_line(tail)
+    let result = aligned_head
+    if !result.is_empty() && !result.ends_with("\n") { result.push("\n") }
+    result.push(protocol.elision_notice(elided))
+    result.push("\n")
+    result.push(aligned_tail)
+    move result
+}
+
+priv fn sret_materialized_units(s: Stream) -> u64 {
+    if s.dropped == 0 { return protocol.utf16_len(s.materialize()) }
+    let units = protocol.utf16_len(s.prefix)
+    if !s.prefix.ends_with("\n") { units += 1 }
+    units += protocol.utf16_len(protocol.elision_notice(s.dropped)) + 1u64
+    units += protocol.utf16_len(s.tail())
+    move units
+}
+
+test "stream projection retention: under-budget text literal notices and exact-budget appends are preserved" {
+    let literal = "before\n"
+    literal.push(protocol.elision_notice(123u64))
+    literal.push("\nafter")
+    let examples: Vec<str> = ["", "small\r\ntext", literal, "😀"]
+    for text in examples {
+        let replaced = Stream.new("assistant_text")
+        replaced.replace(text)
+        assert replaced.materialize() == text
+        assert replaced.revision == 1 && replaced.dropped == 0
+        let hydrated = Stream.hydrate("assistant_text", text)
+        assert hydrated.materialize() == text
+    }
+    let full = std.text.repeat("x", SRET_HEAD + SRET_TAIL)
+    let replaced = Stream.new("assistant_text")
+    replaced.replace(full)
+    assert replaced.materialize() == full && replaced.dropped == 0
+    let hydrated = Stream.hydrate("assistant_text", full)
+    assert hydrated.materialize() == full
+    let appended = Stream.new("assistant_text")
+    appended.append(full[0..full.len() - 1u64])
+    appended.append("x")
+    assert appended.materialize() == full && appended.dropped == 0
+}
+
+test "stream projection retention: caps one enormous replacement with first head and latest tail" {
+    let head = std.text.repeat("H", SRET_HEAD)
+    let middle_count = (SRET_HEAD + SRET_TAIL) * 2u64
+    let middle = std.text.repeat("m", middle_count)
+    let tail = std.text.repeat("T", SRET_TAIL)
+    let source = head.clone()
+    source.push(middle)
+    source.push(tail)
+    let stream = Stream.new("assistant_text")
+    stream.replace(source)
+    let expected = head.clone()
+    expected.push("\n")
+    expected.push(protocol.elision_notice(middle_count))
+    expected.push("\n")
+    expected.push(tail)
+    assert stream.materialize() == expected
+    assert stream.dropped == middle_count
+    assert stream.head_limit == SRET_HEAD && stream.revision == 1
+    assert stream.prefix == head
+    assert stream.tail().to_owned() == tail
+    assert protocol.utf16_len(stream.materialize()) <= SRET_HEAD + SRET_TAIL + 128u64
+}
+
+test "stream projection retention: repeated enormous appends stay bounded and account for every source unit" {
+    let stream = Stream.new("assistant_text")
+    stream.replace("START\n")
+    let source_chars = protocol.utf16_len(stream.materialize())
+    let body = std.text.repeat("x", (SRET_HEAD + SRET_TAIL) * 2u64)
+    for index in 0..8u64 {
+        let delta = body.clone()
+        delta.push("\nLATEST-$index")
+        source_chars += protocol.utf16_len(delta)
+        stream.append(delta)
+        assert sret_materialized_units(stream) <= SRET_HEAD + SRET_TAIL + 128u64
+        assert stream.prefix.starts_with("START\n")
+        assert stream.tail().ends_with("LATEST-$index")
+        let tail = stream.tail().to_owned()
+        let delta_tail = delta[delta.len() - SRET_TAIL..delta.len()]
+        assert tail == delta_tail
+        assert stream.dropped == source_chars - protocol.utf16_len(stream.prefix) - protocol.utf16_len(tail)
+    }
+    assert sret_materialized_units(stream) == protocol.utf16_len(stream.materialize())
+    assert stream.materialize().split("[... poracode elided ").len() == 2
+}
+
+test "stream projection retention: small deltas after capping keep exact elision and newest tail" {
+    let initial = std.text.repeat("h", SRET_HEAD)
+    initial.push(std.text.repeat("a", SRET_TAIL + 7u64))
+    let stream = Stream.new("assistant_text")
+    stream.replace(initial)
+    let source_chars = protocol.utf16_len(initial)
+    for index in 0..32u64 {
+        let digit = index % 10u64
+        let delta = "$digit"
+        source_chars += 1u64
+        stream.append(delta)
+        assert sret_materialized_units(stream) <= SRET_HEAD + SRET_TAIL + 128u64
+        assert stream.dropped == source_chars - (SRET_HEAD + SRET_TAIL)
+    }
+    assert stream.materialize().ends_with("01234567890123456789012345678901")
+}
+
+test "stream projection retention: past-cap appends keep the newest tail exact and bounded" {
+    let head = std.text.repeat("h", SRET_HEAD)
+    let tail = std.text.repeat("t", SRET_TAIL)
+    let initial = head.clone()
+    initial.push(tail)
+    let stream = Stream.new("assistant_text")
+    stream.replace(initial)
+    let source_chars = SRET_HEAD + SRET_TAIL
+    let appended = ""
+    for index in 0..2000u64 {
+        let digit = index % 10u64
+        let delta = "$digit"
+        delta.push(std.text.repeat("x", 255u64))
+        appended.push(delta)
+        source_chars += protocol.utf16_len(delta)
+        stream.append(delta)
+        // This fixture consists entirely of ASCII bytes. The view's byte
+        // count is the exact UTF-16 length, with no 4 MB traversal per append.
+        let tail_units=stream.tail().len()
+        let projected=stream.prefix.len()+2+protocol.utf16_len(protocol.elision_notice(stream.dropped))+tail_units
+        assert projected <= SRET_HEAD + SRET_TAIL + 128u64
+        assert stream.tail().ends_with(delta)
+        assert stream.dropped == source_chars - (SRET_HEAD + SRET_TAIL)
+        assert tail_units == SRET_TAIL && stream.prefix.len()==SRET_HEAD
+    }
+    let expected_source = std.text.repeat("t", SRET_TAIL)
+    expected_source.push(appended)
+    let expected_tail = expected_source[expected_source.len() - SRET_TAIL..expected_source.len()]
+    assert stream.tail().to_owned() == expected_tail
+    assert protocol.utf16_len(stream.tail())==SRET_TAIL
+    assert sret_materialized_units(stream)==protocol.utf16_len(stream.materialize())
+    assert stream.tail_text(1000u64) == expected_tail[expected_tail.len() - 1000u64..expected_tail.len()]
+    assert stream.tail_text(0u64) == ""
+    let flat = stream.materialize()
+    let expected_materialized = head.clone()
+    expected_materialized.push("\n")
+    expected_materialized.push(protocol.elision_notice(stream.dropped))
+    expected_materialized.push("\n")
+    expected_materialized.push(expected_tail)
+    assert flat == expected_materialized
+    assert flat.len() == protocol.utf16_len(flat)
+}
+
+test "stream projection retention: retained tail and materialized text cover hydrated and uncapped streams" {
+    let uncapped = Stream.hydrate("assistant_text", "small history")
+    assert uncapped.materialize() == "small history"
+    assert uncapped.tail_text(7u64) == "history"
+    assert uncapped.tail_text(100u64) == "small history"
+    let seed_text = std.text.repeat("h", SRET_HYDRATED_HEAD)
+    seed_text.push(std.text.repeat("t", SRET_TAIL))
+    let seed = Stream.hydrate("assistant_text", seed_text)
+    assert seed.materialize() == seed_text
+    let appended = seed.clone()
+    appended.append("NEWEST")
+    assert appended.tail_text(6u64) == "NEWEST"
+    assert appended.dropped == 6u64
+    assert appended.materialize().starts_with(std.text.repeat("h", SRET_HYDRATED_HEAD))
+    let expected_tail = std.text.repeat("t", SRET_TAIL - 6u64)
+    expected_tail.push("NEWEST")
+    let expected = std.text.repeat("h", SRET_HYDRATED_HEAD)
+    expected.push("\n")
+    expected.push(protocol.elision_notice(6u64))
+    expected.push("\n")
+    expected.push(expected_tail)
+    assert appended.materialize() == expected
+}
+
+test "stream projection retention: local gap never trims partial lines and literal notices hold no count" {
+    let head = "first\n"
+    head.push(std.text.repeat("h", SRET_HEAD - 6u64))
+    let tail = "partial\n"
+    tail.push(std.text.repeat("t", SRET_TAIL - 8u64))
+    let source = head.clone()
+    source.push("lost")
+    source.push(tail)
+    let stream = Stream.new("assistant_text")
+    stream.replace(source)
+    assert stream.prefix == head && stream.dropped == 4u64
+    assert stream.tail().to_owned() == tail
+    let expected = head.clone()
+    expected.push("\n")
+    expected.push(protocol.elision_notice(4u64))
+    expected.push("\n")
+    expected.push(tail)
+    assert stream.materialize() == expected
+
+    let literal = protocol.elision_notice(9999999u64)
+    literal.push("\n")
+    let literal_head = literal.clone()
+    literal_head.push(std.text.repeat("h", SRET_HEAD - protocol.utf16_len(literal)))
+    let literal_source = literal_head.clone()
+    literal_source.push(std.text.repeat("m", 25u64))
+    literal_source.push(std.text.repeat("t", SRET_TAIL))
+    let literal_stream = Stream.new("assistant_text")
+    literal_stream.replace(literal_source)
+    assert literal_stream.prefix == literal_head
+    assert literal_stream.dropped == 25u64
+    let value = literal_stream.materialize()
+    assert value.starts_with(literal)
+    assert value.split("[... poracode elided ").len() == 3
+}
+
+test "stream projection retention: head and tail edges exclude both halves of a surrogate pair" {
+    let head = std.text.repeat("h", SRET_HEAD - 1u64)
+    let source = head.clone()
+    source.push("😀")
+    source.push(std.text.repeat("t", SRET_TAIL + 25u64))
+    let stream = Stream.new("assistant_text")
+    stream.replace(source)
+    assert stream.prefix == head
+    assert stream.dropped == 27u64
+    assert stream.tail().to_owned() == std.text.repeat("t", SRET_TAIL)
+    assert !stream.materialize().contains("😀")
+    assert sret_materialized_units(stream) <= SRET_HEAD + SRET_TAIL + 128u64
+
+    let head2 = std.text.repeat("h", SRET_HEAD)
+    let source2 = head2.clone()
+    source2.push(std.text.repeat("m", 19u64))
+    source2.push("😀")
+    source2.push(std.text.repeat("t", SRET_TAIL - 1u64))
+    let second = Stream.new("assistant_text")
+    second.replace(source2)
+    assert second.prefix == head2
+    assert second.dropped == 21u64
+    assert second.tail().to_owned() == std.text.repeat("t", SRET_TAIL - 1u64)
+    assert !second.materialize().contains("😀")
+    assert sret_materialized_units(second) <= SRET_HEAD + SRET_TAIL + 128u64
+}
+
+test "stream projection retention: empty appends hydrate idempotently and replacements reset gaps and epochs" {
+    let retained = Stream.new("assistant_text")
+    retained.replace(std.text.repeat("x", SRET_HEAD + SRET_TAIL + 1u64))
+    assert retained.dropped == 1u64
+    let before = retained.materialize()
+    retained.append("")
+    assert retained.materialize() == before
+    assert retained.dropped == 1u64 && retained.revision == 1u64
+    let hydrated = Stream.hydrate_retained("assistant_text", retained.materialize(), .Some(retained.clone()))
+    assert hydrated.materialize() == before
+    assert hydrated.revision == retained.revision && hydrated.head_limit == retained.head_limit
+    assert hydrated.dropped == retained.dropped && hydrated.prefix == retained.prefix
+    let fresh_empty = Stream.hydrate_retained("assistant_text", "", .None)
+    assert fresh_empty.materialize() == "" && fresh_empty.revision == 0 && fresh_empty.dropped == 0
+
+    let large = Stream.hydrate("assistant_text", std.text.repeat("h", SRET_HEAD + SRET_TAIL + 128u64))
+    assert large.head_limit == SRET_HYDRATED_HEAD
+    let capped = large.clone()
+    capped.append("new")
+    assert capped.dropped > 0
+    let empty = capped.clone()
+    empty.replace("")
+    assert empty.materialize() == "" && empty.head_limit == SRET_HEAD
+    assert empty.dropped == 0 && empty.revision == 1u64
+    let short = empty.clone()
+    short.replace("replacement")
+    assert short.materialize() == "replacement" && short.revision == 2u64
+    let replaced = short.clone()
+    replaced.replace(std.text.repeat("r", SRET_HEAD + SRET_TAIL + 10u64))
+    assert replaced.head_limit == SRET_HEAD && replaced.dropped == 10u64 && replaced.revision == 3u64
+    let next = replaced.clone()
+    next.append("after")
+    assert next.dropped == 15u64 && next.materialize().ends_with("after")
+    assert next.revision == 3u64
+
+    let current = Stream.new("assistant_text")
+    current.replace("same prefix")
+    assert current.revision == 1u64
+    let same = current.materialize()
+    current.replace(same)
+    assert current.revision == 2u64
+    current.append(std.text.repeat("x", SRET_HEAD + SRET_TAIL))
+    assert sret_materialized_units(current) <= SRET_HEAD + SRET_TAIL + 128u64
+    assert current.revision == 2u64 && current.dropped == 11u64
+    current.append("later")
+    assert current.revision == 2u64 && current.dropped == 16u64
+    let kept = Stream.hydrate_retained("assistant_text", current.materialize(), .Some(current.clone()))
+    assert kept.revision == 2u64 && kept.materialize() == current.materialize()
+    let legacy = Stream.hydrate("assistant_text", "old history")
+    assert legacy.revision == 0u64
+    let replaced_legacy = legacy.clone()
+    replaced_legacy.replace("old history")
+    assert replaced_legacy.revision == 1u64
+}
+
+test "stream projection retention: host notice stays verbatim and later loss has a separate local gap" {
+    let host_head = std.text.repeat("h", SRET_HEAD - 1u64)
+    host_head.push("😀")
+    let host_tail = std.text.repeat("t", SRET_TAIL)
+    let host_count = 987654u64
+    let seed = sret_join_elision(host_head, host_tail, host_count)
+    let hydrated = Stream.hydrate("assistant_text", seed)
+    assert hydrated.materialize() == seed && hydrated.head_limit == SRET_HYDRATED_HEAD
+    let delta = std.text.repeat("n", SRET_TAIL)
+    delta.push("LATEST")
+    let appended = hydrated.clone()
+    appended.append(delta)
+    assert sret_materialized_units(appended) <= SRET_HYDRATED_HEAD + SRET_TAIL + 128u64
+    let seed_head_byte = protocol.byte_offset(seed, SRET_HYDRATED_HEAD) ?? seed.len()
+    let seed_head = seed[0..seed_head_byte]
+    let value = appended.materialize()
+    assert value.starts_with(seed_head)
+    assert value.contains(protocol.elision_notice(host_count))
+    assert value.split("[... poracode elided ").len() == 3
+    let expected_dropped = protocol.utf16_len(seed) + protocol.utf16_len(delta) - SRET_HYDRATED_HEAD - SRET_TAIL
+    assert appended.dropped == expected_dropped
+    assert value.ends_with("LATEST")
+    let resumed = Stream.hydrate_retained("assistant_text", appended.materialize(), .Some(appended.clone()))
+    assert resumed.dropped == appended.dropped && resumed.materialize() == appended.materialize()
+    let continued = resumed.clone()
+    continued.append("!")
+    assert continued.materialize().contains(protocol.elision_notice(host_count))
+    assert continued.dropped == appended.dropped + 1u64
+    assert continued.materialize().split("[... poracode elided ").len() == 3
+}
+
+test "stream projection retention: line-aligned short head protects a host notice byte for byte" {
+    let host_head = "first\n"
+    host_head.push(std.text.repeat("partial", (SRET_HEAD - 6u64) / 7u64))
+    assert protocol.utf16_len(host_head) == 255996u64
+    let host_tail = "partial\n"
+    host_tail.push(std.text.repeat("t", SRET_TAIL - 8u64))
+    let seed = sret_join_elision(host_head, host_tail, 42u64)
+    let expected_start = "first\n"
+    expected_start.push(protocol.elision_notice(42u64))
+    expected_start.push("\n")
+    assert seed.starts_with(expected_start)
+    let hydrated = Stream.hydrate("assistant_text", seed)
+    assert hydrated.materialize() == seed
+    let appended = hydrated.clone()
+    appended.append(std.text.repeat("x", SRET_TAIL + 1u64))
+    assert appended.materialize().starts_with(expected_start)
+    assert sret_materialized_units(appended) <= SRET_HYDRATED_HEAD + SRET_TAIL + 128u64
+}
+
+test "stream projection retention: oversized legacy hydration is bounded without a host marker" {
+    let source = "BEGIN"
+    source.push(std.text.repeat("x", (SRET_HEAD + SRET_TAIL) * 3u64))
+    source.push("END")
+    let source_units = protocol.utf16_len(source)
+    let hydrated = Stream.hydrate("assistant_text", source)
+    assert sret_materialized_units(hydrated) <= SRET_HYDRATED_HEAD + SRET_TAIL + 128u64
+    let value = hydrated.materialize()
+    assert value.starts_with("BEGIN") && value.ends_with("END")
+    assert hydrated.dropped == source_units - SRET_HYDRATED_HEAD - SRET_TAIL
+}

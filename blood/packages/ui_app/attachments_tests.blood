@@ -1,0 +1,99 @@
+namespace ui_app
+
+priv fn attachment_editor(surface:Surface) -> Model needs {std.sys.Fs}
+    fails {protocol.InvalidLink, protocol.Rejection,std.sys.IoError,std.Malformed,std.json.Bad} {
+    let model=prepared_composer_model(surface,true)?
+    let _=model.media.pending()
+    model.page=.Conversation
+    model.connection.timeline=state.Timeline.new("thread-fixture-001","seed")
+    model.composer.switch("thread:thread-fixture-001")
+    model.media.available=true
+    model.reconcile()
+    expect_queue_hydration(mut model)?
+    let .Some(usage)=model.connection.take() else {fail .Invalid}
+    assert usage.operation=="provider-usage"
+    let fixture=std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?
+    model.connection.answer(usage.epoch,usage.serial,200,protocol.field_json(std.json.Cursor.new(fixture),"providerUsage")?,"")?
+    model.reconcile()
+    assert model.connection.take().is_none()
+    move model
+}
+
+test "attachment picker is visible at both breakpoints and a stale choice cannot target another thread" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        let model=provide {std.sys.Host} {attachment_editor(surface)?}
+        for width in [390.0f32,768.0f32,1280.0f32] {
+            let h=poraui.scene.Harness.open<Model,Msg>(model.clone(),width,844.0,true)
+            h.redraw()
+            let root="surface/workspace/body/stage"
+            let small=surface==.Browser && width<768.0
+            let parent=if small {"$root/launch/buttons"} else {"$root/compose/card/tools"}
+            let path="$parent/add-file/add/action"
+            let .Some(box)=h.find(path) else {assert false;return}
+            assert box.w>=32.0 && box.x>=0.0 && box.x+box.w<=width
+            assert h.click(path)
+            h.redraw()
+            assert h.model.media.menu
+            h.model.media_action(.File)
+            let grant=h.model.request_files(true)
+            assert grant!=0
+            let file=state.LocalFile {handle:42,name:"draft.png",size:9,mime:"image/png"}
+            assert h.model.attach(grant,file.clone())
+            assert h.model.composer.current.files.files.len()==1 && h.model.can_submit()
+            h.redraw()
+            assert h.model.connection.take().is_none()
+            h.model.composer.switch("elsewhere")
+            assert !h.model.attach(grant,file.clone())
+            assert h.model.composer.current.files.files.is_empty()
+            h.model.composer.switch("thread:thread-fixture-001")
+            assert h.model.composer.current.files.files[0].handle==42
+            h.model.media_action(.Remove(42))
+            assert h.model.composer.current.files.files.is_empty()
+        }
+    }
+}
+
+test "attachment-only send keeps a host refusal retryable, then releases bytes exactly once after success" {
+    let s=provide {std.sys.Host} {attachment_editor(.Browser)?}
+    let grant=s.request_files(false)
+    assert s.attach(grant,state.LocalFile {handle:3,name:"doc.pdf",mime:"application/pdf",size:77})
+    for code in [409u64,200] {
+        s.send()
+        s.send()
+        let .Some(file)=s.connection.take() else {assert false;return}
+        assert file.operation=="attachment-upload" && s.media.transfer.busy()
+        assert s.connection.accept(file,200,r#"{"path":"/owned/one.pdf"}"#,"")
+        s.reconcile()
+        let .Some(sent)=s.connection.take() else {assert false;return}
+        assert sent.operation=="thread-send"
+        let body=std.json.Cursor.new(sent.body)
+        assert body.field("prompt")?.as_str()?.is_empty()
+        assert protocol.field_json(body,"segments")?.contains("/owned/one.pdf")
+        assert !sent.body.contains("handle") && !sent.body.contains("doc.pdf")
+        let answer=if code==200 {r#"{"ok":true}"#} else {r#"{"code":"refused"}"#}
+        assert s.connection.accept(sent,code,answer,"")
+        s.reconcile()
+        if code==409 {
+            assert s.composer.current.files.files[0].handle==3 && s.can_submit() && s.composer.current.invalid
+        }
+    }
+    assert s.composer.current.files.files.is_empty() && !s.composer.current.invalid
+    assert s.media.pending()==26 && s.media.pending()==0 && s.connection.take().is_none()
+}
+
+test "a typed draft and its canvas attachment survive a tab change before an async upload completes" {
+    let s=provide {std.sys.Host} {attachment_editor(.Browser)?}
+    let grant=s.request_files(false)
+    s.composer.current.doc=poraui.TextAreaState.new("Please inspect")
+    assert s.attach(grant,state.LocalFile {handle:7,name:"view.png",size:22,mime:"image/png",prompt:"Focus on the header"})
+    s.send()
+    let .Some(file)=s.connection.take() else {assert false;return}
+    s.composer.switch("thread:another")
+    assert s.connection.accept(file,200,r#"{"path":"/owned/view.png"}"#,"")
+    s.reconcile()
+    assert s.connection.take().is_none() && !s.connection.sending
+    assert s.composer.current.doc.value().is_empty()
+    s.composer.switch("thread:thread-fixture-001")
+    assert s.composer.current.files.files.len()==1 && s.composer.current.files.files[0].prompt=="Focus on the header"
+    assert s.composer.current.doc.value()=="Please inspect"
+}

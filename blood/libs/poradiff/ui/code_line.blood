@@ -1,0 +1,186 @@
+/// View-only adapter. A host owns selection and scrolling and supplies
+/// its preferred text labels, actions and line annotations.
+namespace poradiff.ui
+
+/// Fixed-pitch code typography in logical points. Positive horizontal
+/// pan clips both sides at the same text column, leaving gutters fixed.
+@derive(Copy)
+pub struct Metrics {
+    pub height:f32=20.0
+    pub font:f32=12.0
+    /// Minimum width. Reserve room for the longest number in the entire file.
+    pub gutter:f32=34.0
+    pub tab_size:u64=4
+    pub column:u64=0
+    pub numbers:bool=true
+    pub indicators:bool=true
+    pub compact:bool=false
+    /// Optional source coordinate to highlight in a single-file viewport.
+    /// The same logical target survives a change of layout.
+    pub focus:Option<poradiff.Position>=.None
+}
+
+/// In a split row, a match must be on the chosen side. A unified context
+/// line contains both sides even when only one gutter is visible.
+@budget(max_heap_allocs:0)
+pub fn Metrics.focused(m:Metrics,line:poradiff.Line,side:Option<poradiff.Side>) -> bool {
+    let .Some(target)=m.focus else {return false}
+    if side.is_some() && side!=.Some(target.side) {return false}
+    line.number(target.side)==.Some(target.line)
+}
+
+/// A stable gutter shared by table and virtual rows. Computing the width
+/// once per document avoids shifts when a new range scrolls into view.
+@budget(max_heap_allocs:0)
+pub fn Metrics.for_file(m:Metrics,doc:poradiff.FileDiff) -> Metrics {
+    let digits=std.num.max(3u64,doc.digits)
+    let required=std.f32.ceil(digits.to_f32()*m.font*0.60+12.0)
+    Metrics {gutter:std.f32.max(m.gutter,required),..m}
+}
+
+@derive(Copy)
+struct Colors {
+    background:poraui.core.RgbaColor
+    highlight:poraui.core.RgbaColor
+    rail:poraui.core.RgbaColor
+    sign:poraui.core.RgbaColor
+}
+
+fn colors(t:poraui.theme.Theme,kind:poradiff.LineKind,selected:bool) -> Colors {
+    let plus=kind==.Add
+    let minus=kind==.Delete
+    let diff=plus || minus
+    let tint=if plus {t.success} else if minus {t.danger} else {t.muted}
+    let dark=t.is_dark()
+    let base=if selected {poraui.core.mix_oklab(t.surface,t.accent,0.19)} else {t.surface}
+    let ink=if diff {poraui.core.mix_oklab(base,tint,if dark {0.13} else {0.15})} else {base}
+    Colors {
+        background:ink,highlight:poraui.core.mix_oklab(ink,tint,if dark {0.28} else {0.24})
+        rail:if diff {poraui.core.mix_oklab(base,tint,if dark {0.32} else {0.35})} else {base}
+        sign:t.foreground
+    }
+}
+
+priv fn tone(t:poraui.theme.Theme,token:syntax.Tone) -> poraui.core.RgbaColor {
+    let dark=t.is_dark()
+    match token {
+        .Keyword=>poraui.core.rgba32(if dark {0xff7b72ff} else {0xb42326ff})
+        .Type | .Function=>poraui.core.rgba32(if dark {0xd2a8ffff} else {0x6639baff})
+        .Number | .Constant=>poraui.core.rgba32(if dark {0x79c0ffff} else {0x0550aeff})
+        .StringLit=>poraui.core.rgba32(if dark {0xa5d6ffff} else {0x0a3069ff})
+        .Property | .Parameter=>poraui.core.rgba32(if dark {0xffa657ff} else {0x953800ff})
+        .Comment=>t.muted
+        .Addition=>t.success
+        .Deletion=>t.danger
+        _=>t.foreground
+    }
+}
+
+/// Produce colored spans from the cached syntax and inline indices.
+/// A large line is clipped before constructing UI nodes. Tab stops are
+/// computed on display columns, independent of UTF-8 byte length.
+priv fn code_text<Msg>(mut v:ui.View<Msg>,line:poradiff.Line,t:poraui.theme.Theme,c:Colors,m:Metrics,space:f32) {
+    let text=line.code()
+    let pitch=std.f32.max(m.font*0.60,1.0)
+    let available=std.f32.max(1.0,space)
+    let columns=(available/pitch).to_u64()+2
+    let first=std.num.min(m.column,1000000u64)
+    let tab=std.num.max(1u64,std.num.min(m.tab_size,16u64))
+    let font=ui.Font {size_pt:m.font,line_height:m.height,face:ui.FACE_MONO,explicit_face:true}
+    v.row("runs",ui.Box {w:.Fill,h:.Fill,align:.Center,style:v.style(ui.Style {clip_children:true})}) {mut v=>
+        v.decorative()
+        let pos=0u64
+        let col=0u64
+        let token=0u64
+        let mark=0u64
+        while pos<text.len() && col<first+columns {
+            while token<line.tokens.len() && line.tokens[token].end<=pos {token+=1}
+            while mark<line.highlights.len() && line.highlights[mark].end<=pos {mark+=1}
+            let boundary=text.len()
+            let color=t.foreground
+            if token<line.tokens.len() {
+                boundary=line.tokens[token].end
+                color=tone(t,line.tokens[token].tone)
+            }
+            let strong=false
+            if mark<line.highlights.len() {
+                let span=line.highlights[mark]
+                strong=span.start<=pos
+                boundary=std.num.min(boundary,if strong {span.end} else {span.start})
+            }
+            let start=pos
+            let initial=col
+            let is_tab=text.byte(pos)==9
+            if is_tab {pos+=1;col+=tab-col%tab}
+            else {
+                while pos<boundary && col<first+columns && text.byte(pos)!=9 {
+                    let end=std.text.next_grapheme(text,pos)
+                    col+=std.text.grapheme_width(text[pos..end])
+                    pos=end
+                    if initial<first && col>=first {break}
+                }
+            }
+            if pos<=start {break}
+            if col<=first {continue}
+            let width=(col-std.num.max(initial,first)).to_f32()*pitch
+            if width<=0.0 {continue}
+            v.row_ix(start,ui.Box {w:.Fixed(width),h:.Fill,align:.Center,style:v.style(ui.Style {
+                bg:if strong {.Some(poraui.ink(c.highlight))} else {.None}
+            })}) {mut v=>
+                if !is_tab {
+                    v.text_box("text",text[start..pos],.Fixed(width+0.5),.Fill,v.style(ui.Style {font,color:.Some(poraui.ink(color))}))
+                }
+            }
+        }
+    }
+}
+
+priv fn number<Msg>(mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Theme,m:Metrics,c:Colors) {
+    let font=ui.Font {size_pt:m.font,face:ui.FACE_MONO,line_height:m.height,align:.Right,explicit_face:true}
+    v.row(key,ui.Box {w:.Fixed(m.gutter),h:.Fill,align:.Center,pad:ui.Insets {right:6.0},
+        style:v.style(ui.Style {bg:.Some(poraui.ink(c.rail)),clip_children:true})}) {mut v=>
+        v.text_box("digits",label,.Fill,.Fill,v.style(ui.Style {font,color:.Some(poraui.ink(t.muted)),text_align:.Some(.Right)}))
+    }
+}
+
+/// Render a prepared row in a parent-controlled viewport. The same
+/// low-level line widget serves unified, split and plain code views.
+pub fn code_line<Msg>(mut v:ui.View<Msg>,key:str,line:poradiff.Line,t:poraui.theme.Theme,
+    m:Metrics,width:f32,side:Option<poradiff.Side>=.None,selected:bool=false) {
+    let c=colors(t,line.kind,selected || m.focused(line,side))
+    let sign=if line.kind==.Add {"+"} else if line.kind==.Delete {"-"} else {""}
+    let two=m.numbers && side.is_none() && !m.compact
+    let spacing=if m.indicators {24.0f32} else {7.0f32}
+    let room=width-spacing-(if !m.numbers {0.0} else if two {m.gutter*2.0} else {m.gutter})
+    v.row(key,ui.Box {h:.Fixed(m.height),align:.Center,style:v.style(ui.Style {
+        bg:.Some(poraui.ink(c.background)),clip_children:true
+    })}) {mut v=>
+        if m.numbers {
+            if two {number(mut v,"old",line.before,t,m,c)}
+            let old=side==.Some(poradiff.Side.Deletions) || (!two && line.kind==.Delete)
+            if old {number(mut v,"number",line.before,t,m,c)}
+            else {number(mut v,"number",line.after,t,m,c)}
+        }
+        v.spacer("indent",.Fixed(6.0),.Hug)
+        if m.indicators {
+            v.text_box("sign",sign,.Fixed(18.0),.Fill,v.style(ui.Style {
+                font:ui.Font {size_pt:m.font,face:ui.FACE_MONO,line_height:m.height,explicit_face:true},
+                color:.Some(poraui.ink(c.sign))
+            }))
+            v.decorative()
+        }
+        v.stack("source",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {clip_children:true})}) {mut v=>
+            // Keep a single spoken line including its diff sign. Assistive
+            // technology should never read each syntax fragment separately.
+            let end=std.num.min(line.text.len(),8192u64)
+            while end<line.text.len() && line.text.byte(end)>=128 && line.text.byte(end)<192 {end-=1}
+            let raw:view str=line.text[0..end]
+            let spoken=ui.Style {
+                font:ui.Font {size_pt:m.font,line_height:m.height,face:ui.FACE_MONO,explicit_face:true}
+                color:.Some(ui.Color.clear()),text_trim:.Cap
+            }
+            v.text_box("label",raw,.Fill,.Fill,v.style(spoken))
+            code_text(mut v,line,t,c,m,room)
+        }
+    }
+}

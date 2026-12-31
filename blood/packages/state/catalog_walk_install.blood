@@ -1,0 +1,70 @@
+namespace state
+
+fn cw_install_legacy_rows(mut w: CatalogWalk, key: str, data: str) -> bool {
+    let .Some(ci) = cw_conn_index(w, key) else { return false }
+    let threads: Option<Vec<Thread>> = try cw_parse_thread_rows(data)
+    let projects: Option<Vec<Project>> = try cw_parse_project_rows(data)
+    let .Some(thread_rows) = threads else { return false }
+    let .Some(project_rows) = projects else { return false }
+    let generation = w.connections[ci].generation
+    w.connections[ci].legacy = true
+    cw_note_legacy(mut w, key, generation)
+    cw_commit_thread_page(mut w, ci, thread_rows, 0)
+    cw_commit_project_page(mut w, ci, project_rows)
+    w.connections[ci].passes_started = true
+    w.connections[ci].pending_threads = false
+    w.connections[ci].pending_projects = false
+    true
+}
+
+fn cw_install_shell_data(mut w: CatalogWalk, key: str, data: str, read_started_at: u64, guard_seq: u64) -> bool {
+    let .Some(ci) = cw_ensure_connection(mut w, key) else { return false }
+    let envelope: Option<protocol.CatalogWalkShellInfo> = try protocol.catalog_walk_shell_envelope(data)
+    let .Some(page) = envelope else { return false }
+    let threads: Option<Vec<Thread>> = try cw_parse_thread_rows(data)
+    let projects: Option<Vec<Project>> = try cw_parse_project_rows(data)
+    let .Some(thread_rows) = threads else { return false }
+    let .Some(project_rows) = projects else { return false }
+    let ids = catalog_walk_thread_ids(thread_rows)
+    let project_ids = catalog_walk_project_ids(project_rows)
+    w.connections[ci].connection_seq = page.snapshot_seq
+    let manual = cw_is_manual_order(w, ci)
+    if w.connections[ci].last_removal_at > read_started_at {
+        cw_set_refresh_requested(mut w, ci, .Threads, true)
+        if manual { cw_set_refresh_requested(mut w, ci, .Projects, true) }
+    } else {
+        cw_clear_legacy(mut w, key)
+        w.connections[ci].legacy = false
+        cw_commit_thread_page(mut w, ci, thread_rows, guard_seq)
+        cw_commit_project_page(mut w, ci, project_rows)
+        cw_install_shell_paint(mut w, ci, .Threads, page.threads_next, true, ids)
+        if manual {
+            cw_install_shell_paint(mut w, ci, .Projects, page.projects_next, false, project_ids)
+        }
+    }
+    cw_schedule_paint(mut w, key, .Threads)
+    let projects_paint_exists = w.connections[ci].projects_paint.is_some()
+    if projects_paint_exists || w.connections[ci].refresh_projects_paint {
+        cw_schedule_paint(mut w, key, .Projects)
+    }
+    if !w.connections[ci].passes_started {
+        w.connections[ci].passes_started = true
+        w.connections[ci].inventory_with_paint = manual
+        cw_schedule_inventory(mut w, ci, .Threads, 0)
+        cw_schedule_inventory(mut w, ci, .Projects, 0)
+    } else {
+        if w.connections[ci].pending_threads { cw_schedule_inventory(mut w, ci, .Threads, CATALOG_WALK_EVENT_DELAY_MS) }
+        if w.connections[ci].pending_projects { cw_schedule_inventory(mut w, ci, .Projects, CATALOG_WALK_EVENT_DELAY_MS) }
+    }
+    true
+}
+
+pub fn CatalogWalk.install_shell_page(mut w: CatalogWalk, key: str, data: str, read_started_at: u64, guard_seq: Option<u64>) -> bool {
+    let envelope: Option<protocol.CatalogWalkShellInfo> = try protocol.catalog_walk_shell_envelope(data)
+    let .Some(page) = envelope else { return false }
+    if !page.reads_present || page.reads != protocol.CATALOG_WALK_READS { return false }
+    if !page.threads_next.is_empty() && !protocol.catalog_walk_valid_paint_cursor(page.threads_next, true) { return false }
+    if !page.projects_next.is_empty() && !protocol.catalog_walk_valid_paint_cursor(page.projects_next, false) { return false }
+    let guard = if guard_seq is .Some(value) { value } else { page.snapshot_seq }
+    cw_install_shell_data(mut w, key, data, read_started_at, guard)
+}

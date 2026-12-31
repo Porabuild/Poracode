@@ -1,0 +1,225 @@
+@font-face {
+  font-family: Geist;
+  src: url("./Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+}
+/* Canvas cannot set font-variant-numeric. Keep the same variable face
+   with the OpenType feature pinned on this alias for tabular runs. */
+@font-face {
+  font-family: GeistTabular;
+  src: url("./Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-feature-settings: "tnum" 1;
+}
+@font-face {
+  font-family: GeistMono;
+  src: url("./GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+}
+/* The shared terminal fallback uses the CSS family with a space. */
+@font-face {
+  font-family: "Geist Mono";
+  src: url("./GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+}
+html,
+body {
+  background: var(--blood-window, var(--content-background));
+  color: var(--blood-ink, var(--foreground));
+  font:
+    var(--text-sm) Geist,
+    system-ui,
+    sans-serif;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+#surface {
+  width: 100%;
+  height: 100dvh;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+#surface input {
+  font:
+    var(--form-input) Geist,
+    system-ui,
+    sans-serif;
+  color: var(--field-foreground, var(--foreground));
+  padding-inline: 12px;
+}
+#error {
+  position: fixed;
+  inset: 20%;
+  white-space: pre-wrap;
+}
+#surface textarea {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+  border: none;
+  padding: 12px 15px 8px;
+  pointer-events: auto;
+  user-select: text;
+  touch-action: auto;
+  resize: none;
+  background: transparent;
+  color: inherit;
+  font:
+    var(--form-area) / var(--form-area--line-height) Geist,
+    system-ui,
+    sans-serif;
+  caret-color: currentColor;
+  box-sizing: border-box;
+  outline: none;
+  scrollbar-width: thin;
+}
+#surface input::placeholder,
+#surface textarea::placeholder {
+  color: var(--field-placeholder);
+}
+#surface input[data-search-hint] {
+  font-size: var(--form-search);
+  line-height: var(--form-search--line-height);
+}
+#surface input[data-search-hint]::placeholder {
+  color: var(--search-placeholder);
+}
+.semantic-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+#surface :is(input, textarea)[data-hidden-ink="1"],
+#surface :is(input, textarea)[data-hidden-ink="1"]::placeholder {
+  color: transparent;
+  caret-color: transparent;
+}
+#surface textarea[data-secondary] {
+  font: 12px/16px var(--blood-ui, Geist, system-ui, sans-serif);
+  padding: 8px 12px;
+}
+#surface textarea[data-script-area] {
+  font-family: var(--blood-mono, GeistMono, monospace);
+  line-height: var(--form-area--line-height);
+  font-size: var(--form-area);
+}
+#surface textarea[data-script-area][data-secondary] {
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+}
+#surface textarea[data-commit] {
+  padding: 8px 12px;
+  font:
+    var(--text-base) / var(--text-base--line-height) Geist,
+    system-ui,
+    sans-serif;
+  scrollbar-width: none;
+}
+#surface textarea[data-editor] {
+  padding: 4px 12px;
+  font:
+    13px/20px GeistMono,
+    ui-monospace,
+    monospace;
+  font-variant-ligatures: none;
+  tab-size: 4;
+  color: var(--syntax-text);
+}
+:root:not([data-compact-layout]) #surface textarea[data-script-area] {
+  font-family: var(--blood-mono, GeistMono, monospace);
+  line-height: var(--form-area--line-height);
+  font-size: var(--form-area);
+}
+#surface textarea[data-script-area][data-secondary] {
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+}
+#surface textarea[data-commit] {
+  font:
+    var(--text-sm) / var(--text-sm--line-height) Geist,
+    system-ui,
+    sans-serif;
+  padding: 10px 12px;
+}
+
+/* The compact summary owns the visible first line. Touch expands through
+   the pill button, keyboard or assistive focus expands the actual editor. */
+#surface textarea[data-collapsed] {
+  pointer-events: none;
+  color: transparent;
+  caret-color: transparent;
+}
+#surface textarea[data-collapsed]::placeholder {
+  color: transparent;
+}
+
+#surface .draft-image,
+#surface .browser-frame {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  pointer-events: none;
+  object-fit: contain;
+}
+#surface input,
+#surface textarea {
+  font-family: var(--blood-ui, Geist, system-ui, sans-serif);
+}
+
+/* The canvas already contains the foreground header and its controls.
+   Composite only the exposed scroll edge below it. All stops and blur
+   dimensions come from the mounted compact header in the renderer. */
+@media (width < 768px) {
+  /* UPSTREAM(blood/shadow-ink): Cast the original shadow stack behind the Blood-owned circle. */
+  #surface :is(#access, #access-overlay) button[data-floating-circle] {
+    border-radius: 50%;
+    box-shadow: var(--floating-contact), var(--floating-ambient);
+  }
+  #surface:not(:has([aria-modal="true"])) > #access:has([data-mobile-wordmark])::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: calc(var(--home-bar) + var(--home-edge-extension));
+    clip-path: inset(var(--home-bar) 0 0);
+    pointer-events: none;
+    background-image: var(--home-edge);
+    backdrop-filter: var(--home-edge-blur);
+    -webkit-backdrop-filter: var(--home-edge-blur);
+    mask-image: var(--home-edge-mask);
+    -webkit-mask-image: var(--home-edge-mask);
+  }
+}
+
+:root {
+  --blood-local-frost: var(--popover-filter);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --blood-local-frost: none;
+  }
+}
+
+.pair-preview {
+  position: fixed;
+  pointer-events: none;
+  object-fit: cover;
+  border-radius: 21px;
+  z-index: 4;
+}
+
+.qr-photo-input {
+  position: fixed;
+  inset: auto auto 0 0;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}

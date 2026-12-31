@@ -1,0 +1,395 @@
+namespace ui_app
+
+fn more_review(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,section:state.ReviewSection) {
+    app_button(s,mut v,"continue",s.catalog.text("Show more"),t,
+        poraui.Button {variant:.Ghost,full_width:true},
+        .PullRequests(.Reveal {section,generation:s.pullreq.view().detail_generation}))
+}
+
+priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let p = s.pullreq.view()
+    let .Some(details) = p.details else { return }
+    v.col("changes", ui.Box { gap: 6.0 }) { mut v =>
+        let scoped=p.focus.active()
+        if scoped {
+            let target=p.focus.nav
+            v.row("scope",ui.Box {align:.Center,gap:8.0}) {mut v=>
+                let name=if target.commit.is_empty() {target.file} else {target.commit}
+                poraui.text(mut v,"label",name,t,poraui.Text {width:.Fill,face:ui.FACE_MONO,size:12.0})
+                if target.side=="LEFT" {poraui.text(mut v,"old",s.catalog.text("Old side"),t,poraui.Text {size:11.0,muted:true})}
+                app_button(s,mut v,"all",s.catalog.text("All changes"),t,poraui.Button {size:.Sm,variant:.Tertiary,radius:.Sm},.PullRequests(.ClearFocus))
+            }
+            if p.focus.loading {utility_loader(s, mut v,"loading",s.catalog.text("Loading"),t,false);return}
+            if p.focus.failed {
+                poraui.field_error(mut v,"failure",s.catalog.text("Unable to load diff."),t)
+                app_button(s,mut v,"retry",s.catalog.text("Retry"),t,poraui.Button {size:.Sm,variant:.Tertiary},
+                    .PullRequests(.RetryFocus(p.detail_generation)))
+                return
+            }
+        } else {
+            v.row("files-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                poraui.text(mut v, "label", s.catalog.text("Files"), t, poraui.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD, width: .Fill })
+                if p.detail_source is .Some(src) && src.account.is_some() {
+                    action(mut v, "sync-viewed", s.catalog.text("Sync viewed files"), "", t, ActionStyle {
+                        icon: .Some(.RefreshCw), width: 24.0, height: 24.0, glyph: 12.0, label: false, center: true, muted: true,
+                        disabled: s.pr_flow.view().viewed_pending
+                    }, .PrFlow(.RefreshViewed))
+                }
+                let ws_hidden = s.pr_flow.view().changes_diff.view().hide_whitespace
+                action(mut v, "hide-whitespace", s.catalog.text("Hide whitespace changes"), "", t, ActionStyle {
+                    icon: .Some(.ListFilter), width: 24.0, height: 24.0, glyph: 12.0, label: false, center: true,
+                    muted: !ws_hidden, active: ws_hidden, toggle: .Some(ws_hidden)
+                }, .PrFlow(.ToggleHideWhitespace))
+                if !small && can_review(s) {
+                    let label = s.catalog.text("Review changes")
+                    app_button(s,mut v, "review", label, t, poraui.Button {
+                        size: .Sm, variant: .Primary, color: .Success, disabled: p.read_only() || p.busy()
+                    }, .PullRequests(.ToggleReview))
+                }
+            }
+            if !s.pr_flow.view().viewed_error.is_empty() {
+                poraui.field_error(mut v, "viewed-error", s.pr_flow.view().viewed_error, t)
+            }
+            if p.detail_files.is_empty() {
+                poraui.text(mut v, "empty", s.catalog.text("No changes"), t, poraui.Text { size: 12.0, muted: true })
+            }
+            v.col("files", ui.Box { gap: 4.0 }) { mut v =>
+                let pf = s.pr_flow.view()
+                let ordered = pr_changes_ordered_files(p.detail_files.clone())
+                for i in 0..std.num.min(ordered.len(),p.limits.files) {
+                    let file = ordered[i]
+                    let fp = protocol.pr_actions_viewed_fingerprint(.None, file.additions, file.deletions)
+                    let viewed_state = pf.viewed.state(s.connection, file.path, fp)
+                    let is_viewed = viewed_state == .Viewed
+                    v.row_ix(i, ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 4.0, bottom: 4.0 }, style: v.style(ui.Style {
+                        bg: .Some(poraui.ink(t.surface)), radius: 6.0
+                    }) }) { mut v =>
+                        let toggle_label = s.catalog.text("Mark {0} viewed").to_owned().replace("{0}", file.path)
+                        app_checkbox(s, mut v, "viewed", toggle_label, is_viewed, t,
+                            poraui.Choice { compact: true, disabled: pf.viewed_pending },
+                            .PrFlow(.ToggleFileViewed { path: file.path.clone(), additions: file.additions, deletions: file.deletions }))
+                        file_mark(s,mut v,"icon",file.path,false,16.0,t)
+                        poraui.text(mut v, "path", file.path, t, poraui.Text { size: 12.0, width: .Fill, face: ui.FACE_MONO, muted: is_viewed })
+                        if viewed_state == .Changed {
+                            poraui.text(mut v, "changed", s.catalog.text("Changed"), t, poraui.Text { size: 10.5, color: .Some(t.warning) })
+                        }
+                        poraui.text(mut v, "adds", "+${file.additions}", t, poraui.Text { size: 11.0, color: .Some(t.success) })
+                        poraui.text(mut v, "dels", "−${file.deletions}", t, poraui.Text { size: 11.0, color: .Some(t.danger) })
+                    }
+                }
+                if p.detail_files.len()>p.limits.files {more_review(s,mut v,t,.Files)}
+            }
+        }
+        let cd = s.pr_flow.view().changes_diff.view()
+        let active_key = "${p.selected_key}:${p.detail_generation}:$scoped"
+        if cd.hide_whitespace && cd.cached_key == active_key {
+            if cd.whitespace_only {
+                poraui.text(mut v, "ws-only", s.catalog.text("Only whitespace changes"), t, poraui.Text { size: 12.0, muted: true })
+            } else {
+                change_patch(s, mut v, t, small, cd.cached_patch)
+            }
+        } else if scoped {change_patch(s,mut v,t,small,p.focus.patch)}
+        else {change_patch(s,mut v,t,small,p.patch)}
+        let _ = details
+    }
+}
+
+priv struct PatchCommentSection {
+    file: str = ""
+    visible: protocol.PrActionsVisibleLines = protocol.PrActionsVisibleLines {}
+    seen_old: Set<u64> = Set.new<u64>()
+    seen_new: Set<u64> = Set.new<u64>()
+    placed: protocol.PrActionsPlacedComments = protocol.PrActionsPlacedComments {}
+}
+
+priv fn patch_git_header_path(text: str) -> str {
+    let found: Option<u64> = try text.rfind(" b/")
+    let .Some(at) = found else { return "" }
+    text[(at + 3)..text.len()].trim_view().to_owned()
+}
+
+priv fn patch_file_header_path(text: str, prefix: str, strip: str) -> str {
+    if !text.starts_with(prefix) { return "" }
+    let raw = text[prefix.len()..text.len()]
+    let stop = raw.find("\t") ?? raw.len()
+    let cleaned = raw[0..stop].trim_view()
+    if cleaned.is_empty() || cleaned == "/dev/null" { return "" }
+    if cleaned.starts_with(strip) { cleaned[strip.len()..cleaned.len()].clone() }
+    else { cleaned.to_owned() }
+}
+
+priv fn patch_is_meta_header(line: poradiff.Line) -> bool {
+    line.kind == .Header || (line.kind == .Meta &&
+        (line.text.starts_with("diff --git ") || line.text.starts_with("index ") ||
+         line.text.starts_with("--- ") || line.text.starts_with("+++ ")))
+}
+
+priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool,patch:state.Patch) {
+    let p=s.pullreq.view()
+    if !patch.doc.lines.is_empty() {
+        let rail=if v.width()<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
+        let width=std.f32.max(1.0,v.width()-(if small {28.0} else if rail {88.0} else {390.0}))
+        let layout=patch.layout(width,!small)
+        let generation=p.detail_generation
+        let count=patch.doc.view.count(layout)
+        let shown=std.num.min(count,p.limits.diff)
+        let key = pr_flow_draft_key(p)
+        let head_sha: Option<str> = if p.detail_head.is_empty() { .None } else { .Some(p.detail_head.clone()) }
+        let pf = s.pr_flow.view()
+        let drafts = pf.line_drafts.current(key, head_sha)
+        let focused = p.focus.active()
+        let focus_file = if focused && !p.focus.nav.file.is_empty() { p.focus.nav.file.clone() } else { "" }
+        let default_file = if !focus_file.is_empty() { focus_file.clone() }
+            else if !p.detail_files.is_empty() { p.detail_files[0].path.clone() } else { "" }
+        let has_comments = !p.detail_threads.is_empty() || !drafts.is_empty()
+        let sections: Vec<PatchCommentSection> = []
+        let row_section: Vec<u64> = []
+        let current = PatchCommentSection { file: default_file.clone() }
+        let saw_header = false
+        let note_path = default_file.clone()
+        let note_side = protocol.PrActionsSide.Right
+        let note_line = 0u64
+        for i in 0..shown {
+            let row_old = 0u64
+            let row_new = 0u64
+            if patch.doc.view.row(layout, i) is .Some(row) {
+                let pos = if row.left.is_some() { row.left } else { row.right }
+                if !focused && pos is .Some(index) {
+                    let line = patch.doc.lines[index]
+                    if line.kind == .Meta && line.text.starts_with("diff --git ") {
+                        if saw_header || !current.visible.old.is_empty() || !current.visible.new.is_empty() {
+                            sections.push(move current)
+                            current = PatchCommentSection {}
+                        }
+                        saw_header = true
+                        let next_path = patch_git_header_path(line.text)
+                        if !next_path.is_empty() { current.file = move next_path }
+                    } else if line.kind == .Header && line.text.starts_with("--- ") {
+                        if !current.visible.old.is_empty() || !current.visible.new.is_empty() {
+                            sections.push(move current)
+                            current = PatchCommentSection {}
+                        }
+                        saw_header = true
+                        let old_path = patch_file_header_path(line.text, "--- ", "a/")
+                        if !old_path.is_empty() && current.file.is_empty() { current.file = move old_path }
+                    } else if line.kind == .Header && line.text.starts_with("+++ ") {
+                        saw_header = true
+                        let new_path = patch_file_header_path(line.text, "+++ ", "b/")
+                        if !new_path.is_empty() { current.file = move new_path }
+                    }
+                }
+                if row.left is .Some(li) { row_old = patch.doc.lines[li].old_line }
+                if row.right is .Some(ri) { row_new = patch.doc.lines[ri].new_line }
+            }
+            row_section.push(sections.len())
+            if row_old > 0 && current.seen_old.insert(row_old) { current.visible.old.push(row_old) }
+            if row_new > 0 && current.seen_new.insert(row_new) { current.visible.new.push(row_new) }
+            if note_line == 0 && !p.read_only() && !p.detail_head.is_empty() && !current.file.is_empty() {
+                if row_new > 0 { note_path = current.file.clone(); note_side = .Right; note_line = row_new }
+                else if row_old > 0 { note_path = current.file.clone(); note_side = .Left; note_line = row_old }
+            }
+        }
+        sections.push(move current)
+        v.row("toolbar",ui.Box {gap:4.0,align:.Center}) {mut v=>
+            poraui.text(mut v,"diff-label",s.catalog.text("Diff"),t,poraui.Text {size:11.0,muted:true,face:ui.FACE_SEMIBOLD,width:.Fill})
+            if note_line > 0 {
+                action(mut v, "add-note", s.catalog.text("Add local line note"), s.catalog.text("Add note"), t, ActionStyle {
+                    icon:.Some(.MessageSquarePlus), height: 24.0, size: 11.0, muted: true
+                }, .PrFlow(.OpenLineDraft { path: note_path, side: note_side, line: note_line }))
+            }
+            patch_layout(s,mut v,layout,
+                .PullRequests(.PatchLayout {generation,layout:.Unified}),
+                .PullRequests(.PatchLayout {generation,layout:.Split}))
+        }
+        if pf.line_editor.open {
+            pr_flow_line_editor(s, mut v, t)
+        }
+        let unplaced_threads: Vec<protocol.ReviewThread> = []
+        let unplaced_drafts: Vec<protocol.PrActionsDraftComment> = []
+        let has_placed = false
+        if has_comments {
+            let matched_files = Set.new<str>()
+            let single_headerless = !focused && sections.len() == 1 && !saw_header && sections[0].file.is_empty()
+            for si in 0..sections.len() {
+                let file_path = sections[si].file.clone()
+                if !file_path.is_empty() { let _ = matched_files.insert(file_path.clone()) }
+                let sec_threads: Vec<protocol.ReviewThread> = []
+                let sec_drafts: Vec<protocol.PrActionsDraftComment> = []
+                for th in p.detail_threads {
+                    if single_headerless || th.path == file_path { sec_threads.push(th.clone()) }
+                }
+                for dr in drafts {
+                    if single_headerless || dr.path == file_path { sec_drafts.push(dr.clone()) }
+                }
+                let placed = protocol.pr_actions_place_comments(sections[si].visible, sec_threads, sec_drafts, head_sha)
+                if !placed.old_lines.is_empty() || !placed.new_lines.is_empty() { has_placed = true }
+                for th in placed.unplaced_threads { unplaced_threads.push(th.clone()) }
+                for dr in placed.unplaced_drafts { unplaced_drafts.push(dr.clone()) }
+                sections[si].placed = move placed
+            }
+            if !focused && !single_headerless {
+                for th in p.detail_threads {
+                    if !matched_files.contains(th.path) { unplaced_threads.push(th.clone()) }
+                }
+                for dr in drafts {
+                    if !matched_files.contains(dr.path) { unplaced_drafts.push(dr.clone()) }
+                }
+            }
+            if !unplaced_threads.is_empty() || !unplaced_drafts.is_empty() {
+                v.col("unplaced", ui.Box { gap: 4.0, pad: ui.Insets.all(8.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+                    poraui.text(mut v, "title", s.catalog.text("Unplaced review notes"), t, poraui.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD })
+                    pr_flow_comment_slot(s, mut v, t, "unplaced-items", unplaced_threads, unplaced_drafts)
+                }
+            }
+        }
+        let metrics=poradiff.ui.Metrics {compact:small || width<640.0,column:patch.column,focus:p.focus.position}
+        if focused && !has_placed {
+            let frame=poradiff.ui.Viewport {width,metrics,top:p.focus.top(layout,metrics.height),
+                height:std.f32.min(count.to_f32()*metrics.height,std.f32.min(540.0,v.height()*0.55))}
+            let selection=p.revision
+            poradiff.ui.patch_viewport(mut v,"focused",patch.doc,layout,frame,0,t,{event=>
+                let .Scroll {top,column}=event else {return Msg.PullRequests(.ScrollFocus {generation,selection,top:frame.top,column:metrics.column})}
+                Msg.PullRequests(.ScrollFocus {generation,selection,top,column})
+            },{mut _v,move _row=>()},.None,{mut _v=>()},{mut _v,_gap=>()})
+            return
+        }
+        v.col("diff-lines",ui.Box {}) {mut v=>
+            for i in 0..shown {
+                let row_old = 0u64
+                let row_new = 0u64
+                if patch.doc.view.row(layout,i) is .Some(row) {
+                    if row.left is .Some(li) { row_old = patch.doc.lines[li].old_line }
+                    if row.right is .Some(ri) { row_new = patch.doc.lines[ri].new_line }
+                    let pos=if row.left.is_some() {row.left} else {row.right}
+                    if pos is .Some(index) && patch_is_meta_header(patch.doc.lines[index]) {continue}
+                }
+                v.row_ix(i,ui.Box {}) {mut v=>
+                    poradiff.ui.diff_row(mut v,patch.doc,layout,i,width,t,metrics)
+                }
+                if has_comments {
+                    let placed = sections[row_section[i]].placed
+                    let old_slot: Option<protocol.PrActionsLineComments> = if row_old > 0 { placed.old_at(row_old) } else { .None }
+                    let new_slot: Option<protocol.PrActionsLineComments> = if row_new > 0 { placed.new_at(row_new) } else { .None }
+                    let line_threads: Vec<protocol.ReviewThread> = []
+                    let line_drafts: Vec<protocol.PrActionsDraftComment> = []
+                    if old_slot is .Some(slot) {
+                        for th in slot.threads { line_threads.push(th.clone()) }
+                        for dr in slot.drafts { line_drafts.push(dr.clone()) }
+                    }
+                    if new_slot is .Some(slot) {
+                        for th in slot.threads { line_threads.push(th.clone()) }
+                        for dr in slot.drafts { line_drafts.push(dr.clone()) }
+                    }
+                    if !line_threads.is_empty() || !line_drafts.is_empty() {
+                        v.col_at("placed", i, ui.Box { gap: 4.0, pad: ui.Insets.xy(10.0, 6.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+                            pr_flow_comment_slot(s, mut v, t, "items", line_threads, line_drafts)
+                        }
+                    }
+                }
+            }
+            if shown<count {more_review(s,mut v,t,.Diff)}
+        }
+    }
+}
+
+priv fn pr_flow_line_editor(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let editor = s.pr_flow.view().line_editor
+    let save_label = if editor.edit_id.is_empty() { s.catalog.text("Add to review") } else { s.catalog.text("Save") }
+    v.col("line-editor", ui.Box { gap: 6.0, pad: ui.Insets.all(10.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+        v.key(.Enter, ui.Mods { ctrl: true }, .PrFlow(.SaveLineDraft))
+        v.key(.Enter, ui.Mods { cmd: true }, .PrFlow(.SaveLineDraft))
+        let target = "${editor.path}:${editor.line} (${editor.side.wire()})"
+        poraui.text(mut v, "target", target, t, poraui.Text { size: 11.0, face: ui.FACE_MONO, muted: true })
+        app_input(s, mut v, "body", s.catalog.text("Review comment"), editor.body.clone(), t,
+            poraui.Input { size: .Sm }) { move value => .PrFlow(.LineDraftBody { value }) }
+        v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
+            app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
+                poraui.Button { size: .Sm, variant: .Ghost }, .PrFlow(.CancelLineDraft))
+            app_button(s, mut v, "save", save_label, t,
+                poraui.Button { size: .Sm, variant: .Primary, disabled: editor.body.trim_view().is_empty() }, .PrFlow(.SaveLineDraft))
+        }
+    }
+}
+
+priv fn pr_flow_comment_slot(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, key: str,
+    threads: Vec<protocol.ReviewThread>, drafts: Vec<protocol.PrActionsDraftComment>) {
+    let p = s.pullreq.view()
+    let can_ask = s.pr_ask.session.available && !p.read_only()
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        for i in 0..threads.len() {
+            let thread = threads[i]
+            let first_body = if !thread.comments.is_empty() { thread.comments[0].body.clone() } else { "" }
+            v.col_at("thread", i, ui.Box { gap: 2.0 }) { mut v =>
+                v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    let badge = if thread.resolved { s.catalog.text("Resolved") } else { s.catalog.text("Unresolved") }
+                    poraui.text(mut v, "status", badge, t, poraui.Text { size: 10.5, muted: true, width: .Fill })
+                    if can_ask {
+                        action(mut v, "ask", s.catalog.text("Add this comment to the agent chat"), "", t, ActionStyle {
+                            icon:.Some(.MessageCircleQuestion), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true, muted: true
+                        }, .PrFlow(.Review { action: .AskThread {
+                            path: thread.path.clone(), line: thread.line ?? 0u64, side: thread.side.clone(), body: first_body
+                        } }))
+                    }
+                }
+                for j in 0..thread.comments.len() {
+                    let comment = thread.comments[j]
+                    v.col_ix(j, ui.Box { gap: 1.0 }) { mut v =>
+                        poraui.text(mut v, "author", comment.author.login, t, poraui.Text { size: 11.0, face: ui.FACE_SEMIBOLD })
+                        poraui.text(mut v, "body", comment.body, t, poraui.Text { size: 11.5, width: .Fill })
+                    }
+                }
+            }
+        }
+        for i in 0..drafts.len() {
+            let draft = drafts[i]
+            let outdated = !p.detail_head.is_empty() && draft.head_sha != p.detail_head
+            v.row_at("draft", i, ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                v.col("text", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    let badge = if outdated { s.catalog.text("Outdated") } else { s.catalog.text("Draft") }
+                    poraui.text(mut v, "badge", badge, t,
+                        poraui.Text { size: 10.5, color: .Some(if outdated { t.warning } else { t.accent }), face: ui.FACE_MEDIUM })
+                    poraui.text(mut v, "body", draft.body, t, poraui.Text { size: 11.5, width: .Fill })
+                }
+                if !outdated && can_ask {
+                    action(mut v, "ask", s.catalog.text("Add this comment to the agent chat"), "", t, ActionStyle {
+                        icon:.Some(.MessageCircleQuestion), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true, muted: true
+                    }, .PrFlow(.Review { action: .AskDraft { id: draft.id.clone() } }))
+                }
+                if !outdated {
+                    action(mut v, "edit", s.catalog.text("Edit draft comment"), "", t, ActionStyle {
+                        icon: .Some(.Pencil), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true, muted: true
+                    }, .PrFlow(.Review { action: .EditLineDraft {
+                        id: draft.id.clone(), path: draft.path.clone(), side: draft.side, line: draft.line, body: draft.body.clone()
+                    } }))
+                }
+                action(mut v, "delete", s.catalog.text("Delete draft comment"), "", t, ActionStyle {
+                    icon: .Some(.Trash2), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true, muted: true
+                }, .PrFlow(.DeleteLineDraft { id: draft.id.clone() }))
+            }
+        }
+    }
+}
+
+priv fn state_items(s: Model) -> Vec<str> {
+    let p = s.pullreq.view()
+    let .Some(pr) = p.pr else { return [] }
+    let ready = p.readiness()
+    let items: Vec<str> = []
+    if pr.state == "open" {
+        if ready.is_in_merge_queue && ready.supports_merge_queue { items.push("dequeue") }
+        if ready.can_convert_to_draft { items.push("draft") }
+        items.push("close")
+    } else if pr.state == "draft" {
+        items.push("ready")
+        items.push("close")
+    } else if pr.state == "closed" {
+        items.push("reopen")
+    }
+    if p.read_only() { items.clear() }
+    move items
+}
+
+priv fn menu_anchor(width: f32, right: bool) -> ui.Rect {
+    if right { ui.Rect.new(std.f32.max(0.0, width - 140.0), 44.0, 1.0, 1.0) }
+    else { ui.Rect.new(12.0, 108.0, 1.0, 1.0) }
+}

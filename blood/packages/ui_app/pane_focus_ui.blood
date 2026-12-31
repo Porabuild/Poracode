@@ -1,0 +1,122 @@
+/// Live UI owner for multi-pane split geometry, keep-alive DOM slot keys,
+/// size persistence, and responsive adaptive viewport projection.
+namespace ui_app
+
+pub enum PaneFocusAction {
+    SetLayout { layout: protocol.PaneFocusLayout, panes: Vec<str>, focused: Option<str> }
+    Focus { pane_id: str }
+    SetCompact { compact: bool }
+    SetModes { modes: Vec<state.PaneFocusPaneMode> }
+    Split { target_pane_id: str, new_pane_id: str, side: protocol.PaneFocusSide, slot_id: Option<str> }
+    Swap { first_pane_id: str, second_pane_id: str }
+    Remove { pane_id: str }
+    ResizeTransient { key: str, sizes: Vec<f64> }
+    CommitResize { key: str, sizes: Vec<f64> }
+    ClearTransient
+    ComputePlan { rect: protocol.PaneFocusRect, hidden: Vec<str> }
+    SyncAdaptive { host: state.PaneFocusHostKind, env: state.PaneFocusAdaptiveEnvironment }
+}
+
+pub struct PaneFocusUi {
+    pub session: state.PaneFocusPaneSession = state.PaneFocusPaneSession {}
+    pub projection: state.PaneFocusPaneProjection = state.PaneFocusPaneProjection.new()
+    pub sizes: protocol.PaneFocusSizeStore = protocol.PaneFocusSizeStore {}
+    pub adaptive: state.PaneFocusAdaptive = state.PaneFocusAdaptive {}
+    pub modes: Vec<state.PaneFocusPaneMode> = []
+    pub last_plan: Vec<state.PaneFocusRenderedPane> = []
+    pub last_computed: protocol.PaneFocusComputedLayout = protocol.PaneFocusComputedLayout {}
+    pub last_view: Option<state.PaneFocusResponsiveLayout> = .None
+    pub overlay_shell: state.OverlayShellState = state.OverlayShellState {}
+    pub panel_motion: state.PanelMotionState = state.PanelMotionState {}
+}
+
+pub fn pane_focus_ui_new() -> PaneFocusUi {
+    PaneFocusUi {}
+}
+
+pub fn Model.pane_focus_active(s: Model) -> Option<str> {
+    let pf = s.pane_focus.view()
+    state.pane_focus_pane_session_active(pf.session)
+}
+
+pub fn Model.pane_focus_action(mut s: Model, action: PaneFocusAction) {
+    match action {
+        .SetLayout { layout, panes, focused } => {
+            let pf = s.pane_focus.view_of_mut()
+            pf[0].session.full_layout = layout.clone()
+            pf[0].session.panes = panes.clone()
+            pf[0].session.focused_pane_id = focused.clone()
+            pf[0].last_view = state.pane_focus_pane_session_view(pf[0].session)
+        }
+        .Focus { pane_id } => {
+            let pf = s.pane_focus.view_of_mut()
+            if state.pane_focus_pane_session_focus(mut pf[0].session, pane_id) {
+                pf[0].last_view = state.pane_focus_pane_session_view(pf[0].session)
+            }
+        }
+        .SetCompact { compact } => {
+            let pf = s.pane_focus.view_of_mut()
+            if state.pane_focus_pane_session_set_compact(mut pf[0].session, compact) {
+                pf[0].last_view = state.pane_focus_pane_session_view(pf[0].session)
+            }
+            state.panel_motion_resize(mut pf[0].panel_motion)
+        }
+        .SetModes { modes } => {
+            let pf = s.pane_focus.view_of_mut()
+            pf[0].modes = modes.clone()
+        }
+        .Split { target_pane_id, new_pane_id, side, slot_id } => {
+            let pf = s.pane_focus.view_of_mut()
+            pf[0].session.full_layout = protocol.pane_focus_split_pane(
+                pf[0].session.full_layout, target_pane_id, new_pane_id, side, slot_id
+            )
+            if !pf[0].session.panes.contains(new_pane_id) {
+                pf[0].session.panes.push(new_pane_id.clone())
+            }
+            pf[0].last_view = state.pane_focus_pane_session_view(pf[0].session)
+        }
+        .Swap { first_pane_id, second_pane_id } => {
+            let pf = s.pane_focus.view_of_mut()
+            pf[0].session.full_layout = protocol.pane_focus_swap_pane_ids(
+                pf[0].session.full_layout, first_pane_id, second_pane_id
+            )
+            pf[0].last_view = state.pane_focus_pane_session_view(pf[0].session)
+        }
+        .Remove { pane_id } => {
+            let pf = s.pane_focus.view_of_mut()
+            if protocol.pane_focus_remove_pane(pf[0].session.full_layout, pane_id) is .Some(next) {
+                pf[0].session.full_layout = move next
+                pf[0].session.panes.retain { id => id != pane_id }
+                pf[0].last_view = state.pane_focus_pane_session_view(pf[0].session)
+            }
+        }
+        .ResizeTransient { key, sizes } => {
+            let pf = s.pane_focus.view_of_mut()
+            state.pane_focus_pane_projection_set_transient(mut pf[0].projection, key, sizes)
+        }
+        .CommitResize { key, sizes } => {
+            let pf = s.pane_focus.view_of_mut()
+            let proj = pf[0].projection.clone()
+            let store = pf[0].sizes.clone()
+            state.pane_focus_pane_projection_commit_resize(mut proj, mut store, key, sizes)
+            pf[0].projection = move proj
+            pf[0].sizes = move store
+        }
+        .ClearTransient => {
+            let pf = s.pane_focus.view_of_mut()
+            state.pane_focus_pane_projection_clear_transient(mut pf[0].projection)
+        }
+        .ComputePlan { rect, hidden } => {
+            let pf = s.pane_focus.view_of_mut()
+            let layout = pf[0].session.full_layout.clone()
+            let modes = pf[0].modes.clone()
+            let store = pf[0].sizes.clone()
+            pf[0].last_computed = state.pane_focus_pane_projection_compute(mut pf[0].projection, layout, rect, store)
+            pf[0].last_plan = state.pane_focus_pane_render_plan(layout, rect, hidden, modes, store)
+        }
+        .SyncAdaptive { host, env } => {
+            let pf = s.pane_focus.view_of_mut()
+            pf[0].adaptive = state.pane_focus_adaptive_create(host, env)
+        }
+    }
+}

@@ -1,0 +1,116 @@
+/// Device-local project-group presentation persistence. Only manual grouping
+/// tokens and recent environment choices restore; the records stay on this
+/// device and never grant host authority. Version 1 is the only accepted
+/// format; unversioned, future or malformed payloads start fresh.
+namespace protocol
+
+pub const GROUP_INDEX_STORAGE_KEY: str = "poracode-project-groups"
+pub const GROUP_INDEX_STORAGE_VERSION: u64 = 1
+pub const GROUP_INDEX_MAX_RECENT: u64 = 200
+pub const GROUP_INDEX_STORAGE_MAX_BYTES: u64 = 1048576
+priv const GROUP_INDEX_RECORD_MAX_KEYS: u64 = 100000
+
+pub struct GroupIndexPersistedState {
+    pub manual_groups: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub last_used_at: std.OrderedMap<str, f64> = std.OrderedMap.new<str, f64>()
+}
+
+/// Parse one string record. Any malformed value rejects the whole record so a
+/// partial map never becomes state; the caller starts that record empty.
+priv fn group_index_parse_string_record(mut row: std.json.Cursor) -> std.OrderedMap<str, str> fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { return std.OrderedMap.new<str, str>() }
+    let entries: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    while row.next_field()? is .Some(field) {
+        if entries.len() >= GROUP_INDEX_RECORD_MAX_KEYS { fail .Limit }
+        if !(field.value.kind()? is .Str) { return std.OrderedMap.new<str, str>() }
+        let key = field.key_str()?
+        let value = field.value.as_str()?
+        entries.insert(move key, move value)
+    }
+    move entries
+}
+
+/// Parse one finite numeric record. Non-finite values, strings, arrays and
+/// other shapes reject the whole record.
+priv fn group_index_parse_number_record(mut row: std.json.Cursor) -> std.OrderedMap<str, f64> fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { return std.OrderedMap.new<str, f64>() }
+    let entries: std.OrderedMap<str, f64> = std.OrderedMap.new<str, f64>()
+    while row.next_field()? is .Some(field) {
+        if entries.len() >= GROUP_INDEX_RECORD_MAX_KEYS { fail .Limit }
+        if !(field.value.kind()? is .Number) { return std.OrderedMap.new<str, f64>() }
+        let value = field.value.as_f64()?
+        if !value.is_finite() { return std.OrderedMap.new<str, f64>() }
+        let key = field.key_str()?
+        entries.insert(move key, value)
+    }
+    move entries
+}
+
+priv fn group_index_state_parse_strict(raw: str) -> GroupIndexPersistedState fails { std.json.Bad, Rejection } {
+    if raw.len() > GROUP_INDEX_STORAGE_MAX_BYTES { fail .Limit }
+    let checked = std.json.Cursor.new(raw)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let .Some(version) = root.get_field("version")? else { fail .Invalid }
+    if !(version.kind()? is .Number) { fail .Invalid }
+    if version.as_f64()? != GROUP_INDEX_STORAGE_VERSION.to_f64() { fail .Invalid }
+    let state = GroupIndexPersistedState {}
+    let .Some(state_row) = root.get_field("state")? else { return move state }
+    if !(state_row.kind()? is .Object) { return move state }
+    let manual_opt = state_row.get_field("manualGroups")?
+    if manual_opt is .Some(manual) {
+        let manual_row = manual
+        state.manual_groups = group_index_parse_string_record(mut manual_row)?
+    }
+    let last_used_opt = state_row.get_field("lastUsedAt")?
+    if last_used_opt is .Some(last_used) {
+        let last_used_row = last_used
+        state.last_used_at = group_index_parse_number_record(mut last_used_row)?
+    }
+    move state
+}
+
+/// Restore only a well-formed version-1 payload. Malformed JSON, wrong
+/// versions and future formats return None so the caller starts empty.
+pub fn group_index_state_parse(raw: str) -> Option<GroupIndexPersistedState> {
+    let parsed: Option<GroupIndexPersistedState> = try group_index_state_parse_strict(raw)
+    parsed
+}
+
+priv fn group_index_encode_manual_groups(groups: std.OrderedMap<str, str>) -> str {
+    let out = "{"
+    let first = true
+    let keys = groups.keys()
+    for key in keys {
+        if !first { out.push(",") }
+        first = false
+        let value = groups.get_cloned(key.clone()) ?? ""
+        out.push("${std.json.encode(key)}:${std.json.encode(value)}")
+    }
+    out.push("}")
+    move out
+}
+
+priv fn group_index_encode_last_used(entries: std.OrderedMap<str, f64>) -> str {
+    let out = "{"
+    let first = true
+    let keys = entries.keys()
+    for key in keys {
+        if !first { out.push(",") }
+        first = false
+        let value = entries.get_cloned(key.clone()) ?? 0.0
+        let encoded = if value.is_finite() { number_label(value) } else { "null" }
+        out.push("${std.json.encode(key)}:$encoded")
+    }
+    out.push("}")
+    move out
+}
+
+/// Zustand persist envelope for the device-local preference store.
+pub fn group_index_state_encode(state: GroupIndexPersistedState) -> str {
+    let manual = group_index_encode_manual_groups(state.manual_groups)
+    let recent = group_index_encode_last_used(state.last_used_at)
+    "{\"state\":{\"manualGroups\":$manual,\"lastUsedAt\":$recent},\"version\":1}"
+}

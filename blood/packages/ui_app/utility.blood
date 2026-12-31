@@ -1,0 +1,83 @@
+namespace ui_app
+
+/// Compact utility pages share the selected owner's accessible trigger.
+fn utility_host(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,move event:Msg) {
+    let label = if s.connection.label.is_empty() { s.catalog.text("Connections").to_owned() } else { s.connection.label.clone() }
+    let glass=utility_glass(t)
+    v.row("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.stack("selector",ui.Box {w:.Fixed(std.f32.clamp(v.width()-130.4,44.0,175.4)),h:.Fixed(44.0)}) { mut v =>
+            v.stack("connection", ui.Box { h: .Fill }) { mut v =>
+                v.button_box("action", s.catalog.text("Connections"), .Fill, .Fill, v.style(glass), move event)
+                v.describe(0,label)
+                v.row("content", ui.Box { h: .Fill, align:.Center,gap:9.0,pad:ui.Insets.xy(13.0,0.0) }) { mut v =>
+                    v.decorative()
+                    utility_machine_icon(s,mut v,t,14.0,t.foreground)
+                    v.text_box("label",label,.Fill,.Fixed(20.0),v.style(ui.Style {
+                        font:ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true},color:.Some(poraui.ink(t.foreground)),text_trim:.Cap
+                    }))
+                    draw_icon(mut v, "end", .ChevronUp, 12.0, t.muted, "")
+                }
+            }
+        }
+    }
+}
+
+fn utility_glass(t:poraui.theme.Theme) -> ui.Style {
+    let css=protocol.theme_paint(.MobilePwa,t.is_dark())
+    let m=protocol.theme_metrics(.MobilePwa,"comfortable")
+    let pressed=if t.foreground.packed()==css.foreground {
+        css_over(t.background,poraui.core.rgba32(css.m_glass_pressed))
+    } else {control_tint(t.default,t.foreground,0.10)}
+    let normal=ui.Style {
+        color:.Some(ui.Color.clear()),pad:ui.Insets.zero(),bg:.Some(poraui.ink(t.default))
+        border:.Some(poraui.ink(t.border)),border_w:m.floating_border,radius:m.floating_side*0.5,
+        hover_bg:.Some(poraui.ink(css_over(t.default,poraui.core.rgba32(css.row_hover)))),
+        pressed_bg:.Some(poraui.ink(pressed))
+    }
+    floating_shadow(normal,t,false)
+}
+
+priv fn utility_circle(mut v:ui.View<Msg>,key:str,label:str,icon:poraui.theme.IconName,
+    t:poraui.theme.Theme,glass:ui.Style,active:bool,move event:Msg,disabled:bool=false,glyph_size:f32=20.0) {
+    let side=protocol.theme_metrics(.MobilePwa,"comfortable").floating_side
+    let normal=ui.Style {shadow_alpha:0.0,shadow_blur:0.0,shadow_dy:0.0,..glass}
+    let style=if disabled {ui.Style {hover_bg:normal.bg,pressed_bg:normal.bg,..normal}} else {normal}
+    v.stack(key,ui.Box {w:.Fixed(side),h:.Fixed(side)}) {mut v=>
+        v.button_box("action",label,.Fill,.Fill,v.style(style),move event)
+        if disabled {v.describe(ui.DISABLED,"")}
+        v.row("circle-ink",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
+            v.decorative()
+            draw_icon(mut v,"icon",icon,glyph_size,if disabled {t.muted} else if active {t.accent} else {t.foreground},"")
+        }
+    }
+}
+
+fn utility_machine_icon(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,side:f32,color:poraui.core.RgbaColor) {
+    v.stack("machine-icon",ui.Box {w:.Fixed(side),h:.Fixed(side)}) {mut v=>
+        draw_icon(mut v,"host",.Server,side,color,"")
+        v.col("status",ui.Box {h:.Fill,justify:.End,align:.End}) {mut v=>
+            let ink=if s.connection.phase==.Live {t.success} else {t.muted}
+            v.col("dot",ui.Box {w:.Fixed(5.0),h:.Fixed(5.0),style:v.style(ui.Style {
+                radius:2.5,bg:.Some(poraui.ink(ink))
+            })}) {mut _v=>}
+        }
+    }
+}
+
+fn utility_loader(s: Model, mut v: ui.View<Msg>, key: str, label: str, t: poraui.theme.Theme, show_label:bool=true) {
+    v.row(key, ui.Box { h: .Fixed(64.0), align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+        pixel_loader(s, mut v, "spinner", 16.0, t.muted, label)
+        if show_label {poraui.text(mut v, "label", label, t, poraui.Text { size: 12.0, muted: true })}
+    }
+}
+
+/// Utility page titles travel with Back. The complete visible caption
+/// shares one accessible tap target.
+fn utility_back(mut v:ui.View<Msg>,name:view str,title:view str,t:poraui.theme.Theme,move event:Msg) {
+    let style=ui.Font {size_pt:15.0,face:ui.FACE_SEMIBOLD,explicit_face:true}
+    let width=std.f32.clamp(v.measure_text(title,style)+44.0,44.0,std.f32.max(44.0,v.width()-32.0))
+    action(mut v,"back",name,title,t,ActionStyle {
+        icon:.Some(.ChevronLeft),glyph:20.0,width,height:44.0,inset:6.0,gap:3.0,
+        face:ui.FACE_SEMIBOLD,size:15.0
+    },move event)
+}

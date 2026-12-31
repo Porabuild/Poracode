@@ -1,0 +1,112 @@
+namespace protocol
+
+test "client-news-feed: envelope, features, order, rejection, localized actions and every external URL" {
+    let source=provide {std.sys.Host} {fixture("client-news-feed")?}
+    let root=std.json.Cursor.new(source)
+    assert root.field("formatVersion")?.as_u64()?==1
+    let feed=Feed.parse(root.field("rawDocument")?.as_str()?)?
+    assert !feed.paused && feed.features==root.field("knownFeatures")?.decode<Vec<str>>()?
+    let ids:Vec<str> = []
+    for item in feed.entries {ids.push(item.id.clone())}
+    assert ids==root.field("expectedIDs")?.decode<Vec<str>>()?
+    let unusable=root.field("unusableDocuments")?.decode<Vec<str>>()?
+    assert unusable.len()==3
+    for doc in unusable {
+        let rejected:Option<Feed> = try Feed.parse(doc)
+        assert rejected.is_none()
+    }
+    let selections=root.field("selections")?
+    let count=0u64
+    while selections.next_elem()? is .Some(row) {
+        let selected=feed.select(row.field("context")?.decode<Audience>()?)
+        let expected=row.field("expected")?
+        for line in selected {
+            let .Some(actual)=expected.next_elem()? else {assert false;return}
+            assert same_json(std.json.Cursor.new(line.json()),actual)?
+        }
+        assert expected.next_elem()?.is_none()
+        count+=1
+    }
+    assert count==2
+    let links=root.field("urls")?
+    count=0
+    while links.next_elem()? is .Some(sample) {
+        assert allowed_news_url(sample.field("url")?.as_str()?)==sample.field("allowed")?.as_bool()?
+        count+=1
+    }
+    assert count==7
+}
+
+test "public links reject credentials, scheme confusion, sibling names and path traversal" {
+    for link in ["https://poracode.com/changelog","https://x.com/poracode","https://github.com/Porabuild/Poracode/issues",
+        "https://www.poracode.com/", "HTTPS://GITHUB.COM/porabuild/docs?subject=x@y"] {assert allowed_news_url(link)}
+    for link in ["https://github.com/someone-else/repo","http://poracode.com/","https://user:pass@poracode.com/",
+        "https://poracode.com.evil.example/","https://github.com/Porabuild/%2E%2e/other",
+        "https://github.com/porabuild/repo/../..%2fother/../../evil","javascript:alert(1)",
+        "https://example.com@poracode.com","https://github.com//porabuild/docs","🚀🚀🚀"] {
+        assert !allowed_news_url(link)
+    }
+}
+
+test "malformed English, future templates, overlong labels, duplicate ids and unknown actions drop only their own rows" {
+    let valid=r#"{"id":"wsl-guide","kind":"announcement","text":{"en":"New guide: run agents in WSL"},"action":{"type":"url","url":"https://poracode.com/docs/wsl","label":{"en":"Read"}}}"#
+    let feed="{\"version\":1,\"future\":12,\"items\":[$valid"
+    let long=""
+    for _i in 0..141 {long.push("x")}
+    let sample=valid.replace("wsl-guide","different")
+    for row in [
+        sample.replace("different","Bad Id"),sample.replace("\"en\"","\"de\""),sample.replace("Read",long)
+        sample.replace("New guide: run agents in WSL",long)
+        sample.replace("\"text\":","\"template\":{\"name\":\"good-first-issues\",\"count\":3},\"text\":")
+        sample.replace("announcement","poll")
+        sample.replace("https://poracode.com/docs/wsl","javascript:alert(1)")
+        sample.replace("https://poracode.com/docs/wsl","https://evil.example/x")
+        r#"{"id":"unknown-feature","kind":"announcement","text":{"en":"yes"},"action":{"type":"feature","feature":"teleport"}}"#
+        r#"{"id":"unknown-template","kind":"announcement","template":{"name":"weather","count":1}}"#
+    ] {feed.push(",$row")}
+    feed.push(",$valid]}")
+    let parsed=Feed.parse(feed)?
+    assert parsed.entries.len()==1 && parsed.entries[0].id=="wsl-guide"
+    let future:Option<Feed> = try Feed.parse(feed.replace("\"version\":1","\"version\":2"))
+    let missing:Option<Feed> = try Feed.parse("{\"items\":[$valid]}")
+    assert future.is_none() && missing.is_none()
+    let clipped="{\"version\":1,\"items\":["
+    for _i in 0..50 {clipped.push("null,")}
+    assert Feed.parse("$clipped$valid]}")?.entries.is_empty()
+    let map=localized(std.json.Cursor.new(r#"{"en":"  Line\u0000 one\n  two  ","de":"Hallo","zh":"你好"}"#),140)?
+    assert map.pick("de-AT")=="Hallo" && map.pick("fr")=="Line one two" && map.pick("zh-CN")=="你好"
+}
+
+test "dates use a half-open interval, versions are inclusive and usage targeting fails closed" {
+    let source=r#"{"version":1,"items":[
+        {"id":"not-yet","kind":"announcement","text":{"en":"x"},"start":"2026-11-11"},
+        {"id":"expired","kind":"announcement","text":{"en":"x"},"end":"2026-11-01"},
+        {"id":"needs-newer","kind":"announcement","text":{"en":"x"},"minAppVersion":"1.9.0"},
+        {"id":"too-new","kind":"announcement","text":{"en":"x"},"maxAppVersion":"1.8.1"},
+        {"id":"mac-only","kind":"announcement","text":{"en":"x"},"platforms":["darwin"]},
+        {"id":"live","kind":"announcement","text":{"en":"x"},"start":"2026-11-01","end":"2026-11-30","platforms":["win32"],"maxAppVersion":"1.8.2","minAppVersion":"1.8.2"},
+        {"id":"try-crews","kind":"announcement","text":{"en":"x"},"unlessUsed":["crews"]},
+        {"id":"crew-tips","kind":"announcement","text":{"en":"x"},"onlyIfUsed":["crews"]},
+        {"id":"try-schedules","kind":"announcement","text":{"en":"x"},"unlessUsed":["schedules"]},
+        {"id":"unknown","kind":"announcement","text":{"en":"x"},"unlessUsed":["teleport"]} ]}"#
+    let feed=Feed.parse(source)?
+    let ctx=Audience {now:std.time.parse_rfc3339("2026-11-01T00:00:00Z")?.ns/1000000,version:"1.8.2",platform:"win32",locale:"en",used:Map.new()}
+    let fresh=feed.select(ctx)
+    assert fresh.len()==1 && fresh[0].id=="live"
+    ctx.used.insert("crews",true)
+    ctx.used.insert("schedules",false)
+    ctx.used.insert("teleport",false)
+    let selected=feed.select(ctx)
+    assert selected.len()==3 && selected[0].id=="live" && selected[1].id=="crew-tips" && selected[2].id=="try-schedules"
+    feed.paused=true
+    assert feed.select(ctx).is_empty()
+}
+
+test "announcement weights order stably and localize the body and action independently" {
+    let feed=Feed.parse(r#"{"version":1,"items":[
+        {"id":"low","kind":"announcement","text":{"en":"New guide: run agents in WSL"},"action":{"type":"url","url":"https://poracode.com/docs/wsl","label":{"en":"Read"}}},
+        {"id":"high","kind":"announcement","weight":3,"text":{"en":"Hello","pt-br":"Olá"}}]}"#)?
+    let selected=feed.select(Audience {now:0,version:"1.8.2",platform:"win32",locale:"pt-BR",used:Map.new()})
+    assert selected.len()==2 && selected[0].id=="high" && selected[1].id=="low"
+    assert selected[0].text=="Olá" && selected[1].text=="New guide: run agents in WSL" && selected[1].caption=="Read"
+}

@@ -1,0 +1,36 @@
+namespace shell_desktop
+
+test "the managed device adapter lists and confirms the fixture listener using the kernel process identity" {
+    provide {std.sys.Host,LocalListeners} {
+        let pid=std.num.parse_u64(std.sys.Env.var("PC_FIXTURE_PID")??"")??0u64
+        let port=std.num.parse_u64(std.sys.Env.var("PC_FIXTURE_PORT")??"")??0u64
+        assert pid>4 && pid<2147483648 && port>0 && port<=65535
+        let source=listener_snapshot(pid.to_u32())
+        let ports=protocol.port_panel_parse_local_ports(source)?
+        assert ports.len()==1 && ports[0].pid==.Some(pid) && ports[0].port==port
+        assert ports[0].address=="127.0.0.1" && ports[0].can_close
+        let m=ui_app.new(.Desktop,true)
+        m.connection.phase=.Live
+        m.connection.host_id="isolated"
+        m.connection.epoch=42
+        m.connection.nonce="desktop"
+        m.connection.endpoint="http://127.0.0.1"
+        m.managed=true
+        m.page=.Draft
+        m.port_action(.Show(false))
+        let .Some(read)=m.ports.next_device(m.connection) else {assert false;return}
+        assert listener_reply(mut m,Delivery {epoch:42,serial:read.id,status:200,data:move source},.List)
+        m.port_action(.Act(state.PortTarget {revision:m.ports.revision,operation:.Menu,index:0}))
+        assert m.ports.local_view.menu_items.len()==4
+        m.port_action(.Act(state.PortTarget {revision:m.ports.revision,operation:.Action,index:3}))
+        assert m.ports.local_view.confirm_open && m.ports.next_device(m.connection).is_none()
+        m.port_action(.Act(state.PortTarget {revision:m.ports.revision,operation:.Confirm}))
+        let .Some(request)=m.ports.next_device(m.connection) else {assert false;return}
+        assert request.kind==.Close && request.target.pid==pid && request.target.port==port
+        let response=listener_job(request)
+        assert response.data=="closed" && listener_reply(mut m,response,.Close)
+        assert !m.ports.local_view.confirm_open && m.ports.header.refresh.loading
+        let .Some(next)=m.ports.next_device(m.connection) else {assert false;return}
+        assert next.kind==.List && next.id>request.id
+    }
+}

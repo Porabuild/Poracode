@@ -1,0 +1,130 @@
+namespace shell_desktop
+
+/// Only the authenticated desktop owner can see private routing guidance,
+/// overrides and memory. Filter before crossing the worker channel.
+fn routing_settings(source:str) -> str fails {std.json.Bad} {
+    let settings=std.json.Cursor.new(source).field("settings")?
+    if !(settings.kind()? is .Object) {return ""}
+    let result="{"
+    for field in ["crossagentRoutingGuide","crossagentRoutingOverrides","crossagentSelectionUsage",
+        "agentSelectionUsage","favoriteModels"] {
+        let data=protocol.field_json(settings,field)?
+        if data.is_empty() {continue}
+        if result.len()>1 {result.push(",")}
+        result.push("${std.json.encode(field)}:$data")
+    }
+    result.push("}")
+    move result
+}
+
+fn routing_service(job:state.CrewRoutingLocalRequest) -> str fails {std.json.Bad} {
+    let operation=match job.kind {
+        .RemoveOverride=>"removeCrossagentRoutingOverride"
+        .RemoveMemory=>"removeCrossagentMemoryEntry"
+        .RetagMemory=>"updateCrossagentMemoryEntryTags"
+        _=>return ""
+    }
+    if job.name!=operation || job.payload.len()>65536 {return ""}
+    let value=std.json.Cursor.new(job.payload)
+    if !(value.kind()? is .Object) {return ""}
+    let fields=value
+    let tags=false
+    let entry=false
+    while fields.next_field()? is .Some(pair) {
+        let key=pair.key_str()?
+        if key=="tags" && !tags && job.kind!=.RemoveMemory {
+            let list=pair.value
+            while list.next_elem()? is .Some(item) {let _=item.as_str()?}
+            tags=true
+        } else if key=="entry" && !entry && job.kind!=.RemoveOverride {
+            if pair.value.field("agentKind")?.as_str()?.is_empty() || pair.value.field("modelId")?.as_str()?.is_empty() {return ""}
+            entry=true
+        } else {return ""}
+    }
+    if (job.kind!=.RemoveOverride && !entry) || (job.kind!=.RemoveMemory && !tags) {return ""}
+    let complete=value
+    complete.skip_value()?
+    if !complete.at_end() {return ""}
+    "{\"name\":\"$operation\",\"payload\":${job.payload}}"
+}
+
+fn routing_guide_change(job:state.CrewRoutingLocalRequest,source:str) -> str fails {std.json.Bad} {
+    if job.kind!=.SaveGuide || job.name!="setCrossagentRoutingGuide" || job.payload.len()>1048576 {return ""}
+    let guide=std.json.Cursor.new(job.payload).field("guide")?.as_str()?
+    let encoded=std.json.encode(guide)
+    if job.payload!="{\"guide\":$encoded}" {return ""}
+    let view=std.json.Cursor.new(source)
+    let authority=view.field("authorityId")?.as_str()?
+    let key="crossagentRoutingGuide"
+    if authority.is_empty() || view.field("settings")?.str_or(key,"")?!=job.guide_base {return ""}
+    let revisions=view.field("revisions")?
+    let revision=revisions.str_or("[\"field\",\"crossagentRoutingGuide\"]","missing")?
+    let edit="{\"subject\":{\"kind\":\"field\",\"field\":\"$key\"},\"operation\":\"set\",\"expectedRevision\":${std.json.encode(revision)},\"value\":$encoded}"
+    "{\"name\":\"settingsTransactionMutate\",\"payload\":{\"version\":1,\"authorityId\":${std.json.encode(authority)},\"edits\":[$edit]}}"
+}
+
+priv fn routing_call(mut channel:transport_native.Stream,job:state.CrewRoutingLocalRequest) -> str
+    needs {transport_native.Network,std.sys.Clock} fails {Startup,transport_native.Failure,std.Malformed,std.json.Bad} {
+    let id="crew-${job.id}"
+    match job.kind {
+        .Settings=>{
+            if job.payload!="{}" || job.name!="getCrossagentSettings" {fail .IPC}
+            return routing_settings(snapshot(mut channel,id)?)?
+        }
+        .Snapshot=>{
+            if job.payload!="{}" || job.name!="getCrossagentRouting" {fail .IPC}
+            return request(mut channel,id,"call-supervisor","{\"id\":\"$id\",\"type\":\"getCrossagentRouting\",\"payload\":{}}")?
+        }
+        .SaveGuide=>{
+            let source=snapshot(mut channel,"read-$id")?
+            let body=routing_guide_change(job,source)?
+            if body.is_empty() {fail .IPC}
+            let reply=request(mut channel,id,"call-service",body)?
+            if std.json.Cursor.new(reply).str_or("status","")?!="committed" {fail .IPC}
+            return routing_settings(snapshot(mut channel,"confirm-$id")?)?
+        }
+        _=>{
+            let body=routing_service(job)?
+            if body.is_empty() {fail .IPC}
+            return request(mut channel,id,"call-service",body)?
+        }
+    }
+}
+
+priv fn routing_worker(control:std.sync.Mutex<Option<transport_native.Stream>>,job:state.CrewRoutingLocalRequest) -> Delivery
+    needs {transport_native.Network,std.sys.Clock} {
+    let rejected=Delivery {serial:job.id,epoch:job.epoch,status:503,routing:true}
+    control.with {mut socket=>
+        let .Some(channel)=socket.take() else {return rejected.clone()}
+        let result:Option<str>=try routing_call(mut channel,job)
+        match std.mem.replace(mut socket,.Some(move channel)) {
+            .Some(stale)=>transport_native.Stream.close(move stale)
+            .None=>()
+        }
+        let .Some(data)=result else {return rejected.clone()}
+        if data.is_empty() {return rejected.clone()}
+        Delivery {status:200,data:move data,..rejected.clone()}
+    }
+}
+
+priv fn routing_active(model:ui_app.Model) -> bool {
+    model.managed && !model.remote_session && model.surface==.Desktop && model.connection.phase==.Live &&
+        model.crew_page.routing.active && model.crew_page.routing.local_owner && model.crew_page.routing.owns(model.connection)
+}
+
+priv fn routing_result(mut model:ui_app.Model,reply:Delivery) -> bool {
+    if reply.epoch!=model.connection.epoch || !routing_active(model) {return false}
+    let applied=model.crew_page.routing.local_complete(mut model.connection,reply.serial,reply.status==200,reply.data)
+    if applied {model.update_crew_page_routing()}
+    applied
+}
+
+priv fn pump_routing(mut model:ui_app.Model,jobs:std.sync.Channel<DeviceJob>) -> bool {
+    if jobs.len()>=16 || !routing_active(model) {return false}
+    let .Some(job)=model.crew_page.routing.take_local_request() else {return false}
+    let id=job.id
+    let epoch=job.epoch
+    if job.epoch==model.connection.epoch && job.host==model.connection.host_id && job.client==model.connection.nonce &&
+        job.endpoint==model.connection.endpoint && jobs.try_send(.CrewRouting(move job)).is_ok() {return false}
+    routing_result(mut model,Delivery {serial:id,epoch,status:503,routing:true})
+}

@@ -1,0 +1,73 @@
+namespace state
+
+/// Apply engine updates to a caller-owned world snapshot. Production maps the
+/// same fields to its stores/read model; tests use this reference reducer.
+pub fn git_refresh_apply(mut world: GitRefreshWorld, output: GitRefreshOutput) {
+    let updates = output.updates
+    for project_id in updates.status_updates.keys() {
+        let .Some(status) = updates.status_updates.get_view(project_id) else { continue }
+        let _ = world.statuses.insert(project_id.clone(), status.to_owned())
+    }
+    for path in updates.worktree_status_updates.keys() {
+        let .Some(status) = updates.worktree_status_updates.get_view(path) else { continue }
+        let _ = world.worktree_statuses.insert(path.clone(), status.to_owned())
+    }
+    for project_id in updates.worktree_updates.keys() {
+        let .Some(trees) = updates.worktree_updates.get_view(project_id) else { continue }
+        let _ = world.worktrees.insert(project_id.clone(), trees.to_owned())
+    }
+    for project_id in updates.branch_updates.keys() {
+        let .Some(branches) = updates.branch_updates.get_view(project_id) else { continue }
+        let _ = world.branches.insert(project_id.clone(), branches.to_owned())
+    }
+    for project_id in updates.gh_updates.keys() {
+        let .Some(available) = updates.gh_updates.get_view(project_id) else { continue }
+        let _ = world.gh_available.insert(project_id.clone(), available)
+    }
+    for key in updates.pr_updates.keys() {
+        let .Some(slot) = updates.pr_updates.get_view(key) else { continue }
+        let _ = world.pr_data.insert(key.clone(), slot.to_owned())
+    }
+    for key in updates.pr_detail_updates.keys() {
+        let .Some(details) = updates.pr_detail_updates.get_view(key) else { continue }
+        let _ = world.pr_details.insert(key.clone(), details.to_owned())
+    }
+    for i in 0..updates.pr_cache_clear.len() {
+        let key = updates.pr_cache_clear[i].clone()
+        let _ = world.pr_details.remove(key.clone())
+        let _ = world.pr_files.remove(key.clone())
+        let _ = world.pr_diffs.remove(key)
+    }
+    for path in updates.source_updates.keys() {
+        let .Some(info) = updates.source_updates.get_view(path) else { continue }
+        let _ = world.source_info.insert(path.clone(), info.to_owned())
+    }
+    for project_id in updates.repo_layout_updates.keys() {
+        let .Some(layout) = updates.repo_layout_updates.get_view(project_id) else { continue }
+        for i in 0..world.projects.len() {
+            if world.projects[i].id == project_id {
+                world.projects[i].repo_layout = layout.to_owned()
+                world.projects[i].repo_known = layout != "single"
+                break
+            }
+        }
+    }
+    for thread_id in updates.thread_pr_updates.keys() {
+        let .Some(number) = updates.thread_pr_updates.get_view(thread_id) else { continue }
+        for i in 0..world.threads.len() {
+            if world.threads[i].id == thread_id {
+                world.threads[i].pr_number = number.to_owned()
+                break
+            }
+        }
+    }
+}
+
+/// World snapshot with pending updates already visible, for internal follow-up
+/// decisions inside one scheduler step.
+priv fn gr_world_overlay(world: GitRefreshWorld, move updates: GitRefreshUpdates) -> GitRefreshWorld {
+    let next = world.clone()
+    let patch = GitRefreshOutput { updates }
+    git_refresh_apply(mut next, patch)
+    move next
+}

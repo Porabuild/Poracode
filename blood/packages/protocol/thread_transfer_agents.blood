@@ -1,0 +1,259 @@
+// Agent roster parsing and presentation-scoped readiness/model capability
+// queries used by the portable transfer preview and App validation.
+namespace protocol
+
+priv fn thread_transfer_parse_agent(raw: str) -> ThreadTransferAgent
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let kind = required(root, "kind")?
+    let label = required(root, "label")?
+    let installed = root.field("installed")?.as_bool()?
+    let auth_state = required(root, "authState")?
+    if auth_state != "authenticated" && auth_state != "missing" && auth_state != "unknown" {
+        fail .Invalid
+    }
+    let caps = root.field("capabilities")?
+    if !(caps.kind()? is .Object) { fail .Invalid }
+    let capabilities = std.text.from_utf8_slice(caps.raw()?) ?? ""
+    let gui_auth = if root.opt_field("presentationAuthStates")? is .Some(states) {
+        if states.kind()? is .Object {
+            let candidate = states.str_or("gui", "")?
+            if candidate.is_empty() { auth_state.clone() } else { candidate }
+        } else { auth_state.clone() }
+    } else { auth_state.clone() }
+    if gui_auth != "authenticated" && gui_auth != "missing" && gui_auth != "unknown" { fail .Invalid }
+    ThreadTransferAgent {
+        kind: move kind, label: move label, raw: raw.clone(), capabilities: move capabilities,
+        installed, auth_state: move auth_state, gui_auth_state: move gui_auth
+    }
+}
+
+/// Parse one full agent status object.
+pub fn thread_transfer_agent_status(raw: str) -> ThreadTransferAgent fails { std.json.Bad, Rejection } {
+    thread_transfer_parse_agent(raw)?
+}
+
+/// Parse the target's `windows` roster from an agent-statuses response.
+pub fn thread_transfer_roster_agents(data: str) -> Vec<ThreadTransferAgent> fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let list = root.field("windows")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let agents: Vec<ThreadTransferAgent> = []
+    while list.next_elem()? is .Some(item) {
+        if agents.len() >= THREAD_TRANSFER_MAX_AGENTS { fail .Limit }
+        let raw = std.text.from_utf8_slice(item.raw()?) ?? ""
+        agents.push(thread_transfer_parse_agent(raw)?)
+    }
+    move agents
+}
+
+priv fn thread_transfer_caps_gui_object(caps: std.json.Cursor) -> Option<std.json.Cursor>
+    fails { std.json.Bad } {
+    let .Some(by_mode) = caps.opt_field("presentationCapabilities")? else { return .None }
+    if !(by_mode.kind()? is .Object) { return .None }
+    let .Some(gui) = by_mode.opt_field("gui")? else { return .None }
+    if !(gui.kind()? is .Object) { return .None }
+    .Some(gui)
+}
+
+priv fn thread_transfer_parse_gui_models(caps_json: str) -> Vec<str>
+    fails { std.json.Bad, Rejection } {
+    let caps = std.json.Cursor.new(caps_json)
+    if !(caps.kind()? is .Object) { fail .Invalid }
+    let gui = thread_transfer_caps_gui_object(caps)?
+    if gui is .Some(over) { return thread_transfer_priv_model_ids(over)? }
+    thread_transfer_priv_model_ids(caps)?
+}
+
+/// Models offered by the GUI presentation, honoring the per-presentation
+/// override exactly like the shared renderer capability projection.
+pub fn thread_transfer_gui_models_from_capabilities(caps_json: str) -> Vec<str> {
+    let parsed: Option<Vec<str>> = try thread_transfer_parse_gui_models(caps_json)
+    parsed ?? []
+}
+
+priv fn thread_transfer_priv_model_ids(container: std.json.Cursor) -> Vec<str>
+    fails { std.json.Bad, Rejection } {
+    let ids: Vec<str> = []
+    let .Some(list) = container.opt_field("models")? else { return move ids }
+    if list.kind()? is .Null { return move ids }
+    if !(list.kind()? is .Array) { fail .Invalid }
+    while list.next_elem()? is .Some(item) {
+        if item.kind()? is .Str {
+            let id = item.as_str()?
+            if !id.is_empty() { ids.push(move id) }
+        } else if item.kind()? is .Object {
+            let id = item.str_or("id", "")?
+            if !id.is_empty() { ids.push(move id) }
+        }
+        if ids.len() > 8192 { fail .Limit }
+    }
+    move ids
+}
+
+priv fn thread_transfer_parse_agent_gui(caps_json: str) -> bool
+    fails { std.json.Bad, Rejection } {
+    let caps = std.json.Cursor.new(caps_json)
+    if !(caps.kind()? is .Object) { fail .Invalid }
+    let modes: Vec<str> = []
+    let modes_opt = caps.opt_field("presentationModes")?
+    if modes_opt is .Some(_) {
+        let .Some(list) = caps.opt_field("presentationModes")? else { fail .Invalid }
+        if !(list.kind()? is .Array) { fail .Invalid }
+        while list.next_elem()? is .Some(item) {
+            if item.kind()? is .Str { modes.push(item.as_str()?) }
+        }
+    }
+    if modes.is_empty() {
+        let primary = caps.str_or("presentationMode", "terminal")?
+        return primary == "gui"
+    }
+    modes.contains("gui")
+}
+
+/// Supports GUI presentation when the declared modes contain it.
+pub fn thread_transfer_agent_supports_gui(capabilities_json: str) -> bool {
+    let parsed: Option<bool> = try thread_transfer_parse_agent_gui(capabilities_json)
+    parsed ?? false
+}
+
+/// Resolve the preferred model against a catalog, falling back to the first
+/// declared model. An empty catalog yields "".
+pub fn thread_transfer_resolve_model(models: Vec<str>, preferred: str) -> str {
+    if !preferred.is_empty() && models.contains(preferred) { return preferred.clone() }
+    if models.is_empty() { return "" }
+    models[0].clone()
+}
+
+/// Whether one status is a ready chat agent on the target.
+pub fn thread_transfer_agent_ready(agent: ThreadTransferAgent, source_kind: str, source_model: str) -> bool {
+    if !agent.installed || agent.gui_auth_state == "missing" { return false }
+    if !thread_transfer_agent_supports_gui(agent.capabilities) { return false }
+    let models = thread_transfer_gui_models_from_capabilities(agent.capabilities)
+    let preferred = if agent.kind == source_kind { source_model.clone() } else { "" }
+    !thread_transfer_resolve_model(models, preferred).is_empty()
+}
+
+/// Filter to ready chat agents, keeping the source agent first and preserving
+/// the host's declared order for the rest.
+pub fn thread_transfer_ready_agents(
+    roster: Vec<ThreadTransferAgent>,
+    source_kind: str,
+    source_model: str,
+) -> Vec<ThreadTransferAgent> {
+    let first: Vec<ThreadTransferAgent> = []
+    let rest: Vec<ThreadTransferAgent> = []
+    for i in 0..roster.len() {
+        let agent = roster[i].clone()
+        if !thread_transfer_agent_ready(agent, source_kind, source_model) { continue }
+        if agent.kind == source_kind { first.push(agent) } else { rest.push(agent) }
+    }
+    for agent in rest { first.push(agent.clone()) }
+    move first
+}
+
+/// A missing roster never blocks a move; a present roster must include the
+/// source agent among the ready chat agents.
+pub fn thread_transfer_source_agent_ready(
+    ready: Vec<ThreadTransferAgent>, roster_present: bool, source_kind: str,
+) -> bool {
+    if !roster_present { return true }
+    for agent in ready { if agent.kind == source_kind { return true } }
+    false
+}
+
+/// Slim agent projection returned by the portable App action preview.
+pub fn thread_transfer_agent_slim(agent: ThreadTransferAgent) -> ThreadTransferAgentSlim {
+    ThreadTransferAgentSlim {
+        kind: agent.kind.clone(), label: agent.label.clone(), capabilities: agent.capabilities.clone()
+    }
+}
+
+pub fn thread_transfer_agent_slim_list(agents: Vec<ThreadTransferAgent>) -> Vec<ThreadTransferAgentSlim> {
+    let out: Vec<ThreadTransferAgentSlim> = []
+    for agent in agents { out.push(thread_transfer_agent_slim(agent)) }
+    move out
+}
+
+priv fn thread_transfer_priv_gui_effort_list(caps: std.json.Cursor, key: str, model: str)
+    -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let .Some(values) = caps.opt_field(key)? else { return move out }
+    if !(values.kind()? is .Array) { return move out }
+    while values.next_elem()? is .Some(item) {
+        if item.kind()? is .Str { out.push(item.as_str()?) }
+    }
+    move out
+}
+
+priv fn thread_transfer_priv_gui_efforts_map(caps: std.json.Cursor, key: str, model: str)
+    -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let .Some(map) = caps.opt_field(key)? else { return move out }
+    if !(map.kind()? is .Object) { return move out }
+    let .Some(values) = map.opt_field(model)? else { return move out }
+    if !(values.kind()? is .Array) { return move out }
+    while values.next_elem()? is .Some(item) {
+        if item.kind()? is .Str { out.push(item.as_str()?) }
+    }
+    move out
+}
+
+priv fn thread_transfer_parse_gui_efforts(caps_json: str, model: str) -> Vec<str>
+    fails { std.json.Bad, Rejection } {
+    let caps = std.json.Cursor.new(caps_json)
+    let gui = thread_transfer_caps_gui_object(caps)?
+    let surface = if gui is .Some(over) { over } else { caps }
+    if !(surface.kind()? is .Object) { fail .Invalid }
+    let specific = thread_transfer_priv_gui_efforts_map(surface, "modelEfforts", model)?
+    if !specific.is_empty() { return move specific }
+    thread_transfer_priv_gui_effort_list(surface, "efforts", model)?
+}
+
+/// Reasoning values accepted for one GUI model.
+pub fn thread_transfer_gui_model_efforts(caps_json: str, model: str) -> Vec<str> {
+    let parsed: Option<Vec<str>> = try thread_transfer_parse_gui_efforts(caps_json, model)
+    parsed ?? []
+}
+
+priv fn thread_transfer_parse_gui_fast(caps_json: str, model: str) -> ThreadTransferFastCapability
+    fails { std.json.Bad, Rejection } {
+    let caps = std.json.Cursor.new(caps_json)
+    if !(caps.kind()? is .Object) { fail .Invalid }
+    let override = thread_transfer_caps_gui_object(caps)?
+    let fast_models: Vec<str> = []
+    if override is .Some(_) {
+        let .Some(over) = thread_transfer_caps_gui_object(caps)? else { fail .Invalid }
+        let .Some(list) = over.opt_field("fastModels")? else { return ThreadTransferFastCapability {} }
+        if list.kind()? is .Array {
+            while list.next_elem()? is .Some(item) {
+                if item.kind()? is .Str { fast_models.push(item.as_str()?) }
+            }
+        }
+    } else {
+        let .Some(list) = caps.opt_field("fastModels")? else {
+            return ThreadTransferFastCapability {}
+        }
+        if list.kind()? is .Array {
+            while list.next_elem()? is .Some(item) {
+                if item.kind()? is .Str { fast_models.push(item.as_str()?) }
+            }
+        }
+    }
+    let reason = if override is .Some(_) {
+        let .Some(over) = thread_transfer_caps_gui_object(caps)? else { fail .Invalid }
+        over.str_or("fastDisabledReason", caps.str_or("fastDisabledReason", "")?)?
+    } else { caps.str_or("fastDisabledReason", "")? }
+    let supported = fast_models.contains(model)
+    ThreadTransferFastCapability {
+        supported, available: supported && reason.is_empty(), reason: move reason
+    }
+}
+
+/// Fast mode support and availability for one GUI model.
+pub fn thread_transfer_gui_fast(caps_json: str, model: str) -> ThreadTransferFastCapability {
+    let parsed: Option<ThreadTransferFastCapability> = try thread_transfer_parse_gui_fast(caps_json, model)
+    parsed ?? ThreadTransferFastCapability {}
+}

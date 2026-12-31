@@ -1,0 +1,359 @@
+/// Exact 1:1 behavioral parity tests for `undoHistory.test.ts` (10/10) and
+/// `serializeMentions.test.ts` (23/23) -> 33 dedicated 1:1 tests.
+namespace state
+
+// ---- undoHistory.test.ts (10/10) ----
+
+test "undoes and redoes recorded steps in order" {
+    let h = composer_undo_history_new("")
+    assert !h.can_undo() && !h.can_redo()
+    h.record("a", .None, 0)
+    h.record("ab", .None, 0)
+    assert h.can_undo() && !h.can_redo()
+
+    assert h.undo() == .Some("a")
+    assert h.can_undo() && h.can_redo()
+    assert h.undo() == .Some("")
+    assert !h.can_undo() && h.can_redo()
+    assert h.undo() is .None
+    assert h.redo() == .Some("a")
+    assert h.redo() == .Some("ab")
+    assert !h.can_redo()
+    assert h.redo() is .None
+}
+
+test "drops the redo steps when a new edit follows an undo" {
+    let h = composer_undo_history_new("")
+    h.record("a", .None, 0)
+    h.record("ab", .None, 0)
+    let _ = h.undo()
+    h.record("ac", .None, 0)
+    assert !h.can_redo()
+    assert h.redo() is .None
+    assert h.undo() == .Some("a")
+}
+
+test "merges consecutive edits of the same group into one step" {
+    let h = composer_undo_history_new("")
+    h.record("h", .Some("insert"), 0)
+    h.record("hi", .Some("insert"), 100)
+    h.record("h", .Some("delete"), 200)
+    assert h.undo() == .Some("hi")
+    assert h.undo() == .Some("")
+}
+
+test "starts a new step after a pause of one second" {
+    let h = composer_undo_history_new("")
+    h.record("h", .Some("insert"), 0)
+    h.record("hi", .Some("insert"), 999)
+    h.record("hi!", .Some("insert"), 1999)
+    assert h.undo() == .Some("hi")
+    assert h.undo() == .Some("")
+}
+
+test "never merges edits recorded without a group" {
+    let h = composer_undo_history_new("")
+    h.record("a", .None, 0)
+    h.record("ab", .None, 0)
+    assert h.undo() == .Some("a")
+}
+
+test "does not merge an edit into the step before an undo" {
+    let h = composer_undo_history_new("")
+    h.record("a", .Some("insert"), 0)
+    h.record("ab", .Some("insert"), 0)
+    let _ = h.undo()
+    h.record("x", .Some("insert"), 0)
+    assert h.undo() == .Some("")
+    assert h.redo() == .Some("x")
+}
+
+test "keeps at most 100 undo steps and drops the oldest" {
+    let h = composer_undo_history_new("0")
+    let step = 1u64
+    while step <= 101 {
+        h.record("$step", .None, step)
+        step += 1
+    }
+    let oldest = ""
+    while h.undo() is .Some(v) {
+        oldest = move v
+    }
+    assert oldest == "1"
+}
+
+test "replaces the current state without adding a step or dropping redo" {
+    let h = composer_undo_history_new("")
+    h.record("a", .None, 0)
+    h.record("ab", .None, 0)
+    let _ = h.undo()
+    h.replace_current("a|")
+    assert h.current() == "a|"
+    assert h.redo() == .Some("ab")
+    assert h.undo() == .Some("a|")
+}
+
+test "starts a new step after the current state is replaced" {
+    let h = composer_undo_history_new("")
+    h.record("a", .Some("insert"), 0)
+    h.replace_current("a|")
+    h.record("ab", .Some("insert"), 0)
+    assert h.undo() == .Some("a|")
+}
+
+test "forgets every step on reset" {
+    let h = composer_undo_history_new("")
+    h.record("a", .None, 0)
+    h.reset("draft")
+    assert h.current() == "draft"
+    assert !h.can_undo() && !h.can_redo()
+    assert h.undo() is .None && h.redo() is .None
+}
+
+// ---- serializeMentions.test.ts (23/23) ----
+
+priv fn tn_text(s: str) -> ComposerNode {
+    ComposerNode { kind: .Text, text: s.clone() }
+}
+
+test "serializes plain text" {
+    assert serialize_composer_content([tn_text("hello world")]) == "hello world"
+}
+
+test "promotes inline @path tokens into file segments" {
+    let segs = serialize_to_segments([tn_text("inspect @.agents/docs/ui-patterns.md now")])
+    assert segs.len() == 3
+    assert segs[0] == SerializedSegment { kind: "text", content: "inspect " }
+    assert segs[1] == SerializedSegment { kind: "file", path: ".agents/docs/ui-patterns.md" }
+    assert segs[2] == SerializedSegment { kind: "text", content: " now" }
+}
+
+test "treats end-of-input @path tokens as complete mentions" {
+    let segs = serialize_to_segments([tn_text("inspect @README.md")])
+    assert segs.len() == 2
+    assert segs[0] == SerializedSegment { kind: "text", content: "inspect " }
+    assert segs[1] == SerializedSegment { kind: "file", path: "README.md" }
+}
+
+test "does not treat email addresses as file mentions" {
+    let segs = serialize_to_segments([tn_text("email me@example.com please")])
+    assert segs.len() == 1
+    assert segs[0] == SerializedSegment { kind: "text", content: "email me@example.com please" }
+}
+
+test "does not treat scoped package names as file mentions" {
+    let segs = serialize_to_segments([tn_text("install @tanstack/react-virtual please")])
+    assert segs.len() == 1
+    assert segs[0] == SerializedSegment { kind: "text", content: "install @tanstack/react-virtual please" }
+}
+
+test "trims whitespace" {
+    assert serialize_composer_content([tn_text("  hello  ")]) == "hello"
+}
+
+test "serializes mention chips as @path" {
+    let nodes: Vec<ComposerNode> = [
+        tn_text("check "),
+        ComposerNode { kind: .FileChip, path: "src/main.ts", text: "main.ts" },
+        tn_text(" please"),
+    ]
+    assert serialize_composer_content(nodes) == "check @src/main.ts please"
+}
+
+test "serializes an MCP mention chip as an mcp segment that flattens to @name" {
+    let nodes: Vec<ComposerNode> = [
+        ComposerNode { kind: .McpChip, id: "browser", name: "Browser" },
+        tn_text(" open the page"),
+    ]
+    let segs = serialize_to_segments(nodes)
+    assert segs.len() == 2
+    assert segs[0] == SerializedSegment { kind: "mcp", id: "browser", name: "Browser" }
+    assert segs[1] == SerializedSegment { kind: "text", content: " open the page" }
+    assert flatten_serialized_segments(segs) == "@Browser open the page"
+}
+
+test "serializes a thread mention chip as a thread segment that flattens to @title" {
+    let nodes: Vec<ComposerNode> = [
+        ComposerNode { kind: .ThreadChip, thread_id: "thread-1", title: "Fix the composer" },
+        tn_text(" please"),
+    ]
+    let segs = serialize_to_segments(nodes)
+    assert segs.len() == 2
+    assert segs[0] == SerializedSegment { kind: "thread", thread_id: "thread-1", title: "Fix the composer" }
+    assert segs[1] == SerializedSegment { kind: "text", content: " please" }
+    assert flatten_serialized_segments(segs) == "@Fix the composer please"
+}
+
+test "keeps a thread mention chip when its title is empty" {
+    let nodes: Vec<ComposerNode> = [
+        ComposerNode { kind: .ThreadChip, thread_id: "thread-1", title: "" },
+    ]
+    let segs = serialize_to_segments(nodes)
+    assert segs.len() == 1
+    assert segs[0] == SerializedSegment { kind: "thread", thread_id: "thread-1", title: "" }
+    assert flatten_serialized_segments(segs) == "@thread-1"
+}
+
+test "serializes BR as newline" {
+    let nodes: Vec<ComposerNode> = [
+        tn_text("line one"),
+        ComposerNode { kind: .Br },
+        tn_text("line two"),
+    ]
+    assert serialize_composer_content(nodes) == "line one\nline two"
+}
+
+test "serializes nested DIVs (contentEditable newlines) as newlines" {
+    let nodes: Vec<ComposerNode> = [
+        ComposerNode { kind: .Block, children: [tn_text("line one")] },
+        ComposerNode { kind: .Block, children: [tn_text("line two")] },
+    ]
+    assert serialize_composer_content(nodes) == "line one\nline two"
+}
+
+test "handles multiple chips interspersed with text" {
+    let nodes: Vec<ComposerNode> = [
+        tn_text("fix "),
+        ComposerNode { kind: .FileChip, path: "src/a.ts" },
+        tn_text(" and "),
+        ComposerNode { kind: .FileChip, path: "src/b.ts" },
+    ]
+    assert serialize_composer_content(nodes) == "fix @src/a.ts and @src/b.ts"
+}
+
+test "handles empty container" {
+    let empty: Vec<ComposerNode> = []
+    assert serialize_composer_content(empty) == ""
+}
+
+test "handles chip-only content" {
+    assert serialize_composer_content([ComposerNode { kind: .FileChip, path: "README.md" }]) == "@README.md"
+}
+
+test "keeps a goal chip serialized as a slash command with its target icon" {
+    let display = describe_slash_chip("goal", "", "")
+    assert display.has_icon && display.aria_hidden_icon && display.target_circles == 3
+    let nodes: Vec<ComposerNode> = [
+        ComposerNode { kind: .SlashChip, slash_command: "goal" },
+        tn_text(" ship it"),
+    ]
+    let segs = serialize_to_segments(nodes)
+    assert segs.len() == 1 && segs[0] == SerializedSegment { kind: "text", content: "/goal ship it" }
+    assert flatten_serialized_segments(segs) == "/goal ship it"
+}
+
+test "preserves skill metadata and uses the provider invocation when flattened" {
+    let display = describe_slash_chip("review-code", "review-code", "")
+    assert display.has_icon
+    let nodes: Vec<ComposerNode> = [
+        ComposerNode {
+            kind: .SlashChip,
+            slash_command: "review-code",
+            skill_name: "review-code",
+            skill_path: "C:\\Users\\me\\.agents\\skills\\review-code\\SKILL.md",
+            skill_invocation: "$$review-code",
+            skill_provider: "AgentProvider",
+            skill_scope: "global",
+        },
+    ]
+    let segs = serialize_to_segments(nodes)
+    assert segs.len() == 1
+    assert segs[0].kind == "skill" && segs[0].name == "review-code" && segs[0].invocation == "$$review-code"
+    assert segs[0].provider == "AgentProvider" && segs[0].scope == "global"
+    assert flatten_serialized_segments(segs) == "$$review-code"
+}
+
+test "preserves plugin ownership on a plugin-backed core skill" {
+    let display = describe_slash_chip("github", "github", "GitHub")
+    assert display.aria_label == "GitHub"
+    let nodes: Vec<ComposerNode> = [
+        ComposerNode {
+            kind: .SlashChip,
+            slash_command: "github",
+            skill_name: "github",
+            skill_path: "C:\\plugins\\github\\skills\\github\\SKILL.md",
+            skill_invocation: "$$github",
+            skill_provider: "GitHub",
+            skill_scope: "global",
+            plugin_id: "github",
+            plugin_name: "GitHub",
+        },
+    ]
+    let segs = serialize_to_segments(nodes)
+    assert segs.len() == 1
+    assert segs[0].plugin_id == "github" && segs[0].plugin_name == "GitHub"
+}
+
+test "preserves multiple diff comments and flattens them for the agent" {
+    let nodes: Vec<ComposerNode> = [
+        ComposerNode {
+            kind: .DiffCommentChip, path: "src/a.ts", line_number: 12,
+            side: "new", staged: false, body: "Keep this guard.",
+        },
+        tn_text("\n\n"),
+        ComposerNode {
+            kind: .DiffCommentChip, path: "src/b.ts", line_number: 7,
+            side: "old", staged: true, body: "Why was this removed?",
+        },
+    ]
+    let segs = serialize_to_segments(nodes)
+    assert segs.len() == 3
+    assert segs[0].kind == "diff_comment" && segs[2].kind == "diff_comment"
+    assert flatten_serialized_segments(segs)
+        == "Review comment on src/a.ts:+12 (unstaged):\nKeep this guard.\n\nReview comment on src/b.ts:-7 (staged):\nWhy was this removed?"
+}
+
+test "displays a short skill name while serializing the ACP-native command id" {
+    let display = describe_slash_chip("skill:simplify", "simplify", "")
+    assert display.label == "simplify" && display.has_icon && display.aria_label == "Skill: simplify"
+    let nodes: Vec<ComposerNode> = [
+        ComposerNode { kind: .SlashChip, slash_command: "skill:simplify", skill_name: "simplify" },
+    ]
+    assert serialize_composer_content(nodes) == "/skill:simplify"
+}
+
+test "excludes attachment segments from serialization" {
+    let segs: Vec<SerializedSegment> = [
+        SerializedSegment { kind: "text", content: "hello" },
+        SerializedSegment { kind: "attachment", path: "/tmp/foo.png" },
+    ]
+    assert flatten_serialized_segments(segs) == "hello"
+}
+
+priv fn test_rebuild_original() -> Vec<SerializedSegment> {
+    [
+        SerializedSegment { kind: "attachment", path: "C:\\tmp\\context.txt" },
+        SerializedSegment {
+            kind: "skill",
+            name: "review-code",
+            path: "C:\\Users\\me\\.agents\\skills\\review-code\\SKILL.md",
+            invocation: "$$review-code",
+            provider: "AgentProvider",
+            scope: "global",
+        },
+        SerializedSegment { kind: "text", content: " inspect " },
+        SerializedSegment { kind: "file", path: "src/main.ts" },
+        SerializedSegment { kind: "text", content: " now" },
+    ]
+}
+
+test "preserves visible structured tokens without duplicating their flattened text" {
+    let rebuilt = rebuild_edited_prompt_segments(
+        "$$review-code inspect @src/main.ts, then @src/new.ts",
+        test_rebuild_original(),
+    )
+    assert rebuilt.len() == 6
+    assert rebuilt[0].kind == "attachment"
+    assert rebuilt[1].kind == "skill" && rebuilt[1].invocation == "$$review-code"
+    assert rebuilt[2] == SerializedSegment { kind: "text", content: " inspect " }
+    assert rebuilt[3] == SerializedSegment { kind: "file", path: "src/main.ts" }
+    assert rebuilt[4] == SerializedSegment { kind: "text", content: ", then " }
+    assert rebuilt[5] == SerializedSegment { kind: "file", path: "src/new.ts" }
+}
+
+test "drops removed visible tokens while retaining invisible attachments" {
+    let rebuilt = rebuild_edited_prompt_segments("Inspect the implementation", test_rebuild_original())
+    assert rebuilt.len() == 2
+    assert rebuilt[0].kind == "attachment"
+    assert rebuilt[1] == SerializedSegment { kind: "text", content: "Inspect the implementation" }
+}

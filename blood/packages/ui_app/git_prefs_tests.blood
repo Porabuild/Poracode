@@ -1,0 +1,401 @@
+namespace ui_app
+
+priv fn git_test_model(surface: Surface, remote: bool, host_label: str) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.remote_session = remote
+    if !host_label.is_empty() {m.connection.label=host_label.clone()}
+    m.open_options("git", true)
+    move m
+}
+
+priv fn git_test_wire(automation: str, merge: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?
+    let changed = raw.replace("\"prAutomationDefault\": \"off\"", "\"prAutomationDefault\": \"$automation\"")
+    let merged = changed.replace("\"prMergeMethod\": \"squash\"", "\"prMergeMethod\": \"$merge\"")
+    protocol.field_json(std.json.Cursor.new(merged), "settingsResponse")?
+}
+
+priv fn git_merged_patch(raw: str, change: str) -> str fails { std.json.Bad } {
+    let edit = std.json.Cursor.new(change)
+    let key = edit.field("key")?.as_str()?
+    let patch = edit.field("patch")?
+    let value = protocol.field_json(patch, key)?
+    let source = std.json.Cursor.new(raw)
+    if source.get_field(key)? is .Some(child) {
+        let old = std.text.from_utf8_slice(child.raw()?)??"null"
+        let needle = "\"$key\":$old"
+        return raw.replace(needle, "\"$key\":$value")
+    }
+    let body = raw.trim()
+    if body == "{}" { return "{\"$key\":$value}" }
+    let end = body.len() - 1
+    "${body[0..end]},\"$key\":$value}"
+}
+
+priv fn git_finish_device(mut h: poraui.scene.Harness<Model, Msg>, raw: str) -> str fails { std.json.Bad } {
+    assert h.model.prefs.pending && h.model.prefs.ticket == 0
+    let revision = h.model.prefs.revision
+    let change = h.model.prefs.take()
+    let next = git_merged_patch(raw, change)?
+    h.model.device_result(revision, true, next)
+    h.redraw()
+    move next
+}
+
+test "Git settings show device and host scopes with every localized control in local sessions" {
+    let model = provide { std.sys.Host } { git_test_model(.Desktop, false, "Local")? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let base = "surface/settings/detail/page/git"
+    assert h.speak("$base/header/title").contains("Git")
+    assert h.speak("$base/sections/device/head/title-row/title").contains("THIS DEVICE")
+    assert h.speak("$base/sections/device/head/description").contains("Applies only to this device.")
+    assert h.speak("$base/sections/host/body/head/title-row/title").contains("HOST")
+    assert h.speak("$base/sections/host/body/head/title-row/badge/label").contains("Local")
+    assert h.speak("$base/sections/host/body/head/description").contains("Shared across sessions on this host.")
+    assert h.speak("$base/sections/device/group/review-mode/text/title").contains("Git review mode")
+    assert h.speak("$base/sections/device/group/review-mode/text/description").contains("Open git review as a right-side panel or a full page.")
+    assert h.speak("$base/sections/device/group/create-pr/text/title").contains("Default Create PR action")
+    assert h.speak("$base/sections/device/group/create-pr/text/description").contains("Open the PR dialog or auto-generate and create in one click.")
+    assert h.speak("$base/sections/host/body/group/automation/text/title").contains("Default PR automation")
+    assert h.speak("$base/sections/host/body/group/automation/text/description").contains("Default automation for new pull requests.")
+    assert h.speak("$base/sections/host/body/group/merge-method/text/title").contains("Merge method")
+    assert h.speak("$base/sections/host/body/group/merge-method/text/description").contains("Method used for manual and automatic PR merges.")
+    let review = "$base/sections/device/group/review-mode/control/action"
+    let create = "$base/sections/device/group/create-pr/control/action"
+    let slider = "$base/sections/host/body/group/automation/control/slider/slider/action"
+    let merge = "$base/sections/host/body/group/merge-method/control/action"
+    assert h.speak(review).contains("Git review mode") && h.speak(review).contains("Panel") && h.find(review).is_some()
+    assert h.speak(create).contains("Create PR action") && h.speak(create).contains("Auto-generate") && h.find(create).is_some()
+    assert h.find(slider).is_some() && h.speak(slider).contains("Default PR automation")
+    assert h.speak("$base/sections/host/body/group/automation/control/labels/off").contains("Off")
+    assert h.speak("$base/sections/host/body/group/automation/control/labels/fix").contains("Auto Fix")
+    assert h.speak("$base/sections/host/body/group/automation/control/labels/merge").contains("Auto Merge")
+    assert h.speak(merge).contains("Merge method") && h.speak(merge).contains("Merge PR: Squash") && h.find(merge).is_some()
+    assert !h.model.prefs.pending && !h.model.prefs.failed
+}
+
+test "Git review mode stays on wide remote sessions and desktop widths while compact browser layouts hide it" {
+    let wide = provide { std.sys.Host } { git_test_model(.Desktop, true, "")? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move wide, 1280.0, 800.0, true)
+    h.redraw()
+    let base = "surface/settings/detail/page/git"
+    assert h.find("$base/sections/device/group/review-mode").is_some()
+    assert h.find("$base/sections/device/group/create-pr").is_some()
+    assert h.find("$base/sections/host/body/group/automation").is_some()
+    assert h.find("$base/sections/host/body/group/merge-method").is_some()
+
+    let compact = provide { std.sys.Host } { git_test_model(.Browser, true, "")? }
+    let c = poraui.scene.Harness.open<Model, Msg>(move compact, 390.0, 844.0, true)
+    c.redraw()
+    assert c.find("$base/header/title").is_none()
+    assert c.find("$base/sections/device/group/review-mode").is_none()
+    assert c.find("$base/sections/device/group/create-pr").is_some()
+    assert c.speak("$base/sections/device/group/create-pr/text/title").contains("Default Create PR action")
+    assert c.find("surface/settings/detail/header/back/nav/action").is_some()
+    assert c.model.directory.active == "git"
+    c.input(.Resize { width: 768.0, height: 844.0 })
+    c.redraw()
+    assert c.find("$base/sections/device/group/review-mode").is_some()
+    assert c.find("$base/header/title").is_some()
+    c.input(.Resize { width: 767.0, height: 844.0 })
+    c.redraw()
+    assert c.find("$base/sections/device/group/review-mode").is_none()
+    assert c.find("$base/sections/device/group/create-pr").is_some()
+
+    let narrow = provide { std.sys.Host } { git_test_model(.Desktop, false, "")? }
+    let d = poraui.scene.Harness.open<Model, Msg>(move narrow, 390.0, 844.0, true)
+    d.redraw()
+    assert d.find("$base/sections/device/group/review-mode").is_some()
+    assert d.find("$base/sections/device/group/create-pr").is_some()
+    for path in ["$base/header/title", "$base/sections/device/group/review-mode/control/action",
+        "$base/sections/device/group/create-pr/control/action", "$base/sections/host/body/group/automation/control/slider/slider/action",
+        "$base/sections/host/body/group/merge-method/control/action"] {
+        let .Some(box) = d.find(path) else { assert false; return }
+        assert box.x >= 0.0 && box.x + box.w <= 390.0
+    }
+}
+
+test "Git device controls remain editable when the selected remote host is unavailable" {
+    let model = provide { std.sys.Host } { git_test_model(.Desktop, true, "Mac Studio")? }
+    model.connection.settings = ""
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let base = "surface/settings/detail/page/git"
+    assert h.find("$base/sections/device/group/review-mode").is_some()
+    assert h.find("$base/sections/device/group/create-pr").is_some()
+    assert h.speak("$base/sections/device/group/review-mode/text/title").contains("Git review mode")
+    assert h.speak("$base/sections/device/group/create-pr/text/title").contains("Default Create PR action")
+    assert h.speak("$base/sections/host/body/head/title-row/badge/label").contains("Mac Studio")
+    assert h.speak("$base/sections/host/body/unavailable").contains("Settings unavailable")
+    assert h.find("$base/sections/host/body/group/automation").is_none()
+    assert h.find("$base/sections/host/body/group/merge-method").is_none()
+    assert (h.flags("$base/sections/device/group/create-pr/control/action")??0u8) & ui.DISABLED == 0
+    assert (h.flags("$base/sections/device/group/review-mode/control/action")??0u8) & ui.DISABLED == 0
+    let empty = "{}"
+    assert h.click("$base/sections/device/group/create-pr/control/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.speak("surface/settings-pick/place/panel/title/text").contains("Create PR action")
+    assert h.speak("surface/settings-pick/place/panel/choices/#0/pick/action").contains("Open dialog")
+    assert h.speak("surface/settings-pick/place/panel/choices/#1/pick/action").contains("Auto-generate")
+    assert h.click("surface/settings-pick/place/panel/choices/#0/pick/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "prCreateMode" && h.model.prefs.value == "\"dialog\""
+    assert h.model.connection.take().is_none()
+    let saved = git_finish_device(mut h, empty)?
+    assert !h.model.prefs.pending && !h.model.prefs.failed
+    assert h.speak("$base/sections/device/group/create-pr/control/action").contains("Open dialog")
+    assert h.speak("$base/sections/host/body/unavailable").contains("Settings unavailable")
+    let _ = saved
+}
+
+test "Git preference callbacks wait for device and host receipts, revert failures and allow retry" {
+    let model = provide { std.sys.Host } { git_test_model(.Desktop, false, "")? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let base = "surface/settings/detail/page/git"
+    let review = "$base/sections/device/group/review-mode/control/action"
+    let create = "$base/sections/device/group/create-pr/control/action"
+    let slider = "$base/sections/host/body/group/automation/control/slider/slider/action"
+    let merge = "$base/sections/host/body/group/merge-method/control/action"
+    let raw = "{}"
+    assert h.click(review)
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.speak("surface/settings-pick/place/panel/title/text").contains("Git review mode")
+    assert h.click("surface/settings-pick/place/panel/choices/#1/pick/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "gitReviewMode" && h.model.prefs.value == "\"page\""
+    assert h.speak(review).contains("Panel")
+    let stale_revision = h.model.prefs.revision - 1
+    let change = h.model.prefs.take()
+    let next = git_merged_patch(raw, change)?
+    h.model.device_result(stale_revision, true, next)
+    assert h.model.prefs.pending
+    h.model.device_result(h.model.prefs.revision, true, next)
+    raw = move next
+    h.redraw()
+    assert !h.model.prefs.pending && !h.model.prefs.failed
+    assert h.speak(review).contains("Page")
+
+    assert h.click(create)
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.click("surface/settings-pick/place/panel/choices/#0/pick/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "prCreateMode"
+    raw = git_finish_device(mut h, raw)?
+    assert h.speak(create).contains("Open dialog")
+
+    h.input(.Focus(poraui.scene.id(slider)))
+    h.key(.End)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "prAutomationDefault" && h.model.prefs.value == "\"merge\""
+    assert h.model.git_prefs_ui.automation_draft == .Some(2.0)
+    assert state.git_prefs_project(h.model.prefs.local, h.model.connection.settings, false).pr_automation_default == "off"
+    let .Some(write) = h.model.connection.take() else { assert false; return }
+    assert write.operation == "settings-write" && write.method == "POST" && write.path == "/api/settings"
+    assert (std.json.Cursor.new(write.body).str_or("prAutomationDefault", "")??"") == "merge"
+    assert h.model.connection.accept(write, 200, provide { std.sys.Host } { git_test_wire("merge", "squash")? }, "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.prefs.pending && !h.model.prefs.failed && h.model.git_prefs_ui.automation_draft.is_none()
+    assert state.git_prefs_project(h.model.prefs.local, h.model.connection.settings, false).pr_automation_default == "merge"
+
+    h.input(.Focus(poraui.scene.id(slider)))
+    h.key(.Left)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.value == "\"fix\""
+    let .Some(refused) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(refused, 403, "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Permission denied\"}}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.prefs.pending && h.model.prefs.failed && h.model.git_prefs_ui.automation_draft.is_none()
+    assert state.git_prefs_project(h.model.prefs.local, h.model.connection.settings, false).pr_automation_default == "merge"
+    assert h.find("surface/settings/detail/page/problem").is_some()
+    h.input(.Focus(poraui.scene.id(slider)))
+    h.key(.Left)
+    h.redraw()
+    assert h.model.prefs.pending && !h.model.prefs.failed && h.model.prefs.value == "\"fix\""
+    let .Some(retry) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(retry, 200, provide { std.sys.Host } { git_test_wire("fix", "squash")? }, "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.prefs.pending && !h.model.prefs.failed
+    assert state.git_prefs_project(h.model.prefs.local, h.model.connection.settings, false).pr_automation_default == "fix"
+
+    assert h.click(merge)
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.speak("surface/settings-pick/place/panel/title/text").contains("Merge method")
+    assert h.click("surface/settings-pick/place/panel/choices/#2/pick/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "prMergeMethod" && h.model.prefs.value == "\"rebase\""
+    assert h.speak(merge).contains("Merge PR: Squash")
+    let .Some(merge_write) = h.model.connection.take() else { assert false; return }
+    assert (std.json.Cursor.new(merge_write.body).str_or("prMergeMethod", "")??"") == "rebase"
+    assert h.model.connection.accept(merge_write, 200, provide { std.sys.Host } { git_test_wire("fix", "rebase")? }, "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.prefs.pending && !h.model.prefs.failed
+    assert h.speak(merge).contains("Merge PR: Rebase")
+    let _ = raw
+}
+
+test "Git host writes disable without permission while device edits stay editable and stale host drafts clear" {
+    let model = provide { std.sys.Host } { git_test_model(.Desktop, false, "")? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let base = "surface/settings/detail/page/git"
+    let slider = "$base/sections/host/body/group/automation/control/slider/slider/action"
+    let merge = "$base/sections/host/body/group/merge-method/control/action"
+    let review = "$base/sections/device/group/review-mode/control/action"
+    h.input(.Focus(poraui.scene.id(slider)))
+    h.key(.End)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.git_prefs_ui.automation_draft == .Some(2.0)
+    let .Some(abandoned) = h.model.connection.take() else { assert false; return }
+    let old_epoch = h.model.connection.epoch
+    h.model.connection.disconnect()
+    assert h.model.connection.epoch > old_epoch
+    h.model.connection.host_id = "desktop-fixture-001"
+    h.model.connection.phase = .Live
+    h.model.connection.scopes = protocol.scope_bit("session:read")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.prefs.pending && h.model.prefs.failed && h.model.git_prefs_ui.automation_draft.is_none()
+    assert h.model.prefs.take().is_empty()
+    assert !h.model.connection.accept(abandoned, 200, "{\"settings\":{}}", "")
+    assert state.git_prefs_project(h.model.prefs.local, h.model.connection.settings, false).pr_automation_default == "off"
+    assert (h.flags(merge)??0u8) & ui.DISABLED != 0
+    assert (h.flags(slider)??0u8) & ui.DISABLED != 0
+    assert (h.flags(review)??0u8) & ui.DISABLED == 0
+    assert h.click(merge)
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.model.form.pick.is_none()
+    let raw = "{}"
+    assert h.click(review)
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.click("surface/settings-pick/place/panel/choices/#1/pick/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "gitReviewMode"
+    let next = git_finish_device(mut h, raw)?
+    assert h.speak(review).contains("Page")
+    let _ = next
+}
+
+test "Git settings preserve group geometry and responsive stacking without clipping at phone and desktop widths" {
+    let wide = provide { std.sys.Host } { git_test_model(.Desktop, false, "Local")? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move wide, 1280.0, 800.0, true)
+    h.redraw()
+    let base = "surface/settings/detail/page/git"
+    let .Some(group) = h.find("$base/sections/device/group") else { assert false; return }
+    assert std.f32.abs(group.x - 374.0) < 0.5 && std.f32.abs(group.x + group.w - 1256.0) < 0.5
+    let .Some(review_title) = h.find("$base/sections/device/group/review-mode/text/title") else { assert false; return }
+    let .Some(review_control) = h.find("$base/sections/device/group/review-mode/control/action") else { assert false; return }
+    assert review_control.x > review_title.x && review_control.x + review_control.w <= group.x + group.w
+    assert review_control.w == 180.0 && review_control.h == 36.0
+    let .Some(slider) = h.find("$base/sections/host/body/group/automation/control/slider/slider/action") else { assert false; return }
+    assert slider.w == 184.0 && slider.h == 24.0
+    let .Some(host_group) = h.find("$base/sections/host/body/group") else { assert false; return }
+    assert std.f32.abs(host_group.x - group.x) < 0.5 && std.f32.abs(host_group.w - group.w) < 0.5
+    let .Some(device_section) = h.find("$base/sections/device") else { assert false; return }
+    let .Some(host_divider) = h.find("$base/sections/host/divider") else { assert false; return }
+    assert host_divider.y >= device_section.y + device_section.h + 20.0
+
+    let phone = provide { std.sys.Host } { git_test_model(.Browser, true, "")? }
+    let p = poraui.scene.Harness.open<Model, Msg>(move phone, 390.0, 844.0, true)
+    p.redraw()
+    let .Some(pg) = p.find("$base/sections/device/group") else { assert false; return }
+    assert pg.x >= 0.0 && pg.x + pg.w <= 390.0
+    let .Some(ptitle) = p.find("$base/sections/device/group/create-pr/text/title") else { assert false; return }
+    let .Some(pcontrol) = p.find("$base/sections/device/group/create-pr/control/action") else { assert false; return }
+    assert pcontrol.y >= ptitle.y + ptitle.h && pcontrol.x == ptitle.x
+    assert pcontrol.w == 180.0 && pcontrol.h == 44.0 && pcontrol.x + pcontrol.w <= 390.0
+    let .Some(pautomation) = p.find("$base/sections/host/body/group/automation/text/title") else { assert false; return }
+    let .Some(pslider) = p.find("$base/sections/host/body/group/automation/control/slider/slider/action") else { assert false; return }
+    assert pslider.y >= pautomation.y + pautomation.h && pslider.w == 184.0
+    assert pslider.x >= 0.0 && pslider.x + pslider.w <= 390.0
+    let .Some(pmerge) = p.find("$base/sections/host/body/group/merge-method/control/action") else { assert false; return }
+    assert pmerge.w == 180.0 && pmerge.h == 44.0 && pmerge.x >= 0.0 && pmerge.x + pmerge.w <= 390.0
+    let .Some(plabels) = p.find("$base/sections/host/body/group/automation/control/labels") else { assert false; return }
+    assert plabels.y >= pslider.y + pslider.h
+}
+
+test "the saved review command chooses the full page or toggles the existing review panel" {
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    assert model.prefs.accept_local(r#"{"gitReviewMode":"page"}"#)
+    model.repository_action(.OpenReview)
+    assert model.git.visible && model.git.maximized && !model.git.files
+    assert panel_width(model,1440.0,350.0)==1090.0
+    model.repository_action(.OpenReview)
+    assert model.git.visible && model.git.maximized
+    model.repository_action(.Toggle)
+    assert !model.git.visible
+    assert model.prefs.accept_local(r#"{"gitReviewMode":"panel"}"#)
+    model.repository_action(.OpenReview)
+    assert model.git.visible && !model.git.maximized && !model.git.files
+    assert panel_width(model,1440.0,350.0)==480.0
+    model.repository_action(.OpenReview)
+    assert !model.git.visible
+}
+
+test "Git review follows the registered Mac and PC chords, active project and saved device mode" {
+    for os in ["darwin", "linux", "win32"] {
+        let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+        model.keys = ShortcutMap.defaults(os)
+        assert model.project_index().is_some()
+        assert model.prefs.accept_local(r#"{"gitReviewMode":"panel"}"#)
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+        let primary=if os=="darwin" {"meta+shift+g"} else {"ctrl+shift+g"}
+        let other=if os=="darwin" {"ctrl+shift+g"} else {"meta+shift+g"}
+        assert h.model.key_action(primary,ui.Id.none(),false) is .Some(.Git(.OpenReview))
+        assert h.model.key_action(other,ui.Id.none(),false).is_none()
+        // The same WindowHost bits represent Cmd on macOS and Ctrl on
+        // PC. The logical binding assertions above stay OS-specific.
+        let mods=ui.engine.mac_mods(1u32|2u32)
+        h.redraw()
+        assert !h.model.git.visible
+        h.input(.Key { key: .Char(103), mods: ui.engine.mac_mods(8u32|2u32) })
+        h.redraw()
+        assert !h.model.git.visible
+        h.input(.Key { key: .Char(103), mods })
+        h.redraw()
+        assert h.model.git.visible && !h.model.git.maximized && !h.model.git.files
+        h.input(.Key { key: .Char(103), mods })
+        h.redraw()
+        assert !h.model.git.visible
+        assert h.model.prefs.accept_local(r#"{"gitReviewMode":"page"}"#)
+        h.input(.Key { key: .Char(103), mods })
+        h.redraw()
+        assert h.model.git.visible && h.model.git.maximized
+        h.model.repository_action(.Hide)
+        h.model.selected_project = ""
+        h.redraw()
+        h.input(.Key { key: .Char(103), mods })
+        h.redraw()
+        assert !h.model.git.visible
+    }
+}

@@ -1,0 +1,129 @@
+namespace ui_app
+
+priv fn type_prompt(mut m:Model,text:str) {
+    let end=m.composer.current.doc.value().len()
+    let _=m.composer.current.doc.apply(ui.FieldChange {operation:.Paste,text:text.clone(),basis:.Some(m.composer.current.doc.revision())
+        selection:ui.doc.Selection {anchor:0,caret:end}})
+    m.watch_drafts()
+}
+
+/// The document a client reads when it starts again after this one.
+priv fn stored_after(mut m:Model) -> str {
+    m.tick_reads(m.connection.clock()+state.DRAFT_SAVE_DELAY_MS)
+    if m.unsent.store.wanted {m.save_drafts()}
+    m.unsent.store.document()
+}
+
+priv fn started(raw:str,surface:Surface) -> poraui.scene.Harness<Model,Msg> needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let h=pqt_harness(surface,1440.0,900.0)?
+    h.model.unsent.store.load("test",raw)
+    h.model.composer=Composer {host:h.model.connection.host_id.clone()}
+    h.model.composer.switch("thread:${h.model.connection.timeline.thread}")
+    h.model.reconcile()
+    h.redraw()
+    move h
+}
+
+test "a prompt typed before a reload is back in its composer" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let h=provide {std.sys.Host} {started("[]",surface)?}
+        type_prompt(mut h.model,"do not lose this")
+        assert h.model.deadline()!=0
+        let raw=stored_after(mut h.model)
+        assert raw.contains("do not lose this")
+        assert !h.model.unsent.store.wanted
+        let next=provide {std.sys.Host} {started(raw,surface)?}
+        assert next.model.composer.current.doc.value()=="do not lose this"
+        // Showing it again is not an edit.
+        next.model.watch_drafts()
+        assert next.model.unsent.store.deadline()==0
+    }
+}
+
+test "references, notes and host files survive a reload" {
+    let h=provide {std.sys.Host} {started("[]",.Desktop)?}
+    let link=protocol.PromptSegment {kind:"mcp",id:"docs",name:"docs"}
+    h.model.palette.remember_in(h.model.composer.current.key,link)
+    let _=h.model.composer.current.files.append_note(protocol.PromptSegment {kind:"diff_comment",path:"a.ts",line_number:2,side:"new",body:"rename"})
+    h.model.composer.current.files.kept.push(protocol.AttachedFile {path:"/tmp/a.png",mime:"image/png"})
+    type_prompt(mut h.model,"ask @docs about it")
+    let next=provide {std.sys.Host} {started(stored_after(mut h.model),.Desktop)?}
+    let key=next.model.composer.current.key.clone()
+    assert next.model.composer.current.doc.value()=="ask @docs about it"
+    assert next.model.palette.typed_links(key,"ask @docs about it").len()==1
+    assert next.model.composer.current.files.notes.len()==1 && next.model.composer.current.files.kept.len()==1
+}
+
+test "clearing a prompt removes its saved copy" {
+    let h=provide {std.sys.Host} {started("[]",.Desktop)?}
+    type_prompt(mut h.model,"temporary")
+    assert stored_after(mut h.model)!="[]"
+    type_prompt(mut h.model,"")
+    assert stored_after(mut h.model)=="[]"
+}
+
+test "a prompt left in another composer is saved under its own thread" {
+    let h=provide {std.sys.Host} {started("[]",.Desktop)?}
+    let first=h.model.composer.current.key.clone()
+    type_prompt(mut h.model,"first thread")
+    h.model.composer.switch("draft:p9")
+    h.model.watch_drafts()
+    type_prompt(mut h.model,"new thread")
+    let raw=stored_after(mut h.model)
+    let store=state.DraftStore.new()
+    store.load("check",raw)
+    let .Some(a)=store.find("thread",first["thread:".len()..].clone()) else {assert false;return}
+    let .Some(b)=store.find("project","p9") else {assert false;return}
+    assert protocol.unsent_draft_open(a).prompt.text=="first thread" && protocol.unsent_draft_open(b).prompt.text=="new thread"
+}
+
+test "a delivered prompt is forgotten, and one the host refused is kept" {
+    for refused in [false,true] {
+        let h=provide {std.sys.Host} {started("[]",.Desktop)?}
+        type_prompt(mut h.model,"send me")
+        assert stored_after(mut h.model).contains("send me")
+        let current=h.model.composer.current
+        h.model.composer.pending=.Some(Submission {owner:current.key.clone(),thread:h.model.connection.timeline.thread.clone()
+            revision:current.doc.revision(),file_revision:current.files.revision,start:false,title:""})
+        h.model.connection.sending=false
+        h.model.connection.send_failed=refused
+        h.model.reconcile()
+        assert h.model.composer.pending.is_none()
+        assert stored_after(mut h.model).contains("send me")==refused
+    }
+}
+
+test "another host starts with its own composers and the first host's drafts stay saved" {
+    let h=provide {std.sys.Host} {started("[]",.Desktop)?}
+    type_prompt(mut h.model,"for the first host")
+    h.model.connection.host_id="other-host"
+    h.model.reconcile()
+    assert h.model.composer.current.doc.value().is_empty()
+    assert stored_after(mut h.model).contains("for the first host")
+}
+
+test "a failed save is announced once until a save works" {
+    let h=provide {std.sys.Host} {started("[]",.Desktop)?}
+    type_prompt(mut h.model,"one")
+    let _=stored_after(mut h.model)
+    let serial=h.model.prompts.notice_serial
+    h.model.draft_rejected("poracode-composer-draft-v2:[\"thread\",\"x\"]")
+    assert h.model.prompts.notice_serial==serial+1 && h.model.prompts.notice.starts_with("Couldn't save this draft")
+    type_prompt(mut h.model,"two")
+    let _=stored_after(mut h.model)
+    h.model.draft_rejected("")
+    assert h.model.prompts.notice_serial==serial+1
+    type_prompt(mut h.model,"three")
+    let _=stored_after(mut h.model)
+    type_prompt(mut h.model,"four")
+    let _=stored_after(mut h.model)
+    h.model.draft_rejected("")
+    assert h.model.prompts.notice_serial==serial+2
+}
+
+test "the quick composer is never saved" {
+    assert draft_scope("quick:1").is_none() && draft_scope("").is_none() && draft_scope("draft:").is_none()
+    let .Some(scope)=draft_scope("thread:a:b") else {assert false;return}
+    assert scope.kind=="thread" && scope.owner_id=="a:b"
+}

@@ -1,0 +1,235 @@
+/// Portable file media containment, owning-host authority, download handoff
+/// release, and bounded image-read custody (`fileMediaSource.ts`, `ownedMediaImageReads.ts`).
+namespace state
+
+pub const MEDIA_IMAGE_ACTION_DEADLINE_MS: u64 = 20000
+
+@derive(Copy, Eq)
+pub enum MediaLocationKind { Posix, Windows, Wsl }
+
+@derive(Copy, Eq)
+pub enum MediaAccessKind { Project, External }
+
+@derive(Copy, Eq)
+pub enum MediaAuthorityKind { PairedRemote, LocalBridge, ManagedParent, Unavailable }
+
+@derive(Copy, Eq)
+pub enum MediaDownloadTransport { NativeOpenExternal, WebAnchor }
+
+@derive(Copy, Eq)
+pub enum MediaDownloadResult { HandedOff, Aborted, HandoffFailed }
+
+pub struct MediaAuthorityInput {
+    pub remote_server_id: str = ""
+    pub remote_available: bool = false
+    pub has_local_bridge: bool = false
+    pub has_managed_parent: bool = false
+}
+
+pub struct MediaProjectLocation {
+    pub kind: MediaLocationKind = .Posix
+    pub path: str = ""
+    pub linux_path: str = ""
+    pub unc_path: str = ""
+    pub remote_server_id: str = ""
+}
+
+/// Wire request stripped of `remote_server_id` (routing stays on the owning client).
+pub struct MediaFileRequest {
+    pub access: MediaAccessKind = .Project
+    pub kind: MediaLocationKind = .Posix
+    pub root_path: str = ""
+    pub linux_path: str = ""
+    pub unc_path: str = ""
+    pub path: str = ""
+    pub disposition: str = ""
+    pub has_remote_server_id: bool = false
+}
+
+pub fn media_is_absolute_path(path: str) -> bool {
+    if path.starts_with("/") || path.starts_with("\\") { return true }
+    let bytes = std.bytes.of_str(path)
+    if bytes.len() >= 3 && bytes[1] == 58u8 && (bytes[2] == 47u8 || bytes[2] == 92u8) {
+        let c = bytes[0]
+        return (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+    }
+    false
+}
+
+/// Normalize path separators and drop redundant `.` segments without ever
+/// collapsing `..` lexically or turning UNC `//host/share` into POSIX `/`.
+pub fn media_normalize_separators(path: str) -> str {
+    let slash = path.replace("\\", "/")
+    let unc = slash.starts_with("//")
+    let body = if unc { slash[2..slash.len()].clone() } else { slash.clone() }
+    let parts = body.split("/")
+    let out = ""
+    for i in 0..parts.len() {
+        let seg = parts[i]
+        if seg == "." { continue }
+        if seg.is_empty() && i > 0 { continue }
+        if !out.is_empty() || (i > 0 && out.is_empty() && !unc && parts[0].is_empty()) {
+            out.push("/")
+        }
+        out.push(seg)
+    }
+    if unc { "//$out" } else { out }
+}
+
+priv fn media_has_dotdot(path: str) -> bool {
+    let slash = path.replace("\\", "/")
+    for seg in slash.split("/") {
+        if seg == ".." { return true }
+    }
+    false
+}
+
+priv fn media_strip_trailing_slashes(s: str) -> str {
+    let end = s.len()
+    let bytes = std.bytes.of_str(s)
+    while end > 1 && bytes[end - 1] == 47u8 { end -= 1 }
+    if end == 0 { "/" } else { s[0..end].clone() }
+}
+
+priv fn media_contained_under_root(normalized: str, raw_root: str, insensitive: bool) -> Option<str> {
+    if raw_root.is_empty() { return .None }
+    let root = media_strip_trailing_slashes(media_normalize_separators(raw_root))
+    let haystack = if insensitive { std.text.lower(normalized) } else { normalized.clone() }
+    let needle = if insensitive { std.text.lower(root) } else { root.clone() }
+    if haystack == needle { return .None }
+    if needle == "/" {
+        if normalized.starts_with("/") && !normalized.starts_with("//") && normalized.len() > 1 {
+            return .Some(normalized[1..normalized.len()].clone())
+        }
+        return .None
+    }
+    let prefix = "$needle/"
+    if haystack.starts_with(prefix) {
+        return .Some(normalized[root.len() + 1..normalized.len()].clone())
+    }
+    .None
+}
+
+pub fn media_contained_relative_path(loc: MediaProjectLocation, absolute: str) -> Option<str> {
+    let normalized = media_normalize_separators(absolute)
+    match loc.kind {
+        .Wsl => {
+            if media_contained_under_root(normalized, loc.linux_path, false) is .Some(rel) { return .Some(rel) }
+            media_contained_under_root(normalized, loc.unc_path, false)
+        }
+        .Windows => media_contained_under_root(normalized, loc.path, true)
+        .Posix => media_contained_under_root(normalized, loc.path, false)
+    }
+}
+
+pub fn media_chat_file_request(loc: MediaProjectLocation, path: str, disposition: str) -> Option<MediaFileRequest> {
+    if media_has_dotdot(path) { return .None }
+    if media_is_absolute_path(path) {
+        if media_contained_relative_path(loc, path) is .Some(rel) {
+            return .Some(MediaFileRequest {
+                access: .Project, kind: loc.kind, root_path: loc.path.clone(),
+                linux_path: loc.linux_path.clone(), unc_path: loc.unc_path.clone(),
+                path: rel, disposition: disposition.clone(), has_remote_server_id: false
+            })
+        }
+        return .Some(MediaFileRequest {
+            access: .External, kind: loc.kind, root_path: loc.path.clone(),
+            linux_path: loc.linux_path.clone(), unc_path: loc.unc_path.clone(),
+            path: path.clone(), disposition: disposition.clone(), has_remote_server_id: false
+        })
+    }
+    let rel = media_normalize_separators(path)
+    while rel.starts_with("/") { rel = rel[1..rel.len()].clone() }
+    if rel.is_empty() { return .None }
+    .Some(MediaFileRequest {
+        access: .Project, kind: loc.kind, root_path: loc.path.clone(),
+        linux_path: loc.linux_path.clone(), unc_path: loc.unc_path.clone(),
+        path: move rel, disposition: disposition.clone(), has_remote_server_id: false
+    })
+}
+
+pub fn media_resolve_owning_authority(input: MediaAuthorityInput) -> MediaAuthorityKind {
+    if !input.remote_server_id.is_empty() {
+        return if input.remote_available { .PairedRemote } else { .Unavailable }
+    }
+    if input.has_local_bridge { return .LocalBridge }
+    if input.has_managed_parent { return .ManagedParent }
+    .Unavailable
+}
+
+pub fn media_download_transport(native_shell: bool) -> MediaDownloadTransport {
+    if native_shell { .NativeOpenExternal } else { .WebAnchor }
+}
+
+pub struct MediaDownloadAttempt {
+    pub minted_ticket: str = ""
+    pub released: bool = false
+    pub handed_off: bool = false
+}
+
+pub fn media_download_finish(mut attempt: MediaDownloadAttempt, outcome: MediaDownloadResult) -> bool {
+    if attempt.minted_ticket.is_empty() { return false }
+    if outcome != .HandedOff {
+        attempt.released = true
+        attempt.handed_off = false
+        return false
+    }
+    attempt.handed_off = true
+    true
+}
+
+/// Pins active pre-renewal image reads until they settle or hit the 20s bound,
+/// releases the grant exactly once, and refuses any new read once retiring.
+pub struct OwnedMediaReadGate {
+    pub active_reads: Vec<u64> = []
+    pub active_deadlines: Vec<u64> = []
+    pub retiring: bool = false
+    pub released_count: u64 = 0
+}
+
+pub fn owned_media_read_start(mut gate: OwnedMediaReadGate, read_id: u64, now_ms: u64) -> bool {
+    if gate.retiring { return false }
+    gate.active_reads.push(read_id)
+    gate.active_deadlines.push(now_ms + MEDIA_IMAGE_ACTION_DEADLINE_MS)
+    true
+}
+
+pub fn owned_media_read_complete(mut gate: OwnedMediaReadGate, read_id: u64) {
+    let i = 0u64
+    while i < gate.active_reads.len() {
+        if gate.active_reads[i] == read_id {
+            let _ = gate.active_reads.try_remove(i)
+            let _ = gate.active_deadlines.try_remove(i)
+            break
+        }
+        i += 1
+    }
+    if gate.retiring && gate.active_reads.is_empty() && gate.released_count == 0 {
+        gate.released_count = 1
+    }
+}
+
+pub fn owned_media_read_request_release(mut gate: OwnedMediaReadGate) {
+    gate.retiring = true
+    if gate.active_reads.is_empty() && gate.released_count == 0 {
+        gate.released_count = 1
+    }
+}
+
+pub fn owned_media_read_tick(mut gate: OwnedMediaReadGate, now_ms: u64) -> u64 {
+    let timed_out = 0u64
+    let i = 0u64
+    while i < gate.active_deadlines.len() {
+        if now_ms >= gate.active_deadlines[i] {
+            let _ = gate.active_reads.try_remove(i)
+            let _ = gate.active_deadlines.try_remove(i)
+            timed_out += 1
+        } else {
+            i += 1
+        }
+    }
+    if gate.retiring && gate.active_reads.is_empty() && gate.released_count == 0 {
+        gate.released_count = 1
+    }
+    timed_out
+}

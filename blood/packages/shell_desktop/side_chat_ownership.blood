@@ -1,0 +1,65 @@
+namespace shell_desktop
+
+@derive(Copy, Eq, Show)
+pub enum SideChatOwnershipError {
+    InvalidSchema
+    IoFailed
+}
+
+/// Device-local side-chat ownership state (format version 1). Absent files
+/// start empty; unknown versions fail closed without overwriting the file.
+pub struct SideChatOwnershipState {
+    pub version: u64 = 1
+    pub entries_json: str = "[]"
+    pub disposing_json: str = "[]"
+}
+
+priv fn side_chat_ownership_encode(state: SideChatOwnershipState) -> str fails { SideChatOwnershipError } {
+    if state.version != 1 { fail .InvalidSchema }
+    let e = std.json.Cursor.new(state.entries_json)
+    let ek = e.kind() catch { std.json.Bad { .. } => fail .InvalidSchema }
+    match ek { .Array => (), _ => fail .InvalidSchema }
+    let d = std.json.Cursor.new(state.disposing_json)
+    let dk = d.kind() catch { std.json.Bad { .. } => fail .InvalidSchema }
+    match dk { .Array => (), _ => fail .InvalidSchema }
+    "{\"version\":1,\"entries\":${state.entries_json},\"disposing\":${state.disposing_json}}"
+}
+
+priv fn side_chat_ownership_parse(raw: str) -> SideChatOwnershipState fails { SideChatOwnershipError } {
+    let root = std.json.Cursor.new(raw)
+    let kind = root.kind() catch { std.json.Bad { .. } => fail .InvalidSchema }
+    match kind { .Object => (), _ => fail .InvalidSchema }
+    let ver = root.field("version") catch { std.json.Bad { .. } => fail .InvalidSchema }
+    let v = ver.as_u64() catch { std.json.Bad { .. } => fail .InvalidSchema }
+    if v != 1 { fail .InvalidSchema }
+    let entries_raw = protocol.field_json(root, "entries") catch { std.json.Bad { .. } => fail .InvalidSchema }
+    let disposing_raw = protocol.field_json(root, "disposing") catch { std.json.Bad { .. } => fail .InvalidSchema }
+    let ek = std.json.Cursor.new(entries_raw).kind() catch { std.json.Bad { .. } => fail .InvalidSchema }
+    match ek { .Array => (), _ => fail .InvalidSchema }
+    let dk = std.json.Cursor.new(disposing_raw).kind() catch { std.json.Bad { .. } => fail .InvalidSchema }
+    match dk { .Array => (), _ => fail .InvalidSchema }
+    SideChatOwnershipState {
+        version: 1
+        entries_json: move entries_raw
+        disposing_json: move disposing_raw
+    }
+}
+
+priv fn side_chat_ownership_load(path: str) -> SideChatOwnershipState
+    needs { std.sys.Fs } fails { SideChatOwnershipError } {
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => fail .IoFailed }
+    if !exists { return SideChatOwnershipState {} }
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail .IoFailed
+        std.Malformed { .. } => fail .InvalidSchema
+    }
+    side_chat_ownership_parse(raw)?
+}
+
+priv fn side_chat_ownership_save(path: str, state: SideChatOwnershipState)
+    needs { std.sys.Fs } fails { SideChatOwnershipError } {
+    let encoded = side_chat_ownership_encode(state)?
+    std.sys.Fs.write_atomic(path, encoded) catch {
+        std.sys.IoError { .. } => fail .IoFailed
+    }
+}

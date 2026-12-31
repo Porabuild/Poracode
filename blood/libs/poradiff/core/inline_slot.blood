@@ -1,0 +1,42 @@
+namespace poradiff
+
+/// An embedded annotation panel contributes one variable-height item to
+/// the fixed-pitch source. Its position is a zero-based insertion index.
+/// Reveal keeps the preceding source line visible while the panel opens.
+@derive(Copy,Eq)
+pub struct InlineSlot {
+    pub before:u64
+    pub height:f32
+    pub reveal:bool=false
+}
+
+@budget(max_heap_allocs:0)
+priv fn InlineSlot.index(slot:InlineSlot,offset:f32,pitch:f32)->u64 {
+    let edge=slot.before.to_f32()*pitch
+    if offset<edge {return (offset/pitch).to_u64()}
+    if offset<edge+slot.height {return slot.before}
+    ((offset-slot.height)/pitch).to_u64()+1
+}
+
+/// Project an inserted row without materializing another line or a height
+/// table. Offsets include the slot. Remove it to resume fixed-pitch scrolling.
+@budget(max_heap_allocs:0)
+pub fn visible_inline(count:u64,pitch:f32,height:f32,offset:f32,panel:Option<InlineSlot>)->Window {
+    let .Some(slot)=panel else {return visible_rows(count,pitch,height,offset)}
+    if slot.before>count || !slot.height.is_finite() || slot.height<=0.0 ||
+        count>=9007199254740991u64 || !pitch.is_finite() || pitch<1.0 ||
+        !height.is_finite() || height<=0.0 || !offset.is_finite() {return Window {}}
+    let total=count.to_f32()*pitch+slot.height
+    if !total.is_finite() {return Window {}}
+    let origin=slot.before.to_f32()*pitch
+    let requested=offset
+    if slot.reveal {
+        let start=std.f32.max(origin-pitch,0.0)
+        requested=std.f32.clamp(offset,std.f32.min(start,origin+slot.height-height),start)
+    }
+    let y=std.f32.clamp(requested,0.0,std.f32.max(0.0,total-height))
+    let begin=std.num.min(slot.index(y,pitch),count).saturating_sub(1)
+    let end=std.num.min(slot.index(std.f32.min(total,y+height),pitch)+2,count+1)
+    let at=if begin>slot.before {(begin-1).to_f32()*pitch+slot.height} else {begin.to_f32()*pitch}
+    Window {first:begin,end,top:at-y,count:count+1,offset:y,height:total}
+}

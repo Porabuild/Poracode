@@ -1,0 +1,220 @@
+namespace state
+
+/// Whether the target may keep a live `read_thread`-mediated mention instead of
+/// an attached snapshot. A project draft defers only for the explicit retry-safe
+/// launch lane; a thread defers its unknown availability only when resumable
+/// or when it still carries a saved session reference.
+priv fn mention_bridge_target_can_read(target: MentionBridgeTarget,
+    availability: str, defer_read: bool, force_snapshot: bool,
+    read_thread_tool_enabled: bool) -> bool {
+    if force_snapshot || !read_thread_tool_enabled { return false }
+    if !target.has_config { return defer_read }
+    if availability == "true" { return true }
+    if availability == "unknown" && defer_read &&
+        (target.has_session_ref || target.can_resume_with_config) { return true }
+    false
+}
+
+/// Resolve the mention projection source: a loaded row's explicit remote fields
+/// win; only an unloaded row falls back to parsing a projected thread id.
+pub fn mention_bridge_segment_projected(row_present: bool, row_remote_server_id: str,
+    row_remote_id: str, segment_thread_id: str) -> Option<protocol.MentionBridgeRemoteOwner> {
+    if row_present {
+        if !row_remote_server_id.is_empty() && !row_remote_id.is_empty() {
+            return .Some(protocol.MentionBridgeRemoteOwner {
+                desktop_id: row_remote_server_id.clone(),
+                remote_id: row_remote_id.clone()
+            })
+        }
+        return .None
+    }
+    protocol.mention_bridge_parse_projected_remote_thread_id(segment_thread_id)
+}
+
+/// Resolve one thread mention's source/target authority and live eligibility.
+pub fn mention_bridge_resolve_mention(input: MentionBridgeResolveInput) -> MentionBridgeResolveOutput {
+    let out = MentionBridgeResolveOutput {}
+    let world = input.world.clone()
+    let target = input.target.clone()
+    let bound_key = if world.bound_client_present { world.bound_connection_key.clone() } else { "" }
+    let target_desktop = mention_bridge_resolve_target_desktop(target, bound_key)
+    if target_desktop is .Some(value) {
+        out.target_desktop_present = true
+        out.target_desktop_id = value.clone()
+    }
+    out.managed_target = target.is_managed
+    out.receiving_thread_id = mention_bridge_target_receiving_thread_id(target,
+        input.draft_target_thread_id)
+    out.target_can_read = mention_bridge_target_can_read(target,
+        world.target_cross_host_reads_available, input.defer_read,
+        input.force_snapshot, world.read_thread_tool_enabled)
+    let projected = mention_bridge_segment_projected(input.row_present,
+        input.row_remote_server_id, input.row_remote_id,
+        input.segment_thread_id)
+    if projected is .Some(owner) {
+        out.has_projected = true
+        out.projected_desktop_id = owner.desktop_id.clone()
+        out.projected_remote_id = owner.remote_id.clone()
+    }
+    let source_desktop: Option<str> = if out.has_projected {
+        .Some(out.projected_desktop_id.clone())
+    } else if input.owner_kind == "managed" {
+        .None
+    } else if world.bound_client_present && !world.bound_connection_key.is_empty() {
+        .Some(world.bound_connection_key.clone())
+    } else {
+        .None
+    }
+    if source_desktop is .Some(value) {
+        out.source_desktop_present = true
+        out.source_desktop_id = value.clone()
+    }
+    out.same_host = if out.target_desktop_present && out.source_desktop_present {
+        out.target_desktop_id == out.source_desktop_id
+    } else if !out.target_desktop_present && !out.source_desktop_present {
+        true
+    } else {
+        false
+    }
+    out.skip_same_host = out.same_host && !input.force_snapshot
+    out.managed_source = input.owner_kind == "managed"
+    out.has_source = input.owner_present ||
+        (world.bound_client_present && !world.bound_connection_key.is_empty())
+    out.source_thread_id = if input.owner_present { input.owner_host_id.clone() }
+        else { input.segment_thread_id.clone() }
+    let record_desktop = if out.has_projected {
+        if world.find_server_by_key(out.projected_desktop_id.clone()) is .Some(server) {
+            server.desktop_id.clone()
+        } else { "" }
+    } else if world.bound_client_present && !world.bound_connection_key.is_empty() {
+        if world.bound_server_desktop_id.is_empty() && !out.has_source { "" }
+        else { world.bound_server_desktop_id.clone() }
+    } else { "" }
+    let source_host = if input.owner_kind == "managed" && world.authority_ready {
+        world.authority_host_desktop_id.clone()
+    } else {
+        record_desktop.clone()
+    }
+    if !source_host.is_empty() {
+        out.source_host_present = true
+        out.source_host_id = source_host.clone()
+    }
+    if input.owner_present {
+        out.source_connected = input.owner_connected
+        out.source_current = input.owner_current
+    } else if world.bound_client_present && !world.bound_connection_key.is_empty() {
+        out.source_connected = mention_bridge_bound_source_connected(world)
+        out.source_current = mention_bridge_bound_source_current(world)
+    }
+    let gate = if out.managed_target {
+        world.window_kind == "main" && world.authority_ready &&
+            world.authority_cross_host_thread_reads
+    } else {
+        world.target_has_relay
+    }
+    out.live_eligible = !out.same_host && out.target_can_read && out.source_host_present &&
+        out.has_source && !out.receiving_thread_id.is_empty() && gate
+    out.live_ready = out.live_eligible && out.source_connected && out.source_current
+    move out
+}
+
+/// Whether an error still permits resident-cache fallback. Answered host
+/// refusals always win over transport-cause evidence; cancellation/timeout and
+/// unanswered transport failures may use the cached transcript.
+pub fn mention_bridge_may_use_cached_transcript(error: protocol.MentionBridgeError) -> bool {
+    if error.remote && error.status > 0 && error.status != 499 && error.status != 502 &&
+        error.status != 504 { return false }
+    if error.transport { return true }
+    if error.remote && (error.status == 499 || error.code == "cancelled" ||
+        error.code == "timeout") { return true }
+    !(error.remote && error.status > 0)
+}
+
+/// Probe outcome: an unsupported conversation route falls back as unknown,
+/// unanswered/cancelled errors fall back to snapshot, answered refusals and
+/// identity failures propagate unchanged.
+pub fn mention_bridge_probe_error_action(error: protocol.MentionBridgeError) -> MentionBridgeProbeAction {
+    if error.remote && error.code == protocol.MENTION_BRIDGE_ERROR_UNSUPPORTED_CONVERSATION {
+        return .Unsupported
+    }
+    if mention_bridge_may_use_cached_transcript(error) { return .Fallback }
+    .Propagate
+}
+
+/// Only unanswered or explicitly unavailable registration attempts may fall back.
+pub fn mention_bridge_may_fallback_relay_registration(error: protocol.MentionBridgeError) -> bool {
+    if !error.remote { return true }
+    if error.code == protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY ||
+        error.code == protocol.MENTION_BRIDGE_ERROR_INVALID_RESPONSE ||
+        error.code == "protocol" { return false }
+    error.status == 0 || error.status == 499 || error.status == 502 ||
+        error.status == 503 || error.status == 504
+}
+
+/// Classify a failed managed registration: propagate authoritative refusals,
+/// protocol violations and identity mismatches; fall back on unanswered errors.
+pub fn mention_bridge_registration_error_action(error: protocol.MentionBridgeError)
+    -> MentionBridgeRegistrationAction {
+    if mention_bridge_may_fallback_relay_registration(error) { return .Fallback }
+    .Propagate
+}
+
+/// Validate a host-issued bound reference against the pinned source identity
+pub struct MentionBridgeExpectedRegistration {
+    pub source_host_id: str
+    pub source_thread_id: str
+    pub grant_id: str
+    pub responder: str
+}
+
+/// and response mode. An absent value means the caller already chose fallback;
+/// a mismatched value fails closed with 409 host_identity_mismatch.
+pub fn mention_bridge_validate_registration(has_issued: bool, issued: str,
+    expected: MentionBridgeExpectedRegistration) -> MentionBridgeRegistrationDecision {
+    if !has_issued { return MentionBridgeRegistrationDecision { fallback: true } }
+    let parsed = protocol.mention_bridge_reference_parse_bound(issued)
+    let valid = if parsed is .Some(bound) {
+        bound.bound && bound.responder == expected.responder &&
+            bound.source_host_id == expected.source_host_id &&
+            bound.source_thread_id == expected.source_thread_id &&
+            bound.grant_id == expected.grant_id
+    } else { false }
+    if !valid {
+        return MentionBridgeRegistrationDecision {
+            error: protocol.mention_bridge_error_host_identity(
+                protocol.MENTION_BRIDGE_MSG_RELAY_DIFFERENT_SOURCE.clone())
+        }
+    }
+    MentionBridgeRegistrationDecision { proceed: true, issued: issued.clone() }
+}
+
+/// Check pinned expected source identity at the start of a snapshot read.
+/// Missing source connectivity or a different source thread fails closed.
+priv fn mention_bridge_check_expected_source(has_expected: bool,
+    expected_source_host_id: str, expected_source_thread_id: str,
+    source_present: bool, source_thread_id: str) -> MentionBridgeIdentityCheck {
+    if !has_expected { return MentionBridgeIdentityCheck {} }
+    if !source_present || source_thread_id != expected_source_thread_id {
+        return MentionBridgeIdentityCheck {
+            ok: false,
+            error: protocol.mention_bridge_error_host_identity(
+                protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_UNAVAILABLE.clone())
+        }
+    }
+    MentionBridgeIdentityCheck {}
+}
+
+/// Check the source desktop descriptor against the pinned source host id.
+pub fn mention_bridge_check_history_environment(expected_source_host_id: str,
+    actual_desktop_id: str, has_descriptor: bool) -> MentionBridgeIdentityCheck {
+    if !has_descriptor || actual_desktop_id != expected_source_host_id {
+        return MentionBridgeIdentityCheck {
+            ok: false,
+            error: protocol.mention_bridge_error_host_identity(
+                protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_MISMATCH.clone())
+        }
+    }
+    MentionBridgeIdentityCheck {}
+}
+
+// ---- original mention map and expected source pins ----

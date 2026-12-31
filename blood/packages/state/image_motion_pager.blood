@@ -1,0 +1,345 @@
+namespace state
+
+/// Pager track phases. The offset itself is numeric state written on every
+/// pointer move; only phase changes request a view render.
+@derive(Copy, Eq)
+pub enum ImageMotionPagerPhase { Idle, Dragging, Settling }
+
+/// A commit or snap-back waiting for its transition to finish. The token names
+/// the one settle whose timeout or transition end may complete it.
+@derive(Copy, Eq)
+pub struct ImageMotionPagerPending {
+    pub token: u64 = 0,
+    /// -1 reveals the previous image, 0 snaps back, 1 reveals the next image.
+    pub direction: i64 = 0,
+    pub from_index: u64 = 0
+}
+
+/// Swipe pager state: displayed track offset, transition, settle token and the
+/// pending navigation that becomes authoritative only when the settle ends.
+pub struct ImageMotionPager {
+    pub index: u64 = 0
+    pub count: u64 = 1
+    pub page_key: str = ""
+    pub phase: ImageMotionPagerPhase = .Idle,
+    pub track_x: f64 = 0.0,
+    pub has_transform: bool = false,
+    pub transition: ImageMotionTransition = ImageMotionTransition {},
+    /// Uncompressed drag coordinate the current gesture started from: zero, or
+    /// the recovered drag behind a caught rubber-banded offset.
+    pub base_x: f64 = 0.0,
+    /// Displayed offset at the latest drag sample; a cancel settles from here.
+    pub drag_x: f64 = 0.0,
+    /// Stage width at the latest drag or release, for inverting a caught band.
+    pub stage_width: f64 = 0.0,
+    pub settle_token: u64 = 0,
+    pub settle_since_ms: f64 = 0.0,
+    pub pending: Option<ImageMotionPagerPending> = .None,
+    pub render_revision: u64 = 0
+}
+
+/// Result of releasing a swipe.
+@derive(Copy, Eq)
+pub struct ImageMotionPagerRelease {
+    /// The release commits to a neighbor (via animation, or immediately under
+    /// reduced motion); the caller preserves click suppression while this is set.
+    pub navigates: bool = false,
+    /// Reduced motion or zero travel already changed `index` in this call.
+    pub navigated_now: bool = false
+}
+
+/// Initial pager at rest on `index`.
+pub fn image_motion_pager_initial(
+    page_key: str,
+    index: u64,
+    count: u64,
+) -> ImageMotionPager {
+    ImageMotionPager { index, count, page_key: page_key.clone() }
+}
+
+/// True while the track is dragged or settling; the track promotes its layer
+/// only then.
+pub fn image_motion_pager_active(pager: ImageMotionPager) -> bool {
+    pager.phase != .Idle
+}
+
+/// Index one page before `index`, or none at the first image.
+pub fn image_motion_pager_previous(index: u64) -> Option<u64> {
+    if index == 0 { .None } else { .Some(index - 1) }
+}
+
+/// Index one page after `index`, or none at the last image.
+pub fn image_motion_pager_next(index: u64, count: u64) -> Option<u64> {
+    if count == 0 || index + 1 >= count { .None } else { .Some(index + 1) }
+}
+
+/// Clamps an arbitrary target index into `[0, count)`, or zero for no entries.
+pub fn image_motion_pager_clamp(index: u64, count: u64) -> u64 {
+    if count == 0 { return 0 }
+    if index >= count { count - 1 } else { index }
+}
+
+/// A drag left of zero reveals the next slide; a drag right reveals the
+/// previous one. Only an existing neighbor counts.
+pub fn image_motion_pager_has_neighbor(index: u64, count: u64, dx: f64) -> bool {
+    let target = if dx < 0.0 { index.to_i64() + 1 } else { index.to_i64() - 1 }
+    if target < 0 { return false }
+    target.to_u64() < count
+}
+
+/// Inline transform for the track, empty at rest.
+pub fn image_motion_pager_style_transform(pager: ImageMotionPager) -> str {
+    if !pager.has_transform { return "" }
+    image_motion_track_transform(pager.track_x)
+}
+
+/// Inline transition for the track: empty at rest, `none` while frozen by a
+/// catch, otherwise the animated transform transition.
+pub fn image_motion_pager_style_transition(pager: ImageMotionPager) -> str {
+    image_motion_transition_text(pager.transition)
+}
+
+/// A finger lands on a settling track: freeze the track at `displayed_x`
+/// (the computed current translation), drop the pending navigation, and hand
+/// the gesture to the pager. Returns false when no settle was pending.
+pub fn image_motion_pager_begin(mut pager: ImageMotionPager, displayed_x: f64) -> bool {
+    if pager.pending.is_none() {
+        pager.base_x = 0.0
+        return false
+    }
+    let x = if displayed_x.is_finite() { displayed_x } else { 0.0 }
+    pager.pending = .None
+    // Without a neighbor the track shows a rubber-banded offset, and drag
+    // compresses its coordinate again: continue from the raw drag behind it.
+    pager.base_x = if image_motion_pager_has_neighbor(pager.index, pager.count, x) {
+        x
+    } else {
+        inverse_rubber_band_offset(x, pager.stage_width)
+    }
+    pager.drag_x = x
+    pager.track_x = x
+    pager.has_transform = true
+    pager.transition = ImageMotionTransition { mode: .Disabled }
+    pager.phase = .Dragging
+    pager.render_revision += 1
+    true
+}
+
+/// Follows the finger for a drag of `dx` since touch start, clamping to the
+/// neighbor or rubber-banding at the ends. Does not touch the transition.
+pub fn image_motion_pager_drag(
+    mut pager: ImageMotionPager,
+    dx: f64,
+    stage_width: f64,
+) {
+    if !(stage_width > 0.0) { return }
+    pager.stage_width = stage_width
+    let total = pager.base_x + dx
+    let neighbor = image_motion_pager_has_neighbor(pager.index, pager.count, total)
+    let x = drag_offset(total, stage_width, neighbor)
+    pager.drag_x = x
+    pager.track_x = x
+    pager.has_transform = true
+    if pager.phase != .Dragging {
+        pager.phase = .Dragging
+        pager.render_revision += 1
+    }
+}
+
+priv fn image_motion_pager_step_index(index: u64, direction: i64) -> u64 {
+    if direction < 0 {
+        if index == 0 { 0 } else { index - 1 }
+    } else if direction > 0 {
+        index + 1
+    } else {
+        index
+    }
+}
+
+priv fn image_motion_pager_settle(
+    mut pager: ImageMotionPager,
+    from_x: f64,
+    direction: i64,
+    target_stage_width: f64,
+    vx: f64,
+    now_ms: f64,
+    reduced_motion: bool,
+) -> bool {
+    let target_x = if direction == 0 {
+        0.0
+    } else {
+        -direction.to_f64() * (target_stage_width + PAGER_GAP_PX)
+    }
+    let travel = std.f64.abs(target_x - from_x)
+    pager.drag_x = 0.0
+    pager.base_x = 0.0
+    let immediate = reduced_motion || travel < IMAGE_MOTION_SETTLE_MIN_TRAVEL_PX
+    if immediate {
+        // The index change and the cleared track paint in the same commit;
+        // both transform and transition are gone on the wrapper.
+        pager.pending = .None
+        pager.phase = .Idle
+        pager.track_x = 0.0
+        pager.has_transform = false
+        pager.transition = ImageMotionTransition {}
+        pager.render_revision += 1
+        if direction != 0 {
+            pager.index = image_motion_pager_step_index(pager.index, direction)
+            return true
+        }
+        return false
+    }
+    let duration_ms = if direction == 0 {
+        SNAP_BACK_MS.to_f64()
+    } else {
+        commit_duration_ms(travel, vx)
+    }
+    let easing: ImageMotionEasingMode = if direction == 0 { .SnapBack } else { .Commit }
+    pager.track_x = target_x
+    pager.has_transform = true
+    pager.transition = ImageMotionTransition {
+        mode: .Animated,
+        duration_ms,
+        easing,
+    }
+    pager.settle_token += 1
+    pager.pending = .Some(ImageMotionPagerPending {
+        token: pager.settle_token,
+        direction,
+        from_index: pager.index,
+    })
+    pager.phase = .Settling
+    pager.settle_since_ms = now_ms
+    pager.render_revision += 1
+    false
+}
+
+/// Releases a drag of `dx` at horizontal velocity `velocity`. A release from
+/// the whole displayed offset past a quarter of the width or a matching flick
+/// commits to the neighbor; otherwise the track snaps back. A non-positive
+/// stage width settles back without navigating.
+pub fn image_motion_pager_release(
+    mut pager: ImageMotionPager,
+    dx: f64,
+    velocity: f64,
+    stage_width: f64,
+    now_ms: f64,
+    reduced_motion: bool,
+) -> ImageMotionPagerRelease {
+    if !(stage_width > 0.0) {
+        let navigated_now = image_motion_pager_settle(
+            mut pager,
+            pager.drag_x,
+            0,
+            0.0,
+            0.0,
+            now_ms,
+            reduced_motion,
+        )
+        return ImageMotionPagerRelease { navigates: false, navigated_now }
+    }
+    pager.stage_width = stage_width
+    let total = pager.base_x + dx
+    let neighbor = image_motion_pager_has_neighbor(pager.index, pager.count, total)
+    let commit = neighbor && should_commit_swipe(total, velocity, stage_width)
+    let direction: i64 = if commit {
+        if total < 0.0 { 1 } else { -1 }
+    } else {
+        0
+    }
+    let from_x = drag_offset(total, stage_width, neighbor)
+    let navigated_now = image_motion_pager_settle(
+        mut pager,
+        from_x,
+        direction,
+        stage_width,
+        velocity,
+        now_ms,
+        reduced_motion,
+    )
+    ImageMotionPagerRelease { navigates: commit, navigated_now }
+}
+
+/// Abandons the gesture and settles the track back from its displayed offset.
+pub fn image_motion_pager_cancel(
+    mut pager: ImageMotionPager,
+    now_ms: f64,
+    reduced_motion: bool,
+) {
+    let from_x = pager.drag_x
+    let _ = image_motion_pager_settle(
+        mut pager,
+        from_x,
+        0,
+        0.0,
+        0.0,
+        now_ms,
+        reduced_motion,
+    )
+}
+
+priv fn image_motion_pager_finish(mut pager: ImageMotionPager, token: u64) -> bool {
+    let .Some(pending) = pager.pending else { return false }
+    if pending.token != token { return false }
+    pager.pending = .None
+    pager.phase = .Idle
+    pager.track_x = 0.0
+    pager.has_transform = false
+    pager.transition = ImageMotionTransition {}
+    pager.render_revision += 1
+    if pending.direction != 0 {
+        pager.index = image_motion_pager_step_index(pending.from_index, pending.direction)
+        return true
+    }
+    false
+}
+
+/// The track's own `transform` transition ended. False when the event belongs
+/// to something else, no settle is active, or the settle was a snap-back.
+pub fn image_motion_pager_transition_end(
+    mut pager: ImageMotionPager,
+    self_target: bool,
+    property: str,
+) -> bool {
+    if !self_target || property != "transform" { return false }
+    if pager.phase != .Settling { return false }
+    let token = pager.settle_token
+    image_motion_pager_finish(mut pager, token)
+}
+
+/// Fallback timer for a settle whose transition never ends. Stale or early
+/// callbacks change nothing; a due callback completes the settle once.
+pub fn image_motion_pager_timeout(
+    mut pager: ImageMotionPager,
+    token: u64,
+    now_ms: f64,
+) -> bool {
+    if pager.phase != .Settling { return false }
+    if pager.settle_token != token { return false }
+    if !(now_ms >= pager.settle_since_ms + IMAGE_MOTION_SETTLE_FALLBACK_MS) { return false }
+    image_motion_pager_finish(mut pager, token)
+}
+
+/// Reconciles the pager with the open page. A changed page key or index ends
+/// any drag, settle or pending navigation at once; a count-only update keeps
+/// the current track untouched.
+pub fn image_motion_pager_set_page(
+    mut pager: ImageMotionPager,
+    page_key: str,
+    index: u64,
+    count: u64,
+) {
+    let changed = pager.page_key != page_key || pager.index != index
+    pager.page_key = page_key.clone()
+    pager.index = index
+    pager.count = count
+    if !changed { return }
+    pager.pending = .None
+    pager.phase = .Idle
+    pager.base_x = 0.0
+    pager.drag_x = 0.0
+    pager.track_x = 0.0
+    pager.has_transform = false
+    pager.transition = ImageMotionTransition {}
+    pager.render_revision += 1
+}

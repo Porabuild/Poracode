@@ -1,0 +1,130 @@
+namespace state
+
+priv fn rbs_turn_started(thread: str, turn: str) -> str {
+    "{\"type\":\"turn.started\",\"threadId\":${std.json.encode(thread)},\"turnId\":${std.json.encode(turn)}}"
+}
+
+priv fn rbs_truncated(thread: str, item: str) -> str {
+    "{\"type\":\"runtime.truncated\",\"threadId\":${std.json.encode(thread)},\"itemId\":${std.json.encode(item)},\"removedCompletedTurnAnchors\":[]}"
+}
+
+priv fn rbs_convergence_events(thread: str) -> str {
+    let out = "["
+    for i in 0..700 {
+        if i > 0 { out.push(",") }
+        out.push(rb_item(thread, "item-$i"))
+    }
+    out.push(",")
+    out.push(rbs_truncated(thread, "item-600"))
+    for i in 700..740 {
+        out.push(",")
+        out.push(rb_item(thread, "item-$i"))
+    }
+    out.push("]")
+    move out
+}
+
+test "counts post-apply cost in the scheduling budget and rotates a waiting thread next" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "item", 1200), .Some(7u64), .Ipc) == .Queued
+    assert rb.enqueue_runtime_batch(mut c, "thread-2",
+        rb_events([rbs_turn_started("thread-2", "steer")]), .Some(8u64), .Loopback) == .Queued
+    rb.schedule_background(0u64)
+    rb.schedule_background(100u64)
+    assert rb.scheduler_due_ms == .Some(250u64)
+    let first = rb.advance(mut c, 250u64, 6u64)
+    assert first.applied_threads == ["thread-1"] && first.applied_events == 512
+    assert c.timeline.items.len() == 512
+    let control_index = c.control("thread-2")?
+    assert c.controls[control_index].turn.is_empty()
+    let second = rb.advance(mut c, 251u64, 6u64)
+    assert second.applied_threads == ["thread-2"] && second.applied_events == 1
+    assert c.controls[control_index].turn == "steer"
+    let steps = 0u64
+    while rb.scheduler_due_ms.is_some() && steps < 8 {
+        let _ = rb.advance(mut c, 252u64 + steps, 6u64)
+        steps += 1
+    }
+    assert c.timeline.items.len() == 1200
+    assert c.timeline.items[0].id == "item-0" && c.timeline.items[1199].id == "item-1199"
+}
+
+test "splits a large scheduled flush across tasks, preserving order and converging" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "item", 1200), .Some(1u64), .Ipc) == .Queued
+    rb.schedule_background(0u64)
+    let advances = 0u64
+    let steps = 0u64
+    while rb.scheduler_due_ms.is_some() && steps < 12 {
+        let result = rb.advance(mut c, 250u64 + steps, 0u64)
+        if result.applied_events > 0 {
+            advances += 1
+            assert result.applied_threads.len() == 1
+            assert result.applied_threads[0] == "thread-1"
+        }
+        steps += 1
+    }
+    assert advances > 1
+    assert c.timeline.items.len() == 1200
+    for i in 0..1200 {
+        assert c.timeline.items[i].id == "item-$i"
+    }
+}
+
+test "keeps a non-runtime control event responsive while a large background drain continues" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "item", 1200), .Some(1u64), .Ipc) == .Queued
+    rb.schedule_background(0u64)
+    let control_event = "{\"type\":\"thread-pending-steer\",\"threadId\":\"thread-2\",\"pending\":{\"id\":\"steer-1\",\"prompt\":\"keep control responsive\",\"stagedAt\":1}}"
+    assert c.apply(std.json.Cursor.new(control_event), 9u64)?
+    let control_index = c.control("thread-2")?
+    let .Some(steer) = c.controls[control_index].steer else { assert false; return }
+    assert steer.id == "steer-1" && steer.prompt == "keep control responsive"
+    assert c.timeline.items.is_empty()
+    let first = rb.advance(mut c, 250u64, 0u64)
+    assert first.applied_events == 512 && c.timeline.items.len() == 512
+    assert c.controls[control_index].steer is .Some(kept) && kept.id == "steer-1"
+    let steps = 0u64
+    while rb.scheduler_due_ms.is_some() && steps < 12 {
+        let _ = rb.advance(mut c, 251u64 + steps, 0u64)
+        steps += 1
+    }
+    assert c.timeline.items.len() == 1200
+    assert c.timeline.items[0].id == "item-0" && c.timeline.items[1199].id == "item-1199"
+}
+
+test "converges to the same state as one synchronous drain, truncation ordering included" {
+    let events = rbs_convergence_events("thread-1")
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    assert rb.enqueue_runtime_batch(mut c, "thread-1", events, .Some(1u64), .Ipc) == .Queued
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 641
+    assert c.timeline.items[0].id == "item-0"
+    assert c.timeline.items[600].id == "item-600"
+    assert c.timeline.items[601].id == "item-700"
+    assert c.timeline.items[640].id == "item-739"
+    let other = rb_connection()
+    let budgeted = RevisionBarrier.new()
+    assert budgeted.enqueue_runtime_batch(mut other, "thread-1", events, .Some(1u64), .Ipc) == .Queued
+    budgeted.schedule_background(0u64)
+    let advances = 0u64
+    let steps = 0u64
+    while budgeted.scheduler_due_ms.is_some() && steps < 16 {
+        let result = budgeted.advance(mut other, 250u64 + steps, 0u64)
+        if result.applied_events > 0 { advances += 1 }
+        steps += 1
+    }
+    assert advances > 1
+    assert other.timeline.items.len() == 641
+    assert other.timeline.items[0].id == "item-0"
+    assert other.timeline.items[600].id == "item-600"
+    assert other.timeline.items[601].id == "item-700"
+    assert other.timeline.items[640].id == "item-739"
+}

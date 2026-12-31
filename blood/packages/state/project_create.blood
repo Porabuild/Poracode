@@ -1,0 +1,140 @@
+namespace state
+
+/// How long a just-registered remote project may take to appear in this
+/// device's catalog before the draft wait is dropped.
+pub const PROJECT_CREATE_MIRROR_WAIT_MS: u64 = 5000
+
+@derive(Copy, Eq)
+pub enum ProjectCreateErrorMode { Modal, Toast, Silent }
+
+@derive(Copy, Eq)
+pub enum ProjectCreateFlow {
+    Register
+    CreateLocal
+    CloneRepo
+    FromFoldersLocal
+    FromFoldersRemote
+    RemoteCommand
+    HomeForPicker
+    ResolveHome
+}
+
+@derive(Copy, Eq)
+pub enum ProjectCreateEffectKind {
+    PickFolder
+    OpenDraft
+    ToastInfo
+    ToastDanger
+    SetLastUsedDir
+    AutoDetectSetup
+    SetRemoteProjectSynced
+    RefreshCatalog
+    ProjectAdded
+}
+
+/// Client-side effect emitted by the portable create/add/clone controller.
+/// `PickFolder` is a shell dialog boundary intent; the remaining effects
+/// direct client state and draft presentation and are never host requests.
+pub struct ProjectCreateEffect {
+    pub kind: ProjectCreateEffectKind = .PickFolder
+    pub project_id: str = ""
+    pub remote_id: str = ""
+    pub connection_key: str = ""
+    pub default_dir: str = ""
+    pub runtime_key: str = ""
+    pub dir: str = ""
+    pub message: str = ""
+    pub synced: bool = false
+    pub location_kind: str = ""
+    pub source: str = ""
+}
+
+/// One dispatchable request with the metadata needed to interpret its reply
+/// and retry it later without recomputing user input.
+pub struct ProjectCreateRequest {
+    pub flow: ProjectCreateFlow = .Register
+    pub operation: str = ""
+    pub body: str = ""
+    pub error_mode: ProjectCreateErrorMode = .Modal
+    pub source: str = ""
+    pub connection_key: str = ""
+    pub name: str = ""
+    pub workspace_id: str = ""
+    pub last_used_key: str = ""
+    pub last_used_dir: str = ""
+    pub location_kind: str = ""
+    pub platform: str = ""
+    pub reported_platform: Option<str> = .None
+}
+
+/// In-flight host request fenced to one connection authority snapshot.
+pub struct ProjectCreatePending {
+    pub token: u64 = 0
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub generation: u64 = 0
+    pub seq: u64 = 0
+    pub request: ProjectCreateRequest = ProjectCreateRequest {}
+}
+
+/// A remote draft waits for its mirrored catalog row until this deadline.
+pub struct ProjectCreateMirrorWatch {
+    pub project_id: str = ""
+    pub deadline_ms: u64 = 0
+}
+
+/// Portable state machine for the add existing / create / clone project flow.
+/// Host work runs through `state.Connection` v3 routes and procedures; shell
+/// folder dialogs and client effects are typed `ProjectCreateEffect` values.
+pub struct ProjectCreateState {
+    priv bound: bool = false
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub generation: u64 = 0
+    pub platform: str = ""
+    pub error: str = ""
+    pub pending: Option<ProjectCreatePending> = .None
+    pub retry: Option<ProjectCreateRequest> = .None
+    pub picker_open: bool = false
+    pub picker_choice: protocol.ProjectCreateChoice = protocol.ProjectCreateChoice {}
+    pub picker_default_dir: str = ""
+    pub mirrored_ids: Vec<str> = []
+    pub mirror_watches: Vec<ProjectCreateMirrorWatch> = []
+    pub machine_home: Option<protocol.ProjectOptionsLocation> = .None
+    pub effects: Vec<ProjectCreateEffect> = []
+    pub stale_rejected: u64 = 0
+    pub applied_count: u64 = 0
+}
+
+/// Create an empty controller.
+pub fn ProjectCreateState.new() -> ProjectCreateState { ProjectCreateState {} }
+
+/// Record the local client platform (`darwin`, `linux`, `win32`) used to
+/// derive local project locations and scratch kinds.
+pub fn ProjectCreateState.set_platform(mut s: ProjectCreateState, platform: str) {
+    s.platform = platform.clone()
+}
+
+/// Whether a host request or shell folder picker is active.
+pub fn ProjectCreateState.is_busy(s: ProjectCreateState) -> bool {
+    s.pending.is_some() || s.picker_open
+}
+
+/// Drain queued effects in emission order for the client adapter.
+pub fn ProjectCreateState.take_effects(mut s: ProjectCreateState) -> Vec<ProjectCreateEffect> {
+    std.mem.replace(mut s.effects, [])
+}
+
+/// Whether a remote draft is waiting for a mirrored catalog row.
+pub fn ProjectCreateState.has_mirror_watch(s: ProjectCreateState, project_id: str) -> bool {
+    s.mirror_watches.any { watch => watch.project_id == project_id }
+}
+
+/// Consume the modal failure text after the view has rendered it.
+pub fn ProjectCreateState.take_error(mut s: ProjectCreateState) -> str {
+    std.mem.replace(mut s.error, "")
+}

@@ -1,0 +1,198 @@
+namespace protocol
+
+priv fn smp_bool_map(pairs: Vec<(str, bool)>) -> std.OrderedMap<str, bool> {
+    let map: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    for pair in pairs { map.insert(pair.0.clone(), pair.1) }
+    move map
+}
+
+priv fn smp_workflow_map(pairs: Vec<(str, Vec<u64>)>) -> std.OrderedMap<str, Vec<u64>> {
+    let map: std.OrderedMap<str, Vec<u64>> = std.OrderedMap.new<str, Vec<u64>>()
+    for pair in pairs { map.insert(pair.0.clone(), pair.1.clone()) }
+    move map
+}
+
+priv fn smp_prefs() -> SidebarMemoryUiPrefs {
+    let ids: Vec<u64> = [1, 2]
+    SidebarMemoryUiPrefs {
+        collapsed_projects: smp_bool_map([("p1", true), ("p2", false)]),
+        pinned_github_workflows: smp_workflow_map([("p3", ids)]),
+        flat_list_project_filter: .Some(["a", "b"]),
+        footer_collapsed: true,
+    }
+}
+
+test "sidebar memory: ui v1 preferences encode exact partialized envelope and round-trip" {
+    assert SIDEBAR_MEMORY_UI_KEY == "poracode-sidebar-ui"
+    assert SIDEBAR_MEMORY_UI_VERSION == 1
+    assert SIDEBAR_MEMORY_LEGACY_COLLAPSED_PROJECTS_KEY == "poracode-collapsed-projects"
+    let prefs = smp_prefs()
+    let payload = sidebar_memory_ui_payload_json(prefs)
+    assert payload == r#"{"collapsedProjects":{"p1":true,"p2":false},"pinnedGitHubWorkflows":{"p3":[1,2]},"flatListProjectFilter":["a","b"],"footerCollapsed":true}"#
+    let stored = sidebar_memory_ui_storage_json(prefs)
+    assert stored == r#"{"state":{"collapsedProjects":{"p1":true,"p2":false},"pinnedGitHubWorkflows":{"p3":[1,2]},"flatListProjectFilter":["a","b"],"footerCollapsed":true},"version":1}"#
+    assert !stored.contains("collapsedWorktrees") && !stored.contains("threadListLimits")
+    assert !stored.contains("flatListShowDone") && !stored.contains("editingThreadId")
+
+    let read = sidebar_memory_ui_storage_parse(true, stored)
+    assert read.kind is .V1 && read.version == 1
+    assert read.payload.has_collapsed_projects && read.payload.collapsed_projects.len() == 2
+    assert read.payload.collapsed_projects.get_cloned("p1") == .Some(true)
+    assert read.payload.collapsed_projects.get_cloned("p2") == .Some(false)
+    assert read.payload.has_pinned_github_workflows && read.payload.pinned_github_workflows.len() == 1
+    let pinned = read.payload.pinned_github_workflows.get_cloned("p3")
+    let .Some(pinned_ids) = pinned else { assert false; return }
+    assert pinned_ids == [1, 2]
+    assert read.payload.has_flat_list_project_filter
+    assert read.payload.flat_list_project_filter == .Some(["a", "b"])
+    assert read.payload.has_footer_collapsed && read.payload.footer_collapsed
+
+    let parsed = sidebar_memory_ui_payload_parse(payload)
+    let .Some(round) = parsed else { assert false; return }
+    assert round.has_collapsed_projects && round.collapsed_projects.get_cloned("p2") == .Some(false)
+    assert round.has_flat_list_project_filter && round.flat_list_project_filter == .Some(["a", "b"])
+    assert round.has_footer_collapsed && round.footer_collapsed
+
+    let empty = SidebarMemoryUiPrefs {}
+    assert sidebar_memory_ui_payload_json(empty) == r#"{"collapsedProjects":{},"pinnedGitHubWorkflows":{},"flatListProjectFilter":null,"footerCollapsed":false}"#
+    let empty_read = sidebar_memory_ui_storage_parse(true, sidebar_memory_ui_storage_json(empty))
+    assert empty_read.kind is .V1 && empty_read.version == 1
+    // Serializing an empty store writes every key, including null and
+    // false. Presence and value are distinct when merging an older slice.
+    assert empty_read.payload.has_collapsed_projects && empty_read.payload.has_pinned_github_workflows
+    assert empty_read.payload.has_flat_list_project_filter && empty_read.payload.has_footer_collapsed
+    assert empty_read.payload.collapsed_projects.is_empty() && empty_read.payload.pinned_github_workflows.is_empty()
+    let .Some(absent)=sidebar_memory_ui_payload_parse("{}") else {assert false;return}
+    assert !absent.has_collapsed_projects && !absent.has_pinned_github_workflows
+    assert !absent.has_flat_list_project_filter && !absent.has_footer_collapsed
+    assert empty_read.payload.flat_list_project_filter.is_none() && !empty_read.payload.footer_collapsed
+}
+
+test "sidebar memory: ui v1 parse tolerates additive omissions and rejects malformed or future versions" {
+    let old = sidebar_memory_ui_payload_parse(r#"{"collapsedProjects":{"p1":true},"pinnedGitHubWorkflows":{"p2":[1]}}"#)
+    let .Some(old_payload) = old else { assert false; return }
+    assert old_payload.has_collapsed_projects && old_payload.collapsed_projects.get_cloned("p1") == .Some(true)
+    assert old_payload.has_pinned_github_workflows
+    let old_pinned = old_payload.pinned_github_workflows.get_cloned("p2")
+    let .Some(old_pinned_ids) = old_pinned else { assert false; return }
+    assert old_pinned_ids == [1]
+    assert !old_payload.has_flat_list_project_filter && old_payload.flat_list_project_filter.is_none()
+    assert !old_payload.has_footer_collapsed && !old_payload.footer_collapsed
+
+    let older_envelope = sidebar_memory_ui_storage_parse(
+        true,
+        r#"{"state":{"collapsedProjects":{"p1":true},"pinnedGitHubWorkflows":{"p2":[1]}},"version":1}"#,
+    )
+    assert older_envelope.kind is .V1 && older_envelope.version == 1
+    assert older_envelope.payload.has_collapsed_projects && older_envelope.payload.has_pinned_github_workflows
+    assert !older_envelope.payload.has_flat_list_project_filter && !older_envelope.payload.has_footer_collapsed
+
+    let with_filter = sidebar_memory_ui_payload_parse(r#"{"flatListProjectFilter":["a","b"],"footerCollapsed":true}"#)
+    let .Some(filter_payload) = with_filter else { assert false; return }
+    assert filter_payload.has_flat_list_project_filter && filter_payload.flat_list_project_filter == .Some(["a", "b"])
+    assert filter_payload.has_footer_collapsed && filter_payload.footer_collapsed
+
+    let empty_state = sidebar_memory_ui_storage_parse(true, r#"{"state":{},"version":1}"#)
+    assert empty_state.kind is .V1 && !empty_state.payload.has_collapsed_projects
+    assert !empty_state.payload.has_flat_list_project_filter && !empty_state.payload.has_footer_collapsed
+
+    let extra = sidebar_memory_ui_storage_parse(
+        true,
+        r#"{"state":{"collapsedProjects":{"p1":true},"unknownKey":1},"version":1}"#,
+    )
+    assert extra.kind is .V1 && extra.payload.collapsed_projects.get_cloned("p1") == .Some(true)
+
+    let future = sidebar_memory_ui_storage_parse(true, r#"{"state":{"footerCollapsed":true},"version":2}"#)
+    assert future.kind is .Unsupported && future.version == 2 && !future.payload.has_footer_collapsed
+    let zero = sidebar_memory_ui_storage_parse(true, r#"{"state":{},"version":0}"#)
+    assert zero.kind is .Unsupported && zero.version == 0
+
+    assert sidebar_memory_ui_storage_parse(false, "").kind is .Absent
+    assert sidebar_memory_ui_storage_parse(true, r#"{"state":{}}"#).kind is .Malformed
+    assert sidebar_memory_ui_storage_parse(true, "{bad").kind is .Malformed
+    assert sidebar_memory_ui_storage_parse(true, "[]").kind is .Malformed
+    assert sidebar_memory_ui_storage_parse(true, r#"{"state":{},"version":1} trailing"#).kind is .Malformed
+    assert sidebar_memory_ui_storage_parse(true, r#"{"state":[],"version":1}"#).kind is .Malformed
+    assert sidebar_memory_ui_storage_parse(
+        true, r#"{"state":{"flatListProjectFilter":"a"},"version":1}"#
+    ).kind is .Malformed
+    assert sidebar_memory_ui_storage_parse(
+        true, r#"{"state":{"collapsedProjects":{"p1":"yes"}},"version":1}"#
+    ).kind is .Malformed
+    assert sidebar_memory_ui_storage_parse(
+        true, r#"{"state":{"pinnedGitHubWorkflows":{"p":[1,"2"]}},"version":1}"#
+    ).kind is .Malformed
+    assert sidebar_memory_ui_storage_parse(
+        true, r#"{"state":{"footerCollapsed":"true"},"version":1}"#
+    ).kind is .Malformed
+    assert sidebar_memory_ui_payload_parse("[]").is_none()
+    assert sidebar_memory_ui_payload_parse("{bad").is_none()
+}
+
+test "sidebar memory: legacy collapsed projects parse rejects malformed maps" {
+    let parsed = sidebar_memory_legacy_projects_parse(r#"{"p1":true,"p2":false}"#)
+    assert parsed.len() == 2
+    assert parsed.get_cloned("p1") == .Some(true) && parsed.get_cloned("p2") == .Some(false)
+    assert sidebar_memory_legacy_projects_parse("").len() == 0
+    assert sidebar_memory_legacy_projects_parse("[]").len() == 0
+    assert sidebar_memory_legacy_projects_parse(r#"{"p1":"yes"}"#).len() == 0
+    assert sidebar_memory_legacy_projects_parse("{bad").len() == 0
+    assert sidebar_memory_legacy_collapsed_parse("true")
+    assert !sidebar_memory_legacy_collapsed_parse("false")
+    assert !sidebar_memory_legacy_collapsed_parse("1")
+    assert !sidebar_memory_legacy_collapsed_parse("")
+}
+
+test "sidebar memory: overlay parse unwraps legacy zustand envelope and classifies versions" {
+    assert SIDEBAR_MEMORY_OVERLAY_KEY == "poracode-sidebar-overlay"
+    assert SIDEBAR_MEMORY_OVERLAY_VERSION == 2
+    assert SIDEBAR_MEMORY_LEGACY_COLLAPSED_KEY == "poracode-sidebar-collapsed"
+    assert sidebar_memory_overlay_parse(false, "").kind is .Absent
+
+    let pre_v2 = sidebar_memory_overlay_parse(true, r#"{"isCollapsed":true}"#)
+    assert pre_v2.kind is .Legacy && pre_v2.version == 0
+    assert pre_v2.slice.version.is_none() && pre_v2.slice.is_collapsed == .Some(true)
+
+    let wrapped_pre_v2 = sidebar_memory_overlay_parse(
+        true, r#"{"state":{"isCollapsed":true},"version":1}"#
+    )
+    assert wrapped_pre_v2.kind is .Legacy
+    assert wrapped_pre_v2.slice.version.is_none() && wrapped_pre_v2.slice.is_collapsed == .Some(true)
+
+    let wrapped_v2 = sidebar_memory_overlay_parse(
+        true, r#"{"state":{"version":2,"isCollapsed":true},"version":1}"#
+    )
+    assert wrapped_v2.kind is .V2 && wrapped_v2.version == 2
+    assert wrapped_v2.slice.version == .Some(2) && wrapped_v2.slice.is_collapsed == .Some(true)
+
+    let v2 = sidebar_memory_overlay_parse(true, r#"{"version":2,"isCollapsed":false}"#)
+    assert v2.kind is .V2 && v2.version == 2 && v2.slice.is_collapsed == .Some(false)
+    let v2_missing = sidebar_memory_overlay_parse(true, r#"{"version":2}"#)
+    assert v2_missing.kind is .V2 && v2_missing.slice.is_collapsed.is_none()
+
+    let v1 = sidebar_memory_overlay_parse(true, r#"{"version":1,"isCollapsed":false}"#)
+    assert v1.kind is .Legacy && v1.version == 1 && v1.slice.is_collapsed == .Some(false)
+
+    let future = sidebar_memory_overlay_parse(true, r#"{"version":3,"isCollapsed":true}"#)
+    assert future.kind is .Future && future.version == 3 && future.slice.is_collapsed == .Some(true)
+
+    let nulls = sidebar_memory_overlay_parse(true, r#"{"version":null,"isCollapsed":null}"#)
+    assert nulls.kind is .Legacy && nulls.slice.version.is_none() && nulls.slice.is_collapsed.is_none()
+
+    assert sidebar_memory_overlay_parse(true, "{bad").kind is .Malformed
+    assert sidebar_memory_overlay_parse(true, "[]").kind is .Malformed
+    assert sidebar_memory_overlay_parse(true, r#"{"isCollapsed":"yes"}"#).kind is .Malformed
+    assert sidebar_memory_overlay_parse(true, r#"{"version":"2"}"#).kind is .Malformed
+    assert sidebar_memory_overlay_parse(true, r#"{"version":2,"isCollapsed":"yes"}"#).kind is .Malformed
+    assert sidebar_memory_overlay_parse(true, r#"{"version":2} trailing"#).kind is .Malformed
+}
+
+test "sidebar memory: overlay persist json and warning copy match production" {
+    assert sidebar_memory_overlay_persist_json(true) == r#"{"version":2,"isCollapsed":true}"#
+    assert sidebar_memory_overlay_persist_json(false) == r#"{"version":2,"isCollapsed":false}"#
+    let parsed = sidebar_memory_overlay_parse(true, sidebar_memory_overlay_persist_json(true))
+    assert parsed.kind is .V2 && parsed.slice.is_collapsed == .Some(true)
+    assert sidebar_memory_persist_warning("poracode-sidebar-ui") == "[localStorage] failed to persist poracode-sidebar-ui"
+    assert sidebar_memory_remove_warning("poracode-sidebar-ui") == "[localStorage] failed to remove poracode-sidebar-ui"
+    assert sidebar_memory_ui_unavailable_warning() == "[zustand persist middleware] Unable to update item 'poracode-sidebar-ui', the given storage is currently unavailable."
+}

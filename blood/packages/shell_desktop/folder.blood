@@ -1,0 +1,41 @@
+namespace shell_desktop
+
+/// Decode one NUL-terminated selection. A native dialog returning zero
+/// represents ordinary cancellation, distinct from an unavailable picker.
+priv fn single_selection(buffer:[u8],count:u64)->Option<str> {
+    if count==0 {return .Some("")}
+    if count<2 || count>buffer.len() || buffer[count-1]!=0 {return .None}
+    let path=std.text.from_utf8_slice(buffer[0..count-1])??""
+    if path.is_empty() || path.contains("\x00") {return .None}
+    .Some(move path)
+}
+
+/// Native dialogs run on the foreground thread and only for a user
+/// gesture in local desktop settings. A remote host browses its own tree.
+priv fn folder_io(mut model:ui_app.Model)->bool needs {Installation} {
+    if model.surface!=.Desktop || model.remote_session {return false}
+    if model.managed && model.add_project && model.project_form.local &&
+        std.mem.replace(mut model.project_form.dialog,.None) is .Some(job) {
+        if !state.tree_authority_matches(job.owner,model.connection) || job.generation!=model.project_form.generation {return false}
+        let bytes=Vec.filled<u8>(131072,0)
+        let count=Installation.folder(mut bytes,job.initial).to_u64()
+        let path=single_selection(bytes.view_of(),count)
+        let workspace=model.workspaces.filter.current(false).to_owned()
+        let validated:Option<str>=if path is .Some(selected) && !selected.is_empty() && !model.project_form.name.is_empty() &&
+            model.project_form.page==.New {
+            let kind=if model.platform=="win32" {"windows"} else {"posix"}
+            if join_project_directory(selected,model.project_form.name,kind).is_empty() {.None} else {move path}
+        } else {move path}
+        model.project_form.folder_result(mut model.connection,job,validated,workspace)
+        model.update_create_menu()
+        return true
+    }
+    if model.page!=.Settings ||
+        model.directory.active!="worktrees" || model.directory.suspended {return false}
+    let .Some(request)=model.tree_prefs.take_local(model.connection) else {return false}
+    let bytes=Vec.filled<u8>(131072,0)
+    let count=Installation.folder(mut bytes,request.initial).to_u64()
+    let path=single_selection(bytes.view_of(),count)
+    let _=model.tree_prefs.finish_local(mut model.prefs,mut model.connection,request,path)
+    true
+}

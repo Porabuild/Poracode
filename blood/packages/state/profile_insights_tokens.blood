@@ -1,0 +1,213 @@
+namespace state
+
+priv fn pi_append_tokens(mut cards:Vec<ProfileInsightCard>, labels:Catalog, recent:protocol.ProfileRecentTokenActivity) {
+    let locale = labels.locale.clone()
+    let last7d = recent.last_7d.clone()
+    let prev7d = recent.prev_7d.clone()
+    let token_delta = pi_pct_u64(last7d.tokens, prev7d.tokens)
+    if prev7d.tokens >= 10000u64 && token_delta is .Some(change) && std.f64.abs(change) >= 15.0 {
+        let pct = pi_round(std.f64.abs(change))
+        let value = if pct > 999u64 { 999u64 } else { pct }
+        let compact = profile_compact(last7d.tokens.to_f64())
+        let up = change >= 0.0
+        let key = if up { "Token usage is up {percent}% this week ({compact})" }
+            else { "Token usage is down {percent}% this week ({compact})" }
+        let text = pi_r3(labels, key, "percent", "$value", labels, "compact", compact)
+        let tone = if up { "positive" } else { "neutral" }
+        let badge = if up { "+$value%" } else { "-$value%" }
+        let icon = if up { "trend-up" } else { "trend-down" }
+        pi_push(mut cards, "insight:tokens-trend", "tokens-trend", "tokens", 85u64, icon, tone, badge, labels, text)
+    }
+    if last7d.estimated_usd >= 0.5 {
+        let cost = profile_cost(last7d.estimated_usd, "USD", locale)
+        let text = pi_r2(labels, "This week's usage equals ~{cost} at API rates", "cost", cost)
+        pi_push(mut cards, "insight:weekly-cost", "weekly-cost", "tokens", 68u64, "coins", "neutral", cost, labels, text)
+    }
+    let total_input = last7d.input_tokens + last7d.cache_read_tokens + last7d.cache_write_tokens
+    if total_input >= 10000u64 && last7d.cache_read_tokens > 0u64 {
+        let cache_pct = pi_round(last7d.cache_read_tokens.to_f64() / total_input.to_f64() * 100.0)
+        if cache_pct >= 30u64 {
+            let text = pi_r2(labels, "Prompt caching covered {percent}% of your input tokens this week", "percent", "$cache_pct")
+            pi_push(mut cards, "insight:cache-efficiency", "cache-efficiency", "tokens", 69u64, "zap", "positive", "$cache_pct%", labels, text)
+        }
+    }
+}
+
+priv fn pi_append_envs(mut cards:Vec<ProfileInsightCard>, labels:Catalog, envs:[ProfileEnvSummary]) {
+    if envs.len() < 2u64 { return }
+    let active_week:Vec<u64> = []
+    let active_yesterday:Vec<u64> = []
+    let week_prompts:Vec<u64> = []
+    let total_week = 0u64
+    for i in 0u64..envs.len() {
+        let env = envs[i]
+        let mut_w = 0u64
+        let mut_y = 0u64
+        if env.core.recent is .Some(rec) {
+            mut_w = rec.last_7d.prompts
+            mut_y = rec.yesterday.prompts
+        } else {
+            mut_w = pi_sum_heatmap_days(env.core, 7u64)
+            mut_y = pi_sum_heatmap_days(env.core, 2u64)
+        }
+        week_prompts.push(mut_w)
+        if mut_w > 0u64 { active_week.push(i) }
+        if mut_y > 0u64 { active_yesterday.push(i) }
+        total_week += mut_w
+    }
+    if active_yesterday.len() >= 2u64 {
+        let text = pi_r2(labels, "You coded across {count} connected environments yesterday", "count", "${active_yesterday.len()}")
+        pi_push(mut cards, "insight:envs-active", "envs-active", "env", 81u64, "monitor", "accent", labels.text("Multi-env").to_owned(), labels, text)
+    } else if active_week.len() >= 2u64 {
+        let text = pi_r2(labels, "You coded across {count} connected environments this week", "count", "${active_week.len()}")
+        pi_push(mut cards, "insight:envs-active", "envs-active", "env", 81u64, "monitor", "accent", labels.text("Multi-env").to_owned(), labels, text)
+    }
+    if active_week.len() >= 2u64 && total_week >= 8u64 {
+        let best = 0u64
+        for index in active_week {
+            if week_prompts[index] > week_prompts[best] { best = index }
+        }
+        let share = pi_round(week_prompts[best].to_f64() / total_week.to_f64() * 100.0)
+        if share >= 45u64 && share < 98u64 {
+            let env = envs[best]
+            let text = pi_r3(labels, "<0>{envLabel}</0> ran {percent}% of your prompts this week", "envLabel", env.label, labels, "percent", "$share")
+            pi_push(mut cards, "insight:env-top", "env-top", "env", 75u64, "monitor", "neutral", "$share%", labels, text)
+        }
+    }
+    // Specialization: two environments with different top providers this week.
+    let specs:Vec<u64> = []
+    for i in 0u64..envs.len() {
+        let env = envs[i]
+        if env.core.recent is .Some(rec) {
+            if rec.last_7d.prompts >= 5u64 && rec.last_7d.providers.len() > 0u64 && rec.last_7d.providers[0].percent >= 45.0 {
+                specs.push(i)
+            }
+        }
+    }
+    if specs.len() >= 2u64 {
+        let first = specs[0]
+        let first_env = envs[first]
+        let first_key = ""
+        let first_provider = ""
+        if first_env.core.recent is .Some(rec) {
+            if rec.last_7d.providers.len() > 0u64 {
+                first_key = rec.last_7d.providers[0].key.clone()
+                first_provider = rec.last_7d.providers[0].label.clone()
+            }
+        }
+        let second:Option<u64> = .None
+        let second_top_label = ""
+        if !first_key.is_empty() {
+            for i in 1u64..specs.len() {
+                let env = envs[specs[i]]
+                if env.core.recent is .Some(rec) && rec.last_7d.providers[0].key != first_key {
+                    second = .Some(specs[i])
+                    second_top_label = rec.last_7d.providers[0].label.clone()
+                    break
+                }
+            }
+        }
+        if second is .Some(index) {
+            let env_b = envs[index]
+            let text = pi_r5(labels, "<0>{envA}</0> leaned {providerA} while <1>{envB}</1> leaned {providerB} this week", "envA", first_env.label, labels, "providerA", first_provider, labels, "envB", env_b.label, labels, "providerB", second_top_label)
+            pi_push(mut cards, "insight:env-specialization", "env-specialization", "env", 83u64, "monitor", "accent", labels.text("Multi-env").to_owned(), labels, text)
+        }
+    }
+    let mut_surge_env = ""
+    let mut_surge_pct = 0u64
+    for i in 0u64..envs.len() {
+        let env = envs[i]
+        if env.core.recent is .Some(rec) {
+            if rec.prev_7d.prompts >= 5u64 && rec.last_7d.prompts >= rec.prev_7d.prompts + 4u64 {
+                let change_opt = pi_pct_u64(rec.last_7d.prompts, rec.prev_7d.prompts)
+                if change_opt is .Some(change) && change >= 30.0 {
+                    let pct = pi_round(change)
+                    let value = if pct > 999u64 { 999u64 } else { pct }
+                    if mut_surge_env.is_empty() || value > mut_surge_pct {
+                        mut_surge_env = env.label.clone()
+                        mut_surge_pct = value
+                    }
+                }
+            }
+        }
+    }
+    if !mut_surge_env.is_empty() {
+        let text = pi_r3(labels, "Activity on <0>{envLabel}</0> jumped {percent}% this week", "envLabel", mut_surge_env, labels, "percent", "$mut_surge_pct")
+        pi_push(mut cards, "insight:env-surge:${envs[0].id}", "env-surge", "env", 79u64, "monitor", "positive", "+$mut_surge_pct%", labels, text)
+    }
+}
+
+// Build the ordered highlight list (highest priority first) with localized
+// copy. Callers paginate six cards per page.
+pub fn profile_insight_cards(core:protocol.ProfileCoreStats, tokens:Option<protocol.ProfileTokenStats>, envs:[ProfileEnvSummary],
+    labels:Catalog) -> Vec<ProfileInsightCard> {
+    let cards:Vec<ProfileInsightCard> = []
+    let totals = core.totals
+    if totals.current_streak_days >= 2u64 {
+        let current = totals.current_streak_days
+        let longest = if totals.longest_streak_days > current { totals.longest_streak_days } else { current }
+        let text = if current >= longest {
+            pi_r2(labels, "{current, plural, one {# day} other {# days}} in a row · your best streak yet", "current", "$current")
+        } else {
+            pi_r3(labels, "{current, plural, one {# day} other {# days}} in a row · your best is {longest}", "current", "$current", labels, "longest", "$longest")
+        }
+        pi_push(mut cards, "insight:streak", "streak", "milestone", 87u64, "flame", "warning", labels.text("Streak").to_owned(), labels, text)
+    }
+    let week_cells = pi_last_week_cells(core)
+    let week_prompts = 0u64
+    for cell in week_cells { week_prompts += cell.count }
+    if week_prompts >= 5u64 {
+        let busiest_index = 0u64
+        let busiest_count = 0u64
+        for i in 0u64..week_cells.len() {
+            if week_cells[i].count > busiest_count { busiest_count = week_cells[i].count; busiest_index = i }
+        }
+        let day = week_cells[busiest_index].day
+        if busiest_count > 0u64 {
+            let weekday = profile_weekday(day)
+            let text = pi_r3(labels, "{prompts, plural, one {# prompt} other {# prompts}} this week · busiest on {weekday}", "prompts", "$week_prompts", labels, "weekday", weekday)
+            pi_push(mut cards, "insight:week-prompts", "week-prompts", "trend", 77u64, "trend", "neutral", labels.text("7d").to_owned(), labels, text)
+        } else {
+            let text = pi_r2(labels, "{prompts, plural, one {# prompt} other {# prompts}} this week", "prompts", "$week_prompts")
+            pi_push(mut cards, "insight:week-prompts", "week-prompts", "trend", 77u64, "trend", "neutral", labels.text("7d").to_owned(), labels, text)
+        }
+    }
+    if core.insights.top_model is .Some(top) && totals.total_prompts >= 20u64 && top.percent >= 25.0 {
+        let pct = pi_round(top.percent)
+        let text = pi_r3(labels, "<0>{label}</0> handles {percent}% of your prompts", "label", top.label, labels, "percent", "$pct")
+        pi_push(mut cards, "insight:top-model", "top-model", "milestone", 58u64, "model", "neutral", "$pct%", labels, text)
+    }
+    if core.insights.most_active_hour is .Some(hour) && totals.total_prompts >= 10u64 {
+        let label = profile_hour_label(hour.hour)
+        let text = pi_r2(labels, "You're most active around {hourLabel}", "hourLabel", label)
+        pi_push(mut cards, "insight:active-hour", "active-hour", "behavior", 56u64, "clock", "neutral", label, labels, text)
+    }
+    let longest_minutes = (totals.longest_task_ms + 30000u64) / 60000u64
+    if longest_minutes >= 10u64 {
+        let duration = pi_minutes_duration(longest_minutes)
+        let text = pi_r2(labels, "Your longest task ran {duration}", "duration", duration)
+        pi_push(mut cards, "insight:longest-task", "longest-task", "milestone", 54u64, "timer", "neutral", duration, labels, text)
+    }
+    let token_recent_opt:Option<protocol.ProfileRecentTokenActivity> = if tokens is .Some(ts) { ts.recent.clone() } else { .None }
+    if core.recent is .Some(rec) {
+        pi_append_switch_trend(mut cards, labels, rec.last_7d, rec.prev_7d, rec.last_30d, rec.prev_30d)
+        pi_append_recency(mut cards, labels, rec.today, rec.yesterday, rec.last_30d, token_recent_opt)
+        pi_append_behavior(mut cards, labels, rec.last_7d, rec.prev_7d, rec.last_30d)
+    }
+    if token_recent_opt is .Some(tr) { pi_append_tokens(mut cards, labels, tr) }
+    pi_append_envs(mut cards, labels, envs)
+    if totals.total_prompts >= 100u64 && totals.total_threads >= 10u64 {
+        let prompts_text = "${totals.total_prompts}"
+        let threads_text = "${totals.total_threads}"
+        let text = pi_r3(labels, "{promptsText} total prompts across {threadsText} threads", "promptsText", prompts_text, labels, "threadsText", threads_text)
+        pi_push(mut cards, "insight:total-milestone", "total-milestone", "milestone", 45u64, "flame", "neutral", prompts_text, labels, text)
+    }
+    cards.sort_by { a, b =>
+        if a.priority > b.priority { .Less }
+        else if a.priority < b.priority { .Greater }
+        else if a.order < b.order { .Less }
+        else if a.order > b.order { .Greater }
+        else { .Equal }
+    }
+    move cards
+}

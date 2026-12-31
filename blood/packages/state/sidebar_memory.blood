@@ -1,0 +1,597 @@
+/// Device-local sidebar preference stores and desktop overlay state. Extends
+/// the shipped `SidebarRowsUiState` without duplicating its reducers, keeps
+/// transient/session data out of persisted payloads, and exposes pure storage
+/// result handlers for the web and desktop shell adapters.
+namespace state
+
+/// One pure storage read outcome passed in by the platform adapter.
+pub struct SidebarMemoryStorageReadResult {
+    pub available: bool = false
+    pub ok: bool = false
+    pub present: bool = false
+    pub raw: str = ""
+    pub error: str = ""
+}
+
+/// One pure storage write/remove outcome. `stored` is the committed value the
+/// adapter must retain: the new value on success, the previous value on a
+/// rejected quota or security write.
+pub struct SidebarMemoryStorageResult {
+    pub applied: bool = false
+    pub stored: Option<str> = .None
+    pub warning: str = ""
+    pub error: str = ""
+}
+
+/// Best-effort JSON storage availability marker. Mirrors
+/// `createBestEffortJsonStorage()` returning undefined when the storage getter
+/// cannot be accessed.
+@derive(Copy, Eq)
+pub struct SidebarMemoryBestEffortStorage {
+    pub available: bool = true
+}
+
+/// Build a storage read result from the adapter's storage outcome.
+priv fn sidebar_memory_storage_read_result(
+    available: bool,
+    ok: bool,
+    present: bool,
+    raw: str,
+    error: str,
+) -> SidebarMemoryStorageReadResult {
+    if !available {
+        return SidebarMemoryStorageReadResult { error: error.clone() }
+    }
+    if !ok {
+        return SidebarMemoryStorageReadResult {
+            available: true,
+            ok: false,
+            present: false,
+            raw: "",
+            error: error.clone(),
+        }
+    }
+    SidebarMemoryStorageReadResult {
+        available: true,
+        ok: true,
+        present: present,
+        raw: if present { raw.clone() } else { "" },
+        error: "",
+    }
+}
+
+/// `Some` only when the adapter could access its JSON storage.
+pub fn sidebar_memory_best_effort_storage(accessible: bool) -> Option<SidebarMemoryBestEffortStorage> {
+    if !accessible { return .None }
+    .Some(SidebarMemoryBestEffortStorage { available: true })
+}
+
+/// Commit one best-effort JSON write. A failed write keeps the previous value
+/// and reports the exact console warning without throwing into the caller.
+pub fn sidebar_memory_storage_apply_write(
+    key: str,
+    previous: Option<str>,
+    next: str,
+    ok: bool,
+    error: str,
+) -> SidebarMemoryStorageResult {
+    if ok {
+        return SidebarMemoryStorageResult {
+            applied: true,
+            stored: .Some(next.clone()),
+            warning: "",
+            error: "",
+        }
+    }
+    SidebarMemoryStorageResult {
+        applied: false,
+        stored: previous.clone(),
+        warning: protocol.sidebar_memory_persist_warning(key),
+        error: error.clone(),
+    }
+}
+
+/// Commit one best-effort JSON remove. A failed remove keeps the previous
+/// value and reports the exact console warning without throwing.
+pub fn sidebar_memory_storage_apply_remove(
+    key: str,
+    previous: Option<str>,
+    ok: bool,
+    error: str,
+) -> SidebarMemoryStorageResult {
+    if ok {
+        return SidebarMemoryStorageResult {
+            applied: true,
+            stored: .None,
+            warning: "",
+            error: "",
+        }
+    }
+    SidebarMemoryStorageResult {
+        applied: false,
+        stored: previous.clone(),
+        warning: protocol.sidebar_memory_remove_warning(key),
+        error: error.clone(),
+    }
+}
+
+/// Persisted sidebar preferences plus the shipped `SidebarRowsUiState` for
+/// session-only filter/view/collapse/paging/draft state.
+pub struct SidebarMemoryUiStore {
+    pub ui: SidebarRowsUiState = SidebarRowsUiState {}
+    pub collapsed_projects: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    pub pinned_github_workflows: std.OrderedMap<str, Vec<u64>> = std.OrderedMap.new<str, Vec<u64>>()
+    pub footer_collapsed: bool = false
+    pub editing_thread_id: Option<str> = .None
+    pub storage_available: bool = true
+    pub hydrated: bool = false
+    pub revision: u64 = 0
+}
+
+/// One UI-store action outcome. `changed` tracks state identity/no-op guards;
+/// `persist` and `json` describe the persisted v1 slice write when it changed.
+pub struct SidebarMemoryUiChange {
+    pub changed: bool = false
+    pub persist: bool = false
+    pub json: str = ""
+    pub warning: str = ""
+}
+
+pub fn sidebar_memory_ui_store_new() -> SidebarMemoryUiStore {
+    SidebarMemoryUiStore {}
+}
+
+/// Project only the four durable sidebar UI fields; session collapse maps,
+/// paging limits, compact Done and inline rename never enter this projection.
+pub fn sidebar_memory_ui_prefs(s: SidebarMemoryUiStore) -> protocol.SidebarMemoryUiPrefs {
+    protocol.SidebarMemoryUiPrefs {
+        collapsed_projects: s.collapsed_projects.clone(),
+        pinned_github_workflows: s.pinned_github_workflows.clone(),
+        flat_list_project_filter: s.ui.flat_filter.clone(),
+        footer_collapsed: s.footer_collapsed,
+    }
+}
+
+pub fn sidebar_memory_ui_storage_json(s: SidebarMemoryUiStore) -> str {
+    protocol.sidebar_memory_ui_storage_json(sidebar_memory_ui_prefs(s))
+}
+
+pub fn sidebar_memory_ui_payload_json(s: SidebarMemoryUiStore) -> str {
+    protocol.sidebar_memory_ui_payload_json(sidebar_memory_ui_prefs(s))
+}
+
+priv fn sidebar_memory_bool_map_equal(
+    left: std.OrderedMap<str, bool>,
+    right: std.OrderedMap<str, bool>,
+) -> bool {
+    if left.len() != right.len() { return false }
+    for key in left.keys() {
+        let value = left.get_cloned(key.clone()) ?? false
+        let other = right.get_cloned(key)
+        if other is .Some(existing) {
+            if existing != value { return false }
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+priv fn sidebar_memory_workflow_map_equal(
+    left: std.OrderedMap<str, Vec<u64>>,
+    right: std.OrderedMap<str, Vec<u64>>,
+) -> bool {
+    if left.len() != right.len() { return false }
+    for key in left.keys() {
+        let values: Vec<u64> = left.get_cloned(key.clone()) ?? []
+        let other = right.get_view(key)
+        let .Some(found) = other else { return false }
+        if values != found { return false }
+    }
+    true
+}
+
+/// Default zustand merge ({ ...current, ...persisted }): only fields present
+/// in the persisted v1 payload override the current/legacy defaults.
+pub fn sidebar_memory_ui_merge(
+    mut s: SidebarMemoryUiStore,
+    payload: protocol.SidebarMemoryUiPayload,
+) -> bool {
+    let changed = false
+    if payload.has_collapsed_projects {
+        if !sidebar_memory_bool_map_equal(s.collapsed_projects, payload.collapsed_projects) {
+            s.collapsed_projects = payload.collapsed_projects.clone()
+            changed = true
+        }
+    }
+    if payload.has_pinned_github_workflows {
+        if !sidebar_memory_workflow_map_equal(s.pinned_github_workflows, payload.pinned_github_workflows) {
+            s.pinned_github_workflows = payload.pinned_github_workflows.clone()
+            changed = true
+        }
+    }
+    if payload.has_flat_list_project_filter {
+        if sidebar_rows_ui_set_filter(mut s.ui, payload.flat_list_project_filter) {
+            changed = true
+        }
+    }
+    if payload.has_footer_collapsed && s.footer_collapsed != payload.footer_collapsed {
+        s.footer_collapsed = payload.footer_collapsed
+        changed = true
+    }
+    changed
+}
+
+/// Hydrate the UI store: seed collapsed projects from the legacy key, then
+/// merge a valid v1 payload (missing additive fields keep the current default).
+/// Unsupported or malformed payloads start from the legacy/default seed.
+pub fn sidebar_memory_ui_hydrate(
+    primary: SidebarMemoryStorageReadResult,
+    legacy: SidebarMemoryStorageReadResult,
+) -> SidebarMemoryUiStore {
+    let available = primary.available
+    let store = SidebarMemoryUiStore { storage_available: available }
+    if available {
+        if legacy.available && legacy.ok && legacy.present {
+            store.collapsed_projects = protocol.sidebar_memory_legacy_projects_parse(legacy.raw)
+        }
+        if primary.ok && primary.present {
+            let parsed = protocol.sidebar_memory_ui_storage_parse(true, primary.raw)
+            if parsed.kind is .V1 {
+                let _ = sidebar_memory_ui_merge(mut store, parsed.payload)
+            }
+        }
+    }
+    store.hydrated = true
+    store
+}
+
+priv fn sidebar_memory_ui_result(
+    s: SidebarMemoryUiStore,
+    changed: bool,
+    persist: bool,
+) -> SidebarMemoryUiChange {
+    if !s.storage_available {
+        return SidebarMemoryUiChange {
+            changed: changed,
+            persist: false,
+            json: "",
+            warning: protocol.sidebar_memory_ui_unavailable_warning(),
+        }
+    }
+    if changed && persist {
+        return SidebarMemoryUiChange {
+            changed: true,
+            persist: true,
+            json: sidebar_memory_ui_storage_json(s),
+            warning: "",
+        }
+    }
+    SidebarMemoryUiChange { changed: changed, persist: false, json: "", warning: "" }
+}
+
+pub fn sidebar_memory_ui_set_project_collapsed(
+    mut s: SidebarMemoryUiStore,
+    project_id: str,
+    collapsed: bool,
+) -> SidebarMemoryUiChange {
+    let current = s.collapsed_projects.get_cloned(project_id) ?? false
+    if current == collapsed {
+        return sidebar_memory_ui_result(s, false, false)
+    }
+    s.collapsed_projects.insert(project_id.clone(), collapsed)
+    if collapsed {
+        let _ = s.ui.thread_list_limits.remove(project_id)
+    }
+    s.revision += 1
+    sidebar_memory_ui_result(s, true, true)
+}
+
+pub fn sidebar_memory_ui_toggle_project_collapsed(
+    mut s: SidebarMemoryUiStore,
+    project_id: str,
+) -> SidebarMemoryUiChange {
+    let current = s.collapsed_projects.get_cloned(project_id) ?? false
+    sidebar_memory_ui_set_project_collapsed(mut s, project_id, !current)
+}
+
+pub fn sidebar_memory_ui_toggle_pinned_workflow(
+    mut s: SidebarMemoryUiStore,
+    project_id: str,
+    workflow_id: u64,
+) -> SidebarMemoryUiChange {
+    let current: Vec<u64> = s.pinned_github_workflows.get_cloned(project_id) ?? []
+    let next: Vec<u64> = []
+    if current.contains(workflow_id) {
+        for id in current {
+            if id != workflow_id { next.push(id) }
+        }
+    } else {
+        for id in current { next.push(id) }
+        next.push(workflow_id)
+    }
+    s.pinned_github_workflows.insert(project_id.clone(), move next)
+    s.revision += 1
+    sidebar_memory_ui_result(s, true, true)
+}
+
+pub fn sidebar_memory_ui_set_worktree_collapsed(
+    mut s: SidebarMemoryUiStore,
+    key: str,
+    collapsed: bool,
+) -> SidebarMemoryUiChange {
+    if sidebar_rows_ui_is_collapsed(s.ui, key) == collapsed {
+        return sidebar_memory_ui_result(s, false, false)
+    }
+    sidebar_rows_ui_set_collapsed(mut s.ui, key, collapsed)
+    s.revision += 1
+    sidebar_memory_ui_result(s, true, false)
+}
+
+pub fn sidebar_memory_ui_toggle_worktree_collapsed(
+    mut s: SidebarMemoryUiStore,
+    key: str,
+) -> SidebarMemoryUiChange {
+    let _ = sidebar_rows_ui_toggle_collapsed(mut s.ui, key)
+    s.revision += 1
+    sidebar_memory_ui_result(s, true, false)
+}
+
+pub fn sidebar_memory_ui_reveal_more(
+    mut s: SidebarMemoryUiStore,
+    project_id: str,
+    page_size: u64,
+) -> SidebarMemoryUiChange {
+    let _ = sidebar_rows_ui_reveal_more(mut s.ui, project_id, page_size)
+    s.revision += 1
+    sidebar_memory_ui_result(s, true, false)
+}
+
+pub fn sidebar_memory_ui_set_flat_filter(
+    mut s: SidebarMemoryUiStore,
+    ids: Option<Vec<str>>,
+) -> SidebarMemoryUiChange {
+    if !sidebar_rows_ui_set_filter(mut s.ui, ids) {
+        return sidebar_memory_ui_result(s, false, false)
+    }
+    s.revision += 1
+    sidebar_memory_ui_result(s, true, true)
+}
+
+pub fn sidebar_memory_ui_set_flat_show_done(
+    mut s: SidebarMemoryUiStore,
+    show_done: bool,
+) -> SidebarMemoryUiChange {
+    if s.ui.flat_list_show_done == show_done {
+        return sidebar_memory_ui_result(s, false, false)
+    }
+    s.ui.flat_list_show_done = show_done
+    s.revision += 1
+    sidebar_memory_ui_result(s, true, false)
+}
+
+pub fn sidebar_memory_ui_toggle_footer_collapsed(mut s: SidebarMemoryUiStore) -> SidebarMemoryUiChange {
+    s.footer_collapsed = !s.footer_collapsed
+    s.revision += 1
+    sidebar_memory_ui_result(s, true, true)
+}
+
+pub fn sidebar_memory_ui_set_editing_thread(
+    mut s: SidebarMemoryUiStore,
+    id: Option<str>,
+) -> SidebarMemoryUiChange {
+    s.editing_thread_id = id.clone()
+    s.revision += 1
+    sidebar_memory_ui_result(s, true, false)
+}
+
+/// Desktop/sidebar overlay state, including session-only responsive flags.
+@derive(Copy)
+pub struct SidebarMemoryOverlay {
+    pub is_collapsed: bool = false
+    pub user_collapsed: bool = false
+    pub is_auto_collapsed: bool = false
+    pub is_narrow: bool = false
+    pub closing_overlay: bool = false
+    pub overlay_ready: bool = false
+    pub shell_width: f64 = 0.0
+    pub skip_transition: bool = false
+    pub storage_available: bool = true
+    pub writes_blocked: bool = false
+    pub revision: u64 = 0
+}
+
+pub struct SidebarMemoryOverlayChange {
+    pub changed: bool = false
+    pub persist: bool = false
+    pub json: str = ""
+}
+
+pub struct SidebarMemoryOverlayHydrate {
+    pub overlay: SidebarMemoryOverlay = SidebarMemoryOverlay {}
+    pub migration: bool = false
+    pub migration_json: str = ""
+    pub future_version: u64 = 0
+}
+
+/// Hydrate the overlay preference. Only an explicit v2 slice is trusted.
+/// Pre-v2 (including unversioned) slices migrate: browser surfaces drop the
+/// ambiguous collapse value, Electron surfaces keep the stored pre-v2 value
+/// or the legacy boolean key. Newer versions fail closed and block writes so
+/// their bytes stay untouched. Malformed/absent documents fall back to the
+/// Electron legacy boolean or false without rewriting storage.
+pub fn sidebar_memory_overlay_hydrate(
+    primary: SidebarMemoryStorageReadResult,
+    legacy: SidebarMemoryStorageReadResult,
+    electron_surface: bool,
+) -> SidebarMemoryOverlayHydrate {
+    if !primary.available {
+        return SidebarMemoryOverlayHydrate {
+            overlay: SidebarMemoryOverlay { storage_available: false },
+            migration: false,
+            migration_json: "",
+            future_version: 0,
+        }
+    }
+    let legacy_bool = legacy.available && legacy.ok && legacy.present &&
+        protocol.sidebar_memory_legacy_collapsed_parse(legacy.raw)
+    let read = protocol.sidebar_memory_overlay_parse(
+        primary.ok && primary.present,
+        primary.raw,
+    )
+    let initial = false
+    let migration = false
+    let migration_json = ""
+    let future_version = 0u64
+    let blocked = false
+    match read.kind {
+        .V2 => {
+            initial = read.slice.is_collapsed ?? false
+        }
+        .Legacy => {
+            if electron_surface {
+                initial = read.slice.is_collapsed ?? legacy_bool
+            }
+            migration = true
+            migration_json = protocol.sidebar_memory_overlay_persist_json(initial)
+        }
+        .Future => {
+            future_version = read.version
+            blocked = true
+        }
+        .Absent | .Malformed => {
+            if electron_surface { initial = legacy_bool }
+        }
+    }
+    let overlay = SidebarMemoryOverlay {
+        is_collapsed: initial,
+        user_collapsed: initial,
+        is_auto_collapsed: false,
+        is_narrow: false,
+        closing_overlay: false,
+        overlay_ready: false,
+        shell_width: 0.0,
+        skip_transition: false,
+        storage_available: true,
+        writes_blocked: blocked,
+        revision: 0,
+    }
+    SidebarMemoryOverlayHydrate {
+        overlay: move overlay,
+        migration: migration,
+        migration_json: move migration_json,
+        future_version: future_version,
+    }
+}
+
+/// Slice persisted by the overlay persister: only the explicit user
+/// preference, never responsive auto-collapse or measurement flags.
+pub fn sidebar_memory_overlay_slice_json(o: SidebarMemoryOverlay) -> str {
+    protocol.sidebar_memory_overlay_persist_json(o.user_collapsed)
+}
+
+pub fn sidebar_memory_overlay_should_overlay(o: SidebarMemoryOverlay) -> bool {
+    !o.is_collapsed && o.is_narrow
+}
+
+pub fn sidebar_memory_overlay_is_overlay(o: SidebarMemoryOverlay) -> bool {
+    sidebar_memory_overlay_should_overlay(o) || o.closing_overlay
+}
+
+priv fn sidebar_memory_overlay_result(
+    o: SidebarMemoryOverlay,
+    changed: bool,
+    persist: bool,
+) -> SidebarMemoryOverlayChange {
+    if changed && persist && o.storage_available && !o.writes_blocked {
+        return SidebarMemoryOverlayChange {
+            changed: true,
+            persist: true,
+            json: protocol.sidebar_memory_overlay_persist_json(o.user_collapsed),
+        }
+    }
+    SidebarMemoryOverlayChange { changed: changed, persist: false, json: "" }
+}
+
+pub fn sidebar_memory_overlay_set_collapsed(
+    mut o: SidebarMemoryOverlay,
+    next: bool,
+) -> SidebarMemoryOverlayChange {
+    if o.is_collapsed == next && o.user_collapsed == next && !o.is_auto_collapsed {
+        return SidebarMemoryOverlayChange {}
+    }
+    let previous_user = o.user_collapsed
+    o.is_collapsed = next
+    o.user_collapsed = next
+    o.is_auto_collapsed = false
+    o.revision += 1
+    sidebar_memory_overlay_result(o, true, previous_user != next)
+}
+
+pub fn sidebar_memory_overlay_set_auto_collapsed(
+    mut o: SidebarMemoryOverlay,
+    next: bool,
+) -> SidebarMemoryOverlayChange {
+    if next {
+        if o.is_collapsed { return SidebarMemoryOverlayChange {} }
+        o.is_collapsed = true
+        o.is_auto_collapsed = true
+        o.revision += 1
+        return sidebar_memory_overlay_result(o, true, false)
+    }
+    if !o.is_auto_collapsed { return SidebarMemoryOverlayChange {} }
+    o.is_collapsed = o.user_collapsed
+    o.is_auto_collapsed = false
+    o.revision += 1
+    sidebar_memory_overlay_result(o, true, false)
+}
+
+pub fn sidebar_memory_overlay_set_narrow(
+    mut o: SidebarMemoryOverlay,
+    next: bool,
+) -> SidebarMemoryOverlayChange {
+    if o.is_narrow == next { return SidebarMemoryOverlayChange {} }
+    o.is_narrow = next
+    o.revision += 1
+    sidebar_memory_overlay_result(o, true, false)
+}
+
+pub fn sidebar_memory_overlay_set_closing_overlay(
+    mut o: SidebarMemoryOverlay,
+    next: bool,
+) -> SidebarMemoryOverlayChange {
+    if o.closing_overlay == next { return SidebarMemoryOverlayChange {} }
+    o.closing_overlay = next
+    o.revision += 1
+    sidebar_memory_overlay_result(o, true, false)
+}
+
+pub fn sidebar_memory_overlay_set_overlay_ready(
+    mut o: SidebarMemoryOverlay,
+    next: bool,
+) -> SidebarMemoryOverlayChange {
+    if o.overlay_ready == next { return SidebarMemoryOverlayChange {} }
+    o.overlay_ready = next
+    o.revision += 1
+    sidebar_memory_overlay_result(o, true, false)
+}
+
+pub fn sidebar_memory_overlay_set_shell_width(
+    mut o: SidebarMemoryOverlay,
+    next: f64,
+) -> SidebarMemoryOverlayChange {
+    if std.f64.abs(o.shell_width - next) < 0.5 { return SidebarMemoryOverlayChange {} }
+    o.shell_width = next
+    o.revision += 1
+    sidebar_memory_overlay_result(o, true, false)
+}
+
+pub fn sidebar_memory_overlay_set_skip_transition(
+    mut o: SidebarMemoryOverlay,
+    next: bool,
+) -> SidebarMemoryOverlayChange {
+    if o.skip_transition == next { return SidebarMemoryOverlayChange {} }
+    o.skip_transition = next
+    o.revision += 1
+    sidebar_memory_overlay_result(o, true, false)
+}

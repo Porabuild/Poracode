@@ -1,0 +1,476 @@
+namespace state
+
+priv fn be_tabs() -> Vec<protocol.BrowserTab> {
+    let tabs: Vec<protocol.BrowserTab> = []
+    for id in ["a", "b", "c"] {
+        tabs.push(protocol.BrowserTab {
+            id: id.clone(), title: id.clone(), url: "about:blank",
+            loading: false, back: false, forward: false
+        })
+    }
+    move tabs
+}
+
+priv fn be_bookmark(url: str, title: str, created_at: f64) -> BrowserBookmark {
+    BrowserBookmark { url: url.clone(), title: title.clone(), created_at }
+}
+
+priv fn be_host(tabs: Vec<protocol.BrowserTab>, active: Option<str>) -> BrowserHostState {
+    BrowserHostState {
+        page: protocol.BrowserState { tabs: tabs.clone(), active: active.clone() }
+    }
+}
+
+priv fn be_ready() -> BrowserEdits {
+    let e = BrowserEdits.new()
+    e.reset_owner("host-a")
+    let owner = e.owner_revision
+    let tabs = be_tabs()
+    let accepted = e.observe_host(owner, "host-a", be_host(tabs, .Some("a")))
+    assert accepted
+    move e
+}
+
+priv fn be_ids(tabs: Vec<protocol.BrowserTab>) -> str {
+    let out = ""
+    for tab in tabs {
+        if !out.is_empty() { out.push(",") }
+        out.push(tab.id)
+    }
+    move out
+}
+
+test "browser edits: switches resident tabs immediately and keeps the latest selection across stale events and acknowledgments" {
+    let e = be_ready()
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    let .Some(ticket_b) = e.activate(owner, auth, "b") else { assert false; return }
+    assert e.active_tab == .Some("b") && e.selection_revision == 1
+    let .Some(effect_b) = e.take_activation_effect() else { assert false; return }
+    assert effect_b.ticket.id == ticket_b.id && effect_b.ticket.owner_revision == owner
+    assert effect_b.tab_id == "b" && effect_b.authority == "host-a"
+    let .Some(ticket_c) = e.activate(owner, auth, "c") else { assert false; return }
+    assert e.active_tab == .Some("c") && e.selection_revision == 2
+    assert e.take_activation_effect().is_none()
+    let tabs_c = be_tabs()
+    assert e.observe_host(owner, auth, be_host(tabs_c, .Some("c")))
+    assert e.active_tab == .Some("c")
+    assert e.activation_intent is .Some(queued_c) && queued_c.tab_id == "c" && !queued_c.dispatched
+    let tabs_b = be_tabs()
+    assert e.observe_host(owner, auth, be_host(tabs_b, .Some("b")))
+    assert e.active_tab == .Some("c")
+    assert e.activation_intent is .Some(queued_c2) && queued_c2.tab_id == "c" && !queued_c2.dispatched
+    assert e.settle_activation(ticket_b, true)
+    assert e.active_tab == .Some("c")
+    assert e.activation_intent is .Some(queued_c3) && queued_c3.tab_id == "c" && !queued_c3.dispatched
+    let .Some(effect_c) = e.take_activation_effect() else { assert false; return }
+    assert effect_c.ticket.id == ticket_c.id && effect_c.tab_id == "c"
+    assert e.activation_intent is .Some(dispatched_c) && dispatched_c.tab_id == "c" && dispatched_c.dispatched
+    let tabs_confirm = be_tabs()
+    assert e.observe_host(owner, auth, be_host(tabs_confirm, .Some("c")))
+    assert e.activation_intent.is_none() && e.active_tab == .Some("c")
+    assert e.settle_activation(ticket_c, true)
+    assert e.activation_intent.is_none() && e.active_tab == .Some("c")
+}
+
+test "browser edits: keeps pending-close tabs resident through updates and retires their native custody on absence" {
+    let e = be_ready()
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    let .Some(close) = e.begin_edit(owner, auth, browser_edit_close("b")) else { assert false; return }
+    let .Some(close_effect) = e.take_edit_effect(close) else { assert false; return }
+    assert close_effect.edit.kind == .Close && close_effect.edit.tab_id == "b"
+    assert be_ids(e.tabs) == "a,c" && be_ids(e.resident_tabs) == "a,b,c"
+    let .Some(index) = e.resident_tabs.find_index { tab => tab.id == "b" } else { assert false; return }
+    let resident = e.resident_tabs[index].clone()
+    resident.title = "Still resident"
+    resident.loading = true
+    assert e.upsert_tab(owner, auth, resident)
+    assert be_ids(e.tabs) == "a,c"
+    assert be_ids(e.resident_tabs) == "a,b,c"
+    assert e.resident_tabs[1].title == "Still resident" && e.resident_tabs[1].loading
+    let all = be_tabs()
+    let remaining: Vec<protocol.BrowserTab> = [all[0].clone(), all[2].clone()]
+    assert e.observe_host(owner, auth, be_host(remaining, .Some("a")))
+    assert be_ids(e.resident_tabs) == "a,c" && be_ids(e.tabs) == "a,c"
+    assert !e.settle_edit(close, true)
+    assert e.take_edit_effect(close).is_none()
+}
+
+test "browser edits: composes activation refusal with a pending close and confirms only raw host selection" {
+    let e = be_ready()
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    let tabs_b = be_tabs()
+    assert e.observe_host(owner, auth, be_host(tabs_b, .Some("b")))
+    let .Some(close) = e.begin_edit(owner, auth, browser_edit_close("b")) else { assert false; return }
+    let .Some(close_effect) = e.take_edit_effect(close) else { assert false; return }
+    assert close_effect.edit.tab_id == "b"
+    assert be_ids(e.tabs) == "a,c" && e.active_tab == .Some("c")
+    let .Some(activation) = e.activate(owner, auth, "c") else { assert false; return }
+    let .Some(activation_effect) = e.take_activation_effect() else { assert false; return }
+    assert activation_effect.ticket.id == activation.id && activation_effect.tab_id == "c"
+    let tabs_raw = be_tabs()
+    assert e.observe_host(owner, auth, be_host(tabs_raw, .Some("b")))
+    assert e.host_active_tab == .Some("b") && e.active_tab == .Some("c")
+    assert e.activation_intent is .Some(pending) && pending.tab_id == "c" && pending.dispatched
+    assert e.settle_activation(activation, false)
+    assert e.activation_intent.is_none()
+    assert e.active_tab == .Some("c") && e.host_active_tab == .Some("b")
+    assert be_ids(e.tabs) == "a,c"
+    assert e.settle_edit(close, true)
+    let all = be_tabs()
+    let confirmed: Vec<protocol.BrowserTab> = [all[0].clone(), all[2].clone()]
+    assert e.observe_host(owner, auth, be_host(confirmed, .Some("c")))
+    assert be_ids(e.tabs) == "a,c" && be_ids(e.resident_tabs) == "a,c"
+    assert e.active_tab == .Some("c") && e.host_active_tab == .Some("c")
+    assert !e.settle_edit(close, true)
+}
+
+test "browser edits: restores host selection after a refused close even when an earlier activation has retired" {
+    let e = be_ready()
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    let .Some(activation) = e.activate(owner, auth, "b") else { assert false; return }
+    let .Some(activation_effect) = e.take_activation_effect() else { assert false; return }
+    assert activation_effect.ticket.id == activation.id && activation_effect.tab_id == "b"
+    assert e.active_tab == .Some("b")
+    let .Some(close) = e.begin_edit(owner, auth, browser_edit_close("b")) else { assert false; return }
+    let .Some(close_effect) = e.take_edit_effect(close) else { assert false; return }
+    assert close_effect.edit.tab_id == "b"
+    assert be_ids(e.tabs) == "a,c" && e.active_tab == .Some("c")
+    let tabs_b = be_tabs()
+    assert e.observe_host(owner, auth, be_host(tabs_b, .Some("b")))
+    assert e.activation_intent.is_none()
+    assert e.active_tab == .Some("c") && e.host_active_tab == .Some("b")
+    assert e.settle_activation(activation, true)
+    assert e.active_tab == .Some("c") && e.activation_intent.is_none()
+    assert e.settle_edit(close, false)
+    assert be_ids(e.tabs) == "a,b,c"
+    assert e.active_tab == .Some("b") && e.host_active_tab == .Some("b")
+}
+
+test "browser edits: retires old owner edits and queued activations before a replacement owner's snapshot" {
+    let e = be_ready()
+    let old_owner = e.owner_revision
+    let old_auth = e.authority.clone()
+    let .Some(old_edit) = e.begin_edit(old_owner, old_auth, browser_edit_bookmark_bar(true)) else { assert false; return }
+    let .Some(old_edit_effect) = e.take_edit_effect(old_edit) else { assert false; return }
+    assert e.bookmark_bar_visible && old_edit_effect.edit.visible
+    let .Some(old_activation_b) = e.activate(old_owner, old_auth, "b") else { assert false; return }
+    let .Some(old_activation_effect) = e.take_activation_effect() else { assert false; return }
+    assert old_activation_effect.ticket.id == old_activation_b.id && e.active_tab == .Some("b")
+    let .Some(old_activation_c) = e.activate(old_owner, old_auth, "c") else { assert false; return }
+    assert e.active_tab == .Some("c") && e.take_activation_effect().is_none()
+    e.reset_owner("host-b")
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    assert owner == old_owner + 1 && auth == "host-b"
+    assert e.tabs.is_empty() && e.resident_tabs.is_empty() && e.bookmarks.is_empty()
+    assert !e.bookmark_bar_visible && e.active_tab.is_none() && e.host_active_tab.is_none()
+    assert e.activation_intent.is_none() && e.selection_revision == 2
+    let all = be_tabs()
+    let single: Vec<protocol.BrowserTab> = [all[0].clone()]
+    assert e.observe_host(owner, auth, be_host(single, .Some("a")))
+    assert be_ids(e.tabs) == "a" && e.active_tab == .Some("a")
+    assert !e.settle_edit(old_edit, false)
+    assert !e.settle_activation(old_activation_b, true)
+    assert !e.settle_activation(old_activation_c, true)
+    assert e.take_edit_effect(old_edit).is_none()
+    assert e.take_activation_effect().is_none()
+    assert !e.bookmark_bar_visible && be_ids(e.tabs) == "a"
+    assert e.active_tab == .Some("a") && e.activation_intent.is_none()
+}
+
+test "browser edits: dispatches replacement owner commands while the old owner's jobs are still held" {
+    let e = be_ready()
+    let old_owner = e.owner_revision
+    let old_auth = e.authority.clone()
+    let .Some(old_activation) = e.activate(old_owner, old_auth, "b") else { assert false; return }
+    let .Some(old_activation_effect) = e.take_activation_effect() else { assert false; return }
+    assert old_activation_effect.tab_id == "b"
+    let .Some(old_edit) = e.begin_edit(old_owner, old_auth, browser_edit_bookmark_bar(true)) else { assert false; return }
+    let .Some(old_edit_effect) = e.take_edit_effect(old_edit) else { assert false; return }
+    assert old_edit_effect.edit.visible
+    let old_nav_key = browser_edits_action_key("browser:navigate:a", old_owner)
+    assert browser_edits_owner_current(e, old_owner, old_auth)
+    e.reset_owner("host-b")
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    let tabs = be_tabs()
+    assert e.observe_host(owner, auth, be_host(tabs, .Some("a")))
+    assert !browser_edits_owner_current(e, old_owner, old_auth)
+    let .Some(new_activation) = e.activate(owner, auth, "c") else { assert false; return }
+    let .Some(new_activation_effect) = e.take_activation_effect() else { assert false; return }
+    assert new_activation_effect.ticket.id == new_activation.id && new_activation_effect.tab_id == "c"
+    assert new_activation_effect.owner_revision == owner && new_activation_effect.authority == "host-b"
+    assert e.settle_activation(new_activation, true)
+    assert e.activation_intent is .Some(pending_c) && pending_c.tab_id == "c" && pending_c.dispatched
+    let .Some(new_edit) = e.begin_edit(owner, auth, browser_edit_bookmark_bar(true)) else { assert false; return }
+    let .Some(new_edit_effect) = e.take_edit_effect(new_edit) else { assert false; return }
+    assert new_edit_effect.owner_revision == owner && new_edit_effect.authority == "host-b"
+    assert new_edit.id != old_edit.id && e.bookmark_bar_visible
+    assert e.settle_edit(new_edit, true)
+    let new_nav_key = browser_edits_action_key("browser:navigate:a", owner)
+    assert new_nav_key != old_nav_key && browser_edits_owner_current(e, owner, auth)
+    assert !e.settle_activation(old_activation, true)
+    assert !e.settle_edit(old_edit, true)
+    assert !browser_edits_owner_current(e, old_owner, old_auth)
+    assert e.active_tab == .Some("c") && e.bookmark_bar_visible
+    assert e.activation_intent is .Some(still_c) && still_c.tab_id == "c" && still_c.dispatched
+    let confirmed = be_tabs()
+    assert e.observe_host(owner, auth, BrowserHostState {
+        page: protocol.BrowserState { tabs: move confirmed, active: .Some("c") }
+        bookmark_bar_visible: true
+    })
+    assert e.activation_intent.is_none() && e.active_tab == .Some("c") && e.bookmark_bar_visible
+    assert !e.settle_edit(new_edit, true)
+}
+
+test "browser edits: restores a surviving pending activation after its tab's close is refused" {
+    let e = be_ready()
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    let .Some(activation) = e.activate(owner, auth, "b") else { assert false; return }
+    let .Some(activation_effect) = e.take_activation_effect() else { assert false; return }
+    assert activation_effect.ticket.id == activation.id && activation_effect.tab_id == "b"
+    assert e.active_tab == .Some("b")
+    let .Some(close) = e.begin_edit(owner, auth, browser_edit_close("b")) else { assert false; return }
+    let .Some(close_effect) = e.take_edit_effect(close) else { assert false; return }
+    assert close_effect.edit.tab_id == "b"
+    assert be_ids(e.tabs) == "a,c" && e.active_tab == .Some("c")
+    assert e.activation_intent is .Some(held) && held.tab_id == "b" && held.dispatched
+    assert e.settle_edit(close, false)
+    assert be_ids(e.tabs) == "a,b,c" && e.active_tab == .Some("b")
+    assert e.host_active_tab == .Some("a")
+    assert e.activation_intent is .Some(surviving) && surviving.tab_id == "b" && surviving.dispatched
+    assert e.settle_activation(activation, true)
+    assert e.activation_intent is .Some(surviving2) && surviving2.tab_id == "b"
+    let tabs_b = be_tabs()
+    assert e.observe_host(owner, auth, be_host(tabs_b, .Some("b")))
+    assert e.activation_intent.is_none() && e.active_tab == .Some("b")
+    assert !e.settle_edit(close, false)
+}
+
+test "browser edits: keeps newer host navigation after its target event precedes the command acknowledgment" {
+    let e = be_ready()
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    let .Some(activation) = e.activate(owner, auth, "b") else { assert false; return }
+    let .Some(activation_effect) = e.take_activation_effect() else { assert false; return }
+    assert activation_effect.ticket.id == activation.id && e.active_tab == .Some("b")
+    let tabs_b = be_tabs()
+    assert e.observe_host(owner, auth, be_host(tabs_b, .Some("b")))
+    assert e.activation_intent.is_none() && e.active_tab == .Some("b") && e.host_active_tab == .Some("b")
+    let tabs_a = be_tabs()
+    assert e.observe_host(owner, auth, be_host(tabs_a, .Some("a")))
+    assert e.active_tab == .Some("a") && e.host_active_tab == .Some("a")
+    assert e.settle_activation(activation, true)
+    assert e.activation_intent.is_none() && e.active_tab == .Some("a")
+}
+
+test "browser edits: restores the host selection on rejection" {
+    let e = be_ready()
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    let .Some(activation) = e.activate(owner, auth, "b") else { assert false; return }
+    assert e.active_tab == .Some("b")
+    let .Some(activation_effect) = e.take_activation_effect() else { assert false; return }
+    assert activation_effect.tab_id == "b"
+    assert e.settle_activation(activation, false)
+    assert e.active_tab == .Some("a") && e.activation_intent.is_none() && e.host_active_tab == .Some("a")
+}
+
+test "browser edits: closes a tab immediately, rejects stale snapshots, and restores the latest host row on refusal" {
+    let e = be_ready()
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    let tabs_b = be_tabs()
+    assert e.observe_host(owner, auth, be_host(tabs_b, .Some("b")))
+    let .Some(close) = e.begin_edit(owner, auth, browser_edit_close("b")) else { assert false; return }
+    let .Some(close_effect) = e.take_edit_effect(close) else { assert false; return }
+    assert close_effect.edit.tab_id == "b"
+    assert be_ids(e.tabs) == "a,c" && e.active_tab == .Some("c")
+    let fresh = be_tabs()
+    fresh[1].title = "Fresh host title"
+    assert e.observe_host(owner, auth, be_host(fresh, .Some("b")))
+    assert be_ids(e.tabs) == "a,c" && e.tabs.len() == 2 && e.resident_tabs.len() == 3
+    assert e.resident_tabs[1].title == "Fresh host title"
+    assert e.active_tab == .Some("c") && e.host_active_tab == .Some("b")
+    assert e.settle_edit(close, false)
+    assert be_ids(e.tabs) == "a,b,c" && e.tabs[1].title == "Fresh host title"
+    assert e.active_tab == .Some("b") && e.host_active_tab == .Some("b")
+}
+
+test "browser edits: optimistically toggles bookmarks while preserving unrelated host additions" {
+    let e = be_ready()
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    let bookmark = be_bookmark("https://example.test", "Example", 1.0)
+    let other = be_bookmark("https://other.test", "Other", 2.0)
+    let .Some(edit) = e.begin_edit(owner, auth, browser_edit_bookmark(bookmark.url, .Some(BrowserBookmark { url: "https://example.test", title: "Example", created_at: 1.0 }))) else { assert false; return }
+    let .Some(effect) = e.take_edit_effect(edit) else { assert false; return }
+    assert effect.edit.kind == .Bookmark && effect.edit.url == "https://example.test"
+    assert e.bookmarks.len() == 1 && e.bookmarks[0].url == "https://example.test"
+    assert e.bookmarks[0].title == "Example" && e.bookmarks[0].created_at == 1.0
+    let tabs_other = be_tabs()
+    assert e.observe_host(owner, auth, BrowserHostState {
+        page: protocol.BrowserState { tabs: move tabs_other, active: .Some("a") }
+        bookmarks: [other.clone()]
+    })
+    assert e.bookmarks.len() == 2
+    assert e.bookmarks[0].url == "https://other.test" && e.bookmarks[1].url == "https://example.test"
+    assert e.settle_edit(edit, true)
+    let tabs_both = be_tabs()
+    assert e.observe_host(owner, auth, BrowserHostState {
+        page: protocol.BrowserState { tabs: move tabs_both, active: .Some("a") }
+        bookmarks: [other.clone(), bookmark.clone()]
+    })
+    assert e.bookmarks.len() == 2
+    assert e.bookmarks[0].url == "https://other.test" && e.bookmarks[1].url == "https://example.test"
+    assert !e.settle_edit(edit, true)
+    let tabs_after = be_tabs()
+    assert e.observe_host(owner, auth, BrowserHostState {
+        page: protocol.BrowserState { tabs: move tabs_after, active: .Some("a") }
+        bookmarks: [other.clone()]
+    })
+    assert e.bookmarks.len() == 1 && e.bookmarks[0].url == "https://other.test"
+}
+
+test "browser edits: bookmark removal and bookmark bar visibility preserve host changes and roll back on refusal" {
+    let e = be_ready()
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    let bookmark = be_bookmark("https://example.test", "Example", 1.0)
+    let other = be_bookmark("https://other.test", "Other", 2.0)
+    let third = be_bookmark("https://third.test", "Third", 3.0)
+    let tabs_start = be_tabs()
+    assert e.observe_host(owner, auth, BrowserHostState {
+        page: protocol.BrowserState { tabs: move tabs_start, active: .Some("a") }
+        bookmarks: [other.clone(), bookmark.clone()]
+    })
+    let .Some(remove) = e.begin_edit(owner, auth, browser_edit_bookmark("https://example.test", .None)) else { assert false; return }
+    let .Some(remove_effect) = e.take_edit_effect(remove) else { assert false; return }
+    assert remove_effect.edit.bookmark.is_none()
+    assert e.bookmarks.len() == 1 && e.bookmarks[0].url == "https://other.test"
+    let tabs_add = be_tabs()
+    assert e.observe_host(owner, auth, BrowserHostState {
+        page: protocol.BrowserState { tabs: move tabs_add, active: .Some("a") }
+        bookmarks: [other.clone(), third.clone()]
+    })
+    assert e.bookmarks.len() == 2
+    assert e.bookmarks[0].url == "https://other.test" && e.bookmarks[1].url == "https://third.test"
+    assert !e.settle_edit(remove, true)
+    let .Some(bar) = e.begin_edit(owner, auth, browser_edit_bookmark_bar(true)) else { assert false; return }
+    let .Some(bar_effect) = e.take_edit_effect(bar) else { assert false; return }
+    assert bar_effect.edit.visible && e.bookmark_bar_visible
+    let tabs_bar = be_tabs()
+    assert e.observe_host(owner, auth, BrowserHostState {
+        page: protocol.BrowserState { tabs: move tabs_bar, active: .Some("a") }
+        bookmarks: [other.clone(), third.clone()]
+    })
+    assert e.bookmark_bar_visible
+    assert e.settle_edit(bar, false)
+    assert !e.bookmark_bar_visible
+    let .Some(bar_confirm) = e.begin_edit(owner, auth, browser_edit_bookmark_bar(true)) else { assert false; return }
+    let .Some(bar_confirm_effect) = e.take_edit_effect(bar_confirm) else { assert false; return }
+    assert bar_confirm_effect.edit.visible
+    let tabs_confirm = be_tabs()
+    assert e.observe_host(owner, auth, BrowserHostState {
+        page: protocol.BrowserState { tabs: move tabs_confirm, active: .Some("a") }
+        bookmarks: [other.clone(), third.clone()]
+        bookmark_bar_visible: true
+    })
+    assert e.bookmark_bar_visible && !e.settle_edit(bar_confirm, true)
+}
+
+test "browser edits: rejects malformed edits, missing authority, and stale owner calls" {
+    let e = BrowserEdits.new()
+    let tabs0 = be_tabs()
+    assert !e.observe_host(0, "", be_host(tabs0, .Some("a")))
+    assert e.tabs.is_empty() && e.begin_edit(0, "", browser_edit_bookmark_bar(true)).is_none()
+    assert e.activate(0, "", "a").is_none()
+    assert e.take_activation_effect().is_none()
+    assert e.take_edit_effect(BrowserEditTicket { id: 1, owner_revision: 0 }).is_none()
+    e.reset_owner("host-a")
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    assert owner == 1
+    let tabs_wrong = be_tabs()
+    assert !e.observe_host(owner, "host-b", be_host(tabs_wrong, .Some("a")))
+    let tabs_ok = be_tabs()
+    assert e.observe_host(owner, auth, be_host(tabs_ok, .Some("a")))
+    assert e.begin_edit(owner, auth, browser_edit_close("")).is_none()
+    assert e.begin_edit(owner, auth, browser_edit_close("missing")).is_none()
+    assert e.begin_edit(owner, auth, browser_edit_bookmark("", .None)).is_none()
+    let wrong = be_bookmark("https://other.test", "Other", 1.0)
+    assert e.begin_edit(owner, auth, browser_edit_bookmark("https://example.test", .Some(move wrong))).is_none()
+    assert e.activate(owner, auth, "").is_none() && e.activate(owner, auth, "missing").is_none()
+    assert e.tabs.len() == 3 && e.active_tab == .Some("a") && !e.bookmark_bar_visible
+    let first_tab = e.tabs[0].clone()
+    assert !e.upsert_tab(owner, "host-b", first_tab)
+    let blank_tab = protocol.BrowserTab { id: "", title: "", url: "", loading: false, back: false, forward: false }
+    assert !e.upsert_tab(owner, auth, blank_tab)
+    let stale_tabs = be_tabs()
+    assert !e.observe_host(owner, "host-a-other", be_host(stale_tabs, .Some("a")))
+    let .Some(close) = e.begin_edit(owner, auth, browser_edit_close("b")) else { assert false; return }
+    let .Some(effect) = e.take_edit_effect(close) else { assert false; return }
+    assert effect.edit.tab_id == "b"
+    assert !e.settle_edit(BrowserEditTicket { id: close.id, owner_revision: 0 }, false)
+    e.reset_owner("host-b")
+    let next = e.owner_revision
+    assert next == 2 && e.tabs.is_empty()
+    let old_tabs = be_tabs()
+    assert !e.observe_host(owner, auth, be_host(old_tabs, .Some("a")))
+    let old_all = be_tabs()
+    let old_tab = old_all[0].clone()
+    assert !e.upsert_tab(owner, auth, old_tab)
+    assert e.activate(owner, auth, "a").is_none()
+    assert e.begin_edit(owner, auth, browser_edit_bookmark_bar(true)).is_none()
+    assert e.take_edit_effect(close).is_none() && !e.settle_edit(close, false)
+    assert e.take_activation_effect().is_none()
+    let tabs_next = be_tabs()
+    assert e.observe_host(next, "host-b", be_host(tabs_next, .Some("a")))
+    assert e.tabs.len() == 3 && e.active_tab == .Some("a")
+}
+
+test "browser edits: accepted acknowledgments require a real dispatch or in-flight effect" {
+    let e = be_ready()
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    let .Some(close) = e.begin_edit(owner, auth, browser_edit_close("b")) else { assert false; return }
+    assert be_ids(e.tabs) == "a,c"
+    assert !e.settle_edit(close, true)
+    assert !e.settle_edit(close, false)
+    assert be_ids(e.tabs) == "a,c"
+    let .Some(close_effect) = e.take_edit_effect(close) else { assert false; return }
+    assert close_effect.edit.tab_id == "b"
+    assert e.take_edit_effect(close).is_none()
+    assert e.settle_edit(close, true)
+    assert be_ids(e.tabs) == "a,c"
+    let .Some(first) = e.activate(owner, auth, "c") else { assert false; return }
+    assert !e.settle_activation(first, true)
+    assert e.activation_intent is .Some(pending_c) && pending_c.tab_id == "c" && !pending_c.dispatched
+    let .Some(second) = e.activate(owner, auth, "a") else { assert false; return }
+    assert !e.settle_activation(second, true)
+    assert e.active_tab == .Some("a")
+    assert e.activation_intent is .Some(pending_a) && pending_a.tab_id == "a" && !pending_a.dispatched
+    let .Some(activation_effect) = e.take_activation_effect() else { assert false; return }
+    assert activation_effect.ticket.id == second.id && activation_effect.tab_id == "a"
+    assert !e.settle_activation(first, false)
+    assert e.settle_activation(second, true)
+    assert e.activation_intent.is_none() && e.take_activation_effect().is_none()
+}
+
+test "browser edits: close projection selects adjacent tabs at both ends and clears the last tab" {
+    let e = be_ready()
+    let owner = e.owner_revision
+    let auth = e.authority.clone()
+    let .Some(_) = e.begin_edit(owner, auth, browser_edit_close("a")) else { assert false; return }
+    assert be_ids(e.tabs) == "b,c" && e.active_tab == .Some("b")
+    let .Some(_) = e.begin_edit(owner, auth, browser_edit_close("b")) else { assert false; return }
+    assert be_ids(e.tabs) == "c" && e.active_tab == .Some("c")
+    let .Some(_) = e.begin_edit(owner, auth, browser_edit_close("c")) else { assert false; return }
+    assert e.tabs.is_empty() && e.active_tab.is_none()
+    assert be_ids(e.resident_tabs) == "a,b,c"
+}

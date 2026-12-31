@@ -1,0 +1,311 @@
+namespace ui_app
+
+test "current host page separates tracked rows from collapsed more providers and expands quota bars" {
+    let model = provide { std.sys.Host } { up_model_usage(.Desktop, up_usage_json("[\"beta\",\"gamma\",\"delta\",\"epsilon\",\"zeta\",\"eta\",\"theta\"]"))? }
+    model.usage_rail.inventory = up_current_inventory()
+    let h = up_open(model, 1280.0, 1600.0)
+    up_initial_read(mut h, "[{\"providerId\":\"alpha\",\"status\":\"ok\",\"plan\":\"Team\",\"windows\":[{\"id\":\"session-5h\",\"label\":\"Session\",\"usedPercent\":12}],\"fetchedAt\":1000}]")
+    let root = "surface/settings/detail/page/usage"
+    let tracked = "$root/scopes/host/body/tracked"
+    assert h.speak("$tracked/header/title-row/title").contains("TRACKED PROVIDERS")
+    assert h.speak("$tracked/header/title-row/badge/text").contains("2")
+    assert h.speak("$tracked/rows/#0/top/text/title-row/name").contains("Alpha")
+    assert h.speak("$tracked/rows/#0/top/text/title-row/plan").contains("Team")
+    assert h.speak("$tracked/rows/#0/top/text/chips/#0/name").contains("Session (5h)")
+    assert h.speak("$tracked/rows/#0/top/text/chips/#0/value").contains("12%")
+    assert h.find("$tracked/rows/#0/body").is_none()
+    assert h.speak("$tracked/rows/#1/top/text/title-row/name").contains("Alpha Work")
+    assert h.speak("$tracked/rows/#1/top/text/status").contains("No data yet")
+    assert h.find("$tracked/rows/#1/top/actions/expand/action").is_none()
+    assert h.find("$tracked/more/trigger/action").is_some()
+    assert h.speak("$tracked/more/trigger/action").contains("More providers")
+    assert up_untracked_count(h) == 7u64
+    assert h.find("$tracked/more/trigger/content/count/text").is_some()
+    assert h.find("$tracked/more/body").is_none()
+    let expand = "$tracked/rows/#0/top/actions/expand/action"
+    assert h.speak(expand).contains("Expand Alpha")
+    assert h.click(expand)
+    h.redraw()
+    assert h.speak(expand).contains("Collapse Alpha")
+    assert h.find("$tracked/rows/#0/body").is_some()
+    assert h.find("$tracked/rows/#0/top/text/chips").is_none()
+    let window_bar = "$tracked/rows/#0/body/windows/window-0/bar"
+    assert up_value(h, window_bar) == "12%"
+    let .Some(bar_flags) = h.flags(window_bar) else { assert false; return }
+    assert (bar_flags & ui.READ_ONLY) != 0u8
+    assert h.click(expand)
+    h.redraw()
+    assert h.find("$tracked/rows/#0/body").is_none()
+    assert h.find("$tracked/rows/#0/top/text/chips").is_some()
+    assert h.speak(expand).contains("Expand Alpha")
+}
+
+test "current host tracking toggles move providers between More providers and Tracked providers" {
+    provide { std.sys.Host } {
+    let model = provide { std.sys.Host } { up_model_usage(.Desktop, up_usage_json("[\"beta\",\"gamma\",\"delta\",\"epsilon\",\"zeta\",\"eta\",\"theta\"]"))? }
+    model.usage_rail.inventory = up_current_inventory()
+    let h = up_open(model, 1280.0, 1600.0)
+    up_initial_read(mut h, "[]")
+    let root = "surface/settings/detail/page/usage"
+    let tracked = "$root/scopes/host/body/tracked"
+    let more = "$tracked/more"
+    assert h.find("$more/body").is_none()
+    assert h.click("$more/trigger/action")
+    h.redraw()
+    assert h.find("$more/body").is_some()
+    assert h.find("$more/body/search/search/edit").is_some()
+    up_replace_input(mut h, "$more/body/search/search/edit", "Beta")
+    assert h.model.usage_prefs_ui.more_search == "Beta"
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$more/body/list/provider/#0/name").is_some()
+    assert h.speak("$more/body/list/provider/#0/name").contains("Beta")
+    assert h.find("$more/body/list/provider/#1").is_none()
+    assert h.speak("$more/body/list/provider/#0/track/action").contains("Track Beta usage")
+    assert h.click("$more/body/list/provider/#0/track/action")
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "usage" && h.model.prefs.ticket != 0
+    let written = up_settings_write(mut h)?
+    assert written.contains("\"disabledProviders\":[\"gamma\",\"delta\",\"epsilon\",\"zeta\",\"eta\",\"theta\"]")
+    let refresh_req = up_take_call(mut h, "refreshProviderUsage")
+    let payload = protocol.field_json(std.json.Cursor.new(refresh_req.body), "payload")?
+    assert payload.contains("\"providerIds\":[\"beta\"]") && payload.contains("\"force\":true")
+    assert h.model.connection.accept(refresh_req, 200, "{\"result\":{\"snapshots\":[{\"providerId\":\"beta\",\"status\":\"ok\",\"windows\":[{\"id\":\"daily\",\"label\":\"Daily\",\"usedPercent\":30}],\"fetchedAt\":2}],\"fromCache\":false}}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.speak("$tracked/rows/#1/top/text/title-row/name").contains("Beta")
+    assert h.speak("$tracked/rows/#1/top/text/chips/#0/value").contains("30%")
+    assert up_untracked_count(h) == 6u64
+    assert h.find("$more/body/search/search/edit").is_none()
+    assert h.find("$more/body/list/provider/#5/name").is_some()
+    assert h.find("$more/body/list/provider/#6/name").is_none()
+    assert h.speak("$more/body/list/provider/#0/name").contains("Gamma")
+    assert state.usage_policy(h.model.connection.settings).disabled_providers == ["gamma", "delta", "epsilon", "zeta", "eta", "theta"]
+
+    let disable = "$tracked/rows/#1/top/actions/track-switch/switch/action"
+    assert h.speak(disable).contains("Track Beta usage")
+    assert h.click(disable)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "usage"
+    let disabled_written = up_settings_write(mut h)?
+    assert disabled_written.contains("\"disabledProviders\":[\"gamma\",\"delta\",\"epsilon\",\"zeta\",\"eta\",\"theta\",\"beta\"]")
+    assert h.model.connection.take().is_none()
+    assert h.speak("$tracked/rows/#1/top/text/title-row/name").contains("Alpha Work")
+    assert up_untracked_count(h) == 7u64
+    assert h.find("$more/body/search/search/edit").is_some()
+    assert h.speak("$more/body/list/provider/#0/name").contains("Beta")
+    assert state.usage_policy(h.model.connection.settings).disabled_providers.len() == 7u64
+    }
+}
+
+test "current host More providers auto-expands when nothing is tracked and profiles have one toggle" {
+    let model = provide { std.sys.Host } { up_model_usage(.Desktop, up_usage_json("[\"alpha\",\"beta\",\"gamma\",\"delta\",\"epsilon\",\"zeta\",\"eta\",\"theta\",\"alpha:work\"]"))? }
+    model.usage_rail.inventory = up_current_inventory()
+    let h = up_open(model, 1280.0, 1600.0)
+    up_initial_read(mut h, "[]")
+    let root = "surface/settings/detail/page/usage"
+    let tracked = "$root/scopes/host/body/tracked"
+    assert h.speak("$tracked/empty/text").contains("No providers are being tracked.")
+    assert h.find("$tracked/rows").is_none()
+    assert h.find("$tracked/more/body").is_some()
+    let .Some(trigger_flags) = h.flags("$tracked/more/trigger/action") else { assert false; return }
+    assert (trigger_flags & ui.EXPANDED) != 0u8
+    assert up_untracked_count(h) == 9u64
+    assert h.find("$tracked/more/trigger/content/count/text").is_some()
+    assert h.speak("$tracked/more/body/list/provider/#0/track/action").contains("Track Alpha usage")
+    assert h.find("$tracked/more/body/list/provider/#8/track/action").is_some()
+    assert h.find("$tracked/more/body/list/provider/#9/track/action").is_none()
+
+    let profile_model = provide { std.sys.Host } { up_model_usage(.Desktop, up_usage_json("[\"sample\",\"sample:work\"]"))? }
+    let base_inventory: Vec<state.UsageIdentity> = [state.UsageIdentity { id: "sample", label: "Sample" }]
+    let profiles: Vec<state.UsageIdentity> = [
+        state.UsageIdentity { id: "sample:work", label: "Sample Work" },
+        state.UsageIdentity { id: "sample:work", label: "Duplicate" }
+    ]
+    profile_model.usage_rail.inventory = base_inventory
+    profile_model.connection.providers = [up_provider_agent("sample:work", "Sample Work")?]
+    profile_model.usage_prefs_set_profiles(profiles)
+    let p = up_open(profile_model, 1280.0, 1600.0)
+    up_initial_read(mut p, "[{\"providerId\":\"sample:work@native\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}]")
+    let pm = "$root/scopes/host/body/tracked/more"
+    assert p.find("$pm/body").is_some()
+    assert up_untracked_count(p) == 2u64
+    assert p.find("$pm/trigger/content/count/text").is_some()
+    assert p.speak("$pm/body/list/provider/#0/track/action").contains("Track Sample usage")
+    assert p.speak("$pm/body/list/provider/#1/track/action").contains("Track Sample Work usage")
+    assert p.find("$pm/body/list/provider/#2/track/action").is_none()
+    assert p.find("$pm/body/list/provider/#0/name").is_some()
+    assert p.speak("$pm/body/list/provider/#1/name").contains("Sample Work")
+}
+
+test "current host refresh cadence saves global intervals and per-provider overrides with bounds" {
+    provide { std.sys.Host } {
+    let model = provide { std.sys.Host } { up_model_usage(.Desktop, up_usage_json("[\"beta\",\"gamma\",\"delta\",\"epsilon\",\"zeta\",\"eta\",\"theta\"]"))? }
+    model.usage_rail.inventory = up_current_inventory()
+    let h = up_open(model, 1280.0, 1600.0)
+    up_initial_read(mut h, "[]")
+    let root = "surface/settings/detail/page/usage"
+    let refresh = "$root/scopes/host/body/refresh/group/interval"
+    let edit = "$refresh/number/edit"
+    assert h.speak(edit).contains("Auto-refresh interval in minutes, 0 to turn off")
+    assert up_value(h, edit) == "5"
+    assert h.click("$refresh/number/increment/action")
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "usage"
+    let _ = up_settings_write(mut h)?
+    assert state.usage_policy(h.model.connection.settings).refresh_interval_minutes == 6u64
+    assert up_value(h, edit) == "6"
+    let tracked = "$root/scopes/host/body/tracked"
+    let placeholder = "$tracked/rows/#0/top/actions/cadence/input/placeholder/text"
+    assert h.find(placeholder).is_some()
+
+    up_replace_input(mut h, edit, "30")
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "usage"
+    let _ = up_settings_write(mut h)?
+    assert state.usage_policy(h.model.connection.settings).refresh_interval_minutes == 30u64
+    assert up_value(h, edit) == "30"
+
+    for (input, expected) in [("1", 2u64), ("999", 120u64)] {
+        up_replace_input(mut h, edit, input)
+        h.key(.Enter)
+        h.redraw()
+        assert h.model.prefs.pending && h.model.prefs.key == "usage"
+        let _ = up_settings_write(mut h)?
+        assert state.usage_policy(h.model.connection.settings).refresh_interval_minutes == expected
+        assert up_value(h, edit) == "$expected"
+    }
+
+    let cadence = "$tracked/rows/#0/top/actions/cadence/input/edit"
+    assert h.speak(cadence).contains("Alpha auto-refresh interval in minutes")
+    up_replace_input(mut h, cadence, "10x")
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "usage"
+    let written = up_settings_write(mut h)?
+    assert written.contains("\"providerRefreshIntervals\":{\"alpha\":10}")
+    assert state.usage_policy(h.model.connection.settings).provider_minutes("alpha") is .Some(10)
+    assert up_value(h, cadence) == "10"
+    assert h.find("$tracked/rows/#0/top/actions/cadence/input/placeholder/text").is_none()
+
+    up_replace_input(mut h, cadence, "")
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "usage"
+    let _ = up_settings_write(mut h)?
+    assert state.usage_policy(h.model.connection.settings).provider_minutes("alpha") is .None
+    assert h.find("$tracked/rows/#0/top/actions/cadence/input/placeholder/text").is_some()
+
+    up_replace_input(mut h, edit, "0")
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "usage"
+    let _ = up_settings_write(mut h)?
+    let policy = state.usage_policy(h.model.connection.settings)
+    assert !policy.auto_refresh && policy.refresh_interval_minutes == 120u64
+    assert up_value(h, edit) == "0"
+    assert h.find(placeholder).is_some()
+    assert up_value(h, "$tracked/rows/#0/top/actions/cadence/input/edit").is_empty()
+    }
+}
+
+test "current host reads supersede cache reads, refresh on timer and surface host errors" {
+    let model = provide { std.sys.Host } { up_model_usage(.Desktop, up_usage_json("[\"gamma\",\"delta\",\"epsilon\",\"zeta\",\"eta\",\"theta\"]"))? }
+    let filtered: Vec<state.UsageIdentity> = [
+        state.UsageIdentity { id: "alpha", label: "Alpha" },
+        state.UsageIdentity { id: "beta", label: "Beta" }
+    ]
+    model.usage_rail.inventory = filtered
+    let h = up_open(model, 1280.0, 1600.0)
+    let root = "surface/settings/detail/page/usage"
+    let header_refresh = "$root/header/title-row/actions/refresh/action"
+    assert h.find(header_refresh).is_some()
+    assert (h.flags(header_refresh) ?? 0u8) & ui.DISABLED == 0u8
+    let read_req = up_take_call(mut h, "getProviderUsage")
+    let stale_read_token = h.model.usage_prefs.token
+    assert h.click(header_refresh)
+    h.redraw()
+    assert h.model.usage_prefs.current.refreshing && h.model.usage_prefs.token != stale_read_token
+    assert (h.flags(header_refresh) ?? 0u8) & ui.DISABLED != 0u8
+    let stale_snapshot = "{\"snapshots\":[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[{\"id\":\"daily\",\"label\":\"Daily\",\"usedPercent\":10}],\"fetchedAt\":1}],\"fromCache\":false}"
+    assert h.model.connection.accept(read_req, 200, "{\"result\":$stale_snapshot}", "")
+    h.model.reconcile()
+    h.redraw()
+    let refresh_req = up_take_call(mut h, "refreshProviderUsage")
+    let refresh_payload = protocol.field_json(std.json.Cursor.new(refresh_req.body), "payload")?
+    assert refresh_payload == "{\"force\":true}"
+    let fresh = "{\"snapshots\":[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[{\"id\":\"daily\",\"label\":\"Daily\",\"usedPercent\":42}],\"fetchedAt\":2},{\"providerId\":\"beta\",\"status\":\"ok\",\"windows\":[{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":17}],\"fetchedAt\":2}],\"fromCache\":false}"
+    assert h.model.connection.accept(refresh_req, 200, "{\"result\":$fresh}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.usage_prefs.current.snapshots.len() == 2 && !h.model.usage_prefs.current.refreshing
+    assert (h.flags(header_refresh) ?? 0u8) & ui.DISABLED == 0u8
+    let tracked = "$root/scopes/host/body/tracked"
+    assert h.speak("$tracked/rows/#0/top/text/chips/#0/value").contains("42%")
+    assert h.speak("$tracked/rows/#1/top/text/chips/#0/value").contains("17%")
+
+    let due = h.model.deadline()
+    assert due > 0u64
+    assert due == h.model.usage_prefs.current.last_requested_at + state.USAGE_READ_INTERVAL_MS
+    h.model.tick_reads(due - 1u64)
+    h.redraw()
+    assert h.model.connection.take().is_none()
+    h.model.tick_reads(due)
+    h.redraw()
+    let timer_req = up_take_call(mut h, "getProviderUsage")
+    assert timer_req.operation == "procedure-call"
+    assert h.model.usage_prefs.current.pending && !h.model.usage_prefs.current.refreshing
+    let updated = "{\"snapshots\":[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[{\"id\":\"daily\",\"label\":\"Daily\",\"usedPercent\":60}],\"fetchedAt\":3}],\"fromCache\":false}"
+    assert h.model.connection.accept(timer_req, 200, "{\"result\":$updated}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.usage_prefs.current.snapshots.len() == 1
+    assert h.speak("$tracked/rows/#0/top/text/chips/#0/value").contains("60%")
+    assert h.speak("$tracked/rows/#1/top/text/status").contains("No data yet")
+
+    // A provider refresh can fail with an update-host requirement and recover on a successful refresh.
+    assert h.click("$tracked/rows/#0/top/actions/refresh/action")
+    h.redraw()
+    let provider_refresh = up_take_call(mut h, "refreshProviderUsage")
+    let provider_payload = protocol.field_json(std.json.Cursor.new(provider_refresh.body), "payload")?
+    assert provider_payload.contains("\"providerIds\":[\"alpha\"]") && provider_payload.contains("\"force\":true")
+    assert h.model.connection.accept(provider_refresh, 404, "{\"code\":\"not_found\",\"message\":\"Missing\"}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.usage_prefs.current.update_required && h.model.usage_prefs.current.failed
+    let issue = "$root/scopes/host/body/issue"
+    assert h.speak(issue).contains("Update this host to refresh usage remotely. Cached usage can still be read.")
+    assert h.click(header_refresh)
+    h.redraw()
+    let retry = up_take_call(mut h, "refreshProviderUsage")
+    assert h.model.connection.accept(retry, 200, "{\"result\":$fresh}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.usage_prefs.current.update_required && !h.model.usage_prefs.current.failed
+    assert h.find(issue).is_none()
+    assert h.model.connection.usage.accounts[0].windows[0].used_text=="42%"
+    assert h.speak("$tracked/rows/#0/top/text/chips/#0/value").contains("42%")
+
+    assert h.click("$tracked/rows/#0/top/actions/refresh/action")
+    h.redraw()
+    let failing = up_take_call(mut h, "refreshProviderUsage")
+    assert h.model.connection.accept(failing, 500, "{\"code\":\"internal\",\"message\":\"Boom\"}", "")
+    h.model.reconcile()
+    h.redraw()
+    let _ = h.settle(80)
+    h.redraw()
+    assert h.model.usage_prefs.current.failed && !h.model.usage_prefs.current.update_required
+    assert h.speak(issue).contains("Could not load usage. Check the host connection and permissions, then try again.")
+
+    // Leaving the page releases the pending read and ignores its reply.
+    assert h.click(header_refresh)
+    h.redraw()
+    let abandon = h.model.usage_prefs.token
+    assert abandon != 0
+    h.model.open_options("general", false)
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.usage_prefs.active && h.model.usage_prefs.token == 0
+    assert h.model.page == .Settings && h.model.directory.active == "general"
+}

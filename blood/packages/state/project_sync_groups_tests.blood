@@ -1,0 +1,301 @@
+namespace state
+
+priv fn psg_test_raw(id: str, name: str, remote_server: str, remote_id: str, location_json: str, patch: str) -> str {
+    let remote_fields = if remote_server.is_empty() { "" } else { ",\"remoteServerId\":${std.json.encode(remote_server)},\"remoteId\":${std.json.encode(remote_id)}" }
+    let base = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)}${remote_fields},\"location\":$location_json,\"createdAt\":\"2026-07-13T10:00:00.000Z\"}"
+    protocol.project_sync_apply_local_patch(base, if patch.is_empty() { "{}" } else { patch })
+}
+
+priv fn psg_test_project(id: str, name: str, remote_server: str, remote_id: str, location_json: str, patch: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    project_sync_row_from_raw(psg_test_raw(id, name, remote_server, remote_id, location_json, patch))?
+}
+
+priv fn psg_repo_key(url: str, owner: str, repo: str) -> str {
+    let info = protocol.RemoteInfo { url: url.clone(), platform: "github", owner: owner.clone(), repo: repo.clone() }
+    protocol.project_repo_key("", "", .Some(info))
+}
+
+priv fn psg_test_repo_key() -> str {
+    psg_repo_key("https://github.com/porabuild/poracode.git", "porabuild", "poracode")
+}
+
+priv fn psg_test_servers() -> Vec<WorkspacePickerServer> {
+    [
+        WorkspacePickerServer { desktop_id: "mac", label: "Poracode on MacBook", status: "online" }
+        WorkspacePickerServer { desktop_id: "mac2", label: "Poracode on Mac mini", status: "offline" }
+    ]
+}
+
+priv fn psg_test_ctx(
+    projects: Vec<Project>, manual: Vec<(str, str)>, repos: Vec<(str, str)>,
+    servers: Vec<WorkspacePickerServer>, now_ms: u64,
+) -> ProjectSyncGroupContext {
+    let manual_groups = std.OrderedMap.new<str, str>()
+    for pair in manual { manual_groups.insert(pair.0.clone(), pair.1.clone()) }
+    let repo_keys = std.OrderedMap.new<str, str>()
+    for pair in repos { repo_keys.insert(pair.0.clone(), pair.1.clone()) }
+    ProjectSyncGroupContext { projects: projects.clone(), manual_groups: move manual_groups, repo_keys: move repo_keys, servers: servers.clone(), now_ms }
+}
+
+priv fn psg_test_local() -> Project fails { std.json.Bad, protocol.Rejection } {
+    psg_test_project("pc", "Pora.code", "", "", r#"{"kind":"windows","path":"E:/work/pora"}"#, r#"{"scripts":{"actions":[],"setupScript":"pnpm install"}}"#)?
+}
+
+priv fn psg_test_mirror(server: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    psg_test_project(
+        "remote:$server:project:p", "Pora.code", server, "p",
+        "{\"kind\":\"posix\",\"path\":\"/Users/me/pora\",\"remoteServerId\":${std.json.encode(server)}}",
+        "{\"scripts\":{\"actions\":[],\"setupScript\":${std.json.encode("brew bundle # $server")}}}"
+    )?
+}
+
+priv fn psg_test_standard_projects() -> Vec<Project> fails { std.json.Bad, protocol.Rejection } {
+    [psg_test_local()?, psg_test_mirror("mac")?, psg_test_mirror("mac2")?]
+}
+
+priv fn psg_test_all_repos() -> Vec<(str, str)> {
+    let key = psg_test_repo_key()
+    [("pc", key.clone()), ("remote:mac:project:p", key.clone()), ("remote:mac2:project:p", key)]
+}
+
+priv fn psg_test_write_ids(writes: [ProjectSyncGroupWrite]) -> Vec<str> {
+    let ids: Vec<str> = []
+    for i in 0..writes.len() { ids.push(writes[i].project_id.clone()) }
+    move ids
+}
+
+priv fn psg_test_project_ids(rows: [Project]) -> Vec<str> {
+    let ids: Vec<str> = []
+    for i in 0..rows.len() { ids.push(rows[i].id.clone()) }
+    move ids
+}
+
+priv fn psg_test_action_ids(scripts: protocol.ProjectSyncScripts) -> Vec<str> {
+    let ids: Vec<str> = []
+    for i in 0..scripts.actions.len() { ids.push(scripts.actions[i].id.clone()) }
+    move ids
+}
+
+test "project-sync-groups: writes shared actions to every reachable linked row and keeps each setup script" {
+    let projects = psg_test_standard_projects()?
+    let ctx = psg_test_ctx(projects, [], psg_test_all_repos(), psg_test_servers(), 100000)
+    let notice = ProjectSyncNoticeState {}
+    let action = protocol.ProjectSyncScriptAction { id: "a1", name: "Test", command: "bun test", icon: .Some("play") }
+    let result = project_sync_group_set_actions(ctx, "pc", [action].to_vec(), mut notice)
+    assert psg_test_write_ids(result.writes) == ["pc", "remote:mac:project:p"]
+    assert result.writes[0].kind == .Scripts && result.writes[0].scripts.setup == .Some("pnpm install")
+    assert result.writes[0].scripts.actions.len() == 1 && result.writes[0].scripts.actions[0].id == "a1" && result.writes[0].scripts.actions[0].icon == .Some("play")
+    assert result.writes[1].kind == .Scripts && result.writes[1].scripts.setup == .Some("brew bundle # mac")
+    assert result.writes[1].scripts.actions.len() == 1 && result.writes[1].scripts.actions[0].command == "bun test"
+    assert result.skipped.len() == 1 && result.skipped[0].id == "remote:mac2:project:p"
+    assert result.notice_names == "Mac mini" && result.notice_message == project_sync_offline_notice("Mac mini")
+    assert result.notice_message.contains("Mac mini")
+}
+
+test "project-sync-groups: names an offline machine once while a field is being typed" {
+    let projects = psg_test_standard_projects()?
+    let ctx = psg_test_ctx(projects, [], psg_test_all_repos(), psg_test_servers(), 100000)
+    let notice = ProjectSyncNoticeState {}
+    let shown = 0u64
+    for command in ["b", "bu", "bun"] {
+        let change = ProjectSyncActionChange {
+            kind: .Update, action_id: "x", has_command: true, command: command.clone()
+        }
+        let result = project_sync_group_change_actions(ctx, "pc", change, mut notice)
+        if !result.notice_message.is_empty() { shown += 1 }
+        assert result.writes.len() == 2
+    }
+    assert shown == 1
+    ctx.now_ms = 106000
+    let removal = ProjectSyncActionChange { kind: .Remove, action_id: "x" }
+    let second = project_sync_group_change_actions(ctx, "pc", removal, mut notice)
+    if !second.notice_message.is_empty() { shown += 1 }
+    assert shown == 2 && second.notice_message.contains("Mac mini")
+}
+
+test "project-sync-groups: never writes to a row grouped only by its name" {
+    let projects = psg_test_standard_projects()?
+    let ctx_none = psg_test_ctx(projects, [], [], psg_test_servers(), 100000)
+    let shared = project_sync_shared_rows(ctx_none, "pc")
+    assert psg_test_project_ids(shared) == ["pc"]
+    let notice = ProjectSyncNoticeState {}
+    let writes = project_sync_group_set_actions(ctx_none, "pc", [], mut notice)
+    assert psg_test_write_ids(writes.writes) == ["pc"]
+
+    let other = psg_repo_key("https://github.com/someone/else.git", "someone", "else")
+    let ctx_other = psg_test_ctx(projects, [], [("pc", psg_test_repo_key()), ("remote:mac:project:p", other)], psg_test_servers(), 100000)
+    assert psg_test_project_ids(project_sync_shared_rows(ctx_other, "pc")) == ["pc"]
+}
+
+test "project-sync-groups: writes to rows the user linked even without known origins" {
+    let projects = psg_test_standard_projects()?
+    let manual: Vec<(str, str)> = [("pc", "group:pc"), ("remote:mac:project:p", "group:pc")]
+    let ctx = psg_test_ctx(projects, manual, [], psg_test_servers(), 100000)
+    let notice = ProjectSyncNoticeState {}
+    let result = project_sync_group_worktree_base_branch(ctx, "pc", false, "develop", mut notice)
+    assert psg_test_write_ids(result.writes) == ["pc", "remote:mac:project:p"]
+    assert result.writes[0].kind == .WorktreeBaseBranch && result.writes[0].base_branch == "develop" && !result.writes[0].base_branch_clear
+    assert result.writes[1].kind == .WorktreeBaseBranch && result.writes[1].base_branch == "develop"
+    assert result.notice_message.is_empty()
+}
+
+test "project-sync-groups: applies one action edit to each row's own list" {
+    let added = protocol.ProjectSyncScriptAction { id: "n", name: "Lint", command: "bun run lint" }
+    let pc = psg_test_project("pc", "Pora.code", "", "", r#"{"kind":"windows","path":"E:/work/pora"}"#,
+        "{\"scripts\":{\"actions\":[{\"id\":\"a\",\"name\":\"Build\",\"command\":\"bun run build\"}]}}")?
+    let mac = psg_test_project("remote:mac:project:p", "Pora.code", "mac", "p",
+        r#"{"kind":"posix","path":"/Users/me/pora","remoteServerId":"mac"}"#,
+        r#"{"scripts":{"actions":[{"id":"a","name":"Build","command":"bun run build"},{"id":"m","name":"Mac only","command":"open ."}]}}"#)?
+    let key = psg_test_repo_key()
+    let repos: Vec<(str, str)> = [("pc", key.clone()), ("remote:mac:project:p", key)]
+    let ctx = psg_test_ctx([pc, mac].to_vec(), [], repos, psg_test_servers(), 100000)
+    let notice = ProjectSyncNoticeState {}
+    let add_result = project_sync_group_change_actions(ctx, "pc", ProjectSyncActionChange { kind: .Add, action: added }, mut notice)
+    assert psg_test_write_ids(add_result.writes) == ["pc", "remote:mac:project:p"]
+    assert psg_test_action_ids(add_result.writes[0].scripts) == ["a", "n"]
+    assert psg_test_action_ids(add_result.writes[1].scripts) == ["a", "m", "n"]
+    assert add_result.writes[1].scripts.actions[1].id == "m" && add_result.writes[1].scripts.actions[1].command == "open ."
+
+    let update_result = project_sync_group_change_actions(ctx, "pc", ProjectSyncActionChange {
+        kind: .Update, action_id: "a", has_name: true, name: "B"
+    }, mut notice)
+    assert psg_test_write_ids(update_result.writes) == ["pc", "remote:mac:project:p"]
+    assert update_result.writes[0].scripts.actions[0].name == "B" && update_result.writes[0].scripts.actions[0].command == "bun run build"
+    assert update_result.writes[1].scripts.actions[0].name == "B" && update_result.writes[1].scripts.actions[1].id == "m"
+
+    let remove_result = project_sync_group_change_actions(ctx, "pc", ProjectSyncActionChange { kind: .Remove, action_id: "a" }, mut notice)
+    assert psg_test_write_ids(remove_result.writes) == ["pc", "remote:mac:project:p"]
+    assert remove_result.writes[0].scripts.actions.is_empty()
+    assert psg_test_action_ids(remove_result.writes[1].scripts) == ["m"]
+}
+
+test "project-sync-groups: clears copy patterns without touching other script fields" {
+    let pc = psg_test_project("pc", "Pora.code", "", "", r#"{"kind":"windows","path":"E:/work/pora"}"#,
+        r#"{"scripts":{"actions":[],"worktreeCopyPatterns":[".env"]}}"#)?
+    let ctx = psg_test_ctx([pc], [], [], psg_test_servers(), 100000)
+    let notice = ProjectSyncNoticeState {}
+    let result = project_sync_group_set_copy_patterns(ctx, "pc", true, [], mut notice)
+    assert result.writes.len() == 1 && result.writes[0].kind == .Scripts && result.writes[0].project_id == "pc"
+    let scripts = result.writes[0].scripts
+    assert scripts.copy_patterns.is_none() && scripts.actions.is_empty() && scripts.setup.is_none() && scripts.cleanup.is_none()
+}
+
+test "project-sync-groups: fans out search settings and single plugin switches to linked rows" {
+    let projects = psg_test_standard_projects()?
+    let ctx = psg_test_ctx(projects, [], psg_test_all_repos(), psg_test_servers(), 100000)
+    let notice = ProjectSyncNoticeState {}
+    let settings = protocol.ProjectSyncSearchSettings { has_use_ignore: true, use_ignore_files: false }
+    let search = project_sync_group_search_settings(ctx, "pc", false, settings, mut notice)
+    assert psg_test_write_ids(search.writes) == ["pc", "remote:mac:project:p"]
+    assert search.writes[0].kind == .Search && !search.writes[0].search_clear
+    assert search.writes[0].search.has_use_ignore && !search.writes[0].search.use_ignore_files
+    assert search.skipped.len() == 1 && search.notice_message.contains("Mac mini")
+
+    let notice2 = ProjectSyncNoticeState {}
+    let plugin = project_sync_group_plugin_override(ctx, "pc", "browser", .Some(true), mut notice2)
+    assert psg_test_write_ids(plugin.writes) == ["pc", "remote:mac:project:p"]
+    assert plugin.writes[0].kind == .PluginOverride && plugin.writes[0].plugin_name == "browser"
+    assert plugin.writes[0].plugin_has_value && plugin.writes[0].plugin_value
+    assert plugin.writes[1].kind == .PluginOverride && plugin.writes[1].plugin_value
+}
+
+test "project-sync-groups: reconciles a whole plugin override map row by row" {
+    let pc = psg_test_project("pc", "Pora.code", "", "", r#"{"kind":"windows","path":"E:/work/pora"}"#, r#"{"pluginOverrides":{"y":false}}"#)?
+    let mac = psg_test_project("remote:mac:project:p", "Pora.code", "mac", "p",
+        r#"{"kind":"posix","path":"/Users/me/pora","remoteServerId":"mac"}"#, r#"{"pluginOverrides":{"x":true}}"#)?
+    let key = psg_test_repo_key()
+    let ctx = psg_test_ctx([pc, mac], [], [("pc", key.clone()), ("remote:mac:project:p", key)], psg_test_servers(), 100000)
+    let notice = ProjectSyncNoticeState {}
+    let overrides: Vec<protocol.ProjectOptionsBoolField> = [protocol.ProjectOptionsBoolField { id: "y", value: false }]
+    let result = project_sync_group_plugin_overrides(ctx, "pc", overrides, mut notice)
+    assert psg_test_write_ids(result.writes) == ["pc", "remote:mac:project:p"]
+    for i in 0..result.writes.len() {
+        assert result.writes[i].kind == .PluginOverrides
+        assert result.writes[i].overrides.len() == 1
+        assert result.writes[i].overrides[0].id == "y" && !result.writes[i].overrides[0].value
+    }
+}
+
+test "project-sync-groups: still writes the edited row when its own machine is offline" {
+    let projects = psg_test_standard_projects()?
+    let ctx = psg_test_ctx(projects, [], psg_test_all_repos(), psg_test_servers(), 100000)
+    let notice = ProjectSyncNoticeState {}
+    let result = project_sync_group_rename(ctx, "remote:mac2:project:p", "Renamed", mut notice)
+    assert psg_test_write_ids(result.writes) == ["pc", "remote:mac:project:p", "remote:mac2:project:p"]
+    for i in 0..result.writes.len() {
+        assert result.writes[i].kind == .Rename && result.writes[i].name == "Renamed"
+    }
+    assert result.skipped.is_empty() && result.notice_message.is_empty()
+}
+
+test "project-sync-groups: falls back to the one row for a project that is not grouped" {
+    let pc = psg_test_local()?
+    let ctx = psg_test_ctx([pc], [], [], psg_test_servers(), 100000)
+    let notice = ProjectSyncNoticeState {}
+    let first = project_sync_group_search_settings(ctx, "pc", true, protocol.ProjectSyncSearchSettings {}, mut notice)
+    assert psg_test_write_ids(first.writes) == ["pc"] && first.writes[0].kind == .Search && first.writes[0].search_clear
+    let second = project_sync_group_search_settings(ctx, "missing", true, protocol.ProjectSyncSearchSettings {}, mut notice)
+    assert second.writes.is_empty() && second.skipped.is_empty() && second.notice_message.is_empty()
+}
+
+test "project-sync-groups: renames only rows whose name differs" {
+    let projects = psg_test_standard_projects()?
+    let ctx = psg_test_ctx(projects, [], psg_test_all_repos(), psg_test_servers(), 100000)
+    let notice = ProjectSyncNoticeState {}
+    let unchanged = project_sync_group_rename(ctx, "remote:mac:project:p", "Pora.code", mut notice)
+    assert unchanged.writes.is_empty()
+    assert unchanged.skipped.len() == 1 && unchanged.skipped[0].id == "remote:mac2:project:p"
+    let notice2 = ProjectSyncNoticeState {}
+    let renamed = project_sync_group_rename(ctx, "remote:mac:project:p", "Poracode", mut notice2)
+    assert psg_test_write_ids(renamed.writes) == ["pc", "remote:mac:project:p"]
+    for i in 0..renamed.writes.len() {
+        assert renamed.writes[i].kind == .Rename && renamed.writes[i].name == "Poracode"
+    }
+}
+
+test "project-sync-groups: keeps a file icon on the environment it was picked on" {
+    let projects = psg_test_standard_projects()?
+    let ctx = psg_test_ctx(projects, [], psg_test_all_repos(), psg_test_servers(), 100000)
+    let notice = ProjectSyncNoticeState {}
+    let file_icon = project_sync_group_icon(ctx, "pc", .Some("file:public/logo.png"), mut notice)
+    assert file_icon.writes.len() == 1
+    assert file_icon.writes[0].kind == .Icon && file_icon.writes[0].project_id == "pc"
+    assert file_icon.writes[0].icon == "file:public/logo.png" && file_icon.writes[0].has_icon_value
+    let notice2 = ProjectSyncNoticeState {}
+    let glyph = project_sync_group_icon(ctx, "pc", .Some("lucide:rocket"), mut notice2)
+    assert psg_test_write_ids(glyph.writes) == ["pc", "remote:mac:project:p"]
+    for i in 0..glyph.writes.len() {
+        assert glyph.writes[i].kind == .Icon && glyph.writes[i].icon == "lucide:rocket" && glyph.writes[i].has_icon_value
+    }
+}
+
+test "project-sync-groups: extends the offline notice window across repeated edits" {
+    let projects = psg_test_standard_projects()?
+    let ctx = psg_test_ctx(projects, [], psg_test_all_repos(), psg_test_servers(), 100000)
+    let notice = ProjectSyncNoticeState {}
+    let emits = 0u64
+    let times = [100000u64, 104000u64, 108000u64, 112000u64, 118000u64]
+    for now in times {
+        ctx.now_ms = now
+        let result = project_sync_group_search_settings(ctx, "pc", false, protocol.ProjectSyncSearchSettings {}, mut notice)
+        if !result.notice_message.is_empty() { emits += 1 }
+    }
+    assert emits == 2
+}
+
+test "project-sync-groups: updates one action icon while preserving the other fields" {
+    let pc = psg_test_project("pc", "Pora.code", "", "", r#"{"kind":"windows","path":"E:/work/pora"}"#,
+        r#"{"scripts":{"actions":[{"id":"a","name":"Build","command":"bun run build","icon":"play"}]}}"#)?
+    let ctx = psg_test_ctx([pc], [], [], psg_test_servers(), 100000)
+    let notice = ProjectSyncNoticeState {}
+    let change = ProjectSyncActionChange { kind: .Update, action_id: "a", has_icon: true, icon: .Some("rocket") }
+    let result = project_sync_group_change_actions(ctx, "pc", change, mut notice)
+    assert result.writes.len() == 1
+    let scripts = result.writes[0].scripts
+    assert scripts.actions[0].name == "Build" && scripts.actions[0].command == "bun run build"
+    assert scripts.actions[0].icon == .Some("rocket")
+    let cleared = project_sync_group_change_actions(ctx, "pc", ProjectSyncActionChange {
+        kind: .Update, action_id: "a", has_icon: true, icon: .None
+    }, mut notice)
+    assert cleared.writes.len() == 1 && cleared.writes[0].scripts.actions[0].icon.is_none()
+}

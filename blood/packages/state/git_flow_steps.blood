@@ -1,0 +1,268 @@
+namespace state
+
+fn GitFlowReview.gf_action_enter_pr(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    job_in: GitFlowActionJob,
+) {
+    let job = job_in.clone()
+    let panel = r.panel(key)
+    let target: Option<str> = if panel.pr_target_branch is .Some(value) { .Some(value) }
+        else { job.default_pr_target_branch.clone() }
+    let has_target = if target is .Some(value) { !value.is_empty() } else { false }
+    if job.effective_branch.is_empty() || !has_target {
+        r.gf_action_finish(key, job, job.kind != "create-pr")
+        return
+    }
+    let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_creating_pr: .Some(true) })
+    let settings = git_flow_commit_gen_settings(job.settings_json, job.is_wsl)
+    let candidates = git_flow_commit_candidates(job.agents, settings.provider, job.task_defaults)
+    let should_generate = panel.pr_title.trim().is_empty() && !candidates.is_empty() && !panel.is_generating_pr
+    let next = job.clone()
+    next.pr_target = target
+    if should_generate {
+        if !r.gf_action_phase(key, job, .GeneratingPrSummary) { return }
+        next.phase = .Some(.GeneratingPrSummary)
+        next.stage = "generate-pr-summary"
+    } else {
+        if !r.gf_action_phase(key, job, .CreatingPr) { return }
+        next.phase = .Some(.CreatingPr)
+        next.stage = "pr-prep"
+    }
+    r.actions.insert(key.clone(), move next)
+    r.revision += 1
+    let _ = r.gf_action_dispatch(mut c, key)
+}
+
+/// Dispatch the current stage of a tracked action until it waits for a host
+/// reply, an external PR completion, or finishes synchronously.
+fn GitFlowReview.gf_action_dispatch(mut r: GitFlowReview, mut c: Connection, key: str) {
+    loop {
+        let .Some(view) = r.actions.get_view(key) else { return }
+        let job = view.to_owned()
+        if job.stage == "generate-message" {
+            let settings = git_flow_commit_gen_settings(job.settings_json.clone(), job.is_wsl)
+            job.provider_setting = settings.provider.clone()
+            job.canonical_selection = settings.canonical.clone()
+            job.legacy = settings.legacy.clone()
+            job.candidates = git_flow_commit_candidates(job.agents.clone(), settings.provider, job.task_defaults.clone())
+            job.candidate_index = 0
+            if job.candidates.is_empty() {
+                if job.kind == "generate-message" {
+                    r.gf_action_fail(key, job, "No agent available to generate commit message")
+                } else {
+                    r.gf_action_fail(key, job, "Commit message is required")
+                }
+                return
+            }
+            if !r.gf_action_phase(key, job.clone(), .GeneratingMessage) {
+                r.gf_action_fail(key, job, "connection_changed")
+                return
+            }
+            job.phase = .Some(.GeneratingMessage)
+            let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_generating: .Some(true) })
+            let gen = gf_issue_commit_generation(mut c, job.clone())
+            if gen.issued.token == 0 {
+                r.gf_action_fail(key, job, gen.issued.error)
+                return
+            }
+            job.candidate_selection = .Some(gen.selection)
+            job.token = gen.issued.token
+            job.host_id = r.host_id.clone()
+            job.epoch = r.epoch
+            job.stage = "generate-message-wait"
+            r.actions.insert(key.clone(), move job)
+            r.revision += 1
+            return
+        }
+        if job.stage == "commit" {
+            if job.message.is_empty() {
+                r.gf_action_fail(key, job, "Commit message is required")
+                return
+            }
+            if !r.gf_action_phase(key, job.clone(), .Committing) {
+                r.gf_action_fail(key, job, "connection_changed")
+                return
+            }
+            job.phase = .Some(.Committing)
+            let panel = r.panel(key)
+            if panel.pull_stash_commit is .Some(stash) { job.pull_stash_commit = .Some(stash) }
+            let body = "{\"projectLocation\":${gf_job_checkout_location(job.clone())},\"message\":${std.json.encode(job.message)},\"addAll\":${std.json.encode(job.add_all)}"
+            if job.pull_stash_commit is .Some(stash) {
+                body.push(",\"reapplyStashCommit\":${std.json.encode(stash)}")
+            }
+            body.push("}")
+            let issued = gf_issue_call(mut c, "gitCommit", body)
+            if issued.token == 0 {
+                r.gf_action_fail(key, job, issued.error)
+                return
+            }
+            job.token = issued.token
+            job.host_id = r.host_id.clone()
+            job.epoch = r.epoch
+            job.stage = "commit-wait"
+            r.actions.insert(key.clone(), move job)
+            r.revision += 1
+            return
+        }
+        if job.stage == "push" {
+            let payload = "{\"projectLocation\":${gf_job_checkout_location(job.clone())},\"setUpstream\":${std.json.encode(!job.has_tracking)}}"
+            let issued = gf_issue_call(mut c, "gitPush", payload)
+            if issued.token == 0 {
+                r.gf_action_fail(key, job, issued.error)
+                return
+            }
+            job.token = issued.token
+            job.host_id = r.host_id.clone()
+            job.epoch = r.epoch
+            job.stage = "push-wait"
+            r.actions.insert(key.clone(), move job)
+            r.revision += 1
+            return
+        }
+        if job.stage == "generate-pr-summary" {
+            let settings = git_flow_commit_gen_settings(job.settings_json.clone(), job.is_wsl)
+            job.provider_setting = settings.provider.clone()
+            job.canonical_selection = settings.canonical.clone()
+            job.legacy = settings.legacy.clone()
+            job.candidates = git_flow_commit_candidates(job.agents.clone(), settings.provider, job.task_defaults.clone())
+            job.candidate_index = 0
+            if job.candidates.is_empty() {
+                if job.kind == "generate-pr-summary" {
+                    r.gf_action_fail(key, job, "No agent available to generate PR summary")
+                    return
+                }
+                job.auto_generated_summary = false
+                if !r.gf_action_phase(key, job.clone(), .CreatingPr) {
+                    r.gf_action_fail(key, job, "connection_changed")
+                    return
+                }
+                job.phase = .Some(.CreatingPr)
+                job.stage = "pr-prep"
+                r.actions.insert(key.clone(), move job)
+                continue
+            }
+            if !r.gf_action_phase(key, job.clone(), .GeneratingPrSummary) {
+                r.gf_action_fail(key, job, "connection_changed")
+                return
+            }
+            job.phase = .Some(.GeneratingPrSummary)
+            let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_generating_pr: .Some(true) })
+            let base = r.gf_pr_summary_base(job.clone())
+            let gen = gf_issue_pr_summary_generation(mut c, job.clone(), base)
+            if gen.issued.token == 0 {
+                r.gf_action_fail(key, job, gen.issued.error)
+                return
+            }
+            job.candidate_selection = .Some(gen.selection)
+            job.token = gen.issued.token
+            job.host_id = r.host_id.clone()
+            job.epoch = r.epoch
+            job.stage = "generate-pr-summary-wait"
+            r.actions.insert(key.clone(), move job)
+            r.revision += 1
+            return
+        }
+        if job.stage == "pr-prep" {
+            if job.phase != .Some(.CreatingPr) {
+                if !r.gf_action_phase(key, job.clone(), .CreatingPr) {
+                    r.gf_action_fail(key, job, "connection_changed")
+                    return
+                }
+                job.phase = .Some(.CreatingPr)
+            }
+            let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_creating_pr: .Some(true) })
+            r.gf_action_emit_handoff(key, job)
+            return
+        }
+        if job.stage == "dispatch-sync" {
+            let .Some(command) = job.command else {
+                r.gf_action_fail(key, job, "invalid command")
+                return
+            }
+            let body = "{\"projectLocation\":${gf_job_checkout_location(job.clone())}"
+            if (command == .Pull || command == .PullRebase) && job.preserve_local_changes {
+                body.push(",\"preserveLocalChanges\":true")
+            }
+            body.push("}")
+            let issued = gf_issue_call(mut c, command.procedure(), body)
+            if issued.token == 0 {
+                r.gf_sync_failed(key, job, issued.error)
+                return
+            }
+            job.token = issued.token
+            job.host_id = r.host_id.clone()
+            job.epoch = r.epoch
+            job.stage = "sync-wait"
+            r.actions.insert(key.clone(), move job)
+            r.revision += 1
+            return
+        }
+        if job.stage == "dispatch-pull-source" {
+            let worktree_loc = if !job.worktree_location.is_empty() { job.worktree_location.clone() } else { job.location.clone() }
+            let payload = "{\"worktreeLocation\":$worktree_loc,\"sourceBranch\":${std.json.encode(job.source_branch)},\"preserveLocalChanges\":false}"
+            let issued = gf_issue_call(mut c, "gitPullFromSource", payload)
+            if issued.token == 0 {
+                r.gf_action_fail(key, job, issued.error)
+                return
+            }
+            job.token = issued.token
+            job.host_id = r.host_id.clone()
+            job.epoch = r.epoch
+            job.stage = "pull-source-wait"
+            r.actions.insert(key.clone(), move job)
+            r.revision += 1
+            return
+        }
+        if job.stage == "pull-source-refresh" {
+            let worktree_loc = if !job.worktree_location.is_empty() { job.worktree_location.clone() } else { job.location.clone() }
+            let payload = "{\"projectLocation\":$worktree_loc}"
+            if c.can_call("getGitStatus") {
+                let ticket: Option<u64> = try c.call("getGitStatus", payload)
+                if ticket is .Some(token) {
+                    job.token = token
+                    job.host_id = r.host_id.clone()
+                    job.epoch = r.epoch
+                    job.stage = "pull-source-refresh-wait"
+                    r.actions.insert(key.clone(), move job)
+                    r.revision += 1
+                    return
+                }
+            }
+            job.stage = "pull-source-finish"
+            r.actions.insert(key.clone(), move job)
+            continue
+        }
+        if job.stage == "pull-source-finish" {
+            if job.merge_result_conflicting {
+                gf_emit_refresh(mut r, key, job.location.clone(), job.worktree_path.clone(), job.is_worktree_status, 0)
+                r.gf_action_finish(key, job, true)
+                return
+            }
+            if !job.merge_result_merged {
+                let message = if job.merge_result_error.is_empty() { "Merge failed" } else { job.merge_result_error.clone() }
+                r.gf_action_fail(key, job, message)
+                return
+            }
+            gf_emit_refresh(mut r, key, job.location.clone(), job.worktree_path.clone(), job.is_worktree_status, 0)
+            r.gf_action_finish(key, job, true)
+            return
+        }
+        return
+    }
+}
+
+fn GitFlowReview.gf_sync_failed(mut r: GitFlowReview, key: str, job: GitFlowActionJob, message: str) {
+    let command = if job.command is .Some(cmd) { cmd.id() } else { "" }
+    let retry_command = if job.command is .Some(cmd) {
+        if cmd.retry_command() is .Some(retry) { retry.id() } else { "" }
+    } else { "" }
+    gf_emit(mut r, GitFlowEvent {
+        kind: "error", key: key.clone(), action: job.kind.clone(), message: message.clone(), command: command.clone(), retry_command: retry_command.clone()
+        location: job.location.clone(), worktree_location: job.worktree_location.clone()
+        project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+        is_worktree: job.is_worktree_status
+    })
+    r.gf_action_finish(key, job, false)
+}

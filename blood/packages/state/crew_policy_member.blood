@@ -1,0 +1,19 @@
+namespace state
+
+/// Context-length options for one crew member's model. A picker is offered
+/// only when the model declares two or more context lengths.
+pub fn crew_policy_member_context_sizes(caps_json: str, model: str) -> Vec<protocol.CrewPolicyContextSize> {
+    if caps_json.is_empty() { return [] }
+    let result: Option<Vec<protocol.CrewPolicyContextSize>> = try protocol.crew_policy_capability_context_sizes(caps_json, model)
+    if result is .Some(value) { return value }
+    []
+}
+
+/// The member's selected context length: the preferred value while offered,
+/// otherwise the model default or first declared length. None when the model
+/// declares no context sizes.
+pub fn crew_policy_member_context_value(caps_json: str, model: str, preferred: Option<str>) -> Option<str> {
+    if caps_json.is_empty() { return .None }
+    let result: Option<Option<str>> = try protocol.crew_policy_capability_context_value(caps_json, model, preferred)
+    result ?? .None
+}

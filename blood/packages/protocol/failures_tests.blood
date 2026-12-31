@@ -1,0 +1,31 @@
+namespace protocol
+
+test "nested v3 errors keep the code and message independent and ignore unrelated fields" {
+    let raw=r#"{"code":"shadow","error":{"code":"mcp_project_edit_conflict","message":"The project changed.","internal":"secret"},"private":"sensitive"}"#
+    let conflict=host_failure(409,raw)
+    assert conflict.code=="mcp_project_edit_conflict" && conflict.message=="The project changed."
+    let legacy=host_failure(403,r#"{"code":"permission-denied"}"#)
+    assert legacy.code=="permission-denied" && legacy.message.is_empty()
+    let disconnect=host_failure(0,raw)
+    assert disconnect.code=="network" && disconnect.message.is_empty()
+    for bad in ["","not JSON","{}","[]","null",
+        r#"{"error":{"code":"attachment_upload_busy","message":""}}"#,
+        r#"{"error":null,"code":"attachment_upload_busy"}"#,
+        r#"{"error":{"message":"incomplete"},"code":"attachment_upload_busy"}"#,
+        r#"{"error":{"code":"attachment_upload_busy","message":"busy"}} true"#] {
+        let refusal=host_failure(429,bad)
+        assert refusal.code=="request_failed" && refusal.message.is_empty()
+    }
+}
+
+test "mutation ambiguity distinguishes presend, admission refusal and uncertain command outcomes" {
+    for (status,code,ambiguous) in [
+        (0u64,"network",true),(409,"command_outcome_uncertain",true),(409,"conflict",false),
+        (429,"attachment_upload_busy",false),(499,"cancelled",true),(503,"host_busy",false),
+        (503,"request_failed",true),(200,"invalid_response",true),(200,"response_too_large",true),
+        (403,"invalid_response",false),(502,"offline",true)
+    ] {
+        assert uncertain_mutation(status,code,.Dispatched)==ambiguous
+        assert uncertain_mutation(status,code,.Presend)==(code=="command_outcome_uncertain")
+    }
+}

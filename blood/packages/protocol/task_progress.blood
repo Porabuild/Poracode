@@ -1,0 +1,338 @@
+namespace protocol
+
+/// Bounded protocol model shared by background-task live transitions, finished
+/// retention and action requests. Parsing mirrors the shared contract schemas;
+/// persisted finished rows use the lenient sanitizer (unknown optional fields
+/// are dropped rather than rejecting the whole row).
+pub const TASK_PROGRESS_MAX_FINISHED_PER_THREAD: u64 = 25
+pub const TASK_PROGRESS_MAX_FINISHED_THREADS: u64 = 60
+pub const TASK_PROGRESS_MAX_DESCRIPTION_UTF16: u64 = 512
+pub const TASK_PROGRESS_MAX_COMMAND_UTF16: u64 = 1024
+pub const TASK_PROGRESS_MAX_PROGRESS_UTF16: u64 = 512
+pub const TASK_PROGRESS_MAX_COMMAND_CODE_POINTS: u64 = 16384
+pub const TASK_PROGRESS_MAX_PROGRESS_CODE_POINTS: u64 = 4096
+pub const TASK_PROGRESS_MAX_ACTION_ID_CODE_POINTS: u64 = 120
+pub const TASK_PROGRESS_MAX_ACTION_KEY_CODE_POINTS: u64 = 120
+pub const TASK_PROGRESS_MAX_ACTION_VALUE_CODE_POINTS: u64 = 512
+pub const TASK_PROGRESS_OUTPUT_MAX_UTF16: u64 = 16384
+pub const TASK_PROGRESS_MAX_SAFE_INTEGER: u64 = 9007199254740991
+
+pub struct TaskActionField {
+    pub key: str = ""
+    pub value: str = ""
+}
+
+pub struct TaskAction {
+    pub id: str = ""
+    pub payload: Vec<TaskActionField> = []
+}
+
+pub struct Task {
+    pub task_id: str = ""
+    pub kind: str = ""
+    pub category: Option<str> = .None
+    pub description: str = ""
+    pub command: Option<str> = .None
+    pub started_at: Option<f64> = .None
+    pub last_progress_at: Option<f64> = .None
+    pub progress: Option<str> = .None
+    pub stop_action: Option<TaskAction> = .None
+    pub output_action: Option<TaskAction> = .None
+}
+
+/// Persisted finished row. `stop_action`/`output_action` never cross this
+/// boundary; `finished_at` is Unix milliseconds and must be finite/nonnegative.
+pub struct FinishedTask {
+    pub id: str = ""
+    pub task_id: str = ""
+    pub kind: str = ""
+    pub category: Option<str> = .None
+    pub description: str = ""
+    pub command: Option<str> = .None
+    pub started_at: Option<f64> = .None
+    pub finished_at: f64 = 0.0
+    pub last_progress_at: Option<f64> = .None
+    pub progress: Option<str> = .None
+    pub status: str = ""
+}
+
+pub struct TaskOutput {
+    pub output: str = ""
+    pub total_bytes: u64 = 0
+    pub truncated: bool = false
+}
+
+pub fn task_category_valid(value: str) -> bool {
+    value == "command" || value == "monitor" || value == "tool" || value == "agent" ||
+        value == "workflow" || value == "other"
+}
+
+/// UTF-16 code-unit safe truncation. A cut inside a surrogate pair steps back
+/// one unit so the result stays valid UTF-8, matching the renderer helper.
+pub fn task_progress_truncate_utf16(value: str, max_units: u64) -> str {
+    if utf16_len(value) <= max_units { return value.clone() }
+    let end = if max_units == 0 { 0u64 }
+        else if byte_offset(value, max_units) is .None { max_units - 1 }
+        else { max_units }
+    let .Some(cut) = byte_offset(value, end) else { return "" }
+    value[0..cut].clone()
+}
+
+pub fn task_progress_number_text(value: f64) -> str {
+    if value >= 0.0 && value <= TASK_PROGRESS_MAX_SAFE_INTEGER.to_f64() &&
+        value == std.f64.floor(value) {
+        return "${value.to_u64()}"
+    }
+    std.text.show(value)
+}
+
+pub fn task_progress_opt_number_text(value: Option<f64>) -> str {
+    let .Some(number) = value else { return "null" }
+    task_progress_number_text(number)
+}
+
+/// Canonical opaque-action identity: id plus sorted payload key/value pairs.
+pub fn task_action_key(action: TaskAction) -> str {
+    let fields = action.payload.clone()
+    fields.sort_by { left, right => std.text.cmp(left.key, right.key) }
+    let out = "[${std.json.encode(action.id)},["
+    for i in 0..fields.len() {
+        if i > 0 { out.push(",") }
+        out.push("[${std.json.encode(fields[i].key)},${std.json.encode(fields[i].value)}]")
+    }
+    out.push("]]")
+    move out
+}
+
+pub fn task_run_key(thread: str, task_id: str, started_at: Option<f64>) -> str {
+    "[${std.json.encode(thread)},${std.json.encode(task_id)},${task_progress_opt_number_text(started_at)}]"
+}
+
+/// Session-action procedure payload for an instance-bound stop/output action.
+pub fn task_action_request(thread: str, action: TaskAction) -> str {
+    let fields = action.payload.clone()
+    fields.sort_by { left, right => std.text.cmp(left.key, right.key) }
+    let body = "{"
+    for i in 0..fields.len() {
+        if i > 0 { body.push(",") }
+        body.push(std.json.encode(fields[i].key))
+        body.push(":")
+        body.push(std.json.encode(fields[i].value))
+    }
+    body.push("}")
+    "{\"threadId\":${std.json.encode(thread)},\"actionId\":${std.json.encode(action.id)},\"payload\":$body}"
+}
+
+priv fn task_optional_string(row: std.json.Cursor, key: str) -> Option<str>
+    fails { std.json.Bad, Rejection } {
+    let .Some(field) = row.get_field(key)? else { return .None }
+    if field.kind()? is .Null { fail .Invalid }
+    .Some(field.as_str()?)
+}
+
+priv fn task_optional_time(row: std.json.Cursor, key: str) -> Option<f64>
+    fails { std.json.Bad, Rejection } {
+    let .Some(field) = row.get_field(key)? else { return .None }
+    if field.kind()? is .Null { fail .Invalid }
+    let value = field.as_f64()?
+    if !std.f64.is_finite(value) || value < 0.0 { fail .Invalid }
+    .Some(value)
+}
+
+priv fn task_optional_action(row: std.json.Cursor, key: str) -> Option<TaskAction>
+    fails { std.json.Bad, Rejection } {
+    let .Some(field) = row.get_field(key)? else { return .None }
+    if field.kind()? is .Null { fail .Invalid }
+    .Some(task_action(field)?)
+}
+
+pub fn task_action(row: std.json.Cursor) -> TaskAction fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let id = required(row, "id")?
+    if !bounded_length(id, 1, TASK_PROGRESS_MAX_ACTION_ID_CODE_POINTS) { fail .Invalid }
+    let payload = row.field("payload")?
+    if !(payload.kind()? is .Object) { fail .Invalid }
+    let fields: Vec<TaskActionField> = []
+    while payload.next_field()? is .Some(field) {
+        if fields.len() >= 4096 { fail .Limit }
+        let key = field.key_str()?
+        if !bounded_length(key, 0, TASK_PROGRESS_MAX_ACTION_KEY_CODE_POINTS) { fail .Invalid }
+        let value = field.value.as_str()?
+        if !bounded_length(value, 0, TASK_PROGRESS_MAX_ACTION_VALUE_CODE_POINTS) { fail .Invalid }
+        fields.push(TaskActionField { key: move key, value: move value })
+    }
+    TaskAction { id: move id, payload: move fields }
+}
+
+pub fn task(row: std.json.Cursor) -> Task fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let task_id = required(row, "taskId")?
+    let kind = required(row, "kind")?
+    if kind != "command" && kind != "other" { fail .Invalid }
+    let category = task_optional_string(row, "category")?
+    if category is .Some(value) && !task_category_valid(value) { fail .Invalid }
+    let .Some(description_field) = row.get_field("description")? else { fail .Invalid }
+    if description_field.kind()? is .Null { fail .Invalid }
+    let description = description_field.as_str()?
+    let command = task_optional_string(row, "command")?
+    if command is .Some(value) &&
+        !bounded_length(value, 0, TASK_PROGRESS_MAX_COMMAND_CODE_POINTS) { fail .Invalid }
+    let progress = task_optional_string(row, "progress")?
+    if progress is .Some(value) &&
+        !bounded_length(value, 0, TASK_PROGRESS_MAX_PROGRESS_CODE_POINTS) { fail .Invalid }
+    Task {
+        task_id, kind, category, description, command
+        started_at: task_optional_time(row, "startedAt")?
+        last_progress_at: task_optional_time(row, "lastProgressAt")?
+        progress
+        stop_action: task_optional_action(row, "stopAction")?
+        output_action: task_optional_action(row, "outputAction")?
+    }
+}
+
+pub fn task_list_payload(payload: str) -> Vec<Task> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(payload)
+    if !(row.kind()? is .Array) { fail .Invalid }
+    let out: Vec<Task> = []
+    while row.next_elem()? is .Some(entry) {
+        if out.len() >= 4096 { fail .Limit }
+        out.push(task(entry)?)
+    }
+    move out
+}
+
+pub fn task_same_run(prev: Task, next: Task) -> bool {
+    if prev.task_id != next.task_id { return false }
+    if prev.started_at is .Some(left) && next.started_at is .Some(right) && left != right {
+        return false
+    }
+    if prev.stop_action is .Some(_) && next.stop_action is .Some(_) {
+        let .Some(left) = prev.stop_action.clone() else { return false }
+        let .Some(right) = next.stop_action.clone() else { return false }
+        if task_action_key(left) != task_action_key(right) { return false }
+    }
+    true
+}
+
+priv fn task_optional_string_equal(left: Option<str>, right: Option<str>) -> bool {
+    match left {
+        .Some(a) => match right {
+            .Some(b) => a == b,
+            .None => false
+        },
+        .None => right.is_none()
+    }
+}
+
+priv fn task_optional_time_equal(left: Option<f64>, right: Option<f64>) -> bool {
+    match left {
+        .Some(a) => match right {
+            .Some(b) => a == b,
+            .None => false
+        },
+        .None => right.is_none()
+    }
+}
+
+priv fn task_optional_action_equal(left: Option<TaskAction>, right: Option<TaskAction>) -> bool {
+    match left.clone() {
+        .Some(a) => match right.clone() {
+            .Some(b) => task_action_key(a) == task_action_key(b),
+            .None => false
+        },
+        .None => right.is_none()
+    }
+}
+
+pub fn task_equal(left: Task, right: Task) -> bool {
+    left.task_id == right.task_id && left.kind == right.kind &&
+        task_optional_string_equal(left.category, right.category) &&
+        left.description == right.description &&
+        task_optional_string_equal(left.command, right.command) &&
+        task_optional_time_equal(left.started_at, right.started_at) &&
+        task_optional_time_equal(left.last_progress_at, right.last_progress_at) &&
+        task_optional_string_equal(left.progress, right.progress) &&
+        task_optional_action_equal(left.stop_action, right.stop_action) &&
+        task_optional_action_equal(left.output_action, right.output_action)
+}
+
+pub fn tasks_equal(left: [Task], right: [Task]) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if !task_equal(left[i], right[i]) { return false }
+    }
+    true
+}
+
+/// Lenient persisted-row sanitizer: required identity/status/time fields reject
+/// the row; optional display metadata is dropped or truncated.
+pub fn finished_task(row: std.json.Cursor) -> FinishedTask fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let id = required(row, "id")?
+    let task_id = required(row, "taskId")?
+    let kind = required(row, "kind")?
+    if kind != "command" && kind != "other" { fail .Invalid }
+    let .Some(description_field) = row.get_field("description")? else { fail .Invalid }
+    if !(description_field.kind()? is .Str) { fail .Invalid }
+    let description = description_field.as_str()?
+    let .Some(finished_field) = row.get_field("finishedAt")? else { fail .Invalid }
+    if !(finished_field.kind()? is .Number) { fail .Invalid }
+    let finished_at = finished_field.as_f64()?
+    if !std.f64.is_finite(finished_at) || finished_at < 0.0 { fail .Invalid }
+    let status = required(row, "status")?
+    if status != "completed" && status != "stopped" { fail .Invalid }
+    let category: Option<str> = .None
+    if row.get_field("category")? is .Some(field) {
+        if field.kind()? is .Str {
+            let value = field.as_str()?
+            if task_category_valid(value) { category = .Some(value) }
+        }
+    }
+    let command: Option<str> = .None
+    if row.get_field("command")? is .Some(field) {
+        if field.kind()? is .Str {
+            command = .Some(task_progress_truncate_utf16(
+                field.as_str()?, TASK_PROGRESS_MAX_COMMAND_UTF16))
+        }
+    }
+    let progress: Option<str> = .None
+    if row.get_field("progress")? is .Some(field) {
+        if field.kind()? is .Str {
+            progress = .Some(task_progress_truncate_utf16(
+                field.as_str()?, TASK_PROGRESS_MAX_PROGRESS_UTF16))
+        }
+    }
+    let started_at = finished_optional_time(row, "startedAt")?
+    let last_progress_at = finished_optional_time(row, "lastProgressAt")?
+    FinishedTask {
+        id, task_id, kind, category
+        description: task_progress_truncate_utf16(description, TASK_PROGRESS_MAX_DESCRIPTION_UTF16)
+        command, started_at, finished_at, last_progress_at, progress, status
+    }
+}
+
+priv fn finished_optional_time(row: std.json.Cursor, key: str) -> Option<f64>
+    fails { std.json.Bad } {
+    let .Some(field) = row.get_field(key)? else { return .None }
+    if !(field.kind()? is .Number) { return .None }
+    let value = field.as_f64() catch { std.json.Bad { .. } => return .None }
+    if !std.f64.is_finite(value) || value < 0.0 { return .None }
+    .Some(value)
+}
+
+pub fn task_output(text: str) -> TaskOutput fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let .Some(output_field) = row.get_field("output")? else { fail .Invalid }
+    if !(output_field.kind()? is .Str) { fail .Invalid }
+    let output = output_field.as_str()?
+    if utf16_len(output) > TASK_PROGRESS_OUTPUT_MAX_UTF16 { fail .Invalid }
+    let total_field = row.field("totalBytes")?
+    if !(total_field.kind()? is .Number) { fail .Invalid }
+    let total = total_field.as_f64()?
+    if !std.f64.is_finite(total) || total < 0.0 ||
+        total > TASK_PROGRESS_MAX_SAFE_INTEGER.to_f64() ||
+        total != std.f64.floor(total) { fail .Invalid }
+    let truncated = row.field("truncated")?.as_bool()?
+    TaskOutput { output, total_bytes: total.to_u64(), truncated }
+}

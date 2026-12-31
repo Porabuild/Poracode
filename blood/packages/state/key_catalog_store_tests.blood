@@ -1,0 +1,66 @@
+namespace state
+
+priv fn kcs_shortcuts() -> Vec<protocol.Shortcut> {
+    let out: Vec<protocol.Shortcut> = [
+        protocol.Shortcut { command: "settings.open", key: "Ctrl+," }
+    ]
+    move out
+}
+
+priv fn kcs_equal(left: Vec<protocol.Shortcut>, right: Vec<protocol.Shortcut>) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if left[i].command != right[i].command || left[i].key != right[i].key ||
+            left[i].mac != right[i].mac || left[i].windows != right[i].windows ||
+            left[i].linux != right[i].linux || left[i].condition != right[i].condition ||
+            left[i].arguments != right[i].arguments { return false }
+    }
+    true
+}
+
+test "rolls back an optimistic shortcut update when native registration fails" {
+    let initial = kcs_shortcuts()
+    let store = key_catalog_store_loaded("C:\\poracode\\keybindings.json", initial)
+    let next: Vec<protocol.Shortcut> = [
+        protocol.Shortcut { command: "settings.open", key: "Ctrl+," },
+        protocol.Shortcut { command: "quick-composer.toggle", key: "Ctrl+Shift+K" }
+    ]
+    let token = store.begin_save(next)
+    assert store.bindings.len() == 2 && store.last_error.is_empty()
+    assert store.rollback_save(token, "quick-composer-shortcut-unavailable")
+    assert store.last_error == "quick-composer-shortcut-unavailable"
+    assert kcs_equal(store.bindings, initial)
+    assert store.loaded && store.path == "C:\\poracode\\keybindings.json"
+}
+
+test "reconciles the shortcut file returned by main" {
+    let store = key_catalog_store_loaded("C:\\poracode\\keybindings.json", kcs_shortcuts())
+    let next: Vec<protocol.Shortcut> = [
+        protocol.Shortcut { command: "quick-composer.toggle", key: "Ctrl+Shift+K" }
+    ]
+    let token = store.begin_save(next)
+    assert kcs_equal(store.bindings, next)
+    assert store.resolve_save(token, "C:\\poracode\\keybindings.json", next)
+    assert kcs_equal(store.bindings, next)
+    assert store.path == "C:\\poracode\\keybindings.json" && store.loaded
+}
+
+test "late save replies and failures cannot overwrite a newer optimistic save" {
+    let initial = kcs_shortcuts()
+    let store = key_catalog_store_loaded("keybindings.json", initial)
+    let second: Vec<protocol.Shortcut> = [
+        protocol.Shortcut { command: "settings.open", key: "Ctrl+Alt+," }
+    ]
+    let third: Vec<protocol.Shortcut> = [
+        protocol.Shortcut { command: "settings.open", key: "Ctrl+Shift+," }
+    ]
+    let first_token = store.begin_save(second)
+    let second_token = store.begin_save(third)
+    assert !store.rollback_save(first_token, "")
+    assert kcs_equal(store.bindings, third)
+    assert !store.resolve_save(first_token, "stale.json", second)
+    assert kcs_equal(store.bindings, third)
+    assert store.resolve_save(second_token, "keybindings.json", third)
+    assert kcs_equal(store.bindings, third)
+    assert !store.resolve_save(second_token, "keybindings.json", initial)
+}

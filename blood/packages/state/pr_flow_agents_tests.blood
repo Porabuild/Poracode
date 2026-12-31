@@ -1,0 +1,212 @@
+namespace state
+
+priv fn prf_sync_entry(s: PrFlowWatchAgentSyncState, project_id: str) -> Option<PrFlowAgentSyncEntry> {
+    for entry in s.entries {
+        if entry.project_id == project_id { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+priv fn prf_sync_accept_ok(mut c: Connection, req: protocol.Request) -> bool {
+    c.accept(req, 200, "{\"ok\":true}", "")
+}
+
+test "pushes the current helper agent for every project" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchAgentSyncState {}
+    let agent = prf_agent("helper-a", ["model-a"])
+    let projects: Vec<PrFlowAgentSyncProject> = [
+        prf_sync_project("project-1", [agent.clone()]), prf_sync_project("project-2", [agent.clone()])
+    ]
+    let settings = prf_settings("helper-a", "model-a")
+    prf_sync_configure(mut state, mut c, projects, settings, 0)
+    assert state.sends == 2 && state.entries.len() == 2
+    assert state.last_error.is_empty()
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.operation == "pr-watch-agent-sync"
+    let body1 = std.json.Cursor.new(first.body)
+    assert body1.field("projectId")?.as_str()? == "project-1"
+    assert body1.field("agentKind")?.as_str()? == "helper-a"
+    let config1 = body1.field("config")?
+    assert config1.field("model")?.as_str()? == "model-a" && config1.field("effort")?.as_str()? == "high"
+    assert prf_sync_accept_ok(mut c, first)
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.operation == "pr-watch-agent-sync"
+    let body2 = std.json.Cursor.new(second.body)
+    assert body2.field("projectId")?.as_str()? == "project-2"
+    assert body2.field("agentKind")?.as_str()? == "helper-a"
+    assert prf_sync_accept_ok(mut c, second)
+    state.update(mut c)
+    let .Some(entry1) = prf_sync_entry(state, "project-1") else { assert false; return }
+    let .Some(entry2) = prf_sync_entry(state, "project-2") else { assert false; return }
+    assert entry1.completed == 1 && entry2.completed == 1
+    assert state.failures == 0 && state.last_error.is_empty()
+}
+
+test "stays quiet while the app is still hydrating" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchAgentSyncState {}
+    let projects: Vec<PrFlowAgentSyncProject> = [
+        prf_sync_project("project-1", [prf_agent("helper-a", ["model-a"])])
+    ]
+    state.configure(mut c, PrFlowAgentSyncFlags { enabled: false, hydrated: true },
+        projects, prf_settings("helper-a", "model-a"), 0)
+    assert state.sends == 0 && state.retries == 0 && state.failures == 0
+    assert state.entries.is_empty() && c.take() is .None
+}
+
+test "stays quiet until shared settings are hydrated" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchAgentSyncState {}
+    let projects: Vec<PrFlowAgentSyncProject> = [
+        prf_sync_project("project-1", [prf_agent("helper-a", ["model-a"])])
+    ]
+    state.configure(mut c, PrFlowAgentSyncFlags { enabled: true, hydrated: false },
+        projects, prf_settings("helper-a", "model-a"), 0)
+    assert state.sends == 0 && state.retries == 0 && state.failures == 0
+    assert state.entries.is_empty() && c.take() is .None
+}
+
+test "does not re-push an unchanged resolution on re-render" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchAgentSyncState {}
+    let projects: Vec<PrFlowAgentSyncProject> = [
+        prf_sync_project("project-1", [prf_agent("helper-a", ["model-a"])])
+    ]
+    let settings = prf_settings("helper-a", "model-a")
+    prf_sync_configure(mut state, mut c, projects, settings, 0)
+    let .Some(req) = c.take() else { assert false; return }
+    assert prf_sync_accept_ok(mut c, req)
+    state.update(mut c)
+    assert state.sends == 1
+    let .Some(entry) = prf_sync_entry(state, "project-1") else { assert false; return }
+    assert entry.completed == 1 && !entry.in_flight && entry.queue.is_empty()
+    prf_sync_configure(mut state, mut c, projects, settings, 0)
+    assert state.sends == 1
+    assert c.take() is .None
+    let .Some(same) = prf_sync_entry(state, "project-1") else { assert false; return }
+    assert same.completed == 1
+}
+
+test "pushes again once the configured helper changes" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchAgentSyncState {}
+    let agent_a = prf_agent("helper-a", ["model-a"])
+    let agent_b = prf_agent("helper-b", ["model-b"])
+    let first_projects: Vec<PrFlowAgentSyncProject> = [prf_sync_project("project-1", [agent_a.clone()])]
+    prf_sync_configure(mut state, mut c, first_projects, prf_settings("helper-a", "model-a"), 0)
+    let .Some(first) = c.take() else { assert false; return }
+    assert prf_sync_accept_ok(mut c, first)
+    state.update(mut c)
+    let second_projects: Vec<PrFlowAgentSyncProject> = [
+        prf_sync_project("project-1", [agent_a, agent_b])
+    ]
+    prf_sync_configure(mut state, mut c, second_projects, prf_settings("helper-b", "model-b"), 0)
+    assert state.sends == 2
+    let .Some(second) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(second.body)
+    assert body.field("projectId")?.as_str()? == "project-1"
+    assert body.field("agentKind")?.as_str()? == "helper-b"
+    let config = body.field("config")?
+    assert config.field("model")?.as_str()? == "model-b" && config.field("effort")?.as_str()? == "high"
+    assert prf_sync_accept_ok(mut c, second)
+    state.update(mut c)
+    let .Some(entry) = prf_sync_entry(state, "project-1") else { assert false; return }
+    assert entry.completed == 2
+}
+
+test "serializes a newer helper behind an older in-flight sync" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchAgentSyncState {}
+    let agent_a = prf_agent("helper-a", ["model-a"])
+    let agent_b = prf_agent("helper-b", ["model-b"])
+    let first_projects: Vec<PrFlowAgentSyncProject> = [prf_sync_project("project-1", [agent_a.clone()])]
+    prf_sync_configure(mut state, mut c, first_projects, prf_settings("helper-a", "model-a"), 0)
+    let .Some(first) = c.take() else { assert false; return }
+    assert state.sends == 1
+    let .Some(before) = prf_sync_entry(state, "project-1") else { assert false; return }
+    assert before.in_flight && before.completed == 0
+    let second_projects: Vec<PrFlowAgentSyncProject> = [
+        prf_sync_project("project-1", [agent_a, agent_b])
+    ]
+    prf_sync_configure(mut state, mut c, second_projects, prf_settings("helper-b", "model-b"), 0)
+    assert state.sends == 1
+    assert c.take() is .None
+    let .Some(queued) = prf_sync_entry(state, "project-1") else { assert false; return }
+    assert queued.in_flight && queued.queue.len() == 1
+    assert prf_sync_accept_ok(mut c, first)
+    state.update(mut c)
+    assert state.sends == 2
+    let .Some(second) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(second.body)
+    assert body.field("agentKind")?.as_str()? == "helper-b"
+    let config = body.field("config")?
+    assert config.field("model")?.as_str()? == "model-b"
+    assert prf_sync_accept_ok(mut c, second)
+    state.update(mut c)
+    let .Some(done) = prf_sync_entry(state, "project-1") else { assert false; return }
+    assert done.completed == 2 && !done.in_flight
+}
+
+test "retries a transient sync failure without waiting for settings to change" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchAgentSyncState {}
+    let projects: Vec<PrFlowAgentSyncProject> = [
+        prf_sync_project("project-1", [prf_agent("helper-a", ["model-a"])])
+    ]
+    prf_sync_configure(mut state, mut c, projects, prf_settings("helper-a", "model-a"), 0)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 503, "{\"error\":{\"code\":\"unavailable\",\"message\":\"bridge unavailable\"}}", "")
+    state.update(mut c)
+    assert state.sends == 1 && state.failures == 1 && state.last_error == "bridge unavailable"
+    let .Some(failed) = prf_sync_entry(state, "project-1") else { assert false; return }
+    assert failed.failures == 1 && failed.retry_due == 5000 && failed.retry_req is .Some(_)
+    state.tick(mut c, 4999)
+    assert state.sends == 1 && c.take() is .None
+    state.tick(mut c, 5000)
+    assert state.sends == 2 && state.retries == 1
+    let .Some(retry) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(retry.body)
+    assert body.field("projectId")?.as_str()? == "project-1"
+    assert body.field("agentKind")?.as_str()? == "helper-a"
+    let config = body.field("config")?
+    assert config.field("model")?.as_str()? == "model-a"
+    assert prf_sync_accept_ok(mut c, retry)
+    state.update(mut c)
+    let .Some(recovered) = prf_sync_entry(state, "project-1") else { assert false; return }
+    assert recovered.completed == 1 && recovered.failures == 1 && recovered.retry_req is .None
+}
+
+test "retries only the project whose sync failed" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchAgentSyncState {}
+    let agent = prf_agent("helper-a", ["model-a"])
+    let projects: Vec<PrFlowAgentSyncProject> = [
+        prf_sync_project("project-1", [agent.clone()]), prf_sync_project("project-2", [agent.clone()])
+    ]
+    prf_sync_configure(mut state, mut c, projects, prf_settings("helper-a", "model-a"), 0)
+    assert state.sends == 2
+    let .Some(req1) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(req1.body).field("projectId")?.as_str()? == "project-1"
+    assert prf_sync_accept_ok(mut c, req1)
+    let .Some(req2) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(req2.body).field("projectId")?.as_str()? == "project-2"
+    assert c.accept(req2, 503, "{\"error\":{\"code\":\"unavailable\",\"message\":\"remote unavailable\"}}", "")
+    state.update(mut c)
+    let .Some(entry1) = prf_sync_entry(state, "project-1") else { assert false; return }
+    let .Some(entry2) = prf_sync_entry(state, "project-2") else { assert false; return }
+    assert entry1.completed == 1 && entry1.failures == 0 && entry1.retry_req is .None
+    assert entry2.failures == 1 && entry2.retry_due == 5000 && entry2.retry_req is .Some(_)
+    state.tick(mut c, 5000)
+    assert state.retries == 1 && state.sends == 3
+    let .Some(retry) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(retry.body)
+    assert body.field("projectId")?.as_str()? == "project-2"
+    assert c.take() is .None
+    let .Some(after1) = prf_sync_entry(state, "project-1") else { assert false; return }
+    assert after1.completed == 1 && after1.failures == 0
+    assert prf_sync_accept_ok(mut c, retry)
+    state.update(mut c)
+    let .Some(after2) = prf_sync_entry(state, "project-2") else { assert false; return }
+    assert after2.completed == 1 && after2.failures == 1
+}

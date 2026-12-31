@@ -1,0 +1,19 @@
+/// Native window chrome capability predicates (`windowChrome.ts`).
+/// Electron owns native traffic lights (macOS) and titleBarOverlay controls
+/// (Windows/Linux); browser and PWA clients render inside browser chrome.
+namespace state
+
+@derive(Copy, Eq)
+pub struct WindowHostSpec {
+    pub is_electron: bool = false
+    pub is_mac: bool = false
+    pub is_windows: bool = false
+}
+
+pub fn has_native_window_chrome(host: WindowHostSpec) -> bool { host.is_electron }
+
+pub fn has_mac_window_chrome(host: WindowHostSpec) -> bool { host.is_electron && host.is_mac }
+
+pub fn has_windows_window_chrome(host: WindowHostSpec) -> bool { host.is_electron && host.is_windows }
+
+pub fn has_right_window_chrome(host: WindowHostSpec) -> bool { host.is_electron && !host.is_mac }

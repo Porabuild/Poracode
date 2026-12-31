@@ -1,0 +1,62 @@
+namespace ui_app
+
+test "port_forward_enter_request validates forwardId and fwt token and enqueues forward-enter route" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.phase = .Live
+    m.connection.scopes = protocol.ALL_SCOPES
+    while m.connection.take() is .Some(init_req) {
+        let _ = m.connection.accept(init_req, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+    }
+    // Reject traversal, blank id, and blank token before queueing any request.
+    assert !m.port_forward_enter_request(PortForwardEnter { forward_id: "../escape", forward_token: "tok-1" })
+    assert !m.port_forward_enter_request(PortForwardEnter { forward_id: "", forward_token: "tok-1" })
+    assert !m.port_forward_enter_request(PortForwardEnter { forward_id: "fwd-1", forward_token: "" })
+    assert m.connection.take().is_none()
+
+    // Valid forward entry enqueues GET /forward/{forwardId}/enter?fwt=... against v3.schema.
+    assert m.port_forward_enter_request(PortForwardEnter {
+        forward_id: "fwd-42", forward_token: "fwt_secret_token",
+    })
+    let .Some(req) = m.connection.take() else { assert false; return }
+    assert req.operation == "forward-enter"
+    assert req.method == "GET"
+    assert req.path == "/forward/fwd-42/enter?fwt=fwt_secret_token"
+}
+
+test "news insights and quota fact surface activity facts and urgent provider quota pressure" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.settings = r#"{"newsLineActivity":true,"usage":{"disabledProviders":["muted"]}}"#
+    m.connection.providers = [
+        state.Agent { kind: "alpha", name: "Alpha Agent", installed: true, auth: "ready", environment: "native", presentation: "gui", capabilities: "{}", raw: "{}" },
+        state.Agent { kind: "muted", name: "Muted Agent", installed: true, auth: "ready", environment: "native", presentation: "gui", capabilities: "{}", raw: "{}" },
+    ]
+    m.connection.usage = state.Usage.read(r#"{"fromCache":false,"snapshots":[{"providerId":"alpha","status":"ok","fetchedAt":5,"windows":[{"id":"daily","label":"Daily","usedPercent":86}]},{"providerId":"muted","status":"ok","fetchedAt":5,"windows":[{"id":"daily","label":"Daily","usedPercent":95}]}]}"#)?
+    let .Some(qf) = m.news_quota_fact() else { assert false; return }
+    assert qf.account == "alpha" && qf.label == "Alpha Agent" && qf.urgent && qf.id == "usage:alpha:daily"
+
+    let stats = state.PersonalStats {
+        totals: state.ActivityTotals {
+            currentStreakDays: 4u64, longestStreakDays: 7u64, totalPrompts: 30u64, longestTaskMs: 900_000u64,
+        },
+        insights: state.Metrics {
+            topModel: .Some(state.RankedStat { label: "Model A", percent: 60.0 }),
+            mostActiveHour: .Some(state.ActiveHour { hour: 14u64 }),
+        },
+        promptHeatmap: state.ActivityMap {
+            metric: "prompts",
+            cells: [state.DailyValue { day: "2026-10-01", count: 9u64 }],
+        },
+    }
+    let facts = m.news_insight_facts(.Some(stats))
+    assert facts.len() == 5u64
+    assert facts[0].id() == "insight:streak"
+}
+
+test "project notes tool hover preview renders first note line and open todo count via project_notes_preview" {
+    let todos = r#"[{"id":"t1","text":"Verify schema","done":false,"createdAt":"2026-08-12T10:00:00.000Z"},{"id":"t2","text":"Done item","done":true,"createdAt":"2026-08-12T10:00:00.000Z"}]"#
+    let m = provide { std.sys.Host } { notes_ready(.Desktop, false, notes_doc("Ship release notes"), todos)? }
+    let preview = state.project_notes_preview(m.notes.store, "project-fixture-001")
+    assert preview.ready && preview.editable && !preview.empty
+    assert preview.note_line == .Some("Ship release notes")
+    assert preview.open_count == 1u64 && preview.done_count == 1u64 && preview.total_count == 2u64
+}

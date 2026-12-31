@@ -1,0 +1,263 @@
+namespace state
+
+fn cw_commit_thread_page(mut w: CatalogWalk, ci: u64, incoming: Vec<Thread>, guard_seq: u64) {
+    let current = w.connections[ci].runtime_threads.clone()
+    let applied_newer: Vec<str> = []
+    for i in 0..current.len() {
+        let id = current[i].id.clone()
+        if w.connections[ci].applied_thread_seq.get_cloned(id) is .Some(seq) {
+            if seq > guard_seq { applied_newer.push(current[i].id.clone()) }
+        }
+    }
+    let reconciled = catalog_walk_reconcile_threads(current, incoming, applied_newer)
+    let merged = catalog_walk_merge_threads(w.connections[ci].runtime_threads, reconciled.rows)
+    let served = catalog_walk_thread_ids(incoming)
+    w.connections[ci].runtime_threads = move merged
+    w.connections[ci].last_preserve_ids = reconciled.stale_ids.clone()
+    w.connections[ci].last_served_ids = served.clone()
+    w.connections[ci].last_commit_kind = .Threads
+    // Mirror only served rows; live preserved rows and rows omitted by a
+    // partial page keep their resident app copy.
+    for i in 0..incoming.len() {
+        let row = incoming[i]
+        if reconciled.stale_ids.contains(row.id) { continue }
+        let found = for j in 0..w.connections[ci].app_threads.len() {
+            if w.connections[ci].app_threads[j].id == row.id {
+                w.connections[ci].app_threads[j] = row.clone()
+                break true
+            }
+        } else { false }
+        if !found { w.connections[ci].app_threads.push(row.clone()) }
+    }
+    cw_publish_online(mut w, ci)
+}
+
+fn cw_commit_project_page(mut w: CatalogWalk, ci: u64, incoming: Vec<Project>) {
+    if incoming.is_empty() { return }
+    let merged = catalog_walk_merge_projects(w.connections[ci].runtime_projects, incoming)
+    w.connections[ci].runtime_projects = move merged
+    w.connections[ci].last_served_ids = catalog_walk_project_ids(incoming)
+    w.connections[ci].last_commit_kind = .Projects
+    let key = w.connections[ci].key.clone()
+    for i in 0..incoming.len() {
+        let row = incoming[i]
+        if w.connections[ci].hidden_project_ids.contains(row.id.clone()) {
+            cw_update_hidden_project_row(mut w, key, row)
+            continue
+        }
+        let found = for j in 0..w.connections[ci].app_projects.len() {
+            if w.connections[ci].app_projects[j].id == row.id {
+                w.connections[ci].app_projects[j] = row.clone()
+                break true
+            }
+        } else { false }
+        if !found { w.connections[ci].app_projects.push(row.clone()) }
+    }
+    cw_publish_online(mut w, ci)
+}
+
+fn cw_install_shell_paint(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, cursor: str, proof: bool, ids: Vec<str>) {
+    let conn = w.connections[ci]
+    let existing = if kind == .Threads { conn.threads_paint } else { conn.projects_paint }
+    if existing is .Some(paint_view) {
+        let paint = paint_view.clone()
+        if paint.attempt == conn.attempt {
+            if kind == .Threads && proof && !paint.proof {
+                w.connections[ci].threads_paint = .Some(CatalogWalkPaint {
+                    cursor: paint.cursor.clone(), proof: true, attempt: paint.attempt,
+                    generation: paint.generation, ordered_ids: paint.ordered_ids.clone()
+                })
+            }
+            return
+        }
+    }
+    let key = conn.key.clone()
+    let generation = w.order_generation(key, kind)
+    let paint = CatalogWalkPaint { cursor: cursor.clone(), proof, attempt: conn.attempt, generation, ordered_ids: ids.clone() }
+    if kind == .Threads { w.connections[ci].threads_paint = .Some(move paint) }
+    else { w.connections[ci].projects_paint = .Some(move paint) }
+}
+
+fn cw_paint_running(conn: CatalogWalkConnection, kind: CatalogWalkKind) -> u64 {
+    if kind == .Threads { conn.threads_paint_running } else { conn.projects_paint_running }
+}
+
+fn cw_set_paint_running(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, attempt: u64) {
+    if kind == .Threads { w.connections[ci].threads_paint_running = attempt }
+    else { w.connections[ci].projects_paint_running = attempt }
+}
+
+fn cw_refresh_requested(conn: CatalogWalkConnection, kind: CatalogWalkKind) -> bool {
+    if kind == .Threads { conn.refresh_threads_paint } else { conn.refresh_projects_paint }
+}
+
+fn cw_set_refresh_requested(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, value: bool) {
+    if kind == .Threads { w.connections[ci].refresh_threads_paint = value }
+    else { w.connections[ci].refresh_projects_paint = value }
+}
+
+fn cw_emit_paint_request(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, cursor: str) -> bool {
+    let conn = w.connections[ci]
+    let key = conn.key.clone()
+    let mode = "page"
+    let limit = CATALOG_WALK_PAGE_LIMIT
+    let path: Option<str> = if kind == .Threads {
+        try protocol.catalog_walk_thread_path(mode, false, limit, cursor)
+    } else {
+        try protocol.catalog_walk_project_path(mode, limit, cursor)
+    }
+    let .Some(path) = path else { return false }
+    let operation = if kind == .Threads { "thread-list" } else { "project-list" }
+    let job = CatalogWalkJob {
+        connection: key.clone(), kind, purpose: .Paint, attempt: conn.attempt,
+        guard_seq: conn.connection_seq, mode: mode.clone(), cursor: cursor.clone()
+    }
+    let request = CatalogWalkRequest {
+        connection: key, kind, purpose: .Paint, operation, path, attempt: conn.attempt,
+        mode, cursor: cursor.clone()
+    }
+    cw_emit(mut w, move job, move request)
+    true
+}
+
+fn cw_check_inventory_coverage(mut w: CatalogWalk, ci: u64) {
+    let conn = w.connections[ci]
+    if !conn.has_pending_paint_ids || conn.threads_paint_running != 0 { return }
+    let ids = conn.pending_paint_ids.clone()
+    w.connections[ci].has_pending_paint_ids = false
+    w.connections[ci].pending_paint_ids = []
+    let visible = Set.new<str>()
+    for i in 0..w.connections[ci].runtime_threads.len() {
+        let _ = visible.insert(w.connections[ci].runtime_threads[i].id.clone())
+    }
+    for i in 0..ids.len() {
+        if !visible.contains(ids[i]) {
+            let key = w.connections[ci].key.clone()
+            w.request_paint_refresh(key, .Threads)
+            break
+        }
+    }
+}
+
+fn cw_paint_finish(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, attempt: u64) {
+    let conn = w.connections[ci]
+    if cw_paint_running(conn, kind) == attempt {
+        cw_set_paint_running(mut w, ci, kind, 0)
+        if kind == .Threads && w.connections[ci].attempt == attempt {
+            cw_check_inventory_coverage(mut w, ci)
+        }
+        if w.connections[ci].attempt != attempt || cw_refresh_requested(w.connections[ci], kind) {
+            let key = w.connections[ci].key.clone()
+            cw_schedule_paint(mut w, key, kind)
+        }
+    }
+}
+
+fn cw_complete_paint_pass(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, paint: CatalogWalkPaint) {
+    let manual = cw_is_manual_order(w, ci)
+    if !manual || paint.ordered_ids.is_empty() {
+        cw_set_order_recovery(mut w, ci, kind, .None)
+        return
+    }
+    let key = w.connections[ci].key.clone()
+    let generation = w.order_generation(key, kind)
+    if cw_order_recovery(w, ci, kind) is .Some(active) {
+        if active.generation != generation {
+            cw_set_order_recovery(mut w, ci, kind, .None)
+            return
+        }
+    }
+    if generation != paint.generation {
+        cw_set_refresh_requested(mut w, ci, kind, true)
+        return
+    }
+    if w.order_intent_in_flight(key, kind) { return }
+    let ordered = paint.ordered_ids.clone()
+    if kind == .Threads {
+        let runtime = w.connections[ci].runtime_threads.clone()
+        w.connections[ci].runtime_threads = catalog_walk_order_threads(runtime, ordered)
+        let app = w.connections[ci].app_threads.clone()
+        w.connections[ci].app_threads = catalog_walk_order_threads(app, ordered)
+    } else {
+        let runtime = w.connections[ci].runtime_projects.clone()
+        w.connections[ci].runtime_projects = catalog_walk_order_projects(runtime, ordered)
+        let app = w.connections[ci].app_projects.clone()
+        w.connections[ci].app_projects = catalog_walk_order_projects(app, ordered)
+    }
+    let _ = w.bump_order_generation(key, kind)
+    w.applied_orders.push(CatalogWalkAppliedOrder {
+        connection: key.clone(), owner: w.connections[ci].owner_id.clone(), kind,
+        ids: ordered, generation: paint.generation
+    })
+    cw_set_order_recovery(mut w, ci, kind, .None)
+}
+
+fn cw_paint_step(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, attempt: u64) {
+    let loop_guard = 0u64
+    while loop_guard < 128 {
+        if cw_conn_index(w, w.connections[ci].key) is .None { return }
+        if w.connections[ci].attempt != attempt {
+            if cw_paint_running(w.connections[ci], kind) == attempt {
+                cw_set_paint_running(mut w, ci, kind, 0)
+            }
+            return
+        }
+        if cw_refresh_requested(w.connections[ci], kind) {
+            cw_set_refresh_requested(mut w, ci, kind, false)
+            let emitted = cw_emit_paint_request(mut w, ci, kind, "")
+            if !emitted { cw_set_paint_running(mut w, ci, kind, 0) }
+            return
+        }
+        let paint = if kind == .Threads { w.connections[ci].threads_paint }
+            else { w.connections[ci].projects_paint }
+        let .Some(current) = paint else {
+            cw_set_paint_running(mut w, ci, kind, 0)
+            return
+        }
+        if current.attempt != attempt {
+            cw_set_paint_running(mut w, ci, kind, 0)
+            return
+        }
+        if current.cursor.is_empty() {
+            cw_complete_paint_pass(mut w, ci, kind, current)
+            if cw_refresh_requested(w.connections[ci], kind) { continue }
+            cw_set_paint_running(mut w, ci, kind, 0)
+            if kind == .Threads && w.connections[ci].attempt == attempt {
+                cw_check_inventory_coverage(mut w, ci)
+            }
+            return
+        }
+        let emitted = cw_emit_paint_request(mut w, ci, kind, current.cursor.clone())
+        if !emitted { cw_set_paint_running(mut w, ci, kind, 0) }
+        return
+    }
+}
+
+fn cw_schedule_paint(mut w: CatalogWalk, key: str, kind: CatalogWalkKind) {
+    let .Some(ci) = cw_conn_index(w, key) else { return }
+    let manual = cw_is_manual_order(w, ci)
+    let paint_exists = if kind == .Threads { w.connections[ci].threads_paint.is_some() }
+        else { w.connections[ci].projects_paint.is_some() }
+    if kind == .Projects && !manual && !paint_exists { return }
+    if cw_paint_running(w.connections[ci], kind) != 0 { return }
+    let attempt = w.connections[ci].attempt
+    cw_set_paint_running(mut w, ci, kind, attempt)
+    cw_paint_step(mut w, ci, kind, attempt)
+}
+
+pub fn CatalogWalk.request_paint_refresh(mut w: CatalogWalk, key: str, kind: CatalogWalkKind) {
+    let .Some(ci) = cw_conn_index(w, key) else { return }
+    if !cw_is_manual_order(w, ci) { return }
+    cw_set_refresh_requested(mut w, ci, kind, true)
+    cw_schedule_paint(mut w, key, kind)
+}
+
+fn cw_schedule_inventory(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, delay: u64) {
+    let conn = w.connections[ci]
+    let running = if kind == .Threads { conn.threads_running } else { conn.projects_running }
+    let scheduled = if kind == .Threads { conn.threads_scheduled_at } else { conn.projects_scheduled_at }
+    if running != 0 || scheduled.is_some() { return }
+    let due = w.clock + delay
+    if kind == .Threads { w.connections[ci].threads_scheduled_at = .Some(due) }
+    else { w.connections[ci].projects_scheduled_at = .Some(due) }
+}

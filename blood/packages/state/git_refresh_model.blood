@@ -1,0 +1,441 @@
+/// Host-scoped Git refresh data model, world projections and effect records.
+/// This module is pure: it reads app projections passed by the caller, derives
+/// visible worktree roots and call payloads, and never touches a store or host.
+namespace state
+
+pub const GIT_REFRESH_DEBOUNCE_MS: u64 = 250
+pub const GIT_REFRESH_DETAILS_MS: u64 = 2000
+pub const GIT_REFRESH_TIMEOUT_MS: u64 = 30000
+pub const GIT_REFRESH_STARTUP_MS: u64 = 5000
+pub const GIT_REFRESH_WSL_POLL_MS: u64 = 3000
+pub const GIT_REFRESH_PENDING_PR_MS: u64 = 30000
+pub const GIT_REFRESH_POST_PUSH_WAIT_MS: u64 = 15000
+pub const GIT_REFRESH_POST_PUSH_POLL_MS: u64 = 5000
+pub const GIT_REFRESH_PREFETCH_THROTTLE_MS: u64 = 10000
+pub const GIT_REFRESH_PREFETCH_MAX: u64 = 32
+pub const GIT_REFRESH_SOURCE_CONCURRENCY: u64 = 4
+pub const GIT_REFRESH_PR_CONCURRENCY: u64 = 3
+pub const GIT_REFRESH_PENDING_CONCURRENCY: u64 = 2
+pub const GIT_REFRESH_THREAD_PAGE_SIZE: u64 = 10
+pub const GIT_REFRESH_HOME_PROJECT: str = "__lightcode_home__"
+
+/// A project checkout address in the wire shape every host procedure accepts.
+pub struct GitRefreshLocation {
+    pub kind: str = "posix"
+    pub path: str = ""
+    pub distro: str = ""
+    pub linux_path: str = ""
+    pub unc_path: str = ""
+}
+
+pub fn GitRefreshLocation.json(loc: GitRefreshLocation) -> str {
+    if loc.kind == "wsl" {
+        return "{\"kind\":\"wsl\",\"distro\":${std.json.encode(loc.distro)},\"linuxPath\":${std.json.encode(loc.linux_path)},\"uncPath\":${std.json.encode(loc.unc_path)}}"
+    }
+    if loc.kind == "windows" {
+        return "{\"kind\":\"windows\",\"path\":${std.json.encode(loc.path)}}"
+    }
+    "{\"kind\":\"posix\",\"path\":${std.json.encode(loc.path)}}"
+}
+
+/// Static project facts. `repo_layout` is empty until repositories are read;
+/// `repo_known` remembers projects last seen with several repositories.
+pub struct GitRefreshProject {
+    pub id: str = ""
+    pub location: GitRefreshLocation = GitRefreshLocation {}
+    pub remote: str = ""
+    pub disabled: bool = false
+    pub repo_known: bool = false
+    pub repo_layout: str = ""
+}
+
+pub struct GitRefreshThread {
+    pub id: str = ""
+    pub title: str = ""
+    pub project: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub archived: bool = false
+    pub done: bool = false
+    pub starred: bool = false
+    pub status: str = "idle"
+    pub attention: str = ""
+    pub updated_at: str = ""
+    pub created_at: str = ""
+    pub group_id: str = ""
+    pub pr_number: Option<u64> = .None
+}
+
+pub struct GitRefreshExperiment {
+    pub id: str = ""
+    pub project: str = ""
+    pub status: str = ""
+    pub candidates: Vec<str> = []
+}
+
+pub struct GitRefreshSidebar {
+    pub collapsed_projects: Vec<str> = []
+    pub collapsed_worktrees: Vec<str> = []
+    pub expanded_worktrees: Vec<str> = []
+    pub thread_list_limits: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+}
+
+pub struct GitRefreshPanel {
+    pub git_review_project: str = ""
+    pub git_review_worktree: str = ""
+    pub git_review_as_panel: bool = false
+    pub git_overlay_open: bool = false
+    pub mobile_utility_page: str = ""
+    pub files_project: str = ""
+    pub files_worktree: str = ""
+    pub right_panel_tab: str = "git"
+    pub right_panel_split_git: bool = false
+    pub bottom_left_git: bool = false
+    pub bottom_right_git: bool = false
+    pub thread_sort_mode: str = "updated"
+}
+
+pub struct GitRefreshView {
+    pub kind: str = "home"
+    pub project: str = ""
+    pub experiment: str = ""
+    pub panes: Vec<str> = []
+}
+
+pub struct GitRefreshTerminal {
+    pub is_open: bool = false
+    pub active_project: str = ""
+    pub active_worktree: str = ""
+    pub position: str = "right"
+}
+
+pub struct GitRefreshUi {
+    pub hydrated: bool = true
+    pub compact: bool = false
+    pub window_kind: str = "main"
+    pub browser: bool = false
+    pub has_focus: bool = true
+    pub scope_project: str = ""
+}
+
+pub struct GitRefreshWorktree {
+    pub path: str = ""
+    pub branch: str = ""
+    pub commit: str = ""
+    pub is_main: bool = false
+}
+
+pub struct GitRefreshBranch {
+    pub name: str = ""
+    pub current: bool = false
+    pub commit: str = ""
+    pub is_remote: bool = false
+    pub remote: str = ""
+}
+
+pub struct GitRefreshBranches {
+    pub current: str = ""
+    pub default_branch: str = ""
+    pub branches: Vec<GitRefreshBranch> = []
+}
+
+pub struct GitRefreshSourceInfo {
+    pub source_branch: Option<str> = .None
+    pub commits_ahead: i64 = 0
+    pub source_ahead: i64 = 0
+}
+
+/// All projections read by the scheduler. The caller owns the authoritative
+/// stores; updates returned by the engine are applied back to this view.
+pub struct GitRefreshWorld {
+    pub projects: Vec<GitRefreshProject> = []
+    pub threads: Vec<GitRefreshThread> = []
+    pub experiments: Vec<GitRefreshExperiment> = []
+    pub sidebar: GitRefreshSidebar = GitRefreshSidebar {}
+    pub panel: GitRefreshPanel = GitRefreshPanel {}
+    pub view: GitRefreshView = GitRefreshView {}
+    pub terminal: GitRefreshTerminal = GitRefreshTerminal {}
+    pub own_window_threads: Vec<str> = []
+    pub ui: GitRefreshUi = GitRefreshUi {}
+    pub host_status: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub statuses: std.OrderedMap<str, protocol.GitStatus> = std.OrderedMap.new<str, protocol.GitStatus>()
+    pub worktree_statuses: std.OrderedMap<str, protocol.GitStatus> = std.OrderedMap.new<str, protocol.GitStatus>()
+    pub worktrees: std.OrderedMap<str, Vec<GitRefreshWorktree>> = std.OrderedMap.new<str, Vec<GitRefreshWorktree>>()
+    pub branches: std.OrderedMap<str, GitRefreshBranches> = std.OrderedMap.new<str, GitRefreshBranches>()
+    pub gh_available: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    pub pr_data: std.OrderedMap<str, protocol.GitRefreshSlot> = std.OrderedMap.new<str, protocol.GitRefreshSlot>()
+    pub pr_details: std.OrderedMap<str, protocol.Details> = std.OrderedMap.new<str, protocol.Details>()
+    pub pr_files: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new<str, Vec<str>>()
+    pub pr_diffs: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub source_info: std.OrderedMap<str, GitRefreshSourceInfo> = std.OrderedMap.new<str, GitRefreshSourceInfo>()
+    pub source_batch_available: bool = true
+}
+
+pub struct GitRefreshStatusEntry {
+    pub path: str = ""
+    pub status: protocol.GitStatus = protocol.GitStatus {}
+}
+
+pub struct GitRefreshSourceEntry {
+    pub branch: str = ""
+    pub info: GitRefreshSourceInfo = GitRefreshSourceInfo {}
+}
+
+pub struct GitRefreshPrEntry {
+    pub branch: str = ""
+    pub pr: protocol.GitRefreshPr = protocol.GitRefreshPr {}
+}
+
+pub struct GitRefreshSnapshot {
+    pub status: Option<protocol.GitStatus> = .None
+    pub branches: Option<GitRefreshBranches> = .None
+    pub worktrees: Option<Vec<GitRefreshWorktree>> = .None
+    pub gh_available: Option<bool> = .None
+}
+
+/// One host reply. Failures set `ok = false` with a normalized error code;
+/// scoped review refusals use `repository_changed`, `host_mismatch` or
+/// `account_mismatch`.
+pub struct GitRefreshReply {
+    pub ok: bool = true
+    pub error: str = ""
+    pub snapshot: Option<GitRefreshSnapshot> = .None
+    pub layout: str = ""
+    pub status: Option<protocol.GitStatus> = .None
+    pub branches: Option<GitRefreshBranches> = .None
+    pub worktrees: Option<Vec<GitRefreshWorktree>> = .None
+    pub gh_available: Option<bool> = .None
+    pub worktree_statuses: Vec<GitRefreshStatusEntry> = []
+    pub source_info: Vec<GitRefreshSourceEntry> = []
+    pub pr: Option<protocol.GitRefreshPr> = .None
+    pub prs: Vec<GitRefreshPrEntry> = []
+    pub details: Option<protocol.Details> = .None
+}
+
+@derive(Copy, Eq)
+pub enum GitRefreshCallKind {
+    ListRepositories
+    WatchProject
+    UnwatchProject
+    WatchWorktrees
+    Fetch
+    ProjectSnapshot
+    GitStatus
+    ListBranches
+    ListWorktrees
+    CheckGh
+    WorktreeStatusBatch
+    WorktreeSourceBatch
+    WorktreeSource
+    PollPr
+    PollPrList
+    PrDetails
+    CheckPrWatch
+}
+
+/// A host operation requested by the scheduler. `request_key` binds the
+/// authority (host, epoch) and the request identity so late replies cannot be
+/// mistaken for a newer request from another session or project.
+pub struct GitRefreshCall {
+    pub id: u64 = 0
+    pub kind: GitRefreshCallKind = .ListRepositories
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub request_key: str = ""
+    pub project: str = ""
+    pub location: GitRefreshLocation = GitRefreshLocation {}
+    pub branch: str = ""
+    pub branches: Vec<str> = []
+    pub paths: Vec<str> = []
+    pub pr_number: u64 = 0
+    pub include_gh_check: bool = false
+    pub detail: Option<str> = .None
+    pub scoped: bool = false
+    pub forge_repository: str = ""
+    pub account_forge: str = ""
+    pub account_host: str = ""
+    pub account_login: str = ""
+    pub account_set: bool = false
+}
+
+priv fn gr_mdl_json_list(values: Vec<str>) -> str {
+    let out = "["
+    for i in 0..values.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(values[i]))
+    }
+    out.push("]")
+    move out
+}
+
+priv fn gr_mdl_bool(value: bool) -> str {
+    if value { "true" } else { "false" }
+}
+
+/// Host-safe JSON payload for the call's procedure.
+pub fn GitRefreshCall.payload(call: GitRefreshCall) -> str {
+    let location = call.location.json()
+    match call.kind {
+        .ListRepositories => "{\"projectId\":${std.json.encode(call.project)}}"
+        .WatchProject => "{\"projectId\":${std.json.encode(call.project)},\"projectLocation\":$location}"
+        .UnwatchProject => "{\"projectId\":${std.json.encode(call.project)}}"
+        .WatchWorktrees => "{\"projectId\":${std.json.encode(call.project)},\"worktreePaths\":${gr_mdl_json_list(call.paths)}}"
+        .Fetch => "{\"projectLocation\":$location,\"remote\":\"origin\",\"prune\":true}"
+        .ProjectSnapshot => "{\"projectLocation\":$location,\"includeGhCheck\":${gr_mdl_bool(call.include_gh_check)}}"
+        .GitStatus => {
+            let base = "{\"projectLocation\":$location"
+            if call.detail is .Some(detail) { return "$base,\"detail\":${std.json.encode(detail)}}" }
+            "$base}"
+        }
+        .ListBranches => "{\"projectLocation\":$location,\"includeRemote\":true}"
+        .ListWorktrees => "{\"projectLocation\":$location}"
+        .CheckGh => "{\"projectLocation\":$location}"
+        .WorktreeStatusBatch => {
+            let detail = call.detail ?? "full"
+            "{\"projectLocation\":$location,\"worktreePaths\":${gr_mdl_json_list(call.paths)},\"detail\":${std.json.encode(detail)}}"
+        }
+        .WorktreeSourceBatch => "{\"projectLocation\":$location,\"branches\":${gr_mdl_json_list(call.branches)}}"
+        .WorktreeSource => "{\"projectLocation\":$location,\"branch\":${std.json.encode(call.branch)}}"
+        .PollPr => "{\"projectLocation\":$location,\"branch\":${std.json.encode(call.branch)}}"
+        .PollPrList => "{\"projectLocation\":$location}"
+        .PrDetails => {
+            let base = "{\"projectLocation\":$location,\"prNumber\":${call.pr_number}"
+            if !call.scoped || call.forge_repository.is_empty() { return "$base}" }
+            let scoped = "$base,\"forgeRepository\":${std.json.encode(call.forge_repository)}"
+            if call.account_set {
+                let account = "{\"forge\":${std.json.encode(call.account_forge)},\"host\":${std.json.encode(call.account_host)},\"login\":${std.json.encode(call.account_login)}}"
+                return "$scoped,\"forgeAccount\":$account}"
+            }
+            "$scoped}"
+        }
+        .CheckPrWatch => "{\"projectId\":${std.json.encode(call.project)},\"prNumber\":${call.pr_number}}"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum GitRefreshReason { Initial, Watcher, WatcherDetails, Fetch, Manual, Poll }
+
+pub fn GitRefreshReason.wire(reason: GitRefreshReason) -> str {
+    match reason {
+        .Initial => "initial"
+        .Watcher => "watcher"
+        .WatcherDetails => "watcher-details"
+        .Fetch => "fetch"
+        .Manual => "manual"
+        .Poll => "poll"
+    }
+}
+
+pub fn GitRefreshReason.parse(value: str) -> GitRefreshReason {
+    match value {
+        "initial" => .Initial
+        "watcher" => .Watcher
+        "watcher-details" => .WatcherDetails
+        "fetch" => .Fetch
+        "poll" => .Poll
+        _ => .Manual
+    }
+}
+
+@derive(Copy, Eq)
+pub enum GitRefreshMode { Full, Status }
+
+pub fn GitRefreshMode.wire(mode: GitRefreshMode) -> str {
+    match mode {
+        .Full => "full"
+        .Status => "status"
+    }
+}
+
+pub fn GitRefreshMode.parse(value: str) -> GitRefreshMode {
+    if value == "status" { .Status } else { .Full }
+}
+
+/// Options for one project refresh. `run` is the owning effect project-run
+/// fence; zero means the caller holds its own authority (manual/status calls).
+pub struct GitRefreshOptions {
+    pub run: u64 = 0
+    pub fetch_remote: bool = false
+    pub status_watched: bool = false
+    pub has_worktree_paths: bool = false
+    pub worktree_paths: Vec<str> = []
+    pub include_main_status: Option<bool> = .None
+}
+
+pub struct GitRefreshSinglePr {
+    pub project_location: GitRefreshLocation = GitRefreshLocation {}
+    pub pr_key: str = ""
+    pub branch: str = ""
+    pub project_id: str = ""
+    pub details_cache_key: str = ""
+    pub pr_number: u64 = 0
+}
+
+pub struct GitRefreshPostPushTarget {
+    pub project_id: str = ""
+    pub project_location: GitRefreshLocation = GitRefreshLocation {}
+    pub pr_key: str = ""
+    pub branch: str = ""
+}
+
+pub struct GitRefreshForgeInput {
+    pub project_id: str = ""
+    pub worktree_path: str = ""
+    pub branch: str = ""
+    pub action: str = "create"
+}
+
+pub struct GitRefreshEvent {
+    pub kind: str = ""
+    pub project: str = ""
+    pub worktree_path: str = ""
+    pub git_changed: Option<bool> = .None
+    pub wsl_watch: str = ""
+}
+
+pub struct GitRefreshFileRefresh {
+    pub project: str = ""
+    pub worktree_path: str = ""
+}
+
+/// Store writes produced by one scheduler step. Rows are already guarded for
+/// deduplication and merged-regression protection by the engine.
+pub struct GitRefreshUpdates {
+    pub status_updates: std.OrderedMap<str, protocol.GitStatus> = std.OrderedMap.new<str, protocol.GitStatus>()
+    pub worktree_status_updates: std.OrderedMap<str, protocol.GitStatus> = std.OrderedMap.new<str, protocol.GitStatus>()
+    pub worktree_updates: std.OrderedMap<str, Vec<GitRefreshWorktree>> = std.OrderedMap.new<str, Vec<GitRefreshWorktree>>()
+    pub branch_updates: std.OrderedMap<str, GitRefreshBranches> = std.OrderedMap.new<str, GitRefreshBranches>()
+    pub gh_updates: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    pub pr_updates: std.OrderedMap<str, protocol.GitRefreshSlot> = std.OrderedMap.new<str, protocol.GitRefreshSlot>()
+    pub pr_detail_updates: std.OrderedMap<str, protocol.Details> = std.OrderedMap.new<str, protocol.Details>()
+    pub pr_cache_clear: Vec<str> = []
+    pub source_updates: std.OrderedMap<str, GitRefreshSourceInfo> = std.OrderedMap.new<str, GitRefreshSourceInfo>()
+    pub thread_pr_updates: std.OrderedMap<str, Option<u64>> = std.OrderedMap.new<str, Option<u64>>()
+    pub repo_layout_updates: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+}
+
+pub struct GitRefreshStart {
+    pub project: str = ""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub token: u64 = 0
+    pub reason: str = "manual"
+    pub mode: str = "full"
+    pub status_watched: bool = false
+    pub fetch_remote: bool = false
+    pub has_include_main: bool = false
+    pub include_main: bool = false
+    pub has_worktree_paths: bool = false
+    pub worktree_paths: Vec<str> = []
+    pub run: u64 = 0
+}
+
+/// Effects and results of one scheduler step, keyed to its authority.
+pub struct GitRefreshOutput {
+    pub calls: Vec<GitRefreshCall> = []
+    pub updates: GitRefreshUpdates = GitRefreshUpdates {}
+    pub started: Vec<GitRefreshStart> = []
+    pub prefetch_requests: Vec<str> = []
+    pub worktree_syncs: Vec<str> = []
+    pub refresh_files: Vec<GitRefreshFileRefresh> = []
+}

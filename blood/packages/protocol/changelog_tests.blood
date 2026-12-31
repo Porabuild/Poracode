@@ -1,0 +1,46 @@
+namespace protocol
+
+test "client-changelog: stable numeric sorting, legacy documents, complete text and group order" {
+    let source=provide { std.sys.Host } { fixture("client-changelog")? }
+    let root=std.json.Cursor.new(source)
+    assert root.field("formatVersion")?.as_u64()?==1
+    let sorted=changelog(field_json(root,"document")?)?
+    let versions:Vec<str> = []
+    for row in sorted { versions.push(row.version.clone()) }
+    assert versions==root.field("expectedVersions")?.decode<Vec<str>>()?
+    assert sorted[0].kinds()==root.field("expectedGroupKinds")?.decode<Vec<str>>()?
+    assert sorted[0].changes[0].text.contains("東京 / notes.md")
+    assert sorted[0].changes[1].feature=="future-unknown-feature"
+    let legacy=changelog(field_json(root,"legacyDocument")?)?
+    assert legacy.len()==1 && legacy[0].tagline.is_empty() && legacy[0].changes[0].text=="Preserve the original text."
+    let rows=root.field("compareCases")?
+    let count=0u64
+    while rows.next_elem()? is .Some(row) {
+        let input=row
+        let .Some(a)=input.next_elem()? else {assert false;return}
+        let left=a.as_str()?
+        let .Some(b)=input.next_elem()? else {assert false;return}
+        let right=b.as_str()?
+        let .Some(c)=input.next_elem()? else {assert false;return}
+        assert compare_versions(left,right)==c.as_i64()?
+        count+=1
+    }
+    assert count==7
+}
+
+test "release sorting is stable and a damaged document cannot replace the last valid set" {
+    let old=r#"{"releases":[{"version":"1.0","title":"A","date":"today","summary":"a","changes":[]},{"version":"1.0-preview","title":"B","date":"later","summary":"b","changes":[]}]}"#
+    let rows=changelog(old)?
+    assert rows.len()==2 && rows[0].title=="A" && rows[1].title=="B"
+    for input in ["","two  spaces"," trailing","three separate words","line\nbreak","x\ty"] {
+        let raw=old.replace("\"title\":\"A\"","\"title\":\"A\",\"tagline\":${std.json.encode(input)}")
+        let rejected:Option<Vec<Release>> = try changelog(raw)
+        assert rejected.is_none()
+    }
+    let next=old.replace("[]","[{\"kind\":\"unsupported\",\"text\":\"bad\"}]")
+    let rejected:Option<Vec<Release>> = try changelog(next)
+    assert rejected.is_none()
+    assert compare_versions("1.0.10","1.0.9")==1 && compare_versions("V1.3","1.3.0")==0
+    assert unread_releases(rows,"1.0","").is_empty() && unread_releases(rows,"0.9","0.1").is_empty()
+    assert unread_releases(rows,"1.0","0.9").len()==2
+}

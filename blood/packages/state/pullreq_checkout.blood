@@ -1,0 +1,170 @@
+namespace state
+
+/// Repository operations always address the selected review's project
+/// root. A new review never inherits a previous selection's receipts.
+@derive(Copy,Eq)
+priv enum ReviewStep {Idle, Inspect, Fetch, Branches, Status, Switch, Add, Confirm}
+
+pub struct ReviewCheckout {
+    pub repo:protocol.RepoSnapshot=protocol.RepoSnapshot {}
+    pub branch:str=""
+    pub remote:str=""
+    priv token:u64=0
+    priv step:ReviewStep=.Idle
+    priv worktree:bool=false
+    priv selection:u64=0
+    priv head:str=""
+    priv created:str=""
+}
+
+pub fn ReviewCheckout.new() -> ReviewCheckout {ReviewCheckout {}}
+
+pub fn ReviewCheckout.active(op:ReviewCheckout) -> bool {op.token!=0}
+
+pub fn ReviewCheckout.release(mut op:ReviewCheckout,mut c:Connection) {
+    if op.token!=0 {let _=c.retract(op.token)}
+    op=ReviewCheckout.new()
+}
+
+priv fn review_current(p:PullRequests,c:Connection) -> bool {
+    if !p.open || !p.selected || !pr_current_owner(p,c) || c.phase!=.Live {return false}
+    for project in c.workspace.projects {
+        if project.id==p.detail_project {return project.location==p.detail_location && !protocol.parse_project_disabled(project.raw)}
+    }
+    false
+}
+
+pub fn PullRequests.checkout_availability(p:PullRequests,c:Connection) -> protocol.CheckoutMenuAvailability {
+    let cross=if p.pr is .Some(row) {row.is_cross_repository} else {false}
+    let flags=protocol.CheckoutFlags {
+        cross_repository:cross, read_only:p.read_only() || p.busy(),unreachable:!review_current(p,c)
+    }
+    let repo=p.checkout.repo
+    let status:Option<protocol.GitStatus> = if repo.status.repo && repo.status.full {.Some(repo.status.clone())} else {.None}
+    let head=if p.details is .Some(d) {d.head_branch.clone()} else {""}
+    protocol.checkout_availability(head,flags,repo.worktrees,status)
+}
+
+priv fn checkout_failure(mut p:PullRequests,reason:str) {
+    p.checkout.step=.Idle
+    p.action_error=reason.clone()
+    p.revision+=1
+}
+
+priv fn issue_checkout(mut p:PullRequests,mut c:Connection,step:ReviewStep,name:str,extra:str) -> bool {
+    let payload="{\"projectLocation\":${p.detail_location}$extra}"
+    let next:Option<u64> =try c.call(name,payload)
+    let .Some(token)=next else {checkout_failure(mut p,"Permission denied");return false}
+    p.checkout.token=token
+    p.checkout.step=step
+    p.revision+=1
+    true
+}
+
+pub fn PullRequests.inspect_checkout(mut p:PullRequests,mut c:Connection) -> bool {
+    if !review_current(p,c) || p.busy() || p.read_only() {return false}
+    let .Some(detail)=p.details else {return false}
+    let remote=if p.detail_source is .Some(source) && !source.remote.is_empty() {source.remote.clone()} else {"origin"}
+    p.checkout=ReviewCheckout {selection:p.selection,head:p.current_head(),branch:detail.head_branch.clone(),remote}
+    issue_checkout(mut p,mut c,.Inspect,"gitProjectSnapshot",",\"includeGhCheck\":false")
+}
+
+pub fn PullRequests.checkout_existing(mut p:PullRequests,c:Connection) -> bool {
+    let permitted=p.checkout_availability(c)
+    if !permitted.open_existing.enabled || p.checkout.selection!=p.selection || p.checkout.head!=p.current_head() {return false}
+    let .Some(index)=permitted.existing else {return false}
+    p.detail_worktree=p.checkout.repo.worktrees[index].path.clone()
+    p.detail_skip_sync=true
+    p.revision+=1
+    true
+}
+
+pub fn PullRequests.begin_checkout(mut p:PullRequests,mut c:Connection,worktree:bool) -> bool {
+    let availability=p.checkout_availability(c)
+    if worktree && !availability.new_worktree.enabled || !worktree && !availability.in_repository.enabled {return false}
+    if p.checkout.selection!=p.selection || p.checkout.head!=p.current_head() || !protocol.object_id(p.checkout.head) ||
+        p.checkout.remote.is_empty() || p.checkout.remote.starts_with("-") || p.checkout.branch.starts_with("-") ||
+        !p.checkout.repo.status.repo || !c.can_call(if worktree {"gitAddWorktree"} else {"gitSwitchBranch"}) {return false}
+    p.action_notice=""
+    p.action_error=""
+    p.checkout.worktree=worktree
+    p.checkout.created=""
+    let extra=",\"remote\":${std.json.encode(p.checkout.remote)},\"prune\":false"
+    issue_checkout(mut p,mut c,.Fetch,"gitFetch",extra)
+}
+
+priv fn plan_checkout(mut p:PullRequests,mut c:Connection,reply:Receipt) fails {std.json.Bad,protocol.Rejection} {
+    let row=std.json.Cursor.new(reply.data)
+    match p.checkout.step {
+        .Idle=>()
+        .Inspect | .Confirm=>{
+            let snapshot=protocol.project_snapshot(row)?
+            if p.checkout.step==.Confirm {
+                if p.checkout.worktree {
+                    let found=snapshot.worktrees.any {entry=> !entry.main && entry.path==p.checkout.created && entry.name==p.checkout.branch}
+                    if !found {fail .Stale}
+                    p.detail_worktree=p.checkout.created.clone()
+                    p.detail_skip_sync=true
+                    p.action_notice="Checked out {headBranch} in a new worktree"
+                } else {
+                    if snapshot.status.branch!=p.checkout.branch {fail .Stale}
+                    p.action_notice="Switched to {headBranch}"
+                }
+            }
+            if protocol.worktree_missing(p.detail_worktree,snapshot.worktrees) {
+                p.detail_worktree=""
+            }
+            p.checkout.repo=move snapshot
+            p.checkout.step=.Idle
+        }
+        .Fetch=>{let _=issue_checkout(mut p,mut c,.Branches,"gitListBranches",",\"includeRemote\":true")}
+        .Branches=>{
+            protocol.read_branches(mut p.checkout.repo,row)?
+            let branch=p.checkout.branch.clone()
+            let remote=p.checkout.remote.clone()
+            let tip=protocol.review_tip(p.checkout.repo.branches,branch,remote)
+            if !protocol.tip_matches(tip.commit,p.checkout.head) {
+                checkout_failure(mut p,if tip.local {"Your local branch {branch} is not at this pull request's head, so nothing was changed. Update it with a fast-forward only, or rename it to keep its commits, then try again."}
+                    else {"The {branch} branch on {remote} is not this pull request's head (it may belong to a fork or have moved)."})
+                return
+            }
+            if p.checkout.worktree {
+                let setup=protocol.NewWorktree {branch:branch.clone(),create:!tip.local,start:if tip.local {""} else {"$remote/$branch"}}
+                let fields=setup.fields()?
+                let _=issue_checkout(mut p,mut c,.Add,"gitAddWorktree","$fields,\"transferUncommitted\":false,\"keepChangesInSource\":false")
+            } else {
+                let _=issue_checkout(mut p,mut c,.Status,"getGitStatus",",\"detail\":\"full\"")
+            }
+        }
+        .Status=>{
+            p.checkout.repo.status=protocol.git_status(row)?
+            let check=p.checkout_availability(c)
+            if !check.in_repository.enabled {
+                checkout_failure(mut p,protocol.checkout_reason_label(check.in_repository.reason))
+                return
+            }
+            let fields=",\"branch\":${std.json.encode(p.checkout.branch)},\"createNew\":false"
+            let _=issue_checkout(mut p,mut c,.Switch,"gitSwitchBranch",fields)
+        }
+        .Switch | .Add=>{
+            if p.checkout.step==.Add {p.checkout.created=protocol.required(row,"path")?}
+            else if protocol.required(row,"branch")?!=p.checkout.branch {fail .Stale}
+            let _=issue_checkout(mut p,mut c,.Confirm,"gitProjectSnapshot",",\"includeGhCheck\":false")
+        }
+    }
+}
+
+pub fn PullRequests.update_checkout(mut p:PullRequests,mut c:Connection) {
+    if !p.checkout.active() {return}
+    let .Some(reply)=c.receipt(p.checkout.token) else {return}
+    p.checkout.token=0
+    p.revision+=1
+    if !review_current(p,c) || p.checkout.selection!=p.selection || p.checkout.head!=p.current_head() ||
+        p.read_only() || (p.pr is .Some(pr) && pr.is_cross_repository) {
+        p.checkout=ReviewCheckout.new()
+        return
+    }
+    if !reply.ok() {checkout_failure(mut p,failure_text(reply.error));return}
+    let step:Option<()> = try plan_checkout(mut p,mut c,reply)
+    if step.is_none() {checkout_failure(mut p,"Could not switch branch")}
+}

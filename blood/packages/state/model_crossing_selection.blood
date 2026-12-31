@@ -1,0 +1,147 @@
+namespace state
+
+/// Result kind for applying one cross-surface model-family transition to an
+/// existing selection. `Applied` carries a new selection; `Refused` and
+/// `Outside` carry the original selection unchanged.
+@derive(Copy, Eq)
+pub enum ModelCrossingSelectionKind { Applied, Refused, Outside }
+
+/// Portable outcome of the state-level presentation transition. `patch` and
+/// `has_patch` are populated only for `Applied`, so callers cannot accidentally
+/// write a refused candidate patch over the current selection.
+pub struct ModelCrossingSelectionOutcome {
+    pub kind: ModelCrossingSelectionKind = .Outside
+    pub selection: Selection = Selection {}
+    pub patch: protocol.CrewPolicyFamilyPatch = protocol.CrewPolicyFamilyPatch {}
+    pub has_patch: bool = false
+}
+
+/// Build the relation config view of an existing selection. Empty scalar
+/// carriers are represented as absent; `fast`, `thinking` and `context` keep
+/// their present/absent distinction (including own empty context carriers).
+pub fn model_crossing_config_of_selection(selection: Selection) -> protocol.CrewPolicyFamilyConfig {
+    let model: Option<str> = if selection.model.is_empty() { .None } else { .Some(selection.model.clone()) }
+    let effort: Option<str> = if selection.effort.is_empty() { .None } else { .Some(selection.effort.clone()) }
+    protocol.CrewPolicyFamilyConfig {
+        model,
+        effort,
+        fast: selection.fast,
+        thinking: selection.thinking,
+        context_size: selection.context.clone(),
+    }
+}
+
+/// First target picker row that can reach `model`, either as the row's exact
+/// id or as one of its projected family member ids. No row means the model is
+/// not selectable on the target surface.
+pub fn model_crossing_target_choice(target_choices: Vec<ModelOption>, model: str) -> Option<ModelOption> {
+    for choice in target_choices {
+        if choice.id == model || choice.ids.contains(model) {
+            return .Some(choice.clone())
+        }
+    }
+    .None
+}
+
+priv fn mcs_target_selection(caps_json: str, model: str) -> protocol.CrewPolicyModelSelection {
+    let result: Option<protocol.CrewPolicyModelSelection> = try protocol.crew_policy_capability_model_selection(caps_json, model)
+    if result is .Some(value) { return value }
+    protocol.CrewPolicyModelSelection {}
+}
+
+/// Apply one proven family transition patch to `selection`, preserving every
+/// unrelated selection field (surface identity, mode, permissions, saved
+/// snapshot, context, thinking). The target model must be advertised by the
+/// target capabilities and reachable through one of `target_choices`, the
+/// target relation must still contain that member, encoded axes require inert
+/// seeds and refuse meaningful thinking/context, and independent effort/Fast
+/// carriers must be declared by the target capabilities. Returns `None` on any
+/// ambiguity without editing the input selection. A successful edit marks the
+/// model, effort and Fast edit bits so the existing selection writer emits the
+/// proven carriers.
+pub fn model_crossing_apply_patch(
+    selection: Selection,
+    patch: protocol.CrewPolicyFamilyPatch,
+    target_caps_json: str,
+    target_choices: Vec<ModelOption>,
+) -> Option<Selection> {
+    let .Some(model) = patch.model.clone() else { return .None }
+    if model.is_empty() { return .None }
+    let .Some(effort) = patch.effort.clone() else { return .None }
+    let .Some(fast) = patch.fast else { return .None }
+
+    let accepted: Option<bool> = try protocol.crew_policy_capability_accepts_model(target_caps_json, model)
+    let .Some(accepted_model) = accepted else { return .None }
+    if !accepted_model { return .None }
+    let .Some(_) = model_crossing_target_choice(target_choices, model) else { return .None }
+    let .Some(family) = protocol.crew_policy_family_for_model(target_caps_json, model) else { return .None }
+
+    let target_selection = mcs_target_selection(target_caps_json, model)
+    if family.effort_bound {
+        if !effort.is_empty() { return .None }
+    } else if !effort.is_empty() && !target_selection.efforts.contains(effort.clone()) {
+        return .None
+    }
+    if family.fast_bound {
+        if fast { return .None }
+    } else if fast && !target_selection.fast_available {
+        return .None
+    }
+    if family.effort_bound || family.fast_bound {
+        if selection.thinking is .Some(true) { return .None }
+        if selection.context is .Some(value) && !value.is_empty() && value != "default" { return .None }
+    }
+
+    let next = selection.clone()
+    next.model = model.clone()
+    next.effort = effort.clone()
+    next.fast = .Some(fast)
+    next.edits = next.edits | EDIT_MODEL | EDIT_EFFORT | EDIT_FAST
+    .Some(next)
+}
+
+/// Resolve and apply the cross-surface family transition for an existing
+/// selection. Protocol-proven mappings are applied through the target choice
+/// and capability guards; protocol refusals and state-guard failures return
+/// the original selection untouched, while `Outside` preserves it for the
+/// ordinary presentation path.
+pub fn model_crossing_selection_transition(
+    selection: Selection,
+    source_caps_json: str,
+    target_caps_json: str,
+    target_choices: Vec<ModelOption>,
+) -> ModelCrossingSelectionOutcome {
+    let config = model_crossing_config_of_selection(selection)
+    let mapping = protocol.model_crossing_resolve_transition(source_caps_json, target_caps_json, config)
+    match mapping {
+        .Outside => ModelCrossingSelectionOutcome {
+            kind: .Outside,
+            selection: selection.clone(),
+            patch: protocol.CrewPolicyFamilyPatch {},
+            has_patch: false,
+        },
+        .Refused => ModelCrossingSelectionOutcome {
+            kind: .Refused,
+            selection: selection.clone(),
+            patch: protocol.CrewPolicyFamilyPatch {},
+            has_patch: false,
+        },
+        .Proven { patch } => {
+            let applied = model_crossing_apply_patch(selection, patch, target_caps_json, target_choices)
+            if applied is .Some(next) {
+                return ModelCrossingSelectionOutcome {
+                    kind: .Applied,
+                    selection: next,
+                    patch: patch.clone(),
+                    has_patch: true,
+                }
+            }
+            ModelCrossingSelectionOutcome {
+                kind: .Refused,
+                selection: selection.clone(),
+                patch: protocol.CrewPolicyFamilyPatch {},
+                has_patch: false,
+            }
+        }
+    }
+}

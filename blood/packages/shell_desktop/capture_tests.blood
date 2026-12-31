@@ -1,0 +1,24 @@
+namespace shell_desktop
+
+test "capturing a host-backed settings page requires the requested section even when Appearance was previously mounted" {
+    let model=ui_app.new(.Desktop,true)
+    model.page=.Settings
+    let targets=[("settings-ai","ai"),("settings-worktrees","worktrees"),
+        ("settings-archived","archived"),("settings-search","search"),
+        ("settings-usage","usage"),
+        ("settings-terminal","terminal"),("settings-git","git"),("settings-threads","threads"),("settings-skills","skills"),
+        ("settings-mcp-import","mcpServers"),("settings-mcp","mcpServers"),("settings-profile-costs","profile"),
+        ("settings-profile","profile"),("settings-profile-share","profile"),("settings-memory","memory")]
+    for item in targets {
+        let (scene,actual)=item
+        let section=capture_settings_section(scene)
+        assert section==actual
+        model.directory.active="appearance"
+        assert !capture_section_active(model,section)
+        model.directory.active=section.clone()
+        assert capture_section_active(model,section)
+    }
+    assert capture_settings_section("settings-appearance").is_empty()
+    model.page=.Home
+    assert !capture_section_active(model,"memory")
+}

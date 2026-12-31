@@ -1,0 +1,256 @@
+namespace state
+
+priv fn pr_actions_viewed_t_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/pairing-token-response.json")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?, "")?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = s.take()
+    s.nonce = "device"
+    s.phase = .Live
+    s.host_id = "desktop-fixture-001"
+    s.epoch = 3
+    s.scopes = protocol.ALL_SCOPES
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    s.contract = .Some(protocol.Schema.load(source)?)
+    move s
+}
+
+priv fn pr_actions_viewed_t_source() -> protocol.Source {
+    let decisions: Vec<str> = ["comment", "approve", "request-changes"]
+    protocol.Source {
+        forge: "gitlab", host: "https://git.example", repository: "team/app", remote: "origin"
+        account: .Some(protocol.PrAccount {
+            forge: "gitlab", host: "https://git.example", login: "alice"
+        })
+        capabilities: protocol.Capabilities { review_decisions: decisions }
+    }
+}
+
+priv fn pr_actions_viewed_t_input(source: protocol.Source, number: u64) -> PrViewedInput {
+    PrViewedInput {
+        location: r#"{"kind":"posix","path":"/repo"}"#
+        source: .Some(source.clone()), number
+    }
+}
+
+priv fn pr_actions_viewed_t_payload(req: protocol.Request) -> std.json.Cursor fails { std.json.Bad } {
+    std.json.Cursor.new(req.body).field("payload")?
+}
+
+priv fn pr_actions_viewed_t_reply(storage: str, files: str) -> str {
+    "{\"result\":{\"storage\":\"$storage\",\"files\":$files}}"
+}
+
+priv fn pr_actions_viewed_t_empty() -> str {
+    pr_actions_viewed_t_reply("host", "[]")
+}
+
+priv fn pr_actions_viewed_t_marked() -> str {
+    pr_actions_viewed_t_reply("host", "[{\"path\":\"file.ts\",\"fingerprint\":\"one\"}]")
+}
+
+test "synced viewed marks use server state and expose patch changes without optimistic success" {
+    let c = provide { std.sys.Host } { pr_actions_viewed_t_connection()? }
+    let source = pr_actions_viewed_t_source()
+    let input = pr_actions_viewed_t_input(source, 7)
+    let s = PrViewedSync.new("A", .Some(input.clone()), .None)
+    s.configure(mut c, "A", .Some(input))
+    assert s.loading(c)
+    assert s.refresh(mut c)
+    let .Some(read_req) = c.take() else { assert false; return }
+    assert protocol.call_name(read_req.body)? == "forgeGetPrViewedFiles"
+    let read_payload = pr_actions_viewed_t_payload(read_req)?
+    assert read_payload.field("prNumber")?.as_u64()? == 7
+    assert read_payload.field("forgeRepository")?.as_str()? == "team/app"
+    assert read_payload.field("forgeAccount")?.field("login")?.as_str()? == "alice"
+    assert c.accept(read_req, 200, pr_actions_viewed_t_empty(), "")
+    assert s.update(mut c)
+    assert !s.loading(c) && s.storage(c) == "host" && s.active(c)
+    assert s.state(c, "file.ts", "one") == .Unread
+    assert s.mark(mut c, "file.ts", "one")
+    assert s.state(c, "file.ts", "one") == .Unread
+    assert s.loading(c)
+    let .Some(write_req) = c.take() else { assert false; return }
+    assert protocol.call_name(write_req.body)? == "forgeSetPrFileViewed"
+    let write_payload = pr_actions_viewed_t_payload(write_req)?
+    assert write_payload.field("prNumber")?.as_u64()? == 7
+    assert write_payload.field("path")?.as_str()? == "file.ts"
+    assert write_payload.field("fingerprint")?.as_str()? == "one"
+    assert write_payload.field("forgeAccount")?.field("login")?.as_str()? == "alice"
+    assert c.accept(write_req, 200, pr_actions_viewed_t_marked(), "")
+    assert s.state(c, "file.ts", "one") == .Unread
+    assert s.update(mut c)
+    assert s.state(c, "file.ts", "one") == .Viewed
+    assert s.state(c, "file.ts", "two") == .Changed
+    assert !s.loading(c)
+    assert s.local.scopes.is_empty()
+    assert s.take_local_write().is_none()
+}
+
+test "synced viewed marks do not let a held old read overwrite a replacement review" {
+    let c = provide { std.sys.Host } { pr_actions_viewed_t_connection()? }
+    let source = pr_actions_viewed_t_source()
+    let input7 = pr_actions_viewed_t_input(source, 7)
+    let input8 = pr_actions_viewed_t_input(source, 8)
+    let s = PrViewedSync.new("A", .Some(input7.clone()), .None)
+    s.configure(mut c, "A", .Some(input7))
+    assert s.refresh(mut c)
+    let .Some(old_read) = c.take() else { assert false; return }
+    assert protocol.call_name(old_read.body)? == "forgeGetPrViewedFiles"
+    s.configure(mut c, "B", .Some(input8))
+    assert s.refresh(mut c)
+    // The held old reply arrives after the replacement review is selected.
+    assert c.accept(old_read, 200, pr_actions_viewed_t_marked(), "")
+    let _ = s.update(mut c)
+    let .Some(replacement_read) = c.take() else { assert false; return }
+    assert protocol.call_name(replacement_read.body)? == "forgeGetPrViewedFiles"
+    assert pr_actions_viewed_t_payload(replacement_read)?.field("prNumber")?.as_u64()? == 8
+    assert c.accept(replacement_read, 200, pr_actions_viewed_t_empty(), "")
+    assert s.update(mut c)
+    assert s.state(c, "file.ts", "one") == .Unread
+    assert !s.loading(c)
+}
+
+test "synced viewed marks keep an old write on its source without blocking the replacement review" {
+    let c = provide { std.sys.Host } { pr_actions_viewed_t_connection()? }
+    let source = pr_actions_viewed_t_source()
+    let input7 = pr_actions_viewed_t_input(source, 7)
+    let input8 = pr_actions_viewed_t_input(source, 8)
+    let s = PrViewedSync.new("A", .Some(input7.clone()), .None)
+    s.configure(mut c, "A", .Some(input7))
+    assert s.refresh(mut c)
+    let .Some(read_req) = c.take() else { assert false; return }
+    assert c.accept(read_req, 200, pr_actions_viewed_t_empty(), "")
+    assert s.update(mut c)
+    assert s.mark(mut c, "file.ts", "one")
+    let .Some(write_req) = c.take() else { assert false; return }
+    assert protocol.call_name(write_req.body)? == "forgeSetPrFileViewed"
+    assert pr_actions_viewed_t_payload(write_req)?.field("prNumber")?.as_u64()? == 7
+    s.configure(mut c, "B", .Some(input8))
+    assert s.refresh(mut c)
+    assert s.loading(c)
+    // Completing the old write on its source never changes review B.
+    assert c.accept(write_req, 200, pr_actions_viewed_t_marked(), "")
+    let _ = s.update(mut c)
+    assert s.state(c, "file.ts", "one") == .Unread
+    let .Some(replacement_read) = c.take() else { assert false; return }
+    assert protocol.call_name(replacement_read.body)? == "forgeGetPrViewedFiles"
+    assert pr_actions_viewed_t_payload(replacement_read)?.field("prNumber")?.as_u64()? == 8
+    assert c.accept(replacement_read, 200, pr_actions_viewed_t_empty(), "")
+    assert s.update(mut c)
+    assert !s.loading(c) && s.state(c, "file.ts", "one") == .Unread
+}
+
+test "synced viewed marks honor forge viewed and dismissed states and refresh again" {
+    let c = provide { std.sys.Host } { pr_actions_viewed_t_connection()? }
+    let source = pr_actions_viewed_t_source()
+    let input = pr_actions_viewed_t_input(source, 7)
+    let s = PrViewedSync.new("A", .Some(input.clone()), .None)
+    s.configure(mut c, "A", .Some(input))
+    assert s.refresh(mut c)
+    let .Some(first_req) = c.take() else { assert false; return }
+    assert c.accept(first_req, 200, pr_actions_viewed_t_reply("forge", "[{\"path\":\"file.ts\",\"fingerprint\":\"VIEWED\"}]"), "")
+    assert s.update(mut c)
+    assert s.storage(c) == "forge"
+    assert s.state(c, "file.ts", "any patch") == .Viewed
+    // A focus refresh replaces the server snapshot; dismissed becomes changed.
+    assert s.refresh(mut c)
+    let .Some(second_req) = c.take() else { assert false; return }
+    assert c.accept(second_req, 200, pr_actions_viewed_t_reply("forge", "[{\"path\":\"file.ts\",\"fingerprint\":\"DISMISSED\"}]"), "")
+    assert s.update(mut c)
+    assert s.state(c, "file.ts", "any patch") == .Changed
+    assert s.refresh(mut c)
+    let .Some(third_req) = c.take() else { assert false; return }
+    assert c.accept(third_req, 200, pr_actions_viewed_t_reply("forge", "[{\"path\":\"file.ts\",\"fingerprint\":\"UNKNOWN\"}]"), "")
+    assert s.update(mut c)
+    assert s.state(c, "file.ts", "any patch") == .Unread
+}
+
+test "synced viewed marks keep failed writes unread and report their error once" {
+    let c = provide { std.sys.Host } { pr_actions_viewed_t_connection()? }
+    let source = pr_actions_viewed_t_source()
+    let input = pr_actions_viewed_t_input(source, 7)
+    let s = PrViewedSync.new("A", .Some(input.clone()), .None)
+    s.configure(mut c, "A", .Some(input))
+    assert s.refresh(mut c)
+    let .Some(read_req) = c.take() else { assert false; return }
+    assert c.accept(read_req, 200, pr_actions_viewed_t_empty(), "")
+    assert s.update(mut c)
+    assert s.mark(mut c, "file.ts", "one")
+    let .Some(write_req) = c.take() else { assert false; return }
+    assert c.accept(write_req, 403, "{\"error\":{\"code\":\"forbidden\",\"message\":\"permission denied\"}}", "")
+    assert s.update(mut c)
+    assert s.state(c, "file.ts", "one") == .Unread
+    assert !s.loading(c)
+    assert s.take_error() == "permission denied"
+    assert s.take_error().is_empty()
+    assert c.take().is_none()
+}
+
+test "synced viewed marks fence epochs, release reads on dispose and refuse writes without scope" {
+    let c = provide { std.sys.Host } { pr_actions_viewed_t_connection()? }
+    let source = pr_actions_viewed_t_source()
+    let input = pr_actions_viewed_t_input(source, 7)
+    let s = PrViewedSync.new("A", .Some(input.clone()), .None)
+    s.configure(mut c, "A", .Some(input))
+    assert s.refresh(mut c)
+    let .Some(read_req) = c.take() else { assert false; return }
+    assert c.accept(read_req, 200, pr_actions_viewed_t_empty(), "")
+    assert s.update(mut c)
+    assert s.state(c, "file.ts", "one") == .Unread
+    c.scopes = 0
+    assert !s.mark(mut c, "file.ts", "one")
+    assert s.take_error() == "Permission denied"
+    assert c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    assert s.mark(mut c, "file.ts", "one")
+    let .Some(write_req) = c.take() else { assert false; return }
+    s.dispose(mut c)
+    // Disposing releases the consumer without retracting the queued write.
+    assert c.accept(write_req, 200, pr_actions_viewed_t_marked(), "")
+    assert !s.update(mut c)
+    assert s.state(c, "file.ts", "one") == .Unread
+    let s2 = PrViewedSync.new("A", .Some(pr_actions_viewed_t_input(pr_actions_viewed_t_source(), 7)), .None)
+    s2.configure(mut c, "A", .Some(pr_actions_viewed_t_input(pr_actions_viewed_t_source(), 7)))
+    assert s2.refresh(mut c)
+    let .Some(epoch_req) = c.take() else { assert false; return }
+    c.epoch += 1
+    let _ = s2.update(mut c)
+    assert !s2.active(c) && s2.state(c, "file.ts", "one") == .Unread
+    assert s2.loading(c)
+    let _ = epoch_req
+}
+
+test "viewed marks stay local without host input and absorb ready patch fingerprints" {
+    let c = provide { std.sys.Host } { pr_actions_viewed_t_connection()? }
+    let s = PrViewedSync.new("local-scope", .None, .None)
+    assert s.storage(c) == "device"
+    assert !s.loading(c)
+    assert s.refresh(mut c) == false
+    assert s.state(c, "file.ts", "pending:2:1") == .Unread
+    assert s.mark(mut c, "file.ts", "pending:2:1")
+    assert s.state(c, "file.ts", "pending:2:1") == .Viewed
+    let raw = s.take_local_write()
+    assert raw is .Some(value) && value == "{\"local-scope\":{\"file.ts\":\"pending:2:1\"}}"
+    assert s.take_local_write().is_none()
+    let ready = protocol.pr_actions_viewed_fingerprint(.Some("diff --git a/file b/file\n+one"), 2, 1)
+    assert s.absorb([protocol.PrActionsViewedFile { path: "file.ts", fingerprint: ready.clone() }])
+    assert s.state(c, "file.ts", ready) == .Viewed
+    let written = s.take_local_write()
+    assert written is .Some(value) && value.contains("ready:2:1:29:1500415844")
+    assert !s.absorb([protocol.PrActionsViewedFile { path: "file.ts", fingerprint: ready }])
+    assert s.clear(mut c, "file.ts")
+    assert s.state(c, "file.ts", "pending:2:1") == .Unread
+    let cleared = s.take_local_write()
+    assert cleared is .Some(value) && value == "{}"
+    let restored = PrViewedSync.new("local-scope", .None, .Some("{\"local-scope\":{\"file.ts\":\"pending:2:1\"}}"))
+    assert restored.state(c, "file.ts", "pending:2:1") == .Viewed
+}

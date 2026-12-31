@@ -1,0 +1,50 @@
+namespace ui_app
+
+@derive(std.Json,Copy)
+pub struct HistoryWrite {
+    pub generation:u64
+    pub active:bool
+    pub depth:u64
+    pub pushes:u64=0
+    pub replace:bool=false
+    pub delta:i64=0
+}
+
+fn Model.history_effect(mut s:Model,events:state.MobileHistoryEffects) {
+    if s.surface!=.Browser {return}
+    let h=s.mobile_history
+    if events.backs==0 && events.go_calls==0 && events.replaces==0 && events.pushes==0 {return}
+    let delta=if events.backs>0 {-1i64} else {events.gos}
+    if s.history_writes.len()>=32 {
+        // A queued effect has not reached the browser. Collapse all of
+        // them against their actual starting depth, keeping its document
+        // session and never pushing a second copy of the preceding slots.
+        let first=s.history_writes[0]
+        let origin=if first.delta<0 {first.depth+(-first.delta).to_u64()}
+            else {first.depth.saturating_sub(first.pushes)}
+        let target=s.mobile_history.canonical_depth
+        let travel=if target<origin {target.to_i64()-origin.to_i64()} else {0i64}
+        s.history_writes.clear()
+        s.mobile_history.programmatic_pending=travel<0
+        s.mobile_history.programmatic_displaced=false
+        s.mobile_history.programmatic_target=target
+        s.mobile_history.browser_depth=target
+        s.history_writes.push(HistoryWrite {generation:s.history_generation,active:true,
+            depth:target,pushes:target.saturating_sub(origin),replace:travel==0 && (first.replace || origin==target),delta:travel})
+        return
+    }
+    s.history_writes.push(HistoryWrite {generation:s.history_generation,active:true,
+        depth:h.browser_depth,pushes:events.pushes,replace:events.replaces>0,delta})
+}
+
+fn Model.reset_history_writes(mut s:Model,active:bool) {
+    s.history_generation+=1
+    s.mobile_history.programmatic_pending=false
+    s.mobile_history.programmatic_displaced=false
+    s.history_writes.clear()
+    let h=s.mobile_history
+    let depth=if active {h.canonical_depth} else {0u64}
+    s.history_writes.push(HistoryWrite {
+        generation:s.history_generation,active,depth,pushes:depth,replace:active
+    })
+}

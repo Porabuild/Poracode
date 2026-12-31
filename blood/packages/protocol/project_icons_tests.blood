@@ -1,0 +1,53 @@
+namespace protocol
+
+test "project icon ids are unique nonempty kebab-case segments" {
+    let seen:Map<str,bool> =Map.new()
+    for i in 0..PROJECT_ICON_COUNT {
+        let .Some(icon)=project_icon_at(i) else {assert false;return}
+        assert icon.key.starts_with("lucide:")
+        let id=icon.id().to_owned()
+        assert !id.is_empty() && !seen.contains(id)
+        seen.insert(id.clone(),true)
+        for word in id.split("-") {
+            assert !word.is_empty()
+            for b in word.chars() {assert (b>='0' && b<='9') || (b>='a' && b<='z')}
+        }
+    }
+    assert seen.len()==PROJECT_ICON_COUNT
+    assert project_icon_at(PROJECT_ICON_COUNT).is_none()
+}
+
+test "project icon lookup resolves only catalog ids" {
+    let .Some(hit)=find_project_icon("rocket") else {assert false;return}
+    assert hit.id()=="rocket" && hit.key=="lucide:rocket"
+    assert find_project_icon("not-a-real-icon").is_none()
+    assert find_project_icon("Rocket").is_none()
+}
+
+priv fn catalog_hit(query:str,id:str) -> bool {
+    for index in search_project_icons(query) {
+        if project_icon_at(index) is .Some(row) && row.id()==id {return true}
+    }
+    false
+}
+
+test "project icons search ids and keywords case insensitively with every term required" {
+    for q in ["rocket","deploy","ROCKET","Deploy"] {assert catalog_hit(q,"rocket")}
+    assert catalog_hit("folder git","folder-git")
+    assert catalog_hit("  folder\t  Git ","folder-git")
+    assert !catalog_hit("folder git","folder")
+    assert search_project_icons("zzz-no-match").is_empty()
+    assert search_project_icons("").len()==PROJECT_ICON_COUNT
+    let all=search_project_icons("　 \n")
+    for i in 0..PROJECT_ICON_COUNT {assert all[i]==i}
+}
+
+test "project icons humanize rocket" {
+    assert project_icon_display_name("rocket")=="Rocket"
+}
+test "project icons humanize folder git" {
+    assert project_icon_display_name("folder-git")=="Folder Git"
+}
+test "project icons humanize square terminal" {
+    assert project_icon_display_name("square-terminal")=="Square Terminal"
+}

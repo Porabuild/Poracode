@@ -1,0 +1,278 @@
+namespace protocol
+
+/// Portable worktree evidence and wire helpers for owned experiment
+/// retirement. All functions here are pure: no UI, no connection, no host
+/// effects. State orchestration consumes these builders and parsers.
+pub const TRIAL_RETIRE_MAX_WORKTREES: u64 = 10000
+pub const TRIAL_RETIRE_MAX_PAYLOAD: u64 = 1048576
+
+/// One registered worktree returned by the host's `gitListWorktrees` route.
+pub struct TrialRetireWorktree {
+    pub path: str
+    pub branch: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum TrialRetirePathKind { NoWorktree, Candidate, SwitchedBranch }
+
+/// Candidate path resolution before any removal preparation.
+pub struct TrialRetirePathMatch {
+    pub kind: TrialRetirePathKind = .NoWorktree
+    pub path: str = ""
+}
+
+/// One candidate described in the local desktop `removeExperimentWorktrees`
+/// payload. Empty `worktree_path` omits `worktreePath` so the host may remove
+/// only an owner-marked branch left behind without a worktree.
+pub struct TrialRetirePrepared {
+    pub thread_id: str
+    pub branch: str
+    pub owner_token: str
+    pub worktree_path: str = ""
+}
+
+/// One host removal result entry, aligned by the caller with the request.
+pub struct TrialRetireRemoval {
+    pub thread_id: str
+    pub branch: str
+    pub path: str = ""
+    pub error: str = ""
+}
+
+/// Mirror the renderer's path comparison normalization: forward slashes,
+/// no trailing separators, and optional case folding for Windows locations.
+pub fn trial_retire_normalize_path(path: str, case_insensitive: bool) -> str {
+    let normalized = path.replace("\\", "/")
+    let end = normalized.len()
+    while end > 0 && normalized.byte(end - 1) == '/' { end -= 1 }
+    let trimmed = normalized[0..end].clone()
+    if case_insensitive { std.text.ascii_lower_str(trimmed) } else { trimmed }
+}
+
+priv fn trial_retire_norm_equal(a: str, b: str, case_insensitive: bool) -> bool {
+    trial_retire_normalize_path(a, case_insensitive) == trial_retire_normalize_path(b, case_insensitive)
+}
+
+/// Resolve the worktree for one candidate. A registered worktree at one of
+/// the recorded paths wins only while it still points at the candidate's
+/// recorded branch; another branch there is a switched-branch refusal. When
+/// no recorded path is registered, the first worktree on the recorded branch
+/// is recovered for owner verification. No registered worktree leaves the
+/// branch-only cleanup to the host.
+pub fn trial_retire_resolve_worktree(candidate: ExperimentCandidate, thread_path: str,
+    worktrees: Vec<TrialRetireWorktree>, case_insensitive: bool) -> TrialRetirePathMatch {
+    let recorded: Vec<str> = []
+    if !thread_path.is_empty() { recorded.push(trial_retire_normalize_path(thread_path, case_insensitive)) }
+    if !candidate.worktree_path.is_empty() {
+        recorded.push(trial_retire_normalize_path(candidate.worktree_path, case_insensitive))
+    }
+    let registered_any = false
+    let registered_path_at = ""
+    let branch_match_path = ""
+    for tree in worktrees {
+        let tree_path = trial_retire_normalize_path(tree.path, case_insensitive)
+        let is_recorded = recorded.contains(tree_path.clone())
+        if is_recorded {
+            registered_any = true
+            if tree.branch == candidate.worktree_branch {
+                registered_path_at = tree.path.clone()
+                break
+            }
+        }
+        if !is_recorded && branch_match_path.is_empty() && tree.branch == candidate.worktree_branch {
+            branch_match_path = tree.path.clone()
+        }
+    }
+    if !registered_path_at.is_empty() {
+        return TrialRetirePathMatch { kind: .Candidate, path: registered_path_at }
+    }
+    if registered_any {
+        return TrialRetirePathMatch { kind: .SwitchedBranch }
+    }
+    if !branch_match_path.is_empty() {
+        return TrialRetirePathMatch { kind: .Candidate, path: branch_match_path }
+    }
+    TrialRetirePathMatch { kind: .NoWorktree }
+}
+
+/// Parse the real `gitListWorktrees` result: `{"worktrees":["path","branch"]}`.
+pub fn trial_retire_parse_worktrees(text: str) -> Vec<TrialRetireWorktree> fails { std.json.Bad, Rejection } {
+    if text.len() > 4194304 { fail .Limit }
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let list = root.field("worktrees")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let out: Vec<TrialRetireWorktree> = []
+    while list.next_elem()? is .Some(item) {
+        if out.len() >= TRIAL_RETIRE_MAX_WORKTREES { fail .Limit }
+        if !(item.kind()? is .Object) { fail .Invalid }
+        let path = item.field("path")?.as_str()?
+        if path.is_empty() || path.len() > 16384 { fail .Invalid }
+        let branch = item.str_or("branch", "")?
+        if branch.len() > 4096 { fail .Invalid }
+        out.push(TrialRetireWorktree { path, branch })
+    }
+    move out
+}
+
+/// Parse `{"ownerToken": string | null}`. Null or an absent token is "" so it
+/// can never equal a non-empty owner marker.
+pub fn trial_retire_parse_owner(text: str) -> str fails { std.json.Bad, Rejection } {
+    if text.len() > 65536 { fail .Limit }
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let value = root.field("ownerToken")?
+    if value.kind()? is .Null { return "" }
+    let token = value.as_str()?
+    if token.len() > 128 { fail .Invalid }
+    move token
+}
+
+/// Parse the host `removeExperimentWorktrees` result candidates list.
+pub fn trial_retire_parse_removal_result(text: str) -> Vec<TrialRetireRemoval> fails { std.json.Bad, Rejection } {
+    if text.len() > TRIAL_RETIRE_MAX_PAYLOAD { fail .Limit }
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let list = root.field("candidates")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let out: Vec<TrialRetireRemoval> = []
+    while list.next_elem()? is .Some(item) {
+        if out.len() >= MAX_EXPERIMENT_CANDIDATES { fail .Limit }
+        if !(item.kind()? is .Object) { fail .Invalid }
+        let thread_id = item.field("threadId")?.as_str()?
+        if thread_id.is_empty() { fail .Invalid }
+        let branch = item.field("branch")?.as_str()?
+        if branch.is_empty() { fail .Invalid }
+        let path = if item.opt_field("path")? is .Some(value) && !(value.kind()? is .Null) {
+            let parsed = value.as_str()?
+            if parsed.is_empty() { fail .Invalid }
+            parsed
+        } else { "" }
+        let error = if item.opt_field("error")? is .Some(value) && !(value.kind()? is .Null) {
+            let parsed = value.as_str()?
+            if parsed.len() > 4096 { fail .Invalid }
+            parsed
+        } else { "" }
+        out.push(TrialRetireRemoval { thread_id, branch, path, error })
+    }
+    move out
+}
+
+priv fn trial_retire_object_check(text: str) -> bool fails { std.json.Bad } {
+    let parsed = std.json.Value.parse(text)?
+    parsed.is_object()
+}
+
+/// Project locations arrive as the raw JSON object stored on the workspace
+/// project. Refuse anything that is not a bounded JSON object.
+pub fn trial_retire_location_valid(location: str) -> bool {
+    if location.is_empty() || location.len() > 65536 { return false }
+    trial_retire_object_check(location) catch { std.json.Bad { .. } => false }
+}
+
+/// Payload for the real `gitListWorktrees` procedure call.
+pub fn trial_retire_list_worktrees_payload(location: str) -> Option<str> {
+    if !trial_retire_location_valid(location) { return .None }
+    .Some("{\"projectLocation\":$location}")
+}
+
+/// Payload for the real `gitGetWorktreeOwner` procedure call.
+pub fn trial_retire_owner_payload(location: str, branch: str) -> Option<str> {
+    if !trial_retire_location_valid(location) || branch.is_empty() || branch.len() > 4096 { return .None }
+    .Some("{\"projectLocation\":$location,\"branch\":${std.json.encode(branch)}}")
+}
+
+/// Exact local-desktop `removeExperimentWorktrees` payload validated against
+/// the renderer contract: 1..8 unique candidates, non-empty branch and owner
+/// marker, optional worktree path omitted when empty.
+pub fn trial_retire_remove_worktrees_payload(location: str, prepared: Vec<TrialRetirePrepared>) -> Option<str> {
+    if !trial_retire_location_valid(location) || prepared.is_empty() ||
+        prepared.len() > MAX_EXPERIMENT_CANDIDATES { return .None }
+    let seen: Vec<str> = []
+    let rows = "["
+    for i in 0..prepared.len() {
+        let item = prepared[i]
+        if item.thread_id.is_empty() || item.branch.is_empty() || item.owner_token.is_empty() ||
+            item.owner_token.len() > 128 || item.branch.len() > 4096 || item.thread_id.len() > 4096 {
+            return .None
+        }
+        if item.worktree_path.len() > 16384 { return .None }
+        if seen.contains(item.thread_id.clone()) { return .None }
+        seen.push(item.thread_id.clone())
+        if i > 0 { rows.push(",") }
+        rows.push("{\"threadId\":${std.json.encode(item.thread_id)},\"branch\":${std.json.encode(item.branch)},\"ownerToken\":${std.json.encode(item.owner_token)}")
+        if !item.worktree_path.is_empty() {
+            rows.push(",\"worktreePath\":${std.json.encode(item.worktree_path)}")
+        }
+        rows.push("}")
+    }
+    rows.push("]")
+    .Some("{\"projectLocation\":$location,\"candidates\":$rows}")
+}
+
+/// Closed supervisor call envelope for the host-only local artifact removal.
+pub fn trial_retire_remove_supervisor_body(payload: str) -> Option<str> {
+    if payload.is_empty() || payload.len() > TRIAL_RETIRE_MAX_PAYLOAD || !payload.starts_with("{") {
+        return .None
+    }
+    .Some("{\"name\":\"removeExperimentWorktrees\",\"payload\":$payload}")
+}
+
+/// Local renderer preparation payload for one resolved worktree path.
+pub fn trial_retire_prepare_payload(project_id: str, location: str, worktree_path: str) -> Option<str> {
+    if project_id.is_empty() || project_id.len() > 4096 || !trial_retire_location_valid(location) ||
+        worktree_path.is_empty() || worktree_path.len() > 16384 { return .None }
+    .Some("{\"projectId\":${std.json.encode(project_id)},\"projectLocation\":$location,\"worktreePath\":${std.json.encode(worktree_path)}}")
+}
+
+/// Real v3 route path for stopping one candidate runtime.
+pub fn trial_retire_close_path(thread_id: str) -> Option<str> {
+    if thread_id.is_empty() || thread_id.len() > 4096 { return .None }
+    .Some("/api/threads/${encode_param(thread_id)}/close")
+}
+
+/// Command rows for confirmed candidate removals, in canonical record order.
+pub fn trial_retire_cleanup_rows(record: Experiment, cleaned: Vec<str>) -> str {
+    let out = "["
+    for i in 0..record.candidates.len() {
+        let id = record.candidates[i].thread_id.clone()
+        if !cleaned.contains(id) { continue }
+        if out.len() > 1 { out.push(",") }
+        out.push("{\"threadId\":${std.json.encode(id)},\"worktree\":null,\"retire\":\"done\"}")
+    }
+    out.push("]")
+    move out
+}
+
+/// Apply confirmed removals to a supplied record: matching candidates lose
+/// their path and become removed; every other candidate stays intact.
+pub fn trial_retire_apply_cleanup(record: Experiment, cleaned: Vec<str>,
+    winner_thread_id: str, mark_decided: bool, at: str) -> Option<Experiment> {
+    if mark_decided && winner_thread_id.is_empty() { return .None }
+    if !winner_thread_id.is_empty() && record.candidate_index(winner_thread_id) is .None { return .None }
+    let next = record.clone()
+    for i in 0..next.candidates.len() {
+        let id = next.candidates[i].thread_id.clone()
+        if !cleaned.contains(id) { continue }
+        if next.candidates[i].worktree_state != .Removed {
+            next.candidates[i].worktree_path = ""
+            next.candidates[i].worktree_state = .Removed
+        }
+    }
+    if !winner_thread_id.is_empty() { next.winner_thread_id = winner_thread_id.clone() }
+    if mark_decided { next.status = .Decided }
+    if !at.is_empty() { next.updated_at = at.clone() }
+    .Some(move next)
+}
+
+/// One confirmed replace body combining candidate cleanup, optional winner
+/// decision, and the narrow retire rows. Used by caller-supplied records
+/// (post-merge winner cleanup and failed-launch records).
+pub fn trial_retire_cleanup_replace_body(revision: str, record: Experiment, cleaned: Vec<str>,
+    winner_thread_id: str, mark_decided: bool, at: str) -> Option<str> {
+    if revision.is_empty() { return .None }
+    let rows = trial_retire_cleanup_rows(record, cleaned)
+    let planned = trial_retire_apply_cleanup(record, cleaned, winner_thread_id, mark_decided, at)
+    let .Some(next) = planned else { return .None }
+    .Some(replace_body(revision, next.encode(), rows))
+}

@@ -1,0 +1,177 @@
+/// Transcript feed address space. Main chat items live at 0..FEED_STEP-1;
+/// auxiliary transcripts occupy non-overlapping upper ranges so shared row
+/// renderers and action handlers never index or mutate the main timeline.
+namespace ui_app
+
+pub const FEED_STEP: u64 = 1u64 << 32
+pub const FEED_MAIN: u64 = 0
+pub const FEED_SIDE_CHAT: u64 = FEED_STEP
+pub const FEED_PR_ASK: u64 = 2u64 * FEED_STEP
+pub const FEED_SUBAGENT: u64 = 3u64 * FEED_STEP
+
+pub fn feed_of(index: u64) -> u64 {
+    (index / FEED_STEP) * FEED_STEP
+}
+
+pub fn feed_local(index: u64) -> u64 {
+    index % FEED_STEP
+}
+
+pub fn Model.feed_revision(s: Model, index: u64) -> u64 {
+    let feed = feed_of(index)
+    if feed == FEED_MAIN { return s.connection.timeline.revision }
+    if feed == FEED_SIDE_CHAT { return s.side_chat.transcript.view().timeline.revision }
+    if feed == FEED_PR_ASK { return s.pr_ask.transcript.timeline.revision }
+    0
+}
+
+pub fn Model.feed_latest(s: Model, feed: u64) -> Option<u64> {
+    if feed == FEED_MAIN { return s.connection.timeline.latest }
+    if feed == FEED_SIDE_CHAT { return s.side_chat.transcript.view().timeline.latest }
+    if feed == FEED_PR_ASK { return s.pr_ask.transcript.timeline.latest }
+    .None
+}
+
+pub fn Model.feed_working(s: Model, feed: u64) -> bool {
+    if feed == FEED_MAIN { return s.working() }
+    if feed == FEED_SIDE_CHAT { return s.side_chat_running() }
+    if feed == FEED_PR_ASK { return s.pr_ask.session.busy || s.pr_ask.session.starting }
+    false
+}
+
+pub fn Model.feed_item_id(s: Model, index: u64) -> str {
+    let feed = feed_of(index)
+    let local = feed_local(index)
+    if feed == FEED_MAIN {
+        return if local < s.connection.timeline.items.len() { s.connection.timeline.items[local].id.clone() } else { "" }
+    }
+    if feed == FEED_SIDE_CHAT {
+        let tr = s.side_chat.transcript.view()
+        return if local < tr.timeline.items.len() { tr.timeline.items[local].id.clone() } else { "" }
+    }
+    if feed == FEED_PR_ASK {
+        return if local < s.pr_ask.transcript.timeline.items.len() { s.pr_ask.transcript.timeline.items[local].id.clone() } else { "" }
+    }
+    ""
+}
+
+pub fn Model.feed_expand_tool(mut s: Model, position: u64, revision: u64) {
+    let feed = feed_of(position)
+    let local = feed_local(position)
+    if feed == FEED_MAIN {
+        s.connection.expand_tool(local, revision)
+    } else if feed == FEED_SIDE_CHAT {
+        let place = s.call_place()
+        let tr = s.side_chat.transcript.view_of_mut()
+        tr[0].timeline.expand_tool(s.connection.tools, local, revision)
+        tr[0].timeline.title_calls(s.catalog, place)
+        tr[0].typeset_revision = 0
+    } else if feed == FEED_PR_ASK {
+        s.pr_ask.transcript.timeline.expand_tool(s.connection.tools, local, revision)
+        s.pr_ask.transcript.timeline.title_calls(s.catalog, s.call_place())
+        s.pr_ask.transcript.typeset_revision = 0
+    }
+}
+
+pub fn Model.feed_reveal_tool(mut s: Model, position: u64, revision: u64, row: Option<u64>) {
+    let feed = feed_of(position)
+    let local = feed_local(position)
+    if feed == FEED_MAIN {
+        s.connection.timeline.reveal(local, revision, row)
+    } else if feed == FEED_SIDE_CHAT {
+        let tr = s.side_chat.transcript.view_of_mut()
+        tr[0].timeline.reveal(local, revision, row)
+    } else if feed == FEED_PR_ASK {
+        s.pr_ask.transcript.timeline.reveal(local, revision, row)
+    }
+}
+
+pub fn Model.feed_unfold(mut s: Model, index: u64, revision: u64) {
+    let feed = feed_of(index)
+    let local = feed_local(index)
+    if feed == FEED_MAIN {
+        if s.connection.timeline.revision != revision || local >= s.connection.timeline.items.len() { return }
+        s.connection.timeline.items[local].unfolded = !s.connection.timeline.items[local].unfolded
+    } else if feed == FEED_SIDE_CHAT {
+        let tr = s.side_chat.transcript.view_of_mut()
+        if tr[0].timeline.revision != revision || local >= tr[0].timeline.items.len() { return }
+        tr[0].timeline.items[local].unfolded = !tr[0].timeline.items[local].unfolded
+    } else if feed == FEED_PR_ASK {
+        if s.pr_ask.transcript.timeline.revision != revision || local >= s.pr_ask.transcript.timeline.items.len() { return }
+        s.pr_ask.transcript.timeline.items[local].unfolded = !s.pr_ask.transcript.timeline.items[local].unfolded
+    }
+}
+
+pub fn Model.feed_pan_code(mut s: Model, item: u64, revision: u64, block: u64, limit: u64, amount: i64, mode: state.Pan) {
+    let feed = feed_of(item)
+    let local = feed_local(item)
+    if feed == FEED_MAIN {
+        s.connection.timeline.pan_code(local, revision, block, limit, amount, mode)
+    } else if feed == FEED_SIDE_CHAT {
+        let tr = s.side_chat.transcript.view_of_mut()
+        tr[0].timeline.pan_code(local, revision, block, limit, amount, mode)
+    } else if feed == FEED_PR_ASK {
+        s.pr_ask.transcript.timeline.pan_code(local, revision, block, limit, amount, mode)
+    }
+}
+
+pub fn Model.feed_wrap_code(mut s: Model, item: u64, revision: u64, block: u64) {
+    let feed = feed_of(item)
+    let local = feed_local(item)
+    if feed == FEED_MAIN {
+        s.connection.timeline.wrap_code(local, revision, block)
+    } else if feed == FEED_SIDE_CHAT {
+        let tr = s.side_chat.transcript.view_of_mut()
+        tr[0].timeline.wrap_code(local, revision, block)
+    } else if feed == FEED_PR_ASK {
+        s.pr_ask.transcript.timeline.wrap_code(local, revision, block)
+    }
+}
+
+priv fn offer_from_timeline(t: state.Timeline, mut selection: TranscriptSelection, working: bool, action: TranscriptAction) {
+    match action {
+        .CopyCode { item, revision, block } => {
+            let local = feed_local(item)
+            if t.revision != revision || local >= t.items.len() { return }
+            let .Some(doc) = t.items[local].rich else { return }
+            if block >= doc.blocks.len() || doc.blocks[block].kind != .Code { return }
+            selection.offer(t.items[local].id, .Some(block), doc.blocks[block].source.clone())
+        }
+        .CopyMessage { item, revision } => {
+            let local = feed_local(item)
+            if t.revision != revision || local >= t.items.len() { return }
+            if t.items[local].kind == "assistant_message" && !t.items[local].can_copy(working) { return }
+            let text = if t.items[local].kind == "user_message" { protocol.user_prompt_text(t.items[local].blocks) }
+                else { t.items[local].body().to_owned() }
+            selection.offer(t.items[local].id, .None, move text)
+        }
+        .CopyLink { item, revision, block, line, part } => {
+            let local = feed_local(item)
+            if t.revision != revision || local >= t.items.len() { return }
+            let .Some(doc) = t.items[local].rich else { return }
+            if block >= doc.blocks.len() || line >= doc.blocks[block].lines.len() { return }
+            let row = doc.blocks[block].lines[line]
+            if part >= row.parts.len() || row.parts[part].link.is_empty() { return }
+            selection.offer(t.items[local].id, .Some(block), row.parts[part].link.clone())
+        }
+        _ => ()
+    }
+}
+
+pub fn Model.feed_copy_action(mut s: Model, action: TranscriptAction) {
+    let index = match action {
+        .CopyCode { item, .. } => item
+        .CopyMessage { item, .. } => item
+        .CopyLink { item, .. } => item
+        _ => return
+    }
+    let feed = feed_of(index)
+    let working = s.feed_working(feed)
+    if feed == FEED_MAIN {
+        offer_from_timeline(s.connection.timeline, mut s.selection, working, action)
+    } else if feed == FEED_SIDE_CHAT {
+        offer_from_timeline(s.side_chat.transcript.view().timeline, mut s.selection, working, action)
+    } else if feed == FEED_PR_ASK {
+        offer_from_timeline(s.pr_ask.transcript.timeline, mut s.selection, working, action)
+    }
+}

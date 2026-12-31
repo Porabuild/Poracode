@@ -1,0 +1,156 @@
+namespace state
+
+priv fn mp_project_id_from_scope(scope: str) -> str {
+    if scope.starts_with("project:") { return scope[8..scope.len()].clone() }
+    ""
+}
+
+pub fn MemoryPageState.open_editor_add(mut s: MemoryPageState, c: Connection) -> bool {
+    if !s.catalog_open || s.saving_editor { return false }
+    let default_project = if !s.project_id.is_empty() { s.project_id.clone() }
+        else { mp_project_id_from_scope(s.active_scope.clone()) }
+    let projects = memory_projects(c)
+    let known = projects.any { item => item.id == default_project }
+    let scope_value = if default_project.is_empty() { "__global__" }
+        else if known { default_project.clone() } else { "__unresolved_project__" }
+    s.editor = .Some(MemoryEditor { mode: "add", entry: .None, scope_value,
+        pinned: false, default_project_id: default_project })
+    s.editor_revision += 1
+    s.editor_error = false
+    s.return_focus_kind = "add"
+    s.return_focus_id = ""
+    s.focus_target = "editor"
+    s.delete_confirm_id = ""
+    s.mobile_actions_id = ""
+    s.mobile_confirm_delete = false
+    true
+}
+
+pub fn MemoryPageState.open_editor_edit(mut s: MemoryPageState, c: Connection, id: str) -> bool {
+    if !s.catalog_open || s.saving_editor { return false }
+    let .Some(list) = s.entries.clone() else { return false }
+    for i in 0..list.len() {
+        let entry = list[i].clone()
+        if entry.id != id { continue }
+        let projects = memory_projects(c)
+        let scope_value = "__global__"
+        if entry.scope != "global" {
+            scope_value = "__unresolved_project__"
+            if entry.project_id is .Some(pid) {
+                if (projects.any { item => item.id == pid }) { scope_value = pid.clone() }
+            }
+        }
+        s.editor = .Some(MemoryEditor { mode: "edit", entry: .Some(entry.clone()),
+            scope_value, pinned: entry.pinned, default_project_id: "" })
+        s.editor_revision += 1
+        s.editor_error = false
+        s.return_focus_kind = "edit"
+        s.return_focus_id = id.clone()
+        s.focus_target = "editor"
+        s.delete_confirm_id = ""
+        s.mobile_actions_id = ""
+        s.mobile_confirm_delete = false
+        return true
+    }
+    false
+}
+
+priv fn mp_schedule_return_focus(mut s: MemoryPageState) {
+    if s.return_focus_kind == "edit" && !s.return_focus_id.is_empty() {
+        s.focus_target = "edit:${s.return_focus_id}"
+    } else if s.return_focus_kind == "add" {
+        s.focus_target = "add"
+    }
+}
+
+pub fn MemoryPageState.close_editor(mut s: MemoryPageState) -> bool {
+    if s.saving_editor || s.editor is .None { return false }
+    s.editor = .None
+    s.editor_revision += 1
+    s.editor_error = false
+    mp_schedule_return_focus(mut s)
+    s.return_focus_kind = ""
+    s.return_focus_id = ""
+    true
+}
+
+pub fn MemoryPageState.editor_scope_options(s: MemoryPageState, c: Connection) -> Vec<MemoryScopeOption> {
+    memory_editor_scope_options(s, c)
+}
+
+pub fn memory_editor_scope_options(s: MemoryPageState, c: Connection) -> Vec<MemoryScopeOption> {
+    let .Some(editor) = s.editor.clone() else { return [] }
+    let out: Vec<MemoryScopeOption> = [
+        MemoryScopeOption { id: "__global__", label: "Global", kind: 1u8 },
+    ]
+    let projects = memory_projects(c)
+    let unresolved_label = "Project"
+    if editor.mode == "edit" {
+        if editor.entry is .Some(entry) {
+            let resolved = memory_resolve_label(entry, projects)
+            if resolved is .Some(name) { unresolved_label = name }
+        }
+    } else if !editor.default_project_id.is_empty() {
+        let found = projects.find_index { item => item.id == editor.default_project_id }
+        if found is .Some(index) { unresolved_label = projects[index].name.clone() }
+    }
+    if editor.scope_value == "__unresolved_project__" {
+        out.push(MemoryScopeOption { id: "__unresolved_project__", label: unresolved_label, kind: 2u8 })
+    }
+    for project in projects {
+        if !s.project_id.is_empty() && project.id != s.project_id { continue }
+        out.push(MemoryScopeOption { id: project.id.clone(), label: project.name.clone(), kind: 2u8 })
+    }
+    move out
+}
+
+pub fn MemoryPageState.submit_editor(mut s: MemoryPageState, mut c: Connection, summary: str) -> bool {
+    if !s.active || !s.catalog_open || s.saving_editor || c.phase != .Live || !c.permits("memory-catalog") {
+        return false
+    }
+    let .Some(editor) = s.editor.clone() else { return false }
+    let trimmed = protocol.trim_js(summary)
+    if trimmed.is_empty() { return false }
+    let scope = "global"
+    let project: Option<str> = .None
+    let created_scope = "__global__"
+    if editor.scope_value != "__global__" {
+        scope = "project"
+        if editor.scope_value == "__unresolved_project__" {
+            if editor.mode == "edit" {
+                if editor.entry is .Some(entry) {
+                    if entry.project_id is .Some(id) { if !id.is_empty() { project = .Some(id.clone()) } }
+                }
+            } else if !editor.default_project_id.is_empty() {
+                project = .Some(editor.default_project_id.clone())
+            }
+            created_scope = if project is .Some(id) { "project:$id" } else { "__project_other__" }
+        } else {
+            project = .Some(editor.scope_value.clone())
+            created_scope = "project:${editor.scope_value}"
+        }
+    }
+    let is_edit = editor.mode == "edit"
+    let body: Option<str> = .None
+    if is_edit {
+        let .Some(existing) = editor.entry.clone() else { return false }
+        let category = memory_resolve_category(.Some(existing.clone()), scope)
+        body = protocol.memory_catalog_save_edit_body(existing, scope, project, category, trimmed, editor.pinned)
+    } else {
+        let category = if scope == "project" { "project" } else { "user" }
+        body = protocol.memory_catalog_save_create_body(scope, project, category, trimmed, editor.pinned)
+    }
+    let .Some(request) = body else { return false }
+    let .Ok(token) = try c.request_json("memory-catalog", Command { body: request }) else {
+        s.editor_error = true
+        s.saving_editor = false
+        return false
+    }
+    s.saving_editor = true
+    s.editor_error = false
+    s.catalog_error = false
+    s.pending.push(MemoryPending { token, kind: .Save, host: c.host_id.clone(), epoch: c.epoch,
+        from_editor: true, is_add: !is_edit, scope_key: created_scope,
+        entry_id: if is_edit { if editor.entry is .Some(entry) { entry.id.clone() } else { "" } } else { "" } })
+    true
+}

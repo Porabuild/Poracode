@@ -1,0 +1,205 @@
+namespace protocol
+
+pub struct FileChange {
+    pub path: str
+    pub old_path: str
+    pub status: str
+    pub staged: bool
+    pub additions: i64
+    pub deletions: i64
+    pub counts: str
+}
+
+pub struct GitStatus {
+    pub repo: bool = false
+    pub full: bool = true
+    pub branch: str = ""
+    pub head: str = ""
+    pub tracking: str = ""
+    pub has_remote: bool = false
+    pub remote: str = ""
+    pub ahead: i64 = 0
+    pub behind: i64 = 0
+    pub additions: i64 = 0
+    pub deletions: i64 = 0
+    pub staged: Vec<FileChange> = []
+    pub unstaged: Vec<FileChange> = []
+    pub staged_label: str = ""
+    pub unstaged_label: str = ""
+    pub counts: str = ""
+    pub staged_total: str = ""
+    pub unstaged_total: str = ""
+    pub conflicts: Vec<FileChange> = []
+    pub merging: bool = false
+    pub merge_message: str = ""
+    pub remote_problem: str = ""
+}
+
+pub struct Branch {
+    pub name: str
+    pub selected: bool
+    pub commit: str
+    pub remote: bool
+    pub origin: str
+}
+
+pub struct Worktree {
+    pub path: str
+    pub name: str
+    pub commit: str
+    pub main: bool
+}
+
+pub struct RepoSnapshot {
+    pub status: GitStatus = GitStatus {}
+    pub branches: Vec<Branch> = []
+    pub worktrees: Vec<Worktree> = []
+    pub main: str = ""
+    pub current: str = ""
+    pub forge_available: Option<bool> = .None
+}
+
+pub fn safe_integer(row: std.json.Cursor, field: str) -> i64 fails { std.json.Bad, Rejection } {
+    let n = row.field(field)?.as_i64()?
+    if n < -9007199254740991 || n > 9007199254740991 { fail .Invalid }
+    n
+}
+
+pub fn change_count(additions: i64, deletions: i64) -> str {
+    if additions <= 0 && deletions <= 0 { return "" }
+    if deletions <= 0 { return "+$additions" }
+    if additions <= 0 { return "−$deletions" }
+    "+$additions −$deletions"
+}
+
+priv fn total(files: Vec<FileChange>) -> str {
+    let plus = 0i64
+    let minus = 0i64
+    for file in files {
+        plus = plus.saturating_add(std.num.max(0i64, file.additions))
+        minus = minus.saturating_add(std.num.max(0i64, file.deletions))
+    }
+    change_count(plus, minus)
+}
+
+pub fn changed_files(row: std.json.Cursor) -> Vec<FileChange> fails { std.json.Bad, Rejection } {
+    let items = row
+    let result: Vec<FileChange> = []
+    while items.next_elem()? is .Some(entry) {
+        if result.len() >= 250000 { fail .Limit }
+        let additions = safe_integer(entry, "insertions")?
+        let deletions = safe_integer(entry, "deletions")?
+        result.push(FileChange {
+            path: entry.field("path")?.as_str()?, old_path: entry.str_or("oldPath", "")?
+            status: entry.field("status")?.as_str()?, staged: entry.field("staged")?.as_bool()?
+            additions, deletions, counts: change_count(additions, deletions)
+        })
+    }
+    move result
+}
+
+pub fn git_status(row: std.json.Cursor) -> GitStatus fails { std.json.Bad, Rejection } {
+    let detail = row.str_or("detail", "full")?
+    if detail != "full" && detail != "summary" { fail .Invalid }
+    let status = GitStatus {
+        repo: row.field("isRepo")?.as_bool()?, full: detail == "full"
+        head: row.str_or("headSha", "")?, branch: row.field("branch")?.as_str()?
+        tracking: row.field("tracking")?.as_str()?, has_remote: row.field("hasRemote")?.as_bool()?
+        ahead: safe_integer(row, "ahead")?, behind: safe_integer(row, "behind")?
+        additions: safe_integer(row, "totalInsertions")?, deletions: safe_integer(row, "totalDeletions")?
+        staged: changed_files(row.field("staged")?)?, unstaged: changed_files(row.field("unstaged")?)?
+        merging: row.bool_or("mergeInProgress", false)?, merge_message: row.str_or("mergeMessage", "")?
+    }
+    status.staged_label = "${status.staged.len()}"
+    status.unstaged_label = "${status.unstaged.len()}"
+    status.counts = change_count(status.additions, status.deletions)
+    status.staged_total = total(status.staged)
+    status.unstaged_total = total(status.unstaged)
+    let remote = row.field("remoteInfo")?
+    if !(remote.kind()? is .Null) {
+        let _ = remote.field("url")?.as_str()?
+        let _ = remote.field("platform")?.as_str()?
+        let owner = remote.field("owner")?.as_str()?
+        let repo = remote.field("repo")?.as_str()?
+        status.remote = "$owner/$repo"
+    }
+    if row.opt_field("remoteFetchProblem")? is .Some(problem) {
+        status.remote_problem = problem.field("message")?.as_str()?
+    }
+    if row.opt_field("conflictFiles")? is .Some(files) { status.conflicts = changed_files(files)? }
+    move status
+}
+
+pub fn read_branches(mut result:RepoSnapshot,branch_list:std.json.Cursor) fails {std.json.Bad,Rejection} {
+    result.main = branch_list.str_or("defaultBranch", "")?
+    result.current = branch_list.field("current")?.as_str()?
+    let rows:Vec<Branch> = []
+    let branches = branch_list.field("branches")?
+    while branches.next_elem()? is .Some(branch) {
+        if rows.len() >= 250000 { fail .Limit }
+        rows.push(Branch {
+            name: branch.field("name")?.as_str()?, selected: branch.field("current")?.as_bool()?
+            remote: branch.field("isRemote")?.as_bool()?, origin: branch.str_or("remote", "")?
+            commit: branch.field("commit")?.as_str()?
+        })
+    }
+    result.branches=move rows
+}
+
+pub fn project_snapshot(row: std.json.Cursor) -> RepoSnapshot fails { std.json.Bad, Rejection } {
+    let result = RepoSnapshot {}
+    let state = row.field("status")?
+    if !(state.kind()? is .Null) { result.status = git_status(state)? }
+    let branch_list = row.field("branches")?
+    if !(branch_list.kind()? is .Null) {
+        read_branches(mut result,branch_list)?
+    }
+    let worktrees = row.field("worktrees")?
+    if !(worktrees.kind()? is .Null) {
+        while worktrees.next_elem()? is .Some(tree) {
+            if result.worktrees.len() >= 50000 { fail .Limit }
+            result.worktrees.push(Worktree {
+                name: tree.field("branch")?.as_str()?, path: tree.field("path")?.as_str()?
+                commit: tree.field("commit")?.as_str()?, main: tree.field("isMain")?.as_bool()?
+            })
+        }
+    }
+    let available = row.field("ghAvailable")?
+    if !(available.kind()? is .Null) { result.forge_available = .Some(available.as_bool()?) }
+    move result
+}
+
+pub fn object_id(value: str) -> bool {
+    if value.len() != 40 && value.len() != 64 { return false }
+    for i in 0..value.len() { if std.enc.hex_nibble(value.byte(i)).is_none() { return false } }
+    true
+}
+
+pub struct NewWorktree {
+    pub path: str = ""
+    pub branch: str
+    pub create: bool = true
+    pub start: str = ""
+    pub source: str = ""
+    pub owner: str = ""
+    pub transfer: bool = false
+    pub copy: bool = false
+    pub ignored: Vec<str> = []
+}
+
+pub fn NewWorktree.fields(options: NewWorktree) -> str fails { Rejection } {
+    if options.branch.trim_view().is_empty() || !bounded_length(options.owner, 0, 128) ||
+        !bounded_length(options.source, 0, 255) { fail .Invalid }
+    if !options.owner.is_empty() && options.source.is_empty() { fail .Invalid }
+    if !options.source.is_empty() && (!options.create || !object_id(options.start)) { fail .Invalid }
+    let body = ",\"branch\":${std.json.encode(options.branch)},\"createBranch\":${std.json.encode(options.create)}"
+    if !options.path.is_empty() { body.push(",\"path\":${std.json.encode(options.path)}") }
+    if !options.start.is_empty() { body.push(",\"startPoint\":${std.json.encode(options.start)}") }
+    if !options.source.is_empty() { body.push(",\"sourceBranch\":${std.json.encode(options.source)}") }
+    if !options.owner.is_empty() { body.push(",\"ownerToken\":${std.json.encode(options.owner)}") }
+    if options.transfer {
+        body.push(",\"transferUncommitted\":true,\"keepChangesInSource\":${std.json.encode(options.copy)}")
+    }
+    if !options.ignored.is_empty() { body.push(",\"copyIgnoredPatterns\":${std.json.encode(options.ignored)}") }
+    move body
+}

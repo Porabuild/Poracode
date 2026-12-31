@@ -1,0 +1,175 @@
+namespace protocol
+
+pub fn recurrence_json(value: Recurrence) -> str {
+    match value.kind {
+        "hourly" => "{\"kind\":\"hourly\",\"minute\":${value.minute}}"
+        "once" => "{\"kind\":\"once\",\"runAt\":${std.json.encode(value.run_at)}}"
+        "interval" => "{\"kind\":\"interval\",\"every\":${value.every},\"unit\":${std.json.encode(value.unit)}}"
+        "cron" => "{\"kind\":\"cron\",\"expression\":${std.json.encode(value.expression)},\"timeZone\":${std.json.encode(value.time_zone)}}"
+        _ => {
+            let out = "{\"kind\":\"weekly\",\"days\":["
+            for i in 0..value.days.len() {
+                if i > 0 { out.push(",") }
+                out.push("${value.days[i]}")
+            }
+            out.push("],\"time\":${std.json.encode(value.time)}")
+            if !value.time_zone.is_empty() && value.time_zone != AUTOMATION_DEVICE_ZONE {
+                out.push(",\"timeZone\":${std.json.encode(value.time_zone)}")
+            }
+            out.push("}")
+            move out
+        }
+    }
+}
+
+pub fn automation_json(value: Automation) -> str {
+    let out = "{\"version\":1,\"action\":${std.json.encode(value.action)},\"endsAt\":"
+    if value.ends_at is .Some(stamp) { out.push(std.json.encode(stamp)) } else { out.push("null") }
+    if value.mode == "heartbeat" {
+        out.push(",\"mode\":{\"kind\":\"heartbeat\",\"targetThreadId\":${std.json.encode(value.target_thread)}}")
+    } else { out.push(",\"mode\":{\"kind\":\"new-thread\"}") }
+    out.push(",\"maxRuntimeSeconds\":${value.max_runtime},\"maxIterations\":")
+    if value.max_iterations is .Some(limit) { out.push("$limit") } else { out.push("null") }
+    out.push(",\"stopOnError\":${value.stop_on_error},\"misfirePolicy\":${std.json.encode(value.misfire)},\"retryPolicy\":")
+    if value.retry_kind == "fixed" {
+        out.push("{\"kind\":\"fixed\",\"maxAttempts\":${value.retry_attempts},\"delaySeconds\":${value.retry_delay}}")
+    } else if value.retry_kind == "exponential" {
+        out.push("{\"kind\":\"exponential\",\"maxAttempts\":${value.retry_attempts},\"initialDelaySeconds\":${value.retry_initial},\"maxDelaySeconds\":${value.retry_max}}")
+    } else { out.push("{\"kind\":\"none\"}") }
+    out.push(",\"completionPolicy\":")
+    if value.completion_kind == "ai-evaluated" {
+        out.push("{\"kind\":\"ai-evaluated\",\"stopWhen\":${std.json.encode(value.stop_when)},\"confidenceThreshold\":${number_label(value.confidence)}}")
+    } else { out.push("{\"kind\":\"none\"}") }
+    out.push("}")
+    move out
+}
+
+pub fn config_json(config: ScheduleConfig) -> str {
+    if !config.raw.is_empty() { return config.raw.clone() }
+    let out = "{\"model\":${std.json.encode(config.model)}"
+    if !config.effort.is_empty() { out.push(",\"effort\":${std.json.encode(config.effort)}") }
+    if config.fast { out.push(",\"fast\":true") }
+    out.push("}")
+    move out
+}
+
+pub fn effective_ends_at(draft: ScheduleDraft) -> Option<str> {
+    if draft.ends_on.is_empty() || draft.repeat_mode == "once" { return .None }
+    if draft.original_ends_at is .Some(original) && local_date_from_ms(wall_time(draft.device_zone,parse_ms(original)??0)) == draft.ends_on {
+        return .Some(original.clone())
+    }
+    let date = std.time.parse_date(draft.ends_on) catch { std.Malformed { .. } => return .None }
+    let end = std.time.days_from_civil(date).saturating_mul(86400000)
+        .saturating_add(86399999)
+    let .Some(zone)=CalendarZone.parse(draft.device_zone) else {return .None}
+    let .Some(instant)=zone.instant(end,false) else {return .None}
+    .Some(iso_from_ms(instant))
+}
+
+pub fn draft_recurrence(draft: ScheduleDraft) -> Recurrence {
+    if draft.repeat_mode == "once" {
+        return Recurrence { kind: "once", run_at: schedule_input(draft.run_at,draft.device_zone) ?? draft.run_at.clone() }
+    }
+    if draft.repeat_mode == "hourly" {
+        let minute = if draft.time.len() >= 5 { (std.num.parse_u64(draft.time[3..5].clone()) ?? 0u64) } else { 0u64 }
+        return Recurrence { kind: "hourly", minute }
+    }
+    if draft.repeat_mode == "interval" {
+        return Recurrence {
+            kind: "interval", every: std.num.parse_u64(draft.interval_every.trim()) ?? 0u64, unit: draft.interval_unit.clone()
+        }
+    }
+    if draft.repeat_mode == "cron" {
+        let zone = if draft.time_zone == AUTOMATION_DEVICE_ZONE { draft.device_zone.clone() } else { draft.time_zone.clone() }
+        return Recurrence {
+            kind: "cron", expression: trim_js(draft.cron_expression), time_zone: zone
+        }
+    }
+    let days: Vec<u64> = []
+    if draft.repeat_mode == "daily" { days = [0, 1, 2, 3, 4, 5, 6] }
+    else if draft.repeat_mode == "weekdays" { days = [1, 2, 3, 4, 5] }
+    else if draft.repeat_mode == "weekly" {
+        days.push(if draft.days.is_empty() { 1u64 } else { draft.days[0] })
+    } else { days = draft.days.clone() }
+    Recurrence {
+        kind: "weekly", days: move days, time: draft.time.clone()
+        time_zone: if draft.time_zone == AUTOMATION_DEVICE_ZONE { "" } else { draft.time_zone.clone() }
+    }
+}
+
+priv fn parse_limit(text: str) -> Option<u64> {
+    let value = std.num.parse_u64(text) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    .Some(value)
+}
+
+pub fn draft_automation(draft: ScheduleDraft) -> Automation {
+    let heartbeat = draft.action == "agent" && draft.automation_mode == "heartbeat"
+    let minutes = std.num.parse_f64(draft.max_runtime_minutes.trim()) ?? 0.0
+    let runtime = std.f64.floor(minutes * 60.0 + 0.5).to_u64()
+    let iterations: Option<u64> = if draft.max_iterations.trim().is_empty() { .None }
+        else { parse_limit(draft.max_iterations.trim()) }
+    let result = Automation {
+        version: 1, action: draft.action.clone(), ends_at: effective_ends_at(draft)
+        mode: if heartbeat { "heartbeat" } else { "new-thread" }
+        target_thread: if heartbeat { draft.heartbeat_target.clone() } else { "" }
+        max_runtime: runtime, max_iterations: iterations, stop_on_error: draft.stop_on_error
+        misfire: draft.misfire.clone()
+    }
+    if draft.retry_kind == "fixed" {
+        result.retry_kind = "fixed"
+        result.retry_attempts = std.num.parse_u64(draft.retry_attempts.trim()) ?? 0u64
+        result.retry_delay = std.num.parse_u64(draft.retry_delay.trim()) ?? 0u64
+    } else if draft.retry_kind == "exponential" {
+        result.retry_kind = "exponential"
+        result.retry_attempts = std.num.parse_u64(draft.retry_attempts.trim()) ?? 0u64
+        result.retry_initial = std.num.parse_u64(draft.retry_initial.trim()) ?? 0u64
+        result.retry_max = std.num.parse_u64(draft.retry_max.trim()) ?? 0u64
+    }
+    if heartbeat && draft.completion_kind == "ai-evaluated" {
+        result.completion_kind = "ai-evaluated"
+        result.stop_when = trim_js(draft.stop_when)
+        let percent = std.num.parse_f64(draft.confidence_percent.trim()) ?? -1.0
+        result.confidence = percent / 100.0
+    }
+    move result
+}
+
+pub fn draft_automation_issue(draft: ScheduleDraft) -> str {
+    let minutes = std.num.parse_f64(draft.max_runtime_minutes.trim()) catch { std.Malformed { .. } => return "time-limit" }
+    if !minutes.is_finite() { return "time-limit" }
+    let seconds = minutes * 60.0
+    if seconds < 60.0 || seconds > 86400.0 || seconds != std.f64.floor(seconds) { return "time-limit" }
+    if !draft.max_iterations.trim().is_empty() {
+        let limit = std.num.parse_u64(draft.max_iterations.trim()) catch { std.Malformed { .. } => return "iterations", std.Overflow { .. } => return "iterations" }
+        if limit < 1 || limit > 100 { return "iterations" }
+    }
+    let heartbeat = draft.action == "agent" && draft.automation_mode == "heartbeat"
+    if heartbeat && trim_js(draft.heartbeat_target).is_empty() { return "target" }
+    if draft.retry_kind == "fixed" || draft.retry_kind == "exponential" {
+        let attempts = std.num.parse_u64(draft.retry_attempts.trim()) catch { std.Malformed { .. } => return "retry", std.Overflow { .. } => return "retry" }
+        if attempts < 2 || attempts > 6 { return "retry" }
+        if draft.retry_kind == "fixed" {
+            let delay = std.num.parse_u64(draft.retry_delay.trim()) catch { std.Malformed { .. } => return "retry", std.Overflow { .. } => return "retry" }
+            if delay < 1 || delay > 3600 { return "retry" }
+        } else {
+            let initial = std.num.parse_u64(draft.retry_initial.trim()) catch { std.Malformed { .. } => return "retry", std.Overflow { .. } => return "retry" }
+            let maximum = std.num.parse_u64(draft.retry_max.trim()) catch { std.Malformed { .. } => return "retry", std.Overflow { .. } => return "retry" }
+            if initial < 1 || initial > 3600 || maximum < 1 || maximum > 3600 { return "retry" }
+            if maximum < initial { return "retry-ceiling" }
+        }
+    }
+    if heartbeat && draft.completion_kind == "ai-evaluated" {
+        let stop = trim_js(draft.stop_when)
+        if stop.is_empty() || stop.len() > 2000 { return "completion" }
+        let percent = std.num.parse_f64(draft.confidence_percent.trim()) catch { std.Malformed { .. } => return "completion" }
+        if !percent.is_finite() || percent < 0.0 || percent > 100.0 { return "completion" }
+    }
+    ""
+}
+
+pub fn draft_automation_valid(draft: ScheduleDraft) -> bool {
+    draft_automation_issue(draft).is_empty()
+}

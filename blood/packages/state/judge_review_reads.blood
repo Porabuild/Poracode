@@ -1,0 +1,223 @@
+namespace state
+
+// One bounded response transcript walk over the scoped
+// `thread-history-items` v3 route. Every page is requested through
+// `Connection.request_json`, consumed through its stable receipt token, and
+// fenced by the exact connection authority (host, epoch, client nonce and
+// endpoint). Page budget and ordering mirror `experimentResponseReads.ts`:
+// 500 items per page, newest page first, at most 20 pages, publication in
+// ascending order.
+
+@derive(Copy, Eq)
+pub enum JudgeReviewReadError {
+    None
+    Permission
+    Connection
+    Host
+    Invalid
+    TooLarge
+    Cancelled
+}
+
+pub struct JudgeReviewRead {
+    pub thread_id: str = ""
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub token: u64 = 0
+    pub page_count: u64 = 0
+    pub before: Option<u64> = .None
+    priv pages: Vec<Vec<protocol.SideChatHistoryItem>> = []
+    pub active: bool = false
+    pub done: bool = false
+    pub failed: bool = false
+    pub cancelled: bool = false
+    pub too_large: bool = false
+    pub error_kind: JudgeReviewReadError = .None
+    pub error: str = ""
+    pub transcript: str = ""
+    pub has_transcript: bool = false
+}
+
+pub fn JudgeReviewRead.new(thread_id: str) -> JudgeReviewRead {
+    JudgeReviewRead { thread_id: thread_id.clone() }
+}
+
+pub fn JudgeReviewRead.bound(r: JudgeReviewRead, c: Connection) -> bool {
+    CatalogAuthority.matches(r.owner, c)
+}
+
+priv fn jr_read_drop_pages(mut r: JudgeReviewRead) {
+    r.pages.clear()
+    r.transcript = ""
+    r.has_transcript = false
+}
+
+priv fn jr_read_fail(mut r: JudgeReviewRead, kind: JudgeReviewReadError, message: str) {
+    r.active = false
+    r.done = false
+    r.failed = true
+    r.error_kind = kind
+    r.error = message.clone()
+    r.token = 0
+    jr_read_drop_pages(mut r)
+}
+
+priv fn jr_read_issue(mut r: JudgeReviewRead, mut c: Connection, before: Option<u64>) -> bool {
+    let path = protocol.side_chat_history_path(r.thread_id, before)
+    let issued: Option<u64> = try c.request_json("thread-history-items", Command { path: move path })
+    let .Some(ticket) = issued else {
+        jr_read_fail(mut r, .Connection, "The candidate response read failed.")
+        return false
+    }
+    r.token = ticket
+    r.before = before
+    r.active = true
+    true
+}
+
+/// Start a fresh walk. The caller must re-start (or retry) after a failure;
+/// nothing is read automatically without a live bounded scope.
+pub fn judge_review_read_start(mut r: JudgeReviewRead, mut c: Connection) -> bool {
+    if r.active {
+        judge_review_read_cancel(mut r, mut c)
+    }
+    if r.thread_id.is_empty() || c.phase != .Live || c.host_id.is_empty() ||
+        c.nonce.is_empty() || c.endpoint.is_empty() || c.contract is .None {
+        jr_read_fail(mut r, .Connection, "The history connection is unavailable.")
+        return false
+    }
+    if !c.permits("thread-history-items") {
+        jr_read_fail(mut r, .Permission, "The history read is not permitted.")
+        return false
+    }
+    r.owner = CatalogAuthority.capture(c)
+    r.token = 0
+    r.page_count = 0
+    r.before = .None
+    r.pages.clear()
+    r.transcript = ""
+    r.has_transcript = false
+    r.active = false
+    r.done = false
+    r.failed = false
+    r.cancelled = false
+    r.too_large = false
+    r.error_kind = .None
+    r.error = ""
+    jr_read_issue(mut r, mut c, .None)
+}
+
+/// Poll the outstanding page receipt. Returns true when the reader state
+/// changed (a page arrived, a next page was requested, the transcript
+/// completed, or a typed failure was recorded). Replies from a retired
+/// connection authority are never consumed on the new connection.
+pub fn judge_review_read_update(mut r: JudgeReviewRead, mut c: Connection) -> bool {
+    if !r.active || r.done || r.failed || r.cancelled { return false }
+    if !r.bound(c) {
+        r.token = 0
+        r.active = false
+        r.failed = true
+        r.error_kind = .Connection
+        r.error = "The history connection changed during the candidate response read."
+        jr_read_drop_pages(mut r)
+        return true
+    }
+    if c.phase != .Live {
+        if r.token != 0 { c.release_read(r.token) }
+        r.token = 0
+        r.active = false
+        r.failed = true
+        r.error_kind = .Connection
+        r.error = "The history connection is unavailable."
+        jr_read_drop_pages(mut r)
+        return true
+    }
+    if r.token == 0 { return false }
+    let .Some(reply) = c.receipt(r.token) else { return false }
+    r.token = 0
+    if !reply.ok() {
+        let message = reply.explanation().to_owned()
+        jr_read_fail(mut r, .Host, if message.is_empty() { "The candidate response read failed." } else { message })
+        return true
+    }
+    let parsed: Option<protocol.SideChatHistoryPage> = try protocol.side_chat_history_page(reply.data, true)
+    let .Some(page) = parsed else {
+        jr_read_fail(mut r, .Invalid, "The history page is not a bounded response.")
+        return true
+    }
+    if !page.has_reads || page.reads != protocol.SIDE_CHAT_READS {
+        jr_read_fail(mut r, .Invalid, "The history page is not a bounded response.")
+        return true
+    }
+    r.pages.push(page.items.clone())
+    r.page_count += 1
+    if page.has_next {
+        if r.pages.len() >= protocol.JUDGE_REVIEW_PAGE_MAX {
+            r.failed = true
+            r.active = false
+            r.done = false
+            r.too_large = true
+            r.error_kind = .TooLarge
+            r.error = protocol.JUDGE_REVIEW_RESPONSE_TOO_LARGE.clone()
+            jr_read_drop_pages(mut r)
+            return true
+        }
+        if !jr_read_issue(mut r, mut c, .Some(page.next_cursor)) { return true }
+        return true
+    }
+    let ordered: Vec<protocol.SideChatHistoryItem> = []
+    let count = r.pages.len()
+    let p = count
+    while p > 0 {
+        p -= 1
+        let page_items = r.pages[p].clone()
+        for i in 0..page_items.len() {
+            ordered.push(page_items[i].clone())
+        }
+    }
+    r.transcript = protocol.judge_review_transcript(ordered)
+    r.has_transcript = true
+    r.done = true
+    r.active = false
+    r.before = .None
+    true
+}
+
+/// Cancel a walk and release its pending receipt on the owning connection.
+pub fn judge_review_read_cancel(mut r: JudgeReviewRead, mut c: Connection) {
+    if r.token != 0 && r.bound(c) {
+        let _ = c.retract(r.token)
+    }
+    r.token = 0
+    r.active = false
+    r.done = false
+    r.cancelled = true
+    r.error_kind = .Cancelled
+    r.error = ""
+    jr_read_drop_pages(mut r)
+}
+
+/// Release any retained connection slot and forget the walk's cached data.
+pub fn judge_review_read_dispose(mut r: JudgeReviewRead, mut c: Connection) {
+    if r.token != 0 && r.bound(c) {
+        let _ = c.retract(r.token)
+    }
+    r.token = 0
+    r.active = false
+    r.done = false
+    r.failed = false
+    r.cancelled = false
+    r.too_large = false
+    r.error_kind = .None
+    r.error = ""
+    r.before = .None
+    r.page_count = 0
+    jr_read_drop_pages(mut r)
+}
+
+/// Retry a failed or cancelled walk from the first page. A completed or
+/// still-active walk is left untouched.
+pub fn judge_review_read_retry(mut r: JudgeReviewRead, mut c: Connection) -> bool {
+    if r.active || r.done { return false }
+    if !r.failed && !r.cancelled { return false }
+    judge_review_read_start(mut r, mut c)
+}

@@ -1,0 +1,376 @@
+namespace protocol
+
+/// Host-declared capability queries shared by crew composition, controls,
+/// helper options and handoffs. All functions read the raw capability object
+/// and never consult a provider-specific registry.
+pub struct CrewPolicyModelSelection {
+    pub efforts: Vec<str> = []
+    pub default_effort: Option<str> = .None
+    pub fast_supported: bool = false
+    pub fast_available: bool = false
+    pub fast_disabled_reason: Option<str> = .None
+}
+
+fn cp_raw(cursor: std.json.Cursor) -> str fails { std.json.Bad } {
+    std.text.from_utf8_slice(cursor.raw()?) ?? ""
+}
+
+fn cp_string_list(row: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if !(row.kind()? is .Array) { return move out }
+    let it = row
+    while it.next_elem()? is .Some(item) {
+        if out.len() >= 8192 { break }
+        if item.kind()? is .Str { out.push(item.as_str()?) }
+    }
+    move out
+}
+
+fn cp_models(row: std.json.Cursor) -> Vec<CrewPolicyModelChoice> fails { std.json.Bad } {
+    let out: Vec<CrewPolicyModelChoice> = []
+    let .Some(list) = row.opt_field("models")? else { return move out }
+    if !(list.kind()? is .Array) { return move out }
+    let it = list
+    while it.next_elem()? is .Some(item) {
+        if out.len() >= 8192 { break }
+        if item.kind()? is .Str {
+            let id = item.as_str()?
+            out.push(CrewPolicyModelChoice { id: id.clone(), label: id })
+        } else if item.kind()? is .Object {
+            let .Some(id_cursor) = item.opt_field("id")? else { continue }
+            let id = id_cursor.as_str()?
+            if id.is_empty() { continue }
+            let label = if item.opt_field("label")? is .Some(c) { c.as_str()? } else { id.clone() }
+            out.push(CrewPolicyModelChoice { id, label })
+        }
+    }
+    move out
+}
+
+fn cp_models_json(models: Vec<CrewPolicyModelChoice>) -> str {
+    let out = "["
+    for i in 0..models.len() {
+        if i > 0 { out.push(",") }
+        out.push("{\"id\":${std.json.encode(models[i].id)},\"label\":${std.json.encode(models[i].label)}}")
+    }
+    out.push("]")
+    move out
+}
+
+pub fn crew_policy_capability_models(caps_json: str) -> Vec<CrewPolicyModelChoice> fails { std.json.Bad } {
+    cp_models(std.json.Cursor.new(caps_json))?
+}
+
+pub fn crew_policy_capability_models_json(caps_json: str) -> str fails { std.json.Bad } {
+    cp_models_json(cp_models(std.json.Cursor.new(caps_json))?)
+}
+
+pub fn crew_policy_capability_model_label(caps_json: str, model: str) -> str fails { std.json.Bad } {
+    for item in cp_models(std.json.Cursor.new(caps_json))? {
+        if item.id == model { return item.label.clone() }
+    }
+    model.clone()
+}
+
+pub fn crew_policy_capability_accepts_model(caps_json: str, model: str) -> bool fails { std.json.Bad } {
+    for item in cp_models(std.json.Cursor.new(caps_json))? {
+        if item.id == model { return true }
+    }
+    false
+}
+
+fn cp_string_list_field(row: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
+    if row.opt_field(key)? is .Some(value) { return cp_string_list(value)? }
+    []
+}
+
+pub fn crew_policy_capability_string_list(caps_json: str, key: str) -> Vec<str> fails { std.json.Bad } {
+    cp_string_list_field(std.json.Cursor.new(caps_json), key)?
+}
+
+pub fn crew_policy_capability_default_hidden(caps_json: str) -> Vec<str> fails { std.json.Bad } {
+    cp_string_list_field(std.json.Cursor.new(caps_json), "defaultHiddenModels")?
+}
+
+fn cp_model_efforts(caps: std.json.Cursor, model: str) -> Vec<str> fails { std.json.Bad } {
+    if caps.opt_field("modelEfforts")? is .Some(map) && map.kind()? is .Object {
+        if map.opt_field(model)? is .Some(values) { return cp_string_list(values)? }
+    }
+    cp_string_list_field(caps, "efforts")?
+}
+
+pub fn crew_policy_capability_efforts(caps_json: str, model: str) -> Vec<str> fails { std.json.Bad } {
+    cp_model_efforts(std.json.Cursor.new(caps_json), model)?
+}
+
+pub fn crew_policy_capability_model_selection(caps_json: str, model: str) -> CrewPolicyModelSelection fails { std.json.Bad } {
+    let caps = std.json.Cursor.new(caps_json)
+    let efforts = cp_model_efforts(caps, model)?
+    let mut_default: Option<str> = .None
+    if caps.opt_field("modelDefaultEfforts")? is .Some(map) && map.kind()? is .Object {
+        if map.opt_field(model)? is .Some(value) {
+            let preferred = value.as_str()?
+            if efforts.contains(preferred) { mut_default = .Some(move preferred) }
+        }
+    }
+    if mut_default is .None {
+        let fallback = caps.str_or("defaultEffort", "")?
+        if !fallback.is_empty() && efforts.contains(fallback) {
+            let chosen = fallback
+            mut_default = .Some(move chosen)
+        } else if !efforts.is_empty() {
+            let chosen = efforts[0].clone()
+            mut_default = .Some(move chosen)
+        }
+    }
+    let fast_supported = cp_string_list_field(caps, "fastModels")?.contains(model)
+    let mut_reason: Option<str> = .None
+    if caps.opt_field("fastDisabledReason")? is .Some(value) {
+        let reason = value.as_str()?
+        mut_reason = .Some(move reason)
+    }
+    let available = fast_supported && mut_reason is .None
+    CrewPolicyModelSelection {
+        efforts: move efforts, default_effort: move mut_default,
+        fast_supported, fast_available: available, fast_disabled_reason: move mut_reason
+    }
+}
+
+pub fn crew_policy_capability_resolve_effort(caps_json: str, model: str, preferred: Option<str>) -> str fails { std.json.Bad } {
+    let selection = crew_policy_capability_model_selection(caps_json, model)?
+    if preferred is .Some(value) && !value.is_empty() && selection.efforts.contains(value) {
+        return value.clone()
+    }
+    if selection.default_effort is .Some(value) { return value.clone() }
+    ""
+}
+
+pub fn crew_policy_capability_usable_fast(caps_json: str, model: str) -> bool fails { std.json.Bad } {
+    crew_policy_capability_model_selection(caps_json, model)?.fast_available
+}
+
+fn cp_context_allowed(caps: std.json.Cursor, model: str) -> Vec<str> fails { std.json.Bad } {
+    if caps.opt_field("modelContextSizes")? is .Some(map) && map.kind()? is .Object {
+        if map.opt_field(model)? is .Some(values) { return cp_string_list(values)? }
+    }
+    []
+}
+
+pub fn crew_policy_capability_allowed_contexts(caps_json: str, model: str) -> Vec<str> fails { std.json.Bad } {
+    cp_context_allowed(std.json.Cursor.new(caps_json), model)?
+}
+
+pub fn crew_policy_capability_context_sizes(caps_json: str, model: str) -> Vec<CrewPolicyContextSize> fails { std.json.Bad } {
+    let caps = std.json.Cursor.new(caps_json)
+    let ids = cp_context_allowed(caps, model)?
+    if ids.is_empty() { return [] }
+    let sizes: Vec<CrewPolicyContextSize> = []
+    if caps.opt_field("contextSizes")? is .Some(list) && list.kind()? is .Array {
+        let it = list
+        while it.next_elem()? is .Some(item) {
+            if sizes.len() >= 256 { break }
+            if !(item.kind()? is .Object) { continue }
+            let .Some(id_cursor) = item.opt_field("id")? else { continue }
+            let id = id_cursor.as_str()?
+            if !ids.contains(id) { continue }
+            let label = if item.opt_field("label")? is .Some(c) { c.as_str()? } else { id.clone() }
+            sizes.push(CrewPolicyContextSize { id, label })
+        }
+    }
+    if sizes.len() > 1 { move sizes } else { [] }
+}
+
+pub fn crew_policy_capability_context_value(caps_json: str, model: str, preferred: Option<str>) -> Option<str> fails { std.json.Bad } {
+    let caps = std.json.Cursor.new(caps_json)
+    let allowed = cp_context_allowed(caps, model)?
+    if allowed.is_empty() { return .None }
+    if preferred is .Some(value) && !value.is_empty() && allowed.contains(value) {
+        return .Some(value.clone())
+    }
+    let fallback = caps.str_or("defaultContextSize", "")?
+    if !fallback.is_empty() && allowed.contains(fallback) { return .Some(move fallback) }
+    .Some(allowed[0].clone())
+}
+
+pub fn crew_policy_capability_presentation_modes(caps_json: str) -> Vec<str> fails { std.json.Bad } {
+    let caps = std.json.Cursor.new(caps_json)
+    let modes = cp_string_list_field(caps, "presentationModes")?
+    if !modes.is_empty() { return move modes }
+    let primary = caps.str_or("presentationMode", "terminal")?
+    [primary]
+}
+
+pub fn crew_policy_capability_mcp_scope(caps_json: str, presentation: str) -> str fails { std.json.Bad } {
+    let caps = std.json.Cursor.new(caps_json)
+    let fallback = if presentation == "gui" { "launch" } else { "none" }
+    if caps.opt_field("mcpScope")? is .Some(scopes) && scopes.kind()? is .Object {
+        let value = scopes.str_or(presentation, fallback)?
+        if !value.is_empty() { return move value }
+    }
+    fallback
+}
+
+pub fn crew_policy_capability_can_lead(caps_json: str, presentation: str) -> bool fails { std.json.Bad } {
+    let caps = std.json.Cursor.new(caps_json)
+    if caps.str_or("mcpConfigSource", "")? == "agentSettings" {
+        return presentation == "gui" && caps.str_or("crossagentMcpRouting", "")? == "provider-session"
+    }
+    crew_policy_capability_mcp_scope(caps_json, presentation)? != "none"
+}
+
+pub fn crew_policy_capability_guarantees_read_thread(caps_json: str, presentation: str) -> bool fails { std.json.Bad } {
+    let caps = std.json.Cursor.new(caps_json)
+    if caps.str_or("mcpConfigSource", "")? == "agentSettings" { return true }
+    crew_policy_capability_mcp_scope(caps_json, presentation)? != "none"
+}
+
+fn cp_field_raw(row: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    if row.opt_field(key)? is .Some(value) { return cp_raw(value)? }
+    ""
+}
+
+fn cp_set_field(caps_json: str, key: str, value_json: str) -> str fails { std.json.Bad } {
+    let caps = std.json.Cursor.new(caps_json)
+    if !(caps.kind()? is .Object) { return "{\"$key\":$value_json}" }
+    let fields = std.OrderedMap.new<str, str>()
+    let it = caps
+    while it.next_field()? is .Some(field) {
+        let name = field.key_str()?
+        if name == key { continue }
+        fields.insert(move name, cp_raw(field.value)?)
+    }
+    fields.insert(key.clone(), value_json.clone())
+    let out = "{"
+    fields.for_each { name, value =>
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(name))
+        out.push(":")
+        out.push(value)
+    }
+    out.push("}")
+    move out
+}
+
+pub fn crew_policy_capability_set_models(caps_json: str, models_json: str) -> str fails { std.json.Bad } {
+    cp_set_field(caps_json, "models", models_json)?
+}
+
+fn cp_filter_models(caps_json: str, hidden: Vec<str>, keep_original_when_empty: bool) -> str fails { std.json.Bad } {
+    if hidden.is_empty() { return caps_json.clone() }
+    let caps = std.json.Cursor.new(caps_json)
+    let visible: Vec<CrewPolicyModelChoice> = []
+    for item in cp_models(caps)? {
+        if hidden.contains(item.id) { continue }
+        visible.push(item.clone())
+    }
+    if keep_original_when_empty && visible.is_empty() { return caps_json.clone() }
+    cp_set_field(caps_json, "models", cp_models_json(visible))?
+}
+
+/// Remove hidden models, even when every model is hidden.
+pub fn crew_policy_capability_filter_hidden(caps_json: str, hidden: Vec<str>) -> str fails { std.json.Bad } {
+    cp_filter_models(caps_json, hidden, false)?
+}
+
+/// Remove hidden models, keeping the unfiltered surface when hiding leaves none.
+pub fn crew_policy_capability_visible(caps_json: str, hidden: Vec<str>) -> str fails { std.json.Bad } {
+    cp_filter_models(caps_json, hidden, true)?
+}
+
+pub fn crew_policy_capability_with_model_visible(filtered_json: str, source_json: str, model: str) -> str fails { std.json.Bad } {
+    if model.is_empty() { return filtered_json.clone() }
+    let filtered = cp_models(std.json.Cursor.new(filtered_json))?
+    if (filtered.any { item => item.id == model }) { return filtered_json.clone() }
+    let source_models = cp_models(std.json.Cursor.new(source_json))?
+    if !(source_models.any { item => item.id == model }) { return filtered_json.clone() }
+    let visible: Vec<CrewPolicyModelChoice> = []
+    for item in source_models {
+        if item.id == model || (filtered.any { shown => shown.id == item.id }) {
+            visible.push(item.clone())
+        }
+    }
+    cp_set_field(filtered_json, "models", cp_models_json(visible))?
+}
+
+fn cp_override_present(caps: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    caps.opt_field(key)? is .Some(_)
+}
+
+/// Apply one presentation override exactly like the shared capability
+/// projector: override catalogs replace root catalogs and their sibling
+/// fields, while all unrelated host declarations survive.
+pub fn crew_policy_capability_presented(caps_json: str, mode: str) -> str fails { std.json.Bad, Rejection } {
+    let caps = std.json.Cursor.new(caps_json)
+    if !(caps.kind()? is .Object) { fail .Invalid }
+    let override: Option<std.json.Cursor> = .None
+    if caps.opt_field("presentationCapabilities")? is .Some(by_mode) && by_mode.kind()? is .Object {
+        if by_mode.opt_field(mode)? is .Some(value) && value.kind()? is .Object {
+            override = .Some(value)
+        }
+    }
+    let .Some(over) = override else { return caps_json.clone() }
+    let dropped = ["defaultEffort", "modelDefaultEfforts", "defaultHiddenModels", "contextSizes",
+        "modelContextSizes", "defaultContextSize", "fastModels", "thinkingModels", "workflowModels",
+        "workflowLabel", "subProviders", "modelSubProvider", "modelFamilies"]
+    let base = std.OrderedMap.new<str, str>()
+    let it = caps
+    while it.next_field()? is .Some(field) {
+        let name = field.key_str()?
+        let skip = name == "presentationCapabilities"
+        for key in dropped { if key == name { skip = true } }
+        if skip { continue }
+        base.insert(move name, cp_raw(field.value)?)
+    }
+    let override_fields = std.OrderedMap.new<str, str>()
+    let over_it = over
+    while over_it.next_field()? is .Some(field) {
+        let name = field.key_str()?
+        if name == "presentationCapabilities" { continue }
+        override_fields.insert(move name, cp_raw(field.value)?)
+    }
+    let models_json = if override_fields.get_view("models") is .Some(value) { value.to_owned() } else { "[]" }
+    let efforts_json = if override_fields.get_view("efforts") is .Some(value) { value.to_owned() } else { "[]" }
+    let model_efforts_json = if override_fields.get_view("modelEfforts") is .Some(value) { value.to_owned() } else { "{}" }
+    let modes_json = cp_first_field(override_fields, base, caps, "modes", "[]")?
+    let approvals_json = cp_first_field(override_fields, base, caps, "approvalPolicies", "[]")?
+    let sandboxes_json = cp_first_field(override_fields, base, caps, "sandboxModes", "[]")?
+    let resume_json = cp_first_field(override_fields, base, caps, "supportsResume", "false")?
+    let direct_json = cp_first_field(override_fields, base, caps, "supportsDirectInput", "true")?
+    let input_json = cp_first_field(override_fields, base, caps, "liveInputMode", "\"terminal\"")?
+    let presentation_json = cp_first_field(override_fields, base, caps, "presentationMode", "\"terminal\"")?
+    let defs_json = cp_first_field(override_fields, base, caps, "settingDefs", "[]")?
+    let capabilities_raw = cp_field_raw(caps, "presentationCapabilities")?
+    let result = base
+    override_fields.for_each { name, value => result.insert(name.clone(), value.clone()) }
+    result.insert("models", move models_json)
+    result.insert("efforts", move efforts_json)
+    result.insert("modelEfforts", move model_efforts_json)
+    result.insert("modes", move modes_json)
+    result.insert("approvalPolicies", move approvals_json)
+    result.insert("sandboxModes", move sandboxes_json)
+    result.insert("supportsResume", move resume_json)
+    result.insert("supportsDirectInput", move direct_json)
+    result.insert("liveInputMode", move input_json)
+    result.insert("presentationMode", move presentation_json)
+    result.insert("settingDefs", move defs_json)
+    if !capabilities_raw.is_empty() {
+        result.insert("presentationCapabilities", move capabilities_raw)
+    }
+    let out = "{"
+    result.for_each { name, value =>
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(name))
+        out.push(":")
+        out.push(value)
+    }
+    out.push("}")
+    move out
+}
+
+priv fn cp_first_field(override_fields: std.OrderedMap<str, str>, base: std.OrderedMap<str, str>, caps: std.json.Cursor, key: str, fallback: str) -> str fails { std.json.Bad } {
+    if override_fields.get_view(key) is .Some(value) { return value.to_owned() }
+    if base.get_view(key) is .Some(value) { return value.to_owned() }
+    let raw = cp_field_raw(caps, key)?
+    if !raw.is_empty() { return raw }
+    fallback.clone()
+}

@@ -1,0 +1,240 @@
+namespace state
+
+priv fn cw_turns_test_store(
+    thread_id: str,
+    ids: [str],
+    items: [ChatWindowItem],
+    turns: [ChatWindowCompletedTurn],
+) -> ChatWindowStore {
+    let item_ids: Vec<str> = []
+    for id in ids { item_ids.push(id.clone()) }
+    let map = Map.new<str, ChatWindowItem>()
+    for item in items { map.insert(item.id.clone(), item.clone()) }
+    let completed: Vec<ChatWindowCompletedTurn> = []
+    for turn in turns { completed.push(turn.clone()) }
+    chat_window_store_with_thread(ChatWindowThreadRuntime {
+        thread_id: thread_id.clone(),
+        item_ids: item_ids,
+        items: map,
+        structural_version: 1,
+        completed_turns: completed
+    })
+}
+
+priv fn cw_turns_test_user(id: str) -> ChatWindowItem {
+    ChatWindowItem { id: id.clone(), item_type: "user_message", state: "completed" }
+}
+
+priv fn cw_turns_test_assistant(id: str, state: str, parent: str) -> ChatWindowItem {
+    ChatWindowItem {
+        id: id.clone(),
+        item_type: "assistant_message",
+        state: state.clone(),
+        parent_item_id: parent.clone(),
+        content: [ChatWindowContentBlock { kind: "text", text: id.clone() }]
+    }
+}
+
+priv fn cw_turns_test_tool(id: str) -> ChatWindowItem {
+    ChatWindowItem { id: id.clone(), item_type: "tool_call", state: "completed", name: "Read", status: "success" }
+}
+
+priv fn cw_turns_test_goal(id: str) -> ChatWindowItem {
+    ChatWindowItem { id: id.clone(), item_type: "goal", state: "completed" }
+}
+
+priv fn cw_turns_test_error(id: str) -> ChatWindowItem {
+    ChatWindowItem { id: id.clone(), item_type: "error", state: "completed" }
+}
+
+priv fn cw_turns_test_turn(started: u64, ended: u64, anchor: str) -> ChatWindowCompletedTurn {
+    ChatWindowCompletedTurn { started_at: started, ended_at: ended, anchor_item_id: .Some(anchor.clone()) }
+}
+
+priv fn cw_turns_test_goal_tail_store(turns: [ChatWindowCompletedTurn]) -> ChatWindowStore {
+    let assistant = cw_turns_test_assistant("assistant-1", "completed", "")
+    let item = assistant
+    item.streams.assistant_text = "Done."
+    cw_turns_test_store(
+        "t1",
+        ["user-1", "assistant-1", "goal-1"],
+        [cw_turns_test_user("user-1"), item, cw_turns_test_goal("goal-1")],
+        turns
+    )
+}
+
+test "chat window turns: resolves an anchor on an unrendered goal item back to the last rendered row" {
+    let store = cw_turns_test_goal_tail_store([cw_turns_test_turn(1000, 76000, "goal-1")])
+    let resolved = chat_window_resolve_completed_turns(store, "t1")
+    assert resolved.by_anchor.len() == 1
+    assert resolved.by_anchor[0].anchor_item_id == .Some("assistant-1")
+    let latest_opt = resolved.most_recent_displayable
+    let .Some(latest) = latest_opt else { assert false; return }
+    assert latest.anchor_item_id == .Some("assistant-1")
+    assert latest.ended_at == 76000
+}
+
+test "chat window turns: does not let a later turn steal the row an earlier turn ends on" {
+    let store = cw_turns_test_goal_tail_store([
+        cw_turns_test_turn(1000, 76000, "assistant-1"),
+        cw_turns_test_turn(90000, 100000, "goal-1")
+    ])
+    let resolved = chat_window_resolve_completed_turns(store, "t1")
+    let first = chat_window_find_resolved_turn(resolved.by_anchor.view_of(), "assistant-1")
+    let .Some(turn) = first else { assert false; return }
+    assert turn.ended_at == 76000
+    let latest_opt = resolved.most_recent_displayable
+    let .Some(latest) = latest_opt else { assert false; return }
+    assert latest.anchor_item_id is .None
+    assert latest.ended_at == 100000
+}
+
+test "chat window turns: collapses the same timing window stored under two anchors into one record" {
+    let store = cw_turns_test_goal_tail_store([
+        cw_turns_test_turn(1000, 23000, "assistant-1"),
+        cw_turns_test_turn(1000, 23000, "goal-1")
+    ])
+    let resolved = chat_window_resolve_completed_turns(store, "t1")
+    assert resolved.by_anchor.len() == 1
+    assert resolved.by_anchor[0].anchor_item_id == .Some("assistant-1")
+    let latest_opt = resolved.most_recent_displayable
+    let .Some(latest) = latest_opt else { assert false; return }
+    assert latest.started_at == 1000
+    assert latest.ended_at == 23000
+    assert latest.anchor_item_id == .Some("assistant-1")
+}
+
+test "chat window turns: preserves a sub-second turn's fork anchor without showing an elapsed label" {
+    let store = cw_turns_test_goal_tail_store([
+        cw_turns_test_turn(1000, 1400, "assistant-1"),
+        cw_turns_test_turn(2000, 62000, "goal-1")
+    ])
+    let resolved = chat_window_resolve_completed_turns(store, "t1")
+    let first = chat_window_find_resolved_turn(resolved.by_anchor.view_of(), "assistant-1")
+    let .Some(turn) = first else { assert false; return }
+    assert turn.ended_at == 1400
+    let latest_opt = resolved.most_recent_displayable
+    let .Some(latest) = latest_opt else { assert false; return }
+    assert latest.anchor_item_id is .None
+    assert latest.ended_at == 62000
+}
+
+test "chat window turns: never anchors a turn onto a user message row" {
+    let store = cw_turns_test_store(
+        "t1",
+        ["user-1", "goal-1"],
+        [cw_turns_test_user("user-1"), cw_turns_test_goal("goal-1")],
+        [cw_turns_test_turn(1000, 76000, "goal-1")]
+    )
+    let resolved = chat_window_resolve_completed_turns(store, "t1")
+    assert resolved.by_anchor.len() == 0
+    let latest_opt = resolved.most_recent_displayable
+    let .Some(latest) = latest_opt else { assert false; return }
+    assert latest.anchor_item_id is .None
+}
+
+test "chat window turns: derives once for many rows and skips content and unrelated canonical commits" {
+    let item_ids: Vec<str> = []
+    let items: Vec<ChatWindowItem> = []
+    for i in 0..20 {
+        let id = "answer-${i}"
+        item_ids.push(id.clone())
+        items.push(cw_turns_test_assistant(id, "completed", ""))
+    }
+    let store = cw_turns_test_store("t1", item_ids.view_of(), items.view_of(), [])
+    let cache = ChatWindowAssistantTurnCache.new()
+    let first_row_opt = store.threads.get_cloned("t1")
+    let .Some(first_thread) = first_row_opt else { assert false; return }
+    let first_row = first_thread.items.get_cloned("answer-0") ?? ChatWindowItem { id: "answer-0" }
+    let first_state = cache.row_state(store, "t1", first_row.clone(), false)
+    assert first_state.final_answer_status == "none"
+    let after_first = cache.item_lookups
+    assert after_first == 20
+    for item_id in item_ids {
+        let item_opt = store.threads.get_cloned("t1")
+        let .Some(thread) = item_opt else { assert false; return }
+        let item = thread.items.get_cloned(item_id) ?? ChatWindowItem { id: item_id.clone() }
+        let _ = cache.row_state(store, "t1", item, false)
+    }
+    assert cache.item_lookups == after_first
+    assert chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent {
+        kind: "content.delta",
+        item_id: "answer-0",
+        stream: "assistant_text",
+        delta: " more"
+    })
+    let before_content = cache.item_lookups
+    let content_state = cache.row_state(store, "t1", first_row.clone(), false)
+    assert content_state.final_answer_status == "none"
+    assert cache.item_lookups == before_content
+    assert chat_window_apply_event(mut store, "other", ChatWindowRuntimeEvent {
+        kind: "item.started",
+        item_id: "answer-other",
+        item_type: "assistant_message"
+    })
+    let before_unrelated = cache.item_lookups
+    let unrelated_state = cache.row_state(store, "t1", first_row, false)
+    assert unrelated_state.final_answer_status == "none"
+    assert cache.item_lookups == before_unrelated
+}
+
+test "chat window turns: rebuilds on own structural/turn-only changes, unhinted recovery and missed predecessors" {
+    let answer = cw_turns_test_assistant("answer-1", "completed", "")
+    let store = cw_turns_test_store(
+        "t1",
+        ["user-1", "answer-1", "user-2"],
+        [cw_turns_test_user("user-1"), answer.clone(), cw_turns_test_user("user-2")],
+        []
+    )
+    let cache = ChatWindowAssistantTurnCache.new()
+    let initial_state = cache.row_state(store, "t1", answer, false)
+    assert initial_state.final_answer_status == "confirmed"
+    let initial_reads = cache.item_lookups
+    assert chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent {
+        kind: "item.updated",
+        item_id: "answer-1",
+        payload: ChatWindowItemPatch { content: .Some([ChatWindowContentBlock { kind: "text", text: "edited" }]) }
+    })
+    let _ = cache.row_state(store, "t1", answer, false)
+    assert cache.item_lookups > initial_reads
+
+    let thread_opt = store.threads.get_cloned("t1")
+    let .Some(thread) = thread_opt else { assert false; return }
+    chat_window_thread_set_completed_turns(
+        mut thread,
+        [cw_turns_test_turn(1000, 2000, "answer-1")]
+    )
+    store.threads.insert("t1", thread)
+    let before_turn = cache.item_lookups
+    let turn_state = cache.row_state(store, "t1", answer, false)
+    assert turn_state.completed_turn_started_at == .Some(1000)
+    assert turn_state.completed_turn_ended_at == .Some(2000)
+    assert turn_state.latest_completed_answer_id == .Some("answer-1")
+    assert cache.item_lookups > before_turn
+
+    chat_window_store_recover_items(mut store)
+    let before_recovery = cache.item_lookups
+    let _ = cache.row_state(store, "t1", answer, false)
+    assert cache.item_lookups > before_recovery
+
+    assert chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent {
+        kind: "content.delta",
+        item_id: "answer-1",
+        stream: "assistant_text",
+        delta: " one"
+    })
+    assert chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent {
+        kind: "content.delta",
+        item_id: "answer-1",
+        stream: "assistant_text",
+        delta: " two"
+    })
+    let before_missed = cache.item_lookups
+    let _ = cache.row_state(store, "t1", answer, false)
+    assert cache.item_lookups > before_missed
+
+    let before_cleared = cache.item_lookups
+    cache.clear_thread("t1")
+    let _ = cache.row_state(store, "t1", answer, false)
+    assert cache.item_lookups > before_cleared
+}

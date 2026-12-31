@@ -1,0 +1,129 @@
+namespace protocol
+
+priv fn fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+test "pairing-url-cases: match every parse, normalization and LAN case" {
+    let source = provide { std.sys.Host } { fixture("pairing-url-cases")? }
+    let root = std.json.Cursor.new(source)
+    let cases = root.field("parseParts")?
+    while cases.next_elem()? is .Some(row) {
+        let result = try parse_pairing(row.field("url")?.as_str()?)
+        if row.bool_or("expectNull", false)? {
+            assert result.is_err()
+        } else {
+            let .Ok(link) = result else { assert false; return }
+            assert link.token == row.field("token")?.as_str()?
+            assert link.host == row.opt_str("host")?
+        }
+    }
+    let endpoints = root.field("normalizeEndpoint")?
+    while endpoints.next_elem()? is .Some(row) {
+        let value = row.field("url")?.as_str()?
+        if row.bool_or("expectInvalid", false)? {
+            assert (try normalize_endpoint(value)).is_err()
+        } else { assert normalize_endpoint(value)? == row.field("endpoint")?.as_str()? }
+    }
+    let lan = root.field("cleartextLanUrl")?
+    while lan.next_elem()? is .Some(row) {
+        assert cleartext_lan(row.field("url")?.as_str()?) == row.field("cleartext")?.as_bool()?
+    }
+}
+
+test "prefixed-endpoint: preserve the relay prefix for both transports" {
+    let source = provide { std.sys.Host } { fixture("prefixed-endpoint")? }
+    let root = std.json.Cursor.new(source)
+    let endpoint = root.field("endpoint")?.as_str()?
+    let http = root.field("httpPath")?.as_str()?
+    assert "$endpoint$http" == root.field("expectedHttpUrl")?.as_str()?
+    assert socket_url(endpoint, root.field("ticket")?.as_str()?, root.field("lastSeenSeq")?.as_u64()?)? == root.field("expectedWebSocketUrl")?.as_str()?
+}
+
+test "pairing isolates credentials and refuses a malformed pin or a downgrade" {
+    let digest = "0ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef012345678"
+    let pairing = parse_pairing("https://ignored@host/app?token=wrong#token=right&fp=sha256%3A$digest")?
+    assert pairing.pin == .Some(std.text.ascii_lower_str(digest))
+    assert pairing.endpoint == "https://host"
+    assert pairing.token == "right"
+    assert (try parse_pairing("https://host/?token=query")).is_err()
+    assert (try parse_pairing("http://host#token=link&fp=sha256:$digest")).is_err()
+    assert (try parse_pairing("https://host#token=link&fp=invalid")).is_err()
+    assert (try parse_pairing("https://host#token=&token=later")).is_err()
+    assert (try parse_pairing("https://host/?host=file:///etc#token=first")).is_err()
+    assert (try parse_pairing("https://host/#token=%ff")).is_err()
+    assert socket_url("https://host", "t#&?", 17)? == "wss://host/ws?ticket=t%23%26%3F&lastSeenSeq=17"
+}
+
+test "the generated binding matches every IR route, procedure, message and scope" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("../protocol/remote/v3/generated/ir.json")? }
+    let ir = std.json.Cursor.new(source)
+    assert ir.field("protocolVersion")?.as_u64()? == VERSION
+    assert ir.field("bindingFormatVersion")?.as_u64()? == BINDING_FORMAT
+    assert ir.field("sourceHash")?.as_str()? == SOURCE_HASH
+    assert ir.field("manifestHash")?.as_str()? == MANIFEST_HASH
+    let routes = ir.field("routes")?
+    let n = 0u64
+    while routes.next_elem()? is .Some(row) {
+        let .Some(r) = route(row.field("id")?.as_str()?) else { assert false; return }
+        assert r.path == row.field("path")?.as_str()?
+        assert r.method == row.field("method")?.as_str()?
+        assert r.auth == row.field("auth")?.as_str()?
+        assert r.scopes == known_scopes(row.field("scopes")?.decode<Vec<str>>()?)
+        assert r.dynamic == row.opt_str("scopeResolution")?.is_some()
+        assert r.status == row.field("response")?.field("status")?.as_u64()?
+        assert r.body == row.field("request")?.field("bodyKind")?.as_str()?
+        assert r.wire == row.field("response")?.field("wireKind")?.as_str()?
+        n += 1
+    }
+    assert n == 136
+    let procedures = ir.field("procedures")?
+    n = 0
+    let omitted = 0u64
+    while procedures.next_elem()? is .Some(row) {
+        let .Some(p) = procedure(row.field("name")?.as_str()?) else { assert false; return }
+        assert p.scope == scope_bit(row.field("scope")?.as_str()?)
+        assert p.scope != 0
+        assert p.owner == row.field("owner")?.as_str()?
+        assert p.omitted == (row.field("result")?.field("kind")?.as_str()? == "omitted")
+        assert p.retryable == row.bool_or("retryableRead", false)?
+        assert p.long == (row.str_or("timeout", "")? == "long")
+        if p.omitted { omitted += 1 }
+        n += 1
+    }
+    assert n == 212 && omitted == 69
+    let ws = ir.field("webSocket")?
+    let client = ws.field("clientMessages")?.decode<Vec<str>>()?
+    let server = ws.field("serverMessages")?.decode<Vec<str>>()?
+    assert client.len() == 13 && server.len() == 14
+    for name in client { assert client_message(name) }
+    for name in server { assert server_message(name) }
+    assert !client_message("not-known") && !server_message("not-known")
+    assert route("not-known").is_none() && procedure("not-known").is_none()
+}
+
+test "the wire guard rejects hosts from before daily usage windows before consuming any usage fields" {
+    let source=provide {std.sys.Host} {fixture("environment")?}
+    let current=environment(source)?
+    assert !current.id.is_empty()
+    let past=source.replace("\"protocolVersion\": $VERSION","\"protocolVersion\": 10")
+    assert past!=source
+    let invalid:Option<Environment> = try environment(past)
+    assert invalid.is_none()
+    let raw=provide {std.sys.Host} {std.sys.Fs.read_text("contracts/v3.schema")?}
+    let graph=Schema.load(raw)?
+    let checked=graph.project("route.environment.response",source)?
+    assert environment(checked)?.id==current.id
+    let rejected:Option<str> = try graph.project("route.environment.response",past)
+    assert rejected.is_none()
+}
+
+test "usage reads and refreshes share the owning host but have distinct scopes and delivery semantics" {
+    for (name,scope,retry) in [
+        ("getProviderUsage","session:read",true),("refreshProviderUsage","session:operate",false)
+    ] {
+        let .Some(spec)=procedure(name) else {assert false;return}
+        assert spec.owner=="desktop" && spec.scope==scope_bit(scope)
+        assert spec.retryable==retry && !spec.omitted && !spec.long
+    }
+}

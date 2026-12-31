@@ -1,0 +1,79 @@
+namespace protocol
+
+priv fn pin_roundtrip(pins:HomePins,available:Vec<str>) {
+    let source=std.json.encode(pins)
+    let restored=HomePins.load(source,available)
+    assert pins.order==restored.order && pins.hidden==restored.hidden
+}
+
+test "client-home-shortcuts: every native shared id, defaults and v1 migrations keep unknown pins" {
+    let source=provide { std.sys.Host } { fixture("client-home-shortcuts")? }
+    let root=std.json.Cursor.new(source)
+    let catalog=home_catalog()
+    let core=core_actions()
+    assert root.field("core")?.decode<Vec<str>>()?==core
+    let compatible=catalog.clone()
+    compatible.retain { id=>id!="settings:shortcuts" }
+    let settings=root.field("remoteSettings")?.decode<Vec<str>>()?
+    assert compatible==root.field("expectedIDs")?.decode<Vec<str>>()?
+    for i in 0..settings.len() { assert compatible[i+core.len()]=="settings:${settings[i]}" }
+    let unique=Set.new<str>()
+    for id in catalog {
+        assert unique.insert(id.clone()) && std.json.decode<str>(std.json.encode(id))?==id
+    }
+    assert catalog.len()==compatible.len()+1 && !catalog.contains("settings:future-panel")
+    let defaults=HomePins.load("",catalog)
+    assert defaults.project(catalog,.Visible)==root.field("defaultVisible")?.decode<Vec<str>>()?
+    for bad in ["not-json","{\"hidden\":null,\"order\":[]}","{\"hidden\":[],\"order\":[1]}"] {
+        let restored=HomePins.load(bad,catalog)
+        assert restored.order==defaults.order && restored.hidden==defaults.hidden
+    }
+    let empty=HomePins.load("{\"hidden\":[],\"order\":[]}",catalog)
+    assert empty.project(catalog,.Visible)==core
+    let old=HomePins.load(field_json(root,"previousV1")?,catalog)
+    let visible: Vec<str> = ["schedules","githubActions"]
+    assert old.project(catalog,.Visible)==visible
+    let order=old.project(catalog,.All)
+    assert order[0]=="schedules" && order[1]=="pullRequests" && order[2]=="githubActions"
+    for id in catalog { if id.starts_with("settings:") {assert old.hidden.contains(id)} }
+    pin_roundtrip(old,catalog)
+    let legacy=std.json.decode<HomePins>(std.json.encode(old))?
+    assert legacy.project(core,.Visible)==visible
+    old.toggle("settings:archived",true)
+    assert old.project(catalog,.More).contains("settings:archived") && old.hidden.contains("future")
+    pin_roundtrip(old,catalog)
+    let future=HomePins.load(field_json(root,"futureV1")?,catalog)
+    let current: Vec<str> = ["schedules","settings:audio","githubActions"]
+    assert future.project(catalog,.Visible)==current
+    let bulk=future.clone()
+    bulk.toggle_all(catalog,false)
+    assert bulk.order==future.order && bulk.project(catalog,.Visible).is_empty()
+    let actions=bulk.project(catalog,.All)
+    actions.retain { id=>core.contains(id) }
+    assert bulk.project(catalog,.More)==actions
+    for id in future.hidden {assert bulk.hidden.contains(id)}
+    pin_roundtrip(bulk,catalog)
+    bulk.toggle_all(catalog,true)
+    let unknown: Vec<str> = ["future-action","settings:future-panel"]
+    assert bulk.hidden==unknown && bulk.order==future.order && bulk.project(catalog,.Visible)==future.project(catalog,.All)
+    pin_roundtrip(bulk,catalog)
+    future.toggle("schedules",false)
+    future.reorder(catalog,1,0)
+    future.toggle("settings:changelog",true)
+    assert future.order[0]=="settings:future-panel" && future.order[1]=="settings:audio" && future.order[2]=="schedules"
+    assert future.hidden.contains("settings:future-panel") && future.hidden.contains("future-action")
+    let expected: Vec<str> = ["settings:audio","githubActions","settings:changelog"]
+    assert future.project(catalog,.Visible)==expected
+    let n=0u64
+    for id in future.order { if id=="settings:future-panel" {n+=1} }
+    assert n==1
+    pin_roundtrip(future,catalog)
+    for id in core {defaults.toggle(id,false)}
+    defaults.toggle("settings:changelog",true)
+    defaults.reorder(catalog,catalog.len()-1,0)
+    let more: Vec<str> = ["settings:changelog","pullRequests","githubActions","schedules"]
+    assert defaults.project(catalog,.More)==more && defaults.project(catalog,.Visible).len()==1
+    defaults.toggle("settings:shortcuts",true)
+    assert !defaults.hidden.contains("settings:shortcuts")
+    pin_roundtrip(defaults,catalog)
+}

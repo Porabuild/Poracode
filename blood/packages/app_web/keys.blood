@@ -1,0 +1,92 @@
+namespace app_web
+
+priv const BROWSER_KEYBINDINGS_PATH: str = "browser-storage://keybindings.json"
+
+@export("poracode_shortcuts")
+pub fn shortcuts(handle: u64, bytes: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > 4194304 { return 0 }
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    let parsed: Option<protocol.ShortcutDocument> = try protocol.shortcut_document(text, false)
+    let .Some(file) = parsed else { return 0 }
+    let changed = file.changed
+    let platform = s.model.keys.platform.clone()
+    let protocol.ShortcutDocument { entries, .. } = move file
+    s.model.keys = ui_app.ShortcutMap.compile(platform, move entries)
+    s.model.key_store = state.key_catalog_store_loaded(BROWSER_KEYBINDINGS_PATH, s.model.keys.file)
+    invalidate_frame(mut s)
+    if changed { 2u32 } else { 1u32 }
+}
+
+@export("poracode_shortcut_file")
+pub fn shortcut_file(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let file = protocol.shortcut_file(s.model.keys.file)
+    if out.len() >= file.len() {
+        for i in 0..file.len() { out[i] = file.byte(i) }
+    }
+    file.len().to_u32()
+}
+
+@export("poracode_keybindings_save")
+pub fn keybindings_save(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let .Some(req) = s.model.peek_keybindings_save() else { return 0u32 }
+    let payload = "{\"revision\":${req.revision},\"json\":${std.json.encode(req.json)}}"
+    if payload.len() > 4194304 {
+        let _ = s.model.take_keybindings_save()
+        let _ = s.model.keybindings_save_result(req.revision, ui_app.KeybindingsSaveReply {})
+        invalidate_frame(mut s)
+        return 0u32
+    }
+    if out.len() >= payload.len() {
+        for i in 0..payload.len() { out[i] = payload.byte(i) }
+        let _ = s.model.take_keybindings_save()
+    }
+    payload.len().to_u32()
+}
+
+@export("poracode_keybindings_save_result")
+pub fn keybindings_save_result(handle: u64, revision: u64, ok: bool, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let applied = if ok && bytes.len() <= 4194304 {
+        let text = std.text.from_utf8_slice(bytes) ?? ""
+        let parsed: Option<Vec<protocol.Shortcut>> = try protocol.shortcuts(text)
+        if parsed is .Some(bindings) {
+            s.model.keybindings_save_result(revision, ui_app.KeybindingsSaveReply { ok: true, path: BROWSER_KEYBINDINGS_PATH, bindings })
+        } else {
+            s.model.keybindings_save_result(revision, ui_app.KeybindingsSaveReply {})
+        }
+    } else {
+        s.model.keybindings_save_result(revision, ui_app.KeybindingsSaveReply {})
+    }
+    if applied { invalidate_frame(mut s) }
+    applied
+}
+
+@export("poracode_shortcut")
+pub fn shortcut(handle: u64, flags: u32, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.is_empty() || bytes.len() > 256 { return false }
+    let key = std.text.from_utf8_slice(bytes) ?? ""
+    let modifiers = protocol.Modifiers {
+        ctrl: (flags & 8u32) != 0, meta: (flags & 1u32) != 0, alt: (flags & 4u32) != 0, shift: (flags & 2u32) != 0
+    }
+    if s.model.keys.capturing && (flags & 16u32) == 0 {
+        if s.model.shortcut_capture_browser(key, modifiers) {
+            invalidate_frame(mut s)
+            return true
+        }
+    }
+    let chord = protocol.key_event(key, modifiers, s.model.keys.platform)
+    let .Some(action) = s.model.key_action(chord, s.surface.win.focused(), (flags & 16u32) != 0) else { return false }
+    let cmds = ui.Cmds.new<ui_app.Msg>()
+    ui.App.on(mut s.model, action, mut cmds)
+    invalidate_frame(mut s)
+    true
+}

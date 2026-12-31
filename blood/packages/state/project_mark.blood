@@ -1,0 +1,60 @@
+namespace state
+
+pub enum ProjectImageSource {
+    HostDataUrl { url: str }
+    LocalFile { path: str, absolute_path: str }
+}
+
+pub enum ResolvedProjectIcon {
+    None
+    Glyph { name: str, color: str }
+    Image { source: ProjectImageSource }
+}
+
+/// Caller-supplied project record. `icon` mirrors the optional stored value,
+/// `location_path` is the host-resolved filesystem root, `auto_path` is the
+/// host-probed project-relative icon. Remote file paths stay unresolved.
+pub struct ProjectIconSource {
+    pub id: str = ""
+    pub icon: Option<str> = .None
+    pub icon_data_url: str = ""
+    pub remote_server_id: str = ""
+    pub location_remote_server_id: str = ""
+    pub remote_id: str = ""
+    pub location_path: str = ""
+    pub auto_path: Option<str> = .None
+    pub image_failed: bool = false
+    pub remote_session: bool = false
+}
+
+pub fn project_supports_file_icons(remote_server_id: str, location_remote_server_id: str) -> bool {
+    remote_server_id.is_empty() && location_remote_server_id.is_empty()
+}
+
+pub fn project_icon_is_home(id: str, remote_id: str) -> bool {
+    sidebar_rows_is_home_id(id) || sidebar_rows_is_home_id(remote_id)
+}
+
+/// Keep asset resolution at snapshot time, with no filesystem access,
+/// provider metadata or allocation in the steady-state draw path.
+pub fn project_icon_resolve(source:ProjectIconSource) -> ResolvedProjectIcon {
+    let spec=protocol.project_icon_parse(source.icon)
+    if source.icon is .Some && spec is .None {return .None}
+    match spec {
+        .Some(.OptOut)=>return .None
+        .Some(.Lucide {name,color})=>return .Glyph {name:"lucide:$name",color:color.clone()}
+        _=>()
+    }
+    if source.image_failed {return .None}
+    if protocol.project_icon_data_url_valid(source.icon_data_url) {
+        return .Image {source:.HostDataUrl {url:source.icon_data_url.clone()}}
+    }
+    if source.remote_session || source.location_path.is_empty() ||
+        !project_supports_file_icons(source.remote_server_id,source.location_remote_server_id) {return .None}
+    let path=if spec is .Some(.File(relative_file)) {relative_file.clone()}
+        else if !project_icon_is_home(source.id,source.remote_id) && source.auto_path is .Some(relative) {relative.clone()}
+        else {return .None}
+    if !protocol.project_icon_relative_path_valid(path) {return .None}
+    let absolute_path="${source.location_path}/$path"
+    .Image {source:.LocalFile {path:move path,absolute_path:move absolute_path}}
+}

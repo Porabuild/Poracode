@@ -1,0 +1,238 @@
+namespace state
+
+priv fn pi_t_recovery_case(keep_transcript: bool, keep_prompt_index: bool) -> RowWindowPromptIndex {
+    let cache = PromptIndexCache {}
+    let owner = pi_t_owner()
+    let thread = if keep_transcript { "index-recovery-keepTranscript" } else { "index-recovery-keepPromptIndex" }
+    let saved = pi_t_index(5)
+    let refreshed = pi_t_index(6)
+    assert pi_t_load_sync(mut cache, thread, owner, .Some(saved.clone())) is .Some(_)
+    prompt_index_cache_clear_runtime_events(mut cache, thread, PromptIndexRuntimeClearOptions { keep_transcript, keep_prompt_index })
+    let cached = prompt_index_cache_cached(mut cache, thread, owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(cached, saved)
+    assert prompt_index_cache_needs_refresh(cache, thread, owner)
+    let first = prompt_index_cache_begin(mut cache, thread, owner)
+    assert first.state == .Start && first.retained
+    let second = prompt_index_cache_begin(mut cache, thread, owner)
+    assert second.state == .Pending && second.token == first.token && second.entry_id == first.entry_id
+    let still = prompt_index_cache_cached(mut cache, thread, owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(still, saved)
+    let resolved = prompt_index_cache_complete(mut cache, first.token, first.entry_id, true, .Some(refreshed.clone()))
+    assert resolved is .Some(_)
+    let updated = prompt_index_cache_cached(mut cache, thread, owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(updated, refreshed)
+    assert !prompt_index_cache_needs_refresh(cache, thread, owner)
+    prompt_index_cache_cached(mut cache, thread, owner) ?? RowWindowPromptIndex {}
+}
+
+test "retains the full outline during keepTranscript recovery and deduplicates its refresh" {
+    assert pi_t_index_equal(pi_t_recovery_case(true, false), pi_t_index(6))
+}
+
+test "retains the full outline during keepPromptIndex recovery and deduplicates its refresh" {
+    assert pi_t_index_equal(pi_t_recovery_case(false, true), pi_t_index(6))
+}
+
+test "keeps the outline on a failed refresh but drops it for another connection" {
+    let cache = PromptIndexCache {}
+    let owner = pi_t_owner()
+    let thread = "index-failed-refresh"
+    let saved = pi_t_index(5)
+    assert pi_t_load_sync(mut cache, thread, owner, .Some(saved.clone())) is .Some(_)
+    prompt_index_cache_clear_runtime_events(mut cache, thread, PromptIndexRuntimeClearOptions { keep_transcript: true })
+    let load = prompt_index_cache_begin(mut cache, thread, owner)
+    assert load.state == .Start
+    let failed = prompt_index_cache_complete(mut cache, load.token, load.entry_id, true, .None)
+    assert failed.is_none()
+    let cached = prompt_index_cache_cached(mut cache, thread, owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(cached, saved)
+    assert prompt_index_cache_needs_refresh(cache, thread, owner)
+    assert prompt_index_cache_cached(mut cache, thread, pi_t_other_owner()).is_none()
+    prompt_index_cache_clear_runtime_events(mut cache, thread, PromptIndexRuntimeClearOptions {})
+    assert prompt_index_cache_cached(mut cache, thread, owner).is_none()
+}
+
+priv fn pi_t_reload_after(operation: str) -> RowWindowPromptIndex {
+    let cache = PromptIndexCache {}
+    let owner = pi_t_owner()
+    let thread = "index-$operation"
+    let first = pi_t_index(2)
+    assert pi_t_load_sync(mut cache, thread, owner, .Some(first.clone())) is .Some(_)
+    let index = prompt_index_incremental_new(thread, owner)
+    let items = [pi_t_item("prompt-0", r#"{"content":[{"kind":"text","text":"Question 0"}]}"#),
+        pi_t_item("prompt-1", r#"{"content":[{"kind":"text","text":"Question 1"}]}"#)]
+    assert prompt_index_incremental_install(mut index, owner, 1, items)
+    let started = protocol.RuntimeEvent {
+        kind: "item.started", thread: thread.clone(),
+        item: "prompt-2", category: "user_message",
+        payload: r#"{"content":[{"kind":"text","text":"Question 2"}]}"#
+    }
+    assert prompt_index_incremental_apply_event(mut index, owner, started)
+    assert prompt_index_incremental_prompt_count(index) == 3
+    // Prompts submitted since the index read are covered by the loaded transcript.
+    let cached = prompt_index_cache_cached(mut cache, thread, owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(cached, first)
+    if operation == "eviction" {
+        prompt_index_cache_evict_runtime_items(mut cache, thread)
+        prompt_index_incremental_evict(mut index, owner)
+    } else if operation == "reset" {
+        prompt_index_cache_clear_runtime_events(mut cache, thread, PromptIndexRuntimeClearOptions {})
+        prompt_index_incremental_reset(mut index, thread, owner, 2)
+    } else if operation == "trim" {
+        prompt_index_cache_trim_runtime_items(mut cache, thread, true)
+        let _ = prompt_index_incremental_remove_item(mut index, owner, "prompt-0")
+        let _ = prompt_index_incremental_remove_item(mut index, owner, "prompt-1")
+    } else {
+        let truncated = protocol.RuntimeEvent {
+            kind: "runtime.truncated", thread: thread.clone(),
+            item: "prompt-0", payload: "[]"
+        }
+        assert prompt_index_incremental_apply_event(mut index, owner, truncated)
+        let remaining=prompt_index_incremental_index(index)
+        assert remaining.prompts.len()==1 && remaining.prompts[0].item_id=="prompt-0"
+        prompt_index_cache_apply_truncation(mut cache, thread)
+    }
+    assert prompt_index_cache_cached(mut cache, thread, owner).is_none()
+    let hydrated = [pi_t_item("prompt-4", r#"{"content":[{"kind":"text","text":"Question 4"}]}"#)]
+    assert prompt_index_incremental_install(mut index, owner, 3, hydrated)
+    let reloaded = pi_t_index(5)
+    let result = pi_t_load_sync(mut cache, thread, owner, .Some(reloaded.clone()))
+    assert result is .Some(found) && pi_t_index_equal(found, reloaded)
+    prompt_index_cache_cached(mut cache, thread, owner) ?? RowWindowPromptIndex {}
+}
+
+test "reloads prompts omitted by a bounded tail after eviction" {
+    assert pi_t_index_equal(pi_t_reload_after("eviction"), pi_t_index(5))
+}
+test "reloads prompts omitted by a bounded tail after reset" {
+    assert pi_t_index_equal(pi_t_reload_after("reset"), pi_t_index(5))
+}
+test "reloads prompts omitted by a bounded tail after trim" {
+    assert pi_t_index_equal(pi_t_reload_after("trim"), pi_t_index(5))
+}
+test "reloads prompts omitted by a bounded tail after rollback" {
+    assert pi_t_index_equal(pi_t_reload_after("rollback"), pi_t_index(5))
+}
+
+test "keeps recently reopened threads when the entry limit is reached" {
+    let cache = PromptIndexCache {}
+    let owner = pi_t_owner()
+    let one = pi_t_index(1)
+    for i in 0..32 {
+        let loaded = pi_t_load_sync(mut cache, "lru-$i", owner, .Some(one.clone()))
+        assert loaded is .Some(found) && pi_t_index_equal(found, one)
+    }
+    assert prompt_index_cache_len(cache) == 32
+    let cached = prompt_index_cache_cached(mut cache, "lru-0", owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(cached, one)
+    assert pi_t_load_sync(mut cache, "lru-new", owner, .Some(one.clone())) is .Some(_)
+    let kept = prompt_index_cache_cached(mut cache, "lru-0", owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(kept, one)
+    assert prompt_index_cache_cached(mut cache, "lru-1", owner).is_none()
+    assert prompt_index_cache_len(cache) == 32
+}
+
+priv fn pi_t_first_read_soft(keep_prompt_index: bool) -> RowWindowPromptIndex {
+    let cache = PromptIndexCache {}
+    let owner = pi_t_owner()
+    let thread = if keep_prompt_index { "first-read-soft-keepPromptIndex" } else { "first-read-soft-keepTranscript" }
+    let first = prompt_index_cache_begin(mut cache, thread, owner)
+    assert first.state == .Start && !first.retained
+    prompt_index_cache_clear_runtime_events(mut cache, thread, PromptIndexRuntimeClearOptions { keep_transcript: !keep_prompt_index, keep_prompt_index })
+    let joined = prompt_index_cache_begin(mut cache, thread, owner)
+    assert joined.state == .Pending && joined.token == first.token && joined.entry_id == first.entry_id
+    let index = pi_t_index(3)
+    let resolved = prompt_index_cache_complete(mut cache, first.token, first.entry_id, true, .Some(index.clone()))
+    assert resolved is .Some(found) && pi_t_index_equal(found, index)
+    let cached = prompt_index_cache_cached(mut cache, thread, owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(cached, index)
+    assert !prompt_index_cache_needs_refresh(cache, thread, owner)
+    let read = prompt_index_cache_read(mut cache, thread, owner)
+    assert read.found && !read.refreshing && !read.stale
+    prompt_index_cache_cached(mut cache, thread, owner) ?? RowWindowPromptIndex {}
+}
+
+test "survives a same-connection keepPromptIndex soft invalidation" {
+    assert pi_t_index_equal(pi_t_first_read_soft(true), pi_t_index(3))
+}
+
+test "survives a same-connection keepTranscript soft invalidation" {
+    assert pi_t_index_equal(pi_t_first_read_soft(false), pi_t_index(3))
+}
+
+priv fn pi_t_first_read_retired(operation: str) -> bool {
+    let cache = PromptIndexCache {}
+    let owner = pi_t_owner()
+    let thread = "first-read-hard-$operation"
+    let first = prompt_index_cache_begin(mut cache, thread, owner)
+    assert first.state == .Start
+    if operation == "forget" {
+        prompt_index_cache_forget(mut cache, thread)
+    } else if operation == "reset" {
+        prompt_index_cache_clear_runtime_events(mut cache, thread, PromptIndexRuntimeClearOptions {})
+    } else {
+        prompt_index_cache_evict_runtime_items(mut cache, thread)
+    }
+    let index = pi_t_index(3)
+    let result = prompt_index_cache_complete(mut cache, first.token, first.entry_id, true, .Some(index))
+    assert result.is_none()
+    assert prompt_index_cache_cached(mut cache, thread, owner).is_none()
+    let next = prompt_index_cache_begin(mut cache, thread, owner)
+    next.state == .Start && next.token != first.token && next.entry_id != first.entry_id
+}
+
+test "is still discarded by an explicit forget" {
+    assert pi_t_first_read_retired("forget")
+}
+test "is still discarded by a hard reset" {
+    assert pi_t_first_read_retired("reset")
+}
+test "is still discarded by an eviction" {
+    assert pi_t_first_read_retired("eviction")
+}
+
+test "is discarded when the connection owner changes while it is pending" {
+    let cache = PromptIndexCache {}
+    let owner = pi_t_owner()
+    let next_owner = pi_t_other_owner()
+    let thread = "first-read-owner"
+    let first = prompt_index_cache_begin(mut cache, thread, owner)
+    assert first.state == .Start
+    prompt_index_cache_clear_runtime_events(mut cache, thread, PromptIndexRuntimeClearOptions { keep_prompt_index: true })
+    let index = pi_t_index(3)
+    let result = prompt_index_cache_complete(mut cache, first.token, first.entry_id, false, .Some(index))
+    assert result.is_none()
+    assert prompt_index_cache_cached(mut cache, thread, owner).is_none()
+    assert prompt_index_cache_cached(mut cache, thread, next_owner).is_none()
+}
+
+test "shows the completed outline without a retry after the baseline soft-invalidates" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let thread = "mounted-first-read"
+    let hook = prompt_index_hook_new()
+    let prefetch = prompt_index_reader_start_local(mut engine.reader, mut engine.cache, thread, owner, false) ?? 0
+    assert prefetch != 0 && prompt_index_reader_needs_local(engine.reader, prefetch)
+    let view = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert view.kind == .Loading
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let hook_call = prompt_index_hook_read_call(hook)
+    assert hook_call != 0 && hook_call != prefetch
+    assert !prompt_index_reader_needs_local(engine.reader, hook_call)
+    let loading = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert loading.kind == .Loading
+    prompt_index_cache_clear_runtime_events(mut engine.cache, thread, PromptIndexRuntimeClearOptions { keep_prompt_index: true })
+    let index = pi_t_index(600)
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, prefetch,
+        owner, .Loaded(pi_t_response(index)))
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let ready = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(ready, index)
+    assert prompt_index_hook_next_deadline(hook).is_none()
+    assert !prompt_index_hook_update(mut hook, mut engine, mut c, source, 10_000)
+    let still = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(still, index)
+    assert prompt_index_reader_next_local(engine.reader).is_none()
+}

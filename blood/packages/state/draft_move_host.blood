@@ -1,0 +1,383 @@
+namespace state
+
+/// One queued host project draft selection write.
+pub struct DraftMoveHostWrite {
+    pub project_id: str = ""
+    pub config_json: str = ""
+}
+
+/// One in-flight `set-draft-config` request fenced by the captured session
+/// authority, project read sequence, host generation and local draft state.
+pub struct DraftMoveHostPending {
+    pub token: u64 = 0
+    pub project_id: str = ""
+    pub config_json: str = ""
+    pub body: str = ""
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub seq: u64 = 0
+    pub generation: u64 = 0
+    pub target_draft_id: str = ""
+    pub target_revision: u64 = 0
+}
+
+/// Host-bound writer for project draft selection changes. Host owns project
+/// drafts: writes use the existing `project-command` route with one in-flight
+/// request, coalesce newer edits by project, fail closed without permissions
+/// or catalog mutation support, and only publish a receipt's project row when
+/// the session authority, project read sequence and local selection still
+/// match while the target draft is still present.
+pub struct DraftMoveHost {
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub generation: u64 = 0
+    pub queue: Vec<DraftMoveHostWrite> = []
+    pub pending: Option<DraftMoveHostPending> = .None
+    pub retry: Option<DraftMoveHostWrite> = .None
+    pub failed_host: bool = false
+    pub error: str = ""
+    pub stale_rejected: u64 = 0
+    pub applied: u64 = 0
+    pub released: u64 = 0
+    pub last_applied_project: str = ""
+    pub last_config_json: str = ""
+}
+
+pub fn DraftMoveHost.enqueue(mut h: DraftMoveHost, project_id: str, config_json: str) -> bool {
+    if project_id.is_empty() || !protocol.draft_move_project_config_accepts(config_json) {
+        h.error = "invalid-config"
+        return false
+    }
+    if h.pending is .Some(pending) && pending.project_id == project_id &&
+        protocol.draft_move_project_config_equal(pending.config_json, config_json) {
+        return false
+    }
+    if dmh_find_queue(h, project_id) is .Some(index) &&
+        protocol.draft_move_project_config_equal(h.queue[index].config_json, config_json) {
+        return false
+    }
+    dmh_enqueue_write(mut h, DraftMoveHostWrite {
+        project_id: project_id.clone(), config_json: config_json.clone()
+    })
+}
+
+/// Retry the last failed write with the same project and config only while
+/// the local selection still matches it; a newer/moved draft is never
+/// overwritten by an older failed write.
+pub fn DraftMoveHost.retry(mut h: DraftMoveHost, mut c: Connection,
+    store: DraftDeliveryDraftStore) -> bool {
+    if h.pending is .Some(_) { return false }
+    let retry_opt = std.mem.replace(mut h.retry, .None)
+    let .Some(write) = retry_opt else { return false }
+    let current = store.current("project", write.project_id)
+    let .Some(record) = current else {
+        h.error = "missing-draft"
+        return false
+    }
+    if !record.has_selection || !protocol.draft_move_project_config_equal(record.selection_json, write.config_json) {
+        h.error = "stale-selection"
+        return false
+    }
+    if !dmh_enqueue_write(mut h, write) { return false }
+    dmh_sync_owner(mut h, mut c)
+    dmh_dispatch(mut h, mut c, store)
+}
+
+/// Release any in-flight token and forget host-owned pending, queued and
+/// retry state, for unmount or owner disposal. Local draft records stay.
+pub fn DraftMoveHost.reset(mut h: DraftMoveHost, mut c: Connection) {
+    let pending_opt = std.mem.replace(mut h.pending, .None)
+    if pending_opt is .Some(pending) {
+        if c.issued_to(pending.token, pending.owner) {
+            c.release_read(pending.token)
+            h.released += 1
+        }
+    }
+    h.queue.clear()
+    h.retry = .None
+    h.failed_host = false
+    h.error = ""
+    h.owner = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    h.generation += 1
+}
+
+/// Advance the host writer: bind or invalidate the session authority, consume
+/// the fenced receipt when ready (or release a stale read), and dispatch at
+/// most one queued write. A receipt never touches draft content or launch
+/// state, so newer drafts and active launches survive stale replies.
+pub fn DraftMoveHost.sync(mut h: DraftMoveHost, mut c: Connection,
+    store: DraftDeliveryDraftStore) -> bool {
+    let action = dmh_sync_owner(mut h, mut c)
+    if !dmh_bound(h) { return action }
+    if h.pending is .Some(_) {
+        let pending_opt = std.mem.replace(mut h.pending, .None)
+        let .Some(pending) = pending_opt else { return action }
+        if pending.generation != h.generation ||
+            !CatalogAuthority.matches(pending.owner, c) {
+            if c.issued_to(pending.token, pending.owner) {
+                c.release_read(pending.token)
+                h.released += 1
+            }
+            h.stale_rejected += 1
+            h.error = "stale-authority"
+            action = true
+        } else if c.project_seq > pending.seq {
+            if c.issued_to(pending.token, pending.owner) {
+                c.release_read(pending.token)
+                h.released += 1
+            }
+            h.stale_rejected += 1
+            h.error = "stale-read"
+            action = true
+        } else {
+            let reply_opt = c.receipt(pending.token)
+            if reply_opt is .Some(reply) {
+                dmh_apply_reply(mut h, mut c, store, pending, reply)
+                action = true
+            } else if (c.jobs.any {job=>job.token==pending.token}) {
+                h.pending = .Some(move pending)
+            } else {
+                dmh_fail_pending(mut h, pending, "receipt_missing")
+                action = true
+            }
+        }
+    }
+    if h.pending is .None && !h.queue.is_empty() {
+        if dmh_dispatch(mut h, mut c, store) { action = true }
+    }
+    action
+}
+
+priv fn dmh_bound(h: DraftMoveHost) -> bool {
+    !h.owner.host.is_empty() && !h.owner.client.is_empty() && !h.owner.endpoint.is_empty()
+}
+
+priv fn dmh_find_queue(h: DraftMoveHost, project_id: str) -> Option<u64> {
+    for i in 0..h.queue.len() {
+        if h.queue[i].project_id == project_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn dmh_enqueue_write(mut h: DraftMoveHost, write: DraftMoveHostWrite) -> bool {
+    if write.project_id.is_empty() || !protocol.draft_move_project_config_accepts(write.config_json) {
+        h.error = "invalid-config"
+        return false
+    }
+    let index = dmh_find_queue(h, write.project_id)
+    if index is .Some(slot) {
+        h.queue[slot].config_json = write.config_json.clone()
+        return true
+    }
+    if h.queue.len() >= 32 {
+        h.failed_host = true
+        h.error = "queue_full"
+        return false
+    }
+    h.queue.push(write.clone())
+    true
+}
+
+priv fn dmh_project_index(c: Connection, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    for i in 0..c.workspace.projects.len() {
+        if c.workspace.projects[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn dmh_sync_owner(mut h: DraftMoveHost, mut c: Connection) -> bool {
+    let current = CatalogAuthority.capture(c)
+    if !dmh_bound(h) {
+        h.owner = CatalogAuthority {
+            client: current.client.clone(), endpoint: current.endpoint.clone(),
+            host: current.host.clone(), epoch: current.epoch
+        }
+        h.generation += 1
+        return true
+    }
+    if CatalogAuthority.matches(h.owner, c) { return false }
+    let same_origin = h.owner.host == current.host && h.owner.client == current.client &&
+        h.owner.endpoint == current.endpoint
+    let pending_opt = std.mem.replace(mut h.pending, .None)
+    if pending_opt is .Some(pending) {
+        if c.issued_to(pending.token, pending.owner) {
+            c.release_read(pending.token)
+            h.released += 1
+        }
+        if same_origin && dmh_find_queue(h, pending.project_id) is .None {
+            let carried = DraftMoveHostWrite {
+                project_id: pending.project_id.clone(), config_json: pending.config_json.clone()
+            }
+            let previous = std.mem.replace(mut h.queue, [])
+            let rebuilt: Vec<DraftMoveHostWrite> = [carried]
+            for item in previous { rebuilt.push(item.clone()) }
+            h.queue = move rebuilt
+        }
+    }
+    if !same_origin {
+        h.queue.clear()
+        h.retry = .None
+        h.failed_host = true
+        h.error = "owner_changed"
+    }
+    h.owner = CatalogAuthority {
+        client: current.client.clone(), endpoint: current.endpoint.clone(),
+        host: current.host.clone(), epoch: current.epoch
+    }
+    h.generation += 1
+    true
+}
+
+priv fn dmh_dispatch(mut h: DraftMoveHost, mut c: Connection,
+    store: DraftDeliveryDraftStore) -> bool {
+    if h.pending is .Some(_) || h.queue.is_empty() { return false }
+    if !dmh_bound(h) || !CatalogAuthority.matches(h.owner, c) { return false }
+    if c.phase != .Live || !c.permits("project-command") || c.contract.is_none() { return false }
+    if !(c.descriptor is .Some(env) && env.catalog_mutations) { return false }
+    let first = h.queue[0].clone()
+    let index = dmh_project_index(c, first.project_id)
+    let .Some(slot) = index else {
+        let _ = h.queue.try_remove(0)
+        h.failed_host = true
+        h.error = "project_missing"
+        return true
+    }
+    let host_draft = c.workspace.projects[slot].last_draft.clone()
+    if !host_draft.is_empty() && protocol.draft_move_project_config_equal(host_draft, first.config_json) {
+        let _ = h.queue.try_remove(0)
+        return true
+    }
+    let body_opt = protocol.draft_move_set_draft_config_body(first.project_id, first.config_json)
+    let .Some(body) = body_opt else {
+        let _ = h.queue.try_remove(0)
+        h.failed_host = true
+        h.error = "invalid-config"
+        return true
+    }
+    let command = Command { body: body.clone(), id: c.identity("draft-move") }
+    let token_opt: Option<u64> = try c.request_json("project-command", command)
+    let .Some(token) = token_opt else {
+        let _ = h.queue.try_remove(0)
+        h.failed_host = true
+        h.error = "request_refused"
+        h.retry = .Some(first.clone())
+        return true
+    }
+    let _ = h.queue.try_remove(0)
+    let pending = DraftMoveHostPending {
+        token: token,
+        project_id: first.project_id.clone(),
+        config_json: first.config_json.clone(),
+        body: body,
+        owner: CatalogAuthority {
+            client: h.owner.client.clone(), endpoint: h.owner.endpoint.clone(),
+            host: h.owner.host.clone(), epoch: h.owner.epoch
+        },
+        seq: c.project_seq,
+        generation: h.generation
+    }
+    let captured = store.current("project", first.project_id)
+    if captured is .Some(record) {
+        pending.target_draft_id = record.draft_id.clone()
+        pending.target_revision = record.revision
+    }
+    h.pending = .Some(move pending)
+    h.failed_host = false
+    h.error = ""
+    true
+}
+
+priv fn dmh_fail_pending(mut h: DraftMoveHost, pending: DraftMoveHostPending, reason: str) {
+    h.failed_host = true
+    h.error = reason.clone()
+    h.retry = .Some(DraftMoveHostWrite {
+        project_id: pending.project_id.clone(), config_json: pending.config_json.clone()
+    })
+}
+
+priv fn dmh_apply_reply(mut h: DraftMoveHost, mut c: Connection,
+    store: DraftDeliveryDraftStore, pending: DraftMoveHostPending, reply: Receipt) {
+    if !reply.ok() {
+        let reason = if !reply.message.is_empty() {
+            reply.message.clone()
+        } else if !reply.error.is_empty() {
+            reply.error.clone()
+        } else { "host_error" }
+        dmh_fail_pending(mut h, pending, reason)
+        return
+    }
+    let data = std.json.Cursor.new(reply.data)
+    let root_kind = data.kind() catch { std.json.Bad { .. } => { dmh_fail_pending(mut h, pending, "invalid_response"); return } }
+    if !(root_kind is .Object) {
+        dmh_fail_pending(mut h, pending, "invalid_response")
+        return
+    }
+    if !(data.bool_or("ok", false) ?? false) {
+        dmh_fail_pending(mut h, pending, "host_error")
+        return
+    }
+    if c.project_seq > pending.seq {
+        h.stale_rejected += 1
+        h.error = "stale-read"
+        return
+    }
+    let current = store.current("project", pending.project_id)
+    let .Some(record) = current else {
+        // The draft moved away or changed back: preserve the newer draft and
+        // active launch rather than publishing the old project row.
+        h.stale_rejected += 1
+        h.error = "stale-draft"
+        return
+    }
+    if !pending.target_draft_id.is_empty() &&
+        (record.draft_id != pending.target_draft_id || record.revision != pending.target_revision) {
+        h.stale_rejected += 1
+        h.error = "stale-draft"
+        return
+    }
+    if record.has_selection && !record.selection_json.is_empty() &&
+        !protocol.draft_move_project_config_equal(record.selection_json, pending.config_json) {
+        h.stale_rejected += 1
+        h.error = "stale-selection"
+        let _ = dmh_enqueue_write(mut h, DraftMoveHostWrite {
+            project_id: pending.project_id.clone(), config_json: record.selection_json.clone()
+        })
+        return
+    }
+    let row_opt = data.opt_field("project") ?? .None
+    if row_opt is .Some(ack) {
+        let parsed: Option<Project> = try project(ack)
+        let .Some(revision) = parsed else {
+            dmh_fail_pending(mut h, pending, "invalid_response")
+            return
+        }
+        if revision.id != pending.project_id {
+            dmh_fail_pending(mut h, pending, "invalid_response")
+            return
+        }
+        let slot = dmh_project_index(c, pending.project_id)
+        let .Some(index) = slot else {
+            h.stale_rejected += 1
+            h.error = "project_missing"
+            return
+        }
+        c.workspace.projects[index] = move revision
+        c.workspace.index_threads()
+        c.revision += 1
+        h.applied += 1
+        h.last_applied_project = pending.project_id.clone()
+        h.last_config_json = pending.config_json.clone()
+        h.failed_host = false
+        h.error = ""
+        h.retry = .None
+        return
+    }
+    if (try c.refresh_projects(c.cursor)).is_err() {
+        h.error = "refresh_failed"
+    } else {
+        h.error = "missing-project"
+    }
+    h.failed_host = true
+    h.retry = .Some(DraftMoveHostWrite {
+        project_id: pending.project_id.clone(), config_json: pending.config_json.clone()
+    })
+}

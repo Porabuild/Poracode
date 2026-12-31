@@ -1,0 +1,113 @@
+/// Reduced-state decode recovery for the managed loopback leg. A decode
+/// outage tears down the current socket and reconnects on a bounded
+/// exponential cadence instead of spending the transport retry budget or
+/// parsing synchronously on the UI thread. No timer or socket is created
+/// here; callers drive the due time and socket lifecycle explicitly.
+namespace state
+
+@derive(Copy)
+pub struct IntakeFlowDecodeRetryOptions {
+    pub base_ms: u64 = 5000
+    pub max_ms: u64 = 30000
+}
+
+pub struct IntakeFlowDecodeLeg {
+    pub options: IntakeFlowDecodeRetryOptions = IntakeFlowDecodeRetryOptions {}
+    pub disposed: bool = false
+    pub active: bool = false
+    pub socket: u64 = 0
+    pub next_socket: u64 = 0
+    pub close_count: u64 = 0
+    pub active_log: Vec<bool> = []
+    pub attempts: u64 = 0
+    pub retry_at_ms: Option<u64> = .None
+}
+
+pub fn IntakeFlowDecodeLeg.new() -> IntakeFlowDecodeLeg { IntakeFlowDecodeLeg {} }
+
+priv fn intake_flow_decode_leg_set_active(mut l: IntakeFlowDecodeLeg, value: bool) {
+    if l.active == value { return }
+    l.active = value
+    l.active_log.push(value)
+}
+
+priv fn intake_flow_decode_leg_delay(l: IntakeFlowDecodeLeg) -> u64 {
+    let delay = l.options.base_ms
+    let n = 0u64
+    while n < l.attempts {
+        delay = std.num.min(delay.saturating_mul(2), l.options.max_ms)
+        n += 1
+    }
+    std.num.min(delay, l.options.max_ms)
+}
+
+/// Allocate the next socket generation. A fresh activation clears any pending
+/// decode-retry timer before the socket is installed.
+pub fn IntakeFlowDecodeLeg.open_socket(mut l: IntakeFlowDecodeLeg) -> u64 {
+    if l.disposed { return 0 }
+    l.retry_at_ms = .None
+    l.next_socket += 1
+    l.socket = l.next_socket
+    l.socket
+}
+
+/// Mark the current socket OPEN: the leg becomes active and serving.
+pub fn IntakeFlowDecodeLeg.socket_opened(mut l: IntakeFlowDecodeLeg, socket: u64) {
+    if l.disposed || l.socket != socket || socket == 0 { return }
+    intake_flow_decode_leg_set_active(mut l, true)
+}
+
+/// Transport close callback. A close from a torn-down or superseded socket is
+/// fenced and returns false.
+pub fn IntakeFlowDecodeLeg.socket_closed(mut l: IntakeFlowDecodeLeg, socket: u64) -> bool {
+    if l.disposed || l.socket != socket || socket == 0 { return false }
+    l.socket = 0
+    intake_flow_decode_leg_set_active(mut l, false)
+    true
+}
+
+/// Decode failure: tear down the current socket truthfully and schedule the
+/// bounded reduced-state reconnect. Returns the scheduled delay when a retry
+/// was armed, or None when the leg is disposed or a retry is already pending.
+pub fn IntakeFlowDecodeLeg.decode_failed(mut l: IntakeFlowDecodeLeg, now_ms: u64) -> Option<u64> {
+    if l.disposed { return .None }
+    if l.socket != 0 {
+        l.socket = 0
+        l.close_count += 1
+        intake_flow_decode_leg_set_active(mut l, false)
+    }
+    if l.retry_at_ms.is_some() { return .None }
+    let delay = intake_flow_decode_leg_delay(l)
+    l.attempts += 1
+    l.retry_at_ms = .Some(now_ms + delay)
+    .Some(delay)
+}
+
+/// Fire the reduced-state retry timer once it is due. Returns true when the
+/// adapter should activate a fresh socket.
+pub fn IntakeFlowDecodeLeg.retry_due(mut l: IntakeFlowDecodeLeg, now_ms: u64) -> bool {
+    if l.disposed || l.active { return false }
+    let .Some(due) = l.retry_at_ms else { return false }
+    if now_ms < due { return false }
+    l.retry_at_ms = .None
+    true
+}
+
+/// A routed frame proves the decode lane is healthy: restart the backoff only
+/// on real progress, never merely because a socket opened.
+pub fn IntakeFlowDecodeLeg.healthy(mut l: IntakeFlowDecodeLeg) {
+    l.attempts = 0
+    l.retry_at_ms = .None
+}
+
+pub fn IntakeFlowDecodeLeg.dispose(mut l: IntakeFlowDecodeLeg) {
+    if l.disposed { return }
+    l.disposed = true
+    if l.socket != 0 {
+        l.socket = 0
+        l.close_count += 1
+    }
+    intake_flow_decode_leg_set_active(mut l, false)
+    l.retry_at_ms = .None
+    l.attempts = 0
+}

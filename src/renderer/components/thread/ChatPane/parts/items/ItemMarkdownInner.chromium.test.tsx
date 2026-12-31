@@ -389,6 +389,77 @@ it("holds the overlaid controls inside a one-line fence", async () => {
   expectVisibleToolbar(container);
 });
 
+it.each([
+  { name: "plain", info: "text", compact: true },
+  { name: "highlighted", info: "ts", compact: true },
+  { name: "desktop", info: "text", compact: false },
+])(
+  "centers both actions on a short $name line without clipping",
+  async ({ info, compact }) => {
+    await setViewport(compact ? 390 : 900);
+    await document.fonts.ready;
+    const previous = html.getAttribute("data-compact-layout");
+    html.toggleAttribute("data-compact-layout", compact);
+    try {
+      const container = renderFence(["```" + info, "const n = 1", "```"].join("\n"));
+      if (info === "ts") await expectHighlightedFence(container);
+      const size = compact || matchMedia("(pointer: coarse)").matches ? 44 : 24;
+      for (const wrap of [false, true]) {
+        const { pre, viewport, toggle, copy } = fenceParts(container);
+        if (wrap) fireEvent.click(toggle);
+        expect(toggle.getAttribute("aria-pressed")).toBe(String(wrap));
+        expectVisibleToolbar(container);
+        const range = document.createRange();
+        range.selectNodeContents(pre);
+        const line = range.getBoundingClientRect();
+        expect(line.width).toBeGreaterThan(0);
+        expect(lineBoxCount(pre)).toBe(1);
+        expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth);
+        for (const action of [toggle, copy]) {
+          const bounds = action.getBoundingClientRect();
+          const icon = action.querySelector("svg")!.getBoundingClientRect();
+          expect(bounds.width).toBeGreaterThanOrEqual(size);
+          expect(bounds.height).toBeGreaterThanOrEqual(size);
+          expect(
+            Math.abs(icon.y + icon.height / 2 - (line.y + line.height / 2)),
+          ).toBeLessThanOrEqual(1);
+          expect(
+            action.contains(
+              document.elementFromPoint(icon.x + icon.width / 2, icon.y + icon.height / 2),
+            ),
+          ).toBe(true);
+        }
+      }
+    } finally {
+      if (previous === null) html.removeAttribute("data-compact-layout");
+      else html.setAttribute("data-compact-layout", previous);
+    }
+  },
+  30_000,
+);
+
+it("gives compact wrapped lines the full width below the toolbar", async () => {
+  await setViewport(390);
+  await document.fonts.ready;
+  const previous = html.getAttribute("data-compact-layout");
+  html.setAttribute("data-compact-layout", "");
+  try {
+    const container = renderFence(["```text", LONG_TOKEN, "```"].join("\n"));
+    const { toggle, pre, toolbar } = fenceParts(container);
+    fireEvent.click(toggle);
+    expectVisibleToolbar(container);
+    expectNoCodeUnderToolbar(container);
+    const range = document.createRange();
+    range.selectNodeContents(pre);
+    const actions = toolbar.getBoundingClientRect();
+    const below = Array.from(range.getClientRects()).filter((rect) => rect.top > actions.bottom);
+    expect(below.some((rect) => rect.right > actions.left + 44)).toBe(true);
+  } finally {
+    if (previous === null) html.removeAttribute("data-compact-layout");
+    else html.setAttribute("data-compact-layout", previous);
+  }
+});
+
 it("clamps only the highlighted body in a custom dark palette with a #707070 panel", async () => {
   await setViewport(390);
   html.dataset.themePreset = "custom:washed";

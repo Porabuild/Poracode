@@ -1,0 +1,52 @@
+namespace protocol
+
+test "rich-activity-categories: inspect all canonical kinds, delegation, MCP identity and safe legacy fallbacks" {
+    let source = provide { std.sys.Host } { fixture("rich-activity-categories")? }
+    let root = std.json.Cursor.new(source)
+    assert root.field("version")?.as_u64()? == 1
+    let list = root.field("cases")?
+    let count = 0u64
+    while list.next_elem()? is .Some(row) {
+        let item = row.field("item")?
+        let tag = activity(required(item,"type")?,item.field("payload")?)
+        assert tag.name() == required(row, "category")?
+        count += 1
+    }
+    assert count == 21
+}
+
+test "rich-plan-tool-body: pick the right markdown carrier, retain other values and exclude delegated and MCP tools" {
+    let source = provide { std.sys.Host } { fixture("rich-plan-tool-body")? }
+    let root = std.json.Cursor.new(source)
+    assert root.field("version")?.as_u64()? == 1
+    let list = root.field("cases")?
+    let count = 0u64
+    while list.next_elem()? is .Some(row) {
+        let item = row.field("item")?
+        let kind = required(item,"type")?
+        let payload = item.field("payload")?
+        assert activity(kind,payload).name() == required(row,"category")?
+        let body = plan_body(kind, payload)?
+        if row.opt_str("markdown")? is .Some(expected) {
+            let .Some(plan) = body else { assert false; return }
+            assert plan.markdown == expected
+            if row.opt_field("extraArgs")? is .Some(other) { assert same_json(std.json.Cursor.new(plan.extra), other)? }
+            else { assert plan.extra.is_empty() }
+        } else { assert body.is_none() }
+        count += 1
+    }
+    assert count == 7
+    for name in ["EnterPlanMode","enter_plan_mode","ExitPlanMode","exit_plan_mode","plan_handoff","plan_review"] {
+        let input = "{\"name\":\" $name \",\"args\":{\"plan\":\"P\",\"reason\":\"R\",\"other\":false}}"
+        let .Some(plan) = plan_body("tool_call", std.json.Cursor.new(input))? else { assert false; return }
+        let before = name == "ExitPlanMode" || name == "exit_plan_mode" || name == "plan_handoff"
+        assert plan.markdown == (if before { "P" } else { "R" })
+        let rest = std.json.Cursor.new(plan.extra)
+        assert !rest.field("other")?.as_bool()?
+        assert rest.get_field(if before { "plan" } else { "reason" })?.is_none()
+    }
+    for name in ["mcp__test__plan_review","test-mcp-server-EnterPlanMode","ordinary"] {
+        let data = "{\"name\":\"$name\",\"args\":\"no\"}"
+        assert plan_body("tool_call",std.json.Cursor.new(data))?.is_none()
+    }
+}

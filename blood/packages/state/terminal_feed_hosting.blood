@@ -1,0 +1,116 @@
+namespace state
+
+/// Thread facts needed to decide whether a keep-alive terminal stays parked.
+pub struct TerminalFeedThread {
+    pub id: str = ""
+    pub archived: bool = false
+    pub done: bool = false
+    pub presentation: str = "terminal"
+}
+
+/// A draft pane is a compose surface, never a live terminal.
+pub fn terminal_feed_is_draft_pane(id: str) -> bool {
+    id.starts_with("draft:")
+}
+
+priv fn terminal_feed_pane_visible(panes: [str], id: str) -> bool {
+    for i in 0..panes.len() { if panes[i] == id { return true } }
+    false
+}
+
+/// Terminal threads that stay mounted off the visible pane tree so their
+/// surface survives navigation to Home or another thread. Visible panes keep
+/// the in-place surface; drafts, GUI threads, archived and done threads are
+/// skipped in input order.
+pub fn terminal_feed_hidden_hosted(
+    keep_alive: [str],
+    home: bool,
+    panes: [str],
+    threads: [TerminalFeedThread],
+) -> Vec<str> {
+    let hidden: Vec<str> = []
+    for i in 0..keep_alive.len() {
+        let id = keep_alive[i].clone()
+        if !home && terminal_feed_pane_visible(panes, id) { continue }
+        if terminal_feed_is_draft_pane(id) { continue }
+        let seen = false
+        let allowed = false
+        for j in 0..threads.len() {
+            if threads[j].id == id {
+                seen = true
+                allowed = !threads[j].archived && !threads[j].done && threads[j].presentation != "gui"
+                break
+            }
+        }
+        if !seen || !allowed { continue }
+        hidden.push(id)
+    }
+    move hidden
+}
+
+pub struct TerminalFeedHostDelta {
+    pub hidden: Vec<str> = []
+    pub mount: Vec<str> = []
+    pub drop: Vec<str> = []
+}
+
+/// Tracks which hidden keep-alive terminals the host currently mounts and
+/// returns the mount/drop delta for a view transition. Visible panes are never
+/// hosted twice; navigating Home mounts the parked terminals and opening the
+/// thread drops the hidden copy.
+pub struct TerminalFeedHosts {
+    pub hidden: Vec<str> = []
+    pub mounted: Vec<str> = []
+}
+
+pub fn TerminalFeedHosts.new() -> TerminalFeedHosts { TerminalFeedHosts {} }
+
+pub fn TerminalFeedHosts.sync(
+    mut h: TerminalFeedHosts,
+    keep_alive: [str],
+    home: bool,
+    panes: [str],
+    threads: [TerminalFeedThread],
+) -> TerminalFeedHostDelta {
+    let wants = terminal_feed_hidden_hosted(keep_alive, home, panes, threads)
+    let mount: Vec<str> = []
+    let drop: Vec<str> = []
+    for i in 0..wants.len() {
+        let id = wants[i].clone()
+        if !h.mounted.contains(id.clone()) { mount.push(id) }
+    }
+    for i in 0..h.mounted.len() {
+        let id = h.mounted[i].clone()
+        if !wants.contains(id.clone()) { drop.push(id) }
+    }
+    h.hidden = wants.clone()
+    h.mounted = []
+    for i in 0..wants.len() { h.mounted.push(wants[i].clone()) }
+    TerminalFeedHostDelta { hidden: wants, mount, drop }
+}
+
+/// Terminal pane status: enabled for every non-inactive thread; the surface
+/// waits at opacity-0 only while inactive or launching (spinner overlay).
+pub struct TerminalFeedPane {
+    pub status: str = "idle"
+    pub enabled: bool = true
+    pub visible: bool = true
+}
+
+pub fn terminal_feed_pane(status: str) -> TerminalFeedPane {
+    let enabled = status != "inactive"
+    let visible = status != "inactive" && status != "launching"
+    TerminalFeedPane { status: status.clone(), enabled, visible }
+}
+
+pub fn TerminalFeedPane.set_status(mut p: TerminalFeedPane, status: str) {
+    p.status = status.clone()
+    p.enabled = status != "inactive"
+    p.visible = status != "inactive" && status != "launching"
+}
+
+/// Resetting a surface's content must never hide or disable its pane.
+pub fn TerminalFeedPane.after_reset(mut p: TerminalFeedPane) {
+    p.enabled = p.status != "inactive"
+    p.visible = p.status != "inactive" && p.status != "launching"
+}

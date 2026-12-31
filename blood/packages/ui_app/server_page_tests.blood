@@ -1,0 +1,468 @@
+namespace ui_app
+
+priv fn server_page_test_empty(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.open_options("mcpServers", true)
+    m.update_server_page()
+    let .Some(read) = m.connection.take() else { fail .Invalid }
+    assert read.operation == "mcp-settings-read" && read.path == "/api/settings/mcp-servers" && read.method == "GET" && read.body.is_empty()
+    assert m.connection.accept(read, 200, "{\"servers\":[]}", "")
+    if surface==.Desktop {
+        let .Some(project)=m.connection.take() else {fail .Invalid}
+        assert project.operation=="project-settings"
+        assert m.connection.accept(project,200,"{}","")
+    } else {assert m.connection.take().is_none() && m.server_page.project_id.is_empty()}
+    m.update_server_page()
+    move m
+}
+
+priv fn server_page_settings_wire(disabled_browser: bool) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let fixture = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?
+    let response = protocol.field_json(std.json.Cursor.new(fixture), "settingsResponse")?
+    if disabled_browser {
+        let updated = response.replace("\"disabledBuiltInMcpServers\": {}", "\"disabledBuiltInMcpServers\": {\"browser\":true}")
+        return move updated
+    }
+    move response
+}
+
+priv fn server_page_test_http(id: str, name: str) -> str {
+    "{\"id\":\"$id\",\"name\":\"$name\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"http\",\"url\":\"https://mcp.example.test/\",\"headers\":{}}}"
+}
+
+priv fn server_page_test_loaded(surface: Surface, servers: str) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.open_options("mcpServers", true)
+    m.update_server_page()
+    let .Some(read) = m.connection.take() else { fail .Invalid }
+    assert m.connection.accept(read, 200, servers, "")
+    let .Some(project) = m.connection.take() else { fail .Invalid }
+    assert m.connection.accept(project, 200, "{}", "")
+    m.update_server_page()
+    move m
+}
+
+test "MCP servers desktop page exposes projects, toolbar, empty state, built-ins and crew navigation" {
+    let model = provide { std.sys.Host } { server_page_test_empty(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let prefix = "surface/settings/detail/page/mcp-servers"
+    assert h.find("$prefix/description").is_some()
+    assert h.find("$prefix/sections/projects").is_some()
+    assert h.speak("$prefix/sections/projects/row/choose/action").contains("Open a project's MCP settings")
+    assert h.find("$prefix/sections/manager/toolbar/search/edit").is_some()
+    assert h.speak("$prefix/sections/manager/toolbar/add/action").contains("Add MCP server")
+    assert h.speak("$prefix/sections/manager/toolbar/import/action").contains("Import MCP servers")
+    assert h.speak("$prefix/sections/manager/toolbar/export/action").contains("Export MCP servers")
+    let .Some(flags) = h.flags("$prefix/sections/manager/toolbar/export/action") else { assert false; return }
+    assert (flags & ui.DISABLED) != 0
+    assert h.find("$prefix/sections/manager/empty").is_some()
+    assert h.find("$prefix/sections/manager/empty/title").is_some()
+    assert h.find("$prefix/sections/manager/empty/detail").is_some()
+    assert h.find("$prefix/sections/manager/builtins/header/title").is_some()
+    for i in 0..5u64 {
+        assert h.find("$prefix/sections/manager/builtins/list/builtin-row/#$i").is_some()
+    }
+    assert h.find("$prefix/sections/manager/builtins/list/builtin-row/#5").is_none()
+    assert h.speak("$prefix/sections/manager/builtins/list/builtin-row/#0/toggle/action").contains("Disable Browser")
+    assert h.speak("$prefix/sections/manager/builtins/list/builtin-row/#0/body/tools-row/tools/action").contains("47 tools")
+    assert h.speak("$prefix/sections/manager/builtins/list/builtin-row/#1/settings/action").contains("Crossagent routing and ranking")
+    // Tool list opens in a modal and closes with the footer action.
+    assert h.click("$prefix/sections/manager/builtins/list/builtin-row/#0/body/tools-row/tools/action")
+    h.redraw()
+    let _ = h.settle(90)
+    let tool_modal = "surface/server-page-builtin/place/panel"
+    assert h.find(tool_modal).is_some()
+    assert h.speak("$tool_modal/tools/#0/toggle/action").contains("Disable api")
+    assert h.click("$tool_modal/actions/close/action")
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.find(tool_modal).is_none()
+    // Hard disabling a built-in persists through settings-write and waits for the reply.
+    assert h.click("$prefix/sections/manager/builtins/list/builtin-row/#0/toggle/action")
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "disabledBuiltInMcpServers"
+    assert h.speak("$prefix/sections/manager/builtins/list/builtin-row/#0/toggle/action").contains("Disable Browser")
+    let .Some(write) = h.model.connection.take() else { assert false; return }
+    assert write.operation == "settings-write" && write.path == "/api/settings" && write.method == "POST"
+    assert std.json.Cursor.new(write.body).field("disabledBuiltInMcpServers")?.field("browser")?.as_bool()?
+    let wire = provide { std.sys.Host } { server_page_settings_wire(true)? }
+    assert h.model.connection.accept(write, 200, wire, "")
+    h.model.prefs.complete(mut h.model.connection)
+    h.model.update_server_page()
+    h.redraw()
+    assert h.speak("$prefix/sections/manager/builtins/list/builtin-row/#0/toggle/action").contains("Enable Browser")
+    assert h.find("$prefix/sections/manager/builtins/list/builtin-row/#0/disabled-label").is_some()
+    // Crossagents opens a modal and Crews switches to the crews settings section.
+    assert h.click("$prefix/sections/manager/builtins/list/builtin-row/#1/settings/action")
+    h.redraw()
+    let _ = h.settle(90)
+    let crossagent = "surface/server-page-crossagent/place/panel"
+    assert h.find(crossagent).is_some()
+    assert h.click("$crossagent/actions/crews/action")
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.model.page == .Settings && h.model.directory.active == "crews"
+    assert !h.model.server_page.active && h.model.server_page.loaded == false
+}
+
+test "MCP servers page keeps desktop rails at narrow widths and hides built-ins on compact browser" {
+    for (surface, width) in [
+        (Surface.Desktop, 390.0f32), (Surface.Desktop, 767.0f32), (Surface.Desktop, 890.0f32),
+        (Surface.Browser, 390.0f32), (Surface.Browser, 767.0f32), (Surface.Browser, 768.0f32), (Surface.Browser, 1280.0f32)
+    ] {
+        let model = provide { std.sys.Host } { server_page_test_empty(surface)? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
+        h.redraw()
+        let prefix = "surface/settings/detail/page/mcp-servers"
+        let small = surface == .Browser && width < 768.0
+        if surface == .Desktop {
+            assert h.find("$prefix/sections/manager/builtins/list/builtin-row/#0").is_some()
+            assert h.find("$prefix/sections/manager/builtins/list/builtin-row/#4").is_some()
+        } else {
+            assert h.find("$prefix/sections/manager/builtins").is_none()
+        }
+        if surface == .Desktop && width < 890.0 {
+            let .Some(rail) = h.find("surface/settings/sidebar") else { assert false; return }
+            assert rail.w == 48.0
+        }
+        if small {
+            assert h.find("surface/settings/sidebar").is_none()
+            assert h.find("$prefix/description").is_some()
+            assert h.find("surface/settings/detail/header/back/nav/action").is_some()
+        }
+        for key in [
+            "$prefix/sections/projects", "$prefix/sections/manager/toolbar/add/action",
+            "$prefix/sections/manager/toolbar/export/action", "$prefix/sections/manager/empty"
+        ] {
+            let .Some(box) = h.find(key) else { assert false; return }
+            assert box.w > 0.0 && box.x >= 0.0 && box.x + box.w <= width + 0.5
+        }
+    }
+}
+
+test "MCP servers compact editor and row controls drive exact host commands" {
+    let model = provide { std.sys.Host } { server_page_test_empty(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    let prefix = "surface/settings/detail/page/mcp-servers"
+    assert h.click("$prefix/sections/manager/toolbar/add/action")
+    h.redraw()
+    let _ = h.settle(90)
+    let modal = "surface/server-page-editor/place/panel"
+    assert h.find(modal).is_some()
+    assert h.click("$modal/actions/save/action")
+    h.redraw()
+    assert h.model.server_page.editor.show_errors && h.model.connection.take().is_none()
+    assert h.find("$modal/name-error").is_some()
+    h.input(.Focus(poraui.scene.id("$modal/name-field/name/edit")))
+    h.input(.Commit { text: "remote-memory" })
+    h.redraw()
+    h.input(.Focus(poraui.scene.id("$modal/command-field/command/edit")))
+    h.input(.Commit { text: "npx" })
+    h.redraw()
+    assert h.click("$modal/mode-row/scope-trigger/action")
+    h.redraw()
+    assert h.find("$modal/scope-menu/scope-global/action").is_some()
+    assert h.find("$modal/scope-menu/#0/scope-option/action").is_some()
+    assert h.click("$modal/scope-menu/scope-global/action")
+    h.redraw()
+    assert h.click("$modal/mode-row/json-mode")
+    h.redraw()
+    assert h.find("$modal/json-field/json/edit").is_some()
+    h.input(.Focus(poraui.scene.id("$modal/json-field/json/edit")))
+    h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
+    h.input(.Commit { text: "{\"temp\":{\"command\":\"node\"}}" })
+    h.redraw()
+    assert h.click("$modal/mode-row/form-mode")
+    h.redraw()
+    assert h.model.server_page.editor.form.name == "temp" && h.model.server_page.editor.form.command == "node"
+    h.input(.Focus(poraui.scene.id("$modal/name-field/name/edit")))
+    h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
+    h.input(.Commit { text: "remote-memory" })
+    h.redraw()
+    h.input(.Focus(poraui.scene.id("$modal/command-field/command/edit")))
+    h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
+    h.input(.Commit { text: "npx" })
+    h.redraw()
+    assert h.click("$modal/actions/save/action")
+    h.redraw()
+    assert h.model.server_page.write.active && h.model.server_page.editor.open
+    let .Some(save) = h.model.connection.take() else { assert false; return }
+    assert save.operation == "mcp-settings-command" && save.path == "/api/settings/mcp-servers/command"
+    let body = std.json.Cursor.new(save.body)
+    assert body.field("kind")?.as_str()? == "upsert" && body.field("scope")?.field("kind")?.as_str()? == "global"
+    let server = body.field("server")?
+    let id = server.field("id")?.as_str()?
+    assert server.field("name")?.as_str()? == "remote-memory" && server.field("transport")?.field("command")?.as_str()? == "npx"
+    let created = "{\"id\":\"$id\",\"name\":\"remote-memory\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"npx\",\"args\":[],\"env\":{}}}"
+    assert h.model.connection.accept(save, 200, "{\"servers\":[$created]}", "")
+    h.model.update_server_page()
+    h.redraw()
+    let _ = h.settle(90)
+    let row = "$prefix/sections/manager/configured/list/configured-row/#0"
+    assert h.find(row).is_some()
+    assert h.speak("$row/controls/toggle/action").contains("Disable remote-memory")
+    assert h.click("$row/controls/toggle/action")
+    h.redraw()
+    assert h.model.server_page.write.active && h.model.server_page.global[0].enabled
+    let .Some(toggle_read)=h.model.connection.take() else {assert false;return}
+    assert toggle_read.operation=="mcp-settings-read"
+    assert h.model.connection.accept(toggle_read,200,"{\"servers\":[$created]}","")
+    h.model.update_server_page()
+    let .Some(toggle) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(toggle.body).field("server")?.field("enabled")?.as_bool()? == false
+    let disabled = "{\"id\":\"$id\",\"name\":\"remote-memory\",\"description\":\"\",\"enabled\":false,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"npx\",\"args\":[],\"env\":{}}}"
+    assert h.model.connection.accept(toggle, 200, "{\"servers\":[$disabled]}", "")
+    h.model.update_server_page()
+    h.redraw()
+    assert !h.model.server_page.write.active && !h.model.server_page.global[0].enabled
+    assert h.speak("$row/controls/toggle/action").contains("Enable remote-memory")
+    assert h.click("$row/controls/delete/action")
+    h.redraw()
+    let .Some(remove_read)=h.model.connection.take() else {assert false;return}
+    assert remove_read.operation=="mcp-settings-read"
+    assert h.model.connection.accept(remove_read,200,"{\"servers\":[$disabled]}","")
+    h.model.update_server_page()
+    let .Some(remove) = h.model.connection.take() else { assert false; return }
+    let remove_body = std.json.Cursor.new(remove.body)
+    assert remove_body.field("kind")?.as_str()? == "remove" && remove_body.field("serverId")?.as_str()? == id
+    assert h.model.connection.accept(remove, 200, "{\"servers\":[]}", "")
+    h.model.update_server_page()
+    h.redraw()
+    assert h.find(row).is_none() && h.find("$prefix/sections/manager/empty").is_some()
+}
+
+test "MCP servers desktop row runs probes and OAuth completion through host operations" {
+    let servers = "{\"servers\":[${server_page_test_http("http-id", "remote")}]}"
+    let model = provide { std.sys.Host } { server_page_test_loaded(.Desktop, servers)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let prefix = "surface/settings/detail/page/mcp-servers"
+    let row = "$prefix/sections/manager/configured/list/configured-row/#0"
+    let .Some(probe_req) = h.model.connection.take() else { assert false; return }
+    assert probe_req.operation == "mcp-settings-operation" && std.json.Cursor.new(probe_req.body).field("kind")?.as_str()? == "probe"
+    let auth_required = "{\"kind\":\"probe\",\"result\":{\"status\":\"auth-required\",\"toolCount\":0,\"latencyMs\":8,\"environment\":{\"runtime\":\"host\",\"projectScoped\":false},\"error\":{\"code\":\"auth-required\",\"message\":\"Sign in first\"}}}"
+    assert h.model.connection.accept(probe_req, 200, auth_required, "")
+    let .Some(status_req) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(status_req.body).field("kind")?.as_str()? == "oauth-status"
+    assert h.model.connection.accept(status_req, 200, "{\"kind\":\"oauth-status\",\"authenticatedServerIds\":[]}", "")
+    h.model.update_server_page()
+    h.redraw()
+    assert h.find(row).is_some() && h.speak("$row/controls/auth/action").contains("Authenticate")
+    assert h.click("$row/controls/auth/action")
+    h.redraw()
+    let .Some(begin) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(begin.body).field("kind")?.as_str()? == "oauth-begin"
+    assert h.model.connection.accept(begin, 200, "{\"kind\":\"oauth-begin\",\"result\":{\"status\":\"redirect\",\"flowId\":\"flow-1\",\"authorizationUrl\":\"https://login.example.test/\"}}", "")
+    h.model.update_server_page()
+    h.redraw()
+    let _ = h.settle(90)
+    let oauth_modal = "surface/server-page-oauth/place/panel"
+    assert h.find(oauth_modal).is_some()
+    assert h.model.server_page.oauth_flow.authorization_url == "https://login.example.test/"
+    assert h.model.server_page.take_authorization(h.model.connection).is_empty()
+    assert h.click("$oauth_modal/open/action")
+    assert h.model.server_page.take_authorization(h.model.connection)=="https://login.example.test/"
+    assert h.model.server_page.take_authorization(h.model.connection).is_empty()
+    h.input(.Focus(poraui.scene.id("$oauth_modal/callback-field/callback/edit")))
+    h.input(.Commit { text: "http://127.0.0.1:49150/callback?code=test&state=test" })
+    h.redraw()
+    assert h.click("$oauth_modal/actions/continue/action")
+    h.redraw()
+    let .Some(complete) = h.model.connection.take() else { assert false; return }
+    let complete_body = std.json.Cursor.new(complete.body)
+    assert complete_body.field("kind")?.as_str()? == "oauth-complete"
+    assert complete_body.field("serverId")?.as_str()?=="http-id"
+    assert complete_body.field("flowId")?.as_str()?=="flow-1"
+    assert complete_body.field("scope")?.field("kind")?.as_str()?=="global"
+    h.model.server_page.request_authorization()
+    assert h.model.server_page.take_authorization(h.model.connection).is_empty()
+    assert complete_body.field("callbackUrl")?.as_str()? == "http://127.0.0.1:49150/callback?code=test&state=test"
+    assert h.model.connection.accept(complete, 200, "{\"kind\":\"oauth-complete\",\"result\":{\"status\":\"authorized\"}}", "")
+    h.model.update_server_page()
+    let .Some(status2) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(status2.body).field("kind")?.as_str()? == "oauth-status"
+    assert h.model.connection.accept(status2, 200, "{\"kind\":\"oauth-status\",\"authenticatedServerIds\":[\"http-id\"]}", "")
+    let .Some(probe2) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(probe2.body).field("kind")?.as_str()? == "probe"
+    assert h.model.connection.accept(probe2, 200, "{\"kind\":\"probe\",\"result\":{\"status\":\"available\",\"toolCount\":2,\"tools\":[\"read\",\"write\"],\"latencyMs\":4,\"environment\":{\"runtime\":\"host\",\"projectScoped\":false}}}", "")
+    h.model.update_server_page()
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.find(oauth_modal).is_none()
+    assert h.find("$row/controls/signout/action").is_some()
+    assert h.find("$row/controls/auth/action").is_none()
+    assert h.speak("$row/body/probe/tools/action").contains("2 tools")
+    assert h.click("$row/controls/probe/action")
+    h.redraw()
+    let .Some(probe3) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(probe3.body).field("kind")?.as_str()? == "probe"
+    assert h.model.connection.accept(probe3, 200, "{\"kind\":\"probe\",\"result\":{\"status\":\"unavailable\",\"toolCount\":0,\"latencyMs\":30000,\"environment\":{\"runtime\":\"host\",\"projectScoped\":false},\"error\":{\"code\":\"timeout\",\"message\":\"Timed out\"}}}", "")
+    h.model.update_server_page()
+    h.redraw()
+    assert h.speak("$row/body/probe/detail").contains("Connection timed out.")
+    // Project picker modal closes without changing a same-project selection.
+    assert h.click("$prefix/sections/projects/row/choose/action")
+    h.redraw()
+    let _ = h.settle(90)
+    let projects_modal = "surface/server-page-projects/place/panel"
+    assert h.find(projects_modal).is_some()
+    assert h.click("$projects_modal/actions/close/action")
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.find(projects_modal).is_none()
+}
+
+test "MCP settings real navigation starts reads and releases state when leaving on both layouts" {
+    // Desktop settings sidebar navigation.
+    let desktop = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    desktop.connection.scopes = protocol.ALL_SCOPES
+    desktop.open_options("general", true)
+    desktop.reconcile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move desktop, 1280.0, 800.0, true)
+    h.redraw()
+    let mcp_index = h.model.directory.index("mcpServers") ?? 0
+    let mcp_path = "surface/settings/sidebar/sections/#$mcp_index/open/action"
+    assert h.click(mcp_path)
+    h.redraw()
+    assert h.model.directory.active == "mcpServers" && h.model.page == .Settings
+    h.model.reconcile()
+    let .Some(read) = h.model.connection.take() else { assert false; return }
+    assert read.operation == "mcp-settings-read"
+    assert h.model.connection.accept(read, 200, "{\"servers\":[]}", "")
+    let .Some(project) = h.model.connection.take() else { assert false; return }
+    assert project.operation == "project-settings"
+    assert h.model.connection.accept(project, 200, "{}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("surface/settings/detail/page/mcp-servers/sections/manager/builtins/list/builtin-row/#0").is_some()
+    let general_index = h.model.directory.index("general") ?? 0
+    assert h.click("surface/settings/sidebar/sections/#$general_index/open/action")
+    h.redraw()
+    assert h.model.directory.active == "general" && !h.model.server_page.active
+    assert h.model.server_page.global.is_empty() && h.model.server_page.editor.open == false
+    // Compact browser navigation through the phone settings index.
+    let compact = provide { std.sys.Host } { prepared_composer_model(.Browser, true)? }
+    compact.connection.scopes = protocol.ALL_SCOPES
+    compact.open_options("general", false)
+    compact.reconcile()
+    let m = poraui.scene.Harness.open<Model, Msg>(move compact, 390.0, 844.0, true)
+    m.redraw()
+    assert m.click("surface/settings/sidebar/device/option/#6/open/action")
+    m.redraw()
+    assert m.model.directory.paired
+    assert m.click("surface/settings/sidebar/host/option/#6/open/action")
+    m.redraw()
+    assert m.model.directory.active == "mcpServers" && m.model.directory.detail
+    m.model.reconcile()
+    let .Some(read2) = m.model.connection.take() else { assert false; return }
+    assert read2.operation == "mcp-settings-read"
+    assert m.model.connection.accept(read2, 200, "{\"servers\":[]}", "")
+    assert m.model.connection.take().is_none() && m.model.server_page.project_id.is_empty()
+    m.model.reconcile()
+    m.redraw()
+    let prefix = "surface/settings/detail/page/mcp-servers"
+    assert m.find("$prefix/description").is_some()
+    assert m.find("$prefix/sections/manager/builtins").is_none()
+    assert m.click("surface/settings/detail/header/back/nav/action")
+    m.redraw()
+    assert m.model.directory.active == "mcpServers" && !m.model.directory.detail
+    assert !m.model.server_page.active && m.model.server_page.global.is_empty()
+    m.model.reconcile()
+    assert !m.model.server_page.active && m.model.connection.take().is_none()
+    assert !m.model.resume_wide_settings(m.scene)
+    m.input(.Resize { width:1280.0,height:800.0 })
+    m.redraw()
+    assert m.model.resume_wide_settings(m.scene)
+    assert m.model.server_page.active && m.model.directory.active=="mcpServers"
+    assert !m.model.resume_wide_settings(m.scene)
+    let .Some(fresh)=m.model.connection.take() else {assert false;return}
+    assert fresh.operation=="mcp-settings-read"
+}
+
+test "MCP editor, plugin-managed built-ins and unavailable probe status behave accurately in desktop UI" {
+    let existing = "{\"servers\":[${server_page_test_http("http-id", "remote")}]}"
+    let model = provide { std.sys.Host } { server_page_test_loaded(.Desktop, existing)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    // Reply to the automatic probe with a timeout unavailable result (no fake zero tool count) and settle oauth-status.
+    let answered_probe = false
+    while h.model.connection.take() is .Some(req) {
+        if req.operation == "mcp-settings-operation" && req.body.contains("\"probe\"") {
+            assert h.model.connection.accept(req, 200,
+                "{\"kind\":\"probe\",\"result\":{\"status\":\"unavailable\",\"toolCount\":0,\"tools\":[],\"errorCode\":\"timeout\",\"latencyMs\":1000,\"environment\":{\"runtime\":\"host\",\"projectScoped\":false}}}", "")
+            answered_probe = true
+        } else if req.operation == "mcp-settings-operation" && req.body.contains("\"oauth-status\"") {
+            assert h.model.connection.accept(req, 200, "{\"kind\":\"oauth-status\",\"authenticatedServerIds\":[]}", "")
+        } else {
+            assert h.model.connection.accept(req, 200, "{}", "")
+        }
+    }
+    assert answered_probe
+    // Mark the first built-in as plugin-managed and reconcile UI state.
+    let first_builtin_id = h.model.server_page.builtins[0].id.clone()
+    h.model.server_page.owners = [protocol.McpPair { key: first_builtin_id, value: "Browser Plugin" }]
+    h.model.reconcile()
+    while h.model.connection.take() is .Some(req) {
+        assert h.model.connection.accept(req, 200, "{\"result\":{\"plugins\":[]}}", "")
+    }
+    h.redraw()
+    let prefix = "surface/settings/detail/page/mcp-servers"
+    // Plugin-managed built-in renders "Managed by ..." without toggle, edit, or delete controls.
+    let builtin = "$prefix/sections/manager/builtins/list/builtin-row/#0"
+    assert h.find(builtin).is_some()
+    assert h.find("$builtin/toggle").is_none()
+    assert h.find("$builtin/edit/action").is_none() && h.find("$builtin/delete/action").is_none()
+    assert h.find("$builtin/controls/edit/action").is_none() && h.find("$builtin/controls/delete/action").is_none()
+    assert h.find("$builtin/body/identity/built-in").is_some()
+
+    // Unavailable probe renders localized detail without a fake "0 tools" count node.
+    let row = "$prefix/sections/manager/configured/list/configured-row/#0"
+    assert h.find("$row/body/probe/text").is_some()
+    assert h.find("$row/body/probe/detail").is_some()
+    assert h.find("$row/body/probe/count").is_none() && h.find("$row/body/probe/tools").is_none()
+
+    // Clicking edit opens the existing server pre-filled; Escape dismisses the modal.
+    assert h.click("$row/controls/edit/action")
+    h.redraw()
+    let _ = h.settle(90)
+    let modal = "surface/server-page-editor/place/panel"
+    assert h.find(modal).is_some() && h.model.server_page.editor.form.name == "remote"
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.find(modal).is_none() && !h.model.server_page.editor.open
+
+    // Adding a new server lists projects after Global and saves only to the chosen project.
+    assert h.click("$prefix/sections/manager/toolbar/add/action")
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.find(modal).is_some()
+    h.input(.Focus(poraui.scene.id("$modal/name-field/name/edit")))
+    h.input(.Commit { text: "proj-tool" })
+    h.redraw()
+    h.input(.Focus(poraui.scene.id("$modal/command-field/command/edit")))
+    h.input(.Commit { text: "npx" })
+    h.redraw()
+    assert h.click("$modal/mode-row/scope-trigger/action")
+    h.redraw()
+    assert h.find("$modal/scope-menu/scope-global/action").is_some()
+    assert h.click("$modal/scope-menu/#0/scope-option/action")
+    h.redraw()
+    assert h.model.server_page.editor.form.name == "proj-tool"
+    assert h.model.server_page.editor.form.command == "npx"
+    assert h.model.server_page.editor.target_scope == h.model.connection.workspace.projects[0].id
+    assert h.click("$modal/actions/save/action")
+    h.redraw()
+    assert h.model.server_page.editor.error == "" && h.model.server_page.write_error == ""
+    let .Some(save) = h.model.connection.take() else { assert false; return }
+    assert save.operation == "mcp-settings-command"
+    let body = std.json.Cursor.new(save.body)
+    assert body.field("kind")?.as_str()? == "upsert"
+    assert body.field("scope")?.field("kind")?.as_str()? == "project"
+    assert body.field("scope")?.field("projectId")?.as_str()? == h.model.connection.workspace.projects[0].id
+}

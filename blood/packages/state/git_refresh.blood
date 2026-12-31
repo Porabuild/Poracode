@@ -1,0 +1,244 @@
+/// Host-scoped Git refresh scheduler. All host work is emitted as calls keyed
+/// by the current host/epoch authority; replies return through `complete_call`
+/// and late or foreign replies are ignored. Time is injected by the caller:
+/// the engine only stores deadlines and evaluates them in `tick(now_ms)`.
+namespace state
+
+/// Effect/session hooks and host refresh coordination state. One instance
+/// belongs to one authoritative host generation.
+pub struct GitRefresh {
+    pub host: str = ""
+    pub epoch: u64 = 0
+    priv client:str=""
+    priv endpoint:str=""
+    priv next_id: u64 = 1
+    priv next_token: u64 = 1
+    priv next_job: u64 = 1
+    priv calls: Vec<GrInflightCall> = []
+    // hook effect / session
+    priv effect_active: bool = false
+    priv effect_id: u64 = 0
+    priv effect_key: str = ""
+    priv effect_scope: str = ""
+    priv effect_started: u64 = 0
+    priv startup_settled: bool = false
+    priv startup_due: u64 = 0
+    priv project_runs: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    priv active_projects: Vec<str> = []
+    priv effect_projects: Vec<str> = []
+    priv watched_project_ids: Vec<str> = []
+    priv local_status_watches: Vec<str> = []
+    priv native_wsl_watches: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new<str, Vec<str>>()
+    priv wsl_fallback: Vec<str> = []
+    priv wsl_poll_due: u64 = 0
+    priv startup_fetches: Vec<str> = []
+    priv initialized_projects: Vec<str> = []
+    priv jobs: Vec<GrJob> = []
+    // watch registration and watcher debounce
+    priv watched_worktree_paths: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    priv debounce_scopes: std.OrderedMap<str, GrWatcherScope> = std.OrderedMap.new<str, GrWatcherScope>()
+    priv debounce_due: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    priv details_scopes: std.OrderedMap<str, GrWatcherScope> = std.OrderedMap.new<str, GrWatcherScope>()
+    priv details_due: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    // refresh runs
+    priv refreshing: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    priv pending_scopes: std.OrderedMap<str, GrWatcherScope> = std.OrderedMap.new<str, GrWatcherScope>()
+    priv refresh_runs: std.OrderedMap<u64, GrRefreshRun> = std.OrderedMap.new<u64, GrRefreshRun>()
+    // summary escalation
+    priv escalate_inflight: Vec<str> = []
+    priv escalate_pending: Vec<str> = []
+    // branch PR prefetch cache
+    priv prefetch: std.OrderedMap<str, GrPrefetch> = std.OrderedMap.new<str, GrPrefetch>()
+    priv prefetch_order: Vec<str> = []
+    // single PR refreshes
+    priv single_tokens: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    priv single_runs: std.OrderedMap<u64, GrSinglePrRun> = std.OrderedMap.new<u64, GrSinglePrRun>()
+    // pending PR polling
+    priv pending_pr: std.OrderedMap<str, GrPendingPr> = std.OrderedMap.new<str, GrPendingPr>()
+    priv pending_pr_queued: Vec<str> = []
+    priv pending_pr_active: u64 = 0
+    priv pending_pr_projects: Vec<str> = []
+    // post-push grace and forge activity coalescing
+    priv post_push: std.OrderedMap<str, GrPostPush> = std.OrderedMap.new<str, GrPostPush>()
+    priv forge_activity: std.OrderedMap<str, GrForgeActivity> = std.OrderedMap.new<str, GrForgeActivity>()
+}
+
+priv struct GrWatcherScope {
+    pub details: bool = false
+    pub include_main: bool = false
+    pub all_worktrees: bool = false
+    pub paths: Vec<str> = []
+}
+
+priv struct GrJob {
+    pub id: u64 = 0
+    pub key: str = ""
+    pub kind: str = ""
+    pub project: str = ""
+    pub run: u64 = 0
+    pub state: str = "queued"
+    pub call: u64 = 0
+    pub refresh_token: u64 = 0
+    pub fetched: bool = false
+}
+
+priv struct GrWtThread {
+    pub thread: str = ""
+    pub path: str = ""
+    pub branch: str = ""
+}
+
+priv struct GrSourceItem {
+    pub path: str = ""
+    pub branch: str = ""
+}
+
+priv struct GrInflightCall {
+    pub call: GitRefreshCall = GitRefreshCall {}
+    pub owner: str = ""
+    pub token: u64 = 0
+    pub purpose: str = ""
+    pub job: u64 = 0
+}
+
+priv struct GrRefreshRun {
+    pub token: u64 = 0
+    pub project: str = ""
+    pub reason: str = "manual"
+    pub mode: str = "full"
+    pub status_watched: bool = false
+    pub fetch_remote: bool = false
+    pub run: u64 = 0
+    pub include_main: bool = false
+    pub has_include_main: bool = false
+    pub has_worktree_paths: bool = false
+    pub worktree_paths: Vec<str> = []
+    pub timeout_due: u64 = 0
+    pub job: u64 = 0
+    pub started_at: u64 = 0
+    pub stage: str = "repo"
+    pub main_detail: str = "full"
+    pub cached_gh: bool = false
+    pub metadata_only: bool = false
+    // status mode
+    pub main_done: bool = false
+    pub wt_status_pending: u64 = 0
+    // full snapshot
+    pub snapshot_stage: str = "none"
+    pub meta_pending: u64 = 0
+    pub meta_status: Option<protocol.GitStatus> = .None
+    pub meta_branches: Option<GitRefreshBranches> = .None
+    pub meta_worktrees: Option<Vec<GitRefreshWorktree>> = .None
+    pub meta_gh: Option<bool> = .None
+    pub snapshot_resolved: bool = false
+    pub snap_status: Option<protocol.GitStatus> = .None
+    pub snap_branches: Option<GitRefreshBranches> = .None
+    pub snap_worktrees: Option<Vec<GitRefreshWorktree>> = .None
+    pub snap_gh: Option<bool> = .None
+    pub status_value: Option<protocol.GitStatus> = .None
+    pub gh_result: bool = false
+    // prefetch wait
+    pub prefetch_waiting: bool = false
+    pub prefetch_resolved: bool = false
+    pub bulk_prs: Option<std.OrderedMap<str, protocol.GitRefreshPr>> = .None
+    // worktree work
+    pub worktree_started: bool = false
+    pub worktree_done: bool = false
+    pub source_stage: str = "none"
+    pub source_items: Vec<GrSourceItem> = []
+    pub source_queue_pos: u64 = 0
+    pub source_active: u64 = 0
+    pub source_results: std.OrderedMap<str, GitRefreshSourceInfo> = std.OrderedMap.new<str, GitRefreshSourceInfo>()
+    // PR work
+    pub pr_started: bool = false
+    pub wt_threads: Vec<GrWtThread> = []
+    pub wt_pr_threads: Vec<GrWtThread> = []
+    pub wt_pr_queue: Vec<GrWtThread> = []
+    pub wt_pr_next: u64 = 0
+    pub wt_pr_active: u64 = 0
+    pub wt_prs_done: bool = false
+    pub project_pr_done: bool = false
+    pub project_pr_started: bool = false
+    pub pr_updates: std.OrderedMap<str, protocol.GitRefreshSlot> = std.OrderedMap.new<str, protocol.GitRefreshSlot>()
+    pub previous_prs: std.OrderedMap<str, protocol.GitRefreshSlot> = std.OrderedMap.new<str, protocol.GitRefreshSlot>()
+    pub finalized: bool = false
+}
+
+priv struct GrPrefetch {
+    pub has_cache: bool = false
+    pub cache: std.OrderedMap<str, protocol.GitRefreshPr> = std.OrderedMap.new<str, protocol.GitRefreshPr>()
+    pub has_run: bool = false
+    pub last_run: u64 = 0
+    pub in_flight: bool = false
+    pub call: u64 = 0
+    pub token: u64 = 0
+}
+
+priv struct GrPrefetchStart {
+    pub waiting: bool = false
+    pub result: Option<std.OrderedMap<str, protocol.GitRefreshPr>> = .None
+}
+
+priv struct GrSinglePrRun {
+    pub token: u64 = 0
+    pub project: str = ""
+    pub project_location: GitRefreshLocation = GitRefreshLocation {}
+    pub pr_key: str = ""
+    pub branch: str = ""
+    pub details_cache_key: str = ""
+    pub pr_number: u64 = 0
+    pub stage: str = "discover"
+    pub call: u64 = 0
+    pub previous: protocol.GitRefreshSlot = .Missing
+    pub expected: protocol.GitRefreshSlot = .Missing
+    pub details_key: str = ""
+    pub waiter: str = ""
+    pub waiter_key: str = ""
+}
+
+priv struct GrPendingPr {
+    pub key: str = ""
+    pub project: str = ""
+    pub location: GitRefreshLocation = GitRefreshLocation {}
+    pub pr_key: str = ""
+    pub branch: str = ""
+    pub details_cache_key: str = ""
+    pub pr_number: u64 = 0
+    pub due: u64 = 0
+    pub in_flight: bool = false
+}
+
+priv struct GrPostPush {
+    pub target: GitRefreshPostPushTarget = GitRefreshPostPushTarget {}
+    pub attempts: u64 = 0
+    pub has_latest: bool = false
+    pub latest: protocol.GitRefreshSlot = .Missing
+    pub due: u64 = 0
+}
+
+priv struct GrForgeActivity {
+    pub key: str = ""
+    pub latest: GitRefreshForgeInput = GitRefreshForgeInput {}
+    pub rerun: bool = false
+    pub pr_done: bool = false
+    pub prefetch_done: bool = false
+    pub pr_token: u64 = 0
+    pub started: bool = false
+}
+
+pub fn git_refresh_new(move host: str, epoch: u64) -> GitRefresh {
+    GitRefresh { host, epoch }
+}
+
+/// The default branch and worktree checkouts have independent pull request slots.
+pub fn git_refresh_pr_key(project_id: str, worktree_path: str) -> str {
+    if worktree_path.is_empty() { "__branch:$project_id" } else { worktree_path.clone() }
+}
+
+pub fn git_refresh_branch_pr_key(project_id: str) -> str {
+    "__branch:$project_id"
+}
+
+pub fn git_refresh_branch_name_key(project_id: str, branch: str) -> str {
+    "__branchname:$project_id:$branch"
+}

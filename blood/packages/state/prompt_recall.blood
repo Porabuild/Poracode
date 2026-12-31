@@ -1,0 +1,60 @@
+/// Up and Down through the prompts already sent in the open thread. The
+/// composer shows one at a time until the user edits it or leaves the thread.
+namespace state
+
+pub struct PromptRecall {
+    thread: str = ""
+    /// The shown entry by transcript id, so a prompt landing meanwhile does not shift it.
+    item: str = ""
+    text: str = ""
+    files: u64 = 0
+    /// An older prompt exists behind the shown one.
+    pub older: bool = false
+    /// A press that waits for the skill list, because the prompt names a skill.
+    pub waiting: Option<PromptRecallDirection> = .None
+}
+
+pub fn PromptRecall.new() -> PromptRecall { PromptRecall {} }
+
+/// True while the composer still holds exactly the recalled prompt.
+@budget(max_heap_allocs: 0)
+pub fn PromptRecall.browsing(r: PromptRecall, thread: str, text: str, files: u64) -> bool {
+    !r.item.is_empty() && r.thread == thread && r.files == files && r.text == text
+}
+
+pub enum PromptRecallStep {
+    Ignore
+    /// Ask again once the skills are known.
+    Wait
+    Clear
+    Show { prompt: protocol.RevertedPrompt, item: str, older: bool }
+}
+
+/// What a press shows. The caller has already checked that the caret sits on
+/// the edge line, because only the view can measure wrapped text.
+pub fn PromptRecall.step(r: PromptRecall, timeline: Timeline, direction: PromptRecallDirection,
+    text: str, files: u64, empty: bool, commands: [protocol.SlashCommand], skills_ready: bool) -> PromptRecallStep {
+    let history = timeline_prompt_history(timeline)
+    let index: Option<u64> = if r.browsing(timeline.thread, text, files) {
+        history.find_index { entry => entry.item_id == r.item }
+    } else { .None }
+    let turn = next_recall_move(index, PromptRecallInput {
+        direction, history_length: history.len(), composer_empty: empty, caret_at_edge: true
+    })
+    match turn {
+        .None => .Ignore
+        .Clear => .Clear
+        .Show { index } => {
+            let entry = history[index]
+            if !skills_ready && (entry.content.any { item => item.kind == "skill" }) { return .Wait }
+            .Show { prompt: protocol.reverted_prompt(entry.content, commands), item: entry.item_id.clone()
+                older: index + 1 < history.len() }
+        }
+    }
+}
+
+pub fn PromptRecall.shown(mut r: PromptRecall, thread: str, move item: str, older: bool, text: str, files: u64) {
+    r = PromptRecall { thread: thread.clone(), item: move item, older, text: text.clone(), files }
+}
+
+pub fn PromptRecall.stop(mut r: PromptRecall) { r = PromptRecall {} }

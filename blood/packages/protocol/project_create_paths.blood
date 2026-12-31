@@ -1,0 +1,340 @@
+/// Pure path, name, runtime and location rules for the add-folder / create /
+/// clone project flow. Shared by local and paired-machine sessions; no I/O,
+/// provider or shell state lives here.
+namespace protocol
+
+/// Runtime choice for a new project: this computer's filesystem or a named
+/// WSL distribution (`kind` is `"native"` or `"wsl"`).
+pub struct ProjectCreateChoice {
+    pub kind: str = "native"
+    pub distro: str = ""
+}
+
+/// Message shown when a folder is already registered as a project.
+pub const PROJECT_CREATE_LOCATION_CONFLICT: str = "This folder is already registered as a project."
+
+/// Split of a path into its leading portion and last segment for
+/// middle-ellipsis display (`head` excludes the final separator).
+pub struct ProjectCreatePathLeaf {
+    pub head: str = ""
+    pub tail: str = ""
+}
+
+/// Local runtime choice for this computer.
+pub fn project_create_choice_native() -> ProjectCreateChoice { ProjectCreateChoice {} }
+
+/// WSL runtime choice for a named distribution.
+pub fn project_create_choice_wsl(distro: str) -> ProjectCreateChoice {
+    ProjectCreateChoice { kind: "wsl", distro: distro.clone() }
+}
+
+/// Whether the runtime choice names a concrete runtime.
+pub fn project_create_choice_valid(choice: ProjectCreateChoice) -> bool {
+    if choice.kind == "native" { return true }
+    choice.kind == "wsl" && !trim_js(choice.distro).is_empty()
+}
+
+priv fn pc_is_sep(byte: u8) -> bool { byte == 47u8 || byte == 92u8 }
+
+priv fn pc_strip_trailing_seps(path: str) -> str {
+    let end = path.len()
+    while end > 0 && pc_is_sep(path.byte(end - 1)) { end -= 1 }
+    path[0..end].clone()
+}
+
+priv fn pc_strip_git_suffix(value: str) -> str {
+    if value.len() >= 4 && value.byte(value.len()-4)==46u8 {
+        let tail = std.text.ascii_lower_str(value[value.len() - 4..value.len()].clone())
+        if tail == ".git" { return value[0..value.len() - 4].clone() }
+    }
+    value.clone()
+}
+
+/// Validate a project folder name. Returns the inline message or `.None`.
+pub fn project_create_validate_name(name: str) -> Option<str> {
+    let trimmed = trim_js(name)
+    if trimmed.is_empty() { return .Some("Enter a project name.") }
+    if trimmed == "." || trimmed == ".." { return .Some("That name isn't allowed.") }
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 47u8 || b == 92u8 || b == 58u8 || b == 42u8 || b == 63u8 || b == 34u8 ||
+            b == 60u8 || b == 62u8 || b == 124u8 {
+            return .Some("A name can't contain / \\ : * ? \" < > or |.")
+        }
+    }
+    if utf16_len(trimmed) > 255 { return .Some("That name is too long.") }
+    .None
+}
+
+/// Validate that a scratch parent folder belongs to the selected runtime.
+pub fn project_create_validate_scratch_parent(parent: str, choice: ProjectCreateChoice) -> Option<str> {
+    if trim_js(parent).is_empty() { return .Some("Choose a parent folder.") }
+    let is_wsl = wsl_directory(parent).is_some()
+    if choice.kind == "wsl" && !is_wsl {
+        return .Some("Choose a folder inside ${choice.distro} (a \\\\wsl.localhost path).")
+    }
+    if choice.kind == "native" && is_wsl {
+        return .Some("That folder is inside WSL. Switch the runtime to that distro, or pick a native folder.")
+    }
+    .None
+}
+
+/// Join a parent directory and a new folder name with the separator for the
+/// location kind (`"posix"` uses `/`; Windows and WSL locations use `\\`).
+pub fn project_create_build_scratch_target_path(parent: str, name: str, kind: str) -> str {
+    let sep = if kind == "posix" { "/" } else { "\\" }
+    let trimmed = pc_strip_trailing_seps(parent)
+    "${trimmed}${sep}${name}"
+}
+
+/// Parent directory of a path for the given location kind. A POSIX leading
+/// slash resolves to `/`; a bare Windows drive resolves to `<drive>\\`.
+pub fn project_create_parent_dir(path: str, kind: str) -> str {
+    let sep = if kind == "posix" { 47u8 } else { 92u8 }
+    let trimmed = pc_strip_trailing_seps(path)
+    let i = trimmed.len()
+    let found = false
+    let at = 0u64
+    while i > 0 {
+        i -= 1
+        if trimmed.byte(i) == sep { found = true; at = i; break }
+    }
+    if !found { return trimmed }
+    if kind == "posix" {
+        if at == 0 { return "/" }
+        return trimmed[0..at].clone()
+    }
+    let parent = trimmed[0..at].clone()
+    let first = parent.byte(0)
+    if parent.len() == 2 && parent.byte(1) == 58u8 &&
+        ((first >= 65u8 && first <= 90u8) || (first >= 97u8 && first <= 122u8)) {
+        return "${parent}\\"
+    }
+    parent
+}
+
+/// Split a path into its middle-ellipsis `head` and pinned `tail`.
+pub fn project_create_split_path_leaf(path: str) -> ProjectCreatePathLeaf {
+    let i = path.len()
+    let found = false
+    let at = 0u64
+    while i > 0 {
+        i -= 1
+        if pc_is_sep(path.byte(i)) { found = true; at = i; break }
+    }
+    if !found { return ProjectCreatePathLeaf { head: "", tail: path.clone() } }
+    ProjectCreatePathLeaf { head: path[0..at].clone(), tail: path[at..path.len()].clone() }
+}
+
+/// Default browse directory for a WSL distribution: its `/home` over the
+/// `\\\\wsl.localhost` bridge.
+pub fn project_create_wsl_home_dir(distro: str) -> str {
+    "\\\\wsl.localhost\\${distro}\\home"
+}
+
+/// Settings key under which a runtime choice stores its last-used directory.
+pub fn project_create_runtime_key_choice(choice: ProjectCreateChoice) -> str {
+    if choice.kind == "wsl" && !choice.distro.is_empty() { choice.distro.clone() } else { "native" }
+}
+
+/// Settings key under which an already-derived location stores its last-used directory.
+pub fn project_create_runtime_key_location(location: ProjectOptionsLocation) -> str {
+    if location.kind == "wsl" && !location.distro.is_empty() { location.distro.clone() } else { "native" }
+}
+
+/// Concrete location kind to request for a scratch folder on a platform.
+pub fn project_create_scratch_kind(choice: ProjectCreateChoice, platform: str) -> str {
+    if choice.kind == "wsl" { return "wsl" }
+    if platform == "win32" { "windows" } else { "posix" }
+}
+
+/// Folder name derived from an `owner/name` repository id (trailing `.git` removed).
+pub fn project_create_clone_folder_name_repo(name_with_owner: str) -> str {
+    let slash = name_with_owner.len()
+    let found = false
+    let i = name_with_owner.len()
+    while i > 0 {
+        i -= 1
+        if name_with_owner.byte(i) == 47u8 { found = true; slash = i; break }
+    }
+    let leaf = if found { name_with_owner[slash + 1..name_with_owner.len()].clone() } else { name_with_owner.clone() }
+    pc_strip_git_suffix(leaf)
+}
+
+/// Folder name derived from a git clone URL (query/fragment, trailing `.git`
+/// and trailing slashes removed; scp-style URLs supported).
+pub fn project_create_clone_folder_name_url(url: str) -> str {
+    let trimmed = trim_js(url)
+    let stop = std.num.min(trimmed.find("?") ?? trimmed.len(), trimmed.find("#") ?? trimmed.len())
+    let base = trimmed[0..stop].clone()
+    let without_git = pc_strip_git_suffix(base)
+    let clean = pc_strip_trailing_seps(without_git)
+    if clean.is_empty() { return "" }
+    let last = clean.byte(clean.len() - 1)
+    if last == 47u8 || last == 58u8 || last == 92u8 { return "" }
+    let i = clean.len()
+    let start = 0u64
+    while i > 0 {
+        i -= 1
+        let b = clean.byte(i)
+        if b == 47u8 || b == 58u8 || b == 92u8 { start = i + 1; break }
+    }
+    clean[start..clean.len()].clone()
+}
+
+/// Input fields for constructing a validated `ProjectLocation`.
+pub struct ProjectCreateLocationParts {
+    pub kind: str = "posix"
+    pub path: str = ""
+    pub distro: str = ""
+    pub linux_path: str = ""
+    pub unc_path: str = ""
+    pub remote_server_id: str = ""
+}
+
+priv fn pc_location_raw(parts: ProjectCreateLocationParts) -> str {
+    let out = ""
+    if parts.kind == "wsl" {
+        out = "{\"kind\":\"wsl\",\"distro\":${std.json.encode(parts.distro)},\"linuxPath\":${std.json.encode(parts.linux_path)},\"uncPath\":${std.json.encode(parts.unc_path)}"
+    } else {
+        out = "{\"kind\":${std.json.encode(parts.kind)},\"path\":${std.json.encode(parts.path)}"
+    }
+    if !parts.remote_server_id.is_empty() {
+        out.push(",\"remoteServerId\":${std.json.encode(parts.remote_server_id)}")
+    }
+    out.push("}")
+    move out
+}
+
+priv fn pc_location_valid_fields(parts: ProjectCreateLocationParts) -> bool {
+    if parts.kind == "wsl" {
+        return !parts.distro.is_empty() && !parts.linux_path.is_empty() && !parts.unc_path.is_empty()
+    }
+    if parts.kind == "windows" || parts.kind == "posix" { return !parts.path.is_empty() }
+    false
+}
+
+/// Build a `ProjectLocation` value and its canonical wire JSON from parts.
+/// Returns `.None` for a kind or required field that cannot be serialized.
+pub fn project_create_location_make(parts: ProjectCreateLocationParts) -> Option<ProjectOptionsLocation> {
+    if !pc_location_valid_fields(parts) { return .None }
+    if parts.kind == "wsl" {
+        return .Some(ProjectOptionsLocation {
+            kind: "wsl", path: ""
+            linux_path: parts.linux_path.clone(), unc_path: parts.unc_path.clone(), distro: parts.distro.clone()
+            remote_server_id: parts.remote_server_id.clone()
+            raw: pc_location_raw(parts)
+        })
+    }
+    .Some(ProjectOptionsLocation {
+        kind: parts.kind.clone(), path: parts.path.clone(), linux_path: "", unc_path: "", distro: ""
+        remote_server_id: parts.remote_server_id.clone()
+        raw: pc_location_raw(parts)
+    })
+}
+
+/// Derive a location from an absolute path. A WSL UNC path wins; otherwise
+/// `win32` selects a Windows location and every other platform a POSIX one.
+pub fn project_create_derive_location(path: str, platform: str) -> Option<ProjectOptionsLocation> {
+    if path.is_empty() { return .None }
+    let wsl = wsl_directory(path)
+    if wsl is .Some(loc) {
+        return project_create_location_make(ProjectCreateLocationParts {
+            kind: "wsl", distro: loc.distro.clone(), linux_path: loc.path.clone(), unc_path: path.clone()
+        })
+    }
+    let kind = if platform == "win32" { "windows" } else { "posix" }
+    project_create_location_make(ProjectCreateLocationParts { kind, path: path.clone() })
+}
+
+/// A path on a paired machine as a location owned by that machine. The
+/// reported platform decides the kind; records paired without one fall back
+/// to the path shape (drive letter or UNC prefix).
+pub fn project_create_machine_location(
+    connection_key: str, path: str, platform: Option<str>,
+) -> Option<ProjectOptionsLocation> {
+    let resolved = if platform is .Some(value) {
+        if !value.is_empty() { value.clone() } else { pc_shape_platform(path) }
+    } else { pc_shape_platform(path) }
+    let location = project_create_derive_location(path, resolved)
+    let .Some(base) = location else { return .None }
+    .Some(project_create_location_with_remote(base, connection_key))
+}
+
+priv fn pc_shape_platform(path: str) -> str {
+    if path.len() >= 3 {
+        let first = path.byte(0)
+        if ((first >= 65u8 && first <= 90u8) || (first >= 97u8 && first <= 122u8)) &&
+            path.byte(1) == 58u8 && (path.byte(2) == 47u8 || path.byte(2) == 92u8) {
+            return "win32"
+        }
+    }
+    if path.starts_with("\\\\") { return "win32" }
+    "linux"
+}
+
+/// Copy a location under a paired machine owner, keeping its concrete kind.
+pub fn project_create_location_with_remote(
+    location: ProjectOptionsLocation, remote_server_id: str,
+) -> ProjectOptionsLocation {
+    if location.kind == "wsl" {
+        return ProjectOptionsLocation {
+            kind: "wsl", path: ""
+            linux_path: location.linux_path.clone(), unc_path: location.unc_path.clone()
+            distro: location.distro.clone(), remote_server_id: remote_server_id.clone()
+            raw: pc_location_raw(ProjectCreateLocationParts {
+                kind: "wsl", distro: location.distro.clone(), linux_path: location.linux_path.clone(),
+                unc_path: location.unc_path.clone(), remote_server_id: remote_server_id.clone()
+            })
+        }
+    }
+    ProjectOptionsLocation {
+        kind: location.kind.clone(), path: location.path.clone(), linux_path: "", unc_path: "", distro: ""
+        remote_server_id: remote_server_id.clone()
+        raw: pc_location_raw(ProjectCreateLocationParts {
+            kind: location.kind.clone(), path: location.path.clone(), remote_server_id: remote_server_id.clone()
+        })
+    }
+}
+
+priv fn pc_wsl_drvfs_windows_path(linux_path: str) -> Option<str> {
+    if !linux_path.starts_with("/mnt/") { return .None }
+    let rest = linux_path[5..linux_path.len()]
+    if rest.is_empty() { return .None }
+    let letter = rest.byte(0)
+    if letter < 97u8 || letter > 122u8 { return .None }
+    if rest.len() > 1 && rest.byte(1) != 47u8 { return .None }
+    let drive = std.text.ascii_upper_str(rest[0..1].clone())
+    let out = "${drive}:\\"
+    if rest.len() > 2 {
+        let tail = rest[2..rest.len()]
+        let segments: Vec<str> = []
+        let seg_start = 0u64
+        let i = 0u64
+        while i <= tail.len() {
+            if i == tail.len() || tail.byte(i) == 47u8 {
+                if i > seg_start { segments.push(tail[seg_start..i].clone()) }
+                seg_start = i + 1
+            }
+            i += 1
+        }
+        let first = true
+        for segment in segments {
+            if !first { out.push("\\") }
+            first = false
+            out.push(segment)
+        }
+    }
+    .Some(move out)
+}
+
+/// Windows-accessible host filesystem path for a location: the native drive
+/// path for a WSL DrvFs automount, otherwise the UNC or concrete path.
+pub fn project_create_fs_path(location: ProjectOptionsLocation) -> str {
+    if location.kind == "wsl" {
+        let mapped = pc_wsl_drvfs_windows_path(location.linux_path)
+        if mapped is .Some(path) { return path }
+        return location.unc_path.clone()
+    }
+    location.path.clone()
+}

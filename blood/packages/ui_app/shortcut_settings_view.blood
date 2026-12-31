@@ -1,0 +1,277 @@
+namespace ui_app
+
+priv fn shortcut_pill_bg(t: poraui.theme.Theme, alpha: f32) -> ui.Color {
+    poraui.ink(poraui.core.with_alpha(t.foreground, alpha))
+}
+
+priv fn shortcut_read_only_keys(s: Model, mut v: ui.View<Msg>, keys: Vec<str>, t: poraui.theme.Theme) {
+    if keys.is_empty() {
+        poraui.text(mut v, "unassigned", s.catalog.text("Unassigned"), t, poraui.Text {
+            size: 11.0, line_height: 16.0, muted: true
+        })
+        return
+    }
+    v.row("readonly", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+        draw_icon(mut v, "lock", .Lock, 12.0, poraui.core.with_alpha(t.muted, 0.7), s.catalog.text("Built-in shortcut — can't be changed"))
+        for i in 0..keys.len() {
+            v.row_at("key", i, ui.Box {
+                w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(6.0, 2.0)
+                style: v.style(ui.Style { bg: .Some(shortcut_pill_bg(t, 0.06)), radius: 4.0 })
+            }) { mut v =>
+                poraui.text(mut v, "label", keys[i], t, poraui.Text {
+                    size: 11.0, line_height: 16.0, face: ui.FACE_MONO, muted: true
+                })
+            }
+        }
+    }
+}
+
+priv fn shortcut_chord_recorder(s: Model, mut v: ui.View<Msg>, rec: ShortcutRecording, t: poraui.theme.Theme) {
+    let row_id = rec.row_id.clone()
+    if rec.captured.is_empty() {
+        v.row("recorder", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.row("capture", ui.Box {
+                w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(8.0, 2.0)
+                style: v.style(ui.Style {
+                    bg: .Some(shortcut_pill_bg(t, 0.08)), radius: 4.0
+                    border_w: 1.0, border: .Some(poraui.ink(t.focus))
+                })
+            }) { mut v =>
+                v.row(row_id, ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+                    poraui.text(mut v, "prompt", s.catalog.text("Press shortcut…"), t, poraui.Text {
+                        size: 11.0, line_height: 16.0
+                    })
+                }
+                v.on_input { move ev =>
+                    match ev.kind {
+                        .Down { .. } => .Take
+                        .Key { key, .. } => .Send(.Shortcuts(.CaptureKey { key, mods: ev.mods }))
+                        _ => .Pass
+                    }
+                }
+                v.describe(0u8, s.catalog.text("Press shortcut…"))
+            }
+            app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
+                poraui.Button { variant: .Ghost, size: .Sm }, .Shortcuts(.Cancel))
+        }
+        return
+    }
+    let formatted = protocol.display_shortcut(rec.captured, s.keys.platform)
+    v.row("recorder", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+        if !rec.conflict.is_empty() {
+            let tmpl = if rec.allow_override {
+                s.catalog.text("Overrides {conflict}")
+            } else {
+                s.catalog.text("Used by {conflict}")
+            }
+            let notice = tmpl.to_owned().replace("{conflict}", rec.conflict)
+            poraui.text(mut v, "conflict", notice, t, poraui.Text {
+                size: 10.0, line_height: 14.0, color: .Some(t.warning)
+            })
+        }
+        v.row("preview", ui.Box {
+            w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(6.0, 2.0)
+            style: v.style(ui.Style { bg: .Some(shortcut_pill_bg(t, 0.08)), radius: 4.0 })
+        }) { mut v =>
+            poraui.text(mut v, "chord", formatted, t, poraui.Text {
+                size: 11.0, line_height: 16.0, face: ui.FACE_MONO
+            })
+        }
+        let save_theme = poraui.theme.Theme { foreground: t.success, ..t }
+        icon_button(s, mut v, "save", s.catalog.text("Save shortcut"), .Check, save_theme, .Shortcuts(.Commit))
+        icon_button(s, mut v, "discard", s.catalog.text("Discard"), .X, t, .Shortcuts(.Cancel))
+    }
+}
+
+priv fn shortcut_row_editor(s: Model, mut v: ui.View<Msg>, row: protocol.KeyCatalogRow, t: poraui.theme.Theme) {
+    if s.shortcut_settings.recording is .Some(rec) && rec.row_id == row.id {
+        shortcut_chord_recorder(s, mut v, rec, t)
+        return
+    }
+    let can_reset = shortcut_row_differs(row)
+    let platform = s.keys.platform
+    v.row("controls", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+        for i in 0..row.bindings.len() {
+            let entry = row.bindings[i]
+            let display = protocol.display_shortcut(entry.binding(platform).to_owned(), platform)
+            let label = if display.is_empty() { s.catalog.text("Unknown").to_owned() } else { move display }
+            v.row_at("binding", i, ui.Box {
+                w: .Hug, h: .Fixed(24.0), align: .Center
+                style: v.style(ui.Style { bg: .Some(shortcut_pill_bg(t, 0.08)), radius: 4.0, clip_children: true })
+            }) { mut v =>
+                let pill_w = std.f32.max(28.0, v.measure_text(label, ui.Font {
+                    size_pt: 11.0, face: ui.FACE_MONO, explicit_face: true
+                }) + 14.0)
+                action(mut v, "change", s.catalog.text("Change shortcut"), label, t, ActionStyle {
+                    width: pill_w, height: 24.0, size: 11.0, face: ui.FACE_MONO, inset: 6.0, radius: 0.0
+                }, .Shortcuts(.StartReplace { row_id: row.id.clone(), binding_index: i }))
+                icon_button(s, mut v, "remove", s.catalog.text("Remove shortcut"), .Trash2, t,
+                    .Shortcuts(.Remove { row_id: row.id.clone(), binding_index: i }),
+                    IconOptions { size: .Xs, tone: .Muted })
+            }
+        }
+        if row.bindings.is_empty() {
+            app_button(s, mut v, "set", s.catalog.text("Set shortcut"), t,
+                poraui.Button { variant: .Ghost, size: .Sm }, .Shortcuts(.StartAdd { row_id: row.id.clone() }))
+        } else {
+            icon_button(s, mut v, "add", s.catalog.text("Add shortcut"), .Plus, t,
+                .Shortcuts(.StartAdd { row_id: row.id.clone() }), IconOptions { size: .Xs, tone: .Muted })
+        }
+        if can_reset {
+            icon_button(s, mut v, "reset", s.catalog.text("Reset to default"), .RotateCcw, t,
+                .Shortcuts(.ResetRow { row_id: row.id.clone() }), IconOptions { size: .Xs, tone: .Muted })
+        }
+    }
+}
+
+priv fn shortcut_row_view(s: Model, mut v: ui.View<Msg>, row: protocol.KeyCatalogRow,
+    section_label: str, phone: bool, t: poraui.theme.Theme) {
+    let show_sub = !row.description.is_empty() && std.text.lower(row.description) != std.text.lower(section_label)
+    if phone {
+        v.col(row.id, ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+            v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                poraui.text(mut v, "title", row.title, t, poraui.Text {
+                    size: 13.0, line_height: 18.0, face: ui.FACE_MEDIUM, width: .Fill
+                })
+                if show_sub {
+                    poraui.text(mut v, "subtitle", row.description, t, poraui.Text {
+                        size: 11.0, line_height: 15.0, muted: true, width: .Fill
+                    })
+                }
+            }
+            if row.editable { shortcut_row_editor(s, mut v, row, t) }
+            else { shortcut_read_only_keys(s, mut v, row.keys, t) }
+        }
+        return
+    }
+    v.row(row.id, ui.Box { w: .Fill, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+        v.row("text", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+            poraui.text(mut v, "title", row.title, t, poraui.Text {
+                size: 13.0, line_height: 18.0, face: ui.FACE_MEDIUM, width: .Hug
+            })
+            if show_sub {
+                poraui.text(mut v, "subtitle", row.description, t, poraui.Text {
+                    size: 11.0, line_height: 16.0, muted: true, width: .Fill
+                })
+            } else {
+                v.spacer("fill", .Fill, .Hug)
+            }
+        }
+        if row.editable { shortcut_row_editor(s, mut v, row, t) }
+        else { shortcut_read_only_keys(s, mut v, row.keys, t) }
+    }
+}
+
+priv fn shortcut_section_nav(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    v.col("nav", ui.Box { w: .Fixed(128.0), gap: 2.0, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
+        v.describe(0, s.catalog.text("Jump to section"))
+        for i in 0..s.shortcut_settings.sections.len() {
+            let sec = s.shortcut_settings.sections[i]
+            let active = sec.id == s.shortcut_settings.active_section
+            let count = "${sec.rows.len()}"
+            v.row_at("item", i, ui.Box { w: .Fill }) { mut v =>
+                v.stack("btn", ui.Box { w: .Fill, h: .Fixed(26.0) }) { mut v =>
+                    let bg = if active { poraui.ink(t.surface) } else { ui.Color.clear() }
+                    let border = if active { poraui.ink(t.border) } else { ui.Color.clear() }
+                    let hover = poraui.ink(poraui.core.with_alpha(t.foreground, 0.04))
+                    let style = v.style(ui.Style {
+                        bg: .Some(bg), hover_bg: .Some(hover), pressed_bg: .Some(hover)
+                        border: .Some(border), border_w: 1.0, radius: 8.0
+                        color: .Some(ui.Color.clear()), pad: ui.Insets.zero()
+                    })
+                    v.button_box("action", sec.label, .Fill, .Fill, style, .Shortcuts(.JumpSection { section: sec.id.clone() }))
+                    v.row("content", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        v.decorative()
+                        poraui.text(mut v, "label", sec.label, t, poraui.Text {
+                            size: 12.0, line_height: 16.0, width: .Fill, muted: !active
+                        })
+                        poraui.text(mut v, "count", count, t, poraui.Text {
+                            size: 10.0, line_height: 14.0, muted: true
+                        })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn shortcut_section_block(s: Model, mut v: ui.View<Msg>, sec: ShortcutSectionGroup,
+    phone: bool, t: poraui.theme.Theme) {
+    v.col(sec.id, ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        v.row("heading", ui.Box { pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            poraui.text(mut v, "label", std.text.upper(sec.label), t, poraui.Text {
+                size: 11.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, muted: true, width: .Fill
+            })
+        }
+        content_group(s, mut v, "group", ui.Box { w: .Fill }) { mut v =>
+            for i in 0..sec.rows.len() {
+                if i > 0 { content_divider(s, mut v, "div-$i") }
+                shortcut_row_view(s, mut v, sec.rows[i], sec.label, phone, t)
+            }
+        }
+    }
+}
+
+pub fn shortcut_settings_content(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = page_theme(s)
+    let phone = compact(s.surface, v.width())
+    let wide = !phone && width >= 540.0
+    v.col("shortcuts", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+        v.row("header", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
+            v.col("copy", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                if !phone {
+                    poraui.text(mut v, "title", s.catalog.text("Shortcuts"), t, poraui.Text {
+                        size: 18.0, line_height: 26.0, face: ui.FACE_SEMIBOLD, width: .Fill
+                    })
+                }
+                poraui.text(mut v, "description",
+                    s.catalog.text("Click a shortcut to record a new key, or ＋ to add another."), t,
+                    poraui.Text { size: 12.0, line_height: 18.0, muted: true, width: .Fill })
+            }
+            if s.shortcut_settings.has_custom_changes {
+                app_button(s, mut v, "reset-all", s.catalog.text("Reset to default"), t,
+                    poraui.Button { variant: .Ghost, size: .Sm, icon: .Some(.RotateCcw) },
+                    .Shortcuts(.ResetAll))
+            }
+        }
+        if !s.shortcut_settings.error.is_empty() {
+            inline_alert(s, mut v, "error", InlineAlert { tone: .Danger }, ui.Box { w: .Fill },
+                s.shortcut_settings.error)
+        }
+        app_search(s, mut v, "search", s.catalog.text("Search shortcuts"), s.shortcut_settings.query, t,
+            poraui.Input { width: .Fill, size: .Md }, s.catalog.text("Search shortcuts")) { move edit =>
+            .Shortcuts(.Search { edit: move edit })
+        }
+        if s.shortcut_settings.sections.is_empty() {
+            empty_state(s, mut v, "empty", EmptyState { density: .Compact, framed: true }, width,
+                s.catalog.text("No shortcuts found"))
+            return
+        }
+        let ordered: Vec<u64> = []
+        let active = s.shortcut_settings.active_section
+        for i in 0..s.shortcut_settings.sections.len() {
+            if s.shortcut_settings.sections[i].id == active { ordered.push(i) }
+        }
+        for i in 0..s.shortcut_settings.sections.len() {
+            if s.shortcut_settings.sections[i].id != active { ordered.push(i) }
+        }
+        if wide {
+            v.row("body", ui.Box { w: .Fill, align: .Start, gap: 20.0 }) { mut v =>
+                shortcut_section_nav(s, mut v, t)
+                v.col("list", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
+                    for idx in ordered {
+                        shortcut_section_block(s, mut v, s.shortcut_settings.sections[idx], false, t)
+                    }
+                }
+            }
+        } else {
+            v.col("body", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
+                v.col("list", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
+                    for idx in ordered {
+                        shortcut_section_block(s, mut v, s.shortcut_settings.sections[idx], phone, t)
+                    }
+                }
+            }
+        }
+    }
+}

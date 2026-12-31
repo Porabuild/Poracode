@@ -1,0 +1,165 @@
+namespace protocol
+
+// ---- Reviewer policy ----
+
+fn same_login(left: str, right: str) -> bool {
+    std.text.lower(left) == std.text.lower(right)
+}
+
+/// Each person's most recent submitted review (case-insensitive login),
+/// ignoring PENDING drafts. Overwriting an existing person keeps first-seen
+/// order; ties take the later review.
+pub fn pr_activity_latest_review_by_login(reviews: [Review]) -> Vec<PrActivityReviewerState> {
+    let result: Vec<PrActivityReviewerState> = []
+    for review in reviews {
+        if review.state == "PENDING" { continue }
+        let found = -1i64
+        for i in 0..result.len() {
+            if same_login(result[i].login, review.author.login) { found = i.to_i64(); break }
+        }
+        if found < 0 {
+            result.push(PrActivityReviewerState {
+                login: review.author.login.clone(), avatar_url: review.author.avatar_url.clone()
+                state: review.state.clone(), submitted_at: review.submitted_at.clone(), id: review.id.clone()
+            })
+        } else {
+            let index = found.to_u64()
+            let previous = result[index].submitted_at.clone()
+            if std.text.cmp(review.submitted_at, previous) != .Less {
+                result[index] = PrActivityReviewerState {
+                    login: review.author.login.clone(), avatar_url: review.author.avatar_url.clone()
+                    state: review.state.clone(), submitted_at: review.submitted_at.clone(), id: review.id.clone()
+                }
+            }
+        }
+    }
+    move result
+}
+
+/// Requested reviewers first, then everyone else who has reviewed. The author
+/// never appears among the other reviewers because they cannot review their own
+/// work.
+pub fn pr_activity_build_reviewer_rows(requested: [PrActivityReviewer], reviews: [Review],
+    author_login: Option<str>) -> Vec<PrActivityReviewerRow> {
+    let latest = pr_activity_latest_review_by_login(reviews)
+    let rows: Vec<PrActivityReviewerRow> = []
+    for reviewer in requested {
+        let state = ""
+        for i in 0..latest.len() {
+            if same_login(latest[i].login, reviewer.login) { state = latest[i].state.clone(); break }
+        }
+        rows.push(PrActivityReviewerRow {
+            login: reviewer.login.clone(), avatar_url: reviewer.avatar_url.clone()
+            requested: .Some(reviewer.clone()), state: state.clone()
+        })
+    }
+    for item in latest {
+        let dup = rows.any { row => same_login(row.login, item.login) }
+        if dup { continue }
+        if author_login is .Some(author) {
+            if same_login(author, item.login) { continue }
+        }
+        rows.push(PrActivityReviewerRow {
+            login: item.login.clone(), avatar_url: item.avatar_url.clone(), requested: .None, state: item.state.clone()
+        })
+    }
+    move rows
+}
+
+/// `requested` after the host accepts a request for `add` and a withdrawal of
+/// `remove`, matched by host request id.
+pub fn pr_activity_apply_reviewer_change(requested: [PrActivityReviewer], add: [PrActivityReviewer],
+    remove: [PrActivityReviewer]) -> Vec<PrActivityReviewer> {
+    let removed_ids: Vec<str> = []
+    for reviewer in remove { removed_ids.push(reviewer.id.clone()) }
+    let kept: Vec<PrActivityReviewer> = []
+    for reviewer in requested {
+        if !removed_ids.contains(reviewer.id) { kept.push(reviewer.clone()) }
+    }
+    let present_ids: Vec<str> = []
+    for reviewer in kept { present_ids.push(reviewer.id.clone()) }
+    for reviewer in add {
+        if !present_ids.contains(reviewer.id) {
+            present_ids.push(reviewer.id.clone())
+            kept.push(reviewer.clone())
+        }
+    }
+    move kept
+}
+
+/// Candidate reviewers not already requested and not the review author.
+pub fn pr_activity_filter_reviewer_candidates(candidates: [PrActivityReviewer],
+    requested: [PrActivityReviewer], author_login: Option<str>) -> Vec<PrActivityReviewer> {
+    let out: Vec<PrActivityReviewer> = []
+    for candidate in candidates {
+        let exists = requested.any { reviewer => reviewer.id == candidate.id }
+        if exists { continue }
+        if author_login is .Some(author) {
+            if same_login(author, candidate.login) { continue }
+        }
+        out.push(candidate.clone())
+    }
+    move out
+}
+
+/// Convert the base requested-reviewer rows into the richer activity shape.
+pub fn pr_activity_reviewers_from_detail(requested: [Reviewer]) -> Vec<PrActivityReviewer> {
+    let out: Vec<PrActivityReviewer> = []
+    for reviewer in requested {
+        out.push(PrActivityReviewer {
+            id: reviewer.id.clone(), login: reviewer.login.clone(), name: reviewer.name.clone()
+            avatar_url: "", team: reviewer.team
+        })
+    }
+    move out
+}
+
+/// Convert rich requested reviewers back into the base detail shape.
+pub fn pr_activity_reviewers_to_detail(requested: [PrActivityReviewer]) -> Vec<Reviewer> {
+    let out: Vec<Reviewer> = []
+    for reviewer in requested {
+        out.push(Reviewer {
+            id: reviewer.id.clone(), login: reviewer.login.clone(), name: reviewer.name.clone(), team: reviewer.team
+        })
+    }
+    move out
+}
+
+/// Accessible label for removing a requested reviewer.
+pub fn pr_activity_reviewer_remove_label(login: str) -> str { "Remove $login" }
+
+/// Visible review state label for the reviewers rail.
+pub fn pr_activity_reviewer_state_label(state: str) -> str {
+    match state {
+        "APPROVED" => "Approved"
+        "CHANGES_REQUESTED" => "Requested changes"
+        "COMMENTED" => "Commented"
+        "DISMISSED" => "Review dismissed"
+        "PENDING" => "Pending review"
+        _ => state.clone()
+    }
+}
+
+/// Visible review state label for conversation rows.
+pub fn pr_activity_activity_review_state_label(state: str) -> str {
+    match state {
+        "APPROVED" => "approved"
+        "CHANGES_REQUESTED" => "requested changes"
+        "COMMENTED" => "commented"
+        "DISMISSED" => "dismissed review"
+        "PENDING" => "pending review"
+        _ => state.clone()
+    }
+}
+
+/// Visible review state label for timeline rows.
+pub fn pr_activity_timeline_review_state_label(state: str) -> str {
+    match state {
+        "APPROVED" => "Approved"
+        "CHANGES_REQUESTED" => "Changes requested"
+        "COMMENTED" => "Commented"
+        "DISMISSED" => "Dismissed"
+        "PENDING" => "Pending"
+        _ => state.clone()
+    }
+}

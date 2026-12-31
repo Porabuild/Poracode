@@ -1,0 +1,171 @@
+namespace state
+
+/// The stable token survives credential rotation. A changed serial invalidates
+/// pending transport callbacks but does not rename the waiting consumer.
+pub struct Receipt {
+    pub http: bool = false
+    pub discarded: bool = false
+    /// The caller submitted a write but has since left the screen.
+    /// Keep its single auth retry until the request reaches a terminal
+    /// response. The closed form cannot consume or retain that reply.
+    pub detached_write:bool=false
+    pub no_retry: bool = false
+    pub prompt_opened:u64=0
+    pub token: u64
+    pub serial: u64
+    pub epoch:u64=0
+    // Capture only the non-secret issuing identity. Receipt numbers can be
+    // reused on a second connection to the same endpoint.
+    issuer:Option<CatalogAuthority> = .None
+    pub name: str
+    pub code: u64 = 0
+    pub completed: bool = false
+    pub data: str = ""
+    pub error: str = ""
+    pub message:str=""
+    pub error_bytes:u64=0
+}
+
+pub fn Receipt.ok(r: Receipt) -> bool { r.completed && r.code == 200 && r.error.is_empty() }
+
+pub fn Receipt.explanation(r:Receipt) -> view str from {r} {
+    if r.message.is_empty() {return r.error}
+    r.message
+}
+
+/// Only callers handling a write can interpret an ambiguous delivery.
+/// A decode rejection on a 2xx may still follow a committed operation.
+pub fn Receipt.possibly_applied(r:Receipt) -> bool {
+    if !r.completed || r.ok() {return false}
+    let code=match r.error {
+        "invalid-result" | "invalid-response" | "invalid-envelope"=>"invalid_response"
+        "over-budget"=>"response_too_large"
+        _=>r.error
+    }
+    protocol.uncertain_mutation(r.code,code,.Dispatched)
+}
+
+priv fn record_failure(mut job:Receipt,mut retained:u64,body:str) {
+    let reply=protocol.host_failure(job.code,body)
+    let bytes=reply.code.len()+reply.message.len()
+    if bytes>protocol.DECODE_LIMIT-retained {job.error="over-budget";return}
+    job.error=reply.code.clone()
+    job.message=reply.message.clone()
+    job.error_bytes=bytes
+    retained+=bytes
+}
+
+pub fn Connection.can_call(s: Connection, name: str) -> bool {
+    let .Some(spec) = protocol.procedure(name) else { return false }
+    s.phase == .Live && !s.awaiting_baseline() && (s.scopes & spec.scope) == spec.scope && !s.grant.access.is_empty()
+}
+
+pub fn Connection.call(mut s: Connection, name: str, payload: str) -> u64
+    fails { std.json.Bad, protocol.Rejection } {
+    if !s.can_call(name) { fail .Scopes }
+    if s.jobs.len() >= 32 { fail .Limit }
+    let body = protocol.call_body(name, payload)?
+    let command = if name == "startThread" {
+        let id = protocol.required(std.json.Cursor.new(payload), "threadId")?
+        "thread-start:$id"
+    } else { "" }
+    let special = (name == "startThread" || name == "ensureThreadRunning") && explicit_runtime(payload)
+    s.enqueue(if special { "thread-runtime-procedure" } else { "procedure-call" }, Command { body: move body, id: move command })?
+    let token = s.next_id
+    s.jobs.push(Receipt { token, serial: token, epoch:s.epoch, name: name.clone(),
+        issuer:.Some(CatalogAuthority.capture(s)) })
+    token
+}
+
+/// All command responses have been consumed or released by their owners.
+pub fn Connection.receipts_idle(s:Connection) -> bool {
+    s.jobs.is_empty() && s.retained==0
+}
+
+pub fn Connection.receipt(mut s: Connection, token: u64) -> Option<Receipt> {
+    for i in 0..s.jobs.len() {
+        if s.jobs[i].token == token && s.jobs[i].completed {
+            s.retained -= s.jobs[i].data.len()+s.jobs[i].error_bytes
+            return s.jobs.try_remove(i)
+        }
+    }
+    .None
+}
+
+fn Connection.detach_project_write(mut s:Connection,token:u64) {
+    if token==0 || s.receipt(token).is_some() {return}
+    for job in mut s.jobs {
+        if job.token==token && job.epoch==s.epoch && !job.discarded &&
+            (job.name=="project-command" || job.name=="updateProjectRepository") {
+            job.detached_write=true
+            break
+        }
+    }
+}
+
+/// Cancel the consumer without invalidating the in-flight response route.
+/// The transport may still be rotating credentials for this request.
+pub fn Connection.release_read(mut s:Connection, token:u64) {
+    if token == 0 || s.receipt(token).is_some() { return }
+    for job in mut s.jobs {
+        if job.token == token { job.discarded = true; break }
+    }
+}
+
+pub fn Connection.complete_call(mut s: Connection, serial: u64, code: u64, data: str)
+    fails { protocol.Rejection } {
+    for job in mut s.jobs {
+        if job.serial != serial || job.completed { continue }
+        if job.discarded || job.detached_write {
+            job.discarded=true
+            job.completed=true
+            return
+        }
+        job.code = code
+        job.completed = true
+        if code != 200 {
+            record_failure(mut job,mut s.retained,data)
+            return
+        }
+        let value = if s.contract is .Some(graph) {
+            let inspected: Option<str> = try graph.procedure_result(job.name, data)
+            let .Some(checked) = inspected else { job.error = "invalid-result"; return }
+            move checked
+        } else {
+            let result: Option<str> = try protocol.call_result(job.name, data)
+            let .Some(raw) = result else { job.error = "invalid-envelope"; return }
+            move raw
+        }
+        if value.len() > 67108864 - s.retained { job.error = "over-budget"; return }
+        s.retained += value.len()
+        job.data = move value
+        return
+    }
+    fail .Stale
+}
+
+/// Only retire a superseded request on this same client. Re-pairing resets
+/// the serial counter, whereas recovery may retain old completed replies.
+pub fn Connection.retire_epoch(mut s:Connection,token:u64,epoch:u64) {
+    if token==0 || epoch==s.epoch {return}
+    if (s.jobs.any {r=>r.token==token && r.epoch==epoch}) {let _=s.retract(token)}
+}
+
+/// A discarded upload must not dispatch bytes that are still queued.
+/// In-flight requests keep their serial until the transport consumes them.
+pub fn Connection.retract(mut s:Connection,token:u64) -> bool {
+    if token==0 {return false}
+    let .Some(index)=s.jobs.find_index {job=>job.token==token} else {return false}
+    let serial=s.jobs[index].serial
+    let before=s.queue.len()
+    s.queue.retain {request=>request.serial!=serial}
+    let queued=before!=s.queue.len()
+    let waiting=s.retry.len()
+    s.retry.retain {request=>request.serial!=serial}
+    s.retried.retain {id=>id!=serial}
+    if waiting!=s.retry.len() {queued=true}
+    if queued {
+        let _=s.jobs.try_remove(index)
+    } else { s.release_read(token) }
+    queued
+}

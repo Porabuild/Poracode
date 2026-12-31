@@ -1,0 +1,426 @@
+namespace state
+
+/// Duration of the collapsed tool-call group slide in milliseconds.
+pub const CHAT_WINDOW_TOOL_SHIFT_DURATION_MS: u64 = 200
+/// Sampling rate cap for the baked slide/fade keyframes.
+pub const CHAT_WINDOW_TOOL_SHIFT_TARGET_FPS: u64 = 40
+/// Held samples for the 200ms slide at the 40fps cap, plus both endpoints.
+pub const CHAT_WINDOW_TOOL_SHIFT_STEPS: u64 = 8
+/// Delay after the last shift before the rig (and its layers) tears down.
+pub const CHAT_WINDOW_TOOL_SHIFT_IDLE_TEARDOWN_MS: u64 = 2000
+/// `gap-0.5` between rows in the group viewport.
+pub const CHAT_WINDOW_ROW_GAP_PX: f64 = 2.0
+/// `py-0.5` on a collapsed row.
+pub const CHAT_WINDOW_ROW_PADDING_Y_PX: f64 = 4.0
+/// Tailwind `leading-tight` line height.
+pub const CHAT_WINDOW_ROW_LINE_HEIGHT: f64 = 1.25
+/// `size-3.5` disclosure indicator minimum collapsed content height.
+pub const CHAT_WINDOW_ROW_MIN_CONTENT_HEIGHT_PX: f64 = 14.0
+
+/// One baked Web Animations keyframe sample.
+pub struct ChatWindowKeyframe {
+    pub offset: f64 = 0.0
+    pub transform: str = ""
+    pub has_transform: bool = false
+    pub opacity: f64 = 0.0
+    pub has_opacity: bool = false
+    pub easing: str = "steps(1, end)"
+}
+
+/// Animation options mirroring the browser API call made by the rig.
+pub struct ChatWindowAnimationOptions {
+    pub duration_ms: u64 = CHAT_WINDOW_TOOL_SHIFT_DURATION_MS
+    pub easing: str = "linear"
+    pub fill: str = "none"
+}
+
+/// Recording of one created animation; rewind/cancel/finish counters mirror
+/// the animation handle contract the rig relies on.
+pub struct ChatWindowAnimationRecord {
+    pub kind: str = "slide"
+    pub keyframes: Vec<ChatWindowKeyframe> = []
+    pub options: ChatWindowAnimationOptions = ChatWindowAnimationOptions {}
+    pub plays: u64 = 1
+    pub cancels: u64 = 0
+    pub current_time_ms: u64 = 0
+    pub has_onfinish: bool = false
+}
+
+/// One layout-effect sync input for the tool-call window slide rig.
+pub struct ChatWindowShiftSyncInput {
+    pub wrap: Option<u64> = .None
+    pub viewport: Option<u64> = .None
+    pub keys: Vec<str> = []
+    pub gui_chat_font_size: f64 = 13.0
+    pub enabled: bool = true
+    pub current_first_node: Option<u64> = .None
+    pub previous_first_node_connected: bool = false
+    pub device_pixel_ratio: f64 = 1.0
+    pub viewport_supports_animate: bool = true
+}
+
+/// Out-of-flow ghost layer holding the dropped row while the viewport slides.
+@derive(Copy)
+pub struct ChatWindowShiftGhost {
+    pub wrap_id: u64 = 0
+    pub child_node_id: Option<u64> = .None
+    pub child_enter_class_removed: bool = false
+    pub aria_hidden: bool = true
+    pub inert: bool = true
+}
+
+/// One ordered DOM effect the adapter must apply for a sync/cancel/finish.
+/// Pure tests apply this plan to assert ghost parenting, clip state and that
+/// viewport in-flow rows are never mutated by the rig.
+pub struct ChatWindowShiftEffect {
+    pub kind: str = ""
+    pub parent: Option<u64> = .None
+    pub node_id: Option<u64> = .None
+    pub animation_index: Option<u64> = .None
+}
+
+/// Pure state machine for the collapsed tool-call group window slide.
+pub struct ChatWindowToolShiftRig {
+    pub created: Vec<ChatWindowAnimationRecord> = []
+    pub effects: Vec<ChatWindowShiftEffect> = []
+    priv previous_keys: Vec<str> = []
+    priv previous_first_node: Option<u64> = .None
+    pub ghost: Option<ChatWindowShiftGhost> = .None
+    priv slide_index: Option<u64> = .None
+    priv fade_index: Option<u64> = .None
+    priv rig_pitch: f64 = 0.0
+    priv rig_wrap: Option<u64> = .None
+    priv rig_viewport: Option<u64> = .None
+    priv idle_deadline_ms: Option<u64> = .None
+    priv now_ms: u64 = 0
+    pub animating: bool = false
+    pub wrap_clipped: bool = false
+    priv clip_wrap: Option<u64> = .None
+}
+
+/// Clamped GUI chat base font size in CSS px (8..20).
+pub fn chat_window_gui_chat_base_font_px(gui_chat_font_size: f64) -> f64 {
+    let rounded = std.f64.round(gui_chat_font_size)
+    std.f64.min(20.0, std.f64.max(8.0, rounded))
+}
+
+/// Resolved command-row font size (base minus 1, floor 8px).
+pub fn chat_window_gui_chat_command_font_px(gui_chat_font_size: f64) -> f64 {
+    std.f64.max(8.0, chat_window_gui_chat_base_font_px(gui_chat_font_size) - 1.0)
+}
+
+/// Row pitch (height + gap) in CSS px, snapped to whole device pixels.
+pub fn chat_window_tool_call_row_pitch_px(font_size: f64, dpr: f64) -> f64 {
+    let font_px = chat_window_gui_chat_command_font_px(font_size)
+    let ratio = if dpr > 0.0 { dpr } else { 1.0 }
+    let raw = std.f64.max(CHAT_WINDOW_ROW_MIN_CONTENT_HEIGHT_PX, font_px * CHAT_WINDOW_ROW_LINE_HEIGHT) +
+        CHAT_WINDOW_ROW_PADDING_Y_PX + CHAT_WINDOW_ROW_GAP_PX
+    std.f64.round(raw * ratio) / ratio
+}
+
+priv fn chat_window_bezier_axis(t: f64, p1: f64, p2: f64) -> f64 {
+    let inv = 1.0 - t
+    3.0 * inv * inv * t * p1 + 3.0 * inv * t * t * p2 + t * t * t
+}
+
+/// Symmetric ease progress at time fraction, bisection-solved like the baked
+/// module-load table.
+pub fn chat_window_ease_progress(time_fraction: f64) -> f64 {
+    if time_fraction <= 0.0 { return 0.0 }
+    if time_fraction >= 1.0 { return 1.0 }
+    let low = 0.0f64
+    let high = 1.0f64
+    for _i in 0..24 {
+        let mid = (low + high) / 2.0
+        if chat_window_bezier_axis(mid, 0.5, 0.5) < time_fraction { low = mid }
+        else { high = mid }
+    }
+    chat_window_bezier_axis((low + high) / 2.0, 0.0, 1.0)
+}
+
+/// Baked eased progress samples shared by every pitch and by the ghost fade.
+pub fn chat_window_eased_progress() -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..=CHAT_WINDOW_TOOL_SHIFT_STEPS {
+        out.push(chat_window_ease_progress(i.to_f64() / CHAT_WINDOW_TOOL_SHIFT_STEPS.to_f64()))
+    }
+    move out
+}
+
+/// Baked held-sample slide keyframes for one pitch, every sample snapped to a
+/// whole device pixel and settling at zero.
+pub fn chat_window_tool_call_slide_keyframes(pitch: f64, dpr: f64) -> Vec<ChatWindowKeyframe> {
+    let ratio = if dpr > 0.0 { dpr } else { 1.0 }
+    let progress = chat_window_eased_progress()
+    let out: Vec<ChatWindowKeyframe> = []
+    for i in 0..progress.len() {
+        let offset = i.to_f64() / CHAT_WINDOW_TOOL_SHIFT_STEPS.to_f64()
+        let remaining = std.f64.round(pitch * (1.0 - progress[i]) * ratio) / ratio
+        out.push(ChatWindowKeyframe {
+            offset: offset,
+            transform: "translateY(${row_window_number_text(remaining)}px)",
+            has_transform: true,
+            opacity: 0.0,
+            has_opacity: false,
+            easing: "steps(1, end)"
+        })
+    }
+    move out
+}
+
+/// Baked held-sample fade keyframes for the ghost layer.
+pub fn chat_window_tool_call_fade_keyframes() -> Vec<ChatWindowKeyframe> {
+    let out: Vec<ChatWindowKeyframe> = []
+    for i in 0..=CHAT_WINDOW_TOOL_SHIFT_STEPS {
+        let offset = i.to_f64() / CHAT_WINDOW_TOOL_SHIFT_STEPS.to_f64()
+        out.push(ChatWindowKeyframe {
+            offset: offset,
+            transform: "",
+            has_transform: false,
+            opacity: 1.0 - offset,
+            has_opacity: true,
+            easing: "steps(1, end)"
+        })
+    }
+    move out
+}
+
+priv fn chat_window_is_single_row_shift(previous: [str], next: [str]) -> bool {
+    previous.len() > 1 && previous.len() == next.len() && previous[1] == next[0]
+}
+
+fn chat_window_clear_idle_timer(mut rig: ChatWindowToolShiftRig) {
+    rig.idle_deadline_ms = .None
+}
+
+pub fn ChatWindowToolShiftRig.new() -> ChatWindowToolShiftRig {
+    ChatWindowToolShiftRig {}
+}
+
+pub fn ChatWindowToolShiftRig.is_animating(rig: ChatWindowToolShiftRig) -> bool {
+    rig.animating
+}
+
+fn chat_window_release_ghost(mut rig: ChatWindowToolShiftRig) {
+    rig.animating = false
+    let ghost = rig.ghost
+    match ghost {
+        .Some(value) => {
+            rig.effects.push(ChatWindowShiftEffect {
+                kind: "clear_ghost_children",
+                parent: .Some(value.wrap_id)
+            })
+            rig.ghost = .Some(ChatWindowShiftGhost {
+                wrap_id: value.wrap_id,
+                child_node_id: .None,
+                child_enter_class_removed: false,
+                aria_hidden: value.aria_hidden,
+                inert: value.inert
+            })
+        }
+        .None => {}
+    }
+    if rig.wrap_clipped {
+        let clip_parent = rig.clip_wrap
+        rig.effects.push(ChatWindowShiftEffect { kind: "unclip_wrap", parent: clip_parent })
+    }
+    rig.wrap_clipped = false
+    rig.clip_wrap = .None
+}
+
+priv fn chat_window_teardown(mut rig: ChatWindowToolShiftRig) {
+    chat_window_clear_idle_timer(mut rig)
+    if rig.slide_index is .Some(index) {
+        if index < rig.created.len() {
+            rig.created[index].cancels += 1
+            rig.effects.push(ChatWindowShiftEffect {
+                kind: "cancel_animation",
+                animation_index: .Some(index)
+            })
+        }
+    }
+    if rig.fade_index is .Some(index) {
+        if index < rig.created.len() {
+            rig.created[index].cancels += 1
+            rig.effects.push(ChatWindowShiftEffect {
+                kind: "cancel_animation",
+                animation_index: .Some(index)
+            })
+        }
+    }
+    rig.slide_index = .None
+    rig.fade_index = .None
+    chat_window_release_ghost(mut rig)
+    let ghost = rig.ghost
+    match ghost {
+        .Some(value) => {
+            rig.effects.push(ChatWindowShiftEffect {
+                kind: "remove_ghost",
+                parent: .Some(value.wrap_id)
+            })
+        }
+        .None => {}
+    }
+    rig.ghost = .None
+    rig.rig_wrap = .None
+    rig.rig_viewport = .None
+    rig.rig_pitch = 0.0
+}
+
+pub fn ChatWindowToolShiftRig.cancel(mut rig: ChatWindowToolShiftRig) {
+    rig.effects.clear()
+    chat_window_teardown(mut rig)
+}
+
+pub fn ChatWindowToolShiftRig.dispose(mut rig: ChatWindowToolShiftRig) {
+    rig.cancel()
+}
+
+/// Completion callback for the slide animation: releases the ghost and clip
+/// without tearing down the reusable animation handle.
+pub fn ChatWindowToolShiftRig.finish_animation(
+    mut rig: ChatWindowToolShiftRig,
+    animation_index: u64,
+) {
+    rig.effects.clear()
+    if rig.slide_index is .Some(index) && index == animation_index {
+        chat_window_release_ghost(mut rig)
+    }
+}
+
+/// Advance the fake/browser clock; fires the idle teardown once the 2s quiet
+/// period elapses without another shift.
+pub fn ChatWindowToolShiftRig.advance_time(
+    mut rig: ChatWindowToolShiftRig,
+    elapsed_ms: u64,
+) {
+    rig.effects.clear()
+    rig.now_ms += elapsed_ms
+    if rig.idle_deadline_ms is .Some(deadline) && rig.now_ms >= deadline {
+        chat_window_teardown(mut rig)
+    }
+}
+
+/// Run one layout-effect sync. Only the exact "same length, shifted by one
+/// row, outgoing node disconnected" transition plays; everything else snaps.
+pub fn ChatWindowToolShiftRig.sync(
+    mut rig: ChatWindowToolShiftRig,
+    input: ChatWindowShiftSyncInput,
+) {
+    rig.effects.clear()
+    if !input.enabled || input.wrap.is_none() || input.viewport.is_none() {
+        if rig.ghost is .Some(_) { rig.cancel() }
+        rig.previous_keys.clear()
+        for key in input.keys { rig.previous_keys.push(key.clone()) }
+        rig.previous_first_node = if input.viewport.is_some() { input.current_first_node } else { .None }
+        return
+    }
+    let wrap_id = input.wrap ?? 0
+    let viewport_id = input.viewport ?? 0
+    let outgoing = rig.previous_first_node
+    let aligned = chat_window_is_single_row_shift(rig.previous_keys.view_of(), input.keys.view_of())
+    let shifted = aligned && outgoing is .Some(_) && !input.previous_first_node_connected
+    if shifted {
+        let pitch = chat_window_tool_call_row_pitch_px(input.gui_chat_font_size, input.device_pixel_ratio)
+        let rig_ready = false
+        if rig.ghost is .Some(_) && rig.rig_wrap is .Some(wrap_id) &&
+            rig.rig_viewport is .Some(viewport_id) && rig.rig_pitch == pitch {
+            rig_ready = true
+        } else {
+            rig.cancel()
+            if input.viewport_supports_animate {
+                rig.ghost = .Some(ChatWindowShiftGhost {
+                    wrap_id: wrap_id,
+                    aria_hidden: true,
+                    inert: true
+                })
+                rig.effects.push(ChatWindowShiftEffect {
+                    kind: "mount_ghost",
+                    parent: .Some(wrap_id)
+                })
+                let slide_keyframes = chat_window_tool_call_slide_keyframes(pitch, input.device_pixel_ratio)
+                rig.slide_index = .Some(rig.created.len())
+                rig.created.push(ChatWindowAnimationRecord {
+                    kind: "slide",
+                    keyframes: slide_keyframes,
+                    options: ChatWindowAnimationOptions {
+                        duration_ms: CHAT_WINDOW_TOOL_SHIFT_DURATION_MS,
+                        easing: "linear",
+                        fill: "none"
+                    },
+                    plays: 1,
+                    cancels: 0,
+                    current_time_ms: 0,
+                    has_onfinish: true
+                })
+                rig.fade_index = .Some(rig.created.len())
+                rig.created.push(ChatWindowAnimationRecord {
+                    kind: "fade",
+                    keyframes: chat_window_tool_call_fade_keyframes(),
+                    options: ChatWindowAnimationOptions {
+                        duration_ms: CHAT_WINDOW_TOOL_SHIFT_DURATION_MS,
+                        easing: "linear",
+                        fill: "forwards"
+                    },
+                    plays: 1,
+                    cancels: 0,
+                    current_time_ms: 0,
+                    has_onfinish: false
+                })
+                rig.rig_wrap = .Some(wrap_id)
+                rig.rig_viewport = .Some(viewport_id)
+                rig.rig_pitch = pitch
+                rig_ready = true
+            }
+        }
+        if rig_ready {
+            let node_id = outgoing ?? 0
+            let ghost = rig.ghost
+            match ghost {
+                .Some(value) => {
+                    rig.ghost = .Some(ChatWindowShiftGhost {
+                        wrap_id: wrap_id,
+                        child_node_id: .Some(node_id),
+                        child_enter_class_removed: true,
+                        aria_hidden: value.aria_hidden,
+                        inert: value.inert
+                    })
+                }
+                .None => {}
+            }
+            rig.effects.push(ChatWindowShiftEffect {
+                kind: "remove_enter_class",
+                node_id: .Some(node_id)
+            })
+            rig.effects.push(ChatWindowShiftEffect {
+                kind: "reparent_row",
+                parent: .Some(wrap_id),
+                node_id: .Some(node_id)
+            })
+            rig.effects.push(ChatWindowShiftEffect {
+                kind: "clip_wrap",
+                parent: .Some(wrap_id)
+            })
+            rig.wrap_clipped = true
+            rig.clip_wrap = .Some(wrap_id)
+            rig.animating = true
+            if rig.slide_index is .Some(index) {
+                if index < rig.created.len() {
+                    rig.created[index].current_time_ms = 0
+                    rig.created[index].plays += 1
+                }
+            }
+            if rig.fade_index is .Some(index) {
+                if index < rig.created.len() {
+                    rig.created[index].current_time_ms = 0
+                    rig.created[index].plays += 1
+                }
+            }
+            chat_window_clear_idle_timer(mut rig)
+            rig.idle_deadline_ms = .Some(rig.now_ms + CHAT_WINDOW_TOOL_SHIFT_IDLE_TEARDOWN_MS)
+        }
+    }
+    rig.previous_keys.clear()
+    for key in input.keys { rig.previous_keys.push(key.clone()) }
+    rig.previous_first_node = input.current_first_node
+}

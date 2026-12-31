@@ -1,0 +1,77 @@
+namespace state
+
+pub fn PullRequests.set_sort(mut p: PullRequests, value: protocol.PrSort) {
+    if p.sort == value { return }
+    p.sort = value
+    p.revision += 1
+}
+
+pub fn PullRequests.set_query(mut p: PullRequests, value: str) {
+    p.query = value.clone()
+    p.reference_miss = false
+    p.revision += 1
+}
+
+pub fn PullRequests.set_search_open(mut p: PullRequests, value: bool) {
+    p.search_open = value
+    p.revision += 1
+}
+
+pub fn PullRequests.toggle_group(mut p: PullRequests, group: str) {
+    let next: Vec<str> = []
+    let found = false
+    for item in p.collapsed {
+        if item == group { found = true } else { next.push(item.clone()) }
+    }
+    if !found { next.push(group.clone()) }
+    p.collapsed = move next
+    p.revision += 1
+}
+
+pub fn PullRequests.set_filters(mut p: PullRequests, value: protocol.PrListFilters) {
+    p.filters = value.clone()
+    p.revision += 1
+}
+
+pub fn PullRequests.clear_filters(mut p: PullRequests, mut c: Connection) {
+    let state_changed = p.list_state != .Open
+    p.filters = protocol.PrListFilters {}
+    p.sort = .Updated
+    p.query = ""
+    p.reference_miss = false
+    p.revision += 1
+    if state_changed { let _ = p.set_list_state(mut c, .Open) }
+}
+
+/// Resolve Enter in the search field against all loaded rows. Returns the
+/// matched row key (and clears the query) so the UI can resolve its worktree.
+pub fn PullRequests.search_reference(mut p: PullRequests) -> str {
+    let lookup = protocol.find_referenced(p.query, p.entries)
+    match lookup {
+        .One { key } => {
+            p.query = ""
+            p.reference_miss = false
+            p.revision += 1
+            key
+        }
+        .Ambiguous => {
+            p.reference_miss = true
+            p.revision += 1
+            ""
+        }
+        .Missing => {
+            p.reference_miss = protocol.looks_like_reference(p.query)
+            p.revision += 1
+            ""
+        }
+    }
+}
+
+priv fn detail_identity(p: PullRequests) -> str {
+    "${p.detail_generation}|${p.detail_cache_key}|${p.detail_project}|${p.detail_number}|${protocol.source_identity(p.detail_source)}"
+}
+
+priv fn reload_detail_pending(mut p: PullRequests, mut c: Connection) {
+    for item in p.detail_pending { pr_release_token(p,mut c,item.token) }
+    p.detail_pending.clear()
+}

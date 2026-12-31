@@ -1,0 +1,110 @@
+namespace ui_app
+
+priv const RECALL_CARD:str="surface/workspace/body/stage/compose/card"
+
+priv fn recall_item(id:str,blocks:str) -> state.Item {
+    state.Item {id:id.clone(),kind:"user_message",status:"completed",payload:"{\"content\":$blocks}"}
+}
+
+priv fn recall_harness(surface:Surface,width:f32,items:[state.Item]) -> poraui.scene.Harness<Model,Msg> needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let h=pqt_harness(surface,width,900.0)?
+    for item in items {h.model.connection.timeline.items.push(item.clone())}
+    h.model.reconcile()
+    h.redraw()
+    h.input(.Focus(poraui.scene.id(recall_prompt_path(h))))
+    h.redraw()
+    move h
+}
+
+priv fn recall_prompt_path(h:poraui.scene.Harness<Model,Msg>) -> str {
+    "$RECALL_CARD/entry/#${h.model.composer.generation}/prompt"
+}
+
+priv fn recall_press(mut h:poraui.scene.Harness<Model,Msg>,key:ui.KeyIn) -> str {
+    h.key(key)
+    h.redraw()
+    h.model.composer.current.doc.value().to_owned()
+}
+
+test "Up and Down walk the sent prompts and an edit ends browsing" {
+    let h=provide {std.sys.Host} {recall_harness(.Desktop,1440.0,[
+        recall_item("one","[{\"kind\":\"text\",\"text\":\"first\"}]"),
+        recall_item("two","[{\"kind\":\"text\",\"text\":\"second\\nline\"}]")])?}
+    assert recall_press(mut h,.Up)=="second\nline"
+    let range=h.model.composer.current.doc.range()
+    assert range.caret==0 && range.anchor==0 && h.scene.focused()==poraui.scene.id(recall_prompt_path(h))
+    assert recall_press(mut h,.Up)=="first"
+    assert recall_press(mut h,.Up)=="first"
+    assert recall_press(mut h,.Down)=="second\nline"
+    assert h.model.composer.current.doc.range().caret=="second\nline".len()
+    // The caret is on the last line, so Up moves it before it recalls again.
+    assert recall_press(mut h,.Up)=="second\nline" && h.model.composer.current.doc.range().caret<7
+    assert recall_press(mut h,.Up)=="first"
+    assert recall_press(mut h,.Down)=="second\nline"
+    assert recall_press(mut h,.Down).is_empty()
+    assert recall_press(mut h,.Down).is_empty()
+    assert recall_press(mut h,.Up)=="second\nline"
+    h.input(.Commit {text:"!"})
+    h.redraw()
+    assert recall_press(mut h,.Up)=="!second\nline"
+}
+
+test "a draft in the composer keeps the arrows for its caret" {
+    let h=provide {std.sys.Host} {recall_harness(.Desktop,1440.0,[recall_item("one","[{\"kind\":\"text\",\"text\":\"first\"}]")])?}
+    h.input(.Commit {text:"mine"})
+    h.redraw()
+    assert recall_press(mut h,.Up)=="mine" && recall_press(mut h,.Down)=="mine"
+}
+
+test "a wrapped prompt recalls only from its first and last visual line" {
+    let long=""
+    for i in 0..80u64 {long.push("word$i ")}
+    let h=provide {std.sys.Host} {recall_harness(.Desktop,1024.0,[
+        recall_item("one","[{\"kind\":\"text\",\"text\":\"first\"}]"),
+        recall_item("two","[{\"kind\":\"text\",\"text\":${std.json.encode(long)}}]")])?}
+    assert recall_press(mut h,.Up)==long
+    let middle=long.len()/2
+    let _=h.model.composer.current.doc.apply(ui.FieldChange {operation:.Select,
+        selection:ui.doc.Selection {anchor:middle,caret:middle}})
+    h.redraw()
+    assert recall_press(mut h,.Up)==long
+}
+
+test "a recalled prompt keeps the files the host holds and sends them again" {
+    let h=provide {std.sys.Host} {recall_harness(.Desktop,1440.0,[recall_item("one",
+        "[{\"kind\":\"file\",\"path\":\"/tmp/up/a.md\",\"source\":\"attachment\",\"mimeType\":\"text/markdown\"},{\"kind\":\"file\",\"path\":\"/tmp/up/b.md\",\"source\":\"attachment\"},{\"kind\":\"text\",\"text\":\"read \"},{\"kind\":\"file\",\"path\":\"src/app.ts\",\"source\":\"mention\"}]")])?}
+    assert recall_press(mut h,.Up)=="read @src/app.ts"
+    assert !h.model.mentions.open() && h.model.composer.current.files.kept.len()==2
+    let rows="surface/workspace/body/stage/compose/attachments/chosen/kept"
+    assert h.find("$rows/#1").is_some()
+    h.model.media_action(.DropKept {revision:h.model.composer.current.files.revision,index:1})
+    h.redraw()
+    assert h.find("$rows/#1").is_none()
+    while h.model.connection.take() is .Some(_) {}
+    h.model.send()
+    let body=""
+    while h.model.connection.take() is .Some(request) {
+        if request.body.contains("/tmp/up/a.md") {body=request.body.clone()}
+    }
+    assert body.contains("\"kind\":\"attachment\",\"path\":\"/tmp/up/a.md\"") && !body.contains("b.md")
+    assert body.contains("\"kind\":\"file\",\"path\":\"src/app.ts\"")
+}
+
+test "a recalled command does not open the command list over the arrows" {
+    let h=provide {std.sys.Host} {recall_harness(.Desktop,1440.0,[
+        recall_item("one","[{\"kind\":\"text\",\"text\":\"first\"}]"),
+        recall_item("two","[{\"kind\":\"text\",\"text\":\"/plan\"}]")])?}
+    assert recall_press(mut h,.Up)=="/plan"
+    assert recall_press(mut h,.Up)=="first"
+    assert recall_press(mut h,.Down)=="/plan"
+    assert !h.model.palette.open()
+    assert recall_press(mut h,.Down).is_empty()
+}
+
+test "leaving the thread ends browsing" {
+    let h=provide {std.sys.Host} {recall_harness(.Desktop,1440.0,[recall_item("one","[{\"kind\":\"text\",\"text\":\"first\"}]")])?}
+    assert recall_press(mut h,.Up)=="first"
+    assert h.model.recall.browsing(h.model.connection.timeline.thread,"first",h.model.composer.current.files.revision)
+    assert !h.model.recall.browsing("another-thread","first",h.model.composer.current.files.revision)
+}

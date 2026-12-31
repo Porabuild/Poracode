@@ -1,0 +1,195 @@
+namespace protocol
+
+priv const SIDE_CHAT_GOOD_ENV: str = r#"{"protocolVersion":17,"capabilities":{"conversationSnapshots":{"versions":[1]}}}"#
+priv const SIDE_CHAT_OLD_ENV: str = r#"{"protocolVersion":17,"capabilities":{}}"#
+
+test "side chat slash commands exist without provider registration and preserve exact tokens" {
+    let empty: Vec<SideChatSlashCommand> = []
+    let gui = side_chat_commands(empty, "gui", true)
+    assert gui.len() == 1 && gui[0].id == "btw"
+    assert gui[0].label == "Ask a question in a separate side chat"
+    assert side_chat_command_prompt("/btw why this design?", "gui", true) == .Some("why this design?")
+    assert side_chat_command_prompt(" /BTW\nwhat changed?", "gui", true) == .Some("what changed?")
+    assert side_chat_command_prompt("/btw", "gui", true) == .Some("")
+    assert side_chat_command_prompt("/btwhatever", "gui", true).is_none()
+    assert side_chat_command_prompt("explain /btw please", "gui", true).is_none()
+    let provider: Vec<SideChatSlashCommand> = [SideChatSlashCommand { id: "btw", label: "Provider command" }]
+    let reserved = side_chat_commands(provider, "gui", true)
+    assert reserved.len() == 1 && reserved[0].label == "Ask a question in a separate side chat"
+    assert side_chat_command_prompt("/btw hello", "terminal", true).is_none()
+    assert side_chat_commands(Vec.new<SideChatSlashCommand>(), "terminal", true).is_empty()
+    assert side_chat_command_prompt("/btw hello", "gui", false).is_none()
+    assert side_chat_commands(provider, "gui", false)[0].label == "Provider command"
+    assert side_chat_commands(Vec.new<SideChatSlashCommand>(), "gui", false).is_empty()
+    let other: Vec<SideChatSlashCommand> = [SideChatSlashCommand { id: "other", label: "Other" }]
+    let both = side_chat_commands(other, "gui", true)
+    assert both.len() == 2 && both[0].id == "btw" && both[1].id == "other"
+}
+
+test "side chat launch input paints only the question and bounds transcript snapshots" {
+    let segments: Vec<PromptSegment> = [prompt_text("Why?"), side_chat_attachment("/fixture/image.png", "")]
+    let launch = side_chat_launch_input("Why?", segments, "private parent marker")
+    assert launch.prompt == "Why?"
+    assert encode_prompt_segments(launch.segments) == encode_prompt_segments(segments)
+    assert !encode_prompt_segments(launch.segments).contains("private parent marker")
+    assert launch.has_context && launch.client_context.contains("private parent marker")
+    assert launch.client_context == "{\"conversationSnapshot\":{\"text\":\"private parent marker\"}}"
+    let huge = "original request ${std.text.repeat("x", 100000)} recent result"
+    let bounded = side_chat_launch_input("Why?", [], huge)
+    let row = std.json.Cursor.new(bounded.client_context)
+    let text = row.field("conversationSnapshot")?.field("text")?.as_str()?
+    assert utf16_len(text) <= SIDE_CHAT_SNAPSHOT_MAX
+    assert text.starts_with("original request")
+    assert text.ends_with("recent result")
+    assert text.contains("[intermediate conversation context omitted]")
+    assert side_chat_launch_input("Why?", [], "").has_context == false
+    assert side_chat_launch_input("Why?", [], "").client_context.is_empty()
+    let graph = Schema.load(provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? })?;
+    let payload=side_chat_start_payload(SideChatLaunchOptions {
+        project_location_json:r#"{"kind":"posix","path":"/repo"}"#,worktree_path:"",thread_id:"child",agent_kind:"neutral-gui",
+        config_json:r#"{"model":"default"}"#,has_segments:false,user_message_item_id:""
+    },bounded)
+    let projected = graph.project("procedure.startThread.request", payload)?
+    let body = std.json.Cursor.new(projected)
+    let text = body.field("clientContext")?.field("conversationSnapshot")?.field("text")?.as_str()?
+    assert utf16_len(text) <= SIDE_CHAT_SNAPSHOT_MAX
+    assert text.contains("original request") && text.contains("recent result") && text.contains("[intermediate conversation context omitted]")
+}
+
+test "includes normalized tool results without large images or ANSI control sequences" {
+    let tool = SideChatHistoryItem {
+        id: "tool", kind: "tool_call", state: "completed",
+        payload: r#"{"name":"read_file","status":"failed","args":{"path":"missing.txt"},"result":"\u001b[31mnot found\u001b[0m","images":["data:large-image"]}"#,
+        streams: "{}"
+    }
+    let .Some(text) = side_chat_format_context_item(tool) else { assert false; return }
+    assert text.contains("read_file")
+    assert text.contains("not found")
+    assert !text.contains("data:large-image")
+    assert !text.contains("\x1b")
+    let answer = SideChatHistoryItem {
+        id: "answer", kind: "question_answer", state: "completed",
+        payload: r#"{"questions":[{"header":"One","question":"Which?","selected":[{"label":"A","description":"first"}],"customAnswer":"extra"}]}"#,
+        streams: "{}"
+    }
+    assert side_chat_format_context_item(answer) == .Some("Question: Which?\nUser answer: A (first)\nextra")
+    let bad_answer = SideChatHistoryItem { id: "bad", kind: "question_answer", state: "completed", payload: "{\"questions\":[]}", streams: "{}" }
+    assert side_chat_format_context_item(bad_answer) == .Some("")
+    let command = SideChatHistoryItem {
+        id: "cmd", kind: "command_execution", state: "completed",
+        payload: r#"{"command":"pnpm build","exitCode":1,"status":"failed"}"#,
+        streams: r#"{"command_output":"error: missing module"}"#
+    }
+    let .Some(cmd_text) = side_chat_format_context_item(command) else { assert false; return }
+    assert cmd_text.contains("Command: pnpm build")
+    assert cmd_text.contains("exit 1")
+    assert cmd_text.contains("error: missing module")
+    let assistant = SideChatHistoryItem {
+        id: "a", kind: "assistant_message", state: "completed",
+        payload: r#"{"content":[{"kind":"text","text":"display"}]}"#,
+        streams: r#"{"assistant_text":"stream"}"#
+    }
+    assert side_chat_format_context_item(assistant) == .Some("Assistant:\nstream")
+    let suppressed = SideChatHistoryItem {
+        id: "b", kind: "assistant_message", state: "completed",
+        payload: r#"{"displayAuthoritative":true,"content":[{"kind":"text","text":"   "}]}"#,
+        streams: r#"{"assistant_text":"hidden"}"#
+    }
+    assert side_chat_format_context_item(suppressed) == .None
+}
+
+test "side chat payloads preserve project location, segments and capability checks" {
+    assert side_chat_host_supports(SIDE_CHAT_GOOD_ENV)
+    assert !side_chat_host_supports(SIDE_CHAT_OLD_ENV) && !side_chat_host_supports("")
+    let project = r#"{"kind":"posix","path":"/repo","remoteServerId":"remote"}"#
+    assert side_chat_resolve_project_location(project, "") == project
+    assert side_chat_resolve_project_location(project, "/tree") == r#"{"kind":"posix","path":"/tree","remoteServerId":"remote"}"#
+    let windows = r#"{"kind":"windows","path":"C:\\repo"}"#
+    let moved_windows = std.json.Cursor.new(side_chat_resolve_project_location(windows, "C:\\tree"))
+    assert moved_windows.field("kind")?.as_str()? == "windows" && moved_windows.field("path")?.as_str()? == "C:\\tree"
+    assert moved_windows.get_field("remoteServerId")?.is_none()
+    let wsl = r#"{"kind":"wsl","distro":"Ubuntu","linuxPath":"/home/repo","uncPath":"\\\\wsl.localhost\\Ubuntu\\home\\repo","remoteServerId":"remote"}"#
+    let moved = side_chat_resolve_project_location(wsl, "/home/tree")
+    let row = std.json.Cursor.new(moved)
+    assert row.field("kind")?.as_str()? == "wsl"
+    assert row.field("distro")?.as_str()? == "Ubuntu"
+    assert row.field("linuxPath")?.as_str()? == "/home/tree"
+    assert row.field("uncPath")?.as_str()? == "\\\\wsl.localhost\\Ubuntu\\home\\tree"
+    let source = side_chat_source_parse(r#"{"id":"parent","title":"Parent","agentKind":"neutral-gui","presentationMode":"gui","config":{"model":"default","mode":"plan"},"projectId":"project"}"#)?
+    let selection = side_chat_default_selection(source)?
+    let sel = std.json.Cursor.new(selection)
+    assert sel.field("agentKind")?.as_str()? == "neutral-gui"
+    assert sel.field("config")?.field("model")?.as_str()? == "default"
+    assert sel.field("config")?.field("mode")?.as_str()? == "agent"
+    let segments: Vec<PromptSegment> = [side_chat_attachment("/fixture/image.png", "image/png"), side_chat_selection("quoted")]
+    let launch = side_chat_launch_input("Why?", segments, "context")
+    let payload=side_chat_start_payload(SideChatLaunchOptions {
+        project_location_json:project.clone(),worktree_path:"/tree",thread_id:"child",agent_kind:"neutral-gui",
+        config_json:r#"{"model":"default"}"#,has_segments:true,user_message_item_id:"user-side-1"
+    },launch)
+    let graph = Schema.load(provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? })?
+    let projected = graph.project("procedure.startThread.request", payload)?
+    let body = std.json.Cursor.new(projected)
+    assert body.field("threadId")?.as_str()? == "child"
+    assert body.field("projectLocation")?.field("path")?.as_str()? == "/tree"
+    assert body.field("segments")?.index(0)?.field("kind")?.as_str()? == "attachment"
+    assert body.field("segments")?.index(1)?.field("content")?.as_str()? == "quoted"
+    assert body.field("clientContext")?.field("conversationSnapshot")?.field("text")?.as_str()? == "context"
+    assert body.field("userMessageItemId")?.as_str()? == "user-side-1"
+}
+
+test "side chat bootstrap and ownership payloads round-trip and bind only draft ownership" {
+    let entry = side_chat_bootstrap_parse(r#"{"id":"entry","prompt":"","title":"Side chat","context":null,"source":{"id":"parent"},"existingThreadId":"child","segments":[{"kind":"text","content":"quote","selection":true}],"selection":{"agentKind":"neutral-gui","config":{"model":"default"}}}"#)?
+    assert entry.id == "entry" && entry.source.id == "parent"
+    assert entry.existing_thread_id == "child" && entry.has_segments && entry.segments[0].selection
+    let round = side_chat_bootstrap_parse(side_chat_bootstrap_json(entry))?
+    assert round.prompt == "" && round.title == "Side chat" && round.source.id == "parent"
+    assert round.existing_thread_id == "child" && round.has_selection
+    let bound = side_chat_binding_json(entry)
+    let row = std.json.Cursor.new(bound)
+    assert row.field("id")?.as_str()? == "entry" && row.field("prompt")?.as_str()? == ""
+    assert row.get_field("source")?.is_none() && row.get_field("appendText")?.is_none()
+    let updated=entry.clone()
+    updated.prompt="Why?"
+    let full_binding=side_chat_thread_binding_json(updated,"child",r#"{"id":"child","title":"Child"}"#)
+    let full = std.json.Cursor.new(full_binding)
+    assert full.field("id")?.as_str()? == "entry" && full.field("threadId")?.as_str()? == "child"
+    assert full.field("thread")?.field("id")?.as_str()? == "child"
+    assert full.field("prompt")?.as_str()? == "Why?" && full.field("segments")?.index(0)?.field("selection")?.as_bool()?
+    assert full.get_field("source")?.is_none() && full.field("selection")?.field("agentKind")?.as_str()? == "neutral-gui"
+    let event = side_chat_ownership_parse(r#"{"threadIds":["child"],"composerInput":{"composerId":"side-chat:entry","text":"quote"}}"#)?
+    assert event.thread_ids == ["child"] && !event.has_panel && !event.has_panels
+    assert event.composer_input is .Some(input) && input.composer_id == "side-chat:entry" && input.text == "quote"
+    let closed = side_chat_ownership_parse(r#"{"threadIds":[],"panel":null,"detachedIds":[]}"#)?
+    assert closed.has_panel && closed.panel.is_none() && closed.has_detached && closed.detached_ids.is_empty()
+}
+
+test "side chat history pages enforce the bounded echo and monotonic requests" {
+    let good = r#"{"reads":"bounded-v1","items":[{"id":"one","type":"user_message","state":"completed","payload":{"content":[{"kind":"text","text":"ask"}]},"streams":{}}],"nextCursor":5}"#
+    let page = side_chat_history_page(good, false)?
+    assert page.has_reads && page.has_next && page.next_cursor == 5 && page.items.len() == 1
+    assert page.items[0].id == "one" && page.items[0].kind == "user_message"
+    let legacy = side_chat_history_page(r#"{"items":[],"nextCursor":null}"#, false)?
+    assert !legacy.has_reads && !legacy.has_next
+    let strict: Option<SideChatHistoryPage> = try side_chat_history_page(r#"{"items":[],"nextCursor":null}"#, true)
+    assert strict.is_none()
+    let wrong: Option<SideChatHistoryPage> = try side_chat_history_page(r#"{"reads":"future","items":[],"nextCursor":null}"#, false)
+    assert wrong.is_none()
+    assert side_chat_history_path("thread x", .None) == "/api/threads/thread%20x/history/items?reads=bounded-v1&limit=500&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert side_chat_history_path("t", .Some(9)) == "/api/threads/t/history/items?reads=bounded-v1&limit=500&beforePosition=9&maxBytes=33554432&maxDecodeBytes=67108864"
+}
+
+test "side chat transcript budgets parse context sizes and bound handoff shares" {
+    assert side_chat_context_window_tokens("32k") == .Some(32000u64)
+    assert side_chat_context_window_tokens("1,000") == .Some(1000u64)
+    assert side_chat_context_window_tokens("200K") == .Some(200000u64)
+    assert side_chat_context_window_tokens("1.5m") == .Some(1500000u64)
+    assert side_chat_context_window_tokens("999") == .None
+    assert side_chat_context_window_tokens("nope") == .None
+    assert side_chat_handoff_budget("32k") == 44800
+    assert side_chat_handoff_budget("") == 400000
+    assert side_chat_handoff_budget("1m") == 1400000
+    assert side_chat_turn_budget("200k") == 50000
+    assert side_chat_turn_budget("32k") == 44800
+    assert side_chat_turn_budget("") == 50000
+}

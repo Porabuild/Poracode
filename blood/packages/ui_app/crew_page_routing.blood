@@ -1,0 +1,540 @@
+namespace ui_app
+
+priv fn crp_source_label(s: Model, source: str) -> view str from { s, source } {
+    match source {
+        "manual-override" => s.catalog.text("Manual override")
+        "tag-affinity" => s.catalog.text("Task match")
+        "crossagent-usage" => s.catalog.text("Crossagents usage")
+        "favorite" => s.catalog.text("Favorite")
+        "agent-usage" => s.catalog.text("Agent usage")
+        _ => s.catalog.text("Built-in order")
+    }
+}
+
+priv fn crp_plural_uses(s: Model, count: u64) -> str {
+    let template = s.catalog.text("{0, plural, one {# use} other {# uses}}").to_owned()
+    let one = template.find("one {") ?? template.len()
+    let other = template.find("other {") ?? template.len()
+    let start = if count == 1u64 { one + 5 } else { other + 7 }
+    if start > template.len() { return "$count" }
+    let rest = template[start..template.len()].clone()
+    let end = rest.find("}") ?? rest.len()
+    let body = rest[0..end].clone()
+    body.replace("#", "$count")
+}
+
+priv fn crp_provider_label(s: Model, kind: str) -> str {
+    for status in s.connection.providers {
+        if status.kind == kind { return status.name.clone() }
+    }
+    kind.clone()
+}
+
+priv fn crp_notice_text(s: Model) -> str {
+    let notice = s.crew_page.routing.notice.clone()
+    match notice {
+        "remove-route-failed" => s.catalog.text("Unable to remove pinned route.").to_owned()
+        "update-tags-failed" => s.catalog.text("Unable to update learned tags.").to_owned()
+        "remove-memory-failed" => s.catalog.text("Unable to remove memory entry.").to_owned()
+        "filter-failed" | "save-guide-failed" | "settings-unavailable" =>
+            s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again.").to_owned()
+        _ => ""
+    }
+}
+
+priv fn crp_small_icon_action(s: Model, mut v: ui.View<Msg>, key: str, name: str, icon: poraui.theme.IconName,
+    danger: bool, disabled: bool, move msg: Msg) {
+    let t = page_theme(s)
+    let tint = if danger { t.danger } else { poraui.core.mix_oklab(t.surface, t.muted, 0.7) }
+    let hover = if danger { poraui.core.with_alpha(t.danger, 0.10) } else { crp_row_hover(t) }
+    let clear = ui.Color.clear()
+    let style = ui.Style {
+        color: .Some(clear), bg: .Some(clear)
+        hover_bg: .Some(if disabled { clear } else { poraui.ink(hover) })
+        pressed_bg: .Some(if disabled { clear } else { poraui.ink(hover) })
+        pad: ui.Insets.zero(), corners: .Circle, opacity: if disabled { 0.5 } else { 1.0 }
+    }
+    v.stack(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+        v.button_box("action", name, .Fill, .Fill, v.style(style), msg)
+        v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
+        v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, "icon", icon, 14.0, tint, "")
+        }
+    }
+}
+
+priv fn crp_ranked_list(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let snapshot = s.crew_page.routing.snapshot
+    if snapshot.ranked.len() == 0 { return }
+    let card = ui.Style {
+        bg: .Some(poraui.ink(t.surface)), radius: 8.0, border_w: 1.0,
+        border: .Some(poraui.ink(crp_hairline(t))), clip_children: true
+    }
+    v.scroll("ranked-scroll", ui.Box { w: .Fill, max_h: 320.0, gap: 0.0, style: v.style(card) }) { mut v =>
+        for i in 0..snapshot.ranked.len() {
+            let entry = snapshot.ranked[i]
+            v.col_at("ranked", i, ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                v.row("row", ui.Box { w: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                    v.text_box("rank", "#${entry.rank}", .Fixed(28.0), .Fixed(16.0), v.style(ui.Style {
+                        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true },
+                        color: .Some(poraui.ink(t.muted))
+                    }))
+                    v.col("body", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                        let title = "${entry.label} · ${entry.model_label}"
+                        poraui.text(mut v, "title", title, t, poraui.Text { size: 14.0, line_height: 20.0, width: .Fill })
+                        let mut_detail = ""
+                        if entry.reasoning != "" {
+                            mut_detail = state.crew_policy_effort_label(entry.reasoning.clone(), s.catalog)
+                        }
+                        if entry.fast {
+                            if mut_detail.is_empty() { mut_detail = s.catalog.text("Fast").to_owned() }
+                            else { mut_detail.push(" · "); mut_detail.push(s.catalog.text("Fast")) }
+                        }
+                        if !mut_detail.is_empty() {
+                            poraui.text(mut v, "detail", mut_detail, t, poraui.Text { size: 12.0, line_height: 18.0, muted: true, width: .Fill })
+                        }
+                        if !entry.learned_tags.is_empty() {
+                            let tags = ""
+                            let count = std.num.min(entry.learned_tags.len(), 5u64)
+                            for ti in 0..count {
+                                if ti > 0 { tags.push(" · ") }
+                                let tag = entry.learned_tags[ti]
+                                tags.push("#${tag.tag} (${tag.count})")
+                            }
+                            poraui.text(mut v, "tags", tags, t, poraui.Text { size: 12.0, line_height: 18.0, muted: true, width: .Fill })
+                        }
+                    }
+                    v.col("source", ui.Box { w: .Fixed(96.0), gap: 0.0, align: .End }) { mut v =>
+                        v.row("source-label", ui.Box { w: .Fill, justify: .End }) { mut v =>
+                            poraui.text(mut v, "text", crp_source_label(s, entry.source.clone()), t,
+                                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Hug })
+                        }
+                        if entry.usage_count > 0 {
+                            v.row("uses", ui.Box { w: .Fill, justify: .End }) { mut v =>
+                                poraui.text(mut v, "text", crp_plural_uses(s, entry.usage_count), t,
+                                    poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Hug })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn crp_pinned_section(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, width: f32) {
+    let routing = s.crew_page.routing
+    if routing.overrides.is_empty() { return }
+    let can_private = state.crew_routing_can_private(routing, s.connection)
+    let ranked_kinds: Vec<str> = []
+    for entry in routing.snapshot.ranked {
+        let kind = entry.provider.clone()
+        if !ranked_kinds.contains(kind) { ranked_kinds.push(entry.provider.clone()) }
+    }
+    v.col("pinned", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        v.col("head", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+            poraui.text(mut v, "title", s.catalog.text("Pinned task routes"), t, poraui.Text { size: 14.0, face: ui.FACE_MEDIUM, line_height: 20.0, width: .Fill })
+            poraui.text(mut v, "description", s.catalog.text("Manual routes override learned routing whenever all of their task tags match."), t,
+                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        }
+        let card = ui.Style {
+            bg: .Some(poraui.ink(t.surface)), radius: 8.0, border_w: 1.0,
+            border: .Some(poraui.ink(crp_hairline(t))), clip_children: true
+        }
+        v.col("card", ui.Box { w: .Fill, gap: 0.0, style: v.style(card) }) { mut v =>
+            for i in 0..routing.overrides.len() {
+                let override = routing.overrides[i]
+                let tag_label = ""
+                for ti in 0..override.tags.len() {
+                    if ti > 0 { tag_label.push(" + ") }
+                    tag_label.push("#")
+                    tag_label.push(override.tags[ti].clone())
+                }
+                let key = std.text.join(override.tags.clone(), " ")
+                let mut_detail = override.agent_kind.clone()
+                if !override.model_id.is_empty() {
+                    mut_detail.push(" · ")
+                    mut_detail.push(override.model_id.clone())
+                }
+                if override.effort is .Some(value) && !value.is_empty() {
+                    mut_detail.push(" · ")
+                    mut_detail.push(state.crew_policy_effort_label(value, s.catalog))
+                }
+                if override.fast is .Some(true) {
+                    mut_detail.push(" · ")
+                    mut_detail.push(s.catalog.text("Fast"))
+                }
+                if !ranked_kinds.contains(override.agent_kind.clone()) {
+                    mut_detail.push(" · ")
+                    mut_detail.push(s.catalog.text("Unavailable provider"))
+                }
+                v.col_at("route", i, ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                    v.row("row", ui.Box { w: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                        v.col("text", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                            poraui.text(mut v, "tags", tag_label.clone(), t, poraui.Text { size: 12.0, line_height: 16.0, width: .Fill })
+                            poraui.text(mut v, "detail", mut_detail.clone(), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                        }
+                        if can_private {
+                            let label = s.catalog.text("Remove pinned route for {tagLabel}").to_owned().replace("{tagLabel}", tag_label.clone())
+                            let busy = routing.busy_key == "route:$key"
+                            crp_small_icon_action(s, mut v, "remove", label, .Trash2, true, busy,
+                                .CrewPage(.RoutingRemoveOverride { index: i }))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let _ = width
+}
+
+priv fn crp_memory_entry_key(entry: protocol.CrewPageSelectionUsage) -> str {
+    protocol.crew_page_selection_usage_key_json(entry)
+}
+
+priv fn crp_tag_editor(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, entry: protocol.CrewPageSelectionUsage, index: u64, can_private: bool) {
+    let key = crp_memory_entry_key(entry)
+    let tags = if entry.tags is .Some(values) { values } else { [] }
+    let busy = s.crew_page.routing.busy_key == "tag:$key"
+    v.col("tag-editor", ui.Box {
+        w: .Fill, gap: 8.0, pad: ui.Insets.all(8.0)
+        style: v.style(ui.Style {
+            bg: .Some(poraui.ink(t.overlay)), radius: 8.0, border_w: 1.0,
+            border: .Some(poraui.ink(crp_hairline(t)))
+        })
+    }) { mut v =>
+        poraui.text(mut v, "title", s.catalog.text("Task tags"), t, poraui.Text { size: 12.0, face: ui.FACE_MEDIUM, line_height: 16.0 })
+        if tags.is_empty() {
+            poraui.text(mut v, "empty", s.catalog.text("No tags — the entry stops influencing tag affinity."), t,
+                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        } else {
+            v.row("tags", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                for ti in 0..tags.len() {
+                    let tag = tags[ti].clone()
+                    v.row_at("tag", ti, ui.Box {
+                        h: .Fixed(22.0), gap: 2.0, align: .Center, pad: ui.Insets { left: 6.0, right: 2.0 }
+                        style: v.style(ui.Style {
+                            bg: .Some(poraui.ink(t.overlay)), radius: 6.0, border_w: 1.0,
+                            border: .Some(poraui.ink(t.border))
+                        })
+                    }) { mut v =>
+                        poraui.text(mut v, "text", "#${tag.clone()}", t, poraui.Text { size: 11.0, line_height: 14.0 })
+                        let label = s.catalog.text("Remove tag {tag}").to_owned().replace("{tag}", tag.clone())
+                        crp_small_icon_action(s, mut v, "remove", label, .X, false, busy || !can_private,
+                            .CrewPage(.RoutingTagRemove { index, tag: tag.clone() }))
+                    }
+                }
+            }
+        }
+        v.row("add", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            let draft = s.crew_page.routing.tag_draft.clone()
+            v.col("input", ui.Box { w: .Fill }) { mut v =>
+                app_input(s,mut v, "tag-input", s.catalog.text("Add tag"), draft.clone(), t,
+                    poraui.Input { size: .Sm, disabled: busy || !can_private }) { move value =>
+                    .CrewPage(.RoutingTagDraft { value: move value })
+                }
+            }
+            let add_label = s.catalog.text("Add tag")
+            app_button(s,mut v, "add-tag", add_label, t, poraui.Button {
+                size: .Sm, variant: .Secondary, icon_only: true, icon: .Some(.Plus),
+                disabled: protocol.trim_js(draft).is_empty() || busy || !can_private
+            }, .CrewPage(.RoutingTagAdd { index }))
+        }
+    }
+}
+
+priv fn crp_learned_section(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let routing = s.crew_page.routing
+    let can_private = state.crew_routing_can_private(routing, s.connection)
+    let indices = state.crew_routing_learned_indices(routing)
+    v.col("learned", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        v.col("head", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+            poraui.text(mut v, "title", s.catalog.text("Learned selections"), t, poraui.Text { size: 14.0, face: ui.FACE_MEDIUM, line_height: 20.0, width: .Fill })
+            poraui.text(mut v, "description", s.catalog.text("Explicit selections recorded from past delegations — they feed the routing order above. Edit the tags or remove entries to reshape it."), t,
+                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        }
+        if indices.is_empty() {
+            poraui.text(mut v, "empty", s.catalog.text("No learned selections yet."), t,
+                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            return
+        }
+        let card = ui.Style {
+            bg: .Some(poraui.ink(t.surface)), radius: 8.0, border_w: 1.0,
+            border: .Some(poraui.ink(crp_hairline(t))), clip_children: true
+        }
+        v.scroll("card", ui.Box { w: .Fill, max_h: 320.0, gap: 0.0, style: v.style(card) }) { mut v =>
+            for disp in 0..indices.len() {
+                let index = indices[disp]
+                let entry = routing.selection_usage[index]
+                let key = crp_memory_entry_key(entry)
+                let tags = if entry.tags is .Some(values) { values } else { [] }
+                let provider_label = crp_provider_label(s, entry.agent_kind.clone())
+                let mut_detail = entry.model_id.clone()
+                if entry.effort is .Some(value) && !value.is_empty() {
+                    mut_detail.push(" · ")
+                    mut_detail.push(state.crew_policy_effort_label(value, s.catalog))
+                }
+                if entry.fast {
+                    mut_detail.push(" · ")
+                    mut_detail.push(s.catalog.text("Fast"))
+                }
+                let tag_line = ""
+                for ti in 0..tags.len() {
+                    if ti > 0 { tag_line.push(" · ") }
+                    tag_line.push("#")
+                    tag_line.push(tags[ti].clone())
+                }
+                let busy = routing.busy_key == "tag:$key" || routing.busy_key == "mem:$key"
+                let editing_tags = routing.tag_key == key
+                v.col_at("memory", disp, ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                    v.row("row", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                        v.col("text", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                            poraui.text(mut v, "provider", provider_label.clone(), t, poraui.Text { size: 14.0, line_height: 20.0, width: .Fill })
+                            poraui.text(mut v, "detail", mut_detail.clone(), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                            poraui.text(mut v, "tags", tag_line.clone(), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                        }
+                        v.col("uses", ui.Box { w: .Hug, gap: 0.0, align: .End }) { mut v =>
+                            poraui.text(mut v, "text", crp_plural_uses(s, entry.count), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true })
+                        }
+                        if can_private {
+                            let edit_label = s.catalog.text("Edit tags for {label}").to_owned().replace("{label}", provider_label.clone())
+                            crp_small_icon_action(s, mut v, "edit", edit_label, .Pencil, false, busy,
+                                .CrewPage(.RoutingTagToggle { index }))
+                            let remove_label = s.catalog.text("Remove memory entry for {0}").to_owned().replace("{0}", provider_label.clone())
+                            crp_small_icon_action(s, mut v, "remove", remove_label, .Trash2, true, busy,
+                                .CrewPage(.RoutingMemoryRemove { index }))
+                        }
+                    }
+                    if editing_tags {
+                        crp_tag_editor(s, mut v, t, entry.clone(), index, can_private)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn crp_filter_row(s: Model, mut v: ui.View<Msg>, key: str, label: str, state_value: str, paused_or_hidden: bool,
+    disabled: bool, is_provider: bool, kind: str, move msg: Msg) {
+    let t = page_theme(s)
+    let height: f32 = if is_provider { 32.0 } else { 28.0 }
+    let state_label = if state_value == "all" { s.catalog.text("Checked") } else if state_value == "some" { s.catalog.text("Partially checked") } else { s.catalog.text("Unchecked") }
+    let clear = ui.Color.clear()
+    let style = ui.Style {
+        color: .Some(clear), bg: .Some(if is_provider { poraui.ink(t.overlay) } else { clear }),
+        hover_bg: .Some(if disabled { clear } else { poraui.ink(crp_row_hover(t)) }),
+        pressed_bg: .Some(if disabled { clear } else { poraui.ink(crp_row_hover(t)) }),
+        pad: ui.Insets.zero(), radius: 4.0, opacity: if disabled { 0.4 } else { 1.0 }
+    }
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(height) }) { mut v =>
+        v.button_box("action", label.clone(), .Fill, .Fill, v.style(style), msg)
+        v.describe(ui.SELECTABLE | (if state_value == "all" { ui.SELECTED } else { 0u8 }) | (if disabled { ui.DISABLED } else { 0u8 }), "($state_label)")
+        v.row("content", ui.Box {
+            h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(4.0, 0.0), w: .Fill,
+            style: v.style(ui.Style { clip_children: true })
+        }) { mut v =>
+            v.decorative()
+            let indicator_bg: ui.Color = if state_value == "all" { poraui.ink(t.foreground) }
+                else if state_value == "some" { poraui.ink(poraui.core.with_alpha(t.foreground, 0.15)) }
+                else { clear }
+            let indicator_border: ui.Color = if state_value == "all" { poraui.ink(t.foreground) }
+                else if state_value == "some" { poraui.ink(poraui.core.with_alpha(t.foreground, 0.5)) }
+                else { poraui.ink(poraui.core.with_alpha(t.foreground, 0.3)) }
+            v.row("check", ui.Box {
+                w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center,
+                style: v.style(ui.Style {
+                    bg: .Some(indicator_bg), border_w: 1.0, border: .Some(indicator_border), radius: 7.0
+                })
+            }) { mut v =>
+                if state_value == "all" {
+                    draw_icon(mut v, "mark", .Check, 10.0, t.background, "")
+                } else if state_value == "some" {
+                    draw_icon(mut v, "mark", .Minus, 10.0, t.foreground, "")
+                }
+            }
+            if is_provider {
+                agent_mark(s, mut v, "provider", kind.clone(), 14.0, t.foreground)
+            }
+            let face: u8 = if is_provider { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+            let size: f32 = if is_provider { 13.0 } else { 12.0 }
+            v.text_box("label", label, .Fill, .Fixed(if is_provider { 18.0 } else { 16.0 }), v.style(ui.Style {
+                font: ui.Font { size_pt: size, face, explicit_face: true },
+                color: .Some(poraui.ink(if is_provider { t.foreground } else if paused_or_hidden { t.muted } else { t.foreground })),
+                text_trim: .Cap
+            }))
+        }
+    }
+}
+
+priv fn crp_filter_panel(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, width: f32) {
+    let routing = s.crew_page.routing
+    let providers = state.crew_routing_filter_providers(routing, s.connection)
+    let (visible, total) = state.crew_routing_filter_counts(providers)
+    let pending = routing.pending_write is .Some(_)
+    let permitted = s.connection.permits("settings-write") && s.connection.phase == .Live
+    let locked = pending || !permitted
+    let query = std.text.lower(routing.filter_query.trim())
+    let card = ui.Style {
+        bg: .Some(poraui.ink(t.overlay)), radius: 8.0, border_w: 1.0,
+        border: .Some(poraui.ink(crp_hairline_strong(t))), clip_children: true
+    }
+    v.col("filter-panel", ui.Box {
+        w: .Fixed(width), gap: 0.0, style: v.style(card)
+    }) { mut v =>
+        v.row("search-row", ui.Box { w: .Fill, h: .Fixed(36.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            draw_icon(mut v, "icon", .Search, 14.0, t.muted, "")
+            v.col("field", ui.Box { w: .Fill }) { mut v =>
+                app_input(s,mut v, "search", s.catalog.text("Search models"), routing.filter_query.clone(), t,
+                    poraui.Input { size: .Sm }) { move value =>
+                    .CrewPage(.RoutingFilterQuery { value: move value })
+                }
+            }
+        }
+        v.row("summary", ui.Box { w: .Fill, h: .Fixed(30.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            let summary = ""
+            if query.is_empty() {
+                summary = s.catalog.text("{visibleCount} of {totalCount} usable").to_owned()
+                    .replace("{visibleCount}", "$visible").replace("{totalCount}", "$total")
+            } else {
+                summary = s.catalog.text("{visibleCount} of {totalCount} usable").to_owned()
+                    .replace("{visibleCount}", "0").replace("{totalCount}", "0")
+            }
+            poraui.text(mut v, "count", summary, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+            let show_label = s.catalog.text("Show all")
+            let hide_label = s.catalog.text("Hide all")
+            action(mut v, "show-all", show_label, show_label, t, ActionStyle {
+                width: 54.0, height: 20.0, size: 11.0, inset: 2.0, muted: disabled_flag_color(locked || total == 0), disabled: locked || total == 0, face: ui.FACE_REGULAR
+            }, .CrewPage(.RoutingShowAll))
+            poraui.text(mut v, "dot", "·", t, poraui.Text { size: 11.0, muted: true })
+            action(mut v, "hide-all", hide_label, hide_label, t, ActionStyle {
+                width: 48.0, height: 20.0, size: 11.0, inset: 2.0, muted: true, disabled: locked || total == 0, face: ui.FACE_REGULAR
+            }, .CrewPage(.RoutingHideAll))
+        }
+        v.scroll("providers", ui.Box { w: .Fill, max_h: 300.0, gap: 2.0, pad: ui.Insets.all(6.0) }) { mut v =>
+            let shown = 0u64
+            if providers.is_empty() {
+                poraui.text(mut v, "empty", s.catalog.text("No models found"), t,
+                    poraui.Text { size: 12.0, line_height: 16.0, muted: true, align: .Center, width: .Fill })
+            }
+            for p in 0..providers.len() {
+                let provider = providers[p].clone()
+                let matches_provider = query.is_empty() || std.text.lower(provider.label).contains(query)
+                let mut_visible_models = 0u64
+                for model in provider.models.clone() {
+                    if query.is_empty() || matches_provider || std.text.lower(model.label).contains(query) {
+                        mut_visible_models += 1
+                    }
+                }
+                if !query.is_empty() && mut_visible_models == 0 { continue }
+                v.col_at("provider-row", p, ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    let paused = provider.paused
+                    let check_checked = paused
+                    crp_filter_row(s, mut v, "head", provider.label.clone(), provider.state.clone(), paused, locked,
+                        true, provider.kind.clone(), .CrewPage(.RoutingToggleProvider { kind: provider.kind.clone(), checked: check_checked }))
+                    for m in 0..provider.models.len() {
+                        let model = provider.models[m].clone()
+                        if !query.is_empty() && !matches_provider && !std.text.lower(model.label).contains(query) { continue }
+                        let hidden = model.hidden
+                        let state_value = if hidden || provider.paused { "none" } else { "all" }
+                        v.col_at("models", m, ui.Box { w: .Fill }) { mut v =>
+                            crp_filter_row(s, mut v, "row", model.label.clone(), state_value, hidden || provider.paused,
+                                locked || provider.paused, false, provider.kind.clone(),
+                                .CrewPage(.RoutingToggleModel { kind: provider.kind.clone(), model: model.id.clone(), checked: hidden }))
+                        }
+                    }
+                }
+                shown += 1
+            }
+            let _ = shown
+        }
+        v.row("footer", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+            poraui.text(mut v, "text", s.catalog.text("Unchecked providers and models are excluded from automatic Crossagents routing, but remain available for manual agent threads."), t,
+                poraui.Text { size: 11.0, line_height: 15.0, muted: true, width: .Fill })
+        }
+    }
+}
+
+priv fn disabled_flag_color(locked: bool) -> bool { locked }
+
+pub fn crew_page_routing_content(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = page_theme(s)
+    let routing = s.crew_page.routing
+    let providers = state.crew_routing_filter_providers(routing, s.connection)
+    let (visible, total) = state.crew_routing_filter_counts(providers)
+    let can_private = state.crew_routing_can_private(routing, s.connection)
+    v.col("routing", ui.Box { w: .Fill, gap: 20.0 }) { mut v =>
+        let notice = crp_notice_text(s)
+        if !notice.is_empty() {
+            poraui.field_error(mut v, "notice", notice, t)
+        }
+        v.col("order", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                poraui.text(mut v, "title", s.catalog.text("Current routing order"), t, poraui.Text { size: 14.0, face: ui.FACE_MEDIUM, line_height: 20.0, width: .Fill })
+                let trigger_value = "${s.catalog.text("Auto-selection")} $visible/$total"
+                let trigger_name = s.catalog.text("Crossagents auto-selection")
+                let face = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
+                let tw = v.measure_text(trigger_value, face)
+                action(mut v, "filter", trigger_name, trigger_value, t, ActionStyle {
+                    width: std.f32.ceil(tw) + 30.0, height: 32.0, size: 12.0, active: true, inset: 12.0, gap: 4.0
+                }, .CrewPage(.RoutingFilterOpen))
+            }
+            poraui.text(mut v, "description", s.catalog.text("Agents classify delegated work with task tags. Manual task routes rank first, followed by matching learned routes, global Crossagents usage, normal agent usage and favorites, and built-in order."), t,
+                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            if routing.filter_open {
+                crp_filter_panel(s, mut v, t, std.f32.min(width, 384.0))
+            }
+            crp_ranked_list(s, mut v, t)
+            let ranked_kinds: Vec<str> = []
+            for entry in routing.snapshot.ranked {
+                let kind = entry.provider.clone()
+                if !ranked_kinds.contains(kind) { ranked_kinds.push(entry.provider.clone()) }
+            }
+            let skipped_names: Vec<str> = []
+            for provider in routing.snapshot.providers {
+                if ranked_kinds.contains(provider.kind.clone()) { continue }
+                let label = if provider.label.is_empty() { crp_provider_label(s, provider.kind.clone()) } else { provider.label.clone() }
+                if !skipped_names.contains(label.clone()) { skipped_names.push(move label) }
+            }
+            if !skipped_names.is_empty() {
+                let joined = std.text.join(skipped_names, ", ")
+                let text = s.catalog.text("Skipped by Crossagents: {0}").to_owned().replace("{0}", joined)
+                poraui.text(mut v, "skipped", text, t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            }
+            poraui.text(mut v, "unavailable-note", s.catalog.text("Anything currently unavailable — a provider, model, reasoning level, or Fast mode — is skipped automatically. Unchecked providers and models are skipped until re-checked."), t,
+                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        }
+        crp_pinned_section(s, mut v, t, width)
+        crp_learned_section(s, mut v, t)
+        v.col("guide-section", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            poraui.text(mut v, "title", s.catalog.text("Crossagent routing guide"), t, poraui.Text { size: 14.0, face: ui.FACE_MEDIUM, line_height: 20.0, width: .Fill })
+            poraui.text(mut v, "description", s.catalog.text("Instructions agents follow when choosing which agent or model to delegate to."), t,
+                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            v.stack("guide", ui.Box { w: .Fill, h: .Fixed(88.0) }) { mut v =>
+                poraui.text_area(mut v, "input", s.catalog.text("Crossagent routing guide"), s.crew_page.guide_doc,
+                    88.0, t, poraui.Input { size: .Sm, disabled: !can_private }) { move change =>
+                    .CrewPage(.RoutingGuideChange { change: move change })
+                }
+                v.on_input { move event =>
+                    if event.kind is .Blur { .Send(.CrewPage(.RoutingGuideCommit)) } else { .Pass }
+                }
+            }
+            let _ = width
+        }
+    }
+}
+
+pub fn crew_page_routing_modal(s: Model, mut v: ui.View<Msg>) {
+    let t = page_theme(s)
+    let small = compact(s.surface, v.width())
+    let title = s.catalog.text("Crossagents")
+    modal(s, mut v, "crew-page-routing", title, t, poraui.Panel {
+        width: 640.0, padding: 20.0, gap: 12.0
+    }, .CrewPage(.CloseRouting)) { mut v =>
+        let panel_width = if small { v.width() } else { 600.0 }
+        let max_h = if small { std.f32.max(220.0, v.height() - 118.0) } else { 680.0 }
+        v.scroll("scroll", ui.Box { w: .Fill, max_h, gap: 0.0 }) { mut v =>
+            crew_page_routing_content(s, mut v, panel_width)
+        }
+    }
+}

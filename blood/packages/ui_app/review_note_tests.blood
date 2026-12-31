@@ -1,0 +1,107 @@
+namespace ui_app
+
+priv fn commented_patch(surface:Surface,staged:bool)->Model needs {std.sys.Fs}
+    fails {protocol.Rejection,protocol.InvalidLink,std.json.Bad,std.sys.IoError,std.Malformed} {
+    let model=review_fixture(surface)?
+    let snapshot=if staged {
+        r#"{"isRepo":true,"branch":"main","tracking":"","hasRemote":false,"remoteInfo":null,"ahead":0,"behind":0,"totalInsertions":1,"totalDeletions":0,"unstaged":[],"staged":[{"path":"src/example.ts","status":"M","staged":true,"insertions":1,"deletions":0}]}"#
+    } else {
+        r#"{"isRepo":true,"branch":"main","tracking":"","hasRemote":false,"remoteInfo":null,"ahead":0,"behind":0,"totalInsertions":1,"totalDeletions":0,"staged":[],"unstaged":[{"path":"src/example.ts","status":"M","staged":false,"insertions":1,"deletions":0}]}"#
+    }
+    model.git.repo.snapshot.status=protocol.git_status(std.json.Cursor.new(snapshot))?
+    let diff=if staged {"diff --git a/src/example.ts b/src/example.ts\n--- a/src/example.ts\n+++ b/src/example.ts\n@@ -1 +1,2 @@\n before\n+after\n"}
+        else {"--- a/src/example.ts\n+++ b/src/example.ts\n@@ -42 +42 @@\n-before\n+after\n"}
+    model.git.repo.patch=state.Patch.parse("src/example.ts",staged,diff)?
+    move model
+}
+
+priv fn fill_comment(mut h:poraui.scene.Harness<Model,Msg>,root:str,text:str) {
+    let doc="$root/field/comment"
+    assert h.speak(doc).contains("Review comment")
+    assert h.model.git.is_note_field(poraui.scene.id(doc))
+    h.input(.Focus(poraui.scene.id(doc)))
+    h.input(.Commit {text:text.clone()})
+    h.redraw()
+    assert h.model.git.note.doc.value()==text
+}
+
+test "commenting on line forty-two queues an exact unstaged segment in the draft and closes the editor once" {
+    let model=provide {std.sys.Host} {commented_patch(.Desktop,false)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    h.redraw()
+    let patch="surface/workspace/git/review/files/changes/#0/patch"
+    let add="$patch/#4/notes/new/action"
+    assert h.speak(add).contains("Leave a comment")
+    assert h.click(add)
+    h.redraw()
+    let root="$patch/annotation/#1"
+    assert h.model.git.note.active && h.model.git.note.position.line==42
+    assert h.find(add).is_none()
+    assert h.speak("$root/actions/submit/action").contains("dimmed")
+    fill_comment(mut h,root,"  Handle the empty state.  ")
+    assert h.click("$root/actions/submit/action")
+    h.redraw()
+    assert h.find("$root/field/comment").is_none() && !h.model.git.note.active
+    assert h.find(add).is_some()
+    assert h.model.composer.current.key=="draft:project-fixture-001"
+    let chips=h.model.composer.current.files.notes
+    assert chips.len()==1 && chips[0].label=="example.ts:+42"
+    assert protocol.prompt_segment_json(chips[0].note)==r#"{"kind":"diff_comment","path":"src/example.ts","lineNumber":42,"side":"new","staged":false,"body":"Handle the empty state."}"#
+    h.model.review_action(.Submit(1))
+    assert h.model.composer.current.files.notes.len()==1 && h.model.connection.take().is_none()
+    assert h.find("surface/workspace/body/stage/compose/attachments/chosen/comment/#0/target").is_some()
+    assert h.click("surface/workspace/body/stage/compose/attachments/chosen/comment/#0/remove/action")
+    assert h.model.composer.current.files.empty()
+}
+
+test "the staged addition opens the real row control and sends a chip to its draft without launching" {
+    for w in [390.0f32,1440.0] {
+        let model=provide {std.sys.Host} {commented_patch(.Browser,true)?}
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,w,844.0,true)
+        h.redraw()
+        let root=if w<768.0 {"surface/workspace-page/changes/content/staged/file/#0"} else {"surface/workspace/git/review/files/staged/#0/patch"}
+        assert h.click("$root/#5/notes/new/action")
+        h.redraw()
+        fill_comment(mut h,"$root/annotation/#1","Keep this addition.")
+        let mods=if w<768.0 {ui.Mods {ctrl:true}} else {ui.Mods {cmd:true}}
+        h.input(.Key {key:.Enter,mods})
+        h.redraw()
+        assert h.find("$root/annotation/#1").is_none() && h.model.composer.current.files.notes.len()==1
+        let chip=h.model.composer.current.files.notes[0]
+        assert protocol.prompt_segment_json(chip.note)==r#"{"kind":"diff_comment","path":"src/example.ts","lineNumber":2,"side":"new","staged":true,"body":"Keep this addition."}"#
+        assert !h.model.connection.sending && h.model.connection.take().is_none()
+    }
+}
+
+test "old and new split targets preserve the side across toggle and ignore a cancelled editor generation" {
+    let model=provide {std.sys.Host} {commented_patch(.Desktop,false)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    h.redraw()
+    let root="surface/workspace/git/review"
+    let patch="$root/files/changes/#0/patch"
+    assert h.click("$root/bar/split/action")
+    h.redraw()
+    assert h.click("$patch/#3/notes/new/action")
+    h.redraw()
+    fill_comment(mut h,"$patch/annotation/#1","cancel me")
+    assert h.click("$patch/annotation/#1/actions/cancel/action")
+    h.redraw()
+    assert h.model.composer.current.files.empty()
+    assert h.click("$patch/#3/notes/old/comment/action")
+    h.redraw()
+    h.model.review_action(.Submit(1))
+    assert h.model.git.note.active && h.model.composer.current.files.empty()
+    fill_comment(mut h,"$patch/annotation/#3","   ")
+    h.model.review_action(.Submit(3))
+    assert h.model.git.note.active && h.model.composer.current.files.empty()
+    h.input(.Commit {text:"keep old"})
+    h.redraw()
+    assert h.click("$root/bar/unified/action")
+    h.redraw()
+    assert h.click("$patch/annotation/#3/actions/submit/action")
+    h.redraw()
+    assert h.model.composer.current.files.notes.len()==1
+    let chip=h.model.composer.current.files.notes[0]
+    assert chip.label=="example.ts:-42" && chip.note.side=="old" && chip.note.body=="keep old"
+    assert h.model.connection.take().is_none()
+}

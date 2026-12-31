@@ -1,0 +1,133 @@
+namespace ui_app
+
+priv fn alert_fixture(surface:Surface,warning:bool,text:str) -> Model
+    needs {std.sys.Fs} fails {protocol.InvalidLink,protocol.Rejection,std.sys.IoError,std.Malformed,std.json.Bad} {
+    let model=ready_model(surface)?
+    model.page=.Conversation
+    model.connection.workspace.threads[0].status="idle"
+    let id=model.connection.workspace.threads[0].id.clone()
+    model.connection.timeline=state.Timeline.new(id,"")
+    model.connection.timeline.apply(protocol.RuntimeEvent {
+        kind:if warning {"warning"} else {"error"},category:if warning {"notice"} else {""},message:text.clone(),thread:id.clone()
+    })?
+    model.reconcile()
+    move model
+}
+
+priv const ALERT_HOST_SUMMARY:str="This profile cannot launch with its current login and configuration. Review the profile settings and try again."
+priv const ALERT_HOST_DETAIL:str="fixture-session: profile login expired (code: profile-unavailable)"
+priv const ALERT_DOCK:str="surface/workspace/body/stage/compose/card/notice/#0"
+priv fn alert_detail() -> str {"$ALERT_HOST_SUMMARY\x00__LC_DETAILS__\x00$ALERT_HOST_DETAIL"}
+
+test "renders an error with the danger treatment" {
+    let model=provide {std.sys.Host} {alert_fixture(.Desktop,false,"boom")?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    assert h.speak("$ALERT_DOCK/header/title").contains("Error")
+    assert h.speak("$ALERT_DOCK/header/buttons/dismiss/action").contains("Dismiss error")
+    let .Some(dismiss)=h.find("$ALERT_DOCK/header/buttons/dismiss/action") else {assert false;return}
+    let .Some(container)=h.find("$ALERT_DOCK/header") else {assert false;return}
+    assert dismiss.w==24.0 && dismiss.h==24.0 && dismiss.y>=container.y && dismiss.y+dismiss.h<=container.y+container.h
+    assert h.find("$ALERT_DOCK/header/buttons/expand/action").is_none()
+    assert h.find("surface/workspace/body/timeline/transcript/item/#0").is_none()
+    assert h.click("$ALERT_DOCK/header/buttons/dismiss/action")
+    h.redraw()
+    assert h.find(ALERT_DOCK).is_none() && h.model.connection.timeline.items.len()==1
+}
+
+test "renders a notice with the warning treatment" {
+    for dark in [true,false] {
+        let model=provide {std.sys.Host} {alert_fixture(.Browser,true,"Model rerouted.")?}
+        model.appearance.mode=if dark {"dark"} else {"light"}
+        model.apply_theme()
+        let ink=model.theme.warning
+        let danger=model.theme.danger
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,dark)
+        h.redraw()
+        assert h.speak("$ALERT_DOCK/header/title").contains("Warning")
+        assert h.speak("$ALERT_DOCK/header/summary").contains("Model rerouted.")
+        assert h.speak("$ALERT_DOCK/header/buttons/dismiss/action").contains("Dismiss warning")
+        let tree=h.scene.slab.v.decl
+        let .Some(node)=tree.find(poraui.scene.id("$ALERT_DOCK/header/mark/type")) else {assert false;return}
+        let .Some(record)=tree.canvases.find_index {entry=>entry.node==node} else {assert false;return}
+        let sample=std.simd.f16x4.to_array(tree.strokes[tree.canvases[record].from.to_u64()].ink)
+        assert sample[0]==ink.r.to_f16() && sample[1]==ink.g.to_f16() && sample[2]==ink.b.to_f16()
+        assert sample[1]!=danger.g.to_f16()
+        assert h.find("surface/workspace/body/timeline/transcript/warning").is_none()
+    }
+}
+
+test "shows the localized summary collapsed and holds attached details back" {
+    let model=provide {std.sys.Host} {alert_fixture(.Desktop,false,alert_detail())?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    assert h.speak("$ALERT_DOCK/header/summary").contains(ALERT_HOST_SUMMARY)
+    assert !h.speak("$ALERT_DOCK/header/summary").contains("profile login expired")
+    assert !h.speak("$ALERT_DOCK/header/summary").contains("__LC_DETAILS__")
+    assert h.find("$ALERT_DOCK/details").is_none()
+    assert h.speak("$ALERT_DOCK/header/buttons/expand/action").contains("Expand error")
+    assert h.speak("$ALERT_DOCK/header/buttons/dismiss/action").contains("Dismiss error")
+    let .Some(dismiss)=h.find("$ALERT_DOCK/header/buttons/dismiss/action") else {assert false;return}
+    let .Some(container)=h.find("$ALERT_DOCK/header") else {assert false;return}
+    assert dismiss.w==24.0 && dismiss.h==24.0 && dismiss.y>=container.y && dismiss.y+dismiss.h<=container.y+container.h
+    let .Some(area)=h.find("$ALERT_DOCK/header/summary") else {assert false;return}
+    h.input(.Move {x:area.x+4.0,y:area.y+4.0})
+    h.redraw()
+    let _=h.frame(500000000)
+    h.redraw()
+    let _=h.settle(90)
+    let hover=h.speak("surface/summary-tip/place/panel/text")
+    assert hover.contains(ALERT_HOST_SUMMARY) && !hover.contains("profile login expired")
+}
+
+test "discloses attached details through the expand affordance" {
+    let model=provide {std.sys.Host} {alert_fixture(.Browser,false,alert_detail())?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let toggle="$ALERT_DOCK/header/buttons/expand/action"
+    assert h.click(toggle)
+    h.redraw()
+    let copy=h.speak("$ALERT_DOCK/details/message")
+    assert copy.contains(ALERT_HOST_DETAIL) && copy.contains(ALERT_HOST_SUMMARY)
+    assert !copy.contains("__LC_DETAILS__")
+    assert h.speak(toggle).contains("Collapse error")
+    assert h.click(toggle)
+    h.redraw()
+    assert h.find("$ALERT_DOCK/details").is_none()
+}
+
+test "strips IPC framing and shows the localized summary with details attached" {
+    let submitted="Error invoking remote method 'thread.sendMessage': Error: "
+    let model=provide {std.sys.Host} {alert_fixture(.Desktop,false,"$submitted${alert_detail()}")?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let label=h.speak("$ALERT_DOCK/header/summary")
+    assert label.contains(ALERT_HOST_SUMMARY) && !label.contains("Error invoking remote method")
+    assert !label.contains("__LC_DETAILS__") && !label.contains("profile login expired")
+    assert h.speak("$ALERT_DOCK/header/buttons/expand/action").contains("Expand error")
+}
+
+test "compact disclosure keeps raw diagnostics out of chat and clears on a host change" {
+    let model=provide {std.sys.Host} {alert_fixture(.Browser,false,alert_detail())?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let chip="surface/workspace/body/stage/chips/problems/target"
+    h.redraw()
+    assert h.find(ALERT_DOCK).is_none() && h.speak(chip).contains("Errors")
+    assert h.click(chip)
+    h.redraw()
+    assert h.speak("$ALERT_DOCK/header/summary").contains(ALERT_HOST_SUMMARY)
+    assert h.find("$ALERT_DOCK/details").is_none()
+    assert h.click("$ALERT_DOCK/header/buttons/expand/action")
+    h.redraw()
+    assert h.speak("$ALERT_DOCK/details/message").contains(ALERT_HOST_DETAIL)
+    let press=state.ThreadAlertAction {index:0,version:h.model.alerts.version,dismiss:true}
+    h.model.connection.epoch+=1
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$ALERT_DOCK/details").is_none()
+    assert !h.model.alerts.act(h.model.connection,press)
+    assert h.click("$ALERT_DOCK/header/buttons/dismiss/action")
+    h.redraw()
+    assert h.find(ALERT_DOCK).is_none() && h.find(chip).is_none()
+    assert !h.model.error_expanded && h.model.connection.timeline.items.len()==1
+}

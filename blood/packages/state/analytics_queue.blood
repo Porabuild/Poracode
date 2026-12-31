@@ -1,0 +1,111 @@
+/// Opt-in PostHog single-in-flight batch queue and continuous-viewability
+/// tracker (`src/renderer/analytics/posthog.ts`, `productViewTracker.ts`).
+namespace state
+
+pub const PRODUCT_VIEW_MIN_VISIBLE_MS: u64 = 1000
+
+pub struct AnalyticsBatchQueue {
+    pub enabled: bool = false
+    pub consented: bool = false
+    pub in_flight: bool = false
+    pub pending: Vec<str> = []
+    pub sent: Vec<str> = []
+}
+
+pub fn analytics_set_consent(mut q: AnalyticsBatchQueue, consented: bool) {
+    q.consented = consented
+    if !consented { q.pending.clear() }
+}
+
+pub fn analytics_enqueue(mut q: AnalyticsBatchQueue, event_name: str) -> bool {
+    if !q.enabled || !q.consented { return false }
+    q.pending.push(event_name.clone())
+    true
+}
+
+pub fn analytics_flush_start(mut q: AnalyticsBatchQueue) -> Vec<str> {
+    if !q.enabled || !q.consented || q.in_flight || q.pending.is_empty() { return [] }
+    q.in_flight = true
+    std.mem.replace(mut q.pending, [])
+}
+
+pub fn analytics_flush_complete(mut q: AnalyticsBatchQueue, batch: Vec<str>, ok: bool) -> bool {
+    q.in_flight = false
+    if !q.consented {
+        q.pending.clear()
+        return false
+    }
+    if ok {
+        for ev in batch { q.sent.push(ev.clone()) }
+        return !q.pending.is_empty()
+    }
+    // Retry failed batch ahead of newer events queued while in flight.
+    let combined: Vec<str> = []
+    for ev in batch { combined.push(ev.clone()) }
+    for ev in q.pending { combined.push(ev.clone()) }
+    q.pending = move combined
+    false
+}
+
+/// Tracks continuous viewability rather than navigation clicks: a view becomes
+/// "seen" only after one uninterrupted visible second, and duration excludes
+/// hidden time.
+pub struct ProductViewTrackerState {
+    pub active_key: str = ""
+    pub visible: bool = false
+    pub seen: bool = false
+    pub visible_started_at: u64 = 0
+    pub has_visible_start: bool = false
+    pub visible_duration_ms: u64 = 0
+    pub captured_seen: Vec<str> = []
+    pub captured_durations_ms: Vec<u64> = []
+}
+
+pub fn view_tracker_finish(mut tr: ProductViewTrackerState, now_ms: u64) {
+    if tr.active_key.is_empty() { return }
+    if tr.has_visible_start && now_ms >= tr.visible_started_at {
+        tr.visible_duration_ms += now_ms - tr.visible_started_at
+        tr.has_visible_start = false
+    }
+    if tr.seen {
+        tr.captured_durations_ms.push(tr.visible_duration_ms)
+    }
+    tr.active_key = ""
+    tr.seen = false
+    tr.visible_duration_ms = 0
+    tr.has_visible_start = false
+}
+
+pub fn view_tracker_set_view(mut tr: ProductViewTrackerState, key: str, now_ms: u64) {
+    if tr.active_key == key { return }
+    view_tracker_finish(mut tr, now_ms)
+    tr.active_key = key.clone()
+    tr.seen = false
+    tr.visible_duration_ms = 0
+    tr.has_visible_start = tr.visible
+    tr.visible_started_at = now_ms
+}
+
+pub fn view_tracker_set_visible(mut tr: ProductViewTrackerState, visible: bool, now_ms: u64) {
+    if tr.visible == visible { return }
+    tr.visible = visible
+    if tr.active_key.is_empty() { return }
+    if !visible {
+        if tr.has_visible_start && now_ms >= tr.visible_started_at {
+            tr.visible_duration_ms += now_ms - tr.visible_started_at
+            tr.has_visible_start = false
+        }
+        if !tr.seen { tr.visible_duration_ms = 0 }
+    } else {
+        tr.has_visible_start = true
+        tr.visible_started_at = now_ms
+    }
+}
+
+pub fn view_tracker_tick(mut tr: ProductViewTrackerState, now_ms: u64) {
+    if tr.active_key.is_empty() || !tr.visible || tr.seen || !tr.has_visible_start { return }
+    if now_ms >= tr.visible_started_at + PRODUCT_VIEW_MIN_VISIBLE_MS {
+        tr.seen = true
+        tr.captured_seen.push(tr.active_key.clone())
+    }
+}

@@ -1,0 +1,305 @@
+// Portable preview controller for `loadThreadTransferPreview`. It verifies
+// both selected hosts, capabilities and scopes before any command, reads the
+// source describe first, then plans and reads the target roster through real
+// `Connection` receipts. Stale hosts, clients, endpoints and epochs are never
+// consumed or released.
+namespace state
+
+@derive(Copy, Eq)
+pub enum ThreadTransferPreviewStage { Idle, Describing, Planning, Ready, Failed, Cancelled }
+
+pub struct ThreadTransferPreviewState {
+    pub stage: ThreadTransferPreviewStage = .Idle
+    pub generation: u64 = 0
+    pub revision: u64 = 0
+    pub source_authority: ThreadTransferAuthority = ThreadTransferAuthority {}
+    pub target_authority: ThreadTransferAuthority = ThreadTransferAuthority {}
+    pub source_host: ThreadTransferHostView = ThreadTransferHostView {}
+    pub target_host: ThreadTransferHostView = ThreadTransferHostView {}
+    pub thread: ThreadTransferThreadRef = ThreadTransferThreadRef {}
+    pub target_project_id: str = ""
+    pub describe_token: u64 = 0
+    pub plan_token: u64 = 0
+    pub agents_token: u64 = 0
+    pub described: protocol.ThreadTransferSource = protocol.ThreadTransferSource {}
+    pub plan: protocol.ThreadTransferPlan = protocol.ThreadTransferPlan {}
+    pub roster_present: bool = false
+    pub roster: Vec<protocol.ThreadTransferAgent> = []
+    pub result: Option<ThreadTransferPreviewResult> = .None
+    pub error_code: str = ""
+    pub error: str = ""
+}
+
+pub fn ThreadTransferPreviewState.idle(state: ThreadTransferPreviewState) -> bool {
+    state.stage == .Idle || state.stage == .Ready || state.stage == .Failed || state.stage == .Cancelled
+}
+
+priv fn thread_transfer_preview_release_pending(
+    mut p: ThreadTransferPreviewState,
+    mut source: Connection,
+    mut target: Connection,
+) {
+    if p.describe_token != 0 {
+        if thread_transfer_authority_matches(p.source_authority, source) {
+            source.release_read(p.describe_token)
+        }
+        p.describe_token = 0
+    }
+    if p.plan_token != 0 {
+        if thread_transfer_authority_matches(p.target_authority, target) {
+            target.release_read(p.plan_token)
+        }
+        p.plan_token = 0
+    }
+    if p.agents_token != 0 {
+        if thread_transfer_authority_matches(p.target_authority, target) {
+            target.release_read(p.agents_token)
+        }
+        p.agents_token = 0
+    }
+}
+
+/// Cancel a pending preview. Only receipts belonging to the same host, client,
+/// endpoint and epoch are released; a replacement connection is never touched.
+pub fn ThreadTransferPreviewState.cancel(
+    mut p: ThreadTransferPreviewState,
+    mut source: Connection,
+    mut target: Connection,
+) {
+    thread_transfer_preview_release_pending(mut p, mut source, mut target)
+    p.stage = .Cancelled
+    p.generation += 1
+    p.result = .None
+    p.revision += 1
+}
+
+priv fn thread_transfer_preview_fail(
+    mut p: ThreadTransferPreviewState,
+    mut source: Connection,
+    mut target: Connection,
+    code: str,
+    message: str,
+) {
+    thread_transfer_preview_release_pending(mut p, mut source, mut target)
+    p.stage = .Failed
+    p.result = .None
+    p.error_code = code.clone()
+    p.error = protocol.thread_transfer_safe_reason(code, message)
+    p.revision += 1
+}
+
+priv fn thread_transfer_preview_issue(
+    mut c: Connection,
+    operation: str,
+    command: Command,
+) -> Option<u64> {
+    let token: Option<u64> = try c.request_json(operation, command)
+    token
+}
+
+/// Start a fresh preview. Refuses missing capability, permission, same-host
+/// plans and invalid bindings before issuing any transfer command.
+pub fn ThreadTransferPreviewState.begin(
+    mut p: ThreadTransferPreviewState,
+    mut source: Connection,
+    mut target: Connection,
+    source_host: ThreadTransferHostView,
+    target_host: ThreadTransferHostView,
+    thread: ThreadTransferThreadRef,
+    project_id: str,
+) -> bool {
+    thread_transfer_preview_release_pending(mut p, mut source, mut target)
+    let generation = p.generation + 1
+    p = ThreadTransferPreviewState {
+        stage: .Describing, generation, source_host: source_host.clone(), target_host: target_host.clone(),
+        thread: thread.clone(), target_project_id: project_id.clone()
+    }
+    p.source_authority = thread_transfer_authority_capture(source)
+    p.target_authority = thread_transfer_authority_capture(target)
+    if !thread_transfer_authority_ready(source) || !thread_transfer_authority_ready(target) ||
+        source.phase != .Live || target.phase != .Live ||
+        (!source_host.host_id.is_empty() && source_host.host_id != source.host_id) ||
+        (!target_host.host_id.is_empty() && target_host.host_id != target.host_id) ||
+        thread.host_id.is_empty() {
+        thread_transfer_preview_fail(mut p, mut source, mut target, "unavailable",
+            THREAD_TRANSFER_MSG_UNAVAILABLE)
+        return false
+    }
+    if !protocol.thread_transfer_capability_supports(source_host.capability) {
+        thread_transfer_preview_fail(mut p, mut source, mut target, "capability",
+            thread_transfer_update_host_message(source_host.label))
+        return false
+    }
+    if !protocol.thread_transfer_capability_supports(target_host.capability) {
+        thread_transfer_preview_fail(mut p, mut source, mut target, "capability",
+            thread_transfer_update_host_message(target_host.label))
+        return false
+    }
+    if !source.permits("thread-transfer-command") || !target.permits("thread-transfer-command") {
+        thread_transfer_preview_fail(mut p, mut source, mut target, "permission_denied",
+            THREAD_TRANSFER_MSG_PERMISSION_DENIED)
+        return false
+    }
+    if !source_host.desktop_id.is_empty() && source_host.desktop_id == target_host.desktop_id {
+        thread_transfer_preview_fail(mut p, mut source, mut target, "same_host",
+            thread_transfer_already_on_message(target_host.label))
+        return false
+    }
+    if project_id.is_empty() {
+        thread_transfer_preview_fail(mut p, mut source, mut target, "project_gone",
+            THREAD_TRANSFER_MSG_PROJECT_GONE)
+        return false
+    }
+    let body = protocol.thread_transfer_command_describe(thread.host_id)
+    let .Some(describe_body) = body else {
+        thread_transfer_preview_fail(mut p, mut source, mut target, "invalid",
+            THREAD_TRANSFER_MSG_UNAVAILABLE)
+        return false
+    }
+    let token = thread_transfer_preview_issue(mut source, "thread-transfer-command",
+        Command { body: move describe_body })
+    let .Some(ticket) = token else {
+        thread_transfer_preview_fail(mut p, mut source, mut target, "permission_denied",
+            THREAD_TRANSFER_MSG_PERMISSION_DENIED)
+        return false
+    }
+    p.describe_token = ticket
+    p.revision += 1
+    true
+}
+
+priv fn thread_transfer_preview_parse_agents(data: str) -> Option<Vec<protocol.ThreadTransferAgent>> {
+    let parsed: Option<Vec<protocol.ThreadTransferAgent>> = try protocol.thread_transfer_roster_agents(data)
+    parsed
+}
+
+/// Advance the preview through completed receipts. A reply is only consumed
+/// while its host, client nonce, endpoint and epoch still match the captured
+/// authority; a changed pairing fails closed without touching new receipts.
+pub fn ThreadTransferPreviewState.update(
+    mut p: ThreadTransferPreviewState,
+    mut source: Connection,
+    mut target: Connection,
+) {
+    if p.stage == .Ready || p.stage == .Failed || p.stage == .Cancelled || p.stage == .Idle { return }
+    if p.stage == .Describing {
+        if p.describe_token == 0 { return }
+        if !thread_transfer_authority_matches(p.source_authority, source) {
+            p.describe_token = 0
+            thread_transfer_preview_fail(mut p, mut source, mut target, "pairing_changed",
+                THREAD_TRANSFER_MSG_PREVIEW_PAIRING_CHANGED)
+            return
+        }
+        let .Some(reply) = source.receipt(p.describe_token) else { return }
+        p.describe_token = 0
+        if !reply.ok() {
+            thread_transfer_preview_fail(mut p, mut source, mut target, reply.error.clone(),
+                reply.explanation().to_owned())
+            return
+        }
+        let parsed: Option<protocol.ThreadTransferSource> = try protocol.thread_transfer_source_from_describe(reply.data)
+        let .Some(described) = parsed else {
+            thread_transfer_preview_fail(mut p, mut source, mut target, "invalid_response",
+                "The host answered an invalid response.")
+            return
+        }
+        p.described = move described
+        let identities = if p.described.has_git { p.described.git.repo_identities.clone() } else { [] }
+        let plan_body = protocol.thread_transfer_command_plan(p.target_project_id.clone(), identities)
+        let .Some(body) = plan_body else {
+            thread_transfer_preview_fail(mut p, mut source, mut target, "project_gone",
+                THREAD_TRANSFER_MSG_PROJECT_GONE)
+            return
+        }
+        if !thread_transfer_authority_live(p.target_authority, target) ||
+            !target.permits("thread-transfer-command") {
+            thread_transfer_preview_fail(mut p, mut source, mut target, "pairing_changed",
+                THREAD_TRANSFER_MSG_PREVIEW_PAIRING_CHANGED)
+            return
+        }
+        let plan_token = thread_transfer_preview_issue(mut target, "thread-transfer-command",
+            Command { body: move body })
+        let .Some(plan_ticket) = plan_token else {
+            thread_transfer_preview_fail(mut p, mut source, mut target, "permission_denied",
+                THREAD_TRANSFER_MSG_PERMISSION_DENIED)
+            return
+        }
+        p.plan_token = plan_ticket
+        if target.permits("agent-statuses") {
+            let agents_token = thread_transfer_preview_issue(mut target, "agent-statuses",
+                Command { path: protocol.thread_transfer_agents_path() })
+            if agents_token is .Some(ticket) { p.agents_token = ticket }
+        }
+        p.stage = .Planning
+        p.revision += 1
+    }
+    if p.stage != .Planning { return }
+    if !thread_transfer_authority_matches(p.target_authority, target) ||
+        !thread_transfer_authority_matches(p.source_authority, source) {
+        p.plan_token = 0
+        p.agents_token = 0
+        thread_transfer_preview_fail(mut p, mut source, mut target, "pairing_changed",
+            THREAD_TRANSFER_MSG_PREVIEW_PAIRING_CHANGED)
+        return
+    }
+    if p.plan_token != 0 {
+        let .Some(plan_reply) = target.receipt(p.plan_token) else { return }
+        p.plan_token = 0
+        if !plan_reply.ok() {
+            thread_transfer_preview_fail(mut p, mut source, mut target, plan_reply.error.clone(),
+                plan_reply.explanation().to_owned())
+            return
+        }
+        let parsed: Option<protocol.ThreadTransferPlan> = try protocol.thread_transfer_plan_from_result(plan_reply.data)
+        let .Some(plan) = parsed else {
+            thread_transfer_preview_fail(mut p, mut source, mut target, "invalid_response",
+                "The host answered an invalid response.")
+            return
+        }
+        p.plan = move plan
+    }
+    if p.agents_token != 0 {
+        if !thread_transfer_authority_matches(p.target_authority, target) {
+            p.agents_token = 0
+            thread_transfer_preview_fail(mut p, mut source, mut target, "pairing_changed",
+                THREAD_TRANSFER_MSG_PREVIEW_PAIRING_CHANGED)
+            return
+        }
+        let .Some(agents_reply) = target.receipt(p.agents_token) else { return }
+        p.agents_token = 0
+        if agents_reply.ok() {
+            let agents = thread_transfer_preview_parse_agents(agents_reply.data)
+            if agents is .Some(rows) {
+                p.roster = rows
+                p.roster_present = true
+            }
+        }
+    }
+    // Both target reads are settled.
+    let roster_agents: Option<Vec<protocol.ThreadTransferAgent>> = if p.roster_present { .Some(p.roster.clone()) } else { .None }
+    let ready = if p.roster_present {
+        protocol.thread_transfer_ready_agents(p.roster.clone(), p.thread.agent_kind.clone(),
+            p.thread.model.clone())
+    } else { [] }
+    let source_ready = protocol.thread_transfer_source_agent_ready(ready, p.roster_present,
+        p.thread.agent_kind.clone())
+    let project = thread_transfer_preview_find_project(p.plan.clone(), p.target_project_id.clone())
+    p.result = .Some(ThreadTransferPreviewResult {
+        source: p.described.clone(), project, agents: move ready, roster_agents: move roster_agents,
+        source_agent_ready: source_ready, target_carries_crew: p.target_host.capability.carries_crew
+    })
+    p.stage = .Ready
+    p.error = ""
+    p.error_code = ""
+    p.revision += 1
+}
+
+priv fn thread_transfer_preview_find_project(
+    plan: protocol.ThreadTransferPlan,
+    project_id: str,
+) -> Option<protocol.ThreadTransferPlanProject> {
+    for i in 0..plan.projects.len() {
+        if plan.projects[i].project_id == project_id { return .Some(plan.projects[i].clone()) }
+    }
+    .None
+}

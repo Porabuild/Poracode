@@ -1,0 +1,277 @@
+namespace ui_app
+
+// Provider Usage settings page. Device display preferences are local; host
+// collection policy and provider visibility writes go through Preferences with
+// scoped receipts. Host cards use the existing shared settings patterns.
+
+pub enum UsagePrefsAction {
+    RefreshAll
+    RefreshProvider { id: str }
+    ToggleShowSidebar { value: bool }
+    ToggleEstimatedCost { value: bool }
+    QuotaPicker { event: poraui.PickerEvent }
+    VisibilityOpen
+    VisibilityClose
+    VisibilitySearch { value: str }
+    VisibilityClear
+    VisibilityToggle { id: str }
+    VisibilityAll { hidden: bool }
+    MoreToggle
+    MoreSearch { value: str }
+    MoreClearSearch
+    Track { id: str, enabled: bool }
+    CollapseAll
+    ToggleCollapse { id: str }
+    AboutPointerDown
+    AboutFocus
+    AboutToggle
+    AboutClose
+    AutoRefresh { event: poraui.NumberEvent }
+    CadenceEdit { id: str, value: str }
+    CadenceCommit { id: str }
+    CadenceCancel
+    HostPicker { event: poraui.PickerEvent }
+}
+
+pub struct UsagePrefsUi {
+    pub quota_picker: poraui.PickerState
+    pub host_picker: poraui.PickerState
+    pub quota_picker_key: str = ""
+    pub host_picker_key: str = ""
+    pub visibility_open: bool = false
+    pub visibility_query: str = ""
+    pub visibility_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub about_open: bool = false
+    pub about_pointer_press: bool = false
+    pub about_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub more_expanded: bool = false
+    pub more_search: str = ""
+    pub auto_draft: Option<str> = .None
+    pub cadence_id: str = ""
+    pub cadence_draft: str = ""
+    pub current_expanded: Vec<str> = []
+    pub last_view_generation: u64 = 0
+    pub has_view: bool = false
+}
+
+pub fn UsagePrefsUi.new() -> UsagePrefsUi {
+    UsagePrefsUi { quota_picker: empty_picker(), host_picker: empty_picker() }
+}
+
+pub fn usage_remote_client(s: Model) -> bool {
+    s.remote_session || s.surface != .Desktop
+}
+
+pub fn usage_prefs_overlay_open(s: Model) -> bool {
+    s.usage_prefs_ui.visibility_open || s.usage_prefs_ui.about_open ||
+        s.usage_prefs_ui.quota_picker.overlay.open || s.usage_prefs_ui.host_picker.overlay.open
+}
+
+pub fn usage_view_now(s: Model) -> u64 {
+    s.connection.clock()
+}
+
+pub fn usage_wall_now(s: Model) -> u64 {
+    if s.connection.wall_ms > 0 { s.connection.wall_ms.to_u64() } else { 0u64 }
+}
+
+pub fn usage_ui_datetime(s: Model, ms: u64) -> str {
+    let stamp = std.time.Timestamp { ns: protocol.wall_time(s.device_zone, ms.to_i64()).saturating_mul(1000000) }
+    let now_ms = s.connection.wall_ms
+    let now_stamp = std.time.Timestamp { ns: protocol.wall_time(s.device_zone, now_ms).saturating_mul(1000000) }
+    let format = state.time_format(s.catalog.locale)
+    format.display(std.time.utc(stamp), std.time.utc(now_stamp).date)
+}
+
+pub fn usage_ui_display(s: Model) -> state.UsageDisplayPrefs {
+    state.usage_display_effective(s.prefs.local, s.connection.settings)
+}
+
+pub fn usage_ui_policy(s: Model) -> state.UsagePolicy {
+    state.usage_policy(s.connection.settings)
+}
+
+pub fn usage_ui_device_writable(s: Model) -> bool {
+    !s.prefs.pending
+}
+
+pub fn usage_ui_host_writable(s: Model) -> bool {
+    !s.prefs.pending && s.connection.phase == .Live && s.connection.permits("settings-write")
+}
+
+pub fn usage_ui_providers(s: Model) -> Vec<state.UsageIdentity> {
+    if usage_remote_client(s) {
+        // A browser or paired remote native client only knows the records its
+        // selected host actually reported; there is no local inventory on a
+        // remote connection.
+        return state.usage_provider_rows([], s.connection.providers, s.usage_prefs.profiles,
+            s.usage_prefs.current.snapshots, s.usage_prefs.aliases)
+    }
+    state.usage_provider_rows(s.usage_rail.inventory, s.connection.providers,
+        s.usage_prefs.profiles, s.usage_prefs.current.snapshots, s.usage_prefs.aliases)
+}
+
+pub fn usage_ui_local_labels(s: Model) -> Vec<state.UsageIdentity> {
+    if usage_remote_client(s) {
+        return state.usage_provider_label_map([],s.connection.providers,s.usage_prefs.profiles)
+    }
+    state.usage_provider_label_map(s.usage_rail.inventory, s.connection.providers,
+        s.usage_prefs.profiles)
+}
+
+pub fn usage_ui_scope(s: Model) -> Option<str> {
+    s.usage_prefs.effective_scope(usage_remote_client(s))
+}
+
+pub fn usage_ui_selected_host(s: Model) -> Option<state.UsageHost> {
+    let .Some(id) = usage_ui_scope(s) else { return .None }
+    for host in s.usage_prefs.hosts {
+        if host.id == id { return .Some(host.clone()) }
+    }
+    .None
+}
+
+pub fn usage_ui_selected_missing(s: Model) -> bool {
+    usage_ui_scope(s) is .Some(_) && usage_ui_selected_host(s) is .None
+}
+
+pub fn usage_ui_host_badge(s: Model, phone: bool) -> str {
+    if usage_remote_client(s) {
+        return s.connection.label.clone()
+    }
+    if usage_ui_scope(s) is .Some(id) {
+        for host in s.usage_prefs.hosts {
+            if host.id == id { return host.label.clone() }
+        }
+        return ""
+    }
+    let _ = phone
+    if !s.usage_prefs.hosts.is_empty() { return s.catalog.text("Local").to_owned() }
+    ""
+}
+
+pub fn usage_ui_area_text(s: Model, key: str) -> str {
+    s.catalog.text(key).to_owned()
+}
+
+pub fn usage_ui_label_with(s: Model, key: str, field: str, value: str) -> str {
+    s.catalog.text(key).to_owned().replace(field, value)
+}
+
+pub fn usage_ui_section_heading(s: Model, mut v: ui.View<Msg>, key: str, label: str, fill: bool = true) {
+    poraui.text(mut v, key, std.text.upper(s.catalog.text(label).to_owned()), s.theme, poraui.Text {
+        size: 11.0, line_height: 16.5, face: ui.FACE_SEMIBOLD, muted: true
+        width: if fill { .Fill } else { .Hug }
+    })
+}
+
+pub fn usage_ui_count_badge(s: Model, mut v: ui.View<Msg>, key: str, text: str) {
+    let t = page_theme(s)
+    let font = ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    let width = std.f32.max(20.0, v.measure_text(text, font) + 12.0)
+    v.row(key, ui.Box {
+        w: .Fixed(width), h: .Fixed(20.0), align: .Center, justify: .Center
+        pad: ui.Insets { left: 6.0, right: 6.0 }
+        style: v.style(ui.Style {
+            bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.04))), border: .Some(poraui.ink(t.divider(false))), border_w: 1.0, radius: 4.0
+        })
+    }) { mut v =>
+        poraui.text(mut v, "text", text, t, poraui.Text {
+            size: 11.0, line_height: 14.0, face: ui.FACE_MEDIUM, muted: true, width: .Hug
+        })
+    }
+}
+
+pub fn usage_ui_search_field(s: Model, mut v: ui.View<Msg>, key: str, label: str,
+    value: str, width: f32, send: (move str) -> Msg) {
+    let t = page_theme(s)
+    let phone = compact(s.surface, v.width())
+    let height: f32 = if phone { 40.0 } else { 30.0 }
+    let size: f32 = if phone { 15.0 } else { 13.0 }
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height) }) { mut v =>
+        let style = ui.Style {
+            color: .Some(if value.is_empty() { ui.Color.clear() } else { poraui.ink(t.foreground) })
+            caret_ink: .Some(poraui.ink(t.accent)), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero()
+            font: ui.Font { size_pt: size, face: ui.FACE_REGULAR }
+        }
+        v.field("edit", label, value, ui.FieldSpec { w: .Fill, h: .Fill, style: v.style(style) }, send)
+        if value.is_empty() {
+            v.row("placeholder", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, right: 4.0 } }) { mut v =>
+                v.decorative()
+                poraui.text(mut v, "text", s.catalog.text("Search providers…"), t, poraui.Text { size: size, muted: true, width: .Fill })
+            }
+        }
+    }
+}
+
+pub fn usage_ui_snapshot_status(s: Model, snapshot: Option<state.UsageSnapshotData>, label: str, provider_id: str) -> str {
+    let .Some(snap) = snapshot else { return s.catalog.text("No data yet").to_owned() }
+    let now = usage_wall_now(s)
+    match snap.status {
+        "ok" => {
+            let .Some(credits) = snap.credits else {
+                return s.catalog.text("No windows reported").to_owned()
+            }
+            if credits.balance.unlimited { return s.catalog.text("Unlimited").to_owned() }
+            let name = if credits.balance.label.is_empty() { s.catalog.text("Credits").to_owned() } else { credits.balance.label.clone() }
+            "${name}: ${state.usage_credit_text(credits, s.catalog.locale)}"
+        }
+        "auth-missing" => s.catalog.text("Not signed in").to_owned(),
+        "app-not-running" => {
+            let name = if label.is_empty() { s.catalog.text("the app").to_owned() } else { label.clone() }
+            s.catalog.text("Start {appName} to see usage").to_owned().replace("{appName}", name)
+        }
+        "rate-limited" => {
+            let retry = if snap.rate_limited_until is .Some(until) {
+                state.usage_reset_countdown(snap.rate_limited_until, now)
+            } else { "" }
+            if !retry.is_empty() && retry != "now" {
+                s.catalog.text("Rate limited · retry in {retry}").to_owned().replace("{retry}", retry)
+            } else { s.catalog.text("Rate limited. Try again shortly.").to_owned() }
+        }
+        "quota-hit" => s.catalog.text("Quota reached").to_owned(),
+        "unsupported" => s.catalog.text("Usage not supported").to_owned(),
+        _ => {
+            let _ = provider_id
+            if snap.error.is_empty() { s.catalog.text("Error").to_owned() } else { snap.error.clone() }
+        }
+    }
+}
+
+priv fn usage_ui_host_status_message(s: Model, configured: bool, data: state.UsageDataState,
+    status: str, can_read: bool) -> str {
+    if !configured { return s.catalog.text("This host is no longer configured.").to_owned() }
+    if !can_read { return s.catalog.text("This connection does not have permission to read usage.").to_owned() }
+    if status == "connecting" { return s.catalog.text("Connecting…").to_owned() }
+    if (data.failed && !data.update_required) || status == "error" {
+        return s.catalog.text("Could not load usage. Check the host connection and permissions, then try again.").to_owned()
+    }
+    if status != "online" {
+        if !data.snapshots.is_empty() { return s.catalog.text("Host offline. Showing last known usage.").to_owned() }
+        return s.catalog.text("Host offline. No cached usage is available.").to_owned()
+    }
+    if data.update_required {
+        return s.catalog.text("Update this host to refresh usage remotely. Cached usage can still be read.").to_owned()
+    }
+    if (!data.initialized && data.snapshots.is_empty()) || (data.pending && data.snapshots.is_empty()) {
+        return s.catalog.text("Loading usage…").to_owned()
+    }
+    ""
+}
+
+priv fn usage_ui_host_read_only(s: Model, configured: bool, can_read: bool, can_refresh: bool) -> bool {
+    configured && can_read && !can_refresh
+}
+
+priv fn usage_ui_host_empty(s: Model, configured: bool, data: state.UsageDataState,
+    status: str, can_read: bool) -> bool {
+    configured && can_read && status == "online" && data.initialized && !data.pending &&
+        !data.failed && data.snapshots.is_empty()
+}
+
+priv fn usage_prefs_save_display(mut s: Model, display: state.UsageDisplayPrefs) -> bool {
+    if s.prefs.pending { return false }
+    let ok = state.usage_display_save(mut s.prefs, mut s.connection, display)
+    s.usage_prefs_sync_ui()
+    ok
+}

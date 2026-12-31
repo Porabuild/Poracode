@@ -1,0 +1,19 @@
+namespace ui_app
+
+priv fn checks_glyph(status: str) -> Option<poraui.theme.IconName> {
+    match std.text.upper(status) {
+        "SUCCESS" => .Some(.CircleCheck)
+        "FAILURE" | "ERROR" => .Some(.CircleX)
+        "PENDING" => .Some(.CircleDot)
+        _ => .None
+    }
+}
+
+priv fn checks_tint(t: poraui.theme.Theme, status: str) -> poraui.core.RgbaColor {
+    match std.text.upper(status) {
+        "SUCCESS" => t.success
+        "FAILURE" | "ERROR" => t.danger
+        "PENDING" => t.warning
+        _ => t.muted
+    }
+}

@@ -1,0 +1,80 @@
+namespace state
+
+priv fn si_filter_session(id: str, agent_kind: str, cwd: str, preview: str) -> protocol.ImportableSession {
+    protocol.ImportableSession {
+        id: id.clone(), agent_kind: agent_kind.clone(), provider_session_id: id.clone(),
+        path: "/store/$id.jsonl", cwd: cwd.clone(), preview: preview.clone(),
+        cwd_exists: true, updated_at: "2026-09-29T00:00:00.000Z"
+    }
+}
+
+test "session import filters match folder paths and search text locally" {
+    assert session_import_same_folder("F:\\repo", "F:/repo/", false)
+    assert session_import_same_folder("/home/u/repo/", "/home/u/repo", false)
+    assert session_import_same_folder("F:\\Repo", "f:\\repo", true)
+    assert !session_import_same_folder("/home/u/Repo", "/home/u/repo", false)
+    assert !session_import_same_folder("", "/home/u/repo", true)
+    assert !session_import_same_folder("/x", "/y", false)
+    let sessions: Vec<protocol.ImportableSession> = [
+        si_filter_session("one", "agent", "/repo/alpha", "Find the violet lantern")
+        si_filter_session("two", "agent", "/repo/beta", "Rename the button")
+        si_filter_session("three", "other", "/repo/alpha/", "Violet follow-up")
+    ]
+    let empty = session_import_filters_empty()
+    assert session_import_is_unfiltered(empty) && !session_import_has_active_filters(empty, false)
+    let query = SessionImportFilters { query: "  violet " }
+    assert !session_import_is_unfiltered(query) && session_import_has_active_filters(empty, true)
+    let matched = session_import_apply_filters(sessions, query, false)
+    assert matched.len() == 2 && matched[0].id == "one" && matched[1].id == "three"
+    let by_folder = SessionImportFilters { folder: "/repo/alpha" }
+    let folder_hit = session_import_apply_filters(sessions, by_folder, false)
+    assert folder_hit.len() == 2
+    let by_agent = SessionImportFilters { agent_kind: "agent" }
+    assert session_import_apply_filters(sessions, by_agent, false).len() == 2
+}
+
+test "session import facets cross filter, reconcile stale values and keep sorted spellings" {
+    let sessions: Vec<protocol.ImportableSession> = [
+        si_filter_session("one", "agent", "/repo/Beta", "first")
+        si_filter_session("two", "other", "/repo/alpha", "second")
+        si_filter_session("three", "agent", "/repo/alpha", "third")
+        si_filter_session("four", "agent", "", "fourth")
+    ]
+    let facets = session_import_compute_facets(sessions, "all", "all", false)
+    assert facets.agent_kinds == ["agent", "other"]
+    assert facets.folders == ["/repo/alpha", "/repo/Beta"]
+    let narrowed = session_import_compute_facets(sessions, "agent", "all", false)
+    assert narrowed.folders == ["/repo/alpha", "/repo/Beta"]
+    let folders_for_alpha = session_import_compute_facets(sessions, "all", "/repo/alpha", false)
+    assert folders_for_alpha.agent_kinds == ["agent", "other"]
+    let reconciled = session_import_reconcile_filters(
+        SessionImportFilters { agent_kind: "missing", folder: "/repo/alpha/" }, facets, false)
+    assert reconciled.agent_kind == "all" && reconciled.folder == "/repo/alpha"
+    let kept = session_import_reconcile_filters(
+        SessionImportFilters { agent_kind: "agent", folder: "/repo/Beta", query: "x" }, facets, false)
+    assert kept.agent_kind == "agent" && kept.folder == "/repo/Beta" && kept.query == "x"
+}
+
+test "session import cache keeps sixteen hosts in LRU order and isolates keys" {
+    let cache = SessionImportCache.new()
+    for i in 0..17 {
+        let key = "host-$i"
+        let listing = protocol.ImportableSessionListing {
+            sessions: [si_filter_session("s", "agent", "/repo", "row $i")]
+        }
+        cache.set(key, listing)
+    }
+    assert cache.len() == 16
+    assert cache.get("host-0").is_none()
+    assert cache.get("host-1") is .Some(one) && one.sessions[0].preview == "row 1"
+    cache.set("host-17", protocol.ImportableSessionListing {
+        sessions: [si_filter_session("s", "agent", "/repo", "row seventeen")]
+    })
+    // host-1 was read most recently, so host-2 is the oldest entry now.
+    assert cache.get("host-2").is_none()
+    assert cache.get("host-1") is .Some(_)
+    let other = SessionImportCache.new()
+    assert other.get("host-1").is_none() && other.len() == 0
+    cache.clear()
+    assert cache.len() == 0
+}

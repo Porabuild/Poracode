@@ -1,0 +1,460 @@
+namespace ui_app
+
+pub struct ProjectNotesBlock {
+    pub path: Vec<u64> = []
+    pub style: str = "paragraph"
+    pub level: u64 = 0
+    pub depth: u64 = 0
+    pub ordinal: u64 = 0
+    pub editable: bool = true
+    pub node_kind: str = ""
+    pub raw: str = ""
+    pub text: str = ""
+    pub marker: str = ""
+    pub field: poraui.TextAreaState = poraui.TextAreaState.new("")
+}
+
+pub struct ProjectNotesTodoEdit {
+    pub todo_id: str = ""
+    pub doc: poraui.TextAreaState = poraui.TextAreaState.new("")
+}
+
+pub struct ProjectNotesTodoPress {
+    pub todo_id: str = ""
+    pub index: u64 = 0
+    pub serial: u64 = 0
+    pub start_y: f32 = 0.0
+    pub step: f32 = 28.0
+    pub moved: bool = false
+    pub long_fired: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+pub struct ProjectNotesTodoMenu {
+    pub todo_id: str = ""
+    pub long_press: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+pub struct ProjectNotesUi {
+    pub open: bool = false
+    pub mobile: bool = false
+    pub project_id: str = ""
+    pub store: state.ProjectNotesStore = state.ProjectNotesStore.new()
+    pub seeds: state.ProjectNotesSeedStore = state.ProjectNotesSeedStore.new()
+    pub doc_root: protocol.ProjectNotesDocNode = protocol.project_notes_doc_new()
+    pub blocks: Vec<ProjectNotesBlock> = []
+    pub generation: u64 = 0
+    pub synced_project: str = ""
+    pub synced_doc: str = ""
+    pub parse_failed: bool = false
+    pub raw_fallback: str = ""
+    pub todo_input: poraui.TextAreaState = poraui.TextAreaState.new("")
+    pub todo_edit: ProjectNotesTodoEdit = ProjectNotesTodoEdit {}
+    pub todo_menu: Option<ProjectNotesTodoMenu> = .None
+    pub todo_press: Option<ProjectNotesTodoPress> = .None
+    pub press_serial: u64 = 0
+    pub active_block: u64 = 0
+    pub has_active: bool = false
+    pub top_ratio: f32 = 0.0
+    pub notes_first: bool = true
+    pub split_active: bool = false
+    pub split_start_ratio: f32 = 0.0
+    pub split_origin_y: f32 = 0.0
+    pub split_height: f32 = 1.0
+    pub prefetch_key: str = ""
+    pub owner_key: str = ""
+    pub toasts: Vec<poraui.Toast> = []
+    pub toast_seq: u64 = 0
+    pub project_picker: bool = false
+    pub viewport_width: f32 = 0.0
+    pub live_root: ui.Id = ui.Id.none()
+}
+
+pub enum ProjectNotesAction {
+    Noop
+    Open
+    OpenMobile
+    Close
+    Back
+    DismissToast { key: str }
+    ReloadSaved
+    FieldEdit { index: u64, generation: u64, change: ui.FieldChange }
+    BlockFocus { index: u64 }
+    ToggleMark { kind: str }
+    SeedSelection
+    TodoInput { change: ui.FieldChange }
+    AddTodo
+    ToggleTodo { id: str }
+    BeginEditTodo { id: str }
+    TodoEdit { change: ui.FieldChange }
+    CommitTodoEdit
+    CancelTodoEdit
+    RemoveTodo { id: str }
+    MoveTodo { from: u64, to: u64 }
+    SeedTodo { id: str }
+    TodoPress { id: str, index: u64, clicks: u32, x: f32, y: f32, step: f32 }
+    TodoMove { y: f32 }
+    TodoRelease { y: f32 }
+    TodoCancel
+    TodoHold { serial: u64 }
+    OpenTodoMenu { id: str, long_press: bool, x: f32, y: f32 }
+    CloseTodoMenu
+    MenuRename { id: str }
+    MenuThread { id: str }
+    MenuDelete { id: str }
+    SplitDown { y: f32, height: f32 }
+    SplitMove { y: f32 }
+    SplitUp
+    ResizeRatio { value: f32 }
+    SwapOrder { ratio: f32 }
+    PickerOpen
+    PickerClose
+    PickProject { id: str }
+}
+
+pub fn ProjectNotesUi.new() -> ProjectNotesUi {
+    ProjectNotesUi { doc_root: protocol.project_notes_doc_new() }
+}
+
+pub fn project_notes_clamp_ratio(value: f32) -> f32 {
+    std.f32.clamp(value, 0.15, 0.85)
+}
+
+pub fn project_notes_ratio(s: Model, compact_layout: bool) -> f32 {
+    if s.notes.top_ratio > 0.0 { return project_notes_clamp_ratio(s.notes.top_ratio) }
+    if compact_layout { 0.48 } else { 0.6 }
+}
+
+pub fn project_notes_remote(s: Model) -> bool {
+    s.remote_session || s.surface != .Desktop
+}
+
+pub fn project_notes_project_valid(s: Model, project_id: str) -> bool {
+    if project_id.is_empty() || state.sidebar_rows_is_home_id(project_id) { return false }
+    for project in s.connection.workspace.projects {
+        if project.id == project_id { return true }
+    }
+    false
+}
+
+pub fn project_notes_first_project(s: Model) -> str {
+    for project in s.connection.workspace.projects {
+        if project.id.is_empty() || state.sidebar_rows_is_home_id(project.id) { continue }
+        return project.id.clone()
+    }
+    ""
+}
+
+pub fn project_notes_default_project(s: Model) -> str {
+    if project_notes_project_valid(s, s.selected_project) { return s.selected_project.clone() }
+    project_notes_first_project(s)
+}
+
+pub fn project_notes_projects(s: Model) -> Vec<state.Project> {
+    let rows: Vec<state.Project> = []
+    for project in s.connection.workspace.projects {
+        if project.id.is_empty() || state.sidebar_rows_is_home_id(project.id) { continue }
+        rows.push(project.clone())
+    }
+    move rows
+}
+
+pub fn project_notes_root_id(s: Model) -> ui.Id {
+    if !s.notes.live_root.is_none() { return s.notes.live_root }
+    let surface = ui.Id.root().child("surface")
+    if s.notes.mobile { return surface.child("notes-page").child("body").child("notes-panel") }
+    surface.child("workspace").child("notes-panel")
+}
+
+pub fn project_notes_todo_edit_id(s: Model, index: u64) -> ui.Id {
+    project_notes_root_id(s).child("sheet").child("todos").child("rows").index(index).child("edit").child("input")
+}
+
+pub fn project_notes_todo_add_id(s: Model) -> ui.Id {
+    project_notes_root_id(s).child("sheet").child("todos").child("rows").child("add").child("input")
+}
+
+pub fn project_notes_block_field_id(s: Model, index: u64) -> ui.Id {
+    let line = project_notes_root_id(s).child("sheet").child("editor").child("blocks").index(index)
+        .child("line")
+    if index < s.notes.blocks.len() && s.notes.blocks[index].style == "code" {
+        return line.child("block").child("input")
+    }
+    line.child("input")
+}
+
+pub fn project_notes_bubble_id(s: Model, key: str) -> ui.Id {
+    project_notes_root_id(s).child("sheet").child("editor").child("bubble-wrap")
+        .child("bubble").child(key).child("action")
+}
+
+pub fn Model.track_project_notes(mut s: Model, scene: ui.Scene<Msg>) {
+    s.notes.viewport_width = scene.slab.v.vw
+    if !s.notes.open {
+        s.notes.live_root = ui.Id.none()
+        return
+    }
+    let surface = ui.Id.root().child("surface")
+    let candidates: Vec<ui.Id> = [
+        surface.child("workspace").child("notes-panel"),
+        surface.child("notes-overlay").child("place").child("panel").child("notes-panel"),
+        surface.child("notes-page").child("body").child("notes-panel")
+    ]
+    for candidate in candidates {
+        if scene.rect_of(candidate).is_some() {
+            s.notes.live_root = candidate
+            return
+        }
+    }
+    s.notes.live_root = ui.Id.none()
+}
+
+pub fn Model.open_project_notes(mut s: Model) {
+    if s.notes.open {
+        s.close_project_notes()
+        return
+    }
+    if s.connection.phase != .Live { return }
+    let project = project_notes_default_project(s)
+    if project.is_empty() { return }
+    s.open_project_notes_for(project, false)
+}
+
+pub fn Model.open_project_notes_mobile(mut s: Model) {
+    if s.notes.open { return }
+    if s.connection.phase != .Live { return }
+    let project = if project_notes_project_valid(s, s.notes.project_id) {
+        s.notes.project_id.clone()
+    } else { project_notes_default_project(s) }
+    if project.is_empty() { return }
+    s.open_project_notes_for(project, true)
+}
+
+pub fn Model.open_project_notes_for(mut s: Model, project_id: str, mobile: bool) {
+    if s.connection.phase != .Live || !project_notes_project_valid(s, project_id) { return }
+    s.close_navigation()
+    s.close_thread_tool_panel()
+    if s.devices.open {s.close_devices()}
+    if s.browser.requested {s.browser.close(mut s.connection)}
+    if s.git.visible { s.repository_action(.Hide) }
+    if s.ports.open { s.ports.close(mut s.connection) }
+    if s.workflow.open { s.workflow.close(mut s.connection) }
+    s.usage_rail.open = false
+    s.usage_rail.chooser = false
+    s.notes.project_picker = false
+    s.notes.todo_menu = .None
+    s.notes.todo_press = .None
+    s.notes.mobile = mobile
+    s.notes.open = true
+    if mobile {s.mobile_pages.page=.Notes}
+    if s.notes.project_id != project_id {
+        let previous = s.notes.project_id.clone()
+        if !previous.is_empty() { s.notes.store.flush(mut s.connection, previous) }
+        s.notes.project_id = project_id.clone()
+        s.reset_project_notes_editor()
+    }
+    let status = s.notes.store.status(project_id)
+    if status == .Unloaded {
+        let _ = s.notes.store.refresh(mut s.connection, project_id, state.ProjectNotesRefreshOptions {})
+    }
+    s.sync_notes_from_store()
+}
+
+pub fn Model.close_project_notes(mut s: Model) {
+    if !s.notes.open { return }
+    if !s.notes.project_id.is_empty() { s.notes.store.flush(mut s.connection, s.notes.project_id.clone()) }
+    s.notes.open = false
+    s.notes.mobile = false
+    if s.mobile_pages.page==.Notes {let _=state.mobile_pages_close(mut s.mobile_pages)}
+    s.notes.project_picker = false
+    s.notes.todo_menu = .None
+    s.notes.todo_press = .None
+    s.notes.todo_edit = ProjectNotesTodoEdit {}
+    s.notes.has_active = false
+    s.notes.live_root = ui.Id.none()
+}
+
+pub fn Model.reset_project_notes_editor(mut s: Model) {
+    s.notes.generation += 1
+    s.notes.blocks = []
+    s.notes.doc_root = protocol.project_notes_doc_new()
+    s.notes.synced_project = ""
+    s.notes.synced_doc = ""
+    s.notes.parse_failed = false
+    s.notes.raw_fallback = ""
+    s.notes.todo_input = poraui.TextAreaState.new("")
+    s.notes.todo_edit = ProjectNotesTodoEdit {}
+    s.notes.todo_menu = .None
+    s.notes.todo_press = .None
+    s.notes.has_active = false
+    s.notes.active_block = 0
+}
+
+pub fn Model.notes_switch_project(mut s: Model, project_id: str) {
+    if !project_notes_project_valid(s, project_id) { return }
+    s.notes.project_picker = false
+    if s.notes.project_id == project_id { return }
+    if !s.notes.project_id.is_empty() { s.notes.store.flush(mut s.connection, s.notes.project_id.clone()) }
+    s.notes.project_id = project_id.clone()
+    s.reset_project_notes_editor()
+    let status = s.notes.store.status(project_id)
+    if status == .Unloaded {
+        let _ = s.notes.store.refresh(mut s.connection, project_id, state.ProjectNotesRefreshOptions {})
+    }
+    s.sync_notes_from_store()
+}
+
+pub fn Model.rebuild_project_notes_blocks(mut s: Model) {
+    let flattened = protocol.project_notes_doc_blocks(s.notes.doc_root)
+    let blocks: Vec<ProjectNotesBlock> = []
+    for i in 0..flattened.len() {
+        let block = flattened[i]
+        let marker = if block.style == "bullet" { "•" }
+            else if block.style == "ordered" { "${block.ordinal}." }
+            else { "" }
+        blocks.push(ProjectNotesBlock {
+            path: block.path.clone(), style: block.style.clone(), level: block.level,
+            depth: block.depth, ordinal: block.ordinal, editable: block.editable,
+            node_kind: block.node_kind.clone(), raw: block.raw.clone(), text: block.text.clone(),
+            marker: marker, field: poraui.TextAreaState.new(block.text.clone())
+        })
+    }
+    s.notes.blocks = move blocks
+}
+
+pub fn Model.sync_notes_from_store(mut s: Model) {
+    let project = s.notes.project_id.clone()
+    if project.is_empty() { return }
+    let .Some(entry) = s.notes.store.entry(project) else { return }
+    if entry.status != .Ready { return }
+    let stored = entry.doc.clone()
+    if s.notes.synced_project == project && s.notes.synced_doc == stored { return }
+    s.notes.synced_project = project.clone()
+    s.notes.synced_doc = stored.clone()
+    s.notes.has_active = false
+    s.notes.todo_edit = ProjectNotesTodoEdit {}
+    s.notes.todo_menu = .None
+    s.notes.todo_press = .None
+    let parsed = protocol.project_notes_doc_read(stored)
+    if parsed is .None && stored != protocol.PROJECT_NOTES_EMPTY_DOC {
+        s.notes.parse_failed = true
+        s.notes.raw_fallback = stored
+        s.notes.doc_root = protocol.project_notes_doc_new()
+        s.notes.blocks = []
+        return
+    }
+    s.notes.parse_failed = false
+    s.notes.raw_fallback = ""
+    let root = protocol.project_notes_doc_new()
+    if parsed is .Some(node) { root = node }
+    s.notes.doc_root = if root.kind == "doc" && root.content.is_empty() { protocol.project_notes_doc_new() } else { root }
+    s.rebuild_project_notes_blocks()
+}
+
+pub fn Model.commit_project_notes_doc(mut s: Model) {
+    let project = s.notes.project_id.clone()
+    if project.is_empty() { return }
+    let stored = if protocol.project_notes_doc_is_empty(s.notes.doc_root) {
+        protocol.PROJECT_NOTES_EMPTY_DOC.clone()
+    } else { protocol.project_notes_doc_encode(s.notes.doc_root) }
+    let _ = s.notes.store.set_doc(project.clone(), stored.clone(), s.connection.clock())
+    s.notes.synced_project = project
+    s.notes.synced_doc = stored
+}
+
+priv fn drain_project_notes_notices(mut s: Model) {
+    loop {
+        let .Some(item) = s.notes.store.take_notice() else { break }
+        s.notes.toast_seq += 1
+        let title = if item.message.is_empty() {
+            s.catalog.text("Couldn't save project notes.").to_owned()
+        } else { s.catalog.text(item.message).to_owned() }
+        s.notes.toasts.push(poraui.Toast {
+            key: "project-notes-${s.notes.toast_seq}", title, color: .Danger
+        })
+        while s.notes.toasts.len() > 3 { let _ = s.notes.toasts.try_remove(0) }
+    }
+}
+
+pub fn Model.notes_deadline(s: Model) -> u64 {
+    if s.connection.phase != .Live { return 0 }
+    s.notes.store.deadline()
+}
+
+pub fn Model.update_project_notes(mut s: Model) {
+    let owner_key = "${s.connection.host_id}|${s.connection.endpoint}|${s.connection.nonce}"
+    if s.notes.owner_key != owner_key {
+        if !s.notes.owner_key.is_empty() {
+            s.notes.store.reset_session(mut s.connection)
+            s.reset_project_notes_editor()
+            s.notes.prefetch_key = ""
+            s.notes.seeds = state.ProjectNotesSeedStore.new()
+            s.notes.toasts = []
+            s.notes.open = false
+            s.notes.mobile = false
+            s.notes.project_id = ""
+            s.notes.project_picker = false
+            s.notes.live_root = ui.Id.none()
+        }
+        s.notes.owner_key = move owner_key
+    }
+    if s.connection.phase != .Live { return }
+    s.notes.store.update(mut s.connection)
+    drain_project_notes_notices(mut s)
+    if s.notes.open {
+        let blocking = s.page == .Settings || s.pullreq.view().open || s.automations.open ||
+            s.project_options.open || s.gh_actions.open || s.git.visible || s.ports.open ||
+            s.workflow.open || s.usage_rail.open || s.quick_drawing
+        if blocking { s.close_project_notes() }
+    }
+    if s.notes.open && !s.notes.mobile {
+        let next = project_notes_default_project(s)
+        if !next.is_empty() && next != s.notes.project_id { s.notes_switch_project(next) }
+    }
+    if s.notes.open && !s.notes.project_id.is_empty() {
+        let status = s.notes.store.status(s.notes.project_id)
+        if status == .Unloaded {
+            let _ = s.notes.store.refresh(mut s.connection, s.notes.project_id.clone(), state.ProjectNotesRefreshOptions {})
+        }
+        s.sync_notes_from_store()
+    }
+    if !s.notes.open && s.remote_session && (s.page == .Conversation || s.page == .Draft) &&
+        !s.explorer.session.active() {
+        let project = project_notes_default_project(s)
+        if !project.is_empty() {
+            let key = "${s.notes.owner_key}|${project}|${s.connection.epoch}"
+            if s.notes.prefetch_key != key {
+                s.notes.prefetch_key = move key
+                if s.notes.store.status(project) == .Unloaded {
+                    let _ = s.notes.store.refresh(mut s.connection, project,
+                        state.ProjectNotesRefreshOptions { quiet: true })
+                }
+            }
+        }
+    }
+}
+
+pub fn Model.new_thread_from_notes_text(mut s: Model, project_id: str, text: str,
+    options: state.ProjectNotesSeedOptions) -> bool {
+    let trimmed = protocol.trim_js(text)
+    if trimmed.is_empty() || !project_notes_project_valid(s, project_id) { return false }
+    if !state.project_notes_new_thread_from_text(mut s.notes.seeds, project_id, trimmed, options) {
+        return false
+    }
+    s.close_navigation()
+    if s.notes.mobile { s.close_project_notes() }
+    s.selected_project = project_id.clone()
+    s.draft(project_id)
+    s.composer.current.doc = poraui.TextAreaState.new(trimmed)
+    s.composer.current.invalid = false
+    s.composer.hint = ""
+    s.composer.generation += 1
+    true
+}
+
+pub fn Model.new_thread_from_notes(mut s: Model, project_id: str, text: str) -> bool {
+    s.new_thread_from_notes_text(project_id, text, state.ProjectNotesSeedOptions {})
+}

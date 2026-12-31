@@ -1,0 +1,254 @@
+/// A sent prompt as the reader sees it: text, inline chips and attached files.
+namespace protocol
+
+@derive(Copy, Eq)
+pub enum PromptChip { Command, Goal, Skill, Plugin, Comment, Server, Thread, File }
+
+pub struct PromptPiece {
+    pub text: str
+    pub chip: Option<PromptChip> = .None
+    /// The thread, plugin or path a chip stands for.
+    pub target: str = ""
+    pub title: str = ""
+}
+
+pub fn inline_block(b: Block) -> bool {
+    match b.kind {
+        "skill" | "diff_comment" | "mcp" | "thread" => true
+        "file" => block_field(b.raw, "source") != "attachment"
+        _ => false
+    }
+}
+
+priv fn block_note(b: Block) -> Option<PromptSegment> {
+    try { .Some(parse_prompt_segment(std.json.Cursor.new(b.raw))?) } catch { std.json.Bad { .. } | Rejection.Version | Rejection.Invalid | Rejection.Scopes | Rejection.Grant | Rejection.Stale | Rejection.Limit | Rejection.Transport => .None }
+}
+
+/// The text the user sent, with references as their inline tokens.
+/// Attachments contribute nothing.
+pub fn user_prompt_text(content: [Block]) -> str {
+    let out = ""
+    for b in content {
+        match b.kind {
+            "text" => out.push(b.text)
+            "skill" => {
+                let plugin = block_field(b.raw, "pluginName")
+                if plugin.is_empty() { out.push(b.text) } else { out.push("@"); out.push(plugin) }
+            }
+            "diff_comment" => if block_note(b) is .Some(note) { out.push(inline_prompt_text(note)) }
+            "mcp" => { out.push("@"); out.push(b.text) }
+            "thread" => {
+                out.push("@")
+                out.push(if b.text.is_empty() { block_field(b.raw, "threadId") } else { b.text.clone() })
+            }
+            "file" => if inline_block(b) { out.push(block_field(b.raw, "path")) }
+            _ => ()
+        }
+    }
+    move out
+}
+
+/// Length of the command name in a leading `/command`, or zero.
+priv fn leading_command(text: str) -> u64 {
+    if text.is_empty() || text.byte(0) != 47u8 { return 0 }
+    let i = 1u64
+    while i < text.len() {
+        let b = text.byte(i)
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        let mark = (b >= 48 && b <= 58) || b == 95u8 || b == 46u8 || b == 45u8
+        if !letter && (i == 1 || !mark) { break }
+        i += 1
+    }
+    if i == 1 { return 0 }
+    if i < text.len() && !js_space(std.text.decode_char(text, i).c) { return 0 }
+    i - 1
+}
+
+/// Canvas area text belongs to the picture before it, not to the message.
+pub fn without_canvas_areas(content: [Block]) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for i in 0..content.len() {
+        if i > 0 && content[i].kind == "text" && attached_picture(content[i - 1]) &&
+            canvas_area_text(content[i].text).is_some() { continue }
+        out.push(content[i].clone())
+    }
+    move out
+}
+
+priv fn command_piece(name: str) -> PromptPiece {
+    if name.len() > 6 && std.text.lower(name[0..6]) == "skill:" {
+        return PromptPiece { text: name[6..name.len()].clone(), chip: .Some(.Skill) }
+    }
+    PromptPiece { text: name.clone(), chip: .Some(if name == "goal" { .Goal } else { .Command }) }
+}
+
+/// Text and chips in reading order. A leading `/command` typed as plain text
+/// becomes a chip, unless a skill already produced it.
+pub fn prompt_pieces(content: [Block]) -> Vec<PromptPiece> {
+    let out: Vec<PromptPiece> = []
+    let raw = user_prompt_text(content)
+    let from_skill = false
+    for b in content {
+        if (b.kind == "text" && !b.text.is_empty()) || inline_block(b) { from_skill = b.kind == "skill"; break }
+    }
+    let name = if from_skill { 0u64 } else { leading_command(raw) }
+    let skip = 0u64
+    if name > 0 {
+        let typed = raw[1..name + 1].clone()
+        out.push(command_piece(typed))
+        skip = name + 1
+    }
+    for b in content {
+        let shown = user_prompt_text([b.clone()])
+        if skip >= shown.len() && skip > 0 && (b.kind == "text" || inline_block(b)) { skip -= shown.len(); continue }
+        let start = skip
+        if b.kind == "text" || inline_block(b) { skip = 0 }
+        match b.kind {
+            "text" => if start < b.text.len() { out.push(PromptPiece { text: b.text[start..b.text.len()].clone() }) }
+            "skill" => {
+                let plugin = block_field(b.raw, "pluginName")
+                if plugin.is_empty() { out.push(PromptPiece { text: block_field(b.raw, "name"), chip: .Some(.Skill) }) }
+                else { out.push(PromptPiece { text: move plugin, chip: .Some(.Plugin), target: block_field(b.raw, "pluginId") }) }
+            }
+            "diff_comment" => if block_note(b) is .Some(note) {
+                let short = note.clone()
+                short.path = draft_delivery_attachment_file_name(note.path)
+                out.push(PromptPiece { text: diff_comment_target(short), chip: .Some(.Comment), title: "${diff_comment_target(note)}\n${note.body}" })
+            }
+            "mcp" => out.push(PromptPiece { text: b.text.clone(), chip: .Some(.Server) })
+            "thread" => {
+                let id = block_field(b.raw, "threadId")
+                out.push(PromptPiece { text: if b.text.is_empty() { id.clone() } else { b.text.clone() }, chip: .Some(.Thread), target: move id })
+            }
+            "file" => if inline_block(b) {
+                let path = block_field(b.raw, "path")
+                out.push(PromptPiece { text: draft_delivery_attachment_file_name(path), chip: .Some(.File), title: path.clone(), target: move path })
+            }
+            _ => ()
+        }
+    }
+    move out
+}
+
+pub struct PromptFile {
+    pub path: str
+    pub name: str
+    pub image: bool = false
+}
+
+pub fn prompt_files(content: [Block]) -> Vec<PromptFile> {
+    let out: Vec<PromptFile> = []
+    for b in content {
+        if b.kind != "image" && (b.kind != "file" || inline_block(b)) { continue }
+        let path = block_field(b.raw, "path")
+        let name = block_field(b.raw, "name")
+        if name.is_empty() { name = if path.is_empty() { b.kind.clone() } else { draft_delivery_attachment_file_name(path) } }
+        let image = b.kind == "image" || draft_delivery_is_image_path(path, block_field(b.raw, "mimeType"))
+        out.push(PromptFile { path: move path, name: move name, image })
+    }
+    move out
+}
+
+priv fn prompt_word_or_dollar(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 36
+}
+
+priv fn prompt_skill_body(b: u8) -> bool {
+    (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 46 || b == 58 || b == 45
+}
+
+priv fn prompt_trailing_punct(b: u8) -> bool {
+    b == 46 || b == 58 || b == 45
+}
+
+priv fn prompt_collapse_spaces(text: str) -> str {
+    let out = ""
+    let in_space = false
+    let i = 0u64
+    while i < text.len() {
+        let ch = std.text.decode_char(text, i)
+        if js_space(ch.c) {
+            if !in_space {
+                out.push(" ")
+                in_space = true
+            }
+        } else {
+            out.push_char(ch.c)
+            in_space = false
+        }
+        i += ch.len
+    }
+    move out
+}
+
+/// Splits plain prompt or title text into inline text and `$skill` / leading `/command`
+/// chips, matching `promptInlinePieces.ts`.
+pub fn prompt_inline_text_pieces(raw: str, collapse: bool) -> Vec<PromptPiece> {
+    let out: Vec<PromptPiece> = []
+    let text = if collapse { trim_js(prompt_collapse_spaces(raw)) } else { raw.clone() }
+    if text.is_empty() { return move out }
+    let start = 0u64
+    let cmd_len = leading_command(text)
+    if cmd_len > 0 {
+        let cmd = text[1..cmd_len + 1].clone()
+        out.push(command_piece(cmd))
+        let after = cmd_len + 1
+        if after < text.len() {
+            let rest = text[after..text.len()]
+            if trim_js(rest).is_empty() {
+                return move out
+            }
+            start = after
+        } else {
+            return move out
+        }
+    }
+    let i = start
+    let plain_start = start
+    while i < text.len() {
+        if text.byte(i) == 36u8 && i + 1 < text.len() {
+            let prev_ok = i == start || !prompt_word_or_dollar(text.byte(i - 1))
+            let first = text.byte(i + 1)
+            let lower_first = first >= 97u8 && first <= 122u8
+            if prev_ok && lower_first {
+                let end = i + 2
+                while end < text.len() && prompt_skill_body(text.byte(end)) { end += 1 }
+                while end > i + 2 && prompt_trailing_punct(text.byte(end - 1)) { end -= 1 }
+                if i > plain_start {
+                    out.push(PromptPiece { text: text[plain_start..i].clone() })
+                }
+                let skill = text[i + 1..end].clone()
+                out.push(PromptPiece { text: move skill, chip: .Some(.Skill) })
+                i = end
+                plain_start = end
+                continue
+            }
+        }
+        i += 1
+    }
+    if plain_start < text.len() {
+        let tail = text[plain_start..text.len()].clone()
+        if !collapse || !trim_js(tail).is_empty() {
+            out.push(PromptPiece { text: move tail })
+        }
+    }
+    move out
+}
+
+pub fn prompt_has_chips(pieces: [PromptPiece]) -> bool {
+    for p in pieces {
+        if p.chip.is_some() { return true }
+    }
+    false
+}
+
+/// Thread titles return plain text when no chip tokens are present, or inline
+/// chips without nested interactive controls when `$skill` or leading `/cmd` appear.
+pub fn thread_title_pieces(title: str) -> Vec<PromptPiece> {
+    let pieces = prompt_inline_text_pieces(title, true)
+    if !prompt_has_chips(pieces) {
+        if title.is_empty() { return [] }
+        return [PromptPiece { text: title.clone() }]
+    }
+    move pieces
+}

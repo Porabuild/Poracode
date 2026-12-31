@@ -1,0 +1,154 @@
+namespace state
+
+/// Consume completed receipts on the exact connection generation that issued
+/// them. Follow-up outcomes are terminal; launch failures stay on their row for
+/// explicit retry. Replies from another host/nonce/endpoint/epoch are never
+/// consumed or released here.
+pub fn pr_ask_update(mut s: PrAskSession, mut c: Connection) -> bool {
+    pr_ask_reconcile_threads(mut s, c)
+    let changed = false
+    let i = 0u64
+    while i < s.deliveries.len() {
+        let delivery = s.deliveries[i].clone()
+        if delivery.phase != "starting" {
+            i += 1
+            continue
+        }
+        if delivery.mode == "launch" {
+            let launch = delivery.launch.clone()
+            let progressed = pr_ask_launch_update(mut s.book, mut launch, mut c)
+            if !progressed {
+                i += 1
+                continue
+            }
+            delivery.launch = launch.clone()
+            changed = true
+            if launch.status == "succeeded" {
+                pr_ask_thread_mark_launched(mut s, delivery.key)
+                if !delivery.temp_retain.is_empty() {
+                    pr_ask_release_thread(mut s, delivery.temp_retain)
+                }
+                let _ = s.deliveries.try_remove(i)
+                pr_ask_push_outcome(mut s, delivery.seq, delivery.key, true, false, "", "",
+                    launch.thread_id)
+                s.revision += 1
+                continue
+            }
+            if !delivery.temp_retain.is_empty() {
+                pr_ask_release_thread(mut s, delivery.temp_retain)
+            }
+            delivery.temp_retain = ""
+            delivery.phase = "failed"
+            delivery.token = 0
+            delivery.message = launch.error.clone()
+            delivery.code = launch.error_code.clone()
+            delivery.uncertain = launch.uncertain
+            delivery.prompt = launch.prompt.clone()
+            delivery.thread_id = launch.thread_id.clone()
+            s.deliveries[i] = delivery.clone()
+            pr_ask_push_outcome(mut s, delivery.seq, delivery.key, false,
+                launch.uncertain, launch.error, launch.error_code, launch.thread_id)
+            s.revision += 1
+            i += 1
+            continue
+        }
+        if !pr_ask_binding_matches(delivery.host, delivery.epoch, delivery.client, delivery.endpoint, c) {
+            let _ = s.deliveries.try_remove(i)
+            pr_ask_push_outcome(mut s, delivery.seq, delivery.key, true, true,
+                "Connection changed while sending the question.", "connection_changed", delivery.thread_id)
+            changed = true
+            s.revision += 1
+            continue
+        }
+        let reply_opt = c.receipt(delivery.token)
+        let .Some(reply) = reply_opt else {
+            if c.phase == .Disconnected || c.phase == .Refused {
+                let _ = s.deliveries.try_remove(i)
+                pr_ask_push_outcome(mut s, delivery.seq, delivery.key, true, true,
+                    "Connection lost while sending the question.", "connection_lost", delivery.thread_id)
+                changed = true
+                s.revision += 1
+                continue
+            }
+            i += 1
+            continue
+        }
+        let _ = s.deliveries.try_remove(i)
+        changed = true
+        if reply.ok() {
+            pr_ask_push_outcome(mut s, delivery.seq, delivery.key, true, false, "", "",
+                delivery.thread_id)
+        } else {
+            let uncertain = reply.possibly_applied()
+            let explanation = reply.explanation().to_owned()
+            let detail = if !explanation.is_empty() {
+                explanation
+            } else if !reply.error.is_empty() {
+                reply.error.clone()
+            } else {
+                "The message could not be sent."
+            }
+            if uncertain {
+                pr_ask_push_outcome(mut s, delivery.seq, delivery.key, true, true,
+                    detail, reply.error, delivery.thread_id)
+            } else {
+                pr_ask_push_notice(mut s, "danger", "send_failed", detail)
+                pr_ask_push_outcome(mut s, delivery.seq, delivery.key, false, false,
+                    detail, reply.error, delivery.thread_id)
+            }
+        }
+        s.revision += 1
+    }
+    pr_ask_refresh(mut s, c)
+    changed
+}
+
+/// Open the chat thread in the main app and leave the overlay. The client
+/// consumes `effects` to perform the open, mobile-utility close and scope close.
+pub fn pr_ask_open_as_thread(mut s: PrAskSession, c: Connection) -> bool {
+    if !pr_ask_binding_matches(s.host,s.epoch,s.client,s.endpoint,c) {return false}
+    if s.scope is .None || s.thread_id.is_empty() { return false }
+    if !pr_ask_thread_exists(s, c, s.thread_id) { return false }
+    s.effects = PrAskEffects {
+        open_thread: s.thread_id.clone(), focus_composer: true,
+        close_mobile_utility_page: true, close_overlay: true
+    }
+    s.revision += 1
+    true
+}
+
+/// Clean up on overlay close/unmount: release auxiliary retention and cancel
+/// pending receipts only when they belong to this exact connection generation.
+pub fn pr_ask_close_overlay(mut s: PrAskSession, mut c: Connection) {
+    if !s.current_retain.is_empty() {
+        pr_ask_release_thread(mut s, s.current_retain.clone())
+        s.current_retain = ""
+    }
+    for i in 0..s.deliveries.len() {
+        let delivery = s.deliveries[i].clone()
+        if !delivery.temp_retain.is_empty() {
+            pr_ask_release_thread(mut s, delivery.temp_retain)
+        }
+        if delivery.phase == "starting" {
+            if delivery.mode == "launch" {
+                let launch = delivery.launch.clone()
+                pr_ask_launch_cancel(mut launch, mut c)
+            } else if delivery.mode == "followup" && delivery.token != 0 {
+                if pr_ask_binding_matches(delivery.host, delivery.epoch, delivery.client, delivery.endpoint, c) {
+                    let _ = c.retract(delivery.token)
+                }
+            }
+        }
+    }
+    s.deliveries.clear()
+    s.retained.clear()
+    s.current_retain = ""
+    s.open_key = ""
+    s.open = false
+    s.starting = false
+    s.error = .None
+    s.thread_id = ""
+    s.busy = false
+    s.effects = PrAskEffects {}
+    s.revision += 1
+}

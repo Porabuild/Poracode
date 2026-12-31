@@ -1,0 +1,341 @@
+namespace state
+
+pub fn git_cache_remote_info_equal(a: Option<protocol.RemoteInfo>, b: Option<protocol.RemoteInfo>) -> bool {
+    match a {
+        .None => b is .None
+        .Some(left) => match b {
+            .None => false
+            .Some(right) => left.url == right.url && left.platform == right.platform &&
+                left.owner == right.owner && left.repo == right.repo
+        }
+    }
+}
+
+pub fn git_cache_fetch_problem_equal(a: Option<GitFetchProblem>, b: Option<GitFetchProblem>) -> bool {
+    match a {
+        .None => b is .None
+        .Some(left) => match b {
+            .None => false
+            .Some(right) => left.remote == right.remote && left.message == right.message &&
+                left.failed_at == right.failed_at
+        }
+    }
+}
+
+/// Legacy status equality: the shared status policy plus the legacy detail
+/// marker, structured remote identity and transient fetch problem.
+pub fn git_cache_status_equal(a: GitCacheStatus, b: GitCacheStatus) -> bool {
+    protocol.git_refresh_status_equal(.Some(a.status.clone()), .Some(b.status.clone())) &&
+        a.status.full == b.status.full &&
+        git_cache_remote_info_equal(a.remote_info, b.remote_info) &&
+        git_cache_fetch_problem_equal(a.fetch_problem, b.fetch_problem)
+}
+
+pub fn git_cache_status_equal_option(a: Option<GitCacheStatus>, b: GitCacheStatus) -> bool {
+    match a {
+        .None => false
+        .Some(value) => git_cache_status_equal(value, b)
+    }
+}
+
+pub fn git_cache_author_equal(a: Option<protocol.Author>, b: Option<protocol.Author>) -> bool {
+    match a {
+        .None => b is .None
+        .Some(left) => match b {
+            .None => false
+            .Some(right) => left.login == right.login && left.avatar_url == right.avatar_url
+        }
+    }
+}
+
+priv fn gc_account_equal(a: Option<protocol.PrAccount>, b: Option<protocol.PrAccount>) -> bool {
+    match a {
+        .None => b is .None
+        .Some(left) => match b {
+            .None => false
+            .Some(right) => left.forge == right.forge && left.host == right.host &&
+                left.login == right.login
+        }
+    }
+}
+
+pub fn git_cache_capabilities_equal(a: protocol.Capabilities, b: protocol.Capabilities) -> bool {
+    a.merge_methods == b.merge_methods && a.review_decisions == b.review_decisions &&
+        a.admin_merge == b.admin_merge && a.draft == b.draft && a.reopen == b.reopen &&
+        a.update_branch == b.update_branch && a.rebase_branch == b.rebase_branch &&
+        a.edit == b.edit && a.checks == b.checks && a.review_threads == b.review_threads &&
+        a.convert_to_draft == b.convert_to_draft && a.merge_queue == b.merge_queue &&
+        a.expected_head_merge == b.expected_head_merge && a.auto_merge == b.auto_merge &&
+        a.auto_fix == b.auto_fix && a.stacks == b.stacks && a.stack_actions == b.stack_actions &&
+        a.review_guides == b.review_guides && a.labels == b.labels &&
+        a.review_requests == b.review_requests && a.commit_diffs == b.commit_diffs &&
+        a.viewed_files == b.viewed_files && a.comment_editing == b.comment_editing &&
+        a.reactions == b.reactions && a.review_drafts == b.review_drafts
+}
+
+pub fn git_cache_source_equal(a: Option<protocol.Source>, b: Option<protocol.Source>) -> bool {
+    match a {
+        .None => b is .None
+        .Some(left) => match b {
+            .None => false
+            .Some(right) => left.forge == right.forge && left.host == right.host &&
+                left.repository == right.repository && left.remote == right.remote &&
+                gc_account_equal(left.account, right.account) &&
+                git_cache_capabilities_equal(left.capabilities, right.capabilities)
+        }
+    }
+}
+
+priv fn gc_merge_queue_equal(a: Option<protocol.MergeQueue>, b: Option<protocol.MergeQueue>) -> bool {
+    match a {
+        .None => b is .None
+        .Some(left) => match b {
+            .None => false
+            .Some(right) => left.state == right.state && left.eta == right.eta &&
+                left.position == right.position
+        }
+    }
+}
+
+priv fn gc_stack_membership_equal(a: Option<protocol.StackMembership>, b: Option<protocol.StackMembership>) -> bool {
+    match a {
+        .None => b is .None
+        .Some(left) => match b {
+            .None => false
+            .Some(right) => left.kind == right.kind && left.number == right.number &&
+                left.position == right.position && left.size == right.size && left.base == right.base
+        }
+    }
+}
+
+pub fn git_cache_pr_data_equal(a: protocol.PrData, b: protocol.PrData) -> bool {
+    a.number == b.number && a.state == b.state && a.title == b.title && a.url == b.url &&
+        a.base_branch == b.base_branch && a.is_draft == b.is_draft && a.head_sha == b.head_sha &&
+        a.is_cross_repository == b.is_cross_repository &&
+        a.review_decision == b.review_decision && a.checks_status == b.checks_status &&
+        a.mergeable == b.mergeable && a.merge_state_status == b.merge_state_status &&
+        a.viewer_did_author == b.viewer_did_author &&
+        a.is_merge_queue_enabled == b.is_merge_queue_enabled &&
+        a.is_in_merge_queue == b.is_in_merge_queue &&
+        gc_merge_queue_equal(a.merge_queue, b.merge_queue) &&
+        gc_stack_membership_equal(a.stack, b.stack) && a.updated_at == b.updated_at &&
+        git_cache_source_equal(a.source, b.source)
+}
+
+pub fn git_cache_pr_equal(a: protocol.GitRefreshPr, b: protocol.GitRefreshPr) -> bool {
+    if a.viewer_did_author_set != b.viewer_did_author_set { return false }
+    if a.viewer_did_author_set && a.viewer_did_author != b.viewer_did_author { return false }
+    git_cache_pr_data_equal(a.data, b.data)
+}
+
+pub fn git_cache_slot_equal(a: protocol.GitRefreshSlot, b: protocol.GitRefreshSlot) -> bool {
+    match a {
+        .Missing => b is .Missing
+        .Empty => b is .Empty
+        .Current { pr } => match b {
+            .Current { pr: other } => git_cache_pr_equal(pr, other)
+            _ => false
+        }
+    }
+}
+
+priv fn gc_label_equal(a: protocol.Label, b: protocol.Label) -> bool {
+    a.name == b.name && a.color == b.color && a.description == b.description
+}
+
+priv fn gc_reviewer_equal(a: protocol.Reviewer, b: protocol.Reviewer) -> bool {
+    a.id == b.id && a.login == b.login && a.name == b.name && a.team == b.team
+}
+
+priv fn gc_commit_equal(a: protocol.Commit, b: protocol.Commit) -> bool {
+    a.oid == b.oid && a.abbreviated_oid == b.abbreviated_oid && a.headline == b.headline &&
+        a.message_body == b.message_body && a.authored_date == b.authored_date &&
+        git_cache_author_equal(a.author, b.author)
+}
+
+priv fn gc_comment_equal(a: protocol.Comment, b: protocol.Comment) -> bool {
+    a.id == b.id && git_cache_author_equal(.Some(a.author.clone()), .Some(b.author.clone())) &&
+        a.body == b.body && a.created_at == b.created_at && a.url == b.url
+}
+
+priv fn gc_review_equal(a: protocol.Review, b: protocol.Review) -> bool {
+    a.id == b.id && git_cache_author_equal(.Some(a.author.clone()), .Some(b.author.clone())) &&
+        a.state == b.state && a.body == b.body && a.submitted_at == b.submitted_at &&
+        a.url == b.url
+}
+
+priv fn gc_check_equal(a: protocol.Check, b: protocol.Check) -> bool {
+    a.name == b.name && a.state == b.state && a.conclusion == b.conclusion &&
+        a.started_at == b.started_at && a.completed_at == b.completed_at &&
+        a.workflow_name == b.workflow_name && a.url == b.url
+}
+
+priv fn gc_thread_equal(a: protocol.ReviewThread, b: protocol.ReviewThread) -> bool {
+    if a.id != b.id || a.resolved != b.resolved || a.outdated != b.outdated ||
+        a.path != b.path || a.line != b.line || a.side != b.side ||
+        a.comments.len() != b.comments.len() { return false }
+    for i in 0..a.comments.len() {
+        if !gc_comment_equal(a.comments[i], b.comments[i]) { return false }
+    }
+    true
+}
+
+priv fn gc_timeline_event_equal(a: protocol.TimelineEvent, b: protocol.TimelineEvent) -> bool {
+    if a.id != b.id || a.kind != b.kind || a.created_at != b.created_at ||
+        a.text != b.text || a.from_ref != b.from_ref || a.to_ref != b.to_ref ||
+        !git_cache_author_equal(a.actor, b.actor) { return false }
+    match a.label {
+        .None => b.label is .None
+        .Some(left) => match b.label {
+            .None => false
+            .Some(right) => gc_label_equal(left, right)
+        }
+    }
+}
+
+priv fn gc_stack_layer_equal(a: protocol.StackLayer, b: protocol.StackLayer) -> bool {
+    a.number == b.number && a.head_branch == b.head_branch && a.base_branch == b.base_branch &&
+        a.head_sha == b.head_sha && a.title == b.title && a.state == b.state &&
+        a.is_draft == b.is_draft && a.is_in_merge_queue == b.is_in_merge_queue &&
+        a.url == b.url
+}
+
+priv fn gc_stack_info_equal(a: Option<protocol.StackInfo>, b: Option<protocol.StackInfo>) -> bool {
+    match a {
+        .None => b is .None
+        .Some(left) => match b {
+            .None => false
+            .Some(right) => {
+                if left.kind != right.kind || left.number != right.number ||
+                    left.id != right.id || left.url != right.url || left.base != right.base ||
+                    left.layers.len() != right.layers.len() { return false }
+                for i in 0..left.layers.len() {
+                    if !gc_stack_layer_equal(left.layers[i], right.layers[i]) { return false }
+                }
+                true
+            }
+        }
+    }
+}
+
+priv fn gc_activity_reviewer_equal(a: protocol.PrActivityReviewer, b: protocol.PrActivityReviewer) -> bool {
+    a.id == b.id && a.login == b.login && a.name == b.name &&
+        a.avatar_url == b.avatar_url && a.team == b.team
+}
+
+priv fn gc_activity_timeline_equal(a: protocol.PrActivityTimelineEvent, b: protocol.PrActivityTimelineEvent) -> bool {
+    if a.id != b.id || a.kind != b.kind || a.created_at != b.created_at ||
+        a.text != b.text || a.from_ref != b.from_ref || a.to_ref != b.to_ref ||
+        !git_cache_author_equal(a.actor, b.actor) { return false }
+    if a.label is .None && b.label is .Some(_) { return false }
+    if a.label is .Some(left) {
+        let .Some(right) = b.label else { return false }
+        if !gc_label_equal(left, right) { return false }
+    }
+    if a.reviewer is .None && b.reviewer is .Some(_) { return false }
+    if a.reviewer is .Some(left) {
+        let .Some(right) = b.reviewer else { return false }
+        if !gc_activity_reviewer_equal(left, right) { return false }
+    }
+    true
+}
+
+priv fn gc_queue_removal_equal(a: Option<protocol.PrActivityQueueRemoval>, b: Option<protocol.PrActivityQueueRemoval>) -> bool {
+    match a {
+        .None => b is .None
+        .Some(left) => match b {
+            .None => false
+            .Some(right) => left.id == right.id && left.reason == right.reason &&
+                left.removed_at == right.removed_at
+        }
+    }
+}
+
+priv fn gc_option_bool_equal(a: Option<bool>, b: Option<bool>) -> bool {
+    match a {
+        .None => b is .None
+        .Some(left) => match b {
+            .None => false
+            .Some(right) => left == right
+        }
+    }
+}
+
+pub fn git_cache_details_equal(a: protocol.Details, b: protocol.Details) -> bool {
+    if a.number != b.number || a.title != b.title || a.body != b.body ||
+        !git_cache_author_equal(a.author, b.author) ||
+        a.base_branch != b.base_branch || a.head_branch != b.head_branch ||
+        a.additions != b.additions || a.deletions != b.deletions ||
+        a.changed_files != b.changed_files || a.created_at != b.created_at ||
+        a.merged_at != b.merged_at || !git_cache_source_equal(a.source, b.source) ||
+        !gc_option_bool_equal(a.is_merge_queue_enabled, b.is_merge_queue_enabled) ||
+        !gc_option_bool_equal(a.is_in_merge_queue, b.is_in_merge_queue) ||
+        !gc_merge_queue_equal(a.merge_queue, b.merge_queue) ||
+        a.merge_queue_removed != b.merge_queue_removed ||
+        a.merge_queue_removal_reason != b.merge_queue_removal_reason ||
+        !gc_stack_info_equal(a.stack, b.stack) ||
+        a.commits.len() != b.commits.len() || a.comments.len() != b.comments.len() ||
+        a.reviews.len() != b.reviews.len() || a.checks.len() != b.checks.len() ||
+        a.labels.len() != b.labels.len() ||
+        a.requested_reviewers.len() != b.requested_reviewers.len() ||
+        a.threads.len() != b.threads.len() || a.events.len() != b.events.len() { return false }
+    for i in 0..a.commits.len() { if !gc_commit_equal(a.commits[i], b.commits[i]) { return false } }
+    for i in 0..a.comments.len() { if !gc_comment_equal(a.comments[i], b.comments[i]) { return false } }
+    for i in 0..a.reviews.len() { if !gc_review_equal(a.reviews[i], b.reviews[i]) { return false } }
+    for i in 0..a.checks.len() { if !gc_check_equal(a.checks[i], b.checks[i]) { return false } }
+    for i in 0..a.labels.len() { if !gc_label_equal(a.labels[i], b.labels[i]) { return false } }
+    for i in 0..a.requested_reviewers.len() {
+        if !gc_reviewer_equal(a.requested_reviewers[i], b.requested_reviewers[i]) { return false }
+    }
+    for i in 0..a.threads.len() { if !gc_thread_equal(a.threads[i], b.threads[i]) { return false } }
+    for i in 0..a.events.len() {
+        if !gc_timeline_event_equal(a.events[i], b.events[i]) { return false }
+    }
+    true
+}
+
+pub fn git_cache_extras_equal(a: protocol.PrActivityDetailExtras, b: protocol.PrActivityDetailExtras) -> bool {
+    if !protocol.pr_activity_same_reactions(a.reactions.clone(), b.reactions.clone()) { return false }
+    let left_comments: Vec<protocol.PrActivityCommentReactions> = []
+    for i in 0..a.comment_reactions.len() {
+        let entry = a.comment_reactions[i].clone()
+        if !entry.reactions.is_empty() { left_comments.push(entry) }
+    }
+    let right_comments: Vec<protocol.PrActivityCommentReactions> = []
+    for i in 0..b.comment_reactions.len() {
+        let entry = b.comment_reactions[i].clone()
+        if !entry.reactions.is_empty() { right_comments.push(entry) }
+    }
+    if left_comments.len() != right_comments.len() { return false }
+    for i in 0..left_comments.len() {
+        let left = left_comments[i]
+        let right = right_comments[i]
+        if left.id != right.id ||
+            !protocol.pr_activity_same_reactions(left.reactions.clone(), right.reactions.clone()) {
+            return false
+        }
+    }
+    if a.timeline.len() != b.timeline.len() { return false }
+    for i in 0..a.timeline.len() {
+        if !gc_activity_timeline_equal(a.timeline[i], b.timeline[i]) { return false }
+    }
+    if !git_cache_author_equal(a.merged_by, b.merged_by) { return false }
+    if a.comment_editing != b.comment_editing { return false }
+    if a.requested_reviewers.len() != b.requested_reviewers.len() { return false }
+    for i in 0..a.requested_reviewers.len() {
+        if !gc_activity_reviewer_equal(a.requested_reviewers[i], b.requested_reviewers[i]) {
+            return false
+        }
+    }
+    if !gc_queue_removal_equal(a.merge_queue_removal, b.merge_queue_removal) { return false }
+    a.merge_queue_removed == b.merge_queue_removed &&
+        a.merge_queue_removal_reason == b.merge_queue_removal_reason &&
+        gc_option_bool_equal(a.in_merge_queue, b.in_merge_queue) &&
+        gc_merge_queue_equal(a.queue, b.queue) &&
+        gc_option_bool_equal(a.queue_enabled, b.queue_enabled)
+}
+
+pub fn git_cache_detail_equal(a: GitCacheDetail, b: GitCacheDetail) -> bool {
+    git_cache_details_equal(a.details, b.details) &&
+        git_cache_extras_equal(a.extras, b.extras)
+}

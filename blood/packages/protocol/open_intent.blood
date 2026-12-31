@@ -1,0 +1,64 @@
+/// Pure thread-open and inactive-reopen policy shared by clients. No host,
+/// transport, renderer or provider details are decided here.
+namespace protocol
+
+/// Timeout fallback for the paint-first frame when a frame callback is parked.
+pub const OPEN_INTENT_FRAME_FALLBACK_MS: u64 = 50
+
+/// Only an inactive row is eligible for an open-driven empty-prompt relaunch.
+/// Live, starting, waiting and failed rows must never be restarted by opening.
+pub fn open_intent_should_relaunch(status: str) -> bool {
+    status == "inactive"
+}
+
+/// The GUI presentation uses a structured runtime; anything else is terminal.
+pub fn open_intent_presentation_is_gui(presentation: str) -> bool {
+    presentation == "gui"
+}
+
+/// A reopened terminal enters "launching"; a GUI reconnect stays "idle" with
+/// its separate connecting marker.
+pub fn open_intent_reopen_status(presentation: str) -> str {
+    if open_intent_presentation_is_gui(presentation) { "idle" } else { "launching" }
+}
+
+/// A GUI reopen without a saved session reference or resumable config must not
+/// silently start a fresh provider session underneath an old transcript.
+pub fn open_intent_reopen_allowed(presentation: str, resumable: bool) -> bool {
+    if !open_intent_presentation_is_gui(presentation) { return true }
+    resumable
+}
+
+/// Complete reopen eligibility: inactive, no in-flight launch or reconnect
+/// marker, and the presentation recovery guard satisfied.
+pub fn open_intent_can_queue_reopen(
+    status: str,
+    pending_launch: bool,
+    connecting: bool,
+    presentation: str,
+    resumable: bool,
+) -> bool {
+    open_intent_should_relaunch(status) && !pending_launch && !connecting &&
+        open_intent_reopen_allowed(presentation, resumable)
+}
+
+/// Composer focus follows an explicit opt-in and is suppressed on compact
+/// (phone-width) layouts.
+pub fn open_intent_focus_requested(focus_composer: bool, compact_layout: bool) -> bool {
+    focus_composer && !compact_layout
+}
+
+/// Read the remembered new-thread placement. Unknown or malformed values fall
+/// back to the page draft.
+pub fn open_intent_new_thread_mode(settings: str) -> str {
+    if trim_js(settings).is_empty() { return "page" }
+    let value = std.json.Cursor.new(settings).str_or("newThreadMode", "page") ?? "page"
+    if value == "panel" { "panel" } else { "page" }
+}
+
+/// Home scope is opt-in only when the selected host settings explicitly keep
+/// the schema default (enabled) or omit the key.
+pub fn open_intent_home_scope_enabled(settings: str) -> bool {
+    if trim_js(settings).is_empty() { return true }
+    std.json.Cursor.new(settings).bool_or("homeScopeEnabled", true) ?? true
+}

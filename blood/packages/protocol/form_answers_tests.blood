@@ -1,0 +1,235 @@
+namespace protocol
+
+priv fn fa_proto_suggested_form() -> MessageReplyForm {
+    let scope_options: Vec<MessageReplyFormOption> = [
+        MessageReplyFormOption { option_id: "focused", label: "Focused" },
+        MessageReplyFormOption { option_id: "full", label: "Full" },
+    ]
+    let questions: Vec<MessageReplyFormQuestion> = [
+        MessageReplyFormQuestion {
+            id: "scope",
+            question: "Which scope?",
+            has_options: true,
+            options: scope_options,
+        },
+        MessageReplyFormQuestion {
+            id: "detail",
+            question: "Any details?",
+            has_options: false,
+            options: [],
+        },
+    ]
+    MessageReplyForm { questions }
+}
+
+priv fn fa_proto_first_question_form() -> MessageReplyForm {
+    let form = fa_proto_suggested_form()
+    let questions: Vec<MessageReplyFormQuestion> = []
+    questions.push(form.questions[0].clone())
+    MessageReplyForm { questions }
+}
+
+test "recovers selected choices and multiline custom answers from the existing prompt format" {
+    let form = fa_proto_suggested_form()
+    let answer = form_answers_read_answer(
+        form,
+        "Which scope?\nfocused\n\nAny details?\nFirst line.\n\nSecond paragraph.",
+    )
+    let .Some(parsed) = answer else { assert false; return }
+    assert form_answers_question_answer_json(parsed) == r#"{"questions":[{"header":"","question":"Which scope?","selected":[{"label":"Focused"}]},{"header":"","question":"Any details?","selected":[],"customAnswer":"First line.\n\nSecond paragraph."}]}"#
+}
+
+test "recognizes a custom answer to a question with suggested choices" {
+    let form = fa_proto_first_question_form()
+    let answer = form_answers_read_answer(form, "Which scope?\nAnother scope")
+    let .Some(parsed) = answer else { assert false; return }
+    assert form_answers_question_answer_json(parsed) == r#"{"questions":[{"header":"","question":"Which scope?","selected":[],"customAnswer":"Another scope"}]}"#
+}
+
+test "preserves ambiguous legacy text while structured submissions keep both answers intact" {
+    let form = fa_proto_suggested_form()
+    let first = "Please reuse this prompt:\n\nAny details?\nWrite a summary."
+    let second = "No further details."
+    let prompt = "Which scope?\n${first}\n\nAny details?\n${second}"
+    assert form_answers_read_answer(form, prompt).is_none()
+    let built = form_answers_build_answer(form, [first.clone(), second.clone()])
+    assert built.questions.len() == 2
+    let first_entry = built.questions[0].clone()
+    let second_entry = built.questions[1].clone()
+    assert first_entry.selected.is_empty() && second_entry.selected.is_empty()
+    let .Some(first_custom) = first_entry.custom_answer else { assert false; return }
+    let .Some(second_custom) = second_entry.custom_answer else { assert false; return }
+    assert first_custom == first && second_custom == second
+}
+
+test "leaves unrelated or incomplete replies as ordinary messages: %s" {
+    let form = fa_proto_suggested_form()
+    for prompt in [
+        "focused",
+        "Unrelated context\nWhich scope?\nfocused\n\nAny details?\nNone",
+        "Which scope?\nfocused",
+        "Which scope?\nfocused\n\nAny details?\n",
+        "Which scope?\nfocused\n\nAny details?\n   ",
+    ] {
+        assert form_answers_read_answer(form, prompt).is_none()
+    }
+}
+
+test "message reply form text renders questions and option labels" {
+    let form = fa_proto_suggested_form()
+    assert form_answers_form_text(form) == "Which scope?\n- Focused\n- Full\n\nAny details?"
+    assert form_answers_is_fallback_text(.Some(form.clone()), "Which scope?\n- Focused\n- Full\n\nAny details?")
+    assert form_answers_is_fallback_text(.Some(form.clone()), "  Which scope?\n- Focused\n- Full\n\nAny details?  ")
+    assert form_answers_is_fallback_text(.Some(form.clone()), "")
+    assert !form_answers_is_fallback_text(.Some(form.clone()), "Independent context")
+    assert !form_answers_is_fallback_text(.None, "")
+    let empty: MessageReplyForm = MessageReplyForm {}
+    assert form_answers_form_text(empty) == ""
+    assert form_answers_is_fallback_text(.Some(empty), "   ")
+}
+
+test "checks hidden fallback from a raw payload and display text" {
+    let payload = r#"{"content":[],"replyForm":{"questions":[{"id":"scope","question":"Which scope?","options":[{"optionId":"A","label":"A"}]}]}}"#
+    assert form_answers_hidden_fallback("assistant_message", "", payload, "Which scope?\n- A")
+    assert form_answers_hidden_fallback("assistant_message", "", payload, "")
+    assert !form_answers_hidden_fallback("assistant_message", "", payload, "Independent context")
+    assert !form_answers_hidden_fallback("assistant_message", "tool", payload, "Which scope?\n- A")
+    assert !form_answers_hidden_fallback("user_message", "", payload, "Which scope?\n- A")
+    assert !form_answers_hidden_fallback("assistant_message", "", "{}", "Which scope?\n- A")
+    assert !form_answers_hidden_fallback("assistant_message", "", "{bad", "Which scope?\n- A")
+    let image = r#"{"content":[{"kind":"image","mimeType":"image/png","dataUrl":"data:image/png;base64,aA=="}],"replyForm":{"questions":[{"id":"scope","question":"Which scope?","options":[{"optionId":"A","label":"A"}]}]}}"#
+    assert !form_answers_hidden_fallback("assistant_message", "", image, "Which scope?\n- A")
+    let video = r#"{"content":[{"kind":"file","path":"https://example.test/clip.mp4","mimeType":"video/mp4"}],"replyForm":{"questions":[{"id":"scope","question":"Which scope?","options":[{"optionId":"A","label":"A"}]}]}}"#
+    assert !form_answers_hidden_fallback("assistant_message", "", video, "Which scope?\n- A")
+    let file = r#"{"content":[{"kind":"file","path":"/project/notes.txt"}],"replyForm":{"questions":[{"id":"scope","question":"Which scope?","options":[{"optionId":"A","label":"A"}]}]}}"#
+    assert form_answers_hidden_fallback("assistant_message", "", file, "Which scope?\n- A")
+}
+
+test "parses reply forms with nullable options and rejects malformed data" {
+    let valid = r#"{"replyForm":{"questions":[{"id":"empty","question":"Empty?","options":[]},{"id":"none","question":"None?","options":null},{"id":"absent","question":"Absent?"},{"id":"pick","question":"Pick?","options":[{"optionId":"x","label":"X"}]}]}}"#
+    let parsed = form_answers_read_reply_form(valid)
+    let .Some(form) = parsed else { assert false; return }
+    assert form.questions.len() == 4
+    assert form.questions[0].has_options && form.questions[0].options.is_empty()
+    assert !form.questions[1].has_options && form.questions[1].options.is_empty()
+    assert !form.questions[2].has_options && form.questions[2].options.is_empty()
+    assert form.questions[3].has_options && form.questions[3].options.len() == 1
+    assert form.questions[3].options[0].option_id == "x" && form.questions[3].options[0].label == "X"
+    for payload in [
+        "",
+        "null",
+        "[]",
+        "{}",
+        r#"{"replyForm":null}"#,
+        r#"{"replyForm":{"questions":[]}}"#,
+        r#"{"replyForm":{"questions":{}}}"#,
+        r#"{"replyForm":{"questions":["x"]}}"#,
+        r#"{"replyForm":{"questions":[{"id":"q","question":"Q","options":"bad"}]}}"#,
+        r#"{"replyForm":{"questions":[{"id":"q","question":"Q","options":{}}]}}"#,
+        r#"{"replyForm":{"questions":[{"question":"Q","options":null}]}}"#,
+        r#"{"replyForm":{"questions":[{"id":"q","options":null}]}}"#,
+        r#"{"replyForm":{"questions":[{"id":1,"question":"Q","options":null}]}}"#,
+        r#"{"replyForm":{"questions":[{"id":"q","question":2,"options":null}]}}"#,
+        r#"{"replyForm":{"questions":[{"id":"q","question":"Q","options":[{"optionId":"x"}]}]}}"#,
+        r#"{"replyForm":{"questions":[{"id":"q","question":"Q","options":[{"optionId":"x","label":null}]}]}}"#,
+        r#"{"replyForm":{"questions":[{"id":"q","question":"Q","options":["x"]}]}}"#,
+        "{bad",
+    ] {
+        assert form_answers_read_reply_form(payload).is_none()
+    }
+}
+
+test "parses durable question answers and encodes canonical answer metadata" {
+    let durable = r#"{"questionAnswer":{"sourceItemId":"question","questions":[{"header":"","question":"Which scope?","selected":[{"label":"A","description":"first"}],"customAnswer":"More"}]}}"#
+    let parsed = form_answers_read_question_answer(durable)
+    let .Some(answer) = parsed else { assert false; return }
+    assert answer.source_item_id == .Some("question")
+    assert answer.questions.len() == 1 && answer.questions[0].header == ""
+    assert answer.questions[0].question == "Which scope?"
+    assert answer.questions[0].selected.len() == 1
+    assert answer.questions[0].selected[0].label == "A"
+    assert answer.questions[0].selected[0].description == .Some("first")
+    assert answer.questions[0].custom_answer == .Some("More")
+    assert form_answers_question_answer_json(answer) == r#"{"sourceItemId":"question","questions":[{"header":"","question":"Which scope?","selected":[{"label":"A","description":"first"}],"customAnswer":"More"}]}"#
+    let minimal = r#"{"questionAnswer":{"questions":[]}}"#
+    let minimal_parsed = form_answers_read_question_answer(minimal)
+    let .Some(empty_answer) = minimal_parsed else { assert false; return }
+    assert empty_answer.source_item_id.is_none() && empty_answer.questions.is_empty()
+    assert form_answers_question_answer_json(empty_answer) == r#"{"questions":[]}"#
+    for payload in [
+        "",
+        "null",
+        "{}",
+        r#"{"questionAnswer":null}"#,
+        r#"{"questionAnswer":[]}"#,
+        r#"{"questionAnswer":{"sourceItemId":"","questions":[]}}"#,
+        r#"{"questionAnswer":{"sourceItemId":1,"questions":[]}}"#,
+        r#"{"questionAnswer":{"sourceItemId":null,"questions":[]}}"#,
+        r#"{"questionAnswer":{"questions":{}}}"#,
+        r#"{"questionAnswer":{"questions":["x"]}}"#,
+        r#"{"questionAnswer":{"questions":[{"question":"Q","selected":[]}]}}"#,
+        r#"{"questionAnswer":{"questions":[{"header":"","selected":[]}]}}"#,
+        r#"{"questionAnswer":{"questions":[{"header":"","question":"Q"}]}}"#,
+        r#"{"questionAnswer":{"questions":[{"header":"","question":"Q","selected":"bad"}]}}"#,
+        r#"{"questionAnswer":{"questions":[{"header":"","question":"Q","selected":["x"]}]}}"#,
+        r#"{"questionAnswer":{"questions":[{"header":"","question":"Q","selected":[{"label":1}]}]}}"#,
+        r#"{"questionAnswer":{"questions":[{"header":"","question":"Q","selected":[{"label":"A","description":null}]}]}}"#,
+        r#"{"questionAnswer":{"questions":[{"header":"","question":"Q","selected":[],"customAnswer":null}]}}"#,
+        r#"{"questionAnswer":{"questions":[{"header":"","question":"Q","selected":[],"customAnswer":1}]}}"#,
+        "{bad",
+    ] {
+        assert form_answers_read_question_answer(payload).is_none()
+    }
+}
+
+test "reads optimistic delivery markers safely" {
+    assert form_answers_read_delivery(r#"{"clientInputDelivery":"pending"}"#) == "pending"
+    assert form_answers_read_delivery(r#"{"clientInputDelivery":"accepted"}"#) == "accepted"
+    assert form_answers_read_delivery(r#"{"clientInputDelivery":"failed"}"#) == "failed"
+    assert form_answers_read_delivery(r#"{"clientInputDelivery":"uncertain"}"#) == "uncertain"
+    assert form_answers_read_delivery(r#"{"clientInputDelivery":"other"}"#) == ""
+    assert form_answers_read_delivery(r#"{"clientInputDelivery":true}"#) == ""
+    assert form_answers_read_delivery("{}") == ""
+    assert form_answers_read_delivery("null") == ""
+    assert form_answers_read_delivery("{bad") == ""
+}
+
+test "composes typed submission prompt and source metadata with validation" {
+    let form = fa_proto_suggested_form()
+    let submission = form_answers_compose_submission(
+        form,
+        "question",
+        ["  focused  ", "  First line.\n\nSecond paragraph.  "],
+    )
+    let .Some(composed) = submission else { assert false; return }
+    assert composed.prompt == "Which scope?\nfocused\n\nAny details?\nFirst line.\n\nSecond paragraph."
+    assert form_answers_question_answer_json(composed.question_answer) == r#"{"sourceItemId":"question","questions":[{"header":"","question":"Which scope?","selected":[{"label":"Focused"}]},{"header":"","question":"Any details?","selected":[],"customAnswer":"First line.\n\nSecond paragraph."}]}"#
+    assert form_answers_compose_submission(form, "question", ["focused", ""]).is_none()
+    assert form_answers_compose_submission(form, "question", ["   ", "detail"]).is_none()
+    assert form_answers_compose_submission(form, "question", ["focused"]).is_none()
+    assert form_answers_compose_submission(MessageReplyForm {}, "question", []).is_none()
+    let custom = form_answers_compose_submission(form, "", ["Another scope", "None"])
+    let .Some(custom_submission) = custom else { assert false; return }
+    assert form_answers_question_answer_json(custom_submission.question_answer) == r#"{"questions":[{"header":"","question":"Which scope?","selected":[],"customAnswer":"Another scope"},{"header":"","question":"Any details?","selected":[],"customAnswer":"None"}]}"#
+    assert custom_submission.prompt == "Which scope?\nAnother scope\n\nAny details?\nNone"
+}
+
+test "matches options with trimmed ids and preserves custom text when no option matches" {
+    let options: Vec<MessageReplyFormOption> = [
+        MessageReplyFormOption { option_id: " B ", label: "Beta" },
+    ]
+    let questions: Vec<MessageReplyFormQuestion> = [
+        MessageReplyFormQuestion { id: "q", question: "Pick?", has_options: true, options },
+    ]
+    let form = MessageReplyForm { questions }
+    let built = form_answers_build_answer(form, ["B"])
+    assert built.questions[0].selected.len() == 1
+    assert built.questions[0].selected[0].label == "Beta"
+    assert built.questions[0].custom_answer.is_none()
+    let custom = form_answers_build_answer(form, [" B "])
+    assert custom.questions[0].selected.is_empty()
+    assert custom.questions[0].custom_answer == .Some(" B ")
+    assert form_answers_answer_matches_form(form, custom)
+    let mismatched = form_answers_build_answer(fa_proto_suggested_form(), ["focused"])
+    assert !form_answers_answer_matches_form(form, mismatched)
+}

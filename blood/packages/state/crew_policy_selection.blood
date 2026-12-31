@@ -1,0 +1,169 @@
+namespace state
+
+/// Crew member selection resolution shared by the roster rows, helper options
+/// and the lead handoff. It follows the composer's event boundary: provider
+/// model-id normalization runs first, family-row intent preserves an exact
+/// member, and model-bound Effort/Fast edits resolve to the exact sibling UID
+/// instead of writing a carrier the child session cannot accept.
+pub struct CrewPolicyMemberEdit {
+    pub kind: str
+    pub model: str = ""
+    pub selection_intent: str = "exact"
+    pub value: str = ""
+    pub fast_value: bool = false
+}
+
+pub struct CrewPolicyMemberDisplay {
+    pub efforts: Vec<str> = []
+    pub effort_value: Option<str> = .None
+    pub fast_available: bool = false
+    pub fast_selected: bool = false
+    pub fast_disabled_reason: Option<str> = .None
+}
+
+fn cp_selection_family_config(selection: protocol.CrewPolicySelection) -> protocol.CrewPolicyFamilyConfig {
+    protocol.CrewPolicyFamilyConfig {
+        model: .Some(selection.model.clone()), effort: selection.effort.clone(),
+        fast: selection.fast, context_size: selection.context_size.clone()
+    }
+}
+
+priv fn cp_compact_selection(agent_kind: str, model: str, runtime_variant: Option<str>, effort: Option<str>, fast: Option<bool>, context_size: Option<str>) -> protocol.CrewPolicySelection {
+    protocol.CrewPolicySelection {
+        agent_kind: agent_kind.clone(), model: model.clone(),
+        runtime_variant: if runtime_variant is .Some(v) && !v.is_empty() { .Some(v.clone()) } else { .None },
+        effort: if effort is .Some(v) && !v.is_empty() { .Some(v.clone()) } else { .None },
+        fast: if fast is .Some(true) { .Some(true) } else { .None },
+        context_size: if context_size is .Some(v) && !v.is_empty() { .Some(v.clone()) } else { .None }
+    }
+}
+
+priv fn cp_normalize_pick(agent_kind: str, model: str, caps_json: str, normalizer: Option<protocol.CrewPolicyModelNormalizer>) -> protocol.CrewPolicyNormalizedModel {
+    protocol.crew_policy_normalize_model(normalizer, agent_kind, model, caps_json)
+}
+
+pub fn crew_policy_member_matches_display(caps_json: str, selection: protocol.CrewPolicySelection) -> CrewPolicyMemberDisplay {
+    let config = cp_selection_family_config(selection)
+    let display = protocol.crew_policy_family_display_config(caps_json, config)
+    let ordinary: Option<protocol.CrewPolicyModelSelection> = try protocol.crew_policy_capability_model_selection(caps_json, selection.model)
+    let .Some(ordinary_now) = ordinary else { return CrewPolicyMemberDisplay {} }
+    let effort_value: Option<str> = .None
+    if display is .Some(shown) && shown.effort is .Some(value) {
+        effort_value = .Some(value.clone())
+    } else if selection.effort is .Some(value) {
+        effort_value = .Some(value.clone())
+    } else if ordinary_now.default_effort is .Some(value) {
+        effort_value = .Some(value.clone())
+    }
+    let efforts: Vec<str> = if display is .Some(_) || selection.model != "" {
+        let listed: Option<Vec<str>> = try protocol.crew_policy_family_efforts(caps_json, config)
+        if listed is .Some(values) { values } else { ordinary_now.efforts.clone() }
+    } else { ordinary_now.efforts.clone() }
+    let fast_available: bool = if protocol.crew_policy_family_display_config(caps_json, config) is .Some(_) {
+        let checked: Option<bool> = try protocol.crew_policy_family_fast_available(caps_json, config)
+        if checked is .Some(value) { value } else { ordinary_now.fast_available }
+    } else {
+        ordinary_now.fast_available
+    }
+    let fast_selected = if display is .Some(shown) && shown.fast is .Some(value) {
+        value
+    } else { selection.fast is .Some(true) }
+    CrewPolicyMemberDisplay {
+        efforts: move efforts, effort_value: move effort_value, fast_available,
+        fast_selected, fast_disabled_reason: ordinary_now.fast_disabled_reason.clone()
+    }
+}
+
+priv fn cp_merge_resolved_patch(caps_json: str, current: protocol.CrewPolicySelection, patch: protocol.CrewPolicyFamilyPatch, picked_fast: Option<bool>) -> protocol.CrewPolicySelection {
+    let target_model = if patch.model is .Some(value) { value.clone() } else { current.model.clone() }
+    let model_changed = patch.model is .Some(_)
+    let family = protocol.crew_policy_family_for_model(caps_json, target_model)
+    let effort_bound = if family is .Some(value) { value.effort_bound } else { false }
+    let fast_bound = if family is .Some(value) { value.fast_bound } else { false }
+    let effort: Option<str> = .None
+    if patch.effort is .Some(value) {
+        effort = .Some(value.clone())
+    } else if model_changed && !effort_bound {
+        let resolved: Option<str> = try protocol.crew_policy_capability_resolve_effort(caps_json, target_model, current.effort)
+        effort = resolved
+    } else {
+        effort = current.effort.clone()
+    }
+    let fast: Option<bool> = .None
+    if patch.fast is .Some(value) {
+        fast = .Some(value)
+    } else if picked_fast is .Some(value) {
+        fast = .Some(value)
+    } else if model_changed && !fast_bound && current.fast is .Some(true) {
+        let usable: Option<bool> = try protocol.crew_policy_capability_usable_fast(caps_json, target_model)
+        if usable is .Some(value) && value { fast = .Some(true) } else { fast = .Some(false) }
+    } else {
+        fast = current.fast
+    }
+    let context: Option<str> = .None
+    if model_changed && current.context_size is .Some(value) && !value.is_empty() {
+        let allowed: Option<Vec<str>> = try protocol.crew_policy_capability_allowed_contexts(caps_json, target_model)
+        if allowed is .Some(values) && values.contains(value) { context = .Some(value.clone()) }
+    } else {
+        context = current.context_size.clone()
+    }
+    cp_compact_selection(current.agent_kind, target_model, current.runtime_variant, effort, fast, context)
+}
+
+/// Resolve one deliberate member edit, returning None when the complete tuple
+/// has no member instead of guessing a nearby sibling.
+pub fn crew_policy_resolve_member_edit(caps_json: str, selection: protocol.CrewPolicySelection, edit: CrewPolicyMemberEdit, target_agent_kind: str, normalizer: Option<protocol.CrewPolicyModelNormalizer>) -> Option<protocol.CrewPolicySelection> {
+    let picked_fast: Option<bool> = .None
+    let family_edit = protocol.CrewPolicyFamilyEdit.Effort { value: "" }
+    if edit.kind == "model" {
+        let picked = cp_normalize_pick(target_agent_kind, edit.model, caps_json, normalizer)
+        picked_fast = picked.fast
+        family_edit = if edit.selection_intent == "family" {
+            protocol.CrewPolicyFamilyEdit.Family { model: picked.model.clone() }
+        } else {
+            protocol.CrewPolicyFamilyEdit.Model { model: picked.model.clone() }
+        }
+    } else if edit.kind == "effort" {
+        family_edit = protocol.CrewPolicyFamilyEdit.Effort { value: edit.value.clone() }
+    } else if edit.kind == "fast" {
+        family_edit = protocol.CrewPolicyFamilyEdit.Fast { value: edit.fast_value }
+    } else {
+        return .None
+    }
+    let patch = protocol.crew_policy_apply_family_edit(caps_json, .Some(cp_selection_family_config(selection)), family_edit)
+    let .Some(resolved) = patch else { return .None }
+    if resolved.model is .None && resolved.effort is .None && resolved.fast is .None {
+        return .Some(selection.clone())
+    }
+    let current = selection.clone()
+    current.agent_kind = target_agent_kind.clone()
+    .Some(cp_merge_resolved_patch(caps_json, current, resolved, picked_fast))
+}
+
+@derive(Copy, Eq)
+pub enum CrewPickIntent { Exact, Family }
+
+/// Initial selection for a deliberately picked model row (a new role or
+/// fallback). Model-bound axes stay inert and absent.
+pub fn crew_policy_initial_member_selection(caps_json: str, selection_intent:CrewPickIntent, agent_kind: str, model: str, normalizer: Option<protocol.CrewPolicyModelNormalizer>) -> Option<protocol.CrewPolicySelection> {
+    let picked = cp_normalize_pick(agent_kind, model, caps_json, normalizer)
+    let family_edit = if selection_intent == .Family {
+        protocol.CrewPolicyFamilyEdit.Family { model: picked.model.clone() }
+    } else {
+        protocol.CrewPolicyFamilyEdit.Model { model: picked.model.clone() }
+    }
+    let patch = protocol.crew_policy_apply_family_edit(caps_json, .None, family_edit)
+    let .Some(applied) = patch else { return .None }
+    let target_model = if applied.model is .Some(value) { value.clone() } else { picked.model.clone() }
+    let family = protocol.crew_policy_family_for_model(caps_json, target_model)
+    let effort_bound = if family is .Some(value) { value.effort_bound } else { false }
+    let effort: Option<str> = .None
+    if applied.effort is .Some(value) {
+        effort = .Some(value.clone())
+    } else if !effort_bound {
+        let resolved: Option<str> = try protocol.crew_policy_capability_resolve_effort(caps_json, target_model, .None)
+        effort = resolved
+    }
+    let fast: Option<bool> = if applied.fast is .Some(value) { .Some(value) } else { picked.fast }
+    .Some(cp_compact_selection(agent_kind, target_model, .None, effort, fast, .None))
+}

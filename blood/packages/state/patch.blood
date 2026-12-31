@@ -1,0 +1,59 @@
+namespace state
+
+/// Repository identity belongs to the host. Syntax, line coordinates,
+/// unchanged spans and layout projections belong to the portable viewer.
+pub struct Patch {
+    pub path: str = ""
+    pub staged: bool = false
+    pub doc: poradiff.FileDiff = poradiff.FileDiff {}
+    pub mode: Option<poradiff.Layout> = .None
+    pub top: f32 = 0.0
+    pub column: u64 = 0
+}
+
+pub fn Patch.parse(path: str, staged: bool, move text: str) -> Patch fails { protocol.Rejection } {
+    let doc = poradiff.FileDiff.from_patch_series(path, move text) catch {
+        poradiff.ViewError.Limit => fail .Limit
+        poradiff.ViewError.InvalidPatch |
+        poradiff.ViewError.MultiFile |
+        poradiff.ViewError.ContentMismatch |
+        poradiff.ViewError.MissingContents |
+        poradiff.ViewError.UnknownGap |
+        poradiff.ViewError.UnknownItem |
+        poradiff.ViewError.DuplicateKey |
+        poradiff.ViewError.Stale => fail .Invalid
+    }
+    Patch { path: path.clone(), staged, doc: move doc }
+}
+
+/// Wide pull request reviews follow the available code column until
+/// manually changed. Embedded and phone reviews start unified.
+pub fn Patch.layout(p: Patch, width: f32, responsive: bool) -> poradiff.Layout {
+    p.mode ?? if responsive && width >= 760.0 { .Split } else { .Unified }
+}
+
+/// An omitted prefix, a gap between hunks or a full tail of context
+/// means the host may have additional unchanged source available.
+pub fn Patch.has_hidden_context(p: Patch) -> bool {
+    let doc=p.doc
+    if !doc.partial {return doc.view.gaps.any {gap=>gap.remaining()!=0}}
+    if doc.hunks.is_empty() || doc.sections.len()>1 || p.path.is_empty() {return false}
+    let first=doc.hunks[0]
+    if doc.hunks.len()>1 || first.old_start>1 || first.new_start>1 {return true}
+    let i=doc.lines.len()
+    if i!=0 && doc.lines[i-1].kind==.NoNewline {i-=1}
+    let needed=doc.context
+    while needed>0 && i>0 && doc.lines[i-1].kind==.Context {needed-=1;i-=1}
+    needed==0
+}
+
+/// Never substitute the live content of a different working tree for a
+/// displayed patch. Hydration must reproduce the exact new source first.
+pub fn Patch.hydrate(mut p:Patch,result:std.json.Cursor) fails {std.json.Bad,protocol.Rejection} {
+    let old=result.field("oldContent")?.as_str()?
+    let fresh=result.field("newContent")?.as_str()?
+    let revision=p.doc.revision
+    if (try p.doc.hydrate(revision,old,fresh)).is_err() {fail .Stale}
+    let next=p.doc.revision
+    if (try p.doc.expand_unchanged(next)).is_err() {fail .Invalid}
+}

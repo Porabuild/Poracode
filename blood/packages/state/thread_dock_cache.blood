@@ -1,0 +1,140 @@
+namespace state
+
+pub fn thread_tasks_present(tasks_payload: str) -> bool {
+    if tasks_payload.trim_view().is_empty() { return false }
+    let root = std.json.Cursor.new(tasks_payload)
+    let kind = root.kind() catch { std.json.Bad { .. } => return false }
+    if kind != .Array { return false }
+    let count = root.next_elem() catch { std.json.Bad { .. } => .None }
+    count is .Some(_)
+}
+
+pub struct ThreadErrorMessage {
+    pub source_id: str
+    pub message: str
+    pub warning: bool = false
+}
+
+priv fn thread_error_message_from_payload(payload: str, catalog: Catalog) -> str {
+    if payload.trim_view().is_empty() { return "" }
+    let root = std.json.Cursor.new(payload)
+    let message: Option<str> = try root.str_or("message", "")
+    let .Some(found) = message else { return "" }
+    let trimmed = found.trim().clone()
+    if trimmed.is_empty() { return "" }
+    let lower = std.text.lower(trimmed)
+    if lower == "aborted" || lower == "aborted." || lower == "error: aborted" || lower == "error: aborted." ||
+        lower == "aborterror: aborted" || lower == "aborterror: aborted." { return "" }
+    let _ = catalog
+    trimmed
+}
+
+/// Errors since the latest user message, plus the status fallback when the
+/// thread is in error and no runtime error item explains it. Dismissal is
+/// keyed by source id so a new turn (or new item) surfaces again.
+pub fn thread_error_dock_states(thread: Thread, items: Vec<Item>, dismissed_source: str,
+    catalog: Catalog) -> Vec<ThreadErrorMessage> {
+    let collected: Vec<ThreadErrorMessage> = []
+    let i = items.len()
+    while i > 0u64 {
+        i -= 1u64
+        let item = items[i]
+        if item.kind == "user_message" { break }
+        if item.kind != "error" { continue }
+        let message = thread_error_message_from_payload(item.payload, catalog)
+        if message.is_empty() { continue }
+        if collected.len() >= 32u64 { break }
+        collected.push(ThreadErrorMessage { source_id: item.id.clone(), message })
+    }
+    // Reverse to oldest -> newest.
+    let out: Vec<ThreadErrorMessage> = []
+    let k = collected.len()
+    while k > 0u64 {
+        k -= 1u64
+        let entry = collected[k].clone()
+        if entry.source_id == dismissed_source { continue }
+        // Collapse adjacent duplicates, keeping the later source id.
+        if out.len() > 0u64 && out[out.len() - 1u64].message == entry.message &&
+            out[out.len() - 1u64].warning == entry.warning {
+            out[out.len() - 1u64] = entry
+            continue
+        }
+        out.push(move entry)
+    }
+    if thread.status == "error" {
+        let has_error = for j in 0..out.len() {
+            if !out[j].warning { break true }
+        } else { false }
+        if !has_error {
+            let reason = thread.error.trim().clone()
+            let message = if reason.is_empty() { catalog.text("The agent stopped because of an error.").to_owned() } else { reason }
+            let source = "thread-status-error:${thread.last_ended}"
+            if source != dismissed_source {
+                out.push(ThreadErrorMessage { source_id: move source, message })
+            }
+        }
+    }
+    move out
+}
+
+// ---------------------------------------------------------------------------
+// Dock snapshot cache
+
+pub struct ThreadDockSnapshot {
+    pub thread: str = ""
+    pub version: u64 = 0
+    pub entries: Vec<str> = []
+}
+
+/// Memoizes root-level dock entries per thread. Non-runtime updates with the
+/// same structural revision take the cached result without rescanning, an
+/// explicitly invalidated own-thread update rescans even when inner containers
+/// are reused, and an unobserved hinted predecessor forces a conservative scan.
+pub struct ThreadDockCache {
+    pub thread: str = ""
+    pub structure: u64 = 0
+    pub hinted_predecessor: u64 = 0
+    pub observed: bool = false
+    pub scans: u64 = 0
+    pub result: ThreadDockSnapshot = ThreadDockSnapshot {}
+}
+
+pub fn ThreadDockCache.sync(mut cache: ThreadDockCache, thread: str, structure: u64,
+    items: Vec<Item>, force_own: bool) -> ThreadDockSnapshot {
+    if cache.observed && cache.thread == thread && cache.structure == structure && !force_own {
+        cache.hinted_predecessor = 0u64
+        return cache.result.clone()
+    }
+    // A hinted predecessor that was never observed is not trusted.
+    let conservative = cache.hinted_predecessor != 0u64 && !cache.observed
+    cache.scans += 1u64
+    cache.thread = thread.clone()
+    cache.structure = structure
+    cache.observed = true
+    cache.hinted_predecessor = 0u64
+    let entries: Vec<str> = []
+    let n = items.len()
+    let i = n
+    while i > 0u64 {
+        i -= 1u64
+        if entries.len() >= 32u64 { break }
+        let item = items[i]
+        if item.kind == "user_message" { break }
+        if item.kind == "error" || item.kind == "plan" || item.kind == "goal" {
+            let _ = conservative
+            entries.push(item.id.clone())
+        }
+    }
+    let snapshot = ThreadDockSnapshot { thread: thread.clone(), version: structure, entries }
+    cache.result = snapshot.clone()
+    snapshot
+}
+
+pub fn ThreadDockCache.hint_background(mut cache: ThreadDockCache, thread: str, structure: u64) {
+    if thread == cache.thread {
+        cache.hinted_predecessor = structure
+        cache.scans = cache.scans
+        return
+    }
+    if cache.hinted_predecessor == 0u64 { cache.hinted_predecessor = structure }
+}

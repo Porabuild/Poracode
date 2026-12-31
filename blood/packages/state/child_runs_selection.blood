@@ -1,0 +1,227 @@
+/// Portable selection, history-index merge, dock partitioning, dismissal and
+/// expansion state for delegated child runs. Inputs are host-declared payload
+/// fields; no provider name or branch appears here.
+namespace state
+
+@derive(Copy, Eq)
+pub enum ChildRunKind { Subagent, Crossagent, Workflow }
+
+@derive(Copy, Eq)
+pub enum ChildRunOutcome { Completed, Failed, Cancelled, Paused }
+
+@derive(Copy, Eq)
+pub enum ChildRunDisclosureVariant { Older, More }
+
+@derive(Copy, Eq)
+pub enum ChildRunPlacement { Composer, Right }
+
+/// One runtime chat item projected into the fields child-run state reads.
+/// `payload` is parsed once by the host adapter through
+/// `protocol.child_run_parse_tool_payload`.
+pub struct ChildRunItem {
+    pub id: str
+    pub parent_item_id: str = ""
+    pub item_type: str = "tool_call"
+    pub state: str = "started"
+    pub payload: protocol.ChildRunToolPayload = protocol.ChildRunToolPayload {}
+    pub observed_live: bool = false
+    pub started_at_ms: Option<u64> = .None
+    pub completed_at_ms: Option<u64> = .None
+}
+
+/// Active root delegated runs in chronological order plus their dock kind.
+/// `has_active_native` mirrors the sidebar liveness gate (workflows excluded).
+pub struct ChildRunActiveSelection {
+    pub item_ids: Vec<str> = []
+    pub kinds: Vec<ChildRunKind> = []
+    pub has_active_native: bool = false
+}
+
+/// Terminal root delegated runs in newest-first order. Arrays are parallel.
+pub struct ChildRunTerminalSelection {
+    pub item_ids: Vec<str> = []
+    pub kinds: Vec<ChildRunKind> = []
+    pub failed: Vec<bool> = []
+}
+
+/// One section's expanded/collapsed state for the right-panel dock.
+pub struct ChildRunDockSectionState {
+    pub thread_id: str = ""
+    pub section: str = ""
+    pub collapsed: bool = false
+    pub has_active: bool = false
+    pub disclosure_open: bool = false
+    pub disclosure_variant: str = ""
+}
+
+/// Inputs for one cached terminal-selection read. `window_revision` must
+/// change whenever the source item-id array or structural version changes;
+/// `index_revision` must change whenever the history index publishes new
+/// items. Content-only deltas keep both revisions stable.
+pub struct ChildRunTerminalViewQuery {
+    pub thread_id: str = ""
+    pub window_ids: Vec<str> = []
+    pub window_items: Vec<ChildRunItem> = []
+    pub window_revision: u64 = 0
+    pub structural_version: u64 = 0
+    pub index_items: Vec<ChildRunItem> = []
+    pub index_revision: u64 = 0
+    pub index_current: bool = false
+}
+
+/// Result of a cached selection read plus hit flags used by tests and UI
+/// diagnostics. `index_scans` on the owning cache counts full-history passes.
+pub struct ChildRunTerminalViewResult {
+    pub selection: ChildRunTerminalSelection = ChildRunTerminalSelection {}
+    pub window_cache_hit: bool = false
+    pub index_cache_hit: bool = false
+    pub index_scanned: bool = false
+}
+
+priv struct ChildRunTerminalCacheEntry {
+    thread_id: str = ""
+    has_window: bool = false
+    window_revision: u64 = 0
+    structural_version: u64 = 0
+    window_selection: ChildRunTerminalSelection = ChildRunTerminalSelection {}
+    has_index: bool = false
+    index_revision: u64 = 0
+    index_selection: ChildRunTerminalSelection = ChildRunTerminalSelection {}
+    has_merged: bool = false
+    merged_window_revision: u64 = 0
+    merged_structural_version: u64 = 0
+    merged_index_revision: u64 = 0
+    merged_index_current: bool = false
+    merged: ChildRunTerminalSelection = ChildRunTerminalSelection {}
+}
+
+/// Bounded insertion-order cache for window/index/merged terminal selections.
+/// Index-side scans happen only when the published index items change.
+pub struct ChildRunTerminalViewCache {
+    pub limit: u64 = 8
+    pub index_scan_count: u64 = 0
+    priv entries: Vec<ChildRunTerminalCacheEntry> = []
+}
+
+/// Partition of one dock section's settled rows into inline and collapsed
+/// disclosure rows, with failures scoped to the hidden slice for the whisper.
+pub struct ChildRunDockPartition {
+    pub inline_item_ids: Vec<str> = []
+    pub inline_failed: Vec<bool> = []
+    pub hidden_item_ids: Vec<str> = []
+    pub hidden_failed: Vec<bool> = []
+    pub hidden_failed_count: u64 = 0
+    pub variant: ChildRunDisclosureVariant = .More
+}
+
+/// Effective right-panel section rows produced from active and terminal
+/// selections after filtering kind and dismissed ids.
+pub struct ChildRunDockSectionRows {
+    pub kind: ChildRunKind = .Subagent
+    pub active_item_ids: Vec<str> = []
+    pub older_item_ids: Vec<str> = []
+    pub older_failed: Vec<bool> = []
+    pub partition: ChildRunDockPartition = ChildRunDockPartition {}
+    pub collapsed: bool = false
+    pub disclosure_open: bool = false
+    pub visible_older_item_ids: Vec<str> = []
+    pub older_failed_count: u64 = 0
+    pub show_header_failure_whisper: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum ChildRunTargetState { Found, Loading, Missing }
+
+pub const CHILD_RUN_MAX_IDLE_VISIBLE_OLDER_ROWS: u64 = 4
+
+/// Active row classification shared by the composer strip and right panels.
+pub fn child_run_is_delegated_payload(p: protocol.ChildRunToolPayload) -> bool {
+    child_run_delegated(p.name,p.server_id,p.subagent_type,p.is_subagent || p.is_crossagent)
+}
+
+/// Borrow the host facts directly during transcript grouping. Only views
+/// that retain the payload need to own a copy of the complete record.
+@budget(max_heap_allocs:0)
+fn child_run_delegated(name:str,server:str,subtype:str,declared:bool) -> bool {
+    (declared || name=="Workflow" || !subtype.is_empty()) && !protocol.child_run_is_mcp_name(name,server)
+}
+
+pub fn child_run_is_workflow_payload(p: protocol.ChildRunToolPayload) -> bool {
+    p.name == "Workflow"
+}
+
+pub fn child_run_is_crossagent_payload(p: protocol.ChildRunToolPayload) -> bool {
+    p.is_crossagent && !protocol.child_run_is_mcp_name(p.name, p.server_id)
+}
+
+pub fn child_run_is_subagent_payload(p: protocol.ChildRunToolPayload) -> bool {
+    if protocol.child_run_is_mcp_name(p.name, p.server_id) { return false }
+    if p.is_crossagent { return false }
+    if p.is_subagent || child_run_is_workflow_payload(p) { return true }
+    !p.subagent_type.is_empty()
+}
+
+/// Terminal row outcome in the same precedence as the shared classifier:
+/// explicit cross-agent status unless still running, then native sub-agent
+/// status, then the tool-call status.
+pub fn child_run_settled_status(p: protocol.ChildRunToolPayload) -> ChildRunOutcome {
+    if !p.crossagent_status.is_empty() && p.crossagent_status != "running" {
+        match p.crossagent_status {
+            "completed" => return .Completed
+            "failed" => return .Failed
+            "cancelled" => return .Cancelled
+            "paused" => return .Paused
+            _ => {}
+        }
+    }
+    if p.subagent_status == "cancelled" { return .Cancelled }
+    if p.subagent_status == "paused" { return .Paused }
+    if p.status == "success" { return .Completed }
+    .Failed
+}
+
+pub fn child_run_failed_payload(p: protocol.ChildRunToolPayload) -> bool {
+    child_run_settled_status(p) == .Failed
+}
+
+/// Running semantics used for transcript stickiness and lease renewal.
+pub fn child_run_item_active(item: ChildRunItem) -> bool {
+    item.state != "completed" || item.payload.status == "running"
+}
+
+pub fn child_run_parent_active(item: Option<ChildRunItem>) -> bool {
+    let .Some(value) = item else { return false }
+    child_run_item_active(value)
+}
+
+/// Row status key consumed by glyph/accessible-name renderers.
+pub fn child_run_status_key(item: ChildRunItem) -> str {
+    if child_run_item_active(item) { return "running" }
+    match child_run_settled_status(item.payload) {
+        .Completed => "completed",
+        .Failed => "failed",
+        .Cancelled => "cancelled",
+        .Paused => "paused"
+    }
+}
+
+pub fn child_run_kind_key(kind: ChildRunKind) -> str {
+    match kind {
+        .Subagent => "subagent",
+        .Crossagent => "crossagent",
+        .Workflow => "workflow"
+    }
+}
+
+priv fn child_run_active_kind(item: ChildRunItem) -> Option<ChildRunKind> {
+    if !item.parent_item_id.is_empty() { return .None }
+    if item.item_type != "tool_call" { return .None }
+    if !child_run_is_delegated_payload(item.payload) { return .None }
+    if child_run_is_workflow_payload(item.payload) {
+        if item.payload.status == "error" || !item.observed_live { return .None }
+        return .Some(.Workflow)
+    }
+    if item.state == "completed" { return .None }
+    if child_run_is_crossagent_payload(item.payload) { return .Some(.Crossagent) }
+    .Some(.Subagent)
+}

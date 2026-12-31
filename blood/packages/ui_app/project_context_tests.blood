@@ -1,0 +1,53 @@
+namespace ui_app
+
+test "project context menus keep the paired host commands on the selected folder and retire across reconnect" {
+    let m=provide {std.sys.Host} {prepared_composer_model(.Browser,true)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.draft("project-fixture-001")
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    let target="surface/workspace/body/stage/compose/target/project/action"
+    assert h.find(target).is_some()
+    assert h.find("surface/workspace/sidebar/actions/terminal/action").is_none()
+    h.input(.Focus(poraui.scene.id(target)))
+    h.input(.Key {key:.F {n:10},mods:ui.Mods {shift:true}})
+    h.redraw()
+    let _=h.settle(160)
+    let menu="surface/project-actions/place/panel"
+    assert h.speak("$menu/settings/action").contains("Project Settings")
+    assert h.speak("$menu/terminal/action").contains("Open terminal")
+    assert h.click("$menu/git/action")
+    h.redraw()
+    let _=h.settle(160)
+    assert h.speak("$menu/review/action").contains("Review Changes")
+    assert h.speak("$menu/actions/action").contains("GitHub Actions")
+    h.model.connection.epoch+=1
+    h.redraw()
+    assert !h.model.project_context_visible() && h.find("$menu/review/action").is_none()
+    assert !h.model.git.visible
+}
+
+test "a project secondary press opens the shared command menu without opening the switcher" {
+    let m=provide {std.sys.Host} {prepared_composer_model(.Desktop,true)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.draft("project-fixture-001")
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    let .Some(box)=h.find("surface/workspace/body/stage/compose/target/project/action") else {assert false;return}
+    let x=box.x+box.w/2.0
+    let y=box.y+box.h/2.0
+    for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
+        let event=ui.engine.HostEvent {
+            kind,mods:1u32<<ui.engine.BUTTON_SHIFT,a:(x*16.0).to_i32(),b:(y*16.0).to_i32(),t_ns:1
+        }
+        assert ui.engine.dispatch_host_event(event,mut h.scene,mut h.model)
+    }
+    h.redraw()
+    let _=h.settle(160)
+    assert h.model.composer.menu==.Closed && h.model.project_context_visible()
+    assert h.click("surface/project-actions/place/panel/terminal/action")
+    h.redraw()
+    assert !h.model.project_context_visible() && h.model.terminal_hub_open()
+    assert h.model.terminal_hub.tabs.dev.active_project_id==.Some("project-fixture-001")
+}

@@ -1,0 +1,266 @@
+/// Portable environment routing, parent discrimination and URI validation.
+/// Host authority, transport, credential storage and pin custody stay outside
+/// this module; callers provide already-authenticated data-plane primitives.
+namespace protocol
+
+@derive(Copy, Eq)
+pub enum EnvironmentScopeParentKind { Connection, Managed }
+
+/// Structurally discriminated parent of one host-owned environment. Kind is
+/// checked before every comparison and cache key so a raw connection id can
+/// never select the managed authority and a managed host id can never select a
+/// persisted connection record.
+pub struct EnvironmentScopeParentRef {
+    pub kind: EnvironmentScopeParentKind = .Connection
+    pub id: str = ""
+}
+
+pub fn environment_scope_connection_ref(connection_id: str) -> EnvironmentScopeParentRef {
+    EnvironmentScopeParentRef { kind: .Connection, id: connection_id.clone() }
+}
+
+pub fn environment_scope_managed_ref(host_desktop_id: str) -> EnvironmentScopeParentRef {
+    EnvironmentScopeParentRef { kind: .Managed, id: host_desktop_id.clone() }
+}
+
+/// Boundary resolver for already-decoded transport fields: exactly one parent
+/// field may be present and it must be a non-empty string. Both present, both
+/// absent, and empty values all fail closed.
+pub fn environment_scope_parent_ref_from_options(
+    remote: Option<str>, managed: Option<str>,
+) -> Option<EnvironmentScopeParentRef> {
+    if remote.is_some() && managed.is_some() { return .None }
+    if remote is .Some(remote_id) {
+        if remote_id.is_empty() { return .None }
+        return .Some(EnvironmentScopeParentRef { kind: .Connection, id: remote_id.clone() })
+    }
+    if managed is .Some(managed_id) {
+        if managed_id.is_empty() { return .None }
+        return .Some(EnvironmentScopeParentRef { kind: .Managed, id: managed_id.clone() })
+    }
+    .None
+}
+
+/// Same boundary over persisted transport JSON. Missing, null, non-string,
+/// blank and mixed fields all fail closed without selecting any parent.
+pub fn environment_scope_parent_from_json(raw: str) -> Option<EnvironmentScopeParentRef> {
+    if raw.is_empty() || raw.len() > 8192 { return .None }
+    let check = std.json.Cursor.new(raw)
+    check.skip_value() catch { std.json.Bad { .. } => return .None }
+    if !check.at_end() { return .None }
+    let row = std.json.Cursor.new(raw)
+    let kind = row.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    let has_remote = false
+    let remote_value = ""
+    let remote_field = row.get_field("parentConnectionId") catch { std.json.Bad { .. } => return .None }
+    if remote_field is .Some(field) {
+        has_remote = true
+        let text = field.as_str() catch { std.json.Bad { .. } => return .None }
+        remote_value = text.clone()
+    }
+    let has_managed = false
+    let managed_value = ""
+    let managed_field = row.get_field("managedHostDesktopId") catch { std.json.Bad { .. } => return .None }
+    if managed_field is .Some(field) {
+        has_managed = true
+        let text = field.as_str() catch { std.json.Bad { .. } => return .None }
+        managed_value = text.clone()
+    }
+    if has_remote == has_managed { return .None }
+    if has_remote {
+        if remote_value.is_empty() { return .None }
+        return .Some(EnvironmentScopeParentRef { kind: .Connection, id: remote_value })
+    }
+    if managed_value.is_empty() { return .None }
+    .Some(EnvironmentScopeParentRef { kind: .Managed, id: managed_value })
+}
+
+pub fn environment_scope_parent_ref_valid(ref: EnvironmentScopeParentRef) -> bool {
+    if ref.id.is_empty() || ref.id.len() > 512 { return false }
+    for i in 0..ref.id.len() {
+        let b = ref.id.byte(i)
+        if b <= 32 || b == 127 { return false }
+    }
+    true
+}
+
+pub fn environment_scope_parent_ref_equal(
+    left: EnvironmentScopeParentRef, right: EnvironmentScopeParentRef,
+) -> bool {
+    if left.kind != right.kind { return false }
+    left.id == right.id
+}
+
+/// One canonical in-memory key per parent ref; never a raw parent string.
+pub fn environment_scope_parent_cache_key(ref: EnvironmentScopeParentRef) -> str {
+    if ref.kind == .Connection { "connection\x00${ref.id}" } else { "managed\x00${ref.id}" }
+}
+
+pub fn environment_scope_parent_ref_from_cache_key(key: str) -> Option<EnvironmentScopeParentRef> {
+    let sep = key.find("\x00") catch { NotFound { .. } => return .None }
+    if sep == 0 || sep + 1 >= key.len() { return .None }
+    let kind = key[0..sep].clone()
+    let id = key[sep + 1..key.len()].clone()
+    if id.is_empty() { return .None }
+    if kind == "connection" { return .Some(EnvironmentScopeParentRef { kind: .Connection, id }) }
+    if kind == "managed" { return .Some(EnvironmentScopeParentRef { kind: .Managed, id }) }
+    .None
+}
+
+/// UUID-shaped proxy path segment grammar; any separator, dot segment, query
+/// or control byte fails closed before a proxy target is constructed.
+pub fn environment_scope_environment_id_valid(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 { return false }
+    let first = id.byte(0)
+    if !((first >= 48 && first <= 57) || (first >= 65 && first <= 90) || (first >= 97 && first <= 122)) {
+        return false
+    }
+    for i in 1..id.len() {
+        let b = id.byte(i)
+        let allowed = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 45 || b == 46 || b == 95 || b == 126
+        if !allowed { return false }
+    }
+    true
+}
+
+/// A saved endpoint must be http(s), credential-free, query/fragment-free,
+/// non-cleartext-LAN and normalizable. Transport adapters still own dialing.
+pub fn environment_scope_endpoint_valid(endpoint: str) -> bool {
+    if endpoint.is_empty() || endpoint.len() > 16384 { return false }
+    if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") { return false }
+    for i in 0..endpoint.len() {
+        let b = endpoint.byte(i)
+        if b <= 32 || b >= 127 || b == 63 || b == 35 || b == 92 { return false }
+    }
+    let scheme_end = endpoint.find("://") catch { NotFound { .. } => return false }
+    let rest = endpoint[scheme_end + 3..endpoint.len()]
+    let slash = rest.find("/") ?? rest.len()
+    let authority = rest[0..slash]
+    if authority.is_empty() || authority.contains("@") { return false }
+    if cleartext_lan(endpoint) { return false }
+    let normalized: Option<str> = try normalize_endpoint(endpoint)
+    normalized is .Some(value) && !value.is_empty()
+}
+
+/// Resolve the child data-plane prefix against the current parent endpoint.
+/// The stored record endpoint is only a hint; construction always uses this
+/// canonical parent-origin proxy endpoint.
+pub fn environment_scope_proxy_endpoint(parent_endpoint: str, environment_id: str) -> Option<str> {
+    if !environment_scope_environment_id_valid(environment_id) { return .None }
+    if !environment_scope_endpoint_valid(parent_endpoint) { return .None }
+    let normalized: Option<str> = try normalize_endpoint(parent_endpoint)
+    let .Some(base) = normalized else { return .None }
+    let out = if base.ends_with("/") { base.clone() } else { "${base}/" }
+    out.push("api/environments/${environment_id}/proxy/")
+    .Some(move out)
+}
+
+priv fn environment_scope_root_origin(endpoint: str) -> Option<str> {
+    let scheme_end = endpoint.find("://") catch { NotFound { .. } => return .None }
+    let after = scheme_end + 3
+    if after >= endpoint.len() { return .None }
+    let rest = endpoint[after..endpoint.len()]
+    let slash = rest.find("/") ?? rest.len()
+    .Some(endpoint[0..after + slash].clone())
+}
+
+/// Resolve the host-returned pairing endpoint against the current parent
+/// endpoint. The result must be the canonical proxy endpoint for this exact
+/// environment id; external, other-origin and other-id targets fail closed.
+pub fn environment_scope_pairing_endpoint(
+    parent_endpoint: str, pairing_endpoint: str, environment_id: str,
+) -> Option<str> {
+    if pairing_endpoint.is_empty() || pairing_endpoint.len() > 512 { return .None }
+    for i in 0..pairing_endpoint.len() {
+        let b = pairing_endpoint.byte(i)
+        if b <= 32 || b >= 127 || b == 92 { return .None }
+    }
+    let canonical = environment_scope_proxy_endpoint(parent_endpoint, environment_id)
+    let .Some(expected) = canonical else { return .None }
+    if pairing_endpoint == expected { return .Some(expected) }
+    if pairing_endpoint.starts_with("/") {
+        if pairing_endpoint.starts_with("//") { return .None }
+        let origin = environment_scope_root_origin(expected)
+        let .Some(root) = origin else { return .None }
+        let candidate = "${root}${pairing_endpoint}"
+        if candidate == expected { return .Some(expected) }
+        return .None
+    }
+    let normalized: Option<str> = try normalize_endpoint(parent_endpoint)
+    let .Some(base) = normalized else { return .None }
+    let candidate = if base.ends_with("/") { "${base}${pairing_endpoint}" } else { "${base}/${pairing_endpoint}" }
+    if candidate == expected { return .Some(expected) }
+    .None
+}
+
+/// Canonical route path for one environment resource. Returns none for an
+/// invalid environment id or suffix so no caller interpolates raw segments.
+pub fn environment_scope_item_path(environment_id: str, suffix: str) -> Option<str> {
+    if !environment_scope_environment_id_valid(environment_id) { return .None }
+    let base = "/api/environments/${encode_param(environment_id)}"
+    if suffix.is_empty() { return .Some(move base) }
+    if suffix.len() > 64 { return .None }
+    for i in 0..suffix.len() {
+        let b = suffix.byte(i)
+        let allowed = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45
+        if !allowed { return .None }
+    }
+    base.push("/")
+    base.push(suffix)
+    .Some(move base)
+}
+
+pub fn environment_scope_grant_subject(
+    ref: EnvironmentScopeParentRef, environment_id: str,
+) -> Option<RefreshSubject> {
+    if !environment_scope_parent_ref_valid(ref) { return .None }
+    if !environment_scope_environment_id_valid(environment_id) { return .None }
+    if ref.kind == .Connection {
+        return .Some(remote_environment_refresh_subject(ref.id, environment_id))
+    }
+    .Some(managed_environment_refresh_subject(ref.id, environment_id))
+}
+
+pub fn environment_scope_grant_key(ref: EnvironmentScopeParentRef, environment_id: str) -> Option<str> {
+    let subject = environment_scope_grant_subject(ref, environment_id)
+    let .Some(subject) = subject else { return .None }
+    .Some(refresh_subject_vault_key(subject))
+}
+
+/// Compare-and-set update body over an already-validated patch object. The
+/// installed route contract owns the field schema; this owns the revision
+/// envelope and rejects malformed patches before dispatch.
+pub fn environment_scope_update_body(expected_revision: u64, patch_json: str) -> Option<str> {
+    if expected_revision < 1 || patch_json.is_empty() || patch_json.len() > 1048576 { return .None }
+    let check = std.json.Cursor.new(patch_json)
+    let kind = check.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    check.skip_value() catch { std.json.Bad { .. } => return .None }
+    if !check.at_end() { return .None }
+    let out = "{\"expectedRevision\":$expected_revision,\"patch\":"
+    out.push(patch_json)
+    out.push("}")
+    .Some(move out)
+}
+
+pub fn environment_scope_revision_body(expected_revision: u64) -> Option<str> {
+    if expected_revision < 1 { return .None }
+    .Some("{\"expectedRevision\":$expected_revision}")
+}
+
+pub fn environment_scope_image_ref_key(
+    thread_id: str, item_id: str, path_json: str, variant: str,
+) -> str {
+    let key = "ref:${thread_id}/${item_id}/${path_json}"
+    if !variant.is_empty() {
+        key.push("#")
+        key.push(variant)
+    }
+    move key
+}
+
+pub fn environment_scope_image_local_key(path: str, variant: str) -> str {
+    if variant.is_empty() { "path:$path" } else { "path-variant:$variant:$path" }
+}

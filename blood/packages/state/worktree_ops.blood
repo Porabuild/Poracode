@@ -1,0 +1,225 @@
+namespace state
+
+pub struct SetupJob {
+    pub worktree_path: str
+    pub repo_id: str = ""
+    pub script: str
+    pub host_shell_id: str = ""
+    pub exited_before_adopt: bool = false
+}
+
+pub struct WorktreeSetupQueue {
+    pub active: Option<SetupJob> = .None
+    pub queued: Vec<SetupJob> = []
+    pub kept_failed_tabs: Vec<str> = []
+    pub adopted_shells: Vec<str> = []
+    pub started_ptys: u64 = 0
+}
+
+pub fn WorktreeSetupQueue.new() -> WorktreeSetupQueue { WorktreeSetupQueue {} }
+
+pub fn WorktreeSetupQueue.enqueue(mut q: WorktreeSetupQueue, move job: SetupJob) -> bool {
+    if job.exited_before_adopt { return false }
+    if q.active.is_none() {
+        if !job.host_shell_id.is_empty() {
+            q.adopted_shells.push(job.host_shell_id.clone())
+        } else {
+            q.started_ptys += 1
+        }
+        q.active = .Some(move job)
+        return true
+    }
+    q.queued.push(move job)
+    false
+}
+
+pub fn WorktreeSetupQueue.finish_active(mut q: WorktreeSetupQueue, succeeded: bool) -> Option<SetupJob> {
+    let .Some(done) = q.active.clone() else { return .None }
+    if !succeeded { q.kept_failed_tabs.push(done.worktree_path.clone()) }
+    q.active = .None
+    while !q.queued.is_empty() {
+        let next = q.queued[0].clone()
+        let _ = q.queued.try_remove(0)
+        if next.exited_before_adopt { continue }
+        if !next.host_shell_id.is_empty() {
+            q.adopted_shells.push(next.host_shell_id.clone())
+        } else {
+            q.started_ptys += 1
+        }
+        q.active = .Some(next.clone())
+        return .Some(next)
+    }
+    .None
+}
+
+pub fn WorktreeSetupQueue.cancel_worktree(mut q: WorktreeSetupQueue, worktree_path: str) {
+    q.queued.retain { job => job.worktree_path != worktree_path }
+}
+
+pub struct RepoLaunchDecision {
+    pub allowed: bool = false
+    pub blocked_repo: str = ""
+    pub use_main_checkout: bool = false
+    pub setup_order: Vec<str> = []
+    pub operation_id: str = ""
+}
+
+/// Evaluates multi-repository worktree launch rules (Branch vs Worktree mode,
+/// missing base branch blocking, older-host fallback, setup ordering).
+pub fn plan_repo_worktree_launch(
+    branch_mode: bool,
+    repos: Vec<ProjectRepoEntry>,
+    selected_ids: Vec<str>,
+    search_failed: bool,
+    seen_multi_before: bool,
+    older_host: bool,
+    previous_op_id: str,
+    uncertain_reply: bool,
+    next_op_id: str,
+) -> RepoLaunchDecision {
+    let op_id = if uncertain_reply && !previous_op_id.is_empty() { previous_op_id.clone() } else { next_op_id.clone() }
+    if older_host || (search_failed && !seen_multi_before) {
+        return RepoLaunchDecision { allowed: true, use_main_checkout: branch_mode, operation_id: op_id }
+    }
+    if search_failed && seen_multi_before {
+        return RepoLaunchDecision { allowed: false, blocked_repo: "search_failed", operation_id: op_id }
+    }
+    if repos.len() <= 1 {
+        return RepoLaunchDecision { allowed: true, use_main_checkout: branch_mode, operation_id: op_id }
+    }
+    let setup: Vec<str> = []
+    let has_root = false
+    for r in repos {
+        if !selected_ids.contains(r.id) { continue }
+        if !branch_mode && r.base_branch_missing {
+            return RepoLaunchDecision { allowed: false, blocked_repo: r.name.clone(), operation_id: op_id }
+        }
+        if r.is_root { has_root = true }
+    }
+    if has_root { setup.push("__project__") }
+    for r in repos {
+        if selected_ids.contains(r.id) && !r.is_root { setup.push(r.id.clone()) }
+    }
+    RepoLaunchDecision {
+        allowed: !selected_ids.is_empty(),
+        use_main_checkout: branch_mode && has_root && selected_ids.len() == 1,
+        setup_order: setup,
+        operation_id: op_id,
+    }
+}
+
+pub struct MoveThreadDecision {
+    pub allowed: bool = false
+    pub relaunch_after_move: bool = false
+    pub wait_for_stop_first: bool = false
+    pub preserve_worktree_on_error: bool = false
+    pub reopen_source_on_create_error: bool = false
+    pub ask_repo_picker: bool = false
+    pub kept_change_repos: Vec<str> = []
+}
+
+/// Evaluates move-thread-to-worktree safety invariants (live runtime stop ordering,
+/// uncertain-reply preservation, deleted-thread guard, multi-repo selection).
+pub fn plan_move_thread_to_worktree(
+    thread_active: bool,
+    thread_deleted: bool,
+    move_pending: bool,
+    transfer_changes: bool,
+    uncertain_reply: bool,
+    repos: Vec<ProjectRepoEntry>,
+    search_failed: bool,
+    seen_multi_before: bool,
+) -> MoveThreadDecision {
+    if thread_deleted || move_pending { return MoveThreadDecision { allowed: false } }
+    if search_failed && seen_multi_before { return MoveThreadDecision { allowed: false } }
+    let kept: Vec<str> = []
+    for r in repos {
+        if r.kept && r.uncommitted > 0 { kept.push(r.name.clone()) }
+    }
+    MoveThreadDecision {
+        allowed: true,
+        relaunch_after_move: thread_active && !uncertain_reply,
+        wait_for_stop_first: thread_active && transfer_changes,
+        preserve_worktree_on_error: true,
+        reopen_source_on_create_error: thread_active && !uncertain_reply,
+        ask_repo_picker: repos.len() > 1 && !search_failed,
+        kept_change_repos: kept,
+    }
+}
+
+pub struct WorktreeRemovalDecision {
+    pub needs_confirm: bool = false
+    pub label: str = ""
+    pub consent_worktrees: Vec<str> = []
+}
+
+pub fn plan_worktree_removal(
+    worktree_path: str,
+    branch_name: str,
+    single_repo_project: bool,
+    loss: WorktreeLoss,
+) -> WorktreeRemovalDecision {
+    let label = if !branch_name.is_empty() { branch_name.clone() } else { worktree_path.clone() }
+    if single_repo_project && !loss.failed && !loss.needs_attention() {
+        return WorktreeRemovalDecision { needs_confirm: false, label }
+    }
+    let needs = loss.failed || loss.needs_attention()
+    let consents: Vec<str> = []
+    if !loss.failed && loss.rows.any({ row => row.at_risk() }) {
+        consents.push(worktree_path.clone())
+    }
+    WorktreeRemovalDecision { needs_confirm: needs, label, consent_worktrees: consents }
+}
+
+pub struct SwitchBranchDecision {
+    pub allowed: bool = false
+    pub needs_stash_or_confirm: bool = false
+    pub target_branch: str = ""
+}
+
+pub fn plan_switch_branch(current_branch: str, target_branch: str, dirty: bool, detached: bool) -> SwitchBranchDecision {
+    if target_branch.is_empty() || (!detached && target_branch == current_branch) {
+        return SwitchBranchDecision { allowed: false, target_branch: target_branch.clone() }
+    }
+    SwitchBranchDecision { allowed: true, needs_stash_or_confirm: dirty, target_branch: target_branch.clone() }
+}
+
+pub struct GitCommandRun {
+    pub operation: str
+    pub queued: bool = false
+    pub token: u64 = 0
+}
+
+/// Dispatches worktree, repository-worktree, branch, and remote host procedures.
+pub fn dispatch_worktree_or_git_procedure(mut c: Connection, op: str, body: str) -> GitCommandRun {
+    if c.phase != .Live || !c.can_call(op) {
+        return GitCommandRun { operation: op.clone(), queued: false, token: 0 }
+    }
+    let issued: Option<u64> = try c.call(op, body)
+    let token = issued ?? 0
+    GitCommandRun { operation: op.clone(), queued: token != 0, token }
+}
+
+@derive(Copy)
+pub struct ThreadPrControlState {
+    pub can_create: bool = false
+    pub can_merge: bool = false
+    pub can_watch: bool = false
+    pub can_automate: bool = false
+    pub read_only: bool = false
+}
+
+pub fn derive_thread_pr_controls(
+    caps: GitCapabilities,
+    has_open_pr: bool,
+    read_only: bool,
+    mergeable: bool,
+) -> ThreadPrControlState {
+    ThreadPrControlState {
+        can_create: !read_only && caps.is_repo && caps.has_branch && caps.has_remote && !has_open_pr,
+        can_merge: !read_only && has_open_pr && mergeable,
+        can_watch: caps.has_remote && has_open_pr,
+        can_automate: !read_only && caps.has_remote && has_open_pr,
+        read_only,
+    }
+}

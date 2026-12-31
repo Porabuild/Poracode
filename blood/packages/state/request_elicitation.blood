@@ -1,0 +1,452 @@
+namespace state
+
+/// Editable value and custom-entry state for one structured field.
+pub struct RequestElicitationFieldState {
+    pub id: str
+    pub value: protocol.RequestElicitationValue
+    pub custom: bool = false
+    pub custom_draft: str = ""
+}
+
+/// Pure form state for one structured elicitation request. Answers stay in
+/// memory only and are never persisted or logged by this module.
+pub struct RequestElicitationState {
+    pub request: protocol.RequestElicitationRequest
+    pub fields: Vec<RequestElicitationFieldState> = []
+    pub active: Option<str> = .None
+    pub disabled: bool = false
+}
+
+/// One tab step derived from visible fields and current validation.
+pub struct RequestElicitationStep {
+    pub id: str
+    pub label: str
+    pub answered: bool
+}
+
+priv fn re_initial_value(field: protocol.RequestElicitationField) -> protocol.RequestElicitationValue {
+    if field.default_value is .Some(value) { return value.clone() }
+    match field.field_type {
+        .Boolean => protocol.RequestElicitationValue.Flag(false)
+        .Array => protocol.RequestElicitationValue.List([])
+        _ => protocol.RequestElicitationValue.Text("")
+    }
+}
+
+priv fn re_initial_custom(
+    field: protocol.RequestElicitationField,
+    value: protocol.RequestElicitationValue,
+) -> bool {
+    if field.options.is_empty() { return true }
+    match value {
+        .Text(text) => !protocol.request_elicitation_field_has_option(field, text)
+        _ => true
+    }
+}
+
+/// Initialize form values from parsed defaults and field kinds. URL-mode
+/// requests have no fields but still accept or decline normally.
+pub fn request_elicitation_init(
+    move request: protocol.RequestElicitationRequest,
+    disabled: bool,
+) -> RequestElicitationState {
+    let fields: Vec<RequestElicitationFieldState> = []
+    for field in request.fields {
+        let value = re_initial_value(field)
+        let custom = re_initial_custom(field, value)
+        fields.push(RequestElicitationFieldState {
+            id: field.id.clone()
+            value: value
+            custom: custom
+        })
+    }
+    RequestElicitationState {
+        request: move request
+        fields: move fields
+        disabled: disabled
+    }
+}
+
+/// Parse a request.opened runtime event and initialize its form state.
+pub fn request_elicitation_state_from_event(
+    event: protocol.RuntimeEvent,
+    disabled: bool,
+) -> RequestElicitationState fails { protocol.RequestElicitationError } {
+    let request = protocol.request_elicitation_parse_event(event)?
+    request_elicitation_init(move request, disabled)
+}
+
+/// Parse a details JSON object and initialize its form state.
+pub fn request_elicitation_state_from_details(
+    details_json: str,
+    disabled: bool,
+) -> RequestElicitationState fails { protocol.RequestElicitationError } {
+    let request = protocol.request_elicitation_parse_details(details_json)?
+    request_elicitation_init(move request, disabled)
+}
+
+/// Look up a field's index in schema order.
+pub fn request_elicitation_field_index(s: RequestElicitationState, key: str) -> Option<u64> {
+    for i in 0..s.request.fields.len() {
+        if s.request.fields[i].id == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn re_is_required(s: RequestElicitationState, id: str) -> bool {
+    for i in 0..s.request.required.len() {
+        if s.request.required[i] == id { return true }
+    }
+    false
+}
+
+priv fn re_field_required(s: RequestElicitationState, index: u64) -> bool {
+    re_is_required(s, s.request.fields[index].id)
+}
+
+priv fn re_field_visible(s: RequestElicitationState, index: u64) -> bool {
+    if s.request.mode != .Form { return false }
+    for c in 0..s.request.fields[index].visible_when.len() {
+        let field_name = s.request.fields[index].visible_when[c].field.clone()
+        let present = false
+        let value = protocol.RequestElicitationValue.Text("")
+        for j in 0..s.fields.len() {
+            if s.fields[j].id == field_name {
+                present = true
+                value = s.fields[j].value.clone()
+                break
+            }
+        }
+        if !protocol.request_elicitation_condition_matches(
+            s.request.fields[index].visible_when[c], present, value,
+        ) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn re_visible_indices(s: RequestElicitationState) -> Vec<u64> {
+    let indices: Vec<u64> = []
+    if s.request.mode != .Form { return indices }
+    for i in 0..s.request.fields.len() {
+        if re_field_visible(s, i) { indices.push(i) }
+    }
+    move indices
+}
+
+/// True when the field exists and its visibility conditions currently pass.
+pub fn request_elicitation_is_visible(s: RequestElicitationState, key: str) -> bool {
+    let .Some(index) = request_elicitation_field_index(s, key) else { return false }
+    re_field_visible(s, index)
+}
+
+/// Visible field ids in schema order (the tab order).
+pub fn request_elicitation_visible_ids(s: RequestElicitationState) -> Vec<str> {
+    let visible = re_visible_indices(s)
+    let ids: Vec<str> = []
+    for i in 0..visible.len() { ids.push(s.request.fields[visible[i]].id.clone()) }
+    move ids
+}
+
+/// Number of visible fields; URL-mode requests have none.
+pub fn request_elicitation_step_count(s: RequestElicitationState) -> u64 {
+    let visible = re_visible_indices(s)
+    visible.len()
+}
+
+/// Active visible index, clamped to 0 when the stored key is hidden or unset.
+pub fn request_elicitation_active_index(s: RequestElicitationState) -> u64 {
+    let visible = re_visible_indices(s)
+    if visible.is_empty() { return 0 }
+    if s.active is .Some(key) {
+        for i in 0..visible.len() {
+            if s.request.fields[visible[i]].id == key { return i }
+        }
+    }
+    0
+}
+
+/// Request-side index of the active visible field, or None with no visible field.
+pub fn request_elicitation_active_field_index(s: RequestElicitationState) -> Option<u64> {
+    let visible = re_visible_indices(s)
+    if visible.is_empty() { return .None }
+    let at = request_elicitation_active_index(s)
+    if at >= visible.len() { return .None }
+    .Some(visible[at])
+}
+
+/// Active field id, or an empty string when no field is visible.
+pub fn request_elicitation_active_id(s: RequestElicitationState) -> str {
+    let .Some(index) = request_elicitation_active_field_index(s) else { return "" }
+    s.request.fields[index].id.clone()
+}
+
+/// Active field title, falling back to the request message without a field.
+pub fn request_elicitation_active_title(s: RequestElicitationState) -> str {
+    let .Some(index) = request_elicitation_active_field_index(s) else {
+        return s.request.message.clone()
+    }
+    protocol.request_elicitation_field_label(s.request.fields[index])
+}
+
+/// Active field description, or an empty string without one.
+pub fn request_elicitation_active_description(s: RequestElicitationState) -> str {
+    let .Some(index) = request_elicitation_active_field_index(s) else { return "" }
+    s.request.fields[index].description.clone()
+}
+
+/// True when the active field key is listed in the schema required array.
+pub fn request_elicitation_active_required(s: RequestElicitationState) -> bool {
+    let .Some(index) = request_elicitation_active_field_index(s) else { return false }
+    re_field_required(s, index)
+}
+
+/// True when the active field is an array (multi-select) field.
+pub fn request_elicitation_active_is_array(s: RequestElicitationState) -> bool {
+    let .Some(index) = request_elicitation_active_field_index(s) else { return false }
+    s.request.fields[index].field_type == .Array
+}
+
+/// Active value display text for the shared text/number input.
+pub fn request_elicitation_active_input_text(s: RequestElicitationState) -> str {
+    let .Some(index) = request_elicitation_active_field_index(s) else { return "" }
+    protocol.request_elicitation_value_input_text(s.fields[index].value)
+}
+
+/// Active field invalid marker: non-empty and failing validation.
+pub fn request_elicitation_active_invalid(s: RequestElicitationState) -> bool {
+    let .Some(index) = request_elicitation_active_field_index(s) else { return false }
+    if protocol.request_elicitation_value_empty(s.fields[index].value) { return false }
+    !protocol.request_elicitation_value_valid(
+        s.request.fields[index],
+        s.fields[index].value,
+        re_field_required(s, index),
+    )
+}
+
+/// Whether the active field (or an empty form) may advance to the next step.
+pub fn request_elicitation_active_can_advance(s: RequestElicitationState) -> bool {
+    let .Some(index) = request_elicitation_active_field_index(s) else { return true }
+    protocol.request_elicitation_value_valid(
+        s.request.fields[index],
+        s.fields[index].value,
+        re_field_required(s, index),
+    )
+}
+
+/// True when any currently visible field fails validation.
+pub fn request_elicitation_has_missing(s: RequestElicitationState) -> bool {
+    let visible = re_visible_indices(s)
+    for i in 0..visible.len() {
+        let index = visible[i]
+        if !protocol.request_elicitation_value_valid(
+            s.request.fields[index],
+            s.fields[index].value,
+            re_field_required(s, index),
+        ) {
+            return true
+        }
+    }
+    false
+}
+
+/// True when the form is enabled and every visible field is valid.
+pub fn request_elicitation_can_submit(s: RequestElicitationState) -> bool {
+    !s.disabled && !request_elicitation_has_missing(s)
+}
+
+/// Match the submission form's isLastStep flag (URL mode and empty forms count
+/// as last so their footer submit action answers the request).
+pub fn request_elicitation_active_is_last(s: RequestElicitationState) -> bool {
+    let count = request_elicitation_step_count(s)
+    if count == 0 { return true }
+    request_elicitation_active_index(s) >= count - 1
+}
+
+/// Match the footer isLastStep flag, which only applies to form mode.
+pub fn request_elicitation_footer_is_last(s: RequestElicitationState) -> bool {
+    if s.request.mode != .Form { return false }
+    let count = request_elicitation_step_count(s)
+    if count == 0 { return true }
+    request_elicitation_active_index(s) >= count - 1
+}
+
+/// Early Submit is offered on a valid non-last form step.
+pub fn request_elicitation_can_submit_early(s: RequestElicitationState) -> bool {
+    if s.request.mode != .Form || s.disabled { return false }
+    let count = request_elicitation_step_count(s)
+    if count == 0 { return false }
+    request_elicitation_active_index(s) < count - 1 && !request_elicitation_has_missing(s)
+}
+
+/// Server request text line with the active title/description suppressed when
+/// it repeats the server message.
+pub fn request_elicitation_source_line(s: RequestElicitationState) -> str {
+    let title = request_elicitation_active_title(s)
+    let description = request_elicitation_active_description(s)
+    let message = s.request.message.clone()
+    let show = !message.is_empty() && message != title && message != description
+    if show { "${s.request.source_text} · $message" } else { s.request.source_text.clone() }
+}
+
+/// Tab steps with answered status derived from current values.
+pub fn request_elicitation_steps(s: RequestElicitationState) -> Vec<RequestElicitationStep> {
+    let visible = re_visible_indices(s)
+    let steps: Vec<RequestElicitationStep> = []
+    for i in 0..visible.len() {
+        let index = visible[i]
+        let valid = protocol.request_elicitation_value_valid(
+            s.request.fields[index],
+            s.fields[index].value,
+            re_field_required(s, index),
+        )
+        let answered = !protocol.request_elicitation_value_empty(s.fields[index].value) && valid
+        steps.push(RequestElicitationStep {
+            id: s.request.fields[index].id.clone()
+            label: protocol.request_elicitation_field_label(s.request.fields[index])
+            answered: answered
+        })
+    }
+    move steps
+}
+
+/// Current form value of a field, if the field exists.
+pub fn request_elicitation_value(
+    s: RequestElicitationState,
+    key: str,
+) -> Option<protocol.RequestElicitationValue> {
+    let .Some(index) = request_elicitation_field_index(s, key) else { return .None }
+    .Some(s.fields[index].value.clone())
+}
+
+/// Current input text of a field, or empty for an unknown field.
+pub fn request_elicitation_value_text(s: RequestElicitationState, key: str) -> str {
+    let .Some(index) = request_elicitation_field_index(s, key) else { return "" }
+    protocol.request_elicitation_value_input_text(s.fields[index].value)
+}
+
+/// True when a boolean field is checked.
+pub fn request_elicitation_checked(s: RequestElicitationState, key: str) -> bool {
+    let .Some(index) = request_elicitation_field_index(s, key) else { return false }
+    match s.fields[index].value {
+        .Flag(flag) => flag
+        _ => false
+    }
+}
+
+/// True when a single choice selected as an option (not custom text), or a
+/// multi-select list contains the option id.
+pub fn request_elicitation_option_selected(
+    s: RequestElicitationState,
+    key: str,
+    option_id: str,
+) -> bool {
+    let .Some(index) = request_elicitation_field_index(s, key) else { return false }
+    if s.request.fields[index].field_type == .Array {
+        match s.fields[index].value {
+            .List(items) => {
+                for i in 0..items.len() {
+                    if items[i] == option_id { return true }
+                }
+                false
+            }
+            _ => false
+        }
+    } else {
+        if s.fields[index].custom { return false }
+        match s.fields[index].value {
+            .Text(text) => text == option_id
+            _ => false
+        }
+    }
+}
+
+/// Stored custom-answer marker for a single-choice field.
+pub fn request_elicitation_custom_selected(s: RequestElicitationState, key: str) -> bool {
+    let .Some(index) = request_elicitation_field_index(s, key) else { return false }
+    s.fields[index].custom
+}
+
+/// Input value for a single-choice field's custom row; empty while an option
+/// row is selected or when the field does not allow custom answers.
+pub fn request_elicitation_custom_answer_text(s: RequestElicitationState, key: str) -> str {
+    let .Some(index) = request_elicitation_field_index(s, key) else { return "" }
+    if s.request.fields[index].field_type != .Text ||
+        s.request.fields[index].options.is_empty() ||
+        !s.request.fields[index].allow_custom ||
+        !s.fields[index].custom {
+        return ""
+    }
+    protocol.request_elicitation_value_input_text(s.fields[index].value)
+}
+
+/// Selected multi-select values, or empty for other field kinds.
+pub fn request_elicitation_selected_values(s: RequestElicitationState, key: str) -> Vec<str> {
+    let values: Vec<str> = []
+    let .Some(index) = request_elicitation_field_index(s, key) else { return values }
+    match s.fields[index].value {
+        .List(items) => {
+            for i in 0..items.len() { values.push(items[i].clone()) }
+        }
+        _ => ()
+    }
+    move values
+}
+
+/// Custom multi-select strings not present among the field's options.
+pub fn request_elicitation_custom_values(s: RequestElicitationState, key: str) -> Vec<str> {
+    let values: Vec<str> = []
+    let .Some(index) = request_elicitation_field_index(s, key) else { return values }
+    if s.request.fields[index].field_type != .Array { return values }
+    match s.fields[index].value {
+        .List(items) => {
+            for i in 0..items.len() {
+                if !protocol.request_elicitation_field_has_option(s.request.fields[index], items[i]) {
+                    values.push(items[i].clone())
+                }
+            }
+        }
+        _ => ()
+    }
+    move values
+}
+
+/// True when a multi-select field has reached its maxItems selection count.
+pub fn request_elicitation_custom_at_limit(s: RequestElicitationState, key: str) -> bool {
+    let .Some(index) = request_elicitation_field_index(s, key) else { return false }
+    if s.request.fields[index].field_type != .Array { return false }
+    let .Some(limit) = s.request.fields[index].max_items else { return false }
+    match s.fields[index].value {
+        .List(items) => items.len() >= limit
+        _ => false
+    }
+}
+
+/// Current raw draft of the multi-select custom entry input.
+pub fn request_elicitation_custom_draft(s: RequestElicitationState, key: str) -> str {
+    let .Some(index) = request_elicitation_field_index(s, key) else { return "" }
+    s.fields[index].custom_draft.clone()
+}
+
+/// True when the custom draft has non-whitespace text (the Add row condition).
+pub fn request_elicitation_custom_draft_pending(s: RequestElicitationState, key: str) -> bool {
+    let .Some(index) = request_elicitation_field_index(s, key) else { return false }
+    !protocol.trim_js(s.fields[index].custom_draft).is_empty()
+}
+
+/// True when the custom entry input is disabled for the field.
+pub fn request_elicitation_custom_input_disabled(s: RequestElicitationState, key: str) -> bool {
+    s.disabled || request_elicitation_custom_at_limit(s, key)
+}
+
+/// True when pressing Enter/Add would consume the current custom draft.
+pub fn request_elicitation_custom_can_add(s: RequestElicitationState, key: str) -> bool {
+    if s.disabled { return false }
+    let .Some(index) = request_elicitation_field_index(s, key) else { return false }
+    if s.request.fields[index].field_type != .Array || !s.request.fields[index].allow_custom {
+        return false
+    }
+    !request_elicitation_custom_at_limit(s, key) &&
+        !protocol.trim_js(s.fields[index].custom_draft).is_empty()
+}

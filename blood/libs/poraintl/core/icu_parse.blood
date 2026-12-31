@@ -407,6 +407,7 @@ priv fn validate_range(src: [u8], start: u64, end: u64, in_plural: bool, depth: 
     true
 }
 
+/// Validate ICU MessageFormat syntax and nesting depth without allocating.
 pub fn validate_icu(pattern: [u8]) -> bool {
     if pattern.len() > MAX_MESSAGE_BYTES { return false }
     if !std.bytes.is_valid_utf8(pattern) { return false }

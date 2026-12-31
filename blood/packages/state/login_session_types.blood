@@ -1,0 +1,80 @@
+namespace state
+
+/// Host identity captured when a login-flow request is issued. Every receipt
+/// is checked against all four fields before it may be read or released.
+pub struct LoginSessionAuthority {
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub host: str = ""
+    pub epoch: u64 = 0
+}
+
+/// One named client intent produced by the portable login-session reducers.
+///
+/// Terminal shell start/write/close, external browser opening, toast and
+/// discovery effects, and usage-login start/cancel/api-key/clear are
+/// OS/bridge operations without a login-specific wire procedure; they are
+/// emitted here for the client shell to execute with their delayed effects:
+/// shell readiness gates script writing, browser opening happens after the
+/// latest debounce, and usage login outcomes are reported back asynchronously.
+/// Kind values:
+/// "shell-start", "shell-write", "shell-close", "route-dispose",
+/// "browser-open", "command-complete", "auth-watch", "auth-watch-stop",
+/// "toast-danger", "toast-warning", "toast-success", "discovery-hide",
+/// "settings-open", "usage-login-start", "usage-login-cancel",
+/// "usage-api-key", "usage-login-clear".
+pub struct LoginSessionIntent {
+    pub kind: str = ""
+    pub shell_id: str = ""
+    pub flow_id: u64 = 0
+    pub label: str = ""
+    pub purpose: str = ""
+    pub target: str = ""
+    pub value: str = ""
+    pub command: str = ""
+    pub project_location: str = ""
+    pub remote_server_id: str = ""
+    pub env_kind: str = ""
+    pub wsl_distro: str = ""
+    pub method_id: str = ""
+    pub start_in_home: bool = false
+    pub windows_shell_runtime: str = ""
+    pub exit_code: i64 = 0
+    pub generation: u64 = 0
+    pub authority: LoginSessionAuthority = LoginSessionAuthority {}
+}
+
+/// A host request token bound to the exact connection authority that issued it.
+pub struct LoginSessionPending {
+    pub token: u64 = 0
+    pub authority: LoginSessionAuthority = LoginSessionAuthority {}
+}
+
+pub fn login_session_authority(c: Connection) -> LoginSessionAuthority {
+    LoginSessionAuthority {
+        client: c.nonce.clone(), endpoint: c.endpoint.clone(), host: c.host_id.clone(), epoch: c.epoch
+    }
+}
+
+pub fn login_session_authority_matches(owner: LoginSessionAuthority, c: Connection) -> bool {
+    !owner.host.is_empty() && !owner.client.is_empty() && !owner.endpoint.is_empty() &&
+        owner.host == c.host_id && owner.epoch == c.epoch &&
+        owner.client == c.nonce && owner.endpoint == c.endpoint
+}
+
+pub fn login_session_pending(owner: LoginSessionAuthority, token: u64) -> LoginSessionPending {
+    LoginSessionPending { token, authority: owner.clone() }
+}
+
+/// Release an unfinished read only while its authority still owns the
+/// connection. A reused numeric token on another host/epoch must stay untouched.
+pub fn login_session_pending_release(mut p: LoginSessionPending, mut c: Connection) {
+    if p.token != 0 && login_session_authority_matches(p.authority, c) {
+        c.release_read(p.token)
+    }
+    p.token = 0
+}
+
+pub fn login_session_pending_clear(mut p: LoginSessionPending) {
+    p.token = 0
+}

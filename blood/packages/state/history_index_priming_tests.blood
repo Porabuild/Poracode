@@ -1,0 +1,459 @@
+namespace state
+
+priv fn hip_conn() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let c = Connection.new()
+    c.phase = .Live
+    c.epoch = 7
+    c.cursor = 42
+    c.endpoint = "https://host.example.test"
+    c.host_id = "host-1"
+    c.nonce = "hip-client"
+    c.origin = "epoch-1"
+    c.socket = 1
+    c.scopes = protocol.ALL_SCOPES
+    c.grant = protocol.Tokens { access: "access", expires: "soon" }
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    c.timeline = Timeline.new("thread-fixture-001", c.nonce)
+    move c
+}
+
+priv fn hip_item_json(id: str, item_type: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"type\":${std.json.encode(item_type)},\"state\":\"completed\",\"payload\":{},\"streams\":{}}"
+}
+
+priv fn hip_live_item(id: str, text: str) -> Item {
+    let item = Item { id: id.clone(), kind: "assistant_message", status: "completed", payload: "{}" }
+    if !text.is_empty() { item.streams.push(Stream.hydrate("assistant_text", text)) }
+    move item
+}
+
+priv fn hip_page(items: Vec<str>, next: Option<u64>) -> str {
+    let out = "{\"items\":["
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        out.push(items[i].clone())
+    }
+    out.push("],\"nextCursor\":")
+    if next is .Some(value) { out.push("$value") } else { out.push("null") }
+    out.push(",\"reads\":\"bounded-v1\"}")
+    move out
+}
+
+priv fn hip_error_body(code: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":\"Read refused\"}}"
+}
+
+priv fn hip_ids(items: Vec<Item>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for i in 0..items.len() { ids.push(items[i].id.clone()) }
+    move ids
+}
+
+priv fn hip_find(items: Vec<Item>, id: str) -> Option<Item> {
+    for i in 0..items.len() {
+        if items[i].id == id { return .Some(items[i].clone()) }
+    }
+    .None
+}
+
+priv fn hip_stream(item: Item, role: str) -> str {
+    for i in 0..item.streams.len() {
+        if item.streams[i].role == role { return item.streams[i].materialize() }
+    }
+    ""
+}
+
+priv fn hip_draft() -> HistoryIndexViewFocus {
+    HistoryIndexViewFocus { kind: "draft" }
+}
+
+priv fn hip_thread_view(thread: str, extra: Vec<str>) -> HistoryIndexViewFocus {
+    let panes: Vec<str> = []
+    panes.push(thread.clone())
+    for i in 0..extra.len() { panes.push(extra[i].clone()) }
+    HistoryIndexViewFocus {
+        kind: "thread", panes, focused_pane: .Some(thread.clone())
+    }
+}
+
+priv fn hip_panes_view(panes: Vec<str>, focused: str) -> HistoryIndexViewFocus {
+    HistoryIndexViewFocus {
+        kind: "thread", panes:panes.clone(), focused_pane: .Some(focused.clone())
+    }
+}
+
+priv fn hip_run_two_pages(mut state: HistoryIndexState, mut c: Connection,
+    thread: str, first_before: str) -> u64 {
+    let .Some(first) = c.take() else { assert false; return 0u64 }
+    assert first.operation == "thread-history-items" && first.method == "GET"
+    assert first.path.contains("beforePosition=$first_before")
+    let first_items: Vec<str> = []
+    first_items.push(hip_item_json("older", "assistant_message"))
+    assert c.accept(first, 200, hip_page(first_items, .Some(50u64)), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Pending
+    let .Some(second) = c.take() else { assert false; return 0u64 }
+    assert second.operation == "thread-history-items"
+    assert second.path.contains("beforePosition=50")
+    let second_items: Vec<str> = []
+    second_items.push(hip_item_json("oldest", "assistant_message"))
+    assert c.accept(second, 200, hip_page(second_items, .None), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Complete
+    assert c.take().is_none() && c.receipts_idle()
+    2u64
+}
+
+test "loads the full index when a host snapshot arrives after focus" {
+    let primer = HistoryIndexPrimer {}
+    let state = HistoryIndexState {}
+    let c = provide { std.sys.Host } { hip_conn()? }
+    let thread = "prime-load-1"
+    let live_ids: Vec<str> = []
+    let initial = history_index_prime(mut primer, mut state, mut c, hip_draft(), live_ids)
+    assert initial.primed_thread is .None
+    let view = hip_thread_view(thread, [])
+    let focus = history_index_prime(mut primer, mut state, mut c, view, live_ids)
+    assert focus.primed_thread == .Some(thread.clone()) && history_index_entry(state, thread) is .None
+    let selected: Vec<str> = ["tail"]
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let arrived = history_index_prime(mut primer, mut state, mut c, view, selected)
+    assert arrived.primed_thread == .Some(thread.clone()) && arrived.state == .Pending
+    let reads = hip_run_two_pages(mut state, mut c, thread, "100")
+    assert reads == 2u64
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete && hip_ids(entry.items) == ["oldest", "older"]
+}
+
+test "loads the full index when database hydration finishes after focus" {
+    let primer = HistoryIndexPrimer {}
+    let state = HistoryIndexState {}
+    let c = provide { std.sys.Host } { hip_conn()? }
+    let thread = "prime-load-2"
+    let live_ids: Vec<str> = []
+    let view = hip_thread_view(thread, [])
+    let initial = history_index_prime(mut primer, mut state, mut c, hip_draft(), live_ids)
+    assert initial.primed_thread is .None
+    let focus = history_index_prime(mut primer, mut state, mut c, view, live_ids)
+    assert focus.primed_thread == .Some(thread.clone()) && history_index_entry(state, thread) is .None
+    let selected: Vec<str> = ["tail"]
+    history_index_note_hydrated_cursor(mut state, thread, .Some(100u64))
+    let hydrated = history_index_prime(mut primer, mut state, mut c, view, selected)
+    assert hydrated.primed_thread == .Some(thread.clone()) && hydrated.state == .Pending
+    let reads = hip_run_two_pages(mut state, mut c, thread, "100")
+    assert reads == 2u64
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete && hip_ids(entry.items) == ["oldest", "older"]
+}
+
+test "reloads once when a reconnect snapshot discards the finished index" {
+    let primer = HistoryIndexPrimer {}
+    let state = HistoryIndexState {}
+    let c = provide { std.sys.Host } { hip_conn()? }
+    let thread = "prime-load-3"
+    let selected: Vec<str> = ["tail"]
+    let view = hip_thread_view(thread, [])
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let focused = history_index_prime(mut primer, mut state, mut c, view, selected)
+    assert focused.primed_thread == .Some(thread.clone()) && focused.state == .Pending
+    let first_reads = hip_run_two_pages(mut state, mut c, thread, "100")
+    let .Some(first_entry) = history_index_entry(state, thread) else { assert false; return }
+    assert first_entry.status == .Complete &&
+        hip_ids(first_entry.items) == ["oldest", "older"]
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let reloaded = history_index_prime(mut primer, mut state, mut c, view, selected)
+    assert reloaded.primed_thread == .Some(thread.clone()) && reloaded.state == .Pending
+    let second_reads = hip_run_two_pages(mut state, mut c, thread, "100")
+    assert first_reads == 2u64 && second_reads == 2u64 && first_reads + second_reads == 4u64
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete && hip_ids(entry.items) == ["oldest", "older"]
+    assert entry.revision != first_entry.revision
+}
+
+test "restarts a walk that a newer snapshot superseded and drops the old pages" {
+    let primer = HistoryIndexPrimer {}
+    let state = HistoryIndexState {}
+    let c = provide { std.sys.Host } { hip_conn()? }
+    let thread = "prime-load-4"
+    let selected: Vec<str> = ["tail"]
+    let view = hip_thread_view(thread, [])
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let started = history_index_prime(mut primer, mut state, mut c, view, selected)
+    assert started.primed_thread == .Some(thread.clone()) && started.state == .Pending
+    let .Some(stale_request) = c.take() else { assert false; return }
+    let .Some(loading) = history_index_entry(state, thread) else { assert false; return }
+    assert loading.status == .Loading
+
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let restarted = history_index_prime(mut primer, mut state, mut c, view, selected)
+    assert restarted.primed_thread == .Some(thread.clone()) && restarted.state == .Pending
+    let stale_items: Vec<str> = []
+    stale_items.push(hip_item_json("stale", "assistant_message"))
+    assert c.accept(stale_request, 200, hip_page(stale_items, .None), "")
+    let reads = hip_run_two_pages(mut state, mut c, thread, "100")
+    assert reads == 2u64
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete && hip_ids(entry.items) == ["oldest", "older"]
+}
+
+test "reloads once after %s discards the index" {
+    for scenario in ["a truncation", "a missed older prefix"] {
+        let primer = HistoryIndexPrimer {}
+        let state = HistoryIndexState {}
+        let c = provide { std.sys.Host } { hip_conn()? }
+        let thread = if scenario == "a truncation" { "prime-load-5a" } else { "prime-load-5b" }
+        let selected: Vec<str> = ["tail"]
+        let view = hip_thread_view(thread, [])
+        history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+        let focused = history_index_prime(mut primer, mut state, mut c, view, selected)
+        assert focused.primed_thread == .Some(thread.clone()) && focused.state == .Pending
+        let first_reads = hip_run_two_pages(mut state, mut c, thread, "100")
+        let .Some(first_entry) = history_index_entry(state, thread) else { assert false; return }
+        let live_ids: Vec<str> = if scenario == "a truncation" {
+            ["tail"]
+        } else { ["missed", "tail"] }
+        history_index_invalidate_read(mut state, thread)
+        assert history_index_entry(state, thread) is .None
+        let reloaded = history_index_prime(mut primer, mut state, mut c, view, live_ids)
+        assert reloaded.primed_thread == .Some(thread.clone()) && reloaded.state == .Pending
+        let second_reads = hip_run_two_pages(mut state, mut c, thread, "9007199254740991")
+        assert first_reads == 2u64 && second_reads == 2u64 && first_reads + second_reads == 4u64
+        let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+        assert entry.status == .Complete && hip_ids(entry.items) == ["oldest", "older"]
+        assert entry.revision != first_entry.revision
+    }
+}
+
+test "loads once trimming the live window first makes the position known" {
+    let primer = HistoryIndexPrimer {}
+    let state = HistoryIndexState {}
+    let c = provide { std.sys.Host } { hip_conn()? }
+    let thread = "prime-load-6"
+    let live_ids: Vec<str> = []
+    let view = hip_thread_view(thread, [])
+    let initial = history_index_prime(mut primer, mut state, mut c, hip_draft(), live_ids)
+    assert initial.primed_thread is .None
+    let focused = history_index_prime(mut primer, mut state, mut c, view, live_ids)
+    assert focused.primed_thread == .Some(thread.clone()) && history_index_entry(state, thread) is .None
+    let trimmed: Vec<Item> = []
+    trimmed.push(hip_live_item("big-old", "old"))
+    history_index_note_live_trim(mut state, thread, trimmed, true)
+    let selected: Vec<str> = ["big-new"]
+    let started = history_index_prime(mut primer, mut state, mut c, view, selected)
+    assert started.primed_thread == .Some(thread.clone()) && started.state == .Pending
+    let reads = hip_run_two_pages(mut state, mut c, thread, "9007199254740991")
+    assert reads == 2u64
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete && hip_ids(entry.items) == ["oldest", "older"]
+}
+
+test "keeps rows trimmed from the live window after the index completed" {
+    let primer = HistoryIndexPrimer {}
+    let state = HistoryIndexState {}
+    let c = provide { std.sys.Host } { hip_conn()? }
+    let thread = "prime-load-7"
+    let selected: Vec<str> = ["tail"]
+    let view = hip_thread_view(thread, [])
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let focused = history_index_prime(mut primer, mut state, mut c, view, selected)
+    assert focused.primed_thread == .Some(thread.clone()) && focused.state == .Pending
+    let reads = hip_run_two_pages(mut state, mut c, thread, "100")
+    assert reads == 2u64
+    let trimmed: Vec<Item> = []
+    trimmed.push(hip_live_item("big-old", "old"))
+    history_index_note_live_trim(mut state, thread, trimmed, true)
+    let live_ids: Vec<str> = ["big-new"]
+    let settled = history_index_prime(mut primer, mut state, mut c, view, live_ids)
+    assert settled.primed_thread is .None && !settled.changed
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete &&
+        hip_ids(entry.items) == ["oldest", "older", "big-old"]
+    assert c.take().is_none() && c.receipts_idle()
+    assert history_index_load_start(mut state, mut c, thread, ["big-new"]) == .Complete
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "keeps rows trimmed from the live window while the index is loading" {
+    let primer = HistoryIndexPrimer {}
+    let state = HistoryIndexState {}
+    let c = provide { std.sys.Host } { hip_conn()? }
+    let thread = "prime-load-8"
+    let selected: Vec<str> = ["tail"]
+    let view = hip_thread_view(thread, [])
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let focused = history_index_prime(mut primer, mut state, mut c, view, selected)
+    assert focused.primed_thread == .Some(thread.clone()) && focused.state == .Pending
+    let trimmed: Vec<Item> = []
+    trimmed.push(hip_live_item("big-old", "old"))
+    history_index_note_live_trim(mut state, thread, trimmed, true)
+    let live_ids: Vec<str> = ["big-new"]
+    let settled = history_index_prime(mut primer, mut state, mut c, view, live_ids)
+    assert settled.primed_thread is .None && !settled.changed
+    let .Some(first) = c.take() else { assert false; return }
+    let first_items: Vec<str> = []
+    first_items.push(hip_item_json("older", "assistant_message"))
+    assert c.accept(first, 200, hip_page(first_items, .Some(50u64)), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Pending
+    let .Some(second) = c.take() else { assert false; return }
+    let second_items: Vec<str> = []
+    second_items.push(hip_item_json("oldest", "assistant_message"))
+    assert c.accept(second, 200, hip_page(second_items, .None), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Complete
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete &&
+        hip_ids(entry.items) == ["oldest", "older", "big-old"]
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "keeps trimmed rows, in their newest version, across a failed load and its retry" {
+    let primer = HistoryIndexPrimer {}
+    let state = HistoryIndexState {}
+    let c = provide { std.sys.Host } { hip_conn()? }
+    let thread = "prime-load-9"
+    let selected: Vec<str> = ["tail"]
+    let view = hip_thread_view(thread, [])
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let focused = history_index_prime(mut primer, mut state, mut c, view, selected)
+    assert focused.primed_thread == .Some(thread.clone()) && focused.state == .Pending
+    let .Some(failed_request) = c.take() else { assert false; return }
+    assert c.accept(failed_request, 500, hip_error_body("offline"), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Failed
+    let .Some(failed) = history_index_entry(state, thread) else { assert false; return }
+    assert failed.status == .Failed && failed.items.is_empty()
+    let trimmed: Vec<Item> = []
+    trimmed.push(hip_live_item("older", "newest"))
+    trimmed.push(hip_live_item("interior", "inside"))
+    history_index_note_live_trim(mut state, thread, trimmed, false)
+    assert history_index_load_start(mut state, mut c, thread, selected) == .Pending
+    let retry_reads = hip_run_two_pages(mut state, mut c, thread, "100")
+    assert retry_reads == 2u64
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete &&
+        hip_ids(entry.items) == ["oldest", "older", "interior"]
+    let .Some(older) = hip_find(entry.items, "older") else { assert false; return }
+    assert hip_stream(older, "assistant_text") == "newest"
+}
+
+test "never loads a visible but unfocused thread when its data arrives" {
+    let primer = HistoryIndexPrimer {}
+    let state = HistoryIndexState {}
+    let c = provide { std.sys.Host } { hip_conn()? }
+    let thread = "prime-load-10"
+    let other = "prime-load-other-10"
+    let live_ids: Vec<str> = []
+    let initial = history_index_prime(mut primer, mut state, mut c, hip_draft(), live_ids)
+    assert initial.primed_thread is .None
+    let view = hip_thread_view(thread, [other.clone()])
+    let focused = history_index_prime(mut primer, mut state, mut c, view, live_ids)
+    assert focused.primed_thread == .Some(thread.clone())
+    history_index_seed_cursor(mut state, other, .Some(100u64), false)
+    let unrelated = history_index_prime(mut primer, mut state, mut c, view, live_ids)
+    assert unrelated.primed_thread is .None && !unrelated.changed
+    assert history_index_entry(state, other) is .None
+    assert c.take().is_none()
+
+    let other_view = hip_thread_view(other, [thread.clone()])
+    let other_focused = history_index_prime(mut primer, mut state, mut c, other_view,
+        live_ids)
+    assert other_focused.primed_thread == .Some(other.clone()) && other_focused.state == .Pending
+    assert history_index_cancel(mut state, mut c, other)
+    assert c.take().is_none() && c.receipts_idle()
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let stale_thread: Vec<str> = ["tail"]
+    let unfocused = history_index_prime(mut primer, mut state, mut c, other_view, stale_thread)
+    assert unfocused.primed_thread is .None && !unfocused.changed
+    assert history_index_entry(state, thread) is .None
+    assert c.take().is_none()
+}
+
+test "does not retry a failed load until it is asked again" {
+    let primer = HistoryIndexPrimer {}
+    let state = HistoryIndexState {}
+    let c = provide { std.sys.Host } { hip_conn()? }
+    let thread = "prime-load-11"
+    let other = "prime-load-other-11"
+    let selected: Vec<str> = ["tail"]
+    let view = hip_thread_view(thread, [])
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let focused = history_index_prime(mut primer, mut state, mut c, view, selected)
+    assert focused.primed_thread == .Some(thread.clone()) && focused.state == .Pending
+    let .Some(failed_request) = c.take() else { assert false; return }
+    assert c.accept(failed_request, 500, hip_error_body("offline"), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Failed
+    let .Some(failed) = history_index_entry(state, thread) else { assert false; return }
+    assert failed.status == .Failed
+    history_index_move_cursor(mut state, thread, .Some(90u64))
+    let paged = history_index_prime(mut primer, mut state, mut c, view, selected)
+    assert paged.primed_thread is .None && !paged.changed
+    assert c.take().is_none() && c.receipts_idle()
+
+    let other_view = hip_thread_view(other, [thread.clone()])
+    let other_focused = history_index_prime(mut primer, mut state, mut c, other_view, selected)
+    assert other_focused.primed_thread == .Some(other.clone())
+    let refocused = history_index_prime(mut primer, mut state, mut c, view, selected)
+    assert refocused.primed_thread == .Some(thread.clone()) && refocused.state == .Pending
+    let retry_reads = hip_run_two_pages(mut state, mut c, thread, "90")
+    assert retry_reads == 2u64
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete && hip_ids(entry.items) == ["oldest", "older"]
+}
+
+test "loads the history index when a thread takes focus" {
+    let primer = HistoryIndexPrimer {}
+    let state = HistoryIndexState {}
+    let c = provide { std.sys.Host } { hip_conn()? }
+    let thread = "thread-1"
+    let live_ids: Vec<str> = []
+    assert history_index_focused_thread(hip_draft()) is .None
+    let initial = history_index_prime(mut primer, mut state, mut c, hip_draft(), live_ids)
+    assert initial.primed_thread is .None && primer.prime_count == 0u64
+    let focused = history_index_prime(mut primer, mut state, mut c, hip_thread_view(thread, []),
+        live_ids)
+    assert focused.primed_thread == .Some(thread.clone())
+    assert primer.prime_count == 1u64 && primer.last_primed_thread == thread
+}
+
+test "primes each newly focused thread but never background panes" {
+    let primer = HistoryIndexPrimer {}
+    let state = HistoryIndexState {}
+    let c = provide { std.sys.Host } { hip_conn()? }
+    let thread1 = "thread-1"
+    let thread2 = "thread-2"
+    let thread3 = "thread-3"
+    let live_ids: Vec<str> = []
+    let view = hip_thread_view(thread1, [thread2.clone(), thread3.clone()])
+    let first = history_index_prime(mut primer, mut state, mut c, view, live_ids)
+    assert first.primed_thread == .Some(thread1.clone())
+    let panes: Vec<str> = []
+    panes.push(thread1.clone())
+    panes.push(thread2.clone())
+    panes.push(thread3.clone())
+    let changed = history_index_prime(mut primer, mut state, mut c,
+        hip_panes_view(panes, thread2), live_ids)
+    assert changed.primed_thread == .Some(thread2.clone())
+    assert primer.prime_count == 2u64 && primer.last_primed_thread == thread2
+    let repeated = history_index_prime(mut primer, mut state, mut c,
+        hip_panes_view(panes, thread2), [])
+    assert repeated.primed_thread is .None && !repeated.changed
+    assert primer.prime_count == 2u64
+    assert primer.last_primed_thread != thread3
+}
+
+test "does not fire outside a thread view" {
+    let primer = HistoryIndexPrimer {}
+    let state = HistoryIndexState {}
+    let c = provide { std.sys.Host } { hip_conn()? }
+    let thread = "thread-1"
+    let live_ids: Vec<str> = []
+    let initial = history_index_prime(mut primer, mut state, mut c, hip_draft(), live_ids)
+    assert initial.primed_thread is .None && primer.prime_count == 0u64
+    let focused = history_index_prime(mut primer, mut state, mut c, hip_thread_view(thread, []),
+        live_ids)
+    assert focused.primed_thread == .Some(thread.clone()) && primer.prime_count == 1u64
+    let left = history_index_prime(mut primer, mut state, mut c, hip_draft(), live_ids)
+    assert left.primed_thread is .None && primer.prime_count == 1u64
+    let returned = history_index_prime(mut primer, mut state, mut c, hip_thread_view(thread, []),
+        live_ids)
+    assert returned.primed_thread == .Some(thread.clone()) && primer.prime_count == 2u64
+    assert primer.last_primed_thread == thread
+}

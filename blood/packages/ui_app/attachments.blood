@@ -1,0 +1,209 @@
+namespace ui_app
+
+@derive(Copy)
+pub struct Texture {
+    pub image:ui.ImageId
+    pub width:f32
+    pub height:f32
+}
+
+priv fn draw_selected(s:Model,mut v:ui.View<Msg>,handle:u32,width:f32,height:f32) {
+    if s.surface!=.Desktop {
+        v.surface_styled("content",handle,.Fill,.Fill,v.style(ui.Style {radius:5.0}))
+    } else if (try s.pictures.get(handle)) is .Ok(texture) {
+        let scale=std.f32.min(width/texture.width,height/texture.height)
+        v.row("picture",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
+            v.image("image",ui.Size {w:scale*texture.width,h:scale*texture.height},texture.image)
+        }
+    }
+}
+
+@derive(Copy)
+pub enum MediaAction {
+    Pane {target:state.AddPane}
+    Plugin {index:u64,generation:u64}
+    Server {index:u64,revision:u64}
+    ReloadServers
+    EnableMemory,Train,Learn,Manage
+    Show,Close,File,SideChat,Cancel,Plan,Preview {handle:u32},Remove {handle:u32},DropKept {revision:u64,index:u64},Retry
+}
+
+pub fn Model.media_action(mut s:Model,event:MediaAction) {
+    match event {
+        .Close=>{s.media.menu=false;s.media.preview=0}
+        .Show=>{
+            if s.can_edit() && s.media.available && s.connection.phase==.Live {
+                s.media.menu=true
+                if s.page!=.Conversation {s.servers.open(mut s.connection,s.selected_project)}
+                s.refresh_additions()
+                s.additions.pane=.Root
+            }
+        }
+        .File=>{
+            if !s.media.menu || s.additions.pane!=.Root || !s.additions.available {return}
+            s.media.menu=false
+            let _=s.request_files(true)
+        }
+        .SideChat=>{ s.media.menu=false }
+        .Plan=>{
+            if !s.media.menu || s.additions.pane!=.Root || s.composer.current.blocked {return}
+            s.media.menu=false
+            if s.can_edit() && s.connection.toggle_plan(mut s.composer.current.selection) {s.remember_draft_choice()}
+        }
+        .Pane(pane)=>{
+            if !s.media.menu {return}
+            s.additions.pane=pane
+            if pane==.Memory {let _=s.additions.learning.request(s.connection,.Status)}
+        }
+        .EnableMemory | .Train | .Learn=>{
+            if !s.media.menu || s.additions.pane!=.Memory {return}
+            if event is .Learn {
+                let .Some(summary)=s.additions.learning.status else {return}
+                let mode=if summary.learns {protocol.LearningAction.Recall} else {protocol.LearningAction.Learn}
+                let _=s.additions.learning.request(s.connection,mode)
+            } else {
+                let key=if event is .EnableMemory {"enabled"} else {"learning"}
+                let _=s.additions.learning.toggle(mut s.connection,mut s.prefs,key)
+            }
+        }
+        .Plugin {index,generation}=>{
+            if s.media.menu {let _=s.additions.toggle(mut s.connection,mut s.prefs,index,generation)}
+        }
+        .Server {index,revision}=>{
+            if s.media.menu {let _=s.additions.change_server(mut s.servers,mut s.connection,index,revision)}
+        }
+        .ReloadServers=>{
+            if s.media.menu && s.additions.pane==.Servers && !s.additions.active {
+                s.servers.open(mut s.connection,s.selected_project)
+            }
+        }
+        .Manage=>{
+            if s.surface==.ChatSidebar || !s.media.menu {return}
+            let section=match s.additions.pane {
+                .Memory=>"memory",.Servers=>"mcpServers",.Plugins=>"plugins",_=>return
+            }
+            s.media.menu=false
+            s.open_options(section,true)
+        }
+        .Cancel=>s.media.transfer.cancel(mut s.connection)
+        .Retry=>s.send()
+        .Preview(handle)=>{
+            let _ = handle
+            s.media.preview=0
+        }
+        .DropKept {revision,index}=>{
+            if s.can_edit() {let _=s.composer.current.files.drop_kept(revision,index)}
+        }
+        .Remove(handle)=>{
+            if s.can_edit() && s.composer.current.files.remove(handle) {s.media.release.push(handle)}
+        }
+    }
+}
+
+pub fn Model.request_files(mut s:Model,open:bool) -> u32 {
+    if !s.can_edit() || s.connection.sending {return 0}
+    s.media.issue(s.connection,s.composer.current.key,s.composer.generation,open)
+}
+
+pub fn Model.attach(mut s:Model,id:u32,move file:state.LocalFile) -> bool {
+    if !s.can_edit() {return false}
+    s.media.add(mut s.composer.current.files,s.connection,s.composer.current.key,s.composer.generation,id,move file)
+}
+
+pub fn Model.transfer_tick(mut s:Model) {
+    let active=(s.page==.Conversation || s.page==.Draft || s.page==.Start) && !s.terminal_open
+    let doc=s.composer.current.doc.revision()
+    let ready=s.media.ready(mut s.connection,mut s.composer.current.files,s.composer.current.key,
+        s.composer.generation,doc,active)
+    if ready {
+        let files=std.mem.replace(mut s.media.committed,[])
+        let id=std.mem.replace(mut s.media.launch,"")
+        let same_request=s.page!=.Conversation || s.composer.upload_prompt==s.requests.panel.opened
+        s.composer.upload_prompt=0
+        if same_request && s.can_submit() {s.send_ready(files,id)}
+        else {s.composer.current.files.failed=true}
+    }
+}
+
+pub fn plus_button(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,collapsed:bool) {
+    let disabled=s.media.transfer.busy() || s.connection.sending || s.connection.phase!=.Live
+    let size=control_metrics(s,v.width()).composer_control_height
+    let phone=compact(s.surface,v.width())
+    v.col("add-file",ui.Box {w:.Fixed(size),h:.Fixed(size)}) {mut v=>
+        app_button(s,mut v,"add",s.catalog.text("Add attachment or capability"),t,poraui.Button {
+            variant:.Ghost,size:.Sm,icon:.Some(.Plus),icon_only:true,disabled
+            radius:if phone {.Full} else {.Lg}
+        },.Media(.Show),if collapsed {.ComposerPillAdd} else {.ComposerAdd})
+    }
+}
+
+priv fn attached_row(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,file:state.LocalFile,icon_size:f32) {
+    let handle=file.handle
+    v.row_at("file",handle.to_u64(),ui.Box {
+        h:.Fixed(icon_size+8.0),gap:8.0,align:.Center,pad:ui.Insets.xy(6.0,4.0)
+        style:v.style(ui.Style {bg:.Some(poraui.ink(t.surface)),radius:8.0})
+    }) {mut v=>
+        if file.image() {
+            v.stack("thumbnail",ui.Box {w:.Fixed(icon_size),h:.Fixed(icon_size)}) {mut v=>
+                draw_icon(mut v,"fallback",.Image,16.0,t.muted,"")
+                draw_selected(s,mut v,handle,icon_size,icon_size)
+                action(mut v,"show",file.name,"",t,ActionStyle {height:icon_size,inset:0.0,label:false},.Media(.Preview(handle)))
+            }
+        } else {file_mark(s,mut v,"file",file.name,false,16.0,t)}
+        v.text_box("name",file.name,.Fill,.Fixed(20.0),v.style(ui.Style {
+            font:ui.Font {size_pt:13.0},color:.Some(poraui.ink(t.foreground)),text_trim:.Cap
+        }))
+        if !s.media.transfer.busy() && !s.connection.sending {
+            compact_action(mut v,"remove",s.catalog.text("Remove"),.X,t,28.0,.Media(.Remove(handle)))
+        }
+    }
+}
+
+/// A file from a recalled prompt. The host has it, so there is nothing to upload.
+priv fn kept_row(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,index:u64) {
+    let files=s.composer.current.files
+    let name=protocol.draft_delivery_attachment_file_name(files.kept[index].path)
+    v.row_at("kept",index,ui.Box {
+        h:.Fixed(44.0),gap:8.0,align:.Center,pad:ui.Insets.xy(6.0,4.0)
+        style:v.style(ui.Style {bg:.Some(poraui.ink(t.surface)),radius:8.0})
+    }) {mut v=>
+        file_mark(s,mut v,"file",name,false,16.0,t)
+        v.text_box("name",name,.Fill,.Fixed(20.0),v.style(ui.Style {
+            font:ui.Font {size_pt:13.0},color:.Some(poraui.ink(t.foreground)),text_trim:.Cap
+        }))
+        if !s.media.transfer.busy() && !s.connection.sending {
+            compact_action(mut v,"remove",s.catalog.text("Remove"),.X,t,28.0,.Media(.DropKept {revision:files.revision,index}))
+        }
+    }
+}
+
+pub fn attachment_rows(s:Model,mut v:ui.View<Msg>,width:f32,t:poraui.theme.Theme) {
+    let staged=s.composer.current.files
+    if staged.empty() && !staged.failed {return}
+    v.col("attachments",ui.Box {w:.Fixed(width),gap:4.0}) {mut v=>
+        if !staged.empty() {
+            v.scroll("chosen",ui.Box {max_h:144.0,gap:4.0}) {mut v=>
+                review_chips(s,mut v,t)
+                for i in 0..staged.kept.len() {kept_row(s,mut v,t,i)}
+                for file in staged.files {attached_row(s,mut v,t,file,36.0)}
+            }
+        }
+        if s.media.transfer.busy() {
+            v.row("upload",ui.Box {align:.Center,gap:6.0}) {mut v=>
+                poraui.text(mut v,"label",s.catalog.text("Attachments"),t,poraui.Text {muted:true,size:12.0,width:.Fill})
+                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {variant:.Tertiary,size:.Sm},.Media(.Cancel))
+            }
+        } else if staged.failed {
+            v.row("failure",ui.Box {align:.Center,gap:6.0}) {mut v=>
+                poraui.text(mut v,"message",s.catalog.text("Could not read file."),t,poraui.Text {size:12.0,width:.Fill,color:.Some(t.danger)})
+                if !staged.files.is_empty() {
+                    app_button(s,mut v,"retry",s.catalog.text("Retry"),t,poraui.Button {variant:.Tertiary,size:.Sm},.Media(.Retry))
+                }
+            }
+        }
+    }
+}
+
+pub fn attachment_menu(s:Model,mut v:ui.View<Msg>) {
+    tool_menu(s,mut v)
+}

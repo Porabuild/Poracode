@@ -1,0 +1,53 @@
+namespace ui_app
+
+priv fn mobile_option(s:Model,mut v:ui.View<Msg>,row:state.PhonePage,i:u64,t:poraui.theme.Theme) {
+    let pick:OptionsAction=if row.index is .Some(index) {OptionsAction.Select {index,generation:s.directory.generation}}
+        else if row.id=="desktop" {.Host}
+        else if row.id=="policy" {.PrivacyPolicy}
+        else if row.id=="support" {.Support}
+        else {.Cancel}
+    let disabled=row.id=="schedules" || (row.id=="desktop" && s.connection.host_id.is_empty())
+    v.stack_at("option",i,ui.Box {h:.Fixed(44.0),style:v.style(ui.Style {
+        bg:.Some(poraui.ink(t.surface)),radius:8.0
+    })}) {mut v=>
+        action(mut v,"open",row.label,row.label,t,ActionStyle {
+            height:44.0,label:false,disabled
+        },.Options(move pick))
+        v.row("line",ui.Box {h:.Fill,align:.Center,gap:10.0,pad:ui.Insets.xy(10.0,0.0)}) {mut v=>
+            v.decorative()
+            v.row("symbol",ui.Box {w:.Fixed(28.0),h:.Fixed(28.0),align:.Center,justify:.Center,
+                style:v.style(ui.Style {border_w:1.0,border:.Some(poraui.ink(t.border)),radius:8.0})}) {mut v=>
+                draw_icon(mut v,"icon",option_icon(row.id),16.0,t.muted,"")
+            }
+            v.col("labels",ui.Box {}) {mut v=>
+                poraui.text(mut v,"name",row.title,t,poraui.Text {size:13.0,line_height:18.57,face:ui.FACE_MEDIUM,width:.Fill})
+                if !row.hint.is_empty() {
+                    let style=ui.Style {
+                        font:ui.Font {size_pt:11.0,face:ui.FACE_MEDIUM,explicit_face:true}
+                        color:.Some(poraui.ink(t.muted)),text_trim:.Cap
+                    }
+                    v.text_box("hint",row.hint,.Fill,.Fixed(15.71),v.style(style))
+                }
+            }
+            draw_icon(mut v,"next",.ChevronRight,16.0,t.muted,"")
+        }
+    }
+}
+
+priv fn phone_settings(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let d=s.directory
+    let label=if d.paired {"Edits the paired desktop and syncs back to it."}
+        else {"Stored on this device; the desktop keeps its own values."}
+    v.scroll(if d.paired {"host"} else {"device"},ui.Box {
+        h:.Fill,gap:6.0,pad:ui.Insets {left:11.2,right:11.2,top:8.0,bottom:12.0}
+    }) {mut v=>
+        v.col("head",ui.Box {pad:ui.Insets {left:4.0,right:4.0,bottom:2.0}}) {mut v=>
+            poraui.text(mut v,"scope",s.catalog.text(label),t,poraui.Text {size:11.0,muted:true,line_height:16.5,width:.Fill})
+        }
+        if d.paired {
+            for i in 0..d.host_pages.len() {mobile_option(s,mut v,d.host_pages[i],i,t)}
+        } else {
+            for i in 0..d.device_pages.len() {mobile_option(s,mut v,d.device_pages[i],i,t)}
+        }
+    }
+}

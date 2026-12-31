@@ -1,0 +1,111 @@
+namespace protocol
+
+priv fn mbs_strip_ansi(text: str) -> str {
+    terminal_text(text.clone()) catch {
+        Rejection.Version | Rejection.Invalid | Rejection.Scopes | Rejection.Grant |
+        Rejection.Stale | Rejection.Limit | Rejection.Transport => text.clone()
+    }
+}
+
+/// Resolve a thread mention label: title unless empty, then thread id.
+pub fn mention_bridge_thread_label(title: str, thread_id: str) -> str {
+    if title.is_empty() { thread_id.clone() } else { title.clone() }
+}
+
+/// Lowercase ASCII slug of a mention label, collapsed to `-` runs, at most 48
+/// characters, falling back to `thread`.
+pub fn mention_bridge_slugify_thread_label(label: str) -> str {
+    let lower = std.text.lower(label)
+    let out = ""
+    let pending = false
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        let alnum = (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+        if alnum {
+            if pending && !out.is_empty() { out.push("-") }
+            pending = false
+            out.push(lower[i..i + 1].clone())
+        } else {
+            pending = true
+        }
+    }
+    if out.len() > 48 { return out[0..48].clone() }
+    if out.is_empty() { return "thread" }
+    move out
+}
+
+/// Last eight lowercase alphanumeric characters of the thread's unprojected id.
+pub fn mention_bridge_short_mention_key(thread_id: str) -> str {
+    let raw = match mention_bridge_parse_projected_remote_thread_id(thread_id) {
+        .Some(owner) => owner.remote_id.clone(),
+        .None => thread_id.clone()
+    }
+    let lower = std.text.lower(raw)
+    let cleaned = ""
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+            cleaned.push(lower[i..i + 1].clone())
+        }
+    }
+    if cleaned.len() > 8 {
+        let start = cleaned.len() - 8
+        cleaned = cleaned[start..cleaned.len()].clone()
+    }
+    if cleaned.is_empty() { return "id" }
+    move cleaned
+}
+
+/// Deterministic Markdown attachment filename for one referenced thread.
+pub fn mention_bridge_snapshot_file_name(label: str, mention_id: str) -> str {
+    let slug = mention_bridge_slugify_thread_label(label)
+    let key = mention_bridge_short_mention_key(mention_id)
+    "referenced-thread-$slug-$key.md"
+}
+
+/// Build one snapshot attachment. Runtime items are formatted with the same
+/// 200,000-character transcript cap; terminal scrollback is used only when no
+/// transcript text exists, with ANSI stripped and only its tail retained.
+pub fn mention_bridge_snapshot_build(input: MentionBridgeSnapshotInput) -> MentionBridgeSnapshotFile {
+    let has_body = false
+    let body = ""
+    if input.has_transcript {
+        body = input.transcript.clone()
+        has_body = true
+    } else {
+        let formatted = mention_bridge_format_transcript(input.runtime_items,
+            MENTION_BRIDGE_TRANSCRIPT_MAX_CHARS)
+        if formatted is .Some(text) {
+            body = text
+            has_body = true
+        } else if !input.terminal_scrollback.is_empty() {
+            let stripped = trim_js(mbs_strip_ansi(input.terminal_scrollback))
+            if !stripped.is_empty() {
+                if utf16_len(stripped) > MENTION_BRIDGE_TRANSCRIPT_MAX_CHARS {
+                    let tail = side_chat_slice_tail(stripped, MENTION_BRIDGE_TRANSCRIPT_MAX_CHARS)
+                    body = "${MENTION_BRIDGE_MSG_TERMINAL_OMITTED}\n$tail"
+                } else {
+                    body = stripped
+                }
+                has_body = true
+            }
+        }
+    }
+    if !has_body { body = MENTION_BRIDGE_MSG_EMPTY_TRANSCRIPT.clone() }
+    let lines: Vec<str> = []
+    lines.push("# Referenced Poracode thread: ${input.label}")
+    if !input.environment.is_empty() { lines.push("Environment: ${input.environment}") }
+    if !input.provider.is_empty() { lines.push("Provider: ${input.provider}") }
+    if !input.branch.is_empty() { lines.push("Branch: ${input.branch}") }
+    lines.push("")
+    lines.push(if input.same_host { MENTION_BRIDGE_MSG_SAME_HOST.clone() } else { MENTION_BRIDGE_MSG_OTHER_HOST.clone() })
+    if input.used_cached_copy { lines.push(MENTION_BRIDGE_MSG_CACHED_NOTE.clone()) }
+    if input.runtime_gap_notice { lines.push(MENTION_BRIDGE_MSG_RUNTIME_GAP_NOTE.clone()) }
+    lines.push("")
+    let header = std.text.join(lines, "\n")
+    let markdown = "${header}${body}\n"
+    MentionBridgeSnapshotFile {
+        file_name: mention_bridge_snapshot_file_name(input.label, input.mention_id),
+        markdown: move markdown
+    }
+}

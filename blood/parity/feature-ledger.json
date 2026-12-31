@@ -1,0 +1,5789 @@
+{
+  "formatVersion": 1,
+  "protocolVersion": 17,
+  "sourceHash": "sha256:609d99c24b8abd7820cfd06c1771a4cc3bfb0dd5ae3c27a0f7af681115182fe9",
+  "inventory": {
+    "catalog": 21,
+    "certificate": 2,
+    "client": 2,
+    "component": 27,
+    "discovery": 17,
+    "event": 22,
+    "fixture": 77,
+    "http": 136,
+    "locale": 13,
+    "procedure": 212,
+    "pwa": 12,
+    "runtime": 16,
+    "shell": 162,
+    "shortcut": 56,
+    "view": 17,
+    "ws-client": 13,
+    "ws-server": 14
+  },
+  "features": [
+    {
+      "id": "catalog:mcp:app-controls",
+      "status": "verified",
+      "proofs": ["lane-c-provider-choice-ops"]
+    },
+    {
+      "id": "catalog:settings:about",
+      "status": "verified",
+      "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
+    },
+    {
+      "id": "catalog:settings:acpRegistry",
+      "status": "verified",
+      "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
+    },
+    {
+      "id": "catalog:settings:agents",
+      "status": "verified",
+      "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
+    },
+    {
+      "id": "catalog:settings:agentsGeneral",
+      "status": "verified",
+      "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
+    },
+    {
+      "id": "catalog:settings:ai",
+      "status": "verified",
+      "proofs": ["helper-settings", "helpers-canonical"]
+    },
+    {
+      "id": "catalog:settings:archived",
+      "status": "verified",
+      "proofs": ["archive-actions", "archive-manage", "preference-pages"]
+    },
+    {
+      "id": "catalog:settings:changelog",
+      "status": "verified",
+      "proofs": ["release-ui"]
+    },
+    {
+      "id": "catalog:settings:dev",
+      "status": "verified",
+      "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
+    },
+    {
+      "id": "catalog:settings:experimental",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:general",
+      "status": "verified",
+      "proofs": ["preference-pages", "settings-catalog-and-shortcut"]
+    },
+    {
+      "id": "catalog:settings:memory",
+      "status": "verified",
+      "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
+    },
+    {
+      "id": "catalog:settings:notifications",
+      "status": "verified",
+      "proofs": ["notification-preferences", "preference-pages"]
+    },
+    {
+      "id": "catalog:settings:privacy",
+      "status": "verified",
+      "proofs": ["lane-c-intake-barrier-and-settings-catalog"]
+    },
+    {
+      "id": "catalog:settings:profile",
+      "status": "verified",
+      "proofs": ["profile-settings"]
+    },
+    {
+      "id": "catalog:settings:search",
+      "status": "verified",
+      "proofs": ["host-search-preferences", "preference-pages"]
+    },
+    {
+      "id": "catalog:settings:shortcuts",
+      "status": "verified",
+      "proofs": ["catalog-settings-shortcuts", "preference-pages"]
+    },
+    {
+      "id": "catalog:settings:terminal",
+      "status": "verified",
+      "proofs": ["preference-pages", "settings-catalog-and-shortcut"]
+    },
+    {
+      "id": "catalog:settings:threads",
+      "status": "verified",
+      "proofs": ["device-and-host-thread_prefs", "preference-pages"]
+    },
+    {
+      "id": "catalog:settings:usage",
+      "status": "verified",
+      "proofs": ["preference-pages", "settings-catalog-and-shortcut", "usage-preferences"]
+    },
+    {
+      "id": "catalog:sidebar:githubActions",
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
+    },
+    {
+      "id": "certificate:leaf-a",
+      "digest": "d169109b1891a9d6bead1f4f7707d2412c9cce5a9ca679efba36d5bbe453dc2c",
+      "status": "verified",
+      "proofs": ["leaf-a"]
+    },
+    {
+      "id": "certificate:leaf-b",
+      "digest": "1b345732ce7e074995a8176e700de3b24301753bb188a46e36079af42c2f1a45",
+      "status": "verified",
+      "proofs": ["leaf-b"]
+    },
+    {
+      "id": "client:src/renderer/adaptiveLayout.ts",
+      "source": "src/renderer/adaptiveLayout.ts",
+      "digest": "a8981ec32fe86730d64454f74378d3b69b56a551c0c3d455c69039071eb160c9",
+      "exports": [
+        "initializeAdaptiveLayout",
+        "isCompactLayoutViewport",
+        "resetAdaptiveLayoutForTest",
+        "useCompactLayout"
+      ],
+      "status": "verified",
+      "proofs": ["adaptive"]
+    },
+    {
+      "id": "client:src/renderer/clientRuntime.ts",
+      "source": "src/renderer/clientRuntime.ts",
+      "digest": "a56bdb6697a3d502069e82a85e0276b4fc978baa831d393fc7929fffbb4721eb",
+      "exports": [
+        "UNKNOWN_HOST_CAPABILITIES",
+        "__setDesktopLoopbackIntakeTestSeamsForTest",
+        "applyNegotiatedHostCapabilities",
+        "deriveClientCapabilities",
+        "hasAnyClientBridge",
+        "hasClientCapability",
+        "hasElectronHostBridge",
+        "installAttachedElectronClientRuntime",
+        "installBrowserClientRuntime",
+        "installClientRuntime",
+        "installElectronClientRuntime",
+        "isBrowserClientRuntime",
+        "isCompactClientRuntimeSurface",
+        "isDesktopLoopbackIntakeActive",
+        "isStandaloneAttachRuntime",
+        "parseStandaloneAttachInfo",
+        "readClientRuntime",
+        "readElectronHostBridge",
+        "readStandaloneAttachInfo",
+        "resetClientRuntimeForTest",
+        "resetDesktopLoopbackIntakeForTest",
+        "resolveElectronAttachBootstrap",
+        "startDesktopLoopbackEventIntake"
+      ],
+      "status": "verified",
+      "proofs": ["runtime-surface"]
+    },
+    {
+      "id": "component:changelog",
+      "source": "src/renderer/components/changelog",
+      "status": "verified",
+      "proofs": ["release-ui"]
+    },
+    {
+      "id": "component:common",
+      "source": "src/renderer/components/common",
+      "status": "partial",
+      "proofs": [
+        "cross-surface-status-indicators",
+        "shared-brand-project-and-review-marks",
+        "shared-feedback-controls",
+        "shared-file-marks",
+        "shared-input-owners"
+      ]
+    },
+    {
+      "id": "component:composer",
+      "source": "src/renderer/components/composer",
+      "status": "partial",
+      "proofs": [
+        "composer-server-scope",
+        "composer-tool-workflows",
+        "cross-surface-status-indicators",
+        "desktop-quick-composer",
+        "dictation",
+        "pending-quick-draft",
+        "permission-picker",
+        "shared-file-marks",
+        "ui-chat"
+      ]
+    },
+    {
+      "id": "component:crew",
+      "source": "src/renderer/components/crew",
+      "status": "partial",
+      "proofs": ["crew-roster-integration"]
+    },
+    {
+      "id": "component:devices",
+      "source": "src/renderer/components/devices",
+      "status": "verified",
+      "proofs": ["devices-workspace-focus-and-adopt"]
+    },
+    {
+      "id": "component:experiment",
+      "source": "src/renderer/components/experiment",
+      "status": "verified",
+      "proofs": ["experiment-draft-targets-ui"]
+    },
+    {
+      "id": "component:find",
+      "source": "src/renderer/components/find",
+      "status": "verified",
+      "proofs": ["git-diff-search-and-find-bar"]
+    },
+    {
+      "id": "component:git",
+      "source": "src/renderer/components/git",
+      "status": "verified",
+      "proofs": [
+        "compact-workspace",
+        "git-review",
+        "lane-b-git-review-procedures",
+        "shared-file-marks"
+      ]
+    },
+    {
+      "id": "component:layout",
+      "source": "src/renderer/components/layout",
+      "status": "verified",
+      "proofs": ["lane-d-layout-page-sidebar-mobile-chrome", "panel-split-and-toolbar", "ui-chat"]
+    },
+    {
+      "id": "component:machineScope",
+      "source": "src/renderer/components/machineScope",
+      "status": "verified",
+      "proofs": ["lane-d-machine-select"]
+    },
+    {
+      "id": "component:mcp",
+      "source": "src/renderer/components/mcp",
+      "status": "partial",
+      "proofs": ["composer-server-scope", "composer-tool-workflows", "server-page-manager"]
+    },
+    {
+      "id": "component:media",
+      "source": "src/renderer/components/media",
+      "status": "verified",
+      "proofs": ["lane-d-media-views-complete"]
+    },
+    {
+      "id": "component:mobileComposer",
+      "source": "src/renderer/components/mobileComposer",
+      "status": "verified",
+      "proofs": [
+        "compact-workspace",
+        "composer-tool-workflows",
+        "lane-a-mobile-composer-complete",
+        "ui-chat"
+      ]
+    },
+    {
+      "id": "component:newsLine",
+      "source": "src/renderer/components/newsLine",
+      "status": "verified",
+      "proofs": ["news-line", "news-open-destinations"]
+    },
+    {
+      "id": "component:pdf",
+      "source": "src/renderer/components/pdf",
+      "status": "verified",
+      "proofs": ["lane-d-pdf-preview"]
+    },
+    {
+      "id": "component:plugins",
+      "source": "src/renderer/components/plugins",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:privacy",
+      "source": "src/renderer/components/privacy",
+      "status": "verified",
+      "proofs": ["lane-d-privacy-consent"]
+    },
+    {
+      "id": "component:promptChips",
+      "source": "src/renderer/components/promptChips",
+      "status": "verified",
+      "proofs": ["lane-d-prompt-chips"]
+    },
+    {
+      "id": "component:providers",
+      "source": "src/renderer/components/providers",
+      "status": "partial",
+      "proofs": [
+        "cross-surface-status-indicators",
+        "pending-login-session",
+        "permission-picker",
+        "registered-artwork",
+        "shared-brand-project-and-review-marks",
+        "ui-chat",
+        "usage-preferences"
+      ]
+    },
+    {
+      "id": "component:repositories",
+      "source": "src/renderer/components/repositories",
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
+    },
+    {
+      "id": "component:sessionImport",
+      "source": "src/renderer/components/sessionImport",
+      "status": "verified",
+      "proofs": ["session-import-component-ui"]
+    },
+    {
+      "id": "component:skills",
+      "source": "src/renderer/components/skills",
+      "status": "verified",
+      "proofs": ["skills-destination"]
+    },
+    {
+      "id": "component:startup",
+      "source": "src/renderer/components/startup",
+      "status": "verified",
+      "proofs": ["lane-d-startup-recovery"]
+    },
+    {
+      "id": "component:terminal",
+      "source": "src/renderer/components/terminal",
+      "status": "partial",
+      "proofs": ["cross-surface-status-indicators", "terminal-ui"]
+    },
+    {
+      "id": "component:thread",
+      "source": "src/renderer/components/thread",
+      "status": "partial",
+      "proofs": [
+        "cross-surface-status-indicators",
+        "fork-conversation",
+        "markdown",
+        "pending-pr-ask",
+        "pending-prompt-index",
+        "snapshot-thread-activation",
+        "ui-chat"
+      ]
+    },
+    {
+      "id": "component:ui",
+      "source": "src/renderer/components/ui",
+      "status": "verified",
+      "proofs": ["lane-d-ui-provider-toasts-complete"]
+    },
+    {
+      "id": "component:workspace",
+      "source": "src/renderer/components/workspace",
+      "status": "verified",
+      "proofs": [
+        "compact-workspace",
+        "shared-brand-project-and-review-marks",
+        "workspace-component-ui"
+      ]
+    },
+    {
+      "id": "discovery:ai-git",
+      "status": "verified",
+      "proofs": ["lane-b-git-review-procedures", "news-open-destinations"]
+    },
+    {
+      "id": "discovery:browser",
+      "status": "verified",
+      "proofs": ["news-open-destinations", "news-open-destinations-lane-c"]
+    },
+    {
+      "id": "discovery:chrome-extension",
+      "status": "verified",
+      "proofs": ["news-open-destinations", "news-open-destinations-lane-c"]
+    },
+    {
+      "id": "discovery:computer-use",
+      "status": "verified",
+      "proofs": ["news-discovery-routes"]
+    },
+    {
+      "id": "discovery:crews",
+      "status": "verified",
+      "proofs": ["crew-destination", "news-open-destinations"]
+    },
+    {
+      "id": "discovery:crossagents",
+      "status": "verified",
+      "proofs": ["news-discovery-routes"]
+    },
+    {
+      "id": "discovery:custom-themes",
+      "status": "verified",
+      "proofs": ["custom-theme-editor"]
+    },
+    {
+      "id": "discovery:mcp-servers",
+      "status": "verified",
+      "proofs": ["news-discovery-routes"]
+    },
+    {
+      "id": "discovery:plugins",
+      "status": "verified",
+      "proofs": ["news-open-destinations", "news-open-destinations-lane-c"]
+    },
+    {
+      "id": "discovery:pull-requests",
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "news-open-destinations", "review-workspace"]
+    },
+    {
+      "id": "discovery:remote-access",
+      "status": "verified",
+      "proofs": ["news-open-destinations", "news-open-destinations-lane-c"]
+    },
+    {
+      "id": "discovery:schedules",
+      "status": "verified",
+      "proofs": ["automation-workspace", "news-discovery-routes"]
+    },
+    {
+      "id": "discovery:session-import",
+      "status": "verified",
+      "proofs": ["news-open-destinations", "news-open-destinations-lane-c"]
+    },
+    {
+      "id": "discovery:skills",
+      "status": "verified",
+      "proofs": ["news-discovery-routes"]
+    },
+    {
+      "id": "discovery:voice-input",
+      "status": "verified",
+      "proofs": ["news-open-destinations", "news-open-destinations-lane-c"]
+    },
+    {
+      "id": "discovery:workspaces",
+      "status": "verified",
+      "proofs": ["news-open-destinations", "news-open-destinations-lane-c"]
+    },
+    {
+      "id": "discovery:worktrees",
+      "status": "verified",
+      "proofs": ["news-discovery-routes", "worktree-folders"]
+    },
+    {
+      "id": "event:agent-status-updated",
+      "status": "verified",
+      "proofs": ["state-events"]
+    },
+    {
+      "id": "event:remote-forge-activity",
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
+    },
+    {
+      "id": "event:remote-git-state",
+      "status": "verified",
+      "proofs": ["git-replay"]
+    },
+    {
+      "id": "event:remote-git-summaries",
+      "status": "verified",
+      "proofs": ["git-replay"]
+    },
+    {
+      "id": "event:remote-projects-changed",
+      "status": "verified",
+      "proofs": ["catalog-walk-boundedcatalogcontroller-2", "project-broadcast"]
+    },
+    {
+      "id": "event:remote-threads-changed",
+      "status": "verified",
+      "proofs": ["catalog-pages", "catalog-walk-boundedcatalogcontroller-2"]
+    },
+    {
+      "id": "event:remote-user-notification",
+      "status": "verified",
+      "proofs": ["lane-c-remote-user-notification"]
+    },
+    {
+      "id": "event:schedule-deleted",
+      "status": "verified",
+      "proofs": ["automation-snapshots"]
+    },
+    {
+      "id": "event:schedule-run-updated",
+      "status": "verified",
+      "proofs": ["automation-snapshots"]
+    },
+    {
+      "id": "event:schedule-upserted",
+      "status": "verified",
+      "proofs": ["automation-snapshots"]
+    },
+    {
+      "id": "event:thread-exited",
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
+    },
+    {
+      "id": "event:thread-follow-up-queue",
+      "status": "verified",
+      "proofs": ["reviewed-lanes"]
+    },
+    {
+      "id": "event:thread-pending-steer",
+      "status": "verified",
+      "proofs": ["reviewed-pending-hub"]
+    },
+    {
+      "id": "event:thread-reset",
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
+    },
+    {
+      "id": "event:thread-runtime-event",
+      "status": "verified",
+      "proofs": ["chat", "thread-runtime-events-and-lifecycle"]
+    },
+    {
+      "id": "event:thread-runtime-events",
+      "status": "verified",
+      "proofs": ["chat", "thread-runtime-events-and-lifecycle"]
+    },
+    {
+      "id": "event:thread-runtime-events-multi",
+      "status": "verified",
+      "proofs": ["chat", "thread-runtime-events-and-lifecycle"]
+    },
+    {
+      "id": "event:thread-scrollback-resync",
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
+    },
+    {
+      "id": "event:thread-state",
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
+    },
+    {
+      "id": "event:thread-stream-generation",
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
+    },
+    {
+      "id": "event:windows-agent-statuses",
+      "status": "verified",
+      "proofs": ["state-events"]
+    },
+    {
+      "id": "event:wsl-agent-statuses",
+      "status": "verified",
+      "proofs": ["state-events"]
+    },
+    {
+      "id": "fixture:advanced-operations",
+      "digest": "e4a44657732d2ec927bb1ce56788539e3984f1463ecb7398ff5603c9581f59a0",
+      "status": "verified",
+      "proofs": ["advanced"]
+    },
+    {
+      "id": "fixture:attachment-boundaries",
+      "digest": "3ad3ce33fa1a4fe3864bc9593d8ee5583304fcc2e11920915039d6ee876650f4",
+      "status": "verified",
+      "proofs": ["fixture:attachment-boundaries"]
+    },
+    {
+      "id": "fixture:bounded-recovery-tape",
+      "digest": "80789aaa1bb6132eb7a01c109c370e1de2fafdb7c04a24972093f0f6e2d6664f",
+      "status": "verified",
+      "proofs": ["recovery"]
+    },
+    {
+      "id": "fixture:browser-mirror",
+      "digest": "6b35cf96535856496c5f489f632445311bac5ce2ee1d1516b9b3cd026c0a0244",
+      "status": "verified",
+      "proofs": ["browser-projection"]
+    },
+    {
+      "id": "fixture:checkpoint-turn-sequences",
+      "digest": "04613da9238378d80eb6c3ffd799286cc3411f07e73a71f0ad124dfba404e92d",
+      "status": "verified",
+      "proofs": ["fixture:checkpoint-turn-sequences"]
+    },
+    {
+      "id": "fixture:client-changelog",
+      "digest": "2b7167e444fc13feb3b5f2d8fe6b1e4ef786373d1518ec8cb768c9458b03468d",
+      "status": "verified",
+      "proofs": ["fixture:client-changelog"]
+    },
+    {
+      "id": "fixture:client-composer-preferences",
+      "digest": "30e405106f2a7927e468433d9fb6f503e307d5442ca182a436eb3e859a0c2b4d",
+      "status": "verified",
+      "proofs": ["composer-preferences"]
+    },
+    {
+      "id": "fixture:client-custom-themes",
+      "digest": "ed1f9a0bed844b88e2ffb2ab4c57f878d7ee335136d722390156fa5e478b95a7",
+      "status": "verified",
+      "proofs": ["fixture:client-custom-themes"]
+    },
+    {
+      "id": "fixture:client-home-shortcuts",
+      "digest": "968acba2fff7e2bf0b07a60a3dab6da26fb9964b054ded0f50720d1f7a220c17",
+      "status": "verified",
+      "proofs": ["fixture:client-home-shortcuts"]
+    },
+    {
+      "id": "fixture:client-keyboard-shortcuts",
+      "digest": "bc0c9bca8f3bfcd1431051ffb38b598f08b0a5fd70ff272921a00a9d9497282d",
+      "status": "verified",
+      "proofs": ["shortcut-engine"]
+    },
+    {
+      "id": "fixture:client-model-visibility",
+      "digest": "aae8de24770cb5939b2e6637a60d416b7eb077dcdefc523f1b0fc8766952fd5e",
+      "status": "verified",
+      "proofs": ["model-visibility"]
+    },
+    {
+      "id": "fixture:client-news-feed",
+      "digest": "1eef77f21fc87f6dec0e153fb2bd379677fb0ab98870eb103e3ed4f790db7726",
+      "status": "verified",
+      "proofs": ["fixture:client-news-feed"]
+    },
+    {
+      "id": "fixture:client-news-rules",
+      "digest": "bfbcf2ba885eebb3f6795e867e6a67c314db3cb0d40b1660cec8368d0216c787",
+      "status": "verified",
+      "proofs": ["fixture:client-news-rules"]
+    },
+    {
+      "id": "fixture:client-presentation-input",
+      "digest": "ab0bea3406f30a35718ff8266d2c89f04941402f40c572980b08485d1e6f0c38",
+      "status": "verified",
+      "proofs": ["client-presentation-input"]
+    },
+    {
+      "id": "fixture:client-provider-order",
+      "digest": "285225f4dee20dd52ed7978ab11bc83e6d909f09d80b72a439a171229b8ab184",
+      "status": "verified",
+      "proofs": ["host-order"]
+    },
+    {
+      "id": "fixture:client-resolved-tool-body",
+      "digest": "ab7478d823f29efb15cdee1a1b3fb14364ccadefa371123db0bbabc43b8b6941",
+      "status": "verified",
+      "proofs": ["client-resolved-tool-body"]
+    },
+    {
+      "id": "fixture:client-tool-presentation-catalog",
+      "digest": "0bc5a5e3aab655c5b63458d88b7b0355fd3d949bacfe3e585ff9dac82238c0ed",
+      "status": "verified",
+      "proofs": ["client-tool-presentation-catalog"]
+    },
+    {
+      "id": "fixture:client-tool-text-projection",
+      "digest": "965d7e23e4e14f541ed92b56fbec131adddf80fe39fdfd8ebca9878e3b6d4de2",
+      "status": "verified",
+      "proofs": ["client-tool-text-projection"]
+    },
+    {
+      "id": "fixture:client-transient-tool-presentations",
+      "digest": "4497fc7cb8e168ee43329d4889c31297c0c95bfcbe418cccbbf28ba16f50dc8b",
+      "status": "verified",
+      "proofs": ["client-transient-tool-presentations"]
+    },
+    {
+      "id": "fixture:client-workflow-liveness",
+      "digest": "82e350f836a41a61e9d1de2aec244fbf68da0fbddd6306b1582a59a34898afa0",
+      "status": "verified",
+      "proofs": ["fixture:client-workflow-liveness"]
+    },
+    {
+      "id": "fixture:client-workflow-viewer",
+      "digest": "7e9eb126bee08ea1eb73ef7bc868e84b89d1161343f9903a67f1106c2f5df818",
+      "status": "verified",
+      "proofs": ["fixture:client-workflow-viewer"]
+    },
+    {
+      "id": "fixture:content-delta-replacement",
+      "digest": "ada79712cf566e1af467757af69aee9427347fe55bc5bf8b0596198fc8691e35",
+      "status": "verified",
+      "proofs": ["fixture:content-delta-replacement"]
+    },
+    {
+      "id": "fixture:environment",
+      "digest": "ebee87d302037f1d69a05c746bc0af7361fc9872b777af8f34d6f00627910841",
+      "status": "verified",
+      "proofs": ["fixture:environment"]
+    },
+    {
+      "id": "fixture:environment-forward-compatible",
+      "digest": "ebbb18981abd22127e7ffd0a3a65a3fc000534b511d1cc0294bb33349f266ea1",
+      "status": "verified",
+      "proofs": ["fixture:environment-forward-compatible"]
+    },
+    {
+      "id": "fixture:environment-terminal-cursor-sync",
+      "digest": "979d252188d0d88e051eb9f0c30ac5cb87a19c3741008b89b00fcd26fe27c087",
+      "status": "verified",
+      "proofs": ["fixture:environment-terminal-cursor-sync"]
+    },
+    {
+      "id": "fixture:git-state-stream",
+      "digest": "d81c0e48dad3c1dbc69a0743da6e897dfa5d75c9b3206c1c624a2e011dceca0b",
+      "status": "verified",
+      "proofs": ["git-stream"]
+    },
+    {
+      "id": "fixture:image-ref",
+      "digest": "e000c7445fc5f637287f63fb731952b47e8b5b9cf781a92ac2541ebe2ba45863",
+      "status": "verified",
+      "proofs": ["fixture:image-ref"]
+    },
+    {
+      "id": "fixture:native-settings",
+      "digest": "ed7a67c746082900e3bcba697b69370fcadad05e32880082908c9a8451fa4ec8",
+      "status": "verified",
+      "proofs": ["settings-redaction"]
+    },
+    {
+      "id": "fixture:omitted-field",
+      "digest": "667f76a8ed9b4d1d0c32b738934dd9863f20c117eb9531431d3441955099799e",
+      "status": "verified",
+      "proofs": ["fixture:omitted-field"]
+    },
+    {
+      "id": "fixture:pairing-token-request",
+      "digest": "e1b96c47b669dfc23705aa468b4c7a4443599e892840dd58454ce87033f07be7",
+      "status": "verified",
+      "proofs": ["fixture:pairing-token-request"]
+    },
+    {
+      "id": "fixture:pairing-token-response",
+      "digest": "a941d78c4047a2665d1e5f2c3bc2e48ef50c2ed5810da693b24eaa21f1161006",
+      "status": "verified",
+      "proofs": ["fixture:pairing-token-response"]
+    },
+    {
+      "id": "fixture:pairing-url-cases",
+      "digest": "4aa6ac603b877ff2054347ad428c70f8fc5cef54da9ca9cb3c356141b8b04167",
+      "status": "verified",
+      "proofs": ["fixture:pairing-url-cases"]
+    },
+    {
+      "id": "fixture:prefixed-endpoint",
+      "digest": "3ea144fed7c341c787fd584ec09e2631a4dcc5cd81fabf1d256f506d3aff6085",
+      "status": "verified",
+      "proofs": ["fixture:prefixed-endpoint"]
+    },
+    {
+      "id": "fixture:project-browse-host-directory",
+      "digest": "4d2c71b2a3a04a0bdff506437052d5860656e123e30b8ce2de73798545222afe",
+      "status": "verified",
+      "proofs": ["project-browse-host-directory"]
+    },
+    {
+      "id": "fixture:project-command-requests",
+      "digest": "006a3812d2cb45f7a14c5fa488f6911f5aafcd909c90d8eb67ca2a8ea97a4235",
+      "status": "verified",
+      "proofs": ["project-command-requests"]
+    },
+    {
+      "id": "fixture:project-command-responses",
+      "digest": "32bb8953509cc0d375de72f5670d3054b521d9e7e1897a9af9c903d90b014d4c",
+      "status": "verified",
+      "proofs": ["project-command-responses"]
+    },
+    {
+      "id": "fixture:project-detect-setup-script",
+      "digest": "4c9f1579fc7dbc97b693528a8c2a9ac2a5d11c9aa97bfc50ced9f8954d32aa42",
+      "status": "verified",
+      "proofs": ["project-detect-setup-script"]
+    },
+    {
+      "id": "fixture:project-notes",
+      "digest": "85fc87855c1fa53b1c92aad735af80591d2cfa5098e462d090ed0ef3c7462a08",
+      "status": "verified",
+      "proofs": ["project-notes"]
+    },
+    {
+      "id": "fixture:project-procedure-envelopes",
+      "digest": "b412d6fb92f780698b79a119579276d4bf4bed6f2fefc120809c6a5702154353",
+      "status": "verified",
+      "proofs": ["project-procedure-envelopes"]
+    },
+    {
+      "id": "fixture:project-route-projections",
+      "digest": "e726dc88411aac0fc4df8c3e06dcfae2b6a2c4d95a4c4ea04e4502b575bf4dd8",
+      "status": "verified",
+      "proofs": ["project-route-projections"]
+    },
+    {
+      "id": "fixture:project-settings",
+      "digest": "6672b96e832c25b59fb8467612c4a6a6a4250b0ffc3f8f50d1a2111260fa18c2",
+      "status": "verified",
+      "proofs": ["project-settings"]
+    },
+    {
+      "id": "fixture:project-update-semantics",
+      "digest": "ca1e3d8fada6e2d37523b7989fde60f2aa6a13583d444a0e3e57d5652133999b",
+      "status": "verified",
+      "proofs": ["project-update-semantics"]
+    },
+    {
+      "id": "fixture:project-workspace",
+      "digest": "8d2696a45b9b49544641b7c1eab5bfed54a527e5f0c75d3a1f393f80c4468a01",
+      "status": "verified",
+      "proofs": ["project-workspace"]
+    },
+    {
+      "id": "fixture:replay-git-state-parity-tape",
+      "digest": "6103577ba6e607e1c7f2448b3570326b9958c7c9f0a89d30fc879cd93e5a1357",
+      "status": "verified",
+      "proofs": ["git-replay"]
+    },
+    {
+      "id": "fixture:replayable-state-events",
+      "digest": "157a414679af63f4aaa41654bf3abbd7eb7acdd6ba13b6abc332ae41e9c3d266",
+      "status": "verified",
+      "proofs": ["state-events"]
+    },
+    {
+      "id": "fixture:rich-activity-categories",
+      "digest": "bc6ef26a28052eddfaad7574e468f3eb125d13e8774224431746f7e0ddf59406",
+      "status": "verified",
+      "proofs": ["rich-activity-categories"]
+    },
+    {
+      "id": "fixture:rich-content-blocks",
+      "digest": "348a2d0fd82879ab5ef027cb33dc05e07b44656297c6c1cf29c27766234743c9",
+      "status": "verified",
+      "proofs": ["fixture:rich-content-blocks"]
+    },
+    {
+      "id": "fixture:rich-image-markers",
+      "digest": "5b55a526326a50770529d81239ca8b1ccaeec25f4182546d46a0871e4f85ed93",
+      "status": "verified",
+      "proofs": ["fixture:rich-image-markers"]
+    },
+    {
+      "id": "fixture:rich-inline-visuals",
+      "digest": "a5f4d87a92211a1df85dd7ec3a6b65a3134fab85d34653239f0263d497dd6949",
+      "status": "verified",
+      "proofs": ["fixture:rich-inline-visuals"]
+    },
+    {
+      "id": "fixture:rich-mcp-apps",
+      "digest": "42fed420715f1921967d1802609e7403bb604b9128cf09e67edbb8ef45d54c59",
+      "status": "verified",
+      "proofs": ["fixture:rich-mcp-apps"]
+    },
+    {
+      "id": "fixture:rich-persisted-transcript",
+      "digest": "fb2bf422095aee99c50d76e36d4995440218f9afdd2909c8c968ee31e8f9a12e",
+      "status": "verified",
+      "proofs": ["fixture:rich-persisted-transcript"]
+    },
+    {
+      "id": "fixture:rich-plan-tool-body",
+      "digest": "8e36347626ea73f467723e1cd74cfcc45cdb714e4318e8311cb4beb6d5b09807",
+      "status": "verified",
+      "proofs": ["rich-plan-tool-body"]
+    },
+    {
+      "id": "fixture:rich-request-events",
+      "digest": "ca3b3a323f5d6f95ec95f21f60c0fe7b72de0cf5d457730079447727464fd7a5",
+      "status": "verified",
+      "proofs": ["fixture:rich-request-events"]
+    },
+    {
+      "id": "fixture:rich-stream-cases",
+      "digest": "a5713cd5f12bd21096596000f0731463992eb521e09b3823a211e9497d30a8f4",
+      "status": "verified",
+      "proofs": ["fixture:rich-stream-cases"]
+    },
+    {
+      "id": "fixture:runtime-events",
+      "digest": "ecaf1411ada15118e43aae3b4385209223aa16c0e8d5b9991b9afb98ef96354c",
+      "status": "verified",
+      "proofs": ["fixture:runtime-events"]
+    },
+    {
+      "id": "fixture:shell-snapshot",
+      "digest": "66007ba25621626534b7bfbf2b1936dcd94e89b8a4c6e082e25945667d93c0c2",
+      "status": "verified",
+      "proofs": ["fixture:shell-snapshot"]
+    },
+    {
+      "id": "fixture:terminal-column-replay",
+      "digest": "51c82b9ac6e1001d92d061345f1a4a4145306a478567ad5afee6e8e7de624ff4",
+      "status": "verified",
+      "proofs": ["fixture:terminal-column-replay"]
+    },
+    {
+      "id": "fixture:terminal-cursor-sequence",
+      "digest": "47c4c97900bbf0bc7f5efa59d27caf5f2f6e0ef205bbc0c1f971c725920a542a",
+      "status": "verified",
+      "proofs": ["fixture:terminal-cursor-sequence"]
+    },
+    {
+      "id": "fixture:terminal-unicode-projection",
+      "digest": "b4c2bd54c04742cc88faa575b8bb419685a32a9a442fe968d097f171007b6099",
+      "status": "verified",
+      "proofs": ["fixture:terminal-unicode-projection"]
+    },
+    {
+      "id": "fixture:thread-config-execution-environment",
+      "digest": "0a32a1dd664b42c388d0867d6a4857fd50696f44e2c8b437e1dcf6433ca7dbd2",
+      "status": "verified",
+      "proofs": ["thread-execution"]
+    },
+    {
+      "id": "fixture:thread-follow-up-queue-envelope",
+      "digest": "847959e5719b1c637764da78440d8b848b9c8a062089dc821ddee2f080e369eb",
+      "status": "verified",
+      "proofs": ["fixture:thread-follow-up-queue-envelope"]
+    },
+    {
+      "id": "fixture:thread-history",
+      "digest": "d2b69f5aad2d1a8de7583d7acb904b46958085dc4fa006d5a73140816d2d009a",
+      "status": "verified",
+      "proofs": ["fixture:thread-history"]
+    },
+    {
+      "id": "fixture:thread-pending-steer-envelope",
+      "digest": "06b253245da508133a1a63348497d15f054ecf5f62924f2cf196946d013dfe40",
+      "status": "verified",
+      "proofs": ["fixture:thread-pending-steer-envelope"]
+    },
+    {
+      "id": "fixture:unicode-string-length",
+      "digest": "092ef4debb2fed16b058967d95d3fb6ff3ea77ba0ef7bc7ad2953b720eb537c6",
+      "status": "verified",
+      "proofs": ["unicode"]
+    },
+    {
+      "id": "fixture:workspace-grant-read-projections",
+      "digest": "de6842b895d7264908e44b0d0f53000446217b93abc8b29a424608b430813bfc",
+      "status": "verified",
+      "proofs": ["workspace-grants"]
+    },
+    {
+      "id": "fixture:ws-client-terminal-watch-cursor-sync-v1",
+      "digest": "1c2828846cdd742f4fceb9a2f5b1d86e4e5f0277027018bb5e88b52c4120b9d2",
+      "status": "verified",
+      "proofs": ["fixture:ws-client-terminal-watch-cursor-sync-v1"]
+    },
+    {
+      "id": "fixture:ws-client-terminal-watch-legacy",
+      "digest": "db5f60358b67022155185b8720a1bf0df77d13b9a922e86ae0062f79a56e7f73",
+      "status": "verified",
+      "proofs": ["fixture:ws-client-terminal-watch-legacy"]
+    },
+    {
+      "id": "fixture:ws-event",
+      "digest": "aa709579d60341fa4f6f2bc126da374d7bbd243c3e178ddcac833324625fd7d9",
+      "status": "verified",
+      "proofs": ["fixture:ws-event"]
+    },
+    {
+      "id": "fixture:ws-pong",
+      "digest": "432cf2d30018a5bae13d9b66a15273ab018e2d4bff3afa9bd1d37aeb906054f9",
+      "status": "verified",
+      "proofs": ["fixture:ws-pong"]
+    },
+    {
+      "id": "fixture:ws-ready",
+      "digest": "46551652d5117369866e42dd4a7e553e31c92d7deb2c4267a751806dab030412",
+      "status": "verified",
+      "proofs": ["fixture:ws-ready"]
+    },
+    {
+      "id": "fixture:ws-resync-required",
+      "digest": "5abf70b5c9936bd52e7f0d23075bcae283491f6a7047fbb418c541f3a13ffb71",
+      "status": "verified",
+      "proofs": ["fixture:ws-resync-required"]
+    },
+    {
+      "id": "fixture:ws-server-terminal-output-cursor-sync-v1",
+      "digest": "a78b3993e07ead4e7a39d39d5dd3720e7ab444472944b3a024e85e0757a0a8a9",
+      "status": "verified",
+      "proofs": ["fixture:ws-server-terminal-output-cursor-sync-v1"]
+    },
+    {
+      "id": "fixture:ws-server-terminal-output-legacy",
+      "digest": "a95de99d47076ee4cf8c3dc7b59e87cf40dba2baad69817d987e9ee400ad28cc",
+      "status": "verified",
+      "proofs": ["fixture:ws-server-terminal-output-legacy"]
+    },
+    {
+      "id": "fixture:ws-server-terminal-watch-result-error",
+      "digest": "91d592e068ef50279c64db05b106209fbb7d3f0c69eb1b4ce6a82f96390cfc80",
+      "status": "verified",
+      "proofs": ["fixture:ws-server-terminal-watch-result-error"]
+    },
+    {
+      "id": "fixture:ws-server-terminal-watch-result-live",
+      "digest": "ff923870c15c59790131d4f0f928d9560b07d86d7f9cb5d3d98a922dc4952711",
+      "status": "verified",
+      "proofs": ["fixture:ws-server-terminal-watch-result-live"]
+    },
+    {
+      "id": "fixture:ws-server-terminal-watch-result-persisted",
+      "digest": "2e484ead50a53b4b82e3508af7867d2ab10c3b4fd18e3308e31adec67712ffb1",
+      "status": "verified",
+      "proofs": ["fixture:ws-server-terminal-watch-result-persisted"]
+    },
+    {
+      "id": "fixture:ws-terminal-cursor-sync-v2",
+      "digest": "8b4a88e5fe98ee8d105eb3e7401b3a08246dd35896c6d1e39262390b0ab08eb7",
+      "status": "verified",
+      "proofs": ["fixture:ws-terminal-cursor-sync-v2"]
+    },
+    {
+      "id": "http:agent-profiles-command",
+      "method": "POST",
+      "path": "/api/settings/agent-profiles/command",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "http:agent-profiles-read",
+      "method": "GET",
+      "path": "/api/settings/agent-profiles",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "http:agent-slash-commands",
+      "method": "GET",
+      "path": "/api/agents/{kind}/slash-commands",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "http:agent-statuses",
+      "method": "GET",
+      "path": "/api/agent-statuses",
+      "status": "verified",
+      "proofs": ["agent-inventory-statuses-live"]
+    },
+    {
+      "id": "http:attachment-upload",
+      "method": "POST",
+      "path": "/api/files/attachment",
+      "status": "verified",
+      "proofs": ["attachment-transport"]
+    },
+    {
+      "id": "http:attachment-upload-cancel",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads/{uploadId}/cancel",
+      "status": "verified",
+      "proofs": ["attachment-transport"]
+    },
+    {
+      "id": "http:attachment-upload-chunk",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads/{uploadId}/chunk",
+      "status": "verified",
+      "proofs": ["attachment-transport"]
+    },
+    {
+      "id": "http:attachment-upload-create",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads",
+      "status": "verified",
+      "proofs": ["attachment-transport"]
+    },
+    {
+      "id": "http:automations-snapshot",
+      "method": "GET",
+      "path": "/api/automations",
+      "status": "verified",
+      "proofs": ["automation-snapshots"]
+    },
+    {
+      "id": "http:browser-command",
+      "method": "POST",
+      "path": "/api/browser/command",
+      "status": "verified",
+      "proofs": ["browser-projection"]
+    },
+    {
+      "id": "http:browser-state",
+      "method": "GET",
+      "path": "/api/browser/state",
+      "status": "verified",
+      "proofs": ["browser-projection"]
+    },
+    {
+      "id": "http:catalog-membership",
+      "method": "POST",
+      "path": "/api/catalog/membership",
+      "status": "verified",
+      "proofs": ["catalog-bounded-wire"]
+    },
+    {
+      "id": "http:conversation-search",
+      "method": "GET",
+      "path": "/api/search/conversations",
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
+    },
+    {
+      "id": "http:cross-host-read-relay-register",
+      "method": "POST",
+      "path": "/api/threads/cross-host-read-relay",
+      "status": "verified",
+      "proofs": ["lane-a-mention-bridge"]
+    },
+    {
+      "id": "http:device-action",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/actions",
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
+    },
+    {
+      "id": "http:device-adopt-session",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices/adopt",
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
+    },
+    {
+      "id": "http:device-attach",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices",
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
+    },
+    {
+      "id": "http:device-create-duo",
+      "method": "POST",
+      "path": "/api/devices/duo",
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
+    },
+    {
+      "id": "http:device-detach",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/detach",
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
+    },
+    {
+      "id": "http:device-frame",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/frame",
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
+    },
+    {
+      "id": "http:device-inspect",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/accessibility",
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
+    },
+    {
+      "id": "http:device-inventory",
+      "method": "GET",
+      "path": "/api/devices",
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
+    },
+    {
+      "id": "http:device-preview-android-api",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-emu/api",
+      "status": "verified",
+      "proofs": ["devices-preview-sockets-and-transport"]
+    },
+    {
+      "id": "http:device-preview-android-devices",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-emu/api/devices",
+      "status": "verified",
+      "proofs": ["devices-preview-sockets-and-transport"]
+    },
+    {
+      "id": "http:device-preview-close",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/close",
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-preview"]
+    },
+    {
+      "id": "http:device-preview-ios-api",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-sim/api",
+      "status": "verified",
+      "proofs": ["devices-preview-sockets-and-transport"]
+    },
+    {
+      "id": "http:device-preview-ios-config",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-sim/helper/{deviceId}/config",
+      "status": "verified",
+      "proofs": ["devices-preview-sockets-and-transport"]
+    },
+    {
+      "id": "http:device-preview-ios-video",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-sim/helper/{deviceId}/stream.avcc",
+      "status": "verified",
+      "proofs": ["devices-preview-sockets-and-transport"]
+    },
+    {
+      "id": "http:device-preview-open",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1",
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-preview"]
+    },
+    {
+      "id": "http:device-preview-renew",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/renew",
+      "status": "verified",
+      "proofs": ["devices-preview-sockets-and-transport"]
+    },
+    {
+      "id": "http:device-preview-websocket-ticket",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/websocket-ticket",
+      "status": "verified",
+      "proofs": ["devices-preview-sockets-and-transport"]
+    },
+    {
+      "id": "http:environment",
+      "method": "GET",
+      "path": "/.well-known/poracode/environment",
+      "status": "verified",
+      "proofs": ["session"]
+    },
+    {
+      "id": "http:environment-adopt-legacy",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/adopt-legacy",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-connect",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/connect",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-create",
+      "method": "POST",
+      "path": "/api/environments",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-delete",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/delete",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-disconnect",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/disconnect",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-get",
+      "method": "GET",
+      "path": "/api/environments/{environmentId}",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-legacy",
+      "method": "GET",
+      "path": "/.well-known/lightcode/environment",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-list",
+      "method": "GET",
+      "path": "/api/environments",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-media-release",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/media-release",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-media-renew",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/media-renew",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-media-ticket",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/media-ticket",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-pairing",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/pairing",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-trust-accept",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/trust-accept",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-trust-probe",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/trust-probe",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-update",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-upgrade",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/upgrade",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:environment-websocket-ticket",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/websocket-ticket",
+      "status": "verified",
+      "proofs": ["lane-c-environment-scope-routes"]
+    },
+    {
+      "id": "http:experiment-command",
+      "method": "POST",
+      "path": "/api/experiments/{experimentId}/command",
+      "status": "verified",
+      "proofs": ["m2c2-harvest-root-experiment-authority"]
+    },
+    {
+      "id": "http:experiment-state",
+      "method": "GET",
+      "path": "/api/experiments",
+      "status": "verified",
+      "proofs": ["m2c2-harvest-root-experiment-authority"]
+    },
+    {
+      "id": "http:file-media",
+      "method": "GET",
+      "path": "/api/files/media",
+      "status": "verified",
+      "proofs": ["lane-d-file-media-http-complete"]
+    },
+    {
+      "id": "http:file-media-release",
+      "method": "POST",
+      "path": "/api/files/media-release",
+      "status": "verified",
+      "proofs": ["lane-d-file-media-http-complete"]
+    },
+    {
+      "id": "http:file-media-renew",
+      "method": "POST",
+      "path": "/api/files/media-renew",
+      "status": "verified",
+      "proofs": ["lane-d-file-media-http-complete"]
+    },
+    {
+      "id": "http:file-media-ticket",
+      "method": "POST",
+      "path": "/api/files/media-ticket",
+      "status": "verified",
+      "proofs": ["lane-d-file-media-http-complete"]
+    },
+    {
+      "id": "http:forward-enter",
+      "method": "GET",
+      "path": "/forward/{forwardId}/enter",
+      "status": "verified",
+      "proofs": ["lane-c-port-forward-enter-and-reachability-zero"]
+    },
+    {
+      "id": "http:healthz",
+      "method": "GET",
+      "path": "/healthz",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "http:host-describe",
+      "method": "GET",
+      "path": "/api/host/describe",
+      "status": "verified",
+      "proofs": ["lane-c-provider-choice-ops"]
+    },
+    {
+      "id": "http:host-update",
+      "method": "GET",
+      "path": "/api/host-update",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "http:host-update-check",
+      "method": "POST",
+      "path": "/api/host-update/check",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "http:host-update-install",
+      "method": "POST",
+      "path": "/api/host-update/install",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "http:local-image",
+      "method": "GET",
+      "path": "/api/files/image",
+      "status": "verified",
+      "proofs": ["lane-c-remote-image-session-and-desktop-event"]
+    },
+    {
+      "id": "http:local-image-ticket",
+      "method": "POST",
+      "path": "/api/files/image-ticket",
+      "status": "verified",
+      "proofs": ["lane-c-remote-image-session-and-desktop-event"]
+    },
+    {
+      "id": "http:mcp-settings-command",
+      "method": "POST",
+      "path": "/api/settings/mcp-servers/command",
+      "status": "verified",
+      "proofs": ["composer-server-scope", "server-page-authority", "server-page-manager"]
+    },
+    {
+      "id": "http:mcp-settings-operation",
+      "method": "POST",
+      "path": "/api/settings/mcp-servers/operation",
+      "status": "verified",
+      "proofs": ["server-page-checks", "server-page-probe"]
+    },
+    {
+      "id": "http:mcp-settings-read",
+      "method": "GET",
+      "path": "/api/settings/mcp-servers",
+      "status": "verified",
+      "proofs": ["composer-server-scope", "server-page-authority", "server-page-manager"]
+    },
+    {
+      "id": "http:memory-catalog",
+      "method": "POST",
+      "path": "/api/memory/catalog",
+      "status": "verified",
+      "proofs": ["memory-catalog"]
+    },
+    {
+      "id": "http:memory-sync",
+      "method": "POST",
+      "path": "/api/memory/sync",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "http:metrics",
+      "method": "GET",
+      "path": "/metrics",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "http:port-enter",
+      "method": "POST",
+      "path": "/api/ports/enter",
+      "status": "verified",
+      "proofs": ["paired-forwarding"]
+    },
+    {
+      "id": "http:port-forward",
+      "method": "POST",
+      "path": "/api/ports/forward",
+      "status": "verified",
+      "proofs": ["paired-forwarding"]
+    },
+    {
+      "id": "http:port-unforward",
+      "method": "POST",
+      "path": "/api/ports/unforward",
+      "status": "verified",
+      "proofs": ["paired-forwarding"]
+    },
+    {
+      "id": "http:ports-read",
+      "method": "GET",
+      "path": "/api/ports",
+      "status": "verified",
+      "proofs": ["paired-forwarding"]
+    },
+    {
+      "id": "http:pr-watch-agent-sync",
+      "method": "POST",
+      "path": "/api/pr-watches/agent",
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
+    },
+    {
+      "id": "http:pr-watch-check",
+      "method": "POST",
+      "path": "/api/pr-watches/check",
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
+    },
+    {
+      "id": "http:pr-watch-delete",
+      "method": "DELETE",
+      "path": "/api/pr-watches",
+      "status": "verified",
+      "proofs": ["pr-watch-read-clear"]
+    },
+    {
+      "id": "http:pr-watch-read",
+      "method": "GET",
+      "path": "/api/pr-watches",
+      "status": "verified",
+      "proofs": ["pr-watch-read-clear"]
+    },
+    {
+      "id": "http:pr-watch-scoped-upsert",
+      "method": "POST",
+      "path": "/api/pr-watches/scoped",
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
+    },
+    {
+      "id": "http:pr-watch-upsert",
+      "method": "POST",
+      "path": "/api/pr-watches",
+      "status": "verified",
+      "proofs": ["pr-watch-disabled"]
+    },
+    {
+      "id": "http:procedure-call",
+      "method": "POST",
+      "path": "/api/git/call",
+      "status": "verified",
+      "proofs": ["git-review", "lane-b-git-review-procedures"]
+    },
+    {
+      "id": "http:profile-core-stats",
+      "method": "POST",
+      "path": "/api/profile/core-stats",
+      "status": "verified",
+      "proofs": ["profile-stats"]
+    },
+    {
+      "id": "http:profile-devices",
+      "method": "GET",
+      "path": "/api/profile/devices",
+      "status": "verified",
+      "proofs": ["profile-stats"]
+    },
+    {
+      "id": "http:profile-identity",
+      "method": "POST",
+      "path": "/api/profile/identity",
+      "status": "verified",
+      "proofs": ["profile-save"]
+    },
+    {
+      "id": "http:profile-token-stats",
+      "method": "POST",
+      "path": "/api/profile/token-stats",
+      "status": "verified",
+      "proofs": ["profile-stats"]
+    },
+    {
+      "id": "http:project-command",
+      "method": "POST",
+      "path": "/api/projects/command",
+      "status": "verified",
+      "proofs": [
+        "concurrent-projects",
+        "project-folder-panel",
+        "project-options",
+        "project-options-http-contract",
+        "project-search-overrides"
+      ]
+    },
+    {
+      "id": "http:project-list",
+      "method": "GET",
+      "path": "/api/projects",
+      "status": "verified",
+      "proofs": ["catalog-bounded-wire", "catalog-pages"]
+    },
+    {
+      "id": "http:project-notes-read",
+      "method": "GET",
+      "path": "/api/projects/{projectId}/notes",
+      "status": "verified",
+      "proofs": ["reviewed-b-notes_hub"]
+    },
+    {
+      "id": "http:project-notes-write",
+      "method": "POST",
+      "path": "/api/projects/{projectId}/notes",
+      "status": "verified",
+      "proofs": ["reviewed-b-notes_hub"]
+    },
+    {
+      "id": "http:project-settings",
+      "method": "GET",
+      "path": "/api/projects/{projectId}/settings",
+      "status": "verified",
+      "proofs": ["composer-server-scope", "project-options", "project-options-http-contract"]
+    },
+    {
+      "id": "http:provider-usage",
+      "method": "GET",
+      "path": "/api/provider-usage",
+      "status": "verified",
+      "proofs": ["reported-usage"]
+    },
+    {
+      "id": "http:push-config",
+      "method": "GET",
+      "path": "/api/push/config",
+      "status": "verified",
+      "proofs": ["pwa-registration"]
+    },
+    {
+      "id": "http:push-register",
+      "method": "POST",
+      "path": "/api/push/register",
+      "status": "verified",
+      "proofs": ["pwa-registration"]
+    },
+    {
+      "id": "http:push-unregister",
+      "method": "POST",
+      "path": "/api/push/unregister",
+      "status": "verified",
+      "proofs": ["pwa-registration"]
+    },
+    {
+      "id": "http:request-resolve",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/requests/resolve",
+      "status": "verified",
+      "proofs": ["runtime-requests"]
+    },
+    {
+      "id": "http:runtime-image",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/items/{itemId}/image",
+      "status": "verified",
+      "proofs": ["lane-c-remote-image-session-and-desktop-event"]
+    },
+    {
+      "id": "http:schedule-run-command",
+      "method": "POST",
+      "path": "/api/schedules/runs/command",
+      "status": "verified",
+      "proofs": ["automation-workspace", "lane-b-automations-http"]
+    },
+    {
+      "id": "http:schedule-run-inbox",
+      "method": "GET",
+      "path": "/api/schedules/inbox",
+      "status": "verified",
+      "proofs": ["automation-snapshots"]
+    },
+    {
+      "id": "http:schedule-runs-read",
+      "method": "GET",
+      "path": "/api/schedules/runs",
+      "status": "verified",
+      "proofs": ["automation-snapshots"]
+    },
+    {
+      "id": "http:schedules-command",
+      "method": "POST",
+      "path": "/api/schedules/command",
+      "status": "verified",
+      "proofs": ["automation-workspace", "lane-b-automations-http"]
+    },
+    {
+      "id": "http:schedules-read",
+      "method": "GET",
+      "path": "/api/schedules",
+      "status": "verified",
+      "proofs": ["lane-b-automations-view"]
+    },
+    {
+      "id": "http:settings-read",
+      "method": "GET",
+      "path": "/api/settings",
+      "status": "verified",
+      "proofs": [
+        "helper-settings",
+        "preference-transport",
+        "project-search-overrides",
+        "worktree-folders"
+      ]
+    },
+    {
+      "id": "http:settings-write",
+      "method": "POST",
+      "path": "/api/settings",
+      "status": "verified",
+      "proofs": [
+        "helper-settings",
+        "preference-transport",
+        "project-search-overrides",
+        "usage-preferences",
+        "worktree-folders"
+      ]
+    },
+    {
+      "id": "http:shell-snapshot",
+      "method": "GET",
+      "path": "/api/snapshot",
+      "status": "verified",
+      "proofs": ["concurrent-projects", "live-shell-snapshot-and-ws-event"]
+    },
+    {
+      "id": "http:terminal-close",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/terminal/close",
+      "status": "verified",
+      "proofs": ["live-shell"]
+    },
+    {
+      "id": "http:terminal-resize",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/terminal/resize",
+      "status": "verified",
+      "proofs": ["live-shell"]
+    },
+    {
+      "id": "http:terminal-start",
+      "method": "POST",
+      "path": "/api/terminal/start",
+      "status": "verified",
+      "proofs": ["terminal-feed-host-transport", "terminal-ui"]
+    },
+    {
+      "id": "http:terminal-write",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/terminal/write",
+      "status": "verified",
+      "proofs": ["terminal-feed-host-transport"]
+    },
+    {
+      "id": "http:thread-agent-vision",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/agent-vision",
+      "status": "verified",
+      "proofs": ["reviewed-device-hub"]
+    },
+    {
+      "id": "http:thread-checkpoint-revert",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/checkpoint-revert",
+      "status": "verified",
+      "proofs": ["thread-http-routes-and-procedures"]
+    },
+    {
+      "id": "http:thread-close",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/close",
+      "status": "verified",
+      "proofs": ["thread-http-routes-and-procedures"]
+    },
+    {
+      "id": "http:thread-command",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/command",
+      "status": "verified",
+      "proofs": [
+        "archive-actions",
+        "archive-manage",
+        "chat",
+        "fork-conversation",
+        "review-annotation-surface",
+        "runtime-choice"
+      ]
+    },
+    {
+      "id": "http:thread-goal",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/goal",
+      "status": "verified",
+      "proofs": ["m2c1-dock-goal-ui"]
+    },
+    {
+      "id": "http:thread-history",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history",
+      "status": "verified",
+      "proofs": [
+        "bounded-reads-boundedHistory-1-covered",
+        "chat",
+        "fork-conversation",
+        "snapshot-thread-activation"
+      ]
+    },
+    {
+      "id": "http:thread-history-changes",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history/changes",
+      "status": "verified",
+      "proofs": ["history-resume-changes-and-registry"]
+    },
+    {
+      "id": "http:thread-history-conversation",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history/conversation",
+      "status": "verified",
+      "proofs": ["lane-a-mention-bridge"]
+    },
+    {
+      "id": "http:thread-history-item",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history/items/{itemId}",
+      "status": "verified",
+      "proofs": ["thread-http-routes-and-procedures"]
+    },
+    {
+      "id": "http:thread-history-items",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history/items",
+      "status": "verified",
+      "proofs": ["bounded-reads-boundedHistory-1-covered"]
+    },
+    {
+      "id": "http:thread-history-prompts",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history/prompts",
+      "status": "verified",
+      "proofs": ["m2c1-prompt-rail"]
+    },
+    {
+      "id": "http:thread-interrupt",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/interrupt",
+      "status": "verified",
+      "proofs": ["m3a-harvest-e-side-chat"]
+    },
+    {
+      "id": "http:thread-item-presentations",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/item-presentations",
+      "status": "verified",
+      "proofs": ["client-transient-tool-presentations"]
+    },
+    {
+      "id": "http:thread-list",
+      "method": "GET",
+      "path": "/api/threads",
+      "status": "verified",
+      "proofs": ["catalog-bounded-wire", "catalog-pages"]
+    },
+    {
+      "id": "http:thread-runtime-command",
+      "method": "POST",
+      "path": "/api/v1/thread-runtime/{threadId}/command",
+      "status": "verified",
+      "proofs": ["runtime-choice", "thread-http-routes-and-procedures"]
+    },
+    {
+      "id": "http:thread-runtime-gap",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/runtime/gap",
+      "status": "verified",
+      "proofs": ["history-notice-and-gap-ack"]
+    },
+    {
+      "id": "http:thread-runtime-gap-acknowledge",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/runtime/gap/acknowledge",
+      "status": "verified",
+      "proofs": ["history-notice-and-gap-ack"]
+    },
+    {
+      "id": "http:thread-runtime-procedure",
+      "method": "POST",
+      "path": "/api/v1/thread-runtime/procedure",
+      "status": "verified",
+      "proofs": ["runtime-choice", "thread-http-routes-and-procedures"]
+    },
+    {
+      "id": "http:thread-runtime-start",
+      "method": "POST",
+      "path": "/api/v1/thread-runtime/start",
+      "status": "verified",
+      "proofs": ["runtime-choice", "thread-http-routes-and-procedures"]
+    },
+    {
+      "id": "http:thread-runtime-truncate",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/runtime/truncate",
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
+    },
+    {
+      "id": "http:thread-send",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/send",
+      "status": "verified",
+      "proofs": [
+        "chat",
+        "review-annotation-surface",
+        "runtime-choice",
+        "thread-http-routes-and-procedures"
+      ]
+    },
+    {
+      "id": "http:thread-start-existing",
+      "method": "POST",
+      "path": "/api/threads/start",
+      "status": "verified",
+      "proofs": ["runtime-choice", "thread-http-routes-and-procedures"]
+    },
+    {
+      "id": "http:thread-steer-clear",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/steer/clear",
+      "status": "verified",
+      "proofs": ["reviewed-pending-hub"]
+    },
+    {
+      "id": "http:thread-steer-set",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/steer/set",
+      "status": "verified",
+      "proofs": ["reviewed-pending-hub"]
+    },
+    {
+      "id": "http:thread-transfer-command",
+      "method": "POST",
+      "path": "/api/thread-transfers/command",
+      "status": "verified",
+      "proofs": ["thread-transfer-live-command"]
+    },
+    {
+      "id": "http:thread-transfer-upload",
+      "method": "POST",
+      "path": "/api/thread-transfers/{transferId}/package",
+      "status": "verified",
+      "proofs": ["lane-a-thread-transfer-upload", "thread-transfer-upload-partial"]
+    },
+    {
+      "id": "http:thread-turns",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/turns",
+      "status": "verified",
+      "proofs": ["thread-http-routes-and-procedures"]
+    },
+    {
+      "id": "http:token-exchange",
+      "method": "POST",
+      "path": "/oauth/token",
+      "status": "verified",
+      "proofs": ["session"]
+    },
+    {
+      "id": "http:websocket-ticket",
+      "method": "POST",
+      "path": "/api/auth/websocket-ticket",
+      "status": "verified",
+      "proofs": ["session"]
+    },
+    {
+      "id": "locale:de",
+      "source": "src/renderer/locales/de/messages.po",
+      "keys": 5519,
+      "bytes": 434027,
+      "sha256": "514bf0ce5f2883d4576ca76dd6281393691f66c5832863a8c8fefa8d9837c091",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:en",
+      "source": "src/renderer/locales/en/messages.po",
+      "keys": 5519,
+      "bytes": 386919,
+      "sha256": "9d79795826b0c0f744d2db821b3dfdaa77fd876e0d86b12d036bc955968b192d",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:es",
+      "source": "src/renderer/locales/es/messages.po",
+      "keys": 5519,
+      "bytes": 427151,
+      "sha256": "6726db6fcc2a0de6a152e125790e66f4972a033f0d24fd39a468c380c7e41f15",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:fr",
+      "source": "src/renderer/locales/fr/messages.po",
+      "keys": 5519,
+      "bytes": 443642,
+      "sha256": "c74c930bad94a09baaf290234f65d0323c26db62ac1e16f822b3ec19adc4602e",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:ja",
+      "source": "src/renderer/locales/ja/messages.po",
+      "keys": 5519,
+      "bytes": 490092,
+      "sha256": "3d8b50e580bd40aeb68cd44718f658a8ba58e2a6e204b21b55fcab3904a47afb",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:ko",
+      "source": "src/renderer/locales/ko/messages.po",
+      "keys": 5519,
+      "bytes": 444456,
+      "sha256": "169deacd6f2853ddebf2fd921a1f936851cb8bf2baf336407a0542b1427c586b",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:pl",
+      "source": "src/renderer/locales/pl/messages.po",
+      "keys": 5519,
+      "bytes": 429117,
+      "sha256": "7df54f22e952634991cde38f91613464339c9e5f32f97ba2ec3ca881b7d10b8f",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:pt-BR",
+      "source": "src/renderer/locales/pt-BR/messages.po",
+      "keys": 5519,
+      "bytes": 425017,
+      "sha256": "081a27d3f82d5ec4dcbb43f6b2796236b0582e573679fb70becbbbb66d23334c",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:ru",
+      "source": "src/renderer/locales/ru/messages.po",
+      "keys": 5519,
+      "bytes": 566778,
+      "sha256": "c1a320d3040f851bfd0d0a300dccbebcaab4383817d540d406041d077421ec0a",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:tr",
+      "source": "src/renderer/locales/tr/messages.po",
+      "keys": 5519,
+      "bytes": 426246,
+      "sha256": "ee11ff5c50f64c3abae968c3b8afeea01d86f3271406f579ec04d3b0cc62f45e",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:uk",
+      "source": "src/renderer/locales/uk/messages.po",
+      "keys": 5519,
+      "bytes": 562630,
+      "sha256": "6a41f61dac30fb170b8f762a9ddd9f58b305b2b2d07ff23bca1be808dc44bdc1",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:vi",
+      "source": "src/renderer/locales/vi/messages.po",
+      "keys": 5519,
+      "bytes": 460392,
+      "sha256": "febf8ba7cbaca1485de7d7fd5bfb2112e949dbcb399eb16ceef895820964db63",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:zh-CN",
+      "source": "src/renderer/locales/zh-CN/messages.po",
+      "keys": 5519,
+      "bytes": 384258,
+      "sha256": "d7211491f5edd0c5f22930d08974050242464249bd39e9fef7e9bfd738b30089",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "procedure:addProjectRepository",
+      "scope": "projects:manage",
+      "status": "verified",
+      "proofs": ["lane-b-project-repositories-procedures", "project-options"]
+    },
+    {
+      "id": "procedure:addWorktreeRepositories",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
+    },
+    {
+      "id": "procedure:applyNativeMcpSetup",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
+    },
+    {
+      "id": "procedure:authenticateAcpAgent",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-c-provider-choice-ops"]
+    },
+    {
+      "id": "procedure:beginMcpServerOauth",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
+    },
+    {
+      "id": "procedure:browseHostDirectory",
+      "scope": "projects:manage",
+      "status": "verified",
+      "proofs": ["browse-owner-folders"]
+    },
+    {
+      "id": "procedure:cancelExtractContext",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
+    },
+    {
+      "id": "procedure:clearMcpServerOauth",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
+    },
+    {
+      "id": "procedure:cloneRepo",
+      "scope": "projects:manage",
+      "status": "verified",
+      "proofs": ["project-folder-workspace"]
+    },
+    {
+      "id": "procedure:connectThreadVoice",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-d-voice-call-procedures-complete"]
+    },
+    {
+      "id": "procedure:controlMcpApp",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
+    },
+    {
+      "id": "procedure:createFileCheckpoint",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-checkpoint-and-revert-anchor-procs"]
+    },
+    {
+      "id": "procedure:createProjectEntry",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["project-files"]
+    },
+    {
+      "id": "procedure:createProjectFromFolders",
+      "scope": "projects:manage",
+      "status": "verified",
+      "proofs": ["project-folder-workspace"]
+    },
+    {
+      "id": "procedure:createRepositoryWorktree",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
+    },
+    {
+      "id": "procedure:createRevertAnchor",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-checkpoint-and-revert-anchor-procs"]
+    },
+    {
+      "id": "procedure:deleteProjectEntry",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["project-files"]
+    },
+    {
+      "id": "procedure:deleteSkill",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["skills-lifecycle"]
+    },
+    {
+      "id": "procedure:detectSetupScript",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["project-folder-workspace"]
+    },
+    {
+      "id": "procedure:disconnectThreadVoice",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-d-voice-call-procedures-complete"]
+    },
+    {
+      "id": "procedure:discoverExternalMcpServers",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["server-page-discovery", "server-page-editor"]
+    },
+    {
+      "id": "procedure:editQueuedThreadFollowUp",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["reviewed-lanes"]
+    },
+    {
+      "id": "procedure:ensureThreadRunning",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["thread-http-routes-and-procedures"]
+    },
+    {
+      "id": "procedure:extractContext",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
+    },
+    {
+      "id": "procedure:finalizeFileCheckpoint",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-checkpoint-and-revert-anchor-procs"]
+    },
+    {
+      "id": "procedure:forgeClosePr",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["review-edit"]
+    },
+    {
+      "id": "procedure:forgeConvertPrToDraft",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["review-edit"]
+    },
+    {
+      "id": "procedure:forgeCreatePr",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
+    },
+    {
+      "id": "procedure:forgeDequeuePr",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["review-merge"]
+    },
+    {
+      "id": "procedure:forgeEditPr",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["review-edit"]
+    },
+    {
+      "id": "procedure:forgeEditPrComment",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pr-activity-procedures", "review-pending-pr-activity"]
+    },
+    {
+      "id": "procedure:forgeEnqueuePr",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["review-merge"]
+    },
+    {
+      "id": "procedure:forgeGetPrChecks",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
+    },
+    {
+      "id": "procedure:forgeGetPrCommitDiff",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["review-scoped-commit"]
+    },
+    {
+      "id": "procedure:forgeGetPrDetails",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["review-scoped-workspace", "review-workspace"]
+    },
+    {
+      "id": "procedure:forgeGetPrDiff",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["review-scoped-workspace", "review-workspace"]
+    },
+    {
+      "id": "procedure:forgeGetPrFiles",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["review-scoped-workspace", "review-workspace"]
+    },
+    {
+      "id": "procedure:forgeGetPrForBranch",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
+    },
+    {
+      "id": "procedure:forgeGetPrReviewComments",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["review-scoped-workspace", "review-workspace"]
+    },
+    {
+      "id": "procedure:forgeGetPrReviewGuide",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["pr-actions-guide-and-viewed"]
+    },
+    {
+      "id": "procedure:forgeGetPrStack",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
+    },
+    {
+      "id": "procedure:forgeGetPrViewedFiles",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["pr-actions-guide-and-viewed"]
+    },
+    {
+      "id": "procedure:forgeGetRepository",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
+    },
+    {
+      "id": "procedure:forgeLinkPrStack",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
+    },
+    {
+      "id": "procedure:forgeListPrLabelCandidates",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-pr-activity-procedures", "review-pending-pr-activity"]
+    },
+    {
+      "id": "procedure:forgeListPrReviewerCandidates",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-pr-activity-procedures", "review-pending-pr-activity"]
+    },
+    {
+      "id": "procedure:forgeListPrs",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
+    },
+    {
+      "id": "procedure:forgeListPullRequests",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
+    },
+    {
+      "id": "procedure:forgeListPullRequestsInState",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["review-list-owner"]
+    },
+    {
+      "id": "procedure:forgeMarkPrReady",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["review-edit"]
+    },
+    {
+      "id": "procedure:forgeMergePr",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pr-write-actions"]
+    },
+    {
+      "id": "procedure:forgeMergePrAtHead",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["review-merge"]
+    },
+    {
+      "id": "procedure:forgeMergePrStack",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
+    },
+    {
+      "id": "procedure:forgePostPrComment",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["review-edit"]
+    },
+    {
+      "id": "procedure:forgeReopenPr",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["review-edit"]
+    },
+    {
+      "id": "procedure:forgeRequestPrReviewers",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pr-activity-procedures", "review-pending-pr-activity"]
+    },
+    {
+      "id": "procedure:forgeRestackPr",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
+    },
+    {
+      "id": "procedure:forgeSetPrFileViewed",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["pr-actions-guide-and-viewed"]
+    },
+    {
+      "id": "procedure:forgeSetPrLabels",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pr-activity-procedures", "review-pending-pr-activity"]
+    },
+    {
+      "id": "procedure:forgeSetPrReaction",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["pr-activity-reactionmodel", "review-pending-pr-activity"]
+    },
+    {
+      "id": "procedure:forgeSubmitPrReview",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["review-edit"]
+    },
+    {
+      "id": "procedure:forgeSubmitPrReviewDraft",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pr-actions-draft-submit", "review-pending-pr-actions"]
+    },
+    {
+      "id": "procedure:forgeUpdatePrBranch",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["review-edit"]
+    },
+    {
+      "id": "procedure:forgeWritePrReviewGuide",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["pr-actions-guide-and-viewed"]
+    },
+    {
+      "id": "procedure:generateCommitMessage",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["commit-message-control"]
+    },
+    {
+      "id": "procedure:generatePrSummary",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
+    },
+    {
+      "id": "procedure:generateTitle",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-a-procedure-generate-title"]
+    },
+    {
+      "id": "procedure:getAgentConfigDefaults",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "procedure:getAgentHookPluginStatuses",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["plugin-procedures-parity"]
+    },
+    {
+      "id": "procedure:getAvailableWindowsShells",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["terminal-preferences"]
+    },
+    {
+      "id": "procedure:getGitDiff",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["git-review", "lane-b-git-review-procedures", "shared-diff-controls"]
+    },
+    {
+      "id": "procedure:getGitDiffBatch",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
+    },
+    {
+      "id": "procedure:getGitFileContent",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["git-patch-display"]
+    },
+    {
+      "id": "procedure:getGitStatus",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["git-review", "m3a-harvest-e-pullreq-checkout", "review-checkout"]
+    },
+    {
+      "id": "procedure:getLatestAgentVersion",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "procedure:getMcpOauthStatus",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
+    },
+    {
+      "id": "procedure:getNativeMcpSetup",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
+    },
+    {
+      "id": "procedure:getProviderUsage",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["usage-reads"]
+    },
+    {
+      "id": "procedure:getThreadFollowUpQueue",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["reviewed-turn-queue"]
+    },
+    {
+      "id": "procedure:ghCancelWorkflowRun",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
+    },
+    {
+      "id": "procedure:ghCheckAvailable",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:ghClosePr",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
+    },
+    {
+      "id": "procedure:ghCreatePr",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
+    },
+    {
+      "id": "procedure:ghDeleteWorkflowRun",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
+    },
+    {
+      "id": "procedure:ghDispatchWorkflow",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["actions-dispatch-fields", "actions-tree"]
+    },
+    {
+      "id": "procedure:ghGetPrChecks",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
+    },
+    {
+      "id": "procedure:ghGetPrDetails",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
+    },
+    {
+      "id": "procedure:ghGetPrDiff",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
+    },
+    {
+      "id": "procedure:ghGetPrFiles",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
+    },
+    {
+      "id": "procedure:ghGetPrForBranch",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
+    },
+    {
+      "id": "procedure:ghGetPrReviewComments",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
+    },
+    {
+      "id": "procedure:ghGetWorkflowDefinition",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
+    },
+    {
+      "id": "procedure:ghGetWorkflowRun",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
+    },
+    {
+      "id": "procedure:ghListAccounts",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures", "project-folder-panel"]
+    },
+    {
+      "id": "procedure:ghListPrs",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
+    },
+    {
+      "id": "procedure:ghListPullRequests",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["review-list-owner"]
+    },
+    {
+      "id": "procedure:ghListRepos",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["project-folder-workspace"]
+    },
+    {
+      "id": "procedure:ghListWorkflowRuns",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
+    },
+    {
+      "id": "procedure:ghListWorkflows",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
+    },
+    {
+      "id": "procedure:ghMarkPrReady",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
+    },
+    {
+      "id": "procedure:ghMergePr",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pr-write-actions"]
+    },
+    {
+      "id": "procedure:ghPollPullRequests",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:ghPostPrComment",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
+    },
+    {
+      "id": "procedure:ghReopenPr",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
+    },
+    {
+      "id": "procedure:ghRerunWorkflowRun",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
+    },
+    {
+      "id": "procedure:ghSubmitPrReview",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
+    },
+    {
+      "id": "procedure:ghUpdatePrBranch",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
+    },
+    {
+      "id": "procedure:gitAbortMerge",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitAddRemote",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
+    },
+    {
+      "id": "procedure:gitAddWorktree",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["git-review", "m3a-harvest-e-pullreq-checkout", "review-checkout"]
+    },
+    {
+      "id": "procedure:gitCommit",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["git-review", "lane-b-git-review-procedures"]
+    },
+    {
+      "id": "procedure:gitDeleteBranch",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
+    },
+    {
+      "id": "procedure:gitFetch",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["m3a-harvest-e-pullreq-checkout", "review-checkout"]
+    },
+    {
+      "id": "procedure:gitFinishMerge",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitGetWorktreeOwner",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
+    },
+    {
+      "id": "procedure:gitGetWorktreeSourceBranch",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitInit",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
+    },
+    {
+      "id": "procedure:gitListBranches",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["m3a-harvest-e-pullreq-checkout", "project-options", "review-checkout"]
+    },
+    {
+      "id": "procedure:gitListWorktrees",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitMergeToSource",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitProjectSnapshot",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["git-review", "m3a-harvest-e-pullreq-checkout", "review-checkout"]
+    },
+    {
+      "id": "procedure:gitPruneWorktrees",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
+    },
+    {
+      "id": "procedure:gitPull",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitPullFromSource",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitPullRebase",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitPush",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitRemoveWorktree",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["git-review", "lane-b-git-review-procedures"]
+    },
+    {
+      "id": "procedure:gitRevert",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitRevertAll",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitStage",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["git-changes"]
+    },
+    {
+      "id": "procedure:gitStageAll",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["git-changes"]
+    },
+    {
+      "id": "procedure:gitSwitchBranch",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["git-review", "m3a-harvest-e-pullreq-checkout", "review-checkout"]
+    },
+    {
+      "id": "procedure:gitSync",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitSyncRebase",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitUnstage",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["git-changes"]
+    },
+    {
+      "id": "procedure:gitUnstageAll",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["git-review", "lane-b-git-review-procedures"]
+    },
+    {
+      "id": "procedure:gitUnwatchProject",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitWatchProject",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitWatchWorktrees",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitWorktreeSourceBranchBatch",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:gitWorktreeStatusBatch",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
+    },
+    {
+      "id": "procedure:hexVoice",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["host-speech"]
+    },
+    {
+      "id": "procedure:importSkills",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["skills-import"]
+    },
+    {
+      "id": "procedure:inspectWorktreeRemoval",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
+    },
+    {
+      "id": "procedure:installAcpRegistryAgent",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "procedure:installAgentHookPlugin",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["plugin-procedures-parity"]
+    },
+    {
+      "id": "procedure:installMarketplaceSkill",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["skills-marketplace-directory-partial"]
+    },
+    {
+      "id": "procedure:invokeThreadSessionAction",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["m3a-harvest-d-task-progress-requests"]
+    },
+    {
+      "id": "procedure:listAcpRegistry",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "procedure:listFileCheckpoints",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-checkpoint-and-revert-anchor-procs"]
+    },
+    {
+      "id": "procedure:listImportableSessions",
+      "scope": "projects:manage",
+      "status": "verified",
+      "proofs": ["session-import-ImportSessionsPanel-1-integration"]
+    },
+    {
+      "id": "procedure:listPlugins",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-c-provider-choice-ops"]
+    },
+    {
+      "id": "procedure:listProjectRepositories",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": [
+        "lane-b-project-repositories-procedures",
+        "project-folder-panel",
+        "project-options"
+      ]
+    },
+    {
+      "id": "procedure:listProjectTree",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["project-files"]
+    },
+    {
+      "id": "procedure:listSkillMarketplace",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["skills-marketplace-directory-partial"]
+    },
+    {
+      "id": "procedure:listThreadSessionActions",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
+    },
+    {
+      "id": "procedure:listWorktreeRepositories",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
+    },
+    {
+      "id": "procedure:logoutAcpAgent",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-c-provider-choice-ops"]
+    },
+    {
+      "id": "procedure:lspStart",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-d-lsp-complete"]
+    },
+    {
+      "id": "procedure:manageAgentCredentials",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "procedure:manageAgentPlugins",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["plugin-procedures-parity"]
+    },
+    {
+      "id": "procedure:manageModelProviders",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "procedure:moveProjectEntry",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "procedure:moveThreadToRepositoryWorktree",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
+    },
+    {
+      "id": "procedure:pauseThreadFollowUps",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["reviewed-lanes"]
+    },
+    {
+      "id": "procedure:pluginAccounts",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["plugin-procedures-parity"]
+    },
+    {
+      "id": "procedure:pluginCatalog",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["plugin-procedures-parity"]
+    },
+    {
+      "id": "procedure:probeMcpServer",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
+    },
+    {
+      "id": "procedure:queueThreadFollowUp",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["reviewed-pending-hub"]
+    },
+    {
+      "id": "procedure:readAbsoluteFile",
+      "scope": "projects:manage",
+      "status": "verified",
+      "proofs": ["lane-b-read-absolute-file-proc"]
+    },
+    {
+      "id": "procedure:readExternalFile",
+      "scope": "projects:manage",
+      "status": "verified",
+      "proofs": ["skills-editor"]
+    },
+    {
+      "id": "procedure:readProjectFile",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["project-files"]
+    },
+    {
+      "id": "procedure:readTerminalScrollback",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-terminal-read-procs"]
+    },
+    {
+      "id": "procedure:readTerminalSize",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-terminal-read-procs"]
+    },
+    {
+      "id": "procedure:readTerminalSnapshot",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-b-terminal-read-procs"]
+    },
+    {
+      "id": "procedure:readThreadBackgroundTasks",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
+    },
+    {
+      "id": "procedure:refreshAgentStatuses",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["agent-inventory-statuses-live"]
+    },
+    {
+      "id": "procedure:refreshPlugins",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["plugin-procedures-parity"]
+    },
+    {
+      "id": "procedure:refreshProviderUsage",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["usage-reads"]
+    },
+    {
+      "id": "procedure:reloadAgentMcpServers",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
+    },
+    {
+      "id": "procedure:relocateProject",
+      "scope": "projects:manage",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "procedure:removeAcpRegistryAgent",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "procedure:removeProjectRepository",
+      "scope": "projects:manage",
+      "status": "verified",
+      "proofs": ["lane-b-project-repositories-procedures", "project-options"]
+    },
+    {
+      "id": "procedure:removeQueuedThreadFollowUp",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["reviewed-lanes"]
+    },
+    {
+      "id": "procedure:renameProjectEntry",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["project-files"]
+    },
+    {
+      "id": "procedure:reorderQueuedThreadFollowUp",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["reviewed-lanes"]
+    },
+    {
+      "id": "procedure:resolveAgentAccount",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "procedure:resolveLinkMetadata",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
+    },
+    {
+      "id": "procedure:restoreFileCheckpoint",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-checkpoint-and-revert-anchor-procs"]
+    },
+    {
+      "id": "procedure:restoreRepositoryBranch",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
+    },
+    {
+      "id": "procedure:restoreToRevertAnchor",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-b-checkpoint-and-revert-anchor-procs"]
+    },
+    {
+      "id": "procedure:resumeThreadFollowUps",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["reviewed-lanes"]
+    },
+    {
+      "id": "procedure:rollbackThreadConversation",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
+    },
+    {
+      "id": "procedure:scanSkills",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["skills-list"]
+    },
+    {
+      "id": "procedure:searchProjectFiles",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["m3a-harvest-e-composer-mentions"]
+    },
+    {
+      "id": "procedure:searchProjectTree",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["editor-tree-search", "search-file-names"]
+    },
+    {
+      "id": "procedure:setAcpRegistryAgentAuth",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "procedure:setSkillEnabled",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["skills-lifecycle"]
+    },
+    {
+      "id": "procedure:stageThreadInput",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-a-thread-ops-routes"]
+    },
+    {
+      "id": "procedure:startThread",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["m3a-harvest-e-side-chat"]
+    },
+    {
+      "id": "procedure:steerQueuedThreadFollowUp",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["reviewed-lanes"]
+    },
+    {
+      "id": "procedure:subagentSubscribe",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-a-subagent-subscriptions"]
+    },
+    {
+      "id": "procedure:subagentUnsubscribe",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["lane-a-subagent-subscriptions"]
+    },
+    {
+      "id": "procedure:uninstallAgentHookPlugin",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["plugin-procedures-parity"]
+    },
+    {
+      "id": "procedure:updateAcpRegistryAgent",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "procedure:updateAgentBinary",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["lane-c-host-agent-and-acp-routes"]
+    },
+    {
+      "id": "procedure:updateProjectRepository",
+      "scope": "projects:manage",
+      "status": "verified",
+      "proofs": ["lane-b-project-repositories-procedures", "project-options"]
+    },
+    {
+      "id": "procedure:waitMcpServerOauth",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["mcp-procedures-parity"]
+    },
+    {
+      "id": "procedure:workflowAgentChat",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["workflow-reader"]
+    },
+    {
+      "id": "procedure:workflowGetRun",
+      "scope": "session:read",
+      "status": "verified",
+      "proofs": ["workflow-reader"]
+    },
+    {
+      "id": "procedure:writeExternalFile",
+      "scope": "projects:manage",
+      "status": "verified",
+      "proofs": ["skills-editor"]
+    },
+    {
+      "id": "procedure:writeProjectFile",
+      "scope": "session:operate",
+      "status": "verified",
+      "proofs": ["project-files"]
+    },
+    {
+      "id": "pwa:src/renderer/pwa/BrowserRuntimeServices.tsx",
+      "source": "src/renderer/pwa/BrowserRuntimeServices.tsx",
+      "digest": "f55fd04b6b0980f63ef9f2007cb3c41afded107db8a0d382a53966ac7727a0a7",
+      "exports": ["BrowserRuntimeServices"],
+      "status": "verified",
+      "proofs": ["pwa-lifecycle"]
+    },
+    {
+      "id": "pwa:src/renderer/pwa/deviceId.ts",
+      "source": "src/renderer/pwa/deviceId.ts",
+      "digest": "126e7b4423c15b604016697a51c11493bb54ffaf26eb694839dd92023ed582b5",
+      "exports": ["getOrCreateBrowserDeviceId", "resetBrowserDeviceIdForTest"],
+      "status": "verified",
+      "proofs": ["pwa-deviceId"]
+    },
+    {
+      "id": "pwa:src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx",
+      "source": "src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx",
+      "digest": "2eba928aac2ed176c3c750af56423aec60113c06751a4d432547da70f69d36e7",
+      "exports": ["DesktopFontAccessPrompt"],
+      "status": "verified",
+      "proofs": ["lane-d-pwa-desktop-font-access"]
+    },
+    {
+      "id": "pwa:src/renderer/pwa/fonts/localFontAccess.ts",
+      "source": "src/renderer/pwa/fonts/localFontAccess.ts",
+      "digest": "66382aa9131ce2eb5c2f92926f1a722d556347c0f4728752d069bb207c63982c",
+      "exports": [
+        "DESKTOP_FONT_ACCESS_PROMPT_DISMISSAL_KEY",
+        "declineDesktopFontAccessPrompt",
+        "hasDesktopFontAccessPromptBeenDeclined",
+        "queryDesktopFontPermission",
+        "supportsDesktopFontAccess"
+      ],
+      "status": "verified",
+      "proofs": ["lane-d-pwa-desktop-font-access"]
+    },
+    {
+      "id": "pwa:src/renderer/pwa/install.ts",
+      "source": "src/renderer/pwa/install.ts",
+      "digest": "1e9a82fe13f0ef59cf122c416423655e19eb9c46812ca73db2867346ee11b83f",
+      "exports": [
+        "canInstall",
+        "isIosInstallBrowser",
+        "isStandaloneDisplay",
+        "promptInstall",
+        "useCanInstall"
+      ],
+      "status": "verified",
+      "proofs": ["pwa-install", "pwa-install-integration"]
+    },
+    {
+      "id": "pwa:src/renderer/pwa/portForward.ts",
+      "source": "src/renderer/pwa/portForward.ts",
+      "digest": "69eac1bbe21f20718870399f301dfac614cb77ecbfe4eb28dba8bf231cbef738",
+      "exports": ["buildEnterUrl", "buildRawTcpUrl", "isDirectEndpoint"],
+      "status": "verified",
+      "proofs": ["forwarding-urls", "pwa-portForward-integration"]
+    },
+    {
+      "id": "pwa:src/renderer/pwa/push/WebPushPermissionPrompt.tsx",
+      "source": "src/renderer/pwa/push/WebPushPermissionPrompt.tsx",
+      "digest": "6a3ffc74646290149fc82266e6a89b267d2340e85b49b76cc588a6780b75dcc3",
+      "exports": ["WebPushPermissionPrompt", "shouldPromptForWebPushPermission"],
+      "status": "verified",
+      "proofs": ["pwa-permission-modal"]
+    },
+    {
+      "id": "pwa:src/renderer/pwa/push/pushThreadDeepLink.ts",
+      "source": "src/renderer/pwa/push/pushThreadDeepLink.ts",
+      "digest": "747d8d679d08bf5b2a2d3b3dff2d0045a6ac47fb20765e96edcfaea4e516c373",
+      "exports": ["openPushThreadTarget", "parsePushThreadPath", "usePushThreadDeepLink"],
+      "status": "verified",
+      "proofs": ["pwa-target-scope"]
+    },
+    {
+      "id": "pwa:src/renderer/pwa/push/usePushLifecycle.ts",
+      "source": "src/renderer/pwa/push/usePushLifecycle.ts",
+      "digest": "f939ef0a2b607112eda55c93b974c378b606c2ee4742257cad368922a06ef3e0",
+      "exports": ["usePushLifecycle"],
+      "status": "verified",
+      "proofs": ["pwa-registration"]
+    },
+    {
+      "id": "pwa:src/renderer/pwa/push/webPushRegistration.ts",
+      "source": "src/renderer/pwa/push/webPushRegistration.ts",
+      "digest": "941ce3a74964c9bc736293ac36f26e837b0177bc32fc84ce82dfc4f0b5aef766",
+      "exports": ["supportsWebPushRegistration", "syncWebPushRegistration", "unregisterWebPush"],
+      "status": "verified",
+      "proofs": ["pwa-registration"]
+    },
+    {
+      "id": "pwa:src/renderer/pwa/registerServiceWorker.ts",
+      "source": "src/renderer/pwa/registerServiceWorker.ts",
+      "digest": "c32b561874db6fdf80c9e517a17271acc1b94efd1d8099b9e7ee02d684b36cc5",
+      "exports": ["registerCanonicalServiceWorker"],
+      "status": "verified",
+      "proofs": ["pwa-worker-registerServiceWorker"]
+    },
+    {
+      "id": "pwa:src/renderer/pwa/remoteSessionTransport.ts",
+      "source": "src/renderer/pwa/remoteSessionTransport.ts",
+      "digest": "7e60222ca46cc76b26a2a9edea7cb1a9ea125e8b8baa81b5ac82b1adb39abf53",
+      "exports": ["createBackgroundRemoteClient"],
+      "status": "verified",
+      "proofs": ["pwa-lifecycle"]
+    },
+    {
+      "id": "runtime:background_tasks.changed",
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
+    },
+    {
+      "id": "runtime:content.delta",
+      "status": "verified",
+      "proofs": ["stream-projection-live-rows"]
+    },
+    {
+      "id": "runtime:context.updated",
+      "status": "verified",
+      "proofs": ["stream-projection-context"]
+    },
+    {
+      "id": "runtime:error",
+      "status": "verified",
+      "proofs": ["stream-projection-message-dock"]
+    },
+    {
+      "id": "runtime:item.completed",
+      "status": "verified",
+      "proofs": ["stream-projection-live-rows"]
+    },
+    {
+      "id": "runtime:item.started",
+      "status": "verified",
+      "proofs": ["stream-projection-live-rows"]
+    },
+    {
+      "id": "runtime:item.updated",
+      "status": "verified",
+      "proofs": ["stream-projection-live-rows"]
+    },
+    {
+      "id": "runtime:request.opened",
+      "status": "verified",
+      "proofs": ["runtime-requests"]
+    },
+    {
+      "id": "runtime:request.resolved",
+      "status": "verified",
+      "proofs": ["runtime-requests"]
+    },
+    {
+      "id": "runtime:runtime.truncated",
+      "status": "verified",
+      "proofs": ["stream-projection-anchor-recovery"]
+    },
+    {
+      "id": "runtime:session.exited",
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
+    },
+    {
+      "id": "runtime:session.started",
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
+    },
+    {
+      "id": "runtime:turn.completed",
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
+    },
+    {
+      "id": "runtime:turn.started",
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
+    },
+    {
+      "id": "runtime:usage.spent",
+      "status": "verified",
+      "proofs": ["thread-runtime-events-and-lifecycle"]
+    },
+    {
+      "id": "runtime:warning",
+      "status": "verified",
+      "proofs": ["stream-projection-message-dock"]
+    },
+    {
+      "id": "shell:src/main/appQuitCleanup.ts",
+      "source": "src/main/appQuitCleanup.ts",
+      "digest": "4d4b2489d65f5e548059f8a6d7aedb79b67fb73c239e6d439149d2c82e6a4069",
+      "exports": ["APP_QUIT_CLEANUP_TIMEOUT_MS", "raceWithTimeout", "settlesWithinTimeout"],
+      "status": "verified",
+      "proofs": ["desktop-diagnostics-policy"]
+    },
+    {
+      "id": "shell:src/main/attachments/localFiles.ts",
+      "source": "src/main/attachments/localFiles.ts",
+      "digest": "1d2b877a637f3197b82415fd8b7e361e3226c3dd2fa259a869d595b63f16243c",
+      "exports": [
+        "LOCAL_FILE_PRIVILEGED_SCHEMES",
+        "installLocalFileProtocolHandler",
+        "readClientDraftFile",
+        "readClientDraftFileResponse",
+        "readLocalImageFile",
+        "resolveProjectFsPath",
+        "saveClipboardImageFile",
+        "saveHandoffContextFile",
+        "writeImageFile"
+      ],
+      "status": "verified",
+      "proofs": ["desktop-local-files-shell"]
+    },
+    {
+      "id": "shell:src/main/attachments/localImageThumb.ts",
+      "source": "src/main/attachments/localImageThumb.ts",
+      "digest": "3eaeebced087147ae39b858f751c04e47ce513dd38cd3bedb4815240682bac17",
+      "exports": ["createLocalImageThumb"],
+      "status": "verified",
+      "proofs": ["desktop-local-files-shell"]
+    },
+    {
+      "id": "shell:src/main/backend/BackendHostClient.ts",
+      "source": "src/main/backend/BackendHostClient.ts",
+      "digest": "2cd9ab14a9d528761f2e57067a6e1473aa75a0d56fa76e10dc527f5a9809fbea",
+      "exports": [
+        "BACKEND_HOST_INITIALIZATION_DEADLINE_MS",
+        "BACKEND_HOST_INIT_WAIT_TIMEOUT_MS",
+        "BACKEND_HOST_MAX_PENDING_REQUESTS",
+        "BackendHostClient"
+      ],
+      "status": "partial",
+      "proofs": ["managed"]
+    },
+    {
+      "id": "shell:src/main/backend/BackendStateStore.ts",
+      "source": "src/main/backend/BackendStateStore.ts",
+      "digest": "89af47f4ba6a011496972df32b4de2566b4ca5dd0d39f83b1e0f6d2773bcdbf1",
+      "exports": ["BackendStateStore"],
+      "status": "verified",
+      "proofs": ["desktop-backend-lifecycle"]
+    },
+    {
+      "id": "shell:src/main/backend/backendShutdownBudget.ts",
+      "source": "src/main/backend/backendShutdownBudget.ts",
+      "digest": "3c51f2cc1c9d0c844653bb8049c62cd1c0361632217a13bd321886ca6491abbf",
+      "exports": [
+        "BACKEND_HOST_DISPOSAL_FORCE_KILL_RESERVE_MS",
+        "BACKEND_HOST_DISPOSE_TIMEOUT_MS",
+        "BACKEND_HOST_FORCE_KILL_GRACE_MS"
+      ],
+      "status": "verified",
+      "proofs": ["desktop-diagnostics-policy"]
+    },
+    {
+      "id": "shell:src/main/backend/bloodFrontendVerification.ts",
+      "source": "src/main/backend/bloodFrontendVerification.ts",
+      "digest": "7b578d1eebf587bc7048b85e6cead3420544369b9ff87c84f9d95cf255168469",
+      "exports": [
+        "defaultExecHello",
+        "errorCode",
+        "probeBloodFrontendHello",
+        "spawnErrorToFallbackReason",
+        "verifyEnvOverrideBinary",
+        "verifyStagedBinary"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/desktopActionBroker.ts",
+      "source": "src/main/backend/desktopActionBroker.ts",
+      "digest": "5af3b1d0e7baf9738c4bbf5756e345c009707b984787d8e57b084aa2d5cc5684",
+      "exports": [
+        "requestDesktopAction",
+        "requestDesktopCrossHostThreadRead",
+        "requestDesktopExperiment",
+        "requestDesktopMemorySync",
+        "requestDesktopProviderLogin"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/desktopBackendInitialize.ts",
+      "source": "src/main/backend/desktopBackendInitialize.ts",
+      "digest": "7c63ccc00519b10a149f8480e61b2da20c16e71805338302112372c25f6bb36e",
+      "exports": ["buildDesktopBackendInitialize"],
+      "status": "verified",
+      "proofs": ["desktop-backend-lifecycle"]
+    },
+    {
+      "id": "shell:src/main/backend/desktopBackendShutdown.ts",
+      "source": "src/main/backend/desktopBackendShutdown.ts",
+      "digest": "52638a745b02deec0e1aab3a54a7e4ba3bcef0d44d4856fe557b13f0b5836235",
+      "exports": ["SHELL_STATE_QUIT_DRAIN_MS", "closeDesktopBackend"],
+      "status": "verified",
+      "proofs": ["desktop-backend-lifecycle"]
+    },
+    {
+      "id": "shell:src/main/backend/desktopBloodFrontend.ts",
+      "source": "src/main/backend/desktopBloodFrontend.ts",
+      "digest": "57dfeea9496e4fc36f506fb31ffd14b4bf672c1c99192b29028693ff53b4575d",
+      "exports": [
+        "DesktopBloodFrontend",
+        "mergeBloodFrontendRuntime",
+        "resolveDesktopBloodFrontend"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/desktopHelperBackend.ts",
+      "source": "src/main/backend/desktopHelperBackend.ts",
+      "digest": "b22f70b6bba6c695a80bcf7f9df2d7bb6209b1be6e9bd7de1f56fb1be9eb63d4",
+      "exports": ["DesktopHelperBackend", "completeSet", "resolveDesktopHelpers"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/desktopOwnerAdmission.ts",
+      "source": "src/main/backend/desktopOwnerAdmission.ts",
+      "digest": "8ceea2e42a40379ecce4e71a1e3c03bbfcb1ab7a7e923d4cbc66f15e5573d4bf",
+      "exports": ["acquireDesktopOwnerLeaseWithReprobe", "admitDesktopManagedOwner"],
+      "status": "verified",
+      "proofs": ["desktop-owner-admission", "managed"]
+    },
+    {
+      "id": "shell:src/main/backend/desktopThreadTransferBroker.ts",
+      "source": "src/main/backend/desktopThreadTransferBroker.ts",
+      "digest": "5aed12f361f5aef8c5ce2aa94d3d53a6ba85a2aae86193cc3eef73a1b00b745e",
+      "exports": ["requestDesktopThreadTransfer"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/managedLoopbackBootstrapPrewarm.ts",
+      "source": "src/main/backend/managedLoopbackBootstrapPrewarm.ts",
+      "digest": "ceeea9198b5ea0596d20e5078c60b6a7f8a34d0547afd02157d77e762be79ab2",
+      "exports": ["consumeManagedLoopbackBootstrap", "prewarmManagedLoopbackBootstrap"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/nativeCredentialCodec.ts",
+      "source": "src/main/backend/nativeCredentialCodec.ts",
+      "digest": "4c149b84fed058d714028480cba5ab298b73ce5a31ea03f2a259cf8c6d70a275",
+      "exports": [
+        "createNativeCredentialUnsealer",
+        "resolveNativeCredentialMode",
+        "transformNativeCredentialKey"
+      ],
+      "status": "verified",
+      "proofs": ["desktop-owner-admission"]
+    },
+    {
+      "id": "shell:src/main/backend/standaloneAttach.ts",
+      "source": "src/main/backend/standaloneAttach.ts",
+      "digest": "bb730f8c76d39045728b836b23e9206259248573d83e39ee49f7ce40f15a87e0",
+      "exports": [
+        "decideStandaloneAttach",
+        "peekStandaloneOwnerDiscovery",
+        "requestStandalonePairing"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/standaloneAttachBootstrap.ts",
+      "source": "src/main/backend/standaloneAttachBootstrap.ts",
+      "digest": "ceb0a81b18da11e84ef0675af3c170e9702d2094397fcd9d0fc37889298f5bc6",
+      "exports": [
+        "buildStandaloneAttachInfoForRenderer",
+        "createEphemeralShellState",
+        "createStandaloneAttachSession",
+        "decideDeferredStandaloneAttach",
+        "describeAttachRefusal",
+        "resolveDesktopBaseDir",
+        "shouldDeferLeaseForAttachProbe"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/standaloneAttachIpc.ts",
+      "source": "src/main/backend/standaloneAttachIpc.ts",
+      "digest": "9dd61b8d910dd1660732f8f3d2b8ed312cd33863840198a04a91d935d6783c06",
+      "exports": ["registerStandaloneAttachIpc"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/cdp/dialogController.ts",
+      "source": "src/main/browser-host/cdp/dialogController.ts",
+      "digest": "2eed77fe797a60796791148f1a9696d3af061ae089e3bd117a0637e07ae4d843",
+      "exports": ["DialogController"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/cdp/networkCapture.ts",
+      "source": "src/main/browser-host/cdp/networkCapture.ts",
+      "digest": "7c7dc4a3e279b59aed7065ca854604d739e78c4885afc849797dbf233b2837f7",
+      "exports": ["NetworkCapture"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/cdp/session.ts",
+      "source": "src/main/browser-host/cdp/session.ts",
+      "digest": "21d6b0aeba74fb19dcf7173f41d93933bec992f21d3fe1981ce47b534f82225c",
+      "exports": ["CDP_DETACHED_EVENT"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/cdp/tools.ts",
+      "source": "src/main/browser-host/cdp/tools.ts",
+      "digest": "8d823a6b0a0b1263b0ed15c6a9859fc915a953fa1e742240ec83d541a13c84c3",
+      "exports": [
+        "addInitScript",
+        "addInitStyle",
+        "back",
+        "captureScreenshotPng",
+        "clearCookies",
+        "evalJs",
+        "evaluateOneShotStyle",
+        "findByA11y",
+        "forward",
+        "getCookies",
+        "getElementInfo",
+        "getElementState",
+        "getFrameTree",
+        "navigate",
+        "pageSnapshot",
+        "queryFirstDocumentRect",
+        "queryFirstRect",
+        "querySelectorAllSnapshot",
+        "reload",
+        "removeInitScript",
+        "setCookie",
+        "storageClear",
+        "storageGet",
+        "storageGetAll",
+        "storageRemove",
+        "storageSet",
+        "waitForJs",
+        "waitForSelector",
+        "waitForText",
+        "waitForUrl"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/cursorOverlay.ts",
+      "source": "src/main/browser-host/cursorOverlay.ts",
+      "digest": "ff3f07eb8c64bf308c90567160f8ca45b94d27b3ee68730b68e977801360fe01",
+      "exports": [
+        "cursorGlideExpr",
+        "glideCursorToRef",
+        "glideCursorToSelector",
+        "isCursorOverlayHidden",
+        "setCursorOverlayVisible",
+        "withCursorOverlayHidden"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/external/ChromeBridgeServer.ts",
+      "source": "src/main/browser-host/external/ChromeBridgeServer.ts",
+      "digest": "1563eaf8250554d3953f8d4d2dd1d84c788ef63ad689bd237c59b32e60a5680e",
+      "exports": ["ChromeBridgeServer"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/external/ChromeMcpIngress.ts",
+      "source": "src/main/browser-host/external/ChromeMcpIngress.ts",
+      "digest": "69bfc358bc411e5edd8796961128eb59a1e894bf21c829175df4adc0c57be523",
+      "exports": ["ChromeMcpIngress"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/external/ExternalChromeConnection.ts",
+      "source": "src/main/browser-host/external/ExternalChromeConnection.ts",
+      "digest": "72ead83e238e2d661193f8a174cc550b49030a804cf82d4ae90254aadd1e87ec",
+      "exports": ["ExternalChromeConnection"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/external/chromeNativeHost.fixture.ts",
+      "source": "src/main/browser-host/external/chromeNativeHost.fixture.ts",
+      "digest": "605f0e483dace00b64f56e47debc7a37f8c6a4c5b893a6339f382dda1fb0f5f1",
+      "exports": ["callNativeHost"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/external/chromeTools.ts",
+      "source": "src/main/browser-host/external/chromeTools.ts",
+      "digest": "6990ad78ef029269e41eef4ed50799c674d0e41fece959e1c22410f3a7e332d1",
+      "exports": [
+        "ADVERTISED_CHROME_TOOLS",
+        "ADVERTISED_CHROME_TOOL_NAMES",
+        "CHROME_MCP_INSTRUCTIONS",
+        "CHROME_TOOLS",
+        "dispatchChromeTool",
+        "formatChromeToolResult",
+        "normalizeChromeToolName"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/mcp/tools/helpers.ts",
+      "source": "src/main/browser-host/mcp/tools/helpers.ts",
+      "digest": "27c766a83832c170039bd6067a7527eaeac39a7addea5a439b5467ba55201daa",
+      "exports": ["clampInteger", "resolveSelectorArg"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/mcp/tools/page.ts",
+      "source": "src/main/browser-host/mcp/tools/page.ts",
+      "digest": "954202ff18070e321e58947a82465233b763de8ab588ed657fc132a4ed9ba55e",
+      "exports": ["PAGE_TOOL_NAMES", "dispatchPageTool"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/mcp/tools/perform.ts",
+      "source": "src/main/browser-host/mcp/tools/perform.ts",
+      "digest": "e21e46adbb880964e62f82dc38959fce05d57f32bfe8b4e35223284b3be42f43",
+      "exports": [
+        "PERFORM_EXTENDED_PAGE_ACTIONS_SUMMARY",
+        "PERFORM_TOOL",
+        "performPageActions",
+        "readPerformSteps"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/mcp/tools/specs.ts",
+      "source": "src/main/browser-host/mcp/tools/specs.ts",
+      "digest": "1ca8be02bf74c1679da9dbf07b332a15374c9a044f0c353f4a621ae24e38b1e6",
+      "exports": [
+        "ADVERTISED_BROWSER_TOOL_NAMES",
+        "ADVERTISED_TOOLS",
+        "BROWSER_MCP_INSTRUCTIONS",
+        "TOOLS",
+        "TOOL_NAMES",
+        "compactToolSpec",
+        "isKnownToolName",
+        "normalizeToolName"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/mcp/tools/types.ts",
+      "source": "src/main/browser-host/mcp/tools/types.ts",
+      "digest": "2a72af2627fff4a530d5943564208fcd10210999af529cbdfd7f6c224c530100",
+      "exports": [],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/pageDriver.ts",
+      "source": "src/main/browser-host/pageDriver.ts",
+      "digest": "74ea117aef990f17ccce84652da130153094112d78b6b1501129bc4e4a2be6fa",
+      "exports": [
+        "clickSelector",
+        "doubleClickSelector",
+        "fillSelector",
+        "focusSelector",
+        "hoverSelector",
+        "pressKey",
+        "resolveRefToSelector",
+        "scrollPage",
+        "selectOption",
+        "setCheckedSelector",
+        "typeIntoSelector"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/tabScreencast.ts",
+      "source": "src/main/browser-host/tabScreencast.ts",
+      "digest": "2579b85f2ef3f284bf04df4fc508eda3ee81aec4d471dfcd6e9ccae88ba2d56e",
+      "exports": ["subscribeTabScreencast"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/BrowserCredentialStore.ts",
+      "source": "src/main/browser/BrowserCredentialStore.ts",
+      "digest": "8e304cd99278e15913c9ed48c3afdab2db86059555f300626bd177169dfe7e1f",
+      "exports": ["BrowserCredentialStore", "normalizeBrowserCredentialOrigin"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/BrowserDownloadManager.ts",
+      "source": "src/main/browser/BrowserDownloadManager.ts",
+      "digest": "ec34291eb5ef530b4b112a3b8c6a63c13695f41bff75bf2a04d391cae0b10683",
+      "exports": ["BrowserDownloadManager"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/BrowserLoginCaptureCoordinator.ts",
+      "source": "src/main/browser/BrowserLoginCaptureCoordinator.ts",
+      "digest": "b716bac00a8793020065534a19e8107eb026a573db55f2acc57d706e30fee027",
+      "exports": ["BrowserLoginCaptureCoordinator"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/BrowserMcpIngress.ts",
+      "source": "src/main/browser/BrowserMcpIngress.ts",
+      "digest": "f50d902f632fb89a532a547ea942fd478d860bc4c0f647684b08142968b0375e",
+      "exports": ["BrowserMcpIngress"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/BrowserPanelManager.ts",
+      "source": "src/main/browser/BrowserPanelManager.ts",
+      "digest": "1a5d6b74af07de9b77b4d436d9c9789567c4de045b93d93877fc3e4cd64d8cca",
+      "exports": ["BrowserPanelManager"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/BrowserTab.ts",
+      "source": "src/main/browser/BrowserTab.ts",
+      "digest": "9735d20b63be69c5175f11e84ff634eea3d1cedf442c3712b959862df720d4f3",
+      "exports": ["BrowserTab", "resolveWebContentsById"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/BrowserTabGroups.ts",
+      "source": "src/main/browser/BrowserTabGroups.ts",
+      "digest": "c805e671689e23b52368a0e47470f49ca16fba0069170dc29d9101fe4a27d318",
+      "exports": ["BrowserTabGroups"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/ChromiumImportService.ts",
+      "source": "src/main/browser/ChromiumImportService.ts",
+      "digest": "9fd299d91037d5a650f3f3d82aea6a305638ce2a65a03ccab7514d8b7ef3ba24",
+      "exports": [
+        "BROWSER_IMPORT_ERROR_CODES",
+        "ChromiumImportService",
+        "decryptDpapiWithPowerShell"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/agentVisionFeed.ts",
+      "source": "src/main/browser/agentVisionFeed.ts",
+      "digest": "79d69d4ee8eda00256b8e30bdf80787c7895e678fd6bfcd4a79ae5fcaf3a8026",
+      "exports": ["AGENT_VISION_MAX_SIZE", "readAgentVisionFeed"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/browserBookmarks.ts",
+      "source": "src/main/browser/browserBookmarks.ts",
+      "digest": "af38a589f1a00d5cae2d3aeccb38b935fdf6b88af9eaff00e65ecd934545e180",
+      "exports": ["BrowserBookmarkStore"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/browserCaptureGeometry.ts",
+      "source": "src/main/browser/browserCaptureGeometry.ts",
+      "digest": "b0dff74d4b1937a8a17dec06974103c07b4a4e8530f49a21a1ec1a4bca3e4574",
+      "exports": ["browserCaptureClip"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/browserHistory.ts",
+      "source": "src/main/browser/browserHistory.ts",
+      "digest": "2dd7214287a76eb5f5bfd0444451a205a951015001996477a2b65571cb593741",
+      "exports": ["BrowserHistoryStore", "fetchSearchSuggestions"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/cdp/cdpClient.ts",
+      "source": "src/main/browser/cdp/cdpClient.ts",
+      "digest": "220abcec4d38f2118738bc9f9fa56f54da4a60c39562505658ad6d2e0c738bdb",
+      "exports": ["CdpClient"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/chromiumImportCrypto.ts",
+      "source": "src/main/browser/chromiumImportCrypto.ts",
+      "digest": "71d2da4d9b2532e4dac4b2fb72906324fe56d71eb7cfd70d902c6b3e4c32ef39",
+      "exports": [
+        "decryptChromiumCbc",
+        "decryptChromiumGcm",
+        "decryptChromiumLinuxCbc",
+        "deriveChromiumCbcKey",
+        "readChromiumKeychainPassword",
+        "readChromiumKeyringPassword"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/chromiumImportSources.ts",
+      "source": "src/main/browser/chromiumImportSources.ts",
+      "digest": "ed8a0bf92259ad46f22483199a7f22f480cf17de4dc0d9c9a9bd3cf85e76539d",
+      "exports": ["CHROMIUM_IMPORT_BROWSERS", "chromiumProfileRoots"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/clientPdfPreview.ts",
+      "source": "src/main/browser/clientPdfPreview.ts",
+      "digest": "7998a5f53d1b414df6baa2815e76d47d21714f5af0d8206cc31fd3ae9b61cdf7",
+      "exports": ["createClientPdfPreview"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/index.ts",
+      "source": "src/main/browser/index.ts",
+      "digest": "a4e496c6b60b6e4ac87d9b0773f409dfdee56471c0ea144ab835a29956d7a1f0",
+      "exports": [
+        "BrowserMcpIngress",
+        "BrowserPanelManager",
+        "ChromeBridgeServer",
+        "ChromeMcpIngress",
+        "PICKER_PRIVILEGED_SCHEME",
+        "installPickerProtocolHandler"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/localFontPermissions.ts",
+      "source": "src/main/browser/localFontPermissions.ts",
+      "digest": "a2e751703504780ed74837aac4da1a02be74f099617e65c746a1e1421173e28e",
+      "exports": ["canEnumerateLocalFonts", "registerLocalFontRenderer"],
+      "status": "partial",
+      "proofs": ["terminal-window-effects"]
+    },
+    {
+      "id": "shell:src/main/browser/mcp/toolRegistry.ts",
+      "source": "src/main/browser/mcp/toolRegistry.ts",
+      "digest": "6f453c1fef73ed55141c1d100588372305dd5c863a1152335a472824ace70a00",
+      "exports": [
+        "ADVERTISED_TOOLS",
+        "BROWSER_MCP_INSTRUCTIONS",
+        "TOOLS",
+        "dispatchTool",
+        "formatToolResult",
+        "isKnownToolName",
+        "normalizeToolName"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/mcp/tools/dispatch.ts",
+      "source": "src/main/browser/mcp/tools/dispatch.ts",
+      "digest": "7855df3aa7c02d61eedb81ffcf3aa163f9a1b74dcef528d7eed04d6c2d0587df",
+      "exports": ["dispatchTool"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/mcp/tools/formatResult.ts",
+      "source": "src/main/browser/mcp/tools/formatResult.ts",
+      "digest": "767df3d77027aae825b19d0579569f1420daadb395624c1220787600954d2091",
+      "exports": ["formatToolResult"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/mcp/tools/helpers.ts",
+      "source": "src/main/browser/mcp/tools/helpers.ts",
+      "digest": "f3be5ed26d660c4e276716272f1a713eb5dd84665e530bcccc5eb8950246ff10",
+      "exports": ["agentTabOpts", "requireTab", "resolveTabId"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/mcp/tools/screenshot.ts",
+      "source": "src/main/browser/mcp/tools/screenshot.ts",
+      "digest": "b4ad2b4cda4cc5eb8689cdb5d325c3f74656aad2439fadb76076867061bac4e3",
+      "exports": ["runScreenshotTool"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/mcp/tools/types.ts",
+      "source": "src/main/browser/mcp/tools/types.ts",
+      "digest": "96b2ad8256860ed563f2af62ec721ce75b8971331a01e1761ba5ae0026004f5c",
+      "exports": [],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/permissions.ts",
+      "source": "src/main/browser/permissions.ts",
+      "digest": "ba3fd69a3aacb60cd447310b68a5feee924a65a669fbc795feeccd82fc498317",
+      "exports": [
+        "installNavigationGuards",
+        "installSessionPermissions",
+        "isLocalPdfFileUrl",
+        "isNavigationUrlAllowed",
+        "isPdfViewerFrameUrl",
+        "openMicrophoneSettings"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/picker/pickerProtocol.ts",
+      "source": "src/main/browser/picker/pickerProtocol.ts",
+      "digest": "ae00d1617e0e1361eaefc72fc16104bac4077de2f2e085d0790a71621bf87968",
+      "exports": [
+        "PICKER_COMMIT_ORIGIN",
+        "PICKER_PRIVILEGED_SCHEME",
+        "PICKER_SCHEME",
+        "installPickerProtocolHandler",
+        "onPickerCommit"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/picker/pickerScript.ts",
+      "source": "src/main/browser/picker/pickerScript.ts",
+      "digest": "056b75cac00838124c32ed990f88b25dade4876ae99e4e49f7d54274c83c542d",
+      "exports": ["buildPickerScript"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/userAgent.ts",
+      "source": "src/main/browser/userAgent.ts",
+      "digest": "49c191ddf622dbe3913f1bf95729178f0d42be6cfeb736b2989fe8a1d4c106c0",
+      "exports": ["buildBrowserUserAgent"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/computer-use/ComputerUseActivityTracker.ts",
+      "source": "src/main/computer-use/ComputerUseActivityTracker.ts",
+      "digest": "224997aea1d7a0242d6d3fb9ff2060a4abc256cbb0d09a37fef2d8c7aa65eced",
+      "exports": ["ComputerUseActivityTracker"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/computer-use/ComputerUseDesktopOverlay.ts",
+      "source": "src/main/computer-use/ComputerUseDesktopOverlay.ts",
+      "digest": "36ff80aa652dd28b4afd51942790d0974ddea50737f02fcd442a9601c669c9f7",
+      "exports": ["COMPUTER_USE_OVERLAY_RELEASE_DELAY_MS", "ComputerUseDesktopOverlay"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/computer-use/ComputerUseOverlayHtml.ts",
+      "source": "src/main/computer-use/ComputerUseOverlayHtml.ts",
+      "digest": "e311ec261b5c5b75fbf138063a13c2745e2c855e0504dc16b394e7c665346721",
+      "exports": [
+        "COMPUTER_USE_BADGE_BACKGROUND",
+        "COMPUTER_USE_OVERLAY_TITLE",
+        "OVERLAY_EXIT_URL",
+        "TAKEOVER_OVERLAY_URL",
+        "createBadgeOverlayUrl"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/computer-use/adminCommand.ts",
+      "source": "src/main/computer-use/adminCommand.ts",
+      "digest": "68960ed4e3356d586286c73ad1aaa177475366b03872f3df484058b551f02e97",
+      "exports": [
+        "buildAdminPromptArgs",
+        "buildInstallerShellCommand",
+        "mapInstallerFailure",
+        "quoteAppleScriptString",
+        "quoteShellArgument",
+        "readAdminPromptExitCode"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/computer-use/index.ts",
+      "source": "src/main/computer-use/index.ts",
+      "digest": "8d7be1942f9fdc0dca7afcf22ef1649cb2ad6027c2e761ed249b66e4cf5977a1",
+      "exports": [
+        "ComputerUseDesktopOverlay",
+        "LockedComputerUseAdmin",
+        "resolveLockedComputerUseResourcesDir"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/computer-use/lockedUseAdmin.ts",
+      "source": "src/main/computer-use/lockedUseAdmin.ts",
+      "digest": "4c72ff90d0af5e48c7b28f03a72e02e7fbc4dd4a20456a65bb92dfcb09b93908",
+      "exports": [
+        "LOCKED_USE_INSTALLER_NAME",
+        "LOCKED_USE_RESOURCES_DIR_NAME",
+        "LockedComputerUseAdmin",
+        "defaultAdminPromptRunner",
+        "resolveLockedComputerUseResourcesDir"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopAppAdmission.ts",
+      "source": "src/main/desktopAppAdmission.ts",
+      "digest": "eceeaa1a9075c1afe2fd958fedcbdb000e5f65d6738abc13fb84f8ab777ed884",
+      "exports": ["admitDesktopStartup"],
+      "status": "verified",
+      "proofs": ["desktop-owner-admission", "managed"]
+    },
+    {
+      "id": "shell:src/main/desktopAppBackendHost.ts",
+      "source": "src/main/desktopAppBackendHost.ts",
+      "digest": "ff25d4d171d5376864341e0a3197d59c4b0c227104917b5d205de13792a65a19",
+      "exports": ["createDesktopBackendHost"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopAppHostServices.ts",
+      "source": "src/main/desktopAppHostServices.ts",
+      "digest": "0dfa9af89445d4cdb5dc05a48d5c762933e5c24f40106a73f47d4e7f37f9bf98",
+      "exports": ["createDesktopHostServices"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopAppIpc.ts",
+      "source": "src/main/desktopAppIpc.ts",
+      "digest": "23d699057f236363f142e47664727fe16df9145bbc8328463bfe4c5de4c67800",
+      "exports": ["registerDesktopIpc"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopAppLifecycle.ts",
+      "source": "src/main/desktopAppLifecycle.ts",
+      "digest": "8a55f7c36212ea865820bbb55c2647264c48c5e1a970dbe617a3166fe856d879",
+      "exports": [
+        "createDesktopTray",
+        "publishDesktopOwnerServices",
+        "registerDesktopAppLifecycle"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopAppReady.ts",
+      "source": "src/main/desktopAppReady.ts",
+      "digest": "9c353afb27c43ad81709e472f6eb6df89ed7e02c1912cb9f0e1d4e1924ab2074",
+      "exports": ["launchManagedBloodFrontend", "startDesktopApp"],
+      "status": "partial",
+      "proofs": ["managed"]
+    },
+    {
+      "id": "shell:src/main/desktopAppShell.ts",
+      "source": "src/main/desktopAppShell.ts",
+      "digest": "dda1cf55550e7c3b0b1cc30b117af2ffaf2332f92fcc37a936bddb1d0eb380c3",
+      "exports": [
+        "applyThreadActivity",
+        "handleSharedSettingsChanged",
+        "prepareDesktopNativeShell",
+        "resetThreadActivity",
+        "resolveDesktopResourceDirs",
+        "setComputerUseThreads",
+        "updatePowerSaveBlocker"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopAppState.ts",
+      "source": "src/main/desktopAppState.ts",
+      "digest": "c2f7adacbfb8a9af29eab28c81cfd66616d70ea985601d2a87d080fb5ce615e9",
+      "exports": [
+        "PENDING_THREAD_COMMAND_LIMIT",
+        "WINDOW_CHROME_HEIGHT",
+        "baseDirOverride",
+        "channel",
+        "defaultElectronUserDataDir",
+        "desktopApp",
+        "isDev",
+        "posthogEnableDev",
+        "posthogEnabled",
+        "posthogHost",
+        "posthogKey",
+        "preserveLegacySafeStorageIdentity",
+        "requireBackendStateStore",
+        "requirePoracodePaths",
+        "telemetryHardDisabled"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopAppWindows.ts",
+      "source": "src/main/desktopAppWindows.ts",
+      "digest": "8102f2db20b7c5c8329ebf33b7eeaf69b670f1c62df2d95703ec54a729db33b9",
+      "exports": [
+        "createQuickComposerLifecycleHost",
+        "createSideChatAppWindow",
+        "createThreadAppWindow",
+        "ensureMainWindow",
+        "ensureReadyMainWindowForDesktopAction",
+        "extractBrowserToWindow",
+        "finishQuickComposerDismiss",
+        "flushPendingThreadCommands",
+        "flushTrayThreadOpen",
+        "focusBrowserExtractWindow",
+        "injectBrowserToMain",
+        "notifyMainWindowReady",
+        "openThreadFromTray",
+        "quickComposerWindowFor",
+        "syncRendererWindowPresence",
+        "toggleQuickComposerWindow"
+      ],
+      "status": "partial",
+      "proofs": ["desktop-quick-composer"]
+    },
+    {
+      "id": "shell:src/main/desktopCliAppImage.ts",
+      "source": "src/main/desktopCliAppImage.ts",
+      "digest": "d09afe13baff4a9705885dbea3a99e2ef86879aad154121c311723c3677f4ecd",
+      "exports": ["appImageCliLauncher"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopCliRegistration.ts",
+      "source": "src/main/desktopCliRegistration.ts",
+      "digest": "b541d674d1a240e100b90a1cb5fbbba66af0b9fd6f84e59f506e9ef38a1ebe47",
+      "exports": [
+        "DESKTOP_CLI_REGISTRATION_VERSION",
+        "registerPosixDesktopCli",
+        "shouldRegisterPosixDesktopCli"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopCliShell.ts",
+      "source": "src/main/desktopCliShell.ts",
+      "digest": "0cfe8d83279039d01618fb529cb0192aab32446a99081a2fdc8f5f9fa90e3af0",
+      "exports": ["registerPosixDesktopCliForShell"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopPromotionProgress.ts",
+      "source": "src/main/desktopPromotionProgress.ts",
+      "digest": "a1797cca3dd23827a53ac0f140491b18da7299a81b03cef0b5e2fb1aabbcc371",
+      "exports": ["PROMOTION_PROGRESS_THRESHOLD_BYTES", "openDesktopPromotionProgress"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/diagnostics/appMetricsSample.ts",
+      "source": "src/main/diagnostics/appMetricsSample.ts",
+      "digest": "62b15c55cfed23c803224a840961a50a789f9fc3ccc2b401ba7e8c5993dc25ab",
+      "exports": ["sampleElectronAppMetrics"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/diagnostics/mainEvent.ts",
+      "source": "src/main/diagnostics/mainEvent.ts",
+      "digest": "9b82feb6aa8dbf524aac91e6d3420d195d0606600e1b3fc2cbb1c3ecbbe0bd03",
+      "exports": ["prepareMainSentryEvent"],
+      "status": "verified",
+      "proofs": ["desktop-diagnostics-policy"]
+    },
+    {
+      "id": "shell:src/main/diagnostics/nativeCrash.ts",
+      "source": "src/main/diagnostics/nativeCrash.ts",
+      "digest": "96261b43522e5254ee550f92a0a02e027dd4e36919c795ae5e6ddfef4145e437",
+      "exports": ["classifyNativeCrashEvent"],
+      "status": "verified",
+      "proofs": ["desktop-diagnostics-policy"]
+    },
+    {
+      "id": "shell:src/main/diagnostics/processGone.ts",
+      "source": "src/main/diagnostics/processGone.ts",
+      "digest": "665a132d7ea92dcbf0f7b266d3de2e4ea65112951ce2eef3edffa8110cd166b7",
+      "exports": ["classifyRendererProcessGone"],
+      "status": "verified",
+      "proofs": ["desktop-diagnostics-policy"]
+    },
+    {
+      "id": "shell:src/main/diagnostics/sentry.ts",
+      "source": "src/main/diagnostics/sentry.ts",
+      "digest": "1e1901cb5882280db1790a4d0ea4786105e8b95df239f33d6fd61739397e1e60",
+      "exports": ["captureMainException", "initializeMainSentry", "isSentryConfigured"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/hostServices/AgentVisionService.ts",
+      "source": "src/main/hostServices/AgentVisionService.ts",
+      "digest": "553e9b873bfaed84001bc4a254bb0ed2debc809bf23b6dcb784def94d3cc3514",
+      "exports": ["AgentVisionService"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/hostServices/RemoteBrowserGateway.ts",
+      "source": "src/main/hostServices/RemoteBrowserGateway.ts",
+      "digest": "359e980a04858996f5d984abb8e0a456416cf6cc29ef3e0e73bdb141d38da313",
+      "exports": ["RemoteBrowserGateway"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/hostServices/StreamableHttpMcpIngress.ts",
+      "source": "src/main/hostServices/StreamableHttpMcpIngress.ts",
+      "digest": "07908d43e9c871bec34b4627ced0506ca949181f57d876eb384bda4283aa1b0f",
+      "exports": ["StreamableHttpMcpIngress"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/hostServices/chromeNativeHostRegistration.ts",
+      "source": "src/main/hostServices/chromeNativeHostRegistration.ts",
+      "digest": "290da9442ff941bd205a758be929501f0795c92298057a0f884c8d0263881731",
+      "exports": ["registerSelectedChromeNativeHost"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/hostServices/composeHostServices.ts",
+      "source": "src/main/hostServices/composeHostServices.ts",
+      "digest": "31e26e3b3dc70370022a66468a87ad7cb0a4259e7fe476553f56d375c3fa0787",
+      "exports": ["composeHostServices"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/hostServices/discoverProjectIcon.ts",
+      "source": "src/main/hostServices/discoverProjectIcon.ts",
+      "digest": "a5f3ec7de2c9b8b43ef0f2d07d109aba00b0c9eb06a571d19d72aa945b736f8b",
+      "exports": [
+        "detectProjectIconFile",
+        "isReadableImageFile",
+        "listProjectIconFiles",
+        "pickDirectoryIconFile",
+        "resolveContainedFile",
+        "scanProjectIconCandidates"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/hostServices/publishToolInputSchema.ts",
+      "source": "src/main/hostServices/publishToolInputSchema.ts",
+      "digest": "b128c4a6da8de36b4242c2769885070f458ff6e889fe7bdaa430a8036c48704e",
+      "exports": ["isJsonRecord", "publishToolInputSchema"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/i18n/promotionMessages.generated.ts",
+      "source": "src/main/i18n/promotionMessages.generated.ts",
+      "digest": "eaa58e492dda4ceca18f14f25806435b03a8f0f7bd64e2d8066d45b97cb4b953",
+      "exports": ["PROMOTION_PROGRESS_MESSAGES"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/i18n/promotionProgressLocale.ts",
+      "source": "src/main/i18n/promotionProgressLocale.ts",
+      "digest": "3b743f096697d2a1c652f9d740ae21533408cb29e61c6ded699d62f8654a5e1f",
+      "exports": [
+        "PROMOTION_SETTINGS_READ_MAX_BYTES",
+        "promotionProgressStringsFor",
+        "readSavedLocaleSetting",
+        "resolvePromotionProgressStrings"
+      ],
+      "status": "verified",
+      "proofs": ["desktop-promotion-locale"]
+    },
+    {
+      "id": "shell:src/main/ipc/localHandlers.ts",
+      "source": "src/main/ipc/localHandlers.ts",
+      "digest": "40b10a61fc059c8c6946363c87ab8a089d804fb45a21f998fd942bfe52354310",
+      "exports": ["createLocalIpcHandlers", "showAddFilesDialog"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/ipc/registerHandlers.ts",
+      "source": "src/main/ipc/registerHandlers.ts",
+      "digest": "506c16de2a49bae228a6d1445bcd57a9b2fa8cf461616b9217042a87951cdd67",
+      "exports": ["registerIpcHandlers"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/keybindingsApply.ts",
+      "source": "src/main/keybindingsApply.ts",
+      "digest": "202de03c20018ded311b1139f420b4d980fee4b2333c11812eee62bd57b2277e",
+      "exports": ["applyKeybindingsWrite"],
+      "status": "verified",
+      "proofs": ["desktop-keybindings-apply"]
+    },
+    {
+      "id": "shell:src/main/keybindingsFile.ts",
+      "source": "src/main/keybindingsFile.ts",
+      "digest": "dd721dd56ec5d757e7876c709c580cf6ff36b54e728f8f8e44530d75fb96a596",
+      "exports": ["readKeybindingsFile", "writeKeybindingsFile"],
+      "status": "verified",
+      "proofs": ["desktop-keybindings"]
+    },
+    {
+      "id": "shell:src/main/linuxDesktopEnv.ts",
+      "source": "src/main/linuxDesktopEnv.ts",
+      "digest": "fc8ba79ab7e1785e72d584c730c5fc6ba8ca837456c80b134122a091e25724eb",
+      "exports": ["configureLinuxDesktopSwitches", "isHyprlandOrOmarchySession"],
+      "status": "verified",
+      "proofs": ["desktop-platform-policy"]
+    },
+    {
+      "id": "shell:src/main/macAppPathMigration.ts",
+      "source": "src/main/macAppPathMigration.ts",
+      "digest": "6a0fc70be7dd5786d87385df6884b8de5e52cf8ac9bf1c934d0d38fa762d1b6b",
+      "exports": ["repairLegacyMacAppPath"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/macDockIcon.ts",
+      "source": "src/main/macDockIcon.ts",
+      "digest": "a517e735839158711b70b9b1d5431c32cbee8719faa039a55a94617e43c083e6",
+      "exports": ["refreshMacDockIcon"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/main.ts",
+      "source": "src/main/main.ts",
+      "digest": "f861ac5d911185ff8c0a490c5d490a502a4a08b01583c5e04a2dc88cfda8e245",
+      "exports": [],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/mockKeychain.ts",
+      "source": "src/main/mockKeychain.ts",
+      "digest": "0ea9bb30bde5b8abed0fc38cdc038d694c73c5bd595d8f8ae4b11cf08af154ef",
+      "exports": ["shouldUseMockKeychain"],
+      "status": "verified",
+      "proofs": ["desktop-platform-policy"]
+    },
+    {
+      "id": "shell:src/main/osNotifications.ts",
+      "source": "src/main/osNotifications.ts",
+      "digest": "910ff92da35e27898b8bed87219123968a1edb312e961c9bd8a4475ce3bcdef5",
+      "exports": ["showOsNotification", "showUserNotificationFallback"],
+      "status": "verified",
+      "proofs": ["desktop-os-notifications"]
+    },
+    {
+      "id": "shell:src/main/preload.ts",
+      "source": "src/main/preload.ts",
+      "digest": "421aafc059a0d30e9c2e7c9e925a156cecb1f4f8c365fea58320fd294400ab18",
+      "exports": [],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/processStdio.ts",
+      "source": "src/main/processStdio.ts",
+      "digest": "85323552e869678c8e95a39819684fda10a1d62867860fb6609f0a3eeb2edce8",
+      "exports": ["installProcessStdioErrorHandlers"],
+      "status": "verified",
+      "proofs": ["desktop-platform-policy"]
+    },
+    {
+      "id": "shell:src/main/projectDirectory.ts",
+      "source": "src/main/projectDirectory.ts",
+      "digest": "9bc008574a83648f58baab6aaea6d249795ba49699d18e680ced1e67f43b761b",
+      "exports": ["createProjectDirectory", "describeMkdirError"],
+      "status": "verified",
+      "proofs": ["desktop-project-directory"]
+    },
+    {
+      "id": "shell:src/main/projectIconDetect.ts",
+      "source": "src/main/projectIconDetect.ts",
+      "digest": "0aa5b4c9d269242131bf8c55bddef0c335a55591072260b237fd2edc80c87ef3",
+      "exports": ["detectProjectIconFile", "listProjectIconFiles"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/quickComposerShortcut.ts",
+      "source": "src/main/quickComposerShortcut.ts",
+      "digest": "93b138c40671f91722901c1d8aff3e2b2cba728ab14f647f523b9a372692b600",
+      "exports": [
+        "QuickComposerShortcutManager",
+        "QuickComposerShortcutUnavailableError",
+        "resolveQuickComposerAccelerators"
+      ],
+      "status": "verified",
+      "proofs": ["desktop-quick-shortcut"]
+    },
+    {
+      "id": "shell:src/main/remote/loopbackCertificatePin.ts",
+      "source": "src/main/remote/loopbackCertificatePin.ts",
+      "digest": "4fbf32db1b47bfdae087538eb3e4d2fcc50644ac35b4f37f53375fdd3c9e462f",
+      "exports": ["installLoopbackCertificatePin", "isLoopbackCertificateHostname"],
+      "status": "verified",
+      "proofs": ["desktop-remote-pins"]
+    },
+    {
+      "id": "shell:src/main/remote/managedLoopbackCertificatePin.ts",
+      "source": "src/main/remote/managedLoopbackCertificatePin.ts",
+      "digest": "7805519e76cff364f88c8b8cc6377aee89cc92fa8ddb25074b3864d67602f732",
+      "exports": ["installManagedLoopbackCertificatePin"],
+      "status": "verified",
+      "proofs": ["desktop-remote-pins"]
+    },
+    {
+      "id": "shell:src/main/remote/remoteCertificatePins.ts",
+      "source": "src/main/remote/remoteCertificatePins.ts",
+      "digest": "2e7243036aa98b6c802ae188af453f78b213a91eb11d43fd37781af68d6285ef",
+      "exports": [
+        "chromiumCertificateVerdict",
+        "hasRemoteCertificatePin",
+        "hasRemoteCertificatePinForHost",
+        "matchesRemoteCertificatePin",
+        "recordChromiumCertificateVerdict",
+        "registerRemoteCertificatePin",
+        "removeRemoteCertificatePin"
+      ],
+      "status": "verified",
+      "proofs": ["desktop-remote-pins"]
+    },
+    {
+      "id": "shell:src/main/remoteHttp/RemoteHttpBridgeSupervisor.ts",
+      "source": "src/main/remoteHttp/RemoteHttpBridgeSupervisor.ts",
+      "digest": "71135c23686ca6e451c829ba018335f66ffb19fa318e217fa43db4d487aa87aa",
+      "exports": ["RemoteHttpBridgeSupervisor"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/remoteHttp/RemoteHttpBridgeSupervisorSupport.ts",
+      "source": "src/main/remoteHttp/RemoteHttpBridgeSupervisorSupport.ts",
+      "digest": "bd3b37df4b47b60cf5aafcdbd48e5fcde62c1485d5173765efe9446cb90e06a5",
+      "exports": [
+        "EMPTY_STATS",
+        "SPAWN_TIMEOUT_MS",
+        "STATS_QUERY_TIMEOUT_MS",
+        "clearTimer",
+        "unrefTimer"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/remoteHttp/registerRemoteHttpBridgeIpc.ts",
+      "source": "src/main/remoteHttp/registerRemoteHttpBridgeIpc.ts",
+      "digest": "912c0b28191c38bf9f61190ae2d1a95a26e1e5f74dc2180cd737bb231d420e15",
+      "exports": ["registerRemoteHttpBridgeIpc"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/remoteHttp/remoteHttpBridgeTestHarness.ts",
+      "source": "src/main/remoteHttp/remoteHttpBridgeTestHarness.ts",
+      "digest": "db6a2d627b414ed4c48c82b5b79e7d595325003d9e1975b5ebb3e229d4e2c8d2",
+      "exports": [
+        "createInMemoryBridgePortPair",
+        "createQueuedCloningBridgePortPair",
+        "payloadOf",
+        "sha256Bytes",
+        "spawnHostdRemoteHttpBridge",
+        "startLoopbackHttpServer",
+        "toClientPort",
+        "toWorkerPort"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/safeStorageHealth.ts",
+      "source": "src/main/safeStorageHealth.ts",
+      "digest": "b397f6c24ff152fa9e354d00ba23b3ebe3687a5702bbf27dea6ce2dd7eecca33",
+      "exports": [
+        "SAFE_STORAGE_LATCH_WARNING",
+        "reprobeSafeStorageHealth",
+        "resetSafeStorageHealthForTests",
+        "safeStorageHealth"
+      ],
+      "status": "verified",
+      "proofs": ["desktop-platform-policy"]
+    },
+    {
+      "id": "shell:src/main/singleInstanceRefusal.ts",
+      "source": "src/main/singleInstanceRefusal.ts",
+      "digest": "999d52acb2c1c318efc39c063a2d4f4b303d6d2dbf42709027a6f4d053c6243c",
+      "exports": [
+        "describeSingleInstanceRefusal",
+        "isProcessAlive",
+        "parseSingletonLockTarget",
+        "readSingletonLockTarget",
+        "reportSingleInstanceRefusal"
+      ],
+      "status": "verified",
+      "proofs": ["desktop-startup-policy"]
+    },
+    {
+      "id": "shell:src/main/sleepInhibitor.ts",
+      "source": "src/main/sleepInhibitor.ts",
+      "digest": "3186732a060df6d8de7d565d3c40240f113182cf9dd5be2ab5e22015e2689071",
+      "exports": ["createScreenLockInhibitor", "createSleepInhibitor"],
+      "status": "verified",
+      "proofs": ["desktop-sleep-policy"]
+    },
+    {
+      "id": "shell:src/main/sleepPolicy.ts",
+      "source": "src/main/sleepPolicy.ts",
+      "digest": "d60a7772c2cf37abc7220f29b4631dda5626f22cf1af2a76386e8a99d3e42276",
+      "exports": ["shouldPreventScreenLock", "shouldPreventSystemSleep"],
+      "status": "verified",
+      "proofs": ["desktop-sleep-policy"]
+    },
+    {
+      "id": "shell:src/main/standaloneAttachMode.ts",
+      "source": "src/main/standaloneAttachMode.ts",
+      "digest": "df6b6a21d65692fa44f13750ef460b88fec78a07d95d32246de4a108bc9cec4b",
+      "exports": ["startStandaloneAttachMode"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/startupFailureDialog.ts",
+      "source": "src/main/startupFailureDialog.ts",
+      "digest": "538d1cebf81056f7add9f2311d967126cd6aeaf0de0d330b2fea6a0c4aafa23b",
+      "exports": [
+        "applyStartupFailureChoice",
+        "describeStartupFailureDialog",
+        "handleStartupFailure",
+        "shouldShowStartupFailureDialog",
+        "showStartupFailureDialog"
+      ],
+      "status": "verified",
+      "proofs": ["desktop-backend-lifecycle"]
+    },
+    {
+      "id": "shell:src/main/startupSettings.ts",
+      "source": "src/main/startupSettings.ts",
+      "digest": "bb96ce498cc3bce49d4cbdb61fb82d58aaf05e34ecfd69a56a08d15980579898",
+      "exports": [
+        "WINDOWS_STARTUP_ARGUMENT",
+        "isWindowsStartupLaunch",
+        "shouldStartMinimized",
+        "syncWindowsStartupRegistration"
+      ],
+      "status": "verified",
+      "proofs": ["desktop-startup-policy"]
+    },
+    {
+      "id": "shell:src/main/testing/smokeNativeControls.ts",
+      "source": "src/main/testing/smokeNativeControls.ts",
+      "digest": "62a62b2929a37b36b77dc8f168eea0c75285c130e55d9b3e5eac7c04e3a68e25",
+      "exports": ["installSmokeNativePreload", "registerSmokeNativeControls"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/tray.ts",
+      "source": "src/main/tray.ts",
+      "digest": "c7f50cf0afddf910024b3e30da3894fa77b5f3dad24d3c617d4b704f93ec3963",
+      "exports": ["createTray", "resolveTrayIconPath"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/updates/autoUpdater.ts",
+      "source": "src/main/updates/autoUpdater.ts",
+      "digest": "0082a749bb2f32bd704d28c2c578717336eaae4401ece96c555f17a0de9baeaf",
+      "exports": ["createAutoUpdaterController"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/updates/updateDownload.ts",
+      "source": "src/main/updates/updateDownload.ts",
+      "digest": "9c444793a5094321f5696264cc397d3b0a770c404b7006ce712493ae7be6b1ab",
+      "exports": [
+        "UPDATE_DOWNLOAD_FIRST_PROGRESS_STALL_MS",
+        "UPDATE_DOWNLOAD_PROGRESS_STALL_MS",
+        "UpdateDownloadStallError",
+        "createDownloadStallWatch",
+        "createUpdaterCancellationToken",
+        "downloadUpdateWithStallFallback"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/updates/updateErrorPolicy.ts",
+      "source": "src/main/updates/updateErrorPolicy.ts",
+      "digest": "588fb18422b8bcf2a762f254260c4d760bfd633e7f68e7feb6d971e5991aadd5",
+      "exports": ["UpdateDiagnosticError", "buildUpdateDiagnosticTags", "classifyUpdateFailure"],
+      "status": "verified",
+      "proofs": ["desktop-diagnostics-policy"]
+    },
+    {
+      "id": "shell:src/main/usageLogin/UsageLoginCookieMirror.ts",
+      "source": "src/main/usageLogin/UsageLoginCookieMirror.ts",
+      "digest": "49807ad8ae95742e0e2f2e54949e5737b8f60fc796961eb78b40222b8245711a",
+      "exports": ["startUsageLoginCookieMirror"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/UsageLoginManager.ts",
+      "source": "src/main/usageLogin/UsageLoginManager.ts",
+      "digest": "8663de5d3e6724e6d5162ea08130fc4e3deb395cf4808388a4c784954cb1a221",
+      "exports": ["UsageLoginManager"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/aiStudioBalance.ts",
+      "source": "src/main/usageLogin/aiStudioBalance.ts",
+      "digest": "17f3f95e92f8afe439dd15fece4b31e512de2b0761aff8e7ff6c5dd1758a68bd",
+      "exports": [
+        "billingUrl",
+        "parseAiStudioCents",
+        "parseAiStudioGcpCents",
+        "readAiStudioBalance"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/fetchHttpClient.ts",
+      "source": "src/main/usageLogin/fetchHttpClient.ts",
+      "digest": "d8f3690327ed265508a8e6f112ff43d49b148f10eeb25e4fb35b654f93e362bf",
+      "exports": ["fetchHttpClient"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/openCodeLoginProbe.ts",
+      "source": "src/main/usageLogin/openCodeLoginProbe.ts",
+      "digest": "dc7eddeba838db7b8d9f7302fee41cf40ee858cdcae13345db860c6443d23972",
+      "exports": ["isOpenCodeLoginCookieLive"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/providerLoginConfigs.ts",
+      "source": "src/main/usageLogin/providerLoginConfigs.ts",
+      "digest": "af391704c82f2f79db4f6ef766efc200ef725c968a15490aac66532e9963b350",
+      "exports": [
+        "PROVIDER_CONFIGS",
+        "USAGE_PROVIDER_BY_ID",
+        "cookieLoginTargets",
+        "usageProviderLabel"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/qoderLoginProbe.ts",
+      "source": "src/main/usageLogin/qoderLoginProbe.ts",
+      "digest": "80f5df2535a739f2c1fb2b03486b644aa3a6a791593bd0b03cb4ab876437add3",
+      "exports": ["isQoderLoginCookieLive"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/reloadBalance.ts",
+      "source": "src/main/usageLogin/reloadBalance.ts",
+      "digest": "2b11651b2f5f15e63105abe8218efc5351d7818549d6d7e8d77f411560953a0e",
+      "exports": ["reloadBalance"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/visibleBalance.ts",
+      "source": "src/main/usageLogin/visibleBalance.ts",
+      "digest": "fbcad104925561daaace1b63386617667e98963362b7118e34ed27f32b3d58ad",
+      "exports": ["accountTag", "observeVisibleBalances"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/userDataPath.ts",
+      "source": "src/main/userDataPath.ts",
+      "digest": "fcd4d0da03b7acfba4f3e192eb16d51251de21a54bb334018d62360787389ac8",
+      "exports": ["resolveElectronUserDataPath"],
+      "status": "verified",
+      "proofs": ["desktop-startup-policy"]
+    },
+    {
+      "id": "shell:src/main/window/createMainWindow.ts",
+      "source": "src/main/window/createMainWindow.ts",
+      "digest": "fd0ec1fb99de95910537f330f6a0da86bf2d39b77f63288d1fb1c3638047e136",
+      "exports": ["createMainWindow", "saveWindowBounds"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/createQuickComposerWindow.ts",
+      "source": "src/main/window/createQuickComposerWindow.ts",
+      "digest": "dd157b149a9a5d0912d16606d01c7c24728dc74f7e399f28b3f9b39ca87a05bf",
+      "exports": [
+        "QUICK_COMPOSER_HEIGHT",
+        "QUICK_COMPOSER_WIDTH",
+        "createQuickComposerWindow",
+        "isQuickComposerBoundsVisible",
+        "positionQuickComposerWindow",
+        "resolveQuickComposerBounds",
+        "showQuickComposerWindow"
+      ],
+      "status": "verified",
+      "proofs": ["desktop-quick-panel"]
+    },
+    {
+      "id": "shell:src/main/window/deferredDevTools.ts",
+      "source": "src/main/window/deferredDevTools.ts",
+      "digest": "d0c7538ca1b553f10f8ff2a5cad26ca9a570ab0c8dcc0bd8f9c0e0b59f45bbc5",
+      "exports": [
+        "DEFERRED_DEVTOOLS_TIMEOUT_MS",
+        "notifyRendererStartupReady",
+        "openDevToolsAfterStartup"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/loginLaunchWindow.ts",
+      "source": "src/main/window/loginLaunchWindow.ts",
+      "digest": "0770b9c07b5f2409bcfe8b079260788d8dabfab089b5bc453a77da9a2a49c5fd",
+      "exports": ["LOGIN_LAUNCH_WINDOW_DELAY_MS", "deferLoginLaunchWindow"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/mainRendererInvalidation.ts",
+      "source": "src/main/window/mainRendererInvalidation.ts",
+      "digest": "3dc6abde1fb2b0cb23fa51dfd231faf56683c26b49b3764e2ee37ebbcd610c6c",
+      "exports": ["installMainRendererInvalidation"],
+      "status": "verified",
+      "proofs": ["desktop-platform-policy"]
+    },
+    {
+      "id": "shell:src/main/window/mainWindowClose.ts",
+      "source": "src/main/window/mainWindowClose.ts",
+      "digest": "1e126fb52ccab56709c8fb93735848e9998d3fccd02ed4c3955aa8266bb1fa14",
+      "exports": ["createMainWindowCloseLifecycle"],
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
+    },
+    {
+      "id": "shell:src/main/window/onceWindowReady.ts",
+      "source": "src/main/window/onceWindowReady.ts",
+      "digest": "b5ea80fbb4df7d3e534ccabc459912782200052c0506f8f4f48eb75c172b17a9",
+      "exports": ["onceWindowReady"],
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
+    },
+    {
+      "id": "shell:src/main/window/quickComposerLifecycle.ts",
+      "source": "src/main/window/quickComposerLifecycle.ts",
+      "digest": "ddfefcd39c1364dcde0afe188e575ef636b80fb5a66825d82c9fd2f839120961",
+      "exports": [
+        "QUICK_COMPOSER_REQUEST_DISMISS_DELAY_MS",
+        "QUICK_COMPOSER_SUBMIT_DISMISS_DELAY_MS",
+        "QuickComposerLifecycle"
+      ],
+      "status": "verified",
+      "proofs": ["desktop-quick-composer", "desktop-quick-lifecycle"]
+    },
+    {
+      "id": "shell:src/main/window/quitUiConceal.ts",
+      "source": "src/main/window/quitUiConceal.ts",
+      "digest": "88992c0914c2641cec13bac8e92fa13f80222df80638fe92eb617fc8d8b0149b",
+      "exports": ["concealAppUiForQuit"],
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
+    },
+    {
+      "id": "shell:src/main/window/showAndFocusWindow.ts",
+      "source": "src/main/window/showAndFocusWindow.ts",
+      "digest": "042e190008a83da39eb3215d4bba6314ef06c89e0db5174467d7658e99f25481",
+      "exports": ["keepWindowsHiddenForQuit", "showAndFocusWindow", "windowsKeptHiddenForQuit"],
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
+    },
+    {
+      "id": "shell:src/main/window/sideChatOwnershipStorage.ts",
+      "source": "src/main/window/sideChatOwnershipStorage.ts",
+      "digest": "de5f82758dd78a32d6094489da0d3a5828889adbcb96e5f523e07ac31f0844f9",
+      "exports": ["createSideChatOwnershipStorage", "sideChatOwnershipSchema"],
+      "status": "verified",
+      "proofs": ["desktop-side-chat-ownership"]
+    },
+    {
+      "id": "shell:src/main/window/sideChatWindows.ts",
+      "source": "src/main/window/sideChatWindows.ts",
+      "digest": "27d5a2a61c07fc1b3d75d1d18b4e234adad29f3dd08e8ac0bd5ecab33220a478",
+      "exports": ["getSideChatWindows", "isSideChatWindow", "registerSideChatWindowIpc"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/threadWindows.ts",
+      "source": "src/main/window/threadWindows.ts",
+      "digest": "6e9c3054a9b7afa76242798193c17bfebf1d3e13fa0beb98891baf71b6966258",
+      "exports": [
+        "findThreadWindow",
+        "getThreadWindows",
+        "isThreadWindow",
+        "registerThreadWindowIpc"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/windowChromeHeight.ts",
+      "source": "src/main/window/windowChromeHeight.ts",
+      "digest": "6389722318f4fdf626d89d06adbc7172563a57a3c0b84fac3f6200e4b597ece0",
+      "exports": ["DEFAULT_WINDOW_CHROME_HEIGHT"],
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
+    },
+    {
+      "id": "shell:src/main/window/windowDrag.ts",
+      "source": "src/main/window/windowDrag.ts",
+      "digest": "c05e53a7450bd582d49a8d4cbb32aadcf3e42839cffc3c271647c2fe09482de4",
+      "exports": ["registerWindowDragIpc"],
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
+    },
+    {
+      "id": "shell:src/main/window/windowGeometry.ts",
+      "source": "src/main/window/windowGeometry.ts",
+      "digest": "6f8c153c1db7e2f240849f09f2115327b82ff89042744026f58a7d54c7eca7cc",
+      "exports": ["MIN_VISIBLE_WINDOW_OVERLAP_PX", "rectOverlapsWorkArea"],
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
+    },
+    {
+      "id": "shell:src/main/window/windowHardening.ts",
+      "source": "src/main/window/windowHardening.ts",
+      "digest": "9c1c13a37874775965de1495d8d2d88be0a9d1287399aac2c28a12e376129cf2",
+      "exports": [
+        "buildRendererAdditionalArguments",
+        "installAppNavigationGuards",
+        "installRendererReloadGuard",
+        "noteRendererWindowClose",
+        "requestTrackedRendererReload",
+        "setManagedMcpAppSandboxEndpoint"
+      ],
+      "status": "verified",
+      "proofs": ["desktop-window-hardening"]
+    },
+    {
+      "id": "shell:src/main/window/windowMaterial.ts",
+      "source": "src/main/window/windowMaterial.ts",
+      "digest": "e7c0b710cbd1b15482fa39bd7ea9213c0abb2db717c6575cd5f76b8b3753eac7",
+      "exports": ["supportsNativeWindowMaterial", "syncNativeThemeForMaterial"],
+      "status": "verified",
+      "proofs": ["desktop-window-lifecycle"]
+    },
+    {
+      "id": "shell:src/main/windowsCameraAccess.ts",
+      "source": "src/main/windowsCameraAccess.ts",
+      "digest": "49babe82b91952bbae1c2947abb41b6e65ba595867933841964f79643346245b",
+      "exports": ["disableWindowsCameraAccess"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/windowsJobObject.ts",
+      "source": "src/main/windowsJobObject.ts",
+      "digest": "b849b1fc290ff054b0b964e368e1209671cf2c011573f817102c3d5cce3b1b60",
+      "exports": ["WindowsJobObjectManager"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/windowsNativeJobObject.ts",
+      "source": "src/main/windowsNativeJobObject.ts",
+      "digest": "3d6d6b9c7942ef9e6e5149995506161b8cec2982bab5aa222115cc1a627af546",
+      "exports": ["NativeWindowsJobObjectManager", "createWindowsJobObjectOwner"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:browser.back",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:browser.focus-address-bar",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:browser.forward",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:browser.hard-reload",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:browser.reload",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:browser.tab.new",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:browser.toggle",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:changelog.open",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-open-complete"]
+    },
+    {
+      "id": "shortcut:chat.command.${command.id}",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:composer.cycle-effort",
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
+    },
+    {
+      "id": "shortcut:composer.cycle-permission",
+      "status": "verified",
+      "proofs": ["permission-cycle"]
+    },
+    {
+      "id": "shortcut:composer.new-line",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:composer.next-sent-message",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:composer.open-model-picker",
+      "status": "verified",
+      "proofs": ["shortcut-command-dispatch"]
+    },
+    {
+      "id": "shortcut:composer.previous-sent-message",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:composer.send",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:composer.start-dictation",
+      "status": "verified",
+      "proofs": ["dictation", "voice-submit"]
+    },
+    {
+      "id": "shortcut:composer.toggle-fast",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:composer.toggle-work-plan",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:custom:${binding.command}:${binding.key ?? binding.mac ?? binding.windows ?? binding.linux ?? \"\"}",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:editor.close",
+      "status": "verified",
+      "proofs": ["editor-commands"]
+    },
+    {
+      "id": "shortcut:editor.open",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:editor.save",
+      "status": "verified",
+      "proofs": ["shortcut-command-dispatch"]
+    },
+    {
+      "id": "shortcut:editor.toggle-markdown-preview",
+      "status": "verified",
+      "proofs": ["editor-commands"]
+    },
+    {
+      "id": "shortcut:files.open",
+      "status": "verified",
+      "proofs": ["editor-files-command"]
+    },
+    {
+      "id": "shortcut:files.toggle",
+      "status": "verified",
+      "proofs": ["shortcut-command-dispatch"]
+    },
+    {
+      "id": "shortcut:find.open",
+      "status": "verified",
+      "proofs": ["git-diff-search-and-find-bar"]
+    },
+    {
+      "id": "shortcut:git.open",
+      "status": "verified",
+      "proofs": ["review-mode"]
+    },
+    {
+      "id": "shortcut:git.submit-form",
+      "status": "verified",
+      "proofs": ["commit-message-control"]
+    },
+    {
+      "id": "shortcut:overlay.close",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:palette.open",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:pane.close",
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
+    },
+    {
+      "id": "shortcut:project.add",
+      "status": "verified",
+      "proofs": ["project-launcher"]
+    },
+    {
+      "id": "shortcut:project.settings.open",
+      "status": "verified",
+      "proofs": ["open-project-options"]
+    },
+    {
+      "id": "shortcut:quick-composer.toggle",
+      "status": "verified",
+      "proofs": ["desktop-quick-shortcut-command-partial"]
+    },
+    {
+      "id": "shortcut:script.${action.id}.run",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:settings.open",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-open-complete", "preference-pages"]
+    },
+    {
+      "id": "shortcut:sidebar.toggle",
+      "status": "verified",
+      "proofs": ["shortcut-command-dispatch"]
+    },
+    {
+      "id": "shortcut:tab.next",
+      "status": "verified",
+      "proofs": ["editor-remaining", "editor-tab-cycle-shortcuts"]
+    },
+    {
+      "id": "shortcut:tab.previous",
+      "status": "verified",
+      "proofs": ["editor-remaining", "editor-tab-cycle-shortcuts"]
+    },
+    {
+      "id": "shortcut:terminal.command.run",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:terminal.copy",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:terminal.paste",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:terminal.toggle",
+      "status": "verified",
+      "proofs": ["terminal-ui", "thread-shortcuts-and-global-terminal"]
+    },
+    {
+      "id": "shortcut:thread.archive",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:thread.new",
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
+    },
+    {
+      "id": "shortcut:thread.new.panel",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:thread.next",
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
+    },
+    {
+      "id": "shortcut:thread.nextInWorkspace",
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
+    },
+    {
+      "id": "shortcut:thread.previous",
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
+    },
+    {
+      "id": "shortcut:thread.previousInWorkspace",
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
+    },
+    {
+      "id": "shortcut:thread.recent.next",
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
+    },
+    {
+      "id": "shortcut:thread.recent.previous",
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
+    },
+    {
+      "id": "shortcut:thread.rename",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:thread.search.open",
+      "status": "verified",
+      "proofs": ["lane-d-shortcuts-complete"]
+    },
+    {
+      "id": "shortcut:thread.star",
+      "status": "verified",
+      "proofs": ["thread-shortcuts-and-global-terminal"]
+    },
+    {
+      "id": "view:AutomationsView",
+      "source": "src/renderer/views/AutomationsView",
+      "status": "verified",
+      "proofs": ["automation-workspace", "lane-b-automations-view"]
+    },
+    {
+      "id": "view:ExperimentView",
+      "source": "src/renderer/views/ExperimentView",
+      "status": "verified",
+      "proofs": ["lane-c-experiment-view-parity"]
+    },
+    {
+      "id": "view:FileEditorOverlay",
+      "source": "src/renderer/views/FileEditorOverlay",
+      "status": "partial",
+      "proofs": ["compact-workspace", "editor-remaining"]
+    },
+    {
+      "id": "view:GitHubActionsView",
+      "source": "src/renderer/views/GitHubActionsView",
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-view"]
+    },
+    {
+      "id": "view:GitReviewOverlay",
+      "source": "src/renderer/views/GitReviewOverlay",
+      "status": "partial",
+      "proofs": [
+        "compact-workspace",
+        "git-review",
+        "review-annotation-surface",
+        "shared-diff-controls"
+      ]
+    },
+    {
+      "id": "view:GlobalTerminalPanel",
+      "source": "src/renderer/views/GlobalTerminalPanel",
+      "status": "verified",
+      "proofs": ["terminal-ui", "thread-shortcuts-and-global-terminal"]
+    },
+    {
+      "id": "view:HomeView",
+      "source": "src/renderer/views/HomeView.tsx",
+      "status": "verified",
+      "proofs": ["concurrent-projects", "lane-d-home-view-parity"]
+    },
+    {
+      "id": "view:LoginTerminalOverlay",
+      "source": "src/renderer/views/LoginTerminalOverlay",
+      "status": "verified",
+      "proofs": ["client-login-session-1119", "pending-login-session"]
+    },
+    {
+      "id": "view:MainView",
+      "source": "src/renderer/views/MainView",
+      "status": "partial",
+      "proofs": ["concurrent-projects"]
+    },
+    {
+      "id": "view:ProfileOverlay",
+      "source": "src/renderer/views/ProfileOverlay",
+      "status": "verified",
+      "proofs": ["profile-settings"]
+    },
+    {
+      "id": "view:ProjectSettingsOverlay",
+      "source": "src/renderer/views/ProjectSettingsOverlay",
+      "status": "partial",
+      "proofs": ["project-options", "project-search-overrides"]
+    },
+    {
+      "id": "view:PullRequestsOverlay",
+      "source": "src/renderer/views/PullRequestsOverlay",
+      "status": "partial",
+      "proofs": ["pending-pr-ask", "review-workspace"]
+    },
+    {
+      "id": "view:PullRequestsView",
+      "source": "src/renderer/views/PullRequestsView",
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-view", "shared-diff-controls"]
+    },
+    {
+      "id": "view:QuickComposerOverlay",
+      "source": "src/renderer/views/QuickComposerOverlay",
+      "status": "verified",
+      "proofs": ["client-quick-draft-1288", "desktop-quick-composer", "pending-quick-draft"]
+    },
+    {
+      "id": "view:SettingsOverlay",
+      "source": "src/renderer/views/SettingsOverlay",
+      "status": "partial",
+      "proofs": [
+        "archive-manage",
+        "device-themes",
+        "helper-settings",
+        "preference-pages",
+        "project-search-overrides",
+        "scoped-settings",
+        "terminal-window-effects",
+        "usage-preferences",
+        "worktree-folders"
+      ]
+    },
+    {
+      "id": "view:WelcomeOverlay",
+      "source": "src/renderer/views/WelcomeOverlay.tsx",
+      "status": "verified",
+      "proofs": ["concurrent-projects", "lane-d-welcome-overlay", "project-folder-panel"]
+    },
+    {
+      "id": "view:WhatsNewOverlay",
+      "source": "src/renderer/views/WhatsNewOverlay.tsx",
+      "status": "verified",
+      "proofs": ["release-ui"]
+    },
+    {
+      "id": "ws-client:agent-vision-unwatch",
+      "status": "verified",
+      "proofs": ["reviewed-vision-stream"]
+    },
+    {
+      "id": "ws-client:agent-vision-watch",
+      "status": "verified",
+      "proofs": ["reviewed-vision-stream"]
+    },
+    {
+      "id": "ws-client:browser-input",
+      "status": "verified",
+      "proofs": ["browser-projection"]
+    },
+    {
+      "id": "ws-client:browser-unwatch",
+      "status": "verified",
+      "proofs": ["browser-projection"]
+    },
+    {
+      "id": "ws-client:browser-watch",
+      "status": "verified",
+      "proofs": ["browser-projection"]
+    },
+    {
+      "id": "ws-client:cross-host-read-result",
+      "status": "verified",
+      "proofs": ["lane-a-mention-bridge"]
+    },
+    {
+      "id": "ws-client:git-state-interests",
+      "status": "verified",
+      "proofs": ["paired-git"]
+    },
+    {
+      "id": "ws-client:ping",
+      "status": "verified",
+      "proofs": ["socket-health-ping-live"]
+    },
+    {
+      "id": "ws-client:terminal-input",
+      "status": "verified",
+      "proofs": ["terminal-input"]
+    },
+    {
+      "id": "ws-client:terminal-unwatch",
+      "status": "verified",
+      "proofs": ["live-shell"]
+    },
+    {
+      "id": "ws-client:terminal-watch",
+      "status": "verified",
+      "proofs": ["terminal-frames"]
+    },
+    {
+      "id": "ws-client:terminal-watch-baseline-ack",
+      "status": "verified",
+      "proofs": ["terminal-frames"]
+    },
+    {
+      "id": "ws-client:thread-item-interests",
+      "status": "verified",
+      "proofs": ["runtime-interest"]
+    },
+    {
+      "id": "ws-server:agent-vision-frame",
+      "status": "verified",
+      "proofs": ["reviewed-vision-stream"]
+    },
+    {
+      "id": "ws-server:browser-frame",
+      "status": "verified",
+      "proofs": ["browser-projection"]
+    },
+    {
+      "id": "ws-server:browser-mirror-status",
+      "status": "verified",
+      "proofs": ["browser-projection"]
+    },
+    {
+      "id": "ws-server:browser-state",
+      "status": "verified",
+      "proofs": ["browser-projection"]
+    },
+    {
+      "id": "ws-server:cross-host-read-cancel",
+      "status": "verified",
+      "proofs": ["lane-a-mention-bridge"]
+    },
+    {
+      "id": "ws-server:cross-host-read-request",
+      "status": "verified",
+      "proofs": ["lane-a-mention-bridge"]
+    },
+    {
+      "id": "ws-server:desktop-event",
+      "status": "verified",
+      "proofs": ["lane-c-remote-image-session-and-desktop-event"]
+    },
+    {
+      "id": "ws-server:event",
+      "status": "verified",
+      "proofs": ["concurrent-projects", "live-shell-snapshot-and-ws-event"]
+    },
+    {
+      "id": "ws-server:pong",
+      "status": "verified",
+      "proofs": ["runtime-core"]
+    },
+    {
+      "id": "ws-server:ready",
+      "status": "verified",
+      "proofs": ["session"]
+    },
+    {
+      "id": "ws-server:resync-required",
+      "status": "verified",
+      "proofs": ["session"]
+    },
+    {
+      "id": "ws-server:terminal-output",
+      "status": "verified",
+      "proofs": ["terminal-frames"]
+    },
+    {
+      "id": "ws-server:terminal-watch-baseline-chunk",
+      "status": "verified",
+      "proofs": ["terminal-frames"]
+    },
+    {
+      "id": "ws-server:terminal-watch-result",
+      "status": "verified",
+      "proofs": ["terminal-frames"]
+    }
+  ]
+}

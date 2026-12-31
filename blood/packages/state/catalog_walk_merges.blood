@@ -1,0 +1,186 @@
+namespace state
+
+fn cw_handle_inventory_response(mut w: CatalogWalk, ci: u64, job: CatalogWalkJob, code: u64, data: str) -> bool {
+    let kind = job.kind
+    let attempt = job.attempt
+    if job.attempt != w.connections[ci].attempt {
+        cw_inventory_finish(mut w, ci, kind, attempt, false)
+        return false
+    }
+    if cw_gate_present(w, ci, kind) {
+        // A new inventory response while a gate owns the slot is invalid; drop.
+        return false
+    }
+    if w.connections[ci].last_removal_at != job.removal_mark {
+        cw_reset_walk(mut w, ci, kind)
+        cw_inventory_finish(mut w, ci, kind, attempt, false)
+        return true
+    }
+    if code != 200 {
+        if kind == .Threads { w.connections[ci].pending_threads = true }
+        else { w.connections[ci].pending_projects = true }
+        cw_inventory_finish(mut w, ci, kind, attempt, false)
+        return true
+    }
+    let cursor_provided = !job.cursor.is_empty()
+    let info_result: Option<protocol.CatalogWalkListInfo> = if kind == .Threads {
+        try protocol.catalog_walk_thread_envelope(data, "inventory", job.inventory_ids, job.cursor)
+    } else {
+        try protocol.catalog_walk_project_envelope(data, "inventory", job.cursor)
+    }
+    let .Some(info) = info_result else {
+        let echo_code = cw_echo_code(data)
+        cw_report_protocol(mut w, ci, kind, echo_code, true)
+        if kind == .Threads { w.connections[ci].pending_threads = true }
+        else { w.connections[ci].pending_projects = true }
+        cw_inventory_finish(mut w, ci, kind, attempt, false)
+        return true
+    }
+    let _ = cursor_provided
+    if kind == .Threads {
+        let parsed: Option<Vec<Thread>> = try cw_parse_thread_rows(data)
+        let .Some(rows) = parsed else {
+            cw_report_protocol(mut w, ci, .Threads, "bounded_response_invalid", true)
+            w.connections[ci].pending_threads = true
+            cw_inventory_finish(mut w, ci, .Threads, attempt, false)
+            return true
+        }
+        if !info.has_inventory_ids { cw_commit_thread_page(mut w, ci, rows, job.guard_seq) }
+        let ids = if info.has_inventory_ids { info.inventory_ids.clone() }
+            else { catalog_walk_thread_ids(rows) }
+        let slot_option = w.connections[ci].threads_slot.clone()
+        let .Some(slot_copy) = slot_option else { cw_inventory_finish(mut w, ci, kind, attempt, false); return true }
+        let frontier: Option<str> = if info.frontier.is_empty() { .None } else { .Some(info.frontier.clone()) }
+        let status = slot_copy.walk.advance(ids, info.next, frontier, CATALOG_WALK_SEGMENT_PAGES)
+        slot_copy.proof = true
+        if status == .CursorRepeat {
+            cw_report_protocol(mut w, ci, .Threads, "cursor_repeat", true)
+            cw_reset_walk(mut w, ci, .Threads)
+            cw_inventory_finish(mut w, ci, .Threads, attempt, false)
+            return true
+        }
+        if status == .SegmentEnd {
+            slot_copy.walk.pages_in_segment = 0
+            w.connections[ci].threads_slot = .Some(slot_copy)
+            cw_inventory_finish(mut w, ci, .Threads, attempt, true)
+            return true
+        }
+        if status == .Complete {
+            if slot_copy.inventory_ids && slot_copy.walk.seen.len() > 0 {
+                let seen_ids: Vec<str> = []
+                for id in slot_copy.walk.seen.items_view() { seen_ids.push(id.clone()) }
+                w.connections[ci].pending_paint_ids = seen_ids
+                w.connections[ci].has_pending_paint_ids = true
+                cw_check_inventory_coverage(mut w, ci)
+            }
+            w.connections[ci].threads_slot = .Some(slot_copy.clone())
+            cw_complete_inventory_pass(mut w, ci, .Threads, slot_copy, attempt)
+            return true
+        }
+        // Advanced: keep the same slot, emit continuation page.
+        w.connections[ci].threads_slot = .Some(slot_copy)
+        if !cw_emit_inventory_request(mut w, ci, .Threads) {
+            cw_inventory_slot_clear(mut w, ci, .Threads)
+            cw_inventory_finish(mut w, ci, .Threads, attempt, false)
+        }
+        return true
+    }
+    let parsed: Option<Vec<Project>> = try cw_parse_project_rows(data)
+    let .Some(rows) = parsed else {
+        cw_report_protocol(mut w, ci, .Projects, "bounded_response_invalid", true)
+        w.connections[ci].pending_projects = true
+        cw_inventory_finish(mut w, ci, .Projects, attempt, false)
+        return true
+    }
+    cw_commit_project_page(mut w, ci, rows)
+    let project_ids: Vec<str> = catalog_walk_project_ids(rows)
+    let slot_option = w.connections[ci].projects_slot.clone()
+    let .Some(slot_copy) = slot_option else {
+        cw_inventory_finish(mut w, ci, .Projects, attempt, false)
+        return true
+    }
+    let frontier: Option<str> = if info.frontier.is_empty() { .None } else { .Some(info.frontier.clone()) }
+    let status = slot_copy.walk.advance(project_ids, info.next, frontier, CATALOG_WALK_SEGMENT_PAGES)
+    slot_copy.proof = true
+    if status == .CursorRepeat {
+        cw_report_protocol(mut w, ci, .Projects, "cursor_repeat", true)
+        cw_reset_walk(mut w, ci, .Projects)
+        cw_inventory_finish(mut w, ci, .Projects, attempt, false)
+        return true
+    }
+    if status == .SegmentEnd {
+        slot_copy.walk.pages_in_segment = 0
+        w.connections[ci].projects_slot = .Some(slot_copy)
+        cw_inventory_finish(mut w, ci, .Projects, attempt, true)
+        return true
+    }
+    if status == .Complete {
+        w.connections[ci].projects_slot = .Some(slot_copy.clone())
+        cw_complete_inventory_pass(mut w, ci, .Projects, slot_copy, attempt)
+        return true
+    }
+    w.connections[ci].projects_slot = .Some(slot_copy)
+    if !cw_emit_inventory_request(mut w, ci, .Projects) {
+        cw_inventory_slot_clear(mut w, ci, .Projects)
+        cw_inventory_finish(mut w, ci, .Projects, attempt, false)
+    }
+    true
+}
+
+fn cw_handle_membership_response(mut w: CatalogWalk, ci: u64, job: CatalogWalkJob, code: u64, data: str) -> bool {
+    let kind = job.kind
+    let attempt = job.attempt
+    if job.attempt != w.connections[ci].attempt {
+        cw_inventory_finish(mut w, ci, kind, attempt, false)
+        return false
+    }
+    let gate_option = cw_take_gate(w, ci, kind)
+    let .Some(gate) = gate_option else { return false }
+    if gate.kind != kind || gate.attempt != attempt || gate.index >= gate.batches.len() {
+        return false
+    }
+    if code != 200 {
+        cw_finish_gate(mut w, ci, kind, attempt)
+        return true
+    }
+    let existing: Option<Vec<str>> = try protocol.catalog_walk_membership_ids(data, job.requested_ids, kind == .Threads)
+    let .Some(existing_ids) = existing else {
+        cw_report_protocol(mut w, ci, kind, "membership_response_invalid", true)
+        cw_finish_gate(mut w, ci, kind, attempt)
+        return true
+    }
+    let resident: Vec<str> = if kind == .Threads {
+        catalog_walk_thread_ids(w.connections[ci].runtime_threads)
+    } else { catalog_walk_project_ids(w.connections[ci].runtime_projects) }
+    let live_newer: Vec<str> = []
+    let newer_ids = live_newer
+    if kind == .Threads {
+        for i in 0..resident.len() {
+            let id = resident[i].clone()
+            if w.connections[ci].applied_thread_seq.get_cloned(id) is .Some(seq) {
+                if seq > gate.walk.started_seq { newer_ids.push(resident[i].clone()) }
+            }
+        }
+    }
+    let protected: Vec<str> = if kind == .Threads {
+        let ids: Vec<str> = []
+        for id in w.connections[ci].protected_thread_ids.items_view() { ids.push(id.clone()) }
+        ids
+    } else { [] }
+    let absent = catalog_walk_absent_ids(job.requested_ids, existing_ids, protected, newer_ids, resident)
+    if !absent.is_empty() { cw_commit_confirmed_removal(mut w, ci, kind, absent) }
+    let current_gate = if cw_take_gate(w, ci, kind) is .Some(value) { value.clone() }
+        else { return true }
+    current_gate.index += 1
+    if current_gate.index >= current_gate.batches.len() {
+        cw_finish_gate(mut w, ci, kind, attempt)
+        return true
+    }
+    let next_ids = current_gate.batches[current_gate.index].clone()
+    current_gate.requested_ids = next_ids.clone()
+    cw_set_gate(mut w, ci, kind, .Some(current_gate))
+    if !cw_emit_membership(mut w, ci, kind, next_ids) {
+        cw_finish_gate(mut w, ci, kind, attempt)
+    }
+    true
+}

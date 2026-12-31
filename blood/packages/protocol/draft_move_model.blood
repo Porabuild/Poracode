@@ -1,0 +1,329 @@
+namespace protocol
+
+/// Exact project draft record derived from one launched thread config.
+/// Every own field present in the source is preserved with its value
+/// (including explicit empty strings and false); absent optionals stay absent.
+/// Plan mode is normalized to agent for the next draft, and an explicit crew
+/// null stays distinct from an absent crew. Malformed input fails closed.
+pub fn draft_move_build_project_config(agent_kind: str, config_json: str, worktree_mode: bool) -> Option<str> {
+    if agent_kind.is_empty() { return .None }
+    let row = std.json.Cursor.new(config_json)
+    let root_kind = row.kind() catch { std.json.Bad { .. } => return .None }
+    if !(root_kind is .Object) { return .None }
+    let model_field = dm_text_field(row, "model")
+    if !model_field.ok || !model_field.present { return .None }
+    let runtime_field = dm_text_field(row, "runtimeVariant")
+    if !runtime_field.ok { return .None }
+    let effort_field = dm_text_field(row, "effort")
+    if !effort_field.ok { return .None }
+    let context_field = dm_text_field(row, "contextSize")
+    if !context_field.ok { return .None }
+    let fast_field = dm_bool_field(row, "fast")
+    if !fast_field.ok { return .None }
+    let thinking_field = dm_bool_field(row, "thinking")
+    if !thinking_field.ok { return .None }
+    let binding_field = dm_object_field(row, "selectionBinding", false)
+    if !binding_field.ok { return .None }
+    let mode_field = dm_text_field(row, "mode")
+    if !mode_field.ok { return .None }
+    let approval_field = dm_text_field(row, "approvalPolicy")
+    if !approval_field.ok { return .None }
+    let reviewer_field = dm_text_field(row, "approvalsReviewer")
+    if !reviewer_field.ok { return .None }
+    let sandbox_field = dm_text_field(row, "sandboxMode")
+    if !sandbox_field.ok { return .None }
+    let crew_field = dm_object_field(row, "crew", true)
+    if !crew_field.ok { return .None }
+    let out = "{\"agentKind\":${std.json.encode(agent_kind)},\"model\":${std.json.encode(model_field.value)}"
+    if runtime_field.present && !runtime_field.value.is_empty() {
+        dm_append(mut out, "runtimeVariant", std.json.encode(runtime_field.value))
+    }
+    if effort_field.present {
+        dm_append(mut out, "effort", std.json.encode(effort_field.value))
+    }
+    if context_field.present && (!context_field.value.is_empty() || binding_field.present) {
+        dm_append(mut out, "contextSize", std.json.encode(context_field.value))
+    }
+    if fast_field.present {
+        dm_append(mut out, "fast", if fast_field.value { "true" } else { "false" })
+    }
+    if thinking_field.present {
+        dm_append(mut out, "thinking", if thinking_field.value { "true" } else { "false" })
+    }
+    if binding_field.present {
+        dm_append(mut out, "selectionBinding", binding_field.value)
+    }
+    if mode_field.present && !mode_field.value.is_empty() {
+        let mode = if mode_field.value == "plan" { "agent" } else { mode_field.value.clone() }
+        dm_append(mut out, "mode", std.json.encode(mode))
+    }
+    if approval_field.present {
+        dm_append(mut out, "approvalPolicy", std.json.encode(approval_field.value))
+    }
+    if reviewer_field.present {
+        dm_append(mut out, "approvalsReviewer", std.json.encode(reviewer_field.value))
+    }
+    if sandbox_field.present {
+        dm_append(mut out, "sandboxMode", std.json.encode(sandbox_field.value))
+    }
+    if crew_field.present {
+        if crew_field.is_null {
+            dm_append(mut out, "crew", "null")
+        } else {
+            dm_append(mut out, "crew", crew_field.value)
+        }
+    }
+    dm_append(mut out, "worktreeMode", if worktree_mode { "true" } else { "false" })
+    out.push("}")
+    .Some(move out)
+}
+
+/// Provider draft config accepts a JSON object with a non-empty trimmed model,
+/// matching the client cache write guard.
+pub fn draft_move_provider_config_accepts(config_json: str) -> bool {
+    let .Some(row) = dm_raw_object(config_json) else { return false }
+    let model = dm_text_field(row, "model")
+    model.ok && model.present && !trim_js(model.value).is_empty()
+}
+
+/// Project draft config accepts a JSON object with a non-empty agent kind, a
+/// model string and an optional boolean worktree flag.
+pub fn draft_move_project_config_accepts(config_json: str) -> bool {
+    let .Some(row) = dm_raw_object(config_json) else { return false }
+    let agent = dm_text_field(row, "agentKind")
+    if !agent.ok || !agent.present || agent.value.is_empty() { return false }
+    let model = dm_text_field(row, "model")
+    if !model.ok || !model.present { return false }
+    let worktree = dm_bool_field(row, "worktreeMode")
+    if !worktree.ok { return false }
+    true
+}
+
+/// Complete provider draft config equality: binding additions, reductions and
+/// removals, crew changes, explicit false/empty carriers and overrides all
+/// participate; equivalent JSON documents compare equal.
+pub fn draft_move_provider_config_equal(left: str, right: str) -> bool {
+    if dm_raw_object(left).is_none() || dm_raw_object(right).is_none() { return false }
+    model_choice_config_equal(left, right)
+}
+
+/// Complete project draft config equality: a valid project record plus exact
+/// agent kind and worktree flag presence, then the shared thread config guard.
+pub fn draft_move_project_config_equal(left: str, right: str) -> bool {
+    let .Some(l) = dm_raw_object(left) else { return false }
+    let .Some(r) = dm_raw_object(right) else { return false }
+    let la = dm_text_field(l, "agentKind")
+    let ra = dm_text_field(r, "agentKind")
+    if !la.ok || !ra.ok || !la.present || !ra.present || la.value.is_empty() || la.value != ra.value {
+        return false
+    }
+    let lm = dm_text_field(l, "model")
+    let rm = dm_text_field(r, "model")
+    if !lm.ok || !rm.ok || !lm.present || !rm.present { return false }
+    let lw = l.get_field("worktreeMode") catch { std.json.Bad { .. } => return false }
+    let rw = r.get_field("worktreeMode") catch { std.json.Bad { .. } => return false }
+    match lw {
+        .None => {
+            if rw.is_some() { return false }
+        }
+        .Some(lv) => {
+            let .Some(rv) = rw else { return false }
+            let lk = lv.kind() catch { std.json.Bad { .. } => return false }
+            let rk = rv.kind() catch { std.json.Bad { .. } => return false }
+            if !(lk is .Bool) || !(rk is .Bool) { return false }
+            let lb = lv.as_bool() catch { std.json.Bad { .. } => return false }
+            let rb = rv.as_bool() catch { std.json.Bad { .. } => return false }
+            if lb != rb { return false }
+        }
+    }
+    model_choice_config_equal(left, right)
+}
+
+/// Copy agent kind, model and the selection carriers from a source draft onto
+/// a destination config, keeping the destination's other fields. Missing
+/// source carriers remove the destination carrier instead of falling back.
+pub fn draft_move_transfer_selection_config(source_config_json: str, target_config_json: str) -> Option<str> {
+    let .Some(source) = dm_raw_object(source_config_json) else { return .None }
+    let agent = dm_text_field(source, "agentKind")
+    if !agent.ok || !agent.present || agent.value.is_empty() { return .None }
+    let model = dm_text_field(source, "model")
+    if !model.ok || !model.present { return .None }
+    let base = if trim_js(target_config_json).is_empty() {
+        "{}"
+    } else {
+        if dm_raw_object(target_config_json).is_none() { return .None }
+        target_config_json.clone()
+    }
+    let .Some(agent_raw) = model_choice_json_get(source_config_json, "agentKind") else { return .None }
+    let .Some(model_raw) = model_choice_json_get(source_config_json, "model") else { return .None }
+    let out = model_choice_json_set(base, "agentKind", agent_raw)
+    out = model_choice_json_set(out, "model", model_raw)
+    out = dm_replace_selection_field(out, source_config_json, "effort")
+    out = dm_replace_selection_field(out, source_config_json, "contextSize")
+    out = dm_replace_selection_field(out, source_config_json, "fast")
+    out = dm_replace_selection_field(out, source_config_json, "thinking")
+    out = dm_replace_selection_field(out, source_config_json, "selectionBinding")
+    .Some(move out)
+}
+
+/// Exact project-command body for one remembered project draft config.
+pub fn draft_move_set_draft_config_body(project_id: str, config_json: str) -> Option<str> {
+    if project_id.is_empty() || !draft_move_project_config_accepts(config_json) { return .None }
+    .Some("{\"kind\":\"set-draft-config\",\"projectId\":${std.json.encode(project_id)},\"lastDraftConfig\":$config_json}")
+}
+
+/// Whether a draft carries sendable content: any attachment or non-whitespace
+/// flattened text (attachment-only segments remain display-only).
+pub fn draft_move_content_has_message(content: DraftDeliveryContent) -> bool {
+    if !content.attachments.is_empty() { return true }
+    !flatten_segments(content.segments).is_empty()
+}
+
+/// Preserve every existing attachment source and client asset path, while
+/// recording the origin of legacy host paths without interpreting them on the
+/// destination host. An empty origin is recorded as an explicit empty source.
+pub fn draft_move_normalize_content(content: DraftDeliveryContent, remote_server_id: str) -> DraftDeliveryContent {
+    let attachments: Vec<DraftDeliveryAttachment> = []
+    for attachment in content.attachments {
+        attachments.push(dm_normalize_attachment(attachment, remote_server_id))
+    }
+    DraftDeliveryContent { segments: content.segments.clone(), attachments: move attachments }
+}
+
+/// Merge moved source content into an existing destination draft: canonical
+/// segments first, one separator when both have segments, then destination
+/// segments; attachments merge by id in first-seen order with duplicate values
+/// replacing canonical values in place. Identical content is returned as-is.
+pub fn draft_move_merge_content(canonical: DraftDeliveryContent, duplicate: DraftDeliveryContent) -> DraftDeliveryContent {
+    let canonical_json = draft_delivery_content_json(canonical)
+    let duplicate_json = draft_delivery_content_json(duplicate)
+    if canonical_json == duplicate_json { return canonical.clone() }
+    if canonical.segments.is_empty() && canonical.attachments.is_empty() { return duplicate.clone() }
+    if duplicate.segments.is_empty() && duplicate.attachments.is_empty() { return canonical.clone() }
+    let segments: Vec<PromptSegment> = []
+    for segment in canonical.segments { segments.push(segment.clone()) }
+    if !canonical.segments.is_empty() && !duplicate.segments.is_empty() {
+        segments.push(prompt_text("\n\n"))
+    }
+    for segment in duplicate.segments { segments.push(segment.clone()) }
+    let attachments: Vec<DraftDeliveryAttachment> = []
+    for attachment in canonical.attachments { attachments.push(attachment.clone()) }
+    for attachment in duplicate.attachments {
+        let found: Option<u64> = .None
+        for i in 0..attachments.len() {
+            if attachments[i].id == attachment.id { found = .Some(i); break }
+        }
+        if found is .Some(index) {
+            attachments[index] = attachment.clone()
+        } else {
+            attachments.push(attachment.clone())
+        }
+    }
+    DraftDeliveryContent { segments: move segments, attachments: move attachments }
+}
+
+priv fn dm_replace_selection_field(target: str, source: str, key: str) -> str {
+    let result = model_choice_json_remove(target, key)
+    let found = model_choice_json_get(source, key)
+    if found is .Some(value) {
+        return model_choice_json_set(result, key, value)
+    }
+    result
+}
+
+priv fn dm_append(mut out: str, key: str, value_json: str) {
+    out.push(",")
+    out.push(std.json.encode(key))
+    out.push(":")
+    out.push(value_json)
+}
+
+priv fn dm_raw_object(raw: str) -> Option<std.json.Cursor> {
+    if trim_js(raw).is_empty() { return .None }
+    let row = std.json.Cursor.new(raw)
+    let kind = row.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) {return .None}
+    // Reading the opening brace cannot establish a valid draft. A broken
+    // suffix must never compare equal and suppress a replacement write.
+    let check=std.json.Cursor.new(raw)
+    if (try check.skip_value()).is_err() || !check.at_end() {return .None}
+    .Some(move row)
+}
+
+priv struct DmTextField {
+    ok: bool = true
+    present: bool = false
+    value: str = ""
+}
+
+priv fn dm_text_field(row: std.json.Cursor, key: str) -> DmTextField {
+    let found = row.get_field(key) catch { std.json.Bad { .. } => return DmTextField { ok: false } }
+    let .Some(field) = found else { return DmTextField {} }
+    let kind = field.kind() catch { std.json.Bad { .. } => return DmTextField { ok: false } }
+    if !(kind is .Str) { return DmTextField { ok: false } }
+    let value = field.as_str() catch { std.json.Bad { .. } => return DmTextField { ok: false } }
+    DmTextField { present: true, value: move value }
+}
+
+@derive(Copy)
+priv struct DmBoolField {
+    ok: bool = true
+    present: bool = false
+    value: bool = false
+}
+
+priv fn dm_bool_field(row: std.json.Cursor, key: str) -> DmBoolField {
+    let found = row.get_field(key) catch { std.json.Bad { .. } => return DmBoolField { ok: false } }
+    let .Some(field) = found else { return DmBoolField {} }
+    let kind = field.kind() catch { std.json.Bad { .. } => return DmBoolField { ok: false } }
+    if !(kind is .Bool) { return DmBoolField { ok: false } }
+    let value = field.as_bool() catch { std.json.Bad { .. } => return DmBoolField { ok: false } }
+    DmBoolField { present: true, value: value }
+}
+
+priv struct DmObjectField {
+    ok: bool = true
+    present: bool = false
+    is_null: bool = false
+    value: str = ""
+}
+
+priv fn dm_object_field(row: std.json.Cursor, key: str, allow_null: bool) -> DmObjectField {
+    let found = row.get_field(key) catch { std.json.Bad { .. } => return DmObjectField { ok: false } }
+    let .Some(field) = found else { return DmObjectField {} }
+    let kind = field.kind() catch { std.json.Bad { .. } => return DmObjectField { ok: false } }
+    if kind is .Null {
+        if !allow_null { return DmObjectField { ok: false } }
+        return DmObjectField { present: true, is_null: true, value: "null" }
+    }
+    if !(kind is .Object) { return DmObjectField { ok: false } }
+    let raw = field.raw() catch { std.json.Bad { .. } => return DmObjectField { ok: false } }
+    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => return DmObjectField { ok: false } }
+    DmObjectField { present: true, value: move text }
+}
+
+priv fn dm_normalize_attachment(attachment: DraftDeliveryAttachment, remote_server_id: str) -> DraftDeliveryAttachment {
+    if draft_delivery_source_present(attachment.source) || draft_delivery_is_client_asset(attachment.path) {
+        return attachment.clone()
+    }
+    let source = DraftDeliverySource {
+        has_source: true,
+        remote_server_id: remote_server_id.clone(),
+        has_remote_server_id: !remote_server_id.is_empty()
+    }
+    DraftDeliveryAttachment {
+        id: attachment.id.clone(),
+        path: attachment.path.clone(),
+        name: attachment.name.clone(),
+        is_image: attachment.is_image,
+        mime_type: attachment.mime_type.clone(),
+        has_mime: attachment.has_mime,
+        selector: attachment.selector.clone(),
+        has_selector: attachment.has_selector,
+        source_url: attachment.source_url.clone(),
+        has_source_url: attachment.has_source_url,
+        prompt: attachment.prompt.clone(),
+        has_prompt: attachment.has_prompt,
+        source: move source
+    }
+}

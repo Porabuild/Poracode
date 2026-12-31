@@ -1,0 +1,121 @@
+namespace state
+
+/// Project only the active input, options and footer. Derive this once per
+/// edit or navigation so a frame never reparses a host schema.
+pub struct PromptFields {
+    pub key:str=""
+    pub title:str=""
+    pub description:str=""
+    pub source:str=""
+    pub placeholder:str=""
+    pub steps:Vec<RequestQuestionsStepView>=[]
+    pub choices:Vec<RequestQuestionsOptionView>=[]
+    pub index:u64=0
+    pub defaults:bool=false
+    pub multiple:bool=false
+    pub last:bool=true
+    pub footer:bool=false
+    pub advance:bool=false
+    pub can_submit:bool=false
+    pub early:bool=false
+    pub required:bool=false
+    pub secret:bool=false
+    pub input:bool=false
+    pub numeric:bool=false
+    pub boolean:bool=false
+    pub checked:bool=false
+    pub invalid:bool=false
+    pub custom_entry:bool=false
+    pub custom:Vec<str>=[]
+    pub can_add:bool=false
+    pub full:bool=false
+    pub text:str=""
+}
+
+priv fn project_questions(q:RequestQuestionsState) -> PromptFields {
+    if q.mode==.Rows {
+        let v=request_questions_rows_view(q)
+        return PromptFields {
+            defaults:v.uses_default_options,choices:move v.options,multiple:v.multi_select
+            footer:v.show_submit_footer,advance:v.can_submit,can_submit:v.can_submit
+        }
+    }
+    let v=request_questions_form_view(q)
+    PromptFields {
+        key:v.active_question_id.clone(),title:v.title.clone(),description:v.description.clone()
+        steps:move v.steps,choices:move v.options,index:v.active_index,multiple:v.multi_select
+        last:v.is_last_step,footer:true,advance:v.can_submit,can_submit:v.all_answered,early:v.show_early_submit
+        input:!v.has_options || v.allow_custom,secret:v.is_secret,custom_entry:v.has_options
+        text:if v.has_options {v.custom_answer.clone()} else {v.answer_text.clone()}
+    }
+}
+
+priv fn project_elicitation(f:RequestElicitationState) -> PromptFields {
+    let v=PromptFields {
+        key:request_elicitation_active_id(f),title:request_elicitation_active_title(f)
+        description:request_elicitation_active_description(f),source:request_elicitation_source_line(f)
+        index:request_elicitation_active_index(f),last:request_elicitation_active_is_last(f)
+        footer:true,early:request_elicitation_can_submit_early(f),can_submit:request_elicitation_can_submit(f)
+        invalid:request_elicitation_active_invalid(f),required:request_elicitation_active_required(f)
+    }
+    v.advance=if v.last {v.can_submit} else {request_elicitation_active_can_advance(f)}
+    let steps=request_elicitation_steps(f)
+    for i in 0..steps.len() {
+        let step=steps[i]
+        v.steps.push(RequestQuestionsStepView {
+            id:step.id.clone(),label:step.label.clone(),answered:step.answered,active:i==v.index,tab_stop:i==v.index
+        })
+    }
+    let .Some(index)=request_elicitation_active_field_index(f) else {return v}
+    let field=f.request.fields[index]
+    v.secret=field.secret
+    v.placeholder=field.placeholder.clone()
+    v.numeric=field.field_type==.Integer || field.field_type==.Number
+    v.boolean=field.field_type==.Boolean
+    if v.boolean {v.checked=request_elicitation_checked(f,v.key);return v}
+    v.multiple=field.field_type==.Array
+    let first=0u64
+    let found=false
+    for i in 0..field.options.len() {
+        let option=field.options[i]
+        let active=request_elicitation_option_selected(f,v.key,option.id)
+        if active && !found {first=i;found=true}
+        v.choices.push(RequestQuestionsOptionView {
+            id:option.id.clone(),label:option.label.clone(),selected:active,option_index:i
+        })
+    }
+    if !v.choices.is_empty() {v.choices[first].tab_stop=true}
+    v.custom_entry=field.allow_custom && (v.multiple || !v.choices.is_empty())
+    v.input=(!v.multiple && field.options.is_empty()) || v.custom_entry
+    if !v.input {return v}
+    if v.multiple {
+        v.custom=request_elicitation_custom_values(f,v.key)
+        v.text=request_elicitation_custom_draft(f,v.key)
+        v.can_add=request_elicitation_custom_can_add(f,v.key)
+        v.full=request_elicitation_custom_at_limit(f,v.key)
+    } else if v.custom_entry {v.text=request_elicitation_custom_answer_text(f,v.key)}
+    else {v.text=request_elicitation_active_input_text(f)}
+    move v
+}
+
+fn RuntimePrompt.project(mut p:RuntimePrompt) {
+    if p.kind==.Rows || p.kind==.Questions {p.view=project_questions(p.questions)}
+    else if p.kind==.Elicitation && p.elicitation is .Some(f) {p.view=project_elicitation(f)}
+}
+
+fn RuntimePrompt.input(mut p:RuntimePrompt,value:str) -> bool {
+    if !p.view.input || p.view.full || protocol.utf16_len(value)>65536 {return false}
+    let key=p.view.key.clone()
+    let changed=false
+    if p.kind==.Questions {
+        if p.view.custom_entry {changed=request_questions_form_set_custom(mut p.questions,key,value)}
+        else {changed=request_questions_form_set_direct(mut p.questions,key,value)}
+    } else if p.kind==.Elicitation && std.mem.replace(mut p.elicitation,.None) is .Some(f) {
+        if p.view.multiple {changed=request_elicitation_set_custom_draft(mut f,key,value)}
+        else if p.view.numeric {changed=request_elicitation_set_number_text(mut f,key,value)}
+        else {changed=request_elicitation_set_text(mut f,key,value)}
+        p.elicitation=.Some(move f)
+    }
+    if changed {p.project()}
+    changed
+}

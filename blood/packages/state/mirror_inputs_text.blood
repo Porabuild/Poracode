@@ -1,0 +1,161 @@
+/// Text proxy state for the remote browser mirror: composition suppression,
+/// hardware/virtual-keyboard control de-duplication and microtask-expiring
+/// suppression tokens. The adapter clears the textarea when `clear_proxy` is
+/// set and calls `mirror_inputs_text_flush` in a queued microtask.
+namespace state
+
+/// One keydown event on the mirror surface. `target_is_proxy` is true when the
+/// hidden textarea itself received the key, which lets input events carry text.
+pub struct MirrorInputsKeyEvent {
+    pub key: str = ""
+    pub ctrl: bool = false
+    pub meta: bool = false
+    pub alt: bool = false
+    pub target_is_proxy: bool = false
+}
+
+/// One `input` or `beforeinput` event from the hidden textarea proxy.
+pub struct MirrorInputsTextEvent {
+    pub input_type: str = ""
+    pub value: str = ""
+    pub data: str = ""
+    pub is_composing: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum MirrorInputsClearKind { Text, Key }
+
+priv struct MirrorInputsPendingClear {
+    priv kind: MirrorInputsClearKind = .Text
+    priv value: str = ""
+}
+
+/// Text proxy state. A single instance lives with the mounted mirror surface.
+pub struct MirrorInputsText {
+    priv composing: bool = false
+    priv suppress_text: str = ""
+    priv suppress_key: str = ""
+    priv clears: Vec<MirrorInputsPendingClear> = []
+}
+
+pub fn MirrorInputsText.new() -> MirrorInputsText { MirrorInputsText {} }
+
+/// True while an IME composition owns the proxy value.
+pub fn MirrorInputsText.is_composing(t: MirrorInputsText) -> bool { t.composing }
+
+priv fn mirror_inputs_text_control(input_type: str) -> Option<str> {
+    match input_type {
+        "deleteContentBackward" => .Some("backspace")
+        "insertLineBreak" | "insertParagraph" => .Some("enter")
+        _ => .None
+    }
+}
+
+priv fn mirror_inputs_text_control_key(
+    mut t: MirrorInputsText,
+    key: str,
+) -> Option<protocol.MirrorInputsInput> {
+    if t.suppress_key == key { return .None }
+    t.suppress_key = key.clone()
+    t.clears.push(MirrorInputsPendingClear { kind: .Key, value: key.clone() })
+    .Some(.Key { key: key.clone() })
+}
+
+/// Handle keydown. Modifiers stay local; allowed control keys prevent default
+/// and forward once (deduplicated by the microtask token); a single-character
+/// hardware key outside the proxy forwards as `insert-text`.
+pub fn mirror_inputs_text_key_down(
+    mut t: MirrorInputsText,
+    event: MirrorInputsKeyEvent,
+) -> MirrorInputsEffect {
+    let effect = MirrorInputsEffect {}
+    if event.ctrl || event.meta || event.alt { return effect }
+    if protocol.mirror_inputs_key_from_dom(event.key) is .Some(key) {
+        effect.prevent_default = true
+        effect.input = mirror_inputs_text_control_key(mut t, key)
+        return effect
+    }
+    if !event.target_is_proxy && protocol.utf16_len(event.key) == 1 {
+        effect.prevent_default = true
+        effect.input = .Some(.InsertText { text: event.key.clone() })
+    }
+    effect
+}
+
+/// Handle a textarea `beforeinput` event: a recognized control input type
+/// prevents default and forwards the key when not already sent by keydown.
+pub fn mirror_inputs_text_before_input(
+    mut t: MirrorInputsText,
+    input_type: str,
+) -> MirrorInputsEffect {
+    let effect = MirrorInputsEffect {}
+    if mirror_inputs_text_control(input_type) is .Some(key) {
+        effect.prevent_default = true
+        effect.input = mirror_inputs_text_control_key(mut t, key)
+    }
+    effect
+}
+
+/// Handle a textarea `input` event. Control input types always clear the
+/// proxy and forward once; composing input is ignored; otherwise the value or
+/// data is forwarded once and a pending composition echo is swallowed.
+pub fn mirror_inputs_text_input(
+    mut t: MirrorInputsText,
+    event: MirrorInputsTextEvent,
+) -> MirrorInputsEffect {
+    let effect = MirrorInputsEffect {}
+    if mirror_inputs_text_control(event.input_type) is .Some(key) {
+        effect.input = mirror_inputs_text_control_key(mut t, key)
+        effect.clear_proxy = true
+        return effect
+    }
+    if t.composing || event.is_composing { return effect }
+    let text = if !event.value.is_empty() { event.value.clone() } else { event.data.clone() }
+    effect.clear_proxy = true
+    let suppressed = !t.suppress_text.is_empty() && t.suppress_text == text
+    t.suppress_text = ""
+    if suppressed { return effect }
+    if !text.is_empty() { effect.input = .Some(.InsertText { text }) }
+    effect
+}
+
+/// Begin an IME composition. Any pending text echo is cleared; subsequent
+/// composition input events stay on the proxy until `composition_end`.
+pub fn mirror_inputs_text_composition_start(mut t: MirrorInputsText) {
+    t.composing = true
+    t.suppress_text = ""
+}
+
+/// End an IME composition. The committed text forwards once immediately and
+/// arms a microtask suppression so the following native `insertText` echo of
+/// the same text is ignored.
+pub fn mirror_inputs_text_composition_end(
+    mut t: MirrorInputsText,
+    data: str,
+    value: str,
+) -> MirrorInputsEffect {
+    let effect = MirrorInputsEffect {}
+    t.composing = false
+    let text = if !data.is_empty() { data.clone() } else { value.clone() }
+    effect.clear_proxy = true
+    if text.is_empty() {
+        t.suppress_text = ""
+        return effect
+    }
+    t.suppress_text = text.clone()
+    t.clears.push(MirrorInputsPendingClear { kind: .Text, value: text.clone() })
+    effect.input = .Some(.InsertText { text })
+    effect
+}
+
+/// Run queued microtask cleanup for suppression tokens. A token clears only
+/// the suppression it captured, so a newer key/text suppression survives.
+pub fn mirror_inputs_text_flush(mut t: MirrorInputsText) {
+    let pending = std.mem.replace(mut t.clears, [])
+    for clear in pending {
+        match clear.kind {
+            .Text => if t.suppress_text == clear.value { t.suppress_text = "" }
+            .Key => if t.suppress_key == clear.value { t.suppress_key = "" }
+        }
+    }
+}

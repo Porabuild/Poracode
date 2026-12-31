@@ -1,0 +1,378 @@
+/// State for the paired desktop Ports panel. All reads and mutations travel
+/// through the four v3 routes on the active `state.Connection`; requests carry
+/// exact connection authority and receipts are consumed once. Enter links are
+/// ephemeral shell effects and are never logged, stored, or downgraded to raw
+/// HTTP when browser forwarding is unavailable.
+namespace state
+
+/// Delay before one automatic retry of a transport-failed initial scan.
+pub const PORT_PANEL_RETRY_MS: u64 = 500
+
+@derive(Copy, Eq)
+priv enum PortPanelForwardJobKind { Load, Start, Stop, Open, CopyLink, CopyRaw }
+
+priv struct PortPanelForwardJob {
+    token: u64 = 0
+    kind: PortPanelForwardJobKind = .Load
+    host: str = ""
+    client: str = ""
+    endpoint: str = ""
+    epoch: u64 = 0
+    server_key: str = ""
+    generation: u64 = 0
+    attempt: u64 = 0
+    target_port: u64 = 0
+    listen_port: u64 = 0
+    forward_id: str = ""
+}
+
+priv struct PortPanelPendingCopy {
+    effect: u64 = 0
+    forward_id: str = ""
+    raw: bool = false
+}
+
+/// State of the paired desktop forwarding panel.
+pub struct PortPanelForward {
+    pub active: bool = false
+    pub server: Option<PortPanelServer> = .None
+    pub compact: bool = false
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub revision: u64 = 0
+    pub loaded: bool = false
+    pub loading: bool = false
+    pub notice: PortPanelMessage = PortPanelMessage {}
+    pub detected: Vec<protocol.PortPanelDetected> = []
+    pub forwards: Vec<protocol.PortPanelForwardInfo> = []
+    pub busy_port: u64 = 0
+    pub opening_id: str = ""
+    pub copying_id: str = ""
+    pub stopping_id: str = ""
+    pub action_forward_id: str = ""
+    pub action_x: f64 = 0.0
+    pub action_y: f64 = 0.0
+    pub action_has_position: bool = false
+    pub manual_open: bool = false
+    pub manual_port: str = ""
+    pub refresh_seen: u64 = 0
+    pub manual_seen: u64 = 0
+    pub effects: Vec<PortPanelEffect> = []
+    pub toasts: Vec<PortPanelToast> = []
+    priv jobs: Vec<PortPanelForwardJob> = []
+    priv retry_at: u64 = 0
+    priv retry_generation: u64 = 0
+    priv retry_attempt: u64 = 0
+    priv start_pending: bool = false
+    priv start_attempt: u64 = 0
+    priv next_effect: u64 = 0
+    priv pending_open: u64 = 0
+    priv pending_copy: Option<PortPanelPendingCopy> = .None
+}
+
+/// No recurring timer. Only an outstanding transport retry has a deadline.
+pub fn PortPanelForward.deadline(f:PortPanelForward) -> u64 {f.retry_at}
+
+/// Create an idle paired forwarding panel.
+pub fn PortPanelForward.new() -> PortPanelForward { PortPanelForward {} }
+
+priv fn port_panel_forward_push_toast(mut f: PortPanelForward, level: PortPanelToastLevel, key: str, text: str) {
+    f.toasts.push(PortPanelToast { level, key: key.clone(), text: text.clone() })
+}
+
+priv fn port_panel_forward_push_message_toast(mut f: PortPanelForward, level: PortPanelToastLevel, message: PortPanelMessage) {
+    port_panel_forward_push_toast(mut f, level, message.key, message.text)
+}
+
+priv fn port_panel_forward_next_effect(mut f: PortPanelForward) -> u64 {
+    f.next_effect += 1
+    f.next_effect
+}
+
+priv fn port_panel_forward_has(f: PortPanelForward, forward_id: str) -> bool {
+    for i in 0..f.forwards.len() {
+        if f.forwards[i].id == forward_id { return true }
+    }
+    false
+}
+
+priv fn port_panel_forward_find(f: PortPanelForward, forward_id: str) -> Option<protocol.PortPanelForwardInfo> {
+    for i in 0..f.forwards.len() {
+        if f.forwards[i].id == forward_id { return .Some(f.forwards[i].clone()) }
+    }
+    .None
+}
+
+priv fn port_panel_forward_server_key(f: PortPanelForward) -> str {
+    if f.server is .Some(server) { return server.key.clone() }
+    ""
+}
+
+priv fn port_panel_same_connection(c: Connection, host: str, client: str, endpoint: str) -> bool {
+    !host.is_empty() && host == c.host_id && client == c.nonce && endpoint == c.endpoint
+}
+
+priv fn port_panel_authority_matches(c: Connection, host: str, client: str, endpoint: str, epoch: u64) -> bool {
+    port_panel_same_connection(c, host, client, endpoint) && epoch == c.epoch
+}
+
+priv fn port_panel_token_retract(mut c: Connection, token: u64, host: str, client: str, endpoint: str, epoch: u64) {
+    if token == 0 || !port_panel_same_connection(c, host, client, endpoint) { return }
+    if epoch == c.epoch { let _ = c.retract(token) } else { c.retire_epoch(token, epoch) }
+}
+
+priv fn port_panel_token_detach(mut c: Connection, token: u64, host: str, client: str, endpoint: str, epoch: u64) {
+    if token == 0 || !port_panel_same_connection(c, host, client, endpoint) { return }
+    if epoch == c.epoch { c.release_read(token) } else { c.retire_epoch(token, epoch) }
+}
+
+priv fn port_panel_transport_failure(reply: Receipt) -> bool {
+    if reply.code != 0 && reply.code != 502 && reply.code != 504 { return false }
+    if reply.error == "cancelled" || reply.error == "too-large" || reply.error == "response_too_large" ||
+        reply.error == "protocol" { return false }
+    true
+}
+
+priv fn port_panel_receipt_message(reply: Receipt) -> PortPanelMessage {
+    if reply.code == 404 {
+        return PortPanelMessage { key: "Update Poracode on your desktop to use port forwarding." }
+    }
+    if reply.error == "ports_unavailable" {
+        return PortPanelMessage { key: "Port forwarding isn't available on this desktop." }
+    }
+    if reply.error == "forward_browser_unavailable" {
+        return PortPanelMessage { key: "Browser forwarding isn't set up on this desktop." }
+    }
+    if !reply.message.is_empty() { return PortPanelMessage { text: reply.message.clone() } }
+    if !reply.error.is_empty() { return PortPanelMessage { text: failure_text(reply.error) } }
+    PortPanelMessage { text: "Request failed" }
+}
+
+priv fn port_panel_friendly_receipt_message(reply: Receipt) -> PortPanelMessage {
+    if !reply.message.is_empty() { return PortPanelMessage { text: reply.message.clone() } }
+    if !reply.error.is_empty() { return PortPanelMessage { text: failure_text(reply.error) } }
+    PortPanelMessage { text: "Request failed" }
+}
+
+priv fn port_panel_request_rejection(c: Connection, operation: str) -> PortPanelMessage {
+    if !c.permits(operation) { return PortPanelMessage { text: failure_text("permission_denied") } }
+    if c.phase != .Live { return PortPanelMessage { text: failure_text("unavailable") } }
+    PortPanelMessage { text: "Request failed" }
+}
+
+/// Detected listeners that do not already have an active forward.
+pub fn PortPanelForward.visible_detected(f: PortPanelForward) -> Vec<protocol.PortPanelDetected> {
+    let out: Vec<protocol.PortPanelDetected> = []
+    for i in 0..f.detected.len() {
+        let row = f.detected[i].clone()
+        let active = for j in 0..f.forwards.len() {
+            if f.forwards[j].target_port == row.port { break true }
+        } else { false }
+        if !active { out.push(row) }
+    }
+    out
+}
+
+priv fn port_panel_forward_cancel_jobs(mut f: PortPanelForward, mut c: Connection) {
+    for i in 0..f.jobs.len() {
+        let job = f.jobs[i].clone()
+        if job.kind == .Load {
+            port_panel_token_retract(mut c, job.token, job.host, job.client, job.endpoint, job.epoch)
+        } else {
+            port_panel_token_detach(mut c, job.token, job.host, job.client, job.endpoint, job.epoch)
+        }
+    }
+    f.jobs.clear()
+}
+
+priv fn port_panel_forward_cancel_load_jobs(mut f: PortPanelForward, mut c: Connection) {
+    let kept: Vec<PortPanelForwardJob> = []
+    for i in 0..f.jobs.len() {
+        let job = f.jobs[i].clone()
+        if job.kind == .Load {
+            port_panel_token_retract(mut c, job.token, job.host, job.client, job.endpoint, job.epoch)
+        } else {
+            kept.push(job)
+        }
+    }
+    f.jobs = move kept
+}
+
+priv fn port_panel_forward_invalidate_load(mut f: PortPanelForward, mut c: Connection) {
+    port_panel_forward_cancel_load_jobs(mut f, mut c)
+    f.generation += 1
+    f.loading = false
+    f.retry_at = 0
+    f.retry_generation = 0
+    f.retry_attempt = 0
+    f.start_pending = false
+}
+
+priv fn port_panel_forward_start_load(mut f: PortPanelForward, mut c: Connection, attempt: u64) -> bool {
+    if !f.active || !port_panel_server_uses_ports(f.server) { return false }
+    if !port_panel_authority_matches(c, f.host, f.client, f.endpoint, f.epoch) { return false }
+    if c.phase != .Live {
+        f.start_pending = true
+        f.start_attempt = attempt
+        return false
+    }
+    port_panel_forward_cancel_load_jobs(mut f, mut c)
+    f.generation += 1
+    let generation = f.generation
+    f.loading = true
+    f.notice = PortPanelMessage {}
+    f.retry_at = 0
+    f.retry_generation = 0
+    f.retry_attempt = 0
+    f.start_pending = false
+    f.start_attempt = 0
+    f.revision += 1
+    let token: Option<u64> = try c.request_json("ports-read", Command {})
+    let .Some(value) = token else {
+        f.loading = false
+        f.notice = port_panel_request_rejection(c, "ports-read")
+        f.revision += 1
+        return false
+    }
+    let server_key = port_panel_forward_server_key(f)
+    f.jobs.push(PortPanelForwardJob {
+        token: value, kind: .Load, host: f.host.clone(), client: f.client.clone(),
+        endpoint: f.endpoint.clone(), epoch: f.epoch, server_key,
+        generation, attempt
+    })
+    true
+}
+
+/// Activation, layout, chrome versions and clock for one update.
+@derive(Copy)
+pub struct PortPanelForwardUpdate {
+    pub active: bool = true
+    pub compact: bool = false
+    pub refresh_version: u64 = 0
+    pub manual_forward_version: u64 = 0
+    pub now: u64 = 0
+}
+
+/// Bind the paired panel to one server and connection epoch, track chrome
+/// versions, consume receipts and advance the one-shot retry deadline.
+pub fn PortPanelForward.update(
+    mut f: PortPanelForward,
+    mut c: Connection,
+    server: Option<PortPanelServer>,
+    update: PortPanelForwardUpdate,
+) {
+    if !update.active {
+        if f.active || !f.jobs.is_empty() || f.loading || f.loaded || f.pending_open != 0 ||
+            f.pending_copy.is_some() || !f.effects.is_empty() || !f.toasts.is_empty() {
+            f.leave(mut c)
+        }
+        return
+    }
+    f.active = true
+    let bound = !f.host.is_empty() && f.host == c.host_id && f.client == c.nonce &&
+        f.endpoint == c.endpoint && f.epoch == c.epoch
+    if !bound {
+        port_panel_forward_cancel_jobs(mut f, mut c)
+        let next_effect = f.next_effect + 1
+        let revision = f.revision + 1
+        let generation = f.generation + 1
+        f = PortPanelForward {
+            active: true, server: server.clone(), compact: update.compact,
+            host: c.host_id.clone(), client: c.nonce.clone(), endpoint: c.endpoint.clone(), epoch: c.epoch,
+            generation, revision, next_effect,
+            refresh_seen: update.refresh_version, manual_seen: update.manual_forward_version,
+            manual_open: update.manual_forward_version != 0,
+            start_pending: true, start_attempt: 0
+        }
+    } else {
+        let previous = port_panel_server_identity(f.server)
+        let next = port_panel_server_identity(server)
+        if previous != next {
+            port_panel_forward_cancel_jobs(mut f, mut c)
+            f.generation += 1
+            f.revision += 1
+            f.loaded = false
+            f.loading = false
+            f.notice = PortPanelMessage {}
+            f.detected = []
+            f.forwards = []
+            f.busy_port = 0
+            f.opening_id = ""
+            f.copying_id = ""
+            f.stopping_id = ""
+            f.action_forward_id = ""
+            f.action_has_position = false
+            f.action_x = 0.0
+            f.action_y = 0.0
+            f.retry_at = 0
+            f.retry_generation = 0
+            f.retry_attempt = 0
+            f.effects.clear()
+            f.pending_open = 0
+            f.pending_copy = .None
+            f.toasts.clear()
+            f.next_effect += 1
+            f.start_pending = true
+            f.start_attempt = 0
+            f.refresh_seen = update.refresh_version
+        } else if update.refresh_version != f.refresh_seen {
+            f.refresh_seen = update.refresh_version
+            f.retry_at = 0
+            f.retry_generation = 0
+            f.retry_attempt = 0
+            f.start_pending = true
+            f.start_attempt = 0
+            f.revision += 1
+        }
+        if update.manual_forward_version != f.manual_seen {
+            f.manual_seen = update.manual_forward_version
+            if update.manual_forward_version != 0 {
+                f.manual_open = true
+                f.revision += 1
+            }
+        }
+        f.server = server.clone()
+        f.compact = update.compact
+    }
+    if f.retry_at != 0 && update.now >= f.retry_at {
+        let retry_generation = f.retry_generation
+        let attempt = f.retry_attempt
+        f.retry_at = 0
+        if retry_generation == f.generation {
+            f.start_pending = true
+            f.start_attempt = attempt
+        }
+    }
+    port_panel_forward_drain_jobs(mut f, mut c, update.now)
+    if f.start_pending && f.active && port_panel_server_uses_ports(f.server) &&
+        port_panel_authority_matches(c, f.host, f.client, f.endpoint, f.epoch) {
+        if c.phase == .Live {
+            let attempt = f.start_attempt
+            let _ = port_panel_forward_start_load(mut f, mut c, attempt)
+        }
+    }
+}
+
+/// Leave/unmount the paired panel, release every observed receipt and clear
+/// all ephemeral link-bearing effects.
+pub fn PortPanelForward.leave(mut f: PortPanelForward, mut c: Connection) {
+    port_panel_forward_cancel_jobs(mut f, mut c)
+    let generation = f.generation + 1
+    let revision = f.revision + 1
+    let next_effect = f.next_effect + 1
+    f = PortPanelForward { generation, revision, next_effect }
+}
+
+/// Retry the listener scan through the paired host.
+pub fn PortPanelForward.retry(mut f: PortPanelForward, mut c: Connection) -> bool {
+    if !f.active || !port_panel_server_uses_ports(f.server) { return false }
+    if !port_panel_authority_matches(c, f.host, f.client, f.endpoint, f.epoch) { return false }
+    if c.phase != .Live { return false }
+    f.retry_at = 0
+    f.retry_generation = 0
+    f.retry_attempt = 0
+    port_panel_forward_start_load(mut f, mut c, 0)
+}

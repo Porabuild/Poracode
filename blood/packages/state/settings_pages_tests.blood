@@ -1,0 +1,92 @@
+namespace state
+
+test "settings destinations expose all shared web sections and restrict machine-only pages to desktop" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let d=Directory {}
+    let labels=Catalog.source()
+    d.refresh(c,labels,false)
+    for id in ["threads","search","shortcuts","acpRegistry","skills","mcpServers","plugins","remoteServers","agentsGeneral","profile","memory"] {
+        assert d.index(id).is_some()
+    }
+    for id in ["privacy","browser","remoteAccess","about"] { assert d.index(id).is_none() }
+    let raw=provide {std.sys.Host} {read_case("client-home-shortcuts")?}
+    let expected=std.json.Cursor.new(raw).field("remoteSettings")?.decode<Vec<str>>()?
+    let common=protocol.home_catalog()
+    let actual:Vec<str> = []
+    for page in d.pages {
+        if common.contains(page.pin) && page.id!="shortcuts" {actual.push(page.id.clone())}
+    }
+    assert actual==expected
+    d.refresh(c,labels,true)
+    for id in ["privacy","browser","remoteAccess","about"] {assert d.index(id).is_some()}
+    assert d.select("appearance",false) && d.detail && d.active=="appearance"
+    assert !d.select("settings:future",true) && d.active=="appearance"
+}
+
+test "profile settings deduplicate accounts across environments and refresh on inventory replacement" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let row=c.providers[0].clone()
+    row.kind="sample:work"
+    row.name="Work"
+    c.providers.push(row.clone())
+    row.environment="wsl"
+    row.distro="guest"
+    c.providers.push(move row)
+    let d=Directory {}
+    let labels=Catalog.source()
+    d.refresh(c,labels,false)
+    let found=0u64
+    for page in d.pages {if page.id=="agents:sample:work" {found+=1}}
+    assert found==1 && d.select("agents:sample:work",false)
+    let previous=d.generation
+    c.providers.clear()
+    c.refresh_picker()?
+    d.refresh(c,labels,false)
+    assert d.generation>previous && d.active=="general" && !d.detail
+}
+
+test "native-shared remote settings shortcut catalog stays locked to the client-home-shortcuts fixture" {
+    let c = provide { std.sys.Host } { selection_connection()? }
+    let d = Directory {}
+    d.refresh(c, Catalog.source(), false)
+    let raw = provide { std.sys.Host } { read_case("client-home-shortcuts")? }
+    let cursor = std.json.Cursor.new(raw)
+    let expected_core = cursor.field("core")?.decode<Vec<str>>()?
+    let expected_remote = cursor.field("remoteSettings")?.decode<Vec<str>>()?
+    let expected_ids = cursor.field("expectedIDs")?.decode<Vec<str>>()?
+    assert protocol.core_actions() == expected_core
+    let actual_remote: Vec<str> = []
+    let actual_ids = protocol.core_actions()
+    for page in d.pages {
+        if page.id == "memory" { continue }
+        if settings_native_remote_shortcut_visible(page.id, true) {
+            actual_remote.push(page.id.clone())
+            actual_ids.push("settings:${page.id}")
+        }
+    }
+    assert actual_remote == expected_remote
+    assert actual_ids == expected_ids
+}
+
+test "shared-profile destinations collapse companion runtimes to one destination per profile" {
+    let ids = settings_shared_profile_destinations([
+        SettingsProfileEntry { kind: "alpha", installed: true }
+        SettingsProfileEntry { kind: "alpha:work", installed: true }
+        SettingsProfileEntry { kind: "alpha_sdk", installed: true, shared_with: "alpha" }
+        SettingsProfileEntry { kind: "alpha_sdk:work", installed: true, shared_with: "alpha:work" }
+    ])
+    let work: Vec<str> = []
+    for id in ids { if id.ends_with(":work") { work.push(id.clone()) } }
+    assert work == ["agents:alpha:work"]
+    assert ids.contains("agents:alpha") && !ids.contains("agents:alpha_sdk")
+}
+
+test "web sidebar shortcut catalog exposes every visible PWA settings page and hides desktop-only ones" {
+    let client = SettingsClientFlags { remote_session: true, local_backend: false, manage_remote_environments: true }
+    for section in ["threads", "search", "shortcuts", "acpRegistry", "skills", "mcpServers", "plugins", "remoteServers"] {
+        assert settings_shortcut_visible(section, client)
+    }
+    for desktop_only in ["privacy", "browser", "about", "remoteAccess"] {
+        assert !settings_shortcut_visible(desktop_only, client)
+    }
+}

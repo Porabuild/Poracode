@@ -1,0 +1,190 @@
+namespace state
+
+priv fn pi_append_switch_trend(mut cards:Vec<ProfileInsightCard>, labels:Catalog,
+    last7d:protocol.ProfilePeriodSnapshot, prev7d:protocol.ProfilePeriodSnapshot, last30d:protocol.ProfilePeriodSnapshot,
+    prev30d:protocol.ProfilePeriodSnapshot) {
+    // Provider switch
+    if prev7d.prompts >= 8u64 && last7d.prompts >= 8u64 && prev7d.providers.len() > 0u64 && last7d.providers.len() > 0u64 {
+        let prev_top = prev7d.providers[0]
+        let curr_top = last7d.providers[0]
+        if prev_top.key != curr_top.key && prev_top.percent >= 30.0 && curr_top.percent >= 30.0 {
+            let pct = pi_round(curr_top.percent)
+            let text = pi_r4(labels, "This week you switched from <0>{fromLabel}</0> to <1>{toLabel}</1> ({toPercent}%)", "fromLabel", prev_top.label, labels, "toLabel", curr_top.label, labels, "toPercent", "$pct")
+            pi_push(mut cards, "insight:provider-switch", "provider-switch", "switch", 98u64, "switch", "accent", labels.text("Switch").to_owned(), labels, text)
+        }
+    }
+    // Model switch
+    if prev7d.prompts >= 8u64 && last7d.prompts >= 8u64 && prev7d.models.len() > 0u64 && last7d.models.len() > 0u64 {
+        let prev_top = prev7d.models[0]
+        let curr_top = last7d.models[0]
+        if pi_raw_model(prev_top) != pi_raw_model(curr_top) && prev_top.percent >= 30.0 && curr_top.percent >= 30.0 {
+            let all:Vec<protocol.ProfileBreakdownEntry> = []
+            for entry in last7d.models { all.push(entry.clone()) }
+            for entry in prev7d.models { all.push(entry.clone()) }
+            let from = pi_model_name(prev_top, all)
+            let to = pi_model_name(curr_top, all)
+            let text = pi_r3(labels, "This week you switched from <0>{fromLabel}</0> to <1>{toLabel}</1>", "fromLabel", from, labels, "toLabel", to)
+            pi_push(mut cards, "insight:model-switch", "model-switch", "switch", 96u64, "switch", "accent", labels.text("Switch").to_owned(), labels, text)
+        }
+    }
+    // New model adopted this week
+    let prev_names:Vec<str> = []
+    for entry in prev7d.models { prev_names.push(pi_raw_model(entry)) }
+    let curr_top_key = if last7d.models.len() > 0u64 { last7d.models[0].key.clone() } else { "" }
+    for entry in last7d.models {
+        if entry.count >= 5.0 && !prev_names.contains(pi_raw_model(entry)) && entry.key != curr_top_key {
+            let all:Vec<protocol.ProfileBreakdownEntry> = []
+            for e in last7d.models { all.push(e.clone()) }
+            for e in prev7d.models { all.push(e.clone()) }
+            let name = pi_model_name(entry, all)
+            let prompts = pi_round(entry.count)
+            let text = pi_r3(labels, "You started using <0>{0}</0> this week · {1, plural, one {# prompt} other {# prompts}}", "0", name, labels, "1", "$prompts")
+            pi_push(mut cards, "insight:new-model:${entry.key}", "new-model", "switch", 82u64, "sparkles", "accent", labels.text("New").to_owned(), labels, text)
+            break
+        }
+    }
+    // Provider percentage deltas (7d, then 30d)
+    let prev_by_key:Vec<protocol.ProfileBreakdownEntry> = []
+    for entry in prev7d.providers { prev_by_key.push(entry.clone()) }
+    let curr_by_key:Vec<protocol.ProfileBreakdownEntry> = []
+    for entry in last7d.providers { curr_by_key.push(entry.clone()) }
+    let keys:Vec<str> = []
+    for entry in prev_by_key { if !keys.contains(entry.key) { keys.push(entry.key.clone()) } }
+    for entry in curr_by_key { if !keys.contains(entry.key) { keys.push(entry.key.clone()) } }
+    let movers:Vec<protocol.ProfileBreakdownEntry> = []
+    for key in keys {
+        let prev_count = 0u64
+        let curr_count = 0u64
+        let label = ""
+        for entry in prev_by_key {
+            if entry.key == key { prev_count = pi_round(entry.count); label = entry.label.clone() }
+        }
+        for entry in curr_by_key {
+            if entry.key == key { curr_count = pi_round(entry.count); if !entry.label.is_empty() { label = entry.label.clone() } }
+        }
+        let change = pi_pct_u64(curr_count, prev_count)
+        let .Some(change) = change else { continue }
+        let diff = if curr_count > prev_count { curr_count - prev_count } else { prev_count - curr_count }
+        if prev_count >= 5u64 && diff >= 3u64 && std.f64.abs(change) >= 15.0 {
+            movers.push(protocol.ProfileBreakdownEntry { key:key.clone(), label:label.clone(), count:change, percent:curr_count.to_f64() })
+        }
+    }
+    if movers.is_empty() {
+        let prev30:Vec<protocol.ProfileBreakdownEntry> = []
+        for entry in prev30d.providers { prev30.push(entry.clone()) }
+        let curr30:Vec<protocol.ProfileBreakdownEntry> = []
+        for entry in last30d.providers { curr30.push(entry.clone()) }
+        let keys30:Vec<str> = []
+        for entry in prev30 { if !keys30.contains(entry.key) { keys30.push(entry.key.clone()) } }
+        for entry in curr30 { if !keys30.contains(entry.key) { keys30.push(entry.key.clone()) } }
+        for key in keys30 {
+            let prev_count = 0u64
+            let curr_count = 0u64
+            let label = ""
+            for entry in prev30 { if entry.key == key { prev_count = pi_round(entry.count); label = entry.label.clone() } }
+            for entry in curr30 { if entry.key == key { curr_count = pi_round(entry.count); label = entry.label.clone() } }
+            let change = pi_pct_u64(curr_count, prev_count)
+            let .Some(change) = change else { continue }
+            let diff = if curr_count > prev_count { curr_count - prev_count } else { prev_count - curr_count }
+            if prev_count >= 10u64 && diff >= 5u64 && std.f64.abs(change) >= 15.0 {
+                movers.push(protocol.ProfileBreakdownEntry { key:key.clone(), label:label.clone(), count:change, percent:0.0 })
+            }
+        }
+    }
+    movers.sort_by { a, b =>
+        let aa = std.f64.abs(a.count)
+        let bb = std.f64.abs(b.count)
+        if aa > bb { .Less } else if aa < bb { .Greater } else { .Equal }
+    }
+    let taken = 0u64
+    for mover in movers {
+        if taken >= 3u64 { break }
+        let pct = pi_round(std.f64.abs(mover.count))
+        let value = if pct > 999u64 { 999u64 } else { pct }
+        let up = mover.count >= 0.0
+        let key = if up { "This week you used <0>{0}</0> {1}% more" } else { "This week you used <0>{0}</0> {1}% less" }
+        let text = pi_r3(labels, key, "0", mover.label, labels, "1", "$value")
+        let tone = if up { "positive" } else { "negative" }
+        let badge = if up { "+$value%" } else { "-$value%" }
+        let icon = if up { "trend-up" } else { "trend-down" }
+        pi_push(mut cards, "insight:provider-delta:${mover.key}", "provider-delta", "trend", 92u64, icon, tone, badge, labels, text)
+        taken += 1u64
+    }
+    // Top model delta
+    let prev_models:Vec<protocol.ProfileBreakdownEntry> = []
+    for entry in prev7d.models { prev_models.push(entry.clone()) }
+    let curr_models:Vec<protocol.ProfileBreakdownEntry> = []
+    for entry in last7d.models { curr_models.push(entry.clone()) }
+    let model_keys:Vec<str> = []
+    for entry in prev_models { if !model_keys.contains(entry.key) { model_keys.push(entry.key.clone()) } }
+    for entry in curr_models { if !model_keys.contains(entry.key) { model_keys.push(entry.key.clone()) } }
+    let best_key = ""
+    let best_change = 0.0f64
+    let best_label = ""
+    for key in model_keys {
+        let prev_count = 0u64
+        let curr_count = 0u64
+        for entry in prev_models { if entry.key == key { prev_count = pi_round(entry.count) } }
+        for entry in curr_models { if entry.key == key { curr_count = pi_round(entry.count) } }
+        let change = pi_pct_u64(curr_count, prev_count)
+        let .Some(change) = change else { continue }
+        let diff = if curr_count > prev_count { curr_count - prev_count } else { prev_count - curr_count }
+        if prev_count >= 5u64 && diff >= 3u64 && std.f64.abs(change) >= 20.0 &&
+            (best_key.is_empty() || std.f64.abs(change) > std.f64.abs(best_change)) {
+            best_key = key.clone()
+            best_change = change
+            let all:Vec<protocol.ProfileBreakdownEntry> = []
+            for entry in curr_models { all.push(entry.clone()) }
+            for entry in prev_models { all.push(entry.clone()) }
+            if (all.find_index { entry => entry.key == key }) is .Some(index) {
+                best_label = pi_model_name(all[index], all).clone()
+            } else if (all.find_index { entry => entry.label == key }) is .Some(index) {
+                best_label = all[index].label.clone()
+            }
+        }
+    }
+    if !best_key.is_empty() {
+        let pct = pi_round(std.f64.abs(best_change))
+        let value = if pct > 999u64 { 999u64 } else { pct }
+        let up = best_change >= 0.0
+        let key = if up { "This week you ran <0>{0}</0> {1}% more" } else { "This week you ran <0>{0}</0> {1}% less" }
+        let text = pi_r3(labels, key, "0", best_label, labels, "1", "$value")
+        let tone = if up { "positive" } else { "neutral" }
+        let badge = if up { "+$value%" } else { "-$value%" }
+        let icon = if up { "trend-up" } else { "trend-down" }
+        pi_push(mut cards, "insight:model-delta:${best_key}", "model-delta", "trend", 84u64, icon, tone, badge, labels, text)
+    }
+    // Overall velocity
+    let week = pi_pct_u64(last7d.prompts, prev7d.prompts)
+    if week is .Some(change) {
+        let diff = if last7d.prompts > prev7d.prompts { last7d.prompts - prev7d.prompts } else { prev7d.prompts - last7d.prompts }
+        if prev7d.prompts >= 6u64 && diff >= 4u64 && std.f64.abs(change) >= 15.0 {
+            let pct = pi_round(std.f64.abs(change))
+            let value = if pct > 999u64 { 999u64 } else { pct }
+            let up = change >= 0.0
+            let key = if up { "Activity is up {percent}% this week · {current} vs {previous} prompts" }
+                else { "Activity is down {percent}% this week · {current} vs {previous} prompts" }
+            let text = pi_r5(labels, key, "percent", "$value", labels, "current", "${last7d.prompts}", labels, "previous", "${prev7d.prompts}", labels, "prompts", "prompts")
+            let tone = if up { "positive" } else { "negative" }
+            let badge = if up { "+$value%" } else { "-$value%" }
+            let icon = if up { "trend-up" } else { "trend-down" }
+            pi_push(mut cards, "insight:week-velocity", "week-velocity", "trend", 88u64, icon, tone, badge, labels, text)
+        }
+    }
+    let month = pi_pct_u64(last30d.prompts, prev30d.prompts)
+    if month is .Some(change) {
+        let diff = if last30d.prompts > prev30d.prompts { last30d.prompts - prev30d.prompts } else { prev30d.prompts - last30d.prompts }
+        if prev30d.prompts >= 15u64 && diff >= 8u64 && std.f64.abs(change) >= 15.0 {
+            let pct = pi_round(std.f64.abs(change))
+            let value = if pct > 999u64 { 999u64 } else { pct }
+            let up = change >= 0.0
+            let key = if up { "Prompts rose {percent}% over the last 30 days" }
+                else { "Prompts dipped {percent}% over the last 30 days" }
+            let text = pi_r2(labels, key, "percent", "$value")
+            let tone = if up { "positive" } else { "negative" }
+            let badge = if up { "+$value%" } else { "-$value%" }
+            let icon = if up { "trend-up" } else { "trend-down" }
+            pi_push(mut cards, "insight:month-velocity", "month-velocity", "trend", 72u64, icon, tone, badge, labels, text)
+        }
+    }
+}

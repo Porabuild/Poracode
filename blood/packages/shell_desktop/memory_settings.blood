@@ -1,0 +1,59 @@
+namespace shell_desktop
+
+/// Only a managed local desktop has an authenticated private service channel.
+/// Rebuild the closed set of permitted commands before crossing that boundary.
+priv fn memory_payload(job:state.MemoryDeviceRequest) -> Option<str> {
+    match job.kind {
+        .Dream=>.Some(protocol.memory_device_dream_body())
+        .Undo=>protocol.memory_device_undo_body(job.run_id)
+        .SyncExport=>{
+            let keys=protocol.field_json(std.json.Cursor.new(job.payload),"projectRepoKeys")??""
+            protocol.memory_device_sync_export_body(keys)
+        }
+        .SyncMerge=>{
+            let doc=std.json.Cursor.new(job.payload)
+            let keys=protocol.field_json(doc,"projectRepoKeys")??""
+            let state_json=protocol.field_json(doc,"state")??""
+            protocol.memory_device_sync_merge_body(state_json,keys)
+        }
+    }
+}
+
+priv fn memory_authority(control:std.sync.Mutex<Option<transport_native.Stream>>,job:state.MemoryDeviceRequest) -> Delivery
+    needs {transport_native.Network,std.sys.Clock} {
+    let rejected=Delivery {epoch:job.epoch,serial:job.id,memory_command:true,status:503}
+    let .Some(payload)=memory_payload(job) else {return move rejected}
+    if payload!=job.payload {return move rejected}
+    let body="{\"name\":\"memoryCommand\",\"payload\":$payload}"
+    control.with {mut socket=>
+        let .Some(channel)=socket.take() else {return rejected.clone()}
+        let result:Option<str>=try request(mut channel,"memory-settings-${job.id}","call-database",body)
+        match std.mem.replace(mut socket,.Some(move channel)) {
+            .Some(stale)=>transport_native.Stream.close(move stale)
+            .None=>()
+        }
+        let .Some(data)=result else {return rejected.clone()}
+        Delivery {epoch:job.epoch,serial:job.id,status:200,memory_command:true,data:move data}
+    }
+}
+
+priv fn memory_ready(model:ui_app.Model) -> bool {
+    let s=model.memory_page.state
+    model.managed && !model.remote_session && model.connection.phase==.Live && s.active && s.local &&
+        s.project_id.is_empty() && s.owns(model.connection)
+}
+
+priv fn memory_receipt(mut model:ui_app.Model,reply:Delivery) -> bool {
+    if !memory_ready(model) || reply.epoch!=model.connection.epoch {return false}
+    let now=std.num.max(0i64,model.connection.wall_ms).to_u64()
+    model.memory_page.state.device_complete(mut model.connection,reply.serial,reply.status==200,reply.data,now)
+}
+
+priv fn dispatch_memory(mut model:ui_app.Model,jobs:std.sync.Channel<DeviceJob>) -> bool {
+    if !memory_ready(model) || jobs.len()>=16 {return false}
+    let .Some(job)=model.memory_page.state.take_device_request() else {return false}
+    let id=job.id
+    let epoch=job.epoch
+    if job.host==model.connection.host_id && epoch==model.connection.epoch && jobs.try_send(.Memory(move job)).is_ok() {return false}
+    memory_receipt(mut model,Delivery {serial:id,epoch,status:503,memory_command:true})
+}

@@ -1,0 +1,296 @@
+namespace ui_app
+
+// Worktrees settings page view and host folder browser modal. All state lives
+// in state.TreePrefs; drawing performs no I/O and reads no host data directly.
+
+fn tree_font_mono() -> ui.Font {
+    ui.Font { size_pt: 12.0, face: ui.FACE_MONO, explicit_face: true }
+}
+
+priv fn tree_path_font(phone: bool) -> ui.Font {
+    ui.Font { size_pt: if phone { 11.0 } else { 12.0 }, face: ui.FACE_REGULAR, explicit_face: true }
+}
+
+priv fn tree_wsl_font(phone: bool) -> ui.Font {
+    ui.Font { size_pt: if phone { 11.0 } else { 12.0 }, face: ui.FACE_MONO, explicit_face: true }
+}
+
+fn tree_fit_tail(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+    if width <= 0.0 { return "" }
+    if v.measure_text(text, font) <= width { return text.clone() }
+    let out = ""
+    let used = 0.0f32
+    let ell = v.measure_text("…", font)
+    if ell > width { return "" }
+    for cp in text.chars() {
+        let piece = std.text.from_scalar(cp)
+        let w = v.measure_text(piece.clone(), font)
+        if used + w + ell > width { break }
+        out.push(piece)
+        used += w
+    }
+    out.push("…")
+    move out
+}
+
+fn tree_fit_head(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+    if width <= 0.0 { return "" }
+    if v.measure_text(text, font) <= width { return text.clone() }
+    let ell_w = v.measure_text("…", font)
+    if ell_w >= width { return "" }
+    let starts: Vec<u64> = []
+    let at = 0u64
+    while at < text.len() {
+        starts.push(at)
+        at = std.text.next_grapheme(text, at)
+    }
+    if starts.len() < 3 { return "" }
+    let lo = 1u64
+    let hi = starts.len() - 2u64
+    let best = ""
+    while lo <= hi {
+        let mid = (lo + hi) / 2u64
+        let candidate = "…"
+        candidate.push(text[starts[mid]..text.len()])
+        if v.measure_text(candidate.clone(), font) <= width {
+            best = move candidate
+            hi = mid - 1u64
+        } else {
+            lo = mid + 1u64
+        }
+    }
+    move best
+}
+
+priv fn tree_choose_button(s: Model, mut v: ui.View<Msg>, value: str, disabled: bool, phone: bool,
+    h: f32, text_w: f32, field_w: f32) {
+    let t = page_theme(s)
+    let dark = t.is_dark()
+    let fill = settings_field_fill(t)
+    let hover = control_tint(t.surface, t.foreground, 0.09)
+    let pressed = control_tint(t.surface, t.foreground, 0.12)
+    let style = ui.Style {
+        bg: .Some(poraui.ink(fill))
+        hover_bg: .Some(poraui.ink(if disabled { fill } else { hover }))
+        pressed_bg: .Some(poraui.ink(if disabled { fill } else { pressed }))
+        color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 6.0
+        transition: .Curve(motion.SNAP.enter)
+    }
+    let label = s.catalog.text("Choose worktree base folder")
+    let shown = protocol.worktree_path_display(value)
+    let parts = protocol.worktree_path_split(shown)
+    let base = parts.1
+    let dir = protocol.worktree_path_dir(shown)
+    let font = tree_path_font(phone)
+    let base_shown = tree_fit_tail(mut v, base, font, text_w)
+    let base_w = if base_shown.is_empty() { 0.0 } else { v.measure_text(base_shown.clone(), font) }
+    let dir_room = if base_shown.is_empty() { text_w } else { text_w - base_w - 4.0 }
+    let dir_shown = if dir.is_empty() || dir_room <= 0.0 { "" } else { tree_fit_head(mut v, dir, font, dir_room) }
+    let _ = dark
+    v.stack("choose", ui.Box {
+        w: .Fill, h: .Fixed(h)
+        style: v.style(ui.Style { opacity: if disabled { t.disabled_opacity } else { 1.0 } })
+    }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, v.style(style), .TreePrefs(.OpenBrowser { field: "base" }))
+        v.describe(if disabled { ui.DISABLED } else { 0u8 }, shown)
+        v.row("content", ui.Box {
+            h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0 }
+        }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, "icon", .FolderOpen, 16.0, t.muted, "")
+            v.row("path", ui.Box { w: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+                if !base_shown.is_empty() {
+                    v.text_box("base", base_shown.clone(), .Hug, .Hug, v.style(ui.Style {
+                        font, color: .Some(poraui.ink(t.foreground)), text_trim: .Cap
+                    }))
+                }
+                if !dir_shown.is_empty() {
+                    v.text_box("dir", dir_shown.clone(), .Hug, .Hug, v.style(ui.Style {
+                        font
+                        color: .Some(poraui.ink(poraui.core.with_alpha(t.muted, 0.6)))
+                        text_trim: .Cap
+                    }))
+                }
+            }
+        }
+    }
+    let _ = field_w
+}
+
+priv fn tree_restore_button(s: Model, mut v: ui.View<Msg>, disabled: bool, h: f32, move msg: Msg) {
+    let t = page_theme(s)
+    let p = s.appearance_ui.css.view().paint
+    let raw_fill = css_over(t.surface, poraui.core.rgba32(p.button_bg))
+    let alpha = t.disabled_opacity.to_f64()
+    let fill = if disabled { control_tint(t.surface, raw_fill, alpha) } else { raw_fill }
+    let hover = css_over(t.surface, poraui.core.rgba32(p.button_bg_hover))
+    let pressed = css_over(t.surface, poraui.core.rgba32(p.button_bg_pressed))
+    let icon_ink = if disabled { control_tint(fill, t.muted, alpha) } else { t.muted }
+    let style = ui.Style {
+        bg: .Some(poraui.ink(fill))
+        hover_bg: .Some(poraui.ink(if disabled { fill } else { hover }))
+        pressed_bg: .Some(poraui.ink(if disabled { fill } else { pressed }))
+        color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 6.0
+        transition: .Curve(motion.SNAP.enter)
+    }
+    let label = s.catalog.text("Restore default worktree base folder")
+    v.stack("restore", ui.Box {
+        w: .Fixed(h), h: .Fixed(h)
+    }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, v.style(style), msg)
+        v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
+        v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, "icon", .RotateCcw, 14.0, icon_ink, "")
+        }
+    }
+}
+
+priv fn tree_wsl_input(s: Model, mut v: ui.View<Msg>, disabled: bool, h: f32, phone: bool) {
+    let t = page_theme(s)
+    let fill = settings_field_fill(t)
+    let draft = s.tree_prefs.wsl_draft.clone()
+    let label = s.catalog.text("Worktree base folder")
+    let font = tree_wsl_font(phone)
+    v.stack("input", ui.Box {
+        w: .Fill, h: .Fixed(h)
+        style: v.style(ui.Style {
+            bg: .Some(poraui.ink(fill)), radius: 4.0
+            opacity: if disabled { t.disabled_opacity } else { 1.0 }
+        })
+    }) { mut v =>
+        let show_text = !draft.is_empty()
+        if !show_text {
+            v.row("placeholder", ui.Box {
+                h: .Fill, align: .Center, pad: ui.Insets { left: 12.0, right: 12.0 }
+            }) { mut v =>
+                v.decorative()
+                v.text_box("text", protocol.WORKTREE_DEFAULT_PATH.clone(), .Fill, .Hug, v.style(ui.Style {
+                    font, color: .Some(poraui.ink(t.field_placeholder)), text_trim: .Cap
+                }))
+            }
+        }
+        let field_style = ui.Style {
+            font
+            color: .Some(if show_text { poraui.ink(t.field_foreground) } else { ui.Color.clear() })
+            caret_ink: .Some(poraui.ink(t.accent))
+            bg: .Some(ui.Color.clear()), text_trim: .Cap
+            pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 0.0 }
+        }
+        v.field("edit", label, draft, ui.FieldSpec { w: .Fill, h: .Fill, style: v.style(field_style) }) { move value =>
+            .TreePrefs(.WslEdit { value: move value })
+        }
+        if disabled { v.describe(ui.DISABLED, "") }
+        v.on_input { move event =>
+            if event.kind is .Blur { .Send(.TreePrefs(.WslCommit)) } else { .Pass }
+        }
+    }
+}
+
+priv fn tree_base_folder_field(s: Model, mut v: ui.View<Msg>, is_wsl: bool, value: str,
+    control_w: f32, disabled_writes: bool, phone: bool) {
+    let h = if phone { 44.0 } else { 36.0 }
+    let field_w = std.f32.max(1.0, control_w - 8.0 - h)
+    v.row("control", ui.Box { w: .Fixed(control_w), gap: 8.0, align: .Center }) { mut v =>
+        if is_wsl {
+            tree_wsl_input(s, mut v, disabled_writes, h, phone)
+        } else {
+            let text_w = std.f32.max(1.0, field_w - 24.0 - 16.0 - 8.0)
+            tree_choose_button(s, mut v, value, !tree_prefs_can_pick(s), phone, h, text_w, field_w)
+        }
+        let restore_disabled = disabled_writes ||
+            (if is_wsl { s.tree_prefs.wsl_draft.is_empty() } else { value.is_empty() })
+        tree_restore_button(s, mut v, restore_disabled, h,
+            if is_wsl { Msg.TreePrefs(.ResetWsl) } else { Msg.TreePrefs(.ResetBase) })
+    }
+}
+
+pub fn tree_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = page_theme(s)
+    let phone = compact(s.surface, v.width())
+    let view = s.tree_prefs.view()
+    let pad_x = row_padding(s, phone).left
+    let inner = std.f32.max(1.0, width - 2.0 * pad_x)
+    let folder_w = std.f32.min(320.0, inner)
+    let select_w = std.f32.min(200.0, inner)
+    let busy = s.prefs.pending || s.connection.phase != .Live || !s.connection.permits("settings-write")
+    v.col("worktrees", ui.Box { gap: 0.0 }) { mut v =>
+        if !phone {
+            v.col("header", ui.Box {}) { mut v =>
+                poraui.text(mut v, "title", s.catalog.text("Worktrees"), t, poraui.Text {
+                    size: 18.0, face: ui.FACE_SEMIBOLD, width: .Fill, line_height: 28.0
+                })
+            }
+            v.spacer("header-gap", .Hug, .Fixed(6.0))
+            poraui.text(mut v, "description",
+                s.catalog.text("Where new git worktrees are created. Existing worktrees stay where they are."), t,
+                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            v.spacer("description-gap", .Hug, .Fixed(20.0))
+        } else {
+            poraui.text(mut v, "description",
+                s.catalog.text("Where new git worktrees are created. Existing worktrees stay where they are."), t,
+                poraui.Text { size: 11.0, line_height: 14.85, muted: true, width: .Fill })
+            v.spacer("description-gap", .Hug, .Fixed(12.0))
+        }
+        if view.unavailable {
+            v.col("unavailable", ui.Box { gap: 8.0, pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
+                poraui.text(mut v, "status", s.catalog.text("Settings unavailable"), t, poraui.Text {
+                    size: if phone { 11.0 } else { 12.0 }
+                    line_height: if phone { 15.0 } else { 16.0 }
+                    muted: true, width: .Fill
+                })
+                if s.tree_prefs.remote && s.tree_prefs.read_failed {
+                    app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
+                        poraui.Button { variant: .Tertiary, size: .Sm }, .TreePrefs(.Retry))
+                }
+            }
+        } else {
+            v.col("group", ui.Box { gap: 1.0, style: v.style(scoped_surface(s, t)) }) { mut v =>
+                scoped_setting_row(s, mut v, "storage", s.catalog.text("Storage location"),
+                    s.catalog.text("One global folder, or nested inside each project at .poracode/worktrees."),
+                    phone, settings_stack(s, width, select_w, phone)) { mut v =>
+                    settings_select(s, mut v, "select", s.catalog.text("Worktree storage location"),
+                        s.tree_ui.mode_picker, poraui.Picker { width: select_w, rows: 2, disabled: busy }) { move event =>
+                        .TreePrefs(.Picker { event: move event })
+                    }
+                }
+                if view.storage_mode == protocol.WORKTREE_STORAGE_GLOBAL {
+                    scoped_setting_row(s, mut v, "base-folder", s.catalog.text("Base folder"),
+                        s.catalog.text("Global folder for worktrees (a Dev Drive speeds up builds)."),
+                        phone, settings_stack(s, width, folder_w, phone)) { mut v =>
+                        tree_base_folder_field(s, mut v, false, view.base_path.clone(), folder_w, busy, phone)
+                    }
+                    if state.tree_prefs_has_wsl_project(s.connection) {
+                        scoped_setting_row(s, mut v, "wsl-folder", s.catalog.text("WSL base folder"),
+                            s.catalog.text("Worktree root for WSL projects (a Linux path)."),
+                            phone, settings_stack(s, width, folder_w, phone)) { mut v =>
+                            tree_base_folder_field(s, mut v, true, view.wsl_base_path.clone(), folder_w, busy, phone)
+                        }
+                    }
+                }
+            }
+            if s.tree_ui.root_names_location is .Some(loc) {
+                let cached = s.tree_prefs_root_names(.Some(loc.clone()))
+                if !cached.is_empty() {
+                    let summary = std.text.join(cached, ", ")
+                    v.spacer("root-names-gap", .Hug, .Fixed(8.0))
+                    poraui.text(mut v, "root-names", summary, t, poraui.Text {
+                        size: 11.0, muted: true, width: .Fill
+                    })
+                }
+            }
+        }
+    }
+}
+
+pub fn tree_prefs_modals(s: Model, mut v: ui.View<Msg>) {
+    if s.page != .Settings || s.directory.active != "worktrees" || s.directory.suspended { return }
+    if compact(s.surface, v.width()) && s.tree_ui.mode_picker.overlay.open {
+        settings_select_sheet(s, mut v, s.catalog.text("Worktree storage location"), s.tree_ui.mode_picker) { move event =>
+            .TreePrefs(.Picker { event: move event })
+        }
+    }
+    if s.tree_prefs.browser.open {
+        host_folder_browser(s,mut v,s.tree_prefs.browser,s.catalog.text("Choose worktree base folder"),false)
+    }
+}

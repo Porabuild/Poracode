@@ -1,0 +1,322 @@
+namespace state
+
+/// Start a commit action chain. `kind` distinguishes plain commit, commit+push
+/// and the chained commit+push+PR sequence.
+priv fn GitFlowReview.gf_start_commit(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+    add_all: bool,
+    push_after: bool,
+    kind: str,
+    skip_delayed_refresh: bool,
+    chained: bool,
+) -> bool {
+    if !gf_has_context(ctx) { return false }
+    let _ = r.sync_authority(mut c)
+    if r.actions.contains(ctx.key) { return false }
+    let panel = r.panel(ctx.key)
+    let settings = git_flow_commit_gen_settings(ctx.settings_json, ctx.is_wsl)
+    let candidates = git_flow_commit_candidates(ctx.agents, settings.provider, ctx.task_defaults)
+    let message = panel.commit_message.trim().clone()
+    let can_generate = !candidates.is_empty()
+    let start_phase: protocol.GitFlowPhase = if message.is_empty() && can_generate { .GeneratingMessage } else { .Committing }
+    if !git_flow_store_begin_action_phase(mut r.store, ctx.key, start_phase) { return false }
+    r.revision += 1
+    let _ = git_flow_store_patch(mut r.store, ctx.key, GitFlowPanelPatch { is_committing: .Some(true) })
+    let job = gf_action_job_from_context(ctx.clone(), kind, if start_phase == .GeneratingMessage { "generate-message" } else { "commit" })
+    job.phase = .Some(start_phase)
+    job.host_id = r.host_id.clone()
+    job.epoch = r.epoch
+    job.add_all = add_all
+    job.push_after = push_after
+    job.skip_delayed_refresh = skip_delayed_refresh
+    job.chained = chained
+    job.message = message
+    job.provider_setting = settings.provider
+    job.canonical_selection = settings.canonical
+    job.legacy = settings.legacy
+    job.candidates = candidates
+    r.actions.insert(ctx.key.clone(), job)
+    r.revision += 1
+    r.gf_action_dispatch(mut c, ctx.key)
+    r.actions.contains(ctx.key)
+}
+
+/// Commit staged changes; empty input commits all and `push_after` chains a
+/// push when a remote exists.
+pub fn GitFlowReview.commit(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+    add_all: bool,
+) -> bool {
+    r.gf_start_commit(mut c, ctx, add_all, false, "commit", false, false)
+}
+
+pub fn GitFlowReview.commit_and_push(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+    add_all: bool,
+) -> bool {
+    r.gf_start_commit(mut c, ctx, add_all, true, "commit-push", false, false)
+}
+
+/// One user action: commit, push and prepare the PR handoff without releasing
+/// the phase slot between steps.
+pub fn GitFlowReview.commit_and_create_pr(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+    add_all: bool,
+) -> bool {
+    r.gf_start_commit(mut c, ctx, add_all, true, "commit-push-pr", true, true)
+}
+
+/// One user action for an already-committed branch: push then prepare the PR
+/// handoff while keeping the syncing flag until the PR boundary completes.
+pub fn GitFlowReview.push_and_create_pr(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+    is_draft: bool,
+) -> bool {
+    if !gf_has_context(ctx) { return false }
+    let _ = r.sync_authority(mut c)
+    if r.actions.contains(ctx.key) { return false }
+    if !git_flow_store_begin_action_phase(mut r.store, ctx.key, .Pushing) { return false }
+    r.revision += 1
+    let _ = git_flow_store_patch(mut r.store, ctx.key, GitFlowPanelPatch { is_syncing: .Some(true) })
+    let job = gf_action_job_from_context(ctx, "push-pr", "push")
+    job.phase = .Some(.Pushing)
+    job.host_id = r.host_id.clone()
+    job.epoch = r.epoch
+    job.is_draft = is_draft
+    job.chained = true
+    job.skip_delayed_refresh = true
+    job.push_after = false
+    r.actions.insert(ctx.key.clone(), job)
+    r.revision += 1
+    r.gf_action_dispatch(mut c, ctx.key)
+    r.actions.contains(ctx.key)
+}
+
+/// Prepare a PR handoff as one tracked action (generated summary first when
+/// no title exists and a one-shot candidate is available).
+pub fn GitFlowReview.create_pr(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+    is_draft: bool,
+) -> bool {
+    if !gf_has_context(ctx) { return false }
+    let _ = r.sync_authority(mut c)
+    if r.actions.contains(ctx.key) { return false }
+    let panel = r.panel(ctx.key)
+    let target: Option<str> = if panel.pr_target_branch is .Some(value) { .Some(value) }
+        else { ctx.default_pr_target_branch.clone() }
+    let has_target = if target is .Some(value) { !value.is_empty() } else { false }
+    if ctx.effective_branch.is_empty() || !has_target { return false }
+    let settings = git_flow_commit_gen_settings(ctx.settings_json, ctx.is_wsl)
+    let candidates = git_flow_commit_candidates(ctx.agents, settings.provider, ctx.task_defaults)
+    let should_generate = panel.pr_title.trim().is_empty() && !candidates.is_empty() && !panel.is_generating_pr
+    let start_phase: protocol.GitFlowPhase = if should_generate { .GeneratingPrSummary } else { .CreatingPr }
+    if !git_flow_store_begin_action_phase(mut r.store, ctx.key, start_phase) { return false }
+    r.revision += 1
+    let _ = git_flow_store_patch(mut r.store, ctx.key, GitFlowPanelPatch {
+        is_creating_pr: .Some(true), is_generating_pr: .Some(should_generate)
+    })
+    let job = gf_action_job_from_context(ctx.clone(), "create-pr", if should_generate { "generate-pr-summary" } else { "pr-prep" })
+    job.phase = .Some(start_phase)
+    job.host_id = r.host_id.clone()
+    job.epoch = r.epoch
+    job.is_draft = is_draft
+    job.pr_target = target
+    r.actions.insert(ctx.key.clone(), job)
+    r.revision += 1
+    r.gf_action_dispatch(mut c, ctx.key)
+    r.actions.contains(ctx.key)
+}
+
+/// Explicit generate-commit-message action. Refuses while another generation
+/// is already running; results patch the keyed panel even if the UI unmounted.
+pub fn GitFlowReview.generate_commit_message(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+) -> bool {
+    if !gf_has_context(ctx) { return false }
+    let _ = r.sync_authority(mut c)
+    let panel = r.panel(ctx.key)
+    if panel.is_generating || r.actions.contains(ctx.key) { return false }
+    if !git_flow_store_begin_action_phase(mut r.store, ctx.key, .GeneratingMessage) { return false }
+    r.revision += 1
+    let _ = git_flow_store_patch(mut r.store, ctx.key, GitFlowPanelPatch { is_generating: .Some(true) })
+    let job = gf_action_job_from_context(ctx, "generate-message", "generate-message")
+    job.phase = .Some(.GeneratingMessage)
+    job.host_id = r.host_id.clone()
+    job.epoch = r.epoch
+    r.actions.insert(ctx.key.clone(), job)
+    r.revision += 1
+    r.gf_action_dispatch(mut c, ctx.key)
+    r.actions.contains(ctx.key)
+}
+
+/// Explicit generate-PR-summary action. Validation order matches the sidebar:
+/// branch/base prerequisites, candidate availability, in-flight guard, phase.
+pub fn GitFlowReview.generate_pr_summary(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+) -> bool {
+    if !gf_has_context(ctx) { return false }
+    if ctx.effective_branch.is_empty() { return false }
+    let _ = r.sync_authority(mut c)
+    let panel = r.panel(ctx.key)
+    let has_base = panel.pr_target_branch is .Some(target) && !target.is_empty()
+    if !has_base && ctx.source_branch.is_empty() { return false }
+    let settings = git_flow_commit_gen_settings(ctx.settings_json, ctx.is_wsl)
+    let candidates = git_flow_commit_candidates(ctx.agents, settings.provider, ctx.task_defaults)
+    if candidates.is_empty() {
+        gf_emit(mut r, GitFlowEvent {
+            kind: "error", key: ctx.key.clone(), action: "generate-pr-summary"
+            message: "No agent available to generate PR summary"
+            location: ctx.location.clone(), project_id: ctx.project_id.clone()
+        })
+        return false
+    }
+    if panel.is_generating_pr || r.actions.contains(ctx.key) { return false }
+    if !git_flow_store_begin_action_phase(mut r.store, ctx.key, .GeneratingPrSummary) { return false }
+    r.revision += 1
+    let _ = git_flow_store_patch(mut r.store, ctx.key, GitFlowPanelPatch { is_generating_pr: .Some(true) })
+    let job = gf_action_job_from_context(ctx, "generate-pr-summary", "generate-pr-summary")
+    job.phase = .Some(.GeneratingPrSummary)
+    job.host_id = r.host_id.clone()
+    job.epoch = r.epoch
+    r.actions.insert(ctx.key.clone(), job)
+    r.revision += 1
+    r.gf_action_dispatch(mut c, ctx.key)
+    r.actions.contains(ctx.key)
+}
+
+/// Sync-menu action: each command claims its matching phase for the duration.
+pub fn GitFlowReview.sync_action(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+    command: protocol.GitFlowSyncCommand,
+) -> bool {
+    if !gf_has_context(ctx) { return false }
+    let _ = r.sync_authority(mut c)
+    if r.actions.contains(ctx.key) { return false }
+    let phase = command.phase()
+    if !git_flow_store_begin_action_phase(mut r.store, ctx.key, phase) { return false }
+    r.revision += 1
+    let _ = git_flow_store_patch(mut r.store, ctx.key, GitFlowPanelPatch { is_syncing: .Some(true) })
+    let stage = if command == .Push { "push" } else { "dispatch-sync" }
+    let job = gf_action_job_from_context(ctx, "sync", stage)
+    job.phase = .Some(phase)
+    job.host_id = r.host_id.clone()
+    job.epoch = r.epoch
+    job.command = .Some(command)
+    job.skip_delayed_refresh = false
+    r.actions.insert(ctx.key.clone(), job)
+    r.revision += 1
+    r.gf_action_dispatch(mut c, ctx.key)
+    r.actions.contains(ctx.key)
+}
+
+/// Retry only the pull half with local changes stashed. Runs outside the
+/// phase slot, matching the toast action, and still consumes its host receipt.
+pub fn GitFlowReview.stash_pull_retry(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+    command: protocol.GitFlowSyncCommand,
+) -> bool {
+    if !gf_has_context(ctx) { return false }
+    let .Some(retry) = command.retry_command() else { return false }
+    let _ = r.sync_authority(mut c)
+    let payload = "{\"projectLocation\":${gf_worktree_location(ctx)},\"preserveLocalChanges\":true}"
+    let issued = gf_issue_call(mut c, retry.procedure(), payload)
+    if issued.token == 0 {
+        gf_emit(mut r, GitFlowEvent {
+            kind: "error", key: ctx.key.clone(), action: "stash-pull", message: issued.error
+            command: retry.id(), location: ctx.location.clone(), project_id: ctx.project_id.clone()
+        })
+        return false
+    }
+    r.aux_jobs.push(GitFlowAuxJob {
+        kind: "stash-pull-retry", token: issued.token, host_id: r.host_id.clone(), epoch: r.epoch
+        key: ctx.key.clone(), location: ctx.location.clone(), worktree_path: ctx.worktree_path.clone()
+        is_worktree: ctx.is_worktree_status, command: retry.id()
+    })
+    r.revision += 1
+    true
+}
+
+/// Pull the source branch into this worktree. The result either merges,
+/// reports conflicts, surfaces a failure, or opens the stash-pull dialog.
+pub fn GitFlowReview.pull_from_source(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+) -> bool {
+    if !gf_has_context(ctx) || ctx.source_branch.is_empty() { return false }
+    let _ = r.sync_authority(mut c)
+    if r.actions.contains(ctx.key) { return false }
+    if !git_flow_store_begin_action_phase(mut r.store, ctx.key, .Pulling) { return false }
+    r.revision += 1
+    let _ = git_flow_store_patch(mut r.store, ctx.key, GitFlowPanelPatch { is_pulling_from_source: .Some(true) })
+    let job = gf_action_job_from_context(ctx, "pull-from-source", "dispatch-pull-source")
+    job.phase = .Some(.Pulling)
+    job.host_id = r.host_id.clone()
+    job.epoch = r.epoch
+    r.actions.insert(ctx.key.clone(), job)
+    r.revision += 1
+    r.gf_action_dispatch(mut c, ctx.key)
+    r.actions.contains(ctx.key)
+}
+
+/// Complete the typed PR boundary handoff. Success clears the PR draft and
+/// releases the phase; failure keeps the draft and reports the error.
+pub fn GitFlowReview.complete_pr_handoff(
+    mut r: GitFlowReview,
+    key: str,
+    handoff_id: u64,
+    ok: bool,
+    pr_number: u64,
+    message: str,
+) -> bool {
+    let .Some(view) = r.actions.get_view(key) else { return false }
+    let job = view.to_owned()
+    if job.stage != "pr-handoff" || job.handoff_id != handoff_id { return false }
+    let .Some(handoff) = r.handoff(handoff_id) else { return false }
+    if ok {
+        let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch {
+            pr_title: .Some(""), pr_body: .Some(""), pr_gen: .Some(.None)
+            pr_target_branch: .Some(.None), is_creating_pr: .Some(false)
+            is_syncing: .Some(false)
+        })
+        gf_emit(mut r, GitFlowEvent {
+            kind: "pr-created", key: key.clone(), action: job.kind.clone(), ok: true
+            handoff_id, pr_number, location: job.location.clone(), project_id: job.project_id.clone()
+            worktree_path: job.worktree_path.clone(), is_worktree: job.is_worktree_status
+            branch: handoff.branch.clone(), base_branch: handoff.base_branch.clone()
+            auto_generated: handoff.auto_generated, agent_kind: handoff.agent_kind.clone()
+            model: handoff.model.clone()
+        })
+        gf_emit_refresh(mut r, key, job.location, job.worktree_path, job.is_worktree_status, 0)
+        r.gf_action_finish(key, job, true)
+        true
+    } else {
+        let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch {
+            is_creating_pr: .Some(false), is_syncing: .Some(false)
+        })
+        let text = if message.is_empty() { "PR creation failed" } else { message }
+        r.gf_action_error(key, job, text)
+        r.gf_action_finish(key, job, false)
+        true
+    }
+}

@@ -1,0 +1,31 @@
+namespace ui_app
+
+priv struct ThreadNumber {
+    key:str
+    title:str
+    description:str
+    aria:str
+    field:str
+}
+
+priv fn tp_number_control(s:Model,mut v:ui.View<Msg>,spec:ThreadNumber,phone:bool,disabled:bool,width:f32) {
+    let key=spec.key
+    let title=s.catalog.text(spec.title)
+    let description=s.catalog.text(spec.description)
+    let aria=s.catalog.text(spec.aria)
+    let field=spec.field
+    let view = state.ThreadPrefs.projection(s.thread_prefs)
+    let current = state.thread_prefs_view_number(view, field) ?? 0u64
+    let draft: Option<str> = if s.thread_prefs.number_editing(field) {
+        .Some(s.thread_prefs.number_text(field))
+    } else { .None }
+    let maximum = state.thread_prefs_number_max(field).to_f32()
+    let step = state.thread_prefs_number_step(field).to_f32()
+    let number = poraui.NumberFieldState { value: current.to_f32(), draft, min: 0.0, max: maximum, step }
+    let field_name = field.clone()
+    scoped_setting_row(s, mut v, key, title, description, phone, phone || settings_stack(s,width,140.0,phone)) { mut v =>
+        settings_number(s,mut v,aria,number,width,disabled) {move event =>
+            .ThreadPrefs(thread_prefs_number_action(field_name.clone(), move event))
+        }
+    }
+}

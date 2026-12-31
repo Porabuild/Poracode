@@ -1,0 +1,115 @@
+namespace state
+
+/// Called when the client's side chat panel/window open promise settles.
+pub fn side_chat_composer_open_complete(mut comp: SideChatComposer, mut a: SideChatActions,c:Connection,ticket:u64,opened:bool) -> bool {
+    let .Some(pending) = comp.pending.clone() else { return false }
+    if pending.stage!="await-open" || pending.open_ticket!=ticket {return false}
+    if !side_chat_open_settle(mut a,c,ticket,opened) {
+        let same = comp.current_session && side_chat_composer_same_editor(comp, pending)
+        if same { let _ = side_chat_outbox_retire_failed(mut comp.outbox, pending.submission_id.clone()) }
+        else { let _ = side_chat_outbox_update(mut comp.outbox, pending.submission_id.clone(), "failed") }
+        side_chat_composer_finish(mut comp)
+        return false
+    }
+    pending.side_surface_opened = true
+    if comp.current_session && side_chat_composer_same_editor(comp, pending) {
+        comp.effects.mention_clears += 1
+        comp.effects.attachment_clears += 1
+        comp.draft_segments = []
+        comp.draft_attachments = []
+        comp.effects.cleared_drafts.push(pending.thread.clone())
+        pending.cleared_parent_early = true
+    }
+    if comp.current_session { comp.is_submitting = false }
+    pending.stage = "await-submission"
+    comp.pending = .Some(pending)
+    side_chat_composer_after_submission(mut comp)
+    true
+}
+
+priv fn side_chat_composer_after_submission(mut comp: SideChatComposer) -> bool {
+    let .Some(pending) = comp.pending.clone() else { return false }
+    if pending.route != "side-chat" { return false }
+    let .Some(record) = side_chat_outbox_find(comp.outbox, pending.submission_id) else {
+        side_chat_composer_finish(mut comp)
+        return true
+    }
+    if record.state == "accepted" {
+        side_chat_composer_accept_record(mut comp, record.id, pending.thread)
+        side_chat_composer_finish(mut comp)
+        return true
+    }
+    if record.state == "failed" {
+        if pending.cleared_parent_early { let _ = side_chat_outbox_retire_failed(mut comp.outbox, record.id) }
+        else { let _ = side_chat_outbox_update(mut comp.outbox, record.id, "failed") }
+        side_chat_composer_finish(mut comp)
+        return true
+    }
+    if record.state == "uncertain" {
+        side_chat_composer_finish(mut comp)
+        return true
+    }
+    false
+}
+
+/// Records a host/client submission settlement for a side-chat submission.
+pub fn side_chat_composer_settle_submission(mut comp: SideChatComposer, id: str, next: str) -> bool {
+    let changed = side_chat_outbox_update(mut comp.outbox, id, next)
+    let .Some(pending) = comp.pending.clone() else { return changed }
+    if pending.submission_id != id { return changed }
+    if pending.stage == "await-submission" { let _ = side_chat_composer_after_submission(mut comp) }
+    changed
+}
+
+/// Polls the active turn context read and the dispatched host receipt.
+pub fn side_chat_composer_update(mut comp: SideChatComposer, mut c: Connection) -> bool {
+    let .Some(pending) = comp.pending.clone() else { return false }
+    if pending.stage == "await-context" {
+        let changed = side_chat_turn_update(mut comp.turn, mut c)
+        if !changed { return false }
+        if comp.turn.completed {
+            if !comp.turn.error.is_empty() || comp.turn.context.failed {
+                side_chat_composer_context_failure(mut comp)
+                return true
+            }
+            if comp.turn.context.done {
+                let context = if comp.turn.result is .Some(value) { value } else { "" }
+                side_chat_composer_dispatch(mut comp, mut c, context)
+                return true
+            }
+        }
+        return false
+    }
+    if pending.stage != "await-host" { return false }
+    if pending.host != c.host_id || pending.epoch != c.epoch || pending.client != c.nonce {
+        let _ = side_chat_outbox_update(mut comp.outbox, pending.submission_id, "uncertain")
+        side_chat_composer_finish(mut comp)
+        return true
+    }
+    let .Some(reply) = c.receipt(pending.token) else {
+        if c.phase == .Disconnected || c.phase == .Refused {
+            side_chat_composer_host_failure(mut comp, pending.submission_id, pending, true)
+            return true
+        }
+        return false
+    }
+    if reply.ok() {
+        side_chat_composer_accept_record(mut comp, pending.submission_id, pending.thread)
+        side_chat_composer_finish(mut comp)
+        return true
+    }
+    side_chat_composer_host_failure(mut comp, pending.submission_id, pending, reply.possibly_applied())
+    true
+}
+
+/// Cancels in-flight work when the composer leaves its thread.
+pub fn side_chat_composer_reset(mut comp: SideChatComposer, mut c: Connection) {
+    if comp.pending is .Some(pending) {
+        if pending.stage == "await-context" { side_chat_turn_cancel(mut comp.turn, mut c) }
+        if pending.stage == "await-host" && pending.token != 0 &&
+            pending.host == c.host_id && pending.epoch == c.epoch && pending.client == c.nonce {
+            let _ = c.retract(pending.token)
+        }
+    }
+    side_chat_composer_finish(mut comp)
+}

@@ -1,0 +1,203 @@
+/// Non-modal floating browser prompt inviting desktop PWA users to grant local
+/// font enumeration for the terminal font picker. Zero steady-state allocations
+/// when unsupported, dismissed, declined, compact, or on desktop native surface.
+namespace ui_app
+
+pub enum DesktopFontPromptAction {
+    Configure { supported: bool, declined: Option<str> }
+    SetHydrated { hydrated: bool }
+    SetDeferred { deferred: bool }
+    Permission { state: state.DesktopFontPermission }
+    Request
+    Finish { serial: u64, ok: bool, families: Vec<str> }
+    Close
+    Decline
+    Escape
+}
+
+priv fn desktop_font_prompt_root() -> ui.Id {
+    ui.Id.root().child("surface").child("desktop-font-prompt").child("place").child("card")
+}
+
+priv fn desktop_font_prompt_has_focus(s: Model) -> bool {
+    let f = s.keys.focus
+    if f.is_none() { return false }
+    let card = desktop_font_prompt_root()
+    f == card || f == card.child("header").child("close").child("action") ||
+        f == card.child("actions").child("decline").child("action") ||
+        f == card.child("actions").child("accept").child("action")
+}
+
+priv fn Model.desktop_font_family_value(s: Model) -> str {
+    if !s.terminal_prefs.values.font_family.is_empty() {
+        return s.terminal_prefs.values.font_family.clone()
+    }
+    if s.prefs.local.len() <= 2 { return "" }
+    std.json.Cursor.new(s.prefs.local).str_or("terminalFontFamily", "") ?? ""
+}
+
+priv fn Model.desktop_font_prompt_hydrated(s: Model) -> bool {
+    let f = s.desktop_font_prompt.view()
+    f.hydrated || s.prefs.revision > 0
+}
+
+pub fn Model.desktop_font_prompt_should_check(s: Model, compact_layout: bool) -> bool {
+    if s.surface != .Browser || compact_layout { return false }
+    let f = s.desktop_font_prompt.view()
+    if !f.supported || f.permanently_declined || f.deferred || s.push.visible { return false }
+    if !s.desktop_font_prompt_hydrated() { return false }
+    s.desktop_font_family_value().is_empty()
+}
+
+pub fn Model.desktop_font_prompt_open(s: Model, compact_layout: bool) -> bool {
+    if s.surface != .Browser || compact_layout { return false }
+    let f = s.desktop_font_prompt.view()
+    if !f.supported || f.permanently_declined || f.dismissed || f.deferred || s.push.visible {
+        return false
+    }
+    if f.permission == .Unknown || f.permission == .Granted || f.permission == .Denied {
+        return false
+    }
+    if !s.desktop_font_prompt_hydrated() { return false }
+    s.desktop_font_family_value().is_empty()
+}
+
+pub fn Model.desktop_font_prompt_poll(s: Model) -> u64 {
+    if s.surface != .Browser || s.workspace_phone { return 0 }
+    let f = s.desktop_font_prompt.view()
+    if f.requesting && f.request_serial > 0 { return f.request_serial + 1 }
+    if !s.desktop_font_prompt_should_check(s.workspace_phone) { return 0 }
+    if f.permission == .Unknown && !f.dismissed { return 1 }
+    0
+}
+
+pub fn Model.desktop_font_prompt_take_decline(mut s: Model) -> bool {
+    let box = s.desktop_font_prompt.view_of_mut()
+    box[0].take_decline_persist()
+}
+
+pub fn Model.desktop_font_prompt_action(mut s: Model, action: DesktopFontPromptAction) {
+    match action {
+        .Configure { supported, declined } => {
+            let box = s.desktop_font_prompt.view_of_mut()
+            box[0].configure(supported, declined)
+        }
+        .SetHydrated { hydrated } => {
+            let box = s.desktop_font_prompt.view_of_mut()
+            box[0].set_hydrated(hydrated)
+        }
+        .SetDeferred { deferred } => {
+            let box = s.desktop_font_prompt.view_of_mut()
+            box[0].set_deferred(deferred)
+        }
+        .Permission { state } => {
+            let box = s.desktop_font_prompt.view_of_mut()
+            box[0].set_permission(state)
+        }
+        .Request => {
+            let box = s.desktop_font_prompt.view_of_mut()
+            let _ = box[0].begin_request()
+        }
+        .Finish { serial, ok, families } => {
+            let opened = false
+            {
+                let box = s.desktop_font_prompt.view_of_mut()
+                opened = box[0].finish_request(serial, ok, families.len())
+            }
+            if opened {
+                s.terminal_prefs.fonts.families = protocol.terminal_font_list(families)
+                s.terminal_prefs.fonts.status = .Ready
+                s.terminal_prefs.fonts.capabilities.supported = true
+                s.terminal_prefs.fonts.capabilities.permission = "granted"
+                s.open_options("terminal", false)
+            }
+        }
+        .Close => {
+            let box = s.desktop_font_prompt.view_of_mut()
+            box[0].close()
+        }
+        .Decline => {
+            let box = s.desktop_font_prompt.view_of_mut()
+            box[0].decline()
+        }
+        .Escape => {
+            if !s.desktop_font_prompt_open(s.workspace_phone) { return }
+            let box = s.desktop_font_prompt.view_of_mut()
+            box[0].close()
+        }
+    }
+}
+
+/// Non-modal floating popover anchored bottom-right. Never blocks or marks the
+/// background workspace inert, and never steals focus on mount.
+pub fn desktop_font_prompt_view(s: Model, mut v: ui.View<Msg>) {
+    let t = floating_theme(s, page_theme(s))
+    let m = s.appearance_ui.css.view().metrics
+    let f = s.desktop_font_prompt.view()
+    let has_composer = s.page == .Draft || s.page == .Conversation
+    let bottom_pad = if has_composer { 160.0 } else { 16.0 }
+    let width = std.f32.min(380.0, std.f32.max(220.0, v.width() - 32.0))
+    let title = s.catalog.text("Use desktop fonts?")
+    let desc = s.catalog.text("Poracode can list this computer's fonts in the terminal font picker.")
+    let close_label = s.catalog.text("Close")
+    let decline_label = s.catalog.text("No thanks")
+    let accept_label = s.catalog.text("Use desktop fonts")
+    let radius = t.capped(t.radius * 2.0)
+
+    v.stack("desktop-font-prompt", ui.Box {
+        h: .Fill
+        style: v.style(ui.Style { overlay: true, blocks_input: false })
+    }) { mut v =>
+        v.col("place", ui.Box {
+            w: .Fill, h: .Fill, align: .End, justify: .End
+            pad: ui.Insets { top: 16.0, right: 16.0, bottom: bottom_pad, left: 16.0 }
+        }) { mut v =>
+            v.col("card", ui.Box {
+                w: .Fixed(width), gap: 12.0, pad: ui.Insets.all(16.0)
+                style: v.style(elevation_style(s, ui.Style {
+                    overlay: true, blocks_input: true, radius
+                    bg: .Some(poraui.ink(t.overlay))
+                    border: .Some(poraui.ink(t.border)), border_w: 1.0
+                }, s.appearance_ui.css.view().effects.popover))
+            }) { mut v =>
+                v.describe_live_polite()
+                let card_id = v.scope_id()
+                label_control(mut v, card_id, title)
+                if desktop_font_prompt_has_focus(s) {
+                    v.key(.Escape, ui.Mods {}, .DesktopFontPrompt(.Escape))
+                }
+                v.row("header", ui.Box { w: .Fill, align: .Start, gap: 12.0 }) { mut v =>
+                    v.row("badge", ui.Box {
+                        w: .Fixed(36.0), h: .Fixed(36.0), align: .Center, justify: .Center
+                        style: v.style(ui.Style {
+                            bg: .Some(poraui.ink(poraui.core.with_alpha(t.accent, 0.14))), radius: 18.0
+                        })
+                    }) { mut v =>
+                        draw_icon(mut v, "icon", .Type, 18.0, t.accent, "")
+                    }
+                    v.col("copy", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        poraui.text(mut v, "heading", title, t, poraui.Text {
+                            size: m.text_sm.size, line_height: m.text_sm.line_height
+                            face: ui.FACE_MEDIUM, width: .Fill
+                        })
+                        poraui.text(mut v, "description", desc, t, poraui.Text {
+                            size: m.text_xs.size, line_height: m.text_xs.line_height
+                            muted: true, width: .Fill
+                        })
+                    }
+                    app_button(s, mut v, "close", close_label, t, poraui.Button {
+                        variant: .Ghost, size: .Sm, icon: .Some(.X), icon_only: true
+                    }, .DesktopFontPrompt(.Close))
+                }
+                v.row("actions", ui.Box { w: .Fill, justify: .End, gap: 8.0 }) { mut v =>
+                    app_button(s, mut v, "decline", decline_label, t, poraui.Button {
+                        variant: .Ghost, size: .Sm
+                    }, .DesktopFontPrompt(.Decline))
+                    app_button(s, mut v, "accept", accept_label, t, poraui.Button {
+                        variant: .Primary, size: .Sm, pending: f.requesting, disabled: f.requesting
+                    }, .DesktopFontPrompt(.Request))
+                }
+            }
+        }
+    }
+}

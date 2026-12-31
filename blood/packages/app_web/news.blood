@@ -1,0 +1,67 @@
+namespace app_web
+
+/// Feed and device memory enter through distinct ABI calls. Neither
+/// receives a grant or an address from the paired host.
+@export("poracode_news_input")
+pub fn news_input(handle:u64,mode:u32,seed:u32,wall:u64,input:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if mode==3 {
+        if !s.model.news.state.mounted || !s.model.is_prompt(s.surface.win.focused()) {return false}
+        s.model.news.advance(wall)
+        s.model.news.typing()
+        invalidate_frame(mut s)
+        return true
+    }
+    if input.len()>2097152 {return false}
+    let text=std.text.from_utf8_slice(input)??""
+    if mode==1 {
+        let data=std.json.Cursor.new(text)
+        let memory=protocol.field_json(data,"memory")??""
+        let cache=protocol.field_json(data,"cache")??""
+        s.model.news.load(memory,cache,wall,seed)
+        invalidate_frame(mut s)
+        return true
+    }
+    if mode==2 {
+        let ok=s.model.receive_news(text,wall)
+        if ok {invalidate_frame(mut s)}
+        return ok
+    }
+    false
+}
+
+@export("poracode_news_output")
+pub fn news_output(handle:u64,mode:u32,mut out:[u8]) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let value=""
+    match mode {
+        0=>return if std.mem.replace(mut s.model.news.device.refresh,false) {1u32} else {0u32}
+        1=>if s.model.news.device.dirty {
+            value=s.model.news.device.encode(s.model.news.state.memory)
+        }
+        2=>if s.model.news.device.cache_dirty {value=s.model.news.device.document.clone()}
+        3=>{
+            if s.model.news.announced==s.model.news.revision {return 0}
+            let current=s.model.news
+            let name=s.model.catalog.text(current.view.section_label_key)
+            let description=s.model.catalog.text(current.view.roledescription_key)
+            let details=if current.view.card is .Some(card_box) {
+                let card=card_box.view()
+                let name=s.model.catalog.text(card.card_label_key)
+                let value="${current.caption.point} ${card.label} ${card.text} ${current.caption.position}"
+                "{\"label\":${std.json.encode(name)},\"text\":${std.json.encode(value)}}"
+            } else {"null"}
+            value="{\"details\":$details,\"visible\":${current.view.has_item},\"label\":${std.json.encode(name)},\"description\":${std.json.encode(description)},\"live\":${std.json.encode(current.view.aria_live)},\"text\":${std.json.encode(current.caption.spoken)}}"
+        }
+        _=>return 0
+    }
+    if out.len()>=value.len() {
+        for i in 0..value.len() {out[i]=value.byte(i)}
+        if mode==1 {s.model.news.device.dirty=false}
+        if mode==2 {s.model.news.device.cache_dirty=false}
+        if mode==3 {s.model.news.announced=s.model.news.revision}
+    }
+    value.len().to_u32()
+}

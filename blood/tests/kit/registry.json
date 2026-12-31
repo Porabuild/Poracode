@@ -1,0 +1,198 @@
+{
+  "kit-tokens": {
+    "main": []
+  },
+  "kit-buttons": {
+    "main": [
+      "Primary",
+      "Secondary",
+      "Ghost",
+      "Delete",
+      "Add folder",
+      "Small",
+      "Medium",
+      "Large",
+      "Save",
+      "Search",
+      "New item",
+      "Commit",
+      "Commit options"
+    ],
+    "composer": ["Add attachment or capability", "Send message"]
+  },
+  "kit-surfaces": {
+    "main": []
+  },
+  "kit-inputs": {
+    "main": [
+      "Name",
+      "Search repositories",
+      "Description",
+      "Collapsed",
+      "Enable alerts",
+      "Include changes",
+      "Choose folder"
+    ]
+  },
+  "kit-chrome": {
+    "main": {
+      "desktop": [
+        {
+          "name": "rail-home",
+          "label": "Home"
+        },
+        {
+          "name": "rail-search",
+          "label": "Search"
+        },
+        {
+          "name": "rail-browser",
+          "label": "Browser"
+        },
+        {
+          "name": "rail-terminal",
+          "label": "Terminal",
+          "nativeOnly": true
+        },
+        "New thread",
+        {
+          "name": "rail-settings",
+          "label": "Settings"
+        },
+        "Show sidebar",
+        {
+          "name": "header-brand",
+          "label": "Poracode"
+        },
+        {
+          "name": "header-search",
+          "label": "Search"
+        },
+        "Add project",
+        "List options",
+        "Open browser",
+        {
+          "name": "header-terminal",
+          "label": "Terminal",
+          "nativeOnly": true
+        },
+        {
+          "name": "home-section",
+          "label": "Home"
+        },
+        {
+          "name": "project-section",
+          "label": "Poracode"
+        },
+        "Refine shell chrome",
+        "Polish file rows",
+        "Audit compact dock",
+        "Switch workspace",
+        "Pull requests",
+        "Automations",
+        {
+          "name": "footer-settings",
+          "label": "Settings"
+        },
+        "Hide sidebar",
+        "Send feedback",
+        "Collapse footer",
+        "Mark done",
+        "Thread actions",
+        {
+          "name": "panel-terminal",
+          "label": "Terminal"
+        },
+        "Files",
+        "Git",
+        "Usage",
+        "Notes",
+        {
+          "name": "panel-browser",
+          "label": "Browser"
+        },
+        "Hide panel",
+        {
+          "name": "sheet-project",
+          "label": "Poracode"
+        },
+        {
+          "name": "shell-chrome",
+          "label": "sidebarChrome.ts src/renderer/components/layout +7 -2"
+        },
+        {
+          "name": "sidebar-file",
+          "label": "Sidebar.tsx src/renderer/views +18 -4"
+        },
+        {
+          "name": "styles",
+          "label": "styles.css src/renderer +42 -6"
+        },
+        {
+          "name": "separator",
+          "label": "Resize split"
+        },
+        {
+          "name": "move-split",
+          "label": "Move panel"
+        },
+        "Close Split",
+        {
+          "name": "unified-right",
+          "label": "UnifiedRightPanel.tsx src/renderer/components/layout +6 -1"
+        },
+        {
+          "name": "main-layout",
+          "label": "MainPageLayout.tsx src/renderer/views/MainView/parts +2"
+        }
+      ],
+      "compact": [
+        "Poracode",
+        "Filter threads",
+        {
+          "name": "refine",
+          "label": "Refine shell chrome Poracode"
+        },
+        {
+          "name": "draft",
+          "label": "Draft hero states Poracode"
+        },
+        {
+          "name": "tune",
+          "label": "Tune compact dock Poracode"
+        },
+        {
+          "name": "review",
+          "label": "Review split panes Poracode"
+        },
+        "Search",
+        "More"
+      ]
+    },
+    "icons": [],
+    "projects": [],
+    "colorful": [],
+    "indicators": [
+      {
+        "name": "context-normal",
+        "label": "Show context usage details"
+      },
+      {
+        "name": "context-unknown",
+        "label": "Show context usage details"
+      },
+      {
+        "name": "context-expanded",
+        "label": "Hide context usage details"
+      }
+    ],
+    "filemarks": [],
+    "artmarks": []
+  },
+  "kit-overlays": {
+    "main": ["Close", "Cancel", "Create"],
+    "confirm": ["Cancel", "Remove"],
+    "menu": ["Alpha", "Beta", "Gamma"],
+    "hover": []
+  }
+}

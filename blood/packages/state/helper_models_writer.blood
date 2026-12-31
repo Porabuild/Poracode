@@ -1,0 +1,158 @@
+namespace state
+
+priv fn hm_start_write(mut s: HelperModelsState, mut c: Connection, body: str, domain: str) -> bool {
+    if !s.active || s.host != c.host_id || s.epoch != c.epoch || s.client != c.nonce || s.endpoint!=c.endpoint { return false }
+    if s.write.active || !HelperModelsState.can_write(c) { return false }
+    if body.is_empty() { return false }
+    let command = Command { body: body.clone() }
+    let result: Option<u64> = try c.request_json("settings-write", command)
+    let .Some(token) = result else {
+        s.failed = true
+        s.error = "permission-denied"
+        s.revision += 1
+        return false
+    }
+    s.write = HelperWriteState {
+        active: true, token, host: c.host_id.clone(), epoch: c.epoch, client: c.nonce.clone(), endpoint:c.endpoint.clone(), domain: domain.clone()
+    }
+    s.failed = false
+    s.error = ""
+    s.rejection = ""
+    s.revision += 1
+    true
+}
+
+priv fn hm_domain_presentation(c: Connection, domain: str, wsl: bool) -> str {
+    protocol.utility_domain_presentation(domain, protocol.utility_presentation_mode(c.settings, wsl))
+}
+
+priv fn hm_apply_preset(mut s: HelperModelsState, mut c: Connection, domain: str, wsl: bool,
+    provider: str, model: str, effort: str, fast: bool, edit: protocol.UtilityEdit) -> bool {
+    let presentation = hm_domain_presentation(c, domain, wsl)
+    let preset=protocol.UtilityPreset {provider:provider.clone(),model:model.clone(),effort:effort.clone(),fast}
+    let result=protocol.utility_remote_patch(c.settings,domain,wsl,presentation,preset,edit)
+    if result.refused {
+        s.rejection = "That combination isn’t available"
+        s.revision += 1
+        return false
+    }
+    result.has_patch && hm_start_write(mut s,mut c,result.patch_json,domain)
+}
+
+pub fn HelperModelsState.set_env(mut s: HelperModelsState, c: Connection, env: str) {
+    if !s.active { return }
+    if env != "windows" && env != "wsl" { return }
+    if env == "wsl" && !helper_models_has_wsl(c.providers) { return }
+    if s.env == env { return }
+    s.env = env.clone()
+    s.picker = HelperPickerState {}
+    s.rejection = ""
+    s.revision += 1
+}
+
+pub fn HelperModelsState.set_mode(mut s: HelperModelsState, mut c: Connection, domain: str,
+    wsl: bool, next_mode: str) -> bool {
+    if !s.active || s.write.active || !HelperModelsState.can_write(c) { return false }
+    if next_mode != "auto" && next_mode != "custom" && next_mode != "disabled" { return false }
+    if next_mode == "disabled" && !protocol.utility_domain_allows_disabled(domain) { return false }
+    let view = helper_models_domain_view(c, domain, wsl)
+    if view.base_read_only || view.mode == next_mode { return false }
+    if next_mode == "auto" || next_mode == "disabled" {
+        let edit = protocol.UtilityEdit { kind: .Reset }
+        return hm_apply_preset(mut s, mut c, domain, wsl, next_mode, "", "", false, edit)
+    }
+    let require_one_shot = protocol.utility_domain_requires_one_shot(domain)
+    let candidates = helper_models_candidates(c.providers, wsl, require_one_shot)
+    if candidates.is_empty() { return false }
+    let presentation_override = if domain == "conflictResolver" { view.presentation_mode.clone() } else { "" }
+    let caps = helper_models_presented_caps(candidates[0].capabilities.clone(), presentation_override)
+    let resolved = helper_models_resolve_config(caps,"","",helper_task(domain))
+    let patch_json = "{\"effort\":${std.json.encode(resolved.effort.clone())},\"fast\":false}"
+    let edit = protocol.UtilityEdit { kind: .Model, patch_json: .Some(patch_json) }
+    hm_apply_preset(mut s, mut c, domain, wsl, candidates[0].kind.clone(), resolved.model,
+        resolved.effort, false, edit)
+}
+
+pub fn HelperModelsState.presentation(mut s: HelperModelsState, mut c: Connection, wsl: bool, mode: str) -> bool {
+    if !s.active || s.write.active || !HelperModelsState.can_write(c) { return false }
+    if mode != "terminal" && mode != "gui" { return false }
+    let result = protocol.utility_remote_presentation_patch(c.settings, wsl, mode)
+    if result.refused {
+        s.rejection = "That combination isn’t available"
+        s.revision += 1
+        return false
+    }
+    if !result.has_patch { return false }
+    hm_start_write(mut s, mut c, result.patch_json, "presentation")
+}
+
+pub fn HelperModelsState.model_pick(mut s: HelperModelsState, mut c: Connection, domain: str,
+    wsl: bool, target_kind: str, target_model: str, intent: str) -> bool {
+    if !s.active || s.write.active || !HelperModelsState.can_write(c) { return false }
+    if !protocol.utility_domain_valid(domain) { return false }
+    let view = helper_models_domain_view(c, domain, wsl)
+    if view.mode != "custom" || view.base_read_only || !view.show_toolbar { return false }
+    let require_one_shot = protocol.utility_domain_requires_one_shot(domain)
+    let eligible = helper_models_eligible(c.providers, wsl, require_one_shot)
+    let target_agent: Option<Agent> = .None
+    for item in eligible.clone() {
+        if item.kind == target_kind { target_agent = .Some(item.clone()); break }
+    }
+    let .Some(agent) = target_agent else { return false }
+    let keys = protocol.utility_settings_keys(domain, wsl)
+    let preset = protocol.utility_read_preset(c.settings, keys)
+    let selection_json = protocol.utility_read_selection_from_preset(preset)
+    let selection = protocol.model_choice_config_parse(selection_json)
+    let current_provider = preset.provider.clone()
+    let current_model = selection.model.clone()
+    let current_effort = selection.effort.clone() ?? ""
+    let current_fast = selection.fast ?? false
+    let presentation_override = if domain == "conflictResolver" { view.presentation_mode.clone() } else { "" }
+    let caps = helper_models_presented_caps(agent.capabilities, presentation_override)
+    let has_relation = protocol.crew_policy_project_families(caps).len() > 0
+    let target_family = protocol.crew_policy_family_for_model(caps, target_model)
+    let current_family = protocol.crew_policy_family_for_model(caps, current_model)
+    if has_relation && (target_family.is_some() || current_family.is_some()) {
+        let edit_kind: protocol.CrewPolicyFamilyEdit = if intent == "family" {
+            protocol.CrewPolicyFamilyEdit.Family { model: target_model.clone() }
+        } else {
+            protocol.CrewPolicyFamilyEdit.Model { model: target_model.clone() }
+        }
+        let resolved: Option<protocol.ModelChoiceConfigPatch> = protocol.model_choice_resolve_selection_edit(caps, selection, edit_kind)
+        let .Some(patch) = resolved else {
+            s.rejection = "That combination isn’t available"
+            s.revision += 1
+            return false
+        }
+        let empty = patch.model.is_none() && patch.effort.is_none() && patch.fast.is_none()
+        if empty {
+            let edit = protocol.UtilityEdit { kind: .FamilyNoop }
+            return hm_apply_preset(mut s, mut c, domain, wsl, target_kind, current_model,
+                current_effort, current_fast, edit)
+        }
+        let next_model = patch.model.clone() ?? current_model.clone()
+        let next_effort = patch.effort.clone() ?? current_effort.clone()
+        let next_fast = patch.fast ?? current_fast
+        let patch_json = protocol.model_choice_config_patch_json(patch)
+        let relation_caps: Option<str> = .None
+        if intent == "family" && protocol.crew_policy_family_for_model(caps, next_model) is .Some(_) {
+            relation_caps = .Some(caps.clone())
+        }
+        let edit = protocol.UtilityEdit { kind: .Model, patch_json: .Some(patch_json), relation_caps_json: relation_caps }
+        return hm_apply_preset(mut s, mut c, domain, wsl, target_kind, next_model,
+            next_effort, next_fast, edit)
+    }
+    if target_kind == current_provider && target_model == current_model {
+        let edit = protocol.UtilityEdit { kind: .Model }
+        return hm_apply_preset(mut s, mut c, domain, wsl, target_kind, target_model,
+            current_effort, current_fast, edit)
+    }
+    let same_provider = target_kind == current_provider
+    let next_effort = helper_models_resolve_config(caps.clone(), target_model.clone(),
+        if same_provider { current_effort.clone() } else { "" },helper_task(domain)).effort
+    let next_fast = helper_models_resolve_fast(caps.clone(), target_model.clone(), same_provider && current_fast)
+    let patch_json = "{\"effort\":${std.json.encode(next_effort.clone())},\"fast\":${if next_fast { "true" } else { "false" }}}"
+    let edit = protocol.UtilityEdit { kind: .Model, patch_json: .Some(patch_json) }
+    hm_apply_preset(mut s, mut c, domain, wsl, target_kind, target_model,
+        next_effort, next_fast, edit)
+}

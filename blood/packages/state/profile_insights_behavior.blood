@@ -1,0 +1,261 @@
+namespace state
+
+priv fn pi_append_recency(mut cards:Vec<ProfileInsightCard>, labels:Catalog,
+    today:protocol.ProfilePeriodSnapshot, yesterday:protocol.ProfilePeriodSnapshot, last30d:protocol.ProfilePeriodSnapshot,
+    token_recent:Option<protocol.ProfileRecentTokenActivity>) {
+    let locale = labels.locale.clone()
+    if yesterday.prompts >= 3u64 {
+        let y_tokens = 0u64
+        if token_recent is .Some(tr) {
+            if tr.yesterday.tokens >= 10000u64 { y_tokens = tr.yesterday.tokens }
+        }
+        if yesterday.providers.len() > 0u64 {
+            let top_provider = yesterday.providers[0]
+            let pct = pi_round(top_provider.percent)
+            let text = pi_r5(labels, "Yesterday: {prompts, plural, one {# prompt} other {# prompts}} · led by {topProvider} ({topProviderPercent}%)", "prompts", "${yesterday.prompts}", labels, "topProvider", top_provider.label, labels, "topProviderPercent", "$pct", labels, "tokens", "tokens")
+            pi_push(mut cards, "insight:yesterday-summary", "yesterday-summary", "yesterday", 90u64, "activity", "accent", labels.text("Yesterday").to_owned(), labels, text)
+        } else if y_tokens > 0u64 {
+            let compact = profile_compact(y_tokens.to_f64())
+            let text = pi_r3(labels, "Yesterday: {prompts, plural, one {# prompt} other {# prompts}} · {compactTokens} tokens", "prompts", "${yesterday.prompts}", labels, "compactTokens", compact)
+            pi_push(mut cards, "insight:yesterday-summary", "yesterday-summary", "yesterday", 90u64, "activity", "accent", labels.text("Yesterday").to_owned(), labels, text)
+        } else {
+            let text = pi_r2(labels, "Yesterday: {prompts, plural, one {# prompt} other {# prompts}}", "prompts", "${yesterday.prompts}")
+            pi_push(mut cards, "insight:yesterday-summary", "yesterday-summary", "yesterday", 90u64, "activity", "accent", labels.text("Yesterday").to_owned(), labels, text)
+        }
+        if last30d.active_days >= 4u64 && yesterday.prompts >= 8u64 {
+            let avg = last30d.prompts.to_f64() / last30d.active_days.to_f64()
+            if avg > 0.0 && yesterday.prompts.to_f64() >= avg * 1.4 {
+                let mult = pi_round1(yesterday.prompts.to_f64() / avg)
+                let tenths = pi_round(mult * 10.0)
+                let mult_text = if tenths % 10u64 == 0u64 { "${tenths / 10u64}" }
+                    else { "${tenths / 10u64}.${tenths % 10u64}" }
+                let text = pi_r3(labels, "Busy day yesterday · {prompts} prompts ({multiplier}x your daily average)", "prompts", "${yesterday.prompts}", labels, "multiplier", mult_text)
+                pi_push(mut cards, "insight:yesterday-spike", "yesterday-spike", "yesterday", 86u64, "flame", "warning", "${mult_text}x", labels, text)
+            }
+        }
+        if yesterday.prompts >= 5u64 && yesterday.models.len() > 0u64 && yesterday.models[0].percent >= 45.0 {
+            let top = yesterday.models[0]
+            let all:Vec<protocol.ProfileBreakdownEntry> = []
+            for entry in yesterday.models { all.push(entry.clone()) }
+            let name = pi_model_name(top, all)
+            let pct = pi_round(top.percent)
+            let text = pi_r3(labels, "Yesterday <0>{model}</0> handled {percent}% of your prompts", "model", name, labels, "percent", "$pct")
+            pi_push(mut cards, "insight:yesterday-model", "yesterday-model", "yesterday", 76u64, "model", "neutral", labels.text("Yesterday").to_owned(), labels, text)
+        }
+        let minutes = (yesterday.longest_task_ms + 30000u64) / 60000u64
+        if minutes >= 10u64 {
+            let duration = pi_minutes_duration(minutes)
+            let text = pi_r2(labels, "Your longest task yesterday ran {duration}", "duration", duration)
+            pi_push(mut cards, "insight:yesterday-longest-task", "yesterday-longest-task", "yesterday", 66u64, "timer", "neutral", labels.text("Yesterday").to_owned(), labels, text)
+        }
+    }
+    if token_recent is .Some(tr) && tr.yesterday.tokens >= 10000u64 {
+        let compact = profile_compact(tr.yesterday.tokens.to_f64())
+        let cost = if tr.yesterday.estimated_usd >= 0.1 { profile_cost(tr.yesterday.estimated_usd, "USD", locale) } else { "" }
+        let text = if cost.is_empty() {
+            pi_r2(labels, "Yesterday you used {compact} tokens", "compact", compact)
+        } else {
+            pi_r3(labels, "Yesterday you used {compact} tokens (~{cost})", "compact", compact, labels, "cost", cost)
+        }
+        pi_push(mut cards, "insight:yesterday-tokens", "yesterday-tokens", "yesterday", 74u64, "coins", "neutral", compact, labels, text)
+    }
+    if today.prompts >= 3u64 {
+        if today.providers.len() > 0u64 {
+            let text = pi_r4(labels, "So far today: {prompts, plural, one {# prompt} other {# prompts}} · mostly {topProvider}", "prompts", "${today.prompts}", labels, "topProvider", today.providers[0].label.clone(), labels, "tokens", "tokens")
+            pi_push(mut cards, "insight:today-momentum", "today-momentum", "today", 80u64, "activity", "positive", labels.text("Today").to_owned(), labels, text)
+        } else {
+            let text = pi_r2(labels, "So far today: {prompts, plural, one {# prompt} other {# prompts}}", "prompts", "${today.prompts}")
+            pi_push(mut cards, "insight:today-momentum", "today-momentum", "today", 80u64, "activity", "positive", labels.text("Today").to_owned(), labels, text)
+        }
+    }
+}
+
+priv fn pi_append_behavior(mut cards:Vec<ProfileInsightCard>, labels:Catalog,
+    last7d:protocol.ProfilePeriodSnapshot, prev7d:protocol.ProfilePeriodSnapshot, last30d:protocol.ProfilePeriodSnapshot) {
+    if last7d.active_days >= 4u64 {
+        let text = pi_r3(labels, "Active {activeDays} of the last {totalDays} days", "activeDays", "${last7d.active_days}", labels, "totalDays", "7")
+        pi_push(mut cards, "insight:week-active-days", "week-active-days", "behavior", 75u64, "calendar", "positive", "${last7d.active_days}/7", labels, text)
+    }
+    let hour_source:Vec<protocol.ProfileHourBucket> = []
+    if last7d.prompts >= 10u64 {
+        for bucket in last7d.hours { hour_source.push(bucket) }
+    } else if last30d.prompts >= 15u64 {
+        for bucket in last30d.hours { hour_source.push(bucket) }
+    }
+    if !hour_source.is_empty() {
+        let night = pi_hours_share(hour_source, true, false, false)
+        let early = pi_hours_share(hour_source, false, true, false)
+        let evening = pi_hours_share(hour_source, false, false, true)
+        if night.percent >= 35u64 {
+            let p = night.percent
+            pi_push(mut cards, "insight:chronotype", "chronotype", "behavior", 79u64, "moon", "neutral", "$p%", labels, pi_r2(labels, "Night owl: {percent}% of your recent prompts ran after 10 PM", "percent", "$p"))
+        } else if early.percent >= 35u64 {
+            let p = early.percent
+            pi_push(mut cards, "insight:chronotype", "chronotype", "behavior", 79u64, "sun", "neutral", "$p%", labels, pi_r2(labels, "Early bird: {percent}% of your recent prompts started before 10 AM", "percent", "$p"))
+        } else if evening.percent >= 45u64 {
+            let p = evening.percent
+            pi_push(mut cards, "insight:chronotype", "chronotype", "behavior", 73u64, "clock", "neutral", "$p%", labels, pi_r2(labels, "Evening builder: {percent}% of your recent prompts ran 6–10 PM", "percent", "$p"))
+        }
+    }
+    if last7d.prompts >= 10u64 && prev7d.prompts >= 10u64 {
+        let curr = pi_peak_hour(last7d.hours)
+        let prev = pi_peak_hour(prev7d.hours)
+        if curr is .Some(c) && prev is .Some(p) && pi_hour_distance(c.hour, p.hour) >= 3u64 {
+            let from_label = profile_hour_label(p.hour)
+            let to_label = profile_hour_label(c.hour)
+            let text = pi_r3(labels, "Your peak coding hour shifted from {fromLabel} to {toLabel} this week", "fromLabel", from_label, labels, "toLabel", to_label)
+            pi_push(mut cards, "insight:hour-shift", "hour-shift", "behavior", 77u64, "clock", "accent", labels.text("Shift").to_owned(), labels, text)
+        }
+    }
+    // Weekday/weekend rhythm
+    let rhythm_source:Option<u64> = .None
+    if last30d.prompts >= 15u64 { rhythm_source = .Some(1u64) }
+    else if last7d.prompts >= 10u64 { rhythm_source = .Some(2u64) }
+    if rhythm_source is .Some(which) {
+        let weekday = if which == 1u64 { last30d.weekday_prompts } else { last7d.weekday_prompts }
+        let weekend = if which == 1u64 { last30d.weekend_prompts } else { last7d.weekend_prompts }
+        let total = weekday + weekend
+        if total > 0u64 {
+            let weekend_pct = pi_round(weekend.to_f64() / total.to_f64() * 100.0)
+            let weekday_pct = pi_round(weekday.to_f64() / total.to_f64() * 100.0)
+            if weekend_pct >= 30u64 && weekend >= 6u64 {
+                let card = pi_is_weekday_weekend_fact(labels, weekend_pct, true)
+                cards.push(card)
+            } else if weekday_pct >= 92u64 && weekday >= 20u64 {
+                let card = pi_is_weekday_weekend_fact(labels, weekday_pct, false)
+                cards.push(card)
+            }
+        }
+    }
+    // Mode preference
+    if last7d.threads >= 5u64 && last7d.modes.len() > 0u64 && last7d.modes[0].percent >= 60.0 {
+        let mode = last7d.modes[0]
+        let pct = pi_round(mode.percent)
+        let prev_match:Option<u64> = .None
+        for i in 0u64..prev7d.modes.len() {
+            if prev7d.modes[i].key == mode.key { prev_match = .Some(i); break }
+        }
+        let prev_pct = if prev7d.threads >= 5u64 && prev_match is .Some(index) { pi_round(prev7d.modes[index].percent) } else { 0u64 }
+        let shifted = prev_match is .Some(_) && (if pct > prev_pct { pct - prev_pct } else { prev_pct - pct }) >= 15u64
+        let priority = if shifted { 78u64 } else { 65u64 }
+        let text = if shifted {
+            pi_r4(labels, "You leaned into {modeLabel} mode this week ({percent}% vs {prevPercent}%)", "modeLabel", mode.label, labels, "percent", "$pct", labels, "prevPercent", "$prev_pct")
+        } else {
+            pi_r3(labels, "{percent}% of your threads this week used {modeLabel} mode", "percent", "$pct", labels, "modeLabel", mode.label)
+        }
+        pi_push(mut cards, "insight:mode-behavior", "mode-behavior", "behavior", priority, "layers", "neutral", "$pct%", labels, text)
+    }
+    // Fast mode
+    if last7d.prompts >= 8u64 {
+        let fast_pct = pi_round(last7d.fast_turns.to_f64() / last7d.prompts.to_f64() * 100.0)
+        let prev_fast = if prev7d.prompts >= 8u64 { pi_round(prev7d.fast_turns.to_f64() / prev7d.prompts.to_f64() * 100.0) } else { 0u64 }
+        let has_prev = prev7d.prompts >= 8u64
+        let diff = if fast_pct > prev_fast { fast_pct - prev_fast } else { prev_fast - fast_pct }
+        let shifted = has_prev && diff >= 15u64
+        if shifted || fast_pct >= 25u64 {
+            let text = if shifted {
+                pi_r3(labels, "Fast mode ran on {percent}% of turns this week (was {prevPercent}%)", "percent", "$fast_pct", labels, "prevPercent", "$prev_fast")
+            } else {
+                pi_r2(labels, "Fast mode powered {percent}% of your turns this week", "percent", "$fast_pct")
+            }
+            pi_push(mut cards, "insight:fast-mode", "fast-mode", "behavior", if shifted { 74u64 } else { 60u64 }, "zap", "warning", "$fast_pct%", labels, text)
+        }
+    }
+    // Reasoning habit
+    if last7d.effort_turns >= 8u64 && last7d.efforts.len() > 0u64 && last7d.efforts[0].percent >= 35.0 {
+        let top = last7d.efforts[0]
+        let pct = pi_round(top.percent)
+        let text = pi_r3(labels, "You ran {percent}% of turns with {effort} reasoning this week", "percent", "$pct", labels, "effort", top.label)
+        pi_push(mut cards, "insight:reasoning-habit", "reasoning-habit", "behavior", 63u64, "gauge", "neutral", top.label, labels, text)
+    }
+    // Turn pace
+    if last7d.prompts >= 8u64 && last7d.total_turn_ms > 0u64 {
+        let avg_sec = pi_round(last7d.total_turn_ms.to_f64() / last7d.prompts.to_f64() / 1000.0)
+        if avg_sec >= 15u64 {
+            let delta_pct = 0u64
+            let direction = ""
+            if prev7d.prompts >= 8u64 && prev7d.total_turn_ms > 0u64 {
+                let prev_avg = prev7d.total_turn_ms.to_f64() / prev7d.prompts.to_f64() / 1000.0
+                let change_opt = pi_pct(avg_sec.to_f64(), prev_avg)
+                if change_opt is .Some(change) {
+                    if std.f64.abs(change) >= 25.0 {
+                        delta_pct = pi_round(std.f64.abs(change))
+                        if delta_pct > 999u64 { delta_pct = 999u64 }
+                        direction = if change >= 0.0 { "up" } else { "down" }
+                    }
+                }
+            }
+            let duration = pi_seconds_duration(avg_sec)
+            let text = if direction == "up" {
+                pi_r3(labels, "Tasks averaged {duration} this week · {deltaPercent}% longer than last week", "duration", duration, labels, "deltaPercent", "$delta_pct")
+            } else if direction == "down" {
+                pi_r3(labels, "Tasks averaged {duration} this week · {deltaPercent}% faster than last week", "duration", duration, labels, "deltaPercent", "$delta_pct")
+            } else {
+                pi_r2(labels, "Tasks averaged {duration} this week", "duration", duration)
+            }
+            let badge = if delta_pct > 0u64 && !direction.is_empty() {
+                if direction == "up" { "+$delta_pct%" } else { "-$delta_pct%" }
+            } else { duration }
+            pi_push(mut cards, "insight:turn-pace", "turn-pace", "behavior", if delta_pct > 0u64 && !direction.is_empty() { 71u64 } else { 58u64 }, "timer", "neutral", badge, labels, text)
+        }
+    }
+    // Top skill / MCP / subagents / workflows / AI git
+    if last7d.skills.len() > 0u64 && last7d.skills[0].run_count >= 3u64 {
+        let skill = last7d.skills[0]
+        let text = pi_r4(labels, "Top skill this week: <0>{name}</0> ({count, plural, one {# run} other {# runs}})", "name", skill.display_name, labels, "count", "${skill.run_count}", labels, "runs", "runs")
+        pi_push(mut cards, "insight:week-top-skill", "week-top-skill", "tools", 64u64, "sparkles", "accent", labels.text("Skill").to_owned(), labels, text)
+    }
+    if last7d.mcps.len() > 0u64 && last7d.mcps[0].run_count >= 3u64 {
+        let mcp = last7d.mcps[0]
+        let text = pi_r4(labels, "Most-used MCP this week: <0>{name}</0> ({count, plural, one {# call} other {# calls}})", "name", mcp.display_name, labels, "count", "${mcp.run_count}", labels, "calls", "calls")
+        pi_push(mut cards, "insight:week-top-mcp", "week-top-mcp", "tools", 64u64, "wrench", "accent", labels.text("MCP").to_owned(), labels, text)
+    }
+    if last7d.subagent_runs >= 5u64 {
+        let count = last7d.subagent_runs
+        let delta = pi_pct_u64(last7d.subagent_runs, prev7d.subagent_runs)
+        let has_delta = false
+        let delta_value = 0.0f64
+        if prev7d.subagent_runs >= 3u64 && delta is .Some(value) && std.f64.abs(value) >= 25.0 {
+            has_delta = true
+            delta_value = value
+        }
+        let text = if has_delta {
+            let d = pi_round(std.f64.abs(delta_value))
+            let value = if d > 999u64 { 999u64 } else { d }
+            if delta_value >= 0.0 {
+                pi_r3(labels, "{count, plural, one {# subagent run} other {# subagent runs}} this week (+{deltaPercent}%)", "count", "$count", labels, "deltaPercent", "$value")
+            } else {
+                pi_r3(labels, "{count, plural, one {# subagent run} other {# subagent runs}} this week (-{deltaPercent}%)", "count", "$count", labels, "deltaPercent", "$value")
+            }
+        } else {
+            pi_r2(labels, "{count, plural, one {# subagent run} other {# subagent runs}} this week", "count", "$count")
+        }
+        let badge = if has_delta {
+            let value = pi_round(std.f64.abs(delta_value))
+            if delta_value >= 0.0 { "+$value%" } else { "-$value%" }
+        } else { "$count" }
+        let tone = if has_delta && delta_value >= 0.0 { "positive" } else { "neutral" }
+        pi_push(mut cards, "insight:week-subagents", "week-subagents", "tools", 67u64, "layers", tone, badge, labels, text)
+    }
+    if last7d.workflow_runs >= 3u64 {
+        let count = last7d.workflow_runs
+        let text = pi_r2(labels, "{count, plural, one {# workflow run} other {# workflow runs}} this week", "count", "$count")
+        pi_push(mut cards, "insight:week-workflows", "week-workflows", "tools", 61u64, "layers", "neutral", "$count", labels, text)
+    }
+    let commits = pi_ai_count(last7d.ai_actions, "commit")
+    let prs = pi_ai_count(last7d.ai_actions, "pr")
+    let conflicts = pi_ai_count(last7d.ai_actions, "conflict")
+    if commits + prs + conflicts >= 2u64 {
+        let parts:Vec<str> = []
+        if commits > 0u64 { parts.push("$commits commits") }
+        if prs > 0u64 { parts.push("$prs PRs") }
+        if conflicts > 0u64 { parts.push("$conflicts conflicts") }
+        let summary = ""
+        for part in parts {
+            if !summary.is_empty() { summary.push(", ") }
+            summary.push(part)
+        }
+        let text = pi_r2(labels, "Agents shipped {summary} this week", "summary", summary)
+        pi_push(mut cards, "insight:week-ai-git", "week-ai-git", "tools", 76u64, "git", "positive", labels.text("Git").to_owned(), labels, text)
+    }
+}

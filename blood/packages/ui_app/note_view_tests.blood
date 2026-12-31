@@ -1,0 +1,51 @@
+namespace ui_app
+
+priv fn nvt_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = ready_model(surface)?
+    model.page = .Conversation
+    model.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
+    let rows: Vec<(str, str, str)> = [
+        ("provider_handoff", "completed", r#"{"fromAgentKind":"left","toAgentKind":"right"}"#)
+        ("model_switch", "completed", r#"{"fromModel":"only-one-side"}"#)
+        ("plan", "updated", r#"{"steps":[{"step":"Read the code","status":"completed"},{"step":"Fix it","status":"in_progress"}]}"#)
+        ("tool_call", "completed", r#"{"name":"ExitPlanMode","args":{"plan":"Ship the fix","planFilePath":"/r/ship.md"}}"#)
+        ("question_answer", "completed", r#"{"questions":[{"header":"Scope","question":"Which scope?","selected":[{"label":"Focused","description":"Only this"}],"customAnswer":"And the docs"}]}"#)
+    ]
+    for i in 0..rows.len() {
+        model.connection.timeline.append(state.Item {
+            id: "n-$i", kind: rows[i].0.clone(), status: rows[i].1.clone(), payload: rows[i].2.clone()
+        })?
+    }
+    model.reconcile()
+    let _ = model.connection.take()
+    move model
+}
+
+const NVT_ROWS: str = "surface/workspace/body/timeline/transcript/item"
+
+test "event rows say what changed on desktop and phone" {
+    let sizes: Vec<(f32, f32)> = [(1280.0, 900.0), (390.0, 844.0)]
+    for (w, height) in sizes {
+        let model = provide { std.sys.Host } { nvt_model(if w < 768.0 { .Browser } else { .Desktop })? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, w, height, true)
+        h.redraw()
+        assert h.speak("$NVT_ROWS/#0/note/marker/text").contains("Switched from left to right")
+        // A change that names one side only leaves no row behind.
+        assert h.find("$NVT_ROWS/#1/note").is_none()
+        let steps = "$NVT_ROWS/#2/note/steps/list"
+        assert h.speak("$steps/#0/text").contains("Read the code") && h.speak("$steps/#0/state").contains("completed")
+        assert h.speak("$steps/#1/text").contains("Fix it") && h.find("$steps/#1/state/loader").is_some()
+        let plan = "$NVT_ROWS/#3/note/proposal"
+        assert h.speak("$plan/head/label").contains("Proposed plan")
+        assert h.find("$plan/markdown/#0").is_some()
+        assert h.speak("$plan/path/name").contains("ship.md")
+        let answer = "$NVT_ROWS/#4/note/line/bubble/content/answer/#0"
+        assert h.speak("$answer/header").contains("SCOPE") && h.speak("$answer/question").contains("Which scope?")
+        assert h.speak("$answer/choices/choice/#0/body/label").contains("Focused")
+        assert h.speak("$answer/choices/choice/#0/body/description").contains("Only this")
+        assert h.find("$answer/choices/typed/#0/body/markdown/#0").is_some()
+        let .Some(row) = h.find("$NVT_ROWS/#4/note") else { assert false; return }
+        assert row.x >= 0.0 && row.x + row.w <= w
+    }
+}

@@ -1,0 +1,99 @@
+namespace state
+
+/// The displayed list is never the source of a mutation. Keep the requested
+/// flag separate from the persisted definition and apply it to a fresh read.
+priv fn start_server_refresh(mut c:Connection,scope:str) -> u64 fails {protocol.Rejection} {
+    if scope.is_empty() {return c.request_json("mcp-settings-read",Command {})?}
+    c.request_json("project-settings",Command {path:"/api/projects/${protocol.encode_param(scope)}/settings"})?
+}
+
+priv fn refreshed_definition(data:str,project:bool,id:str) -> str fails {protocol.Rejection,std.json.Bad} {
+    let list=std.json.Cursor.new(data).opt_field(if project {"mcpServers"} else {"servers"})?
+    let .Some(rows)=list else {return ""}
+    let result=""
+    while rows.next_elem()? is .Some(row) {
+        if protocol.required(row,"id")?!=id {continue}
+        if !result.is_empty() {fail .Invalid}
+        result=std.text.from_utf8_slice(row.raw()?)??""
+    }
+    move result
+}
+
+priv fn refresh_command(p:ServerPage,write:ServerWriteState,server:protocol.McpServer,expected:str) -> str
+    fails {protocol.Rejection,std.json.Bad} {
+    let scope=protocol.mcp_scope_json(server_page_scope(write.scope))
+    let id=std.json.encode(write.server_id)
+    let desired=""
+    if write.has_toggle {
+        if server.enabled==write.requested_enabled {return ""}
+        desired=merge(expected,"{\"enabled\":${write.requested_enabled}}")?
+    } else if write.has_tools {
+        let tools=server.disabled_tools.clone()
+        if tools.contains(write.tool)!=write.enable_tool {return ""}
+        if write.enable_tool {tools.retain {name=>name!=write.tool}}
+        else {tools.push(write.tool.clone())}
+        desired=merge(expected,"{\"disabledTools\":${std.json.encode(tools)}}")?
+    } else if write.kind=="remove" {
+        if write.scope.is_empty() {return protocol.mcp_command_remove(server_page_scope(""),server.id)}
+        desired="null"
+    } else if write.is_editor && p.editor.open && p.editor.key==write.editor_key {
+        let .Some(original)=p.editor.original else {fail .Stale}
+        if original!=server {fail .Stale}
+        desired=protocol.field_json(std.json.Cursor.new(write.edit_body),"server")?
+        if desired.is_empty() {fail .Invalid}
+    } else {fail .Stale}
+    if write.scope.is_empty() {
+        return "{\"kind\":\"upsert\",\"scope\":$scope,\"server\":$desired}"
+    }
+    "{\"kind\":\"compare-and-set-project\",\"scope\":$scope,\"serverId\":$id,\"expected\":$expected,\"desired\":$desired}"
+}
+
+priv fn apply_server_refresh(mut p:ServerPage,mut c:Connection,write:ServerWriteState,raw:str) -> str {
+    let project=!write.scope.is_empty()
+    let parsed:Option<Vec<protocol.McpServer>>=if project {try protocol.mcp_project_servers(raw)}
+        else {try protocol.mcp_read_servers(raw)}
+    let .Some(rows)=parsed else {return "invalid-response"}
+    let current=server_page_find(rows,write.server_id)
+    // An older background read must not undo the newer owner snapshot.
+    if !project {
+        if p.read_token!=0 && p.read_epoch==c.epoch {c.release_read(p.read_token)}
+        p.read_token=0
+        p.loading=false
+        p.wants_read=false
+        p.global=move rows
+        p.loaded=true
+    } else if p.project_id==write.scope {
+        if p.project_token!=0 && p.project_epoch==c.epoch {c.release_read(p.project_token)}
+        p.project_token=0
+        p.project_loading=false
+        p.project_wants_read=false
+        p.project_servers=move rows
+        p.project_loaded=true
+        p.project_revision+=1
+    } else {return "project-missing"}
+    p.revision+=1
+    let .Some(server)=current else {return "missing"}
+    if write.is_editor && !write.edit_body.is_empty() {
+        let desired_name:Option<str>=try { std.json.Cursor.new(write.edit_body).field("server")?.str_or("name","")? }
+        if desired_name is .Some(name) {
+            let needle=std.text.lower(protocol.trim_js(name))
+            let peers=if project {p.project_servers} else {p.global}
+            for item in peers {
+                if item.id!=write.server_id && std.text.lower(protocol.trim_js(item.name))==needle {
+                    return "duplicate-name"
+                }
+            }
+        }
+    }
+    let expected:Option<str>=try refreshed_definition(raw,project,write.server_id)
+    let .Some(row)=expected else {return "invalid-response"}
+    if row.is_empty() {return "missing"}
+    let command:Option<str>=try refresh_command(p,write,server,row)
+    let .Some(body)=command else {return "conflict"}
+    if body.is_empty() {return ""}
+    if c.phase!=.Live || c.host_id!=write.host || c.epoch!=write.epoch || c.nonce!=p.client {return "conflict"}
+    let next:Option<u64>=try c.request_json("mcp-settings-command",Command {body:move body})
+    let .Some(token)=next else {return "permission-denied"}
+    p.write=ServerWriteState {token,checking:false,edit_body:"",..write.clone()}
+    ""
+}

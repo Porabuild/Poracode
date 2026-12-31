@@ -1,0 +1,177 @@
+namespace state
+
+priv fn environment_scope_action_index(
+    management: EnvironmentScopeManagement, id: u64,
+) -> Option<u64> {
+    management.actions.find_index { action => action.id == id }
+}
+
+priv struct EnvironmentScopeActionSpec {
+    key: str
+    kind: str
+    parent_key: str
+    environment_id: str = ""
+    patch: str = ""
+}
+
+priv fn environment_scope_action_start(
+    mut management: EnvironmentScopeManagement, spec: EnvironmentScopeActionSpec,
+) -> Option<(u64, bool)> {
+    let active = management.actions.find_index { action =>
+        action.active && !action.done && action.key == spec.key
+    }
+    if active is .Some(index) {
+        management.actions[index].joins += 1
+        return .Some((management.actions[index].id, false))
+    }
+    let id = environment_scope_next_management_id(mut management)
+    management.actions.push(EnvironmentScopeAction {
+        id: id, key: spec.key.clone(), kind: spec.kind.clone(), parent_key: spec.parent_key.clone(),
+        environment_id: spec.environment_id.clone(), patch: spec.patch.clone(), active: true
+    })
+    .Some((id, true))
+}
+
+priv fn environment_scope_action_finish(
+    mut management: EnvironmentScopeManagement, index: u64, ok: bool,
+    error: str, retryable: bool,
+) {
+    if index >= management.actions.len() { return }
+    let action = management.actions[index].clone()
+    action.active = false
+    action.done = true
+    action.ok = ok
+    action.error = error.clone()
+    action.retryable = retryable
+    action.token = 0
+    management.actions[index] = action
+}
+
+priv fn environment_scope_bucket_index(
+    management: EnvironmentScopeManagement, parent_key: str,
+) -> Option<u64> {
+    management.buckets.find_index { bucket => bucket.parent_key == parent_key }
+}
+
+priv fn environment_scope_bucket_set_status(
+    mut management: EnvironmentScopeManagement, parent_key: str, status: str, error: str,
+) {
+    let found = environment_scope_bucket_index(management, parent_key)
+    if found is .Some(index) {
+        let bucket = management.buckets[index].clone()
+        bucket.status = status.clone()
+        bucket.error = error.clone()
+        management.buckets[index] = bucket
+        return
+    }
+    management.buckets.push(EnvironmentScopeBucket {
+        parent_key: parent_key.clone(), status: status.clone(), error: error.clone()
+    })
+}
+
+priv fn environment_scope_cached_revision(
+    management: EnvironmentScopeManagement, parent_key: str, environment_id: str,
+) -> Option<u64> {
+    for entry in management.revisions {
+        if entry.parent_key == parent_key && entry.environment_id == environment_id {
+            return .Some(entry.revision)
+        }
+    }
+    .None
+}
+
+priv fn environment_scope_set_revision(
+    mut management: EnvironmentScopeManagement, parent_key: str,
+    environment_id: str, revision: u64,
+) {
+    for i in 0..management.revisions.len() {
+        if management.revisions[i].parent_key == parent_key &&
+            management.revisions[i].environment_id == environment_id {
+            management.revisions[i].revision = revision
+            return
+        }
+    }
+    management.revisions.push(EnvironmentScopeRevision {
+        parent_key: parent_key.clone(), environment_id: environment_id.clone(), revision: revision
+    })
+}
+
+priv fn environment_scope_remember_projection(
+    mut management: EnvironmentScopeManagement, parent_key: str,
+    projection: EnvironmentScopeProjection,
+) {
+    environment_scope_set_revision(
+        mut management, parent_key, projection.environment_id, projection.revision)
+    let bucket_found = environment_scope_bucket_index(management, parent_key)
+    if bucket_found is .None {
+        let rows: Vec<EnvironmentScopeProjection> = []
+        rows.push(projection.clone())
+        management.buckets.push(EnvironmentScopeBucket {
+            parent_key: parent_key.clone(), status: "ready", error: "", environments: rows
+        })
+        return
+    }
+    let .Some(index) = bucket_found else { return }
+    let previous = management.buckets[index].clone()
+    let rows: Vec<EnvironmentScopeProjection> = []
+    let replaced = false
+    for row in previous.environments {
+        if row.environment_id == projection.environment_id {
+            rows.push(projection.clone())
+            replaced = true
+        } else {
+            rows.push(row.clone())
+        }
+    }
+    if !replaced { rows.push(projection.clone()) }
+    management.buckets[index] = EnvironmentScopeBucket {
+        parent_key: previous.parent_key, status: "ready", error: "",
+        environments: rows.clone(), last_loaded_at: previous.last_loaded_at
+    }
+}
+
+priv fn environment_scope_refresh_apply(
+    mut management: EnvironmentScopeManagement, parent_key: str,
+    rows: Vec<EnvironmentScopeProjection>,
+) {
+    for i in 0..rows.len() {
+        environment_scope_set_revision(
+            mut management, parent_key, rows[i].environment_id.clone(), rows[i].revision)
+    }
+    let bucket_found = environment_scope_bucket_index(management, parent_key)
+    if bucket_found is .Some(index) {
+        let previous = management.buckets[index].clone()
+        management.buckets[index] = EnvironmentScopeBucket {
+            parent_key: previous.parent_key, status: "ready", error: "",
+            environments: rows.clone(), last_loaded_at: previous.last_loaded_at + 1
+        }
+        return
+    }
+    management.buckets.push(EnvironmentScopeBucket {
+        parent_key: parent_key.clone(), status: "ready", error: "",
+        environments: rows.clone(), last_loaded_at: 1
+    })
+}
+
+priv fn environment_scope_forget_projection(
+    mut management: EnvironmentScopeManagement, parent_key: str, environment_id: str,
+) {
+    let kept_revisions: Vec<EnvironmentScopeRevision> = []
+    for entry in management.revisions {
+        if !(entry.parent_key == parent_key && entry.environment_id == environment_id) {
+            kept_revisions.push(entry.clone())
+        }
+    }
+    management.revisions = move kept_revisions
+    let bucket_found = environment_scope_bucket_index(management, parent_key)
+    let .Some(index) = bucket_found else { return }
+    let previous = management.buckets[index].clone()
+    let rows: Vec<EnvironmentScopeProjection> = []
+    for row in previous.environments {
+        if row.environment_id != environment_id { rows.push(row.clone()) }
+    }
+    management.buckets[index] = EnvironmentScopeBucket {
+        parent_key: previous.parent_key, status: previous.status, error: previous.error,
+        environments: rows.clone(), last_loaded_at: previous.last_loaded_at
+    }
+}

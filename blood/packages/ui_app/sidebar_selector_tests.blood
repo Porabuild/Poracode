@@ -1,0 +1,111 @@
+namespace ui_app
+
+priv fn finish_links(mut h:poraui.scene.Harness<Model,Msg>) fails {std.json.Bad} {
+    let patch=h.model.prefs.take()
+    assert !patch.is_empty()
+    let edit=std.json.Cursor.new(patch)
+    let doc=protocol.field_json(edit,"patch")?
+    h.model.device_result(edit.field("revision")?.as_u64()?,true,doc)
+    assert !h.model.prefs.failed && !h.model.prefs.pending
+    h.redraw()
+}
+
+test "General places all settings shortcuts after the default actions and changes visibility on keyboard activation" {
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    model.open_options("general",true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let trigger="surface/settings/detail/page/workspace-interface/rows/pin-control/count/action"
+    assert h.speak(trigger).contains("Sidebar shortcuts") && h.model.links.count.starts_with("2 / ")
+    h.model.track_controls(h.scene)
+    assert h.click(trigger)
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    assert h.model.pin_selector.open
+    assert h.model.links.prefs==h.model.prefs.revision
+    let root="surface/sidebar-links/place/panel/choices"
+    for (i,name) in [(0u64,"Pull requests"),(1u64,"GitHub Actions"),(2u64,"Automations"),(3u64,"Profile")] {
+        assert h.model.links.all[i].name==name
+        assert h.model.links.all[i].key==i
+        assert h.find("$root/#$i/select").is_some()
+        assert h.speak("$root/#$i/select").contains(name)
+        assert h.speak("$root/#$i/grip/drag").contains("Reorder $name")
+        let .Some(flags)=h.flags("$root/#$i/select") else {assert false;return}
+        assert (flags & ui.SELECTABLE)!=0 && ((flags & ui.SELECTED)!=0)==(i==0 || i==2)
+    }
+    assert h.click("$root/#1/select")
+    assert h.model.prefs.pending
+    finish_links(mut h)?
+    assert h.model.links.hidden.is_empty() && h.model.links.count.starts_with("3 / ")
+    h.input(.Focus(pin_id(3).child("select")))
+    h.input(.Key {key:.Enter,mods:ui.Mods {}})
+    assert h.model.prefs.pending
+    finish_links(mut h)?
+    assert h.model.links.all[3].shown && h.model.links.count.starts_with("4 / ")
+    assert h.model.pin_selector.open
+    h.input(.Key {key:.Escape,mods:ui.Mods {}})
+    h.redraw()
+    assert !h.model.pin_selector.open && h.model.page==.Settings
+}
+
+test "keyboard reorder keeps the pinned settings row focused while an unavailable provider keeps its saved position" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    assert model.prefs.accept_local(r#"{"sidebarShortcutOrder":["pullRequests","settings:agents:missing","githubActions","schedules"],"sidebarHiddenShortcuts":["githubActions"]}"#)
+    model.open_options("general",true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.click("surface/settings/detail/page/workspace-interface/rows/pin-control/count/action")
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    assert h.model.pin_selector.open
+    assert h.model.links.prefs==h.model.prefs.revision
+    let option=pin_id(3).child("select")
+    h.input(.Focus(option))
+    h.input(.Key {key:.Enter,mods:ui.Mods {}})
+    assert h.model.prefs.pending
+    finish_links(mut h)?
+    assert h.model.links.all[3].shown
+    h.input(.Focus(option))
+    assert h.scene.focused()==option
+    h.input(.Key {key:.Up,mods:ui.Mods {opt:true}})
+    assert h.scene.focused()==option
+    assert h.model.prefs.pending
+    finish_links(mut h)?
+    let names=["pullRequests","settings:agents:missing","githubActions","settings:profile","schedules"]
+    for i in 0..5 {assert h.model.links.order[i]==names[i]}
+    assert h.scene.focused()==option
+    assert h.model.links.all[2].id=="settings:profile" && h.model.links.all[2].shown
+    assert !h.model.links.all[7].shown
+    h.input(.Key {key:.Space,mods:ui.Mods {}})
+    assert h.model.prefs.pending
+    finish_links(mut h)?
+    assert !h.model.links.all[2].shown
+}
+
+test "show all and hide all stay inside the same selector, bounded to the phone viewport" {
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    model.open_options("general",true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.click("surface/settings/detail/page/workspace-interface/rows/pin-control/count/action")
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    assert h.model.pin_selector.open
+    assert h.model.links.prefs==h.model.prefs.revision
+    let root="surface/sidebar-links/place/panel"
+    let .Some(box)=h.find(root) else {assert false;return}
+    assert box.x>=0.0 && box.x+box.w<=390.0 && box.y+box.h<=844.0
+    assert h.click("$root/header/all/action")
+    assert h.model.prefs.pending
+    finish_links(mut h)?
+    assert h.model.links.visible.len()==h.model.links.all.len()
+    assert h.click("$root/header/none/action")
+    assert h.model.prefs.pending
+    finish_links(mut h)?
+    assert h.model.links.visible.is_empty() && h.model.pin_selector.open
+}

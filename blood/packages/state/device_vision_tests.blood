@@ -1,0 +1,321 @@
+namespace state
+
+priv const DV_IMAGE: str = "\"image\":\"data:image/jpeg;base64,aGVsbG8=\""
+
+priv fn dv_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let c = Connection.new()
+    let schema = std.sys.Fs.read_text("contracts/v3.schema")?
+    assert c.install_contract(schema)
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-a"
+    c.endpoint = "https://host.example"
+    c.grant.access = "token-a"
+    c.scopes = protocol.ALL_SCOPES
+    c.nonce = "client"
+    move c
+}
+
+priv fn dv_json(
+    source: str,
+    tool: str,
+    status: str,
+    stream: bool,
+    image: bool,
+) -> str {
+    let stream_field = if stream { ",\"streamVersion\":1" } else { "" }
+    let image_field = if image { ",$DV_IMAGE" } else { "" }
+    "{\"version\":1,\"source\":\"$source\",\"toolName\":\"$tool\",\"status\":\"$status\",\"updatedAt\":1,\"target\":\"https://example.test\"$image_field$stream_field,\"capturedAt\":1}"
+}
+
+test "agent vision decoder enforces the response schema and action labels" {
+    assert device_vision_parse("null") is .Empty
+    let raw = dv_json("browser", "press", "running", true, true)
+    let .Vision { vision } = device_vision_parse(raw) else { assert false; return }
+    assert vision.version == 1 && vision.stream_version == .Some(1)
+    assert vision.source == "browser" && vision.tool_name == "press" && vision.status == "running"
+    assert vision.target is .Some(target) && target == "https://example.test"
+    assert vision.image is .Some(picture) && picture.starts_with("data:image/jpeg;base64,")
+    assert vision.captured_at == .Some(1.0)
+    assert device_vision_parse(raw.replace("\"version\":1", "\"version\":2")) is .Invalid
+    assert device_vision_parse(raw.replace("\"source\":\"browser\"", "\"source\":\"other\"")) is .Invalid
+    assert device_vision_parse(raw.replace("\"status\":\"running\"", "\"status\":\"stale\"")) is .Invalid
+    assert device_vision_parse(raw.replace("\"streamVersion\":1", "\"streamVersion\":2")) is .Invalid
+    assert device_vision_parse(raw.replace("data:image/jpeg;base64,aGVsbG8=", "data:text/html;base64,aA==")) is .Invalid
+    assert device_vision_parse(raw.replace("aGVsbG8=", "bad image")) is .Invalid
+    assert device_vision_parse(raw.replace("\"updatedAt\":1", "\"updatedAt\":\"now\"")) is .Invalid
+    assert device_vision_parse("{} trailing") is .Invalid
+    assert device_vision_parse("") is .Invalid
+    let .Vision { vision } = device_vision_parse(dv_json("computer", "perform", "idle", false, false)) else { assert false; return }
+    assert vision.source == "computer" && vision.stream_version is .None && vision.image is .None
+    assert device_vision_source_label("computer") == "Computer use"
+    assert device_vision_source_label("browser") == "Browser"
+    assert device_vision_action_label("perform") == "Perform actions"
+    assert device_vision_action_label("launchApp") == "Open app"
+    assert device_vision_action_label("dragPath") == "Drag"
+    assert device_vision_action_label("press") == "Press key"
+    assert device_vision_action_label("press_key") == "Press key"
+    assert device_vision_action_label("click") == "Click"
+    assert device_vision_action_label("type") == "Type text"
+    assert device_vision_action_label("fillField") == "Type text"
+    assert device_vision_action_label("set_value") == "Type text"
+    assert device_vision_action_label("scroll") == "Scroll"
+    assert device_vision_action_label("navigate") == "Navigate"
+    assert device_vision_action_label("new_tab") == "Navigate"
+    assert device_vision_action_label("screenshot") == "Screenshot"
+    assert device_vision_action_label("inspect") == "Observe"
+}
+
+test "agent vision polls the scoped thread route and fences thread and epoch changes" {
+    let c = provide { std.sys.Host } { dv_connection()? }
+    let v = DeviceVisionState.new()
+    assert device_vision_sync(mut v, mut c, "thread-a", true, true, 0)
+    assert !device_vision_sync(mut v, mut c, "thread-a", true, true, 0)
+    let _ = device_vision_tick(mut v, mut c, 0)
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.operation == "thread-agent-vision" && first.method == "GET"
+    assert first.path == "/api/threads/thread-a/agent-vision?preview=1"
+    assert first.bearer == "token-a" && first.body.is_empty()
+    assert device_vision_deadline(v) == 3000
+    assert c.accept(first, 200, dv_json("browser", "press", "running", true, true), "")
+    assert device_vision_tick(mut v, mut c, 10)
+    let .Some(length) = device_vision_current(v) else { assert false; return }
+    assert length.tool_name == "press" && length.source == "browser"
+    assert v.reconnecting == false && v.stream_wanted && !v.stream_active
+    assert c.take().is_none()
+    // 1000 ms cadence, no extra request before due.
+    assert !device_vision_tick(mut v, mut c, 1009) && c.take().is_none()
+    // Collapsing switches preview=0 while keeping the frame.
+    assert device_vision_sync(mut v, mut c, "thread-a", true, false, 1010)
+    let _ = device_vision_tick(mut v, mut c, 1010)
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.path == "/api/threads/thread-a/agent-vision?preview=0"
+    assert c.accept(second, 200, "null", "")
+    assert device_vision_tick(mut v, mut c, 1020)
+    assert device_vision_current(v) is .None
+    assert v.stream_wanted == false && v.reconnecting == false
+    // A pending request from thread-a cannot publish into thread-b.
+    device_vision_sync(mut v, mut c, "thread-a", true, true, 2000)
+    let _ = device_vision_tick(mut v, mut c, 2000)
+    let .Some(stale) = c.take() else { assert false; return }
+    assert device_vision_sync(mut v, mut c, "thread-b", true, true, 2100)
+    let _ = device_vision_tick(mut v, mut c, 2100)
+    let _ = c.accept(stale, 200, dv_json("browser", "press", "running", true, true), "")
+    let .Some(current) = c.take() else { assert false; return }
+    assert current.path == "/api/threads/thread-b/agent-vision?preview=1"
+    let _ = device_vision_tick(mut v, mut c, 2110)
+    assert device_vision_current(v) is .None
+    assert c.accept(current, 200, dv_json("browser", "click", "running", true, true), "")
+    assert device_vision_tick(mut v, mut c, 2120)
+    let .Some(live) = device_vision_current(v) else { assert false; return }
+    assert live.tool_name == "click"
+    // Requests leave one at a time, so a late thread-a answer lands before the
+    // thread-b read is sent. It must not stand in for thread-b.
+    assert device_vision_sync(mut v, mut c, "thread-a", true, true, 2130)
+    let _ = device_vision_tick(mut v, mut c, 2130)
+    let .Some(late_a) = c.take() else { assert false; return }
+    let late_epoch = late_a.epoch
+    let late_serial = late_a.serial
+    assert device_vision_sync(mut v, mut c, "thread-b", true, true, 2140)
+    let _ = device_vision_tick(mut v, mut c, 2140)
+    assert c.take().is_none()
+    let _ = c.accept(late_a, 200, dv_json("browser", "press", "running", true, true), "")
+    let _ = device_vision_tick(mut v, mut c, 2145)
+    assert device_vision_current(v) is .None
+    let .Some(loaded_b) = c.take() else { assert false; return }
+    assert loaded_b.path == "/api/threads/thread-b/agent-vision?preview=1"
+    assert c.accept(loaded_b, 200, dv_json("browser", "click", "running", true, true).replace("https://example.test", "thread-b"), "")
+    assert device_vision_tick(mut v, mut c, 2150)
+    let .Some(b_kept) = device_vision_current(v) else { assert false; return }
+    assert b_kept.tool_name == "click" && b_kept.target is .Some(b_target) && b_target == "thread-b"
+    assert !c.receive(late_epoch, late_serial, false, 200, dv_json("browser", "press", "running", true, true).replace("https://example.test", "thread-a"), "")
+    assert !device_vision_tick(mut v, mut c, 2155)
+    let .Some(still_b) = device_vision_current(v) else { assert false; return }
+    assert still_b.tool_name == "click" && still_b.target is .Some(still_target) && still_target == "thread-b"
+    // Host epoch change drops the frame and polls under the new authority.
+    c.epoch = 2
+    assert device_vision_sync(mut v, mut c, "thread-b", true, true, 2200)
+    assert device_vision_current(v) is .None
+    let _ = device_vision_tick(mut v, mut c, 2200)
+    let .Some(fresh) = c.take() else { assert false; return }
+    assert fresh.epoch == 2 && fresh.path == "/api/threads/thread-b/agent-vision?preview=1"
+    assert c.accept(fresh, 200, dv_json("browser", "click", "running", false, true), "")
+    assert device_vision_tick(mut v, mut c, 2210)
+    assert device_vision_current(v) is .Some(restored) && restored.tool_name == "click"
+}
+
+test "agent vision stream frames are fenced and stale frames follow the grace window" {
+    let c = provide { std.sys.Host } { dv_connection()? }
+    let v = DeviceVisionState.new()
+    assert device_vision_sync(mut v, mut c, "thread-a", true, true, 0)
+    let _ = device_vision_tick(mut v, mut c, 0)
+    let .Some(open) = c.take() else { assert false; return }
+    assert c.accept(open, 200, dv_json("browser", "press", "running", true, true), "")
+    assert device_vision_tick(mut v, mut c, 10)
+    let .Some(first_image) = device_vision_current(v) else { assert false; return }
+    assert device_vision_set_stream_active(mut v, "thread-a", true, 100)
+    assert device_vision_set_stream_active(mut v, "thread-b", false, 100) == false
+    assert !device_vision_apply_frame(mut v, mut c, "thread-b", "null", 110)
+    let other_image = dv_json("browser", "click", "running", true, true).replace("aGVsbG8=", "d29ybGQ=")
+    assert device_vision_apply_frame(mut v, mut c, "thread-a", other_image, 120)
+    let .Some(updated) = device_vision_current(v) else { assert false; return }
+    assert updated.image is .Some(data) && data.ends_with("d29ybGQ=")
+    // With a live stream the HTTP poll never runs; liveness advances each second.
+    assert !device_vision_tick(mut v, mut c, 1010) && c.take().is_none()
+    assert !device_vision_tick(mut v, mut c, 2010) && c.take().is_none()
+    assert device_vision_deadline(v) == 3010
+    // Dropping the stream resumes HTTP polling and retains the last frame until grace.
+    assert device_vision_set_stream_active(mut v, "thread-a", false, 2020)
+    let _ = device_vision_tick(mut v, mut c, 3020)
+    let .Some(fallback) = c.take() else { assert false; return }
+    assert fallback.operation == "thread-agent-vision"
+    // A hung fallback marks reconnecting at the stall deadline, then drops the frame after grace.
+    let _ = device_vision_tick(mut v, mut c, 6020)
+    assert v.reconnecting && device_vision_current(v) is .Some(_)
+    let due = device_vision_deadline(v)
+    assert due > 0
+    let _ = device_vision_tick(mut v, mut c, 12010)
+    assert device_vision_current(v) is .None && !v.reconnecting
+    // A failed hung request keeps the cleared state.
+    let _ = c.accept(fallback, 500, "{\"error\":{\"code\":\"failed\",\"message\":\"No host\"}}", "")
+    assert device_vision_tick(mut v, mut c, 12020) == false
+    assert device_vision_current(v) is .None
+    assert first_image.tool_name == "press"
+}
+
+test "agent vision keeps a reconnected stream through a failed fallback and recovers after quiet loss" {
+    let c = provide { std.sys.Host } { dv_connection()? }
+    let v = DeviceVisionState.new()
+    assert device_vision_sync(mut v, mut c, "thread-a", true, true, 0)
+    let _ = device_vision_tick(mut v, mut c, 0)
+    let .Some(open) = c.take() else { assert false; return }
+    assert c.accept(open, 200, dv_json("browser", "press", "running", true, true), "")
+    assert device_vision_tick(mut v, mut c, 10)
+    assert device_vision_set_stream_active(mut v, "thread-a", true, 100)
+    let _ = device_vision_tick(mut v, mut c, 1010)
+    let _ = device_vision_tick(mut v, mut c, 2010)
+    assert c.take().is_none()
+    // Long quiet stream keeps the last frame without reconnecting.
+    assert device_vision_current(v) is .Some(quiet) && quiet.tool_name == "press"
+    assert !v.reconnecting
+    // Dropping the stream starts an HTTP fallback; a reconnected stream wins over its failure.
+    assert device_vision_set_stream_active(mut v, "thread-a", false, 2500)
+    let _ = device_vision_tick(mut v, mut c, 3010)
+    let .Some(fallback) = c.take() else { assert false; return }
+    assert fallback.operation == "thread-agent-vision"
+    assert device_vision_set_stream_active(mut v, "thread-a", true, 3020)
+    let frame = dv_json("browser", "click", "running", true, true).replace("aGVsbG8=", "bmV3")
+    assert device_vision_apply_frame(mut v, mut c, "thread-a", frame, 3030)
+    assert c.accept(fallback, 500, "{\"error\":{\"code\":\"failed\",\"message\":\"No host\"}}", "")
+    let _ = device_vision_tick(mut v, mut c, 3040)
+    let .Some(kept) = device_vision_current(v) else { assert false; return }
+    assert kept.tool_name == "click" && kept.image is .Some(data) && data.ends_with("bmV3")
+    assert !v.reconnecting && v.stream_wanted
+    // A later drop recovers through a successful HTTP poll.
+    assert device_vision_set_stream_active(mut v, "thread-a", false, 4000)
+    let _ = device_vision_tick(mut v, mut c, 5000)
+    let .Some(poll) = c.take() else { assert false; return }
+    assert poll.operation == "thread-agent-vision"
+    assert c.accept(poll, 500, "{\"error\":{\"code\":\"failed\",\"message\":\"No host\"}}", "")
+    assert device_vision_tick(mut v, mut c, 5010)
+    assert v.reconnecting && device_vision_current(v) is .Some(_)
+    let _ = device_vision_tick(mut v, mut c, 7010)
+    let .Some(recover) = c.take() else { assert false; return }
+    assert recover.operation == "thread-agent-vision"
+    assert c.accept(recover, 200, dv_json("browser", "scroll", "idle", true, true), "")
+    assert device_vision_tick(mut v, mut c, 7020)
+    let .Some(restored) = device_vision_current(v) else { assert false; return }
+    assert restored.tool_name == "scroll" && restored.status == "idle" && !v.reconnecting
+}
+
+test "agent vision shows reconnecting, recovers, clears on failure and stops when hidden" {
+    let c = provide { std.sys.Host } { dv_connection()? }
+    let v = DeviceVisionState.new()
+    assert device_vision_sync(mut v, mut c, "thread-a", true, true, 0)
+    let _ = device_vision_tick(mut v, mut c, 0)
+    let .Some(first) = c.take() else { assert false; return }
+    let body = dv_json("browser", "press", "running", false, true)
+    assert c.accept(first, 200, body, "")
+    assert device_vision_tick(mut v, mut c, 10)
+    // Error reply keeps the last frame unless grace expires.
+    let _ = device_vision_tick(mut v, mut c, 1010)
+    let .Some(second) = c.take() else { assert false; return }
+    assert c.accept(second, 500, "{\"error\":{\"code\":\"failed\",\"message\":\"No host\"}}", "")
+    assert device_vision_tick(mut v, mut c, 1020)
+    assert v.reconnecting && device_vision_current(v) is .Some(_)
+    let _ = device_vision_tick(mut v, mut c, 1010 + DEVICE_VISION_GRACE_MS)
+    assert device_vision_current(v) is .None && !v.reconnecting
+    // Explicit null clears immediately and hidden state stops polling.
+    let idle_before = v.revision
+    assert !device_vision_tick(mut v, mut c, 12000)
+    assert v.revision == idle_before
+    assert !device_vision_sync(mut v, mut c, "thread-a", true, true, 12000)
+    let _ = device_vision_tick(mut v, mut c, 12000)
+    let .Some(third) = c.take() else { assert false; return }
+    assert c.accept(third, 200, body, "")
+    assert device_vision_tick(mut v, mut c, 12010)
+    assert device_vision_current(v) is .Some(_)
+    assert device_vision_sync(mut v, mut c, "thread-a", false, true, 12020)
+    assert device_vision_deadline(v) == 0
+    assert device_vision_current(v) is .None
+    assert c.take().is_none()
+    let _ = device_vision_tick(mut v, mut c, 15000)
+    assert c.take().is_none()
+    // A resumed visible poll ignores a late reply from before hiding.
+    assert device_vision_sync(mut v, mut c, "thread-a", true, true, 16000)
+    let _ = device_vision_tick(mut v, mut c, 16000)
+    let .Some(fourth) = c.take() else { assert false; return }
+    assert device_vision_sync(mut v, mut c, "thread-a", false, true, 16010)
+    let _ = c.accept(fourth, 200, body, "")
+    assert device_vision_sync(mut v, mut c, "thread-a", true, true, 16020)
+    assert device_vision_current(v) is .None
+    let _ = device_vision_clear(mut v, mut c)
+}
+
+test "agent vision skips revisions on repeated null replies, accepts a later frame and clears after grace" {
+    let c = provide { std.sys.Host } { dv_connection()? }
+    let v = DeviceVisionState.new()
+    assert device_vision_sync(mut v, mut c, "empty", true, true, 0u64)
+    let idle_rev = v.revision
+    let polls = 0u64
+    for step in 0..4u64 {
+        let now = step * DEVICE_VISION_POLL_MS
+        assert !device_vision_tick(mut v, mut c, now)
+        let .Some(req) = c.take() else { assert false; return }
+        assert req.operation == "thread-agent-vision" && req.path == "/api/threads/empty/agent-vision?preview=1"
+        polls += 1u64
+        assert c.accept(req, 200, "null", "")
+        assert !device_vision_tick(mut v, mut c, now)
+        assert v.revision == idle_rev && device_vision_current(v) is .None && !v.reconnecting
+    }
+    assert polls == 4u64
+    let frame_at = 4u64 * DEVICE_VISION_POLL_MS
+    assert !device_vision_tick(mut v, mut c, frame_at)
+    let .Some(frame_req) = c.take() else { assert false; return }
+    assert c.accept(frame_req, 200, dv_json("browser", "press", "running", false, true), "")
+    assert device_vision_tick(mut v, mut c, frame_at)
+    let .Some(frame) = device_vision_current(v) else { assert false; return }
+    assert frame.tool_name == "press" && frame.image is .Some(_) && !v.reconnecting
+    let err_at = frame_at + DEVICE_VISION_POLL_MS
+    assert !device_vision_tick(mut v, mut c, err_at)
+    let .Some(err_req) = c.take() else { assert false; return }
+    assert c.accept(err_req, 500, "{\"error\":{\"code\":\"failed\",\"message\":\"disconnected\"}}", "")
+    assert device_vision_tick(mut v, mut c, err_at)
+    let .Some(kept) = device_vision_current(v) else { assert false; return }
+    assert v.reconnecting && kept.tool_name == "press" && kept.image is .Some(_)
+    let cleared_at = frame_at + DEVICE_VISION_GRACE_MS
+    assert device_vision_tick(mut v, mut c, cleared_at)
+    assert device_vision_current(v) is .None && !v.reconnecting
+    let cleared_rev = v.revision
+    let .Some(after_req) = c.take() else { assert false; return }
+    assert c.accept(after_req, 200, "null", "")
+    assert !device_vision_tick(mut v, mut c, cleared_at)
+    assert v.revision == cleared_rev && device_vision_current(v) is .None
+    let next_null_at = cleared_at + DEVICE_VISION_POLL_MS
+    assert !device_vision_tick(mut v, mut c, next_null_at)
+    let .Some(final_req) = c.take() else { assert false; return }
+    assert c.accept(final_req, 200, "null", "")
+    assert !device_vision_tick(mut v, mut c, next_null_at)
+    assert v.revision == cleared_rev && device_vision_current(v) is .None && !v.reconnecting
+}

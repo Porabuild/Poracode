@@ -1,0 +1,158 @@
+namespace ui_app
+
+fn automation_run_reason(s: Model, reason: str) -> str {
+    match reason {
+        "retry-pending" => s.catalog.text("Retry scheduled").to_owned()
+        "retry-cancelled" => s.catalog.text("Retry cancelled").to_owned()
+        "completion-condition" => s.catalog.text("Completion condition reached").to_owned()
+        "completion-evaluation-error" => s.catalog.text("The completion check failed; the automation was paused.").to_owned()
+        "time-limit" => s.catalog.text("Time limit reached").to_owned()
+        "approval-required" | "reply-required" => s.catalog.text("Open the conversation to continue this run.").to_owned()
+        "supervisor-reset" | "host-shutdown" | "thread-exited" | "interrupted" => s.catalog.text("The run was interrupted.").to_owned()
+        "target-busy" => s.catalog.text("The conversation was already working.").to_owned()
+        "misfire-policy" => s.catalog.text("A missed run was skipped.").to_owned()
+        "command-stopped" => s.catalog.text("The command was stopped.").to_owned()
+        _ => ""
+    }
+}
+
+/// Shell output always opens scrolled to the end of the latest log text.
+pub fn shell_output_scroll_end(text: str, previous_text: str, scroll_height: f32, current_scroll: f32) -> f32 {
+    if text != previous_text || current_scroll == 0.0 {
+        return std.f32.max(0.0, scroll_height)
+    }
+    current_scroll
+}
+
+fn automation_run_detail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let data = s.automations.data.view()
+    let .Some(run) = data.detail else {
+        poraui.text(mut v, "empty", s.catalog.text("Loading results"), t, poraui.Text { size: 12.0, muted: true })
+        return
+    }
+    let shell = protocol.is_shell_run(run)
+    let automation_name = s.catalog.text("Deleted automation").to_owned()
+    let can_run_again = false
+    for task in data.schedules {
+        if task.id == run.schedule_id {
+            automation_name = task.name.clone()
+            can_run_again = !protocol.is_running_task(task)
+            break
+        }
+    }
+    let status_label = automation_run_label(s, run.status)
+    let subtitle = "${status_label} · ${automation_date_time(s, run.started_at)}"
+    let archived = false
+    if run.result is .Some(result) { archived = result.archived_at.is_some() }
+    v.col("run-detail", ui.Box { gap: 12.0 }) { mut v =>
+        v.row("header", ui.Box { gap: 8.0, align: .Start }) { mut v =>
+            if !small && data.section == "scheduled" {
+                app_button(s,mut v, "back", s.catalog.text("Back"), t,
+                    poraui.Button { size: .Sm, variant: .Ghost, icon: .Some(.ArrowLeft), icon_only: true }, .Automations(.CloseRun))
+            }
+            v.col("title", ui.Box { gap: 2.0 }) { mut v =>
+                poraui.text(mut v, "name", automation_name, t, poraui.Text { size: 18.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                poraui.text(mut v, "sub", subtitle, t, poraui.Text { size: 12.0, muted: true, width: .Fill })
+            }
+            v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                if !shell {
+                    let exists = for thread in s.connection.workspace.threads {
+                        if thread.id == run.thread_id { break true }
+                    } else { false }
+                    app_button(s,mut v, "thread", s.catalog.text("Open conversation"), t,
+                        poraui.Button { size: .Sm, variant: .Tertiary, icon: .Some(.ExternalLink), disabled: !exists }, .Automations(.OpenThread))
+                }
+                if protocol.run_cancellable(run) {
+                    app_button(s,mut v, "cancel", s.catalog.text("Cancel run"), t,
+                        poraui.Button { size: .Sm, variant: .Ghost, icon: .Some(.Square) }, .Automations(.CancelRun))
+                }
+                if can_run_again {
+                    app_button(s,mut v, "again", s.catalog.text("Run again"), t,
+                        poraui.Button { size: .Sm, variant: .Ghost, icon: .Some(.RotateCcw) }, .Automations(.RunAgain))
+                }
+                if run.result is .Some(result) {
+                    if !result.unread {
+                        app_button(s,mut v, "unread", s.catalog.text("Mark as unread"), t,
+                            poraui.Button { size: .Sm, variant: .Ghost, icon: .Some(.Mail) }, .Automations(.MarkUnread))
+                    }
+                    if archived {
+                        app_button(s,mut v, "archive", s.catalog.text("Restore result"), t,
+                            poraui.Button { size: .Sm, variant: .Ghost }, .Automations(.RestoreResult))
+                    } else {
+                        app_button(s,mut v, "archive", s.catalog.text("Archive result"), t,
+                            poraui.Button { size: .Sm, variant: .Ghost }, .Automations(.ArchiveResult))
+                    }
+                }
+            }
+        }
+        if !data.detail_error.is_empty() {
+            poraui.text(mut v, "detail-error", data.detail_error, t, poraui.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
+        }
+        let attempt = run.attempt ?? 1u64
+        let iteration = run.iteration ?? 1u64
+        poraui.text(mut v, "meta", s.catalog.text("Attempt {0} · Iteration {1}").to_owned()
+            .replace("{0}", "$attempt").replace("{1}", "$iteration"), t, poraui.Text { size: 11.0, muted: true, width: .Fill })
+        if run.result is .Some(result) && result.stop_reason is .Some(reason) {
+            let label = automation_run_reason(s, reason)
+            if !label.is_empty() { poraui.text(mut v, "reason", label, t, poraui.Text { size: 12.0, muted: true, width: .Fill }) }
+        }
+        if run.error is .Some(error) {
+            poraui.text(mut v, "error", error, t, poraui.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
+        }
+        let summary: Option<str> = if shell { run.summary.clone() }
+            else if run.result is .Some(result) && result.summary is .Some(text) { Option.Some(text.clone()) }
+            else { run.summary.clone() }
+        if summary is .Some(text) && !text.is_empty() {
+            automation_panel(s, mut v, "surface", t) { mut v =>
+                let style = ui.Style {
+                    font: ui.Font { size_pt: 12.5, face: if shell { ui.FACE_MONO } else { ui.FACE_REGULAR }, explicit_face: true, line_height: 19.0 }
+                    color: .Some(poraui.ink(t.foreground))
+                }
+                if shell {
+                    v.scroll("summary", ui.Box { max_h: 280.0 }) { mut v =>
+                        v.text_box("shell-output", text, .Fill, .Hug, v.style(style))
+                    }
+                } else {
+                    v.text_box("summary", text, .Fill, .Hug, v.style(style))
+                }
+            }
+        } else if run.error is .None {
+            let message = if run.status == "running" || run.status == "waiting-for-approval" {
+                "The result will appear when this run finishes."
+            } else if shell { "The command printed nothing." } else { "No summary was provided." }
+            poraui.text(mut v, "summary-empty", s.catalog.text(message), t, poraui.Text { size: 12.0, width: .Fill })
+        }
+        if run.result is .Some(result) && !result.changed_files.is_empty() {
+            v.col("files", ui.Box { gap: 2.0 }) { mut v =>
+                poraui.text(mut v, "title", s.catalog.text("Changed files"), t, poraui.Text { size: 11.0, face: ui.FACE_MEDIUM, width: .Fill })
+                for i in 0..result.changed_files.len() {
+                    v.col_ix(i, ui.Box {}) { mut v =>
+                        poraui.text(mut v, "path", result.changed_files[i], t, poraui.Text { size: 11.0, face: ui.FACE_MONO, muted: true, width: .Fill })
+                    }
+                }
+            }
+        }
+        if run.result is .Some(result) && result.evaluation is .Some(eval) {
+            automation_panel(s, mut v, "evaluation", t) { mut v =>
+                poraui.text(mut v, "title", s.catalog.text("AI completion check"), t, poraui.Text { size: 12.0, face: ui.FACE_MEDIUM, width: .Fill })
+                poraui.text(mut v, "condition", eval.condition, t, poraui.Text { size: 12.0, width: .Fill })
+                let matched = eval.stop_matched && run.result is .Some(res) && res.stop_reason is .Some("completion-condition")
+                poraui.text(mut v, "result", s.catalog.text(if matched { "Completion condition reached" } else { "Completion condition not confirmed" }), t,
+                    poraui.Text { size: 12.0, face: ui.FACE_MEDIUM, width: .Fill })
+                poraui.text(mut v, "reason", eval.reason, t, poraui.Text { size: 11.0, muted: true, width: .Fill })
+                let percent = protocol.number_label(eval.confidence * 100.0)
+                poraui.text(mut v, "confidence", s.catalog.text("Confidence: {0}").to_owned().replace("{0}", "${percent}%"), t,
+                    poraui.Text { size: 11.0, muted: true, width: .Fill })
+            }
+        }
+        if !shell {
+            let exists = for thread in s.connection.workspace.threads {
+                if thread.id == run.thread_id { break true }
+            } else { false }
+            if !exists {
+                poraui.text(mut v, "gone", s.catalog.text("The conversation is no longer available. This saved result is still accessible."), t,
+                    poraui.Text { size: 11.0, muted: true, width: .Fill })
+            }
+        }
+    }
+}

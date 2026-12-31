@@ -1,0 +1,28 @@
+namespace state
+
+/// Match the active workspace's host-declared plugin contributions. A
+/// plugin-owned server is enabled from Plugins, never from a second switch.
+pub fn ServerPage.plugin_owners(mut p:ServerPage,mut c:Connection) {
+    if !p.active || p.host!=c.host_id || p.epoch!=c.epoch || p.client!=c.nonce || p.project_scope {return}
+    if p.plugin_read!=0 {
+        let .Some(reply)=c.receipt(p.plugin_read) else {return}
+        p.plugin_read=0
+        if reply.ok() {
+            let owners:Option<Vec<protocol.McpPair>>=try protocol.mcp_plugin_owners(reply.data)
+            if owners is .Some(rows) {p.owners=move rows}
+        }
+        p.revision+=1
+        return
+    }
+    if p.plugin_requested || !c.can_call("listPlugins") {return}
+    let payload=if p.project_location.is_empty() {"{}"} else {"{\"projectLocation\":${p.project_location}}"}
+    let ticket:Option<u64>=try c.call("listPlugins",payload)
+    if ticket is .Some(id) {p.plugin_read=id;p.plugin_requested=true}
+}
+
+pub fn ServerPage.plugin_title(p:ServerPage,id:str) -> view str from {p} {
+    for item in p.owners {
+        if item.key==id {return item.value}
+    }
+    ""
+}

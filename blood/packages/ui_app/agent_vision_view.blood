@@ -1,0 +1,116 @@
+/// Agent vision dock card and large preview overlay. The shells decode the
+/// pixels; these views place the current picture and its ephemeral state.
+namespace ui_app
+
+/// Tailwind animate-pulse: a two-second breathe between full and half opacity.
+/// A zero-length round stroke is a filled dot the engine can fade by itself.
+priv fn running_dot(mut v: ui.View<Msg>, tint: poraui.core.RgbaColor) {
+    let pen = ui.canvas.StrokeStyle { width: 6.0, ink: poraui.ink(tint), caps: ui.CAP_ROUND }
+    let a = ui.canvas.Pt.new(2.995, 3.0)
+    let b = ui.canvas.Pt.new(3.005, 3.0)
+    if indicator_continuous(v) {
+        v.canvas("running", ui.Size { w: 6.0, h: 6.0 }) { mut ctx, _ =>
+            ctx.line(a, b, ui.canvas.StrokeStyle { drift: .Breathe { period_ns: 2000000000, low: 0.5 }, ..pen })
+        }
+    } else {
+        v.canvas_static("running", ui.Size { w: 6.0, h: 6.0 }) { mut ctx => ctx.line(a, b, pen) }
+    }
+}
+
+/// The dock enlarges a small picture to its box; the preview never does. A
+/// browser knows the natural size only in the element itself, so its slot takes
+/// the whole room and CSS applies the same two rules.
+priv fn vision_picture(s: Model, mut v: ui.View<Msg>, slot: u32, room: ui.Size, radius: f32) {
+    let size = if s.surface == .Desktop && s.vision_picture.image.texture is .Some(texture) {
+        if slot == VISION_SLOT {
+            let scale = std.f32.min(room.w / texture.width, room.h / texture.height)
+            ui.Size { w: texture.width * scale, h: texture.height * scale }
+        } else { fit_picture(texture.width, texture.height, room) }
+    } else { room }
+    live_picture(s, mut v, s.vision_picture, slot, size, radius)
+}
+
+pub fn agent_vision_dock(s: Model, mut v: ui.View<Msg>, column_width: f32, t: poraui.theme.Theme) {
+    let .Some(vision) = s.vision.state.vision else { return }
+    if !s.vision.state.visible { return }
+    let width=column_width
+    let card_style=content_surface_style(s,ui.Style {clip_children:true})
+    v.row("vision-dock-row", ui.Box { w: .Fixed(column_width), justify: .End }) { mut v =>
+        v.col("vision-dock", ui.Box { w: .Fixed(width), style: v.style(card_style), gap: 0.0 }) { mut v =>
+            v.row("header", ui.Box {
+                h: .Fixed(36.0), align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0, right: 4.0 },
+            }) { mut v =>
+                let source_icon: poraui.theme.IconName = if vision.source == "computer" { .Monitor } else { .Globe }
+                draw_icon(mut v, "source", source_icon, 14.0, t.muted, s.vision.source_label)
+                poraui.text(mut v, "title", s.catalog.text("Agent vision"), t, poraui.Text {
+                    size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill, line_height: 16.0,
+                })
+                if vision.status == "running" && !s.vision.state.reconnecting { running_dot(mut v, t.accent) }
+                poraui.text(mut v, "status", s.vision.status_text, t, poraui.Text {
+                    size: 11.0, muted: true, line_height: 16.0,
+                })
+                compact_action(mut v, "collapse",
+                    s.catalog.text(if s.vision.collapsed { "Expand agent vision" } else { "Collapse agent vision" }),
+                    if s.vision.collapsed { .ChevronDown } else { .ChevronUp }, t, 24.0, .Vision(.ToggleCollapse))
+            }
+            if !s.vision.collapsed {
+                let preview_style = ui.Style {
+                    bg: .Some(poraui.ink(t.background)), radius: 18.0,
+                    border: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.06))), border_w: 1.0,
+                    clip_children: true,
+                }
+                let room_w = std.f32.max(1.0, width - 20.0 - 2.0 * card_style.border_w)
+                let room = ui.Size { w: room_w, h: room_w * 9.0 / 16.0 }
+                v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(poraui.ink(content_edge(s))) }) })
+                // A border takes no layout space here, so the inset carries its width.
+                v.col("body", ui.Box { gap: 0.0, pad: ui.Insets { left: 10.0 + card_style.border_w, right: 10.0 + card_style.border_w, top: 10.0, bottom: 10.0 } }) { mut v =>
+                    v.stack("preview", ui.Box { h: .Fixed(room.h), style: v.style(preview_style) }) { mut v =>
+                        let clear = ui.Color.clear()
+                        let hit = ui.Style {
+                            color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(),
+                            hover_bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.04))),
+                            pressed_bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.08))),
+                        }
+                        v.button_box("open", s.catalog.text("Open preview"), .Fill, .Fill, v.style(hit), .Vision(.OpenPreview))
+                        if vision.image is .None {
+                            v.describe(ui.DISABLED, "")
+                            v.row("waiting", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                v.decorative()
+                                poraui.text(mut v, "text", s.catalog.text("Waiting for a preview"), t, poraui.Text {
+                                    size: 12.0, muted: true, align: .Center, width: .Fill, line_height: 18.0,
+                                })
+                            }
+                        } else {
+                            v.describe(0u8, s.catalog.text("Agent's view"))
+                            v.row("picture", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                v.decorative()
+                                vision_picture(s, mut v, VISION_SLOT, room, preview_style.radius)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn agent_vision_preview(s: Model, mut v: ui.View<Msg>) {
+    let .Some(vision) = s.vision.state.vision else { return }
+    if !s.vision.state.visible { return }
+    let t = s.theme
+    let phone = compact(s.surface, v.width())
+    let width = if phone { v.width() } else { std.f32.min(1280.0, v.width() * 0.96) }
+    let room = ui.Size { w: std.f32.max(1.0, width - 72.0), h: v.height() * 0.75 }
+    cover_modal(s, mut v, "vision-preview", s.vision.source_label, t, Msg.Vision(.ClosePreview)) { mut v =>
+        v.stack("image", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if vision.image is .None {
+                poraui.text(mut v, "waiting", s.catalog.text("Waiting for a preview"), t, poraui.Text {
+                    size: 12.0, line_height: 16.0, muted: true, align: .Center, width: .Fill,
+                })
+            } else {
+                v.describe(0u8, s.catalog.text("Agent's view"))
+                vision_picture(s, mut v, VISION_PREVIEW_SLOT, room, 0.0)
+            }
+        }
+    }
+}

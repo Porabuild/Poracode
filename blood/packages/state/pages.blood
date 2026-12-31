@@ -1,0 +1,143 @@
+namespace state
+
+/// A catalog refresh is staged independently of the visible catalog. Changes
+/// received during a page walk invalidate it and coalesce into one more walk.
+pub struct Pages {
+    pub seq: u64 = 0
+    pub reading: bool = false
+    pub next: str = ""
+    pub seen: Set<str> = Set.new<str>()
+    pub ids: Set<str> = Set.new<str>()
+    pub bytes: u64 = 0
+    pub threads: Vec<Thread> = []
+    pub projects: Vec<Project> = []
+    pub runtime: str = ""
+    pub git: str = ""
+}
+
+pub fn Connection.shell_read(mut s: Connection) fails { protocol.Rejection } {
+    let path = if s.bounded { protocol.bounded_path() } else { "/api/snapshot" }
+    s.enqueue("shell-snapshot", Command { path: move path })?
+}
+
+pub fn Connection.first_pages(mut s: Connection, row: std.json.Cursor) fails { protocol.Rejection, std.json.Bad } {
+    s.thread_pages = Pages {}
+    s.project_pages = Pages {}
+    if row.get_field("reads")?.is_none() {
+        // Only the missing echo identifies an older host. Refuse an
+        // incomplete first page even when it came from a legacy endpoint.
+        if row.opt_field("threadsNextCursor")?.is_some() || row.opt_field("projectsNextCursor")?.is_some() { fail .Version }
+        s.bounded = false
+        return
+    }
+    protocol.declared(row)?
+    let thread_cursor = protocol.page_cursor(row, "threadsNextCursor", "tp1.")?
+    let project_cursor = protocol.page_cursor(row, "projectsNextCursor", "pj1.")?
+    if !thread_cursor.is_empty() {
+        s.thread_pages = Pages {
+            seq: s.cursor, next: move thread_cursor, threads: s.workspace.threads.clone()
+            runtime: s.workspace.runtime_summaries.clone(), git: s.workspace.git_summaries.clone()
+        }
+        for thread in s.workspace.threads { let _ = s.thread_pages.ids.insert(thread.id.clone()) }
+    }
+    if !project_cursor.is_empty() {
+        s.project_pages = Pages { seq: s.cursor, next: move project_cursor, projects: s.workspace.projects.clone() }
+        for project in s.workspace.projects { let _ = s.project_pages.ids.insert(project.id.clone()) }
+    }
+}
+
+pub fn Connection.refresh_threads(mut s: Connection, seq: u64) -> bool fails { protocol.Rejection } {
+    if !s.bounded { return false }
+    s.thread_seq = seq
+    if !s.thread_pages.reading {
+        s.thread_pages = Pages { reading: true, seq }
+        s.enqueue("thread-list", Command { path: protocol.catalog_path(true, "") })?
+    }
+    true
+}
+
+pub fn Connection.refresh_projects(mut s: Connection, seq: u64) -> bool fails { protocol.Rejection } {
+    if !s.bounded { return false }
+    s.project_seq = seq
+    if !s.project_pages.reading {
+        s.project_pages = Pages { reading: true, seq }
+        s.enqueue("project-list", Command { path: protocol.catalog_path(false, "") })?
+    }
+    true
+}
+
+pub fn Connection.continue_pages(mut s: Connection) fails { protocol.Rejection } {
+    if !s.thread_pages.next.is_empty() && !s.thread_pages.reading {
+        s.enqueue("thread-list", Command { path: protocol.catalog_path(true, s.thread_pages.next) })?
+        s.thread_pages.reading = true
+    }
+    if !s.project_pages.next.is_empty() && !s.project_pages.reading {
+        s.enqueue("project-list", Command { path: protocol.catalog_path(false, s.project_pages.next) })?
+        s.project_pages.reading = true
+    }
+}
+
+priv fn advance(mut pages: Pages, move next: str, bytes: u64, count: u64) fails { protocol.Rejection } {
+    if bytes > 134217728 - pages.bytes || pages.seen.len() >= 8192 { fail .Limit }
+    pages.bytes += bytes
+    if !next.is_empty() && (next == pages.next || count == 0 || !pages.seen.insert(next.clone())) { fail .Invalid }
+    pages.next = move next
+    pages.reading = false
+}
+
+pub fn Connection.accept_threads(mut s: Connection, data: str) fails { protocol.Rejection, std.json.Bad } {
+    if s.thread_pages.seq != s.thread_seq {
+        s.thread_pages = Pages {}
+        let _ = s.refresh_threads(s.thread_seq)?
+        return
+    }
+    let row = std.json.Cursor.new(data)
+    protocol.declared(row)?
+    let next = protocol.page_cursor(row, "nextCursor", "tp1.")?
+    let rows = thread_list(row.field("threads")?)?
+    if rows.len() > 100 || s.thread_pages.threads.len() + rows.len() > 250000 { fail .Limit }
+    for item in rows { if !s.thread_pages.ids.insert(item.id.clone()) { fail .Invalid } }
+    advance(mut s.thread_pages, move next, data.len(), rows.len())?
+    s.thread_pages.threads.append_move(move rows)
+    let runtime = protocol.field_json(row, "runtimeSummariesByThread")?
+    let git = protocol.field_json(row, "gitSummariesByThread")?
+    if runtime.is_empty() { fail .Invalid }
+    s.thread_pages.runtime = merge(s.thread_pages.runtime, runtime)?
+    s.thread_pages.git = merge(s.thread_pages.git, git)?
+    if s.thread_pages.next.is_empty() {
+        let pages = std.mem.replace(mut s.thread_pages, Pages {})
+        s.workspace.threads = std.mem.replace(mut pages.threads, [])
+        s.workspace.index_threads()
+        s.demand.dirty = true
+        s.workspace.runtime_summaries = std.mem.replace(mut pages.runtime, "")
+        s.workspace.git_summaries = std.mem.replace(mut pages.git, "")
+        if !s.workspace.git_summaries.is_empty() { s.workspace.summaries = protocol.summaries(std.json.Cursor.new(s.workspace.git_summaries))? }
+        s.revision += 1
+    }
+    s.continue_pages()?
+}
+
+pub fn Connection.accept_projects(mut s: Connection, data: str) fails { protocol.Rejection, std.json.Bad } {
+    if s.project_pages.seq != s.project_seq {
+        s.project_pages = Pages {}
+        let _ = s.refresh_projects(s.project_seq)?
+        return
+    }
+    let row = std.json.Cursor.new(data)
+    protocol.declared(row)?
+    let next = protocol.page_cursor(row, "projectsNextCursor", "pj1.")?
+    let rows = project_list(row.field("projects")?)?
+    if rows.len() > 50 || s.project_pages.projects.len() + rows.len() > 100000 { fail .Limit }
+    for item in rows { if !s.project_pages.ids.insert(item.id.clone()) { fail .Invalid } }
+    advance(mut s.project_pages, move next, data.len(), rows.len())?
+    s.project_pages.projects.append_move(move rows)
+    if s.project_pages.next.is_empty() {
+        s.workspace.projects = std.mem.replace(mut s.project_pages.projects, [])
+        s.project_generation += 1
+        s.workspace.index_threads()
+        s.demand.dirty = true
+        s.project_pages = Pages {}
+        s.revision += 1
+    }
+    s.continue_pages()?
+}

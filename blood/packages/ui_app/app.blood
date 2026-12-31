@@ -1,0 +1,576 @@
+namespace ui_app
+
+pub fn new(surface: Surface, dark: bool) -> Model {
+    for_platform(surface, dark, "linux")
+}
+
+pub fn for_platform(surface: Surface, dark: bool, platform: str) -> Model {
+    let appearance_ui=AppearanceUi.new()
+    appearance_ui.system_dark=dark
+    let context=theme_surface(surface,false)
+    let css = appearance_ui.css.view_of_mut()
+    css[0]=protocol.theme_defaults(context,dark,"comfortable",protocol.INTERFACE_CONTRAST_DEFAULT)
+    Model {surface,theme:palette(dark,context),appearance:state.Appearance {mode:if dark {"dark"} else {"light"}},
+        keys:ShortcutMap.defaults(platform),platform:platform.clone(),appearance_ui}
+}
+
+pub fn compact(surface: Surface, width: f32) -> bool { surface == .Browser && width < 768.0 }
+
+impl ui.App<Msg> for Model {
+    fn draw(s: Model, mut v: ui.View<Msg>) {
+        defer {if s.surface!=.Browser {normalize_css_line_height(mut v)}}
+        defer {if s.appearance_ui.faces!=0 {bind_families(mut v,s.appearance_ui.faces)}}
+        if s.quick_drawing {quick_view(s,mut v);return}
+        if s.connection.phase == .Live || s.connection.revision > 0 {
+            v.stack("surface", ui.Box { h: .Fill }) { mut v =>
+                workspace(s, mut v)
+                find_bar_layer(s, mut v)
+                image_viewer_overlay(s, mut v)
+                dock_goal_edit_modal(s, mut v)
+                if s.pr_flow.view().link.open { pr_flow_link_dialog(s, mut v) }
+                login_terminal_view(s, mut v)
+                login_toasts(s, mut v)
+                prompt_toasts(s, mut v)
+                notice_region(s,mut v)
+                if s.surface==.Browser && s.push.visible {notification_prompt(s,mut v)}
+                if s.surface==.Browser && !v.decl.has_overlay && !s.privacy_consent_open() && !s.welcome_overlay_visible() && !s.startup_recovery_visible() && s.desktop_font_prompt_open(compact(s.surface,v.width())) {
+                    desktop_font_prompt_view(s,mut v)
+                }
+                if s.privacy_consent_open() {privacy_consent_view(s,mut v)}
+                if s.welcome_overlay_visible() {welcome_overlay_view(s,mut v)}
+                if s.startup_recovery_visible() {startup_recovery_view(s,mut v)}
+            }
+            return
+        }
+        if s.startup_recovery_visible() {startup_recovery_view(s,mut v);return}
+        let t = s.theme
+        if s.connection.can_resume_session() {
+            poraui.page(mut v,"reconnect",t) {mut v=>
+                let epoch=s.connection.epoch
+                v.col("status",ui.Box {w:.Hug,h:.Hug,gap:12.0,align:.Center}) {mut v=>
+                    app_icon(mut v)
+                    poraui.text(mut v,"explanation",s.catalog.text("Connection failed."),t,poraui.Text {})
+                    app_button(s,mut v,"connect",s.catalog.text("Connect"),t,poraui.Button {
+                        size:.Lg,variant:.Tertiary
+                    },.RetryOwner(epoch))
+                    if !s.managed {
+                        app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {
+                            variant:.Ghost
+                        },.CancelRetry(epoch))
+                    }
+                }
+            }
+            return
+        }
+        if s.managed || (s.surface == .Desktop && s.connection.phase != .Disconnected && s.connection.phase != .Refused) {
+            poraui.page(mut v, "loading", t) { mut v =>
+                app_icon(mut v)
+                if s.connection.phase == .Refused {
+                    poraui.text(mut v, "error", s.catalog.text("Connection failed."), t, poraui.Text {})
+                }
+            }
+            return
+        }
+        pairing_screen(s, mut v)
+    }
+
+    fn on(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        s.respond(msg, mut cmds)
+        s.watch_drafts()
+    }
+}
+
+priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .LockedDialog {return}
+    if msg is .HoldButton(owner) {s.appearance_ui.held=owner;return}
+    s.appearance_ui.held=ui.Id.none()
+    if s.surface==.Browser && s.push.visible && !(msg is .Notify {..}) {return}
+    if s.quick_drawing && (s.quick.session.pending_form.is_some() || s.quick.session.phase==.Closing)
+        && !(msg is .Quick {..}) {return}
+    if msg is .Thread {..} | .Home | .Settings | .OpenSettingsSection {..} | .NewThread | .Project {..} | .Dismiss {
+        s.project_context=ProjectContext {}
+    }
+    if msg is .Thread {..} | .Home | .Settings | .OpenSettingsSection {..} | .NewThread {s.hovered_answer=ui.Id.none()}
+    if msg is .Thread {..} | .Home | .Settings | .OpenSettingsSection {..} | .NewThread | .Sidebar | .ExpandRail |
+        .Navigate {..} | .ToggleTerminal | .Git {..} | .AddProject | .Dismiss {s.cancel_rail_hint()}
+    if s.panel_menu.open && (msg is .Thread {..} | .Home | .Settings | .OpenSettingsSection {..} | .NewThread | .ToggleTerminal |
+        .ToggleFiles | .Git {..} | .Browser {..} | .Ports {..} | .UsageRail {..} | .ResizePanel {..} | .SideChat {..} | .Dismiss) {
+        s.panel_menu.open=false
+    }
+    if s.deferred_thread.is_some() && (msg is .Home | .Settings | .OpenSettingsSection {..} | .NewThread | .Project {..} |
+        .Edit {..} | .ToggleFiles | .ToggleTerminal | .Git {..} | .Navigate {..} | .Show {..} |
+        .SidebarLink {..} | .Dismiss | .OpenFolder | .AddProject | .Submit) {s.deferred_thread=.None}
+    if s.explorer.session.active() && (msg is .Thread { .. } | .Home | .Settings | .OpenSettingsSection { .. } | .NewThread) {
+        s.editor_action(.Back {small:false})
+        if s.explorer.session.active() {return}
+    }
+    if s.gh_actions.open && (msg is .Thread { .. } | .Home | .Settings | .OpenSettingsSection { .. } | .NewThread | .ToggleTerminal | .ToggleFiles | .Git { .. }) {
+        s.close_gh_actions()
+    }
+    if s.workflow.open && !(msg is .Workflow { .. }) &&
+        (msg is .Thread { .. } | .Home | .Settings | .OpenSettingsSection { .. } | .NewThread | .ToggleTerminal | .ToggleFiles | .Git { .. }) {
+        s.workflow_action(.Close)
+    }
+    if s.ports.open && !s.quick_drawing && (msg is .UsageRail {..} | .Settings | .OpenSettingsSection {..} | .Home | .ToggleFiles | .Git {..} | .ToggleTerminal) {
+        s.ports.close(mut s.connection)
+    }
+    if msg is .Home | .Settings | .OpenSettingsSection {..} | .Thread {..} | .NewThread | .Project {..} {
+        s.command_origin=""
+        let _=s.release_panel_scope()
+        s.close_conversation_tools()
+        if s.find_any_open() {s.find_close_all()}
+        if s.image_viewer.open {
+            let shown=s.image_viewer.thread_id.clone()
+            s.image_viewer_forget_thread(shown)
+        }
+        if s.pr_flow.view().link.open && !s.pr_flow.view().link.submitting {
+            let pf=s.pr_flow.view_of_mut()
+            pf[0].link.close(mut s.connection)
+        }
+        if s.edit_menu_open() {s.close_edit_menu()}
+        if s.thread_transfer.view().open && !s.thread_transfer.view().move_state.busy() {
+            s.thread_transfer_action(.Close,mut cmds)
+        }
+    }
+    if msg is .ToggleFiles | .Git(.OpenReview) | .Git(.Toggle) | .ToggleTerminal | .TerminalHub(.ToggleGlobal) |
+        .TerminalHub(.OpenNewTab { .. }) | .TerminalHub(.RunProjectAction { .. }) |
+        .Browser(.Toggle {..}) {
+        s.close_conversation_tools()
+        if s.side_chat_open() { let actions = s.side_chat.actions.view_of_mut(); state.side_chat_close_all_panels(mut actions[0].panels) }
+    }
+    if s.browser.requested && (msg is .Settings | .OpenSettingsSection {..} | .ToggleFiles | .Git {..} | .UsageRail {..} |
+        .Ports {..} | .Workflow {..} | .TerminalHub(.ToggleGlobal) | .ToggleTerminal |
+        .TerminalHub(.OpenNewTab { .. }) | .TerminalHub(.RunProjectAction { .. })) {
+        s.browser.close(mut s.connection)
+        if s.mobile_pages.page==.Browser {let _=state.mobile_pages_close(mut s.mobile_pages)}
+    }
+    match msg {
+        .HoldButton {..} | .LockedDialog=>()
+        .DismissNotice(id)=>s.notices.dismiss(id)
+        .OpenNotice(id)=>if s.open_notice(id) {cmds.focus(s.prompt_id())}
+        .QueryField {field,edit}=>{
+            edit.focus(mut cmds)
+            match field {
+                .Options=>s.options_action(.Search(edit.value.clone()))
+                .PullRequests=>cmds.send(.PullRequests(.Query {value:edit.value.clone()}))
+                .Skills=>cmds.send(.SkillPage(.Search {value:edit.value.clone()}))
+                .Marketplace=>cmds.send(.SkillPage(.MarketQuery {value:edit.value.clone()}))
+            }
+        }
+        .CommitArea(owner)=>s.commit_project_area(owner)
+        .ScriptEdit {id,change}=>{let _=s.edit_project_area(id,change)}
+        .AreaSize {owner,kind,y,initial}=>s.resize_area(owner,kind,y,initial)
+        .Runtime(event)=>s.request_event(event,mut cmds)
+        .DesktopFontPrompt {action}=>s.desktop_font_prompt_action(action)
+        .StartupRecovery {action}=>s.startup_recovery_action(action)
+        .WelcomeGate {action}=>s.welcome_gate_action(action)
+        .PrivacyConsent {action}=>s.privacy_consent_action(action)
+        .OpenPdfPreview {request}=>s.open_pdf_preview(request)
+        .CallMedia {action}=>s.call_media_action(action)
+        .PaneFocus {action}=>s.pane_focus_action(action)
+        .OverviewDetail {id}=>s.overview.set_detail(id)
+        .News(event)=>s.news_action(event,mut cmds)
+        .ProjectContext {kind,anchor}=>s.project_context_action(kind,anchor,mut cmds)
+        .ContextMenu(event)=>s.context_menu_event(event,mut cmds)
+        .EditMenu(event)=>s.edit_menu_event(event,mut cmds)
+        .ChildRuns(event)=>s.child_runs_event(event,mut cmds)
+        .SessionImport { action }=>s.session_import_action(action,mut cmds)
+        .ThreadTransfer { action }=>s.thread_transfer_action(action,mut cmds)
+        .PrFlow { action }=>s.pr_flow_action(action,mut cmds)
+        .QuickDraft { action }=>s.quick_draft_action(action,mut cmds)
+        .LoginFlow { action }=>s.login_flow_action(action,mut cmds)
+        .HandoffOutcome { action }=>s.handoff_action(action,mut cmds)
+        .Side(event)=>s.side_event(event,mut cmds)
+        .GroupRemoval(event)=>s.group_removal_event(event,mut cmds)
+        .ThreadRename(event)=>s.thread_rename_event(event,mut cmds)
+        .ThreadRemoval(event)=>s.thread_removal_event(event,mut cmds)
+        .Docks(action)=>s.dock_action(action,mut cmds)
+        .DockItem(action)=>s.dock_item_action(action,mut cmds)
+        .ToolRail(action)=>s.tool_rail_action(action,mut cmds)
+        .Notes(action)=>s.project_notes_action(action,mut cmds)
+        .Devices(action)=>s.device_action(action,mut cmds)
+        .Vision(action)=>s.vision_action(action)
+        .TrialsDraft { action }=>s.trials_draft_action(action)
+        .DismissThreadCommand=>{s.command_feedback=""; s.side_chat.delete_error=""}
+        .ToggleDone {epoch,selection,done}=>s.toggle_done(epoch,selection,done)
+        .Browser(event)=>s.browser_action(event)
+        .Ports(event)=>s.port_action(event)
+        .Notify(allow)=>if s.surface==.Browser && s.push.visible {
+            if allow {s.push.allow()} else {s.push.dismiss()}
+        }
+        .Quick(action) => s.quick_action(action)
+        .QuickMove {x,y}=>if s.quick_drawing && s.quick.visible && s.quick.owns(s.connection) {
+            s.quick_motion=.Some((x,y))
+        }
+        .Shortcut(index) => s.shortcut(index, mut cmds)
+        .Shortcuts(action) => s.shortcut_settings_action(action, mut cmds)
+        .StarThread => s.star_active_thread()
+        .Find(action) => s.find_action(action, mut cmds)
+        .ImageViewer(action) => s.image_viewer_action(action, mut cmds)
+        .SideChat(action) => s.side_chat_action(action, mut cmds)
+        .PrAsk(action) => s.pr_ask_action(action, mut cmds)
+        .Feedback(action) => s.feedback_action(action)
+        .SpeechSetup(action) => s.speech_setup_action(action, mut cmds)
+        .CycleOption(kind) => s.cycle(kind)
+        .ToggleFiles => {
+            let moved=s.release_panel_scope()
+            if moved {s.refresh_repository()}
+            if s.git.visible && s.git.files && !moved {
+                s.repository_action(.Hide)
+            } else {
+                if !s.git.visible { s.repository_action(.Toggle) }
+                s.repository_action(.ChangeTab(true))
+            }
+        }
+        .Git(event) => {
+            if (event is .OpenReview | .Toggle) && s.release_panel_scope() {
+                // The panel comes back to the open thread instead of closing.
+                s.git.visible=false
+            }
+            s.repository_action(event)
+            let _ = state.mobile_workspace_select_tab(mut s.mobile_pages.workspace, s.git.files)
+        }
+        .ReviewNote(action)=>s.review_action(action)
+        .Files(action) => s.file_action(action)
+        .Fork(action) => s.fork_action(action)
+        .Prompt {action} => s.prompt_action(action,mut cmds)
+        .Manual => s.pair_screen(.Manual)
+        .PairScreen(action) => s.pair_screen(action)
+        .WelcomeGlow { x, y } => { s.glow_x = x; s.glow_y = y }
+        .ToggleTerminal => {
+            s.close_navigation()
+            if s.terminal_open {s.terminal_open=false}
+            else {s.terminal_hub_toggle()}
+        }
+        .TerminalHub(action)=>s.terminal_hub_action(action,mut cmds)
+        .NewTerminal => if s.terminal_open { s.open_terminal() } else {
+            let (project, worktree) = terminal_hub_scope(s)
+            s.terminal_hub_open_new_tab(project, worktree)
+        }
+        .CloseTerminal => {
+            let id = s.connection.active_terminal.clone()
+            if (try s.connection.terminal_close(id)).is_ok() { s.terminal_open = false }
+        }
+        .TerminalInput(data) => s.invalid = !s.type_terminal(data)
+        .ScrollTerminal(delta) => {
+            for pane in mut s.connection.terminals {
+                if pane.id == s.connection.active_terminal { pane.tape.scroll(delta); break }
+            }
+        }
+        .Edit { generation, change } => {
+            if generation==s.composer.generation {let _=s.apply_prompt_edit(change)}
+        }
+        .Media(event)=>match event {
+            .Preview(handle)=>s.image_viewer_open_attachment(handle,mut cmds)
+            .SideChat=>{
+                s.media.menu=false
+                s.side_chat_action(.Show,mut cmds)
+            }
+            _=>s.media_action(event)
+        }
+        .Voice(event)=>{
+            if event is .Toggle && !s.voice.active() && s.voice_can_toggle() && (s.page==.Home || s.page==.Start) {
+                let id=s.selected_project.clone()
+                s.close_navigation()
+                s.draft(id)
+            }
+            s.voice_action(event)
+        }
+        .Submit => if !s.run_palette_command(mut cmds) {s.send()}
+        .RecallPrompt {direction} => s.recall_prompt(direction)
+        .Palette(event) => s.palette_action(event,mut cmds)
+        .Mention(event) => s.mention_action(event,mut cmds)
+        .OpenComposer => {
+            if s.page == .Conversation && !s.terminal_open {
+                s.composer.expanded = true
+                cmds.focus(s.prompt_id())
+            }
+        }
+        .CloseComposer => {
+            if s.voice.active() {s.voice_action(.Discard)}
+            if s.page == .Draft { s.page = .Home }
+            s.composer.expanded = false
+            cmds.focus(ui.Id.none())
+        }
+        .Transcript(action) => s.transcript_action(action,mut cmds)
+        .PromptRail { action } => s.prompt_rail_action(action,mut cmds)
+        .AnswerHover {target,enter}=>{
+            if enter {s.hovered_answer=target}
+            else if s.hovered_answer==target {s.hovered_answer=ui.Id.none()}
+        }
+        .JumpToEnd => s.jump_to_end()
+        .RetryOlder => { let _ = s.older.begin(mut s.connection) }
+        .ExpandGroup { index, revision } => {
+            if revision == s.connection.timeline.revision && index < s.connection.timeline.groups.len() {
+                let display = !s.connection.timeline.groups[index].open
+                s.connection.timeline.groups[index].manual = true
+                s.connection.timeline.groups[index].open = display
+            }
+        }
+        .AllSegments { index, revision } => {
+            if revision == s.connection.timeline.revision && index < s.connection.timeline.groups.len() {
+                s.connection.timeline.groups[index].all = !s.connection.timeline.groups[index].all
+            }
+        }
+        .ExpandSegment { index, revision, part } => {
+            if revision == s.connection.timeline.revision && index < s.connection.timeline.groups.len() &&
+                part < s.connection.timeline.groups[index].segments.len() {
+                let shown = s.connection.timeline.groups[index].segments[part].expanded
+                s.connection.timeline.groups[index].segments[part].expanded = !shown
+            }
+        }
+        .ExpandTool { position, revision } => s.feed_expand_tool(position,revision)
+        .ToolRows { position, revision, row } => s.feed_reveal_tool(position,revision,row)
+        .Options(action) => s.options_action(action)
+        .Appearance(action)=>s.appearance_action(action,mut cmds)
+        .ThreadPrefs(action)=>s.thread_prefs_action(action)
+        .NotificationPrefs(action)=>s.notification_prefs_action(action, mut cmds)
+        .ExcludePrefs(action)=>s.exclude_prefs_action(action)
+        .TreePrefs(action)=>s.tree_prefs_action(action,mut cmds)
+        .ArchivePrefs(action)=>s.archive_prefs_action(action)
+        .TerminalPrefs(action)=>s.terminal_prefs_action(action,mut cmds)
+        .ProfileBreakdown(event)=>if s.profile.open && s.profile.tab==1 {
+            if picker_key(mut s.profile.dimension,event,mut cmds) is .Some(key) {
+                s.profile_action(.Breakdown {key:move key})
+            }
+        }
+        .SkillPage(event)=>s.skill_page_action(event)
+        .MemoryPage(event)=>s.memory_page_action(mut cmds,event)
+        .ServerPage(event)=>s.server_page_action(event)
+        .CrewMenu(event)=>s.crew_menu_event(event,mut cmds)
+        .CrewPage(action)=>{
+            if action is .NewMenuClose {cmds.focus(crew_template_trigger())}
+            s.crew_page_action(action)
+        }
+        .GitPrefs(event)=>s.git_prefs_action(event)
+        .HelperModels(event)=>{
+            let target=helper_choice_id(event)
+            s.helper_models_action(event)
+            if !target.is_none() {cmds.focus(target)}
+        }
+        .UsagePrefs {action}=>s.usage_prefs_action(action,mut cmds)
+        .Workspaces {action}=>s.workspaces_action(action)
+        .Overview {generation,group,row,draft}=>{
+            if s.page!=.Start && s.page!=.Home {return}
+            let selected=s.overview.choose(s.connection,generation,group,row,draft)
+            if selected is .Some(id) {s.pick_workspace_draft(id)}
+            else {s.overview.sync(s.connection,s.workspaces,s.prefs,s.catalog)}
+        }
+        .PendingQueue { action } => s.pending_queue_action(action, mut cmds)
+        .ProfileTab {group,nav}=>s.pick_profile_tab(group,nav,mut cmds)
+        .Profile(event)=>if s.profile.open && s.page==.Settings && s.directory.active=="profile" {
+            s.profile_action(event)
+            s.update_profile()
+        }
+        .Mobile(event)=>s.mobile_action(event)
+        .Pins(e)=>s.edit_sidebar(e,mut cmds)
+        .SidebarLink {index,generation}=>s.visit_link(index,generation)
+        .Overflow(skip)=>{s.navigation.skip=skip;s.navigation.menu=.Overflow}
+        .Releases(action) => s.release_action(action)
+        .Workflow(event) => s.workflow_action(event)
+        .GitHubActions(event) => s.update_gh_actions(event)
+        .ProjectOptions(event) => {
+            if event is .GlyphFooter {revision} {
+                if s.project_options.icon_open && revision==s.project_options.icon_revision {
+                    cmds.focus(glyph_panel().child("footer").child("auto").child("action"))
+                }
+            } else if event is .GlyphFocus {revision,index} {
+                if s.project_options.icon_open && revision==s.project_options.icon_revision {
+                    cmds.focus(project_glyph_owner(s.project_options,index))
+                }
+            } else {
+                s.update_project_options(event)
+                if event is .ToggleIcon && s.project_options.icon_open && !s.appearance_ui.phone {
+                    cmds.focus(project_glyph_owner(s.project_options,.None))
+                }
+            }
+        }
+        .PullRequests(event) => s.pullreq_action(event)
+        .ReviewNavigate {tab,focus}=>if s.pullreq.view().open && s.pullreq.view().selected && review_section_control(focus) {
+            s.pullreq_action(.Tab(tab))
+            cmds.focus(focus)
+        }
+        .Automations(event) => s.automations_action(event)
+        .Meter(action) => s.meter_action(action)
+        .UsageRail(event)=>s.usage_rail_action(event)
+        .UsageHint(event)=>s.usage_hint_action(event,mut cmds)
+        .ContextHint(event)=>s.context_hint_event(event,mut cmds)
+        .RailHint(event)=>s.rail_hint_event(event,mut cmds)
+        .ContextToggle(revision)=>if s.context_visible() {
+            s.cancel_context_hint()
+            s.context_window.toggle(s.connection,revision)
+        }
+        .ExpandError => {
+            s.meter.preview = false
+            s.alert_hint.auth_expanded = false
+            s.error_expanded = !s.error_expanded
+            if s.error_expanded { s.composer.expanded = true }
+        }
+        .ExpandAuth => {
+            s.meter.preview = false
+            s.error_expanded = false
+            s.alert_hint.auth_expanded = !s.alert_hint.auth_expanded
+            if s.alert_hint.auth_expanded { s.composer.expanded = true }
+        }
+        .AlertAction(action)=>{
+            if s.page==.Conversation && s.alerts.act(s.connection,action) {
+                s.cancel_alert_hint()
+                if s.alerts.rows.is_empty() {s.error_expanded=false}
+                if !s.alerts.show_auth() {s.alert_hint.auth_expanded=false}
+            }
+        }
+        .AlertAuth(action)=>{
+            if s.page==.Conversation {s.alert_auth_action(action,mut cmds)}
+        }
+        .Login(event)=>s.login_terminal_event(event)
+        .AlertHover(event)=>s.alert_hover(event,mut cmds)
+        .WorktreeTip { anchor, show } => s.worktree_tip_event(anchor, show)
+        .Checkout(event) => s.checkout_event(event)
+        .Interrupt => { let _ = s.connection.interrupt() }
+        .Retry => {
+            let id = s.connection.timeline.thread.clone()
+            if (try s.connection.select_thread(id)).is_err() { s.connection.timeline.last_error = "history" }
+        }
+        .Show(menu) => {
+            if menu==.Project {s.composer.projects.refresh(s.connection)}
+            s.composer.menu=menu
+            s.composer.filter=""
+        }
+        .ProjectChoice {index,revision}=>if s.composer.menu==.Project {
+            if s.composer.projects.resolve(s.connection,index,revision) is .Some(id) {s.pick_workspace_draft(id)}
+        }
+        .Search(filter) => s.composer.filter = std.text.lower(filter)
+        .Choose(slot) => {
+            if s.choose_model(slot) {
+                s.composer.hint = ""
+                if s.page == .Conversation { s.update_hint() }
+                s.composer.menu = .Closed
+            }
+        }
+        .PermissionPair {slot,expected}=>{
+            if s.composer.menu==.Permissions || (expected==.Trusted && s.can_edit()) {
+                if s.connection.set_runtime_pair(mut s.composer.current.selection,slot,expected) {s.remember_draft_choice()}
+            }
+            s.composer.menu=.Closed
+        }
+        .Sandbox {slot,index}=>if s.composer.menu==.Permissions {
+            if s.connection.set_runtime_sandbox(mut s.composer.current.selection,slot,index) {s.remember_draft_choice()}
+            s.composer.menu=.Closed
+        }
+        .Permission {slot,index}=>{
+            let available=s.composer.menu==.Permissions
+            if available || s.can_edit() {
+                if s.connection.set_runtime_permission(mut s.composer.current.selection,slot,index) {s.remember_draft_choice()}
+            }
+            s.composer.menu=.Closed
+        }
+        .DismissSelectionError=>s.composer.selection_error=""
+        .PresentationTab=>{
+            let chat=!s.connection.draft_chat(s.composer.current.selection)
+            if s.switch_presentation(chat,s.connection.model_revision) {cmds.focus(presentation_tab_id(chat))}
+        }
+        .ChatMode {chat,revision}=>{let _=s.switch_presentation(chat,revision)}
+        .Effort {target,index}=>{
+            if s.composer.menu==.Effort &&
+                s.connection.select_reasoning(mut s.composer.current.selection,target,index) {s.remember_draft_choice()}
+            s.composer.menu=.Closed
+        }
+        .Mode {target,index}=>{
+            if s.composer.menu==.Mode &&
+                s.connection.select_mode(mut s.composer.current.selection,target,index) {s.remember_draft_choice()}
+            s.composer.menu=.Closed
+        }
+        .ExpandRail => s.navigation.expanded_overlay = true
+        .Navigate(menu) => {
+            s.navigation.expanded_overlay=false
+            s.navigation.menu=menu
+            s.navigation.query=""
+            s.navigation.project_settings=true
+        }
+        .FindThread(query) => {
+            let key=std.text.lower(query)
+            let title=std.text.lower(s.catalog.text("Open Project Settings").to_owned())
+            s.navigation.project_settings=key.is_empty() || title.contains(key)
+            s.navigation.query=move key
+        }
+        .MoreThreads => {
+            s.navigation.visible += 80
+            let done=s.mobile_ui.flat_list_show_done
+            let _=state.mobile_home_reveal_more(mut s.mobile_ui,done)
+            s.side_changed()
+        }
+        .NewThread => {
+            if !s.quick_drawing {s.news.fresh_visit()}
+            s.close_navigation()
+            let _ = state.mobile_pages_close(mut s.mobile_pages)
+            let id=s.workspaces.draft_project(s.connection,s.selected_project,s.workspace_phone)
+            s.draft(id)
+        }
+        .Sidebar => {
+            s.sidebar = !s.sidebar
+            s.side_changed()
+        }
+        .AddProject => s.open_create_menu()
+        .OpenFolder => s.open_existing_folder()
+        .ProjectForm(action)=>{
+            if action is .ChangeSource {url} && s.project_form.page==.Clone && !s.project_form.submitted {
+                cmds.focus(project_source_id(if url {1u64} else {0u64}))
+            }
+            s.create_action(action)
+        }
+        .ProjectFolder(action)=>s.create_folder_action(action)
+        .Dismiss => {
+            s.checkout.menu=false
+            if s.add_project {s.close_create_menu();return}
+            s.git.dialog = .Closed
+            s.git.removal = .None
+            s.close_navigation()
+            s.composer.menu = .Closed
+        }
+        .Home => {
+            s.overview.filter=""
+            s.overview.ready=false
+            s.overview.sync(s.connection,s.workspaces,s.prefs,s.catalog)
+            s.git.visible = false
+            s.connection.focus_git("")
+            s.close_navigation()
+            s.terminal_open = false
+            let _ = state.mobile_pages_close(mut s.mobile_pages)
+            s.mobile_new_thread_menu = false
+            s.page = .Home
+            s.title = "Home"
+        }
+        .Settings => s.open_options("general",false)
+        .OpenSettingsSection { section } => s.open_options(section,true)
+        .Project(i) => {
+            if i < s.connection.workspace.projects.len() {
+                let id = s.connection.workspace.projects[i].id.clone()
+                let _ = state.mobile_pages_close(mut s.mobile_pages)
+                s.pick_workspace_draft(id)
+            }
+        }
+        .Thread(i) => { if s.hold.fired { s.hold = Hold {} } else { s.open_chat(i) } }
+        .RecentChat(forward) => { if s.recent_chat(forward) is .Some(i) { s.open_chat(i) } }
+        .EditLink(value) => {
+            if state.pairing_available(s.connection) && value.len() <= 16384 {
+                s.pairing.edited()
+                s.invalid = false
+                s.link = value.clone()
+            }
+        }
+        .PanelMore(event)=>s.panel_menu_event(event,mut cmds)
+        .ResizePanel(event)=>s.panel_split.update(event)
+        .RetryOwner(epoch)=>{let _=s.connection.retry_session(epoch)}
+        .CancelRetry(epoch)=>{
+            if !s.managed && epoch==s.connection.epoch && s.connection.can_resume_session() {
+                s.connection.disconnect()
+            }
+        }
+        .Connect => {
+            if s.connection.can_resume_session() {return}
+            s.pair_submit()
+        }
+    }
+    s.sync_mobile()
+    s.mobile_history_after_route()
+}

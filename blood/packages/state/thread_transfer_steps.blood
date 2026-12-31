@@ -1,0 +1,422 @@
+namespace state
+
+/// Execute one deterministic step of the move controller. The function issues
+/// at most one host request or client command before returning while waiting;
+/// callers drive it after accepting requests and delivering command results.
+pub fn ThreadTransferMoveState.step(
+    mut m: ThreadTransferMoveState,
+    mut source: Connection,
+    mut target: Connection,
+    now_ms: u64,
+) {
+    if m.stage == .Idle || m.stage == .Done || m.stage == .Failed { return }
+    let guard = 0u64
+    while guard < 16 {
+        guard += 1
+        match m.stage {
+            .StoppingDescribe => {
+                if m.token != 0 {
+                    if !thread_transfer_authority_matches(m.source_authority, source) {
+                        m.token = 0
+                        thread_transfer_move_fail_raw(mut m, "unavailable", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    let .Some(reply) = source.receipt(m.token) else { return }
+                    m.token = 0
+                    if !reply.ok() {
+                        thread_transfer_move_fail_raw(mut m, reply.error.clone(), reply.explanation().to_owned())
+                        return
+                    }
+                    let parsed: Option<protocol.ThreadTransferSource> = try protocol.thread_transfer_source_from_describe(reply.data)
+                    let .Some(described) = parsed else {
+                        thread_transfer_move_fail_raw(mut m, "invalid_response", "The host answered an invalid response.")
+                        return
+                    }
+                    if described.blocker != "busy" {
+                        m.interrupted = false
+                        m.stage = .Planning
+                        m.revision += 1
+                    } else {
+                        m.stage = .StoppingInterrupt
+                        m.revision += 1
+                    }
+                } else {
+                    if !thread_transfer_move_source_ready(m, source, target, "thread-transfer-command") {
+                        if thread_transfer_authority_ready(source) && thread_transfer_authority_ready(target) &&
+                            source.permits("thread-transfer-command") {
+                            thread_transfer_move_fail_raw(mut m, "unavailable", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        } else {
+                            thread_transfer_move_fail_raw(mut m, "permission_denied", THREAD_TRANSFER_MSG_PERMISSION_DENIED)
+                        }
+                        return
+                    }
+                    let body = protocol.thread_transfer_command_describe(m.input.source_thread_id.clone())
+                    let .Some(command) = body else {
+                        thread_transfer_move_fail_raw(mut m, "invalid", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    let ticket = thread_transfer_move_issue_source_command(mut source, command)
+                    let .Some(value) = ticket else {
+                        thread_transfer_move_fail_raw(mut m, "send_refused", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    m.token = value
+                    return
+                }
+            }
+            .StoppingInterrupt => {
+                if m.token != 0 {
+                    if !thread_transfer_authority_matches(m.source_authority, source) {
+                        m.token = 0
+                        thread_transfer_move_fail_raw(mut m, "unavailable", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    let .Some(reply) = source.receipt(m.token) else { return }
+                    m.token = 0
+                    if !reply.ok() {
+                        thread_transfer_move_fail_raw(mut m, reply.error.clone(), reply.explanation().to_owned())
+                        return
+                    }
+                    m.stop_deadline_ms = now_ms + 30000
+                    m.settle_wait_until = now_ms
+                    m.stage = .StoppingSettle
+                    m.revision += 1
+                } else {
+                    if !thread_transfer_move_source_ready(m, source, target, "thread-interrupt") {
+                        thread_transfer_move_fail_raw(mut m, "unavailable", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    let path_opt = protocol.thread_transfer_interrupt_path(m.input.source_thread_id.clone())
+                    let .Some(path) = path_opt else {
+                        thread_transfer_move_fail_raw(mut m, "invalid", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    let ticket: Option<u64> = try source.request_json("thread-interrupt",
+                        Command { path: move path, body: "{}" })
+                    let .Some(value) = ticket else {
+                        thread_transfer_move_fail_raw(mut m, "send_refused", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    m.token = value
+                    return
+                }
+            }
+            .StoppingSettle => {
+                if m.token != 0 {
+                    if !thread_transfer_authority_matches(m.source_authority, source) {
+                        m.token = 0
+                        thread_transfer_move_fail_raw(mut m, "unavailable", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    let .Some(reply) = source.receipt(m.token) else { return }
+                    m.token = 0
+                    if !reply.ok() {
+                        thread_transfer_move_fail_raw(mut m, reply.error.clone(), reply.explanation().to_owned())
+                        return
+                    }
+                    let parsed: Option<protocol.ThreadTransferSource> = try protocol.thread_transfer_source_from_describe(reply.data)
+                    let .Some(described) = parsed else {
+                        thread_transfer_move_fail_raw(mut m, "invalid_response", "The host answered an invalid response.")
+                        return
+                    }
+                    if described.blocker != "busy" {
+                        m.interrupted = true
+                        m.stage = .Planning
+                        m.revision += 1
+                    } else {
+                        if now_ms > m.stop_deadline_ms {
+                            thread_transfer_move_fail_raw(mut m, "not_stopped", THREAD_TRANSFER_MSG_DID_NOT_STOP)
+                            return
+                        }
+                        m.settle_wait_until = now_ms + 500
+                        m.revision += 1
+                        return
+                    }
+                } else {
+                    if now_ms < m.settle_wait_until { return }
+                    if !thread_transfer_move_source_ready(m, source, target, "thread-transfer-command") {
+                        thread_transfer_move_fail_raw(mut m, "unavailable", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    let body = protocol.thread_transfer_command_describe(m.input.source_thread_id.clone())
+                    let .Some(command) = body else {
+                        thread_transfer_move_fail_raw(mut m, "invalid", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    let ticket = thread_transfer_move_issue_source_command(mut source, command)
+                    let .Some(value) = ticket else {
+                        thread_transfer_move_fail_raw(mut m, "send_refused", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    m.token = value
+                    return
+                }
+            }
+            .Planning => {
+                if m.token != 0 {
+                    if !thread_transfer_authority_matches(m.target_authority, target) {
+                        m.token = 0
+                        thread_transfer_move_fail_raw(mut m, "unavailable", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    let .Some(reply) = target.receipt(m.token) else { return }
+                    m.token = 0
+                    if !reply.ok() {
+                        thread_transfer_move_fail_raw(mut m, reply.error.clone(), reply.explanation().to_owned())
+                        return
+                    }
+                    let parsed: Option<protocol.ThreadTransferPlan> = try protocol.thread_transfer_plan_from_result(reply.data)
+                    let .Some(plan) = parsed else {
+                        thread_transfer_move_fail_raw(mut m, "invalid_response", "The host answered an invalid response.")
+                        return
+                    }
+                    m.plan_haves = plan.haves.clone()
+                    thread_transfer_move_push_progress(mut m, .Packaging, 0, 0)
+                    m.stage = .Exporting
+                    m.revision += 1
+                } else {
+                    if !thread_transfer_move_target_ready(m, source, target, "thread-transfer-command") {
+                        thread_transfer_move_fail_raw(mut m, "unavailable", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    let body = protocol.thread_transfer_command_plan(m.input.target_project_id.clone(), [])
+                    let .Some(command) = body else {
+                        thread_transfer_move_fail_raw(mut m, "invalid", THREAD_TRANSFER_MSG_PROJECT_GONE)
+                        return
+                    }
+                    let ticket = thread_transfer_move_issue_target_command(mut target, command)
+                    let .Some(value) = ticket else {
+                        thread_transfer_move_fail_raw(mut m, "send_refused", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    m.token = value
+                    return
+                }
+            }
+            .Exporting => {
+                if m.token != 0 {
+                    if !thread_transfer_authority_matches(m.source_authority, source) {
+                        m.token = 0
+                        thread_transfer_move_fail_raw(mut m, "unavailable", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    let .Some(reply) = source.receipt(m.token) else { return }
+                    m.token = 0
+                    if !reply.ok() {
+                        thread_transfer_move_fail_raw(mut m, reply.error.clone(), reply.explanation().to_owned())
+                        return
+                    }
+                    let parsed: Option<protocol.ThreadTransferExport> = try protocol.thread_transfer_export_from_result(reply.data)
+                    let .Some(exported) = parsed else {
+                        thread_transfer_move_fail_raw(mut m, "invalid_response", "The host answered an invalid response.")
+                        return
+                    }
+                    m.export = move exported
+                    if m.export.has_git && m.export.git.basis_count == 0 && m.plan_haves.len() > 0 {
+                        thread_transfer_move_fail_protected(mut m, mut source, mut target, "unrelated_history",
+                            thread_transfer_unrelated_history_message(m.target_label.clone()))
+                        return
+                    }
+                    m.offset = 0
+                    m.stage = .Reading
+                    m.revision += 1
+                } else {
+                    if !thread_transfer_move_source_ready(m, source, target, "thread-transfer-command") {
+                        thread_transfer_move_fail_raw(mut m, "unavailable", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    let body = protocol.thread_transfer_command_export(m.transfer_id.clone(),
+                        m.input.source_thread_id.clone(), m.plan_haves.clone())
+                    let .Some(command) = body else {
+                        thread_transfer_move_fail_raw(mut m, "invalid", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    let ticket = thread_transfer_move_issue_source_command(mut source, command)
+                    let .Some(value) = ticket else {
+                        thread_transfer_move_fail_raw(mut m, "send_refused", THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    m.token = value
+                    return
+                }
+            }
+            .Reading => {
+                if m.token != 0 {
+                    if !thread_transfer_authority_matches(m.source_authority, source) {
+                        m.token = 0
+                        thread_transfer_move_fail_protected(mut m, mut source, mut target, "unavailable",
+                            THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    let .Some(reply) = source.receipt(m.token) else { return }
+                    m.token = 0
+                    if !reply.ok() {
+                        thread_transfer_move_fail_protected(mut m, mut source, mut target, reply.error.clone(),
+                            reply.explanation().to_owned())
+                        return
+                    }
+                    let parsed: Option<protocol.ThreadTransferRead> = try protocol.thread_transfer_read_from_result(reply.data)
+                    let .Some(chunk) = parsed else {
+                        thread_transfer_move_fail_protected(mut m, mut source, mut target, "invalid_response",
+                            "The host answered an invalid response.")
+                        return
+                    }
+                    let decoded_opt = protocol.thread_transfer_decode_chunk(chunk.data)
+                    let .Some(decoded) = decoded_opt else {
+                        thread_transfer_move_fail_protected(mut m, mut source, mut target, "ended_early",
+                            THREAD_TRANSFER_MSG_ENDED_EARLY)
+                        return
+                    }
+                    let count = decoded.len()
+                    if chunk.offset != m.offset || count == 0 || m.offset + count > m.export.byte_length {
+                        thread_transfer_move_fail_protected(mut m, mut source, mut target, "ended_early",
+                            THREAD_TRANSFER_MSG_ENDED_EARLY)
+                        return
+                    }
+                    if !thread_transfer_move_target_ready(m, source, target, "thread-transfer-upload") ||
+                        !thread_transfer_authority_live(m.source_authority, source) {
+                        if thread_transfer_authority_live(m.source_authority, source) &&
+                            thread_transfer_authority_live(m.target_authority, target) {
+                            thread_transfer_move_fail_protected(mut m, mut source, mut target, "permission_denied",
+                                THREAD_TRANSFER_MSG_PERMISSION_DENIED)
+                        } else {
+                            thread_transfer_move_fail_protected(mut m, mut source, mut target, "unavailable",
+                                THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        }
+                        return
+                    }
+                    let path_opt = protocol.thread_transfer_upload_path(m.transfer_id.clone(), m.offset,
+                        m.export.byte_length, m.export.sha256.clone())
+                    let .Some(path) = path_opt else {
+                        thread_transfer_move_fail_protected(mut m, mut source, mut target, "ended_early",
+                            THREAD_TRANSFER_MSG_ENDED_EARLY)
+                        return
+                    }
+                    m.chunk_count = count
+                    let upload = ThreadTransferClientCommand {
+                        kind: .UploadChunk, transfer_id: m.transfer_id.clone(), thread_id: m.target_thread_id.clone(),
+                        offset: m.offset, total: m.export.byte_length, sha256: m.export.sha256.clone(),
+                        path: move path, data: move decoded
+                    }
+                    let command_id = thread_transfer_move_push_command(mut m, move upload)
+                    m.upload_command_id = command_id
+                    m.upload_result_ready = false
+                    m.upload_ok = false
+                    m.upload_received = 0
+                    m.upload_reason = ""
+                    m.stage = .Uploading
+                    m.revision += 1
+                    return
+                } else {
+                    if !thread_transfer_move_source_ready(m, source, target, "thread-transfer-command") {
+                        thread_transfer_move_fail_protected(mut m, mut source, mut target, "unavailable",
+                            THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    if m.offset >= m.export.byte_length {
+                        thread_transfer_move_push_progress(mut m, .Restoring, 0, m.export.byte_length)
+                        m.stage = .Committing
+                        m.commit_body = ""
+                        m.revision += 1
+                        m.token = 0
+                        continue
+                    }
+                    let body = protocol.thread_transfer_command_read(m.transfer_id.clone(), m.offset,
+                        protocol.THREAD_TRANSFER_CHUNK_MAX_BYTES)
+                    let .Some(command) = body else {
+                        thread_transfer_move_fail_protected(mut m, mut source, mut target, "invalid",
+                            THREAD_TRANSFER_MSG_ENDED_EARLY)
+                        return
+                    }
+                    let ticket = thread_transfer_move_issue_source_command(mut source, command)
+                    let .Some(value) = ticket else {
+                        thread_transfer_move_fail_protected(mut m, mut source, mut target, "send_refused",
+                            THREAD_TRANSFER_MSG_UNAVAILABLE)
+                        return
+                    }
+                    m.token = value
+                    return
+                }
+            }
+            .Uploading => {
+                if !m.upload_result_ready { return }
+                if !thread_transfer_authority_live(m.source_authority, source) ||
+                    !thread_transfer_authority_live(m.target_authority, target) {
+                    thread_transfer_move_fail_protected(mut m, mut source, mut target, "unavailable",
+                        THREAD_TRANSFER_MSG_UNAVAILABLE)
+                    return
+                }
+                m.upload_result_ready = false
+                if !m.upload_ok {
+                    thread_transfer_move_fail_protected(mut m, mut source, mut target, "upload_failed",
+                        m.upload_reason.clone())
+                    return
+                }
+                let expected = m.offset + m.chunk_count
+                if m.upload_received != expected || m.offset + m.chunk_count > m.export.byte_length {
+                    thread_transfer_move_fail_protected(mut m, mut source, mut target, "ended_early",
+                        THREAD_TRANSFER_MSG_ENDED_EARLY)
+                    return
+                }
+                m.offset = expected
+                m.chunk_count=0
+                thread_transfer_move_push_progress(mut m, .Transferring, m.offset, m.export.byte_length)
+                m.stage = .Reading
+                m.token = 0
+                m.revision += 1
+                continue
+            }
+            .Committing | .FinishingDescribe | .Adopting | .AwaitingAdopt | .AwaitingContinue => {
+                if !thread_transfer_step_finish(mut m, mut source, mut target) { return }
+            }
+            _ => return
+        }
+    }
+}
+
+/// Complete the local adopt command with the view id installed by the parent.
+pub fn ThreadTransferMoveState.note_adopted(
+    mut m: ThreadTransferMoveState,
+    command_id: u64,
+    view_thread_id: str,
+) -> bool {
+    if m.stage != .AwaitingAdopt || command_id == 0 || command_id != m.adopt_command_id ||
+        view_thread_id.is_empty() { return false }
+    m.moved_thread_id = view_thread_id.clone()
+    m.adopt_command_id = 0
+    m.adoption_ready = true
+    true
+}
+
+/// Deliver the target raw-upload reply for the pending chunk command. The
+/// stored result is only consumed by `step` after re-verifying both selected
+/// host authorities.
+pub fn ThreadTransferMoveState.note_upload_result(
+    mut m: ThreadTransferMoveState,
+    command_id: u64,
+    ok: bool,
+    received: u64,
+    reason: str,
+) -> bool {
+    if m.stage != .Uploading || m.token!=0 || command_id == 0 || command_id != m.upload_command_id ||
+        m.upload_result_ready { return false }
+    m.upload_ok = ok
+    m.upload_received = received
+    m.upload_reason = protocol.thread_transfer_safe_reason("upload_failed", reason)
+    m.upload_result_ready = true
+    true
+}
+
+/// Deliver the continuation submit result; a failure keeps the moved thread
+/// and records `continue_failed` instead of rolling the transfer back.
+pub fn ThreadTransferMoveState.note_continue_result(
+    mut m: ThreadTransferMoveState,
+    command_id: u64,
+    ok: bool,
+) -> bool {
+    if m.stage != .AwaitingContinue || command_id == 0 ||
+        command_id != m.continue_command_id || m.continue_ready { return false }
+    m.continue_ok = ok
+    m.continue_ready = true
+    true
+}

@@ -1,0 +1,52 @@
+namespace state
+
+test "tree actions cannot send a stale path through another client, even when epoch and host identifiers collide" {
+    let a=to_conn()
+    let ops=TreeOps.new()
+    let root=to_root_id("private")
+    let view=ops.mount(mut a,root,true,0)
+    let .Some(load)=a.take() else {assert false;return}
+    assert a.accept(load,200,to_listing("",[to_entry_json("source.txt",false,false)]),"")
+    ops.update(mut a,0)
+    assert to_paths(ops,"")==["source.txt"]
+    let b=to_conn()
+    b.nonce="replacement"
+    assert ops.rename_entry(mut b,view,"source.txt","target.txt",1)==0
+    assert b.take().is_none()
+    ops.update(mut b,1)
+    assert ops.tree.entries.is_empty() && ops.names_for(.Some(root.location.clone())).is_empty()
+    assert ops.take_effects().is_empty() && ops.mutations.is_empty()
+    let next=ops.mount(mut b,root,true,2)
+    assert next!=view && ops.view_index(view).is_none()
+    assert ops.create_entry(mut b,view,"","file","target.txt",3)==0
+    let .Some(second)=b.take() else {assert false;return}
+    to_check_list(second,"")?
+    assert b.accept(second,200,to_listing("",[to_entry_json("safe.txt",false,false)]),"")
+    ops.update(mut b,4)
+    assert b.take().is_none() && to_paths(ops,"")==["safe.txt"]
+}
+
+test "tree loses private names on revocation and cannot adopt another owner's colliding receipts" {
+    let original=to_conn()
+    let ops=TreeOps.new()
+    let root=to_root_id("sensitive")
+    let view=ops.mount(mut original,root,true,0)
+    let .Some(first)=original.take() else {assert false;return}
+    assert original.accept(first,200,to_listing("",[to_entry_json("secret.txt",false,false)]),"")
+    ops.update(mut original,0)
+    assert to_paths(ops,"")==["secret.txt"]
+    original.scopes=0
+    ops.update(mut original,1)
+    assert ops.tree.entries.is_empty() && ops.names_for(.Some(root.location.clone())).is_empty()
+    assert ops.view_index(view).is_none() && original.take().is_none()
+    let next=to_conn()
+    next.host_id="another-host"
+    let owner=TreeOps.new()
+    let _=owner.mount(mut next,to_root_id("second"),true,0)
+    let .Some(second)=next.take() else {assert false;return}
+    assert next.accept(second,200,to_listing("",[to_entry_json("other.txt",false,false)]),"")
+    ops.update(mut next,3)
+    assert ops.tree.entries.is_empty() && ops.take_effects().is_empty()
+    owner.update(mut next,3)
+    assert to_paths(owner,"")==["other.txt"] && next.take().is_none()
+}

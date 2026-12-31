@@ -1,0 +1,112 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn dls_idle_sync(mut m: Model) {
+    m.devices_live_stream_sync()
+}
+
+priv fn dls_preview(platform: str, access: str) -> protocol.DevicePreview {
+    protocol.DevicePreview {
+        version: 1u64,
+        id: DH_PREVIEW1,
+        generation: DH_GEN,
+        session_id: DH_LEASE1,
+        platform: platform.clone(),
+        client_device_id: "device-1",
+        access: access.clone(),
+        mode: "h264",
+        expires_at: 9_000_000.0
+    }
+}
+
+test "devices_live_stream_sync allocates zero heap bytes when no preview is active" {
+    let m = new(.Desktop, true)
+    let before = std.perf.heap_allocs()
+    dls_idle_sync(mut m)
+    assert std.perf.heap_allocs() == before
+}
+
+test "devices live stream mounts bound transport, opens input and video sockets, and aborts cleanly on close" {
+    let m = provide { std.sys.Host } { dh_model(.Desktop, DH_LIVE_CAPS)? }
+    m.open_devices()
+    while m.connection.take() is .Some(init_req) {
+        let _ = m.connection.accept(init_req, 200, "{}", "")
+    }
+
+    // Mount an Android control preview and fetch metadata + open typed input websocket.
+    let auth = state.devices_surface_authority(m.connection, m.devices.thread_id)
+    m.devices.workspace.preview.active = .Some(state.DevicesSurfaceLivePreview {
+        preview: dls_preview("android", "control"),
+        base_url: "https://host.example/api/threads/thread-fixture-001/device-preview/$DH_PREVIEW1",
+        authority: auth.clone(),
+    })
+    m.devices_live_stream_sync()
+    assert m.devices.live_stream.view().preview_id == DH_PREVIEW1
+    assert m.devices.live_stream.view().transport.is_some()
+
+    let base = "https://host.example/api/threads/thread-fixture-001/device-preview/$DH_PREVIEW1"
+    let meta = m.devices_preview_fetch("$base/api/devices", "GET")
+    assert meta.outcome == .Metadata && meta.token != 0
+    let .Some(meta_req) = m.connection.take() else { assert false; return }
+    assert meta_req.operation == "device-preview-android-devices"
+    let _ = m.connection.accept(meta_req, 200, "{}", "")
+
+    // Reject non-GET facade method without dispatching network request.
+    let bad = m.devices_preview_fetch("$base/api/devices", "POST")
+    assert bad.outcome == .Forbidden && m.connection.take().is_none()
+
+    // Open Android input websocket via one-use ticket -> consume -> geometry -> send input.
+    let ws = m.devices_preview_open_socket("wss://host.example/api/threads/thread-fixture-001/device-preview/$DH_PREVIEW1/ws")
+    assert ws.outcome == .InputTicket && ws.token != 0
+    let .Some(t_req) = m.connection.take() else { assert false; return }
+    assert t_req.operation == "device-preview-websocket-ticket"
+    assert m.connection.accept(t_req, 200, r#"{"version":1,"ticket":"dwp1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","expiresAt":9000000}"#, "")
+    m.devices_live_stream_sync()
+    assert m.devices.live_stream.view().last_ticket_state == .Ready
+    assert m.devices.live_stream.view().input_socket.is_some()
+    assert m.devices_input_socket_resolve(true, 100u64)
+    let geom = m.devices_input_socket_message(.Text { text: "{\"type\":\"device-preview-geometry\",\"version\":1,\"epoch\":\"$DH_PREVIEW1\"}" })
+    assert geom.geometry
+    assert m.devices_input_socket_send(.Text { text: r#"{"type":"tap","x":10,"y":20}"# })
+
+    // Switch to iOS view preview -> dedicated video ticket + bounded video stream.
+    m.devices.workspace.preview.active = .Some(state.DevicesSurfaceLivePreview {
+        preview: dls_preview("ios", "view"),
+        base_url: base.clone(),
+        authority: auth,
+    })
+    m.devices_live_stream_sync()
+    let vid = m.devices_preview_fetch("$base/helper/device-1/stream.avcc", "GET")
+    assert vid.outcome == .VideoTicket && vid.token != 0
+    let .Some(vt_req) = m.connection.take() else { assert false; return }
+    assert vt_req.operation == "device-preview-websocket-ticket"
+    assert m.connection.accept(vt_req, 200, r#"{"version":1,"ticket":"dwp1_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","expiresAt":9000000}"#, "")
+    m.devices_live_stream_sync()
+    assert m.devices.live_stream.view().video_stream.is_some()
+    assert m.devices_video_resolve(false, 200u64)
+    assert m.devices_video_connected(210u64)
+    assert m.devices_video_abort()
+    assert m.devices_video_read() is .Failed { .. }
+
+    // Closing devices aborts transport and clears all sockets cleanly.
+    m.close_devices()
+    assert m.devices.live_stream.view().transport.is_none()
+    assert m.devices.live_stream.view().input_socket.is_none()
+    assert m.devices.live_stream.view().video_stream.is_none()
+}
+
+test "devices panel auto-opens with adopted session, dismisses tools menu cleanly, and exits on close" {
+    let m = provide { std.sys.Host } { dh_model(.Desktop, DH_LIVE_CAPS)? }
+    let raw = dh_session(DH_LEASE1, "control", "control", "ios", "Fixture Duo", true, dh_controls("[\"read\",\"fold\"]"))
+    let .Some(adopted) = protocol.devices_surface_session(raw)? else { assert false; return }
+    m.open_devices_with_session(adopted)
+    assert m.devices.open && m.devices.mounted
+    assert m.devices.workspace.session is .Some(sess) && sess.id == DH_LEASE1
+    let cmds = ui.Cmds.new<Msg>()
+    m.device_action(.OpenTools, mut cmds)
+    assert m.devices.tools_open
+    m.device_action(.CloseTools, mut cmds)
+    assert !m.devices.tools_open && m.devices.open
+    m.device_action(.Close, mut cmds)
+    assert !m.devices.open && !m.devices.mounted
+}

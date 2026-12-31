@@ -1,0 +1,72 @@
+namespace state
+
+test "terminal-feed-notices: shows a host warning notice outside the composer until dismissed" {
+    let notices = TerminalFeedNotices.new()
+    assert notices.visible_count("terminal-1") == 0
+    let .Some(source) = notices.apply_warning("terminal-1", "A server was left out.", "notice") else { assert false; return }
+    assert notices.visible_count("terminal-1") == 1
+    let shown = notices.visible("terminal-1")
+    assert shown[0].message == "A server was left out." && shown[0].severity == "warning"
+    assert shown[0].source == source
+    assert notices.visible_count("terminal-2") == 0
+    assert notices.dismiss(source)
+    assert !notices.dismiss(source)
+    assert notices.visible_count("terminal-1") == 0
+}
+
+test "terminal-feed-notices: keeps unmarked warnings hidden and never invents notices on start" {
+    let notices = TerminalFeedNotices.new()
+    assert notices.apply_warning("t", "retry", "").is_none()
+    assert notices.apply_warning("t", "   ", "notice").is_none()
+    assert notices.visible_count("t") == 0
+    let .Some(first) = notices.apply_warning("t", "Config: bad key", "notice") else { assert false; return }
+    let .Some(second) = notices.apply_warning("t", "Second", "notice") else { assert false; return }
+    assert notices.visible_count("t") == 2
+    assert notices.dismiss(first)
+    assert notices.visible_count("t") == 1 && notices.visible("t")[0].source == second
+    notices.dismiss(second)
+    notices.reset_dismissals()
+    assert notices.visible_count("t") == 2
+}
+
+test "terminal-feed-notices: collapses consecutive duplicate warnings and ends the block on a user message" {
+    let notices = TerminalFeedNotices.new()
+    let .Some(first) = notices.apply_warning("t", "Config: bad key", "notice") else { assert false; return }
+    let .Some(replacement) = notices.apply_warning("t", " Config: bad key ", "notice") else { assert false; return }
+    assert replacement != first
+    let shown = notices.visible("t")
+    assert shown.len() == 1 && shown[0].source == replacement
+    assert shown[0].message == "Config: bad key"
+    assert notices.dismiss(first)
+    assert notices.visible_count("t") == 1
+    let .Some(second) = notices.apply_warning("t", "Second", "notice") else { assert false; return }
+    assert notices.visible_count("t") == 2
+    assert notices.apply_warning("t", "Second", "notice") == .Some("terminal-notice-4")
+    assert notices.visible_count("t") == 2
+    notices.note_user_message("t")
+    assert notices.visible_count("t") == 0
+    assert notices.apply_warning("t", "After user", "notice").is_some()
+    assert notices.visible_count("t") == 1
+    let .Some(other) = notices.apply_warning("u", "Other thread", "notice") else { assert false; return }
+    notices.note_user_message("t")
+    assert notices.visible_count("u") == 1 && notices.visible("u")[0].source == other
+}
+
+test "terminal-hub: notices require explicit notice presentation and reset dismissals per thread" {
+    let hub = TerminalFeedNotices.new()
+    assert hub.apply_warning("t1", "A server was left out.", "").is_none()
+    assert hub.visible_count("t1") == 0
+    assert hub.apply_warning("t1", "A server was left out.", "notice").is_some()
+    assert hub.visible_count("t1") == 1
+    assert hub.apply_warning("t1", "A server was left out.", "notice").is_some()
+    assert hub.visible_count("t1") == 1
+    let items = hub.visible("t1")
+    assert items.len() == 1 && items[0].message == "A server was left out."
+    assert hub.dismiss(items[0].source.clone()) && hub.visible_count("t1") == 0
+    assert !hub.dismiss(items[0].source.clone())
+    hub.reset_dismissals()
+    assert hub.apply_warning("t2", "A server was left out.", "notice").is_some()
+    assert hub.visible_count("t2") == 1
+    assert hub.visible_count("t1") == 1
+    assert hub.visible("t2")[0].thread == "t2"
+}

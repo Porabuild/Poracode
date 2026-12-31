@@ -1,0 +1,367 @@
+namespace state
+
+priv fn text_window_test_previous_a(length: u64, plain: bool) -> TextWindowInspection {
+    let previous = text_window_inspect_plain_stream(std.text.repeat("a", length), .None, true)
+    previous.plain = plain
+    previous
+}
+
+priv fn text_window_test_expect(
+    actual: TextWindowInspection,
+    length: u64,
+    prefix: str,
+    boundary: str,
+    plain: bool,
+) -> bool {
+    assert actual.length == length
+    assert actual.prefix == prefix
+    assert actual.boundary == boundary
+    actual.plain == plain
+}
+
+test "only pairs appends to a windowed reply, including split Markdown openers" {
+    let plain = std.text.repeat("a", 8_192)
+    let tail = plain[1..plain.len()].clone()
+    assert !text_window_inspect_windowed_append(tail, "a", .None).batch
+    let first = text_window_inspect_windowed_append(plain, "a", .None)
+    assert first.batch
+    let .Some(inspection) = first.inspection else { assert false; return }
+    assert inspection.length == 8_192 && inspection.plain
+    assert inspection.prefix == std.text.repeat("a", 64)
+    assert inspection.boundary == std.text.repeat("a", 64)
+    assert !text_window_inspect_windowed_append("${plain}]", "(", .Some(inspection.clone())).batch
+    assert !text_window_inspect_windowed_append("${plain}!", "[", .Some(inspection.clone())).batch
+    assert !text_window_inspect_windowed_append("\n${plain}", "a", .Some(inspection)).batch
+    let capped = text_window_inspect_windowed_append(
+        "\n${std.text.repeat("a", 65_534)}",
+        "a",
+        .None,
+    )
+    assert capped.batch && capped.inspection.is_none()
+}
+
+test "an empty string" {
+    assert !text_window_should_use_chunked_plain_text("")
+}
+
+test "plain text just below the window threshold" {
+    assert !text_window_should_use_chunked_plain_text(std.text.repeat("a", 8_191))
+}
+
+test "plain text exactly at the window threshold" {
+    assert text_window_should_use_chunked_plain_text(std.text.repeat("a", 8_192))
+}
+
+test "plain text just above the window threshold" {
+    assert text_window_should_use_chunked_plain_text(std.text.repeat("a", 8_193))
+}
+
+test "text at the threshold with a formatting character" {
+    assert !text_window_should_use_chunked_plain_text(
+        "${std.text.repeat("a", 8_191)}*",
+    )
+}
+
+test "text at the threshold ending in a link opener" {
+    assert !text_window_should_use_chunked_plain_text(
+        "${std.text.repeat("a", 8_190)}](",
+    )
+}
+
+test "text at the threshold ending in an image opener" {
+    assert !text_window_should_use_chunked_plain_text(
+        "${std.text.repeat("a", 8_190)}![",
+    )
+}
+
+test "astral characters without formatting" {
+    let text = std.text.repeat("🙂", 4_096)
+    assert text.len() == 16_384 && protocol.utf16_len(text) == 8_192
+    assert text_window_should_use_chunked_plain_text(text)
+}
+
+test "short text without a previous inspection" {
+    let actual = text_window_inspect_plain_stream("hello", .None, true)
+    assert text_window_test_expect(actual, 5, "hello", "hello", false)
+}
+
+test "plain text below the window threshold without a previous inspection" {
+    let a64 = std.text.repeat("a", 64)
+    let actual = text_window_inspect_plain_stream(std.text.repeat("a", 8_100), .None, true)
+    assert text_window_test_expect(actual, 8_100, a64, a64, false)
+}
+
+test "long plain text without a previous inspection" {
+    let a64 = std.text.repeat("a", 64)
+    let actual = text_window_inspect_plain_stream(std.text.repeat("a", 8_300), .None, true)
+    assert text_window_test_expect(actual, 8_300, a64, a64, true)
+}
+
+test "long formatted text without a previous inspection" {
+    let a64 = std.text.repeat("a", 64)
+    let expected_boundary = "${std.text.repeat("a", 63)}*"
+    let actual = text_window_inspect_plain_stream(
+        "${std.text.repeat("a", 8_199)}*",
+        .None,
+        true,
+    )
+    assert text_window_test_expect(actual, 8_200, a64, expected_boundary, false)
+}
+
+test "a completed stream rechecks appended formatting" {
+    let previous = text_window_test_previous_a(8_300, true)
+    let actual = text_window_inspect_plain_stream(
+        "${std.text.repeat("a", 8_300)}*",
+        .Some(previous),
+        false,
+    )
+    assert text_window_test_expect(
+        actual,
+        8_301,
+        std.text.repeat("a", 64),
+        "${std.text.repeat("a", 63)}*",
+        false,
+    )
+}
+
+test "a completed stream rechecks a mid-content formatting mark" {
+    let previous = text_window_test_previous_a(9_000, true)
+    let text = "${std.text.repeat("a", 4_500)}*${std.text.repeat("a", 4_500)}"
+    let actual = text_window_inspect_plain_stream(text, .Some(previous), false)
+    let a64 = std.text.repeat("a", 64)
+    assert text_window_test_expect(actual, 9_001, a64, a64, false)
+}
+
+test "a shorter replacement gets a full check" {
+    let previous = text_window_test_previous_a(8_300, true)
+    let text = "${std.text.repeat("a", 4_096)}*${std.text.repeat("a", 4_103)}"
+    let actual = text_window_inspect_plain_stream(text, .Some(previous), true)
+    let a64 = std.text.repeat("a", 64)
+    assert text_window_test_expect(actual, 8_200, a64, a64, false)
+}
+
+test "a same-length replacement gets a full check" {
+    let previous = text_window_test_previous_a(9_000, true)
+    let actual = text_window_inspect_plain_stream(
+        "${std.text.repeat("a", 8_999)}*",
+        .Some(previous),
+        true,
+    )
+    assert text_window_test_expect(
+        actual,
+        9_000,
+        std.text.repeat("a", 64),
+        "${std.text.repeat("a", 63)}*",
+        false,
+    )
+}
+
+test "a replaced prefix gets a full check" {
+    let previous = text_window_test_previous_a(8_300, false)
+    let b64 = std.text.repeat("b", 64)
+    let actual = text_window_inspect_plain_stream(
+        std.text.repeat("b", 8_400),
+        .Some(previous),
+        true,
+    )
+    assert text_window_test_expect(actual, 8_400, b64, b64, true)
+}
+
+test "a replaced boundary window gets a full check" {
+    let previous = text_window_test_previous_a(8_300, false)
+    let text = "${std.text.repeat("a", 8_236)}${std.text.repeat("c", 64)}${std.text.repeat("a", 100)}"
+    let actual = text_window_inspect_plain_stream(text, .Some(previous), true)
+    let a64 = std.text.repeat("a", 64)
+    assert text_window_test_expect(actual, 8_400, a64, a64, true)
+}
+
+test "growth past the window threshold gets a full check" {
+    let previous = text_window_test_previous_a(8_100, false)
+    let a64 = std.text.repeat("a", 64)
+    let actual = text_window_inspect_plain_stream(
+        std.text.repeat("a", 8_200),
+        .Some(previous),
+        true,
+    )
+    assert text_window_test_expect(actual, 8_200, a64, a64, true)
+}
+
+test "growth across the periodic recheck boundary" {
+    let previous = text_window_test_previous_a(32_767, false)
+    let a64 = std.text.repeat("a", 64)
+    let actual = text_window_inspect_plain_stream(
+        std.text.repeat("a", 32_768),
+        .Some(previous),
+        true,
+    )
+    assert text_window_test_expect(actual, 32_768, a64, a64, true)
+}
+
+test "growth across the periodic boundary rechecks a changed middle" {
+    let previous = text_window_test_previous_a(32_760, true)
+    let text = "${std.text.repeat("a", 12_000)}*${std.text.repeat("a", 20_769)}"
+    let actual = text_window_inspect_plain_stream(text, .Some(previous), true)
+    let a64 = std.text.repeat("a", 64)
+    assert text_window_test_expect(actual, 32_770, a64, a64, false)
+}
+
+test "growth inside the same recheck window skips the full check" {
+    let previous = text_window_test_previous_a(32_768, false)
+    let a64 = std.text.repeat("a", 64)
+    let actual = text_window_inspect_plain_stream(
+        std.text.repeat("a", 32_769),
+        .Some(previous),
+        true,
+    )
+    assert text_window_test_expect(actual, 32_769, a64, a64, false)
+}
+
+test "a clean append to a plain stream" {
+    let previous = text_window_test_previous_a(8_300, true)
+    let a64 = std.text.repeat("a", 64)
+    let actual = text_window_inspect_plain_stream(
+        std.text.repeat("a", 8_400),
+        .Some(previous),
+        true,
+    )
+    assert text_window_test_expect(actual, 8_400, a64, a64, true)
+}
+
+test "an append with formatting in the new suffix" {
+    let previous = text_window_test_previous_a(8_300, true)
+    let actual = text_window_inspect_plain_stream(
+        "${std.text.repeat("a", 8_300)}*",
+        .Some(previous),
+        true,
+    )
+    assert text_window_test_expect(
+        actual,
+        8_301,
+        std.text.repeat("a", 64),
+        "${std.text.repeat("a", 63)}*",
+        false,
+    )
+}
+
+test "a non-plain stream stays non-plain on append" {
+    let previous = text_window_test_previous_a(8_300, false)
+    let a64 = std.text.repeat("a", 64)
+    let actual = text_window_inspect_plain_stream(
+        std.text.repeat("a", 8_400),
+        .Some(previous),
+        true,
+    )
+    assert text_window_test_expect(actual, 8_400, a64, a64, false)
+}
+
+test "a formatting mark in the unchecked middle of an append (today: plain)" {
+    let previous = text_window_test_previous_a(8_300, true)
+    let text = "${std.text.repeat("a", 8_200)}*${std.text.repeat("a", 199)}"
+    let actual = text_window_inspect_plain_stream(text, .Some(previous), true)
+    let a64 = std.text.repeat("a", 64)
+    assert text_window_test_expect(actual, 8_400, a64, a64, true)
+}
+
+test "text window policy: exact 65536 rich-text batch boundary and empty-delta safety" {
+    let capped = text_window_inspect_windowed_append(std.text.repeat("a", 65_535), "a", .None)
+    assert capped.batch && capped.inspection.is_none()
+    let below = text_window_inspect_windowed_append(std.text.repeat("a", 65_535), "", .None)
+    assert below.batch
+    let .Some(inspection) = below.inspection else { assert false; return }
+    assert inspection.length == 65_535 && inspection.plain
+    let small = text_window_inspect_windowed_append(
+        std.text.repeat("a", 8_191),
+        std.text.repeat("b", 20_000),
+        .None,
+    )
+    assert !small.batch && small.inspection.is_none()
+    let formatted = text_window_inspect_windowed_append(
+        "${std.text.repeat("a", 65_535)}#",
+        "",
+        .None,
+    )
+    assert formatted.batch && formatted.inspection.is_none()
+}
+
+test "text window policy: multilingual thresholds count UTF-16 units not bytes" {
+    assert !text_window_should_use_chunked_plain_text(std.text.repeat("é", 8_191))
+    assert text_window_should_use_chunked_plain_text(std.text.repeat("é", 8_192))
+    assert text_window_should_use_chunked_plain_text(std.text.repeat("漢", 8_192))
+    assert !text_window_should_use_chunked_plain_text(std.text.repeat("🙂", 4_095))
+    assert !text_window_should_use_chunked_plain_text("${std.text.repeat("é", 8_191)}*")
+    let actual = text_window_inspect_plain_stream(std.text.repeat("🙂", 4_096), .None, true)
+    let emoji32 = std.text.repeat("🙂", 32)
+    assert text_window_test_expect(actual, 8_192, emoji32, emoji32, true)
+    let split_prefix = text_window_inspect_plain_stream(
+        "${std.text.repeat("a", 63)}🙂${std.text.repeat("a", 8_127)}",
+        .None,
+        true,
+    )
+    assert split_prefix.length == 8_192 && split_prefix.plain
+    assert split_prefix.prefix == "${std.text.repeat("a", 63)}\u{FFFD}"
+    assert protocol.utf16_len(split_prefix.prefix) == 64
+    let split_boundary = text_window_inspect_plain_stream(
+        "${std.text.repeat("a", 8_235)}🙂${std.text.repeat("a", 63)}",
+        .None,
+        true,
+    )
+    assert split_boundary.length == 8_300 && split_boundary.plain
+    assert split_boundary.boundary == "\u{FFFD}${std.text.repeat("a", 63)}"
+    assert protocol.utf16_len(split_boundary.boundary) == 64
+}
+
+test "text window policy: literal U+FFFD and a split astral prefix cannot fake an append" {
+    let literal = "\u{FFFD}"
+    let previous = text_window_inspect_plain_stream(
+        "${std.text.repeat("a", 63)}${literal}${std.text.repeat("a", 8_128)}",
+        .None,
+        true,
+    )
+    assert previous.length == 8_192 && previous.plain
+    let previous_prefix = previous.prefix.clone()
+    let current = "${std.text.repeat("a", 63)}🙂${std.text.repeat("a", 60)}*${std.text.repeat("a", 8_074)}"
+    let actual = text_window_inspect_plain_stream(current, .Some(previous), true)
+    assert actual.length == 8_200
+    assert actual.prefix == previous_prefix
+    assert !actual.plain
+}
+
+test "text window policy: literal U+FFFD and a low-surrogate boundary cannot fake an append" {
+    let literal = "\u{FFFD}"
+    let previous = text_window_inspect_plain_stream(
+        "${std.text.repeat("a", 8_235)}🙂${std.text.repeat("a", 63)}",
+        .None,
+        true,
+    )
+    assert previous.length == 8_300 && previous.plain
+    assert previous.boundary == "${literal}${std.text.repeat("a", 63)}"
+    let current = "${std.text.repeat("a", 64)}*${std.text.repeat("a", 8_171)}${literal}${std.text.repeat("a", 63)}${std.text.repeat("a", 64)}"
+    let actual = text_window_inspect_plain_stream(current, .Some(previous), true)
+    assert actual.length == 8_364
+    assert actual.prefix == std.text.repeat("a", 64)
+    assert !actual.plain
+}
+
+test "text window policy property: append snapshots preserve UTF-16 bounds on multilingual streams" (seed: u64) {
+    let alphabet = ["a", "b", "é", "漢", "🙂", "Ж"]
+    let value = seed
+    for _round in 0..8 {
+        let text = std.text.repeat("a", 8_192)
+        for _i in 0..48 {
+            value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            text.push(alphabet[value % 6])
+        }
+        let length = protocol.utf16_len(text)
+        let expected = std.num.min(length, 64)
+        let previous = text_window_inspect_plain_stream(text, .None, true)
+        assert previous.length == length && previous.plain
+        assert protocol.utf16_len(previous.prefix) == expected
+        assert protocol.utf16_len(previous.boundary) == expected
+        let longer = "${text}z"
+        let appended = text_window_inspect_plain_stream(longer, .Some(previous.clone()), true)
+        assert appended.length == length + 1 && appended.plain && appended.prefix == previous.prefix
+        let formatted = text_window_inspect_plain_stream("${longer}*", .Some(previous), true)
+        assert formatted.length == length + 2 && !formatted.plain
+        assert protocol.utf16_len(formatted.boundary) == 64 && formatted.boundary.ends_with("z*")
+    }
+}

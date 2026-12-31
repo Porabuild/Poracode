@@ -1,0 +1,319 @@
+namespace state
+
+// ---- receipt processing ----
+
+priv fn gh_sync_workflow_from_run(mut a: GhActions, mut s: Connection, workflow_id: u64) {
+    if workflow_id == 0 || workflow_id == a.selected_workflow { return }
+    if a.workflows.is_empty() || !(a.workflows.any { row => row.id == workflow_id }) { return }
+    a.selected_workflow = workflow_id
+    a.definition_ref = ""
+    a.definition_error = ""
+    a.status_filter = .All
+    a.branch_filter = ""
+    a.run_query = ""
+    gh_begin_runs(mut a, mut s, true)
+    gh_begin_definition(mut a, mut s, true)
+}
+
+priv fn gh_publish_workflows(mut a: GhActions, mut s: Connection, req: GhRequest, result: Receipt) {
+    a.loading_workflows = false
+    if !result.ok() {
+        let now = s.clock()
+        let data_key = gh_workflows_key(req.project, req.location, req.account)
+        if gh_cache_get_workflows(a, data_key, now) is .None { a.workflows.clear() }
+        a.load_error = gh_failure_text(result)
+        return
+    }
+    let parsed: Option<protocol.WorkflowRead> = try protocol.workflows(result.data)
+    let .Some(read) = parsed else {
+        let now = s.clock()
+        let data_key = gh_workflows_key(req.project, req.location, req.account)
+        if gh_cache_get_workflows(a, data_key, now) is .None { a.workflows.clear() }
+        a.load_error = "invalid-result"
+        return
+    }
+    let active: Vec<protocol.Workflow> = []
+    for row in read.workflows {
+        if std.text.lower(row.state) == "active" { active.push(row.clone()) }
+    }
+    let now = s.clock()
+    gh_cache_put_workflows(mut a, req.data_key, now, active.clone())
+    a.workflows = move active
+    a.resolved_account = read.account.clone()
+    let current = a.selected_workflow
+    let pinned = a.pinned_ids()
+    let chosen = if a.user_picked_workflow && (a.workflows.any { row => row.id == current }) {
+        current
+    } else { protocol.default_workflow_id(a.workflows, pinned) }
+    if chosen != current {
+        a.selected_workflow = chosen
+        a.status_filter = .All
+        a.branch_filter = ""
+        a.run_query = ""
+        if chosen == 0 {
+            a.runs.clear()
+            a.loading_runs = false
+            a.runs_seed_key = ""
+            a.active_runs_key = ""
+            gh_drop_reads(mut a, mut s, .Runs, "")
+            a.definition_seed_key = ""
+            a.active_definition_key = ""
+            a.definition_ref = ""
+            a.definition_error = ""
+            a.loading_definition = false
+            gh_assign_definition(mut a, .None)
+            a.sync_dispatch_form()
+            gh_drop_reads(mut a, mut s, .Definition, "")
+        } else {
+            gh_begin_runs(mut a, mut s, true)
+            gh_begin_definition(mut a, mut s, true)
+        }
+    }
+    a.sync_dispatch_form()
+}
+
+priv fn gh_publish_runs(mut a: GhActions, mut s: Connection, req: GhRequest, result: Receipt) {
+    a.loading_runs = false
+    if !result.ok() {
+        a.load_error = gh_failure_text(result)
+        return
+    }
+    let parsed: Option<Vec<protocol.Run>> = try protocol.runs(result.data)
+    let .Some(rows) = parsed else { a.load_error = "invalid-result"; return }
+    let now = s.clock()
+    gh_cache_put_runs(mut a, req.data_key, now, rows.clone())
+    a.runs = move rows
+    // A refreshed list run that disagrees with a cached completed detail invalidates it.
+    if a.selected_run != 0 {
+        if gh_matching_run(a, a.selected_run) is .Some(list_run) {
+            let detail_key = gh_detail_key(a.project, a.location, a.account, a.selected_run)
+            if gh_cache_get_detail(a, detail_key, now) is .Some(cached) && !gh_matches_list(cached, list_run) {
+                let detail_request_key = "$detail_key:${a.detail_version}"
+                if !gh_has_pending(a, .RunDetail, detail_request_key) {
+                    gh_cache_drop_detail(mut a, detail_key)
+                    a.detail_version += 1
+                    a.loading_run = true
+                    gh_begin_detail(mut a, mut s)
+                }
+            }
+        }
+    }
+    // A dispatched run appears as a new workflow_dispatch run in this list.
+    if a.dispatch_waiting {
+        let known = a.dispatch_known.clone()
+        let found = false
+        for i in 0..a.runs.len() {
+            if a.runs[i].event == "workflow_dispatch" && !known.contains(a.runs[i].id) { found = true }
+        }
+        if found {
+            a.dispatch_waiting = false
+            a.dispatch_deadline = 0
+        }
+    }
+}
+
+priv fn gh_publish_definition(mut a: GhActions, mut s: Connection, req: GhRequest, result: Receipt) {
+    a.loading_definition = false
+    let previous_key = req.data_key
+    if !result.ok() {
+        let now = s.clock()
+        if gh_cache_get_definition(a, previous_key, now) is .None {
+            gh_assign_definition(mut a, .None)
+            a.definition_error = gh_failure_text(result)
+        }
+        a.load_error = gh_failure_text(result)
+        a.sync_dispatch_form()
+        return
+    }
+    let parsed: Option<protocol.Definition> = try protocol.definition(result.data)
+    let .Some(def) = parsed else {
+        let now = s.clock()
+        if gh_cache_get_definition(a, previous_key, now) is .None {
+            gh_assign_definition(mut a, .None)
+            a.definition_error = "invalid-result"
+        }
+        a.load_error = "invalid-result"
+        a.sync_dispatch_form()
+        return
+    }
+    let now = s.clock()
+    gh_cache_put_definition(mut a, req.data_key, now, def)
+    gh_assign_definition(mut a, .Some(def))
+    a.definition_error = ""
+    a.sync_dispatch_form()
+}
+
+priv fn gh_publish_detail(mut a: GhActions, mut s: Connection, req: GhRequest, result: Receipt) {
+    if req.run != a.selected_run { return }
+    a.loading_run = false
+    let detail_key = req.data_key
+    let now = s.clock()
+    if !result.ok() {
+        if gh_cache_get_detail(a, detail_key, now) is .None {
+            a.detail = .None
+        }
+        a.load_error = gh_failure_text(result)
+        return
+    }
+    let parsed: Option<protocol.Run> = try protocol.run_data(result.data)
+    let .Some(run) = parsed else {
+        if gh_cache_get_detail(a, detail_key, now) is .None { a.detail = .None }
+        a.load_error = "invalid-result"
+        return
+    }
+    if run.id != req.run {
+        if gh_cache_get_detail(a, detail_key, now) is .None { a.detail = .None }
+        a.load_error = "stale-result"
+        return
+    }
+    gh_cache_put_detail(mut a, detail_key, now, run)
+    a.detail = .Some(run.clone())
+    if run.workflow_id != 0 && run.workflow_id != a.selected_workflow {
+        gh_sync_workflow_from_run(mut a, mut s, run.workflow_id)
+    }
+}
+
+priv fn gh_publish_accounts(mut a: GhActions, mut s: Connection, req: GhRequest, result: Receipt) {
+    if result.ok() {
+        let parsed: Option<Vec<protocol.Account>> = try protocol.accounts(result.data)
+        if parsed is .Some(rows) {
+            let now = s.clock()
+            gh_cache_put_accounts(mut a, req.data_key, now, rows.clone())
+            if req.project == a.project && req.location == a.location { a.accounts = move rows }
+            return
+        }
+    }
+    let now = s.clock()
+    if gh_cache_get_accounts(a, req.data_key, now) is .None {
+        if req.project == a.project { a.accounts.clear() }
+    }
+}
+
+priv fn gh_invalidate_detail(mut a: GhActions, run_id: u64) {
+    gh_cache_drop_detail(mut a, gh_detail_key(a.project, a.location, a.account, run_id))
+}
+
+priv fn gh_success_notice(mut a: GhActions, text: str) {
+    a.notice = text.clone()
+    a.notice_error = false
+    a.notice_id += 1
+}
+
+priv fn gh_apply_mutation_success(mut a: GhActions, mut s: Connection, req: GhRequest) {
+    let clock = s.clock()
+    match req.kind {
+        .Dispatch => {
+            if a.dispatch_open && a.dispatch_workflow == req.workflow {
+                a.dispatch_open = false
+                a.dispatch_workflow = 0
+                a.dispatch_branch_open = false
+                a.dispatch_choice = .None
+                a.dispatch_missing.clear()
+                a.dispatch_sync = true
+            }
+            a.dispatch_waiting = true
+            a.dispatch_known.clear()
+            for i in 0..a.runs.len() { a.dispatch_known.push(a.runs[i].id) }
+            a.dispatch_deadline = clock + GH_DISPATCH_TIMEOUT_MS
+            gh_success_notice(mut a, "Workflow dispatch requested.")
+            if a.open && req.project == a.project && req.location == a.location &&
+                req.epoch == a.epoch && a.selected_workflow == req.workflow {
+                a.runs_version += 1
+                gh_begin_runs(mut a, mut s, false)
+            }
+        }
+        .Rerun => {
+            if req.failed_only { gh_success_notice(mut a, "Failed jobs queued to run again.") }
+            else { gh_success_notice(mut a, "Workflow queued to run again.") }
+            if req.project == a.project && req.location == a.location && req.epoch == a.epoch {
+                gh_invalidate_detail(mut a, req.run)
+                if a.open {
+                    a.runs_version += 1
+                    gh_begin_runs(mut a, mut s, false)
+                    if a.selected_run == req.run {
+                        a.detail_version += 1
+                        gh_begin_detail(mut a, mut s)
+                    }
+                }
+            }
+        }
+        .Cancel => {
+            gh_success_notice(mut a, "Workflow cancellation requested.")
+            if req.project == a.project && req.location == a.location && req.epoch == a.epoch {
+                gh_invalidate_detail(mut a, req.run)
+                if a.open {
+                    a.runs_version += 1
+                    gh_begin_runs(mut a, mut s, false)
+                    if a.selected_run == req.run {
+                        a.detail_version += 1
+                        gh_begin_detail(mut a, mut s)
+                    }
+                }
+            }
+        }
+        .Delete => {
+            gh_success_notice(mut a, "Workflow run deleted.")
+            if req.project == a.project && req.location == a.location && req.epoch == a.epoch {
+                gh_invalidate_detail(mut a, req.run)
+                a.runs.retain { run => run.id != req.run }
+                let cache_key = gh_runs_key(a.project, a.location, a.account, a.selected_workflow)
+                for i in 0..a.run_cache.len() {
+                    if a.run_cache[i].key != cache_key { continue }
+                    let kept: Vec<protocol.Run> = []
+                    for run in a.run_cache[i].runs.clone() {
+                        if run.id != req.run { kept.push(run.clone()) }
+                    }
+                    a.run_cache[i].runs = move kept
+                }
+                if a.selected_run == req.run {
+                    a.selected_run = 0
+                    a.detail = .None
+                    a.loading_run = false
+                    a.detail_seed_key = ""
+                    a.active_detail_key = ""
+                    gh_reset_detail_ui(mut a)
+                    gh_drop_reads(mut a, mut s, .RunDetail, "")
+                    if a.compact_page == .Run { a.compact_page = .Runs }
+                }
+                if a.delete_run == req.run { a.delete_run = 0 }
+            }
+            if a.delete_run == req.run { a.delete_run = 0 }
+        }
+        _ => ()
+    }
+    a.sync_flags()
+}
+
+priv fn gh_apply_receipt(mut a: GhActions, mut s: Connection, req: GhRequest, result: Receipt) {
+    if req.host != s.host_id || req.epoch != s.epoch { return }
+    match req.kind {
+        .Workflows => {
+            if req.request_key != a.active_workflows_key || req.project != a.project || req.location != a.location { return }
+            gh_publish_workflows(mut a, mut s, req, result)
+        }
+        .Runs => {
+            if req.request_key != a.active_runs_key || req.project != a.project || req.location != a.location { return }
+            gh_publish_runs(mut a, mut s, req, result)
+        }
+        .Definition => {
+            if req.request_key != a.active_definition_key || req.project != a.project || req.location != a.location { return }
+            gh_publish_definition(mut a, mut s, req, result)
+        }
+        .RunDetail => {
+            if req.request_key != a.active_detail_key || req.project != a.project || req.location != a.location { return }
+            gh_publish_detail(mut a, mut s, req, result)
+        }
+        .Accounts => {
+            if req.request_key != a.active_accounts_key || req.project != a.project || req.location != a.location { return }
+            gh_publish_accounts(mut a, mut s, req, result)
+        }
+        .Dispatch | .Rerun | .Cancel | .Delete => {
+            if !result.ok() {
+                a.set_notice(gh_failure_text(result), true)
+            } else {
+                gh_apply_mutation_success(mut a, mut s, req)
+            }
+            a.sync_flags()
+        }
+    }
+}

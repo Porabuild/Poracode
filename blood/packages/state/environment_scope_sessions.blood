@@ -1,0 +1,369 @@
+/// Environment parent and child session ownership: canonical endpoints,
+/// child grants, parent single-flight refresh, disposal scopes and rotation
+/// fences. No transport, keychain or persistence lives here.
+namespace state
+
+priv fn environment_scope_parent_pin_equal(left: Option<str>, right: Option<str>) -> bool {
+    environment_scope_parent_pin_text(left) == environment_scope_parent_pin_text(right)
+}
+
+priv fn environment_scope_retire_parent_session(
+    mut sessions: EnvironmentScopeSessions, connection_key: str,
+) {
+    let existing = environment_scope_active_parent_index(sessions, connection_key)
+    if existing is .Some(index) {
+        sessions.parents[index].active = false
+        sessions.parents[index].disposed = true
+    }
+    revoke_connection_incarnation(mut sessions.grants, connection_key)
+}
+
+/// A parent session is live only while its incarnation is still owned and the
+/// persisted record still matches its endpoint and approved pin. Endpoint or
+/// pin replacement revokes the old incarnation before a replacement is built.
+priv fn environment_scope_parent_session_live(
+    sessions: EnvironmentScopeSessions, session: EnvironmentScopeParentSession,
+) -> bool {
+    if !session.active || session.disposed { return false }
+    if !owns_connection_incarnation(sessions.grants, session.connection_key, session.incarnation) {
+        return false
+    }
+    let found = environment_scope_find_server(sessions, session.connection_key)
+    let .Some(server) = found else { return false }
+    if environment_scope_is_environment(server) { return false }
+    if !protocol.environment_scope_endpoint_valid(server.endpoint) { return false }
+    if server.endpoint != session.endpoint { return false }
+    environment_scope_parent_pin_equal(server.approved_pin, session.pin)
+}
+
+/// Long-lived parent-authority client session for one persisted direct/ssh
+/// connection. Endpoint or pin changes replace the session and revoke the
+/// previous incarnation so stale refreshes fail closed; explicit re-pair
+/// disposes it first so the next lookup adopts the current pin and bearer.
+pub fn environment_scope_parent_client(
+    mut sessions: EnvironmentScopeSessions, connection_key: str,
+) -> Option<u64> {
+    let record = environment_scope_find_server(sessions, connection_key)
+    if record is .None {
+        environment_scope_retire_parent_session(mut sessions, connection_key)
+        return .None
+    }
+    let .Some(server) = record else { return .None }
+    if environment_scope_is_environment(server) {
+        environment_scope_retire_parent_session(mut sessions, connection_key)
+        return .None
+    }
+    let endpoint_ok = protocol.environment_scope_endpoint_valid(server.endpoint)
+    let existing = environment_scope_active_parent_index(sessions, connection_key)
+    if existing is .Some(index) {
+        if endpoint_ok && sessions.parents[index].endpoint == server.endpoint &&
+            environment_scope_parent_pin_equal(sessions.parents[index].pin, server.approved_pin) &&
+            owns_connection_incarnation(sessions.grants, connection_key, sessions.parents[index].incarnation) {
+            return .Some(sessions.parents[index].id)
+        }
+        sessions.parents[index].active = false
+        sessions.parents[index].disposed = true
+        revoke_connection_incarnation(mut sessions.grants, connection_key)
+    }
+    if !endpoint_ok { return .None }
+    let incarnation = ensure_connection_incarnation(mut sessions.grants, connection_key)
+    let id = environment_scope_next_id(mut sessions)
+    sessions.parents.push(EnvironmentScopeParentSession {
+        id: id, connection_key: connection_key.clone(), endpoint: server.endpoint.clone(),
+        access_token: server.access_token.clone(), pin: server.approved_pin,
+        incarnation: incarnation, active: true, disposed: false
+    })
+    .Some(id)
+}
+
+/// Long-lived child session for one environment record. A genuine change to
+/// the canonical proxy endpoint, child bearer, verified child identity,
+/// parent ref or approved parent pin rebuilds the client; the stored endpoint
+/// hint and the live parent token are deliberately excluded.
+pub fn environment_scope_session_for_server(
+    mut sessions: EnvironmentScopeSessions, server: EnvironmentScopeServer,
+) -> Option<u64> {
+    if !environment_scope_is_environment(server) { return .None }
+    let ref_opt = environment_scope_parent_ref_for_server(server)
+    let .Some(parent_ref) = ref_opt else { return .None }
+    if !protocol.environment_scope_environment_id_valid(server.environment_id) { return .None }
+    let parent_endpoint_opt = environment_scope_parent_endpoint(sessions, parent_ref)
+    let .Some(parent_endpoint) = parent_endpoint_opt else { return .None }
+    let endpoint_opt = protocol.environment_scope_proxy_endpoint(parent_endpoint, server.environment_id)
+    let .Some(endpoint) = endpoint_opt else { return .None }
+    if parent_ref.kind == .Connection {
+        let parent = environment_scope_parent_client(mut sessions, parent_ref.id)
+        if parent.is_none() { return .None }
+    }
+    let pin_opt = environment_scope_approved_parent_pin(sessions, parent_ref)
+    let parent_key = protocol.environment_scope_parent_cache_key(parent_ref)
+    let connection_key = environment_scope_server_key(server)
+    let pin_text = environment_scope_parent_pin_text(pin_opt)
+    let fingerprint = "${connection_key}\x00${endpoint}\x00${server.access_token}\x00${server.child_desktop_id}\x00${parent_key}\x00${pin_text}"
+    let existing = environment_scope_active_child_index(sessions, connection_key)
+    if existing is .Some(index) {
+        if sessions.children[index].fingerprint == fingerprint {
+            return .Some(sessions.children[index].id)
+        }
+        environment_scope_dispose_child_at(mut sessions, index, false)
+    }
+    let subject_opt = protocol.environment_scope_grant_subject(parent_ref, server.environment_id)
+    let .Some(subject) = subject_opt else { return .None }
+    let grant_key_opt = protocol.environment_scope_grant_key(parent_ref, server.environment_id)
+    let .Some(grant_key) = grant_key_opt else { return .None }
+    let owner = acquire_refresh_ownership(mut sessions.grants, subject)
+    let id = environment_scope_next_id(mut sessions)
+    let child = EnvironmentScopeChildSession {
+        id: id, connection_key: connection_key.clone(), parent_ref: parent_ref,
+        parent_key: parent_key, environment_id: server.environment_id.clone(), endpoint: endpoint,
+        fingerprint: fingerprint, child_desktop_id: server.child_desktop_id.clone(),
+        pin: pin_opt, access_token: server.access_token.clone(), grant_key: grant_key,
+        grant_owner: owner
+    }
+    sessions.children.push(child)
+    environment_scope_rebind_images(mut sessions, connection_key, id)
+    .Some(id)
+}
+
+/// A child session is live only while active, still owning its child grant
+/// subject, and still matching the current parent endpoint and approved pin.
+priv fn environment_scope_child_session_live(
+    sessions: EnvironmentScopeSessions, child: EnvironmentScopeChildSession,
+) -> bool {
+    if !child.active || child.disposed { return false }
+    if !protocol.environment_scope_parent_ref_valid(child.parent_ref) { return false }
+    if !protocol.environment_scope_environment_id_valid(child.environment_id) { return false }
+    let parent_endpoint_opt = environment_scope_parent_endpoint(sessions, child.parent_ref)
+    let .Some(parent_endpoint) = parent_endpoint_opt else { return false }
+    let endpoint_opt = protocol.environment_scope_proxy_endpoint(
+        parent_endpoint, child.environment_id)
+    let .Some(endpoint) = endpoint_opt else { return false }
+    if endpoint != child.endpoint { return false }
+    let pin_opt = environment_scope_approved_parent_pin(sessions, child.parent_ref)
+    if !environment_scope_parent_pin_equal(pin_opt, child.pin) { return false }
+    let subject_opt = protocol.environment_scope_grant_subject(
+        child.parent_ref, child.environment_id)
+    let .Some(subject) = subject_opt else { return false }
+    owns_refresh_subject(sessions.grants, subject, child.grant_owner)
+}
+
+/// Dispose one child session in place. `forget_bindings` is false for a real
+/// rebuild (mounted readiness subscribers are rebound to the replacement) and
+/// true for explicit removal/parent cleanup.
+pub fn environment_scope_dispose_child_at(
+    mut sessions: EnvironmentScopeSessions, index: u64, forget_bindings: bool,
+) {
+    if index >= sessions.children.len() { return }
+    if !sessions.children[index].active && sessions.children[index].disposed { return }
+    let child = sessions.children[index].clone()
+    let subject_opt = protocol.environment_scope_grant_subject(child.parent_ref, child.environment_id)
+    if subject_opt is .Some(subject) {
+        release_refresh_ownership(mut sessions.grants, subject, child.grant_owner)
+    }
+    sessions.children[index].active = false
+    sessions.children[index].disposed = true
+    sessions.children[index].subscriptions.clear()
+    environment_scope_release_child_media(mut sessions, index)
+    if forget_bindings {
+        environment_scope_forget_bindings(mut sessions, child.connection_key)
+    }
+}
+
+/// Disposes one child session by connection key, leaving the parent authority,
+/// its grant and its pin untouched.
+pub fn environment_scope_dispose_session(
+    mut sessions: EnvironmentScopeSessions, connection_key: str,
+) {
+    environment_scope_forget_bindings(mut sessions, connection_key)
+    let existing = environment_scope_active_child_index(sessions, connection_key)
+    if existing is .Some(index) {
+        environment_scope_dispose_child_at(mut sessions, index, false)
+    }
+}
+
+/// Disposes every child session under one parent ref; the parent session
+/// and grant stay alive for its other children.
+pub fn environment_scope_dispose_sessions_for_parent(
+    mut sessions: EnvironmentScopeSessions, parent_ref: protocol.EnvironmentScopeParentRef,
+) {
+    if !protocol.environment_scope_parent_ref_valid(parent_ref) { return }
+    let parent_key = protocol.environment_scope_parent_cache_key(parent_ref)
+    let count = sessions.children.len()
+    let i = 0u64
+    while i < count {
+        if sessions.children[i].active && sessions.children[i].parent_key == parent_key {
+            environment_scope_dispose_child_at(mut sessions, i, true)
+        }
+        i += 1
+    }
+}
+
+/// Disposes the parent session and revokes its connection incarnation. A
+/// delayed rotation from the retired client then fails its incarnation fence
+/// and can neither resurrect a removed grant nor overwrite a re-pair.
+pub fn environment_scope_dispose_parent_session(
+    mut sessions: EnvironmentScopeSessions, connection_key: str,
+) {
+    let existing = environment_scope_active_parent_index(sessions, connection_key)
+    if existing is .Some(index) {
+        sessions.parents[index].active = false
+        sessions.parents[index].disposed = true
+    }
+    revoke_connection_incarnation(mut sessions.grants, connection_key)
+}
+
+/// Adopts one token rotation from the current parent client lifecycle. A
+/// disposed/replaced session or revoked incarnation is inert: no memory token
+/// change and no vault write job.
+pub fn environment_scope_parent_tokens_refreshed(
+    mut sessions: EnvironmentScopeSessions, parent_id: u64, access_token: str, refresh_token: str,
+) -> Option<u64> {
+    let .Some(index) = environment_scope_parent_index_by_id(sessions, parent_id) else { return .None }
+    let session = sessions.parents[index].clone()
+    if !environment_scope_parent_session_live(sessions, session) { return .None }
+    if !access_token.is_empty() && !protocol.header_value(access_token) { return .None }
+    let subject = protocol.connection_refresh_subject(session.connection_key)
+    let written = if refresh_token.is_empty() {
+        refresh_grants_forget_owned(mut sessions.grants, subject, session.incarnation)
+    } else {
+        refresh_grants_rotate_owned(mut sessions.grants, subject, refresh_token, session.incarnation)
+    }
+    let .Some(job_id) = written else { return .None }
+    if !access_token.is_empty() {
+        sessions.parents[index].access_token = access_token.clone()
+        let key = session.connection_key.clone()
+        let _ = environment_scope_set_server_token(mut sessions, key, access_token)
+    }
+    .Some(job_id)
+}
+
+/// Adopts one child rotation through its owned grant slot. A retired client
+/// or a client replaced at the same slot key is inert and cannot write.
+pub fn environment_scope_child_tokens_refreshed(
+    mut sessions: EnvironmentScopeSessions, child_id: u64, access_token: str, refresh_token: str,
+) -> Option<u64> {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, child_id) else { return .None }
+    let child = sessions.children[index].clone()
+    if !environment_scope_child_session_live(sessions, child) { return .None }
+    if !access_token.is_empty() && !protocol.header_value(access_token) { return .None }
+    let subject_opt = protocol.environment_scope_grant_subject(child.parent_ref, child.environment_id)
+    let .Some(subject) = subject_opt else { return .None }
+    let written = if refresh_token.is_empty() {
+        refresh_grants_forget_owned(mut sessions.grants, subject, child.grant_owner)
+    } else {
+        refresh_grants_rotate_owned(mut sessions.grants, subject, refresh_token, child.grant_owner)
+    }
+    let .Some(job_id) = written else { return .None }
+    if !access_token.is_empty() {
+        sessions.children[index].access_token = access_token.clone()
+    }
+    .Some(job_id)
+}
+
+/// Refresh token readable by this child's current lifecycle only.
+pub fn environment_scope_session_refresh_token(
+    sessions: EnvironmentScopeSessions, child_id: u64,
+) -> Option<str> {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, child_id) else { return .None }
+    let child = sessions.children[index].clone()
+    if !environment_scope_child_session_live(sessions, child) { return .None }
+    let subject_opt = protocol.environment_scope_grant_subject(child.parent_ref, child.environment_id)
+    let .Some(subject) = subject_opt else { return .None }
+    refresh_token_for(sessions.grants, subject)
+}
+
+/// Handles one child unauthorized reply. A retired/replaced client is inert;
+/// a temporary refusal retains the grant; only a definitive refusal drops the
+/// child grant, never the parent grant.
+pub fn environment_scope_child_unauthorized(
+    mut sessions: EnvironmentScopeSessions, child_id: u64, status: u64, body: str,
+) -> RefreshFailureOutcome {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, child_id) else { return .Inert }
+    let child = sessions.children[index].clone()
+    if !environment_scope_child_session_live(sessions, child) { return .Inert }
+    let subject_opt = protocol.environment_scope_grant_subject(child.parent_ref, child.environment_id)
+    let .Some(subject) = subject_opt else { return .Inert }
+    refresh_grants_handle_unauthorized(
+        mut sessions.grants, subject, child.grant_owner, status, body)
+}
+
+pub fn environment_scope_session_parent_access_token(
+    sessions: EnvironmentScopeSessions, child_id: u64,
+) -> Option<str> {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, child_id) else { return .None }
+    let parent_ref = sessions.children[index].parent_ref.clone()
+    environment_scope_parent_access_token(sessions, parent_ref)
+}
+
+/// Single-flight parent grant refresh: N environments under one parent share
+/// the pending exchange and its join count instead of starting N refreshes.
+pub fn environment_scope_parent_ensure_live(
+    mut sessions: EnvironmentScopeSessions, parent_id: u64,
+) -> u64 {
+    let .Some(index) = environment_scope_parent_index_by_id(sessions, parent_id) else { return 0 }
+    let session = sessions.parents[index].clone()
+    if !environment_scope_parent_session_live(sessions, session) { return 0 }
+    let parent_key = session.connection_key.clone()
+    let subject = protocol.connection_refresh_subject(parent_key)
+    if refresh_token_for(sessions.grants, subject) is .None { return 0 }
+    let started = refresh_grants_begin_exchange(
+        mut sessions.grants, subject, session.incarnation, parent_key)
+    let .Some(id) = started else { return 0 }
+    id
+}
+
+pub fn environment_scope_child_parent_ensure_live(
+    mut sessions: EnvironmentScopeSessions, child_id: u64,
+) -> u64 {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, child_id) else { return 0 }
+    let child = sessions.children[index].clone()
+    if !environment_scope_child_session_live(sessions, child) { return 0 }
+    if child.parent_ref.kind != .Connection { return 0 }
+    let parent_opt = environment_scope_parent_client(mut sessions, child.parent_ref.id)
+    let .Some(parent_id) = parent_opt else { return 0 }
+    environment_scope_parent_ensure_live(mut sessions, parent_id)
+}
+
+pub fn environment_scope_parent_exchange_reply(
+    mut sessions: EnvironmentScopeSessions, connection_key: str, exchange_id: u64,
+    status: u64, body: str,
+) -> RefreshExchangeOutcome {
+    let active_opt = environment_scope_active_parent_index(sessions, connection_key)
+    let .Some(index) = active_opt else { return .Inert }
+    let session = sessions.parents[index].clone()
+    if !environment_scope_parent_session_live(sessions, session) {
+        revoke_connection_incarnation(mut sessions.grants, connection_key)
+        return .Inert
+    }
+    let subject = protocol.connection_refresh_subject(connection_key)
+    let expected_key = protocol.refresh_subject_vault_key(subject)
+    let exchange_key_opt = refresh_grants_exchange_key(sessions.grants, exchange_id)
+    let .Some(exchange_key) = exchange_key_opt else { return .Inert }
+    if exchange_key != expected_key { return .Inert }
+    let outcome = refresh_grants_exchange_reply(mut sessions.grants, exchange_id, status, body)
+    if outcome == .Rotated {
+        let bearer = refresh_bearer_for(sessions.grants, connection_key)
+        if bearer is .Some(value) {
+            let token = value.clone()
+            let _ = environment_scope_set_server_token(mut sessions, connection_key, token)
+            let active = environment_scope_active_parent_index(sessions, connection_key)
+            if active is .Some(current) &&
+                environment_scope_parent_session_live(sessions, sessions.parents[current].clone()) {
+                sessions.parents[current].access_token = token.clone()
+            }
+        }
+    }
+    outcome
+}
+
+pub fn environment_scope_child_parent_exchange_reply(
+    mut sessions: EnvironmentScopeSessions, child_id: u64, exchange_id: u64,
+    status: u64, body: str,
+) -> RefreshExchangeOutcome {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, child_id) else { return .Inert }
+    let child = sessions.children[index].clone()
+    if !child.active || child.disposed { return .Inert }
+    if child.parent_ref.kind != .Connection { return .Inert }
+    environment_scope_parent_exchange_reply(
+        mut sessions, child.parent_ref.id, exchange_id, status, body)
+}

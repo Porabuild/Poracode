@@ -1,0 +1,104 @@
+namespace ui_app
+
+test "browser Back respects editor tree depth and restores a dirty editor before leaving its thread" {
+    let h=provide {std.sys.Host} {editor_demo(.Browser,390.0)?}
+    h.model.page=.Conversation
+    h.model.connection.timeline=state.Timeline.new("thread-fixture-001","seed")
+    h.model.history_link=true
+    h.model.mobile_history_activate(true)
+    h.model.history_writes.clear()
+    let depth=h.model.mobile_history.canonical_depth
+    assert depth==3 && h.model.explorer.session.showing_tree
+    assert h.click("surface/workspace-page/columns/tree/rows/#0/select/action")
+    editor_reply(mut h,"README.md","original")?
+    h.model.mobile_history_after_route()
+    assert h.model.mobile_history.canonical_depth==depth+1
+    let doc=editor_id(h.model.explorer.generation)
+    let change=ui.FieldChange {operation:.Type,text:"Edits ",basis:.Some(h.model.explorer.editor.revision()),
+        selection:ui.doc.Selection {anchor:0,caret:0}}
+    assert h.model.edit_document(doc,change)
+    assert h.model.explorer.dirty()
+    h.model.history_writes.clear()
+    h.model.mobile_action(.HistoryPop {has_marker:true,depth,seq:1})
+    assert h.model.explorer.session.showing_tree && h.model.explorer.session.active()
+    assert !h.model.explorer.session.pending_exit && h.model.history_writes.is_empty()
+    h.model.mobile_action(.HistoryPop {has_marker:true,depth:0,seq:2})
+    h.redraw()
+    assert h.model.explorer.session.pending_exit && h.model.page==.Conversation
+    assert h.model.git.visible && h.model.explorer.dirty()
+    assert h.model.mobile_history.canonical_depth==depth+1
+    assert h.model.history_writes.len()==1 && h.model.history_writes[0].pushes==depth+1
+    let actions="surface/editor-discard/place/panel/buttons"
+    let _=h.settle(100)
+    assert h.click("$actions/cancel/action")
+    h.redraw()
+    assert !h.model.explorer.session.pending_exit && h.model.explorer.dirty()
+    assert h.model.explorer.session.tabs.buffers[0].text=="Edits original"
+    h.model.mobile_history_after_route()
+    h.model.mobile_action(.HistoryPop {has_marker:true,depth,seq:3})
+    h.model.mobile_action(.HistoryPop {has_marker:true,depth:depth-1,seq:4})
+    h.redraw()
+    let _=h.settle(100)
+    assert h.click("$actions/discard/action")
+    h.redraw()
+    assert !h.model.explorer.session.active() && !h.model.explorer.dirty()
+    assert h.model.page==.Conversation && h.model.git.visible
+}
+
+test "a multi-entry mobile Back dismisses every intervening control before its owning page" {
+    let m=provide {std.sys.Host} {ready_model(.Browser)?}
+    m.mobile_history_activate(true)
+    m.page=.Draft
+    m.composer.menu=.Models
+    m.meter.detail=true
+    m.mobile_history_after_route()
+    assert m.mobile_history.canonical_depth==3
+    m.mobile_action(.HistoryPop {has_marker:true,depth:1,seq:1})
+    assert !m.meter.detail && m.composer.menu==.Closed && m.page==.Draft
+    assert m.mobile_history.canonical_depth==1 && m.mobile_history.browser_depth==1
+    m.mobile_action(.HistoryPop {has_marker:true,depth:0,seq:2})
+    assert m.page==.Home && m.mobile_history.canonical_depth==0
+}
+
+test "crossing the compact breakpoint clears transient pages and expires programmatic Back" {
+    let m=provide {std.sys.Host} {ready_model(.Browser)?}
+    m.mobile_history_activate(true)
+    m.mobile_pages.page=.Notes
+    m.mobile_notes_picker=true
+    m.mobile_history_after_route()
+    m.mobile_notes_picker=false
+    m.mobile_history_after_route()
+    assert m.mobile_history.programmatic_pending
+    let version=m.history_generation
+    m.mobile_history_activate(false)
+    assert m.mobile_pages.page==.None && !m.mobile_history.programmatic_pending
+    assert m.history_generation!=version && m.history_writes.len()==1 && !m.history_writes[0].active
+    m.mobile_history_activate(true)
+    assert m.mobile_pages.page==.None && m.mobile_history.canonical_depth==0
+    assert m.history_writes.len()==1 && m.history_writes[0].pushes==0
+}
+
+test "compact history overflow keeps the original marker prefix and never swallows the next user Back" {
+    let m=provide {std.sys.Host} {ready_model(.Browser)?}
+    m.mobile_history_activate(true)
+    m.page=.Draft
+    m.mobile_history_after_route()
+    let version=m.history_generation
+    m.history_writes.clear()
+    // The host embedder has delivered the first depth, then stalls.
+    for _i in 0..16 {
+        m.composer.menu=.Models
+        m.mobile_history_after_route()
+        m.composer.menu=.Closed
+        m.mobile_history_after_route()
+    }
+    assert m.history_writes.len()==32 && m.mobile_history.programmatic_pending
+    m.composer.menu=.Models
+    m.mobile_history_after_route()
+    assert m.history_generation==version && !m.mobile_history.programmatic_pending
+    assert !m.mobile_history.programmatic_displaced && m.history_writes.len()==1
+    assert m.history_writes[0].depth==2 && m.history_writes[0].pushes==1 && !m.history_writes[0].replace
+    m.history_writes.clear()
+    m.mobile_action(.HistoryPop {has_marker:true,depth:1,seq:3})
+    assert m.composer.menu==.Closed && m.page==.Draft && m.history_writes.is_empty()
+}

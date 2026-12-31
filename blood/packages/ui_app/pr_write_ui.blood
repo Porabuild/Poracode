@@ -1,0 +1,110 @@
+/// Live wiring of `state.PrWriteActions` (`write_review*`) behind boxed
+/// `PrFlowUi.write`. Zero steady-state allocations when idle.
+namespace ui_app
+
+pub struct PrWriteUi {
+    pub actions: state.PrWriteActions = state.PrWriteActions.new()
+    pub last_refresh_gen: u64 = 0
+}
+
+pub fn pr_write_ui_new() -> PrWriteUi { PrWriteUi {} }
+
+pub fn PrWriteUi.has_work(w: PrWriteUi) -> bool {
+    w.actions.pr_loading() || !w.actions.notices.is_empty()
+}
+
+pub fn Model.pr_write_reset(mut s: Model) {
+    let pf = s.pr_flow.view_of_mut()
+    let pw = pf[0].write.view_of_mut()
+    pw[0].actions.cleanup(mut s.connection)
+    pw[0] = pr_write_ui_new()
+}
+
+pub fn Model.pr_write_update(mut s: Model) {
+    let active = s.pullreq.view().open || s.pr_flow.view().write.view().has_work()
+    if !active { return }
+    let pf = s.pr_flow.view_of_mut()
+    let pw = pf[0].write.view_of_mut()
+    pw[0].actions.update(mut s.connection)
+}
+
+pub fn Model.pr_write_context(s: Model) -> state.PrWriteContext {
+    let p = s.pullreq.view()
+    let loc = state.GitRefreshLocation { kind: "posix", path: p.detail_location.clone() }
+    let branch = if p.details is .Some(d) { d.head_branch.clone() } else { "" }
+    state.PrWriteContext {
+        location: loc, pr_key: p.detail_pr_key.clone(), branch, project_id: p.detail_project.clone()
+    }
+}
+
+pub fn Model.pr_write_merge(mut s: Model, method: str, admin: bool) -> bool {
+    let ctx = s.pr_write_context()
+    let pf = s.pr_flow.view_of_mut()
+    let pw = pf[0].write.view_of_mut()
+    pw[0].actions.handle_merge(mut s.connection, ctx, method, admin)
+}
+
+pub fn Model.pr_write_close(mut s: Model) -> bool {
+    let ctx = s.pr_write_context()
+    let pf = s.pr_flow.view_of_mut()
+    let pw = pf[0].write.view_of_mut()
+    pw[0].actions.handle_close(mut s.connection, ctx)
+}
+
+pub fn Model.pr_write_reopen(mut s: Model) -> bool {
+    let ctx = s.pr_write_context()
+    let pf = s.pr_flow.view_of_mut()
+    let pw = pf[0].write.view_of_mut()
+    pw[0].actions.handle_reopen(mut s.connection, ctx)
+}
+
+pub fn Model.pr_write_draft(mut s: Model) -> bool {
+    let ctx = s.pr_write_context()
+    let pf = s.pr_flow.view_of_mut()
+    let pw = pf[0].write.view_of_mut()
+    pw[0].actions.handle_draft(mut s.connection, ctx)
+}
+
+pub fn Model.pr_write_ready(mut s: Model) -> bool {
+    let ctx = s.pr_write_context()
+    let pf = s.pr_flow.view_of_mut()
+    let pw = pf[0].write.view_of_mut()
+    pw[0].actions.handle_ready(mut s.connection, ctx)
+}
+
+pub fn Model.pr_write_update_branch(mut s: Model, rebase: bool) -> bool {
+    let ctx = s.pr_write_context()
+    let pf = s.pr_flow.view_of_mut()
+    let pw = pf[0].write.view_of_mut()
+    pw[0].actions.handle_update_branch(mut s.connection, ctx, rebase)
+}
+
+pub fn Model.pr_write_edit(mut s: Model, title: Option<str>, body: Option<str>, expected_body: Option<str>) -> bool {
+    let ctx = s.pr_write_context()
+    let input = protocol.PrWriteEditInput {
+        title: title.clone(), body: body.clone(), expected_body: expected_body.clone()
+    }
+    let pf = s.pr_flow.view_of_mut()
+    let pw = pf[0].write.view_of_mut()
+    pw[0].actions.handle_edit(mut s.connection, ctx, input)
+}
+
+pub fn Model.pr_write_enqueue(mut s: Model, enqueue: bool) -> bool {
+    let ctx = s.pr_write_context()
+    let pf = s.pr_flow.view_of_mut()
+    let pw = pf[0].write.view_of_mut()
+    if enqueue { pw[0].actions.handle_enqueue(mut s.connection, ctx) }
+    else { pw[0].actions.handle_dequeue(mut s.connection, ctx) }
+}
+
+pub fn Model.pr_write_stack(mut s: Model, kind: str, pins: Vec<protocol.PrFlowStackPin>,
+    arg: str, stack_number: Option<u64>) -> bool {
+    let ctx = s.pr_write_context()
+    let pf = s.pr_flow.view_of_mut()
+    let pw = pf[0].write.view_of_mut()
+    match kind {
+        "link" => pw[0].actions.handle_link_stack(mut s.connection, ctx)
+        "restack" => pw[0].actions.handle_restack(mut s.connection, ctx, pins, arg)
+        _ => pw[0].actions.handle_merge_stack(mut s.connection, ctx, pins, arg, stack_number)
+    }
+}

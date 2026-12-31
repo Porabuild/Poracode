@@ -1,0 +1,17 @@
+namespace state
+
+test "reports $message when the chat's starred flag was $starred" {
+    let thread = Thread {
+        id: "thread-1", project: "project-1", title: "Chat", provider: "sample",
+        presentation: "gui", status: "idle", attention: "none",
+        updated: "2026-01-01T00:00:00Z", starred: false, raw: "{}"
+    }
+    let pinned = key_catalog_thread_star(thread)
+    assert pinned.thread_id == "thread-1"
+    assert pinned.pinned && pinned.message_key == "Chat pinned to top"
+    let starred = thread.clone()
+    starred.starred = true
+    let unpinned = key_catalog_thread_star(starred)
+    assert unpinned.thread_id == "thread-1"
+    assert !unpinned.pinned && unpinned.message_key == "Chat unpinned"
+}

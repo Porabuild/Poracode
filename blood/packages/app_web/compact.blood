@@ -1,0 +1,72 @@
+namespace app_web
+
+/// Only a currently projected, enabled button may own a context gesture.
+/// Never turn a pointer in a different sheet or project into a Git action.
+@export("poracode_hold")
+pub fn hold(handle: u64, x: f32, y: f32, activate: bool) -> u64 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u64 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.ports.open {return port_context(mut s,x,y,activate)}
+    if !s.model.git.visible || s.model.git.dialog != .Closed || s.model.explorer.dialog != .Closed ||
+        !x.is_finite() || !y.is_finite() { return 0 }
+    let root = ui_app.workspace_id()
+    for control in s.surface.controls {
+        if (control.flags & ui.DISABLED) != 0 || control.role != 7u8 || x < control.x || y < control.y ||
+            x >= control.x + control.w || y >= control.y + control.h { continue }
+        let id = control.id
+        if id == 0 { continue }
+        let matched = false
+        if s.model.git.files {
+            if s.model.explorer.session.active() { return 0 }
+            let folder = root.child("files").child("directory").child("item")
+            for i in 0..s.model.explorer.data.rows.len() {
+                if folder.index(i).child("target").bits == id { matched = true; break }
+            }
+        } else {
+            for group in ["staged","unstaged"] {
+                let set = root.child("changes").child("content").child(group)
+                if set.child("group").child("target").bits == id { matched = true; break }
+                let status = s.model.git.repo.snapshot.status
+                let length = if group == "staged" { status.staged.len() } else { status.unstaged.len() }
+                for i in 0..length {
+                    if set.child("file").index(i).child("row").child("target").bits == id { matched = true; break }
+                }
+                if matched { break }
+            }
+        }
+        if !matched { continue }
+        let revision = if s.model.git.files { s.model.explorer.data.revision } else { s.model.git.repo.revision }
+        if activate {
+            s.surface.win.input(mut s.model, .Focus(ui.Id { bits: id }))
+            s.surface.win.input(mut s.model, .Key { key: .Enter, mods: ui.Mods { shift: true } })
+            invalidate_frame(mut s)
+        }
+        return id ^ revision
+    }
+    0
+}
+
+priv fn port_context(mut s:State,x:f32,y:f32,activate:bool) -> u64 {
+    let p=s.model.ports
+    if !p.owns(s.model.connection) || p.local || p.modal() || !x.is_finite() || !y.is_finite() ||
+        s.model.navigation.menu!=.Closed || s.model.composer.menu!=.Closed {return 0}
+    let surface=ui.Id.root().child("surface")
+    for item in s.surface.controls {
+        if item.role!=7u8 || (item.flags&ui.DISABLED)!=0 || x<item.x || y<item.y ||
+            x>=item.x+item.w || y>=item.y+item.h {continue}
+        for parent in [surface,surface.child("workspace"),surface.child("ports-drawer").child("place").child("panel")] {
+            let rows=parent.child("ports").child("panel").child("body").child("active")
+            for i in 0..p.remote_view.forward_rows.len() {
+                if rows.index(i).child("row").child("target").bits!=item.id {continue}
+                let token=item.id ^ p.revision
+                if activate {
+                    let command=state.PortTarget {revision:p.revision,operation:.Menu,index:i,x:x.to_f64(),y:y.to_f64()}
+                    s.model.port_action(.Act(command))
+                    invalidate_frame(mut s)
+                }
+                return token
+            }
+        }
+    }
+    0
+}

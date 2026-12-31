@@ -1,0 +1,252 @@
+namespace ui_app
+
+test "appearance settings apply chat width, native face overrides and the sidebar's platform surface" {
+    let h=provide {std.sys.Host} {appearance_model(.Desktop,1280.0,800.0)?}
+    assert h.model.appearance.column(1400.0)==920.0
+    assert h.model.appearance.column(390.0)==390.0
+    h.model.appearance.chat_width="wide"
+    assert h.model.appearance.column(1440.0)==1160.0 && h.model.appearance.column(350.0)==350.0
+    h.model.appearance.chat_width="full"
+    assert h.model.appearance.column(1320.0)==1320.0
+    h.model.native_material=true
+    h.model.platform="darwin"
+    h.model.appearance_ui.faces=7
+    h.redraw()
+    assert glass_enabled(h.model) && glass_width(h.scene)==350.0
+    assert (h.scene.slab.v.decl.font.any {f=>f.face==ui.FACE_USER})
+    assert (h.scene.slab.v.decl.font.any {f=>f.face==ui.FACE_USER+2})
+    assert !(h.scene.slab.v.decl.font.any {f=>f.face==ui.FACE_USER+4})
+    assert sidebar_color(h.model).packed()&255u32==166u32
+    h.model.appearance.tint_dark=.Some(20)
+    assert sidebar_color(h.model).packed()&255u32==51u32
+    h.model.appearance.translucent=false
+    h.model.appearance_ui.faces=0
+    h.redraw()
+    assert !glass_enabled(h.model) && glass_width(h.scene)==0.0
+    assert !(h.scene.slab.v.decl.font.any {f=>f.face>=ui.FACE_USER})
+    h.model.appearance.translucent=true
+    h.model.remote_session=true
+    assert !glass_enabled(h.model)
+}
+
+test "appearance controls retain single-choice keyboard focus after an asynchronous preference receipt" {
+    let h=provide {std.sys.Host} {appearance_model(.Browser,1280.0,800.0)?}
+    let path="surface/settings/detail/page/appearance/sections/interface/rows"
+    let wide="$path/chat-width/options/#1/choice"
+    assert appearance_group(poraui.scene.id(wide).bits)==1
+    assert appearance_group(poraui.scene.id("$path/density/options/#2/choice").bits)==2
+    assert settings_slider(poraui.scene.id("$path/contrast/control/slider/slider/action").bits)==1
+    assert h.click(wide)
+    h.redraw()
+    let raw=commit_pending(mut h,"{}")?
+    assert h.model.chat_width=="wide" && h.scene.focused()==appearance_choice_id(true,1)
+    h.key(.Right)
+    h.redraw()
+    raw=commit_pending(mut h,raw)?
+    assert h.model.chat_width=="full" && h.scene.focused()==appearance_choice_id(true,2)
+    h.key(.Right)
+    h.redraw()
+    let _=commit_pending(mut h,raw)?
+    assert h.model.chat_width=="standard" && h.scene.focused()==appearance_choice_id(true,0)
+}
+
+test "mobile theme actions fold below Show more and preserve the gallery and split system preview" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        let h=provide {std.sys.Host} {appearance_model(surface,390.0,844.0)?}
+        let base="surface/settings/detail/page/appearance/sections"
+        let .Some(swatch)=h.find("$base/scheme/cards/#0/card/body/preview") else {assert false;return}
+        let .Some(card)=h.find("$base/scheme/cards/#0/card/action") else {assert false;return}
+        assert swatch.y>card.y && swatch.x>card.x && swatch.w==card.w-22.0 && swatch.h==80.0
+        let .Some(expand)=h.find("$base/theme/actions/more/action") else {assert false;return}
+        let .Some(create)=h.find("$base/theme/actions/custom/create/action") else {assert false;return}
+        let .Some(import)=h.find("$base/theme/actions/custom/import/action") else {assert false;return}
+        assert create.y>=expand.y+expand.h && create.y==import.y && create.x+create.w<import.x
+        assert import.x+import.w<=390.0 && create.w>=140.0 && import.w>=98.0
+        if surface==.Browser {assert import.h==44.0 && expand.h==44.0}
+    }
+}
+
+test "colorful badges are one device preference for paired and desktop appearance pages" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let h=provide {std.sys.Host} {appearance_model(surface,1280.0,800.0)?}
+        let page="surface/settings/detail/page/appearance"
+        let toggle="$page/sections/interface/rows/badges/toggle/action"
+        assert !h.model.appearance.colorful_badges && (h.flags(toggle)??ui.CHECKED)&ui.CHECKED==0
+        assert h.click(toggle)
+        h.redraw()
+        let raw=commit_pending(mut h,"{}")?
+        let row=std.json.Cursor.new(raw)
+        assert row.field("colorfulProjectBadges")?.as_bool()? && h.model.appearance.colorful_badges
+        assert (h.flags(toggle)??0u8)&ui.CHECKED!=0
+        h.model.remote_session=true
+        h.model.device_values()
+        h.redraw()
+        assert (h.flags(toggle)??0u8)&ui.CHECKED!=0 && h.model.appearance.colorful_badges
+        assert h.find("$page/sections/interface/rows/frosting").is_none()
+    }
+}
+
+test "desktop settings preserve the visible navigation rows above the anchored footer" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let h=provide {std.sys.Host} {appearance_model(surface,1280.0,800.0)?}
+        let base="surface/settings/sidebar"
+        let .Some(first)=h.find("$base/sections/#0/open/action") else {assert false;return}
+        let .Some(section)=h.find("$base/sections/#3/open/action") else {assert false;return}
+        let .Some(list)=h.find("$base/sections") else {assert false;return}
+        let .Some(back)=h.find("$base/back/action") else {assert false;return}
+        assert first.y==91.0 && first.h==28.0
+        assert section.y==181.0 && section.h==28.0
+        assert list.y+list.h==703.0 && back.y==724.0
+    }
+}
+
+test "dismissing the theme editor with escape restores the initiating control on both surfaces" {
+    let trigger=poraui.scene.id("surface/settings/detail/page/appearance/sections/theme/actions/custom/create/action")
+    let name=poraui.scene.id("surface/theme-editor/place/panel/form/name/input/edit")
+    for surface in [Surface.Browser, Surface.Desktop] {
+        let h=provide {std.sys.Host} {appearance_model(surface,1280.0,800.0)?}
+        h.input(.Focus(trigger))
+        h.redraw()
+        h.model.track_controls(h.scene)
+        assert h.scene.focused()==trigger
+        h.key(.Enter)
+        h.redraw()
+        let _=h.settle(120)
+        assert h.model.appearance.editor.is_some()
+        h.input(.Focus(name))
+        h.redraw()
+        h.model.track_controls(h.scene)
+        assert h.scene.focused()==name
+        h.key(.Escape)
+        h.redraw()
+        let _=h.settle(120)
+        assert h.model.appearance.editor.is_none()
+        assert h.scene.focused()==trigger
+    }
+}
+
+test "native tabular digits use registered figures only for their own weight and leave custom fonts intact" {
+    let medium=ui.Font {face:ui.FACE_MEDIUM,size_pt:10.0,explicit_face:true}
+    let numeric=ui.Font {tabular_digits:true,..medium}
+    let normal=1u16<<ui.FACE_MEDIUM
+    let slot=TABULAR_OFFSET+ui.FACE_MEDIUM
+    let figures=1u16<<slot
+    assert registered_typeface(numeric,0)==numeric
+    assert registered_typeface(numeric,figures)==numeric
+    assert registered_typeface(numeric,normal).face==ui.FACE_USER+ui.FACE_MEDIUM
+    assert registered_typeface(numeric,normal | figures).face==ui.FACE_USER+slot
+    assert registered_typeface(medium,normal | figures).face==ui.FACE_USER+ui.FACE_MEDIUM
+    let bound=registered_typeface(numeric,normal | figures)
+    assert registered_typeface(bound,normal | figures)==bound
+    assert registered_typeface(ui.Font {face:TERMINAL_FACE,..numeric},normal | figures).face==TERMINAL_FACE
+    assert registered_typeface(ui.Font {face:ui.FACE_MONO,..numeric},127u16 | figures).face==ui.FACE_USER+ui.FACE_MONO
+}
+
+priv fn packed_ui_color(c:ui.Color) -> u32 {
+    poraui.core.RgbaColor {r:c.r,g:c.g,b:c.b,a:c.a}.packed()
+}
+
+priv fn sidebar_linear_over(base:poraui.core.RgbaColor,src:poraui.core.RgbaColor) -> poraui.core.RgbaColor {
+    let keep=base.a*(1.0-src.a)
+    let oa=src.a+keep
+    poraui.core.RgbaColor {
+        r:(src.r*src.a+base.r*keep)/oa
+        g:(src.g*src.a+base.g*keep)/oa
+        b:(src.b*src.a+base.b*keep)/oa
+        a:oa
+    }
+}
+
+test "sidebar color keeps browser rows on the generated panel background with native material off" {
+    for dark in [false,true] {
+        let s=for_platform(.Browser,dark,"darwin")
+        s.appearance.translucent=false
+        s.apply_theme()
+        let panel_bg=s.appearance_ui.css.view().paint.sidebar_panel_background
+        let row_active=s.appearance_ui.css.view().paint.sidebar_row_active
+        let expected_opaque=css_over(poraui.core.rgba32(panel_bg),poraui.core.rgba32(row_active)).packed()
+        assert !glass_enabled(s) && !sidebar_fallback_enabled(s)
+        assert sidebar_color(s).packed()==panel_bg
+        let opaque_style=sidebar_style(s)
+        let .Some(opaque_bg)=opaque_style.bg else {assert false;return}
+        assert packed_ui_color(opaque_bg)==panel_bg && opaque_style.gradient.is_none()
+        assert sidebar_row_active_color(s).packed()==expected_opaque
+        assert chrome_row_theme(s,page_theme(s),true).default.packed()==expected_opaque
+        s.appearance.translucent=true
+        s.apply_theme()
+        assert !glass_enabled(s) && sidebar_fallback_enabled(s)
+        let fallback_style=sidebar_style(s)
+        let .Some(grad)=fallback_style.gradient else {assert false;return}
+        assert fallback_style.bg.is_none() && grad.vertical
+        assert packed_ui_color(grad.from)==(if dark {0x0E0E14FFu32} else {0xEDEDF0FFu32})
+        assert packed_ui_color(grad.to)==(if dark {0x0D0D13FFu32} else {0xEFEFF2FFu32})
+        let expected_active=if dark {0x202025FFu32} else {0xD6D6D9FFu32}
+        assert sidebar_row_active_color(s).packed()==expected_active
+        assert chrome_row_theme(s,page_theme(s),true).default.packed()==expected_active
+        let overlay_style=sidebar_style(s,true)
+        let .Some(overlay_bg)=overlay_style.bg else {assert false;return}
+        assert packed_ui_color(overlay_bg)==panel_bg && overlay_style.gradient.is_none()
+        assert sidebar_row_active_color(s,true).packed()==expected_opaque
+    }
+}
+
+test "sidebar active row matches CSS sRGB target on native glass and preserves custom overrides" {
+    for dark in [false,true] {
+        let s=for_platform(.Desktop,dark,"darwin")
+        s.native_material=true
+        s.appearance.translucent=true
+        s.apply_theme()
+        let css=s.appearance_ui.css.view()
+        assert glass_enabled(s) && !sidebar_fallback_enabled(s)
+        let style=sidebar_style(s)
+        let .Some(bg)=style.bg else {assert false;return}
+        let base=sidebar_color(s)
+        assert packed_ui_color(bg)==base.packed() && style.gradient.is_none()
+        let active=sidebar_row_active_color(s)
+        let target_rgba=if dark {0x25252BACu32} else {0xBCBCBF6Bu32}
+        let target=srgb_over_target(base,poraui.core.rgba32(css.paint.sidebar_row_active_glass))
+        assert target.packed()==target_rgba
+        let composed=sidebar_linear_over(base,active)
+        assert (composed.packed()>>8)==(target_rgba>>8)
+        if dark {assert (composed.packed()&255u32)==(target_rgba&255u32)}
+        else {assert (composed.packed()&255u32)>=(target_rgba&255u32) && (composed.packed()&255u32)<255u32}
+        let row_theme=chrome_row_theme(s,page_theme(s),true)
+        assert row_theme.default.packed()==active.packed()
+        assert row_theme.surface_secondary.packed()==css_over(target,poraui.core.rgba32(css.paint.row_hover)).packed()
+        assert sidebar_row_active_color(s,true).packed()==
+            srgb_over_ink(base,poraui.core.rgba32(css.paint.sidebar_row_active)).packed()
+    }
+    let source=protocol.generated_anchors(true)
+    let p_default=protocol.theme_paint(.Electron,true)
+    let expected_alpha=p_default.sidebar_row_active_glass&255u32
+    let top_alpha=p_default.sidebar_fallback_top&255u32
+    let bot_alpha=p_default.sidebar_fallback_bottom&255u32
+    let fg_rgb=protocol.rgb(source.fg).rgba()>>8
+    authored_paint(mut p_default,source,true,.Electron)
+    assert (p_default.sidebar_row_active_glass>>8)==fg_rgb
+    assert (p_default.sidebar_row_active_glass&255u32)==expected_alpha
+    let sidebar_rgb=protocol.theme_tokens(source,true).sidebar.rgba()>>8
+    assert p_default.sidebar_fallback_top==((sidebar_rgb<<8)|top_alpha)
+    assert p_default.sidebar_fallback_bottom==((sidebar_rgb<<8)|bot_alpha)
+    source.active="#112233"
+    let p_custom=protocol.theme_paint(.Electron,true)
+    authored_paint(mut p_custom,source,true,.Electron)
+    assert p_custom.sidebar_row_active_glass==0x112233FFu32
+}
+
+test "panel sheet controls composite hover and pressed states on the sheet instead of the window" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        for dark in [false,true] {
+            let model=new(surface,dark)
+            let css=model.appearance_ui.css.view()
+            let sheet=panel_sheet_theme(model,page_theme(model))
+            let colors=chrome_row_theme(model,sheet,false)
+            let .Some(hover)=colors.default_hover else {assert false;return}
+            assert sheet.background.packed()==css.paint.right_panel
+            assert hover.packed()==css_over(sheet.background,poraui.core.rgba32(css.paint.row_hover)).packed()
+            assert colors.default.packed()==css_over(sheet.background,poraui.core.rgba32(css.paint.row_active)).packed()
+            assert hover.packed()!=sheet.background.packed()
+            assert hover.packed()!=colors.default.packed()
+        }
+    }
+}

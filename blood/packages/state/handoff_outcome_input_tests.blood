@@ -1,0 +1,413 @@
+namespace state
+
+priv fn ho_in_read(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn ho_in_connection() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, ho_in_read("environment")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, ho_in_read("pairing-token-response")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, ho_in_read("shell-snapshot")?, "")?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = s.take()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let graph = protocol.Schema.load(source)?
+    s.contract = .Some(move graph)
+    s.nonce = "client"
+    s.phase = .Live
+    move s
+}
+
+priv fn ho_in_session() -> str {
+    "{\"providerSessionId\":\"ses_1\",\"discoveredAt\":\"2026-01-01T00:00:00.000Z\"}"
+}
+
+priv fn ho_in_location() -> str {
+    "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+}
+
+priv fn ho_in_thread(id: str, status: str, session_ref: str, can_resume: bool,
+    updated_at: str = "") -> Thread
+    fails { std.json.Bad, protocol.Rejection } {
+    let session = if session_ref.is_empty() { "" } else { ",\"sessionRef\":$session_ref" }
+    let resume = if can_resume { "true" } else { "false" }
+    let stamp = if updated_at.is_empty() { "2026-01-01T00:00:00.000Z" } else { updated_at }
+    let raw = "{\"id\":${std.json.encode(id)},\"projectId\":\"project-1\",\"title\":\"Thread\",\"agentKind\":\"sample\",\"config\":{\"model\":\"basic\"},\"status\":${std.json.encode(status)},\"attention\":\"none\",\"canResumeWithConfig\":$resume$session,\"presentationMode\":\"gui\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":${std.json.encode(stamp)}}"
+    let parsed = thread(std.json.Cursor.new(raw))?
+    parsed
+}
+
+priv fn ho_in_segments() -> Vec<protocol.PromptSegment> {
+    let segments: Vec<protocol.PromptSegment> = [protocol.prompt_text("hello")]
+    move segments
+}
+
+priv fn ho_in_question_answer() -> str {
+    "{\"questions\":[{\"header\":\"Choice\",\"question\":\"Which?\",\"selected\":[{\"label\":\"Yes\"}]}]}"
+}
+
+priv fn ho_in_submit(mut input: HandoffOutcomeInput, mut c: Connection, thread: Thread,
+    prompt: str, segments: Vec<protocol.PromptSegment>, allow_resume: bool) -> bool {
+    let options = HandoffOutcomeSubmitOptions {
+        prompt:prompt.clone(), segments:segments.clone(), allow_resume, project_location: ho_in_location()
+    }
+    handoff_outcome_input_submit_perform(mut input, mut c, thread, options)
+}
+
+priv fn ho_in_rollbacks(input: HandoffOutcomeInput) -> u64 {
+    let count = 0u64
+    for index in 0..input.effects.runtime_updates.len() {
+        if input.effects.runtime_updates[index].status != "working" { count += 1 }
+    }
+    count
+}
+
+priv fn ho_in_events(input: HandoffOutcomeInput, kind: str) -> u64 {
+    let count = 0u64
+    for index in 0..input.effects.events.len() {
+        if input.effects.events[index].kind == kind { count += 1 }
+    }
+    count
+}
+
+priv fn ho_in_connect_count(input: HandoffOutcomeInput, begin: bool) -> u64 {
+    let count = 0u64
+    for index in 0..input.effects.connecting.len() {
+        if input.effects.connecting[index].begin == begin { count += 1 }
+    }
+    count
+}
+
+test "thread input submit resumes the thread instead of dropping the prompt when the session is gone" {
+    let c = provide { std.sys.Host } { ho_in_connection()? }
+    let thread = ho_in_thread("thread-1", "idle", ho_in_session(), true)?
+    let input = HandoffOutcomeInput.new()
+    assert ho_in_submit(mut input, mut c, thread, "hello", ho_in_segments(), true)
+    assert !input.pending_input_released && !input.pending_released_before_resume
+    let .Some(send) = c.take() else { assert false; return }
+    assert send.operation == "thread-send" && send.path == "/api/threads/thread-1/send"
+    let send_body = std.json.Cursor.new(send.body)
+    let user_id = send_body.field("userMessageItemId")?.as_str()?
+    assert user_id.starts_with("user-") && send_body.field("prompt")?.as_str()? == "hello"
+    assert c.accept(send, 422, "{\"error\":{\"code\":\"request_failed\",\"message\":\"Unknown thread session: x\"}}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    assert input.resume_attempted && input.stage == .Resuming
+    assert input.pending_input_released && input.pending_released_before_resume
+    let .Some(resume) = c.take() else { assert false; return }
+    assert resume.operation == "thread-start-existing" && resume.path == "/api/threads/start"
+    let resume_body = std.json.Cursor.new(resume.body)
+    assert resume_body.field("threadId")?.as_str()? == "thread-1"
+    assert resume_body.field("prompt")?.as_str()? == "hello"
+    assert resume_body.field("userMessageItemId")?.as_str()? == user_id
+    assert resume_body.field("config")?.field("model")?.as_str()? == "basic"
+    let wire_segments = protocol.parse_prompt_segments(protocol.field_json(resume_body, "segments"))?
+    assert wire_segments.len() == 1 && wire_segments[0].kind == "text" && wire_segments[0].content == "hello"
+    assert c.accept(resume, 200, "{\"threadId\":\"thread-1\"}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 2000)
+    assert input.stage == .Done && input.resumed && input.delivery == "accepted"
+    assert input.pending_input_released && input.error.is_empty()
+    assert input.effects.touched_threads.len() == 1 && input.effects.touched_threads[0] == "thread-1"
+    assert ho_in_rollbacks(input) == 0 && c.take().is_none() && c.receipts_idle()
+}
+
+test "thread input submit resumes on the host's typed 422 unknown_thread_session RemoteClientError like the plain-error cases" {
+    let c = provide { std.sys.Host } { ho_in_connection()? }
+    let thread = ho_in_thread("thread-1", "idle", ho_in_session(), true)?
+    let input = HandoffOutcomeInput.new()
+    assert ho_in_submit(mut input, mut c, thread, "hello", ho_in_segments(), true)
+    let .Some(send) = c.take() else { assert false; return }
+    let send_body = std.json.Cursor.new(send.body)
+    let user_id = send_body.field("userMessageItemId")?.as_str()?
+    assert c.accept(send, 422, "{\"error\":{\"code\":\"unknown_thread_session\",\"message\":\"Unknown thread session: thread-1\"}}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    let .Some(resume) = c.take() else { assert false; return }
+    assert resume.operation == "thread-start-existing"
+    let resume_body = std.json.Cursor.new(resume.body)
+    assert resume_body.field("threadId")?.as_str()? == "thread-1"
+    assert resume_body.field("prompt")?.as_str()? == "hello"
+    assert resume_body.field("userMessageItemId")?.as_str()? == user_id
+    let wire_segments = protocol.parse_prompt_segments(protocol.field_json(resume_body, "segments"))?
+    assert wire_segments.len() == 1 && wire_segments[0].content == "hello"
+    assert c.accept(resume, 200, "{\"threadId\":\"thread-1\"}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 2000)
+    assert input.stage == .Done && input.resumed && input.delivery == "accepted"
+    assert ho_in_rollbacks(input) == 0 && c.take().is_none() && c.receipts_idle()
+}
+
+test "thread input submit rolls back and rejects when the resume launch itself fails" {
+    let c = provide { std.sys.Host } { ho_in_connection()? }
+    let thread = ho_in_thread("thread-1", "idle", ho_in_session(), true)?
+    let input = HandoffOutcomeInput.new()
+    assert ho_in_submit(mut input, mut c, thread, "hello", ho_in_segments(), true)
+    let .Some(send) = c.take() else { assert false; return }
+    assert c.accept(send, 422, "{\"error\":{\"code\":\"request_failed\",\"message\":\"Unknown thread session: x\"}}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    let .Some(resume) = c.take() else { assert false; return }
+    assert c.accept(resume, 422, "{\"error\":{\"code\":\"request_failed\",\"message\":\"relaunch failed\"}}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 2000)
+    assert input.stage == .Done && !input.resumed && input.error == "relaunch failed"
+    assert input.delivery == "failed" && ho_in_rollbacks(input) == 1
+    assert ho_in_connect_count(input, true) == 1 && ho_in_connect_count(input, false) == 1
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "thread input submit shows bounded connecting state while resuming an inactive GUI input" {
+    let c = provide { std.sys.Host } { ho_in_connection()? }
+    let thread = ho_in_thread("thread-1", "inactive", ho_in_session(), true)?
+    let input = HandoffOutcomeInput.new()
+    assert ho_in_submit(mut input, mut c, thread, "hello", ho_in_segments(), true)
+    let .Some(send) = c.take() else { assert false; return }
+    assert c.accept(send, 422, "{\"error\":{\"code\":\"unknown_thread_session\",\"message\":\"Unknown thread session: thread-1\"}}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    let .Some(resume) = c.take() else { assert false; return }
+    assert ho_in_connect_count(input, true) == 1 && ho_in_connect_count(input, false) == 0
+    assert !input.connecting_token.is_empty()
+    let token = input.connecting_token.clone()
+    let begin_effect = input.effects.connecting[0]
+    assert begin_effect.thread == "thread-1" && begin_effect.token == token
+    assert ho_in_events(input, "item.started") == 1
+    let painted = input.effects.events[0]
+    assert painted.item_type == "user_message" && painted.kind == "item.started"
+    assert c.accept(resume, 200, "{\"threadId\":\"thread-1\"}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 2000)
+    assert input.stage == .Done && input.resumed && input.error.is_empty()
+    assert ho_in_connect_count(input, true) == 1 && ho_in_connect_count(input, false) == 1
+    let finish = input.effects.connecting[input.effects.connecting.len() - 1]
+    assert finish.thread == "thread-1" && finish.token == token && !finish.begin
+    assert input.connecting_token.is_empty()
+    assert ho_in_rollbacks(input) == 0 && ho_in_events(input, "item.started") == 1
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "thread input submit leaves a failed inactive recovery in error with its resume identity intact" {
+    let c = provide { std.sys.Host } { ho_in_connection()? }
+    let thread = ho_in_thread("thread-1", "inactive", ho_in_session(), true)?
+    let input = HandoffOutcomeInput.new()
+    assert ho_in_submit(mut input, mut c, thread, "hello", ho_in_segments(), true)
+    let .Some(send) = c.take() else { assert false; return }
+    assert c.accept(send, 422, "{\"error\":{\"code\":\"request_failed\",\"message\":\"Unknown thread session: x\"}}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    assert !input.connecting_token.is_empty()
+    let token = input.connecting_token.clone()
+    let .Some(resume) = c.take() else { assert false; return }
+    assert c.accept(resume, 422, "{\"error\":{\"code\":\"request_failed\",\"message\":\"resume failed\"}}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 2000)
+    assert input.error == "resume failed" && input.delivery == "failed"
+    let last_index = input.effects.runtime_updates.len() - 1
+    let last = input.effects.runtime_updates[last_index]
+    assert last.status == "error" && last.attention == "error"
+    assert last.session_ref == ho_in_session()
+    assert last.can_resume_with_config && last.force_close_active_turn
+    assert ho_in_connect_count(input, true) == 1 && ho_in_connect_count(input, false) == 1
+    let finish = input.effects.connecting[input.effects.connecting.len() - 1]
+    assert finish.thread == "thread-1" && finish.token == token && !finish.begin
+    assert ho_in_rollbacks(input) == 1 && c.take().is_none()
+}
+
+test "thread input submit rolls back and rejects for any other transport error" {
+    let c = provide { std.sys.Host } { ho_in_connection()? }
+    let thread = ho_in_thread("thread-1", "idle", ho_in_session(), true)?
+    let input = HandoffOutcomeInput.new()
+    assert ho_in_submit(mut input, mut c, thread, "hello", ho_in_segments(), true)
+    let .Some(send) = c.take() else { assert false; return }
+    assert c.accept(send, 422, "{\"error\":{\"code\":\"request_failed\",\"message\":\"boom\"}}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    assert input.error == "boom" && input.stage == .Done && !input.resumed
+    assert !input.resume_attempted && ho_in_rollbacks(input) == 1
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "thread input submit sends an ordinary next turn after a live structured turn error without relaunching" {
+    let c = provide { std.sys.Host } { ho_in_connection()? }
+    let thread = ho_in_thread("thread-1", "error", ho_in_session(), true)?
+    let input = HandoffOutcomeInput.new()
+    assert ho_in_submit(mut input, mut c, thread, "next turn", ho_in_segments(), true)
+    let .Some(send) = c.take() else { assert false; return }
+    assert send.operation == "thread-send" && send.path == "/api/threads/thread-1/send"
+    let body = std.json.Cursor.new(send.body)
+    assert body.field("prompt")?.as_str()? == "next turn"
+    assert body.field("userMessageItemId")?.as_str()?.starts_with("user-")
+    assert c.accept(send, 200, "{\"ok\":true}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    assert input.stage == .Done && input.delivery == "accepted"
+    assert !input.resume_attempted && ho_in_connect_count(input, true) == 0
+    assert input.pending_input_released && !input.pending_released_before_resume
+    assert input.effects.touched_threads.len() == 1 && input.effects.touched_threads[0] == "thread-1"
+    assert ho_in_rollbacks(input) == 0 && c.take().is_none() && c.receipts_idle()
+}
+
+test "thread input submit keeps the old failure behavior without a resume hook or a resumable thread" {
+    let first = provide { std.sys.Host } { ho_in_connection()? }
+    let resumable = ho_in_thread("thread-1", "idle", ho_in_session(), true)?
+    let no_hook = HandoffOutcomeInput.new()
+    assert ho_in_submit(mut no_hook, mut first, resumable, "hello", ho_in_segments(), false)
+    let .Some(send) = first.take() else { assert false; return }
+    assert first.accept(send, 422, "{\"error\":{\"code\":\"request_failed\",\"message\":\"Unknown thread session: x\"}}", "")
+    assert handoff_outcome_input_update(mut no_hook, mut first, 1000)
+    assert no_hook.error == "Unknown thread session: x" && !no_hook.resume_attempted
+    assert ho_in_rollbacks(no_hook) == 1 && first.take().is_none()
+    let second = provide { std.sys.Host } { ho_in_connection()? }
+    let non_resumable = ho_in_thread("thread-1", "idle", "", false)?
+    let input = HandoffOutcomeInput.new()
+    assert ho_in_submit(mut input, mut second, non_resumable, "hello", ho_in_segments(), true)
+    let .Some(send2) = second.take() else { assert false; return }
+    assert second.accept(send2, 422, "{\"error\":{\"code\":\"request_failed\",\"message\":\"Unknown thread session: x\"}}", "")
+    assert handoff_outcome_input_update(mut input, mut second, 1000)
+    assert input.error == "Unknown thread session: x" && !input.resume_attempted
+    assert ho_in_rollbacks(input) == 1 && second.take().is_none()
+}
+
+test "thread input submit fails closed on a pre-dispatch permission refusal without rollback of a fake success" {
+    let c = provide { std.sys.Host } { ho_in_connection()? }
+    let thread = ho_in_thread("thread-1", "idle", ho_in_session(), true)?
+    c.scopes = 0
+    let input = HandoffOutcomeInput.new()
+    assert !ho_in_submit(mut input, mut c, thread, "hello", ho_in_segments(), true)
+    assert input.stage == .Done && input.delivery == "failed" && input.error_code == "send_rejected"
+    assert ho_in_rollbacks(input) == 1 && c.take().is_none()
+}
+
+test "thread input submit treats disconnect after dispatch as uncertain without rolling back" {
+    let c = provide { std.sys.Host } { ho_in_connection()? }
+    let thread = ho_in_thread("thread-1", "idle", ho_in_session(), true)?
+    let input = HandoffOutcomeInput.new()
+    assert ho_in_submit(mut input, mut c, thread, "hello", ho_in_segments(), true)
+    let .Some(send) = c.take() else { assert false; return }
+    assert send.operation == "thread-send"
+    c.disconnect()
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    assert input.delivery == "uncertain" && input.uncertain
+    assert input.pending_input_released
+    assert ho_in_rollbacks(input) == 0 && input.effects.warnings.len() == 1
+    assert c.take().is_none()
+}
+
+test "thread input submit consumes a prepared optimistic input and restores the prior snapshot on failure" {
+    let c = provide { std.sys.Host } { ho_in_connection()? }
+    let prior = ho_in_thread("thread-1", "idle", ho_in_session(), true)?
+    let current = ho_in_thread("thread-1", "working", ho_in_session(), true)?
+    let prepared = HandoffOutcomeOptimisticInput {
+        thread_before_submit: .Some(prior),
+        user_message_item_id: "user-prepared",
+        model_switch_item_id: .Some("model-switch-prepared"),
+        previous_turn_model: .Some("older-model"),
+        interrupted_turn_statements_at_send: 1u64
+    }
+    let options = HandoffOutcomeSubmitOptions {
+        prompt: "hello", segments: ho_in_segments(),
+        question_answer: ho_in_question_answer(), optimistic_input: .Some(prepared),
+        allow_resume: true, project_location: ho_in_location()
+    }
+    let input = HandoffOutcomeInput.new()
+    assert handoff_outcome_input_submit_perform(mut input, mut c, current, options)
+    assert input.optimistic && input.user_message_item_id == "user-prepared"
+    assert input.model_switch_item_id is .Some(value) && value == "model-switch-prepared"
+    assert input.previous_turn_model is .Some(value) && value == "older-model"
+    assert input.effects.events.len() == 1
+    let updated = input.effects.events[0]
+    assert updated.kind == "item.updated" && updated.item_id == "user-prepared"
+    assert updated.payload_json.contains("\"questionAnswer\"")
+    assert updated.payload_json.contains("\"model\":\"basic\"")
+    assert updated.payload_json.contains("\"clientInputDelivery\":\"pending\"")
+    let .Some(send) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(send.body)
+    assert body.field("userMessageItemId")?.as_str()? == "user-prepared"
+    assert body.field("modelSwitchItemId")?.as_str()? == "model-switch-prepared"
+    assert body.field("questionAnswer")?.field("questions")?.kind()? is .Array
+    assert c.accept(send, 422, "{\"error\":{\"code\":\"request_failed\",\"message\":\"boom\"}}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    assert input.error == "boom" && input.delivery == "failed"
+    assert ho_in_events(input, "item.started") == 0
+    let last = input.effects.runtime_updates[input.effects.runtime_updates.len() - 1]
+    assert last.status == "idle" && last.attention == "none"
+    assert last.force_close_active_turn && last.can_resume_with_config
+    assert last.session_ref == ho_in_session()
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "thread input submit carries model switch and question answer through resume and releases pending input before relaunch" {
+    let c = provide { std.sys.Host } { ho_in_connection()? }
+    let thread = ho_in_thread("thread-1", "idle", ho_in_session(), true)?
+    c.timeline = Timeline.new("thread-1", c.nonce)
+    c.timeline.items.push(Item {
+        id: "past-turn", kind: "user_message", status: "completed",
+        payload: "{\"model\":\"previous-model\"}"
+    })
+    let options = HandoffOutcomeSubmitOptions {
+        prompt: "hello", segments: ho_in_segments(),
+        question_answer: ho_in_question_answer(), allow_resume: true,
+        project_location: ho_in_location()
+    }
+    let input = HandoffOutcomeInput.new()
+    assert handoff_outcome_input_submit_perform(mut input, mut c, thread, options)
+    assert input.effects.events.len() == 4
+    let switch_start = input.effects.events[0]
+    let switch_done = input.effects.events[1]
+    let message_start = input.effects.events[2]
+    let message_done = input.effects.events[3]
+    assert switch_start.kind == "item.started" && switch_start.item_type == "model_switch"
+    assert switch_start.payload_json.contains("\"fromModel\":\"previous-model\"")
+    assert switch_start.payload_json.contains("\"toModel\":\"basic\"")
+    assert switch_done.kind == "item.completed" && switch_done.item_id == switch_start.item_id
+    assert message_start.kind == "item.started" && message_start.item_type == "user_message"
+    assert message_start.payload_json.contains("\"questionAnswer\"")
+    assert message_done.kind == "item.completed" && message_done.item_id == message_start.item_id
+    let model_switch_id = switch_start.item_id.clone()
+    let user_id = message_start.item_id.clone()
+    assert input.model_switch_item_id is .Some(value) && value == model_switch_id
+    assert input.previous_turn_model is .Some(value) && value == "previous-model"
+    let .Some(send) = c.take() else { assert false; return }
+    let send_body = std.json.Cursor.new(send.body)
+    assert send_body.field("userMessageItemId")?.as_str()? == user_id
+    assert send_body.field("modelSwitchItemId")?.as_str()? == model_switch_id
+    assert send_body.field("questionAnswer")?.field("questions")?.kind()? is .Array
+    assert c.accept(send, 422, "{\"error\":{\"code\":\"unknown_thread_session\",\"message\":\"Unknown thread session: thread-1\"}}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    assert input.pending_input_released && input.pending_released_before_resume
+    let .Some(resume) = c.take() else { assert false; return }
+    let resume_body = std.json.Cursor.new(resume.body)
+    assert resume_body.field("userMessageItemId")?.as_str()? == user_id
+    assert resume_body.field("modelSwitchItemId")?.as_str()? == model_switch_id
+    assert resume_body.field("previousTurnModel")?.as_str()? == "previous-model"
+    assert resume_body.field("questionAnswer")?.field("questions")?.kind()? is .Array
+    assert c.accept(resume, 200, "{\"threadId\":\"thread-1\"}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 2000)
+    assert input.stage == .Done && input.resumed && input.delivery == "accepted"
+    assert input.effects.touched_threads.len() == 1 && input.effects.touched_threads[0] == "thread-1"
+    assert ho_in_rollbacks(input) == 0 && c.take().is_none() && c.receipts_idle()
+}
+
+test "thread input submit touches only while the row updatedAt stays unchanged" {
+    let c = provide { std.sys.Host } { ho_in_connection()? }
+    let thread = ho_in_thread("thread-1", "idle", ho_in_session(), true)?
+    c.workspace.threads = [thread.clone()]
+    c.workspace.index_threads()
+    let input = HandoffOutcomeInput.new()
+    assert ho_in_submit(mut input, mut c, thread, "hello", ho_in_segments(), true)
+    let .Some(send) = c.take() else { assert false; return }
+    let newer = ho_in_thread("thread-1", "idle", ho_in_session(), true, "2026-01-02T00:00:00.000Z")?
+    c.workspace.threads = [newer]
+    c.workspace.index_threads()
+    assert c.accept(send, 200, "{\"ok\":true}", "")
+    assert handoff_outcome_input_update(mut input, mut c, 1000)
+    assert input.delivery == "accepted" && input.effects.touched_threads.is_empty()
+    let c2 = provide { std.sys.Host } { ho_in_connection()? }
+    let thread2 = ho_in_thread("thread-1", "idle", ho_in_session(), true)?
+    c2.workspace.threads = [thread2.clone()]
+    c2.workspace.index_threads()
+    let input2 = HandoffOutcomeInput.new()
+    assert ho_in_submit(mut input2, mut c2, thread2, "hello", ho_in_segments(), true)
+    let .Some(send2) = c2.take() else { assert false; return }
+    assert c2.accept(send2, 200, "{\"ok\":true}", "")
+    assert handoff_outcome_input_update(mut input2, mut c2, 1000)
+    assert input2.delivery == "accepted"
+    assert input2.effects.touched_threads.len() == 1 && input2.effects.touched_threads[0] == "thread-1"
+    assert c2.take().is_none() && c2.receipts_idle()
+}

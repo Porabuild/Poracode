@@ -1,0 +1,158 @@
+namespace state
+
+/// Resolve only from the active host and visible picker. A remembered
+/// presentation is a preference, never a request to install a runtime.
+pub fn Connection.preferred_presentation(c:Connection,kind:str,distro:str,preferences:str) -> str {
+    let source=std.json.Cursor.new(preferences)
+    let by_agent=source.opt_field("lastPresentationModeByAgent")??.None
+    let first=""
+    let chat=false
+    let terminal=false
+    for slot in c.picker {
+        let agent=c.providers[slot.provider]
+        if !kind.is_empty() && agent.kind!=kind {continue}
+        if (distro.is_empty() && agent.environment=="wsl") ||
+            (!distro.is_empty() && (agent.environment!="wsl" || (!agent.distro.is_empty() && agent.distro!=distro))) {continue}
+        if first.is_empty() {first=agent.kind.clone()}
+        if agent.kind!=first {continue}
+        if agent.surfaces[slot.surface].presentation=="gui" {chat=true} else {terminal=true}
+    }
+    if terminal && (!chat || (by_agent is .Some(values) && (values.str_or(first,"")??"")=="terminal")) {return "terminal"}
+    "gui"
+}
+
+priv fn refused_surface(current:Selection) -> ModelCrossingSelectionOutcome {
+    ModelCrossingSelectionOutcome {kind:.Refused, selection:current.clone()}
+}
+
+/// A tab switch carries the source tuple even if its model moved into a
+/// different row on the new surface. A clicked row only carries that intent
+/// when it represents a family on the same installed agent.
+pub fn Connection.cross_presentation(c:Connection,current:Selection,target:Slot,clicked:bool) -> ModelCrossingSelectionOutcome {
+    let .Some(owner)=c.selection(target) else {return refused_surface(current)}
+    if current.provider.is_empty() {return ModelCrossingSelectionOutcome {}}
+    let .Some(source)=c.resolve(current) else {return refused_surface(current)}
+    let provider=c.providers[target.provider]
+    let surface=provider.surfaces[target.surface]
+    if current.environment!=owner.environment || current.distro!=owner.distro {return refused_surface(current)}
+    let same=target.provider==source.provider
+    let row=surface.choices[target.choice]
+    let switching=owner.presentation!=current.presentation
+    let explicit_family=clicked && row.family
+    let mapped=ModelCrossingSelectionOutcome {}
+    if explicit_family && (!same || !switching) {
+        if same && source==target {return ModelCrossingSelectionOutcome {}}
+        // A clicked family on a different profile starts with its own
+        // representative. Identical member IDs never couple two profiles.
+        let .Some(edit)=protocol.crew_policy_apply_family_edit(surface.raw,.None,.Family {model:row.id.clone()})
+            else {return refused_surface(current)}
+        let patch=protocol.CrewPolicyFamilyPatch {
+            model:edit.model.clone(),effort: .Some(edit.effort.clone()??row.preferred.clone()),fast:.Some(edit.fast??false)
+        }
+        let .Some(chosen)=model_crossing_apply_patch(owner,patch,surface.raw,surface.choices)
+            else {return refused_surface(current)}
+        mapped=ModelCrossingSelectionOutcome {kind:.Applied,selection:move chosen,patch:move patch,has_patch:true}
+    } else if switching && (!clicked || explicit_family) {
+        let before=c.providers[source.provider].surfaces[source.surface]
+        mapped=model_crossing_selection_transition(current,before.raw,surface.raw,surface.choices)
+    }
+    if mapped.kind==.Outside && switching && !clicked && same && row.ids.contains(current.model) {
+        return retarget_plain(current,owner,surface,row)
+    }
+    if mapped.kind!=.Applied {return mapped}
+    let pick=mapped.selection
+    pick.provider=owner.provider.clone()
+    pick.runtime=owner.runtime.clone()
+    pick.presentation=owner.presentation.clone()
+    if !surface.modes.contains(pick.mode) {pick.mode=""}
+    if !same || !surface.accepts_permission(current.permission()) {
+        // Never silently widen a read-only draft.
+        if (current.approval=="read-only" || current.sandbox=="read-only") &&
+            owner.approval!="read-only" && owner.sandbox!="read-only" {return refused_surface(current)}
+        pick.approval=owner.approval.clone()
+        pick.sandbox=owner.sandbox.clone()
+        pick.reviewer=owner.reviewer.clone()
+        if (pick.edits & EDIT_APPROVAL)!=0 {pick.edits-=EDIT_APPROVAL}
+    }
+    if !c.active_model(pick) {return refused_surface(current)}
+    let .Some(key)=c.resolve(pick) else {return refused_surface(current)}
+    if key.provider!=target.provider || key.surface!=target.surface {return refused_surface(current)}
+    // Build the new owner from fields, never a pre-existing runtime stamp.
+    pick.saved=""
+    let draft=pick.draft(pick,"","")
+    let .Ok(config)=try draft_config(draft,"") else {return refused_surface(current)}
+    let raw=protocol.model_choice_json_set(config,"effort",std.json.encode(pick.effort))
+    if same && !current.saved.is_empty() {
+        for name in ["crew","mcpServerOverrides","pluginOverrides"] {
+            if clicked && name=="crew" {continue}
+            if protocol.model_choice_json_get(current.saved,name) is .Some(value) {
+                raw=protocol.model_choice_json_set(raw,name,value)
+            }
+        }
+    }
+    if clicked && protocol.model_choice_json_get(current.saved,"crew").is_some() {
+        raw=protocol.model_choice_config_set_crew(raw,"null")
+    }
+    let result=protocol.model_choice_apply_thread_config_mutation(current.saved,raw,protocol.ModelChoiceBindingOwner {
+        agent_kind:pick.provider.clone(),presentation_mode:pick.presentation.clone()
+    },.FamilyMember {caps_json:surface.raw.clone(),model:pick.model.clone()})
+    if result.refused {return refused_surface(current)}
+    pick.saved=result.config
+    mapped.selection=move pick
+    move mapped
+}
+
+/// Show an alternate-only provider in a draft. Live threads stay on their
+/// current presentation. Both paths stay within the execution environment.
+@budget(max_heap_allocs:0)
+pub fn Connection.offers_model(c:Connection,selected:Option<Slot>,item:Slot,draft:bool) -> bool {
+    let target:Option<RuntimeKey> = if selected is .Some(active) {.Some(c.runtime_for(active))} else {.None}
+    c.offers_runtime_model(target,item,draft)
+}
+
+@budget(max_heap_allocs:0)
+pub fn Connection.offers_runtime_model(c:Connection,selected:Option<RuntimeKey>,item:Slot,draft:bool) -> bool {
+    if item.revision!=c.model_revision || item.provider>=c.providers.len() {return false}
+    let agent=c.providers[item.provider]
+    if item.surface>=agent.surfaces.len() {return false}
+    let .Some(key)=selected else {return draft}
+    if key.epoch!=c.epoch || key.revision!=c.model_revision || key.provider>=c.providers.len() {return false}
+    let active=c.providers[key.provider]
+    if key.surface>=active.surfaces.len() || active.environment!=agent.environment || active.distro!=agent.distro {return false}
+    let target=active.surfaces[key.surface].presentation
+    if agent.surfaces[item.surface].presentation==target {return true}
+    if !draft {return false}
+    for other in agent.surfaces {
+        if other.presentation==target && other.installed && !other.choices.is_empty() {return false}
+    }
+    true
+}
+
+priv fn retarget_plain(current:Selection,owner:Selection,surface:RuntimeSurface,row:ModelOption) -> ModelCrossingSelectionOutcome {
+    let pick=owner.clone()
+    pick.edits=EDIT_MODEL
+    if row.efforts.contains(current.effort) {pick.effort=current.effort.clone()}
+    if row.fast {pick.fast=current.fast}
+    if row.thinking {pick.thinking=current.thinking}
+    if surface.modes.contains(current.mode) {pick.mode=current.mode.clone()}
+    if surface.accepts_permission(current.permission()) {
+        pick.approval=current.approval.clone()
+        pick.sandbox=current.sandbox.clone()
+        pick.reviewer=current.reviewer.clone()
+        pick.edits=pick.edits|(current.edits&EDIT_APPROVAL)
+    } else if (current.approval=="read-only" || current.sandbox=="read-only") &&
+        owner.approval!="read-only" && owner.sandbox!="read-only" {return refused_surface(current)}
+    if current.context is .Some(value) {
+        let allowed=protocol.crew_policy_capability_allowed_contexts(surface.raw,pick.model)??Vec.new<str>()
+        if value.is_empty() || value=="default" || allowed.contains(value) {pick.context=current.context.clone()}
+    }
+    let draft=pick.draft(pick,"","")
+    let .Ok(config)=try draft_config(draft,"") else {return refused_surface(current)}
+    for name in ["crew","mcpServerOverrides","pluginOverrides"] {
+        if protocol.model_choice_json_get(current.saved,name) is .Some(value) {
+            config=protocol.model_choice_json_set(config,name,value)
+        }
+    }
+    pick.saved=move config
+    ModelCrossingSelectionOutcome {kind:.Applied,selection:move pick}
+}

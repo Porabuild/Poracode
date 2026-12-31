@@ -1,0 +1,276 @@
+namespace state
+
+priv fn bob_caps(browser_panel: bool, os_notifications: bool) -> protocol.BrowserOwnerCapabilities {
+    protocol.BrowserOwnerCapabilities { browser_panel: browser_panel, os_notifications: os_notifications }
+}
+
+priv fn bob_server(key: str, endpoint: str, token: str, status: str, caps: protocol.BrowserOwnerCapabilities) -> BrowserOwnerServer {
+    BrowserOwnerServer {
+        connection_key: key.clone(), desktop_id: key.clone(), endpoint: endpoint.clone(),
+        authorized: true, access_token: token.clone(), platform: "darwin", app_version: "1.0", status: status.clone(),
+        host_capabilities: caps,
+    }
+}
+
+priv fn bob_shell() -> BrowserOwnerShell {
+    BrowserOwnerShell {
+        host: "browser", transport: "remote-http-websocket", window_present: true, bridged: true,
+    }
+}
+
+priv fn bob_status() -> str {
+    r#"{"kind":"fixture-agent","label":"Fixture","installed":true,"authState":"authenticated","capabilities":{"models":[{"id":"m1","label":"Model One"}],"presentationMode":"gui","slashCommands":[{"id":"review","label":"Review","description":"Review the diff."}]},"runtimeVariants":{"alt":{"presentationMode":"gui","installed":true,"authState":"authenticated","capabilities":{"models":[],"slashCommands":[{"id":"alt","label":"Alt"}]}}}}"#
+}
+
+priv fn bob_with_status(key: str, endpoint: str, token: str, status: str, caps: protocol.BrowserOwnerCapabilities, windows: Vec<str>) -> BrowserOwnerServer {
+    BrowserOwnerServer {
+        connection_key: key.clone(), desktop_id: key.clone(), endpoint: endpoint.clone(),
+        authorized: true, access_token: token.clone(), platform: "darwin", app_version: "1.0", status: status.clone(),
+        host_capabilities: caps,
+        agent_statuses: .Some(BrowserOwnerAgentStatuses { windows: windows.clone(), wsl: [] }),
+    }
+}
+
+priv fn bob_op(plan: BrowserOwnerSyncPlan, key: str) -> Option<str> {
+    for op in plan.ops {
+        if op.key == key { return .Some(op.value.clone()) }
+    }
+    .None
+}
+
+priv fn bob_pref(key: str, endpoint: str) -> str {
+    "[1,${std.json.encode(key)},${std.json.encode(key)},${std.json.encode(endpoint)}]"
+}
+
+test "browser owner sync copies spliced statuses into memory and persists only sanitized data" {
+    let status = bob_status()
+    let server = bob_with_status(
+        "first", "http://first.test/", "token-secret-first", "online", bob_caps(false, true), [status.clone()],
+    )
+    let bridge = browser_owner_bridge_new()
+    let plan = bridge.sync([server.clone()], bob_shell(), false, "")
+    assert plan.selected_connection_key == "first" && plan.selected_desktop_id == "first"
+    assert plan.selected_endpoint == "http://first.test/" && plan.negotiated.os_notifications
+    assert plan.client_changed && plan.client_bound && plan.reset_settings && plan.refresh_settings
+    assert plan.mirror_reset && plan.owner_key == r#"["first","first","http://first.test/"]"#
+    assert plan.agent_copied && bridge.agent_store.windows.len() == 1 && bridge.windows_loaded && bridge.wsl_loaded
+    assert bridge.agent_store.windows[0] == status && bridge.agent_store.windows[0].contains("slashCommands")
+    let stored = bob_op(plan, protocol.BROWSER_OWNER_STATUS_KEY)
+    let .Some(stored_doc) = stored else { assert false; return }
+    assert !stored_doc.contains("slashCommands") && !stored_doc.contains("token-secret-first")
+    assert stored_doc.contains(r#""kind":"fixture-agent""#) && stored_doc.contains("Model One")
+    assert stored_doc.contains(r#""windowsLoaded":true"#)
+    let doc = std.json.Cursor.new(stored_doc)
+    let state_row = doc.field("state")?
+    let statuses_row = state_row.field("agentStatuses")?
+    let .Some(entry) = statuses_row.next_elem()? else { assert false; return }
+    assert entry.field("kind")?.as_str()? == "fixture-agent"
+    let pref_value = bob_op(plan, protocol.BROWSER_OWNER_PREFERENCE_KEY)
+    let .Some(pref_raw) = pref_value else { assert false; return }
+    assert pref_raw == r#"[1,"first","first","http://first.test/"]"#
+    assert !pref_raw.contains("token-secret-first") && !stored_doc.contains("token-secret-first")
+    let results = [
+        BrowserOwnerStorageResult { key: protocol.BROWSER_OWNER_STATUS_KEY.clone(), ok: true },
+        BrowserOwnerStorageResult { key: protocol.BROWSER_OWNER_PREFERENCE_KEY.clone(), ok: true },
+    ]
+    bridge.commit(plan, results)
+    assert bridge.warnings.is_empty()
+    assert bridge.selection.selected_id == "first" && bridge.selection.confirmed_online && bridge.has_client
+}
+
+test "browser owner sync survives quota-exceeded status write on the socket-close path" {
+    let server = bob_with_status(
+        "first", "http://first.test/", "token-secret-first", "online", bob_caps(true, false), [bob_status()],
+    )
+    let bridge = browser_owner_bridge_new()
+    let plan = bridge.sync([server.clone()], bob_shell(), false, "")
+    assert bob_op(plan, protocol.BROWSER_OWNER_PREFERENCE_KEY).is_some()
+    let results = [
+        BrowserOwnerStorageResult {
+            key: protocol.BROWSER_OWNER_STATUS_KEY.clone(), ok: false,
+            error: "The quota has been exceeded.",
+        },
+        BrowserOwnerStorageResult { key: protocol.BROWSER_OWNER_PREFERENCE_KEY.clone(), ok: true },
+    ]
+    bridge.commit(plan, results)
+    assert bridge.warnings.len() == 1
+    assert bridge.warnings[0].kind == "storage-write-failed"
+    assert bridge.warnings[0].key == protocol.BROWSER_OWNER_STATUS_KEY
+    assert bridge.warnings[0].error == "The quota has been exceeded."
+    assert browser_owner_warning_line(bridge.warnings[0]) == "[localStorage] failed to persist poracode-agent-statuses-v1"
+    assert bridge.agent_store.windows.len() == 1 && bridge.agent_store.windows[0].contains("slashCommands")
+    assert bridge.selection.selected_id == "first" && bridge.has_client && bridge.negotiated.browser_panel
+    let retry = [
+        BrowserOwnerStorageResult { key: protocol.BROWSER_OWNER_STATUS_KEY.clone(), ok: true },
+    ]
+    let retry_plan = BrowserOwnerSyncPlan {}
+    bridge.commit(retry_plan, retry)
+    assert bridge.warnings.is_empty()
+    let failed_owner = [
+        BrowserOwnerStorageResult {
+            key: protocol.BROWSER_OWNER_PREFERENCE_KEY.clone(), ok: false, error: "quota",
+        },
+    ]
+    bridge.commit(BrowserOwnerSyncPlan {}, failed_owner)
+    assert bridge.warnings.is_empty()
+}
+
+test "browser owner sync negotiates only selected remote owner and clears stale capabilities" {
+    let first = bob_server("first", "http://first.test/", "token-first", "online", bob_caps(false, true))
+    let second = bob_server("second", "http://second.test/", "token-second", "online", bob_caps(false, false))
+    let bridge = browser_owner_bridge_new()
+    let plan = bridge.sync([first.clone(), second.clone()], bob_shell(), false, "")
+    assert plan.selected_connection_key == "first" && plan.negotiated.os_notifications
+    assert bridge.negotiated.os_notifications && bridge.selection.selected_id == "first"
+    assert bridge.selection.confirmed_online
+    assert browser_owner_derive_client_capabilities(bridge.negotiated, bob_shell()).os_notifications
+    let secondary_reconnect = bridge.sync([second.clone(), first.clone()], bob_shell(), false, "")
+    assert secondary_reconnect.selected_connection_key == "first"
+    assert secondary_reconnect.negotiated.os_notifications && bridge.negotiated.os_notifications
+    assert !secondary_reconnect.client_changed && secondary_reconnect.ops.is_empty()
+    let lost = bob_server("first", "http://first.test/", "token-first", "online", protocol.browser_owner_capabilities_unknown())
+    let failed = bridge.sync([lost, second.clone()], bob_shell(), false, "")
+    assert failed.selected_connection_key == "first" && !failed.negotiated.os_notifications
+    assert protocol.browser_owner_capabilities_equal(bridge.negotiated, protocol.browser_owner_capabilities_unknown())
+    assert !bridge.selection.selected_id.is_empty() && bridge.selection.selected_id == "first"
+}
+
+test "browser owner sync restores stored v1 preference and fails over from cold offline host" {
+    let first = bob_server("first", "http://first.test/", "token-first", "online", bob_caps(false, true))
+    let second_online = bob_server("second", "http://second.test/", "token-second", "online", bob_caps(false, false))
+    let pref = bob_pref("second", "http://second.test/")
+    let cold_bridge = browser_owner_bridge_new()
+    let cold_connecting = [
+        bob_server("first", "http://first.test/", "token-first", "connecting", bob_caps(false, true)),
+        bob_server("second", "http://second.test/", "token-second", "connecting", bob_caps(false, false)),
+    ]
+    let cold_plan = cold_bridge.sync(cold_connecting, bob_shell(), true, pref)
+    assert cold_plan.selected_connection_key == "second" && cold_plan.client_changed && cold_plan.client_bound
+    assert cold_bridge.selection.selected_id == "second" && !cold_bridge.selection.confirmed_online
+    let cold_pick = browser_owner_select_client_server(cold_bridge.selection, cold_connecting, true, pref)
+    let .Some(cold_server) = cold_pick else { assert false; return }
+    assert cold_server.connection_key == "second"
+    let first_online_second_offline = [
+        first.clone(),
+        bob_server("second", "http://second.test/", "token-second", "offline", bob_caps(false, false)),
+    ]
+    let fail_pick = browser_owner_select_client_server(cold_bridge.selection, first_online_second_offline, true, pref)
+    let .Some(fail_server) = fail_pick else { assert false; return }
+    assert fail_server.connection_key == "first"
+    let fail_plan = cold_bridge.sync(first_online_second_offline, bob_shell(), true, pref)
+    assert fail_plan.selected_connection_key == "first" && fail_plan.negotiated.os_notifications
+    assert fail_plan.client_changed && fail_plan.client_bound
+    let fail_pref = bob_op(fail_plan, protocol.BROWSER_OWNER_PREFERENCE_KEY)
+    let .Some(fail_pref_raw) = fail_pref else { assert false; return }
+    assert fail_pref_raw == r#"[1,"first","first","http://first.test/"]"#
+    assert cold_bridge.selection.selected_id == "first" && cold_bridge.selection.confirmed_online
+    let restored = browser_owner_select_client_server(
+        browser_owner_selection_new(),
+        [first, second_online],
+        true,
+        bob_pref("second", "http://second.test/"),
+    )
+    let .Some(restored_server) = restored else { assert false; return }
+    assert restored_server.connection_key == "second"
+}
+
+test "browser owner sync never rewrites an owner preference written by a future version" {
+    let future = r#"[2,"second","second","http://second.test/",{"extra":true}]"#
+    let first = bob_server("first", "http://first.test/", "token-secret-first", "online", bob_caps(false, true))
+    let second = bob_server("second", "http://second.test/", "token-secret-second", "online", bob_caps(false, false))
+    let bridge = browser_owner_bridge_new()
+    let plan = bridge.sync([first.clone(), second.clone()], bob_shell(), true, future)
+    assert plan.selected_connection_key == "first" && plan.client_changed && plan.negotiated.os_notifications
+    assert plan.ops.is_empty() && bob_op(plan, protocol.BROWSER_OWNER_PREFERENCE_KEY).is_none()
+    assert !protocol.browser_owner_preference_writable(true, future)
+    assert protocol.browser_owner_preference_parse(true, future).is_none()
+    assert bridge.selection.selected_id == "first"
+    let malformed_bridge = browser_owner_bridge_new()
+    let malformed_plan = malformed_bridge.sync([first.clone(), second], bob_shell(), true, "{")
+    assert malformed_plan.selected_connection_key == "first"
+    assert malformed_plan.ops.is_empty() && bob_op(malformed_plan, protocol.BROWSER_OWNER_PREFERENCE_KEY).is_none()
+}
+
+test "browser owner sync fails closed for missing environment session and non-remote shells" {
+    let env_missing = BrowserOwnerServer {
+        connection_key: "env-child", desktop_id: "env-child", endpoint: "http://env.test/",
+        authorized: true, access_token: "token-env", status: "online", host_capabilities: bob_caps(true, false),
+        environment_transport: true, environment_session: false,
+    }
+    let bridge = browser_owner_bridge_new()
+    let plan = bridge.sync([env_missing], bob_shell(), false, "")
+    assert plan.client_changed && plan.environment_missing && plan.reset_settings && plan.mirror_reset
+    assert !plan.client_bound && !plan.refresh_settings && !bridge.has_client
+    assert bob_op(plan, protocol.BROWSER_OWNER_PREFERENCE_KEY).is_some()
+    let before = browser_owner_bridge_new()
+    let server = bob_with_status(
+        "first", "http://first.test/", "token-first", "online", bob_caps(false, true), [bob_status()],
+    )
+    let electron_shell = BrowserOwnerShell {
+        host: "electron", transport: "electron-backend-host", local_backend: true,
+        native_shell: true, native_app_updates: true, native_web_contents: true,
+    }
+    let ignored = before.sync([server.clone()], electron_shell, false, "")
+    assert ignored.ops.is_empty() && ignored.selected_connection_key.is_empty()
+    assert before.agent_store.windows.is_empty() && before.selection.selected_id.is_empty()
+    assert !before.negotiated.os_notifications
+    let unbridged = BrowserOwnerShell { host: "browser", transport: "remote-http-websocket", bridged: false }
+    let ignored2 = before.sync([server], unbridged, false, "")
+    assert ignored2.ops.is_empty() && before.agent_store.windows.is_empty()
+}
+
+test "browser owner switching cannot expose a prior owner's catalog while the new host is loading" {
+    let b = browser_owner_bridge_new()
+    let fresh = bob_with_status("slot", "http://first.test/", "sensitive", "online", bob_caps(true, false), [bob_status()])
+    let first = b.sync([fresh], bob_shell(), false, "")
+    assert first.client_bound && b.windows_loaded && !b.agent_store.windows.is_empty()
+    let next = bob_server("slot", "http://first.test/", "sensitive", "online", bob_caps(false, false))
+    next.desktop_id = "replacement"
+    let rebound = b.sync([next.clone()], bob_shell(), false, "")
+    assert rebound.client_changed && rebound.mirror_reset && rebound.owner_key != first.owner_key
+    assert b.agent_store.windows.is_empty() && !b.windows_loaded && !b.wsl_loaded
+    let .Some(reset) = bob_op(rebound, protocol.BROWSER_OWNER_STATUS_KEY) else {assert false; return}
+    assert reset.contains(r#""windowsLoaded":false"#) && !reset.contains("Model One")
+    assert !reset.contains("sensitive") && !rebound.owner_key.contains("sensitive")
+    let stable = b.sync([next.clone()], bob_shell(), false, "")
+    assert !stable.client_changed && stable.ops.is_empty()
+    next.access_token = "successor"
+    let renewed = b.sync([next], bob_shell(), false, "")
+    assert renewed.client_changed && renewed.owner_key == rebound.owner_key
+    assert !renewed.owner_key.contains("successor")
+}
+
+test "browser owner environment attachment restores the same binding and loss detaches it" {
+    let b = browser_owner_bridge_new()
+    let slot = bob_with_status("env", "http://env.test/", "token", "online", bob_caps(true,true), [bob_status()])
+    slot.environment_transport = true
+    let cold = b.sync([slot.clone()], bob_shell(), false, "")
+    assert cold.environment_missing && !cold.client_bound && !b.negotiated.browser_panel
+    assert b.agent_store.windows.is_empty() && !b.has_client
+    assert !browser_owner_panel_available(b.selection, [slot.clone()], bob_shell(), bob_caps(true, true))
+    slot.environment_session = true
+    let live = b.sync([slot.clone()], bob_shell(), false, "")
+    assert live.client_changed && live.client_bound && live.refresh_settings && b.has_client
+    assert live.agent_copied && b.negotiated.browser_panel && b.negotiated.os_notifications
+    assert browser_owner_panel_available(b.selection, [slot.clone()], bob_shell(), bob_caps(false, false))
+    slot.environment_session = false
+    let lost = b.sync([slot.clone()], bob_shell(), false, "")
+    assert lost.environment_missing && lost.client_changed && lost.mirror_reset && lost.reset_settings
+    assert !lost.client_bound && !b.has_client && !b.negotiated.browser_panel
+    assert !b.windows_loaded && b.agent_store.windows.is_empty()
+    let again = b.sync([slot], bob_shell(), false, "")
+    assert again.environment_missing && !again.client_changed && again.ops.is_empty()
+}
+
+test "browser owner explicit selection withdraws live capability before a replacement server appears" {
+    let b = browser_owner_bridge_new()
+    let live = bob_with_status("first", "http://first.test/", "grant", "online", bob_caps(true,true), [bob_status()])
+    let initial = b.sync([live], bob_shell(), false, "")
+    assert initial.client_bound && b.windows_loaded
+    b.choose("next")
+    assert !b.has_client && !b.windows_loaded && b.agent_store.windows.is_empty()
+    assert !b.negotiated.os_notifications && !b.negotiated.browser_panel
+    let clear = b.sync([], bob_shell(), false, "")
+    assert clear.reset_settings && clear.mirror_reset && !clear.client_bound
+    assert bob_op(clear,protocol.BROWSER_OWNER_STATUS_KEY).is_some()
+}

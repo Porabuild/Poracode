@@ -1,0 +1,25 @@
+namespace state
+
+pub struct RowWindowAnchorRow {
+    pub item_id: str
+    pub top: f64
+}
+
+/// Scroll offset at which the thread's anchored prompt sits flush with the top
+/// of the transcript, or null when no prompt is anchored or its row is not
+/// currently rendered. `rows` are the mounted virtual rows in document order;
+/// `row.top` values are viewport-relative rectangle tops.
+pub fn row_window_prompt_anchor_scroll_top(
+    anchor_item_id: Option<str>,
+    rows: [RowWindowAnchorRow],
+    scroller_top: f64,
+    scroll_top: f64,
+) -> Option<f64> {
+    let .Some(anchor) = anchor_item_id.clone() else { return .None }
+    if anchor.is_empty() { return .None }
+    for row in rows {
+        if row.item_id != anchor { continue }
+        return .Some(scroll_top + row.top - scroller_top)
+    }
+    .None
+}

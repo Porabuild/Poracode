@@ -1,0 +1,280 @@
+namespace state
+
+priv fn proc_test_http_server() -> protocol.McpServer {
+    protocol.McpServer {
+        id: "mcp-proc-1", name: "demo-mcp", description: "", enabled: true, timeout_ms: 30000
+        transport: protocol.McpTransport { kind: "http", url: "https://mcp.example.test/" }
+    }
+}
+
+priv fn proc_test_page(mut c: Connection) -> ServerPage {
+    let p = ServerPage {}
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    sp_load(mut p, mut c, pid, loc, "{\"servers\":[]}", "{}", false)
+    move p
+}
+
+// ── 9 MCP Procedures (v3.schema contract-validated + live ServerPage.update) ──
+
+test "procedure getNativeMcpSetup validates schema payload and parses host setup status" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    assert p.mcp_procs.get_native_mcp_setup(mut c, "sample-agent")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call" && protocol.call_name(req.body)? == "getNativeMcpSetup"
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("agentKind")?.as_str()? == "sample-agent" && payload.field("env")?.field("kind")?.as_str()? == "native"
+    let wire = "{\"result\":{\"supported\":true,\"configPath\":\"/Users/dev/.agent.json\",\"revision\":\"rev-1\",\"candidates\":[{\"id\":\"c1\",\"name\":\"demo\",\"target\":\"t\",\"eligible\":true,\"conflict\":false,\"installed\":false}],\"installedNames\":[\"demo\"],\"modifiedNames\":[]}}"
+    assert c.accept(req, 200, wire, "")
+    p.update(mut c, true, pid, loc, .Browser)
+    let .Some(setup) = p.mcp_procs.native_setup else { assert false; return }
+    assert setup.supported && setup.config_path == "/Users/dev/.agent.json" && setup.revision == "rev-1"
+    assert setup.candidate_count == 1 && setup.installed_names == ["demo"]
+}
+
+test "procedure applyNativeMcpSetup sends install and remove lists against revision and updates status" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    assert !p.mcp_procs.apply_native_mcp_setup(mut c, "sample-agent", "", "", [], [])
+    assert p.mcp_procs.apply_native_mcp_setup(mut c, "sample-agent", "Ubuntu", "rev-1", ["srv-1"], ["old-srv"])
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "applyNativeMcpSetup"
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("env")?.field("kind")?.as_str()? == "wsl" && payload.field("env")?.field("distro")?.as_str()? == "Ubuntu"
+    assert payload.field("revision")?.as_str()? == "rev-1"
+    assert payload.field("installIds")?.decode<Vec<str>>()? == ["srv-1"]
+    assert payload.field("removeNames")?.decode<Vec<str>>()? == ["old-srv"]
+    let wire = "{\"result\":{\"supported\":true,\"configPath\":\"/home/dev/.agent.json\",\"revision\":\"rev-2\",\"candidates\":[],\"installedNames\":[\"srv-1\"],\"modifiedNames\":[]}}"
+    assert c.accept(req, 200, wire, "")
+    p.update(mut c, true, pid, loc, .Browser)
+    let .Some(setup) = p.mcp_procs.native_setup else { assert false; return }
+    assert setup.revision == "rev-2" && setup.installed_names == ["srv-1"]
+}
+
+test "procedure reloadAgentMcpServers dispatches exact agentKind and tracks completion" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    assert p.mcp_procs.reload_agent_mcp_servers(mut c, "sample-agent")
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "reloadAgentMcpServers"
+    assert std.json.Cursor.new(req.body).field("payload")?.field("agentKind")?.as_str()? == "sample-agent"
+    assert c.accept(req, 200, "{}", "")
+    p.update(mut c, true, pid, loc, .Browser)
+    assert p.mcp_procs.reload_count == 1 && p.mcp_procs.last_error.is_empty()
+}
+
+test "procedure controlMcpApp validates ui resource URI and schema payload and stores result" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    let sid = "550e8400-e29b-41d4-a716-446655440000"
+    let rid = "550e8400-e29b-41d4-a716-446655440001"
+    assert !p.mcp_procs.control_mcp_app(mut c, "t1", sid, "inspect", "https://bad", rid, "{\"type\":\"listTools\"}")
+    assert p.mcp_procs.control_mcp_app(mut c, "t1", sid, "inspect", "ui://demo/panel", rid, "{\"type\":\"listTools\"}")
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "controlMcpApp"
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("threadId")?.as_str()? == "t1" && payload.field("app")?.field("resourceUri")?.as_str()? == "ui://demo/panel"
+    assert payload.field("action")?.field("type")?.as_str()? == "listTools"
+    assert c.accept(req, 200, "{\"result\":{\"result\":{\"tools\":[]}}}", "")
+    p.update(mut c, true, pid, loc, .Browser)
+    assert p.mcp_procs.last_app_result.contains("\"tools\":[]")
+}
+
+test "procedure probeMcpServer forwards canonical server and optional projectLocation and parses tool count" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    assert p.mcp_procs.probe_mcp_server(mut c, proc_test_http_server(), loc.clone())
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "probeMcpServer"
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("server")?.field("id")?.as_str()? == "mcp-proc-1"
+    assert payload.opt_field("projectLocation")?.is_some()
+    let wire = "{\"result\":{\"status\":\"available\",\"latencyMs\":12,\"environment\":{\"runtime\":\"host\",\"projectScoped\":true},\"toolCount\":2}}"
+    assert c.accept(req, 200, wire, "")
+    p.update(mut c, true, pid, loc, .Browser)
+    assert p.mcp_procs.last_probe_status == "available" && p.mcp_procs.last_probe_tools == 2
+}
+
+test "procedure getMcpOauthStatus reads authenticatedUrls for global and workspace scopes" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    assert p.mcp_procs.get_mcp_oauth_status(mut c, loc.clone())
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "getMcpOauthStatus"
+    assert c.accept(req, 200, "{\"result\":{\"authenticatedUrls\":[\"https://mcp.example.test/\"]}}", "")
+    p.update(mut c, true, pid, loc, .Browser)
+    assert p.mcp_procs.oauth_authenticated_urls == ["https://mcp.example.test/"]
+}
+
+test "procedure beginMcpServerOauth handles redirect flow metadata against v3 schema" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    assert p.mcp_procs.begin_mcp_server_oauth(mut c, proc_test_http_server(), loc.clone())
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "beginMcpServerOauth"
+    assert std.json.Cursor.new(req.body).field("payload")?.field("server")?.field("name")?.as_str()? == "demo-mcp"
+    let wire = "{\"result\":{\"status\":\"redirect\",\"flowId\":\"flow-99\",\"authorizationUrl\":\"https://auth.example.test/authorize\"}}"
+    assert c.accept(req, 200, wire, "")
+    p.update(mut c, true, pid, loc, .Browser)
+    assert p.mcp_procs.oauth_status == "redirect" && p.mcp_procs.oauth_flow_id == "flow-99"
+    assert p.mcp_procs.oauth_redirect_url == "https://auth.example.test/authorize"
+}
+
+test "procedure waitMcpServerOauth forwards flowId and optional callback URL to completion" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    assert p.mcp_procs.wait_mcp_server_oauth(mut c, "flow-99", "http://127.0.0.1:49150/cb?code=1", "https://mcp.example.test/", loc.clone())
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "waitMcpServerOauth"
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("flowId")?.as_str()? == "flow-99"
+    assert payload.field("callback")?.field("serverUrl")?.as_str()? == "https://mcp.example.test/"
+    assert c.accept(req, 200, "{\"result\":{\"status\":\"authorized\"}}", "")
+    p.update(mut c, true, pid, loc, .Browser)
+    assert p.mcp_procs.oauth_status == "authorized"
+}
+
+test "procedure clearMcpServerOauth sends target URL and respects scope fencing" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    c.scopes = 0
+    assert !p.mcp_procs.clear_mcp_server_oauth(mut c, "https://mcp.example.test/")
+    assert p.mcp_procs.last_error == "permission-denied" && c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    assert p.mcp_procs.clear_mcp_server_oauth(mut c, "https://mcp.example.test/", loc.clone())
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "clearMcpServerOauth"
+    assert std.json.Cursor.new(req.body).field("payload")?.field("url")?.as_str()? == "https://mcp.example.test/"
+    assert c.accept(req, 200, "{}", "")
+    p.update(mut c, true, pid, loc, .Browser)
+    assert p.mcp_procs.oauth_cleared_count == 1
+}
+
+// ── 7 Plugin Procedures (v3.schema contract-validated + live ServerPage.update)
+
+test "procedure refreshPlugins rescans plugin roots and records userPluginsDir" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    assert p.plugin_procs.refresh_plugins(mut c, loc.clone())
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "refreshPlugins"
+    assert c.accept(req, 200, "{\"result\":{\"plugins\":[],\"userPluginsDir\":\"/Users/dev/.poracode/plugins\"}}", "")
+    p.update(mut c, true, pid, loc, .Browser)
+    assert p.plugin_procs.refreshed_plugin_count == 0 && p.plugin_procs.user_plugins_dir == "/Users/dev/.poracode/plugins"
+}
+
+test "procedure pluginCatalog lists catalogs and installations against strict schema" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    assert p.plugin_procs.plugin_catalog(mut c, "{\"action\":\"list\"}")
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "pluginCatalog"
+    assert std.json.Cursor.new(req.body).field("payload")?.field("action")?.as_str()? == "list"
+    assert c.accept(req, 200, "{\"result\":{\"catalogs\":[],\"installations\":[]}}", "")
+    p.update(mut c, true, pid, loc, .Browser)
+    assert p.plugin_procs.catalog_count == 0 && p.plugin_procs.installation_count == 0
+}
+
+test "procedure pluginAccounts lists plugin service accounts against strict schema" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    assert p.plugin_procs.plugin_accounts(mut c, "{\"action\":\"list\",\"pluginName\":\"demo-plugin\"}")
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "pluginAccounts"
+    assert std.json.Cursor.new(req.body).field("payload")?.field("pluginName")?.as_str()? == "demo-plugin"
+    assert c.accept(req, 200, "{\"result\":{\"accounts\":[]}}", "")
+    p.update(mut c, true, pid, loc, .Browser)
+    assert p.plugin_procs.account_count == 0 && p.plugin_procs.last_error.is_empty()
+}
+
+test "procedure manageAgentPlugins requires target for mutations and parses returned packages" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    assert !p.plugin_procs.manage_agent_plugins(mut c, "sample-agent", "", "install", " ")
+    assert p.plugin_procs.manage_agent_plugins(mut c, "sample-agent", "", "install", "demo-plugin@1.0.0")
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "manageAgentPlugins"
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("action")?.as_str()? == "install" && payload.field("target")?.as_str()? == "demo-plugin@1.0.0"
+    let wire = "{\"result\":{\"packages\":[{\"target\":\"demo-plugin@1.0.0\",\"id\":\"demo-plugin\",\"version\":\"1.0.0\",\"status\":\"active\",\"outdated\":false,\"server\":true,\"terminal\":false}]}}"
+    assert c.accept(req, 200, wire, "")
+    p.update(mut c, true, pid, loc, .Browser)
+    assert p.plugin_procs.packages.len() == 1 && p.plugin_procs.packages[0].id == "demo-plugin" && p.plugin_procs.packages[0].status == "active"
+}
+
+test "procedure getAgentHookPluginStatuses queries requested environments and parses status rows" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    assert p.plugin_procs.get_agent_hook_plugin_statuses(mut c, "sample-agent", ["", "Ubuntu"])
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "getAgentHookPluginStatuses"
+    let wire = "{\"result\":[{\"agentKind\":\"sample-agent\",\"env\":{\"kind\":\"native\"},\"supported\":true,\"installed\":false,\"bundledVersion\":\"1.0.0\",\"canUninstall\":false}]}"
+    assert c.accept(req, 200, wire, "")
+    p.update(mut c, true, pid, loc, .Browser)
+    assert p.plugin_procs.hook_statuses.len() == 1 && p.plugin_procs.hook_statuses[0].supported && !p.plugin_procs.hook_statuses[0].installed
+}
+
+test "procedure installAgentHookPlugin installs hook plugin and stores updated status" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    assert p.plugin_procs.install_agent_hook_plugin(mut c, "sample-agent")
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "installAgentHookPlugin"
+    let wire = "{\"result\":{\"status\":{\"agentKind\":\"sample-agent\",\"env\":{\"kind\":\"native\"},\"supported\":true,\"installed\":true,\"bundledVersion\":\"1.0.0\",\"canUninstall\":true}}}"
+    assert c.accept(req, 200, wire, "")
+    p.update(mut c, true, pid, loc, .Browser)
+    let .Some(st) = p.plugin_procs.last_hook_status else { assert false; return }
+    assert st.installed && st.can_uninstall
+}
+
+test "procedure uninstallAgentHookPlugin uninstalls hook plugin and drops stale epoch jobs" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = proc_test_page(mut c)
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    assert p.plugin_procs.uninstall_agent_hook_plugin(mut c, "sample-agent")
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "uninstallAgentHookPlugin"
+    let wire = "{\"result\":{\"status\":{\"agentKind\":\"sample-agent\",\"env\":{\"kind\":\"native\"},\"supported\":true,\"installed\":false,\"bundledVersion\":\"1.0.0\",\"canUninstall\":false}}}"
+    assert c.accept(req, 200, wire, "")
+    p.update(mut c, true, pid, loc, .Browser)
+    let .Some(st) = p.plugin_procs.last_hook_status else { assert false; return }
+    assert !st.installed && !st.can_uninstall
+    // Host/epoch change clears in-flight procedure jobs safely.
+    assert p.plugin_procs.uninstall_agent_hook_plugin(mut c, "sample-agent")
+    assert p.plugin_procs.jobs.len() == 1
+    c.epoch += 1
+    p.plugin_procs.reconcile(mut c)
+    assert p.plugin_procs.jobs.is_empty()
+}

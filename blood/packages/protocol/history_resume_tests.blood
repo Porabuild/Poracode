@@ -1,0 +1,153 @@
+namespace protocol
+
+priv fn hr_path_invalid(thread_id: str, cursor: str, options: HistoryResumeOptions) -> bool {
+    let parsed: Option<str> = try history_resume_path(thread_id, cursor, options)
+    parsed.is_none()
+}
+
+priv fn hr_response_invalid(text: str, thread_id: str) -> bool {
+    let parsed: Option<HistoryResumeResponse> = try history_resume_response(text, thread_id)
+    parsed.is_none()
+}
+
+priv fn hr_bulk_invalid(events_json: str) -> bool {
+    let parsed: Option<HistoryResumeFilteredEvents> = try history_resume_bulk_events(events_json)
+    parsed.is_none()
+}
+
+priv fn hr_proto_item_started(thread_id: str, item_id: str) -> str {
+    "{\"type\":\"item.started\",\"threadId\":${std.json.encode(thread_id)},\"itemId\":${std.json.encode(item_id)},\"itemType\":\"assistant_message\"}"
+}
+
+priv fn hr_proto_delta(thread_id: str, item_id: str, delta: str) -> str {
+    "{\"type\":\"content.delta\",\"threadId\":${std.json.encode(thread_id)},\"itemId\":${std.json.encode(item_id)},\"stream\":\"assistant_text\",\"delta\":${std.json.encode(delta)}}"
+}
+
+priv fn hr_proto_item_completed(thread_id: str, item_id: str) -> str {
+    "{\"type\":\"item.completed\",\"threadId\":${std.json.encode(thread_id)},\"itemId\":${std.json.encode(item_id)}}"
+}
+
+priv fn hr_proto_turn_completed(thread_id: str, turn_id: str) -> str {
+    "{\"type\":\"turn.completed\",\"threadId\":${std.json.encode(thread_id)},\"turnId\":${std.json.encode(turn_id)},\"state\":\"completed\"}"
+}
+
+priv fn hr_proto_snapshot(thread_id: str, snapshot_seq: u64, cursor: Option<str>) -> str {
+    let cursor_field = if cursor is .Some(value) {
+        ",\"runtimeResumeCursor\":${std.json.encode(value)}"
+    } else { "" }
+    "{\"reads\":\"bounded-v1\",\"completedTurnsNextCursor\":null,\"snapshotSeq\":$snapshot_seq,\"thread\":{\"id\":${std.json.encode(thread_id)}}$cursor_field}"
+}
+
+test "history resume protocol: builds canonical resume paths with encoded identities and budgets" {
+    assert history_resume_path("thread-1", "hr1.cursor",
+        HistoryResumeOptions { after_seq: .Some(42), target_timeline_entry_count: .Some(20), omit_scrollback: true })? ==
+        "/api/threads/thread-1/history/changes?reads=bounded-v1&notices=v1&cursor=hr1.cursor&afterSeq=42&projection=details-v1&deferBodies=file_change&targetTimelineEntryCount=20&omitScrollback=1&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert history_resume_path("thread space", "hr1.a+b/c=",
+        HistoryResumeOptions { max_wire_bytes: 12000, max_decode_bytes: 24000 })? ==
+        "/api/threads/thread%20space/history/changes?reads=bounded-v1&notices=v1&cursor=hr1.a%2Bb%2Fc%3D&projection=details-v1&deferBodies=file_change&maxBytes=12000&maxDecodeBytes=24000"
+    assert history_resume_path("thread", "hr1.cursor", HistoryResumeOptions {})? ==
+        "/api/threads/thread/history/changes?reads=bounded-v1&notices=v1&cursor=hr1.cursor&projection=details-v1&deferBodies=file_change&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert hr_path_invalid("", "hr1.cursor", HistoryResumeOptions {})
+    assert hr_path_invalid("thread", "", HistoryResumeOptions {})
+    let oversized = "x"
+    for _ in 0..4096 { oversized.push("x") }
+    assert hr_path_invalid("thread", oversized, HistoryResumeOptions {})
+    assert hr_path_invalid("thread", "hr1.cursor", HistoryResumeOptions { after_seq: .Some(9007199254740992) })
+    assert hr_path_invalid("thread", "hr1.cursor", HistoryResumeOptions { target_timeline_entry_count: .Some(0) })
+    assert hr_path_invalid("thread", "hr1.cursor", HistoryResumeOptions { target_timeline_entry_count: .Some(101) })
+    assert hr_path_invalid("thread", "hr1.cursor", HistoryResumeOptions { max_wire_bytes: 0 })
+    assert hr_path_invalid("thread", "hr1.cursor", HistoryResumeOptions { max_decode_bytes: 0 })
+}
+
+test "history resume protocol: decodes snapshot and event envelopes with strict identity and sequence checks" {
+    let thread_id = "thread-1"
+    let started = hr_proto_item_started(thread_id, "reply")
+    let delta = hr_proto_delta(thread_id, "reply", "Recovered")
+    let completed = hr_proto_item_completed(thread_id, "reply")
+    let control = hr_proto_turn_completed(thread_id, "turn-1")
+    let notice = "{\"kind\":\"history-incomplete\",\"source\":\"exact\",\"reason\":\"thread-events\",\"refusedEvents\":1,\"refusedBytes\":2,\"acknowledgedCount\":1,\"firstAcknowledgedAt\":1,\"lastAcknowledgedAt\":2}"
+    let events_body = "{\"kind\":\"events\",\"snapshotSeq\":12,\"runtimeResumeCursor\":\"hr1.next\",\"thread\":{\"id\":\"thread-1\"},\"completedTurns\":[{\"startedAt\":\"2026-01-01T00:00:00.000Z\",\"endedAt\":\"2026-01-01T00:00:05.000Z\",\"anchorItemId\":null}],\"completedTurnsNextCursor\":null,\"contextUsage\":null,\"backgroundTasks\":[],\"runtimeNotice\":$notice,\"batches\":[{\"seq\":11,\"events\":[$started,$delta,$completed]},{\"seq\":12,\"events\":[$control]}]}"
+
+    let decoded = history_resume_response(events_body, thread_id)?
+    assert decoded.kind == .Events && decoded.thread_id == thread_id
+    assert decoded.snapshot_seq == 12u64 && decoded.runtime_resume_cursor == "hr1.next"
+    assert decoded.completed_turns.len() == 1u64
+    assert decoded.completed_turns[0].started_at == "2026-01-01T00:00:00.000Z"
+    assert decoded.completed_turns[0].ended_at == "2026-01-01T00:00:05.000Z"
+    assert decoded.completed_turns_next_cursor.is_none()
+    assert decoded.context_usage_json == "null" && decoded.background_tasks_json == "[]"
+    let .Some(held_notice) = decoded.runtime_notice else { assert false; return }
+    assert held_notice.reason == "thread-events" && held_notice.refused_events == 1
+    assert decoded.batches.len() == 2u64
+    assert decoded.batches[0].seq == 11u64 && decoded.batches[1].seq == 12u64
+    assert decoded.batches[0].events.len() == 3u64
+    assert decoded.batches[0].events[0].kind == "item.started"
+    assert decoded.batches[1].events[0].kind == "turn.completed"
+    let snap_text = hr_proto_snapshot(thread_id, 5u64, .Some("hr1.cursor"))
+    let snapshot_with_cursor = "{\"kind\":\"snapshot\",\"snapshot\":$snap_text}"
+    let snapshot = history_resume_response(snapshot_with_cursor, thread_id)?
+    assert snapshot.kind == .Snapshot && snapshot.snapshot_seq == 5u64
+    assert snapshot.runtime_resume_cursor == "hr1.cursor"
+    assert snapshot.snapshot_json.contains("\"reads\":\"bounded-v1\"")
+    let bare_text = hr_proto_snapshot(thread_id, 6u64, .None)
+    let snapshot_without_cursor = "{\"kind\":\"snapshot\",\"snapshot\":$bare_text}"
+    let bare = history_resume_response(snapshot_without_cursor, thread_id)?
+    assert bare.kind == .Snapshot && bare.runtime_resume_cursor.is_empty()
+    let foreign_text = hr_proto_snapshot("other", 5u64, .Some("hr1.cursor"))
+    assert hr_response_invalid("{\"kind\":\"snapshot\",\"snapshot\":$foreign_text}", thread_id)
+    assert hr_response_invalid("{\"kind\":\"snapshot\",\"snapshot\":{\"completedTurnsNextCursor\":null,\"snapshotSeq\":5,\"thread\":{\"id\":\"thread-1\"}}}", thread_id)
+    assert hr_response_invalid("{\"kind\":\"snapshot\",\"snapshot\":{\"reads\":\"bounded-v1\",\"completedTurnsNextCursor\":null,\"snapshotSeq\":5,\"thread\":{\"id\":\"thread-1\"},\"runtimeResumeCursor\":null}}", thread_id)
+    assert hr_response_invalid("{\"kind\":\"snapshot\"}", thread_id)
+    assert hr_response_invalid("{\"kind\":\"events\",\"snapshotSeq\":12,\"runtimeResumeCursor\":\"hr1.next\",\"thread\":{\"id\":\"other\"},\"completedTurns\":[],\"contextUsage\":null,\"batches\":[]}", thread_id)
+    assert hr_response_invalid(events_body.replace("\"type\":\"content.delta\",\"threadId\":\"thread-1\"", "\"type\":\"content.delta\",\"threadId\":\"other\""), thread_id)
+    assert hr_response_invalid(events_body.replace("\"seq\":12", "\"seq\":13"), thread_id)
+    let reversed = "{\"kind\":\"events\",\"snapshotSeq\":12,\"runtimeResumeCursor\":\"hr1.next\",\"thread\":{\"id\":\"thread-1\"},\"completedTurns\":[],\"contextUsage\":null,\"batches\":[{\"seq\":12,\"events\":[$control]},{\"seq\":11,\"events\":[$control]}]}"
+    assert hr_response_invalid(reversed, thread_id)
+    assert hr_response_invalid(events_body.replace("\"runtimeResumeCursor\":\"hr1.next\",", "\"runtimeResumeCursor\":\"\","), thread_id)
+    assert hr_response_invalid(events_body.replace("\"runtimeResumeCursor\":\"hr1.next\",", ""), thread_id)
+    assert hr_response_invalid(events_body.replace("\"contextUsage\":null,", ""), thread_id)
+    assert hr_response_invalid(events_body.replace("\"completedTurns\":[{\"startedAt\":\"2026-01-01T00:00:00.000Z\",\"endedAt\":\"2026-01-01T00:00:05.000Z\",\"anchorItemId\":null}],", ""), thread_id)
+    assert hr_response_invalid(events_body.replace("\"backgroundTasks\":[]", "\"backgroundTasks\":{}"), thread_id)
+    assert hr_response_invalid("$events_body {}", thread_id)
+    assert hr_response_invalid("[]", thread_id)
+    assert hr_response_invalid("not json", thread_id)
+    assert hr_response_invalid(events_body.replace("\"kind\":\"events\"", "\"kind\":\"other\""), thread_id)
+    assert hr_response_invalid(events_body.replace("\"completedTurnsNextCursor\":null", "\"completedTurnsNextCursor\":\"bad\""), thread_id)
+    let with_turns_cursor = events_body.replace("\"completedTurnsNextCursor\":null", "\"completedTurnsNextCursor\":\"ct1.eyJpIjowfQ\"")
+    let turns_cursor_response = history_resume_response(with_turns_cursor, thread_id)?
+    assert turns_cursor_response.completed_turns_next_cursor == .Some("ct1.eyJpIjowfQ")
+}
+
+test "history resume protocol: filters replay batches to exact bulk content events" {
+    let thread_id = "thread-1"
+    let started = hr_proto_item_started(thread_id, "reply")
+    let delta = hr_proto_delta(thread_id, "reply", "é漢🚀\\n\"quoted\"")
+    let completed = hr_proto_item_completed(thread_id, "reply")
+    let control = hr_proto_turn_completed(thread_id, "turn-1")
+    let updated = "{\"type\":\"item.updated\",\"threadId\":\"thread-1\",\"itemId\":\"reply\",\"payload\":{\"text\":\"updated\"}}"
+    let batch = "[$started,$delta,$control,$completed,$updated]"
+    let filtered = history_resume_bulk_events(batch)?
+    assert filtered.applied == 4u64 && filtered.skipped == 1u64
+    assert filtered.json.contains(started)
+    assert filtered.json.contains(delta)
+    assert filtered.json.contains(completed)
+    assert filtered.json.contains(updated)
+    assert !filtered.json.contains(control)
+    let rows = std.json.Cursor.new(filtered.json)
+    if !(rows.kind()? is .Array) { assert false; return }
+    let count = 0u64
+    while rows.next_elem()? is .Some(row) {
+        let event = runtime(row)?
+        assert history_resume_bulk_event(event.kind)
+        count += 1u64
+    }
+    assert count == 4u64
+    let only_control = history_resume_bulk_events("[$control]")?
+    assert only_control.applied == 0u64 && only_control.skipped == 1u64 && only_control.json == "[]"
+    assert history_resume_bulk_event("content.delta")
+    assert !history_resume_bulk_event("turn.completed") && !history_resume_bulk_event("request.opened")
+    assert hr_bulk_invalid("{}")
+    assert hr_bulk_invalid("not json")
+    assert hr_bulk_invalid("[{\"type\":\"content.delta\",\"threadId\":\"thread-1\"}]")
+    assert hr_bulk_invalid("[{\"type\":\"future\",\"threadId\":\"thread-1\"}]")
+}

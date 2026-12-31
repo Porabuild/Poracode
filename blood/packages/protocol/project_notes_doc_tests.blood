@@ -1,0 +1,170 @@
+namespace protocol
+
+priv fn note_doc_same(left: str, right: str) -> bool fails { std.json.Bad } {
+    let a = std.json.Value.parse(left)?
+    let b = std.json.Value.parse(right)?
+    a.encode() == b.encode()
+}
+
+test "round-trips the saved document shape from Tiptap 3.27.1" {
+    let saved = r#"{"type":"doc","content":[{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Notes"}]},{"type":"paragraph","content":[{"type":"text","marks":[{"type":"bold"}],"text":"Bold"},{"type":"hardBreak"},{"type":"text","marks":[{"type":"italic"}],"text":"Italic"}]},{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"Task"}]}]}]},{"type":"codeBlock","attrs":{"language":null},"content":[{"type":"text","text":"const saved = true;"}]},{"type":"blockquote","content":[{"type":"paragraph","content":[{"type":"text","text":"Quote"}]}]},{"type":"horizontalRule"}]}"#
+    let parsed = project_notes_doc_read(saved)
+    let .Some(doc) = parsed else { assert false; return }
+    let encoded = project_notes_doc_encode(doc)
+    assert encoded == saved
+    assert note_doc_same(encoded, saved)?
+    let again = project_notes_doc_read(encoded)
+    let .Some(round) = again else { assert false; return }
+    assert project_notes_doc_encode(round) == saved
+    assert project_notes_doc_blocks(doc).len() == 6u64
+    let blocks = project_notes_doc_blocks(doc)
+    assert blocks[0].style == "heading" && blocks[0].level == 2u64 && blocks[0].text == "Notes"
+    assert blocks[1].text == "Bold\nItalic"
+    assert blocks[2].style == "bullet" && blocks[2].text == "Task"
+    assert blocks[3].style == "code" && blocks[3].text == "const saved = true;"
+    assert blocks[4].style == "quote" && blocks[4].text == "Quote"
+    assert blocks[5].style == "rule" && !blocks[5].editable
+    for bad in ["{bad", "[]", "{\"type\":\"paragraph\"}", "{\"type\":\"doc\",\"content\":{}}"] {
+        assert project_notes_doc_read(bad).is_none()
+    }
+    assert project_notes_doc_read("null").is_none()
+}
+
+test "wraps a note paragraph without mixing ProseMirror model instances" {
+    let source = r#"{"type":"doc","content":[{"type":"paragraph","attrs":{"textAlign":"left"},"content":[{"type":"text","text":"Notes example"}]}]}"#
+    let parsed = project_notes_doc_read(source)
+    let .Some(doc) = parsed else { assert false; return }
+    let root = doc.clone()
+    assert project_notes_doc_wrap_in(mut root, 0, "blockquote")
+    assert root.content[0].kind == "blockquote"
+    assert root.content[0].attrs.is_empty() && root.content[0].marks.is_empty()
+    assert root.content[0].content.len() == 1u64
+    assert root.content[0].content[0].kind == "paragraph"
+    assert root.content[0].content[0].attrs == "{\"textAlign\":\"left\"}"
+    assert root.content[0].content[0].text.is_empty()
+    assert root.content[0].content[0].content[0].text == "Notes example"
+    assert project_notes_doc_plain_text(root) == "Notes example"
+    assert project_notes_doc_encode(doc) == source
+    let encoded = project_notes_doc_encode(root)
+    assert note_doc_same(encoded, r#"{"type":"doc","content":[{"type":"blockquote","content":[{"type":"paragraph","attrs":{"textAlign":"left"},"content":[{"type":"text","text":"Notes example"}]}]}]}"#)?
+    assert !project_notes_doc_wrap_in(mut root, 9, "blockquote")
+    assert !project_notes_doc_wrap_in(mut root, 0, "heading")
+}
+
+test "project notes doc preserves unknown nodes, attrs, marks and fields while editing prose" {
+    let saved = r#"{"type":"doc","attrs":{"documentFuture":true},"content":[{"type":"heading","attrs":{"level":2,"futureAttr":{"x":true}},"content":[{"type":"text","text":"Notes"}]},{"type":"paragraph","attrs":{"textAlign":"center"},"content":[{"type":"text","marks":[{"type":"bold"},{"type":"link","attrs":{"href":"https://example.test/design"}}],"text":"Bold link"},{"type":"hardBreak"},{"type":"text","text":"Tail"}]},{"type":"futureNode","attrs":{"opaque":[1,2,{"nested":"Ω"}]},"content":[]}]}"#
+    let parsed = project_notes_doc_read(saved)
+    let .Some(doc) = parsed else { assert false; return }
+    assert doc.attrs == "{\"documentFuture\":true}"
+    let root = doc.clone()
+    assert project_notes_doc_set_path_text(mut root, [1], "Changed\nTail")
+    assert project_notes_doc_set_path_text(mut root, [0], "Renamed")
+    let encoded = project_notes_doc_encode(root)
+    let reparse = project_notes_doc_read(encoded)
+    let .Some(read) = reparse else { assert false; return }
+    assert read.attrs == "{\"documentFuture\":true}"
+    assert read.content.len() == 3u64
+    assert read.content[0].kind == "heading" && read.content[0].attrs == "{\"level\":2,\"futureAttr\":{\"x\":true}}"
+    assert read.content[0].content[0].text == "Renamed"
+    assert read.content[1].attrs == "{\"textAlign\":\"center\"}"
+    assert read.content[1].content.len() == 3u64
+    assert read.content[1].content[0].kind == "text" && read.content[1].content[0].text == "Changed"
+    assert read.content[1].content[0].marks.len() == 2u64
+    assert read.content[1].content[0].marks[1].raw == "{\"type\":\"link\",\"attrs\":{\"href\":\"https://example.test/design\"}}"
+    assert read.content[1].content[1].kind == "hardBreak"
+    assert read.content[1].content[2].text == "Tail"
+    assert read.content[2].kind == "futureNode"
+    assert read.content[2].attrs == "{\"opaque\":[1,2,{\"nested\":\"Ω\"}]}"
+    assert read.content[2].content.is_empty()
+    assert project_notes_doc_plain_text(root) == "Renamed\nChanged\nTail"
+}
+
+test "project notes doc toggles inline marks over a selection and keeps other marks" {
+    let source = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","marks":[{"type":"link","attrs":{"href":"https://example.test"}}],"text":"Notes example 東京"}]}]}"#
+    let parsed = project_notes_doc_read(source)
+    let .Some(doc) = parsed else { assert false; return }
+    let root = doc.clone()
+    assert project_notes_doc_toggle_mark(mut root, [0], 0, 5, "bold")
+    let blocks = project_notes_doc_blocks(root)
+    assert blocks[0].text == "Notes example 東京"
+    let stored = project_notes_doc_read(project_notes_doc_encode(root))
+    let .Some(marked) = stored else { assert false; return }
+    assert marked.content[0].content.len() == 2u64
+    assert marked.content[0].content[0].text == "Notes"
+    assert marked.content[0].content[0].marks.len() == 2u64
+    assert marked.content[0].content[0].marks[0].kind == "link"
+    assert marked.content[0].content[0].marks[1].kind == "bold"
+    assert marked.content[0].content[1].text == " example 東京"
+    assert marked.content[0].content[1].marks.len() == 1u64
+    assert project_notes_doc_toggle_mark(mut root, [0], 6, 13, "italic")
+    assert project_notes_doc_toggle_mark(mut root, [0], 0, 5, "bold")
+    let reparse = project_notes_doc_read(project_notes_doc_encode(root))
+    let .Some(final) = reparse else { assert false; return }
+    let all = final.content[0].content.clone()
+    assert all[0].marks.len() == 1u64 && all[0].marks[0].kind == "link"
+    let italic = all.find_index { node => node.marks.any { mark => mark.kind == "italic" } } ?? 99u64
+    assert italic != 99u64 && all[italic].text == "example"
+    assert !project_notes_doc_toggle_mark(mut root, [0], 2, 2, "bold")
+    assert !project_notes_doc_toggle_mark(mut root, [0], 0, 999, "bold")
+    assert !project_notes_doc_toggle_mark(mut root, [0], 0, 5, "code")
+}
+
+test "project notes doc projects nested blocks and converts markdown block kinds" {
+    let source = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Lead"}]},{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"One"}]},{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"Deep"}]}]}]}]}]},{"type":"orderedList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"First"}]}]},{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"Second"}]}]}]},{"type":"futureNode","attrs":{"k":1}}]}"#
+    let parsed = project_notes_doc_read(source)
+    let .Some(doc) = parsed else { assert false; return }
+    let blocks = project_notes_doc_blocks(doc)
+    assert blocks.len() == 6u64
+    assert blocks[0].style == "paragraph" && blocks[0].text == "Lead"
+    assert blocks[1].style == "bullet" && blocks[1].text == "One" && blocks[1].path == [1, 0, 0]
+    assert blocks[2].style == "bullet" && blocks[2].text == "Deep" && blocks[2].depth == 2u64
+    assert blocks[3].style == "ordered" && blocks[3].ordinal == 1u64 && blocks[3].text == "First"
+    assert blocks[4].style == "ordered" && blocks[4].ordinal == 2u64 && blocks[4].text == "Second"
+    assert blocks[5].style == "unknown" && blocks[5].node_kind == "futureNode" && !blocks[5].editable
+    assert blocks[5].raw.contains("\"k\":1")
+    let root = doc.clone()
+    assert project_notes_doc_convert_block(mut root, [0], "heading", "{\"level\":1}", "Title")
+    let converted = project_notes_doc_blocks(root)
+    assert converted[0].style == "heading" && converted[0].level == 1u64 && converted[0].text == "Title"
+    let second = doc.clone()
+    assert project_notes_doc_convert_block(mut second, [0], "codeBlock", "{\"language\":null}", "let x = 1")
+    let second_blocks = project_notes_doc_blocks(second)
+    assert second_blocks[0].style == "code" && second_blocks[0].text == "let x = 1"
+    let blank = project_notes_doc_new()
+    assert project_notes_doc_is_empty(blank)
+    let filled = blank.clone()
+    assert project_notes_doc_set_path_text(mut filled, [0], "Not empty")
+    assert !project_notes_doc_is_empty(filled)
+    let cleared = filled.clone()
+    assert project_notes_doc_set_path_text(mut cleared, [0], "")
+    assert project_notes_doc_is_empty(cleared)
+}
+
+test "project notes doc round-trips generated unknown attribute shapes" {
+    let root = ProjectNotesDocNode {
+        kind: "doc", attrs: "{\"seed\":7,\"matrix\":[1,2,3],\"nested\":{\"a\":null}}",
+        has_content: true, content: []
+    }
+    let doc = root.clone()
+    for i in 0..32u64 {
+        let label = "Paragraph $i 東京 \"quoted\"\nsecond line"
+        let block = ProjectNotesDocNode {
+            kind: if i % 3u64 == 0u64 { "heading" } else { "paragraph" },
+            attrs: if i % 3u64 == 0u64 { "{\"level\":${(i % 3u64) + 1u64},\"future\":$i}" } else { "" },
+            has_content: true,
+            content: [ProjectNotesDocNode { kind: "text", has_text: true, text: move label }]
+        }
+        doc.content.push(block)
+    }
+    assert project_notes_doc_blocks(doc).len() == 32u64
+    let encoded = project_notes_doc_encode(doc)
+    let parsed = project_notes_doc_read(encoded)
+    let .Some(read) = parsed else { assert false; return }
+    assert read.attrs == root.attrs && read.content.len() == 32u64
+    assert project_notes_doc_encode(read) == encoded
+    let edited = doc.clone()
+    assert project_notes_doc_set_path_text(mut edited, [7], "changed \"value\"")
+    let text = project_notes_doc_path_text(edited, [7])
+    assert text is .Some("changed \"value\"")
+    assert project_notes_doc_path_text(edited, [99]) is .None
+}

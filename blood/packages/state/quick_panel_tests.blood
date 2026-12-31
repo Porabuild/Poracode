@@ -1,0 +1,207 @@
+namespace state
+
+priv fn quick_panel_fixture() -> Connection needs {std.sys.Fs}
+    fails {std.sys.IoError,std.Malformed,std.json.Bad,protocol.Rejection} {
+    let c=qdr_connection("owner",1,"client")?
+    c.socket=99
+    c.endpoint="https://example.test"
+    c.workspace.projects.push(qds_project("project","Project"))
+    c.providers.push(agent(std.json.Cursor.new(qdr_agent_json("custom",true)))?)
+    c.timeline=Timeline.new("existing",c.nonce)
+    c.refresh_picker()?
+    move c
+}
+
+priv fn quick_panel_message() -> Draft {
+    Draft { project:"project",provider:"custom",model:"fixture-model",
+        presentation:"gui",prompt:"Inspect the current draft." }
+}
+
+test "quick panel preserves the active thread and commits a single start only on the matching receipt" {
+    let c=provide {std.sys.Host} {quick_panel_fixture()?}
+    let panel=QuickPanel {}
+    panel.open(c,200)
+    assert panel.visible && panel.focus && panel.deadline()==420
+    assert !panel.advance(mut c,420) && panel.session.phase==.Idle && panel.deadline()==0
+    let draft=quick_panel_message()
+    assert panel.submit(mut c,draft)
+    assert !panel.submit(mut c,draft)
+    assert c.timeline.thread=="existing" && !c.sending && !c.starting
+    let .Some(req)=c.take() else {assert false;return}
+    assert req.operation=="thread-command"
+    assert req.path=="/api/threads/${panel.submitted}/command"
+    assert req.command=="thread-start:${panel.submitted}"
+    let body=std.json.Cursor.new(req.body)
+    assert body.field("projectId")?.as_str()?==draft.project
+    assert body.field("config")?.field("model")?.as_str()?==draft.model
+    assert body.field("prompt")?.as_str()?==draft.prompt
+    assert c.take().is_none()
+    assert c.accept(req,200,r#"{"ok":true}"#,"")
+    assert !panel.advance(mut c,1000)
+    assert panel.visible && panel.reveal && panel.accepted==panel.submitted && panel.receipt==0
+    assert !panel.advance(mut c,1219) && panel.session.pending_form.is_some()
+    assert panel.advance(mut c,1220) && !panel.visible
+    assert panel.session.pending_form.is_none() && panel.deadline()==0
+    assert c.timeline.thread=="existing" && c.receipts_idle()
+}
+
+test "quick panel keeps a rejected input editable, refuses an empty model, and fences a replacement owner" {
+    let c=provide {std.sys.Host} {quick_panel_fixture()?}
+    let panel=QuickPanel {}
+    panel.open(c,100)
+    let draft=quick_panel_message()
+    draft.model=""
+    assert !panel.submit(mut c,draft) && c.take().is_none() && panel.visible
+    draft.model="fixture-model"
+    assert panel.submit(mut c,draft)
+    let .Some(req)=c.take() else {assert false;return}
+    assert c.accept(req,400,r#"{"code":"invalid_request","message":"rejected"}"#,"")
+    assert !panel.advance(mut c,300) && panel.refused && panel.visible
+    assert !panel.uncertain && panel.session.pending_form.is_none()
+    assert panel.submit(mut c,draft)
+    let other=provide {std.sys.Host} {quick_panel_fixture()?}
+    other.endpoint="https://elsewhere.example.test"
+    assert !panel.advance(mut other,600) && !panel.owns(other)
+    panel.open(other,700)
+    assert panel.owns(other) && panel.receipt==0 && panel.submitted.is_empty()
+    assert !panel.refused && !panel.uncertain && panel.session.pending_form.is_none()
+}
+
+test "quick panel guards reopen during submission and refuses a late close" {
+    let c=provide {std.sys.Host} {quick_panel_fixture()?}
+    let p=QuickPanel {}
+    p.open(c,10)
+    p.dismiss(100,true)
+    assert p.deadline()==280
+    p.open(c,175)
+    assert !p.advance(mut c,281) && p.visible && !p.reveal
+    assert p.submit(mut c,quick_panel_message())
+    let .Some(req)=c.take() else {assert false;return}
+    p.open(c,500)
+    assert !p.submit(mut c,quick_panel_message())
+    assert c.accept(req,200,r#"{"ok":true}"#,"")
+    assert !p.advance(mut c,602)
+    assert p.advance(mut c,822) && p.visible
+    p.dismiss(880,false)
+    assert !p.advance(mut c,1060) && !p.visible && p.deadline()==0
+}
+
+test "a dropped launch reply asks the owner for the exact thread before permitting a retry" {
+    let c=provide {std.sys.Host} {quick_panel_fixture()?}
+    c.bounded=true
+    let p=QuickPanel {}
+    p.open(c,200)
+    let draft=quick_panel_message()
+    assert p.submit(mut c,draft)
+    let .Some(command)=c.take() else {assert false;return}
+    assert c.accept(command,0,"","")
+    assert !p.advance(mut c,350) && p.uncertain && !p.refused && !p.reveal
+    assert !p.submit(mut c,draft)
+    let .Some(probe)=c.take() else {assert false;return}
+    assert probe.method=="GET" && probe.path=="/api/threads/${p.submitted}/history?runtimePage=1"
+    assert c.accept(probe,404,r#"{"code":"not_found","message":"Missing endpoint"}"#,"")
+    assert !p.advance(mut c,370) && p.verify_failed && p.uncertain && !p.refused
+    assert !p.advance(mut c,390) && c.take().is_none() && !p.submit(mut c,draft)
+    p.verify_failed=false
+    assert !p.advance(mut c,500)
+    let .Some(verify)=c.take() else {assert false;return}
+    assert verify.method=="GET" && verify.path==probe.path
+    assert c.accept(verify,404,r#"{"error":{"code":"thread_not_found","message":"Thread not found."}}"#,"")
+    assert !p.advance(mut c,600) && !p.uncertain && p.refused && p.visible && !p.reveal
+    assert p.session.pending_form.is_none() && c.receipts_idle() && c.take().is_none()
+    assert c.timeline.thread=="existing" && p.submit(mut c,draft)
+}
+
+test "history reconciles an acknowledged start without replay or selecting a foreign project" {
+    let c=provide {std.sys.Host} {quick_panel_fixture()?}
+    let data=provide {std.sys.Host} {std.sys.Fs.read_text("../protocol/remote/v3/fixtures/thread-history.json")?}
+    let p=QuickPanel {}
+    p.open(c,10)
+    assert p.submit(mut c,quick_panel_message())
+    let .Some(command)=c.take() else {assert false;return}
+    assert c.accept(command,200,"[]","")
+    assert !p.advance(mut c,30) && p.uncertain
+    let .Some(wrong)=c.take() else {assert false;return}
+    let found=data.replace("thread-fixture-001",p.submitted)
+    assert c.accept(wrong,200,found,"")
+    assert !p.advance(mut c,50) && !p.reveal && p.verify_failed && p.uncertain
+    assert c.timeline.thread=="existing" && c.take().is_none()
+    p.verify_failed=false
+    assert !p.advance(mut c,51)
+    let .Some(probe)=c.take() else {assert false;return}
+    assert probe.path==wrong.path && c.accept(probe,200,found.replace("project-fixture-001","project"),"")
+    assert !p.advance(mut c,60) && p.reveal && !p.uncertain && !p.verify_failed && p.accepted==p.submitted
+    assert p.advance(mut c,280) && !p.visible && p.deadline()==0
+    assert c.timeline.thread=="existing" && c.receipts_idle() && c.take().is_none()
+}
+
+test "a recovered owner can confirm a launch from the live workspace and a replacement cancels every timer" {
+    let c=provide {std.sys.Host} {quick_panel_fixture()?}
+    let p=QuickPanel {}
+    p.open(c,20)
+    assert p.submit(mut c,quick_panel_message())
+    let .Some(command)=c.take() else {assert false;return}
+    assert c.accept(command,503,"{}","")
+    c.epoch+=1
+    c.phase=.Recovering
+    assert !p.advance(mut c,40) && p.uncertain && !p.refused && !p.reveal
+    assert c.receipts_idle() && c.take().is_none()
+    let row="{\"id\":${std.json.encode(p.submitted)},\"projectId\":\"project\",\"config\":{}}"
+    c.workspace.threads.push(thread(std.json.Cursor.new(row))?)
+    assert !p.advance(mut c,50) && !p.reveal
+    c.phase=.Live
+    assert !p.advance(mut c,60) && p.reveal && p.accepted==p.submitted
+    assert c.take().is_none() && p.deadline()==280
+    c.endpoint="https://another.example.test"
+    assert !p.advance(mut c,61) && !p.visible && !p.reveal && p.deadline()==0
+    assert p.session.pending_form.is_none() && p.accepted.is_empty()
+}
+
+test "panel discovery failures and a late replacement never disconnect or rewind the primary picker" {
+    let c=provide {std.sys.Host} {quick_panel_fixture()?}
+    let p=QuickPanel {}
+    p.open(c,50)
+    p.refresh_agents(mut c)
+    let .Some(first)=c.take() else {assert false;return}
+    assert first.operation=="agent-statuses" && first.method=="GET"
+    let original=c.model_revision
+    assert c.accept(first,503,r#"{"code":"host_busy"}"#,"")
+    p.refresh_agents(mut c)
+    assert c.phase==.Live && c.model_revision==original && c.receipts_idle()
+    assert p.discovery.failed && !p.refresh && c.take().is_none()
+    p.open(c,400)
+    p.refresh_agents(mut c)
+    let .Some(read)=c.take() else {assert false;return}
+    let rows="[${qdr_agent_json("fresh",true)}]"
+    assert c.accept(read,200,qdr_response(rows,"[]"),"")
+    p.refresh_agents(mut c)
+    assert !p.discovery.failed && c.native_loaded && c.wsl_loaded
+    assert c.model_revision>original && c.providers.len()==1 && c.providers[0].kind=="fresh"
+    p.open(c,800)
+    p.refresh_agents(mut c)
+    let .Some(old)=c.take() else {assert false;return}
+    p.dismiss(830,false)
+    p.refresh_agents(mut c)
+    assert c.accept(old,200,qdr_response("[]","[]"),"")
+    assert c.phase==.Live && c.receipts_idle() && c.providers[0].kind=="fresh"
+}
+
+test "the selected host controls canonical and mirrored Home admission even after a project switch" {
+    let c=provide {std.sys.Host} {quick_panel_fixture()?}
+    c.workspace.projects=[qds_remote_home(),qds_canonical_home()]
+    let p=QuickPanel {}
+    p.open(c,200)
+    let draft=quick_panel_message()
+    c.settings=r#"{"homeScopeEnabled":false}"#
+    for project in c.workspace.projects {
+        assert !quick_project_usable(project,c.quick_home_enabled())
+        assert !quick_draft_should_refresh_git(project)
+    }
+    for i in 0..2u64 {
+        draft.project=c.workspace.projects[i].id.clone()
+        assert !p.submit(mut c,draft) && c.take().is_none()
+    }
+    c.settings=r#"{"homeScopeEnabled":true}"#
+    assert quick_project_usable(c.workspace.projects[0],c.quick_home_enabled())
+    assert quick_project_usable(c.workspace.projects[1],c.quick_home_enabled())
+}

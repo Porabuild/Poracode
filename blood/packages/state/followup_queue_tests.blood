@@ -1,0 +1,196 @@
+namespace state
+
+priv fn followup_queue_test_queue(raw: str) -> protocol.QueueState fails { std.json.Bad, protocol.Rejection } {
+    let queue = protocol.queue_state(std.json.Cursor.new(raw))?
+    move queue
+}
+
+priv fn followup_queue_test_three() -> protocol.QueueState fails { std.json.Bad, protocol.Rejection } {
+    followup_queue_test_queue(r#"{"paused":false,"items":[{"id":"a","prompt":"A","stagedAt":1},{"id":"b","prompt":"B","stagedAt":2},{"id":"c","prompt":"C","stagedAt":3}]}"#)?
+}
+
+priv fn followup_queue_test_ids(queue: protocol.QueueState) -> Vec<str> {
+    let ids: Vec<str> = []
+    for item in queue.items { ids.push(item.id.clone()) }
+    move ids
+}
+
+priv fn followup_queue_test_visible_ids(store: FollowUpQueueStore, thread_id: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    if followup_queue_store_visible(store, thread_id) is .Some(queue) {
+        for item in queue.items { ids.push(item.id.clone()) }
+    }
+    move ids
+}
+
+test "follow-up queue applies remove, move, and pause on top of the host queue" {
+    let three = followup_queue_test_three()?
+    let (removed, changed) = followup_queue_apply_edit(three.clone(), FollowUpQueueEdit.remove("b"))
+    assert changed && followup_queue_test_ids(removed) == ["a", "c"]
+    let (moved, moved_changed) = followup_queue_apply_edit(three.clone(),
+        FollowUpQueueEdit.move_before("c", .Some("a")))
+    assert moved_changed && followup_queue_test_ids(moved) == ["c", "a", "b"]
+    let (tail, tail_changed) = followup_queue_apply_edit(three.clone(),
+        FollowUpQueueEdit.move_before("a", .None))
+    assert tail_changed && followup_queue_test_ids(tail) == ["b", "c", "a"]
+    let (paused, paused_changed) = followup_queue_apply_edit(three.clone(), FollowUpQueueEdit.pause())
+    assert paused_changed && paused.paused
+    let (paused_again, paused_again_changed) = followup_queue_apply_edit(paused, FollowUpQueueEdit.pause())
+    assert !paused_again_changed && paused_again.paused
+    let (missing_remove, missing_changed) = followup_queue_apply_edit(three.clone(),
+        FollowUpQueueEdit.remove("gone"))
+    assert !missing_changed && followup_queue_test_ids(missing_remove) == ["a", "b", "c"]
+    let (missing_move, move_changed) = followup_queue_apply_edit(three.clone(),
+        FollowUpQueueEdit.move_before("a", .Some("gone")))
+    assert !move_changed && followup_queue_test_ids(missing_move) == ["a", "b", "c"]
+    let (self_move, self_changed) = followup_queue_apply_edit(three.clone(),
+        FollowUpQueueEdit.move_before("a", .Some("a")))
+    assert !self_changed && followup_queue_test_ids(self_move) == ["a", "b", "c"]
+    let chained = followup_queue_apply_edits(three.clone(), [
+        FollowUpQueueEdit.remove("b"), FollowUpQueueEdit.move_before("c", .Some("a"))
+    ])
+    assert followup_queue_test_ids(chained) == ["c", "a"]
+}
+
+test "follow-up queue history guards follow only their thread and local edits invalidate older snapshots" {
+    let three = followup_queue_test_three()?
+    let store = followup_queue_store_new()
+    let guard = followup_queue_capture_guard(store, "thread")
+    followup_queue_store_set_queue(mut store, "other", .Some(three.clone()))
+    assert followup_queue_guard_current(store, "thread", guard)
+    followup_queue_store_set_queue(mut store, "thread", .None)
+    assert !followup_queue_guard_current(store, "thread", guard)
+    assert followup_queue_store_has_entry(store, "thread")
+    assert !followup_queue_store_set_queue_guarded(mut store, "thread", guard, .Some(three.clone()))
+    assert followup_queue_store_has_entry(store, "thread")
+    assert followup_queue_store_base(store, "thread") is .None
+
+    let edited = followup_queue_store_new()
+    followup_queue_store_set_queue(mut edited, "thread", .Some(three.clone()))
+    let earlier = followup_queue_capture_guard(edited, "thread")
+    let token = followup_queue_store_begin_edit(mut edited, "thread", FollowUpQueueEdit.remove("a"))
+    followup_queue_store_acknowledge(mut edited, "thread", token)
+    assert followup_queue_test_visible_ids(edited, "thread") == ["b", "c"]
+    assert !followup_queue_store_set_queue_guarded(mut edited, "thread", earlier, .Some(three.clone()))
+    assert followup_queue_test_visible_ids(edited, "thread") == ["b", "c"]
+
+    let reset = followup_queue_store_new()
+    followup_queue_store_set_queue(mut reset, "thread", .Some(three.clone()))
+    let before_reset = followup_queue_capture_guard(reset, "thread")
+    followup_queue_store_reset(mut reset)
+    assert !followup_queue_guard_current(reset, "thread", before_reset)
+    assert !followup_queue_store_has_entry(reset, "thread")
+}
+
+test "follow-up queue keeps unacknowledged edits across stale events and drops acknowledged edits on events or fallback" {
+    let three = followup_queue_test_three()?
+    let trimmed = followup_queue_test_queue(
+        r#"{"paused":false,"items":[{"id":"b","prompt":"B","stagedAt":2},{"id":"c","prompt":"C","stagedAt":3}]}"#)?
+    let store = followup_queue_store_new()
+    followup_queue_store_set_queue(mut store, "thread", .Some(three.clone()))
+    let token = followup_queue_store_begin_edit(mut store, "thread", FollowUpQueueEdit.remove("a"))
+    assert followup_queue_test_visible_ids(store, "thread") == ["b", "c"]
+    followup_queue_store_set_queue(mut store, "thread", .Some(three.clone()))
+    assert followup_queue_test_visible_ids(store, "thread") == ["b", "c"]
+    assert followup_queue_store_pending_count(store, "thread") == 1
+    assert followup_queue_store_pending_acknowledged(store, "thread") == 0
+    assert followup_queue_store_acknowledge(mut store, "thread", token)
+    assert followup_queue_test_visible_ids(store, "thread") == ["b", "c"]
+    assert followup_queue_store_pending_acknowledged(store, "thread") == 1
+    assert !followup_queue_store_advance(mut store, 2999)
+    assert followup_queue_test_visible_ids(store, "thread") == ["b", "c"]
+    assert followup_queue_store_advance(mut store, 3000)
+    assert followup_queue_store_pending_count(store, "thread") == 0
+    assert followup_queue_test_visible_ids(store, "thread") == ["a", "b", "c"]
+
+    let confirmed = followup_queue_store_new()
+    followup_queue_store_set_queue(mut confirmed, "thread", .Some(three.clone()))
+    let ack = followup_queue_store_begin_edit(mut confirmed, "thread", FollowUpQueueEdit.remove("a"))
+    followup_queue_store_acknowledge(mut confirmed, "thread", ack)
+    followup_queue_store_set_queue(mut confirmed, "thread", .Some(trimmed.clone()))
+    assert followup_queue_store_pending_count(confirmed, "thread") == 0
+    assert followup_queue_test_visible_ids(confirmed, "thread") == ["b", "c"]
+
+    let cancelled = followup_queue_store_new()
+    followup_queue_store_set_queue(mut cancelled, "thread", .Some(three.clone()))
+    let rejected = followup_queue_store_begin_edit(mut cancelled, "thread", FollowUpQueueEdit.remove("a"))
+    assert followup_queue_test_visible_ids(cancelled, "thread") == ["b", "c"]
+    assert followup_queue_store_cancel_edit(mut cancelled, "thread", rejected)
+    assert followup_queue_test_visible_ids(cancelled, "thread") == ["a", "b", "c"]
+    assert followup_queue_store_pending_count(cancelled, "thread") == 0
+    assert !followup_queue_store_cancel_edit(mut cancelled, "thread", rejected)
+}
+
+test "follow-up queue pending edits apply in order and cancellation restores only its own token" {
+    let three = followup_queue_test_three()?
+    let store = followup_queue_store_new()
+    followup_queue_store_set_queue(mut store, "thread", .Some(three.clone()))
+    let first = followup_queue_store_begin_edit(mut store, "thread", FollowUpQueueEdit.remove("b"))
+    let second = followup_queue_store_begin_edit(mut store, "thread",
+        FollowUpQueueEdit.move_before("c", .Some("a")))
+    assert followup_queue_test_visible_ids(store, "thread") == ["c", "a"]
+    assert followup_queue_store_cancel_edit(mut store, "thread", second)
+    assert followup_queue_test_visible_ids(store, "thread") == ["a", "c"]
+    assert followup_queue_store_cancel_edit(mut store, "thread", first)
+    assert followup_queue_test_visible_ids(store, "thread") == ["a", "b", "c"]
+}
+
+test "follow-up queue drag derives stable before-IDs from the live ordering" {
+    let three = followup_queue_test_queue(
+        r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2},{"id":"third","prompt":"Third task","stagedAt":3}]}"#)?
+    let four = followup_queue_test_queue(
+        r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2},{"id":"third","prompt":"Third task","stagedAt":3},{"id":"new","prompt":"New task","stagedAt":4}]}"#)?
+    let .Some(dropped) = followup_queue_drag(four, "third", 0, false) else { assert false; return }
+    assert dropped.id == "third"
+    let .Some(before_first) = dropped.before_id else { assert false; return }
+    assert before_first == "first"
+    assert followup_queue_test_ids(four) == ["first", "second", "third", "new"]
+
+    let .Some(tail) = followup_queue_drag(three, "first", 2, false) else { assert false; return }
+    assert tail.id == "first" && tail.before_id is .None
+    let .Some(appended) = followup_queue_drag(four, "first", 3, false) else { assert false; return }
+    assert appended.id == "first" && appended.before_id is .None
+    let .Some(middle) = followup_queue_drag(three, "third", 1, false) else { assert false; return }
+    let .Some(before_second) = middle.before_id else { assert false; return }
+    assert before_second == "second"
+    assert followup_queue_drag(three, "third", 0, true) is .None
+    assert followup_queue_drag(three, "first", 0, false) is .None
+    assert followup_queue_drag(three, "missing", 1, false) is .None
+    assert followup_queue_drag(three, "first", 3, false) is .None
+}
+
+test "single queued message disables reorder until another row exists" {
+    let single = followup_queue_test_queue(
+        r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1}]}"#)?
+    let three = followup_queue_test_three()?
+    let ctl = followup_queue_controller_new()
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(single.clone()))
+    assert followup_queue_controller_reorder_disabled(ctl, "thread")
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(three.clone()))
+    assert !followup_queue_controller_reorder_disabled(ctl, "thread")
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .None)
+    assert followup_queue_controller_reorder_disabled(ctl, "thread")
+}
+
+test "host queue event reducer ignores missing queues and applies replace and clear rules" {
+    let ctl = followup_queue_controller_new()
+    assert !followup_queue_controller_apply_queue_event(mut ctl,
+        r#"{"type":"thread-follow-up-queue","threadId":"thread"}"#)
+    assert followup_queue_controller_visible(ctl, "thread") is .None
+    assert followup_queue_controller_apply_queue_event(mut ctl,
+        r#"{"type":"thread-follow-up-queue","threadId":"thread","queue":{"items":[{"id":"first","prompt":"First task","stagedAt":1}],"paused":false}}"#)
+    let .Some(queue) = followup_queue_controller_visible(ctl, "thread") else { assert false; return }
+    assert followup_queue_test_ids(queue) == ["first"]
+    assert followup_queue_controller_apply_queue_event(mut ctl,
+        r#"{"type":"thread-follow-up-queue","threadId":"thread","queue":null}"#)
+    assert followup_queue_controller_visible(ctl, "thread") is .None
+    assert followup_queue_store_has_entry(ctl.store, "thread")
+    assert !followup_queue_controller_apply_queue_event(mut ctl,
+        r#"{"type":"other","threadId":"thread","queue":null}"#)
+    assert !followup_queue_controller_apply_queue_event(mut ctl,
+        r#"{"type":"thread-follow-up-queue","threadId":"thread","queue":{"items":[],"paused":false}} trailing"#)
+    assert followup_queue_controller_apply_queue_event(mut ctl,
+        r#"{"type":"thread-follow-up-queue","threadId":"other","queue":{"items":[{"id":"x","prompt":"X","stagedAt":1}],"paused":false}}"#)
+    let .Some(other) = followup_queue_controller_visible(ctl, "other") else { assert false; return }
+    assert other.items.len() == 1 && other.items[0].id == "x"
+}

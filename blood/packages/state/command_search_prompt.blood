@@ -1,0 +1,145 @@
+/// Prompt history projection and composer recall transitions over the loaded
+/// runtime transcript. Data and logic only: no UI, OS or provider dependency.
+namespace state
+
+/// One thread prompt-history entry: the transcript item id of the newest
+/// prompt the entry stands for and its canonical content blocks. Newest first.
+pub struct PromptHistoryEntry {
+    pub item_id: str
+    pub content: Vec<protocol.Block>
+}
+
+@derive(Copy, Eq)
+pub enum PromptRecallDirection { Older, Newer }
+
+@derive(Copy, Eq)
+pub enum PromptRecallMove {
+    Show { index: u64 }
+    Clear
+    None
+}
+
+@derive(Copy, Eq)
+pub struct PromptRecallInput {
+    pub direction: PromptRecallDirection
+    pub history_length: u64 = 0
+    pub composer_empty: bool = false
+    pub caret_at_edge: bool = true
+}
+
+priv fn cs_prompt_block_key(raw: str) -> str {
+    let row = std.json.Cursor.new(raw)
+    let kind = row.str_or("kind", "") catch { std.json.Bad { .. } => return raw.clone() }
+    if kind == "image" {
+        return protocol.model_choice_json_set(raw, "dataUrl", "\"\"")
+    }
+    raw.clone()
+}
+
+priv fn cs_prompt_content_same(a: [protocol.Block], b: [protocol.Block]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let left = cs_prompt_block_key(a[i].raw)
+        let right = cs_prompt_block_key(b[i].raw)
+        if !protocol.model_choice_json_same(left, right) { return false }
+    }
+    true
+}
+
+priv fn cs_prompt_turn_independent(payload: str) -> bool {
+    let row = std.json.Cursor.new(payload)
+    let value = row.bool_or("turnIndependent", false) catch { std.json.Bad { .. } => return true }
+    value
+}
+
+priv fn cs_prompt_content_works(payload: str) -> Vec<protocol.Block>
+    fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(payload)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let content = row.field("content")?
+    if !(content.kind()? is .Array) { fail .Invalid }
+    let blocks: Vec<protocol.Block> = []
+    while content.next_elem()? is .Some(entry) {
+        if blocks.len() >= 16384 { fail .Limit }
+        blocks.push(protocol.block(entry)?)
+    }
+    move blocks
+}
+
+priv fn cs_prompt_blocks(payload: str) -> Option<Vec<protocol.Block>> {
+    let parsed: Option<Vec<protocol.Block>> = try {
+        .Some(cs_prompt_content_works(payload)?)
+    } catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => .None
+    }
+    parsed
+}
+
+priv fn cs_prompt_history_push(mut entries: Vec<PromptHistoryEntry>, item_id: str,
+    kind: str, has_parent: bool, payload: str) {
+    let automatic = protocol.prompt_index_payload_automatic(payload)
+    if !row_window_prompt_item_visible(RowWindowPromptRuntimeItem {
+        kind: kind.clone(), has_parent, automatic
+    }) { return }
+    if cs_prompt_turn_independent(payload) { return }
+    let .Some(blocks) = cs_prompt_blocks(payload) else { return }
+    if blocks.is_empty() { return }
+    if !entries.is_empty() {
+        let previous = entries[entries.len() - 1]
+        if cs_prompt_content_same(previous.content, blocks) { return }
+    }
+    entries.push(PromptHistoryEntry { item_id: item_id.clone(), content: blocks })
+}
+
+/// The prompts the user sent in one thread, newest first, read from the loaded
+/// transcript. Sub-agent messages, live voice transcripts (turn-independent),
+/// automatic prompts, legacy prompt-only rows and malformed payloads are not
+/// prompts. Consecutive identical prompts collapse into one entry.
+pub fn thread_prompt_history(ids: Option<Vec<str>>, items_by_id: Option<Map<str, Item>>) -> Vec<PromptHistoryEntry> {
+    let entries: Vec<PromptHistoryEntry> = []
+    let .Some(item_ids) = ids else { return move entries }
+    let .Some(items) = items_by_id else { return move entries }
+    if item_ids.is_empty() || items.is_empty() { return move entries }
+    let index = item_ids.len()
+    while index > 0 {
+        index -= 1
+        let id = item_ids[index].clone()
+        let .Some(item) = items.get_cloned_str(id) else { continue }
+        cs_prompt_history_push(mut entries, item.id, item.kind, !item.parent.is_empty(), item.payload)
+    }
+    move entries
+}
+
+/// Timeline adapter over the loaded transcript in display order.
+pub fn timeline_prompt_history(timeline: Timeline) -> Vec<PromptHistoryEntry> {
+    let entries: Vec<PromptHistoryEntry> = []
+    let index = timeline.items.len()
+    while index > 0 {
+        index -= 1
+        let item = timeline.items[index]
+        cs_prompt_history_push(mut entries, item.id, item.kind, !item.parent.is_empty(), item.payload)
+    }
+    move entries
+}
+
+/// Decide what an Up ("older") or Down ("newer") press does to the composer.
+/// Browsing starts only from an empty composer and the caret must sit on the
+/// first/last line so arrows still move through multi-line prompts.
+pub fn next_recall_move(browsing_index: Option<u64>, input: PromptRecallInput) -> PromptRecallMove {
+    if browsing_index is .None {
+        if input.direction == .Older && input.composer_empty && input.history_length > 0 {
+            return .Show { index: 0 }
+        }
+        return .None
+    }
+    let .Some(index) = browsing_index else { return .None }
+    if !input.caret_at_edge { return .None }
+    if input.direction == .Newer {
+        if index == 0 { return .Clear }
+        return .Show { index: index - 1 }
+    }
+    if index + 1 < input.history_length { return .Show { index: index + 1 } }
+    .None
+}

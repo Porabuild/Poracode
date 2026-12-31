@@ -1,0 +1,819 @@
+namespace state
+
+priv fn followup_queue_host_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let c = Connection.new()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    assert c.install_contract(source)
+    c.phase = .Live
+    c.grant.access = "test-access"
+    c.scopes = protocol.ALL_SCOPES
+    c.host_id = "host-fixture"
+    c.endpoint = "https://host.example.test"
+    c.nonce = "client-fixture"
+    move c
+}
+
+priv fn followup_queue_host_queue(raw: str) -> protocol.QueueState
+    fails { std.json.Bad, protocol.Rejection } {
+    let queue = protocol.queue_state(std.json.Cursor.new(raw))?
+    move queue
+}
+
+priv fn followup_queue_host_three() -> protocol.QueueState fails { std.json.Bad, protocol.Rejection } {
+    followup_queue_host_queue(r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2},{"id":"third","prompt":"Third task","stagedAt":3}]}"#)?
+}
+
+priv fn followup_queue_host_two() -> protocol.QueueState fails { std.json.Bad, protocol.Rejection } {
+    followup_queue_host_queue(r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}]}"#)?
+}
+
+priv fn followup_queue_host_rich() -> protocol.QueueState fails { std.json.Bad, protocol.Rejection } {
+    followup_queue_host_queue(r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2,"segments":[{"kind":"attachment","path":"/tmp/second.png","mimeType":"image/png"},{"kind":"text","content":"Second task"}]}]}"#)?
+}
+
+priv fn followup_queue_host_result(raw: str) -> str {
+    "{\"result\":${raw}}"
+}
+
+priv fn followup_queue_host_error(code: str, message: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn followup_queue_host_seed(mut ctl: FollowUpQueueController, queue: protocol.QueueState) {
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(queue.clone()))
+}
+
+priv fn followup_queue_host_ids(queue: protocol.QueueState) -> Vec<str> {
+    let ids: Vec<str> = []
+    for item in queue.items { ids.push(item.id.clone()) }
+    move ids
+}
+
+priv fn followup_queue_host_visible_ids(ctl: FollowUpQueueController, thread_id: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    if followup_queue_controller_visible(ctl, thread_id) is .Some(queue) {
+        for item in queue.items { ids.push(item.id.clone()) }
+    }
+    move ids
+}
+
+test "follow-up queue hydration requests the host queue and applies it after opening a thread" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    followup_queue_controller_select_thread(mut ctl, mut c, "thread", true)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call" && protocol.call_name(req.body)? == "getThreadFollowUpQueue"
+    let body = std.json.Cursor.new(req.body)
+    let payload = body.field("payload")?
+    assert payload.field("threadId")?.as_str()? == "thread"
+    assert req.required == protocol.scope_bit("session:read")
+    assert req.bearer == "test-access" && !req.body.contains("test-access")
+    assert c.accept(req, 200, followup_queue_host_result(
+        r#"{"items":[{"id":"one","prompt":"Next task","stagedAt":1}],"paused":false}"#), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    let .Some(queue) = followup_queue_controller_visible(ctl, "thread") else { assert false; return }
+    assert queue.items.len() == 1 && queue.items[0].id == "one" && queue.items[0].prompt == "Next task"
+    assert queue.items[0].at == 1.0 && !queue.paused
+    assert followup_queue_store_has_entry(ctl.store, "thread") && !ctl.pending
+    assert c.receipts_idle()
+}
+
+test "follow-up queue does not resurrect a queue cleared while its snapshot was loading" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    followup_queue_controller_select_thread(mut ctl, mut c, "thread", true)
+    let .Some(req) = c.take() else { assert false; return }
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .None)
+    assert c.accept(req, 200, followup_queue_host_result(
+        r#"{"items":[{"id":"one","prompt":"Next task","stagedAt":1}],"paused":false}"#), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_controller_visible(ctl, "thread") is .None
+    assert followup_queue_store_has_entry(ctl.store, "thread")
+    assert followup_queue_store_base(ctl.store, "thread") is .None
+    assert c.receipts_idle()
+}
+
+test "follow-up queue ignores an old thread's snapshot after switching away" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    followup_queue_controller_select_thread(mut ctl, mut c, "first", true)
+    let .Some(old) = c.take() else { assert false; return }
+    followup_queue_controller_select_thread(mut ctl, mut c, "second", true)
+    assert c.accept(old, 200, followup_queue_host_result(
+        r#"{"items":[{"id":"one","prompt":"Next task","stagedAt":1}],"paused":false}"#), "")
+    let .Some(next) = c.take() else { assert false; return }
+    assert protocol.call_name(next.body)? == "getThreadFollowUpQueue"
+    assert std.json.Cursor.new(next.body).field("payload")?.field("threadId")?.as_str()? == "second"
+    assert c.accept(next, 200, followup_queue_host_result("null"), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_controller_visible(ctl, "first") is .None
+    assert !followup_queue_store_has_entry(ctl.store, "first")
+    assert followup_queue_store_has_entry(ctl.store, "second")
+    assert followup_queue_controller_visible(ctl, "second") is .None
+    assert c.receipts_idle()
+}
+
+test "follow-up queue ignores an in-flight snapshot across a remote desktop reset" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    followup_queue_controller_select_thread(mut ctl, mut c, "thread", true)
+    let .Some(req) = c.take() else { assert false; return }
+    followup_queue_store_reset(mut ctl.store)
+    assert c.accept(req, 200, followup_queue_host_result(
+        r#"{"items":[{"id":"one","prompt":"Next task","stagedAt":1}],"paused":false}"#), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_controller_visible(ctl, "thread") is .None
+    assert !followup_queue_store_has_entry(ctl.store, "thread")
+    assert c.receipts_idle()
+}
+
+test "follow-up queue keeps a local edit across stale host events until the host confirms it" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let three = followup_queue_host_three()?
+    followup_queue_host_seed(mut ctl, three)
+    assert !followup_queue_controller_remove(mut ctl, mut c, "thread", "missing")
+    assert followup_queue_controller_remove(mut ctl, mut c, "thread", "first")
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second", "third"]
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "removeQueuedThreadFollowUp"
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(three.clone()))
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second", "third"]
+    assert followup_queue_store_pending_count(ctl.store, "thread") == 1
+    assert c.accept(req, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second", "third"]
+    assert followup_queue_store_pending_acknowledged(ctl.store, "thread") == 1
+    assert ctl.pending == false
+    let confirmed = followup_queue_host_queue(
+        r#"{"paused":false,"items":[{"id":"second","prompt":"Second task","stagedAt":2},{"id":"third","prompt":"Third task","stagedAt":3}]}"#)?
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(confirmed))
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second", "third"]
+    assert followup_queue_store_pending_count(ctl.store, "thread") == 0
+    assert c.receipts_idle()
+}
+
+test "follow-up queue restores the host queue and reports failure when a command rejects" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let three = followup_queue_host_three()?
+    followup_queue_host_seed(mut ctl, three)
+    assert followup_queue_controller_remove(mut ctl, mut c, "thread", "first")
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second", "third"]
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 502, followup_queue_host_error("host_unavailable", "offline"), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["first", "second", "third"]
+    assert followup_queue_store_pending_count(ctl.store, "thread") == 0
+    assert ctl.error == "offline" && ctl.error_serial == 1 && !ctl.pending
+    assert c.receipts_idle()
+}
+
+test "follow-up queue ignores an earlier snapshot that resolves after a local edit was acknowledged" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let three = followup_queue_host_three()?
+    followup_queue_host_seed(mut ctl, three)
+    let earlier = followup_queue_capture_guard(ctl.store, "thread")
+    assert followup_queue_controller_remove(mut ctl, mut c, "thread", "first")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_store_pending_acknowledged(ctl.store, "thread") == 1
+    assert !followup_queue_controller_apply_snapshot(mut ctl, "thread", earlier, .Some(three))
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second", "third"]
+    assert followup_queue_store_pending_acknowledged(ctl.store, "thread") == 1
+}
+
+test "follow-up queue drag end sends stable before-IDs after a remote append without replacing the snapshot" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let three = followup_queue_host_three()?
+    followup_queue_host_seed(mut ctl, three)
+    let four = followup_queue_host_queue(
+        r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2},{"id":"third","prompt":"Third task","stagedAt":3},{"id":"new","prompt":"New task","stagedAt":4}]}"#)?
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(four))
+    assert followup_queue_controller_drag_end(mut ctl, mut c, "thread", "third", 0, false)
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "reorderQueuedThreadFollowUp"
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("threadId")?.as_str()? == "thread"
+    assert payload.field("id")?.as_str()? == "third"
+    assert payload.field("beforeId")?.as_str()? == "first"
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["third", "first", "second", "new"]
+    assert c.accept(req, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert !ctl.pending && ctl.error.is_empty()
+}
+
+test "follow-up queue drag end uses a null anchor for the tail and ignores cancelled or unchanged drags" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let three = followup_queue_host_three()?
+    followup_queue_host_seed(mut ctl, three)
+    assert !followup_queue_controller_drag_end(mut ctl, mut c, "thread", "third", 0, true)
+    assert !followup_queue_controller_drag_end(mut ctl, mut c, "thread", "first", 0, false)
+    assert !followup_queue_controller_drag_end(mut ctl, mut c, "thread", "missing", 1, false)
+    assert !followup_queue_controller_drag_end(mut ctl, mut c, "thread", "first", 9, false)
+    assert c.take().is_none()
+    assert followup_queue_controller_drag_end(mut ctl, mut c, "thread", "first", 2, false)
+    let .Some(req) = c.take() else { assert false; return }
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("id")?.as_str()? == "first"
+    assert payload.field("beforeId")?.kind()? is .Null
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second", "third", "first"]
+    assert c.accept(req, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second", "third", "first"]
+    let four = followup_queue_host_queue(
+        r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2},{"id":"third","prompt":"Third task","stagedAt":3},{"id":"new","prompt":"New task","stagedAt":4}]}"#)?
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(four))
+    assert followup_queue_controller_drag_end(mut ctl, mut c, "thread", "first", 3, false)
+    let .Some(appended) = c.take() else { assert false; return }
+    let appended_payload = std.json.Cursor.new(appended.body).field("payload")?
+    assert appended_payload.field("id")?.as_str()? == "first"
+    assert appended_payload.field("beforeId")?.kind()? is .Null
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second", "third", "new", "first"]
+    assert c.accept(appended, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second", "third", "new", "first"]
+}
+
+test "follow-up queue reorders rows at once and lets a host event replace the local view" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let three = followup_queue_host_three()?
+    followup_queue_host_seed(mut ctl, three)
+    assert followup_queue_controller_drag_end(mut ctl, mut c, "thread", "third", 0, false)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["third", "first", "second"]
+    let .Some(req) = c.take() else { assert false; return }
+    let reordered = followup_queue_host_queue(
+        r#"{"paused":false,"items":[{"id":"third","prompt":"Third task","stagedAt":3},{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}]}"#)?
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(reordered))
+    assert c.accept(req, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["third", "first", "second"]
+    assert followup_queue_store_pending_acknowledged(ctl.store, "thread") == 1 && !ctl.pending
+}
+
+test "follow-up queue snaps back and reports the error when reordering fails" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let three = followup_queue_host_three()?
+    followup_queue_host_seed(mut ctl, three)
+    assert followup_queue_controller_drag_end(mut ctl, mut c, "thread", "third", 0, false)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["third", "first", "second"]
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 502, followup_queue_host_error("host_unavailable", "Connection lost"), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["first", "second", "third"]
+    assert ctl.error == "Connection lost" && ctl.error_serial == 1 && !ctl.pending
+    assert followup_queue_store_pending_count(ctl.store, "thread") == 0
+}
+
+test "follow-up queue pause request disables saving until it settles" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let two = followup_queue_host_two()?
+    followup_queue_host_seed(mut ctl, two)
+    assert followup_queue_controller_begin_edit(mut ctl, mut c, "thread", "first")
+    assert ctl.editing.is_some() && ctl.pending
+    assert followup_queue_controller_edit_prompt(ctl) == "First task"
+    assert !followup_queue_controller_can_save(ctl, "thread")
+    assert !followup_queue_controller_can_cancel(ctl)
+    assert !followup_queue_controller_edit_text(mut ctl, 0, "Blocked while pending")
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "pauseThreadFollowUps"
+    assert c.accept(req, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert !ctl.pending && ctl.editing.is_some()
+    assert followup_queue_controller_can_save(ctl, "thread")
+    assert followup_queue_controller_can_cancel(ctl)
+    assert followup_queue_controller_edit_text(mut ctl, 0, "Ready to edit")
+    assert followup_queue_controller_edit_prompt(ctl) == "Ready to edit"
+    assert followup_queue_controller_reorder_disabled(ctl, "thread")
+}
+
+test "follow-up queue editor opens before pause settles and closes when pausing fails" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let two = followup_queue_host_two()?
+    followup_queue_host_seed(mut ctl, two)
+    assert followup_queue_controller_begin_edit(mut ctl, mut c, "thread", "first")
+    assert ctl.editing.is_some() && ctl.pending
+    assert followup_queue_controller_visible(ctl, "thread") is .Some(queue) && queue.paused
+    assert followup_queue_controller_edit_notice(ctl, "thread") is .None
+    assert followup_queue_controller_row_actions_disabled(ctl, "thread")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 502, followup_queue_host_error("host_unavailable", "Connection lost"), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert ctl.editing.is_none() && !ctl.pending
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["first", "second"]
+    assert followup_queue_controller_visible(ctl, "thread") is .Some(restored) && !restored.paused
+    assert ctl.error == "Connection lost" && ctl.error_serial == 1
+}
+
+test "follow-up queue remove cancels only the chosen item through the host procedure" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let two = followup_queue_host_two()?
+    followup_queue_host_seed(mut ctl, two)
+    assert followup_queue_controller_remove(mut ctl, mut c, "thread", "second")
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "removeQueuedThreadFollowUp"
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("threadId")?.as_str()? == "thread"
+    assert payload.field("id")?.as_str()? == "second"
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["first"]
+    assert !followup_queue_controller_resume_visible(ctl, "thread")
+    assert c.accept(req, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["first"]
+}
+
+test "follow-up queue offers an explicit resume action when paused" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let paused = followup_queue_host_queue(
+        r#"{"paused":true,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}]}"#)?
+    followup_queue_host_seed(mut ctl, paused)
+    assert followup_queue_controller_resume_visible(ctl, "thread")
+    assert !followup_queue_controller_resume_disabled(ctl, "thread")
+    assert followup_queue_controller_resume(mut ctl, mut c, "thread")
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "resumeThreadFollowUps"
+    assert std.json.Cursor.new(req.body).field("payload")?.field("threadId")?.as_str()? == "thread"
+    assert followup_queue_controller_visible(ctl, "thread") is .Some(queue) && queue.paused
+    assert c.accept(req, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_controller_visible(ctl, "thread") is .Some(still_paused) && still_paused.paused
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(followup_queue_host_two()?))
+    assert !followup_queue_controller_resume_visible(ctl, "thread")
+}
+
+test "follow-up queue steers the selected item without removing it optimistically" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let two = followup_queue_host_two()?
+    followup_queue_host_seed(mut ctl, two)
+    assert followup_queue_controller_steer(mut ctl, mut c, "thread", "second")
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "steerQueuedThreadFollowUp"
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("threadId")?.as_str()? == "thread"
+    assert payload.field("id")?.as_str()? == "second"
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["first", "second"]
+    assert c.accept(req, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["first", "second"]
+    assert ctl.error.is_empty() && !ctl.pending && c.take().is_none()
+}
+
+test "follow-up queue steer converges through pending-steer and queue events with rich parts" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    c.timeline = Timeline.new("thread", c.nonce)
+    let ctl = followup_queue_controller_new()
+    let rich = followup_queue_host_rich()?
+    followup_queue_host_seed(mut ctl, rich)
+    assert followup_queue_controller_steer(mut ctl, mut c, "thread", "second")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["first", "second"]
+    let attachment_raw = r#"{"kind":"attachment","path":"/tmp/second.png","mimeType":"image/png"}"#
+    let pending = "{\"type\":\"thread-pending-steer\",\"threadId\":\"thread\",\"pending\":{\"id\":\"second\",\"prompt\":\"Second task\",\"stagedAt\":2,\"segments\":[${attachment_raw},{\"kind\":\"text\",\"content\":\"Second task\"}]}}"
+    assert c.apply(std.json.Cursor.new(pending), 7)?
+    let queue_event = r#"{"type":"thread-follow-up-queue","threadId":"thread","queue":{"items":[{"id":"first","prompt":"First task","stagedAt":1}],"paused":false}}"#
+    assert c.apply(std.json.Cursor.new(queue_event), 8)?
+    let .Some(steered) = c.timeline.pending_steer else { assert false; return }
+    assert steered.id == "second" && steered.prompt == "Second task" && steered.at == 2.0
+    assert steered.parts.len() == 2 && steered.parts[0].kind == "attachment" && steered.parts[0].raw == attachment_raw
+    let .Some(queued) = c.timeline.followups else { assert false; return }
+    assert followup_queue_host_ids(queued) == ["first"]
+    assert followup_queue_controller_apply_queue_event(mut ctl, queue_event)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["first"]
+    let .Some(current) = c.timeline.pending_steer else { assert false; return }
+    assert current.parts.len() == 2 && current.parts[0].raw == attachment_raw
+}
+
+test "follow-up queue edit preserves attachment metadata, rich parts and FIFO identity" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let attachment_raw = r#"{"kind":"attachment","path":"/tmp/screenshot.png","mimeType":"image/png"}"#
+    let queued = followup_queue_host_queue(
+        r#"{"paused":true,"items":[{"id":"first","prompt":"First task","stagedAt":1,"segments":[{"kind":"attachment","path":"/tmp/screenshot.png","mimeType":"image/png"},{"kind":"text","content":"First task"}]},{"id":"second","prompt":"Second task","stagedAt":2}]}"#)?
+    followup_queue_host_seed(mut ctl, queued)
+    assert followup_queue_controller_begin_edit(mut ctl, mut c, "thread", "first")
+    let .Some(pause) = c.take() else { assert false; return }
+    assert protocol.call_name(pause.body)? == "pauseThreadFollowUps"
+    assert c.accept(pause, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    let rows = followup_queue_controller_edit_rows(ctl)
+    assert rows.len() == 2
+    assert rows[0].kind == .Attachment && rows[0].content == "screenshot.png" && rows[0].title == "/tmp/screenshot.png"
+    assert rows[1].kind == .Text && rows[1].content == "First task"
+    assert followup_queue_controller_edit_prompt(ctl) == "First task"
+    assert !followup_queue_controller_edit_prompt(ctl).contains("@/tmp/screenshot.png")
+    assert followup_queue_controller_edit_text(mut ctl, 1, "Updated task")
+    assert followup_queue_controller_edit_prompt(ctl) == "Updated task"
+    let .Some(editing) = ctl.editing else { assert false; return }
+    assert editing.parts.len() == 2 && editing.parts[0].raw == attachment_raw
+    assert editing.parts[1].raw == "{\"kind\":\"text\",\"content\":\"Updated task\"}"
+    assert followup_queue_controller_save_edit(mut ctl, mut c, "thread")
+    let .Some(edit) = c.take() else { assert false; return }
+    assert protocol.call_name(edit.body)? == "editQueuedThreadFollowUp"
+    let payload = std.json.Cursor.new(edit.body).field("payload")?
+    assert payload.field("threadId")?.as_str()? == "thread"
+    assert payload.field("id")?.as_str()? == "first"
+    assert payload.field("expectedStagedAt")?.as_f64()? == 1.0
+    assert payload.field("prompt")?.as_str()? == "Updated task"
+    assert !edit.body.contains("Updated task@/tmp") && !edit.body.contains("@/tmp/screenshot.pngUpdated")
+    let expected_segments = "[${attachment_raw},{\"kind\":\"text\",\"content\":\"Updated task\"}]"
+    assert protocol.field_json(payload, "segments")? == expected_segments
+    assert c.accept(edit, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert ctl.editing.is_none() && !ctl.pending
+    assert followup_queue_controller_edit_rows(ctl).is_empty()
+}
+
+test "follow-up queue editing keeps rich token rows while changing only text" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let queued = followup_queue_host_queue(
+        r#"{"paused":false,"items":[{"id":"rich","prompt":"go","stagedAt":9,"segments":[{"kind":"attachment","path":"poracode-draft-asset:id/Image%201.png","mimeType":"image/png"},{"kind":"skill","name":"review","invocation":"/review","provider":"neutral","scope":"global"},{"kind":"mcp","id":"docs","name":"docs"},{"kind":"thread","threadId":"t2","title":"Related"},{"kind":"diff_comment","path":"src/a.ts","lineNumber":4,"side":"old","staged":true,"body":"fix it"},{"kind":"text","content":"go"}]}]}"#)?
+    followup_queue_host_seed(mut ctl, queued)
+    assert followup_queue_controller_begin_edit(mut ctl, mut c, "thread", "rich")
+    let .Some(pause) = c.take() else { assert false; return }
+    assert c.accept(pause, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    let rows = followup_queue_controller_edit_rows(ctl)
+    assert rows.len() == 6
+    assert rows[0].kind == .Attachment && rows[0].content == "Image 1.png"
+    assert rows[1].kind == .Token && rows[1].content == "/review"
+    assert rows[2].kind == .Token && rows[2].content == "@docs"
+    assert rows[3].kind == .Token && rows[3].content == "@Related"
+    assert rows[4].kind == .Token && rows[4].content == "Review comment on src/a.ts:-4 (staged):\nfix it"
+    assert rows[5].kind == .Text && rows[5].content == "go"
+    assert followup_queue_controller_edit_text(mut ctl, 5, "go now")
+    assert followup_queue_controller_edit_prompt(ctl) ==
+        "/review@docs@RelatedReview comment on src/a.ts:-4 (staged):\nfix itgo now"
+    assert followup_queue_controller_save_edit(mut ctl, mut c, "thread")
+    let .Some(edit) = c.take() else { assert false; return }
+    let payload = std.json.Cursor.new(edit.body).field("payload")?
+    let segments = protocol.field_json(payload, "segments")?
+    assert segments.contains(r#"{"kind":"attachment","path":"poracode-draft-asset:id/Image%201.png","mimeType":"image/png"}"#)
+    assert segments.contains(r#"{"kind":"skill","name":"review","invocation":"/review","provider":"neutral","scope":"global"}"#)
+    assert segments.contains(r#"{"kind":"diff_comment","path":"src/a.ts","lineNumber":4,"side":"old","staged":true,"body":"fix it"}"#)
+    assert segments.ends_with(r#"{"kind":"text","content":"go now"}]"#)
+    assert c.accept(edit, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert ctl.editing.is_none()
+}
+
+test "follow-up queue cancel edit discards the draft without changing the message or calling edit" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let two = followup_queue_host_two()?
+    followup_queue_host_seed(mut ctl, two)
+    assert followup_queue_controller_begin_edit(mut ctl, mut c, "thread", "first")
+    assert !followup_queue_controller_cancel_edit(mut ctl)
+    let .Some(pause) = c.take() else { assert false; return }
+    assert c.accept(pause, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_controller_edit_text(mut ctl, 0, "Discard this")
+    assert followup_queue_controller_cancel_edit(mut ctl)
+    assert ctl.editing.is_none() && !followup_queue_controller_can_cancel(ctl)
+    let .Some(queue) = followup_queue_controller_visible(ctl, "thread") else { assert false; return }
+    assert queue.items[0].prompt == "First task"
+    assert c.take().is_none()
+}
+
+test "follow-up queue keeps dirty text when the last queued message disappears on another client" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let single = followup_queue_host_queue(
+        r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1}]}"#)?
+    followup_queue_host_seed(mut ctl, single)
+    assert followup_queue_controller_begin_edit(mut ctl, mut c, "thread", "first")
+    let .Some(pause) = c.take() else { assert false; return }
+    assert c.accept(pause, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_controller_edit_text(mut ctl, 0, "Keep my unfinished edit")
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .None)
+    assert followup_queue_controller_visible(ctl, "thread") is .None
+    assert ctl.editing.is_some()
+    assert followup_queue_controller_edit_prompt(ctl) == "Keep my unfinished edit"
+    let rows = followup_queue_controller_edit_rows(ctl)
+    assert rows.len() == 1 && rows[0].content == "Keep my unfinished edit"
+    let items = followup_queue_controller_visible_items(ctl, "thread")
+    assert items.len() == 1 && items[0].id == "first"
+    let .Some(notice) = followup_queue_controller_edit_notice(ctl, "thread") else { assert false; return }
+    assert notice == .Missing
+    assert followup_queue_edit_notice_message(notice) ==
+        "This message is no longer queued. Your edit is still available to copy."
+    assert !followup_queue_controller_can_save(ctl, "thread")
+    assert !followup_queue_controller_save_edit(mut ctl, mut c, "thread")
+    assert c.take().is_none()
+    assert followup_queue_controller_cancel_edit(mut ctl)
+    assert ctl.editing.is_none() && followup_queue_controller_visible_items(ctl, "thread").is_empty()
+}
+
+test "follow-up queue preserves dirty text and blocks a stale save after a remote edit" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let two = followup_queue_host_two()?
+    followup_queue_host_seed(mut ctl, two)
+    assert followup_queue_controller_begin_edit(mut ctl, mut c, "thread", "first")
+    let .Some(pause) = c.take() else { assert false; return }
+    assert c.accept(pause, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_controller_edit_text(mut ctl, 0, "Local edit")
+    let remote = followup_queue_host_queue(
+        r#"{"paused":true,"items":[{"id":"first","prompt":"Remote edit","stagedAt":5},{"id":"second","prompt":"Second task","stagedAt":2}]}"#)?
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(remote))
+    assert followup_queue_controller_edit_prompt(ctl) == "Local edit"
+    let .Some(notice) = followup_queue_controller_edit_notice(ctl, "thread") else { assert false; return }
+    assert notice == .Changed
+    assert followup_queue_edit_notice_message(notice) == "This queued follow-up changed. Reopen it before saving."
+    assert !followup_queue_controller_can_save(ctl, "thread")
+    assert !followup_queue_controller_save_edit(mut ctl, mut c, "thread")
+    assert c.take().is_none()
+    assert followup_queue_controller_cancel_edit(mut ctl)
+    let .Some(queue) = followup_queue_controller_visible(ctl, "thread") else { assert false; return }
+    assert queue.items[0].prompt == "Remote edit"
+    assert followup_queue_controller_resume_visible(ctl, "thread")
+    assert !followup_queue_controller_resume_disabled(ctl, "thread")
+}
+
+test "follow-up queue blocks other row actions and a save after remote resume without losing text" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let paused = followup_queue_host_queue(
+        r#"{"paused":true,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}]}"#)?
+    followup_queue_host_seed(mut ctl, paused)
+    assert followup_queue_controller_begin_edit(mut ctl, mut c, "thread", "first")
+    let .Some(pause) = c.take() else { assert false; return }
+    assert c.accept(pause, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_controller_edit_text(mut ctl, 0, "Keep draft")
+    assert followup_queue_controller_row_actions_disabled(ctl, "thread")
+    assert followup_queue_controller_reorder_disabled(ctl, "thread")
+    assert followup_queue_controller_resume_disabled(ctl, "thread")
+    assert !followup_queue_controller_remove(mut ctl, mut c, "thread", "second")
+    assert !followup_queue_controller_steer(mut ctl, mut c, "thread", "second")
+    assert !followup_queue_controller_begin_edit(mut ctl, mut c, "thread", "second")
+    assert c.take().is_none()
+    let unpaused = followup_queue_host_two()?
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(unpaused))
+    assert followup_queue_controller_edit_prompt(ctl) == "Keep draft"
+    assert followup_queue_controller_edit_notice(ctl, "thread") is .Some(.Changed)
+    assert !followup_queue_controller_can_save(ctl, "thread")
+    assert !followup_queue_controller_save_edit(mut ctl, mut c, "thread")
+    assert c.take().is_none()
+    let only_second = followup_queue_host_queue(
+        r#"{"paused":true,"items":[{"id":"second","prompt":"Second task","stagedAt":2}]}"#)?
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(only_second))
+    assert followup_queue_controller_edit_prompt(ctl) == "Keep draft"
+    assert followup_queue_controller_edit_notice(ctl, "thread") is .Some(.Missing)
+    assert followup_queue_controller_resume_visible(ctl, "thread")
+    assert !followup_queue_controller_resume_disabled(ctl, "thread")
+    let items = followup_queue_controller_visible_items(ctl, "thread")
+    assert items.len() == 2 && items[0].id == "second" && items[1].id == "first"
+}
+
+test "follow-up queue retains the edited text and retries when saving fails" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let paused = followup_queue_host_queue(
+        r#"{"paused":true,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}]}"#)?
+    followup_queue_host_seed(mut ctl, paused)
+    assert followup_queue_controller_begin_edit(mut ctl, mut c, "thread", "first")
+    let .Some(pause) = c.take() else { assert false; return }
+    assert c.accept(pause, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_controller_edit_text(mut ctl, 0, "Keep this edit")
+    assert followup_queue_controller_save_edit(mut ctl, mut c, "thread")
+    let .Some(edit) = c.take() else { assert false; return }
+    assert c.accept(edit, 502, followup_queue_host_error("host_unavailable", "Connection lost"), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert ctl.editing.is_some() && !ctl.pending
+    assert followup_queue_controller_edit_prompt(ctl) == "Keep this edit"
+    assert ctl.error == "Connection lost" && ctl.error_serial == 1
+    assert followup_queue_controller_can_save(ctl, "thread")
+    assert followup_queue_controller_save_edit(mut ctl, mut c, "thread")
+    let .Some(retry) = c.take() else { assert false; return }
+    assert protocol.call_name(retry.body)? == "editQueuedThreadFollowUp"
+    assert c.accept(retry, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert ctl.editing.is_none() && !ctl.pending && ctl.error.is_empty()
+}
+
+test "follow-up queue keeps queued content visible when cancellation fails" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let two = followup_queue_host_two()?
+    followup_queue_host_seed(mut ctl, two)
+    assert followup_queue_controller_remove(mut ctl, mut c, "thread", "first")
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second"]
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 502, followup_queue_host_error("host_unavailable", "Connection lost"), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["first", "second"]
+    assert ctl.error == "Connection lost"
+}
+
+test "follow-up queue removes the row at once and a host event replaces the local view" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let two = followup_queue_host_two()?
+    followup_queue_host_seed(mut ctl, two)
+    assert followup_queue_controller_remove(mut ctl, mut c, "thread", "first")
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second"]
+    let .Some(req) = c.take() else { assert false; return }
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(two.clone()))
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second"]
+    let confirmed = followup_queue_host_queue(
+        r#"{"paused":false,"items":[{"id":"second","prompt":"Second task","stagedAt":2}]}"#)?
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(confirmed))
+    assert c.accept(req, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second"]
+    assert ctl.error.is_empty()
+}
+
+test "follow-up queue restores the row and reports the error when removal fails" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let two = followup_queue_host_two()?
+    followup_queue_host_seed(mut ctl, two)
+    assert followup_queue_controller_remove(mut ctl, mut c, "thread", "first")
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second"]
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 502, followup_queue_host_error("host_unavailable", "Connection lost"), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["first", "second"]
+    assert ctl.error == "Connection lost" && ctl.error_serial == 1 && !ctl.pending
+    assert followup_queue_store_pending_count(ctl.store, "thread") == 0
+}
+
+test "follow-up queue removal and steer clear the last row for view focus fallback" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let two = followup_queue_host_two()?
+    followup_queue_host_seed(mut ctl, two)
+    assert followup_queue_controller_remove(mut ctl, mut c, "thread", "first")
+    let .Some(remove_req) = c.take() else { assert false; return }
+    assert c.accept(remove_req, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    let remaining = followup_queue_host_queue(
+        r#"{"paused":false,"items":[{"id":"second","prompt":"Second task","stagedAt":2}]}"#)?
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .Some(remaining))
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second"]
+    assert followup_queue_controller_steer(mut ctl, mut c, "thread", "second")
+    let .Some(steer_req) = c.take() else { assert false; return }
+    assert c.accept(steer_req, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    followup_queue_controller_set_host_queue(mut ctl, "thread", .None)
+    assert followup_queue_controller_visible_items(ctl, "thread").is_empty()
+}
+
+test "follow-up queue commands enforce scopes and recover after write permission is granted" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    c.scopes = protocol.scope_bit("session:read")
+    let ctl = followup_queue_controller_new()
+    let two = followup_queue_host_two()?
+    followup_queue_controller_select_thread(mut ctl, mut c, "thread", true)
+    let .Some(fetch) = c.take() else { assert false; return }
+    assert c.accept(fetch, 200, followup_queue_host_result(
+        r#"{"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}],"paused":false}"#), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["first", "second"]
+    assert !followup_queue_controller_begin_edit(mut ctl, mut c, "thread", "first")
+    assert ctl.editing.is_none() && !ctl.pending && ctl.error == "permission_denied"
+    assert !followup_queue_controller_remove(mut ctl, mut c, "thread", "first")
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["first", "second"]
+    assert !followup_queue_controller_steer(mut ctl, mut c, "thread", "first")
+    assert !followup_queue_controller_drag_end(mut ctl, mut c, "thread", "first", 1, false)
+    assert c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    assert followup_queue_controller_begin_edit(mut ctl, mut c, "thread", "first")
+    let .Some(pause) = c.take() else { assert false; return }
+    assert c.accept(pause, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert ctl.editing.is_some() && ctl.error.is_empty()
+    assert !followup_queue_controller_remove(mut ctl, mut c, "thread", "second")
+    assert followup_queue_controller_cancel_edit(mut ctl)
+    assert followup_queue_controller_remove(mut ctl, mut c, "thread", "second")
+    let .Some(remove) = c.take() else { assert false; return }
+    assert c.accept(remove, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["first"]
+    assert two.items.len() == 2
+}
+
+test "follow-up queue credential rotation retries the same procedure body and preserves the receipt token" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    c.grant.refresh = "refresh-secret"
+    let ctl = followup_queue_controller_new()
+    let two = followup_queue_host_two()?
+    followup_queue_host_seed(mut ctl, two)
+    assert followup_queue_controller_remove(mut ctl, mut c, "thread", "first")
+    let .Some(initial) = c.take() else { assert false; return }
+    assert initial.bearer == "test-access" && protocol.call_name(initial.body)? == "removeQueuedThreadFollowUp"
+    assert !initial.body.contains("test-access") && !initial.body.contains("refresh-secret")
+    assert c.accept(initial, 401, "{}", "")
+    let .Some(rotate) = c.take() else { assert false; return }
+    assert rotate.operation == "token-exchange" && rotate.bearer.is_empty()
+    assert rotate.body.contains("refresh-secret")
+    assert c.accept(rotate, 200,
+        "{\"tokenType\":\"Bearer\",\"accessToken\":\"next-access\",\"expiresAt\":\"soon\",\"scopes\":[\"session:read\",\"session:operate\"]}", "")
+    let .Some(retry) = c.take() else { assert false; return }
+    assert retry.body == initial.body && retry.bearer == "next-access" && retry.serial != initial.serial
+    assert retry.operation == "procedure-call"
+    assert c.accept(retry, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second"]
+    assert followup_queue_store_pending_acknowledged(ctl.store, "thread") == 1
+    assert !ctl.pending && ctl.error.is_empty()
+    assert c.receipts_idle()
+}
+
+test "follow-up queue epoch changes fence late replies without consuming another generation's token" {
+    let old = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    let two = followup_queue_host_two()?
+    followup_queue_host_seed(mut ctl, two)
+    assert followup_queue_controller_remove(mut ctl, mut old, "thread", "first")
+    let .Some(old_req) = old.take() else { assert false; return }
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second"]
+    let fresh = provide { std.sys.Host } { followup_queue_host_connection()? }
+    fresh.host_id = "host-fixture"
+    fresh.endpoint = "https://host.example.test"
+    fresh.nonce = "client-next"
+    fresh.epoch = 1
+    let get_payload = protocol.followup_queue_get_payload("thread") ?? ""
+    let new_token = fresh.call("getThreadFollowUpQueue", get_payload)?
+    assert new_token == 1
+    assert old_req.operation == "procedure-call" && protocol.call_name(old_req.body)? == "removeQueuedThreadFollowUp"
+    followup_queue_controller_update(mut ctl, mut fresh)
+    assert !ctl.pending && followup_queue_host_visible_ids(ctl, "thread") == ["first", "second"]
+    assert followup_queue_store_pending_count(ctl.store, "thread") == 0
+    assert fresh.receipt(new_token).is_none()
+    let .Some(new_req) = fresh.take() else { assert false; return }
+    assert protocol.call_name(new_req.body)? == "getThreadFollowUpQueue"
+    assert fresh.accept(new_req, 200, followup_queue_host_result("null"), "")
+    let .Some(reply) = fresh.receipt(new_token) else { assert false; return }
+    assert reply.ok() && reply.name == "getThreadFollowUpQueue"
+}
+
+test "follow-up queue reset releases reads and pending mutations cleanly" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    followup_queue_controller_select_thread(mut ctl, mut c, "thread", true)
+    let .Some(fetch) = c.take() else { assert false; return }
+    followup_queue_controller_reset(mut ctl, mut c)
+    assert followup_queue_controller_visible(ctl, "thread") is .None
+    assert c.accept(fetch, 200, followup_queue_host_result(
+        r#"{"items":[{"id":"one","prompt":"Next task","stagedAt":1}],"paused":false}"#), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert !followup_queue_store_has_entry(ctl.store, "thread")
+    assert c.receipts_idle()
+    let two = followup_queue_host_two()?
+    followup_queue_host_seed(mut ctl, two)
+    assert followup_queue_controller_remove(mut ctl, mut c, "thread", "first")
+    let .Some(remove) = c.take() else { assert false; return }
+    assert followup_queue_host_visible_ids(ctl, "thread") == ["second"]
+    followup_queue_controller_reset(mut ctl, mut c)
+    assert ctl.editing.is_none() && !ctl.pending && followup_queue_store_pending_count(ctl.store, "thread") == 0
+    assert followup_queue_controller_visible(ctl, "thread") is .None
+    assert c.accept(remove, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_controller_visible(ctl, "thread") is .None
+    assert c.receipts_idle()
+}
+
+test "follow-up queue fetched snapshot failures are ignored and refresh can retry" {
+    let c = provide { std.sys.Host } { followup_queue_host_connection()? }
+    let ctl = followup_queue_controller_new()
+    followup_queue_controller_select_thread(mut ctl, mut c, "thread", true)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 502, followup_queue_host_error("host_unavailable", "offline"), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_controller_visible(ctl, "thread") is .None && !ctl.pending && ctl.error.is_empty()
+    assert c.receipts_idle()
+    assert followup_queue_controller_refresh(mut ctl, mut c)
+    let .Some(second) = c.take() else { assert false; return }
+    assert c.accept(second, 200, followup_queue_host_result(
+        r#"{"items":[{"id":"one","prompt":"Next task","stagedAt":1}],"paused":false}"#), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    let .Some(queue) = followup_queue_controller_visible(ctl, "thread") else { assert false; return }
+    assert queue.items.len() == 1 && queue.items[0].id == "one"
+    assert followup_queue_controller_refresh(mut ctl, mut c)
+    let .Some(third) = c.take() else { assert false; return }
+    assert c.accept(third, 200, "{}", "")
+    followup_queue_controller_update(mut ctl, mut c)
+    let .Some(unchanged) = followup_queue_controller_visible(ctl, "thread") else { assert false; return }
+    assert unchanged.items.len() == 1 && unchanged.items[0].id == "one"
+    assert c.receipts_idle()
+}

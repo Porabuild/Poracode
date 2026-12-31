@@ -1,0 +1,271 @@
+namespace state
+
+pub fn usage_tracking_ids(id: str, aliases: Vec<UsageAccountAlias>) -> Vec<str> {
+    let out: Vec<str> = []
+    if id.is_empty() { return move out }
+    out.push(id.clone())
+    let info = usage_account_info(id, aliases)
+    if info.scoped && info.group_id != id { out.push(info.group_id) }
+    move out
+}
+
+pub fn usage_provider_tracked(id: str, disabled: Vec<str>, aliases: Vec<UsageAccountAlias>) -> bool {
+    for tracking in usage_tracking_ids(id, aliases) {
+        if disabled.contains(tracking) { return false }
+    }
+    true
+}
+
+priv fn usage_base_kind(id: str) -> str {
+    let colon = id.find(":") ?? id.len()
+    let at = id.find("@") ?? id.len()
+    let end = std.num.min(colon, at)
+    id[0..end].clone()
+}
+
+priv fn usage_account_info(id: str, aliases: Vec<UsageAccountAlias>) -> UsageAccountInfo {
+    for alias in aliases {
+        if alias.id == id {
+            return UsageAccountInfo {
+                group_id: alias.group_id.clone(), source_id: id.clone(), secondary: alias.secondary
+                scoped: alias.scoped, profile_scoped: alias.profile_scoped
+            }
+        }
+    }
+    let at = id.find("@") ?? id.len()
+    let group = id[0..at].clone()
+    let colon = group.find(":") ?? group.len()
+    let has_colon = colon < group.len()
+    UsageAccountInfo {
+        group_id: group, source_id: id.clone(), secondary: false
+        scoped: at < id.len(), profile_scoped: has_colon || at < id.len()
+    }
+}
+
+pub fn usage_account_group_id(id: str, aliases: Vec<UsageAccountAlias>) -> str {
+    usage_account_info(id, aliases).group_id
+}
+
+pub fn usage_provider_alias_label(id: str, aliases: Vec<UsageAccountAlias>) -> str {
+    for alias in aliases {
+        if alias.id == id { return alias.label.clone() }
+    }
+    ""
+}
+
+priv fn usage_label_lookup(list: Vec<UsageIdentity>, id: str) -> Option<str> {
+    for item in list {
+        if item.id == id { return .Some(item.label.clone()) }
+    }
+    .None
+}
+
+fn usage_profile_label_compare(a: UsageIdentity, b: UsageIdentity) -> std.Ordering {
+    let left = std.text.lower(a.label)
+    let right = std.text.lower(b.label)
+    let order = std.text.cmp(left, right)
+    if order != .Equal { return order }
+    std.text.cmp(a.id, b.id)
+}
+
+pub fn usage_provider_inventory(inventory: Vec<UsageIdentity>, agents: Vec<Agent>, profiles: Vec<UsageIdentity>, aliases: Vec<UsageAccountAlias>) -> Vec<UsageIdentity> {
+    let base: Vec<UsageIdentity> = []
+    let base_ids = Set.new<str>()
+    for item in inventory {
+        if !item.id.is_empty() && base_ids.insert(item.id.clone()) { base.push(item.clone()) }
+    }
+    let host_profiles: Vec<UsageIdentity> = []
+    let profile_ids = Set.new<str>()
+    for item in profiles {
+        if !item.id.is_empty() && profile_ids.insert(item.id.clone()) { host_profiles.push(item.clone()) }
+    }
+    // Provider inventory comes from the packaged local-owner catalog or
+    // explicit host profiles; installed agent statuses are never a provider
+    // catalog fallback for remote clients.
+    let _ = agents
+    // Stable label sort for profiles, matching the reference profile registry.
+    let n = host_profiles.len()
+    let i = 1u64
+    while i < n {
+        let current = host_profiles[i].clone()
+        let j = i
+        while j > 0u64 {
+            if usage_profile_label_compare(current, host_profiles[j - 1u64]) != .Less { break }
+            host_profiles[j] = host_profiles[j - 1u64].clone()
+            j -= 1u64
+        }
+        host_profiles[j] = current
+        i += 1u64
+    }
+    let out: Vec<UsageIdentity> = []
+    let placed = Set.new<str>()
+    for item in base {
+        out.push(item.clone())
+        let _ = placed.insert(item.id.clone())
+        for profile in host_profiles {
+            if placed.contains(profile.id) { continue }
+            if usage_base_kind(profile.id) == item.id {
+                out.push(profile.clone())
+                let _ = placed.insert(profile.id.clone())
+            }
+        }
+    }
+    for profile in host_profiles {
+        if !placed.contains(profile.id) {
+            out.push(profile.clone())
+            let _ = placed.insert(profile.id.clone())
+        }
+    }
+    move out
+}
+
+pub fn usage_provider_rows(inventory: Vec<UsageIdentity>, agents: Vec<Agent>, profiles: Vec<UsageIdentity>, snapshots: Vec<UsageSnapshotData>, aliases: Vec<UsageAccountAlias>) -> Vec<UsageIdentity> {
+    let out = usage_provider_inventory(inventory, agents, profiles, aliases)
+    // A snapshot can describe an account absent from the bundled owner
+    // or profile list. Host statuses can label one but cannot invent it.
+    let labels = usage_provider_label_map(inventory, agents, profiles)
+    let seen = Set.new<str>()
+    for item in out { let _ = seen.insert(item.id.clone()) }
+    for snapshot in snapshots {
+        let info = usage_account_info(snapshot.provider_id, aliases)
+        if info.group_id.is_empty() || !seen.insert(info.group_id.clone()) { continue }
+        let alias_label = usage_provider_alias_label(snapshot.provider_id, aliases)
+        let alias_group_label = usage_provider_alias_label(info.group_id, aliases)
+        let label = usage_label_lookup(labels, info.group_id)
+            ?? (if !alias_label.is_empty() { alias_label }
+                else if !alias_group_label.is_empty() { alias_group_label }
+                else if info.group_id == snapshot.provider_id { snapshot.provider_id.clone() }
+                else { info.group_id.clone() })
+        out.push(UsageIdentity { id: info.group_id.clone(), label })
+    }
+    move out
+}
+
+pub fn usage_tracked_providers(providers: Vec<UsageIdentity>, order: Vec<str>, disabled: Vec<str>, aliases: Vec<UsageAccountAlias>) -> Vec<UsageIdentity> {
+    let enabled: Vec<UsageIdentity> = []
+    for item in providers {
+        if usage_provider_tracked(item.id, disabled, aliases) { enabled.push(item.clone()) }
+    }
+    let out: Vec<UsageIdentity> = []
+    let added = Set.new<str>()
+    for id in order {
+        for item in enabled {
+            if item.id == id && added.insert(item.id.clone()) { out.push(item.clone()); break }
+        }
+    }
+    for item in enabled {
+        if added.insert(item.id.clone()) { out.push(item.clone()) }
+    }
+    move out
+}
+
+pub fn usage_untracked_providers(providers: Vec<UsageIdentity>, disabled: Vec<str>, aliases: Vec<UsageAccountAlias>) -> Vec<UsageIdentity> {
+    let out: Vec<UsageIdentity> = []
+    for item in providers {
+        if !usage_provider_tracked(item.id, disabled, aliases) { out.push(item.clone()) }
+    }
+    move out
+}
+
+pub fn usage_filter_providers(providers: Vec<UsageIdentity>, query: str) -> Vec<UsageIdentity> {
+    let needle = std.text.lower(protocol.trim_js(query))
+    if needle.is_empty() { return providers.clone() }
+    let out: Vec<UsageIdentity> = []
+    for item in providers {
+        if std.text.lower(item.label).contains(needle) || std.text.lower(item.id).contains(needle) {
+            out.push(item.clone())
+        }
+    }
+    move out
+}
+
+pub fn usage_toggle_tracking(disabled: Vec<str>, id: str, enabled: bool, aliases: Vec<UsageAccountAlias>) -> Vec<str> {
+    let tracking = usage_tracking_ids(id, aliases)
+    let out: Vec<str> = []
+    if enabled {
+        for existing in disabled {
+            if !tracking.contains(existing) { out.push(existing.clone()) }
+        }
+        return move out
+    }
+    for existing in disabled { out.push(existing.clone()) }
+    if !out.contains(id) { out.push(id.clone()) }
+    move out
+}
+
+pub fn usage_provider_label_map(inventory: Vec<UsageIdentity>, agents: Vec<Agent>, profiles: Vec<UsageIdentity>) -> Vec<UsageIdentity> {
+    let out: Vec<UsageIdentity> = []
+    let seen = Set.new<str>()
+    for item in inventory {
+        if seen.insert(item.id.clone()) { out.push(item.clone()) }
+    }
+    for item in profiles {
+        if seen.insert(item.id.clone()) { out.push(item.clone()) }
+    }
+    for agent in agents {
+        if agent.kind.is_empty() { continue }
+        if seen.insert(agent.kind.clone()) {
+            out.push(UsageIdentity { id: agent.kind.clone(), label: agent.name.clone() })
+        }
+    }
+    move out
+}
+
+pub fn usage_host_providers(snapshots: Vec<UsageSnapshotData>, provider_order: Vec<str>, labels: Vec<UsageIdentity>, aliases: Vec<UsageAccountAlias>) -> Vec<UsageProviderCardData> {
+    let selected: Vec<UsageProviderCardData> = []
+    let priorities: Vec<u64> = []
+    for snapshot in snapshots {
+        let info = usage_account_info(snapshot.provider_id, aliases)
+        if snapshot.status == "unsupported" && info.profile_scoped { continue }
+        let id = info.group_id
+        let usable = if snapshot.status == "ok" { 0u64 }
+            else if usage_snapshot_has_rail_usage(snapshot) { 3u64 } else { 6u64 }
+        let account_rank = if snapshot.provider_id == id { 0u64 }
+            else if info.secondary { 1u64 } else { 2u64 }
+        let priority = usable + account_rank
+        let existing = selected.find_index { item => item.id == id }
+        if existing is .Some(index) && priorities[index] <= priority { continue }
+        let alias_label = usage_provider_alias_label(snapshot.provider_id, aliases)
+        let alias_group_label = usage_provider_alias_label(id, aliases)
+        let label = usage_label_lookup(labels, id)
+            ?? (if !alias_label.is_empty() { alias_label }
+                else if !alias_group_label.is_empty() { alias_group_label }
+                else if id.is_empty() { snapshot.provider_id.clone() }
+                else { id.clone() })
+        let card = UsageProviderCardData { id: id.clone(), label, source_id: snapshot.provider_id.clone() }
+        if existing is .Some(index) {
+            selected[index] = card
+            priorities[index] = priority
+        } else {
+            selected.push(card)
+            priorities.push(priority)
+        }
+    }
+    // Stable rank ordering: listed providers first, unknown providers keep snapshot order.
+    let n = selected.len()
+    let i = 1u64
+    while i < n {
+        let card = selected[i].clone()
+        let priority = priorities[i]
+        let j = i
+        while j > 0u64 {
+            let prev_id = selected[j - 1u64].id
+            let cur_id = card.id
+            let prev_rank = provider_order.find_index { value => value == prev_id } ?? provider_order.len()
+            let cur_rank = provider_order.find_index { value => value == cur_id } ?? provider_order.len()
+            let less = cur_rank < prev_rank
+            if !less { break }
+            selected[j] = selected[j - 1u64].clone()
+            priorities[j] = priorities[j - 1u64]
+            j -= 1u64
+        }
+        selected[j] = card
+        priorities[j] = priority
+        i += 1u64
+    }
+    move selected
+}
+
+pub fn usage_provider_unordered(snapshots: Vec<UsageSnapshotData>, labels: Vec<UsageIdentity>, aliases: Vec<UsageAccountAlias>) -> Vec<UsageProviderCardData> {
+    usage_host_providers(snapshots, [], labels, aliases)
+}

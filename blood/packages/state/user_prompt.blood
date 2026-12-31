@@ -1,0 +1,102 @@
+/// Layout document of a sent prompt. With a chip the text keeps its own line
+/// breaks and links; without one it is Markdown like any other message.
+namespace state
+
+priv fn url_end(text: str, at: u64) -> u64 {
+    if !std.text.matches_at(text, at, "https://") && !std.text.matches_at(text, at, "http://") { return at }
+    let end = at
+    while end < text.len() {
+        let b = text.byte(end)
+        if b <= 32u8 || b == 60u8 || b == 62u8 || b == 34u8 || b == 39u8 { break }
+        end += 1
+    }
+    while end > at && (match text.byte(end - 1) { 41u8 | 44u8 | 46u8 | 59u8 | 58u8 | 33u8 | 63u8 => true, _ => false }) { end -= 1 }
+    if end <= at + 8 { at } else { end }
+}
+
+priv fn push_prose(mut doc: Markdown, mut lines: Vec<RichLine>, text: str) {
+    let from = 0u64
+    let at = 0u64
+    while at < text.len() {
+        if text.byte(at) == 10u8 {
+            if at > from { lines[lines.len() - 1].parts.push(RichPiece { text: text[from..at].clone() }) }
+            lines.push(RichLine {})
+            at += 1
+            from = at
+            continue
+        }
+        let end = if text.byte(at) == 104u8 { url_end(text, at) } else { at }
+        if end > at {
+            let last = lines.len() - 1
+            if at > from { lines[last].parts.push(RichPiece { text: text[from..at].clone() }) }
+            let link = text[at..end].clone()
+            doc.links.push(link.clone())
+            lines[last].parts.push(RichPiece { text: link.clone(), link: move link })
+            at = end
+            from = at
+            continue
+        }
+        at += std.text.decode_char(text, at).len
+    }
+    if from < text.len() { lines[lines.len() - 1].parts.push(RichPiece { text: text[from..text.len()].clone() }) }
+}
+
+pub fn prompt_document(content: [protocol.Block]) -> Option<Markdown> {
+    let shown = protocol.without_canvas_areas(content)
+    let pieces = protocol.prompt_pieces(shown)
+    if pieces.is_empty() { return .None }
+    if !pieces.any({ piece => piece.chip.is_some() }) {
+        let text = ""
+        for piece in pieces { text.push(piece.text) }
+        return .Some(Markdown.parse(text))
+    }
+    let doc = Markdown { raw: protocol.user_prompt_text(shown) }
+    let lines: Vec<RichLine> = [RichLine {}]
+    for piece in pieces {
+        if piece.chip is .Some(kind) {
+            let last = lines.len() - 1
+            lines[last].parts.push(RichPiece { text: piece.text.clone(), chip: .Some(kind), target: piece.target.clone(), title: piece.title.clone() })
+        } else { push_prose(mut doc, mut lines, piece.text) }
+    }
+    doc.blocks.push(RichBlock { lines: move lines })
+    .Some(move doc)
+}
+
+/// The row a revert returns to: the anchor of the turn before this prompt.
+/// It is the closest earlier top-level row that shows in the transcript.
+pub fn Timeline.checkpoint_before(t: Timeline, index: u64) -> Option<u64> {
+    if index >= t.items.len() || t.items[index].kind != "user_message" || !t.items[index].parent.is_empty() { return .None }
+    let i = index
+    while i > 0 {
+        i -= 1
+        let item = t.items[i]
+        if item.kind == "user_message" || !item.parent.is_empty() || !transcript_images_item_visible(item) { continue }
+        return .Some(i)
+    }
+    .None
+}
+
+/// Prompts carry no time of their own. A prompt that alone opened a turn was
+/// sent when that turn started; with several candidates none gets a time.
+pub fn Timeline.prompt_turns(t: Timeline) -> Vec<(u64, u64)> {
+    let by_anchor: Map<u64, u64> = Map.new<u64, u64>()
+    for i in 0..t.turns.len() {
+        if t.index(t.turns[i].anchor) is .Some(at) { by_anchor.insert(at, i) }
+    }
+    let out: Vec<(u64, u64)> = []
+    let waiting = 0u64
+    let first = 0u64
+    for i in 0..t.items.len() {
+        if t.items[i].kind == "user_message" && t.items[i].parent.is_empty() {
+            if waiting == 0 { first = i }
+            waiting += 1
+            continue
+        }
+        if waiting == 0 { continue }
+        let found: Option<u64> = by_anchor.get_cloned(i)
+        let .Some(turn) = found else { continue }
+        if waiting == 1 { out.push((first, turn)) }
+        waiting = 0
+    }
+    move out
+}

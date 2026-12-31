@@ -1,0 +1,279 @@
+namespace state
+
+priv fn gallery_items_read_markdown_image_mime(src: str, extension: str) -> str {
+    if gallery_items_starts_with_ci(src, "data:") {
+        let end = src.len()
+        let i = 5u64
+        while i < src.len() {
+            let b = src.byte(i)
+            if b == ';' || b == ',' { end = i; break }
+            i += 1
+        }
+        if end > 5 {
+            let label = std.text.lower(src[5..end].clone())
+            if label.starts_with("image/") { return move label }
+        }
+    }
+    if extension.is_empty() { return "image/*" }
+    gallery_items_mime_by_extension(extension)
+}
+
+priv fn gallery_items_read_markdown_image_file_name(src: str, extension: str) -> Option<str> {
+    if gallery_items_starts_with_ci(src, "data:") || gallery_items_starts_with_ci(src, "blob:") {
+        return .None
+    }
+    let path = gallery_items_strip_url_suffix(src)
+    let decoded = gallery_items_percent_decode_safe(path) ?? path
+    let last = 0u64
+    let found = false
+    for i in 0..decoded.len() {
+        let b = decoded.byte(i)
+        if b == '/' || b == '\\' {
+            last = i + 1
+            found = true
+        }
+    }
+    let raw_candidate = if found { decoded[last..].clone() } else { decoded.clone() }
+    let candidate = protocol.trim_js(raw_candidate)
+    if candidate.is_empty() { return .None }
+    let safe = ""
+    for cp in candidate.chars() {
+        let invalid = cp < 32 || cp == '<' || cp == '>' || cp == ':' || cp == '"' ||
+            cp == '/' || cp == '\\' || cp == '|' || cp == '?' || cp == '*'
+        if invalid { safe.push("-") } else { safe.push_char(cp) }
+    }
+    if safe.is_empty() { return .None }
+    if safe.contains(".") { return .Some(move safe) }
+    .Some("$safe.$extension")
+}
+
+pub fn gallery_items_image_url_metadata(src: str, alt: str) -> GalleryItemsImageMetadata {
+    let source_extension = gallery_items_read_markdown_image_extension(src)
+    let mime = gallery_items_read_markdown_image_mime(src, source_extension)
+    let extension = match mime {
+        "image/png" => "png"
+        "image/jpeg" => "jpg"
+        "image/gif" => "gif"
+        "image/webp" => "webp"
+        "image/bmp" => "bmp"
+        "image/svg+xml" => "svg"
+        "image/avif" => "avif"
+        _ => if !source_extension.is_empty() { source_extension.clone() } else { "png" }
+    }
+    let source_name = gallery_items_read_markdown_image_file_name(src, extension)
+    let file_name = source_name ?? gallery_items_build_file_name(alt, extension)
+    GalleryItemsImageMetadata { mime: move mime, extension: move extension, file_name: move file_name }
+}
+
+pub fn gallery_items_is_stripped_scheme(url: str) -> bool {
+    gallery_items_starts_with_ci(url, "data:") || gallery_items_starts_with_ci(url, "blob:") ||
+        gallery_items_starts_with_ci(url, "lightcode-local:")
+}
+
+pub fn gallery_items_is_http_url(url: str) -> bool {
+    gallery_items_starts_with_ci(url, "http://") || gallery_items_starts_with_ci(url, "https://")
+}
+
+priv fn gallery_items_join_root(root_path: str, relative_path: str) -> Option<str> {
+    let root = root_path.replace("\\", "/")
+    while root.ends_with("/") { root = root[0..root.len() - 1].clone() }
+    let mut_rel = relative_path.replace("\\", "/")
+    if mut_rel.starts_with("./") { mut_rel = mut_rel[2..].clone() }
+    while mut_rel.starts_with("/") { mut_rel = mut_rel[1..].clone() }
+    if root.is_empty() || mut_rel.is_empty() { return .None }
+    let parts = mut_rel.split("/")
+    let kept: Vec<str> = []
+    for part in parts {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." { return .None }
+        kept.push(part.clone())
+    }
+    if kept.is_empty() { return .None }
+    .Some("$root/${std.text.join(kept, "/")}")
+}
+
+priv fn gallery_items_prefers_extra_roots(relative_path: str) -> bool {
+    let normalized = relative_path.replace("\\", "/")
+    let trimmed = if normalized.starts_with("./") { normalized[2..].clone() } else { normalized }
+    let lower = std.text.ascii_lower_str(trimmed)
+    lower.starts_with("images/") || lower.starts_with("videos/")
+}
+
+priv fn gallery_items_resolve_relative_image_path(
+    relative_path: str,
+    project_root: str,
+    extra_roots: [str],
+) -> Option<str> {
+    let project = protocol.trim_js(project_root)
+    let extras: Vec<str> = []
+    for root in extra_roots {
+        let trimmed = protocol.trim_js(root)
+        if !trimmed.is_empty() { extras.push(move trimmed) }
+    }
+    let prefer_extra = gallery_items_prefers_extra_roots(relative_path)
+    if prefer_extra {
+        for root in extras {
+            let joined = gallery_items_join_root(root, relative_path)
+            if joined.is_some() { return joined }
+        }
+        if !project.is_empty() { return gallery_items_join_root(project, relative_path) }
+        return .None
+    }
+    if !project.is_empty() {
+        let joined = gallery_items_join_root(project, relative_path)
+        if joined.is_some() { return joined }
+    }
+    for root in extras {
+        let joined = gallery_items_join_root(root, relative_path)
+        if joined.is_some() { return joined }
+    }
+    .None
+}
+
+pub fn gallery_items_resolve_markdown_image_url(
+    url: str,
+    project_root: str,
+    extra_roots: [str],
+) -> Option<str> {
+    let trimmed = protocol.trim_js(url)
+    if trimmed.is_empty() { return .None }
+    if trimmed.starts_with("poracode-local://") || trimmed.starts_with("lightcode-local://") ||
+        trimmed.starts_with("data:") || trimmed.starts_with("blob:") ||
+        gallery_items_is_http_url(trimmed) {
+        return .None
+    }
+    if gallery_items_starts_with_ci(trimmed, "file://") {
+        let file_path = gallery_items_resolve_file_url_path(trimmed) ?? return .None
+        if !gallery_items_is_absolute_fs_path(file_path) { return .None }
+        if !gallery_items_is_image_path(file_path, "") && !gallery_items_is_video_path(file_path, "") {
+            return .None
+        }
+        return .Some(gallery_items_to_local_file_url(file_path))
+    }
+    if gallery_items_is_absolute_fs_path(trimmed) {
+        return .Some(gallery_items_to_local_file_url(trimmed))
+    }
+    if (!gallery_items_is_image_path(trimmed, "") && !gallery_items_is_video_path(trimmed, "")) ||
+        gallery_items_has_scheme_prefix(trimmed) {
+        return .None
+    }
+    let absolute_opt = gallery_items_resolve_relative_image_path(trimmed, project_root, extra_roots)
+    let .Some(absolute) = absolute_opt else { return .None }
+    .Some(gallery_items_to_local_file_url(absolute))
+}
+
+/// Rewrite local Markdown image destinations to `poracode-local://` before
+/// Markdown parsing so spaces and Windows dot-folder paths are not mangled by
+/// CommonMark escape/destination rules. Only image links are changed; code
+/// spans/fences keep their Markdown parse and therefore never become images.
+pub fn gallery_items_rewrite_markdown_local_images(
+    text: str,
+    project_root: str,
+    extra_roots: [str],
+) -> str {
+    if !text.contains("](") { return text.clone() }
+    let out = ""
+    let n = text.len()
+    let i = 0u64
+    while i < n {
+        let b = text.byte(i)
+        if b == '\\' && i + 1 < n {
+            out.push(text[i..i + 2].clone())
+            i += 2
+            continue
+        }
+        if !(b == '!' && i + 1 < n && text.byte(i + 1) == '[') {
+            let step = std.text.decode_char(text, i)
+            out.push_char(step.c)
+            i += step.len
+            continue
+        }
+        // Scan the label, allowing one nested bracket level and escapes.
+        let depth = 0u64
+        let label_end = n
+        let label_found = false
+        let q = i + 2
+        while q < n {
+            let c = text.byte(q)
+            if c == '\\' && q + 1 < n {
+                q += 2
+                continue
+            }
+            if c == '[' {
+                depth += 1
+                q += 1
+                continue
+            }
+            if c == ']' {
+                if depth > 0 {
+                    depth -= 1
+                    q += 1
+                    continue
+                }
+                if q + 1 < n && text.byte(q + 1) == '(' {
+                    label_end = q + 1
+                    label_found = true
+                    break
+                }
+                break
+            }
+            q += 1
+        }
+        if !label_found {
+            out.push("![")
+            i += 2
+            continue
+        }
+        let url_start = label_end + 1
+        let content_start = url_start
+        let url_end = n
+        let after = n
+        let found = false
+        if url_start < n && text.byte(url_start) == '<' {
+            let close = text.find_from(">", url_start + 1) ?? n
+            if close < n && close + 1 < n && text.byte(close + 1) == ')' {
+                content_start = url_start + 1
+                url_end = close
+                after = close + 2
+                found = true
+            }
+        } else {
+            let close = text.find_from(")", url_start) ?? n
+            if close < n {
+                // A newline before the closing parenthesis is not a bare link.
+                let newline = text.find_from("\n", url_start) ?? n
+                if newline >= close {
+                    url_end = close
+                    after = close + 1
+                    found = true
+                }
+            }
+        }
+        if !found {
+            out.push("![")
+            i += 2
+            continue
+        }
+        let label = text[i..label_end].clone()
+        let url = protocol.trim_js(text[content_start..url_end].clone())
+        let full = text[i..after].clone()
+        let rewritten: Option<str> = if url.is_empty() {
+            .None
+        } else if gallery_items_is_chat_video_source(url) {
+            if gallery_items_chat_video_file_path(url) is .Some(path) {
+                gallery_items_resolve_markdown_image_url(path, project_root, extra_roots)
+            } else { .None }
+        } else if !gallery_items_is_video_path(url, "") {
+            gallery_items_resolve_markdown_image_url(url, project_root, extra_roots)
+        } else {
+            .None
+        }
+        if rewritten is .Some(target) {
+            out.push("$label(<$target>)")
+        } else {
+            out.push(full)
+        }
+        i = after
+    }
+    move out
+}

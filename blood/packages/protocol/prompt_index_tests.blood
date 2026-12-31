@@ -1,0 +1,31 @@
+namespace protocol
+
+test "prompt index protocol: escapes thread ids and builds the prompts route path" {
+    assert prompt_index_path("thread space") == "/api/threads/thread%20space/history/prompts"
+    assert prompt_index_path("thread/1") == "/api/threads/thread%2F1/history/prompts"
+    assert prompt_index_path("") == ""
+}
+
+test "prompt index protocol: assembles host-aligned block previews and attachment fallback" {
+    let raw = r#"{"content":[{"kind":"text","text":"First "},{"kind":"skill","pluginName":"docs","invocation":"/docs"},{"kind":"mcp","name":"browser"},{"kind":"thread","title":"Other thread","threadId":"t-2"},{"kind":"file","source":"mention","path":"src/app.ts"},{"kind":"image","source":"attachment","name":"shot.png"}]}"#
+    assert prompt_index_preview(raw) == .Some("First @docs@browser@Other threadsrc/app.ts")
+    let diff = r#"{"content":[{"kind":"diff_comment","path":"src/app.ts","side":"old","lineNumber":12,"staged":true,"body":"  fix this  "}]}"#
+    assert prompt_index_preview(diff) ==
+        .Some("Review comment on src/app.ts:-12 (staged):\nfix this")
+    let scaled = r#"{"content":[{"kind":"text","text":"   "},{"kind":"file","source":"attachment","path":"folder\\report.pdf"}]}"#
+    assert prompt_index_preview(scaled) == .Some("report.pdf")
+    let named = r#"{"content":[{"kind":"image","source":"attachment","name":"photo.png"},{"kind":"file","source":"attachment","path":"dir/report.pdf"}]}"#
+    assert prompt_index_preview(named) == .Some("photo.png")
+    let truncated = std.text.repeat("a", 305)
+    let long_raw = "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(truncated)}}]}"
+    let clipped = prompt_index_preview(long_raw) ?? ""
+    assert clipped.len() == 300
+    assert prompt_index_preview(r#"{"content":[]}"#) == .Some("")
+    assert prompt_index_preview(r#"[]"#) == .Some("")
+    assert prompt_index_preview("{broken") is .None
+    assert prompt_index_preview("") is .None
+    assert prompt_index_payload_automatic(r#"{"automatic":true}"#)
+    assert !prompt_index_payload_automatic(r#"{"automatic":false}"#)
+    assert !prompt_index_payload_automatic(r#"{}"#)
+    assert !prompt_index_payload_automatic("{broken")
+}

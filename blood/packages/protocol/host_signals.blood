@@ -1,0 +1,51 @@
+namespace protocol
+
+/// A host decision carries the text and category for delivery. Clients
+/// must not infer a new category from thread transitions.
+@derive(std.Json)
+pub struct UserNotice {
+    @std.Json(rename:"threadId") pub thread:str
+    pub category:str
+    @std.Json(rename:"projectName") pub project:str
+    @std.Json(rename:"threadTitle") pub title:str
+    pub status:str
+}
+
+pub struct ForgeNotice {
+    pub project:str
+    pub thread:str
+    pub worktree:str=""
+    pub branch:str=""
+    pub action:str
+}
+
+pub fn user_notice(event:std.json.Cursor) -> UserNotice fails {std.json.Bad,Rejection} {
+    if required(event,"type")?!="remote-user-notification" {fail .Invalid}
+    let notice=event.decode<UserNotice>()?
+    if notice.thread.is_empty() || !(notice.category=="done" || notice.category=="needsAttention" ||
+        notice.category=="error") {fail .Invalid}
+    match notice.status {
+        "inactive" | "launching" | "working" | "idle" | "finished" | "needs_approval" |
+        "needs_reply" | "error"=>()
+        _=>fail .Invalid
+    }
+    move notice
+}
+
+priv fn optional_forge_id(event:std.json.Cursor,key:str) -> str fails {std.json.Bad,Rejection} {
+    if event.get_field(key)?.is_none() {return ""}
+    required(event,key)?
+}
+
+/// Actions are future-compatible hints, not an enum of client commands.
+/// No event carries a replacement review or an allowed mutation.
+pub fn forge_notice(event:std.json.Cursor) -> ForgeNotice fails {std.json.Bad,Rejection} {
+    if required(event,"type")?!="remote-forge-activity" {fail .Invalid}
+    let action=required(event,"action")?
+    if utf16_len(action)>64 {fail .Invalid}
+    ForgeNotice {
+        project:required(event,"projectId")?,thread:required(event,"threadId")?,
+        worktree:optional_forge_id(event,"worktreePath")?,
+        branch:optional_forge_id(event,"branch")?,action:move action
+    }
+}

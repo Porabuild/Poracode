@@ -1,0 +1,292 @@
+namespace state
+
+/// The compact (phone PWA) home list pages its Done view independently from
+/// the flat Active scope. Both use the shared 20-row page size.
+pub const MOBILE_HOME_DONE_SCOPE: str = "__flat__:compact-done"
+
+pub const MOBILE_HOME_EMPTY_DONE: str = "No done threads"
+pub const MOBILE_HOME_EMPTY_FILTERED: str = "No matching threads"
+pub const MOBILE_HOME_EMPTY_ACTIVE: str = "No active threads"
+pub const MOBILE_HOME_EMPTY_NONE: str = "No conversations yet"
+pub const MOBILE_HOME_DETAIL_FILTER: str = "Adjust your project filter."
+pub const MOBILE_HOME_DETAIL_DONE: str = "Select Done in the filter to see finished threads."
+pub const MOBILE_HOME_DETAIL_NONE: str = "Conversations from all paired desktops will appear here."
+
+/// Portable input for the compact home list. Rows are already converted from
+/// the host snapshot so the model stays free of connection-side effects.
+pub struct MobileHomeInput {
+    pub projects: Vec<SidebarRowsProject> = []
+    pub threads: Vec<SidebarRowsThread> = []
+    pub workspaces: Vec<SidebarRowsWorkspace> = []
+    pub home_scope_enabled: bool = true
+    pub compact_workspace_filter: Option<str> = .None
+    pub runtime: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub server_labels: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub sort_mode: SidebarRowsSortMode = .Updated
+    pub live_background_thread_ids: Vec<str> = []
+    pub now_ms: i64 = 0
+}
+
+/// One flat compact-home thread row. `source_index` addresses the original
+/// workspace thread so opening a row preserves the existing thread command.
+pub struct MobileHomeRow {
+    pub key: str = ""
+    pub thread_id: str = ""
+    pub title: str = ""
+    pub project_id: str = ""
+    pub project_name: str = ""
+    pub age: str = ""
+    pub starred: bool = false
+    pub status: str = ""
+    pub provider: str = ""
+    pub presentation: str = ""
+    pub worktree_path: str = ""
+    pub machine: str = ""
+    pub remote: bool = false
+    pub gap_before: bool = false
+    pub source_index: u64 = 0
+}
+
+pub struct MobileHomeModel {
+    pub rows: Vec<MobileHomeRow> = []
+    pub hidden_count: u64 = 0
+    pub empty: bool = false
+    pub empty_title: str = ""
+    pub empty_detail: str = ""
+    pub empty_show_detail: bool = true
+    pub done_thread_count: u64 = 0
+    pub compose_project: str = ""
+    pub show_done: bool = false
+    pub filtered: bool = false
+    pub filter: Option<Vec<str>> = .None
+    pub visible_projects: Vec<SidebarRowsProject> = []
+    pub new_thread_options: Vec<SidebarRowsNewThreadOption> = []
+    pub gap_thread_id: str = ""
+    pub listable_count: u64 = 0
+}
+
+priv struct MobileHomeCandidate {
+    pub thread: SidebarRowsThread
+    pub source_index: u64 = 0
+    pub project_name: str = ""
+    pub machine: str = ""
+    pub remote: bool = false
+}
+
+priv fn mobile_home_project(projects: Vec<SidebarRowsProject>, id: str) -> Option<SidebarRowsProject> {
+    for project in projects {
+        if project.id == id { return .Some(project.clone()) }
+    }
+    .None
+}
+
+/// Flat compact list: no worktree or default grouping, no Done section label,
+/// starred rows first in Active and newest activity first in Done. Project
+/// filtering applies to both views. Protected rows (starred, active, error or
+/// live background) stay visible past the page limit. An empty Active view
+/// points at Done when finished conversations exist.
+pub fn mobile_home_model(input: MobileHomeInput, ui: SidebarRowsUiState) -> MobileHomeModel {
+    let flat = SidebarRowsFlatInput {
+        projects: input.projects.clone(),
+        threads: input.threads.clone(),
+        workspaces: input.workspaces.clone(),
+        home_scope_enabled: input.home_scope_enabled,
+        compact: true,
+        compact_workspace_filter: input.compact_workspace_filter.clone(),
+        runtime: input.runtime.clone(),
+        server_labels: input.server_labels.clone(),
+        sort_mode: input.sort_mode,
+        live_background_thread_ids: input.live_background_thread_ids.clone(),
+    }
+    let project_model = sidebar_rows_project_model(flat, ui)
+    let model = MobileHomeModel {}
+    model.show_done = ui.flat_list_show_done
+    model.filter = project_model.active_project_filter.clone()
+    model.filtered = model.filter is .Some(_)
+    model.visible_projects = project_model.visible_projects.clone()
+    model.new_thread_options = project_model.new_thread_options.clone()
+
+    let visible_ids = Set.new<str>()
+    for project in project_model.visible_projects { let _ = visible_ids.insert(project.id.clone()) }
+    let listable: Vec<SidebarRowsThread> = []
+    let candidates: Vec<MobileHomeCandidate> = []
+    let done_count = 0u64
+    for i in 0..input.threads.len() {
+        let thread = input.threads[i]
+        if thread.archived || !visible_ids.contains(thread.project_id) { continue }
+        listable.push(thread.clone())
+        let in_filter = match project_model.active_project_filter {
+            .None => true,
+            .Some(ids) => sidebar_rows_id_list_contains(ids, thread.project_id),
+        }
+        if !in_filter { continue }
+        if thread.done { done_count += 1 }
+        if thread.done != model.show_done { continue }
+        let project = mobile_home_project(project_model.visible_projects, thread.project_id) ?? SidebarRowsProject { id: "", name: "" }
+        let tag = sidebar_rows_tag(project, input.server_labels)
+        candidates.push(MobileHomeCandidate {
+            thread: thread.clone(),
+            source_index: i,
+            project_name: project.name.clone(),
+            machine: tag.machine.clone(),
+            remote: tag.remote,
+        })
+    }
+    model.listable_count = listable.len()
+    model.done_thread_count = done_count
+
+    let order: Vec<u64> = []
+    for i in 0..candidates.len() { order.push(i) }
+    if model.show_done {
+        order.sort_by { a, b =>
+            let ordering: std.Ordering = .Equal
+            let left = candidates[a].thread.updated_at
+            let right = candidates[b].thread.updated_at
+            let cmp = std.text.cmp(right, left)
+            if cmp != .Equal { ordering = cmp }
+            else if a < b { ordering = .Less }
+            else if a > b { ordering = .Greater }
+            ordering
+        }
+    } else {
+        let mode = input.sort_mode
+        order.sort_by { a, b =>
+            let ordering: std.Ordering = .Equal
+            let la = candidates[a].thread
+            let lb = candidates[b].thread
+            if la.starred != lb.starred {
+                ordering = if la.starred { .Less } else { .Greater }
+            } else {
+                let cmp: std.Ordering = if mode == .Manual { .Equal }
+                    else if mode == .Created { std.text.cmp(lb.created_at, la.created_at) }
+                    else { std.text.cmp(lb.updated_at, la.updated_at) }
+                if cmp != .Equal { ordering = cmp }
+                else if a < b { ordering = .Less }
+                else if a > b { ordering = .Greater }
+            }
+            ordering
+        }
+    }
+
+    let limit = sidebar_rows_ui_limit(
+        ui,
+        if model.show_done { MOBILE_HOME_DONE_SCOPE } else { SIDEBAR_ROWS_FLAT_ID },
+        SIDEBAR_ROWS_FLAT_PAGE_SIZE,
+    )
+    let visible_flags: Vec<bool> = []
+    for _i in 0..order.len() { visible_flags.push(false) }
+    if order.len() <= limit {
+        for i in 0..visible_flags.len() { visible_flags[i] = true }
+    } else {
+        let used = 0u64
+        for i in 0..order.len() {
+            let thread = candidates[order[i]].thread
+            if sidebar_rows_thread_is_protected(thread, input.live_background_thread_ids) {
+                visible_flags[i] = true
+                used += 1
+            }
+        }
+        let remaining = if used >= limit { 0u64 } else { limit - used }
+        for i in 0..order.len() {
+            if remaining == 0 { break }
+            if !visible_flags[i] {
+                visible_flags[i] = true
+                remaining -= 1
+            }
+        }
+    }
+
+    let gap_id = ""
+    if !model.show_done && order.len() > 0 {
+        let first = candidates[order[0]]
+        if first.thread.starred {
+            for i in 0..order.len() {
+                let candidate = candidates[order[i]]
+                if !candidate.thread.starred {
+                    if visible_flags[i] { gap_id = candidate.thread.id.clone() }
+                    break
+                }
+            }
+        }
+    }
+    model.gap_thread_id = gap_id
+
+    let hidden = 0u64
+    for i in 0..order.len() {
+        if !visible_flags[i] {
+            hidden += 1
+            continue
+        }
+        let candidate = candidates[order[i]]
+        let thread = candidate.thread
+        let age = relative_time(thread.updated_at, input.now_ms)
+        model.rows.push(MobileHomeRow {
+            key: "thread:${thread.id}",
+            thread_id: thread.id.clone(),
+            title: thread.title.clone(),
+            project_id: thread.project_id.clone(),
+            project_name: candidate.project_name.clone(),
+            age,
+            starred: thread.starred,
+            status: thread.status.clone(),
+            provider: thread.provider.clone(),
+            presentation: thread.presentation.clone(),
+            worktree_path: thread.worktree_path.clone(),
+            machine: candidate.machine.clone(),
+            remote: candidate.remote,
+            gap_before: !model.gap_thread_id.is_empty() && thread.id == model.gap_thread_id,
+            source_index: candidate.source_index,
+        })
+    }
+    model.hidden_count = hidden
+    model.empty = model.rows.is_empty()
+    if model.empty {
+        if model.show_done {
+            model.empty_title = MOBILE_HOME_EMPTY_DONE.clone()
+        } else if model.filtered {
+            model.empty_title = MOBILE_HOME_EMPTY_FILTERED.clone()
+        } else if model.done_thread_count > 0 {
+            model.empty_title = MOBILE_HOME_EMPTY_ACTIVE.clone()
+        } else {
+            model.empty_title = MOBILE_HOME_EMPTY_NONE.clone()
+        }
+        if model.show_done && !model.filtered {
+            model.empty_detail = ""
+            model.empty_show_detail = false
+        } else if model.filtered {
+            model.empty_detail = MOBILE_HOME_DETAIL_FILTER.clone()
+        } else if model.done_thread_count > 0 {
+            model.empty_detail = MOBILE_HOME_DETAIL_DONE.clone()
+        } else {
+            model.empty_detail = MOBILE_HOME_DETAIL_NONE.clone()
+        }
+    }
+    let target = sidebar_rows_pick_new_thread_project(
+        listable,
+        project_model.actionable_projects,
+        project_model.active_project_filter,
+        .None,
+    )
+    if target is .Some(id) { model.compose_project = id.clone() }
+    move model
+}
+
+/// Reveals one more page in the active compact view's own scope. Done paging
+/// never advances the Active flat-list limit.
+pub fn mobile_home_reveal_more(mut ui: SidebarRowsUiState, show_done: bool) -> u64 {
+    let scope = if show_done { MOBILE_HOME_DONE_SCOPE } else { SIDEBAR_ROWS_FLAT_ID }
+    sidebar_rows_ui_reveal_more(mut ui, scope, SIDEBAR_ROWS_FLAT_PAGE_SIZE)
+}
+
+/// Switch the compact filter view without disturbing either view's pager.
+pub fn mobile_home_set_done(mut ui: SidebarRowsUiState, done: bool) -> bool {
+    if ui.flat_list_show_done == done { return false }
+    ui.flat_list_show_done = done
+    true
+}
+
+/// Select one project filter (or clear it with an empty id).
+pub fn mobile_home_set_project(mut ui: SidebarRowsUiState, project_id: str) -> bool {
+    let next: Option<Vec<str>> = if project_id.is_empty() { .None } else { .Some([project_id.clone()]) }
+    sidebar_rows_ui_set_filter(mut ui, next)
+}

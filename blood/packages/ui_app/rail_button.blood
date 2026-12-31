@@ -1,0 +1,125 @@
+namespace ui_app
+
+/// Icon-only sidebar actions. Keep the accessible name and the delayed
+/// caption together, including when a locale is changed while hovering.
+@derive(Copy,Eq)
+pub enum RailItem {
+    Home, Search, Browser, Git, Terminal, OpenTerminal, NewThread, AddProject,
+    Settings, RemoteAccess, ShowSidebar, Feedback, CollapseFooter, ExpandFooter
+}
+
+priv fn rail_caption(item:RailItem) -> str {
+    match item {
+        .Home=>"Home", .Search=>"Search", .Browser=>"Browser", .Git=>"Git"
+        .Terminal=>"Terminal", .OpenTerminal=>"Open terminal"
+        .NewThread=>"New thread", .AddProject=>"Add Project"
+        .Settings=>"Settings", .RemoteAccess=>"Remote Access", .ShowSidebar=>"Show sidebar"
+        .Feedback=>"Send feedback", .CollapseFooter=>"Collapse footer", .ExpandFooter=>"Expand footer"
+    }
+}
+
+priv fn rail_mark(item:RailItem) -> ActionStyle {
+    match item {
+        .Home=>ActionStyle {icon:.Some(.House)}
+        .Search=>ActionStyle {icon:.Some(.Search)}
+        .Browser=>ActionStyle {icon:.Some(.Globe)}
+        .Git=>ActionStyle {icon:.Some(.FileDiff)}
+        .Terminal | .OpenTerminal=>ActionStyle {icon:.Some(.SquareTerminal)}
+        .NewThread=>ActionStyle {icon:.Some(.Plus)}
+        .AddProject=>ActionStyle {icon:.Some(.FolderPlus)}
+        .Settings=>ActionStyle {icon:.Some(.Settings2)}
+        .RemoteAccess=>ActionStyle {extra:.Some(.Smartphone)}
+        // The collapsed rail uses the plain split panel. The separate
+        // changes toolbar uses the directional open/close icons.
+        .ShowSidebar=>ActionStyle {icon:.Some(.PanelLeft)}
+        .Feedback=>ActionStyle {icon:.Some(.Bug)}
+        .CollapseFooter=>ActionStyle {icon:.Some(.ChevronsDown)}
+        .ExpandFooter=>ActionStyle {icon:.Some(.ChevronsUp)}
+    }
+}
+
+@derive(Copy)
+pub struct RailCaption {
+    owner:ui.Id=ui.Id.none()
+    item:RailItem=.Home
+    anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+    serial:u64=0
+    visible:bool=false
+}
+
+@derive(Copy)
+pub enum RailHint {
+    Enter {owner:ui.Id,item:RailItem,anchor:ui.Rect}
+    Leave {owner:ui.Id}
+    Show {serial:u64}
+    Dismiss
+}
+
+fn Model.cancel_rail_hint(mut s:Model) {
+    if !s.rail_caption.owner.is_none() {
+        s.rail_caption=RailCaption {serial:s.rail_caption.serial+1}
+    }
+}
+
+fn Model.rail_hint_event(mut s:Model,event:RailHint,mut cmds:ui.Cmds<Msg>) {
+    match event {
+        .Enter {owner,item,anchor}=>{
+            if s.appearance_ui.phone || owner.is_none() {return}
+            let serial=s.rail_caption.serial+1
+            s.rail_caption=RailCaption {owner,item,anchor,serial}
+            cmds.after(std.time.Duration {ns:150000000},.RailHint(.Show {serial}))
+        }
+        .Leave(owner)=>if s.rail_caption.owner==owner {s.cancel_rail_hint()}
+        .Show(serial)=>if s.rail_caption.serial==serial && !s.rail_caption.owner.is_none() {
+            s.rail_caption.visible=true
+        }
+        .Dismiss=>s.cancel_rail_hint()
+    }
+}
+
+@derive(Copy)
+struct RailAppearance {
+    active:bool=false
+    disabled:bool=false
+}
+
+@derive(Copy)
+pub struct RailTrigger {
+    item:RailItem
+    active:bool
+}
+
+/// Attach to the painted button. A separate input handler on its layout
+/// stack would create a second focusable control with no accessible name.
+fn rail_trigger(mut v:ui.View<Msg>,target:RailTrigger) {
+    let owner=v.scope_id().child("action")
+    poraui.hover_target(mut v,target.active) {event=>match event {
+        .Enter(rect)=>.RailHint(.Enter {owner,item:target.item,anchor:rect})
+        .Leave=>.RailHint(.Leave {owner})
+    }}
+}
+fn rail_button(s:Model,mut v:ui.View<Msg>,key:str,item:RailItem,t:poraui.theme.Theme,
+    move msg:Msg,visual:RailAppearance=RailAppearance {}) {
+    let m=s.appearance_ui.css.view().metrics
+    let active=visual.active
+    let disabled=visual.disabled
+    let owner=v.scope_id().child(key).child("action")
+    let footer=item is .Settings | .RemoteAccess | .ShowSidebar | .Feedback | .CollapseFooter | .ExpandFooter | .AddProject
+    let name=rail_caption(item)
+    let mark=rail_mark(item)
+    let hint:Option<RailTrigger> = if disabled || s.appearance_ui.phone {.None} else {
+        .Some(RailTrigger {item,active:s.rail_caption.owner==owner})
+    }
+    chrome_nav_row(s,mut v,key,s.catalog.text(name),"",t,ActionStyle {
+        disabled,active,rail_hint:hint,muted:!active,width:m.rail_side,height:m.rail_side,
+        glyph:if footer {m.rail_footer_glyph} else {m.rail_glyph},
+        gap:0.0,inset:0.0,radius:m.thread_row_radius,center:true,label:false,..mark
+    },true,move msg)
+}
+
+fn rail_tooltip(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let hint=s.rail_caption
+    if !hint.visible || s.appearance_ui.phone || v.decl.find(hint.owner).is_none() {return}
+    let name=rail_caption(hint.item)
+    sidebar_tooltip(s,mut v,name,hint.anchor,t)
+}

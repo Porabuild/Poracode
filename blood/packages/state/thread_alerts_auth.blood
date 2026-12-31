@@ -1,0 +1,438 @@
+namespace state
+
+/// Resolved sign-in action available for the active thread's agent on this surface.
+pub struct ThreadAuthOffer {
+    pub kind: str = "remote"
+    pub method_id: str = ""
+    pub method_name: str = ""
+    pub command: str = ""
+    pub command_display: str = ""
+    pub env: Vec<protocol.LoginSessionEnvVar> = []
+}
+
+@derive(Copy)
+pub struct ThreadAuthScope {
+    pub is_browser: bool = false
+    pub owner_runs_here: bool = false
+}
+
+pub fn thread_auth_offer(
+    agent: protocol.LoginSessionAgentStatus,
+    scope: ThreadAuthScope,
+) -> ThreadAuthOffer {
+    let agent_method = protocol.login_session_find_agent_auth(agent)
+    let terminal_method = protocol.login_session_find_terminal_auth(agent)
+    let can_use_agent = agent_method.is_some() && scope.owner_runs_here && !scope.is_browser
+    let can_use_terminal = !agent.login_command.is_empty() && !scope.is_browser
+    let can_open_settings = scope.owner_runs_here && !scope.is_browser
+    let use_terminal = can_use_terminal && (protocol.login_session_prefers_terminal(agent) || !can_use_agent)
+    if use_terminal {
+        let display = if !agent.login_command_display.is_empty() {
+            agent.login_command_display.clone()
+        } else {
+            agent.login_command.clone()
+        }
+        let env = if terminal_method is .Some(method) { method.env.clone() } else { [] }
+        return ThreadAuthOffer {
+            kind: "terminal",
+            command: agent.login_command.clone(),
+            command_display: display,
+            env: move env,
+        }
+    }
+    if can_use_agent {
+        if agent_method is .Some(method) {
+            return ThreadAuthOffer {
+                kind: "agent",
+                method_id: method.id.clone(),
+                method_name: method.name.clone(),
+            }
+        }
+    }
+    if can_open_settings {
+        return ThreadAuthOffer { kind: "settings" }
+    }
+    ThreadAuthOffer { kind: "remote" }
+}
+
+pub fn thread_auth_description(
+    agent: protocol.LoginSessionAgentStatus,
+    offer: ThreadAuthOffer,
+    catalog: Catalog,
+) -> str {
+    let detail = if offer.kind == "terminal" {
+        catalog.text("Run {loginCommandDisplay} before this thread can run.")
+            .to_owned()
+            .replace("{loginCommandDisplay}", offer.command_display)
+    } else if offer.kind == "agent" {
+        catalog.text("Complete {0} sign-in before this thread can run.")
+            .to_owned()
+            .replace("{0}", offer.method_name)
+    } else if offer.kind == "settings" {
+        catalog.text("Add credentials before this thread can run.").to_owned()
+    } else {
+        catalog.text("Sign in on the paired desktop, then refresh this status.").to_owned()
+    }
+    "${agent.label}: $detail"
+}
+
+priv fn thread_runtime_variant(config: str) -> str {
+    if config.is_empty() { return "" }
+    let parsed: Option<str> = try {
+        let root = std.json.Cursor.new(config)
+        if !(root.kind()? is .Object) { return "" }
+        .Some(root.str_or("runtimeVariant", "")?)
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? ""
+}
+
+priv fn presentation_auth_state(raw: str, presentation: str) -> Option<str> {
+    if raw.is_empty() || presentation.is_empty() { return .None }
+    let parsed: Option<str> = try {
+        let root = std.json.Cursor.new(raw)
+        if !(root.kind()? is .Object) { return .None }
+        let .Some(map) = root.opt_field("presentationAuthStates")? else { return .None }
+        if !(map.kind()? is .Object) { return .None }
+        let .Some(value) = map.opt_str(presentation)? else { return .None }
+        if value == "authenticated" || value == "missing" || value == "unknown" {
+            return .Some(value)
+        }
+        .None
+    } catch { std.json.Bad { .. } => .None }
+    parsed
+}
+
+priv fn apply_thread_runtime_auth(
+    base: protocol.LoginSessionAgentStatus,
+    raw: str,
+    presentation: str,
+    runtime: str,
+    override_auth: bool,
+) -> protocol.LoginSessionAgentStatus {
+    let out = base.clone()
+    if !runtime.is_empty() {
+        for named in base.runtime_variants {
+            if named.name != runtime { continue }
+            let variant = named.variant
+            if !override_auth { out.auth_state = variant.auth_state.clone() }
+            out.login_command = ""
+            out.prefer_terminal_login = false
+            out.auth_methods = []
+            out.auth_logout_supported = false
+            if variant.auth_uses_provider_login && variant.has_login_fields {
+                out.login_command = variant.login_command.clone()
+                out.prefer_terminal_login = variant.prefer_terminal_login
+                out.auth_methods = variant.auth_methods.clone()
+                out.auth_logout_supported = variant.auth_logout_supported
+            } else if variant.auth_uses_provider_login {
+                out.login_command = base.login_command.clone()
+                out.prefer_terminal_login = base.prefer_terminal_login
+                out.auth_methods = base.auth_methods.clone()
+                out.auth_logout_supported = base.auth_logout_supported
+            } else {
+                for method in variant.auth_methods {
+                    if method.kind == "env_var" { out.auth_methods.push(method.clone()) }
+                }
+            }
+            break
+        }
+    }
+    if !override_auth {
+        if presentation_auth_state(raw, presentation) is .Some(state) {
+            out.auth_state = state
+        }
+    }
+    move out
+}
+
+priv fn thread_project_entry(c: Connection, project_id: str) -> Option<Project> {
+    for project in c.workspace.projects {
+        if project.id == project_id { return .Some(project.clone()) }
+    }
+    .None
+}
+
+fn thread_owner_runs_here(c: Connection, row: Thread) -> bool {
+    if !row.remote_server.is_empty() { return false }
+    if thread_project_entry(c, row.project) is .Some(project) {
+        let parsed = login_session_project_from_state(project)
+        if !parsed.remote_server_id.is_empty() || !parsed.location_remote_server_id.is_empty() {
+            return false
+        }
+    }
+    true
+}
+
+priv fn find_thread_provider_index(c: Connection, row: Thread) -> Option<u64> {
+    let distro = protocol.execution_distro(std.json.Cursor.new(row.config)) ?? ""
+    for i in 0..c.providers.len() {
+        if c.providers[i].kind == row.provider && c.providers[i].distro == distro {
+            return .Some(i)
+        }
+    }
+    if distro.is_empty() {
+        for i in 0..c.providers.len() {
+            if c.providers[i].kind == row.provider && c.providers[i].environment != "wsl" {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+fn thread_agent_status(c: Connection, row: Thread) -> Option<protocol.LoginSessionAgentStatus> {
+    let .Some(index) = find_thread_provider_index(c, row) else { return .None }
+    let entry = c.providers[index]
+    let parsed: Option<protocol.LoginSessionAgentStatus> = try {
+        .Some(protocol.login_session_agent_status(std.json.Cursor.new(entry.raw))?)
+    } catch {
+        std.json.Bad { .. } | protocol.Rejection.Version | protocol.Rejection.Invalid | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => .None
+    }
+    let override_auth = false
+    let base = if parsed is .Some(value) {
+        let status = value.clone()
+        if entry.auth != status.auth_state {
+            status.auth_state = entry.auth.clone()
+            override_auth = true
+        }
+        move status
+    } else {
+        protocol.LoginSessionAgentStatus {
+            kind: entry.kind.clone(),
+            label: entry.name.clone(),
+            installed: entry.installed,
+            auth_state: entry.auth.clone(),
+            env_kind: entry.environment.clone(),
+            env_distro: entry.distro.clone(),
+        }
+    }
+    let runtime = thread_runtime_variant(row.config)
+    .Some(apply_thread_runtime_auth(base, entry.raw, row.presentation, runtime, override_auth))
+}
+
+fn thread_provider_key(c: Connection, source: Option<view Thread>) -> str {
+    let .Some(row) = source else { return "" }
+    let runs_here = thread_owner_runs_here(c, row.clone())
+    let base = "${row.provider}|${row.presentation}|${row.config}|$runs_here"
+    let .Some(index) = find_thread_provider_index(c, row.clone()) else { return base }
+    let entry = c.providers[index]
+    "$base|${entry.auth}|${entry.raw}"
+}
+
+priv fn thread_auth_wsl_distros(agent: protocol.LoginSessionAgentStatus) -> Vec<str> {
+    let distros: Vec<str> = []
+    if agent.env_kind == "wsl" && !agent.env_distro.is_empty() {
+        distros.push(agent.env_distro.clone())
+    }
+    move distros
+}
+
+priv struct AgentRefreshLookup {
+    kind: str
+    env_kind: str
+    distro: str
+}
+
+priv fn extract_refreshed_agent_raw(reply: str, lookup: AgentRefreshLookup) -> str {
+    if reply.is_empty() { return "" }
+    let parsed: Option<str> = try {
+        let root = std.json.Cursor.new(reply)
+        let field = if lookup.env_kind == "wsl" && !lookup.distro.is_empty() { "wsl" } else { "windows" }
+        let .Some(list) = root.opt_field(field)? else { return "" }
+        if !(list.kind()? is .Array) { return "" }
+        let items = list
+        while items.next_elem()? is .Some(item) {
+            if item.str_or("kind", "")? != lookup.kind { continue }
+            if field == "wsl" && item.str_or("envDistro", "")? != lookup.distro { continue }
+            return std.text.from_utf8_slice(item.raw()?) ?? ""
+        }
+        .None
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? ""
+}
+
+priv fn sync_refreshed_provider(
+    mut c: Connection,
+    updated: protocol.LoginSessionAgentStatus,
+    raw_reply: str,
+    presentation: str,
+    runtime: str,
+) -> str {
+    let is_wsl = updated.env_kind == "wsl" && !updated.env_distro.is_empty()
+    let refreshed_raw = extract_refreshed_agent_raw(raw_reply, AgentRefreshLookup { kind: updated.kind.clone(), env_kind: updated.env_kind.clone(), distro: updated.env_distro.clone() })
+    for i in 0..c.providers.len() {
+        if c.providers[i].kind != updated.kind { continue }
+        let matches = if is_wsl {
+            c.providers[i].environment == "wsl" && c.providers[i].distro == updated.env_distro
+        } else {
+            c.providers[i].environment != "wsl"
+        }
+        if !matches { continue }
+        c.providers[i].auth = updated.auth_state.clone()
+        if !refreshed_raw.is_empty() { c.providers[i].raw = refreshed_raw.clone() }
+        break
+    }
+    let effective = apply_thread_runtime_auth(updated, refreshed_raw, presentation, runtime, false)
+    effective.auth_state
+}
+
+pub fn ThreadAlerts.show_auth(dock: ThreadAlerts) -> bool {
+    (dock.auth.auth_required || dock.auth.has_runtime_auth_error) && dock.agent.is_some()
+}
+
+pub fn ThreadAlerts.dismiss_runtime_auth_errors(mut dock: ThreadAlerts) -> u64 {
+    let removed = 0u64
+    let kept_rows: Vec<ThreadAlert> = []
+    let kept_records: Vec<ContextRowsErrorDockState> = []
+    for i in 0..dock.records.len() {
+        if context_rows_is_runtime_auth_error(dock.records[i]) {
+            if !dock.dismissed.contains(dock.records[i].source_item_id) {
+                dock.dismissed.push(dock.records[i].source_item_id.clone())
+            }
+            removed += 1
+        } else {
+            kept_records.push(dock.records[i].clone())
+            if i < dock.rows.len() { kept_rows.push(dock.rows[i].clone()) }
+        }
+    }
+    if removed == 0 { return 0 }
+    dock.rows = move kept_rows
+    dock.records = move kept_records
+    dock.auth = context_rows_resolve_auth_state(dock.provider_auth, dock.records)
+    dock.version += 1
+    removed
+}
+
+pub fn ThreadAlerts.start_login(
+    mut dock: ThreadAlerts,
+    mut c: Connection,
+    mut terminal: LoginTerminal,
+    is_browser: bool,
+    now_ms: u64,
+) -> str {
+    if !dock.auth_pending.is_empty() { return "" }
+    let .Some(agent) = dock.agent.clone() else { return "" }
+    let offer = thread_auth_offer(agent, ThreadAuthScope { is_browser, owner_runs_here: dock.owner_runs_here })
+    if offer.kind == "settings" { return "settings" }
+    if offer.kind == "agent" {
+        let distros = thread_auth_wsl_distros(agent)
+        if dock.agent_auth.start_authenticate(mut c, agent, offer.method_id, distros) {
+            dock.auth_pending = "login"
+            return "agent"
+        }
+        return ""
+    }
+    if offer.kind == "terminal" {
+        let project = if thread_project_entry(c, dock.thread_project) is .Some(entry) {
+            login_session_project_from_state(entry)
+        } else {
+            let projects: Vec<LoginSessionProject> = []
+            for p in c.workspace.projects { projects.push(login_session_project_from_state(p)) }
+            let env_kind = if agent.env_kind == "wsl" && !agent.env_distro.is_empty() { "wsl" } else { "native" }
+            login_session_local_project(env_kind, agent.env_distro, agent.label, projects, agent.env_kind == "windows")
+        }
+        let shell_id = terminal.session.start_login(
+            project,
+            agent.label,
+            offer.command,
+            offer.env,
+            .Some(agent.clone()),
+            LoginSessionUrlPolicy {},
+            now_ms,
+        )
+        if !shell_id.is_empty() {
+            dock.auth_pending = "login"
+            dock.login_shell = move shell_id
+            dock.login_thread = c.timeline.thread.clone()
+            dock.login_agent = .Some(agent.clone())
+            terminal.pump(mut c, now_ms)
+            return "terminal"
+        }
+    }
+    ""
+}
+
+pub fn ThreadAlerts.start_refresh(mut dock: ThreadAlerts, mut c: Connection) -> bool {
+    if !dock.auth_pending.is_empty() { return false }
+    let .Some(agent) = dock.agent.clone() else { return false }
+    let distros = thread_auth_wsl_distros(agent)
+    if dock.agent_auth.start_status_refresh(mut c, agent, distros, false) {
+        dock.auth_pending = "refresh"
+        return true
+    }
+    false
+}
+
+/// The sign-in command ended. The button unlocks at once; the agent's status
+/// is read again whatever the exit code.
+pub fn ThreadAlerts.complete_terminal_login(
+    mut dock: ThreadAlerts,
+    mut c: Connection,
+    result: LoginTerminalResult,
+    catalog: Catalog,
+) -> bool {
+    if dock.login_shell.is_empty() || dock.login_shell != result.shell_id { return false }
+    dock.login_shell = ""
+    if dock.auth_pending == "login" { dock.auth_pending = "" }
+    let here = dock.login_thread == c.timeline.thread
+    if result.exit_code == 0 && here { let _ = dock.dismiss_runtime_auth_errors() }
+    if std.mem.replace(mut dock.login_agent, .None) is .Some(agent) {
+        let distros = thread_auth_wsl_distros(agent)
+        let _ = dock.agent_auth.start_status_refresh(mut c, agent, distros, result.exit_code == 0)
+    }
+    dock.refresh(c, catalog)
+    true
+}
+
+priv fn drain_auth_feedback(mut dock: ThreadAlerts, catalog: Catalog) {
+    while dock.agent_auth.take_intent() is .Some(intent) {
+        if intent.kind == "toast-success" {
+            dock.auth_feedback = catalog.text("{0} authenticated.").to_owned().replace("{0}", intent.label)
+            dock.auth_feedback_danger = false
+        } else if intent.kind == "toast-danger" {
+            dock.auth_feedback = intent.value
+            dock.auth_feedback_danger = true
+        }
+    }
+}
+
+pub fn ThreadAlerts.update_auth(mut dock: ThreadAlerts, mut c: Connection, catalog: Catalog) -> bool {
+    let token = dock.agent_auth.pending.token
+    if token == 0 { return false }
+    let action = dock.agent_auth.action.clone()
+    let raw_reply = ""
+    for job in c.jobs {
+        if job.token == token && job.completed && job.ok() {
+            raw_reply = job.data.clone()
+            break
+        }
+    }
+    if !dock.agent_auth.update(mut c) { return false }
+    if action == "authenticate" && dock.agent_auth.post_auth_refresh {
+        let _ = dock.dismiss_runtime_auth_errors()
+        if dock.agent_auth.phase == "failed" { dock.auth_pending = "" }
+    } else if dock.agent_auth.phase == "succeeded" {
+        if dock.agent_auth.status is .Some(updated) {
+            let effective_auth = sync_refreshed_provider(
+                mut c,
+                updated,
+                raw_reply,
+                dock.thread_presentation,
+                dock.thread_runtime,
+            )
+            if action == "refresh" && effective_auth == "authenticated" {
+                let _ = dock.dismiss_runtime_auth_errors()
+            }
+        }
+        dock.auth_pending = ""
+    } else if dock.agent_auth.phase == "failed" || dock.agent_auth.phase == "cancelled" {
+        dock.auth_pending = ""
+    }
+    drain_auth_feedback(mut dock, catalog)
+    true
+}
+
+pub fn ThreadAlerts.cancel_auth(mut dock: ThreadAlerts, mut c: Connection) {
+    dock.agent_auth.cancel(mut c)
+    dock.auth_pending = ""
+}

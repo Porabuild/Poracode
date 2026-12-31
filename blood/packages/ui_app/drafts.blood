@@ -1,0 +1,534 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum Menu { Closed, Models, Project, Effort, Mode, Permissions }
+
+pub struct Editor {
+    pub key: str = ""
+    pub files:state.Attachments=state.Attachments {}
+    pub doc: poraui.TextAreaState = poraui.TextAreaState.new("")
+    pub selection: state.Selection = state.Selection {}
+    pub blocked: bool = false
+    pub invalid: bool = false
+}
+
+pub struct Submission {
+    pub owner: str
+    pub thread: str
+    pub revision: u64
+    pub file_revision:u64=0
+    pub launched:Vec<state.ComposerTool> = []
+    pub agent:str=""
+    pub start: bool
+    pub title: str
+}
+
+pub struct Composer {
+    pub inbox:state.ComposerInbox=state.ComposerInbox {}
+    pub current: Editor = Editor {}
+    pub drafts: std.OrderedMap<str, Editor> = std.OrderedMap.new<str, Editor>()
+    pub expanded: bool = false
+    pub scrim_height:f32=0.0
+    pub selection_error:str=""
+    pub history:state.DraftHistory=state.DraftHistory {}
+    pub hint: str = ""
+    pub generation: u64 = 0
+    pub host: str = ""
+    pub pending: Option<Submission> = .None
+    pub denial:Option<DecliningPrompt> = .None
+    pub upload_prompt:u64=0
+    pub menu: Menu = .Closed
+    pub filter: str = ""
+    pub projects:state.ProjectChoices=state.ProjectChoices.new()
+    /// The prompt field as last laid out, for menus placed at the caret.
+    pub prompt_layout: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub project_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub microphone_layout:MicrophoneLayout=.Fixed
+    pub microphone_anchor: ui.Rect = ui.Rect.new(0.0,0.0,0.0,0.0)
+    pub attachment_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub model_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub effort_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub permission_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+    pub mode_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+
+}
+
+pub fn Composer.switch(mut c: Composer, move key: str) {
+    c.menu = .Closed
+    c.expanded = false
+    c.hint = ""
+    c.selection_error=""
+    c.filter = ""
+    if c.current.key == key { return }
+    let previous = std.mem.replace(mut c.current, Editor {})
+    if !previous.key.is_empty() && (!previous.doc.value().is_empty() || !previous.selection.provider.is_empty() || !previous.files.empty()) {
+        let id = previous.key.clone()
+        c.drafts.insert(move id, move previous)
+    }
+    c.generation += 1
+    if c.drafts.remove(key) is .Some(saved) { c.current = move saved }
+    else { c.current.key = move key }
+}
+
+pub fn Model.prompt_id(s:Model) -> ui.Id {s.prompt_for(false)}
+
+pub fn Model.is_prompt(s:Model,id:ui.Id) -> bool {
+    id==s.prompt_id() || (s.surface==.Browser && s.page==.Draft && id==s.prompt_for(true))
+}
+
+pub fn Model.prompt_for(s: Model, phone:bool) -> ui.Id {
+    let root = ui.Id.root().child("surface").child("workspace").child("body").child("stage")
+    let owner = if phone && s.page == .Draft { root.child("sheet") } else { root }
+    owner.child("compose")
+        .child("card").child("entry").index(s.composer.generation).child("prompt")
+}
+
+pub fn Model.update_hint(mut s: Model) {
+    if !s.composer.hint.is_empty() || s.composer.current.selection.provider.is_empty() { return }
+    for agent in s.connection.providers {
+        if agent.kind == s.composer.current.selection.provider {
+            s.composer.hint = s.catalog.text("Ask {0} anything about this workspace").to_owned().replace("{0}", agent.name)
+            break
+        }
+    }
+}
+
+pub fn Model.draft(mut s: Model, project: str) {
+    if s.quick_drawing {s.quick_project(project,true);return}
+    s.deferred_thread=.None
+    s.connection.focus_git("")
+    s.terminal_open = false
+    s.page = .Draft
+    s.sync_requests()
+    s.title = "New thread"
+    s.selected_project = project.clone()
+    s.composer.switch("draft:$project")
+    s.drain_review_notes()
+    s.restore_draft()
+    s.refresh_repository()
+    if !s.connection.timeline.thread.is_empty() && (try s.connection.select_thread("")).is_err() {
+        s.composer.current.invalid = true
+    }
+}
+
+pub fn Model.conversation(mut s: Model, index: u64) {
+    s.deferred_thread=.None
+    if index >= s.connection.workspace.threads.len() { return }
+    if s.connection.phase!=.Live {
+        s.deferred_thread=state.ThreadActivation.defer_open(s.connection,index)
+        if s.deferred_thread.is_some() && s.notification_link.pending() {s.notification_link.cancel(mut s.connection)}
+        return
+    }
+    let row = s.connection.workspace.threads[index]
+    let id = row.id.clone()
+    let title = row.title.clone()
+    let selection = row.selection()
+    let project = row.project.clone()
+    if (try s.connection.select_thread(id)).is_err() { return }
+    s.connection.focus_git(id)
+    s.error_expanded = false
+    s.alert_hint.auth_expanded = false
+    s.alerts.cancel_auth(mut s.connection)
+    s.alerts.clear()
+    s.cancel_alert_hint()
+    s.terminal_open = false
+    s.page = .Conversation
+    s.follow_workspace_for_project(project)
+    s.selected_project = move project
+    s.title = move title
+    s.composer.switch("thread:$id")
+    s.sync_requests()
+    s.drain_review_notes()
+    if s.composer.current.selection.provider.is_empty() { s.composer.current.selection = move selection }
+    s.update_hint()
+    s.refresh_repository()
+}
+
+pub fn Model.project_index(s: Model) -> Option<u64> {
+    for i in 0..s.connection.workspace.projects.len() {
+        if s.connection.workspace.projects[i].id == s.selected_project { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Model.working(s: Model) -> bool {
+    if s.page != .Conversation { return false }
+    if !s.connection.timeline.open_turn.is_empty() { return true }
+    for thread in s.connection.workspace.threads {
+        if thread.id == s.connection.timeline.thread { return thread.status == "working" }
+    }
+    false
+}
+
+pub fn Model.can_edit(s: Model) -> bool {
+    if s.quick_drawing {
+        return s.quick.visible && s.quick.owns(s.connection) && s.quick.session.phase!=.Closing &&
+            s.quick.session.pending_form.is_none() && !s.media.transfer.busy() &&
+            !s.media.menu && s.media.preview==0 && s.git.dialog==.Closed && s.composer.menu==.Closed
+    }
+    s.composer.denial.is_none() && (s.page == .Draft || s.page == .Conversation || s.page == .Start) &&
+        !s.explorer.session.active() && !s.ports.overlay() && !s.requests.panel.plan.open && !s.media.transfer.busy() && !s.media.menu && s.media.preview==0 && !s.releases.open && !s.automations.open && !s.pullreq.view().open && !s.project_options.open && !s.gh_actions.open && !s.meter.detail && s.fork.stage == .Closed && !s.revert.open && !s.revert.busy() && s.prompts.sheet.is_empty() && s.git.dialog == .Closed && !s.git.maximized && s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed && !s.pr_flow.view().link.open && !s.thread_transfer.view().open && !s.edit_menu_open() &&
+        !(s.page!=.Draft && s.connection.sending && s.composer.pending is .Some(pending) && pending.owner == s.composer.current.key)
+}
+
+pub fn Model.can_submit(s: Model) -> bool {
+    if (s.quick_drawing && s.quick.uncertain) || !s.can_edit() || s.composer.current.blocked || s.connection.phase != .Live || s.connection.sending ||
+        (s.composer.current.doc.value().trim_view().is_empty() && s.composer.current.files.empty() && !s.voice_owner()) { return false }
+    if s.page == .Conversation {
+        return !s.alerts.auth.auth_required && s.connection.permits("thread-send") && !s.connection.timeline.loading &&
+            !s.requests.resolving(s.connection.timeline.thread) && (!s.denial_target() || s.can_answer(s.requests.generation))
+    }
+    s.connection.permits("thread-command") && s.project_index().is_some() &&
+        s.connection.resolve(s.composer.current.selection).is_some()
+}
+
+pub fn Model.send(mut s: Model) {
+    if !s.can_submit() { return }
+    if s.voice_owner() {s.voice.finish_on_send(); return}
+    if !s.composer.current.files.files.is_empty() {
+        s.composer.upload_prompt=if s.page==.Conversation {s.requests.panel.opened} else {0}
+        let c=s.composer.current
+        let accepted=s.media.transfer.start(mut s.connection,c.files,c.key,s.composer.generation,c.doc.revision(),s.page!=.Conversation)
+        s.composer.current.files.failed=!accepted
+        return
+    }
+    s.send_ready([],"")
+}
+
+pub fn Model.send_ready(mut s:Model, files:Vec<protocol.AttachedFile>,thread:str) {
+    if s.page==.Conversation && s.denial_target() {
+        let opened=s.requests.panel.opened
+        if !s.requests.deny_before_feedback(mut s.connection) {return}
+        let current=s.composer.current
+        s.composer.denial=.Some(DecliningPrompt {
+            owner:state.tree_authority_capture(s.connection),opened,generation:s.composer.generation
+            thread:s.connection.timeline.thread.clone(),doc:current.doc.revision(),files:files.clone(),file_revision:current.files.revision
+        })
+        s.sync_requests()
+        return
+    }
+    s.deliver_ready(files,thread)
+}
+
+fn Model.deliver_ready(mut s:Model,uploaded:Vec<protocol.AttachedFile>,thread:str) {
+    let files=s.composer.current.files.kept.clone()
+    for file in uploaded {files.push(file.clone())}
+    let start = s.page != .Conversation
+    let notes=s.composer.current.files.review_notes()
+    let typed=s.composer.current.doc.value().to_owned()
+    let outgoing=s.palette.outgoing(typed)
+    let text=outgoing.text.clone()
+    for link in outgoing.links {notes.push(link.clone())}
+    if !start && s.follow_up_pending_path() {
+        let _ = s.submit_follow_up(files, notes, text);
+        return
+    }
+    let names:Vec<state.ComposerTool> = []
+    let agent=""
+    let sent = if start {
+        let .Some(slot) = s.connection.resolve(s.composer.current.selection) else { return }
+        let .Some(resolved) = s.connection.selection(slot) else { return }
+        let selection = s.composer.current.selection
+        let launch = selection.draft(resolved,s.selected_project,text)
+        launch.attachments=files.clone()
+        launch.notes=notes.clone()
+        launch.thread_id=thread.clone()
+        launch.mentions=s.mentions.launch_tools(s.composer.current.key)
+        agent=launch.provider.clone()
+        names=s.servers.launch(s.connection,s.selected_project,launch.saved)
+        if !s.quick_drawing && s.checkout_choice().worktree && s.git.repo.snapshot.status.repo {
+            // The conversation takes over from here, whichever page is open.
+            s.composer.current.invalid = !s.start_in_checkout(launch)
+            return
+        }
+        if s.quick_drawing {s.quick.submit(mut s.connection,launch)} else {s.connection.start_thread(launch)}
+    } else { s.connection.send_files(text, s.composer.current.selection,files,notes) }
+    s.composer.current.invalid = !sent
+    if sent {
+        if start && !s.quick_drawing {
+            s.composer.history.remember_mode(s.connection,s.composer.current.selection)
+            s.composer.history.remember_checkout(s.connection,s.selected_project,s.composer.current.selection,false)
+            s.sync_draft_history()
+        }
+        s.composer.pending = .Some(Submission {
+            agent:move agent,launched:move names
+            owner: s.composer.current.key.clone(), revision: s.composer.current.doc.revision()
+            thread: if s.quick_drawing {s.quick.submitted.clone()} else {s.connection.sending_to.clone()}, title: protocol.review_prompt(text,notes), start,file_revision:s.composer.current.files.revision
+        })
+    }
+}
+
+/// Keep drafts until the host acknowledges delivery. A response that lands
+/// after navigation can clear only the exact submitted revision of its owner.
+priv fn complete(mut s: Model, move sent: Submission) {
+    let current = s.composer.current.key == sent.owner
+    if sent.start && !s.connection.send_failed {
+        s.servers.remember(s.connection,sent.thread,sent.agent,sent.launched.clone())
+    }
+    if !current {
+        if s.composer.drafts.remove(sent.owner) is .Some(old) {
+            let saved = move old
+            if !s.connection.send_failed && saved.doc.revision() == sent.revision && saved.files.revision==sent.file_revision {
+                s.unsent_delivered(sent.owner)
+                s.media.forget(mut saved.files)
+                saved.doc = poraui.TextAreaState.new("")
+            }
+            saved.invalid = s.connection.send_failed
+            s.composer.drafts.insert(sent.owner.clone(), move saved)
+        }
+        return
+    }
+    s.composer.current.invalid = s.connection.send_failed
+    if s.connection.send_failed || s.composer.current.doc.revision() != sent.revision ||
+        s.composer.current.files.revision!=sent.file_revision { return }
+    s.unsent_delivered(sent.owner)
+    s.palette.sent(sent.owner)
+    s.mentions.sent(sent.owner)
+    s.media.forget(mut s.composer.current.files)
+    s.composer.current.doc = poraui.TextAreaState.new("")
+    s.composer.generation += 1
+    if sent.start && (s.page == .Draft || s.page == .Start) && s.connection.timeline.thread == sent.thread {
+        s.composer.switch("thread:${sent.thread}")
+        s.page = .Conversation
+        s.connection.focus_git(sent.thread)
+        s.title = sent.title.clone()
+    }
+}
+
+pub fn Model.reconcile(mut s: Model) {
+    s.voice_tick()
+    s.reconcile_ports()
+    s.update_create_menu()
+    s.reconcile_pending_queue()
+    s.terminal_hub_refresh()
+    s.sync_browser()
+    s.reconcile_thread_commands()
+    s.reconcile_candidates()
+    s.reconcile_context_menu()
+    s.reconcile_hold()
+    s.reconcile_thread_removal()
+    s.reconcile_group_removal()
+    s.reconcile_projects()
+    if s.row_sync.update(mut s.connection) && !s.row_sync.failure.is_empty() {
+        s.command_feedback=std.mem.replace(mut s.row_sync.failure,"")
+    }
+    let _ = s.older.step(mut s.connection)
+    if s.composer.host != s.connection.host_id {
+        s.leave_drafts()
+        let metadata_cache = s.metadata_cache.view_of_mut()
+        let _ = state.metadata_ops_cache_purge_host(mut metadata_cache[0], s.composer.host)
+        s.media.clear(mut s.connection)
+        s.additions=state.ToolMenu {learning:state.ThreadLearning {serial:s.additions.learning.serial+1}}
+        s.navigation = Navigation {}
+        s.selection = TranscriptSelection { serial: s.selection.serial + 1 }
+        s.git = GitPanel {}
+        s.panel_scope = .None
+        s.forget_side_rows()
+        s.row_sync = state.RowSync.new()
+        s.recent = state.RecentThreads.new()
+        s.group_removal = GroupRemoval {}
+        s.explorer = Explorer {}
+        s.notes.open=false
+        s.notes.mobile=false
+        s.notes.project_id=""
+        s.notes.live_root=ui.Id.none()
+        s.notes.todo_menu=.None
+        s.notes.todo_press=.None
+        s.notes.project_picker=false
+        s.close_devices()
+        s.vision=vision_ui_new()
+        s.side_chat=SideChatUi {}
+        s.pr_ask_close_all()
+        s.fork = state.Fork {}
+        s.reset_prompts()
+        s.meter = Meter {}
+        s.close_profile()
+        s.terminal_prefs_leave()
+        s.tree_prefs_leave()
+        s.archive_prefs_leave()
+        s.workspaces_leave()
+        s.reset_session_import()
+        s.reset_thread_transfer()
+        s.child_runs_reset_owner()
+        s.reset_pr_flow()
+        s.reset_quick_draft()
+        s.reset_login_flow()
+        s.reset_handoff()
+        s.reset_pref_owner()
+        s.reset_host_remote_ops()
+        s.directory=state.Directory {}
+        s.pin_selector.open=false
+        s.workflow = state.Workflow.new()
+        s.phases = WorkflowTabs {}
+        s.composer = Composer { host: s.connection.host_id.clone() }
+        s.selected_project = ""
+        s.page = .Start
+        s.terminal_open = false
+    }
+    if !s.appearance.host.is_empty() && (s.appearance.host!=s.connection.host_id || s.appearance.epoch!=s.connection.epoch) {
+        s.appearance_leave()
+        s.appearance_values()
+    }
+    s.sync_requests()
+    s.update_palette()
+    s.watch_drafts()
+    s.resume_recall()
+    s.restore_reverted()
+    s.transfer_tick()
+    s.servers.update(mut s.connection)
+    s.update_pref_owner()
+    if s.connection.phase == .Live {
+        s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
+        s.prefs.complete(mut s.connection)
+        s.links.refresh(s.directory,s.prefs,s.catalog)
+        if s.media.menu {s.refresh_additions()}
+        if s.page==.Settings {s.form.populate(s.connection,s.prefs,s.directory.active)}
+        s.terminal_prefs_update()
+    }
+    s.update_workspaces()
+    if s.workflow.open {
+        if s.page != .Conversation { s.workflow.close(mut s.connection) }
+        else { s.workflow.update(mut s.connection) }
+        s.flow_tabs()
+    }
+    s.reconcile_gh_actions()
+    let _=s.prefs.drop_stale(mut s.connection)
+    s.sync_draft_history()
+    if s.page == .Conversation { s.recent.view(s.connection.timeline.thread) }
+    s.sync_side_list()
+    s.git_prefs_reconcile()
+    s.project_options.reconcile(mut s.connection)
+    s.sync_project_areas()
+    s.update_automations()
+    s.update_pullreq()
+    s.update_pr_flow()
+    s.update_session_import()
+    s.update_thread_transfer()
+    s.update_quick_draft()
+    s.update_login_flow()
+    s.update_handoff()
+    s.update_host_remote_ops()
+    s.update_notices()
+    s.update_server_page()
+    s.update_memory_page()
+    s.update_skill_page()
+    s.update_crew_page()
+    s.update_crew_page_routing()
+    if s.composer.menu==.Project {s.composer.projects.refresh(s.connection)}
+    s.update_thread_prefs()
+    s.update_exclude_prefs()
+    s.update_tree_prefs()
+    s.update_helper_models()
+    s.update_archive_prefs()
+    s.update_usage_prefs()
+    if s.profile.open && (s.page!=.Settings || s.directory.active!="profile") {s.close_profile()}
+    if s.profile.open || s.profile.data.saving || s.profile.data.host!=s.connection.host_id {s.update_profile()}
+    if s.deferred_thread is .Some(target) {
+        if !target.valid(s.connection) {s.deferred_thread=.None}
+        else if s.connection.phase==.Live {
+            let index=target.resolve(s.connection)
+            s.deferred_thread=.None
+            if index is .Some(i) {s.conversation(i)}
+        }
+    }
+    if s.notification_link.pending() {
+        // An explicit choice or a new draft wins a race with a cold
+        // notification history read. Never steal the composer's focus.
+        if s.page!=.Start || !s.composer.current.doc.value().is_empty() || !s.composer.current.files.empty() ||
+            s.composer.pending.is_some() || s.navigation.menu!=.Closed || s.explorer.session.active() || s.terminal_open {
+            s.notification_link.cancel(mut s.connection)
+        } else if s.notification_link.resolve(mut s.connection) is .Some(i) {
+            s.conversation(i)
+            s.notification_link.confirm(s.connection)
+        }
+    }
+    if s.connection.phase != .Live {
+        // A retained projection can outlive the socket. Expanded diagnostics
+        // and hover text must not outlive the owner that supplied them.
+        if s.connection.phase!=.Pairing || s.connection.socket==0 {
+            s.alerts.cancel_auth(mut s.connection)
+            s.alerts.clear()
+            s.cancel_alert_hint()
+            s.error_expanded=false
+            s.alert_hint.auth_expanded=false
+        }
+        s.update_usage_rail()
+        return
+    }
+    if s.page == .Conversation || s.connection.usage.token != 0 { s.connection.hydrate_usage(false) }
+    s.update_usage_rail()
+    s.update_meter()
+    s.refresh_files()
+    s.update_revert()
+    if s.fork.update(mut s.connection) is .Some(target) && s.page == .Conversation { s.conversation(target) }
+    if s.composer.pending.is_some() && !s.connection.sending {
+        let .Some(sent) = std.mem.replace(mut s.composer.pending, .None) else { return }
+        complete(mut s, move sent)
+    }
+    if s.page == .Start && s.selected_project.is_empty() {
+        let rows = s.connection.workspace.projects
+        if rows.is_empty() { return }
+        s.selected_project=s.workspaces.draft_project(s.connection,"",s.workspace_phone)
+        if s.selected_project.is_empty() {return}
+        s.composer.switch("draft:${s.selected_project}")
+    }
+    s.drain_review_notes()
+    if s.page == .Start || s.page == .Draft {
+        s.restore_draft()
+        if s.servers.project!=s.selected_project && !s.selected_project.is_empty() {
+            s.servers.open(mut s.connection,s.selected_project)
+        }
+    }
+    if s.page == .Conversation || s.page == .Draft || s.page == .Start || s.git.visible { s.refresh_repository() }
+    s.update_checkout()
+    if s.page!=.Conversation {
+        s.alerts.cancel_auth(mut s.connection)
+        s.alerts.clear()
+        s.cancel_alert_hint()
+        s.alert_hint.auth_expanded=false
+    }
+    if s.page == .Conversation {
+        let _ = s.alerts.update_auth(mut s.connection,s.catalog)
+        s.alerts.refresh(s.connection,s.catalog)
+        if s.alerts.rows.is_empty() {s.error_expanded=false}
+        if !s.alerts.show_auth() {s.alert_hint.auth_expanded=false}
+        if s.alert_hint.target is .Some(item) && item.version!=s.alerts.version {s.cancel_alert_hint()}
+        s.update_hint()
+        if s.connection.timeline.thread.is_empty() {
+            s.page = .Home
+            s.title = "Home"
+            return
+        }
+        let place = s.call_place()
+        s.connection.timeline.title_calls(s.catalog, place)
+        s.connection.timeline.write_notes(s.catalog, s.connection.note_names(), place, s.code_wrap)
+        s.refresh_inline_images()
+        s.find_sync_chat()
+        s.reconcile_prompt_rail()
+        for item in mut s.connection.timeline.items {
+            item.typeset(s.code_wrap)
+            if !item.elapsed.is_empty() && item.worked_label.is_empty() {
+                item.worked_label = s.catalog.text("Worked for {elapsed}").to_owned().replace("{elapsed}", item.elapsed)
+            }
+        }
+        for row in s.connection.workspace.threads {
+            if row.id != s.connection.timeline.thread { continue }
+            if !row.title.is_empty() && row.title != s.title { s.title = row.title.clone() }
+            if s.composer.current.selection.edits == 0 && (s.composer.current.selection.saved != row.config ||
+                s.composer.current.selection.provider != row.provider) {
+                s.composer.current.selection = row.selection()
+                s.composer.hint = ""
+            }
+            break
+        }
+    }
+    s.update_thread_docks()
+    s.update_project_notes()
+    s.reconcile_devices()
+    s.reconcile_vision()
+    s.reconcile_dock_items()
+    s.reconcile_side_chat()
+    s.sync_pictures()
+    s.sync_mobile()
+    s.mobile_history_after_route()
+}

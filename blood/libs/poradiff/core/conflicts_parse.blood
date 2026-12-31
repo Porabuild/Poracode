@@ -1,0 +1,258 @@
+namespace poradiff
+
+/// One source line: byte bounds exclude the CR/LF terminator from `content_end`, while
+/// `end` is the start of the next line (past the terminating LF when present).
+@derive(Copy)
+priv struct ConflictLine {
+    start: u64,
+    content_end: u64,
+    end: u64,
+    has_newline: bool,
+}
+
+/// The four git conflict-marker roles plus a non-marker line.
+@derive(Copy, Eq)
+priv enum ConflictMarkerKind {
+    None,
+    Current,
+    Base,
+    Separator,
+    Incoming,
+}
+
+/// Classification of one line. `label_start..label_end` is the raw text after the marker
+/// run, before trimming, and is empty for markers with no label or for separators.
+@derive(Copy)
+priv struct ConflictMarker {
+    kind: ConflictMarkerKind,
+    marker_len: u64,
+    label_start: u64,
+    label_end: u64,
+}
+
+/// Split `text` on LF, keeping each line's exact byte span for verbatim splicing.
+priv fn conflict_split_lines(text: str) -> Vec<ConflictLine> {
+    let lines: Vec<ConflictLine> = []
+    let n = text.len()
+    let pos: u64 = 0
+    while pos < n {
+        let scan = pos
+        let found = false
+        while scan < n && !found {
+            if text.byte(scan) == '\n' {
+                found = true
+            } else {
+                scan += 1
+            }
+        }
+        let content_end = if found {
+            if scan > pos && text.byte(scan - 1) == '\r' { scan - 1 } else { scan }
+        } else {
+            n
+        }
+        let next = if found { scan + 1 } else { n }
+        lines.push(ConflictLine {
+            start: pos,
+            content_end: content_end,
+            end: next,
+            has_newline: found,
+        })
+        pos = next
+    }
+    lines
+}
+
+/// ASCII whitespace accepted after markers: space, tab, CR, LF, vertical tab or form feed.
+priv fn conflict_is_whitespace(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == 11 || b == 12
+}
+
+/// True when every byte in `text[from..to]` is whitespace (empty span is whitespace).
+priv fn conflict_all_whitespace(text: str, from: u64, to: u64) -> bool {
+    let i = from
+    while i < to {
+        if !conflict_is_whitespace(text.byte(i)) { return false }
+        i += 1
+    }
+    true
+}
+
+/// Classify one line as a marker when its leading run has at least seven marker bytes,
+/// labels (if any) start with whitespace, and a separator has only trailing whitespace.
+priv fn conflict_classify(text: str, line: ConflictLine) -> ConflictMarker {
+    let empty = ConflictMarker {
+        kind: ConflictMarkerKind.None,
+        marker_len: 0,
+        label_start: line.content_end,
+        label_end: line.content_end,
+    }
+    if line.content_end <= line.start { return empty }
+    let first = text.byte(line.start)
+    let kind = if first == '<' {
+        ConflictMarkerKind.Current
+    } else if first == '|' {
+        ConflictMarkerKind.Base
+    } else if first == '=' {
+        ConflictMarkerKind.Separator
+    } else if first == '>' {
+        ConflictMarkerKind.Incoming
+    } else {
+        ConflictMarkerKind.None
+    }
+    if kind == ConflictMarkerKind.None { return empty }
+    let run_end = line.start
+    while run_end < line.content_end && text.byte(run_end) == first {
+        run_end += 1
+    }
+    let run = run_end - line.start
+    if run < 7 { return empty }
+    if kind == ConflictMarkerKind.Separator {
+        if !conflict_all_whitespace(text, run_end, line.content_end) { return empty }
+        return ConflictMarker {
+            kind: kind,
+            marker_len: run,
+            label_start: line.content_end,
+            label_end: line.content_end,
+        }
+    }
+    if run_end < line.content_end && !conflict_is_whitespace(text.byte(run_end)) {
+        return empty
+    }
+    ConflictMarker {
+        kind: kind,
+        marker_len: run,
+        label_start: run_end,
+        label_end: line.content_end,
+    }
+}
+
+/// The trimmed label on a labeled marker line, or "" when absent.
+priv fn conflict_line_label(text: str, line: ConflictLine) -> str {
+    let marker = conflict_classify(text, line)
+    if marker.label_end <= marker.label_start { return "" }
+    let raw = text[marker.label_start..marker.label_end]
+    raw.trim()
+}
+
+/// Build the public conflict record and its private byte spans from marker line indices.
+priv fn conflict_build(
+    text: str,
+    lines: [ConflictLine],
+    header_idx: u64,
+    has_base: bool,
+    base_idx: u64,
+    sep_idx: u64,
+    footer_idx: u64,
+    marker_len: u64,
+) -> MergeConflict {
+    let current_next_idx = if has_base { base_idx } else { sep_idx }
+    let base_header_line: Option<u64> = if has_base { .Some(base_idx + 1) } else { .None }
+    let base_range: Option<ConflictRange> = if has_base {
+        .Some(ConflictRange { start_line: base_idx + 2, end_line: sep_idx })
+    } else {
+        .None
+    }
+    let base_label = if has_base { conflict_line_label(text, lines[base_idx]) } else { "" }
+    MergeConflict {
+        current_header_line: header_idx + 1,
+        base_header_line: base_header_line,
+        separator_line: sep_idx + 1,
+        incoming_footer_line: footer_idx + 1,
+        current_range: ConflictRange {
+            start_line: header_idx + 2,
+            end_line: current_next_idx,
+        },
+        base_range: base_range,
+        incoming_range: ConflictRange {
+            start_line: sep_idx + 2,
+            end_line: footer_idx,
+        },
+        full_range: ConflictRange {
+            start_line: header_idx + 1,
+            end_line: footer_idx + 1,
+        },
+        current_label: conflict_line_label(text, lines[header_idx]),
+        base_label: base_label,
+        incoming_label: conflict_line_label(text, lines[footer_idx]),
+        marker_length: marker_len,
+        replace_start: lines[header_idx].start,
+        replace_end: lines[footer_idx].end,
+        footer_has_newline: lines[footer_idx].has_newline,
+        current_start: lines[header_idx].end,
+        current_end: lines[current_next_idx].start,
+        incoming_start: lines[sep_idx].end,
+        incoming_end: lines[footer_idx].start,
+    }
+}
+
+/// Scan every line for complete merge-conflict blocks.
+///
+/// Markers of one block must share the opener's run length (at least seven). Any valid
+/// opener seen before the block completes abandons that block and is rescanned as a new
+/// opener, recovering a nested/terminated inner conflict. Stray markers outside complete
+/// blocks and blocks missing a separator or footer are left untouched.
+priv fn conflict_parse_lines(text: str) -> Vec<MergeConflict> {
+    let lines = conflict_split_lines(text)
+    let conflicts: Vec<MergeConflict> = []
+    let count = lines.len()
+    let i: u64 = 0
+    while i < count {
+        let open = conflict_classify(text, lines[i])
+        if open.kind != ConflictMarkerKind.Current {
+            i += 1
+        } else {
+            let marker_len = open.marker_len
+            let j = i + 1
+            let has_base = false
+            let base_idx: u64 = 0
+            let has_sep = false
+            let sep_idx: u64 = 0
+            let has_footer = false
+            let footer_idx: u64 = 0
+            let aborted = false
+            while j < count && !aborted && !has_footer {
+                let marker = conflict_classify(text, lines[j])
+                if marker.kind == ConflictMarkerKind.Current {
+                    aborted = true
+                } else if !has_sep {
+                    if !has_base
+                        && marker.kind == ConflictMarkerKind.Base
+                        && marker.marker_len == marker_len
+                    {
+                        has_base = true
+                        base_idx = j
+                    } else if marker.kind == ConflictMarkerKind.Separator
+                        && marker.marker_len == marker_len
+                    {
+                        has_sep = true
+                        sep_idx = j
+                    }
+                } else if marker.kind == ConflictMarkerKind.Incoming
+                    && marker.marker_len == marker_len
+                {
+                    has_footer = true
+                    footer_idx = j
+                }
+                if !aborted && !has_footer {
+                    j += 1
+                }
+            }
+            if !aborted && has_sep && has_footer {
+                conflicts.push(conflict_build(
+                    text,
+                    lines.view_of(),
+                    i,
+                    has_base,
+                    base_idx,
+                    sep_idx,
+                    footer_idx,
+                    marker_len,
+                ))
+                i = footer_idx + 1
+            } else {
+                i = j
+            }
+        }
+    }
+    conflicts
+}

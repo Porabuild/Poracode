@@ -1,0 +1,138 @@
+namespace state
+
+pub fn ProjectOptions.edit_setup(mut s: ProjectOptions, value: str) {
+    s.setup_edit+=1
+    s.setup_draft = value.clone()
+    s.setup_dirty = true
+}
+
+pub fn ProjectOptions.edit_cleanup(mut s: ProjectOptions, value: str) {
+    s.cleanup_edit+=1
+    s.cleanup_draft = value.clone()
+    s.cleanup_dirty = true
+}
+
+pub fn ProjectOptions.edit_copy(mut s: ProjectOptions, value: str) {
+    s.copy_edit+=1
+    s.copy_draft = value.clone()
+    s.copy_dirty = true
+}
+
+priv fn scripts_patch_from_data(
+    data: protocol.ProjectOptionsData, actions: Vec<protocol.ProjectOptionsAction>,
+    has_setup: bool, setup: str, has_cleanup: bool, cleanup: str,
+    patterns: Vec<str>,
+) -> Option<str> {
+    let .Ok(patch)=try protocol.project_options_scripts_patch(if has_setup {.Some(setup.clone())} else {.None}, if has_cleanup {.Some(cleanup.clone())} else {.None}, patterns, actions) else {return .None}
+    .Some(move patch)
+}
+
+pub fn ProjectOptions.commit_setup(mut s: ProjectOptions, mut c: Connection) -> bool {
+    let data = if s.data is .Some(data) { data.clone() } else { return false }
+    let trimmed = s.setup_draft.trim()
+    if trimmed == data.setup_script { s.setup_dirty = false; return false }
+    let .Some(patch) = scripts_patch_from_data(data, s.actions, !trimmed.is_empty(), trimmed, !data.cleanup_script.is_empty(), data.cleanup_script, data.copy_patterns) else { return false }
+    s.setup_draft = trimmed.clone()
+    po_send_edit(mut s, mut c,patch,.Setup)
+}
+
+pub fn ProjectOptions.commit_cleanup(mut s: ProjectOptions, mut c: Connection) -> bool {
+    let data = if s.data is .Some(data) { data.clone() } else { return false }
+    let trimmed = s.cleanup_draft.trim()
+    if trimmed == data.cleanup_script { s.cleanup_dirty = false; return false }
+    let .Some(patch) = scripts_patch_from_data(data, s.actions, !data.setup_script.is_empty(), data.setup_script, !trimmed.is_empty(), trimmed, data.copy_patterns) else { return false }
+    s.cleanup_draft = trimmed.clone()
+    po_send_edit(mut s, mut c,patch,.Cleanup)
+}
+
+pub fn ProjectOptions.commit_copy(mut s: ProjectOptions, mut c: Connection) -> bool {
+    let data = if s.data is .Some(data) { data.clone() } else { return false }
+    let patterns = protocol.project_options_copy_patterns(s.copy_draft)
+    if patterns == data.copy_patterns { s.copy_dirty = false; return false }
+    let .Some(patch) = scripts_patch_from_data(data, s.actions, !data.setup_script.is_empty(), data.setup_script, !data.cleanup_script.is_empty(), data.cleanup_script, patterns) else { return false }
+    po_send_edit(mut s, mut c,patch,.CopyFiles)
+}
+
+priv fn ProjectOptions.send_actions(mut s: ProjectOptions, mut c: Connection) -> bool {
+    let data = if s.data is .Some(data) { data.clone() } else { return false }
+    let .Some(patch)=scripts_patch_from_data(data,s.actions,!data.setup_script.is_empty(),data.setup_script,
+        !data.cleanup_script.is_empty(),data.cleanup_script,data.copy_patterns) else {return false}
+    s.actions_dirty = true
+    s.actions_edit+=1
+    let ok=po_send_edit(mut s, mut c,patch,.Actions)
+    if !ok { s.actions_dirty = false }
+    ok
+}
+
+pub fn ProjectOptions.edit_action_name(mut s: ProjectOptions, mut c: Connection, index: u64, value: str) -> bool {
+    if index >= s.actions.len() { return false }
+    s.actions[index].name = value.clone()
+    s.send_actions(mut c)
+}
+
+pub fn ProjectOptions.edit_action_command(mut s: ProjectOptions, mut c: Connection, index: u64, value: str) -> bool {
+    if index >= s.actions.len() { return false }
+    s.actions[index].command = value.clone()
+    s.send_actions(mut c)
+}
+
+pub fn ProjectOptions.remove_action(mut s: ProjectOptions, mut c: Connection, index: u64) -> bool {
+    if index >= s.actions.len() { return false }
+    let _ = s.actions.try_remove(index)
+    s.send_actions(mut c)
+}
+
+pub fn ProjectOptions.new_action_name(mut s: ProjectOptions, value: str) {
+    s.new_action_name = value.clone()
+}
+
+pub fn ProjectOptions.new_action_command(mut s: ProjectOptions, value: str) {
+    s.new_action_command = value.clone()
+}
+
+pub fn ProjectOptions.add_action(mut s: ProjectOptions, mut c: Connection) -> bool {
+    let name = s.new_action_name.trim()
+    let command = s.new_action_command.trim()
+    if name.is_empty() || command.is_empty() || s.actions.len() >= 500 { return false }
+    s.action_seq += 1
+    let id = "action-${s.project_id}-${s.action_seq}"
+    while (s.actions.any {row=>row.id==id}) {
+        s.action_seq+=1
+        id="action-${s.project_id}-${s.action_seq}"
+    }
+    let icon = if s.new_action_icon.is_empty() { "play" } else { s.new_action_icon.clone() }
+    s.actions.push(protocol.ProjectOptionsAction { id, name, command, icon })
+    s.pending_add_action = true
+    if !s.send_actions(mut c) {
+        s.pending_add_action = false
+        let _ = s.actions.try_pop()
+        return false
+    }
+    true
+}
+
+pub fn ProjectOptions.open_action_icon(mut s: ProjectOptions, new: bool, index: u64) {
+    s.action_icon_open = true
+    s.action_icon_new = new
+    s.action_icon_index = index
+}
+
+pub fn ProjectOptions.close_action_icon(mut s: ProjectOptions) {
+    s.action_icon_open = false
+}
+
+pub fn ProjectOptions.pick_action_icon(mut s: ProjectOptions, mut c: Connection, icon: str) -> bool {
+    if s.action_icon_open {
+        if s.action_icon_new {
+            s.new_action_icon = icon.clone()
+            s.action_icon_open = false
+            return true
+        }
+        let index = s.action_icon_index
+        s.action_icon_open = false
+        if index >= s.actions.len() { return false }
+        s.actions[index].icon = icon.clone()
+        return s.send_actions(mut c)
+    }
+    false
+}

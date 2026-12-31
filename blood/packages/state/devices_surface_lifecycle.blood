@@ -1,0 +1,324 @@
+namespace state
+
+priv fn ds_refresh_operation(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    op: u64,
+    after_start: bool,
+    start_ok: bool,
+    device_id: str,
+    pending_access: str,
+    authority: DevicesSurfaceAuthority,
+) -> bool {
+    if !protocol.devices_surface_supports_workspace(w.capabilities) {
+        if w.mounted {
+            devices_surface_workspace_report(
+                mut w, 0, "device_workspace_unsupported", DEVICES_SURFACE_MSG_OLD_HOST,
+            )
+        }
+        if op != 0 { ds_perform_finish(mut w, op) }
+        return false
+    }
+    if w.inventory_pending.is_some() {
+        if op != 0 { ds_perform_finish(mut w, op) }
+        return false
+    }
+    let issued = ds_issue_inventory(
+        mut w, mut c, authority, op, after_start, start_ok, device_id, pending_access,
+    )
+    if !issued && op != 0 {
+        devices_surface_workspace_report(
+            mut w, 0, "device_inventory_unavailable", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+        )
+        ds_perform_finish(mut w, op)
+    }
+    issued
+}
+
+fn ds_release_session(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    authority: DevicesSurfaceAuthority,
+    session_id: str,
+) -> bool {
+    if session_id.is_empty() { return false }
+    if devices_surface_authority_matches(authority, c) {
+        let path = protocol.devices_surface_detach_path(authority.host_thread, session_id) ?? ""
+        if !path.is_empty() {
+            let token = devices_surface_request(mut c, "device-detach", Command { path })
+            if token is .Some(value) {
+                w.releases.push(DevicesSurfaceReleasePending {
+                    token: value, authority: authority.clone(), session_id: session_id.clone(),
+                })
+                w.revision += 1
+                return true
+            }
+        }
+    }
+    w.deferred_releases.push(DevicesSurfaceDeferredRelease {
+        authority: authority.clone(), session_id: session_id.clone(),
+    })
+    w.revision += 1
+    true
+}
+
+fn ds_detach_current(mut w: DevicesSurfaceWorkspace, mut c: Connection) -> bool {
+    let current = std.mem.replace(mut w.session, .None)
+    let authority = w.session_authority.clone()
+    w.session_authority = DevicesSurfaceAuthority {}
+    let temp = std.mem.replace(mut w.start_temp, .None)
+    ds_clear_transient(mut w)
+    w.frame_due_ms = 0
+    w.pose_due_ms = 0
+    w.live_stall_ms = 0
+    w.revision += 1
+    let released = false
+    if current is .Some(session) {
+        if ds_release_session(mut w, mut c, authority, session.id) { released = true }
+    }
+    if temp is .Some(session) {
+        if ds_release_session(mut w, mut c, session.authority, session.session_id) { released = true }
+    }
+    released
+}
+
+/// Mount the workspace for a thread, optionally adopting a panel-preloaded
+/// session. Unsupported hosts report once without issuing an inventory read.
+pub fn devices_surface_workspace_mount(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    capabilities: str,
+    pre_adopted: Option<protocol.DeviceSession>,
+    now_ms: u64,
+) -> bool {
+    w.mounted = true
+    w.capabilities = capabilities.clone()
+    w.visible = true
+    w.paused = false
+    w.error = .None
+    w.error_status = 0
+    w.error_code = ""
+    w.busy = false
+    w.operation_active = false
+    w.inventory_pending = .None
+    w.attach_pending = .None
+    w.retired_attaches = []
+    w.pending_open = .None
+    w.adopt_due_ms = 0
+    w.starting_due_ms = 0
+    w.live_stall_ms = 0
+    w.frame_due_ms = 0
+    w.pose_due_ms = 0
+    w.frame_op = 0
+    w.create_duo_token = 0
+    w.create_duo_op = 0
+    let authority = devices_surface_authority(c, w.host_thread)
+    if pre_adopted is .Some(session) {
+        if w.session.is_none() {
+            w.session = .Some(session.clone())
+            w.session_authority = authority.clone()
+            w.snapshot_mode = false
+            w.frame_due_ms = 0
+        }
+    }
+    w.revision += 1
+    if !protocol.devices_surface_supports_workspace(capabilities) {
+        w.inventory = .None
+        w.live_available = false
+        devices_surface_workspace_report(
+            mut w, 0, "device_workspace_unsupported", DEVICES_SURFACE_MSG_OLD_HOST,
+        )
+        let _ = now_ms
+        return true
+    }
+    if c.phase == .Live && (!c.permits("device-inventory") || !c.permits("device-action")) {
+        w.inventory = .None
+        w.live_available = false
+        w.session = .None
+        w.session_authority = DevicesSurfaceAuthority {}
+        devices_surface_workspace_report(
+            mut w, 403, "scope", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+        )
+        return true
+    }
+    w.live_available = protocol.devices_surface_supports_live_preview(capabilities)
+    if w.session.is_none() {
+        // Adopt and inventory are independent reads; both are issued now.
+        ds_issue_adopt(mut w, mut c, authority.clone())
+        let issued = false
+        if w.inventory_pending.is_none() {
+            issued = ds_issue_inventory(mut w, mut c, authority, 0, false, false, "", "")
+        }
+        let _ = issued
+        w.adopt_due_ms = now_ms + DEVICES_SURFACE_POLL_INTERVAL_MS
+    } else if w.inventory_pending.is_none() {
+        let _ = ds_issue_inventory(mut w, mut c, authority, 0, false, false, "", "");
+    }
+    true
+}
+
+/// Update document visibility. Hidden capture and input stop; the lease stays.
+pub fn devices_surface_workspace_set_visible(mut w: DevicesSurfaceWorkspace, visible: bool) -> bool {
+    if w.visible == visible { return false }
+    w.visible = visible
+    w.revision += 1
+    true
+}
+
+/// Update document/window hidden state. Hidden pose reads and capture pause.
+pub fn devices_surface_workspace_set_paused(mut w: DevicesSurfaceWorkspace, paused: bool) -> bool {
+    if w.paused == paused { return false }
+    w.paused = paused
+    w.revision += 1
+    true
+}
+
+/// Update text draft; dialog/placement changes preserve this value.
+pub fn devices_surface_workspace_set_text(mut w: DevicesSurfaceWorkspace, text: str) -> bool {
+    if w.text == text { return false }
+    w.text = text.clone()
+    w.revision += 1
+    true
+}
+
+/// Toggle the text-input drawer for control sessions.
+pub fn devices_surface_workspace_toggle_text_input(mut w: DevicesSurfaceWorkspace) {
+    w.show_text_input = !w.show_text_input
+    w.revision += 1
+}
+
+/// Toggle the framed preview treatment.
+pub fn devices_surface_workspace_toggle_framed(mut w: DevicesSurfaceWorkspace) {
+    w.framed = !w.framed
+    w.revision += 1
+}
+
+/// Toggle the view-only 3D preview; rotation never emits device input.
+pub fn devices_surface_workspace_toggle_depth(mut w: DevicesSurfaceWorkspace) {
+    w.depth = !w.depth
+    w.revision += 1
+}
+
+/// Apply one orbit key to the rotated preview stage.
+pub fn devices_surface_workspace_orbit_key(mut w: DevicesSurfaceWorkspace, key: str) -> protocol.DevicesSurfaceOrbit {
+    let orbit = protocol.devices_surface_orbit_adjust(w.orbit_x, w.orbit_y, key)
+    if orbit.x != w.orbit_x || orbit.y != w.orbit_y {
+        w.orbit_x = orbit.x
+        w.orbit_y = orbit.y
+        w.revision += 1
+    }
+    orbit
+}
+
+/// Track whether a capture gesture currently suppresses snapshot polling.
+pub fn devices_surface_workspace_set_gesture(mut w: DevicesSurfaceWorkspace, active: bool) {
+    w.gesture_active = active
+}
+
+/// Record that a live input-surface callback is currently available.
+pub fn devices_surface_workspace_set_live_press(
+    mut w: DevicesSurfaceWorkspace,
+    available: bool,
+) {
+    if w.live_press_button_available == available { return }
+    w.live_press_button_available = available
+    w.revision += 1
+}
+
+/// Record the client preview connection status (idle/connecting/streaming/...).
+pub fn devices_surface_workspace_set_live_status(mut w: DevicesSurfaceWorkspace, status: str) {
+    if w.live_client_status == status { return }
+    w.live_client_status = status.clone()
+    w.live_stall_ms = 0
+    w.revision += 1
+}
+
+/// Update the slider drag preview without sending a device action.
+pub fn devices_surface_workspace_set_drag_angle(
+    mut w: DevicesSurfaceWorkspace,
+    angle: Option<u64>,
+) {
+    w.drag_angle = angle
+    w.revision += 1
+}
+
+/// Open the tools dialog state (the view owns the modal surface).
+pub fn devices_surface_workspace_open_tools(mut w: DevicesSurfaceWorkspace) {
+    w.tools_open = true
+    w.revision += 1
+}
+
+/// Close the tools dialog state.
+pub fn devices_surface_workspace_close_tools(mut w: DevicesSurfaceWorkspace) {
+    w.tools_open = false
+    w.revision += 1
+}
+
+/// Ask for explicit power-off confirmation; no action is sent yet.
+pub fn devices_surface_workspace_request_power_off(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+) -> bool {
+    let _ = c
+    let .Some(session) = w.session else { return false }
+    if session.access != "control" || w.busy { return false }
+    if !protocol.devices_surface_admit_control(session.device, .PowerOff).admitted { return false }
+    w.confirm_power_off = true
+    w.revision += 1
+    true
+}
+
+/// Dismiss the power-off confirmation without any device effect.
+pub fn devices_surface_workspace_dismiss_power_off(mut w: DevicesSurfaceWorkspace) {
+    if !w.confirm_power_off { return }
+    w.confirm_power_off = false
+    w.revision += 1
+}
+
+/// Move to a separate OS window. The caller passes the `window.open` result.
+pub fn devices_surface_workspace_window_opened(
+    mut w: DevicesSurfaceWorkspace,
+    opened: bool,
+) -> bool {
+    if !opened {
+        w.error = .Some(DEVICES_SURFACE_MSG_WINDOW_BLOCKED.clone())
+        w.error_status = 0
+        w.error_code = "device_window_blocked"
+        w.detached = false
+        w.revision += 1
+        return false
+    }
+    w.window_generation += 1
+    w.detached = true
+    w.error = .None
+    w.error_status = 0
+    w.error_code = ""
+    w.revision += 1
+    true
+}
+
+/// Dock the workspace back to the panel; the caller closes the exact window.
+pub fn devices_surface_workspace_dock(mut w: DevicesSurfaceWorkspace) -> bool {
+    if !w.detached { return false }
+    w.detached = false
+    w.window_close_pending = w.window_generation
+    w.revision += 1
+    true
+}
+
+/// Handle the OS window's beforeunload without detaching the session.
+pub fn devices_surface_workspace_window_closed(mut w: DevicesSurfaceWorkspace) -> bool {
+    if !w.detached { return false }
+    w.detached = false
+    w.window_close_pending = 0
+    w.revision += 1
+    true
+}
+
+/// Consume the exact window generation that must be closed once.
+pub fn devices_surface_workspace_take_window_close(mut w: DevicesSurfaceWorkspace) -> u64 {
+    let value = w.window_close_pending
+    w.window_close_pending = 0
+    if value != 0 { w.window_close_requests += 1 }
+    value
+}

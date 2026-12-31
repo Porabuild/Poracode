@@ -1,0 +1,388 @@
+namespace state
+
+// ---- operations ----
+
+pub fn GhActions.select_project(mut a: GhActions, mut s: Connection, project_id: str, run_id: u64) {
+    if !a.open { return }
+    let _ = gh_select_project(mut a, mut s, project_id, run_id)
+    if a.project.is_empty() { return }
+    gh_start_reads(mut a, mut s, true)
+}
+
+pub fn GhActions.select_workflow(mut a: GhActions, mut s: Connection, id: u64, compact: bool) {
+    if !a.open || id == 0 { return }
+    let exists = a.workflows.any { row => row.id == id }
+    if !exists { return }
+    a.user_picked_workflow = true
+    if id == a.selected_workflow {
+        a.selected_run = 0
+        a.detail = .None
+        a.loading_run = false
+        a.detail_seed_key = ""
+        a.active_detail_key = ""
+        gh_drop_reads(mut a, mut s, .RunDetail, "")
+        gh_reset_detail_ui(mut a)
+        if compact { a.compact_page = .Runs }
+        return
+    }
+    gh_apply_workflow(mut a, mut s, id, true, compact, true)
+}
+
+priv fn gh_apply_workflow(mut a: GhActions, mut s: Connection, id: u64, reset_filters: bool,
+    compact_runs: bool, clear_dispatch: bool) {
+    a.selected_workflow = id
+    a.selected_run = 0
+    a.detail = .None
+    a.loading_run = false
+    a.detail_seed_key = ""
+    a.active_detail_key = ""
+    gh_drop_reads(mut a, mut s, .RunDetail, "")
+    gh_reset_detail_ui(mut a)
+    if reset_filters {
+        a.status_filter = .All
+        a.branch_filter = ""
+        a.run_query = ""
+    }
+    if clear_dispatch { gh_clear_dispatch(mut a) }
+    a.definition_ref = ""
+    a.definition_error = ""
+    if compact_runs { a.compact_page = .Runs }
+    gh_begin_runs(mut a, mut s, true)
+    gh_begin_definition(mut a, mut s, true)
+}
+
+pub fn GhActions.select_run(mut a: GhActions, mut s: Connection, run_id: u64, compact: bool) {
+    if !a.open { return }
+    if run_id == 0 {
+        a.selected_run = 0
+        a.detail = .None
+        a.loading_run = false
+        a.detail_seed_key = ""
+        a.active_detail_key = ""
+        gh_reset_detail_ui(mut a)
+        gh_drop_reads(mut a, mut s, .RunDetail, "")
+        if compact { a.compact_page = .Runs }
+        return
+    }
+    if compact { a.compact_page = .Run }
+    if run_id == a.selected_run {
+        return
+    }
+    a.selected_run = run_id
+    gh_reset_detail_ui(mut a)
+    gh_begin_detail(mut a, mut s)
+}
+
+pub fn GhActions.back(mut a: GhActions, mut s: Connection) {
+    if a.compact_page == .Run {
+        a.select_run(mut s, 0, true)
+        return
+    }
+    if a.compact_page == .Runs { a.compact_page = .Workflows }
+}
+
+pub fn GhActions.set_status_filter(mut a: GhActions, filter: protocol.StatusFilter) {
+    a.status_filter = filter
+}
+
+pub fn GhActions.set_branch_filter(mut a: GhActions, branch: str) {
+    let active = protocol.distinct_branches(a.runs)
+    a.branch_filter = if !branch.is_empty() && active.contains(branch) { branch.clone() } else { "" }
+}
+
+pub fn GhActions.set_run_query(mut a: GhActions, query: str) {
+    a.run_query = query.clone()
+}
+
+pub fn GhActions.clear_filters(mut a: GhActions) {
+    a.status_filter = .All
+    a.branch_filter = ""
+    a.run_query = ""
+}
+
+pub fn GhActions.set_workflow_query(mut a: GhActions, query: str) {
+    a.workflow_query = query.clone()
+}
+
+pub fn GhActions.toggle_sidebar(mut a: GhActions) {
+    a.sidebar_collapsed = !a.sidebar_collapsed
+}
+
+pub fn GhActions.set_project_picker(mut a: GhActions, open: bool) {
+    a.project_picker = open
+}
+
+pub fn GhActions.set_branch_picker(mut a: GhActions, open: bool) {
+    a.branch_picker = open
+}
+
+pub fn GhActions.set_workflow_menu(mut a: GhActions, workflow: u64) {
+    a.workflow_menu = workflow
+}
+
+pub fn GhActions.toggle_dispatch_branch(mut a: GhActions) {
+    a.dispatch_branch_open = !a.dispatch_branch_open
+    a.dispatch_choice = .None
+}
+
+pub fn GhActions.toggle_dispatch_choice(mut a: GhActions, index: u64) {
+    let .Some(def) = a.selected_definition() else { return }
+    if index >= def.inputs.len() || def.inputs[index].options.is_empty() { return }
+    if a.dispatch_choice is .Some(current) && current == index { a.dispatch_choice = .None }
+    else { a.dispatch_choice = .Some(index) }
+    a.dispatch_branch_open = false
+}
+
+pub fn GhActions.refresh(mut a: GhActions, mut s: Connection) {
+    if !a.open || a.project.is_empty() { return }
+    a.workflows_version += 1
+    a.runs_version += 1
+    a.definition_version += 1
+    if a.selected_run != 0 {
+        a.detail_version += 1
+        gh_cache_drop_detail(mut a, gh_detail_key(a.project, a.location, a.account, a.selected_run))
+    }
+    a.load_error = ""
+    gh_begin_workflows(mut a, mut s, false)
+    if a.selected_workflow != 0 {
+        gh_begin_runs(mut a, mut s, false)
+        gh_begin_definition(mut a, mut s, false)
+    }
+    if a.selected_run != 0 { gh_begin_detail(mut a, mut s) }
+}
+
+pub fn GhActions.refresh_runs(mut a: GhActions, mut s: Connection) {
+    if !a.open || a.project.is_empty() || a.selected_workflow == 0 { return }
+    a.runs_version += 1
+    a.load_error = ""
+    gh_begin_runs(mut a, mut s, false)
+}
+
+pub fn GhActions.refresh_run(mut a: GhActions, mut s: Connection) {
+    if !a.open || a.project.is_empty() || a.selected_run == 0 { return }
+    a.detail_version += 1
+    gh_cache_drop_detail(mut a, gh_detail_key(a.project, a.location, a.account, a.selected_run))
+    gh_begin_detail(mut a, mut s)
+}
+
+// ---- dispatch form actions ----
+
+pub fn GhActions.open_dispatch_selected(mut a: GhActions, mut s: Connection) {
+    if !a.open || a.selected_workflow == 0 { return }
+    a.sync_dispatch_form()
+    a.dispatch_open = true
+    a.dispatch_workflow = a.selected_workflow
+    a.dispatch_branch_open = false
+    a.dispatch_choice = .None
+}
+
+pub fn GhActions.open_dispatch_workflow(mut a: GhActions, mut s: Connection, workflow_id: u64) {
+    if !a.open || workflow_id == 0 { return }
+    let exists = a.workflows.any { row => row.id == workflow_id }
+    if !exists { return }
+    if workflow_id != a.selected_workflow {
+        a.user_picked_workflow = true
+        gh_apply_workflow(mut a, mut s, workflow_id, true, false, false)
+    }
+    a.sync_dispatch_form()
+    a.dispatch_open = true
+    a.dispatch_workflow = workflow_id
+    a.dispatch_branch_open = false
+    a.dispatch_choice = .None
+}
+
+pub fn GhActions.close_dispatch(mut a: GhActions, mut s: Connection) {
+    if !a.dispatch_open { return }
+    let reset_ref = !a.dispatchable() && !a.definition_ref.is_empty()
+    a.dispatch_open = false
+    a.dispatch_workflow = 0
+    a.dispatch_branch_open = false
+    a.dispatch_choice = .None
+    a.dispatch_missing.clear()
+    if reset_ref {
+        a.definition_ref = ""
+        a.definition_error = ""
+        a.load_error = ""
+        gh_begin_definition(mut a, mut s, true)
+    }
+}
+
+pub fn GhActions.set_dispatch_ref(mut a: GhActions, mut s: Connection, ref_name: str) {
+    if !a.open || a.selected_workflow == 0 { return }
+    let current = if a.definition is .Some(def) { def.ref.clone() } else { a.definition_ref.clone() }
+    if ref_name == current { a.dispatch_branch_open = false; return }
+    a.definition_ref = ref_name.clone()
+    a.dispatch_ref = ref_name.clone()
+    a.dispatch_branch_open = false
+    a.definition_error = ""
+    a.load_error = ""
+    gh_begin_definition(mut a, mut s, true)
+}
+
+pub fn GhActions.set_dispatch_text(mut a: GhActions, index: u64, value: str) {
+    let .Some(def) = a.selected_definition() else { return }
+    if index >= def.inputs.len() || index >= a.dispatch_values.len() { return }
+    a.dispatch_values[index].text = value.clone()
+}
+
+pub fn GhActions.set_dispatch_bool(mut a: GhActions, index: u64, flag: bool) {
+    let .Some(def) = a.selected_definition() else { return }
+    if index >= def.inputs.len() || index >= a.dispatch_values.len() { return }
+    a.dispatch_values[index].flag = flag
+}
+
+pub fn GhActions.set_dispatch_choice(mut a: GhActions, index: u64, option: u64) {
+    let .Some(def) = a.selected_definition() else { return }
+    if index >= def.inputs.len() || index >= a.dispatch_values.len() { return }
+    let input = def.inputs[index]
+    if option >= input.options.len() { return }
+    a.dispatch_values[index].text = input.options[option].clone()
+    a.dispatch_choice = .None
+}
+
+pub fn GhActions.dispatch(mut a: GhActions, mut s: Connection) -> bool {
+    if !a.open || a.dispatching || a.selected_workflow == 0 { return false }
+    let .Some(def) = a.selected_definition() else { return false }
+    if !def.dispatchable { return false }
+    if !s.can_call("ghDispatchWorkflow") {
+        a.notice = "permission-denied"
+        a.notice_error = true
+        a.notice_id += 1
+        return false
+    }
+    let build = protocol.build_inputs(def, a.dispatch_values)
+    a.dispatch_missing = build.missing.clone()
+    if !build.missing.is_empty() { return false }
+    let ref_name = if a.dispatch_ref.is_empty() { def.ref.clone() } else { a.dispatch_ref.clone() }
+    let fields = ",\"workflowId\":${def.workflow_id}${if ref_name.is_empty() { "" } else { ",\"ref\":${std.json.encode(ref_name)}" }},\"inputs\":${protocol.inputs_json(build)}"
+    let payload = gh_payload(a.location, a.account, fields)
+    if !gh_location_ok(a.location) { return false }
+    let token: Option<u64> = try s.call("ghDispatchWorkflow", payload)
+    let .Some(value) = token else {
+        a.notice = "unavailable"
+        a.notice_error = true
+        a.notice_id += 1
+        return false
+    }
+    a.dispatch_missing.clear()
+    a.dispatching = true
+    gh_push_request(mut a, value, .Dispatch, s, def.workflow_id, 0, "", false, "", "")
+    true
+}
+
+priv fn GhActions.find_run_anywhere(a: GhActions, run: u64) -> Option<protocol.Run> {
+    if a.detail is .Some(current) && current.id == run { return .Some(current.clone()) }
+    for row in a.runs {
+        if row.id == run { return .Some(row.clone()) }
+    }
+    .None
+}
+
+pub fn GhActions.rerun(mut a: GhActions, mut s: Connection, run_id: u64, failed_only: bool) -> bool {
+    if !a.open || a.pending_run != 0 || run_id == 0 { return false }
+    let .Some(run) = a.find_run_anywhere(run_id) else { return false }
+    if failed_only {
+        if !protocol.run_failed(run) { return false }
+    } else if !protocol.is_run_completed(run.status) { return false }
+    if !s.can_call("ghRerunWorkflowRun") { gh_mutation_denied(mut a); return false }
+    let fields = ",\"runId\":$run_id,\"failedOnly\":${failed_only}"
+    let payload = gh_payload(a.location, a.account, fields)
+    let token: Option<u64> = try s.call("ghRerunWorkflowRun", payload)
+    let .Some(value) = token else { gh_mutation_failed(mut a); return false }
+    a.pending_run = run_id
+    gh_push_request(mut a, value, .Rerun, s, 0, run_id, "", failed_only, "", "")
+    true
+}
+
+pub fn GhActions.cancel(mut a: GhActions, mut s: Connection, run_id: u64) -> bool {
+    if !a.open || a.pending_run != 0 || run_id == 0 { return false }
+    let .Some(run) = a.find_run_anywhere(run_id) else { return false }
+    if !protocol.run_active(run) { return false }
+    if !s.can_call("ghCancelWorkflowRun") { gh_mutation_denied(mut a); return false }
+    let payload = gh_payload(a.location, a.account, ",\"runId\":$run_id")
+    let token: Option<u64> = try s.call("ghCancelWorkflowRun", payload)
+    let .Some(value) = token else { gh_mutation_failed(mut a); return false }
+    a.pending_run = run_id
+    gh_push_request(mut a, value, .Cancel, s, 0, run_id, "", false, "", "")
+    true
+}
+
+pub fn GhActions.ask_delete(mut a: GhActions, run_id: u64) {
+    if !a.open || run_id == 0 { return }
+    let .Some(run) = a.find_run_anywhere(run_id) else { return }
+    if !protocol.is_run_completed(run.status) { return }
+    a.delete_run = run_id
+}
+
+pub fn GhActions.confirm_delete(mut a: GhActions, mut s: Connection) -> bool {
+    if !a.open || a.pending_run != 0 || a.delete_run == 0 { return false }
+    let run_id = a.delete_run
+    let .Some(run) = a.find_run_anywhere(run_id) else { return false }
+    if !protocol.is_run_completed(run.status) { return false }
+    if !s.can_call("ghDeleteWorkflowRun") { gh_mutation_denied(mut a); return false }
+    let payload = gh_payload(a.location, a.account, ",\"runId\":$run_id")
+    let token: Option<u64> = try s.call("ghDeleteWorkflowRun", payload)
+    let .Some(value) = token else { gh_mutation_failed(mut a); return false }
+    a.pending_run = run_id
+    gh_push_request(mut a, value, .Delete, s, 0, run_id, "", false, "", "")
+    true
+}
+
+priv fn gh_mutation_denied(mut a: GhActions) {
+    a.notice = "permission-denied"
+    a.notice_error = true
+    a.notice_id += 1
+}
+
+priv fn gh_mutation_failed(mut a: GhActions) {
+    a.notice = "unavailable"
+    a.notice_error = true
+    a.notice_id += 1
+}
+
+pub fn GhActions.dismiss_delete(mut a: GhActions) {
+    if a.pending_run == 0 || a.delete_run != a.pending_run { a.delete_run = 0 }
+}
+
+pub fn GhActions.set_notice(mut a: GhActions, text: str, error: bool) {
+    a.notice = text.clone()
+    a.notice_error = error
+    a.notice_id += 1
+}
+
+pub fn GhActions.dismiss_notice(mut a: GhActions, key: str) {
+    if key == "notice-${a.notice_id}" { a.notice = ""; a.notice_error = false }
+}
+
+pub fn GhActions.dismiss_run_actions(mut a: GhActions) { a.run_actions = 0 }
+pub fn GhActions.ask_run_actions(mut a: GhActions, run_id: u64) {
+    if !a.open || run_id == 0 { return }
+    if a.find_run_anywhere(run_id).is_some() { a.run_actions = run_id }
+}
+
+pub fn GhActions.toggle_failed_only(mut a: GhActions) {
+    if !a.show_failed_jobs_toggle() { return }
+    a.detail_failed_only = !a.detail_failed_only
+}
+
+pub fn GhActions.toggle_job(mut a: GhActions, job_id: u64) {
+    let .Some(run) = a.selected_run_data() else { return }
+    let found = run.jobs.any { job => job.id == job_id && !job.steps.is_empty() }
+    if !found { return }
+    if a.detail_expanded.contains(job_id) {
+        a.detail_expanded.retain { id => id != job_id }
+    } else { a.detail_expanded.push(job_id) }
+}
+
+pub fn GhActions.toggle_expand_all(mut a: GhActions) {
+    let jobs = a.selected_jobs()
+    let all = a.all_jobs_expanded()
+    for job in jobs {
+        if job.steps.is_empty() { continue }
+        if all {
+            a.detail_expanded.retain { id => id != job.id }
+        } else if !a.detail_expanded.contains(job.id) {
+            a.detail_expanded.push(job.id)
+        }
+    }
+}

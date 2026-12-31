@@ -1,0 +1,74 @@
+namespace state
+
+/// Open the pull-request surface for the current host, bound to the selected
+/// project when it still exists in this host's workspace.
+pub fn PullRequests.open_on(mut p: PullRequests, mut c: Connection, selected_project: str) -> bool {
+    if c.phase != .Live || c.host_id.is_empty() { return false }
+    release_all(mut p, mut c)
+    let keep_cache = if p.client==c.nonce && p.endpoint==c.endpoint {std.mem.replace(mut p.cache,[])} else {[]}
+    let preferred = p.preferred_merge.clone()
+    p = PullRequests { cache: keep_cache, preferred_merge: preferred }
+    p.open = true
+    p.host = c.host_id.clone()
+    p.client = c.nonce.clone()
+    p.endpoint = c.endpoint.clone()
+    p.epoch = c.epoch
+    p.revision += 1
+    let chosen = ""
+    let projects = eligible_projects(p, c)
+    for project in projects {
+        if project.id == selected_project { chosen = project.id.clone(); break }
+    }
+    if chosen.is_empty() && !projects.is_empty() { chosen = projects[0].id.clone() }
+    p.project = move chosen
+    p.list_state = .Open
+    p.sort = .Updated
+    p.filters = protocol.PrListFilters {}
+    p.query = ""
+    p.search_open = false
+    p.reference_miss = false
+    p.collapsed.clear()
+    p.list_generation += 1
+    p.detail_generation += 1
+    p.refresh_list(mut c)
+    true
+}
+
+/// Close the overlay and drop every live consumer. Completed list rows remain
+/// in the bounded cache so a reopen paints first, then refetches.
+pub fn PullRequests.close(mut p: PullRequests, mut c: Connection) {
+    release_all(mut p, mut c)
+    let keep_cache = if p.client==c.nonce && p.endpoint==c.endpoint {std.mem.replace(mut p.cache,[])} else {[]}
+    let preferred = p.preferred_merge.clone()
+    p = PullRequests {cache:move keep_cache,client:c.nonce.clone(),endpoint:c.endpoint.clone(),preferred_merge:preferred}
+    p.revision += 1
+}
+
+priv fn home_project(id: str) -> bool {
+    id == "__lightcode_home__"
+}
+
+priv fn project_repo_key(c: Connection, project_id: str) -> str {
+    let reference = protocol.ProjectRef { host: c.host_id.clone(), project: project_id.clone() }
+    let key = reference.key("project", "")
+    if c.workspace.git.projects.rows.get_view(key) is .Some(raw) {
+        let info = protocol.parse_remote_info(raw.to_owned())
+        return protocol.project_repo_key(project_id, "", info)
+    }
+    ""
+}
+
+priv fn eligible_projects(p: PullRequests, c: Connection) -> Vec<protocol.Project> {
+    let raw: Vec<protocol.Project> = []
+    for project in c.workspace.projects {
+        if home_project(project.id) { continue }
+        if protocol.parse_project_disabled(project.raw) { continue }
+        let remote = protocol.parse_location_remote(project.location)
+        raw.push(protocol.Project {
+            id: project.id.clone(), name: project.name.clone(), location: project.location.clone()
+            remote_server: remote, repo_key: project_repo_key(c, project.id)
+            disabled: false
+        })
+    }
+    protocol.dedupe_projects(raw)
+}

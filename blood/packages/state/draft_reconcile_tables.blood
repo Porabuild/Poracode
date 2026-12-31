@@ -1,0 +1,235 @@
+namespace state
+
+priv fn dr_storage_get(storage: Vec<DraftReconcileStorageEntry>,
+    role: DraftReconcileStorageRole, kind: str, owner_id: str) -> Option<str> {
+    for entry in storage {
+        if entry.role == role && entry.draft_kind == kind && entry.owner_id == owner_id {
+            return .Some(entry.value.clone())
+        }
+    }
+    .None
+}
+
+priv fn dr_opt_equal(a_present: bool, a_value: str, b_present: bool, b_value: str) -> bool {
+    if a_present != b_present { return false }
+    if !a_present { return true }
+    a_value == b_value
+}
+
+priv fn dr_build_journal_index(journals: Vec<DraftReconcileJournal>) -> Vec<DrJournalGroup> {
+    let groups: Vec<DrJournalGroup> = []
+    for entry in journals {
+        if !entry.name_valid { continue }
+        let found: Option<u64> = .None
+        for index in 0..groups.len() {
+            if groups[index].draft_kind == entry.draft_kind &&
+                groups[index].owner_id == entry.owner_id {
+                found = .Some(index)
+                break
+            }
+        }
+        match found {
+            .Some(index) => groups[index].entries.push(entry.clone()),
+            .None => {
+                let entries: Vec<DraftReconcileJournal> = []
+                entries.push(entry.clone())
+                groups.push(DrJournalGroup {
+                    draft_kind: entry.draft_kind.clone(),
+                    owner_id: entry.owner_id.clone(),
+                    entries: move entries
+                })
+            }
+        }
+    }
+    move groups
+}
+
+priv fn dr_journal_entries(index: Vec<DrJournalGroup>, kind: str, owner_id: str)
+    -> Vec<DraftReconcileJournal> {
+    for group in index {
+        if group.draft_kind == kind && group.owner_id == owner_id {
+            return group.entries.clone()
+        }
+    }
+    let none: Vec<DraftReconcileJournal> = []
+    move none
+}
+
+priv fn dr_find_cache(window: DraftReconcileWindow, kind: str, owner_id: str) -> Option<u64> {
+    for index in 0..window.records.len() {
+        if window.records[index].kind == kind && window.records[index].owner_id == owner_id {
+            return .Some(index)
+        }
+    }
+    .None
+}
+
+priv fn dr_cache_set(mut window: DraftReconcileWindow, kind: str, owner_id: str,
+    removal: bool, checkpoint: DraftDeliveryCheckpoint) {
+    match dr_find_cache(window, kind, owner_id) {
+        .Some(index) => {
+            window.records[index].removal = removal
+            window.records[index].checkpoint = checkpoint.clone()
+        }
+        .None => window.records.push(DrCachedRecord {
+            kind: kind.clone(),
+            owner_id: owner_id.clone(),
+            removal: removal,
+            checkpoint: checkpoint.clone()
+        })
+    }
+}
+
+priv fn dr_cache_delete(mut window: DraftReconcileWindow, kind: str, owner_id: str) {
+    match dr_find_cache(window, kind, owner_id) {
+        .Some(index) => { let _ = window.records.try_remove(index) }
+        .None => ()
+    }
+}
+
+priv fn dr_find_pending(window: DraftReconcileWindow, kind: str, owner_id: str) -> Option<u64> {
+    for index in 0..window.pending.len() {
+        if window.pending[index].kind == kind && window.pending[index].owner_id == owner_id {
+            return .Some(index)
+        }
+    }
+    .None
+}
+
+priv fn dr_pending_set(mut window: DraftReconcileWindow, kind: str, owner_id: str,
+    removal: bool, checkpoint: DraftDeliveryCheckpoint) {
+    match dr_find_pending(window, kind, owner_id) {
+        .Some(index) => {
+            window.pending[index].removal = removal
+            window.pending[index].checkpoint = checkpoint.clone()
+        }
+        .None => window.pending.push(DrPendingRecord {
+            kind: kind.clone(),
+            owner_id: owner_id.clone(),
+            removal: removal,
+            checkpoint: checkpoint.clone()
+        })
+    }
+}
+
+priv fn dr_pending_delete(mut window: DraftReconcileWindow, kind: str, owner_id: str) {
+    match dr_find_pending(window, kind, owner_id) {
+        .Some(index) => { let _ = window.pending.try_remove(index) }
+        .None => ()
+    }
+}
+
+priv fn dr_find_observed(window: DraftReconcileWindow, kind: str, owner_id: str) -> Option<u64> {
+    for index in 0..window.observed.len() {
+        if window.observed[index].kind == kind && window.observed[index].owner_id == owner_id {
+            return .Some(index)
+        }
+    }
+    .None
+}
+
+priv fn dr_observed_has(window: DraftReconcileWindow, kind: str, owner_id: str) -> bool {
+    dr_find_observed(window, kind, owner_id).is_some()
+}
+
+priv fn dr_observed_set(mut window: DraftReconcileWindow, kind: str, owner_id: str,
+    has_value: bool, value: str) {
+    match dr_find_observed(window, kind, owner_id) {
+        .Some(index) => {
+            window.observed[index].has_value = has_value
+            window.observed[index].value = value.clone()
+        }
+        .None => window.observed.push(DrObservedRecord {
+            kind: kind.clone(),
+            owner_id: owner_id.clone(),
+            has_value: has_value,
+            value: value.clone()
+        })
+    }
+}
+
+priv fn dr_observed_delete(mut window: DraftReconcileWindow, kind: str, owner_id: str) {
+    match dr_find_observed(window, kind, owner_id) {
+        .Some(index) => { let _ = window.observed.try_remove(index) }
+        .None => ()
+    }
+}
+
+priv fn dr_observed_get(window: DraftReconcileWindow, kind: str, owner_id: str)
+    -> Option<str> {
+    match dr_find_observed(window, kind, owner_id) {
+        .Some(index) => {
+            if window.observed[index].has_value {
+                return .Some(window.observed[index].value.clone())
+            }
+            .None
+        }
+        .None => .None
+    }
+}
+
+priv fn dr_find_legacy_observed(window: DraftReconcileWindow, kind: str, owner_id: str)
+    -> Option<u64> {
+    for index in 0..window.legacy_observed.len() {
+        if window.legacy_observed[index].kind == kind &&
+            window.legacy_observed[index].owner_id == owner_id {
+            return .Some(index)
+        }
+    }
+    .None
+}
+
+priv fn dr_legacy_observed_set(mut window: DraftReconcileWindow, kind: str, owner_id: str,
+    value: str) {
+    match dr_find_legacy_observed(window, kind, owner_id) {
+        .Some(index) => window.legacy_observed[index].value = value.clone(),
+        .None => window.legacy_observed.push(DrLegacyObserved {
+            kind: kind.clone(),
+            owner_id: owner_id.clone(),
+            value: value.clone()
+        })
+    }
+}
+
+priv fn dr_legacy_observed_get(window: DraftReconcileWindow, kind: str, owner_id: str)
+    -> Option<str> {
+    match dr_find_legacy_observed(window, kind, owner_id) {
+        .Some(index) => .Some(window.legacy_observed[index].value.clone()),
+        .None => .None
+    }
+}
+
+priv fn dr_legacy_observed_delete(mut window: DraftReconcileWindow, kind: str, owner_id: str) {
+    match dr_find_legacy_observed(window, kind, owner_id) {
+        .Some(index) => { let _ = window.legacy_observed.try_remove(index) }
+        .None => ()
+    }
+}
+
+priv fn dr_find_moved(window: DraftReconcileWindow, kind: str, owner_id: str) -> Option<u64> {
+    for index in 0..window.moved.len() {
+        if window.moved[index].kind == kind && window.moved[index].owner_id == owner_id {
+            return .Some(index)
+        }
+    }
+    .None
+}
+
+priv fn dr_moved_take(mut window: DraftReconcileWindow, kind: str, owner_id: str)
+    -> Option<DrMovedIdentity> {
+    match dr_find_moved(window, kind, owner_id) {
+        .Some(index) => {
+            let identity = window.moved[index].clone()
+            let _ = window.moved.try_remove(index)
+            .Some(identity)
+        }
+        .None => .None
+    }
+}
+
+priv fn dr_moved_delete(mut window: DraftReconcileWindow, kind: str, owner_id: str) {
+    match dr_find_moved(window, kind, owner_id) {
+        .Some(index) => { let _ = window.moved.try_remove(index) }
+        .None => ()
+    }
+}

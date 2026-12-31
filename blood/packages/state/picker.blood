@@ -1,0 +1,132 @@
+namespace state
+
+/// Slots expire whenever the provider inventory or its visibility settings are
+/// replaced. A visible menu from an earlier frame cannot select a new account.
+@derive(Copy, Eq)
+pub struct Slot {
+    pub provider: u64
+    pub surface: u64
+    pub choice: u64
+    pub revision: u64
+}
+
+pub struct Selection {
+    pub provider: str = ""
+    pub environment: str = ""
+    pub distro: str = ""
+    pub runtime: str = ""
+    pub presentation: str = "gui"
+    pub model: str = ""
+    pub effort: str = ""
+    pub mode: str = ""
+    pub approval: str = ""
+    pub reviewer:str=""
+    pub sandbox:str=""
+    pub context: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub thinking: Option<bool> = .None
+    pub saved: str = ""
+    pub edits: u64 = 0
+}
+
+pub fn Connection.selection(s: Connection, key: Slot) -> Option<Selection> {
+    if key.revision != s.model_revision || !s.picker.contains(key) { return .None }
+    let provider = s.providers[key.provider]
+    let surface = provider.surfaces[key.surface]
+    let choice = surface.choices[key.choice]
+    let defaults=surface.permissions.initial(s.show_all_permissions)
+    .Some(Selection {
+        approval:move defaults.policy,reviewer:move defaults.reviewer,sandbox:move defaults.sandbox
+        distro: provider.distro.clone(),
+        provider: provider.kind.clone(), environment: provider.environment.clone()
+        presentation: surface.presentation.clone(), runtime: surface.runtime.clone()
+        model: choice.id.clone(), effort: choice.preferred.clone()
+    })
+}
+
+pub fn Connection.resolve(s: Connection, selection: Selection) -> Option<Slot> {
+    let candidate: Option<Slot> = .None
+    for slot in s.picker {
+        let agent = s.providers[slot.provider]
+        let surface = agent.surfaces[slot.surface]
+        if !selection.provider.is_empty() && (selection.provider != agent.kind ||
+                (!selection.environment.is_empty() && selection.environment != agent.environment) || selection.distro != agent.distro || selection.runtime != surface.runtime) { continue }
+        if !selection.model.is_empty() && !surface.choices[slot.choice].ids.contains(selection.model) { continue }
+        if selection.presentation == surface.presentation { return .Some(slot) }
+        if candidate.is_none() && selection.provider.is_empty() { candidate = .Some(slot) }
+    }
+    candidate
+}
+
+priv fn visible(model: ModelOption, ids: Vec<str>) -> bool {
+    model.ids.any { id => !ids.contains(id) }
+}
+
+pub fn Connection.refresh_picker(mut s: Connection) fails { std.json.Bad } {
+    let settings = std.json.Cursor.new(if s.settings.is_empty() { "{}" } else { s.settings })
+    let order = strings(settings, "providerOrder")?
+    let preferences = settings.opt_field("hiddenModels")? ?? std.json.Cursor.new("{}")
+    let ranks = ordered_agents(s.providers,order)
+    let disabled = strings(settings,"disabledAgents")?
+    let picker: Vec<Slot> = []
+    let revision = s.model_revision + 1
+    for i in ranks {
+        let agent = s.providers[i]
+        if disabled.contains(agent.kind) { continue }
+        for j in 0..agent.surfaces.len() {
+            let surface = agent.surfaces[j]
+            if !surface.installed { continue }
+            let hidden = if preferences.get_field(surface.key)? is .Some(explicit) {
+                explicit.decode<Vec<str>>()?
+            } else { surface.hidden.clone() }
+            let filtered = !hidden.is_empty() && surface.choices.any { m => visible(m, hidden) }
+            for k in 0..surface.choices.len() {
+                if filtered && !visible(surface.choices[k], hidden) { continue }
+                picker.push(Slot { provider: i, surface: j, choice: k, revision })
+            }
+        }
+    }
+    s.show_all_permissions=settings.bool_or("showAllPermissionModes",false)?
+    s.picker = move picker
+    s.model_revision = revision
+}
+
+pub fn Connection.controls(c:Connection,choice:Selection) -> Option<view RuntimeSurface> from { c } {
+    let .Some(key)=c.control_key(choice) else {return .None}
+    .Some(c.providers[key.provider].surfaces[key.surface])
+}
+
+/// When a host has only one presentation its resolved surface takes
+/// precedence over the empty draft's preference.
+pub fn Connection.draft_chat(s:Connection,current:Selection) -> bool {
+    if s.resolve(current) is .Some(key) {
+        return s.providers[key.provider].surfaces[key.surface].presentation=="gui"
+    }
+    current.presentation=="gui"
+}
+
+/// Prefer the same installed agent and a visible matching choice. The
+/// fallback remains on the same execution environment and distribution.
+pub fn Connection.draft_surface(s:Connection,current:Selection,chat:bool) -> Option<Slot> {
+    let desired=if chat {"gui"} else {"terminal"}
+    let selected=s.resolve(current)
+    let first:Option<Slot> = .None
+    let same:Option<Slot> = .None
+    for slot in s.picker {
+        let agent=s.providers[slot.provider]
+        let surface=agent.surfaces[slot.surface]
+        if surface.presentation!=desired {continue}
+        if selected is .Some(owner) {
+            let source=s.providers[owner.provider]
+            if agent.environment!=source.environment || agent.distro!=source.distro {continue}
+        } else if (current.environment!="" && current.environment!=agent.environment) ||
+            current.distro!=agent.distro {continue}
+        if first.is_none() {first=.Some(slot)}
+        if selected is .Some(source) {
+            if source.provider!=slot.provider {continue}
+        } else if agent.kind!=current.provider {continue}
+        if same.is_none() {same=.Some(slot)}
+        if surface.choices[slot.choice].ids.contains(current.model) {return .Some(slot)}
+    }
+    if same.is_some() {same} else {first}
+}

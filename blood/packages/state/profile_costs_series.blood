@@ -1,0 +1,167 @@
+namespace state
+
+pub fn profile_cost_point_value(totals:protocol.ProfileCostTotals, basis:ProfileCostBasis, metric:str) -> Option<f64> {
+    if metric == "tokens" { return .Some(totals.tokens.to_f64()) }
+    profile_cost_amount(totals, basis)
+}
+
+pub fn profile_cost_series(stats:protocol.ProfileCostStats, basis:ProfileCostBasis, metric:str) -> Vec<ProfileCostSeries> {
+    let out:Vec<ProfileCostSeries> = []
+    let day_providers:Vec<protocol.ProfileCostDayProvider> = if stats.day_providers is .Some(entries) { entries.clone() } else { [] }
+    if day_providers.is_empty() { return move out }
+    let keys:Vec<str> = []
+    let totals:Vec<f64> = []
+    for entry in day_providers {
+        let found:Option<u64> = .None
+        for i in 0u64..keys.len() {
+            if keys[i] == entry.provider { found = .Some(i); break }
+        }
+        let value = profile_cost_point_value(entry.totals, basis, metric)
+        let .Some(amount) = value else { continue }
+        if found is .Some(index) { totals[index] += amount }
+        else {
+            let _ = amount
+            keys.push(entry.provider.clone())
+            totals.push(amount)
+        }
+    }
+    // Keep only series with positive usage.
+    let active_keys:Vec<str> = []
+    let active_totals:Vec<f64> = []
+    for i in 0u64..keys.len() {
+        if totals[i] > 0.0 { active_keys.push(keys[i].clone()); active_totals.push(totals[i]) }
+    }
+    // Sort by total desc then key asc.
+    let n = active_keys.len()
+    let i = 1u64
+    while i < n {
+        let item_key = active_keys[i].clone()
+        let item_total = active_totals[i]
+        let j = i
+        while j > 0u64 {
+            let ord = if item_total > active_totals[j - 1u64] { std.Ordering.Less }
+                else if item_total < active_totals[j - 1u64] { std.Ordering.Greater }
+                else { std.text.cmp(item_key, active_keys[j - 1u64]) }
+            if ord != .Less { break }
+            active_keys[j] = active_keys[j - 1u64].clone()
+            active_totals[j] = active_totals[j - 1u64]
+            j -= 1u64
+        }
+        active_keys[j] = move item_key
+        active_totals[j] = item_total
+        i += 1u64
+    }
+    for key in active_keys {
+        let label = ""
+        for prov in stats.providers {
+            if prov.key == key { label = prov.label.clone(); break }
+        }
+        out.push(ProfileCostSeries { key:key.clone(), label:if label.is_empty() { key.clone() } else { label } })
+    }
+    move out
+}
+
+pub fn profile_cost_day_values(stats:protocol.ProfileCostStats, basis:ProfileCostBasis, metric:str, series_key:str) -> Vec<ProfileCostDayValue> {
+    let out:Vec<ProfileCostDayValue> = []
+    let day_providers:Vec<protocol.ProfileCostDayProvider> = if stats.day_providers is .Some(entries) { entries.clone() } else { [] }
+    let has_dp = stats.day_providers.is_some()
+    let attributed_days:Vec<str> = []
+    let attributed_tokens:Vec<u64> = []
+    for entry in day_providers {
+        let found:Option<u64> = .None
+        for i in 0u64..attributed_days.len() {
+            if attributed_days[i] == entry.day { found = .Some(i); break }
+        }
+        if found is .Some(index) { attributed_tokens[index] += entry.totals.tokens }
+        else { attributed_days.push(entry.day.clone()); attributed_tokens.push(entry.totals.tokens) }
+    }
+    for day in stats.days {
+        if !has_dp || series_key.is_empty() {
+            out.push(ProfileCostDayValue {
+                day:day.day.clone(), value:profile_cost_point_value(day.totals, basis, metric),
+                tokens:day.totals.tokens, unpriced:day.totals.unpriced_tokens
+            })
+            continue
+        }
+        let attributed = 0u64
+        for i in 0u64..attributed_days.len() {
+            if attributed_days[i] == day.day { attributed = attributed_tokens[i]; break }
+        }
+        let fully_attributed = day.totals.tokens == 0u64 || attributed == day.totals.tokens
+        let found:Option<u64> = .None
+        if stats.day_providers is .Some(entries) {
+            for i in 0u64..entries.len() {
+                if entries[i].day == day.day && entries[i].provider == series_key { found = .Some(i); break }
+            }
+        }
+        let value:Option<f64> = if found is .Some(index) {
+            if stats.day_providers is .Some(entries) { profile_cost_point_value(entries[index].totals.clone(), basis, metric) }
+            else { .None }
+        } else if fully_attributed { .Some(0.0) } else { .None }
+        out.push(ProfileCostDayValue { day:day.day.clone(), value, tokens:day.totals.tokens, unpriced:day.totals.unpriced_tokens })
+    }
+    move out
+}
+
+pub fn profile_cost_runs(values:[ProfileCostDayValue]) -> Vec<ProfileCostRun> {
+    let runs:Vec<ProfileCostRun> = []
+    let start = 0u64
+    let count = 0u64
+    for i in 0u64..values.len() {
+        if values[i].value is .Some(_) {
+            if count == 0u64 { start = i }
+            count += 1u64
+        } else if count > 0u64 {
+            runs.push(ProfileCostRun { start, count })
+            count = 0u64
+        }
+    }
+    if count > 0u64 { runs.push(ProfileCostRun { start, count }) }
+    move runs
+}
+
+pub fn profile_cost_runs_by_value(values:[Option<f64>]) -> Vec<ProfileCostRun> {
+    let runs:Vec<ProfileCostRun> = []
+    let start = 0u64
+    let count = 0u64
+    for i in 0u64..values.len() {
+        if values[i] is .Some(_) {
+            if count == 0u64 { start = i }
+            count += 1u64
+        } else if count > 0u64 {
+            runs.push(ProfileCostRun { start, count })
+            count = 0u64
+        }
+    }
+    if count > 0u64 { runs.push(ProfileCostRun { start, count }) }
+    move runs
+}
+
+pub fn profile_model_day_values(model_key:str, stats:protocol.ProfileCostStats, basis:ProfileCostBasis, metric:str) -> Vec<ProfileCostDayValue> {
+    let out:Vec<ProfileCostDayValue> = []
+    let day_models:Vec<protocol.ProfileCostDayModel> = if stats.day_models is .Some(entries) { entries.clone() } else { [] }
+    let has_day_models = stats.day_models.is_some()
+    for day in stats.days {
+        let fully_attributed = if !has_day_models { false } else {
+            let attributed = 0u64
+            for entry in day_models {
+                if entry.day == day.day { attributed += entry.totals.tokens }
+            }
+            day.totals.tokens == 0u64 || attributed == day.totals.tokens
+        }
+        let found:Option<u64> = .None
+        for i in 0u64..day_models.len() {
+            if day_models[i].day == day.day && day_models[i].model == model_key { found = .Some(i); break }
+        }
+        let value:Option<f64> = if found is .Some(index) {
+            profile_cost_point_value(day_models[index].totals.clone(), basis, metric)
+        } else if fully_attributed { .Some(0.0) } else { .None }
+        out.push(ProfileCostDayValue { day:day.day.clone(), value, tokens:day.totals.tokens, unpriced:day.totals.unpriced_tokens })
+    }
+    move out
+}
+
+pub fn profile_model_in_cost(stats:protocol.ProfileCostStats, key:str) -> Option<protocol.ProfileCostBreakdown> {
+    for entry in stats.models { if entry.key == key { return .Some(entry.clone()) } }
+    .None
+}

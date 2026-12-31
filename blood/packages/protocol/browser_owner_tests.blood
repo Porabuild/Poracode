@@ -1,0 +1,87 @@
+namespace protocol
+
+test "browser owner capabilities parse host describe fail-closed and default missing flags" {
+    let full = r#"{"capabilities":{"ssh":true,"browserPanel":true,"chromeBridge":false,"computerUse":true,"nativeSecrets":false,"portForward":true,"autoUpdate":false,"osNotifications":true}}"#
+    let caps = browser_owner_host_describe_capabilities(full)
+    let .Some(c) = caps else { assert false; return }
+    assert c.ssh && c.browser_panel && !c.chrome_bridge && c.computer_use && !c.native_secrets
+    assert c.port_forward && !c.auto_update && c.os_notifications
+    assert browser_owner_capabilities_json(c) == r#"{"ssh":true,"browserPanel":true,"chromeBridge":false,"computerUse":true,"nativeSecrets":false,"portForward":true,"autoUpdate":false,"osNotifications":true}"#
+    let partial = browser_owner_host_describe_capabilities(r#"{"capabilities":{"osNotifications":true}}"#)
+    let .Some(p) = partial else { assert false; return }
+    assert p.os_notifications && !p.browser_panel && !p.ssh && !p.port_forward
+    assert browser_owner_capabilities_equal(p, BrowserOwnerCapabilities { os_notifications: true })
+    assert browser_owner_host_describe_capabilities("").is_none()
+    assert browser_owner_host_describe_capabilities("[]").is_none()
+    assert browser_owner_host_describe_capabilities("{}").is_none()
+    assert browser_owner_host_describe_capabilities(r#"{"capabilities":{"browserPanel":"yes"}}"#).is_none()
+    assert browser_owner_host_describe_capabilities(r#"{"capabilities":{"unknown":true}}"#).is_none()
+    assert browser_owner_host_describe_capabilities(r#"{"capabilities":{"browserPanel":true},"extra":1}"#).is_none()
+    assert browser_owner_host_describe_capabilities(r#"{"capabilities":{"browserPanel":true,"browserPanel":false}}"#).is_none()
+    assert browser_owner_host_describe_capabilities(r#"{"capabilities":{"browserPanel":true"#).is_none()
+    assert !browser_owner_host_describe_or_unknown("bad").browser_panel
+    let none = browser_owner_capabilities_unknown()
+    assert !none.ssh && !none.browser_panel && !none.os_notifications && !none.port_forward
+}
+
+test "browser owner preference restores v1 and never rewrites future or malformed records" {
+    assert browser_owner_preference_parse(false, "").is_none()
+    assert browser_owner_preference_writable(false, "")
+    let pref = BrowserOwnerPreference { connection_key: "second", desktop_id: "second", endpoint: "http://second.test/" }
+    let encoded = browser_owner_preference_json(pref)
+    assert encoded == r#"[1,"second","second","http://second.test/"]"#
+    assert browser_owner_identity_json("second", "second", "http://second.test/") == r#"["second","second","http://second.test/"]"#
+    let raw = r#"[1,"second","second","http://second.test/"]"#
+    let parsed = browser_owner_preference_parse(true, raw)
+    let .Some(value) = parsed else { assert false; return }
+    assert value.connection_key == "second" && value.desktop_id == "second" && value.endpoint == "http://second.test/"
+    assert browser_owner_preference_matches(value, "second", "second", "http://second.test/")
+    assert !browser_owner_preference_matches(value, "second", "second", "http://moved.test/")
+    assert !browser_owner_preference_matches(value, "first", "second", "http://second.test/")
+    assert browser_owner_preference_writable(true, raw)
+    assert browser_owner_preference_next(true, raw, value) == .Some(raw)
+    let future = r#"[2,"second","second","http://second.test/",{"extra":true}]"#
+    assert browser_owner_preference_parse(true, future).is_none()
+    assert !browser_owner_preference_writable(true, future)
+    assert browser_owner_preference_next(true, future, value).is_none()
+    assert browser_owner_preference_parse(true, "{").is_none()
+    assert !browser_owner_preference_writable(true, "{")
+    assert browser_owner_preference_next(true, "{", value).is_none()
+    assert browser_owner_preference_writable(true, "null")
+    assert !browser_owner_preference_parse(true, "null").is_some()
+    assert browser_owner_preference_next(true, "null", value) == .Some(encoded.clone())
+    assert browser_owner_preference_writable(true, "[1]")
+    assert browser_owner_preference_parse(true, "[1]").is_none()
+    assert browser_owner_preference_next(true, "[1]", value) == .Some(encoded)
+    assert browser_owner_preference_writable(true, r#"[1,"second"]"#)
+    assert browser_owner_preference_writable(true, r#"[1,"second","second","http://second.test/","extra"]"#)
+    assert browser_owner_preference_parse(true, r#"[1,"second","second","http://second.test/","extra"]"#).is_none()
+    assert !browser_owner_preference_writable(true, r#"{"version":1}"#)
+}
+
+test "browser owner status document strips spliced slash catalogs and keeps metadata" {
+    let status = r#"{"kind":"fixture-agent","label":"Fixture","installed":true,"authState":"authenticated","capabilities":{"models":[{"id":"m1","label":"Model One"}],"presentationMode":"gui","slashCommands":[{"id":"review","label":"Review","description":"Review the diff."}]},"runtimeVariants":{"alt":{"presentationMode":"gui","installed":true,"authState":"authenticated","capabilities":{"models":[],"slashCommands":[{"id":"alt","label":"Alt"}]}}}}"#
+    let clean = browser_owner_status_without_catalogs(status)
+    let .Some(sanitized) = clean else { assert false; return }
+    assert !sanitized.contains("slashCommands")
+    assert sanitized.contains(r#""kind":"fixture-agent""#) && sanitized.contains("Model One")
+    assert sanitized.contains(r#""presentationMode":"gui""#) && sanitized.contains(r#""authState":"authenticated""#)
+    let row = std.json.Cursor.new(sanitized)
+    assert row.opt_field("slashCommands")?.is_none()
+    let variant = row.field("runtimeVariants")?.field("alt")?
+    assert variant.field("capabilities")?.opt_field("slashCommands")?.is_none()
+    assert variant.field("capabilities")?.field("models")?.kind()? is .Array
+    assert browser_owner_status_without_catalogs("{").is_none()
+    assert browser_owner_status_without_catalogs("[]").is_none()
+    assert browser_owner_status_without_catalogs("{} {}").is_none()
+    assert browser_owner_status_without_catalogs("{\"capabilities\":{}}trailing").is_none()
+    let stored = browser_owner_status_document([status.clone()], [], BrowserOwnerStatusLoad { windows_loaded: true, wsl_loaded: false })
+    assert !stored.contains("slashCommands")
+    assert stored.contains(r#""windowsLoaded":true"#) && stored.contains(r#""wslLoaded":false"#)
+    let doc = std.json.Cursor.new(stored)
+    assert doc.field("version")?.as_u64()? == BROWSER_OWNER_STATUS_DOCUMENT_VERSION
+    let first = doc.field("state")?.field("agentStatuses")?
+    let .Some(entry) = first.next_elem()? else { assert false; return }
+    assert entry.field("kind")?.as_str()? == "fixture-agent"
+    assert entry.field("label")?.as_str()? == "Fixture"
+}

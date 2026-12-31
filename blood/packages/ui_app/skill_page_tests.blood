@@ -1,0 +1,549 @@
+namespace ui_app
+
+priv struct UiSkill {
+    id:str = ""
+    name:str = ""
+    description:str = ""
+    path:str = ""
+    file:str = ""
+    provider_id:str = "agents"
+    provider_label:str = "Shared agents"
+    group_id:str = ""
+    group_label:str = ""
+    order:i64 = 0
+    scope:str = "global"
+    scope_label:str = "Global"
+    origin:str = "managed"
+    availability:str = ""
+    plugin_id:str = ""
+    enabled:bool = true
+    mutable:bool = true
+    valid:bool = true
+    linked:bool = false
+    import_state:str = ""
+    invalid_reason:str = ""
+}
+
+priv fn ui_skill(spec:UiSkill) -> str {
+    let suffix = if spec.enabled { "on" } else { "off" }
+    let id = if spec.id.is_empty() { "${spec.scope}:${spec.provider_id}:${spec.name}:$suffix" } else { spec.id.clone() }
+    let file = if spec.file.is_empty() { "${spec.path}/SKILL.md" } else { spec.file.clone() }
+    let out = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(spec.name)},\"description\":${std.json.encode(spec.description)},\"folderName\":${std.json.encode(spec.name)},\"absolutePath\":${std.json.encode(spec.path)},\"skillFilePath\":${std.json.encode(file)},\"rootPath\":${std.json.encode(spec.path)},\"providerId\":${std.json.encode(spec.provider_id)},\"providerLabel\":${std.json.encode(spec.provider_label)}"
+    if !spec.group_id.is_empty() { out.push(",\"providerGroupId\":${std.json.encode(spec.group_id)}") }
+    if !spec.group_label.is_empty() { out.push(",\"providerGroupLabel\":${std.json.encode(spec.group_label)}") }
+    if spec.order != 0 { out.push(",\"providerGroupOrder\":${spec.order}") }
+    out.push(",\"scope\":${std.json.encode(spec.scope)},\"scopeLabel\":${std.json.encode(spec.scope_label)},\"origin\":${std.json.encode(spec.origin)}")
+    if !spec.availability.is_empty() { out.push(",\"availability\":${std.json.encode(spec.availability)}") }
+    if !spec.plugin_id.is_empty() { out.push(",\"pluginId\":${std.json.encode(spec.plugin_id)},\"pluginName\":\"Browser\"") }
+    out.push(",\"enabled\":${spec.enabled},\"mutable\":${spec.mutable},\"valid\":${spec.valid},\"linked\":${spec.linked}")
+    if !spec.import_state.is_empty() { out.push(",\"importState\":${std.json.encode(spec.import_state)}") }
+    if !spec.invalid_reason.is_empty() { out.push(",\"invalidReason\":${std.json.encode(spec.invalid_reason)}") }
+    out.push("}")
+    move out
+}
+
+priv fn ui_scan(skills:[str], can_link:bool) -> str {
+    let body = "{\"skills\":["
+    for i in 0..skills.len() {
+        if i > 0 { body.push(",") }
+        body.push(skills[i].clone())
+    }
+    body.push("],\"effectiveSkillIds\":[],\"invocation\":\"slash\",\"issues\":[],\"canLinkToGlobal\":$can_link}")
+    "{\"result\":$body}"
+}
+
+priv fn ui_open_skills(mut model:Model, ok:bool, scan:str) -> bool
+    fails { std.json.Bad, protocol.Rejection } {
+    model.open_options("skills", false)
+    if ok {
+        let .Some(req) = model.connection.take() else { return false }
+        if protocol.call_name(req.body)? != "scanSkills" { return false }
+        if !model.connection.accept(req, 200, scan, "") { return false }
+        model.update_skill_page()
+    }
+    true
+}
+
+priv fn ui_reply_scan(mut model:Model, scan:str) -> bool fails { std.json.Bad, protocol.Rejection } {
+    let .Some(req) = model.connection.take() else { return false }
+    if protocol.call_name(req.body)? != "scanSkills" { return false }
+    if !model.connection.accept(req, 200, scan, "") { return false }
+    model.update_skill_page()
+    true
+}
+
+test "skill-page-ui-desktop: real settings navigation renders scope, search, sections and modal details" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.open_options("general", false)
+    let h = poraui.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
+    h.model.connection.scopes = protocol.ALL_SCOPES
+    h.redraw()
+    // Navigate through the real settings sidebar to Skills.
+    let index = h.model.directory.pages.find_index { row => row.id == "skills" } ?? 0u64
+    let option = "surface/settings/sidebar/sections/#$index/open/action"
+    let .Some(item) = h.find(option) else { assert false; return }
+    assert item.h > 0.0
+    assert h.click(option)
+    h.redraw()
+    assert h.model.page == .Settings && h.model.directory.active == "skills" && h.model.directory.detail
+    let .Some(scan_req) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(scan_req.body)? == "scanSkills"
+    assert h.model.connection.accept(scan_req, 200, ui_scan([
+        ui_skill(UiSkill { id:"global:agents:review:on", name:"review", description:"Review changes", path:"C:\\Users\\me\\.agents\\skills\\review",
+            file:"C:\\Users\\me\\.agents\\skills\\review\\SKILL.md" })
+        ui_skill(UiSkill { id:"global:plugin:browser-tools:browser-control", name:"browser-control", description:"Navigate, inspect, and test pages",
+            path:"C:\\Users\\me\\.poracode\\plugins\\browser-tools\\browser-control", provider_id:"plugin:browser-tools", provider_label:"Browser",
+            group_id:"plugin:browser-tools", order:-2, origin:"plugin", plugin_id:"browser-tools", enabled:false, mutable:false })
+        ui_skill(UiSkill { id:"global:cedar:testing:off", name:"testing", path:"C:\\Users\\me\\.cedar\\skills\\testing",
+            provider_id:"cedar", provider_label:"Cedar Code", origin:"external", enabled:false, import_state:"available" })
+        ui_skill(UiSkill { id:"global:cedar:linked-review:on", name:"linked-review", path:"C:\\Users\\me\\.cedar\\skills\\linked-review",
+            provider_id:"cedar", provider_label:"Cedar Code", origin:"external", linked:true, import_state:"already-imported" })
+    ], true), "")
+    h.model.update_skill_page()
+    h.redraw()
+    h.redraw()
+    let page = "surface/settings/detail/page/skills"
+    assert h.find("$page/description").is_some()
+    assert h.find("$page/body/toolbar/location/action").is_some()
+    assert h.speak("$page/body/toolbar/location/action").contains("Skills location")
+    assert h.speak("$page/body/toolbar/actions/marketplace/action").contains("Marketplace")
+    assert h.speak("$page/body/toolbar/actions/add/action").contains("Add skill")
+    assert h.speak("$page/body/toolbar/actions/import/action").contains("Import external skills")
+    assert h.speak("$page/body/toolbar/actions/refresh/action").contains("Refresh skills")
+    assert h.find("$page/body/search/query/search-input/edit").is_some()
+    assert h.find("$page/body/search/filter/control/action").is_some()
+    assert h.find("$page/body/reload-note").is_some() && h.find("$page/body/disable-note").is_some()
+    // Sections: Browser (plugin group), Shared, Cedar Code.
+    assert h.find("$page/body/section/#0/head/title").is_some()
+    assert h.find("$page/body/section/#0/rows/row/#0/info/line/name/action").is_some()
+    assert h.speak("$page/body/section/#0/rows/row/#0/info/line/name/action").contains("View Browser Control")
+    assert h.find("$page/body/section/#1/rows/row/#0/info/line/name/action").is_some()
+    assert h.speak("$page/body/section/#1/rows/row/#0/toggle/action").contains("Disable review")
+    assert h.speak("$page/body/section/#1/rows/row/#0/delete/action").contains("Delete review")
+    // Plugin-managed row has no lifecycle controls and shows ownership.
+    assert h.find("$page/body/section/#0/rows/row/#0/toggle/action").is_none()
+    assert h.find("$page/body/section/#0/rows/row/#0/delete/action").is_none()
+    assert h.find("$page/body/section/#0/rows/row/#0/managed").is_some()
+    // Linked row is not labeled Already imported.
+    assert h.find("$page/body/section/#2/rows/row/#1/info/line/imported").is_none()
+    // Search narrows rows to the localized plugin copy and description.
+    let search = "$page/body/search/query/search-input/edit"
+    h.input(.Focus(poraui.scene.id(search)))
+    h.input(.Commit { text: "in-app Browser MCP" })
+    h.redraw()
+    assert h.find("$page/body/section/#0/rows/row/#0/info/line/name/action").is_some()
+    assert h.find("$page/body/section/#1/rows/row/#0/info/line/name/action").is_none()
+    // Clearing restores all sections; disabled status filter keeps only disabled skills.
+    assert h.click("$page/body/search/query/trailing/clear/action")
+    h.redraw()
+    assert h.model.skill_page.query.is_empty()
+    assert h.click("$page/body/search/filter/control/action")
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    assert h.find("surface/skill-picker/place/panel/options/#2/option/action").is_some()
+    assert h.click("surface/skill-picker/place/panel/options/#2/option/action")
+    h.redraw()
+    assert h.model.skill_page.filter == "disabled"
+    assert h.model.skill_page.target_skills().len() == 2
+    assert h.find("$page/body/section/#0/rows/row/#0/info/line/name/action").is_some()
+    assert h.find("$page/body/section/#1/rows/row/#0/info/line/name/action").is_some()
+    assert h.click("$page/body/search/filter/control/action")
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    assert h.click("surface/skill-picker/place/panel/options/#0/option/action")
+    h.redraw()
+    assert h.find("$page/body/section/#1/rows/row/#0/info/line/name/action").is_some()
+    // Opening a skill reads its real file and exposes raw/rendered/edit controls.
+    assert h.click("$page/body/section/#1/rows/row/#0/info/line/name/action")
+    h.redraw()
+    let .Some(read_req) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(read_req.body)? == "readExternalFile"
+    let content = "---\nname: review\ndescription: Review changes\n---\n\n# Review\n"
+    let result = "{\"result\":{\"path\":\"C:\\\\Users\\\\me\\\\.agents\\\\skills\\\\review\\\\SKILL.md\",\"status\":\"ready\",\"modifiedAtMs\":1,\"content\":${std.json.encode(content)}}}"
+    assert h.model.connection.accept(read_req, 200, result, "")
+    h.model.update_skill_page()
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    let modal = "surface/skill-view/place/panel"
+    assert h.find("$modal/path").is_some() && h.find("$modal/content").is_some()
+    assert h.speak("$modal/footer/raw-toggle/action").contains("View raw")
+    assert h.speak("$modal/footer/edit-button/action").contains("Edit")
+    assert h.click("$modal/footer/raw-toggle/action")
+    h.redraw()
+    h.redraw()
+    assert h.speak("$modal/footer/raw-toggle/action").contains("View rendered")
+    assert h.click("$modal/footer/raw-toggle/action")
+    h.redraw()
+    assert h.click("$modal/footer/edit-button/action")
+    h.redraw()
+    h.redraw()
+    assert h.find("$modal/footer/save/action").is_some() && h.find("$modal/content/editor/draft").is_some()
+    h.input(.Focus(poraui.scene.id("$modal/content/editor/draft")))
+    h.input(.Key {key:.Char(97),mods:ui.Mods {cmd:true}})
+    h.input(.Commit {text:"First line"})
+    h.redraw()
+    h.input(.Commit {text:"\nSecond line"})
+    h.redraw()
+    h.input(.Commit {text:" 𐐷"})
+    h.redraw()
+    let .Some(editing)=h.model.skill_page.view else {assert false;return}
+    assert editing.draft=="First line\nSecond line 𐐷"
+    let .Some(edit_doc)=h.model.skill_ui.draft else {assert false;return}
+    assert edit_doc.value()==editing.draft
+    assert h.click("$modal/footer/cancel/action")
+    h.redraw()
+    h.redraw()
+    assert h.speak("$modal/footer/raw-toggle/action").contains("View raw")
+    assert h.click("$modal/footer/close/action")
+    h.redraw()
+    assert h.find(modal).is_none()
+}
+
+test "skill-page-ui-toggle-delete: optimistic switch serialization, rollback, confirm dialog and reload" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let scan = ui_scan([
+        ui_skill(UiSkill { id:"global:agents:review:on", name:"review", description:"Review changes", path:"/skills/review" })
+    ], true)
+    let opened = ui_open_skills(mut model, true, scan)?
+    assert opened
+    let h = poraui.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
+    h.redraw()
+    let page = "surface/settings/detail/page/skills"
+    let row = "$page/body/section/#0/rows/row/#0"
+    let toggle = "$row/toggle/action"
+    assert h.speak(toggle).contains("Disable review")
+    assert h.click(toggle)
+    h.redraw()
+    // Optimistic flip is visible before any host response.
+    assert h.speak(toggle).contains("Enable review")
+    let .Some(write) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(write.body)? == "setSkillEnabled"
+    assert h.model.connection.accept(write, 200, "{}", "")
+    h.model.update_skill_page()
+    let .Some(reload) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(reload.body)? == "scanSkills"
+    assert h.model.connection.accept(reload, 200, ui_scan([
+        ui_skill(UiSkill { id:"global:agents:review:on", name:"review", description:"Review changes", path:"/skills/review", enabled:false })
+    ], true), "")
+    h.model.update_skill_page()
+    h.redraw()
+    assert h.speak(toggle).contains("Enable review")
+    // Rejection rolls the switch back and shows the shared failure alert with Dismiss.
+    assert h.click(toggle)
+    h.redraw()
+    assert h.speak(toggle).contains("Disable review")
+    let .Some(fail) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(fail, 403, "{\"code\":\"denied\"}", "")
+    h.model.update_skill_page()
+    h.redraw()
+    assert h.speak(toggle).contains("Enable review")
+    assert h.find("$page/body/failure").is_some()
+    assert h.click("$page/body/failure/body/line/dismiss/action")
+    h.redraw()
+    assert h.find("$page/body/failure").is_none()
+    // Delete asks for confirmation, then deletes and reloads the authoritative scan.
+    assert h.click("$row/delete/action")
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    let dialog = "surface/skill-delete/place/panel"
+    assert h.find("$dialog/message").is_some()
+    assert h.find("$dialog/actions/confirm/action").is_some()
+    assert h.speak("$dialog/actions/confirm/action").contains("Delete")
+    assert h.click("$dialog/actions/cancel/action")
+    h.redraw()
+    assert h.find(dialog).is_none()
+    assert h.click("$row/delete/action")
+    h.redraw()
+    assert h.click("$dialog/actions/confirm/action")
+    h.redraw()
+    let .Some(remove) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(remove.body)? == "deleteSkill"
+    assert h.model.connection.accept(remove, 200, "{}", "")
+    h.model.update_skill_page()
+    let .Some(after) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(after, 200, ui_scan([], true), "")
+    h.model.update_skill_page()
+    h.redraw()
+    assert h.find(row).is_none()
+    assert h.find("$page/body/empty/content/title").is_some()
+}
+
+test "skill-page-ui-import-marketplace: modals send exact payloads and report failures" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let scan = ui_scan([
+        ui_skill(UiSkill { id:"global:cedar:review:on", name:"review", description:"Review changes", path:"C:\\Users\\me\\.cedar\\skills\\review",
+            provider_id:"cedar", provider_label:"Cedar Code", origin:"external", import_state:"available" })
+    ], true)
+    let opened = ui_open_skills(mut model, true, scan)?
+    assert opened
+    let h = poraui.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
+    h.redraw()
+    let page = "surface/settings/detail/page/skills"
+    // Import modal: expand the provider group, select, submit, close and reload.
+    assert h.click("$page/body/toolbar/actions/import/action")
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    let modal = "surface/skill-import/place/panel"
+    assert h.find(modal).is_some()
+    assert h.find("$modal/controls/destination/control/action").is_some()
+    assert h.find("$modal/controls/availability/control/action").is_some()
+    assert h.speak("$modal/controls/availability/control/action").contains("Skill availability")
+    assert h.speak("$modal/controls/method/control/action").contains("Import method")
+    assert h.click("$modal/list/groups/group/#0/head/expand/action")
+    h.redraw()
+    assert h.click("$modal/list/groups/group/#0/skills/skill/#0/select/action")
+    h.redraw()
+    assert h.find("$modal/footer/submit/action").is_some()
+    assert h.click("$modal/footer/submit/action")
+    h.redraw()
+    let .Some(import_req) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(import_req.body)? == "importSkills"
+    assert model_payload(import_req.body)? == r#"{"skills":[{"sourcePath":"C:\\Users\\me\\.cedar\\skills\\review","destinationScope":"global","availability":"shared","mode":"copy","replace":false}]}"#
+    assert h.model.connection.accept(import_req, 200, "{\"result\":{\"imported\":[\"C:\\\\Users\\\\me\\\\.agents\\\\skills\\\\review\"]}}", "")
+    h.model.update_skill_page()
+    h.redraw()
+    assert h.find(modal).is_none()
+    assert h.find("$page/body/notice").is_some()
+    let .Some(reload) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(reload, 200, ui_scan([
+        ui_skill(UiSkill { id:"global:cedar:review:on", name:"review", description:"Review changes", path:"C:\\Users\\me\\.cedar\\skills\\review",
+            provider_id:"cedar", provider_label:"Cedar Code", origin:"external", import_state:"available" })
+    ], true), "")
+    h.model.update_skill_page()
+    h.redraw()
+    // Marketplace modal: loading, metrics, filters and install.
+    assert h.click("$page/body/toolbar/actions/marketplace/action")
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    let market = "surface/skills-marketplace/place/panel"
+    assert h.find(market).is_some()
+    let .Some(list_req) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(list_req.body)? == "listSkillMarketplace"
+    assert model_payload(list_req.body)? == r#"{"marketplace":"skills-sh","sort":"rank"}"#
+    let sh = r#"{"result":{"marketplace":"skills-sh","skills":[{"id":"vercel-labs/skills/find-skills","marketplace":"skills-sh","name":"find-skills","source":"vercel-labs/skills","skillId":"find-skills","installs":24531,"weeklyInstalls":[100,200],"official":true,"rank":1},{"id":"example/community/review-code","marketplace":"skills-sh","name":"review-code","description":"Check code","source":"example/community","skillId":"review-code","installs":120,"weeklyInstalls":[5,9],"official":false,"rank":2}],"total":2}}"#
+    assert h.model.connection.accept(list_req, 200, sh, "")
+    h.model.update_skill_page()
+    h.redraw()
+    assert h.find("$market/metrics/metric/#0/value").is_some()
+    assert h.find("$market/list/skills/skill/#0/info/line/name").is_some()
+    assert h.speak("$market/list/skills/skill/#0/install/action").contains("Install")
+    let search = "$market/filters/query/search-input/edit"
+    h.input(.Focus(poraui.scene.id(search)))
+    h.input(.Commit { text: "find" })
+    h.redraw()
+    assert h.find("$market/list/skills/skill/#0/info/line/name").is_some()
+    assert h.find("$market/list/skills/skill/#1/info/line/name").is_none()
+    assert h.click("$market/controls/availability/action")
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    assert h.find("surface/skill-picker/place/panel/options/#1/option/action").is_some()
+    assert h.click("surface/skill-picker/place/panel/options/#1/option/action")
+    h.redraw()
+    assert h.click("$market/list/skills/skill/#0/install/action")
+    h.redraw()
+    let .Some(install_req) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(install_req.body)? == "installMarketplaceSkill"
+    assert model_payload(install_req.body)? == r#"{"marketplace":"skills-sh","marketplaceSkillId":"vercel-labs/skills/find-skills","destinationScope":"global","availability":"poracode","replace":false}"#
+    assert h.model.connection.accept(install_req, 200, "{\"result\":{\"installed\":\"/skills/find-skills\"}}", "")
+    h.model.update_skill_page()
+    let .Some(after_install) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(after_install.body)? == "scanSkills"
+    assert h.model.connection.accept(after_install, 200, ui_scan([
+        ui_skill(UiSkill { id:"global:cedar:review:on", name:"review", description:"Review changes", path:"C:\\Users\\me\\.cedar\\skills\\review",
+            provider_id:"cedar", provider_label:"Cedar Code", origin:"external", import_state:"available" })
+        ui_skill(UiSkill { id:"global:agents:find-skills:on", name:"find-skills", path:"/skills/find-skills",
+            availability:"poracode" })
+    ], true), "")
+    h.model.update_skill_page()
+    h.redraw()
+    h.redraw()
+    assert h.speak("$market/list/skills/skill/#0/install/action").contains("Installed")
+    assert h.click("$market/title/close/action")
+    h.redraw()
+    assert h.find(market).is_none()
+}
+
+priv fn model_payload(body:str) -> str fails { std.json.Bad } {
+    protocol.field_json(std.json.Cursor.new(body), "payload")?
+}
+
+test "skill-page-ui-layout: compact real drill-in returns to Desktop Settings, retires reads and fits viewport" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    model.open_options("general", false)
+    let h = poraui.scene.Harness.open<Model,Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    let prefix = "surface/settings/sidebar"
+    let host = "$prefix/device/option/#6/open/action"
+    assert h.speak(host).contains("Desktop Settings")
+    assert h.click(host)
+    h.redraw()
+    let skills_index = h.model.directory.host_pages.find_index { row => row.id == "skills" } ?? 0u64
+    let skills = "$prefix/host/option/#$skills_index/open/action"
+    assert h.speak(skills).contains("Skills")
+    assert h.click(skills)
+    h.redraw()
+    assert h.model.directory.active == "skills" && h.model.directory.detail
+    let .Some(scan_req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(scan_req, 200, ui_scan([
+        ui_skill(UiSkill { id:"global:agents:review:on", name:"review", description:"Review changes", path:"/skills/review" })
+    ], true), "")
+    h.model.update_skill_page()
+    h.redraw()
+    h.redraw()
+    let page = "surface/settings/detail/page/skills"
+    let .Some(description) = h.find("$page/description") else { assert false; return }
+    assert description.x >= 0.0 && description.x + description.w <= 390.0
+    let .Some(empty_or_section) = h.find("$page/body/section/#0/rows/row/#0") else { assert false; return }
+    assert empty_or_section.x >= 0.0 && empty_or_section.x + empty_or_section.w <= 390.0
+    // Back returns to Desktop Settings and closes/retires the page's reads.
+    assert h.click("surface/settings/detail/header/back/nav/action")
+    h.redraw()
+    assert h.model.directory.paired && !h.model.directory.detail
+    assert !h.model.skill_page.active
+    let .Some(back) = h.find("$prefix/host/option/#$skills_index/open/action") else { assert false; return }
+    assert back.x >= 0.0
+    // Desktop always keeps the split pane and renders the same section responsively.
+    for width in [390.0f32, 768.0f32, 1280.0f32] {
+        let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+        model.open_options("skills", true)
+        let hd = poraui.scene.Harness.open<Model,Msg>(move model, width, 844.0, true)
+        hd.redraw()
+        let .Some(pane) = hd.find("surface/settings/sidebar") else { assert false; return }
+        assert pane.w >= 44.0
+        let .Some(desc) = hd.find("$page/description") else { assert false; return }
+        assert desc.x + desc.w <= width
+        let _ = hd.model.connection.take()
+    }
+}
+
+test "skill-page-ui-suggestions: local desktop edit/approve flow uses typed outgoing state" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.managed=true
+    let scan = ui_scan([
+        ui_skill(UiSkill { id:"global:agents:review:on", name:"review", path:"/skills/review" })
+    ], true)
+    let opened = ui_open_skills(mut model, true, scan)?
+    assert opened
+    let h = poraui.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
+    let raw = r#"[{"id":"suggestion-1","projectId":null,"name":"review-diff","description":"Review a diff before committing","body":"Review body","scope":"global","availability":"poracode","why":"Repeated across 3 notes.","status":"suggested"}]"#
+    h.model.skill_page.memory_result(true, raw)
+    h.redraw()
+    let page = "surface/settings/detail/page/skills"
+    assert h.find("$page/body/suggestions").is_some()
+    assert h.click("$page/body/suggestions/list/row/#0/actions/edit/action")
+    h.redraw()
+    let name = "$page/body/suggestions/list/row/#0/name/edit"
+    assert h.find(name).is_some()
+    h.input(.Focus(poraui.scene.id(name)))
+    h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
+    h.input(.Commit { text: "Not A Skill" })
+    h.redraw()
+    assert h.model.skill_page.suggestion_name == "Not A Skill"
+    // Approve is disabled until the edited name is valid.
+    let _ = h.click("$page/body/suggestions/list/row/#0/actions/approve/action")
+    h.redraw()
+    assert h.model.skill_page.suggestion_pending.is_empty()
+    h.input(.Focus(poraui.scene.id(name)))
+    h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
+    h.input(.Commit { text: "review-carefully" })
+    h.redraw()
+    assert h.model.skill_page.suggestion_name == "review-carefully"
+    assert h.click("$page/body/suggestions/list/row/#0/actions/approve/action")
+    h.redraw()
+    let out = h.model.take_skill_memory()
+    assert std.json.Cursor.new(out).field("name")?.as_str()? == "review-carefully"
+    assert std.json.Cursor.new(out).field("decision")?.as_str()? == "approve"
+    h.model.skill_page_memory_result(true, "")
+    h.redraw()
+    assert h.find("$page/body/suggestions").is_none()
+    let .Some(reload) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(reload.body)? == "scanSkills"
+}
+
+test "skill-page-ui-idle: update_skill_page does no work when no receipt is ready and leaves clean state" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let scan = ui_scan([
+        ui_skill(UiSkill { id:"global:agents:review:on", name:"review", path:"/skills/review" })
+    ], true)
+    let opened = ui_open_skills(mut model, true, scan)?
+    assert opened
+    let h = poraui.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
+    h.redraw()
+    let before = std.perf.heap_allocs()
+    h.model.update_skill_page()
+    let after = std.perf.heap_allocs()
+    assert after == before
+    // Leaving the section retires the page without leaving pending reads.
+    h.model.page = .Home
+    before = std.perf.heap_allocs()
+    h.model.update_skill_page()
+    after = std.perf.heap_allocs()
+    assert after == before && !h.model.skill_page.active
+    assert h.model.skill_ui.draft.is_none() && h.model.skill_ui.suggestion.is_none()
+}
+
+test "skills toolbar keeps each action separately reachable and clips long paths to a single line" {
+    for (surface,width) in [(Surface.Desktop,390.0f32),(Surface.Browser,390.0),(Surface.Browser,768.0),(Surface.Desktop,1280.0)] {
+        let model=provide {std.sys.Host} {ready_model(surface)?}
+        let skill=ui_skill(UiSkill {
+            id:"long-path",name:"notes",
+            description:"A long summary with many words that must never push a second skill or its controls outside the viewport.",
+            path:"/example/root/with/a/long/series/of/directories/that/must/not/become/a/tall/column/in/compact/layout/skills/notes"
+        })
+        assert ui_open_skills(mut model,true,ui_scan([skill],true))?
+        model.directory.detail=true
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        h.redraw()
+        let _=h.settle(90)
+        let page="surface/settings/detail/page/skills/body"
+        let .Some(trigger)=h.find("$page/toolbar/location/action") else {assert false;return}
+        let right=trigger.x+trigger.w
+        for key in ["marketplace","add","import","refresh"] {
+            let path="$page/toolbar/actions/$key/action"
+            let .Some(box)=h.find(path) else {assert false;return}
+            assert box.w>=31.5 && box.x>=right && box.x+box.w<=width
+            assert !h.speak(path).is_empty()
+            right=box.x+box.w
+        }
+        let row="$page/section/#0/rows/row/#0"
+        let .Some(path)=h.find("$row/info/path") else {assert false;return}
+        let .Some(description)=h.find("$row/info/description") else {assert false;return}
+        assert path.h<=16.0 && description.h<=16.0
+        let .Some(toggle)=h.find("$row/toggle/action") else {assert false;return}
+        assert path.x+path.w<=toggle.x && description.x+description.w<=toggle.x
+    }
+}
+
+test "enabled invalid skills can be disabled but cannot be re-enabled until repaired" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let path = r"C:\Users\me\.agents\skills\review"
+    assert ui_open_skills(mut model,true,ui_scan([ui_skill(UiSkill {
+        name:"review",path:path.clone(),valid:false,invalid_reason:"missing-description"
+    })],true))?
+    let h = poraui.scene.Harness.open<Model,Msg>(move model,1280.0,844.0,true)
+    h.redraw()
+    let toggle = "surface/settings/detail/page/skills/body/section/#0/rows/row/#0/toggle/action"
+    assert h.speak(toggle).contains("Disable review") && h.click(toggle)
+    let .Some(write) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(write.body)? == "setSkillEnabled"
+    let payload = std.json.Cursor.new(write.body).field("payload")?
+    assert payload.field("absolutePath")?.as_str()? == path
+    assert !payload.field("enabled")?.as_bool()?
+    assert payload.get_field("projectLocation")?.is_none() && payload.get_field("wslDistro")?.is_none()
+    assert h.model.connection.accept(write,200,"{}","")
+    h.model.update_skill_page()
+    assert ui_reply_scan(mut h.model,ui_scan([ui_skill(UiSkill {
+        name:"review",path:"/off/review",valid:false,enabled:false,invalid_reason:"missing-description"
+    })],true))?
+    h.redraw()
+    assert h.speak(toggle).contains("Enable review")
+    let _ = h.click(toggle)
+    assert h.model.connection.take().is_none()
+}

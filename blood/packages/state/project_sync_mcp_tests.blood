@@ -1,0 +1,312 @@
+namespace state
+
+priv fn psm_test_json_equal(a: std.json.Cursor, b: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let kind = a.kind()?
+    if b.kind()? != kind { return false }
+    match kind {
+        .Null => true
+        .Bool => a.as_bool()? == b.as_bool()?
+        .Number => a.as_f64()? == b.as_f64()?
+        .Str => a.as_str()? == b.as_str()?
+        .Array => {
+            let source = a
+            let to = b
+            while source.next_elem()? is .Some(item) {
+                let .Some(other) = to.next_elem()? else { return false }
+                if !psm_test_json_equal(item, other)? { return false }
+            }
+            to.next_elem()?.is_none()
+        }
+        .Object => {
+            let source = a
+            let to = b
+            let keys = Set.new<str>()
+            while source.next_field()? is .Some(entry) {
+                let key = entry.key_str()?
+                let .Some(other) = b.get_field(key)? else { return false }
+                if !keys.insert(key.clone()) || !psm_test_json_equal(entry.value, other)? { return false }
+            }
+            while to.next_field()? is .Some(entry) {
+                if !keys.remove(entry.key_str()?) { return false }
+            }
+            keys.is_empty()
+        }
+    }
+}
+
+priv fn psm_test_same_json(a: str, b: str) -> bool {
+    let equal: Option<bool> = try psm_test_json_equal(std.json.Cursor.new(a), std.json.Cursor.new(b))
+    equal ?? false
+}
+
+priv fn psm_test_project_raw(id: str, patch: str) -> str {
+    let remote_id = if id == "remote-project-view" { "remote-project" } else { id.clone() }
+    let base = "{\"id\":${std.json.encode(id)},\"name\":\"Remote project\",\"remoteServerId\":\"desktop-1\",\"remoteId\":${std.json.encode(remote_id)},\"location\":{\"kind\":\"posix\",\"path\":\"/repo\",\"remoteServerId\":\"desktop-1\"},\"createdAt\":\"2026-08-02T00:00:00.000Z\"}"
+    protocol.project_sync_apply_local_patch(base, if patch.is_empty() { "{}" } else { patch })
+}
+
+priv fn psm_test_project(id: str, patch: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let raw = psm_test_project_raw(id, patch)
+    project_sync_row_from_raw(raw)?
+}
+
+priv fn psm_test_connection(projects: Vec<Project>) -> Connection needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let contract = std.sys.Fs.read_text("contracts/v3.schema")?
+    let source = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?
+    let c = Connection.new()
+    assert c.install_contract(contract)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.epoch = 7
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    c.workspace = snapshot(source)?
+    c.workspace.projects = projects.clone()
+    c.workspace.threads = []
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn psm_test_servers() -> Vec<WorkspacePickerServer> {
+    [WorkspacePickerServer { desktop_id: "desktop-1", connection_id: "", label: "Poracode on MacBook", status: "online" }]
+}
+
+priv fn psm_test_server(id: str, name: str, description: str, enabled: bool, timeout_ms: u64) -> protocol.McpServer {
+    protocol.McpServer {
+        id: id.clone(), name: name.clone(), description: description.clone(), enabled, timeout_ms
+        transport: protocol.McpTransport { kind: "stdio", command: "node", args: ["server.js"], env: [] }
+    }
+}
+
+priv fn psm_test_servers_response(servers: [protocol.McpServer]) -> str {
+    let out = "{\"servers\":["
+    for i in 0..servers.len() {
+        if i > 0 { out.push(",") }
+        out.push(protocol.mcp_server_json(servers[i].clone()))
+    }
+    out.push("]}")
+    move out
+}
+
+priv fn psm_test_settings_response(servers: [protocol.McpServer]) -> str {
+    let out = "{\"mcpServers\":["
+    for i in 0..servers.len() {
+        if i > 0 { out.push(",") }
+        out.push(protocol.mcp_server_json(servers[i].clone()))
+    }
+    out.push("]}")
+    move out
+}
+
+priv fn psm_test_error(code: str, message: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+}
+
+test "project-sync: saves only the changed MCP row and reloads the owner's confirmed list" {
+    let source = provide { std.sys.Host } { psm_test_project("remote-project-view", "")? }
+    let c = provide { std.sys.Host } { psm_test_connection([source])? }
+    let s = ProjectSync.paired("desktop-1")
+    let memory = psm_test_server("memory-id", "memory-server", "Memory tools", true, 30000)
+    let peer = psm_test_server("peer", "peer", "Memory tools", true, 30000)
+    let initial = "{\"mcpServers\":${protocol.project_sync_mcp_array_json([memory.clone(), peer.clone()].to_vec())}}"
+    let initial_row = protocol.project_sync_apply_local_patch(c.workspace.projects[0].raw, initial)
+    let initial_project = project_sync_row_from_raw(initial_row)?
+    c.workspace.projects[0] = initial_project
+    let edited = psm_test_server("memory-id", "memory-server", "Memory tools", false, 30000)
+    let peer_edit = psm_test_server("peer", "peer", "Memory tools", true, 42000)
+    let addition = psm_test_server("addition", "addition", "Memory tools", true, 30000)
+    let previous = [memory.clone(), peer.clone()].to_vec()
+    let next = [edited.clone(), peer.clone()].to_vec()
+    let outcome = s.save_mcp_servers(mut c, "remote-project-view", next, previous)
+    assert outcome.pending && outcome.job_id != 0 && !outcome.ok
+    let unchanged = project_sync_row_mcp_list(c.workspace.projects[0].raw)
+    assert protocol.project_sync_mcp_array_json(unchanged) == protocol.project_sync_mcp_array_json(previous)
+    let request = c.take() ?? protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    assert request.operation == "mcp-settings-command" && request.path == "/api/settings/mcp-servers/command" && request.method == "POST"
+    let expected_body = "{\"kind\":\"compare-and-set-project\",\"scope\":{\"kind\":\"project\",\"projectId\":\"remote-project\"},\"serverId\":\"memory-id\",\"expected\":${protocol.mcp_server_json(memory)},\"desired\":${protocol.mcp_server_json(edited)}}"
+    assert psm_test_same_json(request.body, expected_body)
+    assert c.take().is_none()
+    assert c.accept(request, 200, psm_test_servers_response([]), "")
+    let view = ProjectSyncView { kind: "home" }
+    let next_view = s.reconcile(mut c, psm_test_servers(), mut view)
+    assert next_view.kind == "home"
+    let reload = c.take() ?? protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    assert reload.operation == "project-settings" && reload.path == "/api/projects/remote-project/settings" && reload.method == "GET"
+    assert c.accept(reload, 200, psm_test_settings_response([edited.clone(), peer_edit.clone(), addition.clone()]), "")
+    let view2 = ProjectSyncView { kind: "home" }
+    let final_view = s.reconcile(mut c, psm_test_servers(), mut view2)
+    assert final_view.kind == "home"
+    let confirmed = project_sync_row_mcp_list(c.workspace.projects[0].raw)
+    assert protocol.project_sync_mcp_array_json(confirmed) == protocol.project_sync_mcp_array_json([edited.clone(), peer_edit.clone(), addition.clone()].to_vec())
+    let results = s.take_mcp_results()
+    assert results.len() == 1 && results[0].job_id == outcome.job_id && results[0].ok && results[0].error.is_empty()
+    assert c.take().is_none()
+}
+
+test "project-sync: refuses a save when the project disappeared" {
+    let c = provide { std.sys.Host } { psm_test_connection([])? }
+    let s = ProjectSync.paired("desktop-1")
+    let empty: Vec<protocol.McpServer> = []
+    let outcome = s.save_mcp_servers(mut c, "missing", empty, empty)
+    assert !outcome.pending && !outcome.ok && outcome.error == PROJECT_SYNC_NOT_FOUND && outcome.job_id == 0
+    assert c.take().is_none() && s.mcp_results.is_empty()
+}
+
+test "project-sync: does not retry or downgrade when the pre-upgrade command contract refuses a save" {
+    let source = provide { std.sys.Host } { psm_test_project("remote-project-view", "")? }
+    let c = provide { std.sys.Host } { psm_test_connection([source])? }
+    let s = ProjectSync.paired("desktop-1")
+    let memory = psm_test_server("memory-id", "memory-server", "Memory tools", true, 30000)
+    let previous = [memory.clone()].to_vec()
+    let empty: Vec<protocol.McpServer> = []
+    let outcome = s.save_mcp_servers(mut c, "remote-project-view", empty, previous)
+    assert outcome.pending && outcome.job_id != 0
+    let request = c.take() ?? protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    assert request.operation == "mcp-settings-command" && request.path == "/api/settings/mcp-servers/command" && request.method == "POST"
+    let expected_body = "{\"kind\":\"compare-and-set-project\",\"scope\":{\"kind\":\"project\",\"projectId\":\"remote-project\"},\"serverId\":\"memory-id\",\"expected\":${protocol.mcp_server_json(memory)},\"desired\":null}"
+    assert psm_test_same_json(request.body, expected_body)
+    assert c.accept(request, 400, psm_test_error("invalid_request", "Request payload is invalid."), "")
+    let view = ProjectSyncView { kind: "home" }
+    let next_view = s.reconcile(mut c, psm_test_servers(), mut view)
+    assert next_view.kind == "home"
+    let reload = c.take() ?? protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    assert reload.operation == "project-settings" && reload.path == "/api/projects/remote-project/settings"
+    assert c.accept(reload, 200, psm_test_settings_response([memory.clone()]), "")
+    let view2 = ProjectSyncView { kind: "home" }
+    let final_view = s.reconcile(mut c, psm_test_servers(), mut view2)
+    assert final_view.kind == "home"
+    let confirmed = project_sync_row_mcp_list(c.workspace.projects[0].raw)
+    assert protocol.project_sync_mcp_array_json(confirmed) == protocol.project_sync_mcp_array_json([memory.clone()].to_vec())
+    let results = s.take_mcp_results()
+    assert results.len() == 1 && results[0].job_id == outcome.job_id && !results[0].ok
+    assert results[0].error_status == 400 && results[0].error_code == "invalid_request"
+    assert results[0].error == "Request payload is invalid." && !results[0].conflict
+    assert c.take().is_none() && s.mcp_jobs.is_empty()
+}
+
+test "project-sync: requires absence for a new project MCP row and reloads the winning row on conflict" {
+    let source = provide { std.sys.Host } { psm_test_project("remote-project-view", "")? }
+    let c = provide { std.sys.Host } { psm_test_connection([source])? }
+    let s = ProjectSync.paired("desktop-1")
+    let memory = psm_test_server("memory-id", "memory-server", "Memory tools", true, 30000)
+    let winner = psm_test_server("memory-id", "memory-server", "Added on host", true, 30000)
+    let previous: Vec<protocol.McpServer> = []
+    let outcome = s.save_mcp_servers(mut c, "remote-project-view", [memory.clone()].to_vec(), previous)
+    assert outcome.pending && outcome.job_id != 0
+    let request = c.take() ?? protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    let expected_body = "{\"kind\":\"compare-and-set-project\",\"scope\":{\"kind\":\"project\",\"projectId\":\"remote-project\"},\"serverId\":\"memory-id\",\"expected\":null,\"desired\":${protocol.mcp_server_json(memory)}}"
+    assert psm_test_same_json(request.body, expected_body)
+    assert c.accept(request, 409, psm_test_error("mcp_project_edit_conflict", "The project MCP server changed."), "")
+    let view = ProjectSyncView { kind: "home" }
+    let next_view = s.reconcile(mut c, psm_test_servers(), mut view)
+    assert next_view.kind == "home"
+    let reload = c.take() ?? protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    assert reload.operation == "project-settings"
+    assert c.accept(reload, 200, psm_test_settings_response([winner.clone()]), "")
+    let view2 = ProjectSyncView { kind: "home" }
+    let final_view = s.reconcile(mut c, psm_test_servers(), mut view2)
+    assert final_view.kind == "home"
+    let confirmed = project_sync_row_mcp_list(c.workspace.projects[0].raw)
+    assert protocol.project_sync_mcp_array_json(confirmed) == protocol.project_sync_mcp_array_json([winner.clone()].to_vec())
+    let results = s.take_mcp_results()
+    assert results.len() == 1 && results[0].job_id == outcome.job_id && !results[0].ok
+    assert results[0].conflict && results[0].error == PROJECT_SYNC_MCP_CHANGED
+    assert results[0].error_code == "mcp_project_edit_conflict" && results[0].error_status == 409
+    assert c.take().is_none()
+}
+
+test "project-sync: saves local MCP servers immediately and resolves without a host command" {
+    let raw = r#"{"id":"local-project","name":"Local project","location":{"kind":"windows","path":"E:/work/app"},"createdAt":"2026-08-02T00:00:00.000Z"}"#
+    let local = provide { std.sys.Host } { project_sync_row_from_raw(raw)? }
+    let c = provide { std.sys.Host } { psm_test_connection([local])? }
+    let s = ProjectSync.forwarded_command()
+    let memory = psm_test_server("local-memory", "local-memory", "", true, 30000)
+    let empty: Vec<protocol.McpServer> = []
+    let saved = s.save_mcp_servers(mut c, "local-project", [memory.clone()].to_vec(), empty)
+    assert saved.ok && !saved.pending && saved.error.is_empty()
+    let stored = project_sync_row_mcp_list(c.workspace.projects[0].raw)
+    assert protocol.project_sync_mcp_array_json(stored) == protocol.project_sync_mcp_array_json([memory.clone()].to_vec())
+    assert c.take().is_none()
+    let no_servers: Vec<protocol.McpServer> = []
+    let rejected = s.save_mcp_servers(mut c, "local-project", no_servers, no_servers)
+    assert !rejected.ok && rejected.error == PROJECT_SYNC_MCP_CHANGED && !rejected.pending
+    let still = project_sync_row_mcp_list(c.workspace.projects[0].raw)
+    assert protocol.project_sync_mcp_array_json(still) == protocol.project_sync_mcp_array_json([memory.clone()].to_vec())
+    assert c.take().is_none()
+}
+
+test "project-sync: applies changed MCP rows sequentially and reloads after a later conflict" {
+    let source = provide { std.sys.Host } { psm_test_project("remote-project-view", "")? }
+    let c = provide { std.sys.Host } { psm_test_connection([source])? }
+    let s = ProjectSync.paired("desktop-1")
+    let memory = psm_test_server("memory-id", "memory-server", "Memory tools", true, 30000)
+    let peer = psm_test_server("peer", "peer", "Memory tools", true, 30000)
+    let initial = "{\"mcpServers\":${protocol.project_sync_mcp_array_json([memory.clone(), peer.clone()].to_vec())}}"
+    let seeded = protocol.project_sync_apply_local_patch(c.workspace.projects[0].raw, initial)
+    c.workspace.projects[0] = project_sync_row_from_raw(seeded)?
+    let edited = psm_test_server("memory-id", "memory-server", "Memory tools", false, 30000)
+    let peer_edited = psm_test_server("peer", "peer", "Memory tools", false, 30000)
+    let previous = [memory.clone(), peer.clone()].to_vec()
+    let next = [edited.clone(), peer_edited.clone()].to_vec()
+    let outcome = s.save_mcp_servers(mut c, "remote-project-view", next, previous)
+    assert outcome.pending && outcome.job_id != 0
+    let first = c.take() ?? protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    let first_body = std.json.Cursor.new(first.body)
+    assert first.operation == "mcp-settings-command" && first_body.field("serverId")?.as_str()? == "memory-id"
+    assert first_body.field("expected")?.field("enabled")?.as_bool()?
+    assert !first_body.field("desired")?.field("enabled")?.as_bool()?
+    assert c.accept(first, 200, psm_test_servers_response([]), "")
+    let view = ProjectSyncView { kind: "home" }
+    let after_first = s.reconcile(mut c, psm_test_servers(), mut view)
+    assert after_first.kind == "home"
+    let second = c.take() ?? protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    let second_body = std.json.Cursor.new(second.body)
+    assert second.operation == "mcp-settings-command" && second_body.field("serverId")?.as_str()? == "peer"
+    assert second_body.field("expected")?.field("enabled")?.as_bool()?
+    assert !second_body.field("desired")?.field("enabled")?.as_bool()?
+    assert c.accept(second, 409, psm_test_error("mcp_project_edit_conflict", "The project MCP server changed."), "")
+    let view2 = ProjectSyncView { kind: "home" }
+    let after_second = s.reconcile(mut c, psm_test_servers(), mut view2)
+    assert after_second.kind == "home"
+    let reload = c.take() ?? protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    assert reload.operation == "project-settings" && reload.path == "/api/projects/remote-project/settings"
+    let winner = psm_test_server("peer", "peer", "Winner", true, 30000)
+    assert c.accept(reload, 200, psm_test_settings_response([edited.clone(), winner.clone()]), "")
+    let view3 = ProjectSyncView { kind: "home" }
+    let final_view = s.reconcile(mut c, psm_test_servers(), mut view3)
+    assert final_view.kind == "home"
+    let confirmed = project_sync_row_mcp_list(c.workspace.projects[0].raw)
+    assert protocol.project_sync_mcp_array_json(confirmed) == protocol.project_sync_mcp_array_json([edited.clone(), winner.clone()].to_vec())
+    let results = s.take_mcp_results()
+    assert results.len() == 1 && results[0].job_id == outcome.job_id && !results[0].ok
+    assert results[0].conflict && results[0].error_code == "mcp_project_edit_conflict" && results[0].error_status == 409
+    assert c.take().is_none() && s.mcp_jobs.is_empty()
+}
+
+test "project-sync: reconnect during the confirmed-list reload keeps an accepted save" {
+    let source = provide { std.sys.Host } { psm_test_project("remote-project-view", "")? }
+    let c = provide { std.sys.Host } { psm_test_connection([source])? }
+    let s = ProjectSync.paired("desktop-1")
+    let memory = psm_test_server("memory-id", "memory-server", "Memory tools", true, 30000)
+    let edited = psm_test_server("memory-id", "memory-server", "Memory tools", false, 30000)
+    let outcome = s.save_mcp_servers(mut c, "remote-project-view", [edited.clone()].to_vec(), [memory.clone()].to_vec())
+    assert outcome.pending && outcome.job_id != 0
+    let command = c.take() ?? protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    assert command.operation == "mcp-settings-command"
+    assert c.accept(command, 200, psm_test_servers_response([]), "")
+    let view = ProjectSyncView { kind: "home" }
+    let after_command = s.reconcile(mut c, psm_test_servers(), mut view)
+    assert after_command.kind == "home"
+    let reload = c.take() ?? protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    assert reload.operation == "project-settings"
+    c.epoch += 1
+    let view2 = ProjectSyncView { kind: "home" }
+    let after_reconnect = s.reconcile(mut c, psm_test_servers(), mut view2)
+    assert after_reconnect.kind == "home"
+    let results = s.take_mcp_results()
+    assert results.len() == 1 && results[0].job_id == outcome.job_id && results[0].ok && results[0].error.is_empty()
+    assert s.mcp_jobs.is_empty() && s.stale_rejections == 1
+    assert !s.take_effects().any { effect => effect.kind == .ToastDanger }
+    assert c.take().is_none()
+}

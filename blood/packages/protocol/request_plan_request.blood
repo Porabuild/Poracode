@@ -1,0 +1,213 @@
+namespace protocol
+
+/// One host-declared choice in a plan-review request.
+pub struct RequestPlanOption {
+    pub option_id: str = ""
+    pub label: str = ""
+}
+
+/// Plan-review request data initialized from a runtime request event or raw
+/// payload JSON. All fields are decoded defensively: malformed payloads yield
+/// an unavailable review instead of a partially trusted choice.
+pub struct RequestPlanRequest {
+    pub thread_id: str = ""
+    pub request_id: str = ""
+    pub request_type: str = ""
+    pub plan: str = ""
+    pub options: Vec<RequestPlanOption> = []
+    pub plan_approval: bool = false
+    pub revision_option: Option<RequestPlanOption> = .None
+}
+
+/// Raw request identity and payload used to initialize plan-review data.
+pub struct RequestPlanRequestInput {
+    pub thread_id: str = ""
+    pub request_id: str = ""
+    pub request_type: str = ""
+    pub payload: str = ""
+}
+
+/// Exact resolution payload for one plan revision request.
+pub struct RequestPlanResolve {
+    pub request_id: str = ""
+    pub method: str = "requestPermission"
+    pub option_id: str = ""
+    pub outcome: str = ""
+    pub request_type: str = ""
+}
+
+pub const REQUEST_PLAN_APPROVAL_TOOL: str = "ExitPlanMode"
+pub const REQUEST_PLAN_APPROVAL_TOOL_SNAKE: str = "exit_plan_mode"
+
+priv fn rp_json_str(row: std.json.Cursor, key: str) -> str {
+    let found: Option<std.json.Cursor> = row.opt_field(key) catch { std.json.Bad { .. } => .None }
+    let .Some(value) = found else { return "" }
+    let kind = value.kind() catch { std.json.Bad { .. } => return "" }
+    if !(kind is .Str) { return "" }
+    let text = value.as_str() catch { std.json.Bad { .. } => return "" }
+    move text
+}
+
+priv fn rp_details_object(root: std.json.Cursor) -> Option<std.json.Cursor> {
+    let found: Option<std.json.Cursor> = root.opt_field("details") catch { std.json.Bad { .. } => .None }
+    let .Some(details) = found else { return .None }
+    let kind = details.kind() catch { std.json.Bad { .. } => return .None }
+    if kind is .Object { .Some(details) } else { .None }
+}
+
+priv fn rp_is_plan_approval(root: std.json.Cursor) -> bool {
+    let details = rp_details_object(root)
+    let .Some(row) = details else { return false }
+    let tool = rp_json_str(row, "toolName")
+    tool == REQUEST_PLAN_APPROVAL_TOOL || tool == REQUEST_PLAN_APPROVAL_TOOL_SNAKE
+}
+
+priv fn rp_read_plan(root: std.json.Cursor) -> str {
+    let details = rp_details_object(root)
+    let .Some(row) = details else { return "" }
+    let input_opt: Option<std.json.Cursor> = row.opt_field("input") catch { std.json.Bad { .. } => .None }
+    let .Some(input) = input_opt else { return "" }
+    let kind = input.kind() catch { std.json.Bad { .. } => return "" }
+    if !(kind is .Object) { return "" }
+    rp_json_str(input, "plan")
+}
+
+priv fn rp_read_options(root: std.json.Cursor) -> Vec<RequestPlanOption> {
+    let out: Vec<RequestPlanOption> = []
+    let list_opt: Option<std.json.Cursor> = root.opt_field("options") catch { std.json.Bad { .. } => .None }
+    let .Some(list) = list_opt else { return move out }
+    let kind = list.kind() catch { std.json.Bad { .. } => return move out }
+    if !(kind is .Array) { return move out }
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(item) = next else { break }
+        let item_kind = item.kind() catch { std.json.Bad { .. } => continue }
+        if !(item_kind is .Object) { continue }
+        let option_id = rp_json_str(item, "optionId")
+        if option_id.is_empty() { continue }
+        let label = rp_json_str(item, "label")
+        out.push(RequestPlanOption { option_id: move option_id, label: move label })
+    }
+    move out
+}
+
+fn rp_negative_text(text: str) -> bool {
+    let lower = std.text.lower(text)
+    lower.contains("deny") || lower.contains("denied") || lower.contains("decline") ||
+        lower.contains("reject") || lower.contains("abort") || lower.contains("cancel")
+}
+
+priv fn rp_keep_planning(text: str) -> bool {
+    let lower = std.text.lower(text)
+    if lower.contains("revise") || lower.contains("revision") { return true }
+    let pos = 0u64
+    while pos < lower.len() {
+        let found = lower.find_from("keep", pos) ?? lower.len()
+        if found >= lower.len() { return false }
+        let j = found + 4
+        if j < lower.len() {
+            let d = std.text.decode_char(lower, j)
+            if js_space(d.c) || d.c == 95 || d.c == 45 { j += d.len }
+        }
+        if j < lower.len() && lower[j..lower.len()].starts_with("planning") { return true }
+        pos = found + 1
+    }
+    false
+}
+
+priv fn rp_find_revision_option(options: Vec<RequestPlanOption>) -> Option<RequestPlanOption> {
+    for option in options {
+        if rp_keep_planning(option.option_id) || rp_keep_planning(option.label) {
+            return .Some(option.clone())
+        }
+    }
+    for option in options {
+        if rp_negative_text(option.option_id) || rp_negative_text(option.label) {
+            return .Some(option.clone())
+        }
+    }
+    .None
+}
+
+/// Parse a runtime request event into plan-review data. Only `request.opened`
+/// events carry a usable payload; an empty or malformed event yields an
+/// unavailable review with the request identity preserved.
+pub fn request_plan_request_from_event(e: RuntimeEvent) -> RequestPlanRequest {
+    request_plan_request_from_payload(RequestPlanRequestInput {
+        thread_id: e.thread.clone(), request_id: e.request.clone(), request_type: e.category.clone(), payload: e.payload.clone()
+    })
+}
+
+/// Parse raw request fields. Unknown or malformed fields are ignored;
+/// malformed payloads never partially enable plan feedback.
+pub fn request_plan_request_from_payload(input: RequestPlanRequestInput) -> RequestPlanRequest {
+    let out = RequestPlanRequest {
+        thread_id: input.thread_id.clone(), request_id: input.request_id.clone()
+        request_type: input.request_type.clone()
+    }
+    if trim_js(input.payload).is_empty() { return out }
+    let root = std.json.Cursor.new(input.payload)
+    let kind = root.kind() catch { std.json.Bad { .. } => return out }
+    if !(kind is .Object) { return out }
+    let approval = rp_is_plan_approval(root)
+    let plan = rp_read_plan(root)
+    let options = rp_read_options(root)
+    out.plan = move plan
+    out.options = move options
+    out.plan_approval = approval
+    if approval {
+        out.revision_option = rp_find_revision_option(out.options)
+    }
+    move out
+}
+
+/// Revision/keep-planning option for a plan-review request: the provider's
+/// explicit revise or keep-planning option first, otherwise its negative one.
+pub fn request_plan_revision_option(req: RequestPlanRequest) -> Option<RequestPlanOption> {
+    if !req.plan_approval { return .None }
+    rp_find_revision_option(req.options)
+}
+
+/// Whether reviewing the plan can offer feedback right now: there is plan
+/// text, a revision option, and a caller-provided follow-up sender.
+pub fn request_plan_review_available(req: RequestPlanRequest, has_sender: bool) -> bool {
+    has_sender && !req.plan.is_empty() && req.revision_option.is_some()
+}
+
+/// Revision option id, or empty when unavailable.
+pub fn request_plan_revision_option_id(req: RequestPlanRequest) -> str {
+    let option = req.revision_option
+    let .Some(chosen) = option else { return "" }
+    chosen.option_id.clone()
+}
+
+/// Request outcome label used by the resolution analytics for a selected
+/// option. Forced selections (plan reviews) are declined only for a negative
+/// option id; other review selections count as accepted.
+pub fn request_plan_outcome_for_selection(request_type: str, option_id: str, force_approval: bool) -> str {
+    if request_type == "tool_user_input" && !force_approval { return "answered" }
+    if rp_negative_text(option_id) { "declined" } else { "accepted" }
+}
+
+/// Whether a plan approval selection leaves plan mode (neither negative nor a
+/// revise/keep-planning choice).
+pub fn request_plan_approval_accepted(option_id: str) -> bool {
+    !rp_negative_text(option_id) && !rp_keep_planning(option_id)
+}
+
+/// Build the guarded resolution action for the plan's revision option.
+pub fn request_plan_resolve(req: RequestPlanRequest) -> Option<RequestPlanResolve> {
+    let option = req.revision_option
+    let .Some(chosen) = option else { return .None }
+    let option_id = chosen.option_id.clone()
+    let outcome = request_plan_outcome_for_selection(req.request_type, option_id, true)
+    .Some(RequestPlanResolve {
+        request_id: req.request_id.clone(), method: "requestPermission"
+        option_id: option_id, outcome: outcome, request_type: req.request_type.clone()
+    })
+}
+
+/// Exact `{ optionId }` resolution response body for a plan revision.
+pub fn request_plan_resolve_response_json(option_id: str) -> str {
+    "{\"optionId\":${std.json.encode(option_id)}}"
+}

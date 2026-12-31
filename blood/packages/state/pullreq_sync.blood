@@ -1,0 +1,176 @@
+namespace state
+
+/// Process every completed receipt for the current host epoch. Generated state
+/// publishes only when it still matches the active generation and selection.
+pub fn PullRequests.update(mut p: PullRequests, mut c: Connection) {
+    let invalidated=c.take_forge_activity()
+    if !pr_current_owner(p,c) {
+        if p.open && pr_matches_owner(p,c) && !p.host.is_empty() {
+            if c.phase!=.Live {p.check_due=0;return}
+            release_all(mut p, mut c)
+            let project = p.project.clone()
+            let preferred = p.preferred_merge.clone()
+            p = PullRequests {
+                open: true, host: c.host_id.clone(), epoch: c.epoch,client:c.nonce.clone(), endpoint:c.endpoint.clone(),project
+                preferred_merge: preferred
+            }
+            p.revision += 1
+            let _ = p.refresh_list(mut c)
+        } else if p.open || !p.host.is_empty() {
+            release_all(mut p, mut c)
+            p = PullRequests { preferred_merge: p.preferred_merge.clone() }
+            p.revision += 1
+        }
+        return
+    }
+    if !p.open {return}
+    if c.phase!=.Live {p.check_due=0;return}
+    if invalidated.all || (invalidated.entries.any {notice=>
+        p.projects.any {project=>project.id==notice.project}
+    }) {p.forge_dirty=true}
+    let list_changed = false
+    let i = 0u64
+    while i < p.list_pending.len() {
+        let token = p.list_pending[i].token
+        let generation = p.list_pending[i].generation
+        let state_value = p.list_pending[i].state
+        let .Some(result) = c.receipt(token) else { i += 1; continue }
+        let .Some(item) = p.list_pending.try_remove(i) else { break }
+        if generation == p.list_generation && state_value == p.list_state {
+            apply_list_receipt(mut p, mut c, item, result)
+            list_changed = true
+        }
+    }
+    if list_changed || p.loading {
+        fill_pull_request_reads(mut p,mut c)
+        let missing_row = p.projects.any { project => !p.results.contains(project.id) }
+        p.loading_rows = p.loading && missing_row
+        if list_changed {rebuild_entries(mut p,c)}
+        if p.selected {
+            // A list answer can move the selected review's head; refresh its detail.
+            if p.pr is .Some(current) && p.detail_loaded && current.head_sha != p.detail_head && !p.loading_detail {
+                let _ = p.reload_detail(mut c)
+            }
+        }
+    }
+    // Detail receipts.
+    let j = 0u64
+    while j < p.detail_pending.len() {
+        let token = p.detail_pending[j].token
+        let .Some(result) = c.receipt(token) else { j += 1; continue }
+        let .Some(item) = p.detail_pending.try_remove(j) else { break }
+        if detail_pending_identity(p, item) {
+            apply_detail_receipt(mut p, mut c, item, result)
+        }
+    }
+    // Action receipt (one write at a time).
+    if p.action is .Some(pending) {
+        let action_token = pending.token
+        if c.receipt(action_token) is .Some(result) {
+            let .Some(action) = std.mem.replace(mut p.action, .None) else { return }
+            complete_action(mut p, mut c, action, result)
+        }
+    }
+    update_review_focus(mut p,mut c)
+    p.update_checkout(mut c)
+    p.update_checks(c)
+    // Keep at most one trailing reread. Never replace a pending write,
+    // a user's unsent review, or accept a head directly from the hint.
+    if p.forge_dirty && !p.loading && p.list_pending.is_empty() && p.action.is_none() &&
+        !p.loading_detail && p.detail_pending.is_empty() {
+        p.forge_dirty=false
+        let _=p.refresh_list(mut c)
+    }
+}
+
+// ---- UI state helpers (kept in state so views stay declarative) ----
+
+pub fn PullRequests.toggle_filter_project(mut p: PullRequests, id: str) {
+    p.filters.hidden_projects = protocol.toggle_str(p.filters.hidden_projects, id)
+    p.revision += 1
+}
+
+pub fn PullRequests.toggle_filter_account(mut p: PullRequests, key: str) {
+    p.filters.hidden_accounts = protocol.toggle_str(p.filters.hidden_accounts, key)
+    p.revision += 1
+}
+
+pub fn PullRequests.toggle_filter_label(mut p: PullRequests, name: str) {
+    p.filters.labels = protocol.toggle_str(p.filters.labels, name)
+    p.revision += 1
+}
+
+pub struct PrAccountOption {
+    pub key: str
+    pub label: str
+}
+
+priv fn account_option(summary: protocol.PrSummary, viewer: str) -> PrAccountOption {
+    let key = protocol.account_key(summary, viewer)
+    let label = if summary.pr.source is .Some(src) && src.account is .Some(acc) {
+        "${acc.login} · ${src.host.replace("https://", "")}"
+    } else { key.clone() }
+    PrAccountOption { key, label }
+}
+
+pub fn PullRequests.account_options(p: PullRequests) -> Vec<PrAccountOption> {
+    let list: Vec<PrAccountOption> = []
+    for project in p.projects {
+        let .Some(result_view) = p.results.get_view(project.id) else { continue }
+        for summary in result_view.entries {
+            if protocol.account_key(summary.clone(), result_view.viewer_login).is_empty() { continue }
+            let option = account_option(summary, result_view.viewer_login)
+            let exists = list.any { item => item.key == option.key }
+            if !exists { list.push(option) }
+        }
+    }
+    move list
+}
+
+pub fn PullRequests.set_comment_draft(mut p: PullRequests, value: str) {
+    p.comment_draft = value.clone()
+    p.revision += 1
+}
+
+pub fn PullRequests.open_review(mut p: PullRequests) {
+    let ready = p.readiness()
+    if p.read_only() || p.busy() || (!ready.can_approve && !ready.can_request_changes && !ready.can_comment_review) { return }
+    p.review_open = true
+    p.review_decision = if ready.can_comment_review { "comment" } else if ready.can_approve { "approve" } else { "request-changes" }
+    p.review_body = ""
+    p.action_error = ""
+    p.revision += 1
+}
+
+pub fn PullRequests.close_review(mut p: PullRequests) {
+    p.review_open = false
+    p.revision += 1
+}
+
+pub fn PullRequests.set_review_decision(mut p: PullRequests, value: str) {
+    let ready = p.readiness()
+    let allowed = if value == "approve" { ready.can_approve }
+        else if value == "request-changes" { ready.can_request_changes }
+        else { ready.can_comment_review }
+    if allowed { p.review_decision = value.clone() }
+    p.revision += 1
+}
+
+pub fn PullRequests.set_review_body(mut p: PullRequests, value: str) {
+    p.review_body = value.clone()
+    p.revision += 1
+}
+
+pub fn PullRequests.close_menus(mut p: PullRequests) {
+    if !p.host_menu && !p.filter_menu && !p.sort_menu && !p.checkout_menu && !p.state_menu && !p.more_menu && !p.merge_menu && !p.review_menu && !p.timeline_menu { return }
+    p.timeline_menu=false
+    p.host_menu=false
+    p.filter_menu = false
+    p.sort_menu = false
+    p.checkout_menu = false
+    p.state_menu = false
+    p.more_menu = false
+    p.merge_menu = false
+    p.review_menu = false
+    p.revision += 1
+}

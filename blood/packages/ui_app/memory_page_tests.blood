@@ -1,0 +1,714 @@
+namespace ui_app
+
+priv fn mput_read(name: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn mput_settings_response(memory: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = mput_read("native-settings")?
+    let response = protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")?
+    response.replace("\"settings\": {", "\"settings\": {\"memory\":$memory,")
+}
+
+priv fn mput_memory(enabled: bool) -> str {
+    let value = if enabled { "true" } else { "false" }
+    "{\"enabled\":$value,\"learning\":true,\"syncEnabled\":true,\"captureTiming\":\"settle-2m\",\"captureCustomMinutes\":10,\"deletePolicy\":\"spool\",\"dreamCadence\":\"daily\",\"suggestSkills\":true,\"skillThreshold\":3,\"sessionTokenBudget\":2000,\"archiveUnusedDays\":60,\"suppressNative\":false,\"captureProvider\":\"auto\",\"captureModel\":\"\",\"captureEffort\":\"\",\"captureFast\":false,\"dreamProvider\":\"auto\",\"dreamModel\":\"\",\"dreamEffort\":\"\",\"dreamFast\":false}"
+}
+
+priv fn mput_test_agent() -> str {
+    "{\"kind\":\"test-agent\",\"label\":\"test-agent\",\"installed\":true,\"authState\":\"authenticated\",\"envKind\":\"posix\",\"capabilities\":{\"models\":[{\"id\":\"flash\",\"label\":\"Flash\"},{\"id\":\"pro\",\"label\":\"Pro\"},{\"id\":\"plain\",\"label\":\"Plain\"}],\"efforts\":[],\"modelEfforts\":{\"flash\":[\"low\",\"medium\"],\"pro\":[\"medium\",\"high\"],\"plain\":[]},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"settingDefs\":[],\"presentationModes\":[\"terminal\",\"gui\"],\"supportsOneShot\":true,\"defaultHiddenModels\":[],\"modelFamilies\":[]}}"
+}
+
+priv fn mput_family_agent() -> str {
+    let families = "[{\"model\":\"pro\",\"label\":\"Pro family\",\"selectors\":[],\"bindings\":{\"effort\":\"model\",\"fast\":\"config\"},\"members\":[{\"model\":\"pro\",\"selections\":{},\"effort\":\"high\"},{\"model\":\"plain\",\"selections\":{},\"effort\":\"low\"}]}]"
+    "{\"kind\":\"test-agent\",\"label\":\"test-agent\",\"installed\":true,\"authState\":\"authenticated\",\"envKind\":\"posix\",\"capabilities\":{\"models\":[{\"id\":\"flash\",\"label\":\"Flash\"},{\"id\":\"pro\",\"label\":\"Pro\"},{\"id\":\"plain\",\"label\":\"Plain\"}],\"efforts\":[],\"modelEfforts\":{\"flash\":[\"low\",\"medium\"],\"pro\":[\"medium\",\"high\"],\"plain\":[]},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"settingDefs\":[],\"presentationModes\":[\"terminal\",\"gui\"],\"supportsOneShot\":true,\"defaultHiddenModels\":[],\"modelFamilies\":$families}}"
+}
+
+priv fn mput_hidden_agent() -> str {
+    "{\"kind\":\"test-agent\",\"label\":\"test-agent\",\"installed\":true,\"authState\":\"authenticated\",\"envKind\":\"posix\",\"capabilities\":{\"models\":[{\"id\":\"flash\",\"label\":\"Flash\"},{\"id\":\"pro\",\"label\":\"Pro\"},{\"id\":\"plain\",\"label\":\"Plain\"}],\"efforts\":[],\"modelEfforts\":{\"flash\":[\"low\",\"medium\"],\"pro\":[\"medium\",\"high\"],\"plain\":[]},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"settingDefs\":[],\"presentationModes\":[\"terminal\",\"gui\"],\"supportsOneShot\":true,\"defaultHiddenModels\":[\"pro\"],\"modelFamilies\":[]}}"
+}
+
+priv fn mput_model(surface: Surface, memory: str, agent_json: str) -> Model needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let m = new(surface, true)
+    m.managed=surface==.Desktop
+    let schema = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !m.connection.install_contract(schema) { fail .Invalid }
+    m.connection.nonce = "memory-ui"
+    m.connection.start(protocol.parse_pairing("https://example.test/relay#token=test")?, if surface == .Desktop { "desktop" } else { "browser" })?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = m.connection.take() else { fail .Invalid }
+        m.connection.answer(req.epoch, req.serial, 200, mput_read(name)?, "")?
+    }
+    let .Some(ticket) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let .Some(socket) = m.connection.take() else { fail .Invalid }
+    m.connection.message(socket.epoch, socket.serial, "{\"type\":\"ready\",\"seq\":42}")?
+    let .Some(agents) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(agents.epoch, agents.serial, 200, "{\"windows\":[$agent_json],\"wsl\":[]}", "")?
+    let .Some(settings) = m.connection.take() else { fail .Invalid }
+    let response = mput_settings_response(memory)?
+    m.connection.answer(settings.epoch, settings.serial, 200, response, "")?
+    m.connection.wall_ms = 2000000000000i64
+    move m
+}
+
+priv fn mput_status(entries: u64, pending: u64, suggestions: u64, run_id: str, summary: str) -> str {
+    let run = if run_id.is_empty() { "null" } else { std.json.encode(run_id) }
+    let note = if summary.is_empty() { "null" } else { std.json.encode(summary) }
+    "{\"action\":\"status\",\"result\":{\"enabled\":true,\"learning\":true,\"syncEnabled\":true,\"captureTiming\":\"settle-2m\",\"pendingCandidates\":$pending,\"entryCount\":$entries,\"suggestionCount\":$suggestions,\"lastDreamAt\":null,\"lastDreamSummary\":$note,\"lastDreamRunId\":$run,\"lastDreamCounts\":null,\"threadMode\":null}}"
+}
+
+priv fn mput_entry(id: str, scope: str, project: str, repo: str, category: str,
+    summary: str, body: str, pinned: bool, locked: bool) -> str {
+    let project_text = if project.is_empty() { "null" } else { std.json.encode(project) }
+    let repo_field = if repo.is_empty() { "" } else { ",\"repoKey\":${std.json.encode(repo)}" }
+    let pin = if pinned { "true" } else { "false" }
+    let lock = if locked { "true" } else { "false" }
+    "{\"id\":${std.json.encode(id)},\"scope\":${std.json.encode(scope)},\"projectId\":$project_text$repo_field,\"category\":${std.json.encode(category)},\"summary\":${std.json.encode(summary)},\"body\":${std.json.encode(body)},\"confidence\":1,\"polarity\":\"positive\",\"quote\":null,\"lockedByUser\":$lock,\"pinned\":$pin,\"archived\":false,\"usageCount\":0,\"lastUsedAt\":null,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\",\"source\":\"user\"}"
+}
+
+priv fn mput_list(entries: [str]) -> str {
+    let out = "{\"action\":\"list\",\"result\":["
+    for i in 0..entries.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(entries[i].clone())
+    }
+    out.push("]}")
+    move out
+}
+
+priv fn mput_save(entry: str) -> str {
+    "{\"action\":\"save\",\"result\":$entry}"
+}
+
+priv fn mput_draw(mut h: poraui.scene.Harness<Model, Msg>) {
+    h.redraw()
+    let _ = h.settle(60)
+}
+
+priv fn mput_accept_settings(mut h: poraui.scene.Harness<Model, Msg>, req: protocol.Request, memory: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let response = mput_settings_response(memory)?
+    h.model.connection.accept(req, 200, response, "")
+    h.model.poll_memory_page()
+}
+
+priv fn mput_open_memory(surface: Surface, width: f32, memory: str, agent_json: str) -> poraui.scene.Harness<Model, Msg>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let model = mput_model(surface, memory, agent_json)?
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 1600.0, true)
+    h.model.open_options("memory", true)
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    move h
+}
+
+test "memory settings desktop harness toggles writes, timing picker and local actions" {
+    let h = provide { std.sys.Host } { mput_open_memory(.Desktop, 1280.0, mput_memory(false), mput_test_agent())? }
+    let page = "surface/settings/detail/page/memory"
+    assert h.find("$page/description").is_some()
+    assert h.speak("$page/description").contains("Remember preferences")
+    assert h.speak("$page/general/heading").contains("GENERAL")
+    assert h.speak("$page/general/rows/enabled/text/label").contains("Use memory")
+    assert h.speak("$page/general/rows/enabled/text/description").contains("Include memory when a thread starts.")
+    assert h.model.memory_page.state.status_started
+    let .Some(status_req) = h.model.connection.take() else { assert false; return }
+    assert status_req.operation == "memory-catalog"
+    assert status_req.body == "{\"action\":\"status\"}"
+    assert h.model.connection.accept(status_req, 200, mput_status(12, 2, 1, "dream-1", "Promoted 2. Suggested 1 skill."), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.speak("$page/catalog/card/status").contains("12 memories")
+    assert h.speak("$page/catalog/card/status").contains("2 waiting")
+    assert h.speak("$page/catalog/card/status").contains("1 skill suggestions")
+    assert h.speak("$page/catalog/card/status").contains("Promoted 2.")
+    assert h.find("$page/catalog/card/actions/local/undo/action").is_some()
+    assert h.find("$page/catalog/card/actions/local/sync/action").is_some()
+    assert h.find("$page/catalog/card/actions/local/dream/action").is_some()
+    // Children are disabled while memory is off; clicking does not open a picker.
+    let .Some(reasoning_flags) = h.flags("$page/capture/rows/capture-model/controls/reasoning/action") else { assert false; return }
+    assert (reasoning_flags & ui.DISABLED) != 0u8
+    let _ = h.click("$page/capture/rows/capture-model/controls/reasoning/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.picker.is_empty()
+    assert h.find("surface/memory-picker").is_none()
+    // Turning memory on sends the full normalized memory object; nothing is accepted early.
+    assert h.click("$page/general/rows/enabled/toggle/action")
+    mput_draw(mut h)
+    assert h.model.prefs.pending && h.model.prefs.key == "memory"
+    assert !h.model.memory_page.state.settings.enabled
+    let .Some(write) = h.model.connection.take() else { assert false; return }
+    assert write.operation == "settings-write"
+    let body = std.json.Cursor.new(write.body).field("memory")?
+    assert body.field("enabled")?.as_bool()? && body.field("learning")?.as_bool()?
+    assert body.field("syncEnabled")?.as_bool()? && body.field("captureTiming")?.as_str()? == "settle-2m"
+    let enabled_memory = mput_memory(true)
+    provide { std.sys.Host } { mput_accept_settings(mut h, write, enabled_memory)? }
+    mput_draw(mut h)
+    assert !h.model.prefs.pending && !h.model.prefs.failed
+    assert h.model.memory_page.state.settings.enabled
+    // Timing picker opens a modal with all four choices and writes the chosen value.
+    assert h.click("$page/capture/rows/timing/controls/value/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.picker == "capture-timing"
+    assert h.find("surface/memory-picker/place/panel").is_some()
+    assert h.speak("surface/memory-picker/place/panel/body/options/option/#0/pick/action").contains("After the turn settles (2 min)")
+    assert h.click("surface/memory-picker/place/panel/body/options/option/#2/pick/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.picker.is_empty()
+    let .Some(timing_write) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(timing_write.body).field("memory")?.field("captureTiming")?.as_str()? == "custom"
+    let custom_memory = enabled_memory.replace("\"captureTiming\":\"settle-2m\"", "\"captureTiming\":\"custom\"")
+    provide { std.sys.Host } { mput_accept_settings(mut h, timing_write, custom_memory)? }
+    mput_draw(mut h)
+    assert h.find("$page/capture/rows/minutes").is_some()
+    assert h.speak("$page/capture/rows/minutes/controls/value").contains("10")
+    assert h.click("$page/capture/rows/minutes/controls/plus/action")
+    mput_draw(mut h)
+    let .Some(minutes_write) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(minutes_write.body).field("memory")?.field("captureCustomMinutes")?.as_u64()? == 11u64
+    let minutes_memory = custom_memory.replace("\"captureCustomMinutes\":10", "\"captureCustomMinutes\":11")
+    provide { std.sys.Host } { mput_accept_settings(mut h, minutes_write, minutes_memory)? }
+    mput_draw(mut h)
+    // Local actions emit typed device requests; dream shows progress then outcome.
+    assert h.click("$page/catalog/card/actions/local/dream/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.dreaming
+    assert h.speak("$page/catalog/card/progress/line/text").contains("Consolidating memories")
+    let .Some(dream_req) = h.model.memory_page.state.take_device_request() else { assert false; return }
+    assert dream_req.kind == state.MemoryDeviceKind.Dream && dream_req.payload == "{\"action\":\"dream\"}"
+    let now = h.model.connection.wall_ms.to_u64() + 3000u64
+    assert h.model.memory_page.state.device_complete(mut h.model.connection, dream_req.id, true, "{\"report\":\"Promoted 2.\"}", now)
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert !h.model.memory_page.state.dreaming
+    assert h.speak("$page/catalog/card/notice").contains("Dream finished: Promoted 2.")
+    let .Some(refresh) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(refresh.body).field("action")?.as_str()? == "status"
+    assert h.model.connection.accept(refresh, 200, mput_status(12, 0, 1, "dream-2", "Promoted 2."), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    // Undo uses the reported run id; Sync now reports no paired hosts.
+    assert h.click("$page/catalog/card/actions/local/undo/action")
+    mput_draw(mut h)
+    let .Some(undo_req) = h.model.memory_page.state.take_device_request() else { assert false; return }
+    assert undo_req.kind == state.MemoryDeviceKind.Undo && undo_req.run_id == "dream-2"
+    assert h.model.memory_page.state.device_complete(mut h.model.connection, undo_req.id, true, "{}", now)
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.speak("$page/catalog/card/notice").contains("Undid the last Dream run.")
+    let .Some(after_undo) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(after_undo, 200, mput_status(12, 0, 1, "", ""), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    h.click("$page/catalog/card/actions/local/sync/action")
+    mput_draw(mut h)
+    assert h.speak("$page/catalog/card/notice").contains("No online paired hosts to sync with.")
+    let .Some(sync_status) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(sync_status.body).field("action")?.as_str()? == "status"
+}
+
+test "memory model picker harness saves per-model effort and family-bound member choices" {
+    let h = provide { std.sys.Host } { mput_open_memory(.Desktop, 1280.0, mput_memory(true), mput_test_agent())? }
+    let page = "surface/settings/detail/page/memory"
+    let .Some(status_req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(status_req, 200, mput_status(0, 0, 0, "", ""), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.speak("$page/capture/rows/capture-model/controls/picker/action").contains("Capture model")
+    assert h.speak("$page/capture/rows/capture-model/controls/picker/action").contains("Flash")
+    let .Some(surface)=h.find("$page/capture/rows") else {assert false;return}
+    let .Some(effort)=h.find("$page/capture/rows/capture-model/controls/reasoning/action") else {assert false;return}
+    let .Some(timing)=h.find("$page/capture/rows/timing/controls/value/action") else {assert false;return}
+    assert std.f32.abs(surface.x+surface.w-effort.x-effort.w-16.0)<1.5
+    assert std.f32.abs(timing.x+timing.w-effort.x-effort.w)<1.5
+    assert h.speak("$page/capture/rows/capture-model/controls/reasoning/action").contains("Default")
+    assert h.speak("$page/capture/rows/dream-model/controls/picker/action").contains("Pro")
+    assert h.find("$page/capture/rows/capture-model/controls/reset/action").is_none()
+    // Capture reasoning offers Default, Low, Medium and not High.
+    assert h.click("$page/capture/rows/capture-model/controls/reasoning/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.picker == "capture-effort"
+    assert h.find("surface/memory-picker/place/panel/body/options/option/#0/pick/action").is_some()
+    assert h.find("surface/memory-picker/place/panel/body/options/option/#2/pick/action").is_some()
+    assert h.find("surface/memory-picker/place/panel/body/options/option/#3/pick/action").is_none()
+    assert h.click("surface/memory-picker/place/panel/body/options/option/#1/pick/action")
+    mput_draw(mut h)
+    let .Some(capture_write) = h.model.connection.take() else { assert false; return }
+    let capture_mem = std.json.Cursor.new(capture_write.body).field("memory")?
+    assert capture_mem.field("captureProvider")?.as_str()? == "test-agent"
+    assert capture_mem.field("captureModel")?.as_str()? == "flash"
+    assert capture_mem.field("captureEffort")?.as_str()? == "low"
+    assert capture_mem.field("dreamProvider")?.as_str()? == "auto"
+    let capture_updated = mput_memory(true)
+        .replace("\"captureProvider\":\"auto\",\"captureModel\":\"\",\"captureEffort\":\"\",\"captureFast\":false",
+            "\"captureProvider\":\"test-agent\",\"captureModel\":\"flash\",\"captureEffort\":\"low\",\"captureFast\":false")
+    provide { std.sys.Host } { mput_accept_settings(mut h, capture_write, capture_updated)? }
+    mput_draw(mut h)
+    assert h.speak("$page/capture/rows/capture-model/controls/reasoning/action").contains("Low")
+    assert h.find("$page/capture/rows/capture-model/controls/reset/action").is_some()
+    // Dream reasoning High; then family-bound default pro family resolves Low to plain.
+    assert h.click("$page/capture/rows/dream-model/controls/reasoning/action")
+    mput_draw(mut h)
+    assert h.click("surface/memory-picker/place/panel/body/options/option/#2/pick/action")
+    mput_draw(mut h)
+    let .Some(dream_write) = h.model.connection.take() else { assert false; return }
+    let dream_mem = std.json.Cursor.new(dream_write.body).field("memory")?
+    assert dream_mem.field("dreamProvider")?.as_str()? == "test-agent"
+    assert dream_mem.field("dreamModel")?.as_str()? == "pro"
+    assert dream_mem.field("dreamEffort")?.as_str()? == "high"
+    assert dream_mem.field("captureEffort")?.as_str()? == "low"
+    let dream_updated = capture_updated
+        .replace("\"dreamProvider\":\"auto\",\"dreamModel\":\"\",\"dreamEffort\":\"\",\"dreamFast\":false",
+            "\"dreamProvider\":\"test-agent\",\"dreamModel\":\"pro\",\"dreamEffort\":\"high\",\"dreamFast\":false")
+    provide { std.sys.Host } { mput_accept_settings(mut h, dream_write, dream_updated)? }
+    mput_draw(mut h)
+    assert h.speak("$page/capture/rows/dream-model/controls/reasoning/action").contains("High")
+    assert h.model.memory_page.state.editor is .None
+    // Reset restores auto without touching the other model.
+    assert h.click("$page/capture/rows/dream-model/controls/reset/action")
+    mput_draw(mut h)
+    let .Some(reset_write) = h.model.connection.take() else { assert false; return }
+    let reset_mem = std.json.Cursor.new(reset_write.body).field("memory")?
+    assert reset_mem.field("dreamProvider")?.as_str()? == "auto"
+    assert reset_mem.field("dreamModel")?.as_str()? == ""
+    assert reset_mem.field("dreamEffort")?.as_str()? == ""
+    assert reset_mem.field("captureModel")?.as_str()? == "flash"
+    assert reset_mem.field("captureEffort")?.as_str()? == "low"
+}
+
+test "memory family picker harness keeps member on family re-pick with search" {
+    let h = provide { std.sys.Host } { mput_open_memory(.Desktop, 1280.0, mput_memory(true), mput_family_agent())? }
+    let page = "surface/settings/detail/page/memory"
+    let .Some(status_req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(status_req, 200, mput_status(0, 0, 0, "", ""), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.speak("$page/capture/rows/dream-model/controls/reasoning/action").contains("High")
+    assert h.click("$page/capture/rows/dream-model/controls/reasoning/action")
+    mput_draw(mut h)
+    let options = h.model.memory_page.state.picker_effort_options(.Dream)
+    assert options.len() == 2u64 && options[0].id == "low" && options[1].id == "high"
+    assert h.click("surface/memory-picker/place/panel/body/options/option/#0/pick/action")
+    mput_draw(mut h)
+    let .Some(low_write) = h.model.connection.take() else { assert false; return }
+    let low_mem = std.json.Cursor.new(low_write.body).field("memory")?
+    assert low_mem.field("dreamProvider")?.as_str()? == "test-agent"
+    assert low_mem.field("dreamModel")?.as_str()? == "plain"
+    assert low_mem.field("dreamEffort")?.as_str()? == ""
+    assert low_mem.field("dreamFast")?.as_bool()? == false
+    let low_updated = mput_memory(true)
+        .replace("\"dreamProvider\":\"auto\",\"dreamModel\":\"\",\"dreamEffort\":\"\",\"dreamFast\":false",
+            "\"dreamProvider\":\"test-agent\",\"dreamModel\":\"plain\",\"dreamEffort\":\"\",\"dreamFast\":false")
+    provide { std.sys.Host } { mput_accept_settings(mut h, low_write, low_updated)? }
+    mput_draw(mut h)
+    assert h.speak("$page/capture/rows/dream-model/controls/reasoning/action").contains("Low")
+    assert h.click("$page/capture/rows/dream-model/controls/picker/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.picker == "dream-model"
+    assert h.find("surface/memory-picker/place/panel/body/picker-search/input/edit").is_some()
+    h.input(.Focus(poraui.scene.id("surface/memory-picker/place/panel/body/picker-search/input/edit")))
+    h.input(.Commit { text: "Pro family" })
+    mput_draw(mut h)
+    assert h.speak("surface/memory-picker/place/panel/body/options/option/#0/pick/action").contains("Pro family")
+    assert h.click("surface/memory-picker/place/panel/body/options/option/#0/pick/action")
+    mput_draw(mut h)
+    // Same member kept: no settings write is published for a no-op.
+    assert h.model.connection.take().is_none()
+    assert h.speak("$page/capture/rows/dream-model/controls/reasoning/action").contains("Low")
+    assert h.model.memory_page.state.settings.dream_model == "plain"
+}
+
+test "memory hidden models stay labeled instead of raw ids" {
+    let memory = mput_memory(true)
+        .replace("\"captureProvider\":\"auto\",\"captureModel\":\"\",\"captureEffort\":\"\",\"captureFast\":false",
+            "\"captureProvider\":\"test-agent\",\"captureModel\":\"flash\",\"captureEffort\":\"\",\"captureFast\":false")
+        .replace("\"dreamProvider\":\"auto\",\"dreamModel\":\"\",\"dreamEffort\":\"\",\"dreamFast\":false",
+            "\"dreamProvider\":\"test-agent\",\"dreamModel\":\"pro\",\"dreamEffort\":\"\",\"dreamFast\":false")
+    let model = provide { std.sys.Host } { mput_model(.Desktop, memory, mput_hidden_agent())? }
+    // Default-hidden selected models stay labeled from raw capabilities.
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 844.0, true)
+    h.model.open_options("memory", true)
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    let page = "surface/settings/detail/page/memory"
+    assert h.speak("$page/capture/rows/capture-model/controls/picker/action").contains("Flash")
+    let .Some(surface)=h.find("$page/capture/rows") else {assert false;return}
+    let .Some(effort)=h.find("$page/capture/rows/capture-model/controls/reasoning/action") else {assert false;return}
+    let .Some(timing)=h.find("$page/capture/rows/timing/controls/value/action") else {assert false;return}
+    assert std.f32.abs(surface.x+surface.w-effort.x-effort.w-16.0)<1.5
+    assert std.f32.abs(timing.x+timing.w-effort.x-effort.w)<1.5
+    assert h.speak("$page/capture/rows/dream-model/controls/picker/action").contains("Pro")
+}
+
+test "memory catalog dialog desktop harness filters, edits, pins, adds and deletes" {
+    let h = provide { std.sys.Host } { mput_open_memory(.Desktop, 1280.0, mput_memory(true), mput_test_agent())? }
+    let page = "surface/settings/detail/page/memory"
+    let .Some(status_req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(status_req, 200, mput_status(3, 0, 0, "", ""), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.click("$page/catalog/card/actions/manage/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.catalog_open
+    let .Some(list_req) = h.model.connection.take() else { assert false; return }
+    assert list_req.body == "{\"action\":\"list\"}"
+    let dialog = "surface/memory-catalog/place/panel"
+    let first = mput_entry("m-project", "project", "project-fixture-001", "", "project",
+        "Memory settings are available on Electron, desktop web, and compact mobile web.",
+        "Memory settings are available on Electron, desktop web, and compact mobile web.", false, false)
+    let second = mput_entry("m-repo-fallback", "project", "missing-project", "github.com/acme/alpha-service",
+        "feedback", "Prefer explicit SQL migrations for schema changes.",
+        "Prefer explicit SQL migrations for schema changes.", true, true)
+    let third = mput_entry("m-global", "global", "", "", "user", "Works in CET timezone.",
+        "Works in CET timezone.", false, false)
+    assert h.model.connection.accept(list_req, 200, mput_list([first.clone(), second.clone(), third.clone()]), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.speak("$dialog/body/count").contains("3")
+    assert h.find("$dialog/body/list-area/list/row/#0").is_some()
+    assert h.speak("$dialog/body/list-area/list/row/#0/content/text/summary").contains("Memory settings are available")
+    assert h.speak("$dialog/body/list-area/list/row/#0/content/text/meta/scope/label").contains("Fixture Project")
+    assert h.speak("$dialog/body/list-area/list/row/#1/content/text/meta/pinned/label").contains("Pinned")
+    assert h.speak("$dialog/body/list-area/list/row/#1/content/text/meta/category").contains("Feedback")
+    assert h.speak("$dialog/body/list-area/list/row/#1/content/text/meta/locked").contains("Edited by you")
+    let .Some(entries_for_label) = h.model.memory_page.state.entries.clone() else { assert false; return }
+    assert state.memory_row_label(h.model.memory_page.state, h.model.connection, entries_for_label[1].clone()) == "acme/alpha-service"
+    assert h.find("$dialog/body/list-area/list/row/#1/content/text/meta/scope/label").is_some()
+    assert h.speak("$dialog/body/list-area/list/row/#2/content/text/meta/scope/label").contains("Global")
+    // Search matches resolved project names and updates the header count; clear restores rows.
+    let search_path = "$dialog/body/toolbar/search-cell/search-box/inner/field/search/edit"
+    assert h.find(search_path).is_some()
+    h.input(.Focus(poraui.scene.id(search_path)))
+    h.input(.Commit { text: "Fixture Project" })
+    mput_draw(mut h)
+    assert h.model.memory_page.state.visible_count == 1u64
+    assert h.speak("$dialog/body/count").contains("1 / 3")
+    assert h.model.memory_page.state.query == "Fixture Project"
+    assert h.click("$dialog/body/toolbar/search-cell/search-box/inner/clear/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.visible_count == 3u64 && h.model.memory_page.state.query.is_empty()
+    // Scope picker filters by project and Clear filters resets.
+    assert h.click("$dialog/body/toolbar/scope/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.picker == "catalog-scope"
+    assert h.click("surface/memory-picker/place/panel/body/options/option/#3/pick/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.active_scope == "project:missing-project"
+    assert h.model.memory_page.state.visible_count == 1u64
+    h.input(.Focus(poraui.scene.id(search_path)))
+    h.input(.Commit { text: "zzzzzz" })
+    mput_draw(mut h)
+    assert h.model.memory_page.state.visible_count == 0u64
+    assert h.speak("$dialog/body/list-area/noresults/title").contains("No results")
+    assert h.click("$dialog/body/list-area/noresults/clear/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.visible_count == 3u64
+    // Opening edit from row preserves body; cancel restores focus to the row Edit button.
+    assert h.click("$dialog/body/list-area/list/row/#1/content/actions/edit/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.editor is .Some(_)
+    assert h.model.memory_page.editor_text.value() == "Prefer explicit SQL migrations for schema changes."
+    assert h.find("surface/memory-editor/place/panel").is_some()
+    assert h.scene.focused() == poraui.scene.id("surface/memory-editor/place/panel/field/entry/input")
+    assert h.speak("surface/memory-editor/place/panel/scope-field/label").contains("Scope")
+    assert h.find("surface/memory-editor/place/panel/scope-field/scope/action").is_some()
+    assert h.click("surface/memory-editor/place/panel/footer/cancel/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.editor is .None
+    assert h.scene.focused() == poraui.scene.id("$dialog/body/list-area/list/row/#1/content/actions/edit/action")
+    // Pin toggles and refreshes both list and status.
+    assert h.click("$dialog/body/list-area/list/row/#1/content/actions/pin/action")
+    mput_draw(mut h)
+    let .Some(pin_req) = h.model.connection.take() else { assert false; return }
+    let pin_entry = std.json.Cursor.new(pin_req.body).field("entry")?
+    assert pin_entry.field("id")?.as_str()? == "m-repo-fallback"
+    assert !pin_entry.field("pinned")?.as_bool()?
+    assert pin_entry.field("body")?.as_str()? == "Prefer explicit SQL migrations for schema changes."
+    assert h.model.connection.accept(pin_req, 200, mput_save(mput_entry("m-repo-fallback", "project", "missing-project", "github.com/acme/alpha-service", "feedback", "Prefer explicit SQL migrations for schema changes.", "Prefer explicit SQL migrations for schema changes.", false, true)), "")
+    h.model.update_memory_page()
+    let .Some(pin_list) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(pin_list.body).field("action")?.as_str()? == "list"
+    assert h.model.connection.accept(pin_list, 200, mput_list([first.clone(), second.clone(), third.clone()]), "")
+    let .Some(pin_status) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(pin_status.body).field("action")?.as_str()? == "status"
+    assert h.model.connection.accept(pin_status, 200, mput_status(3, 0, 0, "", ""), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    // Delete requires confirmation; cancel keeps the row, confirm deletes and refreshes.
+    assert h.click("$dialog/body/list-area/list/row/#2/content/actions/delete/action")
+    mput_draw(mut h)
+    assert h.find("surface/memory-delete/place/panel").is_some()
+    assert h.speak("surface/memory-delete/place/panel/title/text").contains("Delete memory?")
+    assert h.speak("surface/memory-delete/place/panel/detail").contains("This memory will be permanently removed.")
+    assert h.click("surface/memory-delete/place/panel/actions/cancel/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.delete_confirm_id.is_empty()
+    assert h.model.connection.take().is_none()
+    assert h.click("$dialog/body/list-area/list/row/#2/content/actions/delete/action")
+    mput_draw(mut h)
+    assert h.click("surface/memory-delete/place/panel/actions/confirm/action")
+    mput_draw(mut h)
+    let .Some(delete_req) = h.model.connection.take() else { assert false; return }
+    assert delete_req.body == "{\"action\":\"delete\",\"id\":\"m-global\"}"
+    assert h.model.connection.accept(delete_req, 200, "{\"action\":\"delete\",\"result\":{\"ok\":true}}", "")
+    h.model.update_memory_page()
+    let .Some(del_list) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(del_list, 200, mput_list([first.clone(), second]), "")
+    let .Some(del_status) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(del_status, 200, mput_status(2, 0, 0, "", ""), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.model.memory_page.state.visible_count == 2u64
+    // Close dialog and reopen empty state to add a memory with Pin to top and Ctrl+Enter.
+    assert h.click("surface/memory-catalog/place/panel/title/close/action")
+    mput_draw(mut h)
+    assert !h.model.memory_page.state.catalog_open
+    assert h.click("$page/catalog/card/actions/manage/action")
+    mput_draw(mut h)
+    let .Some(empty_req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(empty_req, 200, mput_list([]), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.speak("$dialog/body/list-area/empty/copy/title").contains("No memories yet.")
+    assert h.click("$dialog/body/list-area/empty/add/action")
+    mput_draw(mut h)
+    assert h.speak("surface/memory-editor/place/panel/title/text").contains("Add a memory")
+    let input_path = "surface/memory-editor/place/panel/field/entry/input"
+    assert h.scene.focused() == poraui.scene.id(input_path)
+    h.input(.Focus(poraui.scene.id(input_path)))
+    h.input(.Commit { text: "Use strict TypeScript checks" })
+    mput_draw(mut h)
+    assert h.model.memory_page.editor_text.value() == "Use strict TypeScript checks"
+    assert h.click("surface/memory-editor/place/panel/pin-row/toggle/action")
+    mput_draw(mut h)
+    h.input(.Focus(poraui.scene.id(input_path)))
+    h.input(.Key { key: .Enter, mods: ui.Mods { ctrl: true } })
+    mput_draw(mut h)
+    let .Some(add_req) = h.model.connection.take() else { assert false; return }
+    let add_entry = std.json.Cursor.new(add_req.body).field("entry")?
+    assert add_entry.field("scope")?.as_str()? == "global"
+    assert add_entry.field("category")?.as_str()? == "user"
+    assert add_entry.field("summary")?.as_str()? == "Use strict TypeScript checks"
+    assert add_entry.field("body")?.as_str()? == "Use strict TypeScript checks"
+    assert add_entry.field("polarity")?.as_str()? == "positive"
+    assert add_entry.field("pinned")?.as_bool()?
+    let created = mput_entry("m-new", "global", "", "", "user", "Use strict TypeScript checks",
+        "Use strict TypeScript checks", true, false)
+    assert h.model.connection.accept(add_req, 200, mput_save(created), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.model.memory_page.state.editor is .None
+    let .Some(after_add_list) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(after_add_list, 200, mput_list([mput_entry("m-new", "global", "", "", "user", "Use strict TypeScript checks", "Use strict TypeScript checks", true, false)]), "")
+    let .Some(after_add_status) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(after_add_status, 200, mput_status(1, 0, 0, "", ""), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.speak("$dialog/body/list-area/list/row/#0/content/text/summary").contains("Use strict TypeScript checks")
+}
+
+test "memory catalog dialog harness chunks 130 rows, shows more, spans search and keeps expanded page on pin" {
+    let h = provide { std.sys.Host } { mput_open_memory(.Desktop, 1280.0, mput_memory(true), mput_test_agent())? }
+    let page = "surface/settings/detail/page/memory"
+    let .Some(status_req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(status_req, 200, mput_status(130, 0, 0, "", ""), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.click("$page/catalog/card/actions/manage/action")
+    mput_draw(mut h)
+    let .Some(list_req) = h.model.connection.take() else { assert false; return }
+    let many: Vec<str> = []
+    for i in 0..130u64 {
+        let summary = "Catalog memory entry #${i + 1}"
+        many.push(mput_entry("m-$i", "global", "", "", "user", summary, summary, false, false))
+    }
+    assert h.model.connection.accept(list_req, 200, mput_list(many), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    let dialog = "surface/memory-catalog/place/panel"
+    assert h.speak("$dialog/body/count").contains("130")
+    assert h.find("$dialog/body/list-area/list/row/#0").is_some()
+    assert h.find("$dialog/body/list-area/list/row/#124").is_none()
+    let search_path = "$dialog/body/toolbar/search-cell/search-box/inner/field/search/edit"
+    h.input(.Focus(poraui.scene.id(search_path)))
+    h.input(.Commit { text: "#125" })
+    mput_draw(mut h)
+    assert h.find("$dialog/body/list-area/list/row/#0").is_some()
+    assert h.model.memory_page.state.visible_count == 1u64
+    assert h.find("$dialog/body/list-area/list/more-row/more/action").is_none()
+    assert h.click("$dialog/body/toolbar/search-cell/search-box/inner/clear/action")
+    mput_draw(mut h)
+    assert h.find("$dialog/body/list-area/list/row/#0").is_some()
+    assert h.find("$dialog/body/list-area/list/row/#124").is_none()
+    let .Some(list_box) = h.find("$dialog/body/list-area/list") else { assert false; return }
+    h.input(.Wheel { x: list_box.x + list_box.w * 0.5, y: list_box.y + list_box.h * 0.5, dy: 20000.0 })
+    mput_draw(mut h)
+    assert h.click("$dialog/body/list-area/list/more-row/more/action")
+    mput_draw(mut h)
+    assert h.find("$dialog/body/list-area/list/row/#124").is_some()
+    assert h.find("$dialog/body/list-area/list/more-row/more/action").is_none()
+    assert h.model.memory_page.state.page_limit == 200u64
+    assert h.model.memory_page.state.editor is .None
+    // Pinning a row refreshes the list without collapsing the expanded page.
+    let .Some(list_box2) = h.find("$dialog/body/list-area/list") else { assert false; return }
+    h.input(.Wheel { x: list_box2.x + list_box2.w * 0.5, y: list_box2.y + list_box2.h * 0.5, dy: -20000.0 })
+    mput_draw(mut h)
+    assert h.click("$dialog/body/list-area/list/row/#0/content/actions/pin/action")
+    mput_draw(mut h)
+    let .Some(pin_req) = h.model.connection.take() else { assert false; return }
+    let pin_entry = std.json.Cursor.new(pin_req.body).field("entry")?
+    assert pin_entry.field("id")?.as_str()? == "m-0" && pin_entry.field("pinned")?.as_bool()?
+    assert h.model.connection.accept(pin_req, 200, mput_save(mput_entry("m-0", "global", "", "", "user", "Catalog memory entry #1", "Catalog memory entry #1", true, false)), "")
+    h.model.update_memory_page()
+    let .Some(refresh_list) = h.model.connection.take() else { assert false; return }
+    let refreshed: Vec<str> = []
+    for i in 0..130u64 {
+        let summary = "Catalog memory entry #${i + 1}"
+        refreshed.push(mput_entry("m-$i", "global", "", "", "user", summary, summary, i == 0u64, false))
+    }
+    assert h.model.connection.accept(refresh_list, 200, mput_list(refreshed), "")
+    let .Some(refresh_status) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(refresh_status, 200, mput_status(130, 0, 0, "", ""), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.find("$dialog/body/list-area/list/row/#124").is_some()
+    assert h.model.memory_page.state.editor is .None
+}
+
+test "memory settings compact browser navigates Desktop Settings rows and renders full width" {
+    let model = provide { std.sys.Host } { mput_model(.Browser, mput_memory(true), mput_test_agent())? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.model.page = .Home
+    h.model.open_options("general", false)
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    let sidebar = "surface/settings/sidebar"
+    assert h.find("$sidebar/device/option/#6/open/action").is_some()
+    assert h.click("$sidebar/device/option/#6/open/action")
+    mput_draw(mut h)
+    assert h.model.directory.paired
+    assert h.speak("$sidebar/host/option/#5/open/action").contains("Memory")
+    assert h.click("$sidebar/host/option/#5/open/action")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.model.directory.active == "memory" && h.model.memory_page.state.active
+    let .Some(status_req) = h.model.connection.take() else { assert false; return }
+    assert status_req.body == "{\"action\":\"status\"}"
+    assert h.model.connection.accept(status_req, 200, mput_status(4, 1, 0, "", ""), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    let page = "surface/settings/detail/page"
+    let .Some(content) = h.find("$page/memory") else { assert false; return }
+    assert content.x >= 0.0 && content.w <= 390.0 && content.w > 300.0
+    assert h.speak("$page/memory/description").contains("Remember preferences")
+    assert h.speak("$page/memory/capture/rows/timing/text/label").contains("When to capture")
+    assert h.find("$page/memory/catalog/card/actions/manage/action").is_some()
+    // Local desktop-only actions are hidden on the paired browser host.
+    assert h.find("$page/memory/catalog/card/actions/local/dream/action").is_none()
+    assert h.find("$page/memory/catalog/card/actions/local/sync/action").is_none()
+    // Resize to desktop web keeps the memory page and switches controls to desktop layout.
+    h.input(.Resize { width: 1280.0, height: 844.0 })
+    mput_draw(mut h)
+    assert h.find("surface/settings/sidebar").is_some()
+    assert h.find("$page/memory/capture/rows/timing/controls/value/action").is_some()
+}
+
+test "memory catalog compact harness uses action sheet, search sheet and editor modal" {
+    let h = provide { std.sys.Host } { mput_open_memory(.Browser, 390.0, mput_memory(true), mput_test_agent())? }
+    let page = "surface/settings/detail/page/memory"
+    let .Some(status_req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(status_req, 200, mput_status(1, 0, 0, "", ""), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.click("$page/catalog/card/actions/manage/action")
+    mput_draw(mut h)
+    let .Some(list_req) = h.model.connection.take() else { assert false; return }
+    let mobile = mput_entry("m-mobile", "project", "project-fixture-001", "", "project",
+        "Compact mobile memory", "Compact mobile memory", false, false)
+    assert h.model.connection.accept(list_req, 200, mput_list([mobile.clone()]), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    let dialog = "surface/memory-catalog/place/panel"
+    assert h.find("$dialog/body/toolbar/search/action").is_some()
+    assert h.find("$dialog/body/toolbar/add/action").is_some()
+    assert h.find("$dialog/body/list-area/list/row/#0/content/menu/action").is_some()
+    // Add from compact toolbar opens full-screen editor; cancel returns.
+    assert h.click("$dialog/body/toolbar/add/action")
+    mput_draw(mut h)
+    assert h.speak("surface/memory-editor/place/panel/title/text").contains("Add a memory")
+    assert h.find("surface/memory-editor/place/panel/field/entry/input").is_some()
+    assert h.click("surface/memory-editor/place/panel/footer/cancel/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.editor is .None
+    // Action sheet opens for the row; Edit opens the editor; cancel restores menu focus.
+    assert h.click("$dialog/body/list-area/list/row/#0/content/menu/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.mobile_actions_id == "m-mobile"
+    assert h.find("surface/memory-actions/place/panel").is_some()
+    assert h.speak("surface/memory-actions/place/panel/title/header/caption/text").contains("Memory actions")
+    assert h.click("surface/memory-actions/place/panel/content/menu/edit/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.mobile_actions_id.is_empty() && h.model.memory_page.state.editor is .Some(_)
+    assert h.model.memory_page.editor_text.value() == "Compact mobile memory"
+    assert h.click("surface/memory-editor/place/panel/footer/cancel/action")
+    mput_draw(mut h)
+    assert h.scene.focused() == poraui.scene.id("$dialog/body/list-area/list/row/#0/content/menu/action")
+    // Delete needs in-sheet confirmation; cancel stays in sheet, confirm deletes.
+    assert h.click("$dialog/body/list-area/list/row/#0/content/menu/action")
+    mput_draw(mut h)
+    assert h.click("surface/memory-actions/place/panel/content/menu/delete/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.mobile_confirm_delete
+    assert h.speak("surface/memory-actions/place/panel/content/confirm/title").contains("Delete memory?")
+    assert h.click("surface/memory-actions/place/panel/content/confirm/actions/cancel/action")
+    mput_draw(mut h)
+    assert !h.model.memory_page.state.mobile_confirm_delete && !h.model.memory_page.state.mobile_actions_id.is_empty()
+    assert h.click("surface/memory-actions/place/panel/content/menu/delete/action")
+    mput_draw(mut h)
+    assert h.click("surface/memory-actions/place/panel/content/confirm/actions/confirm/action")
+    mput_draw(mut h)
+    let .Some(delete_req) = h.model.connection.take() else { assert false; return }
+    assert delete_req.body == "{\"action\":\"delete\",\"id\":\"m-mobile\"}"
+    assert h.model.connection.accept(delete_req, 200, "{\"action\":\"delete\",\"result\":{\"ok\":true}}", "")
+    h.model.update_memory_page()
+    let .Some(del_list) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(del_list, 200, mput_list([]), "")
+    let .Some(del_status) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(del_status, 200, mput_status(0, 0, 0, "", ""), "")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.speak("$dialog/body/list-area/empty/copy/title").contains("No memories yet.")
+    // Compact search sheet opens from the bottom toolbar and edits the query.
+    assert h.click("$dialog/body/toolbar/search/action")
+    mput_draw(mut h)
+    assert h.model.memory_page.state.mobile_search_open
+    assert h.find("surface/memory-search/place/panel").is_some()
+    let sheet_search = "surface/memory-search/place/panel/content/search-box/inner/field/search/edit"
+    assert h.find(sheet_search).is_some()
+    h.input(.Focus(poraui.scene.id(sheet_search)))
+    h.input(.Commit { text: "needs" })
+    mput_draw(mut h)
+    assert h.model.memory_page.state.query == "needs"
+    assert h.model.memory_page.state.mobile_search_open
+}
+
+test "memory settings unavailable without operate scope shows the alert and issues no catalog read" {
+    let model = provide { std.sys.Host } { mput_model(.Desktop, mput_memory(true), mput_test_agent())? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 844.0, true)
+    h.model.connection.scopes = 1u64
+    h.model.open_options("memory", true)
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    let page = "surface/settings/detail/page/memory"
+    assert h.model.memory_page.state.active && !h.model.memory_page.state.can_manage
+    assert h.model.connection.take().is_none()
+    assert h.speak("$page/catalog/unavailable/content/status-title").contains("Memory catalog management is unavailable on this connection.")
+    assert h.find("$page/catalog/card/actions/manage/action").is_none()
+    // Settings writes also require the operate scope.
+    assert h.click("$page/general/rows/enabled/toggle/action")
+    mput_draw(mut h)
+    assert !h.model.prefs.pending && h.model.connection.take().is_none()
+}

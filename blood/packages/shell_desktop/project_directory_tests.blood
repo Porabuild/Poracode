@@ -1,0 +1,49 @@
+namespace shell_desktop
+
+test "create_project_directory creates a new folder under its parent and returns its path" {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let parent = std.path.resolve("../tmp/blood")?
+        let area = std.test.TempDir.new_in(parent, "proj-dir-")?
+        defer { std.test.TempDir.close_quiet(move area) }
+        let kind = if std.os.target() is .Windows { "windows" } else { "posix" }
+        let created = create_project_directory(area.path(), "new-app", kind)?
+        let expected = join_project_directory(area.path(), "new-app", kind)
+        assert created == expected
+        assert std.sys.Fs.exists(expected)?
+        assert std.sys.Fs.lstat(expected)?.kind == .Dir
+    }
+}
+
+test "create_project_directory refuses duplicate folders and missing parents with clear errors" {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let parent = std.path.resolve("../tmp/blood")?
+        let area = std.test.TempDir.new_in(parent, "proj-dir-err-")?
+        defer { std.test.TempDir.close_quiet(move area) }
+        let kind = if std.os.target() is .Windows { "windows" } else { "posix" }
+        let _ = create_project_directory(area.path(), "dup", kind)?
+
+        let dup_msg = create_project_directory(area.path(), "dup", kind) catch {
+            ProjectDirError { message, .. } => message
+        }
+        assert dup_msg.contains("already exists")
+
+        let missing = join_project_directory(area.path(), "missing", kind)
+        let missing_msg = create_project_directory(missing, "app", kind) catch {
+            ProjectDirError { message, .. } => message
+        }
+        assert missing_msg.contains("no longer exists")
+    }
+}
+
+test "describe_mkdir_error maps permission, space, missing-parent, non-dir and fallback errors" {
+    assert describe_mkdir_error("EACCES", "", "x").contains("permission")
+    assert describe_mkdir_error("EPERM", "", "x").contains("permission")
+    assert describe_mkdir_error("ENOSPC", "", "x").contains("disk space")
+    assert describe_mkdir_error("ENOENT", "", "x").contains("no longer exists")
+    assert describe_mkdir_error("ENOTDIR", "", "x").contains("not a folder")
+    assert describe_mkdir_error("EEXIST", "", "x").contains("already exists")
+    assert describe_mkdir_error("UNKNOWN", "boom", "x") == "boom"
+    assert describe_mkdir_error("UNKNOWN", "", "x") == "Couldn't create \"x\"."
+}

@@ -1,0 +1,216 @@
+/// Review reads and writes belong to a host, epoch and selection.
+namespace state
+
+@derive(Copy)
+pub enum ReviewSection {Files,Diff,Commits,Events,Reviews}
+
+@derive(Copy)
+pub struct ReviewLimits {
+    pub files:u64=200
+    pub diff:u64=400
+    pub commits:u64=60
+    pub events:u64=80
+    pub reviews:u64=60
+}
+
+pub fn ReviewLimits.reveal(mut next:ReviewLimits,section:ReviewSection) {
+    match section {
+        .Files=>next.files=next.files.saturating_add(200)
+        .Diff=>next.diff=next.diff.saturating_add(400)
+        .Commits=>next.commits=next.commits.saturating_add(60)
+        .Events=>next.events=next.events.saturating_add(80)
+        .Reviews=>next.reviews=next.reviews.saturating_add(60)
+    }
+}
+
+priv struct PrListPending {
+    token: u64
+    generation: u64
+    project: str
+    operation: str
+    state: protocol.PrListState
+}
+
+priv struct PrDetailPending {
+    token: u64
+    generation: u64
+    kind: str
+    identity: str
+}
+
+priv struct PrActionPending {
+    token: u64
+    selection:u64=0
+    kind: str
+    project: str
+    location: str
+    number: u64
+    pr_key: str
+    cache_key: str
+    source: Option<protocol.Source> = .None
+    source_id: str
+    head: str = ""
+    method: str = ""
+    admin: bool = false
+    decision: str = ""
+    expected_body: str = ""
+    title: str = ""
+    body: str = ""
+    title_changed: bool = false
+    body_changed: bool = false
+    final_title: str = ""
+    final_body: str = ""
+    previous: Option<protocol.PrData> = .None
+}
+
+priv struct PrListCache {
+    at: i64
+    host: str
+    project: str
+    location: str
+    state: protocol.PrListState
+    result: protocol.ListResult
+}
+
+pub struct PullRequests {
+    priv client:str=""
+    priv endpoint:str=""
+    pub open: bool = false
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub project: str = ""
+    pub revision: u64 = 0
+
+    pub list_state: protocol.PrListState = .Open
+    pub sort: protocol.PrSort = .Updated
+    pub filters: protocol.PrListFilters = protocol.PrListFilters {}
+    pub query: str = ""
+    pub search_open: bool = false
+    pub reference_miss: bool = false
+    pub collapsed: Vec<str> = []
+
+    pub loading: bool = false
+    pub loading_rows: bool = false
+    pub projects: Vec<protocol.Project> = []
+    pub entries: Vec<protocol.PrEntry> = []
+    pub failures: Vec<protocol.PrFailure> = []
+    pub list_generation: u64 = 0
+
+    pub selected: bool = false
+    pub selected_key: str = ""
+    pub checkout:ReviewCheckout=ReviewCheckout.new()
+    pub detail_project: str = ""
+    pub detail_location: str = ""
+    pub detail_number: u64 = 0
+    pub detail_pr_key: str = ""
+    pub detail_cache_key: str = ""
+    pub detail_worktree: str = ""
+    pub detail_skip_sync: bool = true
+    pub detail_source: Option<protocol.Source> = .None
+    priv selection:u64=0
+    pub detail_head: str = ""
+    pub detail_generation: u64 = 0
+    pub loading_detail: bool = false
+    pub detail_loaded: bool = false
+    pub content_ready: bool = false
+    pub load_error: str = ""
+    pub pr: Option<protocol.PrData> = .None
+    pub details: Option<protocol.Details> = .None
+    pub body_markdown: Markdown = Markdown {}
+    pub detail_files: Vec<protocol.PrFile> = []
+    pub patch:Patch=Patch {}
+    pub limits:ReviewLimits=ReviewLimits {}
+    pub detail_threads: Vec<protocol.ReviewThread> = []
+    pub detail_stack: Option<protocol.StackInfo> = .None
+
+    pub tab: protocol.PrTab = .Summary
+    pub focus:ReviewFocus=ReviewFocus {}
+    pub timeline_menu:bool=false
+    pub sidebar_hidden:bool=false
+    pub sidebar_open:bool=false
+    pub host_menu:bool=false
+    pub checks_expanded:bool=false
+    pub check_due:u64=0
+    pub check_time:i64=0
+    pub link:str=""
+    priv source_link:bool=false
+    pub link_index:u64=0
+    pub link_generation:u64=0
+    pub filter_menu: bool = false
+    pub sort_menu: bool = false
+    pub checkout_menu: bool = false
+    pub state_menu: bool = false
+    pub more_menu: bool = false
+    pub merge_menu: bool = false
+    pub review_menu: bool = false
+    pub editing_title: bool = false
+    pub editing_body: bool = false
+    pub edit_title: str = ""
+    pub edit_body: str = ""
+
+    pub action_kind: str = ""
+    pub action_error: str = ""
+    pub action_notice: str = ""
+    priv retry_head:str=""
+    pub retry_admin: bool = false
+    pub retry_method: str = ""
+    pub preferred_merge: str = "squash"
+
+    pub merge_method: str = ""
+    pub merge_bypass: bool = false
+    pub merge_enqueue: bool = false
+    pub merge_head: str = ""
+
+    pub comment_draft: str = ""
+    pub review_open: bool = false
+    pub review_decision: str = "comment"
+    pub review_body: str = ""
+
+    priv next_project:u64=0
+    priv list_pending: Vec<PrListPending> = []
+    priv forge_dirty:bool=false
+    priv detail_pending: Vec<PrDetailPending> = []
+    priv action: Option<PrActionPending> = .None
+    priv results: std.OrderedMap<str, protocol.ListResult> = std.OrderedMap.new<str, protocol.ListResult>()
+    priv viewers: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    priv cache: Vec<PrListCache> = []
+    priv row_overrides: std.OrderedMap<str, protocol.PrData> = std.OrderedMap.new<str, protocol.PrData>()
+}
+
+pub fn PullRequests.new() -> PullRequests { PullRequests {} }
+
+priv fn failure_text(code: str) -> str {
+    if code.is_empty() { return "Request failed" }
+    match code {
+        "unavailable" => "Host unreachable"
+        "permission_denied" | "forbidden" => "Permission denied"
+        "not_found" => "Not found"
+        "head_changed" => "The pull request head changed. Refresh and review it before merging."
+        "scopes" => "Permission denied"
+        _ => code.clone()
+    }
+}
+
+priv fn pr_matches_owner(p:PullRequests,c:Connection)->bool {
+    p.host==c.host_id && p.client==c.nonce && p.endpoint==c.endpoint
+}
+
+priv fn pr_current_owner(p:PullRequests,c:Connection)->bool {
+    pr_matches_owner(p,c) && p.epoch==c.epoch
+}
+
+priv fn pr_release_token(p:PullRequests,mut c:Connection,token:u64) {
+    pr_retire(mut c,token,p.host,p.epoch,p.client,p.endpoint)
+}
+
+priv fn release_all(mut p: PullRequests, mut c: Connection) {
+    p.clear_review_focus(mut c)
+    pr_release_token(p,mut c,p.checkout.token)
+    p.checkout=ReviewCheckout.new()
+    for item in p.list_pending {pr_release_token(p,mut c,item.token)}
+    p.list_pending.clear()
+    for item in p.detail_pending {pr_release_token(p,mut c,item.token)}
+    p.detail_pending.clear()
+    if p.action is .Some(pending) {pr_release_token(p,mut c,pending.token)}
+    p.action = .None
+}

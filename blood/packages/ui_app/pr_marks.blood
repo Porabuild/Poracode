@@ -1,0 +1,100 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum PrMarkGlyph { MergeQueue, Open, Merged, Closed, Draft }
+
+@derive(Copy, Eq)
+pub enum PrMarkTone { Merged, Muted, Danger, Warning, Success, Draft }
+
+@derive(Copy, Eq)
+pub struct PrMarkResolved {
+    pub glyph: PrMarkGlyph
+    pub tone: PrMarkTone
+}
+
+@derive(Copy, Eq)
+pub struct PrStateFlags {
+    pub is_draft: bool = false
+    pub in_merge_queue: bool = false
+}
+
+/// Canonical PR status glyph and colour role. The order matches PrStateIcon:
+/// merge queue only for open non-draft PRs, merged, closed, draft, open.
+fn pr_neutral_tone(tone:str,fallback:PrMarkTone) -> PrMarkTone {
+    match tone {
+        "merged"=>.Merged
+        "draft"=>.Draft
+        "danger"=>.Danger
+        "warning"=>.Warning
+        "success"=>.Success
+        _=>fallback
+    }
+}
+
+pub fn pr_mark_resolve(state:str,flags:PrStateFlags,tone:str) -> PrMarkResolved {
+    if flags.in_merge_queue && state=="open" && !flags.is_draft {
+        return PrMarkResolved {glyph:.MergeQueue,tone:pr_neutral_tone(tone,.Warning)}
+    }
+    if state=="merged" {return PrMarkResolved {glyph:.Merged,tone:.Merged}}
+    if state=="closed" {return PrMarkResolved {glyph:.Closed,tone:.Danger}}
+    if state=="draft" || flags.is_draft {return PrMarkResolved {glyph:.Draft,tone:.Muted}}
+    PrMarkResolved {glyph:.Open,tone:pr_neutral_tone(tone,.Success)}
+}
+
+pub fn pr_mark_tint(s: Model, t: poraui.theme.Theme, tone: PrMarkTone) -> poraui.core.RgbaColor {
+    match tone {
+        .Merged => poraui.core.rgba32(s.appearance_ui.css.view().paint.pr_merged)
+        .Muted => t.muted
+        .Draft => poraui.core.rgba32(s.appearance_ui.css.view().paint.pr_draft)
+        .Danger => t.danger
+        .Warning => t.warning
+        .Success => t.success
+    }
+}
+
+priv fn pm_pt(x: f32, y: f32, k: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x * k, y * k)
+}
+
+priv fn pm_draw_merge_queue(mut v: ui.View<Msg>, key: str, side: f32, tint: poraui.core.RgbaColor) {
+    v.canvas_static(key, ui.Size { w: side, h: side }) { mut ctx =>
+        let k = side / 16.0
+        let pen = ui.canvas.StrokeStyle { width: 1.5 * k, ink: poraui.ink(tint), caps: ui.CAP_ROUND }
+        ctx.arc(pm_pt(4.0, 4.0, k), 1.75 * k, 0.0, std.f32.TAU, pen)
+        ctx.arc(pm_pt(4.0, 12.0, k), 1.75 * k, 0.0, std.f32.TAU, pen)
+        ctx.arc(pm_pt(12.0, 8.0, k), 1.75 * k, 0.0, std.f32.TAU, pen)
+        ctx.line(pm_pt(4.0, 5.75, k), pm_pt(4.0, 10.25, k), pen)
+        ctx.line(pm_pt(5.75, 4.0, k), pm_pt(7.5, 4.0, k), pen)
+        ctx.cubic_bezier(pm_pt(7.5, 4.0, k), pm_pt(8.88, 4.0, k), pm_pt(10.0, 5.12, k), pm_pt(10.0, 6.5, k), pen)
+        ctx.line(pm_pt(10.0, 6.5, k), pm_pt(10.0, 8.0, k), pen)
+        ctx.line(pm_pt(10.0, 8.0, k), pm_pt(10.25, 8.0, k), pen)
+        ctx.line(pm_pt(5.75, 12.0, k), pm_pt(7.5, 12.0, k), pen)
+        ctx.cubic_bezier(pm_pt(7.5, 12.0, k), pm_pt(8.88, 12.0, k), pm_pt(10.0, 10.88, k), pm_pt(10.0, 9.5, k), pen)
+        ctx.line(pm_pt(10.0, 9.5, k), pm_pt(10.0, 8.0, k), pen)
+    }
+}
+
+
+priv fn project_mark_label(mut v: ui.View<Msg>, label: str) {
+    if label.is_empty() { v.decorative() } else { v.describe(ui.READ_ONLY, label) }
+}
+
+
+/// Canonical pull request status glyph with the renderer's default 14 pt size,
+/// tone roles and merge-queue geometry. `label` supplies host-provided text.
+pub fn pr_state_icon(s: Model, mut v: ui.View<Msg>, key: str, t: poraui.theme.Theme,
+    state: str = "", flags: PrStateFlags = PrStateFlags {}, tone: str = "",
+    side: f32 = 14.0, label: str = "") {
+    let resolved = pr_mark_resolve(state, flags, tone)
+    let tint = pr_mark_tint(s, t, resolved.tone)
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        match resolved.glyph {
+            .MergeQueue => pm_draw_merge_queue(mut v, "vector", side, tint)
+            .Open => status_glyph(s,mut v,"vector",.Builtin(.GitPullRequest),side,tint,t.background)
+            .Merged => status_glyph(s,mut v,"vector",.Builtin(.GitMerge),side,tint,t.background)
+            .Closed => status_glyph(s,mut v,"vector",.Builtin(.GitPullRequestClosed),side,tint,t.background)
+            .Draft => status_glyph(s,mut v,"vector",.Builtin(.GitPullRequestDraft),side,tint,t.background)
+        }
+    }
+    project_mark_label(mut v, label)
+}

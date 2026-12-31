@@ -1,0 +1,444 @@
+/// Provider-agnostic usage window bar track model, forward pace projection,
+/// and per-model/sub-bucket breakdown tooltip formatting and toggle state.
+namespace state
+
+pub const USAGE_BREAKDOWN_MAX_ROWS: u64 = 8
+priv const USAGE_MIN_ELAPSED_FRACTION: f64 = 0.05
+priv const USAGE_MIN_USED_PERCENT: f64 = 1.0
+priv const USAGE_MIN_MS: u64 = 60000
+priv const USAGE_HOUR_MS: u64 = 3600000
+priv const USAGE_DAY_MS: u64 = 86400000
+
+@derive(Copy, Eq)
+pub enum UsageBarTone { Normal, Warning, Danger, Unknown }
+
+@derive(Copy)
+pub struct UsageProjection {
+    pub elapsed_fraction: f64
+    pub projected_percent: f64
+    pub pace_delta: f64
+    pub lasts_to_reset: bool
+    pub runs_out_at: Option<u64> = .None
+}
+
+pub struct UsageBarPaceSummary {
+    pub text: str
+    pub tone: UsageBarTone
+}
+
+pub struct UsageBarTrackModel {
+    pub is_finite: bool
+    pub value_now: u64
+    pub value_text: Option<str> = .None
+    pub exhausted: bool = false
+    pub exhausted_danger_track: bool = false
+    pub solid_width_percent: f64 = 0.0
+    pub has_trajectory: bool = false
+    pub trajectory_left_percent: f64 = 0.0
+    pub trajectory_width_percent: f64 = 0.0
+    pub show_marker: bool = false
+    pub marker_left_percent: f64 = 0.0
+    pub fill_tone: UsageBarTone = .Unknown
+    pub projected_tone: UsageBarTone = .Unknown
+}
+
+pub struct UsageBreakdownRow {
+    pub index: u64
+    pub label: str
+    pub amount_text: str = ""
+    pub share_text: str = ""
+    pub tokens_text: str = ""
+}
+
+pub struct UsageBreakdownTooltipModel {
+    pub header_label: str
+    pub header_summary: str
+    pub additive: bool
+    pub rows: Vec<UsageBreakdownRow> = []
+    pub hidden_count: u64 = 0
+    pub overflow_label: str = ""
+    pub overflow_summary: str = ""
+}
+
+pub struct UsageBreakdownTrigger {
+    pub interactive: bool = false
+    pub role: str = ""
+    pub tab_index: Option<i64> = .None
+    pub open: bool = false
+    pub nests_button: bool = false
+}
+
+pub fn usage_bar_tone(used_percent: f64) -> UsageBarTone {
+    if !used_percent.is_finite() { return .Unknown }
+    if used_percent >= 90.0 { return .Danger }
+    if used_percent >= 70.0 { return .Warning }
+    .Normal
+}
+
+priv fn usage_is_leap_year(year: i64) -> bool { (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0) }
+
+priv fn usage_days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+        4 | 6 | 9 | 11 => 30
+        2 => if usage_is_leap_year(year) { 29 } else { 28 }
+        _ => 30
+    }
+}
+
+priv fn usage_calendar_month_before_ms(resets_at: u64) -> u64 {
+    let days = (resets_at / USAGE_DAY_MS).to_i64()
+    let z = days + 719468
+    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if m <= 2 { y + 1 } else { y }
+    let prev_month = if m == 1 { 12 } else { m - 1 }
+    let prev_year = if m == 1 { year - 1 } else { year }
+    usage_days_in_month(prev_year, prev_month).to_u64() * USAGE_DAY_MS
+}
+
+priv fn usage_parse_duration_suffix(suffix: str) -> Option<u64> {
+    if suffix.len() < 2u64 { return .None }
+    let unit_idx = suffix.len() - 1u64
+    let unit_ms: u64 = match suffix.byte(unit_idx) {
+        109u8 => USAGE_MIN_MS
+        104u8 => USAGE_HOUR_MS
+        100u8 => USAGE_DAY_MS
+        119u8 => 7u64 * USAGE_DAY_MS
+        _ => return .None
+    }
+    let digits = suffix[0..unit_idx]
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+    }
+    let count = std.num.parse_u64(digits) ?? 0u64
+    if count == 0u64 { return .None }
+    .Some(count.saturating_mul(unit_ms))
+}
+
+priv fn usage_last_colon_suffix(window_id: str) -> str {
+    let last: Option<u64> = .None
+    for i in 0..window_id.len() { if window_id.byte(i) == 58u8 { last = .Some(i) } }
+    let .Some(idx) = last else { return window_id.clone() }
+    window_id[idx + 1u64..window_id.len()].clone()
+}
+
+/// Provider-agnostic quota window cadence inferred strictly from generic window ids or trailing `:<cadence>` suffixes.
+pub fn usage_window_duration_ms(window_id: str, resets_at: u64) -> Option<u64> {
+    if window_id == "session-5h" { return .Some(5u64 * USAGE_HOUR_MS) }
+    if window_id == "daily" { return .Some(USAGE_DAY_MS) }
+    if window_id == "weekly" || window_id.starts_with("weekly-") { return .Some(7u64 * USAGE_DAY_MS) }
+    if window_id == "monthly" { return .Some(usage_calendar_month_before_ms(resets_at)) }
+    let suffix = usage_last_colon_suffix(window_id)
+    if suffix == "session-5h" { return .Some(5u64 * USAGE_HOUR_MS) }
+    if suffix == "daily" { return .Some(USAGE_DAY_MS) }
+    if suffix == "weekly" { return .Some(7u64 * USAGE_DAY_MS) }
+    if suffix == "monthly" { return .Some(usage_calendar_month_before_ms(resets_at)) }
+    usage_parse_duration_suffix(suffix)
+}
+
+pub fn usage_project_window(window: UsageWindowData, now_ms: u64) -> Option<UsageProjection> {
+    let .Some(resets_at) = window.resets_at else { return .None }
+    if window.unit == "usd" { return .None }
+    if !window.used_percent.is_finite() { return .None }
+    let .Some(duration) = usage_window_duration_ms(window.id, resets_at) else { return .None }
+    if duration == 0u64 { return .None }
+    if resets_at < duration { return .None }
+    let window_start = resets_at - duration
+    if now_ms <= window_start || now_ms >= resets_at { return .None }
+    let elapsed_ms = (now_ms - window_start).to_f64()
+    let elapsed_fraction = elapsed_ms / duration.to_f64()
+    if !elapsed_fraction.is_finite() || elapsed_fraction < USAGE_MIN_ELAPSED_FRACTION ||
+        elapsed_fraction >= 1.0 {
+        return .None
+    }
+    let used = std.f64.clamp(window.used_percent, 0.0, 100.0)
+    if used < USAGE_MIN_USED_PERCENT { return .None }
+    let projected_percent = used / elapsed_fraction
+    let pace_delta = used - elapsed_fraction * 100.0
+    let lasts_to_reset = projected_percent <= 100.0
+    let runs_out_at: Option<u64> = if lasts_to_reset {
+        .None
+    } else {
+        let ms_to_full = (100.0 / used) * elapsed_ms
+        .Some(window_start.saturating_add(std.f64.floor(ms_to_full + 0.5).to_u64()))
+    }
+    .Some(UsageProjection {
+        elapsed_fraction, projected_percent, pace_delta, lasts_to_reset, runs_out_at
+    })
+}
+
+pub fn usage_format_percent_share(fraction: f64) -> str {
+    if !fraction.is_finite() || fraction <= 0.0 { return "0%" }
+    let pct = fraction * 100.0
+    if pct > 0.0 && pct < 0.1 { return "<0.1%" }
+    if pct >= 10.0 {
+        return "${std.f64.floor(pct + 0.5).to_u64()}%"
+    }
+    let tenths = std.f64.floor(pct * 10.0 + 0.5).to_u64()
+    let whole = tenths / 10u64
+    let part = tenths % 10u64
+    if part == 0u64 { return "$whole%" }
+    "${whole}.${part}%"
+}
+
+@derive(Copy)
+pub struct UsagePaceInput {
+    pub resets_at: u64
+    pub now_ms: u64
+    pub remaining_mode: bool = false
+}
+
+pub fn usage_bar_format_pace_summary(
+    projection: UsageProjection,
+    input: UsagePaceInput,
+    catalog: Catalog,
+) -> UsageBarPaceSummary {
+    let tone = usage_bar_tone(projection.projected_percent)
+    if projection.lasts_to_reset {
+        if input.remaining_mode {
+            let left = usage_display_percent(projection.projected_percent, "remaining")
+            let text = catalog.text("≈{leftByReset}% left by reset").to_owned()
+                .replace("{leftByReset}", "$left")
+            return UsageBarPaceSummary { text, tone }
+        }
+        let rounded = std.f64.floor(projection.projected_percent + 0.5).to_u64()
+        let text = catalog.text("≈{0}% by reset").to_owned().replace("{0}", "$rounded")
+        return UsageBarPaceSummary { text, tone }
+    }
+    let .Some(runs_out_at) = projection.runs_out_at else {
+        return UsageBarPaceSummary {
+            text: catalog.text("Over pace — runs out early").to_owned(), tone
+        }
+    }
+    if runs_out_at <= input.now_ms {
+        let resets = usage_reset_countdown(.Some(input.resets_at), input.now_ms)
+        let text = if resets.is_empty() {
+            catalog.text("Ran out").to_owned()
+        } else {
+            catalog.text("Ran out · resets in {resets}").to_owned().replace("{resets}", resets)
+        }
+        return UsageBarPaceSummary { text, tone }
+    }
+    let run_out = usage_reset_countdown(.Some(runs_out_at), input.now_ms)
+    let text = if run_out.is_empty() {
+        catalog.text("Runs out early").to_owned()
+    } else {
+        catalog.text("Runs out in {runOut}").to_owned().replace("{runOut}", run_out)
+    }
+    UsageBarPaceSummary { text, tone }
+}
+
+@derive(Copy)
+pub struct UsageTrackInput {
+    pub now_ms: u64
+    pub remaining_mode: bool = false
+    pub show_pace: bool = true
+}
+
+pub fn usage_bar_track_model(
+    window: UsageWindowData,
+    input: UsageTrackInput,
+    catalog: Catalog,
+) -> UsageBarTrackModel {
+    let is_finite = window.used_percent.is_finite()
+    if !is_finite {
+        return UsageBarTrackModel { is_finite: false, value_now: 0u64 }
+    }
+    let used = std.f64.clamp(window.used_percent, 0.0, 100.0)
+    let remaining = 100.0 - used
+    let exhausted = input.remaining_mode && remaining <= 0.0
+    let value_now = if input.remaining_mode { std.f64.floor(remaining + 0.5).to_u64() }
+        else { std.f64.floor(used + 0.5).to_u64() }
+    let value_text: Option<str> = if input.remaining_mode {
+        .Some(catalog.text("{0}% left").to_owned().replace("{0}", "$value_now"))
+    } else { .None }
+    let projection: Option<UsageProjection> = if input.show_pace { usage_project_window(window, input.now_ms) } else { .None }
+    let fill_tone = usage_bar_tone(window.used_percent)
+    if exhausted {
+        return UsageBarTrackModel {
+            is_finite: true, value_now: 0u64, value_text
+            exhausted: true, exhausted_danger_track: true, fill_tone
+        }
+    }
+    let projected_opt: Option<f64> = if projection is .Some(p) { .Some(std.f64.clamp(p.projected_percent, 0.0, 100.0)) } else { .None }
+    let lasts_to_reset = if projection is .Some(p) { p.lasts_to_reset } else { false }
+    let has_trajectory = if projected_opt is .Some(proj) { proj - used > 0.5 } else { false }
+    let projected_remaining = if projected_opt is .Some(proj) { 100.0 - proj } else { 0.0 }
+    let split_remaining = has_trajectory && lasts_to_reset && projected_remaining > 0.5
+    let solid_width_percent = if input.remaining_mode { if split_remaining { projected_remaining } else { remaining } } else { used }
+    let projected_tone: UsageBarTone = if projection is .Some(p) { usage_bar_tone(p.projected_percent) } else { .Unknown }
+    let trajectory_left_percent = 0.0
+    let trajectory_width_percent = 0.0
+    if has_trajectory {
+        if input.remaining_mode {
+            if split_remaining {
+                trajectory_left_percent = projected_remaining
+                trajectory_width_percent = std.f64.max(0.0, remaining - projected_remaining)
+            } else {
+                trajectory_left_percent = 0.0
+                trajectory_width_percent = remaining
+            }
+        } else if projected_opt is .Some(proj) {
+            trajectory_left_percent = used
+            trajectory_width_percent = std.f64.max(0.0, proj - used)
+        }
+    }
+    let show_marker = if input.remaining_mode { split_remaining }
+        else { has_trajectory && lasts_to_reset && projected_opt is .Some(proj) && proj < 99.5 }
+    let marker_left_percent = if input.remaining_mode { projected_remaining }
+        else if projected_opt is .Some(proj) { proj } else { 0.0 }
+    UsageBarTrackModel {
+        is_finite: true, value_now, value_text
+        exhausted: false, exhausted_danger_track: false, solid_width_percent
+        has_trajectory, trajectory_left_percent, trajectory_width_percent
+        show_marker, marker_left_percent, fill_tone, projected_tone
+    }
+}
+
+priv fn usage_format_breakdown_amount(
+    item: UsageBreakdownItem,
+    window_unit: str,
+    fallback_currency: str,
+) -> str {
+    let .Some(used) = item.used else { return "" }
+    let currency = if !item.currency.is_empty() { item.currency } else { fallback_currency }
+    let monetary = !currency.is_empty() || window_unit == "usd"
+    if monetary {
+        let code = if currency.is_empty() { "USD" } else { currency }
+        let used_str = profile_cost(used, code, "en")
+        if item.limit is .Some(limit) {
+            return "$used_str / ${profile_cost(limit, code, "en")}"
+        }
+        return used_str
+    }
+    let used_count = usage_format_count(std.f64.floor(std.f64.max(0.0, used) + 0.5).to_u64())
+    if item.limit is .Some(limit) {
+        let limit_count = usage_format_count(std.f64.floor(std.f64.max(0.0, limit) + 0.5).to_u64())
+        return "$used_count / $limit_count"
+    }
+    used_count
+}
+
+pub fn usage_build_breakdown_tooltip(
+    window: UsageWindowData,
+    label: str,
+    catalog: Catalog,
+) -> Option<UsageBreakdownTooltipModel> {
+    if window.breakdown.is_empty() { return .None }
+    let total_items = window.breakdown.len()
+    let additive = total_items > 1u64 && (window.breakdown.all { item => item.limit is .None })
+    let subtotal = 0.0
+    let total_tokens = 0.0
+    for item in window.breakdown {
+        if additive && item.used is .Some(u) { subtotal += u }
+        if item.tokens is .Some(tk) { total_tokens += tk }
+    }
+    // Breakdown header always reports actual spent amounts matching per-model rows.
+    let secondary = usage_window_secondary(window, "used")
+    let header_summary = ""
+    if !secondary.is_empty() && total_tokens > 0.0 {
+        let tk = catalog.text("{0} tokens").to_owned().replace("{0}", usage_format_tokens(total_tokens))
+        header_summary = "$secondary · $tk"
+    } else if !secondary.is_empty() {
+        header_summary = secondary
+    } else if total_tokens > 0.0 {
+        header_summary = catalog.text("{0} tokens").to_owned().replace("{0}", usage_format_tokens(total_tokens))
+    }
+    let visible_len = std.num.min(total_items, USAGE_BREAKDOWN_MAX_ROWS)
+    let rows: Vec<UsageBreakdownRow> = []
+    for i in 0..visible_len {
+        let item = window.breakdown[i]
+        let amount_text = usage_format_breakdown_amount(item, window.unit, window.currency)
+        let share_text = if additive && item.used is .Some(u) && subtotal > 0.0 {
+            usage_format_percent_share(u / subtotal)
+        } else { "" }
+        let tokens_text = if item.tokens is .Some(tk) && tk > 0.0 {
+            usage_format_tokens(tk)
+        } else { "" }
+        rows.push(UsageBreakdownRow {
+            index: i, label: item.label.clone(), amount_text, share_text, tokens_text
+        })
+    }
+    let hidden_count = total_items - visible_len
+    let overflow_label = ""
+    let overflow_summary = ""
+    if hidden_count > 0u64 {
+        overflow_label = catalog.text("+{0} more").to_owned().replace("{0}", "$hidden_count")
+        let hidden_used = 0.0
+        let hidden_tokens = 0.0
+        let hidden_currency = ""
+        for i in visible_len..total_items {
+            let item = window.breakdown[i]
+            if item.used is .Some(u) { hidden_used += u }
+            if item.tokens is .Some(tk) { hidden_tokens += tk }
+            if hidden_currency.is_empty() && !item.currency.is_empty() {
+                hidden_currency = item.currency.clone()
+            }
+        }
+        if hidden_currency.is_empty() { hidden_currency = window.currency.clone() }
+        let hidden_monetary = !hidden_currency.is_empty() || window.unit == "usd"
+        let used_part = if hidden_used > 0.0 {
+            if hidden_monetary {
+                let code = if hidden_currency.is_empty() { "USD" } else { hidden_currency }
+                profile_cost(hidden_used, code, "en")
+            } else {
+                usage_format_count(std.f64.floor(hidden_used + 0.5).to_u64())
+            }
+        } else { "" }
+        let tok_part = if hidden_tokens > 0.0 { usage_format_tokens(hidden_tokens) } else { "" }
+        if !used_part.is_empty() && !tok_part.is_empty() {
+            overflow_summary = "$used_part · $tok_part"
+        } else if !used_part.is_empty() {
+            overflow_summary = used_part
+        } else {
+            overflow_summary = tok_part
+        }
+    }
+    .Some(UsageBreakdownTooltipModel {
+        header_label: label.clone(), header_summary, additive, rows, hidden_count
+        overflow_label, overflow_summary
+    })
+}
+
+pub fn UsageBreakdownTrigger.for_window(window: UsageWindowData) -> UsageBreakdownTrigger {
+    let has = !window.breakdown.is_empty()
+    UsageBreakdownTrigger {
+        interactive: has
+        role: if has { "group" } else { "" }
+        tab_index: if has { .Some(0) } else { .None }
+        open: false
+        nests_button: false
+    }
+}
+
+pub fn UsageBreakdownTrigger.click(mut t: UsageBreakdownTrigger) -> bool {
+    if !t.interactive { return false }
+    t.open = !t.open
+    t.open
+}
+
+pub fn UsageBreakdownTrigger.key_down(mut t: UsageBreakdownTrigger, key: str) -> bool {
+    if !t.interactive { return false }
+    if key == "Enter" || key == " " {
+        t.open = !t.open
+        return true
+    }
+    if key == "Escape" && t.open {
+        t.open = false
+        return true
+    }
+    false
+}
+
+pub fn UsageBreakdownTrigger.focus_keyboard(mut t: UsageBreakdownTrigger) -> bool {
+    if !t.interactive { return false }
+    t.open = true
+    true
+}

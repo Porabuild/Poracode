@@ -1,0 +1,191 @@
+namespace state
+
+fn GitFlowReview.gf_handle_generate_message_wait(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    job_in: GitFlowActionJob,
+    reply: Receipt,
+) {
+    let job = job_in.clone()
+    let ok = reply.ok()
+    let message: Option<str> = if ok { gf_decode_generated_message(reply.data) } else { .None }
+    if job.kind == "generate-message" {
+        if ok && message is .Some(_) {
+            let .Some(text) = message else { return }
+            let candidate = job.candidates[job.candidate_index].clone()
+            let model = if job.candidate_selection is .Some(selection) { gf_selection_model(selection) } else { "default" }
+            let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch {
+                is_generating: .Some(false), commit_message: .Some(text.clone())
+                commit_gen: .Some(.Some(GitFlowDraftMeta { text: text.clone(), agent_kind: candidate.kind.clone(), model: model.clone() }))
+            })
+            job.auto_generated_message = false
+            job.generated_agent_kind = candidate.kind
+            job.generated_model = model
+            r.gf_action_finish(key, job, true)
+            return
+        }
+        let text = if ok { "invalid-response" } else { gf_reply_message(reply) }
+        if job.provider_setting == "auto" {
+            job.candidate_index += 1
+            if job.candidate_index < job.candidates.len() {
+                let gen = gf_issue_commit_generation(mut c, job.clone())
+                if gen.issued.token != 0 {
+                    job.candidate_selection = .Some(gen.selection)
+                    job.token = gen.issued.token
+                    job.stage = "generate-message-wait"
+                    r.actions.insert(key.clone(), job)
+                    r.revision += 1
+                    return
+                }
+            }
+        }
+        let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_generating: .Some(false) })
+        r.gf_action_fail(key, job, text)
+        return
+    }
+    if ok && message is .Some(text) {
+        job.message = text.clone()
+        job.auto_generated_message = true
+        let candidate = job.candidates[job.candidate_index].clone()
+        let model = if job.candidate_selection is .Some(selection) { gf_selection_model(selection) } else { "default" }
+        job.generated_agent_kind = candidate.kind.clone()
+        job.generated_model = model
+        let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch {
+            is_generating: .Some(false), commit_message: .Some(text.clone())
+        })
+        if job.message.is_empty() {
+            r.gf_action_fail(key, job, "Commit message is required")
+            return
+        }
+        job.stage = "commit"
+        job.token = 0
+        r.actions.insert(key.clone(), job)
+        r.revision += 1
+        r.gf_action_dispatch(mut c, key)
+        return
+    }
+    let text = if ok { "invalid-response" } else { gf_reply_message(reply) }
+    if job.provider_setting == "auto" {
+        job.candidate_index += 1
+        if job.candidate_index < job.candidates.len() {
+            let gen = gf_issue_commit_generation(mut c, job.clone())
+            if gen.issued.token != 0 {
+                job.candidate_selection = .Some(gen.selection)
+                job.token = gen.issued.token
+                job.stage = "generate-message-wait"
+                r.actions.insert(key.clone(), job)
+                r.revision += 1
+                return
+            }
+        }
+    }
+    let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_generating: .Some(false) })
+    r.gf_action_fail(key, job, text)
+}
+
+fn GitFlowReview.gf_handle_generate_pr_summary_wait(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    job_in: GitFlowActionJob,
+    reply: Receipt,
+) {
+    let job = job_in.clone()
+    let ok = reply.ok()
+    let summary: Option<GitFlowPrSummary> = if ok { gf_decode_pr_summary(reply.data) } else { .None }
+    if job.kind == "generate-pr-summary" {
+        if summary is .Some(found) {
+            let candidate = job.candidates[job.candidate_index].clone()
+            let model = if job.candidate_selection is .Some(selection) { gf_selection_model(selection) } else { "default" }
+            let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch {
+                pr_title: .Some(found.title.clone()), pr_body: .Some(found.description.clone())
+                pr_gen: .Some(.Some(GitFlowDraftMeta { text: found.title.clone(), agent_kind: candidate.kind.clone(), model: model.clone() }))
+            })
+            job.generated_agent_kind = candidate.kind
+            job.generated_model = model
+            r.gf_action_finish(key, job, true)
+            return
+        }
+        let text = if ok { "invalid-response" } else { gf_reply_message(reply) }
+        if job.provider_setting == "auto" {
+            job.candidate_index += 1
+            if job.candidate_index < job.candidates.len() {
+                let base = r.gf_pr_summary_base(job.clone())
+                let gen = gf_issue_pr_summary_generation(mut c, job.clone(), base)
+                if gen.issued.token != 0 {
+                    job.candidate_selection = .Some(gen.selection)
+                    job.token = gen.issued.token
+                    job.stage = "generate-pr-summary-wait"
+                    r.actions.insert(key.clone(), job)
+                    r.revision += 1
+                    return
+                }
+            }
+            // Auto exhaustion on the explicit summary returns quietly.
+            r.gf_action_finish(key, job, false)
+            return
+        }
+        r.gf_action_fail(key, job, text)
+        return
+    }
+    // Inline summary inside a PR handoff chain.
+    if summary is .Some(found) {
+        let candidate = job.candidates[job.candidate_index].clone()
+        let model = if job.candidate_selection is .Some(selection) { gf_selection_model(selection) } else { "default" }
+        job.pr_draft_title = found.title.trim().clone()
+        job.pr_draft_body = found.description.trim().clone()
+        job.auto_generated_summary = true
+        job.summary_agent_kind = candidate.kind
+        job.summary_model = model
+        let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch {
+            is_generating_pr: .Some(false), pr_title: .Some(found.title.trim().clone()),
+            pr_body: .Some(found.description.trim().clone())
+        })
+        if !r.gf_action_phase(key, job.clone(), .CreatingPr) {
+            r.gf_action_fail(key, job, "connection_changed")
+            return
+        }
+        job.phase = .Some(.CreatingPr)
+        job.stage = "pr-prep"
+        job.token = 0
+        r.actions.insert(key.clone(), job)
+        r.revision += 1
+        r.gf_action_dispatch(mut c, key)
+        return
+    }
+    let text = if ok { "invalid-response" } else { gf_reply_message(reply) }
+    if job.provider_setting != "auto" {
+        let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_generating_pr: .Some(false) })
+        r.gf_action_fail(key, job, text)
+        return
+    }
+    if job.provider_setting == "auto" {
+        job.candidate_index += 1
+        if job.candidate_index < job.candidates.len() {
+            let base = r.gf_pr_summary_base(job.clone())
+            let gen = gf_issue_pr_summary_generation(mut c, job.clone(), base)
+            if gen.issued.token != 0 {
+                job.candidate_selection = .Some(gen.selection)
+                job.token = gen.issued.token
+                job.stage = "generate-pr-summary-wait"
+                r.actions.insert(key.clone(), job)
+                r.revision += 1
+                return
+            }
+        }
+    }
+    // Summary unavailable: continue without a generated title/body.
+    job.auto_generated_summary = false
+    let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_generating_pr: .Some(false) })
+    if !r.gf_action_phase(key, job.clone(), .CreatingPr) {
+        r.gf_action_fail(key, job, "connection_changed")
+        return
+    }
+    job.phase = .Some(.CreatingPr)
+    job.stage = "pr-prep"
+    job.token = 0
+    r.actions.insert(key.clone(), job)
+    r.revision += 1
+    r.gf_action_dispatch(mut c, key)
+}

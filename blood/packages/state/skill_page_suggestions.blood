@@ -1,0 +1,217 @@
+namespace state
+
+pub fn SkillPage.ensure_suggestions(mut p:SkillPage, eligible:bool, key:str, project_id:str) {
+    if eligible && p.suggestion_requested && p.suggestion_key==key {return}
+    p.suggestion_key=key.clone()
+    p.suggestion_requested=eligible
+    p.suggestion_error=false
+    p.suggestion_editing=""
+    p.suggestion_pending=""
+    p.suggestion_name=""
+    p.suggestion_body=""
+    p.suggestion_description=""
+    p.memory_outgoing=""
+    p.suggestions.clear()
+    if !eligible {return}
+    let out = "{\"action\":\"suggestions\""
+    if !project_id.is_empty() { out.push(",\"projectId\":${std.json.encode(project_id)}") }
+    out.push("}")
+    p.memory_outgoing = move out
+    p.revision += 1
+}
+
+pub fn SkillPage.take_memory(mut p:SkillPage) -> str {
+    let out = std.mem.replace(mut p.memory_outgoing, "")
+    move out
+}
+
+pub fn SkillPage.memory_result(mut p:SkillPage, ok:bool, raw:str) {
+    p.suggestion_error = false
+    if !ok {
+        p.suggestion_error = true
+        p.revision += 1
+        return
+    }
+    let parsed:Option<Vec<MemorySkillSuggestion>> = try sk_memory_suggestions(raw)
+    let .Some(list) = parsed else {
+        p.suggestion_error = true
+        p.revision += 1
+        return
+    }
+    p.suggestions = move list
+    p.revision += 1
+}
+
+priv fn sk_memory_suggestions(raw:str) -> Vec<MemorySkillSuggestion> fails { std.json.Bad, protocol.Rejection } {
+    if raw.len() > 4194304 { fail .Limit }
+    let out:Vec<MemorySkillSuggestion> = []
+    let root = std.json.Cursor.new(raw)
+    if root.kind()? is .Null { return move out }
+    if !(root.kind()? is .Array) { fail .Invalid }
+    while root.next_elem()? is .Some(row) {
+        if out.len() >= 1024 { fail .Limit }
+        let id = protocol.required(row, "id")?
+        let status = row.str_or("status", "suggested")?
+        if status != "suggested" { continue }
+        let item = MemorySkillSuggestion {
+            id: move id, project_id: row.str_or("projectId", "")?
+            name: row.str_or("name", "")? , description: row.str_or("description", "")?
+            body: row.str_or("body", "")?, scope: row.str_or("scope", "global")?
+            availability: row.str_or("availability", "shared")?, why: row.str_or("why", "")?
+            status: move status
+        }
+        if item.name.is_empty() || item.body.len() > 1048576 { fail .Invalid }
+        out.push(move item)
+    }
+    move out
+}
+
+pub fn SkillPage.begin_suggestion_edit(mut p:SkillPage, id:str) {
+    if !p.suggestion_pending.is_empty() { return }
+    for i in 0..p.suggestions.len() {
+        if p.suggestions[i].id != id { continue }
+        p.suggestion_editing = id.clone()
+        p.suggestion_name = p.suggestions[i].name.clone()
+        p.suggestion_description = p.suggestions[i].description.clone()
+        p.suggestion_body = p.suggestions[i].body.clone()
+        p.suggestion_error = false
+        p.revision += 1
+        return
+    }
+}
+
+pub fn SkillPage.set_suggestion_field(mut p:SkillPage, which:u32, value:str) {
+    if which == 0 { p.suggestion_name = value.clone() }
+    else if which == 1 { p.suggestion_description = value.clone() }
+    else if which == 2 { p.suggestion_body = value.clone() }
+    p.revision += 1
+}
+
+pub fn SkillPage.cancel_suggestion_edit(mut p:SkillPage) {
+    p.suggestion_editing = ""
+    p.suggestion_error = false
+    p.revision += 1
+}
+
+pub fn SkillPage.suggestion_approve_valid(p:SkillPage, id:str) -> bool {
+    if !p.suggestion_pending.is_empty() { return false }
+    if p.suggestion_editing == id { return protocol.skill_valid_name(protocol.trim_js(p.suggestion_name)) }
+    for item in p.suggestions {
+        if item.id == id { return protocol.skill_valid_name(item.name) }
+    }
+    false
+}
+
+priv fn SkillPage.suggestion_body(p:SkillPage, id:str) -> Option<MemorySkillSuggestion> {
+    for item in p.suggestions {
+        if item.id == id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+pub fn SkillPage.suggestion_decide(mut p:SkillPage, id:str, decision:str) -> bool {
+    if !p.suggestion_pending.is_empty() || (decision!="approve" && decision!="dismiss") {return false}
+    let .Some(item) = p.suggestion_body(id) else { return false }
+    let editing = p.suggestion_editing == id
+    let name = if editing { protocol.trim_js(p.suggestion_name) } else { item.name.clone() }
+    if decision == "approve" && !protocol.skill_valid_name(name) { return false }
+    let description = if editing { p.suggestion_description.clone() } else { item.description.clone() }
+    let body = if editing { p.suggestion_body.clone() } else { item.body.clone() }
+    let out = "{\"action\":\"suggestion\",\"id\":${std.json.encode(item.id)},\"decision\":${std.json.encode(decision)},\"name\":${std.json.encode(name)},\"description\":${std.json.encode(description)},\"body\":${std.json.encode(body)},\"scope\":${std.json.encode(item.scope)},\"availability\":${std.json.encode(item.availability)}"
+    if !item.project_id.is_empty() { out.push(",\"projectId\":${std.json.encode(item.project_id)}") }
+    out.push("}")
+    p.memory_outgoing = move out
+    p.suggestion_pending = item.id.clone()
+    p.memory_result_kind = decision.clone()
+    p.memory_result_id = item.id.clone()
+    p.suggestion_error = false
+    p.revision += 1
+    true
+}
+
+pub fn SkillPage.suggestion_done(mut p:SkillPage, mut c:Connection, ok:bool) {
+    if p.suggestion_pending.is_empty() { return }
+    let id = p.suggestion_pending.clone()
+    let decision = p.memory_result_kind.clone()
+    p.suggestion_pending = ""
+    p.memory_result_kind = ""
+    p.memory_result_id = ""
+    if !ok {
+        p.suggestion_error = true
+        p.revision += 1
+        return
+    }
+    p.suggestions.retain { item => item.id != id }
+    if p.suggestion_editing == id { p.suggestion_editing = "" }
+    if decision == "approve" { let _ = p.reload(mut c) }
+    p.revision += 1
+}
+
+// ---------------------------------------------------------------------------
+// Add skill flow (launches the skill creator prompt in a new draft)
+
+pub fn SkillPage.create_skill(mut p:SkillPage, workspace:Workspace, target_id:str) -> Option<SkillCreate> {
+    let target = skill_resolve_target(target_id, workspace, p.discovered)
+    let project_id = target.project_id.clone()
+    if project_id.is_empty() {
+        for i in 0..workspace.projects.len() {
+            if workspace.projects[i].id == SKILL_HOME_ID { project_id = SKILL_HOME_ID.clone(); break }
+        }
+    }
+    if project_id.is_empty() { return .None }
+    if target.scope == "project" {
+        return .Some(SkillCreate { project_id:move project_id, prompt:"this project" })
+    }
+    if !target.wsl.is_empty() {
+        return .Some(SkillCreate { project_id:move project_id, prompt:"the global {0} WSL scope", prompt_arg:target.wsl.clone() })
+    }
+    let destination = if p.platform == "darwin" { "the macOS user" }
+        else if p.platform == "linux" { "the Linux user" }
+        else { "the Windows user" }
+    .Some(SkillCreate { project_id:move project_id, prompt:destination })
+}
+
+pub struct SkillCreate {
+    pub project_id:str = ""
+    pub prompt:str = ""
+    pub prompt_arg:str = ""
+}
+
+/// Queue the desktop-only home scope lookup when no Home project exists yet.
+pub fn SkillPage.request_home_skill(mut p:SkillPage, target:SkillTarget) {
+    let destination = if target.scope == "project" { "this project" }
+        else if !target.wsl.is_empty() { "the global {0} WSL scope" }
+        else if p.platform == "darwin" { "the macOS user" }
+        else if p.platform == "linux" { "the Linux user" }
+        else { "the Windows user" }
+    let arg = if !target.wsl.is_empty() { target.wsl.clone() } else { "" }
+    let encoded = std.json.encode(destination)
+    p.home_prompt = move destination
+    p.home_arg = move arg
+    p.home_outgoing = "{\"action\":\"ensureHomeScopeProject\",\"destination\":$encoded}"
+    p.revision += 1
+}
+
+pub fn SkillPage.take_home(mut p:SkillPage) -> str {
+    std.mem.replace(mut p.home_outgoing, "")
+}
+
+/// Parent shell supplies the ensured Home project id after the main-local action.
+pub fn SkillPage.home_result(mut p:SkillPage, project_id:str) -> Option<SkillCreate> {
+    if project_id.is_empty() {
+        p.home_prompt = ""
+        p.failure = "Add a project before creating a skill."
+        p.revision += 1
+        return .None
+    }
+    let prompt = std.mem.replace(mut p.home_prompt, "")
+    let arg = std.mem.replace(mut p.home_arg, "")
+    .Some(SkillCreate { project_id:project_id.clone(), prompt:move prompt, prompt_arg:move arg })
+}
+
+pub fn SkillPage.home_failed(mut p:SkillPage) {
+    p.home_prompt = ""
+    p.home_arg = ""
+    p.failure = "Add a project before creating a skill."
+    p.revision += 1
+}

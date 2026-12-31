@@ -1,0 +1,384 @@
+namespace state
+
+test "skips tilde-fenced and HTML-commented image syntax" {
+    let text = [
+        "~~~",
+        "![fenced](https://tracker.example/fenced.png)",
+        "~~~",
+        "<!-- ![commented](https://tracker.example/commented.png) -->",
+        "![visible](https://example.test/visible.png)",
+    ]
+    let joined = std.text.join(gallery_items_test_join_fixed(text), "\n")
+    let images = gallery_items_extract_markdown_images(joined, GalleryItemsResolvers {})?
+    assert images.len() == 1
+    gallery_items_test_assert_image_fields(
+        images[0], "https://example.test/visible.png", "visible", "visible.png", "image/png",
+    )
+}
+
+test "skips images in stripped raw HTML and ignores data-src" {
+    let text = [
+        "<script><img src=\"https://tracker.example/script.png\"></script>",
+        "<style><img src=\"https://tracker.example/style.png\"></style>",
+        "<img data-src=\"https://tracker.example/data.png\">",
+        "<img src=\"https://example.test/visible.png?a=1&amp;b=2\">",
+    ]
+    let joined = std.text.join(gallery_items_test_join_fixed(text), "\n")
+    let images = gallery_items_extract_markdown_images(joined, GalleryItemsResolvers {})?
+    assert images.len() == 1
+    gallery_items_test_assert_image_fields(
+        images[0], "https://example.test/visible.png?a=1&b=2",
+        "visible.png?a=1&b=2", "visible.png", "image/png",
+    )
+}
+
+test "skips images hidden inside inline code spans" {
+    let text = "Use \x60![x](https://example.test/x.png)\x60 literally, then ![y](https://example.test/y.png)"
+    let images = gallery_items_extract_markdown_images(text, GalleryItemsResolvers {})?
+    assert images.len() == 1
+    gallery_items_test_assert_image_fields(
+        images[0], "https://example.test/y.png", "y", "y.png", "image/png",
+    )
+}
+
+test "uses parsed markdown destinations and reference images" {
+    let text = "![balanced](https://example.test/image_(1).png) ![reference][shot]\n\n[shot]: https://example.test/ref.png"
+    let images = gallery_items_extract_markdown_images(text, GalleryItemsResolvers {})?
+    assert images.len() == 2
+    gallery_items_test_assert_image_fields(
+        images[0], "https://example.test/image_(1).png", "balanced", "image_(1).png", "image/png",
+    )
+    gallery_items_test_assert_image_fields(
+        images[1], "https://example.test/ref.png", "reference", "ref.png", "image/png",
+    )
+}
+
+test "resolves an absolute HTML img path (renderer parity)" {
+    let images = gallery_items_extract_markdown_images(
+        "<img src=\"/tmp/a.png\" alt=\"a\">", GalleryItemsResolvers {},
+    )?
+    assert images.len() == 1
+    gallery_items_test_assert_image_fields(
+        images[0], "poracode-local://local/tmp/a.png", "a", "a.png", "image/png",
+    )
+}
+
+test "skips a root-relative HTML img path (renderer parity)" {
+    let images = gallery_items_extract_markdown_images(
+        "<img src=\"images/a.png\" alt=\"a\">", GalleryItemsResolvers {},
+    )?
+    assert images.is_empty()
+}
+
+test "emits mixed markdown and HTML images in document order" {
+    let images = gallery_items_extract_markdown_images(
+        "<img src=\"https://example.test/first.png\"> then ![second](https://example.test/second.png)",
+        GalleryItemsResolvers {},
+    )?
+    assert images.len() == 2
+    gallery_items_test_assert_image_fields(
+        images[0], "https://example.test/first.png", "first.png", "first.png", "image/png",
+    )
+    gallery_items_test_assert_image_fields(
+        images[1], "https://example.test/second.png", "second", "second.png", "image/png",
+    )
+}
+
+test "resolves file:// markdown, reference, and HTML images and excludes videos and invalid file URLs" {
+    let lines = [
+        "![Option A](file:///Users/me/My%20Shot.jpg)",
+        "![Ref][shot]",
+        "<img src=\"file:///tmp/html%20shot.png\" alt=\"HTML\">",
+        "![Demo](file:///tmp/clip.mp4)",
+        "![Bad](file:///tmp/bad%ZZ.png)",
+        "![NotImage](file:///etc/passwd)",
+        "",
+        "[shot]: file:///tmp/ref%20shot.webp",
+    ]
+    let text = std.text.join(gallery_items_test_join_fixed(lines), "\n")
+    let images = gallery_items_extract_markdown_images(text, GalleryItemsResolvers {})?
+    assert images.len() == 3
+    gallery_items_test_assert_image_fields(
+        images[0], "poracode-local://local/Users/me/My%20Shot.jpg",
+        "Option A", "My Shot.jpg", "image/jpeg",
+    )
+    gallery_items_test_assert_image_fields(
+        images[1], "poracode-local://local/tmp/ref%20shot.webp",
+        "Ref", "ref shot.webp", "image/webp",
+    )
+    gallery_items_test_assert_image_fields(
+        images[2], "poracode-local://local/tmp/html%20shot.png",
+        "HTML", "html shot.png", "image/png",
+    )
+}
+
+test "resolves file:// markdown images through remoteLocalImageUrl and lightboxReadiness" {
+    let resolvers = GalleryItemsResolvers {
+        remote_local_image_url: .Some(gallery_items_test_local_empty),
+        local_image_path_for_url: .Some(gallery_items_test_strip_local_prefix),
+        lightbox_readiness: true,
+    }
+    let images = gallery_items_extract_markdown_images(
+        "![Option B](file:///Users/me/proposal_b.jpg)", resolvers,
+    )?
+    assert images.len() == 1
+    gallery_items_test_assert_image_fields(
+        images[0], "", "Option B", "proposal_b.jpg", "image/jpeg",
+    )
+    let .Some(resource) = images[0].resource else { assert false; return }
+    assert resource.key == "path:/Users/me/proposal_b.jpg"
+    assert resource.preview_variant == "card"
+    assert gallery_items_resource_preview_key(resource) ==
+        "path-variant:card:/Users/me/proposal_b.jpg"
+}
+
+test "matches transcript pre-parse rewriting for unencoded-space file:// and Windows dot-folder paths" {
+    let text = "![Spaces](file:///Users/me/My Folder/proposal_b.jpg)\n\n![Win](C:\\Users\\me\\.agent-data\\proposal_b.jpg)"
+    let images = gallery_items_extract_markdown_images(text, GalleryItemsResolvers {})?
+    assert images.len() == 2
+    gallery_items_test_assert_image_fields(
+        images[0], "poracode-local://local/Users/me/My%20Folder/proposal_b.jpg",
+        "Spaces", "proposal_b.jpg", "image/jpeg",
+    )
+    gallery_items_test_assert_image_fields(
+        images[1], "poracode-local://local/C:/Users/me/.agent-data/proposal_b.jpg",
+        "Win", "proposal_b.jpg", "image/jpeg",
+    )
+}
+
+test "deduplicates equivalent file:// and bare POSIX paths in thread gallery collection" {
+    let items = gallery_items_test_items(gallery_items_test_assistant_item(
+        "a1", [], "![One](file:///tmp/a.png) ![Two](/tmp/a.png)",
+    ))
+    let collection = gallery_items_collect(items, GalleryItemsResolvers {})?
+    assert collection.images.len() == 1
+    gallery_items_test_assert_image_fields(
+        collection.images[0], "poracode-local://local/tmp/a.png?rev=a1",
+        "Two", "a.png", "image/png",
+    )
+}
+
+test "gives each message its own local image URL" {
+    let items: Vec<Item> = []
+    items.push(gallery_items_test_assistant_item("a1", [], "![Shot](/tmp/shot.png)"))
+    items.push(gallery_items_test_assistant_item("a2", [], "![Shot](/tmp/shot.png)"))
+    let images = gallery_items_collect_images(items, GalleryItemsResolvers {})?
+    assert images.len() == 2
+    assert images[0].src == "poracode-local://local/tmp/shot.png?rev=a2"
+    assert images[1].src == "poracode-local://local/tmp/shot.png?rev=a1"
+    assert images[0].src != images[1].src
+    for image in images {
+        assert image.file_name == "shot.png" && image.mime == "image/png"
+    }
+}
+
+test "watches a separate cache coordinate for each message" {
+    let items: Vec<Item> = []
+    items.push(gallery_items_test_assistant_item("a1", [], "![Shot](/tmp/shot.png)"))
+    items.push(gallery_items_test_assistant_item("a2", [], "![Shot](/tmp/shot.png)"))
+    let resolvers = GalleryItemsResolvers { remote_local_image_url: .Some(gallery_items_test_local_empty) }
+    let collection = gallery_items_collect(items, resolvers)?
+    assert collection.pending_remote_paths.len() == 2
+    assert collection.pending_remote_paths.contains("/tmp/shot.png\x00a2")
+    assert collection.pending_remote_paths.contains("/tmp/shot.png\x00a1")
+}
+
+test "keys the gallery revision by the environment connection key" {
+    let servers: Vec<GalleryItemsRemoteConnection> = []
+    servers.push(GalleryItemsRemoteConnection {
+        connection_id: .Some("conn-child"), desktop_id: "child-desktop",
+        endpoint: "http://127.0.0.1:49153/api/environments/x/proxy/",
+        access_token: "child-access",
+    })
+    let runtime: Vec<GalleryItemsRemoteRuntime> = []
+    runtime.push(GalleryItemsRemoteRuntime { connection_key: "conn-child", status: "online" })
+    let revision = gallery_items_select_remote_revision(servers, runtime, "conn-child")
+    assert revision == "http://127.0.0.1:49153/api/environments/x/proxy/\x00child-access\x00online"
+}
+
+test "returns an empty revision for an unknown connection key" {
+    let servers: Vec<GalleryItemsRemoteConnection> = []
+    servers.push(GalleryItemsRemoteConnection {
+        connection_id: .Some("conn-child"), desktop_id: "child-desktop",
+        endpoint: "http://127.0.0.1:49153/api/environments/x/proxy/",
+        access_token: "child-access",
+    })
+    let runtime: Vec<GalleryItemsRemoteRuntime> = []
+    runtime.push(GalleryItemsRemoteRuntime { connection_key: "conn-child", status: "online" })
+    let revision = gallery_items_select_remote_revision(servers, runtime, "child-desktop")
+    assert revision == "\x00\x00offline"
+}
+
+test "keeps the host preview stand-in on a pending lightbox image" {
+    let preview = gallery_items_test_preview
+    let ref = gallery_items_test_ref_json(
+        "t", "t1", "[\"result\",\"image\"]", "image/png", 300000u64, 8u64, 8u64, preview,
+    )
+    let payload = "{\"name\":\"imageView\",\"status\":\"success\",\"result\":{\"image\":$ref}}"
+    let items = gallery_items_test_items(gallery_items_test_tool_item("t1", "image_view", payload))
+    let resolvers = GalleryItemsResolvers {
+        remote_image_ref_url: .Some(gallery_items_test_ref_empty),
+        lightbox_readiness: true,
+    }
+    let images = gallery_items_collect_images(items, resolvers)?
+    assert images.len() == 1
+    assert images[0].src.is_empty()
+    assert images[0].strip_preview_src is .Some(value) && value == preview
+    assert images[0].preview_src.is_none()
+    let .Some(resource) = images[0].resource else { assert false; return }
+    assert resource.key == "ref:t/t1/[\"result\",\"image\"]"
+    assert resource.preview_variant == "card"
+    assert gallery_items_resource_preview_key(resource) == "ref:t/t1/[\"result\",\"image\"]#card"
+    assert resource.reference is .Some(reference) && reference.thread == "t"
+}
+
+test "builds local project image roots" {
+    let threads: Vec<GalleryItemsThreadRecord> = []
+    threads.push(GalleryItemsThreadRecord {
+        id: "t1", project_id: "p1", agent_kind: "neutral",
+    })
+    let projects: Vec<GalleryItemsProject> = []
+    projects.push(GalleryItemsProject {
+        id: "p1",
+        location: GalleryItemsProjectLocation {
+            kind: "windows", path: "E:\\work\\project",
+        },
+    })
+    let local = gallery_items_build_resolvers(threads, projects, "t1")
+    assert local.project_root == "E:\\work\\project"
+    assert local.windows_paths
+    assert local.scope.thread_id == "t1" && local.scope.owner_key == "local"
+    assert local.remote_image_ref_url.is_some()
+}
+
+test "skips client draft asset paths when collecting user attachment images" {
+    let draft_path = "poracode-draft-asset:11111111-1111-4111-8111-111111111111/Image%201.png"
+    let remote_path = "/remote/attachments/ready.png"
+    let blocks: Vec<str> = []
+    blocks.push(gallery_items_test_user_image(draft_path, "Image 1.png"))
+    blocks.push(gallery_items_test_user_file(draft_path, "Image 1.png", "image/png"))
+    blocks.push(gallery_items_test_user_image(remote_path, "ready.png"))
+    let items = gallery_items_test_items(gallery_items_test_user_item("u-draft", blocks))
+    let resolvers = GalleryItemsResolvers {
+        image_url_for_path: .Some(gallery_items_test_path_ready_only),
+    }
+    let collection = gallery_items_collect(items, resolvers)?
+    assert collection.images.len() == 1
+    gallery_items_test_assert_image_fields(
+        collection.images[0], "blob:ready", "ready.png", "ready.png", "image/png",
+    )
+    assert collection.pending_remote_paths.is_empty()
+}
+
+test "gallery items exposes image origins and stable selection across live updates" {
+    let scope = GalleryItemsScope { thread_id: "thread-1", owner_key: "host-a", epoch: 4 }
+    let items: Vec<Item> = []
+    items.push(gallery_items_test_user_item("u1", [gallery_items_test_user_image("/tmp/a.png", "a.png")]))
+    items.push(gallery_items_test_assistant_item("a1", [], "![pic](/tmp/b.png)"))
+    let payload = "{\"name\":\"imageGeneration\",\"status\":\"success\",\"result\":{\"image\":\"${gallery_items_test_first}\"}}"
+    items.push(gallery_items_test_tool_item("t1", "image_view", payload))
+    let resolvers = GalleryItemsResolvers { scope: scope.clone() }
+    let collection = gallery_items_collect(items, resolvers)?
+    assert collection.scope.thread_id == "thread-1" &&
+        collection.scope.owner_key == "host-a" && collection.scope.epoch == 4
+    assert collection.images.len() == 3
+    assert collection.images[0].origin.kind == .ToolImage &&
+        collection.images[0].origin.item_id == "t1" && collection.images[0].origin.block_index == 0
+    assert collection.images[1].origin.kind == .AssistantMarkdown &&
+        collection.images[1].origin.item_id == "a1"
+    assert collection.images[2].origin.kind == .Attachment &&
+        collection.images[2].origin.item_id == "u1" && collection.images[2].origin.block_index == 0
+    let selected_key = gallery_items_image_key(collection.images[1])
+    let view = gallery_items_view_new(scope)
+    assert view.apply(move collection)
+    assert view.revision == 1 && view.selection.key.is_empty()
+    assert view.select(selected_key)
+    assert !view.select("missing-key")
+    assert view.selected_index(.NewestFirst) == .Some(1)
+    assert view.selected_image() is .Some(image) && gallery_items_image_key(image) == selected_key
+    // A newer event arrives in the same owner/epoch: the selected key stays selected.
+    let newer: Vec<Item> = []
+    for item in items { newer.push(item.clone()) }
+    newer.push(gallery_items_test_user_item("u2", [gallery_items_test_user_image("/tmp/new.png", "new.png")]))
+    let next_resolvers = GalleryItemsResolvers { scope: scope.clone() }
+    let next_collection = gallery_items_collect(newer, next_resolvers)?
+    assert next_collection.images.len() == 4
+    assert view.apply(move next_collection)
+    assert view.revision == 2
+    assert view.selection.key == selected_key
+    assert view.selected_index(.NewestFirst) == .Some(2)
+    assert view.selected_index(.Chronological) == .Some(1)
+    assert gallery_items_chronological_index(4, 2) == .Some(1)
+    let .Some(prev) = view.step(.Chronological, -1) else { assert false; return }
+    assert prev == "poracode-local://local/tmp/a.png"
+    assert view.selection.key == "poracode-local://local/tmp/a.png"
+    let .Some(back) = view.step(.Chronological, 1) else { assert false; return }
+    assert back == selected_key
+    // A stale epoch from the same owner is ignored without touching revision or selection.
+    let stale_scope = GalleryItemsScope { thread_id: "thread-1", owner_key: "host-a", epoch: 3 }
+    let stale_items: Vec<Item> = []
+    for item in newer { stale_items.push(item.clone()) }
+    let stale = gallery_items_collect(stale_items, GalleryItemsResolvers { scope: stale_scope })?
+    assert !view.apply(move stale)
+    assert view.revision == 2 && view.collection.images.len() == 4 && view.selection.key == selected_key
+    // A higher epoch resets the selection for the same owner.
+    let new_epoch = GalleryItemsScope { thread_id: "thread-1", owner_key: "host-a", epoch: 5 }
+    let epoch_items: Vec<Item> = []
+    for item in newer { epoch_items.push(item.clone()) }
+    let next_epoch = gallery_items_collect(epoch_items, GalleryItemsResolvers { scope: new_epoch })?
+    assert view.apply(move next_epoch)
+    assert view.revision == 3 && view.selection.key.is_empty()
+    // Switching owner clears selection even when the key exists in the new collection.
+    assert view.select(selected_key)
+    let other_scope = GalleryItemsScope { thread_id: "thread-1", owner_key: "host-b", epoch: 5 }
+    let other_items: Vec<Item> = []
+    for item in newer { other_items.push(item.clone()) }
+    let other = gallery_items_collect(other_items, GalleryItemsResolvers { scope: other_scope })?
+    assert view.apply(move other)
+    assert view.revision == 4 && view.selection.key.is_empty()
+    assert view.collection.scope.owner_key == "host-b"
+    assert view.select_index(.Chronological, 0)
+    assert view.selection.key == "poracode-local://local/tmp/a.png"
+    view.clear_selection()
+    assert view.selection.key.is_empty()
+}
+
+test "gallery items enumerates chronologically and navigates dock rows" {
+    let images: Vec<GalleryItemsImage> = []
+    for key in ["a", "b", "c", "d", "e"] {
+        images.push(GalleryItemsImage { src: key.clone() })
+    }
+    let collection = GalleryItemsCollection {
+        images: move images,
+        scope: GalleryItemsScope { thread_id: "t", owner_key: "local", epoch: 1 },
+    }
+    assert gallery_items_ordered_keys(collection, .NewestFirst) == ["a", "b", "c", "d", "e"]
+    assert gallery_items_ordered_keys(collection, .Chronological) == ["e", "d", "c", "b", "a"]
+    let chronological = gallery_items_ordered(collection, .Chronological)
+    assert chronological.len() == 5 && chronological[0].src == "e" && chronological[4].src == "a"
+    assert gallery_items_key_at(collection, .Chronological, 0) == .Some("e")
+    assert gallery_items_key_at(collection, .NewestFirst, 4) == .Some("e")
+    assert gallery_items_key_at(collection, .NewestFirst, 5).is_none()
+    assert gallery_items_index_of(collection, .Chronological, "e") == .Some(0)
+    assert gallery_items_index_of(collection, .NewestFirst, "e") == .Some(4)
+    assert gallery_items_index_of(collection, .NewestFirst, "missing").is_none()
+    assert gallery_items_navigate(collection, "a", .NewestFirst, 1) == .Some("b")
+    assert gallery_items_navigate(collection, "a", .NewestFirst, -1).is_none()
+    assert gallery_items_navigate(collection, "e", .NewestFirst, 1).is_none()
+    assert gallery_items_navigate(collection, "e", .Chronological, -1).is_none()
+    assert gallery_items_navigate(collection, "e", .Chronological, 1) == .Some("d")
+    assert gallery_items_navigate(collection, "a", .Chronological, -1) == .Some("b")
+    assert gallery_items_navigate(collection, "a", .NewestFirst, 0).is_none()
+    assert gallery_items_chronological_index(5, 0) == .Some(4)
+    assert gallery_items_chronological_index(5, 4) == .Some(0)
+    assert gallery_items_chronological_index(5, 5).is_none()
+    // Two-row, column-major dock: column step moves by rows; row step stays in the column.
+    assert gallery_items_grid_navigate(5, 0, 2, 1, 0) == .Some(2)
+    assert gallery_items_grid_navigate(5, 0, 2, 0, 1) == .Some(1)
+    assert gallery_items_grid_navigate(5, 1, 2, -1, 0).is_none()
+    assert gallery_items_grid_navigate(5, 1, 2, 0, 1).is_none()
+    assert gallery_items_grid_navigate(5, 4, 2, 1, 0).is_none()
+    assert gallery_items_grid_navigate(5, 4, 2, -1, 0) == .Some(2)
+    assert gallery_items_grid_navigate(5, 4, 2, 0, 1).is_none()
+    assert gallery_items_grid_navigate(0, 0, 2, 1, 0).is_none()
+}

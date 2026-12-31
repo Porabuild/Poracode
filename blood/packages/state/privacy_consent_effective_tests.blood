@@ -1,0 +1,43 @@
+/// 1:1 behavioral parity tests for `src/renderer/analytics/telemetryConsentState.test.ts` (4/4 cases).
+namespace state
+
+test "fails closed before shared settings hydrate" {
+    let p = PrivacyConsentState {
+        hydrated: false
+        settings: PrivacySettings { product_analytics: true, crash_reports: true, native_crash_dumps: true }
+    }
+    let eff = p.effective_consent()
+    assert !eff.product_analytics && !eff.crash_reports && !eff.native_crash_dumps
+}
+
+test "follows the stored opt-in after hydration" {
+    let p = PrivacyConsentState {
+        hydrated: true
+        settings: PrivacySettings { product_analytics: true, crash_reports: true, native_crash_dumps: false }
+    }
+    let eff = p.effective_consent()
+    assert eff.product_analytics && eff.crash_reports && !eff.native_crash_dumps
+}
+
+test "reports raw dumps only while crash reports are also on" {
+    let both = PrivacyConsentState {
+        hydrated: true
+        settings: PrivacySettings { crash_reports: true, native_crash_dumps: true }
+    }
+    let dumps_only = PrivacyConsentState {
+        hydrated: true
+        settings: PrivacySettings { crash_reports: false, native_crash_dumps: true }
+    }
+    assert both.effective_consent().native_crash_dumps
+    assert !dumps_only.effective_consent().native_crash_dumps
+}
+
+test "lets the environment hard-off win over a stored opt-in" {
+    let p = PrivacyConsentState {
+        hydrated: true
+        hard_disabled: true
+        settings: PrivacySettings { product_analytics: true, crash_reports: true, native_crash_dumps: true }
+    }
+    let eff = p.effective_consent()
+    assert !eff.product_analytics && !eff.crash_reports && !eff.native_crash_dumps
+}

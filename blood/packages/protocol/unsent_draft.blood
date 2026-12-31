@@ -1,0 +1,61 @@
+/// Conversion between an open composer and the saved draft content that every
+/// client shares.
+namespace protocol
+
+pub struct UnsentDraft {
+    pub prompt: RevertedPrompt = RevertedPrompt {}
+    /// Files whose bytes only the saving client can read. They stay in the
+    /// record so another client never deletes them by saving the text.
+    pub held: Vec<DraftDeliveryAttachment> = []
+}
+
+pub fn UnsentDraft.empty(d: UnsentDraft) -> bool {
+    d.prompt.text.is_empty() && d.prompt.notes.is_empty() && d.prompt.files.is_empty() && d.held.is_empty()
+}
+
+priv fn saved_file(file: AttachedFile) -> DraftDeliveryAttachment {
+    DraftDeliveryAttachment {
+        id: file.path.clone(), path: file.path.clone(), name: draft_delivery_attachment_file_name(file.path)
+        is_image: file.mime.starts_with("image/"), mime_type: file.mime.clone(), has_mime: !file.mime.is_empty()
+        prompt: file.prompt.clone(), has_prompt: !file.prompt.is_empty()
+        source_url: file.source.clone(), has_source_url: !file.source.is_empty()
+    }
+}
+
+/// Review notes go first, as they do in the composer.
+pub fn unsent_draft_content(draft: UnsentDraft) -> DraftDeliveryContent {
+    let out = DraftDeliveryContent {}
+    for note in draft.prompt.notes { out.segments.push(note.clone()) }
+    for segment in link_prompt_segments(draft.prompt.text, draft.prompt.links) { out.segments.push(segment.clone()) }
+    for file in draft.prompt.files { out.attachments.push(saved_file(file)) }
+    for file in draft.held { out.attachments.push(file.clone()) }
+    move out
+}
+
+pub fn unsent_draft_open(content: DraftDeliveryContent) -> UnsentDraft {
+    let out = UnsentDraft {}
+    let after_link = false
+    for segment in content.segments {
+        if segment.kind == "diff_comment" {
+            out.prompt.notes.push(segment.clone())
+            continue
+        }
+        if segment.inline_link() {
+            push_link(mut out.prompt, segment.clone())
+            after_link = true
+            continue
+        }
+        if segment.kind == "text" { push_text(mut out.prompt, segment.content, after_link) }
+        after_link = false
+    }
+    for file in content.attachments {
+        if draft_delivery_is_client_asset(file.path) || file.has_selector || draft_delivery_source_present(file.source) {
+            out.held.push(file.clone())
+            continue
+        }
+        out.prompt.files.push(AttachedFile {
+            path: file.path.clone(), mime: file.mime_type.clone(), prompt: file.prompt.clone(), source: file.source_url.clone()
+        })
+    }
+    move out
+}

@@ -1,0 +1,301 @@
+namespace state
+
+priv struct ChatWindowProjection {
+    entries: Vec<ChatWindowTimelineEntry> = []
+    entry_start_indices: Vec<u64> = []
+}
+
+priv fn chat_window_has_str(values: [str], needle: str) -> bool {
+    for value in values {
+        if value == needle { return true }
+    }
+    false
+}
+
+priv fn chat_window_collect_child_parent_ids(store: ChatWindowStore, thread_id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(thread) = store.threads.get_view(thread_id) else { return out }
+    for id in thread.item_ids {
+        let .Some(item) = thread.items.get_cloned(id) else { continue }
+        if !item.parent_item_id.is_empty() && !out.contains(item.parent_item_id) {
+            out.push(item.parent_item_id)
+        }
+    }
+    move out
+}
+
+priv fn chat_window_build_projection(
+    store: ChatWindowStore,
+    thread_id: str,
+    item_ids: [str],
+    child_parent_ids: [str],
+    attachment_paths: [str],
+) -> ChatWindowProjection {
+    let entries: Vec<ChatWindowTimelineEntry> = []
+    let entry_start_indices: Vec<u64> = []
+    let .Some(thread) = store.threads.get_view(thread_id) else {
+        return ChatWindowProjection {}
+    }
+    let idx = 0u64
+    while idx < item_ids.len() {
+        entry_start_indices.push(idx)
+        let item_id = item_ids[idx]
+        let item_opt = thread.items.get_cloned(item_id)
+        if item_opt.is_none() || chat_window_has_str(child_parent_ids, item_id) {
+            entries.push(ChatWindowTimelineEntry { kind: "item", id: item_id.clone() })
+            idx += 1
+            continue
+        }
+        let .Some(item) = item_opt else { return ChatWindowProjection {} }
+        if chat_window_is_standalone_image_item(item, attachment_paths) {
+            let image_ids: Vec<str> = []
+            image_ids.push(item_id.clone())
+            idx += 1
+            while idx < item_ids.len() {
+                let next_id = item_ids[idx]
+                let next_opt = thread.items.get_cloned(next_id)
+                if next_opt.is_none() || chat_window_has_str(child_parent_ids, next_id) { break }
+                let .Some(next_item) = next_opt else { break }
+                let standalone = chat_window_is_standalone_image_item(next_item, attachment_paths)
+                let pending = chat_window_is_pending_image_group_follower(next_item, attachment_paths)
+                if !standalone && !pending { break }
+                image_ids.push(next_id.clone())
+                idx += 1
+            }
+            entries.push(ChatWindowTimelineEntry {
+                kind: "image_group",
+                id: "image-group:${image_ids[0]}",
+                item_ids: image_ids
+            })
+            continue
+        }
+        if !chat_window_is_tool_group_item(item, attachment_paths) {
+            entries.push(ChatWindowTimelineEntry { kind: "item", id: item_id.clone() })
+            idx += 1
+            continue
+        }
+        let group_ids: Vec<str> = []
+        group_ids.push(item_id.clone())
+        idx += 1
+        while idx < item_ids.len() {
+            let next_id = item_ids[idx]
+            let next_opt = thread.items.get_cloned(next_id)
+            if next_opt.is_none() || chat_window_has_str(child_parent_ids, next_id) { break }
+            let .Some(next_item) = next_opt else { break }
+            if !chat_window_is_tool_group_item(next_item, attachment_paths) { break }
+            group_ids.push(next_id.clone())
+            idx += 1
+        }
+        if group_ids.len() == 1 {
+            entries.push(ChatWindowTimelineEntry { kind: "item", id: item_id.clone() })
+        } else {
+            entries.push(ChatWindowTimelineEntry {
+                kind: "tool_call_group",
+                id: "tool-call-group:${group_ids[0]}",
+                item_ids: group_ids
+            })
+        }
+    }
+    ChatWindowProjection { entries: entries, entry_start_indices: entry_start_indices }
+}
+
+/// Build timeline entries for a child timeline (or any filtered source-id list).
+/// Visibility filtering runs before grouping, matching the main transcript.
+pub fn chat_window_build_timeline_entries(
+    store: ChatWindowStore,
+    thread_id: str,
+    source_item_ids: [str],
+) -> Vec<ChatWindowTimelineEntry> {
+    let .Some(thread) = store.threads.get_view(thread_id) else {
+        return Vec.new<ChatWindowTimelineEntry>()
+    }
+    let child_parent_ids = chat_window_collect_child_parent_ids(store, thread_id)
+    let attachment_paths = chat_window_collect_user_attachment_paths(store, thread_id)
+    let item_ids: Vec<str> = []
+    for id in source_item_ids {
+        let item = thread.items.get_cloned(id)
+        match item {
+            .None => item_ids.push(id.clone()),
+            .Some(value) => if chat_window_item_visible(value) { item_ids.push(id.clone()) }
+        }
+    }
+    chat_window_build_projection(
+        store,
+        thread_id,
+        item_ids.view_of(),
+        child_parent_ids.view_of(),
+        attachment_paths.view_of()
+    ).entries
+}
+
+/// Visible timeline entries, rebuilding only the live tail when a matching
+/// structural hint covers a single-version step; unchanged prefixes keep their
+/// entry identities while rebuilt tail rows receive fresh identities.
+pub fn ChatWindowTimelineCache.timeline_entries(
+    mut cache: ChatWindowTimelineCache,
+    store: ChatWindowStore,
+    thread_id: str,
+    hidden: Option<str>,
+) -> ChatWindowTimelineSelection {
+    let visible = cache.visible_item_ids(store, thread_id, hidden)
+    if visible.ids.is_empty() { return ChatWindowTimelineSelection {} }
+    let attachments = cache.user_attachment_paths(store, thread_id)
+    let .Some(thread) = store.threads.get_view(thread_id) else {
+        return ChatWindowTimelineSelection {}
+    }
+    let version = thread.structural_version
+    let key = chat_window_timeline_key(thread_id, chat_window_hidden_suffix(hidden))
+    let hit = match cache.timelines.get_view(key) {
+        .Some(entry) => entry.visible_identity == visible.identity &&
+            entry.structural_version == version &&
+            entry.attachment_identity == attachments.identity,
+        .None => false
+    }
+    if hit {
+        let .Some(entry) = cache.timelines.get_cloned(key.clone()) else {
+            return ChatWindowTimelineSelection {}
+        }
+        return ChatWindowTimelineSelection {
+            entries: entry.entries.clone(),
+            entry_identities: entry.entry_identities.clone(),
+            identity: entry.identity,
+            reused_previous: true,
+            full_rebuild: false,
+            incremental: false,
+            reused_prefix_entries: entry.entries.len()
+        }
+    }
+
+    let hint_ids = chat_window_hint_ids(store, thread_id, version)
+    let can_incremental = match cache.timelines.get_view(key) {
+        .Some(entry) => entry.structural_version + 1 == version &&
+            entry.attachment_identity == attachments.identity,
+        .None => false
+    }
+    if can_incremental && hint_ids is .Some(changed) {
+        let .Some(previous) = cache.timelines.get_cloned(key.clone()) else {
+            return ChatWindowTimelineSelection {}
+        }
+        let child_parent_ids: Vec<str> = []
+        for i in 0..previous.child_parent_ids.len() { child_parent_ids.push(previous.child_parent_ids[i].clone()) }
+        for changed_id in changed {
+            let item = thread.items.get_cloned(changed_id)
+            match item {
+                .Some(value) => {
+                    if !value.parent_item_id.is_empty() && !child_parent_ids.contains(value.parent_item_id) {
+                        child_parent_ids.push(value.parent_item_id)
+                    }
+                }
+                .None => {}
+            }
+        }
+        let stable_prefix = visible.stable_prefix_length
+        if stable_prefix == visible.ids.len() && previous.visible_len == visible.ids.len() {
+            let selection = ChatWindowTimelineSelection {
+                entries: previous.entries.clone(),
+                entry_identities: previous.entry_identities.clone(),
+                identity: previous.identity,
+                reused_previous: true,
+                full_rebuild: false,
+                incremental: true,
+                reused_prefix_entries: previous.entries.len()
+            }
+            cache.timelines.insert(key, ChatWindowTimelineCacheEntry {
+                visible_identity: visible.identity,
+                visible_len: visible.ids.len(),
+                structural_version: version,
+                attachment_identity: attachments.identity,
+                entries: previous.entries.clone(),
+                entry_identities: previous.entry_identities.clone(),
+                entry_start_indices: previous.entry_start_indices.clone(),
+                child_parent_ids: child_parent_ids,
+                identity: previous.identity
+            })
+            return selection
+        }
+        let first_changed = chat_window_lower_bound(previous.entry_start_indices.view_of(), stable_prefix)
+        let first_changed_entry = if first_changed > 0 { first_changed - 1 } else { 0 }
+        let item_start = if first_changed_entry < previous.entry_start_indices.len() {
+            previous.entry_start_indices[first_changed_entry]
+        } else { 0 }
+        let tail_ids: Vec<str> = []
+        for i in item_start..visible.ids.len() { tail_ids.push(visible.ids[i].clone()) }
+        let tail = chat_window_build_projection(
+            store,
+            thread_id,
+            tail_ids.view_of(),
+            child_parent_ids.view_of(),
+            attachments.paths.view_of()
+        )
+        let entries: Vec<ChatWindowTimelineEntry> = []
+        let entry_identities: Vec<u64> = []
+        let entry_start_indices: Vec<u64> = []
+        for i in 0..first_changed_entry {
+            entries.push(previous.entries[i].clone())
+            entry_identities.push(previous.entry_identities[i])
+            entry_start_indices.push(previous.entry_start_indices[i])
+        }
+        for i in 0..tail.entries.len() {
+            entries.push(tail.entries[i].clone())
+            entry_identities.push(chat_window_next_identity(mut cache))
+            entry_start_indices.push(tail.entry_start_indices[i] + item_start)
+        }
+        let identity = chat_window_next_identity(mut cache)
+        let selection = ChatWindowTimelineSelection {
+            entries: entries.clone(),
+            entry_identities: entry_identities.clone(),
+            identity: identity,
+            reused_previous: false,
+            full_rebuild: false,
+            incremental: true,
+            reused_prefix_entries: first_changed_entry
+        }
+        if cache.timelines.len() > 500 { cache.timelines.clear() }
+        cache.timelines.insert(key, ChatWindowTimelineCacheEntry {
+            visible_identity: visible.identity,
+            visible_len: visible.ids.len(),
+            structural_version: version,
+            attachment_identity: attachments.identity,
+            entries: entries,
+            entry_identities: entry_identities,
+            entry_start_indices: entry_start_indices,
+            child_parent_ids: child_parent_ids,
+            identity: identity
+        })
+        return selection
+    }
+
+    let child_parent_ids = chat_window_collect_child_parent_ids(store, thread_id)
+    let projection = chat_window_build_projection(
+        store,
+        thread_id,
+        visible.ids.view_of(),
+        child_parent_ids.view_of(),
+        attachments.paths.view_of()
+    )
+    let entry_identities: Vec<u64> = []
+    for i in 0..projection.entries.len() { entry_identities.push(chat_window_next_identity(mut cache)) }
+    let identity = chat_window_next_identity(mut cache)
+    let selection = ChatWindowTimelineSelection {
+        entries: projection.entries.clone(),
+        entry_identities: entry_identities.clone(),
+        identity: identity,
+        reused_previous: false,
+        full_rebuild: true,
+        incremental: false,
+        reused_prefix_entries: 0
+    }
+    if cache.timelines.len() > 500 { cache.timelines.clear() }
+    cache.timelines.insert(key, ChatWindowTimelineCacheEntry {
+        visible_identity: visible.identity,
+        visible_len: visible.ids.len(),
+        structural_version: version,
+        attachment_identity: attachments.identity,
+        entries: projection.entries,
+        entry_identities: entry_identities,
+        entry_start_indices: projection.entry_start_indices,
+        child_parent_ids: child_parent_ids,
+        identity: identity
+    })
+    selection
+}

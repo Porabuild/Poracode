@@ -1,0 +1,190 @@
+namespace protocol
+
+priv fn wrp_t_source(account: bool, edit: bool, admin: bool) -> Source {
+    let acc: Option<PrAccount> = if account {
+        .Some(PrAccount { forge: "git", host: "https://git.example", login: "alice" })
+    } else { .None }
+    Source {
+        forge: "git", host: "https://git.example", repository: "team/app", remote: "origin",
+        account: acc,
+        capabilities: Capabilities {
+            merge_methods: ["merge", "squash"], review_decisions: ["approve", "comment"],
+            draft: true, reopen: true, update_branch: true, rebase_branch: true,
+            edit: edit, checks: true, review_threads: true, expected_head_merge: true,
+            admin_merge: admin
+        }
+    }
+}
+
+priv fn wrp_t_loc_json() -> str { "{\"kind\":\"posix\",\"path\":\"/repo\"}" }
+
+priv fn wrp_t_scopes(payload: std.json.Cursor, scoped: bool) -> bool fails { std.json.Bad } {
+    let account = payload.get_field("forgeAccount")?
+    let repository = payload.get_field("forgeRepository")?
+    account.is_some() == scoped && repository.is_some() == scoped
+}
+
+test "never drops supplied condition \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"" {
+    let expected = std.text.repeat("a", 40)
+    let sources: Vec<Option<Source>> = [.Some(wrp_t_source(true, true, false)), .None]
+    for i in 0..sources.len() {
+        let source_opt = sources[i].clone()
+        let scoped = source_opt is .Some(_)
+        let payload_opt: Option<str> = try pr_write_merge_payload(source_opt, wrp_t_loc_json(), 7, "squash", false, .Some(expected.clone()))
+        let .Some(payload) = payload_opt else { assert false; return }
+        let operation = pr_write_merge_operation(source_opt, .Some(expected.clone()))
+        assert operation == (if scoped { "forgeMergePrAtHead" } else { "ghMergePrAtHead" })
+        assert operation != "forgeMergePr" && operation != "ghMergePr"
+        let row = std.json.Cursor.new(payload)
+        assert row.field("expectedHeadSha")?.as_str()? == expected
+        assert row.field("prNumber")?.as_u64()? == 7
+        assert row.field("method")?.as_str()? == "squash"
+        assert row.field("admin")?.as_bool()? == false
+        assert row.field("projectLocation")?.field("kind")?.as_str()? == "posix"
+        assert row.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+        assert wrp_t_scopes(row, scoped)?
+    }
+}
+
+test "never drops supplied condition \"\"" {
+    let sources: Vec<Option<Source>> = [.Some(wrp_t_source(true, true, false)), .None]
+    for i in 0..sources.len() {
+        let source_opt = sources[i].clone()
+        let scoped = source_opt is .Some(_)
+        let payload_opt: Option<str> = try pr_write_merge_payload(source_opt, wrp_t_loc_json(), 7, "squash", false, .Some(""))
+        let .Some(payload) = payload_opt else { assert false; return }
+        let operation = pr_write_merge_operation(source_opt, .Some(""))
+        assert operation == (if scoped { "forgeMergePrAtHead" } else { "ghMergePrAtHead" })
+        let row = std.json.Cursor.new(payload)
+        assert row.field("expectedHeadSha")?.as_str()? == ""
+        assert wrp_t_scopes(row, scoped)?
+    }
+}
+
+test "never drops supplied condition \"not-a-head\"" {
+    let sources: Vec<Option<Source>> = [.Some(wrp_t_source(true, true, false)), .None]
+    for i in 0..sources.len() {
+        let source_opt = sources[i].clone()
+        let scoped = source_opt is .Some(_)
+        let payload_opt: Option<str> = try pr_write_merge_payload(source_opt, wrp_t_loc_json(), 7, "squash", false, .Some("not-a-head"))
+        let .Some(payload) = payload_opt else { assert false; return }
+        let operation = pr_write_merge_operation(source_opt, .Some("not-a-head"))
+        assert operation == (if scoped { "forgeMergePrAtHead" } else { "ghMergePrAtHead" })
+        let row = std.json.Cursor.new(payload)
+        assert row.field("expectedHeadSha")?.as_str()? == "not-a-head"
+        assert wrp_t_scopes(row, scoped)?
+    }
+}
+
+test "preserves the explicitly unconditional no-head route" {
+    let sources: Vec<Option<Source>> = [.Some(wrp_t_source(true, true, false)), .None]
+    let no_head: Option<str> = .None
+    for i in 0..sources.len() {
+        let source_opt = sources[i].clone()
+        let scoped = source_opt is .Some(_)
+        let payload_opt: Option<str> = try pr_write_merge_payload(source_opt, wrp_t_loc_json(), 7, "squash", false, no_head)
+        let .Some(payload) = payload_opt else { assert false; return }
+        let operation = pr_write_merge_operation(source_opt, no_head)
+        assert operation == (if scoped { "forgeMergePr" } else { "ghMergePr" })
+        assert operation != "forgeMergePrAtHead" && operation != "ghMergePrAtHead"
+        let row = std.json.Cursor.new(payload)
+        assert row.get_field("expectedHeadSha")?.is_none()
+        assert row.field("prNumber")?.as_u64()? == 7
+        assert row.field("method")?.as_str()? == "squash"
+        assert row.field("admin")?.as_bool()? == false
+        assert row.field("projectLocation")?.field("kind")?.as_str()? == "posix"
+        assert wrp_t_scopes(row, scoped)?
+    }
+}
+
+test "edit policy trims titles, refuses blanks, and detects stale descriptions" {
+    let no_source: Option<Source> = .None
+    assert pr_write_edit_allowed(no_source)
+    assert pr_write_edit_allowed(.Some(wrp_t_source(true, true, false)))
+    assert !pr_write_edit_allowed(.Some(wrp_t_source(true, false, false)))
+    assert !pr_write_edit_has_change(PrWriteEditInput {})
+    assert !pr_write_edit_has_change(PrWriteEditInput { title: .Some("   ") })
+    assert pr_write_edit_has_change(PrWriteEditInput { title: .Some(" Renamed ") })
+    assert pr_write_edit_has_change(PrWriteEditInput { body: .Some("Notes") })
+    assert pr_write_edit_has_change(PrWriteEditInput { body: .Some("") })
+    let title_only = pr_write_edit_final(PrWriteEditInput { title: .Some(" Renamed ") }, "Live title", "Newer host description")
+    assert title_only.title == "Renamed" && title_only.body == "Newer host description"
+    let body_only = pr_write_edit_final(PrWriteEditInput { body: .Some("Rewritten") }, "Live title", "Loaded body")
+    assert body_only.title == "Live title" && body_only.body == "Rewritten"
+    let both_empty = pr_write_edit_final(PrWriteEditInput {}, "Live title", "Live body")
+    assert both_empty.title == "Live title" && both_empty.body == "Live body"
+    assert pr_write_edit_stale("Newer host description", .Some("Loaded body"))
+    assert !pr_write_edit_stale("Newer host description", .Some("Newer host description"))
+    let no_expected: Option<str> = .None
+    assert !pr_write_edit_stale("Newer host description", no_expected)
+}
+
+test "merge base remote and admin bypass policies match the reference" {
+    let base = GitStatus {
+        branch: "main", has_remote: true, tracking: "origin/main", ahead: 0, behind: 0
+    }
+    let .Some(remote) = pr_write_merge_base_remote(base, "main") else { assert false; return }
+    assert remote == "origin"
+    let wrong_branch = base.clone()
+    wrong_branch.branch = "feature"
+    assert pr_write_merge_base_remote(wrong_branch, "main") is .None
+    let no_remote = base.clone()
+    no_remote.has_remote = false
+    assert pr_write_merge_base_remote(no_remote, "main") is .None
+    let no_tracking = base.clone()
+    no_tracking.tracking = ""
+    assert pr_write_merge_base_remote(no_tracking, "main") is .None
+    let no_slash = base.clone()
+    no_slash.tracking = "origin"
+    assert pr_write_merge_base_remote(no_slash, "main") is .None
+    let leading_slash = base.clone()
+    leading_slash.tracking = "/main"
+    assert pr_write_merge_base_remote(leading_slash, "main") is .None
+    let nested = base.clone()
+    nested.tracking = "team/origin/main"
+    let .Some(nested_remote) = pr_write_merge_base_remote(nested, "main") else { assert false; return }
+    assert nested_remote == "team"
+    let ahead = base.clone()
+    ahead.ahead = 1
+    assert pr_write_merge_base_remote(ahead, "main") is .None
+    let staged = base.clone()
+    staged.staged.push(FileChange {
+        path: "a.txt", old_path: "", status: "M", staged: true, additions: 1, deletions: 0, counts: ""
+    })
+    assert pr_write_merge_base_remote(staged, "main") is .None
+    let unstaged = base.clone()
+    unstaged.unstaged.push(FileChange {
+        path: "a.txt", old_path: "", status: "M", staged: false, additions: 1, deletions: 0, counts: ""
+    })
+    assert pr_write_merge_base_remote(unstaged, "main") is .None
+    let merging = base.clone()
+    merging.merging = true
+    assert pr_write_merge_base_remote(merging, "main") is .None
+
+    let no_source: Option<Source> = .None
+    assert pr_write_admin_merge_allowed(no_source)
+    assert !pr_write_admin_merge_allowed(.Some(wrp_t_source(true, true, false)))
+    assert pr_write_admin_merge_allowed(.Some(wrp_t_source(true, true, true)))
+    assert pr_write_admin_bypass_message("Cannot merge: --admin required")
+    assert pr_write_admin_bypass_message("BASE BRANCH POLICY rejected this merge")
+    assert pr_write_admin_bypass_message("Pull request is Not Mergeable")
+    assert !pr_write_admin_bypass_message("Permission denied")
+    assert !pr_write_admin_bypass_message("Expected head merge is unsupported.")
+}
+
+test "dirty pull detection offers stash only for worktree change errors" {
+    assert pr_write_pull_error_needs_stash("git pull failed: local changes would be overwritten")
+    assert pr_write_pull_error_needs_stash("git\n pull failed: unstaged changes")
+    assert pr_write_pull_error_needs_stash("cannot pull with unstaged changes")
+    assert pr_write_pull_error_needs_stash("local changes before merge: please stash")
+    assert pr_write_pull_error_needs_stash("Please commit or stash them before you merge")
+    assert !pr_write_pull_error_needs_stash("cannot update branch: local changes")
+    assert !pr_write_pull_error_needs_stash("checkout would be overwritten by branch switch")
+    assert !pr_write_pull_error_needs_stash("local changes before commit")
+    assert !pr_write_pull_error_needs_stash("please commit or stash them")
+    assert !pr_write_pull_error_needs_stash("notgit pull failed: local changes")
+    assert !pr_write_pull_error_needs_stash("git puller failed: local changes")
+    assert !pr_write_pull_error_needs_stash("cannot puller: changes")
+    assert !pr_write_pull_error_needs_stash("rebase stopped")
+    assert !pr_write_pull_error_needs_stash("Conflict while restacking PR #8")
+}

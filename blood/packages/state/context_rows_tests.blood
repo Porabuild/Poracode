@@ -1,0 +1,959 @@
+namespace state
+
+priv fn ctxr_t_item(id: str, kind: str) -> ContextRowsItem {
+    ContextRowsItem { id: id.clone(), kind: kind.clone(), status: "completed" }
+}
+
+priv fn ctxr_t_payload_item(id: str, kind: str, payload: str) -> ContextRowsItem {
+    ContextRowsItem { id: id.clone(), kind: kind.clone(), status: "completed", payload: payload.clone() }
+}
+
+priv fn ctxr_t_typed(id: str, text: str) -> ContextRowsItem {
+    ctxr_t_payload_item(id, "user_message", "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]}")
+}
+
+priv fn ctxr_t_error_item(id: str, message: str, reason: str) -> ContextRowsItem {
+    let payload = if reason.is_empty() {
+        "{\"message\":${std.json.encode(message)}}"
+    } else {
+        "{\"message\":${std.json.encode(message)},\"reason\":${std.json.encode(reason)}}"
+    }
+    ctxr_t_payload_item(id, "error", payload)
+}
+
+priv fn ctxr_t_goal(id: str, payload: str) -> ContextRowsItem {
+    ctxr_t_payload_item(id, "goal", payload)
+}
+
+priv fn ctxr_t_assistant(id: str, payload: str) -> ContextRowsItem {
+    ctxr_t_payload_item(id, "assistant_message", payload)
+}
+
+priv fn ctxr_t_plan(id: str, status: str, steps_json: str, plan_text: str) -> ContextRowsItem {
+    let payload = if steps_json.is_empty() { "" } else { "{\"steps\":$steps_json}" }
+    let streams: Vec<ContextRowsStream> = []
+    if !plan_text.is_empty() {
+        streams.push(ContextRowsStream { role: "plan_text", text: plan_text.clone() })
+    }
+    ContextRowsItem {
+        id: id.clone(),
+        kind: "plan",
+        status: status.clone(),
+        payload,
+        streams,
+        details_deferred: false,
+    }
+}
+
+priv fn ctxr_t_handoff(id: str) -> ContextRowsItem {
+    ctxr_t_payload_item(id, "provider_handoff",
+        r#"{"fromAgentKind":"alpha","toAgentKind":"beta","at":"2026-08-30T00:00:00Z"}"#)
+}
+
+priv fn ctxr_t_snapshot_from_items(items: [ContextRowsItem]) -> ContextRowsThreadSnapshot {
+    let ids: Vec<str> = []
+    let by_id = Map.new<str, ContextRowsItem>()
+    for item in items {
+        ids.push(item.id.clone())
+        by_id.insert(item.id.clone(), item.clone())
+    }
+    ContextRowsThreadSnapshot { item_ids: move ids, items_by_id: move by_id }
+}
+
+priv fn ctxr_t_expect_resend(plan: Option<ContextRowsResumePlan>, expected: str) -> bool {
+    match plan {
+        .Some(.Resend { prompt }) => prompt == expected,
+        _ => false,
+    }
+}
+
+priv fn ctxr_t_expect_continue(plan: Option<ContextRowsResumePlan>) -> bool {
+    plan == .Some(.Continue)
+}
+
+priv fn ctxr_t_dock(
+    state: Option<ContextRowsTodoDockState>,
+    source: str,
+    active: u64,
+    source_kind: str,
+    item_state: str,
+) -> ContextRowsTodoDockState {
+    let .Some(dock) = state else {
+        assert false
+        return ContextRowsTodoDockState {}
+    }
+    assert dock.source_item_id == source
+    assert dock.active_index == active
+    assert dock.source_kind == source_kind
+    assert dock.item_state == item_state
+    return dock.clone()
+}
+
+priv fn ctxr_t_step(dock: ContextRowsTodoDockState, index: u64, text: str, status: str) -> bool {
+    let expected: ContextRowsTodoStatus = if status == "completed" {
+        .Completed
+    } else if status == "in_progress" {
+        .InProgress
+    } else {
+        .Pending
+    }
+    assert dock.steps[index].text == text
+    dock.steps[index].status == expected
+}
+
+// ----- Error state ---------------------------------------------------------
+
+test "context rows error: adds a status error after no items or warning-only items" {
+    let status = ContextRowsErrorDockState {
+        source_item_id: "thread-status-error:ended",
+        message: "Agent stopped.",
+    }
+    let empty: Vec<ContextRowsErrorDockState> = []
+    let added = context_rows_with_status_error_dock(empty, .Some(status.clone()))
+    assert added.len() == 1 && added[0] == status
+    let warnings: Vec<ContextRowsErrorDockState> = [
+        ContextRowsErrorDockState { source_item_id: "warning", message: "Advisory.", severity: .Some("warning") },
+    ]
+    let after_warning = context_rows_with_status_error_dock(warnings, .Some(status.clone()))
+    assert after_warning.len() == 2
+    assert after_warning[0].source_item_id == "warning" && after_warning[0].severity == .Some("warning")
+    assert after_warning[1] == status
+}
+
+test "context rows error: preserves item states when an error item exists or status error is absent" {
+    let fallback = ContextRowsErrorDockState { source_item_id: "fallback", message: "Fallback." }
+    let error_items: Vec<ContextRowsErrorDockState> = [
+        ContextRowsErrorDockState { source_item_id: "error", message: "Item error." },
+    ]
+    let kept = context_rows_with_status_error_dock(error_items, .Some(fallback))
+    assert kept.len() == 1 && kept[0].source_item_id == "error" && kept[0].message == "Item error."
+    let warnings: Vec<ContextRowsErrorDockState> = [
+        ContextRowsErrorDockState { source_item_id: "warning", message: "Advisory.", severity: .Some("warning") },
+    ]
+    let unchanged = context_rows_with_status_error_dock(warnings, .None)
+    assert unchanged.len() == 1 && unchanged[0].source_item_id == "warning"
+}
+
+test "context rows error: suppresses abort-only item errors" {
+    assert context_rows_error_state_for_item(ctxr_t_error_item("err-1", "Aborted", "")) is .None
+    assert context_rows_error_state_for_item(ctxr_t_error_item("err-2", "AbortError: aborted", "")) is .None
+    assert context_rows_error_state_for_item(ctxr_t_error_item("err-3", "error: aborted.", "")) is .None
+    assert context_rows_error_state_for_item(ctxr_t_error_item("err-4", "  AbortError:  aborted  ", "")) is .None
+}
+
+test "context rows error: keeps non-abort item errors" {
+    let dock = context_rows_error_state_for_item(
+        ctxr_t_error_item("err-1", "Network error: request failed", ""),
+    )
+    let .Some(state) = dock else { assert false; return }
+    assert state == ContextRowsErrorDockState {
+        source_item_id: "err-1",
+        message: "Network error: request failed",
+    }
+    let trimmed = context_rows_error_state_for_item(ctxr_t_error_item("err-2", "  Aborted by user  ", ""))
+    let .Some(trimmed_state) = trimmed else { assert false; return }
+    assert trimmed_state.message == "Aborted by user"
+    assert context_rows_error_state_for_item(ctxr_t_item("not-error", "assistant_message")) is .None
+}
+
+test "context rows error: returns a stable empty selection when there are no errors" {
+    let snapshot = ctxr_t_snapshot_from_items([
+        ctxr_t_payload_item("user-1", "user_message", "{}"),
+    ])
+    let cache = ContextRowsErrorCache.new()
+    let first = cache.select("t-1", 7u64, snapshot)
+    assert first.states.is_empty() && !first.cache_hit
+    let second = cache.select("t-1", 7u64, snapshot)
+    assert second.states.is_empty() && second.cache_hit
+}
+
+test "context rows error: returns all errors since the latest user message in order" {
+    let snapshot = ctxr_t_snapshot_from_items([
+        ctxr_t_error_item("before", "Earlier failure", ""),
+        ctxr_t_payload_item("user-1", "user_message", "{}"),
+        ctxr_t_error_item("err-a", "Usage limit reached.", ""),
+        ctxr_t_error_item("err-b", "Internal error", ""),
+    ])
+    let states = context_rows_select_error_states(snapshot)
+    assert states.len() == 2
+    assert states[0].source_item_id == "err-a" && states[0].message == "Usage limit reached."
+    assert states[1].source_item_id == "err-b" && states[1].message == "Internal error"
+}
+
+test "context rows error: collapses consecutive identical errors since the latest user message into one dock" {
+    let message = "Fixture session limit reached"
+    let snapshot = ctxr_t_snapshot_from_items([
+        ctxr_t_payload_item("user-1", "user_message", "{}"),
+        ctxr_t_error_item("err-supervisor", message, ""),
+        ctxr_t_error_item("err-local", message, ""),
+    ])
+    let states = context_rows_select_error_states(snapshot)
+    assert states.len() == 1
+    assert states[0].source_item_id == "err-local" && states[0].message == message
+}
+
+test "context rows error: collapses only consecutive duplicates and compares severity and reason" {
+    let snapshot = ctxr_t_snapshot_from_items([
+        ctxr_t_error_item("e1", "Repeated", ""),
+        ctxr_t_error_item("e2", "Different", ""),
+        ctxr_t_error_item("e3", "Repeated", ""),
+    ])
+    let states = context_rows_select_error_states(snapshot)
+    assert states.len() == 3 && states[0].source_item_id == "e1" && states[2].source_item_id == "e3"
+    let warning = ctxr_t_payload_item("w1", "error",
+        r#"{"message":"Repeated","severity":"warning"}"#)
+    let error = ctxr_t_error_item("e4", "Repeated", "")
+    let mixed = context_rows_select_error_states(ctxr_t_snapshot_from_items([warning, error]))
+    assert mixed.len() == 2 && mixed[0].severity == .Some("warning") && mixed[1].severity is .None
+}
+
+test "context rows error: cache keys by item id token per thread and recomputes on a new token" {
+    let cache = ContextRowsErrorCache.new()
+    let first_snapshot = ctxr_t_snapshot_from_items([ctxr_t_error_item("e1", "First", "")])
+    let first = cache.select("t1", 1u64, first_snapshot)
+    assert !first.cache_hit && first.states.len() == 1 && first.states[0].message == "First"
+    let changed_snapshot = ctxr_t_snapshot_from_items([ctxr_t_error_item("e1", "Second", "")])
+    let same_token = cache.select("t1", 1u64, changed_snapshot)
+    assert same_token.cache_hit && same_token.states[0].message == "First"
+    let new_token = cache.select("t1", 2u64, changed_snapshot)
+    assert !new_token.cache_hit && new_token.states[0].message == "Second"
+    let other_thread = cache.select("t2", 1u64, changed_snapshot)
+    assert !other_thread.cache_hit && other_thread.states[0].message == "Second"
+}
+
+test "context rows error: offers sign-in after a runtime auth failure despite detection state" {
+    let auth_states: Vec<Option<str>> = [.Some("authenticated"), .Some("missing"), .Some("unknown"), .None]
+    let states = [
+        ContextRowsErrorDockState { source_item_id: "auth-error", message: "Failed to authenticate" },
+    ]
+    for auth in auth_states {
+        let resolved = context_rows_resolve_auth_state(auth, states)
+        let expected_required = !(auth is .Some(value) && value == "authenticated")
+        assert resolved.auth_required == expected_required
+        assert resolved.has_runtime_auth_error
+    }
+}
+
+test "context rows error: allows input after the recovered auth error is dismissed" {
+    let resolved = context_rows_resolve_auth_state(
+        .Some("authenticated"),
+        [ContextRowsErrorDockState { source_item_id: "network-error", message: "Request failed" }],
+    )
+    assert !resolved.auth_required && !resolved.has_runtime_auth_error
+}
+
+test "context rows error: carries the structured reason onto the dock state" {
+    let message = "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again."
+    let dock = context_rows_error_state_for_item(ctxr_t_error_item("err-auth", message, "auth_required"))
+    let .Some(state) = dock else { assert false; return }
+    assert state.source_item_id == "err-auth" && state.message == message
+    assert state.reason == .Some("auth_required") && state.severity is .None
+}
+
+test "context rows error: offers sign-in for a structured auth failure whose text is unknown" {
+    let message = "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again."
+    let dock = context_rows_error_state_for_item(ctxr_t_error_item("err-auth", message, "auth_required"))
+    let .Some(state) = dock else { assert false; return }
+    assert !context_rows_is_auth_error_message(message)
+    assert context_rows_is_runtime_auth_error(state)
+    let authenticated = context_rows_resolve_auth_state(.Some("authenticated"), [state.clone()])
+    assert !authenticated.auth_required && authenticated.has_runtime_auth_error
+    let unknown = context_rows_resolve_auth_state(.Some("unknown"), [state.clone()])
+    assert unknown.auth_required && unknown.has_runtime_auth_error
+}
+
+test "context rows error: keeps an item written before the reason existed as a plain error" {
+    let message = "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again."
+    let dock = context_rows_error_state_for_item(ctxr_t_error_item("err-old", message, ""))
+    let .Some(state) = dock else { assert false; return }
+    assert state.source_item_id == "err-old" && state.message == message && state.reason is .None
+    assert !context_rows_is_runtime_auth_error(state)
+}
+
+test "context rows error: ignores unknown reasons when the message is not an auth failure" {
+    let state = ContextRowsErrorDockState {
+        source_item_id: "future",
+        message: "Request failed",
+        reason: .Some("quota"),
+    }
+    assert !context_rows_is_runtime_auth_error(state)
+}
+
+test "context rows error: ignores warnings even with an auth reason" {
+    let state = ContextRowsErrorDockState {
+        source_item_id: "notice",
+        message: "Request failed",
+        severity: .Some("warning"),
+        reason: .Some("auth_required"),
+    }
+    assert !context_rows_is_runtime_auth_error(state)
+}
+
+test "context rows error: recognizes runtime auth failure messages" {
+    let messages = [
+        "Failed to authenticate. API Error: 401 Invalid authentication credentials",
+        "Not logged in · Please run /login",
+        "Session expired. Please run /login to sign in again.",
+        "authentication_failed",
+        "API Error: 401",
+        "oauth_org_not_allowed",
+    ]
+    for message in messages {
+        assert context_rows_is_auth_error_message(message)
+    }
+}
+
+test "context rows error: does not flag ordinary failures as auth errors" {
+    let messages = [
+        "Network error: request failed",
+        "Rate limit exceeded",
+        "Internal server error",
+        "Fixture turn failed.",
+        "Not logged inx",
+    ]
+    for message in messages {
+        assert !context_rows_is_auth_error_message(message)
+    }
+}
+
+// ----- Resume state --------------------------------------------------------
+
+test "context rows resume: resends the latest message when the agent never answered it" {
+    let snapshot = ctxr_t_snapshot_from_items([
+        ctxr_t_typed("u1", "First"),
+        ctxr_t_assistant("a1", r#"{"content":[]}"#),
+        ctxr_t_typed("u2", "Fix the build"),
+        ctxr_t_item("e1", "error"),
+    ])
+    assert ctxr_t_expect_resend(context_rows_resume_plan(snapshot), "Fix the build")
+}
+
+test "context rows resume: continues a prompt-only history row without resending its text" {
+    let snapshot = ctxr_t_snapshot_from_items([
+        ctxr_t_payload_item("old-prompt", "user_message", r#"{"prompt":"Old prompt"}"#),
+    ])
+    assert ctxr_t_expect_continue(context_rows_resume_plan(snapshot))
+}
+
+test "context rows resume: distinguishes bare goal clears from goal activity" {
+    let cases: Vec<(str, bool)> = [
+        (r#"{"action":"cleared"}"#, false),
+        (r#"{"action":"cleared","providerThreadId":"provider-thread"}"#, false),
+        (r#"{"action":"cleared","objective":"Fix the build","status":"active"}"#, true),
+        (r#"{"action":"cleared","tokensUsed":5}"#, true),
+        (r#"{"action":"cleared","futureDetail":true}"#, true),
+        (r#"{"action":"set"}"#, true),
+        (r#"{"action":"updated"}"#, true),
+        (r#"{"action":"viewed"}"#, true),
+        ("{}", true),
+    ]
+    for (payload, output) in cases {
+        let snapshot = ctxr_t_snapshot_from_items([
+            ctxr_t_typed("u1", "Fix the build"),
+            ctxr_t_goal("g1", payload),
+        ])
+        let plan = context_rows_resume_plan(snapshot)
+        if output {
+            assert ctxr_t_expect_continue(plan)
+        } else {
+            assert ctxr_t_expect_resend(plan, "Fix the build")
+        }
+    }
+}
+
+test "context rows resume: keeps uncertain or streamed goal details conservative" {
+    let plain_goal = ctxr_t_item("g1", "goal")
+    let deferred = ContextRowsItem {
+        id: "g1",
+        kind: "goal",
+        status: "completed",
+        payload: r#"{"action":"cleared"}"#,
+        details_deferred: true,
+    }
+    let streamed = ctxr_t_goal("g1", r#"{"action":"cleared"}"#)
+    streamed.streams.push(ContextRowsStream { role: "assistant_text", text: "work" })
+    let cases = [plain_goal, deferred, streamed]
+    for goal in cases {
+        let snapshot = ctxr_t_snapshot_from_items([ctxr_t_typed("u1", "Fix the build"), goal.clone()])
+        assert ctxr_t_expect_continue(context_rows_resume_plan(snapshot))
+    }
+}
+
+test "context rows resume: preserves turn work before a bare goal clear" {
+    let snapshot = ctxr_t_snapshot_from_items([
+        ctxr_t_typed("u1", "Fix the build"),
+        ctxr_t_item("t1", "tool_call"),
+        ctxr_t_goal("g1", r#"{"action":"cleared"}"#),
+    ])
+    assert ctxr_t_expect_continue(context_rows_resume_plan(snapshot))
+}
+
+test "context rows resume: asks the agent to continue once it started answering" {
+    let snapshot = ctxr_t_snapshot_from_items([
+        ctxr_t_typed("u1", "Fix the build"),
+        ctxr_t_item("r1", "reasoning"),
+        ctxr_t_item("t1", "tool_call"),
+    ])
+    assert ctxr_t_expect_continue(context_rows_resume_plan(snapshot))
+}
+
+test "context rows resume: continues instead of rebuilding a message that was more than typed text" {
+    let snapshot = ctxr_t_snapshot_from_items([
+        ctxr_t_payload_item("u1", "user_message",
+            r#"{"content":[{"kind":"text","text":"Look at this"},{"kind":"image","path":"/tmp/shot.png"}]}"#),
+    ])
+    assert ctxr_t_expect_continue(context_rows_resume_plan(snapshot))
+}
+
+test "context rows resume: skips a live voice transcript to find the turn's own message" {
+    let snapshot = ctxr_t_snapshot_from_items([
+        ctxr_t_typed("u1", "Fix the build"),
+        ctxr_t_payload_item("v1", "user_message",
+            r#"{"content":[{"kind":"text","text":"um"}],"turnIndependent":true}"#),
+    ])
+    assert ctxr_t_expect_resend(context_rows_resume_plan(snapshot), "Fix the build")
+}
+
+test "context rows resume: continues the user's task instead of resending a sub-agent's prompt" {
+    let child = ContextRowsItem {
+        id: "c1",
+        kind: "user_message",
+        status: "completed",
+        parent: "t1",
+        payload: r#"{"content":[{"kind":"text","text":"Inspect the renderer"}]}"#,
+    }
+    let snapshot = ctxr_t_snapshot_from_items([
+        ctxr_t_typed("u1", "Fix the build"),
+        ctxr_t_item("t1", "tool_call"),
+        child,
+    ])
+    assert ctxr_t_expect_continue(context_rows_resume_plan(snapshot))
+}
+
+test "context rows resume: resends when the agent only opened an empty reply" {
+    let snapshot = ctxr_t_snapshot_from_items([
+        ctxr_t_typed("u1", "Fix the build"),
+        ctxr_t_assistant("a1", r#"{"content":[]}"#),
+        ctxr_t_item("r1", "reasoning"),
+    ])
+    assert ctxr_t_expect_resend(context_rows_resume_plan(snapshot), "Fix the build")
+}
+
+test "context rows resume: continues once streamed text fills the reply" {
+    let reply = ctxr_t_assistant("a1", r#"{"content":[]}"#)
+    let first_snapshot = ctxr_t_snapshot_from_items([ctxr_t_typed("u1", "Fix the build"), reply])
+    assert ctxr_t_expect_resend(context_rows_resume_plan(first_snapshot), "Fix the build")
+    let streamed = ctxr_t_assistant("a1", r#"{"content":[]}"#)
+    streamed.streams.push(ContextRowsStream { role: "assistant_text", text: "Looking at the build" })
+    let next_snapshot = ctxr_t_snapshot_from_items([ctxr_t_typed("u1", "Fix the build"), streamed])
+    assert ctxr_t_expect_continue(context_rows_resume_plan(next_snapshot))
+    let cache = ContextRowsResumeCache.new()
+    let first = cache.select(1u64, 10u64, first_snapshot)
+    assert !first.cache_hit
+    assert ctxr_t_expect_resend(first.plan, "Fix the build")
+    let second = cache.select(1u64, 11u64, next_snapshot)
+    assert !second.cache_hit
+    assert ctxr_t_expect_continue(second.plan)
+}
+
+test "context rows resume: offers nothing for an empty history" {
+    let snapshot = ctxr_t_snapshot_from_items([])
+    assert context_rows_resume_plan(snapshot) is .None
+    let cache = ContextRowsResumeCache.new()
+    let selected = cache.select(1u64, 2u64, snapshot)
+    assert selected.plan is .None && !selected.cache_hit
+}
+
+test "context rows resume: returns the same cached plan while the history is unchanged" {
+    let snapshot = ctxr_t_snapshot_from_items([ctxr_t_typed("u1", "Fix the build")])
+    let first = context_rows_resume_plan(snapshot)
+    let second = context_rows_resume_plan(snapshot)
+    assert first == second
+    assert ctxr_t_expect_resend(first, "Fix the build")
+    let cache = ContextRowsResumeCache.new()
+    let cached_first = cache.select(10u64, 20u64, snapshot)
+    assert !cached_first.cache_hit
+    let cached_second = cache.select(10u64, 20u64, snapshot)
+    assert cached_second.cache_hit && cached_second.plan == cached_first.plan
+}
+
+test "context rows resume: memoizes by history identity across thread aliases and reloads after eviction" {
+    let cache = ContextRowsResumeCache.new()
+    let original = ctxr_t_snapshot_from_items([ctxr_t_typed("u1", "First")])
+    let first = cache.select(10u64, 20u64, original)
+    assert !first.cache_hit
+    assert ctxr_t_expect_resend(first.plan, "First")
+    let alias = cache.select(10u64, 20u64, original)
+    assert alias.cache_hit
+    assert ctxr_t_expect_resend(alias.plan, "First")
+    let evicted = ctxr_t_snapshot_from_items([])
+    let evicted_selection = cache.select(30u64, 40u64, evicted)
+    assert evicted_selection.plan is .None && !evicted_selection.cache_hit
+    let reloaded = ctxr_t_snapshot_from_items([ctxr_t_typed("u1", "Reloaded")])
+    let reloaded_selection = cache.select(10u64, 40u64, reloaded)
+    assert !reloaded_selection.cache_hit
+    assert ctxr_t_expect_resend(reloaded_selection.plan, "Reloaded")
+    let original_again = cache.select(10u64, 20u64, original)
+    assert original_again.cache_hit
+    assert ctxr_t_expect_resend(original_again.plan, "First")
+}
+
+test "context rows resume: joins plain text blocks and treats non-text or form turns as continue" {
+    let joined = ctxr_t_snapshot_from_items([
+        ctxr_t_payload_item("u1", "user_message",
+            r#"{"content":[{"kind":"text","text":"Hello "},{"kind":"text","text":"world"}]}"#),
+    ])
+    assert ctxr_t_expect_resend(context_rows_resume_plan(joined), "Hello world")
+    for name in ["error", "provider_handoff", "model_switch"] {
+        let snapshot = ctxr_t_snapshot_from_items([ctxr_t_typed("u1", "Fix"), ctxr_t_item("tail", name)])
+        assert ctxr_t_expect_resend(context_rows_resume_plan(snapshot), "Fix")
+    }
+    let answer = ctxr_t_snapshot_from_items([
+        ctxr_t_payload_item("u1", "user_message",
+            r#"{"content":[{"kind":"text","text":"Answer"}],"questionAnswer":{"answers":{}}}"#),
+    ])
+    assert ctxr_t_expect_continue(context_rows_resume_plan(answer))
+    let form = ctxr_t_snapshot_from_items([
+        ctxr_t_payload_item("u1", "user_message",
+            r#"{"content":[{"kind":"text","text":"Form"}],"replyForm":{"questions":[{"id":"q","question":"Q","options":null}]}}"#),
+    ])
+    assert ctxr_t_expect_continue(context_rows_resume_plan(form))
+    let whitespace = ctxr_t_snapshot_from_items([ctxr_t_typed("u1", "   ")])
+    assert ctxr_t_expect_continue(context_rows_resume_plan(whitespace))
+}
+
+test "context rows resume: recognizes filled assistant and reasoning output" {
+    let image_reply = ctxr_t_assistant("a1",
+        r#"{"content":[{"kind":"image","path":"/tmp/shot.png"}]}"#)
+    let with_image = ctxr_t_snapshot_from_items([ctxr_t_typed("u1", "Fix"), image_reply])
+    assert ctxr_t_expect_continue(context_rows_resume_plan(with_image))
+    let summary = ctxr_t_payload_item("r1", "reasoning", r#"{"summary":"Thinking"}"#)
+    let with_reasoning = ctxr_t_snapshot_from_items([ctxr_t_typed("u1", "Fix"), summary])
+    assert ctxr_t_expect_continue(context_rows_resume_plan(with_reasoning))
+    let blank_reply = ctxr_t_assistant("a1", r#"{"content":[{"kind":"text","text":"   "}]}"#)
+    let empty_reply = ctxr_t_snapshot_from_items([ctxr_t_typed("u1", "Fix"), blank_reply])
+    assert ctxr_t_expect_resend(context_rows_resume_plan(empty_reply), "Fix")
+}
+
+// ----- Todo state ----------------------------------------------------------
+
+test "context rows todo: returns a stable dock across streaming deltas that do not change plans" {
+    let plan_item = ctxr_t_plan("plan-1", "updated",
+        r#"[{"step":"Step one","status":"in_progress"}]"#, "")
+    let assistant = ContextRowsItem {
+        id: "assistant-1",
+        kind: "assistant_message",
+        status: "updated",
+        streams: [ContextRowsStream { role: "assistant_text", text: "hello" }],
+    }
+    let first_snapshot = context_rows_snapshot(["plan-1", "assistant-1"], [plan_item.clone(), assistant])
+    let cache = ContextRowsTodoCache.new()
+    let first = cache.select("t1", 100u64, 200u64, true, first_snapshot)
+    assert !first.cache_hit && !first.reused_latest_plan
+    let .Some(first_state) = first.state.clone() else { assert false; return }
+    assert first_state.source_item_id == "plan-1"
+    let .Some(first_item) = first.item.clone() else { assert false; return }
+    assert first_item.id == "plan-1" && first_item.kind == "plan"
+    let streamed_assistant = ContextRowsItem {
+        id: "assistant-1",
+        kind: "assistant_message",
+        status: "updated",
+        streams: [ContextRowsStream { role: "assistant_text", text: "hello world" }],
+    }
+    let next_snapshot = context_rows_snapshot(
+        ["plan-1", "assistant-1"], [plan_item, streamed_assistant],
+    )
+    let second = cache.select("t1", 100u64, 201u64, true, next_snapshot)
+    assert second.cache_hit && second.reused_latest_plan
+    assert second.state == first.state
+    let .Some(second_item) = second.item.clone() else { assert false; return }
+    assert second_item.id == "plan-1"
+    assert context_rows_todo_dock_state(next_snapshot) == first.state
+}
+
+test "context rows todo: selects the latest structured plan item and tracks the active step" {
+    let snapshot = context_rows_snapshot(["plan-old", "plan-new"], [
+        ctxr_t_plan("plan-old", "completed",
+            r#"[{"step":"Old step","status":"completed"}]"#, ""),
+        ctxr_t_plan("plan-new", "updated",
+            r#"[{"step":"Step one","status":"completed"},{"step":"Step two","status":"in_progress"},{"step":"Step three","status":"pending"}]"#,
+            ""),
+    ])
+    let dock = ctxr_t_dock(context_rows_todo_dock_state(snapshot), "plan-new", 1u64, "steps", "updated")
+    assert dock.steps.len() == 3
+    assert ctxr_t_step(dock, 0u64, "Step one", "completed")
+    assert ctxr_t_step(dock, 1u64, "Step two", "in_progress")
+    assert ctxr_t_step(dock, 2u64, "Step three", "pending")
+}
+
+test "context rows todo: carries forward completion status from previous compatible plans" {
+    let snapshot = context_rows_snapshot(["plan-1", "plan-2"], [
+        ctxr_t_plan("plan-1", "completed",
+            r#"[{"step":"Analyze project","status":"completed"},{"step":"Apply fix","status":"completed"}]"#,
+            ""),
+        ctxr_t_plan("plan-2", "updated",
+            r#"[{"step":"Analyze project","status":"pending"},{"step":"Apply fix","status":"pending"},{"step":"Validate fix","status":"pending"}]"#,
+            ""),
+    ])
+    let dock = ctxr_t_dock(context_rows_todo_dock_state(snapshot), "plan-2", 2u64, "steps", "updated")
+    assert dock.steps.len() == 3
+    assert ctxr_t_step(dock, 0u64, "Analyze project", "completed")
+    assert ctxr_t_step(dock, 1u64, "Apply fix", "completed")
+    assert ctxr_t_step(dock, 2u64, "Validate fix", "pending")
+}
+
+test "context rows todo: does not carry forward completion status across incompatible plans" {
+    let snapshot = context_rows_snapshot(["plan-1", "plan-2"], [
+        ctxr_t_plan("plan-1", "completed", r#"[{"step":"Task A","status":"completed"}]"#, ""),
+        ctxr_t_plan("plan-2", "updated", r#"[{"step":"Task B","status":"pending"}]"#, ""),
+    ])
+    let dock = ctxr_t_dock(context_rows_todo_dock_state(snapshot), "plan-2", 0u64, "steps", "updated")
+    assert dock.steps.len() == 1
+    assert ctxr_t_step(dock, 0u64, "Task B", "pending")
+}
+
+test "context rows todo: keeps the plan across follow-up user messages" {
+    let snapshot = context_rows_snapshot(["plan-1", "user-2"], [
+        ctxr_t_plan("plan-1", "updated", r#"[{"step":"Work","status":"in_progress"}]"#, ""),
+        ContextRowsItem {
+            id: "user-2",
+            kind: "user_message",
+            status: "completed",
+            streams: [ContextRowsStream { role: "assistant_text", text: "Go!" }],
+        },
+    ])
+    let dock = ctxr_t_dock(context_rows_todo_dock_state(snapshot), "plan-1", 0u64, "steps", "updated")
+    assert ctxr_t_step(dock, 0u64, "Work", "in_progress")
+}
+
+test "context rows todo: retires the dock once every step in the latest plan completes" {
+    let snapshot = context_rows_snapshot(["plan-1"], [
+        ctxr_t_plan("plan-1", "completed",
+            r#"[{"step":"Step one","status":"completed"},{"step":"Step two","status":"completed"}]"#,
+            ""),
+    ])
+    assert context_rows_todo_dock_state(snapshot) is .None
+    assert context_rows_todo_dock_item(snapshot) is .None
+}
+
+test "context rows todo: compares equal states while ignoring itemState and sourceKind" {
+    let base = ContextRowsTodoDockState {
+        source_item_id: "p1",
+        item_state: "started",
+        steps: [ContextRowsTodoStep { text: "Step 1", status: .Pending }],
+        active_index: 0u64,
+        source_kind: "steps",
+    }
+    assert context_rows_are_todo_steps_equal(.Some(base.clone()), .Some(base.clone()))
+    assert context_rows_are_todo_steps_equal(.None, .None)
+    let same_view = ContextRowsTodoDockState {
+        source_item_id: "p1",
+        item_state: "completed",
+        steps: [ContextRowsTodoStep { text: "Step 1", status: .Pending }],
+        active_index: 0u64,
+        source_kind: "plan_text",
+    }
+    assert context_rows_are_todo_steps_equal(.Some(base.clone()), .Some(same_view))
+    assert !context_rows_are_todo_steps_equal(.Some(base.clone()), .None)
+}
+
+test "context rows todo: reports unequal source item ids" {
+    let base = ContextRowsTodoDockState {
+        source_item_id: "p1",
+        item_state: "started",
+        steps: [ContextRowsTodoStep { text: "Step 1", status: .Pending }],
+        active_index: 0u64,
+        source_kind: "steps",
+    }
+    let other = ContextRowsTodoDockState {
+        source_item_id: "p2",
+        item_state: "started",
+        steps: [ContextRowsTodoStep { text: "Step 1", status: .Pending }],
+        active_index: 0u64,
+        source_kind: "steps",
+    }
+    assert !context_rows_are_todo_steps_equal(.Some(base), .Some(other))
+}
+
+test "context rows todo: reports unequal active indexes" {
+    let base = ContextRowsTodoDockState {
+        source_item_id: "p1",
+        item_state: "started",
+        steps: [ContextRowsTodoStep { text: "Step 1", status: .Pending }],
+        active_index: 0u64,
+        source_kind: "steps",
+    }
+    let other = ContextRowsTodoDockState {
+        source_item_id: "p1",
+        item_state: "started",
+        steps: [ContextRowsTodoStep { text: "Step 1", status: .Pending }],
+        active_index: 1u64,
+        source_kind: "steps",
+    }
+    assert !context_rows_are_todo_steps_equal(.Some(base), .Some(other))
+}
+
+test "context rows todo: reports unequal step statuses" {
+    let base = ContextRowsTodoDockState {
+        source_item_id: "p1",
+        item_state: "started",
+        steps: [ContextRowsTodoStep { text: "Step 1", status: .Pending }],
+        active_index: 0u64,
+        source_kind: "steps",
+    }
+    let other = ContextRowsTodoDockState {
+        source_item_id: "p1",
+        item_state: "started",
+        steps: [ContextRowsTodoStep { text: "Step 1", status: .InProgress }],
+        active_index: 0u64,
+        source_kind: "steps",
+    }
+    assert !context_rows_are_todo_steps_equal(.Some(base), .Some(other))
+}
+
+test "context rows todo: reports unequal step text" {
+    let base = ContextRowsTodoDockState {
+        source_item_id: "p1",
+        item_state: "started",
+        steps: [ContextRowsTodoStep { text: "Step 1", status: .Pending }],
+        active_index: 0u64,
+        source_kind: "steps",
+    }
+    let other = ContextRowsTodoDockState {
+        source_item_id: "p1",
+        item_state: "started",
+        steps: [ContextRowsTodoStep { text: "Step 2", status: .Pending }],
+        active_index: 0u64,
+        source_kind: "steps",
+    }
+    assert !context_rows_are_todo_steps_equal(.Some(base), .Some(other))
+}
+
+test "context rows todo: reports unequal step counts" {
+    let base = ContextRowsTodoDockState {
+        source_item_id: "p1",
+        item_state: "started",
+        steps: [ContextRowsTodoStep { text: "Step 1", status: .Pending }],
+        active_index: 0u64,
+        source_kind: "steps",
+    }
+    let other = ContextRowsTodoDockState {
+        source_item_id: "p1",
+        item_state: "started",
+        steps: [
+            ContextRowsTodoStep { text: "Step 1", status: .Pending },
+            ContextRowsTodoStep { text: "Step 2", status: .Pending },
+        ],
+        active_index: 0u64,
+        source_kind: "steps",
+    }
+    assert !context_rows_are_todo_steps_equal(.Some(base), .Some(other))
+}
+
+test "context rows todo: parses plan_text lists into todo steps when no structured steps exist" {
+    let item = ctxr_t_plan("plan-text", "updated", "", "1. [x] Done\n- [ ] Working\n* [ ] Pending")
+    let dock = ctxr_t_dock(
+        context_rows_todo_dock_state_for_item(item), "plan-text", 1u64, "plan_text", "updated",
+    )
+    assert dock.steps.len() == 3
+    assert ctxr_t_step(dock, 0u64, "Done", "completed")
+    assert ctxr_t_step(dock, 1u64, "Working", "pending")
+    assert ctxr_t_step(dock, 2u64, "Pending", "pending")
+}
+
+test "context rows todo: drops a plan left by the provider before a handoff" {
+    let snapshot = context_rows_snapshot(["plan-1", "handoff-1"], [
+        ctxr_t_plan("plan-1", "updated", r#"[{"step":"Old provider step","status":"pending"}]"#, ""),
+        ctxr_t_handoff("handoff-1"),
+    ])
+    assert context_rows_todo_dock_state(snapshot) is .None
+}
+
+test "context rows todo: keeps a plan written by the provider after a handoff" {
+    let snapshot = context_rows_snapshot(["plan-1", "handoff-1", "plan-2"], [
+        ctxr_t_plan("plan-1", "updated", r#"[{"step":"Old provider step","status":"pending"}]"#, ""),
+        ctxr_t_handoff("handoff-1"),
+        ctxr_t_plan("plan-2", "updated", r#"[{"step":"New provider step","status":"pending"}]"#, ""),
+    ])
+    let dock = ctxr_t_dock(context_rows_todo_dock_state(snapshot), "plan-2", 0u64, "steps", "updated")
+    assert ctxr_t_step(dock, 0u64, "New provider step", "pending")
+}
+
+test "context rows todo: retains only current-era plan controls needed for carry-forward and empty streaming plans" {
+    let items = [
+        ctxr_t_plan("pre-handoff-plan", "updated", r#"[{"step":"Step A","status":"completed"}]"#, ""),
+        ctxr_t_handoff("handoff-1"),
+        ctxr_t_plan("incompatible-plan", "updated", r#"[{"step":"Unrelated task","status":"completed"}]"#, ""),
+        ctxr_t_plan("redundant-plan", "updated",
+            r#"[{"step":"Step 1","status":"completed"},{"step":"Step 2","status":"pending"}]"#, ""),
+        ctxr_t_plan("contributing-plan", "updated",
+            r#"[{"step":"Step 1","status":"completed"},{"step":"Step 2","status":"completed"},{"step":"Step 3","status":"pending"}]"#,
+            ""),
+        ctxr_t_plan("latest-candidate", "updated",
+            r#"[{"step":"Step 1","status":"pending"},{"step":"Step 2","status":"pending"},{"step":"Step 3","status":"in_progress"}]"#,
+            ""),
+        ctxr_t_plan("empty-streaming-plan", "started", "", ""),
+    ]
+    let snapshot = context_rows_snapshot([
+        "pre-handoff-plan",
+        "handoff-1",
+        "incompatible-plan",
+        "redundant-plan",
+        "contributing-plan",
+        "latest-candidate",
+        "empty-streaming-plan",
+    ], items)
+    let retained = context_rows_retained_plan_control_ids(snapshot)
+    assert retained == ["empty-streaming-plan", "latest-candidate", "contributing-plan"]
+}
+
+test "context rows todo: normalizes structured steps and parses plan_text variants" {
+    let structured = ctxr_t_plan("plan-structured", "updated",
+        r#"[{"step":"  Analyze   build now  ","status":"in_progress"},{"step":"   ","status":"pending"},{"step":"Ship","status":"completed"}]"#,
+        "- [ ] streamed fallback")
+    let dock = ctxr_t_dock(
+        context_rows_todo_dock_state_for_item(structured), "plan-structured", 0u64, "steps", "updated",
+    )
+    assert dock.steps.len() == 2
+    assert ctxr_t_step(dock, 0u64, "Analyze build now", "in_progress")
+    assert ctxr_t_step(dock, 1u64, "Ship", "completed")
+
+    let text = "2) [x] Numbered\r\n[ ] Bare checkbox\r\n- [~] Active\r\n* [>] Queued\r\n+ [X] Upper\r\nplain prose\r\n- [x]Done"
+    let steps = context_rows_parse_plan_text_steps(text)
+    assert steps.len() == 6
+    assert steps[0].text == "Numbered" && steps[0].status == .Completed
+    assert steps[1].text == "Bare checkbox" && steps[1].status == .Pending
+    assert steps[2].text == "Active" && steps[2].status == .InProgress
+    assert steps[3].text == "Queued" && steps[3].status == .InProgress
+    assert steps[4].text == "Upper" && steps[4].status == .Completed
+    assert steps[5].text == "[x]Done" && steps[5].status == .Pending
+}
+
+test "context rows todo: compatibility and carry-forward respect shared sequence and duplicate occurrences" {
+    let compatible = context_rows_snapshot(["p1", "p2"], [
+        ctxr_t_plan("p1", "completed",
+            r#"[{"step":"One","status":"completed"},{"step":"Two","status":"completed"},{"step":"Three","status":"completed"}]"#,
+            ""),
+        ctxr_t_plan("p2", "updated",
+            r#"[{"step":"One","status":"pending"},{"step":"Two","status":"pending"},{"step":"Four","status":"pending"}]"#,
+            ""),
+    ])
+    let dock = ctxr_t_dock(context_rows_todo_dock_state(compatible), "p2", 2u64, "steps", "updated")
+    assert ctxr_t_step(dock, 0u64, "One", "completed")
+    assert ctxr_t_step(dock, 1u64, "Two", "completed")
+    assert ctxr_t_step(dock, 2u64, "Four", "pending")
+
+    let incompatible = context_rows_snapshot(["p1", "p2"], [
+        ctxr_t_plan("p1", "completed",
+            r#"[{"step":"A","status":"completed"},{"step":"B","status":"completed"}]"#, ""),
+        ctxr_t_plan("p2", "updated",
+            r#"[{"step":"B","status":"pending"},{"step":"C","status":"pending"}]"#, ""),
+    ])
+    let reset = ctxr_t_dock(context_rows_todo_dock_state(incompatible), "p2", 0u64, "steps", "updated")
+    assert ctxr_t_step(reset, 0u64, "B", "pending")
+    assert ctxr_t_step(reset, 1u64, "C", "pending")
+
+    let duplicates = context_rows_snapshot(["p1", "p2"], [
+        ctxr_t_plan("p1", "completed",
+            r#"[{"step":"Repeat","status":"completed"},{"step":"Repeat","status":"completed"}]"#, ""),
+        ctxr_t_plan("p2", "updated",
+            r#"[{"step":"Repeat","status":"completed"},{"step":"Repeat","status":"pending"},{"step":"Repeat","status":"pending"}]"#,
+            ""),
+    ])
+    let dup = ctxr_t_dock(context_rows_todo_dock_state(duplicates), "p2", 2u64, "steps", "updated")
+    assert ctxr_t_step(dup, 0u64, "Repeat", "completed")
+    assert ctxr_t_step(dup, 1u64, "Repeat", "completed")
+    assert ctxr_t_step(dup, 2u64, "Repeat", "pending")
+
+    let single_carry = context_rows_snapshot(["p1", "p2"], [
+        ctxr_t_plan("p1", "completed", r#"[{"step":"Repeat","status":"completed"}]"#, ""),
+        ctxr_t_plan("p2", "updated",
+            r#"[{"step":"Repeat","status":"completed"},{"step":"Repeat","status":"pending"}]"#, ""),
+    ])
+    let limited = ctxr_t_dock(context_rows_todo_dock_state(single_carry), "p2", 1u64, "steps", "updated")
+    assert ctxr_t_step(limited, 0u64, "Repeat", "completed")
+    assert ctxr_t_step(limited, 1u64, "Repeat", "pending")
+
+    let single_plan = context_rows_snapshot(["p1", "p2"], [
+        ctxr_t_plan("p1", "completed", r#"[{"step":"Only","status":"completed"}]"#, ""),
+        ctxr_t_plan("p2", "updated", r#"[{"step":"Only","status":"pending"}]"#, ""),
+    ])
+    assert context_rows_todo_dock_state(single_plan) is .None
+}
+
+test "context rows todo: ignores an empty latest plan for selection while retaining and invalidating on its stream" {
+    let plan = ctxr_t_plan("plan-1", "updated", r#"[{"step":"Work","status":"pending"}]"#, "")
+    let empty = ctxr_t_plan("empty-streaming-plan", "started", "", "")
+    let first_snapshot = context_rows_snapshot(["plan-1", "empty-streaming-plan"], [plan, empty])
+    let dock = ctxr_t_dock(context_rows_todo_dock_state(first_snapshot), "plan-1", 0u64, "steps", "updated")
+    assert ctxr_t_step(dock, 0u64, "Work", "pending")
+    assert context_rows_retained_plan_control_ids(first_snapshot) == ["empty-streaming-plan", "plan-1"]
+
+    let cache = ContextRowsTodoCache.new()
+    let first = cache.select("t1", 1u64, 10u64, true, first_snapshot)
+    assert !first.cache_hit
+    assert context_rows_todo_dock_item(first_snapshot) is .Some(_)
+    let streamed_empty = ctxr_t_plan("empty-streaming-plan", "updated", "", "- [ ] New step")
+    let next_snapshot = context_rows_snapshot(
+        ["plan-1", "empty-streaming-plan"],
+        [ctxr_t_plan("plan-1", "updated", r#"[{"step":"Work","status":"pending"}]"#, ""), streamed_empty],
+    )
+    let second = cache.select("t1", 1u64, 11u64, true, next_snapshot)
+    assert !second.cache_hit
+    let next_dock = ctxr_t_dock(second.state, "empty-streaming-plan", 0u64, "plan_text", "updated")
+    assert ctxr_t_step(next_dock, 0u64, "New step", "pending")
+}
+
+test "context rows todo: recomputes carry-forward when an equal-valued latest plan follows changed earlier candidates" {
+    let latest = ctxr_t_plan("plan-2", "updated",
+        r#"[{"step":"Step A","status":"pending"},{"step":"Step B","status":"pending"},{"step":"Step C","status":"pending"}]"#,
+        "")
+    let first_snapshot = context_rows_snapshot(["plan-1", "plan-2"], [
+        ctxr_t_plan("plan-1", "updated",
+            r#"[{"step":"Step A","status":"completed"},{"step":"Step B","status":"completed"}]"#,
+            ""),
+        latest.clone(),
+    ])
+    let cache = ContextRowsTodoCache.new()
+    let first = cache.select("t1", 10u64, 20u64, true, first_snapshot)
+    assert !first.cache_hit
+    let first_dock = ctxr_t_dock(first.state, "plan-2", 2u64, "steps", "updated")
+    assert ctxr_t_step(first_dock, 0u64, "Step A", "completed")
+    assert ctxr_t_step(first_dock, 1u64, "Step B", "completed")
+    assert ctxr_t_step(first_dock, 2u64, "Step C", "pending")
+
+    let next_snapshot = context_rows_snapshot(["plan-1", "plan-2"], [
+        ctxr_t_plan("plan-1", "updated",
+            r#"[{"step":"Step A","status":"completed"},{"step":"Step B","status":"pending"}]"#,
+            ""),
+        latest.clone(),
+    ])
+    let next = cache.select("t1", 10u64, 21u64, true, next_snapshot)
+    assert !next.cache_hit && !next.reused_latest_plan
+    let next_dock = ctxr_t_dock(next.state, "plan-2", 1u64, "steps", "updated")
+    assert ctxr_t_step(next_dock, 0u64, "Step A", "completed")
+    assert ctxr_t_step(next_dock, 1u64, "Step B", "pending")
+    assert ctxr_t_step(next_dock, 2u64, "Step C", "pending")
+    let cached_next = cache.select("t1", 10u64, 22u64, true, next_snapshot)
+    assert cached_next.cache_hit && cached_next.reused_latest_plan && cached_next.state == next.state
+}
+
+test "context rows todo: cache fast-hits unchanged thread hints and clears on demand" {
+    let plan = ctxr_t_plan("plan-1", "updated", r#"[{"step":"Work","status":"pending"}]"#, "")
+    let snapshot = context_rows_snapshot(["plan-1"], [plan])
+    let cache = ContextRowsTodoCache.new()
+    let first = cache.select("t1", 1u64, 10u64, true, snapshot)
+    assert !first.cache_hit
+    let hinted = cache.select("t1", 1u64, 11u64, false, snapshot)
+    assert hinted.cache_hit && !hinted.reused_latest_plan && hinted.state == first.state
+    cache.clear("t1")
+    let recomputed = cache.select("t1", 1u64, 11u64, true, snapshot)
+    assert !recomputed.cache_hit && recomputed.state == first.state
+    let retained_only = context_rows_retained_plan_control_ids(snapshot)
+    assert retained_only == ["plan-1"]
+    let pre_handoff = context_rows_snapshot(["plan-1", "handoff-1"], [
+        ctxr_t_plan("plan-1", "updated", r#"[{"step":"Old","status":"pending"}]"#, ""),
+        ctxr_t_handoff("handoff-1"),
+    ])
+    assert context_rows_retained_plan_control_ids(pre_handoff).is_empty()
+}

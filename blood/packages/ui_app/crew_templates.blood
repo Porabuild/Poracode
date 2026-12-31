@@ -1,0 +1,127 @@
+namespace ui_app
+
+/// The trigger belongs to Settings. The anchored list and compact sheet
+/// keep the same option identities during resize and locale changes.
+fn crew_template_trigger() -> ui.Id {
+    ui.Id.root().child("surface").child("settings").child("detail").child("page")
+        .child("crew-page").child("inner").child("header").child("new-crew").child("action")
+}
+
+fn crew_template_target(index:u64) -> ui.Id {
+    ui.Id.root().child("surface").child("crew-page-new-menu").child("place").child("panel")
+        .child("options").child("option").index(index).child("pick").child("action")
+}
+
+pub fn Model.crew_template_focused(s:Model,id:ui.Id) -> bool {
+    if !s.crew_page.state.new_menu_open || s.page!=.Settings || s.directory.active!="crews" {return false}
+    for i in 0..s.crew_page.templates.len() {
+        if id==crew_template_target(i) {return true}
+    }
+    false
+}
+
+fn crew_overlay(s:Model) -> bool {
+    if s.directory.active!="crews" {return false}
+    let current=s.crew_page.state
+    current.new_menu_open || current.editor.is_some() || !current.delete_id.is_empty() ||
+        !current.picker.is_empty() || !current.template_role_id.is_empty() || s.crew_page.routing.open_modal
+}
+
+@derive(Copy)
+pub enum CrewMenuEvent {
+    Focus {index:u64}
+    Hint {index:u64,enter:bool,rect:ui.Rect}
+    Present {serial:u64}
+}
+
+fn Model.crew_menu_event(mut s:Model,event:CrewMenuEvent,mut cmds:ui.Cmds<Msg>) {
+    if s.page!=.Settings || s.directory.active!="crews" || !s.crew_page.state.new_menu_open {return}
+    let length=s.crew_page.templates.len()
+    match event {
+        .Focus(index)=>if index<length {cmds.focus(crew_template_target(index))}
+        .Hint {index,enter,rect}=>{
+            if index>=length || (!enter && s.crew_page.tip.item!=.Some(index)) {return}
+            let serial=s.crew_page.tip.serial+1
+            s.crew_page.tip=CrewMenuTip {serial}
+            if !enter {return}
+            s.crew_page.tip.item=.Some(index)
+            s.crew_page.tip.anchor=rect
+            cmds.after(std.time.Duration {ns:400000000},.CrewMenu(.Present(serial)))
+        }
+        .Present(serial)=>if s.crew_page.tip.serial==serial && s.crew_page.tip.item.is_some() {
+            s.crew_page.tip.visible=true
+        }
+    }
+}
+
+@derive(Copy)
+struct CrewMenuTip {
+    item:Option<u64> = .None
+    serial:u64=0
+    visible:bool=false
+    anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+}
+
+priv fn crew_template_choices(s:Model,mut v:ui.View<Msg>,max_h:f32,phone:bool) {
+    let t=page_theme(s)
+    let list=s.crew_page.templates
+    let count=list.len()
+    let hit=ui.Style {color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),pad:ui.Insets.zero(),
+        radius:6.0,hover_bg:.Some(poraui.ink(t.default)),pressed_bg:.Some(poraui.ink(t.surface_secondary))}
+    v.scroll("options",ui.Box {max_h}) {mut v=>
+        for i in 0..count {
+            let item=list[i]
+            let size=if phone {ui.Sizing.Hug} else {ui.Sizing.Fixed(28.0)}
+            v.col_at("option",i,ui.Box {}) {mut v=>
+                v.stack("pick",ui.Box {h:size,min_h:if phone {48.0} else {28.0}}) {mut v=>
+                    v.button_box("action",item.name,.Fill,.Fill,v.style(hit),Msg.CrewPage(.NewFromTemplate {id:item.id.clone()}))
+                    v.describe(if phone {0u8} else {ui.SELECTABLE},item.description)
+                    v.on_key(.Up,ui.Mods {},Msg.CrewMenu(.Focus((i+count-1)%count)))
+                    v.on_key(.Down,ui.Mods {},Msg.CrewMenu(.Focus((i+1)%count)))
+                    v.on_key(.Home,ui.Mods {},Msg.CrewMenu(.Focus(0)))
+                    v.on_key(.End,ui.Mods {},Msg.CrewMenu(.Focus(count-1)))
+                    if !phone && !item.description.is_empty() {
+                        poraui.hover_target(mut v,s.crew_page.tip.item==.Some(i)) {event=>match event {
+                            .Enter(rect)=>.CrewMenu(.Hint {index:i,enter:true,rect})
+                            .Leave=>.CrewMenu(.Hint {index:i,enter:false,rect:ui.Rect.new(0.0,0.0,0.0,0.0)})
+                        }}
+                    }
+                    v.col("content",ui.Box {h:if phone {.Hug} else {.Fill},gap:2.0,justify:.Center,
+                        pad:ui.Insets.xy(if phone {12.0} else {8.0},if phone {10.0} else {0.0})}) {mut v=>
+                        v.decorative()
+                        poraui.text(mut v,"label",item.name,t,poraui.Text {size:if phone {15.0} else {13.0},
+                            line_height:if phone {20.0} else {18.0},width:.Fill})
+                        if phone && !item.description.is_empty() {
+                            poraui.text(mut v,"description",item.description,t,poraui.Text {muted:true,size:12.0,line_height:16.5,width:.Fill})
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn crew_template_menu(s:Model,mut v:ui.View<Msg>) {
+    let close=Msg.CrewPage(.NewMenuClose)
+    if compact(s.surface,v.width()) {
+        let cap=std.f32.clamp(v.height()*0.8,1.0,672.0)
+        compact_layer(s,mut v,"crew-page-new-menu",s.catalog.text("New crew"),s.theme,
+            poraui.Panel {height:cap,gap:8.0},true,move close) {mut v=>
+            crew_template_choices(s,mut v,std.f32.max(1.0,cap-68.0),true)
+        }
+        return
+    }
+    let anchor=s.crew_page.trigger
+    let t=popover_theme(s,s.theme)
+    let available=std.f32.max(anchor.y,v.height()-anchor.y-anchor.h)-22.0
+    let body=std.f32.clamp(s.crew_page.templates.len().to_f32()*28.0,1.0,std.f32.max(1.0,std.f32.min(240.0,available)))
+    let menu=poraui.Popover {anchor,placement:.BottomEnd,offset:6.0,width:std.f32.min(282.0,v.width()-16.0),
+        height:body+12.0,padding:6.0}
+    app_popover(s,mut v,"crew-page-new-menu",t,menu,move close) {mut v=>crew_template_choices(s,mut v,body,false)}
+    let tip=s.crew_page.tip
+    if tip.visible && tip.item is .Some(i) && i<s.crew_page.templates.len() {
+        poraui.tooltip(mut v,"template-hint",s.crew_page.templates[i].description,t,
+            poraui.Popover {anchor:tip.anchor,placement:.TopEnd},
+            Msg.CrewMenu(.Hint {index:i,enter:false,rect:tip.anchor}))
+    }
+}

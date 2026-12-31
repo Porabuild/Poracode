@@ -1,0 +1,616 @@
+/// Typed rows, pending intent records, runtime transcript state and shell
+/// effects for the input working-status reducer. This file owns data shapes
+/// and pure row projections; state transitions live in the sibling modules.
+namespace state
+
+@derive(Eq)
+pub enum InputStatusFieldText {
+    Keep
+    Clear
+    Set { value: str }
+}
+
+@derive(Eq)
+pub struct InputStatusSessionRef {
+    pub provider_session_id: str = ""
+    pub discovered_at: str = ""
+    pub execution_identity: str = ""
+}
+
+/// Complete status-bearing projection of a thread row. `raw` carries the
+/// original host row for state.Thread conversions; equality ignores it.
+pub struct InputStatusThread {
+    pub id: str = ""
+    pub project: str = ""
+    pub title: str = ""
+    pub provider: str = ""
+    pub agent_instance_id: str = ""
+    pub config: str = "{}"
+    pub presentation: str = "terminal"
+    pub status: str = "idle"
+    pub attention: str = "none"
+    pub updated_at: str = ""
+    pub archived: bool = false
+    pub done: bool = false
+    pub done_at: Option<str> = .None
+    pub starred: bool = false
+    pub remote_server_id: str = ""
+    pub remote_id: str = ""
+    pub can_resume_with_config: bool = false
+    pub session_ref:Option<InputStatusSessionRef> = .None
+    pub active_turn_started_at: Option<str> = .None
+    pub last_turn_started_at: Option<str> = .None
+    pub last_turn_ended_at: Option<str> = .None
+    pub interrupted_turn: Option<str> = .None
+    pub thread_status_source: Option<str> = .None
+    pub error_message: Option<str> = .None
+    pub has_session_config_options: bool = false
+    pub raw: str = ""
+}
+
+pub struct InputStatusRuntimeItem {
+    pub id: str = ""
+    pub kind: str = ""
+    pub state: str = "completed"
+    pub payload: str = ""
+    pub delivery: str = ""
+    pub observed_live: bool = false
+}
+
+pub struct InputStatusSnapshot {
+    pub snapshot_seq: u64 = 0
+    pub thread: InputStatusThread = InputStatusThread {}
+    pub runtime_state_current: bool = false
+    pub runtime_items: Vec<InputStatusRuntimeItem> = []
+    pub completed_turns: Vec<protocol.InputStatusCompletedTurn> = []
+    pub context_usage: Option<str> = .None
+    pub background_tasks: Option<Vec<str>> = .None
+}
+
+/// Snapshot arbitration options mirror the shared remote apply contract:
+/// server authority, the last live sequence applied for the same authority,
+/// and whether live frames are held behind the read rather than applied.
+@derive(Copy)
+pub struct InputStatusSnapshotOptions {
+    pub from_server: bool = true
+    pub last_seen_event_seq: Option<u64> = .None
+    pub runtime_frames_held: bool = false
+}
+
+pub struct InputStatusRuntimeSnapshot {
+    pub thread_id: str = ""
+    pub agent_kind: Option<str> = .None
+    pub status: str = "idle"
+    pub attention: str = "none"
+    pub can_resume_with_config: bool = false
+    pub session_ref: Option<InputStatusSessionRef> = .None
+    pub config: Option<str> = .None
+    pub error_message: Option<str> = .None
+    pub thread_status_source: Option<str> = .None
+}
+
+pub struct InputStatusThreadRuntime {
+    pub thread_id: str = ""
+    pub items: Vec<InputStatusRuntimeItem> = []
+    pub completed_turns: Vec<protocol.InputStatusCompletedTurn> = []
+    pub open_turn: Option<bool> = .None
+    pub context_usage: Option<str> = .None
+    pub background_tasks: Option<Vec<str>> = .None
+    pub requests: Vec<str> = []
+}
+
+pub struct InputStatusRuntimeUpdate {
+    pub status: str = "idle"
+    pub attention: str = "none"
+    pub can_resume_with_config: bool = false
+    pub agent_kind: Option<str> = .None
+    pub session_ref: Option<InputStatusSessionRef> = .None
+    pub interrupted_turn: InputStatusFieldText = .Keep
+    pub force_close_active_turn: bool = false
+    pub error_message: Option<str> = .None
+    pub config: Option<str> = .None
+    pub updated_at: Option<str> = .None
+    pub thread_status_source: InputStatusFieldText = .Keep
+    pub has_session_config_options: Option<bool> = .None
+}
+
+pub struct InputStatusThreadStateEvent {
+    pub thread_id: str = ""
+    pub agent_kind: Option<str> = .None
+    pub status: str = "idle"
+    pub attention: str = "none"
+    pub can_resume_with_config: bool = false
+    pub session_ref: Option<InputStatusSessionRef> = .None
+    pub interrupted_turn: InputStatusFieldText = .Keep
+    pub force_close_active_turn: bool = false
+    pub error_message: Option<str> = .None
+    pub config: Option<str> = .None
+    pub updated_at: Option<str> = .None
+    pub thread_status_source: InputStatusFieldText = .Keep
+}
+
+@derive(Copy, Eq)
+pub enum InputStatusEffectKind {
+    UpdateThread
+    PaintRuntimeItem
+    UpdateRuntimeItem
+    RemoveRuntimeItem
+    ReplaceRuntimeItems
+    ClearRuntimeState
+    RequestSubmit
+    RequestLaunch
+    CaptureCheckpoint
+    ReconcileAuthoritative
+    NotifyCommandOutcomeUncertain
+}
+
+pub struct InputStatusEffect {
+    pub kind: InputStatusEffectKind = .UpdateThread
+    pub thread_id: str = ""
+    pub item_id: str = ""
+    pub payload: str = ""
+}
+
+@derive(Copy)
+pub struct InputStatusApplyResult {
+    pub row_changed: bool = false
+    pub row_reused: bool = false
+    pub confirmed_pending: bool = false
+    pub rejected_stale_provider: bool = false
+    pub rolled_back: bool = false
+    pub reconcile_requested: bool = false
+    pub metadata_stale: bool = false
+    pub transcript_stale: bool = false
+}
+
+pub struct InputStatusPendingInput {
+    pub token_id: u64 = 0
+    pub user_message_item_id: str = ""
+    pub canonical_message_seen: bool = false
+    pub retained_item: Option<InputStatusRuntimeItem> = .None
+}
+
+pub struct InputStatusPendingInputGroup {
+    pub thread_id: str = ""
+    pub group_id: u64 = 0
+    pub thread_before_submit: InputStatusThread = InputStatusThread {}
+    pub inputs: Vec<InputStatusPendingInput> = []
+}
+
+pub struct InputStatusPendingToken {
+    pub thread_id: str = ""
+    pub group_id: u64 = 0
+    pub token_id: u64 = 0
+}
+
+pub struct InputStatusPreparedOptimistic {
+    pub valid: bool = false
+    pub thread_id: str = ""
+    pub token: InputStatusPendingToken = InputStatusPendingToken {}
+    pub thread_before_submit: InputStatusThread = InputStatusThread {}
+    pub user_message_item_id: str = ""
+    pub statements_at_send: u64 = 0
+    pub model_switch_item_id: str = ""
+}
+
+pub struct InputStatusProviderSwitch {
+    pub from_agent_kind: str = ""
+    pub handoff_item_id: str = ""
+}
+
+pub struct InputStatusProviderSwitchSpec {
+    pub provider: str = ""
+    pub agent_instance_id: str = ""
+    pub config: str = "{}"
+    pub presentation: str = "gui"
+}
+
+@derive(Copy)
+pub struct InputStatusSubmitOptions {
+    pub sendable: bool = false
+    pub use_prepared: bool = false
+    pub capture_checkpoint: bool = false
+}
+
+@derive(Copy)
+pub struct InputStatusLaunchOptions {
+    pub sendable: bool = false
+    pub capture_checkpoint: bool = false
+    pub automatic: bool = false
+}
+
+pub struct InputStatusPendingSwitchEntry {
+    pub token_id: u64 = 0
+    pub from_agent_kind: str = ""
+}
+
+pub struct InputStatusPendingSwitchGroup {
+    pub thread_id: str = ""
+    pub group_id: u64 = 0
+    pub entries: Vec<InputStatusPendingSwitchEntry> = []
+}
+
+pub struct InputStatusPendingSwitchToken {
+    pub thread_id: str = ""
+    pub group_id: u64 = 0
+    pub token_id: u64 = 0
+}
+
+pub struct InputStatusQueuedLaunch {
+    pub thread_id: str = ""
+    pub prompt: str = ""
+    pub user_message_item_id: str = ""
+    pub provider_switch: Option<InputStatusProviderSwitch> = .None
+}
+
+pub struct InputStatusPendingLaunchMark {
+    pub thread_id: str = ""
+    pub is_new_worktree: bool = false
+    pub command_id: str = ""
+}
+
+pub struct InputStatusInterruptedStatements {
+    pub thread_id: str = ""
+    pub count: u64 = 0
+}
+
+pub struct InputStatusConfigRecord {
+    pub thread_id: str = ""
+    pub config: str = ""
+}
+
+pub struct InputStatusRowVersion {
+    pub thread_id: str = ""
+    pub version: u64 = 0
+}
+
+pub struct InputStatusSubmission {
+    pub valid: bool = false
+    pub thread_id: str = ""
+    pub thread_before_submit: InputStatusThread = InputStatusThread {}
+    pub token: Option<InputStatusPendingToken> = .None
+    pub optimistic_item_id: str = ""
+    pub marked_working: bool = false
+    pub statements_at_send: u64 = 0
+    pub updated_at_before_send: str = ""
+    pub prepared: bool = false
+    pub checkpoint_required: bool = false
+}
+
+pub struct InputStatusLaunch {
+    pub valid: bool = false
+    pub thread_id: str = ""
+    pub thread_before_submit: InputStatusThread = InputStatusThread {}
+    pub input_token: Option<InputStatusPendingToken> = .None
+    pub switch_token: Option<InputStatusPendingSwitchToken> = .None
+    pub optimistic_item_id: str = ""
+    pub statements_at_send: u64 = 0
+    pub provider_switch: bool = false
+    pub automatic: bool = false
+    pub checkpoint_required: bool = false
+}
+
+@derive(Copy)
+pub struct InputStatusClearOptions {
+    pub keep_transcript: bool = false
+    pub keep_open_requests: bool = false
+    pub keep_prompt_index: bool = false
+}
+
+pub struct InputStatusState {
+    pub threads: Vec<InputStatusThread> = []
+    pub runtime: Vec<InputStatusThreadRuntime> = []
+    pub pending_inputs: Vec<InputStatusPendingInputGroup> = []
+    pub pending_switches: Vec<InputStatusPendingSwitchGroup> = []
+    pub queued_launches: Vec<InputStatusQueuedLaunch> = []
+    pub pending_launches: Vec<InputStatusPendingLaunchMark> = []
+    pub interrupted_statements: Vec<InputStatusInterruptedStatements> = []
+    pub prepared_optimistic: Vec<InputStatusPreparedOptimistic> = []
+    pub last_runtime_config: Vec<InputStatusConfigRecord> = []
+    pub row_versions: Vec<InputStatusRowVersion> = []
+    pub view_thread_id: str = ""
+    pub effects: Vec<InputStatusEffect> = []
+    pub next_id: u64 = 1
+    pub revision: u64 = 0
+}
+
+pub fn InputStatusState.new() -> InputStatusState { InputStatusState {} }
+
+pub fn input_status_empty_thread() -> InputStatusThread { InputStatusThread {} }
+
+priv fn input_status_json_string(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(value) = row.opt_field(key)? else { return .None }
+    if value.kind()? is .Str { return .Some(value.as_str()?) }
+    .None
+}
+
+priv fn input_status_json_bool(row: std.json.Cursor, key: str) -> Option<bool> fails { std.json.Bad } {
+    let .Some(value) = row.opt_field(key)? else { return .None }
+    if value.kind()? is .Bool { return .Some(value.as_bool()?) }
+    .None
+}
+
+priv fn input_status_json_option_text(
+    row: std.json.Cursor, key: str,
+) -> Option<Option<str>> fails { std.json.Bad } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    if value.kind()? is .Null { return .Some(.None) }
+    if value.kind()? is .Str { return .Some(.Some(value.as_str()?)) }
+    .None
+}
+
+/// Parse a state.Thread row into the status-bearing projection. The raw host
+/// row supplies fields the lightweight Blood Thread does not retain.
+pub fn input_status_thread_from_state(row: Thread) -> InputStatusThread fails { std.json.Bad } {
+    let result = InputStatusThread {
+        id: row.id.clone(), project: row.project.clone(), title: row.title.clone(),
+        provider: row.provider.clone(),
+        config: if row.config.is_empty() { "{}" } else { row.config.clone() },
+        presentation: row.presentation.clone(), status: row.status.clone(),
+        attention: row.attention.clone(), updated_at: row.updated.clone(),
+        archived: row.archived, done: row.done, starred: row.starred,
+        raw: row.raw.clone()
+    }
+    if row.raw.is_empty() { return result }
+    let root = std.json.Cursor.new(row.raw)
+    if !(root.kind()? is .Object) { return result }
+    if input_status_json_string(root, "remoteServerId")? is .Some(value) { result.remote_server_id = value }
+    if input_status_json_string(root, "remoteId")? is .Some(value) { result.remote_id = value }
+    if input_status_json_string(root, "agentInstanceId")? is .Some(value) { result.agent_instance_id = value }
+    if input_status_json_bool(root, "canResumeWithConfig")? is .Some(value) { result.can_resume_with_config = value }
+    if input_status_json_string(root, "activeTurnStartedAt")? is .Some(value) { result.active_turn_started_at = .Some(value) }
+    if input_status_json_string(root, "lastTurnStartedAt")? is .Some(value) { result.last_turn_started_at = .Some(value) }
+    if input_status_json_string(root, "lastTurnEndedAt")? is .Some(value) { result.last_turn_ended_at = .Some(value) }
+    if input_status_json_string(root, "doneAt")? is .Some(value) { result.done_at = .Some(value) }
+    if input_status_json_string(root, "errorMessage")? is .Some(value) { result.error_message = .Some(value) }
+    if input_status_json_string(root, "threadStatusSource")? is .Some(value) { result.thread_status_source = .Some(value) }
+    if input_status_json_option_text(root, "interruptedTurn")? is .Some(value) { result.interrupted_turn = value }
+    if root.opt_field("sessionConfigOptions")? is .Some(value) {
+        if !(value.kind()? is .Null) { result.has_session_config_options = true }
+    }
+    if root.opt_field("sessionRef")? is .Some(reference) && reference.kind()? is .Object {
+        result.session_ref=.Some(InputStatusSessionRef {
+            provider_session_id:reference.str_or("providerSessionId","")?
+            discovered_at:reference.str_or("discoveredAt","")?
+            execution_identity:reference.str_or("executionIdentity","")?
+        })
+    }
+    result
+}
+
+/// Parse one JSON thread row through the shared state.Thread parser.
+pub fn input_status_thread_parse(row: std.json.Cursor) -> InputStatusThread
+    fails { std.json.Bad, protocol.Rejection } {
+    let base = thread(row)?
+    input_status_thread_from_state(base)?
+}
+
+/// Merge projected status fields back onto an existing state.Thread row while
+/// preserving its workspace, directory and age metadata.
+pub fn input_status_thread_to_state(projected: InputStatusThread, base: Thread) -> Thread {
+    let session = if projected.session_ref is .Some(reference) {
+        "{\"providerSessionId\":${std.json.encode(reference.provider_session_id)},\"discoveredAt\":${std.json.encode(reference.discovered_at)},\"executionIdentity\":${std.json.encode(reference.execution_identity)}}"
+    } else { "null" }
+    let active = match projected.active_turn_started_at {
+        .Some(value) => std.json.encode(value)
+        .None => "null"
+    }
+    let last_start = match projected.last_turn_started_at {
+        .Some(value) => std.json.encode(value)
+        .None => "null"
+    }
+    let last_end = match projected.last_turn_ended_at {
+        .Some(value) => std.json.encode(value)
+        .None => "null"
+    }
+    let interrupted = match projected.interrupted_turn {
+        .Some(value) => std.json.encode(value)
+        .None => "null"
+    }
+    let error = match projected.error_message {
+        .Some(value) => std.json.encode(value)
+        .None => "null"
+    }
+    let status_source = match projected.thread_status_source {
+        .Some(value) => std.json.encode(value)
+        .None => "null"
+    }
+    let done_at = match projected.done_at {
+        .Some(value) => std.json.encode(value)
+        .None => "null"
+    }
+    let agent_instance = if projected.agent_instance_id.is_empty() {
+        "null"
+    } else { std.json.encode(projected.agent_instance_id) }
+    let config_json = if projected.config.is_empty() {
+        "{}"
+    } else { projected.config.clone() }
+    let session_options = if projected.has_session_config_options {
+        ""
+    } else { ",\"sessionConfigOptions\":null" }
+    let patch = "{\"status\":${std.json.encode(projected.status)},\"attention\":${std.json.encode(projected.attention)},\"updatedAt\":${std.json.encode(projected.updated_at)},\"agentKind\":${std.json.encode(projected.provider)},\"agentInstanceId\":$agent_instance,\"config\":$config_json,\"presentationMode\":${std.json.encode(projected.presentation)},\"canResumeWithConfig\":${std.json.encode(projected.can_resume_with_config)},\"sessionRef\":$session,\"activeTurnStartedAt\":$active,\"lastTurnStartedAt\":$last_start,\"lastTurnEndedAt\":$last_end,\"interruptedTurn\":$interrupted,\"errorMessage\":$error,\"threadStatusSource\":$status_source,\"done\":${std.json.encode(projected.done)},\"doneAt\":$done_at,\"archived\":${std.json.encode(projected.archived)},\"starred\":${std.json.encode(projected.starred)}$session_options}"
+    let raw = if base.raw.is_empty() { "" } else {
+        merge(base.raw, patch) ?? base.raw.clone()
+    }
+    let error_text = if projected.status == "error" {
+        match projected.error_message.clone() {
+            .Some(value) => value.clone(),
+            .None => ""
+        }
+    } else { "" }
+    Thread {
+        id: projected.id.clone(), project: projected.project.clone(), title: projected.title.clone(),
+        provider: projected.provider.clone(), directories: base.directories.clone(),
+        worktree: base.worktree.clone(), config: projected.config.clone(),
+        error: error_text, last_ended:projected.last_turn_ended_at.clone() ?? "",
+        turn_started: projected.active_turn_started_at.clone() ?? "", last_started: projected.last_turn_started_at.clone() ?? "",
+        done: projected.done, archived: projected.archived, starred: projected.starred,
+        age: base.age.clone(), search: base.search.clone(), project_name: base.project_name.clone(),
+        presentation: projected.presentation.clone(), status: projected.status.clone(),
+        attention: projected.attention.clone(), updated: projected.updated_at.clone(), raw
+    }
+}
+
+priv fn input_status_config_equal(a: str, b: str) -> bool {
+    if a == b { return true }
+    let left: Option<std.json.Value> = try std.json.Value.parse(a)
+    let right: Option<std.json.Value> = try std.json.Value.parse(b)
+    let .Some(l) = left else { return false }
+    let .Some(r) = right else { return false }
+    l.encode() == r.encode()
+}
+
+pub fn input_status_thread_equal(a: InputStatusThread, b: InputStatusThread) -> bool {
+    a.id == b.id && a.project == b.project && a.title == b.title && a.provider == b.provider &&
+        a.agent_instance_id == b.agent_instance_id &&
+        input_status_config_equal(a.config, b.config) && a.presentation == b.presentation &&
+        a.status == b.status && a.attention == b.attention && a.updated_at == b.updated_at &&
+        a.archived == b.archived && a.done == b.done && a.done_at == b.done_at &&
+        a.starred == b.starred &&
+        a.remote_server_id == b.remote_server_id && a.remote_id == b.remote_id &&
+        a.can_resume_with_config == b.can_resume_with_config && a.session_ref == b.session_ref &&
+        a.active_turn_started_at == b.active_turn_started_at &&
+        a.last_turn_started_at == b.last_turn_started_at &&
+        a.last_turn_ended_at == b.last_turn_ended_at &&
+        a.interrupted_turn == b.interrupted_turn &&
+        a.thread_status_source == b.thread_status_source &&
+        a.error_message == b.error_message &&
+        a.has_session_config_options == b.has_session_config_options
+}
+
+pub struct InputStatusTurnTiming {
+    pub active: Option<str> = .None
+    pub last_started: Option<str> = .None
+    pub last_ended: Option<str> = .None
+}
+
+priv fn input_status_text_or(
+    value: Option<str>, fallback: str, final_fallback: str,
+) -> str {
+    if value is .Some(text) {
+        if !text.is_empty() { return text.clone() }
+    }
+    if !fallback.is_empty() { return fallback.clone() }
+    final_fallback.clone()
+}
+
+/// Port of deriveTurnTiming: keep the live window while turn-active, close it
+/// with host/renderer timestamps when it ends, otherwise preserve it.
+pub fn input_status_turn_timing(
+    thread: InputStatusThread, next_status: str, entered_live_at: str, now_iso: str,
+) -> InputStatusTurnTiming {
+    let was_live = protocol.input_status_turn_active(thread.status)
+    let will_be_live = protocol.input_status_turn_active(next_status)
+    if will_be_live {
+        let active: Option<str> = if was_live {
+            let value = input_status_text_or(thread.active_turn_started_at, thread.updated_at, entered_live_at)
+            Option.Some(value)
+        } else {
+            Option.Some(entered_live_at.clone())
+        }
+        return InputStatusTurnTiming {
+            active,
+            last_started: thread.last_turn_started_at.clone(),
+            last_ended: thread.last_turn_ended_at.clone()
+        }
+    }
+    if was_live {
+        let started = input_status_text_or(thread.active_turn_started_at, thread.updated_at, now_iso)
+        return InputStatusTurnTiming {
+            active: .None,
+            last_started: .Some(started),
+            last_ended: .Some(now_iso.clone())
+        }
+    }
+    InputStatusTurnTiming {
+        active: thread.active_turn_started_at.clone(),
+        last_started: thread.last_turn_started_at.clone(),
+        last_ended: thread.last_turn_ended_at.clone()
+    }
+}
+
+priv fn input_status_time_ms(value: str) -> Option<i64> {
+    let parsed = std.time.parse_rfc3339(value) catch { std.Malformed { .. } => return .None }
+    .Some(parsed.ns / 1000000)
+}
+
+/// Merge a live or host session reference. When the native session id and
+/// opaque execution identity both agree, keep the stored reference (and its
+/// discovery time); a changed id or execution identity adopts the incoming one.
+pub fn input_status_merge_session_ref(
+    existing: Option<InputStatusSessionRef>, incoming: Option<InputStatusSessionRef>,
+) -> Option<InputStatusSessionRef> {
+    let .Some(next) = incoming else { return existing.clone() }
+    let .Some(current) = existing else { return incoming.clone() }
+    if current.provider_session_id == next.provider_session_id &&
+        current.execution_identity == next.execution_identity {
+        return existing.clone()
+    }
+    incoming.clone()
+}
+
+/// Keep the local admission time when a host row confirms the same live turn.
+pub fn input_status_carry_active_turn_timing(resident: InputStatusThread, incoming: InputStatusThread) -> InputStatusThread {
+    if !protocol.input_status_turn_active(resident.status) ||
+        !protocol.input_status_turn_active(incoming.status) ||
+        resident.provider != incoming.provider ||
+        resident.presentation != incoming.presentation ||
+        resident.last_turn_started_at != incoming.last_turn_started_at ||
+        resident.last_turn_ended_at != incoming.last_turn_ended_at {
+        return incoming.clone()
+    }
+    if resident.session_ref is .Some(previous) {
+        let .Some(now)=incoming.session_ref else {return incoming.clone()}
+        if previous.provider_session_id!=now.provider_session_id || previous.execution_identity!=now.execution_identity {
+            return incoming.clone()
+        }
+    }
+    let .Some(resident_active) = resident.active_turn_started_at.clone() else { return incoming.clone() }
+    let .Some(incoming_active) = incoming.active_turn_started_at.clone() else { return incoming.clone() }
+    let .Some(resident_ms) = input_status_time_ms(resident_active) else { return incoming.clone() }
+    let .Some(incoming_ms) = input_status_time_ms(incoming_active) else { return incoming.clone() }
+    if resident_ms >= incoming_ms { return incoming.clone() }
+    InputStatusThread { active_turn_started_at: .Some(resident_active.clone()), ..incoming.clone() }
+}
+
+/// Optimistic provider-switch row rewrite: drop the abandoned session's
+/// provider-bound state and park the row at launching until the host serves
+/// the target provider.
+pub fn input_status_provider_switch_row(
+    existing: InputStatusThread, spec: InputStatusProviderSwitchSpec, now_iso: str,
+) -> InputStatusThread {
+    let status_source: Option<str> = if spec.presentation != "terminal" { Option.Some("server") } else { Option.None }
+    InputStatusThread {
+        provider: spec.provider.clone(), agent_instance_id: spec.agent_instance_id.clone(),
+        config: spec.config.clone(), presentation: spec.presentation.clone(),
+        status: "launching", attention: "none", can_resume_with_config: false,
+        done: false, updated_at: now_iso.clone(), active_turn_started_at: .Some(now_iso.clone()),
+        session_ref:.None,error_message:.None,
+        thread_status_source: status_source, has_session_config_options: false,
+        ..existing.clone()
+    }
+}
+
+/// Append one shell/typed effect to the state queue.
+pub fn input_status_push_effect(
+    mut s: InputStatusState, kind: InputStatusEffectKind, thread_id: str,
+    item_id: str, payload: str,
+) {
+    s.effects.push(InputStatusEffect {
+        kind, thread_id: thread_id.clone(), item_id: item_id.clone(), payload: payload.clone()
+    })
+}
+
+/// Drain queued effects for the shell adapter.
+pub fn input_status_take_effects(mut s: InputStatusState) -> Vec<InputStatusEffect> {
+    let out: Vec<InputStatusEffect> = std.mem.replace(mut s.effects, [])
+    move out
+}
+
+pub fn input_status_effect_count(s: InputStatusState, kind: InputStatusEffectKind) -> u64 {
+    let count = 0u64
+    for effect in s.effects {
+        if effect.kind == kind { count += 1 }
+    }
+    count
+}

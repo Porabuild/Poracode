@@ -1,0 +1,51 @@
+namespace state
+
+/// A profile pin names the complete opaque identifier. Unpinned profiles
+/// inherit their base descriptor's catalog position, with stable ties.
+pub fn base_identity(kind: str) -> str {
+    let at = kind.find(":") ?? kind.len()
+    if at == 0 { return kind.clone() }
+    kind[0..at].clone()
+}
+
+priv fn order_key(kind: str, explicit: std.OrderedMap<str,u64>, defaults: std.OrderedMap<str,u64>) -> u64 {
+    if explicit.get_view(kind) is .Some(rank) { return rank }
+    let base = base_identity(kind)
+    if defaults.get_view(base) is .Some(rank) {
+        return explicit.len() + std.num.min(9007199254740991u64,rank)
+    }
+    18446744073709551615u64
+}
+
+pub fn provider_order(names: Vec<str>, pins: Vec<str>, defaults: std.OrderedMap<str,u64>) -> Vec<u64> {
+    let explicit = std.OrderedMap.new<str,u64>()
+    for name in pins {
+        if name.is_empty() || explicit.contains(name) { continue }
+        let position = explicit.len()
+        explicit.insert(name.clone(),position)
+    }
+    let ranks: Vec<u64> = []
+    let order: Vec<u64> = []
+    for i in 0..names.len() {
+        order.push(i)
+        ranks.push(order_key(names[i],explicit,defaults))
+    }
+    order.sort_by_key { i => ranks[i] }
+    move order
+}
+
+pub fn ordered_agents(agents: Vec<Agent>, pins: Vec<str>) -> Vec<u64> {
+    let order = std.OrderedMap.new<str,u64>()
+    let names: Vec<str> = []
+    for i in 0..agents.len() {
+        let agent = agents[i]
+        names.push(agent.kind.clone())
+        let owner = base_identity(agent.kind)
+        // Older hosts declare their catalog in discovery order. Utility
+        // task priority is distinct from model picker order.
+        if !order.contains(owner) || agent.rank.is_some() {
+            order.insert(move owner, agent.rank ?? i)
+        }
+    }
+    provider_order(names,pins,order)
+}

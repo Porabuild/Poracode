@@ -1,0 +1,148 @@
+namespace state
+
+/// Only a validated window percentage drives the ring. Never estimate from
+/// token counts or disclose account names, local activity, cost or credentials.
+pub struct UsageWindow {
+    pub id: str
+    pub name: str
+    pub reset_at:Option<u64> = .None
+    pub used: f32
+    pub used_text: str
+    pub left_text: str
+}
+
+pub struct Quota {
+    pub account: str
+    pub status: str
+    // Keep presence only. No account data or balances enter the renderer.
+    pub retained:bool=false
+    pub at: u64
+    pub windows: Vec<UsageWindow> = []
+    pub outer: Option<u64> = .None
+    pub inner: Option<u64> = .None
+}
+
+pub struct Usage {
+    pub accounts: Vec<Quota> = []
+    pub thread: str = ""
+    pub token: u64 = 0
+    pub failed: bool = false
+    pub epoch: u64 = 0
+    pub cached: bool = false
+    pub revision: u64 = 0
+}
+
+pub fn Usage.find(data:Usage,key:str) -> Option<view Quota> from { data } {
+    for i in 0..data.accounts.len() {
+        if data.accounts[i].account == key { return .Some(data.accounts[i]) }
+    }
+    .None
+}
+
+priv fn percentage(percent:f64) -> str {
+    let n = std.f64.floor(percent+0.5).to_u64()
+    "$n%"
+}
+
+priv fn quota(row:std.json.Cursor, root:std.json.Cursor) -> Quota fails { std.json.Bad,protocol.Rejection } {
+    let out = Quota {
+        account:protocol.required(row,"providerId")?,status:protocol.required(row,"status")?
+        at:row.field("fetchedAt")?.as_u64()?
+        retained:row.get_field("cost")?.is_some() || row.get_field("tokens")?.is_some() ||
+                 row.get_field("credits")?.is_some()
+    }
+    let windows = row.field("windows")?
+    while windows.next_elem()? is .Some(entry) {
+        let id = protocol.required(entry,"id")?
+        let used = entry.field("usedPercent")?.as_f64()?
+        if !used.is_finite() || used < 0.0 || used > 100.0 || out.windows.len() >= 256 { fail .Invalid }
+        out.windows.push(UsageWindow {
+            id:move id, name:entry.field("label")?.as_str()?,used:used.to_f32(),reset_at:entry.opt_u64("resetsAt")?
+            used_text:percentage(used),left_text:percentage(100.0-used)
+        })
+    }
+    if out.status != "ok" || out.windows.is_empty() { return move out }
+    if root.opt_field("ringLayouts")? is .Some(layouts) &&
+        layouts.opt_field(out.account)? is .Some(layout) {
+        let first = layout.str_or("outerWindowId","")?
+        let second = layout.str_or("innerWindowId","")?
+        out.outer = out.windows.find_index { value => value.id == first }
+        if !second.is_empty() && second != first {
+            out.inner = out.windows.find_index { value => value.id == second }
+        }
+        if out.outer.is_none() { out.outer = out.inner; out.inner = .None }
+        return move out
+    }
+    let highest = 0u64
+    for i in 1..out.windows.len() {
+        if out.windows[i].used > out.windows[highest].used { highest = i }
+    }
+    out.outer = .Some(highest)
+    move out
+}
+
+pub fn Usage.read(data:str) -> Usage fails { std.json.Bad,protocol.Rejection } {
+    let root = std.json.Cursor.new(data)
+    let out = Usage { cached:root.field("fromCache")?.as_bool()? }
+    let list = root.field("snapshots")?
+    while list.next_elem()? is .Some(entry) {
+        if out.accounts.len() >= 4096 { fail .Limit }
+        let item = quota(entry,root)?
+        if (out.accounts.find_index { row => row.account == item.account }) is .Some(i) {
+            if item.at > out.accounts[i].at { out.accounts[i] = move item }
+        } else { out.accounts.push(move item) }
+    }
+    move out
+}
+
+// The rail and the settings page consume the same validated host
+// reading. A targeted refresh only updates the accounts returned.
+@derive(Copy,Eq)
+enum UsageReadKind { Background, RefreshAll, RefreshOne }
+
+fn Connection.accept_usage(mut s:Connection, move next:Usage, kind:UsageReadKind) {
+    if s.usage.epoch == s.epoch {
+        // Preserve newer readings on passive polls. The selected owner
+        // can explicitly correct an earlier reading on force-refresh.
+        if kind == .Background {
+            for record in mut next.accounts {
+                if s.usage.find(record.account) is .Some(prior) && prior.at > record.at { record = prior.to_owned() }
+            }
+        } else if s.usage.token!=0 {
+            let _=s.retract(s.usage.token)
+            s.usage.token=0
+        }
+        if kind == .RefreshOne {
+            for prior in s.usage.accounts {
+                if next.find(prior.account).is_none() { next.accounts.push(prior.clone()) }
+            }
+        }
+        next.token=s.usage.token
+        next.thread=s.usage.thread.clone()
+    }
+    next.epoch=s.epoch
+    next.revision=s.usage.revision+1
+    s.usage=move next
+}
+
+pub fn Connection.hydrate_usage(mut s:Connection, force:bool) {
+    if s.phase != .Live || !s.permits("provider-usage") || s.contract.is_none() { return }
+    if s.usage.epoch!=s.epoch && s.usage.epoch!=0 {
+        s.usage=Usage {revision:s.usage.revision+1}
+    }
+    if s.usage.token != 0 {
+        let .Some(reply) = s.receipt(s.usage.token) else { return }
+        s.usage.token = 0
+        let parsed:Option<Usage> = if reply.ok() { try Usage.read(reply.data) } else { .None }
+        if parsed is .Some(next) {
+            s.accept_usage(move next,.Background)
+        } else { s.usage.failed = true }
+    }
+    if !force && (s.timeline.thread.is_empty() || s.timeline.loading ||
+        (s.usage.thread == s.timeline.thread && s.usage.epoch == s.epoch)) { return }
+    let .Ok(token) = try s.request_json("provider-usage",Command {}) else { return }
+    s.usage.token = token
+    s.usage.thread = s.timeline.thread.clone()
+    s.usage.epoch = s.epoch
+    s.usage.failed = false
+}

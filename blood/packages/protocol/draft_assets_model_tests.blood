@@ -1,0 +1,172 @@
+namespace protocol
+
+priv fn da_model_bytes(values: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for value in values { out.push(value) }
+    move out
+}
+
+test "draft assets protocol keeps write deadlines size-scaled and record payload boundaries exact" {
+    assert draft_assets_write_deadline_ms(0) == 10000
+    assert draft_assets_write_deadline_ms(1) == 14000
+    assert draft_assets_write_deadline_ms(32) > 10000
+    assert draft_assets_write_deadline_ms(DRAFT_ASSETS_MIB_BYTES) == 14000
+    assert draft_assets_write_deadline_ms(DRAFT_ASSETS_MIB_BYTES + 1) == 18000
+    assert draft_assets_write_deadline_ms(512 * DRAFT_ASSETS_MIB_BYTES) >
+        draft_assets_write_deadline_ms(64 * DRAFT_ASSETS_MIB_BYTES)
+    let previous = draft_assets_write_deadline_ms(10)
+    for size in [11u64, 4096, 1048575, 1048576, 1048577, 33554433, 536870912] {
+        let current = draft_assets_write_deadline_ms(size)
+        assert current >= previous
+        previous = current
+    }
+    assert DRAFT_DELIVERY_SINGLE_REQUEST_ATTACHMENT_BYTES == 20971520
+    assert DRAFT_DELIVERY_MAX_ATTACHMENT_BYTES == 2147483648
+    assert draft_assets_inline_payload(DRAFT_DELIVERY_SINGLE_REQUEST_ATTACHMENT_BYTES,
+        DRAFT_DELIVERY_SINGLE_REQUEST_ATTACHMENT_BYTES)
+    assert !draft_assets_inline_payload(DRAFT_DELIVERY_SINGLE_REQUEST_ATTACHMENT_BYTES + 1,
+        DRAFT_DELIVERY_SINGLE_REQUEST_ATTACHMENT_BYTES)
+    assert draft_assets_validate_size("clip.mp4", DRAFT_DELIVERY_MAX_ATTACHMENT_BYTES,
+        DRAFT_DELIVERY_MAX_ATTACHMENT_BYTES) is .None
+    let rejected = draft_assets_validate_size("huge.mp4",
+        DRAFT_DELIVERY_MAX_ATTACHMENT_BYTES + 1, DRAFT_DELIVERY_MAX_ATTACHMENT_BYTES)
+    let .Some(failure) = rejected else { assert false; return }
+    assert failure.code == "attachment_too_large"
+    assert draft_assets_is_too_large(failure)
+    assert failure.message == "\"huge.mp4\" is larger than 2 GB, the most you can attach."
+    assert !failure.message.contains("Couldn't save this draft")
+}
+
+test "draft assets protocol restores inline and blob records with MIME retyping and fail-closed validation" {
+    let data = da_model_bytes([9, 8, 7, 6])
+    let other = da_model_bytes([1, 2, 3, 4])
+    let inline = draft_assets_record_for_inline("poracode-draft-asset:a/a.png", "a.png",
+        "image/png", data)
+    assert inline.format_version == 1 && inline.path == "poracode-draft-asset:a/a.png"
+    assert inline.has_data && !inline.has_blob && inline.data_is_view
+    assert inline.mime_type == "image/png" && inline.data == data
+    let restored = draft_assets_restore_record(inline)
+    let .Ok(asset) = restored else { assert false; return }
+    assert asset.format_version == 1 && asset.mime_type == "image/png"
+    assert asset.blob_type == "image/png" && asset.data == data && asset.size == 4
+    assert !asset.from_blob && !asset.retyped_blob
+    let blob = draft_assets_record_for_blob("poracode-draft-asset:a/clip.mp4", "clip.mp4",
+        "video/mp4", data, 4)
+    assert blob.has_blob && blob.blob_valid && blob.blob_same_realm
+    assert !blob.has_data && blob.data.is_empty()
+    assert blob.blob_size == 4 && blob.blob_type == "video/mp4"
+    assert blob.mime_type == "video/mp4" && blob.blob_data == data
+    let blob_result = draft_assets_restore_record(blob)
+    assert blob_result is .Ok(blob_asset) && blob_asset.mime_type == "video/mp4"
+    let .Ok(blob_asset) = blob_result else { assert false; return }
+    assert blob_asset.blob_type == "video/mp4" && blob_asset.from_blob
+    assert !blob_asset.retyped_blob && blob_asset.data == data && blob_asset.size == 4
+    let retyped = draft_assets_record_for_blob("poracode-draft-asset:a/clip.bin", "clip.bin",
+        "", data, 4)
+    assert retyped.mime_type == "application/octet-stream" && retyped.blob_type.is_empty()
+    let retyped_result = draft_assets_restore_record(retyped)
+    assert retyped_result is .Ok(retyped_asset) && retyped_asset.retyped_blob
+    let .Ok(retyped_asset) = retyped_result else { assert false; return }
+    assert retyped_asset.mime_type == "application/octet-stream"
+    assert retyped_asset.blob_type == "application/octet-stream"
+    assert retyped_asset.from_blob && retyped_asset.data == data
+    let foreign = DraftAssetsRecord {
+        format_version: 1,
+        path: "poracode-draft-asset:a/foreign.bin",
+        name: "foreign.bin",
+        mime_type: "application/octet-stream",
+        has_blob: true,
+        blob_size: 4,
+        blob_type: "",
+        blob_valid: true,
+        blob_same_realm: false,
+        blob_data: data.clone()
+    }
+    let foreign_result = draft_assets_restore_record(foreign)
+    assert foreign_result is .Ok(foreign_asset) && !foreign_asset.retyped_blob
+    let .Ok(foreign_asset) = foreign_result else { assert false; return }
+    assert foreign_asset.mime_type == "application/octet-stream"
+    assert foreign_asset.blob_type.is_empty() && foreign_asset.data == data
+    let mixed = DraftAssetsRecord {
+        format_version: 1,
+        path: "poracode-draft-asset:a/mixed.bin",
+        name: "mixed.bin",
+        mime_type: "video/mp4",
+        has_data: true,
+        data: other.clone(),
+        data_is_view: true,
+        has_blob: true,
+        blob_size: 4,
+        blob_type: "video/mp4",
+        blob_valid: true,
+        blob_same_realm: true,
+        blob_data: data.clone()
+    }
+    let mixed_result = draft_assets_restore_record(mixed)
+    assert mixed_result is .Ok(mixed_asset) && mixed_asset.from_blob
+    let .Ok(mixed_asset) = mixed_result else { assert false; return }
+    assert mixed_asset.data == data && mixed_asset.data != other
+    let fallback = DraftAssetsRecord {
+        format_version: 1,
+        path: "poracode-draft-asset:a/fallback.png",
+        name: "fallback.png",
+        mime_type: "image/png",
+        has_data: true,
+        data: data.clone(),
+        data_is_view: true,
+        has_blob: true,
+        blob_size: 0,
+        blob_type: "",
+        blob_valid: false,
+        blob_same_realm: true
+    }
+    let fallback_result = draft_assets_restore_record(fallback)
+    assert fallback_result is .Ok(fallback_asset) && !fallback_asset.from_blob
+    let .Ok(fallback_asset) = fallback_result else { assert false; return }
+    assert fallback_asset.data == data && fallback_asset.blob_type == "image/png"
+    let future = DraftAssetsRecord {
+        format_version: 99,
+        path: "poracode-draft-asset:a/future.bin",
+        has_data: true,
+        data: data.clone(),
+        data_is_view: true
+    }
+    let future_result = draft_assets_restore_record(future)
+    assert future_result is .Err(failure) && failure.code == "invalid_asset_record"
+    let not_view = DraftAssetsRecord {
+        format_version: 1,
+        path: "poracode-draft-asset:a/view.bin",
+        has_data: true,
+        data: data.clone(),
+        data_is_view: false
+    }
+    let not_view_result = draft_assets_restore_record(not_view)
+    assert not_view_result is .Err(failure) && failure.code == "invalid_asset_record"
+    let empty = DraftAssetsRecord { path: "poracode-draft-asset:a/empty.bin" }
+    let empty_result = draft_assets_restore_record(empty)
+    assert empty_result is .Err(failure) && failure.code == "invalid_asset_record"
+}
+
+test "draft assets protocol encodes browser path identity and validates window lease markers" {
+    assert draft_assets_encode_component("Image 1.png") == "Image%201.png"
+    assert draft_assets_encode_component("a(b)!'*~-._") == "a(b)!'*~-._"
+    assert draft_assets_encode_component("é/?#") == "%C3%A9%2F%3F%23"
+    assert draft_assets_stage_path("id-1", "Image 1.png") ==
+        "poracode-draft-asset:id-1/Image%201.png"
+    assert draft_delivery_is_client_asset(draft_assets_stage_path("id-1", "a b.png"))
+    assert draft_assets_window_lease_key("live") == "poracode-client-draft-window-v1:live"
+    assert draft_assets_window_lock_name("live") == "poracode.client-draft.window.live"
+    let marker = draft_assets_window_marker_json("live")
+    assert marker ==
+        "{\"formatVersion\":1,\"lockName\":\"poracode.client-draft.window.live\"}"
+    let key = draft_assets_window_lease_key("live")
+    let parsed = draft_assets_window_marker_lock_name(key, marker)
+    assert parsed is .Some(name) && name == "poracode.client-draft.window.live"
+    assert draft_assets_window_marker_lock_name(key, "active") is .None
+    assert draft_assets_window_marker_lock_name(key, "{\"formatVersion\":99,\"lockName\":\"poracode.client-draft.window.live\"}") is .None
+    assert draft_assets_window_marker_lock_name(key, "{\"formatVersion\":1,\"lockName\":\"poracode.client-draft.window.other\"}") is .None
+    assert draft_assets_window_marker_lock_name(key, "not-json") is .None
+    assert draft_assets_window_marker_lock_name("poracode-client-draft-window-v1:future",
+        "{\"formatVersion\":99,\"lockName\":\"future\"}") is .None
+    assert draft_assets_window_marker_lock_name("other-key", marker) is .None
+}

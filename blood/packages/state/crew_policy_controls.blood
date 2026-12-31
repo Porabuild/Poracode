@@ -1,0 +1,222 @@
+namespace state
+
+/// Shared-composer crew controls as portable data. The crew transform captures
+/// the producer's exact Fast descriptor (including its family-resolved edit)
+/// before removing the toolbar toggle, so the roster row and shortcut dispatch
+/// the same canonical edit instead of rebuilding Fast from the saved carrier.
+@derive(Copy, Eq)
+pub enum CrewPolicyControlKind { Menu, Toggle, Static, ProviderModel, EffortContext, Crew }
+
+pub struct CrewPolicyFastAction {
+    pub value: bool
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub origin: str = ""
+}
+
+pub struct CrewPolicyConfigPatch {
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub origin: str = ""
+}
+
+pub struct CrewPolicyCrewSection {
+    pub entries: Vec<CrewPolicyPickerEntry> = []
+    pub can_create: bool = false
+    pub current: Option<CrewPolicyPickerEntry> = .None
+}
+
+pub struct CrewPolicyRoster {
+    pub binding: protocol.CrewPolicyBinding
+    pub lead: protocol.CrewPolicySelection
+    pub saved_crew: Option<protocol.CrewPolicySaved> = .None
+    pub summary: str = ""
+    pub is_draft: bool = false
+    pub is_disabled: bool = false
+    pub helper_note: str = ""
+    pub show_fallbacks: bool = false
+    pub role_templates: Vec<protocol.CrewPolicyRoleTemplate> = []
+    pub default_helper: Option<protocol.CrewPolicySelection> = .None
+    pub lead_fast_control: Option<CrewPolicyControl> = .None
+}
+
+pub struct CrewPolicyControl {
+    pub kind: CrewPolicyControlKind = .Menu
+    pub label: str = ""
+    pub value: str = ""
+    pub is_selected: bool = false
+    pub icon_only: bool = false
+    pub is_disabled: bool = false
+    pub disabled_reason: str = ""
+    pub hide_label_on_wrap: bool = false
+    pub tier: Option<u64> = .None
+    pub crew_section: Option<CrewPolicyCrewSection> = .None
+    pub roster: Option<CrewPolicyRoster> = .None
+    pub open_signal: Option<u64> = .None
+    pub fast_actions: Vec<CrewPolicyFastAction> = []
+}
+
+pub fn crew_policy_control_kind_name(control: CrewPolicyControl) -> str {
+    if control.kind is .Toggle { return "toggle:${control.label}" }
+    match control.kind {
+        .Menu => "menu", .Static => "static", .ProviderModel => "provider-model",
+        .EffortContext => "effort-context", .Crew => "crew", .Toggle => "toggle"
+    }
+}
+
+pub fn crew_policy_control_kinds(controls: Vec<CrewPolicyControl>) -> Vec<str> {
+    let names: Vec<str> = []
+    for control in controls { names.push(crew_policy_control_kind_name(control)) }
+    move names
+}
+
+fn cp_fast_control(control: CrewPolicyControl) -> bool {
+    control.kind is .Toggle && control.label == "Fast"
+}
+
+/// Attach the crew library section to provider pickers, replace the toolbar
+/// Fast toggle and effort carrier with one crew control when a roster is
+/// active, and leave the input list untouched.
+pub fn crew_policy_apply_controls(input: Vec<CrewPolicyControl>, section: CrewPolicyCrewSection, roster: Option<CrewPolicyRoster>, open_signal: Option<u64>) -> Vec<CrewPolicyControl> {
+    let lead_fast: Option<CrewPolicyControl> = .None
+    if roster is .Some(_) {
+        for control in input.clone() {
+            if cp_fast_control(control) {
+                lead_fast = .Some(control.clone())
+                break
+            }
+        }
+    }
+    let mapped: Vec<CrewPolicyControl> = []
+    for control in input.clone() {
+        if roster is .Some(_) && cp_fast_control(control) { continue }
+        let next = control.clone()
+        if next.kind is .ProviderModel { next.crew_section = .Some(section.clone()) }
+        mapped.push(move next)
+    }
+    let .Some(active) = roster else { return move mapped }
+    let crew_roster = active.clone()
+    if lead_fast is .Some(descriptor) { crew_roster.lead_fast_control = .Some(descriptor.clone()) }
+    let crew = CrewPolicyControl {
+        kind: .Crew,
+        roster: .Some(move crew_roster),
+        is_disabled: active.is_disabled,
+        open_signal,
+        hide_label_on_wrap: true,
+        tier: .Some(4)
+    }
+    let effort_index: Option<u64> = .None
+    for i in 0..mapped.len() {
+        if mapped[i].kind is .EffortContext { effort_index = .Some(i); break }
+    }
+    if effort_index is .Some(index) {
+        let result: Vec<CrewPolicyControl> = []
+        for i in 0..mapped.len() {
+            if i == index {
+                result.push(crew.clone())
+            } else if !(mapped[i].kind is .EffortContext) {
+                result.push(mapped[i].clone())
+            }
+        }
+        return move result
+    }
+    let provider_index: Option<u64> = .None
+    for i in 0..mapped.len() {
+        if mapped[i].kind is .ProviderModel { provider_index = .Some(i); break }
+    }
+    let result: Vec<CrewPolicyControl> = []
+    match provider_index {
+        .None => {
+            for control in mapped { result.push(control.clone()) }
+            result.push(move crew)
+        }
+        .Some(index) => {
+            for i in 0..mapped.len() {
+                result.push(mapped[i].clone())
+                if i == index { result.push(crew.clone()) }
+            }
+        }
+    }
+    move result
+}
+
+/// Build the GUI Fast toggle from a host-declared capability surface. Family
+/// model-bound Fast reads the member coordinate (ignoring an inert saved
+/// carrier), reports availability from the relation, and stores the canonical
+/// resolved edit for both toggle values. The caller supplies the localized
+/// disabled reason for unavailable pairings.
+pub fn crew_policy_fast_control(caps_json: str, model: str, saved_fast: Option<bool>, unavailable_reason: str) -> CrewPolicyControl {
+    let ordinary: protocol.CrewPolicyModelSelection = protocol.crew_policy_capability_model_selection(caps_json, model) catch { std.json.Bad { .. } => return CrewPolicyControl {} }
+    let family = protocol.crew_policy_family_for_model(caps_json, model)
+    let fast_bound = if family is .Some(value) { value.fast_bound } else { false }
+    let caps_cursor = std.json.Cursor.new(caps_json)
+    let has_family_relation = cp_has_model_family_rows(caps_cursor)
+    let family_config = protocol.CrewPolicyFamilyConfig { model: .Some(model.clone()), fast: saved_fast }
+    let display = protocol.crew_policy_family_display_config(caps_json, family_config)
+    let shown_fast = false
+    if display is .Some(value) && value.fast is .Some(displayed) {
+        shown_fast = displayed
+    } else if saved_fast is .Some(value) {
+        shown_fast = value
+    }
+    let fast_available = ordinary.fast_available
+    if has_family_relation {
+        let checked: Option<bool> = try protocol.crew_policy_family_fast_available(caps_json, family_config)
+        if checked is .Some(value) { fast_available = value }
+    }
+    let supports_fast = fast_bound || ordinary.fast_supported
+    if !supports_fast { return CrewPolicyControl {} }
+    let reason = ""
+    if fast_bound {
+        if !fast_available {
+            reason = if unavailable_reason.is_empty() { "Fast is unavailable for this pairing" } else { unavailable_reason.clone() }
+        }
+    } else if ordinary.fast_disabled_reason is .Some(value) {
+        reason = value.clone()
+    }
+    let control = CrewPolicyControl {
+        kind: .Toggle, label: "Fast", icon_only: true, is_selected: shown_fast,
+        disabled_reason: move reason
+    }
+    for action_value in [false, true] {
+        let edit = protocol.CrewPolicyFamilyEdit.Fast { value: action_value }
+        let patch = protocol.crew_policy_apply_family_edit(caps_json, .Some(family_config.clone()), edit)
+        if patch is .Some(value) {
+            control.fast_actions.push(CrewPolicyFastAction {
+                value: action_value, model: value.model.clone(), effort: value.effort.clone(),
+                fast: value.fast, origin: if has_family_relation { "family-resolved" } else { "" }
+            })
+        }
+    }
+    move control
+}
+
+/// Return the canonical config edit the captured Fast descriptor dispatches
+/// for the requested toggle value; None when that edit is unavailable.
+priv fn cp_has_model_family_rows(caps: std.json.Cursor) -> bool {
+    let field_opt: Option<std.json.Cursor> = caps.opt_field("modelFamilies") catch { std.json.Bad { .. } => .None }
+    let .Some(list) = field_opt else { return false }
+    let kind_opt: Option<std.json.Kind> = try cp_cursor_kind(list)
+    let .Some(kind) = kind_opt else { return false }
+    if !(kind is .Array) { return false }
+    let it = list
+    loop {
+        let next = it.next_elem() catch { std.json.Bad { .. } => return false }
+        let .Some(_) = next else { return false }
+        return true
+    }
+    false
+}
+
+pub fn crew_policy_fast_toggle_edit(control: CrewPolicyControl, value: bool) -> Option<CrewPolicyConfigPatch> {
+    for action in control.fast_actions {
+        if action.value != value { continue }
+        return .Some(CrewPolicyConfigPatch {
+            model: action.model.clone(), effort: action.effort.clone(), fast: action.fast,
+            origin: action.origin.clone()
+        })
+    }
+    .None
+}

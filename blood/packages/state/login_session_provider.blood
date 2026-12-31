@@ -1,0 +1,284 @@
+namespace state
+
+/// Portable state machine for the app-provider login handoff. It requests the
+/// host's scoped agent status, selects the host-declared terminal sign-in,
+/// resolves the exact local project, waits for client admission, and only then
+/// starts the terminal login. A post-completion status refresh is also hosted.
+pub struct LoginSessionProviderFlow {
+    pub authority: LoginSessionAuthority = LoginSessionAuthority {}
+    pub pending: LoginSessionPending = LoginSessionPending {}
+    pub generation: u64 = 0
+    pub phase: str = ""
+    pub active: bool = false
+    pub agent_kind: str = ""
+    pub env_kind: str = "native"
+    pub env_distro: str = ""
+    pub runtime: str = ""
+    pub method_id: str = ""
+    pub terminal: bool = false
+    pub label: str = ""
+    pub status: Option<protocol.LoginSessionAgentStatus> = .None
+    pub command: str = ""
+    pub env: Vec<protocol.LoginSessionEnvVar> = []
+    pub project: Option<LoginSessionProject> = .None
+    pub opened: bool = false
+    pub shell_id: str = ""
+    pub error: str = ""
+    pub revision: u64 = 0
+    pub post_pending: LoginSessionPending = LoginSessionPending {}
+    pub post_generation: u64 = 0
+    pub post_started: bool = false
+    pub post_failed: bool = false
+    pub post_status: Option<protocol.LoginSessionAgentStatus> = .None
+}
+
+pub fn LoginSessionProviderFlow.new() -> LoginSessionProviderFlow { LoginSessionProviderFlow {} }
+
+priv fn login_session_provider_release(mut f: LoginSessionProviderFlow, mut c: Connection) {
+    let pending = f.pending.clone()
+    login_session_pending_release(mut pending, mut c)
+    f.pending = LoginSessionPending {}
+    let post = f.post_pending.clone()
+    login_session_pending_release(mut post, mut c)
+    f.post_pending = LoginSessionPending {}
+}
+
+/// Host-selected login method and runtime for a single discovery request.
+pub struct LoginFlowTarget {
+    pub agent_kind:str
+    pub env_kind:str
+    pub distro:str
+    pub runtime:str
+    pub method_id:str
+    pub terminal:bool
+}
+
+pub fn LoginSessionProviderFlow.start_flow(mut f: LoginSessionProviderFlow, mut c: Connection, options:LoginFlowTarget) -> bool {
+    let agent_kind=options.agent_kind
+    let env_kind=options.env_kind
+    let env_distro=options.distro
+    let runtime=options.runtime
+    let method_id=options.method_id
+    let terminal=options.terminal
+    login_session_provider_release(mut f, mut c)
+    f.generation += 1
+    f.agent_kind = agent_kind.clone()
+    f.env_kind = if env_kind == "wsl" { "wsl" } else { "native" }
+    f.env_distro = if env_kind == "wsl" { env_distro.clone() } else { "" }
+    f.runtime = runtime.clone()
+    f.method_id = method_id.clone()
+    f.terminal = terminal
+    f.label = ""
+    f.status = .None
+    f.command = ""
+    f.env = []
+    f.project = .None
+    f.opened = false
+    f.shell_id = ""
+    f.error = ""
+    f.active = true
+    f.phase = "requesting-status"
+    f.post_generation = 0
+    f.post_started = false
+    f.post_failed = false
+    f.post_status = .None
+    f.revision += 1
+    if !c.can_call("refreshAgentStatuses") {
+        f.active = false
+        f.phase = "failed"
+        f.error = "Permission denied"
+        f.revision += 1
+        return false
+    }
+    let payload = protocol.login_session_provider_auth_discovery_payload(agent_kind, f.env_kind, f.env_distro)
+    let issued: Option<u64> = try c.call("refreshAgentStatuses", payload)
+    let .Some(token) = issued else {
+        f.active = false
+        f.phase = "failed"
+        f.error = "unavailable"
+        f.revision += 1
+        return false
+    }
+    f.authority = login_session_authority(c)
+    f.pending = login_session_pending(f.authority.clone(), token)
+    true
+}
+
+pub fn LoginSessionProviderFlow.retry(mut f: LoginSessionProviderFlow, mut c: Connection) -> bool {
+    let agent_kind = f.agent_kind.clone()
+    let env_kind = f.env_kind.clone()
+    let env_distro = f.env_distro.clone()
+    let runtime = f.runtime.clone()
+    let method_id = f.method_id.clone()
+    let terminal = f.terminal
+    f.start_flow(
+        mut c,
+        LoginFlowTarget {agent_kind,env_kind,distro:env_distro,runtime,method_id,terminal}
+    )
+}
+
+priv fn login_session_provider_fail(mut f: LoginSessionProviderFlow, message: str) {
+    f.active = false
+    f.phase = "failed"
+    f.opened = false
+    f.error = message.clone()
+    f.revision += 1
+}
+
+priv fn login_session_provider_poll_post(mut f: LoginSessionProviderFlow, mut c: Connection) -> bool {
+    let post = f.post_pending.clone()
+    if post.token == 0 { return false }
+    if !login_session_authority_matches(post.authority, c) {
+        f.post_pending = LoginSessionPending {}
+        f.post_failed = true
+        f.revision += 1
+        return false
+    }
+    let .Some(receipt) = c.receipt(post.token) else { return false }
+    f.post_pending = LoginSessionPending {}
+    if receipt.ok() {
+        let parsed: Option<protocol.LoginSessionStatuses> = try protocol.login_session_statuses_response(receipt.data)
+        if parsed is .Some(statuses) {
+            let found = protocol.login_session_status_for_target(statuses, f.agent_kind, f.env_kind, f.env_distro)
+            if found is .Some(status) {
+                f.post_status = .Some(status.clone())
+                f.status = .Some(status)
+            }
+        }
+    } else {
+        f.post_failed = true
+    }
+    f.revision += 1
+    true
+}
+
+/// Advance the flow from host replies. `projects` and `is_windows` are current
+/// client facts used to pin the local project without crossing hosts.
+pub fn LoginSessionProviderFlow.update(mut f: LoginSessionProviderFlow, mut c: Connection, projects: Vec<LoginSessionProject>, is_windows: bool) {
+    let pending = f.pending.clone()
+    if pending.token != 0 {
+        if !login_session_authority_matches(pending.authority, c) {
+            f.pending = LoginSessionPending {}
+            login_session_provider_fail(mut f, "Connection changed.")
+            let _ = login_session_provider_poll_post(mut f, mut c)
+            return
+        }
+        let receipt_opt = c.receipt(pending.token)
+        if receipt_opt is .None {
+            let _ = login_session_provider_poll_post(mut f, mut c)
+            return
+        }
+        let .Some(receipt) = receipt_opt else { return }
+        f.pending = LoginSessionPending {}
+        if !receipt.ok() {
+            let message = receipt.explanation().to_owned()
+            if message.is_empty() {
+                login_session_provider_fail(mut f, "Request failed.")
+            } else {
+                login_session_provider_fail(mut f, message)
+            }
+            let _ = login_session_provider_poll_post(mut f, mut c)
+            return
+        }
+        let selection = protocol.login_session_select_provider_status(
+        receipt.data,
+        f.agent_kind,
+        protocol.LoginSessionAuthTarget {env_kind:f.env_kind.clone(), wsl_distro:f.env_distro.clone()},
+        f.runtime
+    )
+        if !selection.ok {
+            login_session_provider_fail(mut f, selection.error)
+            let _ = login_session_provider_poll_post(mut f, mut c)
+            return
+        }
+        let status = selection.status
+        let sign_in = protocol.login_session_select_provider_sign_in(status, f.method_id, f.terminal)
+        if !sign_in.ok {
+            login_session_provider_fail(mut f, sign_in.error)
+            let _ = login_session_provider_poll_post(mut f, mut c)
+            return
+        }
+        if sign_in.kind != "terminal" {
+            login_session_provider_fail(mut f, "The provider's sign-in method changed. Read its status again.")
+            let _ = login_session_provider_poll_post(mut f, mut c)
+            return
+        }
+        let project = login_session_local_project(f.env_kind, f.env_distro, status.label, projects, is_windows)
+        f.status = .Some(status.clone())
+        f.label = status.label.clone()
+        f.command = sign_in.command.clone()
+        f.env = sign_in.env.clone()
+        f.project = .Some(project)
+        f.active = true
+        f.phase = "awaiting-admission"
+        f.revision += 1
+    }
+    let _ = login_session_provider_poll_post(mut f, mut c)
+}
+
+/// Record the client admission result and open the terminal login only when
+/// admission succeeded and no other login terminal is active.
+pub fn LoginSessionProviderFlow.admit(mut f: LoginSessionProviderFlow, mut s: LoginSessionState, admitted: bool, error: str, now_ms: u64) -> bool {
+    if f.phase != "awaiting-admission" { return false }
+    if !admitted {
+        login_session_provider_fail(mut f, error)
+        return false
+    }
+    if s.active is .Some(_) {
+        login_session_provider_fail(mut f, "A login terminal is already open. Finish or close it before starting another.")
+        return false
+    }
+    let project = if f.project is .Some(value) { value.clone() } else { LoginSessionProject {} }
+    if project.location.is_empty() || f.status is .None {
+        login_session_provider_fail(mut f, "Could not resolve the local sign-in environment.")
+        return false
+    }
+    let policy = LoginSessionUrlPolicy {}
+    let shell_id = s.start_login(project, f.label, f.command, f.env, f.status, policy, now_ms)
+    if shell_id.is_empty() {
+        login_session_provider_fail(mut f, "Unable to open ${f.label} login.")
+        return false
+    }
+    f.shell_id = shell_id
+    f.opened = true
+    f.active = false
+    f.phase = "opened"
+    f.error = ""
+    f.revision += 1
+    true
+}
+
+/// The terminal login emitted command-complete; refresh the same scoped host
+/// status once so the provider row becomes usable after sign-in.
+pub fn LoginSessionProviderFlow.notify_command_complete(mut f: LoginSessionProviderFlow, mut c: Connection, shell_id: str) -> bool {
+    if f.phase != "opened" || !f.opened || f.shell_id != shell_id || f.post_started { return false }
+    f.post_started = true
+    f.post_generation += 1
+    if !c.can_call("refreshAgentStatuses") {
+        f.post_failed = true
+        f.revision += 1
+        return false
+    }
+    let payload = protocol.login_session_provider_auth_discovery_payload(f.agent_kind, f.env_kind, f.env_distro)
+    let issued: Option<u64> = try c.call("refreshAgentStatuses", payload)
+    let .Some(token) = issued else {
+        f.post_failed = true
+        f.revision += 1
+        return false
+    }
+    let owner = login_session_authority(c)
+    f.post_pending = login_session_pending(owner, token)
+    f.revision += 1
+    true
+}
+
+/// Release unfinished host reads for the current authority and abandon an
+/// in-progress request. A changed authority drops tokens without touching them.
+pub fn LoginSessionProviderFlow.cancel(mut f: LoginSessionProviderFlow, mut c: Connection) {
+    login_session_provider_release(mut f, mut c)
+    if f.phase == "requesting-status" || f.phase == "awaiting-admission" {
+        f.phase = "cancelled"
+        f.active = false
+    }
+    f.revision += 1
+}

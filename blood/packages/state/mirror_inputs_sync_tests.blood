@@ -1,0 +1,193 @@
+namespace state
+
+priv fn mis_tab(id: str, title: str) -> protocol.BrowserTab {
+    protocol.BrowserTab {
+        id: id.clone()
+        title: title.clone()
+        url: "https://example.test/"
+        loading: false
+        back: false
+        forward: false
+    }
+}
+
+test "does not let a delayed startup read replace a newer browser event" {
+    let sync = MirrorInputsSync.new()
+    let panel = MirrorInputsBrowserPanel.new()
+    let focus = PaneFocusPanelState.new()
+    let .Some(ticket) = sync.start(true) else { assert false; return }
+    assert sync.active && sync.starts == 1
+    let tabs: Vec<protocol.BrowserTab> = []
+    tabs.push(mis_tab("new", "new"))
+    let event = mirror_inputs_sync_state_event(mut sync, mut panel, mut focus, ticket,
+        MirrorInputsSyncStateEvent {
+            state: protocol.BrowserState { tabs: move tabs, active: .Some("new") }
+        })
+    assert event.accepted && event.had_tabs == false && event.state_applied && !event.dismissed_last_tab
+    assert event.actions.is_empty()
+    assert panel.initialized && panel.active_tab_id == .Some("new") && panel.tabs.len() == 1 &&
+        panel.resident_tabs.len() == 1 && panel.tabs[0].id == "new"
+    assert sync.received_state && sync.applied_state_events == 1
+    assert !mirror_inputs_sync_accept_startup(mut sync, mut panel, ticket,
+        protocol.BrowserState {}, false)
+    assert sync.applied_startup_reads == 0 && sync.dropped_startup_reads == 1
+    assert panel.initialized && panel.active_tab_id == .Some("new") && panel.tabs[0].id == "new"
+    sync.stop(ticket)
+    assert !sync.active && sync.stops == 1
+    let late = mirror_inputs_sync_state_event(mut sync, mut panel, mut focus, ticket,
+        MirrorInputsSyncStateEvent {})
+    assert !late.accepted && late.actions.is_empty() && sync.dropped_events == 1
+    assert panel.active_tab_id == .Some("new") && panel.tabs[0].id == "new"
+}
+
+test "opens the non-maximized overlay drawer when open-panel requests drawer mode" {
+    let panel = MirrorInputsBrowserPanel.new()
+    let focus = PaneFocusPanelState.new()
+    assert !focus.browser_panel_open && !focus.browser_overlay_open && !focus.browser_overlay_maximized
+    let actions = mirror_inputs_sync_open_panel(panel, mut focus,
+        MirrorInputsSyncOpenPanelRequest { mode: .Drawer })
+    assert actions == [.SetOverlayMaximized { value: false }, .SetOverlayOpen { value: true }]
+    assert focus.browser_overlay_open && !focus.browser_overlay_maximized && !focus.browser_panel_open
+    assert focus.right_panel_tab == .Git
+}
+
+test "dismisses browser panel and overlay when host confirms closing the last optimistically closed tab" {
+    let sync = MirrorInputsSync.new()
+    let panel = MirrorInputsBrowserPanel.new()
+    panel.initialized = true
+    let resident: Vec<protocol.BrowserTab> = []
+    resident.push(mis_tab("closing-tab", "Closing"))
+    panel.resident_tabs = move resident
+    panel.active_tab_id = .None
+    let focus = PaneFocusPanelState.new()
+    pane_focus_set_browser_panel_open(mut focus, true)
+    pane_focus_set_browser_overlay_open(mut focus, true)
+    pane_focus_set_browser_overlay_maximized(mut focus, true)
+    let .Some(ticket) = sync.start(true) else { assert false; return }
+    let outcome = mirror_inputs_sync_state_event(mut sync, mut panel, mut focus, ticket,
+        MirrorInputsSyncStateEvent {})
+    assert outcome.accepted && outcome.had_tabs && outcome.state_applied && outcome.dismissed_last_tab &&
+        !outcome.closed_extracted_overlay
+    assert outcome.actions == [.SetOverlayOpen { value: false }, .SetBrowserPanelOpen { value: false }]
+    assert !focus.browser_overlay_open && !focus.browser_overlay_maximized && !focus.browser_panel_open
+    assert panel.tabs.is_empty() && panel.resident_tabs.is_empty() && panel.initialized
+}
+
+test "mirror sync startup fence applies once and cancels cleanly" {
+    let sync = MirrorInputsSync.new()
+    let panel = MirrorInputsBrowserPanel.new()
+    let focus = PaneFocusPanelState.new()
+    assert sync.start(false).is_none() && !sync.active && sync.starts == 0
+    let .Some(ticket) = sync.start(true) else { assert false; return }
+    assert sync.active && sync.starts == 1
+    let tabs: Vec<protocol.BrowserTab> = []
+    tabs.push(mis_tab("tab-start", "Startup"))
+    assert mirror_inputs_sync_accept_startup(mut sync, mut panel, ticket,
+        protocol.BrowserState { tabs: move tabs, active: .Some("tab-start") }, false)
+    assert panel.initialized && panel.active_tab_id == .Some("tab-start") &&
+        panel.tabs.len() == 1 && panel.resident_tabs.len() == 1
+    assert sync.applied_startup_reads == 1 && sync.dropped_startup_reads == 0
+    assert !mirror_inputs_sync_accept_startup(mut sync, mut panel, ticket,
+        protocol.BrowserState {}, false)
+    assert sync.dropped_startup_reads == 1 && sync.applied_startup_reads == 1
+    let event = mirror_inputs_sync_state_event(mut sync, mut panel, mut focus, ticket,
+        MirrorInputsSyncStateEvent {})
+    assert event.accepted && event.had_tabs && event.dismissed_last_tab
+    sync.stop(ticket)
+    assert !sync.active && sync.stops == 1
+    sync.stop(ticket)
+    assert sync.stops == 1
+    let .Some(next) = sync.start(true) else { assert false; return }
+    let after_stop = mirror_inputs_sync_accept_startup(mut sync, mut panel, ticket,
+        protocol.BrowserState {}, false)
+    assert !after_stop && sync.dropped_startup_reads == 2
+    let old_event = mirror_inputs_sync_state_event(mut sync, mut panel, mut focus, ticket,
+        MirrorInputsSyncStateEvent {})
+    assert !old_event.accepted && sync.dropped_events == 1
+    let fresh = mirror_inputs_sync_state_event(mut sync, mut panel, mut focus, next,
+        MirrorInputsSyncStateEvent {})
+    assert fresh.accepted && sync.applied_state_events == 2
+}
+
+test "mirror sync resolves panel, overlay and obstructing drawer open-panel presentation modes" {
+    let panel = MirrorInputsBrowserPanel.new()
+    let plain = PaneFocusPanelState.new()
+    let panel_actions = mirror_inputs_sync_open_panel(panel, mut plain,
+        MirrorInputsSyncOpenPanelRequest { mode: .Panel })
+    assert panel_actions == [.SetOverlayOpen { value: false }, .OpenBrowserPanel]
+    assert plain.browser_panel_open && plain.right_panel_tab == .Browser && !plain.browser_overlay_open
+    let overlay_focus = PaneFocusPanelState.new()
+    pane_focus_set_browser_panel_open(mut overlay_focus, true)
+    let overlay_actions = mirror_inputs_sync_open_panel(panel, mut overlay_focus,
+        MirrorInputsSyncOpenPanelRequest { mode: .Overlay })
+    assert overlay_actions == [
+        .SetRightPanelBrowser, .SetOverlayMaximized { value: true }, .SetOverlayOpen { value: true }
+    ]
+    assert overlay_focus.browser_panel_open && overlay_focus.right_panel_tab == .Browser &&
+        overlay_focus.browser_overlay_open && overlay_focus.browser_overlay_maximized
+    let drawer_focus = PaneFocusPanelState.new()
+    pane_focus_set_browser_panel_open(mut drawer_focus, true)
+    let drawer_actions = mirror_inputs_sync_open_panel(panel, mut drawer_focus,
+        MirrorInputsSyncOpenPanelRequest { mode: .Drawer })
+    assert drawer_actions == [
+        .SetRightPanelBrowser, .SetOverlayMaximized { value: false }, .SetOverlayOpen { value: true }
+    ]
+    assert drawer_focus.browser_panel_open && drawer_focus.right_panel_tab == .Browser &&
+        drawer_focus.browser_overlay_open && !drawer_focus.browser_overlay_maximized
+    let settings_focus = PaneFocusPanelState.new()
+    pane_focus_open_settings(mut settings_focus)
+    let settings_actions = mirror_inputs_sync_open_panel(panel, mut settings_focus,
+        MirrorInputsSyncOpenPanelRequest { mode: .Panel })
+    assert settings_actions == [.SetOverlayMaximized { value: false }, .SetOverlayOpen { value: true }]
+    assert !settings_focus.browser_panel_open && settings_focus.browser_overlay_open &&
+        !settings_focus.browser_overlay_maximized
+    let palette_focus = PaneFocusPanelState.new()
+    let palette_actions = mirror_inputs_sync_open_panel(panel, mut palette_focus,
+        MirrorInputsSyncOpenPanelRequest { mode: .Panel, command_palette_open: true })
+    assert palette_actions == [.SetOverlayMaximized { value: false }, .SetOverlayOpen { value: true }]
+    let editor_focus = PaneFocusPanelState.new()
+    let editor_actions = mirror_inputs_sync_open_panel(panel, mut editor_focus,
+        MirrorInputsSyncOpenPanelRequest { mode: .Panel, file_editor_overlay: .Some(.Modal) })
+    assert editor_actions == [.SetOverlayMaximized { value: false }, .SetOverlayOpen { value: true }]
+    let extracted = MirrorInputsBrowserPanel.new()
+    extracted.extracted = true
+    let extracted_focus = PaneFocusPanelState.new()
+    let extracted_actions = mirror_inputs_sync_open_panel(extracted, mut extracted_focus,
+        MirrorInputsSyncOpenPanelRequest { mode: .Drawer })
+    assert extracted_actions.is_empty() && !extracted_focus.browser_overlay_open && !extracted_focus.browser_panel_open
+    let auxiliary_focus = PaneFocusPanelState.new()
+    let auxiliary_actions = mirror_inputs_sync_open_panel(panel, mut auxiliary_focus,
+        MirrorInputsSyncOpenPanelRequest { mode: .Overlay, window: .Auxiliary })
+    assert auxiliary_actions.is_empty() && !auxiliary_focus.browser_overlay_open && !auxiliary_focus.browser_panel_open
+}
+
+test "mirror sync state event closes extracted overlay only on the main window" {
+    let sync = MirrorInputsSync.new()
+    let panel = MirrorInputsBrowserPanel.new()
+    let focus = PaneFocusPanelState.new()
+    pane_focus_set_browser_overlay_open(mut focus, true)
+    let .Some(ticket) = sync.start(true) else { assert false; return }
+    let empty = mirror_inputs_sync_state_event(mut sync, mut panel, mut focus, ticket,
+        MirrorInputsSyncStateEvent {})
+    assert empty.accepted && !empty.had_tabs && !empty.dismissed_last_tab && !empty.closed_extracted_overlay
+    assert empty.actions.is_empty() && panel.initialized && focus.browser_overlay_open
+    let tabs: Vec<protocol.BrowserTab> = []
+    tabs.push(mis_tab("tab-1", "Fixture"))
+    let extracted = mirror_inputs_sync_state_event(mut sync, mut panel, mut focus, ticket,
+        MirrorInputsSyncStateEvent {
+            state: protocol.BrowserState { tabs: move tabs, active: .Some("tab-1") }
+            extracted: true
+        })
+    assert extracted.accepted && extracted.closed_extracted_overlay && extracted.state_applied &&
+        !extracted.had_tabs && !extracted.dismissed_last_tab
+    assert extracted.actions == [.SetOverlayOpen { value: false }]
+    assert !focus.browser_overlay_open && panel.extracted && panel.tabs.len() == 1
+    pane_focus_set_browser_overlay_open(mut focus, true)
+    pane_focus_set_browser_panel_open(mut focus, true)
+    let non_main = mirror_inputs_sync_state_event(mut sync, mut panel, mut focus, ticket,
+        MirrorInputsSyncStateEvent { extracted: true, window: .Auxiliary })
+    assert non_main.accepted && non_main.had_tabs && non_main.dismissed_last_tab &&
+        !non_main.closed_extracted_overlay
+    assert non_main.actions == [.SetOverlayOpen { value: false }, .SetBrowserPanelOpen { value: false }]
+    assert !focus.browser_overlay_open && !focus.browser_panel_open && panel.tabs.is_empty()
+}

@@ -1,0 +1,145 @@
+namespace protocol
+
+/// Build a local ProjectLocation JSON for a candidate worktree.
+pub fn trial_launch_worktree_location(original_json: str, worktree_path: str) -> str {
+    let parsed: Option<str> = try plt_worktree_location(original_json, worktree_path)
+    parsed ?? original_json.clone()
+}
+
+priv fn plt_worktree_location(original_json: str, worktree_path: str) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(original_json)
+    let kind = row.str_or("kind", "posix")?
+    let remote = row.str_or("remoteServerId", "")?
+    let remote_field = if remote.is_empty() { "" } else { ",\"remoteServerId\":${std.json.encode(remote)}" }
+    if kind == "wsl" {
+        let distro = row.str_or("distro", "")?
+        let slash_path = worktree_path.replace("\\", "/")
+        let start = 0u64
+        while start < slash_path.len() && slash_path.byte(start) == 47 { start += 1 }
+        let tail = ""
+        for cp in slash_path[start..slash_path.len()].chars() {
+            if cp == 47 { tail.push("\\") } else { tail.push_char(cp) }
+        }
+        let unc = "\\\\wsl.localhost\\${distro}\\${tail}"
+        return "{\"kind\":\"wsl\",\"distro\":${std.json.encode(distro)},\"linuxPath\":${std.json.encode(worktree_path)},\"uncPath\":${std.json.encode(unc)}$remote_field}"
+    }
+    "{\"kind\":${std.json.encode(kind)},\"path\":${std.json.encode(worktree_path)}$remote_field}"
+}
+
+/// Parse a location's kind, defaulting to posix for malformed documents.
+pub fn trial_launch_location_kind(location_json: str) -> str {
+    let row = std.json.Cursor.new(location_json)
+    let kind = row.str_or("kind", "posix") catch { std.json.Bad { .. } => "posix" }
+    kind
+}
+
+/// Case-insensitive path comparison is required for Windows project locations.
+pub fn trial_launch_location_windows(location_json: str) -> bool {
+    trial_launch_location_kind(location_json) == "windows"
+}
+
+/// Normalize a worktree path for comparison (forward slashes, no trailing
+/// slash, optional ASCII lowercase).
+pub fn trial_launch_normalize_path(path: str, case_insensitive: bool) -> str {
+    let source = if case_insensitive { std.text.ascii_lower_str(path) } else { path.clone() }
+    let out = ""
+    for cp in source.replace("\\", "/").chars() { out.push_char(cp) }
+    let end = out.len()
+    while end > 0 && out.byte(end - 1) == 47 { end -= 1 }
+    let trimmed = if end == 0 { "" } else { out[0..end].clone() }
+    move trimmed
+}
+
+priv fn plt_parse_branches(data: str) -> Vec<TrialLaunchBranch> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let list = row.field("branches")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let out: Vec<TrialLaunchBranch> = []
+    while list.next_elem()? is .Some(item) {
+        if !(item.kind()? is .Object) { fail .Invalid }
+        let name = item.str_or("name", "")?
+        if name.is_empty() { fail .Invalid }
+        let branch = TrialLaunchBranch {
+            name, commit: item.str_or("commit", "")?, is_remote: item.bool_or("isRemote", false)?,
+            current: item.bool_or("current", false)?
+        }
+        out.push(move branch)
+    }
+    move out
+}
+
+/// Parse the branch listing reply, returning none when malformed.
+pub fn trial_launch_parse_branches(data: str) -> Option<Vec<TrialLaunchBranch>> {
+    let result: Option<Vec<TrialLaunchBranch>> = try plt_parse_branches(data)
+    result
+}
+
+/// Find the first local branch matching the requested base name.
+pub fn trial_launch_find_base_branch(branches: Vec<TrialLaunchBranch>, base_branch: str) -> Option<TrialLaunchBranch> {
+    for i in 0..branches.len() {
+        let branch = branches[i].clone()
+        if branch.name == base_branch && !branch.is_remote { return .Some(branch) }
+    }
+    .None
+}
+
+priv fn plt_parse_worktrees(data: str) -> Vec<TrialLaunchWorktree> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let list = row.field("worktrees")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let out: Vec<TrialLaunchWorktree> = []
+    while list.next_elem()? is .Some(item) {
+        if !(item.kind()? is .Object) { fail .Invalid }
+        let path = item.str_or("path", "")?
+        if path.is_empty() { fail .Invalid }
+        let tree = TrialLaunchWorktree { path, branch: item.str_or("branch", "")? }
+        out.push(move tree)
+    }
+    move out
+}
+
+/// Parse the worktree listing reply, returning none when malformed.
+pub fn trial_launch_parse_worktrees(data: str) -> Option<Vec<TrialLaunchWorktree>> {
+    let result: Option<Vec<TrialLaunchWorktree>> = try plt_parse_worktrees(data)
+    result
+}
+
+priv fn plt_parse_owner(data: str) -> str fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let .Some(value) = row.get_field("ownerToken")? else { return "" }
+    if value.kind()? is .Null { return "" }
+    value.as_str()?
+}
+
+/// Parse a worktree-owner reply. Null/missing tokens become an empty token,
+/// which never matches a recorded owner token.
+pub fn trial_launch_parse_owner_token(data: str) -> Option<str> {
+    let result: Option<str> = try plt_parse_owner(data)
+    result
+}
+
+priv fn plt_parse_batch(data: str) -> Vec<TrialLaunchWorktreeBatchItem> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let list = row.field("candidates")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let out: Vec<TrialLaunchWorktreeBatchItem> = []
+    while list.next_elem()? is .Some(item) {
+        if !(item.kind()? is .Object) { fail .Invalid }
+        let entry = TrialLaunchWorktreeBatchItem {
+            thread_id: item.str_or("threadId", "")?, branch: item.str_or("branch", "")?,
+            path: item.str_or("path", "")?, error: item.str_or("error", "")?
+        }
+        out.push(move entry)
+    }
+    move out
+}
+
+/// Parse a create/remove worktree batch reply, returning none when malformed.
+pub fn trial_launch_parse_worktree_batch(data: str) -> Option<Vec<TrialLaunchWorktreeBatchItem>> {
+    let result: Option<Vec<TrialLaunchWorktreeBatchItem>> = try plt_parse_batch(data)
+    result
+}

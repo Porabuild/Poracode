@@ -1,0 +1,695 @@
+namespace state
+
+priv fn gh_t_live() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/pairing-token-response.json")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?, "")?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let .Some(socket) = s.take() else { fail .Invalid }
+    s.message(socket.epoch, socket.serial, "{\"type\":\"ready\",\"seq\":42}")?
+    s.host_id = "desktop-fixture-001"
+    s.epoch = 3
+    s.phase = .Live
+    s.scopes = protocol.ALL_SCOPES
+    s.workspace.projects[0].raw = "{\"id\":\"project-fixture-001\",\"name\":\"Fixture Project\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"}}"
+    // Drain hydration requests queued when the ready frame made the stream live.
+    let more = true
+    while more {
+        if s.take() is .Some(_) {
+            s.active = .None
+        } else { more = false }
+    }
+    move s
+}
+
+priv fn gh_t_add_project(mut s: Connection, id: str, name: str, location: str, raw: str) {
+    s.workspace.projects.push(Project {
+        id: id.clone(), name: name.clone(), path: "/second", location: location.clone(), raw: raw.clone()
+    })
+}
+
+priv fn gh_t_serve(mut s: Connection, mut a: GhActions, operation: str, body: str) -> bool {
+    let .Some(req) = s.take() else { return false }
+    let name: Option<str> = try protocol.call_name(req.body)
+    if name is .Some(value) && value == operation {
+        let reply = "{\"result\":${body}}"
+        if !s.accept(req, 200, reply, "") { return false }
+        a.update(mut s)
+        return true
+    }
+    false
+}
+
+priv fn gh_t_fail(mut s: Connection, mut a: GhActions, operation: str, status: u64, body: str) -> bool {
+    let .Some(req) = s.take() else { return false }
+    let name: Option<str> = try protocol.call_name(req.body)
+    if name is .Some(value) && value == operation {
+        if !s.accept(req, status, body, "") { return false }
+        a.update(mut s)
+        return true
+    }
+    false
+}
+
+priv fn gh_t_accounts() -> str { r#"{"accounts":[{"host":"github.com","login":"octocat","active":true}]}"# }
+
+priv fn gh_t_workflows() -> str {
+    r#"{"workflows":[{"id":11,"name":"CI","path":".github/workflows/ci.yml","state":"active"},{"id":22,"name":"Release","path":".github/workflows/release.yml","state":"active"}],"account":{"host":"github.com","login":"octocat"}}"#
+}
+
+priv fn gh_t_run_active() -> str {
+    r#"{"runs":[{"id":501,"workflowId":11,"workflowName":"CI","name":"CI","number":7,"attempt":1,"title":"Test Actions dashboard","event":"workflow_dispatch","headBranch":"main","headSha":"abc1234","status":"in_progress","conclusion":"","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"https://github.com/owner/repo/actions/runs/501","jobs":[]}]}"#
+}
+
+priv fn gh_t_runs_failed() -> str {
+    r#"{"runs":[{"id":502,"workflowId":11,"workflowName":"CI","name":"CI","number":8,"attempt":1,"title":"Fix flaky parser test","event":"push","headBranch":"fix/parser","headSha":"deadbeef1234","status":"completed","conclusion":"failure","createdAt":"2026-07-25T10:03:00.000Z","startedAt":"2026-07-25T10:03:01.000Z","updatedAt":"2026-07-25T10:05:00.000Z","url":"https://github.com/owner/repo/actions/runs/502","jobs":[]},{"id":503,"workflowId":11,"workflowName":"CI","name":"CI","number":9,"attempt":1,"title":"Release nightly build","event":"push","headBranch":"master","headSha":"cafebabe5678","status":"completed","conclusion":"success","createdAt":"2026-07-25T10:04:00.000Z","startedAt":"2026-07-25T10:04:01.000Z","updatedAt":"2026-07-25T10:06:00.000Z","url":"https://github.com/owner/repo/actions/runs/503","jobs":[]}]}"#
+}
+
+priv fn gh_t_runs_mixed() -> str {
+    r#"{"runs":[{"id":501,"workflowId":11,"workflowName":"CI","name":"CI","number":7,"attempt":1,"title":"Test Actions dashboard","event":"workflow_dispatch","headBranch":"main","headSha":"abc1234","status":"in_progress","conclusion":"","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"https://github.com/owner/repo/actions/runs/501","jobs":[]},{"id":502,"workflowId":11,"workflowName":"CI","name":"CI","number":8,"attempt":1,"title":"Fix flaky parser test","event":"push","headBranch":"fix/parser","headSha":"deadbeef1234","status":"completed","conclusion":"failure","createdAt":"2026-07-25T10:03:00.000Z","startedAt":"2026-07-25T10:03:01.000Z","updatedAt":"2026-07-25T10:05:00.000Z","url":"https://github.com/owner/repo/actions/runs/502","jobs":[]},{"id":503,"workflowId":11,"workflowName":"CI","name":"CI","number":9,"attempt":1,"title":"Release nightly build","event":"push","headBranch":"master","headSha":"cafebabe5678","status":"completed","conclusion":"success","createdAt":"2026-07-25T10:04:00.000Z","startedAt":"2026-07-25T10:04:01.000Z","updatedAt":"2026-07-25T10:06:00.000Z","url":"https://github.com/owner/repo/actions/runs/503","jobs":[]}]}"#
+}
+
+priv fn gh_t_definition() -> str {
+    r#"{"definition":{"workflowId":11,"ref":"main","defaultBranch":"main","dispatchable":true,"triggers":["push","workflow_dispatch"],"inputs":[{"name":"version","description":"Version to release","required":true,"type":"string","options":[]},{"name":"channel","description":"Release channel","required":false,"type":"choice","defaultValue":"stable","options":["stable","nightly"]},{"name":"dry_run","description":"Skip publishing","required":false,"type":"boolean","defaultValue":false,"options":[]}]}}"#
+}
+
+priv fn gh_t_detail(id: u64, job_name: str, conclusion: str, attempt: u64, updated: str, with_steps: bool) -> str {
+    let steps = if with_steps {
+        r#"[{"number":1,"name":"Checkout","status":"completed","conclusion":"success"},{"number":2,"name":"Run tests","status":"completed","conclusion":"failure"}]"#
+    } else { "[]" }
+    let status = if conclusion == "in_progress" { "in_progress" } else { "completed" }
+    let final = if conclusion == "in_progress" { "" } else { conclusion.clone() }
+    "{\"run\":{\"id\":$id,\"workflowId\":11,\"workflowName\":\"CI\",\"name\":\"CI\",\"number\":8,\"attempt\":$attempt,\"title\":\"Fix flaky parser test\",\"event\":\"push\",\"headBranch\":\"fix/parser\",\"headSha\":\"deadbeef1234\",\"status\":\"$status\",\"conclusion\":\"$final\",\"createdAt\":\"2026-07-25T10:03:00.000Z\",\"startedAt\":\"2026-07-25T10:03:01.000Z\",\"updatedAt\":\"$updated\",\"url\":\"https://github.com/owner/repo/actions/runs/$id\",\"jobs\":[{\"id\":1,\"name\":\"$job_name\",\"status\":\"$status\",\"conclusion\":\"$conclusion\",\"startedAt\":\"2026-07-25T10:03:01.000Z\",\"completedAt\":\"2026-07-25T10:03:40.000Z\",\"url\":\"https://github.com/owner/repo/actions/runs/$id/job/1\",\"steps\":$steps}]}}"
+}
+
+priv fn gh_t_load(mut s: Connection, mut a: GhActions, project: str, runs: str, definition: str) -> bool {
+    a.open(mut s, project, 0)
+    if !gh_t_serve(mut s, mut a, "ghListAccounts", gh_t_accounts()) { return false }
+    if !gh_t_serve(mut s, mut a, "ghListWorkflows", gh_t_workflows()) { return false }
+    if !gh_t_serve(mut s, mut a, "ghListWorkflowRuns", runs) { return false }
+    gh_t_serve(mut s, mut a, "ghGetWorkflowDefinition", definition)
+}
+
+test "workflow read binds host, project location and optional account without stale publishing" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    let a = GhActions.new()
+    a.open(mut s, "project-fixture-001", 0)
+    assert a.open && a.project == "project-fixture-001" && a.host == "desktop-fixture-001" && a.epoch == 3
+    let .Some(accounts_req) = s.take() else { assert false; return }
+    assert protocol.call_name(accounts_req.body)? == "ghListAccounts"
+    assert std.json.Cursor.new(accounts_req.body).field("payload")?.field("runtime")?.field("kind")?.as_str()? == "posix"
+    assert s.accept(accounts_req, 200, "{\"result\":${gh_t_accounts()}}", "")
+    a.update(mut s)
+    let .Some(workflows_req) = s.take() else { assert false; return }
+    assert protocol.call_name(workflows_req.body)? == "ghListWorkflows"
+    let payload = std.json.Cursor.new(workflows_req.body).field("payload")?
+    assert payload.field("projectLocation")?.field("path")?.as_str()? == "/Users/fixture/project"
+    assert payload.get_field("ghAccount")?.is_none()
+    assert s.accept(workflows_req, 200, "{\"result\":${gh_t_workflows()}}", "")
+    a.update(mut s)
+    assert a.workflows.len() == 2 && a.selected_workflow == 11
+    let .Some(account) = a.resolved_account else { assert false; return }
+    assert account.login == "octocat"
+    let .Some(runs_req) = s.take() else { assert false; return }
+    assert protocol.call_name(runs_req.body)? == "ghListWorkflowRuns"
+    let runs_payload = std.json.Cursor.new(runs_req.body).field("payload")?
+    assert runs_payload.field("workflowId")?.as_u64()? == 11
+    assert s.accept(runs_req, 200, "{\"result\":${gh_t_run_active()}}", "")
+    a.update(mut s)
+    let .Some(def_req) = s.take() else { assert false; return }
+    assert protocol.call_name(def_req.body)? == "ghGetWorkflowDefinition"
+    let def_payload = std.json.Cursor.new(def_req.body).field("payload")?
+    assert def_payload.field("workflowId")?.as_u64()? == 11
+    assert def_payload.get_field("ref")?.is_none()
+    assert s.accept(def_req, 200, "{\"result\":${gh_t_definition()}}", "")
+    a.update(mut s)
+    assert a.runs.len() == 1 && a.runs[0].id == 501 && a.detail is .None
+    assert a.definition is .Some(def) && def.triggers.len() == 2 && def.inputs.len() == 3
+    // An epoch change releases pending reads and fences late replies; a live session resumes reads.
+    a.refresh_runs(mut s)
+    let .Some(old_runs) = s.take() else { assert false; return }
+    s.epoch = 4
+    s.phase = .Recovering
+    a.update(mut s)
+    assert a.epoch == 4 && a.requests.is_empty() && a.runs.len() == 1 && a.runs[0].id == 501
+    assert !s.accept(old_runs, 200, "{\"result\":${gh_t_run_active()}}", "")
+    s.active = .None
+    s.phase = .Live
+    a.update(mut s)
+    let .Some(fresh_accounts) = s.take() else { assert false; return }
+    assert fresh_accounts.epoch == 4 && fresh_accounts.operation == "procedure-call"
+    // A host change drops caches, pins and pending reads instead of rendering another owner's data.
+    s.host_id = "desktop-fixture-other"
+    a.update(mut s)
+    assert !a.open && a.host == "desktop-fixture-other" && a.workflows.is_empty() && a.runs.is_empty()
+    assert a.pinned_ids().is_empty() && a.requests.is_empty()
+}
+
+test "persisted project account scopes Actions calls and account info stays read-only" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    s.workspace.projects[0].raw = r#"{"id":"project-fixture-001","name":"Fixture Project","location":{"kind":"posix","path":"/Users/fixture/project"},"ghAccount":{"host":"ghe.example.com","login":"octocat"}}"#
+    let a = GhActions.new()
+    a.open(mut s, "project-fixture-001", 0)
+    let _ = gh_t_serve(mut s, mut a, "ghListAccounts", r#"{"accounts":[{"host":"github.com","login":"octocat","active":true},{"host":"ghe.example.com","login":"octocat","active":false}]}"#)
+    let .Some(req) = s.take() else { assert false; return }
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("ghAccount")?.field("host")?.as_str()? == "ghe.example.com"
+    assert payload.field("ghAccount")?.field("login")?.as_str()? == "octocat"
+    assert s.accept(req, 200, "{\"result\":${gh_t_workflows()}}", "")
+    a.update(mut s)
+    let .Some(runs_req) = s.take() else { assert false; return }
+    assert std.json.Cursor.new(runs_req.body).field("payload")?.field("ghAccount")?.field("host")?.as_str()? == "ghe.example.com"
+    assert a.accounts.len() == 2 && a.account_host_ambiguous()
+    let effective = a.effective_account()
+    assert effective is .Some(value) && value.host == "ghe.example.com"
+    // A per-project override replaces the persisted account and resets the view.
+    s.accept(runs_req, 200, "{\"result\":${gh_t_run_active()}}", "")
+    a.update(mut s)
+    let .Some(def_req) = s.take() else { assert false; return }
+    s.accept(def_req, 200, "{\"result\":${gh_t_definition()}}", "")
+    a.update(mut s)
+    a.set_account_override("project-fixture-001", protocol.AccountRef { host: "github.com", login: "hubot" })
+    a.update(mut s)
+    assert a.account is .Some(next) && next.login == "hubot" && a.workflows.is_empty()
+    let _ = gh_t_serve(mut s, mut a, "ghListAccounts", r#"{"accounts":[]}"#)
+    let .Some(scoped) = s.take() else { assert false; return }
+    assert std.json.Cursor.new(scoped.body).field("payload")?.field("ghAccount")?.field("login")?.as_str()? == "hubot"
+}
+
+test "changing project clears previous account data and scopes requests to the new project" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    gh_t_add_project(mut s, "project-2", "Other", r#"{"kind":"windows","path":"E:\\work\\poracode"}"#, r#"{"id":"project-2","name":"Other","location":{"kind":"windows","path":"E:\\work\\poracode"}}"#)
+    let a = GhActions.new()
+    assert gh_t_load(mut s, mut a, "project-fixture-001", gh_t_run_active(), gh_t_definition())
+    assert a.load_error.is_empty()
+    a.select_project(mut s, "project-2", 0)
+    assert a.project == "project-2" && a.location.contains("windows") && a.workflows.is_empty() && a.runs.is_empty()
+    assert a.definition.is_none() && a.detail.is_none() && a.load_error.is_empty()
+    let .Some(accounts_req) = s.take() else { assert false; return }
+    assert std.json.Cursor.new(accounts_req.body).field("payload")?.field("runtime")?.field("kind")?.as_str()? == "windows"
+    s.accept(accounts_req, 200, "{\"result\":${r#"{"accounts":[]}"#}}", "")
+    a.update(mut s)
+    let .Some(workflows_req) = s.take() else { assert false; return }
+    let payload = std.json.Cursor.new(workflows_req.body).field("payload")?
+    assert payload.field("projectLocation")?.field("kind")?.as_str()? == "windows"
+    assert payload.field("projectLocation")?.field("path")?.as_str()? == "E:\\work\\poracode"
+    s.accept(workflows_req, 200, "{\"result\":${r#"{"workflows":[]}"#}}", "")
+    a.update(mut s)
+    assert a.workflows.is_empty() && !a.loading_workflows
+}
+
+test "reopen seeds cached workflows and runs on first frame and revalidates in background" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    let a = GhActions.new()
+    assert gh_t_load(mut s, mut a, "project-fixture-001", gh_t_run_active(), gh_t_definition())
+    a.close(mut s)
+    assert !a.open
+    // First frame after reopening comes from cache while the refetch is still pending.
+    a.open(mut s, "project-fixture-001", 0)
+    assert a.open && a.selected_workflow == 11 && a.workflows.len() == 2
+    assert a.runs.len() == 1 && a.runs[0].id == 501 && a.loading_runs
+    assert a.definition is .Some(def) && def.workflow_id == 11 && a.loading_definition
+    let .Some(accounts_req) = s.take() else { assert false; return }
+    assert protocol.call_name(accounts_req.body)? == "ghListAccounts"
+    assert s.accept(accounts_req, 200, "{\"result\":${gh_t_accounts()}}", "")
+    a.update(mut s)
+    let .Some(workflows_req) = s.take() else { assert false; return }
+    assert protocol.call_name(workflows_req.body)? == "ghListWorkflows"
+    assert s.accept(workflows_req, 200, "{\"result\":${gh_t_workflows()}}", "")
+    a.update(mut s)
+    let .Some(runs_req) = s.take() else { assert false; return }
+    assert protocol.call_name(runs_req.body)? == "ghListWorkflowRuns"
+    assert s.accept(runs_req, 200, "{\"result\":${gh_t_run_active()}}", "")
+    a.update(mut s)
+    let .Some(def_req) = s.take() else { assert false; return }
+    assert protocol.call_name(def_req.body)? == "ghGetWorkflowDefinition"
+    assert s.accept(def_req, 200, "{\"result\":${gh_t_definition()}}", "")
+    a.update(mut s)
+    assert a.runs.len() == 1 && a.runs[0].id == 501 && !a.loading_runs && !a.loading_definition
+    // Runs expire after one minute; workflows last ten minutes.
+    a.close(mut s)
+    s.advance(120000)
+    a.open(mut s, "project-fixture-001", 0)
+    assert a.workflows.len() == 2 && a.selected_workflow == 11
+    assert a.runs.is_empty()
+    assert a.definition is .Some(cached) && cached.workflow_id == 11
+    let _ = gh_t_serve(mut s, mut a, "ghListAccounts", gh_t_accounts())
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflows", gh_t_workflows())
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflowRuns", gh_t_run_active())
+    let _ = gh_t_serve(mut s, mut a, "ghGetWorkflowDefinition", gh_t_definition())
+    assert a.runs.len() == 1 && a.runs[0].id == 501
+}
+
+test "reopening while the first workflow fetch is in flight reuses one request" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    let a = GhActions.new()
+    a.open(mut s, "project-fixture-001", 0)
+    let .Some(accounts_req) = s.take() else { assert false; return }
+    assert s.accept(accounts_req, 200, "{\"result\":${gh_t_accounts()}}", "")
+    a.update(mut s)
+    let .Some(workflows_req) = s.take() else { assert false; return }
+    assert protocol.call_name(workflows_req.body)? == "ghListWorkflows"
+    a.close(mut s)
+    a.open(mut s, "project-fixture-001", 0)
+    let pending_workflows = a.requests.any { req => req.kind == .Workflows }
+    assert pending_workflows && a.requests.len() == 1
+    assert s.take().is_none()
+    assert s.accept(workflows_req, 200, "{\"result\":${gh_t_workflows()}}", "")
+    a.update(mut s)
+    assert a.workflows.len() == 2 && a.selected_workflow == 11
+    assert a.requests.any { req => req.kind == .Runs } && a.requests.any { req => req.kind == .Definition }
+}
+
+test "refresh failure keeps runs on screen while an uncached workflow failure clears the sidebar" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    let a = GhActions.new()
+    assert gh_t_load(mut s, mut a, "project-fixture-001", gh_t_run_active(), gh_t_definition())
+    a.refresh_runs(mut s)
+    assert gh_t_fail(mut s, mut a, "ghListWorkflowRuns", 502, r#"{"error":{"code":"unavailable","message":"offline"}}"#)
+    assert a.runs.len() == 1 && a.runs[0].id == 501 && !a.loading_runs
+    assert a.load_error == "offline"
+    // Explicit top-level error code remains visible and retry succeeds.
+    a.refresh_runs(mut s)
+    assert gh_t_fail(mut s, mut a, "ghListWorkflowRuns", 403, r#"{"code":"permission-denied"}"#)
+    assert a.load_error == "permission-denied" && a.runs.len() == 1
+    a.refresh_runs(mut s)
+    assert gh_t_serve(mut s, mut a, "ghListWorkflowRuns", gh_t_run_active())
+    assert a.load_error.is_empty() && a.runs.len() == 1
+    // Failed workflow refresh keeps a fresh cached list.
+    a.refresh(mut s)
+    // refresh queues workflows first; answer other refreshed reads afterwards.
+    assert gh_t_fail(mut s, mut a, "ghListWorkflows", 500, r#"{"code":"unavailable"}"#)
+    assert a.workflows.len() == 2 && a.load_error == "unavailable"
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflowRuns", gh_t_run_active())
+    let _ = gh_t_serve(mut s, mut a, "ghGetWorkflowDefinition", gh_t_definition())
+    // With no cached workflows, a failure shows the empty error state.
+    gh_t_add_project(mut s, "project-2", "Other", r#"{"kind":"posix","path":"/second"}"#, r#"{"id":"project-2","name":"Other","location":{"kind":"posix","path":"/second"}}"#)
+    let b = GhActions.new()
+    b.open(mut s, "project-2", 0)
+    let _ = gh_t_serve(mut s, mut b, "ghListAccounts", r#"{"accounts":[]}"#)
+    assert gh_t_fail(mut s, mut b, "ghListWorkflows", 502, r#"{"code":"offline"}"#)
+    assert b.workflows.is_empty() && b.load_error == "offline" && !b.loading_workflows
+    b.refresh(mut s)
+    assert gh_t_serve(mut s, mut b, "ghListWorkflows", r#"{"workflows":[]}"#)
+    assert b.load_error.is_empty()
+}
+
+test "definition errors keep dispatch available and closing a failed branch resets it" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    let a = GhActions.new()
+    assert gh_t_load(mut s, mut a, "project-fixture-001", gh_t_run_active(), gh_t_definition())
+    // Reopen definition and fail it with the real host error envelope.
+    a.refresh(mut s)
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflows", gh_t_workflows())
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflowRuns", gh_t_run_active())
+    assert gh_t_fail(mut s, mut a, "ghGetWorkflowDefinition", 404, r#"{"error":{"code":"workflow_not_found","message":"Workflow file not found"}}"#)
+    assert a.definition is .Some(cached) && cached.dispatchable
+    // Choose another ref, fail it, then closing dispatch returns to the default branch.
+    a.open_dispatch_selected(mut s)
+    assert a.dispatch_open && a.dispatch_workflow == 11
+    a.set_dispatch_ref(mut s, "feature/nope")
+    let .Some(branch_req) = s.take() else { assert false; return }
+    let branch_payload = std.json.Cursor.new(branch_req.body).field("payload")?
+    assert branch_payload.field("ref")?.as_str()? == "feature/nope"
+    assert s.accept(branch_req, 404, r#"{"code":"workflow-file-not-found"}"#, "")
+    a.update(mut s)
+    assert a.definition.is_none() && a.loading_definition == false
+    assert a.definition_error == "workflow-file-not-found" && a.load_error == "workflow-file-not-found"
+    assert !a.dispatch(mut s)
+    a.close_dispatch(mut s)
+    assert !a.dispatch_open && a.definition_ref.is_empty()
+    let .Some(default_req) = s.take() else { assert false; return }
+    let default_payload = std.json.Cursor.new(default_req.body).field("payload")?
+    assert default_payload.get_field("ref")?.is_none()
+    assert s.accept(default_req, 200, "{\"result\":${gh_t_definition()}}", "")
+    a.update(mut s)
+    assert a.definition is .Some(def) && def.dispatchable && a.definition_error.is_empty()
+    // A non-dispatchable definition disables Run without hiding the reason.
+    a.refresh(mut s)
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflows", gh_t_workflows())
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflowRuns", gh_t_run_active())
+    assert gh_t_serve(mut s, mut a, "ghGetWorkflowDefinition", r#"{"definition":{"workflowId":11,"ref":"main","defaultBranch":"main","dispatchable":false,"triggers":["push"],"inputs":[]}}"#)
+    assert !a.dispatchable() && !a.dispatch(mut s)
+}
+
+test "dispatches declared inputs once, closes on receipt and waits for the new workflow run" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    let a = GhActions.new()
+    assert gh_t_load(mut s, mut a, "project-fixture-001", r#"{"runs":[]}"#, gh_t_definition())
+    a.open_dispatch_selected(mut s)
+    assert a.dispatch_open && a.dispatch_default_branch == "main" && a.dispatch_ref == "main"
+    assert a.dispatch_values.len() == 3 && a.dispatch_values[1].text == "stable"
+    assert !a.dispatch(mut s)
+    assert a.dispatch_missing == ["version"] && s.take().is_none()
+    a.set_dispatch_text(0, "  1.2.3  ")
+    a.set_dispatch_choice(1, 1)
+    a.set_dispatch_bool(2, true)
+    assert a.dispatch_values[0].text == "  1.2.3  " && a.dispatch_values[1].text == "nightly" && a.dispatch_values[2].flag
+    assert a.dispatch(mut s) && a.dispatching && a.dispatch_missing.is_empty()
+    assert !a.dispatch(mut s)
+    let .Some(req) = s.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "ghDispatchWorkflow"
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("workflowId")?.as_u64()? == 11
+    assert payload.field("ref")?.as_str()? == "main"
+    assert payload.field("inputs")?.field("version")?.as_str()? == "1.2.3"
+    assert payload.field("inputs")?.field("channel")?.as_str()? == "nightly"
+    assert payload.field("inputs")?.field("dry_run")?.as_str()? == "true"
+    assert payload.get_field("ghAccount")?.is_none()
+    assert s.accept(req, 200, "{}", "")
+    a.update(mut s)
+    assert !a.dispatching && !a.dispatch_open && !a.notice_error
+    assert a.notice == "Workflow dispatch requested." && a.dispatch_waiting
+    assert a.dispatch_deadline == s.clock() + GH_DISPATCH_TIMEOUT_MS
+    let .Some(refresh_runs) = s.take() else { assert false; return }
+    assert protocol.call_name(refresh_runs.body)? == "ghListWorkflowRuns"
+    assert s.accept(refresh_runs, 200, "{\"result\":${gh_t_run_active()}}", "")
+    a.update(mut s)
+    assert a.runs.len() == 1 && a.runs[0].id == 501
+    assert !a.dispatch_waiting && a.dispatch_deadline == 0
+    assert a.deadline() == s.clock() + GH_POLL_MS
+    // Opening dispatch from another workflow's run button selects that workflow first.
+    a.open_dispatch_workflow(mut s, 22)
+    assert a.selected_workflow == 22 && a.dispatch_open && a.dispatch_workflow == 22
+}
+
+test "mutation rules enforce run state, failed-only choice and host permissions" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    let a = GhActions.new()
+    assert gh_t_load(mut s, mut a, "project-fixture-001", gh_t_runs_mixed(), gh_t_definition())
+    a.select_run(mut s, 502, false)
+    let _ = gh_t_serve(mut s, mut a, "ghGetWorkflowRun", gh_t_detail(502, "Unit tests", "failure", 1, "2026-07-25T10:05:00.000Z", true))
+    assert !a.cancel(mut s, 502) && s.take().is_none()
+    a.ask_delete(502)
+    assert a.delete_run == 502
+    a.dismiss_delete()
+    assert a.delete_run == 0
+    assert a.rerun(mut s, 502, true) && a.pending_run == 502
+    let .Some(rerun_req) = s.take() else { assert false; return }
+    assert protocol.call_name(rerun_req.body)? == "ghRerunWorkflowRun"
+    let rerun_payload = std.json.Cursor.new(rerun_req.body).field("payload")?
+    assert rerun_payload.field("runId")?.as_u64()? == 502 && rerun_payload.field("failedOnly")?.as_bool()?
+    assert !a.cancel(mut s, 501)
+    assert s.accept(rerun_req, 200, "{}", "")
+    a.update(mut s)
+    assert a.pending_run == 0 && !a.notice_error && a.notice == "Failed jobs queued to run again."
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflowRuns", gh_t_runs_mixed())
+    let .Some(redetail) = s.take() else { assert false; return }
+    assert protocol.call_name(redetail.body)? == "ghGetWorkflowRun"
+    assert s.accept(redetail, 200, "{\"result\":${gh_t_detail(502, "Unit tests", "failure", 1, "2026-07-25T10:05:00.000Z", true)}}", "")
+    a.update(mut s)
+    // Active run cancellation.
+    a.select_run(mut s, 501, false)
+    let _ = gh_t_serve(mut s, mut a, "ghGetWorkflowRun", gh_t_detail(501, "Typecheck", "in_progress", 1, "2026-07-25T10:00:02.000Z", false))
+    assert a.cancel(mut s, 501) && a.pending_run == 501
+    let .Some(cancel_req) = s.take() else { assert false; return }
+    assert protocol.call_name(cancel_req.body)? == "ghCancelWorkflowRun"
+    assert std.json.Cursor.new(cancel_req.body).field("payload")?.field("runId")?.as_u64()? == 501
+    assert s.accept(cancel_req, 200, "{}", "")
+    a.update(mut s)
+    assert a.notice == "Workflow cancellation requested." && a.pending_run == 0
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflowRuns", gh_t_runs_mixed())
+    let _ = gh_t_serve(mut s, mut a, "ghGetWorkflowRun", gh_t_detail(501, "Typecheck", "in_progress", 1, "2026-07-25T10:00:02.000Z", false))
+    // Delete failure surfaces the error and keeps the confirmation until retried successfully.
+    a.ask_delete(503)
+    assert a.delete_run == 503 && a.confirm_delete(mut s) && a.pending_run == 503
+    let .Some(delete_req) = s.take() else { assert false; return }
+    assert protocol.call_name(delete_req.body)? == "ghDeleteWorkflowRun"
+    assert s.accept(delete_req, 502, r#"{"code":"offline"}"#, "")
+    a.update(mut s)
+    assert a.notice == "offline" && a.notice_error && a.delete_run == 503 && a.pending_run == 0
+    assert a.runs.any { run => run.id == 503 }
+    assert a.confirm_delete(mut s)
+    let .Some(delete_again) = s.take() else { assert false; return }
+    assert s.accept(delete_again, 200, "{}", "")
+    a.update(mut s)
+    assert a.notice == "Workflow run deleted." && !a.notice_error && a.delete_run == 0
+    assert !a.runs.any { run => run.id == 503 } && a.runs.any { run => run.id == 502 }
+    // Read-only session permits listing but no mutation calls or simulated success.
+    let ro = provide { std.sys.Host } { gh_t_live()? }
+    ro.scopes = protocol.scope_bit("session:read")
+    let b = GhActions.new()
+    assert gh_t_load(mut ro, mut b, "project-fixture-001", gh_t_runs_failed(), gh_t_definition())
+    assert !ro.can_call("ghRerunWorkflowRun") && !ro.can_call("ghCancelWorkflowRun") && !ro.can_call("ghDeleteWorkflowRun")
+    assert !b.rerun(mut ro, 502, false) && b.notice_error && b.notice == "permission-denied"
+    assert !b.cancel(mut ro, 502) && b.notice == "permission-denied"
+    b.select_run(mut ro, 502, false)
+    let _ = gh_t_serve(mut ro, mut b, "ghGetWorkflowRun", gh_t_detail(502, "Unit tests", "failure", 1, "2026-07-25T10:05:00.000Z", true))
+    b.ask_delete(502)
+    assert !b.confirm_delete(mut ro) && b.notice == "permission-denied"
+    b.open_dispatch_selected(mut ro)
+    assert !b.dispatch(mut ro) && b.notice == "permission-denied"
+    assert ro.take().is_none()
+}
+
+test "failed-only job filter and expansion helpers reset for another run" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    let a = GhActions.new()
+    a.open(mut s, "project-fixture-001", 0)
+    let _ = gh_t_serve(mut s, mut a, "ghListAccounts", gh_t_accounts())
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflows", gh_t_workflows())
+    let two_jobs = r#"{"runs":[{"id":601,"workflowId":11,"workflowName":"CI","name":"CI","number":7,"attempt":1,"title":"Mixed jobs","event":"push","headBranch":"fix/parser","headSha":"abc1234","status":"completed","conclusion":"failure","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"https://github.com/owner/repo/actions/runs/601","jobs":[]},{"id":602,"workflowId":11,"workflowName":"CI","name":"CI","number":8,"attempt":1,"title":"Passing run","event":"push","headBranch":"main","headSha":"abc1234","status":"completed","conclusion":"success","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"https://github.com/owner/repo/actions/runs/602","jobs":[]}]}"#
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflowRuns", two_jobs)
+    let _ = gh_t_serve(mut s, mut a, "ghGetWorkflowDefinition", gh_t_definition())
+    let detail = r#"{"run":{"id":601,"workflowId":11,"workflowName":"CI","name":"CI","number":7,"attempt":1,"title":"Mixed jobs","event":"push","headBranch":"main","headSha":"abc1234","status":"completed","conclusion":"failure","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"https://github.com/owner/repo/actions/runs/601","jobs":[{"id":1,"name":"Lint","status":"completed","conclusion":"success","steps":[{"number":1,"name":"Run lint","status":"completed","conclusion":"success"}]},{"id":2,"name":"Unit tests","status":"completed","conclusion":"failure","steps":[{"number":1,"name":"Run tests","status":"completed","conclusion":"failure"}]},{"id":3,"name":"cleanup","status":"completed","conclusion":"skipped","steps":[]}]}}"#
+    a.select_run(mut s, 601, false)
+    let _ = gh_t_serve(mut s, mut a, "ghGetWorkflowRun", detail)
+    assert a.selected_jobs().len() == 3 && a.show_failed_jobs_toggle()
+    a.toggle_failed_only()
+    assert a.selected_jobs().len() == 1 && a.selected_jobs()[0].name == "Unit tests"
+    a.toggle_expand_all()
+    assert a.all_jobs_expanded() && a.detail_expanded == [2u64]
+    a.toggle_job(2)
+    assert !a.all_jobs_expanded() && a.detail_expanded.is_empty()
+    a.toggle_job(3) // jobs without steps never expand
+    assert a.detail_expanded.is_empty()
+    a.toggle_failed_only()
+    a.toggle_expand_all()
+    let has = a.detail_expanded.contains(1) && a.detail_expanded.contains(2) && !a.detail_expanded.contains(3)
+    assert has && a.all_jobs_expanded()
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflowRuns", two_jobs)
+    a.select_run(mut s, 602, false)
+    let _ = gh_t_serve(mut s, mut a, "ghGetWorkflowRun", r#"{"run":{"id":602,"workflowId":11,"workflowName":"CI","name":"CI","number":8,"attempt":1,"title":"Passing run","event":"push","headBranch":"main","headSha":"abc1234","status":"completed","conclusion":"success","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"","jobs":[{"id":9,"name":"Only","status":"completed","conclusion":"success","steps":[{"number":1,"name":"Run","status":"completed","conclusion":"success"}]}]}}"#)
+    assert !a.detail_failed_only && a.detail_expanded.is_empty() && !a.show_failed_jobs_toggle() && a.selected_jobs().len() == 1
+    // Filter helpers normalize stale branch choices and count active filters.
+    assert !a.has_filters()
+    a.set_status_filter(.Failed)
+    assert a.has_filters() && a.visible_runs().len() == 1 && a.visible_runs()[0].id == 601
+    a.set_branch_filter("missing")
+    assert a.active_branch().is_empty() && a.has_filters()
+    a.set_status_filter(.All)
+    assert !a.has_filters()
+    a.set_branch_filter("fix/parser")
+    assert a.active_branch() == "fix/parser" && a.visible_runs().len() == 1 && a.has_filters()
+    a.clear_filters()
+    a.set_run_query("  Passing  ")
+    assert a.has_filters() && a.visible_runs().len() == 1 && a.visible_runs()[0].id == 602
+    a.clear_filters()
+    assert !a.has_filters()
+}
+
+test "completed run details cache across selections and explicit refresh refetches" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    let a = GhActions.new()
+    a.open(mut s, "project-fixture-001", 0)
+    let _ = gh_t_serve(mut s, mut a, "ghListAccounts", gh_t_accounts())
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflows", gh_t_workflows())
+    let runs = r#"{"runs":[{"id":701,"workflowId":11,"workflowName":"CI","name":"CI","number":10,"attempt":1,"title":"Completed run A","event":"push","headBranch":"main","headSha":"abc1234","status":"completed","conclusion":"success","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"","jobs":[]},{"id":702,"workflowId":11,"workflowName":"CI","name":"CI","number":11,"attempt":1,"title":"Completed run B","event":"push","headBranch":"main","headSha":"abc1234","status":"completed","conclusion":"success","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"","jobs":[]}]}"#
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflowRuns", runs)
+    let _ = gh_t_serve(mut s, mut a, "ghGetWorkflowDefinition", gh_t_definition())
+    a.select_run(mut s, 701, false)
+    let .Some(req1) = s.take() else { assert false; return }
+    assert protocol.call_name(req1.body)? == "ghGetWorkflowRun"
+    assert s.accept(req1, 200, "{\"result\":${r#"{"run":{"id":701,"workflowId":11,"workflowName":"CI","name":"CI","number":10,"attempt":1,"title":"Completed run A","event":"push","headBranch":"main","headSha":"abc1234","status":"completed","conclusion":"success","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"","jobs":[{"id":1,"name":"Job A","status":"completed","conclusion":"success","steps":[]}]}}"#}}", "")
+    a.update(mut s)
+    assert a.selected_run_data() is .Some(detail) && detail.jobs[0].name == "Job A"
+    a.select_run(mut s, 702, false)
+    let .Some(req2) = s.take() else { assert false; return }
+    assert s.accept(req2, 200, "{\"result\":${r#"{"run":{"id":702,"workflowId":11,"workflowName":"CI","name":"CI","number":11,"attempt":1,"title":"Completed run B","event":"push","headBranch":"main","headSha":"abc1234","status":"completed","conclusion":"success","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"","jobs":[{"id":2,"name":"Job B","status":"completed","conclusion":"success","steps":[]}]}}"#}}", "")
+    a.update(mut s)
+    assert a.selected_run_data() is .Some(detail_b) && detail_b.jobs[0].name == "Job B"
+    // Returning to completed run A paints immediately from cache with no fetch.
+    a.select_run(mut s, 701, false)
+    assert s.take().is_none()
+    assert a.selected_run_data() is .Some(cached_a) && cached_a.jobs[0].name == "Job A" && !a.loading_run
+    // Explicit refresh invalidates the detail cache and queues one fetch.
+    a.refresh_run(mut s)
+    let .Some(refresh) = s.take() else { assert false; return }
+    assert protocol.call_name(refresh.body)? == "ghGetWorkflowRun"
+    assert s.accept(refresh, 200, "{\"result\":${r#"{"run":{"id":701,"workflowId":11,"workflowName":"CI","name":"CI","number":10,"attempt":1,"title":"Completed run A","event":"push","headBranch":"main","headSha":"abc1234","status":"completed","conclusion":"success","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"","jobs":[{"id":3,"name":"Fresh job A","status":"completed","conclusion":"success","steps":[]}]}}"#}}", "")
+    a.update(mut s)
+    assert a.selected_run_data() is .Some(fresh) && fresh.jobs[0].name == "Fresh job A"
+    // A refreshed list with a newer attempt revalidates the open completed detail.
+    let changed = runs.replace("\"attempt\":1,\"title\":\"Completed run A\"", "\"attempt\":2,\"title\":\"Completed run A\"")
+    a.refresh_runs(mut s)
+    let .Some(list_req) = s.take() else { assert false; return }
+    assert s.accept(list_req, 200, "{\"result\":${changed}}", "")
+    a.update(mut s)
+    let .Some(detail_req) = s.take() else { assert false; return }
+    assert protocol.call_name(detail_req.body)? == "ghGetWorkflowRun"
+    assert s.accept(detail_req, 200, "{\"result\":${r#"{"run":{"id":701,"workflowId":11,"workflowName":"CI","name":"CI","number":10,"attempt":2,"title":"Completed run A","event":"push","headBranch":"main","headSha":"abc1234","status":"completed","conclusion":"failure","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"","jobs":[{"id":4,"name":"Re-run failed job","status":"completed","conclusion":"failure","steps":[]}]}}"#}}", "")
+    a.update(mut s)
+    assert a.selected_run_data() is .Some(revalidated) && revalidated.attempt == 2 && revalidated.jobs[0].name == "Re-run failed job"
+}
+
+test "deep link opens the run detail, selects its workflow and resets compact navigation" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    let a = GhActions.new()
+    a.open(mut s, "project-fixture-001", 501)
+    assert a.selected_run == 501 && a.compact_page == .Run
+    let _ = gh_t_serve(mut s, mut a, "ghListAccounts", gh_t_accounts())
+    let .Some(workflows_req) = s.take() else { assert false; return }
+    assert protocol.call_name(workflows_req.body)? == "ghListWorkflows"
+    assert s.accept(workflows_req, 200, "{\"result\":${gh_t_workflows()}}", "")
+    a.update(mut s)
+    // The detail request is queued alongside workflows for a deep link.
+    let .Some(detail_req) = s.take() else { assert false; return }
+    assert protocol.call_name(detail_req.body)? == "ghGetWorkflowRun"
+    assert std.json.Cursor.new(detail_req.body).field("payload")?.field("runId")?.as_u64()? == 501
+    assert s.accept(detail_req, 200, "{\"result\":${gh_t_detail(501, "Unit tests", "in_progress", 1, "2026-07-25T10:00:02.000Z", true)}}", "")
+    a.update(mut s)
+    assert a.selected_run_data() is .Some(run) && run.workflow_id == 11
+    // Its workflow selection now fetches runs and the definition for that workflow.
+    let saw_runs = false
+    let saw_definition = false
+    while true {
+        let .Some(next) = s.take() else { break }
+        let name: Option<str> = try protocol.call_name(next.body)
+        if name is .Some(value) && value == "ghListWorkflowRuns" {
+            saw_runs = true
+            assert s.accept(next, 200, "{\"result\":${gh_t_run_active()}}", "")
+        } else if name is .Some(value) && value == "ghGetWorkflowDefinition" {
+            saw_definition = true
+            assert s.accept(next, 200, "{\"result\":${gh_t_definition()}}", "")
+        } else { assert false; break }
+        a.update(mut s)
+    }
+    assert saw_runs && saw_definition && a.selected_workflow == 11 && a.runs.len() == 1
+    a.back(mut s)
+    assert a.compact_page == .Runs && a.selected_run == 0 && a.detail.is_none()
+    a.back(mut s)
+    assert a.compact_page == .Workflows
+}
+
+test "pauses active-run polling while hidden and refreshes immediately when visible" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    let a = GhActions.new()
+    assert gh_t_load(mut s, mut a, "project-fixture-001", gh_t_run_active(), gh_t_definition())
+    a.update(mut s)
+    assert a.deadline() == s.clock() + GH_POLL_MS
+    s.advance(s.clock() + 4999)
+    a.update(mut s)
+    assert s.take().is_none()
+    s.advance(s.clock() + 1)
+    a.update(mut s)
+    let .Some(poll) = s.take() else { assert false; return }
+    assert protocol.call_name(poll.body)? == "ghListWorkflowRuns"
+    assert s.accept(poll, 200, "{\"result\":${gh_t_run_active()}}", "")
+    a.update(mut s)
+    // A due poll requests the open run detail too when one is selected.
+    a.select_run(mut s, 501, false)
+    let _ = gh_t_serve(mut s, mut a, "ghGetWorkflowRun", gh_t_detail(501, "Typecheck", "in_progress", 1, "2026-07-25T10:00:02.000Z", false))
+    s.advance(s.clock() + 5000)
+    a.update(mut s)
+    let .Some(run_poll) = s.take() else { assert false; return }
+    assert protocol.call_name(run_poll.body)? == "ghListWorkflowRuns"
+    assert s.accept(run_poll, 200, "{\"result\":${gh_t_run_active()}}", "")
+    a.update(mut s)
+    let .Some(detail_poll) = s.take() else { assert false; return }
+    assert protocol.call_name(detail_poll.body)? == "ghGetWorkflowRun"
+    assert s.accept(detail_poll, 200, "{\"result\":${gh_t_detail(501, "Typecheck", "in_progress", 1, "2026-07-25T10:00:02.000Z", false)}}", "")
+    a.update(mut s)
+    // Hidden views pause polling and wake immediately when visible again.
+    s.advance(s.clock() + 5000)
+    a.set_hidden(mut s, true)
+    assert a.deadline() == 0
+    s.advance(s.clock() + 15000)
+    a.update(mut s)
+    assert s.take().is_none()
+    a.set_hidden(mut s, false)
+    let .Some(resumed) = s.take() else { assert false; return }
+    assert protocol.call_name(resumed.body)? == "ghListWorkflowRuns"
+    assert s.accept(resumed, 200, "{\"result\":${gh_t_run_active()}}", "")
+    a.update(mut s)
+    let .Some(resumed_detail) = s.take() else { assert false; return }
+    assert protocol.call_name(resumed_detail.body)? == "ghGetWorkflowRun"
+}
+
+test "pins select the first pinned default and an explicit pick survives list refresh" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    let a = GhActions.new()
+    let three = r#"{"workflows":[{"id":11,"name":"CI","path":".github/workflows/ci.yml","state":"active"},{"id":22,"name":"Zulu","path":".github/workflows/zulu.yml","state":"active"},{"id":33,"name":"Alpha","path":".github/workflows/alpha.yml","state":"active"}]}"#
+    a.open(mut s, "project-fixture-001", 0)
+    let _ = gh_t_serve(mut s, mut a, "ghListAccounts", gh_t_accounts())
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflows", three)
+    assert a.selected_workflow == 11
+    a.close(mut s)
+    a.toggle_pin(22)
+    a.toggle_pin(33)
+    assert a.is_pinned(22) && a.is_pinned(33) && a.pinned_ids() == [22u64, 33u64]
+    // Reopening with the cached list selects the first pinned workflow by name.
+    a.open(mut s, "project-fixture-001", 0)
+    assert a.selected_workflow == 33
+    let _ = gh_t_serve(mut s, mut a, "ghListAccounts", gh_t_accounts())
+    assert gh_t_serve(mut s, mut a, "ghListWorkflows", three)
+    assert a.selected_workflow == 33
+    // An explicit pick stays selected when a refresh delivers the same pinned list.
+    a.select_workflow(mut s, 11, false)
+    a.refresh(mut s)
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflows", three)
+    let _ = gh_t_serve(mut s, mut a, "ghListWorkflowRuns", gh_t_run_active())
+    let _ = gh_t_serve(mut s, mut a, "ghGetWorkflowDefinition", gh_t_definition())
+    assert a.selected_workflow == 11 && a.user_picked_workflow
+    // Toggling pin off removes it.
+    a.toggle_pin(33)
+    assert !a.is_pinned(33) && a.pinned_ids() == [22u64]
+}
+
+test "opening without a project selects the first active project and reads its location" {
+    let s = provide { std.sys.Host } { gh_t_live()? }
+    let a = GhActions.new()
+    a.open(mut s, "", 0)
+    assert a.open && a.project == "project-fixture-001" && a.location.contains("posix")
+    let .Some(req) = s.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "ghListAccounts"
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("runtime")?.field("path")?.as_str()? == "/Users/fixture/project"
+}
+
+test "properties: scope keys remain distinct and cached projections never exceed one owner" {
+    for i in 0..24u64 {
+        let account: Option<protocol.AccountRef> = if i % 3 == 0 { .None } else {
+            .Some(protocol.AccountRef { host: "host-${i % 4}", login: "user-$i" })
+        }
+        let left = gh_scope_key("project-$i", "{\"kind\":\"posix\",\"path\":\"/p$i\"}", account)
+        let right = gh_scope_key("project-${i + 1}", "{\"kind\":\"posix\",\"path\":\"/p$i\"}", account)
+        assert left != right
+        assert gh_workflows_key("p", "loc", account) != gh_runs_key("p", "loc", account, i + 1)
+        assert gh_definition_key("p", "loc", account, i + 1, "") != gh_detail_key("p", "loc", account, i + 1)
+    }
+    // Filtering and summaries agree with the raw run set for every status boundary.
+    let statuses = ["completed", "in_progress", "queued", "waiting", "pending", "requested"]
+    let conclusions = ["success", "failure", "timed_out", "cancelled", "skipped", "neutral", ""]
+    for status in statuses {
+        for conclusion in conclusions {
+            let run = protocol.Run { id: 1, status: status.clone(), conclusion: conclusion.clone() }
+            let summary = protocol.summarize_runs([run.clone()])
+            assert summary.total == 1
+            let active = protocol.filter_runs([run.clone()], .Active, "", "")
+            let failed = protocol.filter_runs([run.clone()], .Failed, "", "")
+            let succeeded = protocol.filter_runs([run.clone()], .Succeeded, "", "")
+            assert active.len() + failed.len() + succeeded.len() <= 1
+            assert summary.active == active.len() && summary.failed == failed.len() && summary.succeeded == succeeded.len()
+            if status != "completed" {
+                assert summary.active == 1 && failed.len() == 0 && succeeded.len() == 0
+            }
+        }
+    }
+}

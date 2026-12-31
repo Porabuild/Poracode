@@ -1,0 +1,421 @@
+/// Pure launch-intent wire payloads, refusal classification and project draft
+/// projection. Transport receipts and state live in `state.launch_intent`;
+/// this module owns no UI, OS or connection state.
+namespace protocol
+
+pub const LAUNCH_INTENT_UNCERTAIN_CODE: str = "command_outcome_uncertain"
+pub const LAUNCH_INTENT_READ_UNAVAILABLE_CODE: str = "thread_read_unavailable"
+pub const LAUNCH_INTENT_FAILED_CODE: str = "thread_launch_failed"
+pub const LAUNCH_INTENT_PORTABLE_PREFIX: str = "xhost-thread-read:v1."
+pub const LAUNCH_INTENT_BOUND_PREFIX: str = "xhost-thread-read:v2."
+pub const LAUNCH_INTENT_DEFAULT_TITLE: str = "New thread"
+
+/// Provider-declared command metadata; providers supply these values through
+/// their capability manifest and shared state applies only this generic rule.
+pub struct LaunchTitleCommand {
+    pub command: str = ""
+    pub argument_subcommands: Vec<str> = []
+    pub control_arguments: Vec<str> = []
+}
+
+/// Strip the renderer-only server projection from a project location so a host
+/// receives its native location shape.
+pub fn launch_intent_host_location(location: str) -> str {
+    if trim_js(location).is_empty() { return location.clone() }
+    if !location.contains("\"remoteServerId\"") { return location.clone() }
+    model_choice_json_remove(location, "remoteServerId")
+}
+
+/// Resolve the location for a launch, replacing the running directory with the
+/// selected worktree while retaining its execution environment.
+pub fn launch_intent_project_location(location: str, worktree_path: str) -> str {
+    side_chat_resolve_project_location(location, worktree_path)
+}
+
+/// True only for an opaque cross-host thread reference. The actual reference is
+/// validated by the host that issued it; state only avoids rewriting it.
+pub fn launch_intent_is_portable_reference(thread_id: str) -> bool {
+    thread_id.starts_with(LAUNCH_INTENT_PORTABLE_PREFIX) ||
+        thread_id.starts_with(LAUNCH_INTENT_BOUND_PREFIX)
+}
+
+/// A 422 read-unavailable refusal is retryable only when it is definite and no
+/// prior effect may have committed.
+pub fn launch_intent_refusal_retryable(status: u64, code: str,
+    phase: RequestPhase, may_have_committed: Option<bool>) -> bool {
+    if status != 422 || code != LAUNCH_INTENT_READ_UNAVAILABLE_CODE { return false }
+    if may_have_committed is .Some(true) { return false }
+    !uncertain_mutation(status, code, phase)
+}
+
+priv fn li_collapse_whitespace(text: str) -> str {
+    let out = ""
+    let in_space = false
+    for cp in text.chars() {
+        if js_space(cp) {
+            if !in_space { out.push(" ") }
+            in_space = true
+            continue
+        }
+        out.push_char(cp)
+        in_space = false
+    }
+    move out
+}
+
+/// Normalize whitespace and clamp to the single-line title the store creates
+/// locally; the host may later replace it.
+pub fn launch_intent_title_from_prompt(prompt: str) -> str {
+    let normalized = li_collapse_whitespace(trim_js(prompt))
+    if utf16_len(normalized) <= 120 { return normalized }
+    let out = ""
+    let units = 0u64
+    for cp in normalized.chars() {
+        let cost = if cp > 65535 { 2u64 } else { 1u64 }
+        if units + cost > 117 { break }
+        out.push_char(cp)
+        units += cost
+    }
+    out.push("...")
+    move out
+}
+
+priv fn li_starts_at(text: str, at: u64, needle: str) -> bool {
+    at + needle.len() <= text.len() && std.text.matches_at(text, at, needle)
+}
+
+priv fn li_digits_end(text: str, at: u64) -> Option<u64> {
+    let p = at
+    while p < text.len() {
+        let b = text.byte(p)
+        if b < 48 || b > 57 { break }
+        p += 1
+    }
+    if p == at { .None } else { .Some(p) }
+}
+
+priv fn li_canvas_header_end(text: str, start: u64) -> Option<u64> {
+    let p = start
+    if !li_starts_at(text, p, "Canvas area ") { return .None }
+    p += "Canvas area ".len()
+    let .Some(after_area) = li_digits_end(text, p) else { return .None }
+    p = after_area
+    if !li_starts_at(text, p, " of ") { return .None }
+    p += " of ".len()
+    let .Some(after_total) = li_digits_end(text, p) else { return .None }
+    p = after_total
+    if !li_starts_at(text, p, " (") { return .None }
+    p += " (".len()
+    if li_starts_at(text, p, "the last attached image)") {
+        p += "the last attached image)".len()
+    } else if li_starts_at(text, p, "image ") {
+        p += "image ".len()
+        let .Some(after_index) = li_digits_end(text, p) else { return .None }
+        p = after_index
+        if !li_starts_at(text, p, " of the last ") { return .None }
+        p += " of the last ".len()
+        let .Some(after_count) = li_digits_end(text, p) else { return .None }
+        p = after_count
+        if !li_starts_at(text, p, " attached)") { return .None }
+        p += " attached)".len()
+    } else {
+        return .None
+    }
+    if li_starts_at(text, p, ", from ") {
+        p += ", from ".len()
+        let content_start = p
+        let last_colon = false
+        while p < text.len() {
+            let step = std.text.decode_char(text, p)
+            if js_space(step.c) { break }
+            last_colon = step.c == 58
+            p += step.len
+        }
+        if p <= content_start + 1 || !last_colon { return .None }
+    } else {
+        if p >= text.len() || text.byte(p) != 58 { return .None }
+        p += 1
+    }
+    if p >= text.len() { return .None }
+    let space = std.text.decode_char(text, p)
+    if !js_space(space.c) { return .None }
+    .Some(p + space.len)
+}
+
+/// Drop generated canvas-area headers while retaining the prompts the user wrote.
+pub fn launch_intent_strip_canvas_area_headers(text: str) -> str {
+    let out = ""
+    let copy = 0u64
+    let at = 0u64
+    while at < text.len() {
+        let found = text.find_from("Canvas area ", at) ?? text.len()
+        if found >= text.len() { break }
+        let end_opt = li_canvas_header_end(text, found)
+        let .Some(end) = end_opt else {
+            at = found + 1
+            continue
+        }
+        if found > copy {
+            out.push(text[copy..found].clone())
+        }
+        copy = end
+        at = end
+    }
+    if copy == 0 { return text.clone() }
+    if copy < text.len() {
+        out.push(text[copy..text.len()].clone())
+    }
+    move out
+}
+
+priv fn li_title_match_word(word: str, text: str) -> Option<str> {
+    if word.is_empty() { return .None }
+    let wi = 0u64
+    let ti = 0u64
+    while wi < word.len() {
+        if ti >= text.len() { return .None }
+        let a = std.text.decode_char(word, wi)
+        let b = std.text.decode_char(text, ti)
+        if std.text.lower_char(a.c) != std.text.lower_char(b.c) { return .None }
+        wi += a.len
+        ti += b.len
+    }
+    if ti < text.len() {
+        let next = std.text.decode_char(text, ti)
+        if !js_space(next.c) { return .None }
+    }
+    .Some(trim_js(text[ti..text.len()].clone()))
+}
+
+priv fn li_title_is_slash(prompt: str) -> bool {
+    let trimmed = trim_js(prompt)
+    if trimmed.len() < 2 || trimmed.byte(0) != 47 { return false }
+    let next = std.text.decode_char(trimmed, 1)
+    !js_space(next.c)
+}
+
+/// Resolve a declared first-command title from the parent prompt; undeclared
+/// commands, control verbs, and empty arguments keep the original prompt.
+pub fn launch_intent_resolve_title_prompt(prompt: str, commands: Vec<LaunchTitleCommand>) -> str {
+    if commands.is_empty() || !li_title_is_slash(prompt) { return prompt.clone() }
+    let trimmed = trim_js(prompt)
+    let body = trimmed[1..trimmed.len()].clone()
+    for rule in commands {
+        let initial = li_title_match_word(rule.command, body)
+        let .Some(first_argument) = initial else { continue }
+        let argument = first_argument.clone()
+        let matched_subcommand = false
+        let subcommand_argument = ""
+        for verb in rule.argument_subcommands.clone() {
+            let next = li_title_match_word(verb, argument)
+            if next is .Some(value) {
+                matched_subcommand = true
+                subcommand_argument = value
+                break
+            }
+        }
+        if matched_subcommand { argument = subcommand_argument.clone() }
+        if argument.is_empty() { return prompt.clone() }
+        if !matched_subcommand {
+            let lowered = std.text.lower(argument)
+            for control in rule.control_arguments.clone() {
+                if std.text.lower(control) == lowered { return prompt.clone() }
+            }
+        }
+        return argument
+    }
+    prompt.clone()
+}
+
+/// Flatten non-attachment segments, strip generated canvas headers, and then
+/// apply declared command resolution. Empty segment text falls back to prompt.
+pub fn launch_intent_title_prompt_from_segments(prompt: str, segments: Vec<PromptSegment>) -> str {
+    if segments.is_empty() { return prompt.clone() }
+    let raw = ""
+    for seg in segments {
+        if seg.kind == "attachment" { continue }
+        raw.push(inline_prompt_text(seg))
+    }
+    let text = launch_intent_strip_canvas_area_headers(raw)
+    let trimmed = trim_js(text)
+    if trimmed.is_empty() { return prompt.clone() }
+    trimmed
+}
+
+pub fn launch_intent_title_prompt(prompt: str, segments: Vec<PromptSegment>,
+    commands: Vec<LaunchTitleCommand>) -> str {
+    let derived = launch_intent_title_prompt_from_segments(prompt, segments)
+    launch_intent_resolve_title_prompt(derived, commands)
+}
+
+pub struct LaunchIntentStart {
+    pub thread_id: str = ""
+    pub project_location: str = "{}"
+    pub agent_kind: str = ""
+    pub agent_instance_id: str = ""
+    pub config: str = "{}"
+    pub prompt: str = ""
+    pub segments: Vec<PromptSegment> = []
+    pub has_segments: bool = false
+    pub presentation: str = ""
+    pub initial_cols: u64 = 120
+    pub initial_rows: u64 = 30
+    pub session_ref: str = ""
+    pub user_message_id: str = ""
+    pub previous_turn_model: str = ""
+    pub model_switch_item_id: str = ""
+    pub question_answer: str = ""
+    pub automatic_prompt: bool = false
+    pub provider_switch: str = ""
+    pub mention_handoff: bool = false
+    pub client_context: str = ""
+    pub ensure_running: bool = false
+    pub include_mcp_snapshot: bool = false
+    pub mcp_servers: str = "[]"
+    pub disabled_built_in_mcp_servers: str = "[]"
+    pub disabled_built_in_mcp_tools: str = "{}"
+    pub project_plugin_overrides: str = ""
+    pub initial_instructions: str = ""
+}
+
+priv fn li_append_string(mut out: str, key: str, value: str) {
+    if value.is_empty() { return }
+    if out.len() > 1 { out.push(",") }
+    out.push("\"$key\":${std.json.encode(value)}")
+}
+
+priv fn li_append_raw(mut out: str, key: str, value: str) {
+    if value.is_empty() { return }
+    if out.len() > 1 { out.push(",") }
+    out.push("\"$key\":$value")
+}
+
+/// Existing-thread launch payload shared by the host contract and local bridge;
+/// only schema-declared fields are emitted so projection never strips a claim.
+pub fn launch_intent_start_payload(input: LaunchIntentStart) -> str {
+    let out = "{\"projectLocation\":${input.project_location.clone()},\"agentKind\":${std.json.encode(input.agent_kind)},\"config\":${input.config.clone()},\"prompt\":${std.json.encode(input.prompt)},\"initialSize\":{\"cols\":${input.initial_cols},\"rows\":${input.initial_rows}}"
+    li_append_string(mut out, "threadId", input.thread_id)
+    li_append_string(mut out, "agentInstanceId", input.agent_instance_id)
+    if input.has_segments {
+        li_append_raw(mut out, "segments", encode_prompt_segments(input.segments))
+    }
+    li_append_string(mut out, "presentationMode", input.presentation)
+    li_append_raw(mut out, "sessionRef", input.session_ref)
+    li_append_string(mut out, "userMessageItemId", input.user_message_id)
+    li_append_string(mut out, "previousTurnModel", input.previous_turn_model)
+    li_append_string(mut out, "modelSwitchItemId", input.model_switch_item_id)
+    if !input.question_answer.is_empty() {
+        li_append_raw(mut out, "questionAnswer", input.question_answer)
+    }
+    if input.automatic_prompt { li_append_raw(mut out, "automaticPrompt", "true") }
+    if !input.provider_switch.is_empty() {
+        li_append_raw(mut out, "providerSwitch", input.provider_switch)
+    }
+    if input.mention_handoff { li_append_raw(mut out, "mentionHandoff", "true") }
+    if !input.client_context.is_empty() {
+        li_append_raw(mut out, "clientContext", input.client_context)
+    }
+    if input.ensure_running { li_append_raw(mut out, "ensureRunning", "true") }
+    if input.include_mcp_snapshot {
+        li_append_raw(mut out, "mcpServers", input.mcp_servers)
+        li_append_raw(mut out, "disabledBuiltInMcpServerIds",
+            input.disabled_built_in_mcp_servers)
+        li_append_raw(mut out, "disabledBuiltInMcpTools",
+            input.disabled_built_in_mcp_tools)
+    }
+    if !input.project_plugin_overrides.is_empty() {
+        li_append_raw(mut out, "projectPluginOverrides", input.project_plugin_overrides)
+    }
+    if !input.initial_instructions.is_empty() {
+        li_append_string(mut out, "initialInstructions", input.initial_instructions)
+    }
+    out.push("}")
+    move out
+}
+
+pub struct LaunchIntentCreate {
+    pub project_id: str = ""
+    pub title: str = ""
+    pub agent_kind: str = ""
+    pub agent_instance_id: str = ""
+    pub config: str = "{}"
+    pub presentation: str = ""
+    pub workspace_id: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub group_id: str = ""
+    pub group_name: str = ""
+    pub parent_thread_id: str = ""
+    pub pr_number: Option<u64> = .None
+}
+
+/// Thread-command `create` body that persists an optimistic draft on its host.
+pub fn launch_intent_create_body(input: LaunchIntentCreate) -> str {
+    let out = "{\"kind\":\"create\",\"projectId\":${std.json.encode(input.project_id)},\"title\":${std.json.encode(input.title)},\"agentKind\":${std.json.encode(input.agent_kind)},\"config\":${input.config.clone()}"
+    li_append_string(mut out, "agentInstanceId", input.agent_instance_id)
+    li_append_string(mut out, "presentationMode", input.presentation)
+    li_append_string(mut out, "workspaceId", input.workspace_id)
+    li_append_string(mut out, "worktreePath", input.worktree_path)
+    li_append_string(mut out, "worktreeBranch", input.worktree_branch)
+    li_append_string(mut out, "groupId", input.group_id)
+    li_append_string(mut out, "groupName", input.group_name)
+    li_append_string(mut out, "parentThreadId", input.parent_thread_id)
+    if input.pr_number is .Some(number) {
+        li_append_raw(mut out, "prNumber", "$number")
+    }
+    out.push("}")
+    move out
+}
+
+pub fn launch_intent_set_worktree_body(worktree_path: str, worktree_branch: str,
+    is_new_worktree: bool) -> str {
+    let out = "{\"kind\":\"set-worktree\",\"worktreePath\":${std.json.encode(worktree_path)}"
+    li_append_string(mut out, "worktreeBranch", worktree_branch)
+    if is_new_worktree { li_append_raw(mut out, "isNewWorktree", "true") }
+    out.push("}")
+    move out
+}
+
+/// Project draft config remembered for the next composer launch. Mirrors the
+/// renderer's field-preserving projection; provider fields stay opaque.
+pub fn launch_intent_project_draft_config(agent_kind: str, config: str,
+    worktree_mode: bool) -> str {
+    let source = if trim_js(config).is_empty() { "{}" } else { config.clone() }
+    let out = "{\"agentKind\":${std.json.encode(agent_kind)}"
+    let selection_binding = model_choice_json_get(source, "selectionBinding")
+    if model_choice_json_get(source, "model").is_some() {
+        li_append_subset(mut out, source, "model")
+    }
+    li_append_subset(mut out, source, "runtimeVariant")
+    li_append_subset(mut out, source, "effort")
+    if model_choice_json_get(source, "contextSize") is .Some(size) {
+        if size != "\"\"" || selection_binding is .Some(_) {
+            li_append_subset(mut out, source, "contextSize")
+        }
+    }
+    li_append_subset(mut out, source, "fast")
+    li_append_subset(mut out, source, "thinking")
+    li_append_subset(mut out, source, "selectionBinding")
+    if model_choice_json_get(source, "mode") is .Some(mode) {
+        if !mode.is_empty() && mode != "null" {
+            if mode == "\"plan\"" {
+                li_append_raw(mut out, "mode", "\"agent\"")
+            } else {
+                li_append_raw(mut out, "mode", mode)
+            }
+        }
+    }
+    li_append_subset(mut out, source, "approvalPolicy")
+    li_append_subset(mut out, source, "approvalsReviewer")
+    li_append_subset(mut out, source, "sandboxMode")
+    li_append_subset(mut out, source, "crew")
+    li_append_raw(mut out, "worktreeMode", if worktree_mode { "true" } else { "false" })
+    out.push("}")
+    move out
+}
+
+priv fn li_append_subset(mut out: str, source: str, key: str) {
+    let .Some(value) = model_choice_json_get(source, key) else { return }
+    if value == "null" { return }
+    li_append_raw(mut out, key, value)
+}

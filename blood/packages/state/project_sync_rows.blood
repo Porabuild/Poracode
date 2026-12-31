@@ -1,0 +1,262 @@
+/// Project row projection, optimistic row patching and pending-removal
+/// presentation. These values own no host connection: the engine in
+/// `state/project_sync` combines them with live project commands.
+namespace state
+
+/// Metadata the project action orchestration and shared-settings propagation
+/// read from one host project row without losing optional-field presence.
+pub struct ProjectSyncRow {
+    pub id: str = ""
+    pub name: str = ""
+    pub home: bool = false
+    pub disabled: bool = false
+    pub remote_server: str = ""
+    pub remote_id: str = ""
+    pub location_kind: str = ""
+    pub path: str = ""
+    pub linux_path: str = ""
+    pub distro: str = ""
+    pub location_remote: str = ""
+    pub icon: str = ""
+    pub scripts: protocol.ProjectSyncScripts = protocol.ProjectSyncScripts {}
+    pub plugin_overrides: Vec<protocol.ProjectOptionsBoolField> = []
+    pub gh_account: Option<protocol.AccountRef> = .None
+}
+
+priv fn psr_icon(raw: str) -> str {
+    let row = std.json.Cursor.new(raw)
+    row.str_or("icon", "") ?? ""
+}
+
+/// Project one host row into its sync metadata. Shared picker metadata
+/// projection handles identity/location; malformed optional metadata degrades
+/// to defaults instead of hiding the row.
+pub fn project_sync_row(source: Project) -> ProjectSyncRow {
+    let source_meta = protocol.WorkspacePickerMetaSource {
+        id: source.id.clone(), name: source.name.clone(), location: source.location.clone()
+    }
+    let meta = protocol.workspace_picker_meta(source.raw, source_meta)
+    let icon = psr_icon(source.raw)
+    ProjectSyncRow {
+        id: move meta.id, name: move meta.name, home: meta.home, disabled: meta.disabled
+        remote_server: move meta.remote_server, remote_id: move meta.remote_id
+        location_kind: move meta.location_kind, path: move meta.path, linux_path: move meta.linux_path
+        distro: move meta.distro, location_remote: move meta.location_remote, icon: move icon
+        scripts: protocol.project_sync_parse_scripts(source.raw)
+        plugin_overrides: protocol.project_sync_bool_map(source.raw, "pluginOverrides")
+        gh_account: protocol.project_account(source.raw)
+    }
+}
+
+/// Rebuild a parsed host row from a patched raw JSON object.
+pub fn project_sync_row_from_raw(raw: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let parsed = project(std.json.Cursor.new(raw))?
+    move parsed
+}
+
+/// Apply one top-level JSON patch to a row and rebuild its parsed fields.
+pub fn project_sync_row_patched(
+    source: Project, patch_json: str,
+) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let raw = protocol.project_sync_apply_local_patch(source.raw, patch_json)
+    project_sync_row_from_raw(raw)?
+}
+
+/// Whether both projection fields name a paired host (mirrored row).
+pub fn project_sync_row_hosted(row: ProjectSyncRow) -> bool {
+    !row.remote_server.is_empty() && !row.remote_id.is_empty()
+}
+
+/// Project id on the owning host: projected rows address their original id,
+/// local rows keep the store id.
+pub fn project_sync_row_host_id(row: ProjectSyncRow) -> str {
+    if project_sync_row_hosted(row) { row.remote_id.clone() } else { row.id.clone() }
+}
+
+/// Parsed project MCP servers from a row; None when the field is malformed.
+pub fn project_sync_row_mcp_servers(raw: str) -> Option<Vec<protocol.McpServer>> {
+    if raw.is_empty() { return .Some([]) }
+    let parsed: Option<Vec<protocol.McpServer>> = try protocol.mcp_project_servers(raw)
+    parsed
+}
+
+/// Whether the row explicitly carries a project MCP server list.
+pub fn project_sync_row_has_mcp_servers(raw: str) -> bool {
+    protocol.project_sync_row_has(raw, "mcpServers")
+}
+
+/// MCP servers from a row, treating malformed metadata as an empty list.
+pub fn project_sync_row_mcp_list(raw: str) -> Vec<protocol.McpServer> {
+    match project_sync_row_mcp_servers(raw) {
+        .Some(servers) => servers
+        .None => []
+    }
+}
+
+/// One pending user removal. The row is hidden from presentation immediately;
+/// the stored project is updated with the latest complete host row so a
+/// refusal restores the newest authoritative metadata.
+pub struct ProjectSyncRemoval {
+    pub project: Project
+    pub confirmed: bool = false
+    pub index: u64 = 0
+}
+
+pub struct ProjectSyncRemovalSet {
+    pub entries: Vec<ProjectSyncRemoval> = []
+}
+
+/// Begin hiding a project while its host removal is in flight.
+pub fn project_sync_begin_removal(mut set: ProjectSyncRemovalSet, source: Project) {
+    let replaced = for i in 0..set.entries.len() {
+        if set.entries[i].project.id == source.id {
+            set.entries[i].project = source.clone()
+            set.entries[i].confirmed = false
+            set.entries[i].index = 0
+            break true
+        }
+    } else { false }
+    if !replaced { set.entries.push(ProjectSyncRemoval { project: source.clone() }) }
+}
+
+/// Replace the stored removal row with an incoming catalog row, keeping the
+/// last known MCP settings when the incoming row omits private settings.
+pub fn project_sync_removal_observe(mut set: ProjectSyncRemovalSet, incoming: Project) {
+    for i in 0..set.entries.len() {
+        if set.entries[i].project.id != incoming.id { continue }
+        let had_mcp = protocol.project_sync_row_has(set.entries[i].project.raw, "mcpServers")
+        let has_mcp = protocol.project_sync_row_has(incoming.raw, "mcpServers")
+        if !has_mcp && had_mcp {
+            let previous = protocol.project_sync_field_raw(set.entries[i].project.raw, "mcpServers")
+            let patch = "{\"mcpServers\":$previous}"
+            let merged: Option<Project> = try project_sync_row_patched(incoming, patch)
+            if merged is .Some(projected) {
+                set.entries[i].project = move projected
+                return
+            }
+        }
+        set.entries[i].project = incoming.clone()
+        return
+    }
+}
+
+/// Filter hidden rows out of an incoming catalog and observe their latest
+/// complete host metadata for refusal restoration.
+pub fn project_sync_visible_catalog(
+    mut set: ProjectSyncRemovalSet, rows: Vec<Project>,
+) -> Vec<Project> {
+    let visible: Vec<Project> = []
+    for row in rows {
+        if (set.entries.any { entry => entry.project.id == row.id }) {
+            project_sync_removal_observe(mut set, row)
+            continue
+        }
+        visible.push(row.clone())
+    }
+    move visible
+}
+
+/// Rows hidden by pending removals; membership reconciliation still queries
+/// them even though no surface lists them.
+pub fn project_sync_pending_removal_rows(set: ProjectSyncRemovalSet) -> Vec<Project> {
+    let rows: Vec<Project> = []
+    for entry in set.entries { rows.push(entry.project.clone()) }
+    move rows
+}
+
+/// Mark a removal confirmed and retire it so later refusals cannot restore it.
+pub fn project_sync_confirm_removal(mut set: ProjectSyncRemovalSet, project_id: str) {
+    let index: Option<u64> = set.entries.find_index { entry => entry.project.id == project_id }
+    if index is .Some(i) {
+        set.entries[i].confirmed = true
+        let _ = set.entries.try_remove(i)
+    }
+}
+
+/// Cancel an unconfirmed removal and return the latest stored host row.
+pub fn project_sync_cancel_removal(mut set: ProjectSyncRemovalSet, project_id: str) -> Option<Project> {
+    let index: Option<u64> = set.entries.find_index { entry => entry.project.id == project_id }
+    let .Some(i) = index else { return .None }
+    if set.entries[i].confirmed { return .None }
+    let removed = set.entries.try_remove(i)
+    match removed {
+        .Some(entry) => .Some(entry.project)
+        .None => .None
+    }
+}
+
+/// Retire pending removals whose paired host published a complete inventory
+/// that no longer contains them. Returns the absent project ids.
+pub fn project_sync_confirm_absent_removals(
+    mut set: ProjectSyncRemovalSet, server_id: str, present_ids: Vec<str>,
+) -> Vec<str> {
+    let absent: Vec<str> = []
+    let i = 0u64
+    while i < set.entries.len() {
+        let row = project_sync_row(set.entries[i].project.clone())
+        if row.remote_server == server_id && !present_ids.contains(row.id.clone()) {
+            absent.push(row.id.clone())
+            let _ = set.entries.try_remove(i)
+            continue
+        }
+        i += 1
+    }
+    move absent
+}
+
+priv fn psr_server_key(server: WorkspacePickerServer) -> str {
+    if !server.connection_id.is_empty() { server.connection_id.clone() } else { server.desktop_id.clone() }
+}
+
+priv fn psr_server(row: ProjectSyncRow, servers: [WorkspacePickerServer]) -> Option<WorkspacePickerServer> {
+    let desktop = if !row.remote_server.is_empty() { row.remote_server.clone() } else { row.location_remote.clone() }
+    if desktop.is_empty() { return .None }
+    for server in servers {
+        if psr_server_key(server) == desktop || server.desktop_id == desktop {
+            return .Some(server.clone())
+        }
+    }
+    .None
+}
+
+/// Paired-host reachability for one row. Local rows are always reachable; a
+/// paired row is reachable only while its server reports online or error.
+pub fn project_sync_row_unreachable(row: ProjectSyncRow, servers: [WorkspacePickerServer]) -> bool {
+    if row.remote_server.is_empty() { return false }
+    let server = psr_server(row, servers)
+    match server {
+        .Some(record) => record.status != "online" && record.status != "error"
+        .None => true
+    }
+}
+
+/// Display label of the environment hosting a row: Local, WSL · distro, the
+/// paired machine name, or a paired machine plus its WSL distro.
+pub fn project_sync_row_environment_label(row: ProjectSyncRow, servers: [WorkspacePickerServer]) -> str {
+    let desktop = if !row.remote_server.is_empty() { row.remote_server.clone() } else { row.location_remote.clone() }
+    let wsl = row.location_kind == "wsl" && !row.distro.is_empty()
+    if desktop.is_empty() {
+        if wsl { return "WSL · ${row.distro}" }
+        return "Local"
+    }
+    let name = desktop.clone()
+    let server = psr_server(row, servers)
+    if server is .Some(record) {
+        if !record.label.is_empty() {
+            let title = protocol.workspace_picker_desktop_title(record.label)
+            if !title.is_empty() { name = title }
+        }
+    }
+    if wsl { "$name · WSL ${row.distro}" } else { move name }
+}
+
+/// Comma-joined unique environment labels of skipped rows, in first-seen
+/// order (the offline notice's machine list).
+pub fn project_sync_skipped_names(rows: [Project], servers: [WorkspacePickerServer]) -> str {
+    let labels: Vec<str> = []
+    for i in 0..rows.len() {
+        let label = project_sync_row_environment_label(project_sync_row(rows[i].clone()), servers)
+        if !labels.contains(label.clone()) { labels.push(move label) }
+    }
+    std.text.join(labels, ", ")
+}

@@ -1,0 +1,860 @@
+namespace state
+
+priv fn ict_thread(id: str) -> InputStatusThread {
+    InputStatusThread {
+        id: id.clone(), project: "project-fixture", title: "Fixture thread",
+        provider: "fixture-agent", config: "{\"model\":\"fixture-model\"}",
+        presentation: "gui", status: "idle", attention: "none",
+        updated_at: "2026-01-01T00:00:00.000Z", can_resume_with_config: true
+    }
+}
+
+priv fn ict_row(store: InputStatusState, id: str) -> InputStatusThread {
+    let .Some(row) = input_status_get_thread(store, id) else {
+        assert false
+        return InputStatusThread {}
+    }
+    row
+}
+
+priv fn ict_connection() -> Connection
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let connection = Connection.new()
+    assert connection.install_contract(source)
+    connection.phase = .Live
+    connection.grant.access = "test-access"
+    connection.scopes = protocol.ALL_SCOPES
+    connection.host_id = "host-fixture"
+    connection.endpoint = "https://host.example.test"
+    connection.nonce = "client-fixture"
+    connection.epoch = 1
+    connection
+}
+
+priv fn ict_fixture() -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/thread-history.json")?
+}
+
+test "stale input status snapshot refuses to clear live requests, regress the thread, truncate the tail, or regress context and tasks" {
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, InputStatusThread {
+        id: "thread-1", status: "working", attention: "working",
+        ..ict_thread("thread-1")
+    })
+    input_status_open_thread(mut store, "thread-1")
+    let seed = InputStatusSnapshot {
+        snapshot_seq: 10u64,
+        thread: InputStatusThread {
+            id: "thread-1", status: "needs_approval", attention: "needs_approval",
+            updated_at: "2026-01-01T00:00:10.000Z",
+            raw: "{\"localOnly\":\"keep\"}",
+            ..ict_thread("thread-1")
+        },
+        runtime_items: [
+            InputStatusRuntimeItem { id: "u1", kind: "user_message", state: "completed", payload: "" },
+            InputStatusRuntimeItem {
+                id: "pending_request:req-1", kind: "pending_request", state: "started",
+                payload: "{\"requestId\":\"req-1\",\"requestType\":\"tool_call_approval\",\"payload\":{\"summary\":\"Allow build?\"}}"
+            }
+        ],
+        completed_turns: [protocol.InputStatusCompletedTurn {
+            started_at: "2026-01-01T00:00:01.000Z",
+            ended_at: "2026-01-01T00:00:02.000Z",
+            anchor_item_id: .Some("u1")
+        }],
+        context_usage: .Some("{\"usedTokens\":9000,\"maxTokens\":100000}"),
+        background_tasks: .Some(["live-task"])
+    }
+    let seeded = input_status_apply_snapshot_with_options(mut store, seed,
+        "2026-01-01T00:00:10.000Z",
+        InputStatusSnapshotOptions { from_server: true, last_seen_event_seq: .Some(10u64) })
+    assert !seeded.metadata_stale && !seeded.transcript_stale && seeded.row_changed
+    assert input_status_runtime_requests(store, "thread-1") == ["req-1"]
+    let live_event = "{\"type\":\"item.started\",\"threadId\":\"thread-1\",\"itemId\":\"t1\",\"itemType\":\"assistant_message\",\"payload\":{}}"
+    let _ = input_status_apply_runtime_event_json(mut store, "thread-1", live_event)?
+    assert input_status_runtime_item_ids(store, "thread-1") == ["u1", "pending_request:req-1", "t1"]
+    let revision_before = store.revision
+    let row_before = ict_row(store, "thread-1")
+    for status in ["working", "idle"] {
+        let stale = InputStatusSnapshot {
+            snapshot_seq: 5u64,
+            thread: InputStatusThread {
+                id: "thread-1", status: status.clone(), attention: "none",
+                updated_at: "2026-01-01T00:00:05.000Z",
+                raw: "{\"localOnly\":\"stale\"}",
+                ..ict_thread("thread-1")
+            },
+            runtime_items: [
+                InputStatusRuntimeItem { id: "u1", kind: "user_message", state: "completed", payload: "" }
+            ],
+            completed_turns: [],
+            context_usage: .Some("{\"usedTokens\":100,\"maxTokens\":100000}"),
+            background_tasks: .Some([])
+        }
+        let applied = input_status_apply_snapshot_with_options(mut store, stale,
+            "2026-01-01T00:00:11.000Z",
+            InputStatusSnapshotOptions { from_server: true, last_seen_event_seq: .Some(10u64) })
+        assert applied.metadata_stale && applied.transcript_stale && !applied.row_changed && applied.row_reused
+        let row_after = ict_row(store, "thread-1")
+        assert input_status_thread_equal(row_after, row_before)
+        assert row_after.status == "needs_approval" && row_after.attention == "needs_approval"
+        assert row_after.updated_at == "2026-01-01T00:00:10.000Z"
+        assert row_after.raw == "{\"localOnly\":\"keep\"}"
+        assert input_status_runtime_item_ids(store, "thread-1") == ["u1", "pending_request:req-1", "t1"]
+        let items_after = input_status_runtime_items(store, "thread-1")
+        assert items_after[2].id == "t1" && items_after[2].observed_live
+        assert input_status_runtime_requests(store, "thread-1") == ["req-1"]
+        let .Some(context_after) = input_status_runtime_context(store, "thread-1") else { assert false; return }
+        assert context_after == "{\"usedTokens\":9000,\"maxTokens\":100000}"
+        let .Some(tasks_after) = input_status_runtime_background_tasks(store, "thread-1") else { assert false; return }
+        assert tasks_after == ["live-task"]
+        let turns_after = input_status_runtime_completed_turns(store, "thread-1")
+        assert turns_after.len() == 1 && turns_after[0].anchor_item_id == .Some("u1")
+        assert store.revision == revision_before
+    }
+}
+
+test "same-authority current snapshot clears live requests closes the turn truncates the tail and updates context" {
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, InputStatusThread {
+        id: "thread-1", status: "working", attention: "working",
+        ..ict_thread("thread-1")
+    })
+    input_status_open_thread(mut store, "thread-1")
+    let seed = InputStatusSnapshot {
+        snapshot_seq: 10u64,
+        thread: InputStatusThread {
+            status: "needs_approval", attention: "needs_approval",
+            ..ict_thread("thread-1")
+        },
+        runtime_items: [
+            InputStatusRuntimeItem { id: "u1", kind: "user_message", state: "completed", payload: "" },
+            InputStatusRuntimeItem {
+                id: "pending_request:req-1", kind: "pending_request", state: "started",
+                payload: "{\"requestId\":\"req-1\",\"requestType\":\"tool_call_approval\",\"payload\":{\"summary\":\"Allow build?\"}}"
+            }
+        ],
+        context_usage: .Some("{\"usedTokens\":9000,\"maxTokens\":100000}"),
+        background_tasks: .Some(["live-task"])
+    }
+    let _ = input_status_apply_snapshot_with_options(mut store, seed,
+        "2026-01-01T00:00:10.000Z",
+        InputStatusSnapshotOptions { from_server: true, last_seen_event_seq: .Some(10u64) })
+    input_status_set_runtime_open_turn(mut store, "thread-1", true)
+    assert input_status_runtime_requests(store, "thread-1") == ["req-1"]
+    let current = InputStatusSnapshot {
+        snapshot_seq: 10u64,
+        thread: InputStatusThread {
+            status: "idle", attention: "none",
+            updated_at: "2026-01-01T00:00:10.000Z",
+            ..ict_thread("thread-1")
+        },
+        runtime_items: [
+            InputStatusRuntimeItem { id: "u1", kind: "user_message", state: "completed", payload: "" }
+        ],
+        context_usage: .Some("{\"usedTokens\":12000,\"maxTokens\":100000}"),
+        background_tasks: .Some([])
+    }
+    let applied = input_status_apply_snapshot_with_options(mut store, current,
+        "2026-01-01T00:00:12.000Z",
+        InputStatusSnapshotOptions { from_server: true, last_seen_event_seq: .Some(10u64) })
+    assert !applied.metadata_stale && !applied.transcript_stale && applied.row_changed
+    let row = ict_row(store, "thread-1")
+    assert row.status == "idle" && row.attention == "none"
+    assert input_status_runtime_item_ids(store, "thread-1") == ["u1"]
+    assert input_status_runtime_requests(store, "thread-1").is_empty()
+    assert input_status_runtime_open_turn(store, "thread-1") is .Some(false)
+    let .Some(context_after) = input_status_runtime_context(store, "thread-1") else { assert false; return }
+    assert context_after == "{\"usedTokens\":12000,\"maxTokens\":100000}"
+    assert input_status_runtime_background_tasks(store, "thread-1").is_none()
+    assert input_status_runtime_completed_turns(store, "thread-1").is_empty()
+}
+
+test "stale input status snapshot still splices missing older history while preserving the live tail" {
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, InputStatusThread {
+        id: "thread-1", status: "working", attention: "working",
+        ..ict_thread("thread-1")
+    })
+    input_status_open_thread(mut store, "thread-1")
+    let seed = InputStatusSnapshot {
+        snapshot_seq: 10u64,
+        thread: InputStatusThread {
+            status: "working", attention: "working",
+            ..ict_thread("thread-1")
+        },
+        runtime_items: [
+            InputStatusRuntimeItem { id: "u1", kind: "user_message", state: "completed", payload: "" }
+        ]
+    }
+    let _ = input_status_apply_snapshot_with_options(mut store, seed,
+        "2026-01-01T00:00:10.000Z",
+        InputStatusSnapshotOptions { from_server: true, last_seen_event_seq: .Some(10u64) })
+    let live_event = "{\"type\":\"item.started\",\"threadId\":\"thread-1\",\"itemId\":\"t1\",\"itemType\":\"assistant_message\",\"payload\":{}}"
+    let _ = input_status_apply_runtime_event_json(mut store, "thread-1", live_event)?
+    assert input_status_runtime_item_ids(store, "thread-1") == ["u1", "t1"]
+    let stale = InputStatusSnapshot {
+        snapshot_seq: 5u64,
+        thread: InputStatusThread {
+            status: "idle", attention: "none",
+            ..ict_thread("thread-1")
+        },
+        runtime_items: [
+            InputStatusRuntimeItem { id: "u0", kind: "user_message", state: "completed", payload: "" },
+            InputStatusRuntimeItem { id: "u1", kind: "user_message", state: "completed", payload: "" }
+        ]
+    }
+    let applied = input_status_apply_snapshot_with_options(mut store, stale,
+        "2026-01-01T00:00:11.000Z",
+        InputStatusSnapshotOptions { from_server: true, last_seen_event_seq: .Some(10u64) })
+    assert applied.metadata_stale && applied.transcript_stale && !applied.row_changed
+    assert ict_row(store, "thread-1").status == "working"
+    assert input_status_runtime_item_ids(store, "thread-1") == ["u0", "u1", "t1"]
+    let items = input_status_runtime_items(store, "thread-1")
+    assert items[2].id == "t1" && items[2].observed_live && items[2].state == "started"
+}
+
+test "held live frames install a recovering baseline while live metadata stays fenced" {
+    let snapshot = InputStatusSnapshot {
+        snapshot_seq: 5u64,
+        thread: InputStatusThread {
+            status: "idle", attention: "none",
+            ..ict_thread("thread-1")
+        },
+        runtime_items: [
+            InputStatusRuntimeItem { id: "row-1", kind: "assistant_message", state: "completed", payload: "" }
+        ]
+    }
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, InputStatusThread {
+        id: "thread-1", status: "working", attention: "working",
+        updated_at: "2026-01-01T00:00:10.000Z",
+        ..ict_thread("thread-1")
+    })
+    input_status_open_thread(mut store, "thread-1")
+    input_status_set_runtime_open_turn(mut store, "thread-1", true)
+    input_status_set_background_tasks(mut store, "thread-1", ["live-task"])
+    let held = input_status_apply_snapshot_with_options(mut store, snapshot.clone(),
+        "2026-01-01T00:00:11.000Z",
+        InputStatusSnapshotOptions {
+            from_server: true, last_seen_event_seq: .Some(9u64), runtime_frames_held: true
+        })
+    assert held.metadata_stale && !held.transcript_stale && !held.row_changed
+    assert input_status_runtime_item_ids(store, "thread-1") == ["row-1"]
+    let row = ict_row(store, "thread-1")
+    assert row.status == "working" && row.attention == "working" &&
+        row.updated_at == "2026-01-01T00:00:10.000Z"
+    assert input_status_runtime_open_turn(store, "thread-1") is .Some(true)
+    let .Some(tasks) = input_status_runtime_background_tasks(store, "thread-1") else { assert false; return }
+    assert tasks == ["live-task"]
+
+    let store2 = InputStatusState.new()
+    input_status_add_thread(mut store2, InputStatusThread {
+        id: "thread-1", status: "working", attention: "working",
+        ..ict_thread("thread-1")
+    })
+    input_status_open_thread(mut store2, "thread-1")
+    let live_event = "{\"type\":\"item.started\",\"threadId\":\"thread-1\",\"itemId\":\"live\",\"itemType\":\"assistant_message\",\"payload\":{}}"
+    let _ = input_status_apply_runtime_event_json(mut store2, "thread-1", live_event)?
+    let refused = input_status_apply_snapshot_with_options(mut store2, snapshot,
+        "2026-01-01T00:00:11.000Z",
+        InputStatusSnapshotOptions {
+            from_server: true, last_seen_event_seq: .Some(9u64), runtime_frames_held: false
+        })
+    assert refused.metadata_stale && refused.transcript_stale && !refused.row_changed
+    assert input_status_runtime_item_ids(store2, "thread-1") == ["live"]
+    assert ict_row(store2, "thread-1").status == "working"
+}
+
+test "stale background task snapshots keep the live level and a current empty snapshot drops it" {
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, ict_thread("thread-1"))
+    input_status_open_thread(mut store, "thread-1")
+    input_status_set_background_tasks(mut store, "thread-1", ["live"])
+    let stale = InputStatusSnapshot {
+        snapshot_seq: 5u64,
+        thread: ict_thread("thread-1"),
+        background_tasks: .Some(["stale"])
+    }
+    let stale_result = input_status_apply_snapshot_with_options(mut store, stale,
+        "2026-01-01T00:00:11.000Z",
+        InputStatusSnapshotOptions { from_server: true, last_seen_event_seq: .Some(10u64) })
+    assert stale_result.metadata_stale && stale_result.transcript_stale
+    let .Some(kept) = input_status_runtime_background_tasks(store, "thread-1") else { assert false; return }
+    assert kept == ["live"]
+
+    let replaced = InputStatusSnapshot {
+        snapshot_seq: 10u64,
+        thread: ict_thread("thread-1"),
+        background_tasks: .Some(["task-1"])
+    }
+    let _ = input_status_apply_snapshot_with_options(mut store, replaced,
+        "2026-01-01T00:00:12.000Z",
+        InputStatusSnapshotOptions { from_server: true, last_seen_event_seq: .Some(10u64) })
+    let .Some(next) = input_status_runtime_background_tasks(store, "thread-1") else { assert false; return }
+    assert next == ["task-1"]
+
+    let drained = InputStatusSnapshot {
+        snapshot_seq: 11u64,
+        thread: ict_thread("thread-1"),
+        background_tasks: .Some([])
+    }
+    let _ = input_status_apply_snapshot_with_options(mut store, drained,
+        "2026-01-01T00:00:13.000Z",
+        InputStatusSnapshotOptions { from_server: true, last_seen_event_seq: .Some(11u64) })
+    assert input_status_runtime_background_tasks(store, "thread-1").is_none()
+
+    let legacy_empty = InputStatusSnapshot {
+        snapshot_seq: 12u64,
+        thread: ict_thread("thread-1")
+    }
+    let _ = input_status_apply_snapshot_with_options(mut store, legacy_empty,
+        "2026-01-01T00:00:14.000Z",
+        InputStatusSnapshotOptions { from_server: true, last_seen_event_seq: .Some(12u64) })
+    assert input_status_runtime_background_tasks(store, "thread-1").is_none()
+}
+
+test "non-server snapshot preserves resident metadata and uses conservative transcript replacement" {
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, InputStatusThread {
+        id: "thread-1", status: "working", attention: "working",
+        updated_at: "2026-01-01T00:00:10.000Z",
+        raw: "{\"localOnly\":\"keep\"}",
+        ..ict_thread("thread-1")
+    })
+    input_status_open_thread(mut store, "thread-1")
+    input_status_set_runtime_open_turn(mut store, "thread-1", true)
+    input_status_set_background_tasks(mut store, "thread-1", ["live-task"])
+    let cached = InputStatusSnapshot {
+        snapshot_seq: 10u64,
+        thread: InputStatusThread {
+            status: "idle", attention: "none",
+            updated_at: "2026-01-01T00:00:05.000Z",
+            raw: "{\"localOnly\":\"cached\"}",
+            ..ict_thread("thread-1")
+        },
+        runtime_items: [
+            InputStatusRuntimeItem { id: "u1", kind: "user_message", state: "completed", payload: "" }
+        ],
+        background_tasks: .Some(["cached-task"])
+    }
+    let applied = input_status_apply_snapshot_with_options(mut store, cached,
+        "2026-01-01T00:00:11.000Z",
+        InputStatusSnapshotOptions {
+            from_server: false, last_seen_event_seq: .None, runtime_frames_held: false
+        })
+    assert !applied.metadata_stale && !applied.transcript_stale && !applied.row_changed
+    let row = ict_row(store, "thread-1")
+    assert row.status == "working" && row.updated_at == "2026-01-01T00:00:10.000Z" &&
+        row.raw == "{\"localOnly\":\"keep\"}"
+    assert input_status_runtime_item_ids(store, "thread-1") == ["u1"]
+    assert input_status_runtime_open_turn(store, "thread-1") is .Some(true)
+    let .Some(tasks) = input_status_runtime_background_tasks(store, "thread-1") else { assert false; return }
+    assert tasks == ["live-task"]
+
+    let conservative_store = InputStatusState.new()
+    input_status_add_thread(mut conservative_store, ict_thread("thread-1"))
+    input_status_open_thread(mut conservative_store, "thread-1")
+    let seed = InputStatusSnapshot {
+        snapshot_seq: 10u64,
+        thread: ict_thread("thread-1"),
+        runtime_items: [
+            InputStatusRuntimeItem { id: "u1", kind: "user_message", state: "completed", payload: "" },
+            InputStatusRuntimeItem { id: "a1", kind: "assistant_message", state: "completed", payload: "" }
+        ]
+    }
+    let _ = input_status_apply_snapshot_with_options(mut conservative_store, seed,
+        "2026-01-01T00:00:10.000Z",
+        InputStatusSnapshotOptions { from_server: true, last_seen_event_seq: .Some(10u64) })
+    let shorter_cache = InputStatusSnapshot {
+        snapshot_seq: 11u64,
+        thread: ict_thread("thread-1"),
+        runtime_items: [
+            InputStatusRuntimeItem { id: "u1", kind: "user_message", state: "completed", payload: "" }
+        ]
+    }
+    let conservative = input_status_apply_snapshot_with_options(mut conservative_store, shorter_cache,
+        "2026-01-01T00:00:12.000Z",
+        InputStatusSnapshotOptions {
+            from_server: false, last_seen_event_seq: .None, runtime_frames_held: false
+        })
+    assert !conservative.metadata_stale && !conservative.transcript_stale
+    assert input_status_runtime_item_ids(conservative_store, "thread-1") == ["u1", "a1"]
+}
+
+test "authority read resets its stale watermark on host swap and accepts a same-authority equal sequence" {
+    let connection = provide { std.sys.Host } { ict_connection()? }
+    let fixture = provide { std.sys.Host } { ict_fixture()? }
+    let book = InputStatusAuthorityBook.new()
+    let read = InputStatusAuthorityRead.new()
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, InputStatusThread {
+        id: "thread-fixture-001", project: "project-fixture-001", title: "Fixture thread",
+        provider: "fixture-agent", config: "{\"model\":\"fixture-model\"}",
+        presentation: "gui", status: "working", attention: "working",
+        updated_at: "2026-01-01T00:00:00.000Z"
+    })
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    let .Some(first_request) = connection.take() else { assert false; return }
+    assert connection.accept(first_request, 200, fixture, "")
+    assert input_status_authority_poll_apply(mut read, mut connection, mut book,
+        mut store, "paired-a", "2026-01-01T00:00:01.000Z")
+    assert read.latest_snapshot_seq == 42u64 && read.snapshot_revision == 1u64
+    assert ict_row(store, "thread-fixture-001").status == "idle"
+
+    // Same authority and sequence: equal is current, not stale.
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    let .Some(second_request) = connection.take() else { assert false; return }
+    assert connection.accept(second_request, 200, fixture, "")
+    assert input_status_authority_poll_apply(mut read, mut connection, mut book,
+        mut store, "paired-a", "2026-01-01T00:00:02.000Z")
+    assert read.snapshot_revision == 2u64 && read.latest_snapshot_seq == 42u64
+
+    // A lower sequence from the same authority is ignored.
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    let .Some(third_request) = connection.take() else { assert false; return }
+    let lower_same_authority = fixture.replace("\"snapshotSeq\": 42", "\"snapshotSeq\": 41")
+    assert connection.accept(third_request, 200, lower_same_authority, "")
+    assert !input_status_authority_poll_apply(mut read, mut connection, mut book,
+        mut store, "paired-a", "2026-01-01T00:00:03.000Z")
+    assert read.snapshot_revision == 2u64 && read.latest_snapshot_seq == 42u64
+
+    // A replaced host starts a fresh authority watermark; an older host seq is
+    // not allowed to suppress the new host's first snapshot.
+    connection.disconnect()
+    assert connection.epoch > 1u64
+    connection.phase = .Live
+    connection.grant.access = "test-access"
+    connection.scopes = protocol.ALL_SCOPES
+    connection.host_id = "host-second"
+    connection.endpoint = "https://second.example.test"
+    connection.nonce = "client-second"
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    assert read.latest_snapshot_seq == 0u64 && read.host_id == "host-second"
+    let .Some(swapped_request) = connection.take() else { assert false; return }
+    let sequenced = fixture.replace("\"snapshotSeq\": 42", "\"snapshotSeq\": 5")
+    let new_host_snapshot = sequenced.replace("\"status\": \"idle\"", "\"status\": \"inactive\"")
+    assert connection.accept(swapped_request, 200, new_host_snapshot, "")
+    assert input_status_authority_poll_apply(mut read, mut connection, mut book,
+        mut store, "paired-a", "2026-01-01T00:00:04.000Z")
+    assert read.snapshot_revision == 3u64 && read.latest_snapshot_seq == 5u64
+    assert ict_row(store, "thread-fixture-001").status == "inactive"
+}
+
+test "preserves stored session ref on same provider id and adopts opaque execution identity changes" {
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, ict_thread("thread-1"))
+    input_status_open_thread(mut store, "thread-1")
+    let stored = InputStatusSessionRef {
+        provider_session_id: "session-1",
+        discovered_at: "2026-05-01T12:00:00.000Z",
+        execution_identity: ""
+    }
+    let first = InputStatusRuntimeUpdate {
+        status: "idle", attention: "none", can_resume_with_config: true,
+        session_ref: .Some(stored.clone())
+    }
+    let _ = input_status_apply_runtime_update(mut store, "thread-1", first,
+        "2026-05-01T12:00:00.000Z")
+    let .Some(first_stored) = ict_row(store, "thread-1").session_ref else { assert false; return }
+    assert first_stored == stored
+
+    let reemit = InputStatusRuntimeUpdate {
+        status: "idle", attention: "none", can_resume_with_config: true,
+        session_ref: .Some(InputStatusSessionRef {
+            provider_session_id: "session-1",
+            discovered_at: "2026-05-01T12:05:00.000Z",
+            execution_identity: ""
+        })
+    }
+    let second = input_status_apply_runtime_update(mut store, "thread-1", reemit,
+        "2026-05-01T12:05:00.000Z")
+    assert second.row_reused && !second.row_changed
+    let .Some(kept) = ict_row(store, "thread-1").session_ref else { assert false; return }
+    assert kept.discovered_at == "2026-05-01T12:00:00.000Z"
+
+    let bound = InputStatusSessionRef {
+        provider_session_id: "session-1",
+        discovered_at: "2026-05-01T12:00:00.000Z",
+        execution_identity: "opaque-account-scope"
+    }
+    let third_update = InputStatusRuntimeUpdate {
+        status: "idle", attention: "none", can_resume_with_config: true,
+        session_ref: .Some(bound.clone())
+    }
+    let third = input_status_apply_runtime_update(mut store, "thread-1", third_update,
+        "2026-05-01T12:06:00.000Z")
+    assert third.row_changed && !third.row_reused
+    let .Some(adopted) = ict_row(store, "thread-1").session_ref else { assert false; return }
+    assert adopted == bound
+
+    let reemit_bound = InputStatusRuntimeUpdate {
+        status: "idle", attention: "none", can_resume_with_config: true,
+        session_ref: .Some(InputStatusSessionRef {
+            provider_session_id: "session-1",
+            discovered_at: "2026-05-01T12:10:00.000Z",
+            execution_identity: "opaque-account-scope"
+        })
+    }
+    let _ = input_status_apply_runtime_update(mut store, "thread-1", reemit_bound,
+        "2026-05-01T12:10:00.000Z")
+    let .Some(still_bound) = ict_row(store, "thread-1").session_ref else { assert false; return }
+    assert still_bound.execution_identity == "opaque-account-scope" &&
+        still_bound.discovered_at == "2026-05-01T12:00:00.000Z"
+}
+
+test "snapshot reconcile and catalog session refs preserve stored discovery time and adopt execution identity changes" {
+    let stored = InputStatusSessionRef {
+        provider_session_id: "session-1",
+        discovered_at: "2026-05-01T12:00:00.000Z",
+        execution_identity: ""
+    }
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, InputStatusThread {
+        id: "thread-1", session_ref: .Some(stored.clone()),
+        ..ict_thread("thread-1")
+    })
+    input_status_open_thread(mut store, "thread-1")
+    let same_identity_snapshot = InputStatusSnapshot {
+        snapshot_seq: 1u64,
+        thread: InputStatusThread {
+            id: "thread-1",
+            session_ref: .Some(InputStatusSessionRef {
+                provider_session_id: "session-1",
+                discovered_at: "2026-05-01T12:05:00.000Z",
+                execution_identity: ""
+            }),
+            ..ict_thread("thread-1")
+        }
+    }
+    let applied = input_status_apply_snapshot_with_options(mut store, same_identity_snapshot,
+        "2026-05-01T12:05:00.000Z",
+        InputStatusSnapshotOptions { from_server: true, last_seen_event_seq: .Some(1u64) })
+    assert applied.row_reused && !applied.row_changed
+    let .Some(kept) = ict_row(store, "thread-1").session_ref else { assert false; return }
+    assert kept.discovered_at == "2026-05-01T12:00:00.000Z" && kept.execution_identity.is_empty()
+
+    let bound_snapshot = InputStatusSnapshot {
+        snapshot_seq: 2u64,
+        thread: InputStatusThread {
+            id: "thread-1",
+            session_ref: .Some(InputStatusSessionRef {
+                provider_session_id: "session-1",
+                discovered_at: "2026-05-01T12:05:00.000Z",
+                execution_identity: "opaque-account-scope"
+            }),
+            ..ict_thread("thread-1")
+        }
+    }
+    let _ = input_status_apply_snapshot_with_options(mut store, bound_snapshot,
+        "2026-05-01T12:06:00.000Z",
+        InputStatusSnapshotOptions { from_server: true, last_seen_event_seq: .Some(2u64) })
+    let .Some(adopted) = ict_row(store, "thread-1").session_ref else { assert false; return }
+    assert adopted.execution_identity == "opaque-account-scope" &&
+        adopted.discovered_at == "2026-05-01T12:05:00.000Z"
+
+    let reconcile_store = InputStatusState.new()
+    input_status_add_thread(mut reconcile_store, InputStatusThread {
+        id: "thread-1", session_ref: .Some(stored.clone()),
+        ..ict_thread("thread-1")
+    })
+    let runtime_snapshot = InputStatusRuntimeSnapshot {
+        thread_id: "thread-1", agent_kind: .Some("fixture-agent"),
+        status: "idle", attention: "none", can_resume_with_config: true,
+        session_ref: .Some(InputStatusSessionRef {
+            provider_session_id: "session-1",
+            discovered_at: "2026-05-01T12:05:00.000Z",
+            execution_identity: ""
+        })
+    }
+    let reconciled = input_status_reconcile_runtime_snapshots(mut reconcile_store,
+        [runtime_snapshot], .None, false, "2026-05-01T12:05:00.000Z")
+    assert reconciled.row_reused && !reconciled.row_changed
+    let .Some(reconciled_kept) = ict_row(reconcile_store, "thread-1").session_ref else { assert false; return }
+    assert reconciled_kept.discovered_at == "2026-05-01T12:00:00.000Z"
+
+    let bound_runtime = InputStatusRuntimeSnapshot {
+        thread_id: "thread-1", agent_kind: .Some("fixture-agent"),
+        status: "idle", attention: "none", can_resume_with_config: true,
+        session_ref: .Some(InputStatusSessionRef {
+            provider_session_id: "session-1",
+            discovered_at: "2026-05-01T12:05:00.000Z",
+            execution_identity: "opaque-account-scope"
+        })
+    }
+    let reconciled_bound = input_status_reconcile_runtime_snapshots(mut reconcile_store,
+        [bound_runtime], .None, false, "2026-05-01T12:06:00.000Z")
+    assert reconciled_bound.row_changed
+    let .Some(reconciled_adopted) = ict_row(reconcile_store, "thread-1").session_ref else { assert false; return }
+    assert reconciled_adopted.execution_identity == "opaque-account-scope"
+
+    let catalog_store = InputStatusState.new()
+    input_status_add_thread(mut catalog_store, InputStatusThread {
+        id: "thread-1", session_ref: .Some(stored.clone()),
+        ..ict_thread("thread-1")
+    })
+    let catalog_row = InputStatusThread {
+        id: "thread-1",
+        session_ref: .Some(InputStatusSessionRef {
+            provider_session_id: "session-1",
+            discovered_at: "2026-05-01T12:05:00.000Z",
+            execution_identity: ""
+        }),
+        ..ict_thread("thread-1")
+    }
+    let catalog_result = input_status_apply_catalog_rows(mut catalog_store, [catalog_row], [])
+    assert catalog_result.row_reused && !catalog_result.row_changed
+    let .Some(catalog_kept) = ict_row(catalog_store, "thread-1").session_ref else { assert false; return }
+    assert catalog_kept.discovered_at == "2026-05-01T12:00:00.000Z"
+}
+
+test "working to idle finishes non-visible threads stays idle when visible and preserves finished on idle rebroadcast" {
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, ict_thread("working-thread"))
+    input_status_add_thread(mut store, InputStatusThread { id: "other-thread", ..ict_thread("other-thread") })
+    input_status_open_thread(mut store, "other-thread")
+    let working = InputStatusRuntimeUpdate {
+        status: "working", attention: "working", can_resume_with_config: false
+    }
+    let _ = input_status_apply_runtime_update(mut store, "working-thread", working,
+        "2026-05-01T12:00:00.000Z")
+    let active_row = ict_row(store, "working-thread")
+    assert active_row.status == "working" &&
+        active_row.active_turn_started_at is .Some("2026-05-01T12:00:00.000Z")
+    let idle = InputStatusRuntimeUpdate {
+        status: "idle", attention: "none", can_resume_with_config: true
+    }
+    let _ = input_status_apply_runtime_update(mut store, "working-thread", idle,
+        "2026-05-01T12:01:15.000Z")
+    let finished_row = ict_row(store, "working-thread")
+    assert finished_row.status == "finished"
+    assert finished_row.active_turn_started_at is .None
+    assert finished_row.last_turn_started_at is .Some("2026-05-01T12:00:00.000Z")
+    assert finished_row.last_turn_ended_at is .Some("2026-05-01T12:01:15.000Z")
+    let reemitted = input_status_apply_runtime_update(mut store, "working-thread", idle,
+        "2026-05-01T12:02:00.000Z")
+    assert reemitted.row_reused
+    let still_finished = ict_row(store, "working-thread")
+    assert still_finished.status == "finished"
+    assert still_finished.last_turn_ended_at is .Some("2026-05-01T12:01:15.000Z")
+
+    let visible_store = InputStatusState.new()
+    input_status_add_thread(mut visible_store, ict_thread("working-thread"))
+    input_status_add_thread(mut visible_store, InputStatusThread {
+        id: "other-thread", ..ict_thread("other-thread")
+    })
+    input_status_open_thread(mut visible_store, "working-thread")
+    let _ = input_status_apply_runtime_update(mut visible_store, "working-thread", working,
+        "2026-05-01T12:00:00.000Z")
+    let _ = input_status_apply_runtime_update(mut visible_store, "working-thread", idle,
+        "2026-05-01T12:01:15.000Z")
+    assert ict_row(visible_store, "working-thread").status == "idle"
+}
+
+test "new live runtime overwrites stale active timing and reconcile preserves the live turn start" {
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, InputStatusThread {
+        id: "thread-1", status: "inactive", attention: "none",
+        active_turn_started_at: .Some("2026-04-01T08:00:00.000Z"),
+        ..ict_thread("thread-1")
+    })
+    input_status_open_thread(mut store, "thread-1")
+    let working = InputStatusRuntimeUpdate {
+        status: "working", attention: "working", can_resume_with_config: true
+    }
+    let _ = input_status_apply_runtime_update(mut store, "thread-1", working,
+        "2026-05-02T09:00:00.000Z")
+    let started = ict_row(store, "thread-1")
+    assert started.status == "working" &&
+        started.active_turn_started_at is .Some("2026-05-02T09:00:00.000Z")
+
+    let reconcile_store = InputStatusState.new()
+    input_status_add_thread(mut reconcile_store, InputStatusThread {
+        id: "thread-2", status: "inactive", attention: "none",
+        active_turn_started_at: .Some("2026-05-02T08:57:00.000Z"),
+        ..ict_thread("thread-2")
+    })
+    let runtime_snapshot = InputStatusRuntimeSnapshot {
+        thread_id: "thread-2", agent_kind: .Some("fixture-agent"),
+        status: "working", attention: "working", can_resume_with_config: true
+    }
+    let reconciled = input_status_reconcile_runtime_snapshots(mut reconcile_store,
+        [runtime_snapshot], .None, false, "2026-05-02T09:00:00.000Z")
+    assert reconciled.row_changed
+    let row = ict_row(reconcile_store, "thread-2")
+    assert row.status == "working" &&
+        row.active_turn_started_at is .Some("2026-05-02T08:57:00.000Z")
+}
+
+test "runtime error updates clear on recovery and retain the current message on error repeats" {
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, ict_thread("thread-1"))
+    input_status_open_thread(mut store, "thread-1")
+    let to_error = InputStatusRuntimeUpdate {
+        status: "error", attention: "error", can_resume_with_config: false,
+        error_message: .Some("boom")
+    }
+    let _ = input_status_apply_runtime_update(mut store, "thread-1", to_error,
+        "2026-05-02T09:00:00.000Z")
+    let error_row = ict_row(store, "thread-1")
+    assert error_row.status == "error" && error_row.error_message is .Some("boom")
+    let recover = InputStatusRuntimeUpdate {
+        status: "working", attention: "working", can_resume_with_config: false
+    }
+    let _ = input_status_apply_runtime_update(mut store, "thread-1", recover,
+        "2026-05-02T09:00:01.000Z")
+    let recovered = ict_row(store, "thread-1")
+    assert recovered.status == "working" && recovered.error_message is .None
+    let error_again = InputStatusRuntimeUpdate {
+        status: "error", attention: "error", can_resume_with_config: false
+    }
+    let _ = input_status_apply_runtime_update(mut store, "thread-1", error_again,
+        "2026-05-02T09:00:02.000Z")
+    assert ict_row(store, "thread-1").error_message is .None
+
+    let repeat_store = InputStatusState.new()
+    input_status_add_thread(mut repeat_store, ict_thread("thread-2"))
+    let initial_error = InputStatusRuntimeUpdate {
+        status: "error", attention: "error", can_resume_with_config: false,
+        error_message: .Some("boom")
+    }
+    let _ = input_status_apply_runtime_update(mut repeat_store, "thread-2", initial_error,
+        "2026-05-02T09:00:00.000Z")
+    let repeat = InputStatusRuntimeUpdate {
+        status: "error", attention: "error", can_resume_with_config: false
+    }
+    let repeated = input_status_apply_runtime_update(mut repeat_store, "thread-2", repeat,
+        "2026-05-02T09:00:01.000Z")
+    assert repeated.row_reused
+    assert ict_row(repeat_store, "thread-2").error_message is .Some("boom")
+}
+
+test "reconcile runtime errors drop stale messages reuse equal rows and skip unrequested threads" {
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, ict_thread("thread-1"))
+    let to_error = InputStatusRuntimeSnapshot {
+        thread_id: "thread-1", agent_kind: .None, status: "error", attention: "error",
+        can_resume_with_config: false, error_message: .Some("boom")
+    }
+    let first = input_status_reconcile_runtime_snapshots(mut store, [to_error.clone()],
+        .None, false, "2026-05-02T09:00:00.000Z")
+    assert first.row_changed && ict_row(store, "thread-1").error_message is .Some("boom")
+    let to_idle = InputStatusRuntimeSnapshot {
+        thread_id: "thread-1", agent_kind: .None, status: "idle", attention: "none",
+        can_resume_with_config: false
+    }
+    let _ = input_status_reconcile_runtime_snapshots(mut store, [to_idle],
+        .None, false, "2026-05-02T09:00:01.000Z")
+    assert ict_row(store, "thread-1").error_message is .None
+    let _ = input_status_reconcile_runtime_snapshots(mut store, [to_error.clone()],
+        .None, false, "2026-05-02T09:00:02.000Z")
+    assert ict_row(store, "thread-1").error_message is .Some("boom")
+    let error_without_message = InputStatusRuntimeSnapshot {
+        thread_id: "thread-1", agent_kind: .None, status: "error", attention: "error",
+        can_resume_with_config: false
+    }
+    let _ = input_status_reconcile_runtime_snapshots(mut store, [error_without_message.clone()],
+        .None, false, "2026-05-02T09:00:03.000Z")
+    assert ict_row(store, "thread-1").error_message is .Some("boom")
+    let version = input_status_thread_version(store, "thread-1")
+    let effects_before = store.effects.len()
+    let repeated = input_status_reconcile_runtime_snapshots(mut store,
+        [error_without_message], .None, false, "2026-05-02T09:00:04.000Z")
+    assert repeated.row_reused && !repeated.row_changed
+    assert input_status_thread_version(store, "thread-1") == version
+    assert store.effects.len() == effects_before
+
+    let request_store = InputStatusState.new()
+    input_status_add_thread(mut request_store, ict_thread("thread-1"))
+    input_status_add_thread(mut request_store, InputStatusThread {
+        id: "new-thread", status: "working", attention: "working",
+        ..ict_thread("new-thread")
+    })
+    let new_version = input_status_thread_version(request_store, "new-thread")
+    let _ = input_status_reconcile_runtime_snapshots(mut request_store, [],
+        .Some(["thread-1"]), false, "2026-05-02T09:01:00.000Z")
+    assert ict_row(request_store, "thread-1").status == "inactive"
+    assert ict_row(request_store, "new-thread").status == "working"
+    assert input_status_thread_version(request_store, "new-thread") == new_version
+}
+
+test "runtime turn start clears done while non-working and working rebroadcasts preserve it" {
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, InputStatusThread {
+        id: "thread-1", done: true, done_at: .Some("2026-05-01T00:00:00.000Z"),
+        ..ict_thread("thread-1")
+    })
+    input_status_open_thread(mut store, "thread-1")
+    let start = InputStatusRuntimeUpdate {
+        status: "working", attention: "working", can_resume_with_config: true
+    }
+    let _ = input_status_apply_runtime_update(mut store, "thread-1", start,
+        "2026-05-01T00:00:01.000Z")
+    let started = ict_row(store, "thread-1")
+    assert started.status == "working" && !started.done && started.done_at is .None
+
+    let idle_store = InputStatusState.new()
+    input_status_add_thread(mut idle_store, InputStatusThread {
+        id: "thread-2", done: true, done_at: .Some("2026-05-01T00:00:00.000Z"),
+        ..ict_thread("thread-2")
+    })
+    input_status_open_thread(mut idle_store, "thread-2")
+    let idle = InputStatusRuntimeUpdate {
+        status: "idle", attention: "none", can_resume_with_config: true
+    }
+    let _ = input_status_apply_runtime_update(mut idle_store, "thread-2", idle,
+        "2026-05-01T00:00:02.000Z")
+    let preserved_idle = ict_row(idle_store, "thread-2")
+    assert preserved_idle.status == "idle" && preserved_idle.done &&
+        preserved_idle.done_at is .Some("2026-05-01T00:00:00.000Z")
+
+    let working_store = InputStatusState.new()
+    input_status_add_thread(mut working_store, InputStatusThread {
+        id: "thread-3", status: "working", attention: "working", done: true,
+        done_at: .Some("2026-05-01T00:00:00.000Z"), ..ict_thread("thread-3")
+    })
+    input_status_open_thread(mut working_store, "thread-3")
+    let working = InputStatusRuntimeUpdate {
+        status: "working", attention: "working", can_resume_with_config: true
+    }
+    let _ = input_status_apply_runtime_update(mut working_store, "thread-3", working,
+        "2026-05-01T00:00:03.000Z")
+    let preserved_working = ict_row(working_store, "thread-3")
+    assert preserved_working.status == "working" && preserved_working.done &&
+        preserved_working.done_at is .Some("2026-05-01T00:00:00.000Z")
+}
+
+test "runtime config updates apply while an omitted config preserves the stored value" {
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, InputStatusThread {
+        id: "thread-1", config: "{\"model\":\"fixture-model\",\"effort\":\"low\"}",
+        ..ict_thread("thread-1")
+    })
+    input_status_open_thread(mut store, "thread-1")
+    let update = InputStatusRuntimeUpdate {
+        status: "idle", attention: "none", can_resume_with_config: true,
+        config: .Some("{\"model\":\"fixture-model\",\"effort\":\"high\"}")
+    }
+    let _ = input_status_apply_runtime_update(mut store, "thread-1", update,
+        "2026-01-01T00:00:01.000Z")
+    assert ict_row(store, "thread-1").config == "{\"model\":\"fixture-model\",\"effort\":\"high\"}"
+
+    let omitted_store = InputStatusState.new()
+    input_status_add_thread(mut omitted_store, InputStatusThread {
+        id: "thread-2", config: "{\"model\":\"fixture-model\",\"effort\":\"low\"}",
+        ..ict_thread("thread-2")
+    })
+    let omitted = InputStatusRuntimeUpdate {
+        status: "idle", attention: "none", can_resume_with_config: true
+    }
+    let _ = input_status_apply_runtime_update(mut omitted_store, "thread-2", omitted,
+        "2026-01-01T00:00:02.000Z")
+    assert ict_row(omitted_store, "thread-2").config == "{\"model\":\"fixture-model\",\"effort\":\"low\"}"
+}

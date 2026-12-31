@@ -1,0 +1,193 @@
+namespace state
+
+/// Only the first live request on the selected GUI thread is actionable.
+/// The open serial keeps a mounted button or a delayed response for one
+/// request from answering another, including a reused host request id.
+@derive(Copy, Eq)
+pub enum PromptKind { Closed, Approval, Plan, Rows, Questions, Elicitation, Unsupported }
+
+@derive(Copy, Eq)
+pub enum PromptAction {
+    Choose, EnterOption, Step, Next, Submit, Dismiss, Toggle, Add, Remove
+    Review, Line, ExtendLine, Save, Cancel, Edit, Delete, Revise, Close
+}
+
+pub struct RuntimePrompt {
+    pub kind:PromptKind=.Closed
+    pub thread:str=""
+    pub request:str=""
+    pub opened:u64=0
+    pub summary:str=""
+    pub lead:str=""
+    pub approval:protocol.Approval=protocol.Approval {}
+    pub questions:RequestQuestionsState=RequestQuestionsState {}
+    pub elicitation:Option<RequestElicitationState> = .None
+    pub plan:RequestPlanState=RequestPlanState {}
+    pub view:PromptFields=PromptFields {}
+    pub failed:bool=false
+}
+
+pub fn RuntimePrompt.visible(p:RuntimePrompt) -> bool {p.kind!=.Closed}
+
+fn current_prompt(c:Connection,show:bool) -> Option<u64> {
+    if !show || c.phase!=.Live || c.requests.is_empty() || c.timeline.thread.is_empty() {return .None}
+    let id=c.timeline.thread
+    let at=c.requests.find_index {event=>event.thread==id}
+    if at.is_none() || !(c.workspace.threads.any {row=>row.id==id && !row.archived}) {return .None}
+    at
+}
+
+fn RuntimePrompt.matches(p:RuntimePrompt,e:protocol.RuntimeEvent) -> bool {
+    p.opened!=0 && p.opened==e.opened && p.thread==e.thread && p.request==e.request
+}
+
+fn RuntimePrompt.outstanding(p:RuntimePrompt,c:Connection) -> bool {
+    c.requests.any {e=>p.matches(e)}
+}
+
+priv fn option_ids_safe(options:Vec<protocol.RequestQuestionsOption>) -> bool {
+    if options.len()>256 {return false}
+    let seen=Set.new<str>()
+    for choice in options {
+        if choice.id.is_empty() || !seen.insert(choice.id.clone()) {return false}
+    }
+    true
+}
+
+priv fn unique_fields(q:RequestQuestionsState) -> bool {
+    if q.mode==.Rows {return option_ids_safe(q.rows.options)}
+    if q.form.questions.len()>256 {return false}
+    let seen=Set.new<str>()
+    for entry in q.form.questions {
+        if entry.id.is_empty() || !seen.insert(entry.id.clone()) || !option_ids_safe(entry.options) {return false}
+    }
+    true
+}
+
+fn open_prompt(c:Connection,e:protocol.RuntimeEvent) -> RuntimePrompt {
+    let p=RuntimePrompt {kind:.Unsupported,thread:e.thread.clone(),request:e.request.clone(),opened:e.opened}
+    if e.kind!="request.opened" || e.request.is_empty() || e.opened==0 ||
+        e.payload.len()>4194304 || !protocol.request_type(e.category) {return p}
+    let parsed:Option<RequestElicitationState> =try request_elicitation_state_from_event(e,false)
+    if parsed is .Some(form) {
+        p.kind=.Elicitation
+        p.elicitation=.Some(move form)
+        p.project()
+        return p
+    }
+    let plan=protocol.request_plan_request_from_event(e)
+    if !plan.plan_approval && request_questions_apply_event(mut p.questions,e) {
+        if !unique_fields(p.questions) {return p}
+        if p.questions.mode==.Form {
+            p.kind=.Questions
+        } else {
+            if protocol.request_declares_form(e) {return p}
+            p.kind=.Rows
+            p.summary=e.message.clone()
+            for row in c.workspace.threads {
+                if row.id!=e.thread {continue}
+                for agent in c.providers {
+                    if agent.kind==row.provider {p.lead=agent.name.clone();break}
+                }
+                break
+            }
+        }
+        p.project()
+        return p
+    }
+    let approval:Option<protocol.Approval> =try protocol.approval(e,plan.plan_approval)
+    let .Some(data)=approval else {return p}
+    p.approval=move data
+    p.summary=e.message.clone()
+    if plan.plan_approval {
+        p.kind=.Plan
+        let _=p.plan.request_plan_attach(request_plan_owner_from_connection(c),e.thread,plan,c.permits("thread-send"))
+    } else {p.kind=.Approval}
+    move p
+}
+
+priv fn question_action(mut q:RequestQuestionsState,v:PromptFields,a:PromptAction,i:u64) -> Option<str> {
+    if a==.Dismiss && q.mode==.Form {return .Some(protocol.request_questions_cancel_response())}
+    if a==.Choose || a==.EnterOption {
+        if i>=v.choices.len() {return .None}
+        let id=v.choices[i].id.clone()
+        if q.mode==.Rows {return request_questions_rows_activate_option(mut q,id).response}
+        if a==.EnterOption {return request_questions_form_option_enter(mut q,id).response}
+        return request_questions_form_click_option(mut q,id).response
+    }
+    if q.mode==.Rows {
+        if a==.Submit {return request_questions_rows_submit(q).response}
+        return .None
+    }
+    if a==.Step && i<v.steps.len() {let _=request_questions_form_select_step(mut q,i)}
+    if a==.Next {return request_questions_form_submit(mut q).response}
+    if a==.Submit && v.can_submit {return request_questions_form_submit_early(q).response}
+    .None
+}
+
+priv fn elicitation_action(mut f:RequestElicitationState,v:PromptFields,a:PromptAction,i:u64)
+    -> Option<protocol.RequestElicitationResult> {
+    match a {
+        .Dismiss=>return request_elicitation_decline(f)
+        .Next=>return request_elicitation_enter(mut f)
+        .Submit=>return request_elicitation_accept(f)
+        .Toggle=>{let _=request_elicitation_toggle_boolean(mut f,v.key)}
+        .Step=>{if i<v.steps.len() {let _=request_elicitation_select_step(mut f,i)}}
+        .Add=>{let _=request_elicitation_add_custom_value(mut f,v.key)}
+        .Remove=>{
+            if i<v.custom.len() {let _=request_elicitation_remove_custom_value(mut f,v.key,v.custom[i])}
+        }
+        .Choose | .EnterOption=>{
+            if i>=v.choices.len() {return .None}
+            let id=v.choices[i].id.clone()
+            if v.multiple {let _=request_elicitation_toggle_option(mut f,v.key,id)}
+            else {return request_elicitation_choose_option(mut f,v.key,id,a==.EnterOption)}
+        }
+        _=>()
+    }
+    .None
+}
+
+priv fn plan_action(mut p:RequestPlanState,a:PromptAction,i:u64) -> Option<str> {
+    if a==.Review {let _=p.request_plan_open_review();return .None}
+    if !p.open {return .None}
+    match a {
+        .Close=>p.request_plan_close_review()
+        .Line | .ExtendLine=>{let _=p.request_plan_line_click(RequestPlanLineClick {line:i,shift:a==.ExtendLine})}
+        .Save=>{let _=p.request_plan_submit_comment()}
+        .Cancel=>p.request_plan_cancel_form()
+        .Edit | .Delete=>{
+            let notes=p.request_plan_ordered_notes()
+            if i>=notes.len() {return .None}
+            if a==.Edit {let _=p.request_plan_edit_note(notes[i].id)}
+            else {let _=p.request_plan_remove_note(notes[i].id)}
+        }
+        .Revise=>{
+            if !p.request_plan_request_revision() {return .None}
+            let emitted=p.request_plan_take_flow_effects()
+            if emitted.len()==1 && emitted[0].kind==.Resolve {
+                return .Some(protocol.request_plan_resolve_response_json(emitted[0].option_id))
+            }
+        }
+        _=>()
+    }
+    .None
+}
+
+fn RuntimePrompt.act(mut p:RuntimePrompt,a:PromptAction,i:u64) -> Option<str> {
+    if p.kind==.Approval || p.kind==.Plan {
+        if a==.Choose && i<p.approval.options.len() && !p.plan.open {
+            return .Some(protocol.request_plan_resolve_response_json(p.approval.options[i].id))
+        }
+        if p.kind==.Plan {return plan_action(mut p.plan,a,i)}
+        return .None
+    }
+    let response:Option<str> = .None
+    if p.kind==.Questions || p.kind==.Rows {response=question_action(mut p.questions,p.view,a,i)}
+    if p.kind==.Elicitation && std.mem.replace(mut p.elicitation,.None) is .Some(f) {
+        if elicitation_action(mut f,p.view,a,i) is .Some(result) {response=.Some(result.response_json)}
+        p.elicitation=.Some(move f)
+    }
+    p.project()
+    move response
+}

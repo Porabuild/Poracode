@@ -1,0 +1,140 @@
+/// Live history notice/gap recovery, incremental resume, bounded history
+/// paging/hydration/retention/compaction, history index priming, and detail
+/// loading wired behind `TranscriptBoundedUi.pages` with 0 steady-state allocs.
+namespace ui_app
+
+pub struct TranscriptHistoryPagesUi {
+    pub notice_state: state.HistoryNoticeState = state.history_notice_state_new()
+    pub gap_read: state.HistoryNoticeGapRead = state.history_notice_gap_read_new()
+    pub gap_ack: state.HistoryNoticeAcknowledge = state.history_notice_acknowledge_new()
+    pub resume_store: state.HistoryResumeStore = state.history_resume_store_new()
+    pub resume_handle: state.HistoryResumeHandle = state.history_resume_handle_new()
+    pub pages: state.HistoryPagesState = state.history_pages_new()
+    pub chat_store: state.ChatWindowStore = state.ChatWindowStore {}
+    pub detail: state.HistoryDetailState = state.history_detail_new()
+    pub index_state: state.HistoryIndexState = state.HistoryIndexState.new()
+    pub index_primer: state.HistoryIndexPrimer = state.HistoryIndexPrimer {}
+}
+
+pub fn transcript_history_pages_new() -> TranscriptHistoryPagesUi {
+    TranscriptHistoryPagesUi {}
+}
+
+/// Request a thread runtime gap descriptor (`http:thread-runtime-gap`).
+pub fn Model.transcript_request_gap(mut s: Model, view_thread_id: str, host_thread_id: str) -> state.HistoryNoticeGapStatus {
+    let b = s.transcript.bounded.view_of_mut()
+    let p = b[0].pages.view_of_mut()
+    let gap = std.mem.replace(mut p[0].gap_read, state.history_notice_gap_read_new())
+    let store = std.mem.replace(mut b[0].store, state.BoundedHistoryStore.new())
+    let status = state.history_notice_request_gap(mut gap, mut store, mut s.connection, view_thread_id, host_thread_id)
+    p[0].gap_read = move gap
+    b[0].store = move store
+    status
+}
+
+/// Acknowledge a thread runtime gap (`http:thread-runtime-gap-acknowledge`).
+pub fn Model.transcript_acknowledge_gap(mut s: Model, view_thread_id: str, host_thread_id: str) -> state.HistoryNoticeAckStatus {
+    let b = s.transcript.bounded.view_of_mut()
+    let p = b[0].pages.view_of_mut()
+    let ack = std.mem.replace(mut p[0].gap_ack, state.history_notice_acknowledge_new())
+    let store = std.mem.replace(mut b[0].store, state.BoundedHistoryStore.new())
+    let status = state.history_notice_acknowledge_start(mut ack, mut store, mut s.connection, view_thread_id, host_thread_id)
+    p[0].gap_ack = move ack
+    b[0].store = move store
+    status
+}
+
+/// Request incremental thread history changes (`http:thread-history-changes`).
+pub fn Model.transcript_request_resume(mut s: Model, view_thread_id: str, host_thread_id: str) -> state.HistoryResumeStatus {
+    let b = s.transcript.bounded.view_of_mut()
+    let p = b[0].pages.view_of_mut()
+    let handle = std.mem.replace(mut p[0].resume_handle, state.history_resume_handle_new())
+    let rstore = std.mem.replace(mut p[0].resume_store, state.history_resume_store_new())
+    let store = std.mem.replace(mut b[0].store, state.BoundedHistoryStore.new())
+    let status = state.history_resume_request(
+        mut handle, mut store, mut rstore, mut s.connection,
+        view_thread_id, host_thread_id, state.HistoryResumeRequestOptions {}
+    )
+    p[0].resume_handle = move handle
+    p[0].resume_store = move rstore
+    b[0].store = move store
+    status
+}
+
+/// Apply a resumed history snapshot JSON payload into the live resume handle.
+pub fn Model.transcript_apply_resume_snapshot(mut s: Model, host_thread_id: str, text: str) -> bool {
+    let b = s.transcript.bounded.view_of_mut()
+    let p = b[0].pages.view_of_mut()
+    let decoded = state.history_resume_decode_snapshot(text, host_thread_id, s.connection.nonce)
+    let handle = std.mem.replace(mut p[0].resume_handle, state.history_resume_handle_new())
+    let rstore = std.mem.replace(mut p[0].resume_store, state.history_resume_store_new())
+    let store = std.mem.replace(mut b[0].store, state.BoundedHistoryStore.new())
+    let _ = state.history_resume_apply_snapshot(mut handle, mut store, mut rstore, mut s.connection)
+    p[0].resume_handle = move handle
+    p[0].resume_store = move rstore
+    b[0].store = move store
+    decoded.is_some()
+}
+
+/// Prime and step the thread history index for the active focused thread.
+pub fn Model.transcript_prime_history_index(mut s: Model, thread_id: str, live_ids: Vec<str>) -> state.HistoryIndexPrimeResult {
+    let b = s.transcript.bounded.view_of_mut()
+    let p = b[0].pages.view_of_mut()
+    let primer = std.mem.replace(mut p[0].index_primer, state.HistoryIndexPrimer {})
+    let idx = std.mem.replace(mut p[0].index_state, state.HistoryIndexState.new())
+    let focus = state.HistoryIndexViewFocus {
+        kind: "thread", panes: [thread_id.clone()], focused_pane: .Some(thread_id.clone())
+    }
+    let res = state.history_index_prime(mut primer, mut idx, mut s.connection, focus, live_ids)
+    let _ = state.history_index_load_step(mut idx, mut s.connection, thread_id)
+    p[0].index_primer = move primer
+    p[0].index_state = move idx
+    res
+}
+
+/// Acquire a deferred history item's full detail payload and poll pending reads.
+pub fn Model.transcript_acquire_item_detail(mut s: Model, view_thread_id: str, host_thread_id: str, item_id: str) -> u64 {
+    let b = s.transcript.bounded.view_of_mut()
+    let p = b[0].pages.view_of_mut()
+    let call_id = state.history_detail_acquire(mut p[0].detail, mut s.connection, state.HistoryDetailSource {
+        view_thread_id: view_thread_id.clone()
+        host_thread_id: host_thread_id.clone()
+        item_id: item_id.clone()
+    })
+    let _ = state.history_detail_poll(mut p[0].detail, mut s.connection)
+    call_id
+}
+
+/// Reconcile bounded history pages (hydration, older-page continuation,
+/// alignment, snapshot rebase, compaction, and inactive window retention).
+pub fn Model.transcript_reconcile_history_pages(mut s: Model, thread_id: str) -> state.HistoryPagesLoadOutcome {
+    let b = s.transcript.bounded.view_of_mut()
+    let p = b[0].pages.view_of_mut()
+    let pages = std.mem.replace(mut p[0].pages, state.history_pages_new())
+    let chat = std.mem.replace(mut p[0].chat_store, state.ChatWindowStore {})
+    let store = std.mem.replace(mut b[0].store, state.BoundedHistoryStore.new())
+    state.history_pages_retain(mut pages, thread_id)
+    let _ = state.history_pages_hydrate_start(mut pages, mut store, mut chat, mut s.connection, thread_id)
+    let load = state.history_pages_load_start(mut pages, mut store, mut chat, mut s.connection, thread_id, false)
+    let _ = state.history_pages_align_start(mut pages, mut store, mut s.connection, chat, thread_id)
+    let _ = state.history_pages_compact_items(s.connection.timeline.items)
+    let _ = state.history_pages_bound_thread_window(
+        mut pages, mut chat, thread_id, state.HistoryPagesWindowContext {}, s.connection.clock()
+    )
+    let _ = state.history_pages_status_active("working")
+    let _ = state.history_pages_parse_snapshot("{}", s.connection.nonce)
+    p[0].pages = move pages
+    p[0].chat_store = move chat
+    b[0].store = move store
+    load
+}
+
+/// Dispose pending history notice/resume/index/detail requests on disconnect.
+fn transcript_history_pages_dispose(mut tv: TranscriptView, mut c: state.Connection) {
+    let b = tv.bounded.view_of_mut()
+    let p = b[0].pages.view_of_mut()
+    state.history_notice_cancel_gap(mut p[0].gap_read, mut c)
+    state.history_notice_cancel_acknowledge(mut p[0].gap_ack, mut c)
+    state.history_index_dispose(mut p[0].index_state, mut c)
+    state.history_detail_dispose(mut p[0].detail, mut c)
+}

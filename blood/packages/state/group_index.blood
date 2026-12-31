@@ -1,0 +1,251 @@
+/// Multi-host project grouping and grouped-row presentation. Runs are pure:
+/// every member is a projected workspace-picker row, the group is only this
+/// client's presentation, and no grouping here writes shared settings or host
+/// state. Known origins and manual tokens prove sync membership; name matches
+/// never do.
+namespace state
+
+pub struct GroupIndexOverrides {
+    pub manual_groups: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+}
+
+pub struct GroupIndexGroup {
+    pub id: str
+    pub anchor: WorkspacePickerEntry
+    pub members: Vec<WorkspacePickerEntry> = []
+    pub sync_keys: std.OrderedMap<str, Option<str>> = std.OrderedMap.new<str, Option<str>>()
+}
+
+pub struct GroupIndex {
+    pub groups: Vec<GroupIndexGroup> = []
+    pub group_by_project: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+}
+
+pub struct GroupIndexRow {
+    pub id: str = ""
+    pub group: Option<u64> = .None
+    pub members: Vec<WorkspacePickerEntry> = []
+}
+
+pub fn group_index_manual_groups_equal(left: std.OrderedMap<str, str>, right: std.OrderedMap<str, str>) -> bool {
+    if left.len() != right.len() { return false }
+    let keys = left.keys()
+    for key in keys {
+        if left.get_cloned(key.clone()) != right.get_cloned(key) { return false }
+    }
+    true
+}
+
+/// Device-local canonical machine key for one environment: `local`,
+/// `local/wsl:<distro>`, `remote:<server>` or `remote:<server>/wsl:<distro>`.
+pub fn group_index_entry_environment_key(entry: WorkspacePickerEntry) -> str {
+    let host = entry.host_server()
+    let env = if entry.meta.location_kind == "wsl" { "/wsl:${entry.meta.distro}" } else { "" }
+    if host.is_empty() { "local$env" } else { "remote:$host$env" }
+}
+
+pub fn group_index_project_environment_key(project: Project) -> str {
+    let projects: Vec<Project> = []
+    projects.push(project.clone())
+    let entries = workspace_picker_entries(projects, std.OrderedMap.new<str, str>())
+    if entries.is_empty() { return "local" }
+    group_index_entry_environment_key(entries[0].clone())
+}
+
+priv fn group_index_sync_key(entry: WorkspacePickerEntry, manual_groups: std.OrderedMap<str, str>) -> Option<str> {
+    if entry.meta.home { return .None }
+    let name_key = std.text.lower(entry.meta.name.trim())
+    if name_key.is_empty() {
+        if entry.repo_key.is_empty() { return .None }
+        return .Some(entry.repo_key.clone())
+    }
+    if manual_groups.get_view(entry.meta.id.clone()) is .Some(token) {
+        return .Some("manual:$token")
+    }
+    if entry.repo_key.is_empty() { return .None }
+    .Some(entry.repo_key.clone())
+}
+
+pub fn group_index_derive_entries(entries: [WorkspacePickerEntry], overrides: GroupIndexOverrides) -> GroupIndex {
+    let manual_groups = overrides.manual_groups.clone()
+    let base = workspace_picker_derive_groups(entries, manual_groups)
+    let result = GroupIndex {}
+    let group_index = 0u64
+    for base_group in base.groups {
+        let members = base_group.members.clone()
+        let anchor = members[0].clone()
+        let sync_keys: std.OrderedMap<str, Option<str>> = std.OrderedMap.new<str, Option<str>>()
+        for member in members {
+            let key = group_index_sync_key(member, manual_groups)
+            sync_keys.insert(member.meta.id.clone(), move key)
+            result.group_by_project.insert(member.meta.id.clone(), group_index)
+        }
+        result.groups.push(GroupIndexGroup {
+            id: base_group.id.clone()
+            anchor: anchor
+            members: move members
+            sync_keys: move sync_keys
+        })
+        group_index += 1
+    }
+    move result
+}
+
+/// Group per-host rows using the existing workspace-picker projection and
+/// ranking. `repo_keys` is keyed by project id and carries only confirmed
+/// origin identities.
+pub fn group_index_derive(
+    projects: [Project],
+    repo_keys: std.OrderedMap<str, str>,
+    overrides: GroupIndexOverrides,
+) -> GroupIndex {
+    let entries = workspace_picker_entries(projects, repo_keys)
+    group_index_derive_entries(entries, overrides)
+}
+
+pub fn group_index_separate_from_group(overrides: GroupIndexOverrides, project_id: str) -> GroupIndexOverrides {
+    let next = GroupIndexOverrides {}
+    next.manual_groups = overrides.manual_groups.clone()
+    next.manual_groups.insert(project_id.clone(), "solo:$project_id")
+    move next
+}
+
+priv fn group_index_token_used(groups: std.OrderedMap<str, str>, token: str) -> bool {
+    let values = groups.values()
+    for value in values {
+        if value == token { return true }
+    }
+    false
+}
+
+priv fn group_index_fresh_token(overrides: GroupIndexOverrides, members: [WorkspacePickerEntry]) -> str {
+    let ids: Vec<str> = []
+    for member in members { ids.push(member.meta.id.clone()) }
+    ids.sort()
+    let candidate = "group:"
+    for id in ids {
+        candidate.push("${id.len()}:$id")
+    }
+    let token = candidate.clone()
+    let attempt = 0u64
+    while group_index_token_used(overrides.manual_groups, token) {
+        attempt += 1
+        token = "${candidate}#$attempt"
+    }
+    token
+}
+
+priv fn group_index_pin_together(overrides: GroupIndexOverrides, members: [WorkspacePickerEntry]) -> GroupIndexOverrides {
+    let token = group_index_fresh_token(overrides, members)
+    let next = GroupIndexOverrides {}
+    next.manual_groups = overrides.manual_groups.clone()
+    for member in members {
+        next.manual_groups.insert(member.meta.id.clone(), token.clone())
+    }
+    move next
+}
+
+pub fn group_index_combine_groups(
+    overrides: GroupIndexOverrides,
+    target: GroupIndexGroup,
+    other: GroupIndexGroup,
+) -> Option<GroupIndexOverrides> {
+    if target.id == other.id { return .None }
+    let environments = Set.new<str>()
+    for member in target.members {
+        let _ = environments.insert(group_index_entry_environment_key(member))
+    }
+    for member in other.members {
+        if environments.contains(group_index_entry_environment_key(member)) { return .None }
+    }
+    let members: Vec<WorkspacePickerEntry> = []
+    for member in target.members { members.push(member.clone()) }
+    for member in other.members { members.push(member.clone()) }
+    .Some(group_index_pin_together(overrides, members))
+}
+
+pub fn group_index_link_group_members(overrides: GroupIndexOverrides, group: GroupIndexGroup) -> GroupIndexOverrides {
+    group_index_pin_together(overrides, group.members)
+}
+
+pub fn group_index_synced_members(group: GroupIndexGroup, project_id: str) -> Vec<WorkspacePickerEntry> {
+    let key: Option<str> = group.sync_keys.get_cloned(project_id.clone()) ?? .None
+    let result: Vec<WorkspacePickerEntry> = []
+    for member in group.members {
+        let member_key: Option<str> = group.sync_keys.get_cloned(member.meta.id.clone()) ?? .None
+        let include = member.meta.id == project_id
+        if !include {
+            if key is .Some(_) && member_key == key { include = true }
+        }
+        if include { result.push(member.clone()) }
+    }
+    move result
+}
+
+pub fn group_index_unconfirmed_members(group: GroupIndexGroup, project_id: str) -> Vec<WorkspacePickerEntry> {
+    let synced_ids = Set.new<str>()
+    let synced = group_index_synced_members(group, project_id)
+    for member in synced { let _ = synced_ids.insert(member.meta.id.clone()) }
+    let result: Vec<WorkspacePickerEntry> = []
+    for member in group.members {
+        if !synced_ids.contains(member.meta.id) { result.push(member.clone()) }
+    }
+    move result
+}
+
+/// Collapse listed rows into one row per logical project keeping the list's
+/// first appearance order and the group's member order. Reuses the workspace
+/// picker row collapser so both surfaces agree on listed membership.
+pub fn group_index_rows(projects: [Project], index: GroupIndex) -> Vec<GroupIndexRow> {
+    let entries = workspace_picker_entries(projects, std.OrderedMap.new<str, str>())
+    let picker_groups: Vec<WorkspacePickerGroup> = []
+    for group in index.groups {
+        picker_groups.push(WorkspacePickerGroup { id: group.id.clone(), members: group.members.clone() })
+    }
+    let base = WorkspacePickerGroupIndex {
+        groups: picker_groups
+        group_by_project: index.group_by_project.clone()
+    }
+    let picker_rows = workspace_picker_group_rows(entries, base)
+    let result: Vec<GroupIndexRow> = []
+    for row in picker_rows {
+        let group_membership: Option<u64> = .None
+        if !row.members.is_empty() {
+            group_membership = index.group_by_project.get_cloned(row.members[0].meta.id.clone())
+        }
+        result.push(GroupIndexRow { id: row.id.clone(), group: move group_membership, members: row.members.clone() })
+    }
+    move result
+}
+
+/// Pick the usable member this client chose most recently, else the first
+/// usable member in group order.
+pub fn group_index_pick_member(
+    members: [WorkspacePickerEntry],
+    is_usable: WorkspacePickerEntry -> bool,
+    last_used_at: std.OrderedMap<str, f64>,
+) -> Option<WorkspacePickerEntry> {
+    let best: Option<WorkspacePickerEntry> = .None
+    let best_at: Option<f64> = .None
+    for member in members {
+        if !is_usable(member) { continue }
+        let at = last_used_at.get_cloned(member.meta.id.clone())
+        if best is .None {
+            best = .Some(member.clone())
+            best_at = at
+            continue
+        }
+        if at is .Some(value) {
+            if best_at is .Some(current) {
+                if value > current {
+                    best = .Some(member.clone())
+                    best_at = .Some(value)
+                }
+            } else {
+                best = .Some(member.clone())
+                best_at = .Some(value)
+            }
+        }
+    }
+    move best
+}

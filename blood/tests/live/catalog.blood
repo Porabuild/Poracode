@@ -1,0 +1,78 @@
+namespace live
+
+/// Read an independent manual-order catalog while the foreground session
+/// keeps its own projection. Check both the initial page and the full tail.
+priv fn catalog(input:std.json.Cursor)
+    needs {transport_native.Network,std.sys.Clock,std.sys.Stdio}
+    fails {Check,std.sys.IoError,std.Malformed,std.json.Bad,protocol.InvalidLink,protocol.Rejection,transport_native.Failure} {
+    let c=open_connection(input)?
+    let ws=open_live(mut c)?
+    defer {transport_native.Socket.close(move ws)}
+    flush(mut c,mut ws)?
+    let page=state.CatalogWalkAdapter.new(c,"paired")
+    page.walk.configure_consumer("main",["paired"],true)
+    let .Some(_id)=page.request_shell("paired") else {fail Check {step:"catalog shell"}}
+    page.poll(mut c)
+    let .Some(shell)=c.take() else {fail Check {step:"catalog missing initial request"}}
+    if shell.operation!="shell-snapshot" {fail Check {step:"catalog command"}}
+    exchange(mut c,shell)?
+    page.poll(mut c)
+    if page.walk.runtime_thread_ids("paired").len()!=100 {fail Check {step:"catalog first paint ${page.walk.runtime_thread_ids("paired").len()}"}}
+    let threads=0u64
+    let projects=0u64
+    for _i in 0..64 {
+        page.tick(mut c,0)
+        let .Some(req)=c.take() else {break}
+        if req.operation=="thread-list" {threads+=1}
+        if req.operation=="project-list" {projects+=1}
+        exchange(mut c,req)?
+    }
+    let ids=page.walk.runtime_thread_ids("paired")
+    if !page.jobs.is_empty() || !c.receipts_idle() || !page.walk.errors.is_empty() {
+        fail Check {step:"catalog receipts ${page.jobs.len()}/${c.receipts_idle()} errors=${page.walk.errors.len()}"}
+    }
+    if threads<2 || projects<1 || ids!=page.walk.app_thread_ids("paired") || !ids.contains("ordered-106") {
+        fail Check {step:"catalog tail $threads $projects ${ids.len()}"}
+    }
+    let previous=0u64
+    for i in 0..107u64 {
+        let .Some(pos)=ids.find_index {row=>row=="ordered-$i"} else {fail Check {step:"missing manual row $i"}}
+        if i>0 && pos<=previous {fail Check {step:"manual order $i"}}
+        previous=pos
+    }
+    if !page.walk.app_project_ids("paired").contains("smoke-project") {fail Check {step:"catalog project list"}}
+    let want_threads:Vec<str>=["ordered-106","absent-thread"]
+    let want_projects:Vec<str>=["smoke-project","absent-project"]
+    let query:Option<str>=try protocol.catalog_walk_membership_body(want_threads,want_projects)
+    let .Some(body)=query else {fail Check {step:"membership body"}}
+    let member=c.request_json("catalog-membership",state.Command {body:move body})?
+    flush(mut c,mut ws)?
+    let .Some(reply)=c.receipt(member) else {fail Check {step:"membership receipt"}}
+    let present_threads:Option<Vec<str>>=try protocol.catalog_walk_membership_ids(reply.data,want_threads,true)
+    let present_projects:Option<Vec<str>>=try protocol.catalog_walk_membership_ids(reply.data,want_projects,false)
+    if !reply.ok() || present_threads!=.Some(["ordered-106"]) || present_projects!=.Some(["smoke-project"]) {
+        fail Check {step:"membership projection ${reply.code}"}
+    }
+    let queue=state.CatalogWalkCommands.new(c.nonce)
+    let options=state.CatalogWalkDispatchOptions.for_connection(c)
+    let move_id=queue.dispatch_thread_reorder(state.CatalogWalkReorderRequest {endpoint:c.endpoint.clone(),
+        project_id:"smoke-project", target_id:"ordered-0",placement:"before",thread_ids:["ordered-106"]},.None,options)
+    let .Some(dispatch)=queue.next_dispatch() else {fail Check {step:"manual reorder capability"}}
+    let .Some(token)=state.catalog_walk_send_command(mut c,dispatch) else {fail Check {step:"manual reorder authority"}}
+    flush(mut c,mut ws)?
+    let .Some(ack)=c.receipt(token) else {fail Check {step:"manual reorder receipt"}}
+    if !ack.ok() || !queue.complete(move_id,true,"") {fail Check {step:"manual reorder ${ack.code} ${ack.error}"}}
+    page.walk.reset_resync("paired")
+    for _i in 0..64 {
+        page.tick(mut c,600)
+        let .Some(req)=c.take() else {break}
+        exchange(mut c,req)?
+    }
+    let reordered=page.walk.runtime_thread_ids("paired")
+    let .Some(from)=reordered.find_index {entry=>entry=="ordered-106"} else {fail Check {step:"missing moved row"}}
+    let .Some(to)=reordered.find_index {entry=>entry=="ordered-0"} else {fail Check {step:"missing anchor row"}}
+    if from+1!=to || reordered!=page.walk.app_thread_ids("paired") || !page.jobs.is_empty() || !c.receipts_idle() {
+        fail Check {step:"reorder convergence $from $to"}
+    }
+    std.sys.Stdio.write_out("PASS bounded catalog manual=107 first=100 retained=0\n")?
+}

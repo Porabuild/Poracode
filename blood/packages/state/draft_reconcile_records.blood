@@ -1,0 +1,189 @@
+namespace state
+
+priv fn dr_schedule(mut window: DraftReconcileWindow) {
+    if window.timer_active { return }
+    window.next_timer_generation += 1
+    window.timer_generation = window.next_timer_generation
+    window.timer_active = true
+    window.effects.push(DraftReconcileEffect {
+        kind: .ScheduleFlush,
+        delay_ms: DRAFT_RECONCILE_AUTOSAVE_DELAY_MS,
+        generation: window.timer_generation
+    })
+}
+
+priv fn dr_stop_timer(mut window: DraftReconcileWindow) {
+    if !window.timer_active { return }
+    window.effects.push(DraftReconcileEffect {
+        kind: .CancelFlush,
+        generation: window.timer_generation
+    })
+    window.timer_active = false
+}
+
+priv fn dr_push_backup(mut window: DraftReconcileWindow, id: str, kind: str, owner_id: str,
+    checkpoint: DraftDeliveryCheckpoint) {
+    let record = DraftDeliveryRecord {
+        id: id.clone(),
+        draft_id: checkpoint.draft_id.clone(),
+        scope: protocol.draft_delivery_scope_json(kind, owner_id),
+        revision: checkpoint.revision,
+        target: protocol.DRAFT_RECONCILE_LOCAL_CHECKPOINT_TARGET.clone(),
+        fingerprint: protocol.draft_delivery_content_json(checkpoint.content),
+        state: "failed",
+        content: DraftDeliveryEnvelope {
+            checkpoint: checkpoint.clone(),
+            segments: [],
+            intent: "",
+            configuration_json: "{}",
+            recovery_content: checkpoint.content.clone()
+        },
+        assets: protocol.draft_reconcile_content_asset_paths(checkpoint.content)
+    }
+    window.effects.push(DraftReconcileEffect { kind: .BackupRecovery, backup: move record })
+}
+
+priv fn dr_push_reclamation(mut window: DraftReconcileWindow,
+    previous: protocol.DraftDeliveryContent, retained: protocol.DraftDeliveryContent) {
+    let retained_paths = protocol.draft_reconcile_content_asset_paths(retained)
+    let paths: Vec<str> = []
+    for path in protocol.draft_reconcile_content_asset_paths(previous) {
+        if !retained_paths.contains(path) && !paths.contains(path) {
+            paths.push(path.clone())
+        }
+    }
+    if !paths.is_empty() {
+        window.effects.push(DraftReconcileEffect { kind: .QueueReclamation, paths: move paths })
+    }
+}
+
+priv fn dr_report_failure(mut window: DraftReconcileWindow) {
+    if window.reported { return }
+    window.reported = true
+    window.effects.push(DraftReconcileEffect { kind: .NotifySaveFailed })
+}
+
+priv fn dr_read_record(mut window: DraftReconcileWindow, kind: str, owner_id: str,
+    storage: Vec<DraftReconcileStorageEntry>, journal_entries: Vec<DraftReconcileJournal>)
+    -> Option<DraftDeliveryCheckpoint> {
+    match dr_find_pending(window, kind, owner_id) {
+        .Some(index) => {
+            if window.pending[index].removal { return .None }
+            return .Some(window.pending[index].checkpoint.clone())
+        }
+        .None => ()
+    }
+    match dr_find_cache(window, kind, owner_id) {
+        .Some(index) => {
+            if window.records[index].removal { return .None }
+            return .Some(window.records[index].checkpoint.clone())
+        }
+        .None => ()
+    }
+    let raw = dr_storage_get(storage, .Record, kind, owner_id)
+    let raw_present = raw.is_some()
+    let raw_value = raw.clone() ?? ""
+    dr_observed_set(mut window, kind, owner_id, raw_present, raw_value)
+    for entry in journal_entries {
+        if !entry.name_valid || entry.draft_kind != kind || entry.owner_id != owner_id { continue }
+        let base_matches = dr_opt_equal(entry.base_present, entry.base, raw_present, raw_value)
+        if !base_matches { continue }
+        if entry.removal {
+            dr_pending_set(mut window, kind, owner_id, true, DraftDeliveryCheckpoint {})
+            dr_cache_set(mut window, kind, owner_id, true, DraftDeliveryCheckpoint {})
+            dr_schedule(mut window)
+            return .None
+        }
+        if !entry.record_valid { continue }
+        let checkpoint = dr_checkpoint_from_record(kind, owner_id, entry.record)
+        dr_pending_set(mut window, kind, owner_id, false, checkpoint)
+        dr_cache_set(mut window, kind, owner_id, false, checkpoint)
+        dr_schedule(mut window)
+        return .Some(checkpoint)
+    }
+    if raw_present {
+        let parsed = protocol.draft_reconcile_record_parse(raw_value)
+        if parsed.kind == .Ok {
+            let checkpoint = dr_checkpoint_from_record(kind, owner_id, parsed.record)
+            dr_cache_set(mut window, kind, owner_id, false, checkpoint)
+            return .Some(checkpoint)
+        }
+        return .None
+    }
+    let legacy = dr_storage_get(storage, .Legacy, kind, owner_id)
+    if legacy.is_none() { return .None }
+    let legacy_raw = legacy.clone() ?? ""
+    let fingerprint = protocol.draft_reconcile_legacy_fingerprint(legacy_raw)
+    let marker = dr_storage_get(storage, .Migration, kind, owner_id)
+    if marker is .Some(value) && value == fingerprint { return .None }
+    let parsed_legacy = protocol.draft_reconcile_parse_legacy_content(legacy_raw)
+    if !parsed_legacy.ok { return .None }
+    let record = protocol.DraftReconcileRecord {
+        draft_id: dr_new_id(mut window, "draft"),
+        revision: 0,
+        content: parsed_legacy.content.clone(),
+        has_legacy_fingerprint: true,
+        legacy_fingerprint: move fingerprint
+    }
+    let checkpoint = dr_checkpoint_from_record(kind, owner_id, record)
+    dr_legacy_observed_set(mut window, kind, owner_id, legacy_raw)
+    dr_cache_set(mut window, kind, owner_id, false, checkpoint)
+    dr_pending_set(mut window, kind, owner_id, false, checkpoint)
+    dr_schedule(mut window)
+    .Some(checkpoint)
+}
+
+priv fn dr_save_record(mut window: DraftReconcileWindow, kind: str, owner_id: str,
+    content: protocol.DraftDeliveryContent, storage: Vec<DraftReconcileStorageEntry>,
+    journal_entries: Vec<DraftReconcileJournal>) {
+    let previous = dr_read_record(mut window, kind, owner_id, storage, journal_entries)
+    if !dr_observed_has(window, kind, owner_id) {
+        let raw = dr_storage_get(storage, .Record, kind, owner_id)
+        let present = raw.is_some()
+        let value = raw.clone() ?? ""
+        dr_observed_set(mut window, kind, owner_id, present, value)
+    }
+    let identity = dr_moved_take(mut window, kind, owner_id)
+    let has_identity = identity.is_some()
+    let moved_identity = identity.clone() ?? DrMovedIdentity {}
+    let has_previous = previous.is_some()
+    let previous_checkpoint = previous.clone() ?? DraftDeliveryCheckpoint {}
+    let content_json = protocol.draft_delivery_content_json(content)
+    if !has_identity && has_previous {
+        if protocol.draft_delivery_content_json(previous_checkpoint.content) == content_json {
+            return
+        }
+    }
+    let draft_id = if has_identity {
+        moved_identity.draft_id.clone()
+    } else if has_previous {
+        previous_checkpoint.draft_id.clone()
+    } else {
+        dr_new_id(mut window, "draft")
+    }
+    let revision = if has_identity {
+        moved_identity.revision
+    } else if has_previous {
+        previous_checkpoint.revision + 1
+    } else {
+        1
+    }
+    let record = protocol.DraftReconcileRecord {
+        format_version: protocol.DRAFT_RECONCILE_RECORD_FORMAT_VERSION,
+        draft_id: move draft_id,
+        revision: revision,
+        content: content.clone(),
+        has_selection: previous_checkpoint.has_selection,
+        selection_json: previous_checkpoint.selection_json.clone(),
+        has_legacy_fingerprint: previous_checkpoint.has_legacy_fingerprint,
+        legacy_fingerprint: previous_checkpoint.legacy_fingerprint.clone()
+    }
+    let checkpoint = dr_checkpoint_from_record(kind, owner_id, record)
+    dr_cache_set(mut window, kind, owner_id, false, checkpoint)
+    dr_pending_set(mut window, kind, owner_id, false, checkpoint)
+    let paths = protocol.draft_reconcile_content_asset_paths(content)
+    if !paths.is_empty() {
+        window.effects.push(DraftReconcileEffect { kind: .ProtectReferences, paths: move paths })
+    }
+    dr_schedule(mut window)
+}

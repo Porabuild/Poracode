@@ -1,0 +1,51 @@
+namespace protocol
+
+priv fn origin_key(link:str) -> str {
+    let source=RemoteInfo {url:link.clone(),platform:"unknown",owner:"SDSLeon",repo:"lightcode"}
+    project_repo_key("project","",.Some(source))
+}
+
+test "confirmed repository identities preserve deployment scope and strip private URL fields" {
+    let main="https://github.com/sdsleon/lightcode"
+    assert origin_key("https://github.com/SDSLeon/lightcode.git")==main
+    assert origin_key("https://github.com/SDSLeon/lightcode")==main
+    assert origin_key("https://gitlab.com/SDSLeon/lightcode.git")!=main
+    assert origin_key("https://user:example@GitHub.com:443/SDSLeon/lightcode.git/?extra=foo#fragment")==main
+    for alias in ["gh-personal:sdsleon/Lightcode.git","git@github.com:sdsleon/Lightcode.git",
+        "ssh://git@github.com/sdsleon/Lightcode.git","git@gitlab-work:sdsleon/Lightcode.git"] {
+        assert origin_key(alias).is_empty()
+    }
+    assert project_repo_key("project","",.None).is_empty()
+    for blank in [""," "] {
+        let missing=RemoteInfo {url:main.clone(),platform:"github",owner:blank.clone(),repo:"Lightcode"}
+        assert project_repo_key("project","",.Some(missing)).is_empty()
+    }
+    for (a,b) in [("https://gitlab.com/group/one/app.git","https://gitlab.com/group/two/app.git"),
+        ("https://dev.azure.com/first/project/_git/app","https://dev.azure.com/second/project/_git/app"),
+        ("https://git.example/gitlab/team/app.git","https://git.example/other/team/app.git")] {
+        assert !origin_key(a).is_empty() && !origin_key(b).is_empty() && origin_key(a)!=origin_key(b)
+    }
+    assert origin_key("https://dev.azure.com/First/project/_git/app")=="https://dev.azure.com/first/project/app"
+    assert origin_key("https://host.example/g/%2Fescape.git").is_empty()
+    assert origin_key("https://host.example/g/%2e%2e/other").is_empty()
+    assert origin_key("https://host.example/g/a+b.git")=="https://host.example/g/a+b"
+}
+
+priv fn pr_ids(rows:Vec<Project>) -> Vec<str> {
+    let result=dedupe_projects(rows)
+    result.map {row=>row.id.clone()}
+}
+
+test "duplicate project choice is independent of arrival order and keeps unknown origins" {
+    let local=Project {id:"local",name:"Local",location:"{}",repo_key:"sdsleon/lightcode"}
+    let remote=Project {id:"mirror",name:"Mirror",location:"{}",remote_server:"one",repo_key:"sdsleon/lightcode"}
+    let mirror2=Project {id:"second",remote_server:"two",..remote.clone()}
+    let local2=Project {id:"other",..local.clone()}
+    assert pr_ids([local.clone(),remote.clone()])==["local"]
+    assert pr_ids([remote.clone(),local.clone()])==["local"]
+    assert pr_ids([remote,mirror2])==["mirror"]
+    assert pr_ids([local.clone(),local2])==["local"]
+    let unknown=Project {id:"unknown-a",name:"First",location:"{}"}
+    assert pr_ids([local.clone(),Project {id:"other",repo_key:"sdsleon/other",..local},
+        unknown.clone(),Project {id:"unknown-b",..unknown}])==["local","other","unknown-a","unknown-b"]
+}

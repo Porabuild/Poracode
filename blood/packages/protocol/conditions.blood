@@ -1,0 +1,168 @@
+namespace protocol
+
+/// ECMAScript converts finite primitive numbers using their shortest
+/// round-trippable digits and decimal notation in [1e-6, 1e21).
+pub fn number_label(value: f64) -> str {
+    if value == 0.0 { return "0" }
+    if !value.is_finite() {
+        if value.is_nan() { return "NaN" }
+        return if value < 0.0 { "-Infinity" } else { "Infinity" }
+    }
+    let raw = ""
+    raw.push_f64_shortest(if value < 0.0 { -value } else { value })
+    let stop = raw.find("e") ?? raw.find("E") ?? raw.len()
+    let power = 0i64
+    if stop < raw.len() {
+        let start = if raw.byte(stop + 1) == 43 { stop + 2 } else { stop + 1 }
+        power = std.num.parse_i64(raw[start..raw.len()]) ?? 0i64
+    }
+    let point = (raw.find(".") ?? stop).to_i64() + power
+    let digits = raw[0..stop].clone().replace(".", "")
+    let a = 0u64
+    let b = digits.len()
+    while a < b && digits.byte(a) == 48 { a += 1 }
+    while b > a && digits.byte(b - 1) == 48 { b -= 1 }
+    if a == b { return "0" }
+    point -= a.to_i64()
+    let out = if value < 0.0 { "-" } else { "" }
+    if point > 21 || point <= -6 {
+        out.push(digits[a..a + 1])
+        if b > a + 1 { out.push("."); out.push(digits[a + 1..b]) }
+        out.push(if point > 0 { "e+" } else { "e" })
+        out.push("${point - 1}")
+    } else if point <= 0 {
+        out.push("0.")
+        out.push(std.text.repeat("0", (-point).to_u64()))
+        out.push(digits[a..b])
+    } else if point.to_u64() >= b - a {
+        out.push(digits[a..b])
+        out.push(std.text.repeat("0", point.to_u64() - (b - a)))
+    } else {
+        out.push(digits[a..a + point.to_u64()])
+        out.push(".")
+        out.push(digits[a + point.to_u64()..b])
+    }
+    move out
+}
+
+priv struct ClauseToken {
+    kind: str
+    word: str = ""
+}
+
+priv struct Clause {
+    tokens: Vec<ClauseToken> = []
+    at: u64 = 0
+}
+
+priv struct Term {
+    string: str
+    truth: bool
+}
+
+priv fn flag(value: bool) -> Term {
+    Term { truth: value, string: if value { "true" } else { "false" } }
+}
+
+priv fn context_term(data: std.json.Cursor, key: str) -> Term fails { std.json.Bad } {
+    let .Some(value) = data.get_field(key)? else { return flag(false) }
+    match value.kind()? {
+        .Str => {
+            let text = value.as_str()?
+            Term { truth: !text.is_empty(), string: move text }
+        }
+        .Number => {
+            let n = value.as_f64()?
+            Term { truth: n != 0.0, string: number_label(n) }
+        }
+        .Bool => flag(value.as_bool()?)
+        _ => flag(false)
+    }
+}
+
+priv fn clause_tokens(text: str) -> Clause fails { Rejection } {
+    let p = Clause {}
+    let i = 0u64
+    while i < text.len() {
+        let step = std.text.decode_char(text, i)
+        if js_space(step.c) { i += step.len; continue }
+        let ch = text.byte(i)
+        let start = i
+        i += 1
+        if i < text.len() {
+            let next = text.byte(i)
+            if (ch == 38 && next == 38) || (ch == 124 && next == 124) || ((ch == 61 || ch == 33) && next == 61) {
+                i += 1
+                p.tokens.push(ClauseToken { kind: text[start..i].clone() })
+                continue
+            }
+        }
+        if ch == 33 || ch == 40 || ch == 41 {
+            p.tokens.push(ClauseToken { kind: text[start..i].clone() })
+        } else if ch == 39 || ch == 34 {
+            while i < text.len() && text.byte(i) != ch { i += 1 }
+            p.tokens.push(ClauseToken { kind: "text", word: text[start + 1..i].clone() })
+            if i < text.len() { i += 1 }
+        } else {
+            if ch != 95 && !std.text.is_ascii_alpha(ch) { fail .Invalid }
+            while i < text.len() {
+                let b = text.byte(i)
+                if b != 95 && b != 46 && b != 45 && !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b) { break }
+                i += 1
+            }
+            p.tokens.push(ClauseToken { kind: "key", word: text[start..i].clone() })
+        }
+    }
+    move p
+}
+
+priv fn Clause.take(mut p: Clause, kind: str) -> bool {
+    if p.at >= p.tokens.len() || p.tokens[p.at].kind != kind { return false }
+    p.at += 1
+    true
+}
+
+priv fn parse_term(mut p: Clause, context: std.json.Cursor, depth: u64) -> Term fails { std.json.Bad, Rejection } {
+    if p.at >= p.tokens.len() { return flag(false) }
+    let i = p.at
+    p.at += 1
+    if p.tokens[i].kind == "key" { return context_term(context, p.tokens[i].word)? }
+    if p.tokens[i].kind == "text" {
+        return Term { truth: !p.tokens[i].word.is_empty(), string: p.tokens[i].word.clone() }
+    }
+    if p.tokens[i].kind == "(" {
+        if depth >= 128 { fail .Limit }
+        let truth = disjunction(mut p, context, depth + 1)?
+        return flag(p.take(")") && truth)
+    }
+    flag(false)
+}
+
+priv fn comparison(mut p: Clause, context: std.json.Cursor, depth: u64) -> bool fails { std.json.Bad, Rejection } {
+    let inverse = false
+    while p.take("!") { inverse = !inverse }
+    let a = parse_term(mut p, context, depth)?
+    let truth = if p.take("==") { a.string == parse_term(mut p, context, depth)?.string }
+        else if p.take("!=") { a.string != parse_term(mut p, context, depth)?.string }
+        else { a.truth }
+    inverse != truth
+}
+
+priv fn conjunction(mut p: Clause, context: std.json.Cursor, depth: u64) -> bool fails { std.json.Bad, Rejection } {
+    let value = comparison(mut p, context, depth)?
+    while p.take("&&") { value = comparison(mut p, context, depth)? && value }
+    value
+}
+
+priv fn disjunction(mut p: Clause, context: std.json.Cursor, depth: u64) -> bool fails { std.json.Bad, Rejection } {
+    let value = conjunction(mut p, context, depth)?
+    while p.take("||") { value = conjunction(mut p, context, depth)? || value }
+    value
+}
+
+pub fn evaluate_when(clause: str, context: std.json.Cursor) -> bool fails { std.json.Bad, Rejection } {
+    let parsed = clause_tokens(clause)?
+    if parsed.tokens.is_empty() { return true }
+    let value = disjunction(mut parsed, context, 0)?
+    parsed.at == parsed.tokens.len() && value
+}

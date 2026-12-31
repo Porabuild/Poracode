@@ -1,0 +1,218 @@
+namespace state
+
+/// Binds the portable bounded-catalog controller to a real `Connection`:
+/// every outbound read is a scoped `request_json`, every reply is consumed
+/// through the stable receipt token, and stale epochs or cancelled jobs call
+/// `release_read` so suspended replies are discarded without retaining bytes.
+pub struct CatalogWalkToken {
+    pub engine_id: u64 = 0
+    pub token: u64 = 0
+    pub epoch: u64 = 0
+    pub host: str = ""
+    pub connection: str = ""
+}
+
+/// Request numbers are local to one session. Match the exact endpoint
+/// including an environment prefix, even if two peers share one origin.
+pub struct CatalogAuthority {
+    pub client:str
+    pub endpoint:str
+    pub host:str
+    pub epoch:u64
+}
+
+pub fn CatalogAuthority.capture(c:Connection) -> CatalogAuthority {
+    CatalogAuthority {client:c.nonce.clone(),endpoint:c.endpoint.clone(),host:c.host_id.clone(),epoch:c.epoch}
+}
+
+pub fn CatalogAuthority.matches(owner:CatalogAuthority,c:Connection) -> bool {
+    !owner.host.is_empty() && !owner.client.is_empty() && !owner.endpoint.is_empty() &&
+        owner.host==c.host_id && owner.epoch==c.epoch && owner.client==c.nonce && owner.endpoint==c.endpoint
+}
+
+/// A paired workspace owns one adapter per authenticated connection.
+pub struct CatalogWalkAdapter {
+    pub owner:CatalogAuthority
+    pub key:str
+    pub walk: CatalogWalk = CatalogWalk {}
+    pub jobs: Vec<CatalogWalkToken> = []
+}
+
+pub fn CatalogWalkAdapter.new(c:Connection,key:str) -> CatalogWalkAdapter {
+    let a=CatalogWalkAdapter {owner:CatalogAuthority.capture(c),key:key.clone()}
+    a.walk.set_live(key,c.epoch,c.host_id)
+    move a
+}
+
+fn cwa_request(mut c: Connection, operation: str, command: Command) -> u64 fails { protocol.Rejection } {
+    c.request_json(operation, command)?
+}
+
+fn cwa_send(mut c: Connection, request: CatalogWalkRequest) -> u64 fails { protocol.Rejection } {
+    cwa_request(mut c, request.operation, Command { path: request.path.clone(), body: request.body.clone() })?
+}
+
+/// Drop one connection's in-flight tokens and release their receipt slots.
+pub fn CatalogWalkAdapter.release_connection(mut a: CatalogWalkAdapter, mut c: Connection, key: str) {
+    if !a.owner.matches(c) || a.key!=key {return}
+    let keep: Vec<CatalogWalkToken> = []
+    let pending = std.mem.replace(mut a.jobs, [])
+    for job in pending {
+        if job.connection == key {
+            let _ = a.walk.cancel_request(job.engine_id)
+            c.release_read(job.token)
+        } else { keep.push(job.clone()) }
+    }
+    a.jobs = move keep
+}
+
+/// Release every outstanding read on disconnect or adapter disposal.
+pub fn CatalogWalkAdapter.release_all(mut a: CatalogWalkAdapter, mut c: Connection) {
+    let pending = std.mem.replace(mut a.jobs, [])
+    for job in pending {
+        if a.owner.matches(c) {c.release_read(job.token)}
+        let _=a.walk.cancel_request(job.engine_id)
+    }
+}
+
+pub fn CatalogWalkAdapter.remove_connection(mut a: CatalogWalkAdapter, mut c: Connection, key: str) {
+    if !a.owner.matches(c) || a.key!=key {return}
+    a.walk.remove_connection(key)
+    a.release_connection(mut c, key)
+}
+
+/// Poll completed receipts, release epoch-stale or cancelled reads, and send
+/// queued requests while the connection is live and scoped for each route.
+pub fn CatalogWalkAdapter.poll(mut a: CatalogWalkAdapter, mut c: Connection) {
+    if !a.owner.matches(c) {
+        if c.nonce==a.owner.client && c.epoch!=a.owner.epoch &&
+            (c.host_id.is_empty() || (c.host_id==a.owner.host && c.endpoint==a.owner.endpoint)) {
+            // The previous Connection was retired and its token space can
+            // already have been reused. Only release local bookkeeping.
+            a.release_all(mut c)
+            a.walk.remove_connection(a.key)
+        }
+        return
+    }
+    let keep: Vec<CatalogWalkToken> = []
+    let active = std.mem.replace(mut a.jobs, [])
+    for job in active {
+        if job.epoch != c.epoch || (!job.host.is_empty() && !c.host_id.is_empty() && job.host != c.host_id) {
+            c.release_read(job.token)
+            let _ = a.walk.cancel_request(job.engine_id)
+            continue
+        }
+        if !a.walk.has_job(job.engine_id) {
+            c.release_read(job.token)
+            continue
+        }
+        let .Some(receipt) = c.receipt(job.token) else {
+            keep.push(job.clone())
+            continue
+        }
+        if receipt.ok() {
+            let _ = a.walk.complete_request(job.engine_id, 200, receipt.data)
+        } else if receipt.code == 200 {
+            // A 2xx whose body failed local contract projection is a malformed
+            // protocol response, never a legacy downgrade or silent retry.
+            let _ = a.walk.complete_request(job.engine_id, 200, "")
+        } else if receipt.code > 0 {
+            let _ = a.walk.complete_request(job.engine_id, receipt.code, receipt.data)
+        } else {
+            let message = if receipt.message.is_empty() { receipt.error.clone() } else { receipt.message.clone() }
+            let _ = a.walk.fail_request(job.engine_id, message)
+        }
+    }
+    a.jobs = move keep
+
+    // Send queued requests only through the live authority. A missing scope,
+    // a non-live phase, or a missing contract leaves the request failed for
+    // the next shell install/refresh rather than reaching the transport.
+    let limit = 64u64
+    let sent = 0u64
+    while sent < limit {
+        let .Some(request) = a.walk.take_request() else { break }
+        if request.connection!=a.key || request.generation!=a.owner.epoch {
+            let _=a.walk.cancel_request(request.id)
+            continue
+        }
+        let key = request.connection.clone()
+        let token: Option<u64> = try cwa_send(mut c, request)
+        let .Some(value) = token else {
+            let _ = a.walk.fail_request(request.id, "send-refused")
+            continue
+        }
+        a.jobs.push(CatalogWalkToken {
+            engine_id: request.id, token: value, epoch: c.epoch, host: c.host_id.clone(),
+            connection: key
+        })
+        sent += 1
+    }
+}
+
+/// Read the first shell page through the current authority. The caller keeps
+/// the returned engine request id for optional cancellation.
+pub fn CatalogWalkAdapter.request_shell(mut a: CatalogWalkAdapter, key: str) -> Option<u64> {
+    if key!=a.key {return .None}
+    a.walk.request_shell(key)
+}
+
+/// Sequence-gap resync through the live authority: restart attempts, clear
+/// applied-episode guards, release superseded receipts and poll new requests.
+pub fn CatalogWalkAdapter.reset_resync(mut a: CatalogWalkAdapter, mut c: Connection, key: str) {
+    if !a.owner.matches(c) || key!=a.key {return}
+    a.walk.reset_resync(key)
+    a.release_connection(mut c, key)
+    a.poll(mut c)
+}
+
+pub fn CatalogWalkAdapter.note_membership_event(mut a: CatalogWalkAdapter, mut c: Connection, key: str, event_type: str) {
+    if !a.owner.matches(c) || key!=a.key {return}
+    a.walk.note_membership_event(key,event_type)
+    a.poll(mut c)
+}
+
+pub fn CatalogWalkAdapter.tick(mut a: CatalogWalkAdapter, mut c: Connection, now_ms: u64) {
+    if !a.owner.matches(c) {a.poll(mut c);return}
+    a.walk.tick(now_ms)
+    a.poll(mut c)
+}
+
+/// Install a bounded shell page received by a caller that owns the HTTP call
+/// (for example the paired-store refresh path) and start background passes.
+pub fn CatalogWalkAdapter.install_shell(mut a: CatalogWalkAdapter, mut c: Connection, key: str, data: str, removal_mark: u64) -> bool {
+    if !a.owner.matches(c) || key!=a.key || c.phase!=.Live {return false}
+    let installed = a.walk.install_shell_page(key, data, removal_mark, .None)
+    if installed { a.poll(mut c) }
+    installed
+}
+
+/// Fetch one bounded page through `request_json` and consume it manually.
+/// Exposed for callers that need a synchronous page result outside the
+/// controller (for example a one-shot membership probe in tests/UI).
+pub fn CatalogWalkAdapter.scoped_read(mut c: Connection, operation: str, path: str, body: str) -> Option<u64> {
+    let token: Option<u64> = try cwa_request(mut c, operation, Command { path: path.clone(), body: body.clone() })
+    token
+}
+
+pub fn CatalogWalkDispatchOptions.for_connection(c:Connection) -> CatalogWalkDispatchOptions {
+    let owner=CatalogAuthority.capture(c)
+    let .Some(env)=c.descriptor else {return CatalogWalkDispatchOptions {owner:.Some(move owner)}}
+    CatalogWalkDispatchOptions {owner:.Some(move owner),catalog_mutations:env.catalog_mutations,
+        flat_thread_reorder:env.flat_thread_reorder}
+}
+
+/// Send one queued command dispatch through the live Connection. The command
+/// id rides as the connection's command id so retries keep the same identity.
+pub fn catalog_walk_send_command(mut c: Connection, dispatch: CatalogWalkCommandDispatch) -> Option<u64> {
+    let .Some(owner)=dispatch.owner else {return .None}
+    if !owner.matches(c) || dispatch.endpoint!=c.endpoint || c.phase!=.Live {return .None}
+    if dispatch.kind=="reorder" || dispatch.kind=="reorder-flat" {
+        let .Some(env)=c.descriptor else {return .None}
+        if !env.catalog_mutations || (dispatch.kind=="reorder-flat" && !env.flat_thread_reorder) {return .None}
+    }
+    let token: Option<u64> = try cwa_request(mut c, dispatch.operation, Command {
+        path: dispatch.path.clone(), body: dispatch.body.clone(), id: dispatch.command_id.clone()
+    })
+    token
+}

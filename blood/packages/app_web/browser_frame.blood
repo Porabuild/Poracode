@@ -1,0 +1,33 @@
+namespace app_web
+
+/// Stable source numbers shared with surface-image.js.
+priv fn picture_source(code:u32) -> Option<ui_app.PictureSource> {
+    match code {
+        0u32=>.Some(.Browser)
+        1u32=>.Some(.Device)
+        2u32=>.Some(.Vision)
+        _=>.None
+    }
+}
+
+/// A hidden or replaced source exposes neither a frame key nor pixel bytes.
+@export("poracode_picture_stamp")
+pub fn picture_stamp(handle:u64,source:u32,lease:bool) -> u64 {
+    let .Some(kind)=picture_source(source) else {return 0}
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    s.model.picture_stamp(kind,lease)
+}
+
+@export("poracode_picture_data")
+pub fn picture_data(handle:u64,source:u32,mut out:[u8]) -> u32 {
+    let .Some(kind)=picture_source(source) else {return 0}
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let .Some(data)=s.model.picture_data(kind) else {return 0}
+    if !ui_app.picture_admitted(kind,data) {return 0}
+    if out.len()>=data.len() {
+        for i in 0..data.len() {out[i]=data.byte(i)}
+    }
+    data.len().to_u32()
+}

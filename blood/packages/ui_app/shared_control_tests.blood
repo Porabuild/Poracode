@@ -1,0 +1,82 @@
+namespace ui_app
+
+test "switch tracks follow the surface and keep the accent foreground for checked and custom values" {
+    let model = new(.Desktop, true)
+    let dark = switch_theme(model, palette(true))
+    let light = switch_theme(model, palette(false))
+    assert dark.accent.packed() == 0x8892EFFFu32
+    assert dark.role(.Accent).foreground.packed() == 0x0A0A12FFu32
+    assert light.accent.packed() == 0x5F6CD9FFu32
+    assert light.role(.Accent).foreground.packed() == 0xFCFCFCFFu32
+    assert dark.muted.packed() == 0xFFFFFFFFu32 && light.muted.packed() == 0xFFFFFFFFu32
+    let track = packed_channels(dark.default)
+    assert track.r >= 73 && track.r <= 75 && track.b >= 78 && track.b <= 81
+    assert light.default.packed() == 0x727275FFu32
+    assert light.hover(.Default).packed() != light.default.packed()
+    model.appearance.preset = "custom"
+    let override = poraui.theme.Theme {
+        surface: poraui.core.rgba32(0x243546FF)
+        accent: poraui.core.rgba32(0x56DDCCFF)
+        accent_foreground: poraui.core.rgba32(0x0B181AFF)
+        ..palette(true)
+    }
+    let themed = switch_theme(model, override)
+    assert themed.default == poraui.core.mix_oklab(override.surface, override.foreground, 0.30)
+    assert themed.accent == override.accent && themed.accent_foreground == override.accent_foreground
+    assert themed.success == override.success && themed.success_foreground == override.success_foreground
+}
+
+test "all wide settings pages use the same inset footer and preserve the return and collapse hit areas" {
+    for surface in [Surface.Browser, Surface.Desktop] {
+        let model = provide { std.sys.Host } { ready_model(surface)? }
+        let h = poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        for page in ["appearance","threads","git"] {
+            h.model.open_options(page, false)
+            h.redraw()
+            let .Some(edge) = h.find("surface/settings/sidebar/footer-inset/edge") else {assert false;return}
+            let .Some(back) = h.find("surface/settings/sidebar/back/action") else {assert false;return}
+            let .Some(collapse) = h.find("surface/settings/sidebar/expand/action") else {assert false;return}
+            assert edge.x == 8.0 && edge.w == 333.0 && edge.h == 1.0 && edge.y == 715.0
+            assert back.x == edge.x && back.w == edge.w && back.h == 32.0 && back.y == 724.0
+            assert collapse.h == 32.0 && collapse.y == 760.0 && collapse.w == back.w
+        }
+        assert h.click("surface/settings/sidebar/back/action")
+        h.redraw()
+        assert h.model.page != .Settings
+    }
+}
+
+test "shared hairlines use the configured CSS contrast on their actual surface" {
+    let model = new(.Desktop, true)
+    for (contrast, standard, soft) in [(80u64,0.05f64,0.01f64), (100u64,0.09f64,0.03f64), (140u64,0.17f64,0.07f64)] {
+        model.appearance.contrast = contrast
+        for dark in [true, false] {
+            let t = palette(dark)
+            assert surface_edge(model, t.background, t.foreground, false) == control_tint(t.background, t.foreground, standard)
+            assert surface_edge(model, t.surface, t.foreground, true) == control_tint(t.surface, t.foreground, soft)
+        }
+    }
+}
+
+test "CSS button paint rounds both edges while preserving the original hit target and all sibling geometry" {
+    let control=ui.engine.A11yNode {
+        id:1,parent:0,role:ui.engine.Role.Button.raw(),flags:0,reserved:0,pad:0
+        x:71.58,y:430.0,w:55.66,h:44.0,label_at:0,label_len:0,value_at:0,value_len:0,pos_in_set:0,set_size:0
+    }
+    let controls=[control,ui.engine.A11yNode {id:2,w:32.0,..control}]
+    let area=ui.Rect.new(control.x,control.y,control.w,control.h)
+    let q=ui.engine.quad(area,ui.Rect.zero(),ui.engine.QUAD_RECT,0,6.0,0.0,ui.Color.clear(),ui.Color.clear(),0.0,0.0,0.0,1.0)
+    let quads=[q;3]
+    quads[1].rect=std.simd.f32x4.from_array([control.x,control.y,32.0,control.h])
+    quads[2].rect=std.simd.f32x4.from_array([control.x,control.y,4.0,control.h])
+    let before=std.perf.heap_allocs()
+    align_button_paint(mut quads,controls)
+    assert std.perf.heap_allocs()==before
+    let box=std.simd.f32x4.to_array(quads[0].rect)
+    let other=std.simd.f32x4.to_array(quads[1].rect)
+    let icon=std.simd.f32x4.to_array(quads[2].rect)
+    assert box[0]==72.0 && box[2]==55.0 && box[1]==430.0 && box[3]==44.0
+    assert other[0]==72.0 && other[2]==32.0
+    assert icon[0]==71.58 && icon[2]==4.0
+    assert controls[0].x==71.58 && controls[0].w==55.66
+}

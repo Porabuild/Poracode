@@ -1,0 +1,655 @@
+namespace ui_app
+
+priv fn pqt_root() -> str { "surface/workspace/body/stage/pending" }
+
+priv fn pqt_harness(surface: Surface, width: f32, height: f32) -> poraui.scene.Harness<Model, Msg>
+    needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = prepared_composer_model(surface, true)?
+    let thread = if model.connection.workspace.threads.is_empty() {
+        "thread-fixture-001"
+    } else { model.connection.workspace.threads[0].id.clone() }
+    model.page = .Conversation
+    model.title = "Thread"
+    model.connection.timeline = state.Timeline.new(thread, "seed")
+    model.connection.wall_ms = 1786557600000
+    model.connection.advance(5000)
+    model.reconcile()
+    expect_queue_hydration(mut model)?
+    if model.connection.take() is .Some(usage) {
+        assert usage.operation == "provider-usage"
+        let fixture = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?
+        let body = protocol.field_json(std.json.Cursor.new(fixture), "providerUsage")?
+        model.connection.answer(usage.epoch, usage.serial, 200, body, "")?
+        model.reconcile()
+    }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    h.redraw()
+    let _ = h.settle(30)
+    h.redraw()
+    move h
+}
+
+priv fn pqt_queue_event(m: Model, raw: str) -> str {
+    "{\"type\":\"thread-follow-up-queue\",\"threadId\":${std.json.encode(m.connection.timeline.thread)},\"queue\":${raw}}"
+}
+
+priv fn pqt_steer_event(m: Model, raw: str) -> str {
+    "{\"type\":\"thread-pending-steer\",\"threadId\":${std.json.encode(m.connection.timeline.thread)},\"pending\":${raw}}"
+}
+
+priv fn pqt_apply_queue(mut h: poraui.scene.Harness<Model, Msg>, raw: str, seq: u64) -> bool {
+    let event = pqt_queue_event(h.model, raw)
+    let applied = h.model.connection.apply(std.json.Cursor.new(event), seq) catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => return false
+    }
+    if applied { h.model.reconcile() }
+    applied
+}
+
+priv fn pqt_apply_steer(mut h: poraui.scene.Harness<Model, Msg>, raw: str, seq: u64) -> bool {
+    let event = pqt_steer_event(h.model, raw)
+    let applied = h.model.connection.apply(std.json.Cursor.new(event), seq) catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => return false
+    }
+    if applied { h.model.reconcile() }
+    applied
+}
+
+priv fn pqt_press(mut h: poraui.scene.Harness<Model, Msg>, path: str) {
+    assert h.find(path) is .Some
+    assert h.click(path)
+    h.redraw()
+    let _ = h.settle(30)
+    h.redraw()
+}
+
+priv fn pqt_disabled(h: poraui.scene.Harness<Model, Msg>, path: str) -> bool {
+    let flags = h.flags(path) ?? 0u8
+    (flags & ui.DISABLED) != 0
+}
+
+priv fn pqt_type(mut h: poraui.scene.Harness<Model, Msg>, path: str, text: str) {
+    h.redraw()
+    assert h.find(path) is .Some
+    h.input(.Focus(poraui.scene.id(path)))
+    h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
+    h.input(.Commit { text: text.clone() })
+    h.redraw()
+}
+
+priv fn pqt_visible_ids(h: poraui.scene.Harness<Model, Msg>) -> Vec<str> {
+    let ids: Vec<str> = []
+    let thread = h.model.connection.timeline.thread.clone()
+    for item in state.followup_queue_controller_visible_items(h.model.pending_ui.queue, thread) {
+        ids.push(item.id.clone())
+    }
+    move ids
+}
+
+priv fn pqt_error_body(message: str) -> str {
+    "{\"error\":{\"code\":\"host_unavailable\",\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn pqt_working(mut h: poraui.scene.Harness<Model, Msg>) {
+    let thread = h.model.connection.timeline.thread.clone()
+    for i in 0..h.model.connection.workspace.threads.len() {
+        if h.model.connection.workspace.threads[i].id == thread {
+            h.model.connection.workspace.threads[i].presentation = "gui"
+            h.model.connection.workspace.threads[i].status = "working"
+            break
+        }
+    }
+    h.redraw()
+}
+
+test "pending steer strip reveals after five seconds, cancels during the delay and clamps future staged times" {
+    let h = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    let root = pqt_root()
+    let staged = h.model.connection.wall_ms
+    assert pqt_apply_steer(mut h, r#"{"id":"pending-1","prompt":"Wait until the current turn stops","stagedAt":1786557600000}"#, 1)
+    h.redraw()
+    assert h.find("$root/steer") is .None
+    let due = h.model.deadline()
+    assert due == 10000
+    h.model.tick_reads(due - 1u64)
+    h.redraw()
+    assert h.find("$root/steer") is .None
+    h.model.tick_reads(due)
+    h.redraw()
+    assert h.speak("$root/steer/header/title").contains("Pending steer")
+    assert h.speak("$root/steer/row/preview").contains("Wait until the current turn stops")
+    assert h.find("$root/steer/header/cancel/action").is_some()
+    assert staged == 1786557600000
+
+    // Cancelling during the delay suppresses the timer path.
+    let second = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    assert pqt_apply_steer(mut second, r#"{"id":"pending-2","prompt":"Transient steer","stagedAt":1786557600000}"#, 1)
+    let due2 = second.model.deadline()
+    assert pqt_apply_steer(mut second, "null", 2)
+    second.model.tick_reads(due2)
+    second.redraw()
+    assert second.find("$root/steer") is .None
+    assert second.model.deadline() == 0
+
+    // A steer already older than five seconds appears immediately.
+    let third = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    assert pqt_apply_steer(mut third, r#"{"id":"pending-3","prompt":"Already waiting","stagedAt":1786557590000}"#, 1)
+    third.redraw()
+    assert third.speak("$root/steer/row/preview").contains("Already waiting")
+
+    // Future clock skew clamps to the full five-second delay instead of hiding forever.
+    let fourth = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    assert pqt_apply_steer(mut fourth, r#"{"id":"pending-4","prompt":"Skewed steer","stagedAt":1786557660000}"#, 1)
+    fourth.redraw()
+    assert fourth.find("$root/steer") is .None
+    let due4 = fourth.model.deadline()
+    assert due4 == 10000
+    fourth.model.tick_reads(due4 - 1u64)
+    fourth.redraw()
+    assert fourth.find("$root/steer") is .None
+    fourth.model.tick_reads(due4)
+    fourth.redraw()
+    assert fourth.speak("$root/steer/row/preview").contains("Skewed steer")
+}
+
+test "pending steer cancel clears immediately, restores on failure, and keeps a newer host steer" {
+    let h = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    let root = pqt_root()
+    assert pqt_apply_steer(mut h, r#"{"id":"host-1","prompt":"Steer me","stagedAt":1786557590000}"#, 1)
+    h.redraw()
+    assert h.find("$root/steer/row/preview").is_some()
+    pqt_press(mut h, "$root/steer/header/cancel/action")
+    assert h.find("$root/steer") is .None
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert req.operation == "thread-steer-clear"
+    assert h.model.connection.accept(req, 502, pqt_error_body("Connection lost"), "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.speak("$root/steer/row/preview").contains("Steer me")
+    assert h.speak("$root/error/message").contains("Connection lost")
+    assert h.find("$root/error/retry/action").is_some()
+    pqt_press(mut h, "$root/error/retry/action")
+    let .Some(retry) = h.model.connection.take() else { assert false; return }
+    assert retry.operation == "thread-steer-clear"
+    assert h.model.connection.accept(retry, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$root/steer") is .None
+    assert h.find("$root/error") is .None
+
+    let newer = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    assert pqt_apply_steer(mut newer, r#"{"id":"host-1","prompt":"Old steer","stagedAt":1786557590000}"#, 1)
+    newer.redraw()
+    pqt_press(mut newer, "$root/steer/header/cancel/action")
+    let .Some(first) = newer.model.connection.take() else { assert false; return }
+    assert pqt_apply_steer(mut newer, r#"{"id":"host-2","prompt":"Newer steer","stagedAt":1786557590000}"#, 2)
+    newer.redraw()
+    assert newer.speak("$root/steer/row/preview").contains("Newer steer")
+    assert newer.model.connection.accept(first, 502, pqt_error_body("Connection lost"), "")
+    newer.model.reconcile()
+    newer.redraw()
+    assert newer.speak("$root/steer/row/preview").contains("Newer steer")
+    assert newer.speak("$root/error/message").contains("Connection lost")
+}
+
+test "working composer steers or queues immediately with inline segments and restores the draft on failure" {
+    let h = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    let root = pqt_root()
+    pqt_working(mut h)
+    h.model.prefs.local = r#"{"followUpBehavior":"steer"}"#
+    h.model.composer.current.doc = poraui.TextAreaState.new("Steer me")
+    let segments: Vec<protocol.AttachedFile> = [protocol.AttachedFile { path: "/tmp/shot.png", mime: "image/png" }]
+    h.model.send_ready(segments, "")
+    assert h.model.composer.current.doc.value().is_empty()
+    assert h.model.composer.current.files.empty()
+    assert h.find("$root/steer") is .None
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert req.operation == "thread-steer-set"
+    assert req.path == "/api/threads/${h.model.connection.timeline.thread}/steer/set"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("prompt")?.as_str()? == "Steer me"
+    assert protocol.field_json(body, "segments")?.contains("/tmp/shot.png")
+    assert !req.body.contains("test-access")
+    assert pqt_apply_steer(mut h, r#"{"id":"host-steer","prompt":"Steer me","stagedAt":1786557590000}"#, 1)
+    h.redraw()
+    assert h.speak("$root/steer/row/preview").contains("Steer me")
+    assert h.model.connection.accept(req, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$root/steer/row/preview").is_some()
+
+    let queued = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    pqt_working(mut queued)
+    queued.model.prefs.local = r#"{"followUpBehavior":"queue"}"#
+    queued.model.composer.current.doc = poraui.TextAreaState.new("Queued task")
+    queued.model.send_ready(segments, "")
+    assert queued.model.composer.current.doc.value().is_empty()
+    let .Some(queue_req) = queued.model.connection.take() else { assert false; return }
+    assert queue_req.operation == "procedure-call"
+    assert protocol.call_name(queue_req.body)? == "queueThreadFollowUp"
+    let payload = std.json.Cursor.new(queue_req.body).field("payload")?
+    assert payload.field("prompt")?.as_str()? == "Queued task"
+    assert protocol.field_json(payload, "segments")?.contains("/tmp/shot.png")
+    // Duplicate submits while the first receipt is pending coalesce.
+    queued.model.composer.current.doc = poraui.TextAreaState.new("Second task")
+    queued.model.send_ready([], "")
+    assert queued.model.composer.current.doc.value() == "Second task"
+    assert queued.model.connection.take().is_none()
+    queued.model.composer.current.doc = poraui.TextAreaState.new("")
+    assert queued.model.connection.accept(queue_req, 200, "{}", "")
+    queued.model.reconcile()
+    assert pqt_apply_queue(mut queued, r#"{"paused":false,"items":[{"id":"q1","prompt":"Queued task","stagedAt":1}]}"#, 2)
+    queued.redraw()
+    assert queued.speak("$root/queue/list/row/#0/preview").contains("Queued task")
+
+    let failed = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    pqt_working(mut failed)
+    failed.model.prefs.local = r#"{"followUpBehavior":"queue"}"#
+    failed.model.composer.current.doc = poraui.TextAreaState.new("Keep this draft")
+    failed.model.send_ready(segments, "")
+    assert failed.model.composer.current.doc.value().is_empty()
+    let .Some(fail_req) = failed.model.connection.take() else { assert false; return }
+    assert failed.model.connection.accept(fail_req, 502, pqt_error_body("Connection lost"), "")
+    failed.model.reconcile()
+    failed.redraw()
+    assert failed.model.composer.current.doc.value() == "Keep this draft"
+    assert failed.speak("$root/error/message").contains("Connection lost")
+}
+
+test "pending steer set preserves a preexisting host steer and reports a failure" {
+    let h = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    let root = pqt_root()
+    assert pqt_apply_steer(mut h, r#"{"id":"host-1","prompt":"Existing steer","stagedAt":1786557590000}"#, 1)
+    h.redraw()
+    pqt_working(mut h)
+    h.model.composer.current.doc = poraui.TextAreaState.new("Replace")
+    h.model.send_ready([], "")
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert req.operation == "thread-steer-set"
+    assert h.model.connection.accept(req, 502, pqt_error_body("Connection lost"), "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.speak("$root/steer/row/preview").contains("Existing steer")
+    assert h.model.composer.current.doc.value() == "Replace"
+    assert h.speak("$root/error/message").contains("Connection lost")
+}
+
+test "follow-up queue renders rows, strips canvas headers, pauses, resumes, steers and cancels through host procedures" {
+    let h = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    let root = pqt_root()
+    let canvas = "\n\nCanvas area 1 of 1 (the last attached image, from https://shop.test/cart):\nMake this bigger\n"
+    assert pqt_apply_queue(mut h, "{\"paused\":false,\"items\":[{\"id\":\"first\",\"prompt\":${std.json.encode(canvas)},\"stagedAt\":1},{\"id\":\"second\",\"prompt\":\"Second task\",\"stagedAt\":2}]}", 1)
+    h.redraw()
+    assert h.speak("$root/queue/header/title").contains("Queued follow-ups")
+    assert h.speak("$root/queue/header/count").contains("2")
+    assert h.speak("$root/queue/list/row/#0/preview").contains("Make this bigger")
+    assert !h.speak("$root/queue/list/row/#0/preview").contains("Canvas area")
+    assert h.speak("$root/queue/list/row/#1/preview").contains("Second task")
+
+    // Cancel only the chosen item optimistically and keep focus in the remaining row.
+    pqt_press(mut h, "$root/queue/list/row/#1/remove/action")
+    assert pqt_visible_ids(h) == ["first"]
+    assert h.scene.focused() == poraui.scene.id("$root/queue/list/row/#0/edit/action")
+    let .Some(remove) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(remove.body)? == "removeQueuedThreadFollowUp"
+    let remove_payload = std.json.Cursor.new(remove.body).field("payload")?
+    assert remove_payload.field("id")?.as_str()? == "second"
+    assert h.model.connection.accept(remove, 200, "{}", "")
+    h.model.reconcile()
+    assert pqt_apply_queue(mut h, r#"{"paused":false,"items":[{"id":"first","prompt":"Make this bigger","stagedAt":1}]}"#, 2)
+    h.redraw()
+    assert pqt_visible_ids(h) == ["first"]
+
+    // Remove the last row and restore focus to the composer.
+    pqt_press(mut h, "$root/queue/list/row/#0/remove/action")
+    assert h.scene.focused() == h.model.prompt_id()
+    let .Some(last) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(last, 200, "{}", "")
+    h.model.reconcile()
+    assert pqt_apply_queue(mut h, "null", 3)
+    h.redraw()
+    assert h.find("$root/queue") is .None
+
+    // Explicit Resume appears only for a paused non-empty queue.
+    assert pqt_apply_queue(mut h, r#"{"paused":true,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}]}"#, 4)
+    h.redraw()
+    assert h.speak("$root/queue/header/count").contains("Paused")
+    assert h.find("$root/queue/header/resume/action").is_some()
+    pqt_press(mut h, "$root/queue/header/resume/action")
+    let .Some(resume) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(resume.body)? == "resumeThreadFollowUps"
+    assert h.model.connection.accept(resume, 200, "{}", "")
+    h.model.reconcile()
+    assert h.speak("$root/queue/header/count").contains("Paused")
+    assert pqt_apply_queue(mut h, r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}]}"#, 5)
+    h.redraw()
+    assert h.find("$root/queue/header/resume/action") is .None
+
+    // Steer keeps the row until the host event moves it out.
+    pqt_press(mut h, "$root/queue/list/row/#1/steer/action")
+    assert pqt_visible_ids(h) == ["first", "second"]
+    let .Some(steer) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(steer.body)? == "steerQueuedThreadFollowUp"
+    let steer_payload = std.json.Cursor.new(steer.body).field("payload")?
+    assert steer_payload.field("id")?.as_str()? == "second"
+    assert h.model.connection.accept(steer, 200, "{}", "")
+    h.model.reconcile()
+    assert pqt_apply_queue(mut h, r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1}]}"#, 6)
+    h.frame(16000000u64)
+    h.redraw()
+    assert pqt_visible_ids(h) == ["first"]
+    assert h.scene.focused() == poraui.scene.id("$root/queue/list/row/#0/edit/action")
+
+    // Steering the last row hands focus back to the composer once the queue empties.
+    pqt_press(mut h, "$root/queue/list/row/#0/steer/action")
+    let .Some(steer_last) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(steer_last.body)? == "steerQueuedThreadFollowUp"
+    let steer_last_payload = std.json.Cursor.new(steer_last.body).field("payload")?
+    assert steer_last_payload.field("id")?.as_str()? == "first"
+    assert h.model.connection.accept(steer_last, 200, "{}", "")
+    h.model.reconcile()
+    assert pqt_apply_queue(mut h, "null", 7)
+    h.frame(16000000u64)
+    h.redraw()
+    assert h.find("$root/queue") is .None
+    assert h.scene.focused() == h.model.prompt_id()
+}
+
+test "follow-up queue reorders optimistically from the keyboard, snaps back on failure and disables single rows" {
+    let h = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    let root = pqt_root()
+    assert pqt_apply_queue(mut h, r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1}]}"#, 1)
+    h.redraw()
+    assert pqt_disabled(h, "$root/queue/list/row/#0/reorder/action")
+    h.input(.Focus(poraui.scene.id("$root/queue/list/row/#0/reorder/action")))
+    h.redraw()
+    h.key(.Down)
+    h.redraw()
+    assert h.model.connection.take().is_none()
+
+    assert pqt_apply_queue(mut h, r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2},{"id":"third","prompt":"Third task","stagedAt":3}]}"#, 2)
+    h.redraw()
+    assert !pqt_disabled(h, "$root/queue/list/row/#0/reorder/action")
+    // Boundary move emits no request.
+    h.input(.Focus(poraui.scene.id("$root/queue/list/row/#0/reorder/action")))
+    h.redraw()
+    h.key(.Up)
+    h.redraw()
+    assert h.model.connection.take().is_none()
+
+    // Move the first row to the tail with a null anchor and optimistic order.
+    h.key(.Down)
+    h.redraw()
+    assert pqt_visible_ids(h) == ["second", "first", "third"]
+    assert h.scene.focused() == poraui.scene.id("$root/queue/list/row/#1/reorder/action")
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "reorderQueuedThreadFollowUp"
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("id")?.as_str()? == "first"
+    assert payload.field("beforeId")?.as_str()? == "third"
+    // A failure snaps back to host order and offers Retry.
+    assert h.model.connection.accept(req, 502, pqt_error_body("Connection lost"), "")
+    h.model.reconcile()
+    h.redraw()
+    assert pqt_visible_ids(h) == ["first", "second", "third"]
+    assert h.speak("$root/error/message").contains("Connection lost")
+    pqt_press(mut h, "$root/error/retry/action")
+    let .Some(retry) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(retry.body)? == "reorderQueuedThreadFollowUp"
+    assert h.model.connection.accept(retry, 200, "{}", "")
+    h.model.reconcile()
+    assert pqt_apply_queue(mut h, r#"{"paused":false,"items":[{"id":"second","prompt":"Second task","stagedAt":2},{"id":"first","prompt":"First task","stagedAt":1},{"id":"third","prompt":"Third task","stagedAt":3}]}"#, 3)
+    h.redraw()
+    assert pqt_visible_ids(h) == ["second", "first", "third"]
+
+    // Moving the middle row down to the tail uses a null anchor.
+    h.input(.Focus(poraui.scene.id("$root/queue/list/row/#1/reorder/action")))
+    h.redraw()
+    h.key(.Down)
+    h.redraw()
+    assert pqt_visible_ids(h) == ["second", "third", "first"]
+    let .Some(tail) = h.model.connection.take() else { assert false; return }
+    let tail_body = std.json.Cursor.new(tail.body).field("payload")?
+    assert tail_body.field("id")?.as_str()? == "first"
+    assert tail_body.field("beforeId")?.kind()? is .Null
+    assert h.model.connection.accept(tail, 200, "{}", "")
+    h.model.reconcile()
+    assert pqt_apply_queue(mut h, r#"{"paused":false,"items":[{"id":"second","prompt":"Second task","stagedAt":2},{"id":"third","prompt":"Third task","stagedAt":3},{"id":"first","prompt":"First task","stagedAt":1}]}"#, 4)
+    h.redraw()
+    assert pqt_visible_ids(h) == ["second", "third", "first"]
+}
+
+test "in-place editor focuses after pause, previews attachments, saves rich segments and preserves dirty text on remote changes" {
+    let h = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    let root = pqt_root()
+    let attachment = r#"{"kind":"attachment","path":"/tmp/screenshot.png","mimeType":"image/png"}"#
+    assert pqt_apply_queue(mut h, "{\"paused\":true,\"items\":[{\"id\":\"first\",\"prompt\":\"First task\",\"stagedAt\":1,\"segments\":[${attachment},{\"kind\":\"text\",\"content\":\"First task\"}]},{\"id\":\"second\",\"prompt\":\"Second task\",\"stagedAt\":2}]}", 1)
+    h.redraw()
+    pqt_press(mut h, "$root/queue/list/row/#0/edit/action")
+    let field = "$root/queue/list/row/#0/editor/part/#1/field/edit"
+    assert h.find(field) is .Some
+    assert pqt_disabled(h, field)
+    assert h.speak("$root/queue/header/count").contains("Paused")
+    assert h.speak("$root/queue/list/row/#0/editor/part/#0/file/name").contains("screenshot.png")
+    assert !h.speak("$root/queue/list/row/#0/editor/part/#0/file/name").contains("/tmp/")
+    let .Some(pause) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(pause.body)? == "pauseThreadFollowUps"
+    assert h.model.connection.accept(pause, 200, "{}", "")
+    h.model.reconcile()
+    h.frame(16000000u64)
+    h.redraw()
+    assert h.scene.focused() == poraui.scene.id(field)
+    assert !pqt_disabled(h, field)
+    pqt_type(mut h, field, "Updated task")
+    assert h.model.composer.current.doc.value().is_empty()
+    pqt_press(mut h, "$root/queue/list/row/#0/editor/footer/save/action")
+    let .Some(edit) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(edit.body)? == "editQueuedThreadFollowUp"
+    let payload = std.json.Cursor.new(edit.body).field("payload")?
+    assert payload.field("id")?.as_str()? == "first"
+    assert payload.field("expectedStagedAt")?.as_f64()? == 1.0
+    assert payload.field("prompt")?.as_str()? == "Updated task"
+    let segments = protocol.field_json(payload, "segments")?
+    assert segments.contains(attachment) && segments.contains("Updated task")
+    assert h.model.connection.accept(edit, 200, "{}", "")
+    h.model.reconcile()
+    h.frame(16000000u64)
+    h.redraw()
+    assert h.find("$root/queue/list/row/#0/editor") is .None
+    assert h.scene.focused() == poraui.scene.id("$root/queue/list/row/#0/edit/action")
+
+    // Escape cancels an edit without calling editQueuedThreadFollowUp.
+    pqt_press(mut h, "$root/queue/list/row/#0/edit/action")
+    let .Some(pause2) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(pause2, 200, "{}", "")
+    h.model.reconcile()
+    pqt_type(mut h, field, "Discard this")
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert h.model.connection.take().is_none()
+    assert h.find("$root/queue/list/row/#0/editor") is .None
+    assert h.scene.focused() == poraui.scene.id("$root/queue/list/row/#0/edit/action")
+
+    // Dirty text survives a remote edit and a save failure blocks until Cancel.
+    pqt_press(mut h, "$root/queue/list/row/#0/edit/action")
+    let .Some(pause3) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(pause3, 200, "{}", "")
+    h.model.reconcile()
+    pqt_type(mut h, field, "Local edit")
+    assert pqt_apply_queue(mut h, "{\"paused\":true,\"items\":[{\"id\":\"first\",\"prompt\":\"Remote edit\",\"stagedAt\":5},{\"id\":\"second\",\"prompt\":\"Second task\",\"stagedAt\":2}]}", 2)
+    h.redraw()
+    assert h.model.pending_ui.text_docs[0].value() == "Local edit"
+    assert h.speak("$root/queue/list/row/#0/editor/notice").contains("This queued follow-up changed")
+    assert pqt_disabled(h, "$root/queue/list/row/#0/editor/footer/save/action")
+    pqt_press(mut h, "$root/queue/list/row/#0/editor/footer/cancel/action")
+    h.redraw()
+    assert h.speak("$root/queue/list/row/#0/preview").contains("Remote edit")
+    assert !pqt_disabled(h, "$root/queue/header/resume/action")
+
+    // A failed save retains the edited text.
+    pqt_press(mut h, "$root/queue/list/row/#0/edit/action")
+    let .Some(pause4) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(pause4, 200, "{}", "")
+    h.model.reconcile()
+    pqt_type(mut h, "$root/queue/list/row/#0/editor/part/#0/field/edit", "Keep this edit")
+    pqt_press(mut h, "$root/queue/list/row/#0/editor/footer/save/action")
+    let .Some(save) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(save, 502, pqt_error_body("Connection lost"), "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.pending_ui.text_docs[0].value() == "Keep this edit"
+    assert h.speak("$root/error/message").contains("Connection lost")
+    assert !pqt_disabled(h, "$root/queue/list/row/#0/editor/footer/save/action")
+}
+
+test "dirty editor text survives a remote removal, a remote resume blocks row actions, and a failed pause closes the editor" {
+    let h = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    let root = pqt_root()
+    assert pqt_apply_queue(mut h, r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1}]}"#, 1)
+    h.redraw()
+    pqt_press(mut h, "$root/queue/list/row/#0/edit/action")
+    let field = "$root/queue/list/row/#0/editor/part/#0/field/edit"
+    let .Some(pause) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(pause, 200, "{}", "")
+    h.model.reconcile()
+    pqt_type(mut h, field, "Keep my unfinished edit")
+    assert pqt_apply_queue(mut h, "null", 2)
+    h.redraw()
+    assert h.model.pending_ui.text_docs[0].value() == "Keep my unfinished edit"
+    assert h.speak("$root/queue/list/row/#0/editor/notice").contains("This message is no longer queued")
+    assert pqt_disabled(h, "$root/queue/list/row/#0/editor/footer/save/action")
+    pqt_press(mut h, "$root/queue/list/row/#0/editor/footer/cancel/action")
+    h.redraw()
+    assert h.find("$root/queue") is .None
+    assert h.scene.focused() == h.model.prompt_id()
+
+    // Remote resume blocks row actions and saving without discarding the draft.
+    assert pqt_apply_queue(mut h, r#"{"paused":true,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}]}"#, 3)
+    h.redraw()
+    pqt_press(mut h, "$root/queue/list/row/#0/edit/action")
+    let .Some(pause2) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(pause2, 200, "{}", "")
+    h.model.reconcile()
+    pqt_type(mut h, field, "Keep draft")
+    assert pqt_disabled(h, "$root/queue/list/row/#1/edit/action")
+    assert pqt_disabled(h, "$root/queue/list/row/#1/steer/action")
+    assert pqt_disabled(h, "$root/queue/list/row/#1/remove/action")
+    assert pqt_apply_queue(mut h, r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}]}"#, 4)
+    h.redraw()
+    assert h.model.pending_ui.text_docs[0].value() == "Keep draft"
+    assert h.speak("$root/queue/list/row/#0/editor/notice").contains("This queued follow-up changed")
+    assert pqt_disabled(h, "$root/queue/list/row/#0/editor/footer/save/action")
+    assert pqt_apply_queue(mut h, r#"{"paused":true,"items":[{"id":"second","prompt":"Second task","stagedAt":2}]}"#, 5)
+    h.redraw()
+    assert h.model.pending_ui.text_docs[0].value() == "Keep draft"
+    assert h.speak("$root/queue/list/row/#1/editor/notice").contains("This message is no longer queued")
+    assert h.find("$root/queue/header/resume/action").is_some()
+    assert !pqt_disabled(h, "$root/queue/header/resume/action")
+
+    // A failed pause closes the editor and restores the paused header state.
+    let failed = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    assert pqt_apply_queue(mut failed, r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}]}"#, 1)
+    failed.redraw()
+    pqt_press(mut failed, "$root/queue/list/row/#0/edit/action")
+    assert failed.find("$root/queue/list/row/#0/editor") is .Some
+    let .Some(pause3) = failed.model.connection.take() else { assert false; return }
+    assert failed.model.connection.accept(pause3, 502, pqt_error_body("Connection lost"), "")
+    failed.model.reconcile()
+    failed.redraw()
+    assert failed.find("$root/queue/list/row/#0/editor") is .None
+    assert failed.speak("$root/queue/list/row/#0/preview").contains("First task")
+    assert failed.speak("$root/queue/header/count").contains("2")
+    assert failed.speak("$root/error/message").contains("Connection lost")
+}
+
+test "cancellation failures restore queued content while stale events cannot undo optimistic removal" {
+    let h = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
+    let root = pqt_root()
+    assert pqt_apply_queue(mut h, r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}]}"#, 1)
+    h.redraw()
+    pqt_press(mut h, "$root/queue/list/row/#0/remove/action")
+    assert pqt_visible_ids(h) == ["second"]
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    // A stale event still listing the removed row cannot resurrect it.
+    assert pqt_apply_queue(mut h, r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}]}"#, 2)
+    h.redraw()
+    assert pqt_visible_ids(h) == ["second"]
+    assert h.model.connection.accept(req, 502, pqt_error_body("Connection lost"), "")
+    h.model.reconcile()
+    h.redraw()
+    assert pqt_visible_ids(h) == ["first", "second"]
+    assert h.speak("$root/error/message").contains("Connection lost")
+    pqt_press(mut h, "$root/error/dismiss/action")
+    h.redraw()
+    assert h.find("$root/error") is .None
+}
+
+test "pending queue docks stay reachable above the composer on desktop, desktop web and phone layouts" {
+    for surface in [Surface.Desktop, Surface.Browser] {
+        for width in [1280.0f32, 820.0f32, 390.0f32] {
+            let h = provide { std.sys.Host } { pqt_harness(surface, width, 844.0)? }
+            let root = pqt_root()
+            assert pqt_apply_queue(mut h, r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}]}"#, 1)
+            assert pqt_apply_steer(mut h, r#"{"id":"host-1","prompt":"Steer preview","stagedAt":1786557590000}"#, 2)
+            h.redraw()
+            let .Some(dock) = h.find("$root") else { assert false; return }
+            assert dock.w > 0.0 && dock.x >= 0.0 && dock.x + dock.w <= width
+            if surface == .Browser && width < 768.0 {
+                assert h.find("$root/queue/list/row/#0/remove/action").is_some()
+                assert h.find("$root/queue/list/row/#1/edit/action").is_some()
+            } else {
+                let .Some(compose) = h.find("surface/workspace/body/stage/compose/card") else { assert false; return }
+                assert dock.y <= compose.y
+                assert h.find("$root/queue/list/row/#0/steer/action").is_some()
+                assert h.find("$root/queue/list/row/#1/remove/action").is_some()
+            }
+            let .Some(remove) = h.find("$root/queue/list/row/#0/remove/action") else { assert false; return }
+            assert remove.x >= 0.0 && remove.x + remove.w <= width
+        }
+    }
+}
+
+/// Match the mounted GUI composer. Never silently drain an unexpected call
+/// while setting up a voice, attachment or queue interaction test.
+fn expect_queue_hydration(mut m:Model) fails {protocol.Rejection,std.json.Bad} {
+    let .Some(request)=m.connection.take() else {fail .Invalid}
+    assert request.operation=="procedure-call" && protocol.call_name(request.body)?=="getThreadFollowUpQueue"
+    assert std.json.Cursor.new(request.body).field("payload")?.field("threadId")?.as_str()?==m.connection.timeline.thread
+    assert request.required==protocol.scope_bit("session:read")
+    let before=state.followup_queue_capture_guard(m.pending_ui.queue.store,m.connection.timeline.thread)
+    assert m.connection.accept(request,200,r#"{"result":null}"#,"")
+    m.reconcile()
+    assert m.pending_ui.queue.enabled && m.pending_ui.queue.thread==m.connection.timeline.thread
+    assert !state.followup_queue_guard_current(m.pending_ui.queue.store,m.connection.timeline.thread,before)
+    assert state.followup_queue_store_base(m.pending_ui.queue.store,m.connection.timeline.thread).is_none()
+}
+
+test "a terminal thread never reads the chat follow-up queue and switching to chat hydrates once" {
+    let m=provide {std.sys.Host} {ready_model(.Browser)?}
+    m.page=.Conversation
+    let row=m.connection.workspace.threads[0].id.clone()
+    m.connection.workspace.threads[0].presentation="terminal"
+    m.connection.timeline=state.Timeline.new(row,"")
+    m.composer.switch("thread:$row")
+    m.reconcile()
+    let .Some(watch)=m.connection.take() else {assert false;return}
+    assert watch.operation=="send" && std.json.Cursor.new(watch.body).field("type")?.as_str()?=="terminal-watch"
+    assert std.json.Cursor.new(watch.body).field("id")?.as_str()?==row
+    assert m.connection.take().is_none() && m.pending_ui.queue.thread.is_empty()
+    m.connection.workspace.threads[0].presentation="gui"
+    m.reconcile()
+    let .Some(stop)=m.connection.take() else {assert false;return}
+    assert stop.operation=="send" && std.json.Cursor.new(stop.body).field("type")?.as_str()?=="terminal-unwatch"
+    assert std.json.Cursor.new(stop.body).field("id")?.as_str()?==row
+    expect_queue_hydration(mut m)?
+    m.reconcile()
+    assert m.connection.take().is_none()
+    m.connection.workspace.threads[0].presentation="terminal"
+    m.reconcile()
+    assert m.pending_ui.host_thread.is_empty() && !m.pending_ui.queue.enabled
+}

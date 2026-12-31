@@ -1,0 +1,306 @@
+/// Create-pull-request dialog controller: editable draft, optional summary
+/// generation, guarded native create call, receipt-driven success/failure and
+/// host/epoch authority cleanup.
+namespace state
+
+pub struct PrFlowCreatePending {
+    pub token: u64 = 0
+    pub kind: str = ""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub draft: bool = false
+}
+
+pub struct PrFlowCreateState {
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub open: bool = false
+    pub project_id: str = ""
+    pub location: str = ""
+    pub source: Option<protocol.Source> = .None
+    pub branch: str = ""
+    pub default_target_branch: str = ""
+    pub target_branch: Option<str> = .None
+    pub source_branch: str = ""
+    pub title: str = ""
+    pub body: str = ""
+    pub pr_loading: bool = false
+    pub is_generating_pr: bool = false
+    pub action_phase: str = ""
+    pub can_generate: bool = false
+    pub created: Option<protocol.PrData> = .None
+    pub close_requested: bool = false
+    pub error: str = ""
+    pub revision: u64 = 0
+    priv pending: Option<PrFlowCreatePending> = .None
+    priv generation: u64 = 0
+}
+
+pub fn PrFlowCreateState.new() -> PrFlowCreateState { PrFlowCreateState {} }
+
+priv fn prf_crt_error_text(reply: Receipt) -> str {
+    if !reply.message.is_empty() { return reply.message.clone() }
+    if !reply.error.is_empty() { return failure_text(reply.error) }
+    "Request failed"
+}
+
+priv fn prf_crt_bind(mut s: PrFlowCreateState, mut c: Connection) {
+    if s.host != c.host_id {
+        if s.pending is .Some(pending) {
+            if pending.host == c.host_id && pending.epoch == c.epoch && pending.nonce == c.nonce && pending.endpoint == c.endpoint {
+                let _ = c.retract(pending.token)
+            }
+        }
+        s.host = c.host_id.clone()
+        s.epoch = c.epoch
+        s.nonce = c.nonce.clone()
+        s.endpoint = c.endpoint.clone()
+        s.pending = .None
+        s.pr_loading = false
+        s.is_generating_pr = false
+        s.action_phase = ""
+        s.revision += 1
+    } else if s.epoch != c.epoch || s.nonce != c.nonce || s.endpoint != c.endpoint {
+        if s.pending is .Some(pending) {
+            if pending.host == c.host_id && pending.epoch == c.epoch && pending.nonce == c.nonce && pending.endpoint == c.endpoint {
+                let _ = c.retract(pending.token)
+            }
+        }
+        s.pending = .None
+        s.pr_loading = false
+        s.is_generating_pr = false
+        s.action_phase = ""
+        s.epoch = c.epoch
+        s.nonce = c.nonce.clone()
+        s.endpoint = c.endpoint.clone()
+        s.error = "Connection changed"
+        s.revision += 1
+    }
+}
+
+pub fn PrFlowCreateState.open(mut s: PrFlowCreateState, mut c: Connection, project_id: str,
+    location: str, source: Option<protocol.Source>, branch: str, default_target_branch: str,
+    source_branch: str, can_generate: bool) {
+    prf_crt_bind(mut s, mut c)
+    s.open = true
+    s.project_id = project_id.clone()
+    s.location = location.clone()
+    s.source = source.clone()
+    s.branch = branch.clone()
+    s.default_target_branch = default_target_branch.clone()
+    s.target_branch = .None
+    s.source_branch = source_branch.clone()
+    s.title = ""
+    s.body = ""
+    s.pr_loading = false
+    s.is_generating_pr = false
+    s.action_phase = ""
+    s.can_generate = can_generate
+    s.created = .None
+    s.close_requested = false
+    s.error = ""
+    s.revision += 1
+}
+
+pub fn PrFlowCreateState.set_title(mut s: PrFlowCreateState, value: str) {
+    s.title = value.clone()
+    s.revision += 1
+}
+
+pub fn PrFlowCreateState.set_body(mut s: PrFlowCreateState, value: str) {
+    s.body = value.clone()
+    s.revision += 1
+}
+
+pub fn PrFlowCreateState.set_target_branch(mut s: PrFlowCreateState, value: Option<str>) {
+    s.target_branch = value.clone()
+    s.revision += 1
+}
+
+pub fn PrFlowCreateState.target_value(s: PrFlowCreateState) -> str {
+    if s.target_branch is .Some(value) {
+        if !value.is_empty() { return value.clone() }
+    }
+    s.default_target_branch.clone()
+}
+
+priv struct PrfCrtSummaryStart {
+    agent_kind: str = ""
+    selection_json: str = ""
+    language: str = ""
+    kind: str = ""
+    draft: bool = false
+}
+
+priv fn prf_crt_start_summary(mut s: PrFlowCreateState, mut c: Connection, start: PrfCrtSummaryStart) -> bool {
+    if start.agent_kind.is_empty() || s.branch.is_empty() || s.location.is_empty() { return false }
+    let target = s.target_value()
+    let base_branch = protocol.pr_flow_summary_base_branch(target, s.source_branch, s.default_target_branch)
+    if base_branch.is_empty() { return false }
+    if !c.can_call("generatePrSummary") { s.error = "Permission denied"; s.revision += 1; return false }
+    let payload_opt: Option<str> = try protocol.pr_flow_summary_payload(protocol.PrFlowSummaryRequest {
+        location: s.location.clone(), agent_kind: start.agent_kind.clone(), branch: s.branch.clone(),
+        base_branch, selection_json: start.selection_json.clone(), language: start.language.clone()
+    })
+    let .Some(payload) = payload_opt else { s.error = "Invalid request"; s.revision += 1; return false }
+    let ticket: Option<u64> = try c.call("generatePrSummary", payload)
+    let .Some(token) = ticket else { s.error = "Permission denied"; s.revision += 1; return false }
+    s.generation += 1
+    s.pending = .Some(PrFlowCreatePending {
+        token, kind: start.kind.clone(), host: c.host_id.clone(), epoch: c.epoch,
+        nonce: c.nonce.clone(), endpoint: c.endpoint.clone(), draft: start.draft
+    })
+    s.is_generating_pr = true
+    s.action_phase = "generating-pr-summary"
+    if start.kind == "auto_summary" { s.pr_loading = true }
+    s.error = ""
+    s.revision += 1
+    true
+}
+
+pub fn PrFlowCreateState.generate_summary(mut s: PrFlowCreateState, mut c: Connection,
+    agent_kind: str, selection_json: str, language: str) -> bool {
+    if !s.open || s.pending is .Some(_) || s.pr_loading || s.is_generating_pr { return false }
+    prf_crt_bind(mut s, mut c)
+    prf_crt_start_summary(mut s, mut c, PrfCrtSummaryStart {
+        agent_kind: agent_kind.clone(), selection_json: selection_json.clone(), language: language.clone(), kind: "summary", draft: false
+    })
+}
+
+priv fn prf_crt_start_create(mut s: PrFlowCreateState, mut c: Connection, is_draft: bool) -> bool {
+    let target = s.target_value()
+    if s.branch.is_empty() || target.is_empty() || s.location.is_empty() {
+        s.error = "Enter a target branch."
+        s.revision += 1
+        return false
+    }
+    let operation = protocol.pr_flow_create_operation(s.source.clone())
+    if !c.can_call(operation) { s.error = "Permission denied"; s.revision += 1; return false }
+    let payload_opt: Option<str> = try protocol.pr_flow_create_payload(protocol.PrFlowCreateRequest {
+        source: s.source.clone(), location: s.location.clone(), branch: s.branch.clone(),
+        base_branch: target, title: s.title.clone(), body: s.body.clone(), is_draft
+    })
+    let .Some(payload) = payload_opt else { s.error = "Invalid request"; s.revision += 1; return false }
+    let ticket: Option<u64> = try c.call(operation, payload)
+    let .Some(token) = ticket else { s.error = "Permission denied"; s.revision += 1; return false }
+    s.generation += 1
+    s.pending = .Some(PrFlowCreatePending {
+        token, kind: "create", host: c.host_id.clone(), epoch: c.epoch,
+        nonce: c.nonce.clone(), endpoint: c.endpoint.clone(), draft: is_draft
+    })
+    s.pr_loading = true
+    s.action_phase = "creating-pr"
+    s.error = ""
+    s.revision += 1
+    true
+}
+
+pub fn PrFlowCreateState.submit(mut s: PrFlowCreateState, mut c: Connection, is_draft: bool,
+    agent_kind: str, selection_json: str, language: str) -> bool {
+    if !s.open || s.pending is .Some(_) || s.pr_loading || s.is_generating_pr { return false }
+    prf_crt_bind(mut s, mut c)
+    let target = s.target_value()
+    if s.branch.is_empty() || target.is_empty() { s.error = "Enter a target branch."; s.revision += 1; return false }
+    if protocol.pr_flow_create_should_generate_summary(s.title, protocol.PrFlowCreateFlags {
+        can_generate: s.can_generate, is_generating_pr: s.is_generating_pr
+    }) {
+        if agent_kind.is_empty() {
+            // No summary helper: fall back to the branch title supplied by the host payload.
+            return prf_crt_start_create(mut s, mut c, is_draft)
+        }
+        return prf_crt_start_summary(mut s, mut c, PrfCrtSummaryStart {
+            agent_kind: agent_kind.clone(), selection_json: selection_json.clone(), language: language.clone(), kind: "auto_summary", draft: is_draft
+        })
+    }
+    prf_crt_start_create(mut s, mut c, is_draft)
+}
+
+pub fn PrFlowCreateState.update(mut s: PrFlowCreateState, mut c: Connection) {
+    if s.open || s.pending is .Some(_) { prf_crt_bind(mut s, mut c) }
+    let .Some(pending) = s.pending.clone() else { return }
+    if pending.host != c.host_id || pending.epoch != c.epoch || pending.nonce != c.nonce || pending.endpoint != c.endpoint {
+        return
+    }
+    let .Some(reply) = c.receipt(pending.token) else { return }
+    s.pending = .None
+    if pending.kind == "summary" {
+        s.is_generating_pr = false
+        s.action_phase = ""
+        if reply.ok() {
+            let parsed = protocol.pr_flow_decode_summary(reply.data)
+            if parsed is .Some(result) {
+                s.title = result.title.clone()
+                s.body = result.description.clone()
+                s.error = ""
+            } else {
+                s.error = "Invalid response"
+            }
+        } else {
+            s.error = prf_crt_error_text(reply)
+        }
+        s.revision += 1
+        return
+    }
+    if pending.kind == "auto_summary" {
+        s.is_generating_pr = false
+        if !reply.ok() {
+            s.pr_loading = false
+            s.action_phase = ""
+            s.error = prf_crt_error_text(reply)
+            s.revision += 1
+            return
+        }
+        let parsed = protocol.pr_flow_decode_summary(reply.data)
+        if parsed is .Some(result) {
+            s.title = result.title.clone()
+            s.body = result.description.clone()
+            let _ = prf_crt_start_create(mut s, mut c, pending.draft)
+        } else {
+            s.pr_loading = false
+            s.action_phase = ""
+            s.error = "Invalid response"
+            s.revision += 1
+        }
+        return
+    }
+    if pending.kind == "create" {
+        s.pr_loading = false
+        s.action_phase = ""
+        if reply.ok() {
+            let parsed = protocol.pr_flow_decode_created_pr(reply.data)
+            if parsed is .Some(pr) {
+                s.created = .Some(pr)
+                s.close_requested = true
+                s.open = false
+                s.title = ""
+                s.body = ""
+                s.target_branch = .None
+                s.error = ""
+            } else {
+                s.error = "Invalid response"
+            }
+        } else {
+            s.error = prf_crt_error_text(reply)
+        }
+        s.revision += 1
+    }
+}
+
+pub fn PrFlowCreateState.close(mut s: PrFlowCreateState, mut c: Connection) {
+    if s.pending is .Some(pending) {
+        if pending.host == c.host_id && pending.epoch == c.epoch && pending.nonce == c.nonce && pending.endpoint == c.endpoint {
+            let _ = c.retract(pending.token)
+        }
+        s.pending = .None
+    }
+    s.generation += 1
+    s.open = false
+    s.pr_loading = false
+    s.is_generating_pr = false
+    s.action_phase = ""
+    s.revision += 1
+}

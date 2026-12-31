@@ -1,0 +1,135 @@
+namespace state
+
+pub fn ServerPage.probe_index(p: ServerPage, scope: str, server_id: str) -> Option<u64> {
+    for i in 0..p.probes.len() {
+        if p.probes[i].scope == scope && p.probes[i].server_id == server_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn ServerPage.probe_status(p: ServerPage, scope: str, server: protocol.McpServer) -> str {
+    let .Some(i) = p.probe_index(scope, server.id) else {
+        return if server.enabled { "idle" } else { "disabled" }
+    }
+    p.probes[i].status.clone()
+}
+
+pub fn ServerPage.probe_tools(p: ServerPage, scope: str, server_id: str) -> Vec<str> {
+    let .Some(i) = p.probe_index(scope, server_id) else { return [] }
+    p.probes[i].tools.clone()
+}
+
+pub fn ServerPage.probe_error(p: ServerPage, scope: str, server_id: str) -> str {
+    let .Some(i) = p.probe_index(scope, server_id) else { return "" }
+    p.probes[i].error_code.clone()
+}
+
+pub fn ServerPage.oauth_authenticated(p: ServerPage, scope: str, server_id: str) -> bool {
+    for i in 0..p.oauth_scopes.len() {
+        if p.oauth_scopes[i].scope == scope && p.oauth_scopes[i].authenticated.contains(server_id) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn ServerPage.oauth_busy_now(p: ServerPage) -> bool {
+    p.oauth_busy || p.oauth_flow.active
+}
+
+pub fn ServerPage.display_enabled(p: ServerPage, scope: str, server: protocol.McpServer) -> bool {
+    if p.write.active && p.write.has_toggle && p.write.scope == scope && p.write.server_id == server.id {
+        return p.write.requested_enabled
+    }
+    server.enabled
+}
+
+pub fn ServerPage.display_disabled_tools(p: ServerPage, scope: str, server: protocol.McpServer) -> Vec<str> {
+    if p.write.active && p.write.has_tools && p.write.scope == scope && p.write.server_id == server.id {
+        return p.write.requested_tools.clone()
+    }
+    server.disabled_tools.clone()
+}
+
+pub fn ServerPage.builtin_is_disabled(p: ServerPage, id: str) -> bool {
+    for item in p.builtin_disabled {
+        if item.key == id { return true }
+    }
+    false
+}
+
+pub fn ServerPage.builtin_tools(p: ServerPage, id: str) -> Vec<str> {
+    for item in p.access.values {
+        if item.id == id { return item.tools.clone() }
+    }
+    for item in p.builtin_tools_host {
+        if item.id == id { return item.tools.clone() }
+    }
+    []
+}
+
+pub fn ServerPage.builtin_value(p: ServerPage, id: str) -> Option<protocol.McpBuiltIn> {
+    for item in p.builtins {
+        if item.id == id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+pub fn ServerPage.configured(p: ServerPage, c: Connection, query: str) -> Vec<ServerRow> {
+    let rows: Vec<ServerRow> = []
+    let needle = std.text.lower(protocol.trim_js(query))
+    for item in p.global {
+        if server_page_matches(item, needle) {
+            rows.push(ServerRow { scope: "", server: item.clone() })
+        }
+    }
+    if !p.project_id.is_empty() {
+        for item in p.project_servers {
+            if server_page_matches(item, needle) {
+                rows.push(ServerRow { scope: p.project_id.clone(), server: item.clone() })
+            }
+        }
+    }
+    let _ = c
+    move rows
+}
+
+priv fn server_page_matches(server: protocol.McpServer, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let haystack = std.text.lower("${server.name} ${server.description} ${protocol.mcp_transport_summary(server.transport)}")
+    haystack.contains(needle)
+}
+
+pub fn ServerPage.filtered_builtins(p: ServerPage, query: str) -> Vec<protocol.McpBuiltIn> {
+    let rows: Vec<protocol.McpBuiltIn> = []
+    let needle = std.text.lower(protocol.trim_js(query))
+    for item in p.builtins {
+        let haystack = std.text.lower("${item.name} ${item.label} ${item.id}")
+        if needle.is_empty() || haystack.contains(needle) { rows.push(item.clone()) }
+    }
+    move rows
+}
+
+pub fn ServerPage.import_candidate_rows(p: ServerPage, c: Connection) -> Vec<protocol.McpCandidateRow> {
+    let existing = server_page_existing_for(p, c, p.import.destination)
+    let names: Vec<str> = []
+    for item in existing { names.push(item.name.clone()) }
+    protocol.mcp_candidate_rows(p.import.groups, names)
+}
+
+pub fn ServerPage.import_selected_count(p: ServerPage, c: Connection) -> u64 {
+    let rows = p.import_candidate_rows(c)
+    let count = 0u64
+    for row in rows {
+        if !row.reason.is_empty() { continue }
+        for pick in p.import.picks {
+            if pick.provider_id == row.provider_id && pick.candidate_id == row.candidate.id {
+                count += 1
+                break
+            }
+        }
+    }
+    count
+}
+
+// Editor

@@ -1,11 +1,13 @@
 namespace poraintl
 
+/// Single parsed gettext `.po` entry containing context, source id, and translation.
 pub struct PoEntry {
     pub ctx: str
     pub id: str
     pub val: str
 }
 
+/// Parsed gettext `.po` document with header locale and entry list.
 pub struct PoFile {
     pub locale: str = ""
     pub plural_forms: str = ""

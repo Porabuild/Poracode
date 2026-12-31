@@ -1,0 +1,97 @@
+namespace state
+
+test "manual pairing requires a complete address and token, normalizes paths and clears both on handoff" {
+    let c=Connection.new()
+    let p=BrowserPairing {}
+    let link=""
+    p.select(.Manual)
+    p.endpoint="https://EXAMPLE.test:443/gateway/app"
+    assert !p.available(link) && !p.connect(mut c,mut link,"browser")
+    assert p.issue==.Invalid && c.phase==.Disconnected && c.take().is_none()
+    p.edited()
+    p.token="  single-use  "
+    assert p.issue==.None && p.available(link)
+    assert p.connect(mut c,mut link,"browser") && !p.connect(mut c,mut link,"browser")
+    assert c.endpoint=="https://example.test/gateway" && p.panel==.Start
+    assert p.endpoint.is_empty() && p.token.is_empty() && link.is_empty()
+    let .Some(first)=c.take() else {assert false;return}
+    assert first.operation=="environment" && first.body.is_empty() && first.bearer.is_empty()
+    assert c.take().is_none() && c.epoch==1
+}
+
+test "a link wins over manual credentials, pasted input never submits, and typed text wins a clipboard race" {
+    let p=BrowserPairing {paste_available:true}
+    let c=Connection.new()
+    let link=""
+    p.select(.Manual)
+    assert p.ask(.Paste) && !p.ask(.Paste) && p.take()==.Paste && p.take()==.None
+    let stale=p.generation
+    p.edited()
+    link="typing"
+    assert !p.receive(c,stale,.Pasted,"https://other.example.test/#token=sample",mut link)
+    assert link=="typing" && c.take().is_none()
+    assert p.ask(.Paste) && p.take()==.Paste
+    let serial=p.generation
+    assert !p.receive(c,serial,.Pasted,"https://primary.example.test/#token=sample",mut link)
+    assert c.take().is_none() && link=="https://primary.example.test/#token=sample"
+    p.endpoint="https://ignored.example.test"
+    p.token="unused"
+    assert p.connect(mut c,mut link,"browser")
+    assert c.endpoint=="https://primary.example.test" && link.is_empty() && p.token.is_empty()
+}
+
+test "camera ignores unrelated symbols, keeps scanning and stops exactly once before a valid exchange" {
+    let p=BrowserPairing {}
+    let c=Connection.new()
+    let link=""
+    p.select(.Scanner)
+    let serial=p.generation
+    assert p.camera==.Starting && p.take()==.Start
+    assert !p.receive(c,serial,.Playing,"",mut link) && p.camera==.Running
+    assert !p.receive(c,serial,.Scanned,"https://sample.example.test/",mut link)
+    assert p.issue==.Unrelated && p.camera==.Running && p.panel==.Scanner && link.is_empty()
+    let source="https://example.test/relay/app#token=sample"
+    assert p.receive(c,serial,.Scanned,source,mut link) && p.panel==.Start
+    assert p.take()==.Stop && p.take()==.None
+    assert p.connect(mut c,mut link,"browser") && c.endpoint=="https://example.test/relay"
+    assert !p.receive(c,serial,.Scanned,source,mut link) && link.is_empty()
+}
+
+test "camera errors retain photo and manual paths, cancel stale reads and permit reselecting a failed image" {
+    for fault in [PairingCallback.Blocked,PairingCallback.Insecure,PairingCallback.Absent,PairingCallback.Failed] {
+        let c=Connection.new()
+        let p=BrowserPairing {}
+        let link=""
+        p.select(.Scanner)
+        assert p.take()==.Start
+        let live=p.generation
+        assert !p.receive(c,live,fault,"",mut link)
+        assert p.panel==.Scanner && p.camera!=.Running && p.camera!=.Starting
+        assert p.ask(.Photo) && p.take()==.Photo
+        let id=p.generation
+        assert !p.receive(c,id,.Image,"unrelated",mut link)
+        assert p.issue==.NoCode && !p.file_open && p.panel==.Start
+        p.select(.Scanner)
+        assert p.take()==.Start
+        assert p.ask(.Photo) && p.take()==.Photo
+        let retry=p.generation
+        assert !p.receive(c,retry,.ImageError,"",mut link) && p.issue==.Image
+        p.select(.Scanner)
+        assert p.take()==.Start
+        assert p.ask(.Photo) && p.take()==.Photo
+        let latest=p.generation
+        p.select(.Manual)
+        assert p.take()==.None && !p.receive(c,latest,.Image,"https://other.example.test/#token=sample",mut link)
+        assert link.is_empty() && p.panel==.Manual && p.issue==.None && c.take().is_none()
+    }
+}
+
+test "untrusted manual links cannot cross the existing transport boundary" {
+    for source in ["not a url","http://192.0.2.1/#token=sample","https://example.test/#token=","https://example.test/#token=x&fp=bad"] {
+        let c=Connection.new()
+        let p=BrowserPairing {}
+        let link=source.clone()
+        assert !p.connect(mut c,mut link,"browser")
+        assert p.issue==.Invalid && c.take().is_none() && c.phase==.Disconnected
+    }
+}

@@ -1,0 +1,44 @@
+namespace app_web
+
+/// Cache content is validated independently of the bundled fallback, and
+/// either source is separate from the selected host's state.
+@export("poracode_release_document")
+pub fn release_document(handle:u64,mode:u32,input:[u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle,move s) }
+    if input.len()>8388608 { return false }
+    let text=std.text.from_utf8_slice(input) ?? ""
+    if mode==1 {
+        let version=std.json.Cursor.new(text).str_or("current","") ?? ""
+        if version.is_empty() || !s.model.releases.replace(text) { return false }
+        s.model.releases.boot(version,"")
+        s.model.feedback_ui.app_version = version
+    } else if mode==2 {
+        let version=s.model.releases.current.clone()
+        s.model.releases.boot(version,text)
+    } else if mode==3 {
+        if !s.model.releases.replace(text) { return false }
+    } else { return false }
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_release_marker")
+pub fn release_marker(handle:u64,mut out:[u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put<State>(handle,move s) }
+    if !s.model.releases.dirty { return 0 }
+    let json=std.json.encode(s.model.releases.marker)
+    if out.len()>=json.len() {
+        for i in 0..json.len() { out[i]=json.byte(i) }
+        s.model.releases.dirty=false
+    }
+    json.len().to_u32()
+}
+
+@export("poracode_refresh_releases")
+pub fn refresh_releases(handle:u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle,move s) }
+    std.mem.replace(mut s.model.releases.reload,false)
+}

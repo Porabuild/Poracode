@@ -1,0 +1,140 @@
+namespace ui_app
+
+priv fn terminal_section(s:Model,mut v:ui.View<Msg>,key:str,title:str,body:(mut ui.View<Msg>)->()) {
+    let t=page_theme(s)
+    v.col(key,ui.Box {gap:8.0}) { mut v =>
+        section_heading(s,mut v,"heading",title)
+        v.col("rows",ui.Box {gap:0.0,style:v.style(scoped_surface(s,t))}) { mut v => body(mut v) }
+    }
+}
+
+priv fn terminal_client_sections(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
+    let t=page_theme(s)
+    let busy=s.prefs.pending
+    v.col("client",ui.Box {gap:16.0}) { mut v =>
+        terminal_section(s,mut v,"panel","Panel & behavior") { mut v =>
+            if !phone {
+                scoped_setting_row(s,mut v,"position",s.catalog.text("Terminal position"),s.catalog.text("Where the terminal panel appears."),phone,
+                settings_stack(s, width, 180.0, phone)) { mut v =>
+                    settings_select(s,mut v,"select",s.catalog.text("Terminal position"),s.terminal_ui.position,poraui.Picker {
+                        width:180.0,rows:2,disabled:busy
+                    }) { move event => .TerminalPrefs(.Picker {kind:"position",event:move event}) }
+                }
+                content_divider(s,mut v,"position-divider")
+            }
+            if !phone {
+                scoped_setting_row(s,mut v,"auto-show",s.catalog.text("Auto-show terminal panel"),s.catalog.text("Open the terminal panel when running commands or creating worktrees."),phone,
+                settings_stack(s, width, 40.0, phone)) { mut v =>
+                    app_switch(s, mut v,"toggle",s.catalog.text("Auto-show terminal panel"),s.terminal_prefs.values.auto_show,t,
+                        poraui.Choice {compact:true,disabled:busy},
+                        .TerminalPrefs(.SetAutoShow {value:!s.terminal_prefs.values.auto_show}))
+                }
+                content_divider(s,mut v,"auto-show-divider")
+            }
+            scoped_setting_row(s,mut v,"collapse",s.catalog.text("Collapse terminal composer"),s.catalog.text("Start collapsed in terminal threads and route browser picks directly to the terminal."),phone,
+                settings_stack(s, width, 40.0, phone)) { mut v =>
+                app_switch(s, mut v,"toggle",s.catalog.text("Collapse terminal composer"),s.terminal_prefs.values.collapse_composer,t,
+                    poraui.Choice {compact:true,disabled:busy},
+                    .TerminalPrefs(.SetCollapse {value:!s.terminal_prefs.values.collapse_composer}))
+            }
+            content_divider(s,mut v,"collapse-divider")
+            scoped_setting_row(s,mut v,"cli-target",s.catalog.text("Browser pick target (CLI threads)"),s.catalog.text("Destination for browser picks when the CLI composer is expanded."),phone,
+                settings_stack(s, width, 180.0, phone)) { mut v =>
+                settings_select(s,mut v,"select",s.catalog.text("Browser pick target for CLI threads"),s.terminal_ui.cli,
+                    poraui.Picker {width:180.0,rows:3,disabled:busy}) { move event =>
+                    .TerminalPrefs(.Picker {kind:"cli",event:move event})
+                }
+            }
+        }
+        terminal_section(s,mut v,"display","Display") { mut v =>
+            terminal_font_row(s,mut v,width,phone)
+            content_divider(s,mut v,"font-divider")
+            scoped_setting_row(s,mut v,"agent-size",s.catalog.text("Agent terminal font size"),s.catalog.text("Base font size for agent terminals."),phone,
+                settings_stack(s, width, 180.0, phone)) { mut v =>
+                settings_select(s,mut v,"select",s.catalog.text("Agent terminal font size"),s.terminal_ui.agent_size,
+                    poraui.Picker {width:180.0,rows:6,disabled:busy}) { move event =>
+                    .TerminalPrefs(.Picker {kind:"agent_size",event:move event})
+                }
+            }
+            content_divider(s,mut v,"agent-size-divider")
+            scoped_setting_row(s,mut v,"panel-size",s.catalog.text("Terminal panel font size"),s.catalog.text("Base font size for the terminal panel."),phone,
+                settings_stack(s, width, 180.0, phone)) { mut v =>
+                settings_select(s,mut v,"select",s.catalog.text("Terminal panel font size"),s.terminal_ui.panel_size,
+                    poraui.Picker {width:180.0,rows:6,disabled:busy}) { move event =>
+                    .TerminalPrefs(.Picker {kind:"panel_size",event:move event})
+                }
+            }
+            content_divider(s,mut v,"panel-size-divider")
+            scoped_setting_row(s,mut v,"scroll-speed",s.catalog.text("Terminal scroll speed"),s.catalog.text("Scrollback wheel speed multiplier."),phone,
+                settings_stack(s, width, 180.0, phone)) { mut v =>
+                settings_select(s,mut v,"select",s.catalog.text("Terminal scroll speed"),s.terminal_ui.scroll,
+                    poraui.Picker {width:180.0,rows:6,disabled:busy}) { move event =>
+                    .TerminalPrefs(.Picker {kind:"scroll",event:move event})
+                }
+            }
+        }
+    }
+}
+
+pub fn terminal_prefs_content(s:Model,mut v:ui.View<Msg>,width:f32) {
+    let t=page_theme(s)
+    let phone=compact(s.surface,v.width())
+    let windows=s.terminal_prefs_windows()
+    v.col("terminal",ui.Box {gap:0.0}) { mut v =>
+        if !phone {
+            v.row("header",ui.Box {align:.Center,pad:ui.Insets {bottom:24.0}}) { mut v =>
+                poraui.text(mut v,"title",s.catalog.text("Terminal"),t,poraui.Text {size:18.0,line_height:28.0,face:ui.FACE_SEMIBOLD,width:.Fill})
+            }
+        }
+        if windows {
+            v.col("scopes",ui.Box {gap:24.0}) { mut v =>
+                v.col("device",ui.Box {gap:12.0}) { mut v =>
+                    scoped_section_head(s, mut v, "head", .Device)
+                    terminal_client_sections(s,mut v,width,phone)
+                }
+                v.col("host",ui.Box {gap:12.0,pad:ui.Insets {top:20.0}}) { mut v =>
+                    let label=if s.connection.label.is_empty() {""} else {s.connection.label.clone()}
+                    scoped_section_head(s, mut v, "head", .Host, label)
+                    terminal_shell_controls(s,mut v,width,phone)
+                }
+            }
+        } else {
+            terminal_client_sections(s,mut v,width,phone)
+        }
+    }
+}
+
+/// Only the top picker may consume Escape. A compact sheet and the
+/// terminal font suggestions have independent owners.
+fn terminal_picker_active(s:Model) -> bool {
+    if s.directory.active!="terminal" {return false}
+    let fields=s.terminal_ui
+    s.terminal_prefs.picker.open || fields.position.overlay.open || fields.cli.overlay.open ||
+        fields.agent_size.overlay.open || fields.panel_size.overlay.open || fields.scroll.overlay.open ||
+        fields.shell.overlay.open || fields.internal_shell.overlay.open
+}
+
+priv fn terminal_choice_sheet(s:Model,mut v:ui.View<Msg>) -> bool {
+    let fields=s.terminal_ui
+    for (field,title) in [
+        ("cli","Browser pick target for CLI threads"),("agent_size","Agent terminal font size")
+        ("panel_size","Terminal panel font size"),("scroll","Terminal scroll speed")
+        ("shell","Terminal panel shell"),("internal_shell","Internal commands and agents")
+    ] {
+        let picker=match field {
+            "cli"=>fields.cli
+            "agent_size"=>fields.agent_size
+            "panel_size"=>fields.panel_size
+            "scroll"=>fields.scroll
+            "shell"=>fields.shell
+            _=>fields.internal_shell
+        }
+        if picker.overlay.open {
+            settings_select_sheet(s,mut v,s.catalog.text(title),picker) {move event=>
+                .TerminalPrefs(.Picker {kind:field.clone(),event:move event})
+            }
+            return true
+        }
+    }
+    false
+}

@@ -1,0 +1,180 @@
+/// Remote browser owner selection and Globe availability. Selection mirrors
+/// the paired-host records: only an authorized server participates, version-1
+/// owner preference is restored, and a tentative cold binding fails over once
+/// another paired host is online. Availability is derived only from the
+/// selected active owner's negotiated capabilities or the typed local shell.
+namespace state
+
+pub struct BrowserOwnerAgentStatuses {
+    pub windows: Vec<str> = []
+    pub wsl: Vec<str> = []
+}
+
+/// One paired server record plus the runtime facts selection reads. The access
+/// token is memory-only and never enters persisted preferences or warnings.
+pub struct BrowserOwnerServer {
+    pub connection_key: str = ""
+    pub desktop_id: str = ""
+    pub endpoint: str = ""
+    pub access_token: str = ""
+    pub platform: str = ""
+    pub app_version: str = ""
+    pub authorized: bool = false
+    pub same_origin: bool = false
+    pub status: str = ""
+    pub host_capabilities: protocol.BrowserOwnerCapabilities = protocol.BrowserOwnerCapabilities {}
+    pub agent_statuses: Option<BrowserOwnerAgentStatuses> = .None
+    pub environment_transport: bool = false
+    pub environment_session: bool = false
+}
+
+/// Typed client surface facts. `native_web_contents` is the local shell's own
+/// browser surface capability; a local native client without it never gains
+/// the Globe command from a host `browserPanel` flag alone.
+pub struct BrowserOwnerShell {
+    pub host: str = "browser"
+    pub transport: str = "remote-http-websocket"
+    pub window_present: bool = true
+    pub bridged: bool = true
+    pub local_backend: bool = false
+    pub native_shell: bool = false
+    pub native_app_updates: bool = false
+    pub native_web_contents: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct BrowserOwnerClientCapabilities {
+    pub local_backend: bool = false
+    pub manage_remote_environments: bool = true
+    pub native_app_updates: bool = false
+    pub native_browser_web_contents: bool = false
+    pub native_shell: bool = false
+    pub native_ssh: bool = false
+    pub os_notifications: bool = false
+}
+
+pub struct BrowserOwnerSelection {
+    pub selected_id: str = ""
+    pub confirmed_online: bool = false
+}
+
+pub fn browser_owner_selection_new() -> BrowserOwnerSelection { BrowserOwnerSelection {} }
+
+/// Explicit desktop choice: confirmed across transient disconnects.
+pub fn browser_owner_choose(selection: BrowserOwnerSelection, connection_key: str) -> BrowserOwnerSelection {
+    BrowserOwnerSelection { selected_id: connection_key.clone(), confirmed_online: true }
+}
+
+/// Online authorized fallback: explicit current server, then same-origin, then
+/// the first online authorized server.
+pub fn browser_owner_select_server(selection: BrowserOwnerSelection, servers: [BrowserOwnerServer]) -> Option<BrowserOwnerServer> {
+    if !selection.selected_id.is_empty() {
+        for server in servers {
+            if server.status == "online" && server.authorized && server.connection_key == selection.selected_id {
+                return .Some(server.clone())
+            }
+        }
+    }
+    for server in servers {
+        if server.status == "online" && server.authorized && server.same_origin {
+            return .Some(server.clone())
+        }
+    }
+    for server in servers {
+        if server.status == "online" && server.authorized {
+            return .Some(server.clone())
+        }
+    }
+    .None
+}
+
+priv fn browser_owner_stored_match(pref: Option<protocol.BrowserOwnerPreference>, server: BrowserOwnerServer) -> bool {
+    if pref is .Some(stored) {
+        return stored.connection_key == server.connection_key && stored.desktop_id == server.desktop_id &&
+            stored.endpoint == server.endpoint
+    }
+    false
+}
+
+/// Selected remote owner with v1 preference restoration, endpoint identity
+/// check and cold-host failover. A confirmed owner stays selected across a
+/// transient disconnect so actions never jump hosts silently.
+pub fn browser_owner_select_client_server(
+    selection: BrowserOwnerSelection,
+    servers: [BrowserOwnerServer],
+    pref_present: bool,
+    pref_raw: str,
+) -> Option<BrowserOwnerServer> {
+    let stored = protocol.browser_owner_preference_parse(pref_present, pref_raw)
+    let selected: Option<BrowserOwnerServer> = .None
+    for server in servers {
+        if !server.authorized { continue }
+        let matches = if !selection.selected_id.is_empty() {
+            server.connection_key == selection.selected_id
+        } else {
+            browser_owner_stored_match(stored, server)
+        }
+        if matches {
+            selected = .Some(server.clone())
+            break
+        }
+    }
+    if selected is .Some(server) {
+        if !selection.confirmed_online && server.status != "online" {
+            if browser_owner_select_server(selection, servers) is .Some(fallback) {
+                if fallback.connection_key != server.connection_key { return .Some(fallback.clone()) }
+            }
+        }
+        return .Some(server.clone())
+    }
+    if browser_owner_select_server(selection, servers) is .Some(fallback) {
+        return .Some(fallback.clone())
+    }
+    if !selection.selected_id.is_empty() {
+        for server in servers {
+            if server.authorized && server.connection_key == selection.selected_id {
+                return .Some(server.clone())
+            }
+        }
+    }
+    .None
+}
+
+/// Derive client capabilities from host-declared flags and typed shell facts.
+/// The native browser surface requires both the local backend flag and the
+/// local shell's own webContents capability.
+pub fn browser_owner_derive_client_capabilities(
+    host: protocol.BrowserOwnerCapabilities,
+    shell: BrowserOwnerShell,
+) -> BrowserOwnerClientCapabilities {
+    BrowserOwnerClientCapabilities {
+        local_backend: shell.local_backend,
+        manage_remote_environments: true,
+        native_app_updates: shell.native_app_updates,
+        native_shell: shell.native_shell,
+        native_ssh: shell.local_backend && host.ssh,
+        native_browser_web_contents: shell.local_backend && shell.native_web_contents && host.browser_panel,
+        os_notifications: host.os_notifications,
+    }
+}
+
+/// Whether the shared sidebar Globe command may be shown for this client.
+/// Browser clients require the selected active remote owner's negotiated
+/// `browserPanel`; Electron requires the derived local native surface. Hosts
+/// without the declared capability never get a speculative Globe.
+pub fn browser_owner_panel_available(
+    selection: BrowserOwnerSelection,
+    servers: [BrowserOwnerServer],
+    shell: BrowserOwnerShell,
+    local_host_capabilities: protocol.BrowserOwnerCapabilities,
+) -> bool {
+    if !shell.window_present {return false}
+    if !shell.bridged {return true}
+    if shell.host=="electron" {
+        return browser_owner_derive_client_capabilities(local_host_capabilities,shell).native_browser_web_contents
+    }
+    // The trigger follows the current online bridge, independently of
+    // stored cold-start preferences used to attach machine settings.
+    let .Some(server)=browser_owner_select_server(selection,servers) else {return false}
+    (!server.environment_transport || server.environment_session) && server.host_capabilities.browser_panel
+}

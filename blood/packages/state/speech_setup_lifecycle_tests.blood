@@ -1,0 +1,368 @@
+namespace state
+
+test "speech setup polls every two seconds and retries after transport and host failures" {
+    let c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let s = SpeechSetupController.new()
+    assert speech_setup_boot(mut s, mut c, "en", false)
+    let _ = speech_setup_test_reply(mut c, "setup", speech_setup_test_installed_result())?
+    assert speech_setup_update(mut s, mut c)
+    let _ = speech_setup_test_reply(mut c, "list", speech_setup_test_catalog_result())?
+    assert speech_setup_update(mut s, mut c)
+    assert c.take().is_none()
+    c.advance(1999)
+    assert !speech_setup_update(mut s, mut c) && c.take().is_none()
+    c.advance(2000)
+    assert speech_setup_update(mut s, mut c)
+    let _ = speech_setup_test_reply_status(mut c, "setup", 502, r#"{"error":{"code":"host_down","message":"down"}}"#)?
+    assert speech_setup_update(mut s, mut c)
+    assert s.connection_error == .Some(.Disconnected)
+    let failed = speech_setup_view(s, "sample_model", SpeechSetupViewContext { remote: true, has_session: true })
+    assert failed.status_text == protocol.speech_setup_error_message(.Disconnected, false)
+    assert failed.status_tone == .Danger && failed.busy
+    assert failed.connection_error == .Some(failed.status_text)
+    assert failed.model_select_disabled
+    c.advance(3999)
+    assert speech_setup_update(mut s, mut c) == false && c.take().is_none()
+    c.advance(4000)
+    assert speech_setup_update(mut s, mut c)
+    let _ = speech_setup_test_reply(mut c, "setup", speech_setup_test_error("unavailable"))?
+    assert speech_setup_update(mut s, mut c)
+    assert s.connection_error == .Some(.Unavailable)
+    let unavailable = protocol.speech_setup_error_message(.Unavailable, false)
+    assert unavailable.contains("built-in backend")
+    assert speech_setup_view(s, "sample_model", SpeechSetupViewContext { remote: true, has_session: true }).status_text == unavailable
+    c.advance(6000)
+    assert speech_setup_update(mut s, mut c)
+    let _ = speech_setup_test_reply(mut c, "setup", r#"{"kind":"setup","setup":{"hostName":"h"}}"#)?
+    assert speech_setup_update(mut s, mut c)
+    assert s.connection_error == .Some(.Incompatible)
+    assert speech_setup_view(s, "sample_model", SpeechSetupViewContext { remote: true, has_session: true }).status_text == protocol.speech_setup_error_message(.Incompatible, false)
+    c.advance(8000)
+    assert speech_setup_update(mut s, mut c)
+    let _ = speech_setup_test_reply(mut c, "setup", speech_setup_test_installed_result())?
+    assert speech_setup_update(mut s, mut c)
+    assert s.connection_error.is_none()
+    let recovered = speech_setup_view(s, "sample_model", SpeechSetupViewContext { remote: true, has_session: true })
+    assert recovered.status_text == "Download a voice model to finish setup." && !recovered.busy
+    assert recovered.connection_error.is_none()
+    assert c.take().is_none()
+}
+
+test "speech setup surfaces unavailable and not-ready host errors without silently switching backend" {
+    let c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let audio = AudioSettings { transcriptionBackend: "hex", transcriptionLanguage: "en", hexModel: "sample_model" }
+    let s = SpeechSetupController.new()
+    assert speech_setup_boot(mut s, mut c, "en", false)
+    let _ = speech_setup_test_reply(mut c, "setup", speech_setup_test_installed_result())?
+    assert speech_setup_update(mut s, mut c)
+    let _ = speech_setup_test_reply(mut c, "list", speech_setup_test_error("unavailable"))?
+    assert speech_setup_update(mut s, mut c)
+    let unavailable = protocol.speech_setup_error_message(.Unavailable, false)
+    let .Some(err) = s.error else { assert false; return }
+    assert err.step == .Model && err.code == .Some(.Unavailable)
+    assert err.message == unavailable && s.models.is_empty()
+    let view = speech_setup_view(s, "sample_model", SpeechSetupViewContext { remote: false, has_session: true })
+    assert view.model_section.detail == unavailable && view.model_section.tone == .Danger
+    assert view.status_text == unavailable && view.status_tone == .Danger
+    assert !speech_setup_test_has_button_text(view.engine_section, "Use built-in transcription")
+    assert !speech_setup_test_has_button_text(view.model_section, "Use built-in transcription")
+    assert c.take().is_none()
+    c.advance(2000)
+    assert speech_setup_update(mut s, mut c)
+    let _ = speech_setup_test_reply(mut c, "setup", speech_setup_test_installed_result())?
+    assert speech_setup_update(mut s, mut c)
+    assert c.take().is_none()
+    assert s.error is .Some(err) && err.step == .Model && err.code == .Some(.Unavailable)
+    assert s.models.is_empty()
+
+    let ready_c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let ready_s = SpeechSetupController.new()
+    assert speech_setup_test_boot_catalog(mut ready_s, mut ready_c, "en")?
+    assert speech_setup_prepare(mut ready_s, mut ready_c, SPEECH_SETUP_TEST_ID, "sample_model")
+    let _ = speech_setup_test_reply(mut ready_c, "prepare", speech_setup_test_error("not_ready"))?
+    assert speech_setup_update(mut ready_s, mut ready_c)
+    let not_ready = protocol.speech_setup_error_message(.NotReady, false)
+    assert not_ready == "Prepare the selected Hex model in Audio settings before recording."
+    let .Some(err) = ready_s.error else { assert false; return }
+    assert err.step == .Model && err.code == .Some(.NotReady)
+    assert err.message == not_ready
+    let refused = speech_setup_view(ready_s, "sample_model", SpeechSetupViewContext { remote: false, has_session: true })
+    assert refused.model_section.detail == not_ready && refused.model_section.tone == .Danger
+    assert refused.engine_section.detail == "Hex 3.1.1 · Managed by Poracode."
+    assert refused.status_text == not_ready && !refused.busy
+    assert ready_c.take().is_none()
+
+    let ext_c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let ext_s = SpeechSetupController.new()
+    assert speech_setup_boot(mut ext_s, mut ext_c, "en", true)
+    let _ = speech_setup_test_reply(mut ext_c, "setup", speech_setup_test_installed_result())?
+    assert speech_setup_update(mut ext_s, mut ext_c)
+    let _ = speech_setup_test_reply(mut ext_c, "list", speech_setup_test_catalog_result())?
+    assert speech_setup_update(mut ext_s, mut ext_c)
+    assert speech_setup_prepare(mut ext_s, mut ext_c, SPEECH_SETUP_TEST_ID, "sample_model")
+    let _ = speech_setup_test_reply(mut ext_c, "prepare", speech_setup_test_error("not_ready"))?
+    assert speech_setup_update(mut ext_s, mut ext_c)
+    let ext_message = protocol.speech_setup_error_message(.NotReady, true)
+    assert ext_message == "Prepare the default Hex model in Poracode's Audio settings on the host, then try again."
+    assert ext_message.contains("Poracode's Audio settings on the host")
+    assert ext_s.error is .Some(err) && err.message == ext_message && err.step == .Model
+    assert speech_setup_view(ext_s, "sample_model", SpeechSetupViewContext { remote: false, has_session: true }).model_section.detail == ext_message
+    assert ext_c.take().is_none()
+    assert audio.transcriptionBackend == "hex" && audio.hexModel == "sample_model"
+}
+
+test "speech setup refuses calls without scope or contract or connection" {
+    let c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    c.scopes = protocol.scope_bit("session:read")
+    let s = SpeechSetupController.new()
+    assert speech_setup_boot(mut s, mut c, "en", false)
+    assert s.connection_error == .Some(.Failed)
+    assert c.take().is_none()
+    assert !speech_setup_install(mut s, mut c) && !speech_setup_refresh(mut s, mut c)
+    assert c.take().is_none()
+    let denied = speech_setup_view(s, "sample_model", SpeechSetupViewContext { remote: false, has_session: true })
+    assert denied.status_text == protocol.speech_setup_error_message(.Failed, false) && denied.busy
+
+    let no_contract = provide { std.sys.Host } { speech_setup_test_connection()? }
+    no_contract.contract = .None
+    let empty = SpeechSetupController.new()
+    assert speech_setup_boot(mut empty, mut no_contract, "en", false)
+    assert empty.connection_error == .Some(.Incompatible)
+    assert no_contract.take().is_none()
+
+    let down = provide { std.sys.Host } { speech_setup_test_connection()? }
+    down.disconnect()
+    let offline = SpeechSetupController.new()
+    assert speech_setup_boot(mut offline, mut down, "en", false)
+    assert offline.connection_error == .Some(.Disconnected)
+    assert down.take().is_none()
+    let view = speech_setup_view(offline, "sample_model", SpeechSetupViewContext { remote: false, has_session: false })
+    assert view.status_text == protocol.speech_setup_error_message(.Disconnected, false)
+    assert view.status_tone == .Danger && view.busy
+    assert view.processing_location == "Recordings are processed locally on this host."
+    assert speech_setup_view(offline, "sample_model", SpeechSetupViewContext { remote: true, has_session: false }).processing_location == "Connect to your host to set up Hex."
+}
+
+test "speech setup drops state on endpoint nonce host or epoch changes" {
+    for field in ["endpoint", "nonce", "host", "epoch"] {
+        let c = provide { std.sys.Host } { speech_setup_test_connection()? }
+        let s = SpeechSetupController.new()
+        assert speech_setup_boot(mut s, mut c, "en", false)
+        assert s.setup_pending.token == 1
+        if field == "endpoint" { c.endpoint = "https://host.test/tunnels/b" }
+        else if field == "nonce" { c.nonce = "device-b" }
+        else if field == "host" { c.host_id = "host-b" }
+        else { c.epoch = 2 }
+        assert speech_setup_update(mut s, mut c)
+        assert s.generation == 1 && s.setup.is_none()
+        assert s.owner.endpoint == c.endpoint && s.owner.client == c.nonce
+        assert s.owner.host == c.host_id && s.owner.epoch == c.epoch
+        assert s.setup_pending.token == 2
+        assert c.jobs.len() == 2 && !c.jobs[0].discarded
+    }
+}
+
+test "speech setup ignores a late reply on an abandoned host and never releases a reused token" {
+    let a = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let b = provide { std.sys.Host } { speech_setup_test_connection()? }
+    b.host_id = "host-b"
+    b.endpoint = "https://host.test/tunnels/b"
+    b.nonce = "device-b"
+    b.epoch = 2
+    let s = SpeechSetupController.new()
+    assert speech_setup_boot(mut s, mut a, "en", false)
+    let .Some(req_a) = a.take() else { assert false; return }
+    assert s.setup_pending.token == 1
+    assert speech_setup_boot(mut s, mut b, "en", false)
+    assert s.generation == 1 && s.setup.is_none()
+    let .Some(req_b) = b.take() else { assert false; return }
+    assert s.setup_pending.token == 1 && s.setup_pending.owner.host == "host-b"
+    assert !a.jobs[0].discarded && !b.jobs[0].discarded
+    let late = "{\"result\":${speech_setup_test_installed_result()}}"
+    assert a.accept(req_a, 200, late, "")
+    assert !speech_setup_update(mut s, mut b) && s.setup.is_none()
+    assert b.accept(req_b, 200, late, "")
+    assert speech_setup_update(mut s, mut b)
+    assert s.setup is .Some(info) && info.host_name == "workstation"
+    assert !a.jobs[0].discarded
+    assert b.receipts_idle() == false
+    speech_setup_leave(mut s, mut b)
+    assert a.jobs[0].discarded == false
+}
+
+test "speech setup leave releases pending reads without cancelling host work and can re-enter" {
+    let c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let s = SpeechSetupController.new()
+    assert speech_setup_boot(mut s, mut c, "en", false)
+    let .Some(req) = c.take() else { assert false; return }
+    speech_setup_leave(mut s, mut c)
+    assert !s.booted && !s.busy && !s.dialog_open
+    let envelope = "{\"result\":${speech_setup_test_installed_result()}}"
+    assert c.accept(req, 200, envelope, "")
+    assert c.jobs.is_empty() && c.retained == 0 && c.take().is_none()
+    assert speech_setup_boot(mut s, mut c, "en", false)
+    let _ = speech_setup_test_reply(mut c, "setup", speech_setup_test_installed_result())?
+    assert speech_setup_update(mut s, mut c)
+    let _ = speech_setup_test_reply(mut c, "list", speech_setup_test_catalog_result())?
+    assert speech_setup_update(mut s, mut c)
+    assert speech_setup_prepare(mut s, mut c, SPEECH_SETUP_TEST_ID, "sample_model")
+    let .Some(action_req) = c.take() else { assert false; return }
+    speech_setup_leave(mut s, mut c)
+    assert s.busy == false
+    let job = "{\"result\":${speech_setup_test_job_preparing(SPEECH_SETUP_TEST_ID)}}"
+    assert c.accept(action_req, 200, job, "")
+    assert c.jobs.is_empty() && c.retained == 0 && c.take().is_none()
+}
+
+test "speech setup action refresh failures clear busy and stay under the action step" {
+    let c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let s = SpeechSetupController.new()
+    assert speech_setup_boot(mut s, mut c, "en", false)
+    let _ = speech_setup_test_reply(mut c, "setup", speech_setup_test_missing_result())?
+    assert speech_setup_update(mut s, mut c)
+    assert speech_setup_install(mut s, mut c)
+    let _ = speech_setup_test_reply(mut c, "install", speech_setup_test_installing_result(",\"progress\":42"))?
+    assert speech_setup_update(mut s, mut c)
+    let _ = speech_setup_test_reply(mut c, "setup", speech_setup_test_error("unavailable"))?
+    assert speech_setup_update(mut s, mut c)
+    let expected = protocol.speech_setup_error_message(.Unavailable, false)
+    assert s.error is .Some(err) && err.step == .Engine && err.message == expected
+    let engine_failed = speech_setup_view(s, "sample_model", SpeechSetupViewContext { remote: false, has_session: true })
+    assert !engine_failed.busy && engine_failed.engine_section.detail == expected
+    assert engine_failed.engine_section.tone == .Danger
+    assert engine_failed.model_section.detail == "Available models appear after the engine is installed."
+    assert engine_failed.model_section.tone == .Muted
+
+    let model_c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let model_s = SpeechSetupController.new()
+    assert speech_setup_test_boot_catalog(mut model_s, mut model_c, "en")?
+    assert speech_setup_prepare(mut model_s, mut model_c, SPEECH_SETUP_TEST_ID, "sample_model")
+    let _ = speech_setup_test_reply(mut model_c, "prepare", speech_setup_test_job_preparing(SPEECH_SETUP_TEST_ID))?
+    assert speech_setup_update(mut model_s, mut model_c)
+    let _ = speech_setup_test_reply(mut model_c, "setup", speech_setup_test_error("unavailable"))?
+    assert speech_setup_update(mut model_s, mut model_c)
+    assert model_s.error is .Some(err) && err.step == .Model && err.message == expected
+    let model_failed = speech_setup_view(model_s, "sample_model", SpeechSetupViewContext { remote: false, has_session: true })
+    assert !model_failed.busy && model_failed.model_section.detail == expected
+    assert model_failed.model_section.tone == .Danger
+    assert model_failed.engine_section.detail == "Hex 3.1.1 · Managed by Poracode."
+    assert model_failed.engine_section.tone == .Muted
+    assert model_failed.status_text == expected && model_failed.status_tone == .Danger
+}
+
+test "speech setup rejects malformed results wrong job ids and unexpected kinds without corrupting state" {
+    let c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let s = SpeechSetupController.new()
+    assert speech_setup_boot(mut s, mut c, "en", false)
+    let _ = speech_setup_test_reply(mut c, "setup", r#"{"kind":"catalog","models":[]}"#)?
+    assert speech_setup_update(mut s, mut c)
+    assert s.connection_error == .Some(.Failed) && s.setup.is_none()
+    assert speech_setup_view(s, "sample_model", SpeechSetupViewContext { remote: false, has_session: true }).status_text == protocol.speech_setup_error_message(.Failed, false)
+    c.advance(2000)
+    assert speech_setup_update(mut s, mut c)
+    let _ = speech_setup_test_reply(mut c, "setup", speech_setup_test_installed_result())?
+    assert speech_setup_update(mut s, mut c)
+    let _ = speech_setup_test_reply(mut c, "list", speech_setup_test_catalog_result())?
+    assert speech_setup_update(mut s, mut c)
+    assert speech_setup_prepare(mut s, mut c, SPEECH_SETUP_TEST_ID, "sample_model")
+    let _ = speech_setup_test_reply(mut c, "prepare", speech_setup_test_job_preparing(SPEECH_SETUP_TEST_ID_B))?
+    assert speech_setup_update(mut s, mut c)
+    assert s.error is .Some(err) && err.step == .Model && err.code == .Some(.Failed)
+    assert s.models.len() == 1 && s.setup is .Some(_) && !s.busy
+    assert c.take().is_none()
+
+    let install_c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let install_s = SpeechSetupController.new()
+    assert speech_setup_boot(mut install_s, mut install_c, "en", false)
+    let _ = speech_setup_test_reply(mut install_c, "setup", speech_setup_test_missing_result())?
+    assert speech_setup_update(mut install_s, mut install_c)
+    assert speech_setup_install(mut install_s, mut install_c)
+    let _ = speech_setup_test_reply(mut install_c, "install", speech_setup_test_job_preparing(SPEECH_SETUP_TEST_ID))?
+    assert speech_setup_update(mut install_s, mut install_c)
+    assert install_s.error is .Some(err) && err.step == .Engine && err.code == .Some(.Failed)
+    assert !install_s.busy && install_s.setup is .Some(_)
+    assert install_c.take().is_none()
+
+    let malformed_c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let malformed_s = SpeechSetupController.new()
+    assert speech_setup_boot(mut malformed_s, mut malformed_c, "en", false)
+    let _ = speech_setup_test_reply(mut malformed_c, "setup", speech_setup_test_missing_result())?
+    assert speech_setup_update(mut malformed_s, mut malformed_c)
+    assert speech_setup_install(mut malformed_s, mut malformed_c)
+    let _ = speech_setup_test_reply(mut malformed_c, "install", speech_setup_test_installing_result(",\"progress\":42"))?
+    assert speech_setup_update(mut malformed_s, mut malformed_c)
+    let _ = speech_setup_test_reply(mut malformed_c, "setup", speech_setup_test_installing_result(",\"progress\":42"))?
+    assert speech_setup_update(mut malformed_s, mut malformed_c)
+    assert speech_setup_cancel_install(mut malformed_s, mut malformed_c)
+    let _ = speech_setup_test_reply(mut malformed_c, "cancel_install", r#"{"kind":"setup","setup":{"hostName":"h"}}"#)?
+    assert speech_setup_update(mut malformed_s, mut malformed_c)
+    assert malformed_s.error is .Some(err) && err.step == .Engine && err.code == .Some(.Incompatible)
+    assert !malformed_s.busy
+    assert malformed_s.setup is .Some(_)
+}
+
+test "speech setup language changes reset panel state and independent controllers stay separate" {
+    let c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let s = SpeechSetupController.new()
+    assert speech_setup_boot(mut s, mut c, "en", false)
+    let _ = speech_setup_test_reply(mut c, "setup", speech_setup_test_preparing_result())?
+    assert speech_setup_update(mut s, mut c)
+    speech_setup_open_dialog(mut s)
+    assert s.setup is .Some(_) && s.dialog_open
+    assert speech_setup_set_language(mut s, mut c, "ru")
+    assert s.language == "ru" && s.setup.is_none() && !s.dialog_open
+    assert s.models.is_empty() && s.error.is_none() && !s.busy
+    let _ = speech_setup_test_reply(mut c, "setup", speech_setup_test_installed_result())?
+    assert speech_setup_update(mut s, mut c)
+    let listed = speech_setup_test_reply(mut c, "list", speech_setup_test_catalog_result())?
+    assert std.json.Cursor.new(listed).field("language")?.as_str()? == "ru"
+    assert speech_setup_update(mut s, mut c)
+    let first_revision = s.revision
+    let b = SpeechSetupController.new()
+    assert speech_setup_boot(mut b, mut c, "de", false)
+    let _ = speech_setup_test_reply(mut c, "setup", speech_setup_test_installed_result())?
+    assert speech_setup_update(mut b, mut c)
+    let listed_b = speech_setup_test_reply(mut c, "list", speech_setup_test_catalog_result())?
+    assert std.json.Cursor.new(listed_b).field("language")?.as_str()? == "de"
+    assert speech_setup_update(mut b, mut c)
+    assert b.setup is .Some(_) && s.setup is .Some(_) && s.revision == first_revision
+    assert s.language == "ru" && b.language == "de" && c.take().is_none()
+    speech_setup_leave(mut s, mut c)
+    assert !s.booted && b.booted && b.setup is .Some(_)
+}
+
+test "speech setup offers managed updates and refuses external installation or update" {
+    let c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let s = SpeechSetupController.new()
+    assert speech_setup_boot(mut s, mut c, "en", false)
+    let updatable = speech_setup_test_setup(r#"{"state":"installed","source":"managed","version":"3.1.0","availableVersion":"3.1.1","downloadBytes":69129928}"#, "null")
+    let _ = speech_setup_test_reply(mut c, "setup", updatable)?
+    assert speech_setup_update(mut s, mut c)
+    let _ = speech_setup_test_reply(mut c, "list", speech_setup_test_catalog_result())?
+    assert speech_setup_update(mut s, mut c)
+    speech_setup_open_dialog(mut s)
+    let v = speech_setup_view(s, "sample_model", SpeechSetupViewContext { remote: false, has_session: true })
+    assert v.update_available && v.engine_section.detail == "Hex 3.1.0 · Update to 3.1.1 available."
+    let update = speech_setup_test_button(v.engine_section, "install")
+    let .Some(update_button) = update else { assert false; return }
+    assert update_button.label == "Update" && !update_button.disabled
+    assert speech_setup_test_button(v.engine_section, "remove") is .Some(_)
+    assert speech_setup_install(mut s, mut c)
+    let _ = speech_setup_test_reply(mut c, "install", speech_setup_test_installing_result(",\"progress\":10"))?
+    assert speech_setup_update(mut s, mut c)
+
+    let ext_c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let ext = SpeechSetupController.new()
+    assert speech_setup_boot(mut ext, mut ext_c, "en", false)
+    let ext_update = speech_setup_test_setup(r#"{"state":"installed","source":"external","version":"3.1.0","availableVersion":"3.1.1","downloadBytes":69129928}"#, "null")
+    let _ = speech_setup_test_reply(mut ext_c, "setup", ext_update)?
+    assert speech_setup_update(mut ext, mut ext_c)
+    let _ = speech_setup_test_reply(mut ext_c, "list", speech_setup_test_catalog_result())?
+    assert speech_setup_update(mut ext, mut ext_c)
+    let ve = speech_setup_view(ext, "sample_model", SpeechSetupViewContext { remote: false, has_session: true })
+    assert !ve.update_available && ve.engine_section.detail == "Using your existing Hex installation. Poracode will not modify it."
+    assert ve.engine_section.buttons.is_empty()
+    assert !speech_setup_install(mut ext, mut ext_c)
+    assert !speech_setup_request_remove(mut ext)
+    assert ext_c.take().is_none()
+}

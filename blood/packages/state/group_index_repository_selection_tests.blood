@@ -1,0 +1,305 @@
+namespace state
+
+priv fn girs_repo(id: str) -> protocol.ProjectOptionsRepository {
+    let name = if id.is_empty() { "acme-workspace" } else { id.clone() }
+    let source = if id.is_empty() { "root" } else { "found" }
+    let path = if id.is_empty() { "/work/acme-workspace" } else { "/work/acme-workspace/$id" }
+    let location = protocol.ProjectOptionsLocation {
+        kind: "posix"
+        path: path
+        linux_path: ""
+        unc_path: ""
+        distro: ""
+        remote_server_id: ""
+        raw: "{}"
+    }
+    let repository = protocol.ProjectOptionsRepository {
+        id: id.clone()
+        name: name
+        location: location
+        source: source
+        submodule: false
+        state: "ready"
+        current_branch: "main"
+        description: ""
+        base_branch: ""
+        hidden: false
+        setup_script: ""
+        copy_patterns: []
+    }
+    move repository
+}
+
+priv fn girs_with_source(id: str, source: str) -> protocol.ProjectOptionsRepository {
+    let repository = girs_repo(id)
+    repository.source = source.clone()
+    move repository
+}
+
+priv fn girs_doc(layout: str, repositories: Vec<protocol.ProjectOptionsRepository>) -> protocol.GroupIndexRepositories {
+    protocol.GroupIndexRepositories {
+        project_id: "project-1"
+        layout: layout.clone()
+        repositories: repositories.clone()
+        last_selection: .None
+        truncated: false
+    }
+}
+
+priv fn girs_many(count: u64) -> Vec<protocol.ProjectOptionsRepository> {
+    let list: Vec<protocol.ProjectOptionsRepository> = []
+    for index in 0..count { list.push(girs_repo("repo-$index")) }
+    move list
+}
+
+priv fn girs_list(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items { out.push(item.clone()) }
+    move out
+}
+
+priv fn girs_ids(repositories: [protocol.ProjectOptionsRepository]) -> Vec<str> {
+    let out: Vec<str> = []
+    for repository in repositories { out.push(repository.id.clone()) }
+    move out
+}
+
+priv fn girs_branches(names: [str]) -> GroupIndexBranchList {
+    let rows: Vec<GroupIndexBranch> = []
+    for name in names {
+        rows.push(GroupIndexBranch { name: name.clone(), is_remote: false, remote: .None })
+    }
+    let current = if names.is_empty() { "" } else { names[0].clone() }
+    GroupIndexBranchList { current: current, branches: rows, default_branch: "" }
+}
+
+priv fn girs_base_input() -> GroupIndexRepositoryBaseInput {
+    let api = girs_repo("api")
+    api.base_branch = "develop"
+    GroupIndexRepositoryBaseInput {
+        repository: api
+        branches: .Some(girs_branches(["main", "develop"]))
+        current_branch: "topic"
+    }
+}
+
+priv fn girs_with_last(data: protocol.GroupIndexRepositories, selection: [str]) -> protocol.GroupIndexRepositories {
+    let next = data.clone()
+    next.last_selection = .Some(girs_list(selection))
+    move next
+}
+
+test "repository selection: a single repository" {
+    let data = girs_doc("single", [girs_repo("")])
+    assert group_index_repository_control_kind(data) == "none"
+}
+
+test "repository selection: a superproject with a downloaded one" {
+    let data = girs_doc("superproject", [girs_repo(""), girs_repo("api")])
+    assert group_index_repository_control_kind(data) == "choose"
+}
+
+test "repository selection: a superproject with nothing downloaded" {
+    let api = girs_repo("api")
+    api.state = "not_downloaded"
+    let data = girs_doc("superproject", [girs_repo(""), api])
+    assert group_index_repository_control_kind(data) == "none"
+}
+
+test "repository selection: a folder with one" {
+    let data = girs_doc("folder", [girs_repo("api")])
+    assert group_index_repository_control_kind(data) == "branch-only"
+}
+
+test "repository selection: a folder with two" {
+    let data = girs_doc("folder", girs_many(2))
+    assert group_index_repository_control_kind(data) == "choose"
+}
+
+test "repository selection: separate folders" {
+    let data = girs_doc("separate", girs_many(1))
+    assert group_index_repository_control_kind(data) == "choose"
+}
+
+test "repository selection: takes all of up to 8 repositories and none of more" {
+    assert group_index_default_selection(girs_doc("folder", girs_many(8))).len() == 8
+    assert group_index_default_selection(girs_doc("folder", girs_many(9))).is_empty()
+}
+
+test "repository selection: takes what the last thread used and is still usable" {
+    let repositories: Vec<protocol.ProjectOptionsRepository> = [girs_repo("api")]
+    let web = girs_repo("web-app")
+    web.state = "missing"
+    repositories.push(web)
+    let rest = girs_many(9)
+    for repository in rest { repositories.push(repository.clone()) }
+    let data = girs_doc("folder", repositories)
+    data.last_selection = .Some(girs_list(["web-app", "api", "gone"]))
+    assert group_index_default_selection(data) == girs_list(["api"])
+}
+
+test "repository selection: never takes the project's own repository or a hidden one" {
+    let docs = girs_repo("docs")
+    docs.hidden = true
+    let data = girs_doc("superproject", [girs_repo(""), girs_repo("api"), docs])
+    assert group_index_default_selection(data) == girs_list(["api"])
+}
+
+test "repository selection: leads the list only when the others were added next to it" {
+    let added = girs_with_source("api", "added")
+    let peers = girs_doc("superproject", [added, girs_repo("")])
+    let holder = girs_doc("superproject", [girs_repo(""), girs_repo("api")])
+    assert girs_ids(group_index_choosable_repositories(peers)) == girs_list(["", "api"])
+    assert girs_ids(group_index_choosable_repositories(holder)) == girs_list(["api"])
+    let hidden_found = girs_repo("vendor")
+    hidden_found.hidden = true
+    let peers_hidden = girs_doc("superproject", [
+        girs_with_source("api", "added"), girs_repo(""), hidden_found
+    ])
+    assert girs_ids(group_index_choosable_repositories(peers_hidden)) == girs_list(["", "api"])
+}
+
+test "repository selection: is always used when it is listed, and can be used alone" {
+    let added = girs_with_source("api", "added")
+    let peers = girs_doc("superproject", [added, girs_repo("")])
+    let holder = girs_doc("superproject", [girs_repo(""), girs_repo("api")])
+    let selected_api = girs_list(["api"])
+    let selected_none = girs_list([])
+    assert girs_ids(group_index_launch_repositories(peers, selected_api)) == girs_list(["", "api"])
+    assert girs_ids(group_index_launch_repositories(peers, selected_none)) == girs_list([""])
+    assert girs_ids(group_index_launch_repositories(holder, selected_api)) == girs_list(["api"])
+    assert girs_ids(group_index_launch_repositories(holder, selected_none)) == girs_list([""])
+    assert group_index_launch_repositories(girs_doc("folder", girs_many(2)), selected_none).is_empty()
+    assert group_index_launch_repositories(girs_doc("separate", girs_many(2)), selected_none).is_empty()
+}
+
+test "repository selection: stays alone after a thread that used it alone" {
+    let added = girs_with_source("api", "added")
+    let peers = girs_doc("superproject", [added, girs_repo("")])
+    let holder = girs_doc("superproject", [girs_repo(""), girs_repo("api")])
+    assert group_index_default_selection(girs_with_last(peers, [""])).is_empty()
+    assert group_index_default_selection(girs_with_last(peers, ["", "api"])) == girs_list(["api"])
+    assert group_index_default_selection(peers) == girs_list(["api"])
+    assert group_index_default_selection(girs_with_last(peers, ["", "gone"])) == girs_list(["api"])
+    assert group_index_default_selection(girs_with_last(holder, ["", "gone"])) == girs_list(["api"])
+    assert group_index_default_selection(girs_with_last(holder, [""])).is_empty()
+}
+
+test "repository selection: prefers the branch chosen for this thread, then the repository's own" {
+    let input = girs_base_input()
+    let base = group_index_resolve_repository_base(input)
+    assert base.state == "ready" && base.name == "develop"
+    let chosen = input.clone()
+    chosen.chosen = "main"
+    let picked = group_index_resolve_repository_base(chosen)
+    assert picked.state == "ready" && picked.name == "main"
+}
+
+test "repository selection: reports a base that does not exist or cannot be checked" {
+    let input = girs_base_input()
+    let gone = input.clone()
+    gone.chosen = "gone"
+    let missing = group_index_resolve_repository_base(gone)
+    assert missing.state == "missing" && missing.name == "gone"
+    let loading = input.clone()
+    loading.branches = .None
+    assert group_index_resolve_repository_base(loading).state == "loading"
+    let unreadable = input.clone()
+    unreadable.branches = .None
+    unreadable.has_read_error = true
+    assert group_index_resolve_repository_base(unreadable).state == "unreadable"
+}
+
+test "repository selection: uses the project's base branch for its own repository while it exists" {
+    let root = GroupIndexRepositoryBaseInput {
+        repository: girs_repo("")
+        branches: .Some(girs_branches(["main", "develop"]))
+        current_branch: "topic"
+        project_base: "develop"
+    }
+    let own = group_index_resolve_repository_base(root)
+    assert own.state == "ready" && own.name == "develop"
+    let gone = root.clone()
+    gone.project_base = "gone"
+    gone.current_branch = "main"
+    let fallback = group_index_resolve_repository_base(gone)
+    assert fallback.state == "ready" && fallback.name == "main"
+    let other = GroupIndexRepositoryBaseInput {
+        repository: girs_repo("web-app")
+        branches: .Some(girs_branches(["main", "develop"]))
+        current_branch: "main"
+        project_base: "develop"
+    }
+    let other_base = group_index_resolve_repository_base(other)
+    assert other_base.state == "ready" && other_base.name == "main"
+}
+
+test "repository selection: does not take a detached HEAD for a branch" {
+    let input = girs_base_input()
+    input.with_changes = true
+    input.current_branch = "(detached)"
+    let result = group_index_resolve_repository_base(input)
+    assert result.state == "none" && result.name == "" && result.reference == ""
+}
+
+test "repository selection: starts from the current branch when changes come along" {
+    let input = girs_base_input()
+    input.with_changes = true
+    let result = group_index_resolve_repository_base(input)
+    assert result.state == "ready" && result.name == "topic" && result.reference == "topic"
+}
+
+test "repository selection: shortens a list of names to what fits" {
+    assert group_index_names_label(["api", "web-app"]) == "api, web-app"
+    assert group_index_names_label(["api", "web-app", "e2e-tests", "auth", "search"]) ==
+        "api, web-app, e2e-tests +2"
+}
+
+test "repository selection: counts in how many repositories a branch exists" {
+    let lists: Vec<Option<GroupIndexBranchList>> = [
+        .Some(girs_branches(["main", "dev"]))
+        .Some(girs_branches(["main"]))
+        .None
+    ]
+    let shared = group_index_shared_branches(lists)
+    assert shared.len() == 2
+    assert shared[0].name == "main" && shared[0].count == 2
+    assert shared[1].name == "dev" && shared[1].count == 1
+}
+
+test "repository selection: resolves qualified remote branches and origin tracking refs" {
+    let rows: Vec<GroupIndexBranch> = [
+        GroupIndexBranch { name: "main", is_remote: false, remote: .None }
+        GroupIndexBranch { name: "main", is_remote: true, remote: .Some("origin") }
+        GroupIndexBranch { name: "feature/x", is_remote: false, remote: .None }
+        GroupIndexBranch { name: "feature/x", is_remote: true, remote: .Some("origin") }
+    ]
+    let input = GroupIndexRepositoryBaseInput {
+        repository: girs_repo("api")
+        branches: .Some(GroupIndexBranchList { current: "main", branches: rows, default_branch: "" })
+        current_branch: "main"
+    }
+    let base = group_index_resolve_repository_base(input)
+    assert base.state == "ready" && base.name == "main" && base.reference == "origin/main"
+    let ref_input = GroupIndexRepositoryBaseInput {
+        repository: girs_repo("api")
+        branches: .Some(GroupIndexBranchList {
+            current: "main"
+            branches: [
+                GroupIndexBranch { name: "main", is_remote: false, remote: .None }
+                GroupIndexBranch { name: "main", is_remote: true, remote: .Some("origin") }
+                GroupIndexBranch { name: "feature/x", is_remote: false, remote: .None }
+                GroupIndexBranch { name: "feature/x", is_remote: true, remote: .Some("origin") }
+            ]
+            default_branch: ""
+        })
+        current_branch: "main"
+        chosen: "refs/remotes/origin/feature/x"
+    }
+    let from_ref = group_index_resolve_repository_base(ref_input)
+    assert from_ref.state == "ready" && from_ref.name == "feature/x"
+    assert from_ref.reference == "origin/feature/x"
+    assert group_index_checked_out_branch("HEAD") == ""
+    assert group_index_checked_out_branch("detached") == ""
+    assert group_index_checked_out_branch("main") == "main"
+}

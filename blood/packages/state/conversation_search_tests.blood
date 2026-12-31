@@ -1,0 +1,363 @@
+namespace state
+
+priv fn managed_src(seq: u64 = 1) -> ConversationSource {
+    ConversationSource { kind: .Managed, connection_key: "", activation_seq: seq, generation: 1 }
+}
+
+priv fn remote_src(key: str, gen: u64 = 1) -> ConversationSource {
+    ConversationSource { kind: .Remote, connection_key: key.clone(), activation_seq: 1, generation: gen }
+}
+
+priv fn sample_hit(id: str, thread_id: str = "thread") -> ConversationSearchHit {
+    ConversationSearchHit {
+        thread_id: thread_id.clone(), item_id: id.clone(), project_id: "project", title: "Saved",
+        project_name: "Project", archived: true, role: "user", excerpt: id.clone(),
+        source: managed_src()
+    }
+}
+
+priv fn single_page(id: str, cursor: Option<str> = .None, indexing: bool = false) -> ConversationSearchPage {
+    ConversationSearchPage { entries: [sample_hit(id)], next_cursor: cursor.clone(), indexing }
+}
+
+// --- useConversationSearch.test.tsx (5/5) ---
+
+test "only polls hosts whose index is incomplete" {
+    let s = ConversationSearchState {}
+    let local = managed_src()
+    let rem = remote_src("remote")
+    s.sync_hosts([
+        ConversationHostRegistration { source: local.clone(), token_fingerprint: "local" },
+        ConversationHostRegistration { source: rem.clone(), token_fingerprint: "tok-1" },
+    ])
+    s.set_input(ConversationSearchInput { query: "needle", enabled: true })
+
+    let first = s.advance_ms(150)
+    assert (first.len() == 2)
+    assert (s.apply_reply(ConversationSearchReply {
+        query_seq: first[0].query_seq, source: local.clone(),
+        page: single_page("stable", .Some("more"), false)
+    }))
+    assert (s.apply_reply(ConversationSearchReply {
+        query_seq: first[1].query_seq, source: rem.clone(),
+        page: single_page("partial", .None, true)
+    }))
+    assert (s.any_indexing())
+
+    let poll = s.advance_ms(150)
+    assert (poll.len() == 1 && poll[0].source.kind == .Remote)
+    assert (s.apply_reply(ConversationSearchReply {
+        query_seq: poll[0].query_seq, source: rem,
+        page: single_page("finished", .None, false)
+    }))
+    assert (!s.any_indexing())
+    let ids = s.visible_entries()
+    assert (ids.len() == 2 && ids[0].item_id == "stable" && ids[1].item_id == "finished")
+}
+
+test "keeps partial hits and stops polling a failed index until retry" {
+    let s = ConversationSearchState {}
+    let local = managed_src()
+    let rem = remote_src("remote")
+    s.sync_hosts([
+        ConversationHostRegistration { source: local.clone(), token_fingerprint: "local" },
+        ConversationHostRegistration { source: rem.clone(), token_fingerprint: "tok-1" },
+    ])
+    s.set_input(ConversationSearchInput { query: "needle", enabled: true })
+
+    let r1 = s.advance_ms(150)
+    assert (r1.len() == 2)
+    assert (s.apply_reply(ConversationSearchReply {
+        query_seq: r1[0].query_seq, source: local.clone(), page: single_page("local", .None, true)
+    }))
+    assert (s.apply_reply(ConversationSearchReply {
+        query_seq: r1[1].query_seq, source: rem.clone(), page: single_page("partial", .None, true)
+    }))
+
+    let r2 = s.advance_ms(150)
+    assert (r2.len() == 2)
+    assert (s.apply_reply(ConversationSearchReply {
+        query_seq: r2[0].query_seq, source: local.clone(), page: single_page("local", .None, true)
+    }))
+    s.apply_failure(r2[1].query_seq, rem)
+    assert (s.any_failed())
+
+    let r3 = s.advance_ms(150)
+    assert (r3.len() == 1 && r3[0].source.kind == .Managed)
+    assert (s.apply_reply(ConversationSearchReply {
+        query_seq: r3[0].query_seq, source: local, page: single_page("finished", .None, false)
+    }))
+    assert (!s.any_indexing() && s.any_failed())
+    let kept = s.visible_entries()
+    assert (kept.len() == 2 && kept[0].item_id == "finished" && kept[1].item_id == "partial")
+
+    s.retry()
+    let r4 = s.advance_ms(150)
+    assert (r4.len() == 1 && r4[0].source.kind == .Remote)
+    assert (s.apply_reply(ConversationSearchReply {
+        query_seq: r4[0].query_seq, source: rem, page: single_page("recovered", .None, false)
+    }))
+    assert (!s.any_failed())
+    let recovered = s.visible_entries()
+    assert (recovered.len() == 2 && recovered[0].item_id == "finished" && recovered[1].item_id == "recovered")
+}
+
+test "debounces and discards obsolete queries and disabled results" {
+    let s = ConversationSearchState {}
+    let local = managed_src()
+    s.sync_hosts([ConversationHostRegistration { source: local.clone(), token_fingerprint: "local" }])
+    s.set_input(ConversationSearchInput { query: "old", enabled: true })
+    let old_reqs = s.advance_ms(150)
+    assert (old_reqs.len() == 1)
+
+    s.set_input(ConversationSearchInput { query: "new", enabled: true })
+    assert (s.visible_entries().is_empty())
+    let new_reqs = s.advance_ms(150)
+    assert (new_reqs.len() == 1)
+    assert (s.apply_reply(ConversationSearchReply {
+        query_seq: new_reqs[0].query_seq, source: local.clone(), page: single_page("new")
+    }))
+    // Obsolete reply arrives late and must be ignored.
+    assert (!s.apply_reply(ConversationSearchReply {
+        query_seq: old_reqs[0].query_seq, source: local, page: single_page("old")
+    }))
+    assert (s.visible_entries().len() == 1 && s.visible_entries()[0].item_id == "new")
+
+    // Single-character query stops loading and sends nothing.
+    s.set_input(ConversationSearchInput { query: "n", enabled: true })
+    assert (!s.loading && s.advance_ms(150).is_empty())
+
+    // Disabling clears results immediately.
+    s.set_input(ConversationSearchInput { query: "new", enabled: false })
+    assert (s.visible_entries().is_empty())
+}
+
+test "keeps each host's continuation attached to its source when another host fails" {
+    let s = ConversationSearchState {}
+    let local = managed_src()
+    let rem = remote_src("remote")
+    s.sync_hosts([
+        ConversationHostRegistration { source: local.clone(), token_fingerprint: "local" },
+        ConversationHostRegistration { source: rem.clone(), token_fingerprint: "tok-1" },
+    ])
+    s.set_input(ConversationSearchInput { query: "needle", enabled: true })
+    let r1 = s.advance_ms(150)
+    s.apply_failure(r1[0].query_seq, local)
+    assert (s.apply_reply(ConversationSearchReply {
+        query_seq: r1[1].query_seq, source: rem.clone(),
+        page: single_page("remote-first", .Some("next"), false)
+    }))
+    assert (s.any_failed() && s.visible_entries().len() == 1)
+
+    s.load_more()
+    let more = s.advance_ms(150)
+    assert (more.len() == 1)
+    assert (more[0].source.kind == .Remote && more[0].source.connection_key == "remote")
+    assert (more[0].cursor == .Some("next") && more[0].append)
+    s.apply_failure(more[0].query_seq, rem)
+    let entries = s.visible_entries()
+    assert (entries.len() == 1 && entries[0].item_id == "remote-first")
+    assert (entries[0].source.kind == .Remote && entries[0].source.connection_key == "remote" && entries[0].source.generation == 1)
+}
+
+test "invalidates old results after a same-endpoint re-pair and filters excluded projects" {
+    let s = ConversationSearchState {}
+    let local = managed_src()
+    let rem1 = remote_src("remote", 1)
+    s.sync_hosts([
+        ConversationHostRegistration { source: local.clone(), token_fingerprint: "local" },
+        ConversationHostRegistration { source: rem1.clone(), token_fingerprint: "test-token" },
+    ])
+    s.set_input(ConversationSearchInput { query: "needle", enabled: true })
+    let r1 = s.advance_ms(150)
+    assert (s.apply_reply(ConversationSearchReply {
+        query_seq: r1[0].query_seq, source: local.clone(), page: ConversationSearchPage {}
+    }))
+    assert (s.apply_reply(ConversationSearchReply {
+        query_seq: r1[1].query_seq, source: rem1, page: single_page("old")
+    }))
+    assert (s.visible_entries()[0].source.generation == 1)
+
+    let rem2 = remote_src("remote", 2)
+    s.sync_hosts([
+        ConversationHostRegistration { source: local.clone(), token_fingerprint: "local" },
+        ConversationHostRegistration { source: rem2.clone(), token_fingerprint: "new-test-token" },
+    ])
+    assert (s.visible_entries().is_empty())
+    let r2 = s.advance_ms(150)
+    assert (r2.len() == 1 && r2[0].source.generation == 2)
+    assert (s.apply_reply(ConversationSearchReply {
+        query_seq: r2[0].query_seq, source: rem2.clone(), page: single_page("new")
+    }))
+    assert (s.visible_entries().len() == 1 && s.visible_entries()[0].source.generation == 2)
+
+    s.sync_hosts([
+        ConversationHostRegistration { source: local, token_fingerprint: "local" },
+        ConversationHostRegistration {
+            source: rem2, token_fingerprint: "new-test-token", excluded_projects: ["project"]
+        },
+    ])
+    assert (s.visible_entries().is_empty())
+}
+
+// --- EverythingSearchResults.test.tsx (4/4) ---
+
+test "shows a successful empty query but does not suggest different keywords after a refusal" {
+    let ok_empty = conversation_search_results_banner(SearchResultsBannerInput {
+        hit_count: 0, messages_failed: false, messages_have_more: false
+    })
+    assert (ok_empty.show_empty_state)
+    assert (ok_empty.empty_heading == "No results")
+    assert (ok_empty.empty_hint == "Try different keywords or choose a category.")
+
+    let refused = conversation_search_results_banner(SearchResultsBannerInput {
+        hit_count: 0, messages_failed: true, messages_have_more: false
+    })
+    assert (!refused.show_empty_state)
+    assert (refused.empty_heading.is_empty() && refused.empty_hint.is_empty())
+}
+
+test "retains successful host excerpts when another host fails" {
+    let partial = conversation_search_results_banner(SearchResultsBannerInput {
+        hit_count: 1, messages_failed: true, messages_have_more: false
+    })
+    assert (!partial.show_empty_state)
+    assert (partial.visible_count == 1)
+    assert (partial.truncation_notice.is_empty())
+}
+
+test "discloses truncation at 200 when a saved-message continuation remains" {
+    let truncated = conversation_search_results_banner(SearchResultsBannerInput {
+        hit_count: 200, messages_failed: false, messages_have_more: true
+    })
+    assert (truncated.visible_count == 200)
+    assert (truncated.badge_label == "200+")
+    assert (truncated.truncation_notice.contains("Showing the first 200 results"))
+}
+
+test "does not claim truncation for complete results at 55 or 200" {
+    let complete_55 = conversation_search_results_banner(SearchResultsBannerInput {
+        hit_count: 55, messages_failed: false, messages_have_more: false
+    })
+    assert (complete_55.visible_count == 55 && complete_55.truncation_notice.is_empty())
+
+    let complete_200 = conversation_search_results_banner(SearchResultsBannerInput {
+        hit_count: 200, messages_failed: false, messages_have_more: false
+    })
+    assert (complete_200.visible_count == 200 && complete_200.truncation_notice.is_empty())
+}
+
+// --- conversationSearchNavigation.test.ts (9/9) ---
+
+test "opens an archived match standalone without relaunching its provider" {
+    let nav = ConversationJumpController {}
+    let res = nav.begin_open(BeginOpenHitInput {
+        hit: sample_hit("message", "saved"), raw_query: "", loaded_threads: ["saved"]
+    })
+    assert (res.decision == .Opened && nav.claim_count == 1)
+    assert (nav.last_opened_thread_id == "saved")
+    assert (nav.last_open_options == .Some(ConversationOpenOptions {
+        focus_composer: false, switch_workspace: true, reopen_runtime: false, standalone: true
+    }))
+    let .Some(t) = nav.target else { assert (false); return }
+    assert (t.thread_id == "saved" && t.item_id == "message" && t.query.is_none())
+}
+
+test "carries the palette text as an optional highlight query" {
+    let nav = ConversationJumpController {}
+    let _ = nav.begin_open(BeginOpenHitInput {
+        hit: sample_hit("message", "saved"), raw_query: "  needle at 40  ", loaded_threads: ["saved"]
+    })
+    let .Some(t1) = nav.target else { assert (false); return }
+    assert (t1.thread_id == "saved" && t1.item_id == "message" && t1.query == .Some("needle at 40"))
+
+    let _ = nav.begin_open(BeginOpenHitInput {
+        hit: sample_hit("message", "saved"), raw_query: "", loaded_threads: ["saved"]
+    })
+    let .Some(t2) = nav.target else { assert (false); return }
+    assert (t2.thread_id == "saved" && t2.item_id == "message" && t2.query.is_none())
+}
+
+test "does not steal a pending user navigation while resolving an unopened chat" {
+    let nav = ConversationJumpController {}
+    let res = nav.begin_open(BeginOpenHitInput {
+        hit: sample_hit("message", "old"), raw_query: "", loaded_threads: []
+    })
+    assert (res.decision == .PendingCheck && res.view_thread_id == "old")
+    let fin = nav.finish_existence_check(res.claim_id, .Present, "user-selected")
+    assert (fin == .Superseded)
+    assert (nav.last_opened_thread_id.is_empty() && nav.target.is_none())
+}
+
+test "warns when the hit's host no longer has the chat" {
+    let nav = ConversationJumpController {}
+    let res = nav.begin_open(BeginOpenHitInput {
+        hit: sample_hit("message", "gone"), raw_query: "", loaded_threads: []
+    })
+    let fin = nav.finish_existence_check(res.claim_id, .Absent, "")
+    assert (fin == .WarnAbsent && nav.warning_count == 1)
+    assert (nav.last_opened_thread_id.is_empty() && nav.target.is_none())
+}
+
+test "retires a handed-off jump when the user navigates away before the pane mounts" {
+    let nav = ConversationJumpController {}
+    let _ = nav.begin_open(BeginOpenHitInput {
+        hit: sample_hit("message", "saved"), raw_query: "", loaded_threads: ["saved"]
+    })
+    assert (nav.target.is_some())
+    nav.on_view_changed("")
+    assert (nav.target.is_none())
+    nav.on_view_changed("saved")
+    assert (nav.target.is_none())
+}
+
+test "lets the latest paired hit win even when the older read-back finishes later" {
+    let nav = ConversationJumpController {}
+    let first_hit = sample_hit("message", "first")
+    first_hit.source = remote_src("host", 1)
+    let second_hit = sample_hit("message", "second")
+    second_hit.source = remote_src("host", 1)
+
+    let r1 = nav.begin_open(BeginOpenHitInput { hit: first_hit, loaded_threads: [] })
+    let r2 = nav.begin_open(BeginOpenHitInput { hit: second_hit, loaded_threads: [] })
+    assert (r1.view_thread_id == conversation_remote_thread_id("host", "first"))
+    assert (nav.finish_existence_check(r2.claim_id, .Present, "") == .Opened)
+    assert (nav.finish_existence_check(r1.claim_id, .Present, "") == .Superseded)
+    assert (nav.last_opened_thread_id == conversation_remote_thread_id("host", "second"))
+    assert (nav.last_open_options == .Some(ConversationOpenOptions {
+        focus_composer: false, switch_workspace: true, reopen_runtime: false, standalone: true
+    }))
+}
+
+test "refuses a result from a replaced remote identity" {
+    let nav = ConversationJumpController {}
+    nav.on_remote_generation_changed("host", 2)
+    let stale_hit = sample_hit("message", "old")
+    stale_hit.source = remote_src("host", 1)
+    let res = nav.begin_open(BeginOpenHitInput { hit: stale_hit, loaded_threads: [] })
+    assert (res.decision == .RefusedStale && nav.warning_count == 1)
+    assert (nav.pending_lookups.is_empty() && nav.target.is_none())
+}
+
+test "retires a handed-off managed jump when its activation changes" {
+    let nav = ConversationJumpController {}
+    let _ = nav.begin_open(BeginOpenHitInput {
+        hit: sample_hit("message", "saved"), loaded_threads: ["saved"]
+    })
+    assert (nav.activation_listener_active && nav.target.is_some())
+    nav.on_managed_activation_changed(2)
+    assert (nav.target.is_none() && !nav.activation_listener_active)
+}
+
+test "fences a handed-off remote jump across re-pairing even when its thread remains" {
+    let nav = ConversationJumpController {}
+    let rid = conversation_remote_thread_id("host", "saved")
+    let h = sample_hit("message", "saved")
+    h.source = remote_src("host", 1)
+    let _ = nav.begin_open(BeginOpenHitInput { hit: h, loaded_threads: [rid] })
+    let .Some(t) = nav.target.clone() else { assert (false); return }
+    assert (nav.is_target_current(t))
+    nav.on_remote_generation_changed("host", 2)
+    assert (!nav.is_target_current(t))
+    assert (nav.target.is_none())
+}

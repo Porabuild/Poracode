@@ -1,0 +1,502 @@
+namespace state
+
+priv fn fa_test_form_a_payload() -> str {
+    r#"{"content":[],"replyForm":{"questions":[{"id":"scope","question":"Which scope?","options":[{"optionId":"A","label":"A"}]}]}}"#
+}
+
+priv fn fa_test_form_ab_payload() -> str {
+    r#"{"content":[{"kind":"text","text":"Which scope?\n- A\n- B"}],"replyForm":{"questions":[{"id":"scope","question":"Which scope?","options":[{"optionId":"A","label":"A"},{"optionId":"B","label":"B"}]}]}}"#
+}
+
+priv fn fa_test_form_details_payload() -> str {
+    r#"{"content":[],"replyForm":{"questions":[{"id":"detail","question":"Details?","options":null}]}}"#
+}
+
+priv fn fa_test_question(id: str, payload: str) -> Item {
+    Item {
+        id: id.clone(),
+        kind: "assistant_message",
+        status: "completed",
+        payload: payload.clone(),
+    }
+}
+
+priv fn fa_test_question_with_stream(id: str, payload: str, text: str) -> Item {
+    let streams: Vec<Stream> = []
+    if !text.is_empty() { streams.push(Stream.hydrate("assistant_text", text)) }
+    Item {
+        id: id.clone(),
+        kind: "assistant_message",
+        status: "completed",
+        payload: payload.clone(),
+        streams,
+    }
+}
+
+priv fn fa_test_child_question(id: str, parent: str, payload: str) -> Item {
+    Item {
+        id: id.clone(),
+        parent: parent.clone(),
+        kind: "assistant_message",
+        status: "completed",
+        payload: payload.clone(),
+    }
+}
+
+priv fn fa_test_user_item(id: str, payload: str) -> Item {
+    Item {
+        id: id.clone(),
+        kind: "user_message",
+        status: "completed",
+        payload: payload.clone(),
+    }
+}
+
+priv fn fa_test_child_user_item(id: str, parent: str, payload: str) -> Item {
+    Item {
+        id: id.clone(),
+        parent: parent.clone(),
+        kind: "user_message",
+        status: "completed",
+        payload: payload.clone(),
+    }
+}
+
+priv fn fa_test_text_payload(text: str, extra: str) -> str {
+    "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]$extra}"
+}
+
+priv fn fa_test_reply_text(id: str, text: str) -> Item {
+    fa_test_user_item(id, fa_test_text_payload(text, ""))
+}
+
+priv fn fa_test_reply_text_extra(id: str, text: str, extra: str) -> Item {
+    fa_test_user_item(id, fa_test_text_payload(text, extra))
+}
+
+priv fn fa_test_store_version(items: Vec<Item>, version: u64) -> ChatWindowStore {
+    let ids: Vec<str> = []
+    let map = Map.new<str, ChatWindowItem>()
+    for item in items {
+        let chat = transcript_images_chat_window_item(item)
+        ids.push(chat.id.clone())
+        map.insert(chat.id.clone(), chat)
+    }
+    chat_window_store_with_thread(ChatWindowThreadRuntime {
+        thread_id: "thread",
+        item_ids: ids,
+        items: map,
+        structural_version: version,
+    })
+}
+
+priv fn fa_test_store(items: Vec<Item>) -> ChatWindowStore {
+    fa_test_store_version(items, 1)
+}
+
+priv fn fa_test_update_item(mut store: ChatWindowStore, item: Item, version: u64) {
+    let .Some(thread) = store.threads.get_cloned("thread") else { return }
+    let chat = transcript_images_chat_window_item(item)
+    thread.items.insert(chat.id.clone(), chat)
+    thread.structural_version = version
+    store.threads.insert("thread", thread)
+}
+
+priv fn fa_test_insert_map_only(mut store: ChatWindowStore, item: Item) {
+    let .Some(thread) = store.threads.get_cloned("thread") else { return }
+    let chat = transcript_images_chat_window_item(item)
+    thread.items.insert(chat.id.clone(), chat)
+    store.threads.insert("thread", thread)
+}
+
+priv fn fa_test_item_payload(store: ChatWindowStore, item_id: str) -> str {
+    let .Some(thread) = store.threads.get_cloned("thread") else { return "" }
+    let .Some(item) = thread.items.get_cloned(item_id.clone()) else { return "" }
+    move item.payload_json
+}
+
+priv fn fa_test_answer_json(view: MessageReplyFormsView, item_id: str) -> str {
+    let answer = form_answers_select_answer(view, item_id)
+    let .Some(found) = answer else { return "" }
+    protocol.form_answers_question_answer_json(found)
+}
+
+priv fn fa_test_inflight_reply(id: str, source_item_id: str, delivery: str) -> Item {
+    let qa = "{\"sourceItemId\":${std.json.encode(source_item_id)},\"questions\":[{\"header\":\"\",\"question\":\"Which scope?\",\"selected\":[{\"label\":\"A\"}]}]}"
+    let extra = ",\"clientInputDelivery\":${std.json.encode(delivery)},\"questionAnswer\":$qa"
+    fa_test_reply_text_extra(id, "Which scope?\nA", extra)
+}
+
+priv fn fa_test_delivery_reply(id: str, text: str, delivery: str) -> Item {
+    let extra = ",\"clientInputDelivery\":${std.json.encode(delivery)}"
+    fa_test_reply_text_extra(id, text, extra)
+}
+
+test "keeps generated fallback text hidden and independent assistant prose visible" {
+    let fallback = "Which scope?\n- A"
+    let payload = fa_test_form_a_payload()
+    let parsed = protocol.form_answers_read_reply_form(payload)
+    let .Some(form) = parsed else { assert false; return }
+    assert protocol.form_answers_form_text(form) == fallback
+    assert protocol.form_answers_is_fallback_text(.Some(form.clone()), fallback)
+    assert protocol.form_answers_is_fallback_text(.Some(form.clone()), "")
+    assert protocol.form_answers_is_fallback_text(.Some(form.clone()), "  Which scope?\n- A  ")
+    assert !protocol.form_answers_is_fallback_text(.Some(form.clone()), "Independent context")
+    let hidden = fa_test_question_with_stream("question", payload, fallback)
+    assert form_answers_item_hidden_fallback(hidden, fallback)
+    assert form_answers_item_hidden_fallback(hidden, "")
+    assert !form_answers_item_hidden_fallback(hidden, "Independent context")
+    assert !transcript_images_item_visible(hidden)
+    let image_payload = "{\"content\":[{\"kind\":\"image\",\"mimeType\":\"image/png\",\"dataUrl\":\"data:image/png;base64,aA==\"}],\"replyForm\":{\"questions\":[{\"id\":\"scope\",\"question\":\"Which scope?\",\"options\":[{\"optionId\":\"A\",\"label\":\"A\"}]}]}}"
+    let media = fa_test_question_with_stream("question", image_payload, fallback)
+    assert !form_answers_item_hidden_fallback(media, fallback)
+    assert transcript_images_item_visible(media)
+    let visible = fa_test_question_with_stream("question", payload, "Independent context")
+    assert !form_answers_item_hidden_fallback(visible, "Independent context")
+    assert transcript_images_item_visible(visible)
+    let child = fa_test_child_question("question", "tool", payload)
+    assert !form_answers_item_hidden_fallback(child, fallback)
+    let user_like = fa_test_user_item("question", payload)
+    assert !form_answers_item_hidden_fallback(user_like, fallback)
+}
+
+test "renders durable answers without the original question in the history window" {
+    let question_answer = r#"{"questions":[{"header":"","question":"Which scope?","selected":[{"label":"A"}]}]}"#
+    let payload = "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode("Which scope?\nA")}}],\"questionAnswer\":$question_answer}"
+    let store = fa_test_store([fa_test_user_item("reply", payload)])
+    let cache = MessageReplyFormsCache.new()
+    let view = cache.select(store, "thread")
+    assert form_answers_select_pending_ids(view) == []
+    let answer = form_answers_select_answer(view, "reply")
+    let .Some(found) = answer else { assert false; return }
+    assert protocol.form_answers_question_answer_json(found) == question_answer
+}
+
+test "recovers old plain-text replies without changing their persisted shape" {
+    let question = fa_test_question("question", fa_test_form_a_payload())
+    let reply_payload = fa_test_text_payload("Which scope?\nA", "")
+    let reply = fa_test_user_item("reply", reply_payload)
+    let store = fa_test_store([question, reply])
+    let cache = MessageReplyFormsCache.new()
+    let view = cache.select(store, "thread")
+    assert form_answers_select_pending_ids(view) == []
+    assert fa_test_answer_json(view, "reply") == r#"{"questions":[{"header":"","question":"Which scope?","selected":[{"label":"A"}]}]}"#
+    let checked = fa_test_store([fa_test_question("question", fa_test_form_a_payload()), fa_test_user_item("reply", reply_payload)])
+    assert fa_test_item_payload(checked, "reply") == reply_payload
+    assert !reply_payload.contains("questionAnswer")
+}
+
+test "hydrates an older prompt-only user message as an ordinary reply" {
+    let store = fa_test_store([
+        fa_test_question("question", fa_test_form_a_payload()),
+        fa_test_user_item("reply", r#"{"prompt":"Continue the conversation"}"#),
+    ])
+    let cache = MessageReplyFormsCache.new()
+    let view = cache.select(store, "thread")
+    assert form_answers_select_pending_ids(view) == []
+    assert form_answers_select_state(view, "question") == .Answered
+    assert form_answers_select_answer(view, "reply").is_none()
+}
+
+test "resolves only the submitted source %s even when question text is identical" {
+    for source_item_id in ["question", "other-question"] {
+        let qa = "{\"sourceItemId\":${std.json.encode(source_item_id)},\"questions\":[{\"header\":\"\",\"question\":\"Which scope?\",\"selected\":[{\"label\":\"A\"}]}]}"
+        let reply_payload = fa_test_text_payload("Which scope?\nA", ",\"questionAnswer\":$qa")
+        let store = fa_test_store([
+            fa_test_question("question", fa_test_form_a_payload()),
+            fa_test_question("other-question", fa_test_form_a_payload()),
+            fa_test_user_item("reply", reply_payload),
+        ])
+        let cache = MessageReplyFormsCache.new()
+        let view = cache.select(store, "thread")
+        let remaining = if source_item_id == "question" { "other-question" } else { "question" }
+        let pending = form_answers_select_pending_ids(view)
+        assert pending.len() == 1 && pending[0] == remaining
+        assert form_answers_select_state(view, source_item_id) == .Answered
+        assert form_answers_select_state(view, remaining) == .None
+        assert fa_test_answer_json(view, "reply") == qa
+    }
+}
+
+test "correlates older replies to one form without source metadata (structured: %s)" {
+    for structured in [false, true] {
+        let extra = if structured {
+            r#","questionAnswer":{"questions":[{"header":"","question":"Which scope?","selected":[{"label":"A"}]}]}"#
+        } else {
+            ""
+        }
+        let store = fa_test_store([
+            fa_test_question("question", fa_test_form_a_payload()),
+            fa_test_question("other-question", fa_test_form_details_payload()),
+            fa_test_reply_text_extra("reply", "Which scope?\nA", extra),
+        ])
+        let cache = MessageReplyFormsCache.new()
+        let view = cache.select(store, "thread")
+        assert form_answers_select_pending_ids(view) == ["other-question"]
+        assert form_answers_select_state(view, "question") == .Answered
+        assert form_answers_select_state(view, "other-question") == .None
+        assert form_answers_select_answer(view, "reply").is_some()
+    }
+}
+
+test "keeps unrelated forms open when an answer's source is outside the history window (source ID: %s)" {
+    for identified in [false, true] {
+        let qa = if identified {
+            r#"{"sourceItemId":"paged-out-question","questions":[{"header":"","question":"Details?","selected":[],"customAnswer":"None"}]}"#
+        } else {
+            r#"{"questions":[{"header":"","question":"Details?","selected":[],"customAnswer":"None"}]}"#
+        }
+        let reply_payload = fa_test_text_payload("Which scope?\nA", ",\"questionAnswer\":$qa")
+        let store = fa_test_store([
+            fa_test_question("question", fa_test_form_a_payload()),
+            fa_test_user_item("reply", reply_payload),
+        ])
+        let cache = MessageReplyFormsCache.new()
+        let view = cache.select(store, "thread")
+        assert form_answers_select_pending_ids(view) == ["question"]
+        assert form_answers_select_state(view, "question") == .None
+        assert fa_test_answer_json(view, "reply") == qa
+    }
+}
+
+test "tracks independent in-flight answers through acceptance and failure" {
+    let question = fa_test_question("question", fa_test_form_a_payload())
+    let second_question = fa_test_question("second-question", fa_test_form_a_payload())
+    let first = fa_test_inflight_reply("first-reply", "question", "pending")
+    let second = fa_test_inflight_reply("second-reply", "second-question", "pending")
+    let store = fa_test_store_version([question.clone(), second_question.clone(), first, second], 1)
+    let cache = MessageReplyFormsCache.new()
+    let initial = cache.select(store, "thread")
+    assert form_answers_select_state(initial, "question") == .Pending
+    assert form_answers_select_state(initial, "second-question") == .Pending
+    let updated = fa_test_store_version([
+        question,
+        second_question,
+        fa_test_inflight_reply("first-reply", "question", "accepted"),
+        fa_test_inflight_reply("second-reply", "second-question", "failed"),
+    ], 2)
+    let next = cache.select(updated, "thread")
+    assert form_answers_select_pending_ids(next) == ["second-question"]
+    assert form_answers_select_state(next, "question") == .Answered
+    assert form_answers_select_state(next, "second-question") == .None
+    assert form_answers_select_answer(next, "second-reply").is_none()
+}
+
+test "retires a question after an ordinary accepted $name reply" {
+    for content in [
+        r#"[{"kind":"text","text":"Keep working while I decide."}]"#,
+        r#"[{"kind":"image","mimeType":"image/png","dataUrl":"data:image/png;base64,aA=="}]"#,
+        r#"[{"kind":"file","path":"/project/notes.txt"}]"#,
+    ] {
+        let payload = "{\"content\":$content}"
+        let store = fa_test_store([
+            fa_test_question("question", fa_test_form_a_payload()),
+            fa_test_user_item("reply", payload),
+        ])
+        let cache = MessageReplyFormsCache.new()
+        let view = cache.select(store, "thread")
+        assert form_answers_select_pending_ids(view) == []
+        assert form_answers_select_answer(view, "reply").is_none()
+    }
+}
+
+test "preserves a reply's attachments instead of replacing it with an answer card" {
+    let payload = r#"{"content":[{"kind":"text","text":"Which scope?\nA"},{"kind":"image","mimeType":"image/png","dataUrl":"data:image/png;base64,aA=="}],"questionAnswer":{"questions":[{"header":"","question":"Which scope?","selected":[{"label":"A"}]}]}}"#
+    let store = fa_test_store([
+        fa_test_question("question", fa_test_form_a_payload()),
+        fa_test_user_item("reply", payload),
+    ])
+    let cache = MessageReplyFormsCache.new()
+    let view = cache.select(store, "thread")
+    assert form_answers_select_pending_ids(view) == []
+    assert form_answers_select_answer(view, "reply").is_none()
+}
+
+test "reuses projections through content deltas and unrelated state updates" {
+    let store = fa_test_store([
+        fa_test_question("question", fa_test_form_a_payload()),
+        fa_test_reply_text("reply", "Which scope?\nA"),
+    ])
+    let cache = MessageReplyFormsCache.new()
+    let first = cache.select(store, "thread")
+    assert !first.cache_hit
+    let expected = r#"{"questions":[{"header":"","question":"Which scope?","selected":[{"label":"A"}]}]}"#
+    assert fa_test_answer_json(first, "reply") == expected
+    let pending = form_answers_select_pending_ids(first)
+    assert pending == []
+    fa_test_insert_map_only(mut store, fa_test_question("other", fa_test_form_a_payload()))
+    let next = cache.select(store, "thread")
+    assert next.cache_hit
+    assert form_answers_select_pending_ids(next) == pending
+    assert fa_test_answer_json(next, "reply") == expected
+}
+
+test "keeps pending and failed delivery retryable, then retires the form after acceptance" {
+    let question = fa_test_question("question", fa_test_form_a_payload())
+    let reply = fa_test_delivery_reply("reply", "Which scope?\nA", "pending")
+    let store = fa_test_store_version([question.clone(), reply], 1)
+    let cache = MessageReplyFormsCache.new()
+    let pending = cache.select(store, "thread")
+    assert form_answers_select_pending_ids(pending) == ["question"]
+    let expected = r#"{"questions":[{"header":"","question":"Which scope?","selected":[{"label":"A"}]}]}"#
+    assert fa_test_answer_json(pending, "reply") == expected
+    assert form_answers_select_state(pending, "question") == .Pending
+    fa_test_update_item(mut store, fa_test_delivery_reply("reply", "Which scope?\nA", "failed"), 2)
+    let failed = cache.select(store, "thread")
+    assert form_answers_select_pending_ids(failed) == ["question"]
+    assert form_answers_select_state(failed, "question") == .None
+    assert form_answers_select_answer(failed, "reply").is_none()
+    fa_test_update_item(mut store, fa_test_delivery_reply("reply", "Which scope?\nA", "accepted"), 3)
+    let accepted = cache.select(store, "thread")
+    assert form_answers_select_pending_ids(accepted) == []
+    assert form_answers_select_state(accepted, "question") == .Answered
+    assert fa_test_answer_json(accepted, "reply") == expected
+}
+
+test "keeps child-agent questions as text instead of replying to the root thread" {
+    let payload = fa_test_form_ab_payload()
+    let display = "Which scope?\n- A\n- B"
+    let child = fa_test_child_question("question", "child-tool", payload)
+    let store = fa_test_store([child.clone()])
+    let cache = MessageReplyFormsCache.new()
+    let view = cache.select(store, "thread")
+    assert form_answers_select_pending_ids(view) == []
+    assert !form_answers_item_hidden_fallback(child, display)
+    assert transcript_images_item_visible(child)
+}
+
+test "retires the form after a typed reply, including after remounting from persisted items" {
+    let question_payload = fa_test_form_ab_payload()
+    let reply_payload = r#"{"content":[{"kind":"text","text":"A"}]}"#
+    let display = "Which scope?\n- A\n- B"
+    let store = fa_test_store([
+        fa_test_question("question", question_payload),
+        fa_test_user_item("reply", reply_payload),
+    ])
+    let cache = MessageReplyFormsCache.new()
+    let view = cache.select(store, "thread")
+    assert form_answers_select_pending_ids(view) == []
+    assert form_answers_select_answer(view, "reply").is_none()
+    assert !transcript_images_item_visible(fa_test_question("question", question_payload))
+    assert protocol.form_answers_hidden_fallback("assistant_message", "", question_payload, display)
+    let remounted = fa_test_store([
+        fa_test_question("question", question_payload),
+        fa_test_user_item("reply", reply_payload),
+    ])
+    let remount_view = cache.select(remounted, "thread")
+    assert form_answers_select_pending_ids(remount_view) == []
+    assert form_answers_select_answer(remount_view, "reply").is_none()
+}
+
+test "keeps unrelated subsequent messages out of the answer card" {
+    let later = fa_test_reply_text("later", "Which scope?\nB")
+    let store = fa_test_store([
+        fa_test_question("question", fa_test_form_ab_payload()),
+        fa_test_reply_text("reply", "Use another approach."),
+        later.clone(),
+    ])
+    let cache = MessageReplyFormsCache.new()
+    let view = cache.select(store, "thread")
+    assert form_answers_select_pending_ids(view) == []
+    assert form_answers_select_answer(view, "later").is_none()
+    let chat = transcript_images_chat_window_item(later)
+    assert chat.content.len() == 1 && chat.content[0].kind == "text"
+    assert chat.content[0].text == "Which scope?\nB"
+    assert chat_window_item_visible(chat)
+}
+
+test "does not turn failed replies or child-agent messages into answer cards" {
+    let failed = fa_test_delivery_reply("reply", "Which scope?\nB", "failed")
+    let store = fa_test_store([
+        fa_test_question("question", fa_test_form_ab_payload()),
+        failed,
+    ])
+    let cache = MessageReplyFormsCache.new()
+    let view = cache.select(store, "thread")
+    assert form_answers_select_answer(view, "reply").is_none()
+    let child = fa_test_child_user_item("reply", "child", fa_test_text_payload("Which scope?\nB", ""))
+    let child_store = fa_test_store([
+        fa_test_question("question", fa_test_form_ab_payload()),
+        child,
+    ])
+    let child_view = cache.select(child_store, "thread")
+    assert form_answers_select_answer(child_view, "reply").is_none()
+}
+
+test "keeps an unanswered form available after the provider finishes" {
+    let payload = fa_test_form_ab_payload()
+    let store = fa_test_store([fa_test_question("question", payload)])
+    let cache = MessageReplyFormsCache.new()
+    let view = cache.select(store, "thread")
+    assert form_answers_select_pending_ids(view) == ["question"]
+    let available = form_answers_thread_available(false, "idle", false)
+    assert available
+    assert !form_answers_thread_available(true, "idle", true)
+    assert !form_answers_thread_available(false, "inactive", false)
+    assert form_answers_thread_available(false, "inactive", true)
+    let form = protocol.form_answers_read_reply_form(payload)
+    let .Some(parsed_form) = form else { assert false; return }
+    let draft = form_answers_draft_new(parsed_form, "question")
+    let state = form_answers_select_state(view, "question")
+    assert state == .None
+    assert form_answers_draft_select_option(mut draft, "scope", "A")
+    assert form_answers_draft_can_submit(draft, available, state)
+}
+
+test "shows question-only messages in the composer without an empty chat row" {
+    let payload = fa_test_form_ab_payload()
+    let item = Item {
+        id: "question",
+        kind: "assistant_message",
+        status: "completed",
+        payload: payload.clone(),
+    }
+    assert !transcript_images_item_visible(item)
+    assert form_answers_item_hidden_fallback(item, "")
+    let store = fa_test_store([item])
+    let cache = MessageReplyFormsCache.new()
+    let view = cache.select(store, "thread")
+    assert form_answers_select_pending_ids(view) == ["question"]
+}
+
+test "form answers projection ignores malformed reply forms and delivery metadata safely" {
+    let bad_form = fa_test_question("bad", r#"{"replyForm":{"questions":[]}}"#)
+    let store = fa_test_store([
+        fa_test_question("question", fa_test_form_a_payload()),
+        bad_form,
+    ])
+    let cache = MessageReplyFormsCache.new()
+    let view = cache.select(store, "thread")
+    assert form_answers_select_pending_ids(view) == ["question"]
+    let malformed_reply = fa_test_user_item(
+        "reply",
+        r#"{"content":[{"kind":"text","text":"A"}],"questionAnswer":{"sourceItemId":"","questions":[]},"clientInputDelivery":"other"}"#,
+    )
+    let second = fa_test_store([
+        fa_test_question("question", fa_test_form_a_payload()),
+        malformed_reply,
+    ])
+    let next = cache.select(second, "thread")
+    assert form_answers_select_pending_ids(next) == []
+    assert form_answers_select_state(next, "question") == .Answered
+    assert form_answers_select_answer(next, "reply").is_none()
+}
+
+test "form answers projection recomputes after a structural version change" {
+    let question = fa_test_question("question", fa_test_form_a_payload())
+    let reply = fa_test_delivery_reply("reply", "Which scope?\nA", "pending")
+    let store = fa_test_store_version([question.clone(), reply], 1)
+    let cache = MessageReplyFormsCache.new()
+    let first = cache.select(store, "thread")
+    assert !first.cache_hit
+    assert form_answers_select_state(first, "question") == .Pending
+    let second_store = fa_test_store_version([
+        question,
+        fa_test_delivery_reply("reply", "Which scope?\nA", "failed"),
+    ], 2)
+    let next = cache.select(second_store, "thread")
+    assert !next.cache_hit
+    assert form_answers_select_state(next, "question") == .None
+    assert form_answers_select_pending_ids(next) == ["question"]
+    assert form_answers_select_answer(next, "reply").is_none()
+}

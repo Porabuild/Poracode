@@ -1,0 +1,127 @@
+namespace state
+
+/// All host-owned values reaching these computations have already been
+/// projected through the v3 profile response schema.
+@derive(std.Json)
+pub struct DailyValue {pub day:str,pub count:u64,pub intensity:u64=0}
+
+@derive(std.Json)
+pub struct ActivityMap {
+    pub metric:str
+    pub cells:Vec<DailyValue>
+    pub windowDays:u64=0
+    pub max:u64=0
+}
+
+@derive(Copy,std.Json)
+pub struct ActivityTotals {
+    pub currentStreakDays:u64=0
+    pub longestStreakDays:u64=0
+    pub totalPrompts:u64=0
+    pub totalThreads:u64=0
+    pub messagesSent:u64=0
+    pub goalsSet:u64=0
+    pub longestTaskMs:u64=0
+    pub activeDays:u64=0
+}
+
+@derive(std.Json)
+pub struct RankedStat {
+    pub key:str=""
+    pub label:str
+    pub count:f64=0.0
+    pub percent:f64=0.0
+}
+
+@derive(std.Json)
+pub struct ActiveHour {pub hour:u64,pub label:str="",pub count:u64=0}
+
+@derive(std.Json)
+pub struct Metrics {
+    pub topModel:Option<RankedStat> = .None
+    pub mostActiveHour:Option<ActiveHour> = .None
+    pub fastModePercent:f64=0.0
+    pub skillsExplored:u64=0
+    pub totalSkillsUsed:u64=0
+    pub workflowRuns:u64=0
+    pub subagentRuns:u64=0
+    pub mcpToolCalls:u64=0
+}
+
+@derive(std.Json)
+pub struct PersonalStats {
+    pub totals:ActivityTotals
+    pub insights:Metrics
+    pub promptHeatmap:ActivityMap
+    pub providers:Vec<RankedStat> = []
+    pub models:Vec<RankedStat> = []
+    pub accounts:Vec<RankedStat> = []
+    pub modes:Vec<RankedStat> = []
+}
+
+pub enum Insight {
+    Streak {current:u64,longest:u64}
+    Week {prompts:u64,daily:Vec<u64>,busiest:str}
+    TopModel {label:str,percent:u64}
+    Hour {hour:u64}
+    Longest {minutes:u64}
+}
+
+pub fn Insight.id(fact:Insight) -> view str {
+    match fact {
+        .Streak {..}=>"insight:streak",.Week {..}=>"insight:week-prompts"
+        .TopModel {..}=>"insight:top-model",.Hour {..}=>"insight:active-hour",.Longest {..}=>"insight:longest-task"
+    }
+}
+
+pub fn insight_facts(stats:Option<PersonalStats>) -> Vec<Insight> {
+    let facts:Vec<Insight> = []
+    let .Some(s)=stats else {return move facts}
+    let totals=s.totals
+    let current=totals.currentStreakDays
+    if current>=2 { facts.push(.Streak { current,longest:std.num.max(current,totals.longestStreakDays) }) }
+    if s.promptHeatmap.metric=="prompts" {
+        let series=s.promptHeatmap.cells
+        let first=series.len().saturating_sub(7)
+        let daily:Vec<u64> = []
+        let prompts=0u64
+        let busiest=first
+        for i in first..series.len() {
+            if series[i].count>series[busiest].count {busiest=i}
+            prompts=prompts.saturating_add(series[i].count)
+            daily.push(series[i].count)
+        }
+        if prompts>=5 {facts.push(.Week {prompts,daily:move daily,busiest:series[busiest].day.clone()})}
+    }
+    if s.insights.topModel is .Some(model) && totals.totalPrompts>=20 && model.percent>=25.0 {
+        facts.push(.TopModel {label:model.label.clone(),percent:std.f64.floor(model.percent+0.5).to_u64()})
+    }
+    if s.insights.mostActiveHour is .Some(active) && totals.totalPrompts>=10 { facts.push(.Hour(active.hour)) }
+    let minutes=totals.longestTaskMs.saturating_add(30000)/60000
+    if minutes>=10 {facts.push(.Longest(minutes))}
+    move facts
+}
+
+pub struct QuotaFact {
+    pub id:str
+    pub label:str
+    pub account:str
+    pub window:UsageWindow
+    pub urgent:bool
+}
+
+pub fn quota_fact(data:Usage,disabled:Vec<str>,agents:Vec<Agent>) -> Option<QuotaFact> {
+    let result:Option<QuotaFact> = .None
+    let best=0.0f32
+    for item in data.accounts {
+        if item.status!="ok" || disabled.contains(item.account) {continue}
+        let .Some(at)=agents.find_index {a=>a.kind==item.account && !a.name.is_empty()} else {continue}
+        for window in item.windows {
+            if window.used<50.0 || window.used<=best {continue}
+            best=window.used
+            result=.Some(QuotaFact {id:"usage:${item.account}:${window.id}",label:agents[at].name.clone(),
+                account:item.account.clone(),window:window.clone(),urgent:best>=80.0})
+        }
+    }
+    move result
+}

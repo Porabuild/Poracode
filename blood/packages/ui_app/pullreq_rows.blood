@@ -1,0 +1,142 @@
+namespace ui_app
+
+fn pr_label_chip(mut v: ui.View<Msg>, t: poraui.theme.Theme, base: poraui.core.RgbaColor, label: protocol.Label, small_chip: bool) {
+    let raw = if label.color.starts_with("#") { label.color.clone() } else { "#${label.color}" }
+    let has_color = !label.color.is_empty() && protocol.hex_color(raw)
+    let h: f32 = if small_chip { 16.0 } else { 20.0 }
+    let size: f32 = if small_chip { 10.0 } else { 11.0 }
+    let paint = css_swatch(t)
+    let dot = if has_color { rgb_color(protocol.rgb(raw)) } else { t.muted }
+    let bg = if has_color { control_tint(base, dot, 0.18) } else { t.default }
+    let border = if has_color { control_tint(base, dot, 0.55) } else { css_over(base, poraui.core.rgba32(paint.hairline)) }
+    let ink = if has_color { t.foreground } else { t.muted }
+    v.row("chip", ui.Box {
+        w: .Hug, h: .Fixed(h), align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0)
+        style: v.style(ui.Style { bg: .Some(poraui.ink(bg)), border: .Some(poraui.ink(border)), border_w: 1.0, radius: h * 0.5 })
+    }) { mut v =>
+        if has_color {
+            v.col("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(poraui.ink(dot)), radius: 3.0 }) }) { mut _v => }
+        }
+        poraui.text(mut v, "name", label.name, t, poraui.Text { size, color: .Some(ink), face: ui.FACE_MEDIUM })
+    }
+}
+
+priv fn pr_row(s: Model, mut v: ui.View<Msg>, entry: protocol.PrEntry, index: u64, selected: bool,
+    show_repo: bool, stack: Option<protocol.StackPosition>, small: bool, t: poraui.theme.Theme) {
+    let pr = entry.summary.pr
+    let key = protocol.entry_key(entry)
+    let facts = protocol.merge_facts(pr)
+    let queued = pr.is_in_merge_queue && pr.state == "open"
+    let has_stack = stack is .Some(value) && value.size > 1
+    let has_pills = queued || has_stack || !entry.summary.labels.is_empty()
+    let tone = protocol.pr_status_tone(facts, queued)
+    let status = protocol.pr_status_label(protocol.pr_status_phrase(facts, queued))
+    let height: f32 = if small { if has_pills { 72.0 } else { 56.0 } } else { 56.0 }
+    let paint = s.appearance_ui.css.view().paint
+    let metrics = s.appearance_ui.css.view().metrics
+    let row_bg = if small {
+        if selected { css_over(t.surface, poraui.core.rgba32(paint.row_active)) } else { t.surface }
+    } else if selected { t.default } else { t.background }
+    let bg: ui.Color = if small || selected { poraui.ink(row_bg) } else { ui.Color.clear() }
+    let border: Option<ui.Color> = if small { .Some(poraui.ink(css_over(row_bg, poraui.core.rgba32(paint.hairline_soft)))) } else { .None }
+    let style = ui.Style {
+        bg: .Some(bg), border, border_w: if small { 1.0 } else { 0.0 }
+        color: .Some(ui.Color.clear()), hover_bg: .Some(poraui.ink(t.default))
+        pressed_bg: .Some(poraui.ink(t.default)), pad: ui.Insets.zero(), radius: if small { metrics.card_radius } else { 6.0 }
+    }
+    v.stack_at("row", index, ui.Box { h: .Fixed(height) }) { mut v =>
+        v.button_box("open", "#${pr.number} ${pr.title}", .Fill, .Fill, v.style(style), Msg.PullRequests(.Select { key: key.clone() }))
+        if selected { v.describe(ui.SELECTED, "#${pr.number} ${pr.title}") }
+        else { v.describe(0u8, "#${pr.number} ${pr.title}") }
+        v.row("line", ui.Box {
+            h: .Fill, align: .Start, gap: 7.0, pad: ui.Insets { left: 8.0, right: 8.0, top: if small { 8.0 } else { 6.0 }, bottom: 4.0 }
+        }) { mut v =>
+            v.decorative()
+            pr_state_icon(s,mut v,"state",t,pr.state,PrStateFlags {is_draft:pr.is_draft,in_merge_queue:pr.is_in_merge_queue},tone,14.0)
+            v.col("main", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.row("first", ui.Box { h: .Fixed(18.0), align: .Center, gap: 6.0 }) { mut v =>
+                    let face = ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM, explicit_face: true }
+                    v.text_box("title", pr.title, .Fill, .Fixed(18.0), v.style(ui.Style {
+                        font: face, color: .Some(poraui.ink(t.foreground)), text_trim: .Cap
+                    }))
+                    poraui.text(mut v, "age", state.relative_time(pr.updated_at,s.connection.wall_ms), t, poraui.Text { size: 10.0, muted: true })
+                }
+                v.row("second", ui.Box { h: .Fixed(18.0), align: .Center, gap: 4.0 }) { mut v =>
+                    let dot_color = poraui.core.with_alpha(t.muted, 0.5)
+                    if entry.summary.author is .Some(author) {
+                        let low = std.text.lower(author.login.clone())
+                        let first_bytes = 0u64
+                        for cp in low.chars() {
+                            first_bytes = if cp < 128u32 { 1u64 } else if cp < 2048u32 { 2u64 } else if cp < 65536u32 { 3u64 } else { 4u64 }
+                            break
+                        }
+                        if first_bytes > 0 && first_bytes <= low.len() {
+                            let initial = low[0..first_bytes]
+                            v.row("avatar", ui.Box {
+                                w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center
+                                style: v.style(ui.Style { bg: .Some(poraui.ink(t.default)), radius: 7.0 })
+                            }) { mut v =>
+                                poraui.text(mut v, "initial", initial, t, poraui.Text { size: 9.0, muted: true, face: ui.FACE_MEDIUM })
+                            }
+                        }
+                        poraui.text(mut v, "author", author.login, t, poraui.Text { size: 10.5, muted: true })
+                        poraui.text(mut v, "sep-author", "·", t, poraui.Text { size: 10.5, color: .Some(dot_color) })
+                    }
+                    poraui.text(mut v, "number", "#${pr.number}", t, poraui.Text { size: 10.5, muted: true })
+                    if show_repo {
+                        poraui.text(mut v, "sep-repo", "·", t, poraui.Text { size: 10.5, color: .Some(dot_color) })
+                        poraui.text(mut v, "repo", entry.summary.repository, t, poraui.Text { size: 10.5, muted: true })
+                    }
+                    v.spacer("grow", .Fill, .Hug)
+                    poraui.text(mut v, "adds", "+${entry.summary.additions}", t, poraui.Text { size: 10.5, color: .Some(t.success), face: ui.FACE_MEDIUM })
+                    poraui.text(mut v, "dels", "−${entry.summary.deletions}", t, poraui.Text { size: 10.5, color: .Some(t.danger), face: ui.FACE_MEDIUM })
+                    if checks_glyph(pr.checks_status) is .Some(icon) {
+                        draw_icon(mut v, "checks", icon, 13.0, checks_tint(t, pr.checks_status), status)
+                    }
+                    if pr.review_decision == "APPROVED" {
+                        draw_icon(mut v, "approved", .CircleCheck, 13.0, t.success, s.catalog.text("Approved"))
+                    } else if pr.review_decision == "CHANGES_REQUESTED" {
+                        draw_icon(mut v, "changes", .CircleX, 13.0, t.warning, s.catalog.text("Changes requested"))
+                    } else if entry.summary.review_requested {
+                        draw_icon(mut v, "requested", .Eye, 13.0, t.accent, s.catalog.text("Your review is requested"))
+                    }
+                }
+                if has_pills {
+                    v.row("pills", ui.Box { h: .Fixed(17.0), align: .Center, gap: 4.0 }) { mut v =>
+                        if queued {
+                            let label_text = if pr.merge_queue is .Some(queue) && queue.position is .Some(position) && position > 0 {
+                                "Queued #$position"
+                            } else { s.catalog.text("Queued").to_owned() }
+                            v.row("queued", ui.Box {
+                                w: .Hug, h: .Fixed(16.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0)
+                                style: v.style(ui.Style {
+                                    bg: .Some(poraui.ink(control_tint(row_bg, t.warning, 0.12)))
+                                    border: .Some(poraui.ink(control_tint(row_bg, t.warning, 0.25))), border_w: 1.0, radius: 8.0
+                                })
+                            }) { mut v =>
+                                poraui.text(mut v, "label", label_text, t, poraui.Text { size: 10.0, color: .Some(t.warning), face: ui.FACE_MEDIUM })
+                            }
+                        }
+                        if stack is .Some(value) && value.size > 1 {
+                            v.row("stack", ui.Box {
+                                w: .Hug, h: .Fixed(16.0), align: .Center, gap: 3.0, pad: ui.Insets.xy(6.0, 0.0)
+                                style: v.style(ui.Style {
+                                    bg: .Some(poraui.ink(control_tint(row_bg, t.foreground, 0.04)))
+                                    border: .Some(poraui.ink(css_over(row_bg, poraui.core.rgba32(paint.hairline_soft)))), border_w: 1.0, radius: 8.0
+                                })
+                            }) { mut v =>
+                                draw_icon(mut v, "icon", .Layers, 10.0, t.muted, "")
+                                poraui.text(mut v, "label", "Stack ${value.position}/${value.size}", t, poraui.Text { size: 10.0, muted: true, face: ui.FACE_MONO })
+                            }
+                        }
+                        for i in 0..entry.summary.labels.len() {
+                            v.row_ix(i, ui.Box { w: .Hug }) { mut v =>
+                                pr_label_chip(mut v, t, row_bg, entry.summary.labels[i], true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,495 @@
+namespace state
+
+fn bounded_open_issue(mut s: BoundedHistoryStore, mut c: Connection,
+    view_thread_id: str, thread_id: str, options: BoundedOpenOptions,
+    owner: CatalogAuthority, origin: str, removed_epoch: u64) -> Option<u64> {
+    let notices = bounded_reads_notices_capable(c)
+    let path_opt: Option<str> = try protocol.bounded_history_path(thread_id,
+        protocol.HistoryReadOptions {compact_details:options.compact_details,notices},options.completed_turns_limit, options.target_timeline_entry_count)
+    let .Some(path) = path_opt else { return .None }
+    let open_requests = c.capture_history_open_requests()
+    let token_opt: Option<u64> = try c.request_json("thread-history", Command { path: move path })
+    let .Some(token) = token_opt else { return .None }
+    s.pending_opens.push(BoundedPendingOpen {
+        token, view_thread_id: view_thread_id.clone(), thread_id: thread_id.clone(),
+        owner: owner.clone(), origin: origin.clone(), removed_epoch, open_requests,
+        baseline_reset: false, compact_details: options.compact_details,
+        completed_turns_limit: options.completed_turns_limit,
+        target_timeline_entry_count: options.target_timeline_entry_count
+    })
+    .Some(token)
+}
+
+pub fn bounded_reads_open_begin(mut s: BoundedHistoryStore, mut c: Connection,
+    view_thread_id: str, host_thread_id: str, options: BoundedOpenOptions) -> BoundedOpenResult {
+    if view_thread_id.is_empty() || host_thread_id.is_empty() {
+        return BoundedOpenResult { state: .Failed, error_code: "invalid" }
+    }
+    if !c.permits("thread-history") || c.contract.is_none() {
+        return BoundedOpenResult { state: .Failed, error_code: "scopes" }
+    }
+    if c.phase != .Live {
+        return BoundedOpenResult {
+            state: .Offline, error_code: "offline", retryable: true
+        }
+    }
+    let vi = bounded_view_ensure(mut s, view_thread_id)
+    let epoch_changed = !s.views[vi].applied_origin.is_empty() &&
+        s.views[vi].applied_origin != c.origin
+    if epoch_changed {
+        s.views[vi].applied_seq = .None
+        s.views[vi].applied_origin = ""
+        s.views[vi].timeline_origin = ""
+        s.views[vi].timeline_epoch_valid = false
+        s.views[vi].retry = BoundedHistoryRetry {}
+    } else if s.views[vi].applied_origin.is_empty() {
+        s.views[vi].applied_origin = c.origin.clone()
+    }
+    if c.timeline.thread == host_thread_id && s.views[vi].timeline_origin.is_empty() &&
+        !epoch_changed && s.views[vi].timeline_epoch_valid {
+        s.views[vi].timeline_origin = c.origin.clone()
+    }
+    let removed_epoch = s.views[vi].removed_epoch
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let token_opt = bounded_open_issue(mut s, mut c, view_thread_id, host_thread_id, options,
+        owner, origin, removed_epoch)
+    let .Some(token) = token_opt else {
+        return BoundedOpenResult { state: .Failed, error_code: "request-failed" }
+    }
+    if epoch_changed {
+        for i in 0..s.pending_opens.len() {
+            if s.pending_opens[i].token == token {
+                s.pending_opens[i].baseline_reset = true
+            }
+        }
+    }
+    // Only the most recent open on this connection owns its single
+    // timeline and its replay buffer, even for consecutive opens of one ID.
+    let old = 0u64
+    while old + 1 < s.pending_opens.len() {
+        let earlier = s.pending_opens[old]
+        if !CatalogAuthority.matches(earlier.owner,c) {old+=1;continue}
+        if c.issued_to(earlier.token,earlier.owner) {c.release_read(earlier.token)}
+        let _ = s.pending_opens.try_remove(old)
+    }
+    if c.timeline.thread != host_thread_id {
+        c.timeline = Timeline.new(host_thread_id, c.nonce)
+        s.views[vi].timeline_origin = c.origin.clone()
+        s.views[vi].timeline_epoch_valid = true
+    }
+    c.timeline.loading = true
+    c.backlog.begin(host_thread_id)
+    BoundedOpenResult { state: .Pending, token, open: true }
+}
+
+pub fn bounded_reads_open_retry_due(store: BoundedHistoryStore, view_thread_id: str) -> Option<u64> {
+    for i in 0..store.views.len() {
+        if store.views[i].view_thread_id == view_thread_id {
+            return store.views[i].retry.due_ms
+        }
+    }
+    .None
+}
+
+pub fn bounded_reads_remove_confirmed(mut s: BoundedHistoryStore, mut c: Connection,
+    view_thread_id: str, host_thread_id: str) {
+    let vi = bounded_view_ensure(mut s, view_thread_id)
+    s.views[vi].removed_epoch += 1
+    s.views[vi].load_error = ""
+    s.views[vi].baseline_seq = .None
+    s.views[vi].applied_seq = .None
+    s.views[vi].applied_origin = ""
+    s.views[vi].timeline_origin = ""
+    s.views[vi].timeline_epoch_valid = true
+    s.views[vi].retry = BoundedHistoryRetry {}
+    bounded_reads_forget_view(mut s, view_thread_id)
+    bounded_reads_clear_notice(mut s, view_thread_id)
+    if c.timeline.thread == host_thread_id {
+        c.timeline = Timeline.new("", c.nonce)
+    }
+    let kept_threads: Vec<Thread> = []
+    let existing_threads = std.mem.replace(mut c.workspace.threads, [])
+    for row in existing_threads {
+        if row.id != host_thread_id { kept_threads.push(row.clone()) }
+    }
+    c.workspace.threads = move kept_threads
+    c.workspace.index_threads()
+}
+
+fn bounded_open_release_declined(mut c: Connection, thread_id: str) {
+    if c.timeline.thread != thread_id {return}
+    let next = c.timeline.clone()
+    let replay = c.backlog.commit(next.thread.clone(), next.seq)
+    if !replay.stale {
+        for frame in replay.frames {
+            let applied: Option<()> = try next.batch(std.json.Cursor.new(frame.events))
+            if applied is .None { break }
+            next.seq = frame.seq
+        }
+        c.backlog.clear()
+    }
+    next.loading = false
+    c.timeline = move next
+}
+
+fn bounded_open_terminal(mut s: BoundedHistoryStore, mut c: Connection,
+    pending: BoundedPendingOpen, state: BoundedOpenState, code: str, message: str,
+    http_status: u64, retryable: bool, retry_at: Option<u64>) -> BoundedOpenResult {
+    let vi = bounded_view_ensure(mut s, pending.view_thread_id)
+    let load_error = match state {
+        .Offline => "offline"
+        .Absent => "absent"
+        .AwaitingHost => "awaiting-host"
+        .Failed => "failed"
+        _ => ""
+    }
+    s.views[vi].load_error = load_error
+    bounded_open_release_declined(mut c, pending.thread_id)
+    let error = if message.is_empty() { code.clone() } else { message.clone() }
+    BoundedOpenResult {
+        state, open: false, error, error_code: code.clone(), http_status,
+        retryable, retry_at_ms: retry_at
+    }
+}
+
+fn bounded_open_fail(mut s: BoundedHistoryStore, mut c: Connection, pending: BoundedPendingOpen,
+    code: str, message: str) -> BoundedOpenResult {
+    bounded_open_terminal(mut s, mut c, pending, .Failed, code, message, 0u64, false, .None)
+}
+
+fn bounded_open_metadata_stale(view: BoundedHistoryView, pending: BoundedPendingOpen,
+    c: Connection, snapshot_seq: u64, arbitration: BoundedOpenArbitration) -> bool {
+    let live = 0u64
+    if arbitration.last_seen_event_seq is .Some(seq) { live = std.num.max(live, seq) }
+    if view.applied_seq is .Some(seq) &&
+        (view.applied_origin.is_empty() || view.applied_origin == pending.origin) {
+        live = std.num.max(live, seq)
+    }
+    if view.timeline_epoch_valid && view.timeline_origin == pending.origin &&
+        c.timeline.thread == pending.thread_id {
+        live = std.num.max(live, c.timeline.seq)
+    }
+    live > snapshot_seq
+}
+
+pub fn bounded_reads_open_update(mut s: BoundedHistoryStore, mut c: Connection,
+    token: u64) -> BoundedOpenResult {
+    bounded_reads_open_update_with(mut s, mut c, token, BoundedOpenArbitration {})
+}
+
+pub fn bounded_reads_open_update_with(mut s: BoundedHistoryStore, mut c: Connection,
+    token: u64, arbitration: BoundedOpenArbitration) -> BoundedOpenResult {
+    let .Some(index) = s.pending_opens.find_index { pending => pending.token == token } else {
+        return BoundedOpenResult { state: .Stale, error_code: "stale" }
+    }
+    let pending = s.pending_opens[index].clone()
+    let vi = bounded_view_ensure(mut s, pending.view_thread_id)
+    let removed = s.views[vi].removed_epoch != pending.removed_epoch
+    let authority_ok = CatalogAuthority.matches(pending.owner, c)
+    if removed {
+        let _ = s.pending_opens.try_remove(index)
+        if c.issued_to(token,pending.owner) {c.release_read(token)}
+        if authority_ok && c.timeline.thread==pending.thread_id {c.timeline.loading=false;c.backlog.clear()}
+        return BoundedOpenResult { state: .Removed, open: false }
+    }
+    if !authority_ok || c.timeline.thread!=pending.thread_id {
+        let _ = s.pending_opens.try_remove(index)
+        if c.issued_to(token,pending.owner) {
+            c.release_read(token)
+            if c.timeline.thread == pending.thread_id {c.timeline.loading=false;c.backlog.clear()}
+        }
+        return BoundedOpenResult { state: .Stale, open: false, error_code: "stale" }
+    }
+    let .Some(reply) = c.receipt(token) else {
+        if c.jobs.any({job=>job.token==token}) {
+            return BoundedOpenResult { state: .Pending, token, open: true }
+        }
+        let _ = s.pending_opens.try_remove(index)
+        if c.timeline.thread == pending.thread_id { c.timeline.loading = false }
+        return BoundedOpenResult { state: .Stale, open: false, error_code: "stale" }
+    }
+    if pending.origin != c.origin {
+        let _ = s.pending_opens.try_remove(index)
+        s.views[vi].applied_seq = .None
+        s.views[vi].applied_origin = ""
+        s.views[vi].timeline_origin = ""
+        s.views[vi].timeline_epoch_valid = false
+        s.views[vi].retry = BoundedHistoryRetry {}
+        let owner = CatalogAuthority.capture(c)
+        let origin = c.origin.clone()
+        let options = BoundedOpenOptions {
+            compact_details: pending.compact_details,
+            completed_turns_limit: pending.completed_turns_limit,
+            target_timeline_entry_count: pending.target_timeline_entry_count
+        }
+        let retried = bounded_open_issue(mut s, mut c, pending.view_thread_id,
+            pending.thread_id, options, owner, origin, pending.removed_epoch)
+        let .Some(next_token) = retried else {
+            return bounded_open_fail(mut s, mut c, pending, "request-failed", "")
+        }
+        for i in 0..s.pending_opens.len() {
+            if s.pending_opens[i].token == next_token {
+                s.pending_opens[i].baseline_reset = true
+            }
+        }
+        c.backlog.begin(pending.thread_id)
+        return BoundedOpenResult { state: .Pending, token: next_token, open: true }
+    }
+    let _ = s.pending_opens.try_remove(index)
+    if !reply.ok() {
+        let code = if reply.error.is_empty() { "request_failed" } else { reply.error.clone() }
+        let message = reply.explanation().to_owned()
+        if bounded_reads_notices_capable(c) &&
+            bounded_reads_is_recovery_refusal(reply.code, reply.error) {
+            bounded_reads_notice_recovery_needed(mut s, pending.view_thread_id,
+                pending.owner, pending.origin)
+        }
+        if reply.code == 404u64 && reply.error == "thread_not_found" {
+            let launching = arbitration.thread_launching ||
+                bounded_reads_thread_launching(c, pending.thread_id)
+            if launching {
+                return bounded_open_terminal(mut s, mut c, pending, .AwaitingHost,
+                    code, message, reply.code, true, .None)
+            }
+            return bounded_open_terminal(mut s, mut c, pending, .Absent,
+                code, message, reply.code, false, .None)
+        }
+        let retryable = bounded_history_retryable(reply.code, reply.error)
+        let state: BoundedOpenState = if reply.code == 0u64 && c.phase != .Live {
+            .Offline
+        } else { .Failed }
+        let retry_at: Option<u64> = .None
+        if retryable && state == .Failed {
+            let delay = bounded_history_retry_delay_ms(s.views[vi].retry.attempts)
+            if delay is .Some(ms) {
+                s.views[vi].retry.attempts += 1
+                let due = c.clock() + ms
+                s.views[vi].retry.due_ms = .Some(due)
+                retry_at = .Some(due)
+            } else {
+                s.views[vi].retry.due_ms = .None
+            }
+        } else if state == .Offline {
+            s.views[vi].retry.due_ms = .None
+        }
+        return bounded_open_terminal(mut s, mut c, pending, state, code, message,
+            reply.code, retryable, retry_at)
+    }
+    let .Some(snapshot) = bounded_reads_parse_snapshot(reply.data, c.nonce) else {
+        return bounded_open_fail(mut s, mut c, pending, "invalid-response", "")
+    }
+    if snapshot.timeline.thread != pending.thread_id || snapshot.row.id != pending.thread_id {
+        return bounded_open_terminal(mut s, mut c, pending, .Failed, "thread-identity",
+            "History response has a different thread identity.", 200u64, false, .None)
+    }
+    let metadata_stale = bounded_open_metadata_stale(s.views[vi].clone(), pending,
+        c, snapshot.timeline.seq, arbitration)
+    let stale = metadata_stale && !arbitration.runtime_frames_held
+    if stale {
+        bounded_open_release_declined(mut c, pending.thread_id)
+        return BoundedOpenResult {
+            state: .Declined, open: true, authoritative: false, stale: true
+        }
+    }
+    let existing = c.timeline.clone()
+    let active = bounded_reads_thread_active(c, snapshot.row)
+    let existing_live = for i in 0..existing.items.len() {
+        if existing.items[i].observed_live { break true }
+    } else { false }
+    let should_replace = if pending.baseline_reset {
+        true
+    } else if existing.thread != pending.thread_id || existing.items.is_empty() {
+        true
+    } else if snapshot.timeline.items.len() > existing.items.len() {
+        true
+    } else if snapshot.timeline.items.is_empty() && existing_live {
+        false
+    } else if !active {
+        true
+    } else {
+        bounded_reads_snapshot_covers(existing, snapshot.timeline, snapshot.meta.negotiation == .Bounded)
+    }
+    if !should_replace {
+        bounded_open_release_declined(mut c, pending.thread_id)
+        return BoundedOpenResult { state: .Declined, open: true, authoritative: false }
+    }
+    let plan = bounded_reads_plan_items(existing, snapshot.timeline, snapshot.meta.runtime_cursor)
+    for i in 0..plan.items.len() {
+        for j in 0..existing.items.len() {
+            if plan.items[i].id == existing.items[j].id && existing.items[j].observed_live {
+                plan.items[i].observed_live = true
+                break
+            }
+        }
+    }
+    let preserve_cursor = plan.preserve_cursor
+    let next_cursor: Option<u64> = if !preserve_cursor {
+        snapshot.meta.runtime_cursor
+    } else if !s.views[vi].has_runtime_cursor {
+        snapshot.meta.runtime_cursor
+    } else if snapshot.meta.runtime_cursor.is_none() || s.views[vi].runtime_cursor.is_none() {
+        .None
+    } else {
+        .Some(std.num.min(s.views[vi].runtime_cursor ?? 0u64, snapshot.meta.runtime_cursor ?? 0u64))
+    }
+    let next = snapshot.timeline.clone()
+    bounded_reads_set_timeline_items(mut next, plan.items)
+    if metadata_stale {
+        next.awaiting = existing.awaiting
+        next.tasks = existing.tasks.clone()
+        next.open_turn = existing.open_turn.clone()
+        next.turn_state = existing.turn_state.clone()
+        next.pending_steer = existing.pending_steer.clone()
+        next.followups = existing.followups.clone()
+    }
+    let merged_turns = bounded_reads_tail_merge(existing.turns, next.turns,
+        snapshot.meta.completed_turns_cursor)
+    if merged_turns.records is .Some(records) {
+        next.turns = bounded_reads_timeline_turns(records)
+    }
+    let suffix = c.backlog.commit(next.thread.clone(), next.seq)
+    if suffix.stale {
+        if c.timeline.thread == pending.thread_id { c.timeline.loading = false }
+        return BoundedOpenResult { state: .Stale, open: false, error_code: "stale" }
+    }
+    if suffix.lost {
+        let owner = CatalogAuthority.capture(c)
+        let origin = c.origin.clone()
+        let options = BoundedOpenOptions {
+            compact_details: pending.compact_details,
+            completed_turns_limit: pending.completed_turns_limit,
+            target_timeline_entry_count: pending.target_timeline_entry_count
+        }
+        let retried = bounded_open_issue(mut s, mut c, pending.view_thread_id,
+            pending.thread_id, options, owner, origin, pending.removed_epoch)
+        let .Some(next_token) = retried else {
+            return bounded_open_fail(mut s, mut c, pending, "request-failed", "")
+        }
+        for i in 0..s.pending_opens.len() {
+            if s.pending_opens[i].token == next_token {
+                s.pending_opens[i].baseline_reset = true
+            }
+        }
+        // commit consumed the old owner, including its evicted suffix.
+        // Begin a new capture before any live event can reach the retry.
+        c.backlog.begin(pending.thread_id)
+        return BoundedOpenResult { state: .Pending, token: next_token, open: true }
+    }
+    for frame in suffix.frames {
+        let replayed: Option<()> = try next.batch(std.json.Cursor.new(frame.events))
+        if replayed is .None {
+            return bounded_open_fail(mut s, mut c, pending, "invalid-response", "")
+        }
+        next.seq = frame.seq
+    }
+    next.history_cursor = if next_cursor is .Some(value) { "$value" } else { "null" }
+    next.loading = false
+    c.backlog.clear()
+    if metadata_stale {
+        let live_requests: Vec<protocol.RuntimeEvent> = []
+        for i in 0..c.requests.len() {
+            if c.requests[i].thread == next.thread { live_requests.push(c.requests[i].clone()) }
+        }
+        next.requests = move live_requests
+    } else {
+        let opened_at = pending.open_requests
+        let restored: Option<()> = try c.restore_requests_from(next.clone(), opened_at)
+        if restored.is_none() {
+            return bounded_open_fail(mut s, mut c, pending, "invalid-response", "")
+        }
+    }
+    // Publish the negotiated continuation and any notice only alongside
+    // the accepted snapshot, after the complete suffix has been replayed.
+    bounded_reads_notice_read(mut s, pending.view_thread_id, pending.owner, pending.origin,
+        snapshot.meta.notice)
+    if snapshot.meta.negotiation == .Bounded {
+        let _ = bounded_reads_record_tail(mut s, c, pending.view_thread_id,
+            pending.thread_id, snapshot.meta, snapshot.timeline.seq)
+    } else {
+        bounded_reads_forget_view(mut s, pending.view_thread_id)
+    }
+    c.timeline = move next
+    c.revision += 1
+    s.views[vi].runtime_cursor = next_cursor
+    s.views[vi].has_runtime_cursor = true
+    s.views[vi].hydrated = true
+    s.views[vi].generation += 1
+    s.views[vi].load_error = ""
+    s.views[vi].baseline_seq = .Some(c.timeline.seq)
+    let installed_watermark = c.timeline.seq
+    if s.views[vi].applied_seq is .Some(previous) &&
+        (s.views[vi].applied_origin.is_empty() || s.views[vi].applied_origin == pending.origin) {
+        installed_watermark = std.num.max(installed_watermark, previous)
+    }
+    if arbitration.last_seen_event_seq is .Some(seen) {
+        installed_watermark = std.num.max(installed_watermark, seen)
+    }
+    s.views[vi].applied_seq = .Some(installed_watermark)
+    s.views[vi].applied_origin = pending.origin.clone()
+    s.views[vi].timeline_origin = pending.origin.clone()
+    s.views[vi].timeline_epoch_valid = true
+    s.views[vi].retry = BoundedHistoryRetry {}
+    BoundedOpenResult { state: .Installed, open: true, authoritative: true }
+}
+
+/// Release every pending receipt this connection still owns and forget the
+/// matching transient bookkeeping. Tokens from a replaced epoch are never
+/// touched because serial numbers may already have been reused.
+pub fn bounded_reads_cancel_pending(mut s: BoundedHistoryStore, mut c: Connection, token: u64) -> bool {
+    for i in 0..s.pending_items.len() {
+        if s.pending_items[i].token == token {
+            let owner = s.pending_items[i].owner.clone()
+            let _ = s.pending_items.try_remove(i)
+            if c.issued_to(token,owner) { c.release_read(token) }
+            return true
+        }
+    }
+    for i in 0..s.pending_opens.len() {
+        if s.pending_opens[i].token == token {
+            let entry = s.pending_opens[i].clone()
+            let _ = s.pending_opens.try_remove(i)
+            if c.issued_to(token,entry.owner) { c.release_read(token) }
+            if CatalogAuthority.matches(entry.owner,c) && c.timeline.thread==entry.thread_id {
+                c.timeline.loading=false
+                c.backlog.clear()
+            }
+            return true
+        }
+    }
+    for i in 0..s.pending_turns.len() {
+        if s.pending_turns[i].token == token {
+            let owner = s.pending_turns[i].owner.clone()
+            let _ = s.pending_turns.try_remove(i)
+            if c.issued_to(token,owner) { c.release_read(token) }
+            return true
+        }
+    }
+    false
+}
+
+pub fn bounded_reads_dispose(mut s: BoundedHistoryStore, mut c: Connection) {
+    let pending_turns = std.mem.replace(mut s.pending_turns, [])
+    for pending in pending_turns {
+        if c.issued_to(pending.token,pending.owner) {
+            c.release_read(pending.token)
+        }
+    }
+    let pending_items = std.mem.replace(mut s.pending_items, [])
+    for pending in pending_items {
+        if c.issued_to(pending.token,pending.owner) {
+            c.release_read(pending.token)
+        }
+    }
+    let pending_opens = std.mem.replace(mut s.pending_opens, [])
+    for pending in pending_opens {
+        if c.issued_to(pending.token,pending.owner) {c.release_read(pending.token)}
+        if CatalogAuthority.matches(pending.owner,c) && c.timeline.thread==pending.thread_id {
+            c.timeline.loading=false
+            c.backlog.clear()
+        }
+    }
+    s.views.clear()
+    s.tails.clear()
+    s.notices.clear()
+}

@@ -1,0 +1,50 @@
+namespace protocol
+
+/// A device may retain a grant, never a one-time credential or a workspace.
+/// Only the platform adapter encrypts and persists this private document.
+pub const SESSION_FORMAT:u64 = 1
+pub const SESSION_BYTES:u64 = 65536
+
+pub struct SessionGrant {
+    pub endpoint:str
+    pub owner:str
+    pub credentials:Tokens
+}
+
+pub fn session_grant(raw:str) -> SessionGrant fails {std.json.Bad, Rejection} {
+    if raw.is_empty() || raw.len()>SESSION_BYTES {fail .Limit}
+    let row=std.json.Cursor.new(raw)
+    if row.field("format")?.as_u64()?!=SESSION_FORMAT || row.field("protocolVersion")?.as_u64()?!=VERSION {fail .Version}
+    let endpoint=required(row,"endpoint")?
+    let owner=required(row,"owner")?
+    let parsed:Option<str>=try normalize_endpoint(endpoint)
+    if !(parsed is .Some(base) && endpoint==base) || cleartext_lan(endpoint) || !bounded_length(owner,1,512) {fail .Invalid}
+    let credentials=tokens(raw)?
+    if !credentials.refresh.is_empty() && !header_value(credentials.refresh) {fail .Grant}
+    SessionGrant {endpoint:move endpoint,owner:move owner,credentials:move credentials}
+}
+
+/// Seal only the scopes that survived negotiation, even if the original
+/// exchange contained other scopes this session never held.
+pub fn session_document(endpoint:str,owner:str,credentials:Tokens,allowed:u64) -> str {
+    if owner.is_empty() || endpoint.is_empty() || credentials.access.is_empty() || credentials.expires.is_empty() {return ""}
+    let scopes:Vec<str>=[]
+    for scope in credentials.scopes {
+        if (scope_bit(scope)&allowed)!=0 {scopes.push(scope.clone())}
+    }
+    if scopes.is_empty() {return ""}
+    let value="{\"format\":$SESSION_FORMAT,\"protocolVersion\":$VERSION,\"tokenType\":\"Bearer\""
+    value.push(",\"endpoint\":${std.json.encode(endpoint)},\"owner\":${std.json.encode(owner)}")
+    value.push(",\"accessToken\":${std.json.encode(credentials.access)},\"expiresAt\":${std.json.encode(credentials.expires)}")
+    value.push(",\"scopes\":${std.json.encode(scopes)}")
+    if !credentials.session_id.is_empty() {value.push(",\"sessionId\":${std.json.encode(credentials.session_id)}")}
+    if !credentials.refresh.is_empty() {
+        value.push(",\"refreshToken\":${std.json.encode(credentials.refresh)}")
+        if !credentials.refresh_expires.is_empty() {
+            value.push(",\"refreshTokenExpiresAt\":${std.json.encode(credentials.refresh_expires)}")
+        }
+    }
+    value.push("}")
+    if value.len()>SESSION_BYTES {return ""}
+    move value
+}

@@ -1,0 +1,321 @@
+namespace ui_app
+
+priv fn sc_model(platform: str) -> Model
+    needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = ready_model(.Desktop)?
+    m.keys = ShortcutMap.defaults(platform)
+    m.shortcut_settings_enter()
+    move m
+}
+
+priv fn sc_mangle_labels(base: protocol.KeyCatalogLabels) -> protocol.KeyCatalogLabels {
+    let contexts: Vec<protocol.KeyCatalogLabel> = []
+    for item in base.contexts {
+        contexts.push(protocol.KeyCatalogLabel { id: item.id.clone(), label: "xx-${item.label}" })
+    }
+    let sections: Vec<protocol.KeyCatalogLabel> = []
+    for item in base.sections {
+        sections.push(protocol.KeyCatalogLabel { id: item.id.clone(), label: "xx-${item.label}" })
+    }
+    protocol.KeyCatalogLabels { contexts, sections }
+}
+
+// defaultKeybindings.test.ts#3
+test "shipping registry registers workspace chat commands without default chords or collisions" {
+    let m = provide { std.sys.Host } { sc_model("darwin")? }
+    let commands = shortcut_catalog_commands(m)
+    let defaults = m.keys.file
+    for id in ["thread.nextInWorkspace", "thread.previousInWorkspace"] {
+        let .Some(cmd) = protocol.key_catalog_command_by_id(commands, id) else { assert false; return }
+        assert cmd.show_in_palette
+        assert cmd.show_in_shortcuts
+        assert protocol.key_catalog_binding_count(defaults, id) == 0
+    }
+    assert protocol.key_catalog_binding_count(defaults, "thread.next") == 2
+    assert protocol.key_catalog_binding_count(defaults, "thread.previous") == 2
+}
+
+// defaultKeybindings.test.ts#4
+test "shipping registry keeps workspace chat commands in the same scope as next/previous chat" {
+    let m = provide { std.sys.Host } { sc_model("darwin")? }
+    let commands = shortcut_catalog_commands(m)
+    let .Some(next) = protocol.key_catalog_command_by_id(commands, "thread.next") else { assert false; return }
+    for id in ["thread.nextInWorkspace", "thread.previousInWorkspace"] {
+        let .Some(cmd) = protocol.key_catalog_command_by_id(commands, id) else { assert false; return }
+        assert cmd.when == next.when
+        assert protocol.key_catalog_when_eligible(cmd.when, r#"{"hasThread":true}"#)
+        assert protocol.key_catalog_when_eligible(cmd.when, r#"{"hasThread":true,"composerFocus":true}"#)
+        assert !protocol.key_catalog_when_eligible(cmd.when, r#"{"hasThread":true,"editorFocus":true}"#)
+        assert !protocol.key_catalog_when_eligible(cmd.when, r#"{"hasThread":true,"terminalFocus":true}"#)
+        assert !protocol.key_catalog_when_eligible(cmd.when, r#"{"hasThread":true,"browserFocus":true}"#)
+        assert !protocol.key_catalog_when_eligible(cmd.when, r#"{"hasThread":false}"#)
+    }
+}
+
+// registry.test.ts#1
+test "shipping thread.star command names both chat pin and model favorite and stays searchable by star" {
+    let m = provide { std.sys.Host } { sc_model("darwin")? }
+    let .Some(cmd) = protocol.key_catalog_command_by_id(shortcut_catalog_commands(m), "thread.star") else { assert false; return }
+    assert cmd.title == "Pin chat or favorite model"
+    assert cmd.keywords.contains("star") && cmd.keywords.contains("unstar")
+    assert cmd.keywords.contains("pin") && cmd.keywords.contains("unpin")
+}
+
+// shortcutCatalog.test.ts#1
+test "shipping catalog lists Shift+F5 for browser hard reload on every platform" {
+    for platform in ["darwin", "win32", "linux"] {
+        let m = provide { std.sys.Host } { sc_model(platform)? }
+        let .Some(row) = protocol.key_catalog_find(m.shortcut_settings.all_rows, "browser.hard-reload") else { assert false; return }
+        assert row.keys.contains(protocol.display_shortcut("Shift+F5", platform))
+    }
+}
+
+// shortcutCatalog.test.ts#2
+test "shipping catalog finds thread.star by keywords omitted from its title and description" {
+    let m = provide { std.sys.Host } { sc_model("darwin")? }
+    let .Some(row) = protocol.key_catalog_find(m.shortcut_settings.all_rows, "thread.star") else { assert false; return }
+    assert !std.text.lower("${row.title} ${row.description}").contains("star")
+    assert row.search_text.contains("star")
+}
+
+// shortcutCatalog.test.ts#3
+test "shipping catalog exposes composer controls as editable store-backed rows" {
+    let m = provide { std.sys.Host } { sc_model("win32")? }
+    let composer = shortcut_composer_commands(m.catalog)
+    assert composer.len() == 6
+    for entry in composer {
+        let .Some(row) = protocol.key_catalog_find(m.shortcut_settings.all_rows, entry.id) else { assert false; return }
+        assert row.id == entry.id
+        assert row.editable
+        assert row.command_id == .Some(entry.id.clone())
+        assert row.section == "composer"
+    }
+    let .Some(effort) = protocol.key_catalog_find(m.shortcut_settings.all_rows, "composer.cycle-effort") else { assert false; return }
+    assert effort.keys.contains(protocol.display_shortcut("Ctrl+T", "win32"))
+}
+
+// shortcutCatalog.test.ts#4
+test "shipping catalog exposes quick composer with platform-specific default keys" {
+    let cases = [
+        ("darwin", "Meta+Shift+Space"),
+        ("win32", "Ctrl+Alt+Space"),
+        ("linux", "Ctrl+Shift+Space")
+    ]
+    for (platform, expected) in cases {
+        let m = provide { std.sys.Host } { sc_model(platform)? }
+        let .Some(row) = protocol.key_catalog_find(m.shortcut_settings.all_rows, QUICK_COMPOSER_COMMAND_ID) else { assert false; return }
+        assert row.title == "Toggle Quick Composer"
+        assert row.editable
+        assert row.command_id == .Some(QUICK_COMPOSER_COMMAND_ID)
+        assert row.section == "general"
+        assert row.contexts == ["global"]
+        assert row.keys == [protocol.display_shortcut(expected, platform)]
+    }
+}
+
+// shortcutCatalog.test.ts#7
+test "shipping catalog exposes browser.focus-address-bar as an editable browser row" {
+    for platform in ["darwin", "win32", "linux"] {
+        let m = provide { std.sys.Host } { sc_model(platform)? }
+        let .Some(row) = protocol.key_catalog_find(m.shortcut_settings.all_rows, "browser.focus-address-bar") else { assert false; return }
+        let expected = if platform == "darwin" { "Meta+L" } else { "Ctrl+L" }
+        assert row.editable
+        assert row.command_id == .Some("browser.focus-address-bar")
+        assert row.section == "browser"
+        assert row.contexts.contains("browser")
+        assert row.keys.contains(protocol.display_shortcut(expected, platform))
+    }
+}
+
+// shortcutCatalog.test.ts#8
+test "shipping catalog exposes browser.tab.new as an editable browser row" {
+    for platform in ["darwin", "win32", "linux"] {
+        let m = provide { std.sys.Host } { sc_model(platform)? }
+        let .Some(row) = protocol.key_catalog_find(m.shortcut_settings.all_rows, "browser.tab.new") else { assert false; return }
+        let expected = if platform == "darwin" { "Meta+T" } else { "Ctrl+T" }
+        assert row.editable
+        assert row.command_id == .Some("browser.tab.new")
+        assert row.section == "browser"
+        assert row.contexts.contains("browser")
+        assert row.keys.contains(protocol.display_shortcut(expected, platform))
+    }
+}
+
+// shortcutCatalog.test.ts#9
+test "shipping catalog exposes files.toggle as an editable project row" {
+    for platform in ["darwin", "win32", "linux"] {
+        let m = provide { std.sys.Host } { sc_model(platform)? }
+        let .Some(row) = protocol.key_catalog_find(m.shortcut_settings.all_rows, "files.toggle") else { assert false; return }
+        let expected = if platform == "darwin" { "Meta+Shift+E" } else { "Ctrl+Shift+E" }
+        assert row.editable
+        assert row.command_id == .Some("files.toggle")
+        assert row.section == "project"
+        assert row.contexts.contains("project")
+        assert row.keys.contains(protocol.display_shortcut(expected, platform))
+    }
+}
+
+// shortcutCatalog.test.ts#10
+test "shipping catalog exposes project.add as an editable project row" {
+    for platform in ["darwin", "win32", "linux"] {
+        let m = provide { std.sys.Host } { sc_model(platform)? }
+        let .Some(row) = protocol.key_catalog_find(m.shortcut_settings.all_rows, "project.add") else { assert false; return }
+        let expected = if platform == "darwin" { "Meta+O" } else { "Ctrl+O" }
+        assert row.editable
+        assert row.command_id == .Some("project.add")
+        assert row.section == "project"
+        assert row.contexts.contains("project")
+        assert row.keys.contains(protocol.display_shortcut(expected, platform))
+    }
+}
+
+// shortcutCatalog.test.ts#11
+test "shipping catalog exposes sidebar.toggle as an editable general row" {
+    for platform in ["darwin", "win32", "linux"] {
+        let m = provide { std.sys.Host } { sc_model(platform)? }
+        let .Some(row) = protocol.key_catalog_find(m.shortcut_settings.all_rows, "sidebar.toggle") else { assert false; return }
+        let expected = if platform == "darwin" { "Meta+B" } else { "Ctrl+B" }
+        assert row.editable
+        assert row.command_id == .Some("sidebar.toggle")
+        assert row.section == "general"
+        assert row.keys.contains(protocol.display_shortcut(expected, platform))
+    }
+}
+
+// shortcutCatalog.test.ts#12
+test "shipping catalog exposes next and previous chat as editable thread rows" {
+    for platform in ["darwin", "win32", "linux"] {
+        let m = provide { std.sys.Host } { sc_model(platform)? }
+        let .Some(next) = protocol.key_catalog_find(m.shortcut_settings.all_rows, "thread.next") else { assert false; return }
+        let next_bracket = if platform == "darwin" { "Meta+Shift+]" } else { "Ctrl+Shift+]" }
+        let next_page = if platform == "darwin" { "Meta+PageDown" } else { "Ctrl+PageDown" }
+        assert next.editable && next.command_id == .Some("thread.next")
+        assert next.section == "thread" && next.contexts.contains("thread")
+        assert next.keys.contains(protocol.display_shortcut(next_bracket, platform))
+        assert next.keys.contains(protocol.display_shortcut(next_page, platform))
+
+        let .Some(prev) = protocol.key_catalog_find(m.shortcut_settings.all_rows, "thread.previous") else { assert false; return }
+        let prev_bracket = if platform == "darwin" { "Meta+Shift+[" } else { "Ctrl+Shift+[" }
+        let prev_page = if platform == "darwin" { "Meta+PageUp" } else { "Ctrl+PageUp" }
+        assert prev.section == "thread"
+        assert prev.keys.contains(protocol.display_shortcut(prev_bracket, platform))
+        assert prev.keys.contains(protocol.display_shortcut(prev_page, platform))
+    }
+}
+
+// shortcutCatalog.test.ts#13
+test "shipping catalog exposes workspace chat commands as editable unbound thread rows" {
+    for platform in ["darwin", "win32", "linux"] {
+        let m = provide { std.sys.Host } { sc_model(platform)? }
+        for id in ["thread.nextInWorkspace", "thread.previousInWorkspace"] {
+            let .Some(row) = protocol.key_catalog_find(m.shortcut_settings.all_rows, id) else { assert false; return }
+            assert row.editable && row.command_id == .Some(id.clone())
+            assert row.section == "thread" && row.contexts.contains("thread")
+            assert row.keys.is_empty() && row.default_bindings.is_empty()
+        }
+    }
+}
+
+// shortcutCatalog.test.ts#14
+test "shipping catalog exposes next and previous tab as editable general rows scoped to editor and terminal" {
+    for platform in ["darwin", "win32", "linux"] {
+        let m = provide { std.sys.Host } { sc_model(platform)? }
+        let .Some(next) = protocol.key_catalog_find(m.shortcut_settings.all_rows, "tab.next") else { assert false; return }
+        let next_page = if platform == "darwin" { "Meta+PageDown" } else { "Ctrl+PageDown" }
+        assert next.editable && next.command_id == .Some("tab.next")
+        assert next.section == "general"
+        assert next.contexts.contains("editor") && next.contexts.contains("terminal")
+        assert next.keys.contains(protocol.display_shortcut("Ctrl+Tab", platform))
+        assert next.keys.contains(protocol.display_shortcut(next_page, platform))
+
+        let .Some(prev) = protocol.key_catalog_find(m.shortcut_settings.all_rows, "tab.previous") else { assert false; return }
+        let prev_page = if platform == "darwin" { "Meta+PageUp" } else { "Ctrl+PageUp" }
+        assert prev.editable && prev.command_id == .Some("tab.previous")
+        assert prev.section == "general"
+        assert prev.contexts.contains("editor") && prev.contexts.contains("terminal")
+        assert prev.keys.contains(protocol.display_shortcut("Ctrl+Shift+Tab", platform))
+        assert prev.keys.contains(protocol.display_shortcut(prev_page, platform))
+    }
+}
+
+// shortcutCatalog.test.ts#15
+test "shipping catalog documents browser back and forward as read-only keyboard rows" {
+    for platform in ["darwin", "win32", "linux"] {
+        let m = provide { std.sys.Host } { sc_model(platform)? }
+        let .Some(back) = protocol.key_catalog_find(m.shortcut_settings.all_rows, "browser.back") else { assert false; return }
+        assert !back.editable && back.section == "browser" && back.contexts.contains("browser")
+        assert back.keys.contains(protocol.display_shortcut("Mod+[", platform))
+
+        let .Some(forward) = protocol.key_catalog_find(m.shortcut_settings.all_rows, "browser.forward") else { assert false; return }
+        assert !forward.editable && forward.section == "browser" && forward.contexts.contains("browser")
+        assert forward.keys.contains(protocol.display_shortcut("Mod+]", platform))
+    }
+}
+
+// shortcutCatalog.test.ts#16
+test "shipping catalog documents the editor close-tab key once without duplicates" {
+    for platform in ["darwin", "win32", "linux"] {
+        let m = provide { std.sys.Host } { sc_model(platform)? }
+        let close_rows: Vec<protocol.KeyCatalogRow> = []
+        for row in m.shortcut_settings.all_rows {
+            if std.text.lower(protocol.trim_js(row.title)) == "close editor tab" {
+                close_rows.push(row.clone())
+            }
+        }
+        assert close_rows.len() == 1
+        assert close_rows[0].keys.contains(protocol.display_shortcut("Mod+W", platform))
+    }
+}
+
+// shortcutCatalog.test.ts#17
+test "shipping catalog has no duplicate titles inside any context across all platforms" {
+    for platform in ["darwin", "win32", "linux"] {
+        let m = provide { std.sys.Host } { sc_model(platform)? }
+        let duplicates = protocol.key_catalog_duplicate_titles(m.shortcut_settings.all_rows)
+        assert duplicates.is_empty()
+    }
+}
+
+// shortcutCatalog.test.ts#18
+test "shipping catalog detects command contexts independent of the active locale" {
+    let m = provide { std.sys.Host } { sc_model("darwin")? }
+    let cmds = shortcut_catalog_commands(m)
+    for i in 0..cmds.len() {
+        cmds[i].title = "xx-${cmds[i].title}"
+        cmds[i].description = "xx-${cmds[i].description}"
+        if !cmds[i].group_label.is_empty() { cmds[i].group_label = "xx-${cmds[i].group_label}" }
+    }
+    let comp = shortcut_composer_commands(m.catalog)
+    for i in 0..comp.len() {
+        comp[i].title = "xx-${comp[i].title}"
+        comp[i].description = "xx-${comp[i].description}"
+    }
+    let sys = shortcut_system_commands(m.catalog)
+    for i in 0..sys.len() {
+        sys[i].title = "xx-${sys[i].title}"
+        sys[i].description = "xx-${sys[i].description}"
+    }
+    let loc = shortcut_local_items(m.catalog)
+    for i in 0..loc.len() {
+        loc[i].title = "xx-${loc[i].title}"
+        loc[i].description = "xx-${loc[i].description}"
+        if !loc[i].group_label.is_empty() { loc[i].group_label = "xx-${loc[i].group_label}" }
+    }
+    let labels = sc_mangle_labels(state.key_catalog_labels(m.catalog))
+    let rows = protocol.key_catalog_rows(cmds, comp, sys, loc, m.key_store.bindings, m.keys.file, "darwin", labels)
+    let .Some(terminal) = protocol.key_catalog_find(rows, "terminal.toggle") else { assert false; return }
+    assert terminal.contexts.contains("terminal")
+    let .Some(palette) = protocol.key_catalog_find(rows, "palette.open") else { assert false; return }
+    assert palette.contexts.contains("global")
+    assert protocol.key_catalog_find(rows, "thread.search.open").is_none()
+}
+
+// shortcutCatalog.test.ts#19
+test "shipping catalog has no conflicting shortcuts inside any context across all platforms" {
+    for platform in ["darwin", "win32", "linux"] {
+        let m = provide { std.sys.Host } { sc_model(platform)? }
+        let conflicts = protocol.key_catalog_key_conflicts(m.shortcut_settings.all_rows)
+        assert conflicts.is_empty()
+    }
+}

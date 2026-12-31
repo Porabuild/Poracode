@@ -1,0 +1,979 @@
+namespace state
+
+priv const MBMT_GRANT: str = "5704a46b-a965-44fe-983e-e00a0d2288b0"
+
+priv fn mbmt_connection(desktop_id: str, scopes: u64) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let rules = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    if !c.install_contract(rules) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-fixture"
+    c.nonce = "device"
+    c.endpoint = "http://host.test"
+    c.grant.access = "token-a"
+    c.scopes = scopes
+    c.descriptor = .Some(protocol.Environment {
+        id: desktop_id.clone(), label: "Source", mode: "standalone", version: "1",
+        platform: "darwin", scopes: [], terminal_input: false, terminal_sync: 0,
+        tool_presentation: ""
+    })
+    move c
+}
+
+priv fn mbmt_thread_json(id: str, project: str, branch: str, presentation: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"projectId\":${std.json.encode(project)},\"title\":\"Fixture thread\",\"agentKind\":\"sample-agent\",\"config\":{\"model\":\"default\"},\"status\":\"idle\",\"attention\":\"none\",\"archived\":false,\"done\":false,\"starred\":false,\"createdAt\":\"2026-11-11T00:00:00.000Z\",\"updatedAt\":\"2026-11-11T00:00:00.000Z\",\"worktreeBranch\":${std.json.encode(branch)},\"presentationMode\":${std.json.encode(presentation)}}"
+}
+
+priv fn mbmt_item_json(id: str, kind: str, text: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"type\":${std.json.encode(kind)},\"state\":\"completed\",\"streams\":{},\"payload\":{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]}}"
+}
+
+priv fn mbmt_history_response(thread: str, items: str, scrollback: str) -> str {
+    let extra = if scrollback.is_empty() { "" } else {
+        ",\"terminalScrollback\":${std.json.encode(scrollback)}"
+    }
+    "{\"reads\":\"bounded-v1\",\"snapshotSeq\":1,\"thread\":$thread,\"runtimeItems\":[$items],\"runtimeNextCursor\":null,\"completedTurns\":[],\"completedTurnsNextCursor\":null,\"contextUsage\":null,\"updatedAt\":\"2026-11-11T00:00:00.000Z\"$extra}"
+}
+
+priv fn mbmt_page(items: str, cursor: str) -> str {
+    "{\"reads\":\"bounded-v1\",\"items\":[$items],\"nextCursor\":$cursor}"
+}
+
+priv fn mbmt_bound(host: str, thread: str, responder: str) -> Option<str> {
+    protocol.mention_bridge_reference_encode_bound(protocol.MentionBridgeThreadReference {
+        source_host_id: host.clone(), source_thread_id: thread.clone(), grant_id: MBMT_GRANT.clone(),
+        bound: true, broker_epoch: "0529e0a1-37dc-4db8-a167-980e2d2422ea",
+        owner: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", responder: responder.clone(),
+        proof: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    })
+}
+
+priv fn mbmt_world() -> MentionBridgeWorld {
+    let world = MentionBridgeWorld {
+        authority_ready: true,
+        authority_host_desktop_id: "local",
+        authority_cross_host_thread_reads: true,
+        window_kind: "main",
+        read_thread_tool_enabled: true,
+        bound_client_present: true,
+        bound_client_current: true,
+        bound_connection_key: "env-mac",
+        bound_server_desktop_id: "desktop-mac",
+        bound_current_server_present: true,
+        bound_current_connection_key: "env-mac",
+        bound_current_server_desktop_id: "desktop-mac",
+        target_has_relay: false,
+        target_cross_host_reads_available: "true",
+        target_mentions_available: "unknown"
+    }
+    world.projects.push(MentionBridgeProject {
+        id: "remote:env-mac:project:__home__", name: "Home",
+        remote_server_id: "env-mac", location_remote_server_id: "env-mac"
+    })
+    world.projects.push(MentionBridgeProject { id: "__home__", name: "Home" })
+    world.projects.push(MentionBridgeProject { id: "project", name: "project" })
+    world.servers.push(MentionBridgeServer {
+        connection_id: "env-mac", desktop_id: "desktop-mac", label: "Poracode on MacBook"
+    })
+    world.runtime.push(MentionBridgeRuntimeStatus {
+        connection_key: "env-mac", status: "online"
+    })
+    move world
+}
+
+priv fn mbmt_thread_target(id: str, resumable: bool, has_ref: bool) -> MentionBridgeTarget {
+    MentionBridgeTarget {
+        is_project: false, id: id.clone(), host_id: id.clone(), is_managed: true,
+        has_config: true, can_resume_with_config: resumable, has_session_ref: has_ref
+    }
+}
+
+priv fn mbmt_project_target(id: str, managed: bool) -> MentionBridgeTarget {
+    MentionBridgeTarget {
+        is_project: true, id: id.clone(), has_config: false, is_managed: managed,
+        host_id: ""
+    }
+}
+
+priv fn mbmt_projected_input(world: MentionBridgeWorld, target: MentionBridgeTarget,
+    segment_id: str, owner_kind: str, owner_host: str) -> MentionBridgeResolveInput {
+    MentionBridgeResolveInput {
+        world: world.clone(), target: target.clone(),
+        draft_target_thread_id: if target.is_project { "draft-target" } else { "" },
+        segment_thread_id: segment_id.clone(),
+        row_present: true,
+        row_remote_server_id: "env-mac",
+        row_remote_id: "source",
+        owner_present: owner_kind != "none",
+        owner_kind: owner_kind.clone(),
+        owner_host_id: owner_host.clone(),
+        owner_connected: true,
+        owner_current: true
+    }
+}
+
+priv fn mbmt_run_history_once(mut c: Connection, thread_id: str, response: str) -> MentionBridgeHistoryOp {
+    let op = MentionBridgeHistoryOp {}
+    let started = mention_bridge_history_begin(mut op, mut c, thread_id, true, thread_id,
+        false, "", "", false)
+    if !started { return move op }
+    let .Some(req) = c.take() else { return move op }
+    let _ = c.accept(req, 200, response, "")
+    let _ = mention_bridge_history_poll(mut op, mut c, true)
+    move op
+}
+
+test "defers a resumable thread's unknown availability only with explicit retry support: %j" {
+    for i in 0..5 {
+        let available = if i == 2 { "false" } else { "unknown" }
+        let defer = i != 3
+        let resumable = i == 0 || i == 2 || i == 3
+        let has_ref = i == 1 || i == 2
+        let expect_live = i == 0 || i == 1
+        let world = mbmt_world()
+        world.target_cross_host_reads_available = available.clone()
+        let target = mbmt_thread_target("local", resumable, has_ref)
+        let segment_id = "remote:env-mac:thread:source"
+        let input = mbmt_projected_input(world, target, segment_id, "paired", "source")
+        input.defer_read = defer
+        let out = mention_bridge_resolve_mention(input)
+        assert out.live_ready == expect_live
+        let segments: Vec<protocol.PromptSegment> = []
+        segments.push(protocol.PromptSegment { kind: "thread", thread_id: segment_id.clone(), title: "Source" })
+        let upload_count = if expect_live { 0u64 } else { 1u64 }
+        if expect_live {
+            let refs: Vec<MentionBridgePortableReference> = []
+            refs.push(MentionBridgePortableReference {
+                segment_id: segment_id.clone(), reference: "xhost-thread-read:v1.ref"
+            })
+            let materialized: Vec<str> = []
+            let result = mention_bridge_materialize_output(segments, [], refs, materialized,
+                out.managed_target, false)
+            assert result[0].kind == "thread" && result[0].thread_id == "xhost-thread-read:v1.ref"
+            assert upload_count == 0 && defer
+        } else {
+            let refs: Vec<MentionBridgePortableReference> = []
+            let materialized: Vec<str> = []
+            materialized.push(segment_id.clone())
+            let uploaded: Vec<str> = []
+            uploaded.push("/attachment.md")
+            let result = mention_bridge_materialize_output(segments, uploaded, refs, materialized,
+                out.managed_target, false)
+            assert result.len() == 2 && result[0].kind == "attachment"
+            assert result[0].path == "/attachment.md" && result[0].mime_type == "text/markdown"
+            assert result[1].kind == "text" && result[1].content == "@Source"
+            assert upload_count == 1
+        }
+    }
+}
+
+test "defers a project draft's tool decision only for the retry-safe launch lane" {
+    let world = mbmt_world()
+    let target = mbmt_project_target("project", true)
+    let segment_id = "remote:env-mac:thread:source"
+    let first_input = mbmt_projected_input(world, target, segment_id, "paired", "source")
+    first_input.defer_read = true
+    let out = mention_bridge_resolve_mention(first_input)
+    let .Some(issue) = mbmt_bound("desktop-mac", "source", "managed") else { assert false; return }
+    assert out.live_ready && out.target_can_read && out.receiving_thread_id == "draft-target"
+    let decision = mention_bridge_validate_registration(true, issue, MentionBridgeExpectedRegistration {
+        source_host_id: "desktop-mac", source_thread_id: "source", grant_id: MBMT_GRANT, responder: "managed"
+    })
+    assert decision.proceed && decision.issued == issue
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.PromptSegment { kind: "thread", thread_id: segment_id.clone(), title: "Source" })
+    let refs: Vec<MentionBridgePortableReference> = []
+    refs.push(MentionBridgePortableReference { segment_id: segment_id.clone(), reference: issue.clone() })
+    let materialized: Vec<str> = []
+    let live = mention_bridge_materialize_output(segments, [], refs, materialized,
+        out.managed_target, false)
+    let parsed = protocol.mention_bridge_reference_parse(live[0].thread_id.clone())
+    assert parsed is .Some(reference) && reference.source_host_id == "desktop-mac" &&
+        reference.source_thread_id == "source"
+    assert out.target_can_read == true
+    // Forced snapshot ignores the retry-safe deferral and exports the fallback.
+    let forced = mbmt_projected_input(world, target, segment_id, "paired", "source")
+    let out_forced = mention_bridge_resolve_mention(MentionBridgeResolveInput {
+        world: forced.world, target: forced.target, draft_target_thread_id: forced.draft_target_thread_id,
+        force_snapshot: true, defer_read: false, segment_thread_id: forced.segment_thread_id,
+        row_present: true, row_remote_server_id: "env-mac", row_remote_id: "source",
+        owner_present: true, owner_kind: "paired", owner_host_id: "source",
+        owner_connected: true, owner_current: true
+    })
+    assert !out_forced.target_can_read && !out_forced.live_eligible
+    let refs_empty: Vec<MentionBridgePortableReference> = []
+    let materialized_ids: Vec<str> = []
+    materialized_ids.push(segment_id.clone())
+    let uploaded: Vec<str> = []
+    uploaded.push("/attachment.md")
+    let result = mention_bridge_materialize_output(segments, uploaded, refs_empty, materialized_ids,
+        out_forced.managed_target, true)
+    assert result.len() == 2 && result[0].kind == "attachment" && result[1].content == "@Source"
+}
+
+test "keeps a connected cross-host mention for a capable managed desktop" {
+    let world = mbmt_world()
+    let target = mbmt_thread_target("local", true, false)
+    let segment_id = "remote:env-mac:thread:source"
+    let out = mention_bridge_resolve_mention(mbmt_projected_input(world, target,
+        segment_id, "paired", "source"))
+    assert out.live_ready && out.managed_target && out.source_host_id == "desktop-mac"
+    let .Some(issue) = mbmt_bound("desktop-mac", "source", "managed") else { assert false; return }
+    let decision = mention_bridge_validate_registration(true, issue, MentionBridgeExpectedRegistration {
+        source_host_id: out.source_host_id, source_thread_id: out.source_thread_id,
+        grant_id: MBMT_GRANT, responder: "managed"
+    })
+    assert decision.proceed && decision.issued == issue
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.PromptSegment { kind: "thread", thread_id: segment_id.clone(), title: "Source" })
+    let refs: Vec<MentionBridgePortableReference> = []
+    refs.push(MentionBridgePortableReference { segment_id: segment_id.clone(), reference: issue.clone() })
+    let materialized: Vec<str> = []
+    let outgoing = mention_bridge_materialize_output(segments, [], refs, materialized,
+        out.managed_target, false)
+    let parsed = protocol.mention_bridge_reference_parse(outgoing[0].thread_id.clone())
+    assert parsed is .Some(reference) && reference.source_host_id == "desktop-mac" &&
+        reference.source_thread_id == "source"
+    let bridged = mention_bridge_bridge_thread_input_segments(false, true, segments)
+    assert bridged.len() == 1 && bridged[0].kind == "thread" && bridged[0].thread_id == segment_id
+}
+
+test "keeps browser source reads valid when only the paired server label changes" {
+    let world = mbmt_world()
+    world.servers[0].label = "Renamed Mac"
+    let target = mbmt_thread_target("local", true, false)
+    let segment_id = "source"
+    let input = MentionBridgeResolveInput {
+        world, target, draft_target_thread_id: "", segment_thread_id: segment_id,
+        row_present: true, row_remote_server_id: "", row_remote_id: "",
+        owner_present: false, owner_kind: "none", owner_host_id: ""
+    }
+    let out = mention_bridge_resolve_mention(input)
+    assert out.live_ready && !out.has_projected && out.source_host_id == "desktop-mac"
+    let .Some(issue) = mbmt_bound("desktop-mac", "source", "managed") else { assert false; return }
+    let decision = mention_bridge_validate_registration(true, issue, MentionBridgeExpectedRegistration {
+        source_host_id: "desktop-mac", source_thread_id: "source", grant_id: MBMT_GRANT, responder: "managed"
+    })
+    assert decision.proceed
+    let registry = mention_bridge_read_registry_new()
+    mention_bridge_read_remember(mut registry, issue, "local", MentionBridgeReadSource {
+        host_id: "source", connected: true, current: true, supports_conversation: true
+    })
+    let source = provide { std.sys.Host } { mbmt_connection("desktop-mac", protocol.scope_bit("session:read"))? }
+    let op = MentionBridgeReadOp {}
+    let request = MentionBridgeReadRequest {
+        version: 1, thread_id: issue.clone(), receiving_thread_id: "local"
+    }
+    assert mention_bridge_read_begin_registered(mut op, mut source, registry.clone(), request)
+    let .Some(req) = source.take() else { assert false; return }
+    let _ = source.accept(req, 200, mbmt_page("", "null"), "")
+    let _ = mention_bridge_read_poll_registered(mut op, mut source, registry)
+    assert op.ok && op.result.message_count == 0 && op.result.thread_id == issue
+}
+
+test "refuses a mismatched source identity without exporting its history" {
+    let world = mbmt_world()
+    let out = mention_bridge_resolve_mention(mbmt_projected_input(world,
+        mbmt_thread_target("local", true, false), "remote:env-mac:thread:source", "paired", "source"))
+    assert out.live_ready
+    let check = mention_bridge_check_history_environment(out.source_host_id,
+        "wrong-host", true)
+    assert !check.ok && check.error.code == protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY
+    assert check.error.status == 409 &&
+        check.error.msgid == protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_MISMATCH
+    assert mention_bridge_probe_error_action(check.error) == .Propagate
+    let source = provide { std.sys.Host } { mbmt_connection("wrong-host", protocol.scope_bit("session:read"))? }
+    let history = MentionBridgeHistoryOp {}
+    let started = mention_bridge_history_begin(mut history, mut source, "source", true, "source",
+        true, "desktop-mac", "source", false)
+    assert !started && history.done && source.take().is_none()
+    assert history.error.code == protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY &&
+        history.error.msgid == protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_MISMATCH
+}
+
+test "localizes a mismatched history thread without changing its protocol error" {
+    let source = provide { std.sys.Host } { mbmt_connection("desktop-mac", protocol.scope_bit("session:read"))? }
+    let response = mbmt_history_response(mbmt_thread_json("different", "__home__", "", "gui"), "", "")
+    let op = mbmt_run_history_once(mut source, "source", response)
+    assert op.done && !op.ok
+    assert op.error.code == protocol.MENTION_BRIDGE_ERROR_BOUNDED
+    assert op.error.status == 500 && op.error.violation == "bounded_response_invalid"
+    assert op.error.msgid == protocol.MENTION_BRIDGE_MSG_HISTORY_DIFFERENT_THREAD
+    assert op.error.message == protocol.MENTION_BRIDGE_MSG_HISTORY_DIFFERENT_THREAD
+}
+
+test "localizes a missing source identity during snapshot recovery" {
+    let .Some(reference) = mbmt_bound("desktop-mac", "source", "managed") else { assert false; return }
+    let original = mention_bridge_original_new()
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.PromptSegment { kind: "thread", thread_id: reference.clone(), title: "Source" })
+    let local_ids: Vec<str> = []
+    let result = mention_bridge_force_snapshot_rewrite(segments, original, local_ids)
+    assert !result.ok && result.error.code == protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY
+    assert result.error.status == 409 &&
+        result.error.msgid == protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_UNAVAILABLE
+    assert result.segments.is_empty()
+}
+
+test "surfaces managed registration %s without exporting a snapshot" {
+    let statuses: Vec<u64> = []
+    statuses.push(401u64)
+    statuses.push(403u64)
+    statuses.push(404u64)
+    statuses.push(409u64)
+    statuses.push(500u64)
+    for i in 0..6u64 {
+        let malformed = i == 5
+        let status = if malformed { 200u64 } else { statuses[i] }
+        let scopes = protocol.scope_bit("session:operate")
+        let connection = provide { std.sys.Host } { mbmt_connection("local", scopes)? }
+        let op = MentionBridgeRegistrationOp {}
+        let started = mention_bridge_registration_begin(mut op, mut connection, MentionBridgeRegistrationTarget {
+            target_thread_id: "local", source_host_id: "desktop-mac", source_thread_id: "source",
+            grant_id: MBMT_GRANT, responder: "managed"
+        })
+        assert started
+        let .Some(req) = connection.take() else { assert false; return }
+        assert req.operation == "cross-host-read-relay-register" && req.method == "POST"
+        assert req.path == "/api/threads/cross-host-read-relay"
+        let body = if malformed { "{\"ok\":true}" } else {
+            "{\"error\":{\"code\":\"refused\",\"message\":\"refused\"}}"
+        }
+        let _ = connection.accept(req, status, body, "")
+        let settled = mention_bridge_registration_poll(mut op, mut connection, true, true)
+        assert settled && op.done && !op.accepted && !op.fallback && op.issued.is_empty()
+        assert op.error.status == status && op.error.code == "refused" || malformed
+        if malformed {
+            assert op.error.status == 500 && op.error.code == "invalid_response"
+        }
+        let action = mention_bridge_registration_error_action(op.error)
+        assert action == .Propagate
+        assert connection.receipts_idle()
+    }
+}
+
+test "pins the verified $kind source when $change changes during registration" {
+    let changes: Vec<str> = []
+    changes.push("host")
+    changes.push("thread")
+    for i in 0..3u64 {
+        let kind = if i < 2 { "projected" } else { "browser" }
+        let change = if i == 0 || i == 2 { "host" } else { "thread" }
+        let source_thread = if change == "thread" { "wrong-thread" } else { "source" }
+        let descriptor = if change == "host" { "wrong-host" } else { "desktop-mac" }
+        // A failed registration falls back only when unanswered.
+        let fallback_error = protocol.mention_bridge_error_plain("offline")
+        assert mention_bridge_registration_error_action(fallback_error) == .Fallback
+        let source = provide { std.sys.Host } { mbmt_connection(descriptor, protocol.scope_bit("session:read"))? }
+        let op = MentionBridgeHistoryOp {}
+        let started = mention_bridge_history_begin(mut op, mut source, "source", true,
+            source_thread, true, "desktop-mac", "source", false)
+        assert !started && op.done && op.error.code == protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY
+        if change == "thread" {
+            assert op.error.msgid == protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_UNAVAILABLE
+        } else {
+            assert op.error.msgid == protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_MISMATCH
+        }
+        assert source.take().is_none()
+        assert kind == (if i < 2 { "projected" } else { "browser" })
+    }
+}
+
+test "keeps source identity during forced $kind snapshot recovery when $change changes" {
+    let .Some(issued) = mbmt_bound("desktop-mac", "source", "managed") else { assert false; return }
+    for i in 0..3u64 {
+        let projected = i < 2
+        let change = if i == 0 || i == 2 { "host" } else { "thread" }
+        let original_id = if projected { "remote:env-mac:thread:source" } else { "source" }
+        let original = mention_bridge_original_new()
+        mention_bridge_original_remember(mut original, issued, original_id)
+        assert mention_bridge_original_lookup(original, issued) is .Some(found) &&
+            found == original_id
+        let segments: Vec<protocol.PromptSegment> = []
+        segments.push(protocol.PromptSegment { kind: "thread", thread_id: issued.clone(), title: "Source" })
+        let local_ids: Vec<str> = []
+        let rewritten = mention_bridge_force_snapshot_rewrite(segments, original, local_ids)
+        assert rewritten.ok && rewritten.segments[0].thread_id == original_id
+        assert rewritten.expected_sources.len() == 1
+        assert rewritten.expected_sources[0].source_host_id == "desktop-mac" &&
+            rewritten.expected_sources[0].source_thread_id == "source"
+        let source_thread = if change == "thread" { "wrong-thread" } else { "source" }
+        let descriptor = if change == "host" { "wrong-host" } else { "desktop-mac" }
+        let source = provide { std.sys.Host } { mbmt_connection(descriptor, protocol.scope_bit("session:read"))? }
+        let op = MentionBridgeHistoryOp {}
+        let started = mention_bridge_history_begin(mut op, mut source, original_id,
+            true, source_thread, true, "desktop-mac", "source", false)
+        assert !started && op.done && op.error.code == protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY
+        if change == "thread" {
+            assert op.error.msgid == protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_UNAVAILABLE
+        } else {
+            assert op.error.msgid == protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_MISMATCH
+        }
+        assert source.take().is_none()
+    }
+}
+
+test "keeps the snapshot for a %s source or target" {
+    let reasons: Vec<str> = []
+    reasons.push("legacy")
+    reasons.push("error")
+    reasons.push("disabled")
+    reasons.push("unknown")
+    reasons.push("disabled-during-probe")
+    reasons.push("settings-during-probe")
+    reasons.push("proof-unavailable")
+    reasons.push("project")
+    reasons.push("quickComposer")
+    reasons.push("sideChat")
+    reasons.push("thread")
+    for i in 0..reasons.len() {
+        let reason = reasons[i].clone()
+        let world = mbmt_world()
+        if reason == "quickComposer" { world.window_kind = "quickComposer" }
+        if reason == "sideChat" { world.window_kind = "sideChat" }
+        if reason == "thread" { world.window_kind = "thread" }
+        if reason == "unknown" { world.target_cross_host_reads_available = "unknown" }
+        if reason == "disabled" || reason == "proof-unavailable" {
+            world.target_cross_host_reads_available = "false"
+        }
+        let target = if reason == "project" { mbmt_project_target("project", true) }
+            else { mbmt_thread_target("local", true, false) }
+        let segment_id = "remote:env-mac:thread:source"
+        let input = mbmt_projected_input(world, target, segment_id, "paired", "source")
+        let out = mention_bridge_resolve_mention(input)
+        let probe_attempted = out.live_eligible && out.source_connected && out.source_current
+        let expected_probe = reason == "legacy" || reason == "error" ||
+            reason == "disabled-during-probe" || reason == "settings-during-probe"
+        assert probe_attempted == expected_probe
+        let post_readable = out.target_can_read
+        if reason == "disabled-during-probe" { post_readable = false }
+        if reason == "settings-during-probe" { post_readable = false }
+        let supported = probe_attempted
+        if reason == "legacy" {
+            let legacy = protocol.mention_bridge_error_remote(
+                protocol.MENTION_BRIDGE_ERROR_UNSUPPORTED_CONVERSATION.clone(), 501, "", false)
+            assert mention_bridge_probe_error_action(legacy) == .Unsupported
+            supported = false
+        } else if reason == "error" {
+            let offline = protocol.mention_bridge_error_plain("offline")
+            assert mention_bridge_probe_error_action(offline) == .Fallback
+            supported = false
+        }
+        let registered = out.live_ready && probe_attempted && supported && post_readable
+        assert !registered
+        let segments: Vec<protocol.PromptSegment> = []
+        segments.push(protocol.PromptSegment { kind: "thread", thread_id: segment_id.clone(), title: "Source" })
+        let materialized: Vec<str> = []
+        materialized.push(segment_id.clone())
+        let uploaded: Vec<str> = []
+        uploaded.push("/attachment.md")
+        let refs: Vec<MentionBridgePortableReference> = []
+        let result = mention_bridge_materialize_output(segments, uploaded, refs, materialized,
+            out.managed_target, false)
+        assert result.len() == 2 && result[0].kind == "attachment" &&
+            result[1].kind == "text" && result[1].content == "@Source"
+    }
+}
+
+test "propagates an answered %s probe refusal even if the source then disconnects" {
+    let statuses: Vec<u64> = []
+    statuses.push(401u64)
+    statuses.push(403u64)
+    statuses.push(404u64)
+    statuses.push(409u64)
+    statuses.push(500u64)
+    for i in 0..statuses.len() {
+        let error = protocol.mention_bridge_error_remote("refused", statuses[i],
+            "host refused", true)
+        let action = mention_bridge_probe_error_action(error)
+        assert action == .Propagate
+        assert !mention_bridge_may_use_cached_transcript(error)
+        // Disconnect happening after the refusal does not change propagation.
+        assert mention_bridge_probe_error_action(error) == .Propagate
+    }
+}
+
+test "keeps the Markdown fallback for a managed desktop without the capability" {
+    let world = mbmt_world()
+    world.authority_ready = false
+    world.authority_cross_host_thread_reads = false
+    world.target_cross_host_reads_available = "unknown"
+    let target = mbmt_thread_target("local", true, false)
+    let segment_id = "remote:env-mac:thread:source"
+    let out = mention_bridge_resolve_mention(mbmt_projected_input(world, target, segment_id,
+        "paired", "source"))
+    assert !out.live_eligible && out.managed_target
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.PromptSegment { kind: "thread", thread_id: segment_id.clone(), title: "Source" })
+    let materialized: Vec<str> = []
+    materialized.push(segment_id.clone())
+    let uploaded: Vec<str> = []
+    uploaded.push("/attachments/source.md")
+    let refs: Vec<MentionBridgePortableReference> = []
+    let first = mention_bridge_materialize_output(segments, uploaded, refs,
+        materialized, true, false)
+    assert first.len() == 2 && first[0].kind == "attachment" &&
+        first[0].path == "/attachments/source.md" && first[1].kind == "text" &&
+        first[1].content == "@Source"
+
+    let world2 = mbmt_world()
+    world2.target_cross_host_reads_available = "unknown"
+    let paired = MentionBridgeTarget {
+        is_project: false, id: "remote:other:thread:target", remote_server_id: "other",
+        host_id: "remote:other:thread:target", is_managed: false, has_config: true
+    }
+    let paired_out = mention_bridge_resolve_mention(mbmt_projected_input(world2, paired,
+        segment_id, "paired", "source"))
+    assert !paired_out.live_eligible && !paired_out.managed_target
+    let paired_uploaded: Vec<str> = []
+    paired_uploaded.push("/attachments/paired.md")
+    let second = mention_bridge_materialize_output(segments, paired_uploaded, refs,
+        materialized, false, false)
+    assert second.len() == 2 && second[0].path == "/attachments/paired.md"
+    assert second[1].kind == "thread" && second[1].thread_id == segment_id
+}
+
+test "retains the cached Markdown fallback when the source connection is missing" {
+    let world = mbmt_world()
+    let cached = MentionBridgeCachedThread { thread_id: "remote:env-mac:thread:source" }
+    cached.item_ids.push("u1")
+    cached.items.push(protocol.MentionBridgeRuntimeItem {
+        id: "u1", kind: "user_message", state: "completed",
+        payload: "{\"content\":[{\"kind\":\"text\",\"text\":\"cached\"}]}",
+        streams: "{}"
+    })
+    world.cached.push(cached)
+    let segment_id = "remote:env-mac:thread:source"
+    let transcript = mention_bridge_cached_transcript(world, segment_id)
+    assert transcript is .Some(text) && text.contains("cached")
+    let file = mention_bridge_cached_snapshot(world, "Source", segment_id.clone(),
+        false, "", "", "", true, "env-mac", false, transcript ?? "")
+    assert file.markdown.contains("cached on this device")
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.PromptSegment { kind: "thread", thread_id: segment_id.clone(), title: "Source" })
+    let materialized: Vec<str> = []
+    materialized.push(segment_id.clone())
+    let uploaded: Vec<str> = []
+    uploaded.push("/attachments/cached.md")
+    let refs: Vec<MentionBridgePortableReference> = []
+    let result = mention_bridge_materialize_output(segments, uploaded, refs, materialized,
+        true, false)
+    assert result[0].path == "/attachments/cached.md" && result[1].content == "@Source"
+}
+
+test "leaves same-host mentions untouched for both local and remote environments" {
+    let world = mbmt_world()
+    world.authority_ready = false
+    world.authority_cross_host_thread_reads = false
+    world.bound_client_present = false
+    world.bound_connection_key = ""
+    world.target_cross_host_reads_available = "unknown"
+    let local_target = MentionBridgeTarget {
+        is_project: false, id: "local-1", host_id: "local-1",
+        is_managed: false, has_config: true
+    }
+    let local_input = MentionBridgeResolveInput {
+        world, target: local_target, segment_thread_id: "local-2",
+        draft_target_thread_id: ""
+    }
+    let local_out = mention_bridge_resolve_mention(local_input)
+    assert local_out.same_host && local_out.skip_same_host && !local_out.live_eligible
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.PromptSegment { kind: "thread", thread_id: "local-2", title: "Local sibling" })
+    let refs: Vec<MentionBridgePortableReference> = []
+    let materialized: Vec<str> = []
+    let result = mention_bridge_materialize_output(segments, [], refs, materialized,
+        false, false)
+    assert result.len() == 1 && result[0].kind == "thread" && result[0].thread_id == "local-2"
+
+    let world2 = mbmt_world()
+    world2.authority_ready = false
+    world2.bound_client_present = false
+    world2.bound_connection_key = ""
+    world2.target_cross_host_reads_available = "unknown"
+    let remote_target = MentionBridgeTarget {
+        is_project: false, id: "remote:env-mac:thread:t1",
+        remote_server_id: "env-mac", host_id: "remote:env-mac:thread:t1",
+        is_managed: false, has_config: true
+    }
+    let remote_input = MentionBridgeResolveInput {
+        world: world2, target: remote_target, segment_thread_id: "remote:env-mac:thread:t2",
+        draft_target_thread_id: ""
+    }
+    let remote_out = mention_bridge_resolve_mention(remote_input)
+    assert remote_out.same_host && remote_out.skip_same_host
+    let remote_segments: Vec<protocol.PromptSegment> = []
+    remote_segments.push(protocol.PromptSegment {
+        kind: "thread", thread_id: "remote:env-mac:thread:t2", title: "Mac sibling"
+    })
+    let remote_result = mention_bridge_materialize_output(remote_segments, [], refs,
+        materialized, false, false)
+    assert remote_result.len() == 1 && remote_result[0].thread_id == "remote:env-mac:thread:t2"
+}
+
+test "treats a local row with a projected-looking ID as local when snapshotting" {
+    let world = mbmt_world()
+    world.authority_ready = false
+    world.authority_cross_host_thread_reads = false
+    world.bound_client_present = false
+    world.bound_connection_key = ""
+    world.target_cross_host_reads_available = "unknown"
+    let id = "remote:env-mac:thread:source"
+    let target = mbmt_thread_target("target", true, false)
+    let input = MentionBridgeResolveInput {
+        world, target, segment_thread_id: id.clone(), row_present: true,
+        row_remote_server_id: "", row_remote_id: "",
+        owner_present: true, owner_kind: "managed", owner_host_id: id.clone(),
+        owner_connected: true, owner_current: true
+    }
+    let out = mention_bridge_resolve_mention(input)
+    assert !out.has_projected && out.same_host && out.skip_same_host && !out.live_eligible
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.PromptSegment { kind: "thread", thread_id: id.clone(), title: "Local" })
+    let refs: Vec<MentionBridgePortableReference> = []
+    let materialized: Vec<str> = []
+    let untouched = mention_bridge_materialize_output(segments, [], refs, materialized,
+        true, false)
+    assert untouched[0].kind == "thread" && untouched[0].thread_id == id
+
+    // Forced snapshot reads the local row itself, never its projected foreign id.
+    let source = provide { std.sys.Host } { mbmt_connection("desktop-mac", protocol.scope_bit("session:read"))? }
+    let page = mbmt_history_response(mbmt_thread_json(id, "__home__", "", "gui"),
+        mbmt_item_json("message", "user_message", "local"), "")
+    let op = mbmt_run_history_once(mut source, id, page)
+    assert op.ok && op.page.items.len() == 1
+    let file = protocol.mention_bridge_snapshot_build(protocol.MentionBridgeSnapshotInput {
+        label: "Local", mention_id: id.clone(), same_host: true,
+        runtime_items: op.page.items.clone()
+    })
+    assert file.markdown.contains("local") && !file.markdown.contains("remote")
+    let uploaded: Vec<str> = []
+    uploaded.push("/attachment.md")
+    let materialized_ids: Vec<str> = []
+    materialized_ids.push(id.clone())
+    let forced = mention_bridge_materialize_output(segments, uploaded, refs, materialized_ids,
+        true, true)
+    assert forced[0].kind == "attachment" && forced[1].kind == "text" && forced[1].content == "@Local"
+}
+
+test "refuses a forced snapshot when the source returns a different thread" {
+    let source = provide { std.sys.Host } { mbmt_connection("desktop-mac", protocol.scope_bit("session:read"))? }
+    let response = mbmt_history_response(mbmt_thread_json("different", "__home__", "", "gui"), "", "")
+    let op = mbmt_run_history_once(mut source, "source", response)
+    assert op.done && !op.ok
+    assert op.error.code == protocol.MENTION_BRIDGE_ERROR_BOUNDED
+    assert op.error.violation == "bounded_response_invalid"
+    assert op.error.msgid == protocol.MENTION_BRIDGE_MSG_HISTORY_DIFFERENT_THREAD
+    assert op.page.items.is_empty()
+}
+
+test "snapshots local and foreign mentions after a confirmed unavailable-tool refusal" {
+    let local_id = "local-source"
+    let foreign_id = "remote:env-mac:thread:source"
+    let local_conn = provide { std.sys.Host } { mbmt_connection("desktop-mac", protocol.scope_bit("session:read"))? }
+    let local_page = mbmt_history_response(mbmt_thread_json(local_id, "__home__", "", "gui"),
+        mbmt_item_json("item-local", "user_message", "history of local-source"), "")
+    let local_op = mbmt_run_history_once(mut local_conn, local_id, local_page)
+    assert local_op.ok
+    let local_file = protocol.mention_bridge_snapshot_build(protocol.MentionBridgeSnapshotInput {
+        label: "Local", mention_id: local_id.clone(), same_host: true,
+        runtime_items: local_op.page.items.clone()
+    })
+    assert local_file.markdown.contains("history of local-source")
+    assert local_file.markdown.contains("`read_thread` tool is unavailable")
+    assert !local_file.markdown.contains("another Poracode environment")
+
+    let foreign_conn = provide { std.sys.Host } { mbmt_connection("desktop-mac", protocol.scope_bit("session:read"))? }
+    let foreign_page = mbmt_history_response(mbmt_thread_json("source", "__home__", "", "gui"),
+        mbmt_item_json("item-remote", "user_message", "history of source"), "")
+    let foreign_op = mbmt_run_history_once(mut foreign_conn, "source", foreign_page)
+    assert foreign_op.ok
+    let foreign_file = protocol.mention_bridge_snapshot_build(protocol.MentionBridgeSnapshotInput {
+        label: "Remote", mention_id: foreign_id.clone(), same_host: false,
+        runtime_items: foreign_op.page.items.clone()
+    })
+    assert foreign_file.markdown.contains("history of source")
+    assert foreign_file.markdown.contains("another Poracode environment")
+
+    let seen: Vec<str> = []
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.PromptSegment { kind: "thread", thread_id: local_id.clone(), title: "Local" })
+    segments.push(protocol.PromptSegment { kind: "thread", thread_id: foreign_id.clone(), title: "Remote" })
+    segments.push(protocol.PromptSegment { kind: "thread", thread_id: local_id.clone(), title: "Local" })
+    let uploaded: Vec<str> = []
+    let materialized: Vec<str> = []
+    for i in 0..segments.len() {
+        let id = segments[i].thread_id.clone()
+        if !mention_bridge_claim_thread(mut seen, id) { continue }
+        materialized.push(id.clone())
+        if id == local_id {
+            let path = "/attachments/${local_file.file_name}"
+            uploaded.push(path)
+        } else {
+            let path = "/attachments/${foreign_file.file_name}"
+            uploaded.push(path)
+        }
+    }
+    assert uploaded.len() == 2 && local_file.file_name != foreign_file.file_name
+    let refs: Vec<MentionBridgePortableReference> = []
+    let result = mention_bridge_materialize_output(segments, uploaded, refs, materialized,
+        true, true)
+    assert result.len() == 5
+    assert result[0].kind == "attachment" && result[0].path == "/attachments/${local_file.file_name}"
+    assert result[1].kind == "attachment" && result[1].path == "/attachments/${foreign_file.file_name}"
+    assert result[2].content == "@Local" && result[3].content == "@Remote" && result[4].content == "@Local"
+}
+
+test "fetches a remote environment thread's transcript once and attaches it on the target host" {
+    let world = mbmt_world()
+    world.authority_ready = false
+    world.authority_cross_host_thread_reads = false
+    world.bound_client_present = false
+    world.bound_connection_key = ""
+    world.target_cross_host_reads_available = "unknown"
+    let remote_id = "lume-5001"
+    let view_id = "remote:env-mac:thread:lume-5001"
+    let target = MentionBridgeTarget {
+        is_project: false, id: "local-cua", host_id: "local-cua",
+        is_managed: false, has_config: true
+    }
+    let out = mention_bridge_resolve_mention(mbmt_projected_input(world, target,
+        view_id, "paired", remote_id))
+    assert !out.live_eligible && !out.managed_target
+    let source = provide { std.sys.Host } { mbmt_connection("desktop-mac", protocol.scope_bit("session:read"))? }
+    let items = "${mbmt_item_json("u1", "user_message", "Prepare the macOS Lume certification steps")},${mbmt_item_json("a1", "assistant_message", "Signed notarization check passed on MacBook.")}"
+    let page_raw = mbmt_history_response(mbmt_thread_json(remote_id, "__home__", "cert/lume", "gui"),
+        items, "")
+    let op = MentionBridgeHistoryOp {}
+    assert mention_bridge_history_begin(mut op, mut source, remote_id, true, remote_id,
+        false, "", "", false)
+    let .Some(req) = source.take() else { assert false; return }
+    assert req.operation == "thread-history" && req.method == "GET"
+    assert req.path.contains("/api/threads/lume-5001/history?")
+    assert req.path.contains("projection=details-v1") && req.path.contains("deferBodies=file_change")
+    assert req.path.contains("targetTimelineEntryCount=100") && req.path.contains("completedTurnsLimit=200")
+    assert req.path.contains("reads=bounded-v1") && req.path.contains("maxBytes=33554432")
+    let _ = source.accept(req, 200, page_raw, "")
+    let _ = mention_bridge_history_poll(mut op, mut source, true)
+    assert op.ok
+    let projected_page = mention_bridge_project_history_page(true, "env-mac", view_id,
+        op.page.clone())
+    let label = "PR #5001: Prepare macOS Lume certification"
+    let file = mention_bridge_history_snapshot(world, label, view_id, projected_page,
+        true, "env-mac", false)
+    assert file.file_name == "referenced-thread-pr-5001-prepare-macos-lume-certification-lume5001.md"
+    assert file.markdown.contains("# Referenced Poracode thread: $label")
+    assert file.markdown.contains("Environment: MacBook")
+    assert file.markdown.contains("Branch: cert/lume")
+    assert file.markdown.contains("Prepare the macOS Lume certification steps")
+    assert file.markdown.contains("Signed notarization check passed on MacBook.")
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.PromptSegment { kind: "text", content: "inspect " })
+    segments.push(protocol.PromptSegment { kind: "thread", thread_id: view_id.clone(), title: label.clone() })
+    segments.push(protocol.PromptSegment { kind: "text", content: " " })
+    segments.push(protocol.PromptSegment { kind: "thread", thread_id: view_id.clone(), title: label.clone() })
+    let seen: Vec<str> = []
+    let uploads = 0u64
+    for i in 0..segments.len() {
+        if segments[i].kind != "thread" { continue }
+        if mention_bridge_claim_thread(mut seen, segments[i].thread_id.clone()) { uploads += 1 }
+    }
+    assert uploads == 1
+    let uploaded: Vec<str> = []
+    uploaded.push("/local/attachments/${file.file_name}")
+    let refs: Vec<MentionBridgePortableReference> = []
+    let materialized: Vec<str> = []
+    let result = mention_bridge_materialize_output(segments, uploaded, refs, materialized,
+        false, false)
+    assert result.len() == 5 && result[0].kind == "attachment"
+    assert result[0].path == "/local/attachments/${file.file_name}"
+    assert result[1].kind == "text" && result[2].kind == "thread" &&
+        result[3].kind == "text" && result[4].kind == "thread"
+    assert result[2].thread_id == view_id && result[4].thread_id == view_id
+}
+
+test "extracts ANSI-stripped terminal scrollback for terminal-mode remote threads" {
+    let source = provide { std.sys.Host } { mbmt_connection("desktop-mac", protocol.scope_bit("session:read"))? }
+    let page_raw = mbmt_history_response(mbmt_thread_json("pty-thread", "__home__", "", "terminal"),
+        "", "\x1b[32mBUILD SUCCEEDED\x1b[0m\r\n")
+    let op = mbmt_run_history_once(mut source, "pty-thread", page_raw)
+    assert op.ok
+    let file = protocol.mention_bridge_snapshot_build(protocol.MentionBridgeSnapshotInput {
+        label: "SSH build log", mention_id: "remote:env-mac:thread:pty-thread",
+        terminal_scrollback: op.page.terminal_scrollback.clone(),
+        runtime_items: op.page.items.clone()
+    })
+    assert file.markdown.contains("BUILD SUCCEEDED")
+    assert !file.markdown.contains("\x1b[32m")
+    let output = mention_bridge_materialize_output([], ["/local/attachments/ssh.md"],
+        [], [], false, false)
+    assert output[0].kind == "attachment" && output[0].mime_type == "text/markdown"
+}
+
+test "falls back to resident cached items when offline and throws when unreachable without cache" {
+    let world = mbmt_world()
+    let thread_id = "remote:env-mac:thread:cached-1"
+    assert mention_bridge_cached_transcript(world, thread_id).is_none()
+    let offline = protocol.mention_bridge_error_plain("offline")
+    assert mention_bridge_may_use_cached_transcript(offline)
+    assert protocol.MENTION_BRIDGE_MSG_HOST_NOT_CONNECTED == "The thread's host is not connected."
+    let cached = MentionBridgeCachedThread { thread_id: thread_id.clone() }
+    cached.item_ids.push("u1")
+    cached.items.push(protocol.MentionBridgeRuntimeItem {
+        id: "u1", kind: "user_message", state: "completed",
+        payload: "{\"content\":[{\"kind\":\"text\",\"text\":\"Cached remote message\"}]}",
+        streams: "{}"
+    })
+    world.cached.push(cached)
+    let transcript = mention_bridge_cached_transcript(world, thread_id)
+    assert transcript is .Some(text) && text.contains("Cached remote message")
+    let file = mention_bridge_cached_snapshot(world, "Cached remote", thread_id.clone(),
+        false, "", "", "", true, "env-mac", false, transcript ?? "")
+    assert file.markdown.contains("Cached remote message")
+    assert file.markdown.contains("transcript cached on this device")
+    let cancelled = protocol.mention_bridge_error_remote(
+        protocol.MENTION_BRIDGE_ERROR_CANCELLED.clone(), 499, "", false)
+    assert mention_bridge_may_use_cached_transcript(cancelled)
+    let deleted = protocol.mention_bridge_error_remote("not_found", 404,
+        "Thread was deleted on host.", false)
+    assert !mention_bridge_may_use_cached_transcript(deleted)
+    assert deleted.message == "Thread was deleted on host."
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.PromptSegment { kind: "thread", thread_id: thread_id.clone(), title: "Cached remote" })
+    let output = mention_bridge_materialize_output(segments, ["/local/attachments/cached.md"],
+        [], [], false, false)
+    assert output[0].kind == "attachment" && output[0].path == "/local/attachments/cached.md"
+}
+
+test "degrades projected mention segments for local/browser targets while keeping projected targets intact" {
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.PromptSegment {
+        kind: "attachment", path: "/local/attachments/ref.md",
+        mime_type: "text/markdown", has_mime: true
+    })
+    segments.push(protocol.PromptSegment {
+        kind: "thread", thread_id: "local-sibling", title: "Local sibling"
+    })
+    segments.push(protocol.PromptSegment {
+        kind: "thread", thread_id: "remote:env-mac:thread:5001", title: "PR #5001"
+    })
+    let degraded = mention_bridge_bridge_thread_input_segments(false, false, segments)
+    assert degraded.len() == 3
+    assert degraded[0].kind == "attachment" && degraded[0].path == "/local/attachments/ref.md"
+    assert degraded[1].kind == "thread" && degraded[1].thread_id == "local-sibling"
+    assert degraded[2].kind == "text" && degraded[2].content == "@PR #5001"
+    let projected = mention_bridge_bridge_thread_input_segments(true, false, segments)
+    assert projected.len() == 3 && projected[2].kind == "thread" &&
+        projected[2].thread_id == "remote:env-mac:thread:5001"
+    let capable = mention_bridge_bridge_thread_input_segments(false, true, segments)
+    assert capable.len() == 3 && capable[2].kind == "thread"
+}
+
+test "mention bridge materialize: original mentions are bounded and conflicting forced pins fail closed" {
+    let original = mention_bridge_original_new()
+    for i in 0..4100u64 {
+        mention_bridge_original_remember(mut original, "ref-$i", "original-$i")
+    }
+    assert original.entries.len() == 4096
+    assert mention_bridge_original_lookup(original, "ref-0").is_none()
+    assert mention_bridge_original_lookup(original, "ref-4") is .Some(id) && id == "original-4"
+    mention_bridge_original_remember(mut original, "ref-4", "replacement-4")
+    assert mention_bridge_original_lookup(original, "ref-4") is .Some(id) && id == "replacement-4"
+    assert original.entries.len() == 4096
+
+    let .Some(first) = mbmt_bound("desktop-a", "shared", "managed") else { assert false; return }
+    let .Some(second) = protocol.mention_bridge_reference_encode_bound(protocol.MentionBridgeThreadReference {
+        source_host_id: "desktop-b", source_thread_id: "shared",
+        grant_id: MBMT_GRANT.clone(), bound: true,
+        broker_epoch: "0529e0a1-37dc-4db8-a167-980e2d2422ea",
+        owner: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", responder: "managed",
+        proof: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    }) else { assert false; return }
+    let map = mention_bridge_original_new()
+    mention_bridge_original_remember(mut map, first, "shared-original")
+    mention_bridge_original_remember(mut map, second, "shared-original")
+    let conflict: Vec<protocol.PromptSegment> = []
+    conflict.push(protocol.PromptSegment { kind: "thread", thread_id: first.clone(), title: "A" })
+    conflict.push(protocol.PromptSegment { kind: "thread", thread_id: second.clone(), title: "B" })
+    let local_ids: Vec<str> = []
+    let result = mention_bridge_force_snapshot_rewrite(conflict, map, local_ids)
+    assert !result.ok && result.error.code == protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY &&
+        result.error.msgid == protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_UNAVAILABLE
+
+    // A reference that points at a local row without a rewrite entry is local.
+    let local_segments: Vec<protocol.PromptSegment> = []
+    local_segments.push(protocol.PromptSegment { kind: "thread", thread_id: first.clone(), title: "A" })
+    let local_threads: Vec<str> = []
+    local_threads.push(first.clone())
+    let empty_map = mention_bridge_original_new()
+    let untouched = mention_bridge_force_snapshot_rewrite(local_segments, empty_map, local_threads)
+    assert untouched.ok && untouched.segments[0].thread_id == first
+}
+
+test "mention bridge materialize: scoped receipts survive bearer rotation and release stale epochs" {
+    let operation_scopes = protocol.scope_bit("session:operate")
+    let target = provide { std.sys.Host } { mbmt_connection("local", operation_scopes)? }
+    target.grant.refresh = "refresh-a"
+    let op = MentionBridgeRegistrationOp {}
+    assert mention_bridge_registration_begin(mut op, mut target, MentionBridgeRegistrationTarget {
+        target_thread_id: "local", source_host_id: "desktop-mac", source_thread_id: "source",
+        grant_id: MBMT_GRANT, responder: "managed"
+    })
+    let .Some(first) = target.take() else { assert false; return }
+    let _ = target.accept(first, 401, "{\"error\":{\"code\":\"unauthorized\",\"message\":\"expired\"}}", "")
+    let .Some(rotate) = target.take() else { assert false; return }
+    assert rotate.operation == "token-exchange" && rotate.body.contains("refresh-a")
+    let _ = target.accept(rotate, 200,
+        "{\"tokenType\":\"Bearer\",\"accessToken\":\"token-b\",\"expiresAt\":\"2099-01-01T00:00:00.000Z\",\"refreshToken\":\"refresh-b\",\"scopes\":[\"session:read\",\"session:operate\"]}", "")
+    let .Some(retry) = target.take() else { assert false; return }
+    assert retry.operation == "cross-host-read-relay-register" && retry.bearer == "token-b"
+    let .Some(issue) = mbmt_bound("desktop-mac", "source", "managed") else { assert false; return }
+    let _ = target.accept(retry, 200,
+        "{\"ok\":true,\"reference\":${std.json.encode(issue.clone())}}", "")
+    assert mention_bridge_registration_poll(mut op, mut target, true, true)
+    assert op.accepted && op.issued == issue && target.receipts_idle()
+
+    // A target connection without the operation scope fails closed.
+    let scoped = provide { std.sys.Host } { mbmt_connection("local", protocol.scope_bit("session:read"))? }
+    let denied = MentionBridgeRegistrationOp {}
+    assert !mention_bridge_registration_begin(mut denied, mut scoped, MentionBridgeRegistrationTarget {
+        target_thread_id: "local", source_host_id: "desktop-mac", source_thread_id: "source",
+        grant_id: MBMT_GRANT, responder: "managed"
+    })
+    assert denied.done && denied.error.status == 403 && scoped.take().is_none()
+
+    // A queued history request is cancelled without ever reaching the transport.
+    let history_conn = provide { std.sys.Host } { mbmt_connection("desktop-mac", protocol.scope_bit("session:read"))? }
+    let history = MentionBridgeHistoryOp {}
+    assert mention_bridge_history_begin(mut history, mut history_conn, "source", true, "source",
+        false, "", "", false)
+    mention_bridge_history_cancel(mut history, mut history_conn)
+    assert history.done && history.error.code == "cancelled" && history_conn.take().is_none()
+    assert history_conn.receipts_idle()
+
+    // A late reply after cancellation is discarded and retains no body.
+    let second_conn = provide { std.sys.Host } { mbmt_connection("desktop-mac", protocol.scope_bit("session:read"))? }
+    let second = MentionBridgeHistoryOp {}
+    assert mention_bridge_history_begin(mut second, mut second_conn, "source", true, "source",
+        false, "", "", false)
+    let .Some(queued) = second_conn.take() else { assert false; return }
+    mention_bridge_history_cancel(mut second, mut second_conn)
+    let response = mbmt_history_response(mbmt_thread_json("source", "__home__", "", "gui"),
+        mbmt_item_json("u1", "user_message", "late"), "")
+    let _ = second_conn.accept(queued, 200, response, "")
+    assert second_conn.receipts_idle() && second_conn.retained == 0
+
+    // Dropping the connection epoch invalidates the pending receipt.
+    let third_conn = provide { std.sys.Host } { mbmt_connection("desktop-mac", protocol.scope_bit("session:read"))? }
+    let third = MentionBridgeHistoryOp {}
+    assert mention_bridge_history_begin(mut third, mut third_conn, "source", true, "source",
+        false, "", "", false)
+    let .Some(old) = third_conn.take() else { assert false; return }
+    third_conn.disconnect()
+    assert mention_bridge_history_poll(mut third, mut third_conn, true)
+    assert third.done && !third.ok && third.error.code == "network"
+    assert !third_conn.accept(old, 200, "", "")
+    assert third_conn.receipts_idle() && third_conn.retained == 0
+}

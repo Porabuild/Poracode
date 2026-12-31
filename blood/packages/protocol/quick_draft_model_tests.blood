@@ -1,0 +1,194 @@
+namespace protocol
+
+priv fn qdm_attachment(path: str) -> PromptSegment {
+    side_chat_attachment(path, "image/png")
+}
+
+test "quick draft: home ids cover canonical and mirrored Home only" {
+    assert quick_draft_is_home_id(QUICK_DRAFT_HOME_ID)
+    assert quick_draft_is_home_id("remote:studio:project:__lightcode_home__")
+    assert quick_draft_is_home(QUICK_DRAFT_HOME_ID, "")
+    assert quick_draft_is_home("remote:studio:project:__lightcode_home__", QUICK_DRAFT_HOME_ID)
+    assert !quick_draft_is_home_id("project-1")
+    assert !quick_draft_is_home_id("remote:studio:project:other")
+    assert !quick_draft_is_home("remote:studio:project:other", "other")
+}
+
+test "quick draft: submission rejects an empty model rather than substituting one" {
+    let base = QuickDraftInput { agent_kind: "sample", config: "{\"model\":\"fixture-model\"}", prompt: "hello" }
+    assert quick_draft_input_valid(base)
+    assert quick_draft_input_has_model(base)
+    let empty = QuickDraftInput { agent_kind: "sample", config: "{\"model\":\"\"}", prompt: "guarded" }
+    assert !quick_draft_input_valid(empty) && !quick_draft_input_has_model(empty)
+    let missing = QuickDraftInput { agent_kind: "sample", config: "{}", prompt: "guarded" }
+    assert !quick_draft_input_valid(missing)
+    let whitespace_model = QuickDraftInput { agent_kind: "sample", config: "{\"model\":\" \"}", prompt: "kept" }
+    assert quick_draft_input_valid(whitespace_model)
+    let bad_config = QuickDraftInput { agent_kind: "sample", config: "[1]", prompt: "hello" }
+    assert !quick_draft_input_valid(bad_config)
+    let bad_presentation = QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"m\"}", prompt: "hello", presentation_mode: "web"
+    }
+    assert !quick_draft_input_valid(bad_presentation)
+    let no_agent = QuickDraftInput { agent_kind: "", config: "{\"model\":\"m\"}", prompt: "hello" }
+    assert !quick_draft_input_valid(no_agent)
+    assert !quick_draft_submission_valid("", base)
+    assert quick_draft_submission_valid("project-1", base)
+}
+
+test "quick draft: submission requires sendable text or an attachment segment" {
+    let empty = QuickDraftInput { agent_kind: "sample", config: "{\"model\":\"m\"}", prompt: "" }
+    assert !quick_draft_input_valid(empty)
+    let empty_text = QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"m\"}", prompt: "", segments: [prompt_text("")]
+    }
+    assert !quick_draft_input_valid(empty_text)
+    let attachment_only = QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"m\"}", prompt: "",
+        segments: [qdm_attachment("C:\\shots\\one.png")]
+    }
+    assert quick_draft_input_valid(attachment_only)
+    assert quick_draft_input_sendable(attachment_only)
+    let attachment_list = QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"m\"}", prompt: "",
+        attachments: [qdm_attachment("C:\\shots\\two.png")]
+    }
+    assert quick_draft_input_valid(attachment_list)
+}
+
+test "quick draft: submission JSON matches the released handoff shape and preserves optional receipts" {
+    let legacy = QuickDraftInput { agent_kind: "sample", config: "{\"model\":\"fixture-model\"}", prompt: "sent from overlay" }
+    let expected = "{\"projectId\":\"project-1\",\"input\":{\"agentKind\":\"sample\",\"config\":{\"model\":\"fixture-model\"},\"prompt\":\"sent from overlay\"}}"
+    assert quick_draft_submission_json("project-1", legacy) == expected
+    assert quick_draft_input_snapshot_json(legacy) == quick_draft_input_snapshot_json(legacy)
+    let current = QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"fixture-model\"}", prompt: "current",
+        thread_id: "thread-9", client_submission_id: "receipt-1",
+        presentation_mode: "gui", segments: [prompt_text("current")]
+    }
+    let json = quick_draft_submission_json("project-1", current)
+    let row = std.json.Cursor.new(json)
+    assert row.field("projectId")?.as_str()? == "project-1"
+    let input = row.field("input")?
+    assert input.field("prompt")?.as_str()? == "current"
+    assert input.field("threadId")?.as_str()? == "thread-9"
+    assert input.field("clientSubmissionId")?.as_str()? == "receipt-1"
+    assert input.field("presentationMode")?.as_str()? == "gui"
+    let parsed_segments = parse_prompt_segments(field_json(input, "segments")?)?
+    assert parsed_segments.len() == 1
+    assert input.get_field("worktreeBranch")?.is_none()
+    assert quick_draft_input_has_client_receipt(current)
+    assert quick_draft_input_clears_draft(current)
+}
+
+test "quick draft: worktree fields and attachment metadata survive the snapshot" {
+    let input = QuickDraftInput {
+        agent_kind: "sample",
+        config: "{\"model\":\"m\",\"approvalPolicy\":\"read-only\",\"sandboxMode\":\"workspace\",\"mode\":\"plan\",\"fast\":false,\"thinking\":false}",
+        prompt: "review this",
+        segments: [side_chat_selection("quoted"), qdm_attachment("C:\\shots\\a.png")],
+        attachments: [qdm_attachment("C:\\shots\\a.png")],
+        presentation_mode: "terminal",
+        worktree_branch: "feature/new",
+        worktree_base_branch: "main",
+        worktree_is_new_branch: true,
+        worktree_transfer_uncommitted: true
+    }
+    assert quick_draft_input_valid(input)
+    assert quick_draft_input_needs_worktree_receipt(input)
+    let json = quick_draft_submission_json("project-1", input)
+    let row = std.json.Cursor.new(json)
+    let body = row.field("input")?
+    assert body.field("worktreeBranch")?.as_str()? == "feature/new"
+    assert body.field("worktreeBaseBranch")?.as_str()? == "main"
+    assert body.field("worktreeIsNewBranch")?.as_bool()?
+    assert body.field("worktreeTransferUncommitted")?.as_bool()?
+    assert body.field("presentationMode")?.as_str()? == "terminal"
+    assert body.field("config")?.field("approvalPolicy")?.as_str()? == "read-only"
+    let segments = parse_prompt_segments(field_json(body, "segments")?)?
+    assert segments.len() == 2 && segments[0].selection && segments[1].kind == "attachment"
+    assert segments[1].mime_type == "image/png" && segments[1].has_mime
+    let snapshot = quick_draft_input_snapshot_json(input)
+    let snap_row = std.json.Cursor.new(snapshot)
+    let snap_attachments = parse_prompt_segments(field_json(snap_row, "attachments")?)?
+    assert snap_attachments.len() == 1 && snap_attachments[0].path == "C:\\shots\\a.png"
+    assert quick_draft_input_snapshot_json(input) == snapshot
+    let existing = QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"m\"}", prompt: "hi",
+        worktree_branch: "feature/x", existing_worktree_path: "C:\\wt\\x"
+    }
+    assert !quick_draft_input_needs_worktree_receipt(existing)
+}
+
+test "quick draft: presentation resolution follows remembered supported mode then gui then declared order" {
+    let caps = r#"{"presentationMode":"terminal","presentationModes":["terminal","gui"]}"#
+    assert quick_draft_presentation_modes(caps) == ["terminal", "gui"]
+    assert quick_draft_presentation_supported(caps, "gui") && !quick_draft_presentation_supported(caps, "web")
+    assert quick_draft_resolve_presentation_mode(caps, .Some("terminal")) == "terminal"
+    assert quick_draft_resolve_presentation_mode(caps, .Some("web")) == "gui"
+    assert quick_draft_resolve_presentation_mode(caps, .None) == "gui"
+    let terminal_only = r#"{"presentationMode":"terminal","presentationModes":["terminal"]}"#
+    assert quick_draft_resolve_presentation_mode(terminal_only, .Some("gui")) == "terminal"
+    let declared = r#"{"presentationMode":"terminal","presentationModes":["terminal","web"]}"#
+    assert quick_draft_resolve_presentation_mode(declared, .None) == "terminal"
+    let empty_modes = r#"{"presentationMode":"terminal","presentationModes":[]}"#
+    assert quick_draft_presentation_modes(empty_modes).is_empty()
+    assert quick_draft_resolve_presentation_mode(empty_modes, .None) == "terminal"
+    let missing_modes = r#"{"presentationMode":"gui"}"#
+    assert quick_draft_presentation_modes(missing_modes) == ["gui"]
+    assert quick_draft_presentation_modes("{}") == ["terminal"]
+    assert quick_draft_resolve_presentation_mode("{}", .None) == "terminal"
+    let empty_all = "{\"presentationModes\":[]}"
+    assert quick_draft_presentation_modes(empty_all).is_empty()
+    assert quick_draft_resolve_presentation_mode(empty_all, .None) == "gui"
+}
+
+test "quick draft: presented capabilities use the mode override catalog" {
+    let caps = r#"{"models":[{"id":"root","label":"Root"}],"efforts":["low"],"modelEfforts":{"root":["low"]},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"terminal","presentationModes":["terminal","gui"],"settingDefs":[],"presentationCapabilities":{"gui":{"models":[{"id":"sdk","label":"SDK"}],"efforts":["high"],"modelEfforts":{"sdk":["high"]},"approvalPolicies":[{"id":"auto","label":"Auto"}],"defaultApprovalPolicy":"auto"}}}"#
+    let terminal = quick_draft_presented_capabilities(caps, "terminal")
+    assert terminal == caps
+    let gui = quick_draft_presented_capabilities(caps, "gui")
+    let row = std.json.Cursor.new(gui)
+    let models = field_json(row, "models")?
+    assert models.contains("\"id\":\"sdk\"") && !models.contains("\"root\"")
+    assert row.field("efforts")?.decode<Vec<str>>()? == ["high"]
+    assert row.field("modes")?.decode<Vec<str>>()? == ["agent"]
+}
+
+priv fn qdm_permission_caps() -> str {
+    r#"{"approvalPolicies":[{"id":"ask","label":"Ask"},{"id":"auto","label":"Auto"},{"id":"never","label":"Never"}],"sandboxModes":[{"id":"workspace","label":"Workspace"},{"id":"full","label":"Full"}],"defaultApprovalPolicy":"ask","defaultApprovalsReviewer":"reviewer-a","defaultSandboxMode":"workspace","bypassPermissions":{"approvalPolicy":"never","sandboxMode":"full"},"autoApproval":{"approvalPolicy":"auto"},"presentationMode":"gui","presentationModes":["gui"],"presentationCapabilities":{"terminal":{"approvalPolicies":[{"id":"ask","label":"Ask"},{"id":"auto","label":"Auto"}],"sandboxModes":[{"id":"workspace","label":"Workspace"}],"defaultApprovalPolicy":"auto","defaultSandboxMode":"workspace"}}}"#
+}
+
+test "quick draft: permission choice resolves preferred, trusted fallback and read-only fail-closed" {
+    let caps = qdm_permission_caps()
+    let chosen = quick_draft_resolve_permission_choice(caps, "gui", .Some("ask"), .Some("workspace"), true)
+    assert chosen.approval_policy == "ask" && chosen.sandbox_mode == "workspace"
+    assert chosen.approvals_reviewer == "reviewer-a"
+    let hidden_restricted = quick_draft_resolve_permission_choice(caps, "gui", .None, .None, false)
+    assert hidden_restricted.approval_policy == "never"
+    let show_all = quick_draft_resolve_permission_choice(caps, "gui", .None, .None, true)
+    assert show_all.approval_policy == "ask"
+    let read_only = quick_draft_resolve_permission_choice(caps, "gui", .Some("read-only"), .None, true)
+    assert read_only.approval_policy == "read-only"
+    let unsupported = quick_draft_resolve_permission_choice(caps, "gui", .Some("removed"), .Some("removed"), true)
+    assert unsupported.approval_policy == "ask" && unsupported.sandbox_mode == ""
+    let auto_only = quick_draft_resolve_permission_choice(caps, "gui", .Some("auto"), .None, true)
+    assert auto_only.approval_policy == "auto" && auto_only.sandbox_mode == "workspace"
+    let terminal_auto = quick_draft_resolve_permission_choice(caps, "terminal", .None, .None, true)
+    assert terminal_auto.approval_policy == "auto" && terminal_auto.sandbox_mode == "workspace"
+}
+
+test "quick draft: empty permission catalogs keep only declared defaults and sandbox falls back" {
+    let declared = r#"{"approvalPolicies":[],"sandboxModes":[],"defaultApprovalPolicy":"ask","defaultSandboxMode":"workspace","bypassPermissions":{"approvalPolicy":"never","sandboxMode":"full"},"presentationMode":"gui","presentationModes":["gui"]}"#
+    let kept = quick_draft_resolve_permission_choice(declared, "gui", .Some("ask"), .Some("workspace"), true)
+    assert kept.approval_policy == "ask" && kept.sandbox_mode == "workspace"
+    let bypass = quick_draft_resolve_permission_choice(declared, "gui", .Some("never"), .Some("full"), true)
+    assert bypass.approval_policy == "never" && bypass.sandbox_mode == "full"
+    let dropped = quick_draft_resolve_permission_choice(declared, "gui", .Some("arbitrary"), .Some("arbitrary"), true)
+    assert dropped.approval_policy == "" && dropped.sandbox_mode == ""
+    let fallback = r#"{"approvalPolicies":[{"id":"one","label":"One"},{"id":"two","label":"Two"}],"sandboxModes":[{"id":"sandbox-a","label":"A"},{"id":"sandbox-b","label":"B"}],"presentationMode":"gui","presentationModes":["gui"]}"#
+    let first = quick_draft_resolve_permission_choice(fallback, "gui", .None, .None, true)
+    assert first.approval_policy == "one" && first.sandbox_mode == "sandbox-a"
+    let preferred_b = quick_draft_resolve_permission_choice(fallback, "gui", .Some("two"), .Some("sandbox-b"), true)
+    assert preferred_b.approval_policy == "two" && preferred_b.sandbox_mode == "sandbox-b"
+}

@@ -1,0 +1,40 @@
+/// Submission receipt wait timing policy shared by every client. Normal
+/// launches wait ten minutes for the accepted receipt; a launch that first
+/// provisions a worktree gets the worktree-add budget plus the thread-start
+/// budget plus one minute. Notifications are advisory, so a one-second
+/// fallback poll remains while notifications are silent.
+namespace protocol
+
+/// Default ten-minute wait for one client submission receipt.
+pub const RECEIPT_WAIT_DEFAULT_TIMEOUT_MS: u64 = 600000
+
+/// Conservative fallback poll interval when no receipt notification arrives.
+pub const RECEIPT_WAIT_FALLBACK_INTERVAL_MS: u64 = 1000
+
+/// Host request budget for worktree creation before a thread launch.
+pub const RECEIPT_WAIT_WORKTREE_ADD_TIMEOUT_MS: u64 = 660000
+
+/// Host request budget for provider/thread startup.
+pub const RECEIPT_WAIT_THREAD_START_TIMEOUT_MS: u64 = 600000
+
+/// Consecutive worktree provisioning and provider startup budget: 11 minutes
+/// plus 10 minutes plus 60 seconds.
+pub const RECEIPT_WAIT_WORKTREE_LAUNCH_TIMEOUT_MS: u64 = 1320000
+
+/// Effective receipt wait timeout for a submission. A new-worktree launch
+/// waits for worktree provisioning and provider startup to finish before its
+/// deadline.
+pub fn receipt_wait_timeout_ms(needs_worktree_launch: bool) -> u64 {
+    if needs_worktree_launch {
+        RECEIPT_WAIT_WORKTREE_LAUNCH_TIMEOUT_MS
+    } else {
+        RECEIPT_WAIT_DEFAULT_TIMEOUT_MS
+    }
+}
+
+/// Receipt wait timeout for one composer submission. Reuses the shared
+/// new-worktree predicate so toolbar, overlay and portable clients select the
+/// same deadline.
+pub fn receipt_wait_timeout_for_input(input: QuickDraftInput) -> u64 {
+    receipt_wait_timeout_ms(quick_draft_input_needs_worktree_receipt(input))
+}

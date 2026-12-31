@@ -1,0 +1,127 @@
+namespace state
+
+/// Shared deterministic fixtures for the command-lifecycle data tests. All
+/// provider descriptors use the neutral fixture values.
+pub fn cl_test_project(
+    id: str,
+    workspace: str = "",
+    disabled: bool = false,
+    remote_server: str = "",
+    remote_id: str = "",
+) -> Project {
+    let location = "{\"kind\":\"posix\",\"path\":${std.json.encode("/repo/$id")}}"
+    let extra = ""
+    if !workspace.is_empty() {
+        extra.push(",\"workspaceId\":${std.json.encode(workspace)}")
+    }
+    if disabled { extra.push(",\"disabled\":true") }
+    if !remote_server.is_empty() {
+        extra.push(",\"remoteServerId\":${std.json.encode(remote_server)}")
+    }
+    if !remote_id.is_empty() {
+        extra.push(",\"remoteId\":${std.json.encode(remote_id)}")
+    }
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(id)},\"location\":$location,\"createdAt\":\"2026-03-22T00:00:00.000Z\"$extra}"
+    Project {
+        id: id.clone(),
+        name: id.clone(),
+        initial: "R",
+        path: "/repo/$id",
+        location,
+        raw,
+    }
+}
+
+priv struct ClTestThreadSpec {
+    id: str
+    project: str = "project-1"
+    status: str = "idle"
+    workspace: str = ""
+    archived: bool = false
+    done: bool = false
+    starred: bool = false
+    worktree: str = ""
+    branch: str = ""
+    remote_server: str = ""
+    remote_id: str = ""
+    presentation: str = ""
+    can_resume: bool = false
+    session_ref: bool = false
+}
+
+priv fn cl_test_thread(spec: ClTestThreadSpec) -> Thread fails { std.json.Bad, protocol.Rejection } {
+    let extra = ""
+    if !spec.worktree.is_empty() {
+        extra.push(",\"worktreePath\":${std.json.encode(spec.worktree)}")
+    }
+    if !spec.branch.is_empty() {
+        extra.push(",\"worktreeBranch\":${std.json.encode(spec.branch)}")
+    }
+    if !spec.remote_server.is_empty() {
+        extra.push(",\"remoteServerId\":${std.json.encode(spec.remote_server)}")
+    }
+    if !spec.remote_id.is_empty() {
+        extra.push(",\"remoteId\":${std.json.encode(spec.remote_id)}")
+    }
+    if !spec.workspace.is_empty() {
+        extra.push(",\"workspaceId\":${std.json.encode(spec.workspace)}")
+    }
+    if !spec.presentation.is_empty() {
+        extra.push(",\"presentationMode\":${std.json.encode(spec.presentation)}")
+    }
+    let can_resume_text = if spec.can_resume { "true" } else { "false" }
+    if spec.session_ref {
+        extra.push(",\"sessionRef\":{\"providerSessionId\":\"session-1\",\"discoveredAt\":\"2026-03-22T00:00:00.000Z\"}")
+    }
+    let raw = "{\"id\":${std.json.encode(spec.id)},\"projectId\":${std.json.encode(spec.project)},\"title\":\"Persisted thread\",\"agentKind\":\"sample\",\"config\":{\"model\":\"basic\"},\"status\":${std.json.encode(spec.status)},\"attention\":\"none\",\"canResumeWithConfig\":$can_resume_text,\"archived\":${if spec.archived { "true" } else { "false" }},\"done\":${if spec.done { "true" } else { "false" }},\"starred\":${if spec.starred { "true" } else { "false" }},\"createdAt\":\"2026-03-22T00:00:00.000Z\",\"updatedAt\":\"2026-03-22T00:00:00.000Z\"$extra}"
+    state.thread(std.json.Cursor.new(raw))?
+}
+
+pub fn cl_test_find_effect(
+    effects: Vec<CommandLifecycleEffect>,
+    kind: str,
+    thread_id: str,
+) -> Option<CommandLifecycleEffect> {
+    for effect in effects {
+        if effect.kind == kind && (thread_id.is_empty() || effect.thread == thread_id) {
+            return .Some(effect.clone())
+        }
+    }
+    .None
+}
+
+pub fn cl_test_count_effect(
+    effects: Vec<CommandLifecycleEffect>,
+    kind: str,
+    thread_id: str,
+) -> u64 {
+    let count = 0u64
+    for effect in effects {
+        if effect.kind == kind && (thread_id.is_empty() || effect.thread == thread_id) {
+            count += 1
+        }
+    }
+    count
+}
+
+pub fn cl_local_thread(
+    id: str,
+    project: str = "project-1",
+    status: str = "idle",
+    worktree: str = "",
+    branch: str = "",
+) -> Thread fails { std.json.Bad, protocol.Rejection } {
+    cl_test_thread(ClTestThreadSpec { id: id.clone(), project: project.clone(), status: status.clone(), worktree: worktree.clone(), branch: branch.clone() })?
+}
+
+pub fn cl_remote_thread(
+    id: str,
+    project: str,
+    remote_server: str,
+    remote_id: str,
+    status: str = "idle",
+    worktree: str = "",
+    branch: str = "",
+) -> Thread fails { std.json.Bad, protocol.Rejection } {
+    cl_test_thread(ClTestThreadSpec { id: id.clone(), project: project.clone(), status: status.clone(), worktree: worktree.clone(), branch: branch.clone(), remote_server: remote_server.clone(), remote_id: remote_id.clone() })?
+}

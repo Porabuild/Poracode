@@ -1,0 +1,17 @@
+namespace protocol
+
+test "grant custody distinguishes a token endpoint refusal from policy and upstream errors" {
+    for code in ["invalid_grant","invalid_refresh_token","refresh_token_reused"] {
+        let reply="{\"error\":{\"code\":${std.json.encode(code)},\"message\":\"Denied\"}}"
+        for status in [400u64,401] {assert definitive_refresh_grant_refusal(status,reply)}
+        for status in [0u64,200,403,429,500,503] {assert !definitive_refresh_grant_refusal(status,reply)}
+    }
+    for code in ["origin_not_allowed","invalid_access_token","request_failed","timeout","host_busy","insufficient_scope"] {
+        let reply="{\"error\":{\"code\":${std.json.encode(code)},\"message\":\"Denied\"}}"
+        for status in [0u64,400,401,403,429,503] {assert !definitive_refresh_grant_refusal(status,reply)}
+    }
+    for reply in ["","{}","<html>Denied</html>",r#"{"code":"invalid_grant"} {}"#,
+        r#"{"error":{"code":false,"message":"invalid_grant"},"code":"invalid_grant"}"#] {
+        assert !definitive_refresh_grant_refusal(401,reply)
+    }
+}

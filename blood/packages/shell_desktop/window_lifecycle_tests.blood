@@ -1,0 +1,109 @@
+namespace shell_desktop
+
+test "window geometry, chrome height and native material capability follow OS thresholds" {
+    assert MIN_VISIBLE_WINDOW_OVERLAP_PX == 50
+    assert DEFAULT_WINDOW_CHROME_HEIGHT == 36
+    let work = WindowRect { x: 0, y: 0, width: 1920, height: 1080 }
+    assert rect_overlaps_work_area(WindowRect { x: 100, y: 100, width: 800, height: 600 }, work, 50)
+    assert !rect_overlaps_work_area(WindowRect { x: 1880, y: 100, width: 800, height: 600 }, work, 50)
+    assert rect_overlaps_work_area(WindowRect { x: 1870, y: 100, width: 800, height: 600 }, work, 50)
+
+    assert supports_native_window_material("darwin", "24.0.0")
+    assert supports_native_window_material("win32", "10.0.22621")
+    assert supports_native_window_material("win32", "10.0.26100")
+    assert !supports_native_window_material("win32", "10.0.19045")
+    assert !supports_native_window_material("linux", "6.8.0")
+}
+
+test "windowDrag moves by cursor delta, unmaximizes by grab ratio and ignores non-movable or blurred drags" {
+    let normal = WindowRect { x: 100, y: 50, width: 1200, height: 800 }
+    let restored = WindowRect { x: 80, y: 40, width: 900, height: 700 }
+    let .Some(started) = window_drag_start(200, 20, true, false, false, false, normal, restored) else {
+        assert false
+        return
+    }
+    assert !started.unmaximize && started.initial_bounds.is_none()
+    let moved = window_drag_move(.Some(started.session), 260, 75, true, false, false)
+    assert moved == .Some(WindowRect { x: 160, y: 105, width: 1200, height: 800 })
+    // After drag end (None session), subsequent move produces nothing.
+    assert window_drag_move(.None, 400, 75, true, false, false).is_none()
+
+    // Maximized window unmaximizes under cursor by horizontal grab ratio (500/2000 = 0.25 -> x = 250).
+    let max_bounds = WindowRect { x: 0, y: 0, width: 2000, height: 1000 }
+    let rest2 = WindowRect { x: 100, y: 100, width: 1000, height: 700 }
+    let .Some(unmax) = window_drag_start(500, 12, true, false, false, true, max_bounds, rest2) else {
+        assert false
+        return
+    }
+    assert unmax.unmaximize && unmax.initial_bounds == .Some(WindowRect { x: 250, y: 0, width: 1000, height: 700 })
+    assert window_drag_move(.Some(unmax.session), 540, 32, true, false, false) ==
+        .Some(WindowRect { x: 290, y: 20, width: 1000, height: 700 })
+
+    // Fullscreen, non-movable, or minimized windows are ignored.
+    assert window_drag_start(200, 20, true, true, false, false, normal, restored).is_none()
+    assert window_drag_start(200, 20, false, false, false, false, normal, restored).is_none()
+    assert window_drag_start(200, 20, true, false, true, false, normal, restored).is_none()
+}
+
+test "mainWindowClose coordinates close-to-tray, orderly post-close quit and per-window isolation" {
+    let first = MainWindowCloseLifecycle {}
+    assert main_window_handle_close(mut first, false, false) == .ArmQuit
+    assert main_window_handle_closed(mut first)
+    assert !main_window_handle_closed(mut first)
+
+    let tray = MainWindowCloseLifecycle {}
+    assert main_window_handle_close(mut tray, false, true) == .HideToTray
+    assert !main_window_handle_closed(mut tray)
+
+    let quitting = MainWindowCloseLifecycle {}
+    assert main_window_handle_close(mut quitting, true, false) == .PassThrough
+    assert !main_window_handle_closed(mut quitting)
+
+    // Separate window instances do not consume each other's armed close.
+    let w1 = MainWindowCloseLifecycle {}
+    let w2 = MainWindowCloseLifecycle {}
+    assert main_window_handle_close(mut w1, false, false) == .ArmQuit
+    assert !main_window_handle_closed(mut w2)
+    assert main_window_handle_closed(mut w1)
+}
+
+test "onceWindowReady uses Linux load grace fallback, reveals once, respects destroy and waits for paint elsewhere" {
+    let linux = window_ready_gate_new("linux")
+    window_ready_on_load(mut linux, 1000)
+    assert !window_ready_on_tick(mut linux, 1249)
+    assert window_ready_on_tick(mut linux, 1250)
+    assert !window_ready_on_tick(mut linux, 2000)
+
+    let both = window_ready_gate_new("linux")
+    window_ready_on_load(mut both, 1000)
+    assert window_ready_on_show(mut both)
+    assert !window_ready_on_tick(mut both, 2000)
+    window_ready_on_load(mut both, 3000)
+    assert !window_ready_on_tick(mut both, 4000)
+
+    let destroyed = window_ready_gate_new("linux")
+    window_ready_on_load(mut destroyed, 1000)
+    window_ready_on_destroyed(mut destroyed)
+    assert !window_ready_on_tick(mut destroyed, 2000)
+    assert !window_ready_on_show(mut destroyed)
+
+    for platform in ["win32", "darwin"] {
+        let gate = window_ready_gate_new(platform)
+        window_ready_on_load(mut gate, 1000)
+        assert !window_ready_on_tick(mut gate, 5000)
+        assert window_ready_on_show(mut gate)
+        assert !window_ready_on_show(mut gate)
+    }
+}
+
+test "showAndFocusWindow restores minimized/hidden windows and respects one-way quit concealment" {
+    let gate = WindowFocusGate {}
+    assert window_focus_plan(gate, true, false) == WindowFocusAction { restore: true, show: true, focus: true }
+    assert window_focus_plan(gate, false, true) == WindowFocusAction { restore: false, show: false, focus: true }
+
+    window_focus_keep_hidden(mut gate)
+    assert window_focus_plan(gate, true, false) == WindowFocusAction { restore: false, show: false, focus: false }
+    assert quit_conceal_strategy("darwin") == .HideApp
+    assert quit_conceal_strategy("linux") == .HideVisibleWindows
+    assert quit_conceal_strategy("win32") == .HideVisibleWindows
+}

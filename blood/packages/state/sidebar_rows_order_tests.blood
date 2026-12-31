@@ -1,0 +1,61 @@
+namespace state
+
+priv fn reorder_fixture() -> Vec<SidebarRowsThread> {
+    [
+        SidebarRowsThread {id:"a1",project_id:"alpha",title:"Alpha 1"},
+        SidebarRowsThread {id:"b1",project_id:"beta",title:"Beta 1"},
+        SidebarRowsThread {id:"a2",project_id:"alpha",title:"Alpha 2"},
+        SidebarRowsThread {id:"b2",project_id:"beta",title:"Beta 2"}
+    ]
+}
+
+priv fn reorder_ids_of(rows:Vec<SidebarRowsThread>,project:str="") -> Vec<str> {
+    let ids:Vec<str> = []
+    for row in rows {
+        if project.is_empty() || row.project_id==project {ids.push(row.id.clone())}
+    }
+    move ids
+}
+
+test "relative sidebar IDs preserve adjacency, detect no-ops and move to either side" {
+    let ids:Vec<str> = ["a","b","c"]
+    assert sidebar_rows_reorder_ids(ids,"a","c",.After)==["b","c","a"]
+    assert sidebar_rows_reorder_ids(ids,"c","a",.Before)==["c","a","b"]
+    assert sidebar_rows_reorder_ids(ids,"a","b",.Before)==ids
+    assert sidebar_rows_reorder_ids(ids,"c","b",.After)==ids
+    assert poradrag.relative_index(ids.len(),0,1,.Before).is_none()
+    assert poradrag.relative_index(ids.len(),2,1,.After).is_none()
+    assert poradrag.relative_index(ids.len(),0,2,.After)==.Some(2)
+    assert !poradrag.reorder_ids(mut ids,"a","b",.Before)
+    assert !poradrag.reorder_ids(mut ids,"c","b",.After)
+    assert ids==["a","b","c"]
+}
+
+test "relative sidebar order stays inside project slots and refuses cross-project changes" {
+    let rows=reorder_fixture()
+    let scoped=sidebar_rows_reorder_threads_in_project(rows,"a2","a1",.Before)
+    assert reorder_ids_of(scoped)==["a2","b1","a1","b2"]
+    assert scoped[1]==rows[1] && scoped[3]==rows[3]
+    assert !sidebar_rows_move(mut rows,"a1","a2",.Before,false)
+    assert !sidebar_rows_move(mut rows,"a1","b1",.After,false)
+    assert rows==reorder_fixture()
+    assert sidebar_rows_move(mut rows,"a2","a1",.Before,false)
+    assert rows==scoped
+    assert !sidebar_rows_move(mut rows,"a1","a2",.After,false)
+}
+
+test "relative sidebar flat order honors adjacent targets across projects without rewriting project membership" {
+    let rows=reorder_fixture()
+    let moved=sidebar_rows_reorder_threads_across_projects(rows,"b2","a1",.After)
+    assert reorder_ids_of(moved)==["a1","b2","b1","a2"]
+    let adjacent=sidebar_rows_reorder_threads_across_projects(rows,"a1","a2",.After)
+    assert reorder_ids_of(adjacent)==["b1","a2","a1","b2"]
+    let flat=sidebar_rows_reorder_threads_across_projects(rows,"a2","a1",.Before)
+    let scoped=sidebar_rows_reorder_threads_in_project(rows,"a2","a1",.Before)
+    for project in ["alpha","beta"] {
+        assert reorder_ids_of(flat,project)==reorder_ids_of(scoped,project)
+    }
+    assert !sidebar_rows_move(mut rows,"a1","b1",.Before,true)
+    assert !sidebar_rows_move(mut rows,"a1","missing",.After,true)
+    assert rows==reorder_fixture()
+}

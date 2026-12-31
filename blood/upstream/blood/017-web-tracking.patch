@@ -1,0 +1,25 @@
+--- a/pkg/ui/web/js/render.js
++++ b/pkg/ui/web/js/render.js
+@@ -1221,4 +1221,5 @@
+   try {
+     reset2dPaintState(ink)
++    if (Number.isFinite(r.letterSpacing)) ink.letterSpacing = r.letterSpacing + 'px'
+     const clipState = clip(ink, bounds, radii)
+     if (clipState === 'empty') return
+@@ -1325,5 +1326,8 @@
+       bounds = new Float32Array(buffer, p + RUN.clip, 4).slice()
+     }
+-    const band = banded ? (data.getUint32(p + RUN.clip + 4, true) & 0xff) : 0
++    const styleBits = banded ? data.getUint32(p + RUN.clip + 4, true) : 0
++    const band = styleBits & 0xff
++    const tracking = (styleBits >>> 8) & 511
++    const em = (tracking <= 256 ? tracking : 256 + 3 * (tracking - 256)) / 4096
+     // Matches `ui_run_scale` / `ui_run_scale_y` in pkg/ui/ui_clips.h: lane 2 is X/uniform scale
+     // (0 is 1:1), lane 3 is total Y scale (0 inherits lane 2).
+@@ -1337,4 +1341,6 @@
+       bounds, radii, band,
+       size: (sizeMilli / 16) * runScale,
++      tabularDigits: !!(styleBits & 0x20000),
++      letterSpacing: em * (sizeMilli / 16) * runScale * (styleBits & 0x40000 ? -1 : 1),
+       scaleY: runScaleY / runScale,
+       face,

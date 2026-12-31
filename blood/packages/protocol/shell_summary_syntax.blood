@@ -1,0 +1,256 @@
+namespace protocol
+
+// Lexical scanning only. Every function treats command text as inert data.
+
+const SS_MAX_SAFE_INTEGER: u64 = 9007199254740991u64
+
+priv fn ss_ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+/// Case-insensitive ASCII comparison at a byte offset (no slicing).
+priv fn ss_starts_with_fold_at(s: str, at: u64, word: str) -> bool {
+    if at > s.len() || s.len() - at < word.len() { return false }
+    for i in 0..word.len() {
+        if ss_ascii_lower_byte(s.byte(at + i)) != ss_ascii_lower_byte(word.byte(i)) { return false }
+    }
+    true
+}
+
+/// Case-insensitive ASCII prefix test. Shell keywords and executable options
+/// are ASCII; non-ASCII bytes can never match an ASCII prefix byte.
+priv fn ss_starts_with_fold(s: str, prefix: str) -> bool {
+    ss_starts_with_fold_at(s, 0, prefix)
+}
+
+priv fn ss_ends_with_fold(s: str, word: str) -> bool {
+    if s.len() < word.len() { return false }
+    ss_starts_with_fold_at(s, s.len() - word.len(), word)
+}
+
+priv fn ss_eq_fold(s: str, word: str) -> bool {
+    s.len() == word.len() && ss_starts_with_fold(s, word)
+}
+
+/// First case-insensitive ASCII occurrence at or after `from`.
+priv fn ss_find_fold(s: str, needle: str, from: u64) -> Option<u64> {
+    if needle.is_empty() {
+        if from <= s.len() { return .Some(from) }
+        return .None
+    }
+    if s.len() < needle.len() || from > s.len() - needle.len() { return .None }
+    let last = s.len() - needle.len()
+    let i = from
+    while i <= last {
+        if ss_starts_with_fold_at(s, i, needle) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn ss_ascii_word(cp: u32) -> bool {
+    (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || (cp >= 48 && cp <= 57) || cp == 95
+}
+
+priv fn ss_ascii_word_byte(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+priv fn ss_is_line_terminator(cp: u32) -> bool {
+    cp == 10 || cp == 13 || cp == 8232 || cp == 8233
+}
+
+priv fn ss_parse_digits_range(s: str, start: u64, end: u64) -> Option<u64> {
+    if end <= start { return .None }
+    let acc = 0u64
+    for i in start..end {
+        let b = s.byte(i)
+        if !std.text.is_ascii_digit(b) { return .None }
+        if acc > SS_MAX_SAFE_INTEGER / 10 { return .None }
+        let next = acc * 10 + (b - 48).to_u64()
+        if next > SS_MAX_SAFE_INTEGER { return .None }
+        acc = next
+    }
+    .Some(acc)
+}
+
+priv fn ss_digits_range(s: str, start: u64, end: u64) -> bool {
+    if end <= start { return false }
+    for i in start..end {
+        if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    true
+}
+
+/// Advance past ECMAScript whitespace; always returns a scalar boundary.
+priv fn ss_skip_space(s: str, from: u64) -> u64 {
+    let i = from
+    let n = s.len()
+    while i < n {
+        let d = std.text.decode_char(s, i)
+        if !js_space(d.c) { break }
+        i += d.len
+    }
+    i
+}
+
+/// Like `ss_skip_space`, but reports failure unless at least one space was skipped.
+priv fn ss_skip_space_required(s: str, from: u64) -> Option<u64> {
+    let next = ss_skip_space(s, from)
+    if next == from { return .None }
+    .Some(next)
+}
+
+pub fn shell_summary_split_shell_words(input: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let current = ""
+    let single = false
+    let double = false
+    let escaped = false
+
+    for ch in input.chars() {
+        if escaped {
+            std.text.push_scalar(mut current, ch)
+            escaped = false
+            continue
+        }
+        if ch == '\\' && !single {
+            escaped = true
+            continue
+        }
+        if single {
+            if ch == '\'' { single = false }
+            else { std.text.push_scalar(mut current, ch) }
+            continue
+        }
+        if double {
+            if ch == '"' { double = false }
+            else { std.text.push_scalar(mut current, ch) }
+            continue
+        }
+        if ch == '\'' {
+            single = true
+            continue
+        }
+        if ch == '"' {
+            double = true
+            continue
+        }
+        if js_space(ch) {
+            if !current.is_empty() { words.push(std.mem.replace(mut current, "")) }
+            continue
+        }
+        std.text.push_scalar(mut current, ch)
+    }
+
+    if !current.is_empty() { words.push(move current) }
+    move words
+}
+
+pub fn shell_summary_split_shell_pipeline(command: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let current = ""
+    let single = false
+    let double = false
+    let escaped = false
+
+    for ch in command.chars() {
+        if escaped {
+            std.text.push_scalar(mut current, ch)
+            escaped = false
+            continue
+        }
+        if ch == '\\' && !single {
+            current.push("\\")
+            escaped = true
+            continue
+        }
+        if single {
+            std.text.push_scalar(mut current, ch)
+            if ch == '\'' { single = false }
+            continue
+        }
+        if double {
+            std.text.push_scalar(mut current, ch)
+            if ch == '"' { double = false }
+            continue
+        }
+        if ch == '\'' {
+            std.text.push_scalar(mut current, ch)
+            single = true
+            continue
+        }
+        if ch == '"' {
+            std.text.push_scalar(mut current, ch)
+            double = true
+            continue
+        }
+        if ch == '|' {
+            let part = trim_js(current)
+            if !part.is_empty() { parts.push(move part) }
+            current = ""
+            continue
+        }
+        std.text.push_scalar(mut current, ch)
+    }
+
+    let tail = trim_js(current)
+    if !tail.is_empty() { parts.push(move tail) }
+    move parts
+}
+
+pub fn shell_summary_first_shell_statement(input: str) -> str {
+    let single = false
+    let double = false
+    let escaped = false
+    let i = 0u64
+    let n = input.len()
+    while i < n {
+        let d = std.text.decode_char(input, i)
+        let ch = d.c
+        if escaped {
+            escaped = false
+            i += d.len
+            continue
+        }
+        if ch == '\\' && !single {
+            escaped = true
+            i += d.len
+            continue
+        }
+        if single {
+            if ch == '\'' { single = false }
+            i += d.len
+            continue
+        }
+        if double {
+            if ch == '"' { double = false }
+            i += d.len
+            continue
+        }
+        if ch == '\'' {
+            single = true
+            i += d.len
+            continue
+        }
+        if ch == '"' {
+            double = true
+            i += d.len
+            continue
+        }
+        if ch == ';' { return trim_js(input[0..i]) }
+        i += d.len
+    }
+    input.clone()
+}
+
+pub fn shell_summary_read_nonnegative_integer(value: Option<str>) -> Option<u64> {
+    if value is .Some(text) {
+        if text.is_empty() { return .None }
+        for i in 0..text.len() {
+            if !std.text.is_ascii_digit(text.byte(i)) { return .None }
+        }
+        return ss_parse_digits_range(text, 0, text.len())
+    }
+    .None
+}

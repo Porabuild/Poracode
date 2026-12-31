@@ -1,0 +1,152 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn shortcut_redraw_zero(mut h: poraui.scene.Harness<Model, Msg>) { h.redraw() }
+
+test "shortcuts page renders sections, searches, records chords with conflict display, resets one and resets all, and updates live shortcuts" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.keys = ShortcutMap.defaults("darwin")
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/sidebar/settings/action")
+    h.redraw()
+    let shortcuts_idx = h.model.directory.index("shortcuts") ?? 0u64
+    assert h.click("surface/settings/sidebar/sections/#$shortcuts_idx/open/action")
+    h.redraw()
+    let root = "surface/settings/detail/page/shortcuts"
+    assert h.find("$root/body/nav").is_some()
+    assert h.speak("$root/header/copy/title").contains("Shortcuts")
+    assert h.speak("$root/header/copy/description").contains("Click a shortcut")
+    assert h.find("$root/body/list/general/group/sidebar.toggle").is_some()
+
+    // Search filters rows and shows empty state on miss, then clears.
+    let search_edit = "$root/search/search-input/edit"
+    h.input(.Focus(poraui.scene.id(search_edit)))
+    h.input(.Commit { text: "zzznomatch" })
+    h.redraw()
+    assert h.find("$root/empty/content/title").is_some()
+    assert h.speak("$root/empty/content/title").contains("No shortcuts found")
+    assert h.click("$root/search/trailing/clear/action")
+    h.redraw()
+    assert h.find("$root/body/list/general/group/sidebar.toggle").is_some()
+
+    // Narrow search to Toggle sidebar, start replacing binding, test conflict display, discard, then save new chord.
+    h.input(.Focus(poraui.scene.id(search_edit)))
+    h.input(.Commit { text: "Toggle sidebar" })
+    h.redraw()
+    let row = "$root/body/list/general/group/sidebar.toggle"
+    assert h.click("$row/controls/binding/#0/change/action")
+    h.redraw()
+    assert h.model.keys.capturing
+    assert h.model.take_global_shortcuts_suspended() == .Some(true)
+    assert h.speak("$row/recorder/capture/sidebar.toggle/prompt").contains("Press shortcut")
+
+    // Press conflicting chord Cmd+K (used by Search / palette.open).
+    h.input(.Key { key: .Char(107), mods: ui.Mods { cmd: true } })
+    h.redraw()
+    assert h.speak("$row/recorder/conflict").contains("Used by Search")
+    assert h.click("$row/recorder/discard/action")
+    h.redraw()
+    assert !h.model.keys.capturing
+    assert h.model.take_global_shortcuts_suspended() == .Some(false)
+
+    // Record non-conflicting Cmd+Shift+Y and save.
+    assert h.click("$row/controls/binding/#0/change/action")
+    h.redraw()
+    let _ = h.model.take_global_shortcuts_suspended()
+    h.input(.Key { key: .Char(121), mods: ui.Mods { cmd: true, shift: true } })
+    h.redraw()
+    assert h.find("$row/recorder/conflict").is_none()
+    assert h.speak("$row/recorder/preview/chord").contains("Y")
+    assert h.click("$row/recorder/save/action")
+    h.redraw()
+    let .Some(saved) = h.model.take_keybindings_save() else { assert false; return }
+    assert saved.json.contains("sidebar.toggle") && saved.json.contains("meta+shift+y")
+    assert h.model.keybindings_save_result(saved.revision, KeybindingsSaveReply { ok: true, path: "keybindings.json", bindings: saved.entries })
+    h.redraw()
+    assert h.find("$row/controls/reset/action").is_some()
+    assert h.find("$root/header/reset-all/action").is_some()
+
+    // Close settings and verify the new chord takes effect immediately in ui_app/shortcuts.blood.
+    assert h.click("surface/settings/sidebar/back/action")
+    h.redraw()
+    assert h.model.sidebar
+    h.input(.Key { key: .Char(121), mods: ui.Mods { cmd: true, shift: true } })
+    h.redraw()
+    assert !h.model.sidebar
+    h.input(.Key { key: .Char(121), mods: ui.Mods { cmd: true, shift: true } })
+    h.redraw()
+    assert h.model.sidebar
+
+    // Reopen Shortcuts, test rollback on failed save, then reset one and reset all.
+    h.model.open_options("shortcuts", true)
+    h.redraw()
+    h.input(.Focus(poraui.scene.id(search_edit)))
+    h.input(.Commit { text: "Toggle sidebar" })
+    h.redraw()
+    assert h.click("$row/controls/reset/action")
+    h.redraw()
+    let .Some(reset_one) = h.model.take_keybindings_save() else { assert false; return }
+    assert h.model.keybindings_save_result(reset_one.revision, KeybindingsSaveReply {})
+    h.redraw()
+    assert h.speak("$root/error/alert-copy").contains("Couldn't save the shortcut.")
+    assert h.click("$root/header/reset-all/action")
+    h.redraw()
+    let .Some(reset_all) = h.model.take_keybindings_save() else { assert false; return }
+    assert h.model.keybindings_save_result(reset_all.revision, KeybindingsSaveReply { ok: true, path: "keybindings.json", bindings: reset_all.entries })
+    h.redraw()
+    assert h.find("$root/header/reset-all/action").is_none()
+
+    // Unavailable global shortcut error message on rollback.
+    assert h.click("$row/controls/binding/#0/remove/action")
+    h.redraw()
+    let .Some(rem) = h.model.take_keybindings_save() else { assert false; return }
+    assert h.model.keybindings_save_result(rem.revision, KeybindingsSaveReply { unavailable: true })
+    h.redraw()
+    assert h.speak("$root/error/alert-copy").contains("system-wide shortcut is unavailable")
+}
+
+test "shortcuts page adapts cleanly across desktop PWA and compact mobile layouts" {
+    for (surface, width) in [(Surface.Browser, 1024.0f32), (.Browser, 390.0f32)] {
+        let m = provide { std.sys.Host } { ready_model(surface)? }
+        m.keys = ShortcutMap.defaults("linux")
+        m.open_options("shortcuts", true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move m, width, 844.0, true)
+        h.redraw()
+        let root = "surface/settings/detail/page/shortcuts"
+        let .Some(search) = h.find("$root/search") else { assert false; return }
+        assert search.x >= 0.0 && search.x + search.w <= width
+        if width < 768.0 {
+            assert h.find("$root/body/nav").is_none()
+        } else {
+            assert h.find("$root/body/nav").is_some()
+        }
+    }
+}
+
+test "shortcuts page does no work or allocation per frame when closed" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.keys = ShortcutMap.defaults("darwin")
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    h.redraw()
+    let before = std.perf.heap_allocs()
+    shortcut_redraw_zero(mut h)
+    assert std.perf.heap_allocs() == before
+}
+
+test "thread.star shortcut pins and unpins the active thread through key_catalog_thread_star" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.page = .Conversation
+    m.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
+    let bindings = protocol.shortcuts(r#"{"keybindings":[{"command":"thread.star","key":"Ctrl+Shift+S","when":"hasThread"}]}"#)?
+    m.keys = ShortcutMap.compile("linux", move bindings)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    assert !h.model.connection.workspace.threads[0].starred
+    h.input(.Key { key: .Char(115), mods: ui.Mods { cmd: true, shift: true } })
+    h.redraw()
+    assert h.model.connection.workspace.threads[0].starred
+    assert h.model.command_feedback == "Chat pinned to top"
+}

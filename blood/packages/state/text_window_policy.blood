@@ -1,0 +1,164 @@
+/// Pure long-text classification and append-inspection policy for chat rows.
+/// Lengths and offsets count UTF-16 code units like the renderer; text stays
+/// valid UTF-8 and an unpaired surrogate at a cut becomes U+FFFD.
+namespace state
+
+priv const TEXT_WINDOW_FULL_RECHECK_CHARS: u64 = 32_768
+priv const TEXT_WINDOW_BOUNDARY_CHARS: u64 = 64
+
+/// Maximum UTF-16 code units in a bounded raw plain-text page.
+pub const TEXT_WINDOW_PLAIN_TEXT_WINDOW_CHARS: u64 = 8_192
+/// Maximum item size before large output is windowed without inspection.
+pub const TEXT_WINDOW_MAX_RICH_TEXT_CHARS: u64 = 65_536
+
+/// Snapshot proving whether an append continued the same plain stream.
+/// `prefix` and `boundary` are display-safe UTF-8 copies of the first and last
+/// 64 UTF-16 units; private exact units keep detection lossless.
+pub struct TextWindowInspection {
+    pub length: u64 = 0
+    pub prefix: str = ""
+    pub boundary: str = ""
+    pub plain: bool = false
+    priv prefix_units: Vec<u16> = []
+    priv boundary_units: Vec<u16> = []
+}
+
+/// Whether a queued append can stay batched and which snapshot replaces the
+/// previous inspection. The inspection is `.None` for threshold shortcuts.
+pub struct TextWindowAppendDecision {
+    pub batch: bool = false
+    pub inspection: Option<TextWindowInspection> = .None
+}
+
+priv fn text_window_copy_units(units: [u16], from: u64, to: u64) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for i in from..to { out.push(units[i]) }
+    out
+}
+
+priv fn text_window_units_equal(a: [u16], b: [u16]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn text_window_is_formatting_byte(b: u8) -> bool {
+    b == 13 || b == 10 || b == 96 || b == 42 || b == 95 || b == 126 || b == 36 ||
+        b == 92 || b == 60 || b == 62 || b == 35 || b == 124 || b == 47 || b == 38 ||
+        b == 64 || b == 46
+}
+
+/// Scan ASCII bytes for Markdown/plain-text markers. Multibyte scalars cannot
+/// contain these ASCII bytes, so a byte scan is equivalent to the regex.
+priv fn text_window_has_formatting(text: str) -> bool {
+    let i = 0u64
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i)
+        if text_window_is_formatting_byte(b) { return true }
+        if b == 93 && i + 1 < n && text.byte(i + 1) == 40 { return true }
+        if b == 33 && i + 1 < n && text.byte(i + 1) == 91 { return true }
+        i += 1
+    }
+    false
+}
+
+/// Only `](` and `![` can straddle the join; the previous unit is ASCII only
+/// when its final byte is ASCII, so astral tails never create a false pair.
+priv fn text_window_join_has_formatting(text: str, delta: str) -> bool {
+    if text_window_has_formatting(delta) { return true }
+    if text.is_empty() { return false }
+    let last = text.byte(text.len() - 1)
+    if text_window_is_formatting_byte(last) { return true }
+    if delta.is_empty() { return false }
+    if last == 93 && delta.byte(0) == 40 { return true }
+    last == 33 && delta.byte(0) == 91
+}
+
+/// Keep links, paths, code, math, and other formatting on the Markdown renderer.
+pub fn text_window_should_use_chunked_plain_text(text: str) -> bool {
+    // UTF-8 bytes bound UTF-16 units from above.
+    if text.len() < TEXT_WINDOW_PLAIN_TEXT_WINDOW_CHARS { return false }
+    protocol.utf16_len(text) >= TEXT_WINDOW_PLAIN_TEXT_WINDOW_CHARS &&
+        !text_window_has_formatting(text)
+}
+
+priv fn text_window_inspect_units(
+    text: str,
+    units: [u16],
+    previous: Option<TextWindowInspection>,
+    is_streaming: bool,
+) -> TextWindowInspection {
+    let length = units.len()
+    let keep = std.num.min(length, TEXT_WINDOW_BOUNDARY_CHARS)
+    let prefix_units = text_window_copy_units(units, 0, keep)
+    let boundary_units = text_window_copy_units(units, length - keep, length)
+    let prefix = std.utf16.utf16_to_utf8_lossy(prefix_units)
+    let boundary = std.utf16.utf16_to_utf8_lossy(boundary_units)
+    let append = false
+    let previous_length = 0u64
+    let previous_plain = false
+    if previous is .Some(prev) {
+        previous_length = prev.length
+        previous_plain = prev.plain
+        if length > prev.length && text_window_units_equal(prefix_units, prev.prefix_units) {
+            let window_start = if prev.length > TEXT_WINDOW_BOUNDARY_CHARS {
+                prev.length - TEXT_WINDOW_BOUNDARY_CHARS
+            } else {
+                0u64
+            }
+            if text_window_units_equal(units[window_start..prev.length], prev.boundary_units) {
+                append = true
+            }
+        }
+    }
+    let full_check = !append || !is_streaming ||
+        previous_length < TEXT_WINDOW_PLAIN_TEXT_WINDOW_CHARS ||
+        length / TEXT_WINDOW_FULL_RECHECK_CHARS !=
+            previous_length / TEXT_WINDOW_FULL_RECHECK_CHARS
+    let plain = false
+    if full_check {
+        plain = length >= TEXT_WINDOW_PLAIN_TEXT_WINDOW_CHARS && !text_window_has_formatting(text)
+    } else if previous_plain {
+        let suffix_start = if previous_length > 2 { previous_length - 2 } else { 0u64 }
+        let suffix = std.utf16.utf16_to_utf8_lossy(units[suffix_start..length])
+        plain = !text_window_has_formatting(suffix)
+    }
+    TextWindowInspection { length, prefix, boundary, plain, prefix_units, boundary_units }
+}
+
+/// Inspect a streaming item. Append-only deltas reuse the previous snapshot
+/// and scan only the new suffix between periodic full checks.
+pub fn text_window_inspect_plain_stream(
+    text: str,
+    previous: Option<TextWindowInspection>,
+    is_streaming: bool,
+) -> TextWindowInspection {
+    let units = std.utf16.utf8_to_utf16(text)
+    text_window_inspect_units(text, units, previous, is_streaming)
+}
+
+/// Check whether a queued append may batch. Below the window threshold it
+/// never batches; at or above the rich-text cap it batches without inspecting.
+pub fn text_window_inspect_windowed_append(
+    text: str,
+    delta: str,
+    previous: Option<TextWindowInspection>,
+) -> TextWindowAppendDecision {
+    if text.len() < TEXT_WINDOW_PLAIN_TEXT_WINDOW_CHARS {
+        return TextWindowAppendDecision { batch: false, inspection: .None }
+    }
+    let length = protocol.utf16_len(text)
+    if length < TEXT_WINDOW_PLAIN_TEXT_WINDOW_CHARS {
+        return TextWindowAppendDecision { batch: false, inspection: .None }
+    }
+    if length + protocol.utf16_len(delta) >= TEXT_WINDOW_MAX_RICH_TEXT_CHARS {
+        return TextWindowAppendDecision { batch: true, inspection: .None }
+    }
+    let units = std.utf16.utf8_to_utf16(text)
+    let inspection = text_window_inspect_units(text, units, previous, true)
+    let batch = inspection.plain && !text_window_join_has_formatting(text, delta)
+    TextWindowAppendDecision { batch, inspection: .Some(inspection) }
+}

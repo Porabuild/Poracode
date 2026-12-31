@@ -1,0 +1,138 @@
+namespace ui_app
+
+fn pair_manual(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,busy:bool) {
+    let drawer=poraui.Panel {height:std.f32.min(v.height()*0.8,if s.invalid {520.0} else {480.0}),gap:8.0,backdrop:.Blur}
+    let tone=dialog_theme(s,t)
+    let p=s.appearance_ui.css.view().paint
+    let layer=poraui.theme.Theme {overlay:if t.is_dark() {tone.overlay} else {t.default},
+        backdrop:poraui.core.rgba32(p.backdrop_scrim),..tone}
+    let close=Msg.PairScreen(.Close)
+    compact_layer(s,mut v,"manual",s.catalog.text("Other ways to connect"),layer,drawer,true,close) {mut v=>
+        let field=pair_field_theme(layer,layer.overlay)
+        v.scroll("body",ui.Box {h:.Fill,pad:ui.Insets.xy(9.0,15.0),gap:8.0}) {mut v=>
+            v.row("link-label",ui.Box {h:.Fixed(44.0),align:.Center,gap:8.0}) {mut v=>
+                draw_icon(mut v,"icon",.Link2,16.0,t.muted,"")
+                poraui.text(mut v,"label",s.catalog.text("Pairing link"),t,
+                    poraui.Text {width:.Fill,size:12.0,face:ui.FACE_MEDIUM})
+                action(mut v,"paste",s.catalog.text("Paste"),"",t,ActionStyle {
+                    width:44.0,height:44.0,icon:.Some(.ClipboardPaste),glyph:14.0,inset:0.0,center:true,label:false,
+                    disabled:busy || !s.pairing.paste_available || s.pairing.pasting
+                },Msg.PairScreen(.Paste))
+            }
+            v.row("link",ui.Box {h:.Fixed(48.0),align:.Center}) {mut v=>pair_link(s,mut v,field,true)}
+            v.row("or",ui.Box {gap:12.0,align:.Center,h:.Fixed(32.0)}) {mut v=>
+                let line=ui.Box {h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(poraui.ink(t.border))})}
+                v.row("left",line) {mut _v=>()}
+                poraui.text(mut v,"label",s.catalog.text("or"),t,poraui.Text {size:12.0,muted:true,line_height:16.0})
+                v.row("right",line) {mut _v=>()}
+            }
+            v.row("manual-label",ui.Box {gap:8.0,align:.Center,h:.Fixed(16.0)}) {mut v=>
+                draw_icon(mut v,"icon",.SlidersHorizontal,16.0,t.muted,"")
+                poraui.text(mut v,"label",s.catalog.text("Manual connection"),t,poraui.Text {size:12.0,face:ui.FACE_MEDIUM})
+            }
+            app_input(s,mut v,"server",s.catalog.text("Server base URL"),s.pairing.endpoint,field,
+                poraui.Input {size:.Lg,min_height:48.0,secondary:true,disabled:busy}) {move value=>.PairScreen(.Address(move value))}
+            input_enter(mut v,"server",Msg.Connect)
+            poraui.text_area(mut v,"token",s.catalog.text("One-time pairing token"),s.pair_token,48.0,field,
+                poraui.Input {size:.Lg,secondary:true,disabled:busy}) {move change=>.PairScreen(.Token(move change))}
+            v.on_key(.Enter,ui.Mods {},Msg.Connect)
+            pair_status(s,mut v,t)
+        }
+        v.col("footer",ui.Box {gap:12.0,pad:ui.Insets {bottom:16.0}}) {mut v=>
+            v.rect("divider",ui.Box {w:.Fill,h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(poraui.ink(t.border))})})
+            v.row("controls",ui.Box {pad:ui.Insets.xy(12.0,0.0)}) {mut v=>
+                dialog_button(s,mut v,"connect",s.catalog.text(if busy {"Pairing…"} else {"Connect"}),t,
+                    poraui.Button {size:.Lg,min_height:48.0,pending:busy,disabled:busy || !s.pairing.available(s.link),full_width:true},Msg.Connect)
+            }
+        }
+    }
+}
+
+priv fn camera_title(camera:state.CameraStatus) -> str {
+    match camera {
+        .Insecure=>"Scanning needs a secure connection"
+        .Blocked=>"Camera access blocked"
+        .Absent=>"No camera found"
+        _=>"Couldn't start the camera"
+    }
+}
+
+priv fn camera_message(camera:state.CameraStatus) -> str {
+    match camera {
+        .Insecure=>"In-app camera scanning only works over HTTPS or on localhost. Scan the desktop code with your phone's camera app instead, or paste the pairing link."
+        .Blocked=>"Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
+        .Absent=>"This device has no usable camera. Paste the pairing link or pick a photo of the code instead."
+        _=>"Something went wrong starting the camera. Paste the pairing link or pick a photo of the code instead."
+    }
+}
+
+priv fn camera_tools(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,preview:bool) {
+    let choose=s.catalog.text("Choose a photo")
+    let paste=s.catalog.text(if preview {"Paste link"} else {"Paste pairing link"})
+    let size=if preview {44.0f32} else {48.0f32}
+    let style=ActionStyle {height:size,size:14.0,glyph:16.0,gap:8.0,center:true,radius:6.0}
+    let link=ActionStyle {icon:.Some(.Link2),active:!preview,muted:preview,..style}
+    let photo=ActionStyle {icon:.Some(.Image),muted:true,disabled:s.pairing.file_open,..style}
+    if preview {
+        v.row("controls",ui.Box {gap:8.0,w:.Fixed(width),align:.Center}) {mut v=>
+            action(mut v,"photo",choose,choose,t,photo,Msg.PairScreen(.Photo))
+            action(mut v,"paste",paste,paste,t,link,Msg.PairScreen(.Manual))
+        }
+    } else {
+        v.col("controls",ui.Box {gap:8.0,w:.Fixed(width),pad:ui.Insets {top:8.0}}) {mut v=>
+            action(mut v,"paste",paste,paste,t,link,Msg.PairScreen(.Manual))
+            action(mut v,"photo",choose,choose,t,photo,Msg.PairScreen(.Photo))
+        }
+    }
+}
+
+fn pair_scanner(s:Model,mut v:ui.View<Msg>) {
+    let dark_paint=default_paint(true)
+    let t=poraui.theme.Theme {overlay:poraui.core.rgba32(dark_paint.black),foreground:poraui.core.rgba32(dark_paint.white),
+        muted:poraui.core.rgba32(dark_paint.overlay_muted),default:poraui.core.rgba32(dark_paint.surface_secondary),..palette(true)}
+    let p=s.pairing
+    let preview=p.camera==.Starting || p.camera==.Running
+    media_layer(s,mut v,"scanner",s.catalog.text("Scan pairing QR code"),t,Msg.PairScreen(.Close)) {mut v=>
+        let width=std.f32.clamp(v.width()-64.0,1.0,320.0)
+        let note=poraui.Text {size:14.0,line_height:24.0,width:.Fixed(width),align:.Center,muted:true}
+        let inset=if v.height()<440.0 {56.0f32} else {0.0f32}
+        v.col("body",ui.Box {h:.Fill,align:.Center,justify:.Center,gap:16.0,pad:ui.Insets {top:inset}}) {mut v=>
+            if preview {
+                let edge=std.f32.clamp(v.width()*0.7,1.0,std.f32.max(1.0,std.f32.min(280.0,v.height()-238.0)))
+                let style=ui.Style {radius:24.0,border_w:3.0,border:.Some(poraui.ink(t.accent)),bg:.Some(poraui.ink(t.surface))}
+                v.col("video",ui.Box {w:.Fixed(edge),h:.Fixed(edge),style:v.style(style),align:.Center,justify:.Center}) {mut v=>
+                    if p.camera==.Starting {poraui.spinner(mut v,"camera",s.catalog.text("Starting camera…"),t,.Accent,24.0)}
+                }
+                let cue=if p.camera==.Starting {"Starting camera…"} else {"Point at the QR code in Settings → Remote Access"}
+                v.col("instruction",ui.Box {align:.Center,pad:ui.Insets {top:16.0}}) {mut v=>
+                    poraui.text(mut v,"cue",s.catalog.text(cue),t,note)
+                }
+                pair_status(s,mut v,t)
+            } else {
+                if v.height()>=440.0 {
+                    let disk=ui.Style {corners:.Circle,bg:.Some(poraui.ink(poraui.core.rgba32(dark_paint.surface_secondary)))}
+                    v.col("icon",ui.Box {w:.Fixed(64.0),h:.Fixed(64.0),align:.Center,justify:.Center,style:v.style(disk)}) {mut v=>
+                        draw_icon(mut v,"camera",.CameraOff,28.0,t.foreground)
+                    }
+                }
+                poraui.text(mut v,"error",s.catalog.text(camera_title(p.camera)),t,
+                    poraui.Text {size:18.0,line_height:28.0,face:ui.FACE_SEMIBOLD,width:.Fixed(width),align:.Center})
+                v.scroll("hint-scroll",ui.Box {w:.Fixed(width),max_h:std.f32.max(24.0,v.height()-inset-252.0),align:.Center}) {mut v=>
+                    poraui.text(mut v,"hint",s.catalog.text(camera_message(p.camera)),t,note)
+                }
+                camera_tools(s,mut v,t,width,false)
+            }
+        }
+        if preview {
+            v.col("footer",ui.Box {h:.Fill,justify:.End,align:.Center,pad:ui.Insets {bottom:24.0}}) {mut v=>
+                let span=std.f32.max(1.0,v.width()-48.0)
+                camera_tools(s,mut v,t,span,true)
+            }
+        }
+        v.row("header",ui.Box {justify:.End,pad:ui.Insets.xy(12.0,12.0)}) {mut v=>
+            action(mut v,"close",s.catalog.text("Close scanner"),"",t,ActionStyle {
+                width:44.0,height:44.0,icon:.Some(.X),glyph:20.0,label:false,center:true,inset:0.0,radius:22.0
+            },Msg.PairScreen(.Close))
+        }
+    }
+}

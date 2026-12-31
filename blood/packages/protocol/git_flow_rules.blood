@@ -1,0 +1,577 @@
+/// Pure Git-review action decisions: typed phases, commit-action choice, the
+/// panel's next-step selection, and the derived commit/sync control view data.
+/// This module has no transport, UI, or store dependencies.
+namespace protocol
+
+/// Fine-grained step of a tracked Git action. Every value owns the panel's
+/// single action slot while in flight.
+@derive(Copy, Eq)
+pub enum GitFlowPhase {
+    GeneratingMessage
+    Committing
+    Pushing
+    Pulling
+    Syncing
+    CreatingPr
+    GeneratingPrSummary
+}
+
+/// Stable wire/state identifier of the phase.
+pub fn GitFlowPhase.id(phase: GitFlowPhase) -> str {
+    match phase {
+        .GeneratingMessage => "generating-message"
+        .Committing => "committing"
+        .Pushing => "pushing"
+        .Pulling => "pulling"
+        .Syncing => "syncing"
+        .CreatingPr => "creating-pr"
+        .GeneratingPrSummary => "generating-pr-summary"
+    }
+}
+
+/// Exact base-language catalog key shown while this phase is in flight.
+pub fn GitFlowPhase.msgid(phase: GitFlowPhase) -> str {
+    match phase {
+        .GeneratingMessage => "Generating…"
+        .Committing => "Committing…"
+        .Pushing => "Pushing…"
+        .Pulling => "Pulling…"
+        .Syncing => "Syncing…"
+        .CreatingPr => "Creating PR…"
+        .GeneratingPrSummary => "Summarizing…"
+    }
+}
+
+pub fn GitFlowPhase.parse(value: str) -> Option<GitFlowPhase> {
+    match value {
+        "generating-message" => .Some(.GeneratingMessage)
+        "committing" => .Some(.Committing)
+        "pushing" => .Some(.Pushing)
+        "pulling" => .Some(.Pulling)
+        "syncing" => .Some(.Syncing)
+        "creating-pr" => .Some(.CreatingPr)
+        "generating-pr-summary" => .Some(.GeneratingPrSummary)
+        _ => .None
+    }
+}
+
+/// Commit split-button actions in ascending scope order.
+@derive(Copy, Eq)
+pub enum GitFlowCommitAction { Commit, CommitPush, CommitPushPr }
+
+pub fn GitFlowCommitAction.id(action: GitFlowCommitAction) -> str {
+    match action {
+        .Commit => "commit"
+        .CommitPush => "commit-push"
+        .CommitPushPr => "commit-push-pr"
+    }
+}
+
+pub fn GitFlowCommitAction.msgid(action: GitFlowCommitAction) -> str {
+    match action {
+        .Commit => "Commit"
+        .CommitPush => "Commit & Push"
+        .CommitPushPr => "Commit & Create PR"
+    }
+}
+
+pub fn GitFlowCommitAction.parse(value: str) -> Option<GitFlowCommitAction> {
+    match value {
+        "commit" => .Some(.Commit)
+        "commit-push" => .Some(.CommitPush)
+        "commit-push-pr" => .Some(.CommitPushPr)
+        _ => .None
+    }
+}
+
+pub fn GitFlowCommitAction.push_after(action: GitFlowCommitAction) -> bool {
+    match action {
+        .Commit => false
+        .CommitPush | .CommitPushPr => true
+    }
+}
+
+pub fn GitFlowCommitAction.creates_pr(action: GitFlowCommitAction) -> bool {
+    match action {
+        .CommitPushPr => true
+        _ => false
+    }
+}
+
+@derive(Copy, Eq)
+pub struct GitFlowCommitAvailability {
+    pub has_remote: bool = false
+    pub can_create_pr: bool = false
+}
+
+/// Commit entries offered for the current repository capabilities.
+pub fn git_flow_available_commit_actions(availability: GitFlowCommitAvailability) -> Vec<GitFlowCommitAction> {
+    let actions: Vec<GitFlowCommitAction> = [.Commit]
+    if availability.has_remote { actions.push(.CommitPush) }
+    if availability.can_create_pr { actions.push(.CommitPushPr) }
+    move actions
+}
+
+/// Sticky primary choice resolved against today's availability; never mutates
+/// the stored preference.
+pub fn git_flow_primary_commit_action(
+    preferred: GitFlowCommitAction,
+    availability: GitFlowCommitAvailability,
+) -> GitFlowCommitAction {
+    let available = git_flow_available_commit_actions(availability)
+    if available.contains(preferred) { return preferred }
+    if availability.has_remote { .CommitPush } else { .Commit }
+}
+
+/// The single next step the Git panel footer offers.
+@derive(Copy, Eq)
+pub enum GitFlowPanelStep { Commit, Sync, Push, PushPr, PullRequest, CreatePr }
+
+pub fn GitFlowPanelStep.id(step: GitFlowPanelStep) -> str {
+    match step {
+        .Commit => "commit"
+        .Sync => "sync"
+        .Push => "push"
+        .PushPr => "push-pr"
+        .PullRequest => "pull-request"
+        .CreatePr => "create-pr"
+    }
+}
+
+@derive(Copy, Eq)
+pub struct GitFlowPanelStepInput {
+    pub has_any_changes: bool = false
+    pub has_remote: bool = false
+    pub has_tracking: bool = false
+    pub ahead: i64 = 0
+    pub behind: i64 = 0
+    /// Commits the branch has beyond its source branch.
+    pub commits_ahead: i64 = 0
+    /// A pull request can be opened from this branch and none is active.
+    pub pr_eligible: bool = false
+    pub has_active_pr: bool = false
+}
+
+pub fn git_flow_panel_step(input: GitFlowPanelStepInput) -> Option<GitFlowPanelStep> {
+    if input.has_any_changes { return .Some(.Commit) }
+    if !input.has_remote { return .None }
+    if input.has_tracking && input.ahead > 0 && input.behind > 0 { return .Some(.Sync) }
+    if input.ahead > 0 || (!input.has_tracking && input.commits_ahead > 0) {
+        return .Some(if input.pr_eligible && input.commits_ahead > 0 { .PushPr } else { .Push })
+    }
+    if input.has_active_pr { return .Some(.PullRequest) }
+    if input.pr_eligible && input.has_tracking && input.commits_ahead > 0 { return .Some(.CreatePr) }
+    if input.behind > 0 { return .Some(.Sync) }
+    .None
+}
+
+/// Sync menu commands and their host procedures.
+@derive(Copy, Eq)
+pub enum GitFlowSyncCommand { Pull, PullRebase, Push, Sync, SyncRebase }
+
+pub fn GitFlowSyncCommand.id(command: GitFlowSyncCommand) -> str {
+    match command {
+        .Pull => "pull"
+        .PullRebase => "pullRebase"
+        .Push => "push"
+        .Sync => "sync"
+        .SyncRebase => "syncRebase"
+    }
+}
+
+pub fn GitFlowSyncCommand.procedure(command: GitFlowSyncCommand) -> str {
+    match command {
+        .Pull => "gitPull"
+        .PullRebase => "gitPullRebase"
+        .Push => "gitPush"
+        .Sync => "gitSync"
+        .SyncRebase => "gitSyncRebase"
+    }
+}
+
+pub fn GitFlowSyncCommand.phase(command: GitFlowSyncCommand) -> GitFlowPhase {
+    match command {
+        .Pull | .PullRebase => .Pulling
+        .Push => .Pushing
+        .Sync | .SyncRebase => .Syncing
+    }
+}
+
+/// Retry command used when a dirty worktree needs stashing before the pull
+/// half can proceed. A plain push or a rebase sync has no stash retry.
+pub fn GitFlowSyncCommand.retry_command(command: GitFlowSyncCommand) -> Option<GitFlowSyncCommand> {
+    match command {
+        .Pull => .Some(.Pull)
+        .PullRebase => .Some(.PullRebase)
+        .Sync => .Some(.Pull)
+        .Push | .SyncRebase => .None
+    }
+}
+
+pub fn GitFlowSyncCommand.parse(value: str) -> Option<GitFlowSyncCommand> {
+    match value {
+        "pull" => .Some(.Pull)
+        "pullRebase" => .Some(.PullRebase)
+        "push" => .Some(.Push)
+        "sync" => .Some(.Sync)
+        "syncRebase" => .Some(.SyncRebase)
+        _ => .None
+    }
+}
+
+/// Legacy sync intent for a branch state: push when only local commits exist,
+/// pull when only the remote moved, and sync when both sides moved.
+pub fn git_flow_derive_sync_action(has_tracking: bool, ahead: i64, behind: i64) -> str {
+    if !has_tracking { return "push" }
+    if ahead > 0 && behind == 0 { return "push" }
+    if behind > 0 && ahead == 0 { return "pull" }
+    "sync"
+}
+
+/// Remote and local commit counts, such as `↓3 ↑1`; empty when synced.
+pub fn git_flow_format_sync_counts(ahead: i64, behind: i64) -> str {
+    let parts: Vec<str> = []
+    if behind > 0 { parts.push("↓$behind") }
+    if ahead > 0 { parts.push("↑$ahead") }
+    std.text.join(parts, " ")
+}
+
+/// Append the repository name shown when one project has several repositories.
+pub fn git_flow_with_repository_name(label: str, repository_name: Option<str>) -> str {
+    if repository_name is .Some(name) {
+        if !name.is_empty() { return "$label · $name" }
+    }
+    label.clone()
+}
+
+/// The source branch's unmerged commits offered as a pull-from-source action.
+@derive(Eq)
+pub struct GitFlowPullSource {
+    pub branch: str = ""
+    pub ahead: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum GitFlowSyncPrimary { Sync, Push, PullFromSource }
+
+pub fn GitFlowSyncPrimary.id(primary: GitFlowSyncPrimary) -> str {
+    match primary {
+        .Sync => "sync"
+        .Push => "push"
+        .PullFromSource => "pull-from-source"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum GitFlowSyncAlternativeKind { Pull, PullRebase, Push, SyncRebase, PullFromSource }
+
+pub fn GitFlowSyncAlternativeKind.id(kind: GitFlowSyncAlternativeKind) -> str {
+    match kind {
+        .Pull => "pull"
+        .PullRebase => "pullRebase"
+        .Push => "push"
+        .SyncRebase => "syncRebase"
+        .PullFromSource => "pull-from-source"
+    }
+}
+
+@derive(Eq)
+pub struct GitFlowSyncAlternative {
+    pub kind: GitFlowSyncAlternativeKind = .Pull
+    pub command: Option<GitFlowSyncCommand> = .None
+    pub label: str = ""
+    pub named_label: str = ""
+    pub count: u64 = 0
+    pub branch: str = ""
+}
+
+pub struct GitFlowSyncControlInput {
+    pub repository_name: Option<str> = .None
+    pub has_remote: bool = false
+    pub has_tracking: bool = false
+    pub ahead: i64 = 0
+    pub behind: i64 = 0
+    pub is_syncing: bool = false
+    pub is_pulling_from_source: bool = false
+    pub action_phase: Option<GitFlowPhase> = .None
+    pub show_phase: bool = true
+    pub is_busy: bool = false
+    pub pull_source: Option<GitFlowPullSource> = .None
+}
+
+@derive(Eq)
+pub struct GitFlowSyncControl {
+    pub visible: bool = false
+    pub pending: bool = false
+    pub disabled: bool = false
+    pub primary: GitFlowSyncPrimary = .Sync
+    pub primary_action: str = ""
+    pub command: Option<GitFlowSyncCommand> = .None
+    pub pushes: bool = false
+    pub counts: str = ""
+    pub label: str = ""
+    pub named_label: str = ""
+    pub accessible_label: str = ""
+    pub phase_visible: bool = false
+    pub phase: Option<GitFlowPhase> = .None
+    pub phase_msgid: str = ""
+    pub alternatives: Vec<GitFlowSyncAlternative> = []
+    pub more_options: bool = false
+}
+
+/// Derive every visible label, action and menu alternative of the sync control
+/// from host status and injected pending state.
+pub fn git_flow_sync_control(input: GitFlowSyncControlInput) -> GitFlowSyncControl {
+    let view = GitFlowSyncControl {}
+    let has_pull_source = input.pull_source is .Some(_)
+    if !input.has_remote && !has_pull_source { return move view }
+    view.visible = true
+    view.pending = input.is_syncing || input.is_pulling_from_source
+    view.disabled = view.pending || input.is_busy
+    view.counts = git_flow_format_sync_counts(input.ahead, input.behind)
+    let pull_source_label = if input.pull_source is .Some(source) {
+        "Pull from ${source.branch} (${source.ahead})"
+    } else { "" }
+    if !input.has_remote {
+        view.primary = .PullFromSource
+        view.primary_action = "pull-from-source"
+        view.label = pull_source_label.clone()
+        view.named_label = git_flow_with_repository_name(pull_source_label, input.repository_name)
+        view.accessible_label = view.named_label.clone()
+    } else {
+        view.pushes = !input.has_tracking || (input.ahead > 0 && input.behind == 0)
+        view.primary = if view.pushes { .Push } else { .Sync }
+        view.command = .Some(if view.pushes { .Push } else { .Sync })
+        view.primary_action = view.primary.id()
+        view.label = if !view.counts.is_empty() { view.counts.clone() }
+            else if input.has_tracking { "Synced" } else { "Push" }
+        view.named_label = git_flow_with_repository_name(view.label.clone(), input.repository_name)
+        let base_accessible = if view.pushes {
+            if input.ahead > 0 { "Push (${input.ahead})" } else { "Push" }
+        } else if !view.counts.is_empty() {
+            "Sync ${view.counts}"
+        } else {
+            "Sync"
+        }
+        view.accessible_label = git_flow_with_repository_name(base_accessible, input.repository_name)
+    }
+    if view.pending && input.show_phase && input.action_phase is .Some(phase) {
+        view.phase_visible = true
+        view.phase = .Some(phase)
+        view.phase_msgid = phase.msgid()
+    }
+    if input.has_remote {
+        let alternatives: Vec<GitFlowSyncAlternative> = []
+        if input.has_tracking && input.behind > 0 {
+            let count = input.behind.to_u64()
+            let pull_label = "Pull ($count)"
+            alternatives.push(GitFlowSyncAlternative {
+                kind: .Pull, command: .Some(.Pull), label: pull_label.clone()
+                named_label: git_flow_with_repository_name(pull_label, input.repository_name), count
+            })
+            let rebase_label = "Pull Rebase ($count)"
+            alternatives.push(GitFlowSyncAlternative {
+                kind: .PullRebase, command: .Some(.PullRebase), label: rebase_label.clone()
+                named_label: git_flow_with_repository_name(rebase_label, input.repository_name), count
+            })
+        }
+        if input.has_tracking && input.ahead > 0 && input.behind > 0 {
+            let count = input.ahead.to_u64()
+            let push_label = "Push ($count)"
+            alternatives.push(GitFlowSyncAlternative {
+                kind: .Push, command: .Some(.Push), label: push_label.clone()
+                named_label: git_flow_with_repository_name(push_label, input.repository_name), count
+            })
+            let sync_label = "Sync (Rebase)"
+            alternatives.push(GitFlowSyncAlternative {
+                kind: .SyncRebase, command: .Some(.SyncRebase), label: sync_label.clone()
+                named_label: git_flow_with_repository_name(sync_label, input.repository_name), count: 0
+            })
+        }
+        if input.pull_source is .Some(source) {
+            alternatives.push(GitFlowSyncAlternative {
+                kind: .PullFromSource, command: .None, label: pull_source_label.clone()
+                named_label: git_flow_with_repository_name(pull_source_label, input.repository_name)
+                count: source.ahead, branch: source.branch.clone()
+            })
+        }
+        view.alternatives = move alternatives
+    }
+    view.more_options = !view.alternatives.is_empty()
+    move view
+}
+
+/// Derived state of the commit panel's split button and in-button status.
+@derive(Copy)
+pub struct GitFlowCommitViewInput {
+    pub preferred_action: GitFlowCommitAction = .Commit
+    pub availability: GitFlowCommitAvailability = GitFlowCommitAvailability {}
+    pub has_staged_changes: bool = false
+    pub can_commit_staged: bool = false
+    pub is_committing: bool = false
+    pub is_generating: bool = false
+    pub is_generating_pr: bool = false
+    pub is_creating_pr: bool = false
+    pub pr_loading: bool = false
+    pub action_phase: Option<GitFlowPhase> = .None
+    pub is_busy: bool = false
+    pub can_generate_message: bool = false
+    pub has_pending_pull_stash: bool = false
+}
+
+@derive(Eq)
+pub struct GitFlowCommitView {
+    pub available_actions: Vec<GitFlowCommitAction> = []
+    pub primary_action: GitFlowCommitAction = .Commit
+    pub alternatives: Vec<GitFlowCommitAction> = []
+    pub primary_label_msgid: str = "Commit"
+    pub add_all: bool = true
+    pub can_run_commit_action: bool = false
+    pub commit_pending: bool = false
+    pub commit_phase: Option<GitFlowPhase> = .None
+    pub phase_msgid: str = ""
+    pub generate_disabled: bool = true
+    pub message_disabled: bool = false
+    pub can_generate_message: bool = false
+    pub has_pending_pull_stash: bool = false
+    pub is_committing: bool = false
+    pub pr_loading: bool = false
+    pub is_generating: bool = false
+    pub is_generating_pr: bool = false
+    pub is_creating_pr: bool = false
+}
+
+/// Derive the commit panel's labels, enabled states and active step.
+pub fn git_flow_commit_view(input: GitFlowCommitViewInput) -> GitFlowCommitView {
+    let view = GitFlowCommitView {}
+    view.available_actions = git_flow_available_commit_actions(input.availability)
+    view.primary_action = git_flow_primary_commit_action(input.preferred_action, input.availability)
+    view.primary_label_msgid = view.primary_action.msgid()
+    for action in view.available_actions {
+        if action != view.primary_action { view.alternatives.push(action) }
+    }
+    view.add_all = !input.has_staged_changes
+    view.can_run_commit_action = input.can_commit_staged && !input.is_busy
+    view.is_committing = input.is_committing
+    view.pr_loading = input.is_creating_pr || input.pr_loading
+    view.commit_pending = input.is_committing ||
+        (view.primary_action == .CommitPushPr && view.pr_loading)
+    if view.commit_pending && input.action_phase is .Some(phase) {
+        view.commit_phase = .Some(phase)
+        view.phase_msgid = phase.msgid()
+    }
+    view.can_generate_message = input.can_generate_message
+    view.has_pending_pull_stash = input.has_pending_pull_stash
+    view.generate_disabled = input.is_generating || input.is_busy
+    view.message_disabled = input.is_committing
+    view.is_generating = input.is_generating
+    view.is_generating_pr = input.is_generating_pr
+    view.is_creating_pr = input.is_creating_pr
+    move view
+}
+
+priv fn gfr_word_byte(value: u8) -> bool {
+    (value >= 48u8 && value <= 57u8) || (value >= 97u8 && value <= 122u8) ||
+        (value >= 65u8 && value <= 90u8) || value == 95u8
+}
+
+priv fn gfr_space_byte(value: u8) -> bool {
+    value == 32u8 || value == 9u8 || value == 10u8 || value == 11u8 || value == 12u8 || value == 13u8
+}
+
+priv fn gfr_find_from(text: str, needle: str, start: u64) -> Option<u64> {
+    let found:Option<u64> = try text.find_from(needle,start)
+    found
+}
+
+priv fn gfr_has_after(text: str, needle: str, start: u64) -> bool {
+    gfr_find_from(text, needle, start) is .Some(_)
+}
+
+priv fn gfr_has_any_after(text: str, needles: Vec<str>, start: u64) -> bool {
+    for needle in needles {
+        if gfr_has_after(text, needle, start) { return true }
+    }
+    false
+}
+
+priv fn gfr_has_git_pull_dirty(lower: str) -> bool {
+    let start = 0u64
+    while true {
+        let .Some(at) = gfr_find_from(lower, "git", start) else { return false }
+        let before_ok = at == 0 || !gfr_word_byte(lower.byte(at - 1))
+        let after_git = at + 3
+        let cursor = after_git
+        while cursor < lower.len() && gfr_space_byte(lower.byte(cursor)) { cursor += 1 }
+        if before_ok && cursor > after_git {
+            let pull_at = gfr_find_from(lower, "pull", cursor)
+            if pull_at is .Some(found) && found == cursor {
+                let after_pull = cursor + 4
+                let boundary = after_pull >= lower.len() || !gfr_word_byte(lower.byte(after_pull))
+                if boundary && gfr_has_any_after(lower, ["local changes", "unstaged changes", "would be overwritten"], after_pull) {
+                    return true
+                }
+            }
+        }
+        start = at + 1
+    }
+    false
+}
+
+priv fn gfr_has_cannot_pull_dirty(lower: str) -> bool {
+    let start = 0u64
+    while true {
+        let .Some(at) = gfr_find_from(lower, "cannot pull", start) else { return false }
+        let after_pull = at + 11
+        let boundary = after_pull >= lower.len() || !gfr_word_byte(lower.byte(after_pull))
+        if boundary && gfr_has_any_after(lower, ["changes", "stash"], after_pull) { return true }
+        start = at + 1
+    }
+    false
+}
+
+priv fn gfr_has_local_changes_stage(lower: str) -> bool {
+    let start = 0u64
+    while true {
+        let .Some(at) = gfr_find_from(lower, "local changes", start) else { return false }
+        let after_changes = at + 13
+        for stage in ["before", "during"] {
+            let stage_start = after_changes
+            while true {
+                let .Some(stage_at) = gfr_find_from(lower, stage, stage_start) else { break }
+                if gfr_has_any_after(lower, ["merge", "pull"], stage_at + 6) { return true }
+                stage_start = stage_at + 1
+            }
+        }
+        start = at + 1
+    }
+    false
+}
+
+priv fn gfr_has_commit_stash_merge(lower: str) -> bool {
+    let start = 0u64
+    while true {
+        let .Some(at) = gfr_find_from(lower, "please commit or stash", start) else { return false }
+        if gfr_has_any_after(lower, ["merge", "pull"], at + 22) { return true }
+        start = at + 1
+    }
+    false
+}
+
+/// Whether a host pull error describes local changes that must be stashed
+/// before pulling again. Matches the reference pullDirtyWorktreePattern exactly:
+/// checkout-target conflicts and standalone overwrite errors are not pull conflicts.
+pub fn git_flow_is_pull_dirty_error(message: str) -> bool {
+    let split:Option<u64> = try message.find("\x00__LC_DETAILS__\x00")
+    let summary = if split is .Some(at) {
+        message[0..at].clone()
+    } else {
+        message.clone()
+    }
+    let lower = std.text.lower(summary)
+    if gfr_has_git_pull_dirty(lower) { return true }
+    if gfr_has_cannot_pull_dirty(lower) { return true }
+    if gfr_has_local_changes_stage(lower) { return true }
+    if gfr_has_commit_stash_merge(lower) { return true }
+    false
+}

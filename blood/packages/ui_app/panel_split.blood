@@ -1,0 +1,37 @@
+namespace ui_app
+
+/// Both client adapters use the mounted range control's identity. Plain
+/// decorative dividers are excluded from accessibility and keyboard order.
+pub fn split_handle(tree:ui.engine.Decl,id:ui.Id) -> bool {
+    poradrag.ui.handle_axis(tree,id)==.Some(poradrag.Axis.Vertical)
+}
+
+fn panel_divider(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,p:state.PanelSplit,
+    extent:f32,disabled:bool,send:(poradrag.SplitEvent)->Msg) {
+    let css=s.appearance_ui.css.view()
+    let m=css.metrics
+    let background=t.background
+    let grip=poradrag.ui.Grip {
+        thickness:m.split_thickness,mark:m.split_mark,
+        hover_length:m.split_hover_width,drag_length:m.split_active_width,
+        hover:.Some(css_over(background,poraui.core.rgba32(css.paint.split_hover))),
+        down:.Some(css_over(background,poraui.core.rgba32(css.paint.split_press))),
+        disabled,commit_on_cancel:true
+    }
+    poradrag.ui.splitter(mut v,"splitter",s.catalog.text("Resize split"),p.spoken,
+        p.size,extent,t,grip,send)
+}
+
+/// The shared header always precedes the inset sheets. Only the tool
+/// sheets participate in the resizer, never the main document.
+fn panel_sheets(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,extent:f32,
+    placement:Option<state.PaneFocusSplitPlacement>,disabled:bool,
+    sheet:(mut ui.View<Msg>,poraui.theme.Theme,f32,bool)->()) {
+    let heights=s.panel_split.heights(extent,s.appearance_ui.css.view().metrics.split_thickness,placement)
+    let surface=panel_sheet_theme(s,t)
+    sheet(mut v,surface,heights.first,!heights.secondary_first)
+    if placement.is_some() {
+        panel_divider(s,mut v,t,s.panel_split,extent,disabled) {event=>.ResizePanel(event)}
+        sheet(mut v,surface,heights.second,heights.secondary_first)
+    }
+}

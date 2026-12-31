@@ -1,0 +1,329 @@
+namespace state
+
+priv const HP_R_MIB: u64 = 1024 * 1024
+
+priv fn hp_r_snapshot(thread_id: str, items: Vec<str>) -> str {
+    br_snapshot(thread_id, "idle", 1u64, .None, items, [], true, .None)
+}
+
+priv fn hp_r_item_json(id: str, text: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"type\":\"assistant_message\",\"state\":\"completed\",\"payload\":{},\"streams\":{\"assistant_text\":${std.json.encode(text)}}}"
+}
+
+priv fn hp_r_payload_item_json(id: str, text: str) -> str {
+    let payload = "{\"role\":\"assistant\",\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]}"
+    "{\"id\":${std.json.encode(id)},\"type\":\"assistant_message\",\"state\":\"completed\",\"payload\":$payload,\"streams\":{}}"
+}
+
+priv fn hp_r_large_text(index: u64) -> str {
+    "${index}:${std.text.repeat("x", 3u64 * HP_R_MIB)}"
+}
+
+priv fn hp_r_large_rows_json() -> Vec<str> {
+    let rows: Vec<str> = []
+    for index in 0..3u64 {
+        rows.push(hp_r_item_json("large-${index}", hp_r_large_text(index)))
+    }
+    move rows
+}
+
+priv fn hp_r_aggregate_item_json(thread_id: str) -> str {
+    let text = "${thread_id}:${std.text.repeat("x", 5u64 * HP_R_MIB)}"
+    hp_r_payload_item_json("${thread_id}-reply", text)
+}
+
+priv fn hp_r_hydrate(mut state: HistoryPagesState, mut bstore: BoundedHistoryStore,
+    mut store: ChatWindowStore, mut c: Connection, thread_id: str,
+    snapshot_json: str) -> HistoryPagesHydrateOutcome {
+    let started = history_pages_hydrate_start(mut state, mut bstore, mut store, mut c, thread_id)
+    if started == .Cached { return .Cached }
+    assert started == .Pending
+    let .Some(request) = c.take() else {
+        assert false
+        return .Failed
+    }
+    assert request.operation == "thread-history" && request.method == "GET"
+    assert request.path.contains("/api/threads/${thread_id}/history")
+    assert c.accept(request, 200, snapshot_json, "")
+    history_pages_hydrate_step(mut state, mut bstore, mut store, mut c, thread_id)
+}
+
+priv fn hp_r_item_text(store: ChatWindowStore, thread_id: str, item_id: str) -> str {
+    let .Some(thread) = store.threads.get_cloned(thread_id) else { return "" }
+    let .Some(item) = thread.items.get_cloned(item_id) else { return "" }
+    item.streams.assistant_text.clone()
+}
+
+priv fn hp_r_store_row(mut store: ChatWindowStore, thread_id: str, content: str, stream: str) {
+    let payload = "{\"role\":\"assistant\",\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(content)}}]}"
+    let item_id = "${thread_id}-row"
+    let item = ChatWindowItem {
+        id: item_id.clone()
+        item_type: "assistant_message"
+        state: "completed"
+        payload_json: payload
+    }
+    item.streams.assistant_text = stream.clone()
+    let ids: Vec<str> = []
+    ids.push(item_id.clone())
+    let items = Map.new<str, ChatWindowItem>()
+    items.insert(item_id.clone(), item)
+    let thread = ChatWindowThreadRuntime {
+        thread_id: thread_id.clone()
+        item_ids: ids
+        items: items
+        structural_version: 1
+    }
+    history_pages_store_thread(mut store, thread)
+}
+
+test "history pages: evicts a few large inactive messages and reloads their exact canonical text" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let id = "inactive-byte-replay"
+    let snapshot = hp_r_snapshot(id, hp_r_large_rows_json())
+    history_pages_retain(mut state, id)
+    assert hp_r_hydrate(mut state, mut bstore, mut store, mut c, id, snapshot) == .Installed
+    let .Some(thread) = store.threads.get_cloned(id) else {
+        assert false
+        return
+    }
+    assert thread.item_ids.len() == 3u64
+    assert hp_r_item_text(store, id, "large-0") == hp_r_large_text(0)
+    history_pages_release(mut state, mut bstore, mut store, mut c, id)
+    assert !store.threads.contains(id)
+    history_pages_retain(mut state, id)
+    assert hp_r_hydrate(mut state, mut bstore, mut store, mut c, id, snapshot) == .Installed
+    for index in 0..3u64 {
+        assert hp_r_item_text(store, id, "large-${index}") == hp_r_large_text(index)
+    }
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "history pages: keeps a large transcript while either of its two readers remains" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let id = "inactive-byte-two-readers"
+    let snapshot = hp_r_snapshot(id, hp_r_large_rows_json())
+    history_pages_retain(mut state, id)
+    history_pages_retain(mut state, id)
+    assert hp_r_hydrate(mut state, mut bstore, mut store, mut c, id, snapshot) == .Installed
+    let .Some(before) = store.threads.get_cloned(id) else {
+        assert false
+        return
+    }
+    history_pages_release(mut state, mut bstore, mut store, mut c, id)
+    let evicted = history_pages_evict_oversized_inactive(mut state, mut bstore,
+        mut store, mut c, [id.clone()])
+    assert evicted.len() == 0u64
+    let .Some(after) = store.threads.get_cloned(id) else {
+        assert false
+        return
+    }
+    assert after.item_ids.len() == before.item_ids.len()
+    assert hp_r_item_text(store, id, "large-0") == hp_r_large_text(0)
+    history_pages_release(mut state, mut bstore, mut store, mut c, id)
+    assert !store.threads.contains(id)
+}
+
+test "history pages: keeps a small completed transcript cached without a second history read" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let id = "inactive-byte-small"
+    let rows: Vec<str> = []
+    rows.push(hp_r_item_json("small", "small ordinary reply"))
+    let snapshot = hp_r_snapshot(id, rows)
+    history_pages_retain(mut state, id)
+    assert hp_r_hydrate(mut state, mut bstore, mut store, mut c, id, snapshot) == .Installed
+    history_pages_release(mut state, mut bstore, mut store, mut c, id)
+    history_pages_retain(mut state, id)
+    assert hp_r_hydrate(mut state, mut bstore, mut store, mut c, id, snapshot) == .Cached
+    assert c.take().is_none() && c.receipts_idle()
+    assert hp_r_item_text(store, id, "small") == "small ordinary reply"
+}
+
+test "history pages: evicts least recently used inactive history by aggregate size before the count limit" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let ids = [
+        "inactive-byte-aggregate-0", "inactive-byte-aggregate-1",
+        "inactive-byte-aggregate-2", "inactive-byte-aggregate-3",
+        "inactive-byte-aggregate-4", "inactive-byte-aggregate-5",
+        "inactive-byte-aggregate-6"
+    ]
+    let reads = 0u64
+    for index in 0..6u64 {
+        let id = ids[index].clone()
+        history_pages_retain(mut state, id)
+        let rows: Vec<str> = []
+        rows.push(hp_r_aggregate_item_json(id))
+        let snapshot = hp_r_snapshot(id, rows)
+        let outcome = hp_r_hydrate(mut state, mut bstore, mut store, mut c, id, snapshot)
+        assert outcome == .Installed
+        reads += 1u64
+        assert c.take().is_none()
+        history_pages_release(mut state, mut bstore, mut store, mut c, id)
+    }
+    history_pages_retain(mut state, ids[0].clone())
+    let rows0: Vec<str> = []
+    rows0.push(hp_r_aggregate_item_json(ids[0].clone()))
+    assert hp_r_hydrate(mut state, mut bstore, mut store, mut c, ids[0].clone(),
+        hp_r_snapshot(ids[0].clone(), rows0)) == .Cached
+    history_pages_release(mut state, mut bstore, mut store, mut c, ids[0].clone())
+    history_pages_retain(mut state, ids[6].clone())
+    let rows6: Vec<str> = []
+    rows6.push(hp_r_aggregate_item_json(ids[6].clone()))
+    assert hp_r_hydrate(mut state, mut bstore, mut store, mut c, ids[6].clone(),
+        hp_r_snapshot(ids[6].clone(), rows6)) == .Installed
+    reads += 1u64
+    history_pages_release(mut state, mut bstore, mut store, mut c, ids[6].clone())
+    assert reads == 7u64
+    assert !store.threads.contains(ids[1])
+    for index in [0u64, 2u64, 3u64, 4u64, 5u64, 6u64] {
+        let .Some(thread) = store.threads.get_cloned(ids[index]) else {
+            assert false
+            return
+        }
+        assert thread.item_ids.len() == 1u64
+    }
+}
+
+test "history pages: readmits background windows after eviction and bounds never-opened threads together" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let ids = [
+        "inactive-byte-background-0", "inactive-byte-background-1",
+        "inactive-byte-background-2", "inactive-byte-background-3",
+        "inactive-byte-background-4", "inactive-byte-background-5",
+        "inactive-byte-background-6"
+    ]
+    let text5 = std.text.repeat("x", 5u64 * HP_R_MIB)
+    hp_r_store_row(mut store, ids[0].clone(), text5, text5)
+    let _ = history_pages_evict_oversized_inactive(mut state, mut bstore, mut store, mut c,
+        [ids[0].clone()])
+    assert !store.threads.contains(ids[0])
+    let text3 = std.text.repeat("y", 3u64 * HP_R_MIB)
+    for index in 0..7u64 {
+        hp_r_store_row(mut store, ids[index].clone(), text3, text3)
+        let _ = history_pages_evict_oversized_inactive(mut state, mut bstore, mut store, mut c,
+            [ids[index].clone()])
+    }
+    assert !store.threads.contains(ids[0])
+    for index in 2..7u64 {
+        let .Some(thread) = store.threads.get_cloned(ids[index].clone()) else {
+            assert false
+            return
+        }
+        assert thread.item_ids.len() == 1u64
+    }
+}
+
+test "history pages: preserves an unresolved approval when its inactive transcript is evicted" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let id = "inactive-byte-permission"
+    let snapshot = hp_r_snapshot(id, hp_r_large_rows_json())
+    history_pages_retain(mut state, id)
+    assert hp_r_hydrate(mut state, mut bstore, mut store, mut c, id, snapshot) == .Installed
+    c.runtime_batch(id, 43u64,
+        "[{\"type\":\"request.opened\",\"threadId\":\"$id\",\"requestId\":\"approval\",\"requestType\":\"tool_call_approval\",\"payload\":{\"summary\":\"Review the proposed edit\"}}]")?
+    assert c.timeline.requests.len() == 1u64
+    history_pages_release(mut state, mut bstore, mut store, mut c, id)
+    assert !store.threads.contains(id)
+    assert c.timeline.requests.len() == 1u64
+    assert c.timeline.requests[0].request == "approval"
+}
+
+test "history pages: reset cancels pending reads and clears boundary and window state" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let id = "history-reset-thread"
+    assert bounded_reads_record_tail(mut bstore, c, id, id, br_bounded_meta(.None), 1u64)
+    history_pages_set_paging(mut state, id, true)
+    history_pages_seed_cursor_simple(mut state, mut bstore, mut c, id, .Some(100u64), false)
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(load_request) = c.take() else { assert false; return }
+    assert load_request.operation == "thread-history-items"
+    assert history_pages_hydrate_start(mut state, mut bstore, mut store, mut c, id) == .Pending
+    assert state.pending_hydrations.len() == 1u64 && state.pending_loads.len() == 1u64
+    assert state.window_ledgers.contains(id)
+    history_pages_reset_thread(mut state, mut bstore, mut store, mut c, id, false)
+    assert state.pending_hydrations.len() == 0u64 && state.pending_loads.len() == 0u64
+    assert !state.window_ledgers.contains(id)
+    assert history_pages_boundary(state, id).position == .Unknown
+    assert history_pages_boundary(state, id).hydrated == false
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Cancelled
+    assert history_pages_hydrate_step(mut state, mut bstore, mut store, mut c, id) == .Idle
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Exhausted
+    assert !store.threads.contains(id)
+}
+
+test "history pages: release preserves recovery-owned hydration and cancels pane hydration" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let owned_id = "history-release-owned"
+    assert history_pages_hydrate_start_owned(mut state, mut bstore, mut store, mut c,
+        owned_id, true) == .Pending
+    let .Some(owned_request) = c.take() else { assert false; return }
+    assert c.accept(owned_request, 200, hp_r_snapshot(owned_id,
+        [hp_r_item_json("owned-row", "owned text")]), "")
+    history_pages_release(mut state, mut bstore, mut store, mut c, owned_id)
+    assert state.pending_hydrations.len() == 1u64
+    assert history_pages_hydrate_step(mut state, mut bstore, mut store, mut c,
+        owned_id) == .Installed
+    assert hp_r_item_text(store, owned_id, "owned-row") == "owned text"
+
+    let pane_id = "history-release-pane"
+    assert history_pages_hydrate_start(mut state, mut bstore, mut store, mut c,
+        pane_id) == .Pending
+    let .Some(pane_request) = c.take() else { assert false; return }
+    assert c.accept(pane_request, 200, hp_r_snapshot(pane_id,
+        [hp_r_item_json("pane-row", "pane text")]), "")
+    history_pages_release(mut state, mut bstore, mut store, mut c, pane_id)
+    assert state.pending_hydrations.len() == 0u64
+    assert history_pages_hydrate_step(mut state, mut bstore, mut store, mut c, pane_id) == .Idle
+    assert !store.threads.contains(pane_id)
+}
+
+test "history pages: snapshot seed fences pending hydration against stale install" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let id = "history-hydration-fence"
+    assert history_pages_hydrate_start(mut state, mut bstore, mut store, mut c, id) == .Pending
+    let .Some(stale_request) = c.take() else { assert false; return }
+    assert c.accept(stale_request, 200, hp_r_snapshot(id,
+        [hp_r_item_json("stale-row", "stale text")]), "")
+    let fresh_json = br_snapshot(id, "idle", 2u64, .Some(50u64),
+        [hp_r_item_json("fresh-row", "fresh text")], [], true, .None)
+    let .Some(fresh) = history_pages_parse_snapshot(fresh_json, c.nonce) else {
+        assert false
+        return
+    }
+    let result = history_pages_apply_snapshot(mut state, mut store, mut bstore, mut c,
+        fresh, HistoryPagesSnapshotOptions { from_server: true })
+    assert result.installed
+    assert state.pending_hydrations.len() == 0u64
+    assert history_pages_hydrate_step(mut state, mut bstore, mut store, mut c, id) == .Cached
+    assert store.threads.contains(id)
+    let ids = hp_rb_ids(store, id)
+    assert ids.len() == 1u64 && ids[0] == "fresh-row"
+    assert hp_r_item_text(store, id, "fresh-row") == "fresh text"
+}

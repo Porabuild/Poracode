@@ -1,0 +1,173 @@
+/// Which projects the conversation list shows. Desktop opens it from the row
+/// above the list, a phone from the header of its home page.
+namespace ui_app
+
+priv const ALL_PROJECTS: str = "__all__"
+priv const UNFILED: str = "workspace:"
+
+/// The button that opens the filter, which takes the focus back.
+fn filter_button(phone: bool) -> ui.Id {
+    let root = ui.Id.root().child("surface").child("workspace")
+    if phone { root.child("body").child("heading").child("filter").child("action") }
+        else { root.child("sidebar").child("filter").child("all").child("action") }
+}
+
+fn Model.filtering(s: Model) -> bool {
+    s.navigation.done || s.mobile_ui.flat_filter.is_some() || (s.workspaces.filter.names.len() > 1 && !s.workspaces.filter.current(true).is_empty())
+}
+
+priv struct FilterChoices {
+    model: state.SidebarRowsFlatModel
+    rows: state.WorkspacePickerFilterRows
+}
+
+priv fn Model.filter_choices(s: Model) -> FilterChoices {
+    let home = std.json.Cursor.new(s.prefs.local).bool_or("homeScopeEnabled", true) ?? true
+    let input = s.workspaces.navigation_input(s.connection, state.WorkspaceNavigation { compact: s.workspace_phone, home_enabled: home })
+    let ui_state = state.SidebarRowsUiState { active_workspace: s.workspaces.filter.current(false).to_owned(), flat_list_show_done: s.navigation.done }
+    if s.mobile_ui.flat_filter is .Some(ids) { ui_state.flat_filter = .Some(ids.clone()) }
+    let model = state.sidebar_rows_flat_model(input, ui_state)
+    let listed: Vec<state.Project> = []
+    for project in s.connection.workspace.projects {
+        if model.workspace_projects.any({ row => row.id == project.id }) { listed.push(project.clone()) }
+    }
+    let usable = Set.new<str>()
+    for id in model.filterable_project_ids { let _ = usable.insert(id.clone()) }
+    let keys = std.OrderedMap.new<str, str>()
+    let entries = state.workspace_picker_entries(listed, keys)
+    let rows = state.workspace_picker_filter_rows(entries, state.workspace_picker_derive_groups(entries, std.OrderedMap.new<str, str>()), usable)
+    FilterChoices { model: move model, rows: move rows }
+}
+
+/// Every machine a project lives on is counted and picked together.
+priv fn filter_count(choices: FilterChoices, row: state.WorkspacePickerFilterRow) -> u64 {
+    let total = 0u64
+    for member in row.members {
+        for count in choices.model.thread_counts { if count.project_id == member.meta.id { total += count.count } }
+    }
+    total
+}
+
+/// Home has no actions of its own.
+priv fn actions_label(s: Model, project: protocol.WorkspacePickerMeta) -> str {
+    if project.home { return "" }
+    s.catalog.text("Project actions for {0}").to_owned().replace("{0}", project.name)
+}
+
+priv fn menu_heading(move label: str) -> MenuEntry { MenuEntry { label: move label, heading: true, disabled: true } }
+
+fn filter_menu_entries(s: Model) -> Vec<MenuEntry> {
+    let out: Vec<MenuEntry> = []
+    let choices = s.filter_choices()
+    let picked = choices.model.active_project_filter.clone()
+    if s.workspace_phone {
+        out.push(MenuEntry { id: "active", label: s.catalog.text("Active").to_owned(), chosen: .Some(!s.navigation.done), stays: true })
+        out.push(MenuEntry { id: "done", label: s.catalog.text("Done").to_owned(), chosen: .Some(s.navigation.done), stays: true
+            note: "${choices.model.done_thread_count}" })
+        out.push(MenuEntry { separator: true })
+        let spaces = s.workspaces.filter
+        if spaces.names.len() > 1 {
+            let current = spaces.current(true).to_owned()
+            out.push(menu_heading(s.catalog.text("Workspace").to_owned()))
+            out.push(MenuEntry { id: UNFILED.clone(), label: s.catalog.text("All workspaces").to_owned(), chosen: .Some(current.is_empty())
+                stays: true, icon: .Some(.Builtin(.Layers)) })
+            for space in spaces.names {
+                out.push(MenuEntry { id: "$UNFILED${space.id}", label: space.name.clone(), chosen: .Some(current == space.id), stays: true })
+            }
+            out.push(MenuEntry { separator: true })
+            out.push(menu_heading(s.catalog.text("Projects").to_owned()))
+        }
+    }
+    out.push(MenuEntry { id: ALL_PROJECTS.clone(), label: s.catalog.text("All projects").to_owned(), chosen: .Some(picked.is_none()), stays: true })
+    let selected = state.workspace_picker_selected_set(choices.rows, picked)
+    if !s.workspace_phone && (!choices.rows.available.is_empty() || !choices.rows.unavailable.is_empty()) { out.push(MenuEntry { separator: true }) }
+    for row in choices.rows.available {
+        out.push(MenuEntry {
+            id: row.id.clone(), label: row.project.meta.name.clone(), project: row.project.meta.id.clone(), note: "${filter_count(choices, row)}"
+            chosen: .Some(state.workspace_picker_row_is_selected(row, selected)), stays: true
+            more: actions_label(s, row.project.meta)
+        })
+    }
+    if !choices.rows.available.is_empty() && !choices.rows.unavailable.is_empty() && !s.workspace_phone { out.push(MenuEntry { separator: true }) }
+    for row in choices.rows.unavailable {
+        out.push(MenuEntry {
+            id: row.id.clone(), label: row.project.meta.name.clone(), project: row.project.meta.id.clone(), disabled: true, chosen: .Some(false)
+            more: actions_label(s, row.project.meta)
+        })
+    }
+    out
+}
+
+fn Model.filter_menu_choice(mut s: Model, choice: str) {
+    if choice == "active" || choice == "done" {
+        s.navigation.done = choice == "done"
+        s.navigation.visible = 80
+        let _ = state.mobile_home_set_done(mut s.mobile_ui, s.navigation.done)
+    } else if choice.starts_with(UNFILED) {
+        let id = choice[UNFILED.len()..choice.len()].clone()
+        let _ = s.workspaces.filter.select(id, true)
+    } else {
+        let choices = s.filter_choices()
+        let change = if choice == ALL_PROJECTS { state.workspace_picker_select_all_change() }
+            else { state.workspace_picker_toggle_selection(choices.rows, choices.model.active_project_filter, choice) }
+        if !change.applied { return }
+        let _ = state.sidebar_rows_ui_set_filter(mut s.mobile_ui, change.next)
+    }
+    s.side_changed()
+}
+
+/// What the row above the list says: every project, the one shown, or how many.
+fn Model.name_filter(mut s: Model) {
+    let every = s.catalog.text("All projects").to_owned()
+    let .Some(_) = s.mobile_ui.flat_filter else { s.side.filter_name = move every; return }
+    let choices = s.filter_choices()
+    if choices.model.active_project_filter.is_none() { s.side.filter_name = move every; return }
+    let ids = state.workspace_picker_selected_row_ids(choices.rows, choices.model.active_project_filter)
+    if ids.is_empty() { s.side.filter_name = move every; return }
+    if ids.len() == 1 {
+        for row in choices.rows.available { if row.id == ids[0] { s.side.filter_name = row.project.meta.name.clone(); return } }
+    }
+    s.side.filter_name = state.plural_text(s.catalog, "{0, plural, one {# project} other {# projects}}", ids.len())
+}
+
+/// A row that is picked with one press and has its own menu behind "…".
+fn filter_line(s: Model, mut v: ui.View<Msg>, entry: MenuEntry, t: poraui.theme.Theme, base: ActionStyle, phone: bool) {
+    let clear = ui.Color.clear()
+    let on = entry.chosen == .Some(true)
+    let more = !entry.more.is_empty()
+    let side = if phone { 44.0f32 } else { 20.0 }
+    let font = ui.Font { size_pt: base.size, face: base.face, explicit_face: true }
+    let small = ui.Font { size_pt: 10.0, face: ui.FACE_REGULAR, explicit_face: true }
+    v.stack(entry.id, ui.Box { w: .Fill, h: .Fixed(base.height), align: .End, justify: .Center }) { mut v =>
+        let fill = poraui.ink(t.default_hover ?? t.default)
+        v.button_box("action", entry.label, .Fill, .Fill, v.style(ui.Style {
+            color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: base.radius
+            hover_bg: .Some(if entry.disabled { clear } else { fill }), pressed_bg: .Some(if entry.disabled { clear } else { poraui.ink(t.surface_secondary) })
+        }), Msg.ContextMenu(.Choose { id: entry.id.clone() }))
+        v.describe(ui.SELECTABLE | (if on { ui.SELECTED } else { 0u8 }) | (if entry.disabled { ui.DISABLED } else { 0u8 }), entry.note)
+        v.row("content", ui.Box { w: .Fill, h: .Fill, gap: base.gap, align: .Center
+            pad: ui.Insets { left: base.inset, right: base.inset + (if more { side } else { 0.0 }) }
+            style: v.style(ui.Style { clip_children: true, opacity: if entry.disabled { 0.5 } else { 1.0 } }) }) { mut v =>
+            v.decorative()
+            if s.connection.workspace.projects.find_index({ row => row.id == entry.project }) is .Some(i) {
+                project_avatar(s, mut v, "mark", s.connection.workspace.projects[i], t, true)
+            }
+            v.row("name", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                let note = if entry.note.is_empty() { 0.0f32 } else { v.measure_text(entry.note, small) + 8.0 }
+                let room = std.f32.max(24.0, (if phone { v.width() - 150.0 } else { 232.0 - 2.0 * base.inset - side - 52.0 }) - note)
+                let wide = std.f32.min(room, v.measure_text(entry.label, font) + 1.0)
+                v.text_box("label", entry.label, .Fixed(wide), .Fixed(base.size + 5.0), v.style(ui.Style { font, color: .Some(poraui.ink(t.foreground)), text_trim: .Cap }))
+                if !entry.note.is_empty() {
+                    v.text_box("note", entry.note, .Hug, .Fixed(15.0), v.style(ui.Style { font: small, color: .Some(poraui.ink(t.muted)), text_trim: .Cap }))
+                }
+            }
+            if on { draw_icon(mut v, "end", .Check, if phone { 16.0 } else { 12.0 }, if phone { t.accent } else { t.muted }, "") }
+        }
+        if more {
+            v.row("more-place", ui.Box { w: .Fixed(side + (if phone { 0.0 } else { 4.0 })), h: .Fill, align: .Center }) { mut v =>
+                action(mut v, "more", entry.more, "", t, ActionStyle { label: false, center: true, muted: true, icon: .Some(.Ellipsis)
+                    glyph: 14.0, width: side, height: side, inset: 0.0, radius: 4.0 }, Msg.ContextMenu(.Aside { id: entry.id.clone() }))
+            }
+        }
+    }
+}

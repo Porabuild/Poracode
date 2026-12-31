@@ -1,0 +1,345 @@
+/// Repository selection reducers for the thread composer. Pure projections
+/// over the host's repository list and branch list; they issue no calls and
+/// write no host state.
+namespace state
+
+pub const GROUP_INDEX_MAX_PRESELECTED_REPOSITORIES: u64 = 8
+pub const GROUP_INDEX_ROOT_REPOSITORY_ID: str = ""
+
+pub struct GroupIndexBranch {
+    pub name: str = ""
+    pub is_remote: bool = false
+    pub remote: Option<str> = .None
+}
+
+pub struct GroupIndexBranchList {
+    pub current: str = ""
+    pub branches: Vec<GroupIndexBranch> = []
+    pub default_branch: str = ""
+}
+
+pub struct GroupIndexRepositoryBaseInput {
+    pub repository: protocol.ProjectOptionsRepository
+    pub chosen: str = ""
+    pub branches: Option<GroupIndexBranchList> = .None
+    pub has_read_error: bool = false
+    pub current_branch: str = ""
+    pub with_changes: bool = false
+    pub project_base: str = ""
+}
+
+pub struct GroupIndexRepositoryBase {
+    pub state: str = "none"
+    pub name: str = ""
+    pub reference: str = ""
+}
+
+pub struct GroupIndexSharedBranch {
+    pub name: str = ""
+    pub count: u64 = 0
+}
+
+priv fn group_index_visible_lists_root(visible: [protocol.ProjectOptionsRepository]) -> bool {
+    let has_root = false
+    let has_found = false
+    for repository in visible {
+        if repository.id.is_empty() { has_root = true }
+        if repository.source == "found" { has_found = true }
+    }
+    has_root && !has_found
+}
+
+/// Repositories a user can see, the one at the project folder first.
+pub fn group_index_visible_repositories(data: protocol.GroupIndexRepositories) -> Vec<protocol.ProjectOptionsRepository> {
+    if data.layout == "single" { return [] }
+    let rows: Vec<protocol.ProjectOptionsRepository> = []
+    if data.layout == "superproject" {
+        for repository in data.repositories {
+            if !repository.id.is_empty() { continue }
+            if !repository.hidden { rows.push(repository.clone()) }
+            break
+        }
+    }
+    for repository in data.repositories {
+        if repository.hidden || repository.id.is_empty() { continue }
+        rows.push(repository.clone())
+    }
+    move rows
+}
+
+/// Whether the repository at the project folder is one of equals: the others
+/// were added next to it. With repositories found inside it, it only holds them.
+pub fn group_index_lists_root_repository(data: protocol.GroupIndexRepositories) -> bool {
+    let visible = group_index_visible_repositories(data)
+    group_index_visible_lists_root(visible)
+}
+
+/// The repositories that pickers and labels name.
+pub fn group_index_choosable_repositories(data: protocol.GroupIndexRepositories) -> Vec<protocol.ProjectOptionsRepository> {
+    let visible = group_index_visible_repositories(data)
+    if group_index_visible_lists_root(visible) { return move visible }
+    let result: Vec<protocol.ProjectOptionsRepository> = []
+    for repository in visible {
+        if !repository.id.is_empty() { result.push(repository.clone()) }
+    }
+    move result
+}
+
+/// What a new worktree is made of when these are ticked. A listed root is always
+/// part of it, and any root can be used alone.
+pub fn group_index_launch_repositories(
+    data: protocol.GroupIndexRepositories,
+    selected: [str],
+) -> Vec<protocol.ProjectOptionsRepository> {
+    let picked: Vec<protocol.ProjectOptionsRepository> = []
+    for repository in group_index_choosable_repositories(data) {
+        if repository.state != "ready" { continue }
+        let is_selected = repository.id.is_empty()
+        if !is_selected {
+            for id in selected {
+                if id == repository.id {
+                    is_selected = true
+                    break
+                }
+            }
+        }
+        if is_selected { picked.push(repository.clone()) }
+    }
+    if !picked.is_empty() { return move picked }
+    let fallback: Vec<protocol.ProjectOptionsRepository> = []
+    for repository in group_index_visible_repositories(data) {
+        if repository.id.is_empty() && repository.state == "ready" {
+            fallback.push(repository.clone())
+        }
+    }
+    move fallback
+}
+
+priv fn group_index_usable_repository_count(data: protocol.GroupIndexRepositories) -> u64 {
+    let own = if data.layout == "superproject" { 1u64 } else { 0u64 }
+    let others = 0u64
+    for repository in group_index_choosable_repositories(data) {
+        if !repository.id.is_empty() && repository.state == "ready" { others += 1 }
+    }
+    own + others
+}
+
+/// Whether the composer offers repositories instead of one branch.
+pub fn group_index_repository_control_kind(data: protocol.GroupIndexRepositories) -> str {
+    if data.layout == "single" { return "none" }
+    if data.layout == "separate" || group_index_usable_repository_count(data) >= 2 { return "choose" }
+    if data.layout == "folder" { "branch-only" } else { "none" }
+}
+
+/// What a new thread starts with: the last thread's repositories, else all of a
+/// few. Leaves out the project's own one, which is not the user's to tick.
+pub fn group_index_default_selection(data: protocol.GroupIndexRepositories) -> Vec<str> {
+    let usable: Vec<str> = []
+    for repository in group_index_choosable_repositories(data) {
+        if !repository.id.is_empty() && repository.state == "ready" {
+            usable.push(repository.id.clone())
+        }
+    }
+    let last_selection = data.last_selection.clone()
+    if last_selection is .Some(selection) && !selection.is_empty() {
+        let only_root = for id in selection {
+            if !id.is_empty() {
+                break false
+            }
+        } else { true }
+        if only_root { return [] }
+    }
+    let last: Vec<str> = []
+    if last_selection is .Some(selection) {
+        for id in usable {
+            if selection.contains(id.clone()) { last.push(id.clone()) }
+        }
+    }
+    if !last.is_empty() { return move last }
+    if usable.len() <= GROUP_INDEX_MAX_PRESELECTED_REPOSITORIES { return move usable }
+    []
+}
+
+pub fn group_index_checked_out_branch(branch: str) -> str {
+    if branch.is_empty() || branch == "HEAD" || branch == "detached" || branch == "(detached)" {
+        return ""
+    }
+    branch.clone()
+}
+
+pub fn group_index_qualified_remote_name(branch: GroupIndexBranch) -> str {
+    if !branch.is_remote { return "" }
+    if branch.remote is .Some(remote) {
+        if !remote.is_empty() { return "${remote}/${branch.name}" }
+    }
+    ""
+}
+
+priv fn group_index_branch_name_from_remote_ref(reference: str, branches: [GroupIndexBranch]) -> str {
+    if reference.starts_with("refs/remotes/") {
+        let qualified = reference[13..reference.len()].clone()
+        let slash = qualified.find("/") ?? qualified.len()
+        if slash > 0 { return qualified[slash + 1..qualified.len()].clone() }
+        return reference.clone()
+    }
+    if reference.starts_with("refs/heads/") {
+        return reference[11..reference.len()].clone()
+    }
+    for branch in branches {
+        if !branch.is_remote && branch.name == reference { return reference.clone() }
+    }
+    for branch in branches {
+        if branch.is_remote && branch.remote is .Some(remote) && !remote.is_empty() {
+            if "${remote}/${branch.name}" == reference { return branch.name.clone() }
+        }
+    }
+    reference.clone()
+}
+
+priv fn group_index_local_branch_name(reference: str, branches: [GroupIndexBranch]) -> str {
+    for branch in branches {
+        if !branch.is_remote && branch.name == reference { return reference.clone() }
+    }
+    let remote_name = group_index_branch_name_from_remote_ref(reference, branches)
+    if remote_name != reference { return remote_name }
+    if reference.starts_with("origin/") { return reference[7..reference.len()].clone() }
+    reference.clone()
+}
+
+priv fn group_index_has_branch(branches: [GroupIndexBranch], wanted: str, name: str) -> bool {
+    for branch in branches {
+        if branch.name == wanted || branch.name == name ||
+            group_index_qualified_remote_name(branch) == wanted { return true }
+    }
+    false
+}
+
+priv fn group_index_resolve_worktree_origin_ref(branch_name: str, branches: [GroupIndexBranch]) -> str {
+    for branch in branches {
+        if group_index_qualified_remote_name(branch) == branch_name && !branch_name.is_empty() {
+            return branch_name.clone()
+        }
+    }
+    let local_name = group_index_local_branch_name(branch_name, branches)
+    for branch in branches {
+        if branch.is_remote && branch.name == local_name {
+            let is_origin = if branch.remote is .Some(remote) { remote == "origin" } else { true }
+            if is_origin {
+                let qualified = group_index_qualified_remote_name(branch)
+                if !qualified.is_empty() { return qualified }
+            }
+        }
+    }
+    for branch in branches {
+        if branch.is_remote && branch.name == local_name {
+            let qualified = group_index_qualified_remote_name(branch)
+            if !qualified.is_empty() { return qualified }
+        }
+    }
+    local_name
+}
+
+/// The branch a new worktree of this repository starts from.
+pub fn group_index_resolve_repository_base(input: GroupIndexRepositoryBaseInput) -> GroupIndexRepositoryBase {
+    let current_branch = group_index_checked_out_branch(input.current_branch)
+    if input.with_changes {
+        if current_branch.is_empty() {
+            return GroupIndexRepositoryBase { state: "none", name: "", reference: "" }
+        }
+        return GroupIndexRepositoryBase {
+            state: "ready", name: current_branch.clone(), reference: current_branch
+        }
+    }
+    let branches_option = input.branches.clone()
+    let has_list = branches_option is .Some(_)
+    let branch_list: Vec<GroupIndexBranch> = []
+    let default_branch = ""
+    if branches_option is .Some(list) {
+        default_branch = list.default_branch.clone()
+        for branch in list.branches { branch_list.push(branch.clone()) }
+    }
+    let project_base = if !input.project_base.is_empty() && input.repository.id.is_empty() &&
+        (!has_list || group_index_has_branch(branch_list, input.project_base, input.project_base)) {
+        input.project_base.clone()
+    } else { "" }
+    let wanted = if !input.chosen.is_empty() { input.chosen.clone() }
+        else if !input.repository.base_branch.is_empty() { input.repository.base_branch.clone() }
+        else if !project_base.is_empty() { project_base }
+        else if !default_branch.is_empty() { default_branch }
+        else if !current_branch.is_empty() { current_branch.clone() }
+        else { "" }
+    let name = group_index_local_branch_name(wanted, branch_list)
+    if input.has_read_error && !has_list {
+        return GroupIndexRepositoryBase { state: "unreadable", name: name, reference: "" }
+    }
+    if !has_list {
+        return GroupIndexRepositoryBase { state: "loading", name: name, reference: "" }
+    }
+    if wanted.is_empty() {
+        return GroupIndexRepositoryBase { state: "none", name: "", reference: "" }
+    }
+    if group_index_has_branch(branch_list, wanted, name) {
+        let reference = group_index_resolve_worktree_origin_ref(wanted, branch_list)
+        return GroupIndexRepositoryBase {
+            state: "ready", name: name, reference: reference
+        }
+    }
+    GroupIndexRepositoryBase { state: "missing", name: wanted, reference: "" }
+}
+
+/// As many names as fit, then how many more there are. `api, web-app +5`.
+pub fn group_index_names_label_budget(names: [str], budget: u64) -> str {
+    let shown = if names.is_empty() { "" } else { names[0].clone() }
+    let count = if names.is_empty() { 0u64 } else { 1u64 }
+    let used = protocol.utf16_len(shown)
+    if !names.is_empty() {
+        for i in 1..names.len() {
+            let name = names[i]
+            let cost = protocol.utf16_len(name) + 2
+            if used + cost > budget { break }
+            shown.push(", ")
+            shown.push(name)
+            used += cost
+            count += 1
+        }
+    }
+    let rest = names.len() - count
+    if rest > 0 { shown.push(" +$rest") }
+    shown
+}
+
+pub fn group_index_names_label(names: [str]) -> str {
+    group_index_names_label_budget(names, 24)
+}
+
+/// Branch names over several repositories, the most common first.
+pub fn group_index_shared_branches(lists: [Option<GroupIndexBranchList>]) -> Vec<GroupIndexSharedBranch> {
+    let names: Vec<str> = []
+    let counts: Vec<u64> = []
+    for option in lists {
+        if option is .Some(list) {
+            let seen = Set.new<str>()
+            for branch in list.branches {
+                if !seen.insert(branch.name.clone()) { continue }
+                let found = names.find_index { existing => existing == branch.name }
+                if found is .Some(index) { counts[index] += 1 }
+                else {
+                    names.push(branch.name.clone())
+                    counts.push(1)
+                }
+            }
+        }
+    }
+    let order: Vec<u64> = []
+    for i in 0..names.len() { order.push(i) }
+    order.sort_by { a, b =>
+        if counts[a] > counts[b] { .Less }
+        else if counts[a] < counts[b] { .Greater }
+        else { std.text.cmp(names[a], names[b]) }
+    }
+    let result: Vec<GroupIndexSharedBranch> = []
+    for index in order {
+        result.push(GroupIndexSharedBranch { name: names[index].clone(), count: counts[index] })
+    }
+    move result
+}

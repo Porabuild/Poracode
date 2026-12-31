@@ -1,0 +1,175 @@
+namespace ui_app
+
+pub fn Model.dock_item_action(mut s: Model, action: DockItemAction, mut cmds: ui.Cmds<Msg>) {
+    let thread_id = s.docks_ui.thread.clone()
+    let now_ms = s.docks_now_ms()
+    match action {
+        .TogglePlacement => {
+            let next = if s.docks_ui.placement == "right" { "composer" } else { "right" }
+            s.docks_ui.placement = next.clone()
+            let _ = s.prefs.start(mut s.connection, "threadDocksPlacement", std.json.encode(next))
+            s.reconcile_dock_items()
+        }
+        .GoalToggleCollapse => { s.thread_docks.drag = ""; s.docks_ui.goal_collapsed = !s.docks_ui.goal_collapsed }
+        .GoalToggleObjective => s.docks_ui.goal_obj_expanded = !s.docks_ui.goal_obj_expanded
+        .GoalToggleReason => s.docks_ui.goal_reason_expanded = !s.docks_ui.goal_reason_expanded
+        .GoalOpenEdit => if s.docks_ui.goal is .Some(g) {
+            s.docks_ui.goal_edit_draft = poraui.TextAreaState.new(g.objective.clone())
+            s.docks_ui.goal_feedback = ""
+            s.docks_ui.goal_edit_open = true
+        }
+        .GoalCloseEdit => s.docks_ui.goal_edit_open = false
+        .GoalEditChange { change } => { let _ = s.docks_ui.goal_edit_draft.apply(change) }
+        .GoalSaveEdit => {
+            let text = protocol.trim_js(s.docks_ui.goal_edit_draft.value())
+            if !state.goal_command_start(mut s.docks_ui.goal_cmd, mut s.connection, thread_id, "edit", text) {
+                s.docks_ui.goal_feedback = if s.docks_ui.goal_cmd.error.is_empty() {
+                    s.catalog.text("Failed").to_owned()
+                } else { s.docks_ui.goal_cmd.error.clone() }
+            }
+        }
+        .GoalCommand { action: cmd_action } => {
+            if !state.goal_command_start(mut s.docks_ui.goal_cmd, mut s.connection, thread_id, cmd_action, "") {
+                s.docks_ui.goal_feedback = if s.docks_ui.goal_cmd.error.is_empty() {
+                    s.catalog.text("Failed").to_owned()
+                } else { s.docks_ui.goal_cmd.error.clone() }
+            }
+        }
+        .GoalDismiss => if s.docks_ui.goal_item is .Some(item) {
+            docks_set_goal_dismissal(mut s.docks_ui.goal_dismissed, thread_id, state.GoalDismissal {
+                source_item_id: item.id.clone(), fingerprint: state.goal_dock_fingerprint(item),
+            })
+            s.docks_ui.goal = .None
+            s.docks_refresh_goal_labels()
+        }
+        .PlanToggleCollapse => {
+            s.thread_docks.drag = ""
+            let next = !s.docks_ui.plan_collapsed
+            s.docks_ui.plan_store.set_collapsed(thread_id, next)
+            s.docks_ui.plan_collapsed = next
+        }
+        .PlanRetire => if s.docks_ui.plan_dock is .Some(dock) {
+            s.docks_ui.plan_store.retire(thread_id, dock.source_item_id)
+            s.docks_ui.plan_dock = .None
+            s.docks_ui.plan_count_label = ""
+            if s.docks_ui.phone_chip == "plan" { s.docks_ui.phone_chip = "" }
+        }
+        .TaskToggleCollapse => {
+            s.thread_docks.drag = ""
+            let view = std.mem.replace(mut s.docks_ui.tasks_view, state.TaskDockViewState {})
+            state.dock_tasks_toggle(mut s.connection, mut view, thread_id, s.docks_ui.placement)
+            s.docks_ui.tasks_view = move view
+            s.docks_ui.tasks_key = ""
+            s.reconcile_dock_items()
+        }
+        .TaskClose => {
+            let view = std.mem.replace(mut s.docks_ui.tasks_view, state.TaskDockViewState {})
+            state.dock_tasks_close(mut s.connection, mut view, thread_id, s.docks_ui.placement)
+            s.docks_ui.tasks_view = move view
+            s.docks_ui.tasks_key = ""
+            if s.docks_ui.phone_chip == "backgroundTasks" { s.docks_ui.phone_chip = "" }
+            s.reconcile_dock_items()
+        }
+        .TaskToggleOlder => s.docks_ui.tasks_older_open = !s.docks_ui.tasks_older_open
+        .TaskToggleActive { slot } => {
+            let open = if s.docks_ui.tasks_expanded_active.contains(slot) {
+                s.docks_ui.tasks_expanded_active.retain { item => item != slot }
+                false
+            } else {
+                s.docks_ui.tasks_expanded_active.push(slot.clone())
+                true
+            }
+            if s.docks_find_active_task(slot) is .Some(task) {
+                state.dock_tasks_output_sync(mut s.connection, slot, thread_id, task, open, true, now_ms)
+            }
+        }
+        .TaskToggleFinished { id } => state.task_progress_dock_toggle_finished_row(mut s.docks_ui.tasks_view, thread_id, id)
+        .TaskStop { slot } => if s.docks_find_active_task(slot) is .Some(task) {
+            if !state.dock_tasks_request_stop(mut s.connection, thread_id, task) {
+                if !s.docks_ui.tasks_expanded_active.contains(slot) {
+                    s.docks_ui.tasks_expanded_active.push(slot.clone())
+                }
+            }
+            s.docks_ui.tasks_key = ""
+            s.reconcile_dock_items()
+        }
+        .TaskRetryOutput { slot } => if s.docks_find_active_task(slot) is .Some(task) {
+            state.dock_tasks_output_retry(mut s.connection, slot, thread_id, task, true, true, now_ms)
+            s.docks_ui.tasks_key = ""
+            s.reconcile_dock_items()
+        }
+        .TaskRemoveFinished { id } => {
+            state.dock_tasks_remove_finished(mut s.connection, thread_id, id)
+            s.docks_ui.tasks_key = ""
+            s.reconcile_dock_items()
+        }
+        .FilesToggleCollapse => { s.thread_docks.drag = ""; s.docks_ui.files_collapsed = !s.docks_ui.files_collapsed }
+        .FilesToggleMore => s.docks_ui.files_expanded = !s.docks_ui.files_expanded
+        .ArtifactsToggleCollapse => { s.thread_docks.drag = ""; s.docks_ui.artifacts_collapsed = !s.docks_ui.artifacts_collapsed }
+        .ArtifactsToggleMore => s.docks_ui.artifacts_expanded = !s.docks_ui.artifacts_expanded
+        .OpenArtifact { files, index } => {
+            let list = if files { s.docks_ui.artifacts_split.files.clone() } else { s.docks_ui.artifacts_split.artifacts.clone() }
+            if index >= list.len() { return }
+            let item = list[index].clone()
+            if item.external { s.command_feedback = item.target; return }
+            if s.git.repo.project.is_empty() {
+                s.docks_ui.artifact_feedback = s.catalog.text("Unable to open the file in the editor").to_owned()
+                return
+            }
+            s.docks_ui.artifact_feedback = ""
+            s.open_editor(item.target, .None)
+        }
+        .MediaToggleCollapse => { s.thread_docks.drag = ""; s.docks_ui.media_collapsed = !s.docks_ui.media_collapsed }
+        .MediaScroll { delta } => {
+            s.docks_ui.media_pinned_end = false
+            let next = s.docks_ui.media_col_offset.to_i64() + delta
+            s.docks_ui.media_col_offset = if next < 0i64 { 0u64 } else { next.to_u64() }
+        }
+        .OpenMedia { index } => {
+            let media = s.docks_ui.media_proj
+            if index >= media.total || index < media.videos.len() { return }
+            let img_idx = index - media.videos.len()
+            let i_rev = media.images.len() - 1u64 - img_idx
+            let entry = media.images[i_rev].clone()
+            if s.image_viewer.inline.get_view(entry.origin.item_id) is .Some(shown) {
+                for slot in 0..shown.images.len() {
+                    if shown.images[slot].src == entry.src {
+                        s.image_viewer_action(.OpenThreadImage { item_id: entry.origin.item_id.clone(), slot }, mut cmds)
+                        return
+                    }
+                }
+            }
+        }
+        .BubblePress { kind } => {
+            if kind == "backgroundTasks" {
+                let hidden = s.docks_ui.tasks_hidden
+                state.dock_tasks_show(mut s.connection, thread_id)
+                s.docks_ui.tasks_key = ""
+                s.reconcile_dock_items()
+                if s.docks_ui.placement == "composer" { return }
+                if hidden {
+                    s.open_thread_info_panel()
+                    let _ = s.thread_docks.request_focus("backgroundTasks", thread_id)
+                    return
+                }
+            }
+            if s.thread_docks.panel == "thread-info" {
+                s.close_thread_tool_panel()
+            } else {
+                s.open_thread_info_panel()
+                let _ = s.thread_docks.request_focus(kind, thread_id)
+                if kind == "artifacts" { s.docks_ui.artifacts_collapsed = false }
+            }
+        }
+        .PhoneChipPress { kind } => {
+            if s.docks_ui.phone_chip == kind { s.docks_ui.phone_chip = ""; return }
+            if kind == "backgroundTasks" {
+                state.dock_tasks_show(mut s.connection, thread_id)
+                s.docks_ui.tasks_key = ""
+                s.reconcile_dock_items()
+            }
+            s.docks_ui.phone_chip = kind.clone()
+        }
+        .PhoneChipClose => s.docks_ui.phone_chip = ""
+    }
+}

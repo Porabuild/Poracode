@@ -1,0 +1,239 @@
+namespace protocol
+
+@derive(Copy)
+pub enum ValidationReason {
+    Invalid
+    Minimum { count: u64 }
+    Maximum { count: u64 }
+    Choice
+}
+
+/// Developer diagnostics do not copy source values or host-provided strings.
+pub fn ValidationReason.explain(reason: ValidationReason) -> str {
+    match reason {
+        .Minimum(n) => "expected string to have >=$n characters"
+        .Maximum(n) => "expected string to have <=$n characters"
+        .Choice => "expected one of the registered values"
+        .Invalid => "invalid value"
+    }
+}
+
+@derive(Copy)
+priv struct Visit {
+    reason: ValidationReason = .Invalid
+    depth: u64 = 0
+    remaining: u64 = 2000000
+    clean: bool = true
+}
+
+priv fn wire_value(row: std.json.Cursor) -> str fails { std.json.Bad, Rejection } {
+    let bytes = row.raw()?
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail .Invalid }
+}
+
+priv fn check_number(spec: Rule, value: f64) -> bool {
+    if !value.is_finite() || (spec.kind == "integer" && value.trunc() != value) { return false }
+    if spec.minimum is .Some(n) { if value < n { return false } }
+    if spec.maximum is .Some(n) { if value > n { return false } }
+    if spec.above is .Some(n) { if value <= n { return false } }
+    if spec.below is .Some(n) { if value >= n { return false } }
+    true
+}
+
+priv fn check_string(s: Schema, row: std.json.Cursor, id: u64, spec: Rule, mut visit: Visit) -> str
+    fails { std.json.Bad, Rejection } {
+    let raw = row.as_str()?
+    let text = if spec.transforms.contains("string.trim") { trim_js(raw) } else { move raw }
+    if !bounded_length(text, spec.shortest, spec.longest) {
+        visit.reason = if bounded_length(text, 0, spec.longest) { .Minimum(spec.shortest) } else { .Maximum(spec.longest) }
+        fail .Invalid
+    }
+    if !s.pattern(id, text) { fail .Invalid }
+    if spec.pattern.is_empty() {
+        match spec.format {
+            "uri" => { if !schema_url(text) { fail .Invalid } }
+            "uuid" => { if !uuid(text) { fail .Invalid } }
+            "date-time" => { if (try std.time.parse_rfc3339(text)).is_err() { fail .Invalid } }
+            "" => ()
+            _ => fail .Version
+        }
+    }
+    if spec.transforms.contains("push.routing.client-connection-id.lowercase") {
+        return std.json.encode(std.text.lower(text))
+    }
+    std.json.encode(text)
+}
+
+priv fn append_pair(mut serialized: str, name: str, value: str) {
+    if serialized.len() > 1 { serialized.push(",") }
+    serialized.push(std.json.encode(name))
+    serialized.push(":")
+    serialized.push(value)
+}
+
+priv fn scrub(s: Schema, text: str) -> str fails { std.json.Bad, Rejection } {
+    let fields = std.json.Cursor.new(text)
+    let result = "{"
+    while fields.next_field()? is .Some(field) {
+        let name = field.key_str()?
+        let settings = field.value
+        let serialized = "{"
+        while settings.next_field()? is .Some(pair) {
+            let key = pair.key_str()?
+            if s.protected(name, key) { continue }
+            append_pair(mut serialized, key, wire_value(pair.value)?)
+        }
+        serialized.push("}")
+        append_pair(mut result, name, serialized)
+    }
+    result.push("}")
+    move result
+}
+
+priv fn check_map(s: Schema, spec: Rule, row: std.json.Cursor, mut visit: Visit)
+    -> str fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let it = row
+    let fields = Set.new<str>()
+    let value = "{"
+    while it.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if !fields.insert(key.clone()) { fail .Invalid }
+        if spec.keys != 0 {
+            let literal = std.json.encode(key)
+            let _ = validate_value(s, spec.keys, std.json.Cursor.new(literal), mut visit)?
+        }
+        let property = for slot in spec.fields {
+            if slot.name == key { break slot.rule }
+        } else { spec.extra }
+        if property != 0 {
+            let item = validate_value(s, property, field.value, mut visit)?
+            append_pair(mut value, key, item)
+        } else if spec.unknown == "reject" { fail .Invalid }
+        else if spec.unknown == "passthrough" { append_pair(mut value, key, wire_value(field.value)?) }
+        if value.len() > 67108864 { fail .Limit }
+    }
+    for property in spec.fields {
+        if fields.contains(property.name) { continue }
+        let fallback = s.document.rules[property.rule - 1].fallback
+        if !fallback.is_empty() { append_pair(mut value, property.name, fallback) }
+        else if property.required { fail .Invalid }
+    }
+    value.push("}")
+    if visit.clean && spec.transforms.contains("agent-settings.strip-sensitive") { return scrub(s, value)? }
+    move value
+}
+
+priv fn check_list(s: Schema, spec: Rule, row: std.json.Cursor, mut visit: Visit)
+    -> str fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Array) { fail .Invalid }
+    let list = row
+    let result = "["
+    let count = 0u64
+    while list.next_elem()? is .Some(entry) {
+        if count >= spec.most { fail .Invalid }
+        if count > 0 { result.push(",") }
+        if spec.item != 0 { result.push(validate_value(s, spec.item, entry, mut visit)?) }
+        else { result.push(wire_value(entry)?) }
+        if result.len() > 67108864 { fail .Limit }
+        count += 1
+    }
+    if count < spec.fewest { fail .Invalid }
+    result.push("]")
+    move result
+}
+
+priv fn check_union(s: Schema, spec: Rule, row: std.json.Cursor, mut visit: Visit)
+    -> str fails { std.json.Bad, Rejection } {
+    if !spec.tag.is_empty() {
+        let tag = row.field(spec.tag)?.decode<std.json.Value>()?.encode()
+        for i in 0..spec.tags.len() {
+            if spec.tags[i].contains(tag) { return validate_value(s, spec.variants[i], row, mut visit)? }
+        }
+        visit.reason = .Choice
+        fail .Invalid
+    }
+    let result = ""
+    for variant in spec.variants {
+        let match_value: Option<str> = try validate_value(s, variant, row, mut visit)
+        if visit.remaining == 0 { fail .Limit }
+        if match_value is .Some(value) {
+            if !result.is_empty() { fail .Invalid }
+            result = move value
+            if !spec.exclusive { break }
+        }
+    }
+    if result.is_empty() { fail .Invalid }
+    move result
+}
+
+priv fn validate_value(s: Schema, id: u64, row: std.json.Cursor, mut visit: Visit)
+    -> str fails { std.json.Bad, Rejection } {
+    if id == 0 || id > s.document.rules.len() { fail .Version }
+    if visit.depth >= 128 || visit.remaining == 0 { fail .Limit }
+    visit.reason = .Invalid
+    visit.remaining -= 1
+    visit.depth += 1
+    defer { visit.depth -= 1 }
+    let spec = s.document.rules[id - 1]
+    let value = if !spec.variants.is_empty() { check_union(s, spec, row, mut visit)? }
+    else {
+        match spec.kind {
+            "string" => check_string(s, row, id, spec, mut visit)?
+            "number" | "integer" => {
+                if !check_number(spec, row.as_f64()?) { fail .Invalid }
+                wire_value(row)?
+            }
+            "boolean" => std.json.encode(row.as_bool()?)
+            "null" => {
+                if !(row.kind()? is .Null) { fail .Invalid }
+                "null"
+            }
+            "object" => check_map(s, spec, row, mut visit)?
+            "array" => check_list(s, spec, row, mut visit)?
+            "any" => wire_value(row)?
+            _ => fail .Version
+        }
+    }
+    if !spec.literals.is_empty() && !spec.literals.contains(value) {
+        visit.reason = .Choice
+        if !(row.kind()? is .Number) { fail .Invalid }
+        let actual = row.as_f64()?
+        let equal = for allowed in spec.literals {
+            let expected = std.json.Cursor.new(allowed)
+            if expected.kind()? is .Number && expected.as_f64()? == actual { break true }
+        } else { false }
+        if !equal { fail .Invalid }
+    }
+    for check in spec.semantic { s.refine(check, std.json.Cursor.new(value))? }
+    move value
+}
+
+/// Normalize data crossing the app boundary. Protected settings can never
+/// enter a caller's projection, including the result of a settings write.
+pub fn Schema.project(s: Schema, name: str, source: str) -> str fails { std.json.Bad, Rejection } {
+    validate_document(s, name, source, true)?
+}
+
+priv fn validate_document(s: Schema, name: str, source: str, clean: bool) -> str fails { std.json.Bad, Rejection } {
+    let .Some(id) = s.entries.get_view(name) else { fail .Version }
+    if source.len() > 67108864 { fail .Limit }
+    let doc = std.json.Cursor.new(source)
+    let .Some(row) = doc.next_doc()? else { fail .Invalid }
+    let visit = Visit { clean }
+    let value = validate_value(s, id, row, mut visit)?
+    if doc.next_doc()?.is_some() { fail .Invalid }
+    move value
+}
+
+pub fn Schema.explain_rejection(s: Schema, name: str, source: str) -> Option<ValidationReason> {
+    let .Some(id) = s.entries.get_view(name) else { return .Some(.Invalid) }
+    if source.len() > 67108864 { return .Some(.Invalid) }
+    let doc = std.json.Cursor.new(source)
+    let .Some(row) = doc.next_doc() ?? .None else { return .Some(.Invalid) }
+    let visit = Visit {}
+    let value: Option<str> = try validate_value(s, id, row, mut visit)
+    if value.is_none() { return .Some(visit.reason) }
+    if (doc.next_doc() ?? .Some(std.json.Cursor.new(""))).is_some() { return .Some(.Invalid) }
+    .None
+}

@@ -1,0 +1,122 @@
+namespace state
+
+pub fn CatalogWalk.note_membership_event(mut w: CatalogWalk, key: str, event_type: str) {
+    let .Some(ci) = cw_conn_index(w, key) else { return }
+    if event_type != "remote-projects-changed" && event_type != "remote-threads-changed" { return }
+    let manual = cw_is_manual_order(w, ci)
+    w.connections[ci].inventory_with_paint = manual
+    if event_type == "remote-projects-changed" {
+        w.connections[ci].pending_projects = true
+        w.connections[ci].pending_threads = true
+        cw_schedule_inventory(mut w, ci, .Projects, CATALOG_WALK_EVENT_DELAY_MS)
+        cw_schedule_inventory(mut w, ci, .Threads, CATALOG_WALK_EVENT_DELAY_MS)
+        w.request_paint_refresh(key, .Projects)
+        w.request_paint_refresh(key, .Threads)
+        return
+    }
+    w.connections[ci].pending_threads = true
+    cw_schedule_inventory(mut w, ci, .Threads, CATALOG_WALK_EVENT_DELAY_MS)
+    w.request_paint_refresh(key, .Threads)
+}
+
+/// Sequence-gap resync: a restarted host owns a fresh sequence space, so
+/// per-thread applied marks from the old episode must not suppress its
+/// lower-sequence truth. A mere reconnect keeps those marks instead.
+pub fn CatalogWalk.reset_resync(mut w: CatalogWalk, key: str) {
+    w.begin_attempt(key)
+    let .Some(ci) = cw_conn_index(w, key) else { return }
+    w.connections[ci].applied_thread_seq = std.OrderedMap.new<str, u64>()
+    w.connections[ci].threads_paint_running = 0
+    w.connections[ci].projects_paint_running = 0
+    w.connections[ci].threads_running = 0
+    w.connections[ci].projects_running = 0
+    w.connections[ci].threads_scheduled_at = .None
+    w.connections[ci].projects_scheduled_at = .None
+    w.connections[ci].last_preserve_ids = []
+    // Retire superseded reads so the adapter releases their receipts and a
+    // late reply cannot complete against the new attempt.
+    let ids: Vec<u64> = []
+    for i in 0..w.jobs.len() {
+        if w.jobs[i].connection == key { ids.push(w.jobs[i].id) }
+    }
+    for i in 0..ids.len() {
+        let _ = cw_remove_job(mut w, ids[i])
+        cw_remove_outbox(mut w, ids[i])
+    }
+    w.request_paint_refresh(key, .Threads)
+    w.request_paint_refresh(key, .Projects)
+}
+
+pub fn CatalogWalk.remove_connection(mut w: CatalogWalk, key: str) {
+    let _ = w.retired.insert(key.clone())
+    cw_clear_legacy(mut w, key)
+    if cw_conn_index(w, key) is .Some(ci) { let _ = w.connections.try_remove(ci) }
+    if cw_live_index(w, key) is .Some(li) { let _ = w.live.try_remove(li) }
+    // Cancel queued and in-flight jobs for this connection.
+    let job_ids: Vec<u64> = []
+    for i in 0..w.jobs.len() { if w.jobs[i].connection == key { job_ids.push(w.jobs[i].id) } }
+    for i in 0..job_ids.len() {
+        let _ = cw_remove_job(mut w, job_ids[i])
+        cw_remove_outbox(mut w, job_ids[i])
+    }
+    w.requests.retain {request=>request.connection!=key}
+}
+
+fn cw_process_due_schedules(mut w: CatalogWalk, ci: u64, now: u64) {
+    let due_threads = if w.connections[ci].threads_scheduled_at is .Some(due) && due <= now { true } else { false }
+    let due_projects = if w.connections[ci].projects_scheduled_at is .Some(due) && due <= now { true } else { false }
+    if due_threads {
+        w.connections[ci].threads_scheduled_at = .None
+        cw_start_inventory_segment(mut w, ci, .Threads)
+    }
+    if due_projects {
+        w.connections[ci].projects_scheduled_at = .None
+        cw_start_inventory_segment(mut w, ci, .Projects)
+    }
+}
+
+/// Earliest time this machine needs a `tick`: a scheduled inventory pass or
+/// the next online/foreground reconciliation check. `None` means idle.
+pub fn CatalogWalk.next_deadline(w: CatalogWalk) -> Option<u64> {
+    let found = false
+    let best = 0u64
+    for i in 0..w.connections.len() {
+        let conn = w.connections[i]
+        if conn.threads_scheduled_at is .Some(due) {
+            if !found || due < best { found = true; best = due }
+        }
+        if conn.projects_scheduled_at is .Some(due) {
+            if !found || due < best { found = true; best = due }
+        }
+        if w.foreground && conn.online {
+            let due = conn.last_reconcile_at + CATALOG_WALK_RECONCILE_INTERVAL_MS
+            if !found || due < best { found = true; best = due }
+        }
+    }
+    if found { .Some(best) } else { .None }
+}
+
+pub fn CatalogWalk.tick(mut w: CatalogWalk, now_ms: u64) {
+    w.clock = now_ms
+    let count = w.connections.len()
+    for index in 0..count {
+        if index >= w.connections.len() { break }
+        cw_process_due_schedules(mut w, index, now_ms)
+        if index >= w.connections.len() { break }
+        if !w.foreground || !w.connections[index].online { continue }
+        if !cw_is_manual_order(w, index) && w.connections[index].attempt == 0 { continue }
+        let elapsed = now_ms - w.connections[index].last_reconcile_at
+        if elapsed < CATALOG_WALK_RECONCILE_INTERVAL_MS { continue }
+        let kind = w.connections[index].reconcile_kind
+        let running = if kind == .Threads { w.connections[index].threads_running }
+            else { w.connections[index].projects_running }
+        if running != 0 { continue }
+        w.connections[index].last_reconcile_at = now_ms
+        w.connections[index].reconcile_kind = if kind == .Threads { .Projects } else { .Threads }
+        cw_inventory_slot_clear(mut w, index, kind)
+        if kind == .Threads { w.connections[index].pending_threads = true }
+        else { w.connections[index].pending_projects = true }
+        cw_schedule_inventory(mut w, index, kind, 0)
+        cw_process_due_schedules(mut w, index, now_ms)
+    }
+}

@@ -1,0 +1,398 @@
+/// Document-local, owner-bound bounded cache for thread gallery collections.
+///
+/// Mirrors the renderer thread gallery cache without browser globals, host
+/// calls or WeakRef. Weak identities are explicit edge handles owned by this cache; the
+/// owning store keeps the concrete history and borrowed result values outside
+/// the cache and releases handles when it drops them. Owned results are
+/// independent frozen-by-value snapshots charged to the logical byte budget.
+/// Valid results above the per-entry cap are tracked as metadata-only borrowed
+/// entries and never copy or retain the caller's payload. The cache key binds
+/// thread, history identities, resolver policy, owner/epoch, structural
+/// revision, remote revision, locale and image authority.
+namespace state
+
+pub const GALLERY_CACHE_FORMAT_VERSION: u64 = 3
+pub const GALLERY_CACHE_MAX_ENTRIES: u64 = 200
+pub const GALLERY_CACHE_MAX_BYTES: u64 = 33_554_432
+pub const GALLERY_CACHE_ENTRY_MAX_BYTES: u64 = 16_777_216
+pub const GALLERY_CACHE_MAX_RECORDS: u64 = 2048
+
+@derive(Copy)
+pub struct GalleryCacheOptions {
+    pub max_entries: u64 = GALLERY_CACHE_MAX_ENTRIES
+    pub max_bytes: u64 = GALLERY_CACHE_MAX_BYTES
+    pub entry_max_bytes: u64 = GALLERY_CACHE_ENTRY_MAX_BYTES
+    pub weak_identity: bool = true
+}
+
+@derive(Copy, Eq)
+pub enum GalleryCacheEntryKind {
+    Owned,
+    Borrowed
+}
+
+@derive(Copy, Eq)
+pub enum GalleryCacheWriteKind {
+    Owned,
+    Borrowed,
+    Refused,
+    Uncached
+}
+
+/// Three-state object identity for revision.imageAuthority. A lost or released
+/// object handle never matches an absent (.Undefined/.Null) request.
+@derive(Copy, Eq)
+pub enum GalleryCacheAuthority {
+    Undefined,
+    Null,
+    Object(u64)
+}
+
+/// Owned revision scalars copied on admission. owner_key and epoch carry the
+/// host/session authority boundary; structural_version, remote_revision and
+/// locale are the renderer freshness scalars.
+pub struct GalleryCacheRevision {
+    pub structural_version: u64 = 0
+    pub remote_revision: str = ""
+    pub locale: str = ""
+    pub image_authority: GalleryCacheAuthority = .Undefined
+    pub owner_key: str = ""
+    pub epoch: u64 = 0
+}
+
+/// Explicit store identity tokens replacing JS object identity for the item-id
+/// array and item map. The cache stores only these tokens, never the history.
+@derive(Copy, Eq)
+pub struct GalleryCacheInputIds {
+    pub item_ids: u64 = 0
+    pub items: u64 = 0
+}
+
+/// Weak edge handles allocated for one cache entry. A zero handle means the
+/// entry has no weak edge of that kind (absent authority or owned result).
+/// The owning store releases handles when it drops the referent.
+@derive(Copy, Eq)
+pub struct GalleryCacheWeakHandles {
+    pub item_ids: u64 = 0
+    pub items: u64 = 0
+    pub authority: u64 = 0
+    pub result: u64 = 0
+}
+
+pub struct GalleryCacheQuery {
+    pub thread_id: str = ""
+    pub inputs: GalleryCacheInputIds = GalleryCacheInputIds {}
+    pub resolver_key: str = ""
+    pub revision: GalleryCacheRevision = GalleryCacheRevision {}
+}
+
+pub struct GalleryCacheRead {
+    pub found: bool = false
+    pub kind: GalleryCacheEntryKind = .Owned
+    pub result: Option<GalleryItemsCollection> = .None
+    pub borrowed_handle: u64 = 0
+    pub entry_id: u64 = 0
+    pub estimated_bytes: u64 = 0
+}
+
+pub struct GalleryCacheWrite {
+    pub kind: GalleryCacheWriteKind = .Refused
+    pub result: Option<GalleryItemsCollection> = .None
+    pub borrowed_handle: u64 = 0
+    pub entry_id: u64 = 0
+    pub estimated_bytes: u64 = 0
+    pub cached: bool = false
+    pub weak: GalleryCacheWeakHandles = GalleryCacheWeakHandles {}
+}
+
+@derive(Copy, Eq)
+pub struct GalleryCacheStats {
+    pub entries: u64 = 0
+    pub estimated_bytes: u64 = 0
+    pub borrowed_entries: u64 = 0
+    pub live_weak_handles: u64 = 0
+}
+
+priv struct GalleryCacheEntry {
+    thread_id: str
+    item_ids_id: u64
+    items_id: u64
+    resolver_key: str
+    structural_version: u64
+    remote_revision: str
+    locale: str
+    image_authority: GalleryCacheAuthority
+    owner_key: str
+    epoch: u64
+    format_version: Option<u64> = .Some(GALLERY_CACHE_FORMAT_VERSION)
+    estimated_bytes: u64 = 0
+    entry_id: u64 = 0
+    weak: GalleryCacheWeakHandles = GalleryCacheWeakHandles {}
+    owned: Option<GalleryItemsCollection> = .None
+    borrowed: bool = false
+}
+
+/// Document-local gallery cache. Entries are kept oldest-first for LRU
+/// replacement; weak_live holds only live edge ids and is cleaned with entries.
+pub struct GalleryCache {
+    priv entries: Vec<GalleryCacheEntry> = []
+    priv weak_live: Set<u64> = Set.new<u64>()
+    priv options: GalleryCacheOptions = GalleryCacheOptions {}
+    priv total_bytes: u64 = 0
+    priv next_entry: u64 = 1
+    priv next_weak: u64 = 1
+}
+
+pub fn gallery_cache_new() -> GalleryCache {
+    GalleryCache {}
+}
+
+pub fn gallery_cache_with_options(options: GalleryCacheOptions) -> GalleryCache {
+    GalleryCache { options: options }
+}
+
+pub fn gallery_cache_options(cache: GalleryCache) -> GalleryCacheOptions {
+    cache.options
+}
+
+/// Host capability switch matching WeakRef feature detection: disabling it
+/// lets future writes retire predecessors and return original output uncached.
+pub fn gallery_cache_set_weak_identity(mut cache: GalleryCache, enabled: bool) {
+    cache.options.weak_identity = enabled
+}
+
+pub fn gallery_cache_stats(cache: GalleryCache) -> GalleryCacheStats {
+    let borrowed = 0u64
+    for entry in cache.entries {
+        if entry.borrowed { borrowed += 1 }
+    }
+    GalleryCacheStats {
+        entries: cache.entries.len(),
+        estimated_bytes: cache.total_bytes,
+        borrowed_entries: borrowed,
+        live_weak_handles: cache.weak_live.len()
+    }
+}
+
+pub fn gallery_cache_entry_handles(
+    cache: GalleryCache,
+    thread_id: str,
+) -> Option<GalleryCacheWeakHandles> {
+    let .Some(slot) = gallery_cache_slot(cache, thread_id) else { return .None }
+    .Some(cache.entries[slot].weak)
+}
+
+/// Release one weak edge handle when its owning store drops the referent.
+/// The entry stays in place until overwritten, evicted or forgotten; a lost
+/// handle makes it miss without refreshing its LRU position.
+pub fn gallery_cache_release_weak(mut cache: GalleryCache, handle: u64) -> bool {
+    if handle == 0 { return false }
+    cache.weak_live.remove(handle)
+}
+
+priv fn gallery_cache_slot(cache: GalleryCache, thread_id: str) -> Option<u64> {
+    for i in 0..cache.entries.len() {
+        if cache.entries[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn gallery_cache_weak_alloc(mut cache: GalleryCache) -> u64 {
+    let id = cache.next_weak
+    cache.next_weak += 1
+    let _ = cache.weak_live.insert(id)
+    id
+}
+
+priv fn gallery_cache_weak_live(cache: GalleryCache, handle: u64) -> bool {
+    handle != 0 && cache.weak_live.contains(handle)
+}
+
+priv fn gallery_cache_weak_forget(mut cache: GalleryCache, handles: GalleryCacheWeakHandles) {
+    if handles.item_ids != 0 { let _ = cache.weak_live.remove(handles.item_ids) }
+    if handles.items != 0 { let _ = cache.weak_live.remove(handles.items) }
+    if handles.authority != 0 { let _ = cache.weak_live.remove(handles.authority) }
+    if handles.result != 0 { let _ = cache.weak_live.remove(handles.result) }
+}
+
+/// Retire one definite owner/history without retaining a removed-ID ledger.
+pub fn gallery_cache_forget(mut cache: GalleryCache, thread_id: str) {
+    let .Some(slot) = gallery_cache_slot(cache, thread_id) else { return }
+    let .Some(entry) = cache.entries.try_remove(slot) else { return }
+    cache.total_bytes = cache.total_bytes.saturating_sub(entry.estimated_bytes)
+    gallery_cache_weak_forget(mut cache, entry.weak)
+}
+
+/// Drop every entry owned by one host/session key (logout, host removal or
+/// account switch). Other owners keep their warm entries.
+pub fn gallery_cache_forget_owner(mut cache: GalleryCache, owner_key: str) {
+    let index = cache.entries.len()
+    while index > 0 {
+        index -= 1
+        if cache.entries[index].owner_key != owner_key { continue }
+        let .Some(entry) = cache.entries.try_remove(index) else { continue }
+        cache.total_bytes = cache.total_bytes.saturating_sub(entry.estimated_bytes)
+        gallery_cache_weak_forget(mut cache, entry.weak)
+    }
+}
+
+/// Document teardown and isolated cache tests; ordinary pane close keeps owners
+/// warm. Monotonic edge ids stay unreused so stale handles stay invalid.
+pub fn gallery_cache_clear(mut cache: GalleryCache) {
+    cache.entries.clear()
+    cache.total_bytes = 0
+    cache.weak_live.clear()
+}
+
+pub fn gallery_cache_read(
+    mut cache: GalleryCache,
+    query: GalleryCacheQuery,
+) -> GalleryCacheRead {
+    let .Some(slot) = gallery_cache_slot(cache, query.thread_id) else {
+        return GalleryCacheRead {}
+    }
+    if cache.entries[slot].format_version != .Some(GALLERY_CACHE_FORMAT_VERSION) {
+        gallery_cache_forget(mut cache, query.thread_id)
+        return GalleryCacheRead {}
+    }
+    let handles = cache.entries[slot].weak
+    if !gallery_cache_weak_live(cache, handles.item_ids) ||
+        !gallery_cache_weak_live(cache, handles.items) {
+        return GalleryCacheRead {}
+    }
+    if cache.entries[slot].image_authority is .Object(_) {
+        if !gallery_cache_weak_live(cache, handles.authority) {
+            return GalleryCacheRead {}
+        }
+    }
+    if cache.entries[slot].borrowed {
+        if !gallery_cache_weak_live(cache, handles.result) {
+            return GalleryCacheRead {}
+        }
+    }
+    if cache.entries[slot].item_ids_id != query.inputs.item_ids ||
+        cache.entries[slot].items_id != query.inputs.items ||
+        cache.entries[slot].resolver_key != query.resolver_key ||
+        cache.entries[slot].structural_version != query.revision.structural_version ||
+        cache.entries[slot].remote_revision != query.revision.remote_revision ||
+        cache.entries[slot].locale != query.revision.locale ||
+        cache.entries[slot].owner_key != query.revision.owner_key ||
+        cache.entries[slot].epoch != query.revision.epoch ||
+        cache.entries[slot].image_authority != query.revision.image_authority {
+        return GalleryCacheRead {}
+    }
+    let .Some(entry) = cache.entries.try_remove(slot) else {
+        return GalleryCacheRead {}
+    }
+    let entry_id = entry.entry_id
+    let estimated = entry.estimated_bytes
+    let borrowed = entry.borrowed
+    let result_handle = entry.weak.result
+    let owned_result = gallery_cache_owned_clone(entry.owned)
+    let read = if borrowed {
+        GalleryCacheRead {
+            found: true,
+            kind: .Borrowed,
+            result: .None,
+            borrowed_handle: result_handle,
+            entry_id: entry_id,
+            estimated_bytes: estimated
+        }
+    } else if owned_result is .Some(value) {
+        GalleryCacheRead {
+            found: true,
+            kind: .Owned,
+            result: .Some(value),
+            borrowed_handle: 0,
+            entry_id: entry_id,
+            estimated_bytes: estimated
+        }
+    } else {
+        GalleryCacheRead {}
+    }
+    cache.entries.push(move entry)
+    read
+}
+
+pub fn gallery_cache_write(
+    mut cache: GalleryCache,
+    query: GalleryCacheQuery,
+    result: GalleryItemsCollection,
+) -> GalleryCacheWrite {
+    gallery_cache_forget(mut cache, query.thread_id)
+    if !cache.options.weak_identity {
+        return GalleryCacheWrite { kind: .Uncached }
+    }
+    let admission_opt = gallery_cache_admit_snapshot_with_max(
+        query.thread_id,
+        query.resolver_key,
+        query.revision,
+        result,
+        cache.options.entry_max_bytes,
+    )
+    let .Some(admission) = admission_opt else {
+        return GalleryCacheWrite { kind: .Refused }
+    }
+    let kind = admission.kind
+    let estimated = admission.estimated_bytes
+    let owned_opt = std.mem.replace(mut admission.result, .None)
+    let borrowed = kind == .Borrowed
+    let outcome_result = gallery_cache_owned_clone(owned_opt)
+    let write_kind: GalleryCacheWriteKind = if borrowed { .Borrowed } else { .Owned }
+    let item_ids_weak = gallery_cache_weak_alloc(mut cache)
+    let items_weak = gallery_cache_weak_alloc(mut cache)
+    let authority_weak = if query.revision.image_authority is .Object(_) {
+        gallery_cache_weak_alloc(mut cache)
+    } else {
+        0
+    }
+    let result_weak = if borrowed { gallery_cache_weak_alloc(mut cache) } else { 0 }
+    let weak = GalleryCacheWeakHandles {
+        item_ids: item_ids_weak,
+        items: items_weak,
+        authority: authority_weak,
+        result: result_weak,
+    }
+    cache.next_entry += 1
+    let entry_id = cache.next_entry
+    cache.entries.push(GalleryCacheEntry {
+        thread_id: query.thread_id.clone(),
+        item_ids_id: query.inputs.item_ids,
+        items_id: query.inputs.items,
+        resolver_key: query.resolver_key.clone(),
+        structural_version: query.revision.structural_version,
+        remote_revision: query.revision.remote_revision.clone(),
+        locale: query.revision.locale.clone(),
+        image_authority: query.revision.image_authority,
+        owner_key: query.revision.owner_key.clone(),
+        epoch: query.revision.epoch,
+        format_version: .Some(GALLERY_CACHE_FORMAT_VERSION),
+        estimated_bytes: estimated,
+        entry_id: entry_id,
+        weak: weak,
+        owned: owned_opt,
+        borrowed: borrowed,
+    })
+    cache.total_bytes = cache.total_bytes.saturating_add(estimated)
+    while cache.entries.len() > cache.options.max_entries ||
+        cache.total_bytes > cache.options.max_bytes {
+        if cache.entries.is_empty() { break }
+        let oldest = cache.entries[0].thread_id.clone()
+        gallery_cache_forget(mut cache, oldest)
+    }
+    let cached = gallery_cache_slot(cache, query.thread_id).is_some()
+    GalleryCacheWrite {
+        kind: write_kind,
+        result: outcome_result,
+        borrowed_handle: if borrowed { result_weak } else { 0 },
+        entry_id: entry_id,
+        estimated_bytes: estimated,
+        cached: cached,
+        weak: weak,
+    }
+}
+
+priv fn gallery_cache_owned_clone(value: Option<GalleryItemsCollection>) -> Option<GalleryItemsCollection> {
+    if value is .Some(collection) { return .Some(collection.clone()) }
+    .None
+}

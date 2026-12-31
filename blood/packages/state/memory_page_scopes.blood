@@ -1,0 +1,150 @@
+namespace state
+
+pub fn memory_resolve_category(existing: Option<protocol.MemoryEntry>, next_scope: str) -> str {
+    let .Some(entry) = existing else {
+        return if next_scope == "project" { "project" } else { "user" }
+    }
+    if next_scope == "global" && entry.category == "project" { return "user" }
+    if next_scope == "project" && entry.category == "user" && entry.scope == "global" { return "project" }
+    entry.category.clone()
+}
+
+pub fn memory_format_repo_key(repo_key: str) -> str {
+    let trimmed = repo_key.trim()
+    let start = 0u64
+    while start < trimmed.len() && trimmed.byte(start) == '/' { start += 1 }
+    let stop = trimmed.len()
+    while stop > start && trimmed.byte(stop - 1) == '/' { stop -= 1 }
+    let bare = trimmed[start..stop].clone()
+    let parts: Vec<str> = []
+    for part in bare.split("/") {
+        if !part.is_empty() { parts.push(part.clone()) }
+    }
+    if parts.len() >= 3u64 && parts[0].contains(".") {
+        let joined = parts[1].clone()
+        for i in 2..parts.len() { joined.push("/"); joined.push(parts[i]) }
+        return move joined
+    }
+    move bare
+}
+
+pub fn memory_entry_scope_key(entry: protocol.MemoryEntry) -> str {
+    if entry.scope == "global" { return "__global__" }
+    if entry.project_id is .Some(id) {
+        if !id.is_empty() { return "project:$id" }
+    }
+    if entry.repo_key is .Some(key) {
+        if !key.is_empty() { return "repo:$key" }
+    }
+    "__project_other__"
+}
+
+pub fn memory_is_home_project(id: str) -> bool {
+    id == "__lightcode_home__" || (id.starts_with("remote:") && id.ends_with(":project:__lightcode_home__"))
+}
+
+pub fn memory_projects(c: Connection) -> Vec<MemoryProjectOption> {
+    let out: Vec<MemoryProjectOption> = []
+    for project in c.workspace.projects {
+        if memory_is_home_project(project.id) { continue }
+        out.push(MemoryProjectOption { id: project.id.clone(), name: project.name.clone() })
+    }
+    move out
+}
+
+pub fn memory_resolve_label(entry: protocol.MemoryEntry, projects: [MemoryProjectOption]) -> Option<str> {
+    if entry.scope != "project" { return .None }
+    if entry.project_id is .Some(id) {
+        for project in projects {
+            if project.id == id { return .Some(project.name.clone()) }
+        }
+    }
+    if entry.repo_key is .Some(key) {
+        let label = memory_format_repo_key(key)
+        if !label.is_empty() { return .Some(label) }
+    }
+    .None
+}
+
+pub fn memory_scope_option_exists(s: MemoryPageState, c: Connection, id: str) -> bool {
+    if id == "__all__" || id == "__global__" { return true }
+    for project in c.workspace.projects {
+        if memory_is_home_project(project.id) { continue }
+        if s.project_id.is_empty() {
+            if id == "project:${project.id}" { return true }
+        } else if project.id == s.project_id && id == "project:${project.id}" { return true }
+    }
+    if s.entries is .Some(list) {
+        for entry in list {
+            if entry.scope == "project" && memory_entry_scope_key(entry) == id { return true }
+        }
+    }
+    false
+}
+
+pub fn memory_scope_options(s: MemoryPageState, c: Connection) -> Vec<MemoryScopeOption> {
+    let out: Vec<MemoryScopeOption> = [
+        MemoryScopeOption { id: "__all__", label: "All", kind: 0u8 },
+        MemoryScopeOption { id: "__global__", label: "Global", kind: 1u8 },
+    ]
+    let seen: Vec<str> = ["__all__", "__global__"]
+    let projects = memory_projects(c)
+    if !s.project_id.is_empty() {
+        let label = projects.find_index { item => item.id == s.project_id }
+        let name = "Project"
+        if label is .Some(index) { name = projects[index].name.clone() }
+        let key = "project:${s.project_id}"
+        out.push(MemoryScopeOption { id: key.clone(), label: name, kind: 2u8 })
+        seen.push(key)
+    } else {
+        for project in projects {
+            let key = "project:${project.id}"
+            out.push(MemoryScopeOption { id: key.clone(), label: project.name.clone(), kind: 2u8 })
+            seen.push(key)
+        }
+    }
+    if s.entries is .Some(list) {
+        for entry in list {
+            if entry.scope != "project" { continue }
+            let key = memory_entry_scope_key(entry)
+            if seen.contains(key.clone()) { continue }
+            let label = memory_resolve_label(entry, projects) ?? "Project"
+            out.push(MemoryScopeOption { id: key.clone(), label: move label, kind: 2u8 })
+            seen.push(key)
+        }
+    }
+    move out
+}
+
+pub fn memory_scope_label(s: MemoryPageState, c: Connection, entry: protocol.MemoryEntry) -> str {
+    if entry.scope != "project" { return "Global" }
+    let label: Option<str> = memory_resolve_label(entry, memory_projects(c))
+    label ?? "Project"
+}
+
+pub fn memory_row_label(s: MemoryPageState, c: Connection, entry: protocol.MemoryEntry) -> str {
+    if entry.scope != "project" { return "Global" }
+    memory_resolve_label(entry, memory_projects(c)) ?? "Project"
+}
+
+pub fn memory_search_matches(entry: protocol.MemoryEntry, label: str, term: str) -> bool {
+    if term.is_empty() { return true }
+    let haystack = "${entry.summary}\n${entry.body}\n$label"
+    std.text.lower(haystack).contains(term)
+}
+
+pub fn MemoryPageState.visible_limit(s: MemoryPageState) -> u64 {
+    if s.page_key == s.filter_key { s.page_limit } else { 100u64 }
+}
+
+pub fn MemoryPageState.visible_len(s: MemoryPageState) -> u64 {
+    std.num.min(s.visible_indices.len(), s.visible_limit())
+}
+
+pub fn MemoryPageState.has_more(s: MemoryPageState) -> bool {
+    s.filtered_active || s.visible_indices.len() > s.visible_limit()
+}
+
+pub fn MemoryPageState.chunked(s: MemoryPageState) -> bool {
+    s.visible_indices.len() > s.visible_limit()
+}

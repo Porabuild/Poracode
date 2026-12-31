@@ -1,0 +1,389 @@
+/// Reducer lifecycle for the session import panel: host-scoped listing scan,
+/// local/remote filtering, selection, fallback project, refresh/retry, cache
+/// seeding and derived render data. The reducer only reads the active
+/// `Connection` workspace and issues the real `listImportableSessions`
+/// procedure with receipt ownership and stale-reply release.
+namespace state
+
+pub struct SessionImportOption {
+    pub id: str = ""
+    pub label: str = ""
+    pub detail: str = ""
+    pub icon_kind: str = ""
+}
+
+pub struct SessionImportProjectOption {
+    pub id: str = ""
+    pub name: str = ""
+    pub detail: str = ""
+}
+
+pub struct SessionImportRowView {
+    pub session: protocol.ImportableSession
+    pub heading: str = ""
+    pub show_preview: bool = false
+    pub agent_label: str = ""
+    pub folder_display: str = ""
+    pub folder_title: str = ""
+    pub missing_folder: bool = false
+    pub imported_thread_id: Option<str> = .None
+    pub selected: bool = false
+    pub busy: bool = false
+    pub updated_at: str = ""
+}
+
+pub struct SessionImportPanelView {
+    pub revision: u64 = 0
+    pub has_loaded: bool = false
+    pub host_unsupported: bool = false
+    pub show_host_update: bool = false
+    pub scanning: bool = false
+    pub rescanning: bool = false
+    pub show_initial_loader: bool = false
+    pub show_refresh_indicator: bool = false
+    pub load_error: str = ""
+    pub has_error_alert: bool = false
+    pub filters: SessionImportFilters = SessionImportFilters {}
+    pub active_facets: protocol.ImportSessionFacets = protocol.ImportSessionFacets {}
+    pub agent_options: Vec<SessionImportOption> = []
+    pub folder_options: Vec<SessionImportOption> = []
+    pub projects: Vec<SessionImportProjectOption> = []
+    pub projects_available: bool = false
+    pub effective_project_id: str = ""
+    pub has_missing_folder: bool = false
+    pub hide_imported: bool = false
+    pub hide_imported_visible: bool = false
+    pub base_count: u64 = 0
+    pub visible_count: u64 = 0
+    pub importable_count: u64 = 0
+    pub selected_count: u64 = 0
+    pub all_selected: bool = false
+    pub some_selected: bool = false
+    pub active_filters: bool = false
+    pub count_label: str = ""
+    pub import_label: str = ""
+    pub import_enabled: bool = false
+    pub refresh_disabled: bool = false
+    pub select_all_disabled: bool = false
+    pub clear_selection_disabled: bool = false
+    pub list_visible: bool = false
+    pub visible: Vec<SessionImportRowView> = []
+    pub show_empty_no_sessions: bool = false
+    pub show_empty_no_match: bool = false
+    pub empty_clear_filters: bool = false
+    pub show_truncated_note: bool = false
+    pub busy: bool = false
+}
+
+pub struct SessionImportOpenThread {
+    pub thread_id: str = ""
+    pub switch_workspace: bool = true
+    pub close_settings: bool = true
+}
+
+pub fn session_import_open_thread(thread_id: str) -> SessionImportOpenThread {
+    SessionImportOpenThread { thread_id: thread_id.clone() }
+}
+
+pub struct SessionImportScanPending {
+    pub token: u64 = 0
+    pub scan_key: str = ""
+    pub refresh_token: u64 = 0
+    pub unfiltered: bool = false
+    pub cache_key: Option<str> = .None
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+}
+
+pub struct SessionImportPanel {
+    pub host_key: Option<str> = .None
+    pub cache_key: Option<str> = .None
+    pub windows: bool = false
+    pub case_insensitive_posix: bool = false
+    pub bound: bool = false
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub revision: u64 = 0
+    pub sessions: Vec<protocol.ImportableSession> = []
+    pub facets: protocol.ImportSessionFacets = protocol.ImportSessionFacets {}
+    pub truncated: bool = false
+    pub is_complete: bool = false
+    pub has_loaded: bool = false
+    pub host_unsupported: bool = false
+    pub load_error_scan_key: str = ""
+    pub load_error_message: str = ""
+    pub selected: Set<str> = Set.new<str>()
+    pub filters: SessionImportFilters = SessionImportFilters {}
+    pub hide_imported: bool = false
+    pub debounced_query: str = ""
+    pub debounce_for: str = ""
+    pub debounce_due_ms: Option<u64> = .None
+    pub refresh_token: u64 = 0
+    pub completed_refresh_token: u64 = 0
+    pub settled_scan_key: str = ""
+    pub superseded_scan_key: str = ""
+    priv scan_pending: Option<SessionImportScanPending> = .None
+    priv generation: u64 = 0
+    pub selected_project_id: str = ""
+    pub busy: bool = false
+    pub import_batch: u64 = 0
+    pub initial_loader_due_ms: Option<u64> = .None
+    pub initial_loader_shown: bool = false
+    pub refresh_indicator_due_ms: Option<u64> = .None
+    pub refresh_indicator_shown: bool = false
+    pub notices: Vec<SessionImportNotice> = []
+}
+
+pub fn SessionImportPanel.new() -> SessionImportPanel { SessionImportPanel {} }
+
+priv fn session_import_panel_raw_string_inner(raw: str, key: str) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return "" }
+    let .Some(field) = row.get_field(key)? else { return "" }
+    if !(field.kind()? is .Str) { return "" }
+    field.as_str()?
+}
+
+pub fn session_import_panel_raw_string(raw: str, key: str) -> str {
+    let parsed: Option<str> = try session_import_panel_raw_string_inner(raw, key)
+    parsed ?? ""
+}
+
+priv fn session_import_panel_home_id(id: str) -> bool {
+    id == "__lightcode_home__" ||
+        (id.starts_with("remote:") && id.ends_with(":project:__lightcode_home__"))
+}
+
+priv fn session_import_panel_project_remote(project: Project) -> str {
+    let remote = session_import_panel_raw_string(project.raw, "remoteServerId")
+    if !remote.is_empty() { return remote }
+    protocol.parse_location_remote(project.location)
+}
+
+priv fn session_import_panel_matches_host(value: str, host_key: Option<str>) -> bool {
+    if host_key is .None { return value.is_empty() }
+    let .Some(key) = host_key else { return false }
+    value == key
+}
+
+pub fn session_import_project_is_home(project: Project) -> bool {
+    if session_import_panel_home_id(project.id) { return true }
+    session_import_panel_home_id(session_import_panel_raw_string(project.raw, "remoteId"))
+}
+
+pub fn session_import_project_belongs_to_host(project: Project, host_key: Option<str>) -> bool {
+    session_import_panel_matches_host(session_import_panel_project_remote(project), host_key)
+}
+
+pub fn session_import_thread_belongs_to_host(thread: Thread, host_key: Option<str>) -> bool {
+    session_import_panel_matches_host(session_import_panel_raw_string(thread.raw, "remoteServerId"), host_key)
+}
+
+/// Host's own thread ids, exposed for parity checks against foreign-host rows.
+pub fn session_import_host_thread_ids(threads: Vec<Thread>, host_key: Option<str>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for i in 0..threads.len() {
+        if session_import_thread_belongs_to_host(threads[i], host_key) {
+            ids.push(threads[i].id.clone())
+        }
+    }
+    move ids
+}
+
+priv fn session_import_panel_thread_ref(thread: Thread) -> str {
+    let parsed: Option<str> = try protocol.field_json(std.json.Cursor.new(thread.raw), "sessionRef")
+    parsed ?? ""
+}
+
+pub fn session_import_find_thread_id(
+    session: protocol.ImportableSession,
+    threads: Vec<Thread>,
+    host_key: Option<str>,
+) -> Option<str> {
+    for i in 0..threads.len() {
+        let thread = threads[i]
+        if !session_import_thread_belongs_to_host(thread, host_key) { continue }
+        if protocol.session_import_thread_matches(
+            session,
+            thread.provider,
+            thread.config,
+            session_import_panel_thread_ref(thread),
+        ) {
+            return .Some(thread.id.clone())
+        }
+    }
+    .None
+}
+
+fn session_import_panel_agent_label(c: Connection, kind: str) -> str {
+    for i in 0..c.providers.len() {
+        let provider = c.providers[i]
+        if provider.kind == kind {
+            if !provider.name.is_empty() { return provider.name.clone() }
+            return kind.clone()
+        }
+    }
+    kind.clone()
+}
+
+fn session_import_panel_project_detail(project: Project) -> str {
+    let parsed: Option<protocol.TreeOpsProjectLocation> = try protocol.tree_ops_location(project.location)
+    let .Some(place) = parsed else { return project.path.clone() }
+    if place.kind == "wsl" { return place.linux_path.clone() }
+    place.path.clone()
+}
+
+priv fn session_import_panel_refresh_pending(p: SessionImportPanel) -> bool {
+    p.refresh_token != p.completed_refresh_token
+}
+
+pub fn session_import_panel_can_filter_locally(p: SessionImportPanel) -> bool {
+    p.is_complete && !session_import_panel_refresh_pending(p)
+}
+
+pub fn session_import_panel_needs_host_filter(p: SessionImportPanel) -> bool {
+    !p.is_complete
+}
+
+pub fn session_import_panel_effective_query(p: SessionImportPanel) -> str {
+    if session_import_panel_can_filter_locally(p) { return p.filters.query.clone() }
+    p.debounced_query.clone()
+}
+
+priv fn session_import_panel_requested_agent(p: SessionImportPanel) -> str {
+    if session_import_panel_needs_host_filter(p) { return p.filters.agent_kind.clone() }
+    protocol.SESSION_IMPORT_ALL.clone()
+}
+
+priv fn session_import_panel_requested_folder(p: SessionImportPanel) -> str {
+    if session_import_panel_needs_host_filter(p) { return p.filters.folder.clone() }
+    protocol.SESSION_IMPORT_ALL.clone()
+}
+
+priv fn session_import_panel_requested_query(p: SessionImportPanel) -> str {
+    if session_import_panel_needs_host_filter(p) { return session_import_panel_effective_query(p) }
+    ""
+}
+
+priv fn session_import_panel_host_str(p: SessionImportPanel) -> str {
+    if p.host_key is .Some(key) { return key.clone() }
+    ""
+}
+
+pub fn session_import_panel_scan_key(p: SessionImportPanel) -> str {
+    let host = session_import_panel_host_str(p)
+    let agent = session_import_panel_requested_agent(p)
+    let folder = session_import_panel_requested_folder(p)
+    let query = session_import_panel_requested_query(p)
+    "[${std.json.encode(host)},${std.json.encode(agent)},${std.json.encode(folder)},${std.json.encode(query)},${p.refresh_token}]"
+}
+
+fn session_import_panel_unfiltered_request(p: SessionImportPanel) -> bool {
+    session_import_panel_requested_agent(p) == protocol.SESSION_IMPORT_ALL &&
+        session_import_panel_requested_folder(p) == protocol.SESSION_IMPORT_ALL &&
+        protocol.trim_js(session_import_panel_requested_query(p)).is_empty()
+}
+
+fn session_import_panel_list_payload(p: SessionImportPanel) -> str {
+    let agent = session_import_panel_requested_agent(p)
+    let folder = session_import_panel_requested_folder(p)
+    let query = session_import_panel_requested_query(p)
+    let agent_value = if agent == protocol.SESSION_IMPORT_ALL { "" } else { agent }
+    let folder_value = if folder == protocol.SESSION_IMPORT_ALL { "" } else { folder }
+    protocol.session_import_list_payload(agent_value, folder_value, query)
+}
+
+pub fn session_import_panel_should_scan(p: SessionImportPanel) -> bool {
+    session_import_panel_needs_host_filter(p) || session_import_panel_refresh_pending(p)
+}
+
+pub fn session_import_panel_scanning(p: SessionImportPanel) -> bool {
+    if !session_import_panel_should_scan(p) { return false }
+    let key = session_import_panel_scan_key(p)
+    p.settled_scan_key != key
+}
+
+pub fn session_import_panel_rescanning(p: SessionImportPanel) -> bool {
+    session_import_panel_scanning(p) ||
+        (session_import_panel_needs_host_filter(p) && p.filters.query != p.debounced_query)
+}
+
+fn session_import_panel_release_pending(mut p: SessionImportPanel, mut c: Connection) {
+    let .Some(pending) = std.mem.replace(mut p.scan_pending, .None) else { return }
+    if pending.token == 0 { return }
+    if pending.client == c.nonce && pending.endpoint == c.endpoint &&
+        pending.host_id == c.host_id && pending.epoch == c.epoch {
+        c.release_read(pending.token)
+    }
+}
+
+/// Release a pending scan and detach the panel when its page or host is left.
+/// Cached listings remain in the caller-owned cache for a later remount.
+pub fn SessionImportPanel.close(mut p: SessionImportPanel, mut c: Connection) {
+    session_import_panel_release_pending(mut p, mut c)
+    p.scan_pending = .None
+    p.bound = false
+    p.revision += 1
+}
+
+fn session_import_panel_sync_authority(mut p: SessionImportPanel, mut c: Connection) {
+    if p.client != c.nonce || p.endpoint != c.endpoint || p.host_id != c.host_id || p.epoch != c.epoch {
+        if p.scan_pending is .Some(_) {
+            if std.mem.replace(mut p.scan_pending, .None) is .Some(pending) {
+                if pending.client == c.nonce && pending.endpoint == c.endpoint &&
+                    pending.host_id == c.host_id && pending.epoch == c.epoch && pending.token != 0 {
+                    c.release_read(pending.token)
+                }
+            }
+            p.revision += 1
+        }
+        p.client = c.nonce.clone()
+        p.endpoint = c.endpoint.clone()
+        p.host_id = c.host_id.clone()
+        p.epoch = c.epoch
+    }
+}
+
+pub struct SessionImportPanelOptions {
+    pub host_key: Option<str> = .None
+    pub cache_key: Option<str> = .None
+    pub windows: bool = false
+    pub case_insensitive_posix: bool = false
+}
+
+/// Attach or remount the panel for one host/cache key. A cache hit paints its
+/// rows immediately and starts one background refresh token.
+pub fn SessionImportPanel.open(
+    mut p: SessionImportPanel,
+    mut cache: SessionImportCache,
+    mut c: Connection,
+    options: SessionImportPanelOptions,
+) -> bool {
+    let same = p.bound && p.host_key == options.host_key && p.cache_key == options.cache_key &&
+        p.windows == options.windows && p.case_insensitive_posix == options.case_insensitive_posix
+    if same { return false }
+    if p.bound { session_import_panel_release_pending(mut p, mut c) }
+    p = SessionImportPanel {
+        host_key: options.host_key.clone(), cache_key: options.cache_key.clone(),
+        windows: options.windows, case_insensitive_posix: options.case_insensitive_posix,
+        bound: true, client: c.nonce.clone(), endpoint: c.endpoint.clone(), host_id: c.host_id.clone(),
+        epoch: c.epoch
+    }
+    if options.cache_key is .Some(key) {
+        if cache.get(key) is .Some(listing) {
+            p.sessions = listing.sessions
+            p.facets = listing.facets
+            p.truncated = listing.truncated
+            p.is_complete = !listing.truncated
+            p.has_loaded = true
+            p.refresh_token = 1
+            p.completed_refresh_token = 0
+        }
+    }
+    p.revision += 1
+    true
+}

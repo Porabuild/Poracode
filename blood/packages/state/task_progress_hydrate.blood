@@ -1,0 +1,296 @@
+namespace state
+
+// Persisted dock hydration: v1 `{collapsed}` payloads, malformed-row
+// sanitization, pre-hydration mutation tombstones, overlapping rehydrate
+// tokens, clearStorage and reset. Storage I/O stays with the adapter.
+
+pub fn task_progress_snapshot(s: TaskProgress) -> TaskPersistedSnapshot {
+    TaskPersistedSnapshot {
+        collapsed: s.collapsed, collapsed_valid: true, finished: s.finished.clone()
+    }
+}
+
+priv fn task_progress_opt_str_equal(left: Option<str>, right: Option<str>) -> bool {
+    match left {
+        .Some(a) => match right {
+            .Some(b) => a == b,
+            .None => false
+        },
+        .None => right.is_none()
+    }
+}
+
+priv fn task_progress_opt_f64_equal(left: Option<f64>, right: Option<f64>) -> bool {
+    match left {
+        .Some(a) => match right {
+            .Some(b) => a == b,
+            .None => false
+        },
+        .None => right.is_none()
+    }
+}
+
+priv fn task_progress_finished_equal(left: protocol.FinishedTask, right: protocol.FinishedTask) -> bool {
+    left.id == right.id && left.task_id == right.task_id && left.kind == right.kind &&
+        task_progress_opt_str_equal(left.category, right.category) &&
+        left.description == right.description &&
+        task_progress_opt_str_equal(left.command, right.command) &&
+        task_progress_opt_f64_equal(left.started_at, right.started_at) &&
+        left.finished_at == right.finished_at &&
+        task_progress_opt_f64_equal(left.last_progress_at, right.last_progress_at) &&
+        task_progress_opt_str_equal(left.progress, right.progress) &&
+        left.status == right.status
+}
+
+pub fn task_progress_snapshot_equal(left: TaskPersistedSnapshot, right: TaskPersistedSnapshot) -> bool {
+    if left.collapsed != right.collapsed || left.finished.len() != right.finished.len() {
+        return false
+    }
+    for i in 0..left.finished.len() {
+        let a = left.finished[i].clone()
+        let b = right.finished[i].clone()
+        if a.thread != b.thread || a.entries.len() != b.entries.len() { return false }
+        for j in 0..a.entries.len() {
+            if !task_progress_finished_equal(a.entries[j], b.entries[j]) { return false }
+        }
+    }
+    true
+}
+
+/// Storage-adapter gate mirroring the reference hydration-safe setItem: skip
+/// identical writes, defer mutations while a read is in flight, and update the
+/// persisted baseline only for writes that may be dispatched.
+pub fn task_progress_persist_request(mut s: TaskProgress) -> bool {
+    let snapshot = task_progress_snapshot(s)
+    if task_progress_snapshot_equal(snapshot, s.last_persisted) { return false }
+    if s.hydrating {
+        s.dirty_while_hydrating = true
+        return false
+    }
+    s.last_persisted = move snapshot
+    true
+}
+
+priv fn task_progress_sanitize_entries(list: std.json.Cursor) -> Vec<protocol.FinishedTask>
+    fails { std.json.Bad } {
+    if !(list.kind()? is .Array) { return [] }
+    let out: Vec<protocol.FinishedTask> = []
+    let seen: Vec<str> = []
+    let entries = list
+    while entries.next_elem()? is .Some(entry) {
+        let sanitized: Option<protocol.FinishedTask> = try protocol.finished_task(entry)
+        let .Some(task) = sanitized else { continue }
+        if seen.contains(task.id.clone()) { continue }
+        seen.push(task.id.clone())
+        out.push(move task)
+        if out.len() >= protocol.TASK_PROGRESS_MAX_FINISHED_PER_THREAD { break }
+    }
+    move out
+}
+
+priv fn task_progress_persisted_snapshot(raw: str) -> TaskPersistedSnapshot
+    fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let state = row.field("state")?
+    if !(state.kind()? is .Object) { fail .Invalid }
+    let collapsed = false
+    let collapsed_valid = false
+    if state.get_field("collapsed")? is .Some(field) {
+        if field.kind()? is .Bool {
+            collapsed = field.as_bool()?
+            collapsed_valid = true
+        }
+    }
+    let finished: Vec<TaskProgressFinished> = []
+    if state.get_field("finishedByThread")? is .Some(by_thread) {
+        if by_thread.kind()? is .Object {
+            let fields = by_thread
+            while fields.next_field()? is .Some(pair) {
+                let thread = pair.key_str()?
+                if thread.is_empty() { continue }
+                if !(pair.value.kind()? is .Array) { continue }
+                let entries = task_progress_sanitize_entries(pair.value)?
+                if !entries.is_empty() {
+                    finished.push(TaskProgressFinished { thread, entries })
+                }
+            }
+        }
+    }
+    TaskPersistedSnapshot {
+        collapsed, collapsed_valid, finished: task_progress_prune_finished(finished)
+    }
+}
+
+pub fn task_progress_parse_persisted(raw: str) -> TaskPersistedSnapshot {
+    if protocol.trim_js(raw).is_empty() { return TaskPersistedSnapshot {} }
+    let parsed: Option<TaskPersistedSnapshot> = try task_progress_persisted_snapshot(raw)
+    parsed ?? TaskPersistedSnapshot {}
+}
+
+pub fn task_progress_encode_persisted(s: TaskProgress) -> str {
+    let out = "{\"state\":{\"collapsed\":${if s.collapsed { "true" } else { "false" }},\"finishedByThread\":{"
+    for i in 0..s.finished.len() {
+        if i > 0 { out.push(",") }
+        let row = s.finished[i].clone()
+        out.push("${std.json.encode(row.thread)}:[")
+        for j in 0..row.entries.len() {
+            if j > 0 { out.push(",") }
+            let entry = row.entries[j].clone()
+            out.push("{\"id\":${std.json.encode(entry.id)},\"taskId\":${std.json.encode(entry.task_id)},\"kind\":${std.json.encode(entry.kind)}")
+            if entry.category is .Some(value) {
+                out.push(",\"category\":${std.json.encode(value)}")
+            }
+            out.push(",\"description\":${std.json.encode(entry.description)}")
+            if entry.command is .Some(value) {
+                out.push(",\"command\":${std.json.encode(value)}")
+            }
+            if entry.started_at is .Some(value) {
+                out.push(",\"startedAt\":${protocol.task_progress_number_text(value)}")
+            }
+            out.push(",\"finishedAt\":${protocol.task_progress_number_text(entry.finished_at)}")
+            if entry.last_progress_at is .Some(value) {
+                out.push(",\"lastProgressAt\":${protocol.task_progress_number_text(value)}")
+            }
+            if entry.progress is .Some(value) {
+                out.push(",\"progress\":${std.json.encode(value)}")
+            }
+            out.push(",\"status\":${std.json.encode(entry.status)}}")
+        }
+        out.push("]")
+    }
+    out.push("}},\"version\":1}")
+    move out
+}
+
+priv fn task_progress_reset_hydration_tracking(mut s: TaskProgress) {
+    s.dirty_while_hydrating = false
+    s.collapsed_edited_while_hydrating = false
+    s.cleared_threads_while_hydrating.clear()
+    s.cleared_prefixes_while_hydrating.clear()
+    s.removed_ids_while_hydrating.clear()
+}
+
+/// Begin a storage read. Overlapping reads share the dirty/tombstone journal;
+/// only the newest token can complete it.
+pub fn task_progress_hydration_begin(mut s: TaskProgress) -> u64 {
+    s.active_hydration_token += 1
+    if !s.hydrating { task_progress_reset_hydration_tracking(mut s) }
+    s.hydrating = true
+    s.active_hydration_token
+}
+
+priv fn task_progress_pre_hydration_deleted(s: TaskProgress, thread: str) -> bool {
+    if s.cleared_threads_while_hydrating.contains(thread.clone()) { return true }
+    for prefix in s.cleared_prefixes_while_hydrating {
+        if thread.starts_with(prefix) { return true }
+    }
+    false
+}
+
+priv fn task_progress_removed_ids_for(s: TaskProgress, thread: str) -> Vec<str> {
+    for row in s.removed_ids_while_hydrating {
+        if row.thread == thread { return row.ids.clone() }
+    }
+    []
+}
+
+priv fn task_progress_filter_persisted_deletions(s: TaskProgress, rows: [TaskProgressFinished]) -> Vec<TaskProgressFinished> {
+    if s.cleared_threads_while_hydrating.is_empty() &&
+        s.cleared_prefixes_while_hydrating.is_empty() &&
+        s.removed_ids_while_hydrating.is_empty() {
+        let copy: Vec<TaskProgressFinished> = []
+        for row in rows { copy.push(row.clone()) }
+        return move copy
+    }
+    let kept_rows: Vec<TaskProgressFinished> = []
+    for row in rows {
+        if task_progress_pre_hydration_deleted(s, row.thread) { continue }
+        let removed = task_progress_removed_ids_for(s, row.thread)
+        if removed.is_empty() {
+            kept_rows.push(row.clone())
+            continue
+        }
+        let kept_entries: Vec<protocol.FinishedTask> = []
+        for entry in row.entries {
+            if !removed.contains(entry.id.clone()) { kept_entries.push(entry.clone()) }
+        }
+        if !kept_entries.is_empty() {
+            kept_rows.push(TaskProgressFinished { thread: row.thread.clone(), entries: kept_entries })
+        }
+    }
+    move kept_rows
+}
+
+priv fn task_progress_merge_finished_maps(persisted: Vec<TaskProgressFinished>,
+    current: Vec<TaskProgressFinished>) -> Vec<TaskProgressFinished> {
+    let merged: Vec<TaskProgressFinished> = []
+    for row in persisted { merged.push(row.clone()) }
+    for cur in current {
+        if cur.entries.is_empty() { continue }
+        let existing = merged.find_index { row => row.thread == cur.thread }
+        if existing is .Some(index) {
+            let prior = merged[index].entries.clone()
+            let seen: Vec<str> = []
+            let combined: Vec<protocol.FinishedTask> = []
+            for entry in cur.entries {
+                seen.push(entry.id.clone())
+                combined.push(entry.clone())
+            }
+            for entry in prior {
+                if !seen.contains(entry.id.clone()) { combined.push(entry.clone()) }
+            }
+            if combined.len() > protocol.TASK_PROGRESS_MAX_FINISHED_PER_THREAD {
+                combined.truncate(protocol.TASK_PROGRESS_MAX_FINISHED_PER_THREAD)
+            }
+            if !combined.is_empty() { merged[index].entries = move combined }
+        } else {
+            let entries: Vec<protocol.FinishedTask> = []
+            for entry in cur.entries { entries.push(entry.clone()) }
+            if entries.len() > protocol.TASK_PROGRESS_MAX_FINISHED_PER_THREAD {
+                entries.truncate(protocol.TASK_PROGRESS_MAX_FINISHED_PER_THREAD)
+            }
+            merged.push(TaskProgressFinished { thread: cur.thread.clone(), entries: move entries })
+        }
+    }
+    task_progress_prune_finished(merged)
+}
+
+/// Merge one sanitized storage payload into the live state while hydrating.
+/// Pre-hydration deletions win over persisted rows; live entries win ties.
+pub fn task_progress_hydration_merge(mut s: TaskProgress, persisted: TaskPersistedSnapshot) -> bool {
+    if !s.hydrating { return false }
+    let collapsed = if s.collapsed_edited_while_hydrating { s.collapsed }
+        else if persisted.collapsed_valid { persisted.collapsed }
+        else { s.collapsed }
+    let filtered = task_progress_filter_persisted_deletions(s, persisted.finished)
+    let finished = if !s.finished.is_empty() {
+        task_progress_merge_finished_maps(filtered, s.finished)
+    } else {
+        task_progress_prune_finished(filtered)
+    }
+    s.collapsed = collapsed
+    s.finished = move finished
+    true
+}
+
+/// Complete one hydration attempt. Only the current token resets hydrating,
+/// updates the persisted baseline and reports whether merged state must flush.
+pub fn task_progress_hydration_complete(mut s: TaskProgress, token: u64, succeeded: bool) -> bool {
+    if token != s.active_hydration_token { return false }
+    let should_flush = s.dirty_while_hydrating
+    s.hydrating = false
+    task_progress_reset_hydration_tracking(mut s)
+    if !succeeded { return false }
+    s.last_persisted = task_progress_snapshot(s)
+    should_flush
+}
+
+/// `persist.clearStorage()` cancels an in-flight read and resets the baseline
+/// and journal without wedging hydrating=true.
+pub fn task_progress_hydration_clear_storage(mut s: TaskProgress) {
+    s.active_hydration_token += 1
+    s.hydrating = false
+    task_progress_reset_hydration_tracking(mut s)
+    s.last_persisted = TaskPersistedSnapshot {}
+}

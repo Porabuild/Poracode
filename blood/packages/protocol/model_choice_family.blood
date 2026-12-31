@@ -1,0 +1,120 @@
+namespace protocol
+
+/// Host-declared redundant carrier values for one projected family relation.
+pub struct ModelChoiceRedundantValues {
+    pub effort: Vec<str> = []
+    pub fast: Vec<bool> = []
+    pub thinking: Vec<bool> = []
+    pub context_size: Vec<str> = []
+}
+
+priv fn mcf_kind(row: std.json.Cursor) -> Option<std.json.Kind> {
+    let kind: Option<std.json.Kind> = try row.kind()
+    kind
+}
+
+priv fn mcf_opt(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    let value = row.opt_field(key) catch { std.json.Bad { .. } => return .None }
+    value
+}
+
+/// Parse the declared redundant values of one projected family relation.
+/// The relation's projected representative indexes the raw descriptor so
+/// member edits (not only representative picks) see the surface declaration.
+pub fn model_choice_family_redundancy(caps_json: str, family_model: str) -> ModelChoiceRedundantValues {
+    let result = ModelChoiceRedundantValues {}
+    let family = crew_policy_family_for_model(caps_json, family_model)
+    if family is .None { return result }
+    let .Some(projected) = family else { return result }
+    let caps = std.json.Cursor.new(caps_json)
+    let rows = caps.opt_field("modelFamilies") catch { std.json.Bad { .. } => return result }
+    let .Some(list) = rows else { return result }
+    if !(mcf_kind(list) is .Some(.Array)) { return result }
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => return result }
+        let .Some(entry) = next else { break }
+        let descriptor_model = entry.str_or("model", "") catch { std.json.Bad { .. } => return result }
+        if descriptor_model != projected.model { continue }
+        let redundancy = entry.opt_field("redundantValues") catch { std.json.Bad { .. } => return result }
+        let .Some(values) = redundancy else { return result }
+        if !(mcf_kind(values) is .Some(.Object)) { return result }
+        if mcf_opt(values, "effort") is .Some(list_raw) {
+            let items: Option<Vec<str>> = try list_raw.decode<Vec<str>>()
+            if items is .Some(found) { result.effort = found }
+        }
+        if mcf_opt(values, "fast") is .Some(list_raw) {
+            let items: Option<Vec<bool>> = try list_raw.decode<Vec<bool>>()
+            if items is .Some(found) { result.fast = found }
+        }
+        if mcf_opt(values, "thinking") is .Some(list_raw) {
+            let items: Option<Vec<bool>> = try list_raw.decode<Vec<bool>>()
+            if items is .Some(found) { result.thinking = found }
+        }
+        if mcf_opt(values, "contextSize") is .Some(list_raw) {
+            let items: Option<Vec<str>> = try list_raw.decode<Vec<str>>()
+            if items is .Some(found) { result.context_size = found }
+        }
+        return result
+    }
+    move result
+}
+
+priv fn mcf_sel_value(member: CrewPolicyFamilyMember, selector_id: str) -> Option<str> {
+    for item in member.selections {
+        if item.id == selector_id { return .Some(item.value.clone()) }
+    }
+    .None
+}
+
+/// Reachable selector options from the current member: other selectors and
+/// any encoded Effort/Fast coordinate stay at the current member's values.
+pub fn model_choice_family_selector_options(caps_json: str, config: ModelChoiceConfig, selector_id: str) -> Vec<CrewPolicyFamilyOption> {
+    let options_out: Vec<CrewPolicyFamilyOption> = []
+    let families = crew_policy_project_families(caps_json)
+    let found_family: Option<u64> = .None
+    let found_member: Option<u64> = .None
+    for fi in 0..families.len() {
+        let family = families[fi]
+        for mi in 0..family.members.len() {
+            if family.members[mi].model == config.model {
+                found_family = .Some(fi)
+                found_member = .Some(mi)
+                break
+            }
+        }
+        if found_family is .Some(_) { break }
+    }
+    let .Some(fi) = found_family else { return move options_out }
+    let .Some(mi) = found_member else { return move options_out }
+    let family = families[fi]
+    let selectors = family.selectors.clone()
+    let members = family.members.clone()
+    let member = members[mi]
+    let selector_opt: Option<u64> = .None
+    for si in 0..selectors.len() {
+        if selectors[si].id == selector_id { selector_opt = .Some(si); break }
+    }
+    let .Some(si) = selector_opt else { return move options_out }
+    let selector = selectors[si]
+    for option in selector.options {
+        let reachable = for ci in 0..members.len() {
+            let candidate = members[ci]
+            let holds = for oi in 0..selectors.len() {
+                let other = selectors[oi]
+                if other.id == selector_id { continue }
+                let expected = mcf_sel_value(member, other.id)
+                let actual = mcf_sel_value(candidate, other.id)
+                if expected != actual { break false }
+            } else { true }
+            if !holds { continue }
+            let selected = mcf_sel_value(candidate, selector_id)
+            let matches = selected is .Some(value) && value == option.id
+            if !matches { continue }
+            if family.effort_bound && candidate.effort != member.effort { continue }
+            if family.fast_bound && candidate.fast != member.fast { continue }
+            break true
+        } else { false }
+        if reachable { options_out.push(option.clone()) }
+    }
+    move options_out
+}

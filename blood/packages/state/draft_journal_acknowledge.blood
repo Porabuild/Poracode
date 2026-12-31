@@ -1,0 +1,160 @@
+namespace state
+
+priv fn dj_start_acknowledge(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, checkpoint: DraftDeliveryCheckpoint) {
+    journal.acknowledged = false
+    let name = protocol.draft_journal_key(checkpoint.kind, checkpoint.owner_id)
+    journal.active = DraftJournalActive {
+        kind: "acknowledge",
+        phase: "scope",
+        only_name: name.clone(),
+        has_only_name: true,
+        ack_kind: checkpoint.kind.clone(),
+        ack_owner: checkpoint.owner_id.clone(),
+        ack_draft_id: checkpoint.draft_id.clone(),
+        ack_revision: checkpoint.revision,
+        ack_name: name
+    }
+    dj_scope_iteration(mut journal, snapshot)
+}
+
+priv fn dj_ack_begin_retire(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    if journal.disposed { return }
+    if journal.async_metadata {
+        journal.active.phase = "ack_barrier"
+        journal.active.await_token = 0
+        journal.active.await_kind = ""
+        let token = dj_emit_barrier(mut journal)
+        journal.active.await_token = token
+        journal.active.await_kind = "ack_barrier"
+        return
+    }
+    dj_ack_retire_prepare(mut journal, snapshot)
+}
+
+priv fn dj_ack_release_and_done(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, ok: bool, message: str) {
+    if journal.active.barrier_held {
+        dj_emit_release(mut journal)
+        journal.active.barrier_held = false
+    }
+    dj_job_done(mut journal, snapshot, ok, message)
+}
+
+priv fn dj_ack_retire_prepare(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    let name = journal.active.ack_name.clone()
+    let queued = dj_stored_lookup(journal.pending, name)
+    if queued is .Some(entry) && entry.has_record {
+        if entry.record.draft_id != journal.active.ack_draft_id ||
+            entry.record.revision != journal.active.ack_revision {
+            journal.acknowledged = false
+            dj_ack_release_and_done(mut journal, snapshot, true, "")
+            return
+        }
+    }
+    let raw_opt = dj_snapshot_value(snapshot, name)
+    let .Some(raw) = raw_opt else {
+        journal.acknowledged = false
+        dj_ack_release_and_done(mut journal, snapshot, true, "")
+        return
+    }
+    let parsed: Option<protocol.DraftJournalRecord> = try protocol.draft_journal_record_parse(raw)
+    let .Some(current) = parsed else {
+        journal.acknowledged = false
+        dj_ack_release_and_done(mut journal, snapshot, true, "")
+        return
+    }
+    if current.draft_id != journal.active.ack_draft_id ||
+        current.revision != journal.active.ack_revision {
+        journal.acknowledged = false
+        dj_ack_release_and_done(mut journal, snapshot, true, "")
+        return
+    }
+    journal.active.ack_current_json = protocol.draft_journal_record_json(current)
+    if current.has_legacy_fingerprint {
+        let migration_key = protocol.draft_journal_migration_key(name)
+        let token = dj_emit_write(mut journal, migration_key, current.legacy_fingerprint)
+        journal.active.await_token = token
+        journal.active.await_kind = "ack_migration"
+        return
+    }
+    dj_ack_remove_journals(mut journal, snapshot)
+}
+
+priv fn dj_ack_remove_journals(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    let name = journal.active.ack_name.clone()
+    let current_json = journal.active.ack_current_json.clone()
+    let entries = protocol.draft_journal_read_entries(snapshot)
+    let keys: Vec<str> = []
+    let expected: Vec<str> = []
+    for entry in entries {
+        if entry.name != name { continue }
+        if entry.record_valid && entry.record_json == current_json {
+            keys.push(entry.key.clone())
+            expected.push(entry.raw.clone())
+        }
+    }
+    journal.active.ack_journal_keys = keys
+    journal.active.ack_journal_expected = expected
+    journal.active.ack_journal_index = 0
+    if journal.active.ack_journal_keys.is_empty() {
+        let token = dj_emit_remove(mut journal, name, false, "")
+        journal.active.await_token = token
+        journal.active.await_kind = "ack_record_remove"
+        return
+    }
+    let key = journal.active.ack_journal_keys[0].clone()
+    let raw = journal.active.ack_journal_expected[0].clone()
+    let token = dj_emit_remove(mut journal, key, true, raw)
+    journal.active.await_token = token
+    journal.active.await_kind = "ack_journal_remove"
+}
+
+priv fn dj_ack_storage_result(mut journal: DraftJournal, await_kind: str,
+    status: DraftJournalWriteStatus, message: str,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    if status is .Ok {
+        if await_kind == "ack_migration" {
+            dj_ack_remove_journals(mut journal, snapshot)
+            return
+        }
+        if await_kind == "ack_journal_remove" {
+            journal.active.ack_journal_index += 1
+            if journal.active.ack_journal_index < journal.active.ack_journal_keys.len() {
+                let index = journal.active.ack_journal_index
+                let key = journal.active.ack_journal_keys[index].clone()
+                let raw = journal.active.ack_journal_expected[index].clone()
+                let token = dj_emit_remove(mut journal, key, true, raw)
+                journal.active.await_token = token
+                journal.active.await_kind = "ack_journal_remove"
+                return
+            }
+            let name = journal.active.ack_name.clone()
+            let token = dj_emit_remove(mut journal, name, false, "")
+            journal.active.await_token = token
+            journal.active.await_kind = "ack_record_remove"
+            return
+        }
+        if await_kind == "ack_record_remove" {
+            let name = journal.active.ack_name.clone()
+            dj_stored_put(mut journal.records, name, false,
+                protocol.DraftJournalRecord {})
+            dj_stored_delete(mut journal.pending, name)
+            dj_observed_put(mut journal.observed, name, false, "")
+            journal.acknowledged = true
+            dj_ack_release_and_done(mut journal, snapshot, true, "")
+            return
+        }
+        return
+    }
+    let msg = if message.is_empty() {
+        protocol.DRAFT_JOURNAL_WRITE_FAILED_MESSAGE
+    } else {
+        message.clone()
+    }
+    journal.acknowledged = false
+    dj_ack_release_and_done(mut journal, snapshot, false, msg)
+}

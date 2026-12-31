@@ -1,0 +1,178 @@
+namespace shell_desktop
+
+/// Only the UI thread touches these resources. The companion surface
+/// borrows the main model for one event batch and never starts a host.
+priv struct QuickWindow {
+    window:ui.Window
+    scene:ui.Scene<ui_app.Msg>
+    buffer:ui_app.QuickBuffer = ui_app.QuickBuffer {}
+    style:WindowStyle = WindowStyle {}
+    notices:NoticeReader=NoticeReader {}
+    displayed:bool=false
+    focused:bool=false
+    armed:bool=false
+    width:f32=560.0
+    height:f32=470.0
+}
+
+priv fn quick_window() -> QuickWindow {
+    let scene=ui.Scene.open<ui_app.Msg>(256,560.0,470.0)
+    poraui.scene.reserve_motion(mut scene)
+    QuickWindow {window:ui.Window.headless(.Dark),scene:move scene}
+}
+
+priv fn quick_window_close(mut q:QuickWindow) needs {ui.WindowHost} {
+    q.scene.close()
+    if q.window.is_open() {q.window.close()}
+}
+
+priv fn quick_bounds(work:ui.Rect,top_left:bool) -> ui.Rect {
+    let w=std.f32.min(work.w,560.0)
+    let h=std.f32.min(work.h,470.0)
+    let gap=std.f32.max(72.0,std.f32.floor(work.h*0.18+0.5))
+    let lower=std.f32.min(gap,work.h-h)
+    let x=std.f32.floor(work.x+(work.w-w)*0.5+0.5)
+    let y=work.y+(if top_left {work.h-lower-h} else {lower})
+    ui.Rect.new(x,y,w,h)
+}
+
+priv fn quick_grip_visible(panel:ui.Rect,work:ui.Rect) -> bool {
+    let wide=std.f32.min(panel.x+panel.w,work.x+work.w)-std.f32.max(panel.x,work.x)
+    let tall=std.f32.min(panel.y+panel.h,work.y+work.h)-std.f32.max(panel.y,work.y)
+    wide>=50.0 && tall>=50.0
+}
+
+priv fn quick_window_show(mut q:QuickWindow,main:ui.Window,mut model:ui_app.Model,now:u64) -> bool needs {ui.WindowHost} {
+    if q.displayed && q.window.is_open() && model.quick.visible && model.quick.session.phase!=.Closing &&
+        model.quick.owns(model.connection) {
+        model.quick_requested=false
+        return true
+    }
+    let display=main.display_at_pointer() ?? main.window_display() ?? ui.DisplayMetrics.zero()
+    let area=display.visible_rect()
+    let bounds=if area.w>0.0 && area.h>0.0 {quick_bounds(area,display.top_left_origin())}
+        else {ui.Rect.new(0.0,0.0,560.0,470.0)}
+    let existing=q.window.is_open()
+    if !existing {
+        q.width=bounds.w
+        q.height=bounds.h
+        q.window=ui.Window.open(bounds.w,bounds.h,"Poracode Quick Composer",
+            if model.theme.is_dark() {.Dark} else {.Light},.FloatingPanel {start_hidden:true,focus:.Activating})
+        if !q.window.is_open() {
+            model.quick_requested=false
+            return false
+        }
+    }
+    let keep=false
+    if existing && q.window.panel_origin() is .Some(origin) && q.window.window_display() is .Some(monitor) {
+        let (x,y)=origin
+        keep=quick_grip_visible(ui.Rect.new(x,y,q.width,q.height),monitor.visible_rect())
+    }
+    if !keep && area.w>0.0 && area.h>0.0 {let _=q.window.set_panel_origin(bounds.x,bounds.y)}
+    model.quick_motion=.None
+    q.buffer.show(mut model,now)
+    q.window.set_visible(true)
+    q.displayed=true
+    q.focused=false
+    q.scene.invalidate()
+    true
+}
+
+priv fn quick_window_pump(mut q:QuickWindow,mut main:ui.Window,mut model:ui_app.Model,changed:bool,
+    store:std.sync.Mutex<LocalFiles>,jobs:std.sync.Channel<DeviceJob>) -> bool
+    needs {ui.WindowHost, std.sys.Clock, std.sys.Fs, Installation} {
+    if !model.quick_requested && !q.window.is_open() {return false}
+    let now=std.sys.Clock.now()/1000000
+    if model.quick.session.mounted && !model.quick.owns(model.connection) {
+        release_file(store,0,true)
+        for key in q.buffer.pictures.keys() {
+            if q.buffer.pictures.remove(key) is .Some(pic) {q.window.release_image(pic.image)}
+        }
+        q.buffer=ui_app.QuickBuffer {}
+        model.quick=state.QuickPanel.new()
+        if q.displayed {q.window.set_visible(false)}
+        q.displayed=false
+        q.focused=false
+        q.armed=false
+    }
+    let opening=model.quick_requested
+    if opening && !quick_window_show(mut q,main,mut model,now) {return false}
+    let events=[ui.engine.HostEvent {kind:0,mods:0,a:0,b:0,t_ns:0};64]
+    if !q.displayed {
+        // Drain late presentation/focus events so the platform wait can sleep.
+        let _=q.window.poll(0,mut events)
+        return false
+    }
+    model.connection.advance(now)
+    q.buffer.exchange(mut model)
+    let before=model.quick.deadline()
+    if !opening && !q.window.poll_inputs(0,mut events,mut q.scene,mut model,ui.OutlineText {}) {
+        model.quick.dismiss(now,false)
+    }
+    if std.mem.replace(mut model.quick_motion,.None) is .Some(delta) &&
+        q.window.panel_origin() is .Some(origin) && q.window.window_display() is .Some(display) {
+        let (x,y)=origin
+        let (dx,dy)=delta
+        // Event positions are relative to the moving window. Consume only
+        // the latest sample in a batch to avoid adding intermediate deltas.
+        if dx!=0.0 || dy!=0.0 {
+            let _=q.window.set_panel_origin(x+dx,if display.top_left_origin() {y+dy} else {y-dy})
+        }
+    }
+    let focused=q.window.panel_has_key_focus()
+    if focused {q.focused=true}
+    else if q.focused && !model.media.menu && model.voice.stage!=.Starting {
+        model.quick.dismiss(now,false)
+        q.focused=false
+    }
+    let recorded=model.voice.elapsed
+    model.quick_tick(now)
+    if recorded!=model.voice.elapsed {q.scene.invalidate()}
+    if changed || opening || (before!=0 && before<=now) {q.scene.invalidate()}
+    if file_actions(mut model,mut q.window,store,jobs) {q.scene.invalidate()}
+    if model.quick.visible {
+        if sync_window_style(mut q.style,mut q.window,mut model) {q.scene.invalidate()}
+        if q.window.window_display() is .Some(display) && model.set_display_scale(display.scale) {
+            q.scene.set_pixel_scale(display.scale)
+            q.scene.invalidate()
+        }
+        ui_app.prepare_frame(mut model,mut q.scene)
+        let frame=q.scene.step_host(model,mut q.window)
+        announce_notices(mut q.notices,q.window,q.scene.a11y)
+        model.track_controls(q.scene)
+        if model.quick.focus && model.can_edit() && q.scene.rect_of(model.prompt_id()).is_some() {
+            let input=model.prompt_id()
+            q.scene.input(mut model,.Focus(input))
+            model.quick.focus=false
+        }
+        let active=q.scene.wants_frame()
+        if !(frame is .Idle) || q.window.has_pending_submit() || (q.armed && !active) {
+            let _=q.window.present(mut q.scene,frame,active)
+            q.armed=active
+        }
+    } else {
+        q.notices.lines.clear()
+        q.window.set_visible(false)
+        q.displayed=false
+        q.focused=false
+        q.armed=false
+    }
+    q.buffer.exchange(mut model)
+    if model.quick_reveal() {
+        main.set_visible(true)
+        return true
+    }
+    false
+}
+
+priv fn quick_deadline(q:QuickWindow,model:ui_app.Model) -> u64 {
+    if !q.displayed {return 0}
+    let timer=model.quick.deadline()
+    if model.connection.phase!=.Live || model.quick.session.phase==.Closing {return timer}
+    let device=quick_wait(q.buffer.media.transfer.deadline(),q.buffer.voice_job.deadline())
+    quick_wait(quick_wait(quick_wait(timer,device),q.buffer.voice.timer()),q.buffer.mentions.deadline())
+}
+
+priv fn quick_wait(main:u64,panel:u64) -> u64 {
+    if main==0 {panel} else if panel==0 {main} else {std.num.min(main,panel)}
+}

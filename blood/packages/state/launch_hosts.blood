@@ -1,0 +1,135 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum LaunchHostKind { Local, Managed, Paired }
+
+pub struct LaunchHost {
+    pub kind: LaunchHostKind = .Local
+    pub server_id: str = ""
+    pub online: bool = true
+    pub shares_client_workspaces: bool = false
+    pub current: bool = true
+}
+
+pub fn launch_host_local() -> LaunchHost { LaunchHost {} }
+
+pub fn launch_host_managed(current: bool = true) -> LaunchHost {
+    LaunchHost { kind: .Managed, current: current }
+}
+
+pub fn launch_host_paired(server_id: str, current: bool = true) -> LaunchHost {
+    LaunchHost { kind: .Paired, server_id: server_id.clone(), current: current }
+}
+
+pub struct LaunchThreadRow {
+    pub id: str = ""
+    pub host_thread_id: str = ""
+    pub host_project_id: str = ""
+    pub remote_server_id: str = ""
+    pub remote_id: str = ""
+    pub host_owned: bool = false
+}
+
+pub fn launch_project_remote_id(project: Project) -> str {
+    quick_draft_project_remote_id(project)
+}
+
+pub fn launch_project_remote_server(project: Project) -> str {
+    quick_draft_project_remote_server(project)
+}
+
+pub fn launch_project_is_home(project: Project) -> bool {
+    quick_draft_project_is_home(project)
+}
+
+pub fn launch_project_host_id(project: Project, host: LaunchHost) -> str {
+    if host.kind == .Paired {
+        let remote = launch_project_remote_id(project)
+        if !remote.is_empty() { return remote }
+        let prefix = "remote:${host.server_id}:project:"
+        if project.id.starts_with(prefix) {
+            return project.id[prefix.len()..].clone()
+        }
+    }
+    project.id.clone()
+}
+
+pub fn launch_project_thread_id(host: LaunchHost, host_thread_id: str) -> str {
+    if host.kind == .Paired {
+        return "remote:${host.server_id}:thread:${host_thread_id}"
+    }
+    host_thread_id.clone()
+}
+
+pub fn launch_project_identity(project: Project, host: LaunchHost, local_id: str) -> LaunchThreadRow {
+    let view_id = launch_project_thread_id(host, local_id)
+    LaunchThreadRow {
+        id: view_id,
+        host_thread_id: local_id.clone(),
+        host_project_id: launch_project_host_id(project, host),
+        remote_server_id: if host.kind == .Paired { host.server_id.clone() } else { "" },
+        remote_id: if host.kind == .Paired { local_id.clone() } else { "" },
+        host_owned: host.kind != .Local
+    }
+}
+
+pub fn launch_effective_host(project: Project, host: LaunchHost) -> LaunchHost {
+    let server = launch_project_remote_server(project)
+    if host.kind == .Local && !server.is_empty() {
+        return LaunchHost {
+            kind: .Paired, server_id: server, online: host.online,
+            shares_client_workspaces: false, current: host.current
+        }
+    }
+    if host.kind == .Paired && host.server_id.is_empty() {
+        let next = host.clone()
+        next.server_id = server
+        return next
+    }
+    host.clone()
+}
+
+pub fn launch_thread_host(thread: Thread, managed: bool) -> LaunchHost {
+    let server = handoff_outcome_thread_remote_server_id(thread)
+    if !server.is_empty() {
+        return LaunchHost {
+            kind: .Paired, server_id: server, online: true,
+            shares_client_workspaces: false, current: true
+        }
+    }
+    if managed { launch_host_managed(true) } else { launch_host_local() }
+}
+
+pub fn launch_host_segments(segments: Vec<protocol.PromptSegment>, host: LaunchHost) -> Vec<protocol.PromptSegment> {
+    let out: Vec<protocol.PromptSegment> = []
+    for segment in segments {
+        let item = segment.clone()
+        if item.kind == "thread" && !protocol.launch_intent_is_portable_reference(item.thread_id) {
+            if host.kind == .Paired {
+                let prefix = "remote:${host.server_id}:thread:"
+                if item.thread_id.starts_with(prefix) {
+                    item.thread_id = item.thread_id[prefix.len()..].clone()
+                }
+            } else if host.kind == .Local && item.thread_id.starts_with("remote:") {
+                out.push(protocol.prompt_text(protocol.inline_prompt_text(item)))
+                continue
+            }
+        }
+        out.push(item)
+    }
+    move out
+}
+
+pub fn launch_view_segments(segments: Vec<protocol.PromptSegment>, host: LaunchHost) -> Vec<protocol.PromptSegment> {
+    let out: Vec<protocol.PromptSegment> = []
+    for segment in segments {
+        let item = segment.clone()
+        if host.kind == .Paired && item.kind == "thread" &&
+            !protocol.launch_intent_is_portable_reference(item.thread_id) &&
+            !item.thread_id.starts_with("remote:") {
+            item.thread_id = launch_project_thread_id(host, item.thread_id)
+        }
+        out.push(item)
+    }
+    move out
+}

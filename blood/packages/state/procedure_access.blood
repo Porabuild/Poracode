@@ -1,0 +1,274 @@
+/// Declared procedure ownership and owner resolution. Dynamic procedure
+/// ownership comes from the generated v3 procedure table; adapter/special
+/// redirections are declared in `protocol.procedure_access` and resolve through
+/// the generated route metadata and schema in the dispatch module.
+namespace state
+
+pub const PROCEDURE_ACCESS_UNREACHABLE: str = "remote.server.unreachable"
+
+pub struct ProcedureAccessOwnerRow {
+    pub id: str = ""
+    pub desktop_id: str = ""
+    pub remote_id: str = ""
+}
+
+/// One host resolution view. `key` is an opaque registration identity used
+/// only to distinguish a live managed-loopback leg from a persisted owner that
+/// happens to expose the same desktop id.
+pub struct ProcedureAccessHost {
+    pub key: str = ""
+    pub desktop_id: str = ""
+    pub threads: Vec<ProcedureAccessOwnerRow> = []
+    pub projects: Vec<ProcedureAccessOwnerRow> = []
+    pub git_watch_sink: bool = false
+}
+
+pub struct ProcedureAccessManaged {
+    pub desktop_id: str = ""
+    pub host: ProcedureAccessHost = ProcedureAccessHost {}
+    pub current: bool = false
+}
+
+pub struct ProcedureAccessTerminalOwner {
+    pub terminal_id: str = ""
+    pub owner_kind: str = ""
+    pub desktop_id: str = ""
+    pub entry: u64 = 0
+}
+
+pub struct ProcedureAccessGitWatch {
+    pub desktop_id: str = ""
+    pub project_id: str = ""
+    pub paths: Option<Vec<str>> = .None
+}
+
+pub struct ProcedureAccessRouter {
+    pub host: Option<ProcedureAccessHost> = .None
+    pub managed: Option<ProcedureAccessManaged> = .None
+    pub managed_cross_host_reads: bool = false
+    pub terminals: Vec<ProcedureAccessTerminalOwner> = []
+    pub git_watches: Vec<ProcedureAccessGitWatch> = []
+    priv next_terminal_entry: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum ProcedureAccessKind { Local, Remote, Watch, Rejected }
+
+pub struct ProcedureAccessDecision {
+    pub kind: ProcedureAccessKind = .Local
+    pub error: str = ""
+    pub owner: protocol.ProcedureOwner = .None
+    pub handler: protocol.ProcedureAccessHandler = .Passthrough
+    pub route: str = ""
+    pub path_kind: protocol.ProcedureAccessPathKind = .Schema
+    pub desktop_id: str = ""
+    pub managed: bool = false
+    pub payload: str = "{}"
+    pub projected_project_id: str = ""
+    pub terminal_id: str = ""
+    pub terminal_kind: str = ""
+    pub terminal_entry: u64 = 0
+    pub watch_paths: Option<Vec<str>> = .None
+}
+
+struct ProcedureAccessRoute {
+    pub desktop_id: str = ""
+    pub payload: str = "{}"
+    pub projected_project_id: str = ""
+    pub terminal_id: str = ""
+    pub terminal_kind: str = ""
+    pub terminal_entry: u64 = 0
+    pub managed_loopback: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum ProcedureAccessRouteOutcome { Local, Rejected, Routed }
+
+struct ProcedureAccessRouteResult {
+    pub outcome: ProcedureAccessRouteOutcome = .Local
+    pub error: str = ""
+    pub route: ProcedureAccessRoute = ProcedureAccessRoute {}
+}
+
+pub fn procedure_access_router_new() -> ProcedureAccessRouter { ProcedureAccessRouter {} }
+
+pub fn procedure_access_register_host(mut router: ProcedureAccessRouter, host: Option<ProcedureAccessHost>) {
+    router.host = host.clone()
+}
+
+pub fn procedure_access_register_managed(mut router: ProcedureAccessRouter,
+    managed: Option<ProcedureAccessManaged>) {
+    router.managed = managed.clone()
+}
+
+pub fn procedure_access_set_managed_cross_host_reads(mut router: ProcedureAccessRouter, enabled: bool) {
+    router.managed_cross_host_reads = enabled
+}
+
+pub fn procedure_access_terminal_owner(router: ProcedureAccessRouter, terminal_id: str)
+    -> Option<ProcedureAccessTerminalOwner> {
+    for owner in router.terminals {
+        if owner.terminal_id == terminal_id { return .Some(owner.clone()) }
+    }
+    .None
+}
+
+/// Paired feed namespace only: managed-owned terminals report no desktop id.
+pub fn procedure_access_remote_terminal_owner(router: ProcedureAccessRouter, terminal_id: str)
+    -> Option<str> {
+    for owner in router.terminals {
+        if owner.terminal_id == terminal_id && owner.owner_kind == "persisted" {
+            return .Some(owner.desktop_id.clone())
+        }
+    }
+    .None
+}
+
+pub fn procedure_access_release_terminal(mut router: ProcedureAccessRouter, terminal_id: str) -> bool {
+    for i in 0..router.terminals.len() {
+        if router.terminals[i].terminal_id == terminal_id {
+            let _ = router.terminals.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+pub fn procedure_access_release_terminals_for_server(mut router: ProcedureAccessRouter,
+    desktop_id: str) -> u64 {
+    let removed = 0u64
+    let i = 0u64
+    while i < router.terminals.len() {
+        if router.terminals[i].owner_kind == "persisted" &&
+            router.terminals[i].desktop_id == desktop_id {
+            let _ = router.terminals.try_remove(i)
+            removed += 1
+            continue
+        }
+        i += 1
+    }
+    removed
+}
+
+pub fn procedure_access_terminal_begin(mut router: ProcedureAccessRouter, terminal_id: str,
+    desktop_id: str, managed: bool) -> u64 {
+    router.next_terminal_entry += 1
+    let entry = router.next_terminal_entry
+    let mut_i = 0u64
+    while mut_i < router.terminals.len() {
+        if router.terminals[mut_i].terminal_id == terminal_id {
+            let _ = router.terminals.try_remove(mut_i)
+            continue
+        }
+        mut_i += 1
+    }
+    router.terminals.push(ProcedureAccessTerminalOwner {
+        terminal_id: terminal_id.clone(), desktop_id: desktop_id.clone(),
+        owner_kind: if managed { "managed-loopback" } else { "persisted" }, entry
+    })
+    entry
+}
+
+pub fn procedure_access_terminal_start_failed(mut router: ProcedureAccessRouter,
+    terminal_id: str, entry: u64) {
+    for i in 0..router.terminals.len() {
+        if router.terminals[i].terminal_id == terminal_id && router.terminals[i].entry == entry {
+            let _ = router.terminals.try_remove(i)
+            return
+        }
+    }
+}
+
+pub fn procedure_access_terminal_close_succeeded(mut router: ProcedureAccessRouter,
+    terminal_id: str, entry: u64) {
+    procedure_access_terminal_start_failed(mut router, terminal_id, entry)
+}
+
+fn pa_thread_owner(host: ProcedureAccessHost, id: str) -> Option<ProcedureAccessOwnerRow> {
+    for row in host.threads {
+        if row.id == id { return .Some(row.clone()) }
+    }
+    .None
+}
+
+fn pa_project_owner(host: ProcedureAccessHost, id: str) -> Option<ProcedureAccessOwnerRow> {
+    for row in host.projects {
+        if row.id == id { return .Some(row.clone()) }
+    }
+    .None
+}
+
+fn pa_result_local() -> ProcedureAccessRouteResult { ProcedureAccessRouteResult {} }
+
+fn pa_result_rejected(error: str) -> ProcedureAccessRouteResult {
+    ProcedureAccessRouteResult { outcome: .Rejected, error: error.clone() }
+}
+
+fn pa_result_routed(route: ProcedureAccessRoute) -> ProcedureAccessRouteResult {
+    ProcedureAccessRouteResult { outcome: .Routed, route: route.clone() }
+}
+
+fn pa_string_field(value: std.json.Value, key: str) -> Option<str> {
+    let field = protocol.procedure_access_value_field(value, key)
+    let .Some(child) = field else { return .None }
+    child.as_str()
+}
+
+fn pa_string_list(value: std.json.Value) -> Option<Vec<str>> {
+    match value {
+        .List(items) => {
+            let out: Vec<str> = []
+            for i in 0..items.len() {
+                let .Some(text) = items[i].clone().as_str() else { return .None }
+                out.push(text)
+            }
+            .Some(move out)
+        }
+        _ => .None
+    }
+}
+
+fn pa_location_key(owner: protocol.ProcedureOwner) -> str {
+    match owner {
+        .ProjectLocation | .OptionalProjectLocation => "projectLocation"
+        .WorktreeLocation => "worktreeLocation"
+        .Location => "location"
+        .ParentLocation => "parentLocation"
+        .Runtime => "runtime"
+        _ => ""
+    }
+}
+
+fn pa_locations_single(scan: protocol.ProcedureAccessLocationScan, expected: str) -> bool {
+    if scan.has_local || scan.owners.len() > 1 { return false }
+    if !expected.is_empty() && scan.owners.len() == 1 && scan.owners[0] != expected {
+        return false
+    }
+    true
+}
+
+fn pa_managed_can_read_foreign(router: ProcedureAccessRouter,
+    effective: Option<ProcedureAccessHost>, owner_desktop: str) -> bool {
+    if !router.managed_cross_host_reads { return false }
+    let managed = router.managed.clone()
+    let .Some(reg) = managed else { return false }
+    if !reg.current || reg.desktop_id != owner_desktop { return false }
+    let .Some(host) = effective else { return false }
+    !host.key.is_empty() && host.key == reg.host.key
+}
+
+fn pa_managed_for(router: ProcedureAccessRouter, desktop_id: str, route_managed: bool,
+    effective: Option<ProcedureAccessHost>) -> Option<ProcedureAccessManaged> {
+    let managed = router.managed.clone()
+    let .Some(reg) = managed else { return .None }
+    if !reg.current { return .None }
+    if route_managed {
+        if reg.desktop_id == desktop_id { return .Some(move reg) }
+        return .None
+    }
+    let .Some(host) = effective else { return .None }
+    if !host.key.is_empty() && host.key == reg.host.key && desktop_id == reg.desktop_id {
+        return .Some(move reg)
+    }
+    .None
+}

@@ -1,0 +1,285 @@
+namespace ui_app
+
+priv const SL: str = "surface/workspace/sidebar/list"
+
+priv fn sl_thread(id: str, project: str, extra: str) -> state.Thread fails { std.json.Bad, protocol.Rejection } {
+    state.thread(std.json.Cursor.new("{\"id\":\"$id\",\"title\":\"Chat $id\",\"projectId\":\"$project\",\"presentationMode\":\"gui\",\"status\":\"idle\"$extra}"))?
+}
+
+/// Two projects: an ordinary chat, a pinned one, two in one worktree, two in a
+/// named group, and one that is done.
+priv fn sl_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = prepared_composer_model(surface, true)?
+    model.connection.scopes = protocol.ALL_SCOPES
+    let place = r#"{"kind":"posix","path":"/repo"}"#
+    model.connection.workspace.projects = [
+        state.Project { id: "p1", name: "Repo", path: "/repo", location: place, raw: "{\"id\":\"p1\"}" }
+        state.Project { id: "p2", name: "Site", path: "/site", location: r#"{"kind":"posix","path":"/site"}"#, raw: "{\"id\":\"p2\"}" }
+    ]
+    let wt = ",\"worktreePath\":\"/wt/a\",\"worktreeBranch\":\"feature\""
+    let group = ",\"groupId\":\"g1\",\"groupName\":\"Pair\""
+    model.connection.workspace.threads = [
+        sl_thread("a", "p1", ",\"updatedAt\":\"2026-12-20T10:00:00.000Z\"")?
+        sl_thread("b", "p1", ",\"starred\":true,\"updatedAt\":\"2026-12-19T10:00:00.000Z\"")?
+        sl_thread("w1", "p1", "$wt,\"updatedAt\":\"2026-12-18T10:00:00.000Z\"")?
+        sl_thread("w2", "p1", "$wt,\"updatedAt\":\"2026-12-17T10:00:00.000Z\"")?
+        sl_thread("g1", "p2", "$group,\"updatedAt\":\"2026-12-16T10:00:00.000Z\"")?
+        sl_thread("g2", "p2", "$group,\"updatedAt\":\"2026-12-15T10:00:00.000Z\"")?
+        sl_thread("d", "p2", ",\"done\":true,\"updatedAt\":\"2026-12-14T10:00:00.000Z\"")?
+    ]
+    model.connection.workspace.index_threads()
+    model.side_changed()
+    model.reconcile()
+    move model
+}
+
+priv fn sl_keys(rows: Vec<SideRow>) -> str {
+    let out = ""
+    for row in rows { if !out.is_empty() { out.push(" ") }; out.push(row.key) }
+    out
+}
+
+test "the flat list pins, groups by worktree and by group, and keeps finished work apart" {
+    let model = provide { std.sys.Host } { sl_model(.Desktop)? }
+    // A worktree starts closed and a named group starts open.
+    assert sl_keys(model.side.rows) == "thread:b thread:a worktree:/wt/a group:g1 thread:g1 thread:g2"
+    state.sidebar_rows_ui_set_collapsed(mut model.mobile_ui, "/wt/a", false)
+    model.side_changed()
+    model.reconcile()
+    assert sl_keys(model.side.rows) == "thread:b thread:a worktree:/wt/a thread:w1 thread:w2 group:g1 thread:g1 thread:g2"
+    let .Some(header) = model.side.header else { assert false; return }
+    assert header.count == 1 && header.collapsed && header.members == ["d"]
+    assert model.side.rows[1].lead == 16.0 && model.side.rows[0].tagged && model.side.rows[0].height == 46.0
+    assert model.side.rows[3].nested && model.side.rows[3].first && !model.side.rows[3].tagged
+    assert model.side.rows[2].title == "feature" && model.side.rows[5].title == "Pair" && model.side.rows[5].count == 2
+    assert model.side.rows[2].names.remove == "Delete worktree feature"
+    assert model.side.rows[0].names.files == "Files for Repo"
+}
+
+test "groups fold, Done opens in its own scroll, and the project filter hides the rest" {
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
+    h.redraw()
+    assert h.click("$SL/threads/group:g1/row/open")
+    h.model.reconcile()
+    assert sl_keys(h.model.side.rows).ends_with("group:g1") && h.model.side.rows[3].collapsed
+    h.redraw()
+    assert h.find("$SL/done").is_none()
+    assert h.click("$SL/done-header/open")
+    h.model.reconcile()
+    h.redraw()
+    assert sl_keys(h.model.side.done) == "thread:d" && h.find("$SL/done/thread:d/row/open").is_some()
+    let _ = state.sidebar_rows_ui_set_filter(mut h.model.mobile_ui, .Some(["p2"]))
+    h.model.side_changed()
+    h.model.reconcile()
+    assert sl_keys(h.model.side.rows) == "group:g1"
+}
+
+test "a list grouped by project has a header, a new thread row and its own Done for each" {
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
+    h.model.lay_out_side_list(true)
+    h.model.reconcile()
+    let keys = sl_keys(h.model.side.rows)
+    assert keys.starts_with("project:p1 new:p1 thread:b thread:a") && keys.contains("project:p2 new:p2 group:g1") && keys.contains("done:p2")
+    assert h.model.side.header.is_none()
+    h.redraw()
+    assert h.click("$SL/threads/project:p1/row/open")
+    h.model.reconcile()
+    assert sl_keys(h.model.side.rows).starts_with("project:p1 project:p2")
+    h.redraw()
+    assert h.click("$SL/threads/new:p2/row/open")
+    assert h.model.page == .Draft && h.model.selected_project == "p2"
+}
+
+test "opening a hidden conversation unfolds the project and the worktree that hold it" {
+    let model = provide { std.sys.Host } { sl_model(.Desktop)? }
+    model.side.grouped = true
+    model.side.collapsed_projects.insert("p1", true)
+    state.sidebar_rows_ui_set_collapsed(mut model.mobile_ui, "/wt/a", true)
+    model.side_changed()
+    model.reconcile()
+    assert !sl_keys(model.side.rows).contains("thread:w1")
+    let .Some(at) = model.thread_row("w1") else { assert false; return }
+    model.conversation(at)
+    model.reconcile()
+    assert sl_keys(model.side.rows).contains("worktree:/wt/a thread:w1")
+}
+
+test "a press aimed at a row that has since moved does nothing" {
+    let model = provide { std.sys.Host } { sl_model(.Desktop)? }
+    let slot = SideSlot { index: 0, serial: model.side.serial }
+    assert model.side_at(slot) is .Some(row) && row.id == "b"
+    model.side_changed()
+    model.reconcile()
+    assert model.side_at(slot).is_none()
+}
+
+test "row controls appear with the pointer and open the row's own checkout" {
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
+    h.redraw()
+    let row = "$SL/threads/worktree:/wt/a"
+    let .Some(at) = h.model.side.rows.find_index({ r => r.kind == .Worktree }) else { assert false; return }
+    let slot = SideSlot { index: at, serial: h.model.side.serial }
+    let cmds = ui.Cmds.new<Msg>()
+    assert h.find("$SL/threads/thread:a/row/item/info/first/files/action").is_none()
+    h.input(.Focus(poraui.scene.id("$SL/threads/thread:a/row/open")))
+    h.input(.Key { key: .Tab, mods: ui.Mods {} })
+    h.model.side_event(.Press { slot, part: .Files, row: ui.Id.none() }, mut cmds)
+    assert h.model.panel_scope is .Some(scope) && scope.worktree == "/wt/a" && scope.project == "p1"
+    assert h.model.git.visible && h.model.git.files && h.model.git.repo.worktree == "/wt/a"
+    h.model.side_event(.Press { slot, part: .Git, row: ui.Id.none() }, mut cmds)
+    assert h.model.git.visible && !h.model.git.files && h.model.git.repo.worktree == "/wt/a"
+    h.model.side_event(.Press { slot, part: .Git, row: ui.Id.none() }, mut cmds)
+    assert !h.model.git.visible
+    let _ = row
+}
+
+test "deleting a worktree asks once, names what goes and sends one command" {
+    let model = provide { std.sys.Host } { sl_model(.Desktop)? }
+    let cmds = ui.Cmds.new<Msg>()
+    let .Some(at) = model.side.rows.find_index({ r => r.kind == .Worktree }) else { assert false; return }
+    model.side_event(.Press { slot: SideSlot { index: at, serial: model.side.serial }, part: .Remove, row: ui.Id.none() }, mut cmds)
+    assert model.group_removal.asking() && model.group_removal.members == ["w1", "w2"]
+    let (title, body, confirm) = removal_question(model)
+    assert title == "Delete the feature worktree?" && confirm == "Delete worktree"
+    assert body == "This removes the worktree on \"feature\" and closes 2 linked threads, then deletes the branch."
+    model.group_removal_event(.Close, mut cmds)
+    assert !model.group_removal.asking() && model.connection.workspace.threads.len() == 7
+}
+
+test "emptying Done archives what is there and nothing else" {
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
+    let cmds = ui.Cmds.new<Msg>()
+    h.model.side_event(.AskClearDone, mut cmds)
+    assert h.model.side.confirm_done
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.speak("surface/clear-done/place/panel/body/title").contains("Archive done threads")
+    assert h.click("surface/clear-done/place/panel/body/actions/confirm/action")
+    h.model.reconcile()
+    assert !h.model.side.confirm_done && h.model.side.header.is_none()
+    let .Some(kept) = h.model.thread_row("a") else { assert false; return }
+    assert !h.model.connection.workspace.threads[kept].archived
+}
+
+test "the arrangement survives a restart and a damaged file is ignored" {
+    let model = provide { std.sys.Host } { sl_model(.Desktop)? }
+    assert !model.restore_side_memory("{\"version\":1,\"collapsedProjects\":3}")
+    assert !model.side_memory_changed()
+    model.side.collapsed_projects.insert("p1", true)
+    model.sort_side_list(.Created)
+    model.lay_out_side_list(true)
+    model.sidebar = false
+    let _ = state.sidebar_rows_ui_set_filter(mut model.mobile_ui, .Some(["p2"]))
+    assert model.side_memory_changed()
+    let text = model.side_memory_snapshot()
+    assert !text.is_empty() && !model.side_memory_changed()
+    model.side_changed()
+    assert model.side_memory_snapshot().is_empty()
+    let next = provide { std.sys.Host } { sl_model(.Desktop)? }
+    assert next.restore_side_memory(text)
+    assert next.side.grouped && next.mobile_sort == .Created && !next.sidebar
+    assert next.side.collapsed_projects.get_cloned("p1") == .Some(true) && next.mobile_ui.flat_filter == .Some(["p2"])
+    assert !next.side_memory_changed() && !next.restore_side_memory("{\"version\":2}")
+    assert next.side.writes_blocked
+    let kept_written = next.side.written.clone()
+    next.side.collapsed_projects.insert("p2", true)
+    next.lay_out_side_list(false)
+    assert !next.side_memory_changed() && next.side_memory_snapshot().is_empty()
+    assert next.side.written == kept_written
+}
+
+test "pinned workflows persist across restarts and host resets while future overlays block writes" {
+    let model = provide { std.sys.Host } { sl_model(.Desktop)? }
+    model.gh_actions.project = "p1"
+    model.update_gh_actions(.TogglePin { id: 11 })
+    model.update_gh_actions(.TogglePin { id: 22 })
+    assert model.side_memory_changed()
+    let saved = model.side_memory_snapshot()
+    assert saved.contains(r#""pinnedGitHubWorkflows":{"p1":[11,22]}"#)
+    let next = provide { std.sys.Host } { sl_model(.Desktop)? }
+    assert next.restore_side_memory(saved)
+    assert next.gh_actions.pins_map().get_cloned("p1") == .Some([11u64, 22u64])
+    // Switching hosts or disconnecting resets transient state without losing device-local pins.
+    next.gh_actions.host = "other-host"
+    next.gh_actions.update(mut next.connection)
+    assert next.gh_actions.pins_map().get_cloned("p1") == .Some([11u64, 22u64])
+    next.connection.phase = .Disconnected
+    next.gh_actions.update(mut next.connection)
+    assert next.gh_actions.pins_map().get_cloned("p1") == .Some([11u64, 22u64])
+    // Future overlay schema versions block subsequent writes without replacing the written baseline.
+    let ov_ver = provide { std.sys.Host } { sl_model(.Desktop)? }
+    let prev = ov_ver.side.written.clone()
+    assert !ov_ver.restore_side_memory(r#"{"version":1,"overlayVersion":3}"#)
+    assert ov_ver.side.writes_blocked && ov_ver.side.written == prev
+    ov_ver.gh_actions.project = "p1"
+    ov_ver.update_gh_actions(.TogglePin { id: 9 })
+    assert !ov_ver.side_memory_changed() && ov_ver.side_memory_snapshot().is_empty()
+    let ov_obj = provide { std.sys.Host } { sl_model(.Desktop)? }
+    assert !ov_obj.restore_side_memory(r#"{"version":1,"overlay":{"version":3}}"#)
+    assert ov_obj.side.writes_blocked
+    ov_obj.side_changed()
+    assert !ov_obj.side_memory_changed() && ov_obj.side_memory_snapshot().is_empty()
+}
+
+test "the project filter toggles projects without closing and names what is shown" {
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
+    h.redraw()
+    assert h.speak("surface/workspace/sidebar/filter/all/action").contains("All projects")
+    assert h.click("surface/workspace/sidebar/filter/all/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    let menu = "surface/context-menu/place/panel/items"
+    let .Some(at) = h.model.context_menu.entries.find_index({ entry => entry.project == "p2" }) else { assert false; return }
+    let entry = h.model.context_menu.entries[at].clone()
+    assert entry.note == "3" && entry.chosen == .Some(true) && entry.more == "Project actions for Site"
+    assert h.click("$menu/${entry.id}/action")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.context_menu_open() && h.model.side.filter_name == "Repo"
+    assert !sl_keys(h.model.side.rows).contains("group:g1")
+    assert h.click("$menu/__all__/action")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.side.filter_name == "All projects" && sl_keys(h.model.side.rows).contains("group:g1")
+}
+
+test "a filter row's own menu gives way to the filter again" {
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/sidebar/filter/all/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    let .Some(at) = h.model.context_menu.entries.find_index({ entry => entry.project == "p2" }) else { assert false; return }
+    let id = h.model.context_menu.entries[at].id.clone()
+    assert h.click("surface/context-menu/place/panel/items/$id/more-place/more/action")
+    assert h.model.context_menu.target == .Project { id: "p2" }
+    h.redraw()
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    assert h.model.context_menu.target == .Filter
+}
+
+test "renaming a group in its row gives every member the new name" {
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
+    h.redraw()
+    let .Some(at) = h.model.side.rows.find_index({ r => r.kind == .Group }) else { assert false; return }
+    let row = "$SL/threads/${h.model.side.rows[at].key}/row"
+    h.input(.Focus(poraui.scene.id("$row/open")))
+    h.input(.Key { key: .F { n: 10 }, mods: ui.Mods { shift: true } })
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/context-menu/place/panel/items/rename-group/action")
+    h.redraw()
+    assert h.scene.focused() == poraui.scene.id("$row/item/info/first/rename")
+    h.input(.Commit { text: "Twins" })
+    h.input(.Key { key: .Enter, mods: ui.Mods {} })
+    h.redraw()
+    let named = 0u64
+    for thread in h.model.connection.workspace.threads { if thread.raw.contains("\"groupName\":\"Twins\"") { named += 1 } }
+    assert named == 2
+    assert h.model.side.rows.any { r => r.kind == .Group && r.title == "Twins" }
+}

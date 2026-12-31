@@ -1,0 +1,28 @@
+namespace shell_desktop
+
+/// Only the device worker enumerates installed families. No host service
+/// or remote client receives this machine's font inventory.
+pub shareable extern service FontInventory {
+    fn read(mut out:[u8]) -> u32 = "pc_font_families"
+}
+
+priv fn installed_families(request:u64) -> Delivery needs {FontInventory} {
+    let output=Vec.filled<u8>(1048576,0)
+    let n=FontInventory.read(mut output).to_u64()
+    let reply=Delivery {epoch:0,serial:request,status:0,font_inventory:true}
+    if n==0 || n>output.len() || output[n-1]!=0 {return move reply}
+    let values:Vec<str>=[]
+    let cursor=0u64
+    for i in 0..n {
+        if output[i]!=0 {continue}
+        let value=std.text.from_utf8_slice(output[cursor..i])??""
+        if !value.is_empty() && i-cursor<=1024 {
+            if values.len()>=8192 {return move reply}
+            values.push(move value)
+        }
+        cursor=i+1
+    }
+    reply.fonts=move values
+    reply.status=200
+    move reply
+}

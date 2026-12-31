@@ -1,0 +1,10 @@
+namespace protocol
+
+/// Exact project-command body for filing a project into a workspace on the
+/// active host. An empty workspace id clears the filing with an explicit null
+/// so older hosts never confuse unfiled with an unknown workspace id.
+pub fn workspace_project_body(project_id: str, workspace_id: str) -> str fails { Rejection } {
+    if project_id.is_empty() { fail .Invalid }
+    let target = if workspace_id.is_empty() { "null" } else { std.json.encode(workspace_id) }
+    "{\"kind\":\"set-workspace\",\"projectId\":${std.json.encode(project_id)},\"workspaceId\":$target}"
+}

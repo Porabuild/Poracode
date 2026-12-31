@@ -1,0 +1,92 @@
+namespace ui_app
+
+priv const KIT_INDICATOR_GAP: f32 = 12.0
+
+fn kit_indicators(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let phone = compact(s.surface, v.width())
+    let panel: f32 = if phone { 344.0 } else { 520.0 }
+    let gap = KIT_INDICATOR_GAP
+    v.col("indicators", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("strip", ui.Box { w: .Fixed(panel), gap }) { mut v =>
+            v.row("icons", ui.Box { w: .Fixed(panel), h: .Fixed(36.0), align: .Center, justify: .Center, gap }) { mut v =>
+                v.row_at("cell", 0u64, ui.Box { w: .Fixed(48.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { mut v =>
+                    terminal_icon(mut v, "icon", false, 14.0, t.foreground,s.indicator_clock)
+                }
+                v.row_at("cell", 1u64, ui.Box { w: .Fixed(48.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { mut v =>
+                    terminal_icon(mut v, "icon", true, 14.0, t.foreground,s.indicator_clock)
+                }
+                v.row_at("cell", 2u64, ui.Box { w: .Fixed(48.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { mut v =>
+                    plan_icon(mut v, "icon", false, 12.0, t.foreground,s.indicator_clock)
+                }
+                v.row_at("cell", 3u64, ui.Box { w: .Fixed(48.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { mut v =>
+                    plan_icon(mut v, "icon", true, 12.0, t.foreground,s.indicator_clock)
+                }
+            }
+            v.row("context", ui.Box { w: .Fixed(panel), h: .Fixed(36.0), align: .Center, justify: .Center, gap }) { mut v =>
+                for (i,pct,open,label,description) in [
+                    (0u64,Option<f32>.Some(36.0),false,"Show context usage details","36% full: 71K / 200K tokens"),
+                    (1u64,.None,false,"Show context usage details","Context usage: Provider has not reported token usage."),
+                    (2u64,.Some(60.0),true,"Hide context usage details","60% full: 120K / 200K tokens")
+                ] {
+                    v.row_at("cell",i,ui.Box {w:.Fixed(48.0),h:.Fixed(36.0),align:.Center,justify:.Center}) {mut v=>
+                        context_indicator(mut v,"trigger",ContextIndicatorData {percent:pct,open,disabled:s.kit.spec.disabled},
+                            t,label,description,s.appearance_ui.css.view().metrics,.Kit(.Activate))
+                    }
+                }
+            }
+            v.row("context-rings", ui.Box { w: .Fixed(panel), h: .Fixed(32.0), align: .Center, justify: .Center, gap }) { mut v =>
+                v.row_at("cell", 0u64, ui.Box { w: .Fixed(40.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+                    context_usage_ring(mut v, "ring", .Some(45.0), t)
+                }
+                v.row_at("cell", 1u64, ui.Box { w: .Fixed(40.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+                    context_usage_ring(mut v, "ring", .Some(75.0), t)
+                }
+                v.row_at("cell", 2u64, ui.Box { w: .Fixed(40.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+                    context_usage_ring(mut v, "ring", .Some(95.0), t)
+                }
+                v.row_at("cell", 3u64, ui.Box { w: .Fixed(40.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+                    context_usage_ring(mut v, "ring", .None, t)
+                }
+                v.row_at("cell", 4u64, ui.Box { w: .Fixed(40.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+                    context_usage_ring(mut v, "ring", .Some(0.0), t)
+                }
+            }
+            v.row("usage", ui.Box { w: .Fixed(panel), h: .Fixed(44.0), align: .Center, justify: .Center, gap }) { mut v =>
+                v.row_at("cell", 0u64, ui.Box { w: .Fixed(36.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+                    usage_circle(mut v, "circle", UsageCircleData {
+                        outer: .Some(UsageRingWindow { used_percent: .Some(42.0) })
+                    }, 28.0, t)
+                }
+                v.row_at("cell", 1u64, ui.Box { w: .Fixed(36.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+                    usage_circle(mut v, "circle", UsageCircleData {
+                        outer: .Some(UsageRingWindow { used_percent: .Some(64.0) })
+                        inner: .Some(UsageRingWindow { used_percent: .Some(88.0) })
+                    }, 28.0, t)
+                }
+                v.row_at("cell", 2u64, ui.Box { w: .Fixed(36.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+                    usage_circle(mut v, "circle", UsageCircleData {
+                        outer: .Some(UsageRingWindow { used_percent: .Some(75.0) })
+                    }, 28.0, t)
+                }
+                v.row_at("cell", 3u64, ui.Box { w: .Fixed(36.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+                    usage_circle(mut v, "circle", UsageCircleData {
+                        outer: .Some(UsageRingWindow { used_percent: .Some(100.0) })
+                    }, 28.0, t)
+                }
+                v.row_at("cell", 4u64, ui.Box { w: .Fixed(36.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+                    usage_circle(mut v, "circle", UsageCircleData {}, 28.0, t)
+                }
+                v.row_at("cell", 5u64, ui.Box { w: .Fixed(36.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+                    usage_circle(mut v, "circle", UsageCircleData {
+                        outer: .Some(UsageRingWindow { used_percent: .Some(35.0) })
+                    }, 16.0, t)
+                }
+                v.row_at("cell", 6u64, ui.Box { w: .Fixed(36.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+                    usage_circle(mut v, "circle", UsageCircleData {
+                        outer: .Some(UsageRingWindow { used_percent: .Some(0.0) })
+                    }, 28.0, t)
+                }
+            }
+        }
+    }
+}

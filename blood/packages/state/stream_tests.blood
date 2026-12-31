@@ -1,0 +1,67 @@
+namespace state
+
+priv fn repeated(count: u64) -> str {
+    let buffer = std.bytes.Bytes.new()
+    buffer.resize(count, 97)
+    std.bytes.Bytes.into_str(move buffer) ?? ""
+}
+
+test "replace and hydrate preserve a literal host gap, count local losses independently and clear old epochs" {
+    let head = repeated(256000)
+    head.push("\n[... poracode elided 170 characters of earlier output ...]\n")
+    let stream = Stream.hydrate("assistant_text", head)
+    stream.append(repeated(4000200))
+    assert stream.head_limit == 256128 && stream.prefix.starts_with(head)
+    assert stream.dropped == protocol.utf16_len(head) + 4000200 - 4256128
+    assert stream.tail().len() == 4000000
+    assert stream.materialize().contains("characters of earlier output ...]\n")
+    stream.replace("")
+    assert stream.head_limit == 256000 && stream.dropped == 0 && stream.revision == 1
+    assert stream.materialize().is_empty()
+    stream.replace("A")
+    stream.replace("A")
+    stream.append("B")
+    stream.append("")
+    assert stream.materialize() == "AB" && stream.revision == 3
+}
+
+test "each retained edge removes both halves when a cap lands inside a surrogate pair" {
+    let value = repeated(255999)
+    value.push("😀")
+    value.push(repeated(4000000))
+    let stream = Stream.new("assistant_text")
+    stream.append(value)
+    assert stream.dropped == 2 && stream.prefix.len() == 255999
+    assert stream.tail().len() == 4000000 && !stream.materialize().contains("😀")
+    let other = repeated(256000)
+    other.push("😀")
+    other.push(repeated(3999999))
+    stream.replace(other)
+    assert stream.dropped == 2 && stream.prefix.len() == 256000
+    assert stream.tail().len() == 3999999 && !stream.materialize().contains("😀")
+    assert stream.revision == 1
+}
+
+test "incremental tail compaction does not count inserted notices as stream content" {
+    let stream = Stream.new("command_output")
+    stream.append(repeated(4256000))
+    assert stream.dropped == 0
+    for _i in 0..7000 { stream.append("1234567890") }
+    assert stream.dropped == 70000
+    assert stream.tail().len() == 4000000
+    assert stream.tail().ends_with("12345678901234567890")
+    let value = stream.materialize()
+    assert value.contains("\n[... poracode elided 70000 characters of earlier output ...]\n")
+    assert value.split("[... poracode elided ").len() == 2
+}
+
+test "chunking appends or replacing with the same prefix cannot change final visible text" (seed: u64) {
+    let stream = Stream.new("assistant_text")
+    let body = "first 🏝️ response\nsecond answer"
+    let split = body.floor_char_boundary(seed % (body.len() + 1))
+    stream.append("discard")
+    stream.replace(body[0..split])
+    stream.append(body[split..body.len()])
+    assert stream.materialize() == body
+    assert stream.revision == 1 && stream.dropped == 0
+}

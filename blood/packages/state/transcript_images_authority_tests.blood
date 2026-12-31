@@ -1,0 +1,297 @@
+namespace state
+
+priv fn transcript_images_authority_test_ref() -> protocol.ImageRef {
+    protocol.ImageRef {
+        thread: "t1", item: "i1", path: "[\"images\",0]", mime: "image/jpeg",
+        bytes: 10, width: 0, height: 0, preview: "",
+    }
+}
+
+priv fn transcript_images_authority_test_bridge_ref(
+    key: str,
+    ref: protocol.ImageRef,
+) -> Result<str, GalleryItemsResolveError> {
+    .Ok("bridge-ref")
+}
+
+priv fn transcript_images_authority_test_bridge_local(
+    key: str,
+    path: str,
+) -> Result<str, GalleryItemsResolveError> {
+    .Ok("bridge-local:$path")
+}
+
+priv fn transcript_images_authority_test_paired_ref(
+    key: str,
+    ref: protocol.ImageRef,
+) -> Result<str, GalleryItemsResolveError> {
+    .Ok("paired-ref:$key")
+}
+
+priv fn transcript_images_authority_test_paired_local(
+    key: str,
+    path: str,
+) -> Result<str, GalleryItemsResolveError> {
+    .Ok("paired-local:$key:$path")
+}
+
+priv fn transcript_images_authority_test_managed_ref(
+    ref: protocol.ImageRef,
+) -> Result<str, GalleryItemsResolveError> {
+    .Ok("managed-ref")
+}
+
+priv fn transcript_images_authority_test_readiness_for(
+    key: str,
+) -> Option<TranscriptImagesReadiness> {
+    if key == "second-host" {
+        return .Some(TranscriptImagesReadiness { id: "paired" })
+    }
+    .None
+}
+
+priv fn transcript_images_authority_test_server() -> GalleryItemsRemoteConnection {
+    GalleryItemsRemoteConnection {
+        desktop_id: "second-host",
+        endpoint: "http://second.test/",
+    }
+}
+
+priv fn transcript_images_authority_test_runtime() -> TranscriptImagesAuthorityRuntime {
+    let servers: Vec<GalleryItemsRemoteConnection> = [
+        transcript_images_authority_test_server(),
+    ]
+    TranscriptImagesAuthorityRuntime {
+        bridge_client: .Some(TranscriptImagesBridgeClient { endpoint: "http://bound-bridge.test/" }),
+        browser_readiness: .Some(TranscriptImagesReadiness { id: "bridge" }),
+        servers: move servers,
+        image_readiness_for: .Some(transcript_images_authority_test_readiness_for),
+        bridge_ref_url: .Some(transcript_images_authority_test_bridge_ref),
+        bridge_local_image_url: .Some(transcript_images_authority_test_bridge_local),
+        paired_ref_url: .Some(transcript_images_authority_test_paired_ref),
+        paired_local_image_url: .Some(transcript_images_authority_test_paired_local),
+    }
+}
+
+priv fn transcript_images_authority_test_managed_session() -> TranscriptImagesManagedSession {
+    TranscriptImagesManagedSession {
+        id: "managed-session",
+        readiness: .Some(TranscriptImagesReadiness { id: "managed" }),
+        resolve_ref: .Some(transcript_images_authority_test_managed_ref),
+    }
+}
+
+test "routes an owner-less row through the bound bridge host" {
+    let runtime = transcript_images_authority_test_runtime()
+    runtime.remote_session = true
+    let authority = transcript_images_resolve_thread_image_authority(
+        .Some(TranscriptImagesThreadSubject { id: "t1" }), runtime,
+    )
+    assert authority.kind == .Bridge && authority.available
+    let ref = transcript_images_authority_test_ref()
+    assert authority.ref_url(ref) == "bridge-ref"
+    assert authority.local_image_url("/a.png") == "bridge-local:/a.png"
+    assert authority.readiness == .Some(TranscriptImagesReadiness { id: "bridge" })
+    assert authority.custody == .Some(TranscriptImagesCustody {
+        kind: .BrowserReadiness, id: "bridge",
+    })
+}
+
+test "prefers hook-held readiness and falls back to the bridge client as custody" {
+    let runtime = transcript_images_authority_test_runtime()
+    runtime.remote_session = true
+    runtime.hook_browser_readiness = .Some(TranscriptImagesReadiness { id: "held" })
+    let held = transcript_images_resolve_thread_image_authority(
+        .Some(TranscriptImagesThreadSubject { id: "t1" }), runtime,
+    )
+    assert held.readiness == .Some(TranscriptImagesReadiness { id: "held" })
+    assert held.custody == .Some(TranscriptImagesCustody {
+        kind: .BrowserReadiness, id: "held",
+    })
+    runtime.hook_browser_readiness = .None
+    runtime.browser_readiness = .None
+    let fallback = transcript_images_resolve_thread_image_authority(
+        .Some(TranscriptImagesThreadSubject { id: "t1" }), runtime,
+    )
+    assert fallback.readiness.is_none()
+    assert fallback.custody == .Some(TranscriptImagesCustody {
+        kind: .BridgeClient, id: "http://bound-bridge.test/",
+    })
+}
+
+test "keeps the bridge for a row whose connection record is absent" {
+    let runtime = transcript_images_authority_test_runtime()
+    runtime.remote_session = true
+    let authority = transcript_images_resolve_thread_image_authority(
+        .Some(TranscriptImagesThreadSubject { id: "t1", remote_server_id: .Some("gone") }),
+        runtime,
+    )
+    assert authority.kind == .Bridge
+}
+
+test "keeps the bridge for the host the bridge client talks to" {
+    let runtime = transcript_images_authority_test_runtime()
+    runtime.remote_session = true
+    runtime.bridge_client = .Some(TranscriptImagesBridgeClient { endpoint: "http://second.test/" })
+    let authority = transcript_images_resolve_thread_image_authority(
+        .Some(TranscriptImagesThreadSubject { id: "t1", remote_server_id: .Some("second-host") }),
+        runtime,
+    )
+    assert authority.kind == .Bridge
+}
+
+test "never routes a malformed connection id to the bridge" {
+    let runtime = transcript_images_authority_test_runtime()
+    runtime.remote_session = true
+    let authority = transcript_images_resolve_thread_image_authority(
+        .Some(TranscriptImagesThreadSubject { id: "t1", remote_server_id: .Some("") }),
+        runtime,
+    )
+    assert authority.kind == .Unavailable && !authority.available
+    assert authority.ref_url(transcript_images_authority_test_ref()) == ""
+    assert authority.local_image_url("/a.png") == ""
+    assert authority.readiness.is_none() && authority.custody.is_none()
+}
+
+test "uses the owning connection's image session" {
+    let runtime = transcript_images_authority_test_runtime()
+    let authority = transcript_images_resolve_thread_image_authority(
+        .Some(TranscriptImagesThreadSubject { id: "t1", remote_server_id: .Some("second-host") }),
+        runtime,
+    )
+    assert authority.kind == .Paired && authority.available
+    let ref = transcript_images_authority_test_ref()
+    assert authority.ref_url(ref) == "paired-ref:second-host"
+    assert authority.local_image_url("/a.png") == "paired-local:second-host:/a.png"
+    assert authority.readiness == .Some(TranscriptImagesReadiness { id: "paired" })
+    assert authority.custody == .Some(TranscriptImagesCustody {
+        kind: .Server, id: "second-host",
+    })
+    let .Some(server) = authority.server else {
+        assert false
+        return
+    }
+    assert server.desktop_id == "second-host" && server.endpoint == "http://second.test/"
+}
+
+test "does not use the bound bridge host in a remote client that is bound elsewhere" {
+    let runtime = transcript_images_authority_test_runtime()
+    runtime.remote_session = true
+    runtime.hook_browser_readiness = .Some(TranscriptImagesReadiness { id: "held" })
+    let authority = transcript_images_resolve_thread_image_authority(
+        .Some(TranscriptImagesThreadSubject { id: "t1", remote_server_id: .Some("second-host") }),
+        runtime,
+    )
+    assert authority.kind == .Paired
+    assert authority.readiness == .Some(TranscriptImagesReadiness { id: "paired" })
+}
+
+test "is unavailable when the connection record is absent or malformed" {
+    for remote in ["gone", ""] {
+        let runtime = transcript_images_authority_test_runtime()
+        let authority = transcript_images_resolve_thread_image_authority(
+            .Some(TranscriptImagesThreadSubject {
+                id: "t1", remote_server_id: .Some(remote.clone()),
+            }),
+            runtime,
+        )
+        assert authority.kind == .Unavailable
+        assert authority.ref_url(transcript_images_authority_test_ref()) == ""
+        assert authority.local_image_url("/a.png") == ""
+        assert authority.readiness.is_none() && authority.custody.is_none()
+    }
+}
+
+test "uses the managed host's loopback image session" {
+    let runtime = transcript_images_authority_test_runtime()
+    runtime.managed_root = true
+    runtime.managed_session = .Some(transcript_images_authority_test_managed_session())
+    let authority = transcript_images_resolve_thread_image_authority(
+        .Some(TranscriptImagesThreadSubject { id: "t1" }), runtime,
+    )
+    assert authority.kind == .Managed && authority.available
+    assert authority.ref_url(transcript_images_authority_test_ref()) == "managed-ref"
+    assert authority.local_image_url("/a.png") == gallery_items_to_local_file_url("/a.png")
+    assert authority.local_image_url("/a.png") == "poracode-local://local/a.png"
+    assert authority.readiness == .Some(TranscriptImagesReadiness { id: "managed" })
+    assert authority.custody == .Some(TranscriptImagesCustody {
+        kind: .ManagedSession, id: "managed-session",
+    })
+}
+
+test "stays managed but cannot serve refs while the session is offline" {
+    let runtime = transcript_images_authority_test_runtime()
+    runtime.managed_root = true
+    runtime.managed_session = .None
+    let authority = transcript_images_resolve_thread_image_authority(
+        .Some(TranscriptImagesThreadSubject { id: "t1" }), runtime,
+    )
+    assert authority.kind == .Managed
+    assert authority.ref_url(transcript_images_authority_test_ref()) == ""
+    assert authority.readiness.is_none() && authority.custody.is_none()
+}
+
+test "has no owner without a thread" {
+    let runtime = transcript_images_authority_test_runtime()
+    let authority = transcript_images_resolve_thread_image_authority(.None, runtime)
+    assert authority.kind == .Unavailable
+    assert authority.ref_url(transcript_images_authority_test_ref()) == ""
+    assert authority.readiness.is_none() && authority.custody.is_none()
+}
+
+test "has no owner for an own-host row that is not a managed root" {
+    let runtime = transcript_images_authority_test_runtime()
+    runtime.managed_root = false
+    runtime.managed_session = .Some(transcript_images_authority_test_managed_session())
+    let authority = transcript_images_resolve_thread_image_authority(
+        .Some(TranscriptImagesThreadSubject { id: "t1" }), runtime,
+    )
+    assert authority.kind == .Unavailable && !authority.available
+    assert authority.local_image_url("/a.png") == ""
+    assert authority.readiness.is_none() && authority.custody.is_none()
+}
+
+test "is undefined for the desktop's own attachments" {
+    let runtime = transcript_images_authority_test_runtime()
+    assert transcript_images_attachment_image_url_for(runtime, .None, "/a.png").is_none()
+    assert transcript_images_attachment_image_url_for(runtime, .Some(""), "/a.png").is_none()
+}
+
+test "resolves a paired host's attachment through its connection" {
+    let runtime = transcript_images_authority_test_runtime()
+    let url = transcript_images_attachment_image_url_for(runtime, .Some("second-host"), "/a.png")
+    let .Some(value) = url else {
+        assert false
+        return
+    }
+    assert value == "paired-local:second-host:/a.png"
+}
+
+test "resolves through the bridge in a remote client when the bridge owns the row" {
+    let runtime = transcript_images_authority_test_runtime()
+    runtime.remote_session = true
+    let url = transcript_images_attachment_image_url_for(runtime, .Some("gone"), "/a.png")
+    let .Some(value) = url else {
+        assert false
+        return
+    }
+    assert value == "bridge-local:/a.png"
+}
+
+test "finds a record by its connection key and rejects malformed keys" {
+    let keyed = GalleryItemsRemoteConnection {
+        connection_id: .Some("conn-1"), desktop_id: "second-host",
+        endpoint: "http://second.test/",
+    }
+    let servers: Vec<GalleryItemsRemoteConnection> = [keyed]
+    let found = transcript_images_find_remote_image_server(servers, .Some("conn-1"))
+    let .Some(record) = found else {
+        assert false
+        return
+    }
+    assert record.connection_id == .Some("conn-1") && record.desktop_id == "second-host" &&
+        record.endpoint == "http://second.test/"
+    assert transcript_images_find_remote_image_server(servers, .Some("second-host")).is_none()
+    assert transcript_images_find_remote_image_server(servers, .Some("")).is_none()
+    assert transcript_images_find_remote_image_server(servers, .None).is_none()
+}

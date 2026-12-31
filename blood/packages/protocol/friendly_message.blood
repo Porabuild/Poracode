@@ -1,0 +1,243 @@
+namespace protocol
+
+/// A host error rule selected for localized rendering.
+pub struct FriendlyMatch {
+    pub msgid: str = ""
+    pub param1: str = ""
+    pub value1: str = ""
+    pub param2: str = ""
+    pub value2: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum FriendlyExtractKind { NoParams, RegexGroup, RegexPair, RegexChain, SliceBefore }
+
+/// One ordered friendly-error pattern rule. Extraction is declarative and bounded to two params.
+pub struct FriendlyPattern {
+    pub regex: str
+    pub case_insensitive: bool = false
+    pub msgid: str
+    pub param1: str = ""
+    pub param2: str = ""
+    pub extract: FriendlyExtractKind = .NoParams
+    pub extract_regex: str = ""
+    pub extract_regex2: str = ""
+    pub extract_icase: bool = false
+    pub extract_icase2: bool = false
+    pub extract_group: u64 = 1
+    pub extract_fallback: str = ""
+    pub extract_marker: str = ""
+}
+
+pub struct FriendlyRemoteEntry {
+    pub code: str
+    pub msgid: str
+}
+
+@derive(Copy, Eq)
+pub enum FriendlyHookKind { Named, Path, Loose }
+
+pub struct FriendlyHookPattern {
+    pub regex: str
+    pub case_insensitive: bool = false
+    pub kind: FriendlyHookKind
+}
+
+priv const FRIENDLY_CAPTURE_LIMIT: u64 = 2
+
+priv fn friendly_compile(pattern: str, icase: bool) -> Option<regex.PcreMatcher> {
+    let matcher = regex.compile_pcre_with(
+        pattern,
+        regex.PcreOptions { case_insensitive: icase },
+    ) catch { regex.Refused { .. } => return .None }
+    .Some(matcher)
+}
+
+priv fn friendly_regex_captures(text: str, pattern: str, icase: bool) -> Option<Vec<Option<regex.Span>>> {
+    let .Some(matcher) = friendly_compile(pattern, icase) else { return .None }
+    matcher.captures_at(text, 0u64)
+}
+
+priv fn friendly_capture(text: str, captures: Vec<Option<regex.Span>>, group: u64) -> Option<str> {
+    if group < 1 || group > FRIENDLY_CAPTURE_LIMIT || group >= captures.len() { return .None }
+    let .Some(span) = captures[group] else { return .None }
+    if span.lo > span.hi || span.hi > text.len() { return .None }
+    .Some(text[span.lo..span.hi].clone())
+}
+
+priv fn friendly_capture_regex(text: str, pattern: str, icase: bool, group: u64) -> Option<str> {
+    let .Some(captures) = friendly_regex_captures(text, pattern, icase) else { return .None }
+    friendly_capture(text, captures, group)
+}
+
+priv fn friendly_extract_one(
+    text: str,
+    pattern: str,
+    icase: bool,
+    group: u64,
+    fallback: str,
+) -> str {
+    friendly_capture_regex(text, pattern, icase, group) ?? fallback.clone()
+}
+
+priv fn friendly_extract_pair(text: str, pattern: str, icase: bool, fallback: str) -> (str, str) {
+    let .Some(captures) = friendly_regex_captures(text, pattern, icase) else {
+        return (fallback.clone(), fallback.clone())
+    }
+    let first = friendly_capture(text, captures, 1) ?? fallback.clone()
+    let second = friendly_capture(text, captures, 2) ?? fallback.clone()
+    (first, second)
+}
+
+priv fn friendly_extract_chain(
+    text: str,
+    first_pattern: str,
+    second_pattern: str,
+    first_icase: bool,
+    second_icase: bool,
+    fallback: str,
+) -> str {
+    if friendly_capture_regex(text, first_pattern, first_icase, 1) is .Some(value) { return value }
+    if friendly_capture_regex(text, second_pattern, second_icase, 1) is .Some(value) { return value }
+    fallback.clone()
+}
+
+priv fn friendly_pattern_result(summary: str, rule: FriendlyPattern) -> Option<FriendlyMatch> {
+    let .Some(matcher) = friendly_compile(rule.regex, rule.case_insensitive) else { return .None }
+    if matcher.captures_at(summary, 0u64) is .None { return .None }
+    match rule.extract {
+        .NoParams => .Some(FriendlyMatch { msgid: rule.msgid.clone() })
+        .RegexGroup => {
+            let value = friendly_extract_one(
+                summary,
+                rule.extract_regex,
+                rule.extract_icase,
+                rule.extract_group,
+                rule.extract_fallback,
+            )
+            .Some(FriendlyMatch {
+                msgid: rule.msgid.clone(),
+                param1: rule.param1.clone(),
+                value1: value,
+            })
+        }
+        .RegexPair => {
+            let (first, second) = friendly_extract_pair(
+                summary,
+                rule.extract_regex,
+                rule.extract_icase,
+                rule.extract_fallback,
+            )
+            .Some(FriendlyMatch {
+                msgid: rule.msgid.clone(),
+                param1: rule.param1.clone(),
+                value1: first,
+                param2: rule.param2.clone(),
+                value2: second,
+            })
+        }
+        .RegexChain => {
+            let value = friendly_extract_chain(
+                summary,
+                rule.extract_regex,
+                rule.extract_regex2,
+                rule.extract_icase,
+                rule.extract_icase2,
+                rule.extract_fallback,
+            )
+            .Some(FriendlyMatch {
+                msgid: rule.msgid.clone(),
+                param1: rule.param1.clone(),
+                value1: value,
+            })
+        }
+        .SliceBefore => {
+            let end = summary.find(rule.extract_marker) ?? summary.len()
+            .Some(FriendlyMatch {
+                msgid: rule.msgid.clone(),
+                param1: rule.param1.clone(),
+                value1: summary[0..end].clone(),
+            })
+        }
+    }
+}
+
+/// Match the ordered friendly-error patterns from `src/shared/messages.ts`.
+pub fn friendly_pattern_match(summary: str) -> Option<FriendlyMatch> {
+    let index: u64 = 0
+    while index < FRIENDLY_PATTERN_COUNT {
+        if friendly_pattern_at(index) is .Some(rule) {
+            if friendly_pattern_result(summary, rule) is .Some(found) {
+                return .Some(found)
+            }
+        }
+        index += 1
+    }
+    .None
+}
+
+/// Resolve a provided remote error code to its catalog msgid.
+pub fn friendly_remote_match(code: str) -> Option<FriendlyMatch> {
+    if code.is_empty() { return .None }
+    let index: u64 = 0
+    while index < FRIENDLY_REMOTE_COUNT {
+        if friendly_remote_at(index) is .Some(entry) {
+            if entry.code == code {
+                return .Some(FriendlyMatch { msgid: entry.msgid.clone() })
+            }
+        }
+        index += 1
+    }
+    .None
+}
+
+priv fn friendly_hook_named(hook: str) -> FriendlyMatch {
+    if hook.is_empty() || hook == "pre-commit" {
+        FriendlyMatch { msgid: FRIENDLY_PRE_COMMIT_HOOK_MSGID.clone() }
+    } else {
+        FriendlyMatch {
+            msgid: FRIENDLY_NAMED_HOOK_MSGID.clone(),
+            param1: "hook",
+            value1: hook.clone(),
+        }
+    }
+}
+
+/// Detect a failed git hook from stderr or summary using ordered PCRE rules.
+pub fn friendly_hook_match(text: str) -> Option<FriendlyMatch> {
+    if text.is_empty() { return .None }
+    let index: u64 = 0
+    while index < FRIENDLY_HOOK_PATTERN_COUNT {
+        if friendly_hook_pattern_at(index) is .Some(rule) {
+            if friendly_compile(rule.regex, rule.case_insensitive) is .Some(matcher) {
+                match rule.kind {
+                    .Named => {
+                        if matcher.captures_at(text, 0u64) is .Some(captures) {
+                            if friendly_capture(text, captures, 1) is .Some(hook) && !hook.is_empty() {
+                                return .Some(friendly_hook_named(hook))
+                            }
+                        }
+                    }
+                    .Path => {
+                        if matcher.captures_at(text, 0u64) is .Some(captures) {
+                            if friendly_capture(text, captures, 1) is .Some(hook) {
+                                return .Some(friendly_hook_named(hook))
+                            }
+                            if friendly_capture(text, captures, 2) is .Some(hook) {
+                                return .Some(friendly_hook_named(hook))
+                            }
+                            return .Some(friendly_hook_named("pre-commit"))
+                        }
+                    }
+                    .Loose => {
+                        if matcher.captures_at(text, 0u64) is .Some(_) {
+                            return .Some(friendly_hook_named("pre-commit"))
+                        }
+                    }
+                }
+            }
+        }
+        index += 1
+    }
+    .None
+}

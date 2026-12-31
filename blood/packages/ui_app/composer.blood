@@ -1,0 +1,197 @@
+namespace ui_app
+
+pub fn effort_name(s: Model, value: str) -> view str from { s, value } {
+    match value {
+        "low" => s.catalog.text("Low")
+        "medium" => s.catalog.text("Medium")
+        "high" => s.catalog.text("High")
+        "xhigh" => s.catalog.text("Extra High")
+        "minimal" => s.catalog.text("Minimal")
+        "auto" => s.catalog.text("Auto")
+        "" => s.catalog.text("Default")
+        _ => value
+    }
+}
+
+pub fn mode_name(s: Model, value: str) -> view str from { s, value } {
+    match value {
+        "agent" => s.catalog.text("Agent")
+        "plan" => s.catalog.text("Plan")
+        "autopilot" => s.catalog.text("Autopilot")
+        _ => s.catalog.text("Custom")
+    }
+}
+
+pub fn presentation_tab_id(chat:bool) -> ui.Id {
+    ui.Id.root().child("surface").child("workspace").child("body").child("stage").child("compose")
+        .child("target").child(if chat {"chat"} else {"cli"}).child("action")
+}
+
+/// Shared semantic identity for the wide tabs in both desktop hosts.
+pub fn presentation_tab(id:ui.Id) -> bool {
+    id==presentation_tab_id(true) || id==presentation_tab_id(false)
+}
+
+priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
+    let t = page_theme(s)
+    let chat=s.connection.draft_chat(s.composer.current.selection)
+    let revision=s.connection.model_revision
+    v.row("target", ui.Box { h: .Fixed(if small {44.0} else {26.0}), align: .Center, gap: 1.0, pad:ui.Insets {right:2.0} }) { mut v =>
+        let button = ActionStyle { size: 11.0, height: 24.0, glyph: 12.0, face: ui.FACE_SEMIBOLD, gap:4.0, inset:6.0 }
+        if s.project_index() is .Some(i) {
+            let item = s.connection.workspace.projects[i]
+            let width = std.f32.clamp(advance(s,mut v,item.name,ui.Font {size_pt:11.0,face:ui.FACE_SEMIBOLD,explicit_face:true})+44.0,72.0,if small {134.0} else {186.0})
+            action(mut v, "project", s.catalog.text("Switch project"), item.name, t, ActionStyle {
+                project_context:!small,icon: .Some(.FolderOpen), trailing: .Some(.ChevronDown), width, height:if small {44.0} else {24.0}, muted_icon:true, active: s.composer.menu == .Project, ..button
+            }, .Show(.Project))
+        } else {
+            action(mut v, "add", s.catalog.text("Add Project"), s.catalog.text("Add Project"), t,
+                ActionStyle { icon: .Some(.FolderPlus), width: 134.0, ..button }, .AddProject)
+        }
+        if s.surface != .Desktop && !s.connection.label.is_empty() && v.width() > 338.0 {
+            draw_icon(mut v, "host", .Server, 12.0, t.muted, "")
+            // Keep the host on one baseline. Long labels yield space to
+            // the mode switch, including translated names on narrow cards.
+            v.text_box("server",s.connection.label,.Fill,.Fixed(16.0),v.style(ui.Style {
+                font:ui.Font {size_pt:11.0,face:ui.FACE_SEMIBOLD,explicit_face:true},color:.Some(poraui.ink(t.foreground))
+            }))
+        } else {v.spacer("space",.Fill,.Hug)}
+        if small {
+            let name=s.catalog.text(if chat {"Chat"} else {"CLI"})
+            let title:view str=if chat {s.catalog.thread_chat} else {s.catalog.thread_terminal}
+            let target=s.connection.draft_surface(s.composer.current.selection,!chat)
+            let paint=s.appearance_ui.css.view().paint
+            let metrics=s.appearance_ui.css.view().metrics
+            let ground=control_ground(mut v,t.background)
+            let pill=poraui.theme.Theme {
+                default:css_over(ground,poraui.core.rgba32(paint.composer_mode_bg)),
+                foreground:poraui.core.rgba32(paint.composer_mode_fg),..t
+            }
+            action(mut v,"surface",title,name,pill,ActionStyle {
+                icon:.Some(if chat {.MessageSquare} else {.Terminal}),center:true,
+                width:58.0,gap:metrics.composer_mode_gap,radius:metrics.composer_mode_radius,active:true,disabled:target.is_none(),..button
+            },.ChatMode {chat:!chat,revision})
+            return
+        }
+        for side in 0..2u64 {
+            if side == 1 {
+                v.rect("mode-sep", ui.Box { w: .Fixed(1.0), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(poraui.ink(t.border)) }) })
+            }
+            let gui = side == 0
+            let key = if gui { "chat" } else { "cli" }
+            let name = s.catalog.text(if gui { "Chat" } else { "CLI" })
+            let supported=s.connection.draft_surface(s.composer.current.selection,gui).is_some()
+            let tab_theme=if gui != chat {
+                let ground=control_ground(mut v,t.background)
+                let subtle=grouped_ink(poraui.core.with_alpha(t.muted,poraui.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
+                poraui.theme.Theme {muted:subtle,..t}
+            } else {t}
+            action(mut v,key,s.catalog.text("Thread mode"),name,tab_theme,ActionStyle {
+                icon: .Some(if gui { .MessageSquare } else { .Terminal })
+                width: 67.5, center: true, muted: gui != chat, disabled: !supported, toggle:.Some(gui==chat), tab:true, ..button
+            },.ChatMode {chat:gui,revision})
+        }
+    }
+}
+
+fn editor_rows(text: str, small: bool) -> u64 {
+    let lines = 1u64
+    let i = 0u64
+    let cap = if small { 5u64 } else { 9u64 }
+    while lines < cap && i < text.len() {
+        let pos = text.find_from("\n", i) ?? text.len()
+        lines += (pos - i) / (if small { 40u64 } else { 98u64 })
+        if pos < text.len() { lines += 1 }
+        i = pos + 1
+    }
+    std.num.min(lines, cap)
+}
+
+priv fn prompt_hint(s: Model, draft: bool, small: bool) -> view str from { s } {
+    if !draft && s.requests.panel.approval.deny.is_some() {
+        return s.catalog.text("Deny and tell the agent what to do differently…")
+    }
+    if (!draft || s.quick_drawing) && !s.composer.hint.is_empty() { return s.composer.hint }
+    if small || (draft && s.surface==.Browser) {return s.catalog.text("Plan, ask, build…")}
+    s.catalog.text("Send a message...")
+}
+
+pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
+    let small = compact(s.surface, v.width())
+    let t = page_theme(s)
+    let m=control_metrics(s,v.width())
+    let expanded=draft && !s.quick_drawing
+    let context:ComposerFrame=if !small {.Standalone} else if draft {.Draft} else {.Reply}
+    let panel=composer_frame(s,mut v,context)
+    if s.quick_drawing {
+        panel.radius=22.4
+        panel.shadow_dy=2.0
+        panel.shadow_blur=6.0
+        panel.shadow_alpha=0.14
+    }
+    let fill=if panel.bg is .Some(bg) {poraui.core.RgbaColor {r:bg.r,g:bg.g,b:bg.b,a:bg.a}} else {app_composer_color(s)}
+    let field=poraui.theme.Theme {field:fill,fill,fill_hover:fill,surface:fill,
+        field_foreground:t.foreground,field_border_width:0.0,field_radius:panel.radius,..t}
+    let edge=panel.border_w
+    let horizontal=if expanded {m.composer_draft_pad} else {m.composer_reply_pad}
+    let before=if expanded {m.composer_draft_before} else {m.composer_reply_before}
+    let after=if expanded {m.composer_draft_after} else {m.composer_reply_after}
+    let first=if expanded {m.composer_draft_height} else {m.composer_reply_height}
+    let line=if expanded {m.composer_draft_line} else {m.composer_reply_line}
+    let launch_active = !s.quick_drawing && s.connection.sending && s.connection.sending_to == s.connection.timeline.thread
+    let pending = s.media.transfer.busy() || (s.quick_drawing && s.quick.session.pending_form.is_some()) || launch_active
+    let sending = s.media.transfer.busy() || (s.quick_drawing && s.quick.session.pending_form.is_some()) || (launch_active && s.page != .Draft)
+    v.col("compose", ui.Box { w: .Fixed(width), gap: if small && draft {4.0} else if small {14.0} else {6.0} }) { mut v =>
+        let show_context=!draft && !small && s.context_visible()
+        if show_context && s.context_window.expanded {context_dock(s,mut v,t,width)}
+        if draft { project_choice(s, mut v, small) }
+        attachment_rows(s,mut v,width,t)
+        if s.composer.current.invalid || s.composer.current.blocked {
+            poraui.field_error(mut v, "error", s.catalog.text("Could not open this thread. Try again."), t)
+        }
+        v.col("card", ui.Box { style: v.style(panel),
+            pad:ui.Insets {left:edge,right:edge,top:edge,bottom:edge+after}
+        }) { mut v =>
+            if !draft && !terminal_thread_presentation(s) {
+                if !small || s.error_expanded {thread_alerts(s,mut v)}
+                if !small || s.alert_hint.auth_expanded {thread_auth_dock(s,mut v)}
+            }
+            if !draft && !small {runtime_panel(s,mut v,std.f32.max(1.0,width-4.0))}
+            command_panel(s,mut v,width-2.0*edge)
+            let doc = s.composer.current.doc
+            let height=first+line*(editor_rows(doc.value(),small)-1).to_f32()
+            let generation=s.composer.generation
+            let hint=prompt_hint(s,draft,small)
+            let name:view str=if draft && !small && s.surface==.Browser {s.catalog.text("Send a message...")} else {hint}
+            v.col_at("entry",generation,ui.Box {h:.Fixed(height)}) {mut v=>
+                composer_edit(s,mut v,expanded,hint,name,doc,height,field,poraui.Input {disabled:sending,secondary:true},generation)
+                if !sending {mention_keys(s,mut v);command_keys(s,mut v);recall_keys(s,mut v)}
+                if !sending && !small {v.on_key(.Enter,ui.Mods {},.Submit)}
+            }
+            v.row("tools",ui.Box {h:.Fixed(m.composer_toolbar_height+before),
+                pad:ui.Insets {left:horizontal,right:horizontal,top:before},gap:m.unit,align:.Center}) {mut v=>
+                if small && s.media.available {
+                    plus_button(s,mut v,t,false)
+                    // The left attachment group and the picker group use the outer toolbar gap.
+                    v.spacer("leading-gap",.Fixed(0.0),.Fixed(1.0))
+                }
+                let mic=if !s.voice.enabled {0.0f32} else {m.composer_control_height+m.unit}
+                let add=if !s.media.available {0.0f32} else {m.composer_control_height+m.unit}
+                let gauge=if show_context {s.appearance_ui.css.view().metrics.context_trigger_width+4.0} else {0.0}
+                mode_controls(s,mut v,width-mic-add-gauge)
+                v.spacer("space", .Fill, .Hug)
+                if show_context {composer_context(s,mut v,t)}
+                if !small && s.media.available {plus_button(s,mut v,t,false)}
+                if s.voice.enabled {mic_control(s,mut v,t)}
+                if !s.voice.active() && s.composer.current.files.empty() && s.working() && doc.value().trim_view().is_empty() {
+                    app_button(s,mut v, "stop", s.catalog.text("Stop"), t,
+                        poraui.Button { variant: .Tertiary, icon_only: true, icon: .Some(.Square), radius: .Lg }, .Interrupt,.Composer)
+                } else {
+                    let allowed = s.can_submit()
+                    app_button(s,mut v, "send", s.catalog.text(if draft { "Launch thread" } else { "Send message" }), t,
+                        poraui.Button { icon: .Some(.ArrowUp), disabled: !allowed, pending: pending, radius: if small { .Full } else { .Lg }, size:.Sm, icon_only: true }, .Submit,.Composer)
+                }
+            }
+        }
+    }
+}

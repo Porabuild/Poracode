@@ -1,0 +1,129 @@
+/// Guarded live UI parity tests for Lane D Batch 1:
+/// - keybindingStore.test.ts#1 (rollback optimistic shortcut save on native failure)
+/// - DiffStat.test.tsx#4 (identical accessible text when animated/static)
+/// - FeedbackDialog.test.tsx#2,#3 (native fields, unavailable error, attachments, diagnostics notice)
+/// - LoginTerminalOverlay.test.tsx#1 (remote login shell routed feed in live view)
+/// - QuickComposerOverlay.test.tsx#1 (remote server bootstrap connects once on window wrapper)
+namespace ui_app
+
+// keybindingStore.test.ts#1
+test "shortcut settings rolls back optimistic update when native registration fails" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.keys = ShortcutMap.compile("win32", [
+        protocol.Shortcut { command: "settings.open", key: "Ctrl+," }
+    ])
+    m.shortcut_settings_enter()
+    let cmds = ui.Cmds.new<Msg>()
+    m.shortcut_settings_action(.StartAdd { row_id: QUICK_COMPOSER_COMMAND_ID }, mut cmds)
+    m.shortcut_settings_action(.CaptureKey {
+        key: .Char(107u32), mods: ui.Mods { cmd: true, shift: true }
+    }, mut cmds)
+    m.shortcut_settings_action(.Commit, mut cmds)
+    let .Some(save) = m.take_keybindings_save() else { assert false; return }
+    assert m.key_store.bindings.len() == 2
+
+    assert m.keybindings_save_result(save.revision, KeybindingsSaveReply {
+        ok: false, unavailable: true
+    })
+    assert m.key_store.last_error == "quick-composer-shortcut-unavailable"
+    assert m.key_store.bindings.len() == 1
+    assert m.key_store.bindings[0].command == "settings.open"
+    assert m.key_store.bindings[0].key == "Ctrl+,"
+    assert !m.shortcut_settings.error.is_empty()
+}
+
+// DiffStat.test.tsx#4
+test "diff stat keeps identical +ins and -del accessible text without per-digit animation drift" {
+    let m = provide { std.sys.Host } { review_fixture(.Desktop)? }
+    m.git.repo.snapshot.status.unstaged[0].path = "src/example.ts"
+    m.git.repo.snapshot.status.unstaged[0].counts = "+12 −5"
+    m.git.repo.snapshot.status.unstaged[0].status = "M"
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+    let body = "surface/workspace/git/review/files/changes/#0/bar/file/content/body"
+    assert file_row_text(h.scene.slab.v.decl, "$body/counts/ins/sign") == "+"
+    assert file_row_text(h.scene.slab.v.decl, "$body/counts/ins/count") == "12"
+    assert file_row_text(h.scene.slab.v.decl, "$body/counts/del/sign") == "-"
+    assert file_row_text(h.scene.slab.v.decl, "$body/counts/del/count") == "5"
+}
+
+// FeedbackDialog.test.tsx#2, #3
+test "feedback dialog renders native fields, keeps unavailable error visible, adds/removes attachments, and always includes diagnostics" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.feedback_ui.app_version = "2.0.0"
+    m.platform = "win32"
+    m.feedback_action(.Open)
+    let effects = m.take_feedback_effects()
+    assert effects.len() == 1
+    assert m.feedback_config_reply(effects[0].request_id, 200, "{\"enabled\":false}")
+
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    let panel = "surface/feedback-dialog/place/panel/body"
+    assert h.find("$panel/kind/bug/action").is_some()
+    assert h.find("$panel/kind/idea/action").is_some()
+    assert h.find("$panel/status/message").is_some()
+    assert h.speak("$panel/status/message").contains("temporarily unavailable")
+    // Public diagnostics notice is always shown without any opt-out checkbox or preview button.
+    assert h.speak("$panel/public-notice/copy").contains("app version and platform")
+    assert h.find("$panel/diagnostics-opt-out").is_none()
+    assert h.find("$panel/preview").is_none()
+
+    h.model.feedback_action(.Title { value: "Native form" })
+    h.model.feedback_action(.Kind { kind: "idea" })
+    assert state.feedback_delivery_details_label(h.model.feedback) == "What would you like to see?"
+    assert h.model.feedback_add_files([protocol.FeedbackFile {
+        handle: 1, name: "screenshot.png", size: 2048
+    }])
+    h.redraw()
+    assert h.speak("$panel/attachments/file/#0/meta/name").contains("screenshot.png")
+    assert h.speak("$panel/status/message").contains("temporarily unavailable")
+
+    h.model.feedback_action(.RemoveFile { index: 0 })
+    h.redraw()
+    assert h.find("$panel/attachments/file/#0").is_none()
+}
+
+// LoginTerminalOverlay.test.tsx#1
+test "login terminal overlay mounts live surface and routes remote login shell feed to its paired host" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let remote = state.LoginSessionActive {
+        shell_id: "login:remote"
+        label: "Remote agent"
+        project_location: r#"{"kind":"posix","path":"/srv/project","remoteServerId":"desktop-1"}"#
+        purpose: "login"
+        remote_server_id: "desktop-1"
+    }
+    let route = state.login_session_overlay_route(remote)
+    assert route.shell_id == "login:remote" && route.remote && route.remote_server_id == "desktop-1"
+    let local = state.LoginSessionActive {
+        shell_id: "login:local"
+        label: "Local agent"
+        project_location: r#"{"kind":"posix","path":"/srv/project"}"#
+        purpose: "login"
+    }
+    let local_route = state.login_session_overlay_route(local)
+    assert local_route.shell_id == "login:local" && !local_route.remote && local_route.remote_server_id.is_empty()
+
+    m.login_terminal.session.active = .Some(move remote)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    assert h.find("surface/login-terminal/place/panel").is_some()
+    assert h.find("surface/login-terminal/place/panel/body/grid").is_some()
+}
+
+// QuickComposerOverlay.test.tsx#1
+test "quick composer window wrapper initializes saved remote server connections once" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let cmds = ui.Cmds.new<Msg>()
+    m.quick_draft_action(.Init {
+        managed_desktop: true, persisted_hydrated: false, browser_client: false
+    }, mut cmds)
+    m.quick_draft_action(.BootstrapReadFinished, mut cmds)
+    m.quick_draft_action(.BootstrapTakeConnect, mut cmds)
+    m.quick_draft_action(.BootstrapTakeConnect, mut cmds)
+    assert m.quick_draft_ui.view().persisted_reads == 1
+    assert m.quick_draft_ui.view().connect_attempts == 1
+    m.quick_draft_action(.BootstrapSettled, mut cmds)
+    assert m.quick_draft_ui.view().bootstrap.initial_connect_settled
+}

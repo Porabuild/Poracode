@@ -1,0 +1,295 @@
+namespace state
+
+priv fn gallery_items_looks_like_path(value: str) -> bool {
+    if gallery_items_starts_with_ci(value, "file://") ||
+        gallery_items_starts_with_ci(value, "poracode-local://") { return true }
+    if gallery_items_has_double_slash_scheme(value) { return false }
+    value.contains("/") || value.contains("\\")
+}
+
+priv fn gallery_items_read_tool_name(payload: std.json.Cursor) -> str fails { std.json.Bad } {
+    if !(payload.kind()? is .Object) { return "" }
+    let .Some(name) = gallery_items_read_opt_str(payload, "name")? else { return "" }
+    protocol.trim_js(name)
+}
+
+priv fn gallery_items_normalize_tool_name(name: str) -> str {
+    let lower = std.text.lower(name)
+    let out = ""
+    for cp in lower.chars() {
+        if (cp >= 'a' && cp <= 'z') || (cp >= '0' && cp <= '9') { out.push_char(cp) }
+    }
+    move out
+}
+
+priv fn gallery_items_is_non_read_image_tool(normalized_name: str) -> bool {
+    for needle in ["generate", "screenshot", "capture", "render", "create", "edit", "crop",
+        "resize", "convert", "draw", "paint"] {
+        if normalized_name.contains(needle) { return true }
+    }
+    false
+}
+
+priv fn gallery_items_read_or_view_image_tool_names(name: str) -> bool {
+    match name {
+        "read" | "readfile" | "view" | "viewfile" | "viewimage" | "imageview" | "readimage" |
+            "openimage" | "notebookread" | "mcpporacodereadprojectfile" => true
+        _ => false
+    }
+}
+
+priv fn gallery_items_is_ascii_js_space_byte(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 11 || b == 12
+}
+
+priv fn gallery_items_read_verb_prefix_len(text: str) -> Option<u64> {
+    let lower = std.text.lower(text)
+    for verb in ["viewing", "reading", "view", "read"] {
+        if !lower.starts_with(verb) { continue }
+        let mut_index = verb.len()
+        let optional_image = lower[mut_index..].starts_with(" image")
+        let optional_file = lower[mut_index..].starts_with(" file")
+        if optional_image { mut_index += 6 }
+        else if optional_file { mut_index += 5 }
+        // `\s*:\s*` or `\s+`
+        let after_optional = mut_index
+        while mut_index < lower.len() &&
+            gallery_items_is_ascii_js_space_byte(lower.byte(mut_index)) { mut_index += 1 }
+        if mut_index < lower.len() && lower.byte(mut_index) == ':' {
+            mut_index += 1
+            while mut_index < lower.len() &&
+                gallery_items_is_ascii_js_space_byte(lower.byte(mut_index)) { mut_index += 1 }
+            return .Some(mut_index)
+        }
+        if after_optional < lower.len() &&
+            gallery_items_is_ascii_js_space_byte(lower.byte(after_optional)) {
+            let consumed = after_optional
+            while consumed < lower.len() &&
+                gallery_items_is_ascii_js_space_byte(lower.byte(consumed)) { consumed += 1 }
+            return .Some(consumed)
+        }
+    }
+    .None
+}
+
+priv fn gallery_items_is_read_or_view_image_tool_payload(payload: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !(payload.kind()? is .Object) { return false }
+    let raw_name = gallery_items_read_tool_name(payload)?
+    let title_opt = gallery_items_read_opt_str(payload, "title")?
+    let title = if title_opt is .Some(value) { protocol.trim_js(value) } else { "" }
+    let normalized = gallery_items_normalize_tool_name(raw_name)
+    if !normalized.is_empty() && gallery_items_is_non_read_image_tool(normalized) { return false }
+    let kind_opt = gallery_items_read_opt_str(payload, "kind")?
+    let kind = if kind_opt is .Some(value) { std.text.lower(protocol.trim_js(value)) } else { "" }
+    if kind == "read" { return true }
+    if !normalized.is_empty() && gallery_items_read_or_view_image_tool_names(normalized) { return true }
+    if !raw_name.is_empty() && gallery_items_read_verb_prefix_len(raw_name).is_some() { return true }
+    if !title.is_empty() && gallery_items_read_verb_prefix_len(title).is_some() { return true }
+    false
+}
+
+priv fn gallery_items_push_target(
+    mut paths: Vec<str>,
+    mut seen: Set<str>,
+    value: Option<str>,
+) {
+    let .Some(raw) = value else { return }
+    let trimmed = protocol.trim_js(raw)
+    if trimmed.is_empty() { return }
+    if seen.contains(trimmed.clone()) { return }
+    let _ = seen.insert(trimmed.clone())
+    paths.push(move trimmed)
+}
+
+priv fn gallery_items_extract_tool_call_target_paths(payload: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let paths: Vec<str> = []
+    if !(payload.kind()? is .Object) { return paths }
+    let seen: Set<str> = Set.new<str>()
+    if gallery_items_field_present(payload, "args")? {
+        let args = payload.field("args")?
+        if args.kind()? is .Object {
+            for key in ["path", "file_path", "filePath", "image_path", "imagePath", "absolute_path", "absolutePath", "filename", "file"] {
+                gallery_items_push_target(mut paths, mut seen, gallery_items_read_opt_str(args, key)?)
+            }
+            for key in ["source", "target", "uri"] {
+                if gallery_items_read_opt_str(args, key)? is .Some(value) {
+                    let trimmed = protocol.trim_js(value)
+                    if gallery_items_looks_like_path(trimmed) {
+                        gallery_items_push_target(mut paths, mut seen, .Some(trimmed))
+                    }
+                }
+            }
+            for key in ["paths", "files"] {
+                if !gallery_items_field_present(args, key)? { continue }
+                let list = args.field(key)?
+                if !(list.kind()? is .Array) { continue }
+                let entries = list
+                while entries.next_elem()? is .Some(entry) {
+                    if entry.kind()? is .Str {
+                        gallery_items_push_target(mut paths, mut seen, .Some(entry.as_str()?))
+                    }
+                }
+            }
+        }
+    }
+    if gallery_items_field_present(payload, "locations")? {
+        let list = payload.field("locations")?
+        if list.kind()? is .Array {
+            let entries = list
+            while entries.next_elem()? is .Some(entry) {
+                if entry.kind()? is .Object {
+                    gallery_items_push_target(mut paths, mut seen, gallery_items_read_opt_str(entry, "path")?)
+                }
+            }
+        }
+    }
+    let path_field = gallery_items_read_opt_str(payload, "path")?
+    if path_field is .Some(path) {
+        gallery_items_push_target(mut paths, mut seen, .Some(path.clone()))
+    }
+    if paths.is_empty() {
+        let title_field = gallery_items_read_opt_str(payload, "title")?
+        if title_field is .Some(title) {
+            let trimmed = protocol.trim_js(title)
+            let prefix = gallery_items_read_verb_prefix_len(trimmed)
+            let stripped = if prefix is .Some(count) { protocol.trim_js(trimmed[count..].clone()) } else { trimmed }
+            if gallery_items_looks_like_path(stripped) {
+                gallery_items_push_target(mut paths, mut seen, .Some(stripped))
+            }
+        }
+        let result_field = gallery_items_read_opt_str(payload, "result")?
+        if result_field is .Some(result_text) {
+            let prefix = "Read image file `"
+            if result_text.starts_with(prefix) {
+                let start = prefix.len()
+                let close = result_text.find_from("`", start) ?? result_text.len()
+                if close > start {
+                    gallery_items_push_target(mut paths, mut seen, .Some(result_text[start..close].clone()))
+                }
+            }
+        }
+    }
+    move paths
+}
+
+pub fn gallery_items_read_image_target_paths(payload: std.json.Cursor) -> Option<Vec<str>> fails { std.json.Bad } {
+    if !gallery_items_is_read_or_view_image_tool_payload(payload)? { return .None }
+    let targets = gallery_items_extract_tool_call_target_paths(payload)?
+    let paths: Vec<str> = []
+    for target in targets {
+        let normalized = gallery_items_normalize_attachment_image_path(target) ?? return .None
+        paths.push(move normalized)
+    }
+    if paths.is_empty() { return .None }
+    let absolute: Vec<str> = []
+    for path in paths {
+        let is_abs = path.starts_with("/") || path.starts_with("~/") ||
+            (path.len() >= 3 && gallery_items_is_ascii_alpha(path.byte(0)) &&
+                path.byte(1) == ':' && path.byte(2) == '/')
+        if is_abs { absolute.push(path.clone()) }
+    }
+    if !absolute.is_empty() { return .Some(absolute) }
+    .Some(paths)
+}
+
+priv fn gallery_items_is_user_attachment_image_read_payload(
+    payload: std.json.Cursor,
+    user_attachment_paths: [str],
+) -> bool fails { std.json.Bad } {
+    let parsed_targets = gallery_items_read_image_target_paths(payload)?
+    let .Some(targets) = parsed_targets else { return false }
+    for path in targets {
+        if !gallery_items_is_poracode_attachment_path(path) &&
+            !gallery_items_list_contains(user_attachment_paths, path) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn gallery_items_payload_reads_user_attachment(
+    payload_json: str,
+    user_attachment_paths: [str],
+) -> bool {
+    let parsed: Option<bool> = try {
+        let row = std.json.Cursor.new(payload_json)
+        .Some(gallery_items_is_user_attachment_image_read_payload(row, user_attachment_paths)?)
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? false
+}
+
+priv fn gallery_items_payload_has_displayable_value(payload: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !(payload.kind()? is .Object) { return false }
+    if gallery_items_field_present(payload, "images")? {
+        let images = payload.field("images")?
+        if images.kind()? is .Array {
+            let entries = images
+            while entries.next_elem()? is .Some(entry) {
+                if gallery_items_read_remote_image_ref(entry) is .Some(_) { return true }
+                if entry.kind()? is .Str && gallery_items_classify_inline_image_candidate(entry.as_str()?) is .Some(_) { return true }
+            }
+        }
+    }
+    if gallery_items_field_present(payload, "result")? {
+        let result = payload.field("result")?
+        let kind = result.kind()?
+        if kind is .Str {
+            if gallery_items_read_remote_image_ref(result) is .Some(_) { return true }
+            if gallery_items_classify_inline_image_candidate(result.as_str()?) is .Some(_) { return true }
+        } else if kind is .Object {
+            for key in ["dataUrl", "data_url", "image", "b64_json", "base64", "png", "data", "src", "content", "text"] {
+                if !gallery_items_field_present(result, key)? { continue }
+                let child = result.field(key)?
+                if gallery_items_read_remote_image_ref(child) is .Some(_) { return true }
+                if child.kind()? is .Str && gallery_items_classify_inline_image_candidate(child.as_str()?) is .Some(_) { return true }
+            }
+            for key in ["images", "data", "content", "output"] {
+                if !gallery_items_field_present(result, key)? { continue }
+                let list = result.field(key)?
+                if !(list.kind()? is .Array) { continue }
+                let entries = list
+                while entries.next_elem()? is .Some(entry) {
+                    if gallery_items_read_remote_image_ref(entry) is .Some(_) { return true }
+                    if entry.kind()? is .Str && gallery_items_classify_inline_image_candidate(entry.as_str()?) is .Some(_) { return true }
+                    if entry.kind()? is .Object {
+                        for inner_key in ["dataUrl", "data_url", "image", "b64_json", "base64", "png", "data", "src", "content", "text"] {
+                            if !gallery_items_field_present(entry, inner_key)? { continue }
+                            let child = entry.field(inner_key)?
+                            if gallery_items_read_remote_image_ref(child) is .Some(_) { return true }
+                            if child.kind()? is .Str && gallery_items_classify_inline_image_candidate(child.as_str()?) is .Some(_) { return true }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Cheap probe mirroring the transcript card's render decision for one tool
+/// payload: a non-errored, renderable inline image or displayable host ref.
+pub fn gallery_items_image_view_renders_inline(payload_json: str, user_attachment_paths: [str]) -> bool {
+    let parsed: Option<bool> = try {
+        let row = std.json.Cursor.new(payload_json)
+        if !(row.kind()? is .Object) { .Some(false) }
+        else if gallery_items_read_status(row) is .Some(status) && status == "error" { .Some(false) }
+        else if gallery_items_is_user_attachment_image_read_payload(row, user_attachment_paths)? { .Some(false) }
+        else { .Some(gallery_items_payload_has_displayable_value(row)?) }
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? false
+}
+
+priv fn gallery_items_image_sources_from_payload(
+    payload_json: str,
+    resolvers: GalleryItemsResolvers,
+    pending_as_placeholder: bool,
+    user_attachment_paths: [str],
+) -> Vec<GalleryItemsImageViewSource> fails { GalleryItemsResolveError } {
+    let result: Option<Vec<GalleryItemsImageViewSource>> = try {
+        let row = std.json.Cursor.new(payload_json)
+        .Some(gallery_items_collect_payload_image_sources(
+            row, resolvers, pending_as_placeholder, user_attachment_paths,
+        )?)
+    } catch { std.json.Bad { .. } => .None, _ => ? }
+    result ?? []
+}

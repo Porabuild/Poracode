@@ -1,0 +1,276 @@
+namespace ui_app
+
+/// Worktrees settings page actions. Storage mode, base folder and WSL base
+/// folder are host-owned settings; host writes wait for settings-write
+/// receipts and folder browsing uses the selected host's browse procedure.
+pub enum TreePrefsAction {
+    Picker { event: poraui.PickerEvent }
+    SetMode { value: str }
+    OpenBrowser { field: str }
+    CloseBrowser
+    Browse { path: str }
+    Retry
+    GoUp
+    GoHome
+    Search { value: str }
+    OpenFirstMatch
+    UseFolder
+    WslEdit { value: str }
+    WslCommit
+    ResetBase
+    ResetWsl
+}
+
+pub struct TreeUi {
+    pub mode_picker: poraui.PickerState
+    pub synced_mode: str = ""
+    pub synced_locale: str = ""
+    pub synced: bool = false
+    pub observed: bool = false
+    pub observed_key: str = ""
+    pub observed_value: str = ""
+    pub observed_host: str = ""
+    pub observed_epoch: u64 = 0
+    pub root_names: std.Box<state.TreeOps> = std.Box.new(state.TreeOps.new())
+    pub root_names_owner: u64 = 0
+    pub root_names_host: str = ""
+    pub root_names_epoch: u64 = 0
+    pub root_names_location: Option<str> = .None
+}
+
+pub fn TreeUi.new() -> TreeUi {
+    let items: Vec<poraui.Item> = []
+    TreeUi { mode_picker: poraui.PickerState.new(move items) }
+}
+
+/// Browser clients are remote views of their paired host, like attached
+/// Electron sessions. Desktop sessions follow the explicit remote flag.
+pub fn tree_prefs_remote(s: Model) -> bool {
+    s.surface == .Browser || s.remote_session
+}
+
+pub fn tree_prefs_can_pick(s: Model) -> bool {
+    state.tree_prefs_can_browse(s.surface == .Desktop, s.connection.host_id)
+}
+
+pub fn Model.tree_prefs_enter(mut s: Model) {
+    s.update_tree_prefs()
+}
+
+pub fn Model.tree_prefs_leave(mut s: Model) {
+    s.tree_prefs_close_root_names()
+    s.tree_prefs.release(mut s.connection)
+    s.tree_ui = TreeUi.new()
+}
+
+/// Open or retarget the shared root-name cache owner for `location`.
+/// Passing `.None` registers an idle owner without dispatching a host read.
+pub fn Model.tree_prefs_sync_root_names(mut s: Model, location: Option<str>) {
+    let copy: Option<str> = match location {
+        .Some(loc) => .Some(loc.clone())
+        .None => .None
+    }
+    let stored: Option<str> = match location {
+        .Some(loc) => .Some(loc.clone())
+        .None => .None
+    }
+    let owner = s.tree_ui.root_names_owner
+    let stale_owner = owner == 0 || s.tree_ui.root_names_host != s.connection.host_id ||
+        s.tree_ui.root_names_epoch != s.connection.epoch
+    if stale_owner {
+        let ops = s.tree_ui.root_names.view_of_mut()
+        let opened = ops[0].names_open(mut s.connection, copy)
+        if owner != 0 { ops[0].names_close(mut s.connection, owner) }
+        s.tree_ui.root_names_owner = opened
+        s.tree_ui.root_names_host = s.connection.host_id.clone()
+        s.tree_ui.root_names_epoch = s.connection.epoch
+    } else {
+        let ops = s.tree_ui.root_names.view_of_mut()
+        ops[0].names_set(mut s.connection, owner, copy)
+    }
+    s.tree_ui.root_names_location = move stored
+}
+
+/// Close the root-name cache owner and prune any unowned pending requests.
+pub fn Model.tree_prefs_close_root_names(mut s: Model) {
+    let owner = s.tree_ui.root_names_owner
+    if owner == 0 { return }
+    let ops = s.tree_ui.root_names.view_of_mut()
+    ops[0].names_close(mut s.connection, owner)
+    s.tree_ui.root_names_owner = 0
+    s.tree_ui.root_names_host = ""
+    s.tree_ui.root_names_epoch = 0
+    s.tree_ui.root_names_location = .None
+}
+
+/// Read cached root-level entry names for `location` without issuing an RPC.
+pub fn Model.tree_prefs_root_names(s: Model, location: Option<str>) -> Vec<str> {
+    s.tree_ui.root_names.view().names_for(location)
+}
+
+pub fn Model.tree_prefs_sync_picker(mut s: Model) {
+    let view = s.tree_prefs.view()
+    if s.tree_ui.synced && s.tree_ui.synced_mode == view.storage_mode &&
+        s.tree_ui.synced_locale == s.catalog.locale {
+        return
+    }
+    let items: Vec<poraui.Item> = []
+    items.push(poraui.Item { key: "global", label: s.catalog.text("Global folder").to_owned() })
+    items.push(poraui.Item { key: "project-relative", label: s.catalog.text("Inside each project").to_owned() })
+    let mode = if view.available { view.storage_mode.clone() } else { protocol.WORKTREE_STORAGE_GLOBAL.clone() }
+    s.tree_ui.mode_picker = make_picker(move items, mode)
+    s.tree_ui.synced_mode = view.storage_mode.clone()
+    s.tree_ui.synced_locale = s.catalog.locale.clone()
+    s.tree_ui.synced = true
+}
+
+priv fn tree_prefs_verify_write(mut s: Model) {
+    if s.prefs.pending && state.tree_prefs_field(s.prefs.key) {
+        s.tree_ui.observed = true
+        s.tree_ui.observed_key = s.prefs.key.clone()
+        s.tree_ui.observed_value = s.prefs.value.clone()
+        s.tree_ui.observed_host = s.prefs.host.clone()
+        s.tree_ui.observed_epoch = s.prefs.epoch
+        return
+    }
+    if !s.tree_ui.observed { return }
+    if s.prefs.pending || s.prefs.key != s.tree_ui.observed_key ||
+        s.prefs.value != s.tree_ui.observed_value || s.prefs.host != s.tree_ui.observed_host {
+        s.tree_ui.observed = false
+        return
+    }
+    if s.prefs.epoch != s.tree_ui.observed_epoch && s.prefs.failed {
+        s.tree_ui.observed = false
+        return
+    }
+    if !s.prefs.failed {
+        let matched = state.tree_prefs_write_matches(
+            s.connection.settings, s.tree_ui.observed_key, s.tree_ui.observed_value)
+        if !matched { s.prefs.failed = true }
+    }
+    s.tree_ui.observed = false
+}
+
+pub fn Model.update_tree_prefs(mut s: Model) {
+    if s.tree_ui.root_names_owner != 0 {
+        if s.tree_ui.root_names_host != s.connection.host_id {
+            s.tree_prefs_close_root_names()
+        } else if s.tree_ui.root_names_epoch != s.connection.epoch {
+            if s.connection.phase == .Live {
+                let loc = s.tree_ui.root_names_location.clone()
+                s.tree_prefs_sync_root_names(loc)
+            }
+        } else if !s.tree_ui.root_names.view().names.requests.is_empty() {
+            let now = s.connection.clock()
+            let ops = s.tree_ui.root_names.view_of_mut()
+            ops[0].update(mut s.connection, now)
+        }
+    }
+    let active = s.page == .Settings && s.directory.active == "worktrees" && !s.directory.suspended
+    if !active && !s.tree_prefs.active && !s.tree_prefs.read_active &&
+        !s.tree_prefs.browser.open && s.tree_prefs.browser.token == 0 {
+        return
+    }
+    let remote = tree_prefs_remote(s)
+    s.tree_prefs.update(mut s.connection, state.TreePageContext { remote, active })
+    let view = s.tree_prefs.view()
+    s.tree_prefs.sync_drafts(view)
+    tree_prefs_verify_write(mut s)
+    s.tree_prefs_sync_picker()
+}
+
+pub fn Model.tree_prefs_action(mut s: Model, action: TreePrefsAction, mut cmds: ui.Cmds<Msg>) {
+    if s.page != .Settings || s.directory.active != "worktrees" || s.directory.suspended { return }
+    let owned = s.tree_prefs.owns(s.connection)
+    let busy = s.prefs.pending || s.connection.phase != .Live || !s.connection.permits("settings-write")
+    match action {
+        .Picker { event } => {
+            let picked = picker_key(mut s.tree_ui.mode_picker, event, mut cmds)
+            if picked is .Some(mode) {
+                s.tree_ui.synced = false
+                if owned && !busy {
+                    let _ = s.tree_prefs.select_mode(mut s.prefs, mut s.connection, mode)
+                }
+                s.tree_prefs_sync_picker()
+            }
+        }
+        .SetMode { value } => {
+            if !owned || busy { return }
+            let _ = s.tree_prefs.select_mode(mut s.prefs, mut s.connection, value)
+            s.tree_ui.synced = false
+            s.tree_prefs_sync_picker()
+        }
+        .OpenBrowser { field } => {
+            if !owned || busy || !tree_prefs_can_pick(s) {return}
+            if field=="base" && s.surface==.Desktop && !s.remote_session {
+                let _=s.tree_prefs.begin_local(s.connection)
+                return
+            }
+            let view = s.tree_prefs.view()
+            if !view.available { return }
+            let initial = if field == "wsl" { view.wsl_base_path.clone() } else { view.base_path.clone() }
+            let _ = s.tree_prefs.open_browser(mut s.connection, field, initial)
+        }
+        .CloseBrowser => {
+            s.tree_prefs.close_browser(mut s.connection)
+        }
+        .Browse { path } => {
+            if !owned || s.tree_prefs.browser.loading { return }
+            let _ = s.tree_prefs.browser.browse(mut s.connection, path)
+        }
+        .Retry => {
+            if s.tree_prefs.browser.open {
+                let _ = s.tree_prefs.browser.retry(mut s.connection)
+            } else if s.tree_prefs.read_failed {
+                s.tree_prefs.read_failed = false
+                s.tree_prefs.read_wanted = true
+                s.update_tree_prefs()
+            }
+        }
+        .GoUp => {
+            if !owned { return }
+            let _ = s.tree_prefs.browser.up(mut s.connection)
+        }
+        .GoHome => {
+            if !owned { return }
+            let _ = s.tree_prefs.browser.home(mut s.connection)
+        }
+        .Search { value } => {
+            if s.tree_prefs.browser.open { s.tree_prefs.browser.search(value) }
+        }
+        .OpenFirstMatch => {
+            if !owned { return }
+            let _ = s.tree_prefs.browser.open_first(mut s.connection)
+        }
+        .UseFolder => {
+            let field = s.tree_prefs.browser.field.clone()
+            let selected = s.tree_prefs.browser.selectable()
+            let .Some(path) = selected else { return }
+            let _ = s.tree_prefs.browser.select_folder(mut s.connection)
+            if busy || !owned { return }
+            if field == "wsl" {
+                s.tree_prefs.set_wsl_draft(path)
+                let _ = s.tree_prefs.commit_wsl(mut s.prefs, mut s.connection)
+            } else {
+                let _ = s.tree_prefs.select_base(mut s.prefs, mut s.connection, path)
+            }
+        }
+        .WslEdit { value } => {
+            if !owned || busy { return }
+            s.tree_prefs.set_wsl_draft(value)
+        }
+        .WslCommit => {
+            if !owned { return }
+            let _ = s.tree_prefs.commit_wsl(mut s.prefs, mut s.connection)
+        }
+        .ResetBase => {
+            if !owned || busy { return }
+            let _ = s.tree_prefs.reset_base(mut s.prefs, mut s.connection)
+        }
+        .ResetWsl => {
+            if !owned || busy { return }
+            if s.tree_prefs.wsl_draft.is_empty() { return }
+            let _ = s.tree_prefs.reset_wsl(mut s.prefs, mut s.connection)
+        }
+    }
+}

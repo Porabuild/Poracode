@@ -1,0 +1,136 @@
+namespace live
+
+priv fn flush(mut s: state.Connection, mut ws: transport_native.Socket)
+    needs { transport_native.Network, std.sys.Clock }
+    fails { Check, std.Malformed, transport_native.Failure } {
+    while s.take() is .Some(request) {
+        if request.method == "SEND" {
+            ws.send(request.body)?
+            if request.operation == "terminal-input" && !s.input_result(request.serial, true) { fail Check { step: "input receipt" } }
+        }
+        else if request.method == "WS" { fail Check { step: "unexpected reconnect" } }
+        else { exchange(mut s, request)? }
+    }
+}
+
+priv fn delivered(mut s: state.Connection, mut ws: transport_native.Socket) -> str
+    needs { transport_native.Network, std.sys.Clock }
+    fails { Check, std.Malformed, transport_native.Failure, std.json.Bad } {
+    let frame = ws.receive(15000)?
+    let epoch = s.epoch
+    let serial = s.socket
+    let root = std.json.Cursor.new(frame)
+    if !s.receive(epoch, serial, true, 101, frame, "") {
+        fail Check { step: "delivery ${root.field("type")?.as_str()?}" }
+    }
+    flush(mut s, mut ws)?
+    move frame
+}
+
+priv fn wait_baseline(mut s: state.Connection, mut ws: transport_native.Socket) -> u64
+    needs { transport_native.Network, std.sys.Clock }
+    fails { Check, std.Malformed, transport_native.Failure, std.json.Bad } {
+    let chunks = 0u64
+    for _i in 0..1024 {
+        let data = delivered(mut s, mut ws)?
+        let row = std.json.Cursor.new(data)
+        if row.field("type")?.as_str()? == "terminal-watch-baseline-chunk" { chunks += 1 }
+        if s.terminals[0].tape.ready { return chunks }
+        if !s.terminals[0].tape.error.is_empty() { fail Check { step: "terminal baseline refused" } }
+    }
+    fail Check { step: "terminal baseline missing" }
+}
+
+priv fn pty(input: std.json.Cursor)
+    needs { transport_native.Network, std.sys.Clock, std.sys.Stdio }
+    fails { Check, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, protocol.Rejection, transport_native.Failure } {
+    let s=open_connection(input)?
+    let ws = open_live(mut s)?
+    defer { transport_native.Socket.close(move ws) }
+    flush(mut s, mut ws)?
+    let path = input.field("pty")?.as_str()?
+    if !s.add_folder(path) { fail Check { step: "terminal project admission" } }
+    flush(mut s, mut ws)?
+    let project = ""
+    for p in s.workspace.projects { if p.path == path { project = p.id.clone() } }
+    if project.is_empty() || !s.request_terminal(project) { fail Check { step: "terminal start" } }
+    flush(mut s, mut ws)?
+    let id = s.active_terminal.clone()
+    if id.is_empty() || s.terminals.len() != 1 { fail Check { step: "no pane" } }
+    if wait_baseline(mut s, mut ws)? < 1 { fail Check { step: "v2 was not negotiated" } }
+    if !s.terminals[0].tape.running || s.terminals[0].tape.generation.is_empty() { fail Check { step: "no running PTY" } }
+    let generation = s.terminals[0].tape.generation.clone()
+    s.terminal_resize(id, 100, 26)?
+    flush(mut s, mut ws)?
+    let command = if input.bool_or("windows", false)? {
+        "Write-Output ('BEGIN-'+'TRACK'); Get-Content stream.txt; Write-Output ('END-'+'TRACK')\r"
+    } else {
+        "stty size; printf 'BEGIN-%s\\n' TRACK; cat stream.txt; printf 'END-%s\\n' TRACK\r"
+    }
+    // The host supports both input paths. Exercise the fallback of an
+    // older client on the same live PTY transport, without bypassing the
+    // route validator, grant, output stream, or acknowledgement barriers.
+    let use_http=input.bool_or("httpInput",false)?
+    if !s.supports_input {fail Check {step:"missing live terminal-input"}}
+    if use_http {s.supports_input=false}
+    let rounds = input.u64_or("rounds", 1)?
+    if rounds == 0 || rounds > 512 { fail Check { step: "round count" } }
+    let bytes = 0u64
+    let messages = 0u64
+    let start = std.sys.Clock.now()
+    for _round in 0..rounds {
+        s.terminal_input(id, command)?
+        if use_http {
+            let .Some(req)=s.take() else {fail Check {step:"missing fallback write"}}
+            if req.operation!="terminal-write" || req.method!="POST" || req.serial!=s.terminals[0].tape.input.writing ||
+                req.path!="/api/threads/${protocol.encode_param(id)}/terminal/write" ||
+                std.json.Cursor.new(req.body).field("data")?.as_str()? != command {
+                fail Check {step:"fallback command"}
+            }
+            exchange(mut s,req)?
+        }
+        flush(mut s, mut ws)?
+        if s.terminals[0].tape.input.writing!=0 || s.terminals[0].tape.input.failed {
+            fail Check {step:"unsettled write"}
+        }
+        let wire = ""
+        for _i in 0..8192 {
+            let frame = delivered(mut s, mut ws)?
+            let row = std.json.Cursor.new(frame)
+            if row.field("type")?.as_str()? != "terminal-output" { continue }
+            let output = protocol.terminal_frame(frame)?
+            if output.generation != generation { fail Check { step: "generation" } }
+            wire.push(output.data)
+            messages += 1
+            if wire.contains("END-TRACK") { break }
+            if wire.len() > 1048576 { fail Check { step: "unbounded PTY" } }
+        }
+        let normalized = wire.replace("\r", "")
+        if !input.bool_or("windows", false)? && !normalized.contains("26 100\n") { fail Check { step: "resize" } }
+        let begin = normalized.find("BEGIN-TRACK\n") ?? normalized.len()
+        let end = normalized.find("END-TRACK") ?? normalized.len()
+        if begin + 12 >= end || end == normalized.len() { fail Check { step: "terminal markers" } }
+        let payload = normalized[begin + 12..end]
+        bytes += payload.len()
+        if payload.len() != input.field("bytes")?.as_u64()? || transport_native.sha256(payload)? != input.field("sha256")?.as_str()? {
+            fail Check { step: "output loss" }
+        }
+    }
+    let duration = std.sys.Clock.now() - start
+    let text = s.terminals[0].tape.plain()
+    if !text.contains("BEGIN-TRACK") || !text.contains("END-TRACK") { fail Check { step: "rendered tape" } }
+    let old = s.terminals[0].tape.cursor
+    s.watch_terminal(id, false)?
+    flush(mut s, mut ws)?
+    let resumed = wait_baseline(mut s, mut ws)?
+    if resumed != 1 || !s.terminals[0].tape.partial_resume || s.terminals[0].tape.cursor < old { fail Check { step: "watch resume" } }
+    s.watch_terminal(id, true)?
+    flush(mut s, mut ws)?
+    let chunks = wait_baseline(mut s, mut ws)?
+    if chunks < 2 || s.terminals[0].tape.partial_resume || s.terminals[0].tape.cursor < old { fail Check { step: "baseline chunks" } }
+    if !s.terminals[0].tape.plain().contains("END-TRACK") { fail Check { step: "baseline tail" } }
+    s.terminal_close(id)?
+    flush(mut s, mut ws)?
+    if !s.terminals.is_empty() { fail Check { step: "terminal close" } }
+    std.sys.Stdio.write_out("PASS PTY bytes=$bytes messages=$messages chunks=$chunks duration_ns=$duration\n")?
+}

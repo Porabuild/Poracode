@@ -1,0 +1,287 @@
+namespace protocol
+
+pub fn format_workflow_path(path: str) -> str {
+    let prefix = ".github/workflows/"
+    if path.starts_with(prefix) && path.len() >= prefix.len() { return path[prefix.len()..path.len()].clone() }
+    path.clone()
+}
+
+pub fn format_run_title(run: Run, fallback: str) -> str {
+    if !run.title.is_empty() { return run.title.clone() }
+    if !run.workflow_name.is_empty() { return run.workflow_name.clone() }
+    if !run.name.is_empty() { return run.name.clone() }
+    fallback.clone()
+}
+
+pub fn compare_names(a: str, b: str) -> std.Ordering {
+    let primary = std.text.cmp(std.text.lower(a), std.text.lower(b))
+    if primary != .Equal { return primary }
+    std.text.cmp(a, b)
+}
+
+pub fn compare_workflow_names(a: Workflow, b: Workflow) -> std.Ordering {
+    compare_names(a.name, b.name)
+}
+
+pub fn sort_workflows(workflows: Vec<Workflow>, pinned_ids: Vec<u64>, query: str) -> WorkflowList {
+    let sorted: Vec<Workflow> = []
+    for workflow in workflows {
+        sorted.push(workflow.clone())
+    }
+    sorted.sort_by { left, right =>
+        let lp = pinned_ids.contains(left.id)
+        let rp = pinned_ids.contains(right.id)
+        if lp != rp { if lp { .Less } else { .Greater } }
+        else { compare_names(left.name, right.name) }
+    }
+    let normalized = std.text.lower(trim_js(query))
+    let filtered: Vec<Workflow> = []
+    for workflow in sorted {
+        if normalized.is_empty() || std.text.lower(workflow.name).contains(normalized) ||
+            std.text.lower(workflow.path).contains(normalized) {
+            filtered.push(workflow.clone())
+        }
+    }
+    WorkflowList { sorted: move sorted, filtered: move filtered }
+}
+
+pub fn default_workflow_id(workflows: Vec<Workflow>, pinned_ids: Vec<u64>) -> u64 {
+    let best_id = 0u64
+    let best_name = ""
+    for workflow in workflows {
+        if !pinned_ids.contains(workflow.id) { continue }
+        if best_id == 0 || compare_names(workflow.name, best_name) is .Less {
+            best_id = workflow.id
+            best_name = workflow.name.clone()
+        }
+    }
+    if best_id != 0 { return best_id }
+    if workflows.is_empty() { return 0 }
+    workflows[0].id
+}
+
+pub fn run_tone(status: str, conclusion: str) -> Tone {
+    let done = std.text.upper(conclusion)
+    if done == "SUCCESS" { return .Success }
+    if done != "CANCELLED" && (done == "FAILURE" || done == "TIMED_OUT" ||
+        done == "ACTION_REQUIRED" || done == "STARTUP_FAILURE") { return .Danger }
+    if done == "CANCELLED" || done == "SKIPPED" || done == "NEUTRAL" { return .Muted }
+    if std.text.lower(status) == "in_progress" { return .Accent }
+    .Warning
+}
+
+pub fn is_run_completed(status: str) -> bool { std.text.lower(status) == "completed" }
+
+pub fn is_run_failed(status: str, conclusion: str) -> bool {
+    is_run_completed(status) && run_tone(status, conclusion) == .Danger
+}
+
+pub fn is_run_succeeded(status: str, conclusion: str) -> bool {
+    is_run_completed(status) && run_tone(status, conclusion) == .Success
+}
+
+pub fn is_run_active(status: str) -> bool { !is_run_completed(status) }
+
+pub fn run_failed(run: Run) -> bool { is_run_failed(run.status, run.conclusion) }
+
+pub fn run_succeeded(run: Run) -> bool { is_run_succeeded(run.status, run.conclusion) }
+
+pub fn run_active(run: Run) -> bool { is_run_active(run.status) }
+
+pub fn job_failed(job: Job) -> bool { is_run_failed(job.status, job.conclusion) }
+
+pub fn timestamp_ms(iso: str) -> i64 {
+    if iso.is_empty() { return 0 }
+    let parsed = std.time.parse_rfc3339(iso) catch { std.Malformed { .. } => return 0 }
+    let ms = parsed.ns / 1000000
+    if ms <= 0 { 0 } else { ms }
+}
+
+pub fn format_elapsed(total_seconds: u64) -> str {
+    if total_seconds < 60 { return "${total_seconds}s" }
+    let minutes = total_seconds / 60
+    let seconds = total_seconds % 60
+    if minutes < 60 {
+        if seconds < 10 { return "${minutes}m 0${seconds}s" }
+        return "${minutes}m ${seconds}s"
+    }
+    let hours = minutes / 60
+    let rest = minutes % 60
+    if rest == 0 { return "${hours}h" }
+    "${hours}h ${rest}m"
+}
+
+priv fn rounded_seconds(start: i64, end: i64) -> u64 {
+    let delta = end.saturating_sub(start)
+    let seconds = delta / 1000
+    if delta % 1000 >= 500 { seconds += 1 }
+    seconds.to_u64()
+}
+
+pub fn format_interval_duration(started_at: str, ended_at: str) -> str {
+    let start = timestamp_ms(started_at)
+    let end = timestamp_ms(ended_at)
+    if start == 0 || end == 0 || end < start { return "" }
+    let seconds = rounded_seconds(start, end)
+    if seconds < 1 { return "<1s" }
+    format_elapsed(seconds)
+}
+
+pub fn format_run_duration(run: Run) -> str {
+    if !is_run_completed(run.status) { return "" }
+    let earliest: i64 = 0
+    let latest: i64 = 0
+    for job in run.jobs {
+        if std.text.upper(job.conclusion) == "SKIPPED" { continue }
+        let start = timestamp_ms(job.started_at)
+        let end = timestamp_ms(job.completed_at)
+        if start > 0 && (earliest == 0 || start < earliest) { earliest = start }
+        if end > 0 && end > latest { latest = end }
+    }
+    if earliest > 0 && latest > 0 && latest >= earliest {
+        let seconds = rounded_seconds(earliest, latest)
+        if seconds < 1 { return "<1s" }
+        return format_elapsed(seconds)
+    }
+    let fallback = if timestamp_ms(run.started_at) != 0 { run.started_at.clone() } else { run.created_at.clone() }
+    format_interval_duration(fallback, run.updated_at)
+}
+
+pub fn summarize_runs(runs: Vec<Run>) -> RunSummary {
+    let summary = RunSummary { total: runs.len() }
+    for run in runs {
+        if is_run_active(run.status) { summary.active += 1 }
+        else if is_run_failed(run.status, run.conclusion) { summary.failed += 1 }
+        else if is_run_succeeded(run.status, run.conclusion) { summary.succeeded += 1 }
+    }
+    move summary
+}
+
+pub fn distinct_branches(runs: Vec<Run>) -> Vec<str> {
+    let branches: Vec<str> = []
+    for run in runs {
+        let branch = trim_js(run.head_branch)
+        if branch.is_empty() || branches.contains(branch) { continue }
+        branches.push(branch)
+    }
+    move branches
+}
+
+pub fn filter_runs(runs: Vec<Run>, status: StatusFilter, branch: str, query: str) -> Vec<Run> {
+    let trimmed = std.text.lower(trim_js(query))
+    let normalized = if trimmed.starts_with("#") {
+        if trimmed.len() > 1 { trimmed[1..trimmed.len()].clone() } else { "" }
+    } else { trimmed.clone() }
+    let result: Vec<Run> = []
+    for run in runs {
+        if status == .Failed && !is_run_failed(run.status, run.conclusion) { continue }
+        if status == .Active && !is_run_active(run.status) { continue }
+        if status == .Succeeded && !is_run_succeeded(run.status, run.conclusion) { continue }
+        if !branch.is_empty() && run.head_branch != branch { continue }
+        if !trimmed.is_empty() {
+            let number = "${run.number}"
+            if !std.text.lower(run.title).contains(trimmed) &&
+                !std.text.lower(run.workflow_name).contains(trimmed) &&
+                !std.text.lower(run.name).contains(trimmed) &&
+                !std.text.lower(run.head_branch).contains(trimmed) &&
+                !std.text.lower(run.event).contains(trimmed) &&
+                !std.text.lower(run.head_sha).contains(trimmed) &&
+                number != normalized { continue }
+        }
+        result.push(run.clone())
+    }
+    move result
+}
+
+pub fn summarize_jobs(jobs: Vec<Job>) -> JobSummary {
+    let summary = JobSummary { total: jobs.len() }
+    for job in jobs {
+        if !is_run_completed(job.status) { summary.active += 1 }
+        else {
+            let tone = run_tone(job.status, job.conclusion)
+            if tone == .Danger { summary.failed += 1 }
+            else if tone == .Success { summary.passed += 1 }
+        }
+    }
+    move summary
+}
+
+/// Catalog msgid for a run, job or step status.
+pub fn status_label(status: str, conclusion: str) -> str {
+    let done = std.text.lower(conclusion)
+    let live = std.text.lower(status)
+    if done == "success" { return "Succeeded" }
+    if done == "failure" || done == "startup_failure" || done == "action_required" { return "Failed" }
+    if done == "cancelled" { return "Cancelled" }
+    if done == "skipped" { return "Skipped" }
+    if done == "timed_out" { return "Timed out" }
+    if live == "in_progress" { return "In progress" }
+    if live == "queued" || live == "requested" { return "Queued" }
+    if live == "waiting" || live == "pending" { return "Waiting" }
+    "Unknown"
+}
+
+pub fn default_values(def: Definition) -> Vec<DispatchValue> {
+    let values: Vec<DispatchValue> = []
+    for input in def.inputs {
+        if input.kind == "boolean" {
+            values.push(DispatchValue { text: "", flag: input.has_default && input.default_bool })
+        } else if input.has_default {
+            values.push(DispatchValue { text: input.default_text.clone(), flag: false })
+        } else { values.push(DispatchValue {}) }
+    }
+    move values
+}
+
+pub fn value_at(values: Vec<DispatchValue>, index: u64) -> DispatchValue {
+    if index < values.len() { return values[index].clone() }
+    DispatchValue {}
+}
+
+pub fn build_inputs(def: Definition, values: Vec<DispatchValue>) -> DispatchBuild {
+    let result = DispatchBuild {}
+    for i in 0..def.inputs.len() {
+        let input = def.inputs[i]
+        let value = value_at(values, i)
+        let serialized = if input.kind == "boolean" {
+            if value.flag { "true" } else { "false" }
+        } else { trim_js(value.text) }
+        if input.required && serialized.is_empty() { result.missing.push(input.name.clone()) }
+        if !serialized.is_empty() || input.kind == "boolean" {
+            result.inputs.push(DispatchInput { name: input.name.clone(), value: serialized })
+        }
+    }
+    move result
+}
+
+pub fn inputs_json(build: DispatchBuild) -> str {
+    let out = "{"
+    for i in 0..build.inputs.len() {
+        if i > 0 { out.push(",") }
+        let pair = build.inputs[i]
+        out.push(std.json.encode(pair.name))
+        out.push(":")
+        out.push(std.json.encode(pair.value))
+    }
+    out.push("}")
+    move out
+}
+
+/// Resolve links exposed by check suites. Only the URL path can select a
+/// workflow run, and the identifier must round-trip via the web client.
+pub fn actions_run_id(link:str) -> Option<u64> {
+    let .Ok(source)=try url(link) else {return .None}
+    let path=source.path.split("/")
+    for i in 2..path.len() {
+        if path[i-2]!="actions" || path[i-1]!="runs" || path[i].is_empty() {continue}
+        let digits=path[i]
+        let numeric=for ch in digits.chars() {
+            if ch<48 || ch>57 {break false}
+        } else {true}
+        if !numeric {continue}
+        let id=std.num.parse_u64(digits)??0u64
+        if id==0 || id>9007199254740991 {return .None}
+        return .Some(id)
+    }
+    .None
+}

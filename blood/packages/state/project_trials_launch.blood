@@ -1,0 +1,157 @@
+namespace state
+
+pub fn TrialLaunch.start_launches(mut l: TrialLaunch) {
+    let .Some(plan) = l.plan.clone() else { return }
+    let paths: Vec<str> = []
+    for idx in l.prepared_indices.clone() { paths.push(l.candidate_paths[idx].clone()) }
+    let prime_payload = protocol.trial_launch_prime_payload(l.input.project_id, l.input.project_location, paths)
+    let _ = l.emit(TrialLaunchEffect {
+        kind: .PrimeWorktreeStates, wait: false, payload: prime_payload, project_id: l.input.project_id.clone()
+        project_location: l.input.project_location.clone(), worktree_paths: paths
+    })
+    l.launch_slots = []
+    l.launches_taken = 0
+    l.confirmed_launches = 0
+    for idx in l.prepared_indices.clone() {
+        let candidate = plan.candidates[idx].clone()
+        let path = l.candidate_paths[idx].clone()
+        let .Some(ri) = l.row_index(candidate.thread_id) else { continue }
+        let row = l.rows[ri].clone()
+        let thread_json = protocol.trial_launch_thread_json(row)
+        let worktree_location = protocol.trial_launch_worktree_location(l.input.project_location, path)
+        let payload = protocol.trial_launch_launch_payload(thread_json, worktree_location, plan.prompt, l.input.has_segments, l.input.segments_json)
+        l.launch_slots.push(TrialLaunchLaunchSlot { thread_id: candidate.thread_id.clone(), candidate_index: idx })
+        let _ = l.emit(TrialLaunchEffect {
+            kind: .LaunchCandidate, wait: true, payload, project_id: l.input.project_id.clone()
+            project_location: worktree_location, thread_id: candidate.thread_id.clone()
+            worktree_path: path.clone(), worktree_branch: candidate.worktree_branch.clone()
+            thread_json, prompt: plan.prompt.clone(), has_segments: l.input.has_segments
+            segments_json: l.input.segments_json.clone()
+        })
+    }
+    l.launches_total = l.launch_slots.len()
+    l.phase = .Launches
+}
+
+pub fn TrialLaunch.flush_setups(mut l: TrialLaunch) {
+    if l.input.setup_script.is_empty() { return }
+    if l.launches_total == 0 || l.launches_taken < l.launches_total { return }
+    let .Some(plan) = l.plan.clone() else { return }
+    for i in 0..l.launch_slots.len() {
+        let slot = l.launch_slots[i].clone()
+        if !slot.settled || !slot.setup_pending || slot.setup_emitted { continue }
+        let idx = slot.candidate_index
+        let path = if idx < l.candidate_paths.len() { l.candidate_paths[idx].clone() } else { "" }
+        if path.is_empty() { continue }
+        let script = l.input.setup_script.clone()
+        let payload = protocol.trial_launch_setup_payload(protocol.TrialLaunchSetupTarget {
+            project_id: l.input.project_id.clone(), project_location: l.input.project_location.clone()
+            worktree_path: path.clone(), setup_script: script.clone()
+        })
+        let candidate = if idx < plan.candidates.len() { plan.candidates[idx].clone() } else { protocol.TrialLaunchPlanCandidate { thread_id: "", agent_kind: "" } }
+        let _ = l.emit(TrialLaunchEffect {
+            kind: .RunSetup, wait: false, payload, project_id: l.input.project_id.clone()
+            project_location: l.input.project_location.clone(), thread_id: slot.thread_id.clone()
+            worktree_path: path, worktree_branch: candidate.worktree_branch, setup_script: script
+            open_terminal_panel: false
+        })
+        l.launch_slots[i].setup_emitted = true
+    }
+}
+
+pub fn TrialLaunch.on_launch(mut l: TrialLaunch, thread_id: str,
+    status: TrialLaunchEffectStatus, data: str) {
+    let slot_index = l.launch_slots.len()
+    for i in 0..l.launch_slots.len() {
+        if l.launch_slots[i].thread_id == thread_id { slot_index = i; break }
+    }
+    if slot_index >= l.launch_slots.len() { return }
+    let slot = l.launch_slots[slot_index].clone()
+    if slot.settled { return }
+    slot.settled = true
+    if status == .Ok {
+        slot.succeeded = true
+        if l.row_index(thread_id) is .Some(ri) {
+            if !l.rows[ri].archived { l.confirmed_launches += 1 }
+        }
+        slot.setup_pending = !l.input.setup_script.is_empty()
+    } else if status == .Uncertain {
+        slot.uncertain = true
+        slot.succeeded = false
+        slot.setup_pending = false
+    } else {
+        slot.succeeded = false
+        slot.setup_pending = !l.input.setup_script.is_empty()
+        if l.row_index(thread_id) is .Some(ri) {
+            let row = l.rows[ri].clone()
+            protocol.trial_launch_row_error(mut row, l.input.now)
+            l.rows[ri] = row
+        }
+        l.error = if data.is_empty() { "The candidate could not be started." } else { data.clone() }
+        l.notice = l.error.clone()
+    }
+    l.launch_slots[slot_index] = slot
+    l.flush_setups()
+}
+
+pub fn TrialLaunch.launches_all_settled(l: TrialLaunch) -> bool {
+    if l.phase != .Launches { return false }
+    if l.launches_total == 0 || l.launches_taken < l.launches_total { return false }
+    for slot in l.launch_slots { if !slot.settled { return false } }
+    true
+}
+
+pub fn TrialLaunch.finish_launch_stage(mut l: TrialLaunch) {
+    if l.phase != .Launches { return }
+    l.emit_refresh()
+    let .Some(plan) = l.plan.clone() else { l.finish(.Launched); return }
+    if l.input.acceptance_requested && l.confirmed_launches == plan.candidates.len() && l.confirmed_launches > 0 {
+        l.phase = .Acceptance
+        let payload = "{\"experimentId\":${std.json.encode(l.experiment_id)}}"
+        let _ = l.emit(TrialLaunchEffect {
+            kind: .AcceptSubmission, wait: true, payload, experiment_id: l.experiment_id.clone()
+            project_id: l.input.project_id.clone()
+        })
+        return
+    }
+    l.finish(.Launched)
+}
+
+// ── Title generation ───────────────────────────────────────────────────────
+
+pub fn TrialLaunch.on_title_generated(mut l: TrialLaunch, status: TrialLaunchEffectStatus, data: str) {
+    if status != .Ok { return }
+    let .Some(plan) = l.plan.clone() else { return }
+    let candidate = protocol.trim_js(data)
+    if candidate.is_empty() || candidate == plan.title { return }
+    l.title_candidate = candidate
+    l.title_ready = true
+}
+
+pub fn TrialLaunch.try_send_title(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments) -> bool {
+    if !l.title_ready || l.title_applied { return false }
+    let candidate = protocol.trim_js(l.title_candidate)
+    if candidate.is_empty() { l.title_ready = false; return false }
+    let .Some(plan) = l.plan.clone() else { l.title_ready = false; return false }
+    let .Some(ri) = experiments.find_index(l.experiment_id) else { l.title_ready = false; return false }
+    let base = experiments.records[ri].clone()
+    if base.title != plan.title || candidate == base.title {
+        l.title_ready = false
+        return false
+    }
+    let record = base.clone()
+    record.title = candidate.clone()
+    record.updated_at = l.input.now.clone()
+    let rows: Vec<str> = []
+    for i in 0..plan.candidates.len() {
+        rows.push(protocol.trial_launch_group_row_json(plan.candidates[i].thread_id, candidate))
+    }
+    let rows_json = protocol.trial_launch_rows_json(rows)
+    let body = protocol.replace_body(experiments.revision, record.encode(), rows_json)
+    let path = "/api/experiments/${protocol.encode_param(l.experiment_id)}/command"
+    let command_id = c.identity("experiment")
+    l.title_ready = false
+    l.send_command(mut c, mut experiments, .Title, command_id, path, body, .Some(record), candidate)
+}
+
+// ── Command replies ────────────────────────────────────────────────────────

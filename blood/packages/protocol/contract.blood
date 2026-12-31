@@ -1,0 +1,27 @@
+/// Remote v3 binding metadata. Only host descriptors determine provider behavior.
+namespace protocol
+
+pub struct Route {
+    pub method: str
+    pub path: str
+    pub auth: str
+    pub scopes: u64
+    pub dynamic: bool
+    pub body: str
+    pub wire: str
+    pub status: u64
+}
+
+pub struct Procedure {
+    pub scope: u64
+    pub owner: str
+    pub omitted: bool
+    pub retryable: bool
+    pub long: bool
+}
+
+pub fn known_scopes(values: Vec<str>) -> u64 {
+    let mask = 0u64
+    for name in values { mask = mask | scope_bit(name) }
+    mask
+}

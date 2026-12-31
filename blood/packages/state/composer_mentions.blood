@@ -1,0 +1,394 @@
+/// The composer's `@` menu for the thread or draft in front of the user:
+/// where its rows come from, when files are searched, and which typed
+/// reference a picked row inserts. No UI types.
+namespace state
+
+/// Typing pauses this long before the host searches; an empty query lists the
+/// top files at once.
+pub const MENTION_SEARCH_DELAY_MS: u64 = 150u64
+priv const MENTION_FILE_LIMIT: u64 = 20u64
+
+/// What the menu's owner offers besides files. The caller fills it only while
+/// the menu is open.
+pub struct MentionContext {
+    pub project: str = ""
+    pub agent: str = ""
+    /// Threads of a workspace the user is not looking at are listed last.
+    pub hidden: Vec<str> = []
+    pub crew: Vec<protocol.MentionSource> = []
+    /// Servers configured by the user. Built-in servers appear as plugins.
+    pub servers: Vec<ComposerTool> = []
+    /// Built-in servers this composer can offer, by id.
+    pub tools: Vec<ComposerTool> = []
+    pub skills: Option<protocol.SkillScan> = .None
+}
+
+priv struct MentionTools {
+    composer: str
+    ids: Vec<str> = []
+}
+
+pub struct ComposerMentions {
+    pub query: Option<str> = .None
+    pub active: u64 = 0
+    pub rows: Vec<protocol.MentionEntry> = []
+    pub revision: u64 = 0
+    priv owner: PaletteOwner = PaletteOwner {}
+    priv epoch: u64 = 0
+    priv host: str = ""
+    priv start: u64 = 0
+    priv caret: u64 = 0
+    priv anchor: u64 = 0
+    priv text_revision: u64 = 0
+    priv sources: protocol.MentionSources = protocol.MentionSources {}
+    priv commands: Vec<protocol.PromptSegment> = []
+    priv files: Vec<protocol.FileEntry> = []
+    priv due: u64 = 0
+    priv search: u64 = 0
+    priv plugins: Vec<protocol.MentionPlugin> = []
+    /// Bumped when the plugin catalogue arrives, so the caller refreshes.
+    pub catalogue: u64 = 0
+    priv plugin_read: u64 = 0
+    priv plugin_place: str = ""
+    priv plugin_known: bool = false
+    priv tools: Vec<MentionTools> = []
+}
+
+pub fn ComposerMentions.new() -> ComposerMentions { ComposerMentions {} }
+
+@budget(max_heap_allocs: 0)
+pub fn ComposerMentions.open(m: ComposerMentions) -> bool { m.query.is_some() && !m.rows.is_empty() }
+
+@budget(max_heap_allocs: 0)
+pub fn ComposerMentions.listening(m: ComposerMentions) -> bool { m.query.is_some() }
+
+/// When the pending file search should start, or zero.
+@budget(max_heap_allocs: 0)
+pub fn ComposerMentions.deadline(m: ComposerMentions) -> u64 { m.due }
+
+/// Byte offset of the `@`, so the view can place the menu under it.
+@budget(max_heap_allocs: 0)
+pub fn ComposerMentions.anchor_byte(m: ComposerMentions) -> u64 { m.start }
+
+pub fn ComposerMentions.dismiss(mut m: ComposerMentions, mut c: Connection) {
+    m.due = 0
+    if m.search != 0 {
+        if m.epoch == c.epoch { let _ = c.retract(m.search) }
+        m.search = 0
+    }
+    if m.query.is_none() && m.rows.is_empty() { return }
+    m.query = .None
+    m.rows.clear()
+    m.files.clear()
+    m.active = 0
+    m.revision += 1
+}
+
+pub fn ComposerMentions.focus(mut m: ComposerMentions, revision: u64, index: u64) {
+    if revision == m.revision && index < m.rows.len() { m.active = index }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ComposerMentions.follows(m: ComposerMentions, c: Connection, composer: str, generation: u64, worktree: str) -> bool {
+    m.epoch == c.epoch && m.host == c.host_id && m.owner.composer == composer && m.owner.generation == generation &&
+        m.owner.worktree == worktree
+}
+
+pub fn ComposerMentions.follow(mut m: ComposerMentions, mut c: Connection, move owner: PaletteOwner) {
+    if m.epoch != c.epoch || m.host != c.host_id {
+        m = ComposerMentions { epoch: c.epoch, host: c.host_id.clone(), revision: m.revision + 1, catalogue: m.catalogue + 1 }
+    }
+    m.dismiss(mut c)
+    m.owner = move owner
+    m.text_revision = 0
+}
+
+/// Follow the text and caret. Returns true when the menu just opened, so the
+/// caller gathers its context once per opening.
+pub fn ComposerMentions.track(mut m: ComposerMentions, mut c: Connection, text: str, text_revision: u64,
+    anchor: u64, caret: u64, editable: bool) -> bool {
+    if m.epoch != c.epoch || m.host != c.host_id || !editable { m.dismiss(mut c); return false }
+    if m.text_revision == text_revision && m.caret == caret && m.anchor == anchor { return false }
+    m.text_revision = text_revision
+    m.caret = caret
+    m.anchor = anchor
+    let found: Option<protocol.MentionTrigger> = if anchor == caret { protocol.mention_trigger(text, caret) } else { .None }
+    let .Some(hit) = found else { m.dismiss(mut c); return false }
+    m.start = hit.start
+    let opened = m.query.is_none()
+    if !opened && m.query is .Some(before) && before == hit.query { return false }
+    let delay = if hit.query.is_empty() { 0u64 } else { MENTION_SEARCH_DELAY_MS }
+    // Zero means idle, so an immediate search is due at the current instant.
+    m.due = std.num.max(1u64, c.clock() + delay)
+    m.query = .Some(hit.query.clone())
+    m.active = 0
+    list_mentions(mut m)
+    opened
+}
+
+/// Redraw the rows. The highlight returns to the top when the list changed.
+priv fn list_mentions(mut m: ComposerMentions) {
+    let .Some(query) = m.query else { return }
+    let rows = protocol.mention_results(m.sources, m.files, query)
+    let same = rows.len() == m.rows.len()
+    for i in 0..rows.len() {
+        if !same { break }
+        same = rows[i].kind == m.rows[i].kind && rows[i].id == m.rows[i].id
+    }
+    if !same { m.active = 0 }
+    m.rows = move rows
+    m.revision += 1
+}
+
+priv fn mention_project_raw(c: Connection, project: str) -> view str from { c } {
+    for row in c.workspace.projects { if row.id == project { return row.raw } }
+    ""
+}
+
+priv fn search_body(m: ComposerMentions, c: Connection, project: str, query: str) -> str
+    fails { std.json.Bad, protocol.Rejection } {
+    let config = protocol.tree_ops_resolve_search_config(
+        protocol.tree_ops_settings_bool(c.settings, "searchUseIgnoreFiles", true),
+        protocol.tree_ops_settings_excludes(c.settings),
+        protocol.tree_ops_project_search(mention_project_raw(c, project)))
+    protocol.tree_ops_search_payload(m.owner.location, query, MENTION_FILE_LIMIT, config)?
+}
+
+/// Start a due search and take its answer. A newer query retracts the older
+/// one, so a late reply can never replace the current list.
+pub fn ComposerMentions.poll(mut m: ComposerMentions, mut c: Connection, project: str) {
+    if m.epoch != c.epoch || m.host != c.host_id { return }
+    if m.plugin_read != 0 && c.receipt(m.plugin_read) is .Some(reply) {
+        m.plugin_read = 0
+        let read: Option<Vec<protocol.MentionPlugin>> = if reply.ok() { try protocol.mention_plugins(reply.data) }
+            else { .None }
+        if read is .Some(rows) { m.plugins = move rows }
+        m.catalogue += 1
+    }
+    let .Some(query) = m.query.clone() else { return }
+    if m.search != 0 && c.receipt(m.search) is .Some(reply) {
+        m.search = 0
+        let read: Option<Vec<protocol.FileEntry>> = if reply.ok() { try protocol.tree_ops_parse_search(reply.data) }
+            else { .None }
+        m.files = read ?? []
+        list_mentions(mut m)
+    }
+    if m.due == 0 || c.clock() < m.due { return }
+    m.due = 0
+    if m.search != 0 { let _ = c.retract(m.search); m.search = 0 }
+    if m.owner.location.is_empty() || !c.can_call("searchProjectFiles") { return }
+    let body: Option<str> = try search_body(m, c, project, query)
+    let .Some(payload) = body else { return }
+    let issued: Option<u64> = try c.call("searchProjectFiles", payload)
+    if issued is .Some(token) { m.search = token }
+}
+
+/// The plugin catalogue belongs to one project folder and is read once.
+priv fn read_plugins(mut m: ComposerMentions, mut c: Connection) {
+    if m.plugin_known && m.plugin_place == m.owner.location { return }
+    if m.plugin_read != 0 { let _ = c.retract(m.plugin_read); m.plugin_read = 0 }
+    if !c.can_call("listPlugins") { return }
+    m.plugins.clear()
+    m.plugin_place = m.owner.location.clone()
+    m.plugin_known = true
+    let body = if m.owner.location.is_empty() { "{}" } else { "{\"projectLocation\":${m.owner.location}}" }
+    let issued: Option<u64> = try c.call("listPlugins", body)
+    if issued is .Some(token) { m.plugin_read = token }
+}
+
+priv fn tools_ready(plugin: protocol.MentionPlugin, context: MentionContext) -> bool {
+    for id in plugin.tools { if !(context.tools.any { tool => tool.id == id }) { return false } }
+    true
+}
+
+/// A plugin is offered when its core skill is ready for this agent and every
+/// built-in server it wraps can be used here.
+priv fn plugin_sources(mut m: ComposerMentions, context: MentionContext) -> Vec<protocol.MentionSource> {
+    let out: Vec<protocol.MentionSource> = []
+    m.commands.clear()
+    let .Some(scan) = context.skills else { return [] }
+    let default_invocation = scan.invocation.clone()
+    let kind = std.json.Cursor.new(m.owner.location).str_or("kind", "") ?? ""
+    for plugin in m.plugins {
+        if !plugin.project_kinds.is_empty() && !kind.is_empty() && !plugin.project_kinds.contains(kind) { continue }
+        if !tools_ready(plugin, context) { continue }
+        let slot = scan.skills.find_index { row =>
+            row.plugin_id == plugin.id && row.folder_name == plugin.core && row.enabled && row.valid }
+        let .Some(i) = slot else { continue }
+        let skill = scan.skills[i]
+        let form: view str = if skill.invocation.is_empty() { default_invocation } else { skill.invocation }
+        let invocation = protocol.command_palette_format_skill_invocation(form, skill.name)
+        if invocation.is_empty() { continue }
+        m.commands.push(protocol.PromptSegment { kind: "skill", name: skill.name.clone(), invocation: move invocation,
+            provider: plugin.title.clone(), scope: skill.scope.clone(), skill_path: skill.skill_file_path.clone(),
+            plugin_id: plugin.id.clone(), plugin_name: plugin.title.clone() })
+        out.push(protocol.MentionSource { id: plugin.id.clone(), name: plugin.title.clone(),
+            aliases: plugin.keywords.clone() })
+    }
+    move out
+}
+
+/// Custom servers only. A built-in or plugin-provided server is one row, its
+/// plugin's.
+priv fn server_sources(m: ComposerMentions, context: MentionContext) -> Vec<protocol.MentionSource> {
+    let out: Vec<protocol.MentionSource> = []
+    for item in context.servers {
+        if !item.enabled || item.id == "app-controls" || item.id.starts_with("plugin:") { continue }
+        if (protocol.built_in_tools().any { entry => entry.0 == item.id }) { continue }
+        if (m.plugins.any { plugin => item.id.starts_with("${plugin.id}.") || item.name.starts_with("${plugin.id}.") }) { continue }
+        out.push(protocol.MentionSource { id: item.id.clone(), name: item.name.clone() })
+    }
+    move out
+}
+
+@derive(Copy)
+priv struct MentionOrder {
+    slot: u64
+    scope: u64
+    place: u64
+    at: i64
+}
+
+/// Same project (and its clones) first, then the current worktree, then other
+/// worktrees, then the newest.
+priv fn thread_sources(m: ComposerMentions, c: Connection, context: MentionContext) -> Vec<protocol.MentionThread> {
+    if protocol.map_flag(std.json.Cursor.new(c.settings), "disabledBuiltInMcpServers", "app-controls") ||
+        mention_tool_disabled(c.settings) { return [] }
+    let group = Set.new<str>()
+    let _ = group.insert(context.project.clone())
+    let index = group_index_derive(c.workspace.projects, group_index_connection_repo_keys(c, c.workspace.projects),
+        GroupIndexOverrides {})
+    if index.group_by_project.get_view(context.project) is .Some(slot) {
+        for member in index.groups[slot].members { let _ = group.insert(member.meta.id.clone()) }
+    }
+    let order: Vec<MentionOrder> = []
+    for i in 0..c.workspace.threads.len() {
+        let row = c.workspace.threads[i]
+        if row.archived || row.id == m.owner.thread { continue }
+        let listed = row.project_slot.is_some() || (c.workspace.projects.any { item => item.id == row.project })
+        if !listed && !group.contains(row.project) && !protocol.file_tabs_is_home_project_id(row.project) { continue }
+        let scope = if context.hidden.contains(row.id) { 2u64 } else if group.contains(row.project) { 0 } else { 1 }
+        let place = if row.worktree.is_empty() { 2u64 } else if !m.owner.worktree.is_empty() &&
+            mention_path(row.worktree) == mention_path(m.owner.worktree) { 0 } else { 1 }
+        order.push(MentionOrder { slot: i, scope, place, at: protocol.timestamp_ms(row.updated) })
+    }
+    order.sort_by { a, b =>
+        if a.scope != b.scope { a.scope.cmp(b.scope) } else if a.place != b.place { a.place.cmp(b.place) }
+        else { b.at.cmp(a.at) }
+    }
+    let out: Vec<protocol.MentionThread> = []
+    for entry in order {
+        let row = c.workspace.threads[entry.slot]
+        let name = if group.contains(row.project) { "" } else { mention_project_name(c, row.project) }
+        let tree = if row.worktree.is_empty() { "" } else if !row.worktree_branch.is_empty() { row.worktree_branch.clone() }
+            else { protocol.tree_ops_basename(mention_path(row.worktree)) }
+        out.push(protocol.MentionThread { id: row.id.clone(), title: row.title.clone(), project: move name,
+            environment: row.remote_server.clone(), worktree: move tree })
+    }
+    move out
+}
+
+priv fn mention_path(path: str) -> str {
+    let out = path.replace("\\", "/")
+    while out.len() > 1 && out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    move out
+}
+
+priv fn mention_project_name(c: Connection, project: str) -> str {
+    for row in c.workspace.projects { if row.id == project { return row.name.clone() } }
+    if protocol.file_tabs_is_home_project_id(project) { "Home" } else { "" }
+}
+
+/// A thread mention tells the agent to call `read_thread`. Without that tool
+/// the reference could not be followed.
+priv fn mention_tool_disabled(settings: str) -> bool {
+    let listed: Option<bool> = try {
+        let found = false
+        if std.json.Cursor.new(settings).opt_field("disabledBuiltInMcpTools")? is .Some(map) &&
+            map.opt_field("app-controls")? is .Some(list) {
+            let names = list
+            while names.next_elem()? is .Some(name) { if name.as_str()? == "read_thread" { found = true; break } }
+        }
+        found
+    }
+    listed ?? false
+}
+
+/// Gather everything but files. Called when the menu opens and when one of
+/// its sources changed while it is open.
+pub fn ComposerMentions.gather(mut m: ComposerMentions, mut c: Connection, context: MentionContext) {
+    if m.query.is_none() { return }
+    read_plugins(mut m, mut c)
+    let plugins = plugin_sources(mut m, context)
+    m.sources = protocol.MentionSources { plugins: move plugins, servers: server_sources(m, context),
+        crew: context.crew.clone(), threads: thread_sources(m, c, context) }
+    list_mentions(mut m)
+}
+
+pub struct MentionInsertion {
+    pub text: str
+    pub start: u64
+    pub end: u64
+    pub reference: Option<protocol.PromptSegment> = .None
+}
+
+/// Insert the token an agent reads. A crew role is plain text; the others are
+/// also remembered as typed references by the caller.
+pub fn ComposerMentions.pick(mut m: ComposerMentions, mut c: Connection, revision: u64, index: u64,
+    text: str) -> Option<MentionInsertion> {
+    if revision != m.revision || index >= m.rows.len() || m.caret > text.len() || m.start >= m.caret { return .None }
+    let row = m.rows[index].clone()
+    let reference: Option<protocol.PromptSegment> = match row.kind {
+        "crew" => .None
+        "thread" => .Some(protocol.PromptSegment { kind: "thread", thread_id: row.id.clone(), title: row.name.clone() })
+        "mcp" => .Some(protocol.PromptSegment { kind: "mcp", id: row.id.clone(), name: row.name.clone() })
+        "plugin" => {
+            let slot = m.commands.find_index { item => item.plugin_id == row.id }
+            let .Some(i) = slot else { return .None }
+            m.enable_tools(row.id)
+            .Some(m.commands[i].clone())
+        }
+        _ => .Some(protocol.PromptSegment { kind: "file", path: row.id.clone() })
+    }
+    let token = if reference is .Some(item) { protocol.inline_prompt_text(item) } else { "@${row.name}" }
+    let start = m.start
+    let end = m.caret
+    let next = if end < text.len() && text.byte(end) == 32u8 { move token } else { "$token " }
+    m.dismiss(mut c)
+    .Some(MentionInsertion { text: move next, start, end, reference: move reference })
+}
+
+/// The plugin replaces the rows of the servers it wraps, so picking it also
+/// turns them on for this draft.
+priv fn ComposerMentions.enable_tools(mut m: ComposerMentions, plugin: str) {
+    let slot = m.plugins.find_index { item => item.id == plugin }
+    let .Some(i) = slot else { return }
+    if m.plugins[i].tools.is_empty() || !m.owner.thread.is_empty() { return }
+    let wanted = m.plugins[i].tools.clone()
+    let owner = m.owner.composer.clone()
+    let known = m.tools.find_index { row => row.composer == owner }
+    if known is .Some(at) {
+        for id in wanted { if !m.tools[at].ids.contains(id) { m.tools[at].ids.push(id.clone()) } }
+        return
+    }
+    if m.tools.len() >= 64 { let _ = m.tools.try_remove(0) }
+    m.tools.push(MentionTools { composer: move owner, ids: move wanted })
+}
+
+/// Built-in servers a draft turned on by mentioning their plugin.
+pub fn ComposerMentions.launch_tools(m: ComposerMentions, composer: str) -> str {
+    let out = "{"
+    for row in m.tools {
+        if row.composer != composer { continue }
+        for id in row.ids {
+            if out.len() > 1 { out.push(",") }
+            out.push("${std.json.encode(id)}:true")
+        }
+    }
+    out.push("}")
+    move out
+}
+
+pub fn ComposerMentions.sent(mut m: ComposerMentions, composer: str) {
+    m.tools.retain { row => row.composer != composer }
+}

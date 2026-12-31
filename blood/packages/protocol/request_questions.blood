@@ -1,0 +1,299 @@
+/// Portable parsing of user-input question requests carried by runtime request
+/// events. Structured elicitation, plan review and approval flows are owned by
+/// their own modules; this file only claims question forms and option rows.
+namespace protocol
+
+/// Identifies which host reply envelope a form expects.
+@derive(Copy, Eq)
+pub enum RequestQuestionsResponseShape {
+    AnswersMap
+    WrappedAnswers
+}
+
+/// One option offered by a question or by an option-rows request.
+@derive(Eq)
+pub struct RequestQuestionsOption {
+    pub id: str
+    pub label: str
+    pub description: str = ""
+}
+
+/// One parsed question with its original question order preserved.
+@derive(Eq)
+pub struct RequestQuestionsQuestion {
+    pub id: str
+    pub header: str
+    pub question: str
+    pub is_secret: bool = false
+    pub multi_select: bool = false
+    pub allow_custom: bool = false
+    pub has_options: bool = false
+    pub options: Vec<RequestQuestionsOption> = []
+}
+
+/// A parsed question form and the reply shape it requests.
+@derive(Eq)
+pub struct RequestQuestionsForm {
+    pub shape: RequestQuestionsResponseShape = .AnswersMap
+    pub questions: Vec<RequestQuestionsQuestion> = []
+}
+
+/// Option rows for a user-input request that has no question form.
+@derive(Eq)
+pub struct RequestQuestionsRowsPayload {
+    pub options: Vec<RequestQuestionsOption> = []
+    pub multi_select: bool = false
+    /// True when the payload omitted options and the caller must supply the
+    /// localized labels for the canonical allow/deny ids.
+    pub uses_default_options: bool = false
+}
+
+/// The parsed question surface of a runtime request.
+@derive(Eq)
+pub enum RequestQuestionsKind {
+    Form(RequestQuestionsForm)
+    Rows(RequestQuestionsRowsPayload)
+}
+
+/// A question request bound to the runtime event identity that delivered it.
+@derive(Eq)
+pub struct RequestQuestionsEvent {
+    pub request_id: str
+    pub thread_id: str
+    pub kind: RequestQuestionsKind
+}
+
+/// Whether a stored answer is direct text or a list of selected option ids.
+@derive(Copy, Eq)
+pub enum RequestQuestionsAnswerKind {
+    Text
+    Multi
+}
+
+/// A single stored answer value. Direct text uses `text`; selected ids use
+/// `values` in selection order.
+@derive(Eq)
+pub struct RequestQuestionsAnswer {
+    pub kind: RequestQuestionsAnswerKind = .Text
+    pub text: str = ""
+    pub values: Vec<str> = []
+}
+
+/// A keyed answer entry. Key order is the form question order.
+@derive(Eq)
+pub struct RequestQuestionsAnswerEntry {
+    pub question_id: str
+    pub answer: RequestQuestionsAnswer = RequestQuestionsAnswer {}
+}
+
+/// A keyed inline custom-answer entry.
+@derive(Eq)
+pub struct RequestQuestionsCustomEntry {
+    pub question_id: str
+    pub text: str = ""
+}
+
+/// Canonical option ids used when a request omits its options list.
+pub const REQUEST_QUESTIONS_DEFAULT_ALLOW_ID: str = "allow"
+pub const REQUEST_QUESTIONS_DEFAULT_DENY_ID: str = "deny"
+
+priv struct RqParsedOptions {
+    has: bool = false
+    items: Vec<RequestQuestionsOption> = []
+}
+
+priv fn rq_field(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    row.get_field(key) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn rq_is_object(row: std.json.Cursor) -> bool {
+    (row.kind() catch { std.json.Bad { .. } => return false }) is .Object
+}
+
+priv fn rq_object_field(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    let .Some(child) = rq_field(row, key) else { return .None }
+    if rq_is_object(child) { .Some(child) } else { .None }
+}
+
+priv fn rq_array_field(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    let .Some(child) = rq_field(row, key) else { return .None }
+    if (child.kind() catch { std.json.Bad { .. } => return .None }) is .Array { .Some(child) } else { .None }
+}
+
+priv fn rq_string_field(row: std.json.Cursor, key: str) -> Option<str> {
+    let .Some(child) = rq_field(row, key) else { return .None }
+    if !((child.kind() catch { std.json.Bad { .. } => return .None }) is .Str) { return .None }
+    let value = child.as_str() catch { std.json.Bad { .. } => return .None }
+    .Some(value)
+}
+
+priv fn rq_true_field(row: std.json.Cursor, key: str) -> bool {
+    let .Some(child) = rq_field(row, key) else { return false }
+    if !((child.kind() catch { std.json.Bad { .. } => return false }) is .Bool) { return false }
+    child.as_bool() catch { std.json.Bad { .. } => false }
+}
+
+priv fn rq_parse_option(item: std.json.Cursor) -> Option<RequestQuestionsOption> {
+    let .Some(label) = rq_string_field(item, "label") else { return .None }
+    if label.is_empty() { return .None }
+    let id = rq_string_field(item, "optionId") ?? ""
+    if id.is_empty() { id = label.clone() }
+    let description = rq_string_field(item, "description") ?? ""
+    .Some(RequestQuestionsOption { id, label, description })
+}
+
+priv fn rq_parse_options(entry: std.json.Cursor) -> RqParsedOptions {
+    let result = RqParsedOptions { has: false, items: [] }
+    let .Some(list) = rq_array_field(entry, "options") else { return result }
+    let count = 0u64
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(item) = next else { break }
+        count += 1
+        let .Some(option) = rq_parse_option(item) else { continue }
+        result.items.push(move option)
+    }
+    result.has = count > 0
+    result
+}
+
+priv fn rq_parse_questions(candidate: std.json.Cursor, header_from_question: bool) -> Vec<RequestQuestionsQuestion> {
+    let out: Vec<RequestQuestionsQuestion> = []
+    let .Some(list) = rq_array_field(candidate, "questions") else { return out }
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(entry) = next else { break }
+        if !rq_is_object(entry) { continue }
+        let .Some(question) = rq_string_field(entry, "question") else { continue }
+        if question.is_empty() { continue }
+        let id = rq_string_field(entry, "id") ?? ""
+        if id.is_empty() { id = question.clone() }
+        let header = rq_string_field(entry, "header") ?? ""
+        if header.is_empty() {
+            header = if header_from_question { question.clone() } else { id.clone() }
+        }
+        let parsed_options = rq_parse_options(entry)
+        out.push(RequestQuestionsQuestion {
+            id,
+            header,
+            question,
+            is_secret: rq_true_field(entry, "isSecret"),
+            multi_select: rq_true_field(entry, "multiSelect"),
+            allow_custom: rq_true_field(entry, "allowCustom") || rq_true_field(entry, "custom"),
+            has_options: parsed_options.has,
+            options: parsed_options.items,
+        })
+    }
+    out
+}
+
+priv fn rq_form_from_details(details: std.json.Cursor) -> Option<RequestQuestionsForm> {
+    if rq_object_field(details, "userInputForm") is .Some(candidate) {
+        let questions = rq_parse_questions(candidate, false)
+        if !questions.is_empty() {
+            return .Some(RequestQuestionsForm { shape: .AnswersMap, questions })
+        }
+    }
+    let fields = details
+    loop {
+        let next = fields.next_field() catch { std.json.Bad { .. } => break }
+        let .Some(entry) = next else { break }
+        let key = entry.key_str() catch { std.json.Bad { .. } => continue }
+        if key == "userInputForm" || !key.ends_with("UserInput") { continue }
+        if !rq_is_object(entry.value) { continue }
+        let questions = rq_parse_questions(entry.value, true)
+        if !questions.is_empty() {
+            return .Some(RequestQuestionsForm { shape: .WrappedAnswers, questions })
+        }
+    }
+    .None
+}
+
+priv fn rq_candidate_is_structured(candidate: std.json.Cursor) -> bool {
+    let .Some(mode) = rq_string_field(candidate, "mode") else { return false }
+    if rq_string_field(candidate, "message").is_none() { return false }
+    if mode == "form" { return rq_object_field(candidate, "requestedSchema").is_some() }
+    if mode == "url" {
+        return rq_string_field(candidate, "url").is_some() &&
+            rq_string_field(candidate, "elicitationId").is_some()
+    }
+    false
+}
+
+fn rq_details_structured(details: std.json.Cursor) -> bool {
+    if rq_candidate_is_structured(details) { return true }
+    for key in ["structuredElicitation", "mcpElicitation", "acpElicitation"] {
+        if rq_object_field(details, key) is .Some(candidate) {
+            if rq_candidate_is_structured(candidate) { return true }
+        }
+    }
+    false
+}
+
+priv fn rq_rows_payload(root: std.json.Cursor) -> RequestQuestionsRowsPayload {
+    let result = RequestQuestionsRowsPayload {
+        options: [],
+        multi_select: rq_true_field(root, "multiSelect"),
+        uses_default_options: true,
+    }
+    let options_list = rq_array_field(root, "options")
+    if options_list is .Some(found_list) {
+        let list = found_list
+        result.uses_default_options = false
+        loop {
+            let next = list.next_elem() catch { std.json.Bad { .. } => break }
+            let .Some(item) = next else { break }
+            let .Some(option) = rq_parse_option(item) else { continue }
+            result.options.push(option)
+        }
+    }
+    if result.uses_default_options {
+        result.options.push(RequestQuestionsOption {
+            id: REQUEST_QUESTIONS_DEFAULT_ALLOW_ID.clone(),
+            label: "",
+            description: "",
+        })
+        result.options.push(RequestQuestionsOption {
+            id: REQUEST_QUESTIONS_DEFAULT_DENY_ID.clone(),
+            label: "",
+            description: "",
+        })
+    }
+    result
+}
+
+/// Parse one runtime event into a question form or option-rows request.
+/// Returns none for other events, other request categories, structured
+/// elicitation details and plan-review tool details.
+pub fn request_questions_parse_event(event: RuntimeEvent) -> Option<RequestQuestionsEvent> {
+    if event.kind != "request.opened" || event.category != "tool_user_input" || event.request.is_empty() {
+        return .None
+    }
+    let text = if trim_js(event.payload).is_empty() { "{}" } else { event.payload.clone() }
+    let parsed_document = std.json.Doc.parse(text) catch { std.json.Bad { .. } => return .None }
+    let _ = parsed_document
+    let root = std.json.Cursor.new(text)
+    if !rq_is_object(root) { return .None }
+    let details = rq_field(root, "details")
+    if details is .Some(parsed_details) {
+        if rq_is_object(parsed_details) {
+            if rq_details_structured(parsed_details) { return .None }
+            if rq_form_from_details(parsed_details) is .Some(form) {
+                return .Some(RequestQuestionsEvent {
+                    request_id: event.request.clone(),
+                    thread_id: event.thread.clone(),
+                    kind: .Form(form),
+                })
+            }
+            if rq_string_field(parsed_details, "toolName") is .Some(tool) {
+                if tool == "ExitPlanMode" || tool == "exit_plan_mode" { return .None }
+            }
+        }
+    }
+    let rows = rq_rows_payload(root)
+    .Some(RequestQuestionsEvent {
+        request_id: event.request.clone(),
+        thread_id: event.thread.clone(),
+        kind: .Rows(rows),
+    })
+}

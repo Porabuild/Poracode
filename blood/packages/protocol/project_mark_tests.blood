@@ -1,0 +1,53 @@
+namespace protocol
+
+test "project marks parse stored icon specs and reject malformed values" {
+    let .Some(auto) = project_icon_parse(.Some("auto")) else { assert false; return }
+    assert auto is .Auto
+    let .Some(opt_out) = project_icon_parse(.Some("none")) else { assert false; return }
+    assert opt_out is .OptOut
+    let .Some(glyph) = project_icon_parse(.Some("lucide:folder-git")) else { assert false; return }
+    let .Lucide { name, color } = glyph else { assert false; return }
+    assert name == "folder-git" && color.is_empty()
+    let .Some(tinted) = project_icon_parse(.Some("lucide:rocket:amber")) else { assert false; return }
+    let .Lucide { name, color } = tinted else { assert false; return }
+    assert name == "rocket" && color == "amber"
+    let .Some(custom) = project_icon_parse(.Some("lucide:rocket:5f6cd9")) else { assert false; return }
+    let .Lucide { name, color } = custom else { assert false; return }
+    assert name == "rocket" && color == "5f6cd9"
+    let .Some(file) = project_icon_parse(.Some("file:public/favicon.png")) else { assert false; return }
+    let .File { path } = file else { assert false; return }
+    assert path == "public/favicon.png"
+
+    assert project_icon_parse(.None) is .None
+    assert project_icon_parse(.Some("")) is .None
+    assert project_icon_parse(.Some("lucide:")) is .None
+    assert project_icon_parse(.Some("lucide:Bad")) is .None
+    assert project_icon_parse(.Some("lucide:rocket:")) is .None
+    assert project_icon_parse(.Some("lucide:rocket:red:extra")) is .None
+    assert project_icon_parse(.Some("lucide:rocket:UPPER")) is .None
+    assert project_icon_parse(.Some("file:../secret.png")) is .None
+    assert project_icon_parse(.Some("file:/absolute.png")) is .None
+    assert project_icon_parse(.Some("file:C:/absolute.png")) is .None
+    assert project_icon_parse(.Some("file:dir\\icon.png")) is .None
+    assert project_icon_parse(.Some("file:dir//icon.png")) is .None
+    assert project_icon_parse(.Some("file:dir/icon.png/")) is .None
+    assert project_icon_parse(.Some("file:")) is .None
+    assert project_icon_parse(.Some("unknown")) is .None
+}
+
+test "project marks validate host icon data URLs within the renderer bounds" {
+    assert project_icon_data_url_valid("data:image/png;base64,AA==")
+    assert project_icon_data_url_valid("data:image/svg+xml;base64,PHN2Zy8+")
+    assert project_icon_data_url_valid("data:image/webp;base64,AAAA")
+    assert project_icon_data_url_valid("data:image/jpeg;base64,AAAA")
+    assert project_icon_data_url_valid("data:image/x-icon;base64,AAAA")
+    assert project_icon_data_url_valid("data:image/vnd.microsoft.icon;base64,AAAA")
+    assert !project_icon_data_url_valid("")
+    assert !project_icon_data_url_valid("data:image/png;base64,")
+    assert !project_icon_data_url_valid("data:image/gif;base64,AAAA")
+    assert !project_icon_data_url_valid("data:image/png,AAAA")
+    assert !project_icon_data_url_valid("data:image/png;base64,AA A")
+    assert !project_icon_data_url_valid("data:image/png;base64,AA=A!")
+    let too_long = "data:image/png;base64,${std.text.repeat("A", PROJECT_MARK_DATA_URL_MAX)}"
+    assert !project_icon_data_url_valid(too_long)
+}

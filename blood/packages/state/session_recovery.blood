@@ -1,0 +1,71 @@
+namespace state
+
+/// A temporary rotation denial on a live socket settles the consumers
+/// waiting on the original 401. Never replay a mutation or an upload in
+/// this path. An established stream keeps its owner and sequence.
+fn Connection.decline_rotation(mut c:Connection,code:u64) {
+    let keep=c.renewing_live && c.socket!=0 && c.deferred_recovery.is_none()
+    c.renewing_live=false
+    if keep {
+        c.phase=.Live
+        while c.retry.try_pop() is .Some(req) {
+            let settled:Option<()> = try c.finish_response(req.operation,req.path,"",req.serial,401,"")
+            if settled.is_none() {c.pause_session(code);return}
+        }
+        return
+    }
+    c.pause_session(code)
+}
+
+/// Access to a required bootstrap resource was refused. Drop all local
+/// projections, jobs and scope authority. Retain only the same owner's
+/// credentials, restricted to the negotiated scopes, and its TLS pin.
+fn Connection.pause_session(mut c:Connection,code:u64) {
+    let allowed=c.scopes
+    let grant=std.mem.replace(mut c.grant,protocol.Tokens {})
+    grant.scopes.retain {name=>(protocol.scope_bit(name)&allowed)!=0}
+    let saved=protocol.SessionGrant {owner:c.host_id.clone(),endpoint:c.endpoint.clone(),credentials:move grant}
+    let pin=c.pin.clone()
+    c.disconnect()
+    c.phase=.Refused
+    c.last_status=code
+    if !saved.owner.is_empty() && !saved.endpoint.is_empty() && !saved.credentials.scopes.is_empty() &&
+        !saved.credentials.refresh.is_empty() && !saved.credentials.access.is_empty() {
+        c.resuming=.Some(move saved)
+        c.pin=move pin
+    }
+}
+
+/// Public discovery must succeed again before the retained credential can
+/// be sent. A superseded, revoked or malformed pair never enters this state.
+pub fn Connection.can_resume_session(c:Connection) -> bool {
+    c.phase==.Refused && c.resuming.is_some()
+}
+
+pub fn Connection.retry_session(mut c:Connection,epoch:u64) -> bool {
+    if epoch!=c.epoch || !c.can_resume_session() {return false}
+    let .Some(saved)=c.resuming else {return false}
+    c.endpoint=saved.endpoint.clone()
+    c.phase=.Discovering
+    if (try c.enqueue("environment",Command {})).is_err() {c.disconnect();return false}
+    true
+}
+
+/// Another tab can replace the deployment or revoke a saved lineage while
+/// a refresh waits for the browser lock. Reject only that exact exchange.
+pub fn Connection.retire_exchange(mut c:Connection,epoch:u64,serial:u64) -> bool {
+    if c.epoch!=epoch || c.phase!=.Pairing || c.grant.refresh.is_empty() {return false}
+    let .Some(req)=c.active else {return false}
+    if req.operation!="token-exchange" || req.epoch!=epoch || req.serial!=serial {return false}
+    c.disconnect()
+    c.phase=.Refused
+    true
+}
+
+/// Platform transports can close a retired stream even when no replacement
+/// request follows. Neither an earlier socket nor a duplicate serial on a
+/// different host generation can identify the currently selected stream.
+@budget(max_heap_allocs:0)
+pub fn Connection.holds_stream(c:Connection,epoch:u64,serial:u64) -> bool {
+    serial!=0 && c.epoch==epoch && c.socket==serial
+}

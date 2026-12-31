@@ -1,0 +1,145 @@
+namespace protocol
+
+/// Strip host-mirroring coordinates before sending a project location to its owning host.
+pub fn skill_location_payload(raw:str) -> str {
+    if raw.is_empty() || raw.len() > 65536 { return "" }
+    let parsed:Option<Location> = try location(std.json.Cursor.new(raw))
+    let .Some(place) = parsed else { return "" }
+    if place.kind == "wsl" {
+        return "{\"kind\":\"wsl\",\"distro\":${std.json.encode(place.distro)},\"linuxPath\":${std.json.encode(place.path)},\"uncPath\":${std.json.encode(place.unc)}}"
+    }
+    if place.kind != "windows" && place.kind != "posix" { return "" }
+    "{\"kind\":${std.json.encode(place.kind)},\"path\":${std.json.encode(place.path)}}"
+}
+
+pub fn skill_target_fields(location:str, wsl:str) -> str {
+    let sanitized = skill_location_payload(location)
+    if !sanitized.is_empty() { return ",\"projectLocation\":$sanitized" }
+    if !wsl.is_empty() { return ",\"wslDistro\":${std.json.encode(wsl)}" }
+    ""
+}
+
+pub fn skill_scan_payload(location:str, wsl:str) -> str {
+    let fields = skill_target_fields(location, wsl)
+    if fields.is_empty() { return "{}" }
+    let out = "{"
+    out.push(fields[1..fields.len()].clone())
+    out.push("}")
+    move out
+}
+
+/// A composer asks for the skills one agent will actually load, in the
+/// presentation it is about to use.
+pub fn composer_skill_scan_payload(location:str, agent:str, presentation:str) -> str {
+    let fields = skill_target_fields(location, "")
+    let out = "{\"agentKind\":${std.json.encode(agent)}"
+    if presentation == "gui" || presentation == "terminal" { out.push(",\"presentationMode\":\"$presentation\"") }
+    out.push(fields)
+    out.push("}")
+    move out
+}
+
+pub fn skill_toggle_payload(path:str, enabled:bool, location:str, wsl:str) -> str {
+    let fields = skill_target_fields(location, wsl)
+    "{\"absolutePath\":${std.json.encode(path)},\"enabled\":$enabled$fields}"
+}
+
+pub fn skill_delete_payload(path:str, location:str, wsl:str) -> str {
+    let fields = skill_target_fields(location, wsl)
+    "{\"absolutePath\":${std.json.encode(path)}$fields}"
+}
+
+pub fn skill_import_item(item:SkillImportItem) -> str {
+    let source_project = skill_location_payload(item.source_location)
+    let out = "{\"sourcePath\":${std.json.encode(item.source_path)}"
+    if !source_project.is_empty() { out.push(",\"sourceProjectLocation\":$source_project") }
+    if !item.source_wsl.is_empty() { out.push(",\"sourceWslDistro\":${std.json.encode(item.source_wsl)}") }
+    out.push(",\"destinationScope\":${std.json.encode(item.destination_scope)}")
+    out.push(",\"availability\":${std.json.encode(item.availability)}")
+    out.push(",\"mode\":${std.json.encode(item.mode)}")
+    out.push(",\"replace\":${item.replace}")
+    out.push(skill_target_fields(item.location, item.wsl))
+    out.push("}")
+    move out
+}
+
+pub fn skill_import_payload(items:Vec<str>) -> str {
+    let out = "{\"skills\":["
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        out.push(items[i])
+    }
+    out.push("]}")
+    move out
+}
+
+pub fn skill_marketplace_payload(marketplace:str, query:str, sort:str) -> str {
+    let kind = if marketplace == "skills-directory" { "skills-directory" } else { "skills-sh" }
+    let order = if sort == "stars" || sort == "recent" || sort == "votes" { sort } else { "rank" }
+    let cleaned = trim_js(query)
+    let bounded = if cleaned.len() > 200 { cleaned[0..std.text.floor_char_boundary(cleaned, 200)].clone() } else { cleaned }
+    let out = "{\"marketplace\":\"$kind\""
+    if !bounded.is_empty() { out.push(",\"query\":${std.json.encode(bounded)}") }
+    out.push(",\"sort\":\"$order\"}")
+    move out
+}
+
+pub fn skill_install_payload(request:SkillInstallRequest) -> str {
+    let kind = if request.marketplace == "skills-directory" { "skills-directory" } else { "skills-sh" }
+    let fields = skill_target_fields(request.location, request.wsl)
+    "{\"marketplace\":\"$kind\",\"marketplaceSkillId\":${std.json.encode(request.skill_id)},\"destinationScope\":${std.json.encode(request.destination_scope)},\"availability\":${std.json.encode(request.availability)},\"replace\":${request.replace}$fields}"
+}
+
+pub fn skill_external_read_payload(location:str, path:str) -> str {
+    let place = skill_location_payload(location)
+    if place.is_empty() { return "{}" }
+    "{\"projectLocation\":$place,\"absolutePath\":${std.json.encode(path)}}"
+}
+
+pub struct SkillFileTarget {
+    pub location:str
+    pub path:str
+}
+
+/// Preserve the host's exact fractional millisecond revision. Reject
+/// malformed or missing base values before composing a conditional write.
+pub fn skill_external_write_payload(target:SkillFileTarget,content:str,base_ms:str) -> str {
+    let path=target.path
+    let place=skill_location_payload(target.location)
+    if place.is_empty() || base_ms.is_empty() {return ""}
+    let stamp:Option<f64>=try std.json.decode<f64>(base_ms)
+    let .Some(value)=stamp else {return ""}
+    if !value.is_finite() || value<0.0 {return ""}
+    "{\"projectLocation\":$place,\"absolutePath\":${std.json.encode(path)},\"content\":${std.json.encode(content)},\"baseModifiedAtMs\":$base_ms}"
+}
+
+pub fn skill_wsl_unc(distro:str) -> str {
+    "\\\\wsl.localhost\\${distro}\\"
+}
+
+/// The React `viewProjectLocation` fallback for viewing a skill file.
+pub fn skill_view_location(context:SkillViewContext) -> str {
+    let project = skill_location_payload(context.project_location)
+    if !project.is_empty() { return move project }
+    if !context.wsl.is_empty() {
+        let unc = skill_wsl_unc(context.wsl)
+        return "{\"kind\":\"wsl\",\"distro\":${std.json.encode(context.wsl)},\"linuxPath\":\"/\",\"uncPath\":${std.json.encode(unc)}}"
+    }
+    if context.platform == "win32" {
+        return "{\"kind\":\"windows\",\"path\":${std.json.encode(context.skill_path)}}"
+    }
+    "{\"kind\":\"posix\",\"path\":${std.json.encode(context.skill_path)}}"
+}
+
+/// Strip YAML frontmatter so rendered mode hides metadata.
+pub fn skill_markdown_body(content:str) -> str {
+    if !content.starts_with("---") { return content.trim_start() }
+    let first = content.find("\n") ?? content.len()
+    let marker = content[first + 1..content.len()]
+    let rest = marker.find("\n---") ?? marker.len()
+    if rest >= marker.len() { return content.trim_start() }
+    let after = first + 1 + rest + 4
+    let tail = if after < content.len() && content.byte(after) == 13 { after + 1 } else { after }
+    if tail < content.len() && content.byte(tail) == 10 { return content[tail + 1..content.len()].trim_start() }
+    content.trim_start()
+}

@@ -1,0 +1,168 @@
+/// Startup reconciliation for client draft submissions. Stages legacy receipts
+/// through the existing draft-delivery outbox, retires only exact accepted
+/// cleanup, preserves uncertain launches and their drafts, and removes
+/// redundant recovery copies. Host removal/reclamation still flows through the
+/// existing draft-delivery intents and reclamation queue.
+namespace state
+
+pub struct DraftReconcileKnownDraft {
+    pub kind: str = ""
+    pub owner_id: str = ""
+    pub content: protocol.DraftDeliveryContent = protocol.DraftDeliveryContent {}
+}
+
+pub struct DraftReconcileStartupAccept {
+    pub id: str = ""
+    pub token: u64 = 0
+    pub checkpoint: DraftDeliveryCheckpoint = DraftDeliveryCheckpoint {}
+}
+
+pub struct DraftReconcileStartupResult {
+    pub accepted_staged: u64 = 0
+    pub discarded: u64 = 0
+    pub pending: Vec<DraftReconcileStartupAccept> = []
+    pub retired: Vec<str> = []
+    pub kept: Vec<str> = []
+    pub save_failed: bool = false
+    pub failure_code: str = ""
+    pub failure_message: str = ""
+}
+
+priv fn drs_known_content(drafts: Vec<DraftReconcileKnownDraft>, kind: str, owner_id: str)
+    -> Option<protocol.DraftDeliveryContent> {
+    for draft in drafts {
+        if draft.kind == kind && draft.owner_id == owner_id {
+            return .Some(draft.content.clone())
+        }
+    }
+    .None
+}
+
+/// Convert legacy "staged" receipts from earlier builds into accepted receipts
+/// through the existing outbox state rules. Returns how many changed.
+pub fn draft_reconcile_startup_accept_staged(mut d: DraftDelivery) -> u64 {
+    let staged_ids: Vec<str> = []
+    for record in draft_delivery_list_submissions(d) {
+        if record.format_version == protocol.DRAFT_DELIVERY_FORMAT_VERSION &&
+            record.state == "staged" {
+            staged_ids.push(record.id.clone())
+        }
+    }
+    let count = 0
+    for id in staged_ids {
+        if draft_delivery_update_submission_state(mut d, id, "accepted") {
+            count += 1
+        }
+    }
+    count
+}
+
+/// Begin startup cleanup for accepted receipts. Receipts whose checkpoint no
+/// longer matches local typing are discarded immediately with asset
+/// reclamation; matching drafts queue the existing RemoveDraftStorage intent
+/// and return pending tokens for completion. Call the adapter pump before the
+/// final submission scan when any token is pending.
+pub fn draft_reconcile_startup_accept(mut d: DraftDelivery)
+    -> DraftReconcileStartupResult {
+    let result = DraftReconcileStartupResult {}
+    result.accepted_staged = draft_reconcile_startup_accept_staged(mut d)
+    let accepted_ids: Vec<str> = []
+    for record in draft_delivery_list_submissions(d) {
+        if record.format_version == protocol.DRAFT_DELIVERY_FORMAT_VERSION &&
+            record.state == "accepted" {
+            accepted_ids.push(record.id.clone())
+        }
+    }
+    for id in accepted_ids {
+        let record = draft_delivery_read_submission(d, id)
+        let checkpoint = if record is .Some(stored) {
+            stored.content.checkpoint.clone()
+        } else {
+            DraftDeliveryCheckpoint {}
+        }
+        let outcome = draft_delivery_accept_record_begin(mut d, id)
+        if outcome.done {
+            result.discarded += 1
+        } else {
+            result.pending.push(DraftReconcileStartupAccept {
+                id: id.clone(),
+                token: outcome.token,
+                checkpoint: checkpoint
+            })
+        }
+    }
+    move result
+}
+
+/// Complete one RemoveDraftStorage intent started by startup acceptance. A
+/// failed local removal keeps the accepted receipt and reports the existing
+/// save-failed signal so the adapter can retry on the next startup.
+pub fn draft_reconcile_startup_complete_remove(mut d: DraftDelivery, token: u64, ok: bool)
+    -> DraftReconcileStartupResult {
+    let outcome = draft_delivery_complete_remove_draft(mut d, token, ok)
+    let result = DraftReconcileStartupResult {}
+    if outcome.acknowledged && outcome.retired {
+        result.discarded += 1
+    } else if !outcome.failure.code.is_empty() {
+        result.save_failed = true
+        result.failure_code = outcome.failure.code.clone()
+        result.failure_message = outcome.failure.message.clone()
+    }
+    move result
+}
+
+/// Final startup scan over remaining submissions. Definite project launch
+/// failures are retired; uncertain or dispatching project launches stay visible
+/// with their drafts. Thread and local-checkpoint failures or prepared records
+/// retire only when their recovery content still equals the saved draft.
+/// Malformed scopes and uncertain receipts are preserved untouched.
+pub fn draft_reconcile_startup_scan(mut d: DraftDelivery,
+    drafts: Vec<DraftReconcileKnownDraft>) -> DraftReconcileStartupResult {
+    let result = DraftReconcileStartupResult {}
+    let ids: Vec<str> = []
+    for record in draft_delivery_list_submissions(d) {
+        ids.push(record.id.clone())
+    }
+    for id in ids {
+        let record_opt = draft_delivery_read_submission(d, id)
+        if record_opt.is_none() { continue }
+        let record = record_opt.clone() ?? DraftDeliveryRecord {}
+        if record.state == "accepted" { continue }
+        let scope = protocol.draft_reconcile_scope_parse(record.scope)
+        if !scope.valid {
+            result.kept.push(id.clone())
+            continue
+        }
+        if scope.kind == "project" &&
+            record.target != protocol.DRAFT_RECONCILE_LOCAL_CHECKPOINT_TARGET {
+            if record.is_uncertain_project_launch() {
+                result.kept.push(id.clone())
+            } else if draft_delivery_retire_failed(mut d, id) {
+                result.retired.push(id.clone())
+            } else {
+                result.kept.push(id.clone())
+            }
+            continue
+        }
+        if record.state != "failed" && record.state != "prepared" {
+            result.kept.push(id.clone())
+            continue
+        }
+        let current = drs_known_content(drafts, scope.kind, scope.owner_id)
+        let matched = if current is .Some(content) {
+            draft_delivery_matches_recovery_content(record.clone(), content)
+        } else {
+            false
+        }
+        if matched {
+            if draft_delivery_retire_failed(mut d, id) {
+                result.retired.push(id.clone())
+            } else {
+                result.kept.push(id.clone())
+            }
+        } else {
+            result.kept.push(id.clone())
+        }
+    }
+    move result
+}

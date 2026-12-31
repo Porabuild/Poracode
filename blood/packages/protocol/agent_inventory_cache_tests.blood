@@ -1,0 +1,499 @@
+namespace protocol
+
+priv fn ait_caps(extra: str) -> str {
+    "{\"models\":[{\"id\":\"sample-a\",\"label\":\"Sample A\"}],\"efforts\":[\"low\",\"medium\"],\"modelEfforts\":{},\"modes\":[\"agent\",\"plan\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"presentationMode\":\"terminal\",\"settingDefs\":[]$extra}"
+}
+
+priv fn ait_raw(kind: str, label: str, top: str, caps_extra: str) -> str {
+    "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(label)},\"installed\":true,\"authState\":\"authenticated\"$top,\"capabilities\":${ait_caps(caps_extra)}}"
+}
+
+priv fn ait_status(kind: str, label: str) -> AgentInventoryStatus {
+    let parsed = agent_inventory_status_parse(ait_raw(kind, label, "", ""))
+    let .Some(value) = parsed else { assert false; return AgentInventoryStatus {} }
+    value
+}
+
+priv fn ait_policies() -> Vec<AgentInventoryCachePolicy> {
+    [
+        AgentInventoryCachePolicy { kind: "alpha", minimum_version: 100, retired_kinds: ["retired-alpha"] },
+        AgentInventoryCachePolicy { kind: "legacy", minimum_version: 98 },
+        AgentInventoryCachePolicy { kind: "gamma", minimum_version: 97, retired_kinds: ["retired-sdk"] },
+        AgentInventoryCachePolicy { kind: "delta", minimum_version: 96 },
+        AgentInventoryCachePolicy { kind: "beta", minimum_version: 95 },
+        AgentInventoryCachePolicy { kind: "theta", minimum_version: 96 }
+    ]
+}
+
+priv fn ait_list(items: Vec<str>) -> str {
+    "[${std.text.join(items, ",")}]"
+}
+
+priv fn ait_state(native: Vec<str>, wsl: Vec<str>) -> str {
+    "{\"agentStatuses\":${ait_list(native)},\"wslAgentStatuses\":${ait_list(wsl)}}"
+}
+
+priv fn ait_loaded_state(native: Vec<str>, wsl: Vec<str>) -> str {
+    "{\"agentStatuses\":${ait_list(native)},\"wslAgentStatuses\":${ait_list(wsl)},\"windowsLoaded\":true,\"wslLoaded\":true}"
+}
+
+priv fn ait_kinds(statuses: Vec<AgentInventoryStatus>) -> Vec<str> {
+    let out: Vec<str> = []
+    for status in statuses { out.push(status.kind.clone()) }
+    move out
+}
+
+priv fn ait_field(raw: str, key: str) -> str {
+    let row = std.json.Cursor.new(protocol.trim_js(raw))
+    protocol.field_json(row, key) ?? ""
+}
+
+priv fn ait_bool(raw: str, key: str) -> bool {
+    let row = std.json.Cursor.new(protocol.trim_js(raw))
+    row.bool_or(key, false) ?? false
+}
+
+test "agent inventory migration drops stale policy rows at the version boundary while keeping other kinds" {
+    let stale = ait_raw("alpha", "Alpha", "", "")
+    let other = ait_raw("unaffected", "Unaffected", "", "")
+    let previous = ait_state([stale.clone(), other.clone()], [])
+    let at93 = agent_inventory_migrate_cache(previous, 93, ait_policies())
+    assert ait_kinds(at93.windows) == ["unaffected"] && at93.wsl.is_empty()
+    let at94 = agent_inventory_migrate_cache(previous, 94, ait_policies())
+    assert ait_kinds(at94.windows) == ["unaffected"]
+    let at95 = agent_inventory_migrate_cache(previous, 95, ait_policies())
+    assert ait_kinds(at95.windows) == ["alpha", "unaffected"]
+    assert agent_inventory_statuses_equal(at95.windows, [ait_status("alpha", "Alpha"), ait_status("unaffected", "Unaffected")])
+    assert at93.has_completed_discovery && at93.persisted.contains("\"windowsLoaded\":false")
+}
+
+test "agent inventory migration refreshes stale login and version rows while keeping other kinds" {
+    let login = ait_raw("alpha", "Alpha", ",\"loginCommand\":\"alpha-cli\",\"authState\":\"unknown\"", "")
+    let version = ait_raw("theta", "Theta", ",\"version\":\"1.0.129.\"", "")
+    let other = ait_raw("unaffected", "Unaffected", "", "")
+    let previous = ait_state([login, version, other], [])
+    let migrated = agent_inventory_migrate_cache(previous, 89, ait_policies())
+    assert ait_kinds(migrated.windows) == ["unaffected"]
+    assert migrated.has_completed_discovery
+    assert ait_bool(migrated.persisted, "hasCompletedDiscovery")
+    assert !ait_bool(migrated.persisted, "windowsLoaded") && !ait_bool(migrated.persisted, "wslLoaded")
+}
+
+test "agent inventory migration re-probes profile family rows across v88 v89 v91 but keeps v92" {
+    let profile = ait_raw("gamma:work", "Gamma Work", "", "")
+    let base = ait_raw("gamma", "Gamma", "", "")
+    let other = ait_raw("unaffected", "Unaffected", "", "")
+    let wsl_profile = ait_raw("gamma:work", "Gamma Work", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+    let previous = "{\"agentStatuses\":${ait_list([profile.clone(), base.clone(), other.clone()])},\"wslAgentStatuses\":${ait_list([wsl_profile.clone()])}}"
+    for version in [88u64, 89u64, 91u64] {
+        let migrated = agent_inventory_migrate_cache(previous, version, ait_policies())
+        assert ait_kinds(migrated.windows) == ["unaffected"]
+        assert migrated.wsl.is_empty()
+        assert migrated.has_completed_discovery
+    }
+    let kept = agent_inventory_migrate_cache(previous, 92, ait_policies())
+    assert ait_kinds(kept.windows) == ["gamma:work", "gamma", "unaffected"]
+    assert ait_kinds(kept.wsl) == ["gamma:work"]
+    assert kept.has_completed_discovery
+}
+
+test "agent inventory migration re-probes delta rows on the v91 boundary while keeping other kinds" {
+    let base = ait_raw("delta", "Delta", "", "")
+    let profile = ait_raw("delta:work", "Delta Work", "", "")
+    let other = ait_raw("unaffected", "Unaffected", "", "")
+    let other_profile = ait_raw("example", "Example", "", "")
+    let wsl_base = ait_raw("delta", "Delta", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+    let previous = ait_state([base, profile, other, other_profile], [wsl_base])
+    let dropped = agent_inventory_migrate_cache(previous, 90, ait_policies())
+    assert ait_kinds(dropped.windows) == ["unaffected", "example"]
+    assert dropped.wsl.is_empty()
+    assert dropped.has_completed_discovery
+    let kept = agent_inventory_migrate_cache(previous, 91, ait_policies())
+    assert ait_kinds(kept.windows) == ["delta", "delta:work", "unaffected", "example"]
+    assert ait_kinds(kept.wsl) == ["delta"]
+}
+
+test "agent inventory migration keeps read-only workspace boundary rows at v93" {
+    let legacy = ait_raw("legacy", "Legacy", "", "")
+    let other = ait_raw("example", "Example", "", "")
+    let previous = ait_state([legacy, other], [])
+    let dropped = agent_inventory_migrate_cache(previous, 92, ait_policies())
+    assert ait_kinds(dropped.windows) == ["example"]
+    assert dropped.has_completed_discovery
+    let kept = agent_inventory_migrate_cache(previous, 93, ait_policies())
+    assert ait_kinds(kept.windows) == ["legacy", "example"]
+}
+
+priv fn ait_invalidated(version: u64, previous_raw: str, unrelated_key: str) -> bool {
+    let migrated = agent_inventory_migrate_cache(previous_raw, version, ait_policies())
+    assert migrated.has_completed_discovery
+    assert !ait_bool(migrated.persisted, "windowsLoaded") && !ait_bool(migrated.persisted, "wslLoaded")
+    assert ait_bool(migrated.persisted, "hasCompletedDiscovery")
+    assert ait_field(migrated.persisted, "agentStatuses") == "[]"
+    assert ait_field(migrated.persisted, "wslAgentStatuses") == "[]"
+    if !unrelated_key.is_empty() {
+        assert migrated.persisted.contains(unrelated_key)
+    }
+    migrated.windows.is_empty() && migrated.wsl.is_empty()
+}
+
+test "agent inventory migration invalidates v36 v37 v43 catalogs that omitted empty effort ladders" {
+    let stale = ait_raw("example", "Example",
+        "",
+        ",\"models\":[{\"id\":\"plain\",\"label\":\"Plain\"}],\"efforts\":[\"high\"],\"modelEfforts\":{}")
+    let previous = ait_loaded_state([stale.clone()], [stale])
+    for version in [36u64, 37u64, 43u64] {
+        assert ait_invalidated(version, previous, "")
+    }
+}
+
+test "agent inventory migration invalidates v30 snapshots with runtime variants" {
+    let variant = "{\"presentationMode\":\"gui\",\"installed\":false,\"authState\":\"unknown\",\"authUsesProviderLogin\":false,\"capabilities\":${ait_caps("")}}"
+    let stale = ait_raw("example", "Example", ",\"runtimeVariants\":{\"sdk\":$variant}", "")
+    let previous = ait_loaded_state([stale.clone()], [stale])
+    assert ait_invalidated(30, previous, "")
+}
+
+test "agent inventory migration invalidates v29 snapshots" {
+    let stale = ait_raw("example", "Example", "", "")
+    let previous = ait_loaded_state([stale.clone()], [stale])
+    assert ait_invalidated(29, previous, "")
+}
+
+test "agent inventory migration invalidates v30 skill invocation catalogs" {
+    let stale = ait_raw("example", "Example", "",
+        ",\"slashCommands\":[{\"id\":\"review\",\"label\":\"review\",\"section\":\"skills\",\"skillName\":\"review\",\"skillInvocation\":\"Use the review skill.\",\"skillProvider\":\"Example\",\"skillScope\":\"global\"}]")
+    let previous = ait_loaded_state([stale.clone()], [stale])
+    assert ait_invalidated(30, previous, "")
+}
+
+test "agent inventory migration invalidates v21 terminal auth environments in both pools" {
+    let stale = ait_raw("example", "Example",
+        ",\"authMethods\":[{\"type\":\"terminal\",\"id\":\"login\",\"name\":\"Login\",\"env\":{\"DISABLE_AUTO_UPDATE\":\"1\"}}]",
+        "")
+    let stale_wsl = ait_raw("example", "Example",
+        ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\",\"authMethods\":[{\"type\":\"terminal\",\"id\":\"login\",\"name\":\"Login\",\"env\":{\"DISABLE_AUTO_UPDATE\":\"1\"}}]",
+        "")
+    let previous = ait_loaded_state([stale], [stale_wsl])
+    assert ait_invalidated(21, previous, "")
+}
+
+test "agent inventory migration invalidates v19 terminal-only rows" {
+    let stale = ait_raw("example", "Example", ",\"envKind\":\"windows\"", ",\"presentationModes\":[\"terminal\"]")
+    let stale_wsl = ait_raw("example", "Example", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ",\"presentationModes\":[\"terminal\"]")
+    let previous = ait_loaded_state([stale], [stale_wsl])
+    assert ait_invalidated(19, previous, "")
+}
+
+test "agent inventory migration invalidates v32 rows" {
+    let stale = ait_raw("example", "Example", ",\"envKind\":\"windows\",\"installed\":false", "")
+    let stale_wsl = ait_raw("example", "Example", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+    let previous = ait_loaded_state([stale], [stale_wsl])
+    assert ait_invalidated(32, previous, "")
+}
+
+test "agent inventory migration invalidates v34 rows before derived capability refresh" {
+    let previous = ait_loaded_state([ait_raw("example", "Example", "", "")], [])
+    assert ait_invalidated(34, previous, "")
+}
+
+test "agent inventory migration invalidates v39 composite inventories and fast declarations" {
+    let stale = ait_raw("example", "Example", "",
+        ",\"models\":[{\"id\":\"regular-a\",\"label\":\"Regular A\"},{\"id\":\"pair-a-medium-fast-b-high\",\"label\":\"Pair A Medium + B High\"}],\"fastModels\":[\"pair-a-medium-fast-b-high\"]")
+    let previous = "{\"agentStatuses\":${ait_list([stale.clone()])},\"wslAgentStatuses\":${ait_list([stale])},\"windowsLoaded\":true,\"wslLoaded\":true,\"unrelatedPersistedField\":{\"savedAt\":\"2026-10-08\"}}"
+    assert ait_invalidated(39, previous, "unrelatedPersistedField")
+}
+
+test "agent inventory migration invalidates v40 v41 fallback inventories while preserving unrelated fields" {
+    let stale = ait_raw("example", "Example", "",
+        ",\"modelFamilies\":[],\"presentationCapabilities\":{\"gui\":{\"models\":[{\"id\":\"pair-one\",\"label\":\"Pair One\"}]}}")
+    for version in [40u64, 41u64] {
+        let previous = "{\"agentStatuses\":${ait_list([stale.clone()])},\"wslAgentStatuses\":${ait_list([stale.clone()])},\"windowsLoaded\":true,\"wslLoaded\":true,\"unrelatedPersistedField\":{\"savedChoice\":\"pair-one\"}}"
+        assert ait_invalidated(version, previous, "savedChoice")
+    }
+}
+
+test "agent inventory migration invalidates v33 parameterized model rows" {
+    let stale = ait_raw("example", "Example", "",
+        ",\"models\":[{\"id\":\"sample-a[context=272k,reasoning=medium]\",\"label\":\"Sample A\"}]")
+    let previous = ait_loaded_state([stale], [])
+    assert ait_invalidated(33, previous, "")
+}
+
+test "agent inventory migration invalidates v17 terminal-only rows" {
+    let stale = ait_raw("example", "Example", "",
+        ",\"presentationModes\":[\"terminal\"]")
+    let previous = ait_loaded_state([stale], [])
+    assert ait_invalidated(17, previous, "")
+}
+
+test "agent inventory migration invalidates v15 rows before live model discovery" {
+    let stale = ait_raw("example", "Example", "",
+        ",\"models\":[{\"id\":\"vendorpath/sample-v4-alpha\",\"label\":\"Sample V4 Alpha\"},{\"id\":\"vendorpath/sample-v4-beta\",\"label\":\"Sample V4 Beta\"}],\"modelSubProvider\":{\"vendorpath/sample-v4-alpha\":\"vendorpath\"}")
+    let previous = ait_loaded_state([stale], [])
+    assert ait_invalidated(15, previous, "")
+}
+
+test "agent inventory migration invalidates v10 terminal auth rows" {
+    let stale = ait_raw("example", "Example",
+        ",\"authState\":\"missing\",\"authMethods\":[{\"id\":\"example-login\",\"name\":\"Example login\",\"type\":\"terminal\"}]",
+        "")
+    let previous = ait_loaded_state([stale], [])
+    assert ait_invalidated(10, previous, "")
+}
+
+test "agent inventory migration invalidates v14 subprovider grouping" {
+    let stale = ait_raw("example", "Example", "",
+        ",\"models\":[{\"id\":\"sample-4.6\",\"label\":\"Sample 4.6\"}],\"subProviders\":[{\"id\":\"owner\",\"label\":\"Owner Models\"},{\"id\":\"other\",\"label\":\"Other models\"}],\"modelSubProvider\":{\"sample-4.6\":\"other\"}")
+    let previous = ait_loaded_state([stale], [])
+    assert ait_invalidated(14, previous, "")
+}
+
+test "agent inventory migration invalidates v8 rows before session-established auth" {
+    let stale = ait_raw("example", "Example",
+        ",\"authState\":\"missing\",\"authMethods\":[{\"id\":\"login\",\"name\":\"Login\"}]",
+        "")
+    let previous = ait_loaded_state([stale], [])
+    assert ait_invalidated(8, previous, "")
+}
+
+test "agent inventory migration invalidates v6 rows" {
+    let stale = ait_raw("example", "Example", "",
+        ",\"models\":[]")
+    let previous = ait_loaded_state([stale], [])
+    assert ait_invalidated(6, previous, "")
+}
+
+test "agent inventory migration invalidates v20 labels in both environments" {
+    let stale = ait_raw("example", "Example", "",
+        ",\"models\":[{\"id\":\"sample-2.5-pro\",\"label\":\"Version 2.5\"}]")
+    let stale_wsl = ait_raw("example", "Example", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"",
+        ",\"models\":[{\"id\":\"sample-2.5-pro\",\"label\":\"Version 2.5\"}]")
+    let previous = ait_loaded_state([stale], [stale_wsl])
+    assert ait_invalidated(20, previous, "")
+}
+
+test "agent inventory migration invalidates v25 model catalogs in both environments" {
+    let stale = ait_raw("example", "Example", "", "")
+    let previous = ait_loaded_state([stale.clone()], [stale])
+    assert ait_invalidated(25, previous, "")
+}
+
+test "agent inventory migration invalidates v29 through v62 account catalogs while preserving unrelated fields" {
+    let stale = ait_raw("example", "Example", "", "")
+    for version in [29u64, 32u64, 33u64, 44u64, 51u64, 52u64, 53u64, 54u64, 55u64, 60u64, 61u64, 62u64] {
+        let previous = "{\"agentStatuses\":${ait_list([stale.clone()])},\"wslAgentStatuses\":${ait_list([stale.clone()])},\"windowsLoaded\":true,\"wslLoaded\":true,\"unrelatedPersistedField\":{\"savedChoice\":\"preserved\"}}"
+        assert ait_invalidated(version, previous, "preserved")
+    }
+}
+
+test "agent inventory migration re-probes v69 effort ownership in both pools" {
+    let stale = ait_raw("delta", "Delta", "",
+        ",\"models\":[{\"id\":\"adaptive\",\"label\":\"Adaptive\"}],\"efforts\":[\"medium\"],\"modelEfforts\":{}")
+    let stale_profile = ait_raw("delta:cached-profile", "Delta Profile", "",
+        ",\"models\":[{\"id\":\"adaptive\",\"label\":\"Adaptive\"}],\"efforts\":[\"medium\"],\"modelEfforts\":{}")
+    let unaffected = ait_raw("unaffected", "Unaffected", "", "")
+    let stale_wsl = ait_raw("delta", "Delta", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"",
+        ",\"models\":[{\"id\":\"adaptive\",\"label\":\"Adaptive\"}],\"efforts\":[\"medium\"],\"modelEfforts\":{}")
+    let previous = ait_loaded_state([stale, stale_profile, unaffected], [stale_wsl])
+    let migrated = agent_inventory_migrate_cache(previous, 69, ait_policies())
+    assert ait_kinds(migrated.windows) == ["unaffected"]
+    assert migrated.wsl.is_empty()
+    assert migrated.has_completed_discovery
+}
+
+test "agent inventory migration retains unchanged v63 v64 v65 v69 inventories" {
+    let native = ait_raw("example", "Example", ",\"envKind\":\"posix\"", "")
+    let wsl = ait_raw("example", "Example", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+    for version in [63u64, 64u64, 65u64, 69u64] {
+        let previous = "{\"agentStatuses\":${ait_list([native.clone()])},\"wslAgentStatuses\":${ait_list([wsl.clone()])},\"windowsLoaded\":true,\"wslLoaded\":true,\"unrelatedPersistedField\":{\"savedChoice\":\"preserved\"}}"
+        let migrated = agent_inventory_migrate_cache(previous, version, ait_policies())
+        assert ait_kinds(migrated.windows) == ["example"]
+        assert ait_kinds(migrated.wsl) == ["example"]
+        assert migrated.windows[0].env_kind is .Some("posix")
+        assert migrated.wsl[0].env_kind is .Some("wsl")
+        assert migrated.wsl[0].env_distro is .Some("Ubuntu")
+        assert migrated.has_completed_discovery
+        assert !ait_bool(migrated.persisted, "windowsLoaded") && !ait_bool(migrated.persisted, "wslLoaded")
+        assert migrated.persisted.contains("unrelatedPersistedField")
+    }
+}
+
+test "agent inventory migration re-probes v87 policy rows across native and WSL pools" {
+    let stale_kinds = ["alpha", "alpha:work", "gamma", "delta", "legacy", "beta", "theta", "theta:profile"]
+    let stale_native: Vec<str> = []
+    let stale_wsl: Vec<str> = []
+    for kind in stale_kinds {
+        stale_native.push(ait_raw(kind, kind, "", ""))
+        stale_wsl.push(ait_raw(kind, kind, ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""))
+    }
+    let kept = ait_raw("unaffected", "Unaffected", "", "")
+    let kept_wsl = ait_raw("unaffected", "Unaffected", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+    let native_all = stale_native.clone()
+    native_all.push(kept.clone())
+    let wsl_all = stale_wsl.clone()
+    wsl_all.push(kept_wsl.clone())
+    let previous = ait_loaded_state(native_all, wsl_all)
+    let migrated = agent_inventory_migrate_cache(previous, 87, ait_policies())
+    assert ait_kinds(migrated.windows) == ["unaffected"]
+    assert ait_kinds(migrated.wsl) == ["unaffected"]
+    assert migrated.has_completed_discovery
+    assert !ait_bool(migrated.persisted, "windowsLoaded") && !ait_bool(migrated.persisted, "wslLoaded")
+}
+
+test "agent inventory migration re-probes v94 rows on v95 migration while keeping other kinds" {
+    let stale = ait_raw("alpha", "Alpha", "", "")
+    let stale_wsl = ait_raw("alpha", "Alpha", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+    let kept = ait_raw("legacy", "Legacy", "", "")
+    let kept_wsl = ait_raw("legacy", "Legacy", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+    let previous = ait_loaded_state([stale, kept], [stale_wsl, kept_wsl])
+    let migrated = agent_inventory_migrate_cache(previous, 94, ait_policies())
+    assert ait_kinds(migrated.windows) == ["legacy"]
+    assert ait_kinds(migrated.wsl) == ["legacy"]
+    assert migrated.windows[0].env_distro.is_none() && migrated.wsl[0].env_distro is .Some("Ubuntu")
+    assert migrated.has_completed_discovery
+    assert !ait_bool(migrated.persisted, "windowsLoaded") && !ait_bool(migrated.persisted, "wslLoaded")
+    assert migrated.persisted.contains("\"hasCompletedDiscovery\":true")
+}
+
+test "agent inventory cache decodes complete and partial inventories with policy filtering" {
+    let complete = agent_inventory_decode_cache(
+        "{\"version\":100,\"windows\":[${ait_raw("unaffected", "Unaffected", "", "")}],\"wsl\":[]}",
+        ait_policies())
+    assert complete.state == "available" && complete.version == 100 && complete.has_version
+    assert complete.from_cache && ait_kinds(complete.windows) == ["unaffected"]
+    let partial = agent_inventory_decode_cache(
+        "{\"version\":100,\"windows\":[${ait_raw("unaffected", "Unaffected", "", "")},${ait_raw("retired-sdk", "Retired SDK", "", "")}],\"wsl\":[]}",
+        ait_policies())
+    assert partial.state == "available" && !partial.from_cache
+    assert ait_kinds(partial.windows) == ["unaffected"]
+    let old = agent_inventory_decode_cache("{\"version\":66,\"windows\":[],\"wsl\":[]}", ait_policies())
+    assert old.state == "incompatible" && old.version == 66 && old.windows.is_empty() && !old.from_cache
+    let future = agent_inventory_decode_cache("{\"version\":101,\"windows\":[],\"wsl\":[]}", ait_policies())
+    assert future.state == "incompatible"
+    let invalid = agent_inventory_decode_cache("{\"version\":0,\"windows\":[]}", ait_policies())
+    assert invalid.state == "invalid" && !invalid.has_version
+}
+
+test "agent inventory cache decode filters environment pools and fills legacy WSL identity" {
+    let windows_wsl_row = ait_raw("example", "Example", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", "")
+    let windows_native = ait_raw("example", "Example", "", "")
+    let legacy_wsl = ait_raw("example", "Example", "", "")
+    let decoded = agent_inventory_decode_cache(
+        "{\"version\":95,\"windows\":[${windows_wsl_row},${windows_native},{\"bad\":true}],\"wsl\":[${legacy_wsl}]}",
+        ait_policies())
+    assert decoded.state == "available" && decoded.from_cache
+    assert ait_kinds(decoded.windows) == ["example"] && decoded.windows[0].env_kind.is_none()
+    assert ait_kinds(decoded.wsl) == ["example"] && decoded.wsl[0].env_kind is .Some("wsl")
+    assert decoded.wsl[0].raw.contains("\"envKind\":\"wsl\"")
+    let missing_wsl = agent_inventory_decode_cache("{\"version\":95,\"windows\":[]}", ait_policies())
+    assert missing_wsl.state == "available" && missing_wsl.windows.is_empty() && missing_wsl.wsl.is_empty() && missing_wsl.from_cache
+}
+
+test "agent inventory cache decode migrates setting definitions and strips unknown metadata fields" {
+    let old_defs = "[{\"key\":\"flag\",\"type\":\"legacy\",\"envVar\":\"SAMPLE_FLAG\",\"label\":\"Flag\",\"description\":\"\",\"default\":true},{\"key\":\"mode\",\"type\":\"select\",\"envVar\":\"SAMPLE_MODE\",\"label\":\"Mode\",\"description\":\"\",\"default\":\"a\",\"options\":[{\"id\":\"a\",\"label\":\"A\"}]}]"
+    let meta = "{\"authenticatedAs\":\"fixture\",\"apiKey\":\"secret\",\"connectedProviders\":[{\"label\":\"Sample\",\"detail\":\"Organization\",\"token\":\"hidden\"}]}"
+    let caps = ait_caps("").replace("\"settingDefs\":[]", "\"settingDefs\":$old_defs")
+    let raw = "{\"kind\":\"example\",\"label\":\"Example\",\"installed\":true,\"authState\":\"authenticated\",\"providerMetadata\":$meta,\"capabilities\":$caps}"
+    let decoded = agent_inventory_decode_cache("{\"version\":100,\"windows\":[$raw],\"wsl\":[]}", ait_policies())
+    assert decoded.state == "available" && decoded.windows.len() == 1
+    let status = decoded.windows[0]
+    assert status.provider_metadata == "{\"authenticatedAs\":\"fixture\",\"connectedProviders\":[{\"label\":\"Sample\",\"detail\":\"Organization\"}]}"
+    assert !status.raw.contains("apiKey") && !status.raw.contains("secret") && !status.raw.contains("token") && !status.raw.contains("hidden")
+    assert status.raw.contains("\"type\":\"toggle\"") && status.raw.contains("\"env\":{\"SAMPLE_FLAG\":\"1\"}")
+    assert status.raw.contains("\"type\":\"select\"")
+}
+
+test "agent inventory status target equality keeps WSL distro identity separate from native" {
+    let native = agent_inventory_status_parse(ait_raw("example", "Example", "", ""))
+    let .Some(native_status) = native else { assert false; return }
+    let posix = agent_inventory_status_parse(ait_raw("example", "Example", ",\"envKind\":\"posix\"", ""))
+    let .Some(posix_status) = posix else { assert false; return }
+    let ubuntu = agent_inventory_status_parse(ait_raw("example", "Example", ",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\"", ""))
+    let .Some(ubuntu_status) = ubuntu else { assert false; return }
+    let legacy_wsl = agent_inventory_status_parse(ait_raw("example", "Example", ",\"envKind\":\"wsl\"", ""))
+    let .Some(legacy_status) = legacy_wsl else { assert false; return }
+    let debian = agent_inventory_status_parse(ait_raw("example", "Example", ",\"envKind\":\"wsl\",\"envDistro\":\"Debian\"", ""))
+    let .Some(debian_status) = debian else { assert false; return }
+    assert agent_inventory_target_equal(native_status, posix_status)
+    assert !agent_inventory_target_equal(native_status, ubuntu_status)
+    assert agent_inventory_target_equal(ubuntu_status, ubuntu_status)
+    assert !agent_inventory_target_equal(ubuntu_status, debian_status)
+    assert !agent_inventory_target_equal(legacy_status, native_status)
+    assert agent_inventory_target_equal(legacy_status, legacy_status)
+}
+
+test "agent inventory policy compatibility matches profile prefixes and retired kind prefixes" {
+    let policies = ait_policies()
+    assert !agent_inventory_policy_compatible("alpha", 99, policies)
+    assert !agent_inventory_policy_compatible("alpha:profile", 99, policies)
+    assert agent_inventory_policy_compatible("alpha", 100, policies)
+    assert agent_inventory_policy_compatible("alpha:profile", 100, policies)
+    assert !agent_inventory_policy_compatible("retired-alpha", 100, policies)
+    assert !agent_inventory_policy_compatible("retired-alpha:sub", 100, policies)
+    assert agent_inventory_policy_compatible("unaffected", 67, policies)
+    assert !agent_inventory_policy_compatible("gamma:work", 96, policies)
+}
+
+test "agent inventory status equality detects field changes while ignoring object key order" {
+    let base = ait_raw("example", "Example", ",\"version\":\"1.0\"", "")
+    let reordered = "{\"capabilities\":${ait_caps("")},\"authState\":\"authenticated\",\"installed\":true,\"label\":\"Example\",\"kind\":\"example\",\"version\":\"1.0\"}"
+    let left = agent_inventory_status_parse(base)
+    let right = agent_inventory_status_parse(reordered)
+    let .Some(a) = left else { assert false; return }
+    let .Some(b) = right else { assert false; return }
+    assert agent_inventory_status_equal(a, b)
+    let changed_version = agent_inventory_status_parse(ait_raw("example", "Example", ",\"version\":\"2.0\"", ""))
+    let .Some(c) = changed_version else { assert false; return }
+    assert !agent_inventory_status_equal(a, c)
+    let slash_one = agent_inventory_status_parse(ait_raw("example", "Example", "",
+        ",\"slashCommands\":[{\"id\":\"review\",\"label\":\"Review\",\"description\":\"first\"}]"))
+    let slash_two = agent_inventory_status_parse(ait_raw("example", "Example", "",
+        ",\"slashCommands\":[{\"id\":\"review\",\"label\":\"Review\",\"description\":\"second\"}]"))
+    let .Some(s1) = slash_one else { assert false; return }
+    let .Some(s2) = slash_two else { assert false; return }
+    assert !agent_inventory_status_equal(s1, s2)
+    assert !agent_inventory_capabilities_equal(a.capabilities, s1.capabilities)
+}
+
+// The generated file contains only opaque IDs, thresholds and results of
+// the registered renderer migration. Preserve the profile separator so a
+// retired family also covers its descendants.
+test "agent inventory applies every registered migration across native and WSL pools" {
+    let source=provide {std.sys.Host} {std.sys.Fs.read_text("contracts/status-policies.json")?}
+    let row=std.json.Cursor.new(source)
+    assert row.field("storageKey")?.as_str()?==BROWSER_OWNER_STATUS_KEY
+    assert row.field("version")?.as_u64()?==AGENT_INVENTORY_STORE_VERSION
+    assert row.field("minimum")?.as_u64()?==AGENT_INVENTORY_MIN_HOST_CACHE_VERSION
+    assert row.field("current")?.as_u64()?==AGENT_INVENTORY_HOST_CACHE_VERSION
+    let declarations=row.field("rows")?
+    let policies:Vec<AgentInventoryCachePolicy> = []
+    while declarations.next_elem()? is .Some(entry) {
+        policies.push(AgentInventoryCachePolicy {
+            kind:entry.field("id")?.as_str()?,minimum_version:entry.field("minimum")?.as_u64()?,
+            retired_kinds:entry.field("retired")?.decode<Vec<str>>()?
+        })
+    }
+    assert !policies.is_empty()
+    let subjects=row.field("ids")?.decode<Vec<str>>()?
+    assert subjects.len()>2*policies.len()
+    let items:Vec<str> = []
+    for name in subjects {items.push(ait_raw(name,"Sample","",""))}
+    let previous=ait_loaded_state(items,items)
+    let matrix=row.field("matrix")?
+    let next=0u64
+    while matrix.next_elem()? is .Some(check) {
+        let version=check.field("from")?.as_u64()?
+        assert version==next
+        next+=1
+        assert agent_inventory_host_cache_version(version)==check.field("host")?.as_u64()?
+        let expected=check.field("retained")?.decode<Vec<str>>()?
+        let result=agent_inventory_migrate_cache(previous,version,policies)
+        assert ait_kinds(result.windows)==expected
+        assert ait_kinds(result.wsl)==expected
+        for item in result.wsl {assert item.env_kind==.Some("wsl")}
+        assert result.has_completed_discovery && ait_bool(result.persisted,"hasCompletedDiscovery")
+        assert !ait_bool(result.persisted,"windowsLoaded") && !ait_bool(result.persisted,"wslLoaded")
+    }
+    assert next==AGENT_INVENTORY_STORE_VERSION+2
+}

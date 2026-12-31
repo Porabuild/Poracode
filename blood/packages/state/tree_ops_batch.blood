@@ -1,0 +1,176 @@
+namespace state
+
+priv fn tree_ops_to_loader_start(mut ops: TreeOps, mut c: Connection, loader_id: u64, now_ms: u64) {
+    if loader_id == 0 || loader_id > ops.loaders.len() { return }
+    let li = loader_id - 1
+    if ops.loaders[li].disposed { return }
+    if ops.loaders[li].needs_retry {
+        if c.phase != .Live { return }
+        ops.loaders[li].needs_retry = false
+        ops.loaders[li].epoch = c.epoch
+        ops.loaders[li].host = c.host_id.clone()
+    }
+    if !tree_ops_to_loader_is_current(ops, li) { return }
+    if !ops.loaders[li].visible { return }
+    if ops.loaders[li].running { return }
+    if ops.loaders[li].pending_paths.is_empty() &&
+        !(ops.loaders[li].pending_refresh && ops.loaders[li].timer_due.is_none()) {
+        return
+    }
+    tree_ops_to_loader_step(mut ops, mut c, loader_id, now_ms)
+}
+
+priv fn tree_ops_to_loader_finish(mut ops: TreeOps, li: u64) {
+    let current = tree_ops_to_loader_is_current(ops, li)
+    if current {
+        let visible = ops.loaders[li].visible
+        let idle = ops.loaders[li].pending_paths.is_empty() && !ops.loaders[li].pending_refresh
+        if !visible || idle { tree_ops_to_loader_clear_loading(mut ops, li) }
+    }
+    ops.loaders[li].running = false
+}
+
+priv fn tree_ops_to_loader_step(mut ops: TreeOps, mut c: Connection, loader_id: u64, now_ms: u64) {
+    if loader_id == 0 || loader_id > ops.loaders.len() { return }
+    let li = loader_id - 1
+    loop {
+        if li >= ops.loaders.len() { break }
+        if ops.loaders[li].disposed {
+            ops.loaders[li].running = false
+            break
+        }
+        if ops.loaders[li].batch is .Some(_) {
+            let batch_opt = std.mem.replace(mut ops.loaders[li].batch, .None)
+            let .Some(batch) = batch_opt else { break }
+            let settled = for req in batch.requests {
+                if !req.settled { break false }
+            } else { true }
+            if !settled {
+                ops.loaders[li].batch = .Some(move batch)
+                break
+            }
+            if !tree_ops_to_loader_is_current(ops, li) {
+                ops.loaders[li].running = false
+                break
+            }
+            if batch.revision == ops.loaders[li].revision {
+                for req in move batch.requests {
+                    if req.ok {
+                        let path = req.path.clone()
+                        ops.tree.put_entries(path, move req.entries)
+                    } else {
+                        let message = req.message.clone()
+                        ops.notices.push(TreeOpsNotice { message })
+                    }
+                }
+            }
+            continue
+        }
+        if !tree_ops_to_loader_is_current(ops, li) {
+            ops.loaders[li].running = false
+            break
+        }
+        if !ops.loaders[li].visible {
+            tree_ops_to_loader_finish(mut ops, li)
+            break
+        }
+        if ops.loaders[li].pending_refresh && ops.loaders[li].timer_due.is_none() {
+            tree_ops_to_queue_refresh_paths(mut ops, li)
+        }
+        if ops.loaders[li].pending_paths.is_empty() {
+            tree_ops_to_loader_finish(mut ops, li)
+            break
+        }
+        ops.loaders[li].running = true
+        let paths = tree_ops_to_take_paths(mut ops, li)
+        let request_revision = ops.loaders[li].revision
+        for i in 0..paths.len() {
+            let path = paths[i].clone()
+            ops.loaders[li].loading_paths.insert(path.clone(), true)
+            ops.tree.set_loading(path, true)
+        }
+        let batch = TreeOpsBatch { revision: request_revision }
+        for i in 0..paths.len() {
+            let path = paths[i].clone()
+            if path.is_empty() {
+                let attach = tree_ops_to_root_attach_loader(mut ops, mut c, li, request_revision)
+                if !attach.error.is_empty() {
+                    batch.requests.push(TreeOpsBatchRequest {
+                        path: "", root: true, settled: true, ok: false, message: attach.error.clone()
+                    })
+                } else {
+                    batch.requests.push(TreeOpsBatchRequest {
+                        path: "", root: true, root_request_id: attach.request_id
+                    })
+                }
+            } else {
+                let payload = protocol.tree_ops_list_payload(ops.loaders[li].location, path) catch {
+                    std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+                    protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+                    protocol.Rejection.Limit | protocol.Rejection.Transport => {
+                        batch.requests.push(TreeOpsBatchRequest {
+                            path: path.clone(), settled: true, ok: false, message: "invalid-request"
+                        })
+                        continue
+                    }
+                }
+                let call = tree_ops_to_call(mut c, "listProjectTree", payload)
+                if call.token == 0 {
+                    batch.requests.push(TreeOpsBatchRequest {
+                        path: path.clone(), settled: true, ok: false, message: call.error.clone()
+                    })
+                } else {
+                    batch.requests.push(TreeOpsBatchRequest {
+                        path: path.clone(), token: call.token
+                    })
+                }
+            }
+        }
+        ops.loaders[li].batch = .Some(move batch)
+        continue
+    }
+}
+
+priv fn tree_ops_to_loader_load(mut ops: TreeOps, mut c: Connection, li: u64, move paths: Vec<str>, now_ms: u64) {
+    if li >= ops.loaders.len() || ops.loaders[li].disposed { return }
+    if !tree_ops_to_loader_is_current(ops, li) { return }
+    let overlap = false
+    for path in paths {
+        if ops.loaders[li].loading_paths.contains(path) { overlap = true }
+    }
+    if overlap {
+        ops.loaders[li].revision += 1
+        let location = ops.loaders[li].location.clone()
+        tree_ops_to_invalidate_project_root(mut ops, location)
+        let loading_keys: Vec<str> = []
+        for i in 0..ops.loaders[li].loading_paths.len() {
+            if ops.loaders[li].loading_paths.key_view_at(i) is .Some(key) { loading_keys.push(key.to_owned()) }
+        }
+        for key in move loading_keys { ops.loaders[li].pending_paths.insert(key, true) }
+    }
+    for path in move paths { ops.loaders[li].pending_paths.insert(path, true) }
+    tree_ops_to_loader_start(mut ops, mut c, li + 1, now_ms)
+}
+
+priv fn tree_ops_to_loader_refresh(mut ops: TreeOps, mut c: Connection, loader_id: u64, now_ms: u64) {
+    if loader_id == 0 || loader_id > ops.loaders.len() { return }
+    let li = loader_id - 1
+    if ops.loaders[li].disposed || !tree_ops_to_loader_is_current(ops, li) { return }
+    ops.loaders[li].revision += 1
+    let location = ops.loaders[li].location.clone()
+    tree_ops_to_invalidate_project_root(mut ops, location)
+    ops.loaders[li].timer_due = .None
+    tree_ops_to_queue_refresh_paths(mut ops, li)
+    tree_ops_to_loader_start(mut ops, mut c, loader_id, now_ms)
+}
+
+priv fn tree_ops_to_view_reload_paths(
+    mut ops: TreeOps, mut c: Connection, vi: u64, move paths: Vec<str>, now_ms: u64,
+) {
+    if vi >= ops.views.len() { return }
+    if ops.tree.root_key != ops.views[vi].root_key { return }
+    if ops.views[vi].sub_loader == 0 { return }
+    let loader_id = ops.views[vi].sub_loader
+    if loader_id == 0 || loader_id > ops.loaders.len() { return }
+    tree_ops_to_loader_load(mut ops, mut c, loader_id - 1, move paths, now_ms)
+}

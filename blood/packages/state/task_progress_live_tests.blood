@@ -1,0 +1,141 @@
+namespace state
+
+priv fn tp_runtime(thread:str,items:str)->str {
+    "[{\"type\":\"background_tasks.changed\",\"threadId\":${std.json.encode(thread)},\"tasks\":[$items]}]"
+}
+
+priv fn tp_history(snapshot_seq:u64,tasks:str)->str
+    needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    let base=std.sys.Fs.read_text("../protocol/remote/v3/fixtures/thread-history.json")?
+    base.replace("\"snapshotSeq\": 42,",
+        "\"snapshotSeq\": $snapshot_seq,\n  \"backgroundTasks\": $tasks,")
+}
+
+priv fn tp_history_connection()->Connection {
+    let c=Connection.new()
+    c.timeline=Timeline.new("thread-fixture-001","")
+    c.phase=.Live
+    c.socket=17
+    c.scopes=protocol.ALL_SCOPES
+    c.grant.access="token"
+    c.host_id="host-1"
+    c.endpoint="https://example.test"
+    c.nonce="client-1"
+    c.epoch=7
+    c.wall_ms=2000
+    move c
+}
+
+test "live task deltas stay on their socket owner across a grouped exit and a reused thread label" {
+    let c=Connection.new()
+    c.timeline=Timeline.new("a","")
+    c.phase=.Live
+    c.socket=22
+    c.wall_ms=2000
+    let a=tp_runtime("a",r#"{"taskId":"b1","kind":"command","description":"run","startedAt":1000}"#)
+    let b=tp_runtime("b",r#"{"taskId":"b1","kind":"command","description":"test","startedAt":1000}"#)
+    let message="{\"type\":\"event\",\"seq\":1,\"event\":{\"type\":\"thread-runtime-events-multi\",\"batches\":[{\"threadId\":\"a\",\"events\":$a},{\"threadId\":\"b\",\"events\":$b}]}}"
+    assert c.receive(c.epoch,c.socket,true,101,message,"")
+    let first=task_progress_active_tasks(c.progress,"a")
+    let second=task_progress_active_tasks(c.progress,"b")
+    assert first.len()==1 && first[0].description=="run"
+    assert second.len()==1 && second[0].description=="test"
+    let invalid=tp_runtime("a","{\"taskId\":false}")
+    let drained=tp_runtime("b","")
+    let wrong="{\"type\":\"event\",\"seq\":2,\"event\":{\"type\":\"thread-runtime-events-multi\",\"batches\":[{\"threadId\":\"b\",\"events\":$drained},{\"threadId\":\"a\",\"events\":$invalid}]}}"
+    assert !c.receive(c.epoch,c.socket,true,101,wrong,"")
+    assert c.cursor==1 && task_progress_has_active(c.progress,"a")
+    assert task_progress_has_active(c.progress,"b")
+    assert task_progress_finished_for_thread(c.progress,"b").is_empty()
+    c.runtime_batch("a",2,r#"[{"type":"session.exited","threadId":"a"}]"#)?
+    assert !task_progress_has_active(c.progress,"a") && task_progress_has_active(c.progress,"b")
+    let done=task_progress_finished_for_thread(c.progress,"a")
+    assert done.len()==1 && done[0].status=="stopped" && done[0].finished_at==2000.0
+    c.runtime_batch("b",3,tp_runtime("b",""))?
+    let finished=task_progress_finished_for_thread(c.progress,"b")
+    assert finished.len()==1 && finished[0].status=="completed"
+}
+
+test "history snapshot uses the original cut and keeps newer live task transitions" {
+    let thread="thread-fixture-001"
+    let snapshot_tasks=r#"[{"taskId":"snapshot","kind":"command","description":"snapshot","startedAt":100}]"#
+    let snapshot=provide {std.sys.Host} {tp_history(42,snapshot_tasks)?}
+
+    let c=tp_history_connection()
+    c.read_thread(thread)?
+    let .Some(read)=c.take() else {assert false;return}
+    let live=r#"{"taskId":"live","kind":"command","description":"live","startedAt":200}"#
+    c.runtime_batch(thread,43,tp_runtime(thread,live))?
+    assert c.accept(read,200,snapshot,"")
+    let active=task_progress_active_tasks(c.progress,thread)
+    assert active.len()==1 && active[0].task_id=="live"
+    assert task_progress_finished_for_thread(c.progress,thread).is_empty()
+    assert c.timeline.seq==43 && c.timeline.cut==42
+
+    let c2=tp_history_connection()
+    c2.read_thread(thread)?
+    let .Some(read2)=c2.take() else {assert false;return}
+    let delta=r#"[{"type":"content.delta","threadId":"thread-fixture-001","itemId":"item-fixture-assistant","stream":"assistant_text","delta":" live"}]"#
+    c2.runtime_batch(thread,43,delta)?
+    assert c2.accept(read2,200,snapshot,"")
+    assert task_progress_active_tasks(c2.progress,thread).is_empty()
+    assert task_progress_finished_for_thread(c2.progress,thread).is_empty()
+
+    let c3=tp_history_connection()
+    c3.read_thread(thread)?
+    let .Some(read3)=c3.take() else {assert false;return}
+    assert c3.accept(read3,200,snapshot,"")
+    let snapshot_active=task_progress_active_tasks(c3.progress,thread)
+    assert snapshot_active.len()==1 && snapshot_active[0].task_id=="snapshot"
+}
+
+test "retiring a stale task must not consume a coincident token from another host" {
+    let c=Connection.new()
+    let graph=provide {std.sys.Host} {std.sys.Fs.read_text("contracts/v3.schema")?}
+    assert c.install_contract(graph)
+    c.host_id="host"
+    c.nonce="changed-client"
+    c.endpoint="https://target.test"
+    c.epoch=3
+    c.phase=.Live
+    c.scopes=protocol.ALL_SCOPES
+    c.grant.access="session"
+    let key=c.request_json("agent-statuses",Command {})?
+    let former=TreeAuthority {host:c.host_id.clone(),client:"old-client",endpoint:c.endpoint.clone(),epoch:c.epoch}
+    task_progress_retire_call(mut c,former,key)
+    let .Some(actual)=c.take() else {assert false;return}
+    assert actual.serial==key && c.accept(actual,400,r#"{"error":{"code":"invalid","message":"retry"}}"#,"")
+    assert c.receipt(key) is .Some(r) && r.code==400
+    assert c.receipts_idle()
+}
+
+test "an old read after switching threads cannot resurrect a drained task or erase a live replacement" {
+    let thread="thread-fixture-001"
+    let current=r#"{"taskId":"current","kind":"command","description":"replacement","startedAt":200}"#
+    let stale=r#"[{"taskId":"stale","kind":"command","description":"stale","startedAt":100}]"#
+    let snapshot=provide {std.sys.Host} {tp_history(42,stale)?}
+    for empty in [true,false] {
+        let c=tp_history_connection()
+        c.runtime_batch(thread,43,tp_runtime(thread,current))?
+        c.read_thread("away")?
+        let .Some(away)=c.take() else {assert false;return}
+        assert away.operation=="thread-history"
+        if empty {c.runtime_batch(thread,44,tp_runtime(thread,""))?}
+        // Retiring a superseded read must not publish the prior thread's response.
+        c.read_thread(thread)?
+        assert c.accept(away,503,r#"{"code":"offline"}"#,"")
+        assert c.pin.is_empty() && c.timeline.thread==thread && c.timeline.loading
+        let .Some(back)=c.take() else {assert false;return}
+        assert back.operation=="thread-history" && back.path.contains(thread)
+        assert c.accept(back,200,snapshot,"")
+        let active=task_progress_active_tasks(c.progress,thread)
+        if empty {
+            assert active.is_empty()
+            let finished=task_progress_finished_for_thread(c.progress,thread)
+            assert finished.len()==1 && finished[0].task_id=="current"
+        } else {
+            assert active.len()==1 && active[0].task_id=="current"
+            assert task_progress_finished_for_thread(c.progress,thread).is_empty()
+        }
+    }
+}

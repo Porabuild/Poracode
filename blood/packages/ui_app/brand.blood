@@ -1,0 +1,71 @@
+namespace ui_app
+
+/// Draw the three paths from branding/assets/poracode-icon.svg in local points.
+/// This keeps the mark sharp without an OS icon lookup or external texture.
+priv fn logo(mut ctx: ui.canvas.Ctx) {
+    let white = poraui.ink(poraui.core.rgba32(default_paint(true).brand_ink))
+    let top = ui.canvas.StrokeStyle { width: 7.1875, ink: white }
+    ctx.line(ui.canvas.Pt.new(32.1875, 23.4375), ui.canvas.Pt.new(32.1875, 57.03125),
+        ui.canvas.StrokeStyle { width: 9.375, ink: white })
+    ctx.line(ui.canvas.Pt.new(36.0, 27.03125), ui.canvas.Pt.new(43.4375, 27.03125), top)
+    ctx.line(ui.canvas.Pt.new(36.0, 43.59375), ui.canvas.Pt.new(43.4375, 43.59375), top)
+    ctx.arc(ui.canvas.Pt.new(43.4375, 35.3125), 8.28125, -std.f32.TAU * 0.25, std.f32.TAU * 0.25, top)
+    ctx.arc(ui.canvas.Pt.new(49.6875, 54.21875), 1.75, 0.0, std.f32.TAU,
+        ui.canvas.StrokeStyle { width: 3.6875, ink: poraui.ink(poraui.core.rgba32(default_paint(true).brand_dot)) })
+}
+
+pub fn app_icon(mut v: ui.View<Msg>) {
+    let paint = default_paint(true)
+    let rim = v.style(ui.Style {
+        radius: 29.6, border_w: 1.0
+        border: .Some(poraui.ink(poraui.core.with_alpha(poraui.core.rgba32(paint.brand_dot), 0.42)))
+        shadow_alpha: 0.18, shadow_blur: 22.0, shadow_dy: 4.0
+    })
+    let outside = v.style(ui.Style {
+        bg: .Some(poraui.ink(poraui.core.rgba32(paint.brand_tile))), radius: 24.8
+    })
+    v.col("icon", ui.Box { w: .Fixed(96.0), h: .Fixed(96.0), align: .Center, justify: .Center }) { mut v =>
+        v.col("ring", ui.Box { w: .Fixed(86.0), h: .Fixed(86.0), style: rim, align: .Center, justify: .Center }) { mut v =>
+            v.col("tile", ui.Box { w: .Fixed(80.0), h: .Fixed(80.0), style: outside, align: .Center, justify: .Center }) { mut v =>
+                v.canvas_static("mark", ui.Size { w: 80.0, h: 80.0 }) { mut ctx => logo(mut ctx) }
+            }
+        }
+    }
+}
+
+pub fn wordmark(mut v: ui.View<Msg>, t: poraui.theme.Theme, size: f32) {
+    let diameter = size * 0.18
+    let dot = v.style(ui.Style { bg: .Some(poraui.ink(t.accent)), radius: diameter })
+    if size >= 28.0 {
+        let line = size * (if size == 28.0 { 1.25 } else { 1.15 })
+        let face = ui.Font { size_pt: size, line_height: line, trim_line_height: false,
+            explicit_face: true, face: ui.FACE_BOLD, letter_spacing: -size * 0.025 }
+        let style = ui.Style { color: .Some(poraui.ink(t.foreground)), font: face, skip_text_measure: true }
+        // A wordmark is a single heading for assistive technology. Its
+        // painted fragments have different font weights and no spoken gap.
+        v.stack("title", ui.Box { w: .Fixed(size * 4.8), h: .Fixed(line) }) { mut v =>
+            v.text_box("heading", "Poracode", .Fill, .Fill, v.style(ui.Style {
+                color: .Some(ui.Color.clear()), skip_text_measure: true
+            }))
+            v.describe_heading()
+            v.row("art", ui.Box { w: .Hug, h: .Fixed(line), align: .Center }) { mut v =>
+                v.decorative()
+                v.text_box("name", "Pora", .Fixed(size * 2.15), .Fixed(line), v.style(style))
+                v.col("separator", ui.Box { w: .Fixed(size * 0.37), h: .Fixed(size), pad: ui.Insets { top: size * 0.735, left: size * 0.13 } }) { mut v =>
+                    v.col("dot", ui.Box { w: .Fixed(diameter), h: .Fixed(diameter), style: dot }) { mut _v => () }
+                }
+                let suffix = ui.Font { face: ui.FACE_SEMIBOLD, ..face }
+                v.text_box("suffix", "code", .Fixed(size * 2.28), .Fixed(line), v.style(ui.Style { font: suffix, ..style }))
+            }
+        }
+        return
+    }
+    v.row("title", ui.Box { w: .Hug, align: .Center }) { mut v =>
+        poraui.text(mut v, "name", "Pora", t, poraui.Text { face: ui.FACE_BOLD, width: .Fixed(size * 2.25), align: .Right, size })
+        v.col("separator", ui.Box { w: .Fixed(size * 0.37), h: .Fixed(size), align: .Center, pad: ui.Insets { top: size * 0.68 } }) { mut v =>
+            v.col("dot", ui.Box { w: .Fixed(diameter), h: .Fixed(diameter), style: dot }) { mut _v => }
+        }
+        poraui.text(mut v, "suffix", "code", t, poraui.Text { face: ui.FACE_SEMIBOLD, width: .Fixed(size * 2.45), size })
+    }
+    v.describe_heading()
+}

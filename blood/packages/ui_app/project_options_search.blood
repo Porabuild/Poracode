@@ -1,0 +1,38 @@
+namespace ui_app
+
+priv fn po_search(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, compact_mode: bool) {
+    let p = s.project_options
+    let .Some(data) = p.data else { return }
+    po_heading(s, mut v, t, "Search", 8.0)
+    row_desc(s, mut v, "description", s.catalog.text("Project-specific overrides on top of the global search settings."), compact_mode)
+    v.spacer("gap", .Hug, .Fixed(24.0))
+    po_scope_heading(s, mut v, t, "shared")
+    let global = protocol.search_project(s.connection.settings, false)
+    let note = if data.has_use_ignore {
+        s.catalog.text("Overriding the global setting for this project.").to_owned()
+    } else {
+        s.catalog.text("Inheriting the global setting (currently {0}).").to_owned()
+            .replace("{0}", s.catalog.text(if global.use_ignore_files { "on" } else { "off" }).to_owned())
+    }
+    let props = ExcludeBodyProps {
+        use_ignore_files: if data.has_use_ignore { data.use_ignore_files } else { global.use_ignore_files }
+        note: move note
+        reset_ignore_files: data.has_use_ignore
+        value: protocol.project_search_entries(data.search_exclude)
+        baseline: protocol.search_baseline(global.exclude)
+        draft: p.search_pattern_draft.clone()
+        disabled: p.search_pending() || !s.connection.permits("project-command") || s.connection.phase != .Live
+    }
+    let width = project_section_width(s, v.width())
+    v.col("rows", ui.Box { gap: 20.0 }) { mut v =>
+        exclude_body(s, mut v, width, props) { move action =>
+            .ProjectOptions(match action {
+                .SetIgnoreFiles { value } => .SetUseIgnore { value }
+                .ResetIgnoreFiles => .ResetUseIgnore
+                .EditPattern { value } => .EditSearchPattern { value }
+                .AddPattern => .AddSearchPattern
+                .RemovePattern { pattern } => .RemoveSearchPattern { pattern }
+            })
+        }
+    }
+}

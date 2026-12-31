@@ -1,0 +1,170 @@
+namespace state
+
+/// A snapshot for the currently visible panel. Slots and ephemeral
+/// effects expire on departure, re-pairing and an owner or scope change.
+pub struct Ports {
+    pub open:bool=false
+    pub local:bool=false
+    pub data:PortPanel=PortPanel {}
+    pub local_view:PortPanelLocalView=PortPanelLocalView {}
+    pub remote_view:PortPanelForwardView=PortPanelForwardView {}
+    pub header:PortPanelHeaderView=PortPanelHeaderView {}
+    pub revision:u64=0
+    pub toast:str=""
+    pub severity:PortPanelToastLevel=.Success
+    pub compact:bool=false
+    priv until:u64=0
+    priv host:str=""
+    priv endpoint:str=""
+    priv client:str=""
+    priv epoch:u64=0
+    priv scopes:u64=0
+    priv rendered:u64=0
+    priv lang:str=""
+}
+
+pub fn Ports.new() -> Ports {Ports {}}
+
+pub fn Ports.overlay(p:Ports) -> bool {
+    p.open && (p.compact || p.modal())
+}
+
+pub fn Ports.owns(p:Ports,c:Connection) -> bool {
+    p.open && p.host==c.host_id && p.endpoint==c.endpoint && p.client==c.nonce &&
+        p.epoch==c.epoch && p.scopes==c.scopes && c.phase==.Live
+}
+
+pub fn Ports.deadline(p:Ports) -> u64 {
+    if !p.open {return 0}
+    let due=p.data.forward.deadline()
+    if due==0 {return p.until}
+    if p.until==0 {return due}
+    std.num.min(due,p.until)
+}
+
+pub fn Ports.close(mut p:Ports,mut c:Connection) {
+    if !p.open {return}
+    p.data.leave_forward(mut c)
+    p.data.leave_local()
+    p.data.chrome=PortPanelChrome {}
+    // Keep counters monotone across unmounts so a slow local scan
+    // cannot satisfy the first read of a reopened panel.
+    p.open=false
+    p.local_view=PortPanelLocalView {}
+    p.remote_view=PortPanelForwardView {}
+    p.header=PortPanelHeaderView {}
+    p.toast=""
+    p.until=0
+    p.host=""
+    p.client=""
+    p.endpoint=""
+    p.lang=""
+    p.revision+=1
+}
+
+priv fn port_server(c:Connection) -> PortPanelServer {
+    let entry=PortPanelServer {key:c.host_id.clone(),label:c.label.clone(),endpoint:c.endpoint.clone()}
+    if c.permits("ports-read") {entry.scopes.push("ports:forward")}
+    if c.descriptor is .Some(host) {
+        entry.browser_forward=host.browser_forward
+        entry.host_mode=host.mode.clone()
+    }
+    move entry
+}
+
+/// Ownership of local listeners is distinct from a grant to forward
+/// ports on a paired machine. A stale operation may never change sides.
+pub fn Ports.show(mut p:Ports,mut c:Connection,local:bool,labels:Catalog) {
+    p.close(mut c)
+    if c.phase!=.Live || c.host_id.is_empty() || c.endpoint.is_empty() || c.nonce.is_empty() {return}
+    p.open=true
+    p.local=local
+    p.host=c.host_id.clone()
+    p.client=c.nonce.clone()
+    p.endpoint=c.endpoint.clone()
+    p.scopes=c.scopes
+    p.epoch=c.epoch
+    p.refresh(mut c,labels)
+}
+
+pub fn Ports.set_size(mut p:Ports,compact:bool,labels:Catalog) {
+    if !p.open || compact==p.compact {return}
+    p.compact=compact
+    p.data.forward.compact=compact
+    p.lang=""
+    p.publish(labels)
+}
+
+fn Ports.publish(mut p:Ports,labels:Catalog) {
+    let rev=if p.local {p.data.local.revision} else {p.data.forward.revision}
+    if p.rendered==rev && p.lang==labels.locale {return}
+    p.data.sync_chrome()
+    if p.local {p.local_view=port_panel_local_view(p.data.local,labels)}
+    else {
+        p.remote_view=port_panel_forward_view(p.data.forward,labels)
+        p.remote_view.active_heading=std.text.upper(p.remote_view.active_heading)
+        p.remote_view.detected_heading=std.text.upper(p.remote_view.detected_heading)
+    }
+    p.header=p.data.header_view(p.local,p.data.forward.server,labels)
+    p.lang=labels.locale.clone()
+    p.rendered=rev
+    p.revision+=1
+}
+
+pub fn Ports.refresh(mut p:Ports,mut c:Connection,labels:Catalog) {
+    if !p.open {return}
+    if !p.owns(c) {
+        p.close(mut c)
+        return
+    }
+    let now=c.clock()
+    if p.until!=0 && now>=p.until {
+        p.until=0
+        p.toast=""
+        p.revision+=1
+    }
+    if p.local {
+        if !p.data.local.active || p.data.local.refresh_seen!=p.data.chrome.refresh_version {
+            let authority=PortPanelLocalOwner {managed:true,host:c.host_id.clone(),
+                client:c.nonce.clone(),epoch:c.epoch,session_revision:c.credential_revision}
+            p.data.update_local(authority,PortPanelLocalUpdate {can_open_in_app:false})
+        }
+    } else {
+        let f=p.data.forward
+        if !f.active || f.start_pending || !f.jobs.is_empty() ||
+            f.manual_seen!=p.data.chrome.manual_forward_version || f.refresh_seen!=p.data.chrome.refresh_version ||
+            (f.deadline()!=0 && f.deadline()<=now) {
+            let server=port_server(c)
+            p.data.update_forward(mut c,.Some(move server),PortPanelForwardUpdate {compact:p.compact,now})
+        }
+    }
+    let notice=if p.local {p.data.local.take_toast()} else {p.data.forward.take_toast()}
+    if notice is .Some(message) {
+        p.toast=message.render(labels)
+        p.until=now+4000
+        p.severity=message.level
+        p.revision+=1
+    }
+    p.publish(labels)
+}
+
+pub fn Ports.next_device(mut p:Ports,c:Connection) -> Option<PortPanelLocalRequest> {
+    if !p.owns(c) || !p.local {return .None}
+    p.data.local.take_request()
+}
+
+pub fn Ports.device_result(mut p:Ports,c:Connection,id:u64,kind:PortPanelLocalCommandKind,raw:str) -> bool {
+    if !p.local || !p.owns(c) {return false}
+    if kind==.List {
+        if raw.is_empty() {return p.data.local.fail_list(id,"")}
+        return p.data.local.complete_list(id,raw)
+    }
+    if raw.is_empty() {return p.data.local.fail_close(id,"")}
+    p.data.local.complete_close(id,raw=="closed")
+}
+
+pub fn Ports.clear_notice(mut p:Ports) {
+    p.until=0
+    p.toast=""
+    p.revision+=1
+}

@@ -1,0 +1,238 @@
+namespace ui_app
+
+pub fn Model.usage_prefs_action(mut s: Model, action: UsagePrefsAction, mut cmds: ui.Cmds<Msg>) {
+    if s.page != .Settings || s.directory.active != "usage" || s.directory.suspended { return }
+    let now = usage_view_now(s)
+    match action {
+        .RefreshAll => {
+            if usage_ui_scope(s) is .Some(_) {
+                let _ = usage_prefs_refresh_selected(mut s, [])
+            } else if usage_prefs_current_refresh_allowed(s) && !s.usage_prefs.current.refreshing {
+                let _ = s.usage_prefs.start_current_refresh(mut s.connection, [], now)
+            }
+        }
+        .RefreshProvider { id } => {
+            let ids: Vec<str> = []
+            ids.push(id.clone())
+            if usage_ui_scope(s) is .Some(_) {
+                let _ = usage_prefs_refresh_selected(mut s, ids)
+            } else if usage_prefs_current_refresh_allowed(s) && !s.usage_prefs.current.refreshing {
+                let _ = s.usage_prefs.start_current_refresh(mut s.connection, ids, now)
+            }
+        }
+        .ToggleShowSidebar { value } => {
+            if s.prefs.pending { return }
+            let display = usage_ui_display(s)
+            if display.show_in_sidebar == value { return }
+            display.show_in_sidebar = value
+            let _ = usage_prefs_save_display(mut s, display)
+        }
+        .ToggleEstimatedCost { value } => {
+            if s.prefs.pending { return }
+            let display = usage_ui_display(s)
+            if display.show_estimated_cost == value { return }
+            display.show_estimated_cost = value
+            let _ = usage_prefs_save_display(mut s, display)
+        }
+        .QuotaPicker { event } => {
+            let picked = picker_key(mut s.usage_prefs_ui.quota_picker, event, mut cmds)
+            if picked is .Some(key) {
+                s.usage_prefs_ui.quota_picker_key = ""
+                if s.prefs.pending { s.usage_prefs_sync_ui(); return }
+                let _ = state.usage_display_mode_save(mut s.prefs, mut s.connection, key)
+                s.usage_prefs_sync_ui()
+            }
+        }
+        .VisibilityOpen => {
+            s.usage_prefs_ui.visibility_open = true
+            s.usage_prefs_ui.visibility_query = ""
+            s.usage_prefs_ui.about_open = false
+        }
+        .VisibilityClose => {
+            s.usage_prefs_ui.visibility_open = false
+            s.usage_prefs_ui.visibility_query = ""
+        }
+        .VisibilitySearch { value } => {
+            if value.len() <= 256 { s.usage_prefs_ui.visibility_query = value.clone() }
+        }
+        .VisibilityClear => s.usage_prefs_ui.visibility_query = "",
+        .VisibilityToggle { id } => {
+            if s.prefs.pending { return }
+            let display = usage_ui_display(s)
+            display.sidebar_hidden_providers = state.usage_display_visibility_toggle(display.sidebar_hidden_providers, id)
+            let _ = usage_prefs_save_display(mut s, display)
+        }
+        .VisibilityAll { hidden } => {
+            if s.prefs.pending { return }
+            let display = usage_ui_display(s)
+            let providers = usage_ui_providers(s)
+            display.sidebar_hidden_providers = state.usage_display_set_all_hidden(display.sidebar_hidden_providers, providers, hidden)
+            let _ = usage_prefs_save_display(mut s, display)
+        }
+        .MoreToggle => s.usage_prefs_ui.more_expanded = !s.usage_prefs_ui.more_expanded,
+        .MoreSearch { value } => {
+            if value.len() <= 256 { s.usage_prefs_ui.more_search = value.clone() }
+        }
+        .MoreClearSearch => s.usage_prefs_ui.more_search = "",
+        .Track { id, enabled } => {
+            if !usage_ui_host_writable(s) { return }
+            let policy = usage_ui_policy(s)
+            let next = state.usage_toggle_tracking(policy.disabled_providers, id, enabled, s.usage_prefs.aliases)
+            if next == policy.disabled_providers { return }
+            policy.disabled_providers = next
+            if state.usage_policy_save(mut s.prefs, mut s.connection, policy) {
+                let remaining: Vec<str> = []
+                for expanded_id in s.usage_prefs_ui.current_expanded {
+                    if expanded_id != id { remaining.push(expanded_id.clone()) }
+                }
+                s.usage_prefs_ui.current_expanded = move remaining
+                if enabled && usage_ui_scope(s) is .None && state.usage_connection_can_refresh(s.connection) &&
+                    s.connection.phase == .Live && !s.usage_prefs.current.refreshing && !id.is_empty() {
+                    let _ = s.usage_prefs.refresh_provider(mut s.connection, id, now)
+                }
+                s.usage_prefs_sync_ui()
+            }
+        }
+        .CollapseAll => {
+            if s.prefs.pending { return }
+            let .Some(host) = usage_ui_selected_host(s) else { return }
+            let labels = state.usage_provider_label_map(s.usage_rail.inventory, host.agents, s.usage_prefs.profiles)
+            let display = usage_ui_display(s)
+            let cards = state.usage_host_providers(host.data.snapshots, display.provider_order, labels, s.usage_prefs.aliases)
+            let providers: Vec<state.UsageIdentity> = []
+            for card in cards { providers.push(state.UsageIdentity { id: card.id.clone(), label: card.label.clone() }) }
+            let all_collapsed = !providers.is_empty() && (providers.all { item => display.collapsed_providers.contains(item.id) })
+            display.collapsed_providers = state.usage_display_collapse_all(display.collapsed_providers, providers, !all_collapsed)
+            let _ = usage_prefs_save_display(mut s, display)
+        }
+        .ToggleCollapse { id } => {
+            if usage_ui_scope(s) is .Some(_) {
+                if s.prefs.pending { return }
+                let display = usage_ui_display(s)
+                display.collapsed_providers = state.usage_display_toggle_collapsed(display.collapsed_providers, id)
+                let _ = usage_prefs_save_display(mut s, display)
+            } else {
+                let next: Vec<str> = []
+                let present = s.usage_prefs_ui.current_expanded.contains(id)
+                if !present { next = s.usage_prefs_ui.current_expanded.clone() }
+                for existing in s.usage_prefs_ui.current_expanded {
+                    if existing != id { next.push(existing.clone()) }
+                }
+                if !present { next.push(id.clone()) }
+                s.usage_prefs_ui.current_expanded = move next
+            }
+        }
+        .AboutPointerDown => {
+            if s.usage_prefs_ui.about_pointer_press {
+                s.usage_prefs_ui.about_pointer_press = false
+            } else {
+                s.usage_prefs_ui.about_open = !s.usage_prefs_ui.about_open
+            }
+        }
+        .AboutFocus => {
+            s.usage_prefs_ui.about_open = true
+            s.usage_prefs_ui.about_pointer_press = true
+        }
+        .AboutToggle => {
+            s.usage_prefs_ui.about_pointer_press = false
+            s.usage_prefs_ui.about_open = !s.usage_prefs_ui.about_open
+        }
+        .AboutClose => {
+            s.usage_prefs_ui.about_pointer_press = false
+            s.usage_prefs_ui.about_open = false
+        }
+        .AutoRefresh { event } => {
+            if !usage_ui_host_writable(s) { s.usage_prefs_ui.auto_draft = .None; return }
+            match event {
+                .Edit { text } => {
+                    if text.len() <= 16 { s.usage_prefs_ui.auto_draft = .Some(text.clone()) }
+                }
+                .Cancel => s.usage_prefs_ui.auto_draft = .None,
+                .Commit | .Step { amount: _ } => {
+                    let policy = usage_ui_policy(s)
+                    let current = if policy.auto_refresh { policy.refresh_interval_minutes } else { 0u64 }
+                    let mut_minutes = current
+                    if event is .Commit {
+                        if s.usage_prefs_ui.auto_draft is .Some(text) {
+                            let parsed = std.num.parse_f64(text.trim()) ?? current.to_f32().to_f64()
+                            let floored = if parsed.is_finite() { std.f64.floor(parsed) } else { current.to_f64() }
+                            mut_minutes = if floored <= 0.0 { 0u64 }
+                                else if floored >= 120.0 { 120u64 }
+                                else { std.num.max(2u64, floored.to_u64()) }
+                        }
+                    } else if event is .Step { amount } {
+                        let next = current.to_i64() + amount
+                        mut_minutes = if next <= 0 { 0u64 }
+                            else if next >= 120 { 120u64 }
+                            else { std.num.max(2u64, next.to_u64()) }
+                    }
+                    s.usage_prefs_ui.auto_draft = .None
+                    if mut_minutes == 0u64 {
+                        if !policy.auto_refresh { return }
+                        policy.auto_refresh = false
+                    } else {
+                        let clamped = state.usage_clamp_refresh_minutes(mut_minutes)
+                        if policy.auto_refresh && policy.refresh_interval_minutes == clamped { return }
+                        policy.auto_refresh = true
+                        policy.refresh_interval_minutes = clamped
+                    }
+                    let _ = state.usage_policy_save(mut s.prefs, mut s.connection, policy)
+                    s.usage_prefs_sync_ui()
+                }
+            }
+        }
+        .CadenceEdit { id, value } => {
+            if !usage_ui_host_writable(s) { return }
+            let digits = ""
+            for b in 0..value.len() {
+                let c = value.byte(b)
+                if c >= 48 && c <= 57 && digits.len() < 3 { digits.push(value[b..b + 1].clone()) }
+            }
+            s.usage_prefs_ui.cadence_id = id.clone()
+            s.usage_prefs_ui.cadence_draft = digits
+        }
+        .CadenceCancel => {
+            s.usage_prefs_ui.cadence_id = ""
+            s.usage_prefs_ui.cadence_draft = ""
+        }
+        .CadenceCommit { id } => {
+            if s.usage_prefs_ui.cadence_id != id {
+                s.usage_prefs_ui.cadence_id = ""
+                s.usage_prefs_ui.cadence_draft = ""
+                return
+            }
+            let draft = s.usage_prefs_ui.cadence_draft.clone()
+            s.usage_prefs_ui.cadence_id = ""
+            s.usage_prefs_ui.cadence_draft = ""
+            if !usage_ui_host_writable(s) { return }
+            let policy = usage_ui_policy(s)
+            let trimmed = protocol.trim_js(draft)
+            let value: Option<u64> = if trimmed.is_empty() { .None }
+                else {
+                    let parsed = std.num.parse_u64(trimmed) ?? 2u64
+                    .Some(state.usage_clamp_refresh_minutes(parsed))
+                }
+            if policy.provider_minutes(id) == value { return }
+            policy.set_provider_minutes(id, value)
+            let _ = state.usage_policy_save(mut s.prefs, mut s.connection, policy)
+            s.usage_prefs_sync_ui()
+        }
+        .HostPicker { event } => {
+            let picked = picker_key(mut s.usage_prefs_ui.host_picker, event, mut cmds)
+            if picked is .Some(key) {
+                if state.usage_host_decode(key) is .Some(selection) {
+                    let scope: Option<str> = match selection {
+                        .Current => .None
+                        .Host { id } => .Some(id)
+                    }
+                    s.usage_prefs.set_scope(scope)
+                    s.usage_prefs_ui.quota_picker_key = ""
+                    s.usage_prefs_sync_ui()
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Page composition

@@ -1,0 +1,302 @@
+/// Bounded wire decoders for the activity-specific additions: label and
+/// reviewer candidates, description/comment reactions, full timeline payloads,
+/// comment-editing capability and merge-queue removal metadata. The base
+/// `Details` decoder remains the single owner of shared review fields.
+namespace protocol
+
+priv fn pa_opt_nonnull(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if !(value.kind()? is .Null) { return .Some(value) }
+    }
+    .None
+}
+
+priv fn pa_opt_str(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Str { return .Some(value.as_str()?) }
+    }
+    .None
+}
+
+priv fn pa_opt_bool(row: std.json.Cursor, key: str) -> Option<bool> fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Bool { return .Some(value.as_bool()?) }
+    }
+    .None
+}
+
+priv fn pa_opt_num(row: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Number { return .Some(value.as_u64()?) }
+    }
+    .None
+}
+
+priv fn pa_parse_reaction(row: std.json.Cursor) -> PrActivityReaction fails { std.json.Bad, Rejection } {
+    let content = row.field("content")?.as_str()?
+    if content.is_empty() || content.len() > 64 { fail .Invalid }
+    let count = row.field("count")?.as_u64()?
+    if count > 9007199254740991 { fail .Invalid }
+    let reacted = row.field("viewerReacted")?.as_bool()?
+    PrActivityReaction { content, count, viewer_reacted: reacted }
+}
+
+priv fn pa_parse_reaction_list(mut row: std.json.Cursor, limit: u64) -> Vec<PrActivityReaction>
+    fails { std.json.Bad, Rejection } {
+    let out: Vec<PrActivityReaction> = []
+    while row.next_elem()? is .Some(item) {
+        if out.len() >= limit { fail .Limit }
+        out.push(pa_parse_reaction(item)?)
+    }
+    move out
+}
+
+priv fn pa_parse_reviewer(row: std.json.Cursor) -> PrActivityReviewer fails { std.json.Bad, Rejection } {
+    let id = row.field("id")?.as_str()?
+    let login = row.field("login")?.as_str()?
+    if id.is_empty() || login.is_empty() || id.len() > 512 { fail .Invalid }
+    let team = pa_opt_bool(row, "team")? ?? false
+    PrActivityReviewer {
+        id, login
+        name: pa_opt_str(row, "name")? ?? ""
+        avatar_url: pa_opt_str(row, "avatarUrl")? ?? ""
+        team
+    }
+}
+
+priv fn pa_parse_reviewer_list(mut row: std.json.Cursor, limit: u64) -> Vec<PrActivityReviewer>
+    fails { std.json.Bad, Rejection } {
+    let out: Vec<PrActivityReviewer> = []
+    while row.next_elem()? is .Some(item) {
+        if out.len() >= limit { fail .Limit }
+        out.push(pa_parse_reviewer(item)?)
+    }
+    move out
+}
+
+priv fn pa_parse_author(row: std.json.Cursor) -> Author fails { std.json.Bad, Rejection } {
+    let login = row.field("login")?.as_str()?
+    if login.is_empty() { fail .Invalid }
+    Author { login, avatar_url: pa_opt_str(row, "avatarUrl")? ?? "" }
+}
+
+priv fn pa_parse_label(row: std.json.Cursor) -> Label fails { std.json.Bad, Rejection } {
+    let name = row.field("name")?.as_str()?
+    if name.is_empty() || name.len() > 255 { fail .Invalid }
+    Label {
+        name
+        color: pa_opt_str(row, "color")? ?? ""
+        description: pa_opt_str(row, "description")? ?? ""
+    }
+}
+
+priv fn pa_parse_timeline_event(row: std.json.Cursor) -> PrActivityTimelineEvent
+    fails { std.json.Bad, Rejection } {
+    let id = row.field("id")?.as_str()?
+    let kind = row.field("kind")?.as_str()?
+    let created_at = row.field("createdAt")?.as_str()?
+    if id.is_empty() || kind.is_empty() || kind.len() > 64 { fail .Invalid }
+    let actor: Option<Author> = if pa_opt_nonnull(row, "actor")? is .Some(value) {
+        .Some(pa_parse_author(value)?)
+    } else { .None }
+    let label: Option<Label> = if pa_opt_nonnull(row, "label")? is .Some(value) {
+        .Some(pa_parse_label(value)?)
+    } else { .None }
+    let reviewer: Option<PrActivityReviewer> = if pa_opt_nonnull(row, "reviewer")? is .Some(value) {
+        .Some(pa_parse_reviewer(value)?)
+    } else { .None }
+    PrActivityTimelineEvent {
+        id, kind, created_at, actor, label, reviewer
+        text: pa_opt_str(row, "text")? ?? ""
+        from_ref: pa_opt_str(row, "fromRef")? ?? ""
+        to_ref: pa_opt_str(row, "toRef")? ?? ""
+    }
+}
+
+priv fn pa_parse_comment_reactions(row: std.json.Cursor) -> PrActivityCommentReactions
+    fails { std.json.Bad, Rejection } {
+    let id = row.field("id")?.as_str()?
+    if id.is_empty() || id.len() > 256 { fail .Invalid }
+    let found = pa_opt_nonnull(row, "reactions")?
+    if found is .Some(found_items) {
+        let items = found_items
+        return PrActivityCommentReactions { id, reactions: pa_parse_reaction_list(mut items, 1000)?, present: true }
+    }
+    PrActivityCommentReactions { id, reactions: [], present: false }
+}
+
+priv fn pa_parse_queue_removal(row: std.json.Cursor) -> PrActivityQueueRemoval fails { std.json.Bad, Rejection } {
+    let id = row.field("id")?.as_str()?
+    if id.is_empty() || id.len() > 512 { fail .Invalid }
+    let removed_at = row.field("removedAt")?.as_str()?
+    let reason = pa_opt_str(row, "reason")? ?? ""
+    if reason.len() > 256 { fail .Invalid }
+    PrActivityQueueRemoval { id, reason, removed_at }
+}
+
+priv fn pa_parse_capability_strings(row: std.json.Cursor, key: str, limit: u64) -> Vec<str>
+    fails { std.json.Bad, Rejection } {
+    let out: Vec<str> = []
+    if pa_opt_nonnull(row, key)? is .Some(found) {
+        let items = found
+        while items.next_elem()? is .Some(item) {
+            if out.len() >= limit { fail .Limit }
+            let value = item.as_str()?
+            if (value == "conversation" || value == "inline") && !out.contains(value) {
+                out.push(value)
+            }
+        }
+    }
+    move out
+}
+
+priv fn pa_parse_comment_editing(root: std.json.Cursor, details: std.json.Cursor) -> Vec<str>
+    fails { std.json.Bad, Rejection } {
+    if pa_opt_nonnull(details, "source")? is .Some(found) {
+        let source = found
+        if pa_opt_nonnull(source, "capabilities")? is .Some(cap_found) {
+            let caps = cap_found
+            return pa_parse_capability_strings(caps, "commentEditing", 8)?
+        }
+    }
+    if pa_opt_nonnull(root, "pr")? is .Some(pr_found) {
+        let pr_row = pr_found
+        if pa_opt_nonnull(pr_row, "source")? is .Some(found) {
+            let source = found
+            if pa_opt_nonnull(source, "capabilities")? is .Some(cap_found) {
+                let caps = cap_found
+                return pa_parse_capability_strings(caps, "commentEditing", 8)?
+            }
+        }
+    }
+    []
+}
+
+/// Decode `forgeListPrLabelCandidates` result JSON. Oversized arrays and
+/// missing/malformed required fields are rejected.
+pub fn pr_activity_decode_label_candidates(data: str) -> PrActivityLabelCandidates
+    fails { std.json.Bad, Rejection } {
+    if data.len() > DECODE_LIMIT { fail .Limit }
+    let root = std.json.Cursor.new(data)
+    let items = root.field("labels")?
+    let labels: Vec<Label> = []
+    while items.next_elem()? is .Some(item) {
+        if labels.len() >= 1000 { fail .Limit }
+        labels.push(pa_parse_label(item)?)
+    }
+    let truncated = root.field("truncated")?.as_bool()?
+    PrActivityLabelCandidates { labels: move labels, truncated }
+}
+
+/// Decode `forgeListPrReviewerCandidates` result JSON.
+pub fn pr_activity_decode_reviewer_candidates(data: str) -> PrActivityReviewerCandidates
+    fails { std.json.Bad, Rejection } {
+    if data.len() > DECODE_LIMIT { fail .Limit }
+    let root = std.json.Cursor.new(data)
+    let items = root.field("reviewers")?
+    let reviewers = pa_parse_reviewer_list(mut items, 1000)?
+    let truncated = root.field("truncated")?.as_bool()?
+    PrActivityReviewerCandidates { reviewers, truncated }
+}
+
+/// Decode comment reactions from a `GetPrReviewComments` result. Every thread
+/// comment is represented with `present` so callers can clear reactions a
+/// newer thread reply omitted.
+pub fn pr_activity_decode_thread_reactions(data: str) -> Vec<PrActivityCommentReactions>
+    fails { std.json.Bad, Rejection } {
+    if data.len() > DECODE_LIMIT { fail .Limit }
+    let root = std.json.Cursor.new(data)
+    let threads = root.field("threads")?
+    let out: Vec<PrActivityCommentReactions> = []
+    while threads.next_elem()? is .Some(thread) {
+        let comments = thread.field("comments")?
+        let count = 0u64
+        while comments.next_elem()? is .Some(comment) {
+            count += 1
+            if count > 5000 || out.len() >= 20000 { fail .Limit }
+            out.push(pa_parse_comment_reactions(comment)?)
+        }
+    }
+    move out
+}
+
+/// Extract activity-specific fields from a `GetPrDetails` result (the inner
+/// result object, not the procedure envelope). A well-formed reply without any
+/// of the optional fields yields an empty extras value.
+pub fn pr_activity_decode_extras(data: str) -> PrActivityDetailExtras
+    fails { std.json.Bad, Rejection } {
+    if data.len() > DECODE_LIMIT { fail .Limit }
+    let root = std.json.Cursor.new(data)
+    let details = root.field("details")?
+    let extras = PrActivityDetailExtras {}
+    if pa_opt_nonnull(details, "reactions")? is .Some(found) {
+        let items = found
+        extras.reactions = pa_parse_reaction_list(mut items, 1000)?
+        extras.reactions_present = true
+    }
+    if pa_opt_nonnull(details, "comments")? is .Some(found) {
+        let items = found
+        while items.next_elem()? is .Some(row) {
+            let entry = pa_parse_comment_reactions(row)?
+            if entry.present { extras.comment_reactions.push(entry) }
+        }
+    }
+    if pa_opt_nonnull(details, "reviewThreads")? is .Some(found) {
+        let threads = found
+        let count = 0u64
+        while threads.next_elem()? is .Some(thread) {
+            let comments = thread.field("comments")?
+            while comments.next_elem()? is .Some(row) {
+                count += 1
+                if count > 20000 { fail .Limit }
+                let entry = pa_parse_comment_reactions(row)?
+                if entry.present { extras.comment_reactions.push(entry) }
+            }
+        }
+    }
+    if pa_opt_nonnull(details, "timeline")? is .Some(found) {
+        let items = found
+        let events: Vec<PrActivityTimelineEvent> = []
+        while items.next_elem()? is .Some(row) {
+            if events.len() >= 500 { fail .Limit }
+            events.push(pa_parse_timeline_event(row)?)
+        }
+        extras.timeline = move events
+        extras.timeline_present = true
+    }
+    if details.get_field("mergedBy")? is .Some(value) {
+        if !(value.kind()? is .Null) { extras.merged_by = .Some(pa_parse_author(value)?) }
+    }
+    if pa_opt_nonnull(details, "labels")? is .Some(found) {
+        let _ = labels(found)?
+        extras.labels_present = true
+    }
+    if pa_opt_nonnull(details, "requestedReviewers")? is .Some(found) {
+        let items = found
+        extras.requested_reviewers = pa_parse_reviewer_list(mut items, 100)?
+        extras.requested_reviewers_present = true
+    }
+    extras.comment_editing = pa_parse_comment_editing(root, details)?
+    extras.merge_queue_removed = false
+    let removal: Option<std.json.Cursor> = if pa_opt_nonnull(details, "mergeQueueRemoval")? is .Some(row) { .Some(row) }
+        else if pa_opt_nonnull(root, "mergeQueueRemoval")? is .Some(row) { .Some(row) }
+        else { .None }
+    if removal is .Some(row) {
+        let parsed = pa_parse_queue_removal(row)?
+        extras.merge_queue_removed = true
+        extras.merge_queue_removal_reason = parsed.reason.clone()
+        extras.merge_queue_removal = .Some(parsed)
+    }
+    let top_in = pa_opt_bool(root, "isInMergeQueue")?
+    let detail_in = pa_opt_bool(details, "isInMergeQueue")?
+    extras.in_merge_queue = if top_in is .Some(value) { .Some(value) } else { detail_in }
+    let top_enabled = pa_opt_bool(root, "isMergeQueueEnabled")?
+    let detail_enabled = pa_opt_bool(details, "isMergeQueueEnabled")?
+    extras.queue_enabled = if top_enabled is .Some(value) { .Some(value) } else { detail_enabled }
+    if pa_opt_nonnull(root, "mergeQueue")? is .Some(row) {
+        extras.queue = .Some(merge_queue(row)?)
+    } else if pa_opt_nonnull(details, "mergeQueue")? is .Some(row) {
+        extras.queue = .Some(merge_queue(row)?)
+    }
+    move extras
+}

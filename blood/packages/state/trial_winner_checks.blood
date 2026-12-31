@@ -1,0 +1,99 @@
+namespace state
+
+// Shared authority, project, activity and error helpers for the experiment
+// winner controller, comparison preflight and app-experiment admission.
+
+@derive(Copy, Eq)
+pub enum TrialWinnerErrorKind {
+    None
+    Busy
+    Offline
+    Unsupported
+    Authority
+    NotFound
+    NoWinner
+    Active
+    Unavailable
+    BranchChanged
+    SourceMismatch
+    SnapshotChanged
+    SnapshotUnavailable
+    Permission
+    Invalid
+    Host
+    Refused
+    Conflict
+    Uncertain
+    Stale
+    Revision
+    Cancelled
+}
+
+/// Authority failure shared by every trial-winner action; None means the live
+/// desktop experiment authority is verified and usable.
+pub fn trial_winner_authority_error(c: Connection) -> TrialWinnerErrorKind {
+    if c.phase != .Live || c.descriptor is .None || c.host_id.is_empty() { return .Offline }
+    if !c.experiment_authority() { return .Unsupported }
+    let owner = CatalogAuthority.capture(c)
+    if owner.host.is_empty() || owner.client.is_empty() || owner.endpoint.is_empty() { return .Authority }
+    .None
+}
+
+pub fn trial_winner_authority_message(kind: TrialWinnerErrorKind) -> str {
+    match kind {
+        .Offline => "The desktop's own server is not connected. The experiment change was not saved."
+        .Unsupported => "Experiments are unavailable on this host. The change was not saved."
+        .Authority => "The desktop's own server could not be verified."
+        _ => ""
+    }
+}
+
+pub fn trial_winner_project_location(c: Connection, project_id: str) -> Option<str> {
+    for i in 0..c.workspace.projects.len() {
+        if c.workspace.projects[i].id != project_id { continue }
+        return protocol.judge_review_project_location(c.workspace.projects[i].location.clone())
+    }
+    .None
+}
+
+pub fn trial_winner_location_is_windows(location: str) -> bool {
+    if location.is_empty() { return false }
+    let row = std.json.Cursor.new(location)
+    let kind = row.str_or("kind", "") catch { std.json.Bad { .. } => return false }
+    kind == "windows"
+}
+
+pub fn trial_winner_has_active(c: Connection, experiment: protocol.Experiment) -> bool {
+    for i in 0..experiment.candidates.len() {
+        let thread_id = experiment.candidates[i].thread_id.clone()
+        if c.candidate_active(thread_id) { return true }
+    }
+    false
+}
+
+pub fn trial_winner_thread_worktree(c: Connection, thread_id: str) -> str {
+    for i in 0..c.workspace.threads.len() {
+        if c.workspace.threads[i].id == thread_id { return c.workspace.threads[i].worktree.clone() }
+    }
+    ""
+}
+
+pub fn trial_winner_error_from_judge(kind: JudgeReviewErrorKind) -> TrialWinnerErrorKind {
+    match kind {
+        .Busy => .Busy
+        .Offline => .Offline
+        .Unsupported => .Unsupported
+        .Authority => .Authority
+        .NotFound => .NotFound
+        .Unavailable => .Unavailable
+        .Permission => .Permission
+        .Invalid => .Invalid
+        .Host => .Host
+        .TooLarge => .Unavailable
+        .Refused => .Refused
+        .Conflict => .Conflict
+        .Uncertain => .Uncertain
+        .Stale => .Stale
+        .None => .None
+    }
+}

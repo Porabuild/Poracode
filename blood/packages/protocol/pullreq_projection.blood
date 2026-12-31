@@ -1,0 +1,159 @@
+namespace protocol
+
+pub struct DetailsResult {
+    pub details: Details
+    pub pr: Option<PrData> = .None
+    pub is_merge_queue_enabled: Option<bool> = .None
+    pub is_in_merge_queue: Option<bool> = .None
+    pub merge_queue: Option<MergeQueue> = .None
+    pub stack: Option<StackInfo> = .None
+}
+
+pub struct FilesResult {
+    pub files: Vec<PrFile> = []
+}
+
+pub struct DiffResult {
+    pub diff: str = ""
+}
+
+pub struct ThreadsResult {
+    pub comments: Vec<Comment> = []
+    pub threads: Vec<ReviewThread> = []
+}
+
+pub struct StackResult {
+    pub stack: Option<StackInfo> = .None
+}
+
+pub struct Project {
+    pub id: str
+    pub name: str
+    pub location: str
+    pub remote_server: str = ""
+    pub repo_key: str = ""
+    pub disabled: bool = false
+}
+
+pub struct PrEntry {
+    pub project: Project
+    pub summary: PrSummary
+    pub account: str = ""
+}
+
+pub struct PrFailure {
+    pub project_id: str
+    pub project_name: str
+    pub message: str
+}
+
+pub struct PrListFilters {
+    pub hidden_projects: Vec<str> = []
+    pub hidden_accounts: Vec<str> = []
+    pub draft: PrDraftFilter = .All
+    pub review: PrReviewFilter = .All
+    pub checks: PrChecksFilter = .All
+    pub labels: Vec<str> = []
+}
+
+pub fn PrListFilters.active_count(f: PrListFilters) -> u64 {
+    let count = 0u64
+    if !f.hidden_projects.is_empty() { count += 1 }
+    if !f.hidden_accounts.is_empty() { count += 1 }
+    if f.draft != .All { count += 1 }
+    if f.review != .All { count += 1 }
+    if f.checks != .All { count += 1 }
+    if !f.labels.is_empty() { count += 1 }
+    count
+}
+
+pub fn filter_badge_count(state: PrListState, filters: PrListFilters) -> u64 {
+    PrListFilters.active_count(filters) + (if state != .Open { 1 } else { 0 })
+}
+
+pub fn toggle_str(items: Vec<str>, key: str) -> Vec<str> {
+    let next: Vec<str> = []
+    let found = false
+    for item in items {
+        if item == key { found = true } else { next.push(item.clone()) }
+    }
+    if !found { next.push(key.clone()) }
+    move next
+}
+
+pub struct ParsedPrQuery {
+    pub text: Vec<str> = []
+    pub labels: Vec<str> = []
+    pub authors: Vec<str> = []
+    pub draft: bool = false
+    pub queued: bool = false
+}
+
+pub struct PrGroups {
+    pub authored: Vec<PrEntry> = []
+    pub reviewing: Vec<PrEntry> = []
+    pub others: Vec<PrEntry> = []
+}
+
+pub struct LabelUsage {
+    pub name: str
+    pub color: str = ""
+    pub count: u64 = 0
+}
+
+pub struct StackPosition {
+    pub key: str
+    pub position: u64
+    pub size: u64
+}
+
+pub struct RemoteInfo {
+    pub url: str
+    pub platform: str
+    pub owner: str
+    pub repo: str
+}
+
+pub struct PrReadiness {
+    pub merge_methods: Vec<str> = []
+    pub preferred: str = "squash"
+    pub combined_checks: str = ""
+    pub merge_state: str = ""
+    pub mergeable: str = ""
+    pub review_decision: str = ""
+    pub is_merge_queue_enabled: bool = false
+    pub is_in_merge_queue: bool = false
+    pub supports_merge_queue: bool = false
+    pub uses_queue: bool = false
+    pub is_blocked: bool = false
+    pub is_soft_block: bool = false
+    pub block_reason: str = ""
+    pub can_bypass: bool = false
+    pub is_enqueue_blocked: bool = false
+    pub tone: str = "success"
+    pub status_label: str = "Open"
+    pub can_update_branch: bool = false
+    pub can_rebase_branch: bool = false
+    pub can_edit: bool = false
+    pub can_convert_to_draft: bool = false
+    pub can_approve: bool = false
+    pub can_request_changes: bool = false
+    pub can_comment_review: bool = false
+    pub admin_merge: bool = true
+}
+
+pub struct CheckoutAvailability {
+    pub enabled: bool = false
+    pub reason: str = ""
+}
+
+pub struct CheckoutMenuAvailability {
+    pub existing: Option<u64> = .None
+    pub open_existing: CheckoutAvailability = CheckoutAvailability {}
+    pub new_worktree: CheckoutAvailability = CheckoutAvailability {}
+    pub in_repository: CheckoutAvailability = CheckoutAvailability {}
+}
+
+priv fn text_field(row: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    row.field(key)?.as_str()?
+}

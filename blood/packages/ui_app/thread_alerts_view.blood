@@ -1,0 +1,227 @@
+namespace ui_app
+
+/// The generation and row index are checked on both entry and delayed
+/// display so a hover cannot expose details after a thread or host change.
+@derive(Copy)
+pub enum AlertHover {
+    Enter {action:state.ThreadAlertAction,anchor:ui.Rect}
+    Leave {action:state.ThreadAlertAction}
+    Reveal {serial:u64}
+    Dismiss
+}
+
+@derive(Copy, Eq)
+pub enum ThreadAlertAuthAction {
+    Login
+    Settings
+    Refresh
+}
+
+@derive(Copy)
+pub struct AlertHint {
+    target:Option<state.ThreadAlertAction> = .None
+    anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+    serial:u64=0
+    visible:bool=false
+    pub auth_expanded:bool=false
+}
+
+fn Model.cancel_alert_hint(mut s:Model) {
+    if s.alert_hint.target.is_some() {
+        s.alert_hint=AlertHint {serial:s.alert_hint.serial+1,auth_expanded:s.alert_hint.auth_expanded}
+    }
+}
+
+fn Model.alert_hover(mut s:Model,event:AlertHover,mut cmds:ui.Cmds<Msg>) {
+    match event {
+        .Enter {action,anchor}=>{
+            if s.alerts.version!=action.version || s.alerts.rows.len()<=action.index {return}
+            let serial=s.alert_hint.serial+1
+            s.alert_hint=AlertHint {target:.Some(action),anchor,serial,auth_expanded:s.alert_hint.auth_expanded}
+            cmds.after(std.time.Duration {ns:500000000},.AlertHover(.Reveal {serial}))
+        }
+        .Reveal(serial)=>if s.alert_hint.serial==serial {s.alert_hint.visible=true}
+        .Leave(action)=>if s.alert_hint.target==.Some(action) {s.cancel_alert_hint()}
+        .Dismiss=>s.cancel_alert_hint()
+    }
+}
+
+fn Model.alert_auth_action(mut s:Model,action:ThreadAlertAuthAction,mut cmds:ui.Cmds<Msg>) {
+    match action {
+        .Login=>s.login_terminal_start(mut cmds)
+        .Settings=>s.open_options("general",false)
+        .Refresh=>{let _=s.alerts.start_refresh(mut s.connection)}
+    }
+}
+
+fn alert_tooltip(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    if !s.alert_hint.visible || s.page!=.Conversation || compact(s.surface,v.width()) {return}
+    let .Some(target)=s.alert_hint.target else {return}
+    if target.version!=s.alerts.version || target.index>=s.alerts.rows.len() {return}
+    let label=s.alerts.rows[target.index].summary
+    if !label.is_empty() {
+        poraui.tooltip(mut v,"summary-tip",label,popover_theme(s,t),
+            poraui.Popover {anchor:s.alert_hint.anchor,placement:.Top,dismiss_outside:false},.AlertHover(.Dismiss))
+    }
+}
+
+priv fn alert_buttons(s:Model,mut v:ui.View<Msg>,item:state.ThreadAlert,t:poraui.theme.Theme,
+    action:state.ThreadAlertAction) {
+    let m=s.appearance_ui.css.view().metrics
+    // The generated tool role already measures the compact hit target.
+    // Forcing touch size here caused 44px actions in a 32px desktop row.
+    let icon=IconOptions {size:.Sm,tone:.Muted}
+    let btn_theme=poraui.theme.Theme {muted:poraui.core.with_alpha(t.muted,0.7),..t}
+    let spec=poraui.Button {size:.Sm,variant:.Ghost,icon_only:true}
+    v.row("buttons",ui.Box {w:.Hug,gap:m.unit*0.5,align:.Center}) {mut v=>
+        if item.expandable {
+            let text=if item.warning {
+                if item.expanded {"Collapse warning"} else {"Expand warning"}
+            } else if item.expanded {"Collapse error"} else {"Expand error"}
+            app_button(s,mut v,"expand",s.catalog.text(text),btn_theme,poraui.Button {
+                icon:.Some(if item.expanded {.ChevronDown} else {.ChevronRight}),..spec
+            },.AlertAction(action),.Icon(icon))
+        }
+        let name=if item.warning {"Dismiss warning"} else {"Dismiss error"}
+        app_button(s,mut v,"dismiss",s.catalog.text(name),btn_theme,poraui.Button {icon:.Some(.X),..spec},
+            .AlertAction(state.ThreadAlertAction {dismiss:true,..action}),.Icon(icon))
+    }
+}
+
+fn thread_alerts(s:Model,mut v:ui.View<Msg>,advisories:bool=false) {
+    let dock=s.alerts
+    if dock.rows.is_empty() {return}
+    let t=page_theme(s)
+    let m=s.appearance_ui.css.view().metrics
+    let gap=m.unit*2.0
+    let small=compact(s.surface,v.width())
+    if !advisories && !small && dock.auth.has_runtime_auth_error && dock.agent.is_some() {return}
+    for i in 0..dock.rows.len() {
+        let item=dock.rows[i]
+        if advisories && !item.warning {continue}
+        let target=state.ThreadAlertAction {index:i,version:dock.version}
+        let active=s.alert_hint.target==.Some(target)
+        let tone=if item.warning {t.warning} else {t.danger}
+        v.col_at("notice",i,ui.Box {}) {mut v=>
+            v.row("header",ui.Box {h:.Fixed(m.unit*8.0),pad:ui.Insets.xy(gap,0.0),gap,align:.Center}) {mut v=>
+                v.row("mark",ui.Box {w:.Fixed(m.unit*4.0),align:.Center,justify:.Center}) {mut v=>
+                    draw_icon(mut v,"type",.TriangleAlert,m.text_sm.size,tone,"")
+                }
+                let font=ui.Font {size_pt:m.text_xs.size,face:ui.FACE_SEMIBOLD,explicit_face:true}
+                let h=m.text_xs.line_height
+                let cap=std.f32.max(m.unit*6.0,std.f32.min(v.width()*0.4,260.0))
+                let width=std.f32.min(cap,std.f32.ceil(advance(s,mut v,item.title,font)))
+                v.text_box("title",item.title,.Fixed(width),.Fixed(h),v.style(ui.Style {
+                    font,color:.Some(poraui.ink(t.foreground)),clip_children:true
+                }))
+                v.stack("summary",ui.Box {w:.Fill,h:.Fixed(m.text_sm.line_height)}) {mut v=>
+                    v.describe(ui.READ_ONLY,item.body)
+                    v.text_box("text",item.body,.Fill,.Fill,v.style(ui.Style {
+                        font:ui.Font {face:ui.FACE_REGULAR,explicit_face:true,size_pt:m.text_xs.size},
+                        color:.Some(poraui.ink(t.muted)),clip_children:true
+                    }))
+                    v.decorative()
+                    if !small {
+                        v.spacer("hit",.Fill,.Fill)
+                        v.decorative()
+                        poraui.hover_target(mut v,active) {event=>match event {
+                            .Enter(rect)=>.AlertHover(.Enter {action:target,anchor:rect})
+                            .Leave=>.AlertHover(.Leave(target))
+                        }}
+                    }
+                }
+                alert_buttons(s,mut v,item,t,target)
+            }
+            if item.expanded && item.expandable {
+                let cap=std.f32.min(12.0*m.text_base.size,v.height()*0.32)
+                v.scroll("details",ui.Box {max_h:cap,pad:ui.Insets {left:gap,right:gap,bottom:m.unit*1.5}}) {mut v=>
+                    poraui.text(mut v,"message",item.expanded_text,t,poraui.Text {
+                        size:m.text_xs.size,line_height:m.text_xs.line_height,color:.Some(t.muted),width:.Fill
+                    })
+                }
+            }
+            content_divider(s,mut v,"edge")
+        }
+    }
+}
+
+fn auth_chip(s:Model,mut v:ui.View<Msg>) {
+    let t=phone_theme(s)
+    let color=poraui.ink(poraui.core.with_alpha(t.warning,0.42))
+    let bg=ui.Style {
+        bg:.Some(poraui.ink(t.default)),border_w:1.0,border:.Some(color),radius:14.0
+    }
+    v.stack("auth",ui.Box {w:.Fixed(34.0),h:.Fixed(28.0),style:v.style(bg)}) {mut v=>
+        let clear=ui.Color.clear()
+        v.button_box("target",s.catalog.text("Sign in required"),.Fill,.Fill,
+            v.style(ui.Style {color:.Some(clear),bg:.Some(clear),pad:ui.Insets.zero()}),Msg.ExpandAuth)
+        v.row("item",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
+            v.decorative()
+            draw_icon(mut v,"key",.KeyRound,14.0,t.warning)
+        }
+    }
+}
+
+fn thread_auth_dock(s:Model,mut v:ui.View<Msg>) {
+    let dock=s.alerts
+    if !dock.show_auth() {return}
+    let .Some(agent)=dock.agent else {return}
+    let t=page_theme(s)
+    let m=s.appearance_ui.css.view().metrics
+    let gap=m.unit*2.0
+    let small=compact(s.surface,v.width())
+    let browser=s.surface!=.Desktop || s.remote_session
+    let offer=state.thread_auth_offer(agent,state.ThreadAuthScope {is_browser:browser,owner_runs_here:dock.owner_runs_here})
+    let description=state.thread_auth_description(agent,offer,s.catalog)
+    let title=s.catalog.text("Sign in required")
+    let busy=!dock.auth_pending.is_empty()
+    let refresh_label=s.catalog.text("Refresh {0} authentication").to_owned().replace("{0}",agent.label)
+    let icon_opt=IconOptions {size:.Sm,tone:.Subtle}
+    v.col("auth",ui.Box {}) {mut v=>
+        v.describe(0u8,s.catalog.text("Authentication required"))
+        v.row("header",ui.Box {h:.Fixed(m.unit*8.0),pad:ui.Insets.xy(gap,0.0),gap,align:.Center}) {mut v=>
+            v.row("mark",ui.Box {w:.Fixed(m.unit*4.0),align:.Center,justify:.Center}) {mut v=>
+                draw_icon(mut v,"type",.KeyRound,m.text_sm.size,t.warning)
+            }
+            let font=ui.Font {size_pt:m.text_xs.size,face:ui.FACE_SEMIBOLD,explicit_face:true}
+            let h=m.text_xs.line_height
+            let cap=std.f32.max(m.unit*6.0,std.f32.min(v.width()*0.4,260.0))
+            let width=std.f32.min(cap,std.f32.ceil(advance(s,mut v,title,font)))
+            v.text_box("title",title,.Fixed(width),.Fixed(h),v.style(ui.Style {
+                font,color:.Some(poraui.ink(t.foreground)),clip_children:true
+            }))
+            if !small {
+                v.text_box("summary",description,.Fill,.Fixed(m.text_sm.line_height),v.style(ui.Style {
+                    font:ui.Font {face:ui.FACE_REGULAR,explicit_face:true,size_pt:m.text_xs.size},
+                    color:.Some(poraui.ink(t.muted)),clip_children:true
+                }))
+            } else {
+                v.spacer("space",.Fill,.Hug)
+            }
+            v.row("buttons",ui.Box {w:.Hug,gap:m.unit*0.5,align:.Center}) {mut v=>
+                if offer.kind=="terminal" || offer.kind=="agent" {
+                    app_button(s,mut v,"login",s.catalog.text("Login"),t,poraui.Button {
+                        size:.Sm,variant:.Ghost,icon:.Some(.LogIn),
+                        disabled:busy,pending:dock.auth_pending=="login"
+                    },.AlertAuth(.Login),.Tight)
+                } else if offer.kind=="settings" {
+                    app_button(s,mut v,"settings",s.catalog.text("Settings"),t,poraui.Button {
+                        size:.Sm,variant:.Ghost,icon:.Some(.Settings2)
+                    },.AlertAuth(.Settings),.Tight)
+                }
+                app_button(s,mut v,"refresh",refresh_label,t,poraui.Button {
+                    size:.Sm,variant:.Ghost,icon_only:true,icon:.Some(.RefreshCw),
+                    disabled:busy,pending:dock.auth_pending=="refresh"
+                },.AlertAuth(.Refresh),.Icon(icon_opt))
+            }
+        }
+        if small {
+            v.row("body",ui.Box {pad:ui.Insets {left:gap,right:gap,bottom:m.unit*1.5}}) {mut v=>
+                poraui.text(mut v,"summary",description,t,poraui.Text {
+                    size:m.text_xs.size,line_height:m.text_xs.line_height,color:.Some(t.muted),width:.Fill
+                })
+            }
+        }
+        content_divider(s,mut v,"edge")
+    }
+}

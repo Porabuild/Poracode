@@ -1,0 +1,94 @@
+/// Portable runtime-transcript row inputs shared by the thread context,
+/// error, resume and todo selectors. Pure data: no RPC, rendering or storage.
+namespace state
+
+@derive(Eq)
+pub struct ContextRowsStream {
+    pub role: str = ""
+    pub text: str = ""
+}
+
+@derive(Eq)
+pub struct ContextRowsItem {
+    /// Runtime item identity; `kind` is the canonical item type and `status`
+    /// is its runtime state ("started", "updated" or "completed").
+    pub id: str = ""
+    pub kind: str = ""
+    pub status: str = ""
+    pub parent: str = ""
+    /// Canonical payload JSON object, empty when the item has no payload.
+    pub payload: str = ""
+    pub streams: Vec<ContextRowsStream> = []
+    pub details_deferred: bool = false
+}
+
+pub struct ContextRowsThreadSnapshot {
+    pub item_ids: Vec<str> = []
+    pub items_by_id: Map<str, ContextRowsItem> = Map.new()
+}
+
+/// Build a selector snapshot from the ordered id list and item rows. Only ids
+/// present in `item_ids` participate in selection; extra rows are ignored.
+pub fn context_rows_snapshot(item_ids: [str], items: [ContextRowsItem]) -> ContextRowsThreadSnapshot {
+    let ids: Vec<str> = []
+    let by_id = Map.new<str, ContextRowsItem>()
+    for id in item_ids {
+        ids.push(id.clone())
+    }
+    for item in items {
+        by_id.insert(item.id.clone(), item.clone())
+    }
+    ContextRowsThreadSnapshot { item_ids: move ids, items_by_id: move by_id }
+}
+
+/// First stream value for the exact role, or empty when absent.
+pub fn context_rows_item_stream_text(item: ContextRowsItem, role: str) -> str {
+    for stream in item.streams {
+        if stream.role == role {
+            return stream.text.clone()
+        }
+    }
+    ""
+}
+
+/// Whether any stream bucket carries non-whitespace text.
+pub fn context_rows_item_has_stream_text(item: ContextRowsItem) -> bool {
+    for stream in item.streams {
+        if !protocol.trim_js(stream.text).is_empty() {
+            return true
+        }
+    }
+    false
+}
+
+/// Project one live timeline row into the portable row model.
+pub fn context_rows_item_from_state(item: Item) -> ContextRowsItem {
+    let streams: Vec<ContextRowsStream> = []
+    for i in 0..item.streams.len() {
+        streams.push(ContextRowsStream {
+            role: item.streams[i].role.clone(),
+            text: item.streams[i].materialize(),
+        })
+    }
+    ContextRowsItem {
+        id: item.id.clone(),
+        kind: item.kind.clone(),
+        status: item.status.clone(),
+        parent: item.parent.clone(),
+        payload: item.payload.clone(),
+        streams,
+        details_deferred: false,
+    }
+}
+
+/// Snapshot the active timeline in its current provider era.
+pub fn context_rows_snapshot_from_timeline(timeline: Timeline) -> ContextRowsThreadSnapshot {
+    let ids: Vec<str> = []
+    let by_id = Map.new<str, ContextRowsItem>()
+    for i in 0..timeline.items.len() {
+        let item = context_rows_item_from_state(timeline.items[i])
+        ids.push(item.id.clone())
+        by_id.insert(item.id.clone(), move item)
+    }
+    ContextRowsThreadSnapshot { item_ids: move ids, items_by_id: move by_id }
+}

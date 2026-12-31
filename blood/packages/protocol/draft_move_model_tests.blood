@@ -1,0 +1,283 @@
+namespace protocol
+
+priv fn dmmt_crew() -> str {
+    r#"{"version":1,"crewId":"ship","name":"Ship crew","policy":"crew-only","roles":[{"id":"builder","label":"Builder","selection":{"agentKind":"example","model":"helper"}}]}"#
+}
+
+priv fn dmmt_bare_provider() -> str {
+    r#"{"model":"member","effort":"","contextSize":"","fast":false,"thinking":false}"#
+}
+
+priv fn dmmt_bound_provider() -> str {
+    r#"{"model":"member","effort":"","contextSize":"","fast":false,"thinking":false,"selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"fixture:profile","presentationMode":"terminal"},"model":"member","inertValues":{"effort":"","contextSize":"","fast":false,"thinking":false}}}"#
+}
+
+priv fn dmmt_reduced_provider() -> str {
+    r#"{"model":"member","effort":"","contextSize":"","fast":false,"thinking":false,"selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"fixture:profile","presentationMode":"terminal"},"model":"member","inertValues":{"effort":"","contextSize":"","thinking":false}}}"#
+}
+
+test "draft move retains launched crew and explicit removal for the next draft" {
+    let crew = dmmt_crew()
+    let with_crew = "{\"model\":\"lead\",\"crew\":$crew}"
+    let retained = draft_move_build_project_config("example", with_crew, false)
+    let .Some(built) = retained else { assert false; return }
+    let row = std.json.Cursor.new(built)
+    assert row.field("agentKind")?.as_str()? == "example"
+    assert row.field("model")?.as_str()? == "lead"
+    assert !row.field("worktreeMode")?.as_bool()?
+    let crew_json = field_json(row, "crew")?
+    assert model_choice_json_same(crew_json, crew)
+    let removed = draft_move_build_project_config("example",
+        "{\"model\":\"lead\",\"crew\":null}", false)
+    let .Some(cleared) = removed else { assert false; return }
+    assert model_choice_json_get(cleared, "crew") == .Some("null")
+    let pre_crew = draft_move_build_project_config("example",
+        "{\"model\":\"lead\"}", false)
+    let .Some(legacy) = pre_crew else { assert false; return }
+    assert model_choice_json_get(legacy, "crew").is_none()
+}
+
+test "draft move keeps Plan on the launched thread and remembers normal mode for the next draft" {
+    let config = "{\"model\":\"test\",\"mode\":\"plan\",\"effort\":\"high\"}"
+    let built = draft_move_build_project_config("sample", config, false)
+    let .Some(out) = built else { assert false; return }
+    let row = std.json.Cursor.new(out)
+    assert row.field("model")?.as_str()? == "test"
+    assert row.field("mode")?.as_str()? == "agent"
+    assert row.field("effort")?.as_str()? == "high"
+    assert config.contains("\"mode\":\"plan\"")
+}
+
+test "draft move preserves explicit empty permission fields for default permissions" {
+    let built = draft_move_build_project_config("fixture",
+        "{\"model\":\"member\",\"approvalPolicy\":\"\",\"approvalsReviewer\":\"\",\"sandboxMode\":\"\"}",
+        false)
+    let .Some(out) = built else { assert false; return }
+    assert model_choice_json_get(out, "approvalPolicy") == .Some("\"\"")
+    assert model_choice_json_get(out, "approvalsReviewer") == .Some("\"\"")
+    assert model_choice_json_get(out, "sandboxMode") == .Some("\"\"")
+}
+
+test "draft move preserves thread creation config fields used by later drafts" {
+    let built = draft_move_build_project_config("fixture",
+        "{\"model\":\"member\",\"effort\":\"high\",\"contextSize\":\"1m\",\"fast\":true,\"thinking\":true,\"mode\":\"agent\",\"approvalPolicy\":\"default\",\"approvalsReviewer\":\"auto_review\",\"sandboxMode\":\"danger-full-access\"}",
+        true)
+    let .Some(out) = built else { assert false; return }
+    let expected = "{\"agentKind\":\"fixture\",\"model\":\"member\",\"effort\":\"high\",\"contextSize\":\"1m\",\"fast\":true,\"thinking\":true,\"mode\":\"agent\",\"approvalPolicy\":\"default\",\"approvalsReviewer\":\"auto_review\",\"sandboxMode\":\"danger-full-access\",\"worktreeMode\":true}"
+    assert out == expected
+}
+
+test "draft move preserves an explicit Fast off selection for the next draft" {
+    let built = draft_move_build_project_config("fixture",
+        "{\"model\":\"solo\",\"fast\":false}", false)
+    let .Some(out) = built else { assert false; return }
+    assert model_choice_json_get(out, "fast") == .Some("false")
+    assert model_choice_json_get(out, "thinking").is_none()
+}
+
+test "draft move preserves runtime variant binding explicit false thinking and family empty context" {
+    let binding = r#"{"version":1,"kind":"family-member","owner":{"agentKind":"fixture","presentationMode":"gui"},"model":"member","inertValues":{"contextSize":"","thinking":false}}"#
+    let config = "{\"model\":\"member\",\"runtimeVariant\":\"sdk\",\"contextSize\":\"\",\"thinking\":false,\"selectionBinding\":$binding}"
+    let built = draft_move_build_project_config("fixture", config, false)
+    let .Some(out) = built else { assert false; return }
+    let row = std.json.Cursor.new(out)
+    assert row.field("runtimeVariant")?.as_str()? == "sdk"
+    assert row.field("contextSize")?.as_str()?.is_empty()
+    assert !row.field("thinking")?.as_bool()?
+    let record = field_json(row, "selectionBinding")?
+    assert model_choice_json_same(record, binding)
+    let owner = ModelChoiceBindingOwner { agent_kind: "fixture", presentation_mode: "gui" }
+    assert model_choice_selection_binding_matches(record, owner, out)
+    let non_family = draft_move_build_project_config("fixture",
+        "{\"model\":\"member\",\"runtimeVariant\":\"acp\",\"contextSize\":\"\"}", false)
+    let .Some(plain) = non_family else { assert false; return }
+    let plain_row = std.json.Cursor.new(plain)
+    assert plain_row.field("runtimeVariant")?.as_str()? == "acp"
+    assert plain_row.get_field("contextSize")?.is_none()
+}
+
+test "draft move rejects malformed config input and keeps absent optionals absent" {
+    assert draft_move_build_project_config("", "{\"model\":\"m\"}", false).is_none()
+    assert draft_move_build_project_config("fixture", "{", false).is_none()
+    assert draft_move_build_project_config("fixture", "[]", false).is_none()
+    assert draft_move_build_project_config("fixture", "{}", false).is_none()
+    assert draft_move_build_project_config("fixture", "{\"model\":1}", false).is_none()
+    assert draft_move_build_project_config("fixture", "{\"model\":\"m\",\"fast\":\"yes\"}", false).is_none()
+    assert draft_move_build_project_config("fixture", "{\"model\":\"m\",\"selectionBinding\":\"x\"}", false).is_none()
+    assert draft_move_build_project_config("fixture", "{\"model\":\"m\",\"crew\":\"x\"}", false).is_none()
+    assert draft_move_build_project_config("fixture", "{\"model\":\"m\",\"approvalPolicy\":1}", false).is_none()
+    assert draft_move_build_project_config("fixture", "{\"model\":\"m\",\"mode\":1}", false).is_none()
+    let minimal = draft_move_build_project_config("fixture",
+        "{\"model\":\"m\",\"mode\":\"\",\"runtimeVariant\":\"\",\"effort\":\"\",\"crew\":null}", false)
+    let .Some(out) = minimal else { assert false; return }
+    assert model_choice_json_get(out, "mode").is_none()
+    assert model_choice_json_get(out, "runtimeVariant").is_none()
+    assert model_choice_json_get(out, "effort") == .Some("\"\"")
+    assert model_choice_json_get(out, "crew") == .Some("null")
+    assert model_choice_json_get(out, "contextSize").is_none()
+    assert !draft_move_provider_config_accepts("{\"model\":\"  \"}")
+    assert draft_move_provider_config_accepts("{\"model\":\"member\"}")
+    assert !draft_move_project_config_accepts("{\"model\":\"member\"}")
+    assert draft_move_project_config_accepts("{\"agentKind\":\"fixture\",\"model\":\"member\"}")
+}
+
+test "draft move selection equality distinguishes binding crew and explicit false empty fields" {
+    let bare = dmmt_bare_provider()
+    let bound = dmmt_bound_provider()
+    let reduced = dmmt_reduced_provider()
+    assert draft_move_provider_config_equal(bare, bare)
+    assert draft_move_provider_config_equal(bound, bound)
+    assert !draft_move_provider_config_equal(bare, bound)
+    assert !draft_move_provider_config_equal(bound, reduced)
+    assert !draft_move_provider_config_equal(reduced, bound)
+    assert !draft_move_provider_config_equal(bound, bare)
+    assert !draft_move_provider_config_equal("", bare)
+    assert !draft_move_provider_config_equal("[]", "[]")
+    assert !draft_move_provider_config_equal("{", "{")
+    assert !draft_move_provider_config_equal("{}{}", "{}{}")
+    assert !draft_move_provider_config_equal("{", "{}")
+    assert !draft_move_provider_config_equal("[]", "[]")
+    assert !draft_move_provider_config_equal(r#"{"model":"member","fast":false}"#,
+        r#"{"model":"member"}"#)
+    assert !draft_move_provider_config_equal(r#"{"model":"member","thinking":false}"#,
+        r#"{"model":"member"}"#)
+    assert !draft_move_provider_config_equal(r#"{"model":"member","effort":""}"#,
+        r#"{"model":"member"}"#)
+    let crew = dmmt_crew()
+    let changed_crew = crew.replace("crew-only", "crew-first")
+    let with_crew = "{\"model\":\"member\",\"crew\":$crew}"
+    let with_changed_crew = "{\"model\":\"member\",\"crew\":$changed_crew}"
+    assert draft_move_provider_config_equal(with_crew, with_crew)
+    assert !draft_move_provider_config_equal(with_crew, with_changed_crew)
+    assert draft_move_provider_config_equal(with_crew, "{\"model\":\"member\",\"crew\":$crew}")
+    assert draft_move_provider_config_equal("{\"model\":\"member\",\"crew\":null}",
+        "{\"model\":\"member\"}")
+    let project = "{\"agentKind\":\"fixture:profile\",\"model\":\"member\",\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"thinking\":false}"
+    let project_bound = "{\"agentKind\":\"fixture:profile\",\"model\":\"member\",\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"thinking\":false,\"selectionBinding\":{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"fixture:profile\",\"presentationMode\":\"terminal\"},\"model\":\"member\",\"inertValues\":{\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"thinking\":false}}}"
+    assert draft_move_project_config_equal(project, project)
+    assert !draft_move_project_config_equal(project, project_bound)
+    let project_changed_crew = "{\"agentKind\":\"fixture:profile\",\"model\":\"member\",\"crew\":$changed_crew}"
+    let project_crew = "{\"agentKind\":\"fixture:profile\",\"model\":\"member\",\"crew\":$crew}"
+    assert !draft_move_project_config_equal(project_crew, project_changed_crew)
+    assert !draft_move_project_config_equal(project,
+        "{\"agentKind\":\"other\",\"model\":\"member\",\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"thinking\":false}")
+    assert !draft_move_project_config_equal(
+        "{\"agentKind\":\"fixture\",\"model\":\"member\",\"worktreeMode\":true}",
+        "{\"agentKind\":\"fixture\",\"model\":\"member\",\"worktreeMode\":false}")
+    assert !draft_move_project_config_equal(
+        "{\"agentKind\":\"fixture\",\"model\":\"member\"}",
+        "{\"agentKind\":\"fixture\",\"model\":\"member\",\"worktreeMode\":false}")
+    assert !draft_move_project_config_equal("{}", "{}")
+    assert !draft_move_project_config_equal("{", "{")
+}
+
+test "draft move transfers only source selection carriers onto the destination config" {
+    let binding = r#"{"version":1,"kind":"family-member","owner":{"agentKind":"fixture","presentationMode":"gui"},"model":"member","inertValues":{"effort":"","contextSize":"1m","fast":false,"thinking":true}}"#
+    let source = "{\"agentKind\":\"fixture\",\"model\":\"member\",\"effort\":\"\",\"contextSize\":\"1m\",\"fast\":false,\"thinking\":true,\"selectionBinding\":$binding,\"mode\":\"plan\",\"approvalPolicy\":\"read-only\"}"
+    let target = r#"{"agentKind":"old","model":"old-model","effort":"low","contextSize":"256k","fast":true,"thinking":false,"selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"old","presentationMode":"terminal"},"model":"old-model","inertValues":{"fast":true}},"mode":"agent","approvalPolicy":"default","approvalsReviewer":"auto_review","sandboxMode":"danger-full-access","worktreeMode":true,"mcpServerOverrides":{"docs":false}}"#
+    let transferred = draft_move_transfer_selection_config(source, target)
+    let .Some(out) = transferred else { assert false; return }
+    let row = std.json.Cursor.new(out)
+    assert row.field("agentKind")?.as_str()? == "fixture"
+    assert row.field("model")?.as_str()? == "member"
+    assert row.field("effort")?.as_str()?.is_empty()
+    assert row.field("contextSize")?.as_str()? == "1m"
+    assert !row.field("fast")?.as_bool()?
+    assert row.field("thinking")?.as_bool()?
+    assert model_choice_json_same(field_json(row, "selectionBinding")?, binding)
+    assert row.field("mode")?.as_str()? == "agent"
+    assert row.field("approvalPolicy")?.as_str()? == "default"
+    assert row.field("approvalsReviewer")?.as_str()? == "auto_review"
+    assert row.field("sandboxMode")?.as_str()? == "danger-full-access"
+    assert row.field("worktreeMode")?.as_bool()?
+    assert !row.field("mcpServerOverrides")?.field("docs")?.as_bool()?
+    let source_plain = "{\"agentKind\":\"fixture\",\"model\":\"member\"}"
+    let cleared = draft_move_transfer_selection_config(source_plain, target)
+    let .Some(clean) = cleared else { assert false; return }
+    let clean_row = std.json.Cursor.new(clean)
+    assert clean_row.get_field("effort")?.is_none()
+    assert clean_row.get_field("contextSize")?.is_none()
+    assert clean_row.get_field("fast")?.is_none()
+    assert clean_row.get_field("thinking")?.is_none()
+    assert clean_row.get_field("selectionBinding")?.is_none()
+    assert clean_row.field("mode")?.as_str()? == "agent"
+    assert clean_row.field("worktreeMode")?.as_bool()?
+    assert draft_move_transfer_selection_config("{}", target).is_none()
+    assert draft_move_transfer_selection_config(source, "[").is_none()
+    let body = draft_move_set_draft_config_body("project-1",
+        "{\"agentKind\":\"fixture\",\"model\":\"member\",\"worktreeMode\":false}")
+    let .Some(encoded) = body else { assert false; return }
+    let body_row = std.json.Cursor.new(encoded)
+    assert body_row.field("kind")?.as_str()? == "set-draft-config"
+    assert body_row.field("projectId")?.as_str()? == "project-1"
+    assert body_row.field("lastDraftConfig")?.field("model")?.as_str()? == "member"
+    assert draft_move_set_draft_config_body("", "{\"agentKind\":\"fixture\",\"model\":\"member\"}").is_none()
+    assert draft_move_set_draft_config_body("p", "{\"model\":\"member\"}").is_none()
+}
+
+test "draft move content normalizes legacy attachment sources and merges destination content" {
+    let image = DraftDeliveryAttachment {
+        id: "image", path: "poracode-draft-asset:123/Image%201.png",
+        name: "Image 1.png", is_image: true
+    }
+    let content = DraftDeliveryContent {
+        segments: [prompt_text("Inspect this")], attachments: [image.clone()]
+    }
+    assert draft_move_content_has_message(content)
+    let normalized = draft_move_normalize_content(content, "")
+    assert draft_delivery_content_json(normalized) ==
+        "{\"segments\":[{\"kind\":\"text\",\"content\":\"Inspect this\"}],\"attachments\":[{\"id\":\"image\",\"path\":\"poracode-draft-asset:123/Image%201.png\",\"name\":\"Image 1.png\",\"isImage\":true}]}"
+    let legacy = DraftDeliveryAttachment {
+        id: "legacy", path: "/local/image.png", name: "image.png", is_image: true,
+        mime_type: "image/png", has_mime: true, selector: "#shot", has_selector: true,
+        source_url: "https://example.test/page", has_source_url: true,
+        prompt: "Use this", has_prompt: true
+    }
+    let local = draft_move_normalize_content(DraftDeliveryContent { attachments: [legacy.clone()] }, "")
+    assert local.attachments[0].source.has_source && local.attachments[0].source.remote_server_id.is_empty()
+    assert draft_delivery_content_json(local).contains("\"source\":{}")
+    let remote = draft_move_normalize_content(DraftDeliveryContent { attachments: [legacy.clone()] }, "host")
+    assert remote.attachments[0].source.remote_server_id == "host"
+    assert remote.attachments[0].source.has_remote_server_id
+    assert remote.attachments[0].selector == "#shot" && remote.attachments[0].mime_type == "image/png"
+    assert remote.attachments[0].prompt == "Use this" && remote.attachments[0].source_url == "https://example.test/page"
+    assert draft_delivery_content_json(remote).contains("\"source\":{\"remoteServerId\":\"host\"}")
+    let existing_source = DraftDeliveryAttachment {
+        id: "kept", path: "/local/image.png", name: "image.png", is_image: true,
+        source: DraftDeliverySource {
+            has_source: true, remote_server_id: "origin", has_remote_server_id: true
+        }
+    }
+    let kept = draft_move_normalize_content(DraftDeliveryContent { attachments: [existing_source] }, "target")
+    assert kept.attachments[0].source.remote_server_id == "origin"
+    let existing = DraftDeliveryContent {
+        segments: [prompt_text("Existing")], attachments: []
+    }
+    let merged = draft_move_merge_content(content, existing)
+    assert merged.segments.len() == 3
+    assert merged.segments[0].content == "Inspect this"
+    assert merged.segments[1].kind == "text" && merged.segments[1].content == "\n\n"
+    assert merged.segments[2].content == "Existing"
+    assert merged.attachments.len() == 1 && merged.attachments[0].path == image.path
+    let same = draft_move_merge_content(content, content)
+    assert same.segments.len() == 1 && same.segments[0].content == "Inspect this"
+    let first = DraftDeliveryAttachment { id: "one", path: "/a1", name: "a1", is_image: false }
+    let second = DraftDeliveryAttachment { id: "two", path: "/b2", name: "b2", is_image: false }
+    let updated = DraftDeliveryAttachment { id: "one", path: "/a2", name: "a2", is_image: false }
+    let third = DraftDeliveryAttachment { id: "three", path: "/d3", name: "d3", is_image: false }
+    let canonical = DraftDeliveryContent { segments: [], attachments: [first, second] }
+    let duplicate = DraftDeliveryContent { segments: [], attachments: [updated, third] }
+    let combined = draft_move_merge_content(canonical, duplicate)
+    assert combined.attachments.len() == 3
+    assert combined.attachments[0].id == "one" && combined.attachments[0].path == "/a2"
+    assert combined.attachments[1].id == "two" && combined.attachments[2].id == "three"
+    assert draft_move_content_has_message(DraftDeliveryContent {
+        segments: [prompt_text("   ")], attachments: []
+    }) == false
+    assert !draft_move_content_has_message(DraftDeliveryContent {
+        segments: [side_chat_attachment("/local/image.png", "image/png")], attachments: []
+    })
+    assert draft_move_content_has_message(DraftDeliveryContent {
+        segments: [], attachments: [image]
+    })
+}

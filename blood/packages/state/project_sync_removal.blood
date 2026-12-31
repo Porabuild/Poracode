@@ -1,0 +1,176 @@
+namespace state
+
+/// Whether changing a project's folder is blocked by a running thread; emits
+/// the refusal notice when blocked.
+pub fn ProjectSync.is_folder_change_blocked_by_running_thread(
+    mut s: ProjectSync, c: Connection, project_id: str,
+) -> bool {
+    let running = c.workspace.threads.any { thread => thread.project == project_id && thread.status == "working" }
+    if running { ps_toast_danger(mut s, PROJECT_SYNC_FOLDER_BLOCKED) }
+    running
+}
+
+/// Move a hosted project to a new folder; surfaces acceptance and refusal.
+pub fn ProjectSync.relocate_project(
+    mut s: ProjectSync, mut c: Connection, project_id: str, path: str,
+) -> bool {
+    ps_owner_sync(mut s, mut c)
+    let found = ps_project_index(c, project_id)
+    let .Some(index) = found else { return false }
+    let row = project_sync_row(c.workspace.projects[index].clone())
+    if !ps_target(s, row) || s.forwarded { return false }
+    if s.is_folder_change_blocked_by_running_thread(c, project_id) { return false }
+    let host_project_id = project_sync_row_host_id(row)
+    let body_opt: Option<str> = try protocol.project_options_relocate_body(host_project_id, path)
+    let .Some(body) = body_opt else { return false }
+    let token_opt: Option<u64> = try c.request_json("project-command", Command { body })
+    let .Some(token) = token_opt else {
+        ps_toast_danger(mut s, PROJECT_SYNC_SAVE_ERROR)
+        return false
+    }
+    s.pending.push(ProjectSyncPending {
+        token, kind: .Relocate, host_id: c.host_id.clone(), nonce: c.nonce.clone()
+        endpoint: c.endpoint.clone(), epoch: c.epoch, generation: s.generation
+        project_id: project_id.clone(), host_project_id, seq: c.project_seq
+    })
+    true
+}
+
+fn ps_detach_local_project(mut s: ProjectSync, mut c: Connection, project_id: str) {
+    let found = ps_project_index(c, project_id)
+    if found is .Some(index) {
+        let _ = c.workspace.projects.try_remove(index)
+        c.revision += 1
+    }
+    let thread_ids: Vec<str> = []
+    let i = 0u64
+    while i < c.workspace.threads.len() {
+        let thread = c.workspace.threads[i]
+        if thread.project != project_id { i += 1; continue }
+        thread_ids.push(thread.id.clone())
+        let _ = c.workspace.threads.try_remove(i)
+    }
+    if !thread_ids.is_empty() { c.workspace.index_threads() }
+    let edit_index = ps_find_edit(s, project_id)
+    if edit_index is .Some(index) { let _ = s.edits.try_remove(index) }
+    ps_emit(mut s, "", project_id, .ForgetProjectDraft, "", "")
+    for i in 0..thread_ids.len() {
+        let thread_id = thread_ids[i].clone()
+        ps_emit(mut s, "", project_id, .ForgetThreadDraft, thread_id, "")
+    }
+}
+
+/// Hide a project for removal immediately. Hosted rows send one host remove
+/// command (no per-thread close commands); local rows finalize immediately.
+pub fn ProjectSync.delete_project(
+    mut s: ProjectSync, mut c: Connection, project_id: str, view: ProjectSyncView,
+) -> ProjectSyncView {
+    ps_owner_sync(mut s, mut c)
+    let found = ps_project_index(c, project_id)
+    let .Some(index) = found else {
+        ps_emit(mut s, "", project_id, .RemoveProjectTerminalTabs, "", "")
+        ps_emit(mut s, "", project_id, .RemoveProjectExperiments, "", "")
+        ps_emit(mut s, "", project_id, .ClearGitStatus, "", "")
+        ps_emit(mut s, "", project_id, .CloseProjectTerminal, "", "")
+        ps_emit(mut s, "", project_id, .ClearGitReview, "", "")
+        ps_emit(mut s, "", project_id, .ClearFilesPanel, "", "")
+        return view.clone()
+    }
+    let source = c.workspace.projects[index].clone()
+    let row = project_sync_row(source)
+    if !ps_target(s, row) { return view.clone() }
+    if s.forwarded {
+        let thread_ids: Vec<str> = []
+        for thread in c.workspace.threads {
+            if thread.project == project_id { thread_ids.push(thread.id.clone()) }
+        }
+        ps_detach_local_project(mut s, mut c, project_id)
+        let next_view = ps_view_remove_project(view, project_id, thread_ids)
+        ps_emit(mut s, "", project_id, .RemoveProjectTerminalTabs, "", "")
+        ps_emit(mut s, "", project_id, .RemoveProjectExperiments, "", "")
+        ps_emit(mut s, "", project_id, .ClearGitStatus, "", "")
+        ps_emit(mut s, "", project_id, .CloseProjectTerminal, "", "")
+        ps_emit(mut s, "", project_id, .ClearGitReview, "", "")
+        ps_emit(mut s, "", project_id, .ClearFilesPanel, "", "")
+        return move next_view
+    }
+    // Hide immediately, preserving the previous view for a refusal.
+    project_sync_begin_removal(mut s.removals, source)
+    let removal_index = s.removals.entries.find_index { entry => entry.project.id == project_id }
+    if removal_index is .Some(i) { s.removals.entries[i].index = index }
+    let _ = c.workspace.projects.try_remove(index)
+    c.revision += 1
+    let painted = ps_view_hide_project(view, project_id)
+    let body_opt: Option<str> = try protocol.workspace_picker_remove_body(project_sync_row_host_id(row))
+    let .Some(body) = body_opt else {
+        ps_restore_removal(mut s, mut c, project_id, index)
+        ps_toast_danger(mut s, PROJECT_SYNC_SAVE_ERROR)
+        return view.clone()
+    }
+    let token_opt: Option<u64> = try c.request_json("project-command", Command { body })
+    let .Some(token) = token_opt else {
+        ps_restore_removal(mut s, mut c, project_id, index)
+        ps_toast_danger(mut s, PROJECT_SYNC_SAVE_ERROR)
+        return view.clone()
+    }
+    s.pending.push(ProjectSyncPending {
+        token, kind: .Remove, host_id: c.host_id.clone(), nonce: c.nonce.clone()
+        endpoint: c.endpoint.clone(), epoch: c.epoch, generation: s.generation
+        project_id: project_id.clone(), host_project_id: project_sync_row_host_id(row), seq: c.project_seq
+        previous_view: view.clone(), painted_view: painted.clone()
+    })
+    move painted
+}
+
+fn ps_insert_project(mut c: Connection, at: u64, move row: Project) {
+    let index = std.num.min(at, c.workspace.projects.len())
+    if index >= c.workspace.projects.len() {
+        c.workspace.projects.push(row)
+        return
+    }
+    let fallback = row.clone()
+    let inserted: Option<()> = try c.workspace.projects.insert(index, move row)
+    if inserted.is_none() { c.workspace.projects.push(move fallback) }
+}
+
+priv fn ps_restore_removal(
+    mut s: ProjectSync, mut c: Connection, project_id: str, index: u64,
+) {
+    let restored = project_sync_cancel_removal(mut s.removals, project_id)
+    let .Some(row) = restored else { return }
+    let overlayed = ps_apply_edits_to_row(s, row)
+    ps_insert_project(mut c, index, move overlayed)
+    c.revision += 1
+}
+
+/// Authoritative absence retires retained contents under an optimistic hide.
+pub fn ProjectSync.finalize_project_removal(
+    mut s: ProjectSync, mut c: Connection, project_id: str, view: ProjectSyncView,
+) -> ProjectSyncView {
+    ps_owner_sync(mut s, mut c)
+    for i in 0..s.pending.len() {
+        if s.pending[i].kind == .Remove && s.pending[i].project_id == project_id {
+            s.pending[i].finalized = true
+        }
+    }
+    project_sync_confirm_removal(mut s.removals, project_id)
+    let thread_ids: Vec<str> = []
+    for thread in c.workspace.threads {
+        if thread.project == project_id { thread_ids.push(thread.id.clone()) }
+    }
+    ps_detach_local_project(mut s, mut c, project_id)
+    ps_view_remove_project(view, project_id, thread_ids)
+}
+
+/// Hidden removal row metadata for membership reconciliation and refusal.
+/// Filter hidden removal rows out of an incoming catalog snapshot.
+pub fn ProjectSync.visible_catalog(
+    mut s: ProjectSync, rows: Vec<Project>,
+) -> Vec<Project> {
+    project_sync_visible_catalog(mut s.removals, rows)
+}
+
+/// Rows hidden by pending removals for membership reconciliation.
+pub fn ProjectSync.pending_removal_rows(s: ProjectSync) -> Vec<Project> {
+    project_sync_pending_removal_rows(s.removals)
+}

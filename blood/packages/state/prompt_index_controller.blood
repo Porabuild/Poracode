@@ -1,0 +1,206 @@
+/// Portable hook controller for the thread-prompt index: reads the imperative
+/// cache on every render, only starts a read while enabled and no fresh
+/// outline is cached, retains a known outline during recovery refreshes,
+/// retries unavailable reads at 1.5s and 6s (three attempts total), abandons a
+/// pending retry/read when the thread, enabled flag or owner changes, and
+/// schedules no idle timer when no retry is due. Parent adapters wire the
+/// returned view to the rail and drive real reads through PromptIndexEngine.
+namespace state
+
+/// Retry delays after the first and second unavailable attempts.
+pub const PROMPT_INDEX_RETRY_FIRST_MS: u64 = 1500
+pub const PROMPT_INDEX_RETRY_SECOND_MS: u64 = 6000
+
+/// Portable hook result: undefined/loading, null/unavailable, or a host outline.
+@derive(Copy, Eq)
+pub enum PromptIndexViewKind { Loading, Unavailable, Ready }
+
+/// Rendered prompt-index value, with `index` meaningful only when Ready.
+pub struct PromptIndexView {
+    pub kind: PromptIndexViewKind = .Loading
+    pub index: RowWindowPromptIndex = RowWindowPromptIndex {}
+}
+
+/// Per-pane hook state mirroring useThreadPromptIndex without React timers.
+pub struct PromptIndexHook {
+    pub thread_id: str = ""
+    pub enabled: bool = false
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub read_call: u64 = 0
+    pub effect_running: bool = false
+    pub attempt: u64 = 0
+    pub retry_due_ms: Option<u64> = .None
+    pub loaded_valid: bool = false
+    pub loaded_thread: str = ""
+    pub loaded_owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub loaded_unavailable: bool = false
+    priv has_render: bool = false
+    priv prev_thread: str = ""
+    priv prev_enabled: bool = false
+    priv prev_owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    priv prev_cached: bool = false
+    priv prev_cached_generation: u64 = 0
+    priv prev_needs_refresh: bool = false
+    priv pending_effect: bool = false
+    priv pending_run: bool = false
+}
+
+/// Create an unmounted hook state.
+pub fn prompt_index_hook_new() -> PromptIndexHook { PromptIndexHook {} }
+
+/// Active read call id (0 when none); used by adapters servicing local reads.
+pub fn prompt_index_hook_read_call(hook: PromptIndexHook) -> u64 { hook.read_call }
+
+/// Only a pending failed-read retry schedules a timer; successful or idle
+/// hooks expose None so the adapter never installs an idle polling timer.
+pub fn prompt_index_hook_next_deadline(hook: PromptIndexHook) -> Option<u64> {
+    hook.retry_due_ms
+}
+
+/// Render-equivalent read of the cache. The cache is mutable outside React,
+/// so every call recomputes the outline (never memoized on thread id alone).
+/// Changes to thread, enabled, owner, cached outline identity or stale flag
+/// arm one effect for the next update call.
+pub fn prompt_index_hook_render(mut hook: PromptIndexHook, mut engine: PromptIndexEngine,
+    thread_id: str, enabled: bool, owner: CatalogAuthority) -> PromptIndexView {
+    let cached = prompt_index_cache_read(mut engine.cache, thread_id, owner)
+    let cached_present = cached.index.is_some()
+    let cached_generation = if cached_present { cached.index_generation } else { 0u64 }
+    let needs_refresh = cached.stale
+    let view = match cached.index.clone() {
+        .Some(found) => PromptIndexView { kind: .Ready, index: found },
+        .None => {
+            if hook.loaded_valid && hook.loaded_thread == thread_id &&
+                prompt_index_owner_equal(hook.loaded_owner, owner) && hook.loaded_unavailable {
+                PromptIndexView { kind: .Unavailable, index: RowWindowPromptIndex {} }
+            } else {
+                PromptIndexView { kind: .Loading, index: RowWindowPromptIndex {} }
+            }
+        }
+    }
+    let deps_changed = !hook.has_render || hook.prev_thread != thread_id ||
+        hook.prev_enabled != enabled || !prompt_index_owner_equal(hook.prev_owner, owner) ||
+        hook.prev_cached != cached_present || hook.prev_cached_generation != cached_generation ||
+        hook.prev_needs_refresh != needs_refresh
+    hook.thread_id = thread_id.clone()
+    hook.enabled = enabled
+    hook.owner = owner.clone()
+    if deps_changed {
+        if hook.read_call != 0 {
+            let _ = prompt_index_reader_cancel(mut engine.reader, hook.read_call)
+            hook.read_call = 0
+        }
+        hook.retry_due_ms = .None
+        hook.effect_running = false
+        hook.attempt = 0
+        hook.pending_effect = true
+        hook.pending_run = enabled && !(cached_present && !needs_refresh)
+    }
+    hook.prev_thread = thread_id.clone()
+    hook.prev_enabled = enabled
+    hook.prev_owner = owner.clone()
+    hook.prev_cached = cached_present
+    hook.prev_cached_generation = cached_generation
+    hook.prev_needs_refresh = needs_refresh
+    hook.has_render = true
+    move view
+}
+
+priv fn prompt_index_hook_apply_result(mut hook: PromptIndexHook,
+    result: Option<RowWindowPromptIndex>, now_ms: u64) {
+    if result is .Some(index) {
+        hook.loaded_valid = true
+        hook.loaded_thread = hook.thread_id.clone()
+        hook.loaded_owner = hook.owner.clone()
+        hook.loaded_unavailable = false
+        hook.effect_running = false
+        hook.retry_due_ms = .None
+        hook.attempt = 0
+        return
+    }
+    if hook.attempt >= 2 {
+        hook.loaded_valid = true
+        hook.loaded_thread = hook.thread_id.clone()
+        hook.loaded_owner = hook.owner.clone()
+        hook.loaded_unavailable = true
+        hook.effect_running = false
+        hook.retry_due_ms = .None
+        return
+    }
+    let delay = if hook.attempt == 0 { PROMPT_INDEX_RETRY_FIRST_MS } else { PROMPT_INDEX_RETRY_SECOND_MS }
+    hook.retry_due_ms = .Some(now_ms.saturating_add(delay))
+    hook.attempt += 1
+    hook.effect_running = true
+}
+
+priv fn prompt_index_hook_start_attempt(mut hook: PromptIndexHook, mut engine: PromptIndexEngine,
+    mut c: Connection, source: PromptIndexReadSource, now_ms: u64) -> bool {
+    let call_id = prompt_index_reader_start(mut engine.reader, mut engine.cache, mut c,
+        hook.thread_id, hook.owner, source, false)
+    let .Some(id) = call_id else {
+        prompt_index_hook_apply_result(mut hook, .None, now_ms)
+        return true
+    }
+    hook.read_call = id
+    true
+}
+
+priv fn prompt_index_hook_service_call(mut hook: PromptIndexHook, mut engine: PromptIndexEngine,
+    now_ms: u64) -> bool {
+    if hook.read_call == 0 { return false }
+    let .Some(probe) = prompt_index_reader_call(engine.reader, hook.read_call) else { return false }
+    if !probe.done { return false }
+    let .Some(call) = prompt_index_reader_take_call(mut engine.reader, hook.read_call) else { return false }
+    hook.read_call = 0
+    prompt_index_hook_apply_result(mut hook, call.index, now_ms)
+    true
+}
+
+/// Run the mounted effect: start a read if needed, consume a completed shared
+/// read, or continue a due retry. Parent calls this after render and on receipt
+/// delivery / scheduled deadline; no timer is created inside the module.
+pub fn prompt_index_hook_update(mut hook: PromptIndexHook, mut engine: PromptIndexEngine,
+    mut c: Connection, source: PromptIndexReadSource, now_ms: u64) -> bool {
+    let changed = false
+    prompt_index_reader_poll(mut engine.reader, mut engine.cache, mut c)
+    if hook.pending_effect {
+        hook.pending_effect = false
+        if !hook.pending_run {
+            hook.effect_running = false
+            hook.read_call = 0
+            hook.retry_due_ms = .None
+            return changed
+        }
+        hook.effect_running = true
+        hook.attempt = 0
+        hook.retry_due_ms = .None
+        if prompt_index_hook_start_attempt(mut hook, mut engine, mut c, source, now_ms) {
+            changed = true
+        }
+    }
+    if prompt_index_hook_service_call(mut hook, mut engine, now_ms) { changed = true }
+    if hook.effect_running && hook.read_call == 0 {
+        if hook.retry_due_ms is .Some(due) && now_ms >= due {
+            hook.retry_due_ms = .None
+            if prompt_index_hook_start_attempt(mut hook, mut engine, mut c, source, now_ms) {
+                changed = true
+            }
+            if prompt_index_hook_service_call(mut hook, mut engine, now_ms) { changed = true }
+        }
+    }
+    changed
+}
+
+/// Unmount/cleanup: abandon the caller's pending retry/read. Shared cache loads
+/// and host reads continue so a remount or navigation prefetch can still use
+/// their result; only an explicit reader dispose releases an outstanding receipt.
+pub fn prompt_index_hook_unmount(mut hook: PromptIndexHook, mut engine: PromptIndexEngine) {
+    if hook.read_call != 0 {
+        let _ = prompt_index_reader_cancel(mut engine.reader, hook.read_call)
+        hook.read_call = 0
+    }
+    hook.retry_due_ms = .None
+    hook.effect_running = false
+    hook.pending_effect = false
+    hook.attempt = 0
+}

@@ -1,0 +1,262 @@
+namespace state
+
+pub fn procedure_access_complete(mut state: ProcedureAccessState, mut c: Connection, token: u64)
+    -> ProcedureAccessCompletion {
+    let index_opt = pa_pending_index(state, token, c)
+    let .Some(index) = index_opt else {
+        return ProcedureAccessCompletion { status: .Missing, error: "missing" }
+    }
+    let pending = state.pending[index].clone()
+    let authority_ok = bounded_reads_authority_matches(pending.owner, pending.origin, c)
+    if !authority_ok {
+        let _ = state.pending.try_remove(index)
+        if pending.handler == .ShellStart {
+            procedure_access_terminal_start_failed(mut state.router, pending.terminal_id,
+                pending.terminal_entry)
+        }
+        if pending.owner.host == c.host_id && pending.owner.client == c.nonce &&
+            pending.owner.endpoint == c.endpoint {
+            if pending.owner.epoch == c.epoch {
+                c.release_read(token)
+            } else {
+                c.retire_epoch(token, pending.owner.epoch)
+            }
+        }
+        return ProcedureAccessCompletion {
+            status: .Stale, error: "stale", procedure: pending.procedure,
+            desktop_id: pending.desktop_id
+        }
+    }
+    let allowed = if pending.handler == .Passthrough {
+        c.can_call(pending.procedure)
+    } else {
+        c.phase == .Live && !c.awaiting_baseline() && c.permits(pending.route)
+    }
+    if !allowed {
+        let _ = state.pending.try_remove(index)
+        if pending.handler == .ShellStart {
+            procedure_access_terminal_start_failed(mut state.router, pending.terminal_id,
+                pending.terminal_entry)
+        }
+        c.release_read(token)
+        return ProcedureAccessCompletion {
+            status: .Stale, error: "scopes", procedure: pending.procedure,
+            desktop_id: pending.desktop_id
+        }
+    }
+    let reply_option = c.receipt(token)
+    let .Some(reply) = reply_option else {
+        let still_queued = c.jobs.any { job => job.token == token }
+        if still_queued {
+            return ProcedureAccessCompletion {
+                status: .Pending, procedure: pending.procedure, desktop_id: pending.desktop_id,
+                token: token
+            }
+        }
+        let _ = state.pending.try_remove(index)
+        if pending.handler == .ShellStart {
+            procedure_access_terminal_start_failed(mut state.router, pending.terminal_id,
+                pending.terminal_entry)
+        }
+        return ProcedureAccessCompletion {
+            status: .Missing, error: "missing", procedure: pending.procedure,
+            desktop_id: pending.desktop_id
+        }
+    }
+    let _ = state.pending.try_remove(index)
+    if !reply.ok() {
+        if pending.handler == .ShellStart {
+            procedure_access_terminal_start_failed(mut state.router, pending.terminal_id,
+                pending.terminal_entry)
+        }
+        let error = if reply.error.is_empty() { "request-failed" } else { reply.error.clone() }
+        return ProcedureAccessCompletion {
+            status: .Rejected, error, code: reply.code, procedure: pending.procedure,
+            desktop_id: pending.desktop_id
+        }
+    }
+    if pending.handler == .ShellClose && pending.terminal_kind == "shell" {
+        procedure_access_terminal_close_succeeded(mut state.router, pending.terminal_id,
+            pending.terminal_entry)
+    }
+    if pending.history_kind == "turns" {
+        return pa_complete_history_turns(mut state, mut c, move pending,
+            reply.data, reply.code)
+    }
+    if reply.data.is_empty() && pending.history_kind.is_empty() {
+        return ProcedureAccessCompletion {
+            status: .Ready, data: "", code: reply.code, procedure: pending.procedure,
+            desktop_id: pending.desktop_id
+        }
+    }
+    let data_opt: Option<str> = if pending.handler == .Passthrough {
+        try protocol.procedure_access_project_result(pending.procedure, reply.data,
+            pending.projected_project_id, pending.desktop_id)
+    } else {
+        try protocol.procedure_access_adapter_result(pending.procedure, reply.data,
+            pending.projected_project_id, pending.desktop_id)
+    }
+    let .Some(data) = data_opt else {
+        return ProcedureAccessCompletion {
+            status: .Rejected, error: "invalid-result", code: reply.code,
+            procedure: pending.procedure, desktop_id: pending.desktop_id
+        }
+    }
+    ProcedureAccessCompletion {
+        status: .Ready, data, code: reply.code, procedure: pending.procedure,
+        desktop_id: pending.desktop_id
+    }
+}
+
+priv fn pa_history_invalid(pending: ProcedureAccessPending, code: u64)
+    -> ProcedureAccessCompletion {
+    ProcedureAccessCompletion {
+        status: .Rejected, error: "invalid-result", code: code,
+        procedure: pending.procedure.clone(), desktop_id: pending.desktop_id.clone()
+    }
+}
+
+priv fn pa_history_turns_next(mut state: ProcedureAccessState, mut c: Connection,
+    pending: ProcedureAccessPending, move turns: Vec<protocol.CompletedTurn>, move cursor: str,
+    pages: u64, code: u64) -> ProcedureAccessCompletion {
+    let path_opt: Option<str> = try protocol.bounded_turns_path(
+        pending.history_thread_id, .Some(cursor.clone()),
+        protocol.HISTORY_COMPLETED_TURNS_MAX_LIMIT, false)
+    let .Some(path) = path_opt else { return pa_history_invalid(pending, code) }
+    if c.phase != .Live || c.awaiting_baseline() || !c.permits("thread-turns") {
+        return ProcedureAccessCompletion {
+            status: .Stale, error: "scopes", procedure: pending.procedure.clone(),
+            desktop_id: pending.desktop_id.clone()
+        }
+    }
+    if c.contract is .None {
+        return ProcedureAccessCompletion {
+            status: .Rejected, error: "contract", code: code,
+            procedure: pending.procedure.clone(), desktop_id: pending.desktop_id.clone()
+        }
+    }
+    let issued_opt: Option<u64> = try c.request_json("thread-turns", Command { path: move path })
+    let .Some(next_token) = issued_opt else {
+        return ProcedureAccessCompletion {
+            status: .Rejected, error: "request-failed", code: code,
+            procedure: pending.procedure.clone(), desktop_id: pending.desktop_id.clone()
+        }
+    }
+    let next = pending.clone()
+    next.token = next_token
+    next.route = "thread-turns"
+    next.history_cursor = move cursor
+    next.history_pages = pages
+    next.history_turns = move turns
+    state.pending.push(next)
+    ProcedureAccessCompletion {
+        status: .Pending, token: next_token, procedure: pending.procedure.clone(),
+        desktop_id: pending.desktop_id.clone()
+    }
+}
+
+priv fn pa_complete_history_turns(mut state: ProcedureAccessState, mut c: Connection,
+    move pending: ProcedureAccessPending, data: str, code: u64) -> ProcedureAccessCompletion {
+    let turns: Vec<protocol.CompletedTurn> = []
+    let cursor: Option<str> = .None
+    if pending.route == "thread-history" {
+        let parsed: Option<Vec<protocol.CompletedTurn>> =
+            try protocol.procedure_access_history_turns(data)
+        let .Some(first_turns) = parsed else { return pa_history_invalid(pending, code) }
+        turns = first_turns
+        let meta_opt: Option<protocol.BoundedHistoryMeta> =
+            try protocol.bounded_history_meta(data)
+        let .Some(meta) = meta_opt else { return pa_history_invalid(pending, code) }
+        if meta.negotiation == .Bounded { cursor = meta.completed_turns_cursor }
+    } else {
+        let parsed_page: Option<protocol.TurnsPage> = try protocol.bounded_turns_page(data)
+        let .Some(page) = parsed_page else { return pa_history_invalid(pending, code) }
+        if page.next_cursor is .Some(next) {
+            let prior_opt: Option<u64> = try protocol.completed_turn_cursor(
+                pending.history_cursor)
+            let step_opt: Option<u64> = try protocol.completed_turn_cursor(next)
+            if prior_opt.is_none() || step_opt.is_none() ||
+                (step_opt ?? 0) >= (prior_opt ?? 0) {
+                return pa_history_invalid(pending, code)
+            }
+        }
+        let merged: Vec<protocol.CompletedTurn> = []
+        for i in 0..page.turns.len() { merged.push(page.turns[i].clone()) }
+        for i in 0..pending.history_turns.len() {
+            merged.push(pending.history_turns[i].clone())
+        }
+        turns = merged
+        cursor = page.next_cursor
+    }
+    if cursor is .Some(next_cursor) {
+        if pending.history_pages >= 4u64 {
+            return ProcedureAccessCompletion {
+                status: .Rejected, error: "completed_turns_budget_exhausted", code: 500,
+                procedure: pending.procedure, desktop_id: pending.desktop_id
+            }
+        }
+        return pa_history_turns_next(mut state, mut c, pending, move turns,
+            move next_cursor, pending.history_pages + 1, code)
+    }
+    ProcedureAccessCompletion {
+        status: .Ready, data: protocol.procedure_access_completed_turns_result(turns),
+        code, procedure: pending.procedure, desktop_id: pending.desktop_id
+    }
+}
+
+priv fn pa_pending_index(state: ProcedureAccessState, token: u64, c: Connection) -> Option<u64> {
+    for i in 0..state.pending.len() {
+        let pending = state.pending[i].clone()
+        if pending.token == token && CatalogAuthority.matches(pending.owner, c) {
+            return .Some(i)
+        }
+    }
+    for i in 0..state.pending.len() {
+        let pending = state.pending[i].clone()
+        if pending.token == token && pending.owner.host == c.host_id &&
+            pending.owner.client == c.nonce && pending.owner.endpoint == c.endpoint {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn procedure_access_release(mut state: ProcedureAccessState, mut c: Connection, token: u64) -> bool {
+    let .Some(index) = pa_pending_index(state, token, c) else { return false }
+    let pending = state.pending[index].clone()
+    let _ = state.pending.try_remove(index)
+    if pending.owner.host == c.host_id && pending.owner.client == c.nonce &&
+        pending.owner.endpoint == c.endpoint {
+        if pending.owner.epoch == c.epoch {
+            c.release_read(token)
+        } else {
+            c.retire_epoch(token, pending.owner.epoch)
+        }
+    }
+    if pending.handler == .ShellStart {
+        procedure_access_terminal_start_failed(mut state.router, pending.terminal_id, pending.terminal_entry)
+    }
+    true
+}
+
+pub fn procedure_access_dispose(mut state: ProcedureAccessState, mut c: Connection) {
+    let pending_list = std.mem.replace(mut state.pending, [])
+    let remaining: Vec<ProcedureAccessPending> = []
+    for pending in pending_list {
+        if pending.owner.host == c.host_id && pending.owner.client == c.nonce &&
+            pending.owner.endpoint == c.endpoint {
+            if pending.owner.epoch == c.epoch {
+                c.release_read(pending.token)
+            } else {
+                c.retire_epoch(pending.token, pending.owner.epoch)
+            }
+            if pending.handler == .ShellStart {
+                procedure_access_terminal_start_failed(mut state.router, pending.terminal_id,
+                    pending.terminal_entry)
+            }
+        } else {
+            remaining.push(pending.clone())
+        }
+    }
+    state.pending = move remaining
+}

@@ -1,0 +1,98 @@
+namespace ui_app
+
+priv fn project_mark_hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10u8) }
+    .None
+}
+
+/// Resolve a stored icon colour id to the active theme token or custom hex.
+pub fn project_icon_color(paint: protocol.ThemePaint, id: str) -> Option<poraui.core.RgbaColor> {
+    if id == "red" { return .Some(poraui.core.rgba32(paint.project_icon_red)) }
+    if id == "orange" { return .Some(poraui.core.rgba32(paint.project_icon_orange)) }
+    if id == "amber" { return .Some(poraui.core.rgba32(paint.project_icon_amber)) }
+    if id == "green" { return .Some(poraui.core.rgba32(paint.project_icon_green)) }
+    if id == "teal" { return .Some(poraui.core.rgba32(paint.project_icon_teal)) }
+    if id == "blue" { return .Some(poraui.core.rgba32(paint.project_icon_blue)) }
+    if id == "violet" { return .Some(poraui.core.rgba32(paint.project_icon_violet)) }
+    if id == "pink" { return .Some(poraui.core.rgba32(paint.project_icon_pink)) }
+    if id.len() != 6 { return .None }
+    let r = project_mark_hex_digit(id.byte(0)) ?? return .None
+    let r2 = project_mark_hex_digit(id.byte(1)) ?? return .None
+    let g = project_mark_hex_digit(id.byte(2)) ?? return .None
+    let g2 = project_mark_hex_digit(id.byte(3)) ?? return .None
+    let b = project_mark_hex_digit(id.byte(4)) ?? return .None
+    let b2 = project_mark_hex_digit(id.byte(5)) ?? return .None
+    .Some(poraui.core.rgba32(
+        ((r * 16u8 + r2).to_u32() << 24) |
+        ((g * 16u8 + g2).to_u32() << 16) |
+        ((b * 16u8 + b2).to_u32() << 8) | 255u32
+    ))
+}
+
+/// Project initials and the palette slot are prepared on workspace updates.
+/// The same component is used in the header, picker, and compact metadata.
+fn project_monogram(s:Model,mut v:ui.View<Msg>,key:str,initial:view str,slot:u64,
+    t:poraui.theme.Theme,small:bool) {
+    let css=s.appearance_ui.css.view()
+    let metrics=css.metrics
+    let paint=css.paint
+    let side=if small {metrics.avatar_xs_side} else {metrics.avatar_md_side}
+    let radius=if small {metrics.avatar_xs_radius} else {metrics.avatar_md_radius}
+    let letter=if small {metrics.avatar_xs} else {metrics.avatar_md}
+    let colorful=s.appearance.colorful_badges
+    let (tint,line)=protocol.badge_colors(slot)
+    let ground=control_ground(mut v,t.background)
+    let fill=if colorful {poraui.core.rgba32(tint)}
+        else {css_over(ground,poraui.core.with_alpha(t.foreground,poraui.core.rgba32(paint.avatar_neutral).a))}
+    let edge=if colorful {poraui.core.rgba32(line)} else {poraui.core.rgba32(paint.hairline_strong)}
+    let white=poraui.core.rgba32(paint.white)
+    let top=css_over(fill,poraui.core.with_alpha(white,metrics.avatar_gradient_alpha))
+    let style=v.style(ui.Style {
+        bg:if colorful {.None} else {.Some(poraui.ink(fill))}
+        gradient:if colorful {.Some(ui.Gradient {from:poraui.ink(top),to:poraui.ink(fill),vertical:true})} else {.None}
+        border:.Some(poraui.ink(css_over(fill,edge))),border_w:metrics.avatar_edge,radius
+    })
+    v.col(key,ui.Box {w:.Fixed(side),h:.Fixed(side),align:.Center,justify:.Center,style}) {mut v=>
+        v.decorative()
+        let ink=if colorful {white} else {t.foreground}
+        if small {
+            poraui.text(mut v,"letter",initial,t,poraui.Text {
+                size:letter.size,line_height:letter.line_height,face:ui.FACE_SEMIBOLD,
+                align:.Center,width:.Fill,color:.Some(ink)
+            })
+        } else {
+            let font=ui.Font {size_pt:letter.size,face:ui.FACE_SEMIBOLD,explicit_face:true,align:.Center}
+            v.text_box("letter",initial,.Fill,.Fill,v.style(ui.Style {
+                font,text_trim:.Cap,text_align:.Some(.Center),color:.Some(poraui.ink(ink))
+            }))
+        }
+    }
+}
+
+/// A missing texture must fall back immediately. Never paint a blank tile
+/// or treat a file path received from another host as a local image.
+pub fn project_avatar(s:Model,mut v:ui.View<Msg>,key:str,p:state.Project,
+    t:poraui.theme.Theme,small:bool=false,texture:Option<ui.ImageId> = .None) {
+    let m=s.appearance_ui.css.view().metrics
+    let side=if small {m.avatar_xs_side} else {m.avatar_md_side}
+    if p.mark is .Glyph {name,color} && project_glyph(name) is .Some(mark) {
+        let tint=project_icon_color(s.appearance_ui.css.view().paint,color) ?? t.foreground
+        draw_lucide(mut v,key,mark,side,tint)
+        return
+    }
+    if p.mark is .Image && texture is .Some(image) {
+        let radius=if small {m.avatar_xs_radius} else {m.avatar_md_radius}
+        let style=v.style(ui.Style {bg:.Some(poraui.ink(content_fill(s))),radius,clip_children:true})
+        v.stack(key,ui.Box {w:.Fixed(side),h:.Fixed(side),style}) {mut v=>
+            v.image("photo",ui.Size {w:side,h:side},image)
+            v.decorative()
+        }
+        return
+    }
+    if p.home || state.project_icon_is_home(p.id,"") {
+        draw_icon(mut v,key,.House,side,t.muted)
+        return
+    }
+    project_monogram(s,mut v,key,p.initial,p.mark_slot,t,small)
+}

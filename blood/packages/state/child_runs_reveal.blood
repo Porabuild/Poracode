@@ -1,0 +1,186 @@
+/// First-render reveal gate for a child transcript: wait for history replay,
+/// panel settlement and Markdown preload, schedule idle work without
+/// restarting it for arriving child entries, and latch the mounted transcript
+/// across exit fades. The adapter owns `requestIdleCallback`/timer and the
+/// Markdown preload promise; this state owns the decisions.
+namespace state
+
+@derive(Copy, Eq)
+pub struct ChildRunRevealDecision {
+    pub schedule_idle: bool = false
+    pub cancel_idle: bool = false
+    pub start_preload: bool = false
+    pub mounted_now: bool = false
+    pub ready_to_mount: bool = false
+    pub render_transcript: bool = false
+    pub history_ready: bool = false
+    pub scroller_hidden: bool = false
+    pub suppress_stream_reveal: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct ChildRunReveal {
+    priv history_ready: bool = false
+    priv defer_content: bool = false
+    priv prepared: bool = false
+    priv mounted: bool = false
+    priv idle_pending: bool = false
+    priv idle_fired: bool = false
+    priv preload_started: bool = false
+    priv unmounted: bool = false
+    priv hidden: bool = false
+    priv initial_scroll_settled: bool = false
+    pub schedule_count: u64 = 0
+}
+
+pub fn child_run_reveal() -> ChildRunReveal {
+    ChildRunReveal {}
+}
+
+pub fn ChildRunReveal.new() -> ChildRunReveal {
+    ChildRunReveal {}
+}
+
+/// History is ready as soon as retained child entries exist, even while a
+/// fresh subscription is still replaying.
+pub fn child_run_history_ready(entry_count: u64, subscription_ready: bool) -> bool {
+    entry_count > 0 || subscription_ready
+}
+
+priv fn child_run_reveal_decision(r: ChildRunReveal) -> ChildRunRevealDecision {
+    let ready = r.prepared && r.history_ready && !r.defer_content && !r.unmounted
+    let render = !r.unmounted && (r.mounted || ready)
+    ChildRunRevealDecision {
+        ready_to_mount: ready,
+        render_transcript: render,
+        history_ready: r.history_ready,
+        scroller_hidden: !r.initial_scroll_settled,
+        suppress_stream_reveal: !r.initial_scroll_settled
+    }
+}
+
+/// Apply new history/deferred inputs. A right-panel opening that is still
+/// deferred does not schedule idle work; leaving the deferred state starts it
+/// once, and an already mounted transcript stays mounted through an exit.
+@derive(Copy, Eq)
+pub struct ChildRunRevealInput {
+    pub history_ready: bool = false
+    pub defer_content: bool = false
+}
+
+pub fn ChildRunReveal.update(
+    mut r: ChildRunReveal,
+    input: ChildRunRevealInput,
+) -> ChildRunRevealDecision {
+    r.history_ready = input.history_ready
+    r.defer_content = input.defer_content
+    let decision = ChildRunRevealDecision {}
+    if r.unmounted { return move decision }
+    if !r.prepared {
+        if r.defer_content || !r.history_ready {
+            if r.idle_pending {
+                decision.cancel_idle = true
+                r.idle_pending = false
+            }
+            if r.idle_fired || r.preload_started {
+                r.idle_fired = false
+                r.preload_started = false
+            }
+        } else if !r.idle_pending && !r.idle_fired {
+            r.idle_pending = true
+            r.schedule_count += 1
+            decision.schedule_idle = true
+        }
+    }
+    let ready = r.prepared && r.history_ready && !r.defer_content && !r.unmounted
+    if ready && !r.mounted {
+        r.mounted = true
+        decision.mounted_now = true
+    }
+    let current = child_run_reveal_decision(r)
+    decision.ready_to_mount = current.ready_to_mount
+    decision.render_transcript = current.render_transcript
+    decision.history_ready = current.history_ready
+    decision.scroller_hidden = current.scroller_hidden
+    decision.suppress_stream_reveal = current.suppress_stream_reveal
+    move decision
+}
+
+/// Child entries or tool-group contents changed while reveal is pending or
+/// mounted. Current entries are always read at paint, so this must not cancel
+/// or restart the single idle/timer callback.
+pub fn ChildRunReveal.entries_changed(mut r: ChildRunReveal) -> ChildRunRevealDecision {
+    if r.unmounted { return ChildRunRevealDecision {} }
+    child_run_reveal_decision(r)
+}
+
+/// The scheduled idle callback (or timer fallback) fired: start Markdown
+/// preload once. The transcript still waits for `markdown_ready`.
+pub fn ChildRunReveal.idle_fired(mut r: ChildRunReveal) -> ChildRunRevealDecision {
+    let decision = ChildRunRevealDecision {}
+    if r.unmounted || !r.idle_pending { return move decision }
+    r.idle_pending = false
+    r.idle_fired = true
+    r.preload_started = true
+    decision.start_preload = true
+    let current = child_run_reveal_decision(r)
+    decision.ready_to_mount = current.ready_to_mount
+    decision.render_transcript = current.render_transcript
+    decision.history_ready = current.history_ready
+    decision.scroller_hidden = current.scroller_hidden
+    decision.suppress_stream_reveal = current.suppress_stream_reveal
+    move decision
+}
+
+/// Markdown preload settled (resolved or failed gracefully). Prepare and latch
+/// the transcript as soon as history is ready and the panel is not deferred.
+pub fn ChildRunReveal.markdown_ready(mut r: ChildRunReveal) -> ChildRunRevealDecision {
+    let decision = ChildRunRevealDecision {}
+    if r.unmounted || r.prepared || !r.idle_fired { return move decision }
+    r.prepared = true
+    let ready = r.history_ready && !r.defer_content && !r.unmounted
+    if ready && !r.mounted {
+        r.mounted = true
+        decision.mounted_now = true
+    }
+    let current = child_run_reveal_decision(r)
+    decision.ready_to_mount = current.ready_to_mount
+    decision.render_transcript = current.render_transcript
+    decision.history_ready = current.history_ready
+    decision.scroller_hidden = current.scroller_hidden
+    decision.suppress_stream_reveal = current.suppress_stream_reveal
+    move decision
+}
+
+/// Hidden retention never tears down the retained transcript; only the
+/// visibility signal changes for the pane.
+pub fn ChildRunReveal.set_hidden(mut r: ChildRunReveal, hidden: bool) -> ChildRunRevealDecision {
+    r.hidden = hidden
+    if r.unmounted { return ChildRunRevealDecision {} }
+    child_run_reveal_decision(r)
+}
+
+/// Initial scroll reveal settled: the scroller may become visible and stream
+/// deltas resume their live reveal cadence instead of being suppressed during
+/// catch-up.
+pub fn ChildRunReveal.settle_initial_scroll(mut r: ChildRunReveal) -> ChildRunRevealDecision {
+    r.initial_scroll_settled = true
+    if r.unmounted { return ChildRunRevealDecision {} }
+    child_run_reveal_decision(r)
+}
+
+/// Unmount cleanup cancels a pending idle/timer callback. Mounted output is
+/// never returned after unmount.
+pub fn ChildRunReveal.unmount(mut r: ChildRunReveal) -> ChildRunRevealDecision {
+    let decision = ChildRunRevealDecision {}
+    if r.idle_pending {
+        r.idle_pending = false
+        decision.cancel_idle = true
+    }
+    r.unmounted = true
+    r.idle_fired = false
+    r.preload_started = false
+    r.mounted = false
+    decision.render_transcript = false
+    move decision
+}

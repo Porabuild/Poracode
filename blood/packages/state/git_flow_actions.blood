@@ -1,0 +1,316 @@
+/// Tracked Git review actions: commit / commit+push / commit+push+PR,
+/// push+PR, standalone PR handoff, generation, sync and pull-from-source.
+/// Each action owns one panel phase slot and advances via authoritative
+/// `Connection.call` receipts; PR creation itself stops at a typed handoff.
+namespace state
+
+@derive(Eq)
+priv struct GitFlowGenIssue {
+    pub issued: GitFlowIssued = GitFlowIssued {}
+    pub selection: GitFlowSelection = GitFlowSelection {}
+}
+
+@derive(Eq)
+struct GitFlowPrSummary {
+    pub title: str = ""
+    pub description: str = ""
+}
+
+@derive(Copy, Eq)
+priv struct GitFlowCommitResult {
+    pub stash_reapplied: bool = false
+    pub reapply_conflicting: bool = false
+    pub stash_preserved: bool = false
+}
+
+@derive(Eq)
+priv struct GitFlowPullSourceResult {
+    pub merged: bool = false
+    pub needs_stash: bool = false
+    pub conflicting: bool = false
+    pub error: str = ""
+}
+
+priv fn gf_read_opt_str(row: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Str { return value.as_str()? }
+    }
+    ""
+}
+
+priv fn gf_read_opt_bool(row: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Bool { return value.as_bool()? }
+    }
+    false
+}
+
+priv fn gf_read_str_array(row: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if row.get_field(key)? is .Some(_) {
+        let .Some(list) = row.get_field(key)? else { return move out }
+        if list.kind()? is .Array {
+            while list.next_elem()? is .Some(item) { out.push(item.as_str()?) }
+        }
+    }
+    move out
+}
+
+priv fn gf_generated_message_read(data: str) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(data)
+    row.field("message")?.as_str()?
+}
+
+fn gf_decode_generated_message(data: str) -> Option<str> {
+    let result: Option<str> = try gf_generated_message_read(data)
+    result
+}
+
+priv fn gf_pr_summary_read(data: str) -> GitFlowPrSummary fails { std.json.Bad } {
+    let row = std.json.Cursor.new(data)
+    GitFlowPrSummary {
+        title: row.field("title")?.as_str()?
+        description: row.field("description")?.as_str()?
+    }
+}
+
+fn gf_decode_pr_summary(data: str) -> Option<GitFlowPrSummary> {
+    let result: Option<GitFlowPrSummary> = try gf_pr_summary_read(data)
+    result
+}
+
+priv fn gf_commit_result_read(data: str) -> GitFlowCommitResult fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(data)
+    let _hash = protocol.required(row, "hash")?
+    let _message = row.field("message")?.as_str()?
+    GitFlowCommitResult {
+        stash_reapplied: gf_read_opt_bool(row, "stashReapplied")?
+        reapply_conflicting: gf_read_opt_bool(row, "reapplyConflicting")?
+        stash_preserved: gf_read_opt_bool(row, "stashPreserved")?
+    }
+}
+
+fn gf_decode_commit_result(data: str) -> Option<GitFlowCommitResult> {
+    let result: Option<GitFlowCommitResult> = try gf_commit_result_read(data)
+    result
+}
+
+priv fn gf_pull_source_read(data: str) -> GitFlowPullSourceResult fails { std.json.Bad } {
+    let row = std.json.Cursor.new(data)
+    let merged = row.field("merged")?.as_bool()?
+    let _fast_forward = row.field("fastForward")?.as_bool()?
+    GitFlowPullSourceResult {
+        merged, needs_stash: gf_read_opt_bool(row, "needsStash")?
+        conflicting: gf_read_opt_bool(row, "conflicting")?
+        error: gf_read_opt_str(row, "error")?
+    }
+}
+
+fn gf_decode_pull_source(data: str) -> Option<GitFlowPullSourceResult> {
+    let result: Option<GitFlowPullSourceResult> = try gf_pull_source_read(data)
+    result
+}
+
+fn gf_selection_model(selection: GitFlowSelection) -> str {
+    if selection.model.is_empty() { return "default" }
+    selection.model.clone()
+}
+
+fn GitFlowReview.gf_action_phase(
+    mut r: GitFlowReview,
+    key: str,
+    job: GitFlowActionJob,
+    to: protocol.GitFlowPhase,
+) -> bool {
+    if job.phase == .Some(to) { return true }
+    if job.phase is .Some(from) {
+        if git_flow_store_transition_action_phase(mut r.store, key, from, to) {
+            r.revision += 1
+            return true
+        }
+        return false
+    }
+    if git_flow_store_begin_action_phase(mut r.store, key, to) {
+        r.revision += 1
+        return true
+    }
+    false
+}
+
+fn GitFlowReview.gf_action_error(mut r: GitFlowReview, key: str, job: GitFlowActionJob, message: str) {
+    gf_emit(mut r, GitFlowEvent {
+        kind: "error", key: key.clone(), action: job.kind.clone(), message: message.clone(), location: job.location.clone()
+        worktree_location: job.worktree_location.clone(), worktree_path: job.worktree_path.clone()
+        project_id: job.project_id.clone(), is_worktree: job.is_worktree_status
+        command: if job.command is .Some(cmd) { cmd.id() } else { "" }
+    })
+}
+
+fn GitFlowReview.gf_action_finish(mut r: GitFlowReview, key: str, job: GitFlowActionJob, ok: bool) {
+    let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch {
+        is_generating: .Some(false), is_generating_pr: .Some(false), is_committing: .Some(false)
+        is_syncing: .Some(false), is_pulling_from_source: .Some(false), is_creating_pr: .Some(false)
+    })
+    if job.phase is .Some(phase) {
+        let _ = git_flow_store_clear_action_phase(mut r.store, key, phase)
+    }
+    let _ = r.actions.remove(key.clone())
+    gf_clear_handoff(mut r, job.handoff_id)
+    let command = if job.command is .Some(cmd) { cmd.id() } else { "" }
+    let auto = job.auto_generated_message || job.auto_generated_summary
+    let agent_kind = if job.auto_generated_message { job.generated_agent_kind.clone() }
+        else if job.auto_generated_summary { job.summary_agent_kind.clone() } else { "" }
+    let model = if job.auto_generated_message { job.generated_model.clone() }
+        else if job.auto_generated_summary { job.summary_model.clone() } else { "" }
+    gf_emit(mut r, GitFlowEvent {
+        kind: "action-complete", key: key.clone(), action: job.kind.clone(), ok, command: command.clone()
+        location: job.location.clone(), worktree_location: job.worktree_location.clone()
+        project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+        is_worktree: job.is_worktree_status, branch: job.effective_branch.clone()
+        source_branch: job.source_branch.clone(), add_all: job.add_all, push_after: job.push_after
+        auto_generated: auto, agent_kind, model
+    })
+    r.revision += 1
+}
+
+fn GitFlowReview.gf_action_fail(
+    mut r: GitFlowReview,
+    key: str,
+    job: GitFlowActionJob,
+    message: str,
+) {
+    r.gf_action_error(key, job, message)
+    r.gf_action_finish(key, job, false)
+}
+
+fn GitFlowReview.gf_action_status_commit(mut r: GitFlowReview, job: GitFlowActionJob) {
+    if job.key.is_empty() { return }
+    let .Some(current) = git_flow_status_cache_get(r.status, job.key, job.is_worktree_status) else { return }
+    let next = current.clone()
+    next.ahead = next.ahead + 1
+    next.staged = []
+    gf_refresh_status_derived(mut next)
+    if git_flow_status_cache_set(mut r.status, job.key, next, job.is_worktree_status) {
+        r.revision += 1
+    }
+}
+
+fn GitFlowReview.gf_action_status_ahead_zero(mut r: GitFlowReview, job: GitFlowActionJob) {
+    let .Some(current) = git_flow_status_cache_get(r.status, job.key, job.is_worktree_status) else { return }
+    if current.ahead == 0 { return }
+    let next = current.clone()
+    next.ahead = 0
+    gf_refresh_status_derived(mut next)
+    if git_flow_status_cache_set(mut r.status, job.key, next, job.is_worktree_status) {
+        r.revision += 1
+    }
+}
+
+fn gf_issue_commit_generation(mut c: Connection, job: GitFlowActionJob) -> GitFlowGenIssue {
+    if job.candidate_index >= job.candidates.len() {
+        return GitFlowGenIssue { issued: GitFlowIssued { error: "No agent available to generate commit message" } }
+    }
+    let candidate = job.candidates[job.candidate_index].clone()
+    let settings = GitFlowCommitGenSettings {
+        provider: job.provider_setting.clone(), legacy: job.legacy.clone()
+        canonical: job.canonical_selection.clone()
+    }
+    let selection = git_flow_commit_selection(candidate, settings, job.task_defaults.get_cloned(candidate.kind))
+    let payload = git_flow_generate_commit_message_payload(gf_job_checkout_location(job), candidate.kind, selection, job.language)
+    let issued = gf_issue_call(mut c, "generateCommitMessage", payload)
+    GitFlowGenIssue { issued, selection }
+}
+
+fn gf_issue_pr_summary_generation(
+    mut c: Connection,
+    job: GitFlowActionJob,
+    base_branch: str,
+) -> GitFlowGenIssue {
+    if job.candidate_index >= job.candidates.len() {
+        return GitFlowGenIssue { issued: GitFlowIssued { error: "No agent available to generate PR summary" } }
+    }
+    let candidate = job.candidates[job.candidate_index].clone()
+    let settings = GitFlowCommitGenSettings {
+        provider: job.provider_setting.clone(), legacy: job.legacy.clone()
+        canonical: job.canonical_selection.clone()
+    }
+    let selection = git_flow_commit_selection(candidate, settings, job.task_defaults.get_cloned(candidate.kind))
+    let payload = git_flow_generate_pr_summary_payload(GitFlowPrSummaryPayloadInput {
+        location_json: gf_job_checkout_location(job), agent_kind: candidate.kind.clone(), branch: job.effective_branch.clone()
+        base_branch: base_branch.clone(), selection: selection.clone(), language: job.language.clone()
+    })
+    let issued = gf_issue_call(mut c, "generatePrSummary", payload)
+    GitFlowGenIssue { issued, selection }
+}
+
+fn GitFlowReview.gf_pr_summary_base(r: GitFlowReview, job: GitFlowActionJob) -> str {
+    let panel = r.panel(job.key)
+    if panel.pr_target_branch is .Some(value) {
+        if !value.is_empty() { return value.clone() }
+    }
+    if !job.source_branch.is_empty() { return job.source_branch.clone() }
+    if job.pr_target is .Some(value) { return value.clone() }
+    ""
+}
+
+fn GitFlowReview.gf_issue_aux_fetch(mut r: GitFlowReview, mut c: Connection, job: GitFlowActionJob) {
+    let payload = "{\"projectLocation\":${gf_job_checkout_location(job)},\"remote\":\"origin\",\"prune\":true}"
+    let issued = gf_issue_call(mut c, "gitFetch", payload)
+    if issued.token == 0 {
+        gf_emit_refresh(mut r, job.key, job.location, job.worktree_path, job.is_worktree_status, 0)
+        return
+    }
+    r.aux_jobs.push(GitFlowAuxJob {
+        kind: "post-commit-fetch", token: issued.token, host_id: r.host_id.clone(), epoch: r.epoch
+        key: job.key.clone(), location: job.location.clone(), worktree_path: job.worktree_path.clone()
+        is_worktree: job.is_worktree_status
+    })
+    r.revision += 1
+}
+
+fn GitFlowReview.gf_action_emit_handoff(mut r: GitFlowReview, key: str, job: GitFlowActionJob) {
+    let panel = r.panel(key)
+    let target = if panel.pr_target_branch is .Some(value) { value.clone() }
+        else if job.pr_target is .Some(value) { value.clone() } else { "" }
+    if job.effective_branch.is_empty() || target.is_empty() {
+        r.gf_action_finish(key, job, job.kind != "create-pr")
+        return
+    }
+    let title_raw = panel.pr_title.trim().clone()
+    let body = panel.pr_body.trim().clone()
+    let auto = job.auto_generated_summary
+    let agent_kind = if auto && !job.summary_agent_kind.is_empty() { job.summary_agent_kind.clone() }
+        else if panel.pr_gen is .Some(meta) && !title_raw.is_empty() && meta.text.trim() == title_raw {
+            meta.agent_kind.clone()
+        } else { "" }
+    let model = if auto && !job.summary_agent_kind.is_empty() { job.summary_model.clone() }
+        else if panel.pr_gen is .Some(meta) && !title_raw.is_empty() && meta.text.trim() == title_raw {
+            meta.model.clone()
+        } else { "" }
+    let attribution = if auto && !job.summary_agent_kind.is_empty() { "summary" }
+        else if !agent_kind.is_empty() { "draft" } else { "" }
+    let title = if title_raw.is_empty() { job.effective_branch.clone() } else { title_raw.clone() }
+    let handoff = GitFlowPrHandoff {
+        id: r.next_handoff, key: key.clone(), project_id: job.project_id.clone(), location: gf_job_checkout_location(job)
+        branch: job.effective_branch.clone(), base_branch: target.clone(), title, body
+        is_draft: job.is_draft, auto_generated: auto, agent_kind: agent_kind.clone(), model: model.clone()
+        attribution, summary_base_branch: r.gf_pr_summary_base(job), action: job.kind.clone()
+        worktree_path: job.worktree_path.clone()
+    }
+    r.next_handoff += 1
+    r.handoffs.push(handoff.clone())
+    let next = job.clone()
+    next.handoff_id = handoff.id
+    next.stage = "pr-handoff"
+    next.token = 0
+    next.wait_handoff = true
+    r.actions.insert(key.clone(), move next)
+    r.revision += 1
+    gf_emit(mut r, GitFlowEvent {
+        kind: "pr-handoff", key: key.clone(), action: job.kind.clone(), ok: true, handoff_id: handoff.id
+        location: job.location.clone(), worktree_location: job.worktree_location.clone()
+        project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+        is_worktree: job.is_worktree_status, branch: job.effective_branch.clone()
+        base_branch: target, auto_generated: auto, agent_kind: agent_kind.clone(), model: model.clone()
+    })
+}

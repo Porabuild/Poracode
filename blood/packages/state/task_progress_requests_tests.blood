@@ -1,0 +1,431 @@
+namespace state
+
+priv fn tpr_task(id: str, description: str, started: f64) -> protocol.Task {
+    protocol.Task {
+        task_id: id.clone(), kind: "command", category: .Some("command")
+        description: description.clone(), command: .Some("pnpm dev"), started_at: .Some(started)
+    }
+}
+
+priv fn tpr_action(id: str, key: str, value: str) -> protocol.TaskAction {
+    protocol.TaskAction {
+        id: id.clone(), payload: [protocol.TaskActionField { key: key.clone(), value: value.clone() }]
+    }
+}
+
+priv fn tpr_connection() -> Connection {
+    let c = Connection.new()
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.endpoint = "https://example.test"
+    c.nonce = "client-1"
+    c.epoch = 7
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    c.wall_ms = 1_000_000
+    move c
+}
+
+priv fn tpr_output_task(id: str, started: f64, run: str) -> protocol.Task {
+    let task = tpr_task(id, "Start admin UI", started)
+    task.progress = .Some("Server ready")
+    task.last_progress_at = .Some(started + 40_000.0)
+    task.output_action = .Some(tpr_action("background-task.output.v1", "runKey", run))
+    move task
+}
+
+priv fn tpr_stoppable_task(id: str, started: f64, run: str) -> protocol.Task {
+    let task = tpr_task(id, "Start admin UI", started)
+    task.stop_action = .Some(tpr_action("background-task.stop.v1", "runKey", run))
+    task.output_action = .Some(tpr_action("background-task.output.v1", "runKey", run))
+    move task
+}
+
+test "serializes polling and reschedules only after each read completes" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let task = tpr_output_task("server", 1000.0, "one")
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, true, true, 0)
+    assert task_progress_output_view(p, "row").status == "loading"
+    let .Some(first) = c.take() else { assert false; return }
+    assert protocol.call_name(first.body)? == "invokeThreadSessionAction"
+    let call = std.json.Cursor.new(first.body)
+    let payload = call.field("payload")?
+    assert payload.field("threadId")?.as_str()? == "thread"
+    assert payload.field("actionId")?.as_str()? == "background-task.output.v1"
+    task_progress_output_tick(mut p, mut c, 5000)
+    assert c.take().is_none() && task_progress_output_view(p, "row").status == "loading"
+    let _ = c.accept(first, 200, "{\"result\":{\"output\":\"done\",\"totalBytes\":4,\"truncated\":false}}", "")
+    task_progress_output_tick(mut p, mut c, 5000)
+    let ready = task_progress_output_view(p, "row")
+    assert ready.status == "ready" && ready.output == "done" && !ready.refreshing
+    task_progress_output_tick(mut p, mut c, 6999)
+    assert c.take().is_none()
+    task_progress_output_tick(mut p, mut c, 7000)
+    let .Some(second) = c.take() else { assert false; return }
+    assert protocol.call_name(second.body)? == "invokeThreadSessionAction"
+    assert task_progress_output_view(p, "row").refreshing
+}
+
+test "stops polling when collapsed or unmounted" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let task = tpr_output_task("server", 1000.0, "one")
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, true, true, 0)
+    let .Some(first) = c.take() else { assert false; return }
+    let _ = c.accept(first, 200, "{\"result\":{\"output\":\"done\",\"totalBytes\":4,\"truncated\":false}}", "")
+    task_progress_output_tick(mut p, mut c, 0)
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, false, true, 0)
+    task_progress_output_tick(mut p, mut c, 10_000)
+    assert c.take().is_none()
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, true, true, 10_000)
+    let .Some(second) = c.take() else { assert false; return }
+    let _ = c.accept(second, 200, "{\"result\":{\"output\":\"again\",\"totalBytes\":5,\"truncated\":false}}", "")
+    task_progress_output_tick(mut p, mut c, 10_000)
+    task_progress_output_forget(mut p, mut c, "row")
+    assert task_progress_output_view(p, "row").status == "idle"
+    task_progress_output_tick(mut p, mut c, 50_000)
+    assert c.take().is_none()
+}
+
+test "stops polling while the document is hidden and resumes when visible" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let task = tpr_output_task("server", 1000.0, "one")
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, true, true, 0)
+    let .Some(first) = c.take() else { assert false; return }
+    let _ = c.accept(first, 200, "{\"result\":{\"output\":\"done\",\"totalBytes\":4,\"truncated\":false}}", "")
+    task_progress_output_tick(mut p, mut c, 0)
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, true, false, 1000)
+    task_progress_output_tick(mut p, mut c, 10_000)
+    assert c.take().is_none()
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, true, true, 10_000)
+    let .Some(second) = c.take() else { assert false; return }
+    assert protocol.call_name(second.body)? == "invokeThreadSessionAction"
+}
+
+test "reuses one in-flight read across collapse/reopen and hide/show" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let task = tpr_output_task("server", 1000.0, "one")
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, true, true, 0)
+    let .Some(first) = c.take() else { assert false; return }
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, false, true, 100)
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, true, true, 200)
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, true, false, 300)
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, true, true, 400)
+    assert c.take().is_none()
+    let _ = c.accept(first, 200, "{\"result\":{\"output\":\"current output\",\"totalBytes\":14,\"truncated\":false}}", "")
+    task_progress_output_tick(mut p, mut c, 500)
+    assert task_progress_output_view(p, "row").output == "current output"
+    assert c.take().is_none()
+    task_progress_output_tick(mut p, mut c, 2500)
+    let .Some(second) = c.take() else { assert false; return }
+    assert protocol.call_name(second.body)? == "invokeThreadSessionAction"
+}
+
+test "ignores a late response from an old arbitrary-payload run" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let old_run = tpr_output_task("server", 1000.0, "one")
+    task_progress_output_sync(mut p, mut c, "row", "thread", old_run, true, true, 0)
+    let .Some(old_read) = c.take() else { assert false; return }
+    let next_run = tpr_output_task("server", 1000.0, "two")
+    task_progress_output_sync(mut p, mut c, "row", "thread-2", next_run, true, true, 100)
+    let _ = c.accept(old_read, 200, "{\"result\":{\"output\":\"stale output\",\"totalBytes\":12,\"truncated\":false}}", "")
+    assert task_progress_output_view(p, "row").status == "loading"
+    let .Some(new_read) = c.take() else { assert false; return }
+    let call = std.json.Cursor.new(new_read.body)
+    let payload = call.field("payload")?
+    assert payload.field("threadId")?.as_str()? == "thread-2"
+    assert payload.field("payload")?.field("runKey")?.as_str()? == "two"
+    let _ = c.accept(new_read, 200, "{\"result\":{\"output\":\"fresh output\",\"totalBytes\":12,\"truncated\":false}}", "")
+    task_progress_output_tick(mut p, mut c, 500)
+    let view = task_progress_output_view(p, "row")
+    assert view.status == "ready" && view.output == "fresh output" && view.output != "stale output"
+}
+
+test "does not restart a read when only opaque payload key order changes" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let first = tpr_task("server", "Start admin UI", 1000.0)
+    first.output_action = .Some(protocol.TaskAction {
+        id: "background-task.output.v1",
+        payload: [
+            protocol.TaskActionField { key: "runKey", value: "one" },
+            protocol.TaskActionField { key: "extra", value: "value" }
+        ]
+    })
+    let reordered = tpr_task("server", "Start admin UI", 1000.0)
+    reordered.output_action = .Some(protocol.TaskAction {
+        id: "background-task.output.v1",
+        payload: [
+            protocol.TaskActionField { key: "extra", value: "value" },
+            protocol.TaskActionField { key: "runKey", value: "one" }
+        ]
+    })
+    assert task_progress_output_identity("thread", first) ==
+        task_progress_output_identity("thread", reordered)
+    task_progress_output_sync(mut p, mut c, "row", "thread", first, true, true, 0)
+    let .Some(read) = c.take() else { assert false; return }
+    task_progress_output_sync(mut p, mut c, "row", "thread", reordered, true, true, 10)
+    assert c.take().is_none()
+    let _ = c.accept(read, 200, "{\"result\":{\"output\":\"same run\",\"totalBytes\":8,\"truncated\":false}}", "")
+    task_progress_output_tick(mut p, mut c, 20)
+    assert task_progress_output_view(p, "row").output == "same run"
+}
+
+test "isolates output and stop state across reused task ids with different startedAt" {
+    let first = tpr_stoppable_task("server", 1000.0, "one")
+    let next = tpr_stoppable_task("server", 2000.0, "one")
+    assert task_progress_output_identity("thread", first) !=
+        task_progress_output_identity("thread", next)
+    assert task_progress_stop_identity("thread", first) !=
+        task_progress_stop_identity("thread", next)
+
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    task_progress_apply_snapshot(mut p, "thread", [first.clone()], 0)
+    task_progress_output_sync(mut p, mut c, "row", "thread", first, true, true, 0)
+    let .Some(first_read) = c.take() else { assert false; return }
+    task_progress_apply_snapshot(mut p, "thread", [next.clone()], 100)
+    task_progress_output_sync(mut p, mut c, "row", "thread", next, true, true, 100)
+    let _ = c.accept(first_read, 200,
+        "{\"result\":{\"output\":\"old\",\"totalBytes\":3,\"truncated\":false}}", "")
+    assert task_progress_output_view(p, "row").status == "loading"
+    assert task_progress_output_view(p, "row").output.is_empty()
+    let .Some(next_read) = c.take() else { assert false; return }
+    let _ = c.accept(next_read, 200,
+        "{\"result\":{\"output\":\"new\",\"totalBytes\":3,\"truncated\":false}}", "")
+    task_progress_output_tick(mut p, mut c, 200)
+    assert task_progress_output_view(p, "row").output == "new"
+
+    let sp = TaskProgress {}
+    let sc = tpr_connection()
+    task_progress_apply_snapshot(mut sp, "thread", [first.clone()], 0)
+    assert task_progress_request_stop(mut sp, mut sc, "thread", first)
+    let .Some(first_stop) = sc.take() else { assert false; return }
+    assert task_progress_stop_view(sp, "thread", first).stopping
+    assert !task_progress_stop_view(sp, "thread", next).stopping
+    assert task_progress_request_stop(mut sp, mut sc, "thread", next)
+    assert task_progress_stop_view(sp, "thread", next).stopping
+    let _ = sc.accept(first_stop, 200, "{\"result\":{}}", "")
+    assert task_progress_poll_stops(mut sp, mut sc)
+    assert !task_progress_stop_view(sp, "thread", first).stopping
+    assert task_progress_stop_view(sp, "thread", next).stopping
+    let .Some(next_stop) = sc.take() else { assert false; return }
+    let _ = sc.accept(next_stop, 200, "{\"result\":{}}", "")
+    assert task_progress_poll_stops(mut sp, mut sc)
+    assert !task_progress_stop_view(sp, "thread", next).stopping
+}
+
+test "keeps a read error latched until retry, and keeps the live task and Stop" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let task = tpr_stoppable_task("server", 1000.0, "one")
+    task_progress_apply_snapshot(mut p, "thread", [task.clone()], 0)
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, true, true, 0)
+    let .Some(first) = c.take() else { assert false; return }
+    let _ = c.accept(first, 500, "{\"error\":{\"code\":\"read_failed\",\"message\":\"read failed\"}}", "")
+    task_progress_output_tick(mut p, mut c, 100)
+    let failed = task_progress_output_view(p, "row")
+    assert failed.status == "error" && failed.error_kind == "request-failed" && failed.error == "read failed"
+    assert task_progress_has_active(p, "thread")
+    let stop = task_progress_stop_view(p, "thread", task)
+    assert stop.can_stop && !stop.stopping
+    task_progress_output_tick(mut p, mut c, 10_000)
+    assert c.take().is_none()
+    task_progress_output_retry(mut p, mut c, "row", "thread", task, true, true, 10_000)
+    let .Some(retry) = c.take() else { assert false; return }
+    assert protocol.call_name(retry.body)? == "invokeThreadSessionAction"
+    let _ = c.accept(retry, 200, "{\"result\":{\"output\":\"recovered\",\"totalBytes\":9,\"truncated\":false}}", "")
+    task_progress_output_tick(mut p, mut c, 10_100)
+    assert task_progress_output_view(p, "row").output == "recovered"
+}
+
+test "rejects a malformed output reply without hiding the task" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let task = tpr_stoppable_task("server", 1000.0, "one")
+    task_progress_apply_snapshot(mut p, "thread", [task.clone()], 0)
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, true, true, 0)
+    let .Some(read) = c.take() else { assert false; return }
+    let _ = c.accept(read, 200, "{\"result\":{\"output\":42,\"totalBytes\":6,\"truncated\":false}}", "")
+    task_progress_output_tick(mut p, mut c, 100)
+    let view = task_progress_output_view(p, "row")
+    assert view.status == "error" && view.error_kind == "invalid-output"
+    assert task_progress_has_active(p, "thread")
+    let stop = task_progress_stop_view(p, "thread", task)
+    assert stop.can_stop && !stop.stopping
+    task_progress_output_tick(mut p, mut c, 10_000)
+    assert c.take().is_none()
+}
+
+test "keeps output reads separate from Stop while a read is pending" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let task = tpr_stoppable_task("server", 1000.0, "one")
+    task_progress_apply_snapshot(mut p, "thread", [task.clone()], 0)
+    task_progress_output_sync(mut p, mut c, "row", "thread", task, true, true, 0)
+    let .Some(output_read) = c.take() else { assert false; return }
+    assert task_progress_output_view(p, "row").status == "loading"
+    assert task_progress_request_stop(mut p, mut c, "thread", task)
+    assert task_progress_stop_view(p, "thread", task).stopping
+    assert c.take().is_none()
+    let _ = c.accept(output_read, 200,
+        "{\"result\":{\"output\":\"ready while stopping\",\"totalBytes\":18,\"truncated\":false}}", "")
+    task_progress_output_tick(mut p, mut c, 100)
+    assert task_progress_output_view(p, "row").output == "ready while stopping"
+    assert task_progress_stop_view(p, "thread", task).stopping
+    let .Some(stop_read) = c.take() else { assert false; return }
+    let call = std.json.Cursor.new(stop_read.body)
+    let payload = call.field("payload")?
+    assert payload.field("actionId")?.as_str()? == "background-task.stop.v1"
+    assert payload.field("payload")?.field("runKey")?.as_str()? == "one"
+    let _ = c.accept(stop_read, 200, "{\"result\":{}}", "")
+    assert task_progress_poll_stops(mut p, mut c)
+    let stop = task_progress_stop_view(p, "thread", task)
+    assert !stop.stopping && stop.error.is_empty() && stop.can_stop
+    assert task_progress_output_view(p, "row").output == "ready while stopping"
+}
+
+test "keeps the Stop action pending until the existing session action confirms" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let task = tpr_stoppable_task("server", 1000.0, "one")
+    task_progress_apply_snapshot(mut p, "thread", [task.clone()], 0)
+    assert task_progress_request_stop(mut p, mut c, "thread", task)
+    assert task_progress_stop_view(p, "thread", task).stopping
+    let .Some(stop_req) = c.take() else { assert false; return }
+    assert protocol.call_name(stop_req.body)? == "invokeThreadSessionAction"
+    let call = std.json.Cursor.new(stop_req.body)
+    let payload = call.field("payload")?
+    assert payload.field("threadId")?.as_str()? == "thread"
+    assert payload.field("actionId")?.as_str()? == "background-task.stop.v1"
+    assert task_progress_stop_view(p, "thread", task).stopping
+    let _ = c.accept(stop_req, 200, "{\"result\":{}}", "")
+    assert task_progress_poll_stops(mut p, mut c)
+    let stop = task_progress_stop_view(p, "thread", task)
+    assert !stop.stopping && stop.error.is_empty() && stop.can_stop
+    assert task_progress_has_stop_mark(p, "thread", task)
+    assert task_progress_consume_stop_requested(mut p, "thread", task)
+}
+
+test "reveals a Stop failure and permits retry without hiding the live task" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let task = tpr_stoppable_task("server", 1000.0, "one")
+    task_progress_apply_snapshot(mut p, "thread", [task.clone()], 0)
+    assert task_progress_request_stop(mut p, mut c, "thread", task)
+    let .Some(stop_req) = c.take() else { assert false; return }
+    let _ = c.accept(stop_req, 409,
+        "{\"error\":{\"code\":\"not_stopped\",\"message\":\"The task has not confirmed that it stopped. Try again.\"}}", "")
+    assert task_progress_poll_stops(mut p, mut c)
+    let failed = task_progress_stop_view(p, "thread", task)
+    assert !failed.stopping && failed.can_stop && failed.error_kind == "rejected"
+    assert failed.error == "The task has not confirmed that it stopped. Try again."
+    assert task_progress_has_active(p, "thread")
+    assert !task_progress_has_stop_mark(p, "thread", task)
+    assert task_progress_request_stop(mut p, mut c, "thread", task)
+    assert c.take().is_some()
+}
+
+test "does not leak a pending Stop into a new arbitrary-payload run" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let first = tpr_stoppable_task("server", 1000.0, "one")
+    let next = tpr_stoppable_task("server", 1000.0, "two")
+    assert task_progress_request_stop(mut p, mut c, "thread", first)
+    assert task_progress_stop_view(p, "thread", first).stopping
+    let unchanged = task_progress_stop_view(p, "thread", next)
+    assert !unchanged.stopping && unchanged.can_stop
+    let .Some(stop_req) = c.take() else { assert false; return }
+    let _ = c.accept(stop_req, 200, "{\"result\":{}}", "")
+    assert task_progress_poll_stops(mut p, mut c)
+    let still_clear = task_progress_stop_view(p, "thread", next)
+    assert !still_clear.stopping && still_clear.error.is_empty()
+    assert task_progress_request_stop(mut p, mut c, "thread", next)
+    assert c.take().is_some()
+}
+
+test "keeps a pending Stop when only the output action changes" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let pending_task = tpr_stoppable_task("server", 1000.0, "one")
+    task_progress_apply_snapshot(mut p, "thread-1", [pending_task.clone()], 0)
+    assert task_progress_request_stop(mut p, mut c, "thread-1", pending_task)
+    assert task_progress_stop_view(p, "thread-1", pending_task).stopping
+    let .Some(stop_req) = c.take() else { assert false; return }
+    let changed = tpr_stoppable_task("server", 1000.0, "one")
+    changed.output_action = .Some(tpr_action("background-task.output.v1", "runKey", "two"))
+    let still = task_progress_stop_view(p, "thread-1", changed)
+    assert still.stopping && still.can_stop
+    let _ = c.accept(stop_req, 200, "{\"result\":{}}", "")
+    assert task_progress_poll_stops(mut p, mut c)
+    let settled = task_progress_stop_view(p, "thread-1", changed)
+    assert !settled.stopping && settled.can_stop && settled.error.is_empty()
+}
+
+test "resets the row's pending Stop on a thread switch" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let pending_task = tpr_stoppable_task("server", 1000.0, "one")
+    assert task_progress_request_stop(mut p, mut c, "thread-1", pending_task)
+    assert task_progress_stop_view(p, "thread-1", pending_task).stopping
+    let .Some(stop_req) = c.take() else { assert false; return }
+    let switched = task_progress_stop_view(p, "thread-2", pending_task)
+    assert !switched.stopping && switched.can_stop && switched.error.is_empty()
+    let _ = c.accept(stop_req, 200, "{\"result\":{}}", "")
+    assert task_progress_poll_stops(mut p, mut c)
+    assert !task_progress_stop_view(p, "thread-2", pending_task).stopping
+}
+
+test "marks stop requested before the Stop RPC settles and clears the mark if Stop fails" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let task = tpr_stoppable_task("server", 1000.0, "one")
+    assert task_progress_request_stop(mut p, mut c, "thread", task)
+    assert task_progress_consume_stop_requested(mut p, "thread", task)
+    let .Some(stop_req) = c.take() else { assert false; return }
+    let _ = c.accept(stop_req, 200, "{\"result\":{}}", "")
+    assert task_progress_poll_stops(mut p, mut c)
+    assert task_progress_request_stop(mut p, mut c, "thread", task)
+    let .Some(failed_req) = c.take() else { assert false; return }
+    let _ = c.accept(failed_req, 409, "{\"error\":{\"code\":\"rejected\",\"message\":\"Stop rejected\"}}", "")
+    assert task_progress_poll_stops(mut p, mut c)
+    assert !task_progress_consume_stop_requested(mut p, "thread", task)
+    let view = task_progress_stop_view(p, "thread", task)
+    assert !view.stopping && view.error == "Stop rejected"
+}
+
+test "attaches an in-flight output read to the finished row when a task finishes mid-read" {
+    let p = TaskProgress {}
+    let c = tpr_connection()
+    let task = tpr_stoppable_task("server", 1000.0, "one")
+    task_progress_apply_snapshot(mut p, "thread-live-finish", [task.clone()], 0)
+    task_progress_output_sync(mut p, mut c, "row-1", "thread-live-finish", task, true, true, 0)
+    let .Some(first_read) = c.take() else { assert false; return }
+    task_progress_apply_snapshot(mut p, "thread-live-finish", [], 100)
+    let finished = task_progress_finished_for_thread(p, "thread-live-finish")
+    assert finished.len() == 1 && finished[0].id == "server:1000"
+    let _ = c.accept(first_read, 200,
+        "{\"result\":{\"output\":\"late resolved output\\n\",\"totalBytes\":21,\"truncated\":false}}", "")
+    task_progress_output_tick(mut p, mut c, 200)
+    let .Some(cached) = task_progress_get_finished_output(p, "thread-live-finish", "server:1000") else {
+        assert false; return
+    }
+    assert cached.output == "late resolved output\n" && cached.total_bytes == 21
+
+    let second = tpr_stoppable_task("server-2", 2000.0, "two")
+    second.description = "Second server"
+    task_progress_apply_snapshot(mut p, "thread-live-finish", [second.clone()], 300)
+    task_progress_output_sync(mut p, mut c, "row-2", "thread-live-finish", second, true, true, 300)
+    let .Some(orphan_read) = c.take() else { assert false; return }
+    task_progress_apply_snapshot(mut p, "thread-live-finish", [], 400)
+    task_progress_clear_finished(mut p, "thread-live-finish")
+    let _ = c.accept(orphan_read, 200,
+        "{\"result\":{\"output\":\"orphan\\n\",\"totalBytes\":7,\"truncated\":false}}", "")
+    task_progress_output_tick(mut p, mut c, 500)
+    assert task_progress_get_finished_output(p, "thread-live-finish", "server-2:2000").is_none()
+    assert task_progress_finished_for_thread(p, "thread-live-finish").is_empty()
+}

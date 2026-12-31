@@ -1,0 +1,324 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum MobileSubagentStatus { Idle, MissingContext, Unavailable, WaitingHydration, Loading, Ready, Exhausted }
+
+@derive(Copy, Eq)
+pub enum MobileReaderReady { Authoritative, Void }
+
+pub struct MobileSubagentContext {
+    pub thread_id: str = ""
+    pub parent_item_id: str = ""
+}
+
+pub struct MobileSubagentRead {
+    pub thread_id: str = ""
+    pub parent_item_id: str = ""
+    pub generation: u64 = 0
+    pub token: u64 = 0
+}
+
+pub struct MobileSubagentEffects {
+    pub retain_thread: str = ""
+    pub release_thread: str = ""
+    pub load_item: Option<MobileSubagentRead> = .None
+    pub wait_hydration: bool = false
+    pub cancelled_generation: Option<u64> = .None
+    pub retained_reader: bool = false
+}
+
+/// Compact subagent reader/paging controller. It owns at most one retained
+/// reader per owner thread, one pending paged-item read, the nested context
+/// stack, and the transient nested-open queue.
+pub struct MobileSubagentState {
+    pub active: bool = false
+    pub status: MobileSubagentStatus = .Idle
+    pub retryable: bool = false
+    pub context: Option<MobileSubagentContext> = .None
+    pub stack: Vec<MobileSubagentContext> = []
+    pub reader_thread: str = ""
+    pub generation: u64 = 0
+    pub pending: Option<MobileSubagentRead> = .None
+    pub load_count: u64 = 0
+    pub retain_count: u64 = 0
+    pub release_count: u64 = 0
+    pub queued_nested: Option<MobileSubagentContext> = .None
+    pub hydration_pending: bool = false
+    pub item_present: bool = false
+    pub thread_known: bool = true
+    pub runtime_online: bool = true
+}
+
+pub fn mobile_subagent_state() -> MobileSubagentState { MobileSubagentState {} }
+
+pub fn mobile_subagent_context(thread_id: str, parent_item_id: str) -> MobileSubagentContext {
+    MobileSubagentContext { thread_id: thread_id.clone(), parent_item_id: parent_item_id.clone() }
+}
+
+pub fn mobile_subagent_is_current(s: MobileSubagentState, generation: u64) -> bool {
+    s.active && generation == s.generation
+}
+
+priv fn mobile_subagent_release(mut s: MobileSubagentState) -> str {
+    if s.reader_thread.is_empty() { return "" }
+    let thread = s.reader_thread.clone()
+    s.reader_thread = ""
+    s.release_count += 1
+    move thread
+}
+
+priv fn mobile_subagent_start_load(mut s: MobileSubagentState, mut effects: MobileSubagentEffects) {
+    let .Some(context) = s.context.clone() else { return }
+    if s.hydration_pending { return }
+    s.load_count += 1
+    let read = MobileSubagentRead {
+        thread_id: context.thread_id.clone(),
+        parent_item_id: context.parent_item_id.clone(),
+        generation: s.generation,
+        token: s.load_count,
+    }
+    s.pending = .Some(read.clone())
+    s.status = .Loading
+    effects.load_item = .Some(read)
+}
+
+pub struct MobileSubagentOpen {
+    pub context: Option<MobileSubagentContext> = .None
+    pub item_present: bool = false
+    pub thread_known: bool = true
+    pub hydration_pending: bool = false
+    pub runtime_online: bool = true
+}
+
+/// Start or retarget the reader. A same-thread target switch reuses the
+/// owning reader and cancels the prior generation; a new thread releases the
+/// old reader before retaining the new one.
+pub fn mobile_subagent_enter(mut s: MobileSubagentState, input: MobileSubagentOpen) -> MobileSubagentEffects {
+    let effects = MobileSubagentEffects {}
+    let context = input.context.clone()
+    let item_present = input.item_present
+    let thread_known = input.thread_known
+    let hydration_pending = input.hydration_pending
+    let runtime_online = input.runtime_online
+    s.active = true
+    s.item_present = item_present
+    s.thread_known = thread_known
+    s.hydration_pending = hydration_pending
+    s.runtime_online = runtime_online
+    let .Some(next) = context else {
+        if s.pending is .Some(_) { effects.cancelled_generation = .Some(s.generation) }
+        s.generation += 1
+        s.pending = .None
+        s.context = .None
+        s.status = .MissingContext
+        s.retryable = false
+        effects.release_thread = mobile_subagent_release(mut s)
+        return effects
+    }
+    let same_context = if s.context is .Some(current) {
+        current.thread_id == next.thread_id && current.parent_item_id == next.parent_item_id
+    } else { false }
+    if !same_context {
+        if s.pending is .Some(_) { effects.cancelled_generation = .Some(s.generation) }
+        s.generation += 1
+        s.pending = .None
+        s.context = .Some(next.clone())
+    }
+    if !s.thread_known {
+        s.status = .Unavailable
+        s.retryable = true
+        return effects
+    }
+    if s.reader_thread != next.thread_id {
+        effects.release_thread = mobile_subagent_release(mut s)
+        s.reader_thread = next.thread_id.clone()
+        effects.retain_thread = next.thread_id.clone()
+        effects.retained_reader = true
+        s.retain_count += 1
+    }
+    if item_present {
+        s.status = .Ready
+        s.retryable = false
+        return effects
+    }
+    if hydration_pending {
+        s.status = .WaitingHydration
+        s.retryable = false
+        effects.wait_hydration = true
+        return effects
+    }
+    if same_context && s.pending is .Some(_) { return effects }
+    mobile_subagent_start_load(mut s, mut effects)
+    move effects
+}
+
+/// The reader's ready promise resolved. A void resolution together with a
+/// pending authoritative hydration waits instead of paging through history.
+pub fn mobile_subagent_reader_ready(mut s: MobileSubagentState, result: MobileReaderReady,
+    item_present: bool) -> MobileSubagentEffects {
+    let effects = MobileSubagentEffects {}
+    s.item_present = item_present
+    if !s.active { return effects }
+    if item_present {
+        s.status = .Ready
+        s.pending = .None
+        return effects
+    }
+    if s.context is .None { return effects }
+    if s.hydration_pending && result == .Void {
+        s.status = .WaitingHydration
+        return effects
+    }
+    if s.pending is .None { mobile_subagent_start_load(mut s, mut effects) }
+    move effects
+}
+
+pub struct MobileSubagentHydration {
+    pub status: str = ""
+    pub item_present: bool = false
+    pub thread_known: bool = true
+}
+
+/// External authoritative hydration arrived. Clear the wait and start one
+/// paged read only when the target item is still missing.
+pub fn mobile_subagent_hydration(mut s: MobileSubagentState, input: MobileSubagentHydration) -> MobileSubagentEffects {
+    let effects = MobileSubagentEffects {}
+    let status = input.status
+    let item_present = input.item_present
+    let thread_known = input.thread_known
+    s.hydration_pending = status == "pending"
+    s.thread_known = thread_known
+    s.item_present = item_present
+    if !s.active { return effects }
+    if !thread_known {
+        s.status = .Unavailable
+        s.retryable = true
+        return effects
+    }
+    if s.context is .None {
+        s.status = .MissingContext
+        return effects
+    }
+    if item_present {
+        s.status = .Ready
+        s.pending = .None
+        s.retryable = false
+        return effects
+    }
+    if s.hydration_pending {
+        s.status = .WaitingHydration
+        return effects
+    }
+    if s.pending is .None { mobile_subagent_start_load(mut s, mut effects) }
+    move effects
+}
+
+/// Complete one paged read. Stale generations/tokens are ignored.
+pub fn mobile_subagent_load_result(mut s: MobileSubagentState, generation: u64, token: u64,
+    loaded: bool) -> bool {
+    if !s.active { return false }
+    let .Some(pending) = s.pending.clone() else { return false }
+    if pending.generation != generation || pending.token != token || generation != s.generation {
+        return false
+    }
+    s.pending = .None
+    if loaded {
+        s.status = .Ready
+        s.retryable = false
+        s.item_present = true
+    } else {
+        s.status = .Exhausted
+        s.retryable = false
+    }
+    true
+}
+
+@derive(Copy)
+pub struct MobileSubagentRetryInput {
+    pub thread_known: bool = true
+    pub hydration_pending: bool = false
+}
+
+/// Retry an unavailable owner without closing the subagent page.
+pub fn mobile_subagent_retry(mut s: MobileSubagentState, input: MobileSubagentRetryInput) -> MobileSubagentEffects {
+    let effects = MobileSubagentEffects {}
+    let thread_known = input.thread_known
+    let hydration_pending = input.hydration_pending
+    s.thread_known = thread_known
+    s.hydration_pending = hydration_pending
+    if !s.active || s.status != .Unavailable { return effects }
+    let .Some(context) = s.context.clone() else { return effects }
+    if s.reader_thread != context.thread_id {
+        effects.release_thread = mobile_subagent_release(mut s)
+        s.reader_thread = context.thread_id.clone()
+        effects.retain_thread = context.thread_id.clone()
+        effects.retained_reader = true
+        s.retain_count += 1
+    }
+    s.generation += 1
+    s.pending = .None
+    if hydration_pending {
+        s.status = .WaitingHydration
+        effects.wait_hydration = true
+        return effects
+    }
+    if thread_known { mobile_subagent_start_load(mut s, mut effects) }
+    move effects
+}
+
+/// Route a nested subagent row for the owning thread, pushing the previous
+/// context so Back pops one level at a time.
+pub fn mobile_subagent_open_nested(mut s: MobileSubagentState, parent_item_id: str,
+    item_present: bool) -> bool {
+    if !s.active { return false }
+    let .Some(current) = s.context.clone() else { return false }
+    if current.parent_item_id == parent_item_id { return false }
+    s.stack.push(current.clone())
+    s.context = .Some(MobileSubagentContext {
+        thread_id: current.thread_id.clone(), parent_item_id: parent_item_id.clone(),
+    })
+    s.queued_nested = .None
+    s.generation += 1
+    s.pending = .None
+    s.item_present = item_present
+    s.status = if item_present { .Ready } else { .Loading }
+    true
+}
+
+/// Queue a transient nested-row action until the page handles or clears it.
+pub fn mobile_subagent_queue_nested(mut s: MobileSubagentState, context: MobileSubagentContext) {
+    s.queued_nested = .Some(context.clone())
+}
+
+/// Pop one nested level. Returns false when the page itself should close.
+pub fn mobile_subagent_pop(mut s: MobileSubagentState) -> bool {
+    if !s.active || s.stack.is_empty() { return false }
+    let previous = s.stack[s.stack.len() - 1].clone()
+    let next: Vec<MobileSubagentContext> = []
+    for i in 0..s.stack.len() - 1 { next.push(s.stack[i].clone()) }
+    s.stack = move next
+    s.context = .Some(previous)
+    s.generation += 1
+    s.pending = .None
+    s.item_present = false
+    s.status = .Loading
+    true
+}
+
+/// Dismiss the inline page, release the reader, clear nested history and any
+/// queued nested action.
+pub fn mobile_subagent_dismiss(mut s: MobileSubagentState) -> u64 {
+    s.active = false
+    s.generation += 1
+    s.status = .Idle
+    s.context = .None
+    s.stack.clear()
+    s.pending = .None
+    s.queued_nested = .None
+    s.retryable = false
+    if !s.reader_thread.is_empty() {
+        s.reader_thread = ""
+        s.release_count += 1
+    }
+    s.release_count
+}

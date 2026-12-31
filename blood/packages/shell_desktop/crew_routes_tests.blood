@@ -1,0 +1,41 @@
+namespace shell_desktop
+
+priv fn routed(kind:state.CrewRoutingLocalKind,name:str,data:str) -> state.CrewRoutingLocalRequest {
+    state.CrewRoutingLocalRequest {id:1,host:"owner",epoch:2,client:"guest",kind,name:name.clone(),
+        guide_base:"old",endpoint:"https://example.test",payload:data.clone()}
+}
+
+test "crew routing returns only required owner fields and binds guide saves to the displayed value and opaque revision" {
+    let source=r#"{"authorityId":"owner","settings":{"crossagentRoutingGuide":"old","crossagentSelectionUsage":[],"other":"secret"},"revisions":{"[\"field\",\"crossagentRoutingGuide\"]":"r1"}}"#
+    let view=routing_settings(source)?
+    assert !view.contains("secret") && !view.contains("authorityId")
+    let .Some(local)=protocol.crew_page_local_settings(view) else {assert false;return}
+    assert local.guide=="old" && local.selection_usage.is_empty()
+    let job=routed(.SaveGuide,"setCrossagentRoutingGuide",r#"{"guide":"updated"}"#)
+    let change=routing_guide_change(job,source)?
+    let data=std.json.Cursor.new(change)
+    assert data.field("name")?.as_str()?=="settingsTransactionMutate"
+    let edit=data.field("payload")?
+    assert edit.field("authorityId")?.as_str()?=="owner"
+    let list=edit.field("edits")?
+    let .Some(field)=list.next_elem()? else {assert false;return}
+    assert list.next_elem()?.is_none()
+    assert field.field("subject")?.field("field")?.as_str()?=="crossagentRoutingGuide"
+    assert field.field("expectedRevision")?.as_str()?=="r1" && field.field("value")?.as_str()?=="updated"
+    assert routing_guide_change(job,source.replace("old","changed"))?.is_empty()
+    job.payload=r#"{"guide":"updated","extra":true}"#
+    assert routing_guide_change(job,source)?.is_empty()
+}
+
+test "crew service dispatch rejects a method substitution, arbitrary commands and unrelated changes" {
+    let remove=routed(.RemoveOverride,"removeCrossagentRoutingOverride",r#"{"tags":["review"]}"#)
+    assert routing_service(remove)?==r#"{"name":"removeCrossagentRoutingOverride","payload":{"tags":["review"]}}"#
+    remove.name="settingsTransactionMutate"
+    assert routing_service(remove)?.is_empty()
+    let entry=routed(.RemoveMemory,"removeCrossagentMemoryEntry",r#"{"entry":{"agentKind":"first","modelId":"fast"}}"#)
+    assert !routing_service(entry)?.is_empty()
+    entry.payload=r#"{"entry":{"agentKind":"first","modelId":"fast"},"guide":"bad"}"#
+    assert routing_service(entry)?.is_empty()
+    assert routing_service(routed(.Snapshot,"getCrossagentRouting","{}"))?.is_empty()
+    assert routing_service(routed(.Settings,"getCrossagentSettings","{}"))?.is_empty()
+}

@@ -1,0 +1,48 @@
+/// 1:1 behavioral parity tests for:
+/// - `src/renderer/components/layout/overlayEscapeStack.test.ts` (2/2)
+/// - `src/renderer/components/layout/headerWindowDrag.test.tsx` (4/4)
+namespace state
+
+// overlayEscapeStack.test.ts (1-2)
+test "falls through to the lower handler when the top handler returns false" {
+    let stack = OverlayEscapeStack {}
+    overlay_escape_push(mut stack, 1, true)
+    overlay_escape_push(mut stack, 2, false)
+    assert overlay_escape_dispatch(stack, EscapeKeyInput {}) == .Some(1)
+    overlay_escape_pop(mut stack, 1)
+    assert overlay_escape_dispatch(stack, EscapeKeyInput {}).is_none()
+}
+
+test "ignores IME composition Escape key events" {
+    let stack = OverlayEscapeStack {}
+    overlay_escape_push(mut stack, 7, true)
+    assert overlay_escape_dispatch(stack, EscapeKeyInput { is_composing: true }).is_none()
+    assert overlay_escape_dispatch(stack, EscapeKeyInput { key_code: 229u32 }).is_none()
+    assert overlay_escape_dispatch(stack, EscapeKeyInput { popup_only: true }).is_none()
+    assert overlay_escape_dispatch(stack, EscapeKeyInput {}) == .Some(7)
+}
+
+// headerWindowDrag.test.tsx (1-4)
+test "keeps clicks under the drag threshold intact without calling startWindowDrag" {
+    let out = header_window_drag_evaluate(HeaderDragTarget {}, 3.0, 3.0)
+    assert !out.started_drag && !out.suppressed_trailing_click
+}
+
+test "starts window drag past 5px on header controls, cancels press, and suppresses the trailing click" {
+    let out = header_window_drag_evaluate(HeaderDragTarget {}, 6.0, 0.0)
+    assert out.started_drag && out.suppressed_trailing_click && !out.dismissed_overlay_shell
+}
+
+test "ignores right-click and elements with own drag, inputs, bottom docks, or menus" {
+    assert !header_window_drag_evaluate(HeaderDragTarget { button: 2u8 }, 20.0, 0.0).started_drag
+    assert !header_window_drag_evaluate(HeaderDragTarget { own_drag_or_editable: true }, 20.0, 0.0).started_drag
+    assert !header_window_drag_evaluate(HeaderDragTarget { in_popup_or_bottom_dock: true }, 20.0, 0.0).started_drag
+    assert !header_window_drag_evaluate(HeaderDragTarget { compact_layout: true }, 20.0, 0.0).started_drag
+}
+
+test "does not dismiss OverlayShell when dragging HeroUI buttons or closed popup triggers, and closes open popups safely" {
+    let closed = header_window_drag_evaluate(HeaderDragTarget { has_open_popup: false }, 12.0, 0.0)
+    assert closed.started_drag && !closed.dismissed_popups_only && !closed.dismissed_overlay_shell
+    let open = header_window_drag_evaluate(HeaderDragTarget { has_open_popup: true }, 12.0, 0.0)
+    assert open.started_drag && open.dismissed_popups_only && !open.dismissed_overlay_shell
+}

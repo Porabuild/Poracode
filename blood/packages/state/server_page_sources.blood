@@ -1,0 +1,61 @@
+namespace state
+
+/// Only a managed Windows owner supplies distribution names. Do not infer
+/// a distribution from the browser's OS or from another host's projects.
+pub struct WslSources {
+    pub names:Vec<str>=[]
+    pub serial:u64=0
+    priv requested:bool=false
+    priv reading:bool=false
+    priv host:str=""
+    priv client:str=""
+    priv epoch:u64=0
+}
+
+pub fn WslSources.new() -> WslSources {WslSources {}}
+
+priv fn WslSources.matches(s:WslSources,c:Connection) -> bool {
+    s.host==c.host_id && s.client==c.nonce && s.epoch==c.epoch
+}
+
+pub fn WslSources.live_for(s:WslSources,c:Connection) -> bool {
+    s.requested && !s.reading && c.phase==.Live && s.matches(c)
+}
+
+pub fn WslSources.pending(mut s:WslSources,c:Connection,visible:bool) -> Option<u64> {
+    if !visible || c.phase!=.Live {
+        if s.requested {s=WslSources {serial:s.serial+1}}
+        return .None
+    }
+    if s.requested && s.matches(c) {return .None}
+    s=WslSources {serial:s.serial+1,requested:true,reading:true,
+        host:c.host_id.clone(),client:c.nonce.clone(),epoch:c.epoch}
+    .Some(s.serial)
+}
+
+pub fn WslSources.receive(mut s:WslSources,c:Connection,serial:u64,raw:str) -> bool {
+    if !s.reading || serial!=s.serial || !s.matches(c) || c.phase!=.Live {return false}
+    s.reading=false
+    if raw.len()>262144 {return false}
+    let parsed:Option<Vec<str>>=try std.json.Cursor.new(raw).decode<Vec<str>>()
+    let .Some(names)=parsed else {return false}
+    if names.len()>1024 {return false}
+    let seen=Set.new<str>()
+    for name in names {
+        if name.is_empty() || name.len()>256 || name.contains("\n") || name.contains("\r") || name.contains("\x00") {continue}
+        if seen.insert(name.clone()) {s.names.push(name.clone())}
+    }
+    true
+}
+
+@derive(Copy,Eq)
+pub enum ImportMenu { Closed,Source,Destination }
+
+pub fn ServerPage.pick_distro(mut p:ServerPage,mut c:Connection,inventory:WslSources,distro:str) {
+    if !p.import.open || p.import.busy || !inventory.matches(c) || !inventory.names.contains(distro) {return}
+    p.import.menu=.Closed
+    if p.import.distro==distro {return}
+    p.import.source=""
+    p.import.distro=distro.clone()
+    p.import_refresh(mut c)
+}

@@ -1,0 +1,846 @@
+namespace state
+
+priv fn es_parent_key() -> str { "connection-parent" }
+priv fn es_env_id() -> str { "11111111-1111-4111-8111-111111111111" }
+priv fn es_child_key() -> str { "connection-child" }
+priv fn es_path_json() -> str { r#"["images",0]"# }
+priv fn es_ref_key() -> str {
+    protocol.environment_scope_image_ref_key("t", "i", es_path_json(), "")
+}
+priv fn es_local_key() -> str {
+    protocol.environment_scope_image_local_key("/tmp/a.png", "")
+}
+priv fn es_parent_ref() -> protocol.EnvironmentScopeParentRef {
+    protocol.environment_scope_connection_ref(es_parent_key())
+}
+priv fn es_pin_is(value: Option<str>, expected: str) -> bool {
+    if value is .Some(text) { text == expected } else { false }
+}
+priv fn es_parent_record(pin: Option<str>) -> EnvironmentScopeServer {
+    EnvironmentScopeServer {
+        connection_id: es_parent_key(), desktop_id: "parent-desktop", label: "Parent",
+        endpoint: "http://127.0.0.1:49153/", access_token: "parent-access",
+        scopes: protocol.scope_bit("session:read"), transport_kind: "direct",
+        approved_pin: environment_scope_copy_pin(pin)
+    }
+}
+priv fn es_environment_record(token: str) -> EnvironmentScopeServer {
+    EnvironmentScopeServer {
+        connection_id: es_child_key(), desktop_id: "child-desktop", label: "Child",
+        endpoint: "http://127.0.0.1:49153/api/environments/x/proxy/",
+        access_token: token.clone(), scopes: protocol.scope_bit("session:read"),
+        transport_kind: "environment", environment_id: es_env_id(),
+        child_desktop_id: "child-desktop", parent_connection_id: .Some(es_parent_key())
+    }
+}
+priv fn es_ready_state(pin: Option<str>) -> EnvironmentScopeSessions {
+    let s = EnvironmentScopeSessions {}
+    environment_scope_put_server(mut s, es_parent_record(pin))
+    environment_scope_put_server(mut s, es_environment_record("child-access"))
+    s
+}
+priv fn es_set_child_token(mut s: EnvironmentScopeSessions, token: str) {
+    for i in 0..s.servers.len() {
+        if environment_scope_server_key(s.servers[i]) == es_child_key() {
+            s.servers[i].access_token = token.clone()
+        }
+    }
+}
+priv fn es_set_parent_pin(mut s: EnvironmentScopeSessions, pin: Option<str>) {
+    for i in 0..s.servers.len() {
+        if environment_scope_server_key(s.servers[i]) == es_parent_key() {
+            s.servers[i].approved_pin = environment_scope_copy_pin(pin)
+        }
+    }
+}
+priv fn es_set_parent_pin_and_token(
+    mut s: EnvironmentScopeSessions, pin: Option<str>, token: str,
+) {
+    for i in 0..s.servers.len() {
+        if environment_scope_server_key(s.servers[i]) == es_parent_key() {
+            s.servers[i].approved_pin = environment_scope_copy_pin(pin)
+            if !token.is_empty() { s.servers[i].access_token = token.clone() }
+        }
+    }
+}
+priv fn es_parent_refresh_reply() -> str {
+    "{\"tokenType\":\"Bearer\",\"accessToken\":\"http://127.0.0.1:49153/token-2\",\"expiresAt\":\"2099-01-01T00:00:00Z\",\"refreshToken\":\"refresh-2\",\"scopes\":[\"session:read\",\"session:operate\",\"ports:forward\"]}"
+}
+
+test "fails closed without a parent and refuses an environment-as-parent (no second hop)" {
+    let s = EnvironmentScopeSessions {}
+    let child = es_environment_record("child-access")
+    assert environment_scope_session_for_server(mut s, child).is_none()
+    assert s.children.is_empty()
+    let s2 = EnvironmentScopeSessions {}
+    environment_scope_put_server(mut s2, es_parent_record(.None))
+    let nested_parent = EnvironmentScopeServer {
+        connection_id: "nested", desktop_id: "nested-desktop", label: "Nested",
+        endpoint: "http://127.0.0.1:49153/api/environments/${es_env_id()}/proxy/",
+        access_token: "nested-access", scopes: protocol.scope_bit("session:read"),
+        transport_kind: "environment", environment_id: es_env_id(),
+        child_desktop_id: "nested-desktop", parent_connection_id: .Some(es_parent_key())
+    }
+    let nested_child = EnvironmentScopeServer {
+        connection_id: "grandchild", desktop_id: "grandchild-desktop", label: "Grandchild",
+        endpoint: "http://127.0.0.1:49153/api/environments/${es_env_id()}/proxy/",
+        access_token: "grandchild-access", scopes: protocol.scope_bit("session:read"),
+        transport_kind: "environment", environment_id: es_env_id(),
+        child_desktop_id: "grandchild-desktop", parent_connection_id: .Some("nested")
+    }
+    environment_scope_put_server(mut s2, nested_parent)
+    environment_scope_put_server(mut s2, nested_child)
+    assert environment_scope_session_for_server(mut s2, nested_child).is_none()
+    assert s2.children.is_empty()
+}
+
+test "builds the child client at the parent proxy endpoint with the parent pin and grant key" {
+    let s = es_ready_state(.Some("parent-pin"))
+    let record = es_environment_record("child-access")
+    let .Some(session_id) = environment_scope_session_for_server(mut s, record) else {
+        assert false; return
+    }
+    assert s.children.len() == 1 && s.parents.len() == 1
+    let .Some(child) = environment_scope_child_by_id(s, session_id) else { assert false; return }
+    assert es_pin_is(child.pin, "parent-pin")
+    assert child.endpoint == "http://127.0.0.1:49153/api/environments/${es_env_id()}/proxy/"
+    let expected_key = protocol.environment_scope_grant_key(es_parent_ref(), es_env_id())
+    let .Some(key) = expected_key else { assert false; return }
+    assert child.grant_key == key
+    assert child.grant_key == "environmentRefresh.connection-parent.${es_env_id()}"
+    let token = environment_scope_session_parent_access_token(s, session_id)
+    assert token is .Some(value) && value == "parent-access"
+}
+
+test "keeps the environment grant until its current session gets a definitive refusal" {
+    let s = es_ready_state(.None)
+    let record = es_environment_record("child-access")
+    let .Some(first_id) = environment_scope_session_for_server(mut s, record) else {
+        assert false; return
+    }
+    let parent_subject = protocol.connection_refresh_subject(es_parent_key())
+    let child_subject_opt = protocol.environment_scope_grant_subject(es_parent_ref(), es_env_id())
+    let .Some(child_subject) = child_subject_opt else { assert false; return }
+    remember_refresh_token(mut s.grants, parent_subject, "parent-grant")
+    remember_refresh_token(mut s.grants, child_subject, "child-grant")
+    environment_scope_dispose_session(mut s, es_child_key())
+    let record2 = es_environment_record("child-access")
+    let .Some(second_id) = environment_scope_session_for_server(mut s, record2) else {
+        assert false; return
+    }
+    assert second_id != first_id
+    assert environment_scope_session_refresh_token(s, first_id).is_none()
+    let retired = environment_scope_child_unauthorized(
+        mut s, first_id, 401u64,
+        r#"{"error":{"code":"invalid_refresh_token","message":"Revoked."}}"#)
+    assert retired == .Inert
+    let current_grant = environment_scope_session_refresh_token(s, second_id)
+    assert current_grant is .Some(value) && value == "child-grant"
+    let temporary = environment_scope_child_unauthorized(
+        mut s, second_id, 403u64,
+        r#"{"error":{"code":"forbidden","message":"Temporary refusal."}}"#)
+    assert temporary == .Retained
+    let kept_grant = environment_scope_session_refresh_token(s, second_id)
+    assert kept_grant is .Some(value) && value == "child-grant"
+    let definitive = environment_scope_child_unauthorized(
+        mut s, second_id, 401u64,
+        r#"{"error":{"code":"invalid_refresh_token","message":"Revoked."}}"#)
+    assert definitive == .Dropped
+    assert environment_scope_session_refresh_token(s, second_id).is_none()
+    let parent_token = refresh_token_for(s.grants, parent_subject)
+    assert parent_token is .Some(value) && value == "parent-grant"
+    assert refresh_token_for(s.grants, child_subject).is_none()
+}
+
+test "coalesces parent refresh across environments (single-flight)" {
+    let s = EnvironmentScopeSessions {}
+    environment_scope_put_server(mut s, es_parent_record(.None))
+    let first_record = es_environment_record("child-access")
+    let second_record = EnvironmentScopeServer {
+        connection_id: "connection-child-2", desktop_id: "child-desktop", label: "Child",
+        endpoint: "http://127.0.0.1:49153/api/environments/x/proxy/",
+        access_token: "child-access-2", scopes: protocol.scope_bit("session:read"),
+        transport_kind: "environment", environment_id: "22222222-2222-4222-8222-222222222222",
+        child_desktop_id: "child-desktop", parent_connection_id: .Some(es_parent_key())
+    }
+    let .Some(first_id) = environment_scope_session_for_server(mut s, first_record) else {
+        assert false; return
+    }
+    let .Some(second_id) = environment_scope_session_for_server(mut s, second_record) else {
+        assert false; return
+    }
+    assert s.parents.len() == 1
+    let parent_subject = protocol.connection_refresh_subject(es_parent_key())
+    remember_refresh_token(mut s.grants, parent_subject, "parent-refresh")
+    let first_exchange = environment_scope_child_parent_ensure_live(mut s, first_id)
+    let second_exchange = environment_scope_child_parent_ensure_live(mut s, second_id)
+    assert first_exchange != 0 && first_exchange == second_exchange
+    // One leader and one joining caller share the same grant request.
+    assert refresh_exchange_joins(s.grants, first_exchange) == 1
+    let exchanges = 0u64
+    for effect in take_refresh_grant_effects(mut s.grants) {
+        if effect.kind == .ExchangeRefresh {
+            exchanges += 1
+            assert effect.token == "parent-refresh"
+            assert effect.key == "refresh.connection-parent"
+        }
+    }
+    assert exchanges == 1
+    let reply = es_parent_refresh_reply()
+    let outcome = environment_scope_child_parent_exchange_reply(
+        mut s, first_id, first_exchange, 200u64, reply)
+    assert outcome == .Rotated
+    let first_token = environment_scope_session_parent_access_token(s, first_id)
+    assert first_token is .Some(value) && value == "http://127.0.0.1:49153/token-2"
+    let second_token = environment_scope_session_parent_access_token(s, second_id)
+    assert second_token is .Some(value) && value == "http://127.0.0.1:49153/token-2"
+}
+
+test "re-pairing the child disposes the old client and keeps the parent session" {
+    let s = es_ready_state(.None)
+    let first_record = es_environment_record("child-access")
+    let .Some(first_id) = environment_scope_session_for_server(mut s, first_record) else {
+        assert false; return
+    }
+    let second_record = es_environment_record("child-rotated")
+    let .Some(second_id) = environment_scope_session_for_server(mut s, second_record) else {
+        assert false; return
+    }
+    assert second_id != first_id && s.children.len() == 2
+    assert s.children[0].disposed && !s.children[0].active
+    assert !s.children[1].disposed && s.children[1].active
+    let parent = environment_scope_parent_client(mut s, es_parent_key())
+    assert parent.is_some() && s.parents.len() == 1 && s.parents[0].active && !s.parents[0].disposed
+}
+
+test "disposal scopes: one child vs all children of a parent" {
+    let s = es_ready_state(.None)
+    let record = es_environment_record("child-access")
+    let .Some(first_id) = environment_scope_session_for_server(mut s, record) else {
+        assert false; return
+    }
+    environment_scope_dispose_session(mut s, es_child_key())
+    assert s.children[0].disposed && !s.children[0].active
+    let parent = environment_scope_parent_client(mut s, es_parent_key())
+    assert parent.is_some() && s.parents[0].active && !s.parents[0].disposed
+    let s2 = es_ready_state(.None)
+    let record2 = es_environment_record("child-access")
+    let .Some(second_id) = environment_scope_session_for_server(mut s2, record2) else {
+        assert false; return
+    }
+    environment_scope_dispose_sessions_for_parent(mut s2, es_parent_ref())
+    assert s2.children[0].disposed && !s2.children[0].active
+    let parent2 = environment_scope_parent_client(mut s2, es_parent_key())
+    assert parent2.is_some() && s2.parents[0].active && !s2.parents[0].disposed
+}
+
+test "keeps the child session and its keyed listeners through a parent token rotation (C1 F6)" {
+    let s = es_ready_state(.None)
+    let record = es_environment_record("child-access")
+    let .Some(session_id) = environment_scope_session_for_server(mut s, record) else {
+        assert false; return
+    }
+    let key = es_ref_key()
+    let binding_id = environment_scope_readiness_subscribe_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), 7u64, "foreground", "", true)
+    assert binding_id != 0 && s.children.len() == 1
+    assert environment_scope_client_subscription_count(s, session_id, key) == 1
+    let parent_subject = protocol.connection_refresh_subject(es_parent_key())
+    remember_refresh_token(mut s.grants, parent_subject, "parent-refresh")
+    let exchange = environment_scope_child_parent_ensure_live(mut s, session_id)
+    assert exchange != 0
+    let _ = take_refresh_grant_effects(mut s.grants)
+    let reply = es_parent_refresh_reply()
+    let outcome = environment_scope_child_parent_exchange_reply(
+        mut s, session_id, exchange, 200u64, reply)
+    assert outcome == .Rotated
+    let token = environment_scope_session_parent_access_token(s, session_id)
+    assert token is .Some(value) && value == "http://127.0.0.1:49153/token-2"
+    let record_again = es_environment_record("child-access")
+    let again = environment_scope_session_for_server(mut s, record_again)
+    let .Some(again_id) = again else { assert false; return }
+    assert again_id == session_id && s.children.len() == 1 && !s.children[0].disposed
+    assert environment_scope_client_subscription_count(s, session_id, key) == 1
+    let after_rotation = environment_scope_readiness_resolve_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), "")
+    assert after_rotation.is_empty() && s.children.len() == 1
+    assert environment_scope_client_subscription_count(s, session_id, key) == 1
+    assert environment_scope_drain_notifications(mut s).is_empty()
+}
+
+test "rebinds, re-requests, and notifies mounted subscribers on a real rebuild (C1 F6)" {
+    let s = es_ready_state(.None)
+    let record = es_environment_record("child-access")
+    let .Some(session_id) = environment_scope_session_for_server(mut s, record) else {
+        assert false; return
+    }
+    let key = es_ref_key()
+    let binding_id = environment_scope_readiness_subscribe_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), 11u64, "foreground", "", true)
+    assert binding_id != 0 && environment_scope_client_subscription_count(s, session_id, key) == 1
+    es_set_child_token(mut s, "child-repaired")
+    let resolved = environment_scope_readiness_resolve_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), "")
+    assert resolved.is_empty() && s.children.len() == 2
+    assert s.children[0].disposed && !s.children[1].disposed
+    let second_id = s.children[1].id
+    assert environment_scope_client_subscription_count(s, second_id, key) == 1
+    let .Some(second) = environment_scope_child_by_id(s, second_id) else { assert false; return }
+    assert second.requests.len() == 1
+    assert second.requests[0].kind == "ref" && second.requests[0].key == key
+    assert second.requests[0].priority == "foreground" && !second.requests[0].has_rank
+    let notifications = environment_scope_drain_notifications(mut s)
+    assert notifications.len() == 1 && notifications[0] == binding_id
+    assert environment_scope_image_ready(mut s, second_id, key, "blob:repair")
+    let ready = environment_scope_readiness_resolve_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), "")
+    assert ready == "blob:repair"
+    assert environment_scope_readiness_unsubscribe(mut s, binding_id)
+    assert environment_scope_client_subscription_count(s, second_id, key) == 0
+    let parent_token = environment_scope_session_parent_access_token(s, session_id)
+    assert parent_token is .Some(value) && value == "parent-access"
+}
+
+test "binds a readiness subscriber that arrived before the parent session existed (C1 F6)" {
+    let s = EnvironmentScopeSessions {}
+    environment_scope_put_server(mut s, es_environment_record("child-access"))
+    let binding_id = environment_scope_readiness_subscribe_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), 13u64, "foreground", "", true)
+    assert binding_id != 0 && s.children.is_empty()
+    assert environment_scope_drain_notifications(mut s).is_empty()
+    environment_scope_put_server(mut s, es_parent_record(.None))
+    let resolved = environment_scope_readiness_resolve_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), "")
+    assert resolved.is_empty() && s.children.len() == 1
+    let child_id = s.children[0].id
+    assert environment_scope_client_subscription_count(s, child_id, es_ref_key()) == 1
+    let .Some(child) = environment_scope_child_by_id(s, child_id) else { assert false; return }
+    assert child.requests.len() == 1 && child.requests[0].key == es_ref_key()
+    let notifications = environment_scope_drain_notifications(mut s)
+    assert notifications.len() == 1 && notifications[0] == binding_id
+}
+
+test "exposes keyed image readiness only for environment records" {
+    let s = es_ready_state(.None)
+    assert !environment_scope_readiness_available(s, es_parent_key())
+    assert environment_scope_readiness_available(s, es_child_key())
+    let resolved_before = environment_scope_readiness_resolve_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), "")
+    assert resolved_before.is_empty() && s.children.len() == 1
+    let child_id = s.children[0].id
+    let key = es_ref_key()
+    assert environment_scope_image_ready(mut s, child_id, key, "blob:ready")
+    let resolved = environment_scope_readiness_resolve_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), "")
+    assert resolved == "blob:ready"
+    assert environment_scope_readiness_request_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), "foreground", "", .None)
+    assert environment_scope_readiness_request_path(
+        mut s, es_child_key(), "/tmp/a.png", "foreground", "", .None)
+    assert s.children[0].requests.len() == 2
+    let path_binding = environment_scope_readiness_subscribe_path(
+        mut s, es_child_key(), "/tmp/a.png", 17u64, "foreground", "", true)
+    assert path_binding != 0
+    assert environment_scope_client_subscription_count(s, child_id, es_local_key()) == 1
+    assert environment_scope_readiness_unsubscribe(mut s, path_binding)
+    assert environment_scope_client_subscription_count(s, child_id, es_local_key()) == 0
+    let record = es_environment_record("child-access")
+    assert environment_scope_server_key(record) == es_child_key()
+    let proxy = protocol.environment_scope_proxy_endpoint("http://127.0.0.1:49153/", es_env_id())
+    let .Some(proxy_value) = proxy else { assert false; return }
+    assert proxy_value == "http://127.0.0.1:49153/api/environments/${es_env_id()}/proxy/"
+}
+
+test "preserves background image demand across an environment client rebuild" {
+    let s = es_ready_state(.None)
+    let ref_key = es_ref_key()
+    let path_key = protocol.environment_scope_image_local_key("/tmp/gallery.png", "")
+    let ref_binding = environment_scope_readiness_subscribe_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), 21u64, "background", "", true)
+    let path_binding = environment_scope_readiness_subscribe_path(
+        mut s, es_child_key(), "/tmp/gallery.png", 21u64, "background", "", true)
+    assert ref_binding != 0 && path_binding != 0
+    assert environment_scope_readiness_request_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), "background", "", .None)
+    assert environment_scope_readiness_request_path(
+        mut s, es_child_key(), "/tmp/gallery.png", "background", "", .None)
+    let first_id = s.children[0].id
+    let .Some(first) = environment_scope_child_by_id(s, first_id) else { assert false; return }
+    assert first.requests.len() == 2
+    assert first.requests[0].kind == "ref" && first.requests[0].key == ref_key
+    assert first.requests[0].priority == "background" && !first.requests[0].has_rank
+    assert first.requests[1].kind == "path" && first.requests[1].key == path_key
+    assert first.requests[1].local_path == "/tmp/gallery.png"
+    assert first.requests[1].priority == "background"
+    let ref_subscriptions = 0u64
+    let path_subscriptions = 0u64
+    for call in first.calls {
+        if call.kind == "subscribe" && call.key == ref_key &&
+            call.priority == "background" && call.listener_id == 21u64 {
+            ref_subscriptions += 1
+        }
+        if call.kind == "subscribe" && call.key == path_key && call.priority == "background" {
+            path_subscriptions += 1
+        }
+    }
+    assert ref_subscriptions == 1 && path_subscriptions == 1
+    es_set_child_token(mut s, "repaired-child")
+    let resolved = environment_scope_readiness_resolve_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), "")
+    assert resolved.is_empty() && s.children.len() == 2
+    let second_id = s.children[1].id
+    let .Some(second) = environment_scope_child_by_id(s, second_id) else { assert false; return }
+    assert second.requests.len() == 2
+    assert second.requests[0].kind == "ref" && second.requests[0].key == ref_key &&
+        second.requests[0].priority == "background" && !second.requests[0].has_rank
+    assert second.requests[1].kind == "path" && second.requests[1].key == path_key &&
+        second.requests[1].priority == "background" && !second.requests[1].has_rank
+    let second_ref_subscriptions = 0u64
+    let second_path_subscriptions = 0u64
+    for call in second.calls {
+        if call.kind == "subscribe" && call.key == ref_key &&
+            call.priority == "background" && call.listener_id == 21u64 {
+            second_ref_subscriptions += 1
+        }
+        if call.kind == "subscribe" && call.key == path_key && call.priority == "background" {
+            second_path_subscriptions += 1
+        }
+    }
+    assert second_ref_subscriptions == 1 && second_path_subscriptions == 1
+    assert environment_scope_readiness_unsubscribe(mut s, ref_binding)
+    assert environment_scope_readiness_unsubscribe(mut s, path_binding)
+    assert environment_scope_client_subscription_count(s, second_id, ref_key) == 0
+    assert environment_scope_client_subscription_count(s, second_id, path_key) == 0
+}
+
+test "rebinds passive image observers without requesting their history" {
+    let s = es_ready_state(.None)
+    let ref_key = es_ref_key()
+    let path_key = protocol.environment_scope_image_local_key("/tmp/gallery.png", "")
+    let ref_binding = environment_scope_readiness_subscribe_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), 31u64, "background", "", false)
+    let path_binding = environment_scope_readiness_subscribe_path(
+        mut s, es_child_key(), "/tmp/gallery.png", 31u64, "background", "", false)
+    assert ref_binding != 0 && path_binding != 0
+    let first_id = s.children[0].id
+    let .Some(first) = environment_scope_child_by_id(s, first_id) else { assert false; return }
+    assert first.requests.is_empty()
+    es_set_child_token(mut s, "repaired-child")
+    let _ = environment_scope_readiness_resolve_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), "")
+    let second_id = s.children[1].id
+    let .Some(second) = environment_scope_child_by_id(s, second_id) else { assert false; return }
+    assert second.requests.is_empty()
+    assert environment_scope_client_subscription_count(s, second_id, ref_key) == 1
+    assert environment_scope_client_subscription_count(s, second_id, path_key) == 1
+    let passive_ref_subscriptions = 0u64
+    let passive_path_subscriptions = 0u64
+    for call in second.calls {
+        if call.kind == "subscribe" && call.key == ref_key &&
+            call.priority == "background" && call.listener_id == 31u64 {
+            passive_ref_subscriptions += 1
+        }
+        if call.kind == "subscribe" && call.key == path_key && call.priority == "background" {
+            passive_path_subscriptions += 1
+        }
+    }
+    assert passive_ref_subscriptions == 1 && passive_path_subscriptions == 1
+    assert environment_scope_readiness_unsubscribe(mut s, ref_binding)
+    assert environment_scope_readiness_unsubscribe(mut s, path_binding)
+}
+
+test "disposes on removal and keeps the retired client's delayed rotation inert" {
+    let s = es_ready_state(.None)
+    let first_parent = environment_scope_parent_client(mut s, es_parent_key())
+    let .Some(first_id) = first_parent else { assert false; return }
+    assert s.parents.len() == 1 && s.parents[0].active
+    let job = environment_scope_parent_tokens_refreshed(mut s, first_id, "live", "grant-1")
+    let .Some(job_id) = job else { assert false; return }
+    let parent_subject = protocol.connection_refresh_subject(es_parent_key())
+    let token = refresh_token_for(s.grants, parent_subject)
+    assert token is .Some(value) && value == "grant-1"
+    let writes = 0u64
+    for effect in take_refresh_grant_effects(mut s.grants) {
+        if effect.kind == .WriteGrant {
+            writes += 1
+            assert effect.key == "refresh.connection-parent" && effect.token == "grant-1"
+        }
+    }
+    assert writes == 1
+    assert refresh_grants_complete(mut s.grants, job_id, .Committed, "cipher-live")
+    environment_scope_dispose_parent_session(mut s, es_parent_key())
+    assert s.parents[0].disposed && !s.parents[0].active
+    let delete_job = refresh_grants_delete(mut s.grants, parent_subject)
+    assert delete_job != 0
+    let _ = take_refresh_grant_effects(mut s.grants)
+    let late = environment_scope_parent_tokens_refreshed(mut s, first_id, "stale", "resurrected")
+    assert late.is_none()
+    assert refresh_token_for(s.grants, parent_subject).is_none()
+    assert take_refresh_grant_effects(mut s.grants).is_empty()
+    let rebuilt = environment_scope_parent_client(mut s, es_parent_key())
+    let .Some(rebuilt_id) = rebuilt else { assert false; return }
+    assert rebuilt_id != first_id && s.parents.len() == 2
+    assert s.parents[0].disposed && !s.parents[0].active && s.parents[1].active
+    let again = environment_scope_parent_client(mut s, es_parent_key())
+    let .Some(again_id) = again else { assert false; return }
+    assert again_id == rebuilt_id && s.parents.len() == 2
+}
+
+test "adopts the re-pair's new pin and bearer after the pairing path retires the session" {
+    let s = EnvironmentScopeSessions {}
+    environment_scope_put_server(mut s, es_parent_record(.Some("old-pin")))
+    environment_scope_put_server(mut s, es_environment_record("child-access"))
+    let first = environment_scope_parent_client(mut s, es_parent_key())
+    let .Some(first_id) = first else { assert false; return }
+    assert s.parents.len() == 1 && es_pin_is(s.parents[0].pin, "old-pin")
+    environment_scope_dispose_parent_session(mut s, es_parent_key())
+    es_set_parent_pin_and_token(mut s, .Some("new-pin"), "fresh-access")
+    let repaired = environment_scope_parent_client(mut s, es_parent_key())
+    let .Some(repaired_id) = repaired else { assert false; return }
+    assert repaired_id != first_id && s.parents.len() == 2
+    assert es_pin_is(s.parents[1].pin, "new-pin")
+    let record = es_environment_record("child-access")
+    let .Some(session_id) = environment_scope_session_for_server(mut s, record) else {
+        assert false; return
+    }
+    let token = environment_scope_session_parent_access_token(s, session_id)
+    assert token is .Some(value) && value == "fresh-access"
+    let .Some(child) = environment_scope_child_by_id(s, session_id) else { assert false; return }
+    assert es_pin_is(child.pin, "new-pin")
+}
+
+test "rebuilds an existing child when a re-pair replaces the parent pin, adopting the current pin" {
+    let s = es_ready_state(.Some("old-pin"))
+    let record = es_environment_record("child-access")
+    let .Some(first_id) = environment_scope_session_for_server(mut s, record) else {
+        assert false; return
+    }
+    let .Some(first) = environment_scope_child_by_id(s, first_id) else { assert false; return }
+    assert es_pin_is(first.pin, "old-pin")
+    let grant_key = first.grant_key.clone()
+    environment_scope_dispose_parent_session(mut s, es_parent_key())
+    es_set_parent_pin_and_token(mut s, .Some("new-pin"), "new-parent-access")
+    let record2 = es_environment_record("child-access")
+    let .Some(second_id) = environment_scope_session_for_server(mut s, record2) else {
+        assert false; return
+    }
+    assert second_id != first_id && s.children.len() == 2
+    assert s.children[0].disposed && !s.children[1].disposed
+    assert es_pin_is(s.children[0].pin, "old-pin") && es_pin_is(s.children[1].pin, "new-pin")
+    assert s.children[1].grant_key == grant_key
+}
+
+test "adopts a pin added by re-pair and a pin removed with the parent approval" {
+    let s = es_ready_state(.None)
+    let record = es_environment_record("child-access")
+    let .Some(first_id) = environment_scope_session_for_server(mut s, record) else {
+        assert false; return
+    }
+    let .Some(first) = environment_scope_child_by_id(s, first_id) else { assert false; return }
+    assert first.pin.is_none()
+    environment_scope_dispose_parent_session(mut s, es_parent_key())
+    es_set_parent_pin(mut s, .Some("added-pin"))
+    let record2 = es_environment_record("child-access")
+    let .Some(second_id) = environment_scope_session_for_server(mut s, record2) else {
+        assert false; return
+    }
+    let .Some(second) = environment_scope_child_by_id(s, second_id) else { assert false; return }
+    assert second_id != first_id && es_pin_is(second.pin, "added-pin")
+    environment_scope_dispose_parent_session(mut s, es_parent_key())
+    es_set_parent_pin(mut s, .None)
+    let record3 = es_environment_record("child-access")
+    let .Some(third_id) = environment_scope_session_for_server(mut s, record3) else {
+        assert false; return
+    }
+    let .Some(third) = environment_scope_child_by_id(s, third_id) else { assert false; return }
+    assert third_id != second_id && third_id != first_id && third.pin.is_none()
+    assert s.children.len() == 3
+}
+
+test "rebinds mounted image subscribers to the replacement client on a pin rebuild" {
+    let s = es_ready_state(.Some("old-pin"))
+    let record = es_environment_record("child-access")
+    let .Some(first_id) = environment_scope_session_for_server(mut s, record) else {
+        assert false; return
+    }
+    let key = es_ref_key()
+    let binding_id = environment_scope_readiness_subscribe_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), 41u64, "foreground", "", true)
+    assert binding_id != 0 && environment_scope_client_subscription_count(s, first_id, key) == 1
+    environment_scope_dispose_parent_session(mut s, es_parent_key())
+    es_set_parent_pin(mut s, .Some("new-pin"))
+    let resolved = environment_scope_readiness_resolve_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), "")
+    assert resolved.is_empty() && s.children.len() == 2
+    let second_id = s.children[1].id
+    assert s.children[0].disposed && !s.children[1].disposed
+    assert environment_scope_client_subscription_count(s, second_id, key) == 1
+    let .Some(second) = environment_scope_child_by_id(s, second_id) else { assert false; return }
+    assert second.requests.len() == 1 && second.requests[0].key == key
+    let notifications = environment_scope_drain_notifications(mut s)
+    assert notifications.len() == 1 && notifications[0] == binding_id
+    assert environment_scope_image_ready(mut s, second_id, key, "blob:pin-repair")
+    let ready = environment_scope_readiness_resolve_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), "")
+    assert ready == "blob:pin-repair"
+    assert environment_scope_readiness_unsubscribe(mut s, binding_id)
+    assert environment_scope_client_subscription_count(s, second_id, key) == 0
+}
+
+test "keeps the retired child's delayed rotation inert and its grant slot owned after a pin rebuild" {
+    let s = es_ready_state(.Some("old-pin"))
+    let record = es_environment_record("child-access")
+    let .Some(first_id) = environment_scope_session_for_server(mut s, record) else {
+        assert false; return
+    }
+    let .Some(first) = environment_scope_child_by_id(s, first_id) else { assert false; return }
+    let grant_key = first.grant_key.clone()
+    let child_subject_opt = protocol.environment_scope_grant_subject(es_parent_ref(), es_env_id())
+    let .Some(child_subject) = child_subject_opt else { assert false; return }
+    let first_job = environment_scope_child_tokens_refreshed(mut s, first_id, "a", "old-grant")
+    let .Some(first_job_id) = first_job else { assert false; return }
+    let first_token = refresh_token_for(s.grants, child_subject)
+    assert first_token is .Some(value) && value == "old-grant"
+    let first_effects = take_refresh_grant_effects(mut s.grants)
+    assert first_effects.len() == 1 && first_effects[0].kind == .WriteGrant &&
+        first_effects[0].token == "old-grant"
+    assert refresh_grants_complete(mut s.grants, first_job_id, .Committed, "cipher-old")
+    environment_scope_dispose_parent_session(mut s, es_parent_key())
+    es_set_parent_pin(mut s, .Some("new-pin"))
+    let record2 = es_environment_record("child-access")
+    let .Some(second_id) = environment_scope_session_for_server(mut s, record2) else {
+        assert false; return
+    }
+    let .Some(second) = environment_scope_child_by_id(s, second_id) else { assert false; return }
+    assert second.grant_key == grant_key
+    let second_job = environment_scope_child_tokens_refreshed(mut s, second_id, "b", "new-grant")
+    let .Some(second_job_id) = second_job else { assert false; return }
+    let second_token = refresh_token_for(s.grants, child_subject)
+    assert second_token is .Some(value) && value == "new-grant"
+    let second_effects = take_refresh_grant_effects(mut s.grants)
+    assert second_effects.len() == 1 && second_effects[0].kind == .WriteGrant &&
+        second_effects[0].token == "new-grant"
+    assert refresh_grants_complete(mut s.grants, second_job_id, .Committed, "cipher-new")
+    let late = environment_scope_child_tokens_refreshed(mut s, first_id, "c", "late-grant")
+    assert late.is_none()
+    let kept = refresh_token_for(s.grants, child_subject)
+    assert kept is .Some(value) && value == "new-grant"
+    assert take_refresh_grant_effects(mut s.grants).is_empty()
+    assert s.children[0].disposed && !s.children[1].disposed
+}
+
+test "preserves the exact child client and listeners through a parent token rotation at an unchanged pin" {
+    let s = es_ready_state(.Some("stable-pin"))
+    let record = es_environment_record("child-access")
+    let .Some(session_id) = environment_scope_session_for_server(mut s, record) else {
+        assert false; return
+    }
+    let key = es_ref_key()
+    let binding_id = environment_scope_readiness_subscribe_ref(
+        mut s, es_child_key(), "t", "i", es_path_json(), 51u64, "foreground", "", true)
+    assert binding_id != 0 && s.children.len() == 1
+    assert environment_scope_client_subscription_count(s, session_id, key) == 1
+    let parent_subject = protocol.connection_refresh_subject(es_parent_key())
+    remember_refresh_token(mut s.grants, parent_subject, "parent-refresh")
+    let exchange = environment_scope_child_parent_ensure_live(mut s, session_id)
+    assert exchange != 0
+    let _ = take_refresh_grant_effects(mut s.grants)
+    let reply = es_parent_refresh_reply()
+    let outcome = environment_scope_child_parent_exchange_reply(
+        mut s, session_id, exchange, 200u64, reply)
+    assert outcome == .Rotated
+    let token = environment_scope_session_parent_access_token(s, session_id)
+    assert token is .Some(value) && value == "http://127.0.0.1:49153/token-2"
+    let record2 = es_environment_record("child-access")
+    let again = environment_scope_session_for_server(mut s, record2)
+    let .Some(again_id) = again else { assert false; return }
+    assert again_id == session_id && s.children.len() == 1 && !s.children[0].disposed
+    assert environment_scope_client_subscription_count(s, session_id, key) == 1
+}
+
+test "forwards admitted uploaded local images to the active environment client" {
+    let s = es_ready_state(.Some("stable-pin"))
+    let bytes: Vec<u8> = [1u8, 2u8, 3u8]
+    let admitted = environment_scope_admit_uploaded_local_image(
+        mut s, es_child_key(), "/env/shot.png", bytes, "image/png")
+    assert admitted && s.children.len() == 1
+    let child_id = s.children[0].id
+    let .Some(child) = environment_scope_child_by_id(s, child_id) else { assert false; return }
+    assert child.admitted.len() == 1
+    assert child.admitted[0].path == "/env/shot.png" &&
+        child.admitted[0].content_type == "image/png"
+    assert child.admitted[0].bytes.len() == 3
+    assert child.admitted[0].bytes[0] == 1 && child.admitted[0].bytes[1] == 2 &&
+        child.admitted[0].bytes[2] == 3
+}
+
+test "rejects malformed parent transport metadata before creating a session or grant" {
+    let s = EnvironmentScopeSessions {}
+    environment_scope_put_server(mut s, es_parent_record(.None))
+    let mixed_parent = EnvironmentScopeServer {
+        connection_id: "mixed", desktop_id: "mixed-desktop", label: "Mixed",
+        endpoint: "http://127.0.0.1:49153/api/environments/x/proxy/",
+        access_token: "child-access", scopes: protocol.scope_bit("session:read"),
+        transport_kind: "environment", environment_id: es_env_id(),
+        child_desktop_id: "mixed-desktop",
+        parent_connection_id: .Some(es_parent_key()),
+        managed_host_desktop_id: .Some("managed-host")
+    }
+    assert environment_scope_session_for_server(mut s, mixed_parent).is_none()
+    let missing_parent = EnvironmentScopeServer {
+        connection_id: "orphan", desktop_id: "orphan-desktop", label: "Orphan",
+        endpoint: "http://127.0.0.1:49153/api/environments/x/proxy/",
+        access_token: "child-access", scopes: protocol.scope_bit("session:read"),
+        transport_kind: "environment", environment_id: es_env_id(),
+        child_desktop_id: "orphan-desktop"
+    }
+    assert environment_scope_session_for_server(mut s, missing_parent).is_none()
+    let bad_id = EnvironmentScopeServer {
+        connection_id: "bad-id", desktop_id: "bad-id-desktop", label: "Bad",
+        endpoint: "http://127.0.0.1:49153/api/environments/x/proxy/",
+        access_token: "child-access", scopes: protocol.scope_bit("session:read"),
+        transport_kind: "environment", environment_id: "../escape",
+        child_desktop_id: "bad-id-desktop", parent_connection_id: .Some(es_parent_key())
+    }
+    assert environment_scope_session_for_server(mut s, bad_id).is_none()
+    assert s.children.is_empty()
+    assert s.parents.is_empty()
+    assert refresh_grants_job_count(s.grants) == 0
+    let parent_subject = protocol.connection_refresh_subject(es_parent_key())
+    assert refresh_token_for(s.grants, parent_subject).is_none()
+    let child_subject = protocol.environment_scope_grant_subject(es_parent_ref(), es_env_id())
+    let .Some(subject) = child_subject else { assert false; return }
+    assert refresh_token_for(s.grants, subject).is_none()
+}
+
+test "fences stale parent exchange on endpoint change before replacement lookup" {
+    let s = es_ready_state(.Some("parent-pin"))
+    let record = es_environment_record("child-access")
+    let .Some(child_id) = environment_scope_session_for_server(mut s, record) else {
+        assert false; return
+    }
+    let parent_subject = protocol.connection_refresh_subject(es_parent_key())
+    remember_refresh_token(mut s.grants, parent_subject, "parent-refresh")
+    let exchange = environment_scope_child_parent_ensure_live(mut s, child_id)
+    assert exchange != 0
+    let _ = take_refresh_grant_effects(mut s.grants)
+    for i in 0..s.servers.len() {
+        if environment_scope_server_key(s.servers[i]) == es_parent_key() {
+            s.servers[i].endpoint = "http://127.0.0.1:49152/"
+        }
+    }
+    let reply = es_parent_refresh_reply()
+    let outcome = environment_scope_child_parent_exchange_reply(
+        mut s, child_id, exchange, 200u64, reply)
+    assert outcome == .Inert
+    let parent = environment_scope_find_server(s, es_parent_key())
+    let .Some(parent_server) = parent else { assert false; return }
+    assert parent_server.access_token == "parent-access"
+    let new_parent_opt = environment_scope_parent_client(mut s, es_parent_key())
+    let .Some(new_parent_id) = new_parent_opt else { assert false; return }
+    let new_parent_opt2 = environment_scope_parent_by_id(s, new_parent_id)
+    let .Some(new_parent) = new_parent_opt2 else { assert false; return }
+    assert new_parent.endpoint == "http://127.0.0.1:49152/"
+    assert new_parent.active && !new_parent.disposed
+}
+
+test "fences stale parent exchange on approved pin change" {
+    let s = es_ready_state(.Some("old-pin"))
+    let record = es_environment_record("child-access")
+    let .Some(child_id) = environment_scope_session_for_server(mut s, record) else {
+        assert false; return
+    }
+    let parent_subject = protocol.connection_refresh_subject(es_parent_key())
+    remember_refresh_token(mut s.grants, parent_subject, "parent-refresh")
+    let exchange = environment_scope_child_parent_ensure_live(mut s, child_id)
+    assert exchange != 0
+    let _ = take_refresh_grant_effects(mut s.grants)
+    es_set_parent_pin(mut s, .Some("new-pin"))
+    let reply = es_parent_refresh_reply()
+    let outcome = environment_scope_child_parent_exchange_reply(
+        mut s, child_id, exchange, 200u64, reply)
+    assert outcome == .Inert
+    let parent = environment_scope_find_server(s, es_parent_key())
+    let .Some(parent_server) = parent else { assert false; return }
+    assert parent_server.access_token == "parent-access"
+    let new_parent_opt = environment_scope_parent_client(mut s, es_parent_key())
+    let .Some(new_parent_id) = new_parent_opt else { assert false; return }
+    let new_parent_opt2 = environment_scope_parent_by_id(s, new_parent_id)
+    let .Some(new_parent) = new_parent_opt2 else { assert false; return }
+    assert es_pin_is(new_parent.pin, "new-pin") && new_parent.active && !new_parent.disposed
+}
+
+test "empty refresh token deletes the owned grant and aborted rotations retire the spent slot" {
+    let s = es_ready_state(.None)
+    let record = es_environment_record("child-access")
+    let .Some(child_id) = environment_scope_session_for_server(mut s, record) else {
+        assert false; return
+    }
+    let subject_opt = protocol.environment_scope_grant_subject(es_parent_ref(), es_env_id())
+    let .Some(subject) = subject_opt else { assert false; return }
+    remember_refresh_token(mut s.grants, subject, "old-grant")
+    let deleted = environment_scope_child_tokens_refreshed(mut s, child_id, "new-access", "")
+    let .Some(delete_job) = deleted else { assert false; return }
+    assert refresh_token_for(s.grants, subject).is_none()
+    let delete_effects = take_refresh_grant_effects(mut s.grants)
+    assert delete_effects.len() == 1 && delete_effects[0].kind == .DeleteGrant &&
+        delete_effects[0].key == "environmentRefresh.connection-parent.${es_env_id()}"
+    assert refresh_grants_complete(mut s.grants, delete_job, .Committed, "")
+    let .Some(child_after_delete) = environment_scope_child_by_id(s, child_id) else {
+        assert false; return
+    }
+    assert child_after_delete.access_token == "new-access"
+    let rotated = environment_scope_child_tokens_refreshed(mut s, child_id, "access-2", "rot-1")
+    let .Some(rot_job) = rotated else { assert false; return }
+    let rot_token = refresh_token_for(s.grants, subject)
+    assert rot_token is .Some(value) && value == "rot-1"
+    let rot_effects = take_refresh_grant_effects(mut s.grants)
+    assert rot_effects.len() == 1 && rot_effects[0].kind == .WriteGrant &&
+        rot_effects[0].token == "rot-1"
+    assert !refresh_grants_complete(mut s.grants, rot_job, .Failed, "")
+    let fallback_effects = take_refresh_grant_effects(mut s.grants)
+    assert fallback_effects.len() == 1 && fallback_effects[0].kind == .DeleteGrant &&
+        fallback_effects[0].key == "environmentRefresh.connection-parent.${es_env_id()}"
+    let kept = refresh_token_for(s.grants, subject)
+    assert kept is .Some(value) && value == "rot-1"
+    assert refresh_grants_complete(mut s.grants, fallback_effects[0].id, .Committed, "")
+    let kept_after_cleanup = refresh_token_for(s.grants, subject)
+    assert kept_after_cleanup is .Some(value) && value == "rot-1"
+    let rejected = refresh_grants_rotate_owned(mut s.grants, subject, "blocked-token", 999u64)
+    assert rejected.is_none()
+    let still_kept = refresh_token_for(s.grants, subject)
+    assert still_kept is .Some(value) && value == "rot-1"
+    assert take_refresh_grant_effects(mut s.grants).is_empty()
+    let invalid = environment_scope_child_tokens_refreshed(mut s, child_id, "access-3", "bad token")
+    assert invalid.is_none()
+    let .Some(child_after_invalid) = environment_scope_child_by_id(s, child_id) else {
+        assert false; return
+    }
+    assert child_after_invalid.access_token == "access-2"
+    let still_kept2 = refresh_token_for(s.grants, subject)
+    assert still_kept2 is .Some(value) && value == "rot-1"
+}
+
+test "parent omitted refresh deletes the owned connection grant while keeping the session" {
+    let s = es_ready_state(.None)
+    let parent_opt = environment_scope_parent_client(mut s, es_parent_key())
+    let .Some(parent_id) = parent_opt else { assert false; return }
+    let parent_subject = protocol.connection_refresh_subject(es_parent_key())
+    remember_refresh_token(mut s.grants, parent_subject, "parent-grant")
+    let refreshed = environment_scope_parent_tokens_refreshed(
+        mut s, parent_id, "fresh-parent-access", "")
+    let .Some(job_id) = refreshed else { assert false; return }
+    assert refresh_token_for(s.grants, parent_subject).is_none()
+    let effects = take_refresh_grant_effects(mut s.grants)
+    assert effects.len() == 1 && effects[0].kind == .DeleteGrant &&
+        effects[0].key == "refresh.connection-parent"
+    assert refresh_grants_complete(mut s.grants, job_id, .Committed, "")
+    let .Some(session) = environment_scope_parent_by_id(s, parent_id) else {
+        assert false; return
+    }
+    assert session.active && !session.disposed
+    assert owns_connection_incarnation(s.grants, es_parent_key(), session.incarnation)
+    let server_opt = environment_scope_find_server(s, es_parent_key())
+    let .Some(server) = server_opt else { assert false; return }
+    assert server.access_token == "fresh-parent-access"
+}

@@ -1,0 +1,51 @@
+namespace state
+
+@derive(Copy)
+pub struct RowWindowRenderedRow {
+    pub index: u64
+    pub top: f64
+    pub bottom: f64
+}
+
+@derive(Copy)
+pub struct RowWindowVisibleRange {
+    pub first: u64
+    pub last: u64
+}
+
+/// Index of the prompt the content at the top of the viewport answers: the
+/// nearest prompt strictly above the first visible row. Null when no prompt
+/// precedes the first visible row.
+pub fn row_window_find_sticky_prompt_index(
+    first_visible_index: u64,
+    is_prompt_at: u64 -> bool,
+) -> Option<u64> {
+    let index = first_visible_index
+    while index > 0 {
+        index -= 1
+        if is_prompt_at(index) { return .Some(index) }
+    }
+    .None
+}
+
+/// Lowest and highest timeline index among rendered rows overlapping the
+/// viewport (a row ending exactly at the top or starting at the bottom is
+/// already outside). Null when no row overlaps.
+pub fn row_window_find_visible_row_range(
+    rows: [RowWindowRenderedRow],
+    viewport_top: f64,
+    viewport_bottom: f64,
+) -> Option<RowWindowVisibleRange> {
+    let range: Option<RowWindowVisibleRange> = .None
+    for row in rows {
+        if row.bottom <= viewport_top || row.top >= viewport_bottom { continue }
+        range = match range {
+            .Some(existing) => .Some(RowWindowVisibleRange {
+                first: std.num.min(existing.first, row.index),
+                last: std.num.max(existing.last, row.index),
+            }),
+            .None => .Some(RowWindowVisibleRange { first: row.index, last: row.index }),
+        }
+    }
+    move range
+}

@@ -1,0 +1,218 @@
+namespace protocol
+
+priv fn ss_prefix_is_shell(prefix: str) -> bool {
+    let trimmed = trim_js(prefix)
+    if trimmed.is_empty() { return false }
+    let core = trimmed.len()
+    if core > 0 && (trimmed.byte(core - 1) == 39 || trimmed.byte(core - 1) == 34) {
+        // Optional closing shell quote directly after the executable name.
+        let candidate = trimmed[0..core - 1]
+        return ss_prefix_names_shell(candidate)
+    }
+    ss_prefix_names_shell(trimmed)
+}
+
+priv fn ss_prefix_names_shell(text: str) -> bool {
+    for name in ["bash", "dash", "zsh", "ksh", "ash", "sh"] {
+        let len = name.len()
+        if ss_ends_with_fold(text, name) {
+            let start = text.len() - len
+            if start == 0 || text.byte(start - 1) == 47 || ss_prev_space(text, start) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn ss_script_title(prefix: str, script: str) -> str {
+    if ss_prefix_is_shell(prefix) { return ss_skip_environment_setup(trim_js(script)) }
+    script.clone()
+}
+
+priv fn ss_extract_dash_c_quoted(s: str) -> Option<str> {
+    // Single-quoted script first.
+    let i = 0u64
+    let prev_start = 0u64
+    let prev_space = false
+    let prev_semi = false
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let ch = d.c
+        let is_prefix = i == 0 || prev_space || prev_semi
+        if ch == '-' && is_prefix {
+            let prefix_start = if i == 0 { 0u64 } else { prev_start }
+            let p = i + 1
+            while p < s.len() {
+                let b = s.byte(p)
+                if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { p += 1 } else { break }
+            }
+            let run_len = p - (i + 1)
+            if run_len >= 1 && ss_ascii_lower_byte(s.byte(p - 1)) == 99 {
+                if ss_skip_space_required(s, p) is .Some(after_space) {
+                    if after_space < s.len() && s.byte(after_space) == 39 {
+                        let out = ""
+                        let j = after_space + 1
+                        let closed = false
+                        let bad = false
+                        while j < s.len() {
+                            let b = s.byte(j)
+                            if b == 39 {
+                                j += 1
+                                closed = true
+                                break
+                            }
+                            if b == 92 {
+                                if j + 1 >= s.len() { bad = true; break }
+                                let next = std.text.decode_char(s, j + 1)
+                                if ss_is_line_terminator(next.c) { bad = true; break }
+                                if next.c == '\'' {
+                                    out.push("'")
+                                } else {
+                                    out.push("\\")
+                                    std.text.push_scalar(mut out, next.c)
+                                }
+                                j += 1 + next.len
+                                continue
+                            }
+                            let inner = std.text.decode_char(s, j)
+                            std.text.push_scalar(mut out, inner.c)
+                            j += inner.len
+                        }
+                        if !bad && closed {
+                            let prefix = s[0..prefix_start]
+                            if j < s.len() && (s.byte(j) == 39 || s.byte(j) == 34) {
+                                let words = shell_summary_split_shell_words(s[after_space..s.len()])
+                                if words.len() > 0 && !words[0].is_empty() {
+                                    return .Some(ss_script_title(prefix, words[0]))
+                                }
+                            }
+                            return .Some(ss_script_title(prefix, out))
+                        }
+                    }
+                }
+            }
+        }
+        prev_start = i
+        prev_space = js_space(ch)
+        prev_semi = ch == ';'
+        i += d.len
+    }
+
+    // Double-quoted script.
+    let i2 = 0u64
+    let prev_start2 = 0u64
+    let prev_space2 = false
+    let prev_semi2 = false
+    while i2 < s.len() {
+        let d = std.text.decode_char(s, i2)
+        let ch = d.c
+        let is_prefix = i2 == 0 || prev_space2 || prev_semi2
+        if ch == '-' && is_prefix {
+            let prefix_start = if i2 == 0 { 0u64 } else { prev_start2 }
+            let p = i2 + 1
+            while p < s.len() {
+                let b = s.byte(p)
+                if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { p += 1 } else { break }
+            }
+            let run_len = p - (i2 + 1)
+            if run_len >= 1 && ss_ascii_lower_byte(s.byte(p - 1)) == 99 {
+                if ss_skip_space_required(s, p) is .Some(after_space) {
+                    if after_space < s.len() && s.byte(after_space) == 34 {
+                        let out = ""
+                        let j = after_space + 1
+                        let closed = false
+                        let bad = false
+                        while j < s.len() {
+                            let b = s.byte(j)
+                            if b == 34 {
+                                j += 1
+                                closed = true
+                                break
+                            }
+                            if b == 92 {
+                                if j + 1 >= s.len() { bad = true; break }
+                                let next = std.text.decode_char(s, j + 1)
+                                if ss_is_line_terminator(next.c) { bad = true; break }
+                                if next.c == '"' {
+                                    out.push("\"")
+                                } else {
+                                    out.push("\\")
+                                    std.text.push_scalar(mut out, next.c)
+                                }
+                                j += 1 + next.len
+                                continue
+                            }
+                            let inner = std.text.decode_char(s, j)
+                            std.text.push_scalar(mut out, inner.c)
+                            j += inner.len
+                        }
+                        if !bad && closed {
+                            return .Some(ss_script_title(s[0..prefix_start], out))
+                        }
+                    }
+                }
+            }
+        }
+        prev_start2 = i2
+        prev_space2 = js_space(ch)
+        prev_semi2 = ch == ';'
+        i2 += d.len
+    }
+    .None
+}
+
+priv fn ss_strip_leading_cd(s: str, amp: bool) -> str {
+    let n = s.len()
+    let start = ss_skip_space(s, 0)
+    if start + 2 > n || !ss_starts_with_fold(s[start..n], "cd") { return s.clone() }
+    let after_cd = start + 2
+    let .Some(path_start) = ss_skip_space_required(s, after_cd) else { return s.clone() }
+    if path_start >= n { return s.clone() }
+    let quote = s.byte(path_start)
+    if quote == 39 || quote == 34 {
+        let close = quote
+        let r = path_start + 1
+        let found = false
+        while r < n {
+            if s.byte(r) == close {
+                found = true
+                break
+            }
+            r += 1
+        }
+        if found {
+            let sep = ss_skip_space(s, r + 1)
+            if amp {
+                if sep + 1 < n && s.byte(sep) == 38 && s.byte(sep + 1) == 38 {
+                    let after = ss_skip_space(s, sep + 2)
+                    return trim_js(s[after..n])
+                }
+            } else {
+                if sep < n && s.byte(sep) == 59 {
+                    let after = ss_skip_space(s, sep + 1)
+                    return trim_js(s[after..n])
+                }
+            }
+        }
+    }
+    // Unquoted operand: [^&]+? or [^;]+? up to its separator.
+    let delimiter = if amp { 38 } else { 59 }
+    let k = path_start
+    let found = false
+    while k < n {
+        if s.byte(k) == delimiter {
+            found = true
+            break
+        }
+        k += 1
+    }
+    if !found || k == path_start { return s.clone() }
+    if amp {
+        if k + 1 >= n || s.byte(k + 1) != 38 { return s.clone() }
+        let after = ss_skip_space(s, k + 2)
+        return trim_js(s[after..n])
+    }
+    let after = ss_skip_space(s, k + 1)
+    trim_js(s[after..n])
+}

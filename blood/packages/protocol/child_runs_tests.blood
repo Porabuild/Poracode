@@ -1,0 +1,66 @@
+namespace protocol
+
+test "child runs protocol builds viewer payloads, parses bounded history and rejects malformed leases" {
+    let thread = "thread-fixture-001"
+    let parent = "parent-item-1"
+    let viewer = "00000000-0000-4000-8000-000000000001"
+    let subscribe = child_run_subscribe_payload(thread, parent, viewer)?
+    let root = std.json.Cursor.new(subscribe)
+    assert root.field("threadId")?.as_str()? == thread
+    assert root.field("parentItemId")?.as_str()? == parent
+    assert root.field("viewerId")?.as_str()? == viewer
+    let unsubscribe = child_run_unsubscribe_payload(thread, parent, viewer)?
+    assert std.json.Cursor.new(unsubscribe).field("viewerId")?.as_str()? == viewer
+    let missing: Option<str> = try child_run_subscribe_payload("", parent, viewer)
+    assert missing.is_none()
+    let missing_viewer: Option<str> = try child_run_unsubscribe_payload(thread, parent, "")
+    assert missing_viewer.is_none()
+
+    let result = child_run_parse_subscribe_result(
+        "{\"history\":[{\"type\":\"session.started\",\"threadId\":\"$thread\"},{\"type\":\"item.started\",\"threadId\":\"$thread\",\"itemId\":\"child-1\",\"itemType\":\"assistant_message\",\"parentItemId\":\"$parent\"}],\"leaseMs\":90000}"
+    )?
+    assert result.lease_ms == .Some(90_000) && result.history.len() == 2
+    assert result.history[0].kind == "session.started" && result.history[1].parent == parent
+    assert result.history_json.starts_with("[{\"type\":\"session.started\"")
+
+    let legacy = child_run_parse_subscribe_result("{\"history\":[]}")?
+    assert legacy.lease_ms is .None && legacy.history.is_empty() && legacy.history_json == "[]"
+
+    for bad in [
+        "{\"history\":[],\"leaseMs\":0}",
+        "{\"history\":[],\"leaseMs\":\"later\"}",
+        "{\"history\":{}}",
+        "[]",
+        "{}"
+    ] {
+        let rejected: Option<ChildRunSubscribeResult> = try child_run_parse_subscribe_result(bad)
+        assert rejected.is_none()
+    }
+}
+
+test "child runs protocol parses host-declared delegated payloads and MCP shapes without provider branches" {
+    let payload = child_run_parse_tool_payload(
+        "{\"name\":\"Task\",\"title\":\"Audit\",\"status\":\"running\",\"isCrossagent\":true,\"isSubAgentResume\":true,\"crossagentProvider\":\"sample\",\"crossagentStatus\":\"completed\",\"subAgentStatus\":\"paused\",\"args\":{\"description\":\"Audit\",\"agentType\":\"Explore\"},\"progress\":{\"model\":\"model-x\",\"effort\":\"high\",\"tokens\":42,\"lastToolName\":\"Read\",\"description\":\"Reading\",\"stepCount\":3,\"durationMs\":1500}}"
+    )
+    assert payload.name == "Task" && payload.title == "Audit" && payload.status == "running"
+    assert payload.is_crossagent && payload.is_subagent_resume && payload.crossagent_provider == "sample"
+    assert payload.crossagent_status == "completed" && payload.subagent_status == "paused"
+    assert payload.subagent_type == "Explore" && payload.progress_model == "model-x"
+    assert payload.progress_tokens == .Some(42) && payload.progress_step_count == .Some(3)
+    assert payload.progress_duration_ms == .Some(1500) && payload.progress_last_tool_name == "Read"
+
+    let alt = child_run_parse_tool_payload("{\"name\":\"Custom\",\"args\":{\"subagent_type\":\"Plan\"}}")
+    assert alt.subagent_type == "Plan" && !alt.is_crossagent
+    let invalid = child_run_parse_tool_payload("{not-json")
+    assert invalid.name.is_empty() && invalid.progress_tokens is .None
+    let empty = child_run_parse_tool_payload("")
+    assert empty.name.is_empty() && !empty.is_subagent
+
+    assert child_run_is_mcp_name("mcp__sample__run_agent", "")
+    assert child_run_is_mcp_name("sample-mcp-server-run", "")
+    assert child_run_is_mcp_name("any_name", "server-id")
+    assert !child_run_is_mcp_name("Task", "")
+    assert !child_run_is_mcp_name("mcp__missing", "")
+    assert !child_run_is_mcp_name("optimized", "")
+    assert child_run_is_mcp_name("a-mcp-server-b", "")
+}

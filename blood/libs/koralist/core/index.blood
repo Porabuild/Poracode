@@ -3,6 +3,7 @@ namespace koralist
 /// Heights are in logical pixels. These bounds keep totals representable
 /// even for 1/64 px input, including a half-pixel center alignment.
 pub const MAX_ROWS: u64 = 4_194_304
+/// Maximum supported pixel height for a single virtualized row.
 pub const MAX_HEIGHT: f64 = 1_048_576.0
 priv const MAGIC: u32 = 0x4b4c0001
 

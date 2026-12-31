@@ -1,0 +1,111 @@
+namespace poradrag
+
+/// Percentage split layout for stacked or side-by-side panes. The axis is
+/// the coordinate that changes during a drag. Invert when the sized pane
+/// follows the grip. The opposite pane always keeps the same minimum.
+@derive(Copy,Eq)
+pub struct SplitPolicy {
+    pub axis:Axis=.Vertical
+    pub inverted:bool=false
+    pub minimum:f64=15.0
+    pub initial:f64=50.0
+    pub step:f64=2.0
+}
+
+@budget(max_heap_allocs:0)
+priv fn bounded_policy(p:SplitPolicy) -> SplitPolicy {
+    let minimum=if p.minimum.is_finite() {std.f64.clamp(p.minimum,0.0,50.0)} else {15.0f64}
+    let start=if p.initial.is_finite() {std.f64.clamp(p.initial,minimum,100.0-minimum)} else {50.0f64}
+    let step=if p.step.is_finite() && p.step>0.0 {std.f64.min(p.step,100.0)} else {2.0f64}
+    SplitPolicy {minimum,initial:start,step,..p}
+}
+
+/// A delta is measured from the pointer-down origin. Supply the current
+/// container extent with each move. Finish commits the preview, while
+/// Cancel restores the last committed value without a persistence signal.
+@derive(Copy,Eq)
+pub enum SplitEvent {
+    Start
+    Drag {delta:f64,extent:f64}
+    Finish
+    Cancel
+    Key {key:NavKey}
+}
+
+/// Gesture state. Keep one per mounted, independently sized split.
+@derive(Copy,Eq)
+pub struct Split {
+    pub policy:SplitPolicy
+    pub percent:f64
+    pub committed:f64
+    pub dragging:bool=false
+    priv start:f64=0.0
+}
+
+/// Restore a saved percentage using the same bounds as a pointer gesture.
+@budget(max_heap_allocs:0)
+pub fn Split.new(options:SplitPolicy,stored:Option<f64> = .None) -> Split {
+    let p=bounded_policy(options)
+    let value=stored??p.initial
+    let percent=if value.is_finite() {std.f64.clamp(value,p.minimum,100.0-p.minimum)} else {p.initial}
+    Split {policy:p,percent,committed:percent}
+}
+
+/// Apply one event. Only completed gestures and handled keyboard commands
+/// produce a percentage for the caller to persist. A resize preview is local.
+@budget(max_heap_allocs:0)
+pub fn Split.apply(mut s:Split,event:SplitEvent) -> Option<f64> {
+    let p=s.policy
+    let direction=if p.inverted {-1.0f64} else {1.0f64}
+    let maximum=100.0-p.minimum
+    match event {
+        .Start=>{
+            s.dragging=true
+            s.start=s.percent
+            return .None
+        }
+        .Drag {delta,extent}=>{
+            if s.dragging && delta.is_finite() && extent.is_finite() && extent>0.0 {
+                let fraction=std.f64.clamp(delta/extent,-1.0,1.0)
+                s.percent=std.f64.clamp(s.start+fraction*100.0*direction,p.minimum,maximum)
+            }
+            return .None
+        }
+        .Finish=>if !s.dragging {return .None}
+        .Cancel=>{
+            s.dragging=false
+            s.percent=s.committed
+            return .None
+        }
+        .Key(key)=>{
+            let step=p.step*direction
+            let value=match key {
+                .Up=>if p.axis==.Vertical {s.percent-step} else {return .None}
+                .Down=>if p.axis==.Vertical {s.percent+step} else {return .None}
+                .Left=>if p.axis==.Horizontal {s.percent-step} else {return .None}
+                .Right=>if p.axis==.Horizontal {s.percent+step} else {return .None}
+                .Home=>p.minimum
+                .End=>maximum
+                .Other=>return .None
+            }
+            s.percent=std.f64.clamp(value,p.minimum,maximum)
+        }
+    }
+    s.dragging=false
+    s.committed=s.percent
+    .Some(s.committed)
+}
+
+/// Version of the scalar C and WebAssembly interface.
+@export("poradrag_abi_version")
+pub fn abi_version() -> u32 {1u32}
+
+/// Preview a resize in logical pixels without retaining state. Use an
+/// inverted flag of 1 for the second pane and 0 for the first.
+@export("poradrag_split")
+pub fn split_value(start:f64,delta:f64,extent:f64,minimum:f64,inverted:u32) -> f64 {
+    let s=Split.new(SplitPolicy {minimum,inverted:inverted==1},.Some(start))
+    let _=s.apply(.Start)
+    let _=s.apply(.Drag {delta,extent})
+    s.percent
+}

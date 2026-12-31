@@ -1,0 +1,101 @@
+namespace protocol
+
+pub struct ToolCatalog {
+    pub layouts: std.OrderedMap<str,str> = std.OrderedMap.new<str,str>()
+}
+
+pub struct Section {
+    pub index: u64
+    pub kind: str
+    pub label: str
+    pub prefix: str
+    pub part: ToolText
+}
+
+pub struct ToolDisplay {
+    pub label: str = ""
+    pub context: str = ""
+    pub title: str = ""
+    pub path: bool = false
+    pub sections: Vec<Section> = []
+}
+
+/// The wire slot also accepts opaque future catalogs. Choose the typed v1
+/// branch explicitly before interpreting any selector or section.
+priv fn known_catalog_rule(s: Schema) -> u64 fails { Rejection } {
+    let .Some(environment) = s.entries.get_view("route.environment.response") else { fail .Version }
+    for field in s.document.rules[environment - 1].fields {
+        if field.name != "toolPresentation" { continue }
+        for choice in s.document.rules[field.rule - 1].variants {
+            let rule = s.document.rules[choice - 1]
+            if (rule.fields.any { item => item.name == "itemTypes" && item.required }) { return choice }
+        }
+    }
+    fail .Version
+}
+
+pub fn Schema.tool_catalog(s: Schema, wire: str) -> ToolCatalog fails { std.json.Bad, Rejection } {
+    if wire.is_empty() { return ToolCatalog {} }
+    if wire.len() > 1048576 { fail .Limit }
+    let input = std.json.Cursor.new(wire)
+    let .Some(row) = input.next_doc()? else { fail .Invalid }
+    let visit = Visit {}
+    let projected = validate_value(s, known_catalog_rule(s)?, row, mut visit)?
+    if input.next_doc()?.is_some() { fail .Invalid }
+    let items = std.json.Cursor.new(projected).field("itemTypes")?
+    let catalog = ToolCatalog {}
+    while items.next_elem()? is .Some(entry) {
+        let kind = required(entry, "itemType")?
+        let data = field_json(entry,"presentation")?
+        if data.len() > 4096 || catalog.layouts.contains(kind) { fail .Invalid }
+        catalog.layouts.insert(move kind, move data)
+    }
+    move catalog
+}
+
+pub fn ToolCatalog.layout(c: ToolCatalog, kind: str) -> view str from { c } {
+    if c.layouts.get_view(kind) is .Some(raw) { return raw }
+    ""
+}
+
+pub fn tool_header(layout: str, values: ToolDocument) -> ToolDisplay fails { std.json.Bad, Rejection } {
+    let product = ToolDisplay {}
+    let schema = std.json.Cursor.new(layout)
+    if schema.field("version")?.as_u64()? != 1 { fail .Version }
+    if schema.get_field("header")? is .Some(heading) {
+        product.path = heading.bool_or("path", false)?
+        product.label = heading.str_or("label","")?
+        product.title = project_text(values, heading.field("source")?)?.text.clone()
+        if heading.get_field("context")? is .Some(origin) {
+            product.context = project_text(values, origin)?.text.clone()
+        }
+        if heading.get_field("labelChoice")? is .Some(choice) {
+            let key = project_text(values, choice.field("source")?)?
+            if choice.field("labels")?.opt_str(key.text)? is .Some(label) { product.label = move label }
+        }
+    }
+    move product
+}
+
+pub fn tool_display(layout: str, values: ToolDocument) -> ToolDisplay fails { std.json.Bad, Rejection } {
+    let product = tool_header(layout, values)?
+    let list = std.json.Cursor.new(layout).field("sections")?
+    let i = 0u64
+    let size = 0u64
+    while list.next_elem()? is .Some(row) {
+        let index = i
+        i += 1
+        if i > 8 { fail .Limit }
+        let part = project_text(values, row.field("source")?)?
+        if part.text.is_empty() { continue }
+        if row.get_field("onlyLanguage")? is .Some(language) && part.language != language.as_str()? { continue }
+        size += part.text.len()
+        if size > DECODE_LIMIT { fail .Limit }
+        product.sections.push(Section {
+            index, kind: required(row, "kind")?, label: row.str_or("label", "")?
+            prefix: row.str_or("prefix", "")?, part: move part
+        })
+        if row.bool_or("replaceFollowing", false)? { break }
+    }
+    move product
+}

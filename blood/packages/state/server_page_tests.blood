@@ -1,0 +1,464 @@
+namespace state
+
+priv fn sp_connection() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let c = selection_connection()?
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    move c
+}
+
+priv fn sp_settings_response(disabled_browser: bool) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let fixture = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?
+    let response = protocol.field_json(std.json.Cursor.new(fixture), "settingsResponse")?
+    if disabled_browser {
+        let updated = response.replace("\"disabledBuiltInMcpServers\": {}", "\"disabledBuiltInMcpServers\": {\"browser\":true}")
+        return move updated
+    }
+    move response
+}
+
+priv fn sp_stdio(id: str, name: str, enabled: bool) -> str {
+    "{\"id\":\"$id\",\"name\":\"$name\",\"description\":\"\",\"enabled\":$enabled,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[\"-y\"],\"env\":{}}}"
+}
+
+priv fn sp_http(id: str, name: str, url: str) -> str {
+    "{\"id\":\"$id\",\"name\":\"$name\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"http\",\"url\":\"$url\",\"headers\":{}}}"
+}
+
+priv fn sp_servers(items: Vec<str>) -> str {
+    let out = "{\"servers\":["
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        out.push(items[i].clone())
+    }
+    out.push("]}")
+    move out
+}
+
+priv fn sp_load(mut p: ServerPage, mut c: Connection, pid: str, loc: str, global: str, project: str, local: bool) {
+    p.update(mut c, true, pid, loc, if local { ServerPageSurface.Desktop } else { ServerPageSurface.Browser })
+    let .Some(read) = c.take() else { assert false; return }
+    assert read.operation == "mcp-settings-read" && read.path == "/api/settings/mcp-servers" && read.method == "GET" && read.body.is_empty()
+    assert c.accept(read, 200, global, "")
+    let .Some(proj) = c.take() else { assert false; return }
+    assert proj.operation == "project-settings" && proj.path == "/api/projects/$pid/settings" && proj.method == "GET"
+    assert c.accept(proj, 200, project, "")
+    p.update(mut c, true, pid, loc, if local { ServerPageSurface.Desktop } else { ServerPageSurface.Browser })
+}
+
+test "MCP settings read keeps host projection, enforces scope and retries after failures" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = ServerPage {}
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert p.active && !p.loaded && p.read_token != 0
+    let .Some(read) = c.take() else { assert false; return }
+    assert read.operation == "mcp-settings-read" && read.path == "/api/settings/mcp-servers" && read.method == "GET" && read.body.is_empty()
+    assert !read.bearer.is_empty()
+    assert c.accept(read, 200, sp_servers([sp_stdio("memory-id", "memory", true)]), "")
+    let .Some(project_read) = c.take() else { assert false; return }
+    assert project_read.operation == "project-settings" && project_read.path == "/api/projects/$pid/settings"
+    assert c.accept(project_read, 200, "{}", "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert p.loaded && p.global.len() == 1 && p.global[0].id == "memory-id" && !p.failed && p.project_loaded
+    assert p.project_servers.is_empty()
+    p.retry(true, pid.clone())
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    let .Some(failed) = c.take() else { assert false; return }
+    assert failed.operation == "mcp-settings-read"
+    assert c.accept(failed, 404, "{\"code\":\"not_found\",\"message\":\"Route not found.\"}", "")
+    let .Some(project_again) = c.take() else { assert false; return }
+    assert project_again.operation == "project-settings"
+    assert c.accept(project_again, 200, "{}", "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert p.failed && p.error == "read-not-found" && p.global.len() == 1
+    assert p.error_message(Catalog.source(),p.error)=="Route not found."
+    c.scopes = protocol.scope_bit("session:read") | protocol.scope_bit("session:operate")
+    p.retry(true, pid.clone())
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert p.failed && p.error == "permission-denied" && p.wants_read == false && c.take().is_none()
+}
+
+test "MCP settings leave releases pending reads and stale replies never restore state" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = ServerPage {}
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    let .Some(read) = c.take() else { assert false; return }
+    assert p.read_token != 0 && p.project_token != 0
+    p.leave(mut c)
+    assert !p.active && p.read_token == 0 && p.project_token == 0 && p.global.is_empty() && p.project_servers.is_empty()
+    assert c.accept(read, 200, sp_servers([sp_stdio("late-id", "late", true)]), "")
+    let .Some(project) = c.take() else { assert false; return }
+    assert c.accept(project, 200, "{\"mcpServers\":[${sp_stdio("late-project", "late-project", true)}]}", "")
+    p.update(mut c, false, pid.clone(), loc.clone(), .Browser)
+    assert p.global.is_empty() && p.project_servers.is_empty() && c.take().is_none()
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert p.wants_read && p.read_token != 0
+    let .Some(next) = c.take() else { assert false; return }
+    assert next.operation == "mcp-settings-read"
+    assert c.accept(next, 200, "{\"servers\":[]}", "")
+    let .Some(next_project) = c.take() else { assert false; return }
+    assert next_project.operation == "project-settings"
+}
+
+test "MCP settings writes wait for host confirmation and keep committed rows on refusal" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = ServerPage {}
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    sp_load(mut p, mut c, pid.clone(), loc.clone(), sp_servers([sp_stdio("memory-id", "memory", true)]), "{}", false)
+    assert p.toggle_server(mut c, "", "memory-id", false)
+    assert p.write.active && p.write.has_toggle && !p.display_enabled("", p.global[0])
+    assert p.global[0].enabled
+    let .Some(req_read)=c.take() else {assert false;return}
+    assert req_read.operation=="mcp-settings-read" && req_read.method=="GET"
+    assert c.accept(req_read,200,sp_servers([sp_stdio("memory-id","memory",true)]),"")
+    p.update(mut c,true,pid.clone(),loc.clone(),.Browser)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "mcp-settings-command" && req.path == "/api/settings/mcp-servers/command" && req.method == "POST"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("kind")?.as_str()? == "upsert" && body.field("scope")?.field("kind")?.as_str()? == "global"
+    assert body.field("server")?.field("id")?.as_str()? == "memory-id" && !body.field("server")?.field("enabled")?.as_bool()?
+    assert !p.toggle_server(mut c, "", "memory-id", true)
+    assert c.take().is_none()
+    assert c.accept(req, 500, "{\"code\":\"settings_conflict\"}", "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert !p.write.active && p.write_error == "conflict" && p.global[0].enabled && p.display_enabled("", p.global[0])
+    assert p.toggle_server(mut c, "", "memory-id", false)
+    let .Some(ok_read)=c.take() else {assert false;return}
+    assert ok_read.operation=="mcp-settings-read" && ok_read.method=="GET"
+    assert c.accept(ok_read,200,sp_servers([sp_stdio("memory-id","memory",true)]),"")
+    p.update(mut c,true,pid.clone(),loc.clone(),.Browser)
+    let .Some(ok) = c.take() else { assert false; return }
+    let deliver = sp_servers([sp_stdio("memory-id", "memory", false)])
+    assert c.accept(ok, 200, deliver, "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert !p.write.active && p.write_error.is_empty() && !p.global[0].enabled && !p.display_enabled("", p.global[0])
+    assert p.remove_server(mut c, "", "memory-id")
+    let .Some(remove_read)=c.take() else {assert false;return}
+    assert remove_read.operation=="mcp-settings-read" && remove_read.method=="GET"
+    assert c.accept(remove_read,200,sp_servers([sp_stdio("memory-id","memory",false)]),"")
+    p.update(mut c,true,pid.clone(),loc.clone(),.Browser)
+    let .Some(remove) = c.take() else { assert false; return }
+    let remove_body = std.json.Cursor.new(remove.body)
+    assert remove_body.field("kind")?.as_str()? == "remove" && remove_body.field("serverId")?.as_str()? == "memory-id"
+    assert c.accept(remove, 200, "{\"servers\":[]}", "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert p.global.is_empty()
+}
+
+test "MCP settings move, project scope and masked servers preserve identity and reload the workspace" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = ServerPage {}
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    let masked = "{\"id\":\"proj-id\",\"name\":\"masked\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[],\"env\":{\"TOKEN\":\"«redacted»\"}}}"
+    sp_load(mut p, mut c, pid.clone(), loc.clone(), "{\"servers\":[]}", "{\"mcpServers\":[$masked]}", false)
+    assert p.project_servers.len() == 1 && p.project_servers[0].id == "proj-id"
+    p.open_edit(c, pid.clone(), p.project_servers[0].clone())
+    assert p.editor.open && p.editor.source_scope == pid && p.editor.target_scope == pid
+    p.editor_scope(c, "")
+    assert p.editor.target_scope.is_empty()
+    assert p.save_editor(mut c)
+    let .Some(move_req) = c.take() else { assert false; return }
+    let move_body = std.json.Cursor.new(move_req.body)
+    assert move_body.field("kind")?.as_str()? == "move" && move_body.field("serverId")?.as_str()? == "proj-id"
+    assert move_body.field("source")?.field("projectId")?.as_str()? == pid && move_body.field("destination")?.field("kind")?.as_str()? == "global"
+    assert p.editor.open
+    let moved_global = "{\"id\":\"proj-id\",\"name\":\"masked\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[],\"env\":{\"TOKEN\":\"«redacted»\"}}}"
+    assert c.accept(move_req, 200, sp_servers([moved_global]), "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert !p.editor.open && p.global.len() == 1 && p.global[0].id == "proj-id"
+    let .Some(project_reload) = c.take() else { assert false; return }
+    assert project_reload.operation == "project-settings" && project_reload.path == "/api/projects/$pid/settings"
+    assert c.accept(project_reload, 200, "{\"mcpServers\":[]}", "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert p.project_servers.is_empty()
+    // Editing a definition while moving is refused before any host request.
+    p.open_edit(c, "", p.global[0].clone())
+    p.editor_scope(c, pid.clone())
+    p.editor_set("name", "renamed")
+    assert !p.save_editor(mut c) && p.editor.error == "save-before-move" && c.take().is_none()
+    p.editor_cancel()
+}
+
+test "MCP settings editor validates forms and JSON drafts before sending canonical definitions" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = ServerPage {}
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    sp_load(mut p, mut c, pid.clone(), loc.clone(), "{\"servers\":[]}", "{}", false)
+    p.open_add(c)
+    assert p.editor.open && p.editor.target_scope.is_empty()
+    p.editor_set("name", "bad name")
+    p.editor_set("command", "node")
+    assert !p.save_editor(mut c) && p.editor.show_errors && p.editor.errors.name == "name-invalid" && c.take().is_none()
+    p.editor_set("name", "memory")
+    p.editor_set("args", "-y \"path with spaces\"")
+    p.editor_set("env", "API_KEY=value")
+    assert p.editor.errors.valid && p.save_editor(mut c)
+    assert p.write.active && p.write.is_editor && p.editor.open
+    let .Some(save) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(save.body)
+    let server = body.field("server")?
+    let id = server.field("id")?.as_str()?
+    assert body.field("scope")?.field("kind")?.as_str()? == "global" && server.field("name")?.as_str()? == "memory"
+    assert server.field("transport")?.field("command")?.as_str()? == "node"
+    assert server.field("transport")?.field("args")?.decode<Vec<str>>()? == ["-y", "path with spaces"]
+    assert server.field("transport")?.field("env")?.field("API_KEY")?.as_str()? == "value"
+    let created = "{\"id\":\"$id\",\"name\":\"memory\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[\"-y\",\"path with spaces\"],\"env\":{\"API_KEY\":\"value\"}}}"
+    assert c.accept(save, 200, sp_servers([created.clone()]), "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert !p.editor.open && p.global.len() == 1 && p.global[0].id == id
+    // JSON mode retains the form on invalid partial input and validates single objects.
+    p.open_add(c)
+    p.editor_set("name", "draft")
+    p.editor_mode("json")
+    assert p.editor.mode == "json" && p.editor.json_text.contains("my-mcp-server")
+    p.editor_mode("form")
+    assert p.editor.mode == "form" && p.editor.form.name == "draft"
+    p.editor_mode("json")
+    p.editor_set("json", "{not-json")
+    assert !p.save_editor(mut c) && p.editor.json_error == "invalid-json" && c.take().is_none()
+    p.editor_set("json", "{\"wrapped\":{\"command\":\"node\"}}")
+    p.editor_mode("form")
+    assert p.editor.mode == "form" && p.editor.form.name == "wrapped" && p.editor.form.command == "node"
+    p.editor_mode("json")
+    p.editor_set("json", "{\"wrapped\":{\"command\":\"node\"}}")
+    assert p.save_editor(mut c)
+    let .Some(second) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(second.body).field("server")?.field("name")?.as_str()? == "wrapped"
+    assert c.accept(second, 200, sp_servers([created.clone(), "{\"id\":\"server-${p.next_id}-0\",\"name\":\"wrapped\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[],\"env\":{}}}"]), "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert p.global.len() == 2
+    // Tool toggles write the fresh row's disabledTools and keep unrelated rows.
+    let row_id = p.global[0].id.clone()
+    assert p.toggle_tool(mut c, "", row_id, "write", false)
+    let .Some(tool_read)=c.take() else {assert false;return}
+    assert tool_read.operation=="mcp-settings-read"
+    assert c.accept(tool_read,200,sp_servers([created.clone(),sp_stdio("other","wrapped",true)]),"")
+    p.update(mut c,true,pid.clone(),loc.clone(),.Browser)
+    let .Some(tool_req) = c.take() else { assert false; return }
+    let tools = std.json.Cursor.new(tool_req.body).field("server")?.field("disabledTools")?
+    assert tools.decode<Vec<str>>()? == ["write"]
+    assert c.accept(tool_req, 200, sp_servers([created.clone(), "{\"id\":\"other\",\"name\":\"wrapped\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[],\"env\":{}}}"]), "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert p.global.len() == 2
+}
+
+test "MCP settings probes and OAuth keep auth state across refreshes and ignore stale probes" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = ServerPage {}
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    sp_load(mut p, mut c, pid.clone(), loc.clone(), sp_servers([sp_http("http-id", "remote", "https://mcp.example.test/")]), "{}", true)
+    let .Some(probe_req) = c.take() else { assert false; return }
+    assert probe_req.operation == "mcp-settings-operation" && probe_req.path == "/api/settings/mcp-servers/operation"
+    let probe_body = std.json.Cursor.new(probe_req.body)
+    assert probe_body.field("kind")?.as_str()? == "probe" && probe_body.field("scope")?.field("kind")?.as_str()? == "global"
+    assert probe_body.field("serverId")?.as_str()? == "http-id"
+    let auth_required = "{\"kind\":\"probe\",\"result\":{\"status\":\"auth-required\",\"toolCount\":0,\"latencyMs\":8,\"environment\":{\"runtime\":\"host\",\"projectScoped\":false},\"error\":{\"code\":\"auth-required\",\"message\":\"Sign in first\"}}}"
+    assert c.accept(probe_req, 200, auth_required, "")
+    let .Some(status_req) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(status_req.body).field("kind")?.as_str()? == "oauth-status"
+    assert c.accept(status_req, 200, "{\"kind\":\"oauth-status\",\"authenticatedServerIds\":[]}", "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Desktop)
+    assert p.probe_status("", p.global[0]) == "auth-required" && !p.oauth_authenticated("", "http-id")
+    assert p.oauth_begin(mut c, "", "http-id")
+    let .Some(begin) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(begin.body).field("kind")?.as_str()? == "oauth-begin"
+    assert c.accept(begin, 200, "{\"kind\":\"oauth-begin\",\"result\":{\"status\":\"redirect\",\"flowId\":\"flow-1\",\"authorizationUrl\":\"http://example.test/unsafe\"}}", "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Desktop)
+    assert !p.oauth_flow.active && p.oauth_error == "save-failed" && !p.oauth_busy
+    assert p.oauth_begin(mut c, "", "http-id")
+    let .Some(begin2) = c.take() else { assert false; return }
+    assert c.accept(begin2, 200, "{\"kind\":\"oauth-begin\",\"result\":{\"status\":\"redirect\",\"flowId\":\"flow-1\",\"authorizationUrl\":\"https://login.example.test/\"}}", "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Desktop)
+    assert p.oauth_flow.active && p.oauth_flow.flow_id == "flow-1" && p.oauth_flow.authorization_url == "https://login.example.test/"
+    p.oauth_callback_set("http://127.0.0.1:49150/callback")
+    assert p.oauth_complete(mut c)
+    let .Some(complete) = c.take() else { assert false; return }
+    let complete_body = std.json.Cursor.new(complete.body)
+    assert complete_body.field("kind")?.as_str()? == "oauth-complete" && complete_body.field("flowId")?.as_str()? == "flow-1"
+    assert complete_body.field("callbackUrl")?.as_str()? == "http://127.0.0.1:49150/callback"
+    assert c.accept(complete, 200, "{\"kind\":\"oauth-complete\",\"result\":{\"status\":\"authorized\"}}", "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Desktop)
+    assert !p.oauth_flow.active && !p.oauth_busy
+    let .Some(status2) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(status2.body).field("kind")?.as_str()? == "oauth-status"
+    assert c.accept(status2, 200, "{\"kind\":\"oauth-status\",\"authenticatedServerIds\":[\"http-id\"]}", "")
+    let .Some(probe2) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(probe2.body).field("kind")?.as_str()? == "probe"
+    assert c.accept(probe2, 200, "{\"kind\":\"probe\",\"result\":{\"status\":\"available\",\"toolCount\":2,\"tools\":[\"read\",\"write\"],\"latencyMs\":4,\"environment\":{\"runtime\":\"host\",\"projectScoped\":false}}}", "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Desktop)
+    assert p.oauth_authenticated("", "http-id")
+    assert p.probe_status("", p.global[0]) == "connected" && p.probe_tools("", "http-id").len() == 2
+    assert p.oauth_sign_out(mut c, "", "http-id")
+    let .Some(clear) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(clear.body).field("kind")?.as_str()? == "oauth-clear"
+    assert c.accept(clear, 200, "{\"kind\":\"oauth-clear\"}", "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Desktop)
+    let .Some(status3) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(status3.body).field("kind")?.as_str()? == "oauth-status"
+    assert c.accept(status3, 200, "{\"kind\":\"oauth-status\",\"authenticatedServerIds\":[]}", "")
+    let .Some(probe3) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(probe3.body).field("kind")?.as_str()? == "probe"
+    assert c.accept(probe3, 200, "{\"kind\":\"probe\",\"result\":{\"status\":\"available\",\"toolCount\":1,\"tools\":[\"read\"],\"latencyMs\":4,\"environment\":{\"runtime\":\"host\",\"projectScoped\":false}}}", "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Desktop)
+    assert p.probe_status("", p.global[0]) == "connected" && p.probe_tools("", "http-id").len() == 1
+    // A new configuration replacing the server makes the completed older probe receipt stale.
+    assert p.start_probe(mut c, "", "http-id")
+    let .Some(stale_probe) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(stale_probe.body).field("kind")?.as_str()? == "probe"
+    assert c.accept(stale_probe, 200, "{\"kind\":\"probe\",\"result\":{\"status\":\"available\",\"toolCount\":2,\"tools\":[\"read\",\"write\"],\"latencyMs\":4,\"environment\":{\"runtime\":\"host\",\"projectScoped\":false}}}", "")
+    assert p.probe_status("", p.global[0]) == "checking"
+    assert p.toggle_server(mut c, "", "http-id", false)
+    let .Some(toggle) = c.take() else { assert false; return }
+    let disabled_http = "{\"id\":\"http-id\",\"name\":\"remote\",\"description\":\"\",\"enabled\":false,\"timeoutMs\":30000,\"transport\":{\"type\":\"http\",\"url\":\"https://mcp.example.test/\",\"headers\":{}}}"
+    assert c.accept(toggle, 200, sp_servers([disabled_http]), "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Desktop)
+    assert !p.global[0].enabled && p.probe_status("", p.global[0]) == "disabled" && p.probe_tools("", "http-id").is_empty()
+}
+
+test "MCP settings discovery import aborts on refused reads and imports JSON disabled" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let p = ServerPage {}
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    sp_load(mut p, mut c, pid.clone(), loc.clone(), "{\"servers\":[]}", "{}", false)
+    p.open_import(mut c)
+    let .Some(discover) = c.take() else { assert false; return }
+    assert discover.operation == "procedure-call" && discover.path == "/api/git/call"
+    assert protocol.call_name(discover.body)? == "discoverExternalMcpServers"
+    assert std.json.Cursor.new(discover.body).field("payload")?.field("sourceScope")?.as_str()? == "user"
+    let groups = "{\"result\":{\"groups\":[{\"providerId\":\"p1\",\"providerLabel\":\"Provider One\",\"sourcePath\":\"/tmp/config\",\"servers\":[{\"id\":\"c1\",\"name\":\"fresh\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[],\"env\":{}}},{\"id\":\"c2\",\"name\":\"taken\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[],\"env\":{}}}]}]}}"
+    assert c.accept(discover, 200, groups, "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert p.import.open && p.import.status == "success" && p.import.groups.len() == 1
+    p.import_toggle_provider(c, "p1", true)
+    let rows = p.import_candidate_rows(c)
+    assert rows.len() == 2
+    assert p.import_selected_count(c) == 2
+    p.import_toggle_provider(c, "p1", false)
+    assert p.import_selected_count(c) == 0
+    p.import_toggle_pick(c, "p1", "c1")
+    p.import_toggle_pick(c, "p1", "c2")
+    assert p.import_selected_count(c) == 2
+    assert p.import_submit(mut c)
+    assert !p.import.open && p.import.busy
+    let .Some(authoritative) = c.take() else { assert false; return }
+    assert authoritative.operation == "mcp-settings-read"
+    assert c.accept(authoritative, 500, "{\"code\":\"loopback-offline\"}", "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert !p.import.busy && p.import.import_error == "loopback-offline" && p.write_error == "loopback-offline" && c.take().is_none()
+    // Retry imports only servers absent from the authoritative target and commits them one at a time.
+    p.open_import(mut c)
+    let .Some(discover2) = c.take() else { assert false; return }
+    assert c.accept(discover2, 200, groups, "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    p.import_toggle_pick(c, "p1", "c1")
+    let taken = "{\"id\":\"taken-id\",\"name\":\"taken\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[],\"env\":{}}}"
+    assert p.import_submit(mut c)
+    let .Some(read2) = c.take() else { assert false; return }
+    assert c.accept(read2, 200, sp_servers([taken.clone()]), "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    let .Some(write1) = c.take() else { assert false; return }
+    let write1_body = std.json.Cursor.new(write1.body)
+    assert write1.operation == "mcp-settings-command" && write1_body.field("kind")?.as_str()? == "upsert"
+    assert write1_body.field("server")?.field("name")?.as_str()? == "fresh"
+    let imported_id = write1_body.field("server")?.field("id")?.as_str()?
+    assert imported_id.starts_with("mcp-${c.nonce}-${c.epoch}-")
+    let imported = "{\"id\":\"$imported_id\",\"name\":\"fresh\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[],\"env\":{}}}"
+    assert c.accept(write1, 200, sp_servers([taken.clone(), imported.clone()]), "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert !p.import.busy && p.global.len() == 2 && c.take().is_none()
+    // JSON import rejects redacted values and forces new definitions disabled.
+    p.open_import(mut c)
+    p.import_mode("json")
+    let .Some(discover3) = c.take() else { assert false; return }
+    assert c.accept(discover3, 200, "{\"result\":{\"groups\":[]}}", "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    p.import_json_set("{\"secret\":{\"type\":\"http\",\"url\":\"https://mcp.example.test/\",\"headers\":{\"Authorization\":\"«redacted»\"}}}")
+    assert !p.import_submit(mut c) && p.import.import_error == "redacted" && c.take().is_none()
+    p.import_json_set("{\"extra\":{\"command\":\"node\"}}")
+    assert p.import_submit(mut c)
+    let .Some(read3) = c.take() else { assert false; return }
+    assert read3.operation == "mcp-settings-read"
+    assert c.accept(read3, 200, sp_servers([taken.clone(), imported.clone()]), "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    let .Some(json_write) = c.take() else { assert false; return }
+    let json_server = std.json.Cursor.new(json_write.body).field("server")?
+    assert json_server.field("name")?.as_str()? == "extra" && !json_server.field("enabled")?.as_bool()?
+    let extra_id = json_server.field("id")?.as_str()?
+    assert extra_id.starts_with("mcp-${c.nonce}-${c.epoch}-") && extra_id!=imported_id
+    let extra = "{\"id\":\"$extra_id\",\"name\":\"extra\",\"description\":\"\",\"enabled\":false,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[],\"env\":{}}}"
+    assert c.accept(json_write, 200, sp_servers([taken.clone(), imported.clone(), extra]), "")
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert !p.import.busy && p.global.len() == 3 && !p.global[2].enabled
+}
+
+test "MCP settings built-in toggles persist through settings-write and never claim early success" {
+    let c = provide { std.sys.Host } { sp_connection()? }
+    let prefs = Preferences {}
+    let p = ServerPage {}
+    let pid = c.workspace.projects[0].id.clone()
+    let loc = c.workspace.projects[0].location.clone()
+    sp_load(mut p, mut c, pid.clone(), loc.clone(), "{\"servers\":[]}", "{}", false)
+    assert p.builtins.len() == 5 && !p.builtin_is_disabled("browser")
+    assert p.toggle_builtin(mut prefs, mut c, "browser", false)
+    assert prefs.pending && prefs.key == "disabledBuiltInMcpServers" && !p.builtin_is_disabled("browser")
+    let .Some(write) = c.take() else { assert false; return }
+    assert write.operation == "settings-write" && write.path == "/api/settings" && write.method == "POST"
+    assert std.json.Cursor.new(write.body).field("disabledBuiltInMcpServers")?.field("browser")?.as_bool()?
+    let wire = provide { std.sys.Host } { sp_settings_response(true)? }
+    assert c.accept(write, 200, wire, "")
+    prefs.complete(mut c)
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert !prefs.pending && !prefs.failed && p.builtin_is_disabled("browser")
+    assert p.toggle_builtin(mut prefs, mut c, "browser", true)
+    let .Some(fail) = c.take() else { assert false; return }
+    assert c.accept(fail, 403, "{\"code\":\"permission-denied\"}", "")
+    prefs.complete(mut c)
+    p.update(mut c, true, pid.clone(), loc.clone(), .Browser)
+    assert prefs.failed && p.builtin_is_disabled("browser")
+    assert !p.toggle_builtin_tool("browser","click",false)
+    p.read_tool_access()
+    let .Some(snapshot)=p.take_tool_access() else {assert false;return}
+    assert p.tool_access_result(snapshot.id,true,"{}")
+    assert p.toggle_builtin_tool("browser","click",false)
+    let .Some(disable)=p.take_tool_access() else {assert false;return}
+    assert disable.server=="browser" && disable.tool=="click" && !disable.enabled
+    assert p.builtin_tools("browser").is_empty()
+    assert p.tool_access_result(disable.id,true,"{\"disabledBuiltInMcpTools\":{\"browser\":[\"click\"]}}")
+    assert p.builtin_tools("browser")==["click"] && c.take().is_none()
+    assert p.toggle_builtin_tool("browser","click",true)
+    let .Some(enable)=p.take_tool_access() else {assert false;return}
+    assert enable.enabled && p.builtin_tools("browser")==["click"]
+    assert p.tool_access_result(enable.id,true,"{}")
+    assert p.builtin_tools("browser").is_empty()
+}
+
+test "MCP settings OAuth scope fingerprints are stable across seeded stdio and HTTP lists" {
+    for seed in 0..32u64 {
+        let servers: Vec<protocol.McpServer> = []
+        for i in 0..4u64 {
+            let transport = if (i + seed) % 2 == 0 {
+                protocol.McpTransport { kind: "stdio", command: "node", args: ["x-$seed-$i".clone()] }
+            } else {
+                protocol.McpTransport { kind: "http", url: "https://mcp-$seed-$i.example.test/".clone() }
+            }
+            servers.push(protocol.McpServer { id: "s$i".clone(), name: "s$i".clone(), transport: move transport })
+        }
+        let (fp, needs) = server_page_oauth_fingerprint(servers)
+        assert needs == true && fp.contains("https://mcp-$seed-")
+        let changed = servers.clone()
+        changed[0].transport = protocol.McpTransport { kind: "http", url: "https://changed-$seed.example.test/".clone() }
+        let (next, next_needs) = server_page_oauth_fingerprint(changed)
+        assert next_needs && next != fp
+    }
+}

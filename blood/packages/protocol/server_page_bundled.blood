@@ -1,0 +1,67 @@
+namespace protocol
+
+priv fn mcp_disabled_pairs(settings: str) -> Vec<McpPair> fails { std.json.Bad } {
+    let pairs: Vec<McpPair> = []
+    let root = std.json.Cursor.new(settings)
+    let .Some(map) = root.get_field("disabledBuiltInMcpServers")? else { return move pairs }
+    if !(map.kind()? is .Object) { return move pairs }
+    while map.next_field()? is .Some(entry) {
+        if !(entry.value.kind()? is .Bool) { continue }
+        if entry.value.as_bool()? {
+            let key = entry.key_str()?
+            if key.len() > 128 { continue }
+            mcp_set_pair(mut pairs, key, "true")
+        }
+    }
+    move pairs
+}
+
+pub fn mcp_builtin_disabled(settings: str, id: str) -> bool {
+    if settings.is_empty() || settings.len() > MCP_MAX_TEXT * 64 { return false }
+    let pairs: Option<Vec<McpPair>> = try { .Some(mcp_disabled_pairs(settings)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(list) = pairs else { return false }
+    for item in list { if item.key == id { return true } }
+    false
+}
+
+priv fn mcp_disabled_tool_map(settings: str, id: str) -> Vec<str> fails { std.json.Bad } {
+    let result: Vec<str> = []
+    let root = std.json.Cursor.new(settings)
+    let .Some(map) = root.get_field("disabledBuiltInMcpTools")? else { return move result }
+    if !(map.kind()? is .Object) { return move result }
+    let .Some(list) = map.get_field(id)? else { return move result }
+    if !(list.kind()? is .Array) { return move result }
+    while list.next_elem()? is .Some(item) {
+        if item.kind()? is .Str {
+            let tool = item.as_str()?
+            if tool.len() <= 512 { result.push(move tool) }
+        }
+    }
+    move result
+}
+
+pub fn mcp_builtin_tools_disabled(settings: str, id: str) -> Vec<str> {
+    if settings.is_empty() || settings.len() > MCP_MAX_TEXT * 64 { return [] }
+    let result: Option<Vec<str>> = try { .Some(mcp_disabled_tool_map(settings, id)?) } catch { std.json.Bad { .. } => .None }
+    result ?? []
+}
+
+pub fn mcp_builtin_disabled_patch(settings: str, id: str, disabled: bool) -> str {
+    let pairs: Option<Vec<McpPair>> = try { .Some(mcp_disabled_pairs(settings)?) } catch { std.json.Bad { .. } => .None }
+    let list: Vec<McpPair> = pairs ?? []
+    let filtered: Vec<McpPair> = []
+    for item in list {
+        if item.key == id { continue }
+        if item.value == "true" { filtered.push(item.clone()) }
+    }
+    if disabled { mcp_set_pair(mut filtered, id, "true") }
+    let out = "{"
+    for item in filtered { mcp_push_pair(mut out, item.key, "true") }
+    out.push("}")
+    move out
+}
+
+pub fn mcp_built_ins() -> Vec<McpBuiltIn> {
+    let rows:Option<Vec<McpBuiltIn>>=try std.json.decode<Vec<McpBuiltIn>>(BUILT_IN_MCP_CATALOG)
+    rows??[]
+}

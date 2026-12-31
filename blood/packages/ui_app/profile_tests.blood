@@ -1,0 +1,291 @@
+namespace ui_app
+
+priv fn profile_ready(surface:Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = new(surface, true)
+    let schema = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !m.connection.install_contract(schema) { fail .Invalid }
+    m.connection.nonce = "profile-device"
+    m.connection.start(protocol.parse_pairing("https://example.test/relay#token=test")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = m.connection.take() else { fail .Invalid }
+        let data = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+        m.connection.answer(req.epoch, req.serial, 200, data, "")?
+    }
+    let .Some(ticket) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let .Some(socket) = m.connection.take() else { fail .Invalid }
+    m.connection.message(socket.epoch, socket.serial, "{\"type\":\"ready\",\"seq\":42}")?
+    let .Some(agents) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(agents.epoch, agents.serial, 200, "{\"windows\":[],\"wsl\":[]}", "")?
+    let .Some(settings) = m.connection.take() else { fail .Invalid }
+    let raw = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?
+    let settings_body = protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")?
+    m.connection.answer(settings.epoch, settings.serial, 200, settings_body, "")?
+    move m
+}
+
+priv fn profile_fixture_field(key:str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?
+    let field = protocol.field_json(std.json.Cursor.new(raw), key)?
+    if field.is_empty() { return .None }
+    .Some(field)
+}
+
+priv fn profile_rich_tokens() -> str {
+    r#"{"available":true,"scope":"device","device":{"id":"device-1","label":"Fixture Host","platform":"darwin"},"generatedAt":1786555200000,"timezoneOffsetMinutes":-420,"windowDays":7,"lifetimeTokens":321,"peakDayTokens":321,"providers":[],"accounts":[],"models":[],"tokenHeatmap":{"metric":"tokens","windowDays":7,"cells":[],"max":0},"unavailableProviders":[]}"#
+}
+
+priv fn profile_edited_response(name:str, handle:str) -> str {
+    "{\"identity\":{\"name\":$name,\"handle\":$handle,\"avatarColor\":\"#663399\"},\"device\":{\"id\":\"device-1\",\"label\":\"Fixture Host\",\"platform\":\"darwin\"}}"
+}
+
+priv fn profile_cost_tokens() -> str {
+    let totals = r#"{"tokens":1600500,"unpricedTokens":500,"categorizedTokens":1600000,"observedTokens":1600000,"estimatedTokens":1600000,"observedSamples":1,"estimatedSamples":1,"observed":[{"amount":0,"currency":"EUR"}],"estimatedUsd":4.65,"categories":{"input":1000000,"output":100000,"cacheRead":500000,"cacheWrite":0},"cacheSavingsUsd":1.6,"categoryCostUsd":{"input":3,"output":0,"cacheRead":0,"cacheWrite":0}}"#
+    let provider_totals = totals
+    let pricing = r#"[{"id":"price","model":"mdl-priced-6","source":"https://example.test/pricing","reviewedAt":"2026-10-16","effectiveFrom":"2026-10-16","input":3,"output":15,"cacheRead":0.3,"cacheWrite":3.75,"cacheWrite1h":6}]"#
+    let costs = "{\"totals\":$totals,\"days\":[{\"day\":\"2026-10-17\",\"totals\":$totals}],\"providers\":[{\"key\":\"alpha\",\"label\":\"Alpha\",\"totals\":$provider_totals}],\"models\":[{\"key\":\"alpha:work\\u001fmdl-priced-6\",\"label\":\"mdl-priced-6 (Alpha - work)\",\"totals\":$provider_totals}],\"accounts\":[],\"pricing\":$pricing,\"dayProviders\":[{\"day\":\"2026-10-17\",\"provider\":\"alpha\",\"totals\":$provider_totals}],\"dayModels\":[{\"day\":\"2026-10-17\",\"model\":\"alpha:work\\u001fmdl-priced-6\",\"totals\":$provider_totals}]}"
+    "{\"available\":true,\"scope\":\"device\",\"device\":{\"id\":\"device-1\",\"label\":\"Fixture Host\",\"platform\":\"darwin\"},\"generatedAt\":1786555200000,\"timezoneOffsetMinutes\":-420,\"windowDays\":7,\"lifetimeTokens\":1600500,\"peakDayTokens\":1600500,\"peakDay\":\"2026-10-17\",\"providers\":[],\"accounts\":[],\"models\":[],\"tokenHeatmap\":{\"metric\":\"tokens\",\"windowDays\":7,\"cells\":[],\"max\":0},\"unavailableProviders\":[],\"costs\":$costs}"
+}
+
+test "profile harness desktop: skeletons, progressive tokens, navigation, device switch and edit rollback" {
+    let model = provide { std.sys.Host } { profile_ready(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let devices_json = provide { std.sys.Host } { profile_fixture_field("profileDevices")? ?? "" }
+    let core_json = provide { std.sys.Host } { profile_fixture_field("profileCoreStats")? ?? "" }
+    let rich_tokens = profile_rich_tokens()
+    h.model.open_options("profile",true)
+    h.model.update_profile()
+    h.redraw()
+    assert h.model.profile.open
+    assert h.find("surface/settings/detail/page/profile").is_some()
+    assert h.find("surface/settings/sidebar/sections/#0/open/action").is_some()
+    assert h.speak("surface/settings/sidebar/sections/#0/open/action").contains("Profile")
+    assert h.find("surface/settings/detail/page/profile/body/content/identity/loading/name").is_some()
+    assert h.find("surface/settings/detail/page/profile/body/content/activity").is_some()
+    let .Some(devices_req) = h.model.connection.take() else { assert false; return }
+    assert devices_req.operation == "profile-devices"
+    assert h.model.connection.accept(devices_req, 200, devices_json, "")
+    h.model.update_profile()
+    h.redraw()
+    assert h.model.profile.data.devices.len() == 1u64 && h.model.profile.data.current_device == "device-1"
+    let .Some(tokens_req) = h.model.connection.take() else { assert false; return }
+    assert tokens_req.operation == "profile-token-stats"
+    assert h.model.connection.accept(tokens_req, 200, rich_tokens, "")
+    h.model.update_profile()
+    h.redraw()
+    assert h.model.profile.data.tokens is .Some(_)
+    assert h.model.profile.data.core.is_none()
+    assert h.speak("surface/settings/detail/page/profile/body/content/activity/split/primary/value").contains("321")
+    assert h.speak("surface/settings/detail/page/profile/body/content/stats/row/tile/#0/value").contains("321")
+    assert h.find("surface/settings/detail/page/profile/body/content/identity/loading/name").is_some()
+    let .Some(core_req) = h.model.connection.take() else { assert false; return }
+    assert core_req.operation == "profile-core-stats"
+    assert h.model.connection.accept(core_req, 200, core_json, "")
+    h.model.update_profile()
+    h.redraw()
+    assert h.model.profile.data.error == ""
+    assert h.model.profile.data.core is .Some(_)
+    assert h.speak("surface/settings/detail/page/profile/body/content/identity/who/name").contains("Fixture User")
+    assert h.find("surface/settings/detail/page/profile/body/content/activity/split/chart/heatmap/short").is_some()
+    assert h.speak("surface/settings/detail/page/profile/body/content/stats/row/tile/#1/value").contains("1s")
+    assert h.speak("surface/settings/detail/page/profile/body/content/stats/row/tile/#2/value").contains("1 day")
+    // Device picker switches to this device and requests scoped stats.
+    assert h.click("surface/settings/detail/page/profile/toolbar/tabs/device/action")
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.model.profile.device_open
+    assert h.find("surface/profile-device/place/panel").is_some()
+    assert h.find("surface/profile-device/place/panel/options/option/#0/pick/target").is_some()
+    assert h.find("surface/profile-device/place/panel/options/option/#0/pick/line/label").is_some()
+    assert h.find("surface/profile-device/place/panel/options/option/#1/pick/target").is_some()
+    assert h.find("surface/profile-device/place/panel/options/option/#1/pick/line/label").is_some()
+    assert h.click("surface/profile-device/place/panel/options/option/#1/pick/target")
+    h.model.update_profile()
+    h.redraw()
+    assert !h.model.profile.device_open
+    assert h.model.profile.data.selection.scope == "device" && h.model.profile.data.selection.device == "device-1"
+    let .Some(sel_tokens) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(sel_tokens.body).field("deviceId")?.as_str()? == "device-1"
+    assert h.model.connection.accept(sel_tokens, 200, rich_tokens, "")
+    let .Some(sel_core) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(sel_core, 200, core_json, "")
+    h.model.update_profile()
+    h.redraw()
+    // Identity edit opens a modal, saves optimistically, rolls back on refusal and closes on cancel.
+    assert h.click("surface/settings/detail/page/profile/toolbar/tabs/edit/action")
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.model.profile.edit_open
+    assert h.find("surface/profile-edit/place/panel").is_some()
+    h.input(.Focus(poraui.scene.id("surface/profile-edit/place/panel/name-field/name/edit")))
+    for _ in 0..12u64 {
+        h.input(.Key { key:.Backspace, mods: ui.Mods {} })
+        h.redraw()
+    }
+    h.input(.Commit { text: "Edited User" })
+    h.redraw()
+    assert h.model.profile.edit_name == "Edited User"
+    assert h.click("surface/profile-edit/place/panel/color-field/colors/swatch/#1/pick")
+    h.redraw()
+    assert h.model.profile.edit_color == "oklch(0.6 0.14 295)"
+    assert h.click("surface/profile-edit/place/panel/actions/save/action")
+    h.model.update_profile()
+    h.redraw()
+    assert h.model.profile.edit_saving && h.model.profile.data.saving
+    assert h.model.profile.data.identity is .Some(who) && who.name == "Edited User"
+    let .Some(identity_req) = h.model.connection.take() else { assert false; return }
+    assert identity_req.operation == "profile-identity"
+    assert std.json.Cursor.new(identity_req.body).field("name")?.as_str()? == "Edited User"
+    assert h.model.connection.accept(identity_req, 500, "{\"code\":\"permission-denied\"}", "")
+    h.model.update_profile()
+    h.redraw()
+    assert !h.model.profile.edit_saving && h.model.profile.edit_open
+    assert h.model.profile.edit_error.contains("Couldn't save")
+    assert h.model.profile.data.identity is .Some(who) && who.name == "Fixture User"
+    assert h.click("surface/profile-edit/place/panel/actions/cancel/action")
+    h.redraw()
+    assert !h.model.profile.edit_open
+    // Costs tab shows the unavailable message for a host without cost history.
+    assert h.click("surface/settings/detail/page/profile/toolbar/tabs/views/items/#1/tab")
+    h.redraw()
+    assert h.model.profile.tab == 1u64
+    assert h.speak("surface/settings/detail/page/profile/body/content/costs/unavailable/message").contains("Cost history is unavailable")
+    assert h.click("surface/settings/sidebar/back/action")
+    h.redraw()
+    assert !h.model.profile.open && h.find("surface/settings/detail/page/profile").is_none()
+}
+
+test "profile harness compact phone and narrow desktop retain bounds, error retry and device picker" {
+    for surface in [Surface.Browser, Surface.Desktop] {
+        for width in [390.0f32, 768.0f32] {
+            let model = provide { std.sys.Host } { profile_ready(surface)? }
+            let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
+            let devices_json = provide { std.sys.Host } { profile_fixture_field("profileDevices")? ?? "" }
+            let core_json = provide { std.sys.Host } { profile_fixture_field("profileCoreStats")? ?? "" }
+            let rich_tokens = profile_rich_tokens()
+            h.model.open_options("profile",true)
+            h.model.update_profile()
+            h.redraw()
+            let small = surface == .Browser && width < 768.0
+            assert compact(surface, width) == small
+            assert h.find("surface/settings/detail/page/profile").is_some()
+            let device_path = if width < 890.0 { "surface/settings/detail/page/profile/toolbar/filters/device/action" } else { "surface/settings/detail/page/profile/toolbar/tabs/device/action" }
+            let .Some(box) = h.find(device_path) else { assert false; return }
+            assert box.w > 0.0 && box.x >= 0.0 && box.x + box.w <= width + 0.5
+            let edit_path = if width < 890.0 { "surface/settings/detail/page/profile/toolbar/filters/edit/action" } else { "surface/settings/detail/page/profile/toolbar/tabs/edit/action" }
+            assert h.find(edit_path).is_some()
+            let .Some(devices_req) = h.model.connection.take() else { assert false; return }
+            assert h.model.connection.accept(devices_req, 200, devices_json, "")
+            h.model.update_profile()
+            let .Some(tokens_req) = h.model.connection.take() else { assert false; return }
+            assert h.model.connection.accept(tokens_req, 500, "{\"code\":\"offline\"}", "")
+            let .Some(core_req) = h.model.connection.take() else { assert false; return }
+            assert h.model.connection.accept(core_req, 500, "{\"code\":\"offline\"}", "")
+            h.model.update_profile()
+            h.redraw()
+            assert h.speak("surface/settings/detail/page/profile/error/message").contains("Connection failed")
+            assert h.find(device_path).is_some()
+            assert h.find("surface/settings/detail/page/profile/error/retry/action").is_some()
+            assert h.click("surface/settings/detail/page/profile/error/retry/action")
+            h.model.update_profile()
+            h.redraw()
+            assert h.find("surface/settings/detail/page/profile/error").is_none()
+            assert h.find("surface/settings/detail/page/profile/body/content/identity/loading/name").is_some()
+            let .Some(retry_tokens) = h.model.connection.take() else { assert false; return }
+            assert h.model.connection.accept(retry_tokens, 200, rich_tokens, "")
+            let .Some(retry_core) = h.model.connection.take() else { assert false; return }
+            assert h.model.connection.accept(retry_core, 200, core_json, "")
+            h.model.update_profile()
+            h.redraw()
+            assert h.speak("surface/settings/detail/page/profile/body/content/identity/who/name").contains("Fixture User")
+            if small {
+                let .Some(box2) = h.find(device_path) else { assert false; return }
+                assert box2.x >= 0.0 && box2.x + box2.w <= width + 0.5
+                h.input(.Resize { width: 768.0, height: 844.0 })
+                h.redraw()
+                assert h.find("surface/settings/detail/page/profile/toolbar/filters/device/action").is_some()
+                h.input(.Resize { width: 390.0, height: 844.0 })
+                h.redraw()
+                assert h.find("surface/settings/detail/page/profile/toolbar/filters/device/action").is_some()
+            }
+            assert h.click(if small {"surface/settings/detail/header/back/nav/action"} else {"surface/settings/sidebar/back/action"})
+            h.redraw()
+            assert !h.model.profile.open
+        }
+    }
+}
+
+test "profile harness costs tab: totals, categories, breakdown, model dialog, info and pricing" {
+    let model = provide { std.sys.Host } { profile_ready(.Desktop)? }
+    model.connection.providers = [state.agent(std.json.Cursor.new(r#"{"kind":"alpha","installed":true,"label":"Alpha","capabilities":{"presentationMode":"gui","models":[{"id":"mdl-priced-6","label":"Declared Model 6"}]}}"#))?]
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let devices_json = provide { std.sys.Host } { profile_fixture_field("profileDevices")? ?? "" }
+    let core_json = provide { std.sys.Host } { profile_fixture_field("profileCoreStats")? ?? "" }
+    let cost_tokens = profile_cost_tokens()
+    h.model.open_options("profile",true)
+    h.model.update_profile()
+    h.redraw()
+    let .Some(devices_req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(devices_req, 200, devices_json, "")
+    h.model.update_profile()
+    let .Some(tokens_req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(tokens_req, 200, cost_tokens, "")
+    let .Some(core_req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(core_req, 200, core_json, "")
+    h.model.update_profile()
+    h.redraw()
+    assert h.click("surface/settings/detail/page/profile/toolbar/tabs/views/items/#1/tab")
+    h.redraw()
+    assert h.model.profile.tab == 1u64
+    assert h.find("surface/settings/detail/page/profile/body/content/costs").is_some()
+    assert h.speak("surface/settings/detail/page/profile/body/content/costs/summary/split/primary/total-line/total").contains("$4.65")
+    assert h.speak("surface/settings/detail/page/profile/body/content/costs/categories/row/#0/tile/#0/value").contains("1.6M")
+    assert h.find("surface/settings/detail/page/profile/body/content/costs/providers-section").is_some()
+    assert h.find("surface/settings/detail/page/profile/body/content/costs/shares").is_some()
+    assert h.find("surface/settings/detail/page/profile/body/content/costs/breakdown/table/row/#0/cells/name/open/action").is_some()
+    h.input(.Wheel { x: 640.0, y: 520.0, dy: 520.0 })
+    h.redraw()
+    assert h.click("surface/settings/detail/page/profile/body/content/costs/breakdown/table/row/#0/cells/name/open/action")
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.model.profile.model_key == "alpha:work\x1fmdl-priced-6"
+    assert h.find("surface/profile-model/place/panel").is_some()
+    assert h.find("surface/profile-model/place/panel/model-trend").is_some()
+    assert h.click("surface/profile-model/place/panel/title/close/action")
+    h.redraw()
+    assert h.model.profile.model_key.is_empty()
+    assert h.find("surface/profile-model").is_none()
+    h.input(.Wheel { x: 640.0, y: 520.0, dy: -1000.0 })
+    h.redraw()
+    assert h.click("surface/settings/detail/page/profile/body/content/costs/categories/head/info/action")
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.model.profile.info == "categories"
+    assert h.find("surface/profile-info/place/panel").is_some()
+    h.input(.Key { key:.Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert h.model.profile.info.is_empty()
+    h.input(.Wheel { x: 640.0, y: 520.0, dy: 600.0 })
+    h.redraw()
+    let picker="surface/settings/detail/page/profile/body/content/costs/breakdown/head/options"
+    assert h.click("$picker/field/control/action")
+    h.redraw()
+    let _=h.settle(90)
+    assert h.model.profile.dimension.overlay.open
+    h.key(.Down)
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+    assert !h.model.profile.dimension.overlay.open
+    h.redraw()
+    assert h.model.profile.breakdown == "days"
+    assert h.find("surface/settings/detail/page/profile/body/content/costs/breakdown/table/row/#0").is_some()
+    assert h.click("surface/settings/detail/page/profile/body/content/costs/pricing/heading/toggle/action")
+    h.redraw()
+    assert h.model.profile.pricing_open && h.find("surface/settings/detail/page/profile/body/content/costs/pricing/body").is_some()
+    assert h.speak("surface/settings/detail/page/profile/body/content/costs/pricing/body/entry/#0/name").contains("Declared Model 6")
+    h.model.options_action(.Close)
+    h.redraw()
+    assert !h.model.profile.open
+}

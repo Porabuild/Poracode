@@ -1,0 +1,32 @@
+namespace state
+
+test "review-only starts and followups send typed content and preserve the submitted prompt through a rejection" {
+    let c=provide {std.sys.Host} {paired()?}
+    let _=c.take()
+    c.nonce="client"
+    c.phase=.Live
+    c.providers.push(agent(std.json.Cursor.new(r#"{"kind":"custom","label":"Test","installed":true,"capabilities":{"presentationMode":"gui","models":[{"id":"selected"}]}}"#))?)
+    let .Some(note)=protocol.review_note("f.txt",15,"new",false,"please rename") else {assert false;return}
+    let draft=Draft {project:"project-fixture-001",provider:"custom",model:"selected",presentation:"gui",prompt:"",notes:[note.clone()]}
+    assert c.start_thread(draft)
+    let _=c.take()
+    let .Some(start)=c.take() else {assert false;return}
+    let raw="Review comment on f.txt:+15 (unstaged):\nplease rename"
+    assert std.json.Cursor.new(start.body).field("prompt")?.as_str()?==raw
+    assert start.operation=="thread-command"
+    let segments=protocol.segments(std.json.Cursor.new(start.body))?
+    assert segments.len()==1 && segments[0].kind=="diff_comment" && segments[0].text=="please rename"
+    assert c.accept(start,409,"{}","") && c.send_failed && c.pending_prompt==raw
+    c.select_thread("thread-fixture-001")?
+    let _=c.take()
+    let .Some(request)=c.take() else {assert false;return}
+    let history=provide {std.sys.Host} {read_case("thread-history")?}
+    assert c.accept(request,200,history,"")
+    assert c.send_files("",Selection {},[],[note.clone()])
+    let .Some(send)=c.take() else {assert false;return}
+    assert send.operation=="thread-send"
+    assert std.json.Cursor.new(send.body).field("prompt")?.as_str()?==raw
+    let parts=protocol.segments(std.json.Cursor.new(send.body))?
+    assert parts.len()==1 && parts[0].kind=="diff_comment" && parts[0].raw==segments[0].raw
+    assert c.accept(send,400,"{}","") && c.send_failed && c.pending_prompt==raw
+}

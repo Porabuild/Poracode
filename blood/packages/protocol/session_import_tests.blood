@@ -1,0 +1,199 @@
+namespace protocol
+
+priv fn si_proto_session() -> ImportableSession {
+    ImportableSession {
+        id: "agent:ses-1"
+        agent_kind: "agent"
+        provider_session_id: "ses-1"
+        path: "/store/ses-1.jsonl"
+        cwd: "/repo/alpha"
+        updated_at: "2026-09-29T00:00:00.000Z"
+        preview: "Find the violet lantern"
+        model: "model-a"
+        cwd_exists: true
+    }
+}
+
+test "session import listing decodes required fields and rejects malformed rows" {
+    let raw = r#"{"sessions":[{"id":"agent:one","agentKind":"agent","providerSessionId":"one","path":"/store/one.jsonl","cwd":"/repo/a","updatedAt":"2026-09-29T00:00:00.000Z","preview":"first","title":"Titled","model":"m","cwdExists":true}],"facets":{"agentKinds":["agent"],"folders":["/repo/a"]},"truncated":true}"#
+    let listing = session_import_decode_listing(raw)?
+    assert listing.sessions.len() == 1 && listing.truncated && !listing.superseded
+    assert listing.sessions[0].id == "agent:one" && listing.sessions[0].title == "Titled"
+    assert listing.sessions[0].cwd == "/repo/a" && listing.sessions[0].model == "m"
+    assert listing.facets.agent_kinds == ["agent"] && listing.facets.folders == ["/repo/a"]
+    let superseded = session_import_decode_listing(raw.replace("\"truncated\":true", "\"truncated\":false,\"superseded\":true"))?
+    assert superseded.superseded && !superseded.truncated
+    let bad: Option<ImportableSessionListing> = try session_import_decode_listing("{\"sessions\":[{\"id\":\"x\"}],\"facets\":{\"agentKinds\":[],\"folders\":[]},\"truncated\":false}")
+    assert bad.is_none()
+    let bad_superseded: Option<ImportableSessionListing> = try session_import_decode_listing(raw.replace("\"truncated\":true", "\"truncated\":false,\"superseded\":false"))
+    assert bad_superseded.is_none()
+    let missing_label: Option<ImportableSessionListing> = try session_import_decode_listing(raw.replace("\"title\":\"Titled\",", "\"title\":\"\","))
+    assert missing_label.is_none()
+}
+
+test "session import list payload omits empty filters and keeps the typed query" {
+    assert session_import_list_payload("", "", "") == "{}"
+    assert session_import_list_payload("", "", "   ") == "{}"
+    assert session_import_list_payload("agent", "/repo/a", " violet ") == "{\"agentKind\":\"agent\",\"cwd\":\"/repo/a\",\"query\":\" violet \"}"
+    let session = si_proto_session()
+    assert session_import_matches_query(session, "  VIOLET ")
+    assert session_import_matches_query(session, "alpha")
+    assert !session_import_matches_query(session, "missing")
+    assert session_import_matches_query(session, "")
+}
+
+test "session import titles trim, truncate and keep row preview rules" {
+    let empty = ImportableSession { id: "a:x", agent_kind: "agent", provider_session_id: "x", path: "/p", preview: "   " }
+    assert session_import_title(empty) == "Imported session"
+    let titled = ImportableSession {
+        id: "a:x", agent_kind: "agent", provider_session_id: "x", path: "/p"
+        preview: "preview", title: "Titled"
+    }
+    assert session_import_title(titled) == "Titled"
+    assert session_import_row_heading(titled) == "Titled" && session_import_row_show_preview(titled)
+    let padded = ImportableSession {
+        id: "a:x", agent_kind: "agent", provider_session_id: "x", path: "/p"
+        preview: "preview", title: "  Padded  "
+    }
+    assert session_import_title(padded) == "Padded"
+    let same = ImportableSession {
+        id: "a:x", agent_kind: "agent", provider_session_id: "x", path: "/p"
+        preview: "same", title: "same"
+    }
+    assert !session_import_row_show_preview(same)
+    let fallback = ImportableSession {
+        id: "a:x", agent_kind: "agent", provider_session_id: "provider-id", path: "/p"
+        preview: "", title: ""
+    }
+    assert session_import_row_heading(fallback) == "provider-id"
+    let sixty = "012345678901234567890123456789012345678901234567890123456789"
+    let long = ImportableSession {
+        id: "a:x", agent_kind: "agent", provider_session_id: "x", path: "/p"
+        preview: "${sixty}tail"
+    }
+    assert session_import_title(long) == "${sixty}…"
+}
+
+test "session import capabilities fail closed on absent, malformed and wrong versions" {
+    let descriptor = r#"{"protocolVersion":17,"capabilities":{"sessionImport":{"versions":[1]},"projectCommandResults":{"versions":[1]}}}"#
+    let caps = session_import_capabilities_from_environment(descriptor)
+    assert caps.session_import && caps.project_command_results
+    let partial = session_import_capabilities_from_environment(r#"{"capabilities":{"sessionImport":{"versions":[1]}}}"#)
+    assert partial.session_import && !partial.project_command_results
+    for raw in ["", "not json", "{}", r#"{"capabilities":{"sessionImport":{"versions":[2]},"projectCommandResults":{"versions":[]}}}"#] {
+        let check = session_import_capabilities_from_environment(raw)
+        assert !check.session_import && !check.project_command_results
+    }
+}
+
+test "session import folder display and location keys match platform identity rules" {
+    assert session_import_cwd_is_windows("C:\\repo") && session_import_cwd_is_windows("C:/repo")
+    assert session_import_cwd_is_windows("\\\\server\\share") && !session_import_cwd_is_windows("/repo")
+    assert session_import_cwd_location_key("C:\\Repo\\", false) == "windows:c:/repo"
+    assert session_import_cwd_location_key("C:\\Repo\\", true) == "windows:c:/repo"
+    assert session_import_cwd_location_key("/Repo/", false) != session_import_cwd_location_key("/repo", false)
+    assert session_import_cwd_location_key("/Repo/", true) == session_import_cwd_location_key("/repo", true)
+    assert session_import_project_location_key("{\"kind\":\"windows\",\"path\":\"C:\\\\Repo\\\\\"}", false)? == "windows:c:/repo"
+    assert session_import_project_location_key("{\"kind\":\"wsl\",\"distro\":\"Ubuntu\",\"linuxPath\":\"/Repo/\",\"uncPath\":\"x\"}", false)? == "wsl:ubuntu:/Repo"
+    assert session_import_project_matches_cwd("{\"kind\":\"posix\",\"path\":\"/repo/\"}", "/repo", false)
+    assert !session_import_project_matches_cwd("{\"kind\":\"posix\",\"path\":\"/repo\"}", "/other", false)
+    assert session_import_folder_basename("/repo/alpha/") == "alpha"
+    assert session_import_folder_basename("C:\\repo\\alpha\\") == "alpha"
+    assert session_import_folder_basename("C:\\repo") == "repo"
+    assert session_import_compact_folder("/repo/alpha") == "/repo/alpha"
+    assert session_import_compact_folder("/Users/me/repo") == "…/me/repo"
+    assert session_import_compact_folder("C:\\Users\\me\\repo") == "…/me/repo"
+}
+
+test "session import thread matching, messages and command payloads stay exact" {
+    let session = si_proto_session()
+    assert session_import_thread_matches(session, "other", "{\"importedFrom\":{\"path\":\"/store/ses-1.jsonl\"}}", "{}")
+    assert session_import_thread_matches(session, "agent", "{}", "{\"providerSessionId\":\"ses-1\"}")
+    assert !session_import_thread_matches(session, "agent", "{}", "{\"providerSessionId\":\"other\"}")
+    assert !session_import_thread_matches(session, "other", "{}", "{\"providerSessionId\":\"ses-1\"}")
+    assert session_import_error_message("thread_already_exists", "other") == "Thread already exists."
+    assert session_import_error_message("project_not_found", "other") == "Project not found."
+    assert session_import_error_message("replay_failed", "replay failed") == "replay failed"
+    assert session_import_error_message("session_import_failed", "replay failed") == "replay failed"
+    assert session_import_error_message("session_import_failed", "") == "The session could not be imported."
+    assert session_import_error_message("", "") == "Request failed."
+    assert session_import_project_response_id("{\"ok\":true,\"project\":{\"id\":\"p1\"}}") is .Some(id0) && id0 == "p1"
+    assert session_import_project_response_id("{\"projects\":[{\"id\":\"p1\"}],\"project\":{\"id\":\"p1\"}}") is .Some(id1) && id1 == "p1"
+    assert session_import_project_response_id("{\"projects\":[]}").is_none()
+    assert session_import_thread_response_ok("{\"ok\":true}")
+    assert !session_import_thread_response_ok("{\"ok\":false}")
+    assert !session_import_thread_response_ok("{}")
+    assert session_import_add_existing_body("/new project") == "{\"kind\":\"add-existing\",\"path\":\"/new project\"}"
+    assert session_import_import_thread_path("thread/a") == "/api/threads/thread%2Fa/command"
+    let body = session_import_import_thread_body(session, "host-project", "agent-model", "fix the bug")
+    let row = std.json.Cursor.new(body)
+    assert std.json.Cursor.new(body).field("kind")?.as_str()? == "import-session"
+    assert row.field("projectId")?.as_str()? == "host-project"
+    assert row.field("agentKind")?.as_str()? == "agent"
+    assert row.field("model")?.as_str()? == "agent-model"
+    assert row.field("title")?.as_str()? == "fix the bug"
+    assert row.field("path")?.as_str()? == session.path
+    assert row.field("providerSessionId")?.as_str()? == "ses-1"
+    assert session_import_desktop_title("Poracode on PC") == "PC"
+    assert session_import_desktop_title("Lightcode on Build box") == "Build box"
+    assert session_import_desktop_title("Poracode   on   Build box") == "Build box"
+    assert session_import_desktop_title("PORACODE\tON\tPC") == "PC"
+    assert session_import_desktop_title("Lightcode\non\n  Mac mini") == "Mac mini"
+    assert session_import_desktop_title("Plain") == "Plain"
+    assert session_import_host_name(.None, "") == "Local"
+    assert session_import_host_name(.Some("pc"), "Poracode on PC") == "PC"
+    assert session_import_update_host_message("PC") == "Update PC to import its sessions."
+    assert session_import_no_model_message("agent") == "No model is available for agent. Check the agent in Settings."
+    assert session_import_imported_message(1) == "Imported 1 session."
+    assert session_import_imported_message(3) == "Imported 3 sessions."
+    assert session_import_import_button_label(1) == "Import 1 session"
+    assert session_import_import_button_label(2) == "Import 2 sessions"
+}
+
+test "session import label rules stay byte-exact" {
+    assert SESSION_IMPORT_LABEL_SCANNING == "Scanning sessions…"
+    assert SESSION_IMPORT_LABEL_HOST_UPDATE_TITLE == "Host update required"
+    assert SESSION_IMPORT_LABEL_HOST_UPDATE_DESC == "Update this host to import its sessions."
+    assert SESSION_IMPORT_LABEL_SEARCH == "Search sessions"
+    assert SESSION_IMPORT_LABEL_SEARCH_PLACEHOLDER == "Search titles, messages, and folders…"
+    assert SESSION_IMPORT_LABEL_CLEAR_SEARCH == "Clear search"
+    assert SESSION_IMPORT_LABEL_REFRESH == "Refresh sessions"
+    assert SESSION_IMPORT_LABEL_AGENT == "Agent" && SESSION_IMPORT_LABEL_ALL_AGENTS == "All agents"
+    assert SESSION_IMPORT_LABEL_FOLDER == "Folder" && SESSION_IMPORT_LABEL_ALL_FOLDERS == "All folders"
+    assert SESSION_IMPORT_LABEL_HIDE_IMPORTED == "Hide imported"
+    assert SESSION_IMPORT_LABEL_RETRY == "Retry"
+    assert SESSION_IMPORT_LABEL_MISSING_FOLDER_TITLE == "Missing folder destination"
+    assert SESSION_IMPORT_LABEL_MISSING_FOLDER_DESC == "Sessions whose original folder no longer exists will import here."
+    assert SESSION_IMPORT_LABEL_FALLBACK_PROJECT == "Fallback project"
+    assert SESSION_IMPORT_LABEL_ADD_PROJECT_FIRST == "Add a project first to import sessions whose original folder no longer exists."
+    assert SESSION_IMPORT_LABEL_SELECT_ALL == "Select all" && SESSION_IMPORT_LABEL_SELECT_ALL_SESSIONS == "Select all sessions"
+    assert SESSION_IMPORT_LABEL_CLEAR == "Clear"
+    assert SESSION_IMPORT_LABEL_IMPORT == "Import"
+    assert SESSION_IMPORT_LABEL_IMPORT_ONE == "Import # session" && SESSION_IMPORT_LABEL_IMPORT_MANY == "Import # sessions"
+    assert SESSION_IMPORT_LABEL_SELECTED_ONE == "# selected" && SESSION_IMPORT_LABEL_SELECTED_MANY == "# selected"
+    assert SESSION_IMPORT_LABEL_SESSION_ONE == "# session" && SESSION_IMPORT_LABEL_SESSION_MANY == "# sessions"
+    assert SESSION_IMPORT_LABEL_NO_SESSIONS_TITLE == "No importable sessions found on this computer."
+    assert SESSION_IMPORT_LABEL_NO_SESSIONS_DESC == "Conversations you start in supported agent CLIs will appear here automatically."
+    assert SESSION_IMPORT_LABEL_NO_MATCH_TITLE == "No sessions match the current filters."
+    assert SESSION_IMPORT_LABEL_CLEAR_FILTERS == "Clear filters"
+    assert SESSION_IMPORT_LABEL_TRUNCATED == "Showing the most recent sessions. Narrow the search or filters to find older ones."
+    assert SESSION_IMPORT_LABEL_UNKNOWN_FOLDER == "Unknown folder"
+    assert SESSION_IMPORT_LABEL_FOLDER_MISSING == "Folder missing"
+    assert SESSION_IMPORT_LABEL_IMPORTED_BADGE == "Imported"
+    assert SESSION_IMPORT_LABEL_OPEN == "Open"
+    assert SESSION_IMPORT_MSG_IMPORTED_SESSION == "Imported session"
+    assert SESSION_IMPORT_MSG_UPDATE_HOST == "Update {host} to import its sessions."
+    assert SESSION_IMPORT_MSG_NO_MODEL == "No model is available for {agent}. Check the agent in Settings."
+    assert SESSION_IMPORT_MSG_CHOOSE_PROJECT == "Choose a project for sessions whose folder no longer exists."
+    assert SESSION_IMPORT_MSG_NO_IMPORTED == "No sessions could be imported."
+    assert SESSION_IMPORT_MSG_IMPORTED_ONE == "Imported # session."
+    assert SESSION_IMPORT_MSG_IMPORTED_MANY == "Imported # sessions."
+    assert SESSION_IMPORT_MSG_OFFLINE == "The desktop's own server is not connected. Your change was not saved."
+    assert SESSION_IMPORT_MSG_PROJECT_NOT_FOUND == "Project not found."
+    assert SESSION_IMPORT_MSG_THREAD_EXISTS == "Thread already exists."
+    assert SESSION_IMPORT_MSG_PERMISSION_DENIED == "Permission denied."
+    assert SESSION_IMPORT_MSG_CONNECTION_CHANGED == "The connection changed before the import finished."
+    assert SESSION_IMPORT_PROJECT_RESULT_HEADER == "x-poracode-project-command-result"
+    assert SESSION_IMPORT_PROJECT_RESULT_BOUNDED == "bounded-v1"
+    assert SESSION_IMPORT_PROJECT_COMMAND_PATH == "/api/projects/command"
+}

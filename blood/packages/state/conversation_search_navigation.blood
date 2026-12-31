@@ -1,0 +1,198 @@
+/// Portable saved-message jump target & source-generation fencing
+/// (`src/renderer/commands/conversationSearchNavigation.ts`).
+namespace state
+
+pub struct ConversationSearchTarget {
+    pub thread_id: str = ""
+    pub item_id: str = ""
+    pub source: ConversationSource = ConversationSource {}
+    pub query: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+pub struct ConversationOpenOptions {
+    pub focus_composer: bool = false
+    pub switch_workspace: bool = true
+    pub reopen_runtime: bool = false
+    pub standalone: bool = true
+}
+
+@derive(Copy, Eq)
+pub enum HostThreadExistence { Present, Absent, Unknown }
+
+@derive(Copy, Eq)
+pub enum SearchHitOpenDecision { Opened, PendingCheck, RefusedStale, WarnAbsent, Superseded }
+
+pub struct RemoteGenerationEntry {
+    pub connection_key: str = ""
+    pub generation: u64 = 1
+}
+
+pub struct PendingHitLookup {
+    pub claim_id: u64 = 0
+    pub view_thread_id: str = ""
+    pub hit: ConversationSearchHit = ConversationSearchHit {}
+    pub query: Option<str> = .None
+}
+
+pub struct ConversationJumpController {
+    pub target: Option<ConversationSearchTarget> = .None
+    pub last_opened_thread_id: str = ""
+    pub last_open_options: Option<ConversationOpenOptions> = .None
+    pub warning_count: u64 = 0
+    pub claim_count: u64 = 0
+    pub active_claim_id: u64 = 0
+    pub managed_activation_seq: u64 = 1
+    pub activation_listener_active: bool = false
+    pub remote_generations: Vec<RemoteGenerationEntry> = []
+    pub pending_lookups: Vec<PendingHitLookup> = []
+}
+
+pub fn ConversationJumpController.current_remote_generation(
+    s: ConversationJumpController, connection_key: str,
+) -> u64 {
+    for g in s.remote_generations {
+        if g.connection_key == connection_key { return g.generation }
+    }
+    1
+}
+
+pub fn ConversationJumpController.is_source_current(
+    s: ConversationJumpController, source: ConversationSource,
+) -> bool {
+    match source.kind {
+        .Managed => source.activation_seq == s.managed_activation_seq
+        .Remote => source.generation == s.current_remote_generation(source.connection_key)
+    }
+}
+
+pub fn ConversationJumpController.is_target_current(
+    s: ConversationJumpController, target: ConversationSearchTarget,
+) -> bool {
+    s.is_source_current(target.source)
+}
+
+pub struct BeginOpenHitInput {
+    pub hit: ConversationSearchHit = ConversationSearchHit {}
+    pub raw_query: str = ""
+    pub loaded_threads: Vec<str> = []
+}
+
+pub struct BeginOpenHitResult {
+    pub decision: SearchHitOpenDecision = .RefusedStale
+    pub claim_id: u64 = 0
+    pub view_thread_id: str = ""
+}
+
+pub fn ConversationJumpController.begin_open(
+    mut s: ConversationJumpController, input: BeginOpenHitInput,
+) -> BeginOpenHitResult {
+    if !s.is_source_current(input.hit.source) {
+        s.warning_count += 1
+        s.target = .None
+        s.activation_listener_active = false
+        return BeginOpenHitResult { decision: .RefusedStale }
+    }
+    let view_id = match input.hit.source.kind {
+        .Managed => input.hit.thread_id.clone()
+        .Remote => conversation_remote_thread_id(input.hit.source.connection_key, input.hit.thread_id)
+    }
+    s.active_claim_id += 1
+    s.claim_count += 1
+    let cid = s.active_claim_id
+    let trimmed = input.raw_query.trim().clone()
+    let highlight: Option<str> = if trimmed.is_empty() { .None } else { .Some(trimmed) }
+    if input.loaded_threads.contains(view_id) {
+        s.commit_open(view_id, input.hit, highlight)
+        return BeginOpenHitResult { decision: .Opened, claim_id: cid, view_thread_id: view_id }
+    }
+    s.pending_lookups.push(PendingHitLookup {
+        claim_id: cid, view_thread_id: view_id.clone(), hit: input.hit.clone(), query: highlight
+    })
+    BeginOpenHitResult { decision: .PendingCheck, claim_id: cid, view_thread_id: view_id }
+}
+
+priv fn ConversationJumpController.commit_open(
+    mut s: ConversationJumpController, view_id: str, hit: ConversationSearchHit, query: Option<str>,
+) {
+    s.last_opened_thread_id = view_id.clone()
+    s.last_open_options = .Some(ConversationOpenOptions {
+        focus_composer: false, switch_workspace: true, reopen_runtime: false, standalone: true
+    })
+    s.target = .Some(ConversationSearchTarget {
+        thread_id: view_id.clone(), item_id: hit.item_id.clone(), source: hit.source.clone(), query: query.clone()
+    })
+    s.activation_listener_active = hit.source.kind == .Managed
+}
+
+pub fn ConversationJumpController.finish_existence_check(
+    mut s: ConversationJumpController, claim_id: u64, existence: HostThreadExistence,
+    pending_user_thread: str,
+) -> SearchHitOpenDecision {
+    let found: Option<PendingHitLookup> = .None
+    let kept: Vec<PendingHitLookup> = []
+    for p in s.pending_lookups {
+        if p.claim_id == claim_id { found = .Some(p.clone()) }
+        else { kept.push(p.clone()) }
+    }
+    s.pending_lookups = kept
+    let .Some(lookup) = found else { return .Superseded }
+    if claim_id != s.active_claim_id || !pending_user_thread.is_empty() {
+        return .Superseded
+    }
+    if existence == .Absent {
+        s.warning_count += 1
+        s.target = .None
+        return .WarnAbsent
+    }
+    if !s.is_source_current(lookup.hit.source) {
+        s.warning_count += 1
+        s.target = .None
+        return .RefusedStale
+    }
+    s.commit_open(lookup.view_thread_id, lookup.hit, lookup.query)
+    .Opened
+}
+
+pub fn ConversationJumpController.on_view_changed(
+    mut s: ConversationJumpController, active_thread_id: str,
+) {
+    if s.target is .Some(t) {
+        if active_thread_id != t.thread_id {
+            s.target = .None
+            s.activation_listener_active = false
+        }
+    }
+}
+
+pub fn ConversationJumpController.on_managed_activation_changed(
+    mut s: ConversationJumpController, new_seq: u64,
+) {
+    s.managed_activation_seq = new_seq
+    if s.target is .Some(t) {
+        if t.source.kind == .Managed && t.source.activation_seq != new_seq {
+            s.target = .None
+            s.activation_listener_active = false
+        }
+    }
+}
+
+pub fn ConversationJumpController.on_remote_generation_changed(
+    mut s: ConversationJumpController, connection_key: str, new_gen: u64,
+) {
+    let updated = for i in 0..s.remote_generations.len() {
+        if s.remote_generations[i].connection_key == connection_key {
+            s.remote_generations[i].generation = new_gen
+            break true
+        }
+    } else { false }
+    if !updated {
+        s.remote_generations.push(RemoteGenerationEntry { connection_key: connection_key.clone(), generation: new_gen })
+    }
+    if s.target is .Some(t) {
+        if t.source.kind == .Remote && t.source.connection_key == connection_key
+            && t.source.generation != new_gen {
+            s.target = .None
+        }
+    }
+}

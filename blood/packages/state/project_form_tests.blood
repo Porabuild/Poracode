@@ -1,0 +1,225 @@
+namespace state
+
+priv fn form_read(mut c:Connection,expected:str) -> protocol.Request fails {protocol.Rejection,std.json.Bad} {
+    let .Some(req)=c.take() else {fail .Invalid}
+    assert req.operation=="procedure-call" && protocol.call_name(req.body)?==expected
+    move req
+}
+
+priv fn form_dir(mut form:ProjectForm,mut c:Connection,name:str) {
+    form.browse(mut c,.Member)
+    let .Some(choose)=std.mem.replace(mut form.dialog,.None) else {assert false;return}
+    form.folder_result(mut c,choose,.Some(name.clone()))
+}
+
+test "new project keeps a browsed parent across a late home read and derives a name-safe target" {
+    let c=provide {std.sys.Host} {pc_test_connection([])?}
+    let form=ProjectForm {}
+    form.open(mut c,true,"linux")
+    assert form.begin(mut c,.New,Preferences {})
+    let req=form_read(mut c,"browseHostDirectory")?
+    form.edit_name("Team")
+    assert !form.valid
+    form.browse(mut c,.Parent)
+    let .Some(job)=std.mem.replace(mut form.dialog,.None) else {assert false;return}
+    form.folder_result(mut c,job,.Some("/local/code"))
+    assert c.accept(req,200,"{\"result\":${pc_test_listing("/host/home","/host/home")}}","")
+    form.tick(mut c)
+    assert form.parent=="/local/code" && form.preview.head=="/local/code" && form.preview.tail=="/Team"
+    assert form.valid
+    for invalid in ["","../no","..","a/b","a\\b","a:b","abc?"] {
+        form.edit_name(invalid)
+        assert !form.valid && !form.submit(mut c,"") && c.take().is_none()
+    }
+    form.edit_name("  Team  ")
+    assert form.submit(mut c,"") && form.submitted && !form.submit(mut c,"")
+    let .Some(create)=c.take() else {assert false;return}
+    assert create.operation=="project-command" && create.body==r#"{"kind":"create","parentPath":"/local/code","name":"Team"}"#
+    assert c.accept(create,403,r#"{"code":"permission_denied","message":"Permission denied"}"#,"")
+    form.tick(mut c)
+    assert !form.submitted && !form.controller.error.is_empty() && form.name=="  Team  "
+    form.edit_name("Other")
+    assert form.controller.error.is_empty() && form.controller.retry.is_none()
+}
+
+test "adding folders de-duplicates and clears runtime-bound inputs and retired picker returns" {
+    let c=provide {std.sys.Host} {pc_test_connection([])?}
+    let form=ProjectForm {}
+    let prefs=Preferences {}
+    assert prefs.accept_local(r#"{"lastUsedProjectDirs":{"native":"C:\\code"}}"#)
+    form.open(mut c,true,"win32")
+    assert form.begin(mut c,.New,prefs)
+    assert form.parent=="C:\\code" && form.home==0
+    form_dir(mut form,mut c,"C:\\one")
+    form_dir(mut form,mut c,"C:\\one")
+    assert form.members==["C:\\one"] && form.valid
+    form_dir(mut form,mut c,"C:\\two")
+    assert !form.valid
+    form.edit_name("Foundation")
+    assert form.valid
+    form.browse(mut c,.Member)
+    let .Some(before)=std.mem.replace(mut form.dialog,.None) else {assert false;return}
+    assert form.change_runtime(mut c,protocol.project_create_choice_wsl("Dev"),prefs)
+    form.folder_result(mut c,before,.Some("C:\\third"))
+    assert form.members.is_empty() && form.parent=="\\\\wsl.localhost\\Dev\\home" && form.name=="Foundation"
+    assert form.valid
+    form.browse(mut c,.Parent)
+    let .Some(next)=std.mem.replace(mut form.dialog,.None) else {assert false;return}
+    form.folder_result(mut c,next,.Some("C:\\different"))
+    assert !form.valid && !form.location_error.is_empty()
+    form.close(mut c)
+    assert !form.active() && c.take().is_none()
+}
+
+test "a multi-folder project sends exactly the user-ordered list and workspace to the host" {
+    let c=provide {std.sys.Host} {pc_test_connection([])?}
+    let form=ProjectForm {}
+    let prefs=Preferences {}
+    assert prefs.accept_local(r#"{"lastUsedProjectDirs":{"native":"/root"}}"#)
+    form.open(mut c,true,"darwin")
+    assert form.begin(mut c,.New,prefs)
+    form_dir(mut form,mut c,"/root/one")
+    form_dir(mut form,mut c,"/root/two")
+    assert !form.submit(mut c,"ws")
+    form.edit_name("Pair")
+    assert form.submit(mut c,"ws")
+    let req=form_read(mut c,"createProjectFromFolders")?
+    let body=std.json.Cursor.new(req.body).field("payload")?
+    assert body.field("name")?.as_str()?=="Pair" && body.field("workspaceId")?.as_str()?=="ws"
+    assert body.field("paths")?.decode<Vec<str>>()?==["/root/one","/root/two"]
+    let row=pc_test_project_raw("pair","Pair",r#"{"kind":"posix","path":"/root/one"}"#)
+    assert c.accept(req,200,"{\"result\":$row}","")
+    form.tick(mut c)
+    assert form.controller.error.is_empty()
+    assert c.workspace.projects.len()==1 && c.workspace.projects[0].id=="pair"
+    assert pc_test_open_id(form.controller.take_effects())=="pair"
+}
+
+test "clone reads the active account, filters by description, retains explicit names and never reuses a stale account" {
+    let c=provide {std.sys.Host} {pc_test_connection([])?}
+    let form=ProjectForm {}
+    form.open(mut c,true,"linux")
+    assert form.begin(mut c,.Clone,Preferences {})
+    let home=form_read(mut c,"browseHostDirectory")?
+    assert c.accept(home,200,"{\"result\":${pc_test_listing("/code","/code")}}","")
+    form.tick(mut c)
+    let accounts=form_read(mut c,"ghListAccounts")?
+    assert std.json.Cursor.new(accounts.body).field("payload")?.field("runtime")?.field("path")?.as_str()?=="/code"
+    let catalog=r#"{"result":{"accounts":[{"host":"git.example","login":"a","active":false},{"host":"git.example","login":"b","active":true}]}}"#
+    assert c.accept(accounts,200,catalog,"")
+    form.tick(mut c)
+    assert form.sources.account==.Some(1u64)
+    let repos=form_read(mut c,"ghListRepos")?
+    assert std.json.Cursor.new(repos.body).field("payload")?.field("account")?.field("login")?.as_str()?=="b"
+    let reply=r#"{"result":{"repos":[{"nameWithOwner":"team/project","owner":"team","name":"project","description":"Entry Point","isFork":false,"isPrivate":true,"sshUrl":"","httpsUrl":"","pushedAt":""}]}}"#
+    assert c.accept(repos,200,reply,"")
+    form.tick(mut c)
+    assert form.sources.rows.len()==1 && form.sources.matches==[0u64] && form.sources.rows[0].is_private
+    let stale=form.sources.revision
+    form.sources.filter("absent")
+    assert form.sources.matches.is_empty() && !form.sources.pick(0,stale)
+    form.sources.filter(" eNtry ")
+    assert form.sources.matches==[0u64]
+    let rev=form.sources.revision
+    form.pick_repository(0,rev)
+    assert form.valid && form.name=="project"
+    form.sources.mode(true)
+    form.edit_url("git@example.test:org/first.git")
+    assert form.name=="first" && form.sources.selected==.Some(0u64) && c.take().is_none()
+    form.edit_name("custom")
+    form.edit_url("https://example.test/other.git")
+    assert form.name=="custom" && form.valid
+    form.sources.mode(false)
+    form.pick_repository(0,rev)
+    assert form.name=="custom"
+    assert !form.sources.use_account(mut c,0,stale)
+    assert form.sources.use_account(mut c,0,rev)
+    assert form.sources.selected.is_none() && form.sources.matches.is_empty() && form.sources.query.is_empty()
+    let switched=form_read(mut c,"ghListRepos")?
+    assert std.json.Cursor.new(switched.body).field("payload")?.field("account")?.field("login")?.as_str()?=="a"
+    assert c.accept(switched,200,reply,"")
+    form.tick(mut c)
+    assert !form.valid && !form.sources.pick(0,rev)
+    let fresh=form.sources.revision
+    form.pick_repository(0,fresh)
+    assert form.submit(mut c,"")
+    let clone=form_read(mut c,"cloneRepo")?
+    let source=std.json.Cursor.new(clone.body).field("payload")?.field("source")?
+    assert source.field("kind")?.as_str()?=="github" && source.field("nameWithOwner")?.as_str()?=="team/project"
+    assert source.field("account")?.field("login")?.as_str()?=="a"
+    assert !clone.body.contains("other.git")
+}
+
+test "a user-selected source survives missing accounts while an untouched clone switches to URL" {
+    for touched in [false,true] {
+        let c=provide {std.sys.Host} {pc_test_connection([])?}
+        let form=ProjectForm {}
+        form.open(mut c,true,"linux")
+        assert form.begin(mut c,.Clone,Preferences {})
+        if touched {form.sources.mode(false)}
+        let home=form_read(mut c,"browseHostDirectory")?
+        assert c.accept(home,200,"{\"result\":${pc_test_listing("/code","/code")}}","")
+        form.tick(mut c)
+        let accounts=form_read(mut c,"ghListAccounts")?
+        assert c.accept(accounts,200,r#"{"result":{"accounts":[]}}"#,"")
+        form.tick(mut c)
+        assert form.sources.by_url==!touched && !form.valid
+        assert c.take().is_none()
+    }
+}
+
+test "paired and read-only clients never open a native picker and retire work on owner change" {
+    let c=provide {std.sys.Host} {pc_test_connection([])?}
+    let form=ProjectForm {}
+    form.open(mut c,false,"linux")
+    assert !form.begin(mut c,.New,Preferences {}) && !form.begin(mut c,.Clone,Preferences {})
+    assert form.begin(mut c,.Existing,Preferences {}) && form.browser.open && form.dialog.is_none()
+    let req=form_read(mut c,"browseHostDirectory")?
+    assert c.accept(req,200,"{\"result\":${pc_test_listing("/","/")}}","")
+    form.tick(mut c)
+    assert form.browser.selectable()==.Some("/")
+    c.nonce="other"
+    form.tick(mut c)
+    assert !form.active()
+    c.scopes=protocol.scope_bit("session:read")
+    form.open(mut c,false,"linux")
+    assert !form.begin(mut c,.Existing,Preferences {}) && c.take().is_none()
+}
+
+test "clone progress names the actual source without repeating URL secrets" {
+    let source=ProjectSources {by_url:true,url:"  https://example.test/team/work.git  "}
+    assert source.progress_target("work")=="https://example.test/team/work.git"
+    for secret in ["https://user:token@example.test/thread.git","https://example.test/a?token=hidden","ssh://user@host/repo#hidden"] {
+        source.url=secret.clone()
+        assert source.progress_target("chosen")=="chosen"
+    }
+}
+
+test "only managed project registration files the new folder in this window's workspace" {
+    for local in [true,false] {
+        let c=provide {std.sys.Host} {pc_test_connection([])?}
+        let form=ProjectForm.new()
+        form.open(mut c,local,"linux")
+        let prefs=Preferences {}
+        assert prefs.accept_local(r#"{"lastUsedProjectDirs":{"native":"/local"}}"#)
+        assert form.begin(mut c,.Existing,prefs)
+        if local {
+            let _=form.controller.take_effects()
+            form.browse(mut c,.Existing)
+            let .Some(folder)=std.mem.replace(mut form.dialog,.None) else {assert false;return}
+            form.folder_result(mut c,folder,.Some("/projects/Second"),"ws-per-device-work")
+        } else {
+            let req=form_read(mut c,"browseHostDirectory")?
+            assert c.accept(req,200,"{\"result\":${pc_test_listing("/projects","/projects")}}","")
+            form.tick(mut c)
+            form.parent="/projects/Second"
+            form.changed()
+            assert form.submit(mut c,"ws-per-device-work")
+        }
+        let .Some(register)=c.take() else {assert false;return}
+        assert register.operation=="project-command"
+        let expect=if local {r#"{"kind":"add-existing","path":"/projects/Second","workspaceId":"ws-per-device-work"}"#}
+            else {r#"{"kind":"add-existing","path":"/projects/Second"}"#}
+        assert register.body==expect && c.take().is_none()
+    }
+}

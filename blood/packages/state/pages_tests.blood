@@ -1,0 +1,72 @@
+namespace state
+
+priv fn thread_change(seq: u64) -> str {
+    "{\"type\":\"event\",\"seq\":$seq,\"event\":{\"type\":\"remote-threads-changed\",\"threadIds\":[\"one\"]}}"
+}
+
+priv fn thread_page(id: str, next: str) -> str {
+    "{\"reads\":\"bounded-v1\",\"threads\":[{\"id\":\"$id\",\"title\":\"Changed\",\"projectId\":\"p\"}],\"runtimeSummariesByThread\":{\"$id\":{}},\"nextCursor\":$next}"
+}
+
+test "thread ID signals refresh through bounded pages, coalesce newer signals and publish only a complete walk" {
+    let s = provide { std.sys.Host } { paired()? }
+    let .Some(ws) = s.take() else { assert false; return }
+    s.phase = .Live
+    s.bounded = true
+    let original = s.workspace.threads[0].id.clone()
+    assert s.accept(ws, 101, thread_change(43), "")
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.method == "GET" && read.path == "/api/threads?reads=bounded-v1&order=manual&limit=100&summaries=1"
+    assert s.accept(ws, 101, thread_change(44), "")
+    assert s.accept(ws, 101, thread_change(45), "")
+    assert s.accept(read, 200, thread_page("stale", "null"), "")
+    assert s.workspace.threads[0].id == original
+    let .Some(first) = s.take() else { assert false; return }
+    assert first.path == read.path && first.serial > read.serial
+    let cursor = "tp1.eyJzIjoxLCJpIjoib25lIn0"
+    assert s.accept(first, 200, thread_page("one", std.json.encode(cursor)), "")
+    assert s.workspace.threads[0].id == original && s.workspace.threads.len() == 1
+    let .Some(last) = s.take() else { assert false; return }
+    assert last.path.ends_with("&cursor=$cursor")
+    assert s.accept(last, 200, thread_page("two", "null"), "")
+    assert s.workspace.threads.len() == 2 && s.workspace.threads[0].id == "one" && s.workspace.threads[1].id == "two"
+    let map = std.json.Cursor.new(s.workspace.runtime_summaries)
+    assert map.get_field("one")?.is_some() && map.get_field("two")?.is_some()
+    assert s.phase == .Live && s.cursor == 45 && s.take().is_none()
+    assert !s.accept(first, 200, "{}", "")
+}
+
+test "catalog cursors reject malformed shape, unsafe integers, empty identifiers, wrong projections and repetition" {
+    let good = "tp1.eyJzIjoxLCJpIjoib25lIn0"
+    for bad in ["tp1.e30", "tp1.", "tp1.??", "pj1.eyJzIjoxLCJpIjoib25lIn0", "", "tp1.eyJzIjoxLCJpIjoib25lIn0="] {
+        let data = thread_page("one", std.json.encode(bad))
+        let parsed: Option<str> = try protocol.page_cursor(std.json.Cursor.new(data), "nextCursor", "tp1.")
+        assert parsed.is_none()
+    }
+    for text in ["{\"s\":9007199254740992,\"i\":\"x\"}", "{\"s\":0,\"i\":\"\"}", "{\"s\":0.5,\"i\":\"x\"}"] {
+        let payload = std.enc.base64_str(text, .UrlNoPad)
+        let data = thread_page("one", std.json.encode("tp1.$payload"))
+        let parsed: Option<str> = try protocol.page_cursor(std.json.Cursor.new(data), "nextCursor", "tp1.")
+        assert parsed.is_none()
+    }
+    let s = provide { std.sys.Host } { paired()? }
+    let _ = s.take()
+    s.bounded = true
+    s.phase = .Live
+    assert s.refresh_threads(45)?
+    s.accept_threads(thread_page("one", std.json.encode(good)))?
+    let again: Option<()> = try s.accept_threads(thread_page("two", std.json.encode(good)))
+    assert again.is_none() && s.workspace.threads[0].id == "thread-fixture-001"
+}
+
+test "an older host without the reads echo may supply a complete snapshot but never a truncated page" {
+    let s = Connection.new()
+    s.bounded = true
+    assert protocol.bounded_path().contains("reads=bounded-v1")
+    s.first_pages(std.json.Cursor.new("{}"))?
+    assert !s.bounded
+    for bad in ["{\"threadsNextCursor\":\"more\"}", "{\"reads\":\"future\"}", "{\"reads\":\"bounded-v1\",\"threadsNextCursor\":null}"] {
+        let accepted: Option<()> = try s.first_pages(std.json.Cursor.new(bad))
+        assert accepted.is_none()
+    }
+}

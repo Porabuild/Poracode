@@ -1,0 +1,402 @@
+/// Live runtime provider-switch reducer, message reply form selection/drafts,
+/// child/turn projections, and retained stream hydration wired behind
+/// `TranscriptBoundedUi.runtime` without steady-state allocations.
+namespace ui_app
+
+pub struct TranscriptRuntimeUi {
+    pub reply_forms: state.MessageReplyFormsCache = state.MessageReplyFormsCache.new()
+    pub active_form_draft: Option<state.MessageReplyFormDraft> = .None
+    pub chat_cache: state.ChatWindowTimelineCache = state.ChatWindowTimelineCache.new()
+    pub runtime_switch: state.RuntimeSwitchState = state.RuntimeSwitchState.new()
+    pub switch_pane: state.PaneFocusPanelState = state.PaneFocusPanelState {}
+    pub ops_routes: std.Box<ThreadOpsRoutesUi> = std.Box.new(thread_ops_routes_new())
+    pub slices: std.Box<state.ThreadSlicesState> = std.Box.new(state.thread_slices_new())
+    pub media_cache: std.Box<state.ThreadMediaCacheState> = std.Box.new(state.thread_media_cache_new())
+    pub mirror_inputs: std.Box<MirrorInputsUi> = std.Box.new(mirror_inputs_ui_new())
+    pub display_caches: std.Box<state.ThreadDisplayCaches> = std.Box.new(state.thread_display_caches_new())
+}
+
+pub fn transcript_runtime_new() -> TranscriptRuntimeUi {
+    TranscriptRuntimeUi {}
+}
+
+/// Apply a provider/runtime switch event JSON payload across live input status,
+/// task progress, sub-agent pane focus, and runtime switch state.
+pub fn Model.transcript_apply_runtime_switch(mut s: Model, event_json: str) -> Option<state.RuntimeSwitchOutcome> {
+    let parsed: Option<protocol.RuntimeSwitchEvent> = try protocol.runtime_switch_event_parse(event_json)
+    let .Some(event) = parsed else { return .None }
+    let now_iso = protocol.iso_from_ms(s.connection.wall_ms)
+    let hu = s.handoff_ui.view_of_mut()
+    let tracker = hu[0].status_tracker.view_of_mut()
+    let bounded = s.transcript.bounded.view_of_mut()
+    let rt = bounded[0].runtime.view_of_mut()
+    let rs = std.mem.replace(mut rt[0].runtime_switch, state.RuntimeSwitchState.new())
+    let pane = std.mem.replace(mut rt[0].switch_pane, state.PaneFocusPanelState {})
+    let outcome = state.runtime_switch_apply_event(
+        mut tracker[0], mut s.connection.progress, mut rs, mut pane, event, s.catalog, now_iso
+    )
+    rt[0].runtime_switch = move rs
+    rt[0].switch_pane = move pane
+    .Some(move outcome)
+}
+
+/// Select message reply forms for `thread_id` through the memoized
+/// `MessageReplyFormsCache` and open a draft when a form is pending.
+pub fn Model.transcript_select_reply_forms(
+    mut s: Model,
+    store: state.ChatWindowStore,
+    thread_id: str,
+) -> state.MessageReplyFormsView {
+    let bounded = s.transcript.bounded.view_of_mut()
+    let rt = bounded[0].runtime.view_of_mut()
+    rt[0].reply_forms.select(store, thread_id)
+}
+
+/// Begin an interactive reply form draft for a message reply form item.
+pub fn Model.transcript_open_reply_form_draft(mut s: Model, form: protocol.MessageReplyForm, source_item_id: str) -> bool {
+    let draft = state.form_answers_draft_new(form, source_item_id)
+    let visible = state.form_answers_draft_visible(draft)
+    let bounded = s.transcript.bounded.view_of_mut()
+    let rt = bounded[0].runtime.view_of_mut()
+    rt[0].active_form_draft = .Some(move draft)
+    visible
+}
+
+/// Resolve completed turns and child timeline rows for `thread_id`.
+pub fn Model.transcript_resolve_turns(
+    mut s: Model,
+    store: state.ChatWindowStore,
+    thread_id: str,
+    parent_item_id: str,
+) -> (state.ChatWindowResolvedTurns, state.ChatWindowChildIdsSelection) {
+    let turns = state.chat_window_resolve_completed_turns(store, thread_id)
+    let bounded = s.transcript.bounded.view_of_mut()
+    let rt = bounded[0].runtime.view_of_mut()
+    let children = rt[0].chat_cache.child_item_ids(store, thread_id, parent_item_id)
+    (move turns, move children)
+}
+
+/// Hydrate a retained stream preserving the previous buffer identity when
+/// unchanged, and read a bounded UTF-16 tail preview.
+pub fn Model.transcript_hydrate_stream_tail(
+    _s: Model,
+    role: str,
+    data: str,
+    previous: Option<state.Stream>,
+    limit: u64,
+) -> (state.Stream, str) {
+    let stream = state.Stream.hydrate_retained(role, data, previous)
+    let tail = stream.tail_text(limit).clone()
+    (move stream, move tail)
+}
+
+/// Queue a pending thread launch, clearing any omitted per-launch fields.
+pub fn Model.transcript_queue_launch(
+    mut s: Model,
+    thread_id: str,
+    prompt: str,
+    segments: Option<Vec<protocol.PromptSegment>>,
+    user_message_item_id: Option<str>,
+    automatic_prompt: bool,
+) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    sl[0].launches.queue(thread_id, prompt, segments, user_message_item_id, automatic_prompt)
+}
+
+/// Consume and drop a queued thread launch.
+pub fn Model.transcript_consume_launch(mut s: Model, thread_id: str) -> Option<state.QueuedThreadLaunch> {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    sl[0].launches.consume(thread_id)
+}
+
+/// Update a thread's cut-off turn marker (`interruptedTurn`).
+pub fn Model.transcript_update_interrupted_turn(
+    mut s: Model,
+    thread_id: str,
+    next_status: str,
+    patch: state.InterruptedTurnPatch,
+) -> bool {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    let existing: Option<state.ThreadRuntimeMarker> = try sl[0].interrupted_turns.get(thread_id)
+    let row = existing ?? state.ThreadRuntimeMarker { id: thread_id.clone() }
+    let changed = state.update_thread_interrupted_turn(mut row, next_status, patch)
+    let _ = sl[0].interrupted_turns.insert(thread_id.clone(), move row)
+    changed
+}
+
+/// Delete a thread's measurement snapshot from both the live transcript cache
+/// and the coordinated measurement store.
+pub fn Model.transcript_retire_thread_measurements(mut s: Model, thread_id: str) {
+    {
+        let m = s.transcript.measurements.view_of_mut()
+        m[0].forget(thread_id)
+    }
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    sl[0].measurements.delete_thread(thread_id)
+}
+
+/// Touch terminal pane keep-alive LRU entries when switching threads.
+pub fn Model.transcript_touch_keep_alive(
+    mut s: Model,
+    view_kind: str,
+    current_panes: Vec<str>,
+    threads: Vec<state.KeepAliveThreadInfo>,
+    opened_ids: Vec<str>,
+) -> Vec<str> {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    if state.keep_alive_patch(sl[0].keep_alive_pane_ids, view_kind, current_panes, threads, opened_ids) is .Some(next) {
+        sl[0].keep_alive_pane_ids = move next
+    }
+    sl[0].keep_alive_pane_ids.clone()
+}
+
+/// Trim or prepend runtime history window rows while preserving pinned controls.
+pub fn Model.transcript_trim_runtime_window(mut s: Model, start: u64, end: u64, preserve_ids: Vec<str>) -> bool {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    sl[0].history_window.trim(start, end, preserve_ids)
+}
+
+pub fn Model.transcript_prepend_runtime_window(
+    mut s: Model,
+    rows: Vec<state.RuntimeSliceItem>,
+    pinned_controls: Vec<str>,
+) -> bool {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    sl[0].history_window.prepend(rows, pinned_controls)
+}
+
+/// Read a typed runtime item payload only when its canonical kind matches.
+pub fn Model.transcript_runtime_item_payload(
+    s: Model,
+    item: state.RuntimeSliceItem,
+    expected_kind: str,
+) -> Option<str> {
+    let _ = s.connection.epoch
+    state.runtime_item_payload(item, expected_kind)
+}
+
+/// Reconcile per-thread live control inventories and eligibility flags.
+pub fn Model.transcript_reconcile_session_controls(
+    mut s: Model,
+    snapshots: Vec<state.ThreadRuntimeSnapshotInput>,
+    scoped_ids: Option<Vec<str>>,
+) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    sl[0].session_controls.reconcile_snapshots(snapshots, scoped_ids)
+}
+
+/// Classify whether a chat file-path chip should download directly on click.
+pub fn Model.transcript_should_download_chip(s: Model, path: str) -> bool {
+    let _ = s.connection.epoch
+    state.should_download_file_path_on_click(path)
+}
+
+/// Parse canonical workflow display metadata from a tool_call payload.
+pub fn Model.transcript_parse_workflow_info(s: Model, payload_json: str) -> state.WorkflowDisplayInfo {
+    let _ = s.connection.epoch
+    state.parse_workflow_info(payload_json)
+}
+
+/// Decide whether a tool_call item renders inside a compact tool group.
+pub fn Model.transcript_is_tool_group_item(
+    s: Model,
+    item_type: str,
+    tool_kind: str,
+    result_json: str,
+) -> bool {
+    let _ = s.connection.epoch
+    state.is_tool_group_item(item_type, tool_kind, result_json)
+}
+
+/// Restore a reverted user message back into draft segments and attachments.
+pub fn Model.transcript_reverted_prompt_to_draft(
+    s: Model,
+    blocks: Vec<state.RevertedContentBlock>,
+    commands: Vec<state.PasteSlashCommand>,
+) -> state.RevertedDraftResult {
+    let _ = s.connection.epoch
+    let draft = state.reverted_prompt_to_draft(blocks, commands)
+    state.RevertedDraftResult {
+        segments: state.bind_leading_skill_invocation(draft.segments, commands),
+        attachments: move draft.attachments,
+    }
+}
+
+/// Extract the first non-empty preview line of a ProseMirror notes document.
+pub fn Model.transcript_first_notes_line(s: Model, doc_json: str) -> Option<str> {
+    let _ = s.connection.epoch
+    state.first_notes_line(doc_json)
+}
+
+/// Encode and decode internal Markdown file/folder path reference URLs.
+pub fn Model.transcript_path_ref_url(s: Model, r: state.ProjectPathRef) -> str {
+    let _ = s.connection.epoch
+    state.path_ref_url(r)
+}
+
+pub fn Model.transcript_parse_path_ref_url(s: Model, href: str) -> Option<state.ProjectPathRef> {
+    let _ = s.connection.epoch
+    state.parse_path_ref_url(href)
+}
+
+/// Build the collapsed single-line preview string for a user prompt.
+pub fn Model.transcript_user_prompt_preview(s: Model, blocks: Vec<state.RevertedContentBlock>) -> Option<str> {
+    let _ = s.connection.epoch
+    state.build_user_prompt_preview(blocks)
+}
+
+/// Store, peek, retain, release, or clear page-side image thumbnails through
+/// the live transcript media cache.
+pub fn Model.transcript_thumb_store(mut s: Model, src: str, request: str, url: str) -> u64 {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mc = rt[0].media_cache.view_of_mut()
+    mc[0].thumbs.store(src, request, url)
+}
+
+pub fn Model.transcript_thumb_peek(mut s: Model, src: str, request: str) -> Option<u64> {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mc = rt[0].media_cache.view_of_mut()
+    mc[0].thumbs.peek(src, request)
+}
+
+pub fn Model.transcript_thumb_retain(mut s: Model, id: u64) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mc = rt[0].media_cache.view_of_mut()
+    mc[0].thumbs.retain(id)
+}
+
+pub fn Model.transcript_thumb_release(mut s: Model, id: u64) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mc = rt[0].media_cache.view_of_mut()
+    mc[0].thumbs.release(id)
+}
+
+pub fn Model.transcript_thumb_clear(mut s: Model) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mc = rt[0].media_cache.view_of_mut()
+    mc[0].thumbs.clear()
+}
+
+/// Select cached goal or plan dock state for `thread_id` and record snapshot hints.
+pub fn Model.transcript_select_dock_state(
+    mut s: Model,
+    dock_kind: str,
+    thread_id: str,
+    mut store: state.DockThreadStore,
+) -> Option<state.DockControl> {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mc = rt[0].media_cache.view_of_mut()
+    mc[0].dock.select(dock_kind, thread_id, mut store)
+}
+
+pub fn Model.transcript_record_dock_hint(
+    mut s: Model,
+    prev_outer_id: u64,
+    next_outer_id: u64,
+    changed_threads: Vec<str>,
+) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mc = rt[0].media_cache.view_of_mut()
+    mc[0].dock.record_changes(prev_outer_id, next_outer_id, changed_threads)
+}
+
+/// Collect and merge thread videos across live runtime items and history index.
+pub fn Model.transcript_select_videos(
+    s: Model,
+    live_items: Vec<state.VideoRuntimeItem>,
+    entry: Option<state.VideoHistoryIndexEntry>,
+    active_generation: u64,
+    resolvers: state.ThreadVideoResolvers,
+) -> Vec<state.CollectedThreadVideo> {
+    let _ = s.connection.epoch
+    state.select_runtime_thread_videos(live_items, entry, active_generation, resolvers)
+}
+
+/// Read/write/delete syntax-highlighted HTML through the bounded transcript LRU cache.
+pub fn Model.transcript_highlight_set(mut s: Model, key: str, html: str) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let dc = rt[0].display_caches.view_of_mut()
+    dc[0].highlight.set(key, html)
+}
+
+pub fn Model.transcript_highlight_get(mut s: Model, key: str) -> Option<str> {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let dc = rt[0].display_caches.view_of_mut()
+    dc[0].highlight.get(key)
+}
+
+pub fn Model.transcript_highlight_delete(mut s: Model, key: str) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let dc = rt[0].display_caches.view_of_mut()
+    dc[0].highlight.delete(key)
+}
+
+/// Compute/cache collapsed user-message height and evaluate overflow/height-notify rules.
+pub fn Model.transcript_user_collapsed_height(mut s: Model, style: state.ComputedTypography) -> f64 {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let dc = rt[0].display_caches.view_of_mut()
+    dc[0].user_overflow.get(style)
+}
+
+pub fn Model.transcript_clear_user_collapsed_height(mut s: Model) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let dc = rt[0].display_caches.view_of_mut()
+    dc[0].user_overflow.clear()
+}
+
+/// Resolve outgoing handoff extraction model/effort and remote image readiness routing.
+pub fn Model.transcript_resolve_handoff_extract(
+    s: Model,
+    input: state.HandoffExtractInput,
+) -> state.HandoffExtractSelection {
+    let _ = s.connection.epoch
+    state.resolve_handoff_extract_selection(input)
+}
+
+pub fn Model.transcript_image_readiness_for(
+    s: Model,
+    env: state.ImageReadinessRoutingEnv,
+    remote_server_id: Option<str>,
+    is_managed_thread: bool,
+) -> Option<str> {
+    let _ = s.connection.epoch
+    state.thread_image_readiness_for(env, remote_server_id, is_managed_thread)
+}
+
+pub fn Model.transcript_admit_uploaded_image_route(
+    s: Model,
+    env: state.ImageReadinessRoutingEnv,
+    has_bound_target: bool,
+    connection_key: Option<str>,
+) -> state.ImageUploadAdmitRoute {
+    let _ = s.connection.epoch
+    state.resolve_admit_uploaded_image_route(env, has_bound_target, connection_key)
+}

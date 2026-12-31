@@ -1,0 +1,312 @@
+/// Live experiment orchestration behind boxed `ui_app.Model.trials_ops`.
+/// Wires managed launch (`TrialLaunch`/`TrialLaunchApp`), winner merge/PR
+/// (`TrialWinner`/`TrialWinnerAdmission`/`TrialWinnerCompare`), retirement
+/// (`TrialRetirement`), judge review (`JudgeReview`/`JudgeReviewRead`), and
+/// composer draft targets (`TrialDraftCandidate`).
+namespace ui_app
+
+pub const TRIAL_DRAFT_AGENT_LIMIT: u64 = 8u64
+
+pub struct TrialDraftCandidate {
+    pub id: str = ""
+    pub agent_kind: str = ""
+    pub agent_label: str = ""
+    pub model_id: str = ""
+    pub model_label: str = ""
+    pub effort: str = ""
+    pub fast: bool = false
+    pub presentation: str = "gui"
+    pub crew_name: str = ""
+    pub crew_helpers: u64 = 0
+}
+
+pub enum TrialsDraftAction {
+    Open
+    AddCandidate { candidate: TrialDraftCandidate }
+    RemoveCandidate { id: str }
+    Cancel
+}
+
+pub struct TrialsOpsUi {
+    pub launch: state.TrialLaunch = state.TrialLaunch.new()
+    pub launch_app: state.TrialLaunchApp = state.TrialLaunchApp.new()
+    pub winner: state.TrialWinner = state.TrialWinner.new()
+    pub admission: state.TrialWinnerAdmission = state.TrialWinnerAdmission.new()
+    pub compare: state.TrialWinnerCompare = state.TrialWinnerCompare.new()
+    pub retire: state.TrialRetirement = state.TrialRetirement.new()
+    pub judge: state.JudgeReview = state.JudgeReview.new()
+    pub hub_stats: state.ExperimentHubStats = state.ExperimentHubStats.new()
+    pub hub_stats_active: bool = false
+    pub hub: ExperimentHubUi = experiment_hub_ui_new()
+    pub response_read: Option<state.JudgeReviewRead> = .None
+    pub draft_active: bool = false
+    pub draft_submitting: bool = false
+    pub draft_candidates: Vec<TrialDraftCandidate> = []
+    pub draft_add_clicks: u64 = 0
+}
+
+pub fn trials_ops_ui_new() -> TrialsOpsUi { TrialsOpsUi {} }
+
+pub fn trial_draft_total_agents(candidates: [TrialDraftCandidate]) -> u64 {
+    let total = 0u64
+    for c in candidates {
+        total += 1u64 + c.crew_helpers
+    }
+    total
+}
+
+pub fn Model.trials_draft_action(mut s: Model, action: TrialsDraftAction) {
+    let ops = s.trials_ops.view_of_mut()
+    match action {
+        .Open => {
+            ops[0].draft_active = true
+            ops[0].draft_add_clicks += 1u64
+        }
+        .AddCandidate { candidate } => {
+            ops[0].draft_active = true
+            ops[0].draft_candidates.push(candidate.clone())
+        }
+        .RemoveCandidate { id } => {
+            ops[0].draft_candidates.retain { row => row.id != id }
+        }
+        .Cancel => {
+            ops[0].draft_active = false
+            ops[0].draft_submitting = false
+            ops[0].draft_candidates.clear()
+        }
+    }
+}
+
+pub fn Model.reset_trials_ops(mut s: Model) {
+    let any_active = {
+        let ops = s.trials_ops.view()
+        ops.launch.busy() || ops.launch_app.phase != .Idle ||
+            state.trial_winner_busy(ops.winner) || state.trial_winner_admission_busy(ops.admission) ||
+            state.trial_winner_compare_busy(ops.compare) || ops.retire.busy() ||
+            state.judge_review_busy(ops.judge) || ops.response_read.is_some() || ops.hub_stats_active
+    }
+    if !any_active { return }
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].launch.release(mut s.connection)
+    ops[0].launch_app.release(mut s.connection)
+    state.trial_winner_reset(mut ops[0].winner, mut s.connection)
+    state.trial_winner_admission_reset(mut ops[0].admission, mut s.connection)
+    state.trial_winner_compare_reset(mut ops[0].compare, mut s.connection)
+    ops[0].retire.close(mut s.connection)
+    state.judge_review_reset(mut ops[0].judge, mut s.connection)
+    if ops[0].hub_stats_active {
+        ops[0].hub_stats.clear()
+        ops[0].hub_stats_active = false
+    }
+    ops[0].hub = experiment_hub_ui_new()
+    if std.mem.replace(mut ops[0].response_read, .None) is .Some(reader) {
+        let r = reader
+        state.judge_review_read_dispose(mut r, mut s.connection)
+    }
+}
+
+pub fn Model.update_trials_ops(mut s: Model) {
+    let any_active = {
+        let ops = s.trials_ops.view()
+        ops.launch.busy() || ops.launch_app.phase != .Idle ||
+            state.trial_winner_busy(ops.winner) || state.trial_winner_admission_busy(ops.admission) ||
+            state.trial_winner_compare_busy(ops.compare) || ops.retire.busy() ||
+            state.judge_review_busy(ops.judge) || ops.response_read.is_some()
+    }
+    if !any_active { return }
+    let ops = s.trials_ops.view_of_mut()
+    if ops[0].launch.busy() {
+        let _ = ops[0].launch.update(mut s.connection, mut s.trials)
+    }
+    if ops[0].launch_app.phase != .Idle {
+        let _ = ops[0].launch_app.update(mut s.connection, mut s.trials)
+    }
+    let judge = std.mem.replace(mut ops[0].judge, state.JudgeReview.new())
+    let winner = std.mem.replace(mut ops[0].winner, state.TrialWinner.new())
+    if state.trial_winner_admission_busy(ops[0].admission) {
+        let _ = state.trial_winner_admission_update(
+            mut ops[0].admission, mut s.connection, mut s.trials, mut judge, mut winner,
+        )
+    }
+    if state.trial_winner_compare_busy(ops[0].compare) {
+        let _ = state.trial_winner_compare_update(
+            mut ops[0].compare, mut s.connection, mut judge, mut s.trials,
+        )
+    }
+    if state.judge_review_busy(judge) {
+        let _ = state.judge_review_update(mut judge, mut s.connection, mut s.trials)
+    }
+    if state.trial_winner_busy(winner) {
+        let _ = state.trial_winner_update(mut winner, mut s.connection, mut s.trials, mut judge)
+    }
+    ops[0].judge = move judge
+    ops[0].winner = move winner
+    if ops[0].retire.busy() {
+        ops[0].retire.update(mut s.connection, mut s.trials)
+    }
+    if std.mem.replace(mut ops[0].response_read, .None) is .Some(reader) {
+        let r = reader
+        let _ = state.judge_review_read_update(mut r, mut s.connection)
+        ops[0].response_read = .Some(move r)
+    }
+}
+
+pub fn Model.trials_start_launch(mut s: Model, input: protocol.TrialLaunchInput, authority: state.TrialLaunchAuthority) -> bool {
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].launch.start(s.connection, input, authority)
+}
+
+pub fn Model.trials_take_launch_effect(mut s: Model) -> Option<state.TrialLaunchEffect> {
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].launch.take_effect()
+}
+
+pub fn Model.trials_complete_launch_effect(mut s: Model, id: u64, status: state.TrialLaunchEffectStatus, data: str) -> bool {
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].launch.complete_effect(mut s.connection, mut s.trials, id, status, data)
+}
+
+pub fn Model.trials_start_app_launch(mut s: Model, input: protocol.TrialLaunchInput, authority: state.TrialLaunchAuthority) -> bool {
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].launch_app.start(mut s.connection, input, authority)
+}
+
+pub fn Model.trials_complete_app_effect(mut s: Model, id: u64, status: state.TrialLaunchEffectStatus, data: str) -> bool {
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].launch_app.complete_effect(mut s.connection, mut s.trials, id, status, data)
+}
+
+pub fn Model.trials_start_merge(mut s: Model, experiment_id: str) -> bool {
+    let ops = s.trials_ops.view_of_mut()
+    state.trial_winner_merge_start(mut ops[0].winner, mut s.connection, s.trials, experiment_id)
+}
+
+pub fn Model.trials_start_pr(mut s: Model, experiment_id: str, thread_id: str, language: str) -> bool {
+    let ops = s.trials_ops.view_of_mut()
+    state.trial_winner_pr_start(mut ops[0].winner, mut s.connection, s.trials, experiment_id, thread_id, language)
+}
+
+pub fn Model.trials_start_winner_admission(mut s: Model, request: state.TrialWinnerAdmissionRequest) -> bool {
+    let ops = s.trials_ops.view_of_mut()
+    state.trial_winner_admission_start(mut ops[0].admission, mut s.connection, s.trials, request)
+}
+
+pub fn Model.trials_start_compare(mut s: Model, experiment_id: str, selection: Option<state.JudgeReviewSelection>) -> bool {
+    let ops = s.trials_ops.view_of_mut()
+    let judge = std.mem.replace(mut ops[0].judge, state.JudgeReview.new())
+    let ok = state.trial_winner_compare_start(mut ops[0].compare, mut s.connection, judge, s.trials, experiment_id, selection)
+    ops[0].judge = move judge
+    ok
+}
+
+pub fn Model.trials_take_winner_intent(mut s: Model) -> Option<state.TrialWinnerIntent> {
+    let ops = s.trials_ops.view_of_mut()
+    state.trial_winner_take_intent(mut ops[0].winner, mut s.connection)
+}
+
+pub fn Model.trials_discard(mut s: Model, experiment_id: str) -> u64 {
+    let now = s.connection.wall_ms
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].retire.discard(mut s.connection, s.trials, experiment_id, now)
+}
+
+pub fn Model.trials_retry_cleanup(mut s: Model, experiment_id: str) -> u64 {
+    let now = s.connection.wall_ms
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].retire.retry_cleanup(mut s.connection, s.trials, experiment_id, now)
+}
+
+pub fn Model.trials_cleanup_after_merge(mut s: Model, experiment_id: str, winner_thread_id: str) -> u64 {
+    let now = s.connection.wall_ms
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].retire.cleanup_after_merge(mut s.connection, s.trials, experiment_id, winner_thread_id, now)
+}
+
+pub fn Model.trials_take_retire_intent(mut s: Model) -> Option<state.TrialRetireIntent> {
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].retire.take_intent(mut s.connection)
+}
+
+pub fn Model.trials_complete_retire_intent(mut s: Model, id: u64, ok: bool, data: str) -> bool {
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].retire.complete_intent(mut s.connection, id, ok, data)
+}
+
+pub fn Model.trials_start_judge(mut s: Model, experiment_id: str, selection: Option<state.JudgeReviewSelection>) -> bool {
+    let ops = s.trials_ops.view_of_mut()
+    state.judge_review_start(mut ops[0].judge, mut s.connection, s.trials, experiment_id, selection)
+}
+
+pub fn Model.trials_check_judge_snapshot(mut s: Model, experiment_id: str) -> bool {
+    let ops = s.trials_ops.view_of_mut()
+    state.judge_review_check_snapshot(mut ops[0].judge, mut s.connection, s.trials, experiment_id)
+}
+
+pub fn Model.trials_take_judge_desktop_request(mut s: Model) -> Option<state.JudgeReviewDesktopRequest> {
+    let ops = s.trials_ops.view_of_mut()
+    state.judge_review_take_desktop_request(mut ops[0].judge, mut s.connection)
+}
+
+pub fn Model.trials_complete_judge_desktop(mut s: Model, id: u64, ok: bool, data: str) -> bool {
+    let now = s.connection.wall_ms
+    let ops = s.trials_ops.view_of_mut()
+    state.judge_review_complete_desktop(mut ops[0].judge, mut s.connection, mut s.trials, id, ok, data, now)
+}
+
+pub fn Model.trials_start_response_read(mut s: Model, thread_id: str) -> bool {
+    let ops = s.trials_ops.view_of_mut()
+    if std.mem.replace(mut ops[0].response_read, .None) is .Some(prev) {
+        let p = prev
+        state.judge_review_read_dispose(mut p, mut s.connection)
+    }
+    let reader = state.JudgeReviewRead.new(thread_id)
+    let ok = state.judge_review_read_start(mut reader, mut s.connection)
+    ops[0].response_read = .Some(move reader)
+    ok
+}
+
+pub struct TrialHubStatsInput {
+    pub thread_id: str = ""
+    pub project_location: str = ""
+    pub worktree_path: str = ""
+    pub base_commit: str = ""
+    pub worktree_state: str = ""
+    pub status_json: str = "{}"
+    pub is_active: bool = true
+}
+
+pub fn Model.trials_hub_stats_sync(
+    mut s: Model,
+    input: TrialHubStatsInput,
+) -> Option<state.ExperimentHubStatsRequest> {
+    let fp = state.experiment_hub_stats_fingerprint(input.status_json)
+    let now = s.connection.wall_ms
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].hub_stats_active = true
+    ops[0].hub_stats.sync(
+        input.thread_id, input.project_location, input.worktree_path,
+        input.base_commit, input.worktree_state, fp, input.is_active, now,
+    )
+}
+
+pub fn Model.trials_hub_stats_complete(
+    mut s: Model, thread_id: str, request_id: u64, ok: bool, data: str,
+) -> bool {
+    let now = s.connection.wall_ms
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].hub_stats.complete(thread_id, request_id, ok, data, now)
+}
+
+pub fn Model.trials_winner_view(
+    s: Model,
+    experiment: protocol.Experiment,
+    thread_id: str,
+    rationale: str,
+    assessments: Vec<protocol.ExperimentAssessment>,
+) -> state.ExperimentWinnerView {
+    state.winner_view(s.catalog, s.connection, experiment, thread_id, rationale, assessments)
+}
+
+pub fn trials_replace_solution_refs(rationale: str, references: Vec<str>) -> str {
+    state.replace_solution_references(rationale, references)
+}

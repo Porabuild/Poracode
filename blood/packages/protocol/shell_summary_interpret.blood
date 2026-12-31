@@ -1,0 +1,260 @@
+namespace protocol
+
+priv fn ss_labelled(
+    label: ShellSummaryTitleLabel,
+    text: Option<str>,
+    kind: ShellSummaryKind,
+) -> ShellSummaryIntent {
+    ShellSummaryIntent { kind, title: .Label { label, text: text.clone() } }
+}
+
+priv fn ss_view_intent(text: str, lines: Option<str>) -> ShellSummaryIntent {
+    ShellSummaryIntent { kind: .View, title: .View { text: text.clone(), lines: lines.clone() } }
+}
+
+priv fn ss_view_with_path(
+    text: str,
+    path: str,
+    lines: Option<str>,
+    file_path: Option<bool>,
+) -> ShellSummaryIntent {
+    ShellSummaryIntent {
+        kind: .View,
+        title: .View { text: text.clone(), lines: lines.clone() },
+        path: .Some(ShellSummaryPath { path: path.clone(), file_path })
+    }
+}
+
+priv fn ss_check_script(script: str) -> bool {
+    match script {
+        "lint" | "typecheck" | "typecheck:compat" | "test" | "fmt" | "format" | "fmt:check" => true
+        _ => false
+    }
+}
+
+priv fn ss_type_command_path(trimmed: str) -> Option<str> {
+    if !ss_starts_with_fold(trimmed, "type") { return .None }
+    if trimmed.len() <= 4 { return .None }
+    let first_space = std.text.decode_char(trimmed, 4)
+    if !js_space(first_space.c) { return .None }
+    if 4 + first_space.len >= trimmed.len() { return .None }
+    let captured = trim_js(trimmed[4..trimmed.len()])
+    let start = if !captured.is_empty() && (captured.byte(0) == 34 || captured.byte(0) == 39) {
+        1u64
+    } else {
+        0u64
+    }
+    let end0 = captured.len()
+    let end = if end0 > start && (captured.byte(end0 - 1) == 34 || captured.byte(end0 - 1) == 39) {
+        end0 - 1
+    } else {
+        end0
+    }
+    if start > end { return .Some("") }
+    .Some(captured[start..end].clone())
+}
+
+priv fn ss_replace_script_punctuation(text: str) -> str {
+    let out = ""
+    for ch in text.chars() {
+        if ch == '\'' || ch == '"' || ch == ',' { continue }
+        std.text.push_scalar(mut out, ch)
+    }
+    move out
+}
+
+priv fn ss_package_run(trimmed: str) -> Option<(str, str)> {
+    let pm = ""
+    let prefix_len = 0u64
+    if ss_starts_with_fold(trimmed, "pnpm") {
+        pm = "pnpm"
+        prefix_len = 4
+    } else if ss_starts_with_fold(trimmed, "npm") {
+        pm = "npm"
+        prefix_len = 3
+    } else if ss_starts_with_fold(trimmed, "yarn") {
+        pm = "yarn"
+        prefix_len = 4
+    } else {
+        return .None
+    }
+    let .Some(after_pm) = ss_skip_space_required(trimmed, prefix_len) else { return .None }
+    if !ss_starts_with_fold(trimmed[after_pm..trimmed.len()], "run") { return .None }
+    let .Some(after_run) = ss_skip_space_required(trimmed, after_pm + 3) else { return .None }
+    let start = after_run
+    let end = after_run
+    while end < trimmed.len() {
+        let d = std.text.decode_char(trimmed, end)
+        if js_space(d.c) { break }
+        end += d.len
+    }
+    if end == start { return .None }
+    .Some((pm.clone(), ss_replace_script_punctuation(trimmed[start..end])))
+}
+
+priv fn ss_package_exec(trimmed: str) -> Option<str> {
+    let prefix_len = 0u64
+    if ss_starts_with_fold(trimmed, "pnpm") {
+        prefix_len = 4
+    } else if ss_starts_with_fold(trimmed, "npm") {
+        prefix_len = 3
+    } else {
+        return .None
+    }
+    let .Some(after_pm) = ss_skip_space_required(trimmed, prefix_len) else { return .None }
+    if !ss_starts_with_fold(trimmed[after_pm..trimmed.len()], "exec") { return .None }
+    let ws_start = after_pm + 4
+    let .Some(after_exec) = ss_skip_space_required(trimmed, ws_start) else { return .None }
+    if after_exec < trimmed.len() {
+        return .Some(trim_js(trimmed[after_exec..trimmed.len()]))
+    }
+    // \s+ can backtrack one whitespace scalar into the greedy (.+) capture.
+    let mut_ws_count = 0u64
+    let p = ws_start
+    while p < trimmed.len() {
+        let d = std.text.decode_char(trimmed, p)
+        mut_ws_count += 1
+        p += d.len
+    }
+    if mut_ws_count >= 2 { return .Some("") }
+    .None
+}
+
+priv fn ss_parse_package_manager(command: str) -> Option<ShellSummaryIntent> {
+    let words = shell_summary_split_shell_words(command)
+    if words.is_empty() { return .None }
+    let pm = std.text.lower(words[0])
+    if pm != "pnpm" && pm != "npm" && pm != "yarn" { return .None }
+    if words.len() > 1 {
+        let first_arg = std.text.lower(words[1])
+        if first_arg == "--version" || first_arg == "-v" {
+            return .Some(ss_labelled(.PackageManager, .Some("$pm $first_arg"), .Package))
+        }
+    }
+    let sub: Option<str> = .None
+    for index in 1..words.len() {
+        if !words[index].starts_with("-") {
+            sub = .Some(std.text.lower(words[index]))
+            break
+        }
+    }
+    let .Some(choice) = sub else { return .None }
+    if choice == "install" || choice == "add" {
+        return .Some(ss_labelled(.InstallPackages, .Some("$pm $choice"), .Install))
+    }
+    if choice == "list" || choice == "ls" {
+        return .Some(ss_labelled(.ListPackages, .Some("$pm $choice"), .List))
+    }
+    if choice == "config" {
+        let action = ""
+        for index in 2..words.len() {
+            if !words[index].starts_with("-") {
+                action = words[index].clone()
+                break
+            }
+        }
+        let text = if action.is_empty() { pm.clone() } else { "$pm config $action" }
+        return .Some(ss_labelled(.PackageConfig, .Some(text), .Package))
+    }
+    if choice == "version" {
+        return .Some(ss_labelled(.PackageManager, .Some("$pm $choice"), .Package))
+    }
+    .None
+}
+
+priv fn ss_interpret(trimmed: str) -> Option<ShellSummaryIntent> {
+    if shell_summary_parse_powershell_view(trimmed) is .Some(file) {
+        if file.aggregate_label is .Some(label) && !label.is_empty() {
+            return .Some(ss_view_intent(label, .None))
+        }
+        let path = file.path
+        let lines = file.lines
+        let has_lines = if lines is .Some(value) { !value.is_empty() } else { false }
+        let text = if has_lines { path.clone() } else { shell_summary_basename_from_path(path) }
+        let file_path = !path.contains("$")
+        return .Some(ss_view_with_path(text, path, lines, .Some(file_path)))
+    }
+
+    if ss_type_command_path(trimmed) is .Some(path) {
+        let text = shell_summary_basename_from_path(path)
+        return .Some(ss_view_with_path(text, path, .None, .Some(true)))
+    }
+
+    if shell_summary_parse_sed_view(trimmed) is .Some(view) {
+        return .Some(ss_view_with_path(view.path.clone(), view.path, .Some(view.lines), .None))
+    }
+    if shell_summary_parse_piped_file_view(trimmed) is .Some(view) {
+        return .Some(ss_view_with_path(view.path.clone(), view.path, .Some(view.lines), .None))
+    }
+    if shell_summary_parse_head_file_view(trimmed) is .Some(view) {
+        return .Some(ss_view_with_path(view.path.clone(), view.path, .Some(view.lines), .None))
+    }
+
+    if shell_summary_parse_grep_file_view(trimmed) is .Some(file) {
+        let path = file.path
+        let lines = file.lines
+        let has_lines = if lines is .Some(value) { !value.is_empty() } else { false }
+        let text = if has_lines { path.clone() } else { shell_summary_basename_from_path(path) }
+        return .Some(ss_view_with_path(text, path, lines, .Some(true)))
+    }
+
+    if shell_summary_parse_grep_search(trimmed) is .Some(grep) {
+        let query = grep.patterns[0].clone()
+        let scope: Option<str> = if grep.scopes.len() == 1 && grep.scopes[0] != "." {
+            .Some(shell_summary_scope_display_path(grep.scopes[0]))
+        } else {
+            .None
+        }
+        let additional = if grep.patterns.len() > 1 { grep.patterns.len() - 1 } else { 0 }
+        return .Some(ShellSummaryIntent {
+            kind: .Search,
+            title: .Search { query, scope, additional_patterns: additional }
+        })
+    }
+
+    if shell_summary_parse_find_search(trimmed) is .Some(found) {
+        if found.pattern is .Some(pattern) && !pattern.is_empty() {
+            return .Some(ShellSummaryIntent {
+                kind: .Search,
+                title: .Search { query: pattern.clone(), scope: .None, additional_patterns: 0 }
+            })
+        }
+        return .Some(ss_labelled(.Search, .Some(found.scope.clone()), .Search))
+    }
+
+    if shell_summary_parse_list_directory(trimmed) is .Some(directory) {
+        return .Some(ss_labelled(.List, .Some(directory), .List))
+    }
+
+    if ss_package_run(trimmed) is .Some((pm, script)) {
+        let text = "$pm run $script"
+        if ss_check_script(script) {
+            return .Some(ss_labelled(.Check, .Some(text), .Check))
+        }
+        return .Some(ss_labelled(.Run, .Some(text), .Command))
+    }
+
+    if ss_parse_package_manager(trimmed) is .Some(intent) { return .Some(intent) }
+
+    if ss_package_exec(trimmed) is .Some(rest) {
+        if ss_starts_with_fold(rest, "oxfmt") && ss_ps_boundary_after(rest, 5) {
+            return .Some(ss_labelled(.FormatFiles, .None, .Command))
+        }
+        return .Some(ss_labelled(.Run, .Some(shell_summary_truncate_inline(rest)), .Command))
+    }
+
+    if ss_starts_with_fold(trimmed, "git") && trimmed.len() > 3 {
+        let after = std.text.decode_char(trimmed, 3)
+        if js_space(after.c) {
+            return .Some(ss_labelled(.Git, .Some(shell_summary_truncate_inline(trimmed)), .Git))
+        }
+    }
+    .None
+}
+
+/// Interpret a wrapped shell command line as inert display data.
+pub fn shell_summary_derive_intent(full_command_line: str) -> ShellSummaryIntent {
+    let command = shell_summary_extract_command(full_command_line)
+    if ss_interpret(command) is .Some(intent) { return intent }
+    ss_labelled(.Run, .Some(shell_summary_finalize_title(command)), .Command)
+}

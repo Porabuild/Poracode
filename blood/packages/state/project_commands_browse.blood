@@ -1,0 +1,104 @@
+/// One-shot host directory browsing through the selected connection.
+/// The existing `HostBrowser` owns the exact `browseHostDirectory` procedure
+/// call, strict directory-result parsing and authority retention; this
+/// wrapper exposes a terminal outcome and releases/retires the receipt when
+/// the connection authority changes or the request is cancelled.
+namespace state
+
+pub struct ProjectCommandBrowse {
+    pub browser: HostBrowser = HostBrowser {}
+    pub generation: u64 = 0
+    pub request_generation: u64 = 0
+    pub completed: bool = false
+    pub failed: bool = false
+    pub error: str = ""
+    pub listing: Option<protocol.HostDirectoryListing> = .None
+    pub revision: u64 = 0
+}
+
+pub fn ProjectCommandBrowse.new() -> ProjectCommandBrowse { ProjectCommandBrowse {} }
+
+pub fn ProjectCommandBrowse.browse(
+    mut b: ProjectCommandBrowse, mut c: Connection, path: str,
+) -> bool {
+    if b.browser.token != 0 { b.browser.close(mut c) }
+    b.generation += 1
+    b.request_generation = b.generation
+    b.completed = false
+    b.failed = false
+    b.error = ""
+    b.listing = .None
+    b.revision += 1
+    if c.phase != .Live {
+        b.failed = true
+        b.error = "offline"
+        return false
+    }
+    if !c.can_call("browseHostDirectory") {
+        b.failed = true
+        b.error = "permission_denied"
+        return false
+    }
+    b.browser.begin(mut c, "project-folder", path)
+    if b.browser.token == 0 {
+        b.failed = true
+        b.error = "request_failed"
+        b.revision += 1
+        return false
+    }
+    b.revision += 1
+    true
+}
+
+/// Consume the browse receipt or invalidate it after an authority change.
+/// Returns true once a terminal outcome is available.
+pub fn ProjectCommandBrowse.poll(
+    mut b: ProjectCommandBrowse, mut c: Connection,
+) -> bool {
+    if b.browser.token == 0 || b.completed { return false }
+    if !tree_authority_matches(b.browser.authority, c) {
+        let token = b.browser.token
+        let authority = b.browser.authority
+        if authority.host == c.host_id && authority.client == c.nonce &&
+            authority.endpoint == c.endpoint {
+            if authority.epoch == c.epoch {
+                let _ = c.retract(token)
+            } else {
+                c.retire_epoch(token, authority.epoch)
+            }
+        }
+        b.browser.token = 0
+        b.browser.loading = false
+        b.browser.open = false
+        b.failed = true
+        b.error = "connection-changed"
+        b.completed = true
+        b.revision += 1
+        return true
+    }
+    let before = b.browser.revision
+    b.browser.consume(mut c)
+    if b.browser.revision == before { return false }
+    b.browser.open = false
+    b.failed = b.browser.failed
+    b.error = if b.browser.failed {
+        if !b.browser.error.is_empty() { b.browser.error.clone() }
+        else { "invalid-response" }
+    } else { "" }
+    b.listing = if b.browser.failed { .None } else { b.browser.listing.clone() }
+    b.completed = true
+    b.revision += 1
+    true
+}
+
+/// Release a pending browse receipt and clear the terminal outcome before
+/// another request or on view disposal.
+pub fn ProjectCommandBrowse.cancel(mut b: ProjectCommandBrowse, mut c: Connection) {
+    b.browser.close(mut c)
+    b.generation += 1
+    b.completed = false
+    b.failed = false
+    b.error = ""
+    b.listing = .None
+    b.revision += 1
+}

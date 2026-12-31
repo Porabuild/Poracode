@@ -1,0 +1,159 @@
+namespace protocol
+
+priv fn schema_url(text: str) -> bool {
+    let colon = text.find(":") ?? text.len()
+    if colon == 0 || colon == text.len() || !std.text.is_ascii_alpha(text.byte(0)) { return false }
+    for i in 1..colon {
+        let c = text.byte(i)
+        if !(std.text.is_ascii_alpha(c) || std.text.is_ascii_digit(c) || c == 43 || c == 45 || c == 46) { return false }
+    }
+    let scheme = std.text.ascii_lower_str(text[0..colon].clone())
+    if scheme != "https" && scheme != "http" { return true }
+    (try url(text)).is_ok()
+}
+
+priv fn command_has(item: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    item.get_field(key)?.is_some()
+}
+
+priv fn valid_plugin_name(value: str) -> bool {
+    if value.is_empty() || value.len() > 64 || value.contains("--") || value.contains("..") { return false }
+    for i in 0..value.len() {
+        let byte = value.byte(i)
+        if (byte >= 97 && byte <= 122) || std.text.is_ascii_digit(byte) { continue }
+        if i == 0 || i + 1 == value.len() || (byte != 45 && byte != 46) { return false }
+    }
+    true
+}
+
+priv fn local_plugin(host: str) -> bool {
+    if host == "localhost" || host.ends_with(".localhost") { return true }
+    if host.starts_with("[") && host.ends_with("]") {
+        let parts = host[1..host.len() - 1].clone().split(":")
+        if parts.len() < 3 || parts.len() > 8 { return false }
+        let empty = 0u64
+        for i in 0..parts.len() {
+            if parts[i].is_empty() { empty += 1; continue }
+            if parts[i].len() > 4 || decimal(parts[i]) != (if i + 1 == parts.len() { 1u64 } else { 0u64 }) { return false }
+        }
+        let last = parts[parts.len() - 1]
+        return !last.is_empty() && (empty == 0 || host.contains("::")) && decimal(last) == 1
+    }
+    if !host.starts_with("127.") { return false }
+    let parts = host.split(".")
+    if parts.len() > 4 { return false }
+    for part in parts {
+        if part.is_empty() || (part.len() > 1 && part.byte(0) == 48) || decimal(part) > 255 { return false }
+    }
+    true
+}
+
+priv fn valid_endpoint(check: str, text: str) -> bool {
+    let parsed = url(text) catch { InvalidLink { .. } => return false }
+    if check == "push.web.endpoint-https" { return text.starts_with("https://") }
+    if check == "forge.host.https" {
+        if parsed.scheme != "https" || text.contains("?") || text.contains("#") || trim_js(text) != text { return false }
+    } else if check == "plugin.valid-url" {
+        return parsed.scheme == "https" || local_plugin(parsed.hostname)
+    } else if check == "mcp.valid-url" { return true }
+    let address = trim_js(text)
+    let offset = (address.find("://") ?? address.len()) + 3
+    if offset >= address.len() { return false }
+    let authority = address[offset..address.len()].clone().split("/")[0]
+    let at = authority.rfind("@") ?? authority.len()
+    if at == authority.len() { return true }
+    if check == "forge.host.https" { return false }
+    at == 0 || (at == 1 && authority.byte(0) == 58)
+}
+
+priv fn registration(row: std.json.Cursor) -> bool fails { std.json.Bad, Rejection } {
+    let platform = required(row, "platform")?
+    let mobile = command_has(row, "pushToStartToken")? || command_has(row, "activityTokens")?
+    let web = command_has(row, "webPushSubscription")?
+    let base = command_has(row, "webAppBasePath")?
+    if platform == "web" {
+        return web && base && !mobile && !command_has(row, "deviceToken")? && !command_has(row, "routing")?
+    }
+    !web && !base && (platform != "android" || !mobile)
+}
+
+priv fn range_compatible(row: std.json.Cursor, data: std.json.Cursor) -> bool fails { std.json.Bad } {
+    cursor_range(row.field("fromCursor")?.as_u64()?, row.field("toCursor")?.as_u64()?, data.field("data")?.as_str()?)
+}
+
+priv fn validate_extra(s: Schema, name: str, row: std.json.Cursor) -> bool fails { std.json.Bad, Rejection } {
+    match name {
+        "string.trim" => true
+        "agent-credentials.id-required" => row.str_or("action", "")? != "remove" || !trim_js(row.str_or("credentialId", "")?).is_empty()
+        "agent-plugins.target-required" => {
+            let action = row.str_or("action", "")?
+            (action != "install" && action != "update" && action != "remove") || !trim_js(row.str_or("target", "")?).is_empty()
+        }
+        "forge.host.https" | "plugin.valid-url" | "push.web.endpoint-https" | "model-provider.valid-url" =>
+            valid_endpoint(name, row.as_str()?)
+        "forge.watch.scope-identity" => {
+            let account = row.field("account")?
+            row.field("forge")?.as_str()? == account.field("forge")?.as_str()? &&
+                row.field("host")?.as_str()? == account.field("host")?.as_str()?
+        }
+        "forge.edit.fields" => command_has(row, "title")? || command_has(row, "body")? || command_has(row, "baseBranch")?
+        "git.add-worktree.frozen-source" => {
+            let source = row.get_field("sourceBranch")?.is_some()
+            if !source { return !command_has(row, "ownerToken")? }
+            row.bool_or("createBranch", false)? && !trim_js(row.str_or("branch", "")?).is_empty() &&
+                object_id(row.str_or("startPoint", "")?)
+        }
+        "git.delete-branch.remote-cannot-have-owner" => !command_has(row, "remote")? || !command_has(row, "expectedOwnerToken")?
+        "git.remove-worktree.owner-requires-branch" => !command_has(row, "expectedOwnerToken")? || command_has(row, "expectedBranch")?
+        "mcp.reserved-name" => {
+            // The structural rule has already matched a declared variant.
+            // A null compare-and-set side has no server name. Every object
+            // still passes the reserved-name check, including both CAS sides.
+            if row.kind()? is .Null {return true}
+            let text = std.text.lower(trim_js(row.str_or("name", "")?))
+            text != "browser" && text != "crossagents" && text != "chrome" && text != "computer_use" && text != "poracode"
+        }
+        "mcp.valid-url" => valid_endpoint(name, if row.kind()? is .Str { row.as_str()? } else { row.field("url")?.as_str()? })
+        "model-provider.id-safe" => {
+            let key = row.as_str()?
+            key != "__proto__" && key != "prototype" && key != "constructor"
+        }
+        "plugin.valid-name" => valid_plugin_name(row.as_str()?)
+        // The read response wraps a nullable watch. Non-nullable
+        // requests still have to pass their generated object rule first.
+        "pr-watch.agent-required-when-enabled" => row.kind()? is .Null ||
+            !row.bool_or("watchEnabled", false)? ||
+            (row.field("agentKind")?.kind()? is .Str && row.field("config")?.kind()? is .Object)
+        "push.registration.platform-fields" => registration(row)?
+        "push.routing.identifier-no-controls" => {
+            let text = row.as_str()?
+            for cp in text.chars() { if cp < 32 || cp == 127 { return false } }
+            true
+        }
+        "schedule.automation" => {
+            let beat = row.field("mode")?.field("kind")?.as_str()? == "heartbeat"
+            if !beat && row.field("completionPolicy")?.field("kind")?.as_str()? != "none" { return false }
+            let retry = row.field("retryPolicy")?
+            retry.field("kind")?.as_str()? != "exponential" ||
+                retry.field("maxDelaySeconds")?.as_u64()? >= retry.field("initialDelaySeconds")?.as_u64()?
+        }
+        "schedule.run-state" => command_has(row, "unread")? || command_has(row, "archived")?
+        "schedule.cron" => schedule_cron(row.as_str()?)
+        "schedule.time-zone" => schedule_zone(s, row.as_str()?)
+        "terminal.cursor.output-range" => row.field("fromCursor")?.as_u64()? <= row.field("toCursor")?.as_u64()?
+        "terminal.cursor.output-data-utf16" => {
+            if row.get_field("cursorSync")? is .Some(sync) { range_compatible(sync, row)? } else { true }
+        }
+        "terminal.cursor.ready-range-utf16" => range_compatible(row, row)?
+        "terminal.cursor.baseline-chunk-utf16" => row.field("chunkIndex")?.as_u64()? < row.field("chunkCount")?.as_u64()? && range_compatible(row, row)?
+        "thread.goal.objective.trim" => row.str_or("action", "")? != "edit" || !trim_js(row.str_or("objective", "")?).is_empty()
+        "thread.start.provider-switch" => !command_has(row, "providerSwitch")? ||
+            (!command_has(row, "sessionRef")? && row.str_or("presentationMode", "")? == "gui")
+        "void-envelope.omit-result" | "void-result.omit-field" => !command_has(row, "result")?
+        _ => fail .Version
+    }
+}
+
+pub fn Schema.refine(s: Schema, name: str, row: std.json.Cursor) fails { std.json.Bad, Rejection } {
+    if !validate_extra(s, name, row)? { fail .Invalid }
+}

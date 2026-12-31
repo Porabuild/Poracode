@@ -1,0 +1,126 @@
+namespace state
+
+/// The host is the sole PTY owner. Feed effects are commands to its socket
+/// or presentation updates already installed by the single per-pane Tape.
+priv const TERMINAL_INACTIVITY_MS:u64=10000
+
+priv fn watch_delay(nonce:str,serial:u64,attempt:u64) -> u64 {
+    let policy=SocketReconnectRetry {attempts:attempt,base_ms:500,max_ms:8000}
+    let half=policy.ceiling_ms()/2
+    // The shell supplies a different random client nonce on each boot.
+    // Spread retries within the same upper half-window as the renderer.
+    let key=serial%half
+    for i in 0..nonce.len() {key=(key*257+nonce.byte(i).to_u64())%half}
+    half+key
+}
+
+pub fn Connection.terminal_deadline(s:Connection) -> u64 {
+    if s.socket==0 || s.phase!=.Live {return 0}
+    let earliest=0u64
+    for pane in s.terminals {
+        if pane.due_ms!=0 && (earliest==0 || pane.due_ms<earliest) {earliest=pane.due_ms}
+    }
+    earliest
+}
+
+fn Connection.present_terminal(mut s:Connection,index:u64,effects:[TerminalFeedEffect])
+    fails {protocol.Rejection} {
+    let now=s.clock()
+    let id=s.terminals[index].id.clone()
+    if !s.terminals[index].awaiting_baseline && !s.terminals[index].retrying {
+        s.terminals[index].due_ms=0
+    }
+    for effect in effects {
+        s.terminals[index].route_effect(effect)
+        match effect {
+            .Watch(w)=>{
+                s.next_id=std.num.max(s.next_id,s.terminals[index].watch_serial)
+                s.send_frame(w.encode())?
+                if w.version>0 {s.terminals[index].due_ms=now+TERMINAL_INACTIVITY_MS}
+                else {s.terminals[index].due_ms=0}
+            }
+            .Unwatch=>s.send_frame("{\"type\":\"terminal-unwatch\",\"id\":${std.json.encode(id)}}")?
+            .Ack(frame)=>s.send_frame(frame.clone())?
+            .Error {code,retryable}=>{
+                if retryable && s.terminals[index].retrying {
+                    let delay=watch_delay(s.nonce,s.next_id,s.terminals[index].retry_attempt)
+                    s.terminals[index].due_ms=now+delay
+                } else if !retryable {
+                    s.terminals[index].tape.error=code.clone()
+                    s.terminals[index].tape.error_retryable=false
+                    s.terminals[index].tape.running=false
+                    s.terminals[index].due_ms=0
+                }
+            }
+            _=>{}
+        }
+    }
+    let reply=std.mem.replace(mut s.terminals[index].tape.replies,"")
+    if !reply.is_empty() && s.terminals[index].tape.ready && s.permits("terminal-write") {
+        s.terminal_input(id,reply)?
+    }
+}
+
+/// A wakeup is requested only while a baseline or a bounded retry is due.
+pub fn Connection.tick_terminals(mut s:Connection) fails {protocol.Rejection} {
+    if s.socket==0 || s.phase!=.Live {return}
+    let now=s.clock()
+    for i in 0..s.terminals.len() {
+        let due=s.terminals[i].due_ms
+        if due==0 || due>now {continue}
+        s.terminals[i].due_ms=0
+        let effects=if s.terminals[i].retrying {s.terminals[i].retry_due()}
+            else {s.terminals[i].baseline_expired()}
+        s.present_terminal(i,effects)?
+    }
+}
+
+pub fn Connection.watch_terminal(mut s:Connection,id:str,initial:bool) fails {protocol.Rejection} {
+    let .Some(host)=s.descriptor else {fail .Invalid}
+    if (s.scopes & protocol.scope_bit("terminal:read"))==0 {fail .Scopes}
+    if id.is_empty() {fail .Invalid}
+    if s.awaiting_baseline() {fail .Stale}
+    if s.socket==0 {fail .Transport}
+    // Reserve room for the watch before changing the current subscription.
+    if s.frames.len()>=1024 {fail .Limit}
+    let found=s.terminals.find_index {pane=>pane.id==id}
+    if found.is_none() && s.terminals.len()>=24 {fail .Limit}
+    let version=protocol.terminal_feed_capabilities(host)
+    let index=found??s.terminals.len()
+    let same=found.is_some() && s.terminals[index].connected && s.terminals[index].connection_epoch==s.epoch
+    let allow=if same && s.terminals[index].downgraded_to_v1 {1u64} else {version.cursor_sync}
+    let number=if found.is_none() {s.next_id} else {std.num.max(s.next_id,s.terminals[index].watch_serial)}
+    let can_resume=found.is_some() && !initial && s.terminals[index].cache_valid
+    let generation=if can_resume {s.terminals[index].cache_generation.clone()} else {""}
+    let cursor=if can_resume {s.terminals[index].cache_cursor} else {0u64}
+    let needed=terminal_watch_request(id,allow,number+1,generation,cursor).encode().len()
+    if needed>1048576 {fail .Transport}
+    if needed>4194304-s.frame_bytes {fail .Limit}
+    if found.is_none() {
+        let fresh=TerminalFeed.open(id)
+        let _=fresh.attach_visual()
+        s.terminals.push(move fresh)
+    }
+    s.terminals[index].watch_serial=number
+    let actions:Vec<TerminalFeedEffect>=[]
+    if !same {
+        if initial && found.is_some() {terminal_feed_reset_watched(mut s.terminals[index])}
+        actions=s.terminals[index].open_connection(s.epoch,version)
+    } else {
+        if initial {terminal_feed_reset_watched(mut s.terminals[index])}
+        if terminal_feed_start_watch(mut s.terminals[index]) is .Some(next) {actions.push(.Watch(next))}
+    }
+    s.present_terminal(index,actions)?
+}
+
+pub fn Connection.terminal_message(mut s:Connection,data:str)
+    fails {std.json.Bad,protocol.Rejection} {
+    let frame=protocol.terminal_frame(data)?
+    let .Some(i)=s.terminals.find_index {pane=>pane.id==frame.id} else {return}
+    let prior=s.terminals[i].baseline_progress
+    let actions=s.terminals[i].handle_frame(move frame)
+    if s.terminals[i].awaiting_baseline && s.terminals[i].baseline_progress!=prior {
+        s.terminals[i].due_ms=s.clock()+TERMINAL_INACTIVITY_MS
+    }
+    s.present_terminal(i,actions)?
+}

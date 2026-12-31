@@ -1,0 +1,180 @@
+namespace ui_app
+
+priv fn list_panel(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, hide_title: bool) {
+    v.col("list", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+        list_head(s, mut v, t, small, !hide_title)
+        v.scroll("entries-scroll", ui.Box {
+            h: .Fill, gap: 2.0
+            pad: ui.Insets { left: if small { 12.0 } else { 8.0 }, right: if small { 12.0 } else { 8.0 }, bottom: if small { 86.0 } else { 8.0 } }
+        }) { mut v =>
+            list_body(s, mut v, t, small)
+        }
+    }
+}
+
+priv fn compact_list_bar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let p = s.pullreq.view()
+    let count = protocol.filter_badge_count(p.list_state, p.filters)
+    let filter_label = if count > 0 {
+        s.catalog.text("Filter and sort ({count} active)").to_owned().replace("{count}", "${count}")
+    } else { s.catalog.text("Filter and sort").to_owned() }
+    let glass=utility_glass(t)
+    v.row("bar",ui.Box {h:.Fixed(56.0),align:.Center,gap:10.0,
+        pad:ui.Insets {left:11.2,right:11.2,bottom:12.0}}) {mut v=>
+        v.col("filter-hold",ui.Box {w:.Fixed(44.0)}) {mut v=>
+            utility_circle(mut v,"filter",filter_label,.SlidersHorizontal,t,glass,count>0,.PullRequests(.OpenMenu {menu:"filter"}))
+        }
+        utility_host(s,mut v,t,.PullRequests(.OpenMenu {menu:"host"}))
+        let search_name=if p.search_open {s.catalog.text("Close search")} else {s.catalog.text("Search")}
+        utility_circle(mut v,"search",search_name,if p.search_open {.X} else {.Search},t,glass,false,.PullRequests(.ToggleSearch))
+    }
+}
+
+priv fn pr_rail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let p = s.pullreq.view()
+    v.col("rail", ui.Box {
+        w:.Fixed(48.0),h:.Fill,gap:4.0,align:.Center,
+        pad:ui.Insets {top:if s.surface==.Desktop {32.0} else {8.0},bottom:8.0,left:8.0,right:8.0}
+    }) {mut v=>
+        v.scroll("rows",ui.Box {h:.Fill,align:.Center,gap:4.0}) {mut v=>
+        if p.entries.is_empty() {
+            let marked=poraui.theme.Theme {default:t.surface,..t}
+            action(mut v,"empty",s.catalog.text("Pull requests"),"",marked,ActionStyle {
+                icon:.Some(.GitPullRequest),width:32.0,height:32.0,glyph:16.0,active:true,label:false,center:true
+            },.PullRequests(.Sidebar {visible:true}))
+        } else {
+            let visible = protocol.filter_sort_entries(p.entries, p.query, p.filters, p.sort)
+            let groups = protocol.group_entries(visible)
+            let non_empty: Vec<Vec<protocol.PrEntry>> = []
+            if !groups.authored.is_empty() { non_empty.push(groups.authored) }
+            if !groups.reviewing.is_empty() { non_empty.push(groups.reviewing) }
+            if !groups.others.is_empty() { non_empty.push(groups.others) }
+            let row_index = 0u64
+            let edge = content_edge(s)
+            for gi in 0..non_empty.len() {
+                if gi > 0 {
+                    v.rect("divider-$gi", ui.Box {
+                        w: .Fixed(20.0), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(poraui.ink(edge)) })
+                    })
+                }
+                let list = non_empty[gi]
+                for j in 0..list.len() {
+                    let entry = list[j]
+                    let key = protocol.entry_key(entry)
+                    let pr = entry.summary.pr
+                    let selected = key == p.selected_key
+                    let tone = protocol.pr_status_tone(protocol.merge_facts(pr), pr.is_in_merge_queue && pr.state == "open")
+                    let caption = "#${pr.number} ${pr.title}"
+                    v.stack_at("rail-row", row_index, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
+                        let style = ui.Style {
+                            bg: .Some(if selected { poraui.ink(t.default) } else { ui.Color.clear() })
+                            color: .Some(ui.Color.clear()), hover_bg: .Some(poraui.ink(t.default)), pad: ui.Insets.zero(), radius: 16.0
+                        }
+                        v.button_box("action", caption.clone(), .Fill, .Fill, v.style(style), .PullRequests(.Select { key }))
+                        if selected { v.describe(ui.SELECTABLE | ui.SELECTED, caption) }
+                        else { v.describe(ui.SELECTABLE, caption) }
+                        v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.decorative()
+                            pr_state_icon(s,mut v,"icon",t,pr.state,PrStateFlags {is_draft:pr.is_draft,in_merge_queue:pr.is_in_merge_queue},tone,15.0)
+                        }
+                    }
+                    row_index += 1
+                }
+            }
+        }
+        }
+        compact_action(mut v,"back",s.catalog.text("Return to app"),.ArrowLeft,t,32.0,.PullRequests(.Close))
+        rail_glyph(s,mut v,"show",s.catalog.text("Show sidebar"),.PanelLeftOpen,t,32.0,.PullRequests(.Sidebar {visible:true}))
+    }
+}
+
+priv fn full_sidebar(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32) {
+    v.col("sidebar",ui.Box {w:.Fixed(width),h:.Fill,pad:ui.Insets {bottom:8.0},
+        style:v.style(sidebar_style(s))}) {mut v=>
+        list_panel(s,mut v,t,false,false)
+        v.col("footer",ui.Box {gap:4.0,pad:ui.Insets {left:8.0,right:9.0}}) {mut v=>
+            sidebar_footer_edge(s, mut v, t, 4.0)
+            let label=s.catalog.text("Return to app")
+            let hide=s.catalog.text("Hide sidebar")
+            let spec=ActionStyle {height:32.0,muted:true,size:14.0,glyph:16.0,gap:8.0,face:ui.FACE_REGULAR}
+            action(mut v,"back",label,label,t,ActionStyle {icon:.Some(.ArrowLeft),..spec},.PullRequests(.Close))
+            action(mut v,"hide",hide,hide,t,ActionStyle {icon:.Some(.PanelLeftClose),..spec},.PullRequests(.Sidebar {visible:false}))
+        }
+    }
+}
+
+pub fn pullreq_view(s: Model, mut v: ui.View<Msg>) {
+    let small = compact(s.surface, v.width())
+    let t = if small { phone_theme(s) } else { page_theme(s) }
+    let p = s.pullreq.view()
+    let width = v.width()
+    let height = v.height()
+    v.row("pullreq", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(t.background)) }) }) { mut v =>
+        let has_menu=p.timeline_menu || p.host_menu || p.filter_menu || p.sort_menu || p.checkout_menu || p.state_menu || p.more_menu || p.merge_menu
+        if !has_menu && !p.editing_title && !p.editing_body && !p.review_open && p.merge_method.is_empty() {
+            if s.pr_ask_open() {
+                v.key(.Escape,ui.Mods {},.PrAsk(.Close))
+            } else {
+                let escape=if small && p.search_open && !p.selected {PullRequestsAction.CloseSearch}
+                    else if small && p.selected {PullRequestsAction.Back} else {PullRequestsAction.Close}
+                v.key(.Escape,ui.Mods {},.PullRequests(escape))
+            }
+        }
+        if small {
+            compact_surface(s, mut v, t, width, height)
+        } else {
+            desktop_surface(s, mut v, t, width)
+        }
+    }
+    // Menus are modal sheets on compact and anchored popovers on desktop.
+    if p.host_menu {
+        menu_surface(s,mut v,"pullreq-host",s.catalog.text("Connections"),t,small,width,128.0,false) {mut v=>
+            action(mut v,"current",s.connection.label,s.connection.label,t,
+                ActionStyle {icon:.Some(.Server),trailing:.Some(.Check),height:44.0,active:true},
+                .PullRequests(.CloseMenu))
+        }
+    }
+    if p.timeline_menu {timeline_menu(s,mut v,t,small,width)}
+    if p.filter_menu { filter_menu(s, mut v, t, small, width) }
+    if p.sort_menu { sort_menu(s, mut v, t, small, width) }
+    if p.state_menu { state_menu(s, mut v, t, small, width) }
+    if p.checkout_menu { checkout_menu(s, mut v, t, small, width) }
+    if p.more_menu { more_menu(s, mut v, t, small, width) }
+    if p.merge_menu { merge_menu(s, mut v, t, small, width) }
+    if p.selected && !p.active_merge_method().is_empty() { merge_dialog(s, mut v, t, small) }
+    if p.editing_title || p.editing_body { edit_dialog(s, mut v, t, small) }
+    if p.review_open { review_dialog(s, mut v, t, small) }
+    if p.selected && s.pr_flow.view().activity_ui.stack_confirm != .None { pr_stack_confirm_dialog(s, mut v, t, small) }
+    if !small && s.pr_ask_open() && width < 980.0 { pr_ask_drawer(s, mut v, t) }
+}
+
+priv fn desktop_surface(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, width: f32) {
+    let p = s.pullreq.view()
+    let narrow=if width<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
+    let ask_inline = s.pr_ask_open() && width >= 980.0
+    let ask_w: f32 = if ask_inline { std.f32.clamp(width * 0.32, 320.0, 440.0) } else { 0.0 }
+    v.row("desktop", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+        if narrow {
+            pr_rail(s, mut v, t)
+        } else {
+            full_sidebar(s,mut v,t,std.f32.min(width,350.0))
+        }
+        if !narrow && width<540.0 {return}
+        v.stack("detail", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+            if !p.selected {
+                v.col("empty-detail", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+                    draw_icon(mut v, "icon", .GitPullRequest, 32.0, t.muted, "")
+                    poraui.text(mut v, "title", s.catalog.text("Select a pull request"), t, poraui.Text { size:14.0,face:ui.FACE_MEDIUM,width:.Fill,line_height:20.0,align:.Center })
+                    poraui.text(mut v, "hint", s.catalog.text("Pick one from the list to read it, review its changes, or merge it."), t,
+                        poraui.Text { size: 12.0, muted: true, width:.Fixed(std.f32.min(250.0,width-52.0)),line_height:16.0,align:.Center })
+                }
+            } else {
+                detail_desktop(s, mut v, t, width - ask_w)
+                pr_ask_floating_button(s, mut v, t)
+            }
+        }
+        if ask_inline {
+            pr_ask_panel_desktop(s, mut v, t, ask_w)
+        }
+    }
+}

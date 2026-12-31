@@ -1,0 +1,111 @@
+namespace state
+
+priv fn rw_live_conn(with_contract: bool) -> Connection needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let c = Connection.new()
+    if with_contract {
+        let source = std.sys.Fs.read_text("contracts/v3.schema")?
+        assert c.install_contract(source)
+    }
+    c.phase = .Live
+    c.epoch = 1
+    c.grant.access = "test-access"
+    c.scopes = protocol.ALL_SCOPES
+    c.host_id = "host-a"
+    c.endpoint = "https://host.example.test"
+    c.nonce = "client-a"
+    move c
+}
+
+test "ProjectReposStore coalesces simultaneous reads, keeps stale list on error, distinguishes unsupported host from missing scope, and protects saved settings" {
+    let c = provide { std.sys.Host } { rw_live_conn(true)? }
+    let store = ProjectReposStore.new()
+    let t1 = store.begin_list(mut c, "proj-1")
+    let t2 = store.begin_list(mut c, "proj-1")
+    assert t1 != 0 && t1 == t2
+    let rows: Vec<ProjectRepoEntry> = [
+        ProjectRepoEntry { id: "root", name: "app", path: "/repo", is_root: true, branch: "main" },
+        ProjectRepoEntry { id: "pkg-a", name: "pkg-a", path: "/repo/pkg-a", branch: "main" },
+    ]
+    assert !store.finish_list("proj-1", t1, true, "", false, false, rows)
+    assert store.seen_multi("proj-1")
+    // Invalidate during read sets reread_needed; failed read keeps previous rows
+    let t3 = store.begin_list(mut c, "proj-1")
+    let _ = store.invalidate_host("host-a")
+    assert store.finish_list("proj-1", t3, false, "timeout", false, false, [])
+    let .Some(e1) = store.entry_of("proj-1") else { assert false; return }
+    assert e1.repos.len() == 2 && e1.error == "timeout"
+    // Slow read does not overwrite newer saved setting
+    let t4 = store.begin_list(mut c, "proj-1")
+    store.mark_saved("proj-1")
+    assert store.finish_list("proj-1", t4, true, "", false, false, [])
+    let .Some(e2) = store.entry_of("proj-1") else { assert false; return }
+    assert e2.repos.len() == 2
+    // Missing scope does not mark host as older/unsupported; unsupported host caches until epoch changes
+    c.scopes = 0
+    assert store.begin_list(mut c, "proj-2") == 0
+    let .Some(e_scope) = store.entry_of("proj-2") else { assert false; return }
+    assert !e_scope.unsupported_host
+    c.scopes = protocol.ALL_SCOPES
+    let t5 = store.begin_list(mut c, "proj-2")
+    assert !store.finish_list("proj-2", t5, false, "unsupported", true, false, [])
+    assert store.begin_list(mut c, "proj-2") == 0
+    c.epoch = 2
+    assert store.begin_list(mut c, "proj-2") != 0
+    // Unreachable host refuses calls
+    c.phase = .Disconnected
+    assert store.begin_list(mut c, "proj-3") == 0
+}
+
+test "RepositoryScope, RepoStatusBatch and CheckpointRepositories preserve per-repo isolation and bounded concurrency" {
+    let root = resolve_repository_scope("/work/proj", "/work/proj/", "", false)
+    assert root.is_root && root.repo_path == "/work/proj"
+    let sub = resolve_repository_scope("C:\\Work\\Proj", "c:/work/proj/packages/a/", "C:\\Work\\wt-1", true)
+    assert !sub.is_root && sub.worktree_root == "C:\\Work\\wt-1"
+    // Status batch caps concurrency at 4, skips caller repo, records error & non-repo
+    let batch = RepoStatusBatch.new()
+    let started = batch.schedule(["caller", "r1", "r2", "r3", "r4", "r5"], "caller")
+    assert started.len() == 4 && batch.pending.len() == 1
+    let next = batch.complete("r1", "/r1", false, true, "", 0, 0, "io error")
+    assert next == .Some("r5")
+    let _ = batch.complete("r2", "/r2", true, false, "", 0, 0, "")
+    assert batch.rows.len() == 2 && !batch.rows[0].error.is_empty() && !batch.rows[1].error.is_empty()
+    batch.close()
+    assert !batch.surface_open && batch.inflight.is_empty()
+    // Checkpoint rewind buckets files per repo in project order and keeps removed repos
+    let files: Vec<CheckpointTurnFile> = [
+        CheckpointTurnFile { turn: 1, repo_id: "r1", repo_name: "app", path: "index.ts" },
+        CheckpointTurnFile { turn: 2, repo_id: "gone", repo_name: "legacy", path: "index.ts" },
+        CheckpointTurnFile { turn: 2, repo_id: "r2", repo_name: "lib", path: "index.ts" },
+        CheckpointTurnFile { turn: 3, repo_id: "r1", repo_name: "app", path: "index.ts" },
+    ]
+    let grouped = checkpoint_repositories_for_rewind(["r1", "r2"], files, 2)
+    assert grouped.len() == 3 && grouped[0].repo_id == "r1" && grouped[1].repo_id == "r2" && grouped[2].repo_id == "gone"
+}
+
+test "GitCapabilities, PrMergeAutoDone, PrMergeBaseSync, remote-forge-activity and forge/gh read procedures hold parity" {
+    let empty = derive_git_capabilities(false, true, "main", "origin/main", 0, "https://github.com/a/b", .None)
+    assert !empty.is_repo && !empty.has_remote
+    let gh = derive_git_capabilities(true, true, "feat/x", "origin/feat/x", 0, "git@github.com:org/repo.git", .None)
+    assert gh.is_github && gh.github_owner == "org" && gh.github_repo == "repo" && gh.is_pushed && gh.has_branch
+    let gl = derive_git_capabilities(true, true, "HEAD", "", 0, "https://gitlab.com/org/repo.git", .None)
+    assert !gl.is_github && gl.has_remote && !gl.has_branch && !gl.is_pushed
+    let ahead = derive_git_capabilities(true, false, "main", "origin/main", 2, "", .None)
+    assert !ahead.is_pushed
+    let wt_override = derive_git_capabilities(true, true, "main", "", 0, "", .Some(gh.clone()))
+    assert wt_override.is_github && wt_override.is_pushed
+    assert pr_merge_should_auto_done("merged", false, true) && !pr_merge_should_auto_done("open", false, true)
+    assert pr_merge_should_sync_base("main", "main", false) && !pr_merge_should_sync_base("main", "main", true)
+    // Verify protocol registration and live dispatch for forge/gh/diff reads, pr-watch-check, remote-forge-activity
+    let c = provide { std.sys.Host } { rw_live_conn(false)? }
+    let ops = [
+        "forgeGetPrChecks", "forgeGetPrForBranch", "forgeGetRepository", "forgeListPrs",
+        "forgeListPullRequests", "ghGetPrChecks", "ghGetPrForBranch", "ghListPrs", "getGitDiffBatch",
+    ]
+    for op in ops {
+        assert protocol.procedure(op).is_some()
+        assert call_forge_or_diff_read(mut c, op, "{}") != 0
+    }
+    assert protocol.route("pr-watch-check").is_some()
+    assert call_pr_watch_check(mut c, "{}") != 0
+    assert protocol.replayable_event("remote-forge-activity")
+}

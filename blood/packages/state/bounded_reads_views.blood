@@ -1,0 +1,178 @@
+namespace state
+
+fn bounded_view_index(s: BoundedHistoryStore, view_thread_id: str) -> Option<u64> {
+    for i in 0..s.views.len() {
+        if s.views[i].view_thread_id == view_thread_id { return .Some(i) }
+    }
+    .None
+}
+
+fn bounded_view_ensure(mut s: BoundedHistoryStore, view_thread_id: str) -> u64 {
+    if bounded_view_index(s, view_thread_id) is .Some(index) { return index }
+    s.views.push(BoundedHistoryView { view_thread_id: view_thread_id.clone() })
+    s.views.len() - 1
+}
+
+pub fn bounded_reads_view(store: BoundedHistoryStore, view_thread_id: str) -> Option<BoundedHistoryView> {
+    let .Some(index) = bounded_view_index(store, view_thread_id) else { return .None }
+    .Some(store.views[index].clone())
+}
+
+pub fn bounded_reads_record_tail(mut s: BoundedHistoryStore, c: Connection, view_thread_id: str,
+    host_thread_id: str, meta: protocol.BoundedHistoryMeta, snapshot_seq: u64) -> bool {
+    if meta.negotiation != .Bounded || view_thread_id.is_empty() || host_thread_id.is_empty() { return false }
+    for i in 0..s.tails.len() {
+        if s.tails[i].view_thread_id == view_thread_id { let _ = s.tails.try_remove(i); break }
+    }
+    s.next_tail += 1
+    let owner = CatalogAuthority.capture(c)
+    s.tails.push(BoundedHistoryTail {
+        id: s.next_tail, owner, origin: c.origin.clone(), view_thread_id: view_thread_id.clone(),
+        thread_id: host_thread_id.clone(), cursor: meta.completed_turns_cursor.clone(),
+        proof_reads: protocol.READS.clone(), snapshot_seq, compact_details: meta.compact_details
+    })
+    while s.tails.len() > BOUNDED_HISTORY_MAX_TAILS { let _ = s.tails.try_remove(0); }
+    true
+}
+
+/// Record a page against the view id convention: projected paired-host ids
+/// unproject through the existing sidebar mapping; plain ids stay unchanged.
+pub fn bounded_reads_record_tail_for(mut s: BoundedHistoryStore, c: Connection, account: str,
+    view_thread_id: str, meta: protocol.BoundedHistoryMeta, snapshot_seq: u64) -> bool {
+    let .Some(host_thread_id) = prompt_index_host_thread_id(account, view_thread_id) else { return false }
+    bounded_reads_record_tail(mut s, c, view_thread_id, host_thread_id, meta, snapshot_seq)
+}
+
+pub fn bounded_reads_read_tail(mut s: BoundedHistoryStore, c: Connection, view_thread_id: str) -> Option<BoundedHistoryTail> {
+    let index_opt: Option<u64> = for i in 0..s.tails.len() {
+        if s.tails[i].view_thread_id == view_thread_id { break Option.Some(i) }
+    } else { .None }
+    let .Some(index) = index_opt else { return .None }
+    let current = bounded_reads_authority_matches(s.tails[index].owner, s.tails[index].origin, c)
+    if !current {
+        let _ = s.tails.try_remove(index)
+        return .None
+    }
+    .Some(s.tails[index].clone())
+}
+
+pub fn bounded_reads_forget_view(mut s: BoundedHistoryStore, view_thread_id: str) {
+    for i in 0..s.tails.len() {
+        if s.tails[i].view_thread_id == view_thread_id { let _ = s.tails.try_remove(i); break }
+    }
+}
+
+pub fn bounded_reads_forget_thread(mut s: BoundedHistoryStore, desktop_id: str, host_thread_id: str) {
+    bounded_reads_forget_view(mut s, sidebar_rows_remote_thread_id(desktop_id, host_thread_id))
+}
+
+pub fn bounded_reads_forget_server(mut s: BoundedHistoryStore, desktop_id: str) {
+    let prefix = sidebar_rows_remote_thread_id(desktop_id, "")
+    let all = std.mem.replace(mut s.tails, [])
+    let kept: Vec<BoundedHistoryTail> = []
+    for tail in all {
+        if !tail.view_thread_id.starts_with(prefix) { kept.push(tail.clone()) }
+    }
+    s.tails = move kept
+}
+
+fn bounded_advance_tail_cursor(mut s: BoundedHistoryStore, c: Connection, view_thread_id: str,
+    tail_id: u64, cursor: Option<str>) -> bool {
+    let index_opt: Option<u64> = for i in 0..s.tails.len() {
+        if s.tails[i].view_thread_id == view_thread_id { break Option.Some(i) }
+    } else { .None }
+    let .Some(index) = index_opt else { return false }
+    if s.tails[index].id != tail_id { return false }
+    if !bounded_reads_authority_matches(s.tails[index].owner, s.tails[index].origin, c) {
+        let _ = s.tails.try_remove(index)
+        return false
+    }
+    s.tails[index].cursor = cursor.clone()
+    true
+}
+
+fn bounded_reads_notice_equal(left: protocol.RuntimeNotice, right: protocol.RuntimeNotice) -> bool {
+    left.source == right.source && left.reason == right.reason &&
+        left.refused_events == right.refused_events && left.refused_bytes == right.refused_bytes &&
+        left.acknowledged_count == right.acknowledged_count &&
+        left.first_acknowledged_at == right.first_acknowledged_at &&
+        left.last_acknowledged_at == right.last_acknowledged_at
+}
+
+fn bounded_notice_index(s: BoundedHistoryStore, view_thread_id: str) -> Option<u64> {
+    for i in 0..s.notices.len() {
+        if s.notices[i].view_thread_id == view_thread_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn bounded_reads_read_notice(store: BoundedHistoryStore, view_thread_id: str) -> Option<BoundedHistoryNotice> {
+    let .Some(index) = bounded_notice_index(store, view_thread_id) else { return .None }
+    .Some(store.notices[index].clone())
+}
+
+fn bounded_replace_notice_if_authority_changed(mut s: BoundedHistoryStore, view_thread_id: str,
+    owner: CatalogAuthority, origin: str) {
+    let .Some(index) = bounded_notice_index(s, view_thread_id) else { return }
+    let same = prompt_index_owner_equal(s.notices[index].owner, owner) &&
+        s.notices[index].origin == origin
+    if !same { let _ = s.notices.try_remove(index) }
+}
+
+/// Record an authoritative read. Absence of the notice field retains a
+/// confirmed loss notice while clearing an unconfirmed warning; a zero-loss
+/// suspect restart notice clears on a clean read.
+pub fn bounded_reads_notice_read(mut s: BoundedHistoryStore, view_thread_id: str,
+    owner: CatalogAuthority, origin: str, notice: Option<protocol.RuntimeNotice>) {
+    bounded_replace_notice_if_authority_changed(mut s, view_thread_id, owner, origin)
+    let existing = bounded_notice_index(s, view_thread_id)
+    if notice.is_none() {
+        if existing is .Some(index) {
+            let suspect_clear = s.notices[index].notice is .Some(current) &&
+                current.source == "suspect" && current.reason == "unclean-epoch" &&
+                current.refused_events == 0 && current.refused_bytes == 0
+            if suspect_clear {
+                s.notices[index].notice = .None
+                s.notices[index].needs_review = false
+                return
+            }
+            if s.notices[index].needs_review { s.notices[index].needs_review = false }
+            return
+        }
+        s.notices.push(BoundedHistoryNotice {
+            view_thread_id: view_thread_id.clone(), owner: owner.clone(), origin: origin.clone()
+        })
+        return
+    }
+    let .Some(next) = notice.clone() else { return }
+    if existing is .Some(index) {
+        let same_notice = s.notices[index].notice is .Some(current) &&
+            bounded_reads_notice_equal(current, next)
+        if same_notice && !s.notices[index].needs_review { return }
+        s.notices[index].notice = .Some(next)
+        s.notices[index].needs_review = false
+        return
+    }
+    s.notices.push(BoundedHistoryNotice {
+        view_thread_id: view_thread_id.clone(), owner: owner.clone(), origin: origin.clone(),
+        notice: .Some(next), needs_review: false
+    })
+}
+
+pub fn bounded_reads_notice_recovery_needed(mut s: BoundedHistoryStore, view_thread_id: str,
+    owner: CatalogAuthority, origin: str) {
+    bounded_replace_notice_if_authority_changed(mut s, view_thread_id, owner, origin)
+    if bounded_notice_index(s, view_thread_id) is .Some(index) {
+        if s.notices[index].needs_review || s.notices[index].notice.is_some() { return }
+        s.notices[index].needs_review = true
+        return
+    }
+    s.notices.push(BoundedHistoryNotice {
+        view_thread_id: view_thread_id.clone(), owner: owner.clone(), origin: origin.clone(),
+        needs_review: true
+    })
+}
+
+pub fn bounded_reads_clear_notice(mut s: BoundedHistoryStore, view_thread_id: str) {
+    if bounded_notice_index(s, view_thread_id) is .Some(index) { let _ = s.notices.try_remove(index) }
+}

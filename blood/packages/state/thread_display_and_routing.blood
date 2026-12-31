@@ -1,0 +1,375 @@
+/// Syntax highlight UTF-16 byte-bounded LRU cache (`syntaxHighlightCache`),
+/// user-message collapsed height & overflow measurement (`userMessageOverflow`),
+/// handoff extraction model/effort selection (`handoffExtraction`), and remote
+/// thread image readiness routing (`threadImageReadiness`).
+namespace state
+
+// ---- syntaxHighlightCache ----
+
+pub const SYNTAX_HIGHLIGHT_MAX_ENTRIES: u64 = 200
+pub const SYNTAX_HIGHLIGHT_MAX_STRING_BYTES: u64 = 8388608
+
+pub struct SyntaxHighlightCache {
+    pub max_entries: u64 = SYNTAX_HIGHLIGHT_MAX_ENTRIES
+    pub max_string_bytes: u64 = SYNTAX_HIGHLIGHT_MAX_STRING_BYTES
+    pub entries: std.OrderedMap<str, str> = std.OrderedMap.new()
+    pub lru_keys: Vec<str> = []
+    pub string_bytes: u64 = 0
+}
+
+pub fn syntax_highlight_cache_new(max_entries: u64, max_string_bytes: u64) -> SyntaxHighlightCache {
+    SyntaxHighlightCache { max_entries: max_entries, max_string_bytes: max_string_bytes }
+}
+
+priv fn shc_entry_bytes(key: str, html: str) -> u64 {
+    2 * (protocol.utf16_len(key) + protocol.utf16_len(html))
+}
+
+priv fn shc_remove(mut s: SyntaxHighlightCache, key: str) {
+    let removed: Option<str> = s.entries.remove(key)
+    let .Some(html) = removed else { return }
+    let idx = s.lru_keys.find_index { k => k == key }
+    if idx is .Some(i) {
+        let _ = s.lru_keys.try_remove(i)
+    }
+    let charge = shc_entry_bytes(key, html)
+    if s.string_bytes >= charge { s.string_bytes -= charge } else { s.string_bytes = 0 }
+}
+
+pub fn SyntaxHighlightCache.get(mut s: SyntaxHighlightCache, key: str) -> Option<str> {
+    let found: Option<str> = try s.entries.get(key)
+    if found is .Some(_) {
+        let idx = s.lru_keys.find_index { k => k == key }
+        if idx is .Some(i) {
+            let _ = s.lru_keys.try_remove(i)
+        }
+        s.lru_keys.push(key.clone())
+    }
+    found
+}
+
+pub fn SyntaxHighlightCache.set(mut s: SyntaxHighlightCache, key: str, html: str) {
+    shc_remove(mut s, key)
+    let bytes = shc_entry_bytes(key, html)
+    if bytes > s.max_string_bytes || s.max_entries < 1 { return }
+    while s.lru_keys.len() >= s.max_entries || s.string_bytes + bytes > s.max_string_bytes {
+        if s.lru_keys.is_empty() { break }
+        let oldest = s.lru_keys[0].clone()
+        shc_remove(mut s, oldest)
+    }
+    s.entries.insert(key.clone(), html.clone())
+    s.lru_keys.push(key.clone())
+    s.string_bytes += bytes
+}
+
+pub fn SyntaxHighlightCache.delete(mut s: SyntaxHighlightCache, key: str) {
+    shc_remove(mut s, key)
+}
+
+// ---- userMessageOverflow ----
+
+pub const USER_MESSAGE_COLLAPSED_LINE_COUNT: f64 = 4.0
+pub const USER_MESSAGE_FALLBACK_LINE_HEIGHT_RATIO: f64 = 1.375
+pub const USER_MESSAGE_OVERFLOW_EPSILON_PX: f64 = 2.0
+
+@derive(Copy)
+pub struct UserMessageHeightNotifyInput {
+    pub was_first_measure: bool = false
+    pub overflow_changed: bool = false
+    pub next_has_visual_overflow: bool = false
+}
+
+pub fn should_notify_user_message_height_change(input: UserMessageHeightNotifyInput) -> bool {
+    input.overflow_changed || (input.was_first_measure && !input.next_has_visual_overflow)
+}
+
+pub fn has_user_message_visual_overflow(
+    full_height_px: f64,
+    collapsed_height_px: f64,
+    epsilon_px: f64,
+) -> bool {
+    full_height_px - collapsed_height_px > epsilon_px
+}
+
+priv fn umo_parse_leading_float(raw: str) -> Option<f64> {
+    let t = raw.trim()
+    if t.is_empty() { return .None }
+    let i = 0u64
+    let n = t.len()
+    let has_digit = false
+    let has_dot = false
+    if t.byte(i) == '+' || t.byte(i) == '-' { i += 1 }
+    while i < n {
+        let b = t.byte(i)
+        if b >= '0' && b <= '9' {
+            has_digit = true
+            i += 1
+        } else if b == '.' && !has_dot {
+            has_dot = true
+            i += 1
+        } else {
+            break
+        }
+    }
+    if !has_digit { return .None }
+    let num_str = ""
+    num_str.push(t[0..i])
+    let parsed: Option<f64> = try std.num.parse_f64(num_str)
+    parsed
+}
+
+pub fn parse_css_px(value: str) -> Option<f64> {
+    umo_parse_leading_float(value)
+}
+
+pub fn parse_css_line_height(value: str, font_size: f64) -> f64 {
+    let .Some(parsed) = umo_parse_leading_float(value) else {
+        return font_size * USER_MESSAGE_FALLBACK_LINE_HEIGHT_RATIO
+    }
+    if value.trim().ends_with("px") { return parsed }
+    if parsed <= 4.0 { return parsed * font_size }
+    parsed
+}
+
+pub struct ComputedTypography {
+    pub font_size: str = ""
+    pub line_height: str = ""
+}
+
+pub fn collapsed_height_from_computed_style(style: ComputedTypography, line_count: f64) -> f64 {
+    let font_size = parse_css_px(style.font_size) ?? 16.0
+    let line_height = parse_css_line_height(style.line_height, font_size)
+    let lines = if line_count > 0.0 { line_count } else { USER_MESSAGE_COLLAPSED_LINE_COUNT }
+    line_height * lines
+}
+
+pub struct UserMessageCollapsedHeightCache {
+    pub has_cached: bool = false
+    pub cached_font_size: str = ""
+    pub cached_line_height: str = ""
+    pub cached_px: f64 = 0.0
+    pub has_shared: bool = false
+    pub shared_px: f64 = 0.0
+    pub shared_reads: u64 = 0
+}
+
+pub fn user_message_collapsed_height_cache_new() -> UserMessageCollapsedHeightCache {
+    UserMessageCollapsedHeightCache {}
+}
+
+pub fn UserMessageCollapsedHeightCache.get(
+    mut s: UserMessageCollapsedHeightCache,
+    style: ComputedTypography,
+) -> f64 {
+    if s.has_cached && s.cached_font_size == style.font_size && s.cached_line_height == style.line_height {
+        return s.cached_px
+    }
+    let px = collapsed_height_from_computed_style(style, USER_MESSAGE_COLLAPSED_LINE_COUNT)
+    s.has_cached = true
+    s.cached_font_size = style.font_size.clone()
+    s.cached_line_height = style.line_height.clone()
+    s.cached_px = px
+    s.has_shared = true
+    s.shared_px = px
+    px
+}
+
+pub fn UserMessageCollapsedHeightCache.get_shared(
+    mut s: UserMessageCollapsedHeightCache,
+    style: ComputedTypography,
+) -> f64 {
+    if s.has_shared { return s.shared_px }
+    s.shared_reads += 1
+    s.get(style)
+}
+
+pub fn UserMessageCollapsedHeightCache.clear(mut s: UserMessageCollapsedHeightCache) {
+    s.has_cached = false
+    s.cached_font_size = ""
+    s.cached_line_height = ""
+    s.cached_px = 0.0
+    s.has_shared = false
+    s.shared_px = 0.0
+}
+
+// ---- handoffExtraction ----
+
+pub struct HandoffModelEffortsEntry {
+    pub model_id: str = ""
+    pub efforts: Vec<str> = []
+}
+
+pub struct HandoffExtractAgentCaps {
+    pub model_ids: Vec<str> = []
+    pub efforts: Vec<str> = []
+    pub default_effort: str = ""
+    pub model_efforts: Vec<HandoffModelEffortsEntry> = []
+}
+
+pub struct HandoffExtractInput {
+    pub agent_kind: str = ""
+    pub presentation_mode: str = "gui"
+    pub thread_model: str = ""
+    pub thread_effort: str = ""
+    pub source_agent: Option<HandoffExtractAgentCaps> = .None
+    pub hidden_models_by_key: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+}
+
+pub struct HandoffExtractSelection {
+    pub model: str = ""
+    pub effort: str = ""
+}
+
+pub fn handoff_model_visibility_key(agent_kind: str, mode: str) -> str {
+    if mode == "gui" { return agent_kind.clone() }
+    "$agent_kind:$mode"
+}
+
+priv fn he_vec_contains(items: Vec<str>, target: str) -> bool {
+    for it in items {
+        if it == target { return true }
+    }
+    false
+}
+
+/// Resolve the outgoing provider's extraction model and effort, keeping the
+/// thread's own choices when still offered or falling back to the first
+/// visible model and default/first available effort.
+pub fn resolve_handoff_extract_selection(input: HandoffExtractInput) -> HandoffExtractSelection {
+    let .Some(caps) = input.source_agent else {
+        return HandoffExtractSelection { model: input.thread_model.clone(), effort: "" }
+    }
+    let vis_key = handoff_model_visibility_key(input.agent_kind, input.presentation_mode)
+    let hidden_opt: Option<Vec<str>> = try input.hidden_models_by_key.get(vis_key)
+    let hidden: Vec<str> = hidden_opt ?? []
+
+    let visible_models: Vec<str> = []
+    for mid in caps.model_ids {
+        if !he_vec_contains(hidden, mid) {
+            visible_models.push(mid.clone())
+        }
+    }
+    let model = if !input.thread_model.is_empty() {
+        input.thread_model.clone()
+    } else if !visible_models.is_empty() {
+        visible_models[0].clone()
+    } else {
+        ""
+    }
+
+    let eff_override: Option<Vec<str>> = .None
+    for entry in caps.model_efforts {
+        if entry.model_id == model {
+            eff_override = .Some(entry.efforts.clone())
+            break
+        }
+    }
+    let efforts: Vec<str> = eff_override ?? caps.efforts.clone()
+    let effort = if !input.thread_effort.is_empty() && he_vec_contains(efforts, input.thread_effort) {
+        input.thread_effort.clone()
+    } else if !caps.default_effort.is_empty() && he_vec_contains(efforts, caps.default_effort) {
+        caps.default_effort.clone()
+    } else if !efforts.is_empty() {
+        efforts[0].clone()
+    } else {
+        ""
+    }
+    HandoffExtractSelection { model: move model, effort: move effort }
+}
+
+// ---- threadImageReadiness ----
+
+pub struct ImageReadinessServer {
+    pub connection_key: str = ""
+    pub endpoint: str = ""
+    pub transport_kind: str = "direct"
+    pub readiness_owner: str = ""
+}
+
+pub struct ImageReadinessRoutingEnv {
+    pub is_remote_session: bool = false
+    pub bridge_endpoint: Option<str> = .None
+    pub bridge_readiness_owner: Option<str> = .None
+    pub managed_readiness_owner: Option<str> = .None
+    pub servers: Vec<ImageReadinessServer> = []
+}
+
+/// Whether a remote client resolves `remote_server_id`'s thread images through
+/// the bound bridge host rather than a paired server's own image session.
+pub fn uses_bridge_thread_images(env: ImageReadinessRoutingEnv, remote_server_id: Option<str>) -> bool {
+    if !env.is_remote_session { return false }
+    let .Some(rid) = remote_server_id else { return true }
+    for srv in env.servers {
+        if srv.connection_key == rid {
+            return env.bridge_endpoint == .Some(srv.endpoint.clone())
+        }
+    }
+    true
+}
+
+/// Resolve the owning image-readiness key for a thread while keeping absent or
+/// malformed remote owners closed.
+pub fn thread_image_readiness_for(
+    env: ImageReadinessRoutingEnv,
+    remote_server_id: Option<str>,
+    is_managed_thread: bool,
+) -> Option<str> {
+    if remote_server_id is .Some(rid) && rid.is_empty() { return .None }
+    if uses_bridge_thread_images(env, remote_server_id) {
+        return env.bridge_readiness_owner.clone()
+    }
+    if remote_server_id is .Some(rid) {
+        for srv in env.servers {
+            if srv.connection_key == rid {
+                if srv.readiness_owner.is_empty() { return .None }
+                return .Some(srv.readiness_owner.clone())
+            }
+        }
+        return .None
+    }
+    if is_managed_thread { return env.managed_readiness_owner.clone() }
+    .None
+}
+
+@derive(Eq)
+pub enum ImageUploadAdmitRoute {
+    None
+    BoundTarget
+    Bridge
+    PairedServer { connection_key: str }
+}
+
+/// Decide where admitted uploaded local image bytes must be routed.
+pub fn resolve_admit_uploaded_image_route(
+    env: ImageReadinessRoutingEnv,
+    has_bound_target: bool,
+    connection_key: Option<str>,
+) -> ImageUploadAdmitRoute {
+    if has_bound_target { return .BoundTarget }
+    let .Some(key) = connection_key else { return .None }
+    if key.is_empty() { return .None }
+    let matched: Option<ImageReadinessServer> = .None
+    for srv in env.servers {
+        if srv.connection_key == key {
+            matched = .Some(srv.clone())
+            break
+        }
+    }
+    let matches_bridge = match matched {
+        .None => true
+        .Some(srv) => srv.transport_kind != "environment" && env.bridge_endpoint == .Some(srv.endpoint.clone())
+    }
+    if env.bridge_endpoint.is_some() && env.bridge_readiness_owner.is_some() && matches_bridge {
+        return .Bridge
+    }
+    .PairedServer { connection_key: key.clone() }
+}
+
+pub struct ThreadDisplayCaches {
+    pub highlight: SyntaxHighlightCache = syntax_highlight_cache_new(SYNTAX_HIGHLIGHT_MAX_ENTRIES, SYNTAX_HIGHLIGHT_MAX_STRING_BYTES)
+    pub user_overflow: UserMessageCollapsedHeightCache = user_message_collapsed_height_cache_new()
+}
+
+pub fn thread_display_caches_new() -> ThreadDisplayCaches {
+    ThreadDisplayCaches {}
+}

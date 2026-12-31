@@ -1,0 +1,363 @@
+/// Modal UI for moving a conversation to a paired host. Renders nothing when
+/// closed so steady-state frames incur zero layout or allocation work.
+namespace ui_app
+
+priv fn tt_host_capability(c: state.Connection) -> protocol.ThreadTransferCapability {
+    let .Some(env) = c.descriptor else { return protocol.ThreadTransferCapability {} }
+    protocol.thread_transfer_capability_from_capabilities(env.capabilities_raw)
+}
+
+priv fn tt_desktop_id(c: state.Connection) -> str {
+    if c.descriptor is .Some(env) && !env.id.is_empty() { env.id.clone() } else { c.host_id.clone() }
+}
+
+priv fn tt_conn_label(c: state.Connection) -> str {
+    if !c.label.is_empty() { c.label.clone() }
+    else if c.descriptor is .Some(env) && !env.label.is_empty() { env.label.clone() }
+    else { c.host_id.clone() }
+}
+
+priv fn tt_target_online(picked: state.ThreadTransferResolvedTarget, runtime: Vec<state.ThreadTransferRuntimeStatus>) -> bool {
+    if runtime.is_empty() || picked.target.key.is_empty() { return picked.target.online }
+    state.thread_transfer_target_online(picked.target, runtime)
+}
+
+priv fn tt_extract_model(config_json: str) -> str {
+    if config_json.is_empty() { return "" }
+    let parsed: Option<str> = try { .Some(std.json.Cursor.new(config_json).str_or("model", "")?) } catch { std.json.Bad { .. } => .None }
+    parsed ?? ""
+}
+
+priv fn tt_default_agent_config(agent: protocol.ThreadTransferAgent, source_model: str) -> str {
+    let models = protocol.thread_transfer_gui_models_from_capabilities(agent.capabilities)
+    let model = protocol.thread_transfer_resolve_model(models, source_model)
+    if model.is_empty() { return "{}" }
+    "{\"model\":${std.json.encode(model)}}"
+}
+
+priv fn tt_progress_label(cat: state.Catalog, phase: state.ThreadTransferProgressPhase, target_label: str) -> str {
+    match phase {
+        .Stopping => cat.text("Stopping the agent here…").to_owned()
+        .Packaging => cat.text("Packaging the thread…").to_owned()
+        .Transferring => cat.text("Restoring it on {targetLabel}…").to_owned().replace("{targetLabel}", target_label)
+        .Restoring => cat.text("Restoring it on {targetLabel}…").to_owned().replace("{targetLabel}", target_label)
+        .Finishing => cat.text("Finishing…").to_owned()
+    }
+}
+
+priv fn tt_source_project_name(s: Model, project_id: str) -> str {
+    for i in 0..s.connection.workspace.projects.len() {
+        if s.connection.workspace.projects[i].id == project_id {
+            return s.connection.workspace.projects[i].name.clone()
+        }
+    }
+    ""
+}
+
+priv fn tt_dialog_targets(
+    s: Model,
+    mut v: ui.View<Msg>,
+    tt: ThreadTransferUi,
+    t: poraui.theme.Theme,
+    locked: bool,
+    resolved: [state.ThreadTransferResolvedTarget],
+    selected_id: str,
+) {
+    dialog_field(mut v, "targets-field", s.catalog.text("Destination"), t) { mut v =>
+        if resolved.is_empty() {
+            let proj_name = tt_source_project_name(s, tt.source_project_id)
+            let empty_msg = if !proj_name.is_empty() {
+                s.catalog.text("{projectName} isn't set up on another machine yet. Add it there to move this thread.").to_owned()
+                    .replace("{projectName}", proj_name)
+            } else {
+                s.catalog.text("No paired devices yet.").to_owned()
+            }
+            empty_state(s, mut v, "empty", EmptyState { icon: .Some(.ArrowLeftRight), framed: true, body: true },
+                440.0, empty_msg)
+            return
+        }
+        let clear = ui.Color.clear()
+        content_group(s, mut v, "list", ui.Box { w: .Fill }) { mut v =>
+            for i in 0..resolved.len() {
+                if i > 0u64 { content_divider(s, mut v, "divider-$i") }
+                let entry = resolved[i]
+                let online = tt_target_online(entry, tt.runtime_statuses)
+                let active = entry.member.id == selected_id
+                let badge = s.catalog.text(if online { "Online" } else { "Offline" }).to_owned()
+                let state_label = s.catalog.text(if active { "Selected" } else { "Select" }).to_owned()
+                let action_label = "${entry.target.label} · $badge · $state_label"
+                let tone = if online { t.success } else { t.muted }
+                v.stack("target-$i", ui.Box {
+                    w: .Fill, min_h: 48.0,
+                    style: v.style(ui.Style { bg: .Some(if active { poraui.ink(t.surface_secondary) } else { clear }) })
+                }) { mut v =>
+                    if !locked {
+                        v.button_box("pick", action_label, .Fill, .Fill, v.style(ui.Style {
+                            color: .Some(clear), bg: .Some(clear),
+                            hover_bg: .Some(poraui.ink(t.default_hover ?? t.default)),
+                            pressed_bg: .Some(poraui.ink(t.surface_secondary)),
+                            pad: ui.Insets.zero()
+                        }), .ThreadTransfer(.PickTarget { member_id: entry.member.id.clone() }))
+                    }
+                    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }) | (if locked { ui.DISABLED } else { 0u8 }), entry.member.name)
+                    v.row("content", ui.Box { w: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                        v.decorative()
+                        v.col("meta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                            poraui.text(mut v, "host", entry.target.label, t,
+                                poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
+                            poraui.text(mut v, "project", entry.member.name, t,
+                                poraui.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
+                        }
+                        poraui.text(mut v, "state", badge, t, poraui.Text { size: 11.0, line_height: 14.0, color: .Some(tone) })
+                        poraui.text(mut v, "pick-label", state_label, t,
+                            poraui.Text { size: 11.0, line_height: 14.0, face: ui.FACE_MEDIUM, color: .Some(if active { t.accent } else { t.muted }) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn tt_dialog_agents(
+    s: Model,
+    mut v: ui.View<Msg>,
+    tt: ThreadTransferUi,
+    preview: state.ThreadTransferPreviewResult,
+    t: poraui.theme.Theme,
+    locked: bool,
+) {
+    if preview.agents.is_empty() { return }
+    let clear = ui.Color.clear()
+    dialog_field(mut v, "agent-field", s.catalog.text("Agent"), t) { mut v =>
+        content_group(s, mut v, "agents", ui.Box { w: .Fill }) { mut v =>
+            for i in 0..preview.agents.len() {
+                if i > 0u64 { content_divider(s, mut v, "divider-$i") }
+                let agent = preview.agents[i]
+                let active = tt.selected_agent_kind == agent.kind
+                let state_label = s.catalog.text(if active { "Selected" } else { "Select" }).to_owned()
+                let action_label = "${agent.label} · $state_label"
+                v.stack("agent-$i", ui.Box {
+                    w: .Fill, min_h: 38.0,
+                    style: v.style(ui.Style { bg: .Some(if active { poraui.ink(t.surface_secondary) } else { clear }) })
+                }) { mut v =>
+                    if !locked {
+                        v.button_box("pick", action_label, .Fill, .Fill, v.style(ui.Style {
+                            color: .Some(clear), bg: .Some(clear),
+                            hover_bg: .Some(poraui.ink(t.default_hover ?? t.default)),
+                            pressed_bg: .Some(poraui.ink(t.surface_secondary)),
+                            pad: ui.Insets.zero()
+                        }), .ThreadTransfer(.PickAgent { kind: agent.kind.clone(), config: "" }))
+                    }
+                    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }) | (if locked { ui.DISABLED } else { 0u8 }), agent.label)
+                    v.row("content", ui.Box { w: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                        v.decorative()
+                        poraui.text(mut v, "label", agent.label, t,
+                            poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
+                        poraui.text(mut v, "pick-label", state_label, t,
+                            poraui.Text { size: 11.0, line_height: 14.0, face: ui.FACE_MEDIUM, color: .Some(if active { t.accent } else { t.muted }) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn tt_dialog_preview(
+    s: Model,
+    mut v: ui.View<Msg>,
+    tt: ThreadTransferUi,
+    t: poraui.theme.Theme,
+    selected_id: str,
+    target_label: str,
+    selected_online: bool,
+    locked: bool,
+) {
+    v.col("preview", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        v.row("preview-actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            poraui.text(mut v, "label", s.catalog.text("Status").to_owned(), t,
+                poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
+            if tt.chooser.preview_loading {
+                app_button(s, mut v, "cancel-preview", s.catalog.text("Cancel").to_owned(), t,
+                    poraui.Button { variant: .Ghost, size: .Sm }, .ThreadTransfer(.CancelPreview))
+            } else if !tt.chooser.preview_error.is_empty() {
+                app_button(s, mut v, "retry-preview", s.catalog.text("Retry").to_owned(), t,
+                    poraui.Button { variant: .Secondary, size: .Sm, icon: .Some(.RefreshCw), disabled: locked || !selected_online },
+                    .ThreadTransfer(.RetryPreview))
+            } else {
+                app_button(s, mut v, "start-preview", s.catalog.text("Check again").to_owned(), t,
+                    poraui.Button { variant: .Secondary, size: .Sm, icon: .Some(.RefreshCw), disabled: locked || selected_id.is_empty() || !selected_online },
+                    .ThreadTransfer(.StartPreview))
+            }
+        }
+        if tt.chooser.preview_loading {
+            let checking = if !target_label.is_empty() {
+                s.catalog.text("Checking {targetLabel}…").to_owned().replace("{targetLabel}", target_label)
+            } else {
+                s.catalog.text("Checking…").to_owned()
+            }
+            v.row("loading", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                v.describe_live_polite()
+                pixel_loader(s, mut v, "spinner", 14.0, t.muted)
+                poraui.text(mut v, "label", checking, t,
+                    poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            }
+            return
+        }
+        if !tt.chooser.preview_error.is_empty() {
+            inline_alert(s, mut v, "error", InlineAlert { tone: .Warning, compact: true },
+                ui.Box { w: .Fill }, tt.chooser.preview_error)
+            return
+        }
+        let .Some(result) = tt.chooser.preview else { return }
+        if result.project.is_none() {
+            let gone = s.catalog.text("That project is no longer on {targetLabel}.").to_owned()
+                .replace("{targetLabel}", target_label)
+            inline_alert(s, mut v, "missing-project", InlineAlert { tone: .Warning, compact: true },
+                ui.Box { w: .Fill }, gone)
+        }
+        if result.source.has_git {
+            let branch = if result.source.git.branch.is_empty() {
+                s.catalog.text("detached HEAD").to_owned()
+            } else {
+                result.source.git.branch.clone()
+            }
+            let changed = state.plural_text(s.catalog,
+                "{0, plural, one {# changed file} other {# changed files}}",
+                result.source.git.changed_files)
+            poraui.text(mut v, "git-summary", "$branch · $changed", t,
+                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        }
+        if !result.source_agent_ready {
+            let msg = s.catalog.text("{sourceAgentLabel} isn't set up on {targetLabel}. Pick the agent that continues there.").to_owned()
+                .replace("{sourceAgentLabel}", tt.source_agent_kind)
+                .replace("{targetLabel}", target_label)
+            inline_alert(s, mut v, "agent-warning", InlineAlert { tone: .Warning, compact: true },
+                ui.Box { w: .Fill }, msg)
+        }
+        if !result.source.blocker.is_empty() {
+            let permitted = state.thread_transfer_source_blocker_permits(result.source.blocker, tt.stop_first)
+            let msg = if result.source.blocker == "busy" {
+                s.catalog.text("The agent is working. Moving stops it here and resumes the work on {targetLabel}.").to_owned()
+                    .replace("{targetLabel}", target_label)
+            } else {
+                state.thread_transfer_source_blocker_message(result.source.blocker)
+            }
+            inline_alert(s, mut v, "blocker", InlineAlert {
+                tone: if permitted { .Info } else { .Warning }, compact: true
+            }, ui.Box { w: .Fill }, msg)
+            if result.source.blocker == "busy" {
+                app_checkbox(s, mut v, "stop-first", s.catalog.text("Stop and move").to_owned(),
+                    tt.stop_first, t, poraui.Choice { disabled: locked }, .ThreadTransfer(.ToggleStopFirst))
+            }
+        }
+        tt_dialog_agents(s, mut v, tt, result, t, locked)
+    }
+}
+
+priv fn tt_dialog_status(s: Model, mut v: ui.View<Msg>, tt: ThreadTransferUi) {
+    let message = if !tt.error_message.is_empty() {
+        tt.error_message.clone()
+    } else if !tt.precheck_error.is_empty() {
+        tt.precheck_error.clone()
+    } else {
+        tt.status_message.clone()
+    }
+    if message.is_empty() { return }
+    let is_error = !tt.error_message.is_empty() || !tt.precheck_error.is_empty()
+    let tone = if is_error {
+        InlineAlertTone.Danger
+    } else if tt.move_state.stage == .Done {
+        InlineAlertTone.Success
+    } else {
+        InlineAlertTone.Info
+    }
+    inline_alert(s, mut v, "status", InlineAlert { tone, compact: true }, ui.Box { w: .Fill }, message)
+}
+
+pub fn thread_transfer_dialog(s: Model, mut v: ui.View<Msg>) {
+    let tt = s.thread_transfer.view()
+    if !tt.open { return }
+    let t = page_theme(s)
+    let input_t = dialog_input_theme(s, t)
+    let moving = tt.move_state.busy()
+    let recovering = tt.recovery.stage == .Reading
+    let busy = moving || recovering
+    let locked = busy || tt.locks.contains(tt.store_thread_id)
+    let resolved = tt_resolved(tt, s.connection)
+    let selected = state.thread_transfer_select_target(
+        resolved,
+        tt.runtime_statuses,
+        tt.chooser.picked_member_id,
+    )
+    let selected_id = if selected is .Some(item) { item.member.id.clone() } else { "" }
+    let selected_label = if selected is .Some(item) { item.target.label.clone() } else { tt.target_label.clone() }
+    let selected_online = if selected is .Some(item) {
+        tt_target_online(item, tt.runtime_statuses)
+    } else {
+        false
+    }
+    let loaded = tt.chooser.loaded(selected_id, selected_online)
+    let source_cap_ok = protocol.thread_transfer_capability_supports(tt.source_host.capability)
+    let target_cap_ok = tt.target_connection.is_none() || protocol.thread_transfer_capability_supports(tt.target_host.capability)
+    let blocker_ok = if tt.chooser.preview is .Some(res) {
+        state.thread_transfer_source_blocker_permits(res.source.blocker, tt.stop_first)
+    } else {
+        false
+    }
+    let project_ok = if tt.chooser.preview is .Some(res) { res.project.is_some() } else { false }
+    let can_move = !locked && tt.target_connection.is_some() && loaded && project_ok &&
+        blocker_ok && source_cap_ok && target_cap_ok && tt.precheck_error.is_empty()
+    let title = s.catalog.text("Move thread").to_owned()
+    let desc = if tt.source_thread_title.is_empty() {
+        s.catalog.text("Move to another machine").to_owned()
+    } else {
+        tt.source_thread_title.clone()
+    }
+    let panel = poraui.Panel { width: 480.0, gap: 12.0, padding: 20.0 }
+    modal_tone_desc(s, mut v, "thread-transfer-dialog", title, desc, t, panel, .Default, busy, .ThreadTransfer(.Close)) { mut v =>
+        let body_max = std.f32.max(160.0, v.height() - 220.0)
+        v.scroll("body", ui.Box { w: .Fill, max_h: body_max, gap: 12.0 }) { mut v =>
+            if !source_cap_ok {
+                let msg = s.catalog.text("Update {label} to move threads between machines.").to_owned()
+                    .replace("{label}", tt.source_host.label)
+                inline_alert(s, mut v, "source-cap", InlineAlert { tone: .Warning, compact: true },
+                    ui.Box { w: .Fill }, msg)
+            } else if !target_cap_ok {
+                let msg = s.catalog.text("Update {label} to move threads between machines.").to_owned()
+                    .replace("{label}", tt.target_host.label)
+                inline_alert(s, mut v, "target-cap", InlineAlert { tone: .Warning, compact: true },
+                    ui.Box { w: .Fill }, msg)
+            }
+            tt_dialog_targets(s, mut v, tt, t, locked, resolved.view_of(), selected_id)
+            tt_dialog_preview(s, mut v, tt, t, selected_id, selected_label, selected_online, locked)
+            dialog_field(mut v, "continue-field", s.catalog.text("Continue"), t) { mut v =>
+                app_input(s, mut v, "continue", s.catalog.text("Continue where you left off.").to_owned(), tt.continue_prompt.clone(), input_t,
+                    poraui.Input { width: .Fill, disabled: locked }) { move value =>
+                    .ThreadTransfer(.SetContinuePrompt { value: move value })
+                }
+            }
+            let choice = state.thread_transfer_continue_choice(tt.continue_prompt, tt.move_state.interrupted)
+            if choice.automatic {
+                poraui.text(mut v, "auto-continue", s.catalog.text("Continue where you left off.").to_owned(), t,
+                    poraui.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
+            }
+            tt_dialog_status(s, mut v, tt)
+        }
+        v.row("footer", ui.Box { w: .Fill, gap: 8.0, justify: .End, align: .Center }) { mut v =>
+            if moving {
+                dialog_button(s, mut v, "cancel-move", s.catalog.text("Cancel").to_owned(), t,
+                    poraui.Button { variant: .Danger }, .ThreadTransfer(.CancelMove))
+            } else if recovering {
+                dialog_button(s, mut v, "cancel-recovery", s.catalog.text("Cancel").to_owned(), t,
+                    poraui.Button { variant: .Ghost }, .ThreadTransfer(.CancelRecovery))
+            } else {
+                dialog_button(s, mut v, "close", s.catalog.text("Close").to_owned(), t,
+                    poraui.Button { variant: .Ghost }, .ThreadTransfer(.Close))
+                let move_label = s.catalog.text(if tt.stop_first { "Stop and move" } else { "Move thread" }).to_owned()
+                dialog_button(s, mut v, "move", move_label, t,
+                    poraui.Button { variant: .Primary, icon: .Some(.ArrowLeftRight), disabled: !can_move },
+                    .ThreadTransfer(.BeginMove))
+            }
+        }
+    }
+}

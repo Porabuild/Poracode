@@ -1,0 +1,232 @@
+namespace protocol
+
+priv fn pa_test_json_equal(actual: str, expected: str) -> bool {
+    let actual_value: Option<std.json.Value> = try std.json.Value.parse(actual)
+    let expected_value: Option<std.json.Value> = try std.json.Value.parse(expected)
+    let .Some(left) = actual_value else { return false }
+    let .Some(right) = expected_value else { return false }
+    left.encode() == right.encode()
+}
+
+test "procedure access ownership comes from generated metadata and adapters point to generated routes" {
+    let source = provide { std.sys.Host } {
+        std.sys.Fs.read_text("../protocol/remote/v3/generated/ir.json")?
+    }
+    let ir = std.json.Cursor.new(source)
+    let procedures = ir.field("procedures")?
+    let count = 0u64
+    while procedures.next_elem()? is .Some(row) {
+        let name = row.field("name")?.as_str()?
+        let owner = row.field("owner")?.as_str()?
+        let parsed = procedure_access_owner_parse(owner)
+        let .Some(owner_kind) = parsed else { assert false; return }
+        assert procedure_access_owner_name(owner_kind) == owner
+        let ownership = procedure_access_ownership(name)
+        if owner == "none" {
+            assert ownership == .Local
+        } else {
+            assert ownership == .Routed(owner_kind)
+        }
+        assert procedure(name).is_some()
+        count += 1
+    }
+    assert count == 212
+    assert procedure_access_ownership("not-a-procedure") == .Unknown
+    assert procedure_access_owner_parse("unknown-owner").is_none()
+    let adapters = [
+        "dbGetProjectNotes", "dbSetProjectNotes", "getPrWatch", "checkPrWatch",
+        "upsertPrWatch", "upsertForgePrWatch", "deletePrWatch", "syncPrWatchAgent",
+        "dbGetThreadRuntimeItemsPage", "dbGetThreadPromptIndex",
+        "dbTruncateThreadRuntimeAfter", "revertCheckpoint", "dbGetLatestThreadGoalItem",
+        "dbGetThreadCompletedTurns", "dbGetThreadContextUsage", "sendThreadInput",
+        "interruptThread", "controlThreadGoal", "setPendingSteer", "clearPendingSteer",
+        "resolveThreadServerRequest", "writeTerminal", "resizeTerminal", "getSchedules",
+        "getAutomationsSnapshot", "getScheduleRunInbox",
+        "updateScheduleRunState", "cancelScheduleRun", "createSchedule", "updateSchedule",
+        "deleteSchedule", "runScheduleNow", "getScheduleRuns",
+        "startShell", "closeThread", "saveClipboardImage", "saveHandoffContext"
+    ]
+    for name in adapters {
+        assert procedure(name.clone()).is_none()
+        assert procedure_access_ownership(name.clone()) == .Unknown
+        let spec = procedure_access_adapter(name.clone())
+        let .Some(entry) = spec else { assert false; return }
+        if entry.handler == .ShellClose {
+            assert entry.route.is_empty()
+            continue
+        }
+        let route_spec = route(entry.route)
+        let .Some(rt) = route_spec else { assert false; return }
+        assert !rt.dynamic && rt.auth == "bearer" && rt.wire == "json"
+    }
+    assert procedure_access_adapter("controlAcpAuthentication").is_none()
+    assert procedure_access_adapter("getSharedSettings").is_none()
+}
+
+test "procedure access locations scan stamp and unproject without dropping unknown fields" {
+    let location = r#"{"kind":"posix","path":"/remote/project","remoteServerId":"d1"}"#
+    let local = r#"{"kind":"wsl","distro":"Ubuntu","linuxPath":"/work","uncPath":"\\\\wsl$\\Ubuntu\\work","tag":"keep"}"#
+    let payload = "{\"projectLocation\":$location,\"worktreeLocation\":$local,\"custom\":{\"remoteServerId\":\"keep\"},\"skills\":[{\"projectLocation\":$location,\"metadata\":7}]}"
+    let parsed = std.json.Value.parse(payload)?
+    let scan = procedure_access_scan_locations(parsed)?
+    assert scan.owners.len() == 1 && scan.owners[0] == "d1"
+    assert scan.has_local
+    let mixed = "{\"projectLocation\":$location,\"runtime\":{\"kind\":\"posix\",\"path\":\"/two\",\"remoteServerId\":\"d2\"}}"
+    let mixed_scan = procedure_access_scan_locations(std.json.Value.parse(mixed)?)?
+    assert mixed_scan.owners.len() == 2 && mixed_scan.owners[0] == "d1" && mixed_scan.owners[1] == "d2"
+    let unprojected = procedure_access_unproject_payload(payload)?
+    let unprojected_value = std.json.Cursor.new(unprojected)
+    assert unprojected_value.field("projectLocation")?.opt_str("remoteServerId")?.is_none()
+    assert unprojected_value.field("worktreeLocation")?.str_or("tag", "")? == "keep"
+    assert unprojected_value.field("custom")?.str_or("remoteServerId", "")? == "keep"
+    let skills = unprojected_value.field("skills")?
+    let .Some(item) = skills.next_elem()? else { assert false; return }
+    assert item.field("metadata")?.as_u64()? == 7
+    let stamped = procedure_access_stamp_payload(payload, "managed-loopback")?
+    let stamped_value = std.json.Cursor.new(stamped)
+    assert stamped_value.field("projectLocation")?.str_or("remoteServerId", "")? == "d1"
+    assert stamped_value.field("worktreeLocation")?.str_or("remoteServerId", "")? == "managed-loopback"
+    assert stamped_value.field("custom")?.str_or("remoteServerId", "")? == "keep"
+    assert procedure_access_unproject_payload("[]")? == "[]"
+    assert procedure_access_stamp_payload("[]", "managed-loopback")? == "[]"
+    let bad_location = std.json.Value.parse("{\"location\":{\"kind\":\"posix\",\"path\":\"/x\",\"remoteServerId\":5}}")?
+    let invalid_scan: Option<ProcedureAccessLocationScan> = try procedure_access_scan_locations(bad_location)
+    assert invalid_scan.is_none()
+    let invalid_stamp: Option<str> = try procedure_access_stamp_payload(
+        "{\"location\":{\"kind\":\"posix\",\"path\":\"/x\",\"remoteServerId\":5}}", "d1")
+    assert invalid_stamp.is_none()
+    let empty_owner_stamp: Option<str> = try procedure_access_stamp_payload(payload, "")
+    assert empty_owner_stamp.is_none()
+    let invalid_payload: Option<str> = try procedure_access_unproject_payload("{bad")
+    assert invalid_payload.is_none()
+}
+
+test "procedure access projected ids portable references and skill ownership stay canonical" {
+    assert procedure_access_remote_project_id("d1", "p1") == "remote:d1:project:p1"
+    assert procedure_access_remote_thread_id("d1", "t1") == "remote:d1:thread:t1"
+    let thread_id = procedure_access_parse_projected_id("remote:d1:thread:t1", "thread")
+    let .Some(value) = thread_id else { assert false; return }
+    assert value.desktop_id == "d1" && value.remote_id == "t1"
+    assert procedure_access_parse_projected_id("remote:d1:project:p1", "project").is_some()
+    assert procedure_access_parse_projected_id("remote:d1:thread:", "thread").is_none()
+    assert procedure_access_parse_projected_id("remote::thread:t1", "thread").is_none()
+    assert procedure_access_parse_projected_id("remote-local-looking-id", "thread").is_none()
+    assert procedure_access_parse_projected_id("remote:d1:project:p1", "thread").is_none()
+    assert procedure_access_unproject_thread_id("d1", "remote:d1:thread:deleted") == .Some("deleted")
+    assert procedure_access_unproject_thread_id("d2", "remote:d1:thread:deleted").is_none()
+    let portable = "xhost-thread-read:v1.eyJzb3VyY2VIb3N0SWQiOiJob3N0LWEiLCJzb3VyY2VUaHJlYWRJZCI6InRocmVhZC0xIiwiZ3JhbnRJZCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSJ9"
+    let bound = "xhost-thread-read:v2.eyJzb3VyY2VIb3N0SWQiOiJob3N0LWEiLCJzb3VyY2VUaHJlYWRJZCI6InRocmVhZC0xIiwiZ3JhbnRJZCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImJyb2tlckVwb2NoIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwib3duZXIiOiJBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBIiwicmVzcG9uZGVyIjoibWFuYWdlZCIsInByb29mIjoiQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQiJ9"
+    assert procedure_access_portable_cross_host_reference(portable)
+    assert procedure_access_portable_cross_host_reference(bound)
+    assert !procedure_access_portable_cross_host_reference("xhost-thread-read:v3.$portable")
+    assert !procedure_access_portable_cross_host_reference(portable.replace("eyJ", "eyj"))
+    let short = "xhost-thread-read:v1.eyJzb3VyY2VIb3N0SWQiOiJob3N0LWEifQ"
+    assert !procedure_access_portable_cross_host_reference(short)
+    let remote_loc = r#"{"kind":"posix","path":"/remote","remoteServerId":"d1"}"#
+    let ok_payload = "{\"skills\":[{\"projectLocation\":$remote_loc,\"sourcePath\":\"/a\"}]}"
+    assert procedure_access_skill_locations_belong(std.json.Value.parse(ok_payload)?, "d1", "d1")
+    assert !procedure_access_skill_locations_belong(std.json.Value.parse(ok_payload)?, "d1", "other")
+    assert !procedure_access_skill_locations_belong(std.json.Value.parse(ok_payload)?, "d1", "")
+    let local_source = "{\"skills\":[{\"projectLocation\":$remote_loc,\"sourceProjectLocation\":{\"kind\":\"posix\",\"path\":\"/local\"}}]}"
+    assert !procedure_access_skill_locations_belong(std.json.Value.parse(local_source)?, "d1", "d1")
+    let bad_source = "{\"skills\":[{\"projectLocation\":$remote_loc,\"sourceProjectLocation\":\"/not/a/location\"}]}"
+    assert !procedure_access_skill_locations_belong(std.json.Value.parse(bad_source)?, "d1", "d1")
+    let split = "{\"skills\":[{\"projectLocation\":$remote_loc,\"sourceProjectLocation\":{\"kind\":\"posix\",\"path\":\"/other\",\"remoteServerId\":\"d2\"}}]}"
+    assert !procedure_access_skill_locations_belong(std.json.Value.parse(split)?, "d1", "d1")
+    let bad_skill = "{\"skills\":[7]}"
+    assert !procedure_access_skill_locations_belong(std.json.Value.parse(bad_skill)?, "d1", "d1")
+}
+
+test "procedure access projects thread mention ids in live runtime events" {
+    let input = r#"{"type":"thread-runtime-event","threadId":"remote-thread","event":{"type":"item.started","threadId":"remote-thread","itemId":"user-1","itemType":"user_message","payload":{"content":[{"kind":"thread","threadId":"remote-source","title":"Source"}]}}}"#
+    let expected = r#"{"type":"thread-runtime-event","threadId":"remote:d1:thread:remote-thread","event":{"type":"item.started","threadId":"remote:d1:thread:remote-thread","itemId":"user-1","itemType":"user_message","payload":{"content":[{"kind":"thread","threadId":"remote:d1:thread:remote-source","title":"Source"}]}}}"#
+    assert pa_test_json_equal(procedure_access_project_thread_event("d1", input)?, expected)
+}
+
+test "procedure access keeps already-projected thread mention ids intact" {
+    let foreign = r#"{"kind":"thread","threadId":"remote:d2:thread:foreign","title":"Foreign"}"#
+    let input = "{\"type\":\"thread-runtime-event\",\"threadId\":\"remote-thread\",\"event\":{\"type\":\"item.started\",\"threadId\":\"remote-thread\",\"itemId\":\"user-1\",\"itemType\":\"user_message\",\"payload\":{\"content\":[$foreign]}}}"
+    let expected = "{\"type\":\"thread-runtime-event\",\"threadId\":\"remote:d1:thread:remote-thread\",\"event\":{\"type\":\"item.started\",\"threadId\":\"remote:d1:thread:remote-thread\",\"itemId\":\"user-1\",\"itemType\":\"user_message\",\"payload\":{\"content\":[$foreign]}}}"
+    assert pa_test_json_equal(procedure_access_project_thread_event("d1", input)?, expected)
+    let portable = "xhost-thread-read:v1.eyJzb3VyY2VIb3N0SWQiOiJob3N0LWEiLCJzb3VyY2VUaHJlYWRJZCI6InRocmVhZC0xIiwiZ3JhbnRJZCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSJ9"
+    let portable_input = "{\"type\":\"thread-runtime-event\",\"threadId\":\"remote-thread\",\"event\":{\"type\":\"item.started\",\"threadId\":\"remote-thread\",\"itemId\":\"user-1\",\"itemType\":\"user_message\",\"payload\":{\"content\":[{\"kind\":\"thread\",\"threadId\":\"$portable\",\"title\":\"Portable\"}]}}}"
+    let projected = procedure_access_project_thread_event("d1", portable_input)?
+    assert projected.contains(portable)
+}
+
+test "procedure access projects thread mention ids inside pending-steer events" {
+    let input = r#"{"type":"thread-pending-steer","threadId":"remote-thread","pending":{"id":"steer-1","prompt":"[thread mention] …","stagedAt":1,"segments":[{"kind":"thread","threadId":"remote-source","title":"Source"}]}}"#
+    let expected = r#"{"type":"thread-pending-steer","threadId":"remote:d1:thread:remote-thread","pending":{"id":"steer-1","prompt":"[thread mention] …","stagedAt":1,"segments":[{"kind":"thread","threadId":"remote:d1:thread:remote-source","title":"Source"}]}}"#
+    assert pa_test_json_equal(procedure_access_project_thread_event("d1", input)?, expected)
+}
+
+test "procedure access projects queued follow-up mentions without changing cancellation ids" {
+    let input = r#"{"type":"thread-follow-up-queue","threadId":"remote-thread","queue":{"paused":true,"items":[{"id":"queue-item","prompt":"See source","stagedAt":1,"segments":[{"kind":"thread","threadId":"remote-source","title":"Source"}]}]}}"#
+    let expected = r#"{"type":"thread-follow-up-queue","threadId":"remote:d1:thread:remote-thread","queue":{"paused":true,"items":[{"id":"queue-item","prompt":"See source","stagedAt":1,"segments":[{"kind":"thread","threadId":"remote:d1:thread:remote-source","title":"Source"}]}]}}"#
+    assert pa_test_json_equal(procedure_access_project_thread_event("d1", input)?, expected)
+}
+
+test "procedure access projects runtime items and queue snapshots" {
+    let items = r#"[{"id":"user-1","type":"user_message","state":"completed","payload":{"content":[{"kind":"thread","threadId":"remote-source","title":"Source"}]},"streams":{}}]"#
+    let items_expected = r#"[{"id":"user-1","type":"user_message","state":"completed","payload":{"content":[{"kind":"thread","threadId":"remote:d1:thread:remote-source","title":"Source"}]},"streams":{}}]"#
+    assert pa_test_json_equal(procedure_access_project_runtime_items("d1", items)?, items_expected)
+    let queue = r#"{"paused":false,"items":[{"id":"item","prompt":"See source","stagedAt":1,"segments":[{"kind":"thread","threadId":"source","title":"Source"}]}]}"#
+    let queue_expected = r#"{"paused":false,"items":[{"id":"item","prompt":"See source","stagedAt":1,"segments":[{"kind":"thread","threadId":"remote:d1:thread:source","title":"Source"}]}]}"#
+    assert pa_test_json_equal(procedure_access_project_follow_up_queue("d1", queue)?, queue_expected)
+    assert procedure_access_project_follow_up_queue("d1", "null")? == "null"
+}
+
+test "procedure access unwraps adapter domains and projects derived history results" {
+    assert procedure_access_adapter_result("getSchedules",
+        r#"{"schedules":[{"id":"s1"}]}"#, "", "d1")? == r#"[{"id":"s1"}]"#
+    assert procedure_access_adapter_result("checkPrWatch", r#"{"ok":true}"#, "", "d1")? == ""
+    assert procedure_access_adapter_result("deletePrWatch", r#"{"ok":true}"#, "", "d1")? == ""
+    assert procedure_access_adapter_result("syncPrWatchAgent", r#"{"ok":true}"#, "", "d1")? == ""
+    assert procedure_access_adapter_result("deleteSchedule", r#"{"ok":true}"#, "", "d1")? == ""
+    let watch_raw = r#"{"watch":{"projectId":"remote-project","prNumber":465}}"#
+    let forge_watch = procedure_access_adapter_result("upsertForgePrWatch", watch_raw,
+        "projected-project", "d1")?
+    assert pa_test_json_equal(forge_watch, r#"{"projectId":"projected-project","prNumber":465}"#)
+    let missing_watch: Option<str> = try procedure_access_adapter_result("upsertPrWatch",
+        r#"{}"#, "projected-project", "d1")
+    assert missing_watch.is_none()
+    let snapshot = r#"{"schedules":[],"runs":[],"unreadCount":0}"#
+    assert pa_test_json_equal(procedure_access_adapter_result("getAutomationsSnapshot",
+        snapshot, "", "d1")?, snapshot)
+    assert procedure_access_adapter_result("getScheduleRunInbox",
+        r#"{"runs":[{"id":"r"}]}"#, "", "d1")? == r#"[{"id":"r"}]"#
+    assert procedure_access_adapter_result("getScheduleRuns",
+        r#"{"runs":[{"id":"r"}]}"#, "", "d1")? == r#"[{"id":"r"}]"#
+    assert procedure_access_adapter_result("updateScheduleRunState",
+        r#"{"run":null}"#, "", "d1")? == "null"
+    assert procedure_access_adapter_result("updateScheduleRunState",
+        r#"{"run":{"id":"r"}}"#, "", "d1")? == r#"{"id":"r"}"#
+    assert procedure_access_adapter_result("cancelScheduleRun",
+        r#"{"cancelled":true}"#, "", "d1")? == "true"
+    assert procedure_access_adapter_result("cancelScheduleRun", r#"{}"#, "", "d1")? == "false"
+    let bad_cancel: Option<str> = try procedure_access_adapter_result("cancelScheduleRun",
+        r#"{"cancelled":1}"#, "", "d1")
+    assert bad_cancel.is_none()
+    for name in ["createSchedule", "updateSchedule", "runScheduleNow"] {
+        assert procedure_access_adapter_result(name,
+            r#"{"schedules":[],"schedule":{"id":"s"}}"#, "", "d1")? == r#"{"id":"s"}"#
+        let missing: Option<str> = try procedure_access_adapter_result(name,
+            r#"{"schedules":[]}"#, "", "d1")
+        assert missing.is_none()
+    }
+    let revert = r#"{"outcome":"completed","replayed":false,"turns":2}"#
+    assert pa_test_json_equal(procedure_access_adapter_result("revertCheckpoint",
+        revert, "", "d1")?, revert)
+    let history = r#"{"runtimeItems":[{"id":"u","type":"user_message"},{"id":"g1","type":"goal"},{"id":"g2","type":"goal"}],"contextUsage":{"usedTokens":3,"maxTokens":10}}"#
+    assert pa_test_json_equal(procedure_access_adapter_result("dbGetLatestThreadGoalItem",
+        history, "", "d1")?, r#"{"id":"g2","type":"goal"}"#)
+    assert procedure_access_adapter_result("dbGetThreadContextUsage",
+        history, "", "d1")? == r#"{"usedTokens":3,"maxTokens":10}"#
+    let turns_page = r#"{"completedTurns":[{"startedAt":"s1","endedAt":"e1","anchorItemId":"a"},{"startedAt":"s2","endedAt":"e2","anchorItemId":null}]}"#
+    let turns = procedure_access_history_turns(turns_page)?
+    assert turns.len() == 2u64 && turns[0].anchor == .Some("a") && turns[1].anchor.is_none()
+    let encoded_turns = procedure_access_completed_turns_result(turns)
+    assert encoded_turns == r#"[{"startedAt":"s1","endedAt":"e1","anchorItemId":"a"},{"startedAt":"s2","endedAt":"e2","anchorItemId":null}]"#
+    let bad_turns: Option<Vec<CompletedTurn>> = try procedure_access_history_turns(r#"{}"#)
+    assert bad_turns.is_none()
+}

@@ -1,0 +1,236 @@
+namespace state
+
+test "model choice never mints through an exact member pick and drops an existing record" {
+    let caps = mcz_encoded_caps()
+    let state = mcz_thread("agent", "{\"model\":\"solo\",\"effort\":\"\",\"fast\":false,\"mode\":\"plan\",\"approvalPolicy\":\"never\",\"sandboxMode\":\"off\",\"browserMcp\":true}", caps)
+    let outcome = model_choice_thread_pick(state, "pair-alpha-y", "exact")
+    assert outcome.changed && mcz_no_binding(outcome.config)
+    let cfg = protocol.model_choice_config_parse(outcome.config)
+    assert cfg.model == "pair-alpha-y" && cfg.mode == .Some("plan") && cfg.approval_policy == .Some("never")
+    let outcome_cursor = std.json.Cursor.new(outcome.config.clone())
+    assert outcome_cursor.field("sandboxMode")?.as_str()? == "off"
+    assert outcome_cursor.field("browserMcp")?.as_bool()?
+    let stamped_config = "{\"model\":\"pair-alpha-y\",\"effort\":\"\",\"fast\":false,\"mode\":\"plan\",\"selectionBinding\":{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"agent\",\"presentationMode\":\"gui\"},\"model\":\"pair-alpha-y\",\"inertValues\":{\"effort\":\"\",\"fast\":false}}}"
+    let stamped = mcz_thread("agent", stamped_config, caps)
+    let changed = model_choice_thread_pick(stamped, "pair-alpha-x", "exact")
+    assert changed.changed && mcz_no_binding(changed.config)
+    let cfg2 = protocol.model_choice_config_parse(changed.config)
+    assert cfg2.model == "pair-alpha-x" && cfg2.mode == .Some("plan")
+}
+
+test "model choice drops the record as a binding-only persist on a same-UID exact member re-pick" {
+    let config = "{\"model\":\"pair-alpha-y\",\"effort\":\"\",\"fast\":false,\"selectionBinding\":{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"agent\",\"presentationMode\":\"gui\"},\"model\":\"pair-alpha-y\",\"inertValues\":{\"effort\":\"\",\"fast\":false}}}"
+    let outcome = model_choice_thread_pick(mcz_thread("agent", config, mcz_encoded_caps()), "pair-alpha-y", "exact")
+    assert outcome.changed && mcz_no_binding(outcome.config)
+    let cfg = protocol.model_choice_config_parse(outcome.config)
+    assert cfg.model == "pair-alpha-y" && cfg.effort == .Some("") && cfg.fast == .Some(false)
+}
+
+test "model choice keeps own false and empty carriers through the composer selections" {
+    let caps = mcz_encoded_caps()
+    let state = mcz_thread("agent", "{\"model\":\"pair-alpha-x\",\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"thinking\":false}", caps)
+    let controls = model_choice_thread_controls(state)
+    let toggle = mcz_fast_toggle(controls)
+    assert toggle is .Some(fast) && !fast.is_selected
+    assert mcz_control_of(controls, .EffortContext) is .None
+    let outcome = model_choice_thread_pick(state, "pair-beta-x", "exact")
+    assert outcome.changed && mcz_no_binding(outcome.config)
+    let cfg = protocol.model_choice_config_parse(outcome.config)
+    assert cfg.model == "pair-beta-x" && cfg.effort == .Some("") && cfg.context_size == .Some("")
+    assert cfg.fast == .Some(false) && cfg.thinking == .Some(false)
+}
+
+test "model choice keeps an unresolvable raw pick effect-free" {
+    let state = mcz_thread("agent", "{\"model\":\"pair-alpha-x\",\"effort\":\"\",\"fast\":false}", mcz_encoded_caps())
+    let outcome = model_choice_thread_pick(state, "ghost-model", "exact")
+    assert outcome.rejected && !outcome.changed && !outcome.has_preference && !outcome.toast.is_empty()
+}
+
+test "model choice persists a record drop for a raw same-UID re-pick and skips a no-record re-pick" {
+    let caps = r#"{"models":[{"id":"only","label":"Only"}],"efforts":[],"modelEfforts":{},"modelContextSizes":{"only":["128k"]},"contextSizes":[{"id":"128k","label":"128k"}],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"direct","presentationMode":"gui","settingDefs":[]}"#
+    let base = "{\"model\":\"only\",\"effort\":\"\",\"contextSize\":\"128k\",\"fast\":false,\"thinking\":false}"
+    let stamped_config = "{\"model\":\"only\",\"effort\":\"\",\"contextSize\":\"128k\",\"fast\":false,\"thinking\":false,\"selectionBinding\":{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"raw\",\"presentationMode\":\"gui\"},\"model\":\"only\",\"inertValues\":{\"fast\":false}}}"
+    let stamped = mcz_thread("raw", stamped_config, caps)
+    let outcome = model_choice_thread_pick(stamped, "only", "exact")
+    assert outcome.changed && mcz_no_binding(outcome.config)
+    let cfg = protocol.model_choice_config_parse(outcome.config)
+    assert cfg.model == "only" && cfg.effort == .Some("") && cfg.context_size == .Some("128k")
+    assert cfg.fast == .Some(false) && cfg.thinking == .Some(false)
+    let plain = mcz_thread("raw", base, caps)
+    let untouched = model_choice_thread_pick(plain, "only", "exact")
+    assert !untouched.changed && !untouched.has_preference
+}
+
+test "model choice revokes only the touched axis on a same-value effort edit" {
+    let record = "{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"agent\",\"presentationMode\":\"gui\"},\"model\":\"pair-alpha-x\",\"inertValues\":{\"effort\":\"high\",\"fast\":true}}"
+    let config = "{\"model\":\"pair-alpha-x\",\"effort\":\"high\",\"fast\":true,\"selectionBinding\":$record}"
+    let state = mcz_thread("agent", config, mcz_config_bound_caps())
+    let controls = model_choice_thread_controls(state)
+    assert mcz_control_of(controls, .EffortContext) is .Some(_)
+    let outcome = model_choice_thread_effort(state, "high")
+    assert outcome.changed
+    let cfg = protocol.model_choice_config_parse(outcome.config)
+    assert cfg.effort == .Some("high")
+    let binding_raw = mcz_binding_raw(outcome.config)
+    let binding = std.json.Cursor.new(binding_raw)
+    let inert = binding.field("inertValues")?
+    assert inert.get_field("effort")?.is_none() && inert.field("fast")?.as_bool()?
+}
+
+test "model choice drops the record when a same-value edit empties it" {
+    let record = "{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"agent\",\"presentationMode\":\"gui\"},\"model\":\"pair-alpha-x\",\"inertValues\":{\"effort\":\"high\"}}"
+    let config = "{\"model\":\"pair-alpha-x\",\"effort\":\"high\",\"selectionBinding\":$record}"
+    let outcome = model_choice_thread_effort(mcz_thread("agent", config, mcz_config_bound_caps()), "high")
+    assert outcome.changed && mcz_no_binding(outcome.config)
+    assert protocol.model_choice_config_parse(outcome.config).effort == .Some("high")
+}
+
+test "model choice skips a matching family-row retain and persists a stale drop" {
+    let caps = mcz_encoded_caps()
+    let record = "{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"agent\",\"presentationMode\":\"gui\"},\"model\":\"pair-alpha-y\",\"inertValues\":{\"effort\":\"\",\"fast\":false}}"
+    let config = "{\"model\":\"pair-alpha-y\",\"effort\":\"\",\"fast\":false,\"selectionBinding\":$record}"
+    let outcome = model_choice_thread_pick(mcz_thread("agent", config, caps), "pair-alpha-x", "family")
+    assert !outcome.changed && !outcome.has_preference
+    let stale_config = "{\"model\":\"pair-alpha-y\",\"effort\":\"\",\"fast\":false,\"selectionBinding\":{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"agent\",\"presentationMode\":\"terminal\"},\"model\":\"pair-alpha-y\",\"inertValues\":{\"effort\":\"\",\"fast\":false}}}"
+    let stale = model_choice_thread_pick(mcz_thread("agent", stale_config, caps), "pair-alpha-x", "family")
+    assert stale.changed && mcz_no_binding(stale.config)
+    assert protocol.model_choice_config_parse(stale.config).model == "pair-alpha-y"
+}
+
+test "model choice mints with the thread actual instance id" {
+    let state = model_choice_prepare_thread(ModelChoiceThreadInput {
+        agent_kind: "agent", agent_label: "Agent", presentation_mode: "gui",
+        config: "{\"model\":\"solo\",\"effort\":\"\",\"fast\":false}",
+        capabilities: mcz_encoded_caps(), agent_instance_id: .Some("inst-9")
+    })
+    let outcome = model_choice_thread_pick(state, "pair-alpha-x", "family")
+    assert outcome.changed
+    let binding_raw = mcz_binding_raw(outcome.config)
+    let binding = std.json.Cursor.new(binding_raw)
+    let owner = binding.field("owner")?
+    assert owner.field("agentInstanceId")?.as_str()? == "inst-9"
+}
+
+test "model choice routes a registered family selector edit through the same seam" {
+    let caps = mcz_encoded_caps()
+    let state = model_choice_prepare_thread(ModelChoiceThreadInput {
+        agent_kind: "binding-seam-pair", agent_label: "Agent", presentation_mode: "gui",
+        config: "{\"model\":\"pair-alpha-x\",\"effort\":\"\",\"fast\":false}", capabilities: caps.clone(),
+        provider_spec: protocol.ModelChoiceProviderSpec { kind: "binding-seam-pair", model_family_selector: true }
+    })
+    let controls = model_choice_thread_controls(state)
+    let paired = model_choice_append_family_controls(controls, caps, "{\"model\":\"pair-alpha-x\",\"effort\":\"\",\"fast\":false}", "binding-seam-pair", false)
+    let mut_paired = 0u64
+    for control in paired { if control.kind is .EffortContext && control.family_selection is .Some(_) { mut_paired += 1 } }
+    assert mut_paired == 1
+    let outcome = model_choice_thread_selector(state, "lead", "beta")
+    assert outcome.changed
+    let cfg = protocol.model_choice_config_parse(outcome.config)
+    assert cfg.model == "pair-beta-x"
+    let binding_raw = mcz_binding_raw(outcome.config)
+    let binding = std.json.Cursor.new(binding_raw)
+    assert binding.field("owner")?.field("agentKind")?.as_str()? == "binding-seam-pair"
+    assert binding.field("model")?.as_str()? == "pair-beta-x"
+    let inert = binding.field("inertValues")?
+    assert inert.field("effort")?.as_str()?.is_empty() && !inert.field("fast")?.as_bool()?
+}
+
+priv fn mcz_pair_caps() -> str {
+    r#"{"models":[{"id":"solo","label":"Solo"},{"id":"pair-alpha-x","label":"Fusion (Alpha + X)"},{"id":"pair-alpha-y","label":"Fusion (Alpha + Y)"}],"efforts":["low","high"],"modelEfforts":{"solo":["low","high"],"pair-alpha-x":["low","high"],"pair-alpha-y":["low","high"]},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"gui","settingDefs":[],"presentationCapabilities":{"gui":{"models":[{"id":"pair-alpha-x","label":"Fusion (Alpha + X)"},{"id":"pair-alpha-y","label":"Fusion (Alpha + Y)"}],"efforts":["low","high"],"modelEfforts":{"pair-alpha-x":["low","high"],"pair-alpha-y":["low","high"]},"modelFamilies":[{"model":"pair-alpha-x","label":"Fusion","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"pair-alpha-x","selections":{"lead":"alpha","sidekick":"x"}},{"model":"pair-alpha-y","selections":{"lead":"alpha","sidekick":"y"}}]}],"fastModels":["pair-alpha-x","pair-alpha-y"]}}}"#
+}
+
+test "model choice keeps independent carriers when picking a sibling pair" {
+    let state = mcz_thread("agent", "{\"model\":\"pair-alpha-x\",\"effort\":\"high\",\"fast\":true}", mcz_pair_caps())
+    let controls = model_choice_thread_controls(state)
+    assert controls.len() == 3
+    let outcome = model_choice_thread_pick(state, "pair-alpha-y", "exact")
+    assert outcome.changed
+    let cfg = protocol.model_choice_config_parse(outcome.config)
+    assert cfg.model == "pair-alpha-y" && cfg.effort == .Some("high") && cfg.fast == .Some(true)
+}
+
+test "model choice treats a projected family-row click inside the family as a no-op that preserves the member" {
+    let state = mcz_thread("agent", "{\"model\":\"pair-alpha-y\",\"effort\":\"low\"}", mcz_pair_caps())
+    let outcome = model_choice_thread_pick(state, "pair-alpha-x", "family")
+    assert !outcome.changed && !outcome.has_preference
+}
+
+test "model choice selects the exact representative for an exact favorite of the representative" {
+    let state = mcz_thread("agent", "{\"model\":\"pair-alpha-y\",\"effort\":\"low\"}", mcz_pair_caps())
+    let outcome = model_choice_thread_pick(state, "pair-alpha-x", "exact")
+    assert outcome.changed
+    let cfg = protocol.model_choice_config_parse(outcome.config)
+    assert cfg.model == "pair-alpha-x" && cfg.effort == .Some("low")
+    assert outcome.has_preference && outcome.preference_model == "pair-alpha-x"
+    assert outcome.preference_effort == .Some("low") && outcome.preference_fast is .None
+}
+
+test "model choice clears the active Crew in the same config write as an ordinary model pick" {
+    let crew = r#"{"version":1,"policy":"crew-only","roles":[{"id":"builder","label":"Builder","selection":{"agentKind":"sample","model":"b"}}]}"#
+    let config = "{\"model\":\"a\",\"effort\":\"low\",\"crew\":$crew}"
+    let outcome = model_choice_thread_pick(mcz_thread("sample", config, mcz_caps()), "b", "exact")
+    assert outcome.changed
+    let cfg = protocol.model_choice_config_parse(outcome.config)
+    assert cfg.model == "b"
+    assert cfg.crew == .Some("null")
+}
+
+test "model choice context thinking and workflow edits write carriers and revoke only claimed axes" {
+    let caps = mcz_encoded_caps()
+    let record = "{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"agent\",\"presentationMode\":\"gui\"},\"model\":\"pair-alpha-x\",\"inertValues\":{\"effort\":\"\",\"fast\":false}}"
+    let config = "{\"model\":\"pair-alpha-x\",\"effort\":\"\",\"fast\":false,\"selectionBinding\":$record}"
+    let state = mcz_thread("agent", config, caps)
+    let context = model_choice_thread_context(state, "128k")
+    assert context.changed && protocol.model_choice_config_parse(context.config).context_size == .Some("128k")
+    assert !mcz_no_binding(context.config)
+    let thinking = model_choice_thread_thinking(state, true)
+    assert thinking.changed && protocol.model_choice_config_parse(thinking.config).thinking == .Some(true)
+    assert !mcz_no_binding(thinking.config)
+    let workflow = model_choice_thread_workflows(state, true)
+    assert workflow.changed && protocol.model_choice_config_parse(workflow.config).workflows == .Some(true)
+    assert !mcz_no_binding(workflow.config)
+    let claimed = "{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"agent\",\"presentationMode\":\"gui\"},\"model\":\"pair-alpha-x\",\"inertValues\":{\"contextSize\":\"128k\"}}"
+    let claimed_config = "{\"model\":\"pair-alpha-x\",\"effort\":\"\",\"fast\":false,\"contextSize\":\"128k\",\"selectionBinding\":$claimed}"
+    let claimed_state = mcz_thread("agent", claimed_config, caps)
+    let edited = model_choice_thread_context(claimed_state, "256k")
+    assert edited.changed && mcz_no_binding(edited.config)
+    assert protocol.model_choice_config_parse(edited.config).context_size == .Some("256k")
+}
+
+priv fn mcz_reload_caps(declared: bool) -> str {
+    let flags = if declared { ",\"contextSizeChangeReloadsSession\":true,\"contextSizeReloadStopsSubagents\":true" } else { "" }
+    "{\"models\":[{\"id\":\"a\",\"label\":\"A\"}],\"efforts\":[],\"modelEfforts\":{},\"modelContextSizes\":{\"a\":[\"128k\",\"256k\"]},\"contextSizes\":[{\"id\":\"128k\",\"label\":\"128k\"},{\"id\":\"256k\",\"label\":\"256k\"}],\"defaultContextSize\":\"128k\",\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"direct\",\"presentationMode\":\"gui\"$flags,\"settingDefs\":[]}"
+}
+
+test "model choice confirms a context change on a started session when the provider declares it" {
+    let state = model_choice_prepare_thread(ModelChoiceThreadInput {
+        agent_kind: "reload-sample", agent_label: "Reload", presentation_mode: "gui",
+        config: "{\"model\":\"a\",\"contextSize\":\"128k\"}",
+        capabilities: mcz_reload_caps(true), started: true
+    })
+    let controls = model_choice_thread_controls(state)
+    let panel = mcz_control_of(controls, .EffortContext)
+    assert panel is .Some(control) && control.confirm_context_change && control.context_size_reload_stops_subagents
+    let reload = protocol.model_choice_context_reload(state.capabilities, true)
+    assert reload.confirm && reload.stops_subagents
+}
+
+test "model choice applies context changes silently before the session starts" {
+    let state = model_choice_prepare_thread(ModelChoiceThreadInput {
+        agent_kind: "reload-sample", agent_label: "Reload", presentation_mode: "gui",
+        config: "{\"model\":\"a\",\"contextSize\":\"128k\"}",
+        capabilities: mcz_reload_caps(true), started: false
+    })
+    let panel = mcz_control_of(model_choice_thread_controls(state), .EffortContext)
+    assert panel is .Some(control) && !control.confirm_context_change && !control.context_size_reload_stops_subagents
+}
+
+test "model choice applies context changes silently for providers that do not declare the behavior" {
+    let state = model_choice_prepare_thread(ModelChoiceThreadInput {
+        agent_kind: "plain-sample", agent_label: "Plain", presentation_mode: "gui",
+        config: "{\"model\":\"a\",\"contextSize\":\"128k\"}",
+        capabilities: mcz_reload_caps(false), started: true
+    })
+    let panel = mcz_control_of(model_choice_thread_controls(state), .EffortContext)
+    assert panel is .Some(control) && !control.confirm_context_change && !control.context_size_reload_stops_subagents
+}

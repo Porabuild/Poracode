@@ -1,0 +1,144 @@
+namespace protocol
+
+priv fn mcp_transport_for_import(entry: std.json.Cursor) -> Option<McpTransport> fails { std.json.Bad } {
+    let command_field = mcp_str_field(entry, "command")?
+    let command = trim_js(command_field ?? "")
+    let declared = mcp_str_field(entry, "type")? ?? ""
+    let http_field: Option<str> = mcp_str_field(entry, "httpUrl")?
+    let plain_url_field: Option<str> = mcp_str_field(entry, "url")?
+    let server_url_field: Option<str> = mcp_str_field(entry, "serverUrl")?
+    let url_field = ""
+    if http_field is .Some(value) { url_field = value }
+    else if plain_url_field is .Some(value) { url_field = value }
+    else if server_url_field is .Some(value) { url_field = value }
+    let url = trim_js(url_field)
+    if !command.is_empty() {
+        if !declared.is_empty() && declared != "stdio" { return .None }
+        let args: Vec<str> = []
+        if entry.get_field("args")? is .Some(value) {
+            if !(value.kind()? is .Array) { return .None }
+            let items = value
+            while items.next_elem()? is .Some(item) {
+                if !(item.kind()? is .Str) { return .None }
+                args.push(item.as_str()?)
+            }
+        }
+        let env: Vec<McpPair> = []
+        if entry.get_field("env")? is .Some(value) {
+            if !(value.kind()? is .Object) { return .None }
+            let fields = value
+            while fields.next_field()? is .Some(item) {
+                if !(item.value.kind()? is .Str) { return .None }
+                mcp_set_pair(mut env, item.key_str()?, item.value.as_str()?)
+            }
+        }
+        let cwd = ""
+        if entry.get_field("cwd")? is .Some(value) {
+            if !(value.kind()? is .Str) { return .None }
+            cwd = trim_js(value.as_str()?)
+            if cwd.is_empty() { return .None }
+        }
+        return .Some(McpTransport {
+            kind: "stdio", command: move command, args: move args, env: move env, cwd: move cwd
+        })
+    }
+    if !url.is_empty() {
+        if !declared.is_empty() && declared != "http" && declared != "sse" { return .None }
+        if !mcp_valid_url(url) { return .None }
+        let headers: Vec<McpPair> = []
+        if entry.get_field("headers")? is .Some(value) {
+            if !(value.kind()? is .Object) { return .None }
+            let fields = value
+            while fields.next_field()? is .Some(item) {
+                if !(item.value.kind()? is .Str) { return .None }
+                mcp_set_pair(mut headers, item.key_str()?, item.value.as_str()?)
+            }
+        }
+        return .Some(McpTransport { kind: if declared == "sse" { "sse" } else { "http" }, url: move url, headers: move headers })
+    }
+    .None
+}
+
+priv fn mcp_import_server(name: str, entry: std.json.Cursor, id: str) -> Option<McpServer> fails { std.json.Bad } {
+    if !(entry.kind()? is .Object) { return .None }
+    if entry.get_field("description")? is .Some(value) && !(value.kind()? is .Str) { return .None }
+    if entry.get_field("enabled")? is .Some(value) && !(value.kind()? is .Bool) { return .None }
+    if entry.get_field("disabled")? is .Some(value) && !(value.kind()? is .Bool) { return .None }
+    if entry.get_field("command")? is .Some(value) {
+        if !(value.kind()? is .Str) && !(value.kind()? is .Null) { return .None }
+    }
+    for key in ["url", "httpUrl", "serverUrl", "type"] {
+        if entry.get_field(key)? is .Some(value) {
+            if !(value.kind()? is .Str) && !(value.kind()? is .Null) { return .None }
+        }
+    }
+    let transport_opt = mcp_transport_for_import(entry)?
+    let .Some(transport) = transport_opt else { return .None }
+    let timeout = 30000u64
+    if entry.get_field("timeoutMs")? is .Some(value) {
+        if !(value.kind()? is .Number) { return .None }
+        let number = value.as_f64()?
+        if !number.is_finite() || number.trunc() != number || number <= 0.0 || number > 9007199254740991.0 { return .None }
+        timeout = number.to_u64()
+    } else if entry.get_field("timeout")? is .Some(value) {
+        if !(value.kind()? is .Number) { return .None }
+        let number = value.as_f64()?
+        if !number.is_finite() || number.trunc() != number || number <= 0.0 || number > 9007199254740991.0 { return .None }
+        timeout = number.to_u64()
+    }
+    let description = trim_js(mcp_str_field(entry, "description")? ?? "")
+    let enabled = true
+    if entry.get_field("enabled")? is .Some(value) && !value.as_bool()? { enabled = false }
+    if entry.get_field("disabled")? is .Some(value) && value.as_bool()? { enabled = false }
+    .Some(McpServer {
+        id: id.clone(), name: name.clone(), description: move description, enabled: enabled
+        timeout_ms: timeout, transport: move transport
+    })
+}
+
+priv fn mcp_parse_json_inner(text: str, seed: u64) -> McpJsonParse fails { std.json.Bad } {
+    let trailing = std.json.Cursor.new(text)
+    let _ = trailing.next_doc()?
+    if trailing.next_doc()?.is_some() { return McpJsonParse { ok: false, error: "invalid-shape" } }
+    let doc = std.json.Cursor.new(text)
+    let .Some(root) = doc.next_doc()? else { return McpJsonParse { ok: false, error: "invalid-shape" } }
+    if !(root.kind()? is .Object) { return McpJsonParse { ok: false, error: "invalid-shape" } }
+    let container = root
+    if root.get_field("mcpServers")? is .Some(wrapped) {
+        if wrapped.kind()? is .Object {
+            let looks_like_server = mcp_has_str(wrapped, "command")? || mcp_has_str(wrapped, "url")? ||
+                mcp_has_str(wrapped, "httpUrl")? || mcp_has_str(wrapped, "serverUrl")?
+            if !looks_like_server { container = wrapped }
+        }
+    }
+    let count = 0u64
+    let probe = container
+    while probe.next_field()? is .Some(_) { count += 1 }
+    if count == 0 { return McpJsonParse { ok: false, error: "invalid-shape" } }
+    let servers: Vec<McpServer> = []
+    let seen: Vec<str> = []
+    let index = 0u64
+    while container.next_field()? is .Some(entry) {
+        if servers.len() >= MCP_MAX_SERVERS { return McpJsonParse { ok: false, error: "invalid-server" } }
+        let name = entry.key_str()?
+        if !mcp_name_pattern(name) || mcp_reserved_name(name) { return McpJsonParse { ok: false, error: "invalid-server" } }
+        let normalized = std.text.lower(name)
+        if seen.contains(normalized.clone()) { return McpJsonParse { ok: false, error: "invalid-server" } }
+        let id = "server-$seed-$index"
+        let parsed = mcp_import_server(name, entry.value, id)?
+        let .Some(server) = parsed else { return McpJsonParse { ok: false, error: "invalid-server" } }
+        seen.push(move normalized)
+        servers.push(move server)
+        index += 1
+    }
+    McpJsonParse { ok: true, error: "", servers: move servers }
+}
+
+pub fn mcp_parse_json(text: str, seed: u64) -> McpJsonParse {
+    if text.len() > MCP_MAX_JSON { return McpJsonParse { ok: false, error: "invalid-server" } }
+    let normalized: Option<str> = try { .Some(std.json.Value.parse(text)?.encode()) } catch { std.json.Bad { .. } => .None }
+    let .Some(body) = normalized else { return McpJsonParse { ok: false, error: "invalid-json" } }
+    let parsed: Option<McpJsonParse> = try { .Some(mcp_parse_json_inner(body, seed)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(result) = parsed else { return McpJsonParse { ok: false, error: "invalid-server" } }
+    move result
+}

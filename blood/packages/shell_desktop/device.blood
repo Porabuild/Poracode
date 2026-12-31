@@ -1,0 +1,202 @@
+namespace shell_desktop
+
+priv enum DeviceJob {
+    Releases
+    ReadNews
+    WriteNews {value:str,cache:bool}
+    WorkspaceWindow {value:str}
+    SidebarMemory {value:str}
+    UnsentDrafts {value:str}
+    Fonts {request:u64}
+    ReadMarker { value:str }
+    SavePanelSplit { percent:f64 }
+    Preference { revision:u64,change:str }
+    Preview {id:u32,size:u64,quick:bool}
+    Picture {source:ui_app.PictureSource,lease:u64,serial:u64,base64:str}
+    ToolAccess {job:state.ToolAccessJob}
+    ReadServers {ticket:u64,path:str}
+    WriteServers {ticket:u64,path:str,data:str}
+    ReadTheme {ticket:u64,path:str}
+    WriteTheme {ticket:u64,path:str,data:str}
+    Learning {job:state.LearningJob}
+    WslSources {id:u64,epoch:u64}
+    VoiceWait {request:protocol.Request}
+    Listener {request:state.PortPanelLocalRequest}
+    CloneParent {request:state.CloneParent}
+    Memory {job:state.MemoryDeviceRequest}
+    CrewRouting {job:state.CrewRoutingLocalRequest}
+    Skills {job:ui_app.SkillDeviceJob}
+    SaveKeybindings {request:ui_app.ShortcutSaveRequest}
+}
+
+priv fn local_value(path:str,limit:u64) -> str needs { std.sys.Fs } {
+    let .Ok(bytes)=try std.sys.Fs.read_regular_bounded_nofollow(path,limit) else { return "" }
+    bytes.to_str() ?? ""
+}
+
+priv const UNSENT_DRAFTS:str="composer-drafts.json"
+priv const SIDEBAR_MEMORY:str="sidebar.json"
+
+priv fn save_unsent(base:str,value:str) -> bool needs { std.sys.Fs } {
+    if base.is_empty() {return true}
+    value.len()<=state.DRAFT_STORE_LIMIT && (try std.sys.Fs.write_atomic(local_path(base,UNSENT_DRAFTS),value)).is_ok()
+}
+
+pub fn restore_releases(mut model:ui_app.Model,base:str) needs { std.sys.Fs,std.sys.Clock } {
+    let now=std.num.max(0i64,std.sys.Clock.wall().ns/1000000).to_u64()
+    let saved=local_value(local_path(base,"active-workspace.json"),4194304)
+    let _=model.workspaces.restore_window(saved)
+    let _=model.restore_side_memory(local_value(local_path(base,SIDEBAR_MEMORY),1048576))
+    model.unsent.store.load("desktop-$now",local_value(local_path(base,UNSENT_DRAFTS),state.DRAFT_STORE_LIMIT))
+    let data=local_value(local_path(base,"news-line.json"),1048576)
+    let feed=local_value(local_path(base,"news-cache.json"),1048576)
+    model.news.load(data,feed,now,(now&4294967295).to_u32())
+    let cached=local_value(local_path(base,"changelog-cache.json"),8388608)
+    if !cached.is_empty() { let _=model.releases.replace(cached) }
+    model.releases.boot(APP_VERSION,local_value(local_path(base,"changelog-position.json"),65536))
+}
+
+/// A public document is a fixed unauthenticated GET. Never reuse the
+/// selected host's endpoint, certificate pin, cookies or bearer grant.
+priv fn public_notes() -> str needs { transport_native.Network,std.sys.Clock } {
+    let request=protocol.Request {
+        operation:"changelog",method:"GET",endpoint:"https://poracode.com",path:"/changelog.json"
+        epoch:0,serial:0
+    }
+    let .Ok(reply)=try transport_native.http(request) else { return "" }
+    if reply.status!=200 || reply.body.len()>8388608 { return "" }
+    let body=std.bytes.Bytes.into_str(move reply.body) ?? ""
+    let checked:Option<Vec<protocol.Release>> = try protocol.changelog(body)
+    if checked.is_some() { move body } else { "" }
+}
+
+priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:std.sync.Channel<Delivery>,control:std.sync.Mutex<Option<transport_native.Stream>>,files:std.sync.Mutex<LocalFiles>)
+    needs { std.sys.Fs,std.sys.Clock,transport_native.Network,Wake,FontInventory,LocalListeners } {
+    loop {
+        let .Ok(job)=try jobs.recv() else { return }
+        match job {
+            .Fonts(request)=>{let _=emit(window,out,installed_families(request))}
+            .ToolAccess(job)=>{
+                let _=emit(window,out,tool_permissions(control,job))
+            }
+            .ReadServers {ticket,path}=>{
+                let _=emit(window,out,load_servers(path,ticket))
+            }
+            .WriteServers {ticket,path,data}=>{
+                let _=emit(window,out,store_servers(path,ticket,data))
+            }
+            .ReadTheme {ticket,path}=>{
+                if !jobs.is_closed() {let _=emit(window,out,load_theme(path,ticket))}
+            }
+            .WriteTheme {ticket,path,data}=>{
+                let _=emit(window,out,store_theme(path,ticket,data))
+            }
+            .Preview {id,size,quick}=>{
+                if jobs.is_closed() {continue}
+                let picture=render_file(files,id,size)
+                if picture.is_some() {
+                    let _=emit(window,out,Delivery {epoch:0,serial:id.to_u64(),status:200,quick_picture:quick,picture:move picture})
+                }
+            }
+            .Listener(req)=>{
+                if !jobs.is_closed() && (control.with {mut current=>current.is_some()}) {
+                    if !emit(window,out,listener_job(req)) {return}
+                } else if !jobs.is_closed() {
+                    let _=emit(window,out,Delivery {epoch:req.owner.epoch,serial:req.id,status:0,listener:.Some(req.kind)})
+                }
+            }
+            .VoiceWait(req)=>{
+                if !jobs.is_closed() {
+                    let result=http_reply(req,files)??Delivery {epoch:req.epoch,serial:req.serial,status:0}
+                    if !emit(window,out,move result) {return}
+                }
+            }
+            .CloneParent(check)=>{
+                if !jobs.is_closed() {let _=emit(window,out,resolve_clone_parent(control,check))}
+            }
+            .WslSources {id,epoch}=>{
+                if !jobs.is_closed() {let _=emit(window,out,distributions(control,id,epoch))}
+            }
+            .Skills(job)=>{
+                if !jobs.is_closed() {let _=emit(window,out,skill_command(control,job))}
+            }
+            .SaveKeybindings(req)=>{
+                if !jobs.is_closed() {let _=emit(window,out,keybindings_save_worker(base,req))}
+            }
+            .CrewRouting(job)=>{
+                if !jobs.is_closed() {let _=emit(window,out,routing_worker(control,job))}
+            }
+            .Memory(job)=>{
+                if !jobs.is_closed() {let _=emit(window,out,memory_authority(control,job))}
+            }
+            .Learning(job)=>{
+                if !jobs.is_closed() {let _=emit(window,out,read_learning(control,job))}
+            }
+            .Preference {revision,change}=>{
+                let _ = emit(window,out,update_preferences(control,revision,change))
+            }
+            .Picture {source,lease,serial,base64}=>{
+                let picture=decode_picture(source,base64)
+                let _=emit(window,out,Delivery {epoch:lease,serial,status:if picture.is_some() {200} else {422},
+                    live:.Some(source),picture:move picture})
+            }
+            .ReadNews=>{
+                let raw=public_news()
+                if !emit(window,out,Delivery {epoch:0,serial:0,status:200,public_news:true,data:move raw}) {return}
+            }
+            .WorkspaceWindow(value)=>{
+                if !base.is_empty() && !value.is_empty() && value.len()<=4194304 {
+                    // Window navigation is best effort. A read-only disk
+                    // leaves this window's choice in memory until a new
+                    // selection, without retrying on every idle frame.
+                    if (try std.sys.Fs.write_atomic(local_path(base,"active-workspace.json"),value)).is_err() {continue}
+                }
+            }
+            .SidebarMemory(value)=>{
+                // The arrangement stays in this window when the disk refuses.
+                if !base.is_empty() && !value.is_empty() && value.len()<=1048576 &&
+                    (try std.sys.Fs.write_atomic(local_path(base,SIDEBAR_MEMORY),value)).is_err() {continue}
+            }
+            .UnsentDrafts(value)=>{
+                if !save_unsent(base,value) {
+                    let _=emit(window,out,Delivery {epoch:0,serial:0,status:507,unsent_drafts:true})
+                }
+            }
+            .WriteNews {value,cache}=>{
+                let name=if cache {"news-cache.json"} else {"news-line.json"}
+                if !base.is_empty() && (try std.sys.Fs.write_atomic(local_path(base,name),value)).is_err() {
+                    let _=emit(window,out,Delivery {epoch:0,serial:0,status:507,public_news:true})
+                }
+            }
+            .SavePanelSplit(percent)=>{
+                // A failed local preference cannot change the active view.
+                let _=save_panel_split(base,percent)
+            }
+            .ReadMarker(value)=>{
+                if !base.is_empty() && (try std.sys.Fs.write_atomic(local_path(base,"changelog-position.json"),value)).is_err() {
+                    let _ = emit(window,out,Delivery { epoch:0,serial:0,status:507,public_notes:true })
+                }
+            }
+            .Releases=>{
+                if jobs.is_closed() { continue }
+                let raw=public_notes()
+                if !base.is_empty() && !raw.is_empty() {
+                    if (try std.sys.Fs.write_atomic(local_path(base,"changelog-cache.json"),raw)).is_err() {
+                        let _ = emit(window,out,Delivery { epoch:0,serial:0,status:507,public_notes:true,data:move raw })
+                        continue
+                    }
+                }
+                let _ = emit(window,out,Delivery { epoch:0,serial:0,status:200,public_notes:true,data:move raw })
+            }
+        }
+    }
+}
+
+priv fn public_news() -> str needs {transport_native.Network,std.sys.Clock} {
+    let request=protocol.Request {
+        operation:"news",method:"GET",endpoint:"https://poracode.com",path:"/news.json",epoch:0,serial:0
+    }
+    let .Ok(reply)=try transport_native.http(request) else {return ""}
+    if reply.status!=200 || reply.body.len()>1000000 {return ""}
+    std.bytes.Bytes.into_str(move reply.body)??""
+}

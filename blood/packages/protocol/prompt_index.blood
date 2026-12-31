@@ -1,0 +1,161 @@
+/// Persisted thread-prompt index wire helpers, faithful to the host's
+/// bounded preview assembly (300 characters per block and total) and the
+/// v3 prompts route. No state, connection or UI dependency.
+namespace protocol
+
+/// Most prompts returned by the host index.
+pub const PROMPT_INDEX_MAX_PROMPTS: u64 = 2000
+/// Character limit of each preview block and the joined persisted text.
+pub const PROMPT_INDEX_TEXT_LENGTH: u64 = 300
+
+/// The authorized v3 route path for one thread's prompt index.
+pub fn prompt_index_path(thread_id: str) -> str {
+    if thread_id.is_empty() { return "" }
+    "/api/threads/${encode_param(thread_id)}/history/prompts"
+}
+
+/// Whether a user_message payload carries `automatic: true` (agent-authored,
+/// not a visible typed prompt).
+pub fn prompt_index_payload_automatic(raw_payload: str) -> bool {
+    if raw_payload.is_empty() || raw_payload.len() > 4194304 { return false }
+    let row = std.json.Cursor.new(raw_payload)
+    let value = row.bool_or("automatic", false) catch { std.json.Bad { .. } => return false }
+    value
+}
+
+priv fn prompt_index_field_str(row: std.json.Cursor, key: str) -> str {
+    row.str_or(key, "") catch { std.json.Bad { .. } => return "" }
+}
+
+priv fn prompt_index_field_bool(row: std.json.Cursor, key: str) -> bool {
+    row.bool_or(key, false) catch { std.json.Bad { .. } => return false }
+}
+
+priv fn prompt_index_field_u64(row: std.json.Cursor, key: str) -> u64 {
+    row.u64_or(key, 0) catch { std.json.Bad { .. } => return 0 }
+}
+
+priv fn prompt_index_has_kind(cp: u32) -> bool {
+    (cp >= 9 && cp <= 13) || cp == 32 || cp == 160 || cp == 5760 || (cp >= 8192 && cp <= 8202) ||
+        cp == 8232 || cp == 8233 || cp == 8239 || cp == 8287 || cp == 12288 || cp == 65279
+}
+
+priv fn prompt_index_space_trimmed(text: str) -> bool {
+    for cp in text.chars() {
+        if !prompt_index_has_kind(cp) { return false }
+    }
+    true
+}
+
+/// SQLite `substr(text, 1, 300)` counts Unicode scalar values.
+priv fn prompt_index_clip(text: str, limit: u64) -> str {
+    let out = ""
+    let count = 0u64
+    for cp in text.chars() {
+        if count >= limit { break }
+        out.push_scalar(cp)
+        count += 1
+    }
+    move out
+}
+
+priv fn prompt_index_basename(path: str) -> str {
+    let normalized = path.replace("\\", "/")
+    let at = normalized.rfind("/") ?? normalized.len()
+    if at < normalized.len() { normalized[at + 1..].clone() } else { normalized }
+}
+
+priv fn prompt_index_block_piece(block: std.json.Cursor) -> str {
+    let kind = prompt_index_field_str(block, "kind")
+    let piece = match kind {
+        "text" => prompt_index_field_str(block, "text")
+        "skill" => {
+            let name = prompt_index_field_str(block, "pluginName")
+            if name.is_empty() { prompt_index_field_str(block, "invocation") } else { "@$name" }
+        }
+        "mcp" => "@${prompt_index_field_str(block, "name")}"
+        "thread" => {
+            let title = prompt_index_field_str(block, "title")
+            if title.is_empty() { "@${prompt_index_field_str(block, "threadId")}" } else { "@$title" }
+        }
+        "diff_comment" => {
+            let path = prompt_index_field_str(block, "path")
+            let side = prompt_index_field_str(block, "side")
+            let sign = if side == "old" { "-" } else { "+" }
+            let line = prompt_index_field_u64(block, "lineNumber")
+            let staged = prompt_index_field_bool(block, "staged")
+            let state = if staged { "staged" } else { "unstaged" }
+            let body = trim_js(prompt_index_field_str(block, "body"))
+            "Review comment on $path:$sign$line ($state):\n$body"
+        }
+        "file" => {
+            if prompt_index_field_str(block, "source") == "attachment" {
+                ""
+            } else {
+                prompt_index_field_str(block, "path")
+            }
+        }
+        _ => ""
+    }
+    prompt_index_clip(piece, PROMPT_INDEX_TEXT_LENGTH)
+}
+
+priv fn prompt_index_attachment_display(block: std.json.Cursor) -> str {
+    let kind = prompt_index_field_str(block, "kind")
+    if kind != "image" && kind != "file" { return "" }
+    if prompt_index_field_str(block, "source") != "attachment" { return "" }
+    let name = prompt_index_field_str(block, "name")
+    if !name.is_empty() { return name }
+    let path = prompt_index_field_str(block, "path")
+    if path.is_empty() { return "" }
+    prompt_index_basename(path)
+}
+
+priv fn prompt_index_preview_works(raw_payload: str) -> str fails { std.json.Bad, Rejection } {
+    let checked = std.json.Cursor.new(raw_payload)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let root = std.json.Cursor.new(raw_payload)
+    if !(root.kind()? is .Object) { return "" }
+    let content = root.get_field("content")?
+    let .Some(blocks) = content else { return "" }
+    if !(blocks.kind()? is .Array) { return "" }
+    let text = ""
+    let attachment = ""
+    let count = 0u64
+    while blocks.next_elem()? is .Some(block) {
+        if count >= 16384 { break }
+        count += 1
+        if attachment.is_empty() {
+            let display = prompt_index_attachment_display(block)
+            if !display.is_empty() { attachment = prompt_index_clip(display, PROMPT_INDEX_TEXT_LENGTH) }
+        }
+        let piece = prompt_index_block_piece(block)
+        if piece.is_empty() { continue }
+        let room = PROMPT_INDEX_TEXT_LENGTH - prompt_index_char_count(text)
+        if room == 0 { continue }
+        text.push(prompt_index_clip(piece, room))
+    }
+    if !prompt_index_space_trimmed(prompt_index_clip(text, PROMPT_INDEX_TEXT_LENGTH)) {
+        return prompt_index_clip(text, PROMPT_INDEX_TEXT_LENGTH)
+    }
+    attachment
+}
+
+priv fn prompt_index_char_count(text: str) -> u64 {
+    let count = 0u64
+    for _cp in text.chars() {
+        count += 1
+        if count >= PROMPT_INDEX_TEXT_LENGTH { return PROMPT_INDEX_TEXT_LENGTH }
+    }
+    count
+}
+
+/// Host-aligned persisted preview for one runtime item payload. `None` means
+/// the payload is not valid JSON (the host excludes those rows). Invalid or
+/// non-array content is treated as empty rather than rejecting the index.
+pub fn prompt_index_preview(raw_payload: str) -> Option<str> {
+    if raw_payload.is_empty() || raw_payload.len() > 4194304 { return .None }
+    let parsed: Option<str> = try prompt_index_preview_works(raw_payload)
+    parsed
+}

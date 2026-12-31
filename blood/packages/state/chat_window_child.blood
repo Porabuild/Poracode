@@ -1,0 +1,161 @@
+namespace state
+
+/// Ordered child item ids for one sub-agent parent, reusing the prior result
+/// identity when membership is unchanged across a structural version bump.
+pub fn ChatWindowTimelineCache.child_item_ids(
+    mut cache: ChatWindowTimelineCache,
+    store: ChatWindowStore,
+    thread_id: str,
+    parent_item_id: str,
+) -> ChatWindowChildIdsSelection {
+    let .Some(thread) = store.threads.get_view(thread_id) else {
+        return ChatWindowChildIdsSelection {}
+    }
+    if thread.item_ids.is_empty() { return ChatWindowChildIdsSelection {} }
+    let key = chat_window_timeline_key(thread_id, parent_item_id)
+    let version = thread.structural_version
+    let source_token = thread.item_ids_identity
+    let hit = match cache.child_ids.get_view(key) {
+        .Some(entry) => entry.source_token == source_token && entry.structural_version == version,
+        .None => false
+    }
+    if hit {
+        let .Some(entry) = cache.child_ids.get_cloned(key.clone()) else {
+            return ChatWindowChildIdsSelection {}
+        }
+        return ChatWindowChildIdsSelection {
+            ids: entry.ids.clone(),
+            identity: entry.identity,
+            reused_previous: true
+        }
+    }
+
+    let ids: Vec<str> = []
+    for id in thread.item_ids {
+        let .Some(item) = thread.items.get_cloned(id) else { continue }
+        if item.parent_item_id == parent_item_id { ids.push(id.clone()) }
+    }
+    let previous = cache.child_ids.get_cloned(key.clone())
+    let reused_previous = false
+    let identity = 0u64
+    if ids.is_empty() {
+        identity = 0
+    } else if previous is .Some(entry) && chat_window_ids_equal(entry.ids.view_of(), ids.view_of()) {
+        identity = entry.identity
+        reused_previous = true
+    } else {
+        identity = chat_window_next_identity(mut cache)
+    }
+    if cache.child_ids.len() > 500 { cache.child_ids.clear() }
+    cache.child_ids.insert(key, ChatWindowChildIdsCacheEntry {
+        source_token: source_token,
+        structural_version: version,
+        ids: ids.clone(),
+        identity: identity
+    })
+    ChatWindowChildIdsSelection {
+        ids: ids,
+        identity: identity,
+        reused_previous: reused_previous
+    }
+}
+
+priv fn chat_window_ids_equal(left: [str], right: [str]) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if left[i] != right[i] { return false }
+    }
+    true
+}
+
+priv fn chat_window_entries_equal(
+    left: [ChatWindowTimelineEntry],
+    right: [ChatWindowTimelineEntry],
+) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if left[i].kind != right[i].kind || left[i].id != right[i].id { return false }
+        if !chat_window_ids_equal(left[i].item_ids.view_of(), right[i].item_ids.view_of()) {
+            return false
+        }
+    }
+    true
+}
+
+/// Child timeline entries for a sub-agent parent. Sibling arrivals keep the
+/// cached entry identity when child membership and grouping are unchanged.
+pub fn ChatWindowTimelineCache.child_timeline_entries(
+    mut cache: ChatWindowTimelineCache,
+    store: ChatWindowStore,
+    thread_id: str,
+    parent_item_id: str,
+) -> ChatWindowTimelineSelection {
+    let child_ids = cache.child_item_ids(store, thread_id, parent_item_id)
+    if child_ids.ids.is_empty() { return ChatWindowTimelineSelection {} }
+    let attachments = cache.user_attachment_paths(store, thread_id)
+    let .Some(thread) = store.threads.get_view(thread_id) else {
+        return ChatWindowTimelineSelection {}
+    }
+    let version = thread.structural_version
+    let key = chat_window_timeline_key(thread_id, parent_item_id)
+    let hit = match cache.child_timelines.get_view(key) {
+        .Some(entry) => entry.child_ids_identity == child_ids.identity &&
+            entry.structural_version == version &&
+            entry.attachment_identity == attachments.identity,
+        .None => false
+    }
+    if hit {
+        let .Some(entry) = cache.child_timelines.get_cloned(key.clone()) else {
+            return ChatWindowTimelineSelection {}
+        }
+        return ChatWindowTimelineSelection {
+            entries: entry.entries.clone(),
+            entry_identities: entry.entry_identities.clone(),
+            identity: entry.identity,
+            reused_previous: true,
+            full_rebuild: false,
+            incremental: false,
+            reused_prefix_entries: entry.entries.len()
+        }
+    }
+    let next_entries = chat_window_build_timeline_entries(store, thread_id, child_ids.ids.view_of())
+    let previous = cache.child_timelines.get_cloned(key.clone())
+    let reuse = match cache.child_timelines.get_view(key) {
+        .Some(entry) => chat_window_entries_equal(entry.entries.view_of(), next_entries.view_of()),
+        .None => false
+    }
+    let entries: Vec<ChatWindowTimelineEntry> = []
+    let entry_identities: Vec<u64> = []
+    let identity = 0u64
+    let reused_previous = reuse
+    if reuse {
+        let .Some(entry) = previous else { return ChatWindowTimelineSelection {} }
+        for i in 0..entry.entries.len() { entries.push(entry.entries[i].clone()) }
+        for i in 0..entry.entry_identities.len() { entry_identities.push(entry.entry_identities[i]) }
+        identity = entry.identity
+    } else {
+        for i in 0..next_entries.len() {
+            entries.push(next_entries[i].clone())
+            entry_identities.push(chat_window_next_identity(mut cache))
+        }
+        identity = chat_window_next_identity(mut cache)
+    }
+    if cache.child_timelines.len() > 500 { cache.child_timelines.clear() }
+    cache.child_timelines.insert(key, ChatWindowChildTimelineCacheEntry {
+        child_ids_identity: child_ids.identity,
+        structural_version: version,
+        attachment_identity: attachments.identity,
+        entries: entries.clone(),
+        entry_identities: entry_identities.clone(),
+        identity: identity
+    })
+    ChatWindowTimelineSelection {
+        entries: entries,
+        entry_identities: entry_identities,
+        identity: identity,
+        reused_previous: reused_previous,
+        full_rebuild: !reuse,
+        incremental: false,
+        reused_prefix_entries: if reuse { next_entries.len() } else { 0 }
+    }
+}

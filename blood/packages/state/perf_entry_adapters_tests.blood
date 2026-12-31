@@ -1,0 +1,264 @@
+namespace state
+
+priv fn sample_script(dur: f64, invoker: str = "DOMWindow.onmessage", invoker_type: str = "event-listener") -> RawFrameScript {
+    RawFrameScript {
+        invoker: invoker.clone(), invoker_type: invoker_type.clone(),
+        source_url: .Some("file:///Users/someone/Poracode.app/out/renderer/assets/index-3f2a.js?v=1#x"),
+        source_function_name: "applyRuntimeEvents", source_char_position: 4242,
+        duration: .Some(dur), forced_style_ms: 12.0
+    }
+}
+
+// --- performanceEntryAdapters.test.ts (14/14) ---
+
+test "adapts a standards-shaped entry and keeps its event identity" {
+    let .Some(r) = adapt_event_timing_entry(RawEventTiming {
+        name: .Some("click"), start_time: .Some(10.0), processing_start: .Some(12.0),
+        processing_end: .Some(20.0), duration: .Some(24.0), interaction_id: .Some(7.0)
+    }) else { assert (false); return }
+    assert (r.name == .Some("click") && r.interaction_id == .Some(7u64))
+    assert (r.start_ms == 10.0 && r.input_delay_ms == 2.0 && r.processing_ms == 8.0 && r.interaction_duration_ms == .Some(24.0))
+}
+
+test "rejects missing, non-finite and out-of-order endpoints" {
+    let nan = 0.0 / 0.0
+    let inf = 1.0 / 0.0
+    assert (adapt_event_timing_entry(RawEventTiming { start_time: .Some(10.0), processing_start: .Some(12.0) }).is_none())
+    assert (adapt_event_timing_entry(RawEventTiming {}).is_none())
+    assert (adapt_event_timing_entry(RawEventTiming { start_time: .Some(nan), processing_start: .Some(12.0), processing_end: .Some(20.0) }).is_none())
+    assert (adapt_event_timing_entry(RawEventTiming { start_time: .Some(10.0), processing_start: .Some(inf), processing_end: .Some(20.0) }).is_none())
+    assert (adapt_event_timing_entry(RawEventTiming { start_time: .Some(10.0), processing_start: .Some(9.0), processing_end: .Some(20.0) }).is_none())
+    assert (adapt_event_timing_entry(RawEventTiming { start_time: .Some(10.0), processing_start: .Some(12.0), processing_end: .Some(11.0) }).is_none())
+}
+
+test "keeps unavailable duration and identity null instead of coercing them" {
+    let nan = 0.0 / 0.0
+    let .Some(r1) = adapt_event_timing_entry(RawEventTiming {
+        start_time: .Some(10.0), processing_start: .Some(12.0), processing_end: .Some(20.0)
+    }) else { assert (false); return }
+    assert (r1.name.is_none() && r1.interaction_id.is_none() && r1.interaction_duration_ms.is_none())
+
+    let .Some(r2) = adapt_event_timing_entry(RawEventTiming {
+        start_time: .Some(10.0), processing_start: .Some(12.0), processing_end: .Some(20.0),
+        duration: .Some(nan), interaction_id: .Some(nan)
+    }) else { assert (false); return }
+    assert (r2.interaction_id.is_none() && r2.interaction_duration_ms.is_none())
+
+    let .Some(r3) = adapt_event_timing_entry(RawEventTiming {
+        start_time: .Some(10.0), processing_start: .Some(12.0), processing_end: .Some(20.0),
+        duration: .Some(-8.0)
+    }) else { assert (false); return }
+    assert (r3.interaction_duration_ms.is_none())
+}
+
+test "keeps a zero duration and a zero interactionId as measured values" {
+    let .Some(r) = adapt_event_timing_entry(RawEventTiming {
+        start_time: .Some(2000.0), processing_start: .Some(2004.0), processing_end: .Some(2004.0),
+        duration: .Some(0.0), interaction_id: .Some(0.0)
+    }) else { assert (false); return }
+    assert (r.interaction_id == .Some(0u64) && r.interaction_duration_ms == .Some(0.0) && r.input_delay_ms == 4.0 && r.processing_ms == 0.0)
+}
+
+test "adapts a standards-shaped longtask entry" {
+    let .Some(r) = adapt_long_task_entry(RawLongTask { start_time: .Some(5000.0), duration: .Some(137.0) }) else { assert (false); return }
+    assert (r.start_ms == 5000.0 && r.duration_ms == 137.0)
+}
+
+test "rejects non-finite and negative durations" {
+    let nan = 0.0 / 0.0
+    assert (adapt_long_task_entry(RawLongTask { start_time: .Some(5000.0), duration: .None }).is_none())
+    assert (adapt_long_task_entry(RawLongTask { start_time: .Some(5000.0), duration: .Some(-1.0) }).is_none())
+    assert (adapt_long_task_entry(RawLongTask { start_time: .Some(nan), duration: .Some(137.0) }).is_none())
+    assert (adapt_long_task_entry(RawLongTask { start_time: .None, duration: .Some(137.0) }).is_none())
+}
+
+test "keeps the longest attributed scripts and strips paths from URLs" {
+    let scripts: Vec<RawFrameScript> = [
+        sample_script(5.0),
+        sample_script(150.0),
+        RawFrameScript { duration: .None },
+        sample_script(40.0, "C:\\Users\\someone\\AppData\\Local\\Poracode\\resources\\vendor-91.js", "classic-script"),
+        sample_script(1.0), sample_script(2.0), sample_script(3.0),
+        sample_script(4.0), sample_script(5.0), sample_script(6.0),
+    ]
+    let .Some(r) = adapt_long_animation_frame_entry(RawLongAnimationFrame {
+        start_time: .Some(100.0), duration: .Some(226.0),
+        blocking_duration: .Some(176.0), render_start: .Some(300.0), scripts
+    }) else { assert (false); return }
+    assert (r.start_ms == 100.0 && r.duration_ms == 226.0 && r.blocking_duration_ms == .Some(176.0) && r.render_ms == .Some(26.0))
+    assert (r.scripts.len() == MAX_FRAME_SCRIPTS)
+    assert (r.scripts[0].duration_ms == 150.0 && r.scripts[1].duration_ms == 40.0 && r.scripts[2].duration_ms == 6.0 && r.scripts[3].duration_ms == 5.0 && r.scripts[4].duration_ms == 5.0)
+    assert (r.scripts[0].source_file == .Some("index-3f2a.js") && r.scripts[1].invoker == "vendor-91.js")
+}
+
+test "rejects malformed long animation frame with startTime only" {
+    assert (adapt_long_animation_frame_entry(RawLongAnimationFrame { start_time: .Some(1.0) }).is_none())
+}
+
+test "rejects malformed long animation frame with negative duration" {
+    assert (adapt_long_animation_frame_entry(RawLongAnimationFrame { start_time: .Some(1.0), duration: .Some(-1.0) }).is_none())
+}
+
+test "tolerates missing attribution when renderStart is zero" {
+    let .Some(r) = adapt_long_animation_frame_entry(RawLongAnimationFrame {
+        start_time: .Some(1.0), duration: .Some(60.0), render_start: .Some(0.0)
+    }) else { assert (false); return }
+    assert (r.start_ms == 1.0 && r.duration_ms == 60.0 && r.blocking_duration_ms.is_none() && r.render_ms.is_none() && r.scripts.is_empty())
+}
+
+test "reduces HTTPS URL with query string to bare file name" {
+    assert (perf_source_file_name(.Some("https://host/a/b/chunk.js?x=1")) == .Some("chunk.js"))
+}
+
+test "reduces Windows path to bare file name" {
+    assert (perf_source_file_name(.Some("C:\\Users\\u\\app\\main.js")) == .Some("main.js"))
+}
+
+test "returns none for empty source file name" {
+    assert (perf_source_file_name(.Some("")).is_none())
+}
+
+test "returns none for non-string source file input" {
+    assert (perf_source_file_name(.None).is_none())
+}
+
+// --- performanceObserverInstall.test.ts (9/9) ---
+
+test "floors at 16 ms and normalizes up to the 8 ms platform quantization" {
+    let d0 = resolve_event_timing_duration_threshold_ms(.None)
+    assert (d0.requested_ms == 16.0 && d0.effective_ms == 16.0 && EVENT_TIMING_DURATION_QUANTUM_MS == 8.0)
+    assert (resolve_event_timing_duration_threshold_ms(.Some(4.0)) == EventTimingThreshold { requested_ms: 4.0, effective_ms: 16.0 })
+    assert (resolve_event_timing_duration_threshold_ms(.Some(17.0)) == EventTimingThreshold { requested_ms: 17.0, effective_ms: 24.0 })
+    assert (resolve_event_timing_duration_threshold_ms(.Some(20.0)) == EventTimingThreshold { requested_ms: 20.0, effective_ms: 24.0 })
+    assert (resolve_event_timing_duration_threshold_ms(.Some(40.0)) == EventTimingThreshold { requested_ms: 40.0, effective_ms: 40.0 })
+}
+
+test "falls back to the floor for non-finite and non-positive values" {
+    let nan = 0.0 / 0.0
+    let pos_inf = 1.0 / 0.0
+    let neg_inf = -1.0 / 0.0
+    let bads: Vec<f64> = [nan, pos_inf, neg_inf, -1.0, 0.0]
+    for bad in bads {
+        let t = resolve_event_timing_duration_threshold_ms(.Some(bad))
+        assert (t.requested_ms == 16.0 && t.effective_ms == 16.0)
+    }
+}
+
+test "installs both observers when supportedEntryTypes lists them and disconnects once" {
+    let res = install_perf_observers(PerfObserverPlatform {
+        api_available: true, has_supported_list: true, supported_types: ["event", "longtask"]
+    }, resolve_event_timing_duration_threshold_ms(.Some(40.0)))
+    assert (res.observer_count == 2 && res.event_status == .Supported && res.long_task_status == .Supported)
+    assert (res.event_threshold == .Some(EventTimingThreshold { requested_ms: 40.0, effective_ms: 40.0 }))
+    res.dispose()
+    res.dispose()
+    assert (res.disconnect_count == 2)
+}
+
+test "adds a Long Animation Frames observer only for a capable sink on a listing platform" {
+    let capable = install_perf_observers(PerfObserverPlatform {
+        api_available: true, has_supported_list: true,
+        supported_types: ["event", "longtask", "long-animation-frame"], sink_supports_frames: true
+    }, resolve_event_timing_duration_threshold_ms(.Some(40.0)))
+    assert (capable.observer_count == 3 && capable.frame_status == .Supported)
+
+    let plain = install_perf_observers(PerfObserverPlatform {
+        api_available: true, has_supported_list: true,
+        supported_types: ["event", "longtask", "long-animation-frame"], sink_supports_frames: false
+    }, resolve_event_timing_duration_threshold_ms(.Some(40.0)))
+    assert (plain.observer_count == 2)
+
+    let unlisted = install_perf_observers(PerfObserverPlatform {
+        api_available: true, has_supported_list: false, sink_supports_frames: true
+    }, resolve_event_timing_duration_threshold_ms(.Some(40.0)))
+    assert (unlisted.observer_count == 2 && unlisted.frame_status == .Unsupported)
+}
+
+test "marks unsupported without observing when supportedEntryTypes omits the type" {
+    let res = install_perf_observers(PerfObserverPlatform {
+        api_available: true, has_supported_list: true, supported_types: ["resource", "navigation"]
+    }, resolve_event_timing_duration_threshold_ms(.None))
+    assert (res.observer_count == 0 && res.event_status == .Unsupported && res.long_task_status == .Unsupported)
+    res.dispose()
+}
+
+test "falls back to the guarded observe() call when supportedEntryTypes is absent" {
+    let res = install_perf_observers(PerfObserverPlatform {
+        api_available: true, has_supported_list: false, reject_event_observe: true
+    }, resolve_event_timing_duration_threshold_ms(.None))
+    assert (res.observer_count == 2 && res.event_status == .Unsupported && res.long_task_status == .Supported)
+}
+
+test "marks every observer unsupported when the PerformanceObserver API is missing" {
+    let res = install_perf_observers(PerfObserverPlatform {
+        api_available: false, sink_supports_frames: true
+    }, resolve_event_timing_duration_threshold_ms(.None))
+    assert (res.event_status == .Unsupported && res.long_task_status == .Unsupported && res.frame_status == .Unsupported)
+}
+
+test "records entries with identity, disconnects on dispose, and ignores late callbacks" {
+    let d = RendererPerfDiagnostics.new(64, 64, .Some(20.0))
+    let obs = install_perf_observers(PerfObserverPlatform {
+        api_available: true, has_supported_list: true, supported_types: ["event", "longtask"]
+    }, d.event_threshold)
+    d.event_observer.status = obs.event_status
+    d.event_observer.requested_threshold_ms = .Some(d.event_threshold.requested_ms)
+    d.event_observer.duration_threshold_ms = .Some(d.event_threshold.effective_ms)
+    d.record_event_timings([RawEventTiming {
+        name: .Some("click"), start_time: .Some(1000.0), processing_start: .Some(1040.0),
+        processing_end: .Some(1075.0), duration: .Some(96.0), interaction_id: .Some(7.0)
+    }])
+    assert (d.event_observer.sample_count == 1 && d.event_observer.duration_threshold_ms == .Some(24.0))
+    assert (d.recent_event_timings[0].name == .Some("click") && d.recent_event_timings[0].interaction_id == .Some(7u64))
+
+    obs.dispose()
+    d.dispose()
+    d.record_event_timings([RawEventTiming {
+        name: .Some("click"), start_time: .Some(9000.0), processing_start: .Some(9001.0),
+        processing_end: .Some(9002.0), duration: .Some(200.0), interaction_id: .Some(8.0)
+    }])
+    assert (obs.disconnect_count == 2 && d.event_observer.sample_count == 1)
+}
+
+test "installs a fresh observer set on restart instead of reusing disconnected ones" {
+    let reg = PerfProbeRegistry {}
+    let .Some(h1) = reg.start(true, "", "") else { assert (false); return }
+    assert (reg.start(true, "", "").is_none())
+    let obs1 = install_perf_observers(PerfObserverPlatform {
+        api_available: true, has_supported_list: true, supported_types: ["event", "longtask"]
+    }, resolve_event_timing_duration_threshold_ms(.None))
+    obs1.dispose()
+    reg.dispose_handle(h1)
+
+    let .Some(h2) = reg.start(true, "", "") else { assert (false); return }
+    let obs2 = install_perf_observers(PerfObserverPlatform {
+        api_available: true, has_supported_list: true, supported_types: ["event", "longtask"]
+    }, resolve_event_timing_duration_threshold_ms(.None))
+    assert (h2 != h1 && obs1.observer_count + obs2.observer_count == 4 && !obs2.disposed)
+    let .Some(d2) = reg.published.clone() else { assert (false); return }
+    d2.record_event_timings([RawEventTiming {
+        name: .Some("keydown"), start_time: .Some(100.0), processing_start: .Some(104.0),
+        processing_end: .Some(104.0), duration: .Some(0.0), interaction_id: .Some(0.0)
+    }])
+    assert (d2.event_observer.sample_count == 1 && d2.recent_event_timings[0].name == .Some("keydown"))
+    reg.dispose_handle(h2)
+}
+
+// --- reactDevelopmentTimingRetention.test.ts (3/3) ---
+
+test "releases prop snapshots after development and production renders" {
+    let dev = evaluate_dev_timing_retention("development", "render")
+    assert (dev.observed_component_entries == 239 && dev.retained_component_entries == 0 && dev.retained_prop_string_units == 0 && dev.dom_chars == 8192 && dev.foreign_control_entries == 1)
+    let prod = evaluate_dev_timing_retention("production", "render")
+    assert (prod.observed_component_entries == 0 && prod.retained_component_entries == 0 && prod.retained_prop_string_units == 0 && prod.foreign_control_entries == 1)
+}
+
+test "preserves a foreign timing recorded after a component emits a same-name measure" {
+    let col = evaluate_dev_timing_retention("development", "collision")
+    assert (col.observed_component_entries == 239 && col.retained_component_entries == 0 && col.foreign_same_name_entries == 1 && col.foreign_control_entries == 1)
+}
+
+test "continues to release prop snapshots when a renderer root is replaced" {
+    let rem = evaluate_dev_timing_retention("development", "remount")
+    assert (rem.observed_component_entries == 242 && rem.retained_component_entries == 0 && rem.retained_prop_string_units == 0 && rem.dom_chars == 8192 && rem.foreign_control_entries == 1)
+}

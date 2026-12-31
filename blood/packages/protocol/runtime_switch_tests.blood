@@ -1,0 +1,77 @@
+namespace protocol
+
+priv fn rs_protocol_event(
+    thread_id: str, from: str, to: str, config: str, presentation: str = "gui",
+) -> str {
+    "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":${std.json.encode(thread_id)},\"agentKind\":${std.json.encode(to)},\"config\":$config,\"presentationMode\":${std.json.encode(presentation)},\"providerSwitch\":{\"fromAgentKind\":${std.json.encode(from)}}}"
+}
+
+test "runtime switch protocol parses schema-versioned switch payloads and optional handoff fields" {
+    let minimal = runtime_switch_event_parse(rs_protocol_event(
+        "thread-1", "sample-a", "sample-b", "{\"model\":\"model-b\"}"
+    ))?
+    assert minimal.schema_version == RUNTIME_SWITCH_SCHEMA_VERSION
+    assert minimal.thread_id == "thread-1" && minimal.agent_kind == "sample-b"
+    assert minimal.agent_instance_id.is_empty() && minimal.presentation == "gui"
+    assert model_choice_json_same(minimal.config, "{\"model\":\"model-b\"}")
+    assert minimal.provider_switch.from_agent_kind == "sample-a"
+    assert minimal.provider_switch.handoff_item_id.is_empty() &&
+        minimal.provider_switch.context_strategy.is_empty()
+    assert !minimal.provider_switch.has_previous_status &&
+        minimal.provider_switch.previous_status.is_empty()
+    assert runtime_switch_event_valid(minimal)
+
+    let full = runtime_switch_event_parse(
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"agentInstanceId\":\"inst-7\",\"config\":{\"model\":\"model-b\",\"effort\":\"high\"},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\",\"handoffItemId\":\"handoff-1\",\"contextStrategy\":\"thread-transcript\",\"previousStatus\":\"inactive\"}}"
+    )?
+    assert full.agent_instance_id == "inst-7"
+    assert model_choice_json_same(full.config, "{\"model\":\"model-b\",\"effort\":\"high\"}")
+    assert full.provider_switch.handoff_item_id == "handoff-1"
+    assert full.provider_switch.context_strategy == "thread-transcript"
+    assert full.provider_switch.has_previous_status && full.provider_switch.previous_status == "inactive"
+    assert runtime_switch_event_valid(full)
+    assert runtime_switch_status_valid("inactive") && runtime_switch_status_valid("needs_reply")
+    assert !runtime_switch_status_valid("paused")
+    assert runtime_switch_context_strategy_valid("context-file")
+    assert !runtime_switch_context_strategy_valid("summary")
+}
+
+test "runtime switch protocol rejects unversioned, malformed, non-GUI and provider-resume payloads" {
+    let base = runtime_switch_event_parse(rs_protocol_event(
+        "thread-1", "sample-a", "sample-b", "{\"model\":\"model-b\"}"
+    ))?
+    assert base.schema_version == 1
+
+    assert try {
+        let _ = runtime_switch_event_parse(
+            rs_protocol_event("thread-1", "sample-a", "sample-b", "{\"model\":\"model-b\"}").replace("\"schemaVersion\":1", "\"schemaVersion\":2")
+        )?; false
+    } catch { Rejection.Version => true, _ => ? }
+
+    let bad_payloads = [
+        "[]",
+        "{}",
+        "{\"type\":\"thread-state\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"config\":{\"model\":\"model-b\"},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\"}}",
+        "{\"type\":\"thread-provider-switch\",\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"config\":{\"model\":\"model-b\"},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\"}}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":0,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"config\":{\"model\":\"model-b\"},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\"}}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"\",\"agentKind\":\"sample-b\",\"config\":{\"model\":\"model-b\"},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\"}}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"\",\"config\":{\"model\":\"model-b\"},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\"}}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"agentInstanceId\":\"\",\"config\":{\"model\":\"model-b\"},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\"}}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"agentInstanceId\":\"bad instance\",\"config\":{\"model\":\"model-b\"},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\"}}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"config\":{},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\"}}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"config\":{\"model\":\"\"},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\"}}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"config\":[],\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\"}}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"config\":{\"model\":\"model-b\"},\"presentationMode\":\"terminal\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\"}}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"config\":{\"model\":\"model-b\"},\"presentationMode\":\"gui\"}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"config\":{\"model\":\"model-b\"},\"presentationMode\":\"gui\",\"providerSwitch\":{}}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"config\":{\"model\":\"model-b\"},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\",\"handoffItemId\":\"\"}}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"config\":{\"model\":\"model-b\"},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\",\"contextStrategy\":\"summary\"}}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"config\":{\"model\":\"model-b\"},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\",\"previousStatus\":\"paused\"}}",
+        "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":\"thread-1\",\"agentKind\":\"sample-b\",\"config\":{\"model\":\"model-b\"},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":\"sample-a\"},\"sessionRef\":{\"providerSessionId\":\"sample-session-1\"}}",
+        "{not-json"
+    ]
+    for bad in bad_payloads {
+        let rejected: Option<RuntimeSwitchEvent> = try runtime_switch_event_parse(bad)
+        assert rejected.is_none()
+    }
+}

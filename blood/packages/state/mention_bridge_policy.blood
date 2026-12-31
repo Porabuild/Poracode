@@ -1,0 +1,299 @@
+/// Portable cross-host mention decisions: source/target authority resolution,
+/// target read availability, fail-closed identity checks, transcript cache
+/// fallback, ordered attachment materialization and original-mention pinning.
+/// Everything here is data-only; transport calls live in the adapter modules.
+namespace state
+
+pub const MENTION_BRIDGE_ORIGINAL_MENTION_LIMIT: u64 = 4096
+
+/// One paired server record projected for environment labels and online checks.
+pub struct MentionBridgeServer {
+    pub connection_id: str = ""
+    pub desktop_id: str = ""
+    pub label: str = ""
+}
+
+/// One project row in the portable world.
+pub struct MentionBridgeProject {
+    pub id: str = ""
+    pub name: str = ""
+    pub remote_server_id: str = ""
+    pub location_remote_server_id: str = ""
+    pub location_kind: str = ""
+    pub location_distro: str = ""
+}
+
+/// One thread row in the portable world.
+pub struct MentionBridgeThread {
+    pub id: str = ""
+    pub project_id: str = ""
+    pub title: str = ""
+    pub provider: str = ""
+    pub presentation: str = ""
+    pub worktree_branch: str = ""
+    pub remote_server_id: str = ""
+    pub remote_id: str = ""
+    pub can_resume_with_config: bool = false
+    pub has_session_ref: bool = false
+}
+
+/// One paired runtime status entry keyed by connection key.
+pub struct MentionBridgeRuntimeStatus {
+    pub connection_key: str = ""
+    pub status: str = ""
+}
+
+/// Device-resident runtime items cached for one thread.
+pub struct MentionBridgeCachedThread {
+    pub thread_id: str = ""
+    pub item_ids: Vec<str> = []
+    pub items: Vec<protocol.MentionBridgeRuntimeItem> = []
+}
+
+/// Snapshot of the client state consulted by cross-host materialization.
+pub struct MentionBridgeWorld {
+    pub projects: Vec<MentionBridgeProject> = []
+    pub threads: Vec<MentionBridgeThread> = []
+    pub servers: Vec<MentionBridgeServer> = []
+    pub runtime: Vec<MentionBridgeRuntimeStatus> = []
+    pub cached: Vec<MentionBridgeCachedThread> = []
+    pub authority_ready: bool = false
+    pub authority_host_desktop_id: str = ""
+    pub authority_cross_host_thread_reads: bool = false
+    pub window_kind: str = "main"
+    pub read_thread_tool_enabled: bool = true
+    pub bound_client_present: bool = false
+    pub bound_client_current: bool = true
+    pub bound_connection_key: str = ""
+    pub bound_server_desktop_id: str = ""
+    pub bound_current_server_present: bool = false
+    pub bound_current_connection_key: str = ""
+    pub bound_current_server_desktop_id: str = ""
+    pub target_has_relay: bool = false
+    pub target_cross_host_reads_available: str = "unknown"
+    pub target_mentions_available: str = "unknown"
+}
+
+/// One mention target: a thread with config or a project draft.
+pub struct MentionBridgeTarget {
+    pub is_project: bool = false
+    pub id: str = ""
+    pub remote_server_id: str = ""
+    pub location_remote_server_id: str = ""
+    pub host_id: str = ""
+    pub is_managed: bool = false
+    pub has_config: bool = true
+    pub can_resume_with_config: bool = false
+    pub has_session_ref: bool = false
+}
+
+/// Input to one per-mention source/target resolution.
+pub struct MentionBridgeResolveInput {
+    pub world: MentionBridgeWorld = MentionBridgeWorld {}
+    pub target: MentionBridgeTarget = MentionBridgeTarget {}
+    pub draft_target_thread_id: str = ""
+    pub force_snapshot: bool = false
+    pub defer_read: bool = false
+    pub segment_thread_id: str = ""
+    pub row_present: bool = false
+    pub row_remote_server_id: str = ""
+    pub row_remote_id: str = ""
+    pub owner_present: bool = false
+    pub owner_kind: str = "none"
+    pub owner_host_id: str = ""
+    pub owner_connected: bool = true
+    pub owner_current: bool = true
+}
+
+/// Resolved authority, source identity and live-lane eligibility for one mention.
+pub struct MentionBridgeResolveOutput {
+    pub target_desktop_present: bool = false
+    pub target_desktop_id: str = ""
+    pub managed_target: bool = false
+    pub receiving_thread_id: str = ""
+    pub target_can_read: bool = false
+    pub has_projected: bool = false
+    pub projected_desktop_id: str = ""
+    pub projected_remote_id: str = ""
+    pub has_source: bool = false
+    pub source_desktop_present: bool = false
+    pub source_desktop_id: str = ""
+    pub same_host: bool = false
+    pub skip_same_host: bool = false
+    pub source_host_present: bool = false
+    pub source_host_id: str = ""
+    pub source_thread_id: str = ""
+    pub source_connected: bool = false
+    pub source_current: bool = false
+    pub live_eligible: bool = false
+    pub live_ready: bool = false
+    pub managed_source: bool = false
+}
+
+/// Result of a source identity check.
+pub struct MentionBridgeIdentityCheck {
+    pub ok: bool = true
+    pub error: protocol.MentionBridgeError = protocol.MentionBridgeError {}
+}
+
+/// Expected source identity pinned before live registration or snapshot read.
+pub struct MentionBridgeExpectedSource {
+    pub segment_id: str = ""
+    pub source_host_id: str = ""
+    pub source_thread_id: str = ""
+}
+
+/// One portable remote-id -> original mention id mapping (bounded FIFO map).
+pub struct MentionBridgeOriginalMention {
+    pub reference: str = ""
+    pub original_id: str = ""
+}
+
+/// Bounded original-mention map restoring portable references on forced snapshots.
+pub struct MentionBridgeOriginalMentions {
+    pub entries: Vec<MentionBridgeOriginalMention> = []
+}
+
+/// Portable reference replacement for one original mention id.
+pub struct MentionBridgePortableReference {
+    pub segment_id: str = ""
+    pub reference: str = ""
+}
+
+/// Force-snapshot rewrite result: reconstructed segments plus pinned sources.
+pub struct MentionBridgeForceSnapshotResult {
+    pub ok: bool = true
+    pub segments: Vec<protocol.PromptSegment> = []
+    pub expected_sources: Vec<MentionBridgeExpectedSource> = []
+    pub error: protocol.MentionBridgeError = protocol.MentionBridgeError {}
+}
+
+/// Registration outcome validation result.
+pub struct MentionBridgeRegistrationDecision {
+    pub proceed: bool = false
+    pub fallback: bool = false
+    pub issued: str = ""
+    pub error: protocol.MentionBridgeError = protocol.MentionBridgeError {}
+}
+
+@derive(Copy, Eq)
+pub enum MentionBridgeProbeAction { Propagate, Unsupported, Fallback }
+
+@derive(Copy, Eq)
+pub enum MentionBridgeRegistrationAction { Propagate, Fallback }
+
+pub fn mention_bridge_world_new() -> MentionBridgeWorld {
+    MentionBridgeWorld {}
+}
+
+pub fn MentionBridgeWorld.find_thread(world: MentionBridgeWorld, id: str) -> Option<MentionBridgeThread> {
+    for row in world.threads {
+        if row.id == id { return .Some(row.clone()) }
+    }
+    .None
+}
+
+pub fn MentionBridgeWorld.find_project(world: MentionBridgeWorld, id: str) -> Option<MentionBridgeProject> {
+    for row in world.projects {
+        if row.id == id { return .Some(row.clone()) }
+    }
+    .None
+}
+
+pub fn MentionBridgeWorld.find_server_by_key(world: MentionBridgeWorld, key: str) -> Option<MentionBridgeServer> {
+    for server in world.servers {
+        let server_key = if !server.connection_id.is_empty() { server.connection_id.clone() }
+            else { server.desktop_id.clone() }
+        if server_key == key { return .Some(server.clone()) }
+    }
+    .None
+}
+
+pub fn MentionBridgeWorld.runtime_online(world: MentionBridgeWorld, key: str) -> bool {
+    for entry in world.runtime {
+        if entry.connection_key == key { return entry.status == "online" }
+    }
+    false
+}
+
+/// The bound browser source is connected only while its paired runtime row is online.
+pub fn mention_bridge_bound_source_connected(world: MentionBridgeWorld) -> bool {
+    if !world.bound_client_present || world.bound_connection_key.is_empty() { return false }
+    world.runtime_online(world.bound_connection_key)
+}
+
+/// The bound browser source stays current across label-only renames; the exact
+/// client identity, connection key and paired desktop identity must all match.
+pub fn mention_bridge_bound_source_current(world: MentionBridgeWorld) -> bool {
+    world.bound_client_present && world.bound_client_current &&
+        !world.bound_connection_key.is_empty() && world.bound_current_server_present &&
+        world.bound_current_connection_key == world.bound_connection_key &&
+        world.bound_current_server_desktop_id == world.bound_server_desktop_id
+}
+
+/// Environment label for a project row: `Local`, `WSL · <distro>`, the paired
+/// machine title, or `<machine> · WSL <distro>`. Missing server records fall
+/// back to the desktop id.
+pub fn mention_bridge_environment_label(project: MentionBridgeProject,
+    servers: Vec<MentionBridgeServer>) -> str {
+    let desktop_id = if !project.remote_server_id.is_empty() { project.remote_server_id.clone() }
+        else { project.location_remote_server_id.clone() }
+    let wsl = project.location_kind == "wsl" && !project.location_distro.is_empty()
+    if desktop_id.is_empty() {
+        if wsl { return "WSL · ${project.location_distro}" }
+        return "Local"
+    }
+    let name = ""
+    let found = for server in servers {
+        let key = if !server.connection_id.is_empty() { server.connection_id.clone() }
+            else { server.desktop_id.clone() }
+        if key == desktop_id {
+            name = protocol.workspace_picker_desktop_title(server.label)
+            break true
+        }
+    } else { false }
+    if !found { name = desktop_id }
+    if wsl { return "$name · WSL ${project.location_distro}" }
+    move name
+}
+
+/// Environment label for a snapshot thread's project, with projected desktop
+/// fallback when the project row is not loaded.
+pub fn mention_bridge_thread_environment_label(world: MentionBridgeWorld, project_id: str,
+    projected_present: bool, projected_desktop_id: str) -> str {
+    if world.find_project(project_id) is .Some(project) {
+        return mention_bridge_environment_label(project, world.servers)
+    }
+    if projected_present { return projected_desktop_id.clone() }
+    ""
+}
+
+/// Resolve the target desktop only from explicit target identity: a remote
+/// thread id, project location, or the bound browser connection for non-managed
+/// targets. Managed targets never fall back to the browser connection key.
+pub fn mention_bridge_resolve_target_desktop(target: MentionBridgeTarget,
+    bound_connection_key: str) -> Option<str> {
+    if !target.remote_server_id.is_empty() { return .Some(target.remote_server_id.clone()) }
+    if target.is_project && !target.location_remote_server_id.is_empty() {
+        return .Some(target.location_remote_server_id.clone())
+    }
+    if !target.is_project && !target.id.is_empty() {
+        if protocol.mention_bridge_parse_projected_remote_thread_id(target.id) is .Some(owner) {
+            return .Some(owner.desktop_id.clone())
+        }
+    }
+    if target.is_managed { return .None }
+    if !bound_connection_key.is_empty() { return .Some(bound_connection_key.clone()) }
+    .None
+}
+
+/// Receiving thread id used for managed relay registration: the target host
+/// thread id for thread rows, or the draft's own id for project drafts.
+pub fn mention_bridge_target_receiving_thread_id(target: MentionBridgeTarget,
+    draft_target_thread_id: str) -> str {
+    if target.has_config {
+        if !target.host_id.is_empty() { return target.host_id.clone() }
+        return target.id.clone()
+    }
+    draft_target_thread_id.clone()
+}

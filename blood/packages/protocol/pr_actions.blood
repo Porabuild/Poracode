@@ -1,0 +1,310 @@
+/// Shared pull-request review action payloads and pure policy. Host RPCs live
+/// in state; these types are portable across clients and carry no transport.
+namespace protocol
+
+pub const PR_ACTIONS_MAX_DRAFT_COMMENTS: u64 = 100
+
+/// Which side of a diff a review comment is anchored to.
+@derive(Copy, Eq)
+pub enum PrActionsSide { Left, Right }
+
+pub fn PrActionsSide.wire(s: PrActionsSide) -> str {
+    match s {
+        .Left => "LEFT"
+        .Right => "RIGHT"
+    }
+}
+
+/// Parse a wire side; an absent or unknown side is never guessed here.
+pub fn pr_actions_side_parse(value: str) -> Option<PrActionsSide> {
+    if value == "LEFT" { return .Some(.Left) }
+    if value == "RIGHT" { return .Some(.Right) }
+    .None
+}
+
+/// One pull request as addressed by scoped forge operations.
+pub struct PrActionsScope {
+    pub location: str = ""
+    pub number: u64 = 0
+    pub source: Option<Source> = .None
+    pub head_sha: str = ""
+}
+
+/// A line comment drafted in the client before review submission.
+pub struct PrActionsDraftComment {
+    pub id: str = ""
+    pub path: str = ""
+    pub side: PrActionsSide = .Right
+    pub line: u64 = 0
+    pub body: str = ""
+    pub head_sha: str = ""
+}
+
+/// A new line draft before the client store assigns its stable id.
+pub struct PrActionsNewDraft {
+    pub path: str = ""
+    pub side: PrActionsSide = .Right
+    pub line: u64 = 0
+    pub body: str = ""
+    pub head_sha: str = ""
+}
+
+/// Wire fields shared by every scoped forge procedure. Both the repository
+/// and its pinned account are required so a write can never broaden ownership.
+pub fn pr_actions_scoped_fields(source: Option<Source>) -> str fails { Rejection } {
+    let .Some(src) = source else { fail .Invalid }
+    let repository = src.repository.clone()
+    let .Some(account) = src.account.clone() else { fail .Invalid }
+    if repository.is_empty() || account.forge.is_empty() || account.host.is_empty() ||
+        account.login.is_empty() { fail .Invalid }
+    ",\"forgeAccount\":{\"forge\":${std.json.encode(account.forge)},\"host\":${std.json.encode(account.host)},\"login\":${std.json.encode(account.login)}},\"forgeRepository\":${std.json.encode(repository)}"
+}
+
+/// The base request object for scoped review reads and writes.
+pub fn pr_actions_base_payload(scope: PrActionsScope) -> str fails { Rejection } {
+    let location = scope.location.clone()
+    let number = scope.number
+    let fields = pr_actions_scoped_fields(scope.source)?
+    if location.is_empty() || number == 0 { fail .Invalid }
+    "{\"projectLocation\":$location,\"prNumber\":$number$fields}"
+}
+
+/// Whether a pull request state can still be reviewed or updated.
+pub fn pr_actions_is_pr_active(state: str) -> bool {
+    state == "open" || state == "draft"
+}
+
+/// The single review trigger is hidden for inactive pull requests and for
+/// the author's own review.
+pub fn pr_actions_review_trigger_visible(hidden: bool, pr_state: Option<str>) -> bool {
+    if hidden { return false }
+    let .Some(state) = pr_state else { return true }
+    pr_actions_is_pr_active(state)
+}
+
+/// Decisions offered by the review composer, in display order.
+pub fn pr_actions_review_decisions() -> Vec<str> {
+    let values: Vec<str> = ["comment", "approve", "request-changes"]
+    move values
+}
+
+pub fn pr_actions_review_decision_valid(decision: str) -> bool {
+    decision == "comment" || decision == "approve" || decision == "request-changes"
+}
+
+/// Capability-gated decision check; an older unscoped source keeps all three.
+pub fn pr_actions_review_decision_allowed(source: Option<Source>, decision: str) -> bool {
+    if !pr_actions_review_decision_valid(decision) { return false }
+    let .Some(src) = source else { return true }
+    src.capabilities.review_decisions.contains(decision)
+}
+
+pub fn pr_actions_review_requires_body(decision: str, sends_drafts: bool) -> bool {
+    decision == "request-changes" || (decision == "comment" && !sends_drafts)
+}
+
+pub fn pr_actions_review_too_many(count: u64) -> bool {
+    count > PR_ACTIONS_MAX_DRAFT_COMMENTS
+}
+
+/// Success notice for a submitted review, matching the composer's outcome.
+pub fn pr_actions_review_notice(decision: str, sends_drafts: bool) -> str {
+    if decision == "approve" { return "Approved" }
+    if decision == "request-changes" { return "Changes requested" }
+    if sends_drafts { return "Review submitted" }
+    "Comment posted"
+}
+
+/// Inputs to the composer readiness gate. Grouped so flags cannot be
+/// transposed at call sites.
+pub struct PrActionsReviewSubmitInput {
+    pub details_ready: bool = false
+    pub submitting: bool = false
+    pub decision: str = "comment"
+    pub body: str = ""
+    pub sends_drafts: bool = false
+    pub scoped: bool = false
+    pub has_head: bool = false
+    pub decision_allowed: bool = true
+    pub too_many: bool = false
+}
+
+/// Mirrors the composer's readiness gate: details loaded, not submitting,
+/// body present when required, allowed decision, bounded drafts and a scoped
+/// head whenever drafts are carried.
+pub fn pr_actions_review_can_submit(input: PrActionsReviewSubmitInput) -> bool {
+    if !input.details_ready || input.submitting || !input.decision_allowed || input.too_many {
+        return false
+    }
+    if pr_actions_review_requires_body(input.decision, input.sends_drafts) &&
+        trim_js(input.body).is_empty() { return false }
+    if input.sends_drafts && (!input.scoped || !input.has_head) { return false }
+    true
+}
+
+/// Review row and details identity used by the readiness check.
+pub struct PrActionsReviewDetails {
+    pub disabled: bool = false
+    pub pr_row_is_null: bool = false
+    pub pr_row_number: Option<u64> = .None
+    pub details_number: Option<u64> = .None
+    pub pr_row_source_id: str = ""
+    pub details_source_id: str = ""
+    pub pr_number: u64 = 0
+}
+
+/// Details are ready only when the row and details agree on the review number
+/// and source identity, and the surface is not disabled.
+pub fn pr_actions_review_details_ready(d: PrActionsReviewDetails) -> bool {
+    if d.disabled || d.pr_row_is_null { return false }
+    if d.pr_row_number is .Some(value) && value != d.pr_number { return false }
+    let .Some(details) = d.details_number else { return false }
+    if details != d.pr_number { return false }
+    d.pr_row_source_id == d.details_source_id
+}
+
+/// A draft is current only on the head it was drawn against.
+pub fn pr_actions_draft_is_current(draft: PrActionsDraftComment, head_sha: Option<str>) -> bool {
+    let .Some(head) = head_sha else { return false }
+    draft.head_sha == head
+}
+
+/// Drafts a submission may carry: those drawn on the head under review.
+pub fn pr_actions_current_drafts(drafts: Vec<PrActionsDraftComment>,
+    head_sha: Option<str>) -> Vec<PrActionsDraftComment> {
+    let out: Vec<PrActionsDraftComment> = []
+    let .Some(head) = head_sha else { return move out }
+    for draft in drafts {
+        if draft.head_sha == head { out.push(draft.clone()) }
+    }
+    move out
+}
+
+/// Line navigation target for one draft row. Removed-side anchors open the
+/// file without guessing a new-side line.
+pub struct PrActionsDraftJump {
+    pub path: str = ""
+    pub line: Option<u64> = .None
+    pub tab: str = "changes"
+}
+
+pub fn pr_actions_draft_jump(draft: PrActionsDraftComment) -> PrActionsDraftJump {
+    let line: Option<u64> = if draft.side == .Right { .Some(draft.line) } else { .None }
+    PrActionsDraftJump { path: draft.path.clone(), line, tab: "changes" }
+}
+
+pub fn pr_actions_comment_body(body: str) -> Option<str> {
+    let trimmed = trim_js(body)
+    if trimmed.is_empty() { return .None }
+    .Some(trimmed)
+}
+
+/// Control gates for line-comment drafting on the changes surface.
+pub struct PrActionsCommentGate {
+    pub drafts_available: bool = false
+    pub commit_scope: bool = false
+    pub read_only: bool = false
+    pub has_head: bool = false
+    pub pr_state: Option<str> = .None
+    pub viewer_did_author: bool = false
+}
+
+pub fn pr_actions_comments_enabled(g: PrActionsCommentGate) -> bool {
+    if !g.drafts_available || g.commit_scope || g.read_only || !g.has_head || g.viewer_did_author {
+        return false
+    }
+    let .Some(state) = g.pr_state else { return true }
+    pr_actions_is_pr_active(state)
+}
+
+pub fn pr_actions_comments_off_for_commit(g: PrActionsCommentGate) -> bool {
+    g.drafts_available && g.commit_scope
+}
+
+pub fn pr_actions_expected_head_valid(value: str) -> bool {
+    if value.len() < 7 || value.len() > 64 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let digit = b >= 48 && b <= 57
+        let lower = b >= 97 && b <= 102
+        let upper = b >= 65 && b <= 70
+        if !(digit || lower || upper) { return false }
+    }
+    true
+}
+
+/// Legacy review submission payload used when no drafts are carried. The
+/// existing protocol builder keeps old unscoped hosts on the legacy call.
+pub fn pr_actions_legacy_review_operation(scope: PrActionsScope) -> str {
+    review_operation(scope.source)
+}
+
+pub fn pr_actions_legacy_review_payload(scope: PrActionsScope, decision: str,
+    body: str) -> str fails { Rejection } {
+    review_payload(scope.source, scope.location, scope.number, decision, body)?
+}
+
+/// Scoped draft review payload with the reviewed head and every comment.
+pub fn pr_actions_draft_submit_payload(scope: PrActionsScope, decision: str, body: str,
+    expected_head_sha: str, comments: Vec<PrActionsDraftComment>) -> str fails { Rejection } {
+    if !pr_actions_review_decision_valid(decision) { fail .Invalid }
+    if body.len() > 65536 || !pr_actions_expected_head_valid(expected_head_sha) { fail .Invalid }
+    if comments.is_empty() || comments.len() > PR_ACTIONS_MAX_DRAFT_COMMENTS { fail .Invalid }
+    let location = scope.location.clone()
+    let number = scope.number
+    let fields = pr_actions_scoped_fields(scope.source)?
+    if location.is_empty() || number == 0 { fail .Invalid }
+    let out = "{\"projectLocation\":$location,\"prNumber\":$number,\"decision\":${std.json.encode(decision)},\"body\":${std.json.encode(body)},\"expectedHeadSha\":${std.json.encode(expected_head_sha)},\"comments\":["
+    let first = true
+    for draft in comments {
+        if draft.path.is_empty() || draft.path.len() > 4096 || draft.line == 0 ||
+            draft.body.is_empty() || draft.body.len() > 65536 { fail .Invalid }
+        if !first { out.push(",") }
+        first = false
+        out.push("{\"path\":${std.json.encode(draft.path)},\"side\":\"${draft.side.wire()}\",\"line\":${draft.line},\"body\":${std.json.encode(draft.body)}}")
+    }
+    out.push("]")
+    out.push(fields)
+    out.push("}")
+    move out
+}
+
+/// Decode capabilities that older state projections do not retain, keeping
+/// only the review flags this surface needs.
+pub struct PrActionsReviewCapabilities {
+    pub review_decisions: Vec<str> = []
+    pub review_drafts: bool = false
+    pub viewed_files: str = ""
+    pub review_guides: bool = false
+    pub commit_diffs: bool = false
+}
+
+pub fn pr_actions_review_capabilities(raw_source: str) -> Option<PrActionsReviewCapabilities> {
+    let parsed: Option<PrActionsReviewCapabilities> = try pr_actions_parse_review_caps(raw_source)
+    parsed
+}
+
+priv fn pr_actions_parse_review_caps(raw_source: str) -> PrActionsReviewCapabilities
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(raw_source)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let caps = root.field("capabilities")?
+    if !(caps.kind()? is .Object) { fail .Invalid }
+    let decisions: Vec<str> = []
+    let list = caps.field("reviewDecisions")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    while list.next_elem()? is .Some(item) {
+        let value = item.as_str()?
+        if !pr_actions_review_decision_valid(value) { fail .Invalid }
+        if !decisions.contains(value) { decisions.push(move value) }
+    }
+    let drafts = caps.bool_or("reviewDrafts", false)?
+    let guides = caps.bool_or("reviewGuides", false)?
+    let commit_diffs = caps.bool_or("commitDiffs", false)?
+    let viewed = caps.str_or("viewedFiles", "")?
+    if !viewed.is_empty() && viewed != "forge" && viewed != "host" { fail .Invalid }
+    PrActionsReviewCapabilities {
+        review_decisions: move decisions, review_drafts: drafts
+        viewed_files: move viewed, review_guides: guides, commit_diffs
+    }
+}

@@ -1,0 +1,22 @@
+namespace protocol
+
+test "voice PCM encoding clips float samples and preserves little-endian 16 kHz mono WAVE headers" {
+    let source=std.bytes.Bytes.new()
+    for value in [-2.0f32,-0.5,0.0,0.5,2.0] {source.push_u32_le(value.to_bits())}
+    let data=voice_wav(source.view_of())?
+    let wav=data.view_of()
+    assert wav.len()==54 && std.text.from_utf8_slice(wav[0..4])?=="RIFF" && std.text.from_utf8_slice(wav[8..16])?=="WAVEfmt "
+    assert std.bytes.load_u32_le(wav,4).to_u64()==wav.len()-8 && std.bytes.load_u32_le(wav,16)==16
+    assert std.bytes.load_u16_le(wav,20)==1 && std.bytes.load_u16_le(wav,22)==1
+    assert std.bytes.load_u32_le(wav,24)==16000 && std.bytes.load_u32_le(wav,28)==32000
+    assert std.bytes.load_u16_le(wav,32)==2 && std.bytes.load_u16_le(wav,34)==16
+    assert std.text.from_utf8_slice(wav[36..40])?=="data" && std.bytes.load_u32_le(wav,40)==10
+    let encoded=[32768u16,49152,0,16384,32767]
+    for i in 0..5 {assert std.bytes.load_u16_le(wav,44+i*2)==encoded[i]}
+    assert (try voice_wav([0,0,192,127])).is_err()
+    assert (try voice_wav([0,0,128,127])).is_err()
+    assert (try voice_wav([])).is_err()
+    assert (try voice_wav([1,0])).is_err()
+    let huge=Vec.filled<u8>(VOICE_LIMIT*2,0)
+    assert (try voice_wav(huge.view_of())).is_err()
+}

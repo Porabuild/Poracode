@@ -1,0 +1,190 @@
+namespace protocol
+
+/// Ready-made crew roles and templates. The stored strings are the exact
+/// catalog message keys; a state-side resolver localizes them through the
+/// selected host catalog without changing schema limits.
+pub const CREW_POLICY_DEFAULT_ROLE_ID: str = "sidekick"
+
+@derive(Copy, Eq)
+pub enum CrewPolicyTone { Builder, Reviewer, Scout, Custom }
+
+pub fn crew_policy_tone_id(tone: CrewPolicyTone) -> str {
+    match tone {
+        .Builder => "builder", .Reviewer => "reviewer", .Scout => "scout", .Custom => "custom"
+    }
+}
+
+pub struct CrewPolicyRoleTemplate {
+    pub id: str
+    pub label: str
+    pub brief: Option<str> = .None
+    pub no_edits: bool = false
+    pub tone: CrewPolicyTone = .Custom
+}
+
+pub struct CrewPolicyTemplateRole {
+    pub role_id: str
+    pub parallel: Option<u64> = .None
+}
+
+pub struct CrewPolicyCrewTemplateDescriptor {
+    pub id: str
+    pub name: str
+    pub description: str
+    pub policy: str
+    pub roles: Vec<CrewPolicyTemplateRole> = []
+}
+
+pub fn crew_policy_role_templates() -> Vec<CrewPolicyRoleTemplate> {
+    [
+        CrewPolicyRoleTemplate { id:"builder", label:"Builder",
+            brief:.Some("Implements the lead's task end to end and verifies it with the narrowest build and tests; reports changed files, check results and deviations."),
+            tone:.Builder },
+        CrewPolicyRoleTemplate { id:"designer", label:"Designer",
+            brief:.Some("Designs and builds UI from the design system and platform guidelines, verifies it in the running app with screenshots, and reports the changes with evidence."),
+            tone:.Builder },
+        CrewPolicyRoleTemplate { id:"backend", label:"Backend",
+            brief:.Some("Implements server, API, data and infrastructure changes end to end, verifies them with the narrowest build and tests, and reports changed files and results."),
+            tone:.Builder },
+        CrewPolicyRoleTemplate { id:"ui", label:"UI",
+            brief:.Some("Builds frontend UI end to end, from components and state to styling and design, verifies it in the running app with screenshots, and reports the evidence."),
+            tone:.Builder },
+        CrewPolicyRoleTemplate { id:"reviewer", label:"Reviewer",
+            brief:.Some("Reads the full diff and the code it touches, runs targeted checks, and reports bugs, regressions and missing tests by file and line."),
+            no_edits:true, tone:.Reviewer },
+        CrewPolicyRoleTemplate { id:"scout", label:"Scout",
+            brief:.Some("Does the broad searching: finds the files, callers, tests and conventions a task touches, and reports paths and facts, not a review."),
+            no_edits:true, tone:.Scout },
+        CrewPolicyRoleTemplate { id:"tester", label:"Tester",
+            brief:.Some("Writes and runs the tests for the change, reproduces reported bugs, and reports each failure with the exact command and failing assertion."),
+            tone:.Reviewer },
+        CrewPolicyRoleTemplate { id:"investigator", label:"Investigator",
+            brief:.Some("Reproduces the bug and traces it to the root cause, then reports the evidence, the failing code path and a suggested fix."),
+            no_edits:true, tone:.Scout },
+        CrewPolicyRoleTemplate { id:"fixer", label:"Fixer",
+            brief:.Some("Implements the fix the lead settles, adds a regression test, and confirms the reproduction now passes with the narrowest check."),
+            tone:.Builder },
+        CrewPolicyRoleTemplate { id:"sidekick", label:"Sidekick",
+            brief:.Some("Explores the codebase, implements the lead's task end to end, runs the narrowest checks, and reports what changed with evidence."),
+            tone:.Builder },
+        CrewPolicyRoleTemplate { id:"swarm", label:"Swarm",
+            brief:.Some("Low-cost parallel worker: takes one narrow, self-contained search, edit or check slice at a time and reports exact paths and results."),
+            tone:.Builder },
+        CrewPolicyRoleTemplate { id:"helper", label:"Helper",
+            brief:.Some("Takes any hands-on task the lead hands off: exploring, editing and running checks, then reports back with evidence."),
+            tone:.Custom }
+    ]
+}
+
+pub fn crew_policy_templates() -> Vec<CrewPolicyCrewTemplateDescriptor> {
+    [
+        CrewPolicyCrewTemplateDescriptor { id:"pair", name:"Lead + Sidekick",
+            description:"The lead plans and reviews; a cheaper sidekick explores, builds and verifies.",
+            policy:"crew-only", roles:[CrewPolicyTemplateRole { role_id:"sidekick", parallel:.Some(2) }] },
+        CrewPolicyCrewTemplateDescriptor { id:"ship", name:"Ship crew",
+            description:"A scout maps the code, a builder implements and verifies, and a reviewer checks the diff; the lead plans and decides.",
+            policy:"crew-only", roles:[
+                CrewPolicyTemplateRole { role_id:"scout" }, CrewPolicyTemplateRole { role_id:"builder" },
+                CrewPolicyTemplateRole { role_id:"reviewer" }
+            ] },
+        CrewPolicyCrewTemplateDescriptor { id:"test-fix", name:"Test and fix",
+            description:"A tester writes and runs failing tests, and a builder makes them pass; the lead sets the cases.",
+            policy:"crew-only", roles:[
+                CrewPolicyTemplateRole { role_id:"tester" }, CrewPolicyTemplateRole { role_id:"builder" }
+            ] },
+        CrewPolicyCrewTemplateDescriptor { id:"debug", name:"Debug crew",
+            description:"An investigator finds the root cause, and a fixer lands the fix with a regression test.",
+            policy:"crew-only", roles:[
+                CrewPolicyTemplateRole { role_id:"investigator" }, CrewPolicyTemplateRole { role_id:"fixer" }
+            ] },
+        CrewPolicyCrewTemplateDescriptor { id:"parallel", name:"Parallel builders",
+            description:"The lead splits the work; up to three builders implement and verify independent tasks at once.",
+            policy:"crew-only", roles:[CrewPolicyTemplateRole { role_id:"builder", parallel:.Some(3) }] },
+        CrewPolicyCrewTemplateDescriptor { id:"swarm", name:"Swarm",
+            description:"The lead fans out independent slices across many low-cost swarm workers in parallel, then integrates and verifies.",
+            policy:"crew-only", roles:[CrewPolicyTemplateRole { role_id:"swarm", parallel:.Some(24) }] },
+        CrewPolicyCrewTemplateDescriptor { id:"review", name:"Review board",
+            description:"Two independent read-only reviews of a change, and a sidekick applies the fixes.",
+            policy:"crew-only", roles:[
+                CrewPolicyTemplateRole { role_id:"reviewer", parallel:.Some(2) },
+                CrewPolicyTemplateRole { role_id:"sidekick" }
+            ] },
+        CrewPolicyCrewTemplateDescriptor { id:"explore", name:"Explore and plan",
+            description:"Scouts map an unfamiliar codebase so the lead can plan without reading it all.",
+            policy:"crew-only", roles:[CrewPolicyTemplateRole { role_id:"scout", parallel:.Some(2) }] },
+        CrewPolicyCrewTemplateDescriptor { id:"blank", name:"Blank crew",
+            description:"One helper to build your own crew from.",
+            policy:"crew-first", roles:[CrewPolicyTemplateRole { role_id:"helper" }] }
+    ]
+}
+
+pub fn crew_policy_role_template_of(id: str) -> Option<CrewPolicyRoleTemplate> {
+    for template in crew_policy_role_templates() {
+        if template.id == id { return .Some(template.clone()) }
+    }
+    .None
+}
+
+/// Color family of a role pill: leads always use the lead tone, template
+/// roles share their declared tone, and unknown roles stay custom.
+pub fn crew_policy_role_tone(role_id: str, is_lead: bool) -> str {
+    if is_lead { return "lead" }
+    if crew_policy_role_template_of(role_id) is .Some(template) {
+        return crew_policy_tone_id(template.tone)
+    }
+    "custom"
+}
+
+pub fn crew_policy_role_from_template(template: CrewPolicyRoleTemplate, selection: CrewPolicySelection, parallel: Option<u64>) -> CrewPolicyRole {
+    let role = CrewPolicyRole {
+        id: template.id.clone(), label: template.label.clone(), no_edits: template.no_edits,
+        selection: selection.clone()
+    }
+    if template.brief is .Some(brief) && !brief.is_empty() { role.brief = .Some(brief.clone()) }
+    if parallel is .Some(count) && count > 1 { role.parallel = .Some(count) }
+    move role
+}
+
+/// Roles for a template in descriptor order; unknown role ids are skipped.
+pub fn crew_policy_roles_from_template(template: CrewPolicyCrewTemplateDescriptor, role_templates: Vec<CrewPolicyRoleTemplate>, selection: CrewPolicySelection) -> Vec<CrewPolicyRole> {
+    let roles: Vec<CrewPolicyRole> = []
+    for entry in template.roles {
+        for candidate in role_templates {
+            if candidate.id != entry.role_id { continue }
+            roles.push(crew_policy_role_from_template(candidate, selection, entry.parallel))
+            break
+        }
+    }
+    move roles
+}
+
+/// Templates may only reference ready roles that fit the saved crew schema:
+/// non-empty unique role ids within the role count and parallel limits.
+pub fn crew_policy_template_roles_valid(template: CrewPolicyCrewTemplateDescriptor, role_templates: Vec<CrewPolicyRoleTemplate>) -> bool {
+    if !crew_policy_policy_valid(template.policy) || template.roles.is_empty() ||
+        template.roles.len() > CREW_POLICY_MAX_ROLES { return false }
+    let seen = Set.new<str>()
+    for entry in template.roles {
+        if seen.contains(entry.role_id) { return false }
+        let _ = seen.insert(entry.role_id.clone())
+        let found=role_templates.any {candidate=>candidate.id==entry.role_id}
+        if !found { return false }
+        if (entry.parallel ?? 1) > CREW_POLICY_MAX_PARALLEL || (entry.parallel ?? 1) < 1 { return false }
+    }
+    true
+}
+
+/// Ready role template limits in English source form (ids, labels, briefs).
+pub fn crew_policy_role_templates_valid(role_templates: Vec<CrewPolicyRoleTemplate>) -> bool {
+    for template in role_templates {
+        if !crew_policy_role_id_valid(template.id) { return false }
+        if !cp_text_in(template.label, 1, CREW_POLICY_ROLE_LABEL_MAX) { return false }
+        if template.brief is .Some(brief) && utf16_len(brief) > CREW_POLICY_ROLE_BRIEF_MAX { return false }
+        if template.brief is .Some(brief) && brief.is_empty() && template.id != "helper" {
+            // Every ready role has a real brief; the helper template is included too.
+            return false
+        }
+        if template.brief is .None { return false }
+    }
+    true
+}

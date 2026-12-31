@@ -1,0 +1,134 @@
+namespace ui_app
+
+priv fn server_page_probe_error_text(s: Model, code: str) -> str {
+    match code {
+        "timeout" => s.catalog.text("Connection timed out.").to_owned()
+        "command-not-found" => s.catalog.text("Command not found.").to_owned()
+        "connection-failed" => s.catalog.text("Connection failed.").to_owned()
+        "protocol-error" => s.catalog.text("The server returned an invalid MCP response.").to_owned()
+        "invalid-config" => s.catalog.text("The server configuration is invalid.").to_owned()
+        _ => s.catalog.text("MCP server checking is unavailable.").to_owned()
+    }
+}
+
+priv fn server_page_status_dot(mut v: ui.View<Msg>, key: str, t: poraui.theme.Theme, color: poraui.core.RgbaColor) {
+    v.rect(key, ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { bg: .Some(poraui.ink(color)), radius: 4.0 }) })
+}
+
+priv fn server_page_probe_status(s: Model, mut v: ui.View<Msg>, scope: str, server: protocol.McpServer, small: bool) {
+    let p = s.server_page
+    let t = s.theme
+    let status = p.probe_status(scope, server)
+    if status == "idle" { return }
+    let size = server_page_small_text(small)
+    let line = server_page_small_line(small)
+    if status == "disabled" {
+        v.row("probe", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+            server_page_status_dot(mut v, "dot", t, poraui.core.with_alpha(t.muted, 0.5))
+            poraui.text(mut v, "text", s.catalog.text("Disabled"), t, poraui.Text { size: size, line_height: line, muted: true })
+        }
+        return
+    }
+    if status == "checking" {
+        v.row("probe", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+            server_page_status_dot(mut v, "dot", t, t.accent)
+            poraui.text(mut v, "text", s.catalog.text("Checking…"), t, poraui.Text { size: size, line_height: line, muted: true })
+        }
+        return
+    }
+    if status == "connected" {
+        let .Some(index) = p.probe_index(scope, server.id) else { return }
+        let count = p.probes[index].tool_count
+        let has_tools = !p.probes[index].tools.is_empty()
+        v.row("probe", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+            server_page_status_dot(mut v, "dot", t, t.success)
+            poraui.text(mut v, "connected", s.catalog.text("Connected"), t, poraui.Text { size: size, line_height: line, color: .Some(t.success) })
+            poraui.text(mut v, "sep", "·", t, poraui.Text { size: size, line_height: line, muted: true })
+            let label = server_page_tool_label(count)
+            if has_tools {
+                server_page_text_button(mut v, "tools", label, t, small, .ServerPage(.OpenTools { scope: scope.clone(), server_id: server.id.clone() }))
+            } else {
+                poraui.text(mut v, "count", label, t, poraui.Text { size: size, line_height: line, muted: true })
+            }
+        }
+        return
+    }
+    if status == "auth-required" {
+        v.row("probe", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+            server_page_status_dot(mut v, "dot", t, t.warning)
+            poraui.text(mut v, "text", s.catalog.text("Authentication required"), t, poraui.Text { size: size, line_height: line, color: .Some(t.warning) })
+            if !small {
+                poraui.text(mut v, "sep", "·", t, poraui.Text { size: size, line_height: line, muted: true })
+                poraui.text(mut v, "detail", s.catalog.text("This server requires authentication before Poracode can check it."), t,
+                    poraui.Text { size: size, line_height: line, color: .Some(t.warning) })
+            }
+        }
+        return
+    }
+    let code = p.probe_error(scope, server.id)
+    let message = server_page_probe_error_text(s, code)
+    v.row("probe", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+        server_page_status_dot(mut v, "dot", t, t.danger)
+        poraui.text(mut v, "text", s.catalog.text("Unavailable"), t, poraui.Text { size: size, line_height: line, color: .Some(t.danger) })
+        if !small {
+            poraui.text(mut v, "sep", "·", t, poraui.Text { size: size, line_height: line, muted: true })
+            poraui.text(mut v, "detail", message, t, poraui.Text { size: size, line_height: line, color: .Some(t.danger) })
+        }
+    }
+}
+
+priv fn server_page_builtin_icon(id: str) -> poraui.theme.IconName {
+    match id {
+        "browser" => .Globe
+        "crossagents" => .Users
+        "chrome" => .Globe
+        "computer-use" => .Monitor
+        _ => .Settings2
+    }
+}
+
+priv fn server_page_builtin_row(s: Model, mut v: ui.View<Msg>, index: u64, builtin: protocol.McpBuiltIn, small: bool) {
+    let p = s.server_page
+    let t = s.theme
+    let disabled = p.builtin_is_disabled(builtin.id)
+    let enabled = !disabled
+    let label = s.catalog.text(builtin.label.clone()).to_owned()
+    let owner=p.plugin_title(builtin.id)
+    let tools=builtin.tools.len()
+    v.row_at("builtin-row", index, ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 10.0), min_h: 78.0 }) { mut v =>
+        server_page_circle(mut v, "icon-badge", server_page_builtin_icon(builtin.id.clone()), t, builtin.id.clone())
+        v.col("body", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+            v.row("identity", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                poraui.text(mut v, "name", label.clone(), t, poraui.Text { size: server_page_body_text(small), line_height: server_page_body_line(small), face: ui.FACE_MEDIUM })
+                server_page_badge(mut v, "server-name", builtin.name.clone(), t)
+                let badge=if owner.is_empty() {s.catalog.text("Built-in").to_owned()}
+                    else {s.catalog.text("Managed by {0}").to_owned().replace("{0}",s.catalog.text(owner))}
+                if v.width()>=570.0 {server_page_badge(mut v,"built-in",badge,t)}
+            }
+            v.text_box("description",s.catalog.text("Provided and managed by Poracode for supported agents."),.Fill,
+                .Fixed(server_page_small_line(small)),v.style(ui.Style {
+                    font:ui.Font {size_pt:server_page_small_text(small),face:ui.FACE_REGULAR,explicit_face:true},
+                    color:.Some(poraui.ink(t.muted)),text_trim:.Cap
+                }))
+            v.row("tools-row", ui.Box { gap: 0.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                server_page_text_button(mut v, "tools", server_page_tool_label(tools), t, small, .ServerPage(.OpenBuiltinTools { id: builtin.id.clone() }))
+            }
+        }
+        if disabled {
+            poraui.text(mut v, "disabled-label", s.catalog.text("Disabled globally"), t,
+                poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true })
+        }
+        if builtin.id == "crossagents" {
+            let settings_label = s.catalog.text("Crossagent routing and ranking")
+            server_page_ghost_icon(mut v, "settings", settings_label, .Settings2, t, t.foreground, false, .ServerPage(.OpenCrossagent))
+        }
+        if !owner.is_empty() {return}
+        let toggle_label = if enabled { s.catalog.text("Disable {serverLabel}").to_owned().replace("{serverLabel}", label.clone()) }
+            else { s.catalog.text("Enable {serverLabel}").to_owned().replace("{serverLabel}", label.clone()) }
+        let pending = s.prefs.pending || p.write.active
+        app_switch(s, mut v, "toggle", toggle_label, enabled, t, poraui.Choice { compact: true, disabled: pending },
+            .ServerPage(.BuiltinToggle { id: builtin.id.clone(), enabled: !enabled }))
+    }
+}
+
+// Modals

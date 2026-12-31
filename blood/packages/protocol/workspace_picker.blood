@@ -1,0 +1,141 @@
+namespace protocol
+
+/// The synthetic project id shared by every client's Home scope. Mirrored
+/// Home rows use the projected id `remote:<server>:project:<id>`.
+pub const WORKSPACE_PICKER_HOME_ID: str = "__lightcode_home__"
+pub const WORKSPACE_PICKER_HOME_SUFFIX: str = ":project:__lightcode_home__"
+
+/// One host-declared project action (a script entry) shown in the project
+/// context menu's Run submenu.
+pub struct WorkspacePickerScriptAction {
+    pub id: str
+    pub name: str
+    pub icon: str = ""
+}
+
+/// Fallback identity and location projection carried by a parsed project row.
+pub struct WorkspacePickerMetaSource {
+    pub id: str
+    pub name: str
+    pub location: str
+}
+
+/// The picker-relevant fields of one host project row. Parsing is best-effort:
+/// malformed optional metadata is omitted instead of hiding the project row.
+pub struct WorkspacePickerMeta {
+    pub id: str
+    pub name: str
+    pub home: bool = false
+    pub disabled: bool = false
+    pub remote_server: str = ""
+    pub remote_id: str = ""
+    pub location_remote: str = ""
+    pub location_kind: str = ""
+    pub path: str = ""
+    pub linux_path: str = ""
+    pub distro: str = ""
+    pub workspace_id: str = ""
+    pub actions: Vec<WorkspacePickerScriptAction> = []
+}
+
+/// Canonical and mirrored Home ids both name the synthetic Home scope.
+pub fn workspace_picker_is_home_id(id: str) -> bool {
+    id == WORKSPACE_PICKER_HOME_ID ||
+        (id.starts_with("remote:") && id.ends_with(WORKSPACE_PICKER_HOME_SUFFIX))
+}
+
+/// A project is Home when either its projected id or its remote id names Home.
+pub fn workspace_picker_is_home(id: str, remote_id: str) -> bool {
+    workspace_picker_is_home_id(id) || workspace_picker_is_home_id(remote_id)
+}
+
+priv fn wp_proto_space(byte: u8) -> bool {
+    byte == 32u8 || (byte >= 9u8 && byte <= 13u8)
+}
+
+/// Display name of a paired machine. Legacy and current brand prefixes are
+/// stripped like the renderer's `desktopTitle`; an all-prefix label is kept.
+pub fn workspace_picker_desktop_title(label: str) -> str {
+    let lower = std.text.ascii_lower_str(label)
+    let brand: u64 = if lower.starts_with("poracode") { 8u64 }
+        else if lower.starts_with("lightcode") { 9u64 } else { 0u64 }
+    if brand > 0 && brand < lower.len() && wp_proto_space(lower.byte(brand)) {
+        let i = brand
+        while i < lower.len() && wp_proto_space(lower.byte(i)) { i += 1 }
+        if i + 2 < lower.len() && lower[i..i + 2] == "on" && wp_proto_space(lower.byte(i + 2)) {
+            let j = i + 2
+            while j < lower.len() && wp_proto_space(lower.byte(j)) { j += 1 }
+            if j < label.len() {
+                let stripped = label[j..label.len()].clone()
+                if !stripped.is_empty() { return stripped }
+            }
+        }
+    }
+    label.clone()
+}
+
+/// Parse one project row's picker metadata from its raw JSON, using a source
+/// struct for fallback identity and the separate location projection.
+pub fn workspace_picker_meta(raw: str, source: WorkspacePickerMetaSource) -> WorkspacePickerMeta {
+    let row = std.json.Cursor.new(raw)
+    let raw_id = row.str_or("id", "") ?? ""
+    let raw_name = row.str_or("name", "") ?? ""
+    let id = if source.id.is_empty() { raw_id } else { source.id.clone() }
+    let name = if source.name.is_empty() { raw_name } else { source.name.clone() }
+    let remote_server = row.str_or("remoteServerId", "") ?? ""
+    let remote_id = row.str_or("remoteId", "") ?? ""
+    let workspace_id = row.str_or("workspaceId", "") ?? ""
+    let disabled = row.bool_or("disabled", false) ?? false
+    let embedded_location = field_json(row, "location") ?? ""
+    let loc_text = if embedded_location.is_empty() { source.location.clone() } else { embedded_location }
+    let loc = std.json.Cursor.new(if loc_text.is_empty() { "{}" } else { loc_text })
+    let location_kind = loc.str_or("kind", "") ?? ""
+    let path = loc.str_or("path", "") ?? ""
+    let linux_path = loc.str_or("linuxPath", "") ?? ""
+    let distro = loc.str_or("distro", "") ?? ""
+    let location_remote = loc.str_or("remoteServerId", "") ?? ""
+    let actions: Vec<WorkspacePickerScriptAction> = []
+    let scripts_opt = row.opt_field("scripts") ?? .None
+    if scripts_opt is .Some(scripts) {
+        let list_opt = scripts.opt_field("actions") ?? .None
+        if list_opt is .Some(bound) {
+            let list = bound
+            loop {
+                let next = list.next_elem() ?? .None
+                let .Some(item) = next else { break }
+                if actions.len() >= 500 { break }
+                let action_id = item.str_or("id", "") ?? ""
+                let action_name = item.str_or("name", "") ?? ""
+                if !action_id.is_empty() && !action_name.is_empty() {
+                    let icon = item.str_or("icon", "") ?? ""
+                    actions.push(WorkspacePickerScriptAction { id: action_id, name: action_name, icon })
+                }
+            }
+        }
+    }
+    let home = workspace_picker_is_home(id, remote_id)
+    WorkspacePickerMeta {
+        id, name, home, disabled, remote_server, remote_id, location_remote
+        location_kind, path, linux_path, distro, workspace_id, actions
+    }
+}
+
+/// Exact wire body for toggling a project's disabled flag on the owning host.
+pub fn workspace_picker_disabled_body(project_id: str, disabled: bool) -> str fails { Rejection } {
+    if project_id.is_empty() { fail .Invalid }
+    let flag = if disabled { "true" } else { "false" }
+    "{\"kind\":\"update\",\"projectId\":${std.json.encode(project_id)},\"patch\":{\"disabled\":$flag}}"
+}
+
+/// Exact wire body for removing a project on the owning host.
+pub fn workspace_picker_remove_body(project_id: str) -> str fails { Rejection } {
+    if project_id.is_empty() { fail .Invalid }
+    "{\"kind\":\"remove\",\"projectId\":${std.json.encode(project_id)}}"
+}
+
+/// Stable key for the device-local "stop syncing" exclusion of a mirrored
+/// project, scoped to the paired server and its own remote project id.
+pub fn workspace_picker_sync_key(server_id: str, remote_id: str) -> str {
+    if server_id.is_empty() || remote_id.is_empty() { return "" }
+    "${server_id}\x1f${remote_id}"
+}

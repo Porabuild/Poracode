@@ -1,0 +1,408 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum GitDialog { Closed, Branch, CreateBranch, Worktrees, CreateWorktree, RemoveWorktree, Options, FileActions, GroupActions, RevertFile, RevertGroup }
+
+@derive(Copy)
+pub struct FileSlot {
+    pub revision: u64
+    pub index: u64
+    pub staged: bool
+}
+
+pub enum GitMessage {
+    Toggle
+    Hide
+    OpenReview
+    Maximize
+    Refresh
+    Show { dialog: GitDialog }
+    CommitEdit { change: ui.FieldChange }
+    Commit
+    Generate
+    Group { staged: bool }
+    GroupActions { staged: bool }
+    FileActions { choice: FileSlot }
+    ConfirmRevert
+    EditFile {small:bool}
+    OpenChange {choice:FileSlot}
+    ChangeTab { files: bool }
+    Back
+    StageAll { stage: bool }
+    ToggleFile { choice: FileSlot }
+    Review { choice: FileSlot }
+    ContinueDiff
+    Layout {revision:u64,value:poradiff.Layout}
+    ExpandGap {revision:u64,gap:u64,version:u64}
+    ExpandPatch {revision:u64}
+    ScrollPatch {revision:u64,top:f32,column:u64}
+    ChooseBranch { index: u64, revision: u64 }
+    Name { value: str }
+    Create
+    Remove { index: u64, revision: u64 }
+    ConfirmRemoval
+    Sync { index: u64 }
+}
+
+/// Review changes exposes both totals even when one side is visually
+/// folded. Cache the localized description when host data changes.
+pub struct ReviewLabel {
+    pub title:str=""
+    pub additions:u64=0
+    pub deletions:u64=0
+    pub value:str=""
+}
+
+priv fn refresh_review_label(mut s:Model) {
+    let plus=0u64
+    let minus=0u64
+    if s.page==.Conversation && s.connection.phase==.Live {
+        let id=s.connection.timeline.thread
+        if s.connection.workspace.summaries.get_view(id) is .Some(summary) {
+            plus=summary.additions
+            minus=summary.deletions
+        } else if !thread_changes(s,id).is_empty() {
+            let status=s.git.repo.snapshot.status
+            plus=std.num.max(0i64,status.additions).to_u64()
+            minus=std.num.max(0i64,status.deletions).to_u64()
+        }
+    }
+    let label=s.catalog.text("Review changes")
+    if s.git.review.additions==plus && s.git.review.deletions==minus && s.git.review.title==label {return}
+    let value=if plus==0 && minus==0 {""} else {"$label, +$plus -$minus"}
+    s.git.review=ReviewLabel {title:label.to_owned(),additions:plus,deletions:minus,value:move value}
+}
+
+pub struct GitPanel {
+    pub note:NoteEditor=NoteEditor {}
+    pub origin:str=""
+    pub review:ReviewLabel=ReviewLabel {}
+    pub visible: bool = false
+    pub files: bool = false
+    pub staged_closed: bool = false
+    pub unstaged_closed: bool = false
+    pub group_staged: bool = false
+    pub subject: Option<FileSlot> = .None
+    pub commit_doc: poraui.TextAreaState = poraui.TextAreaState.new("")
+    pub generated_from: str = ""
+    pub apple_hint:str=""
+    pub hint_locale:str=""
+    pub generation_available:bool=false
+    pub after_generate: bool = false
+    pub maximized: bool = false
+    pub dialog: GitDialog = .Closed
+    pub names: str = ""
+    pub drafts: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub submission: str = ""
+    pub removal: Option<protocol.Worktree> = .None
+    pub repo: state.Repository = state.Repository.new()
+    pub flow: std.Box<GitFlowUi> = std.Box.new(git_flow_ui_new())
+    pub limit: u64 = 400
+    pub invalid: bool = false
+    pub observed: u64 = 0
+}
+
+pub fn Model.git_key(s: Model) -> view str from { s } {
+    if s.panel_scope is .Some(scope) { return scope.worktree }
+    s.thread_worktree()
+}
+
+/// The worktree of the open conversation.
+fn Model.thread_worktree(s: Model) -> view str from { s } {
+    if s.page == .Conversation {
+        for thread in s.connection.workspace.threads {
+            if thread.id == s.connection.timeline.thread { return thread.worktree }
+        }
+    }
+    ""
+}
+
+priv fn save_message(mut panel: GitPanel) {
+    if panel.repo.location.is_empty() { return }
+    let key = panel.repo.location.clone()
+    if panel.commit_doc.value().is_empty() { let _ = panel.drafts.remove(key) }
+    else { panel.drafts.insert(move key, panel.commit_doc.value().to_owned()) }
+}
+
+pub fn Model.refresh_repository(mut s: Model) {
+    defer {refresh_review_label(mut s)}
+    if s.git.apple_hint.is_empty() || s.git.hint_locale!=s.catalog.locale {
+        s.git.hint_locale=s.catalog.locale.clone()
+        s.git.apple_hint=s.catalog.text("Commit message").to_owned()
+        s.git.apple_hint.push(" (⌘⏎)")
+    }
+    s.git.generation_available=s.connection.commit_agent().is_some()
+    if s.connection.phase != .Live { return }
+    let .Some(index) = s.panel_project() else { return }
+    let project = s.connection.workspace.projects[index]
+    let tree = s.git_key().to_owned()
+    if s.quick_drawing && !state.quick_draft_should_refresh_git(project) {
+        if !s.git.repo.project.is_empty() {
+            s.git.repo.detach(mut s.connection)
+            s.git=GitPanel {}
+        }
+        return
+    }
+    if project.id == "__lightcode_home__" && !s.git.visible { return }
+    if project.location.is_empty() || project.location == "null" { return }
+    if project.id != s.git.repo.project || s.git.repo.worktree != tree || s.git.repo.host != s.connection.host_id {
+        s.git.end_note()
+        s.git.origin=composer_id(s.composer.current.key).to_owned()
+        save_message(mut s.git)
+        if !s.quick_drawing && !s.git.repo.project.is_empty() && s.git.repo.project != project.id {
+            let old = s.git.repo.project.clone()
+            let _ = s.connection.watch_git(old, .None)
+        }
+        let target: Option<()> = try s.git.repo.target(s.connection.host_id, project, tree)
+        if target.is_none() { s.git.invalid = true; return }
+        s.git.commit_doc = poraui.TextAreaState.new(s.git.drafts.remove(s.git.repo.location) ?? "")
+        s.git.after_generate = false
+        s.git.names = ""
+        s.git.dialog = .Closed
+        s.git.removal = .None
+        s.git.invalid = false
+        s.git.submission = ""
+        s.git.observed = s.connection.workspace.git.revision
+        let paths: Vec<str> = []
+        if !tree.is_empty() { paths.push(tree.clone()) }
+        let id = s.git.repo.project.clone()
+        if !s.quick_drawing {let _ = s.connection.watch_git(id, .Some(move paths))}
+    }
+    let source = s.connection.workspace.git
+    if source.revision > s.git.observed {
+        s.git.observed = source.revision
+        if !source.tree_changed.is_empty() {
+            let signal = std.json.Cursor.new(source.tree_changed)
+            if (signal.str_or("projectId", "") ?? "") == s.git.repo.project &&
+                (signal.str_or("worktreePath", "") ?? "") == s.git.repo.worktree { s.git.repo.dirty = true }
+        }
+    }
+    let generating = s.git.repo.activity == "generateCommitMessage"
+    let committing = s.git.repo.activity == "gitCommit"
+    s.git.repo.update(mut s.connection)
+    if generating && s.git.repo.activity != "generateCommitMessage" {
+        if s.git.repo.failure.is_empty() && !s.git.repo.generated.is_empty() && s.git.generated_from == s.git.commit_doc.value() {
+            s.git.commit_doc = poraui.TextAreaState.new(s.git.repo.generated.clone())
+            if s.git.after_generate {
+                let all = s.git.repo.snapshot.status.staged.is_empty()
+                let message = s.git.commit_doc.value().to_owned()
+                if s.git.repo.commit(mut s.connection, message, all) { s.git.submission = move message }
+                else { s.git.invalid = true }
+            }
+        }
+        s.git.after_generate = false
+    }
+    if committing && s.git.repo.activity != "gitCommit" && s.git.repo.failure.is_empty() &&
+        !s.git.repo.commit_hash.is_empty() && s.git.commit_doc.value() == s.git.submission {
+        s.git.commit_doc = poraui.TextAreaState.new("")
+        s.git.submission = ""
+    }
+    s.git_flow_update()
+}
+
+pub fn GitPanel.edit_commit(mut panel: GitPanel, change: ui.FieldChange) -> bool {
+    if !panel.visible || panel.files || panel.dialog != .Closed || panel.repo.activity == "gitCommit" ||
+        panel.repo.activity == "generateCommitMessage" { return false }
+    panel.commit_doc.apply(change)
+}
+
+pub fn GitPanel.file(panel: GitPanel, choice: FileSlot) -> Option<protocol.FileChange> {
+    if panel.repo.revision != choice.revision || panel.repo.loading { return .None }
+    let files = if choice.staged { panel.repo.snapshot.status.staged } else { panel.repo.snapshot.status.unstaged }
+    if choice.index >= files.len() { return .None }
+    .Some(files[choice.index].clone())
+}
+
+pub fn Model.repository_action(mut s: Model, event: GitMessage) {
+    let c = s.git.repo.snapshot
+    s.git.invalid = false
+    match event {
+        .Hide=>{
+            s.git.end_note()
+            s.git.visible=false
+            s.git.maximized=false
+            s.git.dialog=.Closed
+            s.explorer.ui.tree_toggled=false
+            if !s.explorer.session.active() {s.connection.watch_editor("","")}
+        }
+        .OpenReview=>{
+            s.close_thread_tool_panel()
+            s.git.end_note()
+            s.git.origin=composer_id(s.composer.current.key).to_owned()
+            let mode=std.json.Cursor.new(s.prefs.local).str_or("gitReviewMode","panel")??"panel"
+            let same=s.git.visible && !s.git.files && !s.git.maximized
+            s.close_navigation()
+            s.terminal_open=false
+            s.git.visible=mode=="page" || !same
+            s.git.files=false
+            s.git.maximized=mode=="page"
+            s.git.dialog=.Closed
+            if s.git.visible {s.refresh_repository()}
+        }
+        .Toggle => {
+            s.close_thread_tool_panel()
+            s.git.end_note()
+            s.git.origin=composer_id(s.composer.current.key).to_owned()
+            s.close_navigation()
+            s.terminal_open = false
+            s.git.visible = !s.git.visible
+            s.git.files = false
+            s.git.maximized = false
+            s.git.dialog = .Closed
+            if s.git.visible { s.refresh_repository() }
+        }
+        .Back => {
+            s.git.end_note()
+            if s.git.files && s.explorer.session.active() { s.file_action(.Close); return }
+            if s.git.files && !s.explorer.data.directory.is_empty() { s.file_action(.Up); return }
+            if s.mobile_pages.page == .Workspace {
+                let _ = state.mobile_workspace_close(mut s.mobile_pages.workspace)
+                s.mobile_pages.page = .None
+            }
+            s.git.visible = false
+            s.git.maximized = false
+            s.git.dialog = .Closed
+            s.connection.watch_editor("", "")
+        }
+        .ChangeTab(files) => {
+            s.git.files = files
+            if files { s.show_files() }
+        }
+        .Group(staged) => {
+            if staged { s.git.staged_closed = !s.git.staged_closed }
+            else { s.git.unstaged_closed = !s.git.unstaged_closed }
+        }
+        .GroupActions(staged) => { s.git.group_staged = staged; s.git.dialog = .GroupActions }
+        .FileActions(choice) => {
+            if s.git.file(choice).is_some() { s.git.subject = .Some(choice); s.git.dialog = .FileActions }
+        }
+        .ConfirmRevert => {
+            if s.git.dialog == .RevertGroup { s.git.invalid = !s.git.repo.revert(mut s.connection, "") }
+            if s.git.dialog == .RevertFile && s.git.subject is .Some(slot) && s.git.file(slot) is .Some(file) && !file.staged {
+                s.git.invalid = !s.git.repo.revert(mut s.connection, file.path)
+            }
+            s.git.dialog = .Closed
+        }
+        .OpenChange(slot)=>{
+            if s.git.file(slot) is .Some(entry) {
+                let path=entry.path.clone()
+                s.open_editor_tab(path,.Modal,false)
+            }
+        }
+        .EditFile(small) => {
+            if s.git.subject is .Some(slot) && s.git.file(slot) is .Some(file) {
+                let path = file.path.clone()
+                s.git.dialog = .Closed
+                // Review commands target the center without changing the
+                // selected dock, diff, scroll position or commit draft.
+                s.open_editor_tab(path,if small {.Fullscreen} else {.Modal},false)
+            }
+        }
+        .Maximize => s.git.maximized = !s.git.maximized
+        .Show(dialog) => {
+            s.git.names = ""
+            s.git.dialog = dialog
+        }
+        .CommitEdit(change) => { let _ = s.git.edit_commit(change) }
+        .Name(value) => s.git.names = value.clone()
+        .Refresh => s.git.invalid = !s.git.repo.refresh(mut s.connection)
+        .Generate => s.generate_commit(false)
+        .Commit => {
+            if !s.git.visible || s.git.files || s.git.dialog!=.Closed || !can_commit(s) {return}
+            if s.git.commit_doc.value().trim_view().is_empty() { s.generate_commit(true); return }
+            let message = s.git.commit_doc.value().to_owned()
+            let add_all = c.status.staged.is_empty()
+            if !s.git.repo.commit(mut s.connection, message, add_all) { s.git.invalid = true }
+            else { s.git.submission = move message }
+        }
+        .StageAll(stage) => {
+            s.git.dialog = .Closed
+            s.git.invalid = !s.git.repo.all(mut s.connection, stage)
+        }
+        .ToggleFile(choice) => {
+            s.git.dialog = .Closed
+            if s.git.file(choice) is .Some(file) { s.git.invalid = !s.git.repo.toggle(mut s.connection, file) }
+        }
+        .Review(choice) => {
+            if s.git.file(choice) is .Some(file) {
+                s.git.end_note()
+                s.git.limit = 400
+                if file.path == s.git.repo.patch.path && file.staged == s.git.repo.patch.staged {
+                    s.git.repo.patch = state.Patch {}
+                } else { s.git.invalid = !s.git.repo.diff(mut s.connection, file) }
+            }
+        }
+        .Layout {revision,value}=>{
+            if revision==s.git.repo.revision && s.git.visible && !s.git.files {
+                s.git.repo.patch.mode=.Some(value)
+                if s.git.note.active {s.git.note.reveal=true}
+            }
+        }
+        .ScrollPatch {revision,top,column}=>{
+            if revision==s.git.repo.revision && s.git.visible && !s.git.files &&
+                top.is_finite() && top>=0.0 && column<=1000000 {
+                s.git.note.reveal=false
+                s.git.repo.patch.top=top
+                s.git.repo.patch.column=column
+            }
+        }
+        .ExpandPatch {revision}=>{
+            if revision==s.git.repo.revision && s.git.visible && !s.git.files {
+                s.git.invalid=!s.git.repo.expand(mut s.connection,revision)
+            }
+        }
+        .ExpandGap {revision,gap,version}=>{
+            if revision==s.git.repo.revision && s.git.visible && !s.git.files {
+                let _=s.git.repo.patch.doc.expand_hunk(version,gap,.All,0)??false
+            }
+        }
+        .ContinueDiff => s.git.limit += 400
+        .ChooseBranch { index, revision } => {
+            if revision != s.git.repo.revision || index >= c.branches.len() { return }
+            let name = c.branches[index].name.clone()
+            s.git.invalid = !s.git.repo.checkout(mut s.connection, name, false)
+            if !s.git.invalid { s.git.dialog = .Closed }
+        }
+        .Create => {
+            let name = s.git.names.trim()
+            if s.git.dialog == .CreateBranch { s.git.invalid = !s.git.repo.checkout(mut s.connection, name, true) }
+            else if s.git.dialog == .CreateWorktree {
+                s.git.invalid = !s.git.repo.add_worktree(mut s.connection, protocol.NewWorktree { branch: move name })
+            } else { return }
+            if !s.git.invalid { s.git.dialog = .Closed }
+        }
+        .Remove { index, revision } => {
+            if revision != s.git.repo.revision || index >= c.worktrees.len() || c.worktrees[index].main { return }
+            s.git.removal = .Some(c.worktrees[index].clone())
+            s.git.dialog = .RemoveWorktree
+        }
+        .ConfirmRemoval => {
+            if s.git.dialog != .RemoveWorktree { return }
+            let .Some(tree) = std.mem.replace(mut s.git.removal, .None) else { return }
+            s.git.invalid = !s.git.repo.remove_worktree(mut s.connection, tree)
+            if !s.git.invalid { s.git.dialog = .Closed }
+        }
+        .Sync(index) => {
+            let names = ["gitFetch","gitPull","gitPush","gitSync","gitInit"]
+            if index >= 5 { return }
+            s.git.invalid = !s.git.repo.sync_action(mut s.connection, names[index])
+            if !s.git.invalid { s.git.dialog = .Closed }
+        }
+    }
+}
+
+pub fn Model.can_generate_commit(s: Model) -> bool {
+    s.git.generation_available && s.connection.can_call("generateCommitMessage")
+}
+
+pub fn Model.generate_commit(mut s: Model, commit: bool) {
+    if !s.git.visible || s.git.files || s.git.dialog!=.Closed ||
+        s.git.repo.loading || !s.git.repo.snapshot.status.conflicts.is_empty() {return}
+    let .Some(index)=s.connection.commit_agent() else {s.git.invalid=true;return}
+    let settings = std.json.Cursor.new(s.connection.settings)
+    let selection = protocol.field_json(settings,"commitGenSelection")??""
+    let name=s.connection.providers[index].kind.clone()
+    s.git.generated_from=s.git.commit_doc.value().to_owned()
+    s.git.after_generate=commit
+    s.git.invalid=!s.git.repo.generate(mut s.connection,name,selection)
+}

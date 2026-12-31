@@ -1,0 +1,183 @@
+namespace ui_app
+
+priv fn find_counter_label(s: Model, cursor: state.FindCursor) -> str {
+    if cursor.query.is_empty() { return "" }
+    if cursor.match_count == 0 { return s.catalog.text("No results").to_owned() }
+    let shown = if cursor.current_index < 0 { 1i64 } else { cursor.current_index + 1 }
+    let total = if cursor.match_count_capped { "${cursor.match_count}+" } else { "${cursor.match_count}" }
+    s.catalog.text("{0} of {1}").to_owned()
+        .replace("{0}", "$shown")
+        .replace("{1}", total)
+}
+
+priv fn find_surface_key(surface: state.FindTarget) -> str {
+    match surface {
+        .Chat => "find-chat"
+        .Git => "find-git"
+        .Terminal => "find-terminal"
+        .Browser => "find-browser"
+        _ => "find-bar"
+    }
+}
+
+priv fn find_placeholder(s: Model, surface: state.FindTarget) -> view str from { s } {
+    match surface {
+        .Chat => s.catalog.text("Find in chat")
+        .Git => s.catalog.text("Find in diff")
+        .Terminal => s.catalog.text("Find in terminal")
+        .Browser => s.catalog.text("Find in page")
+        _ => s.catalog.text("Find")
+    }
+}
+
+priv fn find_bar_style(s: Model, t: poraui.theme.Theme) -> ui.Style {
+    let surface = popover_theme(s, t)
+    let fill = control_tint(surface.overlay, t.foreground, 0.02)
+    let border = css_over(fill, t.border)
+    floating_shadow(ui.Style {
+        bg: .Some(poraui.ink(fill))
+        border: .Some(poraui.ink(border))
+        border_w: 1.0
+        radius: 18.0
+        overlay: true
+        blocks_input: true
+    }, t, false)
+}
+
+priv fn find_bar_button(
+    s: Model,
+    mut v: ui.View<Msg>,
+    key: str,
+    label: view str,
+    icon: Option<poraui.theme.IconName>,
+    extra: Option<Glyph>,
+    t: poraui.theme.Theme,
+    pressed: Option<bool>,
+    disabled: bool,
+    move msg: Msg,
+) {
+    let active = pressed == .Some(true)
+    let base = popover_theme(s, t)
+    let fill = if active { poraui.core.with_alpha(t.accent, 0.16) } else { poraui.core.with_alpha(t.foreground, 0.0) }
+    let hover = if disabled { fill } else { css_over(base.overlay, poraui.core.rgba32(s.appearance_ui.css.view().paint.row_hover)) }
+    let ink = if disabled { poraui.core.with_alpha(t.muted, 0.4) } else if active { t.accent } else { t.muted }
+    let style = ui.Style {
+        color: .Some(ui.Color.clear())
+        bg: .Some(poraui.ink(fill))
+        hover_bg: .Some(poraui.ink(hover))
+        pressed_bg: .Some(poraui.ink(hover))
+        radius: 14.0
+        pad: ui.Insets.zero()
+    }
+    v.stack(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, v.style(style), move msg)
+        let flags = if disabled { ui.DISABLED } else { 0u8 }
+        if pressed is .Some(on) { flags = flags | ui.SELECTABLE | (if on { ui.SELECTED } else { 0u8 }) }
+        v.describe(flags, "")
+        v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            if extra is .Some(mark) { glyph(mut v, "icon", mark, 16.0, ink) }
+            else if icon is .Some(mark) { draw_icon(mut v, "icon", mark, 14.0, ink, "") }
+        }
+    }
+}
+
+priv fn draw_find_bar(
+    s: Model,
+    mut v: ui.View<Msg>,
+    surface: state.FindTarget,
+    cursor: state.FindCursor,
+    top_inset: f32,
+    right_inset: f32,
+) {
+    let small = compact(s.surface, v.width())
+    let t = if small { phone_theme(s) } else { page_theme(s) }
+    let key = find_surface_key(surface)
+    let placeholder = find_placeholder(s, surface)
+    let counter = find_counter_label(s, cursor)
+    let input_w = if small { std.f32.clamp(v.width() - 224.0, 76.0, 176.0) } else { 176.0f32 }
+    let counter_w = if small && counter.is_empty() { 0.0f32 } else if small { 58.0f32 } else { 72.0f32 }
+    let editor_theme = poraui.theme.Theme {
+        field: poraui.core.with_alpha(t.overlay, 0.0)
+        field_border: poraui.core.with_alpha(t.overlay, 0.0)
+        field_border_width: 0.0
+        field_radius: 0.0
+        font_sm: 13.0
+        ..t
+    }
+    let layer = ui.Style { overlay: true, blocks_input: false }
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: v.style(layer) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Find(.Close { surface }))
+        v.col("place", ui.Box {
+            w: .Fill, h: .Hug, align: .End, gap: 6.0
+            pad: ui.Insets { top: top_inset, right: right_inset, left: 8.0 }
+        }) { mut v =>
+            v.row("bar", ui.Box {
+                w: .Hug, h: .Fixed(36.0), align: .Center, gap: 2.0
+                pad: ui.Insets { left: 10.0, right: 4.0, top: 4.0, bottom: 4.0 }
+                style: v.style(find_bar_style(s, t))
+            }) { mut v =>
+                draw_icon(mut v, "search-icon", .Search, 14.0, t.muted, "")
+                app_inline_input(mut v, "query", placeholder, cursor.query, editor_theme,
+                    poraui.Input { size: .Sm, width: .Fixed(input_w) }, 28.0, ui.Insets.xy(6.0, 0.0)) { move value =>
+                    .Find(.Query { surface, value: move value })
+                }
+                let first_key = v.decl.keys.len()
+                v.on_key(.Enter, ui.Mods {}, .Find(.Next { surface }))
+                v.on_key(.Enter, ui.Mods { shift: true }, .Find(.Prev { surface }))
+                v.on_key(.Escape, ui.Mods {}, .Find(.Close { surface }))
+                let edit_id = v.scope_id().child("query").child("edit")
+                keys_belong(mut v, first_key, edit_id)
+                if counter_w > 0.0 {
+                    poraui.text(mut v, "counter", counter, t, poraui.Text {
+                        size: 11.0, muted: true, width: .Fixed(counter_w), align: .Right
+                    })
+                }
+                find_bar_button(s, mut v, "case", s.catalog.text("Match case"), .Some(.CaseSensitive), .None,
+                    t, .Some(cursor.case_sensitive), false, .Find(.ToggleCase { surface }))
+                v.rect("divider", ui.Box {
+                    w: .Fixed(1.0), h: .Fixed(16.0)
+                    style: v.style(ui.Style { bg: .Some(poraui.ink(content_edge(s))) })
+                })
+                let no_matches = cursor.match_count == 0
+                find_bar_button(s, mut v, "prev", s.catalog.text("Previous match"), .Some(.ChevronUp), .None,
+                    t, .None, no_matches, .Find(.Prev { surface }))
+                find_bar_button(s, mut v, "next", s.catalog.text("Next match"), .Some(.ChevronDown), .None,
+                    t, .None, no_matches, .Find(.Next { surface }))
+                find_bar_button(s, mut v, "close", s.catalog.text("Close find"), .Some(.X), .None,
+                    t, .None, false, .Find(.Close { surface }))
+            }
+            if surface == .Git && s.find.git_preview is .Some(preview) {
+                let loc = state.git_diff_match_location_label(s.catalog, preview.file_path, preview.side, preview.line)
+                v.col("preview", ui.Box {
+                    w: .Fixed(340.0), h: .Hug, gap: 2.0
+                    pad: ui.Insets.xy(10.0, 6.0)
+                    style: v.style(find_bar_style(s, t))
+                }) { mut v =>
+                    poraui.text(mut v, "location", loc, t, poraui.Text { size: 11.0, muted: true, width: .Fill })
+                    poraui.text(mut v, "excerpt", preview.text, t, poraui.Text { size: 12.0, face: ui.FACE_MONO, width: .Fill })
+                }
+            }
+        }
+    }
+}
+
+pub fn find_bar_layer(s: Model, mut v: ui.View<Msg>) {
+    if !s.find_any_open() { return }
+    let small = compact(s.surface, v.width())
+    let top: f32 = if small { 54.0 } else { 40.0 }
+    let right: f32 = if small { 8.0 } else { 16.0 }
+    if s.find_chat_open() {
+        let sidebar = if !small { sidebar_width(v.width(), s.sidebar) } else { 0.0 }
+        let panel = if !small { panel_width(s, v.width(), sidebar) } else { 0.0 }
+        draw_find_bar(s, mut v, .Chat, s.find.chrome.chat.cursor, top, right + panel)
+        return
+    }
+    if s.find_git_open() {
+        draw_find_bar(s, mut v, .Git, s.find.chrome.git.cursor, top, right)
+        return
+    }
+    if s.find_terminal_open() {
+        draw_find_bar(s, mut v, .Terminal, s.find.terminal_cursor, top, right)
+    }
+}

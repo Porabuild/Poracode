@@ -1,0 +1,70 @@
+namespace state
+
+test "crew template message keys resolve and fit the saved schema in the English source catalog" {
+    let catalog = Catalog.source()
+    assert crew_policy_localized_templates_valid(catalog, "en")
+    let roles = crew_policy_ready_role_templates(catalog)
+    assert roles.len() == protocol.crew_policy_role_templates().len()
+    assert roles[0].label == "Builder"
+    assert roles[0].brief is .Some(value) && !value.is_empty()
+    let templates = crew_policy_ready_crew_templates(catalog)
+    assert templates[0].name == "Lead + Sidekick"
+    assert templates[0].description.contains("sidekick")
+}
+
+/// Read the same Lingui PO sources as the renderer, so this guarded test
+/// works before either shell has been packaged. Catalog keys include context.
+priv fn crew_fixture_catalog(locale:str) -> Catalog needs {std.sys.Fs}
+    fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let source=std.sys.Fs.read_text("../src/renderer/locales/$locale/messages.po")?
+    let map:Map<str,str>=Map.new()
+    let id=""
+    let context=""
+    let translated=""
+    let field=0u8
+    source.push("\n")
+    for line in source.split("\n") {
+        if line.starts_with("#") {continue}
+        if line.is_empty() {
+            if !id.is_empty() {
+                let key=if context.is_empty() {id.clone()} else {"$context\x04$id"}
+                map.insert(move key,move translated)
+            }
+            id=""
+            context=""
+            translated=""
+            field=0
+            continue
+        }
+        let start=0u64
+        if line.starts_with("msgid ") {field=1;start=6}
+        else if line.starts_with("msgctxt ") {field=2;start=8}
+        else if line.starts_with("msgstr ") {field=3;start=7}
+        let text=std.json.decode<str>(line[start..line.len()])?
+        if field==1 {id.push(text)}
+        else if field==2 {context.push(text)}
+        else if field==3 {translated.push(text)}
+    }
+    Catalog {locale:locale.clone(),messages:move map}
+}
+
+test "all supported crew template names, role labels and translated briefs fit the saved limits" {
+    let source=provide {std.sys.Host} {std.sys.Fs.read_text("parity/message-catalogs.json")?}
+    let locales=std.json.Cursor.new(source).field("locales")?
+    let seen=0u64
+    while locales.next_field()? is .Some(entry) {
+        let locale=entry.key_str()?
+        let catalog=provide {std.sys.Host} {crew_fixture_catalog(locale)?}
+        assert catalog.messages.len()==MESSAGE_COUNT
+        for template in protocol.crew_policy_templates() {
+            assert catalog.messages.contains(template.name)
+        }
+        for role in protocol.crew_policy_role_templates() {
+            assert catalog.messages.contains(role.label)
+            if role.brief is .Some(brief) {assert catalog.messages.contains(brief)}
+        }
+        assert crew_policy_localized_templates_valid(catalog,locale)
+        seen+=1
+    }
+    assert seen==13
+}

@@ -1,0 +1,36 @@
+namespace app_web
+
+/// Transfer a host-issued one-time URL or clipboard value to the shell.
+/// Sizing must never consume the pending gesture. The caller wipes the
+/// shared memory immediately after the synchronous transfer.
+@export("poracode_port_action")
+pub fn port_action(handle:u64,mut out:[u8]) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if !s.model.ports.open || s.model.ports.local || s.model.ports.data.forward.effects.is_empty() {return 0}
+    if out.len()<32768 {return 32768}
+    let .Some(effect)=s.model.ports.take_effect(s.model.connection) else {return 0}
+    let (serial,copy,text)=match move effect {
+        .CopyText {id,text}=>(id,true,move text)
+        .OpenExternalBrowser {id,url}=>(id,false,move url)
+        _=>return 0
+    }
+    if text.is_empty() || text.len()>out.len()-9 {
+        s.model.port_result(serial,if copy {.Copy} else {.Open},false)
+        invalidate_frame(mut s)
+        return 0
+    }
+    std.bytes.store_u64_be_slice(mut out,0,serial)
+    out[8]=if copy {1u8} else {0u8}
+    for i in 0..text.len() {out[9+i]=text.byte(i)}
+    (text.len()+9).to_u32()
+}
+
+@export("poracode_port_result")
+pub fn port_result(handle:u64,serial:u64,result:u32) {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if result>3 || s.model.ports.local {return}
+    s.model.port_result(serial,if (result&2)!=0 {.Copy} else {.Open},(result&1)!=0)
+    invalidate_frame(mut s)
+}

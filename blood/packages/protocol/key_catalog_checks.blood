@@ -1,0 +1,149 @@
+/// Portable catalog invariants and dispatch guards over descriptors,
+/// generated keybinding defaults and validated when clauses.
+namespace protocol
+
+pub fn key_catalog_command_registered(commands: Vec<KeyCatalogCommand>, command_id: str) -> bool {
+    for command in commands {
+        if command.id == command_id { return true }
+    }
+    false
+}
+
+pub fn key_catalog_command_by_id(commands: Vec<KeyCatalogCommand>, command_id: str) -> Option<KeyCatalogCommand> {
+    for command in commands {
+        if command.id == command_id { return .Some(command.clone()) }
+    }
+    .None
+}
+
+pub fn key_catalog_binding_count(bindings: Vec<Shortcut>, command_id: str) -> u64 {
+    let count = 0u64
+    for binding in bindings {
+        if binding.command == command_id { count += 1 }
+    }
+    count
+}
+
+/// Commands named by shipped defaults that have no registered descriptor.
+/// Composer controls and system-wide bindings are dispatched outside the
+/// command registry and are listed in `excluded_ids`.
+pub fn key_catalog_missing_registered_defaults(
+    commands: Vec<KeyCatalogCommand>,
+    bindings: Vec<Shortcut>,
+    excluded_ids: Vec<str>,
+) -> Vec<str> {
+    let missing: Vec<str> = []
+    for binding in bindings {
+        if excluded_ids.contains(binding.command) { continue }
+        if key_catalog_command_registered(commands, binding.command) { continue }
+        if !missing.contains(binding.command) { missing.push(binding.command.clone()) }
+    }
+    move missing
+}
+
+/// Evaluate a `when` clause against a JSON context, failing closed on
+/// malformed clauses or non-object context data.
+pub fn key_catalog_when_eligible(clause: str, context_json: str) -> bool {
+    let result: Option<bool> = try evaluate_when(clause, std.json.Cursor.new(context_json))
+    result ?? false
+}
+
+/// A keybinding dispatches only when both its own guard and the registered
+/// command's guard hold for the current context.
+pub fn key_catalog_command_dispatchable(
+    command: KeyCatalogCommand,
+    binding: Shortcut,
+    context_json: str,
+) -> bool {
+    if !key_catalog_when_eligible(binding.condition, context_json) { return false }
+    key_catalog_when_eligible(command.when, context_json)
+}
+
+pub fn key_catalog_binding_keyspace(command_id: str, composer_ids: Vec<str>, surface_tab_ids: Vec<str>) -> str {
+    if composer_ids.contains(command_id) { return "composer" }
+    if surface_tab_ids.contains(command_id) { return "surface" }
+    "global"
+}
+
+/// Duplicate normalized chords inside one focus keyspace on a platform.
+/// Chords shared across disjoint keyspaces are intentionally allowed.
+pub fn key_catalog_binding_collisions(
+    bindings: Vec<Shortcut>,
+    platform: str,
+    composer_ids: Vec<str>,
+    surface_tab_ids: Vec<str>,
+) -> Vec<str> {
+    let collisions: Vec<str> = []
+    let seen: Vec<(str, str)> = []
+    for binding in bindings {
+        let raw = binding.binding(platform).to_owned()
+        let normalized = canonical_shortcut(raw, platform)
+        if normalized.is_empty() { continue }
+        let keyspace = key_catalog_binding_keyspace(binding.command, composer_ids, surface_tab_ids)
+        let slot = "$keyspace:$normalized"
+        let previous = ""
+        for i in 0..seen.len() {
+            if seen[i].0 == slot { previous = seen[i].1.clone() }
+        }
+        if !previous.is_empty() {
+            collisions.push("$platform $slot: $previous vs ${binding.command}")
+        } else {
+            seen.push((slot, binding.command.clone()))
+        }
+    }
+    move collisions
+}
+
+/// Two rows with the same trimmed, case-folded title inside one context.
+pub fn key_catalog_duplicate_titles(rows: Vec<KeyCatalogRow>) -> Vec<str> {
+    let duplicates: Vec<str> = []
+    let contexts = key_catalog_contexts()
+    for ci in 0..contexts.len() {
+        let context = contexts[ci].clone()
+        if context == "all" { continue }
+        let seen: Vec<(str, str)> = []
+        for ri in 0..rows.len() {
+            let row = rows[ri]
+            if !row.contexts.contains(context) { continue }
+            let title = std.text.lower(trim_js(row.title))
+            let previous = ""
+            for si in 0..seen.len() {
+                if seen[si].0 == title { previous = seen[si].1.clone() }
+            }
+            if !previous.is_empty() {
+                duplicates.push("$context \"$title\": $previous vs ${row.id}")
+            } else {
+                seen.push((title, row.id.clone()))
+            }
+        }
+    }
+    move duplicates
+}
+
+/// Two rows bound to the same display key inside one context.
+pub fn key_catalog_key_conflicts(rows: Vec<KeyCatalogRow>) -> Vec<str> {
+    let conflicts: Vec<str> = []
+    let contexts = key_catalog_contexts()
+    for ci in 0..contexts.len() {
+        let context = contexts[ci].clone()
+        if context == "all" { continue }
+        let seen: Vec<(str, str)> = []
+        for ri in 0..rows.len() {
+            let row = rows[ri]
+            if !row.contexts.contains(context) { continue }
+            for ki in 0..row.keys.len() {
+                let key = row.keys[ki].clone()
+                let previous = ""
+                for si in 0..seen.len() {
+                    if seen[si].0 == key { previous = seen[si].1.clone() }
+                }
+                if !previous.is_empty() {
+                    conflicts.push("$context $key: $previous vs ${row.id}")
+                } else {
+                    seen.push((key, row.id.clone()))
+                }
+            }
+        }
+    }
+    move conflicts
+}

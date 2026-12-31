@@ -1,0 +1,110 @@
+/// Exact 1:1 behavioral tests for `pluginBackedMcp.test.ts` (7 cases),
+/// `filePathChipActions.test.ts` (1 case), `workflowDisplay.test.ts` (1 case),
+/// and `chatToolGroupItem.test.ts` (1 case).
+namespace state
+
+priv fn pbm_sample_mcp() -> Vec<PasteMcpItem> {
+    [
+        PasteMcpItem { id: "app-controls", name: "Terminal", enabled: true },
+        PasteMcpItem { id: "browser", name: "Browser", enabled: true },
+        PasteMcpItem { id: "computer-use", name: "Computer Use", enabled: true },
+        PasteMcpItem { id: "figma-id", name: "Figma", enabled: true },
+        PasteMcpItem { id: "plugin:github:github", name: "github.github", enabled: true },
+        PasteMcpItem { id: "custom-github", name: "github.github", enabled: true },
+    ]
+}
+
+priv fn pbm_plugin(id: str, enables: Vec<str>) -> PastePluginItem {
+    PastePluginItem {
+        id: id.clone(), name: id.clone(), enables_mcp_server_ids: enables.clone(),
+        command: PasteSlashCommand { id: id.clone(), label: id.clone(), section: "skills" },
+    }
+}
+
+// ---- pluginBackedMcp.test.ts (7/7) ----
+
+test "never lists a built-in server or Terminal shortcut as an MCP mention" {
+    let result = without_plugin_backed_mcp_mentions(pbm_sample_mcp(), [pbm_plugin("app-controls", ["app-controls"])])
+    let ids: Vec<str> = []
+    for item in result { ids.push(item.id.clone()) }
+    assert ids == ["figma-id", "custom-github"]
+}
+
+test "drops plugin-declared servers even when no plugin row is currently offered" {
+    let result = without_plugin_backed_mcp_mentions(pbm_sample_mcp(), [])
+    let ids: Vec<str> = []
+    for item in result { ids.push(item.id.clone()) }
+    assert ids == ["figma-id", "custom-github"]
+}
+
+test "drops a namespaced plugin server when that plugin is in the mention list" {
+    let result = without_plugin_backed_mcp_mentions(pbm_sample_mcp(), [pbm_plugin("github", [])])
+    let ids: Vec<str> = []
+    for item in result { ids.push(item.id.clone()) }
+    assert ids == ["figma-id"]
+}
+
+test "hides a plugin whose built-in server this composer cannot offer" {
+    let offered = plugin_mentions_for_available_mcp(
+        [
+            pbm_plugin("browser-tools", ["browser"]),
+            pbm_plugin("chrome-tools", ["chrome"]),
+            pbm_plugin("github", []),
+        ],
+        pbm_sample_mcp(),
+    )
+    let ids: Vec<str> = []
+    for p in offered { ids.push(p.id.clone()) }
+    assert ids == ["browser-tools", "github"]
+}
+
+test "keeps plugins that bring their own server when no built-in is offered" {
+    let offered = plugin_mentions_for_available_mcp([pbm_plugin("github", [])], [])
+    assert offered.len() == 1 && offered[0].id == "github"
+}
+
+test "names each wrapped server after the plugin that packages it" {
+    let labels = plugin_labels_for_mcp_servers([
+        pbm_plugin("browser-tools", ["browser"]),
+        pbm_plugin("computer-use", ["computer-use"]),
+    ])
+    assert labels.get("browser")? == "browser-tools"
+    assert labels.get("computer-use")? == "computer-use"
+}
+
+test "leaves servers no plugin covers to their own registry label" {
+    assert plugin_labels_for_mcp_servers([pbm_plugin("github", [])]).is_empty()
+    assert plugin_labels_for_mcp_servers([]).is_empty()
+}
+
+// ---- filePathChipActions.test.ts (1/1) ----
+
+test "file path chip click downloads binary office docs and previews pdf/csv/png inline" {
+    assert !should_download_file_path_on_click("/tmp/report.pdf")
+    assert !should_download_file_path_on_click("/tmp/report.csv")
+    assert !should_download_file_path_on_click("/tmp/report.png")
+    assert should_download_file_path_on_click("/tmp/report.docx")
+    assert should_download_file_path_on_click("/tmp/report.xlsx")
+}
+
+// ---- workflowDisplay.test.ts (1/1) ----
+
+test "keeps canonical workflow metadata and leaves ordinary tool calls unclassified" {
+    let wf_payload = r#"{"name":"workflow.tool","status":"success","workflow":{"summary":"Review this workspace","runId":"run-1","transcriptDir":"/session/subagents/workflows/run-1"}}"#
+    let info = parse_workflow_info(wf_payload)
+    assert info.description == "Review this workspace"
+    assert info.run_id == "run-1"
+    assert info.manifest_path == "/session/workflows/run-1.json"
+
+    let ordinary = parse_workflow_info(r#"{"name":"ordinary.tool","status":"success","args":{"description":"Not a workflow"}}"#)
+    assert ordinary.description.is_empty() && ordinary.run_id.is_empty()
+    assert ordinary.phases.is_empty() && ordinary.planned_agents.is_empty() && ordinary.live_agents.is_empty()
+}
+
+// ---- chatToolGroupItem.test.ts (1/1) ----
+
+test "keeps a search whose hit is a video inside the tool group" {
+    let video_result = r#"{"content":[{"type":"resource_link","name":"clip.mp4","uri":"file:///tmp/clip.mp4"}]}"#
+    assert is_tool_group_item("tool_call", "search", video_result)
+    assert !is_tool_group_item("tool_call", "other", video_result)
+}

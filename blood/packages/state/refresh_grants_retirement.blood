@@ -1,0 +1,118 @@
+namespace state
+
+priv fn refresh_fail_closed(mut g: RefreshGrants, key: str) {
+    let _ = g.tokens.remove(key.clone())
+    let _ = g.owners.remove(key.clone())
+    g.dead.insert(key.clone(), true)
+    g.revoked.insert(key.clone(), true)
+    let _ = refresh_bump_authority(mut g, key)
+    let _ = refresh_bump_revision(mut g, key)
+    let _ = refresh_bump_epoch(mut g, key)
+    refresh_retire_flows_for_key(mut g, key)
+    refresh_retire_jobs_for_key(mut g, key)
+}
+
+// Keep a dispatched write in its serialized slot until the platform
+// settles it. Drop all secrets immediately and ignore even a late success.
+// An untaken effect can instead be withdrawn without issuing a vault call.
+priv fn refresh_retire_job(mut g:RefreshGrants,index:u64) -> bool {
+    let id=g.jobs[index].id
+    if g.jobs[index].started && !refresh_remove_effect(mut g,id) {
+        g.jobs[index].retired=true
+        g.jobs[index].token=""
+        g.jobs[index].bearer=""
+        g.jobs[index].expected=""
+        return false
+    }
+    let _=g.jobs.try_remove(index)
+    refresh_store_result(mut g,id,.Conflict)
+    true
+}
+
+priv fn refresh_retire_flow_job(mut g:RefreshGrants,id:u64) {
+    if id==0 {return}
+    let .Some(index)=g.jobs.find_index {job=>job.id==id} else {return}
+    let key=g.jobs[index].key.clone()
+    if refresh_retire_job(mut g,index) {refresh_start_next(mut g,key)}
+}
+
+priv fn refresh_retire_jobs_for_key(mut g:RefreshGrants,key:str) {
+    let index=0u64
+    while index<g.jobs.len() {
+        if g.jobs[index].key!=key || !refresh_retire_job(mut g,index) {index+=1}
+    }
+}
+
+priv fn refresh_retire_exchanges_for_key(mut g: RefreshGrants, key: str) {
+    let i = 0u64
+    while i < g.exchanges.len() {
+        if g.exchanges[i].key == key {
+            let exchange = g.exchanges.try_remove(i) ?? RefreshExchange {}
+            let _ = refresh_remove_effect(mut g, exchange.id)
+        } else { i += 1 }
+    }
+}
+
+priv fn refresh_retire_flows_for_key(mut g: RefreshGrants, key: str) {
+    let p_i = 0u64
+    while p_i < g.pairings.len() {
+        if g.pairings[p_i].key == key &&
+            (g.pairings[p_i].status == .Reading || g.pairings[p_i].status == .Committing ||
+             g.pairings[p_i].status == .Persisting) {
+            let pending = g.pairings[p_i].pending
+            let status = g.pairings[p_i].status
+            if status == .Committing { refresh_retire_flow_job(mut g,pending) }
+            else if pending != 0 { let _ = refresh_remove_effect(mut g,pending) }
+            refresh_pairing_inert(mut g, p_i)
+        }
+        p_i += 1
+    }
+    refresh_retire_exchanges_for_key(mut g, key)
+    let s_i = 0u64
+    while s_i < g.shared_reads.len() {
+        if g.shared_reads[s_i].key == key {
+            let read = g.shared_reads.try_remove(s_i) ?? RefreshSharedRead {}
+            let _ = refresh_remove_effect(mut g, read.id)
+        } else { s_i += 1 }
+    }
+    let r_i = 0u64
+    while r_i < g.reads.len() {
+        if g.reads[r_i].key == key {
+            let read = g.reads.try_remove(r_i) ?? RefreshPendingRead {}
+            let _ = refresh_remove_effect(mut g, read.id)
+        } else { r_i += 1 }
+    }
+    let h_i = 0u64
+    while h_i < g.hydrations.len() {
+        if g.hydrations[h_i].current_key == key &&
+            (g.hydrations[h_i].phase == .ReadingCurrent || g.hydrations[h_i].phase == .ReadingLegacy ||
+             g.hydrations[h_i].phase == .WritingLegacy || g.hydrations[h_i].phase == .DeletingLegacy) {
+            let phase = g.hydrations[h_i].phase
+            let pending = g.hydrations[h_i].pending
+            if phase == .WritingLegacy { refresh_retire_flow_job(mut g,pending) }
+            else if pending != 0 { let _ = refresh_remove_effect(mut g,pending) }
+            refresh_hydration_inert(mut g, h_i)
+        }
+        h_i += 1
+    }
+}
+
+priv fn refresh_prune_terminal_pairings(mut g: RefreshGrants) {
+    while g.pairings.len() >= REFRESH_FLOW_LIMIT {
+        let found = g.pairings.find_index {
+            flow => flow.status == .Online || flow.status == .Error || flow.status == .Inert
+        }
+        let .Some(index) = found else { return }
+        let _ = g.pairings.try_remove(index)
+    }
+}
+
+priv fn refresh_prune_terminal_hydrations(mut g: RefreshGrants) {
+    while g.hydrations.len() >= REFRESH_FLOW_LIMIT {
+        let found = g.hydrations.find_index {
+            flow => flow.phase == .Done || flow.phase == .Inert
+        }
+        let .Some(index) = found else { return }
+        let _ = g.hydrations.try_remove(index)
+    }
+}

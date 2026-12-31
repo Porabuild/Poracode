@@ -1,0 +1,195 @@
+/// Pure draft/response/edit policy for one non-blocking message reply form.
+/// Mirrors the shared user-input controller plus the reply dock's submitted,
+/// single-flight and definite-failure restoration behavior. No transport or
+/// host state is simulated; callers feed real send outcomes.
+namespace state
+
+@derive(Copy, Eq)
+pub enum MessageReplyFormSendOutcome {
+    Accepted
+    DefiniteFailure
+    Uncertain
+}
+
+@derive(Eq)
+pub struct MessageReplyFormDraftEntry {
+    pub question_id: str = ""
+    pub answer: str = ""
+    pub custom: str = ""
+}
+
+@derive(Eq)
+pub struct MessageReplyFormDraft {
+    pub form: protocol.MessageReplyForm = protocol.MessageReplyForm {}
+    pub source_item_id: str = ""
+    pub entries: Vec<MessageReplyFormDraftEntry> = []
+    pub active_index: u64 = 0
+    /// True between a successful submit start and send settlement.
+    pub submitting: bool = false
+    /// True while the dock stays hidden after send start (and after uncertain
+    /// or accepted settlement); a definite failure restores the dock.
+    pub submitted: bool = false
+    pub submit_count: u64 = 0
+}
+
+pub fn form_answers_draft_new(
+    form: protocol.MessageReplyForm,
+    source_item_id: str,
+) -> MessageReplyFormDraft {
+    MessageReplyFormDraft { form:form.clone(), source_item_id:source_item_id.clone() }
+}
+
+priv fn fa_draft_index(entries: Vec<MessageReplyFormDraftEntry>, question_id: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].question_id == question_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn fa_draft_has_question(draft: MessageReplyFormDraft, question_id: str) -> bool {
+    for question in draft.form.questions {
+        if question.id == question_id { return true }
+    }
+    false
+}
+
+priv fn fa_draft_ensure(mut draft: MessageReplyFormDraft, question_id: str) -> u64 {
+    if fa_draft_index(draft.entries, question_id) is .Some(index) { return index }
+    draft.entries.push(MessageReplyFormDraftEntry { question_id: question_id.clone() })
+    draft.entries.len() - 1
+}
+
+priv fn fa_draft_entry(draft: MessageReplyFormDraft, question_id: str) -> MessageReplyFormDraftEntry {
+    if fa_draft_index(draft.entries, question_id) is .Some(index) {
+        return draft.entries[index].clone()
+    }
+    MessageReplyFormDraftEntry { question_id: question_id.clone() }
+}
+
+pub fn form_answers_draft_visible(draft: MessageReplyFormDraft) -> bool {
+    !draft.submitted
+}
+
+pub fn form_answers_draft_question_answered(draft: MessageReplyFormDraft, question_id: str) -> bool {
+    let entry = fa_draft_entry(draft, question_id)
+    if !protocol.trim_js(entry.custom).is_empty() { return true }
+    !protocol.trim_js(entry.answer).is_empty()
+}
+
+pub fn form_answers_draft_all_answered(draft: MessageReplyFormDraft) -> bool {
+    if draft.form.questions.is_empty() { return false }
+    for i in 0..draft.form.questions.len() {
+        let question_id = draft.form.questions[i].id.clone()
+        if !form_answers_draft_question_answered(draft, question_id) { return false }
+    }
+    true
+}
+
+/// Select a single option for one question, clear truthy custom text and
+/// advance the active step like the shared controller. A later selection
+/// replaces the earlier choice without leaving stale state.
+pub fn form_answers_draft_select_option(
+    mut draft: MessageReplyFormDraft,
+    question_id: str,
+    option_id: str,
+) -> bool {
+    if !fa_draft_has_question(draft, question_id) { return false }
+    let index = fa_draft_ensure(mut draft, question_id)
+    draft.entries[index].answer = option_id.clone()
+    if !draft.entries[index].custom.is_empty() { draft.entries[index].custom = "" }
+    let count = draft.form.questions.len()
+    if count > 0 {
+        let next = draft.active_index + 1
+        draft.active_index = if next < count { next } else { count - 1 }
+    }
+    true
+}
+
+/// Store inline custom text for a question that has choices. Nonempty custom
+/// text clears a selected option; whitespace text still counts as an edit and
+/// the trimmed submission gate decides whether it is answered.
+pub fn form_answers_draft_set_custom(
+    mut draft: MessageReplyFormDraft,
+    question_id: str,
+    value: str,
+) -> bool {
+    if !fa_draft_has_question(draft, question_id) { return false }
+    let index = fa_draft_ensure(mut draft, question_id)
+    draft.entries[index].custom = value.clone()
+    if !value.is_empty() {
+        let existing = draft.entries[index].answer.clone()
+        if !existing.is_empty() { draft.entries[index].answer = "" }
+    }
+    true
+}
+
+/// Store a direct free-text answer for an options-free question. It does not
+/// advance the active step.
+pub fn form_answers_draft_set_direct(
+    mut draft: MessageReplyFormDraft,
+    question_id: str,
+    value: str,
+) -> bool {
+    if !fa_draft_has_question(draft, question_id) { return false }
+    let index = fa_draft_ensure(mut draft, question_id)
+    draft.entries[index].answer = value.clone()
+    true
+}
+
+/// Build the trimmed prompt and typed answer metadata from the current draft.
+/// Custom text wins over a leftover answer; all questions must be nonblank.
+pub fn form_answers_draft_submission(
+    draft: MessageReplyFormDraft,
+) -> Option<protocol.MessageReplyFormSubmission> {
+    if draft.form.questions.is_empty() { return .None }
+    let values: Vec<str> = []
+    for i in 0..draft.form.questions.len() {
+        let question_id = draft.form.questions[i].id.clone()
+        let entry = fa_draft_entry(draft, question_id)
+        let custom = protocol.trim_js(entry.custom)
+        let value = if !custom.is_empty() { custom } else { protocol.trim_js(entry.answer) }
+        if value.is_empty() { return .None }
+        values.push(move value)
+    }
+    protocol.form_answers_compose_submission(draft.form, draft.source_item_id, values)
+}
+
+/// The dock can submit only when the thread is available, the form is visible
+/// for this projection state, no send is in flight, and every question has a
+/// nonblank answer.
+pub fn form_answers_draft_can_submit(
+    draft: MessageReplyFormDraft,
+    available: bool,
+    reply_state: MessageReplyFormState,
+) -> bool {
+    available && !draft.submitting && !draft.submitted && reply_state == .None &&
+        form_answers_draft_all_answered(draft)
+}
+
+/// Start one send. The form hides immediately and a second attempt while the
+/// first is in flight (or already submitted) returns none.
+pub fn form_answers_draft_submit(
+    mut draft: MessageReplyFormDraft,
+    available: bool,
+    reply_state: MessageReplyFormState,
+) -> Option<protocol.MessageReplyFormSubmission> {
+    if !form_answers_draft_can_submit(draft, available, reply_state) { return .None }
+    let submission = form_answers_draft_submission(draft)
+    let .Some(request) = submission else { return .None }
+    draft.submitting = true
+    draft.submitted = true
+    draft.submit_count += 1
+    .Some(request)
+}
+
+/// Settle a started send with the classified real outcome. Only a definite
+/// failure restores the form with its retained answers; an uncertain or
+/// accepted outcome keeps it hidden so the user cannot immediately resend.
+pub fn form_answers_draft_settle(
+    mut draft: MessageReplyFormDraft,
+    outcome: MessageReplyFormSendOutcome,
+) {
+    if !draft.submitting { return }
+    draft.submitting = false
+    if outcome == .DefiniteFailure { draft.submitted = false }
+}

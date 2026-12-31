@@ -1,0 +1,293 @@
+namespace state
+
+test "compares chat responses without capturing candidate files" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    jrt_threads_standard(mut c)
+    jrt_add_agent(mut c, "sample", "Sample", true, "authenticated", true, "model-full")?
+    let experiment = jrt_experiment()
+    let x = jrt_seed(mut c, experiment)?
+    let j = JudgeReview.new()
+    let selection = JudgeReviewSelection {
+        agent_kind: "sample", model: "model-mini", effort: .Some("low"), fast: .Some(false), mode: .Some(.Responses)
+    }
+    assert judge_review_start(mut j, mut c, x, "experiment-1", .Some(selection))
+    assert j.phase == .ReadingResponses && j.active
+    assert !judge_review_pending_effects(j) && j.snapshot.status == .None
+    let .Some(page_request_1) = c.take() else { assert false; return }
+    assert page_request_1.operation == "thread-history-items" && page_request_1.path.contains("/threads/thread-1/history/items?")
+    assert c.accept(page_request_1, 200, jrt_page([jrt_item("thread-1-answer", "First answer")], .None), "")
+    let .Some(page_request_2) = c.take() else { assert false; return }
+    assert page_request_2.operation == "thread-history-items" && page_request_2.path.contains("/threads/thread-2/history/items?")
+    assert c.accept(page_request_2, 200, jrt_page([jrt_item("thread-2-answer", "Second answer")], .None), "")
+    assert judge_review_update(mut j, mut c, mut x)
+    assert j.phase == .WaitingDesktop
+    let .Some(req) = judge_review_take_desktop_request(mut j, mut c) else { assert false; return }
+    assert req.kind == .JudgeSnapshot && req.operation == "judgeExperimentSnapshot"
+    let payload = std.json.Cursor.new(req.body.clone()).field("payload")?
+    assert payload.field("mode")?.as_str()? == "responses"
+    let responses = payload.field("responses")?
+    assert responses.index(0)?.field("threadId")?.as_str()? == "thread-1"
+    assert responses.index(0)?.field("response")?.as_str()? == "Assistant:\nFirst answer"
+    assert responses.index(1)?.field("threadId")?.as_str()? == "thread-2"
+    assert responses.index(1)?.field("response")?.as_str()? == "Assistant:\nSecond answer"
+    assert j.queue.is_empty() && j.inflight.len() == 1 && j.inflight[0].kind == .JudgeSnapshot
+    assert judge_review_complete_desktop(mut j, mut c, mut x, req.id, true,
+        "{\"hash\":\"response-hash\",\"winnerThreadId\":\"thread-2\",\"rationale\":\"The second answer is more complete.\",\"assessments\":[{\"threadId\":\"thread-1\",\"rationale\":\"Brief.\"},{\"threadId\":\"thread-2\",\"rationale\":\"Complete.\"}]}",
+        1752364800000i64)
+    let .Some(command) = c.take() else { assert false; return }
+    let command_body = std.json.Cursor.new(command.body.clone())
+    let crown_row = command_body.field("record")?.field("crown")?
+    assert crown_row.field("comparisonMode")?.as_str()? == "responses"
+    assert crown_row.get_field("snapshotHash")?.is_none()
+    assert c.accept(command, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    assert judge_review_update(mut j, mut c, mut x)
+    assert j.succeeded && j.completed
+    let index = x.find_index("experiment-1") ?? 0
+    let record = x.records[index].clone()
+    let .Some(crown) = record.crown.clone() else { assert false; return }
+    assert crown.thread_id == "thread-2" && crown.source == .Ai
+    assert crown.comparison_mode == .Some(.Responses) && crown.snapshot_hash == ""
+    assert !crown.encode().contains("snapshotHash")
+    assert !judge_review_snapshot_check_required(record)
+    assert !j.judge_payload.is_empty() && !j.judge_payload.contains("snapshotHash")
+}
+
+test "does not invoke an unavailable one-shot judge" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    jrt_threads_standard(mut c)
+    jrt_add_agent(mut c, "sample", "Sample", false, "missing", true, "model-full")?
+    let experiment = jrt_experiment()
+    let x = jrt_seed(mut c, experiment)?
+    let j = JudgeReview.new()
+    assert !judge_review_start(mut j, mut c, x, "experiment-1", .None)
+    assert j.error_kind == .Unavailable && j.error.contains("None of these agents can run the AI comparison.")
+    assert !j.active && j.phase == .Failed && j.completed && !j.succeeded
+    assert !judge_review_pending_effects(j)
+    assert j.progress.is_empty() && j.queue.is_empty() && j.inflight.is_empty()
+    assert c.take().is_none()
+    let index = x.find_index("experiment-1") ?? 0
+    assert x.records[index].crown is .None
+}
+
+test "rejects an AI winner when any candidate changed after judging" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    jrt_threads_standard(mut c)
+    jrt_add_agent(mut c, "sample", "Sample", true, "authenticated", true, "model-full")?
+    let experiment = jrt_experiment()
+    let x = jrt_seed(mut c, experiment)?
+    let j = JudgeReview.new()
+    assert judge_review_start(mut j, mut c, x, "experiment-1", .None)
+    let .Some(req) = judge_review_take_desktop_request(mut j, mut c) else { assert false; return }
+    assert judge_review_complete_desktop(mut j, mut c, mut x, req.id, true,
+        "{\"hash\":\"first|second\",\"winnerThreadId\":\"thread-1\",\"rationale\":\"The first solution is better.\",${jrt_assessments()}}",
+        1752364800000i64)
+    let .Some(command) = c.take() else { assert false; return }
+    assert c.accept(command, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    assert judge_review_update(mut j, mut c, mut x)
+    assert j.succeeded && j.crown is .Some(crown0) && crown0.snapshot_hash == "first|second"
+    let index = x.find_index("experiment-1") ?? 0
+    let record = x.records[index].clone()
+    assert judge_review_snapshot_check_required(record)
+    assert !judge_review_snapshot_allows_merge(j)
+    assert judge_review_check_snapshot(mut j, mut c, x, "experiment-1")
+    assert j.snapshot.active && j.snapshot.status == .Pending && j.snapshot.expected_hash == "first|second"
+    let .Some(snapshot_req) = judge_review_take_desktop_request(mut j, mut c) else { assert false; return }
+    assert snapshot_req.kind == .CaptureSnapshot && snapshot_req.operation == "captureExperimentSnapshot"
+    let snapshot_payload = std.json.Cursor.new(snapshot_req.body.clone())
+    assert snapshot_payload.field("name")?.as_str()? == "captureExperimentSnapshot"
+    assert snapshot_payload.field("payload")?.field("experimentId")?.as_str()? == "experiment-1"
+    assert snapshot_payload.field("payload")?.field("baseCommit")?.as_str()? == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert snapshot_payload.field("payload")?.field("candidates")?.index(0)?.field("branch")?.as_str()? == "experiment/one"
+    let snapshot_data = "{\"hash\":\"first|second changed\",\"candidates\":[{\"threadId\":\"thread-1\",\"headCommit\":\"c1\",\"files\":1,\"insertions\":1,\"deletions\":0},{\"threadId\":\"thread-2\",\"headCommit\":\"c2\",\"files\":1,\"insertions\":1,\"deletions\":0}]}"
+    assert judge_review_complete_desktop(mut j, mut c, mut x, snapshot_req.id, true, snapshot_data, 1752364800000i64)
+    assert !j.snapshot.active && j.snapshot.status == .Changed
+    assert j.snapshot.actual_hash == "first|second changed"
+    assert !judge_review_snapshot_allows_merge(j)
+    let unchanged = x.records[index].clone()
+    assert unchanged.crown is .Some(crown1) && crown1.snapshot_hash == "first|second"
+    assert x.records[index].status == .Running
+    assert !judge_review_pending_effects(j) && c.take().is_none()
+}
+
+test "rejects comparison when a candidate leaves its recorded branch" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    jrt_threads_standard(mut c)
+    jrt_add_agent(mut c, "sample", "Sample", true, "authenticated", true, "model-full")?
+    let experiment = jrt_experiment()
+    let x = jrt_seed(mut c, experiment)?
+    let j = JudgeReview.new()
+    assert judge_review_start(mut j, mut c, x, "experiment-1", .None)
+    let .Some(req) = judge_review_take_desktop_request(mut j, mut c) else { assert false; return }
+    let payload = std.json.Cursor.new(req.body.clone()).field("payload")?
+    assert payload.field("candidates")?.index(0)?.field("branch")?.as_str()? == "experiment/one"
+    assert payload.field("candidates")?.index(1)?.field("branch")?.as_str()? == "experiment/two"
+    // Host snapshot validation refuses a candidate that switched branches before
+    // the judge provider runs; the reducer must not record a winner or crown.
+    assert judge_review_complete_desktop(mut j, mut c, mut x, req.id, false,
+        "Expected worktree branch experiment/one, but found other", 1752364800000i64)
+    assert !j.succeeded && j.completed && !j.active && j.phase == .Failed
+    assert j.error_kind == .Host && j.error.contains("Expected worktree branch")
+    assert j.crown is .None && j.winner is .None
+    let index = x.find_index("experiment-1") ?? 0
+    assert x.records[index].crown is .None
+    assert j.queue.is_empty() && j.inflight.is_empty() && c.take().is_none()
+    assert j.progress[j.progress.len() - 1].kind != .Winner
+}
+
+test "failed or oversized response reads never reach the judge effect" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    jrt_threads_standard(mut c)
+    jrt_add_agent(mut c, "sample", "Sample", true, "authenticated", true, "model-full")?
+    let experiment = jrt_experiment()
+    let x = jrt_seed(mut c, experiment)?
+    let j = JudgeReview.new()
+    let selection = JudgeReviewSelection {
+        agent_kind: "sample", model: "basic", effort: .Some("high"), fast: .Some(true), mode: .Some(.Responses)
+    }
+    assert judge_review_start(mut j, mut c, x, "experiment-1", .Some(selection.clone()))
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.path.contains("/threads/thread-1/history/items?")
+    assert c.accept(first, 503, "{\"error\":{\"code\":\"host_unreachable\",\"message\":\"host unreachable\"}}", "")
+    assert judge_review_update(mut j, mut c, mut x)
+    assert j.phase == .Failed && j.error_kind == .Host && j.error == "host unreachable"
+    assert j.error_thread_id == "thread-1"
+    assert !j.succeeded && j.crown is .None && !judge_review_pending_effects(j)
+    assert c.take().is_none() && c.jobs.is_empty()
+
+    let c2 = provide { std.sys.Host } { jrt_connection()? }
+    jrt_threads_standard(mut c2)
+    jrt_add_agent(mut c2, "sample", "Sample", true, "authenticated", true, "model-full")?
+    let x2 = jrt_seed(mut c2, jrt_experiment())?
+    let j2 = JudgeReview.new()
+    assert judge_review_start(mut j2, mut c2, x2, "experiment-1", .Some(selection))
+    let pages = 0u64
+    while j2.active && pages < 40u64 {
+        let .Some(req) = c2.take() else { break }
+        if req.path.contains("/threads/thread-2/history/items?") {
+            assert c2.accept(req, 200, jrt_page([], .None), "")
+        } else {
+            assert req.path.contains("/threads/thread-1/history/items?")
+            assert c2.accept(req, 200, jrt_page([jrt_item("x", "more")], .Some(1)), "")
+            pages += 1
+        }
+        assert judge_review_update(mut j2, mut c2, mut x2)
+    }
+    assert pages == 20
+    assert j2.phase == .Failed && j2.error_kind == .TooLarge
+    assert j2.error_thread_id == "thread-1"
+    assert j2.error == protocol.JUDGE_REVIEW_RESPONSE_TOO_LARGE
+    assert j2.crown is .None && !judge_review_pending_effects(j2)
+}
+
+test "response reads enforce permissions, retry failures and discard stale authority replies" {
+    let denied = provide { std.sys.Host } { jrt_connection()? }
+    denied.scopes = 0
+    let reader = JudgeReviewRead.new("candidate-x")
+    assert !judge_review_read_start(mut reader, mut denied)
+    assert reader.failed && reader.error_kind == .Permission && reader.token == 0
+    assert denied.take().is_none() && denied.jobs.is_empty()
+
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    let retry_reader = JudgeReviewRead.new("candidate-y")
+    assert judge_review_read_start(mut retry_reader, mut c)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 503, "{\"error\":{\"code\":\"host_unreachable\",\"message\":\"host unreachable\"}}", "")
+    assert judge_review_read_update(mut retry_reader, mut c)
+    assert retry_reader.failed && retry_reader.error == "host unreachable"
+    assert judge_review_read_retry(mut retry_reader, mut c)
+    assert retry_reader.active && !retry_reader.failed && retry_reader.before is .None
+    let .Some(retry) = c.take() else { assert false; return }
+    assert !retry.path.contains("beforePosition")
+    assert c.accept(retry, 200, jrt_page([], .None), "")
+    assert judge_review_read_update(mut retry_reader, mut c)
+    assert retry_reader.done && retry_reader.transcript.is_empty()
+
+    let stale = provide { std.sys.Host } { jrt_connection()? }
+    let stale_reader = JudgeReviewRead.new("candidate-z")
+    assert judge_review_read_start(mut stale_reader, mut stale)
+    let .Some(pending) = stale.take() else { assert false; return }
+    stale.nonce = "other-client"
+    assert judge_review_read_update(mut stale_reader, mut stale)
+    assert stale_reader.failed && stale_reader.error_kind == .Connection
+    assert stale_reader.token == 0 && stale_reader.transcript.is_empty()
+    assert stale_reader.error.contains("connection changed")
+    let _ = stale.accept(pending, 200, jrt_page([jrt_item("late", "late")], .None), "")
+    assert stale_reader.transcript.is_empty() && stale_reader.done == false
+    assert stale.take().is_none()
+}
+
+test "cancellation releases response reads and ignores late judge results" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    let reader = JudgeReviewRead.new("candidate-cancel")
+    assert judge_review_read_start(mut reader, mut c)
+    let .Some(pending) = c.take() else { assert false; return }
+    let token = reader.token
+    judge_review_read_cancel(mut reader, mut c)
+    assert reader.cancelled && !reader.active && reader.token == 0 && reader.transcript.is_empty()
+    assert token != 0
+    assert c.accept(pending, 200, jrt_page([jrt_item("a", "never")], .None), "")
+    assert c.jobs.is_empty() && c.retained == 0 && c.take().is_none()
+
+    let jc = provide { std.sys.Host } { jrt_connection()? }
+    jrt_threads_standard(mut jc)
+    jrt_add_agent(mut jc, "sample", "Sample", true, "authenticated", true, "model-full")?
+    let x = jrt_seed(mut jc, jrt_experiment())?
+    let j = JudgeReview.new()
+    assert judge_review_start(mut j, mut jc, x, "experiment-1", .None)
+    let .Some(judge_req) = judge_review_take_desktop_request(mut j, mut jc) else { assert false; return }
+    assert judge_review_cancel(mut j, mut jc, "experiment-1")
+    assert j.cancelled && j.phase == .Cancelled && j.completed && !j.active
+    assert j.crown is .None
+    assert judge_review_pending_effects(j)
+    let .Some(cancel_req) = judge_review_take_desktop_request(mut j, mut jc) else { assert false; return }
+    assert cancel_req.kind == .CancelJudge && cancel_req.operation == "cancelJudgeExperiment"
+    let cancel_payload = std.json.Cursor.new(cancel_req.body.clone())
+    assert cancel_payload.field("name")?.as_str()? == "cancelJudgeExperiment"
+    assert cancel_payload.field("payload")?.field("experimentId")?.as_str()? == "experiment-1"
+    assert judge_review_complete_desktop(mut j, mut jc, mut x, cancel_req.id, true, "null", 1752364800000i64)
+    assert !judge_review_pending_effects(j)
+    let late_result = "{\"hash\":\"late\",\"winnerThreadId\":\"thread-1\",\"rationale\":\"Late.\",${jrt_assessments()}}"
+    assert !judge_review_complete_desktop(mut j, mut jc, mut x, judge_req.id, true, late_result, 1752364800000i64)
+    assert j.cancelled && j.crown is .None && j.winner is .None
+    let index = x.find_index("experiment-1") ?? 0
+    assert x.records[index].crown is .None
+    assert jc.take().is_none()
+}
+
+test "candidate snapshot verification matches, stalls and retries the crown CAS" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    jrt_threads_standard(mut c)
+    jrt_add_agent(mut c, "sample", "Sample", true, "authenticated", true, "model-full")?
+    let x = jrt_seed(mut c, jrt_experiment())?
+    let j = JudgeReview.new()
+    assert judge_review_start(mut j, mut c, x, "experiment-1", .None)
+    let .Some(judge_req) = judge_review_take_desktop_request(mut j, mut c) else { assert false; return }
+    assert judge_review_complete_desktop(mut j, mut c, mut x, judge_req.id, true,
+        "{\"hash\":\"stable-hash\",\"winnerThreadId\":\"thread-1\",\"rationale\":\"Better.\",${jrt_assessments()}}",
+        1752364800000i64)
+    let .Some(command1) = c.take() else { assert false; return }
+    assert c.accept(command1, 500, "{\"error\":{\"code\":\"host_failure\",\"message\":\"failed\"}}", "")
+    assert judge_review_update(mut j, mut c, mut x)
+    assert j.phase == .CommittingCrown && j.active
+    let .Some(command2) = c.take() else { assert false; return }
+    assert command2.operation == "experiment-command" && command2.path == command1.path
+    assert command2.body == command1.body && command2.command == command1.command
+    assert c.accept(command2, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    assert judge_review_update(mut j, mut c, mut x)
+    assert j.succeeded && j.crown is .Some(crown) && crown.snapshot_hash == "stable-hash"
+    assert judge_review_check_snapshot(mut j, mut c, x, "experiment-1")
+    let .Some(snapshot_req) = judge_review_take_desktop_request(mut j, mut c) else { assert false; return }
+    assert judge_review_complete_desktop(mut j, mut c, mut x, snapshot_req.id, true,
+        "{\"hash\":\"stable-hash\",\"candidates\":[{\"threadId\":\"thread-1\",\"headCommit\":\"c1\",\"files\":1,\"insertions\":1,\"deletions\":0},{\"threadId\":\"thread-2\",\"headCommit\":\"c2\",\"files\":0,\"insertions\":0,\"deletions\":0}]}",
+        1752364800000i64)
+    assert j.snapshot.status == .Matching && judge_review_snapshot_allows_merge(j)
+
+    // A snapshot reply after the experiment state changed is stale and refused.
+    assert judge_review_check_snapshot(mut j, mut c, x, "experiment-1")
+    let .Some(snapshot_req2) = judge_review_take_desktop_request(mut j, mut c) else { assert false; return }
+    x.revision_seq += 1
+    assert judge_review_complete_desktop(mut j, mut c, mut x, snapshot_req2.id, true,
+        "{\"hash\":\"stable-hash\",\"candidates\":[]}", 1752364800000i64)
+    assert j.snapshot.status == .Stale && !judge_review_snapshot_allows_merge(j)
+    assert j.snapshot.error.contains("experiment changed")
+}

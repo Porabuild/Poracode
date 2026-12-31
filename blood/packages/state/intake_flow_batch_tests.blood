@@ -1,0 +1,218 @@
+namespace state
+
+priv fn batch_event(seq: u64) -> str {
+    "{\"type\":\"event\",\"seq\":$seq,\"event\":{\"type\":\"noop\",\"seq\":$seq}}"
+}
+
+priv fn batch_frames(seqs: Vec<u64>) -> Vec<protocol.IntakeFlowFrame> {
+    let frames: Vec<protocol.IntakeFlowFrame> = []
+    for i in 0..seqs.len() {
+        frames.push(protocol.intake_flow_parse_frame(batch_event(seqs[i])))
+    }
+    move frames
+}
+
+test "acknowledges each batch after its UI yield continuations drain, not on receipt" {
+    let b = IntakeFlowBatches.new()
+    b.begin(7, 1)
+    let first: Vec<u64> = [1, 2, 3]
+    b.enqueue(batch_frames(first), 101, 7, 1)
+    let second: Vec<u64> = [4]
+    b.enqueue(batch_frames(second), 102, 7, 1)
+
+    let clock = 0u64
+    let dispatched: Vec<u64> = []
+    let log: Vec<str> = []
+    // Frame 1 dispatches synchronously and consumes the 8 ms slice.
+    let step = b.next(clock)
+    let .Frame(frame) = step else { assert false; return }
+    assert frame.seq == 1
+    dispatched.push(1)
+    log.push("f:1")
+    clock += 8
+
+    // The next call yields with a continuation scheduled; acknowledgements are
+    // still pending until the continuation runs.
+    let yielded = b.next(clock)
+    match yielded {
+        .Yield => ()
+        _ => { assert false; return }
+    }
+    assert b.ready_acks.is_empty()
+
+    // Fire the continuation at the same time; each frame consumes 8 ms again.
+    let step2 = b.next(clock)
+    let .Frame(frame2) = step2 else { assert false; return }
+    assert frame2.seq == 2
+    dispatched.push(2)
+    log.push("f:2")
+    clock += 8
+    let yield2 = b.next(clock)
+    match yield2 {
+        .Yield => ()
+        _ => { assert false; return }
+    }
+    let step3 = b.next(clock)
+    let .Frame(frame3) = step3 else { assert false; return }
+    assert frame3.seq == 3
+    dispatched.push(3)
+    log.push("f:3")
+    clock += 8
+    let yield3 = b.next(clock)
+    match yield3 {
+        .Yield => ()
+        _ => { assert false; return }
+    }
+    let step4 = b.next(clock)
+    let .Ack(first_ack) = step4 else { assert false; return }
+    assert first_ack == 101
+    log.push("a:101")
+    let step5 = b.next(clock)
+    let .Frame(frame4) = step5 else { assert false; return }
+    assert frame4.seq == 4
+    dispatched.push(4)
+    log.push("f:4")
+    clock += 8
+    let yield4 = b.next(clock)
+    match yield4 {
+        .Yield => ()
+        _ => { assert false; return }
+    }
+    let step6 = b.next(clock)
+    let .Ack(second_ack) = step6 else { assert false; return }
+    assert second_ack == 102
+    log.push("a:102")
+    let done = b.next(clock)
+    match done {
+        .Empty => ()
+        _ => { assert false; return }
+    }
+    assert dispatched == [1, 2, 3, 4]
+    assert log == ["f:1", "f:2", "f:3", "a:101", "f:4", "a:102"]
+}
+
+test "discards and acknowledges pending batches on close, overflow and dispose and fences their continuation" {
+    for reason in ["close", "overflow", "dispose"] {
+        let b = IntakeFlowBatches.new()
+        b.begin(7, 1)
+        let seqs: Vec<u64> = [1, 2]
+        b.enqueue(batch_frames(seqs), 33, 7, 1)
+        let step = b.next(0)
+        let .Frame(frame) = step else { assert false; return }
+        assert frame.seq == 1
+        let dispatched = 1u64
+        if reason == "dispose" {
+            b.dispose()
+        } else {
+            b.teardown()
+        }
+        // The discarded batch acknowledgement is deferred, not delivered on
+        // the teardown call.
+        assert b.deferred_acks.len() == 1 && b.ready_acks.is_empty()
+        let released = b.release_deferred()
+        assert released.len() == 1 && released[0] == 33
+        assert dispatched == 1
+
+        // A stale callback after teardown is acknowledged immediately and
+        // dispatches nothing.
+        let stale: Vec<u64> = [3]
+        b.enqueue(batch_frames(stale), 44, 7, 1)
+        let immediate = b.take_ready_acks()
+        assert immediate.len() == 1 && immediate[0] == 44
+        let end = b.next(1)
+        match end {
+            .Empty => ()
+            _ => { assert false; return }
+        }
+        assert dispatched == 1
+    }
+}
+
+test "defers discard acknowledgement until a handler-triggered teardown returns" {
+    let b = IntakeFlowBatches.new()
+    b.begin(7, 1)
+    let seqs: Vec<u64> = [1, 2]
+    b.enqueue(batch_frames(seqs), 55, 7, 1)
+    let step = b.next(0)
+    let .Frame(frame) = step else { assert false; return }
+    assert frame.seq == 1
+    // The handler tears the socket down while processing frame 1.
+    b.teardown()
+    assert b.deferred_acks.len() == 1 && b.ready_acks.is_empty()
+    // Once the handler returns, the discarded acknowledgement is delivered
+    // exactly once and the continuation is gone.
+    let released = b.release_deferred()
+    assert released.len() == 1 && released[0] == 55
+    assert b.release_deferred().is_empty()
+    let end = b.next(1)
+    match end {
+        .Empty => ()
+        _ => { assert false; return }
+    }
+}
+
+test "worker batches route pongs immediately and reject zero-socket or wrong-generation admission" {
+    let b = IntakeFlowBatches.new()
+    let pong = protocol.intake_flow_parse_frame("{\"type\":\"pong\",\"id\":\"p1\"}")
+    let frames: Vec<protocol.IntakeFlowFrame> = [pong]
+    b.enqueue(frames, 1, 7, 1)
+    assert b.take_ready_acks().len() == 1
+    b.begin(7, 2)
+    b.enqueue(frames, 2, 7, 1)
+    let stale = b.take_ready_acks()
+    assert stale.len() == 1 && stale[0] == 2
+    b.enqueue(frames, 3, 7, 2)
+    assert b.immediate_pongs.len() == 1 && b.immediate_pongs[0].kind == .Pong
+    assert b.immediate_pongs[0].pong_id == .Some("p1")
+    let ack = b.next(0)
+    let .Ack(ack_id) = ack else { assert false; return }
+    assert ack_id == 3
+}
+
+test "reattach fences stale frames and preserves queued acknowledgements and pongs" {
+    let b = IntakeFlowBatches.new()
+    b.begin(7, 1)
+    let old_frames: Vec<protocol.IntakeFlowFrame> = [
+        protocol.intake_flow_parse_frame(batch_event(1)),
+        protocol.intake_flow_parse_frame(batch_event(2))
+    ]
+    b.enqueue(old_frames, 77, 7, 1)
+    let step = b.next(0)
+    let .Frame(frame1) = step else { assert false; return }
+    assert frame1.seq == 1
+    // Reattach fences the pending old frame but defers its acknowledgement.
+    b.begin(8, 2)
+    assert b.deferred_acks.len() == 1 && b.deferred_acks[0] == 77
+    // A late callback from the old socket is acknowledged immediately.
+    let late_frames: Vec<protocol.IntakeFlowFrame> = [
+        protocol.intake_flow_parse_frame(batch_event(3))
+    ]
+    b.enqueue(late_frames, 88, 7, 1)
+    let stale_acks = b.take_ready_acks()
+    assert stale_acks.len() == 1 && stale_acks[0] == 88
+    // The new socket routes its own batch and ack in order.
+    let new_frames: Vec<protocol.IntakeFlowFrame> = [
+        protocol.intake_flow_parse_frame(batch_event(4))
+    ]
+    b.enqueue(new_frames, 99, 8, 2)
+    let next = b.next(0)
+    let .Frame(frame4) = next else { assert false; return }
+    assert frame4.seq == 4
+    let next_ack = b.next(0)
+    let .Ack(ack99) = next_ack else { assert false; return }
+    assert ack99 == 99
+    let released = b.release_deferred()
+    assert released.len() == 1 && released[0] == 77
+
+    // Pongs stay queued across a further reattach and have a real consumer.
+    let pong = protocol.intake_flow_parse_frame("{\"type\":\"pong\",\"id\":\"p1\"}")
+    let pongs: Vec<protocol.IntakeFlowFrame> = [pong]
+    b.enqueue(pongs, 100, 8, 2)
+    assert b.immediate_pongs.len() == 1
+    b.begin(9, 3)
+    let consumed = b.take_immediate_pongs()
+    assert consumed.len() == 1 && consumed[0].kind == .Pong && consumed[0].pong_id == .Some("p1")
+    assert b.immediate_pongs.is_empty()
+    let deferred = b.release_deferred()
+    assert deferred.len() == 1 && deferred[0] == 100
+}

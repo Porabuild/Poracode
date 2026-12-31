@@ -1,0 +1,54 @@
+--- a/pkg/vt/ops.blood
++++ b/pkg/vt/ops.blood
+@@ -2870,4 +2870,26 @@
+ }
+
++priv fn vt_save_title(mut stack:Vec<str>,value:str) {
++    if stack.len()>=10 {let _=stack.try_remove(0)}
++    stack.push(value.clone())
++}
++
++priv fn vt_title_operation(mut sink:TermSink,op:u64,which:u64) {
++    if which>2 {return}
++    if op==22 {
++        if which!=1 {vt_save_title(mut sink.window_stack,sink.title_str)}
++        if which!=2 {vt_save_title(mut sink.icon_stack,sink.icon_str)}
++    } else {
++        if which!=1 && sink.window_stack.try_pop() is .Some(title) {
++            sink.title_str=title.clone()
++            sink.push_event(.Title(move title))
++        }
++        if which!=2 && sink.icon_stack.try_pop() is .Some(icon) {
++            sink.icon_str=icon.clone()
++            sink.push_event(.IconTitle(move icon))
++        }
++    }
++}
++
+ priv fn screen_dispatch_csi(mut s: Screen, mut modes: Modes, csi: CsiParams, mut sink: TermSink, pixel_size: Option<PixelSize>, final_b: u8) {
+     if csi.private_prefix == '?' {
+@@ -3291,5 +3313,7 @@
+         't' => {
+             let ps: u64 = csi.primary_val(0u64, 0u64)
+-            if ps == 14u64 {
++            if ps == 22u64 || ps == 23u64 {
++                vt_title_operation(mut sink,ps,csi.primary_val(1,0))
++            } else if ps == 14u64 {
+                 if pixel_size is .Some(px) {
+                     let b: std.bytes.Bytes = std.bytes.Bytes.new()
+@@ -4294,4 +4318,6 @@
+     t.sink.title_str = ""
+     t.sink.icon_str = ""
++    t.sink.window_stack.clear()
++    t.sink.icon_stack.clear()
+     t.sink.cwd_str = ""
+     t.sink.action = .None
+--- a/pkg/vt/terminal.blood
++++ b/pkg/vt/terminal.blood
+@@ -146,4 +146,6 @@
+     pub title_str: str,
+     pub icon_str: str,
++    priv window_stack: Vec<str> = [],
++    priv icon_stack: Vec<str> = [],
+     pub cwd_str: str,
+     pub events: Vec<Event>,

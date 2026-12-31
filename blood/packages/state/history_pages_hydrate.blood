@@ -1,0 +1,211 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum HistoryPagesHydrateStatus {
+    Idle, Pending, Installed, Cached, Failed, Stale, Cancelled, Removed,
+    Offline, Absent, AwaitingHost
+}
+
+pub struct HistoryPagesHydrateResult {
+    pub outcome: HistoryPagesHydrateOutcome = .Idle
+    pub status: HistoryPagesHydrateStatus = .Idle
+    pub token: u64 = 0
+    pub error_code: str = ""
+    pub error: str = ""
+    pub http_status: u64 = 0
+    pub retryable: bool = false
+    pub retry_at_ms: Option<u64> = .None
+}
+
+pub fn history_pages_hydrate_start(mut state: HistoryPagesState, mut bstore: BoundedHistoryStore,
+    mut store: ChatWindowStore, mut c: Connection, thread_id: str) -> HistoryPagesHydrateOutcome {
+    history_pages_hydrate_start_owned(mut state, mut bstore, mut store, mut c, thread_id, false)
+}
+
+pub fn history_pages_hydrate_start_owned(mut state: HistoryPagesState,
+    mut bstore: BoundedHistoryStore, mut store: ChatWindowStore, mut c: Connection,
+    thread_id: str, recovery_owned: bool) -> HistoryPagesHydrateOutcome {
+    let started = history_pages_hydrate_start_detailed(mut state, mut bstore, mut store,
+        mut c, thread_id, recovery_owned)
+    started.outcome
+}
+
+pub fn history_pages_hydrate_start_detailed(mut state: HistoryPagesState,
+    mut bstore: BoundedHistoryStore, mut store: ChatWindowStore, mut c: Connection,
+    thread_id: str, recovery_owned: bool) -> HistoryPagesHydrateResult {
+    if store.threads.contains(thread_id) {
+        return HistoryPagesHydrateResult { outcome: .Cached, status: .Cached }
+    }
+    if history_pages_pending_hydration_index(state, thread_id) is .Some(_) {
+        return HistoryPagesHydrateResult { outcome: .Pending, status: .Pending }
+    }
+    let boundary = history_pages_boundary(state, thread_id)
+    let opened = bounded_reads_open_begin(mut bstore, mut c, thread_id, thread_id,
+        BoundedOpenOptions { compact_details: true })
+    if opened.state == .Pending && opened.token != 0u64 {
+        state.pending_hydrations.push(HistoryPagesPendingHydration {
+            thread_id: thread_id.clone(),
+            token: opened.token,
+            owner: CatalogAuthority.capture(c),
+            origin: c.origin.clone(),
+            generation: boundary.generation,
+            recovery_owned,
+            active: true
+        })
+        return HistoryPagesHydrateResult {
+            outcome: .Pending, status: .Pending, token: opened.token
+        }
+    }
+    if opened.state == .Offline {
+        return HistoryPagesHydrateResult {
+            outcome: .Idle, status: .Offline, error_code: opened.error_code.clone(),
+            error: opened.error.clone(), http_status: opened.http_status,
+            retryable: opened.retryable, retry_at_ms: opened.retry_at_ms
+        }
+    }
+    if opened.state == .Failed {
+        return HistoryPagesHydrateResult {
+            outcome: .Failed, status: .Failed, error_code: opened.error_code.clone(),
+            error: opened.error.clone(), http_status: opened.http_status,
+            retryable: opened.retryable, retry_at_ms: opened.retry_at_ms
+        }
+    }
+    HistoryPagesHydrateResult {
+        outcome: .Idle, status: .Stale, error_code: opened.error_code.clone(),
+        error: opened.error.clone(), http_status: opened.http_status
+    }
+}
+
+fn history_pages_hydrate_remove(mut state: HistoryPagesState, index: u64) {
+    if index < state.pending_hydrations.len() {
+        let _ = state.pending_hydrations.try_remove(index)
+    }
+}
+
+pub fn history_pages_hydrate_step(mut state: HistoryPagesState, mut bstore: BoundedHistoryStore,
+    mut store: ChatWindowStore, mut c: Connection, thread_id: str) -> HistoryPagesHydrateOutcome {
+    let stepped = history_pages_hydrate_step_detailed(mut state, mut bstore, mut store,
+        mut c, thread_id, BoundedOpenArbitration {})
+    stepped.outcome
+}
+
+pub fn history_pages_hydrate_step_detailed(mut state: HistoryPagesState,
+    mut bstore: BoundedHistoryStore, mut store: ChatWindowStore, mut c: Connection,
+    thread_id: str, arbitration: BoundedOpenArbitration) -> HistoryPagesHydrateResult {
+    let index_opt = history_pages_pending_hydration_index(state, thread_id)
+    let .Some(index) = index_opt else {
+        if store.threads.contains(thread_id) {
+            return HistoryPagesHydrateResult { outcome: .Cached, status: .Cached }
+        }
+        return HistoryPagesHydrateResult {}
+    }
+    let pending = state.pending_hydrations[index].clone()
+    let boundary = history_pages_boundary(state, thread_id)
+    if !pending.active || boundary.generation != pending.generation ||
+        store.threads.contains(thread_id) {
+        history_pages_hydrate_remove(mut state, index)
+        if pending.token != 0u64 {
+            let _ = bounded_reads_cancel_pending(mut bstore, mut c, pending.token)
+        }
+        if store.threads.contains(thread_id) {
+            return HistoryPagesHydrateResult { outcome: .Cached, status: .Cached }
+        }
+        return HistoryPagesHydrateResult { outcome: .Stale, status: .Stale }
+    }
+    let token = pending.token
+    let result = bounded_reads_open_update_with(mut bstore, mut c, token, arbitration)
+    if result.state == .Pending {
+        return HistoryPagesHydrateResult {
+            outcome: .Pending, status: .Pending, token
+        }
+    }
+    history_pages_hydrate_remove(mut state, index)
+    if result.state != .Installed {
+        let status: HistoryPagesHydrateStatus = if result.state == .Failed { .Failed }
+            else if result.state == .Offline { .Offline }
+            else if result.state == .Absent { .Absent }
+            else if result.state == .AwaitingHost { .AwaitingHost }
+            else if result.state == .Removed { .Removed }
+            else { .Stale }
+        let outcome: HistoryPagesHydrateOutcome = if status == .Failed { .Failed }
+            else if status == .Offline || status == .Absent || status == .AwaitingHost { .Idle }
+            else { .Stale }
+        return HistoryPagesHydrateResult {
+            outcome, status, token: result.token,
+            error_code: result.error_code.clone(), error: result.error.clone(),
+            http_status: result.http_status, retryable: result.retryable,
+            retry_at_ms: result.retry_at_ms
+        }
+    }
+    let boundary0 = history_pages_boundary(state, thread_id)
+    if boundary0.generation != pending.generation {
+        return HistoryPagesHydrateResult { outcome: .Stale, status: .Stale }
+    }
+    let compacted = history_pages_compact_items_with_sources(c.timeline.items,
+        boundary0.summary_sources)
+    let view_opt = bounded_reads_view(bstore, thread_id)
+    let cursor_opt: Option<u64> = if view_opt is .Some(view) && view.has_runtime_cursor {
+        view.runtime_cursor
+    } else { .None }
+    let chat_items: Vec<ChatWindowItem> = []
+    for i in 0..compacted.items.len() {
+        let item = transcript_images_chat_window_item(compacted.items[i].clone())
+        item.details_deferred = compacted.items[i].details_deferred
+        chat_items.push(move item)
+    }
+    let leading_sparse: Vec<str> = []
+    if cursor_opt is .Some(_) {
+        for i in 0..chat_items.len() {
+            let item = chat_items[i].clone()
+            if history_pages_anchor(item) { break }
+            if item.item_type == "goal" &&
+                !history_pages_sparse_has(leading_sparse.view_of(), item.id) {
+                leading_sparse.push(item.id.clone())
+            }
+        }
+    }
+    let turns: Vec<ChatWindowCompletedTurn> = []
+    let records = bounded_reads_from_timeline_turns(c.timeline.turns)
+    for record in records {
+        let started = if record.started_at < 0i64 { 0u64 } else { record.started_at.to_u64() }
+        let ended = if record.ended_at < 0i64 { 0u64 } else { record.ended_at.to_u64() }
+        turns.push(ChatWindowCompletedTurn {
+            started_at: started,
+            ended_at: ended,
+            anchor_item_id: record.anchor.clone()
+        })
+    }
+    let capped_turns: Vec<ChatWindowCompletedTurn> = []
+    let start_turn = if turns.len() > HISTORY_PAGES_MAX_COMPLETED_TURN_RECORDS {
+        turns.len() - HISTORY_PAGES_MAX_COMPLETED_TURN_RECORDS
+    } else { 0u64 }
+    for i in start_turn..turns.len() { capped_turns.push(turns[i].clone()) }
+    let ids: Vec<str> = []
+    let map = Map.new<str, ChatWindowItem>()
+    for item in chat_items.view_of() {
+        ids.push(item.id.clone())
+        map.insert(item.id.clone(), item.clone())
+    }
+    let thread = ChatWindowThreadRuntime {
+        thread_id: thread_id.clone(),
+        item_ids: ids,
+        items: map,
+        structural_version: 1,
+        structural_hint: .None,
+        completed_turns: capped_turns,
+        item_ids_identity: 1,
+        completed_turns_identity: 1
+    }
+    store.threads.insert(thread_id.clone(), thread)
+    let boundary = history_pages_boundary(state, thread_id)
+    boundary.generation = history_pages_next_generation(mut state)
+    boundary.hydrated = true
+    boundary.needs_rebase = false
+    boundary.scan = .None
+    boundary.unlocated_control = .None
+    boundary.sparse_control_ids = leading_sparse
+    boundary.summary_sources = compacted.summary_sources
+    boundary.position = if cursor_opt is .Some(value) { .At(value) } else { .Exhausted }
+    history_pages_boundary_put(mut state, thread_id, boundary)
+    HistoryPagesHydrateResult { outcome: .Installed, status: .Installed }
+}

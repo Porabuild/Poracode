@@ -1,0 +1,301 @@
+namespace state
+
+test "offers the same paired project members to the dialog and App Controls" {
+    let local = tt_test_member("project-1", "App", "", "project-1", "managed", "", true, false)
+    let mac = tt_test_member("remote:mac:project:app", "App", "mac", "app", "paired", "MacBook", true, false)
+    let mini = tt_test_member("remote:mini:project:app", "App", "mini", "app", "paired", "Mac mini", false, false)
+    let env = tt_test_member("remote:env-1:project:app", "App", "env-1", "app", "paired", "Poracode on GPU box", true, true)
+    let members: Vec<ThreadTransferMemberView> = [local, mac.clone(), mini.clone(), env.clone()]
+    let candidates = thread_transfer_candidate_members(true, "", members)
+    assert candidates.len() == 3
+    assert candidates[0].id == "remote:mac:project:app"
+    assert candidates[1].id == "remote:mini:project:app"
+    assert candidates[2].id == "remote:env-1:project:app"
+    let mac_target = thread_transfer_target_for_member(candidates[0].clone()) ?? ThreadTransferTargetView {}
+    assert mac_target.key == "mac" && mac_target.label == "MacBook" && mac_target.online
+    assert !mac_target.via_this_computer && mac_target.host_project_id == "app"
+    let mini_target = thread_transfer_target_for_member(candidates[1].clone()) ?? ThreadTransferTargetView {}
+    assert mini_target.key == "mini" && mini_target.label == "Mac mini" && !mini_target.online
+    let env_target = thread_transfer_target_for_member(candidates[2].clone()) ?? ThreadTransferTargetView {}
+    assert env_target.key == "env-1" && env_target.label == "GPU box" && env_target.online
+    assert env_target.via_this_computer && env_target.host_project_id == "app"
+    let destinations = thread_transfer_app_destinations(true, "", members)
+    assert destinations.len() == 3
+    assert destinations[0].destination_project_id == "remote:mac:project:app"
+    assert destinations[0].project_name == "App" && destinations[0].host_label == "MacBook" && destinations[0].online
+    assert destinations[1].destination_project_id == "remote:mini:project:app"
+    assert destinations[1].host_label == "Mac mini" && !destinations[1].online
+    assert destinations[2].destination_project_id == "remote:env-1:project:app"
+    assert destinations[2].host_label == "GPU box" && destinations[2].online
+    let resolved = thread_transfer_resolved_targets(true, "", members)
+    assert thread_transfer_app_destination_error(resolved, "unpaired-project") ==
+        "Choose an online destination from the thread's paired projects."
+    assert thread_transfer_app_destination_error(resolved, "remote:mini:project:app") ==
+        "Choose an online destination from the thread's paired projects."
+    assert thread_transfer_app_destination_error(resolved, "remote:mac:project:app").is_empty()
+    let runtime: Vec<ThreadTransferRuntimeStatus> = [
+        ThreadTransferRuntimeStatus { key: "mac", status: "online" },
+        ThreadTransferRuntimeStatus { key: "mini", status: "offline" },
+        ThreadTransferRuntimeStatus { key: "env-1", status: "online" }
+    ]
+    assert thread_transfer_target_online(mac_target, runtime)
+    assert !thread_transfer_target_online(mini_target, runtime)
+    assert thread_transfer_target_online(env_target, runtime)
+    // Recovery only observes the target's history; it never packages or uploads.
+    let receiver = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let recovery = ThreadTransferRecoveryState {}
+    assert recovery.begin(
+        mut receiver,
+        tt_test_host("mac", "paired", "target-host", "target-host", "MacBook", true),
+        RecoveryLookup {destination_project_id:"remote:mac:project:app", target_project_id:"app", source_thread_id:"thread-1", transfer_id:"fixture-transfer", target_thread_id:"moved-1", source_host_id:"local-host", reconcile:true, action:"move", has_ids:true}
+    )
+    let .Some(history_req) = receiver.take() else { assert false; return }
+    assert history_req.operation == "thread-history" && history_req.method == "GET"
+    assert history_req.path == "/api/threads/moved-1/history?runtimePage=1&targetTimelineEntryCount=1&omitScrollback=1&notices=v1"
+    assert history_req.operation != "thread-transfer-command"
+    assert receiver.accept(history_req, 200,
+        tt_test_history("moved-1", "app", "thread-1", "fixture-transfer", "local-host", ""), "")
+    recovery.update(mut receiver)
+    assert recovery.stage == .Ready && recovery.result is .Some(result)
+    let result = recovery.result.clone() ?? ThreadTransferRecoveryResult {}
+    assert result.thread_id == "moved-1" && result.recovered
+    assert result.destination_project_id == "remote:mac:project:app" && result.target_label == "MacBook"
+    assert recovery.admitted(mut receiver)
+    let app_result = thread_transfer_app_recovery_result(recovery) ?? ThreadTransferAppMoveResult {}
+    assert app_result.action == "move" && app_result.thread_id == "moved-1"
+    assert app_result.recovered && app_result.target_label == "MacBook"
+    assert !app_result.source_archived && !app_result.continue_failed
+    assert receiver.take().is_none() && receiver.jobs.is_empty() && receiver.retained == 0
+    assert !thread_transfer_app_recovery_request_valid(RecoveryIntent {reconcile:false, action:"move", has_ids:true}, "fixture-transfer", "moved-1", "local-host")
+    assert !thread_transfer_app_recovery_request_valid(RecoveryIntent {reconcile:true, action:"preview", has_ids:true}, "fixture-transfer", "moved-1", "local-host")
+    assert !thread_transfer_app_recovery_request_valid(RecoveryIntent {reconcile:true, action:"move", has_ids:false}, "fixture-transfer", "moved-1", "local-host")
+    assert thread_transfer_app_source_owned("managed") && !thread_transfer_app_source_owned("paired")
+    let move_outcome = ThreadTransferMoveOutcome {
+        thread_id: "view:moved-1", target_label: "MacBook", branch: "feature",
+        branch_renamed: true, continue_failed: true, adopted: true, source_archived: true
+    }
+    let move_result = thread_transfer_app_move_result(move_outcome, "remote:mac:project:app", "moved-1")
+    assert move_result.action == "move" && move_result.thread_id == "moved-1"
+    assert move_result.destination_project_id == "remote:mac:project:app" && move_result.target_label == "MacBook"
+    assert move_result.branch == "feature" && move_result.branch_renamed && move_result.continue_failed
+    assert !move_result.source_archived && !move_result.recovered
+    // Preview + move validation: an unknown model refuses before admission.
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let preview = ThreadTransferPreviewState {}
+    assert preview.begin(mut source, mut target,
+        tt_test_host("", "managed", "source-host", "source-host", "Local", true),
+        tt_test_host("mac", "paired", "target-host", "target-host", "MacBook", true),
+        ThreadTransferThreadRef {
+            host_id: "thread-1", store_id: "thread-1",
+            agent_kind: "fixture-source", model: "model-source"
+        }, "app")
+    let .Some(describe_req) = source.take() else { assert false; return }
+    assert source.accept(describe_req, 200, tt_test_describe(false, ""), "")
+    preview.update(mut source, mut target)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert plan_req.operation == "thread-transfer-command" && tt_test_body_kind(plan_req) == "plan"
+    assert std.json.Cursor.new(plan_req.body).field("projectId")?.as_str()? == "app"
+    assert target.accept(plan_req, 200, tt_test_plan("app", "App", false), "")
+    let .Some(agents_req) = target.take() else { assert false; return }
+    assert target.accept(agents_req, 200, tt_test_agents_response([
+        tt_test_agent("fixture-agent", "Fixture agent", "known-model", "gui")
+    ]), "")
+    preview.update(mut source, mut target)
+    assert preview.stage == .Ready
+    let preview_result = preview.result.clone() ?? ThreadTransferPreviewResult {}
+    assert preview_result.agents.len() == 1 && preview_result.agents[0].kind == "fixture-agent"
+    let slim = protocol.thread_transfer_agent_slim_list(preview_result.agents)
+    let check = thread_transfer_app_move_precheck(
+        TransferAdmission {has_ids:true, preview_project_present:preview_result.project.is_some(), agents:slim.clone(), has_agent:true, agent_kind:"fixture-agent", agent_config:"{\"model\":\"missing-model\"}", source_blocker:"", stop_first:false}
+    )
+    assert !check.begin_allowed && check.error == "Unknown model: missing-model"
+    assert target.take().is_none()
+}
+
+test "thread transfer chooser restores previous selection and ignores stale preview replies" {
+    let mac = tt_test_member("remote:mac:project:app", "App", "mac", "app", "paired", "MacBook", true, false)
+    let mini = tt_test_member("remote:mini:project:app", "App", "mini", "app", "paired", "Mac mini", false, false)
+    let env = tt_test_member("remote:env-1:project:app", "App", "env-1", "app", "paired", "Poracode on GPU box", true, true)
+    let members: Vec<ThreadTransferMemberView> = [mac, mini, env]
+    let resolved = thread_transfer_resolved_targets(true, "", members)
+    let runtime: Vec<ThreadTransferRuntimeStatus> = [
+        ThreadTransferRuntimeStatus { key: "mac", status: "online" },
+        ThreadTransferRuntimeStatus { key: "mini", status: "offline" },
+        ThreadTransferRuntimeStatus { key: "env-1", status: "online" }
+    ]
+    let chooser = ThreadTransferChooser {}
+    let selected = chooser.restore(resolved, runtime) ?? ThreadTransferResolvedTarget {}
+    assert selected.member.id == "remote:mac:project:app" && chooser.picked_member_id == "remote:mac:project:app"
+    chooser.pick("remote:mini:project:app")
+    let kept = chooser.restore(resolved, runtime) ?? ThreadTransferResolvedTarget {}
+    assert kept.member.id == "remote:mini:project:app"
+    let attempt_mini = chooser.preview_begin("remote:mini:project:app")
+    assert attempt_mini == 1 && chooser.preview_loading && !chooser.loaded("remote:mini:project:app", true)
+    let result_a = ThreadTransferPreviewResult { source_agent_ready: true }
+    assert chooser.preview_complete("remote:mini:project:app", attempt_mini, result_a)
+    assert chooser.loaded("remote:mini:project:app", true) && chooser.preview_error.is_empty()
+    chooser.pick("remote:mac:project:app")
+    let attempt_mac = chooser.preview_begin("remote:mac:project:app")
+    assert attempt_mac == 2
+    let late = ThreadTransferPreviewResult { target_carries_crew: true }
+    assert !chooser.preview_complete("remote:mini:project:app", attempt_mini, late)
+    assert !chooser.loaded("remote:mac:project:app", true)
+    assert chooser.preview_fail("remote:mac:project:app", attempt_mac, "preview failed")
+    assert chooser.preview_error == "preview failed" && chooser.preview.is_none()
+    let retry = chooser.preview_retry()
+    assert retry == 3 && chooser.preview_loading
+    let result_b = ThreadTransferPreviewResult { target_carries_crew: true }
+    assert chooser.preview_complete("remote:mac:project:app", retry, result_b)
+    assert chooser.loaded("remote:mac:project:app", true)
+    assert !chooser.preview_complete("remote:mac:project:app", attempt_mac, result_b)
+    let remaining: Vec<ThreadTransferMemberView> = [members[1].clone(), members[2].clone()]
+    let without_mac = thread_transfer_resolved_targets(true, "", remaining)
+    let fallback = chooser.restore(without_mac, runtime) ?? ThreadTransferResolvedTarget {}
+    assert fallback.member.id == "remote:env-1:project:app" && chooser.picked_member_id == "remote:env-1:project:app"
+    assert chooser.preview.is_none() && !chooser.preview_loading && chooser.preview_error.is_empty()
+    let no_members: Vec<ThreadTransferResolvedTarget> = []
+    let empty = chooser.restore(no_members, runtime)
+    assert empty.is_none() && chooser.picked_member_id.is_empty() && chooser.preview_member_id.is_empty()
+}
+
+test "thread transfer move guards consent permissions and identities before commands" {
+    let locks = ThreadTransferLocks {}
+    assert locks.try_begin("thread-1")
+    assert !locks.try_begin("thread-1")
+    assert locks.contains("thread-1") && locks.try_begin("thread-2")
+    locks.finish("thread-1")
+    assert !locks.contains("thread-1") && locks.try_begin("thread-1")
+    assert thread_transfer_source_blocker_permits("", false)
+    assert !thread_transfer_source_blocker_permits("busy", false)
+    assert thread_transfer_source_blocker_permits("busy", true)
+    assert !thread_transfer_source_blocker_permits("not_chat", true)
+    assert !thread_transfer_source_blocker_permits("no_history", true)
+    assert !thread_transfer_source_blocker_permits("unsupported_location", true)
+    let typed = thread_transfer_continue_choice("  carry on  ", true)
+    assert typed.prompt == "carry on" && !typed.automatic
+    let automatic = thread_transfer_continue_choice("   ", true)
+    assert automatic.prompt == "Continue where you left off." && automatic.automatic
+    let none = thread_transfer_continue_choice("", false)
+    assert none.prompt.is_empty() && !none.automatic
+    assert thread_transfer_should_archive(true, "") && !thread_transfer_should_archive(true, "busy")
+    assert !thread_transfer_should_archive(false, "")
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    target.scopes = protocol.scope_bit("session:read")
+    let denied = ThreadTransferMoveState {}
+    assert !denied.begin(mut source, mut target, tt_test_move_input(false, false, false, "", "", "", "", ""))
+    assert denied.stage == .Failed && denied.error_code == "permission_denied"
+    assert source.take().is_none() && target.take().is_none()
+    target.scopes = protocol.ALL_SCOPES
+    let wrong_host = ThreadTransferMoveState {}
+    let mut_input = tt_test_move_input(false, false, false, "", "", "", "", "")
+    mut_input.target_host.host_id = "other-host"
+    assert !wrong_host.begin(mut source, mut target, mut_input)
+    assert wrong_host.error == "That machine is not available."
+    assert source.take().is_none() && target.take().is_none()
+    let missing_ids = ThreadTransferMoveState {}
+    assert !missing_ids.begin(mut source, mut target,
+        tt_test_move_input(false, false, true, "", "", "", "", ""))
+    assert missing_ids.stage == .Failed && source.take().is_none() && target.take().is_none()
+    let active = ThreadTransferMoveState {}
+    assert active.begin(mut source, mut target, tt_test_move_input(false, true, false, "", "", "", "", ""))
+    let plan = active.stage
+    assert !active.begin(mut source, mut target, tt_test_move_input(false, true, false, "", "", "", "", ""))
+    assert active.stage == plan && active.error.is_empty()
+    assert source.take().is_none() && target.take().is_none()
+}
+
+test "thread transfer App preflight preserves refusal order and validates destination agent settings" {
+    let slim: Vec<protocol.ThreadTransferAgentSlim> = [protocol.ThreadTransferAgentSlim {
+        kind: "fixture-agent", label: "Fixture agent",
+        capabilities: "{\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"models\":[{\"id\":\"known-model\",\"label\":\"Known\"}],\"efforts\":[\"low\",\"high\"],\"modelEfforts\":{\"known-model\":[\"low\",\"high\"]},\"fastModels\":[\"known-model\"]}"
+    }]
+    let no_ids = thread_transfer_app_move_precheck(
+        TransferAdmission {has_ids:false, preview_project_present:false, agents:[], has_agent:false, agent_kind:"", agent_config:"", source_blocker:"busy", stop_first:false}
+    )
+    assert !no_ids.begin_allowed && no_ids.error == "The owning host did not assign transfer identities."
+    let gone = thread_transfer_app_move_precheck(
+        TransferAdmission {has_ids:true, preview_project_present:false, agents:[], has_agent:false, agent_kind:"", agent_config:"", source_blocker:"busy", stop_first:false}
+    )
+    assert gone.error == "The paired project is no longer available."
+    let wrong_kind = thread_transfer_app_move_precheck(
+        TransferAdmission {has_ids:true, preview_project_present:true, agents:slim.clone(), has_agent:true, agent_kind:"fixture-absent", agent_config:"{\"model\":\"known-model\"}", source_blocker:"", stop_first:false}
+    )
+    assert wrong_kind.error == "Choose a Chat provider from the destination preview."
+    let bad_model = thread_transfer_app_move_precheck(
+        TransferAdmission {has_ids:true, preview_project_present:true, agents:slim.clone(), has_agent:true, agent_kind:"fixture-agent", agent_config:"{\"model\":\"missing\"}", source_blocker:"", stop_first:false}
+    )
+    assert bad_model.error == "Unknown model: missing"
+    let bad_reasoning = thread_transfer_app_move_precheck(
+        TransferAdmission {has_ids:true, preview_project_present:true, agents:slim.clone(), has_agent:true, agent_kind:"fixture-agent", agent_config:"{\"model\":\"known-model\",\"effort\":\"extreme\"}", source_blocker:"", stop_first:false}
+    )
+    assert bad_reasoning.error == "Unsupported reasoning for known-model: extreme"
+    let busy = thread_transfer_app_move_precheck(
+        TransferAdmission {has_ids:true, preview_project_present:true, agents:slim.clone(), has_agent:false, agent_kind:"", agent_config:"", source_blocker:"busy", stop_first:false}
+    )
+    assert !busy.begin_allowed && busy.error == "The source cannot be moved right now (busy)."
+    let stopped = thread_transfer_app_move_precheck(
+        TransferAdmission {has_ids:true, preview_project_present:true, agents:slim.clone(), has_agent:true, agent_kind:"fixture-agent", agent_config:"{\"model\":\"known-model\",\"effort\":\"high\",\"fast\":true}", source_blocker:"busy", stop_first:true}
+    )
+    assert stopped.begin_allowed && stopped.error.is_empty()
+    let blocked = thread_transfer_app_move_precheck(
+        TransferAdmission {has_ids:true, preview_project_present:true, agents:slim.clone(), has_agent:false, agent_kind:"", agent_config:"", source_blocker:"no_history", stop_first:true}
+    )
+    assert !blocked.begin_allowed && blocked.error == "The source cannot be moved right now (no_history)."
+}
+
+test "thread transfer recovery refuses invalid unavailable and unconfirmed states" {
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let invalid = ThreadTransferRecoveryState {}
+    assert !invalid.begin(
+        mut target,
+        tt_test_host("mac", "paired", "target-host", "target-host", "MacBook", true),
+        RecoveryLookup {destination_project_id:"remote:mac:project:app", target_project_id:"app", source_thread_id:"thread-1", transfer_id:"fixture-transfer", target_thread_id:"moved-1", source_host_id:"local-host", reconcile:false, action:"move", has_ids:true}
+    )
+    assert invalid.stage == .Failed && invalid.error == "Invalid transfer recovery request."
+    assert target.take().is_none()
+    let unavailable = ThreadTransferRecoveryState {}
+    assert !unavailable.begin(
+        mut target,
+        tt_test_host("mac", "managed", "target-host", "target-host", "MacBook", true),
+        RecoveryLookup {destination_project_id:"remote:mac:project:app", target_project_id:"app", source_thread_id:"thread-1", transfer_id:"fixture-transfer", target_thread_id:"moved-1", source_host_id:"local-host", reconcile:true, action:"move", has_ids:true}
+    )
+    assert unavailable.error == "The original paired destination is unavailable."
+    assert target.take().is_none()
+    target.scopes = protocol.scope_bit("session:operate")
+    let denied = ThreadTransferRecoveryState {}
+    assert !denied.begin(
+        mut target,
+        tt_test_host("mac", "paired", "target-host", "target-host", "MacBook", true),
+        RecoveryLookup {destination_project_id:"remote:mac:project:app", target_project_id:"app", source_thread_id:"thread-1", transfer_id:"fixture-transfer", target_thread_id:"moved-1", source_host_id:"local-host", reconcile:true, action:"move", has_ids:true}
+    )
+    assert denied.error == "Permission denied." && target.take().is_none()
+    target.scopes = protocol.ALL_SCOPES
+    let unconfirmed = ThreadTransferRecoveryState {}
+    assert unconfirmed.begin(
+        mut target,
+        tt_test_host("mac", "paired", "target-host", "target-host", "MacBook", true),
+        RecoveryLookup {destination_project_id:"remote:mac:project:app", target_project_id:"app", source_thread_id:"thread-1", transfer_id:"fixture-transfer", target_thread_id:"moved-1", source_host_id:"local-host", reconcile:true, action:"move", has_ids:true}
+    )
+    let .Some(history_req) = target.take() else { assert false; return }
+    assert target.accept(history_req, 200,
+        tt_test_history("moved-1", "other-project", "thread-1", "fixture-transfer", "local-host", ""), "")
+    unconfirmed.update(mut target)
+    assert unconfirmed.stage == .Failed
+    assert unconfirmed.error == "The destination did not confirm the saved transfer."
+    assert unconfirmed.result.is_none() && !unconfirmed.admitted(mut target)
+    let stale = ThreadTransferRecoveryState {}
+    assert stale.begin(
+        mut target,
+        tt_test_host("mac", "paired", "target-host", "target-host", "MacBook", true),
+        RecoveryLookup {destination_project_id:"remote:mac:project:app", target_project_id:"app", source_thread_id:"thread-1", transfer_id:"fixture-transfer", target_thread_id:"moved-1", source_host_id:"local-host", reconcile:true, action:"move", has_ids:true}
+    )
+    let .Some(pending_req) = target.take() else { assert false; return }
+    assert target.accept(pending_req, 200,
+        tt_test_history("moved-1", "app", "thread-1", "fixture-transfer", "local-host", ""), "")
+    target.nonce = "replacement-target"
+    stale.update(mut target)
+    assert stale.stage == .Failed && stale.error == "The destination pairing changed."
+    assert stale.result.is_none() && !stale.admitted(mut target)
+}

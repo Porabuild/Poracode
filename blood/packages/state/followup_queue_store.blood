@@ -1,0 +1,336 @@
+namespace state
+
+// Pure client store for host-owned follow-up queues. The host queue stays
+// authoritative; local edits are layered until a host queue event confirms
+// them, a rejection drops them, or the acknowledged-edit fallback expires.
+
+@derive(Copy, Eq)
+pub enum FollowUpQueueEditKind { Remove, Move, Pause }
+
+/// One optimistic edit over the authoritative queue.
+pub struct FollowUpQueueEdit {
+    pub kind: FollowUpQueueEditKind = .Remove
+    pub id: str = ""
+    pub before_id: Option<str> = .None
+}
+
+pub fn FollowUpQueueEdit.remove(id: str) -> FollowUpQueueEdit {
+    FollowUpQueueEdit { kind: .Remove, id: id.clone() }
+}
+
+pub fn FollowUpQueueEdit.move_before(id: str, before_id: Option<str>) -> FollowUpQueueEdit {
+    FollowUpQueueEdit { kind: .Move, id: id.clone(), before_id: before_id.clone() }
+}
+
+pub fn FollowUpQueueEdit.pause() -> FollowUpQueueEdit {
+    FollowUpQueueEdit { kind: .Pause }
+}
+
+/// A pending optimistic edit. Acknowledged edits stay applied until the next
+/// host queue event for their thread or until `expires_at` passes.
+pub struct FollowUpQueuePendingEdit {
+    pub token: u64 = 0
+    pub edit: FollowUpQueueEdit = FollowUpQueueEdit {}
+    pub acknowledged: bool = false
+    pub expires_at: u64 = 0
+}
+
+pub struct FollowUpQueuePendingThread {
+    pub thread: str = ""
+    pub edits: Vec<FollowUpQueuePendingEdit> = []
+}
+
+/// One host queue snapshot (or cleared entry) keyed by thread. `token` is the
+/// entry identity captured by history/snapshot guards; replacing an entry
+/// always assigns a fresh token even when the queue is null.
+pub struct FollowUpQueueEntry {
+    pub thread: str = ""
+    pub queue: Option<protocol.QueueState> = .None
+    pub token: u64 = 0
+}
+
+pub struct FollowUpQueueStore {
+    pub generation: u64 = 0
+    pub edit_generation: u64 = 0
+    pub now_ms: u64 = 0
+    pub revision: u64 = 0
+    priv entries: Vec<FollowUpQueueEntry> = []
+    priv pending: Vec<FollowUpQueuePendingThread> = []
+    priv next_token: u64 = 1
+    priv next_entry: u64 = 1
+}
+
+/// Guard captured before a history request. An event for another thread keeps
+/// it valid; an event for this thread, a local edit, or a store reset makes a
+/// snapshot refuse to overwrite the newer state.
+@derive(Copy, Eq)
+pub struct FollowUpQueueSnapshotGuard {
+    pub generation: u64 = 0
+    pub edit_generation: u64 = 0
+    pub entry_token: u64 = 0
+}
+
+/// A validated drag result expressed as stable item ids.
+pub struct FollowUpQueueReorder {
+    pub id: str = ""
+    pub before_id: Option<str> = .None
+}
+
+/// Drops acknowledged edits even if the host never sends a queue event.
+pub const FOLLOWUP_QUEUE_ACK_FALLBACK_MS: u64 = 3000
+
+pub fn followup_queue_store_new() -> FollowUpQueueStore { FollowUpQueueStore {} }
+
+priv fn followup_queue_entry_index(store: FollowUpQueueStore, thread_id: str) -> Option<u64> {
+    for i in 0..store.entries.len() {
+        if store.entries[i].thread == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn followup_queue_pending_index(store: FollowUpQueueStore, thread_id: str) -> Option<u64> {
+    for i in 0..store.pending.len() {
+        if store.pending[i].thread == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether the store retains an entry for this thread, including a cleared
+/// null queue entry.
+pub fn followup_queue_store_has_entry(store: FollowUpQueueStore, thread_id: str) -> bool {
+    followup_queue_entry_index(store, thread_id) is .Some
+}
+
+/// Host queue snapshot without local edits, or null when absent/cleared.
+pub fn followup_queue_store_base(store: FollowUpQueueStore, thread_id: str) -> Option<protocol.QueueState> {
+    if followup_queue_entry_index(store, thread_id) is .Some(index) {
+        return store.entries[index].queue.clone()
+    }
+    .None
+}
+
+/// Replace one thread's authoritative queue (null clears it). Acknowledged
+/// edits are dropped because the event now reflects them; unacknowledged
+/// edits remain overlaid.
+pub fn followup_queue_store_set_queue(mut store: FollowUpQueueStore, thread_id: str,
+    move queue: Option<protocol.QueueState>) {
+    let token = store.next_entry
+    store.next_entry += 1
+    if followup_queue_entry_index(store, thread_id) is .Some(index) {
+        store.entries[index].queue = move queue
+        store.entries[index].token = token
+    } else {
+        store.entries.push(FollowUpQueueEntry { thread: thread_id.clone(), queue: move queue, token })
+    }
+    if followup_queue_pending_index(store, thread_id) is .Some(index) {
+        if (store.pending[index].edits.any { entry => entry.acknowledged }) {
+            let group = index
+            store.pending[group].edits.retain { entry => !entry.acknowledged }
+            if store.pending[group].edits.is_empty() { let _ = store.pending.try_remove(group) }
+        }
+    }
+    store.revision += 1
+}
+
+/// Begin one optimistic edit and return its stable token.
+pub fn followup_queue_store_begin_edit(mut store: FollowUpQueueStore, thread_id: str,
+    edit: FollowUpQueueEdit) -> u64 {
+    let token = store.next_token
+    store.next_token += 1
+    store.edit_generation += 1
+    store.revision += 1
+    let item = FollowUpQueuePendingEdit { token, edit: edit.clone(), acknowledged: false, expires_at: 0 }
+    if followup_queue_pending_index(store, thread_id) is .Some(index) {
+        store.pending[index].edits.push(move item)
+    } else {
+        let edits: Vec<FollowUpQueuePendingEdit> = []
+        edits.push(move item)
+        store.pending.push(FollowUpQueuePendingThread { thread: thread_id.clone(), edits: move edits })
+    }
+    token
+}
+
+/// Mark an edit acknowledged; it stays overlaid until the next host queue
+/// event for the thread or the fallback deadline.
+pub fn followup_queue_store_acknowledge(mut store: FollowUpQueueStore, thread_id: str, token: u64) -> bool {
+    let .Some(group) = followup_queue_pending_index(store, thread_id) else { return false }
+    for i in 0..store.pending[group].edits.len() {
+        if store.pending[group].edits[i].token != token { continue }
+        store.pending[group].edits[i].acknowledged = true
+        store.pending[group].edits[i].expires_at = store.now_ms + FOLLOWUP_QUEUE_ACK_FALLBACK_MS
+        store.revision += 1
+        return true
+    }
+    false
+}
+
+/// Drop one pending edit, acknowledged or not, restoring the host layer.
+pub fn followup_queue_store_cancel_edit(mut store: FollowUpQueueStore, thread_id: str, token: u64) -> bool {
+    let .Some(group) = followup_queue_pending_index(store, thread_id) else { return false }
+    let i = 0u64
+    while i < store.pending[group].edits.len() {
+        if store.pending[group].edits[i].token == token {
+            let _ = store.pending[group].edits.try_remove(i)
+            if store.pending[group].edits.is_empty() { let _ = store.pending.try_remove(group) }
+            store.revision += 1
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Earliest deadline of an acknowledged optimistic edit still waiting for its
+/// host queue event, or 0 when no fallback clock is armed.
+pub fn followup_queue_store_deadline(store: FollowUpQueueStore) -> u64 {
+    let earliest = 0u64
+    for group in store.pending {
+        for entry in group.edits {
+            if entry.acknowledged && entry.expires_at > store.now_ms &&
+                (earliest == 0 || entry.expires_at < earliest) {
+                earliest = entry.expires_at
+            }
+        }
+    }
+    earliest
+}
+
+/// Advance the store clock and drop expired acknowledged edits.
+pub fn followup_queue_store_advance(mut store: FollowUpQueueStore, now_ms: u64) -> bool {
+    if now_ms > store.now_ms { store.now_ms = now_ms }
+    let cutoff = store.now_ms
+    let changed = false
+    let i = 0u64
+    while i < store.pending.len() {
+        let before = store.pending[i].edits.len()
+        store.pending[i].edits.retain { entry => !entry.acknowledged || entry.expires_at > cutoff }
+        if store.pending[i].edits.len() != before { changed = true }
+        if store.pending[i].edits.is_empty() { let _ = store.pending.try_remove(i) } else { i += 1 }
+    }
+    if changed { store.revision += 1 }
+    changed
+}
+
+/// Remote desktop reset: clear every host layer and invalidate guards.
+pub fn followup_queue_store_reset(mut store: FollowUpQueueStore) {
+    store.entries.clear()
+    store.pending.clear()
+    store.generation += 1
+    store.edit_generation += 1
+    store.revision += 1
+}
+
+/// Number of pending edits for one thread.
+pub fn followup_queue_store_pending_count(store: FollowUpQueueStore, thread_id: str) -> u64 {
+    if followup_queue_pending_index(store, thread_id) is .Some(index) {
+        return store.pending[index].edits.len()
+    }
+    0
+}
+
+/// Number of acknowledged pending edits still overlaid for one thread.
+pub fn followup_queue_store_pending_acknowledged(store: FollowUpQueueStore, thread_id: str) -> u64 {
+    if followup_queue_pending_index(store, thread_id) is .Some(index) {
+        let count = 0u64
+        for entry in store.pending[index].edits { if entry.acknowledged { count += 1 } }
+        return count
+    }
+    0
+}
+
+pub fn followup_queue_capture_guard(store: FollowUpQueueStore, thread_id: str) -> FollowUpQueueSnapshotGuard {
+    let token = 0u64
+    if followup_queue_entry_index(store, thread_id) is .Some(index) { token = store.entries[index].token }
+    FollowUpQueueSnapshotGuard {
+        generation: store.generation, edit_generation: store.edit_generation, entry_token: token
+    }
+}
+
+pub fn followup_queue_guard_current(store: FollowUpQueueStore, thread_id: str,
+    guard: FollowUpQueueSnapshotGuard) -> bool {
+    if store.generation != guard.generation || store.edit_generation != guard.edit_generation { return false }
+    let token = 0u64
+    if followup_queue_entry_index(store, thread_id) is .Some(index) { token = store.entries[index].token }
+    token == guard.entry_token
+}
+
+/// Apply a history snapshot only when its captured guard is still current.
+pub fn followup_queue_store_set_queue_guarded(mut store: FollowUpQueueStore, thread_id: str,
+    guard: FollowUpQueueSnapshotGuard, move queue: Option<protocol.QueueState>) -> bool {
+    if !followup_queue_guard_current(store, thread_id, guard) { return false }
+    followup_queue_store_set_queue(mut store, thread_id, move queue)
+    true
+}
+
+/// Apply one edit to a queue value. Returns the queue and whether the edit was
+/// applied; missing ids, a missing move anchor, a self-anchor or an already
+/// paused pause leave the queue unchanged.
+pub fn followup_queue_apply_edit(move queue: protocol.QueueState, edit: FollowUpQueueEdit)
+    -> (protocol.QueueState, bool) {
+    if edit.kind == .Pause {
+        if queue.paused { return (queue, false) }
+        queue.paused = true
+        return (queue, true)
+    }
+    let .Some(index) = queue.items.find_index { item => item.id == edit.id } else { return (queue, false) }
+    if edit.kind == .Remove {
+        let _ = queue.items.try_remove(index)
+        return (queue, true)
+    }
+    let destination: Option<u64> = if edit.before_id is .Some(before) {
+        if before == edit.id { .None } else {
+            let found: Option<u64> = queue.items.find_index { item => item.id == before }
+            if found is .Some(original) {
+                .Some(if original > index { original - 1 } else { original })
+            } else { .None }
+        }
+    } else { .Some(queue.items.len() - 1) }
+    let .Some(target) = destination else { return (queue, false) }
+    let .Some(item) = queue.items.try_remove(index) else { return (queue, false) }
+    let _ = queue.items.insert(target, move item) catch {
+        std.NotFound { .. } => return (queue, false)
+    }
+    (queue, true)
+}
+
+/// Apply an ordered edit list to a queue, mirroring applyPendingFollowUpEdits.
+pub fn followup_queue_apply_edits(move queue: protocol.QueueState, edits: [FollowUpQueueEdit])
+    -> protocol.QueueState {
+    let current = queue
+    for edit in edits {
+        let (next, _) = followup_queue_apply_edit(current, edit)
+        current = move next
+    }
+    move current
+}
+
+/// Authoritative host queue with every pending local edit applied in order.
+pub fn followup_queue_store_visible(store: FollowUpQueueStore, thread_id: str) -> Option<protocol.QueueState> {
+    let .Some(index) = followup_queue_entry_index(store, thread_id) else { return .None }
+    let .Some(base) = store.entries[index].queue.clone() else { return .None }
+    let .Some(group) = followup_queue_pending_index(store, thread_id) else { return .Some(base) }
+    if store.pending[group].edits.is_empty() { return .Some(base) }
+    let current = base
+    for entry in store.pending[group].edits {
+        let (next, _) = followup_queue_apply_edit(current, entry.edit)
+        current = move next
+    }
+    .Some(move current)
+}
+
+/// Drag-end reduction against the current live queue. Cancelled, unknown,
+/// unchanged or out-of-range drops return None; otherwise the stable id and
+/// the post-move anchor before the next row (null at the tail).
+pub fn followup_queue_drag(queue: protocol.QueueState, source_id: str, source_index: u64,
+    canceled: bool) -> Option<FollowUpQueueReorder> {
+    if canceled { return .None }
+    let ids: Vec<str> = []
+    for item in queue.items { ids.push(item.id.clone()) }
+    let .Some(from) = ids.find_index { id => id == source_id } else { return .None }
+    let to = source_index
+    if to >= ids.len() || from == to { return .None }
+    let .Some(id) = ids.try_remove(from) else { return .None }
+    let _ = ids.insert(to, id.clone()) catch { std.NotFound { .. } => return .None }
+    let before_id: Option<str> = if to + 1 < ids.len() { .Some(ids[to + 1].clone()) } else { .None }
+    .Some(FollowUpQueueReorder { id, before_id })
+}

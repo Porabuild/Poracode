@@ -1,0 +1,278 @@
+/// Transcript image source selection. The transcript card keeps its first
+/// candidate, the gallery keeps every resolved candidate, and assistant image
+/// blocks share the same normalization. Only self-contained inline bytes or
+/// host-held references render; agent-supplied URLs, local paths and errored
+/// rows fall back to the inert tool row.
+namespace state
+
+/// Renderable transcript image source, matching the renderer's image-card and
+/// gallery data fields without importing UI code.
+pub struct TranscriptImagesViewSource {
+    pub src: str = ""
+    pub mime: str = ""
+    pub extension: str = ""
+    pub file_name: str = ""
+    pub alt: str = ""
+    pub width: Option<u64> = .None
+    pub height: Option<u64> = .None
+    pub preview: Option<str> = .None
+    pub remote_ref: Option<protocol.ImageRef> = .None
+    pub pending: bool = false
+}
+
+/// Selection options shared by card, gallery and assistant image blocks.
+pub struct TranscriptImagesViewOptions {
+    pub pending_as_placeholder: bool = false,
+    pub user_attachment_paths: Vec<str> = [],
+    pub fallback_ref_url: Option<fn(protocol.ImageRef) -> Result<str, GalleryItemsResolveError>> = .None,
+}
+
+priv struct TranscriptImagesCandidateHit {
+    matched: bool = false
+    source: Option<TranscriptImagesViewSource> = .None
+}
+
+priv fn transcript_images_view_source_from_gallery(
+    source: GalleryItemsImageViewSource,
+) -> TranscriptImagesViewSource {
+    let width: Option<u64> = .None
+    let height: Option<u64> = .None
+    if source.remote_ref is .Some(ref_value) {
+        if ref_value.width > 0 && ref_value.height > 0 {
+            width = .Some(ref_value.width)
+            height = .Some(ref_value.height)
+        }
+    } else {
+        let dimensions = transcript_images_read_dimensions(source.src, source.mime)
+        if dimensions is .Some(value) {
+            width = .Some(value.width)
+            height = .Some(value.height)
+        }
+    }
+    let preview: Option<str> = if source.preview.is_empty() {
+        .None
+    } else {
+        .Some(source.preview.clone())
+    }
+    TranscriptImagesViewSource {
+        src: source.src.clone(),
+        mime: source.mime.clone(),
+        extension: source.extension.clone(),
+        file_name: source.file_name.clone(),
+        alt: source.alt.clone(),
+        width,
+        height,
+        preview,
+        remote_ref: source.remote_ref.clone(),
+        pending: source.pending,
+    }
+}
+
+priv fn transcript_images_effective_resolvers(
+    ref_url: Option<fn(protocol.ImageRef) -> Result<str, GalleryItemsResolveError>>,
+    options: TranscriptImagesViewOptions,
+) -> GalleryItemsResolvers {
+    let resolvers = GalleryItemsResolvers {}
+    if ref_url is .Some(resolve) {
+        resolvers.remote_image_ref_url = .Some(resolve)
+    } else if options.fallback_ref_url is .Some(resolve) {
+        resolvers.remote_image_ref_url = .Some(resolve)
+    }
+    move resolvers
+}
+
+/// Pending placeholders are owned by a per-record resolver only. A global
+/// fallback resolver that returns `""` stays inert even when placeholders are
+/// requested, and a per-record empty result never falls through to global.
+priv fn transcript_images_pending_allowed(
+    ref_url: Option<fn(protocol.ImageRef) -> Result<str, GalleryItemsResolveError>>,
+    options: TranscriptImagesViewOptions,
+) -> bool {
+    ref_url.is_some() && options.pending_as_placeholder
+}
+
+priv fn transcript_images_hit_candidate(
+    value: std.json.Cursor,
+    prompt: Option<str>,
+    resolvers: GalleryItemsResolvers,
+    pending_as_placeholder: bool,
+) -> TranscriptImagesCandidateHit fails { std.json.Bad, GalleryItemsResolveError } {
+    let ref_opt = gallery_items_read_remote_image_ref(value)
+    if ref_opt is .Some(remote_ref) {
+        let source = gallery_items_source_from_ref(
+            remote_ref, prompt, resolvers, pending_as_placeholder,
+        )?
+        if source is .Some(image) {
+            return TranscriptImagesCandidateHit {
+                matched: true,
+                source: .Some(transcript_images_view_source_from_gallery(image)),
+            }
+        }
+        return TranscriptImagesCandidateHit { matched: true }
+    }
+    if value.kind()? is .Str {
+        let text = value.as_str()?
+        let classification = gallery_items_classify_inline_image_candidate(text)
+        let .Some(parsed) = classification else { return TranscriptImagesCandidateHit {} }
+        let source = gallery_items_source_from_string(text, prompt, parsed)
+        if source is .Some(image) {
+            return TranscriptImagesCandidateHit {
+                matched: true,
+                source: .Some(transcript_images_view_source_from_gallery(image)),
+            }
+        }
+        return TranscriptImagesCandidateHit { matched: true }
+    }
+    TranscriptImagesCandidateHit {}
+}
+
+/// Gallery/plural resolution: every renderable candidate in payload order.
+pub fn transcript_images_resolve_view_sources(
+    payload_json: Option<str>,
+    ref_url: Option<fn(protocol.ImageRef) -> Result<str, GalleryItemsResolveError>>,
+    options: TranscriptImagesViewOptions,
+) -> Vec<TranscriptImagesViewSource> fails { GalleryItemsResolveError } {
+    let .Some(payload) = payload_json else { return [] }
+    if payload.is_empty() { return [] }
+    let pending_allowed = transcript_images_pending_allowed(ref_url, options)
+    let resolvers = transcript_images_effective_resolvers(ref_url, options)
+    let sources = gallery_items_image_sources_from_payload(
+        payload, resolvers, pending_allowed, options.user_attachment_paths,
+    )?
+    let out: Vec<TranscriptImagesViewSource> = []
+    for source in sources {
+        out.push(transcript_images_view_source_from_gallery(source))
+    }
+    move out
+}
+
+priv fn transcript_images_resolve_view_source_inner(
+    payload: str,
+    ref_url: Option<fn(protocol.ImageRef) -> Result<str, GalleryItemsResolveError>>,
+    options: TranscriptImagesViewOptions,
+) -> Option<TranscriptImagesViewSource> fails { std.json.Bad, GalleryItemsResolveError } {
+    let root = std.json.Cursor.new(payload)
+    if !(root.kind()? is .Object) { return .None }
+    if gallery_items_read_status(root) is .Some(status) && status == "error" { return .None }
+    let paths = options.user_attachment_paths.clone()
+    if gallery_items_is_user_attachment_image_read_payload(root, paths)? { return .None }
+    let prompt = gallery_items_read_prompt_text(root)?
+    let pending_allowed = transcript_images_pending_allowed(ref_url, options)
+    let resolvers = transcript_images_effective_resolvers(ref_url, options)
+    if root.get_field("images")? is .Some(images) && images.kind()? is .Array {
+        let entries = images
+        while entries.next_elem()? is .Some(entry) {
+            let hit = transcript_images_hit_candidate(
+                entry, prompt, resolvers, pending_allowed,
+            )?
+            if hit.matched { return hit.source }
+        }
+    }
+    if root.get_field("result")? is .Some(result) {
+        let kind = result.kind()?
+        if kind is .Str {
+            let hit = transcript_images_hit_candidate(
+                result, prompt, resolvers, pending_allowed,
+            )?
+            if hit.matched { return hit.source }
+        } else if kind is .Object {
+            for key in ["dataUrl", "data_url", "image", "b64_json", "base64", "png", "data", "src", "content", "text"] {
+                if result.get_field(key)? is .Some(child) {
+                    let hit = transcript_images_hit_candidate(
+                        child, prompt, resolvers, pending_allowed,
+                    )?
+                    if hit.matched { return hit.source }
+                }
+            }
+            for key in ["images", "data", "content", "output"] {
+                let .Some(list) = result.get_field(key)? else { continue }
+                if !(list.kind()? is .Array) { continue }
+                let entries = list
+                while entries.next_elem()? is .Some(entry) {
+                    let hit = transcript_images_hit_candidate(
+                        entry, prompt, resolvers, pending_allowed,
+                    )?
+                    if hit.matched { return hit.source }
+                    if entry.kind()? is .Object {
+                        for inner_key in ["dataUrl", "data_url", "image", "b64_json", "base64", "png", "data", "src", "content", "text"] {
+                            let .Some(child) = entry.get_field(inner_key)? else { continue }
+                            let inner = transcript_images_hit_candidate(
+                                child, prompt, resolvers, pending_allowed,
+                            )?
+                            if inner.matched { return inner.source }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Transcript card resolution: the first display candidate wins; an unresolved
+/// first reference or invalid inline candidate returns null without consulting
+/// later candidates.
+pub fn transcript_images_resolve_view_source(
+    payload_json: Option<str>,
+    ref_url: Option<fn(protocol.ImageRef) -> Result<str, GalleryItemsResolveError>>,
+    options: TranscriptImagesViewOptions,
+) -> Option<TranscriptImagesViewSource> fails { GalleryItemsResolveError } {
+    let .Some(payload) = payload_json else { return .None }
+    if payload.is_empty() { return .None }
+    let parsed: Option<Option<TranscriptImagesViewSource>> = try {
+        .Some(transcript_images_resolve_view_source_inner(payload, ref_url, options)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+        _ => ?,
+    }
+    let .Some(result) = parsed else { return .None }
+    result
+}
+
+priv fn transcript_images_view_source_from_image_block_inner(
+    block_json: str,
+    ref_url: Option<fn(protocol.ImageRef) -> Result<str, GalleryItemsResolveError>>,
+    options: TranscriptImagesViewOptions,
+) -> Option<TranscriptImagesViewSource> fails { std.json.Bad, GalleryItemsResolveError } {
+    let row = std.json.Cursor.new(block_json)
+    if !(row.kind()? is .Object) { return .None }
+    let .Some(data_cursor) = row.get_field("dataUrl")? else { return .None }
+    let raw = data_cursor.raw()?
+    let data_json = std.text.from_utf8_slice(raw) ?? return .None
+    if data_json.is_empty() { return .None }
+    let name_opt = gallery_items_read_opt_str(row, "name")?
+    let pending_allowed = transcript_images_pending_allowed(ref_url, options)
+    let resolvers = transcript_images_effective_resolvers(ref_url, options)
+    let source_opt = gallery_items_image_block_source(data_json, name_opt, resolvers)?
+    let .Some(source) = source_opt else { return .None }
+    if source.pending && !pending_allowed { return .None }
+    .Some(transcript_images_view_source_from_gallery(source))
+}
+
+/// Assistant-message image block resolution. The block's declared `mimeType`
+/// is deliberately ignored; the bytes decide the format.
+pub fn transcript_images_view_source_from_image_block(
+    block_json: str,
+    ref_url: Option<fn(protocol.ImageRef) -> Result<str, GalleryItemsResolveError>>,
+    options: TranscriptImagesViewOptions,
+) -> Option<TranscriptImagesViewSource> fails { GalleryItemsResolveError } {
+    let parsed: Option<Option<TranscriptImagesViewSource>> = try {
+        .Some(transcript_images_view_source_from_image_block_inner(block_json, ref_url, options)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+        _ => ?,
+    }
+    let .Some(result) = parsed else { return .None }
+    result
+}
+
+/// Grouping probe: true only for a non-errored payload that carries a
+/// renderable inline image or displayable host reference.
+pub fn transcript_images_image_view_renders_inline(
+    payload_json: Option<str>,
+    user_attachment_paths: [str],
+) -> bool {
+    let .Some(payload) = payload_json else { return false }
+    if payload.is_empty() { return false }
+    gallery_items_image_view_renders_inline(payload, user_attachment_paths)
+}

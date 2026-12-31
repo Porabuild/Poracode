@@ -1,0 +1,166 @@
+/// Thin thread-keyed wrapper over `state/context_rows_todo.blood` and
+/// `state/context_rows_items.blood` for the plan/todo dock and composer pills.
+namespace state
+
+pub struct PlanDockEntry {
+    pub thread_id: str = ""
+    pub has_collapsed: bool = false
+    pub collapsed: bool = false
+    pub retired_source_item_id: str = ""
+    pub last_seen_item: Option<ContextRowsItem> = .None
+}
+
+pub struct PlanDockStore {
+    pub default_collapsed: bool = false
+    pub entries: Vec<PlanDockEntry> = []
+    pub cache: ContextRowsTodoCache = ContextRowsTodoCache.new()
+}
+
+pub fn PlanDockStore.new(default_collapsed: bool = false) -> PlanDockStore {
+    PlanDockStore { default_collapsed }
+}
+
+priv fn plan_dock_entry_index(store: PlanDockStore, thread_id: str) -> Option<u64> {
+    store.entries.find_index { e => e.thread_id == thread_id }
+}
+
+priv fn plan_dock_ensure_entry(mut store: PlanDockStore, thread_id: str) -> u64 {
+    if plan_dock_entry_index(store, thread_id) is .Some(idx) { return idx }
+    let idx = store.entries.len()
+    store.entries.push(PlanDockEntry { thread_id: thread_id.clone() })
+    idx
+}
+
+pub fn PlanDockStore.is_collapsed(store: PlanDockStore, thread_id: str) -> bool {
+    if plan_dock_entry_index(store, thread_id) is .Some(idx) && store.entries[idx].has_collapsed {
+        return store.entries[idx].collapsed
+    }
+    store.default_collapsed
+}
+
+pub fn PlanDockStore.set_collapsed(mut store: PlanDockStore, thread_id: str, collapsed: bool) {
+    if thread_id.is_empty() { return }
+    let idx = plan_dock_ensure_entry(mut store, thread_id)
+    store.entries[idx].has_collapsed = true
+    store.entries[idx].collapsed = collapsed
+}
+
+pub fn PlanDockStore.retired_id(store: PlanDockStore, thread_id: str) -> str {
+    if plan_dock_entry_index(store, thread_id) is .Some(idx) {
+        return store.entries[idx].retired_source_item_id.clone()
+    }
+    ""
+}
+
+pub fn PlanDockStore.retire(mut store: PlanDockStore, thread_id: str, source_item_id: str) {
+    if thread_id.is_empty() { return }
+    let idx = plan_dock_ensure_entry(mut store, thread_id)
+    store.entries[idx].retired_source_item_id = source_item_id.clone()
+}
+
+pub fn PlanDockStore.clear_thread(mut store: PlanDockStore, thread_id: str) {
+    store.cache.clear(thread_id)
+    if plan_dock_entry_index(store, thread_id) is .Some(idx) {
+        let _ = store.entries.try_remove(idx)
+    }
+}
+
+/// If the retired plan item receives a new revision/payload, un-retire it so
+/// the user sees live progress (mirrors `useThreadDockState.ts`).
+pub fn PlanDockStore.sync_item(mut store: PlanDockStore, thread_id: str, item: Option<ContextRowsItem>) {
+    if thread_id.is_empty() { return }
+    let idx = plan_dock_ensure_entry(mut store, thread_id)
+    let retired = store.entries[idx].retired_source_item_id.clone()
+    if !retired.is_empty() && item is .Some(curr) && curr.id == retired {
+        if store.entries[idx].last_seen_item != .Some(curr.clone()) {
+            store.entries[idx].retired_source_item_id = ""
+        }
+    }
+    store.entries[idx].last_seen_item = item.clone()
+}
+
+pub fn PlanDockStore.select_from_snapshot(
+    mut store: PlanDockStore,
+    thread_id: str,
+    ids_token: u64,
+    index_token: u64,
+    thread_changed: bool,
+    snapshot: ContextRowsThreadSnapshot,
+) -> Option<ContextRowsTodoDockState> {
+    let selection = store.cache.select(thread_id, ids_token, index_token, thread_changed, snapshot)
+    store.sync_item(thread_id, selection.item)
+    let .Some(dock) = selection.state else { return .None }
+    let retired = store.retired_id(thread_id)
+    if !retired.is_empty() && dock.source_item_id == retired { return .None }
+    .Some(dock)
+}
+
+/// Fast path returns `.None` with zero map allocations when the active
+/// timeline holds no `plan` item.
+pub fn PlanDockStore.select_from_timeline(
+    mut store: PlanDockStore,
+    timeline: Timeline,
+) -> Option<ContextRowsTodoDockState> {
+    let has_plan = timeline.items.any { item => item.kind == "plan" }
+    if !has_plan {
+        if !timeline.thread.is_empty() { store.sync_item(timeline.thread, .None) }
+        return .None
+    }
+    let snapshot = context_rows_snapshot_from_timeline(timeline)
+    store.select_from_snapshot(
+        timeline.thread,
+        timeline.structural_version + 1u64,
+        timeline.revision + 1u64,
+        true,
+        snapshot,
+    )
+}
+
+pub fn plan_dock_completed_count(dock: ContextRowsTodoDockState) -> u64 {
+    let count = 0u64
+    for step in dock.steps {
+        if step.status == .Completed { count += 1u64 }
+    }
+    count
+}
+
+pub fn plan_dock_progress_percent(dock: ContextRowsTodoDockState) -> u64 {
+    if dock.steps.is_empty() { return 0u64 }
+    let done = plan_dock_completed_count(dock).to_f64()
+    let total = dock.steps.len().to_f64()
+    std.f64.floor((done / total) * 100.0 + 0.5).to_u64()
+}
+
+/// Indices displayed in the plan list: when collapsed, show every in-progress
+/// step (or `[active_index]` if none are in progress); when expanded, show all.
+pub fn plan_dock_displayed_indices(dock: ContextRowsTodoDockState, collapsed: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if dock.steps.is_empty() { return move out }
+    if !collapsed {
+        for i in 0..dock.steps.len() { out.push(i) }
+        return move out
+    }
+    for i in 0..dock.steps.len() {
+        if dock.steps[i].status == .InProgress { out.push(i) }
+    }
+    if out.is_empty() {
+        let idx = std.num.min(dock.active_index, dock.steps.len() - 1u64)
+        out.push(idx)
+    }
+    move out
+}
+
+pub fn plan_dock_has_in_progress(dock: ContextRowsTodoDockState) -> bool {
+    dock.steps.any { step => step.status == .InProgress }
+}
+
+pub fn plan_dock_retained_ids(snapshot: ContextRowsThreadSnapshot) -> Vec<str> {
+    context_rows_retained_plan_control_ids(snapshot)
+}
+
+pub fn plan_dock_states_equal(
+    a: Option<ContextRowsTodoDockState>,
+    b: Option<ContextRowsTodoDockState>,
+) -> bool {
+    context_rows_are_todo_steps_equal(a, b)
+}

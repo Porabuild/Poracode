@@ -1,0 +1,19 @@
+--- a/pkg/vt/ops.blood
++++ b/pkg/vt/ops.blood
+@@ -2901,5 +2901,15 @@
+             op_erase_line(mut s, csi.primary_val(0u64, 0u64), .Selective)
+         } else if csi.inter_len == 0u8 && final_b == 'n' {
+-            if csi.primary_val(0u64, 0u64) == 996u64 {
++            if csi.primary_val(0u64, 0u64) == 6u64 {
++                // DECXCPR in xterm compatibility mode reports the visible
++                // cursor in one-based physical screen coordinates.
++                let response=std.bytes.Bytes.new()
++                response.push_str("\x1b[?")
++                response.push_u64(s.cursor.row+1)
++                response.push_byte(59)
++                response.push_u64(s.cursor.col+1)
++                response.push_byte(82)
++                sink.push_event(.Reply(move response))
++            } else if csi.primary_val(0u64, 0u64) == 996u64 {
+                 let rep: std.bytes.Bytes = std.bytes.Bytes.new()
+                 encode_color_scheme_report_into(modes.color_scheme, mut rep)

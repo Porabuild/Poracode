@@ -1,0 +1,156 @@
+namespace protocol
+
+/// A pending decision is always keyed by the original event, independent of
+/// captions or order. Two choices with the same label can have different scopes.
+pub struct ApprovalChoice {
+    pub id:str
+    pub label:str
+    pub description:str=""
+    pub negative:bool=false
+}
+
+pub struct Approval {
+    pub options:Vec<ApprovalChoice>=[]
+    pub deny:Option<u64>=.None
+    pub long_summary:bool=false
+    pub defaults:bool=false
+    pub detail:str=""
+    pub warning:str=""
+    pub blocked:str=""
+    pub plan_path:str=""
+    pub repository:str=""
+    pub patterns:Vec<str>=[]
+    pub fields:Vec<(str,str)>=[]
+}
+
+priv fn approval_text(row:std.json.Cursor,name:str) -> str {
+    row.str_or(name,"")??""
+}
+
+priv fn approval_value(value:std.json.Cursor) -> str fails {std.json.Bad} {
+    if value.kind()? is .Str {return value.as_str()?}
+    std.text.from_utf8_slice(value.raw()?)??""
+}
+
+priv fn approval_details(mut out:Approval,event:RuntimeEvent,details:std.json.Cursor,plan:bool)
+    fails {std.json.Bad,Rejection} {
+    if !(details.kind()? is .Object) {
+        out.detail=approval_value(details)?
+        return
+    }
+    if approval_text(details,"kind")=="add_repository" && !approval_text(details,"name").is_empty() {
+        out.repository=approval_text(details,"name")
+        out.detail=approval_text(details,"reason")
+        return
+    }
+    if details.opt_str("toolName")? is .Some(tool) {
+        let input=details.opt_field("input")? ?? std.json.Cursor.new("{}")
+        if plan {
+            out.plan_path=approval_text(input,"planFilePath")
+            if out.plan_path.is_empty() {out.plan_path=approval_text(input,"plan_filename")}
+            return
+        }
+        let subject=""
+        if input.kind()? is .Object {
+            for name in ["command","file_path","path","url"] {
+                if (input.opt_str(name)??.None) is .Some(value) {subject=value.clone();break}
+            }
+        }
+        let repeats=out.long_summary && (event.message==subject || event.message.ends_with(": $subject"))
+        out.detail=details.str_or("displayName",tool)?
+        if !subject.is_empty() && !repeats {out.detail.push(" $subject")}
+        out.warning=approval_text(details,"decisionReason")
+        out.blocked=approval_text(details,"blockedPath")
+        return
+    }
+    if details.opt_str("permission")? is .Some(name) {
+        out.detail=name.clone()
+        if details.opt_field("patterns")? is .Some(values) && values.kind()? is .Array {
+            let patterns=values
+            while patterns.next_elem()? is .Some(row) {
+                if out.patterns.len()>=1024 {fail .Limit}
+                if row.kind()? is .Str {out.patterns.push(row.as_str()?)}
+            }
+        }
+        if details.opt_field("metadata")? is .Some(fields) && fields.kind()? is .Object {
+            let entries=fields
+            while entries.next_field()? is .Some(pair) {
+                if out.fields.len()>=256 {fail .Limit}
+                out.fields.push((pair.key_str()?,approval_value(pair.value)?))
+            }
+        }
+        return
+    }
+    out.detail=approval_value(details)?
+}
+
+/// Recognize a declared form even when its schema is malformed. A broken
+/// selector or unsupported field must never degrade to an Allow button.
+fn requested_form(details:std.json.Cursor) -> bool {
+    if !((details.kind() catch { std.json.Bad { .. } => return false }) is .Object) {return false}
+    for key in ["structuredElicitation","mcpElicitation","acpElicitation","userInputForm"] {
+        if (details.get_field(key)??.None).is_some() {return true}
+    }
+    let mode=approval_text(details,"mode")
+    if mode=="form" || mode=="url" {return true}
+    let fields=details
+    while (fields.next_field()??.None) is .Some(entry) {
+        if (entry.key_str()??"").ends_with("UserInput") {return true}
+    }
+    false
+}
+
+pub fn request_declares_form(event:RuntimeEvent) -> bool {
+    let details=std.json.Cursor.new(event.payload).get_field("details")??.None
+    if details is .Some(row) {return requested_form(row)}
+    false
+}
+
+/// Unknown or malformed forms must never turn into an affirmative fallback.
+pub fn approval(event:RuntimeEvent,plan:bool) -> Approval fails {std.json.Bad,Rejection} {
+    if event.kind!="request.opened" || event.request.is_empty() || event.thread.is_empty() ||
+        event.payload.len()>4194304 || !request_type(event.category) {fail .Invalid}
+    let row=std.json.Cursor.new(event.payload)
+    if row.field("summary")?.as_str()?!=event.message {fail .Invalid}
+    let out=Approval {long_summary:utf16_len(event.message)>160 || event.message.contains("\n")}
+    if row.opt_field("details")? is .Some(details) {
+        if requested_form(details) {fail .Invalid}
+        approval_details(mut out,event,details,plan)?
+    }
+    let ids=Set.new<str>()
+    let decision=event.category!="tool_user_input" && event.category!="auth_refresh" && !plan
+    if row.get_field("options")? is .Some(items) {
+        let choices=items
+        while choices.next_elem()? is .Some(item) {
+            if out.options.len()>=256 {fail .Limit}
+            let id=required(item,"optionId")?
+            let label=required(item,"label")?
+            if !ids.insert(id.clone()) {fail .Invalid}
+            let negative=rp_negative_text(id) || rp_negative_text(label)
+            if negative && decision && out.deny.is_none() {out.deny=.Some(out.options.len())}
+            out.options.push(ApprovalChoice {id:move id,label:move label,negative,description:item.str_or("description","")?})
+        }
+    } else {
+        out.defaults=true
+        out.options=[ApprovalChoice {id:"allow",label:"Allow"},ApprovalChoice {id:"deny",label:"Deny",negative:true}]
+        if decision {out.deny=.Some(1u64)}
+    }
+    if !out.repository.is_empty() {
+        let deny=if out.deny is .Some(index) {out.options[index].id.clone()} else {"deny"}
+        let allow=for item in out.options {if item.id!=deny {break item.id.clone()}} else {"allow"}
+        out.options=[ApprovalChoice {id:move deny,label:"Not now",negative:true},ApprovalChoice {id:move allow,label:"Add {name}"}]
+        out.deny=.Some(0)
+    }
+    move out
+}
+
+/// The only wire wrapper used by approvals, question forms and plan revision.
+/// Analytics metadata belongs to neither the response nor the command ID.
+pub fn request_resolution(request_id:str,response:str) -> str fails {std.json.Bad,Rejection} {
+    if request_id.is_empty() || response.is_empty() || response.len()>4194304 {fail .Invalid}
+    let checked=std.json.Cursor.new(response)
+    if !(checked.kind()? is .Object) {fail .Invalid}
+    checked.skip_value()?
+    if !checked.at_end() {fail .Invalid}
+    "{\"requestId\":${std.json.encode(request_id)},\"method\":\"requestPermission\",\"response\":$response}"
+}

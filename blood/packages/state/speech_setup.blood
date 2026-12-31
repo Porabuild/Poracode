@@ -1,0 +1,292 @@
+namespace state
+
+/// Which setup step owns an action error. Errors are rendered under that step
+/// and surfaced in the compact row status; the other step never shows them.
+@derive(Copy, Eq)
+pub enum SpeechSetupStep { Engine, Model }
+
+@derive(Copy, Eq)
+pub enum SpeechSetupCommandKind { None, Install, CancelInstall, RemoveEngine, Prepare, CancelPreparation }
+
+pub struct SpeechSetupActionError {
+    pub step: SpeechSetupStep = .Engine
+    pub message: str = ""
+    pub code: Option<protocol.SpeechSetupErrorCode> = .None
+}
+
+/// One in-flight host call bound to the exact connection generation that
+/// issued it. Receipts are only released when this authority still owns the
+/// connection; a reused numeric token on another host/epoch is never touched.
+pub struct SpeechSetupPending {
+    pub token: u64 = 0
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+}
+
+/// Portable setup/list/prepare/engine controller for the host-owned speech
+/// procedure. All state lives here, not in the dialog, so installation and
+/// preparation survive dialog closure or unmount; a new controller recovers
+/// host progress through the setup poll, and no close/leave path cancels host
+/// work or switches transcription backends.
+pub struct SpeechSetupController {
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub has_owner: bool = false
+    pub generation: u64 = 0
+    pub revision: u64 = 0
+    pub booted: bool = false
+    pub language: str = "en"
+    pub extension_build: bool = false
+    pub setup: Option<protocol.SpeechSetupInfo> = .None
+    pub models: Vec<protocol.SpeechSetupModel> = []
+    pub busy: bool = false
+    pub dialog_open: bool = false
+    pub confirm_remove: bool = false
+    pub error: Option<SpeechSetupActionError> = .None
+    pub connection_error: Option<protocol.SpeechSetupErrorCode> = .None
+    priv setup_pending: SpeechSetupPending = SpeechSetupPending {}
+    priv catalog_pending: SpeechSetupPending = SpeechSetupPending {}
+    priv action_pending: SpeechSetupPending = SpeechSetupPending {}
+    priv refresh_pending: SpeechSetupPending = SpeechSetupPending {}
+    priv action_kind: SpeechSetupCommandKind = .None
+    priv refresh_step: SpeechSetupStep = .Engine
+    priv action_job_id: str = ""
+    priv catalog_loaded: bool = false
+    priv catalog_waits_refresh: bool = false
+    priv next_poll_ms: u64 = 0
+}
+
+pub fn SpeechSetupController.new() -> SpeechSetupController { SpeechSetupController {} }
+
+pub fn speech_setup_next_poll_ms(s: SpeechSetupController) -> u64 {
+    if !s.booted { return 0 }
+    if s.setup_pending.token != 0 { return 0 }
+    s.next_poll_ms
+}
+
+/// Whether the selected host generation can carry a schema-checked call.
+pub fn speech_setup_can_call(c: Connection) -> bool {
+    c.phase == .Live && c.contract.is_some() && c.can_call(protocol.SPEECH_SETUP_PROCEDURE)
+}
+
+/// Failure code used when the local connection cannot issue the call at all.
+pub fn speech_setup_blocked_code(c: Connection) -> protocol.SpeechSetupErrorCode {
+    if c.phase != .Live { return .Disconnected }
+    if c.contract.is_none() { return .Incompatible }
+    .Failed
+}
+
+/// Find the owner-declared catalog entry matching the selected model id.
+pub fn speech_setup_selected_model(s: SpeechSetupController, model_id: str) -> Option<protocol.SpeechSetupModel> {
+    for item in s.models {
+        if item.id == model_id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn speech_setup_priv_owner_live(c: Connection) -> bool {
+    c.phase == .Live && !c.host_id.is_empty() && !c.nonce.is_empty() && !c.endpoint.is_empty()
+}
+
+priv fn speech_setup_priv_reset(mut s: SpeechSetupController) {
+    s.setup = .None
+    s.models.clear()
+    s.busy = false
+    s.error = .None
+    s.connection_error = .None
+    s.dialog_open = false
+    s.confirm_remove = false
+    s.setup_pending = SpeechSetupPending {}
+    s.catalog_pending = SpeechSetupPending {}
+    s.action_pending = SpeechSetupPending {}
+    s.refresh_pending = SpeechSetupPending {}
+    s.action_kind = .None
+    s.refresh_step = .Engine
+    s.action_job_id = ""
+    s.catalog_loaded = false
+    s.catalog_waits_refresh = false
+    s.next_poll_ms = 0
+}
+
+/// Release or drop every local read. Host installation/preparation is never
+/// cancelled here; only the client's wait for its reply is discarded.
+priv fn speech_setup_priv_discard_pending(mut s: SpeechSetupController, mut c: Connection) {
+    if s.setup_pending.token != 0 {
+        if s.setup_pending.owner.matches(c) { c.release_read(s.setup_pending.token) }
+        s.setup_pending.token = 0
+    }
+    if s.catalog_pending.token != 0 {
+        if s.catalog_pending.owner.matches(c) { c.release_read(s.catalog_pending.token) }
+        s.catalog_pending.token = 0
+    }
+    if s.action_pending.token != 0 {
+        if s.action_pending.owner.matches(c) { c.release_read(s.action_pending.token) }
+        s.action_pending.token = 0
+    }
+    if s.refresh_pending.token != 0 {
+        if s.refresh_pending.owner.matches(c) { c.release_read(s.refresh_pending.token) }
+        s.refresh_pending.token = 0
+    }
+    s.action_kind = .None
+    s.catalog_waits_refresh = false
+}
+
+/// Bind to the connection's exact endpoint, nonce, host and epoch. A changed
+/// generation drops every host-scoped value and old pending token without
+/// releasing on the new connection; the next update polls the new authority.
+priv fn speech_setup_priv_sync_owner(mut s: SpeechSetupController, mut c: Connection) -> bool {
+    if s.has_owner && CatalogAuthority.matches(s.owner, c) { return true }
+    let had_owner = s.has_owner
+    let changed = false
+    if had_owner {
+        speech_setup_priv_reset(mut s)
+        s.generation += 1
+        changed = true
+    }
+    if speech_setup_priv_owner_live(c) {
+        s.owner = CatalogAuthority.capture(c)
+        s.has_owner = true
+        s.next_poll_ms = 0
+        s.revision += 1
+        return true
+    }
+    s.has_owner = false
+    let already = match s.connection_error {
+        .Some(code) => code == .Disconnected
+        .None => false
+    }
+    if !already {
+        s.connection_error = .Some(.Disconnected)
+        changed = true
+    }
+    if s.next_poll_ms == 0 {
+        s.next_poll_ms = c.clock() + protocol.SPEECH_SETUP_POLL_MS
+        changed = true
+    }
+    if changed { s.revision += 1 }
+    false
+}
+
+/// Start or re-enter the panel controller on the selected host generation.
+pub fn speech_setup_boot(mut s: SpeechSetupController, mut c: Connection, language: str,
+    extension_build: bool) -> bool {
+    s.booted = true
+    s.extension_build = extension_build
+    if protocol.bounded_length(language, 1, 32) { s.language = language.clone() }
+    let same = s.has_owner && CatalogAuthority.matches(s.owner, c)
+    let synced = speech_setup_priv_sync_owner(mut s, mut c)
+    if !synced {
+        s.revision += 1
+        return true
+    }
+    if same {
+        if s.setup_pending.token == 0 && s.setup.is_none() && s.next_poll_ms == 0 {
+            speech_setup_priv_issue_poll(mut s, mut c)
+        }
+        s.revision += 1
+        return true
+    }
+    s.next_poll_ms = 0
+    speech_setup_priv_issue_poll(mut s, mut c)
+    s.revision += 1
+    true
+}
+
+/// Advance every in-flight call, consume completed receipts, retry the setup
+/// poll on its two-second cadence and reconcile the model catalog.
+pub fn speech_setup_update(mut s: SpeechSetupController, mut c: Connection) -> bool {
+    if !s.booted { return false }
+    let before = s.revision
+    let synced = speech_setup_priv_sync_owner(mut s, mut c)
+    if synced {
+        let _ = speech_setup_priv_consume_action(mut s, mut c)
+        let _ = speech_setup_priv_consume_refresh(mut s, mut c)
+        let _ = speech_setup_priv_consume_catalog(mut s, mut c)
+        let _ = speech_setup_priv_consume_setup(mut s, mut c)
+        if s.setup_pending.token == 0 && c.clock() >= s.next_poll_ms {
+            speech_setup_priv_issue_poll(mut s, mut c)
+        }
+        speech_setup_priv_sync_catalog(mut s, mut c)
+    }
+    s.revision != before
+}
+
+/// Leave the panel. Host installation and preparation keep running; pending
+/// reads are released without issuing any cancel command.
+pub fn speech_setup_leave(mut s: SpeechSetupController, mut c: Connection) {
+    speech_setup_priv_discard_pending(mut s, mut c)
+    s.booted = false
+    s.busy = false
+    s.confirm_remove = false
+    s.revision += 1
+}
+
+/// Language changes behave like the reference panel remount: panel-local
+/// state resets and setup/catalog reload for the new language on the same
+/// host generation, while host work keeps running.
+pub fn speech_setup_set_language(mut s: SpeechSetupController, mut c: Connection, language: str) -> bool {
+    if !protocol.bounded_length(language, 1, 32) || s.language == language { return false }
+    speech_setup_priv_discard_pending(mut s, mut c)
+    s.setup = .None
+    s.models.clear()
+    s.error = .None
+    s.connection_error = .None
+    s.busy = false
+    s.dialog_open = false
+    s.confirm_remove = false
+    s.catalog_loaded = false
+    s.catalog_waits_refresh = false
+    s.action_kind = .None
+    s.action_job_id = ""
+    s.refresh_step = .Engine
+    s.next_poll_ms = 0
+    s.language = language.clone()
+    s.revision += 1
+    if s.booted && speech_setup_priv_sync_owner(mut s, mut c) {
+        speech_setup_priv_issue_poll(mut s, mut c)
+    }
+    true
+}
+
+pub fn speech_setup_open_dialog(mut s: SpeechSetupController) {
+    if !s.dialog_open {
+        s.dialog_open = true
+        s.revision += 1
+    }
+}
+
+/// Closing never cancels host installation or preparation.
+pub fn speech_setup_close_dialog(mut s: SpeechSetupController) {
+    if s.dialog_open {
+        s.dialog_open = false
+        s.revision += 1
+    }
+}
+
+/// Explicit manual retry of setup and language catalog. Never issues a host
+/// backend switch or enables microphone/telemetry state.
+pub fn speech_setup_refresh(mut s: SpeechSetupController, mut c: Connection) -> bool {
+    if !s.booted || s.busy || s.setup_pending.token != 0 { return false }
+    if !speech_setup_priv_sync_owner(mut s, mut c) { return false }
+    s.error = .None
+    s.catalog_loaded = false
+    s.revision += 1
+    speech_setup_priv_issue_poll(mut s, mut c)
+}
+
+/// Ask for confirmation to remove a managed engine. External engines are
+/// never removable from this controller and no host call happens here.
+pub fn speech_setup_request_remove(mut s: SpeechSetupController) -> bool {
+    if s.busy || s.action_pending.token != 0 || s.refresh_pending.token != 0 ||
+        speech_setup_priv_preparing(s.setup) { return false }
+    let .Some(info) = s.setup else { return false }
+    if info.engine.state != .Installed || info.engine.source != .Managed { return false }
+    s.confirm_remove = true
+    s.revision += 1
+    true
+}
+
+pub fn speech_setup_cancel_remove(mut s: SpeechSetupController) {
+    if s.confirm_remove {
+        s.confirm_remove = false
+        s.revision += 1
+    }
+}

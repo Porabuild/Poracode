@@ -1,0 +1,91 @@
+namespace state
+
+pub fn TerminalFontState.saved_not_listed(f:TerminalFontState,family:str) -> bool {
+    !family.is_empty() && !f.families.contains(family)
+}
+
+pub fn TerminalFontState.saved_missing(f:TerminalFontState,family:str) -> bool {
+    if family.is_empty() {return false}
+    !f.families.any {name=>protocol.terminal_font_case_equal(name,family)}
+}
+
+pub fn TerminalFontState.options(f:TerminalFontState,family:str) -> Vec<TerminalFontOption> {
+    let out:Vec<TerminalFontOption>=[]
+    out.push(TerminalFontOption {id:"default",family:""})
+    for name in f.families {
+        out.push(TerminalFontOption {id:"font:$name",family:name.clone()})
+    }
+    if f.saved_not_listed(family) {
+        let detail=if f.status!=.Ready {TerminalFontDetail.SavedFont}
+            else if f.saved_missing(family) {TerminalFontDetail.Unavailable}
+            else {TerminalFontDetail.None}
+        out.push(TerminalFontOption {id:"font:$family",family:family.clone(),detail:detail})
+    }
+    move out
+}
+
+pub fn TerminalFontState.filtered(f:TerminalFontState,family:str,default_label:str,query:str) -> Vec<TerminalFontOption> {
+    let all=f.options(family)
+    let needle=std.text.lower(protocol.trim_js(query))
+    if needle.is_empty() {return move all}
+    let out:Vec<TerminalFontOption>=[]
+    for option in all {
+        let label=if option.id=="default" {default_label} else {option.family}
+        if std.text.lower(label).contains(needle) {out.push(option.clone())}
+    }
+    move out
+}
+
+pub fn TerminalFontState.selected_id(family:str) -> str {
+    if family.is_empty() {"default"} else {"font:$family"}
+}
+
+pub fn TerminalFontState.activate(mut f:TerminalFontState) {
+    f.families.clear()
+    f.loading=false
+    f.active=true
+    f.status=.Idle
+    if !f.capabilities.supported {return}
+    if f.capabilities.native || f.capabilities.permission=="granted" {
+        let _=f.request_load()
+    }
+}
+
+pub fn TerminalFontState.leave(mut f:TerminalFontState) {
+    if f.loading {f.request+=1}
+    f.loading=false
+    f.active=false
+    f.status=.Idle
+    f.families.clear()
+}
+
+pub fn TerminalFontState.request_load(mut f:TerminalFontState) -> bool {
+    if !f.capabilities.supported || f.loading {return false}
+    f.request+=1
+    f.loading=true
+    f.status=.Loading
+    f.active=true
+    true
+}
+
+pub fn TerminalFontState.complete(mut f:TerminalFontState,request:u64,ok:bool,values:Vec<str>) -> bool {
+    if !f.active || !f.loading || request!=f.request {return false}
+    f.loading=false
+    if ok {
+        f.families=protocol.terminal_font_list(values)
+        f.status=.Ready
+    } else {
+        f.status=.Failed
+    }
+    true
+}
+
+pub fn TerminalFontState.can_load(f:TerminalFontState) -> bool {
+    f.capabilities.supported && f.status!=.Loading
+}
+
+pub fn TerminalFontState.label(f:TerminalFontState,family:str) -> str {
+    if family.is_empty() {return ""}
+    let _=f
+    family.clone()
+}

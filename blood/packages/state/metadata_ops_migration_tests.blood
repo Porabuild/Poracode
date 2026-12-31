@@ -1,0 +1,472 @@
+namespace state
+
+priv fn mops_big_snapshot(thread_count: u64, filler_len: u64, pane: str) -> std.json.Value {
+    let threads = "["
+    let filler = std.text.repeat("x", filler_len)
+    for i in 0..thread_count {
+        if i > 0 { threads.push(",") }
+        threads.push("{\"id\":\"thread-${i}\",\"filler\":\"$filler\"}")
+    }
+    threads.push("]")
+    let json = "{\"state\":{\"projects\":[{\"id\":\"project-1\"}],\"threads\":$threads,\"view\":{\"kind\":\"thread\",\"panes\":[\"$pane\"]},\"groupLayouts\":{}},\"version\":5}"
+    mops_parse_or_null(json)
+}
+
+test "metadata cache: migrates a legacy localStorage payload once and removes it only after the commit" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let legacy_text = mops_snapshot_json("legacy")
+    let legacy_value = mops_snapshot("legacy")
+    mops_test_seed_legacy(mut store, scope, legacy_text)
+    let h = mops_test_harness()
+    let read_req = mops_h_read(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && mops_json_same(value.value, legacy_value)
+    assert mops_test_legacy_raw(store, scope) is .None
+    let record = mops_test_record(store, scope)
+    assert record is .Some(_)
+    let .Some(saved) = record else { assert false; return }
+    assert saved.revision == 1
+    assert saved.migrated_from == .Some(scope.name.clone())
+    assert saved.migrated_fingerprint == .Some(protocol.metadata_ops_legacy_fingerprint(legacy_text))
+
+    let reopened = mops_test_harness()
+    let reread = mops_h_read(mut reopened, scope)
+    mops_h_flush(mut reopened, mut store, scope)
+    let second = mops_h_read_result(reopened, reread)
+    assert second is .Some(_)
+    let .Some(second_value) = second else { assert false; return }
+    assert second_value.has_value && mops_json_same(second_value.value, legacy_value)
+    let record2 = mops_test_record(store, scope)
+    assert record2 is .Some(_)
+    let .Some(saved2) = record2 else { assert false; return }
+    assert saved2.revision == 1
+}
+
+test "metadata cache: keeps a legacy payload that was rewritten while the migration was in flight" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let migrated_text = mops_snapshot_json("migrated")
+    let rewritten_text = mops_snapshot_json("rewritten")
+    mops_test_seed_legacy(mut store, scope, migrated_text)
+    let h = mops_test_harness()
+    let read_req = mops_h_read(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .ReadRecord, scope)
+    assert mops_h_complete_legacy_read_rewrite(mut h, mut store, scope, .Some(rewritten_text.clone()))
+    mops_h_flush(mut h, mut store, scope)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && mops_json_same(value.value, mops_snapshot("migrated"))
+    assert mops_test_legacy_raw(store, scope) == .Some(rewritten_text)
+    let record = mops_test_record(store, scope)
+    assert record is .Some(_)
+    let .Some(saved) = record else { assert false; return }
+    assert saved.migrated_fingerprint == .Some(protocol.metadata_ops_legacy_fingerprint(migrated_text))
+}
+
+test "metadata cache: finishes an interrupted migration removal on the next read" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let legacy_text = mops_snapshot_json("legacy")
+    let committed = mops_snapshot("committed-before-crash")
+    mops_test_seed_record(mut store, scope, protocol.MetadataOpsRecord {
+        key: scope.name.clone(),
+        format_version: 1,
+        revision: 1,
+        updated_at: 5,
+        bytes: 128,
+        value: committed.clone(),
+        migrated_from: .Some(scope.name.clone()),
+        migrated_fingerprint: .Some(protocol.metadata_ops_legacy_fingerprint(legacy_text))
+    })
+    mops_test_seed_legacy(mut store, scope, legacy_text)
+    let h = mops_test_harness()
+    let read_req = mops_h_read(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && mops_json_same(value.value, committed)
+    assert mops_test_legacy_raw(store, scope) is .None
+    let record = mops_test_record(store, scope)
+    assert record is .Some(_)
+    let .Some(saved) = record else { assert false; return }
+    assert saved.revision == 1
+}
+
+test "metadata cache: keeps a rewritten legacy payload when the committed marker names the old bytes" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let migrated_text = mops_snapshot_json("migrated")
+    let rewritten_text = mops_snapshot_json("rewritten")
+    let committed = mops_snapshot("committed-before-crash")
+    mops_test_seed_record(mut store, scope, protocol.MetadataOpsRecord {
+        key: scope.name.clone(),
+        format_version: 1,
+        revision: 1,
+        updated_at: 5,
+        bytes: 128,
+        value: committed.clone(),
+        migrated_from: .Some(scope.name.clone()),
+        migrated_fingerprint: .Some(protocol.metadata_ops_legacy_fingerprint(migrated_text))
+    })
+    mops_test_seed_legacy(mut store, scope, rewritten_text)
+    let h = mops_test_harness()
+    let read_req = mops_h_read(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && mops_json_same(value.value, committed)
+    assert mops_test_legacy_raw(store, scope) == .Some(rewritten_text)
+}
+
+test "metadata cache: retains an interrupted migration payload and retries it after a failed commit" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let legacy_text = mops_snapshot_json("draft")
+    let draft = mops_snapshot("draft")
+    mops_test_seed_legacy(mut store, scope, legacy_text)
+    let h = mops_test_harness()
+    let read_req = mops_h_read(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .ReadRecord, scope)
+    assert mops_h_step_kind(mut h, mut store, .ReadLegacy, scope)
+    assert mops_h_pump(mut h, scope)
+    let failed = mops_h_fail_pending_write(mut h, scope, "quota")
+    assert failed is .Some(_)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && mops_json_same(value.value, draft)
+    assert mops_test_legacy_raw(store, scope) == .Some(legacy_text)
+    assert mops_test_record(store, scope) is .None
+    assert mops_h_reports(h) == 1
+
+    let retried = mops_test_harness()
+    let reread = mops_h_read(mut retried, scope)
+    mops_h_flush(mut retried, mut store, scope)
+    let second = mops_h_read_result(retried, reread)
+    assert second is .Some(_)
+    let .Some(value2) = second else { assert false; return }
+    assert value2.has_value && mops_json_same(value2.value, draft)
+    assert mops_test_legacy_raw(store, scope) is .None
+    let record = mops_test_record(store, scope)
+    assert record is .Some(_)
+    let .Some(saved) = record else { assert false; return }
+    assert saved.revision == 1
+}
+
+test "metadata cache: preserves unparsable and unknown-format legacy payloads instead of overwriting them" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let h = mops_test_harness()
+    mops_test_seed_legacy(mut store, scope, "{not json")
+    let first_read = mops_h_read(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    let first = mops_h_read_result(h, first_read)
+    assert first is .Some(_)
+    let .Some(result1) = first else { assert false; return }
+    assert !result1.has_value
+    assert mops_test_legacy_raw(store, scope) == .Some("{not json")
+    assert mops_test_record(store, scope) is .None
+
+    let future_shape = "{\"format\":7,\"snapshot\":{\"opaque\":true}}"
+    mops_test_seed_legacy(mut store, scope, future_shape)
+    let second_read = mops_h_read(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    let second = mops_h_read_result(h, second_read)
+    assert second is .Some(_)
+    let .Some(result2) = second else { assert false; return }
+    assert !result2.has_value
+    assert mops_test_legacy_raw(store, scope) == .Some(future_shape)
+    assert mops_test_record(store, scope) is .None
+}
+
+test "metadata cache: degrades to memory when IndexedDB is unavailable and keeps legacy drafts readable" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let legacy_text = mops_snapshot_json("draft")
+    let draft = mops_snapshot("draft")
+    mops_test_seed_legacy(mut store, scope, legacy_text)
+    let h = mops_test_harness_options(MetadataOpsCacheOptions { storage_available: false })
+    let read_req = mops_h_read(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && mops_json_same(value.value, draft)
+    let fresh = mops_snapshot("fresh")
+    let write_req = mops_h_write(mut h, scope, fresh, 5)
+    assert mops_h_write_status(h, write_req) == .Some(.Skipped)
+    let reread = mops_h_read(mut h, scope)
+    let again = mops_h_read_result(h, reread)
+    assert again is .Some(_)
+    let .Some(result) = again else { assert false; return }
+    assert result.has_value && mops_json_same(result.value, fresh)
+    assert mops_test_legacy_raw(store, scope) == .Some(legacy_text)
+    assert mops_test_record(store, scope) is .None
+    assert mops_h_reports(h) == 1
+}
+
+test "metadata cache: clears the legacy payload on explicit removal so a later session cannot re-migrate it" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    mops_test_seed_legacy(mut store, scope, mops_snapshot_json("legacy"))
+    let h = mops_test_harness()
+    let removal = mops_h_remove(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, removal) == .Some(.Removed)
+    assert mops_test_legacy_raw(store, scope) is .None
+    assert mops_test_record(store, scope) is .None
+
+    let reopened = mops_test_harness()
+    let read_req = mops_h_read(mut reopened, scope)
+    mops_h_flush(mut reopened, mut store, scope)
+    let read = mops_h_read_result(reopened, read_req)
+    assert read is .Some(_)
+    let .Some(result) = read else { assert false; return }
+    assert !result.has_value
+    assert mops_test_record(store, scope) is .None
+}
+
+test "metadata cache: clears the legacy payload on explicit removal while IndexedDB is unavailable" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let legacy_text = mops_snapshot_json("draft")
+    mops_test_seed_legacy(mut store, scope, legacy_text)
+    let h = mops_test_harness_options(MetadataOpsCacheOptions { storage_available: false })
+    let read_req = mops_h_read(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(result) = read else { assert false; return }
+    assert result.has_value && mops_json_same(result.value, mops_snapshot("draft"))
+    let removal = mops_h_remove(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, removal) == .Some(.MemoryOnly)
+    assert mops_test_legacy_raw(store, scope) is .None
+
+    let reopened = mops_test_harness()
+    let reread = mops_h_read(mut reopened, scope)
+    mops_h_flush(mut reopened, mut store, scope)
+    let again = mops_h_read_result(reopened, reread)
+    assert again is .Some(_)
+    let .Some(result2) = again else { assert false; return }
+    assert !result2.has_value
+}
+
+test "metadata cache: preserves unparsable and unknown-format legacy payloads across an explicit removal" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let h = mops_test_harness()
+    mops_test_seed_legacy(mut store, scope, "{not json")
+    let first = mops_h_remove(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, first) == .Some(.Removed)
+    assert mops_test_legacy_raw(store, scope) == .Some("{not json")
+    let future_shape = "{\"format\":7,\"snapshot\":{\"opaque\":true}}"
+    mops_test_seed_legacy(mut store, scope, future_shape)
+    let second = mops_h_remove(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, second) == .Some(.Removed)
+    assert mops_test_legacy_raw(store, scope) == .Some(future_shape)
+}
+
+test "metadata cache: preserves a legacy payload rewritten while an explicit removal parsed it" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let migrated_text = mops_snapshot_json("migrated")
+    let rewritten_text = mops_snapshot_json("rewritten")
+    mops_test_seed_legacy(mut store, scope, migrated_text)
+    let h = mops_test_harness()
+    let removal = mops_h_remove(mut h, scope)
+    mops_h_pump(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .DeleteRecord, scope)
+    assert mops_h_complete_legacy_read_rewrite(mut h, mut store, scope, .Some(rewritten_text.clone()))
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, removal) == .Some(.Removed)
+    assert mops_test_legacy_raw(store, scope) == .Some(rewritten_text)
+}
+
+test "metadata cache: keeps a concurrent read from re-migrating bytes an explicit removal is clearing" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    mops_test_seed_legacy(mut store, scope, mops_snapshot_json("legacy"))
+    let h = mops_test_harness()
+    let removal = mops_h_remove(mut h, scope)
+    mops_h_pump(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .DeleteRecord, scope)
+    assert mops_h_pending_count(h, .ReadLegacy, scope) == 1
+    let concurrent = mops_h_read(mut h, scope)
+    let result = mops_h_read_result(h, concurrent)
+    assert result is .Some(_)
+    let .Some(value) = result else { assert false; return }
+    assert !value.has_value
+    assert mops_h_pending_count(h, .ReadLegacy, scope) == 1
+    assert mops_h_complete_legacy_read_rewrite(mut h, mut store, scope, .None)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, removal) == .Some(.Removed)
+    assert mops_test_legacy_raw(store, scope) is .None
+    assert mops_test_record(store, scope) is .None
+}
+
+test "metadata cache: preserves newer legacy bytes when an explicit removal follows an interrupted migration" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let migrated_text = mops_snapshot_json("migrated")
+    let rewritten_text = mops_snapshot_json("rewritten")
+    mops_test_seed_legacy(mut store, scope, migrated_text)
+    let h = mops_test_harness()
+    let read_req = mops_h_read(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .ReadRecord, scope)
+    assert mops_h_step_kind(mut h, mut store, .ReadLegacy, scope)
+    assert mops_h_pump(mut h, scope)
+    let failed = mops_h_fail_pending_write(mut h, scope, "quota")
+    assert failed is .Some(_)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && mops_json_same(value.value, mops_snapshot("migrated"))
+    assert mops_test_legacy_raw(store, scope) == .Some(migrated_text)
+    assert mops_h_reports(h) == 1
+
+    mops_test_seed_legacy(mut store, scope, rewritten_text)
+    let removal = mops_h_remove(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, removal) == .Some(.MemoryOnly)
+    assert mops_test_legacy_raw(store, scope) == .Some(rewritten_text)
+    assert mops_h_reports(h) == 1
+}
+
+test "metadata cache: resolves an explicit removal when legacy storage removal is unavailable" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let legacy_text = mops_snapshot_json("legacy")
+    mops_test_seed_legacy(mut store, scope, legacy_text)
+    store.fail_legacy_remove = true
+    let h = mops_test_harness()
+    let removal = mops_h_remove(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, removal) == .Some(.Removed)
+    assert mops_test_record(store, scope) is .None
+    assert mops_test_legacy_raw(store, scope) == .Some(legacy_text)
+
+    store.fail_legacy_remove = false
+    let reopened = mops_test_harness()
+    let read_req = mops_h_read(mut reopened, scope)
+    mops_h_flush(mut reopened, mut store, scope)
+    let read = mops_h_read_result(reopened, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && mops_json_same(value.value, mops_snapshot("legacy"))
+}
+
+test "metadata cache: resolves an explicit removal when legacy storage removal hits quota" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let legacy_text = mops_snapshot_json("legacy")
+    mops_test_seed_legacy(mut store, scope, legacy_text)
+    store.fail_legacy_remove = true
+    let h = mops_test_harness()
+    let removal = mops_h_remove(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, removal) == .Some(.Removed)
+    assert mops_test_record(store, scope) is .None
+    assert mops_test_legacy_raw(store, scope) == .Some(legacy_text)
+
+    store.fail_legacy_remove = false
+    let reopened = mops_test_harness()
+    let read_req = mops_h_read(mut reopened, scope)
+    mops_h_flush(mut reopened, mut store, scope)
+    let read = mops_h_read_result(reopened, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && mops_json_same(value.value, mops_snapshot("legacy"))
+}
+
+test "metadata cache: reports a quota write failure once and keeps serving memory" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let h = mops_test_harness()
+    let first = mops_h_write(mut h, scope, mops_snapshot("a"), 1)
+    mops_h_pump(mut h, scope)
+    let failed = mops_h_fail_pending_write(mut h, scope, "quota")
+    assert failed is .Some(_)
+    assert mops_h_write_status(h, first) == .Some(.MemoryOnly)
+    assert mops_h_reports(h) == 1
+    let b = mops_snapshot("b")
+    let second = mops_h_write(mut h, scope, b, 2)
+    assert mops_h_write_status(h, second) == .Some(.Skipped)
+    let read_req = mops_h_read(mut h, scope)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && mops_json_same(value.value, b)
+    assert mops_h_reports(h) == 1
+    assert mops_test_record(store, scope) is .None
+}
+
+test "metadata cache: does not strongly retain a retired projected catalog after quota degradation (WeakRef: true, false)" {
+    for dedupe in [true, false] {
+        let scope = mops_test_scope("poracode-app-v2")
+        let store = MopsStore {}
+        let retired = mops_big_snapshot(40, 200, "thread-38")
+        let retired_text = retired.encode()
+        let h = mops_test_harness_options(MetadataOpsCacheOptions {
+            max_record_bytes: 2048,
+            identity_dedupe: dedupe
+        })
+        let write_req = mops_h_write(mut h, scope, retired, 1)
+        mops_h_flush(mut h, mut store, scope)
+        assert mops_h_write_status(h, write_req) == .Some(.Committed)
+        let record_one = mops_test_record(store, scope)
+        assert record_one is .Some(_)
+        let .Some(record) = record_one else { assert false; return }
+        assert record.revision == 1
+        assert record.truncated && record.dropped_thread_count > 0
+        let stored_threads = record.value.get_view("state")
+        assert stored_threads is .Some(_)
+        let .Some(state_view) = stored_threads else { assert false; return }
+        let kept = state_view.get_view("threads")
+        assert kept is .Some(_)
+        let .Some(kept_threads) = kept else { assert false; return }
+        assert kept_threads.len() < 40
+        let saved_text = record.value.encode()
+
+        let read_req = mops_h_read(mut h, scope)
+        let read = mops_h_read_result(h, read_req)
+        assert read is .Some(_)
+        let .Some(retired_result) = read else { assert false; return }
+        assert retired_result.has_value && retired_result.value.encode() == retired_text
+
+        let compact1 = mops_h_write(mut h, scope, mops_snapshot("compact-1"), 2)
+        mops_h_pump(mut h, scope)
+        let failed = mops_h_fail_pending_write(mut h, scope, "quota")
+        assert failed is .Some(_)
+        assert mops_h_write_status(h, compact1) == .Some(.MemoryOnly)
+        let latest = mops_snapshot("compact-2")
+        let compact2 = mops_h_write(mut h, scope, latest, 3)
+        assert mops_h_write_status(h, compact2) == .Some(.Skipped)
+        let reread = mops_h_read(mut h, scope)
+        let latest_result = mops_h_read_result(h, reread)
+        assert latest_result is .Some(_)
+        let .Some(now) = latest_result else { assert false; return }
+        assert now.has_value && mops_json_same(now.value, latest)
+        assert mops_h_reports(h) == 1
+        let after_record = mops_test_record(store, scope)
+        assert after_record is .Some(_)
+        let .Some(still) = after_record else { assert false; return }
+        assert still.revision == 1 && still.value.encode() == saved_text
+        // The cache keeps only the current memory snapshot plus numeric
+        // revision/identity metadata; retired snapshots are never stored in
+        // committed metadata, queues, or pending effects.
+        let stats = metadata_ops_cache_stats(h.cache)
+        assert stats.memory_entries == 1
+        assert stats.queued_operations == 0
+        assert stats.pending_effects == 0
+    }
+}

@@ -1,0 +1,92 @@
+namespace protocol
+
+@derive(Copy, Eq)
+pub enum Activity { View, Search, Edit, Command, Mcp, Plan, Tool, Thought }
+
+pub fn Activity.name(a: Activity) -> str {
+    match a {
+        .View => "view", .Search => "search", .Edit => "edit", .Command => "command"
+        .Mcp => "mcp", .Plan => "plan", .Tool => "tool", .Thought => "thought"
+    }
+}
+
+pub struct PlanBody {
+    pub markdown: str
+    pub extra: str = ""
+}
+
+pub fn plan_name(name: str) -> bool {
+    match trim_js(name) {
+        "plan_handoff" | "plan_review" | "EnterPlanMode" | "enter_plan_mode" | "ExitPlanMode" | "exit_plan_mode" => true
+        _ => false
+    }
+}
+
+priv fn mcp_name(name: str) -> bool {
+    if name.contains("\n") || name.contains("\r") { return false }
+    if name.starts_with("mcp__") && name.len() > 8 {
+        if (name.find_from("__", 6) ?? name.len()) + 2 < name.len() { return true }
+    }
+    if name.len() > 13 { return (name.find_from("-mcp-server-", 1) ?? name.len()) + 12 < name.len() }
+    false
+}
+
+priv fn tool_string(data: std.json.Cursor, key: str) -> str { data.str_or(key, "") ?? "" }
+
+/// Classification uses the canonical item and delegation vocabulary. The
+/// provider's wire payload remains opaque to the display layer.
+pub fn activity(kind: str, payload: std.json.Cursor) -> Activity {
+    match kind {
+        "reasoning" => return .Thought
+        "image_view" => return .View
+        "file_change" => return .Edit
+        "web_search" => return .Search
+        "command_execution" => return command_category(payload)
+        "mcp_tool_call" => return .Mcp
+        "tool_call" | "dynamic_tool_call" => ()
+        _ => return .Tool
+    }
+    let name = tool_string(payload, "name")
+    if !tool_string(payload,"serverId").is_empty() || mcp_name(name) { return .Mcp }
+    if (payload.bool_or("isCrossagent",false) ?? false) || (payload.bool_or("isSubAgent",false) ?? false) ||
+        name == "Workflow" { return .Command }
+    if (payload.get_field("args") ?? .None) is .Some(args) {
+        for key in ["subagent_type","agent_type","agentType"] {
+            if !tool_string(args,key).is_empty() { return .Command }
+        }
+    }
+    if plan_name(name) { return .Plan }
+    match tool_string(payload, "kind") {
+        "read" => .View, "search" | "fetch" => .Search
+        "edit" | "delete" | "move" => .Edit, "execute" => .Command
+        _ => tool_label_category(name)
+    }
+}
+
+pub fn plan_body(kind: str, payload: std.json.Cursor) -> Option<PlanBody> fails { std.json.Bad, Rejection } {
+    if activity(kind, payload) != .Plan { return .None }
+    let .Some(args) = payload.opt_field("args")? else { return .None }
+    if args.kind()? is .Str {
+        let value = args.as_str()?
+        if trim_js(value).is_empty() { return .None }
+        return .Some(PlanBody { markdown: move value })
+    }
+    if !(args.kind()? is .Object) { return .None }
+    let name = trim_js(required(payload,"name")?)
+    let first = name == "plan_handoff" || name == "ExitPlanMode" || name == "exit_plan_mode"
+    let candidates = if first { ["plan","reason"] } else { ["reason","plan"] }
+    for key in candidates {
+        let markdown = tool_string(args,key)
+        if trim_js(markdown).is_empty() { continue }
+        let rest = "{"
+        let fields = args
+        while fields.next_field()? is .Some(entry) {
+            let other = entry.key_str()?
+            if other != key { append_pair(mut rest, other, wire_value(entry.value)?) }
+        }
+        rest.push("}")
+        let extra = if rest == "{}" { "" } else { pretty_value(std.json.Value.parse(rest)?)? }
+        return .Some(PlanBody { markdown: move markdown, extra: move extra })
+    }
+    .None
+}

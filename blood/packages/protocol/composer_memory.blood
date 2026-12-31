@@ -1,0 +1,50 @@
+namespace protocol
+
+/// Managed control IPC is independent of the catalog routes. The composer
+/// can read a summary or change learning for exactly one existing thread.
+@derive(Copy,Eq)
+pub enum LearningAction { Status,Learn,Recall }
+
+pub fn learning_request(kind:LearningAction,thread:str) -> str fails {Rejection} {
+    let identity=if thread.is_empty() {""} else {",\"threadId\":${std.json.encode(thread)}"}
+    if kind==.Status {return "{\"action\":\"status\"$identity}"}
+    if thread.is_empty() {fail .Invalid}
+    let mode=if kind==.Learn {"learn"} else {"recall"}
+    "{\"action\":\"thread-mode\",\"mode\":\"$mode\"$identity}"
+}
+
+pub struct LearningSummary {
+    pub waiting:u64=0
+    pub saved:u64=0
+    pub counts:bool=false
+    pub promoted:u64=0
+    pub suggested:u64=0
+    pub retired:u64=0
+    pub summary:str=""
+    pub learns:bool=false
+}
+
+pub fn learning_response(kind:LearningAction,body:str) -> LearningSummary fails {std.json.Bad,Rejection} {
+    let data=std.json.Cursor.new(body)
+    if kind!=.Status {
+        let mode=required(data,"mode")?
+        if mode!=if kind==.Learn {"learn"} else {"recall"} {fail .Invalid}
+        return LearningSummary {learns:mode=="learn"}
+    }
+    let mode=data.opt_str("threadMode")? ?? ""
+    if !mode.is_empty() && mode!="learn" && mode!="recall" && mode!="incognito" {fail .Invalid}
+    let summary=LearningSummary {
+        waiting:data.field("pendingCandidates")?.as_u64()?
+        saved:data.field("entryCount")?.as_u64()?
+        learns:mode=="learn"
+        summary:data.opt_str("lastDreamSummary")? ?? ""
+    }
+    if data.opt_field("lastDreamCounts")? is .Some(counts) {
+        summary.counts=true
+        summary.promoted=counts.field("promoted")?.as_u64()?
+        summary.suggested=counts.field("suggested")?.as_u64()?
+        summary.retired=counts.field("retired")?.as_u64()?
+    }
+    if summary.summary.len()>65536 {fail .Limit}
+    move summary
+}

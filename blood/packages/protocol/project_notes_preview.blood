@@ -1,0 +1,74 @@
+/// Plain one-line preview of a stored editor document. Mirrors the renderer's
+/// lazy first-line walk: stops at the first non-empty line boundary, joins
+/// inline text, splits embedded newlines and descends into nested blocks.
+namespace protocol
+
+priv struct PnPreviewState {
+    line: str = ""
+}
+
+priv fn pn_preview_walk(node: std.json.Cursor, mut state: PnPreviewState, depth: u64) -> Option<str> fails { std.json.Bad } {
+    if depth > 1024 || !(node.kind()? is .Object) { return .None }
+    if node.get_field("text")? is .Some(text_node) {
+        if text_node.kind()? is .Str {
+            let text = text_node.as_str()?
+            if !text.contains("\n") {
+                state.line.push(text)
+                return .None
+            }
+            let combined = "${state.line}$text"
+            let parts = combined.split("\n")
+            let last = parts.len() - 1
+            for i in 0..last {
+                let trimmed = trim_js(parts[i])
+                if !trimmed.is_empty() { return .Some(trimmed) }
+            }
+            state.line = parts[last].clone()
+            return .None
+        }
+    }
+    let type_name = ""
+    if node.get_field("type")? is .Some(type_node) {
+        if type_node.kind()? is .Str { type_name = type_node.as_str()? }
+    }
+    if type_name == "hardBreak" {
+        let trimmed = trim_js(state.line)
+        if !trimmed.is_empty() { return .Some(trimmed) }
+        state.line = ""
+        return .None
+    }
+    if node.get_field("content")? is .Some(content_node) {
+        if content_node.kind()? is .Array {
+            let children = content_node
+            while children.next_elem()? is .Some(child) {
+                if pn_preview_walk(child, mut state, depth + 1)? is .Some(found) {
+                    return .Some(found)
+                }
+            }
+        }
+    }
+    // Every non-text node with children ends a block line, except the root.
+    if type_name != "doc" {
+        let trimmed = trim_js(state.line)
+        if !trimmed.is_empty() { return .Some(trimmed) }
+        state.line = ""
+    }
+    .None
+}
+
+priv fn pn_preview_doc(doc: str) -> Option<str> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(doc)
+    let state = PnPreviewState {}
+    let found = pn_preview_walk(root, mut state, 0)?
+    if found is .Some(line) { return .Some(line) }
+    let trailing = trim_js(state.line)
+    if trailing.is_empty() { .None } else { .Some(trailing) }
+}
+
+/// First non-empty plain-text line from a stored JSON editor document, or
+/// `None` for malformed, empty or text-free documents.
+pub fn project_notes_first_line(doc: str) -> Option<str> {
+    if doc.is_empty() || doc.len() > DECODE_LIMIT { return .None }
+    let result: Option<str> = pn_preview_doc(doc) catch { std.json.Bad { .. } => .None }
+    result
+}

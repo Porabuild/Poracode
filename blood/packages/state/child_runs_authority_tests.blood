@@ -1,0 +1,42 @@
+namespace state
+
+test "a child viewer never releases its lease to a different client, endpoint or host" {
+    for changed in ["client","endpoint","host"] {
+        let c=provide {std.sys.Host} {cr_connection()?}
+        let views=child_run_viewers()
+        let handle=cr_start_viewer(mut views,mut c,"leased-thread","private-parent",
+            "00000000-0000-4000-8000-000000000221",0,true)
+        let _=cr_accept_subscribe(mut c,.Some(90_000))
+        assert views.update(handle,mut c,0,true).lease_granted
+        if changed=="client" {c.nonce="replacement"}
+        else if changed=="endpoint" {c.endpoint="https://another.example.test"}
+        else {c.host_id="another"}
+        let result=views.unmount(handle,mut c)
+        assert !result.release_requested && c.take().is_none()
+        assert views.deadline(handle).is_none()
+        let _=views.advance(handle,mut c,90_000,true)
+        assert c.take().is_none()
+        views.prune()
+        assert views.viewer_count()==0
+    }
+}
+
+test "a restarted client has exclusive access to its child history despite coincident request ids" {
+    let a=provide {std.sys.Host} {cr_connection()?}
+    let b=provide {std.sys.Host} {cr_connection()?}
+    a.nonce="old"
+    b.nonce="new"
+    let current=child_run_viewers()
+    let retired=child_run_viewers()
+    let old=cr_start_viewer(mut retired,mut a,"old-thread","parent-1",
+        "00000000-0000-4000-8000-000000000231",0,true)
+    let fresh=cr_start_viewer(mut current,mut b,"new-thread","parent-2",
+        "00000000-0000-4000-8000-000000000232",0,true)
+    let _=cr_take_procedure(mut a,"subagentSubscribe")
+    let _=cr_accept_subscribe(mut b,.Some(90_000))
+    let rejected=retired.update(old,mut b,1,true)
+    assert !rejected.subscribed && rejected.history.is_empty() && rejected.history_json.is_empty()
+    assert !rejected.lease_granted && rejected.retry_at_ms.is_none() && retired.deadline(old).is_none()
+    let ok=current.update(fresh,mut b,2,true)
+    assert ok.subscribed && ok.lease_granted && b.receipts_idle()
+}

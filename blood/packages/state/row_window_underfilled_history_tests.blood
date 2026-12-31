@@ -1,0 +1,367 @@
+namespace state
+
+priv fn row_window_history_test_scroller() -> RowWindowHistoryScroller {
+    RowWindowHistoryScroller { client_height: 776.0, scroll_height: 776.0 }
+}
+
+priv fn row_window_history_test_measure(
+    thread: str,
+    oldest: Option<str>,
+    group: Option<RowWindowHistoryGroup>,
+    client_height: f64,
+    scroll_height: f64,
+) -> RowWindowHistoryMeasurement {
+    RowWindowHistoryMeasurement {
+        thread_id: thread.clone(),
+        oldest_entry_id: oldest.clone(),
+        oldest_group: group.clone(),
+        scroller: .Some(RowWindowHistoryScroller { client_height, scroll_height }),
+        on_start_reached: true,
+    }
+}
+
+priv fn row_window_history_test_value(
+    oldest: Option<str>,
+    group: Option<RowWindowHistoryGroup>,
+) -> RowWindowHistoryMeasurement {
+    row_window_history_test_measure("thread-1", oldest, group, 776.0, 776.0)
+}
+
+priv fn row_window_history_test_without_scroller(oldest: Option<str>) -> RowWindowHistoryMeasurement {
+    RowWindowHistoryMeasurement {
+        thread_id: "thread-1",
+        oldest_entry_id: oldest.clone(),
+        oldest_group: .None,
+        scroller: .None,
+        on_start_reached: true,
+    }
+}
+
+priv fn row_window_history_test_group(head: str, tail: str) -> Option<RowWindowHistoryGroup> {
+    .Some(RowWindowHistoryGroup { head_id: head.clone(), tail_id: tail.clone() })
+}
+
+test "row window underfilled history: waits for actual data after an empty initial measurement" {
+    let h = row_window_history_trigger()
+    assert h.measure(row_window_history_test_value(.None, .None)).is_none()
+    assert h.measure(row_window_history_test_value(.Some("tail"), .None)).is_some()
+}
+
+test "row window underfilled history: deduplicates measurements and synchronous reentry at the same boundary" {
+    let h = row_window_history_trigger()
+    let value = row_window_history_test_value(.Some("tail"), .None)
+    let .Some(token) = h.measure(value) else { assert false; return }
+    assert h.measure(value).is_none()
+    assert h.settle(token, true, .Some(row_window_history_test_scroller())).is_none()
+    assert h.measure(value).is_none()
+}
+
+test "row window underfilled history: continues when a prepend changes the oldest timeline entry" {
+    let h = row_window_history_trigger()
+    let .Some(first) = h.measure(row_window_history_test_value(.Some("tail"), .None)) else {
+        assert false
+        return
+    }
+    assert h.settle(first, true, .Some(row_window_history_test_scroller())).is_none()
+    let .Some(second) = h.measure(row_window_history_test_value(.Some("older"), .None)) else {
+        assert false
+        return
+    }
+    assert h.settle(second, true, .Some(row_window_history_test_scroller())).is_none()
+    assert h.measure(row_window_history_test_value(.Some("older"), .None)).is_none()
+}
+
+test "row window underfilled history: leaves overflowing lists to their normal edge and resets after overflow" {
+    let h = row_window_history_trigger()
+    let tail = row_window_history_test_value(.Some("tail"), .None)
+    let .Some(first) = h.measure(tail) else { assert false; return }
+    assert h.settle(first, true, .Some(row_window_history_test_scroller())).is_none()
+    let overflow = row_window_history_test_measure("thread-1", .Some("tail"), .None, 776.0, 900.0)
+    assert h.measure(overflow).is_none()
+    let .Some(second) = h.measure(tail) else { assert false; return }
+    assert h.settle(second, true, .Some(row_window_history_test_scroller())).is_none()
+}
+
+test "row window underfilled history: resets on thread replacement and empty data" {
+    let h = row_window_history_trigger()
+    let count = 0u64
+    let .Some(first) = h.measure(row_window_history_test_value(.Some("tail"), .None)) else {
+        assert false
+        return
+    }
+    count += 1
+    assert h.settle(first, true, .Some(row_window_history_test_scroller())).is_none()
+    let moved = row_window_history_test_measure("thread-2", .Some("tail"), .None, 776.0, 776.0)
+    let .Some(second) = h.measure(moved) else { assert false; return }
+    count += 1
+    assert h.settle(second, true, .Some(row_window_history_test_scroller())).is_none()
+    let empty = row_window_history_test_measure("thread-2", .None, .None, 776.0, 776.0)
+    assert h.measure(empty).is_none()
+    let refilled = row_window_history_test_measure("thread-2", .Some("tail"), .None, 776.0, 776.0)
+    let .Some(third) = h.measure(refilled) else { assert false; return }
+    count += 1
+    assert h.settle(third, true, .Some(row_window_history_test_scroller())).is_none()
+    assert count == 3
+}
+
+test "row window underfilled history: does not request an unmeasured, hidden or unavailable boundary" {
+    let h = row_window_history_trigger()
+    assert h.measure(row_window_history_test_without_scroller(.Some("tail"))).is_none()
+    let hidden = row_window_history_test_measure("thread-1", .Some("tail"), .None, 0.0, 0.0)
+    assert h.measure(hidden).is_none()
+    let unavailable = RowWindowHistoryMeasurement {
+        thread_id: "thread-1",
+        oldest_entry_id: .Some("tail"),
+        oldest_group: .None,
+        scroller: .Some(row_window_history_test_scroller()),
+        on_start_reached: false,
+    }
+    assert h.measure(unavailable).is_none()
+    let .Some(token) = h.measure(row_window_history_test_value(.Some("tail"), .None)) else {
+        assert false
+        return
+    }
+    assert h.settle(token, true, .Some(row_window_history_test_scroller())).is_none()
+}
+
+test "row window underfilled history: continues a different measured prepend only after the pending page settles" {
+    let h = row_window_history_trigger()
+    let count = 0u64
+    let .Some(pending) = h.measure(row_window_history_test_value(.Some("tail"), .None)) else {
+        assert false
+        return
+    }
+    count += 1
+    let older = row_window_history_test_value(.Some("older"), .None)
+    assert h.measure(older).is_none()
+    assert h.measure(older).is_none()
+    let .Some(next_token) = h.settle(pending, true, .Some(row_window_history_test_scroller())) else {
+        assert false
+        return
+    }
+    count += 1
+    assert h.settle(next_token, true, .Some(row_window_history_test_scroller())).is_none()
+    assert h.measure(older).is_none()
+    assert count == 2
+}
+
+test "row window underfilled history: pauses the same tool group and permits explicit paging for both layouts" {
+    for layout_before_settle in [false, true] {
+        let h = row_window_history_trigger()
+        let count = 0u64
+        let initial = row_window_history_test_measure(
+            "thread-1",
+            .Some("tool-5000"),
+            row_window_history_test_group("tool-5000", "tool-9999"),
+            776.0,
+            776.0,
+        )
+        let older = row_window_history_test_measure(
+            "thread-1",
+            .Some("tool-0"),
+            row_window_history_test_group("tool-0", "tool-9999"),
+            776.0,
+            776.0,
+        )
+        let .Some(pending) = h.measure(initial) else { assert false; return }
+        count += 1
+        if layout_before_settle { assert h.measure(older).is_none() }
+        assert h.settle(pending, true, .Some(row_window_history_test_scroller())).is_none()
+        if !layout_before_settle { assert h.measure(older).is_none() }
+        for _i in 0..20 { assert h.measure(older).is_none() }
+        assert count == 1
+        let .Some(retry_token) = h.retry(older) else { assert false; return }
+        count += 1
+        assert count == 2
+        assert h.settle(retry_token, false, .Some(row_window_history_test_scroller())).is_none()
+    }
+}
+
+test "row window underfilled history: continues when a page supplies hidden child rows or a different visible group" {
+    for next_head in ["tool-head", "older-head"] {
+        let next_tail = if next_head == "tool-head" { "tool-tail" } else { "older-tail" }
+        let h = row_window_history_trigger()
+        let count = 0u64
+        let initial = row_window_history_test_measure(
+            "thread-1",
+            .Some("oldest"),
+            row_window_history_test_group("tool-head", "tool-tail"),
+            776.0,
+            776.0,
+        )
+        let older = row_window_history_test_measure(
+            "thread-1",
+            .Some("older"),
+            row_window_history_test_group(next_head, next_tail),
+            776.0,
+            776.0,
+        )
+        let .Some(pending) = h.measure(initial) else { assert false; return }
+        count += 1
+        assert h.measure(older).is_none()
+        let .Some(next_token) = h.settle(pending, true, .Some(row_window_history_test_scroller())) else {
+            assert false
+            return
+        }
+        count += 1
+        assert count == 2
+        assert h.settle(next_token, false, .Some(row_window_history_test_scroller())).is_none()
+    }
+}
+
+test "row window underfilled history: does not retry failed paging-state commits and permits one explicit retry" {
+    for _rejected in [false, true] {
+        let h = row_window_history_trigger()
+        let count = 0u64
+        let value = row_window_history_test_value(.Some("tail"), .None)
+        let .Some(first) = h.measure(value) else { assert false; return }
+        count += 1
+        assert h.settle(first, false, .Some(row_window_history_test_scroller())).is_none()
+        for _i in 0..20 { assert h.measure(value).is_none() }
+        assert count == 1
+        let .Some(retry_token) = h.retry(value) else { assert false; return }
+        count += 1
+        assert h.retry(value).is_none()
+        assert h.settle(retry_token, false, .Some(row_window_history_test_scroller())).is_none()
+        for _i in 0..20 { assert h.measure(value).is_none() }
+        assert count == 2
+    }
+}
+
+test "row window underfilled history: does not make a first request from public retry intent" {
+    let h = row_window_history_trigger()
+    let value = row_window_history_test_value(.Some("tail"), .None)
+    assert h.retry(value).is_none()
+}
+
+test "row window underfilled history: invalidates a queued continuation on every reset cause before an old page settles" {
+    for change in ["thread", "empty", "overflow", "hidden", "unmounted"] {
+        let h = row_window_history_trigger()
+        let count = 0u64
+        let tail = row_window_history_test_value(.Some("tail"), .None)
+        let .Some(pending) = h.measure(tail) else { assert false; return }
+        count += 1
+        let older = row_window_history_test_value(.Some("older"), .None)
+        assert h.measure(older).is_none()
+        if change == "thread" {
+            let moved = row_window_history_test_measure("thread-2", .Some("older"), .None, 776.0, 776.0)
+            let .Some(next_token) = h.measure(moved) else { assert false; return }
+            count += 1
+            assert h.settle(next_token, true, .Some(row_window_history_test_scroller())).is_none()
+            assert h.settle(pending, true, .Some(row_window_history_test_scroller())).is_none()
+        } else if change == "empty" {
+            let empty = row_window_history_test_value(.None, .None)
+            assert h.measure(empty).is_none()
+            assert h.settle(pending, true, .Some(row_window_history_test_scroller())).is_none()
+        } else if change == "overflow" {
+            let overflow = row_window_history_test_measure("thread-1", .Some("older"), .None, 776.0, 900.0)
+            assert h.measure(overflow).is_none()
+            assert h.settle(pending, true, .Some(row_window_history_test_scroller())).is_none()
+        } else if change == "hidden" {
+            let hidden = row_window_history_test_measure("thread-1", .Some("older"), .None, 0.0, 0.0)
+            assert h.measure(hidden).is_none()
+            assert h.settle(pending, true, .Some(row_window_history_test_scroller())).is_none()
+        } else {
+            h.reset()
+            assert h.settle(pending, true, .Some(row_window_history_test_scroller())).is_none()
+        }
+        if change == "thread" {
+            assert count == 2
+        } else {
+            assert count == 1
+        }
+    }
+}
+
+test "row window underfilled history: rechecks the owning scroller geometry before a deferred continuation" {
+    let h = row_window_history_trigger()
+    let count = 0u64
+    let .Some(pending) = h.measure(row_window_history_test_value(.Some("tail"), .None)) else {
+        assert false
+        return
+    }
+    count += 1
+    let older = row_window_history_test_value(.Some("older"), .None)
+    assert h.measure(older).is_none()
+    let grown = RowWindowHistoryScroller { client_height: 776.0, scroll_height: 900.0 }
+    assert h.settle(pending, true, .Some(grown)).is_none()
+    assert count == 1
+}
+
+test "row window underfilled history: stale settlement cannot clear a newer pending request" {
+    let h = row_window_history_trigger()
+    let tail = row_window_history_test_value(.Some("tail"), .None)
+    let .Some(stale) = h.measure(tail) else { assert false; return }
+    h.reset()
+    let .Some(fresh) = h.measure(tail) else { assert false; return }
+    let older = row_window_history_test_value(.Some("older"), .None)
+    assert h.measure(older).is_none()
+    assert h.settle(stale, true, .Some(row_window_history_test_scroller())).is_none()
+    let .Some(next_token) = h.settle(fresh, true, .Some(row_window_history_test_scroller())) else {
+        assert false
+        return
+    }
+    assert h.settle(next_token, false, .Some(row_window_history_test_scroller())).is_none()
+}
+
+test "row window underfilled history: hidden geometry clears the latest continuation while preserving pending state" {
+    let h = row_window_history_trigger()
+    let .Some(pending) = h.measure(row_window_history_test_value(.Some("tail"), .None)) else {
+        assert false
+        return
+    }
+    assert h.measure(row_window_history_test_value(.Some("older"), .None)).is_none()
+    let hidden = row_window_history_test_measure("thread-1", .Some("older"), .None, 0.0, 0.0)
+    assert h.measure(hidden).is_none()
+    assert h.settle(pending, true, .Some(row_window_history_test_scroller())).is_none()
+    assert h.measure(row_window_history_test_value(.Some("tail"), .None)).is_none()
+    let .Some(next_token) = h.measure(row_window_history_test_value(.Some("older"), .None)) else {
+        assert false
+        return
+    }
+    assert h.settle(next_token, true, .Some(row_window_history_test_scroller())).is_none()
+}
+
+test "row window underfilled history: failed boundary blocks only itself and a measured prepend recovers" {
+    let h = row_window_history_trigger()
+    let tail = row_window_history_test_value(.Some("tail"), .None)
+    let .Some(first) = h.measure(tail) else { assert false; return }
+    assert h.settle(first, false, .Some(row_window_history_test_scroller())).is_none()
+    assert h.measure(tail).is_none()
+    let older = row_window_history_test_value(.Some("older"), .None)
+    let .Some(second) = h.measure(older) else { assert false; return }
+    assert h.settle(second, true, .Some(row_window_history_test_scroller())).is_none()
+    assert h.measure(older).is_none()
+    let .Some(recovered) = h.measure(row_window_history_test_value(.Some("older-2"), .None)) else {
+        assert false
+        return
+    }
+    assert h.settle(recovered, true, .Some(row_window_history_test_scroller())).is_none()
+}
+
+test "row window underfilled history: non-finite geometry never starts a request and is rejected precisely" {
+    let h = row_window_history_trigger()
+    let nan_scroller = RowWindowHistoryScroller { client_height: std.f64.NAN, scroll_height: 776.0 }
+    let nan_measure = RowWindowHistoryMeasurement {
+        thread_id: "thread-1",
+        oldest_entry_id: .Some("tail"),
+        oldest_group: .None,
+        scroller: .Some(nan_scroller),
+        on_start_reached: true,
+    }
+    assert h.measure(nan_measure).is_none()
+    let inf_scroller = RowWindowHistoryScroller { client_height: 776.0, scroll_height: std.f64.INFINITY }
+    let inf_measure = RowWindowHistoryMeasurement {
+        thread_id: "thread-1",
+        oldest_entry_id: .Some("tail"),
+        oldest_group: .None,
+        scroller: .Some(inf_scroller),
+        on_start_reached: true,
+    }
+    assert h.measure(inf_measure).is_none()
+    let .Some(token) = h.measure(row_window_history_test_value(.Some("tail"), .None)) else {
+        assert false
+        return
+    }
+    assert h.settle(token, true, .Some(row_window_history_test_scroller())).is_none()
+}

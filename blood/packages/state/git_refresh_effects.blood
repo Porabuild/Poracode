@@ -1,0 +1,279 @@
+namespace state
+
+priv fn gr_call_kind_wire(kind: GitRefreshCallKind) -> str {
+    match kind {
+        .ListRepositories => "listProjectRepositories"
+        .WatchProject => "gitWatchProject"
+        .UnwatchProject => "gitUnwatchProject"
+        .WatchWorktrees => "gitWatchWorktrees"
+        .Fetch => "gitFetch"
+        .ProjectSnapshot => "gitProjectSnapshot"
+        .GitStatus => "getGitStatus"
+        .ListBranches => "gitListBranches"
+        .ListWorktrees => "gitListWorktrees"
+        .CheckGh => "ghCheckAvailable"
+        .WorktreeStatusBatch => "gitWorktreeStatusBatch"
+        .WorktreeSourceBatch => "gitWorktreeSourceBranchBatch"
+        .WorktreeSource => "gitGetWorktreeSourceBranch"
+        .PollPr => "ghPollPullRequests"
+        .PollPrList => "ghPollPullRequests"
+        .PrDetails => "forgeGetPrDetails"
+        .CheckPrWatch => "checkPrWatch"
+    }
+}
+
+// ---- small vector/map helpers -------------------------------------------------
+
+priv fn gr_vec_remove(mut list: Vec<str>, value: str) -> bool {
+    for i in 0..list.len() {
+        if list[i] == value {
+            let _ = list.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+priv fn gr_vec_add(mut list: Vec<str>, value: str) -> bool {
+    if list.contains(value) { return false }
+    list.push(value.clone())
+    true
+}
+
+priv fn gr_slot(move pr: Option<protocol.GitRefreshPr>) -> protocol.GitRefreshSlot {
+    if pr is .Some(value) { .Current { pr: value } } else { .Empty }
+}
+
+// ---- status and PR store writes -------------------------------------------------
+
+priv fn gr_branches_equal(a: Option<GitRefreshBranches>, b: GitRefreshBranches) -> bool {
+    let .Some(left) = a else { return false }
+    if left.current != b.current || left.default_branch != b.default_branch ||
+        left.branches.len() != b.branches.len() { return false }
+    for i in 0..left.branches.len() {
+        let x = left.branches[i]
+        let y = b.branches[i]
+        if x.name != y.name || x.current != y.current || x.commit != y.commit ||
+            x.is_remote != y.is_remote || x.remote != y.remote { return false }
+    }
+    true
+}
+
+priv fn gr_worktrees_equal(a: Option<Vec<GitRefreshWorktree>>, b: Vec<GitRefreshWorktree>) -> bool {
+    let .Some(left) = a else { return false }
+    if left.len() != b.len() { return false }
+    for i in 0..left.len() {
+        let x = left[i]
+        let y = b[i]
+        if x.path != y.path || x.branch != y.branch || x.commit != y.commit || x.is_main != y.is_main {
+            return false
+        }
+    }
+    true
+}
+
+priv fn gr_world_branches(world: GitRefreshWorld, project_id: str) -> Option<GitRefreshBranches> {
+    if world.branches.get_view(project_id) is .Some(value) { return .Some(value.to_owned()) }
+    .None
+}
+
+priv fn gr_world_worktrees(world: GitRefreshWorld, project_id: str) -> Option<Vec<GitRefreshWorktree>> {
+    if world.worktrees.get_view(project_id) is .Some(value) { return .Some(value.to_owned()) }
+    .None
+}
+
+priv fn gr_set_status(mut out: GitRefreshOutput, project_id: str, move status: protocol.GitStatus, world: GitRefreshWorld) {
+    let previous: Option<protocol.GitStatus> = if world.statuses.get_view(project_id) is .Some(item) {
+        .Some(item.to_owned())
+    } else { .None }
+    let present = previous is .Some(_)
+    let merged = protocol.git_refresh_merge_summary(present, previous, status)
+    if protocol.git_refresh_status_equal(previous, .Some(merged.clone())) { return }
+    let _ = out.updates.status_updates.insert(project_id.clone(), move merged)
+}
+
+priv fn gr_set_worktree_status(mut out: GitRefreshOutput, path: str, move status: protocol.GitStatus, world: GitRefreshWorld) {
+    let previous: Option<protocol.GitStatus> = if world.worktree_statuses.get_view(path) is .Some(item) {
+        .Some(item.to_owned())
+    } else { .None }
+    let present = previous is .Some(_)
+    let merged = protocol.git_refresh_merge_summary(present, previous, status)
+    if protocol.git_refresh_status_equal(previous, .Some(merged.clone())) { return }
+    let _ = out.updates.worktree_status_updates.insert(path.clone(), move merged)
+}
+
+priv fn gr_set_pr_details(mut out: GitRefreshOutput, key: str, move details: protocol.Details, world: GitRefreshWorld) {
+    if world.pr_details.get_view(key) is .Some(current) {
+        if !current.merged_at.is_empty() && details.merged_at.is_empty() { return }
+        if protocol.git_refresh_details_equal(current, details) { return }
+    }
+    let _ = out.updates.pr_detail_updates.insert(key.clone(), move details)
+}
+
+/// Store-guarded PR row write. `same_row` says the baseline is the stored row
+/// itself (normal store write), which protects canonical merged rows.
+priv fn gr_store_pr(mut out: GitRefreshOutput, key: str, move slot: protocol.GitRefreshSlot, world: GitRefreshWorld, same_row: bool) -> bool {
+    let current = git_refresh_world_pr_slot(key, world)
+    if protocol.git_refresh_is_merged_regression(current, slot, same_row) { return false }
+    if protocol.git_refresh_slot_equal(current, slot) { return false }
+    let _ = out.updates.pr_updates.insert(key.clone(), move slot)
+    true
+}
+
+priv fn gr_clear_pr_cache(mut out: GitRefreshOutput, key: str) {
+    if key.is_empty() { return }
+    if out.updates.pr_cache_clear.contains(key) { return }
+    out.updates.pr_cache_clear.push(key.clone())
+}
+
+// ---- call issue and completion routing -----------------------------------------
+
+priv fn gr_request_key(g: GitRefresh, call: GitRefreshCall, token: u64) -> str {
+    "${g.host}/${g.epoch}/${gr_call_kind_wire(call.kind)}/${call.project}/${token}/${call.branch}/${call.pr_number}"
+}
+
+priv fn gr_issue(
+    mut g: GitRefresh,
+    mut out: GitRefreshOutput,
+    call: GitRefreshCall,
+    owner: str,
+    token: u64,
+    purpose: str,
+    job: u64,
+) -> u64 {
+    let id = g.next_id
+    g.next_id += 1
+    let entry = call.clone()
+    entry.id = id
+    entry.host = g.host.clone()
+    entry.epoch = g.epoch
+    if entry.request_key.is_empty() { entry.request_key = gr_request_key(g, entry, token) }
+    out.calls.push(entry.clone())
+    g.calls.push(GrInflightCall { call: entry, owner: owner.clone(), token, purpose: purpose.clone(), job })
+    id
+}
+
+/// Complete one host call. Unknown, foreign-epoch or already-retired replies
+/// produce no effects.
+pub fn git_refresh_complete_call(
+    mut g: GitRefresh
+    call_id: u64
+    reply: GitRefreshReply
+    world: GitRefreshWorld
+    now_ms: u64
+) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    let index = gr_find_call(g, call_id)
+    let .Some(position) = index else { return move out }
+    let inflight = g.calls[position].clone()
+    let _ = g.calls.try_remove(position)
+    let call = inflight.call
+    if call.host != g.host || call.epoch != g.epoch { return move out }
+    match inflight.owner {
+        "refresh" => gr_refresh_on_reply(mut g, inflight, reply, world, now_ms, mut out)
+        "single" => gr_pr_single_on_reply(mut g, inflight, reply, world, now_ms, mut out)
+        "prefetch" => gr_pr_prefetch_on_reply(mut g, inflight, reply, world, now_ms, mut out)
+        "post_push" => gr_pr_post_push_on_reply(mut g, inflight, reply, world, now_ms, mut out)
+        "job" => gr_job_on_reply(mut g, inflight, reply, world, now_ms, mut out)
+        "escalate" => gr_escalate_on_reply(mut g, inflight, reply, world, mut out)
+        _ => ()
+    }
+    move out
+}
+
+priv fn gr_find_call(g: GitRefresh, call_id: u64) -> Option<u64> {
+    for i in 0..g.calls.len() {
+        if g.calls[i].call.id == call_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn gr_run_get(g: GitRefresh, token: u64) -> GrRefreshRun {
+    if g.refresh_runs.get_view(token) is .Some(run) { return run.to_owned() }
+    GrRefreshRun { token }
+}
+
+priv fn gr_run_put(mut g: GitRefresh, move run: GrRefreshRun) {
+    let _ = g.refresh_runs.insert(run.token, move run)
+}
+
+priv fn gr_run_current(g: GitRefresh, run: GrRefreshRun) -> bool {
+    if g.refreshing.get_view(run.project) is .Some(token) {
+        if token != run.token { return false }
+    } else { return false }
+    run.run == 0 || (g.effect_active && g.project_runs.get_view(run.project) is .Some(current) && current == run.run)
+}
+
+priv fn gr_run_allowed(g: GitRefresh, project: str, run: u64) -> bool {
+    if run == 0 { return true }
+    g.effect_active && g.project_runs.get_view(project) is .Some(current) && current == run
+}
+
+// ---- summary -> full escalation -----------------------------------------------
+
+priv fn gr_escalate_start(mut g: GitRefresh, mut out: GitRefreshOutput, project: str, location: GitRefreshLocation, stale: Vec<str>) {
+    let paths: Vec<str> = []
+    for path in stale {
+        if g.escalate_inflight.contains(path) { continue }
+        gr_vec_add(mut g.escalate_inflight, path)
+        paths.push(path.clone())
+    }
+    if paths.is_empty() { return }
+    let _ = gr_issue(mut g, mut out
+        GitRefreshCall { kind: .WorktreeStatusBatch, project: project.clone(), location: location.clone(), paths: paths.clone(), detail: .Some("full") }
+        "escalate", 0, "full", 0)
+}
+
+priv fn gr_escalate_on_reply(mut g: GitRefresh, inflight: GrInflightCall, reply: GitRefreshReply, world: GitRefreshWorld, mut out: GitRefreshOutput) {
+    if reply.ok {
+        for entry in reply.worktree_statuses {
+            gr_set_worktree_status(mut out, entry.path, entry.status.clone(), world)
+            let _ = gr_vec_remove(mut g.escalate_pending, entry.path)
+        }
+    }
+    for path in inflight.call.paths { let _ = gr_vec_remove(mut g.escalate_inflight, path) }
+}
+
+/// Apply a batch of worktree statuses, merge summaries, and escalate any
+/// stale row to a full status read. Escalation is a separate request keyed by
+/// the project and survives the triggering refresh.
+priv fn gr_apply_worktree_batch(
+    mut g: GitRefresh
+    mut out: GitRefreshOutput
+    project: str
+    location: GitRefreshLocation
+    statuses: Vec<GitRefreshStatusEntry>
+    escalate: bool
+    world: GitRefreshWorld
+) {
+    let missed: Vec<str> = []
+    if escalate {
+        for entry in statuses.clone() {
+            let previous: Option<protocol.GitStatus> = if world.worktree_statuses.get_view(entry.path) is .Some(item) {
+                .Some(item.to_owned())
+            } else { .None }
+            if protocol.git_refresh_summary_backfill_missed(previous is .Some(_), previous, entry.status) {
+                missed.push(entry.path.clone())
+            }
+        }
+    }
+    for path in missed { gr_vec_add(mut g.escalate_pending, path) }
+    for entry in statuses.clone() {
+        if entry.status.full {
+            let _ = gr_vec_remove(mut g.escalate_pending, entry.path)
+        }
+    }
+    for entry in statuses.clone() {
+        gr_set_worktree_status(mut out, entry.path, entry.status.clone(), world)
+    }
+    if !escalate { return }
+    let stale: Vec<str> = []
+    for entry in statuses {
+        if g.escalate_pending.contains(entry.path.clone()) { stale.push(entry.path.clone()) }
+    }
+    if !stale.is_empty() {
+        gr_escalate_start(mut g, mut out, project, location, stale)
+    }
+}
+
+// ---- project refresh scheduler -------------------------------------------------

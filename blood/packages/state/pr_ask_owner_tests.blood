@@ -1,0 +1,122 @@
+namespace state
+
+test "connection identity fences receipt consumption and release" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let action = pr_ask_send(mut s, mut c, "Hello", .None)
+    assert action.started
+    let .Some(req) = c.take() else { assert false; return }
+    let payload = std.json.Cursor.new(pr_ask_test_payload(req)?)
+    let id = payload.field("threadId")?.as_str()?
+    assert c.accept(req, 200, "{\"result\":{\"threadId\":${std.json.encode(id)}}}", "")
+    assert !c.receipts_idle()
+    let endpoint = c.endpoint.clone()
+    c.endpoint = "https://other.example/tunnels/b"
+    assert pr_ask_update(mut s, mut c)
+    assert !c.receipts_idle()
+    let .Some(error) = s.error.clone() else { assert false; return }
+    assert error.uncertain
+    let .Some(outcome) = pr_ask_outcome(s, action.seq) else { assert false; return }
+    assert !outcome.accepted && outcome.uncertain
+    c.endpoint = endpoint
+
+    let c2 = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s2 = PrAskSession.new()
+    pr_ask_test_sync42(mut s2, c2)
+    let _id2 = pr_ask_test_launch_ok(mut s2, mut c2, "First")?
+    let follow = pr_ask_send(mut s2, mut c2, "Second", .None)
+    assert follow.started
+    let .Some(send) = c2.take() else { assert false; return }
+    assert c2.accept(send, 200, "{\"ok\":true}", "")
+    assert !c2.receipts_idle()
+    c2.nonce = "another-client"
+    assert pr_ask_update(mut s2, mut c2)
+    assert !c2.receipts_idle()
+    let .Some(outcome2) = pr_ask_outcome(s2, follow.seq) else { assert false; return }
+    assert outcome2.accepted && outcome2.uncertain
+
+    let c3 = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s3 = PrAskSession.new()
+    pr_ask_test_sync42(mut s3, c3)
+    let _id3 = pr_ask_test_launch_ok(mut s3, mut c3, "First")?
+    assert pr_ask_send(mut s3, mut c3, "Third", .None).started
+    assert c3.take().is_some()
+    assert s3.deliveries.len() == 1 && s3.deliveries[0].token != 0
+    let jobs_before = c3.jobs.len()
+    c3.host_id = "another-host"
+    pr_ask_close_overlay(mut s3, mut c3)
+    assert c3.jobs.len() == jobs_before
+    assert pr_ask_hidden_threads(s3).is_empty()
+}
+
+test "host permissions refusals issue no request and preserve the draft" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    pr_ask_set_draft(mut s, "Needs permission")
+    c.scopes = protocol.scope_bit("session:read")
+    let action = pr_ask_send(mut s, mut c, "Needs permission", .None)
+    assert !action.started && action.reason == "launch_failed"
+    assert c.take().is_none()
+    let .Some(error) = s.error.clone() else { assert false; return }
+    assert error.code == "permission_denied" && !error.uncertain
+    assert s.draft == "Needs permission"
+    let .Some(outcome) = pr_ask_outcome(s, action.seq) else { assert false; return }
+    assert !outcome.accepted && outcome.code == "permission_denied"
+}
+
+test "late launch replies resolve their own review without stealing the current scope" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let action = pr_ask_send(mut s, mut c, "About 42", .None)
+    assert action.started
+    let .Some(req) = c.take() else { assert false; return }
+    let payload = std.json.Cursor.new(pr_ask_test_payload(req)?)
+    let id = payload.field("threadId")?.as_str()?
+    pr_ask_sync(mut s, c, .Some(pr_ask_test_scope43()), .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+    assert s.thread_id.is_empty() && !s.open
+    pr_ask_test_mark_idle(mut s, id)
+    assert c.accept(req, 200, "{\"result\":{\"threadId\":${std.json.encode(id)}}}", "")
+    assert pr_ask_update(mut s, mut c)
+    assert s.thread_id.is_empty() && !pr_ask_thread_hidden(s, id)
+    let .Some(outcome) = pr_ask_outcome(s, action.seq) else { assert false; return }
+    assert outcome.accepted
+    pr_ask_test_sync42(mut s, c)
+    assert s.thread_id == id && pr_ask_thread_hidden(s, id)
+}
+
+test "re-pairing the same repository clears chat, thread and draft identity before any follow-up" {
+    for different in 0..3 {
+        let c=provide {std.sys.Host} {pr_ask_test_connection()?}
+        let s=PrAskSession.new()
+        pr_ask_test_sync42(mut s,c)
+        let id=pr_ask_test_launch_ok(mut s,mut c,"One account")?
+        pr_ask_set_draft(mut s,"private draft")
+        assert s.thread_id==id && !s.draft.is_empty()
+        if different==0 {c.endpoint="https://another.example.test/path"}
+        if different==1 {c.nonce="other-client"}
+        if different==2 {c.host_id="third-owner"}
+        assert !pr_ask_send(mut s,mut c,"Follow-up",.None).started
+        assert !pr_ask_retry(mut s,mut c).started
+        assert !pr_ask_open_as_thread(mut s,c)
+        pr_ask_test_sync42(mut s,c)
+        assert s.draft.is_empty() && s.thread_id.is_empty() && s.book.threads.is_empty()
+        assert s.deliveries.is_empty() && !s.open && s.retained.is_empty()
+        assert c.take().is_none()
+    }
+}
+
+test "review recovery preserves unsent text without trusting an unconfirmed local thread" {
+    let c=provide {std.sys.Host} {pr_ask_test_connection()?}
+    let s=PrAskSession.new()
+    pr_ask_test_sync42(mut s,c)
+    let id=pr_ask_test_launch_ok(mut s,mut c,"Check context")?
+    pr_ask_set_draft(mut s,"my follow-up")
+    assert s.thread_id==id
+    c.epoch+=1
+    pr_ask_test_sync42(mut s,c)
+    assert s.draft=="my follow-up" && s.thread_id.is_empty() && s.book.threads.is_empty()
+    assert c.take().is_none() && pr_ask_hidden_threads(s).is_empty()
+}

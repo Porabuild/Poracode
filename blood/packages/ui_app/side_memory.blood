@@ -1,0 +1,123 @@
+/// What this device remembers about the sidebar: whether it is folded, which
+/// projects are, the project filter, and how the list is ordered.
+namespace ui_app
+
+priv const SIDE_MEMORY_LIMIT: u64 = 1048576
+
+@derive(Copy, Eq)
+priv enum SideMemoryRead { Applied, Rejected, Future }
+
+priv fn side_memory_overlay_future(root: std.json.Cursor, raw: str) -> bool fails { std.json.Bad } {
+    if protocol.sidebar_memory_overlay_parse(true, raw).kind is .Future { return true }
+    if root.get_field("overlayVersion")? is .Some(field) {
+        if field.kind()? is .Number && field.as_u64()? > protocol.SIDEBAR_MEMORY_OVERLAY_VERSION {
+            return true
+        }
+    }
+    if root.get_field("overlay")? is .Some(field) {
+        if field.kind()? is .Object {
+            let bytes = field.raw()?
+            let text = std.text.from_utf8_slice(bytes) ?? ""
+            if protocol.sidebar_memory_overlay_parse(true, text).kind is .Future { return true }
+        }
+    }
+    false
+}
+
+priv fn side_memory_workflows(map: std.OrderedMap<str, Vec<u64>>) -> str {
+    let out = "{"
+    let first = true
+    for key in map.keys() {
+        if !first { out.push(",") }
+        let ids: Vec<u64> = map.get_cloned(key.clone()) ?? []
+        out.push(std.json.encode(key))
+        out.push(":[")
+        for i in 0..ids.len() {
+            if i > 0 { out.push(",") }
+            out.push(std.json.encode(ids[i]))
+        }
+        out.push("]")
+        first = false
+    }
+    out.push("}")
+    move out
+}
+
+/// Read back what an earlier session saved. Damaged files are ignored; files
+/// from a newer schema block future writes so this client never overwrites them.
+pub fn Model.restore_side_memory(mut s: Model, raw: str) -> bool {
+    if raw.is_empty() || raw.len() > SIDE_MEMORY_LIMIT { return false }
+    let outcome: SideMemoryRead = try {
+        s.read_side_memory(raw, std.json.Cursor.new(raw))?
+    } catch {
+        std.json.Bad { .. } => .Rejected
+    }
+    if outcome == .Future {
+        s.side.writes_blocked = true
+        s.side.saved = s.side.stamp
+        return false
+    }
+    s.side_changed()
+    s.side.saved = s.side.stamp
+    if !s.side.writes_blocked { s.side.written = s.side_memory() }
+    outcome == .Applied
+}
+
+priv fn Model.read_side_memory(mut s: Model, raw: str, root: std.json.Cursor) -> SideMemoryRead fails { std.json.Bad } {
+    if !(root.kind()? is .Object) { return .Rejected }
+    if root.get_field("version")? is .Some(version) {
+        if !(version.kind()? is .Number) { return .Rejected }
+        let found = version.as_u64()?
+        if found > protocol.SIDEBAR_MEMORY_UI_VERSION { return .Future }
+        if found != protocol.SIDEBAR_MEMORY_UI_VERSION { return .Rejected }
+    }
+    if side_memory_overlay_future(root, raw)? { return .Future }
+    let .Some(payload) = protocol.sidebar_memory_ui_payload_parse(raw) else { return .Rejected }
+    let footer = if payload.has_footer_collapsed { payload.footer_collapsed } else { s.workspaces_ui.footer_compact }
+    let collapsed = root.bool_or("isCollapsed", !s.sidebar)?
+    let sort = state.sidebar_rows_sort_mode(root.str_or("threadSortMode", "updated")?)
+    let grouped = root.str_or("threadListLayout", "flat")? == "grouped"
+    if payload.has_collapsed_projects { s.side.collapsed_projects = payload.collapsed_projects.clone() }
+    if payload.has_pinned_github_workflows { s.gh_actions.set_pins_map(payload.pinned_github_workflows) }
+    if payload.has_flat_list_project_filter {
+        let _ = state.sidebar_rows_ui_set_filter(mut s.mobile_ui, payload.flat_list_project_filter)
+    }
+    s.workspaces_ui.footer_compact = footer
+    s.sidebar = !collapsed
+    s.mobile_sort = sort
+    s.side.grouped = grouped
+    .Applied
+}
+
+priv fn Model.side_memory(s: Model) -> str {
+    let projects = "{"
+    for key in s.side.collapsed_projects.keys() {
+        if projects.len() > 1 { projects.push(",") }
+        let value = s.side.collapsed_projects.get_cloned(key.clone()) ?? false
+        projects.push("${std.json.encode(key)}:$value")
+    }
+    projects.push("}")
+    let workflows = side_memory_workflows(s.gh_actions.pins_map())
+    let filter = if s.mobile_ui.flat_filter is .Some(ids) { std.json.encode(ids) } else { "null" }
+    let sort = match s.mobile_sort { .Updated => "updated", .Created => "created", .Manual => "manual" }
+    let layout = if s.side.grouped { "grouped" } else { "flat" }
+    let folded = !s.sidebar
+    let footer = s.workspaces_ui.footer_compact
+    "{\"version\":1,\"collapsedProjects\":$projects,\"pinnedGitHubWorkflows\":$workflows,\"flatListProjectFilter\":$filter,\"footerCollapsed\":$footer,\"isCollapsed\":$folded,\"threadSortMode\":\"$sort\",\"threadListLayout\":\"$layout\"}"
+}
+
+/// Checked every frame, so it only compares two numbers.
+pub fn Model.side_memory_changed(s: Model) -> bool { !s.side.writes_blocked && s.side.saved != s.side.stamp }
+
+/// The text to keep, or nothing when no lasting choice has changed.
+pub fn Model.side_memory_snapshot(mut s: Model) -> str {
+    if s.side.writes_blocked {
+        s.side.saved = s.side.stamp
+        return ""
+    }
+    s.side.saved = s.side.stamp
+    let text = s.side_memory()
+    if text == s.side.written { return "" }
+    s.side.written = text.clone()
+    text
+}

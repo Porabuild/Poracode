@@ -1,0 +1,354 @@
+namespace shell_desktop
+
+/// Run the exact session effects used by a visible window through its first
+/// authoritative frame. A capture must never silently show a failed pairing.
+pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transport_native.Socket
+    needs { transport_native.Network, std.sys.Clock, std.sys.Stdio }
+    fails { Startup, transport_native.Failure, std.Malformed } {
+    for _i in 0..16 {
+        let .Some(req) = model.connection.take() else { fail .Bootstrap }
+        if req.method == "WS" {
+            let socket = transport_native.Socket.open(req)?
+            errdefer { transport_native.Socket.close(move socket) }
+            let ready = socket.receive(15000)?
+            if !model.connection.accept(req, 101, ready, socket.fingerprint()) { fail .Bootstrap }
+            if model.connection.phase == .Recovering {
+                transport_native.Socket.close(move socket)
+                continue
+            }
+            let selected = thread.is_empty()
+            let open_editor=panel=="editor" || panel=="editor-inline" || panel=="editor-git"
+            let open_git = panel == "git" || panel == "diff" || open_editor
+            let open_diff = panel == "diff"
+            let open_workflow = panel == "workflow"
+            let open_terminal_panel = panel == "terminal-panel"
+            let wait_terminal_output = panel == "terminal-panel"
+            let terminal_wait_deadline: u64 = 0u64
+            let open_thread_docks = panel == "thread-docks"
+            let open_prompt_rail = panel == "prompt-rail"
+            let review=panel=="pr-summary" || panel=="pr-timeline" || panel=="pr-changes"
+            let open_pullreq=panel=="pull-requests" || review
+            let open_automations=panel=="automations"
+            let open_actions = panel == "gh-actions"
+            let open_project_options=panel=="project-settings" || panel=="project-search" || panel=="project-mcp" || panel=="project-memory" || panel=="project-skills"
+            let open_discovery=panel=="settings-mcp-import"
+            let creating=panel=="project-new" || panel=="project-clone"
+            let section=capture_settings_section(panel)
+            let open_settings=!section.is_empty()
+            for _step in 0..1024 {
+                if model.connection.phase != .Live {
+                    let event = socket.receive(15000)?
+                    if !model.connection.accept(req, 101, event, socket.fingerprint()) { fail .Bootstrap }
+                    continue
+                }
+                model.connection.advance(std.sys.Clock.now()/1000000)
+                model.connection.wall_ms = std.sys.Clock.wall().ns/1000000
+                model.reconcile()
+                if thread.is_empty() && panel.is_empty() {let _=model.sync_news(1440.0,model.connection.clock())}
+                message_times(mut model)
+                let .Some(next) = model.connection.take() else {
+                    if selected && open_settings {
+                        open_settings=false
+                        model.managed=true
+                        model.remote_session=false
+                        model.open_options(section,true)
+                        if !capture_section_active(model,section) {fail .Bootstrap}
+                        continue
+                    }
+                    if selected && creating {
+                        creating=false
+                        if !protocol.loopback(model.connection.endpoint) {fail .Bootstrap}
+                        let id=model.selected_project.clone()
+                        model.draft(id)
+                        // Only the isolated, read-only capture of an Electron
+                        // owner projects its local desktop controls here.
+                        model.managed=true
+                        model.remote_session=false
+                        if !model.prefs.accept_local(r#"{"lastUsedProjectDirs":{"native":"/projects"}}"#) {fail .Bootstrap}
+                        model.open_create_menu()
+                        model.create_action(.Begin(if panel=="project-new" {.New} else {.Clone}))
+                        if panel=="project-clone" {model.create_action(.ChangeSource(true))}
+                        if !model.add_project || model.project_form.submitted || model.project_form.parent!="/projects" {fail .Bootstrap}
+                        continue
+                    }
+                    if selected && open_discovery {
+                        open_discovery=false
+                        if !model.server_page.loaded {fail .Bootstrap}
+                        model.server_page_action(.ImportOpen)
+                        if !model.server_page.import.open {fail .Bootstrap}
+                        continue
+                    }
+                    if selected && open_project_options {
+                        open_project_options=false
+                        model.open_project_options()
+                        if !model.project_options.open {fail .Bootstrap}
+                        if panel=="project-search" {model.update_project_options(.Section(.Search))}
+                        if panel=="project-skills" {model.update_project_options(.Section(.Skills))}
+                        if panel=="project-memory" {model.update_project_options(.Section(.Memory))}
+                        if panel=="project-mcp" {
+                            model.remote_session=false
+                            model.update_project_options(.Section(.Mcp))
+                        }
+                        continue
+                    }
+                    if selected && open_pullreq {
+                        open_pullreq=false
+                        model.open_pullreq()
+                        if !model.pullreq.view().open {fail .Bootstrap}
+                        continue
+                    }
+                    if selected && review {
+                        if !model.pullreq.view().selected {
+                            let .Some(index)=model.pullreq.view().entries.find_index {entry=>
+                                entry.summary.pr.number==7 && entry.summary.pr.title=="Keep garden notes with the project"
+                            } else {fail .Bootstrap}
+                            let key=protocol.entry_key(model.pullreq.view().entries[index])
+                            model.pullreq_action(.Select(move key))
+                            if !model.pullreq.view().selected {fail .Bootstrap}
+                            continue
+                        }
+                        if model.pullreq.view().loading_detail || model.pullreq.view().details.is_none() ||
+                            model.pullreq.view().patch.doc.lines.is_empty() {fail .Bootstrap}
+                        if panel=="pr-timeline" {model.pullreq_action(.Tab(.Timeline))}
+                        if panel=="pr-changes" {model.pullreq_action(.Tab(.Changes))}
+                    }
+                    if selected && open_automations {
+                        open_automations=false
+                        model.open_automations()
+                        if !model.automations.open {fail .Bootstrap}
+                        continue
+                    }
+                    if selected && open_actions {
+                        open_actions=false
+                        model.open_gh_actions()
+                        if !model.gh_actions.open {fail .Bootstrap}
+                        continue
+                    }
+                    if selected && open_workflow {
+                        let found = model.connection.timeline.items.find_index { item =>
+                            item.tool is .Some(tool) && tool.workflow().is_some()
+                        }
+                        let .Some(index) = found else { fail .Bootstrap }
+                        let revision = model.connection.timeline.revision
+                        model.workflow_action(.Show { index,revision })
+                        if !model.workflow.open { fail .Bootstrap }
+                        open_workflow=false
+                        continue
+                    }
+                    if selected && open_git {
+                        if !model.git.repo.snapshot.status.repo { std.sys.Stdio.eprintln("No repository snapshot for capture (HTTP ${model.git.repo.status})."); fail .Bootstrap }
+                        model.repository_action(.Toggle)
+                        open_git = false
+                        continue
+                    }
+                    if selected && open_editor {
+                        open_editor=false
+                        if panel=="editor-git" {
+                            let repo=model.git.repo
+                            let .Some(index)=repo.snapshot.status.unstaged.find_index {entry=>entry.path=="hello.txt"} else {fail .Bootstrap}
+                            model.repository_action(.OpenChange(ui_app.FileSlot {index,revision:repo.revision,staged:false}))
+                        } else {
+                            model.repository_action(.ChangeTab(true))
+                            model.open_editor("hello.txt",if panel=="editor" {.Fullscreen} else {.Modal})
+                        }
+                        continue
+                    }
+                    if selected && open_diff {
+                        let repo = model.git.repo
+                        if repo.snapshot.status.unstaged.is_empty() { std.sys.Stdio.eprintln("No unstaged changes to capture."); fail .Bootstrap }
+                        model.repository_action(.Review(ui_app.FileSlot { revision: repo.revision, staged: false, index: 0 }))
+                        open_diff = false
+                        continue
+                    }
+                    if selected && open_terminal_panel {
+                        open_terminal_panel = false
+                        model.terminal_hub_toggle()
+                        if !model.terminal_hub_open() { fail .Bootstrap }
+                        prime_layout(mut model, poraui.capture.Size { width: 1440, height: 900 })?
+                        terminal_wait_deadline = std.sys.Clock.now() / 1000000 + 10000u64
+                        continue
+                    }
+                    if selected && open_thread_docks {
+                        open_thread_docks = false
+                        model.open_thread_info_panel()
+                        model.update_thread_docks()
+                        if model.thread_docks.panel != "thread-info" { fail .Bootstrap }
+                        continue
+                    }
+                    if selected && open_prompt_rail {
+                        open_prompt_rail = false
+                        model.prompt_rail.pane_w = 1440.0
+                        model.reconcile_prompt_rail()
+                        continue
+                    }
+                    if selected && wait_terminal_output {
+                        let ready = false
+                        let active_id = ui_app.terminal_hub_active_terminal(model) ?? ""
+                        if active_id.is_empty() || model.terminal_hub.start_blocked(active_id) {
+                            wait_terminal_output = false
+                        } else if ui_app.terminal_hub_tape_index(model, active_id) is .Some(index) {
+                            let pane = model.connection.terminals[index].tape
+                            ready = pane.ready
+                            if !pane.error.is_empty() || (pane.ready && !pane.plain().is_empty()) {
+                                wait_terminal_output = false
+                            }
+                        }
+                        if wait_terminal_output {
+                            let now = std.sys.Clock.now() / 1000000
+                            if now >= terminal_wait_deadline {
+                                wait_terminal_output = false
+                            } else {
+                                let budget = if ready { 1500u64 } else { 10000u64 }
+                                let remaining = std.num.max(1u64, std.num.min(terminal_wait_deadline - now, budget)).to_u32()
+                                let received = receive_terminal_frame(mut socket, remaining)?
+                                if received is .Some(event) {
+                                    if !model.connection.accept(req, 101, event, socket.fingerprint()) { fail .Bootstrap }
+                                    continue
+                                }
+                                wait_terminal_output = false
+                            }
+                        }
+                    }
+                    if selected {
+                        if panel == "terminal-panel" && !model.terminal_hub_open() {
+                            std.sys.Stdio.eprintln("Terminal panel did not open for capture.")
+                            fail .Bootstrap
+                        }
+                        if panel == "terminal-panel" {
+                            let active_id = ui_app.terminal_hub_active_terminal(model) ?? ""
+                            let ready = ui_app.terminal_hub_tape_index(model, active_id) is .Some(index) &&
+                                model.connection.terminals[index].tape.ready
+                            if !ready {
+                                std.sys.Stdio.eprintln("Terminal pane did not bind before capture deadline.")
+                            }
+                        }
+                        if panel == "thread-docks" && model.thread_docks.panel != "thread-info" {
+                            std.sys.Stdio.eprintln("Thread info panel did not open for capture.")
+                            fail .Bootstrap
+                        }
+                        if panel == "prompt-rail" && model.prompt_rail.index_view.kind == .Loading {
+                            std.sys.Stdio.eprintln("Prompt rail index did not settle for capture.")
+                            fail .Bootstrap
+                        }
+                        if (panel=="settings-mcp" || panel=="project-mcp") && !model.server_page.loaded {fail .Bootstrap}
+                        if panel=="settings-profile" && model.profile.data.core.is_none() {
+                            std.sys.Stdio.eprintln("No profile core response from the capture host.")
+                            fail .Bootstrap
+                        }
+                        if (panel=="editor" || panel=="editor-inline" || panel=="editor-git") && (!model.explorer.session.ready() ||
+                            model.explorer.open_path!="hello.txt" || !model.explorer.editor.value().contains("fixture data")) {
+                            std.sys.Stdio.eprintln("No ready project document for capture.")
+                            fail .Bootstrap
+                        }
+                        if panel == "workflow" && model.workflow.run.is_none() { fail .Bootstrap }
+                        if panel == "diff" && model.git.repo.patch.doc.lines.is_empty() { std.sys.Stdio.eprintln("Empty diff for capture (HTTP ${model.git.repo.status})."); fail .Bootstrap }
+                        return move socket
+                    }
+                    let .Some(index) = model.connection.workspace.threads.find_index({ row => row.id == thread }) else { fail .Bootstrap }
+                    model.conversation(index)
+                    if model.connection.timeline.thread != thread { fail .Bootstrap }
+                    selected = true
+                    continue
+                }
+                if next.method == "SEND" { socket.send(next.body)?; continue }
+                if next.method == "WS" { fail .Bootstrap }
+                let result = transport_native.http(next)?
+                let body = std.bytes.Bytes.into_str(move result.body)?
+                if !model.connection.accept(next, result.status, body, result.fingerprint) { std.sys.Stdio.eprintln("Frame synchronization failed for ${next.operation} (HTTP ${result.status})."); fail .Bootstrap }
+            }
+            fail .Deadline
+        }
+        let reply = transport_native.http(req)?
+        let text = std.bytes.Bytes.into_str(move reply.body)?
+        if !model.connection.accept(req, reply.status, text, reply.fingerprint) { std.sys.Stdio.eprintln("Frame synchronization failed for ${req.operation} (HTTP ${reply.status})."); fail .Bootstrap }
+    }
+    fail .Bootstrap
+}
+
+priv fn receive_terminal_frame(mut socket: transport_native.Socket, timeout_ms: u32) -> Option<str>
+    needs { transport_native.Network, std.sys.Clock }
+    fails { transport_native.Failure } {
+    let data = socket.receive(timeout_ms) catch {
+        transport_native.Failure.Timeout => return .None
+        transport_native.Failure.Address => fail transport_native.Failure.Address
+        transport_native.Failure.Offline => fail transport_native.Failure.Offline
+        transport_native.Failure.TLS => fail transport_native.Failure.TLS
+        transport_native.Failure.PinMismatch => fail transport_native.Failure.PinMismatch
+        transport_native.Failure.Closed => fail transport_native.Failure.Closed
+        transport_native.Failure.Invalid => fail transport_native.Failure.Invalid
+        transport_native.Failure.Limit => fail transport_native.Failure.Limit
+        transport_native.Failure.Random => fail transport_native.Failure.Random
+    }
+    .Some(move data)
+}
+
+priv fn flush_test_preferences(mut model: ui_app.Model, control: std.sync.Mutex<Option<transport_native.Stream>>)
+    needs { transport_native.Network, std.sys.Clock }
+    fails { Startup } {
+    if model.prefs.outgoing.is_empty() { return }
+    let revision=model.prefs.revision
+    let change=model.prefs.take()
+    let reply=update_preferences(control,revision,change)
+    model.device_result(reply.serial,reply.status==200,reply.data)
+    if model.prefs.failed || model.prefs.pending {fail .IPC}
+}
+
+pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
+    needs { transport_native.Network, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, Installation, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks, ManagedStdin }
+    fails { Startup, transport_native.Failure, std.Malformed, std.sys.IoError } {
+    let options = poraui.capture.Options.parse(std.os.args(), "workspace") catch { poraui.capture.Error { .. } => fail .Install }
+    if options.offscreen() {
+        let thread = if options.scene == "remote" { std.sys.Env.var("PORACODE_CAPTURE_THREAD_ID") ?? "" } else { "" }
+        let panel=if options.scene=="remote" {std.sys.Env.var("PORACODE_CAPTURE_PANE")??""}
+            else if options.scene=="settings-mcp" && model.managed {"settings-mcp"} else {""}
+        let socket = synchronize(mut model, thread, panel)?
+        defer { transport_native.Socket.close(move socket) }
+        // Capture is read-only except scripted interaction with the
+        // isolated credential vault in the managed lifecycle test.
+        let test_script=model.managed && !model.remote_session && options.scene!="remote" &&
+            !options.script.is_empty() && std.sys.Env.var("PORACODE_MOCK_AGENTS")==.Some("1") &&
+            std.sys.Env.var("PORACODE_CREDSTORE_TEST_VAULT_DIR").is_some()
+        if test_script && !model.prefs.outgoing.is_empty() {
+            flush_test_preferences(mut model, control)?
+            model.reconcile()
+        }
+        // An offscreen workspace has no device pool. Complete the same
+        // device-local inventory request before taking a terminal snapshot.
+        if panel=="settings-terminal" && model.terminal_prefs.fonts.loading {
+            let request=model.terminal_prefs.fonts.request
+            let reply=installed_families(request)
+            if !model.terminal_prefs_fonts_result(request,reply.status==200,reply.fonts) {fail .Bootstrap}
+        }
+        if options.scene=="settings-appearance" {model.open_options("appearance",true)}
+        if options.scene=="settings-mcp" && model.managed {
+            let .Some(read)=model.server_page.take_tool_access() else {fail .IPC}
+            let reply=tool_permissions(control,read)
+            if reply.status!=200 || !model.server_page.tool_access_result(read.id,true,reply.data) {fail .IPC}
+        }
+        if options.scene=="composer-memory" && model.managed {
+            model.media_action(.Show)
+            model.media_action(.Pane(.Memory))
+            let .Some(job)=model.additions.learning.take(model.connection) else {fail .IPC}
+            let result=read_learning(control,job)
+            if !model.additions.learning.accept(model.connection,result.serial,result.data,model.catalog) ||
+                model.additions.learning.status.is_none() {fail .IPC}
+        }
+        if !options.script.is_empty() { prime_layout(mut model, options.size ?? poraui.capture.Size { width: 1440, height: 900 })? }
+        std.sys.Stdio.write_out("Managed session connected. Protocol ${protocol.VERSION}, snapshot ${model.connection.cursor}.\n")?
+        if options.scene == "remote" && std.sys.Env.var("PORACODE_CAPTURE_SET") is .Some(plan) {
+            let bytes = std.sys.Fs.read_regular_bounded(plan, 1048576)?
+            return capture_set(model, bytes.to_str()?)?
+        }
+        let status=poraui.capture.run<ui_app.Model, ui_app.Msg>("Poracode", poraui.capture.Size { width: 1440, height: 900 }, options, mut model)
+        let test_change=status==0 && test_script
+        if test_change && options.scene=="settings-mcp" && model.server_page.take_tool_access() is .Some(job) {
+            let reply=tool_permissions(control,job)
+            if reply.status!=200 || !model.server_page.tool_access_result(job.id,true,reply.data) {fail .IPC}
+        }
+        if test_change {
+            flush_test_preferences(mut model, control)?
+        }
+        return status
+    }
+    interactive(mut model, lease, backend,base,control)?
+}

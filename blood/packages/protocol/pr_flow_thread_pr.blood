@@ -1,0 +1,238 @@
+/// Thread-linked pull-request projection, ordering, row menus and thread
+/// command payloads. Pure policy: callers own host receipts and stores.
+namespace protocol
+
+pub struct PrFlowMergeQueueEntry {
+    pub state: str
+    pub position: Option<u64> = .None
+    pub estimated_time_to_merge: Option<u64> = .None
+}
+
+pub struct PrFlowThreadLink {
+    pub project_id: str
+    pub repository: str
+    pub number: u64
+    pub url: str
+    pub source: str = "manual"
+    pub head_branch: str = ""
+    pub base_branch: str = ""
+    pub title: str = ""
+    pub state: str = "open"
+    pub is_draft: bool = false
+    pub is_in_merge_queue: bool = false
+    pub merge_queue: Option<PrFlowMergeQueueEntry> = .None
+    pub additions: Option<i64> = .None
+    pub deletions: Option<i64> = .None
+    pub checks_status: str = ""
+    pub review_decision: str = ""
+    pub mergeable: str = ""
+    pub merge_state_status: str = ""
+    pub stack: Option<StackMembership> = .None
+    pub linked_at: str = ""
+    pub updated_at: str = ""
+}
+
+pub struct PrFlowThreadOrderedRow {
+    pub link: PrFlowThreadLink
+    pub depth: u64 = 0
+    pub is_in_stack: bool = false
+    pub stack_position: Option<u64> = .None
+    pub stack_size: Option<u64> = .None
+}
+
+pub struct PrFlowThreadStateItem {
+    pub key: str
+    pub state: str
+    pub is_draft: bool = false
+    pub is_in_merge_queue: bool = false
+}
+
+pub struct PrFlowThreadRowModel {
+    pub link: PrFlowThreadLink
+    pub title_text: str
+    pub number_text: str
+    pub repository_display: str = ""
+    pub show_repository: bool = false
+    pub queue_label: str = ""
+    pub status_label: str = ""
+    pub phrase: str = ""
+    pub tone: str = ""
+    pub additions_text: str = ""
+    pub deletions_text: str = ""
+    pub has_diff: bool = false
+    pub stack_position: Option<u64> = .None
+    pub stack_size: Option<u64> = .None
+    pub stack_label: str = ""
+    pub stack_connect_top: bool = false
+    pub stack_connect_bottom: bool = false
+    pub inline_action_control: bool = false
+    pub row_busy: bool = false
+    pub show_actions_button: bool = false
+    pub menu_key: str = ""
+}
+
+pub struct PrFlowThreadListModel {
+    pub count: u64 = 0
+    pub expanded: bool = false
+    pub rows: Vec<PrFlowThreadRowModel> = []
+    pub primary_number: u64 = 0
+    pub primary_queued: bool = false
+    pub primary_queue_position: Option<u64> = .None
+    pub primary_queue_label: str = ""
+    pub matches_active_pr: bool = false
+    pub collapsed_queue_label: str = ""
+    pub collapsed_number_label: str = ""
+    pub collapsed_state_items: Vec<PrFlowThreadStateItem> = []
+    pub link_pr_available: bool = false
+    pub link_pr_label: str = "Link PR…"
+    pub scrollable: bool = true
+    pub row_radius: str = "3xl"
+}
+
+pub struct PrFlowThreadMenuItem {
+    pub id: str = ""
+    pub label: str = ""
+    pub kind: str = "item"
+    pub disabled: bool = false
+    pub disabled_reason: str = ""
+    pub danger: bool = false
+    pub children: Vec<PrFlowThreadMenuItem> = []
+    pub action_kind: str = ""
+    pub method: str = ""
+}
+
+pub struct PrFlowThreadMenuContext {
+    pub project_id: str = ""
+    pub current_repository: str = ""
+    pub has_on_mark_ready: bool = false
+    pub has_on_convert_to_draft: bool = false
+    pub has_on_close: bool = false
+    pub has_on_reopen: bool = false
+    pub has_on_update_branch: bool = false
+    pub has_on_merge: bool = false
+    pub has_on_enqueue: bool = false
+    pub has_on_dequeue: bool = false
+    pub has_on_unlink: bool = false
+    pub supports_merge_queue: bool = false
+    pub merge_methods: Vec<PrMergeMethod> = []
+    pub merge_methods_set: bool = false
+    pub preferred_merge_method: Option<PrMergeMethod> = .None
+    pub pending: bool = false
+}
+
+pub struct PrFlowThreadOpenTarget {
+    pub kind: str = "none"
+    pub url: str = ""
+    pub project_id: str = ""
+    pub worktree_path: str = ""
+    pub pr_number: u64 = 0
+}
+
+pub struct PrFlowThreadControlAction {
+    pub kind: str
+    pub method: str = ""
+    pub rebase: bool = false
+    pub admin: bool = false
+}
+
+pub struct PrFlowPrControlFlags {
+    pub is_closed: bool = false
+    pub is_merged: bool = false
+    pub is_draft: bool = false
+    pub is_open: bool = false
+    pub is_queued: bool = false
+    pub is_behind: bool = false
+    pub is_conflicting: bool = false
+    pub is_enqueue_blocked: bool = false
+    pub effective_state: str = "open"
+}
+
+pub fn pr_flow_repositories_match(left: str, right: str) -> bool {
+    let a = std.text.lower(left.trim())
+    let b = std.text.lower(right.trim())
+    if a.is_empty() || b.is_empty() { return true }
+    a == b
+}
+
+pub struct PrFlowControlInput {
+    pub state: str = "open"
+    pub is_draft_flag: bool = false
+    pub is_in_merge_queue: bool = false
+    pub mergeable: str = ""
+    pub merge_state_status: str = ""
+    pub review_decision: str = ""
+}
+
+pub fn pr_flow_control_flags(input: PrFlowControlInput) -> PrFlowPrControlFlags {
+    let state_value = if input.state.is_empty() { "open" } else { input.state.clone() }
+    let is_closed = state_value == "closed"
+    let is_merged = state_value == "merged"
+    let is_draft = !is_closed && !is_merged && (state_value == "draft" || input.is_draft_flag)
+    let is_open = state_value == "open" && !is_draft
+    let is_queued = input.is_in_merge_queue && is_open
+    let is_behind = is_open && !is_queued && input.merge_state_status == "BEHIND"
+    let is_conflicting = input.mergeable == "CONFLICTING" || input.merge_state_status == "DIRTY"
+    let is_enqueue_blocked = is_conflicting || input.review_decision == "CHANGES_REQUESTED"
+    let effective_state = if is_draft && state_value == "open" { "draft" } else { state_value }
+    PrFlowPrControlFlags {
+        is_closed, is_merged, is_draft, is_open, is_queued, is_behind, is_conflicting,
+        is_enqueue_blocked, effective_state
+    }
+}
+
+priv fn prf_tp_time_ms(value: str) -> i64 {
+    if value.is_empty() { return 0 }
+    let parsed = std.time.parse_rfc3339(value) catch { std.Malformed { .. } => return 0 }
+    let ms = parsed.ns / 1000000
+    if ms <= 0 { 0 } else { ms }
+}
+
+pub fn pr_flow_thread_identity(link: PrFlowThreadLink) -> str {
+    "${link.project_id}\x00${std.text.lower(link.repository.trim())}#${link.number}"
+}
+
+priv fn prf_tp_merge_link(existing: PrFlowThreadLink, next: PrFlowThreadLink) -> PrFlowThreadLink {
+    let out = existing.clone()
+    out.project_id = next.project_id.clone()
+    out.repository = next.repository.clone()
+    out.number = next.number
+    out.url = if next.url.is_empty() { existing.url.clone() } else { next.url.clone() }
+    if !next.source.is_empty() { out.source = next.source.clone() }
+    if !next.head_branch.is_empty() { out.head_branch = next.head_branch.clone() }
+    if !next.base_branch.is_empty() { out.base_branch = next.base_branch.clone() }
+    if !next.title.is_empty() { out.title = next.title.clone() }
+    if !next.state.is_empty() { out.state = next.state.clone() }
+    out.is_draft = next.is_draft
+    out.is_in_merge_queue = next.is_in_merge_queue
+    if next.merge_queue is .Some(value) { out.merge_queue = .Some(value.clone()) }
+    if next.additions is .Some(value) { out.additions = .Some(value) }
+    if next.deletions is .Some(value) { out.deletions = .Some(value) }
+    if !next.checks_status.is_empty() { out.checks_status = next.checks_status.clone() }
+    if !next.review_decision.is_empty() { out.review_decision = next.review_decision.clone() }
+    if !next.mergeable.is_empty() { out.mergeable = next.mergeable.clone() }
+    if !next.merge_state_status.is_empty() { out.merge_state_status = next.merge_state_status.clone() }
+    if next.stack is .Some(value) { out.stack = .Some(value.clone()) }
+    if !next.linked_at.is_empty() { out.linked_at = next.linked_at.clone() }
+    if !next.updated_at.is_empty() { out.updated_at = next.updated_at.clone() }
+    move out
+}
+
+pub fn pr_flow_dedupe_thread_links(links: Vec<PrFlowThreadLink>) -> Vec<PrFlowThreadLink> {
+    let out: Vec<PrFlowThreadLink> = []
+    for link in links {
+        let key = pr_flow_thread_identity(link)
+        let found = -1i64
+        for i in 0..out.len() {
+            if pr_flow_thread_identity(out[i].clone()) == key { found = i.to_i64(); break }
+        }
+        if found < 0 { out.push(link.clone()); continue }
+        let index = found.to_u64()
+        let existing = out[index].clone()
+        let next_ms = prf_tp_time_ms(link.updated_at)
+        let prev_ms = prf_tp_time_ms(existing.updated_at)
+        if next_ms >= prev_ms {
+            out[index] = prf_tp_merge_link(existing, link)
+        }
+    }
+    move out
+}

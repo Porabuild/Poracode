@@ -1,0 +1,288 @@
+namespace state
+
+/// Preview the exact frame for credit reservation before mutating a live pane.
+fn terminal_watch_request(id:str,version:u64,sequence:u64,generation:str,cursor:u64) -> protocol.Watch {
+    let name=if version==0 {""} else {"${id}-watch-$sequence"}
+    let request=protocol.Watch {id:id.clone(),version,watch:name}
+    if version==2 {
+        request.chunk=protocol.TERMINAL_CHUNK_BYTES
+        request.window=protocol.TERMINAL_WINDOW_BYTES
+        if !generation.is_empty() {
+            request.generation=generation.clone()
+            request.cursor=cursor
+        }
+    }
+    move request
+}
+
+fn terminal_feed_start_watch(mut f: TerminalFeed) -> Option<protocol.Watch> {
+    if !f.connected || !f.watched() { return .None }
+    terminal_feed_clear_pending(mut f)
+    terminal_feed_clear_assembly(mut f)
+    f.awaiting_baseline = false
+    f.retrying = false
+    f.error = ""
+    f.error_retryable = false
+    f.stopped = false
+    f.watch_active = true
+    f.tape.replies = ""
+    f.baseline_progress = 0
+    let sync_version = if f.downgraded_to_v1 { 1u64 } else { f.version }
+    f.watch_serial+=1
+    let generation=if f.cache_valid {f.cache_generation.clone()} else {""}
+    let w=terminal_watch_request(f.id,sync_version,f.watch_serial,generation,f.cache_cursor)
+    f.watch_id=w.watch.clone()
+    f.tape.watch = f.watch_id.clone()
+    f.tape.next_chunk = 0
+    f.tape.chunk_count = 0
+    f.tape.pending.clear()
+    f.tape.pending_units = 0
+    f.tape.ready = false
+    f.tape.error = ""
+    f.tape.error_retryable = false
+    f.ack_watch = f.watch_id.clone()
+    f.acked_through = 0
+    if sync_version > 0 { f.awaiting_baseline = true }
+    .Some(w)
+}
+
+pub fn TerminalFeed.open_connection(
+    mut f: TerminalFeed,
+    epoch: u64,
+    capabilities: protocol.TerminalFeedCapabilities,
+) -> Vec<TerminalFeedEffect> {
+    let effects: Vec<TerminalFeedEffect> = []
+    if epoch == 0 { return effects }
+    if f.connected && f.connection_epoch == epoch && f.version == capabilities.cursor_sync &&
+        f.terminal_input == capabilities.terminal_input { return effects }
+    f.connected = true
+    f.connection_epoch = epoch
+    f.version = capabilities.cursor_sync
+    f.terminal_input = capabilities.terminal_input
+    f.stopped = false
+    f.retrying = false
+    f.error = ""
+    f.error_retryable = false
+    f.error_delivered = false
+    f.retry_attempt = 0
+    f.resyncs = 0
+    f.downgraded_to_v1 = false
+    f.baseline_progress = 0
+    f.watch_active = false
+    terminal_feed_clear_pending(mut f)
+    terminal_feed_clear_assembly(mut f)
+    if f.watched() {
+        if terminal_feed_start_watch(mut f) is .Some(watch) { effects.push(.Watch(watch)) }
+    }
+    effects
+}
+
+pub fn TerminalFeed.close_connection(mut f: TerminalFeed) -> Vec<TerminalFeedEffect> {
+    let effects: Vec<TerminalFeedEffect> = []
+    if !f.connected { return effects }
+    f.connected = false
+    f.bind_run(f.routed.run)
+    f.due_ms = 0
+    f.awaiting_baseline = false
+    f.retrying = false
+    f.watch_active = false
+    f.watch_id = ""
+    f.tape.watch = ""
+    f.tape.input.stop(false)
+    terminal_feed_clear_pending(mut f)
+    terminal_feed_clear_assembly(mut f)
+    if f.watched() { effects.push(.Disconnected) }
+    effects
+}
+
+pub fn TerminalFeed.attach_visual(mut f: TerminalFeed) -> Vec<TerminalFeedEffect> {
+    let effects: Vec<TerminalFeedEffect> = []
+    let watched_before = f.watched()
+    f.visual_listeners += 1
+    if !watched_before {
+        if f.connected && !f.stopped {
+            if terminal_feed_start_watch(mut f) is .Some(watch) { effects.push(.Watch(watch)) }
+        }
+    } else {
+        if f.cache_valid {
+            effects.push(.Snapshot(terminal_feed_make_snapshot(f, false, .None)))
+        }
+        if f.stopped && !f.error.is_empty() {
+            effects.push(.Error { code: f.error.clone(), retryable: false })
+        }
+    }
+    effects
+}
+
+pub fn TerminalFeed.attach_script(mut f: TerminalFeed) -> Vec<TerminalFeedEffect> {
+    let effects: Vec<TerminalFeedEffect> = []
+    let watched_before = f.watched()
+    f.script_listeners += 1
+    if !watched_before && f.connected && !f.stopped {
+        if terminal_feed_start_watch(mut f) is .Some(watch) { effects.push(.Watch(watch)) }
+    }
+    effects
+}
+
+pub fn TerminalFeed.detach_visual(mut f: TerminalFeed) -> Vec<TerminalFeedEffect> {
+    if f.visual_listeners == 0 { return [] }
+    f.visual_listeners -= 1
+    terminal_feed_after_detach(mut f)
+}
+
+pub fn TerminalFeed.detach_script(mut f: TerminalFeed) -> Vec<TerminalFeedEffect> {
+    if f.script_listeners == 0 { return [] }
+    f.script_listeners -= 1
+    terminal_feed_after_detach(mut f)
+}
+
+priv fn terminal_feed_after_detach(mut f: TerminalFeed) -> Vec<TerminalFeedEffect> {
+    let effects: Vec<TerminalFeedEffect> = []
+    if f.watched() { return effects }
+    let had_watch = f.watch_active && f.connected
+    // A v0 watch starts with live bytes. Clear the complete VT state,
+    // including queued replies, only when the last consumer unsubscribes.
+    // Preserve the negotiated version, watch serial and measured grid size.
+    terminal_feed_reset_watched(mut f)
+    f.routed=RoutedTerminalOutput {}
+    if had_watch { effects.push(.Unwatch) }
+    effects
+}
+
+fn terminal_feed_stop(
+    mut f: TerminalFeed,
+    code: str,
+    retryable: bool,
+) -> Vec<TerminalFeedEffect> {
+    let effects: Vec<TerminalFeedEffect> = []
+    if f.stopped && f.error_delivered { return effects }
+    f.stopped = true
+    f.retrying = false
+    f.error = code.clone()
+    f.error_retryable = retryable
+    f.error_delivered = true
+    f.awaiting_baseline = false
+    f.watch_active = false
+    f.watch_id = ""
+    f.tape.watch = ""
+    f.tape.input.stop(false)
+    terminal_feed_clear_pending(mut f)
+    terminal_feed_clear_assembly(mut f)
+    if f.watched() { effects.push(.Unwatch) }
+    effects.push(.Error { code: code.clone(), retryable })
+    effects
+}
+
+fn terminal_feed_resync(mut f: TerminalFeed) -> Vec<TerminalFeedEffect> {
+    let effects: Vec<TerminalFeedEffect> = []
+    f.resyncs += 1
+    if f.resyncs > f.limits.max_resyncs {
+        let stop = terminal_feed_stop(mut f, "unavailable", false)
+        for effect in stop { effects.push(effect.clone()) }
+        return effects
+    }
+    if terminal_feed_start_watch(mut f) is .Some(watch) { effects.push(.Watch(watch)) }
+    effects
+}
+
+pub fn TerminalFeed.retry_due(mut f: TerminalFeed) -> Vec<TerminalFeedEffect> {
+    let effects: Vec<TerminalFeedEffect> = []
+    if !f.connected || !f.watched() || f.stopped || !f.retrying { return effects }
+    f.retrying = false
+    if terminal_feed_start_watch(mut f) is .Some(watch) { effects.push(.Watch(watch)) }
+    effects
+}
+
+pub fn TerminalFeed.baseline_expired(mut f: TerminalFeed) -> Vec<TerminalFeedEffect> {
+    if !f.connected || !f.watched() || f.stopped || !f.awaiting_baseline { return [] }
+    f.defer_retry("unavailable")
+}
+
+fn TerminalFeed.defer_retry(mut f:TerminalFeed,code:str) -> Vec<TerminalFeedEffect> {
+    // Retire the exact watch before invoking any callback. This is the
+    // same bounded retry path for idle deadlines and server refusals.
+    f.awaiting_baseline=false
+    f.watch_active=false
+    f.watch_id=""
+    f.tape.watch=""
+    f.tape.input.stop(false)
+    f.retrying=true
+    f.retry_attempt+=1
+    terminal_feed_clear_pending(mut f)
+    terminal_feed_clear_assembly(mut f)
+    let effects:Vec<TerminalFeedEffect>=[.Error {code:code.clone(),retryable:true}]
+    if f.retry_attempt>f.limits.max_attempts {
+        let mut_stop=terminal_feed_stop(mut f,"unavailable",false)
+        effects.append_cloned(mut_stop)
+    }
+    move effects
+}
+
+fn terminal_feed_reset_watched(mut f: TerminalFeed) {
+    f.due_ms=0
+    terminal_feed_clear_pending(mut f)
+    terminal_feed_clear_assembly(mut f)
+    let cols=f.tape.size_cols
+    let rows=f.tape.size_rows
+    f.tape = Tape.open(f.id, "")
+    if cols!=f.tape.size_cols || rows!=f.tape.size_rows { f.tape.resize(cols,rows) }
+    f.watch_id = ""
+    f.watch_active = false
+    f.awaiting_baseline = false
+    f.stopped = false
+    f.retrying = false
+    f.error = ""
+    f.error_retryable = false
+    f.error_delivered = false
+    f.retry_attempt = 0
+    f.resyncs = 0
+    f.baseline_progress = 0
+    f.cache_valid = false
+    f.cache_data = ""
+    f.cache_units = 0
+    f.cache_from = 0
+    f.cache_cursor = 0
+    f.cache_generation = ""
+    f.cache_running = true
+    f.cache_cols = 0
+    f.cache_rows = 0
+    f.cache_columns.clear()
+    f.cache_boundaries.clear()
+    f.acked_through = 0
+    f.ack_watch = ""
+}
+
+pub fn TerminalFeed.reset_terminal(mut f: TerminalFeed) -> Vec<TerminalFeedEffect> {
+    let effects: Vec<TerminalFeedEffect> = []
+    if !f.watched() { return effects }
+    effects.push(.Reset)
+    terminal_feed_reset_watched(mut f)
+    if f.connected && f.watched() {
+        if terminal_feed_start_watch(mut f) is .Some(watch) { effects.push(.Watch(watch)) }
+    }
+    effects
+}
+
+/// A supervisor generation boundary event. Listeners receive the event first;
+/// cursor-sync sessions restart with a fresh watch (or invalidate while
+/// disconnected), preserving the reference replay-epoch behavior.
+pub fn TerminalFeed.generation_boundary(mut f: TerminalFeed, from_cursor: u64, generation: str) -> Vec<TerminalFeedEffect> {
+    let effects: Vec<TerminalFeedEffect> = []
+    if !f.watched() { return effects }
+    effects.push(.GenerationBoundary { from_cursor, generation: generation.clone() })
+    if f.version == 0 { return effects }
+    terminal_feed_reset_watched(mut f)
+    if f.connected && f.watched() {
+        if terminal_feed_start_watch(mut f) is .Some(watch) { effects.push(.Watch(watch)) }
+    }
+    effects
+}
+
+pub fn TerminalFeed.mark_exited(mut f: TerminalFeed, code: Option<i64>) -> Vec<TerminalFeedEffect> {
+    let effects: Vec<TerminalFeedEffect> = []
+    f.cache_running = false
+    f.tape.running = false
+    f.tape.input.dispose()
+    if f.watched() { effects.push(.Exited { code }) }
+    effects
+}

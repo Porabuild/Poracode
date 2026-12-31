@@ -1,0 +1,102 @@
+namespace state
+
+priv fn pm_source(icon: str) -> ProjectIconSource {
+    ProjectIconSource {
+        id: "project-1", icon: .Some(icon.clone()), location_path: "/work/app"
+    }
+}
+
+test "project marks resolve host data URLs, files, auto discovery and remote suppression" {
+    let lucide = project_icon_resolve(pm_source("lucide:folder-git:amber"))
+    assert lucide is .Glyph {name:"lucide:folder-git",color:"amber"}
+    assert project_icon_resolve(pm_source("lucide:code")) is .Glyph {name:"lucide:code",color:""}
+    assert project_icon_resolve(pm_source("lucide:rocket:chartreuse")) is .Glyph {name:"lucide:rocket",color:"chartreuse"}
+    assert project_icon_resolve(ProjectIconSource {
+        icon:.Some("file:icon.svg"),remote_session:true,location_path:"/work"
+    }) is .None
+    for invalid in ["/private/x","../../sibling/a","C:/data.png","path\\file","x//y","x\0y"] {
+        assert project_icon_resolve(ProjectIconSource {auto_path:.Some(invalid.clone()),location_path:"/work"}) is .None
+    }
+    assert project_icon_resolve(pm_source("none")) is .None
+    assert project_icon_resolve(pm_source("file:../secret.png")) is .None
+
+    let host = ProjectIconSource {
+        icon: .None, icon_data_url: "data:image/png;base64,AA==", location_path: "/work/app"
+    }
+    let host_icon = project_icon_resolve(host)
+    let .Image { source } = host_icon else { assert false; return }
+    let .HostDataUrl { url } = source else { assert false; return }
+    assert url == "data:image/png;base64,AA=="
+    let host_wins = project_icon_resolve(ProjectIconSource {
+        icon: .Some("file:public/icon.png"), icon_data_url: "data:image/png;base64,AA==",
+        location_path: "/work/app"
+    })
+    let .Image { source } = host_wins else { assert false; return }
+    assert source is .HostDataUrl { .. }
+    assert project_icon_resolve(ProjectIconSource {
+        icon: .None, icon_data_url: "data:image/png;base64,AA==", image_failed: true
+    }) is .None
+    assert project_icon_resolve(ProjectIconSource {
+        icon: .Some("none"), icon_data_url: "data:image/png;base64,AA==", location_path: "/work/app"
+    }) is .None
+
+    let file = project_icon_resolve(pm_source("file:public/favicon.png"))
+    let .Image { source } = file else { assert false; return }
+    let .LocalFile { path, absolute_path } = source else { assert false; return }
+    assert path == "public/favicon.png" && absolute_path == "/work/app/public/favicon.png"
+    assert project_icon_resolve(ProjectIconSource {
+        icon: .Some("file:public/favicon.png"), location_remote_server_id: "desktop-remote",
+        location_path: "/work/app"
+    }) is .None
+    assert project_icon_resolve(ProjectIconSource {
+        icon: .Some("file:public/favicon.png"), remote_server_id: "desktop-remote",
+        location_path: "/work/app"
+    }) is .None
+    assert project_icon_resolve(ProjectIconSource {
+        icon: .Some("file:public/favicon.png")
+    }) is .None
+    assert project_icon_resolve(ProjectIconSource {
+        icon: .Some("file:public/favicon.png"), location_path: "/work/app", image_failed: true
+    }) is .None
+
+    let auto = project_icon_resolve(ProjectIconSource {
+        icon: .Some("auto"), auto_path: .Some("public/auto.png"), location_path: "/work/app"
+    })
+    let .Image { source } = auto else { assert false; return }
+    let .LocalFile { path, absolute_path } = source else { assert false; return }
+    assert path == "public/auto.png" && absolute_path == "/work/app/public/auto.png"
+    let inferred = project_icon_resolve(ProjectIconSource {
+        auto_path: .Some("public/auto.png"), location_path: "/work/app"
+    })
+    let .Image { source } = inferred else { assert false; return }
+    assert source is .LocalFile { path: "public/auto.png", .. }
+    assert project_icon_resolve(ProjectIconSource {
+        icon: .Some("auto"), auto_path: .Some("public/auto.png"), location_path: "/work/app",
+        remote_server_id: "desktop-remote"
+    }) is .None
+    assert project_icon_resolve(ProjectIconSource {
+        icon: .Some("auto"), auto_path: .Some("public/auto.png"), location_path: "/work/app",
+        location_remote_server_id: "desktop-remote"
+    }) is .None
+    assert project_icon_resolve(ProjectIconSource {
+        icon: .Some("auto"), auto_path: .Some("public/auto.png"), location_path: "/work/app",
+        remote_session: true
+    }) is .None
+    assert project_icon_resolve(ProjectIconSource {
+        id: "__lightcode_home__", icon: .Some("auto"), auto_path: .Some("public/auto.png"),
+        location_path: "/work/app"
+    }) is .None
+    assert project_icon_resolve(ProjectIconSource {
+        remote_id: "remote:studio:project:__lightcode_home__", icon: .Some("auto"),
+        auto_path: .Some("public/auto.png"), location_path: "/work/app"
+    }) is .None
+    assert project_icon_resolve(ProjectIconSource {
+        icon: .Some("auto"), auto_path: .Some("../escape.png"), location_path: "/work/app"
+    }) is .None
+    assert project_icon_resolve(ProjectIconSource {
+        icon: .Some("auto"), auto_path: .Some("public/auto.png")
+    }) is .None
+    assert project_supports_file_icons("", "")
+    assert !project_supports_file_icons("desktop-remote", "")
+    assert !project_supports_file_icons("", "desktop-remote")
+}

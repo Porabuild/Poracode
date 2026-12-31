@@ -1,0 +1,59 @@
+namespace protocol
+
+test "server calls are read from both spellings and from a declared server" {
+    let cases = [("mcp__claude_ai_Linear__get_issue", "", "Linear: get_issue"), ("mcp__a__b__c", "", "a: b__c")
+        ("my_docs-mcp-server-search", "", "my docs: search"), ("search", "plugin_docs_index", "index: search")]
+    for (name, server, label) in cases {
+        let .Some(call) = server_call(name, server) else { assert false; return }
+        assert call.label() == label
+    }
+    for name in ["mcp__only", "mcp____tool", "Read", "mcp__a__\nb"] { assert server_call(name, "").is_none() }
+}
+
+test "a title only counts as a path when it looks like one" {
+    let cases = [("src/app.ts: 12 lines", "src/app.ts"), ("README.md", "README.md"), ("C:\\repo\\a.ts -> b", "C:\\repo\\a.ts")
+        ("Fix the tests", ""), ("src/", ""), ("*.ts", ""), ("Search", "")]
+    for (title, path) in cases { assert leading_path(title) == path }
+}
+
+test "a skill is named by the folder that holds its document" {
+    let cases = [("/home/me/.claude/skills/verify/SKILL.md", "verify"), ("View 1:40 `skills/ui-diff/SKILL.md`", "ui-diff")
+        ("Reading C:\\x\\skills\\commit\\skill.md", "commit"), ("skills/SKILL.md", ""), ("notes/verify/SKILL.md", "")
+        ("skills/.hidden/SKILL.md", "")]
+    for (path, skill) in cases { assert skill_from_path(path) == skill }
+}
+
+test "line ranges cover every spelling readers use" {
+    let cases = [("{\"offset\":10,\"limit\":5}", "10:14"), ("{\"limit\":80}", "1:80"), ("{\"start_line\":\"7\",\"end_line\":\"9\"}", "7:9")
+        ("{\"line\":0}", "1"), ("{\"line\":4,\"endLine\":2}", "4"), ("{\"path\":\"a\"}", ""), ("{\"offset\":\"x\"}", "")]
+    for (args, lines) in cases { assert call_lines(std.json.Cursor.new(args)) == lines }
+}
+
+test "a patch has a target only when it changes one file" {
+    let one = "*** Begin Patch\n*** Update File: src/a.ts\n@@\n-x\n+y\n*** Update File: src/a.ts\n*** End Patch"
+    assert patch_target(one) == "src/a.ts"
+    assert patch_target("$one\n*** Add File: b.ts") == ""
+    assert patch_target("plain text") == ""
+}
+
+test "thought previews drop markdown and fenced code" {
+    let text = "## Plan\n\n- read **the** `file`\n\x60\x60\x60ts\nlet a = 1\n\x60\x60\x60\nthen_stop"
+    assert thought_preview(text, " · ") == "Plan · read the file · then stop"
+    assert thought_preview(text, " ") == "Plan read the file then stop"
+    assert thought_tail("first\n\n* second _line_\n\x60\x60\x60") == "second line"
+    let long = "a".repeat(700)
+    let short = thought_preview(long, " ")
+    assert short.ends_with("…") && short.len() == 499 + "…".len()
+}
+
+test "long output keeps its newest whole lines" {
+    assert output_tail("one\ntwo\nthree", 100) == "one\ntwo\nthree"
+    assert output_tail("one\ntwo\nthree", 7) == "three"
+    assert output_tail("one\ntwo\nthree", 9) == "two\nthree"
+    assert output_tail("abcdef", 3) == "def"
+}
+
+test "durations change unit at one second" {
+    let cases: Vec<(f64, str)> = [(0.0, "0ms"), (999.0, "999ms"), (1000.0, "1.0s"), (12340.0, "12.3s"), (-1.0, "")]
+    for (ms, label) in cases { assert call_duration(ms) == label }
+}

@@ -1,0 +1,220 @@
+namespace state
+
+priv fn call_media_owns_current(s: CallMediaState, scope_id: str) -> bool {
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if scope_id.is_empty() { return true }
+    cur.thread_id == scope_id || cur.scope_id == scope_id
+}
+
+/// Begin a live-voice attempt for an existing thread or draft handoff. The
+/// pending owner is published immediately; microphone work waits for every
+/// older owner's disconnect barrier to resolve. Requires a live, fully
+/// identified, session:operate-scoped connection and a valid signaling shape.
+pub fn call_media_start(mut s: CallMediaState, mut c: Connection, options: CallMediaStart) -> bool {
+    let scope_id = if options.scope_id.is_empty() { options.thread_id.clone() } else { options.scope_id.clone() }
+    let config = protocol.call_media_config_object(options.config)
+    if options.thread_id.is_empty() || !protocol.uuid(options.connection_id) ||
+        options.data_channel.is_empty() || config.is_empty() { return false }
+    if c.phase != .Live || !c.can_call(protocol.CALL_MEDIA_CONNECT) { return false }
+    let authority = call_media_authority(c)
+    if !call_media_authority_complete(authority) { return false }
+    let previous = std.mem.replace(mut s.current, .None)
+    s.generation += 1
+    let session = CallMediaSession {}
+    session.thread_id = options.thread_id.clone()
+    session.scope_id = scope_id.clone()
+    session.connection_id = options.connection_id.clone()
+    session.authority = authority
+    session.config = config
+    session.data_channel = options.data_channel.clone()
+    session.microphone_device_id = options.microphone_device_id.clone()
+    session.view_id = options.view_id
+    session.thread_exists = options.thread_exists
+    session.prepare = options.prepare
+    session.stage = .AwaitRelease
+    session.ice = CallMediaIce.new()
+    s.current = .Some(move session)
+    s.thread_id = options.thread_id.clone()
+    s.scope_id = scope_id
+    s.phase = .Connecting
+    s.muted = false
+    s.speaker_muted = false
+    s.failure = .NoFailure
+    s.failure_tag = ""
+    s.revision += 1
+    if previous is .Some(old) {
+        call_media_release_session(mut s, mut c, old)
+    }
+    call_media_advance(mut s, mut c)
+    true
+}
+
+/// Stop the current attempt, clear published state, and release local media.
+/// A requested host connection receives exactly one disconnect attempt.
+pub fn call_media_stop(mut s: CallMediaState, mut c: Connection) {
+    call_media_stop_now(mut s, mut c)
+}
+
+/// Stop only when the current owner matches this thread and optional scope.
+/// An empty scope id matches any scope of the same thread.
+pub fn call_media_stop_thread(mut s: CallMediaState, mut c: Connection, thread_id: str, scope_id: str) -> bool {
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if cur.thread_id != thread_id { return false }
+    if !scope_id.is_empty() && cur.scope_id != scope_id { return false }
+    call_media_stop_now(mut s, mut c)
+    true
+}
+
+/// Stop only when the current owner matches this thread or draft scope id.
+pub fn call_media_stop_scope(mut s: CallMediaState, mut c: Connection, scope_id: str) -> bool {
+    if scope_id.is_empty() { return false }
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if cur.thread_id != scope_id && cur.scope_id != scope_id { return false }
+    call_media_stop_now(mut s, mut c)
+    true
+}
+
+/// Toggle microphone mute for the current owner. An empty scope id means the
+/// caller omitted the scope guard; non-empty scopes must own the session.
+pub fn call_media_toggle_muted(mut s: CallMediaState, mut c: Connection, scope_id: str) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    if !call_media_owns_current(s, scope_id) { return false }
+    let muted = !s.muted
+    s.muted = muted
+    s.revision += 1
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return true }
+    if !cur.media_handle.is_empty() {
+        s.intents.push(.SetMicrophoneEnabled {
+            thread_id: cur.thread_id.clone(),
+            connection_id: cur.connection_id.clone(),
+            handle: cur.media_handle.clone(),
+            enabled: !muted
+        })
+    }
+    true
+}
+
+/// Toggle spoken-reply mute for the current owner, including before playback
+/// exists. An empty scope id means the caller omitted the scope guard.
+pub fn call_media_toggle_speaker_muted(mut s: CallMediaState, mut c: Connection, scope_id: str) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    if !call_media_owns_current(s, scope_id) { return false }
+    let muted = !s.speaker_muted
+    s.speaker_muted = muted
+    s.revision += 1
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return true }
+    if !cur.playback_id.is_empty() {
+        s.intents.push(.SetPlaybackMuted { playback_id: cur.playback_id.clone(), muted })
+    }
+    true
+}
+
+/// React to view or thread projection changes. Cached panes stay mounted, so
+/// media ownership follows visibility: hide triggers stop when the thread
+/// exists or the view changed away from the view captured at start.
+priv fn call_media_view_changed(mut s: CallMediaState, mut c: Connection, view_id: u64, visible: bool, thread_exists: bool) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    if visible { return false }
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if thread_exists || view_id != cur.view_id {
+        call_media_stop_now(mut s, mut c)
+        return true
+    }
+    false
+}
+
+/// Route supervisor notifications for the active thread. Stale connection ids,
+/// other threads, and transcripts are ignored; exit/reset/closed stop cleanly,
+/// and an error surfaces the provider message.
+pub fn call_media_supervisor_event(mut s: CallMediaState, mut c: Connection, event: CallMediaSupervisorEvent) -> bool {
+    let _ = call_media_guard(mut s, mut c)
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    match event {
+        .ThreadExited { thread_id } => {
+            if thread_id != cur.thread_id { return false }
+            call_media_stop_now(mut s, mut c)
+            true
+        }
+        .ThreadReset { thread_id } => {
+            if thread_id != cur.thread_id { return false }
+            call_media_stop_now(mut s, mut c)
+            true
+        }
+        .Voice { thread_id, connection_id, kind, message } => {
+            if thread_id != cur.thread_id || connection_id != cur.connection_id { return false }
+            if kind == .Closed {
+                call_media_stop_now(mut s, mut c)
+                return true
+            }
+            if kind == .Error {
+                call_media_fail(mut s, mut c, .Voice, message)
+                return true
+            }
+            false
+        }
+    }
+}
+
+/// Poll receipts, advance pending owners, and evaluate deadlines at the
+/// current logical clock. Never reads or releases authority-stale receipts.
+pub fn call_media_update(mut s: CallMediaState, mut c: Connection) -> bool {
+    let changed = false
+    if call_media_guard(mut s, mut c) { changed = true }
+    if call_media_drain_releases(mut s, mut c) { changed = true }
+    let current_opt = call_media_current(s)
+    if current_opt is .Some(cur) {
+        if cur.stage == .AwaitRelease && s.releases.is_empty() {
+            call_media_advance(mut s, mut c)
+            changed = true
+        }
+    }
+    let current_connect = call_media_current(s)
+    if current_connect is .Some(cur) {
+        if cur.connect_token != 0 {
+            let token = cur.connect_token
+            let receipt_opt = c.receipt(token)
+            if receipt_opt is .Some(receipt) {
+                changed = true
+                let next = cur
+                next.connect_token = 0
+                s.current = .Some(move next)
+                if !receipt.ok() {
+                    let tag = receipt.error.clone()
+                    if tag.is_empty() { tag = "request-failed" }
+                    call_media_fail(mut s, mut c, .ConnectionFailed, tag)
+                } else {
+                    let answer_opt = protocol.call_media_answer(receipt.data)
+                    if answer_opt is .Some(answer) {
+                        let ready_opt = call_media_current(s)
+                        if ready_opt is .Some(ready) {
+                            let remote_request = call_media_next_id(mut s, "remote")
+                            let peer_id = ready.peer_id.clone()
+                            let next_remote = ready
+                            next_remote.stage = .AwaitRemoteDescription
+                            next_remote.remote_request = remote_request.clone()
+                            s.current = .Some(move next_remote)
+                            s.intents.push(.SetRemoteDescription { request_id: remote_request, peer_id, sdp: answer })
+                        }
+                    } else {
+                        call_media_fail(mut s, mut c, .ConnectionFailed, "invalid-answer")
+                    }
+                }
+            }
+        }
+    }
+    if call_media_check_deadlines(mut s, mut c) { changed = true }
+    changed
+}
+
+/// Advance the logical clock and evaluate all timers and replies.
+pub fn call_media_tick(mut s: CallMediaState, mut c: Connection, now_ms: u64) -> bool {
+    if now_ms > s.now_ms { s.now_ms = now_ms }
+    call_media_update(mut s, mut c)
+}

@@ -1,0 +1,189 @@
+namespace ui_app
+
+test "usage host scopes follow connection identity while remote clients keep the current host page" {
+    let model = provide { std.sys.Host } { up_model(.Desktop)? }
+    model.usage_rail.inventory = up_catalog()
+    let parent = provide { std.sys.Host } { up_host("parent", "Parent", "online", true, true, state.UsageDataState {}, []) }
+    let environment = provide { std.sys.Host } { up_host("environment", "Environment", "online", true, true, state.UsageDataState {}, []) }
+    let named_current = provide { std.sys.Host } { up_host("current", "Current Host", "online", true, true, state.UsageDataState {}, []) }
+    let hosts: Vec<state.UsageHost> = [parent.clone(), environment.clone(), named_current.clone()]
+    model.usage_prefs_set_hosts(hosts)
+    let h = up_open(model, 1280.0, 1600.0)
+    up_initial_read(mut h, "[]")
+    let root = "surface/settings/detail/page/usage"
+    assert usage_ui_scope(h.model) is .None
+    assert h.speak("$root/scopes/host/head/title-row/badge/label").contains("Local")
+    assert h.find("$root/scopes/host/body/selector").is_none()
+    assert h.speak("$root/header/description").contains("Track provider quotas and estimated local cost.")
+    assert h.find("$root/scopes/host/body/tracked").is_some()
+
+    h.model.usage_prefs_set_scope(.Some("environment"))
+    h.model.reconcile()
+    h.redraw()
+    assert usage_ui_scope(h.model) is .Some("environment")
+    assert h.speak("$root/header/description").contains("Quotas collected on the selected host.")
+    assert h.speak("$root/scopes/host/head/title-row/badge/label").contains("Environment")
+    assert h.find("$root/scopes/host/body/selector").is_none()
+    assert h.find("$root/scopes/host/body/tracked").is_none()
+    let environment_read = up_host_request(mut h)
+    assert environment_read.host == "environment" && !environment_read.refresh
+    up_host_complete(mut h, "environment", environment_read.request, "[]")
+    assert h.speak("$root/scopes/host/body/status/empty").contains("No usage data yet.")
+
+    h.model.usage_prefs_set_scope(.None)
+    h.model.reconcile()
+    h.redraw()
+    assert usage_ui_scope(h.model) is .None
+    assert h.speak("$root/scopes/host/head/title-row/badge/label").contains("Local")
+    assert h.speak("$root/header/description").contains("Track provider quotas and estimated local cost.")
+    let _ = h.model.connection.take()
+    h.model.reconcile()
+    h.redraw()
+
+    h.model.usage_prefs_set_scope(.Some("parent"))
+    h.model.reconcile()
+    h.redraw()
+    assert h.speak("$root/scopes/host/head/title-row/badge/label").contains("Parent")
+    let parent_read = up_host_request(mut h)
+    assert parent_read.host == "parent"
+    let remaining: Vec<state.UsageHost> = [environment.clone()]
+    h.model.usage_prefs_set_hosts(remaining)
+    h.model.reconcile()
+    h.redraw()
+    assert usage_ui_scope(h.model) is .Some("parent")
+    assert h.speak("$root/scopes/host/body/status/message").contains("This host is no longer configured.")
+    h.model.usage_prefs_set_scope(.None)
+    h.model.reconcile()
+    h.redraw()
+    assert usage_ui_scope(h.model) is .None
+    assert h.find("$root/scopes/host/body/tracked").is_some()
+
+    let current_hosts: Vec<state.UsageHost> = [named_current.clone()]
+    h.model.usage_prefs_set_hosts(current_hosts)
+    h.model.usage_prefs_set_scope(.Some("current"))
+    h.model.reconcile()
+    h.redraw()
+    assert usage_ui_scope(h.model) is .Some("current")
+    assert h.speak("$root/scopes/host/head/title-row/badge/label").contains("Current Host")
+    assert h.find("$root/scopes/host/body/tracked").is_none()
+    let current_read = up_host_request(mut h)
+    assert current_read.host == "current"
+    h.model.usage_prefs_set_scope(.None)
+    h.model.reconcile()
+    h.redraw()
+    assert usage_ui_scope(h.model) is .None
+    assert h.find("$root/scopes/host/body/tracked").is_some()
+
+    // Remote clients ignore the shared host scope and use the paired host's
+    // actual usage records, never a local build inventory.
+    let remote_model = provide { std.sys.Host } { up_model(.Browser)? }
+    remote_model.usage_rail.inventory = up_catalog()
+    let remote_hosts: Vec<state.UsageHost> = [parent.clone()]
+    remote_model.usage_prefs_set_hosts(remote_hosts)
+    remote_model.usage_prefs_set_scope(.Some("parent"))
+    let wide = up_open(remote_model, 1280.0, 1600.0)
+    up_initial_read(mut wide, "[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}]")
+    assert usage_ui_scope(wide.model) is .None
+    assert wide.speak("$root/header/description").contains("Track provider quotas and estimated local cost.")
+    assert wide.find("$root/scopes/host/body/tracked").is_some()
+    assert wide.find("$root/scopes/host/body/selector").is_none()
+    assert !wide.speak("$root/scopes/host/head/title-row/badge/label").contains("Parent")
+    assert usage_ui_providers(wide.model).len() == 1u64 && usage_ui_providers(wide.model)[0].id == "alpha"
+    assert up_value(wide, "$root/scopes/device/display/group/visibility/control/action") == "1 / 1"
+    assert wide.speak("$root/scopes/host/body/tracked/rows/#0/top/text/title-row/name").contains("alpha")
+
+    let compact_model = provide { std.sys.Host } { up_model(.Browser)? }
+    compact_model.usage_rail.inventory = up_catalog()
+    let compact_hosts: Vec<state.UsageHost> = [parent.clone()]
+    compact_model.usage_prefs_set_hosts(compact_hosts)
+    compact_model.usage_prefs_set_scope(.Some("parent"))
+    let compact = up_open(compact_model, 390.0, 844.0)
+    up_initial_read(mut compact, "[]")
+    assert usage_ui_scope(compact.model) is .None
+    assert compact.find("$root/header/title-row/title").is_none()
+    assert compact.speak("$root/scopes/host/body/tracked/header/title-row/title").contains("TRACKED PROVIDERS")
+    assert compact.find("$root/scopes/host/body/selector").is_none()
+    assert compact.find("$root/scopes/host/body/refresh/group/interval/number/edit").is_some()
+    assert !compact.speak("$root/scopes/host/head/title-row/badge/label").contains("Parent")
+    assert usage_ui_providers(compact.model).is_empty()
+    assert up_value(compact, "$root/scopes/device/display/group/visibility/control/action") == "0 / 0"
+    assert compact.find("$root/scopes/host/body/tracked/empty/text").is_some()
+
+    let remote_native = provide { std.sys.Host } { up_model(.Desktop)? }
+    remote_native.usage_rail.inventory = up_catalog()
+    remote_native.remote_session = true
+    let native = up_open(remote_native, 1280.0, 1600.0)
+    up_initial_read(mut native, "[{\"providerId\":\"beta\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}]")
+    assert usage_ui_providers(native.model).len() == 1u64 && usage_ui_providers(native.model)[0].id == "beta"
+    assert up_value(native, "$root/scopes/device/display/group/visibility/control/action") == "1 / 1"
+}
+
+test "host picker model carries the current sentinel and encoded connection identities" {
+    let model = provide { std.sys.Host } { up_model(.Desktop)? }
+    model.usage_rail.inventory = up_catalog()
+    let parent = provide { std.sys.Host } { up_host("parent", "Parent", "online", true, true, state.UsageDataState {}, []) }
+    let environment = provide { std.sys.Host } { up_host("environment", "Environment", "online", true, true, state.UsageDataState {}, []) }
+    let named_current = provide { std.sys.Host } { up_host("current", "Current Host", "online", true, true, state.UsageDataState {}, []) }
+    let hosts: Vec<state.UsageHost> = [parent.clone(), environment.clone(), named_current.clone()]
+    model.usage_prefs_set_hosts(hosts)
+    let h = up_open(model, 1280.0, 1600.0)
+    let root = "surface/settings/detail/page/usage"
+    assert h.find("$root/scopes/host/body/selector").is_none()
+    let picker = h.model.usage_prefs_ui.host_picker
+    assert picker.data.len() == 4u64
+    let .Some(current) = picker.data.item(0) else { assert false; return }
+    assert current.key == "current" && current.label == "This host"
+    let .Some(parent_item) = picker.data.item(1) else { assert false; return }
+    assert parent_item.label == "Parent" && state.usage_host_decode(parent_item.key) is .Some(.Host { id: "parent" })
+    let .Some(environment_item) = picker.data.item(2) else { assert false; return }
+    assert environment_item.label == "Environment" && state.usage_host_decode(environment_item.key) is .Some(.Host { id: "environment" })
+    let .Some(named_item) = picker.data.item(3) else { assert false; return }
+    assert named_item.label == "Current Host" && state.usage_host_decode(named_item.key) is .Some(.Host { id: "current" })
+    assert picker.data.label("Usage host") == "This host"
+
+    h.model.usage_prefs_set_scope(.Some("environment"))
+    h.model.usage_prefs_sync_ui()
+    assert h.model.usage_prefs_ui.host_picker.data.label("Usage host") == "Environment"
+    h.model.usage_prefs_set_scope(.Some("current"))
+    h.model.usage_prefs_sync_ui()
+    assert usage_ui_scope(h.model) is .Some("current")
+    assert h.model.usage_prefs_ui.host_picker.data.label("Usage host") == "Current Host"
+    h.model.usage_prefs_set_scope(.None)
+    h.model.usage_prefs_sync_ui()
+    assert h.model.usage_prefs_ui.host_picker.data.label("Usage host") == "This host"
+}
+
+test "current host lists one flat row per profile without duplicate aliases" {
+    let model = provide { std.sys.Host } { up_model_usage(.Desktop, up_usage_json("[]"))? }
+    let base: Vec<state.UsageIdentity> = [state.UsageIdentity { id: "sample", label: "Sample" }]
+    let profiles: Vec<state.UsageIdentity> = [
+        state.UsageIdentity { id: "sample:work", label: "Sample Work" },
+        state.UsageIdentity { id: "sample:work", label: "Sample Work Duplicate" }
+    ]
+    model.usage_rail.inventory = base
+    model.connection.providers = [up_provider_agent("sample:work", "Sample Work")?]
+    model.usage_prefs_set_profiles(profiles)
+    let h = up_open(model, 1280.0, 1600.0)
+    up_initial_read(mut h, "[{\"providerId\":\"sample\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1},{\"providerId\":\"sample:work@native\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}]")
+    let root = "surface/settings/detail/page/usage"
+    let tracked = "$root/scopes/host/body/tracked"
+    assert h.speak("$tracked/header/title-row/badge/text").contains("2")
+    assert h.speak("$tracked/rows/#0/top/text/title-row/name").contains("Sample")
+    assert h.speak("$tracked/rows/#1/top/text/title-row/name").contains("Sample Work")
+    assert h.find("$tracked/rows/#2").is_none()
+    assert h.find("$tracked/more/trigger/action").is_none()
+    assert !h.speak(tracked).contains("SDK") && !h.speak(tracked).contains("ACP") && !h.speak(tracked).contains("Windows")
+}
+
+priv fn up_selected(surface: Surface, id: str, label: str, status: str, can_read: bool, can_refresh: bool,
+    snapshots_json: str, agents: Vec<state.Agent>, width: f32, height: f32) -> poraui.scene.Harness<Model, Msg>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let data = if snapshots_json.is_empty() { state.UsageDataState {} } else { up_data(snapshots_json)? }
+    let host = up_host(id, label, status, can_read, can_refresh, data, agents)
+    let m = up_model_usage(surface, up_usage_json("[]"))?
+    m.usage_prefs_set_scope(.Some(id.clone()))
+    let hosts: Vec<state.UsageHost> = [host]
+    m.usage_prefs_set_hosts(hosts)
+    up_open(m, width, height)
+}

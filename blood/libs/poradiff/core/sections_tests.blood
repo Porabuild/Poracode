@@ -1,0 +1,34 @@
+namespace poradiff
+
+test "mixed patches preserve physical rows, old and new names, language, hunk and byte boundaries" {
+    let a="diff --git a/a.ts b/a.ts\r\nindex 000..123\r\n--- a/a.ts\r\n+++ b/a.ts\r\n@@ -1 +1 @@\r\n-const old = 1\r\n+const next = 2\r\n"
+    let b="diff --git a/two words.py b/two words.py\n--- a/two words.py\t2020\n+++ /dev/null\n@@ -1 +0,0 @@\n-print('α')\n"
+    let c="--- /dev/null\n+++ b/new.ts\n@@ -0,0 +1 @@\n+const value = 2\n"
+    let source="$a$b$c"
+    let f=FileDiff.from_patch_series("",source.clone())?
+    assert f.sections.len()==3 && f.lines.len()==16 && f.hunks.len()==3
+    assert f.additions==2 && f.deletions==2 && f.source==source
+    assert f.sections[0].name=="a.ts" && f.sections[0].start_byte==0 && f.sections[0].end_byte==a.len()
+    assert f.sections[1].name=="two words.py" && f.sections[1].language=="python"
+    assert f.sections[1].first==7 && f.sections[1].end==12
+    assert f.sections[2].name=="new.ts" && f.sections[2].language=="typescript"
+    assert f.lines[15].text=="+const value = 2" && f.lines[15].after=="1"
+    assert f.lines[15].tokens.any {span=>span.tone==.Keyword}
+    assert f.section_file(0)?.source==a && f.section_file(1)?.source==b && f.section_file(2)?.source==c
+    assert (try f.section_file(3)).is_err()
+    assert (try f.hydrate(f.revision,"","")).is_err()
+    assert (try FileDiff.from_patch("",source.clone())).is_err()
+    assert (try FileDiff.from_patch_series("",source.clone(),Limits {lines:15})).is_err()
+}
+
+test "file markers inside active hunk lines do not split and metadata-only files preserve exact bytes" {
+    let a="diff --git a/a b/a\nold mode 100755\nnew mode 100644\n"
+    let b="diff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n--- old\n+++ new\n"
+    let f=FileDiff.from_patch_series("fallback","$a$b")?
+    assert f.sections.len()==2 && f.sections[0].name=="fallback" && f.sections[1].name=="b"
+    assert f.lines[7].kind==.Delete && f.lines[8].kind==.Add
+    assert f.lines[7].text=="--- old" && f.lines[8].text=="+++ new"
+    assert f.section_file(0)?.source==a && f.section_file(1)?.source==b
+    let empty=FileDiff.from_patch_series("","")?
+    assert empty.sections.is_empty() && empty.lines.is_empty()
+}

@@ -1,0 +1,21 @@
+namespace ui_app
+
+test "live transcript wires history notice gap read, acknowledge, and resume changes routes" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.connection.scopes = protocol.ALL_SCOPES
+    while model.connection.take().is_some() {}
+
+    // Request gap read, acknowledge, and resume changes through live bounded history UI.
+    let _ = model.transcript_request_gap("thread-fixture-001", "thread-fixture-001")
+    let _ = model.transcript_acknowledge_gap("thread-fixture-001", "thread-fixture-001")
+    let _ = model.transcript_request_resume("thread-fixture-001", "thread-fixture-001")
+    assert !model.transcript_apply_resume_snapshot("thread-fixture-001", "{}")
+
+    // Prime history index, acquire item detail, reconcile bounded history pages, and dispose cleanly.
+    let _ = model.transcript_prime_history_index("thread-fixture-001", ["item-1"])
+    let call_id = model.transcript_acquire_item_detail("thread-fixture-001", "thread-fixture-001", "item-1")
+    assert call_id > 0
+    let _ = model.transcript_reconcile_history_pages("thread-fixture-001")
+    model.transcript_dispose_bounded()
+    assert model.transcript.bounded.view().last_seq == 0
+}

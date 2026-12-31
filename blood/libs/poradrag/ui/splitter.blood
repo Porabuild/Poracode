@@ -1,0 +1,92 @@
+namespace poradrag.ui
+
+/// Logical hit and mark dimensions for a pointer and keyboard separator.
+/// Pass display-ready colors when compositing over a known surface.
+@derive(Copy)
+pub struct Grip {
+    pub thickness:f32=10.0
+    pub mark:f32=3.0
+    pub hover_length:f32=36.0
+    pub drag_length:f32=52.0
+    pub hover:Option<poraui.core.RgbaColor> = .None
+    pub down:Option<poraui.core.RgbaColor> = .None
+    pub disabled:bool=false
+    pub keyboard_focus:bool=false
+    /// Some hosts commit the last preview on blur or pointer cancellation.
+    pub commit_on_cancel:bool=false
+}
+
+/// Key of the real range owner. A vertical resize uses a horizontal bar.
+pub fn handle_id(parent:ui.Id,axis:poradrag.Axis) -> ui.Id {
+    parent.child(if axis==.Vertical {"split-vertical"} else {"split-horizontal"})
+}
+
+/// Resolve the movement axis from a committed control tree, independent
+/// of generated parent paths or a localized accessible name.
+pub fn handle_axis(tree:ui.engine.Decl,id:ui.Id) -> Option<poradrag.Axis> {
+    let .Some(child)=tree.find(id) else {return .None}
+    let parent=tree.parent[child.to_u64()].to_u64()
+    if parent>=child.to_u64() {return .None}
+    let root=tree.id[parent]
+    if handle_id(root,.Vertical)==id {return .Some(.Vertical)}
+    if handle_id(root,.Horizontal)==id {return .Some(.Horizontal)}
+    .None
+}
+
+/// Draw a single-tab-stop separator. Extent is the current full group
+/// size along the movement axis. Derive each preview from the original
+/// pointer, including moves outside the handle. Value is spoken text for
+/// hosts with no native range projection.
+pub fn splitter<Msg:std.Storable>(mut v:ui.View<Msg>,key:str,label:str,value:str,
+    split:poradrag.Split,extent:f32,t:poraui.theme.Theme,style:Grip,
+    send:(poradrag.SplitEvent)->Msg) {
+    let vertical=split.policy.axis==.Vertical
+    let size=ui.Sizing.Fixed(style.thickness)
+    let clear=ui.Color.clear()
+    let owner=handle_id(v.scope_id().child(key),split.policy.axis)
+    let hit=v.style(ui.Style {
+        color:.Some(clear),bg:.Some(clear),hover_bg:.Some(clear),pressed_bg:.Some(clear),pad:ui.Insets.zero(),
+        focus_for:if style.disabled {ui.Id.none()} else {owner}
+    })
+    let key_id=if vertical {"split-vertical"} else {"split-horizontal"}
+    v.stack(key,ui.Box {w:if vertical {.Fill} else {size},h:if vertical {size} else {.Fill}}) {mut v=>
+        let over=!style.disabled && (v.is_hovered(owner) || style.keyboard_focus || split.dragging)
+        v.button_box(key_id,label,.Fill,.Fill,hit,send(.Finish))
+        v.describe(if style.disabled {ui.DISABLED} else {0u8},value)
+        v.describe_range(split.percent.to_f32(),split.policy.minimum.to_f32(),
+            (100.0-split.policy.minimum).to_f32(),!style.disabled)
+        if !style.disabled {
+            v.on_drag {e=>
+                let event:poradrag.SplitEvent=match e.kind {
+                    .Start=>.Start
+                    .Move=>.Drag {delta:if vertical {e.dy.to_f64()} else {e.dx.to_f64()},extent:extent.to_f64()}
+                    .End=>.Finish
+                    .Cancel=>if style.commit_on_cancel {.Finish} else {.Cancel}
+                }
+                .Some(send(event))
+            }
+            if vertical {
+                v.on_key(.Up,ui.Mods {},send(.Key(.Up)))
+                v.on_key(.Down,ui.Mods {},send(.Key(.Down)))
+            } else {
+                v.on_key(.Left,ui.Mods {},send(.Key(.Left)))
+                v.on_key(.Right,ui.Mods {},send(.Key(.Right)))
+            }
+            v.on_key(.Home,ui.Mods {},send(.Key(.Home)))
+            v.on_key(.End,ui.Mods {},send(.Key(.End)))
+            if split.dragging {v.on_key(.Escape,ui.Mods {},send(.Cancel))}
+        }
+        if over {
+            let ink=if split.dragging {style.down??t.foreground} else {style.hover??t.muted}
+            let length=ui.Sizing.Fixed(if split.dragging {style.drag_length} else {style.hover_length})
+            let thickness=ui.Sizing.Fixed(style.mark)
+            v.row("content",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center}) {mut v=>
+                v.decorative()
+                v.rect("mark",ui.Box {
+                    w:if vertical {length} else {thickness},h:if vertical {thickness} else {length},
+                    style:v.style(ui.Style {bg:.Some(poraui.ink(ink)),radius:style.mark})
+                })
+            }
+        }
+    }
+}

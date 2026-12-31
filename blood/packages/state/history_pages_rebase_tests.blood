@@ -1,0 +1,1563 @@
+namespace state
+
+priv const HP_RB_MIB: u64 = 1024 * 1024
+
+priv fn hp_rb_row_id(index: u64) -> str { "row-${index}" }
+
+priv fn hp_rb_goal_json(id: str, action: str, objective: str, tokens_used: u64) -> str {
+    let payload = if tokens_used > 0u64 {
+        "{\"action\":${std.json.encode(action)},\"objective\":${std.json.encode(objective)},\"tokensUsed\":$tokens_used}"
+    } else {
+        "{\"action\":${std.json.encode(action)},\"objective\":${std.json.encode(objective)}}"
+    }
+    "{\"id\":${std.json.encode(id)},\"type\":\"goal\",\"state\":\"completed\",\"payload\":$payload,\"streams\":{}}"
+}
+
+priv fn hp_rb_handoff_json(id: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"type\":\"provider_handoff\",\"state\":\"completed\",\"payload\":{},\"streams\":{}}"
+}
+
+priv fn hp_rb_assistant_json(id: str, text: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"type\":\"assistant_message\",\"state\":\"completed\",\"payload\":{},\"streams\":{\"assistant_text\":${std.json.encode(text)}}}"
+}
+
+priv fn hp_rb_reasoning_json(id: str, text: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"type\":\"reasoning\",\"state\":\"completed\",\"payload\":{},\"streams\":{\"reasoning_text\":${std.json.encode(text)}}}"
+}
+
+priv fn hp_rb_rows(from: u64, to: u64) -> Vec<str> {
+    let rows: Vec<str> = []
+    if from <= to {
+        for index in from..=to { rows.push(br_row_item(index)) }
+    }
+    move rows
+}
+
+priv fn hp_rb_row_ids(from: u64, to: u64) -> Vec<str> {
+    let ids: Vec<str> = []
+    if from <= to {
+        for index in from..=to { ids.push(hp_rb_row_id(index)) }
+    }
+    move ids
+}
+
+priv fn hp_rb_expected(from: u64, to: u64) -> Vec<str> {
+    let ids: Vec<str> = ["goal"]
+    if from <= to {
+        for index in from..=to { ids.push(hp_rb_row_id(index)) }
+    }
+    move ids
+}
+
+priv fn hp_rb_snapshot_json(id: str, status: str, seq: u64, cursor: Option<u64>,
+    items: Vec<str>) -> str {
+    br_snapshot(id, status, seq, cursor, items, [], true, .None)
+}
+
+priv fn hp_rb_apply_with_seq(mut state: HistoryPagesState, mut store: ChatWindowStore,
+    mut bstore: BoundedHistoryStore, mut c: Connection, id: str, status: str,
+    seq: u64, cursor: Option<u64>, items: Vec<str>,
+    last_seen: Option<u64>) -> HistoryPagesApplyResult {
+    let json = hp_rb_snapshot_json(id, status, seq, cursor, items)
+    let .Some(snapshot) = history_pages_parse_snapshot(json, c.nonce) else {
+        assert false
+        return HistoryPagesApplyResult {}
+    }
+    history_pages_apply_snapshot(mut state, mut store, mut bstore, mut c, snapshot,
+        HistoryPagesSnapshotOptions { from_server: true, last_seen_event_seq: last_seen })
+}
+
+priv fn hp_rb_apply(mut state: HistoryPagesState, mut store: ChatWindowStore,
+    mut bstore: BoundedHistoryStore, mut c: Connection, id: str, status: str,
+    seq: u64, cursor: Option<u64>, items: Vec<str>) -> HistoryPagesApplyResult {
+    hp_rb_apply_with_seq(mut state, mut store, mut bstore, mut c, id, status, seq,
+        cursor, items, .None)
+}
+
+priv fn hp_rb_ids(store: ChatWindowStore, id: str) -> Vec<str> {
+    let .Some(thread) = store.threads.get_cloned(id) else { return [] }
+    thread.item_ids.clone()
+}
+
+priv fn hp_rb_grow(mut store: ChatWindowStore, thread_id: str) {
+    let .Some(thread) = store.threads.get_cloned(thread_id) else { return }
+    let ids: Vec<str> = thread.item_ids.clone()
+    let items = thread.items.clone()
+    let text = std.text.repeat("x", HP_RB_MIB / 4u64)
+    let payload = "{\"role\":\"assistant\",\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]}"
+    for index in 0..32u64 {
+        let id = "large-${index}"
+        let item = ChatWindowItem {
+            id: id.clone()
+            item_type: "assistant_message"
+            state: "completed"
+            payload_json: payload.clone()
+        }
+        ids.push(id.clone())
+        items.insert(id, item)
+    }
+    let next_thread = ChatWindowThreadRuntime {
+        thread_id: thread_id.clone()
+        item_ids: ids
+        items: items
+        structural_version: thread.structural_version + 1
+    }
+    store.threads.insert(thread_id.clone(), next_thread)
+}
+
+priv fn hp_rb_set_goal_payload(mut store: ChatWindowStore, thread_id: str, item_id: str,
+    action: str, objective: str, tokens_used: u64) {
+    let .Some(thread) = store.threads.get_cloned(thread_id) else { return }
+    let .Some(item) = thread.items.get_cloned(item_id.clone()) else { return }
+    let payload = if tokens_used > 0u64 {
+        "{\"action\":${std.json.encode(action)},\"objective\":${std.json.encode(objective)},\"tokensUsed\":$tokens_used}"
+    } else {
+        "{\"action\":${std.json.encode(action)},\"objective\":${std.json.encode(objective)}}"
+    }
+    item.payload_json = payload
+    thread.items.insert(item_id.clone(), item.clone())
+    store.threads.insert(thread_id.clone(), thread)
+}
+
+priv fn hp_rb_store_items_only(mut store: ChatWindowStore, c: Connection, id: str,
+    items_json: Vec<str>) {
+    let json = br_snapshot(id, "idle", 1u64, .None, items_json, [], true, .None)
+    let .Some(snapshot) = history_pages_parse_snapshot(json, c.nonce) else {
+        assert false
+        return
+    }
+    let thread = history_pages_store_thread_items(id, snapshot.items)
+    history_pages_store_thread(mut store, thread)
+}
+
+priv fn hp_rb_bound(mut state: HistoryPagesState, mut store: ChatWindowStore,
+    thread_id: str, now_ms: u64) -> HistoryPagesWindowResult {
+    history_pages_bound_thread_window(mut state, mut store, thread_id,
+        HistoryPagesWindowContext {}, now_ms)
+}
+
+priv fn hp_rb_view_text(store: ChatWindowStore, id: str, item_id: str) -> str {
+    let .Some(thread) = store.threads.get_cloned(id) else { return "" }
+    let .Some(item) = thread.items.get_cloned(item_id) else { return "" }
+    item.streams.assistant_text.clone()
+}
+
+priv fn hp_rb_existing_item_json(store: ChatWindowStore, id: str, item_id: str) -> str {
+    let .Some(thread) = store.threads.get_cloned(id) else { return "{}" }
+    let .Some(item) = thread.items.get_cloned(item_id) else { return "{}" }
+    "{\"id\":${std.json.encode(item.id)},\"type\":${std.json.encode(item.item_type)},\"state\":${std.json.encode(item.state)},\"payload\":${item.payload_json},\"streams\":{\"assistant_text\":${std.json.encode(item.streams.assistant_text)}}}"
+}
+
+priv fn hp_rb_count_id(ids: [str], needle: str) -> u64 {
+    let count = 0u64
+    for id in ids { if id == needle { count += 1u64 } }
+    count
+}
+
+test "history pages: preserves the actual older ordinary span and cursor through a sparse-goal snapshot replacement" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-1"
+    let snapshot1: Vec<str> = [br_goal_item()]
+    for row in hp_rb_rows(80u64, 150u64) { snapshot1.push(row.clone()) }
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .Some(80u64), snapshot1).installed
+    assert hp_rb_ids(store, id) == hp_rb_expected(80u64, 150u64)
+    let generation = history_pages_boundary(state, id).generation
+    let prev_row80 = hp_rb_view_text(store, id, "row-80")
+    let snapshot2: Vec<str> = [br_goal_item()]
+    for row in hp_rb_rows(120u64, 160u64) { snapshot2.push(row.clone()) }
+    let result2 = hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 2u64,
+        .Some(120u64), snapshot2)
+    assert result2.installed
+    assert hp_rb_ids(store, id) == hp_rb_expected(80u64, 160u64)
+    assert hp_rb_view_text(store, id, "row-80") == prev_row80
+    assert history_pages_boundary(state, id).position == .At(80u64)
+    assert history_pages_boundary(state, id).generation != generation
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "thread-history-items"
+    assert request.path.contains("beforePosition=80")
+    assert c.accept(request, 200, br_items_page(hp_rb_rows(40u64, 79u64),
+        .Some(40u64), true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    assert hp_rb_ids(store, id) == hp_rb_expected(40u64, 160u64)
+}
+
+test "history pages: relocates a sparse goal once on canonical overlap and preserves a late live update's object" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-2"
+    let snapshot1: Vec<str> = [br_goal_item()]
+    for row in hp_rb_rows(80u64, 82u64) { snapshot1.push(row.clone()) }
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .Some(80u64), snapshot1).installed
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request1) = c.take() else { assert false; return }
+    assert c.accept(request1, 200, br_items_page(hp_rb_rows(40u64, 79u64),
+        .Some(40u64), true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    assert hp_rb_ids(store, id) == hp_rb_expected(40u64, 82u64)
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request2) = c.take() else { assert false; return }
+    hp_rb_set_goal_payload(mut store, id, "goal", "updated", "Keep going", 45u64)
+    let page2: Vec<str> = [br_test_item("before-goal", "older"), br_goal_item()]
+    for row in hp_rb_rows(11u64, 39u64) { page2.push(row.clone()) }
+    assert c.accept(request2, 200, br_items_page(page2, .Some(5u64), true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    let expected2: Vec<str> = ["before-goal", "goal"]
+    for id_value in hp_rb_row_ids(11u64, 82u64) { expected2.push(id_value.clone()) }
+    assert hp_rb_ids(store, id) == expected2
+    assert history_pages_boundary(state, id).sparse_control_ids.is_empty()
+    let .Some(thread) = store.threads.get_cloned(id) else { assert false; return }
+    let .Some(goal) = thread.items.get_cloned("goal") else { assert false; return }
+    assert history_pages_json_str(goal.payload_json, "action") == "updated"
+    assert (history_pages_json_number(goal.payload_json, "tokensUsed") ?? 0.0) == 45.0
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request3) = c.take() else { assert false; return }
+    assert c.accept(request3, 200, br_items_page([hp_rb_assistant_json("oldest", "old")],
+        .None, true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    let ids = hp_rb_ids(store, id)
+    assert ids[0] == "oldest" && ids[1] == "before-goal" && ids[2] == "goal"
+    assert hp_rb_count_id(ids.view_of(), "goal") == 1u64
+}
+
+test "history pages: keeps a cleared constant goal authoritative across trimming and canonical older goals" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-3"
+    let snapshot1: Vec<str> = [br_goal_item()]
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .Some(20u64), snapshot1).installed
+    hp_rb_set_goal_payload(mut store, id, "goal", "cleared", "Keep going", 0u64)
+    hp_rb_grow(mut store, id)
+    let bounded = hp_rb_bound(mut state, mut store, id, 5001u64)
+    assert bounded.removed_ids.len() > 0u64
+    let ids = hp_rb_ids(store, id)
+    assert ids.contains("goal")
+    assert history_pages_goal_dock_source(state, store, id).is_none()
+    let first_ordinary = ids[1].clone()
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.path.contains("beforePosition=9007199254740991")
+    let page: Vec<str> = [
+        hp_rb_goal_json("old-goal", "set", "Previous", 0u64),
+        br_goal_item(),
+        hp_rb_existing_item_json(store, id, first_ordinary)
+    ]
+    assert c.accept(request, 200, br_items_page(page, .None, true, ""), "")
+    // A goal-only page adds no visible row and has nextCursor null, so the
+    // reference loadOlderThreadRuntimeItems resolves false after prepending
+    // (chatRuntimePersister.ts load loop) rather than reporting Loaded.
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Exhausted
+    let after = hp_rb_ids(store, id)
+    assert after[0] == "old-goal" && after[1] == "goal"
+    assert history_pages_goal_dock_source(state, store, id).is_none()
+}
+
+test "history pages: does not resurrect a previous-era goal when both it and its visible handoff have been evicted" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-4"
+    let snapshot1: Vec<str> = [br_goal_item(), hp_rb_handoff_json("handoff")]
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .Some(5u64), snapshot1).installed
+    hp_rb_grow(mut store, id)
+    let _ = hp_rb_bound(mut state, mut store, id, 5001u64)
+    let ids = hp_rb_ids(store, id)
+    assert !ids.contains("goal") && !ids.contains("handoff")
+    let retained: Vec<str> = []
+    for retained_id in ids.view_of() {
+        retained.push(hp_rb_existing_item_json(store, id, retained_id))
+    }
+    let snapshot2: Vec<str> = [br_goal_item()]
+    for item in retained { snapshot2.push(item.clone()) }
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 2u64,
+        .Some(100u64), snapshot2).installed
+    assert !hp_rb_ids(store, id).contains("goal")
+    assert history_pages_goal_dock_source(state, store, id).is_none()
+    let first_retained = hp_rb_ids(store, id)[0].clone()
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    let page: Vec<str> = [
+        br_goal_item(),
+        hp_rb_handoff_json("handoff"),
+        hp_rb_existing_item_json(store, id, first_retained)
+    ]
+    assert c.accept(request, 200, br_items_page(page, .None, true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    let after = hp_rb_ids(store, id)
+    assert after[0] == "goal" && after[1] == "handoff"
+    assert history_pages_goal_dock_source(state, store, id).is_none()
+}
+
+test "history pages: keeps the latest goal after a handoff authoritative when older eras are recovered" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-5"
+    let snapshot1: Vec<str> = [
+        hp_rb_goal_json("previous-goal", "set", "Previous era", 0u64),
+        hp_rb_handoff_json("handoff"),
+        br_goal_item()
+    ]
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .None, snapshot1).installed
+    hp_rb_grow(mut store, id)
+    let _ = hp_rb_bound(mut state, mut store, id, 5001u64)
+    let ids = hp_rb_ids(store, id)
+    assert !ids.contains("handoff") && !ids.contains("previous-goal")
+    assert history_pages_goal_dock_source(state, store, id) == .Some("goal")
+    let first = ids[1].clone()
+    let page: Vec<str> = [
+        hp_rb_goal_json("previous-goal", "set", "Previous era", 0u64),
+        hp_rb_handoff_json("handoff"),
+        br_goal_item(),
+        hp_rb_assistant_json("intervening", "intervening"),
+        hp_rb_existing_item_json(store, id, first)
+    ]
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 200, br_items_page(page, .None, true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    let after = hp_rb_ids(store, id)
+    assert after[0] == "previous-goal" && after[1] == "handoff" &&
+        after[2] == "goal" && after[3] == "intervening"
+    assert history_pages_goal_dock_source(state, store, id) == .Some("goal")
+}
+
+priv fn hp_rb_locate_discovered(side: str, mut c:Connection) {
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-6"
+    let old_rows: Vec<str> = [br_goal_item()]
+    for row in hp_rb_rows(80u64, 84u64) { old_rows.push(row.clone()) }
+    old_rows.push(hp_rb_handoff_json("handoff"))
+    for row in hp_rb_rows(86u64, 150u64) { old_rows.push(row.clone()) }
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .Some(80u64), old_rows).installed
+    let row80_text = hp_rb_view_text(store, id, "row-80")
+    let second: Vec<str> = [hp_rb_goal_json("discovered", "set", "Keep going", 0u64)]
+    for row in hp_rb_rows(120u64, 160u64) { second.push(row.clone()) }
+    let result = hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 2u64,
+        .Some(120u64), second)
+    assert result.installed && result.unlocated
+    assert history_pages_boundary(state, id).unlocated_control is .Some(control) &&
+        control.id == "discovered"
+    assert history_pages_goal_dock_source(state, store, id).is_none()
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "thread-history-items" &&
+        request.path.contains("beforePosition=120")
+    hp_rb_set_goal_payload(mut store, id, "discovered", "updated", "Keep going", 55u64)
+    let page: Vec<str> = []
+    if side == "before" {
+        page.push(hp_rb_goal_json("discovered", "set", "Keep going", 0u64))
+        for row in hp_rb_rows(80u64, 84u64) { page.push(row.clone()) }
+        page.push(hp_rb_handoff_json("handoff"))
+        for row in hp_rb_rows(86u64, 119u64) { page.push(row.clone()) }
+    } else {
+        for row in hp_rb_rows(90u64, 99u64) { page.push(row.clone()) }
+        page.push(hp_rb_goal_json("discovered", "set", "Keep going", 0u64))
+        for row in hp_rb_rows(100u64, 119u64) { page.push(row.clone()) }
+    }
+    assert c.accept(request, 200, br_items_page(page, .Some(60u64), true, ""), "")
+    assert history_pages_align_step(mut state, mut bstore, mut store, mut c, id) == .Found
+    assert history_pages_boundary(state, id).unlocated_control.is_none()
+    assert history_pages_boundary(state, id).position == .At(80u64)
+    assert hp_rb_view_text(store, id, "row-80") == row80_text
+    let ids = hp_rb_ids(store, id)
+    let without: Vec<str> = []
+    for value in ids.view_of() {
+        if value != "discovered" { without.push(value.clone()) }
+    }
+    let expected: Vec<str> = ["goal"]
+    for index in 80u64..=84u64 { expected.push(hp_rb_row_id(index)) }
+    expected.push("handoff")
+    for index in 86u64..=160u64 { expected.push(hp_rb_row_id(index)) }
+    assert without == expected
+    let .Some(discovered_at) = ids.find_index { value => value == "discovered" } else {
+        assert false
+        return
+    }
+    let anchor = if side == "before" { "row-80" } else { "row-100" }
+    let .Some(anchor_at) = ids.find_index { value => value == anchor } else {
+        assert false
+        return
+    }
+    assert discovered_at < anchor_at
+    if side == "before" {
+        assert history_pages_goal_dock_source(state, store, id).is_none()
+    } else {
+        assert history_pages_goal_dock_source(state, store, id) == .Some("discovered")
+    }
+    let .Some(thread) = store.threads.get_cloned(id) else { assert false; return }
+    let .Some(goal) = thread.items.get_cloned("discovered") else { assert false; return }
+    assert history_pages_json_str(goal.payload_json, "action") == "updated"
+    assert (history_pages_json_number(goal.payload_json, "tokensUsed") ?? 0.0) == 55.0
+}
+
+test "history pages: locates a newly discovered snapshot goal before a retained handoff without losing reader pages" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    hp_rb_locate_discovered("before",mut c)
+}
+
+test "history pages: locates a newly discovered snapshot goal after a retained handoff without losing reader pages" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    hp_rb_locate_discovered("after",mut c)
+}
+
+test "history pages: does not treat an unlocated goal from a superseded snapshot as source-order evidence" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-7"
+    let snapshot1: Vec<str> = [br_goal_item()]
+    for row in hp_rb_rows(80u64, 150u64) { snapshot1.push(row.clone()) }
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .Some(80u64), snapshot1).installed
+    let discovered_json = hp_rb_goal_json("discovered", "set", "Keep going", 0u64)
+    let snapshot2: Vec<str> = [discovered_json.clone()]
+    for row in hp_rb_rows(120u64, 160u64) { snapshot2.push(row.clone()) }
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 2u64,
+        .Some(120u64), snapshot2).unlocated
+    let .Some(old_request) = c.take() else { assert false; return }
+    let snapshot3: Vec<str> = [discovered_json.clone()]
+    for row in hp_rb_rows(125u64, 165u64) { snapshot3.push(row.clone()) }
+    let result3 = hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 3u64,
+        .Some(125u64), snapshot3)
+    assert result3.installed && result3.unlocated
+    let ids_before_stale = hp_rb_ids(store, id)
+    assert c.accept(old_request, 200, br_items_page([
+        discovered_json.clone(), br_row_item(80u64)
+    ], .Some(10u64), true, ""), "")
+    assert history_pages_boundary(state, id).unlocated_control is .Some(control) &&
+        control.id == "discovered"
+    assert hp_rb_ids(store, id) == ids_before_stale
+    let .Some(new_request) = c.take() else { assert false; return }
+    assert new_request.path.contains("beforePosition=125")
+    assert c.accept(new_request, 200, br_items_page([
+        br_row_item(99u64), discovered_json, br_row_item(100u64)
+    ], .Some(90u64), true, ""), "")
+    assert history_pages_align_step(mut state, mut bstore, mut store, mut c, id) == .Found
+    let ids_after = hp_rb_ids(store, id)
+    let .Some(discovered_at) = ids_after.find_index { value => value == "discovered" } else {
+        assert false
+        return
+    }
+    let .Some(row100_at) = ids_after.find_index { value => value == "row-100" } else {
+        assert false
+        return
+    }
+    assert discovered_at + 1u64 == row100_at
+    assert history_pages_boundary(state, id).position == .At(80u64)
+}
+
+test "history pages: yields a long control lookup and leaves a rejected location retryable without showing an older goal" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-8"
+    let snapshot1: Vec<str> = [br_goal_item()]
+    for row in hp_rb_rows(80u64, 150u64) { snapshot1.push(row.clone()) }
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .Some(80u64), snapshot1).installed
+    let discovered_json = hp_rb_goal_json("discovered", "set", "Keep going", 0u64)
+    let snapshot2: Vec<str> = [discovered_json.clone()]
+    for row in hp_rb_rows(120u64, 160u64) { snapshot2.push(row.clone()) }
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 2u64,
+        .Some(120u64), snapshot2).unlocated
+    let cursor = 120u64
+    let reads = 0u64
+    while reads < 16u64 {
+        let .Some(request) = c.take() else { assert false; return }
+        assert request.operation == "thread-history-items"
+        assert request.path.contains("beforePosition=${cursor}")
+        reads += 1u64
+        let next = cursor - 1u64
+        assert c.accept(request, 200, br_items_page([
+            br_test_item("unloaded-${reads}", "u")
+        ], .Some(next), true, ""), "")
+        cursor = next
+        let step = history_pages_align_step(mut state, mut bstore, mut store, mut c, id)
+        if reads < 16u64 { assert step == .Pending }
+        else { assert step == .Progress }
+    }
+    assert c.take().is_none()
+    assert history_pages_goal_dock_source(state, store, id).is_none()
+    assert history_pages_align_continue(mut state, mut bstore, mut c, id) == .Pending
+    let .Some(request17) = c.take() else { assert false; return }
+    assert request17.path.contains("beforePosition=104")
+    reads += 1u64
+    let mut_cursor = cursor
+    let next17 = mut_cursor - 1u64
+    assert c.accept(request17, 200, br_items_page([
+        br_test_item("unloaded-17", "u")
+    ], .Some(next17), true, ""), "")
+    cursor = next17
+    assert history_pages_align_step(mut state, mut bstore, mut store, mut c, id) == .Pending
+    let .Some(request18) = c.take() else { assert false; return }
+    assert request18.path.contains("beforePosition=103")
+    reads += 1u64
+    assert c.accept(request18, 503, br_error_body("unavailable"), "")
+    assert history_pages_align_step(mut state, mut bstore, mut store, mut c, id) == .Failed
+    assert history_pages_boundary(state, id).position == .At(80u64)
+    assert history_pages_goal_dock_source(state, store, id).is_none()
+    assert history_pages_align_start(mut state, mut bstore, mut c, store, id) == .Pending
+    let .Some(retry) = c.take() else { assert false; return }
+    assert retry.path.contains("beforePosition=120")
+    assert c.accept(retry, 200, br_items_page([
+        br_row_item(99u64), discovered_json, br_row_item(100u64)
+    ], .Some(90u64), true, ""), "")
+    assert history_pages_align_step(mut state, mut bstore, mut store, mut c, id) == .Found
+    assert history_pages_goal_dock_source(state, store, id) == .Some("discovered")
+    let ids = hp_rb_ids(store, id)
+    let .Some(discovered_at) = ids.find_index { value => value == "discovered" } else {
+        assert false
+        return
+    }
+    let .Some(row100_at) = ids.find_index { value => value == "row-100" } else {
+        assert false
+        return
+    }
+    assert discovered_at + 1u64 == row100_at
+    assert reads == 18u64
+}
+
+test "history pages: rejects a pending pre-snapshot read even when the ordinary overlap and reader cursor survive" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-9"
+    let snapshot1: Vec<str> = [br_goal_item()]
+    for row in hp_rb_rows(80u64, 90u64) { snapshot1.push(row.clone()) }
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .Some(80u64), snapshot1).installed
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(old_request) = c.take() else { assert false; return }
+    let snapshot2: Vec<str> = [br_goal_item()]
+    for row in hp_rb_rows(85u64, 95u64) { snapshot2.push(row.clone()) }
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 2u64,
+        .Some(85u64), snapshot2).installed
+    assert c.accept(old_request, 200, br_items_page([br_test_item("stale", "stale")],
+        .Some(1u64), true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Cancelled
+    let ids = hp_rb_ids(store, id)
+    assert !ids.contains("stale")
+    assert history_pages_boundary(state, id).position == .At(80u64)
+}
+
+test "history pages: does not let a stale snapshot replace either the cursor or its installation generation" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-10"
+    let snapshot1: Vec<str> = [br_goal_item()]
+    for row in hp_rb_rows(80u64, 90u64) { snapshot1.push(row.clone()) }
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 10u64,
+        .Some(80u64), snapshot1).installed
+    let generation = history_pages_boundary(state, id).generation
+    let snapshot2: Vec<str> = [br_goal_item()]
+    for row in hp_rb_rows(120u64, 125u64) { snapshot2.push(row.clone()) }
+    let result = hp_rb_apply_with_seq(mut state, mut store, mut bstore, mut c, id, "idle", 5u64,
+        .Some(120u64), snapshot2, .Some(10u64))
+    assert !result.installed && result.stale && result.declined_newer_live_tail
+    assert history_pages_boundary(state, id).generation == generation
+    assert history_pages_boundary(state, id).position == .At(80u64)
+    assert hp_rb_ids(store, id) == hp_rb_expected(80u64, 90u64)
+    let .Some(tail) = bounded_reads_read_tail(mut bstore, c, id) else {
+        assert false
+        return
+    }
+    assert tail.snapshot_seq == 10u64
+    assert tail.cursor.is_none()
+    assert tail.proof_reads == protocol.READS
+}
+
+test "history pages: initializes recoverable paging when live items beat a shorter first active snapshot" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-11"
+    hp_rb_store_items_only(mut store, c, id, hp_rb_rows(80u64, 81u64))
+    let live_text = hp_rb_view_text(store, id, "row-81")
+    let snapshot: Vec<str> = [br_row_item(80u64)]
+    let result = hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "working", 1u64,
+        .Some(80u64), snapshot)
+    assert !result.installed && result.declined_newer_live_tail
+    assert history_pages_boundary(state, id).hydrated
+    assert history_pages_boundary(state, id).needs_rebase
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.path.contains("beforePosition=9007199254740991")
+    let page: Vec<str> = []
+    for row in hp_rb_rows(79u64, 81u64) { page.push(row.clone()) }
+    assert c.accept(request, 200, br_items_page(page, .Some(78u64), true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    assert hp_rb_ids(store, id) == hp_rb_row_ids(79u64, 81u64)
+    assert hp_rb_view_text(store, id, "row-81") == live_text
+}
+
+test "history pages: keeps an active live goal clear when an unsequenced sparse snapshot only covers ordinary text" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-12"
+    let snapshot1: Vec<str> = [br_goal_item()]
+    for row in hp_rb_rows(80u64, 90u64) { snapshot1.push(row.clone()) }
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .Some(80u64), snapshot1).installed
+    hp_rb_set_goal_payload(mut store, id, "goal", "cleared", "Keep going", 0u64)
+    let snapshot2: Vec<str> = [br_goal_item()]
+    for row in hp_rb_rows(85u64, 90u64) { snapshot2.push(row.clone()) }
+    let result = hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "working", 2u64,
+        .Some(85u64), snapshot2)
+    assert !result.installed
+    let .Some(thread) = store.threads.get_cloned(id) else { assert false; return }
+    let .Some(goal) = thread.items.get_cloned("goal") else { assert false; return }
+    assert history_pages_json_str(goal.payload_json, "action") == "cleared"
+    assert history_pages_goal_dock_source(state, store, id).is_none()
+}
+
+test "history pages: uses the authoritative cursor when only the hidden goal overlaps a disjoint snapshot" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-13"
+    let snapshot1: Vec<str> = [br_goal_item()]
+    for row in hp_rb_rows(80u64, 90u64) { snapshot1.push(row.clone()) }
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .Some(80u64), snapshot1).installed
+    let snapshot2: Vec<str> = [br_goal_item()]
+    for row in hp_rb_rows(120u64, 125u64) { snapshot2.push(row.clone()) }
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 2u64,
+        .Some(120u64), snapshot2).installed
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.path.contains("beforePosition=120")
+    assert c.accept(request, 200, br_items_page(hp_rb_rows(91u64, 119u64),
+        .Some(91u64), true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    assert hp_rb_ids(store, id) == hp_rb_expected(91u64, 125u64)
+}
+
+test "history pages: cooperatively skips fully filtered pages until older visible history is available" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-14"
+    let snapshot: Vec<str> = [br_goal_item(), hp_rb_assistant_json("tail", "tail")]
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .Some(100u64), snapshot).installed
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let cursor = 100u64
+    let reads = 0u64
+    let outcome: HistoryPagesLoadOutcome = .Pending
+    while reads < 19u64 {
+        let .Some(request) = c.take() else { assert false; return }
+        reads += 1u64
+        assert request.operation == "thread-history-items"
+        if reads <= 18u64 {
+            let next = cursor - 1u64
+            assert c.accept(request, 200, br_items_page([
+                hp_rb_reasoning_json("empty-${reads}", "   ")
+            ], .Some(next), true, ""), "")
+            cursor = next
+            let step = history_pages_load_step(mut state, mut bstore, mut store, mut c, id)
+            if reads == 16u64 {
+                assert step == .Progress
+                assert c.take().is_none()
+                assert history_pages_load_continue(mut state, mut bstore, mut c,
+                    mut store, id) == .Pending
+            } else {
+                assert step == .Pending
+            }
+        } else {
+            assert c.accept(request, 200, br_items_page([
+                hp_rb_assistant_json("visible-older", "older")
+            ], .None, true, ""), "")
+            outcome = history_pages_load_step(mut state, mut bstore, mut store, mut c, id)
+        }
+    }
+    assert reads == 19u64
+    assert outcome == .Loaded
+    assert hp_rb_ids(store, id) == ["goal", "visible-older", "tail"]
+}
+
+test "history pages: continues over duplicate-only canonical pages without reporting an invisible success" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-15"
+    let snapshot: Vec<str> = [br_goal_item(), hp_rb_assistant_json("tail", "tail")]
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .Some(100u64), snapshot).installed
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request1) = c.take() else { assert false; return }
+    assert c.accept(request1, 200, br_items_page([
+        hp_rb_assistant_json("tail", "tail")
+    ], .Some(99u64), true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Pending
+    let .Some(request2) = c.take() else { assert false; return }
+    assert c.accept(request2, 200, br_items_page([
+        hp_rb_assistant_json("older", "older")
+    ], .None, true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    assert hp_rb_ids(store, id) == ["goal", "older", "tail"]
+    assert c.take().is_none()
+}
+
+test "history pages: keeps canonical scan progress retryable after rejection without installing partial pages" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-boundary-16"
+    let snapshot: Vec<str> = [br_goal_item()]
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .Some(1u64), snapshot).installed
+    hp_rb_grow(mut store, id)
+    let _ = hp_rb_bound(mut state, mut store, id, 5001u64)
+    let before = hp_rb_ids(store, id)
+    assert before.len() > 1u64
+    let boundary_id = before[1].clone()
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request1) = c.take() else { assert false; return }
+    assert request1.path.contains("beforePosition=9007199254740991")
+    assert c.accept(request1, 200, br_items_page([
+        hp_rb_assistant_json("newer", "newer")
+    ], .Some(99u64), true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Pending
+    let .Some(request2) = c.take() else { assert false; return }
+    assert request2.path.contains("beforePosition=99")
+    assert c.accept(request2, 503, br_error_body("temporary"), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Failed
+    assert hp_rb_ids(store, id) == before
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request3) = c.take() else { assert false; return }
+    assert request3.path.contains("beforePosition=99")
+    assert c.accept(request3, 200, br_items_page([
+        hp_rb_assistant_json("restored", "restored"),
+        hp_rb_existing_item_json(store, id, boundary_id)
+    ], .Some(90u64), true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    let after = hp_rb_ids(store, id)
+    assert after[0] == "goal" && after[1] == "restored"
+    let _ = hp_rb_bound(mut state, mut store, id, 10002u64)
+    assert hp_rb_ids(store, id).contains("restored")
+}
+
+test "history pages: preserves detailsDeferred and keeps deferred tool rows discrete on hydration" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-details-deferred"
+    let snapshot: Vec<str> = [br_goal_item(), hp_rb_assistant_json("tail", "tail")]
+    assert hp_rb_apply(mut state, mut store, mut bstore, mut c, id, "idle", 1u64,
+        .Some(100u64), snapshot).installed
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    let deferred = "{\"id\":\"deferred\",\"type\":\"tool_call\",\"state\":\"completed\",\"payload\":{\"name\":\"Read\",\"status\":\"success\"},\"streams\":{},\"detailsDeferred\":true}"
+    let normal1 = "{\"id\":\"normal1\",\"type\":\"tool_call\",\"state\":\"completed\",\"payload\":{\"name\":\"Read\",\"status\":\"success\"},\"streams\":{}}"
+    let normal2 = "{\"id\":\"normal2\",\"type\":\"tool_call\",\"state\":\"completed\",\"payload\":{\"name\":\"Read\",\"status\":\"success\"},\"streams\":{}}"
+    assert c.accept(request, 200, br_items_page([deferred, normal1, normal2],
+        .None, true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    assert hp_rb_ids(store, id) == ["goal", "deferred",
+        "tool-call-summary:normal1:normal2:2", "tail"]
+    let .Some(thread) = store.threads.get_cloned(id) else { assert false; return }
+    let .Some(deferred_item) = thread.items.get_cloned("deferred") else { assert false; return }
+    assert deferred_item.details_deferred
+}
+
+priv fn hp_rb_seed_tail(mut bstore: BoundedHistoryStore, c: Connection, id: str) {
+    assert bounded_reads_record_tail(mut bstore, c, id, id, br_bounded_meta(.None), 1u64)
+}
+
+test "history pages: does not rewind an advanced remote cursor on a periodic tail refresh" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "remote-refresh-thread"
+    hp_rb_seed_tail(mut bstore, c, id)
+    history_pages_seed_cursor_simple(mut state, mut bstore, mut c, id, .Some(80u64), false)
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request1) = c.take() else { assert false; return }
+    assert request1.path.contains("beforePosition=80")
+    assert c.accept(request1, 200, br_items_page([br_test_item("middle-page", "middle")],
+        .Some(40u64), true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    history_pages_seed_cursor_simple(mut state, mut bstore, mut c, id, .Some(80u64), true)
+    assert history_pages_boundary(state, id).position == .At(40u64)
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request2) = c.take() else { assert false; return }
+    assert request2.path.contains("beforePosition=40")
+    assert c.accept(request2, 200, br_items_page([br_test_item("oldest-page", "oldest")],
+        .None, true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    assert hp_rb_ids(store, id) == ["oldest-page", "middle-page"]
+}
+
+test "history pages: adopts a fresh cursor when the authoritative tail is disjoint" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "remote-disjoint-thread"
+    hp_rb_seed_tail(mut bstore, c, id)
+    history_pages_seed_cursor_simple(mut state, mut bstore, mut c, id, .Some(80u64), false)
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request1) = c.take() else { assert false; return }
+    assert c.accept(request1, 200, br_items_page([br_test_item("replaced-middle-page", "r")],
+        .Some(40u64), true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    history_pages_seed_cursor_simple(mut state, mut bstore, mut c, id, .Some(120u64), false)
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request2) = c.take() else { assert false; return }
+    assert request2.path.contains("beforePosition=120")
+    assert c.accept(request2, 200, br_items_page([br_test_item("fresh-middle-page", "f")],
+        .None, true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    assert hp_rb_ids(store, id) == ["fresh-middle-page", "replaced-middle-page"]
+}
+
+test "history pages: invalidates a pending older page when a remote cursor becomes exhausted" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "remote-exhausted-thread"
+    hp_rb_seed_tail(mut bstore, c, id)
+    history_pages_seed_cursor_simple(mut state, mut bstore, mut c, id, .Some(100u64), false)
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    history_pages_seed_cursor_simple(mut state, mut bstore, mut c, id, .None, true)
+    assert c.accept(request, 200, br_items_page([br_test_item("stale-remote-page", "stale")],
+        .Some(50u64), true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Cancelled
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Exhausted
+    assert !store.threads.contains(id)
+}
+
+priv fn hp_rb_payload_item_json(id: str, item_type: str, item_state: str, parent: str,
+    payload: str, streams: str) -> str {
+    let parent_field = if parent.is_empty() { "" }
+        else { ",\"parentItemId\":${std.json.encode(parent)}" }
+    "{\"id\":${std.json.encode(id)},\"type\":${std.json.encode(item_type)},\"state\":${std.json.encode(item_state)}$parent_field,\"payload\":$payload,\"streams\":$streams}"
+}
+
+priv fn hp_rb_streams_json(text: str) -> str {
+    "{\"assistant_text\":${std.json.encode(text)}}"
+}
+
+priv fn hp_rb_set_item_fields(mut store: ChatWindowStore, thread_id: str, item_id: str,
+    state_value: str, observed_live: bool) {
+    let .Some(thread) = store.threads.get_cloned(thread_id) else { return }
+    let .Some(item) = thread.items.get_cloned(item_id.clone()) else { return }
+    if !state_value.is_empty() { item.state = state_value.clone() }
+    item.observed_live = observed_live
+    thread.items.insert(item_id.clone(), item)
+    store.threads.insert(thread_id.clone(), thread)
+}
+
+priv fn hp_rb_apply_options(mut state: HistoryPagesState, mut store: ChatWindowStore,
+    mut bstore: BoundedHistoryStore, mut c: Connection, json: str,
+    options: HistoryPagesSnapshotOptions) -> Option<HistoryPagesApplyResult> {
+    let .Some(snapshot) = history_pages_parse_snapshot(json, c.nonce) else { return .None }
+    .Some(history_pages_apply_snapshot(mut state, mut store, mut bstore, mut c, snapshot,
+        options))
+}
+
+test "history pages: installs a held-frame recovering baseline while metadata stays stale" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-held-baseline"
+    let items: Vec<str> = [
+        br_goal_item(),
+        hp_rb_assistant_json("row-1", "recovered snapshot")
+    ]
+    let turns: Vec<str> = [br_turn_index(1u64)]
+    let json = br_snapshot(id, "working", 5u64, .Some(50u64), items, turns, true,
+        .Some("ct1.eyJpIjo0NTB9"))
+    let .Some(result) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c, json,
+        HistoryPagesSnapshotOptions {
+            from_server: true,
+            last_seen_event_seq: .Some(9u64),
+            runtime_frames_held: true
+        }) else { assert false; return }
+    assert result.installed && result.installed_authoritative
+    assert !result.declined_newer_live_tail
+    assert result.stale
+    assert hp_rb_ids(store, id) == ["goal", "row-1"]
+    assert hp_rb_view_text(store, id, "row-1") == "recovered snapshot"
+    assert history_pages_boundary(state, id).hydrated
+    assert history_pages_boundary(state, id).position == .At(50u64)
+    let .Some(thread) = store.threads.get_cloned(id) else { assert false; return }
+    assert thread.completed_turns.len() == 1u64
+    let .Some(tail) = bounded_reads_read_tail(mut bstore, c, id) else {
+        assert false
+        return
+    }
+    assert tail.snapshot_seq == 5u64 && tail.cursor == .Some("ct1.eyJpIjo0NTB9")
+    assert tail.proof_reads == protocol.READS
+}
+
+test "history pages: refuses a metadata-stale baseline when runtime frames are not held" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-held-baseline-refused"
+    let items: Vec<str> = [
+        br_goal_item(),
+        hp_rb_assistant_json("row-1", "recovered snapshot")
+    ]
+    let json = br_snapshot(id, "working", 5u64, .Some(50u64), items, [], true,
+        .Some("ct1.eyJpIjo0NTB9"))
+    let .Some(result) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c, json,
+        HistoryPagesSnapshotOptions {
+            from_server: true,
+            last_seen_event_seq: .Some(9u64)
+        }) else { assert false; return }
+    assert !result.installed && !result.installed_authoritative
+    assert result.stale && result.declined_newer_live_tail
+    assert !store.threads.contains(id)
+    assert history_pages_boundary(state, id).position == .Unknown
+    assert !history_pages_boundary(state, id).hydrated
+    assert bounded_reads_read_tail(mut bstore, c, id).is_none()
+}
+
+test "history pages: reports stale and resident-covered declines as newer live tail" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-declined-tail"
+    hp_rb_store_items_only(mut store, c, id, [hp_rb_assistant_json("assistant", "base plus live")])
+    hp_rb_set_item_fields(mut store, id, "assistant", "completed", true)
+    let stale_json = br_snapshot(id, "working", 5u64, .None,
+        [hp_rb_assistant_json("assistant", "base")], [], true, .None)
+    let .Some(stale_result) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        stale_json, HistoryPagesSnapshotOptions {
+            from_server: true, last_seen_event_seq: .Some(10u64)
+        }) else { assert false; return }
+    assert !stale_result.installed && stale_result.stale
+    assert stale_result.declined_newer_live_tail
+    assert hp_rb_view_text(store, id, "assistant") == "base plus live"
+    let covered_json = br_snapshot(id, "working", 5u64, .None,
+        [hp_rb_assistant_json("assistant", "base")], [], true, .None)
+    let .Some(covered_result) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        covered_json, HistoryPagesSnapshotOptions {
+            from_server: true, last_seen_event_seq: .Some(5u64)
+        }) else { assert false; return }
+    assert !covered_result.installed && !covered_result.stale
+    assert covered_result.declined_newer_live_tail
+    assert hp_rb_view_text(store, id, "assistant") == "base plus live"
+    let unrelated_json = br_snapshot(id, "working", 6u64, .None,
+        [hp_rb_assistant_json("other", "other row")], [], true, .None)
+    let .Some(unrelated_result) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        unrelated_json, HistoryPagesSnapshotOptions {
+            from_server: true, last_seen_event_seq: .Some(6u64)
+        }) else { assert false; return }
+    assert !unrelated_result.installed && !unrelated_result.stale
+    assert !unrelated_result.declined_newer_live_tail
+    assert hp_rb_ids(store, id) == ["assistant"]
+}
+
+test "history pages: replaces an aligned clipped stream only with a current committed bounded proof" {
+    for variant in ["ordinary-updated", "ordinary-completed", "unicode-updated",
+        "unicode-completed"] {
+        let c = provide { std.sys.Host } { br_connection()? }
+        let state = HistoryPagesState {}
+        let store = ChatWindowStore {}
+        let bstore = BoundedHistoryStore {}
+        let id = "history-committed-clipped"
+        let unicode = variant.starts_with("unicode")
+        let state_value = if variant.ends_with("updated") { "updated" } else { "completed" }
+        let old_text = if unicode { "head 😀 old clipped tail 😀" }
+            else { "head A old clipped tail" }
+        let new_text = if unicode { "head 😀 new clipped tail 😀 end" }
+            else { "head B new clipped tail end" }
+        assert !new_text.starts_with(old_text) && !old_text.starts_with(new_text)
+        hp_rb_store_items_only(mut store, c, id, [
+            hp_rb_payload_item_json("assistant", "assistant_message", "updated", "",
+                "{\"stable\":true}", hp_rb_streams_json(old_text))
+        ])
+        hp_rb_set_item_fields(mut store, id, "assistant", "updated", true)
+        let snapshot_items: Vec<str> = [
+            hp_rb_payload_item_json("assistant", "assistant_message", state_value, "",
+                "{\"stable\":true}", hp_rb_streams_json(new_text))
+        ]
+        let json = br_snapshot(id, "working", 110u64, .Some(100u64), snapshot_items, [],
+            true, .None)
+        let .Some(unproven) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+            json, HistoryPagesSnapshotOptions {
+                from_server: true, last_seen_event_seq: .Some(100u64)
+            }) else { assert false; return }
+        assert !unproven.installed && !unproven.installed_authoritative
+        assert !unproven.stale && !unproven.declined_newer_live_tail
+        assert hp_rb_view_text(store, id, "assistant") == old_text
+        let .Some(cached) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+            json, HistoryPagesSnapshotOptions {
+                from_server: false, last_seen_event_seq: .Some(100u64)
+            }) else { assert false; return }
+        assert !cached.installed && !cached.installed_authoritative
+        assert !cached.stale && !cached.declined_newer_live_tail
+        assert hp_rb_view_text(store, id, "assistant") == old_text
+        let .Some(thread) = store.threads.get_cloned(id) else { assert false; return }
+        let .Some(snapshot) = history_pages_parse_snapshot(json, c.nonce) else {
+            assert false
+            return
+        }
+        let parsed_items = snapshot.items.clone()
+        assert !history_pages_snapshot_covers_tail(thread, parsed_items, false)
+        assert history_pages_snapshot_covers_tail(thread, parsed_items, true)
+        let proof = history_pages_committed_prefix(c, id, 110u64, .Some(100u64))
+        let .Some(proven) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c, json,
+            HistoryPagesSnapshotOptions {
+                from_server: true,
+                last_seen_event_seq: .Some(100u64),
+                committed_prefix: .Some(proof)
+            }) else { assert false; return }
+        assert proven.installed && proven.installed_authoritative
+        assert !proven.declined_newer_live_tail && !proven.stale
+        assert hp_rb_view_text(store, id, "assistant") == new_text
+        assert hp_rb_ids(store, id) == ["assistant"]
+        let .Some(updated_thread) = store.threads.get_cloned(id) else {
+            assert false
+            return
+        }
+        let .Some(updated_item) = updated_thread.items.get_cloned("assistant") else {
+            assert false
+            return
+        }
+        assert updated_item.state == state_value
+        assert updated_item.observed_live
+        assert updated_item.payload_json == "{\"stable\":true}"
+    }
+}
+
+priv fn hp_rb_check_invalid_proof(scope: str, mut c: Connection) {
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-proof-invalid"
+    hp_rb_store_items_only(mut store, c, id, [
+        hp_rb_payload_item_json("assistant", "assistant_message", "updated", "",
+            "{\"stable\":true}", hp_rb_streams_json("base plus live"))
+    ])
+    hp_rb_set_item_fields(mut store, id, "assistant", "updated", true)
+    let snapshot_items: Vec<str> = [
+        hp_rb_payload_item_json("older", "assistant_message", "completed", "",
+            "{\"stable\":true}", hp_rb_streams_json("older row")),
+        hp_rb_payload_item_json("assistant", "assistant_message", "completed", "",
+            "{\"stable\":true}", hp_rb_streams_json("base"))
+    ]
+    let json = br_snapshot(id, "working", 5u64, .Some(50u64), snapshot_items, [], true,
+        .None)
+    let .Some(snapshot) = history_pages_parse_snapshot(json, c.nonce) else {
+        assert false
+        return
+    }
+    let proof = history_pages_committed_prefix(c, id, 5u64, .None)
+    let from_server = true
+    if scope == "thread" { proof.thread_id = "other-thread" }
+    if scope == "sequence" { proof.snapshot_seq = 4u64 }
+    if scope == "connection" { c.nonce = "replaced-client" }
+    if scope == "origin" { c.origin = "epoch-2" }
+    if scope == "epoch" { c.epoch = 8u64 }
+    if scope == "host" { c.host_id = "host-2" }
+    if scope == "endpoint" { c.endpoint = "https://other.example.test" }
+    if scope == "from-server" { from_server = false }
+    if scope == "legacy-echo" { snapshot.bounded = false }
+    if scope == "empty-thread" { proof.thread_id = "" }
+    let result = history_pages_apply_snapshot(mut state, mut store, mut bstore, mut c,
+        snapshot, HistoryPagesSnapshotOptions {
+            from_server,
+            committed_prefix: .Some(proof)
+        })
+    assert !result.installed && !result.installed_authoritative
+    assert !result.declined_newer_live_tail && !result.stale
+    assert hp_rb_ids(store, id) == ["assistant"]
+    assert hp_rb_view_text(store, id, "assistant") == "base plus live"
+    assert history_pages_boundary(state, id).generation == 0u64
+    assert history_pages_boundary(state, id).position == .Unknown
+    assert bounded_reads_read_tail(mut bstore, c, id).is_none()
+}
+
+test "history pages: rejects invalid committed proofs before any history or metadata write" {
+    for scope in ["thread", "sequence", "connection", "origin", "epoch", "host",
+        "endpoint", "from-server", "legacy-echo", "empty-thread"] {
+        let c = provide { std.sys.Host } { br_connection()? }
+        hp_rb_check_invalid_proof(scope, mut c)
+    }
+}
+
+test "history pages: combines committed proof and option watermarks without lowering staleness" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-proof-watermark"
+    hp_rb_store_items_only(mut store, c, id, [
+        hp_rb_payload_item_json("assistant", "assistant_message", "updated", "",
+            "{\"stable\":true}", hp_rb_streams_json("base plus live"))
+    ])
+    hp_rb_set_item_fields(mut store, id, "assistant", "updated", true)
+    let json = br_snapshot(id, "working", 5u64, .None,
+        [hp_rb_payload_item_json("assistant", "assistant_message", "completed", "",
+            "{\"stable\":true}", hp_rb_streams_json("base"))], [], true, .None)
+    let proof_newer = history_pages_committed_prefix(c, id, 5u64, .Some(10u64))
+    let .Some(result_newer) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        json, HistoryPagesSnapshotOptions {
+            from_server: true,
+            committed_prefix: .Some(proof_newer)
+        }) else { assert false; return }
+    assert !result_newer.installed && result_newer.stale
+    assert result_newer.declined_newer_live_tail
+    assert hp_rb_view_text(store, id, "assistant") == "base plus live"
+    let proof_older = history_pages_committed_prefix(c, id, 5u64, .Some(1u64))
+    let .Some(result_older) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        json, HistoryPagesSnapshotOptions {
+            from_server: true,
+            last_seen_event_seq: .Some(10u64),
+            committed_prefix: .Some(proof_older)
+        }) else { assert false; return }
+    assert !result_older.installed && result_older.stale
+    assert result_older.declined_newer_live_tail
+    assert hp_rb_view_text(store, id, "assistant") == "base plus live"
+    let proof_held = history_pages_committed_prefix(c, id, 5u64, .Some(10u64))
+    let .Some(result_held) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        json, HistoryPagesSnapshotOptions {
+            from_server: true,
+            runtime_frames_held: true,
+            committed_prefix: .Some(proof_held)
+        }) else { assert false; return }
+    assert result_held.installed && result_held.installed_authoritative
+    assert result_held.stale && !result_held.declined_newer_live_tail
+    assert hp_rb_view_text(store, id, "assistant") == "base"
+}
+
+priv fn hp_rb_check_committed_regression(case_name: str, mut c: Connection) {
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-committed-regression"
+    let base_payload = "{\"stable\":true}"
+    let base_text = "base plus live"
+    if case_name == "order" {
+        hp_rb_store_items_only(mut store, c, id, [
+            hp_rb_payload_item_json("other", "assistant_message", "completed", "",
+                "{}", hp_rb_streams_json("other row")),
+            hp_rb_payload_item_json("assistant", "assistant_message", "updated", "",
+                base_payload, hp_rb_streams_json(base_text))
+        ])
+        hp_rb_set_item_fields(mut store, id, "assistant", "updated", true)
+    } else {
+        hp_rb_store_items_only(mut store, c, id, [
+            hp_rb_payload_item_json("assistant", "assistant_message", "updated", "",
+                base_payload, hp_rb_streams_json(base_text))
+        ])
+        hp_rb_set_item_fields(mut store, id, "assistant", "updated", true)
+    }
+    let before_ids = hp_rb_ids(store, id)
+    let incoming: Vec<str> = []
+    if case_name == "identity" {
+        incoming.push(hp_rb_payload_item_json("unknown", "assistant_message", "completed",
+            "", base_payload, hp_rb_streams_json(base_text)))
+    } else if case_name == "type" {
+        incoming.push(hp_rb_payload_item_json("assistant", "user_message", "completed", "",
+            base_payload, hp_rb_streams_json(base_text)))
+    } else if case_name == "parent" {
+        incoming.push(hp_rb_payload_item_json("assistant", "assistant_message", "completed",
+            "other-parent", base_payload, hp_rb_streams_json(base_text)))
+    } else if case_name == "state" {
+        incoming.push(hp_rb_payload_item_json("assistant", "assistant_message", "started", "",
+            base_payload, hp_rb_streams_json(base_text)))
+    } else if case_name == "payload" {
+        incoming.push(hp_rb_payload_item_json("assistant", "assistant_message", "completed",
+            "", "{\"stable\":false}", hp_rb_streams_json(base_text)))
+    } else if case_name == "stream" {
+        incoming.push(hp_rb_payload_item_json("assistant", "assistant_message", "completed",
+            "", base_payload, "{}"))
+    } else if case_name == "empty" {
+        // No items.
+    } else if case_name == "order" {
+        incoming.push(hp_rb_payload_item_json("assistant", "assistant_message", "completed",
+            "", base_payload, hp_rb_streams_json(base_text)))
+        incoming.push(hp_rb_payload_item_json("other", "assistant_message", "completed", "",
+            "{}", hp_rb_streams_json("other row")))
+    }
+    let json = br_snapshot(id, "working", 5u64, .None, incoming, [], true, .None)
+    let proof = history_pages_committed_prefix(c, id, 5u64, .None)
+    let .Some(result) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c, json,
+        HistoryPagesSnapshotOptions { from_server: true, committed_prefix: .Some(proof) }) else {
+        assert false
+        return
+    }
+    assert !result.installed && !result.installed_authoritative
+    assert hp_rb_ids(store, id) == before_ids
+    assert hp_rb_view_text(store, id, "assistant") == base_text
+    let .Some(thread) = store.threads.get_cloned(id) else { assert false; return }
+    let .Some(item) = thread.items.get_cloned("assistant") else { assert false; return }
+    assert item.observed_live && item.state == "updated"
+}
+
+test "history pages: committed stream proof does not authorize active regressions" {
+    for case_name in ["identity", "type", "parent", "state", "payload", "stream",
+        "empty", "order"] {
+        let c = provide { std.sys.Host } { br_connection()? }
+        hp_rb_check_committed_regression(case_name, mut c)
+    }
+}
+
+test "history pages: committed proof does not authorize a missing existing item record" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-committed-missing-record"
+    hp_rb_store_items_only(mut store, c, id, [
+        hp_rb_payload_item_json("assistant", "assistant_message", "updated", "",
+            "{\"stable\":true}", hp_rb_streams_json("base plus live"))
+    ])
+    let .Some(thread) = store.threads.get_cloned(id) else { assert false; return }
+    let _ = thread.items.remove("assistant")
+    let ids_before = thread.item_ids.clone()
+    store.threads.insert(id.clone(), thread)
+    let json = br_snapshot(id, "working", 5u64, .None,
+        [hp_rb_payload_item_json("assistant", "assistant_message", "updated", "",
+            "{\"stable\":true}", hp_rb_streams_json("base plus live"))], [], true, .None)
+    let proof = history_pages_committed_prefix(c, id, 5u64, .None)
+    let .Some(result) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c, json,
+        HistoryPagesSnapshotOptions { from_server: true, committed_prefix: .Some(proof) }) else {
+        assert false
+        return
+    }
+    assert !result.installed && !result.installed_authoritative
+    assert hp_rb_ids(store, id) == ids_before
+    let .Some(after) = store.threads.get_cloned(id) else { assert false; return }
+    assert after.items.is_empty()
+    assert hp_rb_view_text(store, id, "assistant") == ""
+}
+
+test "history pages: committed replacement preserves older reader rows and cursor while replacing a clipped tail" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-committed-readers"
+    let old_text = "head old clipped tail"
+    let new_text = "head new clipped tail end"
+    let initial_items: Vec<str> = [
+        hp_rb_assistant_json("older-80", "older 80"),
+        hp_rb_assistant_json("older-81", "older 81"),
+        hp_rb_payload_item_json("assistant", "assistant_message", "updated", "",
+            "{\"stable\":true}", hp_rb_streams_json(old_text))
+    ]
+    let initial_json = br_snapshot(id, "idle", 1u64, .Some(80u64), initial_items, [],
+        true, .None)
+    let .Some(installed) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        initial_json, HistoryPagesSnapshotOptions { from_server: true }) else {
+        assert false
+        return
+    }
+    assert installed.installed
+    hp_rb_set_item_fields(mut store, id, "assistant", "updated", true)
+    assert history_pages_boundary(state, id).position == .At(80u64)
+    let .Some(before_thread) = store.threads.get_cloned(id) else { assert false; return }
+    let .Some(before_older) = before_thread.items.get_cloned("older-80") else {
+        assert false
+        return
+    }
+    let snapshot_items: Vec<str> = [
+        hp_rb_payload_item_json("assistant", "assistant_message", "completed", "",
+            "{\"stable\":true}", hp_rb_streams_json(new_text))
+    ]
+    let json = br_snapshot(id, "working", 2u64, .Some(100u64), snapshot_items, [],
+        true, .None)
+    let proof = history_pages_committed_prefix(c, id, 2u64, .None)
+    let .Some(result) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c, json,
+        HistoryPagesSnapshotOptions { from_server: true, committed_prefix: .Some(proof) }) else {
+        assert false
+        return
+    }
+    assert result.installed && result.installed_authoritative
+    assert !result.stale && !result.declined_newer_live_tail
+    assert hp_rb_ids(store, id) == ["older-80", "older-81", "assistant"]
+    assert hp_rb_view_text(store, id, "assistant") == new_text
+    let .Some(after_thread) = store.threads.get_cloned(id) else { assert false; return }
+    let .Some(after_older) = after_thread.items.get_cloned("older-80") else {
+        assert false
+        return
+    }
+    assert after_older.payload_json == before_older.payload_json
+    assert after_older.streams.assistant_text == before_older.streams.assistant_text
+    let .Some(after_assistant) = after_thread.items.get_cloned("assistant") else {
+        assert false
+        return
+    }
+    assert after_assistant.observed_live
+    assert history_pages_boundary(state, id).position == .At(80u64)
+}
+
+test "history pages: refuses a stale inactive truncation and applies a current authoritative truncate" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-truncate-tail"
+    hp_rb_store_items_only(mut store, c, id, [
+        hp_rb_assistant_json("u1", "u"),
+        hp_rb_assistant_json("t1", "in flight")
+    ])
+    hp_rb_set_item_fields(mut store, id, "u1", "completed", true)
+    hp_rb_set_item_fields(mut store, id, "t1", "started", true)
+    let stale_json = br_snapshot(id, "idle", 5u64, .None,
+        [hp_rb_assistant_json("u1", "u")], [], true, .None)
+    let .Some(stale_result) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        stale_json, HistoryPagesSnapshotOptions {
+            from_server: true, last_seen_event_seq: .Some(10u64)
+        }) else { assert false; return }
+    assert !stale_result.installed && stale_result.stale
+    assert stale_result.declined_newer_live_tail
+    assert hp_rb_ids(store, id) == ["u1", "t1"]
+    assert hp_rb_view_text(store, id, "t1") == "in flight"
+    let .Some(before_thread) = store.threads.get_cloned(id) else { assert false; return }
+    let .Some(before_t1) = before_thread.items.get_cloned("t1") else {
+        assert false
+        return
+    }
+    assert before_t1.state == "started" && before_t1.observed_live
+    assert history_pages_boundary(state, id).generation == 0u64
+    let current_json = br_snapshot(id, "idle", 10u64, .None,
+        [hp_rb_assistant_json("u1", "u")], [], true, .None)
+    let .Some(current_result) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        current_json, HistoryPagesSnapshotOptions {
+            from_server: true, last_seen_event_seq: .Some(10u64)
+        }) else { assert false; return }
+    assert current_result.installed && current_result.installed_authoritative
+    assert !current_result.stale && !current_result.declined_newer_live_tail
+    assert hp_rb_ids(store, id) == ["u1"]
+    let .Some(truncated) = store.threads.get_cloned(id) else { assert false; return }
+    assert !truncated.items.contains("t1")
+    let .Some(kept) = truncated.items.get_cloned("u1") else { assert false; return }
+    assert kept.observed_live
+}
+
+test "history pages: replaces completed turns on a fresh non-replacing snapshot" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-turns-nonreplacing"
+    hp_rb_store_items_only(mut store, c, id,
+        [hp_rb_assistant_json("assistant", "base plus live")])
+    hp_rb_set_item_fields(mut store, id, "assistant", "completed", true)
+    let .Some(seeded) = store.threads.get_cloned(id) else { assert false; return }
+    seeded.completed_turns = [ChatWindowCompletedTurn {
+        started_at: 10u64, ended_at: 20u64, anchor_item_id: .Some("assistant")
+    }]
+    store.threads.insert(id.clone(), seeded)
+    let empty_turns = br_snapshot(id, "working", 5u64, .None,
+        [hp_rb_assistant_json("assistant", "base")], [], true, .None)
+    let .Some(cleared) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        empty_turns, HistoryPagesSnapshotOptions {
+            from_server: true, last_seen_event_seq: .Some(5u64)
+        }) else { assert false; return }
+    assert !cleared.installed && !cleared.stale && cleared.declined_newer_live_tail
+    let .Some(after_clear) = store.threads.get_cloned(id) else { assert false; return }
+    assert after_clear.completed_turns.is_empty()
+    let turn = br_turn_index(2u64)
+    let with_turn = br_snapshot(id, "working", 5u64, .None,
+        [hp_rb_assistant_json("assistant", "base")], [turn], true, .None)
+    let .Some(updated) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        with_turn, HistoryPagesSnapshotOptions {
+            from_server: true, last_seen_event_seq: .Some(5u64)
+        }) else { assert false; return }
+    assert !updated.installed && !updated.stale && updated.declined_newer_live_tail
+    let .Some(after_turn) = store.threads.get_cloned(id) else { assert false; return }
+    assert after_turn.completed_turns.len() == 1u64
+    assert after_turn.completed_turns[0].started_at ==
+        (protocol.parse_ms("2026-01-01T00:00:20.000Z") ?? 0i64).to_u64()
+}
+
+test "history pages: merges loaded completed turns when a paged snapshot replaces items" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-turns-merged"
+    hp_rb_store_items_only(mut store, c, id, [hp_rb_assistant_json("u1", "u1")])
+    let .Some(seeded) = store.threads.get_cloned(id) else { assert false; return }
+    seeded.completed_turns = [ChatWindowCompletedTurn {
+        started_at: 10u64, ended_at: 20u64, anchor_item_id: .Some("u1")
+    }]
+    store.threads.insert(id.clone(), seeded)
+    let items: Vec<str> = [
+        hp_rb_assistant_json("u1", "u1"),
+        hp_rb_assistant_json("u2", "u2")
+    ]
+    let json = br_snapshot(id, "idle", 10u64, .Some(100u64), items,
+        [br_turn_index(2u64)], true, .Some("ct1.eyJpIjo0NTB9"))
+    let .Some(result) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        json, HistoryPagesSnapshotOptions { from_server: true }) else {
+        assert false;
+        return
+    }
+    assert result.installed && result.installed_authoritative
+    let .Some(thread) = store.threads.get_cloned(id) else { assert false; return }
+    assert thread.completed_turns.len() == 2u64
+    assert thread.completed_turns[0].started_at == 10u64
+    assert thread.completed_turns[1].started_at == (protocol.parse_ms("2026-01-01T00:00:20.000Z") ?? 0i64).to_u64()
+}
+
+test "history pages: stale snapshot still splices missing older history without overwriting live metadata" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-stale-splice"
+    hp_rb_store_items_only(mut store, c, id, [
+        hp_rb_assistant_json("u1", "u"),
+        hp_rb_assistant_json("t1", "in flight")
+    ])
+    hp_rb_set_item_fields(mut store, id, "u1", "completed", true)
+    hp_rb_set_item_fields(mut store, id, "t1", "started", true)
+    history_pages_seed_cursor_simple(mut state, mut bstore, mut c, id, .Some(80u64), false)
+    let .Some(seeded_thread) = store.threads.get_cloned(id) else { assert false; return }
+    seeded_thread.completed_turns = [ChatWindowCompletedTurn {
+        started_at: 10u64, ended_at: 20u64, anchor_item_id: .Some("u1")
+    }]
+    store.threads.insert(id.clone(), seeded_thread)
+    assert bounded_reads_record_tail(mut bstore, c, id, id,
+        br_bounded_meta(.Some("ct1.eyJpIjowfQ")), 1u64)
+    let generation_before = history_pages_boundary(state, id).generation
+    let stale_json = br_snapshot(id, "idle", 5u64, .Some(5u64),
+        [hp_rb_assistant_json("u0", "older"), hp_rb_assistant_json("u1", "u")],
+        [], true, .Some("ct1.eyJpIjowfQ"))
+    let .Some(result) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        stale_json, HistoryPagesSnapshotOptions {
+            from_server: true, last_seen_event_seq: .Some(10u64)
+        }) else { assert false; return }
+    assert !result.installed && result.stale && result.declined_newer_live_tail
+    assert hp_rb_ids(store, id) == ["u0", "u1", "t1"]
+    assert hp_rb_view_text(store, id, "t1") == "in flight"
+    let .Some(thread) = store.threads.get_cloned(id) else { assert false; return }
+    let .Some(t1) = thread.items.get_cloned("t1") else { assert false; return }
+    assert t1.state == "started" && t1.observed_live
+    assert thread.completed_turns.len() == 1u64
+    assert thread.completed_turns[0].started_at == 10u64 &&
+        thread.completed_turns[0].ended_at == 20u64
+    assert history_pages_boundary(state, id).position == .At(80u64)
+    assert history_pages_boundary(state, id).generation != generation_before
+    let .Some(tail) = bounded_reads_read_tail(mut bstore, c, id) else {
+        assert false
+        return
+    }
+    assert tail.snapshot_seq == 1u64 && tail.cursor == .Some("ct1.eyJpIjowfQ")
+}
+
+test "history pages: uses the live applied sequence registry to fence stale metadata" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-applied-seq-fence"
+    hp_rb_store_items_only(mut store, c, id, [
+        hp_rb_assistant_json("assistant", "same text")
+    ])
+    hp_rb_set_item_fields(mut store, id, "assistant", "completed", true)
+    bounded_reads_note_applied_seq(mut bstore, id, 10u64)
+    let json = br_snapshot(id, "working", 5u64, .None,
+        [hp_rb_assistant_json("assistant", "same text")], [], true, .None)
+    let .Some(stale_result) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        json, HistoryPagesSnapshotOptions { from_server: true }) else {
+        assert false
+        return
+    }
+    assert !stale_result.installed && stale_result.stale
+    assert stale_result.declined_newer_live_tail
+    assert hp_rb_ids(store, id) == ["assistant"]
+    let live_proof = history_pages_committed_prefix_live(bstore, c, id, 5u64)
+    assert live_proof.last_seen_event_seq == .Some(10u64)
+    let .Some(held_result) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        json, HistoryPagesSnapshotOptions {
+            from_server: true,
+            runtime_frames_held: true
+        }) else { assert false; return }
+    assert held_result.installed && held_result.installed_authoritative
+    assert held_result.stale && !held_result.declined_newer_live_tail
+    assert hp_rb_ids(store, id) == ["assistant"]
+}
+
+test "history pages: registers bounded tail cursors on fresh declined baselines only" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let store = ChatWindowStore {}
+    let bstore = BoundedHistoryStore {}
+    let id = "history-declined-tail-cursor"
+    hp_rb_store_items_only(mut store, c, id, [
+        hp_rb_payload_item_json("assistant", "assistant_message", "updated", "",
+            "{\"stable\":true}", hp_rb_streams_json("base plus live"))
+    ])
+    hp_rb_set_item_fields(mut store, id, "assistant", "updated", true)
+    let fresh_json = br_snapshot(id, "working", 5u64, .Some(80u64),
+        [hp_rb_payload_item_json("assistant", "assistant_message", "updated", "",
+            "{}", hp_rb_streams_json("base"))], [], true,
+        .Some("ct1.eyJpIjo0NTB9"))
+    let .Some(fresh) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        fresh_json, HistoryPagesSnapshotOptions {
+            from_server: true, last_seen_event_seq: .Some(5u64)
+        }) else { assert false; return }
+    assert !fresh.installed && !fresh.stale && fresh.declined_newer_live_tail
+    let .Some(tail) = bounded_reads_read_tail(mut bstore, c, id) else {
+        assert false
+        return
+    }
+    assert tail.snapshot_seq == 5u64 && tail.cursor == .Some("ct1.eyJpIjo0NTB9")
+    assert tail.proof_reads == protocol.READS
+    assert history_pages_boundary(state, id).position == .At(80u64)
+    assert history_pages_boundary(state, id).hydrated
+    let stale_json = br_snapshot(id, "working", 4u64, .Some(20u64),
+        [hp_rb_payload_item_json("assistant", "assistant_message", "updated", "",
+            "{}", hp_rb_streams_json("base"))], [], true,
+        .Some("ct1.eyJpIjowfQ"))
+    let .Some(stale) = hp_rb_apply_options(mut state, mut store, mut bstore, mut c,
+        stale_json, HistoryPagesSnapshotOptions {
+            from_server: true, last_seen_event_seq: .Some(10u64)
+        }) else { assert false; return }
+    assert !stale.installed && stale.stale && stale.declined_newer_live_tail
+    let .Some(after_tail) = bounded_reads_read_tail(mut bstore, c, id) else {
+        assert false
+        return
+    }
+    assert after_tail.snapshot_seq == 5u64 &&
+        after_tail.cursor == .Some("ct1.eyJpIjo0NTB9")
+    assert history_pages_boundary(state, id).position == .At(80u64)
+    assert hp_rb_ids(store, id) == ["assistant"]
+    assert hp_rb_view_text(store, id, "assistant") == "base plus live"
+}

@@ -1,0 +1,514 @@
+namespace state
+
+priv fn news_flow_releases() -> Vec<protocol.Release> {
+    [protocol.Release {
+        version: "1.8.2", date: "2026-10-11", title: "Steady sessions", summary: "Summary."
+        changes: [
+            protocol.ReleaseChange {
+                kind: "added", label: "Themes"
+                text: "Create and edit custom light and dark palettes with live previews."
+                headline: "Create your own light and dark palettes"
+            },
+            protocol.ReleaseChange { kind: "improved", label: "Chat", text: "Question forms show numbered answers." }
+        ]
+    }]
+}
+
+priv fn news_flow_core(streak: u64, best: u64) -> Option<protocol.ProfileCoreStats> {
+    let raw = r##"{"scope":"device","device":{"id":"local-1","label":"Workstation","platform":"darwin"},"generatedAt":1000,"timezoneOffsetMinutes":0,"identity":{"name":"Fixture","handle":"fixture","avatarColor":"#663399"},"totals":{"totalThreads":3,"totalPrompts":3,"messagesSent":3,"goalsSet":0,"longestTaskMs":0,"currentStreakDays":0,"longestStreakDays":0,"activeDays":6},"promptHeatmap":{"metric":"prompts","windowDays":7,"max":0,"cells":[]},"insights":{"fastModePercent":0,"skillsExplored":0,"totalSkillsUsed":0,"workflowRuns":0,"subagentRuns":0,"mcpToolCalls":0}}"##
+    let adjusted = raw.replace("\"currentStreakDays\":0,\"longestStreakDays\":0",
+        "\"currentStreakDays\":$streak,\"longestStreakDays\":$best")
+    protocol.profile_core_stats(adjusted)
+}
+
+priv fn news_flow_world(now_ms: u64) -> DiscoveryNewsWorld {
+    let keys: Vec<protocol.Shortcut> = [protocol.Shortcut { command: "palette.open", key: "Ctrl+K" }]
+    DiscoveryNewsWorld {
+        app_version: "1.8.2", platform: "win32", keybinding_platform: "win32", keybindings: keys
+        releases: news_flow_releases(), feed_fetched_at: now_ms, feed_failed_at: 0u64
+        context: DiscoveryContext { ready_agents: 3, desktop_host: true }
+        usage_labels: [UsageIdentity { id: "alpha", label: "Alpha" }]
+    }
+}
+
+priv fn news_flow_item_id(v: DiscoveryNewsView) -> str {
+    if v.item is .Some(item) { return item.view().id.clone() }
+    ""
+}
+
+priv fn news_flow_kind(s: DiscoveryNewsState) -> str {
+    let view = discovery_news_view(s)
+    if view.item is .Some(item) { return item.view().kind.clone() }
+    ""
+}
+
+priv fn news_flow_advance_to(mut s: DiscoveryNewsState, kind: str, now_ms: u64) -> bool {
+    for _step in 0..14u64 {
+        if news_flow_kind(s) == kind { return true }
+        let view = discovery_news_step(mut s, 1i64, now_ms)
+        if !view.has_item { break }
+    }
+    news_flow_kind(s) == kind
+}
+
+priv fn news_flow_entrances(effects: Vec<DiscoveryNewsEffect>) -> u64 {
+    let count = 0u64
+    for effect in effects {
+        match effect {
+            .Entrance { .. } => count += 1u64
+            _ => ()
+        }
+    }
+    count
+}
+
+priv fn news_flow_marks(effects: Vec<DiscoveryNewsEffect>) -> u64 {
+    let count = 0u64
+    for effect in effects {
+        match effect {
+            .MarkHighlightShown { .. } => count += 1u64
+            _ => ()
+        }
+    }
+    count
+}
+
+priv fn news_flow_feed_effect(effects: Vec<DiscoveryNewsEffect>) -> u64 {
+    let count = 0u64
+    for effect in effects {
+        match effect {
+            .RefreshNewsFeed => count += 1u64
+            _ => ()
+        }
+    }
+    count
+}
+
+priv fn news_flow_rich_core() -> Option<protocol.ProfileCoreStats> {
+    let snapshot = r#"{"days":7,"activeDays":4,"threads":8,"prompts":20,"messages":20,"goals":1,"longestTaskMs":60000,"totalTurnMs":240000,"fastTurns":4,"effortTurns":8,"skillsUsed":0,"workflowRuns":0,"subagentRuns":0,"mcpToolCalls":0,"weekdayPrompts":18,"weekendPrompts":2,"providers":[{"key":"alpha","label":"Alpha","count":20,"percent":100}],"models":[{"key":"alpha\u001fmodel-a","label":"model-a (Alpha)","count":20,"percent":100}],"modes":[{"key":"chat","label":"Chat","count":8,"percent":100}],"efforts":[{"key":"high","label":"High","count":8,"percent":100}],"hours":[{"hour":23,"count":14}],"skills":[],"mcps":[],"aiActions":[]}"#
+    let last7 = r#"{"days":7,"activeDays":4,"threads":8,"prompts":27,"messages":20,"goals":1,"longestTaskMs":60000,"totalTurnMs":240000,"fastTurns":4,"effortTurns":8,"skillsUsed":0,"workflowRuns":0,"subagentRuns":0,"mcpToolCalls":0,"weekdayPrompts":18,"weekendPrompts":9,"providers":[{"key":"beta","label":"Beta","count":20,"percent":74},{"key":"alpha","label":"Alpha","count":7,"percent":26}],"models":[{"key":"beta\u001fmodel-b","label":"model-b (Beta)","count":20,"percent":74}],"modes":[{"key":"chat","label":"Chat","count":8,"percent":100}],"efforts":[{"key":"high","label":"High","count":8,"percent":100}],"hours":[{"hour":23,"count":14}],"skills":[],"mcps":[],"aiActions":[]}"#
+    let prev7 = snapshot.replace("\"prompts\":20", "\"prompts\":20")
+    let last30 = snapshot.replace("\"days\":7", "\"days\":30")
+    let prev30 = snapshot.replace("\"days\":7", "\"days\":30").replace("\"prompts\":20", "\"prompts\":15")
+    let raw = r##"{"scope":"device","device":{"id":"local-1","label":"Workstation","platform":"darwin","isCurrent":true},"generatedAt":1000,"timezoneOffsetMinutes":0,"identity":{"name":"Fixture","handle":"fixture","avatarColor":"#663399"},"totals":{"totalThreads":3,"totalPrompts":3,"messagesSent":3,"goalsSet":0,"longestTaskMs":0,"currentStreakDays":6,"longestStreakDays":11,"activeDays":6},"promptHeatmap":{"metric":"prompts","windowDays":7,"max":0,"cells":[]},"insights":{"fastModePercent":0,"skillsExplored":0,"totalSkillsUsed":0,"workflowRuns":0,"subagentRuns":0,"mcpToolCalls":0},"recent":{"today":__TODAY__,"yesterday":__YESTERDAY__,"last7d":__LAST7__,"prev7d":__PREV7__,"last30d":__LAST30__,"prev30d":__PREV30__}}"##
+    let today = last7.replace("\"prompts\":27", "\"prompts\":4")
+    let yesterday = last7.replace("\"prompts\":27", "\"prompts\":9")
+    let filled = raw.replace("__TODAY__", today).replace("__YESTERDAY__", yesterday)
+        .replace("__LAST7__", last7).replace("__PREV7__", prev7)
+        .replace("__LAST30__", last30).replace("__PREV30__", prev30)
+    protocol.profile_core_stats(filled)
+}
+
+test "newsline: shows remote announcements, opens their feature, and hides them afterwards" {
+    let now = 1_000_000u64
+    let raw = r#"{"version":1,"items":[{"id":"chrome-extension-store-launch","kind":"announcement","text":{"en":"The Poracode Chrome extension is in the Chrome Web Store"},"action":{"type":"feature","feature":"chrome-extension"},"unlessUsed":["chrome-extension"]},{"id":"blocked","kind":"announcement","text":{"en":"Never shown"},"action":{"type":"url","url":"https://evil.example/"}}]}"#
+    let parsed: Option<protocol.Feed> = try protocol.Feed.parse(raw)
+    let .Some(feed) = parsed else { assert false; return }
+    assert feed.entries.len() == 1u64
+    let world = news_flow_world(now)
+    world.feed = .Some(feed)
+    let state = discovery_news_state()
+    let _ = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
+    let _ = discovery_news_take_effects(mut state)
+    assert news_flow_advance_to(mut state, "announcement", now)
+    let view = discovery_news_view(state)
+    let .Some(item_box) = view.item else { assert false; return }
+    let item = item_box.view()
+    assert item.text.contains("Chrome Web Store")
+    assert item.action is .Some(action) && action.label_key == "Get the extension"
+    let _ = discovery_news_action(mut state, now)
+    let effects = discovery_news_take_effects(mut state)
+    let opened = false
+    let hidden = false
+    for effect in effects {
+        match effect {
+            .OpenSettings { section } => { assert section == "plugins"; opened = true }
+            .HideItem { id, persisted } => { assert persisted && id == "remote:chrome-extension-store-launch"; hidden = true }
+            _ => ()
+        }
+    }
+    assert opened && hidden
+    assert state.memory.hidden_ids.contains("remote:chrome-extension-store-launch")
+    let found_blocked = false
+    for row in state.pool.view().items { if row.text.contains("Never shown") { found_blocked = true } }
+    assert !found_blocked
+}
+
+test "newsline: opens announcement URLs in the system browser and hides them" {
+    let now = 1_000_000u64
+    let raw = r#"{"version":1,"items":[{"id":"latest-news","kind":"announcement","text":{"en":"Latest Poracode news"},"action":{"type":"url","url":"https://poracode.com/blog","label":{"en":"Read more"}}}]}"#
+    let parsed: Option<protocol.Feed> = try protocol.Feed.parse(raw)
+    let .Some(feed) = parsed else { assert false; return }
+    for browser_client in [false, true] {
+        let world = news_flow_world(now)
+        world.feed = .Some(feed.clone())
+        world.browser_client = browser_client
+        let state = discovery_news_state()
+        let _ = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
+        let _ = discovery_news_take_effects(mut state)
+        assert news_flow_advance_to(mut state, "announcement", now)
+        let view = discovery_news_view(state)
+        let .Some(item_box) = view.item else { assert false; return }
+        let .Some(action) = item_box.view().action else { assert false; return }
+        assert action.label_text == "Read more" && action.external
+        let _ = discovery_news_action(mut state, now)
+        let effects = discovery_news_take_effects(mut state)
+        let opens = 0u64
+        let opened = false
+        for effect in effects {
+            match effect {
+                .OpenExternal { url, browser_client: target } => {
+                    assert url == "https://poracode.com/blog" && target == browser_client
+                    opens += 1u64
+                    opened = true
+                }
+                _ => ()
+            }
+        }
+        assert opened && opens == 1u64
+        assert state.memory.hidden_ids.contains("remote:latest-news")
+        assert news_flow_item_id(discovery_news_view(state)) != "remote:latest-news"
+    }
+}
+
+test "newsline: resumes the item on screen without replaying its entrance when remounted within a visit" {
+    let now = 1_000_000u64
+    let world = news_flow_world(now)
+    let state = discovery_news_state()
+    let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
+    let _ = discovery_news_take_effects(mut state)
+    let _ = discovery_news_step(mut state, 1i64, now)
+    let _ = discovery_news_step(mut state, 1i64, now)
+    let id = news_flow_item_id(discovery_news_view(state))
+    let _ = discovery_news_take_effects(mut state)
+    discovery_news_unmount(mut state)
+    let remount = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
+    assert news_flow_item_id(remount) == id
+    assert news_flow_entrances(discovery_news_take_effects(mut state)) == 0u64
+    let _ = discovery_news_tick(mut state, now + DISCOVERY_NEWS_LONG_DWELL_MS)
+    assert news_flow_item_id(discovery_news_view(state)) != id
+    assert news_flow_entrances(discovery_news_take_effects(mut state)) >= 1u64
+}
+
+test "newsline: starts a fresh rotation for a new visit" {
+    let now = 1_000_000u64
+    let world = news_flow_world(now)
+    let state = discovery_news_state()
+    let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
+    let _ = discovery_news_take_effects(mut state)
+    let _ = discovery_news_toggle_pause(mut state, now)
+    discovery_news_unmount(mut state)
+    let _ = discovery_news_take_effects(mut state)
+    let view = discovery_news_mount(mut state, .Some(2u64), 8u32, world, Catalog.source(), now)
+    assert !view.paused && !view.pause_pressed && view.pause_label_key == "Pause news"
+    assert news_flow_entrances(discovery_news_take_effects(mut state)) == 1u64
+}
+
+test "newsline: counts each showing once per visit across remounts" {
+    let now = 1_000_000u64
+    let world = news_flow_world(now)
+    let state = discovery_news_state()
+    let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
+    let _ = discovery_news_take_effects(mut state)
+    assert news_flow_advance_to(mut state, "changelog", now)
+    let item_id = news_flow_item_id(discovery_news_view(state))
+    let highlight_id = item_id["changelog:".len()..item_id.len()].clone()
+    let effects = discovery_news_take_effects(mut state)
+    let marked = false
+    let mark_count = 0u64
+    for effect in effects {
+        match effect {
+            .MarkHighlightShown { id, pool_ids } => {
+                assert id == highlight_id && pool_ids.len() == 2u64
+                assert pool_ids.contains(highlight_id)
+                marked = true
+                mark_count += 1u64
+            }
+            _ => ()
+        }
+    }
+    assert marked && mark_count == 1u64
+    let .Some(shown_entry) = state.memory.highlight_history.shown.lookup(highlight_id.clone()) else {
+        assert false
+        return
+    }
+    assert shown_entry == 1.0
+    assert state.visit.view().highlight_history.shown.lookup(highlight_id).is_none()
+    discovery_news_unmount(mut state)
+    let remount = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
+    assert news_flow_item_id(remount) == item_id
+    assert news_flow_marks(discovery_news_take_effects(mut state)) == 0u64
+    let .Some(still) = state.memory.highlight_history.shown.lookup(item_id["changelog:".len()..item_id.len()].clone()) else {
+        assert false
+        return
+    }
+    assert still == 1.0
+}
+
+test "newsline: keeps the user's pause across a remount within the visit" {
+    let now = 1_000_000u64
+    let world = news_flow_world(now)
+    let state = discovery_news_state()
+    let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
+    let _ = discovery_news_take_effects(mut state)
+    let _ = discovery_news_toggle_pause(mut state, now)
+    let id = news_flow_item_id(discovery_news_view(state))
+    discovery_news_unmount(mut state)
+    let _ = discovery_news_take_effects(mut state)
+    let remount = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
+    assert remount.pause_pressed && remount.pause_label_key == "Resume news"
+    let _ = discovery_news_tick(mut state, now + DISCOVERY_NEWS_LONG_DWELL_MS * 2u64)
+    assert news_flow_item_id(discovery_news_view(state)) == id
+}
+
+test "newsline: shows the next item with one entrance when the resumed item is gone" {
+    let now = 1_000_000u64
+    let world = news_flow_world(now)
+    let state = discovery_news_state()
+    let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
+    let _ = discovery_news_take_effects(mut state)
+    assert news_flow_advance_to(mut state, "tip", now)
+    let gone = news_flow_item_id(discovery_news_view(state))
+    discovery_news_unmount(mut state)
+    state.memory.hidden_ids = discovery_hide_id(state.memory.hidden_ids, gone)
+    let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
+    let view = discovery_news_view(state)
+    assert view.has_item && news_flow_item_id(view) != gone
+    assert news_flow_entrances(discovery_news_take_effects(mut state)) == 1u64
+    state.memory.session_hidden_ids = ["unrelated"]
+    let _ = discovery_news_refresh(mut state, now)
+    assert news_flow_entrances(discovery_news_take_effects(mut state)) == 0u64
+}
+
+test "newsline: extends infinitely in 5-item batches while repeating promotions and surfacing trend insights" {
+    let now = 1_000_000u64
+    let world = news_flow_world(now)
+    world.context.stats = news_flow_rich_core()
+    let state = discovery_news_state()
+    let initial = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
+    assert initial.entry_count == 5u64
+    let _ = discovery_news_take_effects(mut state)
+    let seen_slots = Set.new<str>()
+    let seen_kinds: Vec<str> = []
+    let promos = 0u64
+    for step in 0..14u64 {
+        let view = discovery_news_view(state)
+        let .Some(item_box) = view.item else { assert false; return }
+        let item = item_box.view()
+        assert !seen_slots.contains(view.slot_key)
+        let _ = seen_slots.insert(view.slot_key.clone())
+        if item.kind == "promotion" { promos += 1u64 }
+        if step < 14u64 { seen_kinds.push(item.kind.clone()) }
+        if step == 3u64 { assert view.entry_count >= 10u64 }
+        let _ = discovery_news_step(mut state, 1i64, now)
+    }
+    assert seen_slots.len() == 14u64
+    assert promos >= 3u64
+    assert seen_kinds.contains("insight")
+}
+
+test "newsline: shows remaining usage percent in the news line when usageDisplayMode is remaining" {
+    let now = 1_000_000u64
+    let raw = r#"{"fromCache":false,"snapshots":[{"providerId":"alpha","status":"ok","fetchedAt":1000,"windows":[{"id":"weekly","label":"Weekly","usedPercent":80}]}]}"#
+    let parsed: Option<UsageResponseData> = try usage_response(raw)
+    let .Some(usage) = parsed else { assert false; return }
+    for mode in ["remaining", "used"] {
+        let world = news_flow_world(now)
+        world.usage_display_mode = mode.clone()
+        world.usage_snapshots = usage.snapshots.clone()
+        let state = discovery_news_state()
+        let _ = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
+        let _ = discovery_news_take_effects(mut state)
+        assert news_flow_advance_to(mut state, "usage", now)
+        let view = discovery_news_view(state)
+        let .Some(item_box) = view.item else { assert false; return }
+        let .Some(u) = item_box.view().usage else { assert false; return }
+        if mode == "remaining" {
+            assert u.display_percent == 20u64 && u.percent_key == "{percent}% left"
+        } else {
+            assert u.display_percent == 80u64 && u.percent_key == "{percent}% used"
+        }
+        assert u.provider_label == "Alpha" && u.window_label == "Weekly" && u.display_mode == mode
+        let _ = discovery_news_action(mut state, now)
+        let effects = discovery_news_take_effects(mut state)
+        let opened = false
+        for effect in effects {
+            match effect {
+                .OpenUsage { provider_id } => { assert provider_id == "alpha"; opened = true }
+                _ => ()
+            }
+        }
+        assert opened
+    }
+}
+
+test "newsline: opt-out layouts mount nothing, request no feed and write no history" {
+    let now = 1_000_000u64
+    for variant in ["disabled", "unhydrated", "compact", "chat"] {
+        let world = news_flow_world(0u64)
+        world.feed_fetched_at = 0u64
+        if variant == "disabled" { world.news_line_enabled = false }
+        if variant == "unhydrated" { world.shared_settings_hydrated = false }
+        if variant == "compact" { world.compact_layout = true }
+        if variant == "chat" { world.chat_only = true }
+        assert !discovery_should_show(world)
+        let state = discovery_news_state()
+        let view = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
+        assert !view.enabled && !view.has_item && view.entry_count == 0u64
+        assert state.memory.highlight_history.shown.is_empty()
+        let effects = discovery_news_take_effects(mut state)
+        assert news_flow_feed_effect(effects) == 0u64
+    }
+    let fresh_world = news_flow_world(now)
+    let fresh_state = discovery_news_state()
+    let _ = discovery_news_mount(mut fresh_state, .None, 7u32, fresh_world, Catalog.source(), now)
+    assert news_flow_feed_effect(discovery_news_take_effects(mut fresh_state)) == 0u64
+    let stale_world = news_flow_world(0u64)
+    let stale_state = discovery_news_state()
+    let stale_now = 1_800_000_000_000u64
+    let _ = discovery_news_mount(mut stale_state, .None, 7u32, stale_world, Catalog.source(), stale_now)
+    assert news_flow_feed_effect(discovery_news_take_effects(mut stale_state)) == 1u64
+    let busy_world = news_flow_world(0u64)
+    busy_world.feed_in_flight = true
+    let busy_state = discovery_news_state()
+    let _ = discovery_news_mount(mut busy_state, .None, 7u32, busy_world, Catalog.source(), now)
+    assert news_flow_feed_effect(discovery_news_take_effects(mut busy_state)) == 0u64
+}
+
+test "newsline: frozen visit histories keep picks stable while new visits consume persisted history" {
+    let now = 1_000_000u64
+    let world = news_flow_world(now)
+    world.activity_enabled = false
+    let state = discovery_news_state()
+    let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
+    let _ = discovery_news_take_effects(mut state)
+    assert news_flow_advance_to(mut state, "changelog", now)
+    let current_id = news_flow_item_id(discovery_news_view(state))
+    let _ = discovery_news_take_effects(mut state)
+    assert state.memory.highlight_history.shown.len() == 1u64
+    assert state.visit.view().highlight_history.shown.is_empty()
+    discovery_news_unmount(mut state)
+    let second = discovery_news_mount(mut state, .Some(2u64), 9u32, world, Catalog.source(), now)
+    assert state.visit.view().highlight_history.shown.len() == 1u64
+    assert second.has_item
+    let _ = discovery_news_take_effects(mut state)
+    assert state.visit.view().highlight_history.shown.len() == 1u64
+    assert current_id.starts_with("changelog:")
+}
+
+test "newsline: previous and next controls update dots, index and boundaries" {
+    let now = 1_000_000u64
+    let world = news_flow_world(now)
+    let state = discovery_news_state()
+    let initial = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
+    assert initial.index == 0u64 && !initial.can_prev && initial.show_controls
+    assert initial.dot_count == 5u64 && initial.position == 0u64 && initial.next_label_key == "Next"
+    let first_id = news_flow_item_id(initial)
+    let forward = discovery_news_step(mut state, 1i64, now)
+    assert forward.index == 1u64 && forward.can_prev && forward.position == 1u64
+    let back = discovery_news_step(mut state, -1i64, now)
+    assert back.index == 0u64 && news_flow_item_id(back) == first_id
+    let same = discovery_news_step(mut state, -1i64, now)
+    assert same.index == 0u64 && news_flow_item_id(same) == first_id
+}
+
+test "newsline: reduced motion or missing animate capability suppresses entrance effects" {
+    let now = 1_000_000u64
+    let world = news_flow_world(now)
+    world.reduced_motion = true
+    let state = discovery_news_state()
+    let _ = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
+    assert news_flow_entrances(discovery_news_take_effects(mut state)) == 0u64
+    let _ = discovery_news_step(mut state, 1i64, now)
+    assert news_flow_entrances(discovery_news_take_effects(mut state)) == 0u64
+    let world2 = news_flow_world(now)
+    world2.animation_available = false
+    let state2 = discovery_news_state()
+    let _ = discovery_news_mount(mut state2, .None, 7u32, world2, Catalog.source(), now)
+    assert news_flow_entrances(discovery_news_take_effects(mut state2)) == 0u64
+}
+
+test "newsline: unkeyed mounts and reset visits do not share pause state" {
+    let now = 1_000_000u64
+    let world = news_flow_world(now)
+    let state = discovery_news_state()
+    let _ = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
+    let _ = discovery_news_toggle_pause(mut state, now)
+    discovery_news_unmount(mut state)
+    let remount = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
+    assert !remount.pause_pressed
+    discovery_news_unmount(mut state)
+    let _ = discovery_news_mount(mut state, .Some(5u64), 7u32, world, Catalog.source(), now)
+    let _ = discovery_news_toggle_pause(mut state, now)
+    discovery_news_unmount(mut state)
+    discovery_news_reset_visits(mut state)
+    let reset = discovery_news_mount(mut state, .Some(5u64), 7u32, world, Catalog.source(), now)
+    assert !reset.pause_pressed && !reset.paused
+}
+
+test "newsline: device, session and shared hiding scopes stay distinct and persisted" {
+    let now = 1_000_000u64
+    let raw = r#"{"fromCache":false,"snapshots":[{"providerId":"alpha","status":"ok","fetchedAt":1000,"windows":[{"id":"weekly","label":"Weekly","usedPercent":80}]}]}"#
+    let usage = usage_response(raw)?
+    let world = news_flow_world(now)
+    world.usage_snapshots = usage.snapshots.clone()
+    let state = discovery_news_state()
+    let _ = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
+    let _ = discovery_news_take_effects(mut state)
+    assert news_flow_advance_to(mut state, "usage", now)
+    let usage_id = news_flow_item_id(discovery_news_view(state))
+    let _ = discovery_news_dismiss(mut state, now)
+    let effects = discovery_news_take_effects(mut state)
+    let session_marked = false
+    let persisted_hidden = false
+    for effect in effects {
+        match effect {
+            .HideItemForSession { id } => { assert id == usage_id; session_marked = true }
+            .PersistHidden { .. } => persisted_hidden = true
+            _ => ()
+        }
+    }
+    assert session_marked && !persisted_hidden
+    assert state.memory.session_hidden_ids.contains(usage_id.clone())
+    assert !state.memory.hidden_ids.contains(usage_id)
+    assert news_flow_item_id(discovery_news_view(state)) != usage_id
+    let _ = discovery_news_take_effects(mut state)
+    assert news_flow_advance_to(mut state, "changelog", now)
+    let cl_view = discovery_news_view(state)
+    let .Some(cl_box) = cl_view.item else { assert false; return }
+    let changelog_item = cl_box.view()
+    let .Some(highlight) = changelog_item.highlight else { assert false; return }
+    let _ = discovery_news_take_effects(mut state)
+    let _ = discovery_news_dismiss(mut state, now)
+    assert state.memory.session_hidden_ids.contains(changelog_item.id.clone())
+    assert state.memory.highlight_history.retired.contains(highlight.id.clone())
+    assert !state.memory.hidden_ids.contains(changelog_item.id.clone())
+}
+
+test "newsline: persisted discovery history is consumed by the next visit and picks respect it" {
+    let now = 1_800_000_000_000u64
+    let world = news_flow_world(now)
+    let state = discovery_news_state()
+    let blocked = DiscoveryHistory {}
+    for feature in discovery_catalog() {
+        blocked.entries.insert(feature.id.clone(), DiscoveryHistoryEntry { count: 3.0, last_shown_at: 0.0 })
+    }
+    state.memory.discovery_history = blocked
+    let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
+    for item in state.pool.view().items { assert item.kind != "discovery" }
+    discovery_news_unmount(mut state)
+    let allowed = DiscoveryHistory {}
+    allowed.entries.insert("crews", DiscoveryHistoryEntry {
+        count: 1.0, last_shown_at: (now - DISCOVERY_COOLDOWN_MS).to_f64()
+    })
+    state.memory.discovery_history = allowed
+    let _ = discovery_news_mount(mut state, .Some(2u64), 7u32, world, Catalog.source(), now)
+    let found = false
+    for item in state.pool.view().items {
+        if item.id == "discover:crews" { found = true }
+    }
+    assert found
+    assert state.visit.view().discovery_history.entries.len() == 1u64
+    let .Some(entry) = state.visit.view().discovery_history.entries.lookup("crews") else { assert false; return }
+    assert entry.count == 1.0
+}

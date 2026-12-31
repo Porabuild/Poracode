@@ -1,0 +1,105 @@
+namespace state
+
+/// All row and menu events are bound to the exact snapshot the user
+/// saw. A refresh cannot retarget a confirmation or a pointer release.
+@derive(Copy,Eq)
+pub enum PortOperation {Refresh,Manual,Retry,Submit,Confirm,Forward,Open,Menu,Action,Dismiss}
+
+@derive(Copy)
+pub struct PortTarget {
+    pub revision:u64
+    pub operation:PortOperation
+    pub index:u64=0
+    pub x:f64=0.0
+    pub y:f64=0.0
+}
+
+pub fn Ports.modal(p:Ports) -> bool {
+    p.data.local.menu.is_some() || p.data.local.confirm.is_some() ||
+        p.data.forward.manual_open || !p.data.forward.action_forward_id.is_empty()
+}
+
+pub fn Ports.dismiss(mut p:Ports) {
+    if p.local {
+        if p.data.local.menu_open() {let _=p.data.local.close_menu()}
+        else {let _=p.data.local.cancel_close()}
+    } else if p.data.forward.manual_open {p.data.forward.close_manual()}
+    else {let _=p.data.forward.close_actions()}
+}
+
+priv fn port_target(mut p:Ports,mut c:Connection,labels:Catalog,target:PortTarget) -> bool {
+    let i=target.index
+    if p.modal() && !(target.operation is .Dismiss | .Submit | .Confirm | .Action) {return false}
+    match target.operation {
+        .Dismiss=>{p.dismiss();return true}
+        .Refresh | .Manual=>{
+            let name=if target.operation==.Manual {"forward"} else {"refresh"}
+            return p.data.header_click(name,p.local,p.data.forward.server,labels)
+        }
+        .Retry=>{
+            if p.local {return p.data.local.retry()}
+            return p.data.forward.retry(mut c)
+        }
+        .Submit=>return !p.local && p.data.forward.submit_manual(mut c)
+        .Confirm=>return p.local && p.data.local.confirm_close()
+        .Forward=>{
+            if p.local || i>=p.remote_view.detected_rows.len() {return false}
+            let port=p.remote_view.detected_rows[i].target_port
+            return p.data.forward.start_forward(mut c,port)
+        }
+        .Open | .Menu=>{
+            let menu=target.operation==.Menu
+            if p.local {
+                if i>=p.local_view.rows.len() {return false}
+                if menu {return p.data.local.open_menu(i,target.x,target.y)}
+                return p.data.local.open_row(i)
+            }
+            if i>=p.remote_view.forward_rows.len() {return false}
+            let id=p.remote_view.forward_rows[i].id
+            if menu {
+                if p.compact {return p.data.forward.open_actions(id)}
+                return p.data.forward.open_actions_at(id,target.x,target.y)
+            }
+            return p.data.forward.open_forward(mut c,id)
+        }
+        .Action=>{
+            if p.local {
+                if i>=p.local_view.menu_items.len() || p.local_view.menu_items[i].disabled {return false}
+                return p.data.local.menu_action(p.local_view.menu_items[i].id)
+            }
+            if i>=p.remote_view.action_items.len() || p.remote_view.action_items[i].disabled {return false}
+            return p.data.forward.action(mut c,p.remote_view.action_items[i].id)
+        }
+    }
+}
+
+pub fn Ports.act(mut p:Ports,mut c:Connection,labels:Catalog,target:PortTarget) -> bool {
+    if !p.owns(c) || target.revision!=p.revision {return false}
+    let ok=port_target(mut p,mut c,labels,target)
+    p.refresh(mut c,labels)
+    ok
+}
+
+pub fn Ports.edit(mut p:Ports,c:Connection,labels:Catalog,value:str) {
+    if p.local || !p.owns(c) || !p.data.forward.manual_open || value.len()>64 {return}
+    p.data.forward.set_manual_port(value)
+    p.publish(labels)
+}
+
+pub fn Ports.take_effect(mut p:Ports,c:Connection) -> Option<PortPanelEffect> {
+    if !p.owns(c) {return .None}
+    if p.local {p.data.local.take_effect()} else {p.data.forward.take_effect()}
+}
+
+@derive(Copy,Eq)
+pub enum PortEffectKind {Open,Copy}
+
+pub fn Ports.finish(mut p:Ports,c:Connection,id:u64,kind:PortEffectKind,ok:bool) -> bool {
+    if !p.owns(c) {return false}
+    if p.local {
+        if kind==.Open {return p.data.local.complete_open(id,ok,"")}
+        return p.data.local.complete_copy(id,ok,"")
+    }
+    if kind==.Open {return p.data.forward.complete_open(id,ok,"")}
+    p.data.forward.complete_copy(id,ok,"")
+}

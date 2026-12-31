@@ -1,0 +1,304 @@
+namespace protocol
+
+// Browser remote-settings policy. The host owns the remote settings
+// allowlist; this client owns its display preferences and device-local
+// values. Every projection here is an allowlist so unknown, private or
+// future fields can never leak into the local store or the write patch.
+
+/// One computed remote-settings patch. `changed` is false when the local
+/// settings already match the synced host snapshot.
+pub struct BridgePrefsPatch {
+    pub changed: bool = false
+    pub patch: str = "{}"
+    pub merged: str = "{}"
+}
+
+/// Device-local preferences that must stay on this client. Remote keys take
+/// precedence when a field appears in both legacy allowlists.
+pub fn bridge_prefs_device_local_key(key: str) -> bool {
+    if bridge_prefs_remote_key(key) || bridge_prefs_client_owned_key(key) { return false }
+    match key {
+        "audio" | "themeMode" | "themePreset" | "customThemes" | "locale" |
+        "gitTextLanguage" | "terminalPosition" | "guiChatFontSize" | "chatWidth" |
+        "uiDensity" | "interfaceContrast" | "uiFontFamily" | "codeFontFamily" |
+        "codeWordWrap" | "colorfulProjectBadges" | "usageDisplayMode" |
+        "sidebarShortcutOrder" | "sidebarHiddenShortcuts" | "sidebarTranslucency" |
+        "sidebarGlassTint" | "gitReviewMode" | "threadRemoveAction" |
+        "openChatPullRequests" | "confirmThreadDelete" | "newThreadMode" |
+        "homeScopeEnabled" | "autoShowTerminalPanel" | "terminalFontFamily" |
+        "agentTerminalFontSize" | "terminalPanelFontSize" | "collapseTerminalComposer" |
+        "cliPickerTarget" | "scrollSpeed" | "notificationsEnabled" | "notificationSound" |
+        "notificationFilter" | "notificationStatuses" | "notifyL2Cli" |
+        "providerConfigs" | "providerModelPreferences" | "experimentJudgeProvider" |
+        "experimentJudgeModel" | "experimentJudgeEffort" | "experimentJudgeFast" |
+        "workspaces" | "recentModels" | "favoriteModels" | "agentSelectionUsage" |
+        "crossagentSelectionUsage" | "crossagentRoutingOverrides" | "browser" |
+        "remoteAccessEnabled" | "remoteAccessLanEnabled" | "remoteAccessLanAllowed" |
+        "remoteAccessTailscaleHttps" | "remoteAccessAdvertisedUrl" |
+        "preventSleepWhen" | "preventScreenLockWhen" | "launchAtStartup" |
+        "startMinimized" | "closeToTray" | "computerUseLockedUse" |
+        "computerUseLockedUseDimDisplay" | "commitDefaultAction" | "editorLspEnabled" |
+        "threadDocksPlacement" | "threadDocksOrder" | "threadDocksOrderCustomized" => true
+        _ => false
+    }
+}
+
+/// Top-level fields that are private to the device or service configuration
+/// and must never be copied into the bridge store or patch.
+pub fn bridge_prefs_private_key(key: str) -> bool {
+    match key {
+        "privacy" | "providerConfigs" | "providerModelPreferences" | "mcpServers" |
+        "machineSettings" | "agentHookSupport" | "disabledBuiltInMcpTools" => true
+        _ => false
+    }
+}
+
+/// Client-local usage presentation keys.
+pub fn bridge_prefs_usage_display_key(key: str) -> bool {
+    match key {
+        "showInSidebar" | "showEstimatedCost" | "sidebarHiddenProviders" |
+        "providerOrder" | "collapsedProviders" | "selectedRingGroups" => true
+        _ => false
+    }
+}
+
+/// Shared usage defaults from the desktop settings schema. Installation
+/// descriptors supply the provider ids for `disabledProviders`; this portable
+/// default starts with the schema's empty list so no product names are baked
+/// into shared code.
+pub fn bridge_prefs_default_usage() -> str {
+    "{\"autoRefresh\":true,\"refreshIntervalMinutes\":5,\"providerRefreshIntervals\":{},\"showEstimatedCost\":false,\"showInSidebar\":true,\"sidebarHiddenProviders\":[],\"disabledProviders\":[],\"providerOrder\":[],\"collapsedProviders\":[],\"selectedRingGroups\":{}}"
+}
+
+priv fn bp_fields_fallible(raw: str) -> Vec<(str, str)> fails { std.json.Bad } {
+    let out: Vec<(str, str)> = []
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return [] }
+    while root.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        let bytes = field.value.raw()?
+        let value = std.text.from_utf8_slice(bytes) ?? ""
+        out.push((key, value))
+    }
+    move out
+}
+
+priv fn bp_fields(raw: str) -> Vec<(str, str)> {
+    let parsed: Option<Vec<(str, str)>> = try bp_fields_fallible(raw)
+    parsed ?? []
+}
+
+priv fn bp_get(raw: str, key: str) -> Option<str> {
+    let fields = bp_fields(raw)
+    let found: Option<str> = .None
+    for (name, value) in fields {
+        if name == key { found = .Some(value.clone()) }
+    }
+    move found
+}
+
+priv fn bp_append(mut out: str, key: str, value: str) {
+    if out.len() > 1 { out.push(",") }
+    out.push(std.json.encode(key))
+    out.push(":")
+    out.push(value)
+}
+
+priv fn bp_strip_key(raw: str, drop: str) -> str {
+    let fields = bp_fields(raw)
+    if fields.is_empty() {
+        if protocol.trim_js(raw) == "{}" { return "{}" }
+        return raw.clone()
+    }
+    let out = "{"
+    for (key, value) in fields {
+        if key == drop { continue }
+        bp_append(mut out, key, value)
+    }
+    out.push("}")
+    move out
+}
+
+priv fn bp_redact_agent_settings(raw: str) -> str {
+    let agents = bp_fields(raw)
+    if agents.is_empty() { return raw.clone() }
+    let out = "{"
+    for (kind, config) in agents {
+        bp_append(mut out, kind, bp_strip_key(config, "sdkApiKey"))
+    }
+    out.push("}")
+    move out
+}
+
+/// Project a host or local settings document onto the remote wire allowlist.
+/// Device-local, private and unknown top-level fields are dropped; nested
+/// agent credentials are stripped defensively before crossing the boundary.
+pub fn bridge_prefs_pick_remote(settings_json: str) -> str {
+    let fields = bp_fields(settings_json)
+    let out = "{"
+    for (key, value) in fields {
+        if !bridge_prefs_remote_key(key) { continue }
+        if bridge_prefs_private_key(key) { continue }
+        let safe = if key == "agentSettings" { bp_redact_agent_settings(value) } else { value }
+        bp_append(mut out, key, safe)
+    }
+    out.push("}")
+    move out
+}
+
+/// True when a projection produced the compact empty object literal.
+pub fn bridge_prefs_empty_object(raw: str) -> bool {
+    protocol.trim_js(raw) == "{}"
+}
+
+/// Combine host-owned usage collection policy with this client's display
+/// preferences. An absent local usage leaves the host document unchanged.
+pub fn bridge_prefs_project_host_usage(host_usage_json: str, local_usage_json: str) -> str {
+    if local_usage_json.is_empty() { return host_usage_json.clone() }
+    let out = host_usage_json.clone()
+    for key in [
+        "showInSidebar"
+        "sidebarHiddenProviders"
+        "showEstimatedCost"
+        "providerOrder"
+        "collapsedProviders"
+        "selectedRingGroups"
+    ] {
+        if bp_get(local_usage_json, key) is .Some(value) {
+            out = protocol.model_choice_json_set(out, key, value)
+        }
+    }
+    move out
+}
+
+priv fn bp_store_view(settings_json: str, keys: Vec<str>, restricted: bool, local_usage_json: str) -> str {
+    let fields = bp_fields(settings_json)
+    let out = "{"
+    for (key, value) in fields {
+        if !bridge_prefs_remote_key(key) || bridge_prefs_client_owned_key(key) ||
+            bridge_prefs_private_key(key) { continue }
+        if restricted && !keys.contains(key) { continue }
+        if key == "usage" {
+            bp_append(mut out, key, bridge_prefs_project_host_usage(value, local_usage_json))
+        } else if key == "agentSettings" {
+            bp_append(mut out, key, bp_redact_agent_settings(value))
+        } else {
+            bp_append(mut out, key, value)
+        }
+    }
+    out.push("}")
+    move out
+}
+
+/// Values a host document contributes to the local settings store: remote
+/// allowlist minus client-owned, private and device-local fields, with usage
+/// projected onto local display preferences.
+pub fn bridge_prefs_store_view(settings_json: str, local_usage_json: str) -> str {
+    bp_store_view(settings_json, [], false, local_usage_json)
+}
+
+/// Store view restricted to the keys an edit changed, matching mirroring.
+pub fn bridge_prefs_store_view_keys(settings_json: str, keys: Vec<str>, local_usage_json: str) -> str {
+    bp_store_view(settings_json, keys, true, local_usage_json)
+}
+
+/// Raw host fields selected by a mirror edit (remote, non-client-owned and
+/// present). Used to merge the host snapshot without applying display
+/// projection to its stored usage policy.
+pub fn bridge_prefs_select_raw(settings_json: str, keys: Vec<str>) -> str {
+    let fields = bp_fields(settings_json)
+    let out = "{"
+    for (key, value) in fields {
+        if !keys.contains(key) || !bridge_prefs_remote_key(key) ||
+            bridge_prefs_client_owned_key(key) || bridge_prefs_private_key(key) { continue }
+        let safe = if key == "agentSettings" { bp_redact_agent_settings(value) } else { value }
+        bp_append(mut out, key, safe)
+    }
+    out.push("}")
+    move out
+}
+
+/// Structural JSON change check: absence differs from any value, and equal
+/// objects compare independent of key order.
+pub fn bridge_prefs_value_changed(left_json: str, right_json: str, key: str) -> bool {
+    let left = bp_get(left_json, key)
+    let right = bp_get(right_json, key)
+    if left.is_none() { return right.is_some() }
+    if right.is_none() { return true }
+    let lv = left ?? ""
+    let rv = right ?? ""
+    if lv == rv { return false }
+    !protocol.model_choice_json_same(lv, rv)
+}
+
+/// True when any host-owned usage collection field changed.
+pub fn bridge_prefs_host_usage_changed(local_usage_json: str, synced_usage_json: str) -> bool {
+    for key in ["autoRefresh", "refreshIntervalMinutes", "providerRefreshIntervals", "disabledProviders"] {
+        if bridge_prefs_value_changed(local_usage_json, synced_usage_json, key) { return true }
+    }
+    false
+}
+
+/// Build the wire usage object from local collection edits while keeping the
+/// synced host display fields intact.
+pub fn bridge_prefs_merge_host_usage(local_usage_json: str, synced_usage_json: str) -> str {
+    let out = synced_usage_json.clone()
+    for key in ["autoRefresh", "refreshIntervalMinutes", "providerRefreshIntervals", "disabledProviders"] {
+        if bp_get(local_usage_json, key) is .Some(value) {
+            out = protocol.model_choice_json_set(out, key, value)
+        } else {
+            out = protocol.model_choice_json_remove(out, key)
+        }
+    }
+    move out
+}
+
+/// Compute the sparse host patch and optimistic merged snapshot for one
+/// local settings document. Device-local, client-owned and unadvertised
+/// additive fields never enter the patch.
+pub fn bridge_prefs_push_diff(local_settings_json: str, synced_json: str) -> BridgePrefsPatch {
+    let patch = "{"
+    let count = 0u64
+    let merged = synced_json.clone()
+    for key in bridge_prefs_write_keys() {
+        if bridge_prefs_client_owned_key(key) || bridge_prefs_private_key(key) { continue }
+        let synced_val = bp_get(synced_json, key)
+        if bridge_prefs_additive_key(key) && synced_val.is_none() { continue }
+        if key == "usage" {
+            let local_val = bp_get(local_settings_json, key)
+            if local_val is .Some(lu) && synced_val is .Some(su) &&
+                bridge_prefs_host_usage_changed(lu, su) {
+                let next_wire = bridge_prefs_merge_host_usage(lu, su)
+                bp_append(mut patch, key, next_wire)
+                count += 1
+                merged = protocol.model_choice_json_set(merged, key, next_wire)
+            }
+            continue
+        }
+        let local_val = bp_get(local_settings_json, key)
+        let changed = if local_val.is_none() {
+            synced_val.is_some()
+        } else if synced_val.is_none() {
+            true
+        } else {
+            let lv = local_val ?? ""
+            let sv = synced_val ?? ""
+            lv != sv && !protocol.model_choice_json_same(lv, sv)
+        }
+        if !changed { continue }
+        let lv_opt = bp_get(local_settings_json, key)
+        if lv_opt is .Some(lv) {
+            let safe = if key == "agentSettings" { bp_redact_agent_settings(lv) } else { lv }
+            bp_append(mut patch, key, safe)
+            count += 1
+            merged = protocol.model_choice_json_set(merged, key, safe)
+        } else {
+            merged = protocol.model_choice_json_remove(merged, key)
+        }
+    }
+    patch.push("}")
+    if count == 0 {
+        return BridgePrefsPatch { changed: false, patch: "{}", merged: synced_json.clone() }
+    }
+    BridgePrefsPatch { changed: true, patch: move patch, merged: move merged }
+}

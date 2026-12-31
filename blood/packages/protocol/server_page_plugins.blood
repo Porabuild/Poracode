@@ -1,0 +1,26 @@
+namespace protocol
+
+/// Keep only a symbolic built-in id and display title. Plugin roots and
+/// external server definitions never become owner labels.
+pub fn mcp_plugin_owners(data:str) -> Vec<McpPair> fails {std.json.Bad,Rejection} {
+    let list=std.json.Cursor.new(data).field("plugins")?
+    if !(list.kind()? is .Array) {fail .Invalid}
+    let out:Vec<McpPair>=[]
+    let builtins=mcp_built_ins()
+    while list.next_elem()? is .Some(row) {
+        let meta=row.field("poracode")?
+        let ids=meta.field("builtInMcpServerIds")?
+        let name=required(row,"name")?
+        let title=match name {
+            "app-controls"=>"Poracode","terminal"=>"Terminal","devices"=>"Devices"
+            "browser-tools"=>"Browser","chrome-tools"=>"Chrome"
+            "computer-use"=>"Computer Use","subagent-delegation"=>"Crossagents"
+            _=>meta.str_or("title",name)?
+        }
+        while ids.next_elem()? is .Some(cell) {
+            let id=cell.as_str()?
+            if (builtins.any {entry=>entry.id==id}) {mcp_set_pair(mut out,id,title)}
+        }
+    }
+    move out
+}

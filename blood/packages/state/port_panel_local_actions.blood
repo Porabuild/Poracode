@@ -1,0 +1,187 @@
+namespace state
+
+priv fn port_panel_local_next_effect(mut l: PortPanelLocal) -> u64 {
+    l.next_effect += 1
+    l.next_effect
+}
+
+/// Open one listening row through the local browser bridge, or the system
+/// browser when the app browser capability is unavailable.
+pub fn PortPanelLocal.open_row(mut l: PortPanelLocal, index: u64) -> bool {
+    if !l.active { return false }
+    let .Some(port) = port_panel_local_port(l, index) else { return false }
+    let .Some(url) = port.url else { return false }
+    if url.is_empty() { return false }
+    let id = port_panel_local_next_effect(mut l)
+    l.pending_open = id
+    if l.can_open_in_app {
+        l.effects.push(PortPanelEffect.OpenAppBrowser { id, url })
+    } else {
+        l.effects.push(PortPanelEffect.OpenSystemBrowser { id, url })
+    }
+    l.revision += 1
+    true
+}
+
+/// Open the desktop context menu for one listener at the pointer anchor.
+pub fn PortPanelLocal.open_menu(mut l: PortPanelLocal, index: u64, x: f64, y: f64) -> bool {
+    if !l.active { return false }
+    let .Some(port) = port_panel_local_port(l, index) else { return false }
+    l.menu = .Some(PortPanelLocalMenu { port, x, y })
+    l.revision += 1
+    true
+}
+
+/// Close the context menu without acting.
+pub fn PortPanelLocal.close_menu(mut l: PortPanelLocal) -> bool {
+    if l.menu.is_none() { return false }
+    l.menu = .None
+    l.revision += 1
+    true
+}
+
+/// True while the local context menu is open.
+pub fn PortPanelLocal.menu_open(l: PortPanelLocal) -> bool {
+    l.menu.is_some()
+}
+
+/// Execute one context-menu action. Disabled actions leave the menu open and
+/// never emit a command or effect.
+pub fn PortPanelLocal.menu_action(mut l: PortPanelLocal, action_id: str) -> bool {
+    let .Some(menu) = l.menu.clone() else { return false }
+    let port = menu.port
+    if action_id == "close" {
+        if l.closing || port_panel_local_target(port).is_none() { return false }
+        l.menu = .None
+        l.confirm = .Some(port)
+        l.revision += 1
+        return true
+    }
+    if action_id == "open" {
+        if !l.can_open_in_app { return false }
+        let .Some(url) = port.url else { return false }
+        if url.is_empty() { return false }
+        l.menu = .None
+        let id = port_panel_local_next_effect(mut l)
+        l.pending_open = id
+        l.effects.push(PortPanelEffect.OpenAppBrowser { id, url })
+        l.revision += 1
+        return true
+    }
+    if action_id == "system" {
+        let .Some(url) = port.url else { return false }
+        if url.is_empty() { return false }
+        l.menu = .None
+        let id = port_panel_local_next_effect(mut l)
+        l.pending_open = id
+        l.effects.push(PortPanelEffect.OpenSystemBrowser { id, url })
+        l.revision += 1
+        return true
+    }
+    if action_id == "copy" {
+        let .Some(url) = port.url else { return false }
+        if url.is_empty() { return false }
+        l.menu = .None
+        let id = port_panel_local_next_effect(mut l)
+        l.pending_copy = id
+        l.effects.push(PortPanelEffect.CopyText { id, text: url })
+        l.revision += 1
+        return true
+    }
+    if action_id == "address" {
+        let address = port_panel_local_address(port.address, port.port)
+        l.menu = .None
+        let id = port_panel_local_next_effect(mut l)
+        l.pending_copy = id
+        l.effects.push(PortPanelEffect.CopyText { id, text: address })
+        l.revision += 1
+        return true
+    }
+    false
+}
+
+/// Request explicit termination of the confirmed listener. Requires an open
+/// confirmation for that listener plus its full stable identity.
+pub fn PortPanelLocal.confirm_close(mut l: PortPanelLocal) -> bool {
+    if !l.active || !l.owner.valid() || l.closing { return false }
+    let .Some(port) = l.confirm.clone() else { return false }
+    let .Some(target) = port_panel_local_target(port) else { return false }
+    l.closing = true
+    l.next_request += 1
+    let id = l.next_request
+    l.close_inflight = id
+    l.pending.push(PortPanelLocalRequest {
+        id, owner: l.owner.clone(), kind: .Close, target
+    })
+    l.revision += 1
+    true
+}
+
+/// Cancel an open confirmation while no close command is in flight.
+pub fn PortPanelLocal.cancel_close(mut l: PortPanelLocal) -> bool {
+    if l.closing || l.confirm is .None { return false }
+    l.confirm = .None
+    l.revision += 1
+    true
+}
+
+/// Apply the owner's close outcome. The live row is never removed
+/// optimistically: every outcome closes the dialog and requests a fresh scan.
+pub fn PortPanelLocal.complete_close(mut l: PortPanelLocal, id: u64, closed: bool) -> bool {
+    if id == 0 || l.close_inflight != id { return false }
+    l.close_inflight = 0
+    l.closing = false
+    l.confirm = .None
+    if !closed {
+        port_panel_local_push_toast(mut l, .Warning, "Could not close this port. Refresh the list and try again.", "")
+    }
+    port_panel_local_start_list(mut l)
+    l.revision += 1
+    true
+}
+
+/// Report a close command failure. The dialog stays open for retry.
+pub fn PortPanelLocal.fail_close(mut l: PortPanelLocal, id: u64, message: str) -> bool {
+    if id == 0 || l.close_inflight != id { return false }
+    l.close_inflight = 0
+    l.closing = false
+    port_panel_local_push_toast(mut l, .Danger, "", if message.is_empty() { "Request failed" } else { message.clone() })
+    l.revision += 1
+    true
+}
+
+/// Report completion of a copy effect after the clipboard write settles.
+pub fn PortPanelLocal.complete_copy(mut l: PortPanelLocal, id: u64, ok: bool, error: str) -> bool {
+    if id == 0 || l.pending_copy != id { return false }
+    l.pending_copy = 0
+    if ok {
+        port_panel_local_push_toast(mut l, .Success, "Copied", "")
+    } else {
+        port_panel_local_push_toast(mut l, .Danger, "", if error.is_empty() { "Request failed" } else { error.clone() })
+    }
+    l.revision += 1
+    true
+}
+
+/// Report completion of an open effect after the browser bridge settles.
+pub fn PortPanelLocal.complete_open(mut l: PortPanelLocal, id: u64, ok: bool, error: str) -> bool {
+    if id == 0 || l.pending_open != id { return false }
+    l.pending_open = 0
+    if !ok {
+        port_panel_local_push_toast(mut l, .Danger, "", if error.is_empty() { "Request failed" } else { error.clone() })
+    }
+    l.revision += 1
+    true
+}
+
+/// Consume one pending local shell operation, if any.
+pub fn PortPanelLocal.take_effect(mut l: PortPanelLocal) -> Option<PortPanelEffect> {
+    if l.effects.is_empty() { return .None }
+    l.effects.try_remove(0)
+}
+
+/// Consume one pending local toast, if any.
+pub fn PortPanelLocal.take_toast(mut l: PortPanelLocal) -> Option<PortPanelToast> {
+    if l.toasts.is_empty() { return .None }
+    l.toasts.try_remove(0)
+}

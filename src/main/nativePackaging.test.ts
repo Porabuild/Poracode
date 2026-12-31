@@ -344,6 +344,39 @@ describe("native N-API packaging", () => {
     }
   });
 
+  it("preserves regular Blood frontend assets across target pruning", async () => {
+    prepare("darwin");
+    const root = stageBloodFrontendFixture(
+      "darwin",
+      ["darwin-arm64", "darwin-x64"],
+      (bundleRoot) => {
+        mkdirSync(join(bundleRoot, "assets", "locales"), { recursive: true });
+        writeFileSync(join(bundleRoot, "assets", "contract.json"), "{}");
+        writeFileSync(join(bundleRoot, "assets", "locales", "en.json"), "{}");
+      },
+    );
+    await pack("darwin", 3);
+    expect(existsSync(join(root, "darwin-arm64", "poracode-blood-frontend"))).toBe(true);
+    expect(existsSync(join(root, "darwin-x64"))).toBe(false);
+    expect(readFileSync(join(root, "assets", "contract.json"), "utf8")).toBe("{}");
+    expect(readFileSync(join(root, "assets", "locales", "en.json"), "utf8")).toBe("{}");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects symlinked Blood frontend assets during afterPack",
+    async () => {
+      prepare("darwin");
+      const root = stageBloodFrontendFixture("darwin", ["darwin-arm64"], (bundleRoot) => {
+        mkdirSync(join(bundleRoot, "assets", "locales"), { recursive: true });
+        writeFileSync(join(bundleRoot, "assets", "contract.json"), "{}");
+      });
+      const outside = join(fixture, "outside-asset");
+      writeFileSync(outside, "x");
+      symlinkSync(outside, join(root, "assets", "locales", "evil.json"));
+      await expect(pack("darwin", 3)).rejects.toThrow(/Linked Blood frontend resource/u);
+    },
+  );
+
   it("prunes foreign Linux Blood frontend targets and rejects tampered bytes", async () => {
     prepare("linux");
     const root = stageBloodFrontendFixture("linux", ["linux-x64", "linux-arm64"]);

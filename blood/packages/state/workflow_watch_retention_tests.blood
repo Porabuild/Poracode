@@ -1,0 +1,222 @@
+namespace state
+
+priv const WFRT_CHAT_TEXT: str = "tool and child evidence"
+
+priv fn wfrt_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = selection_connection()?
+    c.advance(1000u64)
+    c.wall_ms = 1790000000000i64
+    move c
+}
+
+priv fn wfrt_location() -> str { "{\"kind\":\"windows\",\"path\":\"C:/repo\"}" }
+
+priv fn wfrt_advance(mut s: Connection, due: u64) {
+    if due > s.clock() {
+        let delta = due - s.clock()
+        s.advance(due)
+        s.wall_ms = s.wall_ms.saturating_add(delta.to_i64())
+    }
+}
+
+priv fn wfrt_body(status: str, summary: str, chat_text: str) -> str {
+    let summary_field = if summary.is_empty() { "" } else { ",\"summary\":${std.json.encode(summary)}" }
+    let phased_chat = if chat_text.is_empty() {
+        ""
+    } else {
+        ",\"chat\":[{\"role\":\"tool\",\"title\":\"Child result\",\"text\":${std.json.encode(chat_text)}}]"
+    }
+    let unphased_chat = if chat_text.is_empty() {
+        ",\"chat\":[]"
+    } else {
+        ",\"chat\":[{\"role\":\"assistant\",\"text\":${std.json.encode(chat_text)}}]"
+    }
+    "{\"result\":{\"run\":{\"runId\":\"run\",\"status\":\"${status}\",\"totalTokens\":42,\"totalToolCalls\":2,\"agentCount\":2${summary_field},\"phases\":[{\"title\":\"Phase\",\"agents\":[{\"agentId\":\"phased\",\"label\":\"Phased\",\"tokens\":20,\"toolCalls\":1${phased_chat}}]}],\"unphasedAgents\":[{\"agentId\":\"unphased\",\"label\":\"Unphased\",\"resultPreview\":\"result\"${unphased_chat}}]}}}"
+}
+
+priv fn wfrt_subscribe(mut r: WorkflowRuns, mut s: Connection, item: str,
+    chats: bool) -> Option<u64> {
+    r.subscribe(mut s, item, "/run.json", wfrt_location(), .Some("/transcripts"), chats)
+}
+
+priv fn wfrt_poll_once(mut r: WorkflowRuns, mut s: Connection, body: str) -> bool {
+    let due = r.deadline()
+    if due == 0u64 { return false }
+    wfrt_advance(mut s, due)
+    r.tick(mut s)
+    let request_opt = s.take()
+    let .Some(request) = request_opt else { return false }
+    if !s.accept(request, 200, body, "") { return false }
+    r.update(mut s)
+    true
+}
+
+priv fn wfrt_visit(mut r: WorkflowRuns, mut s: Connection, item: str,
+    chats: bool, body: str) {
+    let sub_opt = wfrt_subscribe(mut r, mut s, item, chats)
+    let .Some(sub_id) = sub_opt else { assert false; return }
+    assert wfrt_poll_once(mut r, mut s, body)
+    r.release(mut s, sub_id)
+}
+
+test "releases complete chats at zero subscribers while retaining warm stats without mutating prior snapshots" {
+    let s = provide { std.sys.Host } { wfrt_connection()? }
+    let r = WorkflowRuns.new()
+    let huge = std.text.repeat("x", 1048576u64)
+    let body = wfrt_body("completed", "", huge)
+    let sub_opt = wfrt_subscribe(mut r, mut s, "item", true)
+    let .Some(sub_id) = sub_opt else { assert false; return }
+    assert wfrt_poll_once(mut r, mut s, body)
+    let before_opt = r.entry("item")
+    let .Some(before) = before_opt else { assert false; return }
+    let .Some(before_run) = before.run else { assert false; return }
+    assert before_run.phases[0].agents[0].chat.len() == 1
+    assert before_run.phases[0].agents[0].chat[0].text.len() == 1048576
+    assert before_run.unphased[0].chat.len() == 1
+    assert r.deadline() == 0
+    r.release(mut s, sub_id)
+    let cached_opt = r.entry("item")
+    let .Some(cached) = cached_opt else { assert false; return }
+    let .Some(cached_run) = cached.run else { assert false; return }
+    assert cached_run.phases[0].agents[0].id == "phased"
+    assert cached_run.phases[0].agents[0].label == "Phased"
+    assert cached_run.phases[0].agents[0].chat.is_empty()
+    assert cached_run.unphased[0].chat.is_empty()
+    assert cached_run.tokens == .Some(42) && cached_run.calls == .Some(2)
+    assert cached_run.unphased[0].result == "result"
+    let .Some(before_again) = before.run else { assert false; return }
+    assert before_again.phases[0].agents[0].chat.len() == 1
+    assert before_again.phases[0].agents[0].chat[0].text.len() == 1048576
+    assert r.deadline() == 0 && r.idle_estimated_bytes() > 0
+}
+
+test "does not accumulate every visited workflow or its complete chats" {
+    let s = provide { std.sys.Host } { wfrt_connection()? }
+    let r = WorkflowRuns.new()
+    let body = wfrt_body("completed", "", WFRT_CHAT_TEXT)
+    for i in 0..1000u64 {
+        let item = "item-${i}"
+        let sub_opt = wfrt_subscribe(mut r, mut s, item, true)
+        let .Some(sub_id) = sub_opt else { assert false; return }
+        assert wfrt_poll_once(mut r, mut s, body)
+        r.release(mut s, sub_id)
+    }
+    assert r.entries.len() == 32
+    assert r.entry("item-0").is_none()
+    let last_opt = r.entry("item-999")
+    let .Some(last) = last_opt else { assert false; return }
+    let .Some(last_run) = last.run else { assert false; return }
+    assert last_run.phases[0].agents[0].id == "phased"
+    assert last_run.phases[0].agents[0].label == "Phased"
+    assert last_run.phases[0].agents[0].chat.is_empty()
+    assert last_run.unphased[0].chat.is_empty()
+    assert r.deadline() == 0
+}
+
+test "applies a byte budget to inactive summaries while keeping oversized active snapshots intact" {
+    let s = provide { std.sys.Host } { wfrt_connection()? }
+    let r = WorkflowRuns.new()
+    let body = wfrt_body("completed", "", WFRT_CHAT_TEXT)
+    let warm_opt = wfrt_subscribe(mut r, mut s, "warm", false)
+    let .Some(warm_sub) = warm_opt else { assert false; return }
+    assert wfrt_poll_once(mut r, mut s, body)
+    r.release(mut s, warm_sub)
+    let warm_entry_opt = r.entry("warm")
+    let .Some(warm) = warm_entry_opt else { assert false; return }
+    let huge = std.text.repeat("x", 1048576u64)
+    let large_body = wfrt_body("completed", huge, WFRT_CHAT_TEXT)
+    let large_opt = wfrt_subscribe(mut r, mut s, "large", true)
+    let .Some(large_sub) = large_opt else { assert false; return }
+    assert wfrt_poll_once(mut r, mut s, large_body)
+    let active_opt = r.entry("large")
+    let .Some(active) = active_opt else { assert false; return }
+    let .Some(active_run) = active.run else { assert false; return }
+    assert active_run.summary.len() == 1048576
+    assert active_run.phases[0].agents[0].chat.len() == 1
+    r.release(mut s, large_sub)
+    assert r.entry("large").is_none()
+    let after_opt = r.entry("warm")
+    let .Some(after) = after_opt else { assert false; return }
+    assert workflow_run_entry_equal(warm, after)
+}
+
+test "enforces the aggregate summary byte budget before the count limit" {
+    let s = provide { std.sys.Host } { wfrt_connection()? }
+    let r = WorkflowRuns.new()
+    let summary_text = std.text.repeat("x", 131072u64)
+    let body = wfrt_body("completed", summary_text, WFRT_CHAT_TEXT)
+    for i in 0..4u64 {
+        let item = "summary-${i}"
+        let sub_opt = wfrt_subscribe(mut r, mut s, item, true)
+        let .Some(sub_id) = sub_opt else { assert false; return }
+        assert wfrt_poll_once(mut r, mut s, body)
+        r.release(mut s, sub_id)
+    }
+    assert r.entries.len() == 3
+    assert r.entry("summary-0").is_none()
+    assert r.entry("summary-3").is_some()
+    assert r.idle_estimated_bytes() <= 1048576u64
+}
+
+test "refreshes inactive LRU recency on reuse and refetches an evicted workflow" {
+    let s = provide { std.sys.Host } { wfrt_connection()? }
+    let r = WorkflowRuns.new()
+    let body = wfrt_body("completed", "", WFRT_CHAT_TEXT)
+    for i in 0..32u64 {
+        let item = "item-${i}"
+        wfrt_visit(mut r, mut s, item, false, body)
+    }
+    let cached_opt = r.entry("item-0")
+    let .Some(cached) = cached_opt else { assert false; return }
+    let touch_opt = wfrt_subscribe(mut r, mut s, "item-0", false)
+    let .Some(touch) = touch_opt else { assert false; return }
+    let touched_opt = r.entry("item-0")
+    let .Some(touched) = touched_opt else { assert false; return }
+    assert workflow_run_entry_equal(cached, touched)
+    assert wfrt_poll_once(mut r, mut s, body)
+    r.release(mut s, touch)
+    let extra_opt = wfrt_subscribe(mut r, mut s, "extra", false)
+    let .Some(extra) = extra_opt else { assert false; return }
+    assert wfrt_poll_once(mut r, mut s, body)
+    r.release(mut s, extra)
+    assert r.entry("item-0").is_some()
+    assert r.entry("item-1").is_none()
+    let refetch_opt = wfrt_subscribe(mut r, mut s, "item-1", true)
+    let .Some(refetch) = refetch_opt else { assert false; return }
+    let reset_opt = r.entry("item-1")
+    let .Some(reset) = reset_opt else { assert false; return }
+    assert reset.run.is_none() && reset.loading
+    assert wfrt_poll_once(mut r, mut s, body)
+    let restored_opt = r.entry("item-1")
+    let .Some(restored) = restored_opt else { assert false; return }
+    let .Some(restored_run) = restored.run else { assert false; return }
+    assert restored_run.phases[0].agents[0].chat.len() == 1
+    assert restored_run.unphased[0].chat.len() == 1
+    r.release(mut s, refetch)
+}
+
+test "keeps actively subscribed evidence and snapshot identity through unrelated cache pressure" {
+    let s = provide { std.sys.Host } { wfrt_connection()? }
+    let r = WorkflowRuns.new()
+    let body = wfrt_body("completed", "", WFRT_CHAT_TEXT)
+    let active_opt = wfrt_subscribe(mut r, mut s, "active", true)
+    let .Some(active_sub) = active_opt else { assert false; return }
+    assert wfrt_poll_once(mut r, mut s, body)
+    let active_entry_opt = r.entry("active")
+    let .Some(active) = active_entry_opt else { assert false; return }
+    let .Some(active_run) = active.run else { assert false; return }
+    assert active_run.phases[0].agents[0].chat[0].text == WFRT_CHAT_TEXT
+    for i in 0..40u64 {
+        let item = "idle-${i}"
+        wfrt_visit(mut r, mut s, item, true, body)
+    }
+    let after_opt = r.entry("active")
+    let .Some(after) = after_opt else { assert false; return }
+    assert workflow_run_entry_equal(active, after)
+    let .Some(after_run) = after.run else { assert false; return }
+    assert after_run.phases[0].agents[0].chat.len() == 1
+    assert after_run.phases[0].agents[0].chat[0].text == WFRT_CHAT_TEXT
+    assert r.entries.len() == 33
+    r.release(mut s, active_sub)
+}

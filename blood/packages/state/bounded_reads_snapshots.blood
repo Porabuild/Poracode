@@ -1,0 +1,295 @@
+namespace state
+
+fn bounded_reads_active_status(status: str) -> bool {
+    status == "launching" || status == "working" || status == "needs_approval" || status == "needs_reply"
+}
+
+fn bounded_reads_thread_active(c: Connection, row: Thread) -> bool {
+    if bounded_reads_active_status(row.status) { return true }
+    for thread in c.workspace.threads {
+        if thread.id == row.id { return bounded_reads_active_status(thread.status) }
+    }
+    false
+}
+
+fn bounded_reads_anchor(item: Item) -> bool {
+    item.kind != "error" && item.kind != "goal"
+}
+
+fn bounded_reads_item_state_rank(status: str) -> u64 {
+    if status == "started" { 0 } else if status == "updated" { 1 } else { 2 }
+}
+
+fn bounded_reads_json_covers_pair(left: str, right: str, depth: u64) -> bool fails { std.json.Bad, protocol.Rejection } {
+    if left == right || left.is_empty() { return true }
+    if depth > 64 { return false }
+    let a = std.json.Cursor.new(left)
+    let b = std.json.Cursor.new(right)
+    let ak = a.kind()?
+    let bk = b.kind()?
+    if ak is .Object {
+        if !(bk is .Object) { return false }
+        let fields = a
+        while fields.next_field()? is .Some(entry) {
+            let key = entry.key_str()?
+            let .Some(other) = b.get_field(key)? else { return false }
+            let value_left = std.text.from_utf8_slice(entry.value.raw()?) ?? ""
+            let value_right = std.text.from_utf8_slice(other.raw()?) ?? ""
+            if !bounded_reads_json_covers_pair(value_left, value_right, depth + 1)? { return false }
+        }
+        return true
+    }
+    if ak is .Array {
+        if !(bk is .Array) { return false }
+        let left_items: Vec<str> = []
+        let right_items: Vec<str> = []
+        let left_it = a
+        while left_it.next_elem()? is .Some(value) {
+            left_items.push(std.text.from_utf8_slice(value.raw()?) ?? "")
+        }
+        let right_it = b
+        while right_it.next_elem()? is .Some(value) {
+            right_items.push(std.text.from_utf8_slice(value.raw()?) ?? "")
+        }
+        if left_items.len() != right_items.len() { return false }
+        for i in 0..left_items.len() {
+            if !bounded_reads_json_covers_pair(left_items[i].clone(), right_items[i].clone(), depth + 1)? {
+                return false
+            }
+        }
+        return true
+    }
+    left == right
+}
+
+fn bounded_reads_json_covers(left: str, right: str) -> bool {
+    let checked: Option<bool> = try {
+        .Some(bounded_reads_json_covers_pair(left, right, 0)?)
+    } catch {
+        std.json.Bad { .. } => .None, protocol.Rejection.Invalid => .None,
+        protocol.Rejection.Version => .None, protocol.Rejection.Scopes => .None,
+        protocol.Rejection.Grant => .None, protocol.Rejection.Stale => .None,
+        protocol.Rejection.Limit => .None, protocol.Rejection.Transport => .None
+    }
+    checked ?? false
+}
+
+fn bounded_reads_stream_text(item: Item, role: str) -> str {
+    for i in 0..item.streams.len() {
+        if item.streams[i].role == role { return item.streams[i].materialize() }
+    }
+    ""
+}
+
+fn bounded_reads_item_covers(existing: Item, incoming: Item, committed: bool) -> bool {
+    if incoming.kind != existing.kind || incoming.parent != existing.parent { return false }
+    if bounded_reads_item_state_rank(incoming.status) < bounded_reads_item_state_rank(existing.status) {
+        return false
+    }
+    if !bounded_reads_json_covers(existing.payload, incoming.payload) { return false }
+    for i in 0..existing.streams.len() {
+        let role = existing.streams[i].role.clone()
+        let before = bounded_reads_stream_text(existing, role)
+        let after = bounded_reads_stream_text(incoming, role)
+        if committed {
+            if !before.is_empty() && after.is_empty() { return false }
+        } else if !after.starts_with(before) { return false }
+    }
+    true
+}
+
+fn bounded_reads_find_item(items: Vec<Item>, id: str) -> Option<Item> {
+    for i in 0..items.len() {
+        if items[i].id == id { return .Some(items[i].clone()) }
+    }
+    .None
+}
+
+fn bounded_reads_snapshot_covers(existing: Timeline, incoming: Timeline, committed: bool) -> bool {
+    let existing_ids: Vec<str> = []
+    for i in 0..existing.items.len() { existing_ids.push(existing.items[i].id.clone()) }
+    if existing_ids.is_empty() { return false }
+    let start: Option<u64> = for i in 0..incoming.items.len() {
+        if bounded_reads_anchor(incoming.items[i]) { break Option.Some(i) }
+    } else { .None }
+    let ordinary_start = start ?? 0u64
+    if ordinary_start >= incoming.items.len() { return false }
+    let first_id = incoming.items[ordinary_start].id.clone()
+    let overlap_opt: Option<u64> = for i in 0..existing_ids.len() {
+        if existing_ids[i] == first_id { break Option.Some(i) }
+    } else { .None }
+    let .Some(overlap) = overlap_opt else { return false }
+    let existing_tail_len = existing_ids.len() - overlap
+    let ordinary_len = incoming.items.len() - ordinary_start
+    if existing_tail_len > ordinary_len { return false }
+    let positions = std.OrderedMap.new<str, u64>()
+    for i in 0..existing_ids.len() { positions.insert(existing_ids[i].clone(), i) }
+    for i in 0..ordinary_len {
+        let item_id = incoming.items[ordinary_start + i].id.clone()
+        if positions.get_view(item_id) is .Some(position) {
+            if position != overlap + i { return false }
+        }
+    }
+    if start is .Some(_) {
+        for i in 0..ordinary_start {
+            let lead = incoming.items[i].clone()
+            if bounded_reads_find_item(existing.items, lead.id) is .Some(prior) {
+                if !bounded_reads_item_covers(prior, lead, committed) { return false }
+            }
+        }
+    }
+    for i in 0..existing_tail_len {
+        let prior = existing.items[overlap + i].clone()
+        let next = incoming.items[ordinary_start + i].clone()
+        if prior.id != next.id { return false }
+        if !bounded_reads_item_covers(prior, next, committed) { return false }
+    }
+    true
+}
+
+pub struct BoundedItemsPlan {
+    pub items: Vec<Item> = []
+    pub preserve_cursor: bool = false
+}
+
+/// Preserve the already-loaded reader prefix when a paged snapshot's first
+/// ordinary row overlaps it; a disjoint authoritative tail replaces it.
+pub fn bounded_reads_plan_items(existing: Timeline, incoming: Timeline, cursor: Option<u64>) -> BoundedItemsPlan {
+    let paged = cursor is .Some(_)
+    if !paged {
+        let items: Vec<Item> = []
+        for i in 0..incoming.items.len() { items.push(incoming.items[i].clone()) }
+        return BoundedItemsPlan { items, preserve_cursor: false }
+    }
+    let start: Option<u64> = for i in 0..incoming.items.len() {
+        if bounded_reads_anchor(incoming.items[i]) { break Option.Some(i) }
+    } else { .None }
+    let leading_end = start ?? incoming.items.len()
+    let first_id: Option<str> = if start is .Some(index) { .Some(incoming.items[index].id.clone()) } else { .None }
+    let existing_ids: Vec<str> = []
+    for i in 0..existing.items.len() { existing_ids.push(existing.items[i].id.clone()) }
+    let overlap_opt: Option<u64> = if first_id is .Some(id) {
+        let found: Option<u64> = for i in 0..existing_ids.len() {
+            if existing_ids[i] == id { break Option.Some(i) }
+        } else { .None }
+        found
+    } else { .None }
+    let preserve = overlap_opt is .Some(_)
+    let .Some(overlap_index) = overlap_opt else {
+        let items: Vec<Item> = []
+        for i in 0..incoming.items.len() { items.push(incoming.items[i].clone()) }
+        return BoundedItemsPlan { items, preserve_cursor: false }
+    }
+    let prefix_ids: Vec<str> = []
+    for i in 0..overlap_index { prefix_ids.push(existing.items[i].id.clone()) }
+    let prefix_set = Set.new<str>()
+    for i in 0..prefix_ids.len() { let _ = prefix_set.insert(prefix_ids[i].clone()) }
+    let leading_ids = Set.new<str>()
+    for i in 0..leading_end { let _ = leading_ids.insert(incoming.items[i].id.clone()) }
+    let result: Vec<Item> = []
+    for i in 0..leading_end {
+        let item = incoming.items[i].clone()
+        if !prefix_set.contains(item.id.clone()) { result.push(item) }
+    }
+    for i in 0..prefix_ids.len() {
+        let id = prefix_ids[i].clone()
+        if bounded_reads_find_item(incoming.items, id) is .Some(item) {
+            result.push(item)
+        } else if bounded_reads_find_item(existing.items, id) is .Some(item) {
+            result.push(item)
+        }
+    }
+    for i in leading_end..incoming.items.len() {
+        let item = incoming.items[i].clone()
+        if prefix_set.contains(item.id.clone()) || leading_ids.contains(item.id.clone()) { continue }
+        result.push(item)
+    }
+    BoundedItemsPlan { items: result, preserve_cursor: preserve }
+}
+
+fn bounded_reads_parse_snapshot(data: str, seed: str) -> Option<BoundedSnapshot> {
+    let parsed: Option<BoundedSnapshot> = try {
+        let meta = protocol.bounded_history_meta(data)?
+        let timeline = history(data, seed)?
+        let row = bounded_reads_thread_row(data)?
+        .Some(BoundedSnapshot { meta, timeline, row })
+    } catch {
+        std.json.Bad { .. } => .None, protocol.Rejection.Invalid => .None,
+        protocol.Rejection.Version => .None, protocol.Rejection.Scopes => .None,
+        protocol.Rejection.Grant => .None, protocol.Rejection.Stale => .None,
+        protocol.Rejection.Limit => .None, protocol.Rejection.Transport => .None
+    }
+    parsed
+}
+
+/// Install a persisted reader snapshot without talking to the host.
+pub fn bounded_reads_restore_snapshot(mut s: BoundedHistoryStore, mut c: Connection,
+    view_thread_id: str, host_thread_id: str, data: str) -> bool {
+    let .Some(snapshot) = bounded_reads_parse_snapshot(data, c.nonce) else { return false }
+    if snapshot.timeline.thread != host_thread_id || snapshot.row.id != host_thread_id { return false }
+    let vi = bounded_view_ensure(mut s, view_thread_id)
+    let restored_seq = snapshot.timeline.seq
+    c.timeline = snapshot.timeline
+    s.views[vi].runtime_cursor = snapshot.meta.runtime_cursor
+    s.views[vi].has_runtime_cursor = true
+    s.views[vi].hydrated = true
+    s.views[vi].load_error = ""
+    s.views[vi].baseline_seq = .None
+    s.views[vi].applied_seq = .Some(restored_seq)
+    s.views[vi].applied_origin = c.origin.clone()
+    s.views[vi].timeline_origin = c.origin.clone()
+    s.views[vi].timeline_epoch_valid = true
+    s.views[vi].retry = BoundedHistoryRetry {}
+    true
+}
+
+pub fn bounded_reads_note_applied_seq(mut s: BoundedHistoryStore, view_thread_id: str, seq: u64) {
+    let vi = bounded_view_ensure(mut s, view_thread_id)
+    if s.views[vi].applied_seq is .Some(current) {
+        s.views[vi].applied_seq = .Some(std.num.max(current, seq))
+    } else { s.views[vi].applied_seq = .Some(seq) }
+}
+
+/// Record live applied history for one server event epoch. A different epoch
+/// starts a fresh sequence space, so the prior epoch's watermark is discarded.
+pub fn bounded_reads_note_applied_seq_for_origin(mut s: BoundedHistoryStore,
+    view_thread_id: str, origin: str, seq: u64) {
+    let vi = bounded_view_ensure(mut s, view_thread_id)
+    if !s.views[vi].applied_origin.is_empty() && s.views[vi].applied_origin != origin {
+        s.views[vi].applied_seq = .Some(seq)
+        s.views[vi].applied_origin = origin.clone()
+        return
+    }
+    if s.views[vi].applied_seq is .Some(current) {
+        s.views[vi].applied_seq = .Some(std.num.max(current, seq))
+    } else { s.views[vi].applied_seq = .Some(seq) }
+    s.views[vi].applied_origin = origin.clone()
+}
+
+/// Parent hook for runtime events: advance every view whose host thread id
+/// matches, including a projected remote view still pending its first tail.
+pub fn bounded_reads_note_live_event(mut s: BoundedHistoryStore, c: Connection,
+    host_thread_id: str, seq: u64) {
+    if host_thread_id.is_empty() { return }
+    let ids: Vec<str> = []
+    for i in 0..s.views.len() {
+        let id = s.views[i].view_thread_id.clone()
+        if id == host_thread_id && !ids.contains(id.clone()) { ids.push(id) }
+    }
+    for i in 0..s.tails.len() {
+        if s.tails[i].thread_id == host_thread_id &&
+            !ids.contains(s.tails[i].view_thread_id.clone()) {
+            ids.push(s.tails[i].view_thread_id.clone())
+        }
+    }
+    for i in 0..s.pending_opens.len() {
+        if s.pending_opens[i].thread_id == host_thread_id &&
+            !ids.contains(s.pending_opens[i].view_thread_id.clone()) {
+            ids.push(s.pending_opens[i].view_thread_id.clone())
+        }
+    }
+    let origin = c.origin.clone()
+    for id in ids {
+        bounded_reads_note_applied_seq_for_origin(mut s, id, origin, seq)
+    }
+}

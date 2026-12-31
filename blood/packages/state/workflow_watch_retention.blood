@@ -1,0 +1,139 @@
+/// Bounded idle retention for reconstructible workflow summaries. Active
+/// viewers keep their chats; inactive summaries release chats and obey both a
+/// count limit and an aggregate byte budget in LRU order.
+namespace state
+
+pub const WORKFLOW_WATCH_MAX_IDLE_ENTRIES: u64 = 32
+pub const WORKFLOW_WATCH_MAX_IDLE_BYTES: u64 = 1048576
+
+pub struct WorkflowRunSource {
+    pub manifest: str = ""
+    pub transcript: Option<str> = .None
+    pub location: str = ""
+}
+
+pub struct WorkflowRunEntry {
+    pub item: str = ""
+    pub manifest: str = ""
+    pub run: Option<protocol.WorkflowRun> = .None
+    pub loading: bool = false
+    pub error: Option<str> = .None
+}
+
+priv fn wfw_option_str_equal(left: Option<str>, right: Option<str>) -> bool {
+    if left is .Some(a) {
+        let .Some(b) = right else { return false }
+        return a == b
+    }
+    right.is_none()
+}
+
+priv fn wfw_option_run_equal(left: Option<protocol.WorkflowRun>, right: Option<protocol.WorkflowRun>) -> bool {
+    if left is .Some(a) {
+        let .Some(b) = right else { return false }
+        return protocol.workflow_watch_run_equal(a, b)
+    }
+    right.is_none()
+}
+
+pub fn workflow_run_entry_equal(left: WorkflowRunEntry, right: WorkflowRunEntry) -> bool {
+    if left.item != right.item || left.manifest != right.manifest || left.loading != right.loading {
+        return false
+    }
+    if !wfw_option_str_equal(left.error, right.error) { return false }
+    wfw_option_run_equal(left.run, right.run)
+}
+
+pub fn workflow_run_source_equal(left: WorkflowRunSource, right: WorkflowRunSource) -> bool {
+    left.manifest == right.manifest && left.location == right.location &&
+        wfw_option_str_equal(left.transcript, right.transcript)
+}
+
+priv fn wfw_str_bytes(value: str) -> u64 {
+    std.u64.saturating_add(16u64, std.u64.saturating_mul(protocol.utf16_len(value), 2u64))
+}
+
+priv fn wfw_key_bytes(bytes: u64, key: str, value: u64) -> u64 {
+    let keyed = std.u64.saturating_add(16u64, std.u64.saturating_mul(protocol.utf16_len(key), 2u64))
+    std.u64.saturating_add(bytes, std.u64.saturating_add(keyed, value))
+}
+
+priv fn wfw_run_bytes(run: protocol.WorkflowRun) -> u64 {
+    wfw_str_bytes(std.json.encode(run))
+}
+
+/// Logical content estimate using UTF-16 string weights, mirroring the
+/// renderer cache projection without pretending to measure heap bytes.
+pub fn workflow_run_entry_estimated_bytes(entry: WorkflowRunEntry) -> u64 {
+    let bytes = 16u64
+    bytes = wfw_key_bytes(bytes, "item", wfw_str_bytes(entry.item))
+    bytes = wfw_key_bytes(bytes, "manifestPath", wfw_str_bytes(entry.manifest))
+    let run_bytes = if entry.run is .Some(run) { wfw_run_bytes(run) } else { 4u64 }
+    bytes = wfw_key_bytes(bytes, "run", run_bytes)
+    bytes = wfw_key_bytes(bytes, "loading", 4u64)
+    let error_bytes = if entry.error is .Some(text) { wfw_str_bytes(text) } else { 4u64 }
+    bytes = wfw_key_bytes(bytes, "error", error_bytes)
+    bytes
+}
+
+pub fn workflow_run_source_estimated_bytes(item: str, source: WorkflowRunSource) -> u64 {
+    let bytes = 16u64
+    bytes = wfw_key_bytes(bytes, "itemId", wfw_str_bytes(item))
+    let source_bytes = 16u64
+    source_bytes = wfw_key_bytes(source_bytes, "manifestPath", wfw_str_bytes(source.manifest))
+    let transcript_bytes = if source.transcript is .Some(text) { wfw_str_bytes(text) } else { 4u64 }
+    source_bytes = wfw_key_bytes(source_bytes, "transcriptDir", transcript_bytes)
+    source_bytes = wfw_key_bytes(source_bytes, "location", wfw_str_bytes(source.location))
+    wfw_key_bytes(bytes, "source", source_bytes)
+}
+
+pub struct WorkflowRunIdleCacheEntry {
+    pub item: str,
+    pub source: WorkflowRunSource,
+    pub bytes: u64,
+}
+
+pub struct WorkflowRunIdleCache {
+    pub entries: Vec<WorkflowRunIdleCacheEntry> = []
+    pub estimated_bytes: u64 = 0
+}
+
+pub fn WorkflowRunIdleCache.new() -> WorkflowRunIdleCache { WorkflowRunIdleCache {} }
+
+pub fn WorkflowRunIdleCache.take(mut cache: WorkflowRunIdleCache, item: str) -> Option<WorkflowRunSource> {
+    let index_opt = cache.entries.find_index { entry => entry.item == item }
+    let .Some(index) = index_opt else { return .None }
+    let removed = cache.entries.try_remove(index)
+    let .Some(entry) = removed else { return .None }
+    cache.estimated_bytes = cache.estimated_bytes.saturating_sub(entry.bytes)
+    .Some(entry.source.clone())
+}
+
+pub fn WorkflowRunIdleCache.retain(mut cache: WorkflowRunIdleCache, item: str,
+    source: WorkflowRunSource, entry: WorkflowRunEntry) -> Vec<str> {
+    let _ = cache.take(item)
+    let bytes = std.u64.saturating_add(
+        workflow_run_entry_estimated_bytes(entry),
+        workflow_run_source_estimated_bytes(item, source)
+    )
+    let evicted: Vec<str> = []
+    if bytes > WORKFLOW_WATCH_MAX_IDLE_BYTES {
+        evicted.push(item.clone())
+        return move evicted
+    }
+    cache.entries.push(WorkflowRunIdleCacheEntry { item:item.clone(), source:source.clone(), bytes })
+    cache.estimated_bytes = cache.estimated_bytes.saturating_add(bytes)
+    while cache.entries.len() > WORKFLOW_WATCH_MAX_IDLE_ENTRIES ||
+        cache.estimated_bytes > WORKFLOW_WATCH_MAX_IDLE_BYTES {
+        if cache.entries.is_empty() { break }
+        let oldest = cache.entries[0].item.clone()
+        let _ = cache.take(oldest)
+        evicted.push(oldest)
+    }
+    move evicted
+}
+
+pub fn WorkflowRunIdleCache.clear(mut cache: WorkflowRunIdleCache) {
+    cache.entries.clear()
+    cache.estimated_bytes = 0
+}

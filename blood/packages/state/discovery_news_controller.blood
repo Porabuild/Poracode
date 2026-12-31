@@ -1,0 +1,412 @@
+namespace state
+
+pub fn discovery_news_state() -> DiscoveryNewsState { DiscoveryNewsState {} }
+
+pub fn discovery_news_take_effects(mut s: DiscoveryNewsState) -> Vec<DiscoveryNewsEffect> {
+    std.mem.replace(mut s.effects, [])
+}
+
+priv fn discovery_news_sync_stream(stream: NewsStream, sources: NewsSources, target: u64, viewed: u64) -> NewsStream {
+    let next = stream.clone()
+    next.sync(sources, target, viewed)
+    move next
+}
+
+priv fn discovery_news_paused(s: DiscoveryNewsState) -> bool {
+    s.visit.view().paused || s.interacting || s.typing || s.page_hidden || s.open_highlight.is_some()
+}
+
+priv fn discovery_news_rotate_ms(s: DiscoveryNewsState) -> u64 {
+    if s.current is .Some(item) && item.view().long_dwell { DISCOVERY_NEWS_LONG_DWELL_MS }
+    else { DISCOVERY_NEWS_ROTATE_MS }
+}
+
+priv fn discovery_news_remember(mut s: DiscoveryNewsState) {
+    if s.visit_key is .Some(key) {
+        if s.remembered.take() is .Some(prev) {
+            if prev.view().key == key {
+                let copied = s.visit.get()
+                let slot = prev.view_of_mut()
+                slot[0].visit = move copied
+            }
+            s.remembered = .Some(move prev)
+        }
+    }
+}
+
+priv fn discovery_news_update_timer(mut s: DiscoveryNewsState, now_ms: u64) {
+    if discovery_news_paused(s) || s.entries.len() < 2u64 || s.current.is_none() {
+        s.has_rotation_deadline = false
+        s.rotation_deadline = 0u64
+        s.timer_key = ""
+        return
+    }
+    let rotate = discovery_news_rotate_ms(s)
+    let key = "${rotate}|${s.entries.len()}|${s.current_slot_key}"
+    if key != s.timer_key || !s.has_rotation_deadline {
+        s.timer_key = move key
+        s.has_rotation_deadline = true
+        s.rotation_deadline = now_ms.saturating_add(rotate)
+    }
+}
+
+priv fn discovery_news_mark_shown(mut s: DiscoveryNewsState, item: DiscoveryNewsItem, now_ms: u64) {
+    if item.kind == "changelog" && item.highlight is .Some(highlight) {
+        let pool_ids: Vec<str> = []
+        for row in s.pool.view().highlights { pool_ids.push(row.id.clone()) }
+        s.memory.highlight_history.record(highlight.id, s.pool.view().raw_highlights)
+        s.effects.push(.MarkHighlightShown { id: highlight.id.clone(), pool_ids })
+        s.effects.push(.PersistHighlights { json: s.memory.highlight_history.json() })
+    } else if item.kind == "discovery" && !item.feature_id.is_empty() {
+        discovery_history_record(mut s.memory.discovery_history, item.feature_id, now_ms)
+        s.effects.push(.MarkDiscoveryShown { feature_id: item.feature_id.clone() })
+        s.effects.push(.PersistDiscovery { json: discovery_history_json(s.memory.discovery_history) })
+    }
+}
+
+priv fn discovery_news_entry_index(s: DiscoveryNewsState) -> i64 {
+    if s.cursor.slot_key is .Some(slot_key) {
+        for i in 0..s.entries.len() {
+            if s.entries[i].slot_key == slot_key { return i.to_i64() }
+        }
+    }
+    if s.cursor.id is .Some(id) {
+        for i in 0..s.entries.len() {
+            if s.entries[i].item.id == id { return i.to_i64() }
+        }
+    }
+    -1
+}
+
+priv fn discovery_news_render_sync(mut s: DiscoveryNewsState, now_ms: u64) {
+    let preliminary = if s.cursor.slot_key is .Some(slot_key) {
+        let found: i64 = -1i64
+        for i in 0..s.base_stream.slots.len() {
+            if s.base_stream.slots[i].key == slot_key { found = i.to_i64(); break }
+        }
+        if found >= 0i64 { found.to_u64() } else { s.cursor.index }
+    } else { s.cursor.index }
+    let target = news_target(preliminary)
+    let synced = discovery_news_sync_stream(s.base_stream, s.pool.view().sources, target, s.highest_viewed)
+    s.entries = discovery_pool_resolve(s.pool.view(), synced.slots)
+    let found = discovery_news_entry_index(s)
+    let index = if found >= 0i64 { found.to_u64() } else {
+        let max_index = if s.entries.is_empty() { 0u64 } else { s.entries.len() - 1u64 }
+        std.num.min(s.cursor.index, max_index)
+    }
+    s.current_index = index
+    if s.entries.is_empty() {
+        s.current = .None
+        s.current_slot_key = ""
+    } else {
+        let entry = s.entries[index].clone()
+        s.current = .Some(std.Box.new(entry.item.clone()))
+        s.current_slot_key = entry.slot_key.clone()
+        if !s.visit.view().counted.contains(entry.item.id) {
+            let visit = s.visit.view_of_mut()
+            visit[0].counted.push(entry.item.id.clone())
+            discovery_news_mark_shown(mut s, entry.item, now_ms)
+        }
+        let entering = if s.visit.view().on_screen.slot_key is .Some(prev_slot) {
+            prev_slot != entry.slot_key
+        } else if s.visit.view().on_screen.id is .Some(prev_id) {
+            prev_id != entry.item.id
+        } else { true }
+        let visit = s.visit.view_of_mut()
+        visit[0].on_screen = DiscoveryNewsCursor {
+            id: .Some(entry.item.id.clone()), slot_key: .Some(entry.slot_key.clone()), index
+        }
+        if index > visit[0].highest_viewed_index { visit[0].highest_viewed_index = index }
+        if entering && s.world.view().animation_available && !s.world.view().reduced_motion {
+            s.entrance_count += 1u64
+            s.effects.push(.Entrance { slot_key: entry.slot_key.clone() })
+        }
+    }
+    s.active_stream = move synced
+    let visit = s.visit.view_of_mut()
+    visit[0].stream = s.active_stream.clone()
+    discovery_news_update_timer(mut s, now_ms)
+    discovery_news_remember(mut s)
+}
+
+priv fn discovery_news_rebuild(mut s: DiscoveryNewsState, now_ms: u64) {
+    let enabled = discovery_should_show(s.world.view())
+    if !enabled {
+        s.enabled = false
+        let p_slot = s.pool.view_of_mut()
+    p_slot[0] = DiscoveryNewsPool {}
+        s.entries = []
+        s.current = .None
+        s.current_slot_key = ""
+        s.current_index = 0u64
+        s.open_highlight = .None
+        s.has_rotation_deadline = false
+        s.rotation_deadline = 0u64
+        s.timer_key = ""
+        discovery_news_remember(mut s)
+        return
+    }
+    let was_enabled = s.enabled
+    s.enabled = true
+    let next_pool = discovery_build_pool(s.world.view(), s.labels.view(), s.visit.view(), s.memory)
+    let p_slot = s.pool.view_of_mut()
+    p_slot[0] = move next_pool
+    if !was_enabled {
+        s.base_stream = discovery_news_sync_stream(s.visit.view().stream, s.pool.view().sources,
+            news_target(s.visit.view().on_screen.index), s.visit.view().highest_viewed_index)
+    }
+    discovery_news_render_sync(mut s, now_ms)
+}
+
+pub fn discovery_news_mount(mut s: DiscoveryNewsState, visit_key: Option<u64>, seed: u32,
+    world: DiscoveryNewsWorld, labels: Catalog, now_ms: u64) -> DiscoveryNewsView {
+    s.effects = []
+    s.mounted = true
+    s.visit_key = visit_key
+    let w_slot = s.world.view_of_mut()
+    w_slot[0] = world.clone()
+    let same_visit = if visit_key is .Some(key) {
+        s.remembered is .Some(prev) && prev.view().key == key
+    } else { false }
+    let locale_changed = s.labels.view().locale != labels.locale
+    if !same_visit || locale_changed {
+        let l_slot = s.labels.view_of_mut()
+        l_slot[0] = labels.clone()
+    }
+    s.enabled = false
+    let p_slot = s.pool.view_of_mut()
+    p_slot[0] = DiscoveryNewsPool {}
+    s.entries = []
+    s.current = .None
+    s.current_slot_key = ""
+    s.current_index = 0u64
+    s.base_stream = NewsStream.new(seed)
+    s.active_stream = NewsStream.new(seed)
+    s.pointer_inside = false
+    s.focus_inside = false
+    s.interacting = false
+    s.typing = false
+    s.typing_deadline = 0u64
+    s.page_hidden = s.world.view().start_page_hidden
+    s.open_highlight = .None
+    s.rotation_deadline = 0u64
+    s.has_rotation_deadline = false
+    s.timer_key = ""
+    s.focus_request = 0u64
+    s.entrance_count = 0u64
+    let reused = false
+    let visit = DiscoveryNewsVisit {}
+    if visit_key is .Some(key) {
+        if s.remembered is .Some(prev) && prev.view().key == key {
+            visit = prev.view().visit.clone()
+            reused = true
+        }
+    }
+    if !reused {
+        visit = DiscoveryNewsVisit {
+            seed, started_at: now_ms
+            highlight_history: s.memory.highlight_history.clone()
+            discovery_history: s.memory.discovery_history.clone()
+            stream: discovery_stream_new(seed)
+        }
+        if visit_key is .Some(key) {
+            s.remembered = .Some(std.Box.new(DiscoveryNewsRemembered { key, visit: visit.clone() }))
+        }
+    }
+    let v_slot = s.visit.view_of_mut()
+    v_slot[0] = move visit
+    s.cursor = v_slot[0].on_screen.clone()
+    s.highest_viewed = v_slot[0].highest_viewed_index
+    discovery_news_rebuild(mut s, now_ms)
+    if s.enabled {
+        let w = s.world.view()
+        let cache = DiscoveryFeedCache {
+            feed: w.feed.clone(), fetched_at: w.feed_fetched_at
+            failed_at: w.feed_failed_at, in_flight: w.feed_in_flight
+        }
+        if discovery_feed_should_refresh(cache, now_ms, false) {
+            s.effects.push(.RefreshNewsFeed)
+        }
+    }
+    discovery_news_view(s)
+}
+
+pub fn discovery_news_unmount(mut s: DiscoveryNewsState) {
+    if !s.mounted { return }
+    discovery_news_remember(mut s)
+    s.mounted = false
+    s.enabled = false
+    s.visit_key = .None
+    let p_slot = s.pool.view_of_mut()
+    p_slot[0] = DiscoveryNewsPool {}
+    s.entries = []
+    s.current = .None
+    s.current_slot_key = ""
+    s.current_index = 0u64
+    s.pointer_inside = false
+    s.focus_inside = false
+    s.interacting = false
+    s.typing = false
+    s.typing_deadline = 0u64
+    s.page_hidden = false
+    s.open_highlight = .None
+    s.has_rotation_deadline = false
+    s.rotation_deadline = 0u64
+    s.timer_key = ""
+}
+
+pub fn discovery_news_reset_visits(mut s: DiscoveryNewsState) {
+    s.remembered = .None
+}
+
+pub fn discovery_news_set_world(mut s: DiscoveryNewsState, world: DiscoveryNewsWorld, labels: Catalog, now_ms: u64) -> DiscoveryNewsView {
+    let w_slot = s.world.view_of_mut()
+    w_slot[0] = world.clone()
+    let locale_changed = s.labels.view().locale != labels.locale
+    if locale_changed {
+        let l_slot = s.labels.view_of_mut()
+        l_slot[0] = labels.clone()
+    }
+    if s.mounted { discovery_news_rebuild(mut s, now_ms) }
+    discovery_news_view(s)
+}
+
+pub fn discovery_news_refresh(mut s: DiscoveryNewsState, now_ms: u64) -> DiscoveryNewsView {
+    if s.mounted { discovery_news_rebuild(mut s, now_ms) }
+    discovery_news_view(s)
+}
+
+pub fn discovery_news_toggle_pause(mut s: DiscoveryNewsState, now_ms: u64) -> DiscoveryNewsView {
+    if !s.mounted || !s.enabled || s.entries.len() < 2u64 { return discovery_news_view(s) }
+    let paused = s.visit.view().paused
+    let v_slot = s.visit.view_of_mut()
+    v_slot[0].paused = !paused
+    discovery_news_update_timer(mut s, now_ms)
+    discovery_news_remember(mut s)
+    discovery_news_view(s)
+}
+
+pub fn discovery_news_step(mut s: DiscoveryNewsState, delta: i64, now_ms: u64) -> DiscoveryNewsView {
+    if !s.mounted || !s.enabled || s.entries.is_empty() || delta == 0 { return discovery_news_view(s) }
+    let current = s.current_index.to_i64()
+    let proposed = current + delta
+    let next_index = if proposed < 0i64 { 0i64 } else { proposed }
+    if next_index == current { return discovery_news_view(s) }
+    let next_u = next_index.to_u64()
+    let next_highest = std.num.max(s.highest_viewed, next_u)
+    s.highest_viewed = next_highest
+    let extended = discovery_news_sync_stream(s.active_stream, s.pool.view().sources,
+        news_target(next_u), next_highest)
+    s.base_stream = extended.clone()
+    let v_slot = s.visit.view_of_mut()
+    v_slot[0].stream = extended.clone()
+    let resolved = discovery_pool_resolve(s.pool.view(), extended.slots)
+    let clamped = std.num.min(next_u, if resolved.is_empty() { 0u64 } else { resolved.len() - 1u64 })
+    if resolved.is_empty() {
+        s.cursor = DiscoveryNewsCursor {}
+    } else {
+        let target = resolved[clamped].clone()
+        s.cursor = DiscoveryNewsCursor {
+            id: .Some(target.item.id.clone()), slot_key: .Some(target.slot_key.clone()), index: clamped
+        }
+    }
+    discovery_news_render_sync(mut s, now_ms)
+    discovery_news_view(s)
+}
+
+priv fn discovery_news_auto_advance(mut s: DiscoveryNewsState, at_ms: u64) {
+    let len = s.entries.len()
+    let from: i64 = -1i64
+    for i in 0..len {
+        if s.entries[i].slot_key == s.current_slot_key { from = i.to_i64(); break }
+    }
+    let raw_next = if from >= 0i64 { (from + 1i64).to_u64() } else { 0u64 }
+    let next_highest = std.num.max(s.highest_viewed, raw_next)
+    let extended = discovery_news_sync_stream(s.active_stream, s.pool.view().sources,
+        news_target(raw_next), next_highest)
+    s.base_stream = extended.clone()
+    let v_slot = s.visit.view_of_mut()
+    v_slot[0].stream = extended.clone()
+    let resolved = discovery_pool_resolve(s.pool.view(), extended.slots)
+    let target_index = if raw_next < resolved.len() { raw_next } else { 0u64 }
+    if resolved.is_empty() {
+        s.cursor = DiscoveryNewsCursor {}
+    } else {
+        let target = resolved[target_index].clone()
+        s.cursor = DiscoveryNewsCursor {
+            id: .Some(target.item.id.clone()), slot_key: .Some(target.slot_key.clone()), index: target_index
+        }
+    }
+    s.highest_viewed = next_highest
+    discovery_news_render_sync(mut s, at_ms)
+}
+
+pub fn discovery_news_tick(mut s: DiscoveryNewsState, now_ms: u64) -> DiscoveryNewsView {
+    if !s.mounted || !s.enabled { return discovery_news_view(s) }
+    if s.typing && s.typing_deadline != 0u64 && now_ms >= s.typing_deadline {
+        let fire = s.typing_deadline
+        s.typing = false
+        s.typing_deadline = 0u64
+        discovery_news_update_timer(mut s, fire)
+    }
+    let guard = 0u64
+    while guard < 1024u64 && s.has_rotation_deadline && now_ms >= s.rotation_deadline {
+        guard += 1u64
+        if s.entries.len() < 2u64 || s.current.is_none() || discovery_news_paused(s) {
+            s.has_rotation_deadline = false
+            s.rotation_deadline = 0u64
+            s.timer_key = ""
+            break
+        }
+        if s.focus_inside {
+            s.rotation_deadline = now_ms.saturating_add(discovery_news_rotate_ms(s))
+            break
+        }
+        let fire = s.rotation_deadline
+        discovery_news_auto_advance(mut s, fire)
+    }
+    if guard >= 1024u64 && s.has_rotation_deadline && now_ms >= s.rotation_deadline {
+        s.rotation_deadline = now_ms.saturating_add(discovery_news_rotate_ms(s))
+    }
+    discovery_news_view(s)
+}
+
+pub fn discovery_news_pointer(mut s: DiscoveryNewsState, inside: bool, now_ms: u64) -> DiscoveryNewsView {
+    if !s.mounted { return discovery_news_view(s) }
+    s.pointer_inside = inside
+    s.interacting = s.pointer_inside || s.focus_inside
+    discovery_news_update_timer(mut s, now_ms)
+    discovery_news_view(s)
+}
+
+pub fn discovery_news_focus_in(mut s: DiscoveryNewsState, now_ms: u64) -> DiscoveryNewsView {
+    if !s.mounted { return discovery_news_view(s) }
+    s.focus_inside = true
+    s.interacting = true
+    discovery_news_update_timer(mut s, now_ms)
+    discovery_news_view(s)
+}
+
+pub fn discovery_news_focus_out(mut s: DiscoveryNewsState, related_inside: bool, now_ms: u64) -> DiscoveryNewsView {
+    if !s.mounted { return discovery_news_view(s) }
+    s.focus_inside = related_inside
+    s.interacting = s.pointer_inside || s.focus_inside
+    discovery_news_update_timer(mut s, now_ms)
+    discovery_news_view(s)
+}
+
+pub fn discovery_news_composer_activity(mut s: DiscoveryNewsState, now_ms: u64) -> DiscoveryNewsView {
+    if !s.mounted || !s.enabled { return discovery_news_view(s) }
+    s.typing = true
+    s.typing_deadline = now_ms.saturating_add(DISCOVERY_NEWS_TYPING_PAUSE_MS)
+    discovery_news_update_timer(mut s, now_ms)
+    discovery_news_view(s)
+}
+
+pub fn discovery_news_page_visibility(mut s: DiscoveryNewsState, hidden: bool, now_ms: u64) -> DiscoveryNewsView {
+    if !s.mounted { return discovery_news_view(s) }
+    if s.page_hidden == hidden { return discovery_news_view(s) }
+    s.page_hidden = hidden
+    discovery_news_update_timer(mut s, now_ms)
+    discovery_news_view(s)
+}

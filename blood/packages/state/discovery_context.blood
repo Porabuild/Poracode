@@ -1,0 +1,103 @@
+namespace state
+
+/// Everything feature discovery reads for one new-thread visit. All values are
+/// generic host/store snapshots; no AI provider identity appears here.
+pub struct DiscoveryContext {
+    pub signals: DiscoverySignals = DiscoverySignals {}
+    pub stats: Option<protocol.ProfileCoreStats> = .None
+    pub saved_crews: u64 = 0
+    pub threads_with_crew: bool = false
+    pub threads_in_worktree: bool = false
+    pub threads_with_pull_request: bool = false
+    pub schedules: Option<u64> = .None
+    pub mcp_servers: u64 = 0
+    pub installed_plugins: u64 = 0
+    pub custom_themes: u64 = 0
+    pub workspaces: u64 = 0
+    pub remote_access_enabled: bool = false
+    pub remote_servers: u64 = 0
+    pub ready_agents: u64 = 0
+    pub desktop_host: bool = true
+}
+
+pub fn discovery_seen(context: DiscoveryContext, signal: str) -> bool {
+    discovery_signals_has(context.signals, signal)
+}
+
+/// Match a profile MCP usage row to a built-in server's provider-visible name.
+pub fn discovery_mcp_row_matches(row_name: str, server_name: str) -> bool {
+    let name = std.text.lower(row_name.trim())
+    let server = std.text.lower(server_name)
+    if name == server { return true }
+    if name.starts_with("${server}__") || name.starts_with("${server}.") { return true }
+    name.starts_with("mcp__${server}__")
+}
+
+/// Whether the profile stats record at least one call to this built-in server.
+pub fn discovery_used_mcp(context: DiscoveryContext, server_name: str) -> bool {
+    let .Some(stats) = context.stats else { return false }
+    for row in stats.mcps {
+        if row.run_count > 0u64 && discovery_mcp_row_matches(row.name, server_name) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn discovery_ai_git_used(context: DiscoveryContext) -> bool {
+    let .Some(stats) = context.stats else { return false }
+    for action in stats.ai_actions {
+        if action.count > 0u64 { return true }
+    }
+    false
+}
+
+pub fn discovery_subagent_used(context: DiscoveryContext) -> bool {
+    let .Some(stats) = context.stats else { return false }
+    stats.insights.subagent_runs > 0u64
+}
+
+pub fn discovery_skills_explored(context: DiscoveryContext) -> bool {
+    let .Some(stats) = context.stats else { return false }
+    stats.insights.skills_explored > 0u64
+}
+
+/// Session cache for the saved-schedule count. Only the first mount requests
+/// it; a remount starts from the settled count so discovery picks are stable.
+@derive(Copy)
+pub struct DiscoveryScheduleCache {
+    pub started: bool = false
+    pub in_flight: bool = false
+    pub settled: Option<u64> = .None
+    pub request_token: u64 = 0
+}
+
+@derive(Copy)
+pub struct DiscoveryScheduleMount {
+    pub count: Option<u64> = .None
+    pub request: bool = false
+    pub token: u64 = 0
+}
+
+/// Begin a hook mount. Returns the settled count (or none while unknown) and
+/// whether the caller must issue the one bridge read for this session.
+pub fn discovery_schedule_mount(mut cache: DiscoveryScheduleCache) -> DiscoveryScheduleMount {
+    let count = cache.settled
+    let request = false
+    if !cache.started {
+        cache.started = true
+        cache.in_flight = true
+        cache.request_token += 1u64
+        request = true
+    }
+    DiscoveryScheduleMount { count, request, token: cache.request_token }
+}
+
+/// Complete the outstanding read. A stale token is ignored; failures keep the
+/// previous settled value and do not trigger another automatic request.
+pub fn discovery_schedule_settle(mut cache: DiscoveryScheduleCache, token: u64, ok: bool, count: u64) -> bool {
+    if !cache.in_flight || token != cache.request_token { return false }
+    cache.in_flight = false
+    if ok { cache.settled = .Some(count) }
+    true
+}

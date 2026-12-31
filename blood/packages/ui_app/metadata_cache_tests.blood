@@ -1,0 +1,165 @@
+namespace ui_app
+
+priv fn mcache_test_snapshot(tag: str) -> std.json.Value {
+    let raw = "{\"state\":{\"tag\":${std.json.encode(tag)}},\"version\":1}"
+    std.json.Value.parse(raw) catch { std.json.Bad { .. } => .Null }
+}
+
+priv fn mcache_test_type_prompt(mut m: Model, text: str) {
+    let end = m.composer.current.doc.value().len()
+    let _ = m.composer.current.doc.apply(ui.FieldChange {
+        operation: .Paste,
+        text: text.clone(),
+        basis: .Some(m.composer.current.doc.revision()),
+        selection: ui.doc.Selection { anchor: 0, caret: end }
+    })
+    m.watch_drafts()
+}
+
+priv fn mcache_test_harness(surface: Surface) -> poraui.scene.Harness<Model, Msg> needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let h = pqt_harness(surface, 1440.0, 900.0)?
+    h.model.unsent.store.load("test", "[]")
+    h.model.composer = Composer { host: h.model.connection.host_id.clone() }
+    h.model.composer.switch("thread:${h.model.connection.timeline.thread}")
+    h.model.reconcile()
+    h.redraw()
+    move h
+}
+
+test "metadata cache: host switch purges previous host and keeps other hosts isolated" {
+    for surface in [Surface.Desktop, Surface.Browser] {
+        let h = provide { std.sys.Host } { mcache_test_harness(surface)? }
+        let old_host = h.model.composer.host.clone()
+        let old_scope = state.MetadataOpsScope { host: old_host, name: "poracode-app-v2" }
+        let other_scope = state.MetadataOpsScope { host: "other-host", name: "poracode-app-v2" }
+        {
+            let cache = h.model.metadata_cache.view_of_mut()
+            let _ = state.metadata_ops_cache_write(mut cache[0], old_scope, mcache_test_snapshot("old"), 11u64)
+            let _ = state.metadata_ops_cache_write(mut cache[0], other_scope, mcache_test_snapshot("other"), 22u64)
+            let before = state.metadata_ops_cache_stats(cache[0])
+            assert before.memory_entries == 2u64
+        }
+        h.model.connection.host_id = "other-host"
+        h.model.reconcile()
+        let cache = h.model.metadata_cache.view_of_mut()
+        let after = state.metadata_ops_cache_stats(cache[0])
+        assert after.memory_entries == 1u64
+        let other_read = state.metadata_ops_cache_read(mut cache[0], other_scope)
+        assert other_read.read_settlements.len() == 1u64 && other_read.read_settlements[0].has_value
+        assert other_read.read_settlements[0].identity == 22u64
+        let old_read = state.metadata_ops_cache_read(mut cache[0], old_scope)
+        assert old_read.read_settlements.is_empty()
+        assert old_read.effects.len() == 1u64 && old_read.effects[0].kind == .ReadRecord
+    }
+}
+
+test "metadata cache: host switch purge does not mutate unsent draft state" {
+    let h = provide { std.sys.Host } { mcache_test_harness(.Browser)? }
+    let old_host = h.model.composer.host.clone()
+    mcache_test_type_prompt(mut h.model, "keep this unsent draft")
+    h.model.tick_reads(h.model.connection.clock() + state.DRAFT_SAVE_DELAY_MS)
+    if h.model.unsent.store.wanted { h.model.save_drafts() }
+    let draft_before = h.model.unsent.store.document()
+    assert draft_before.contains("keep this unsent draft")
+    {
+        let cache = h.model.metadata_cache.view_of_mut()
+        let scope = state.MetadataOpsScope { host: old_host, name: "poracode-app-v2" }
+        let _ = state.metadata_ops_cache_write(mut cache[0], scope, mcache_test_snapshot("cached"), 7u64)
+        assert state.metadata_ops_cache_stats(cache[0]).memory_entries == 1u64
+    }
+    h.model.connection.host_id = "second-host"
+    h.model.reconcile()
+    {
+        let cache = h.model.metadata_cache.view_of_mut()
+        assert state.metadata_ops_cache_stats(cache[0]).memory_entries == 0u64
+        assert state.metadata_ops_cache_stats(cache[0]).pending_effects == 0u64
+    }
+    h.model.tick_reads(h.model.connection.clock() + state.DRAFT_SAVE_DELAY_MS)
+    if h.model.unsent.store.wanted { h.model.save_drafts() }
+    assert h.model.unsent.store.document() == draft_before
+}
+
+test "metadata cache outbox stays zero-alloc when idle and drains write, delete, and purge effects" {
+    let h = provide { std.sys.Host } { mcache_test_harness(.Browser)? }
+    let old_host = h.model.composer.host.clone()
+    let old_scope = state.MetadataOpsScope { host: old_host.clone(), name: "poracode-app-v2" }
+    let keep_scope = state.MetadataOpsScope { host: "other-host", name: "poracode-app-v2" }
+    {
+        let cache = h.model.metadata_cache.view()
+        let before = std.perf.heap_allocs()
+        assert !state.metadata_ops_cache_has_outbox(cache)
+        assert std.perf.heap_allocs() == before
+    }
+    {
+        let cache = h.model.metadata_cache.view_of_mut()
+        let _ = state.metadata_ops_cache_write(mut cache[0], old_scope, mcache_test_snapshot("v1"), 1u64)
+        assert state.metadata_ops_cache_has_outbox(cache[0])
+        state.metadata_ops_cache_pump_ready(mut cache[0])
+        let out = state.metadata_ops_cache_outbox(cache[0])
+        assert out.len() == 1u64 && out[0].kind == .WriteRecord
+        assert out[0].scope.host == old_host && out[0].scope.name == "poracode-app-v2"
+        state.metadata_ops_cache_clear_outbox(mut cache[0])
+        assert !state.metadata_ops_cache_has_outbox(cache[0])
+        let reply = protocol.MetadataOpsWriteReply {
+            kind: .Committed, revision: 1u64, format_version: 1u64, total_bytes: 32u64
+        }
+        let _ = state.metadata_ops_cache_complete_record_write(mut cache[0], out[0].id, reply, false, "")
+        let _ = state.metadata_ops_cache_remove(mut cache[0], old_scope)
+        state.metadata_ops_cache_pump_ready(mut cache[0])
+        let del = state.metadata_ops_cache_outbox(cache[0])
+        assert del.len() == 1u64 && del[0].kind == .DeleteRecord
+        let _ = state.metadata_ops_cache_write(mut cache[0], keep_scope, mcache_test_snapshot("keep"), 2u64)
+        state.metadata_ops_cache_pump_ready(mut cache[0])
+        assert state.metadata_ops_cache_outbox(cache[0]).len() == 2u64
+    }
+    h.model.connection.host_id = "other-host"
+    h.model.reconcile()
+    {
+        let cache = h.model.metadata_cache.view_of_mut()
+        let purged = state.metadata_ops_cache_purged_hosts(cache[0])
+        let kept = state.metadata_ops_cache_outbox(cache[0])
+        assert purged.len() == 1u64 && purged[0] == old_host
+        assert kept.len() == 1u64 && kept[0].scope.host == "other-host" && kept[0].kind == .WriteRecord
+        state.metadata_ops_cache_clear_outbox(mut cache[0])
+        let before = std.perf.heap_allocs()
+        assert !state.metadata_ops_cache_has_outbox(cache[0])
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+test "metadata cache preserves purged hosts while dropping an outbox prefix" {
+    let h = provide { std.sys.Host } { mcache_test_harness(.Browser)? }
+    let old_host = h.model.composer.host.clone()
+    let old_scope = state.MetadataOpsScope { host: old_host.clone(), name: "poracode-app-v2" }
+    let keep_one = state.MetadataOpsScope { host: "other-host", name: "poracode-app-v2" }
+    let keep_two = state.MetadataOpsScope { host: "other-host", name: "poracode-thread-todo-dock-v1" }
+    {
+        let cache = h.model.metadata_cache.view_of_mut()
+        let _ = state.metadata_ops_cache_write(mut cache[0], old_scope, mcache_test_snapshot("old"), 1u64)
+        let _ = state.metadata_ops_cache_write(mut cache[0], keep_one, mcache_test_snapshot("one"), 2u64)
+        let _ = state.metadata_ops_cache_write(mut cache[0], keep_two, mcache_test_snapshot("two"), 3u64)
+        state.metadata_ops_cache_pump_ready(mut cache[0])
+        assert state.metadata_ops_cache_outbox(cache[0]).len() == 3u64
+    }
+    h.model.connection.host_id = "other-host"
+    h.model.reconcile()
+    {
+        let cache = h.model.metadata_cache.view_of_mut()
+        let purged = state.metadata_ops_cache_purged_hosts(cache[0])
+        let effects = state.metadata_ops_cache_outbox(cache[0])
+        assert purged.len() == 1u64 && purged[0] == old_host
+        assert effects.len() == 2u64
+        let second_id = effects[1].id
+        state.metadata_ops_cache_drop_outbox_prefix(mut cache[0], 1u64)
+        assert state.metadata_ops_cache_purged_hosts(cache[0]).len() == 1u64
+        let remaining = state.metadata_ops_cache_outbox(cache[0])
+        assert remaining.len() == 1u64 && remaining[0].id == second_id
+        state.metadata_ops_cache_clear_purged_hosts(mut cache[0])
+        assert state.metadata_ops_cache_purged_hosts(cache[0]).is_empty()
+        assert state.metadata_ops_cache_outbox(cache[0]).len() == 1u64
+        state.metadata_ops_cache_drop_outbox_prefix(mut cache[0], 99u64)
+        assert state.metadata_ops_cache_outbox(cache[0]).is_empty()
+        assert !state.metadata_ops_cache_has_outbox(cache[0])
+    }
+}

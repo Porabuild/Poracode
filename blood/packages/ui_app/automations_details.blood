@@ -1,0 +1,152 @@
+namespace ui_app
+
+fn automation_fact(mut v: ui.View<Msg>, key: str, label: str, value: str, t: poraui.theme.Theme) {
+    v.row(key, ui.Box { gap: 12.0, align: .Start }) { mut v =>
+        poraui.text(mut v, "label", label, t, poraui.Text { size: 12.0, muted: true })
+        poraui.text(mut v, "value", value, t, poraui.Text { size: 12.0, width: .Fill, align: .Right })
+    }
+}
+
+fn automation_detail(s: Model, mut v: ui.View<Msg>, task: protocol.ScheduledTask, t: poraui.theme.Theme, small: bool) {
+    let data = s.automations.data.view()
+    let now_ms = automation_now(s)
+    let running = protocol.is_running_task(task)
+    let group = protocol.group_id(task, now_ms)
+    let automation = task.automation
+    let shell = protocol.is_shell_task(task)
+    let status = if running { automation_next_run(s, task) }
+        else if task.enabled { s.catalog.text("Active").to_owned() }
+        else if group == "finished" { s.catalog.text("Finished").to_owned() }
+        else { s.catalog.text("Paused").to_owned() }
+    let subtitle = "${status} · ${automation_recurrence_text(s, task.recurrence)}"
+    v.col("detail", ui.Box { gap: 14.0 }) { mut v =>
+        v.row("header", ui.Box { gap: 10.0, align: .Start }) { mut v =>
+            v.col("title", ui.Box { gap: 2.0 }) { mut v =>
+                poraui.text(mut v, "name", task.name, t, poraui.Text { size: 20.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                poraui.text(mut v, "sub", subtitle, t, poraui.Text { size: 12.0, muted: true, width: .Fill })
+            }
+            v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                app_button(s,mut v, "run", s.catalog.text("Run now"), t,
+                    poraui.Button { size: .Sm, variant: .Tertiary, icon: .Some(.Play), disabled: running }, .Automations(.RunNow { id: task.id.clone() }))
+                if group != "finished" {
+                    app_button(s,mut v, "toggle", s.catalog.text(if task.enabled { "Pause" } else { "Resume" }), t,
+                        poraui.Button { size: .Sm, variant: .Ghost, icon: .Some(if task.enabled { .Pause } else { .Play }) },
+                        .Automations(.Toggle { id: task.id.clone() }))
+                }
+                app_button(s,mut v, "edit", s.catalog.text("Edit"), t,
+                    poraui.Button { size: .Sm, variant: .Ghost, icon: .Some(.Pencil) }, .Automations(.Edit { id: task.id.clone() }))
+                app_button(s,mut v, "delete", s.catalog.text("Delete automation"), t,
+                    poraui.Button { size: .Sm, variant: .Ghost, icon: .Some(.Trash2), icon_only: true }, .Automations(.Delete { id: task.id.clone() }))
+            }
+        }
+        v.col("body", ui.Box { gap: 14.0 }) { mut v =>
+            v.col("prompt", ui.Box { gap: 4.0 }) { mut v =>
+                poraui.text(mut v, "title", s.catalog.text(if shell { "Command" } else { "Instructions" }), t,
+                    poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                automation_panel(s, mut v, "surface", t) { mut v =>
+                    let style = ui.Style {
+                        font: ui.Font { size_pt: if shell { 12.0 } else { 13.0 }, face: if shell { ui.FACE_MONO } else { ui.FACE_REGULAR }, explicit_face: true, line_height: 19.0 }
+                        color: .Some(poraui.ink(t.foreground))
+                    }
+                    v.text_box("text", task.prompt, .Fill, .Hug, v.style(style))
+                }
+            }
+            if task.last_error.is_some() || task.last_result.is_some() {
+                v.col("latest", ui.Box { gap: 4.0 }) { mut v =>
+                    poraui.text(mut v, "title", s.catalog.text("Latest result"), t,
+                        poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                    automation_panel(s, mut v, "surface", t) { mut v =>
+                        if task.last_error is .Some(error) {
+                            poraui.text(mut v, "error", error, t, poraui.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
+                        } else if task.last_result is .Some(result) {
+                            let style = ui.Style {
+                                font: ui.Font { size_pt: if shell { 12.0 } else { 13.0 }, face: if shell { ui.FACE_MONO } else { ui.FACE_REGULAR }, explicit_face: true, line_height: 19.0 }
+                                color: .Some(poraui.ink(t.foreground))
+                            }
+                            v.text_box("text", result, .Fill, .Hug, v.style(style))
+                        }
+                    }
+                }
+            }
+            v.col("recent", ui.Box { gap: 4.0 }) { mut v =>
+                poraui.text(mut v, "title", s.catalog.text("Recent runs"), t,
+                    poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                if !data.history_error.is_empty() && !data.history_loaded {
+                    v.row("failure", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        poraui.text(mut v, "message", data.history_error, t, poraui.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
+                        app_button(s,mut v, "retry", s.catalog.text("Retry"), t, poraui.Button { variant: .Ghost, size: .Sm }, .Automations(.RefreshHistory))
+                    }
+                } else if !data.history_loaded {
+                    poraui.text(mut v, "loading", s.catalog.text("Loading previous runs"), t, poraui.Text { size: 12.0, muted: true, width: .Fill })
+                } else if data.history.is_empty() {
+                    poraui.text(mut v, "empty", s.catalog.text("No runs yet."), t, poraui.Text { size: 12.0, muted: true, width: .Fill })
+                } else {
+                    automation_panel(s, mut v, "surface", t) { mut v =>
+                        for i in 0..data.history.len() {
+                            let run = data.history[i]
+                            let preview = protocol.run_preview(run)
+                            let label = if preview is .Some(text) { text } else { automation_run_label(s, run.status) }
+                            let bg = ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), hover_bg: .Some(poraui.ink(t.default)), pad: ui.Insets.zero(), radius: 6.0 }
+                            v.stack_at("run", i, ui.Box { h: .Fixed(30.0) }) { mut v =>
+                                v.button_box("open", label, .Fill, .Fill, v.style(bg), .Automations(.OpenRun { id: run.id.clone() }))
+                                v.row("body", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                                    v.decorative()
+                                    automation_run_icon(s, mut v, "status", run.status, t)
+                                    poraui.text(mut v, "summary", label, t, poraui.Text {
+                                        size: 12.0, width: .Fill, color: .Some(if run.status == "failed" { t.danger } else { t.foreground })
+                                    })
+                                    poraui.text(mut v, "time", automation_date_time(s, run.started_at), t,
+                                        poraui.Text { size: 10.0, muted: true })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            v.col("facts", ui.Box { gap: 4.0 }) { mut v =>
+                poraui.text(mut v, "title", s.catalog.text("Details"), t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                automation_panel(s, mut v, "surface", t) { mut v =>
+                    automation_fact(mut v, "next", s.catalog.text("Next run").to_owned(), automation_next_run(s, task), t)
+                    let last = if task.last_run_at is .Some(stamp) { automation_date_time(s, stamp) } else { s.catalog.text("Never").to_owned() }
+                    automation_fact(mut v, "last", s.catalog.text("Last run").to_owned(), last, t)
+                    if automation.ends_at is .Some(ends) {
+                        automation_fact(mut v, "ends", s.catalog.text("Ends").to_owned(), automation_date_only(s, ends), t)
+                    }
+                    automation_fact(mut v, "project", s.catalog.text("Project").to_owned(), automation_project_name(s, task), t)
+                    if shell {
+                        automation_fact(mut v, "action", s.catalog.text("Action").to_owned(), s.catalog.text("Shell command").to_owned(), t)
+                    } else {
+                        let agent_name = if automation_selected_agent(s, task.agent_kind) is .Some(agent) {
+                            agent.label.clone()
+                        } else { task.agent_kind.clone() }
+                        automation_fact(mut v, "agent", s.catalog.text("Agent").to_owned(), agent_name, t)
+                        let model = automation_model_label(s, task)
+                        if !task.config.effort.is_empty() {
+                            model = "${model} · ${automation_effort_label(s, task.config.effort)}"
+                        }
+                        automation_fact(mut v, "model", s.catalog.text("Model").to_owned(), model, t)
+                        automation_fact(mut v, "mode", s.catalog.text("Execution mode").to_owned(),
+                            s.catalog.text(if automation.mode == "heartbeat" { "Heartbeat" } else { "Single pass" }).to_owned(), t)
+                    }
+                    let minutes = protocol.number_label(automation.max_runtime.to_f64() / 60.0)
+                    automation_fact(mut v, "limit", s.catalog.text("Time limit").to_owned(),
+                        s.catalog.text("{minutes} minutes").to_owned().replace("{minutes}", minutes), t)
+                    let missed = if automation.misfire == "skip" { "Skip missed runs" }
+                        else if automation.misfire == "coalesce" { "Run once after reopening" }
+                        else { "Run the latest missed run" }
+                    automation_fact(mut v, "missed", s.catalog.text("Missed runs").to_owned(), s.catalog.text(missed).to_owned(), t)
+                    let retry = if automation.retry_kind == "none" { s.catalog.text("No retries").to_owned() }
+                        else { s.catalog.text("Up to {0} attempts").to_owned().replace("{0}", "${automation.retry_attempts}") }
+                    automation_fact(mut v, "retry", s.catalog.text("Retry policy").to_owned(), retry, t)
+                    if automation.max_iterations is .Some(limit) {
+                        automation_fact(mut v, "iterations", s.catalog.text("Iterations").to_owned(),
+                            "${task.iteration_count ?? 0u64} / $limit", t)
+                    }
+                    if automation.completion_kind == "ai-evaluated" {
+                        automation_fact(mut v, "stop-when", s.catalog.text("Stop when").to_owned(), automation.stop_when, t)
+                    }
+                }
+            }
+        }
+    }
+}

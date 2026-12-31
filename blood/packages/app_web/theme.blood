@@ -1,0 +1,83 @@
+namespace app_web
+
+@derive(std.Json)
+priv struct WebType {
+    ui:str
+    mono:str
+    terminal:str
+    terminalFamily:str
+    terminalAgentSize:u64
+    terminalPanelSize:u64
+    paint:protocol.ThemePaint
+    compact:bool
+    background:u32
+    foreground:u32
+    dark:bool
+    width:str
+    density:str
+    contrast:u64
+    lines:Vec<f64>
+    wrap:bool
+}
+
+/// Only the validated, display-ready result leaves the shared model.
+@export("poracode_theme")
+pub fn browser_theme(handle:u64,mut out:[u8]) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let contrast=s.model.appearance.contrast
+    let (soft,regular,strong)=protocol.contrast_percentages(contrast)
+    let terminal=s.model.terminal_prefs.values
+    let data=std.json.encode(WebType {
+        ui:ui_app.ui_font_stack(s.model),mono:ui_app.code_font_stack(s.model)
+        terminal:protocol.resolve_terminal_font_family(terminal.font_family)
+        terminalFamily:if terminal.font_family.is_empty() {""} else {protocol.quote_terminal_font_family(terminal.font_family)}
+        terminalAgentSize:terminal.agent_font_size,terminalPanelSize:terminal.panel_font_size
+        paint:s.model.appearance_ui.css.view().paint.clone(),compact:s.model.appearance_ui.phone
+        background:s.model.appearance_ui.css.view().paint.content_background,foreground:s.model.theme.foreground.packed(),
+        dark:s.model.theme.is_dark(),contrast,lines:[soft,regular,strong]
+        width:s.model.chat_width.clone(),density:s.model.appearance.density.clone(),wrap:s.model.code_wrap
+    })
+    if out.len()<data.len() {return 0}
+    for i in 0..data.len() {out[i]=data.byte(i)}
+    data.len().to_u32()
+}
+
+@export("poracode_theme_job")
+pub fn theme_job(handle:u64) -> u64 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.page!=.Settings || s.model.directory.active!="appearance" {return 0}
+    let ticket=s.model.appearance.take_import()
+    if ticket!=0 {return ticket*2}
+    if s.model.appearance.export_waiting {return 1}
+    0
+}
+
+@export("poracode_theme_limit")
+pub fn theme_limit() -> u32 {protocol.THEME_BYTES.to_u32()}
+
+@export("poracode_theme_import")
+pub fn theme_import(handle:u64,id:u64,status:u32,bytes:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.page!=.Settings || s.model.directory.active!="appearance" ||
+        !s.model.appearance.import_awaiting || s.model.appearance.import_generation!=id {return false}
+    let _=if status==0 {s.model.appearance_import_cancelled(id)}
+        else if status!=1 || bytes.len()>protocol.THEME_BYTES {s.model.appearance_import_failed(id)}
+        else {s.model.appearance_import_file(id,std.text.from_utf8_slice(bytes)??"")}
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_theme_export")
+pub fn theme_export(handle:u64,mut out:[u8]) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.page!=.Settings || s.model.directory.active!="appearance" ||
+        !s.model.appearance.export_waiting || out.len()<protocol.THEME_BYTES {return 0}
+    let data=s.model.appearance_take_export()
+    if data.is_empty() || data.len()>protocol.THEME_BYTES {return 0}
+    for i in 0..data.len() {out[i]=data.byte(i)}
+    data.len().to_u32()
+}

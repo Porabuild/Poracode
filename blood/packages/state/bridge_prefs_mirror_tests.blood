@@ -1,0 +1,378 @@
+namespace state
+
+priv fn bpm_keys(raw: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return [] }
+    while root.next_field()? is .Some(field) {
+        out.push(field.key_str()?)
+    }
+    move out
+}
+
+priv fn bpm_has(raw: str, key: str) -> bool {
+    protocol.model_choice_json_get(raw, key).is_some()
+}
+
+priv fn bpm_set(raw: str, key: str, value: str) -> str {
+    protocol.model_choice_json_set(raw, key, value)
+}
+
+priv fn bpm_same(left: str, right: str) -> bool {
+    protocol.model_choice_json_same(left, right)
+}
+
+priv fn bpm_snapshot(s: BridgePrefs) -> str {
+    s.snapshot.clone() ?? ""
+}
+
+priv fn bpm_only(key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(key.clone())
+    move out
+}
+
+test "bridge prefs concurrent pushes serialize outcomes and ignore older push failures" {
+    let s = BridgePrefs {}
+    s.bridge_prefs_apply("{\"titleGenProvider\":\"v0\"}")
+    let push1 = s.bridge_prefs_begin_push("{\"titleGenProvider\":\"v1\"}")
+    let push2 = s.bridge_prefs_begin_push("{\"titleGenProvider\":\"v2\"}")
+    assert push1.token > 0 && push2.token > push1.token && s.pending_pushes == 2
+    assert bpm_same(push1.patch, "{\"titleGenProvider\":\"v1\"}")
+    assert bpm_same(push2.patch, "{\"titleGenProvider\":\"v2\"}")
+
+    // The newer push resolves first and commits its server value.
+    let latest_response = "{\"titleGenProvider\":\"v2-server\"}"
+    let store_revision = s.store_revision
+    s.bridge_prefs_complete_push(push2, true, latest_response)
+    assert s.pending_pushes == 1 && bpm_same(bpm_snapshot(s), latest_response)
+    // The older push then fails: it must not discard the newer committed value.
+    s.bridge_prefs_complete_push(push1, false, "")
+    assert s.pending_pushes == 0 && s.notice_revision == 0 && !s.recovery_pending
+    assert bpm_same(bpm_snapshot(s), latest_response) && s.store_revision == store_revision
+
+    // A further distinct edit still diffs and starts a push.
+    let push3 = s.bridge_prefs_begin_push("{\"titleGenProvider\":\"v3\"}")
+    assert push3.token > 0 && bpm_same(push3.patch, "{\"titleGenProvider\":\"v3\"}")
+    assert s.pending_pushes == 1
+    s.bridge_prefs_complete_push(push3, true, "{\"titleGenProvider\":\"v3-server\"}")
+    assert s.pending_pushes == 0
+
+    // An older successful resolution also cannot clobber a newer commit.
+    let older_ok = BridgePrefs {}
+    older_ok.bridge_prefs_apply("{\"titleGenProvider\":\"v0\"}")
+    let first_ok = older_ok.bridge_prefs_begin_push("{\"titleGenProvider\":\"a\"}")
+    let second_ok = older_ok.bridge_prefs_begin_push("{\"titleGenProvider\":\"b\"}")
+    older_ok.bridge_prefs_complete_push(second_ok, true, "{\"titleGenProvider\":\"b-server\"}")
+    older_ok.bridge_prefs_complete_push(first_ok, true, "{\"titleGenProvider\":\"a-server\"}")
+    assert older_ok.pending_pushes == 0
+    assert bpm_same(bpm_snapshot(older_ok), "{\"titleGenProvider\":\"b-server\"}")
+
+    // A superseded failure never reports or invalidates the newer snapshot.
+    let usage = protocol.bridge_prefs_default_usage()
+    let superseded = BridgePrefs {}
+    superseded.bridge_prefs_apply("{\"titleGenProvider\":\"v0\",\"usage\":$usage}")
+    let first_edit = bpm_set(usage, "autoRefresh", "false")
+    let second_edit = bpm_set(first_edit, "refreshIntervalMinutes", "15")
+    let first = superseded.bridge_prefs_begin_push("{\"titleGenProvider\":\"v0\",\"usage\":$first_edit}")
+    let second = superseded.bridge_prefs_begin_push("{\"titleGenProvider\":\"v0\",\"usage\":$second_edit}")
+    assert first.token > 0 && second.token > first.token && superseded.pending_pushes == 2
+    let second_response = "{\"titleGenProvider\":\"v0\",\"usage\":$usage}"
+    superseded.bridge_prefs_complete_push(second, true, second_response)
+    superseded.bridge_prefs_complete_push(first, false, "")
+    assert superseded.pending_pushes == 0 && superseded.notice_revision == 0
+    assert !superseded.recovery_pending && bpm_same(bpm_snapshot(superseded), second_response)
+
+    // The latest push's own failure invalidates the snapshot and emits one notice.
+    let latest_fail = BridgePrefs {}
+    latest_fail.bridge_prefs_apply("{\"titleGenProvider\":\"v0\"}")
+    let only = latest_fail.bridge_prefs_begin_push("{\"titleGenProvider\":\"v1\"}")
+    latest_fail.bridge_prefs_complete_push(only, false, "")
+    assert latest_fail.pending_pushes == 0 && latest_fail.snapshot.is_none()
+    assert latest_fail.notice_revision == 1 && latest_fail.notice == BRIDGE_PREFS_SAVE_ERROR
+    assert latest_fail.recovery_pending
+    let after_failure = latest_fail.bridge_prefs_begin_push("{\"titleGenProvider\":\"v2\"}")
+    assert after_failure.token == 0 && latest_fail.pending_pushes == 0 && latest_fail.notice_revision == 1
+}
+
+test "bridge prefs reset hydrates a new desktop and ignores a pending push from the old desktop" {
+    let s = BridgePrefs {}
+    s.bridge_prefs_apply("{\"titleGenProvider\":\"desktop-a\"}")
+    let old = s.bridge_prefs_begin_push("{\"titleGenProvider\":\"desktop-a-edit\"}")
+    assert old.token > 0 && s.pending_pushes == 1
+    let generation = bridge_prefs_generation(s)
+    s.bridge_prefs_reset()
+    assert bridge_prefs_generation(s) == generation + 1 && s.snapshot.is_none() && s.pending_pushes == 0
+
+    let store_revision = s.store_revision
+    s.bridge_prefs_apply("{\"titleGenProvider\":\"desktop-b\"}")
+    assert s.store_revision == store_revision + 1 && s.store_view == "{\"titleGenProvider\":\"desktop-b\"}"
+    let applied_revision = s.store_revision
+    s.bridge_prefs_complete_push(old, true, "{\"titleGenProvider\":\"late-desktop-a\"}")
+    assert s.store_revision == applied_revision && s.pending_pushes == 0
+    assert bpm_same(bpm_snapshot(s), "{\"titleGenProvider\":\"desktop-b\"}")
+
+    let next = s.bridge_prefs_begin_push("{\"titleGenProvider\":\"desktop-b-edit\"}")
+    assert next.token > old.token && s.pending_pushes == 1
+    assert bpm_same(next.patch, "{\"titleGenProvider\":\"desktop-b-edit\"}")
+    s.bridge_prefs_complete_push(next, true, "{\"titleGenProvider\":\"desktop-b-edit\"}")
+    assert s.pending_pushes == 0
+
+    // A pending push's failure resolved after a reset is equally ignored.
+    let s2 = BridgePrefs {}
+    s2.bridge_prefs_apply("{\"titleGenProvider\":\"desktop-a\"}")
+    let stale = s2.bridge_prefs_begin_push("{\"titleGenProvider\":\"desktop-a-edit\"}")
+    s2.bridge_prefs_reset()
+    s2.bridge_prefs_apply("{\"titleGenProvider\":\"desktop-b\"}")
+    s2.bridge_prefs_complete_push(stale, false, "")
+    assert s2.notice_revision == 0 && !s2.recovery_pending && s2.pending_pushes == 0
+    assert bpm_same(bpm_snapshot(s2), "{\"titleGenProvider\":\"desktop-b\"}")
+}
+
+test "bridge prefs paired-host mirror applies only changed host-defined keys and seeds an empty snapshot" {
+    let usage = protocol.bridge_prefs_default_usage()
+
+    // Case 20: paired-host edit survives later pushes through the bridge.
+    let s = BridgePrefs {}
+    let host = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":true,\"installedPlugins\":{},\"usage\":$usage}"
+    s.bridge_prefs_apply(host)
+    let generation = bridge_prefs_generation(s)
+    let host2 = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"installedPlugins\":{},\"usage\":$usage}"
+    let store_revision = s.store_revision
+    s.bridge_prefs_mirror(host2, bpm_only("searchUseIgnoreFiles"), generation)
+    assert s.store_revision == store_revision + 1
+    assert bpm_same(s.store_view, "{\"searchUseIgnoreFiles\":false}")
+    let plugins = "{\"sample\":{\"enabled\":true}}"
+    let committed = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"installedPlugins\":$plugins,\"usage\":$usage}"
+    let local = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"installedPlugins\":$plugins,\"usage\":$usage}"
+    let push1 = s.bridge_prefs_begin_push(local)
+    assert push1.token > 0 && s.pending_pushes == 1
+    assert bpm_keys(push1.patch)?.len() == 1 && bpm_has(push1.patch, "installedPlugins")
+    assert bpm_same(protocol.model_choice_json_get(push1.patch, "installedPlugins") ?? "", plugins)
+    let before_complete = s.store_revision
+    s.bridge_prefs_complete_push(push1, true, committed)
+    assert s.pending_pushes == 0 && s.store_revision == before_complete
+    let with_interval = bpm_set(usage, "refreshIntervalMinutes", "15")
+    let local2 = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"installedPlugins\":$plugins,\"usage\":$with_interval}"
+    let push2 = s.bridge_prefs_begin_push(local2)
+    assert push2.token > 0 && bpm_keys(push2.patch)?.len() == 1 && bpm_has(push2.patch, "usage")
+    assert bpm_same(protocol.model_choice_json_get(push2.patch, "usage") ?? "", with_interval)
+
+    // Case 21: only changed keys the host defines are mirrored; absent, client-owned
+    // and device/private keys are skipped.
+    let s21 = BridgePrefs {}
+    let host21 = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":true,\"newsLineEnabled\":false,\"usage\":$usage}"
+    s21.bridge_prefs_apply(host21)
+    let incoming = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"usage\":$usage,\"newsLineEnabled\":true,\"installedPlugins\":$plugins,\"audio\":{\"microphoneDeviceId\":\"browser-mic\"},\"privacy\":{\"productAnalytics\":true}}"
+    let mirror_keys: Vec<str> = ["searchUseIgnoreFiles", "crews", "newsLineEnabled", "installedPlugins", "audio", "privacy"]
+    let rev21 = s21.store_revision
+    s21.bridge_prefs_mirror(incoming, mirror_keys, bridge_prefs_generation(s21))
+    assert s21.store_revision == rev21 + 1
+    assert bpm_same(s21.store_view, "{\"searchUseIgnoreFiles\":false,\"installedPlugins\":$plugins}")
+    let snap21 = bpm_snapshot(s21)
+    assert !snap21.contains("audio") && !snap21.contains("privacy") && !snap21.contains("microphoneDeviceId")
+    assert protocol.model_choice_json_get(snap21, "newsLineEnabled") == .Some("false")
+    let local21 = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"usage\":$usage,\"installedPlugins\":$plugins}"
+    let push21 = s21.bridge_prefs_begin_push(local21)
+    assert push21.token == 0 && s21.pending_pushes == 0
+
+    // Case 22: a mirror started before the bridge switched hosts is ignored.
+    let s22 = BridgePrefs {}
+    s22.bridge_prefs_apply("{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":true}")
+    let generation22 = bridge_prefs_generation(s22)
+    s22.bridge_prefs_reset()
+    s22.bridge_prefs_apply("{\"titleGenProvider\":\"v1\",\"searchUseIgnoreFiles\":true}")
+    assert s22.store_revision == 2 && bpm_same(s22.store_view, "{\"titleGenProvider\":\"v1\",\"searchUseIgnoreFiles\":true}")
+    s22.bridge_prefs_mirror("{\"titleGenProvider\":\"v1\",\"searchUseIgnoreFiles\":false}", bpm_only("searchUseIgnoreFiles"), generation22)
+    assert s22.store_revision == 2
+    assert bpm_same(s22.store_view, "{\"titleGenProvider\":\"v1\",\"searchUseIgnoreFiles\":true}")
+    let push22 = s22.bridge_prefs_begin_push("{\"titleGenProvider\":\"v1\",\"searchUseIgnoreFiles\":true}")
+    assert push22.token == 0 && s22.pending_pushes == 0
+
+    // Case 23: nothing hydrated yet: a paired write seeds the snapshot and store.
+    let s23 = BridgePrefs {}
+    let after = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"installedPlugins\":{},\"usage\":$usage}"
+    s23.bridge_prefs_mirror(after, bpm_only("searchUseIgnoreFiles"), bridge_prefs_generation(s23))
+    assert s23.store_revision == 1 && bpm_same(s23.store_view, after)
+    let push23a = s23.bridge_prefs_begin_push("{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"installedPlugins\":$plugins,\"usage\":$usage}")
+    assert push23a.token > 0 && bpm_keys(push23a.patch)?.len() == 1 && bpm_has(push23a.patch, "installedPlugins")
+    let push23b = s23.bridge_prefs_begin_push("{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"installedPlugins\":$plugins,\"usage\":$with_interval}")
+    assert push23b.token > push23a.token && s23.pending_pushes == 2
+    assert bpm_keys(push23b.patch)?.len() == 1 && bpm_has(push23b.patch, "usage")
+    assert bpm_same(protocol.model_choice_json_get(push23b.patch, "usage") ?? "", with_interval)
+    let committed23 = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"installedPlugins\":$plugins,\"usage\":$usage}"
+    s23.bridge_prefs_complete_push(push23a, true, committed23)
+    assert s23.pending_pushes == 1
+    s23.bridge_prefs_complete_push(push23b, true, "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"installedPlugins\":$plugins,\"usage\":$with_interval}")
+    assert s23.pending_pushes == 0
+}
+
+test "bridge prefs mirror generation and read ordering drop stale truths and apply newer ones" {
+    let usage = protocol.bridge_prefs_default_usage()
+
+    // Case 24: host read issued before a paired write confirmed newer truth is dropped.
+    let s24 = BridgePrefs {}
+    let host = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":true,\"usage\":$usage}"
+    s24.bridge_prefs_apply(host)
+    let ticket24 = s24.bridge_prefs_begin_refresh()
+    let host_new = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"usage\":$usage}"
+    s24.bridge_prefs_mirror(host_new, bpm_only("searchUseIgnoreFiles"), bridge_prefs_generation(s24))
+    let revision24 = s24.store_revision
+    s24.bridge_prefs_finish_refresh(ticket24, true, host)
+    assert s24.store_revision == revision24
+    assert bpm_same(s24.store_view, "{\"searchUseIgnoreFiles\":false}")
+    let with_interval = bpm_set(usage, "refreshIntervalMinutes", "15")
+    let local24 = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"usage\":$with_interval}"
+    let push24 = s24.bridge_prefs_begin_push(local24)
+    assert push24.token > 0 && bpm_keys(push24.patch)?.len() == 1
+    assert bpm_same(protocol.model_choice_json_get(push24.patch, "usage") ?? "", with_interval)
+
+    // Case 25: a host read issued after a paired write applies.
+    let s25 = BridgePrefs {}
+    s25.bridge_prefs_apply("{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":true,\"usage\":$usage}")
+    s25.bridge_prefs_mirror(host_new, bpm_only("searchUseIgnoreFiles"), bridge_prefs_generation(s25))
+    let ticket25 = s25.bridge_prefs_begin_refresh()
+    let host_after = "{\"titleGenProvider\":\"v1\",\"searchUseIgnoreFiles\":false,\"usage\":$usage}"
+    let revision25 = s25.store_revision
+    s25.bridge_prefs_finish_refresh(ticket25, true, host_after)
+    assert s25.store_revision == revision25 + 1
+    assert bpm_same(s25.store_view, host_after) && bpm_same(bpm_snapshot(s25), host_after)
+
+    // Case 26: reset while a host read is in flight leaves the snapshot alone.
+    let s26 = BridgePrefs {}
+    s26.bridge_prefs_apply("{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":true}")
+    let ticket26 = s26.bridge_prefs_begin_refresh()
+    let revision26 = s26.store_revision
+    s26.bridge_prefs_reset()
+    s26.bridge_prefs_finish_refresh(ticket26, true, "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false}")
+    assert s26.store_revision == revision26 && s26.snapshot.is_none()
+    let push26 = s26.bridge_prefs_begin_push("{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false}")
+    assert push26.token == 0
+
+    // A cancelled current-scope read also never applies.
+    s26.bridge_prefs_apply("{\"titleGenProvider\":\"v0\"}")
+    let ticket_stale = s26.bridge_prefs_begin_refresh()
+    let revision_stale = s26.store_revision
+    s26.bridge_prefs_finish_refresh(ticket_stale, false, "{\"titleGenProvider\":\"v9\"}")
+    assert s26.store_revision == revision_stale
+    assert bpm_same(s26.store_view, "{\"titleGenProvider\":\"v0\"}")
+}
+
+test "bridge prefs pending pushes ignore competing hydrations and stale reads" {
+    let s = BridgePrefs {}
+    s.bridge_prefs_apply("{\"titleGenProvider\":\"v0\"}")
+    let push = s.bridge_prefs_begin_push("{\"titleGenProvider\":\"v1\"}")
+    assert push.token > 0 && s.pending_pushes == 1
+    let revision = s.store_revision
+    s.bridge_prefs_apply("{\"titleGenProvider\":\"stale\"}")
+    assert s.store_revision == revision
+    let ticket = s.bridge_prefs_begin_refresh()
+    s.bridge_prefs_finish_refresh(ticket, true, "{\"titleGenProvider\":\"stale\"}")
+    assert s.store_revision == revision && bpm_same(bpm_snapshot(s), "{\"titleGenProvider\":\"v1\"}")
+    s.bridge_prefs_complete_push(push, true, "{\"titleGenProvider\":\"v1-server\"}")
+    assert s.pending_pushes == 0 && bpm_same(bpm_snapshot(s), "{\"titleGenProvider\":\"v1-server\"}")
+}
+
+test "bridge prefs mirror push reset and snapshot invariants hold across randomized sequences" {
+    let seed = 88172645463325252u64
+    let device_keys = [
+        "audio",
+        "terminalFontFamily",
+        "usageDisplayMode",
+        "colorfulProjectBadges",
+        "chatWidth",
+        "uiDensity",
+        "interfaceContrast",
+        "uiFontFamily",
+        "codeFontFamily",
+        "codeWordWrap",
+    ]
+    let private_keys = ["privacy", "providerConfigs", "providerModelPreferences", "mcpServers"]
+    let allowed_store_keys: Vec<str> = [
+        "titleGenProvider",
+        "enabledMcpServers",
+        "agentSettings",
+        "searchUseIgnoreFiles",
+        "installedPlugins",
+        "usage",
+    ]
+    for iteration in 0..32u64 {
+        seed = (seed.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)) & 0x7fffffffffffffffu64
+        let s = BridgePrefs {}
+        let usage = protocol.bridge_prefs_default_usage()
+        let doc = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":true,\"installedPlugins\":{},\"usage\":$usage,\"followUpBehavior\":\"steer\",\"newsLineEnabled\":false}"
+        doc = bpm_set(doc, device_keys[iteration % device_keys.len()], "\"local\"")
+        doc = bpm_set(doc, private_keys[iteration % private_keys.len()], "{\"secret\":\"private-$iteration\"}")
+        doc = bpm_set(doc, "agentSettings", "{\"sample\":{\"sdkApiKey\":\"secret-$iteration\",\"label\":\"Neutral\"}}")
+        s.bridge_prefs_apply(doc)
+        let view = s.store_view.clone()
+        for key in bpm_keys(view)? {
+            assert allowed_store_keys.contains(key)
+            assert !protocol.bridge_prefs_device_local_key(key)
+            assert !protocol.bridge_prefs_private_key(key)
+            assert !protocol.bridge_prefs_client_owned_key(key)
+        }
+        assert !view.contains("secret-") && !view.contains("sdkApiKey")
+        let snap = bpm_snapshot(s)
+        for key in bpm_keys(snap)? { assert protocol.bridge_prefs_remote_key(key) }
+        assert !snap.contains("privacy") && !snap.contains("secret-")
+
+        let generation = bridge_prefs_generation(s)
+        if (seed & 1u64) != 0 {
+            s.bridge_prefs_reset()
+            let before = s.store_revision
+            s.bridge_prefs_mirror(doc, bpm_only("searchUseIgnoreFiles"), generation)
+            assert s.store_revision == before && s.snapshot.is_none()
+        }
+
+        let local = bpm_set(doc, "searchUseIgnoreFiles", "false")
+        local = bpm_set(local, "installedPlugins", "{\"sample\":{\"enabled\":true}}")
+        if (seed & 2u64) != 0 {
+            let changed_usage = bpm_set(usage, "autoRefresh", "false")
+            local = bpm_set(local, "usage", changed_usage)
+        }
+        local = bpm_set(local, "audio", "{\"microphoneDeviceId\":\"browser-mic\"}")
+        local = bpm_set(local, "privacy", "true")
+        local = bpm_set(local, "followUpBehavior", "queue")
+        let push = s.bridge_prefs_begin_push(local)
+        if push.token > 0 {
+            for key in bpm_keys(push.patch)? {
+                assert protocol.bridge_prefs_remote_key(key)
+                assert !protocol.bridge_prefs_client_owned_key(key)
+                assert !protocol.bridge_prefs_private_key(key)
+                assert !protocol.bridge_prefs_device_local_key(key)
+            }
+            assert !push.patch.contains("audio") && !push.patch.contains("privacy")
+            let after_snap = bpm_snapshot(s)
+            for key in bpm_keys(after_snap)? { assert protocol.bridge_prefs_remote_key(key) }
+            assert s.store_revision == 1
+            let ok = (seed & 4u64) != 0
+            let response = bpm_set(doc, "titleGenProvider", "\"v9\"")
+            s.bridge_prefs_complete_push(push, ok, response)
+            assert s.pending_pushes == 0
+            if ok {
+                assert bpm_same(bpm_snapshot(s), protocol.bridge_prefs_pick_remote(response))
+                assert s.notice_revision == 0
+            } else {
+                assert s.snapshot.is_none() && s.notice_revision == 1 && s.recovery_pending
+            }
+        } else {
+            assert s.pending_pushes == 0
+        }
+        // Transitional read either resolves current or is cancelled; never leaks.
+        let ticket = s.bridge_prefs_begin_refresh()
+        let current = (seed & 8u64) != 0
+        s.bridge_prefs_finish_refresh(ticket, current, doc)
+        let final_view = s.store_view.clone()
+        for key in bpm_keys(final_view)? {
+            assert allowed_store_keys.contains(key)
+            assert protocol.bridge_prefs_remote_key(key)
+            assert !protocol.bridge_prefs_client_owned_key(key)
+        }
+        assert !final_view.contains("secret-") && !final_view.contains("sdkApiKey")
+        let final_snap = bpm_snapshot(s)
+        if !final_snap.is_empty() {
+            for key in bpm_keys(final_snap)? { assert protocol.bridge_prefs_remote_key(key) }
+        }
+    }
+}

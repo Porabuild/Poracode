@@ -1,0 +1,69 @@
+namespace state
+
+priv fn cp_sel_family_caps() -> str {
+    r#"{"models":[{"id":"plain","label":"Plain"},{"id":"f-alpha-x-low","label":"Fusion Alpha Low"},{"id":"f-alpha-x-high","label":"Fusion Alpha High"},{"id":"f-alpha-x-low-fast","label":"Fusion Alpha Low Fast"}],"efforts":[],"modelEfforts":{},"fastModels":[],"modelFamilies":[{"model":"f-alpha-x-low","label":"Fusion","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"f-alpha-x-low","selections":{"lead":"alpha","sidekick":"x"},"effort":"low","fast":false},{"model":"f-alpha-x-high","selections":{"lead":"alpha","sidekick":"x"},"effort":"high","fast":false},{"model":"f-alpha-x-low-fast","selections":{"lead":"alpha","sidekick":"x"},"effort":"low","fast":true}]}]}"#
+}
+
+priv fn cp_sel_config_bound_caps() -> str {
+    r#"{"models":[{"id":"pair-a","label":"Pair A"},{"id":"pair-b","label":"Pair B"}],"efforts":["low","high"],"modelEfforts":{"pair-a":["low","high"],"pair-b":["low"]},"modelDefaultEfforts":{"pair-a":"high","pair-b":"low"},"fastModels":["pair-a"],"modelFamilies":[{"model":"f-alpha-x-low","label":"Fusion","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"pair-a","selections":{"lead":"alpha","sidekick":"x"}},{"model":"pair-b","selections":{"lead":"alpha","sidekick":"y"}}]}]}"#
+}
+
+test "crew selection stores an exact family member without materializing its encoded effort or Fast carriers" {
+    let resolved = crew_policy_initial_member_selection(cp_sel_family_caps(), .Exact, "sample", "f-alpha-x-low", .None)
+    let .Some(value) = resolved else { assert false; return }
+    assert value.agent_kind == "sample" && value.model == "f-alpha-x-low"
+    assert value.effort is .None && value.fast is .None && value.runtime_variant is .None && value.context_size is .None
+}
+
+test "crew selection resolves a model-bound effort edit into the exact sibling member" {
+    let selection = protocol.CrewPolicySelection { agent_kind:"sample", model:"f-alpha-x-low" }
+    let resolved = crew_policy_resolve_member_edit(
+        cp_sel_family_caps(), selection,
+        CrewPolicyMemberEdit { kind:"effort", value:"high" }, "sample", .None)
+    let .Some(value) = resolved else { assert false; return }
+    assert value.agent_kind == "sample" && value.model == "f-alpha-x-high"
+    assert value.effort is .None && value.fast is .None
+}
+
+test "crew selection resolves a model-bound Fast edit into the exact Fast sibling" {
+    let selection = protocol.CrewPolicySelection { agent_kind:"sample", model:"f-alpha-x-low" }
+    let resolved = crew_policy_resolve_member_edit(
+        cp_sel_family_caps(), selection,
+        CrewPolicyMemberEdit { kind:"fast", fast_value:true }, "sample", .None)
+    let .Some(value) = resolved else { assert false; return }
+    assert value.model == "f-alpha-x-low-fast" && value.fast is .None
+    let display = crew_policy_member_matches_display(cp_sel_family_caps(), value)
+    assert display.effort_value == .Some("low") && display.fast_selected && display.fast_available
+}
+
+test "crew selection uses family-row intent when adopting a projected family row" {
+    let resolved = crew_policy_initial_member_selection(cp_sel_family_caps(), .Family, "sample", "f-alpha-x-low", .None)
+    let .Some(value) = resolved else { assert false; return }
+    assert value.agent_kind == "sample" && value.model == "f-alpha-x-low"
+    assert value.effort is .None && value.fast is .None
+}
+
+test "crew selection keeps config-bound effort only while the target model accepts it" {
+    let selection = protocol.CrewPolicySelection {
+        agent_kind:"sample", model:"pair-a", effort:.Some("high"), fast:.Some(true)
+    }
+    let resolved = crew_policy_resolve_member_edit(
+        cp_sel_config_bound_caps(), selection,
+        CrewPolicyMemberEdit { kind:"model", model:"pair-b", selection_intent:"exact" }, "sample", .None)
+    let .Some(value) = resolved else { assert false; return }
+    assert value.agent_kind == "sample" && value.model == "pair-b" && value.effort == .Some("low")
+    assert value.fast is .None
+}
+
+test "crew selection normalizes provider-encoded model picks through the declared normalization hook" {
+    let caps = r#"{"models":[{"id":"m-base","label":"Base"},{"id":"m-plus","label":"Base Plus"}],"efforts":[],"modelEfforts":{},"fastModels":[]}"#
+    let normalizer = protocol.CrewPolicyModelNormalizer { aliases:[protocol.CrewPolicyModelAlias {
+        model:"m-plus", canonical:"m-base", fast:.Some(true)
+    }] }
+    let selection = protocol.CrewPolicySelection { agent_kind:"sample", model:"m-base" }
+    let resolved = crew_policy_resolve_member_edit(
+        caps, selection,
+        CrewPolicyMemberEdit { kind:"model", model:"m-plus", selection_intent:"exact" }, "sample", .Some(normalizer))
+    let .Some(value) = resolved else { assert false; return }
+    assert value.agent_kind == "sample" && value.model == "m-base" && value.fast == .Some(true)
+}

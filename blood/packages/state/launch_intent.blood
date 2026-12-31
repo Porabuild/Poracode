@@ -1,0 +1,351 @@
+namespace state
+
+/// Launch episode request/receipt/retry/snapshot/uncertainty lifecycle for an
+/// existing thread and the active draft.
+pub fn launch_intent_take_snapshot_request(mut s: LaunchIntent) -> Option<LaunchSnapshotRequest> {
+    if s.effects.snapshot_requests.is_empty() { return .None }
+    let request = s.effects.snapshot_requests.try_remove(0)
+    request
+}
+
+priv fn launch_intent_episode_snapshot_ready(mut s: LaunchIntent, mut c: Connection,
+    segments: Vec<protocol.PromptSegment>, host_current: bool, thread_archived: bool,
+    now_ms: u64) -> bool {
+    if !s.episode.retry_waiting { return false }
+    launch_intent_sync_draft_thread(mut s, c)
+    let view_id = s.episode.view_id.clone()
+    let host = s.episode.host.clone()
+    let host_owned = s.episode.host_owned
+    let captured = s.episode.retry_captured_pending.clone()
+    let current = s.intents.peek(view_id)
+    if !host_current || thread_archived || !s.episode.host_current ||
+        !li_pending_same_baseline(captured, current) {
+        s.episode.retry_waiting = false
+        s.episode.status = "failed"
+        s.episode.error_status = 422
+        s.episode.error_code = protocol.LAUNCH_INTENT_READ_UNAVAILABLE_CODE.clone()
+        s.episode.error_message = "Thread mentions require the read_thread tool, but it is unavailable for this session."
+        if s.draft.active {
+            s.draft.phase = "failed"
+            s.draft.result = "failed"
+            s.draft.error = s.episode.error_message.clone()
+            s.draft.error_code = s.episode.error_code.clone()
+            s.draft.error_status = 422
+            if !s.episode.failure_marked {
+                s.episode.failure_marked = true
+                li_mark_thread_failed(mut s, view_id, s.episode.error_message.clone(),
+                    s.draft.thread_value.clone())
+            }
+        }
+        return false
+    }
+    s.episode.retry_waiting = false
+    if host_owned {
+        let .Some(pending) = current else { return false }
+        let new_command = li_command_id(mut s, "retry")
+        let host_segments = launch_host_segments(segments, host)
+        pending.command_id = new_command
+        pending.has_replay = true
+        pending.replay.segments = host_segments
+        pending.replay.has_segments = !segments.is_empty()
+        s.intents.retain(pending)
+        if s.episode.input is .None { return false }
+    }
+    let .Some(original_input) = s.episode.input.clone() else { return false }
+    let retry_input = original_input.clone()
+    retry_input.segments = segments.clone()
+    retry_input.user_message_item_id = s.episode.optimistic_item_id.clone()
+    retry_input.host_current = host_current && s.episode.host_current
+    s.retry_count += 1
+    s.episode.failure_marked = false
+    let issued = launch_episode_issue(mut s, mut c, retry_input, now_ms)
+    if issued {
+        s.draft.phase = "launching"
+    } else {
+        launch_intent_observe_episode(mut s)
+    }
+    issued
+}
+
+priv fn li_pending_same_baseline(left: Option<LaunchPending>, right: Option<LaunchPending>) -> bool {
+    if left.is_none() && right.is_none() { return true }
+    if left.is_none() || right.is_none() { return false }
+    let .Some(a) = left else { return false }
+    let .Some(b) = right else { return false }
+    if a.thread != b.thread || a.command_id != b.command_id || a.has_replay != b.has_replay ||
+        a.metadata_created != b.metadata_created { return false }
+    if a.has_replay {
+        if a.replay.prompt != b.replay.prompt || a.replay.user_message_id != b.replay.user_message_id ||
+            protocol.encode_prompt_segments(a.replay.segments) !=
+                protocol.encode_prompt_segments(b.replay.segments) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn launch_intent_perform_initial(mut s: LaunchIntent, mut c: Connection,
+    input: LaunchInitialInput, now_ms: u64) -> bool {
+    s.episode = LaunchEpisode {}
+    s.retry_count = 0
+    let host = match input.project.clone() {
+        .Some(project) => launch_effective_host(project, input.host),
+        .None => launch_effective_thread_host(input.thread, input.host)
+    }
+    let next = input
+    next.host = host
+    launch_episode_issue(mut s, mut c, next, now_ms)
+}
+
+priv fn launch_effective_thread_host(thread: Thread, host: LaunchHost) -> LaunchHost {
+    if host.kind == .Local {
+        let server = handoff_outcome_thread_remote_server_id(thread)
+        if !server.is_empty() {
+            return LaunchHost {
+                kind: .Paired, server_id: server, online: host.online,
+                shares_client_workspaces: false, current: host.current
+            }
+        }
+    }
+    host.clone()
+}
+
+/// An explicit runtime has its own route; the plain one refuses it.
+priv fn li_start_route(payload: str) -> str {
+    if explicit_runtime(payload) { "thread-runtime-start" } else { "thread-start-existing" }
+}
+
+priv fn launch_episode_issue(mut s: LaunchIntent, mut c: Connection,
+    input: LaunchInitialInput, now_ms: u64) -> bool {
+    let host = launch_effective_thread_host(input.thread, input.host)
+    let host_owned = host.kind != .Local
+    let view_id = input.thread.id.clone()
+    let host_thread_id = input.host_thread_id.clone()
+    if host_thread_id.is_empty() {
+        if host.kind == .Paired {
+            host_thread_id = handoff_outcome_thread_host_id(input.thread)
+        } else {
+            host_thread_id = view_id.clone()
+        }
+    }
+    let presentation = if input.presentation.is_empty() {
+        if input.thread.presentation.is_empty() { "terminal" } else { input.thread.presentation.clone() }
+    } else { input.presentation.clone() }
+    let provider_switch = input.provider_switch.clone()
+    let resumable_session_ref = if !provider_switch.is_empty() {
+        ""
+    } else {
+        handoff_outcome_thread_session_ref_json(input.thread)
+    }
+    let has_session_ref = !handoff_outcome_thread_session_ref_json(input.thread).is_empty()
+    let sendable = li_has_sendable(input.prompt, input.segments)
+    let agent_kind = if input.agent_kind.is_empty() {
+        input.thread.provider.clone()
+    } else { input.agent_kind.clone() }
+    let config = if input.config.is_empty() || input.config == "{}" {
+        if input.thread.config.is_empty() { "{}" } else { input.thread.config.clone() }
+    } else { input.config.clone() }
+    let pending_opt = s.intents.peek(view_id)
+    let replay_user = ""
+    if host_owned && provider_switch.is_empty() && resumable_session_ref.is_empty() {
+        if pending_opt is .Some(pending) {
+            if pending.has_replay { replay_user = pending.replay.user_message_id.clone() }
+        }
+    }
+    let optimistic_item_id = input.user_message_item_id.clone()
+    let painted = false
+    let input_project = input.project.clone()
+    let effective_host = host.clone()
+    let view_for_paint = view_id.clone()
+    if optimistic_item_id.is_empty() && !provider_switch.is_empty() {
+        if presentation == "gui" && sendable && !has_session_ref {
+            optimistic_item_id = li_item_id(mut s, "user")
+        }
+    } else if optimistic_item_id.is_empty() && !replay_user.is_empty() {
+        optimistic_item_id = replay_user
+    } else if optimistic_item_id.is_empty() && presentation == "gui" && sendable && !has_session_ref {
+        let item_id = li_item_id(mut s, "user")
+        li_emit_optimistic(mut s, view_for_paint, item_id.clone(), input.prompt.clone(),
+            input.segments.clone(), config.clone(), input.automatic_prompt)
+        optimistic_item_id = item_id
+        painted = true
+    }
+    s.episode = LaunchEpisode {
+        active: true, status: "starting", host: host.clone(), host_owned: host_owned,
+        host_current: input.host_current && host.current,
+        host_thread_id: host_thread_id.clone(), view_id: view_id.clone(),
+        input: .Some(input.clone()), thread: .Some(input.thread.clone()),
+        project: input_project,
+        resumable_session_ref: resumable_session_ref.clone(), provider_switch: provider_switch.clone(),
+        presentation: presentation.clone(), optimistic_item_id: optimistic_item_id.clone(),
+        optimistic_painted: painted
+    }
+    if !optimistic_item_id.is_empty() && provider_switch.is_empty() {
+        li_emit_working(mut s, view_id.clone(), input.thread.clone(), resumable_session_ref.clone())
+    }
+    li_recent_model(mut s, effective_host, agent_kind.clone(), config.clone(), presentation.clone())
+    let project_location = input.project_location.clone()
+    if host_owned && provider_switch.is_empty() && resumable_session_ref.is_empty() &&
+        pending_opt is .Some(found_pending) {
+        let pending = found_pending.clone()
+        let metadata_created = pending.metadata_created
+        let command_id = pending.command_id.clone()
+        if command_id.is_empty() {
+            command_id = li_command_id(mut s, "retry")
+            pending.command_id = command_id.clone()
+        }
+        let replay = if pending.has_replay {
+            pending.replay.clone()
+        } else {
+            let location = if metadata_created {
+                protocol.launch_intent_host_location(project_location)
+            } else { "" }
+            let host_project_id = ""
+            if input.project.clone() is .Some(project) {
+                host_project_id = launch_project_host_id(project, host)
+            }
+            LaunchReplay {
+                thread_id: host_thread_id.clone(), project_id: host_project_id,
+                project_location: location, has_project_location: metadata_created,
+                agent_kind: agent_kind.clone(), config: config.clone(),
+                prompt: input.prompt.clone(),
+                segments: launch_host_segments(input.segments, host),
+                has_segments: !input.segments.is_empty(),
+                presentation: presentation.clone(), user_message_id: optimistic_item_id.clone(),
+                automatic_prompt: input.automatic_prompt, client_context: input.client_context.clone(),
+                title: if input.thread.title.is_empty() {
+                    protocol.launch_intent_title_from_prompt(input.prompt)
+                } else { input.thread.title.clone() }
+            }
+        }
+        pending.has_replay = true
+        pending.replay = replay.clone()
+        s.intents.retain(pending.clone())
+        let payload = protocol.launch_intent_start_payload(protocol.LaunchIntentStart {
+            thread_id: replay.thread_id.clone(),
+            project_location: if replay.has_project_location {
+                protocol.launch_intent_host_location(replay.project_location.clone())
+            } else {
+                protocol.launch_intent_host_location(project_location)
+            },
+            agent_kind: replay.agent_kind.clone(), config: replay.config.clone(),
+            prompt: replay.prompt.clone(), segments: replay.segments.clone(),
+            has_segments: replay.has_segments, presentation: replay.presentation.clone(),
+            initial_cols: input.initial_cols, initial_rows: input.initial_rows,
+            user_message_id: replay.user_message_id.clone(),
+            automatic_prompt: replay.automatic_prompt,
+            client_context: replay.client_context.clone(), ensure_running: false,
+            include_mcp_snapshot: false,
+            previous_turn_model: input.previous_turn_model.clone(),
+            model_switch_item_id: input.model_switch_item_id.clone(),
+            question_answer: input.question_answer.clone(),
+            provider_switch: provider_switch.clone(), mention_handoff: input.mention_handoff
+        })
+        let issued: Option<u64> = try c.request_json(li_start_route(payload),
+            Command { body: payload.clone(), id: command_id.clone() })
+        let .Some(token) = issued else {
+            li_mark_episode_failed(mut s, view_id, "Thread launch is unavailable.", 0, "launch_rejected")
+            return false
+        }
+        s.episode.status = "pending"
+        s.episode.request_token = token
+        s.episode.request_owner = handoff_outcome_owner_capture(c)
+        s.episode.request_command_id = command_id
+        s.episode.request_body = payload
+        s.episode.request_route = "start_existing"
+        s.episode.started_ms = now_ms
+        return true
+    }
+    if host_owned {
+        let empty_relaunch = protocol.trim_js(input.prompt).is_empty() &&
+            input.segments.is_empty() && provider_switch.is_empty() &&
+            optimistic_item_id.is_empty()
+        let command_id = li_command_id(mut s, "start")
+        let segments_host = launch_host_segments(input.segments, host)
+        let payload = protocol.launch_intent_start_payload(protocol.LaunchIntentStart {
+            thread_id: host_thread_id.clone(),
+            project_location: protocol.launch_intent_host_location(project_location),
+            agent_kind: agent_kind.clone(), agent_instance_id: input.agent_instance_id.clone(),
+            config: config.clone(), prompt: input.prompt.clone(), segments: segments_host,
+            has_segments: !input.segments.is_empty(), presentation: presentation.clone(),
+            initial_cols: input.initial_cols, initial_rows: input.initial_rows,
+            session_ref: resumable_session_ref.clone(), user_message_id: optimistic_item_id.clone(),
+            previous_turn_model: input.previous_turn_model.clone(),
+            model_switch_item_id: input.model_switch_item_id.clone(),
+            question_answer: input.question_answer.clone(),
+            automatic_prompt: input.automatic_prompt, provider_switch: provider_switch.clone(),
+            mention_handoff: input.mention_handoff, client_context: input.client_context.clone(),
+            ensure_running: empty_relaunch, include_mcp_snapshot: false
+        })
+        let issued: Option<u64> = try c.request_json(li_start_route(payload),
+            Command { body: payload.clone(), id: command_id.clone() })
+        let .Some(token) = issued else {
+            li_mark_episode_failed(mut s, view_id, "Thread launch is unavailable.", 0, "launch_rejected")
+            return false
+        }
+        s.episode.status = "pending"
+        s.episode.request_token = token
+        s.episode.request_owner = handoff_outcome_owner_capture(c)
+        s.episode.request_command_id = command_id
+        s.episode.request_body = payload
+        s.episode.request_route = "start_existing"
+        s.episode.automatic_reopen = empty_relaunch
+        s.episode.started_ms = now_ms
+        return true
+    }
+    let empty_reconnect = protocol.trim_js(input.prompt).is_empty() &&
+        input.segments.is_empty() && provider_switch.is_empty() &&
+        optimistic_item_id.is_empty() &&
+        (!resumable_session_ref.is_empty() ||
+            (presentation == "gui" && li_thread_can_resume(input.thread)))
+    let segments_local = launch_host_segments(input.segments, host)
+    let payload = protocol.launch_intent_start_payload(protocol.LaunchIntentStart {
+        thread_id: view_id.clone(), project_location: project_location.clone(),
+        agent_kind: agent_kind.clone(), agent_instance_id: input.agent_instance_id.clone(),
+        config: config.clone(), prompt: input.prompt.clone(), segments: segments_local,
+        has_segments: !input.segments.is_empty(), presentation: presentation.clone(),
+        initial_cols: input.initial_cols, initial_rows: input.initial_rows,
+        session_ref: resumable_session_ref.clone(), user_message_id: optimistic_item_id.clone(),
+        previous_turn_model: input.previous_turn_model.clone(),
+        model_switch_item_id: input.model_switch_item_id.clone(),
+        question_answer: input.question_answer.clone(),
+        automatic_prompt: input.automatic_prompt, provider_switch: provider_switch.clone(),
+        mention_handoff: input.mention_handoff, client_context: input.client_context.clone(),
+        ensure_running: empty_reconnect, include_mcp_snapshot: true,
+        mcp_servers: input.mcp_servers.clone(),
+        disabled_built_in_mcp_servers: input.disabled_built_in_mcp_servers.clone(),
+        disabled_built_in_mcp_tools: input.disabled_built_in_mcp_tools.clone()
+    })
+    if empty_reconnect {
+        let issued: Option<u64> = try c.call("ensureThreadRunning", payload)
+        let .Some(token) = issued else {
+            li_mark_episode_failed(mut s, view_id, "Thread launch is unavailable.", 0, "launch_rejected")
+            return false
+        }
+        s.episode.status = "pending"
+        s.episode.request_token = token
+        s.episode.request_owner = handoff_outcome_owner_capture(c)
+        s.episode.request_body = payload
+        s.episode.request_route = "ensure_procedure"
+        s.episode.automatic_reopen = true
+        s.episode.started_ms = now_ms
+        return true
+    }
+    let command_id = li_command_id(mut s, "start")
+    let issued: Option<u64> = try c.request_json(li_start_route(payload),
+        Command { body: payload.clone(), id: command_id.clone() })
+    let .Some(token) = issued else {
+        li_mark_episode_failed(mut s, view_id, "Thread launch is unavailable.", 0, "launch_rejected")
+        return false
+    }
+    s.episode.status = "pending"
+    s.episode.request_token = token
+    s.episode.request_owner = handoff_outcome_owner_capture(c)
+    s.episode.request_command_id = command_id
+    s.episode.request_body = payload
+    s.episode.request_route = "start_existing"
+    s.episode.automatic_reopen = false
+    s.episode.started_ms = now_ms
+    true
+}
+

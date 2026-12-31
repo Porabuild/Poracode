@@ -1,0 +1,220 @@
+/// Terminal surface plan, host/project scope props and focus/refit scheduler.
+/// The plan states which mounted surfaces are visible, which immutable scope
+/// and owning host a shell uses, and which refit/focus operations settle after
+/// the two animation frames; the UI adapter performs the DOM work.
+namespace state
+
+@derive(Eq)
+pub struct TerminalTabsProjectScope {
+    pub project_id: str = ""
+    pub worktree_path: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+pub struct TerminalTabsSurfaceOptions {
+    pub visible: bool = true
+    pub mobile: bool = false
+    pub forward_exits: bool = false
+    pub allow_split: bool = true
+}
+
+pub struct TerminalTabsSurfaceProps {
+    pub terminal_id: str = ""
+    pub visible: bool = false
+    pub output_owner: Option<str> = .None
+    pub output_source: Option<str> = .None
+    pub project_file_scope: Option<TerminalTabsProjectScope> = .None
+    pub initial_scrollback: Option<str> = .None
+    pub prefer_dom_renderer: Option<bool> = .None
+    pub resize_terminal_on_fit: Option<bool> = .None
+    pub suppress_touch_keyboard: Option<bool> = .None
+    pub theme_background_var: Option<str> = .None
+    pub touch_scroll_enabled: Option<bool> = .None
+    pub forwards_exit: bool = false
+}
+
+pub struct TerminalTabsSurfaceEntry {
+    pub terminal_id: str = ""
+    pub tab_id: str = ""
+    pub is_split: bool = false
+    pub visible: bool = false
+    pub props: TerminalTabsSurfaceProps = TerminalTabsSurfaceProps {}
+}
+
+pub struct TerminalTabsSurfacePlan {
+    pub split_layout: bool = false
+    pub split_id: Option<str> = .None
+    pub split_main_hidden: bool = false
+    pub split_divider_hidden: bool = false
+    pub split_percent: f64 = TERMINAL_TABS_SPLIT_DEFAULT_PERCENT
+    pub split_aria_now: u64 = 50
+    pub split_min: u64 = 15
+    pub split_max: u64 = 85
+    pub entries: Vec<TerminalTabsSurfaceEntry> = []
+}
+
+pub struct TerminalTabsFocusInput {
+    pub visible: bool = false
+    pub selected_tab_id: str = ""
+    pub active_tab: Option<TerminalTabsTab> = .None
+    pub focus_request_id: u64 = 0
+    pub allow_split: bool = true
+}
+
+pub struct TerminalTabsFocusPending {
+    pub request_id: u64 = 0
+    pub selected_tab_id: str = ""
+    pub active_tab_id: str = ""
+    pub main_exited: bool = false
+    pub split_id: Option<str> = .None
+    pub allow_split: bool = true
+    pub frames: u64 = 0
+}
+
+pub struct TerminalTabsFocusFrame {
+    pub refit: Vec<str> = []
+    pub focus: Option<str> = .None
+}
+
+pub struct TerminalTabsFocusScheduler {
+    pub latest_request_id: u64 = 0
+    pub pending: Option<TerminalTabsFocusPending> = .None
+    pub settled_count: u64 = 0
+}
+
+/// Props for one mounted terminal surface. A paired project names its host as
+/// the output owner; the tab's own immutable project/worktree scope is passed
+/// for file links; global/login tabs stay URL-only. Mobile uses touch-safe
+/// renderer flags and action main shells restore retained scrollback.
+pub fn terminal_tabs_surface_props(tab: TerminalTabsTab, terminal_id: str, projects: Vec<TerminalTabsProject>, actions: TerminalTabsActionState, options: TerminalTabsSurfaceOptions) -> TerminalTabsSurfaceProps {
+    let props = TerminalTabsSurfaceProps {
+        terminal_id: terminal_id.clone(), visible: options.visible, forwards_exit: options.forward_exits
+    }
+    if tab.project_id is .Some(project_id) && !project_id.is_empty() {
+        if terminal_tabs_find_project(projects, project_id) is .Some(project) {
+            if !project.remote_server_id.is_empty() && !project.remote_id.is_empty() {
+                props.output_owner = .Some(project.remote_server_id.clone())
+            }
+        }
+        let wt: Option<str> = if tab.worktree_path is .Some(path) && !path.is_empty() { .Some(path.clone()) } else { .None }
+        props.project_file_scope = .Some(TerminalTabsProjectScope { project_id: project_id.clone(), worktree_path: wt })
+    }
+    if tab.run_action_id is .Some(action_id) && !action_id.is_empty() && terminal_id == tab.id {
+        props.initial_scrollback = .Some(terminal_tabs_actions_output_tail(actions, tab.id, TERMINAL_TABS_ACTION_OUTPUT_TAIL_LIMIT))
+    }
+    if options.mobile {
+        props.prefer_dom_renderer = .Some(true)
+        props.resize_terminal_on_fit = .Some(true)
+        props.suppress_touch_keyboard = .Some(true)
+        props.theme_background_var = .Some("--background")
+        props.touch_scroll_enabled = .Some(true)
+    }
+    move props
+}
+
+/// Compute the mounted surface plan for split vs single-pane layouts. Split
+/// tabs keep the exited main mounted but hidden so the surviving split is not
+/// remounted; compact layouts ignore splits unless the main already exited.
+pub fn terminal_tabs_surface_plan(tabs: Vec<TerminalTabsTab>, selected_tab_id: str, active_tab: Option<TerminalTabsTab>, projects: Vec<TerminalTabsProject>, actions: TerminalTabsActionState, split_percent: f64, options: TerminalTabsSurfaceOptions) -> TerminalTabsSurfacePlan {
+    let plan = TerminalTabsSurfacePlan {
+        split_percent, split_aria_now: terminal_tabs_split_aria_now(split_percent)
+    }
+    let split_active = active_tab is .Some(active) && active.split_id is .Some(_) &&
+        (options.allow_split || active.main_exited)
+    if split_active {
+        let active = active_tab ?? TerminalTabsTab {}
+        plan.split_layout = true
+        plan.split_id = active.split_id.clone()
+        plan.split_main_hidden = active.main_exited
+        plan.split_divider_hidden = active.main_exited
+        for tab in tabs {
+            let entry_visible = options.visible && tab.id == selected_tab_id && !tab.main_exited
+            let opts = options
+            opts.visible = entry_visible
+            let props = terminal_tabs_surface_props(tab, tab.id, projects, actions, opts)
+            plan.entries.push(TerminalTabsSurfaceEntry {
+                terminal_id: tab.id.clone(), tab_id: tab.id.clone(), is_split: false,
+                visible: entry_visible, props
+            })
+        }
+        for tab in tabs {
+            if tab.split_id is .Some(split) {
+                let entry_visible = options.visible && tab.id == selected_tab_id
+                let opts = options
+                opts.visible = entry_visible
+                let props = terminal_tabs_surface_props(tab, split, projects, actions, opts)
+                plan.entries.push(TerminalTabsSurfaceEntry {
+                    terminal_id: split.clone(), tab_id: tab.id.clone(), is_split: true,
+                    visible: entry_visible, props
+                })
+            }
+        }
+        return move plan
+    }
+    for tab in tabs {
+        let entry_visible = options.visible && tab.id == selected_tab_id
+        let opts = options
+        opts.visible = entry_visible
+        let props = terminal_tabs_surface_props(tab, tab.id, projects, actions, opts)
+        plan.entries.push(TerminalTabsSurfaceEntry {
+            terminal_id: tab.id.clone(), tab_id: tab.id.clone(), is_split: false,
+            visible: entry_visible, props
+        })
+    }
+    move plan
+}
+
+pub fn terminal_tabs_focus_new() -> TerminalTabsFocusScheduler { TerminalTabsFocusScheduler {} }
+
+/// Start (or restart) the double-frame focus/refit effect for the current
+/// render inputs. Any prior pending request is cancelled like effect cleanup;
+/// hidden panels, the add-tab placeholder and missing active tabs schedule
+/// nothing.
+pub fn terminal_tabs_focus_begin(mut f: TerminalTabsFocusScheduler, input: TerminalTabsFocusInput) -> bool {
+    f.pending = .None
+    let .Some(active) = input.active_tab else { return false }
+    if !input.visible || active.id.is_empty() || input.selected_tab_id == "__add__" { return false }
+    f.latest_request_id = input.focus_request_id
+    f.pending = .Some(TerminalTabsFocusPending {
+        request_id: input.focus_request_id, selected_tab_id: input.selected_tab_id.clone(),
+        active_tab_id: active.id.clone(), main_exited: active.main_exited,
+        split_id: active.split_id.clone(), allow_split: input.allow_split
+    })
+    true
+}
+
+/// Advance the scheduled animation frame. The first tick arms the settle
+/// frame; the second settles and returns the refit/focus operations if the
+/// request is still the latest. A superseded request runs nothing.
+pub fn terminal_tabs_focus_tick(mut f: TerminalTabsFocusScheduler) -> Option<TerminalTabsFocusFrame> {
+    let pending_opt = f.pending.clone()
+    let .Some(pending) = pending_opt else { return .None }
+    if pending.request_id != f.latest_request_id {
+        f.pending = .None
+        return .None
+    }
+    if pending.frames == 0 {
+        pending.frames = 1
+        f.pending = .Some(pending)
+        return .None
+    }
+    f.pending = .None
+    f.settled_count += 1
+    let frame = TerminalTabsFocusFrame {}
+    if !pending.main_exited && !pending.selected_tab_id.is_empty() {
+        frame.refit.push(pending.selected_tab_id.clone())
+    }
+    if pending.split_id is .Some(split) && (pending.allow_split || pending.main_exited) {
+        frame.refit.push(split.clone())
+    }
+    let focus_id: Option<str> = if pending.main_exited {
+        pending.split_id.clone()
+    } else if pending.selected_tab_id.is_empty() { .None } else { .Some(pending.selected_tab_id.clone()) }
+    if focus_id is .Some(id) && !id.is_empty() { frame.focus = .Some(id.clone()) }
+    .Some(frame)
+}
+
+/// Cancel a pending focus/refit chain (effect cleanup / unmount).
+pub fn terminal_tabs_focus_cancel(mut f: TerminalTabsFocusScheduler) {
+    f.pending = .None
+}

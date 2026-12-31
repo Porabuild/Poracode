@@ -1,0 +1,150 @@
+namespace state
+
+/// Index of the first unpinned row after leading pinned rows, or None when a
+/// pager/Done header or a boundary splits them. Experiment candidates count as
+/// pinned together so the gap never splits their group.
+pub fn sidebar_rows_pinned_gap(
+    rows: Vec<SidebarRowsRow>,
+    candidate_order: std.OrderedMap<str, u64>,
+) -> Option<u64> {
+    let pinned_groups = Set.new<str>()
+    for row in rows {
+        match row {
+            .Thread { thread, .. } => {
+                if thread.starred && candidate_order.contains(thread.id) && !thread.group_id.is_empty() {
+                    pinned_groups.insert(thread.group_id.clone())
+                }
+            }
+            _ => {}
+        }
+    }
+    for index in 0..rows.len() {
+        let row = rows[index]
+        let pinned = match row {
+            .SeeMore { .. } => return .None
+            .SectionLabel { .. } => return .None
+            .Thread { thread, in_group, .. } => {
+                if in_group { continue }
+                thread.starred ||
+                    (candidate_order.contains(thread.id) && !thread.group_id.is_empty() &&
+                        pinned_groups.contains(thread.group_id))
+            }
+            .WorktreeGroup { group, .. } => group.threads.any { thread => thread.starred }
+            .ThreadGroup { entry } => entry.group.threads.any { thread => thread.starred }
+        }
+        if !pinned { return if index > 0 { .Some(index) } else { .None } }
+    }
+    .None
+}
+
+/// Discriminator string of a row variant.
+pub fn sidebar_rows_row_kind(row: SidebarRowsRow) -> str {
+    match row {
+        .Thread { .. } => "thread"
+        .WorktreeGroup { .. } => "worktree-group"
+        .ThreadGroup { .. } => "thread-group"
+        .SectionLabel { .. } => "section-label"
+        .SeeMore { .. } => "see-more"
+    }
+}
+
+/// Stable React-style key of a row.
+pub fn sidebar_rows_row_key(row: SidebarRowsRow) -> str {
+    match row {
+        .Thread { key, .. } => key.clone()
+        .WorktreeGroup { key, .. } => key.clone()
+        .ThreadGroup { key, .. } => key.clone()
+        .SectionLabel { key, .. } => key.clone()
+        .SeeMore { key, .. } => key.clone()
+    }
+}
+
+/// Whether a row is locked from reordering (absent sortDisabled reads false).
+pub fn sidebar_rows_row_sort_disabled(row: SidebarRowsRow) -> bool {
+    match row {
+        .Thread { sort_disabled, .. } => match sort_disabled {
+            .Some(value) => value,
+            .None => false
+        }
+        .WorktreeGroup { sort_disabled, .. } => sort_disabled,
+        .ThreadGroup { .. } => false,
+        .SectionLabel { .. } => false,
+        .SeeMore { .. } => false
+    }
+}
+
+/// The project a row belongs to: a thread's own, its group's first member, or
+/// none for section/see-more rows.
+pub fn sidebar_rows_row_project_id(row: SidebarRowsRow) -> Option<str> {
+    match row {
+        .Thread { thread, .. } => .Some(thread.project_id.clone())
+        .WorktreeGroup { group, .. } => {
+            if group.threads.is_empty() { .None } else { .Some(group.threads[0].project_id.clone()) }
+        }
+        .ThreadGroup { entry } => {
+            if entry.group.threads.is_empty() { .None } else { .Some(entry.group.threads[0].project_id.clone()) }
+        }
+        .SectionLabel { .. } => .None,
+        .SeeMore { .. } => .None
+    }
+}
+
+/// Thread id for a thread row, else none.
+pub fn sidebar_rows_row_thread_id(row: SidebarRowsRow) -> Option<str> {
+    match row {
+        .Thread { thread, .. } => .Some(thread.id.clone())
+        _ => .None
+    }
+}
+
+/// Splits a flat list's rows into the scrolling main rows, the pinned Done
+/// header, and the rows inside the pinned Done section.
+pub struct SidebarRowsFlatSections {
+    pub main_rows: Vec<SidebarRowsRow> = []
+    pub done_header: Option<SidebarRowsRow> = .None
+    pub done_rows: Vec<SidebarRowsRow> = []
+}
+
+/// Splits flat rows into the scrolling main rows and the pinned Done header/rows.
+pub fn sidebar_rows_split_sections(rows: Vec<SidebarRowsRow>) -> SidebarRowsFlatSections {
+    let result = SidebarRowsFlatSections {}
+    let header_index = rows.find_index { row => sidebar_rows_row_kind(row) == "section-label" }
+    match header_index {
+        .None => {
+            for row in rows { result.main_rows.push(row.clone()) }
+        }
+        .Some(index) => {
+            for i in 0..index { result.main_rows.push(rows[i].clone()) }
+            result.done_header = .Some(rows[index].clone())
+            for i in index + 1..rows.len() { result.done_rows.push(rows[i].clone()) }
+        }
+    }
+    move result
+}
+
+/// Pinned Done viewport reveal predicate: only a transition into the expanded
+/// state with enough height and no reduced-motion/workspace-settle suppression
+/// eases the clipped viewport bounded by the 50% section cap.
+@derive(Copy)
+pub struct SidebarRowsDoneRevealInput {
+    pub collapsed: bool = true
+    pub was_collapsed: bool = true
+    pub reduced_motion: bool = false
+    pub workspace_switching: bool = false
+    pub from_height: f64 = 0.0
+    pub to_height: f64 = 0.0
+}
+
+/// Target clipped viewport height for the Done reveal, bounded by the 50% cap.
+pub fn sidebar_rows_done_reveal_target(
+    column_height: f64,
+    header_height: f64,
+) -> f64 {
+    column_height * SIDEBAR_ROWS_DONE_MAX_HEIGHT_PERCENT.to_f64() / 100.0 - header_height
+}
+
+/// Whether a Done expansion should ease the capped viewport open.
+pub fn sidebar_rows_should_reveal_done_viewport(input: SidebarRowsDoneRevealInput) -> bool {
+    !input.collapsed && input.was_collapsed && !input.reduced_motion &&
+        !input.workspace_switching && input.to_height > input.from_height
+}

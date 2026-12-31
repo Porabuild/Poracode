@@ -1,0 +1,322 @@
+namespace protocol
+
+pub fn shell_summary_split_ps_pipeline(command: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let current = ""
+    let single = false
+    let double = false
+    let escaped = false
+
+    for ch in command.chars() {
+        if escaped {
+            std.text.push_scalar(mut current, ch)
+            escaped = false
+            continue
+        }
+        if ch == '`' {
+            escaped = true
+            continue
+        }
+        if single {
+            std.text.push_scalar(mut current, ch)
+            if ch == '\'' { single = false }
+            continue
+        }
+        if double {
+            std.text.push_scalar(mut current, ch)
+            if ch == '"' { double = false }
+            continue
+        }
+        if ch == '\'' {
+            std.text.push_scalar(mut current, ch)
+            single = true
+            continue
+        }
+        if ch == '"' {
+            std.text.push_scalar(mut current, ch)
+            double = true
+            continue
+        }
+        if ch == '|' {
+            let part = trim_js(current)
+            if !part.is_empty() { parts.push(move part) }
+            current = ""
+            continue
+        }
+        std.text.push_scalar(mut current, ch)
+    }
+
+    let tail = trim_js(current)
+    if !tail.is_empty() { parts.push(move tail) }
+    move parts
+}
+
+pub fn shell_summary_split_ps_words(input: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let current = ""
+    let single = false
+    let double = false
+    let escaped = false
+    let i = 0u64
+    let n = input.len()
+
+    while i < n {
+        let d = std.text.decode_char(input, i)
+        let ch = d.c
+        if escaped {
+            std.text.push_scalar(mut current, ch)
+            escaped = false
+            i += d.len
+            continue
+        }
+        if ch == '`' {
+            escaped = true
+            i += d.len
+            continue
+        }
+        if single {
+            if ch == '\'' {
+                if i + d.len < n {
+                    let next = std.text.decode_char(input, i + d.len)
+                    if next.c == '\'' {
+                        std.text.push_scalar(mut current, '\'')
+                        i += d.len + next.len
+                        continue
+                    }
+                }
+                single = false
+            } else {
+                std.text.push_scalar(mut current, ch)
+            }
+            i += d.len
+            continue
+        }
+        if double {
+            if ch == '"' { double = false }
+            else { std.text.push_scalar(mut current, ch) }
+            i += d.len
+            continue
+        }
+        if ch == '\'' {
+            single = true
+            i += d.len
+            continue
+        }
+        if ch == '"' {
+            double = true
+            i += d.len
+            continue
+        }
+        if js_space(ch) {
+            if !current.is_empty() { words.push(std.mem.replace(mut current, "")) }
+            i += d.len
+            continue
+        }
+        std.text.push_scalar(mut current, ch)
+        i += d.len
+    }
+
+    if !current.is_empty() { words.push(move current) }
+    move words
+}
+
+@derive(Copy, Eq)
+priv enum SsPsSeparator { Statement, Whitespace, Comma }
+
+priv fn ss_ps_is_separator(ch: u32, kind: SsPsSeparator) -> bool {
+    match kind {
+        .Statement => ch == ';' || ch == '\n'
+        .Whitespace => js_space(ch)
+        .Comma => ch == ','
+    }
+}
+
+priv fn ss_ps_split_top_level(input: str, kind: SsPsSeparator) -> Vec<str> {
+    let parts: Vec<str> = []
+    let current = ""
+    let single = false
+    let double = false
+    let depth = 0u64
+    let prev_space = true
+    let i = 0u64
+    let n = input.len()
+
+    while i < n {
+        let d = std.text.decode_char(input, i)
+        let ch = d.c
+        if single {
+            std.text.push_scalar(mut current, ch)
+            if ch == '\'' {
+                if i + d.len < n {
+                    let next = std.text.decode_char(input, i + d.len)
+                    if next.c == '\'' {
+                        std.text.push_scalar(mut current, '\'')
+                        prev_space = false
+                        i += d.len + next.len
+                        continue
+                    }
+                }
+                single = false
+            }
+            prev_space = js_space(ch)
+            i += d.len
+            continue
+        }
+        if double {
+            std.text.push_scalar(mut current, ch)
+            if ch == '`' {
+                if i + d.len < n {
+                    let next = std.text.decode_char(input, i + d.len)
+                    std.text.push_scalar(mut current, next.c)
+                    prev_space = js_space(next.c)
+                    i += d.len + next.len
+                    continue
+                }
+                prev_space = false
+                i += d.len
+                continue
+            }
+            if ch == '"' { double = false }
+            prev_space = js_space(ch)
+            i += d.len
+            continue
+        }
+        if ch == '\'' {
+            single = true
+            std.text.push_scalar(mut current, ch)
+            prev_space = false
+            i += d.len
+            continue
+        }
+        if ch == '"' {
+            double = true
+            std.text.push_scalar(mut current, ch)
+            prev_space = false
+            i += d.len
+            continue
+        }
+        if ch == '`' {
+            std.text.push_scalar(mut current, ch)
+            if i + d.len < n {
+                let next = std.text.decode_char(input, i + d.len)
+                std.text.push_scalar(mut current, next.c)
+                prev_space = js_space(next.c)
+                i += d.len + next.len
+                continue
+            }
+            prev_space = false
+            i += d.len
+            continue
+        }
+        if ch == '#' && prev_space {
+            while i < n {
+                let skipped = std.text.decode_char(input, i)
+                if skipped.c == '\n' { break }
+                i += skipped.len
+            }
+            prev_space = true
+            continue
+        }
+        if ch == '(' || ch == '[' || ch == '{' {
+            depth += 1
+            std.text.push_scalar(mut current, ch)
+            prev_space = false
+            i += d.len
+            continue
+        }
+        if ch == ')' || ch == ']' || ch == '}' {
+            if depth > 0 { depth -= 1 }
+            std.text.push_scalar(mut current, ch)
+            prev_space = false
+            i += d.len
+            continue
+        }
+        if depth == 0 && ss_ps_is_separator(ch, kind) {
+            parts.push(std.mem.replace(mut current, ""))
+            prev_space = js_space(ch)
+            i += d.len
+            continue
+        }
+        std.text.push_scalar(mut current, ch)
+        prev_space = js_space(ch)
+        i += d.len
+    }
+
+    parts.push(move current)
+    move parts
+}
+
+priv fn ss_ps_split_statements(input: str) -> Vec<str> {
+    ss_ps_split_top_level(input, .Statement)
+}
+
+priv fn ss_ps_split_expr_words(input: str) -> Vec<str> {
+    let parts = ss_ps_split_top_level(input, .Whitespace)
+    let words: Vec<str> = []
+    for part in move parts {
+        if !part.is_empty() { words.push(move part) }
+    }
+    move words
+}
+
+priv fn ss_ps_split_comma_list(input: str) -> Vec<str> {
+    let parts = ss_ps_split_top_level(input, .Comma)
+    let items: Vec<str> = []
+    for part in move parts {
+        let trimmed = trim_js(part)
+        if !trimmed.is_empty() { items.push(move trimmed) }
+    }
+    move items
+}
+
+priv fn ss_ps_strip_quoted_strings(input: str) -> str {
+    let out = ""
+    let i = 0u64
+    let n = input.len()
+    while i < n {
+        let d = std.text.decode_char(input, i)
+        let ch = d.c
+        if ch == '\'' {
+            i += d.len
+            while i < n {
+                let inside = std.text.decode_char(input, i)
+                if inside.c == '\'' {
+                    if i + inside.len < n && input.byte(i + inside.len) == '\'' {
+                        i += inside.len * 2
+                        continue
+                    }
+                    i += inside.len
+                    break
+                }
+                i += inside.len
+            }
+            out.push(" ")
+            continue
+        }
+        if ch == '"' {
+            i += d.len
+            while i < n {
+                let inside = std.text.decode_char(input, i)
+                if inside.c == '`' {
+                    if i + inside.len < n {
+                        let next = std.text.decode_char(input, i + inside.len)
+                        i += inside.len + next.len
+                    } else {
+                        i += inside.len
+                    }
+                    continue
+                }
+                if inside.c == '"' {
+                    i += inside.len
+                    break
+                }
+                i += inside.len
+            }
+            out.push(" ")
+            continue
+        }
+        std.text.push_scalar(mut out, ch)
+        i += d.len
+    }
+    move out
+}

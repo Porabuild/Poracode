@@ -1,0 +1,206 @@
+namespace state
+
+priv fn psr_test_project_raw(id: str, name: str, remote_server: str, remote_id: str, patch: str) -> str {
+    let remote_fields = if remote_server.is_empty() { "" } else { ",\"remoteServerId\":${std.json.encode(remote_server)},\"remoteId\":${std.json.encode(remote_id)}" }
+    let remote_location = if remote_server.is_empty() { "" } else { ",\"remoteServerId\":${std.json.encode(remote_server)}" }
+    let base = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)}${remote_fields},\"location\":{\"kind\":\"posix\",\"path\":\"/repo\"${remote_location}},\"createdAt\":\"2026-08-02T00:00:00.000Z\"}"
+    protocol.project_sync_apply_local_patch(base, if patch.is_empty() { "{}" } else { patch })
+}
+
+priv fn psr_test_project(id: str, name: str, remote_server: str, remote_id: str, patch: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let raw = psr_test_project_raw(id, name, remote_server, remote_id, patch)
+    project_sync_row_from_raw(raw)?
+}
+
+priv fn psr_test_connection(projects: Vec<Project>) -> Connection needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let contract = std.sys.Fs.read_text("contracts/v3.schema")?
+    let source = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?
+    let c = Connection.new()
+    assert c.install_contract(contract)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.epoch = 7
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    c.workspace = snapshot(source)?
+    c.workspace.projects = projects.clone()
+    c.workspace.threads = []
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn psr_test_thread(id: str, project_id: str, status: str, raw: str) -> Thread {
+    Thread {
+        id: id.clone(), project: project_id.clone(), title: "Thread", provider: "test", presentation: "chat"
+        status: status.clone(), attention: "none", updated: "2026-08-02T00:00:00.000Z", raw: raw.clone()
+    }
+}
+
+priv fn psr_test_error(code: str, message: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+}
+
+test "project-sync: hides a project immediately and restores its latest metadata and draft on refusal" {
+    let source = provide { std.sys.Host } { psr_test_project("remote-project-view", "Remote project", "desktop-1", "remote-project", "")? }
+    let c = provide { std.sys.Host } { psr_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let view = ProjectSyncView { kind: "draft", project_id: "remote-project-view" }
+    let hidden = s.delete_project(mut c, "remote-project-view", view)
+    assert hidden.kind == "home" && c.workspace.projects.is_empty()
+    assert !s.take_effects().any { effect => effect.kind == .ForgetProjectDraft }
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "project-command"
+
+    let updated = provide { std.sys.Host } { psr_test_project("remote-project-view", "Updated on host", "desktop-1", "remote-project", "")? }
+    assert s.visible_catalog([updated]).is_empty()
+    let refusal = psr_test_error("refused", "refused")
+    assert c.accept(request, 409, refusal, "")
+    let restored_view = s.reconcile(mut c, [], mut hidden)
+    assert restored_view == view
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].name == "Updated on host"
+    let effects = s.take_effects()
+    assert effects.any { effect => effect.kind == .ToastDanger && effect.message == "refused" }
+    assert !effects.any { effect => effect.kind == .ForgetProjectDraft }
+}
+
+test "project-sync: releases hidden project drafts only after acceptance" {
+    let source = provide { std.sys.Host } { psr_test_project("remote-project-view", "Remote project", "desktop-1", "remote-project", "")? }
+    let c = provide { std.sys.Host } { psr_test_connection([source])? }
+    let s = ProjectSync.paired("desktop-1")
+    let view = ProjectSyncView { kind: "home" }
+    let hidden = s.delete_project(mut c, "remote-project-view", view)
+    assert c.workspace.projects.is_empty()
+    assert !s.take_effects().any { effect => effect.kind == .ForgetProjectDraft }
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 200, "{\"projects\":[]}", "")
+    let next_view = s.reconcile(mut c, [], mut hidden)
+    assert next_view.kind == "home" && c.workspace.projects.is_empty()
+    let effects = s.take_effects()
+    assert effects.any { effect => effect.kind == .ForgetProjectDraft && effect.project_id == "remote-project-view" }
+    assert effects.any { effect => effect.kind == .RemoveProjectTerminalTabs && effect.project_id == "remote-project-view" }
+    assert effects.any { effect => effect.kind == .ClearGitStatus && effect.project_id == "remote-project-view" }
+}
+
+test "project-sync: does not re-close project threads after the host removal" {
+    let source = provide { std.sys.Host } { psr_test_project("remote-project-view", "Remote project", "desktop-1", "remote-project", "")? }
+    let c = provide { std.sys.Host } { psr_test_connection([source])? }
+    c.workspace.threads.push(psr_test_thread("thread-1", "remote-project-view", "idle", "{\"id\":\"thread-1\"}"))
+    c.workspace.threads.push(psr_test_thread("thread-2", "remote-project-view", "idle", "{\"id\":\"thread-2\"}"))
+    let s = ProjectSync.paired("desktop-1")
+    let view = ProjectSyncView { kind: "home" }
+    let hidden = s.delete_project(mut c, "remote-project-view", view)
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "project-command" && request.path == "/api/projects/command"
+    assert request.body == "{\"kind\":\"remove\",\"projectId\":\"remote-project\"}"
+    assert c.accept(request, 200, "{\"projects\":[]}", "")
+    let next_view = s.reconcile(mut c, [], mut hidden)
+    assert next_view.kind == "home"
+    assert c.take().is_none() && c.workspace.threads.is_empty()
+    let effects = s.take_effects()
+    assert !effects.any { effect => effect.kind == .ToastDanger }
+    assert effects.any { effect => effect.kind == .ForgetProjectDraft && effect.project_id == "remote-project-view" }
+    assert effects.any { effect => effect.kind == .ForgetThreadDraft && effect.thread_id == "thread-1" }
+    assert effects.any { effect => effect.kind == .ForgetThreadDraft && effect.thread_id == "thread-2" }
+    assert effects.any { effect => effect.kind == .RemoveProjectTerminalTabs && effect.project_id == "remote-project-view" }
+    assert effects.any { effect => effect.kind == .ClearGitStatus && effect.project_id == "remote-project-view" }
+    assert effects.any { effect => effect.kind == .CloseProjectTerminal && effect.project_id == "remote-project-view" }
+    assert effects.any { effect => effect.kind == .ClearGitReview && effect.project_id == "remote-project-view" }
+    assert effects.any { effect => effect.kind == .ClearFilesPanel && effect.project_id == "remote-project-view" }
+}
+
+test "project-sync: keeps authoritative absence final when a held local removal subsequently refuses" {
+    let source = provide { std.sys.Host } { psr_test_project("remote-project-view", "Remote project", "desktop-1", "remote-project", "")? }
+    let c = provide { std.sys.Host } { psr_test_connection([source])? }
+    c.workspace.threads.push(psr_test_thread("thread-1", "remote-project-view", "idle", "{\"id\":\"thread-1\"}"))
+    let s = ProjectSync.paired("desktop-1")
+    let view = ProjectSyncView { kind: "thread", project_id: "remote-project-view", panes: ["thread-1"] }
+    let hidden = s.delete_project(mut c, "remote-project-view", view)
+    let .Some(request) = c.take() else { assert false; return }
+    let removed_view = s.finalize_project_removal(mut c, "remote-project-view", hidden)
+    assert removed_view.kind == "home" && c.workspace.projects.is_empty() && c.workspace.threads.is_empty()
+    let effects = s.take_effects()
+    assert effects.any { effect => effect.kind == .ForgetProjectDraft && effect.project_id == "remote-project-view" }
+    assert effects.any { effect => effect.kind == .ForgetThreadDraft && effect.thread_id == "thread-1" }
+
+    let lost = psr_test_error("offline", "lost reply")
+    assert c.accept(request, 503, lost, "")
+    let final_view = s.reconcile(mut c, [], mut removed_view)
+    assert final_view.kind == "home" && c.workspace.projects.is_empty() && c.workspace.threads.is_empty()
+    let refusal_effects = s.take_effects()
+    assert refusal_effects.any { effect => effect.kind == .ToastDanger && effect.message == "lost reply" }
+    assert !refusal_effects.any { effect => effect.kind == .ForgetProjectDraft }
+}
+
+test "project-sync: restores cleared optional metadata from the latest complete host row" {
+    let source = provide { std.sys.Host } { psr_test_project("remote-project-view", "Remote project", "desktop-1", "remote-project", r#"{"disabled":true,"icon":"old","mcpServers":[]}"#)? }
+    let c = provide { std.sys.Host } { psr_test_connection([source])? }
+    let s = ProjectSync.paired("desktop-1")
+    let view = ProjectSyncView { kind: "home" }
+    let hidden = s.delete_project(mut c, "remote-project-view", view)
+    let .Some(request) = c.take() else { assert false; return }
+    let latest = provide { std.sys.Host } { psr_test_project("remote-project-view", "Remote project", "desktop-1", "remote-project", "")? }
+    assert s.visible_catalog([latest]).is_empty()
+    let refusal = psr_test_error("refused", "refused")
+    assert c.accept(request, 409, refusal, "")
+    let next_view = s.reconcile(mut c, [], mut hidden)
+    assert next_view.kind == "home" && c.workspace.projects.len() == 1
+    let restored = c.workspace.projects[0]
+    assert !protocol.project_sync_row_has(restored.raw, "disabled")
+    assert !protocol.project_sync_row_has(restored.raw, "icon")
+    assert project_sync_row_has_mcp_servers(restored.raw)
+    let row = project_sync_row(restored)
+    assert row.name == "Remote project" && !row.disabled && row.icon.is_empty() && row.gh_account.is_none()
+    assert project_sync_row_mcp_list(restored.raw).is_empty()
+}
+
+test "project-sync: forgets a hidden terminal's scope when its project is disabled" {
+    let source = provide { std.sys.Host } { psr_test_project("local-project", "Local project", "", "", r#"{"location":{"kind":"windows","path":"E:/work/app"}}"#)? }
+    let c = provide { std.sys.Host } { psr_test_connection([source])? }
+    let s = ProjectSync.forwarded_command()
+    let terminal = PaneFocusTerminalScope {}
+    terminal.open_project("local-project")
+    terminal.hide_panel()
+    let panel = PaneFocusPanelState.new()
+    let editor = FileTabs.new()
+    assert s.set_disabled(mut c, "local-project", true, ProjectSyncView { kind: "home" }).kind == "home"
+    let effects = s.take_effects()
+    assert effects.any { effect => effect.kind == .CloseProjectTerminal }
+    let changed = project_sync_apply_surface_effects(effects, mut terminal, mut panel, mut editor)
+    assert changed
+    assert terminal.active_project_id.is_none() && !terminal.is_open
+    assert project_sync_row(c.workspace.projects[0].clone()).disabled
+}
+
+test "project-sync: keeps the global terminal open when its saved project scope is disabled" {
+    let source = provide { std.sys.Host } { psr_test_project("local-project", "Local project", "", "", r#"{"location":{"kind":"windows","path":"E:/work/app"}}"#)? }
+    let c = provide { std.sys.Host } { psr_test_connection([source])? }
+    let s = ProjectSync.forwarded_command()
+    let terminal = PaneFocusTerminalScope {}
+    terminal.open_project("local-project")
+    terminal.open_global()
+    let panel = PaneFocusPanelState.new()
+    let editor = FileTabs.new()
+    assert s.set_disabled(mut c, "local-project", true, ProjectSyncView { kind: "home" }).kind == "home"
+    let effects = s.take_effects()
+    let _ = project_sync_apply_surface_effects(effects, mut terminal, mut panel, mut editor)
+    assert terminal.is_open && terminal.source == .Global
+    assert project_sync_row(c.workspace.projects[0].clone()).disabled
+}
+
+test "project-sync: keeps the global terminal open when the saved project is removed" {
+    let source = provide { std.sys.Host } { psr_test_project("local-project", "Local project", "", "", r#"{"location":{"kind":"windows","path":"E:/work/app"}}"#)? }
+    let c = provide { std.sys.Host } { psr_test_connection([source])? }
+    let s = ProjectSync.forwarded_command()
+    let terminal = PaneFocusTerminalScope {}
+    terminal.open_project("local-project")
+    terminal.open_global()
+    let panel = PaneFocusPanelState.new()
+    let editor = FileTabs.new()
+    let view = ProjectSyncView { kind: "home" }
+    let next_view = s.delete_project(mut c, "local-project", view)
+    assert next_view.kind == "home" && c.workspace.projects.is_empty()
+    let effects = s.take_effects()
+    let _ = project_sync_apply_surface_effects(effects, mut terminal, mut panel, mut editor)
+    assert terminal.is_open && terminal.source == .Global
+}

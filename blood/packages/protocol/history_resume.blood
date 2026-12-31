@@ -1,0 +1,238 @@
+/// Bounded thread-history resume wire declarations: canonical query builder,
+/// strict response envelope decoding and replay bulk-content filtering. Full
+/// snapshot validation stays with `bounded_history_meta` and `state.history`;
+/// runtime events reuse `protocol.runtime`.
+namespace protocol
+
+pub const HISTORY_RESUME_READS: str = READS
+pub const HISTORY_RESUME_NOTICES: str = "v1"
+pub const HISTORY_RESUME_PROJECTION: str = HISTORY_DETAILS_PROJECTION
+pub const HISTORY_RESUME_DEFER_BODIES: str = HISTORY_DEFER_BODIES
+pub const HISTORY_RESUME_MAX_BATCHES: u64 = 100000
+pub const HISTORY_RESUME_MAX_BATCH_EVENTS: u64 = 65536
+
+@derive(Copy)
+pub struct HistoryResumeOptions {
+    pub after_seq: Option<u64> = .None
+    pub target_timeline_entry_count: Option<u64> = .None
+    pub omit_scrollback: bool = false
+    pub max_wire_bytes: u64 = WIRE_LIMIT
+    pub max_decode_bytes: u64 = DECODE_LIMIT
+}
+
+priv fn history_resume_budget_valid(value: u64) -> bool {
+    value > 0u64 && value <= HISTORY_MAX_SAFE_INTEGER
+}
+
+/// Canonical `/api/threads/{id}/history/changes` request path. The query
+/// order matches the shared resume query contract; cursor and thread identity
+/// are percent-encoded and byte budgets are explicit.
+pub fn history_resume_path(thread_id: str, cursor: str, options: HistoryResumeOptions) -> str fails { Rejection } {
+    if thread_id.is_empty() || cursor.is_empty() || cursor.len() > HISTORY_CURSOR_MAX_LENGTH { fail .Invalid }
+    if options.after_seq is .Some(value) {
+        if value > HISTORY_MAX_SAFE_INTEGER { fail .Invalid }
+    }
+    if options.target_timeline_entry_count is .Some(count) {
+        if count < 1u64 || count > HISTORY_TIMELINE_ENTRY_MAX { fail .Invalid }
+    }
+    if !history_resume_budget_valid(options.max_wire_bytes) ||
+        !history_resume_budget_valid(options.max_decode_bytes) { fail .Invalid }
+    let path = "/api/threads/${encode_param(thread_id)}/history/changes?reads=$HISTORY_RESUME_READS&notices=$HISTORY_RESUME_NOTICES&cursor=${encode_param(cursor)}"
+    if options.after_seq is .Some(value) { path.push("&afterSeq=$value") }
+    path.push("&projection=$HISTORY_RESUME_PROJECTION&deferBodies=$HISTORY_RESUME_DEFER_BODIES")
+    if options.target_timeline_entry_count is .Some(count) { path.push("&targetTimelineEntryCount=$count") }
+    if options.omit_scrollback { path.push("&omitScrollback=1") }
+    path.push("&maxBytes=${options.max_wire_bytes}&maxDecodeBytes=${options.max_decode_bytes}")
+    move path
+}
+
+/// Mirror the shared bulk-content classification: these transcript payloads
+/// may be replayed across an interest gap; controls are deduplicated by
+/// control sequence instead.
+pub fn history_resume_bulk_event(kind: str) -> bool {
+    kind == "item.started" || kind == "item.updated" ||
+        kind == "item.completed" || kind == "content.delta"
+}
+
+pub struct HistoryResumeFilteredEvents {
+    pub json: str = "[]"
+    pub applied: u64 = 0
+    pub skipped: u64 = 0
+}
+
+/// Rebuild a replay batch containing only bulk content events, preserving
+/// each surviving event's exact wire JSON. Every event is validated through
+/// `runtime` before filtering.
+pub fn history_resume_bulk_events(events_json: str) -> HistoryResumeFilteredEvents fails { std.json.Bad, Rejection } {
+    let list = std.json.Cursor.new(events_json)
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let out = "["
+    let first = true
+    let applied = 0u64
+    let skipped = 0u64
+    while list.next_elem()? is .Some(element) {
+        let raw = std.text.from_utf8_slice(element.raw()?) ?? ""
+        let event = runtime(element)?
+        if history_resume_bulk_event(event.kind) {
+            if !first { out.push(",") }
+            out.push(raw)
+            first = false
+            applied += 1u64
+        } else {
+            skipped += 1u64
+        }
+    }
+    out.push("]")
+    HistoryResumeFilteredEvents { json: move out, applied, skipped }
+}
+
+@derive(Copy, Eq)
+pub enum HistoryResumeKind { Snapshot, Events }
+
+pub struct HistoryResumeBatch {
+    pub seq: u64 = 0
+    pub events_json: str = "[]"
+    pub events: Vec<RuntimeEvent> = []
+}
+
+pub struct HistoryResumeResponse {
+    pub kind: HistoryResumeKind = .Snapshot
+    pub snapshot_json: str = ""
+    pub snapshot_seq: u64 = 0
+    pub thread_id: str = ""
+    pub thread_json: str = ""
+    pub runtime_resume_cursor: str = ""
+    pub runtime_notice: Option<RuntimeNotice> = .None
+    pub completed_turns: Vec<CompletedTurn> = []
+    pub completed_turns_next_cursor: Option<str> = .None
+    pub context_usage_json: str = ""
+    pub background_tasks_json: str = ""
+    pub follow_up_queue: Option<QueueState> = .None
+    pub follow_up_queue_present: bool = false
+    pub batches: Vec<HistoryResumeBatch> = []
+}
+
+priv fn history_resume_snapshot_cursor(row: std.json.Cursor) -> Option<str> fails { std.json.Bad, Rejection } {
+    let .Some(field) = row.get_field("runtimeResumeCursor")? else { return .None }
+    if field.kind()? is .Null { fail .Invalid }
+    let value = field.as_str()?
+    if value.is_empty() { fail .Invalid }
+    .Some(move value)
+}
+
+priv fn history_resume_optional_turns_cursor(row: std.json.Cursor) -> Option<str> fails { std.json.Bad, Rejection } {
+    let .Some(field) = row.get_field("completedTurnsNextCursor")? else { return .None }
+    if field.kind()? is .Null { return .None }
+    let raw = field.as_str()?
+    let _ = completed_turn_cursor(raw)?
+    .Some(move raw)
+}
+
+priv fn history_resume_batches(row: std.json.Cursor, thread_id: str, snapshot_seq: u64)
+    -> Vec<HistoryResumeBatch> fails { std.json.Bad, Rejection } {
+    let entries = row.field("batches")?
+    if !(entries.kind()? is .Array) { fail .Invalid }
+    let batches: Vec<HistoryResumeBatch> = []
+    let previous = 0u64
+    let have_previous = false
+    while entries.next_elem()? is .Some(entry) {
+        if batches.len() >= HISTORY_RESUME_MAX_BATCHES { fail .Limit }
+        if !(entry.kind()? is .Object) { fail .Invalid }
+        let seq = entry.field("seq")?.as_u64()?
+        if seq > HISTORY_MAX_SAFE_INTEGER || seq > snapshot_seq { fail .Invalid }
+        if have_previous && seq < previous { fail .Invalid }
+        let events_field = entry.field("events")?
+        if !(events_field.kind()? is .Array) { fail .Invalid }
+        let events_json = std.text.from_utf8_slice(events_field.raw()?) ?? "[]"
+        let events: Vec<RuntimeEvent> = []
+        while events_field.next_elem()? is .Some(element) {
+            if events.len() >= HISTORY_RESUME_MAX_BATCH_EVENTS { fail .Limit }
+            let event = runtime(element)?
+            if event.thread != thread_id { fail .Invalid }
+            events.push(move event)
+        }
+        batches.push(HistoryResumeBatch { seq, events_json, events })
+        previous = seq
+        have_previous = true
+    }
+    move batches
+}
+
+/// Strictly decode one `thread-history-changes` reply. The requested host
+/// thread identity must match the response thread row, every replayed event
+/// must belong to that thread, batch sequences must be non-decreasing and not
+/// exceed `snapshotSeq`; malformed trailing input is rejected.
+pub fn history_resume_response(text: str, expected_thread_id: str)
+    -> HistoryResumeResponse fails { std.json.Bad, Rejection } {
+    if text.len() > WIRE_LIMIT { fail .Limit }
+    if expected_thread_id.is_empty() { fail .Invalid }
+    let checked = std.json.Cursor.new(text)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let kind_name = required(row, "kind")?
+    if kind_name == "snapshot" {
+        let snapshot_field = row.field("snapshot")?
+        if !(snapshot_field.kind()? is .Object) { fail .Invalid }
+        let snapshot_json = field_json(row, "snapshot")?
+        let meta = bounded_history_meta(snapshot_json)?
+        if meta.negotiation != .Bounded { fail .Invalid }
+        let snapshot_row = std.json.Cursor.new(snapshot_json)
+        let thread_row = snapshot_row.field("thread")?
+        let thread_id = required(thread_row, "id")?
+        if thread_id != expected_thread_id { fail .Invalid }
+        let snapshot_seq = snapshot_row.field("snapshotSeq")?.as_u64()?
+        if snapshot_seq > HISTORY_MAX_SAFE_INTEGER { fail .Invalid }
+        let runtime_cursor = match history_resume_snapshot_cursor(snapshot_row)? {
+            .Some(value) => value,
+            .None => ""
+        }
+        return HistoryResumeResponse {
+            kind: .Snapshot, snapshot_json, snapshot_seq, thread_id,
+            runtime_resume_cursor: runtime_cursor
+        }
+    }
+    if kind_name != "events" { fail .Invalid }
+    let thread_field = row.field("thread")?
+    if !(thread_field.kind()? is .Object) { fail .Invalid }
+    let thread_json = field_json(row, "thread")?
+    let thread_id = required(thread_field, "id")?
+    if thread_id != expected_thread_id { fail .Invalid }
+    let snapshot_seq = row.field("snapshotSeq")?.as_u64()?
+    if snapshot_seq > HISTORY_MAX_SAFE_INTEGER { fail .Invalid }
+    let runtime_resume_cursor = required(row, "runtimeResumeCursor")?
+    let parsed_notice = protocol.runtime_notice(row, "runtimeNotice")?
+    let completed_turns = procedure_access_history_turns(text)?
+    let completed_turns_next_cursor = history_resume_optional_turns_cursor(row)?
+    let context_field = row.field("contextUsage")?
+    let context_usage_json = if context_field.kind()? is .Null {
+        "null"
+    } else if context_field.kind()? is .Object {
+        field_json(row, "contextUsage")?
+    } else { fail .Invalid }
+    let background_tasks_json = ""
+    if row.get_field("backgroundTasks")? is .Some(tasks) {
+        if !(tasks.kind()? is .Array) { fail .Invalid }
+        let raw = field_json(row, "backgroundTasks")?
+        let _ = task_list_payload(raw)?
+        background_tasks_json = raw
+    }
+    let follow_up_queue_present = false
+    let follow_up_queue: Option<QueueState> = .None
+    if row.get_field("followUpQueue")? is .Some(queue) {
+        follow_up_queue_present = true
+        if queue.kind()? is .Null {
+            follow_up_queue = .None
+        } else if queue.kind()? is .Object {
+            follow_up_queue = .Some(queue_state(queue)?)
+        } else { fail .Invalid }
+    }
+    let batches = history_resume_batches(row, thread_id, snapshot_seq)?
+    HistoryResumeResponse {
+        kind: .Events, snapshot_seq, thread_id, thread_json,
+        runtime_resume_cursor, runtime_notice: parsed_notice, completed_turns,
+        completed_turns_next_cursor, context_usage_json, background_tasks_json,
+        follow_up_queue, follow_up_queue_present, batches
+    }
+}

@@ -1,0 +1,348 @@
+namespace state
+
+priv fn gp_loc() -> GitRefreshLocation { GitRefreshLocation { kind: "posix", path: "/repo" } }
+
+priv fn gp_wsl_loc() -> GitRefreshLocation {
+    GitRefreshLocation { kind: "wsl", distro: "Ubuntu", linux_path: "/repo", unc_path: "\\\\wsl.localhost\\Ubuntu\\repo" }
+}
+
+priv fn gp_project(move id: str) -> GitRefreshProject {
+    GitRefreshProject { id, location: gp_loc(), repo_known: false, repo_layout: "" }
+}
+
+priv fn gp_wsl_project(move id: str) -> GitRefreshProject {
+    GitRefreshProject { id, location: gp_wsl_loc(), repo_known: false, repo_layout: "" }
+}
+
+priv fn gp_status() -> protocol.GitStatus {
+    protocol.GitStatus {
+        repo: true, full: true, branch: "feature/pr-checks", has_remote: true, remote: "owner/repo"
+    }
+}
+
+priv fn gp_thread(move id: str, project: str, move path: str, move branch: str) -> GitRefreshThread {
+    GitRefreshThread {
+        id, project: project.clone(), worktree_path: path, worktree_branch: branch, status: "idle"
+        updated_at: "2026-04-04T00:00:00.000Z", created_at: "2026-04-04T00:00:00.000Z"
+    }
+}
+
+priv fn gp_pr(number: u64, move state: str, move checks: str, move updated: str) -> protocol.GitRefreshPr {
+    protocol.GitRefreshPr {
+        data: protocol.PrData {
+            number, state, checks_status: checks, updated_at: updated
+            title: "Improve PR checks", url: "https://example.test/owner/repo/pull/$number", base_branch: "main"
+        }
+        viewer_did_author: false, viewer_did_author_set: false
+    }
+}
+
+priv fn gp_pr_viewer(author: bool) -> protocol.GitRefreshPr {
+    let pr = gp_pr(101, "open", "SUCCESS", "2026-04-03T00:00:00.000Z")
+    pr.viewer_did_author = author
+    pr.viewer_did_author_set = true
+    move pr
+}
+
+priv fn gp_with_source(pr: protocol.GitRefreshPr, move source: protocol.Source) -> protocol.GitRefreshPr {
+    let out = pr.clone()
+    out.data.source = .Some(move source)
+    move out
+}
+
+priv fn gp_source(move login: str, move repository: str) -> protocol.Source {
+    protocol.Source {
+        forge: "gitlab", host: "https://gitlab.com", repository: repository, remote: "origin"
+        account: .Some(protocol.PrAccount { forge: "gitlab", host: "https://gitlab.com", login: login })
+        capabilities: protocol.Capabilities { merge_queue: true, checks: true }
+    }
+}
+
+priv fn gp_details(move checks: Vec<protocol.Check>) -> protocol.Details {
+    protocol.Details { number: 42, title: "Improve PR checks", body: "", base_branch: "main", head_branch: "feature/pr-checks", checks }
+}
+
+priv fn gp_check(move state: str, move conclusion: str) -> protocol.Check {
+    protocol.Check { name: "CI", state, conclusion }
+}
+
+priv fn gp_world(move projects: Vec<GitRefreshProject>) -> GitRefreshWorld {
+    GitRefreshWorld { projects, source_batch_available: true }
+}
+
+priv fn gp_slot_pr(slot: protocol.GitRefreshSlot) -> Option<protocol.GitRefreshPr> {
+    match slot {
+        .Current { pr } => .Some(pr.clone()),
+        _ => .None,
+    }
+}
+
+priv fn gp_pr_at(world: GitRefreshWorld, key: str) -> Option<protocol.GitRefreshPr> {
+    if world.pr_data.get_view(key) is .Some(slot) { return gp_slot_pr(slot.to_owned()) }
+    .None
+}
+
+priv fn gp_pr1(world: GitRefreshWorld, key: str) -> protocol.GitRefreshPr {
+    if gp_pr_at(world, key) is .Some(pr) { return pr }
+    assert false
+    protocol.GitRefreshPr {}
+}
+
+priv fn gp_pr_number(world: GitRefreshWorld, key: str) -> u64 {
+    if gp_pr_at(world, key) is .Some(pr) { return pr.data.number }
+    0
+}
+
+priv fn gp_pr_state(world: GitRefreshWorld, key: str) -> str {
+    if gp_pr_at(world, key) is .Some(pr) { return pr.data.state }
+    ""
+}
+
+priv fn gp_has_pr(world: GitRefreshWorld, key: str) -> bool {
+    gp_pr_at(world, key) is .Some(_)
+}
+
+priv fn gp_call(out: GitRefreshOutput, kind: GitRefreshCallKind) -> Option<GitRefreshCall> {
+    for call in out.calls {
+        if call.kind == kind { return .Some(call.clone()) }
+    }
+    .None
+}
+
+priv fn gp_call1(out: GitRefreshOutput, kind: GitRefreshCallKind) -> GitRefreshCall {
+    if gp_call(out, kind) is .Some(call) { return call }
+    assert false
+    GitRefreshCall {}
+}
+
+priv fn gp_call_or_empty(out: GitRefreshOutput, kind: GitRefreshCallKind) -> GitRefreshCall {
+    if gp_call(out, kind) is .Some(call) { return call }
+    GitRefreshCall {}
+}
+
+priv fn gp_calls(out: GitRefreshOutput, kind: GitRefreshCallKind) -> Vec<GitRefreshCall> {
+    let result: Vec<GitRefreshCall> = []
+    for call in out.calls {
+        if call.kind == kind { result.push(call.clone()) }
+    }
+    move result
+}
+
+priv fn gp_count(out: GitRefreshOutput, kind: GitRefreshCallKind) -> u64 {
+    gp_calls(out, kind).len()
+}
+
+priv fn gp_location_eq(a: GitRefreshLocation, b: GitRefreshLocation) -> bool {
+    a.kind == b.kind && a.path == b.path && a.distro == b.distro && a.linux_path == b.linux_path && a.unc_path == b.unc_path
+}
+
+priv fn gp_single(project_id: str, pr_key: str, branch: str, details_key: str, number: u64) -> GitRefreshSinglePr {
+    GitRefreshSinglePr {
+        project_location: gp_loc(), pr_key: pr_key.clone(), branch: branch.clone(), project_id: project_id.clone(), details_cache_key: details_key.clone(), pr_number: number
+    }
+}
+
+test "bulk PR query maps one branch list to every worktree and main key and reapplies its cache" {
+    let world = gp_world([gp_project("bulk-p1")])
+    let visible = gp_thread("bulk-visible", "bulk-p1", "/repo-visible", "feature/visible")
+    world.threads = [visible.clone()]
+    let status = gp_status()
+    status.branch = "feature/main"
+    let _ = world.statuses.insert("bulk-p1", status)
+    let _ = world.gh_available.insert("bulk-p1", true)
+    let existing = gp_pr_viewer(true)
+    existing.data.number = 101
+    let _ = world.pr_data.insert("/repo-visible", .Current { pr: existing })
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_prefetch_branch_pr(mut g, "bulk-p1", world, 1000)
+    let list = gp_call1(out, .PollPrList)
+    assert list.project == "bulk-p1" && gp_location_eq(list.location, gp_loc())
+    assert gp_count(out, .PollPrList) == 1
+    let reply = GitRefreshReply { ok: true, prs: [
+        GitRefreshPrEntry { branch: "feature/visible", pr: gp_pr(101, "open", "SUCCESS", "2026-04-04T00:00:00.000Z") }
+        GitRefreshPrEntry { branch: "feature/hidden", pr: gp_pr(102, "merged", "", "2026-04-04T00:00:00.000Z") }
+        GitRefreshPrEntry { branch: "feature/main", pr: gp_pr(103, "open", "FAILURE", "2026-04-04T00:00:00.000Z") }
+    ] }
+    let done = git_refresh_complete_call(mut g, list.id, reply, world, 1000)
+    git_refresh_apply(mut world, done)
+    let visible_pr = gp_pr1(world, "/repo-visible")
+    assert visible_pr.data.number == 101 && visible_pr.viewer_did_author && visible_pr.viewer_did_author_set && visible_pr.data.checks_status == "SUCCESS"
+    assert gp_pr_number(world, "/repo-hidden") == 0
+    assert gp_pr_number(world, "__branch:bulk-p1") == 103 && gp_pr_state(world, "__branch:bulk-p1") == "open"
+    assert gp_pr_number(world, "__branchname:bulk-p1:feature/hidden") == 102 && gp_pr_state(world, "__branchname:bulk-p1:feature/hidden") == "merged"
+    // The user updates the visible row; adding the hidden thread reuses the bulk cache
+    // without overwriting the updated row or issuing another host query.
+    let mutated = gp_with_source(gp_pr(101, "merged", "SUCCESS", "2026-04-05T00:00:00.000Z"), gp_source("alice", "owner/repo"))
+    let _ = world.pr_data.insert("/repo-visible", .Current { pr: mutated })
+    let hidden = gp_thread("bulk-hidden", "bulk-p1", "/repo-hidden", "feature/hidden")
+    world.threads = [visible.clone(), hidden]
+    let again = git_refresh_prefetch_branch_pr(mut g, "bulk-p1", world, 2000)
+    assert gp_count(again, .PollPrList) == 0
+    git_refresh_apply(mut world, again)
+    assert gp_pr_state(world, "/repo-visible") == "merged" && gp_pr_number(world, "/repo-visible") == 101
+    assert gp_pr_number(world, "/repo-hidden") == 102
+}
+
+test "visible Git panel prefetch requires a matching context and an available source host" {
+    let world = gp_world([gp_project("visible-git-project")])
+    world.panel = GitRefreshPanel {
+        git_review_project: "visible-git-project", git_review_worktree: "/repo-visible"
+        git_review_as_panel: true, right_panel_tab: "git"
+    }
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_prefetch_visible_panel(mut g, "visible-git-project", "/another-worktree", world, 100)
+    assert out.calls.is_empty()
+    let out = git_refresh_prefetch_visible_panel(mut g, "visible-git-project", "/repo-visible", world, 100)
+    assert out.calls.is_empty()
+    let _ = world.gh_available.insert("visible-git-project", false)
+    let _ = world.statuses.insert("visible-git-project", gp_status())
+    let out = git_refresh_prefetch_visible_panel(mut g, "visible-git-project", "/repo-visible", world, 100)
+    assert out.calls.is_empty()
+    let _ = world.gh_available.insert("visible-git-project", true)
+    let out = git_refresh_prefetch_visible_panel(mut g, "visible-git-project", "/repo-visible", world, 200)
+    let list = gp_call1(out, .PollPrList)
+    assert gp_count(out, .PollPrList) == 1
+    let done = git_refresh_complete_call(mut g, list.id, GitRefreshReply { ok: true }, world, 300)
+    git_refresh_apply(mut world, done)
+    let again = git_refresh_prefetch_visible_panel(mut g, "visible-git-project", "/repo-visible", world, 400)
+    assert gp_count(again, .PollPrList) == 0
+    let _ = world.projects.push(gp_project("other-project"))
+    let other = git_refresh_prefetch_visible_panel(mut g, "other-project", "/repo-visible", world, 400)
+    assert other.calls.is_empty()
+}
+
+test "single PR discovery follows current source identity, scopes details and keeps unchanged cache" {
+    let variants: Vec<str> = ["default", "account", "host", "repository", "legacy"]
+    for changed in variants {
+        let source = gp_source("alice", "team/app")
+        let next_source = if changed == "account" {
+            gp_source("bob", "team/app")
+        } else if changed == "host" {
+            protocol.Source {
+                forge: "gitlab", host: "https://git.example", repository: "team/app", remote: "origin"
+                account: .Some(protocol.PrAccount { forge: "gitlab", host: "https://git.example", login: "alice" })
+                capabilities: protocol.Capabilities { merge_queue: true, checks: true }
+            }
+        } else if changed == "repository" {
+            gp_source("alice", "team/other")
+        } else { source.clone() }
+        let previous = if changed == "legacy" { gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z") }
+            else { gp_with_source(gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z"), source.clone()) }
+        let expected = gp_with_source(gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z"), next_source.clone())
+        expected.data.title = "Current PR title"
+        let expected_details = gp_details([gp_check("PENDING", "")])
+        expected_details.source = .Some(next_source.clone())
+        let key = "__branch:p1"
+        let world = gp_world([gp_project("p1")])
+        let _ = world.pr_data.insert(key.clone(), .Current { pr: previous })
+        let _ = world.pr_details.insert("p1#42", gp_details([gp_check("PENDING", "")]))
+        let _ = world.pr_files.insert("p1#42", ["old.ts"])
+        let _ = world.pr_diffs.insert("p1#42", "old diff")
+        let g = git_refresh_new("host-a", 1)
+        let out = git_refresh_refresh_single_pr(mut g, gp_single("p1", key, "feature/pr-checks", "p1#42", 42), world)
+        let poll = gp_call1(out, .PollPr)
+        assert poll.branch == "feature/pr-checks" && gp_location_eq(poll.location, gp_loc())
+        let discovered = git_refresh_complete_call(mut g, poll.id, GitRefreshReply { ok: true, pr: .Some(expected.clone()) }, world, 100)
+        git_refresh_apply(mut world, discovered)
+        assert gp_pr_number(world, key) == 42 && gp_pr_state(world, key) == "open"
+        let detail = gp_call1(discovered, .PrDetails)
+        assert detail.scoped && detail.pr_number == 42 && detail.forge_repository == next_source.repository && detail.project == "p1"
+        if next_source.account is .Some(account) {
+            assert detail.account_set && detail.account_login == account.login && detail.account_host == account.host
+        }
+        if changed == "default" {
+            assert discovered.updates.pr_cache_clear.is_empty() && world.pr_diffs.contains("p1#42") && world.pr_files.contains("p1#42")
+        } else {
+            assert discovered.updates.pr_cache_clear.contains("p1#42") && !world.pr_diffs.contains("p1#42") && !world.pr_files.contains("p1#42")
+        }
+        let done = git_refresh_complete_call(mut g, detail.id, GitRefreshReply { ok: true, details: .Some(expected_details.clone()) }, world, 200)
+        git_refresh_apply(mut world, done)
+        if world.pr_details.get_view("p1#42") is .Some(stored) {
+            assert stored.title == expected_details.title
+        } else { assert false }
+    }
+}
+
+test "identity refusals clear scoped cache and recover through current discovery" {
+    let refusals: Vec<str> = ["repository_changed", "host_mismatch", "account_mismatch"]
+    for refusal in refusals {
+        let source = gp_source("alice", "team/app")
+        let key = "__branch:p1"
+        let previous = gp_with_source(gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z"), source.clone())
+        let world = gp_world([gp_project("p1")])
+        let _ = world.pr_data.insert(key.clone(), .Current { pr: previous.clone() })
+        let _ = world.pr_details.insert("p1#42", gp_details([gp_check("PENDING", "")]))
+        let _ = world.pr_files.insert("p1#42", ["old.ts"])
+        let _ = world.pr_diffs.insert("p1#42", "old diff")
+        let g = git_refresh_new("host-a", 1)
+        let input = gp_single("p1", key, "feature/pr-checks", "p1#42", 42)
+        let out = git_refresh_refresh_single_pr(mut g, input, world)
+        let first = gp_call1(out, .PollPr)
+        let refused = git_refresh_complete_call(mut g, first.id, GitRefreshReply { ok: false, error: refusal.clone() }, world, 100)
+        git_refresh_apply(mut world, refused)
+        if world.pr_data.get_view(key) is .Some(slot) { assert slot is .Empty } else { assert false }
+        assert !gp_has_pr(world, key) && !world.pr_details.contains("p1#42") && !world.pr_files.contains("p1#42") && !world.pr_diffs.contains("p1#42")
+        assert refused.updates.pr_cache_clear.contains("p1#42")
+        assert refused.updates.pr_detail_updates.is_empty() && gp_count(refused, .PrDetails) == 0
+        // Recovery discovers the current account before the scoped details read.
+        let next_source = gp_source("bob", "team/app")
+        let expected = gp_with_source(gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z"), next_source.clone())
+        let expected_details = gp_details([gp_check("PENDING", "")])
+        expected_details.source = .Some(next_source.clone())
+        let out = git_refresh_refresh_single_pr(mut g, input, world)
+        let second = gp_call1(out, .PollPr)
+        let discovered = git_refresh_complete_call(mut g, second.id, GitRefreshReply { ok: true, pr: .Some(expected.clone()) }, world, 200)
+        git_refresh_apply(mut world, discovered)
+        assert gp_pr_number(world, key) == 42 && gp_pr_state(world, key) == "open"
+        let detail = gp_call1(discovered, .PrDetails)
+        assert detail.scoped && detail.forge_repository == "team/app" && detail.account_login == "bob"
+        let done = git_refresh_complete_call(mut g, detail.id, GitRefreshReply { ok: true, details: .Some(expected_details) }, world, 300)
+        git_refresh_apply(mut world, done)
+        if world.pr_details.get_view("p1#42") is .Some(stored) {
+            if stored.source is .Some(account_source) {
+                assert account_source.account is .Some(account) && account.login == "bob"
+            } else { assert false }
+        } else { assert false }
+    }
+}
+
+test "transient discovery and detail failures preserve scoped snapshots and refusals clear after discovery" {
+    let key = "__branch:p1"
+    let source = gp_source("alice", "team/app")
+    let previous = gp_with_source(gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z"), source.clone())
+    let details = gp_details([gp_check("PENDING", "")])
+    details.source = .Some(source.clone())
+    let input = gp_single("", key, "feature/pr-checks", "p1#42", 42)
+    // Transient discovery failure keeps both cached rows and emits no detail read.
+    let world = gp_world([gp_project("p1")])
+    let _ = world.pr_data.insert(key.clone(), .Current { pr: previous.clone() })
+    let _ = world.pr_details.insert("p1#42", details.clone())
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_single_pr(mut g, input, world)
+    let poll = gp_call1(out, .PollPr)
+    let out = git_refresh_complete_call(mut g, poll.id, GitRefreshReply { ok: false, error: "network_failed" }, world, 100)
+    git_refresh_apply(mut world, out)
+    assert gp_pr_number(world, key) == 42 && gp_pr_state(world, key) == "open" && world.pr_details.contains("p1#42")
+    assert out.updates.pr_updates.is_empty() && out.updates.pr_cache_clear.is_empty() && gp_count(out, .PrDetails) == 0
+    // A detail refusal after discovery clears the row and cache without retrying another account.
+    let out = git_refresh_refresh_single_pr(mut g, input, world)
+    let poll = gp_call1(out, .PollPr)
+    let discovered = git_refresh_complete_call(mut g, poll.id, GitRefreshReply { ok: true, pr: .Some(previous.clone()) }, world, 200)
+    git_refresh_apply(mut world, discovered)
+    let detail = gp_call1(discovered, .PrDetails)
+    let out = git_refresh_complete_call(mut g, detail.id, GitRefreshReply { ok: false, error: "account_mismatch" }, world, 300)
+    git_refresh_apply(mut world, out)
+    assert !gp_has_pr(world, key) && !world.pr_details.contains("p1#42") && out.updates.pr_cache_clear.contains("p1#42")
+    // A transient detail failure keeps the discovered row and cached details.
+    let _ = world.pr_data.insert(key.clone(), .Current { pr: previous.clone() })
+    let _ = world.pr_details.insert("p1#42", details.clone())
+    let out = git_refresh_refresh_single_pr(mut g, input, world)
+    let poll = gp_call1(out, .PollPr)
+    let discovered = git_refresh_complete_call(mut g, poll.id, GitRefreshReply { ok: true, pr: .Some(previous.clone()) }, world, 400)
+    git_refresh_apply(mut world, discovered)
+    let detail = gp_call1(discovered, .PrDetails)
+    let out = git_refresh_complete_call(mut g, detail.id, GitRefreshReply { ok: false, error: "network_failed" }, world, 500)
+    git_refresh_apply(mut world, out)
+    assert gp_pr_number(world, key) == 42 && world.pr_details.contains("p1#42")
+    assert out.updates.pr_cache_clear.is_empty() && out.updates.pr_detail_updates.is_empty()
+}

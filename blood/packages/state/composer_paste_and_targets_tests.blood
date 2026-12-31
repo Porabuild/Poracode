@@ -1,0 +1,271 @@
+/// Exact 1:1 behavioral tests for `parsePastedTokens.test.ts` (9 cases),
+/// `MentionPopover.test.ts` (4 cases), and `composerImageTargets.test.tsx` (5 cases).
+namespace state
+
+priv fn ppt_base_options() -> ParsePastedTokensOptions {
+    let review = PasteSlashCommand {
+        id: "review-code", label: "review-code", section: "skills",
+        skill_name: "review-code", skill_path: "/skills/review-code/SKILL.md",
+        skill_invocation: "$$review-code", skill_provider: "Shared", skill_scope: "global",
+    }
+    let review_v2 = PasteSlashCommand {
+        id: "review-code-v2", label: "review-code-v2", section: "skills",
+        skill_name: "review-code-v2", skill_path: "/skills/review-code-v2/SKILL.md",
+        skill_invocation: "$$review-code-v2", skill_provider: "Shared", skill_scope: "global",
+    }
+    let acp = PasteSlashCommand {
+        id: "skill:finalize", label: "finalize", section: "skills", skill_name: "finalize",
+    }
+    let gh_cmd = PasteSlashCommand {
+        id: "github", label: "GitHub", section: "skills", skill_name: "github",
+        skill_path: "/plugins/github/skills/github/SKILL.md", skill_invocation: "$$github",
+        skill_provider: "GitHub", skill_scope: "global", plugin_id: "github", plugin_name: "GitHub",
+    }
+    ParsePastedTokensOptions {
+        at_editor_start: true,
+        starts_at_token_boundary: true,
+        followed_by_whitespace: false,
+        slash_commands: [
+            PasteSlashCommand { id: "goal", label: "goal" },
+            PasteSlashCommand { id: "plan", label: "plan" },
+            move review, move review_v2, move acp,
+        ],
+        mcp_mentions: [
+            PasteMcpItem { id: "browser", name: "Browser", enabled: true },
+            PasteMcpItem { id: "computer-use", name: "Computer Use", search_aliases: ["Desktop"], enabled: false },
+        ],
+        plugin_mentions: [
+            PastePluginItem {
+                id: "github", name: "GitHub", search_aliases: ["GH"],
+                enables_mcp_server_ids: ["github-mcp"], command: move gh_cmd,
+            }
+        ],
+        thread_mentions: [
+            PasteThreadItem { thread_id: "thread-abc12345", title: "Fix paste badges" }
+        ],
+        crew_labels: ["reviewer"],
+    }
+}
+
+// ---- parsePastedTokens.test.ts (9/9) ----
+
+test "converts leading /goal with or without trailing text" {
+    let opts = ppt_base_options()
+    let r1 = parse_pasted_tokens("/goal", opts)
+    assert r1.pieces.len() == 2 && r1.pieces[0].kind == .SlashCommand && r1.pieces[0].id == "goal"
+    assert r1.pieces[1].kind == .Text && r1.pieces[1].text == " "
+    assert r1.enable_mcp_server_ids.is_empty()
+
+    let r2 = parse_pasted_tokens("/goal ship the feature", opts)
+    assert r2.pieces.len() == 2 && r2.pieces[0].id == "goal" && r2.pieces[1].text == " ship the feature"
+
+    let r3 = parse_pasted_tokens("/goal ", opts)
+    assert r3.pieces.len() == 2 && r3.pieces[0].id == "goal" && r3.pieces[1].text == " "
+}
+
+test "does not convert /goal away from editor start or for unknown commands" {
+    let opts = ppt_base_options()
+    let mid = opts.clone()
+    mid.at_editor_start = false
+    let r1 = parse_pasted_tokens("/goal fix it", mid)
+    assert r1.pieces.len() == 1 && r1.pieces[0].kind == .Text && r1.pieces[0].text == "/goal fix it"
+
+    let r2 = parse_pasted_tokens("/unknown fix it", opts)
+    assert r2.pieces.len() == 1 && r2.pieces[0].text == "/unknown fix it"
+
+    let r3 = parse_pasted_tokens("/Users/me/project/file.ts", opts)
+    assert r3.pieces.len() == 1 && r3.pieces[0].text == "/Users/me/project/file.ts"
+}
+
+test "converts leading slash-invoked skills including ACP /skill:<name> form" {
+    let opts = ppt_base_options()
+    let r1 = parse_pasted_tokens("/review-code check diff", opts)
+    assert r1.pieces.len() == 2 && r1.pieces[0].kind == .SlashCommand && r1.pieces[0].id == "review-code"
+    assert r1.pieces[1].text == " check diff"
+
+    let r2 = parse_pasted_tokens("/skill:review-code check diff", opts)
+    assert r2.pieces.len() == 2 && r2.pieces[0].id == "review-code"
+
+    let r3 = parse_pasted_tokens("/finalize", opts)
+    assert r3.pieces.len() == 2 && r3.pieces[0].id == "skill:finalize" && r3.pieces[1].text == " "
+}
+
+test "converts inline $skill tokens anywhere and prefers longest match" {
+    let opts = ppt_base_options()
+    opts.at_editor_start = false
+    let r1 = parse_pasted_tokens("Please run $$review-code-v2 and $$review-code.", opts)
+    assert r1.pieces.len() == 5
+    assert r1.pieces[0].text == "Please run "
+    assert r1.pieces[1].kind == .SlashCommand && r1.pieces[1].id == "review-code-v2"
+    assert r1.pieces[2].text == " and "
+    assert r1.pieces[3].kind == .SlashCommand && r1.pieces[3].id == "review-code"
+    assert r1.pieces[4].text == "."
+
+    let r2 = parse_pasted_tokens("keep $$PATH, $$50, $$goal, and foo$$review-code", ppt_base_options())
+    assert r2.pieces.len() == 1 && r2.pieces[0].kind == .Text
+}
+
+test "converts @plugin, @mcp, @thread, and @file mentions while keeping @crew and non-paths plain" {
+    let r = parse_pasted_tokens(
+        "Use @GitHub, @Browser, @Computer Use, @Fix paste badges, @reviewer, and @src/app.ts.",
+        ppt_base_options(),
+    )
+    assert r.pieces.len() == 11
+    assert r.pieces[1].kind == .Plugin && r.pieces[1].id == "github" && r.pieces[1].skill_name == "github"
+    assert r.pieces[3].kind == .Mcp && r.pieces[3].id == "browser"
+    assert r.pieces[5].kind == .Mcp && r.pieces[5].id == "computer-use"
+    assert r.pieces[7].kind == .Thread && r.pieces[7].id == "thread-abc12345"
+    assert r.pieces[8].text == ", @reviewer, and "
+    assert r.pieces[9].kind == .File && r.pieces[9].path == "src/app.ts" && !r.pieces[9].is_directory
+    assert r.enable_mcp_server_ids == ["github-mcp", "computer-use"]
+}
+
+test "handles aliases, file extensions colliding with MCP names, balanced parens, and non-mentions" {
+    let opts = ppt_base_options()
+    let r1 = parse_pasted_tokens("Check @Browser.tsx and (@src/app/(auth)/page.tsx)", opts)
+    assert r1.pieces.len() == 5
+    assert r1.pieces[1].kind == .File && r1.pieces[1].path == "Browser.tsx"
+    assert r1.pieces[3].kind == .File && r1.pieces[3].path == "src/app/(auth)/page.tsx"
+    assert r1.pieces[4].text == ")"
+
+    let r2 = parse_pasted_tokens("email me@example.com, install @heroui/react, ask @alice., or @.", opts)
+    assert r2.pieces.len() == 1 && r2.pieces[0].kind == .Text
+
+    let r3 = parse_pasted_tokens("Use @GH", opts)
+    assert r3.pieces.len() == 3 && r3.pieces[1].kind == .Plugin && r3.pieces[1].id == "github"
+    assert r3.pieces[2].text == " " && r3.enable_mcp_server_ids == ["github-mcp"]
+}
+
+test "skips tokens inside inline backticks and fenced code blocks" {
+    let input = "Check `@src/skip.ts` and `$$review-code`.\n```ts\n// @Browser $$review-code @src/inside.ts\n```\nOutside: $$review-code @src/outside.ts"
+    let r = parse_pasted_tokens(input, ppt_base_options())
+    assert r.pieces.len() == 5
+    assert r.pieces[0].kind == .Text && r.pieces[0].text.contains("@src/inside.ts")
+    assert r.pieces[1].kind == .SlashCommand && r.pieces[1].id == "review-code"
+    assert r.pieces[3].kind == .File && r.pieces[3].path == "src/outside.ts"
+    assert r.pieces[4].text == " "
+}
+
+test "omits trailing space when whitespace already follows the paste point" {
+    let opts = ppt_base_options()
+    opts.followed_by_whitespace = true
+    let r = parse_pasted_tokens("/goal", opts)
+    assert r.pieces.len() == 1 && r.pieces[0].kind == .SlashCommand && r.pieces[0].id == "goal"
+}
+
+test "does not convert a leading @ or $ token when preceding editor text is mid-word" {
+    let opts = ppt_base_options()
+    opts.at_editor_start = false
+    opts.starts_at_token_boundary = false
+    let r = parse_pasted_tokens("@example.com", opts)
+    assert r.pieces.len() == 1 && r.pieces[0].kind == .Text && r.pieces[0].text == "@example.com"
+}
+
+// ---- MentionPopover.test.ts (4/4) ----
+
+priv fn mp_sample_entries() -> Vec<MentionPopoverEntry> {
+    [
+        MentionPopoverEntry { entry_type: "plugin", path: "browser-tools", name: "Browser" },
+        MentionPopoverEntry { entry_type: "mcp", path: "browser", name: "Browser" },
+        MentionPopoverEntry { entry_type: "mcp", path: "app-controls", name: "Terminal" },
+        MentionPopoverEntry { entry_type: "crew", path: "Builder", name: "Builder" },
+        MentionPopoverEntry { entry_type: "thread", path: "t1", name: "Fix launch" },
+        MentionPopoverEntry { entry_type: "directory", path: "src", name: "src" },
+        MentionPopoverEntry { entry_type: "file", path: "src/index.ts", name: "index.ts" },
+    ]
+}
+
+test "splits entries into plugin/mcp/thread/file sections" {
+    let sections = group_mention_results(mp_sample_entries())
+    let keys: Vec<str> = []
+    for s in sections { keys.push(s.key.clone()) }
+    assert keys == ["plugin", "mcp", "crew", "thread", "file"]
+}
+
+test "keeps each entry's flat index so keyboard navigation stays aligned" {
+    let sections = group_mention_results(mp_sample_entries())
+    let flat: Vec<u64> = []
+    for s in sections {
+        for item in s.items { flat.push(item.index) }
+    }
+    assert flat == [0, 1, 2, 3, 4, 5, 6]
+}
+
+test "groups directories together with files" {
+    let sections = group_mention_results(mp_sample_entries())
+    let file_sec = sections[sections.len() - 1].clone()
+    let names: Vec<str> = []
+    for item in file_sec.items { names.push(item.entry.name.clone()) }
+    assert names == ["src", "index.ts"]
+}
+
+test "returns no sections for an empty result list" {
+    assert group_mention_results([]).is_empty()
+}
+
+// ---- composerImageTargets.test.tsx (5/5) ----
+
+priv fn cit_sample_images() -> Vec<ComposerImageItem> {
+    [ComposerImageItem { name: "edited.png", prompt: "Fix" }]
+}
+
+test "uses the opener's composer, never another one while that is busy" {
+    let s = composer_image_targets_new()
+    let tok_a = s.mount("a", true)
+    let _ = s.mount("b", true)
+    assert s.dispatch_current(.Some("a"), cit_sample_images()) == .Some("a")
+    assert s.targets[0].attach_calls == 1 && s.targets[1].attach_calls == 0
+    s.set_enabled("a", tok_a, false)
+    assert s.resolve_current(.Some("a")).is_none()
+}
+
+test "without an opener uses the focused composer, else the only one" {
+    let s = composer_image_targets_new()
+    let _ = s.mount("draft:project-1", true)
+    assert s.resolve_current(.None) == .Some("draft:project-1")
+    let _ = s.mount("b", true)
+    assert s.resolve_current(.None).is_none()
+    s.view_kind = "draft"
+    s.view_project_id = "project-1"
+    assert s.dispatch_current(.None, cit_sample_images()) == .Some("draft:project-1")
+    assert s.targets[0].attach_calls == 1
+}
+
+test "never picks another composer while the focused one is busy" {
+    let s = composer_image_targets_new()
+    s.view_kind = "draft"
+    s.view_project_id = "project-1"
+    let tok = s.mount("draft:project-1", false)
+    let _ = s.mount("b", true)
+    assert s.resolve_current(.None).is_none()
+    s.set_enabled("draft:project-1", tok, true)
+    assert s.resolve_current(.None) == .Some("draft:project-1")
+}
+
+test "keeps a remounted composer when the old one unmounts later" {
+    let s = composer_image_targets_new()
+    let old_tok = s.mount("a", true)
+    let new_tok = s.mount("a", true)
+    assert old_tok != new_tok
+    s.unmount("a", old_tok)
+    assert s.dispatch_current(.Some("a"), cit_sample_images()) == .Some("a")
+    assert s.targets.len() == 1 && s.targets[0].token == new_tok && s.targets[0].attach_calls == 1
+}
+
+test "holds images for a composer that is off screen until it is back and free" {
+    let s = composer_image_targets_new()
+    assert s.queue_returning(cit_sample_images()).is_none()
+    s.view_kind = "draft"
+    s.view_project_id = "project-1"
+    assert s.queue_returning(cit_sample_images()) == .Some("draft:project-1")
+    assert s.queue_returning(cit_sample_images()) == .Some("draft:project-1")
+    let busy_tok = s.mount("draft:project-1", false)
+    let _ = s.mount("b", true)
+    assert s.targets[0].attach_calls == 0
+    s.set_enabled("draft:project-1", busy_tok, true)
+    assert s.targets[0].attach_calls == 1 && s.targets[0].received.len() == 2
+    assert s.targets[1].attach_calls == 0
+    s.unmount("draft:project-1", busy_tok)
+    let _ = s.mount("draft:project-1", true)
+    assert s.targets[s.targets.len() - 1].attach_calls == 0
+}

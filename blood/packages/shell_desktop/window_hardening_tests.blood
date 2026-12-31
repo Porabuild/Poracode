@@ -1,0 +1,104 @@
+namespace shell_desktop
+
+test "windowHardening admits only authenticated loopback MCP sandbox frames and blocks off-app redirects" {
+    let sandbox = "http://127.0.0.1:49153/mcp-apps/sandbox/v1?csp=%7B%7D#parent"
+    assert !is_allowed_frame_navigation(sandbox, false, .None)
+
+    let origin1 = normalize_managed_mcp_sandbox_origin(.Some("http://127.0.0.1:49153"))
+    assert origin1 == .Some("http://127.0.0.1:49153")
+    assert is_allowed_frame_navigation(sandbox, false, origin1)
+
+    for blocked in [
+        "http://127.0.0.1:49154/mcp-apps/sandbox/v1"
+        "http://localhost:49153/mcp-apps/sandbox/v1"
+        "http://127.0.0.1:49153/"
+        "http://127.0.0.1:49153/api/git/call"
+        "http://127.0.0.1:49153/mcp-apps/sandbox/v1/"
+        "http://secret@127.0.0.1:49153/mcp-apps/sandbox/v1"
+    ] {
+        assert !is_allowed_frame_navigation(blocked, false, origin1)
+    }
+
+    // Off-app top-level navigations/redirects are blocked, including removed verifier/challenge origins.
+    assert !is_allowed_app_navigation(sandbox, false, .None)
+    assert !is_allowed_app_navigation("https://poracode.com/feedback/verify", false, .None)
+    assert !is_allowed_app_navigation("https://challenges.cloudflare.com/widget", false, .None)
+
+    // Updating or clearing the sandbox origin revokes prior origin immediately.
+    let origin2 = normalize_managed_mcp_sandbox_origin(.Some("https://127.0.0.1:49154"))
+    assert !is_allowed_frame_navigation(sandbox, false, origin2)
+    assert is_allowed_frame_navigation("https://127.0.0.1:49154/mcp-apps/sandbox/v1", false, origin2)
+    assert !is_allowed_frame_navigation("https://127.0.0.1:49154/mcp-apps/sandbox/v1", false, .None)
+
+    // Non-loopback or malformed endpoints never authorize frame navigation.
+    for bad in ["https://external.test", "file:///private", "invalid"] {
+        assert normalize_managed_mcp_sandbox_origin(.Some(bad.clone())).is_none()
+    }
+
+    // Subframe file/host/network navigations blocked; about:srcdoc, about:blank, and main frame allowed.
+    for blocked in [
+        "https://evil.test/"
+        "https://poracode.com/feedback/verify"
+        "https://challenges.cloudflare.com/widget"
+        "http://localhost:3100/"
+        "file:///private"
+        "javascript:parent.poracode()"
+        "data:text/html,hello"
+    ] {
+        assert !is_allowed_frame_navigation(blocked, false, .None)
+    }
+    assert is_allowed_frame_navigation("about:srcdoc", false, .None)
+    assert is_allowed_frame_navigation("about:blank", false, .None)
+    assert is_allowed_frame_navigation("http://localhost:3100/", true, .None)
+}
+
+test "windowHardening omits stream secrets from args, tracks reload/close intents and restricts device preview windows" {
+    let args = build_renderer_additional_arguments(RendererArgumentsOptions {
+        app_version: "1.0.0", window_kind: "main", channel: "stable"
+    })
+    for arg in args {
+        assert !arg.starts_with("--lc-backend")
+        assert !arg.contains("secret") && !arg.contains("127.0.0.1:1234")
+    }
+
+    // Reload intent consumed once; subsequent unproven killed event stays observable.
+    let g1 = RendererReloadGuard {}
+    assert reload_guard_request_reload(mut g1, false)
+    let first = reload_guard_on_process_gone(mut g1, "killed", false, 1000)
+    assert first.intent == .Some("reload") && first.should_reload
+    assert classify_renderer_process_gone("killed", "darwin", first.intent).is_none()
+    let second = reload_guard_on_process_gone(mut g1, "killed", false, 2000)
+    assert second.intent.is_none()
+    assert classify_renderer_process_gone("killed", "darwin", second.intent) == .Some(
+        ProcessGoneDiagnostic {
+            bucket: "unexpected-kill"
+            fingerprint: ["poracode-renderer-process-gone", "darwin", "unexpected-kill"]
+        }
+    )
+
+    // Reload intent clears after successful load transition.
+    let g2 = RendererReloadGuard {}
+    assert reload_guard_request_reload(mut g2, false)
+    reload_guard_clear_reload(mut g2)
+    assert reload_guard_on_process_gone(mut g2, "killed", false, 1000).intent.is_none()
+
+    // Prevented close-to-tray does not produce window-close intent; non-prevented close does.
+    let g3 = RendererReloadGuard {}
+    reload_guard_note_close(mut g3, true)
+    assert reload_guard_on_process_gone(mut g3, "killed", false, 1000).intent.is_none()
+    reload_guard_note_close(mut g3, false)
+    assert reload_guard_on_process_gone(mut g3, "killed", false, 2000).intent == .Some("window-close")
+
+    // Device preview window admission: denied in secondary windows and for non-exact targets.
+    assert !is_allowed_device_preview_open(false, DEVICE_PREVIEW_WINDOW_URL, DEVICE_PREVIEW_WINDOW_NAME)
+    assert is_allowed_device_preview_open(true, DEVICE_PREVIEW_WINDOW_URL, DEVICE_PREVIEW_WINDOW_NAME)
+    for refused in [
+        "about:blank"
+        "about:blank#poracode-device-preview-v2"
+        "https://example.com"
+        "about:blank#poracode-device-preview-v1?thread=secret"
+    ] {
+        assert !is_allowed_device_preview_open(true, refused, DEVICE_PREVIEW_WINDOW_NAME)
+    }
+    assert !is_allowed_device_preview_open(true, DEVICE_PREVIEW_WINDOW_URL, "other")
+}

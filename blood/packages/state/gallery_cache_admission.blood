@@ -1,0 +1,317 @@
+/// Gallery snapshot admission: validates a typed collection, estimates its
+/// logical UTF-16 metadata and content bytes without serialization, and builds
+/// an independent owned snapshot when it fits the per-entry budget. A fully
+/// valid overflow collection is never copied or retained; admission returns a
+/// borrowed descriptor carrying only bounded metadata. Record counts are
+/// checked before any bulk charging so malformed work cannot bypass bounds.
+namespace state
+
+pub struct GalleryCacheAdmission {
+    pub kind: GalleryCacheEntryKind = .Owned
+    pub result: Option<GalleryItemsCollection> = .None
+    pub estimated_bytes: u64 = 0
+}
+
+@derive(Copy)
+priv struct GalleryCacheBudget {
+    bytes: u64 = 0
+    max_bytes: u64 = 0
+    allow_overflow: bool = false
+    overflowed: bool = false
+}
+
+priv fn gallery_cache_budget_new(max_bytes: u64, allow_overflow: bool) -> GalleryCacheBudget {
+    GalleryCacheBudget { max_bytes: max_bytes, allow_overflow: allow_overflow }
+}
+
+/// Mirrors the renderer's logical estimate: UTF-16 code units cost two bytes,
+/// numbers eight, absent optionals four, records a fixed metadata allowance.
+/// Overflow stops further accounting after the collection is known borrowed.
+priv fn gallery_cache_budget_charge(mut budget: GalleryCacheBudget, bytes: u64) -> bool {
+    if budget.overflowed { return true }
+    if budget.bytes > budget.max_bytes || bytes > budget.max_bytes - budget.bytes {
+        if !budget.allow_overflow { return false }
+        budget.overflowed = true
+        budget.bytes = budget.max_bytes + 1
+        return true
+    }
+    budget.bytes += bytes
+    true
+}
+
+priv fn gallery_cache_string_units(value: str) -> u64 {
+    if std.text.is_ascii(value) { return value.len() }
+    protocol.utf16_len(value)
+}
+
+priv fn gallery_cache_budget_str(mut budget: GalleryCacheBudget, value: str) -> bool {
+    if budget.overflowed { return true }
+    gallery_cache_budget_charge(mut budget, 16 + gallery_cache_string_units(value) * 2)
+}
+
+priv fn gallery_cache_field_key(mut budget: GalleryCacheBudget, key: str) {
+    let _ = gallery_cache_budget_charge(mut budget, 8)
+    let _ = gallery_cache_budget_str(mut budget, key)
+}
+
+priv fn gallery_cache_field_str(mut budget: GalleryCacheBudget, key: str, value: str) {
+    gallery_cache_field_key(mut budget, key)
+    let _ = gallery_cache_budget_str(mut budget, value)
+}
+
+priv fn gallery_cache_field_opt_str(
+    mut budget: GalleryCacheBudget,
+    key: str,
+    value: Option<str>,
+) {
+    gallery_cache_field_key(mut budget, key)
+    if value is .Some(text) {
+        let _ = gallery_cache_budget_str(mut budget, text)
+    } else {
+        let _ = gallery_cache_budget_charge(mut budget, 4)
+    }
+}
+
+priv fn gallery_cache_field_number(mut budget: GalleryCacheBudget, key: str) {
+    gallery_cache_field_key(mut budget, key)
+    let _ = gallery_cache_budget_charge(mut budget, 8)
+}
+
+priv fn gallery_cache_field_small(mut budget: GalleryCacheBudget, key: str) {
+    gallery_cache_field_key(mut budget, key)
+    let _ = gallery_cache_budget_charge(mut budget, 4)
+}
+
+priv fn gallery_cache_charge_reference(
+    mut budget: GalleryCacheBudget,
+    ref: protocol.ImageRef,
+) {
+    let _ = gallery_cache_budget_charge(mut budget, 64)
+    gallery_cache_field_str(mut budget, "thread", ref.thread)
+    gallery_cache_field_str(mut budget, "item", ref.item)
+    gallery_cache_field_str(mut budget, "path", ref.path)
+    gallery_cache_field_str(mut budget, "mime", ref.mime)
+    gallery_cache_field_number(mut budget, "bytes")
+    gallery_cache_field_number(mut budget, "width")
+    gallery_cache_field_number(mut budget, "height")
+    gallery_cache_field_str(mut budget, "preview", ref.preview)
+}
+
+priv fn gallery_cache_charge_resource(
+    mut budget: GalleryCacheBudget,
+    resource: GalleryItemsResource,
+) {
+    let _ = gallery_cache_budget_charge(mut budget, 64)
+    gallery_cache_field_str(mut budget, "key", resource.key)
+    gallery_cache_field_str(mut budget, "previewVariant", resource.preview_variant)
+    gallery_cache_field_str(mut budget, "path", resource.path)
+    gallery_cache_field_key(mut budget, "reference")
+    if resource.reference is .Some(ref) {
+        gallery_cache_charge_reference(mut budget, ref)
+    } else {
+        let _ = gallery_cache_budget_charge(mut budget, 4)
+    }
+}
+
+priv fn gallery_cache_charge_image(
+    mut budget: GalleryCacheBudget,
+    image: GalleryItemsImage,
+) {
+    let _ = gallery_cache_budget_charge(mut budget, 64)
+    gallery_cache_field_str(mut budget, "src", image.src)
+    gallery_cache_field_str(mut budget, "alt", image.alt)
+    gallery_cache_field_str(mut budget, "fileName", image.file_name)
+    gallery_cache_field_str(mut budget, "mime", image.mime)
+    gallery_cache_field_opt_str(mut budget, "previewSrc", image.preview_src)
+    gallery_cache_field_opt_str(mut budget, "stripPreviewSrc", image.strip_preview_src)
+    gallery_cache_field_opt_str(mut budget, "sourceUrl", image.source_url)
+    gallery_cache_field_key(mut budget, "resource")
+    if image.resource is .Some(resource) {
+        gallery_cache_charge_resource(mut budget, resource)
+    } else {
+        let _ = gallery_cache_budget_charge(mut budget, 4)
+    }
+    gallery_cache_field_key(mut budget, "origin")
+    let _ = gallery_cache_budget_charge(mut budget, 64)
+    gallery_cache_field_small(mut budget, "kind")
+    gallery_cache_field_str(mut budget, "itemId", image.origin.item_id)
+    gallery_cache_field_str(mut budget, "itemKind", image.origin.item_kind)
+    gallery_cache_field_number(mut budget, "blockIndex")
+}
+
+priv fn gallery_cache_own_optional_str(value: Option<str>) -> Option<str> {
+    if value is .Some(text) { return .Some(text.clone()) }
+    .None
+}
+
+priv fn gallery_cache_own_reference(ref: protocol.ImageRef) -> protocol.ImageRef {
+    protocol.ImageRef {
+        thread: ref.thread.clone(),
+        item: ref.item.clone(),
+        path: ref.path.clone(),
+        mime: ref.mime.clone(),
+        bytes: ref.bytes,
+        width: ref.width,
+        height: ref.height,
+        preview: ref.preview.clone(),
+    }
+}
+
+priv fn gallery_cache_own_resource(resource: GalleryItemsResource) -> GalleryItemsResource {
+    let reference: Option<protocol.ImageRef> = if resource.reference is .Some(ref) {
+        .Some(gallery_cache_own_reference(ref))
+    } else {
+        .None
+    }
+    GalleryItemsResource {
+        key: resource.key.clone(),
+        preview_variant: resource.preview_variant.clone(),
+        path: resource.path.clone(),
+        reference: reference,
+    }
+}
+
+priv fn gallery_cache_own_image(image: GalleryItemsImage) -> GalleryItemsImage {
+    let resource: Option<GalleryItemsResource> = if image.resource is .Some(value) {
+        .Some(gallery_cache_own_resource(value))
+    } else {
+        .None
+    }
+    GalleryItemsImage {
+        src: image.src.clone(),
+        alt: image.alt.clone(),
+        file_name: image.file_name.clone(),
+        mime: image.mime.clone(),
+        preview_src: gallery_cache_own_optional_str(image.preview_src),
+        strip_preview_src: gallery_cache_own_optional_str(image.strip_preview_src),
+        source_url: gallery_cache_own_optional_str(image.source_url),
+        resource: resource,
+        origin: GalleryItemsOrigin {
+            kind: image.origin.kind,
+            item_id: image.origin.item_id.clone(),
+            item_kind: image.origin.item_kind.clone(),
+            block_index: image.origin.block_index,
+        },
+    }
+}
+
+pub fn gallery_cache_admit_snapshot(
+    thread_id: str,
+    resolver_key: str,
+    revision: GalleryCacheRevision,
+    result: GalleryItemsCollection,
+) -> Option<GalleryCacheAdmission> {
+    gallery_cache_admit_snapshot_with_max(
+        thread_id,
+        resolver_key,
+        revision,
+        result,
+        GALLERY_CACHE_ENTRY_MAX_BYTES,
+    )
+}
+
+/// Typed admission for the actual gallery collection. Missing/refused shapes
+/// that JavaScript detects by reflection cannot exist in the typed model; the
+/// equivalent fail-closed work bounds are the record cap, the per-entry byte
+/// cap, and the owner/epoch scope match. The caller keeps ownership of an
+/// oversized borrowed collection; admission never clones or freezes it.
+pub fn gallery_cache_admit_snapshot_with_max(
+    thread_id: str,
+    resolver_key: str,
+    revision: GalleryCacheRevision,
+    result: GalleryItemsCollection,
+    entry_max_bytes: u64,
+) -> Option<GalleryCacheAdmission> {
+    if result.scope.owner_key != revision.owner_key || result.scope.epoch != revision.epoch ||
+        result.scope.thread_id != thread_id {
+        return .None
+    }
+    let metadata = gallery_cache_budget_new(entry_max_bytes, false)
+    if !gallery_cache_budget_charge(mut metadata, 256) { return .None }
+    if !gallery_cache_budget_str(mut metadata, thread_id) { return .None }
+    if !gallery_cache_budget_str(mut metadata, resolver_key) { return .None }
+    if !gallery_cache_budget_str(mut metadata, revision.remote_revision) { return .None }
+    if !gallery_cache_budget_str(mut metadata, revision.locale) { return .None }
+    if !gallery_cache_budget_str(mut metadata, revision.owner_key) { return .None }
+    if !gallery_cache_budget_charge(mut metadata, 8) { return .None }
+    if !gallery_cache_budget_charge(mut metadata, 8) { return .None }
+    if !gallery_cache_budget_charge(mut metadata, 8) { return .None }
+    if !gallery_cache_budget_str(mut metadata, result.scope.thread_id) { return .None }
+    if !gallery_cache_budget_str(mut metadata, result.scope.owner_key) { return .None }
+    if !gallery_cache_budget_charge(mut metadata, 8) { return .None }
+    let total_records = result.images.len()
+    total_records += result.pending_remote_refs.len()
+    total_records += result.pending_remote_paths.len()
+    total_records += result.ready_remote_refs.len()
+    total_records += result.ready_remote_paths.len()
+    if total_records > GALLERY_CACHE_MAX_RECORDS { return .None }
+    let budget = gallery_cache_budget_new(entry_max_bytes, true)
+    budget.bytes = metadata.bytes
+    let _ = gallery_cache_budget_charge(mut budget, 104)
+    let _ = gallery_cache_budget_str(mut budget, "images")
+    let _ = gallery_cache_budget_str(mut budget, "pendingRemoteRefs")
+    let _ = gallery_cache_budget_str(mut budget, "pendingRemotePaths")
+    let _ = gallery_cache_budget_str(mut budget, "readyRemoteRefs")
+    let _ = gallery_cache_budget_str(mut budget, "readyRemotePaths")
+
+    let owned_images: Vec<GalleryItemsImage> = []
+    let _ = gallery_cache_budget_charge(mut budget, 64 + result.images.len() * 8)
+    for image in result.images {
+        gallery_cache_charge_image(mut budget, image)
+        if !budget.overflowed { owned_images.push(gallery_cache_own_image(image)) }
+    }
+
+    let owned_pending_refs: Vec<protocol.ImageRef> = []
+    let _ = gallery_cache_budget_charge(mut budget, 64 + result.pending_remote_refs.len() * 8)
+    for image_ref in result.pending_remote_refs {
+        gallery_cache_charge_reference(mut budget, image_ref)
+        if !budget.overflowed { owned_pending_refs.push(gallery_cache_own_reference(image_ref)) }
+    }
+
+    let owned_pending_paths: Vec<str> = []
+    let _ = gallery_cache_budget_charge(mut budget, 64 + result.pending_remote_paths.len() * 8)
+    for path in result.pending_remote_paths {
+        let _ = gallery_cache_budget_str(mut budget, path)
+        if !budget.overflowed { owned_pending_paths.push(path.clone()) }
+    }
+
+    let owned_ready_refs: Vec<protocol.ImageRef> = []
+    let _ = gallery_cache_budget_charge(mut budget, 64 + result.ready_remote_refs.len() * 8)
+    for image_ref in result.ready_remote_refs {
+        gallery_cache_charge_reference(mut budget, image_ref)
+        if !budget.overflowed { owned_ready_refs.push(gallery_cache_own_reference(image_ref)) }
+    }
+
+    let owned_ready_paths: Vec<str> = []
+    let _ = gallery_cache_budget_charge(mut budget, 64 + result.ready_remote_paths.len() * 8)
+    for path in result.ready_remote_paths {
+        let _ = gallery_cache_budget_str(mut budget, path)
+        if !budget.overflowed { owned_ready_paths.push(path.clone()) }
+    }
+
+    if budget.overflowed || budget.bytes > entry_max_bytes {
+        if !gallery_cache_budget_charge(mut metadata, 16) { return .None }
+        return .Some(GalleryCacheAdmission {
+            kind: .Borrowed,
+            result: .None,
+            estimated_bytes: metadata.bytes,
+        })
+    }
+    let owned = GalleryItemsCollection {
+        images: move owned_images,
+        pending_remote_refs: move owned_pending_refs,
+        pending_remote_paths: move owned_pending_paths,
+        ready_remote_refs: move owned_ready_refs,
+        ready_remote_paths: move owned_ready_paths,
+        scope: GalleryItemsScope {
+            thread_id: result.scope.thread_id.clone(),
+            owner_key: result.scope.owner_key.clone(),
+            epoch: result.scope.epoch,
+        },
+    }
+    return .Some(GalleryCacheAdmission {
+        kind: .Owned,
+        result: .Some(owned),
+        estimated_bytes: budget.bytes,
+    })
+}

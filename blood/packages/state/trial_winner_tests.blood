@@ -1,0 +1,383 @@
+namespace state
+
+priv fn twt_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/${name}.json")?
+}
+
+priv fn twt_conn() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let c = Connection.new()
+    let graph = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(graph) { fail .Invalid }
+    c.nonce = "device"
+    c.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = c.take() else { fail .Invalid }
+    c.answer(discover.epoch, discover.serial, 200, twt_fixture("environment")?.replace("\"protocolVersion\":","\"capabilities\":{\"experiments\":{\"versions\":[1]}},\"protocolVersion\":"), "")?
+    let .Some(grant) = c.take() else { fail .Invalid }
+    c.answer(grant.epoch, grant.serial, 200, twt_fixture("pairing-token-response")?, "")?
+    let .Some(shell) = c.take() else { fail .Invalid }
+    c.answer(shell.epoch, shell.serial, 200, twt_fixture("shell-snapshot")?, "")?
+    let .Some(ticket) = c.take() else { fail .Invalid }
+    c.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = c.take()
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "access-secret"
+    c.wall_ms = 1752364800000i64
+    move c
+}
+
+priv fn twt_add_agent(mut c: Connection) fails { std.json.Bad, protocol.Rejection } {
+    let wire = "{\"kind\":\"sample\",\"label\":\"Sample\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":{\"models\":[{\"id\":\"example\",\"label\":\"Example\"}],\"supportsOneShot\":true,\"supportsTextOnlyOneShot\":true,\"presentationMode\":\"gui\"}}"
+    c.providers.push(agent(std.json.Cursor.new(wire))?)
+}
+
+priv fn twt_project() -> Project {
+    Project {
+        id: "project-1", name: "Project", initial: "P", path: "/repo",
+        location: r#"{"kind":"posix","path":"/repo"}"#, raw: "{}"
+    }
+}
+
+priv fn twt_thread(id: str, worktree: str, config: str) -> Thread {
+    Thread {
+        id: id.clone(), project: "project-1", title: id.clone(), provider: "sample",
+        worktree: worktree.clone(), config: config.clone(), presentation: "gui",
+        status: "idle", attention: "none", updated: "2026-07-13T00:00:00.000Z", raw: "{}"
+    }
+}
+
+priv fn twt_workspace(mut c: Connection) {
+    c.workspace.projects = [twt_project()]
+    c.workspace.threads = [
+        twt_thread("thread-1", "/repo/one", "{\"model\":\"basic\",\"effort\":\"high\",\"fast\":true}"),
+        twt_thread("thread-2", "/repo/two", "{\"model\":\"basic\",\"effort\":\"high\",\"fast\":true}")
+    ]
+}
+
+priv fn twt_base_commit() -> str { "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+priv fn twt_candidate_commit() -> str { "cccccccccccccccccccccccccccccccccccccccc" }
+priv fn twt_other_commit() -> str { "dddddddddddddddddddddddddddddddddddddddd" }
+
+priv fn twt_candidate(thread_id: str, path: str, branch: str, owner: str,
+    state: protocol.ExperimentWorktreeState) -> protocol.ExperimentCandidate {
+    protocol.ExperimentCandidate {
+        thread_id: thread_id.clone(), agent_kind: "sample", model: "basic", effort: "high",
+        fast: .Some(true), worktree_path: path.clone(), worktree_branch: branch.clone(),
+        worktree_owner_token: owner.clone(), worktree_state: state
+    }
+}
+
+priv fn twt_candidates() -> Vec<protocol.ExperimentCandidate> {
+    let list: Vec<protocol.ExperimentCandidate> = []
+    list.push(twt_candidate("thread-1", "/repo/one", "poracode/one", "experiment-1:thread-1", .Owned))
+    list.push(twt_candidate("thread-2", "/repo/two", "poracode/two", "experiment-1:thread-2", .Owned))
+    move list
+}
+
+priv fn twt_crown_user(thread_id: str) -> protocol.ExperimentCrown {
+    protocol.ExperimentCrown {
+        source: .User, thread_id: thread_id.clone(), created_at: "2026-07-13T00:01:00.000Z"
+    }
+}
+
+priv fn twt_crown_ai(thread_id: str, hash: str) -> protocol.ExperimentCrown {
+    let assessments: Vec<protocol.ExperimentAssessment> = []
+    assessments.push(protocol.ExperimentAssessment { thread_id: "thread-1", rationale: "Assessment for thread-1" })
+    assessments.push(protocol.ExperimentAssessment { thread_id: "thread-2", rationale: "Assessment for thread-2" })
+    protocol.ExperimentCrown {
+        source: .Ai, thread_id: thread_id.clone(), created_at: "2026-07-13T00:01:00.000Z",
+        rationale: "The first solution is better.", assessments,
+        comparison_mode: .Some(.Changes), model_label: "Sample · basic", snapshot_hash: hash.clone()
+    }
+}
+
+priv fn twt_experiment_with(id: str, crown: Option<protocol.ExperimentCrown>) -> protocol.Experiment {
+    protocol.Experiment {
+        id: id.clone(), project_id: "project-1", title: "Experiment", prompt: "Implement it",
+        base_branch: "main", base_commit: twt_base_commit(), candidates: twt_candidates(),
+        crown: crown.clone(), status: .Running, created_at: "2026-07-13T00:00:00.000Z",
+        updated_at: "2026-07-13T00:00:00.000Z"
+    }
+}
+
+priv fn twt_experiment(crown: Option<protocol.ExperimentCrown>) -> protocol.Experiment {
+    twt_experiment_with("experiment-1", crown)
+}
+
+priv fn twt_state_json(revision: str, experiment: protocol.Experiment) -> str {
+    let record = experiment.encode()
+    "{\"revision\":${std.json.encode(revision)},\"experiments\":{${std.json.encode(experiment.id)}:$record}}"
+}
+
+priv fn twt_seed_rev(mut c: Connection, experiment: protocol.Experiment, revision: str) -> Experiments
+    fails { std.json.Bad, protocol.Rejection } {
+    let raw = twt_state_json(revision, experiment)
+    let parsed: protocol.ExperimentState = protocol.experiment_state(raw)?
+    let x=Experiments.for_owner(c)
+    x.install_host_state(parsed)
+    move x
+}
+
+priv fn twt_seed(mut c: Connection, experiment: protocol.Experiment) -> Experiments
+    fails { std.json.Bad, protocol.Rejection } {
+    twt_seed_rev(mut c, experiment, "rev-1")?
+}
+
+priv fn twt_worktrees_json() -> str {
+    let commit = twt_base_commit()
+    "{\"result\":{\"worktrees\":[{\"path\":\"/repo/one\",\"branch\":\"poracode/one\",\"commit\":\"$commit\",\"isMain\":false},{\"path\":\"/repo/two\",\"branch\":\"poracode/two\",\"commit\":\"$commit\",\"isMain\":false}]}}"
+}
+
+priv fn twt_owner_json(owner: str) -> str {
+    let token = std.json.encode(owner)
+    "{\"result\":{\"ownerToken\":$token}}"
+}
+
+priv fn twt_git_status_json(branch: str, dirty: bool) -> str {
+    let commit = twt_base_commit()
+    let staged = "[]"
+    let unstaged = if dirty {
+        "[{\"path\":\"src/a.ts\",\"status\":\"modified\",\"staged\":false,\"insertions\":1,\"deletions\":0}]"
+    } else { "[]" }
+    let insertions: u64 = if dirty { 1 } else { 0 }
+    "{\"result\":{\"detail\":\"full\",\"isRepo\":true,\"branch\":${std.json.encode(branch)},\"headSha\":\"$commit\",\"tracking\":\"\",\"hasRemote\":false,\"remoteInfo\":null,\"ahead\":0,\"behind\":0,\"staged\":$staged,\"unstaged\":$unstaged,\"totalInsertions\":$insertions,\"totalDeletions\":0}}"
+}
+
+priv fn twt_commit_json() -> str {
+    "{\"result\":{\"hash\":\"def456\",\"message\":\"\"}}"
+}
+
+priv fn twt_push_ok() -> str { "{}" }
+
+priv fn twt_source_json(branch: Option<str>) -> str {
+    let value = if branch is .Some(name) { std.json.encode(name) } else { "null" }
+    "{\"result\":{\"sourceBranch\":$value,\"commitsAhead\":0,\"sourceAhead\":0}}"
+}
+
+priv fn twt_merge_json(merged: bool) -> str {
+    let commit = twt_candidate_commit()
+    if merged {
+        return "{\"result\":{\"merged\":true,\"fastForward\":true,\"newSourceCommit\":\"$commit\"}}"
+    }
+    "{\"result\":{\"merged\":false,\"fastForward\":false,\"newSourceCommit\":\"\",\"error\":\"conflict\"}}"
+}
+
+priv fn twt_summary_json(title: str, description: str) -> str {
+    "{\"result\":{\"title\":${std.json.encode(title)},\"description\":${std.json.encode(description)}}}"
+}
+
+priv fn twt_pr_json(number: u64, title: str) -> str {
+    let head = twt_candidate_commit()
+    "{\"result\":{\"number\":$number,\"state\":\"open\",\"headSha\":\"$head\",\"title\":${std.json.encode(title)},\"url\":\"https://example.test/example/poracode/pull/$number\",\"baseBranch\":\"main\",\"isDraft\":false,\"updatedAt\":\"2026-07-13T00:00:00.000Z\"}}"
+}
+
+priv fn twt_snapshot_data(hash: str) -> str {
+    let first = twt_candidate_commit()
+    let second = twt_other_commit()
+    "{\"hash\":${std.json.encode(hash)},\"candidates\":[{\"threadId\":\"thread-1\",\"headCommit\":\"$first\",\"files\":1,\"insertions\":1,\"deletions\":0},{\"threadId\":\"thread-2\",\"headCommit\":\"$second\",\"files\":2,\"insertions\":3,\"deletions\":1}]}"
+}
+
+priv fn twt_resolve_worktree(mut w: TrialWinner, mut c: Connection, mut x: Experiments,
+    mut j: JudgeReview) -> bool fails { std.json.Bad, protocol.Rejection } {
+    let .Some(list_req) = c.take() else { return false }
+    if list_req.operation != "procedure-call" || list_req.method != "POST" ||
+        list_req.path != "/api/git/call" { return false }
+    if protocol.call_name(list_req.body)? != "gitListWorktrees" { return false }
+    let list_payload = std.json.Cursor.new(protocol.field_json(std.json.Cursor.new(list_req.body), "payload")?)
+    if list_payload.field("projectLocation")?.field("path")?.as_str()? != "/repo" { return false }
+    if !c.accept(list_req, 200, twt_worktrees_json(), "") { return false }
+    let _ = trial_winner_update(mut w, mut c, mut x, mut j)
+    let .Some(owner_req) = c.take() else { return false }
+    if protocol.call_name(owner_req.body)? != "gitGetWorktreeOwner" { return false }
+    let owner_payload = std.json.Cursor.new(protocol.field_json(std.json.Cursor.new(owner_req.body), "payload")?)
+    if owner_payload.field("projectLocation")?.field("path")?.as_str()? != "/repo" { return false }
+    if owner_payload.field("branch")?.as_str()? != "poracode/one" { return false }
+    if !c.accept(owner_req, 200, twt_owner_json("experiment-1:thread-1"), "") { return false }
+    let _ = trial_winner_update(mut w, mut c, mut x, mut j)
+    true
+}
+
+priv fn twt_pr_summary_selection(config: Option<str>, thread_present: bool,
+    candidate_model: str, candidate_effort: str, candidate_fast: Option<bool>) -> Option<str>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = twt_conn()?
+    let j = JudgeReview.new()
+    if thread_present {
+        c.workspace.projects = [twt_project()]
+        c.workspace.threads = [
+            twt_thread("thread-1", "/repo/one", config ?? ""),
+            twt_thread("thread-2", "/repo/two", "{\"model\":\"basic\"}")
+        ]
+    } else {
+        c.workspace.projects = [twt_project()]
+        c.workspace.threads = []
+    }
+    let exp = twt_experiment(.None)
+    exp.candidates[0].model = candidate_model.clone()
+    exp.candidates[0].effort = candidate_effort.clone()
+    exp.candidates[0].fast = candidate_fast
+    let x = twt_seed(mut c, exp)?
+    let w = TrialWinner.new()
+    if !trial_winner_pr_start(mut w, mut c, x, "experiment-1", "thread-1", "") { return .None }
+    if !twt_resolve_worktree(mut w, mut c, mut x, mut j)? { return .None }
+    let .Some(status_req) = c.take() else { return .None }
+    if protocol.call_name(status_req.body)? != "getGitStatus" { return .None }
+    if !c.accept(status_req, 200, twt_git_status_json("poracode/one", false), "") { return .None }
+    if !trial_winner_update(mut w, mut c, mut x, mut j) { return .None }
+    let .Some(push_req) = c.take() else { return .None }
+    if protocol.call_name(push_req.body)? != "gitPush" { return .None }
+    if !c.accept(push_req, 200, twt_push_ok(), "") { return .None }
+    if !trial_winner_update(mut w, mut c, mut x, mut j) { return .None }
+    let .Some(summary_req) = c.take() else { return .None }
+    if protocol.call_name(summary_req.body)? != "generatePrSummary" { return .None }
+    let payload = std.json.Cursor.new(protocol.field_json(std.json.Cursor.new(summary_req.body), "payload")?)
+    .Some(protocol.field_json(payload, "selection")?)
+}
+
+priv fn twt_pr_to_create_request(mut w: TrialWinner, mut c: Connection, mut x: Experiments, mut j: JudgeReview,
+    summary_title: str, summary_body: str) -> bool fails { std.json.Bad, protocol.Rejection } {
+    if !twt_resolve_worktree(mut w, mut c, mut x, mut j)? { return false }
+    let .Some(status_req) = c.take() else { return false }
+    if protocol.call_name(status_req.body)? != "getGitStatus" { return false }
+    if !c.accept(status_req, 200, twt_git_status_json("poracode/one", false), "") { return false }
+    if !trial_winner_update(mut w, mut c, mut x, mut j) { return false }
+    let .Some(push_req) = c.take() else { return false }
+    if protocol.call_name(push_req.body)? != "gitPush" { return false }
+    if !c.accept(push_req, 200, twt_push_ok(), "") { return false }
+    if !trial_winner_update(mut w, mut c, mut x, mut j) { return false }
+    let .Some(summary_req) = c.take() else { return false }
+    if protocol.call_name(summary_req.body)? != "generatePrSummary" { return false }
+    if !c.accept(summary_req, 200, twt_summary_json(summary_title, summary_body), "") { return false }
+    if !trial_winner_update(mut w, mut c, mut x, mut j) { return false }
+    true
+}
+
+priv fn twt_merge_to_retirement(mut w: TrialWinner, mut c: Connection, mut x: Experiments,
+    mut j: JudgeReview) -> u64 fails { std.json.Bad, protocol.Rejection } {
+    if !twt_resolve_worktree(mut w, mut c, mut x, mut j)? { return 0 }
+    let .Some(status_req) = c.take() else { return 0 }
+    if protocol.call_name(status_req.body)? != "getGitStatus" { return 0 }
+    if !c.accept(status_req, 200, twt_git_status_json("poracode/one", false), "") { return 0 }
+    if !trial_winner_update(mut w, mut c, mut x, mut j) { return 0 }
+    let .Some(snapshot_intent) = trial_winner_take_intent(mut w, mut c) else { return 0 }
+    if snapshot_intent.kind != .Snapshot { return 0 }
+    if !trial_winner_complete_snapshot(mut w, mut c, mut x, snapshot_intent.id, true, twt_snapshot_data("user-hash")) { return 0 }
+    let .Some(source_req) = c.take() else { return 0 }
+    if protocol.call_name(source_req.body)? != "gitGetWorktreeSourceBranch" { return 0 }
+    if !c.accept(source_req, 200, twt_source_json(.Some("main")), "") { return 0 }
+    if !trial_winner_update(mut w, mut c, mut x, mut j) { return 0 }
+    let .Some(merge_status_req) = c.take() else { return 0 }
+    if protocol.call_name(merge_status_req.body)? != "getGitStatus" { return 0 }
+    if !c.accept(merge_status_req, 200, twt_git_status_json("poracode/one", false), "") { return 0 }
+    if !trial_winner_update(mut w, mut c, mut x, mut j) { return 0 }
+    let .Some(merge_req) = c.take() else { return 0 }
+    if protocol.call_name(merge_req.body)? != "gitMergeToSource" { return 0 }
+    if !c.accept(merge_req, 200, twt_merge_json(true), "") { return 0 }
+    if !trial_winner_update(mut w, mut c, mut x, mut j) { return 0 }
+    let .Some(retire_intent) = trial_winner_take_intent(mut w, mut c) else { return 0 }
+    if retire_intent.kind != .Retire { return 0 }
+    retire_intent.id
+}
+
+test "commits dirty winner changes before merging and removes all candidate resources" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    let x = twt_seed(mut c, twt_experiment(.Some(twt_crown_user("thread-1"))))?
+    let w = TrialWinner.new()
+    assert trial_winner_merge_start(mut w, mut c, x, "experiment-1")
+    assert twt_resolve_worktree(mut w, mut c, mut x, mut j)?
+    let .Some(status_req) = c.take() else { assert false; return }
+    assert protocol.call_name(status_req.body)? == "getGitStatus"
+    let status_payload = std.json.Cursor.new(protocol.field_json(std.json.Cursor.new(status_req.body), "payload")?)
+    assert status_payload.field("projectLocation")?.field("path")?.as_str()? == "/repo/one"
+    assert c.accept(status_req, 200, twt_git_status_json("poracode/one", true), "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    let .Some(commit_req) = c.take() else { assert false; return }
+    assert protocol.call_name(commit_req.body)? == "gitCommit"
+    let commit_payload = std.json.Cursor.new(protocol.field_json(std.json.Cursor.new(commit_req.body), "payload")?)
+    assert commit_payload.field("projectLocation")?.field("path")?.as_str()? == "/repo/one"
+    assert commit_payload.field("message")?.as_str()? == "chore: apply experiment winner"
+    assert commit_payload.field("addAll")?.as_bool()? == true
+    assert c.accept(commit_req, 200, twt_commit_json(), "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    let .Some(snapshot_intent) = trial_winner_take_intent(mut w, mut c) else { assert false; return }
+    assert snapshot_intent.kind == .Snapshot && snapshot_intent.operation == "captureExperimentSnapshot"
+    let envelope = std.json.Cursor.new(snapshot_intent.body)
+    assert envelope.field("name")?.as_str()? == "captureExperimentSnapshot"
+    let snapshot_payload = envelope.field("payload")?
+    assert snapshot_payload.field("experimentId")?.as_str()? == "experiment-1"
+    assert snapshot_payload.field("candidates")?.index(0)?.field("branch")?.as_str()? == "poracode/one"
+    assert trial_winner_complete_snapshot(mut w, mut c, mut x, snapshot_intent.id, true, twt_snapshot_data("user-hash"))
+    let .Some(source_req) = c.take() else { assert false; return }
+    assert protocol.call_name(source_req.body)? == "gitGetWorktreeSourceBranch"
+    let source_payload = std.json.Cursor.new(protocol.field_json(std.json.Cursor.new(source_req.body), "payload")?)
+    assert source_payload.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert source_payload.field("branch")?.as_str()? == "poracode/one"
+    assert c.accept(source_req, 200, twt_source_json(.Some("main")), "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    let .Some(merge_status_req) = c.take() else { assert false; return }
+    assert protocol.call_name(merge_status_req.body)? == "getGitStatus"
+    let merge_status_payload = std.json.Cursor.new(protocol.field_json(std.json.Cursor.new(merge_status_req.body), "payload")?)
+    assert merge_status_payload.field("projectLocation")?.field("path")?.as_str()? == "/repo/one"
+    assert c.accept(merge_status_req, 200, twt_git_status_json("poracode/one", true), "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    let .Some(merge_req) = c.take() else { assert false; return }
+    assert protocol.call_name(merge_req.body)? == "gitMergeToSource"
+    let merge_payload = std.json.Cursor.new(protocol.field_json(std.json.Cursor.new(merge_req.body), "payload")?)
+    assert merge_payload.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert merge_payload.field("worktreeLocation")?.field("path")?.as_str()? == "/repo/one"
+    assert merge_payload.field("worktreeBranch")?.as_str()? == "poracode/one"
+    assert merge_payload.field("sourceBranch")?.as_str()? == "main"
+    assert merge_payload.field("expectedWorktreeCommit")?.as_str()? == twt_candidate_commit()
+    assert c.accept(merge_req, 200, twt_merge_json(true), "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    let .Some(retire_intent) = trial_winner_take_intent(mut w, mut c) else { assert false; return }
+    assert retire_intent.kind == .Retire && retire_intent.candidates.len() == 2
+    assert retire_intent.project_id == "project-1" && retire_intent.project_location.contains("/repo")
+    assert retire_intent.candidates[0].thread_id == "thread-1"
+    assert retire_intent.candidates[0].worktree_branch == "poracode/one"
+    assert retire_intent.candidates[0].worktree_owner_token == "experiment-1:thread-1"
+    assert retire_intent.candidates[0].worktree_path == "/repo/one"
+    assert retire_intent.candidates[1].thread_id == "thread-2"
+    assert retire_intent.candidates[1].worktree_branch == "poracode/two"
+    let results: Vec<TrialWinnerRetirementResult> = [
+        TrialWinnerRetirementResult { thread_id: "thread-1", removed: true },
+        TrialWinnerRetirementResult { thread_id: "thread-2", removed: true }
+    ]
+    assert trial_winner_complete_retirement(mut w, mut c, mut x, retire_intent.id, results, 1752364800000i64)
+    let .Some(command_req) = c.take() else { assert false; return }
+    assert command_req.operation == "experiment-command" && command_req.method == "POST"
+    assert command_req.path == "/api/experiments/experiment-1/command"
+    let command = std.json.Cursor.new(command_req.body)
+    assert command.field("kind")?.as_str()? == "replace"
+    assert command.field("revision")?.as_str()? == "rev-1"
+    let record = command.field("record")?
+    assert record.field("status")?.as_str()? == "decided"
+    assert record.field("winnerThreadId")?.as_str()? == "thread-1"
+    let candidates = record.field("candidates")?
+    assert candidates.index(0)?.field("worktreeState")?.as_str()? == "removed"
+    assert candidates.index(0)?.get_field("worktreePath")?.is_none()
+    assert candidates.index(1)?.field("worktreeState")?.as_str()? == "removed"
+    let rows = command.field("rows")?
+    assert rows.index(0)?.field("threadId")?.as_str()? == "thread-1"
+    assert rows.index(0)?.field("retire")?.as_str()? == "done"
+    assert rows.index(1)?.field("threadId")?.as_str()? == "thread-2"
+    assert c.accept(command_req, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    assert w.succeeded && w.completed && !w.active && w.phase == .Done
+    assert w.winner_thread_id == "thread-1" && w.merged_source_branch == "main"
+    assert w.cleaned_thread_ids.len() == 2
+    assert w.cleaned_thread_ids[0] == "thread-1" && w.cleaned_thread_ids[1] == "thread-2"
+    assert w.cleanup_complete
+    let .Some(record) = x.record("experiment-1") else { assert false; return }
+    assert record.status == .Decided && record.winner_thread_id == "thread-1"
+    assert record.candidates[0].worktree_state == .Removed
+    assert record.candidates[1].worktree_state == .Removed
+    assert x.revision == "rev-2"
+    let .Some(refresh_intent) = trial_winner_take_intent(mut w, mut c) else { assert false; return }
+    assert refresh_intent.kind == .RefreshGit
+    assert c.take().is_none()
+}

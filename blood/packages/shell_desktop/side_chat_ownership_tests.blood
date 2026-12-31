@@ -1,0 +1,53 @@
+namespace shell_desktop
+
+test "sideChatOwnershipStorage starts empty, persists bootstraps/selections/disposals, refuses unknown versions and reports write failures" {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let parent = std.path.resolve("../tmp/blood")?
+        let area = std.test.TempDir.new_in(parent, "side-chat-own-")?
+        defer { std.test.TempDir.close_quiet(move area) }
+
+        let path = area.join("ownership.json")?
+        let initial = side_chat_ownership_load(path)?
+        assert initial.version == 1 && initial.entries_json == "[]" && initial.disposing_json == "[]"
+
+        // Persists bootstrap shape and unsent selection segments across restart.
+        let entries = "[{\"bootstrap\":{\"id\":\"entry\",\"prompt\":\"quote\\n\\nquestion\",\"segments\":[{\"kind\":\"text\",\"content\":\"quote\",\"selection\":true}]}}]"
+        side_chat_ownership_save(path, SideChatOwnershipState {
+            version: 1, entries_json: entries.clone(), disposing_json: "[]"
+        })?
+        let reloaded = side_chat_ownership_load(path)?
+        assert reloaded.entries_json == entries && reloaded.disposing_json == "[]"
+
+        // Preserves disposal records until replaced.
+        let disposing = "[{\"id\":\"child\",\"parentThreadId\":\"parent\"}]"
+        side_chat_ownership_save(path, SideChatOwnershipState {
+            version: 1, entries_json: entries, disposing_json: disposing.clone()
+        })?
+        assert side_chat_ownership_load(path)?.disposing_json == disposing
+        side_chat_ownership_save(path, SideChatOwnershipState {})?
+        assert side_chat_ownership_load(path)?.disposing_json == "[]"
+
+        // Refuses an unknown version without overwriting the existing file.
+        let unknown_path = area.join("unknown.json")?
+        let legacy = "{\"version\":0,\"entries\":[]}"
+        std.sys.Fs.write_atomic(unknown_path, legacy)?
+        let rejected = false
+        let _ = side_chat_ownership_load(unknown_path) catch {
+            SideChatOwnershipError.InvalidSchema => { rejected = true; SideChatOwnershipState {} }
+            _ => ?
+        }
+        assert rejected
+        assert std.sys.Fs.read_text(unknown_path)? == legacy
+
+        // Reports write failure when parent path is a regular file.
+        let blocker = area.join("file")?
+        std.sys.Fs.write_atomic(blocker, "not a directory")?
+        let failed = false
+        side_chat_ownership_save(local_path(blocker, "ownership.json"), SideChatOwnershipState {}) catch {
+            SideChatOwnershipError.IoFailed => { failed = true }
+            _ => ?
+        }
+        assert failed
+    }
+}

@@ -1,0 +1,372 @@
+namespace ui_app
+
+/// A floating action casts a contact and an ambient shadow. Fit the
+/// available neutral ink to the CSS shadow over this page in display RGB.
+// UPSTREAM(blood/shadow-ink): floating_shadow projects two measured CSS layers onto the alpha-only quad API.
+fn floating_shadow(style:ui.Style,t:poraui.theme.Theme,contact:bool) -> ui.Style {
+    let layers=protocol.theme_effects(.MobilePwa,t.is_dark())
+    let p=protocol.theme_paint(.MobilePwa,t.is_dark())
+    let cast=if contact {layers.contact} else {layers.ambient}
+    let ink=if contact {p.floating_shadow_contact} else {p.floating_shadow_ambient}
+    let rgb=packed_channels(poraui.core.rgba32(ink))
+    let bg=packed_channels(t.background)
+    let total=bg.r.to_f32()+bg.g.to_f32()+bg.b.to_f32()
+    let pigment=rgb.r.to_f32()+rgb.g.to_f32()+rgb.b.to_f32()
+    let scale=if total>0.0 {std.f32.clamp(1.0-pigment/total,0.0,1.0)} else {1.0}
+    ui.Style {shadow_alpha:cast.alpha*scale,shadow_dy:cast.dy,shadow_blur:cast.blur,..style}
+}
+
+/// A glass circle retains its Blood hit area, ink, border and interaction
+/// styles. Its browser host can cast the two CSS shadows behind this owner.
+// UPSTREAM(blood/shadow-ink): Expose the glass owner to the browser compositor without inventing a second button.
+pub fn floating_circle(tree:ui.engine.Decl,id:ui.Id) -> bool {
+    let .Some(child)=tree.find(id) else {return false}
+    let parent=tree.parent[child.to_u64()].to_u64()
+    if parent>=child.to_u64() || tree.id[parent].child("action")!=id {return false}
+    tree.find(tree.id[parent].child("circle-ink")).is_some()
+}
+
+/// One elevation policy for modal, menu and hover surfaces. The browser
+/// composites a separate black overlay in display space. Native blends
+/// directly into a linear color attachment, so resolve its opacity there.
+priv fn resolved_elevation(s:Model,shadow:protocol.ThemeShadow) -> poraui.theme.Elevation {
+    let opacity=if s.surface==.Browser || shadow.alpha<=0.0 {shadow.alpha}
+        else {poraui.for_blend(poraui.core.with_alpha(poraui.core.rgba32(s.appearance_ui.css.view().paint.black),shadow.alpha),s.theme.background).a}
+    poraui.theme.Elevation {y:shadow.dy,blur:shadow.blur,opacity}
+}
+
+priv fn elevation_style(s:Model,style:ui.Style,shadow:protocol.ThemeShadow) -> ui.Style {
+    let drop=resolved_elevation(s,shadow)
+    ui.Style {shadow_alpha:drop.opacity,shadow_blur:drop.blur,shadow_dy:drop.y,..style}
+}
+
+/// The rounded-box GPU approximation assumes infinite straight edges.
+/// For a soft shadow much wider than its corner, use the rectangular
+/// Gaussian integral on the empty placement group. It has the same
+priv fn shadow_poly_erf(x:f32) -> f32 {
+    let ax=std.f32.abs(x)
+    let t=1.0/(1.0+0.3275911*ax)
+    let poly=t*(0.254829592+t*(-0.284496736+t*(1.421413741+t*(-1.453152027+t*1.061405429))))
+    let r=1.0-poly*std.f32.exp(-(ax*ax))
+    if x<0.0 {-r} else {r}
+}
+
+priv fn shadow_box_peak(w:f32,h:f32,py:f32,blur:f32,dy:f32) -> f32 {
+    let s=std.f32.max(blur*0.5,0.5)
+    let inv_s=1.0/(1.41421356*s)
+    let hx=w*0.5
+    let hy=h*0.5
+    let gx=shadow_poly_erf(hx*inv_s)
+    let dy_abs=std.f32.abs(py-dy-hy)
+    let gy=0.5*(shadow_poly_erf((hy-dy_abs)*inv_s)+shadow_poly_erf((hy+dy_abs)*inv_s))
+    std.f32.clamp(gx*gy,0.0,1.0)
+}
+
+/// The rounded-box GPU approximation assumes infinite straight edges.
+/// Blood 0.0.28 also masks box shadows inside the casting quad's own
+/// fill_cov, so a full-size sharp caster clips rounded corners. Cast wide
+/// popover shadows from a sharp sibling rect strictly inset inside the
+/// rounded corner arc (a >= r*(1 - 1/sqrt(2))) with exact Gaussian peak
+/// alpha compensation so corners stay unclipped and exterior shadows match.
+// UPSTREAM(blood/rounded-shadow): detach the wide kernel on nonblocking floating layers.
+priv fn detached_popover_shadow(s:Model,mut v:ui.View<Msg>,key:str,spec:poraui.Popover,radius:f32) -> bool {
+    let shadow=s.appearance_ui.css.view().effects.popover
+    if radius<=0.0 || shadow.blur<radius*2.0 || spec.height<=0.0 {return false}
+    let box=spec.resolve(ui.Size {w:v.width(),h:v.height()},v.rtl())
+    let a=std.f32.ceil(radius*0.30*2.0)*0.5
+    let w2=box.w-2.0*a
+    let h2=box.h-2.0*a
+    if w2<=1.0 || h2<=1.0 {return false}
+    let s0=shadow_box_peak(box.w,box.h,box.h+1.0,shadow.blur,shadow.dy)
+    let s1=shadow_box_peak(w2,h2,box.h+1.0-a,shadow.blur,shadow.dy)
+    let alpha=if s1>0.001 {std.f32.min(1.0,shadow.alpha*(s0/s1))} else {shadow.alpha}
+    let adjusted=protocol.ThemeShadow {alpha,..shadow}
+    let layer=ui.Style {overlay:true,blocks_input:false}
+    let caster=elevation_style(s,ui.Style {bg:.Some(ui.Color.clear()),..layer},adjusted)
+    let pad=ui.Insets {left:box.x+a,top:box.y+a}
+    v.stack_at(key,4,ui.Box {w:.Fill,h:.Fill,pad,style:v.style(layer)}) {mut v=>
+        v.decorative()
+        v.rect("caster",ui.Box {w:.Fixed(w2),h:.Fixed(h2),style:v.style(caster)})
+    }
+    true
+}
+
+priv fn popover_elevation(s:Model,detached:bool) -> Option<poraui.theme.Elevation> {
+    if detached {.Some(poraui.theme.Elevation {})}
+    else {.Some(resolved_elevation(s,s.appearance_ui.css.view().effects.popover))}
+}
+
+fn app_popover(s:Model,mut v:ui.View<Msg>,key:str,t:poraui.theme.Theme,spec:poraui.Popover,
+    move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+    let ft=floating_theme(s,t)
+    let detached=detached_popover_shadow(s,mut v,key,spec,ft.capped(ft.radius*3.0))
+    let popup=poraui.Popover {elevation:popover_elevation(s,detached),..spec}
+    poraui.popover(mut v,key,ft,popup,move dismiss,body)
+}
+
+fn app_hover_card(s:Model,mut v:ui.View<Msg>,key:str,t:poraui.theme.Theme,spec:poraui.Popover,
+    move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+    let ft=floating_theme(s,t)
+    let detached=detached_popover_shadow(s,mut v,key,spec,ft.capped(ft.radius*3.0))
+    let popup=poraui.Popover {elevation:popover_elevation(s,detached),..spec}
+    poraui.hover_card(mut v,key,ft,popup,move dismiss,body)
+}
+
+// A frosted quad and its tint share the same rounded edge. Keep the
+// native filter inside the tint's solid interior until the Metal shader
+// accounts for coverage only once. The visible bounds are unchanged.
+// UPSTREAM(blood/frost-coverage): inset_frost limits the second coverage pass to the panel interior.
+priv fn inset_frost(s:Model,mut v:ui.View<Msg>,spec:poraui.Popover) {
+    let box=spec.resolve(ui.Size {w:v.width(),h:v.height()},v.rtl())
+    let pixel=1.0/std.f32.max(s.pixel_scale,1.0)
+    if box.w<=2.0*pixel || box.h<=2.0*pixel {return}
+    let clear=ui.Color.clear()
+    let inset=ui.Insets {left:box.x+pixel,top:box.y+pixel}
+    let layer=ui.Style {overlay:true,blocks_input:false}
+    v.stack_at("rail-tip",3,ui.Box {w:.Fill,h:.Fill,pad:inset,style:v.style(layer)}) {mut v=>
+        v.decorative()
+        let radius=std.f32.max(0.0,s.appearance_ui.css.view().metrics.popover_radius-pixel)
+        let material=ui.Style {frost:1.0,radius,bg:.Some(clear),..layer}
+        v.rect("inside",ui.Box {w:.Fixed(box.w-2.0*pixel),h:.Fixed(box.h-2.0*pixel),style:v.style(material)})
+    }
+}
+
+/// Tooltip is a nonblocking overlay. Keep it independent of the rail's
+/// hit areas even at the bottom of the window, where the trigger and the
+/// overlay can have different vertical centers.
+fn sidebar_tooltip(s:Model,mut v:ui.View<Msg>,key:str,anchor:ui.Rect,t:poraui.theme.Theme) {
+    let message=s.catalog.text(key)
+    if message.is_empty() {return}
+    let m=s.appearance_ui.css.view().metrics
+    let label=m.tooltip_label
+    let pad=m.tooltip_inset
+    let face=ui.Font {size_pt:label.size,face:ui.FACE_REGULAR,explicit_face:true,
+        letter_spacing:label.tracking,line_height:label.line_height}
+    let limit=std.f32.min(m.tooltip_limit,std.f32.max(1.0,v.width()-2.0*pad))
+    let natural=advance(s,mut v,message,face)+2.0*pad
+    let width=std.f32.min(limit,std.f32.ceil(natural*64.0)/64.0)
+    let lines=if natural<=limit {1u64} else {wrapped_label_lines(s,mut v,message,face,width-2.0*pad)}
+    let content:ui.Sizing=if lines==1 {.Hug} else {.Fill}
+    let height=label.line_height*lines.to_f32()+2.0*pad
+    let base_spec=poraui.Popover {
+        anchor,placement:.Right,offset:3.0,width,height,padding:pad,viewport_inset:label.size,dismiss_outside:false
+    }
+    let paint=tooltip_paint(s,t)
+    let colors=poraui.theme.Theme {overlay:paint,overlay_hairline:paint,..popover_theme(s,t)}
+    let native_frost=s.surface!=.Browser && s.platform=="darwin"
+    let detached=detached_popover_shadow(s,mut v,"rail-tip",base_spec,colors.capped(colors.radius*3.0))
+    if native_frost {inset_frost(s,mut v,base_spec)}
+    let spec=poraui.Popover {elevation:popover_elevation(s,detached),..base_spec}
+    poraui.hover_card(mut v,"rail-tip",colors,spec,Msg.RailHint(.Dismiss)) {mut v=>
+        if v.decl.find(v.scope_id()) is .Some(index) {
+            let at=index.to_u64()
+            let face_style=v.decl.styles[v.decl.style[at].to_u64()]
+            v.decl.style[at]=v.decl.intern_style(index,ui.Style {
+                frost:if native_frost {0.0} else {1.0},border:.None,border_w:0.0,..face_style
+            })
+        }
+        poraui.text(mut v,"text",message,t,poraui.Text {
+            size:label.size,line_height:label.line_height,face:ui.FACE_REGULAR,width:content
+        })
+    }
+}
+
+fn app_drawer(s:Model,mut v:ui.View<Msg>,key:str,side:poraui.DrawerSide,
+    spec:poraui.Panel,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+    let t=drawer_theme(s)
+    let panel=poraui.Panel {display_scrim:s.surface==.Browser,..spec}
+    poraui.drawer(mut v,key,"",side,t,panel,move dismiss,body)
+}
+
+pub fn compact_layer(s: Model, mut v: ui.View<Msg>, key: str, title: view str, t: poraui.theme.Theme,
+    spec: poraui.Panel, sheet: bool, move dismiss: Msg, body: (mut ui.View<Msg>) -> ()) {
+    compact_panel(s,mut v,key,title,"",t,spec,sheet,.Default,false,move dismiss,body)
+}
+
+pub fn media_layer(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:poraui.theme.Theme,
+    move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+    let spec=poraui.Panel {gap:0.0,padding:0.0,dismiss_outside:false,close_button:false}
+    compact_panel(s,mut v,key,title,"",t,spec,false,.Default,false,move dismiss,body,true)
+}
+
+/// Compact swipe-to-dismiss bottom sheets and full-viewport stacked media overlays.
+priv fn compact_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,description:view str,t:poraui.theme.Theme,
+    spec:poraui.Panel,sheet:bool,tone:poraui.core.Color,locked:bool,move dismiss:Msg,body:(mut ui.View<Msg>)->(),
+    media:bool=false) {
+    let m=control_metrics(s,v.width())
+    let p=s.appearance_ui.css.view().paint
+    let drawer=sheet && spec.backdrop==.Blur
+    let edge=if sheet {m.sheet_px} else {0.0}
+    let backdrop=if sheet && !drawer {poraui.core.rgba32(p.sheet_backdrop)} else {t.backdrop}
+    let fill=if sheet {if drawer {t.overlay} else {poraui.core.rgba32(p.m_sheet_surface)}} else {t.overlay}
+    let h = std.f32.max(1.0, std.f32.min(v.height() - edge, if sheet { spec.height } else { v.height() }))
+    let scrim = ui.Style { overlay: true, blocks_input: true, bg: .Some(poraui.ink(backdrop)), frost: if drawer { 1.0 } else { 0.0 } }
+    let motion = ui.Style {
+        overlay: true, fade_enter: true, fade_exit: true, enter_dy: if sheet { 24.0 } else { 0.0 }
+        transition: .Curve(motion.MORPH.enter)
+    }
+    let box = ui.Style {
+        overlay: true, blocks_input: true, clip_children: true
+        bg: .Some(poraui.ink(fill))
+        border: if sheet {.Some(poraui.ink(css_over(fill,poraui.core.rgba32(p.sheet_edge))))} else {.None}
+        border_w: if sheet {m.sheet_border} else {0.0}
+        // A sheet meets the viewport at the bottom, including while
+        // swiping. Only the two free corners should expose the backdrop.
+        radii:if sheet {.Some(ui.CornerRadii {tl:m.sheet_radius,tr:m.sheet_radius,bl:0.0,br:0.0})} else {.None}
+    }
+    v.stack_at(key, 0, ui.Box { h: .Fill, style: v.style(scrim) }) { mut v =>
+        if sheet && spec.dismiss_outside {
+            let clear = ui.Color.clear()
+            let hit = ui.Style {
+                color: .Some(clear), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero()
+            }
+            v.button_box("backdrop", s.catalog.text("Dismiss"), .Fill, .Fill, v.style(hit), dismiss.clone())
+        }
+    }
+    v.stack(key, ui.Box { h: .Fill, style: v.style(motion) }) { mut v =>
+        v.col("place", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            if media {
+                v.stack("panel",ui.Box {h:.Fill,style:v.style(box)}) {mut v=>
+                    v.describe_dialog()
+                    let id=v.scope_id()
+                    label_control(mut v,id,title)
+                    v.key(.Escape,ui.Mods {},dismiss.clone())
+                    body(mut v)
+                }
+                return
+            }
+            let pad = if sheet {ui.Insets {left:m.sheet_px,right:m.sheet_px,top:m.sheet_py+m.sheet_border,bottom:m.sheet_bottom}}
+                else {ui.Insets.xy(m.modal_px,m.modal_py)}
+            let panel_style = if sheet {elevation_style(s,box,s.appearance_ui.css.view().effects.sheet)} else {box}
+            v.col("panel", ui.Box { h: .Fixed(h), pad, gap: spec.gap, style: v.style(panel_style) }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape,ui.Mods {},if locked {Msg.LockedDialog} else {dismiss.clone()})
+                if sheet {
+                    let header=compact_header_size(m)
+                    let inset=std.f32.max(0.0,m.sheet_caption_x-m.sheet_px)
+                    v.col("title", ui.Box { h: .Fixed(header), align: .Center, pad: ui.Insets.xy(inset,0.0) }) { mut v =>
+                        // The touch gesture is an alternative to Escape and
+                        // outside dismissal. Expose the title as a heading.
+                        v.stack("header",ui.Box {h:.Fill}) {mut v=>
+                            v.col("caption",ui.Box {h:.Fill,align:.Center}) {mut v=>
+                                let slack=std.f32.max(0.0,(m.sheet_grabber-m.sheet_knob_h)*0.5)
+                                v.spacer("top", .Hug, .Fixed(slack))
+                                let handle=ui.Style {bg:.Some(poraui.ink(css_over(fill,poraui.core.rgba32(p.sheet_handle)))),radius:m.sheet_knob_h*0.5}
+                                v.row("handle",ui.Box {h:.Fixed(m.sheet_knob_h),w:.Fixed(m.sheet_knob_w),style:v.style(handle)}) {mut _v=>}
+                                v.spacer("after",.Hug,.Fixed(slack+m.sheet_caption_top))
+                                let caption=ui.Font {size_pt:m.sheet_title.size,line_height:m.sheet_title.line_height,
+                                    letter_spacing:m.sheet_title.tracking,trim_line_height:false,face:ui.FACE_SEMIBOLD,explicit_face:true}
+                                v.text_box("text",title,.Fill,.Fixed(m.sheet_title.line_height),
+                                    v.style(ui.Style {font:caption,color:.Some(poraui.ink(t.foreground))}))
+                                v.describe_heading()
+                            }
+                            v.row("grip",ui.Box {h:.Fill}) {mut v=>
+                                v.on_drag { drag =>
+                                    if drag.kind == .End && drag.y - drag.start_y > 64.0 { return .Some(dismiss.clone()) }
+                                    .None
+                                }
+                                v.decorative()
+                            }
+                        }
+                    }
+                } else {
+                    dialog_heading(s,mut v,title,description,t,spec,tone,dismiss.clone(),locked)
+                }
+                body(mut v)
+            }
+        }
+    }
+}
+
+priv fn content_fill(s: Model) -> poraui.core.RgbaColor {
+    poraui.core.rgba32(s.appearance_ui.css.view().paint.content_surface_fill)
+}
+
+/// The renderer draws the translucent hairline border on top of the surface fill.
+priv fn content_edge(s: Model) -> poraui.core.RgbaColor {
+    css_over(content_fill(s), poraui.core.rgba32(s.appearance_ui.css.view().paint.hairline_soft))
+}
+
+priv fn content_surface_style(s: Model, base: ui.Style) -> ui.Style {
+    let m = s.appearance_ui.css.view().metrics
+    ui.Style {
+        bg: .Some(poraui.ink(content_fill(s))), radius: m.card_radius,
+        border: .Some(poraui.ink(content_edge(s))), border_w: m.card_border,
+        shadow_blur: 0.0, shadow_dy: 0.0, shadow_alpha: 0.0, ..base
+    }
+}
+
+@derive(Copy,Eq)
+enum ComposerFrame { Standalone, Draft, Reply }
+
+/// The standalone composer is a content surface. Inside the home bubble
+/// the draft field is translucent. The thread bubble owns its own edge.
+fn composer_frame(s:Model,mut v:ui.View<Msg>,frame:ComposerFrame) -> ui.Style {
+    let p=s.appearance_ui.css.view().paint
+    let m=s.appearance_ui.css.view().metrics
+    let base=content_surface_style(s,ui.Style {})
+    if frame==.Standalone {
+        base.bg=.Some(poraui.ink(app_composer_color(s)))
+        return base
+    }
+    let draft=frame==.Draft
+    let surface=control_ground(mut v,poraui.core.rgba32(p.content_background))
+    let fill=css_over(surface,poraui.core.rgba32(if draft {p.composer_editor_fill} else {p.composer_reply_fill}))
+    let border=css_over(fill,poraui.core.rgba32(if draft {p.composer_editor_edge} else {p.composer_reply_edge}))
+    ui.Style {
+        bg:.Some(poraui.ink(fill)),border:.Some(poraui.ink(border))
+        radius:if draft {m.composer_draft_radius} else {m.composer_reply_radius}
+        border_w:if draft {m.composer_draft_edge} else {m.composer_reply_edge},..base
+    }
+}
+
+/// Renderer borders live inside the CSS border-box. Blood strokes do not consume layout space,
+/// so add the frame width to the content inset to preserve CSS geometry.
+priv fn content_inset(box: ui.Box, border: f32) -> ui.Insets {
+    ui.Insets {
+        left: box.pad.left + border, right: box.pad.right + border,
+        top: box.pad.top + border, bottom: box.pad.bottom + border
+    }
+}
+
+/// In-flow 8px Soft hairline content panel. Callers own padding, layout and interaction.
+pub fn content_panel(s: Model, mut v: ui.View<Msg>, key: str, layout: ui.Box, body: (mut ui.View<Msg>) -> ()) {
+    let base = v.lookup_style(layout.style)
+    let style = content_surface_style(s, base)
+    let pad = content_inset(layout, s.appearance_ui.css.view().metrics.card_border)
+    v.col(key, ui.Box { style: v.style(style), pad, ..layout }) { mut v => body(mut v) }
+}
+
+/// Standalone compact row sharing the content panel material; differs in layout only.
+pub fn content_row(s: Model, mut v: ui.View<Msg>, key: str, layout: ui.Box, body: (mut ui.View<Msg>) -> ()) {
+    let base = v.lookup_style(layout.style)
+    let style = content_surface_style(s, base)
+    let pad = content_inset(layout, s.appearance_ui.css.view().metrics.card_border)
+    v.row(key, ui.Box { style: v.style(style), pad, ..layout }) { mut v => body(mut v) }
+}
+
+/// Grouped rows in one Soft hairline frame. Add content_divider between adjacent rows.
+pub fn content_group(s: Model, mut v: ui.View<Msg>, key: str, layout: ui.Box, body: (mut ui.View<Msg>) -> ()) {
+    let base = v.lookup_style(layout.style)
+    let style = content_surface_style(s, base)
+    let pad = content_inset(layout, s.appearance_ui.css.view().metrics.card_border)
+    v.col(key, ui.Box { gap: 0.0, style: v.style(style), pad, ..layout }) { mut v => body(mut v) }
+}
+
+/// One-pixel internal divider for a content group, sharing the soft edge tone.
+pub fn content_divider(s: Model, mut v: ui.View<Msg>, key: str) {
+    let m = s.appearance_ui.css.view().metrics
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed(m.group_divider), style: v.style(ui.Style { bg: .Some(poraui.ink(content_edge(s))) }) })
+}
+
+test "empty frame stroke count stays bounded at phone, desktop and ultrawide sizes" {
+    let edge=page_theme(new(.Desktop,true)).muted
+    for width in [344.0f32,520.0,1440.0,3840.0] {
+        let ctx=ui.canvas.Ctx.new(ui.Rect.new(0.0,0.0,width,152.0),0)
+        empty_dashed_border(mut ctx,width,152.0,edge,8.0,1.0)
+        assert ctx.len()==8 && ctx.dropped()==0
+    }
+    let ctx=ui.canvas.Ctx.new(ui.Rect.new(0.0,0.0,0.0,0.0),0)
+    empty_dashed_border(mut ctx,0.0,0.0,edge,8.0,1.0)
+    assert ctx.len()==0 && ctx.dropped()==0
+}

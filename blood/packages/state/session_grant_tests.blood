@@ -1,0 +1,105 @@
+namespace state
+
+priv fn saved_browser_session() -> str {
+    let claim=protocol.Tokens {
+        access:"access-first",expires:"2030-01-01T00:00:00Z",refresh:"rotate-first"
+        session_id:"one",scopes:["session:read","session:operate","projects:manage"]
+    }
+    protocol.session_document("https://example.test/tunnels/a","desktop-fixture-001",claim,
+        protocol.scope_bit("session:read")|protocol.scope_bit("session:operate"))
+}
+
+priv fn fresh_browser_connection() -> Connection needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    let c=Connection.new()
+    c.nonce="new-document"
+    assert c.install_contract(std.sys.Fs.read_text("contracts/v3.schema")?)
+    move c
+}
+
+test "restoring a sealed session rediscovers the owner without credentials before reading a fresh snapshot" {
+    let c=provide {std.sys.Host} {fresh_browser_connection()?}
+    let saved=saved_browser_session()
+    assert c.resume_session(saved)
+    assert c.host_id.is_empty() && c.workspace.threads.is_empty() && c.cursor==0 && c.scopes==0
+    assert !c.resume_session(saved) && c.session_document().is_empty()
+    let .Some(info)=c.take() else {assert false;return}
+    assert info.endpoint=="https://example.test/tunnels/a" && info.operation=="environment"
+    assert info.bearer.is_empty() && info.body.is_empty()
+    assert c.accept(info,404,"","")
+    let .Some(legacy)=c.take() else {assert false;return}
+    assert legacy.bearer.is_empty() && legacy.operation=="environment-legacy" && legacy.body.is_empty()
+    let environment=provide {std.sys.Host} {read_case("environment")?}
+    assert c.accept(legacy,200,environment,"")
+    assert c.phase==.Synchronizing && c.workspace.threads.is_empty() && c.nonce=="new-document"
+    assert c.host_id=="desktop-fixture-001" && !c.permits("project-command")
+    let .Some(snapshot)=c.take() else {assert false;return}
+    assert snapshot.operation=="shell-snapshot" && snapshot.bearer=="access-first"
+    let catalog=provide {std.sys.Host} {read_case("shell-snapshot")?}
+    assert c.accept(snapshot,200,catalog,"")
+    assert c.workspace.threads.len()==1 && c.cursor==42 && c.session_document()==saved
+    assert !saved.contains("thread-fixture") && !saved.contains("new-document") && !saved.contains("projects:manage")
+}
+
+test "a deployment replaced under the same URL sees no saved token or authorized requests" {
+    let c=provide {std.sys.Host} {fresh_browser_connection()?}
+    let saved=saved_browser_session()
+    assert c.resume_session(saved)
+    let .Some(info)=c.take() else {assert false;return}
+    let environment=provide {std.sys.Host} {read_case("environment")?}
+    assert !c.accept(info,200,environment.replace("desktop-fixture-001","other-owner"),"")
+    assert c.phase==.Refused && c.scopes==0 && c.grant.access.is_empty()
+    assert c.resuming.is_none() && c.session_document().is_empty() && c.take().is_none()
+    assert !c.resume_session(saved)
+}
+
+test "a refreshed sibling tab can settle one pending rotation without widening grants or switching accounts" {
+    let c=provide {std.sys.Host} {fresh_browser_connection()?}
+    let saved=saved_browser_session()
+    assert c.resume_session(saved)
+    let .Some(info)=c.take() else {assert false;return}
+    let environment=provide {std.sys.Host} {read_case("environment")?}
+    assert c.accept(info,200,environment,"")
+    let .Some(snapshot)=c.take() else {assert false;return}
+    assert c.accept(snapshot,401,"{}","")
+    let .Some(rotation)=c.take() else {assert false;return}
+    assert rotation.operation=="token-exchange" && rotation.body.contains("rotate-first")
+    let newer=saved.replace("access-first","access-next").replace("rotate-first","rotate-next")
+    let serial=rotation.serial
+    assert !c.adopt_rotation(c.epoch,serial+1,newer)
+    assert !c.adopt_rotation(c.epoch+1,serial,newer)
+    for wrong in [saved,newer.replace("one","another"),newer.replace("tunnels/a","other"),
+        newer.replace("desktop-fixture-001","another-owner"),newer.replace("session:","unknown:")] {
+        assert !c.adopt_rotation(c.epoch,serial,wrong)
+    }
+    assert c.adopt_rotation(c.epoch,serial,newer.replace("\"session:operate\"","\"projects:manage\""))
+    assert !c.adopt_rotation(c.epoch,serial,newer)
+    assert c.scopes==protocol.scope_bit("session:read") && c.grant.refresh=="rotate-next"
+    let .Some(retry)=c.take() else {assert false;return}
+    assert retry.operation=="shell-snapshot" && retry.bearer=="access-next"
+    assert !c.accept(retry,401,"{}","") && c.phase==.Refused && c.take().is_none()
+}
+
+test "legacy, malformed and untrusted session records stay unusable without any network side effects" {
+    let c=provide {std.sys.Host} {fresh_browser_connection()?}
+    let saved=saved_browser_session()
+    for bad in ["","{}",saved.replace("\"format\":1","\"format\":0"),
+        saved.replace("\"protocolVersion\":17","\"protocolVersion\":1"),
+        saved.replace("https://example.test","http://192.168.1.1"),
+        saved.replace("tunnels/a","tunnels/a#token=unexpected"),
+        saved.replace("access-first","bad token"),saved.replace("rotate-first","bad token"),
+        saved.replace("https://example.test","https://name:password@example.test")] {
+        assert !c.resume_session(bad)
+        assert c.epoch==0 && c.phase==.Disconnected && c.take().is_none()
+    }
+    let blank=Connection.new()
+    assert !blank.resume_session(saved) && blank.take().is_none()
+    c.pin="required"
+    c.phase=.Live
+    c.grant=protocol.session_grant(saved)?.credentials
+    c.scopes=protocol.ALL_SCOPES
+    c.host_id="owner"
+    c.endpoint="https://example.test"
+    assert c.session_document().is_empty()
+    c.pin=""
+    assert !c.session_document().is_empty()
+}

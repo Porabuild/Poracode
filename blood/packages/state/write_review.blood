@@ -1,0 +1,363 @@
+/// Receipt-driven state for pull request write actions. PR read caches stay
+/// disjoint: this controller owns its versioned write projection, scoped host
+/// calls through Connection, per-action generations, and UI notices/actions.
+namespace state
+
+pub struct PrWriteContext {
+    pub location: GitRefreshLocation = GitRefreshLocation {}
+    pub local_sync_location: Option<GitRefreshLocation> = .None
+    pub base_sync_location: Option<GitRefreshLocation> = .None
+    pub skip_local_sync: bool = false
+    pub pr_key: str = ""
+    pub branch: str = ""
+    pub project_id: str = ""
+}
+
+pub struct PrWriteNoticeAction {
+    pub kind: str = ""
+    pub label: str = ""
+    pub method: str = ""
+    pub pr_key: str = ""
+    pub expected_row: u64 = 0
+    pub location: str = ""
+    pub remote: str = ""
+    pub owner: str = ""
+}
+
+pub struct PrWriteNotice {
+    pub tone: str = ""
+    pub message: str = ""
+    pub description: str = ""
+    pub action: Option<PrWriteNoticeAction> = .None
+    pub timeout_zero: bool = false
+}
+
+pub struct PrWriteBaseStatus {
+    pub project_id: str = ""
+    pub status: protocol.GitStatus = protocol.GitStatus {}
+}
+
+pub struct PrWriteEditCompletion {
+    pub pr_key: str = ""
+    pub number: u64 = 0
+    pub ok: bool = false
+}
+
+pub struct PrWriteRefresh {
+    pub generation: u64 = 0
+    pub output: GitRefreshOutput = GitRefreshOutput {}
+}
+
+priv struct PrWriteJob {
+    pub id: u64 = 0
+    pub generation: u64 = 0
+    pub kind: str = ""
+    pub stage: str = ""
+    pub token: u64 = 0
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub ctx: PrWriteContext = PrWriteContext {}
+    pub pr_key: str = ""
+    pub number: u64 = 0
+    pub source: Option<protocol.Source> = .None
+    pub source_id: str = ""
+    pub row_version: u64 = 0
+    pub optimistic_version: u64 = 0
+    pub previous: Option<protocol.PrData> = .None
+    pub method: str = ""
+    pub admin: bool = false
+    pub head: str = ""
+    pub rebase: bool = false
+    pub merge_requested: bool = false
+    pub expected_version: u64 = 0
+    pub title_changed: bool = false
+    pub title_value: str = ""
+    pub body_changed: bool = false
+    pub body_value: str = ""
+    pub has_expected_body: bool = false
+    pub expected_body: str = ""
+    pub final_title: str = ""
+    pub final_body: str = ""
+    pub pins: Vec<protocol.PrFlowStackPin> = []
+    pub target_base: str = ""
+    pub stack_number: Option<u64> = .None
+    pub merged_pr: Option<protocol.PrData> = .None
+    pub base_location: GitRefreshLocation = GitRefreshLocation {}
+    pub local_location: GitRefreshLocation = GitRefreshLocation {}
+    pub base_remote: str = ""
+    pub sync_location_json: str = ""
+    pub sync_remote: str = ""
+}
+
+pub struct PrWriteActions {
+    pub store: PrWriteStore = PrWriteStore {}
+    pub revision: u64 = 0
+    pub pending_action: str = ""
+    pub is_refreshing: bool = false
+    pub host: str = ""
+    pub epoch: u64 = 0
+    priv client: str = ""
+    priv endpoint: str = ""
+    pub notices: Vec<PrWriteNotice> = []
+    pub base_status_updates: Vec<PrWriteBaseStatus> = []
+    pub edit_completions: Vec<PrWriteEditCompletion> = []
+    pub refresh_count: u64 = 0
+    priv action_generation: u64 = 0
+    priv refresh_generation: u64 = 0
+    priv next_job: u64 = 1
+    priv jobs: Vec<PrWriteJob> = []
+}
+
+pub fn PrWriteActions.new() -> PrWriteActions { PrWriteActions {} }
+
+pub fn PrWriteActions.pr_loading(s: PrWriteActions) -> bool {
+    !s.pending_action.is_empty()
+}
+
+pub fn PrWriteActions.row(s: PrWriteActions, pr_key: str) -> Option<protocol.PrData> {
+    s.store.row(pr_key)
+}
+
+pub fn PrWriteActions.row_version(s: PrWriteActions, pr_key: str) -> u64 {
+    s.store.row_version(pr_key)
+}
+
+pub fn PrWriteActions.set_row(mut s: PrWriteActions, pr_key: str, pr: protocol.PrData) -> u64 {
+    let version = s.store.set_row(pr_key, pr)
+    s.revision += 1
+    version
+}
+
+pub fn PrWriteActions.details(s: PrWriteActions, details_key: str) -> Option<protocol.Details> {
+    s.store.details(details_key)
+}
+
+pub fn PrWriteActions.details_version(s: PrWriteActions, details_key: str) -> u64 {
+    s.store.details_version(details_key)
+}
+
+pub fn PrWriteActions.set_details(mut s: PrWriteActions, details_key: str, details: protocol.Details) -> u64 {
+    let version = s.store.set_details(details_key, details)
+    s.revision += 1
+    version
+}
+
+pub fn PrWriteActions.stack(s: PrWriteActions, stack_key: str) -> Option<protocol.StackInfo> {
+    s.store.stack(stack_key)
+}
+
+pub fn PrWriteActions.has_stack(s: PrWriteActions, stack_key: str) -> bool {
+    s.store.has_stack(stack_key)
+}
+
+pub fn PrWriteActions.set_stack(mut s: PrWriteActions, stack_key: str, stack: Option<protocol.StackInfo>) {
+    s.store.set_stack(stack_key, stack)
+    s.revision += 1
+}
+
+// ---- Authority, notices, calls and generations ----
+
+priv fn pr_write_owner_matches(s: PrWriteActions, c: Connection) -> bool {
+    s.host == c.host_id && s.epoch == c.epoch && s.client == c.nonce && s.endpoint == c.endpoint
+}
+
+priv fn pr_write_owner_tag(s: PrWriteActions) -> str {
+    "${s.host.len()}:${s.host}|${s.client.len()}:${s.client}|${s.endpoint.len()}:${s.endpoint}|${s.epoch}"
+}
+
+priv fn pr_write_drop_jobs(mut s: PrWriteActions, mut c: Connection) {
+    for i in 0..s.jobs.len() {
+        let job = s.jobs[i].clone()
+        if job.token != 0 {
+            pr_detach(mut c, job.token, job.host, job.epoch, job.client, job.endpoint)
+        }
+    }
+    s.jobs.clear()
+}
+
+priv fn pr_write_sync_owner(mut s: PrWriteActions, mut c: Connection) {
+    if s.host.is_empty() {
+        s.host = c.host_id.clone()
+        s.epoch = c.epoch
+        s.client = c.nonce.clone()
+        s.endpoint = c.endpoint.clone()
+        return
+    }
+    if pr_write_owner_matches(s, c) { return }
+    let host_changed = s.host != c.host_id || s.client!=c.nonce || s.endpoint!=c.endpoint
+    pr_write_drop_jobs(mut s, mut c)
+    s.pending_action = ""
+    s.is_refreshing = false
+    s.action_generation += 1
+    s.refresh_generation += 1
+    s.notices.clear()
+    s.base_status_updates.clear()
+    s.edit_completions.clear()
+    if host_changed { s.store.clear() }
+    s.host = c.host_id.clone()
+    s.epoch = c.epoch
+    s.client = c.nonce.clone()
+    s.endpoint = c.endpoint.clone()
+    s.revision += 1
+}
+
+priv fn pr_write_notice(mut s: PrWriteActions, tone: str, message: str, description: str,
+    action: Option<PrWriteNoticeAction>, timeout_zero: bool) {
+    s.notices.push(PrWriteNotice {
+        tone: tone.clone(), message: message.clone(), description: description.clone(),
+        action: action.clone(), timeout_zero
+    })
+    s.revision += 1
+}
+
+priv fn pr_write_danger(mut s: PrWriteActions, message: str) {
+    pr_write_notice(mut s, "danger", message, "", .None, false)
+}
+
+priv fn pr_write_info(mut s: PrWriteActions, message: str) {
+    pr_write_notice(mut s, "info", message, "", .None, false)
+}
+
+priv fn pr_write_success(mut s: PrWriteActions, message: str) {
+    pr_write_notice(mut s, "success", message, "", .None, false)
+}
+
+priv fn pr_write_issue(mut job: PrWriteJob, mut c: Connection, operation: str, payload: str, stage: str) -> bool {
+    if c.phase != .Live || !c.can_call(operation) { return false }
+    let ticket: Option<u64> = try c.call(operation, payload)
+    let .Some(token) = ticket else { return false }
+    job.token = token
+    job.stage = stage.clone()
+    job.host = c.host_id.clone()
+    job.epoch = c.epoch
+    job.client = c.nonce.clone()
+    job.endpoint = c.endpoint.clone()
+    true
+}
+
+priv fn pr_write_begin(mut s: PrWriteActions, kind: str, ctx: PrWriteContext) -> PrWriteJob {
+    s.action_generation += 1
+    s.pending_action = kind.clone()
+    let id = s.next_job
+    s.next_job += 1
+    s.revision += 1
+    PrWriteJob {
+        id, generation: s.action_generation, kind: kind.clone(),
+        ctx: ctx.clone(), pr_key: ctx.pr_key.clone()
+    }
+}
+
+priv fn pr_write_finish(mut s: PrWriteActions, generation: u64) {
+    if s.action_generation == generation { s.pending_action = "" }
+    s.revision += 1
+}
+
+priv fn pr_write_row_current(s: PrWriteActions, job: PrWriteJob) -> bool {
+    job.row_version != 0 && s.store.row_version(job.pr_key) == job.row_version
+}
+
+priv fn pr_write_row_current_expected(s: PrWriteActions, job: PrWriteJob) -> bool {
+    job.expected_version != 0 && s.store.row_version(job.pr_key) == job.expected_version
+}
+
+pub fn PrWriteActions.refresh(mut s: PrWriteActions, mut c: Connection, ctx: PrWriteContext,
+    mut g: GitRefresh, world: GitRefreshWorld) -> Option<PrWriteRefresh> {
+    pr_write_sync_owner(mut s, mut c)
+    if ctx.pr_key.is_empty() || ctx.branch.is_empty() || s.is_refreshing { return .None }
+    let pr_number = if s.store.row(ctx.pr_key) is .Some(row) { row.number } else { 0 }
+    let details_key = if !ctx.project_id.is_empty() && pr_number > 0 {
+        "${ctx.project_id}#$pr_number"
+    } else { "" }
+    s.refresh_generation += 1
+    let generation = s.refresh_generation
+    s.is_refreshing = true
+    s.revision += 1
+    let params = GitRefreshSinglePr {
+        project_location: ctx.location.clone(),
+        pr_key: ctx.pr_key.clone(),
+        branch: ctx.branch.clone(),
+        project_id: ctx.project_id.clone(),
+        details_cache_key: details_key,
+        pr_number
+    }
+    let output = git_refresh_refresh_single_pr(mut g, params, world)
+    .Some(PrWriteRefresh { generation, output })
+}
+
+pub fn PrWriteActions.finish_refresh(mut s: PrWriteActions, generation: u64) {
+    if s.refresh_generation != generation || !s.is_refreshing { return }
+    s.is_refreshing = false
+    s.revision += 1
+}
+
+pub fn PrWriteActions.retry_admin(mut s: PrWriteActions, mut c: Connection,
+    action: PrWriteNoticeAction, ctx: PrWriteContext) -> bool {
+    if action.kind != "admin-merge-retry" { return false }
+    pr_write_sync_owner(mut s, mut c)
+    if action.owner.is_empty() || action.owner != pr_write_owner_tag(s) { return false }
+    if action.pr_key != ctx.pr_key || action.expected_row == 0 { return false }
+    if s.store.row_version(action.pr_key) != action.expected_row { return false }
+    s.handle_merge(mut c, ctx, action.method, true)
+}
+
+pub fn PrWriteActions.retry_stash_pull(mut s: PrWriteActions, mut c: Connection,
+    action: PrWriteNoticeAction) -> bool {
+    if action.kind != "stash-pull-retry" || action.location.is_empty() { return false }
+    pr_write_sync_owner(mut s, mut c)
+    if action.owner.is_empty() || action.owner != pr_write_owner_tag(s) { return false }
+    let payload = "{\"projectLocation\":${action.location},\"remote\":${std.json.encode(action.remote)},\"preserveLocalChanges\":true}"
+    let id = s.next_job
+    s.next_job += 1
+    let job = PrWriteJob {
+        id, kind: "stash-pull", sync_location_json: action.location.clone(),
+        sync_remote: action.remote.clone()
+    }
+    let issued = pr_write_issue(mut job, mut c, "gitPullRebase", payload, "stash-send")
+    if !issued { return false }
+    s.jobs.push(job)
+    s.revision += 1
+    true
+}
+
+pub fn PrWriteActions.cleanup(mut s: PrWriteActions, mut c: Connection) {
+    pr_write_drop_jobs(mut s, mut c)
+    s.pending_action = ""
+    s.is_refreshing = false
+    s.action_generation += 1
+    s.refresh_generation += 1
+    s.revision += 1
+}
+
+// ---- Receipt progression ----
+
+pub fn PrWriteActions.update(mut s: PrWriteActions, mut c: Connection) {
+    pr_write_sync_owner(mut s, mut c)
+    let i = 0u64
+    while i < s.jobs.len() {
+        let job = s.jobs[i].clone()
+        if job.token == 0 {
+            let _ = s.jobs.try_remove(i)
+            if job.generation != 0 { pr_write_finish(mut s, job.generation) }
+            continue
+        }
+        if job.host != c.host_id || job.epoch != c.epoch || job.client != c.nonce || job.endpoint != c.endpoint {
+            pr_detach(mut c, job.token, job.host, job.epoch, job.client, job.endpoint)
+            let _ = s.jobs.try_remove(i)
+            if job.generation != 0 { pr_write_finish(mut s, job.generation) }
+            s.revision += 1
+            continue
+        }
+        let .Some(reply) = c.receipt(job.token) else { i += 1; continue }
+        let keep = pr_write_handle_reply(mut s, mut c, mut job, reply)
+        if keep {
+            s.jobs[i] = job.clone()
+            i += 1
+        } else {
+            let _ = s.jobs.try_remove(i)
+            if job.generation != 0 { pr_write_finish(mut s, job.generation) }
+            s.revision += 1
+        }
+    }
+}

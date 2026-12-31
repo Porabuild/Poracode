@@ -1,0 +1,215 @@
+namespace protocol
+
+priv const SPEECH_SETUP_TEST_UUID: str = "661068a4-4e15-449e-87c4-602f91f6b9f1"
+
+priv fn speech_setup_test_setup_json(engine: str, preparation: str) -> str {
+    "{\"kind\":\"setup\",\"setup\":{\"hostName\":\"workstation\",\"platform\":\"linux\",\"arch\":\"x64\",\"engine\":$engine,\"preparation\":$preparation}}"
+}
+
+test "speech setup request builders bound every field and encode the host schema shape" {
+    assert speech_setup_request_setup() == "{\"action\":\"setup\"}"
+    assert speech_setup_request_install() == "{\"action\":\"install\"}"
+    assert speech_setup_request_cancel_install() == "{\"action\":\"cancel_install\"}"
+    assert speech_setup_request_remove_engine() == "{\"action\":\"remove_engine\"}"
+    let listed = speech_setup_request_list("ru") ?? ""
+    let list_row = std.json.Cursor.new(listed)
+    assert list_row.field("action")?.as_str()? == "list" && list_row.field("language")?.as_str()? == "ru"
+    assert speech_setup_request_list("").is_none()
+    let too_long_language = std.text.repeat("a", 33)
+    assert speech_setup_request_list(too_long_language).is_none()
+    let prepared = speech_setup_request_prepare(SPEECH_SETUP_TEST_UUID, "sample_model", "en") ?? ""
+    let prep_row = std.json.Cursor.new(prepared)
+    assert prep_row.field("action")?.as_str()? == "prepare"
+    assert prep_row.field("id")?.as_str()? == SPEECH_SETUP_TEST_UUID
+    assert prep_row.field("model")?.as_str()? == "sample_model" && prep_row.field("language")?.as_str()? == "en"
+    assert speech_setup_request_prepare("not-a-uuid", "sample_model", "en").is_none()
+    assert speech_setup_request_prepare(SPEECH_SETUP_TEST_UUID, "", "en").is_none()
+    let too_long_model = std.text.repeat("m", 129)
+    assert speech_setup_request_prepare(SPEECH_SETUP_TEST_UUID, too_long_model, "en").is_none()
+    assert speech_setup_request_prepare(SPEECH_SETUP_TEST_UUID, "sample_model", "").is_none()
+    let max_model = std.text.repeat("m", 128)
+    let max_language = std.text.repeat("l", 32)
+    assert speech_setup_request_prepare(SPEECH_SETUP_TEST_UUID, max_model, max_language).is_some()
+    let cancel = speech_setup_request_cancel(SPEECH_SETUP_TEST_UUID) ?? ""
+    assert std.json.Cursor.new(cancel).field("action")?.as_str()? == "cancel"
+    assert speech_setup_request_cancel("00000000-0000-0000-0000-00000000000z").is_none()
+    let wait = speech_setup_request_wait(SPEECH_SETUP_TEST_UUID) ?? ""
+    assert std.json.Cursor.new(wait).field("action")?.as_str()? == "wait"
+    let status = speech_setup_request_status(SPEECH_SETUP_TEST_UUID) ?? ""
+    assert std.json.Cursor.new(status).field("action")?.as_str()? == "status"
+}
+
+test "speech setup responses decode owner setup catalog jobs and errors strictly" {
+    let installing = r#"{"state":"installing","source":"managed","version":null,"availableVersion":"3.4.0","downloadBytes":69129928,"progress":42}"#
+    let preparation = r#"{"id":"661068a4-4e15-449e-87c4-602f91f6b9f1","model":"sample_model","language":"en","phase":"preparing","progress":42}"#
+    let raw = speech_setup_test_setup_json(installing, preparation)
+    let parsed = speech_setup_parse_response(raw)?
+    let .Setup { setup } = parsed else { assert false; return }
+    assert setup.host_name == "workstation" && setup.platform == "linux" && setup.arch == "x64"
+    assert setup.engine.state == .Installing && setup.engine.source == .Managed
+    assert setup.engine.version.is_none() && setup.engine.available_version == "3.4.0"
+    assert setup.engine.download_bytes == .Some(69129928) && setup.engine.progress == .Some(42.0)
+    let .Some(prep) = setup.preparation else { assert false; return }
+    assert prep.id == SPEECH_SETUP_TEST_UUID && prep.model == "sample_model" && prep.phase == .Preparing
+    assert prep.progress == .Some(42.0) && prep.error.is_none()
+
+    let external_engine = r#"{"state":"installed","source":"external","version":null,"availableVersion":"3.4.0","downloadBytes":null}"#
+    let external = speech_setup_parse_response(speech_setup_test_setup_json(external_engine, "null"))?
+    let .Setup { setup: ext } = external else { assert false; return }
+    assert ext.engine.state == .Installed && ext.engine.source == .External
+    assert ext.engine.version.is_none() && ext.engine.download_bytes.is_none()
+    assert ext.preparation.is_none()
+
+    let unsupported_engine = r#"{"state":"unsupported","source":null,"version":null,"availableVersion":"3.4.0","downloadBytes":null,"error":"incompatible"}"#
+    let unsupported = speech_setup_parse_response(speech_setup_test_setup_json(unsupported_engine, "null"))?
+    let .Setup { setup: bad } = unsupported else { assert false; return }
+    assert bad.engine.state == .Unsupported && bad.engine.source == .Unset
+    assert bad.engine.error == .Some(.Incompatible)
+
+    let catalog_raw = r#"{"kind":"catalog","models":[{"id":"sample_model","name":"Sample Model","installed":false,"verified":false,"downloadBytes":740000000,"languages":["en","ru"],"supportsLanguageDetection":false}]}"#
+    let catalog = speech_setup_parse_response(catalog_raw)?
+    let .Catalog { models } = catalog else { assert false; return }
+    assert models.len() == 1 && models[0].id == "sample_model" && models[0].name == "Sample Model"
+    assert !models[0].installed && !models[0].verified && models[0].download_bytes == .Some(740000000)
+    assert models[0].languages == ["en", "ru"] && !models[0].supports_language_detection
+
+    let job_raw = "{\"kind\":\"job\",\"job\":{\"id\":\"$SPEECH_SETUP_TEST_UUID\",\"phase\":\"done\",\"progress\":100,\"transcript\":\"recognized words\",\"supportsWait\":true}}"
+    let job_response = speech_setup_parse_response(job_raw)?
+    let .Job { job } = job_response else { assert false; return }
+    assert job.id == SPEECH_SETUP_TEST_UUID && job.phase == .Done && job.supports_wait
+    assert job.progress == .Some(100.0) && job.transcript == .Some("recognized words")
+
+    let legacy_job = speech_setup_parse_response("{\"kind\":\"job\",\"job\":{\"id\":\"$SPEECH_SETUP_TEST_UUID\",\"phase\":\"preparing\"}}")?
+    let .Job { job: legacy } = legacy_job else { assert false; return }
+    assert legacy.phase == .Preparing && !legacy.supports_wait && legacy.progress.is_none()
+
+    let cancelled = speech_setup_parse_response("{\"kind\":\"cancelled\"}")?
+    match cancelled {
+        .Cancelled => ()
+        _ => assert false
+    }
+    let err = speech_setup_parse_response("{\"kind\":\"error\",\"code\":\"permission_denied\"}")?
+    let .Error { code } = err else { assert false; return }
+    assert code == .PermissionDenied
+
+    for bad_raw in [
+        "{\"kind\":\"future\"}",
+        "{\"kind\":\"error\",\"code\":\"unknown\"}",
+        "{\"kind\":\"setup\",\"setup\":{\"hostName\":\"h\"}}",
+        "{\"kind\":\"job\",\"job\":{\"id\":\"$SPEECH_SETUP_TEST_UUID\",\"phase\":\"done\",\"supportsWait\":false}}",
+        "{\"kind\":\"job\",\"job\":{\"id\":\"$SPEECH_SETUP_TEST_UUID\",\"phase\":\"waiting\"}}",
+        "{\"kind\":\"setup\",\"setup\":{\"hostName\":\"h\",\"platform\":\"linux\",\"arch\":\"x64\",\"engine\":{\"state\":\"installed\",\"source\":\"managed\",\"version\":\"1\",\"availableVersion\":\"1\",\"downloadBytes\":null,\"progress\":101},\"preparation\":null}}",
+        "{\"kind\":\"catalog\",\"models\":[{\"id\":\"m\"}]}"
+    ] {
+        let rejected: Option<SpeechSetupResponse> = try speech_setup_parse_response(bad_raw)
+        assert rejected.is_none()
+    }
+}
+
+test "speech setup error messages keep the built-in backend only in builds that include it" {
+    assert speech_setup_error_message(.Unavailable, false).contains("built-in backend")
+    assert speech_setup_error_message(.Unavailable, true) == "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode."
+    assert !speech_setup_error_message(.Unavailable, true).contains("built-in")
+    assert speech_setup_error_message(.NotReady, false) == "Prepare the selected Hex model in Audio settings before recording."
+    assert speech_setup_error_message(.NotReady, true) == "Prepare the default Hex model in Poracode's Audio settings on the host, then try again."
+    assert speech_setup_error_message(.NotReady, true).contains("Poracode's Audio settings on the host")
+    assert speech_setup_error_message(.Failed, true) == "Hex could not process this request. Check the Hex model in Poracode's Audio settings on the host."
+    assert speech_setup_error_message(.Failed, true).contains("Poracode's Audio settings on the host")
+    assert speech_setup_error_message(.Failed, false) == "Hex could not process this request. Check the model and language in Audio settings."
+    assert !speech_setup_error_message(.Failed, true).contains("Audio settings before recording")
+    assert speech_setup_error_message(.Busy, false) == "Hex is busy with another voice request. Try again shortly."
+    assert speech_setup_error_message(.InvalidRequest, false) == "The voice request is invalid or has expired. Please try again."
+    assert speech_setup_error_message(.Cancelled, false) == "Voice transcription cancelled."
+    assert speech_setup_error_message(.Timeout, false) == "Hex timed out. Please try again."
+    assert speech_setup_error_message(.Disconnected, false) == "The connected Poracode host is unavailable. Reconnect and try again."
+    assert speech_setup_error_message(.Incompatible, false) == "The Hex engine is incompatible with this host or Poracode version."
+    assert speech_setup_error_message(.Unsupported, false) == "Managed Hex installation is not available on this host."
+    assert speech_setup_error_message(.DownloadFailed, false) == "The Hex engine download failed. Check your connection and try again."
+    assert speech_setup_error_message(.Integrity, false) == "The downloaded Hex engine failed its integrity or signature check."
+    assert speech_setup_error_message(.PermissionDenied, false) == "Poracode does not have permission to install or run the Hex engine."
+    let codes: Vec<SpeechSetupErrorCode> = [.Unavailable, .Busy, .InvalidRequest, .NotReady, .Failed, .Cancelled, .Timeout, .Disconnected, .Incompatible, .Unsupported, .DownloadFailed, .Integrity, .PermissionDenied]
+    for code in codes {
+        assert speech_setup_error_code_from_name(speech_setup_error_code_name(code)) is .Some(_)
+        assert !speech_setup_error_message(code, false).is_empty()
+        assert !speech_setup_error_message(code, true).is_empty()
+    }
+}
+
+test "speech setup download megabytes and progress percentages match the renderer rounding" {
+    assert speech_setup_size_mb(.None).is_none() && speech_setup_size_mb(.Some(0)).is_none()
+    assert speech_setup_size_mb(.Some(1)) == .Some(1)
+    assert speech_setup_size_mb(.Some(1000000)) == .Some(1)
+    assert speech_setup_size_mb(.Some(1000001)) == .Some(2)
+    assert speech_setup_size_mb(.Some(69129928)) == .Some(70)
+    assert speech_setup_size_mb(.Some(740000000)) == .Some(740)
+    assert speech_setup_progress_percent(.None).is_none()
+    assert speech_setup_progress_percent(.Some(0.0)) == .Some(0)
+    assert speech_setup_progress_percent(.Some(41.5)) == .Some(42)
+    assert speech_setup_progress_percent(.Some(42.4)) == .Some(42)
+    assert speech_setup_progress_percent(.Some(-3.0)) == .Some(0)
+    assert speech_setup_progress_percent(.Some(140.0)) == .Some(100)
+}
+
+test "speech setup wire payloads and results pass the shared private schema guard" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    let graph = Schema.load(source)?
+    let .Some(spec) = procedure("hexVoice") else { assert false; return }
+    assert spec.owner == "desktop" && spec.scope == scope_bit("session:operate")
+    assert !spec.omitted && !spec.retryable && !spec.long
+    let requests = [
+        speech_setup_request_setup(),
+        speech_setup_request_install(),
+        speech_setup_request_cancel_install(),
+        speech_setup_request_remove_engine(),
+        speech_setup_request_list("ru") ?? "",
+        speech_setup_request_prepare(SPEECH_SETUP_TEST_UUID, "sample_model", "en") ?? "",
+        speech_setup_request_cancel(SPEECH_SETUP_TEST_UUID) ?? "",
+        speech_setup_request_wait(SPEECH_SETUP_TEST_UUID) ?? "",
+        speech_setup_request_status(SPEECH_SETUP_TEST_UUID) ?? ""
+    ]
+    for request in requests {
+        let projected = graph.project("procedure.hexVoice.request", request)?
+        assert !projected.is_empty()
+    }
+    for invalid in [
+        "{\"action\":\"prepare\",\"id\":\"bad\",\"model\":\"m\",\"language\":\"en\"}",
+        "{\"action\":\"list\",\"language\":\"\"}",
+        "{\"action\":\"append\",\"id\":\"$SPEECH_SETUP_TEST_UUID\",\"offset\":99999999,\"audioBase64\":\"AAAA\"}",
+        "{\"action\":\"future\"}"
+    ] {
+        let rejected: Option<str> = try graph.project("procedure.hexVoice.request", invalid)
+        assert rejected.is_none()
+    }
+    let setup_with_future = "{\"result\":{\"kind\":\"setup\",\"futureField\":true,\"setup\":{\"hostName\":\"workstation\",\"platform\":\"linux\",\"arch\":\"x64\",\"engine\":{\"state\":\"missing\",\"source\":null,\"version\":null,\"availableVersion\":\"3.4.0\",\"downloadBytes\":69129928,\"futureEngineField\":1},\"preparation\":null}}}"
+    let projected = graph.procedure_result("hexVoice", setup_with_future)?
+    assert !projected.contains("futureField") && !projected.contains("futureEngineField")
+    let parsed = speech_setup_parse_response(projected)?
+    let .Setup { setup } = parsed else { assert false; return }
+    assert setup.engine.state == .Missing && setup.engine.source == .Unset
+    let catalog_result = "{\"result\":{\"kind\":\"catalog\",\"models\":[]}}"
+    let catalog = speech_setup_parse_response(graph.procedure_result("hexVoice", catalog_result)?)?
+    match catalog {
+        .Catalog { models } => assert models.is_empty()
+        _ => assert false
+    }
+    let job_result = "{\"result\":{\"kind\":\"job\",\"job\":{\"id\":\"$SPEECH_SETUP_TEST_UUID\",\"phase\":\"preparing\",\"progress\":0,\"supportsWait\":true}}}"
+    let job = speech_setup_parse_response(graph.procedure_result("hexVoice", job_result)?)?
+    match job {
+        .Job { job } => assert job.id == SPEECH_SETUP_TEST_UUID && job.supports_wait
+        _ => assert false
+    }
+    let error_result = "{\"result\":{\"kind\":\"error\",\"code\":\"not_ready\"}}"
+    let error = speech_setup_parse_response(graph.procedure_result("hexVoice", error_result)?)?
+    match error {
+        .Error { code } => assert code == .NotReady
+        _ => assert false
+    }
+    let cancelled_result = "{\"result\":{\"kind\":\"cancelled\"}}"
+    let cancelled_resp = speech_setup_parse_response(graph.procedure_result("hexVoice", cancelled_result)?)?
+    match cancelled_resp {
+        .Cancelled => ()
+        _ => assert false
+    }
+    let invalid_result: Option<str> = try graph.procedure_result("hexVoice", "{\"result\":{\"kind\":\"setup\",\"setup\":{\"hostName\":\"h\"}}}")
+    assert invalid_result.is_none()
+}

@@ -1,0 +1,54 @@
+namespace state
+
+test "fresh install and legacy-only read markers never open a release dialog by themselves" {
+    let s=Releases {}
+    s.boot("1.5.1","")
+    assert s.marker.seen=="1.5.1" && s.marker.acknowledged=="1.5.1" && !s.open && !s.announce && s.dirty
+    let cached=r#"{"releases":[{"version":"1.4.3","date":"2026-07-01","title":"Old","summary":"Old","changes":[]}]}"#
+    assert s.replace(cached)
+    s.boot("1.5.1",r#"{"seen":"1.4.3","acknowledged":"1.4.3","hidden":true}"#)
+    assert s.visible() && s.announce && !s.open && s.marker.hidden
+    s.boot("1.5.1",r#"{"seen":"1.4.3","hidden":true}"#)
+    assert s.marker.seen=="1.4.3" && s.marker.acknowledged=="1.4.3"
+    assert s.marker.hidden && !s.open && s.visible() && s.announce
+    s.boot("1.5.1",r#"{"seen":"1.5.0","acknowledged":"1.5.0"}"#)
+    assert !s.open && s.announce
+    s.boot("1.5.1",r#"{"seen":"1.5.1","acknowledged":"1.5.1"}"#)
+    assert !s.open && !s.announce
+}
+
+test "late notes resurface after acknowledgement without flagging future releases or losing the offline copy" {
+    let s=Releases {}
+    s.boot("1.10.0",r#"{"seen":"1.8.0","acknowledged":"1.8.0"}"#)
+    let old=r#"{"releases":[{"version":"1.11","title":"Later","date":"today","summary":"a","changes":[]},{"version":"1.9","title":"Older","date":"earlier","summary":"b","changes":[]}]}"#
+    assert s.replace(old) && s.unseen.len()==1 && s.unseen[0]==1
+    s.show()
+    assert s.open && s.reload
+    s.acknowledge(true)
+    assert !s.open && s.marker.seen=="1.9" && s.marker.acknowledged=="1.10.0" && !s.visible()
+    let source=provide { std.sys.Host } { read_case("client-changelog")? }
+    assert s.replace(protocol.field_json(std.json.Cursor.new(source),"document")?)
+    assert s.announce && s.visible() && !s.open && s.unseen.len()==2
+    assert s.notes[0].groups[0].kind=="added" && s.notes[0].groups[2].rows[0].contains("東京 / notes.md")
+    assert !s.replace("{}") && s.notes.len()==3 && s.revision==2
+    s.acknowledge(false)
+    assert s.marker.seen=="1.10.0" && s.unseen.is_empty() && !s.visible()
+    let marker=std.json.encode(s.marker)
+    s.boot("1.10.1",marker)
+    assert s.visible() && !s.open && s.announce
+    s.acknowledge(true)
+    assert !s.visible() && s.marker.seen=="1.10.0"
+}
+
+test "all packaged release notes validate, with optional taglines and complete ordered groups" {
+    let doc=provide { std.sys.Host } { std.sys.Fs.read_text("../website/public/changelog.json")? }
+    let s=Releases {}
+    assert s.replace(doc) && !s.notes.is_empty() && s.notes.len()==s.releases.len()
+    for i in 0..s.releases.len() {
+        let row=s.releases[i]
+        if i>0 { assert protocol.compare_versions(s.releases[i-1].version,row.version)>=0 }
+        let count=0u64
+        for group in s.notes[i].groups { count+=group.rows.len() }
+        assert count==row.changes.len()
+    }
+}

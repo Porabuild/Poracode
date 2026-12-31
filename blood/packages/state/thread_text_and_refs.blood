@@ -1,0 +1,436 @@
+/// Thread prompt restoration (`revertedPrompt`), ProseMirror notes preview
+/// extraction (`notesPreviewText`), versioned internal Markdown path links
+/// (`markdownPathRefs`), and user prompt preview formatting (`userPromptText`).
+namespace state
+
+pub const AUTO_PATH_FILE_PREFIX: str = "poracode:path:"
+pub const AUTO_PATH_FOLDER_PREFIX: str = "poracode:folder:"
+pub const AUTO_PATH_FILE_HREF_PREFIX: str = "https://poracode.local/path/"
+pub const AUTO_PATH_FOLDER_HREF_PREFIX: str = "https://poracode.local/folder/"
+
+// ---- revertedPrompt + userPromptText shared block model ----
+
+pub struct RevertedContentBlock {
+    pub kind: str = ""
+    pub text: str = ""
+    pub path: str = ""
+    pub name: str = ""
+    pub source: str = ""
+    pub mime_type: str = ""
+    pub data_url: str = ""
+    pub thread_id: str = ""
+    pub title: str = ""
+    pub line_number: u64 = 0
+    pub side: str = ""
+    pub staged: bool = false
+    pub body: str = ""
+    pub invocation: str = ""
+    pub plugin_id: str = ""
+    pub plugin_name: str = ""
+}
+
+pub struct RevertedDraftSegment {
+    pub kind: str = ""
+    pub content: str = ""
+    pub path: str = ""
+    pub id: str = ""
+    pub name: str = ""
+    pub thread_id: str = ""
+    pub title: str = ""
+    pub line_number: u64 = 0
+    pub side: str = ""
+    pub staged: bool = false
+    pub body: str = ""
+    pub invocation: str = ""
+    pub provider: str = ""
+    pub scope: str = ""
+    pub plugin_id: str = ""
+    pub plugin_name: str = ""
+}
+
+pub struct RevertedDraftAttachment {
+    pub id: str = ""
+    pub path: str = ""
+    pub name: str = ""
+    pub mime_type: str = ""
+    pub is_image: bool = false
+}
+
+pub struct RevertedDraftResult {
+    pub segments: Vec<RevertedDraftSegment> = []
+    pub attachments: Vec<RevertedDraftAttachment> = []
+}
+
+priv fn ttr_basename(path: str) -> str {
+    let slash: Option<u64> = try path.rfind("/")
+    let bslash: Option<u64> = try path.rfind("\\")
+    let cut: Option<u64> = match (slash, bslash) {
+        (.Some(a), .Some(b)) => .Some(if a > b { a } else { b })
+        (.Some(a), .None) => .Some(a)
+        (.None, .Some(b)) => .Some(b)
+        (.None, .None) => .None
+    }
+    if cut is .Some(i) && i + 1 < path.len() {
+        let out = ""
+        out.push(path[(i + 1)..path.len()])
+        return move out
+    }
+    path.clone()
+}
+
+priv fn ttr_match_skill(block: RevertedContentBlock, commands: Vec<PasteSlashCommand>) -> Option<PasteSlashCommand> {
+    for cmd in commands {
+        if cmd.skill_name != block.name { continue }
+        if !block.plugin_id.is_empty() && cmd.plugin_id != block.plugin_id { continue }
+        return .Some(cmd.clone())
+    }
+    .None
+}
+
+/// Restore persisted user-message content blocks back into composer segments
+/// and separate file/image attachments with their MIME type.
+pub fn reverted_prompt_to_draft(
+    blocks: Vec<RevertedContentBlock>,
+    commands: Vec<PasteSlashCommand>,
+) -> RevertedDraftResult {
+    let segments: Vec<RevertedDraftSegment> = []
+    let attachments: Vec<RevertedDraftAttachment> = []
+    let att_seq = 0u64
+    for b in blocks {
+        if b.kind == "text" {
+            segments.push(RevertedDraftSegment { kind: "text", content: b.text.clone() })
+        } else if b.kind == "image" || (b.kind == "file" && b.source == "attachment") {
+            att_seq += 1
+            attachments.push(RevertedDraftAttachment {
+                id: "att-$att_seq",
+                path: b.path.clone(),
+                name: if !b.name.is_empty() { b.name.clone() } else { ttr_basename(b.path) },
+                mime_type: b.mime_type.clone(),
+                is_image: b.kind == "image",
+            })
+        } else if b.kind == "file" {
+            segments.push(RevertedDraftSegment { kind: "file", path: b.path.clone() })
+        } else if b.kind == "thread" {
+            segments.push(RevertedDraftSegment { kind: "thread", thread_id: b.thread_id.clone(), title: b.title.clone() })
+        } else if b.kind == "mcp" {
+            segments.push(RevertedDraftSegment { kind: "mcp", id: b.name.clone(), name: b.name.clone() })
+        } else if b.kind == "diff_comment" {
+            segments.push(RevertedDraftSegment {
+                kind: "diff_comment", path: b.path.clone(), line_number: b.line_number,
+                side: b.side.clone(), staged: b.staged, body: b.body.clone(),
+            })
+        } else if b.kind == "skill" {
+            if ttr_match_skill(b, commands) is .Some(cmd) {
+                let is_plugin_mention = !b.plugin_name.is_empty()
+                segments.push(RevertedDraftSegment {
+                    kind: "skill",
+                    name: cmd.skill_name.clone(),
+                    invocation: if is_plugin_mention { b.invocation.clone() } else { cmd.skill_invocation.clone() },
+                    path: if is_plugin_mention { "" } else { cmd.skill_path.clone() },
+                    provider: cmd.skill_provider.clone(),
+                    scope: cmd.skill_scope.clone(),
+                    plugin_id: cmd.plugin_id.clone(),
+                    plugin_name: b.plugin_name.clone(),
+                })
+            } else {
+                let lit = if !b.invocation.is_empty() { b.invocation.clone() } else { "/${b.name}" }
+                segments.push(RevertedDraftSegment { kind: "text", content: "`$lit`" })
+            }
+        }
+    }
+    RevertedDraftResult { segments: move segments, attachments: move attachments }
+}
+
+/// Bind a leading plain `/skill` text segment to a matching slash command,
+/// leaving backtick-quoted fallback text (such as `` `/review` ``) untouched.
+pub fn bind_leading_skill_invocation(
+    segments: Vec<RevertedDraftSegment>,
+    commands: Vec<PasteSlashCommand>,
+) -> Vec<RevertedDraftSegment> {
+    if segments.is_empty() || segments[0].kind != "text" || !segments[0].content.starts_with("/") {
+        return segments.clone()
+    }
+    let first = segments[0].content.clone()
+    for cmd in commands {
+        let inv = "/${cmd.skill_name}"
+        if first == inv || first.starts_with("$inv ") {
+            let out: Vec<RevertedDraftSegment> = [RevertedDraftSegment {
+                kind: "skill", name: cmd.skill_name.clone(), invocation: cmd.skill_invocation.clone(),
+                path: cmd.skill_path.clone(), provider: cmd.skill_provider.clone(),
+                scope: cmd.skill_scope.clone(), plugin_id: cmd.plugin_id.clone(),
+            }]
+            for i in 1..segments.len() { out.push(segments[i].clone()) }
+            return move out
+        }
+    }
+    segments.clone()
+}
+
+// ---- notesPreviewText (4/4) ----
+
+priv fn ttr_trim_ascii(s: str) -> str {
+    let start = 0u64
+    let end = s.len()
+    while start < end && (s.byte(start) == 32 || s.byte(start) == 9 || s.byte(start) == 10 || s.byte(start) == 13) {
+        start += 1
+    }
+    while end > start && (s.byte(end - 1) == 32 || s.byte(end - 1) == 9 || s.byte(end - 1) == 10 || s.byte(end - 1) == 13) {
+        end -= 1
+    }
+    let out = ""
+    if start < end { out.push(s[start..end]) }
+    move out
+}
+
+priv fn ttr_collect_lines(node: std.json.Cursor, mut lines: Vec<str>, mut cur: str) fails { std.json.Bad } {
+    if !(node.kind()? is .Object) { return }
+    let kind = node.str_or("type", "")?
+    if kind == "text" {
+        cur.push(node.str_or("text", "")?)
+        return
+    }
+    if kind == "hardBreak" {
+        lines.push(cur.clone())
+        cur = ""
+        return
+    }
+    let is_block = kind == "paragraph" || kind == "heading" || kind == "listItem" ||
+        kind == "blockquote" || kind == "codeBlock"
+    if node.get_field("content")? is .Some(arr) && arr.kind()? is .Array {
+        let iter = arr
+        while iter.next_elem()? is .Some(child) {
+            ttr_collect_lines(child, mut lines, mut cur)?
+        }
+    }
+    if is_block && !cur.is_empty() {
+        lines.push(cur.clone())
+        cur = ""
+    }
+}
+
+priv fn ttr_first_notes_checked(doc_json: str) -> Option<str> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(doc_json)
+    if !(root.kind()? is .Object) { return .None }
+    if root.str_or("type", "")? != "doc" { return .None }
+    let lines: Vec<str> = []
+    let cur = ""
+    ttr_collect_lines(root, mut lines, mut cur)?
+    if !cur.is_empty() { lines.push(move cur) }
+    for line in lines {
+        let trimmed = ttr_trim_ascii(line)
+        if !trimmed.is_empty() { return .Some(move trimmed) }
+    }
+    .None
+}
+
+/// Extract the first non-empty line from a ProseMirror notes document JSON.
+pub fn first_notes_line(doc_json: str) -> Option<str> {
+    if doc_json.is_empty() { return .None }
+    let parsed: Option<Option<str>> = try ttr_first_notes_checked(doc_json)
+    match parsed {
+        .Some(v) => move v,
+        .None => .None,
+    }
+}
+
+// ---- markdownPathRefs (4/4) ----
+
+@derive(Eq)
+pub struct ProjectPathRef {
+    pub kind: str = "file"
+    pub path: str = ""
+    pub line: Option<u64> = .None
+    pub end_line: Option<u64> = .None
+}
+
+/// Encode a file or folder reference in the opaque v2 URL format.
+pub fn path_ref_url(r: ProjectPathRef) -> str {
+    let prefix = if r.kind == "file" { AUTO_PATH_FILE_HREF_PREFIX } else { AUTO_PATH_FOLDER_HREF_PREFIX }
+    let out = "${prefix}v2/${protocol.encode_param(r.path)}"
+    if r.kind == "file" && r.line is .Some(ln) {
+        out.push("?line=$ln")
+        if r.end_line is .Some(el) { out.push("&endLine=$el") }
+    }
+    move out
+}
+
+priv fn ttr_hex_val(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { return .Some(b - 48) }
+    if b >= 65 && b <= 70 { return .Some(b - 55) }
+    if b >= 97 && b <= 102 { return .Some(b - 87) }
+    .None
+}
+
+priv fn ttr_decode_uri_component(raw: str) -> Option<str> {
+    let bytes = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == 37 {
+            if i + 2 >= raw.len() { return .None }
+            let .Some(hi) = ttr_hex_val(raw.byte(i + 1)) else { return .None }
+            let .Some(lo) = ttr_hex_val(raw.byte(i + 2)) else { return .None }
+            bytes.push_byte(hi * 16 + lo)
+            i += 3
+        } else {
+            bytes.push_byte(b)
+            i += 1
+        }
+    }
+    let decoded: Option<str> = try bytes.to_str()
+    decoded
+}
+
+priv fn ttr_parse_u64(s: str) -> Option<u64> {
+    if s.is_empty() { return .None }
+    let v = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return .None }
+        v = v * 10 + (b - 48).to_u64()
+    }
+    if v == 0 { return .None }
+    .Some(v)
+}
+
+priv fn ttr_is_version_marker(s: str) -> bool {
+    if s.len() < 3 || s.byte(0) != 118 { return false }
+    let i = 1u64
+    while i < s.len() && s.byte(i) >= 48 && s.byte(i) <= 57 { i += 1 }
+    i > 1 && i < s.len() && (s.byte(i) == 47 || s.byte(i) == 63)
+}
+
+priv fn ttr_parse_legacy_file(path: str) -> ProjectPathRef {
+    let colon: Option<u64> = try path.rfind(":")
+    if colon is .Some(c) && c > 0 && c + 1 < path.len() {
+        let tail = ""
+        tail.push(path[(c + 1)..path.len()])
+        let base = ""
+        base.push(path[0..c])
+        let dash: Option<u64> = try tail.find("-")
+        if dash is .Some(d) {
+            let a = ""; a.push(tail[0..d])
+            let b = ""; b.push(tail[(d + 1)..tail.len()])
+            if ttr_parse_u64(a) is .Some(ln) && ttr_parse_u64(b) is .Some(el) {
+                return ProjectPathRef { kind: "file", path: move base, line: .Some(ln), end_line: .Some(el) }
+            }
+        } else if ttr_parse_u64(tail) is .Some(ln) {
+            return ProjectPathRef { kind: "file", path: move base, line: .Some(ln) }
+        }
+    }
+    ProjectPathRef { kind: "file", path: path.clone() }
+}
+
+/// Parse a v2 or legacy internal Markdown file/folder reference URL.
+pub fn parse_path_ref_url(href: str) -> Option<ProjectPathRef> {
+    let (kind, encoded) = if href.starts_with(AUTO_PATH_FILE_HREF_PREFIX) {
+        let s = ""; s.push(href[AUTO_PATH_FILE_HREF_PREFIX.len()..href.len()]); ("file", move s)
+    } else if href.starts_with(AUTO_PATH_FOLDER_HREF_PREFIX) {
+        let s = ""; s.push(href[AUTO_PATH_FOLDER_HREF_PREFIX.len()..href.len()]); ("folder", move s)
+    } else if href.starts_with(AUTO_PATH_FILE_PREFIX) {
+        let s = ""; s.push(href[AUTO_PATH_FILE_PREFIX.len()..href.len()]); ("file", move s)
+    } else if href.starts_with(AUTO_PATH_FOLDER_PREFIX) {
+        let s = ""; s.push(href[AUTO_PATH_FOLDER_PREFIX.len()..href.len()]); ("folder", move s)
+    } else {
+        return .None
+    }
+
+    if encoded.starts_with("v2/") {
+        let rest = ""; rest.push(encoded[3..encoded.len()])
+        let qpos: Option<u64> = try rest.find("?")
+        let (seg, query) = if qpos is .Some(q) {
+            let a = ""; a.push(rest[0..q])
+            let b = ""; b.push(rest[(q + 1)..rest.len()])
+            (move a, move b)
+        } else {
+            (move rest, "")
+        }
+        let .Some(path) = ttr_decode_uri_component(seg) else { return .None }
+        if path.is_empty() { return .None }
+        if query.is_empty() {
+            return .Some(ProjectPathRef { kind: kind.clone(), path: move path })
+        }
+        if kind == "folder" { return .None }
+        let line: Option<u64> = .None
+        let end_line: Option<u64> = .None
+        for pair in query.split("&") {
+            let eq: Option<u64> = try pair.find("=")
+            let .Some(e) = eq else { return .None }
+            let k = ""; k.push(pair[0..e])
+            let v = ""; v.push(pair[(e + 1)..pair.len()])
+            if k == "line" {
+                if line.is_some() { return .None }
+                let .Some(n) = ttr_parse_u64(v) else { return .None }
+                line = .Some(n)
+            } else if k == "endLine" {
+                if end_line.is_some() { return .None }
+                let .Some(n) = ttr_parse_u64(v) else { return .None }
+                end_line = .Some(n)
+            } else { return .None }
+        }
+        return .Some(ProjectPathRef { kind: kind.clone(), path: move path, line, end_line })
+    }
+    if ttr_is_version_marker(encoded) { return .None }
+    let path = ttr_decode_uri_component(encoded) ?? encoded
+    if path.is_empty() { return .None }
+    if kind == "folder" { return .Some(ProjectPathRef { kind: "folder", path: move path }) }
+    .Some(ttr_parse_legacy_file(path))
+}
+
+// ---- userPromptText (6/6) ----
+
+priv fn ttr_strip_lc_selector(text: str) -> str {
+    let marker = "```lc-selector"
+    let pos: Option<u64> = try text.find(marker)
+    let .Some(start) = pos else { return text.clone() }
+    let out = ""
+    out.push(text[0..start])
+    let after = start + marker.len()
+    let rest = ""; rest.push(text[after..text.len()])
+    let close: Option<u64> = try rest.find("```")
+    if close is .Some(c) && after + c + 3 < text.len() {
+        out.push(text[(after + c + 3)..text.len()])
+    }
+    move out
+}
+
+priv fn ttr_collapse_ws(s: str) -> str {
+    let out = ""
+    let in_ws = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            if !out.is_empty() { in_ws = true }
+        } else {
+            if in_ws { out.push(" "); in_ws = false }
+            out.push(s[i..(i + 1)])
+        }
+    }
+    move out
+}
+
+/// Build a single-line preview of a user prompt, collapsing whitespace,
+/// keeping inline skill/MCP tokens, stripping `lc-selector` payloads, and
+/// falling back to the first named attachment when no text exists.
+pub fn build_user_prompt_preview(blocks: Vec<RevertedContentBlock>) -> Option<str> {
+    let raw = ""
+    let first_att = ""
+    for b in blocks {
+        if b.kind == "text" {
+            raw.push(ttr_strip_lc_selector(b.text))
+        } else if b.kind == "skill" {
+            raw.push(if !b.invocation.is_empty() { b.invocation.clone() } else { "/${b.name}" })
+        } else if b.kind == "mcp" {
+            raw.push("@${b.name}")
+        } else if b.kind == "image" || b.kind == "file" {
+            if first_att.is_empty() {
+                if !b.name.is_empty() { first_att = b.name.clone() }
+                else if !b.path.is_empty() { first_att = ttr_basename(b.path) }
+            }
+        }
+    }
+    let collapsed = ttr_collapse_ws(raw)
+    if !collapsed.is_empty() { return .Some(move collapsed) }
+    if !first_att.is_empty() { return .Some(move first_att) }
+    .None
+}

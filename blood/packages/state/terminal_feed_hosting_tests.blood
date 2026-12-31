@@ -1,0 +1,70 @@
+namespace state
+
+priv fn terminal_feed_thread(id: str) -> TerminalFeedThread {
+    TerminalFeedThread { id: id.clone(), presentation: "terminal" }
+}
+
+test "terminal-feed-hosting: parks keep-alive terminals not in the current thread view" {
+    let hidden = terminal_feed_hidden_hosted(
+        ["term-a", "term-b"],
+        false,
+        ["term-b"],
+        [terminal_feed_thread("term-a"), terminal_feed_thread("term-b")],
+    )
+    assert hidden == ["term-a"]
+}
+
+test "terminal-feed-hosting: parks every keep-alive terminal on Home so the surface survives" {
+    let hidden = terminal_feed_hidden_hosted(
+        ["term-a"], true, [], [terminal_feed_thread("term-a")]
+    )
+    assert hidden == ["term-a"]
+}
+
+test "terminal-feed-hosting: skips visible panes, drafts, GUI, archived and done threads" {
+    let threads = [
+        terminal_feed_thread("term-a"),
+        TerminalFeedThread { id: "gui-a", presentation: "gui" },
+        TerminalFeedThread { id: "archived-a", archived: true },
+        TerminalFeedThread { id: "done-a", done: true },
+    ]
+    let hidden = terminal_feed_hidden_hosted(
+        ["term-a", "draft:project#x", "gui-a", "archived-a", "done-a", "missing"],
+        false,
+        ["term-a"],
+        threads,
+    )
+    assert hidden.is_empty()
+}
+
+test "terminal-feed-hosting: mounts hidden keep-alive terminals on Home and drops them when visible" {
+    let host = TerminalFeedHosts.new()
+    let home = host.sync(["term-a"], true, [], [terminal_feed_thread("term-a")])
+    assert home.hidden == ["term-a"] && home.mount == ["term-a"] && home.drop.is_empty()
+    assert host.mounted == ["term-a"]
+    let thread = host.sync(["term-a"], false, ["term-a"], [terminal_feed_thread("term-a")])
+    assert thread.hidden.is_empty() && thread.mount.is_empty() && thread.drop == ["term-a"]
+    assert host.mounted.is_empty()
+    let again = host.sync(["term-a"], true, [], [terminal_feed_thread("term-a")])
+    assert again.mount == ["term-a"] && again.drop.is_empty()
+}
+
+test "terminal-feed-pane: enables immediately for a non-inactive thread and starts visible" {
+    let idle = terminal_feed_pane("idle")
+    assert idle.enabled && idle.visible
+    let inactive = terminal_feed_pane("inactive")
+    assert !inactive.enabled && !inactive.visible
+    let launching = terminal_feed_pane("launching")
+    assert launching.enabled && !launching.visible
+    idle.set_status("inactive")
+    assert !idle.enabled && !idle.visible
+    idle.set_status("launching")
+    assert idle.enabled && !idle.visible
+    idle.set_status("idle")
+    assert idle.enabled && idle.visible
+    idle.after_reset()
+    assert idle.enabled && idle.visible
+    let reset = terminal_feed_pane("needs_reply")
+    reset.after_reset()
+    assert reset.enabled && reset.visible
+}

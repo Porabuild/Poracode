@@ -1,0 +1,77 @@
+namespace ui_app
+
+priv fn sample_action(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Theme,spec:poraui.Button) {
+    app_button(s,mut v,key,label,t,spec,.Kit(.Activate),if key=="save" {.Tight} else {.Standard})
+}
+
+fn kit_buttons(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    if s.kit.spec.variant=="composer" {kit_composer_buttons(s,mut v,t);return}
+    let disabled=s.kit.spec.disabled
+    let phone=compact(s.surface,v.width())
+    let width:f32=if phone {344.0} else {528.0}
+    let group=ui.Box {w:.Hug,align:.Center,gap:16.0}
+    let fill=poraui.Button {full_width:true,disabled}
+    v.col("buttons",ui.Box {w:.Fill,h:.Fill,justify:.Center,align:.Center,gap:16.0}) {mut v=>
+        v.row("variants",ui.Box {w:.Fixed(width),gap:16.0}) {mut v=>
+            sample_action(s,mut v,"primary","Primary",t,fill)
+            sample_action(s,mut v,"secondary","Secondary",t,poraui.Button {variant:.Secondary,..fill})
+        }
+        v.row("roles",ui.Box {w:.Fixed(width),gap:16.0}) {mut v=>
+            sample_action(s,mut v,"ghost","Ghost",t,poraui.Button {variant:.Ghost,..fill})
+            sample_action(s,mut v,"danger","Delete",t,poraui.Button {variant:.Danger,..fill})
+        }
+        v.row("icons",ui.Box {w:.Fixed(width),gap:16.0}) {mut v=>
+            sample_action(s,mut v,"add","Add folder",t,poraui.Button {icon:.Some(.Plus),variant:.Tertiary,..fill})
+            sample_action(s,mut v,"disabled","Disabled",t,poraui.Button {disabled:true,..fill})
+        }
+        v.row("sizes",group) {mut v=>
+            sample_action(s,mut v,"sm","Small",t,poraui.Button {size:.Sm,disabled})
+            sample_action(s,mut v,"md","Medium",t,poraui.Button {size:.Md,disabled})
+            sample_action(s,mut v,"lg","Large",t,poraui.Button {size:.Lg,disabled})
+        }
+        v.row("actions",group) {mut v=>
+            sample_action(s,mut v,"save","Save",t,poraui.Button {size:.Sm,variant:.Tertiary,icon:.Some(.Check),disabled})
+            sample_action(s,mut v,"search","Search",t,poraui.Button {size:.Sm,variant:.Ghost,icon:.Some(.Search),icon_only:true,disabled})
+            app_button(s,mut v,"new","New item",t,poraui.Button {
+                size:.Sm,variant:.Ghost,icon:.Some(.Plus),icon_only:true,disabled
+            },.Kit(.Activate),.Icon(IconOptions {size:.Md,tone:.Muted,compact:phone}))
+        }
+        v.row("split",ui.Box {w:.Hug,align:.Center}) {mut v=>
+            poraui.button_group(mut v,"commit",.Horizontal) {mut v=>
+                sample_action(s,mut v,"main","Commit",t,poraui.Button {size:.Sm,variant:.Tertiary,disabled,edge:.First})
+                sample_action(s,mut v,"options","Commit options",t,poraui.Button {
+                    size:.Sm,variant:.Tertiary,icon_only:true,icon:.Some(.ChevronDown),disabled,edge:.Last
+                })
+            }
+        }
+    }
+}
+
+test "isolated kit activates buttons by pointer and keyboard and blocks disabled actions" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let model=new(surface,true)
+        let width:f32=if surface==.Desktop {1280.0} else {390.0}
+        assert model.kit_open(KitSpec {scene:"kit-buttons"},width)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,800.0,true)
+        h.redraw()
+        assert h.click("kit/buttons/variants/primary/action")
+        h.redraw()
+        assert h.model.kit.activations==1
+        h.input(.Focus(poraui.scene.id("kit/buttons/roles/ghost/action")))
+        h.key(.Enter)
+        h.redraw()
+        assert h.model.kit.activations==2
+        let .Some(box)=h.find("kit/buttons/roles/danger/action") else {assert false;return}
+        h.input(.Down {x:box.x+8.0,y:box.y+10.0})
+        h.redraw()
+        assert h.model.appearance_ui.held==poraui.scene.id("kit/buttons/roles/danger")
+        h.input(.Cancel)
+        h.redraw()
+        assert h.model.appearance_ui.held==ui.Id.none()
+        assert h.model.kit.activations==2
+        let _=h.click("kit/buttons/icons/disabled/action")
+        h.redraw()
+        assert h.model.kit.activations==2
+        assert h.speak("kit/buttons/actions/search/action").contains("Search")
+    }
+}

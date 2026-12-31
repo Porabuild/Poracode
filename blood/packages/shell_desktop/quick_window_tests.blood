@@ -1,0 +1,116 @@
+namespace shell_desktop
+
+test "composer bounds keep the Electron bottom gap in top-left and bottom-left coordinates" {
+    let win=quick_bounds(ui.Rect.new(0.0,0.0,3440.0,1400.0),true)
+    assert win.x==1440.0 && win.y==678.0 && win.w==560.0 && win.h==470.0
+    let mac=quick_bounds(ui.Rect.new(0.0,0.0,3440.0,1400.0),false)
+    assert mac.x==1440.0 && mac.y==252.0 && mac.w==win.w && mac.h==win.h
+    let second=quick_bounds(ui.Rect.new(-1920.0,-32.0,1920.0,1080.0),true)
+    assert second.x== -1240.0 && second.y==384.0
+    let small=quick_bounds(ui.Rect.new(40.0,55.0,500.0,390.0),true)
+    assert small.x==40.0 && small.y==55.0 && small.w==500.0 && small.h==390.0
+    let mac_small=quick_bounds(ui.Rect.new(40.0,55.0,500.0,390.0),false)
+    assert mac_small.x==small.x && mac_small.y==small.y
+}
+
+test "composer keeps a dragged position with a fifty point grip and recenters only outside that boundary" {
+    let work=ui.Rect.new(0.0,0.0,1920.0,1080.0)
+    assert quick_grip_visible(ui.Rect.new(1870.0,900.0,520.0,430.0),work)
+    assert !quick_grip_visible(ui.Rect.new(1871.0,900.0,520.0,430.0),work)
+    assert quick_grip_visible(ui.Rect.new(10.0,1030.0,520.0,430.0),work)
+    assert !quick_grip_visible(ui.Rect.new(10.0,1031.0,520.0,430.0),work)
+    assert !quick_grip_visible(ui.Rect.new(5000.0,5000.0,560.0,470.0),work)
+    assert quick_wait(0,0)==0 && quick_wait(0,1234)==1234 && quick_wait(123,0)==123
+    assert quick_wait(100,300)==100 && quick_wait(300,100)==100
+}
+
+test "global composer shortcuts resolve the native key code and OS modifiers" {
+    for platform in ["darwin","win32","linux"] {
+        let map=ui_app.ShortcutMap.defaults(platform)
+        let .Some(keys)=quick_bindings(map) else {assert false;continue}
+        assert keys.len()==1
+        let key=keys[0]
+        if platform=="darwin" {
+            assert key.chord=="meta+shift+space" && key.code==49
+            assert key.mods.cmd && key.mods.shift && !key.mods.ctrl && !key.mods.opt
+        } else if platform=="win32" {
+            // WindowHost maps its primary modifier to Control on Windows.
+            assert key.chord=="ctrl+alt+space" && key.code==32 && ui_app.QUICK_TOGGLE<=0xbfff
+            assert key.mods.cmd && !key.mods.ctrl && !key.mods.shift && key.mods.opt
+        } else {
+            assert key.chord=="ctrl+shift+space" && key.code==32
+            assert key.mods.cmd && key.mods.shift && !key.mods.ctrl && !key.mods.opt
+        }
+    }
+}
+
+test "global composer shortcut overrides discard duplicates, allow removal and reject invalid keys" {
+    let id="quick-composer.toggle"
+    let map=ui_app.ShortcutMap.compile("linux",[
+        protocol.Shortcut {command:id.clone(),key:"Ctrl+Alt+Space"},
+        protocol.Shortcut {command:id.clone(),key:"control+alt+space"},
+        protocol.Shortcut {command:id.clone(),key:"Meta+Shift+K"},
+        protocol.Shortcut {command:"thread.new",key:"Ctrl+N"}])
+    let .Some(keys)=quick_bindings(map) else {assert false;return}
+    assert keys.len()==2 && keys[0].chord=="ctrl+alt+space" && keys[1].chord=="meta+shift+k"
+    assert quick_code("k","darwin")==.Some(40u32)
+    assert quick_code("k","win32")==.Some(75u32)
+    assert quick_bindings(ui_app.ShortcutMap.compile("win32",[])) is .Some(empty) && empty.is_empty()
+    let broken=ui_app.ShortcutMap.compile("win32",[protocol.Shortcut {command:id,key:"Ctrl+NotAKey"}])
+    assert quick_bindings(broken).is_none()
+}
+
+test "desktop shortcut replacement is idempotent and reports the primary binding until disposed" {
+    let keys=QuickKeys {}
+    let defaults=ui_app.ShortcutMap.defaults("win32")
+    let next=ui_app.ShortcutMap.compile("win32",[protocol.Shortcut {command:"quick-composer.toggle",key:"Ctrl+Shift+K"}])
+    let calls:Vec<str> =[]
+    assert (apply_quick_keys(mut keys,defaults) {add,id,key=>
+        assert id==ui_app.QUICK_TOGGLE
+        calls.push("$add-${key.chord}")
+        true
+    })
+    assert keys.accelerator=="Ctrl+Alt+Space" && keys.active.len()==1
+    assert (apply_quick_keys(mut keys,defaults) {_a,_i,_k=>assert false;false})
+    assert (apply_quick_keys(mut keys,next) {add,id,key=>
+        assert id==ui_app.QUICK_TOGGLE
+        calls.push("$add-${key.chord}")
+        true
+    })
+    assert calls.len()==3 && calls[0]=="true-ctrl+alt+space" && calls[1]=="false-ctrl+alt+space"
+    assert calls[2]=="true-ctrl+shift+k" && keys.accelerator=="Ctrl+Shift+K"
+    assert (apply_quick_keys(mut keys,ui_app.ShortcutMap.compile("win32",[])) {add,id,key=>
+        assert !add && id==ui_app.QUICK_TOGGLE && key.chord=="ctrl+shift+k"
+        calls.push("release")
+        true
+    })
+    assert calls.len()==4 && keys.active.is_empty() && keys.accelerator.is_empty()
+}
+
+test "unavailable global shortcut rolls back the full partial batch, reporting only restored keys" {
+    let keys=QuickKeys {}
+    let defaults=ui_app.ShortcutMap.defaults("win32")
+    let name="quick-composer.toggle"
+    let failure=ui_app.ShortcutMap.compile("win32",[protocol.Shortcut {command:name.clone(),key:"Ctrl+Shift+K"}])
+    assert (apply_quick_keys(mut keys,defaults) {_a,_i,_k=>true})
+    let calls:Vec<str> =[]
+    assert !(apply_quick_keys(mut keys,failure) {add,_id,key=>
+        calls.push("$add-${key.chord}")
+        key.chord!="ctrl+shift+k"
+    })
+    assert calls.len()==3 && calls[0]=="false-ctrl+alt+space" && calls[1]=="true-ctrl+shift+k" && calls[2]=="true-ctrl+alt+space"
+    assert keys.active.len()==1 && keys.accelerator=="Ctrl+Alt+Space" && keys.failed=="ctrl+shift+k"
+    let malformed=ui_app.ShortcutMap.compile("win32",[protocol.Shortcut {command:name.clone(),key:"Ctrl+NotAKey"}])
+    assert !(apply_quick_keys(mut keys,malformed) {_a,_i,_k=>assert false;false})
+    assert keys.active.len()==1 && keys.accelerator=="Ctrl+Alt+Space" && keys.failed=="invalid"
+    let several=ui_app.ShortcutMap.compile("win32",[
+        protocol.Shortcut {command:name.clone(),key:"Ctrl+Alt+K"},
+        protocol.Shortcut {command:name,key:"Ctrl+Shift+K"}])
+    calls.clear()
+    assert !(apply_quick_keys(mut keys,several) {add,_id,key=>
+        calls.push("$add-${key.chord}")
+        !add || key.chord=="ctrl+alt+k"
+    })
+    assert calls.len()==5 && calls[3]=="false-ctrl+alt+k" && calls[4]=="true-ctrl+alt+space"
+    assert keys.active.is_empty() && keys.accelerator.is_empty()
+}

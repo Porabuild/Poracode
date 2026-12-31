@@ -1,0 +1,251 @@
+namespace ui_app
+
+priv fn thr_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.connection.workspace.projects = [
+        state.project(std.json.Cursor.new(
+            r#"{"id":"p1","name":"Poracode","location":{"kind":"posix","path":"/repo"},"scripts":{"actions":[{"id":"dev","name":"Dev","command":"bun run dev"}]}}"#
+        ))?,
+        state.project(std.json.Cursor.new(
+            r#"{"id":"p2","name":"Second","location":{"kind":"posix","path":"/second"},"scripts":{"actions":[]}}"#
+        ))?
+    ]
+    m.connection.workspace.threads = [
+        state.thread(std.json.Cursor.new(r#"{"id":"t-p1-root-1","projectId":"p1","title":"P1 Root 1","updatedAt":"2026-08-12T10:00:00.000Z"}"#))?,
+        state.thread(std.json.Cursor.new(r#"{"id":"t-p1-root-2","projectId":"p1","title":"P1 Root 2","updatedAt":"2026-08-12T10:01:00.000Z"}"#))?,
+        state.thread(std.json.Cursor.new(r#"{"id":"t-p1-wt-a","projectId":"p1","worktreePath":"C:\\repo\\wt-a","title":"WT A","updatedAt":"2026-08-12T10:02:00.000Z"}"#))?,
+        state.thread(std.json.Cursor.new(r#"{"id":"t-p2-root","projectId":"p2","title":"P2 Root","updatedAt":"2026-08-12T10:03:00.000Z"}"#))?
+    ]
+    m.connection.workspace.index_threads()
+    m.selected_project = "p1"
+    m.page = .Start
+    m.usage_rail.visible = false
+    m.terminal_prefs.values.auto_show = false
+    move m
+}
+
+priv fn thr_tape(id: str, data: str) -> state.TerminalFeed {
+    let feed = state.TerminalFeed.open(id)
+    let _ = feed.attach_visual()
+    let _ = feed.open_connection(1, protocol.TerminalFeedCapabilities { cursor_sync: 1, terminal_input: true })
+    let _ = feed.handle_frame(protocol.TerminalFrame {
+        id: id.clone(), watch: feed.watch_id.clone(), generation: "gen", version: 1, baseline: true,
+        start: 0, end: protocol.utf16_len(data), data: data.clone(), running: true, cols: 80, rows: 24
+    })
+    move feed
+}
+
+test "project run actions launch via shortcut chord, restart in tracked tab, scope worktrees, handle failures/overlaps, clear output and stop" {
+    let m = provide { std.sys.Host } { thr_model(.Desktop)? }
+    let bindings = protocol.shortcuts(r#"{"keybindings":[{"command":"script.dev.run","key":"Ctrl+Shift+R","when":"hasProject"}]}"#)?
+    m.keys = ShortcutMap.compile("linux", move bindings)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+
+    // Launch via real shortcut chord, then rerun via shortcut chord: reuses existing tracked tab.
+    assert h.model.key_action("ctrl+shift+r", ui.Id.none(), false) is
+        .Some(.TerminalHub(.RunProjectAction { project_id: "p1", action_id: "dev", worktree_path: .None }))
+    h.input(.Key { key: .Char(114), mods: ui.Mods { cmd: true, shift: true } })
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.tabs.len() == 1
+    let first_tab = h.model.terminal_hub.tabs.dev.tabs[0].clone()
+    assert first_tab.run_action_id == .Some("dev")
+    assert state.terminal_tabs_dev_is_running(h.model.terminal_hub.tabs.dev, first_tab.id)
+    let .Some(start1) = h.model.connection.take() else { assert false; return }
+    assert start1.operation == "terminal-start"
+    assert std.json.Cursor.new(start1.body).field("shellId")?.as_str()? == first_tab.id
+    state.terminal_tabs_actions_append_output(mut h.model.terminal_hub.tabs.actions, first_tab.id, "old run")
+    assert state.terminal_tabs_actions_output_tail(h.model.terminal_hub.tabs.actions, first_tab.id, 100000) == "old run"
+
+    // Rerun clears retained output, keeps single tab and issues a second startShell on the same id.
+    // Requests travel one at a time: the stale first start rejects before the second one leaves,
+    // and must not clear the running marker that now belongs to the second.
+    h.input(.Key { key: .Char(114), mods: ui.Mods { cmd: true, shift: true } })
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.tabs.len() == 1
+    assert h.model.terminal_hub.tabs.dev.tabs[0].id == first_tab.id
+    assert h.model.terminal_hub.tabs.dev.tabs[0].run_action_id == .Some("dev")
+    assert state.terminal_tabs_actions_output_tail(h.model.terminal_hub.tabs.actions, first_tab.id, 100000) == ""
+    assert h.model.connection.accept(start1, 500, r#"{"error":{"code":"failed","message":"old start failed"}}"#, "")
+    h.model.terminal_hub_refresh()
+    assert state.terminal_tabs_dev_is_running(h.model.terminal_hub.tabs.dev, first_tab.id)
+    let .Some(start2) = h.model.connection.take() else { assert false; return }
+    assert start2.operation == "terminal-start"
+    assert std.json.Cursor.new(start2.body).field("shellId")?.as_str()? == first_tab.id
+    assert h.model.connection.accept(start2, 200, r#"{"ok":true}"#, "")
+    h.model.terminal_hub_refresh()
+    assert state.terminal_tabs_dev_is_running(h.model.terminal_hub.tabs.dev, first_tab.id)
+    while h.model.connection.take().is_some() {}
+
+    // Startup failure of the current run clears running_tabs.
+    h.model.terminal_hub_run_project_action("p1", "dev", .None)
+    let .Some(start3) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(start3, 500, r#"{"error":{"code":"failed","message":"spawn failed"}}"#, "")
+    h.model.terminal_hub_refresh()
+    assert !state.terminal_tabs_dev_is_running(h.model.terminal_hub.tabs.dev, first_tab.id)
+
+    // Stopping an action clears running marker, removes tab, clears retained output and closes PTY.
+    h.model.terminal_hub_run_project_action("p1", "dev", .None)
+    let .Some(start4) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(start4, 200, r#"{"ok":true}"#, "")
+    h.model.terminal_hub_refresh()
+    while h.model.connection.take().is_some() {}
+    state.terminal_tabs_actions_append_output(mut h.model.terminal_hub.tabs.actions, first_tab.id, "running")
+    h.model.terminal_hub_action(.StopProjectAction { project_id: "p1", action_id: "dev", worktree_path: .None }, mut ui.Cmds.new<Msg>())
+    assert !state.terminal_tabs_dev_is_running(h.model.terminal_hub.tabs.dev, first_tab.id)
+    assert h.model.terminal_hub.tabs.dev.tabs.is_empty()
+    assert state.terminal_tabs_actions_output_tail(h.model.terminal_hub.tabs.actions, first_tab.id, 100000) == ""
+    let .Some(close_req) = h.model.connection.take() else { assert false; return }
+    assert close_req.operation == "terminal-close"
+    assert close_req.path == "/api/threads/${protocol.encode_param(first_tab.id)}/terminal/close"
+
+    // Same action tracked separately per worktree; closing an action tab via UI click clears running marker.
+    h.model.terminal_prefs.values.auto_show = true
+    h.model.terminal_hub_run_project_action("p1", "dev", .Some("C:\\repo\\wt-a"))
+    h.model.terminal_hub_run_project_action("p1", "dev", .Some("C:\\repo\\wt-b"))
+    assert h.model.terminal_hub.tabs.dev.tabs.len() == 2
+    let wt_b_tab = h.model.terminal_hub.tabs.dev.tabs[1].clone()
+    assert wt_b_tab.run_action_id == .Some("dev") && state.terminal_tabs_dev_is_running(h.model.terminal_hub.tabs.dev, wt_b_tab.id)
+    h.redraw()
+    assert h.click("surface/workspace/body/terminal-hub/bottom/sidebar/tabs/row/#0/close/action")
+    h.redraw()
+    assert !state.terminal_tabs_dev_is_running(h.model.terminal_hub.tabs.dev, wt_b_tab.id)
+}
+
+test "openNewTerminalTab shows scope panel on first tab and adds a second tab in the same scope" {
+    let m = provide { std.sys.Host } { thr_model(.Desktop)? }
+    m.terminal_prefs.values.position = "right"
+    m.terminal_hub.panel.right_panel_tab = .Files
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+
+    h.model.terminal_hub_action(.OpenNewTab { project_id: "p1", worktree_path: .Some("C:\\repo\\wt-a") }, mut ui.Cmds.new<Msg>())
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.tabs.len() == 1
+    let first = h.model.terminal_hub.tabs.dev.tabs[0].clone()
+    assert first.project_id == .Some("p1") && first.worktree_path == .Some("C:\\repo\\wt-a")
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(first.id.clone())
+    assert h.model.terminal_hub.panel.right_panel_tab == .Terminal
+
+    // Calling twice in the same project-root scope creates two tabs and activates the second.
+    h.model.terminal_hub.tabs.dev = state.terminal_tabs_dev_new()
+    h.model.terminal_hub_action(.OpenNewTab { project_id: "p1", worktree_path: .None }, mut ui.Cmds.new<Msg>())
+    let tab1 = h.model.terminal_hub.tabs.dev.tabs[0].clone()
+    h.model.terminal_hub_action(.OpenNewTab { project_id: "p1", worktree_path: .None }, mut ui.Cmds.new<Msg>())
+    assert h.model.terminal_hub.tabs.dev.tabs.len() == 2
+    let tab2 = h.model.terminal_hub.tabs.dev.tabs[1].clone()
+    assert tab2.project_id == .Some("p1") && tab2.title == "Poracode"
+    assert tab2.id != tab1.id
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(tab2.id)
+}
+
+test "thread switches re-scope dev terminal panel via setPanelScope, clearing explicit open while preserving same-scope active tab" {
+    let m = provide { std.sys.Host } { thr_model(.Desktop)? }
+    m.terminal_prefs.values.position = "right"
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+
+    // Explicit open -> close -> worktree open -> switch thread to p2 clears explicitly_opened and switches project.
+    h.model.conversation(0)
+    h.model.terminal_hub_sync_scope()
+    h.model.terminal_hub_toggle()
+    assert h.model.terminal_hub.tabs.dev.is_open && h.model.terminal_hub.tabs.dev.explicitly_opened
+    assert h.model.terminal_hub.tabs.dev.active_project_id == .Some("p1")
+    h.model.terminal_hub_toggle()
+    assert !h.model.terminal_hub.tabs.dev.is_open && !h.model.terminal_hub.tabs.dev.explicitly_opened
+    h.model.conversation(2)
+    h.model.terminal_hub_sync_scope()
+    h.model.terminal_hub_toggle()
+    assert h.model.terminal_hub.tabs.dev.explicitly_opened
+    assert h.model.terminal_hub.tabs.dev.active_worktree_path == .Some("C:\\repo\\wt-a")
+    h.model.conversation(3)
+    h.model.terminal_hub_sync_scope()
+    assert !h.model.terminal_hub.tabs.dev.explicitly_opened
+    assert h.model.terminal_hub.tabs.dev.active_project_id == .Some("p2")
+    assert h.model.terminal_hub.tabs.dev.active_worktree_path.is_none()
+
+    // Same-scope thread switch clears explicitly_opened without touching active_tab_id.
+    h.model.conversation(0)
+    h.model.terminal_hub_sync_scope()
+    h.model.terminal_hub_open_new_tab("p1", .None)
+    let second_id = h.model.terminal_hub.tabs.dev.active_tab_id.clone()
+    assert h.model.terminal_hub.tabs.dev.explicitly_opened && second_id.is_some()
+    h.model.conversation(1)
+    h.model.terminal_hub_sync_scope()
+    assert !h.model.terminal_hub.tabs.dev.explicitly_opened
+    assert h.model.terminal_hub.tabs.dev.active_project_id == .Some("p1")
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == second_id
+}
+
+test "shell OSC titles update global and project tab rows through terminal_hub_refresh and project removal / host reset forget marks" {
+    let m = provide { std.sys.Host } { thr_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    h.model.terminal_hub_toggle_global()
+    h.redraw()
+    assert h.click("surface/workspace/body/terminal-hub/bottom/sidebar/tabs/add/action")
+    h.redraw()
+    let g1 = h.model.terminal_hub.tabs.global.tabs[0].id.clone()
+    let g2 = h.model.terminal_hub.tabs.global.tabs[1].id.clone()
+    h.model.connection.terminals = [
+        thr_tape(g1, "\x1b]0;C:\\Windows\\System32\\pwsh.exe\x07ready"),
+        thr_tape(g2, "\x1b]0;wsl.exe\x07ready"),
+        thr_tape("shell:unrelated", "\x1b]0;Other\x07ready")
+    ]
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    let bottom = "surface/workspace/body/terminal-hub/bottom"
+    assert h.speak("$bottom/sidebar/tabs/row/#0/select/action").contains("pwsh")
+    assert h.speak("$bottom/sidebar/tabs/row/#1/select/action").contains("~")
+    assert h.model.terminal_hub.tabs.global.tabs[0].title == "pwsh"
+    assert h.model.terminal_hub.tabs.global.tabs[1].title == "~"
+
+    // Project removal forgets removed tabs & splits while preserving other projects; host reset clears all.
+    h.model.terminal_hub_open_new_tab("p1", .None)
+    let p1_tab = h.model.terminal_hub.tabs.dev.tabs[0].id.clone()
+    let p1_split = state.terminal_tabs_dev_split_tab(mut h.model.terminal_hub.tabs.dev, p1_tab)
+    h.model.terminal_hub_open_new_tab("p2", .None)
+    let p2_tab = h.model.terminal_hub.tabs.dev.tabs[1].id.clone()
+    let _ = state.terminal_tabs_launches_begin(mut h.model.terminal_hub.tabs.launches, p1_tab)
+    let _ = state.terminal_tabs_launches_begin(mut h.model.terminal_hub.tabs.launches, p1_split)
+    let _ = state.terminal_tabs_launches_begin(mut h.model.terminal_hub.tabs.launches, p2_tab)
+    let _ = h.model.connection.workspace.projects.try_remove(0)
+    h.model.reconcile()
+    assert !state.terminal_tabs_launches_was_launched(h.model.terminal_hub.tabs.launches, p1_tab)
+    assert !state.terminal_tabs_launches_was_launched(h.model.terminal_hub.tabs.launches, p1_split)
+    assert state.terminal_tabs_launches_was_launched(h.model.terminal_hub.tabs.launches, p2_tab)
+    h.model.connection.host_id = "other-host"
+    h.model.reconcile()
+    assert h.model.terminal_hub.tabs.dev.tabs.is_empty()
+    assert !state.terminal_tabs_launches_was_launched(h.model.terminal_hub.tabs.launches, p2_tab)
+}
+
+test "mobile keyboard toggle targets only the active tab surface across multiple tabs" {
+    let m = provide { std.sys.Host } { thr_model(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 390.0, 844.0, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.model.terminal_hub_toggle()
+    h.redraw()
+    let root = "surface/workspace/body/terminal-hub/mobile"
+    assert h.click("$root/dock/tabbar/add/action")
+    h.redraw()
+    let grid0 = "$root/surfaces/frame/single/surface/#0/grid"
+    let grid1 = "$root/surfaces/frame/single/surface/#1/grid"
+    let keyboard = "$root/dock/accessory/keyboard/action"
+    for entry in terminal_hub_plan(h.model).entries { h.model.connection.terminals.push(thr_tape(entry.terminal_id, "$$ ")) }
+    h.input(.Focus(ui.Id.none()))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.scene.focused() != poraui.scene.id(grid0) && h.scene.focused() != poraui.scene.id(grid1)
+    assert h.click(keyboard)
+    h.redraw()
+    assert h.scene.focused() == poraui.scene.id(grid1)
+    assert h.scene.focused() != poraui.scene.id(grid0)
+    assert h.click(keyboard)
+    h.redraw()
+    assert h.scene.focused() == ui.Id.none()
+}

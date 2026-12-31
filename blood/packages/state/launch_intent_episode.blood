@@ -1,0 +1,245 @@
+namespace state
+
+priv fn li_release_episode_token(mut s: LaunchIntent, mut c: Connection) {
+    if s.episode.request_token == 0 { return }
+    let token = s.episode.request_token
+    let owner = s.episode.request_owner.clone()
+    if handoff_outcome_owner_current(owner, c) {
+        c.release_read(token)
+    } else if handoff_outcome_owner_same_connection(owner, c) && owner.epoch != c.epoch {
+        c.retire_epoch(token, owner.epoch)
+    }
+    s.episode.request_token = 0
+}
+
+pub fn launch_intent_episode_fail(mut s: LaunchIntent, mut c: Connection, message: str,
+    error: protocol.HandoffOutcomeError, now_ms: u64) -> bool {
+    if !s.episode.active || s.episode.status != "pending" { return false }
+    li_release_episode_token(mut s, mut c)
+    let uncertain = protocol.handoff_outcome_error_may_have_committed(error)
+    li_episode_failure(mut s, mut c, 0, "transport_error", message, uncertain, now_ms)
+    li_draft_observe_episode(mut s)
+    true
+}
+
+pub fn launch_intent_episode_update(mut s: LaunchIntent, mut c: Connection, now_ms: u64) -> bool {
+    if !s.episode.active { return false }
+    if s.episode.status == "reconciling" {
+        let completed = handoff_outcome_reconcile_update(mut s.episode.reconcile, mut c, now_ms)
+        let reconcile_fx = handoff_outcome_reconcile_take_effects(mut s.episode.reconcile)
+        if reconcile_fx.catalog_refresh { s.effects.catalog_refresh_requests += 1 }
+        if reconcile_fx.request_local_snapshots != 0 {
+            s.effects.local_snapshot_requests.push(reconcile_fx.request_local_snapshots)
+        }
+        if !completed { return false }
+        s.episode.reconcile_effects = .Some(reconcile_fx)
+        li_episode_after_reconcile(mut s, mut c, s.episode.reconcile.applied)
+        return true
+    }
+    if s.episode.status != "pending" { return false }
+    if s.episode.request_token == 0 { return false }
+    if !handoff_outcome_owner_current(s.episode.request_owner, c) { return false }
+    let reply_opt = c.receipt(s.episode.request_token)
+    let .Some(reply) = reply_opt else { return false }
+    s.episode.request_token = 0
+    if reply.ok() {
+        li_episode_accept(mut s, mut c)
+        return true
+    }
+    let message = if !reply.explanation().is_empty() {
+        reply.explanation().to_owned()
+    } else if !reply.error.is_empty() { reply.error.clone() } else { "Thread launch failed." }
+    let uncertain = reply.possibly_applied() ||
+        reply.error == protocol.LAUNCH_INTENT_UNCERTAIN_CODE
+    li_episode_failure(mut s, mut c, reply.code, reply.error, message, uncertain, now_ms)
+    true
+}
+
+pub fn launch_intent_episode_local_reconciled(mut s: LaunchIntent, mut c: Connection,
+    request_id: u64, snapshots: str, failed: bool, now_ms: u64) -> bool {
+    if s.episode.status != "reconciling" { return false }
+    let done = if failed {
+        handoff_outcome_reconcile_fail_local(mut s.episode.reconcile, c, request_id, now_ms)
+    } else {
+        handoff_outcome_reconcile_complete_local(mut s.episode.reconcile, mut c, request_id,
+            snapshots, now_ms)
+    }
+    if !done { return false }
+    let reconcile_fx = handoff_outcome_reconcile_take_effects(mut s.episode.reconcile)
+    if reconcile_fx.catalog_refresh { s.effects.catalog_refresh_requests += 1 }
+    s.episode.reconcile_effects = .Some(reconcile_fx)
+    li_episode_after_reconcile(mut s, mut c, s.episode.reconcile.applied)
+    li_draft_observe_episode(mut s)
+    true
+}
+
+pub fn launch_intent_episode_dispose(mut s: LaunchIntent, mut c: Connection) {
+    li_release_episode_token(mut s, mut c)
+    if s.episode.status == "reconciling" {
+        handoff_outcome_reconcile_dispose(mut s.episode.reconcile, mut c)
+    }
+    s.episode.status = "idle"
+    s.episode.active = false
+}
+
+priv fn li_episode_accept(mut s: LaunchIntent, mut c: Connection) {
+    let had_pending = s.intents.peek(s.episode.view_id).is_some()
+    s.episode.status = "accepted"
+    s.episode.uncertain = false
+    s.episode.error_status = 0
+    s.episode.error_code = ""
+    s.episode.error_message = ""
+    s.episode.request_token = 0
+    if !s.episode.started_effect_emitted {
+        s.episode.started_effect_emitted = true
+        s.effects.started_threads.push(s.episode.view_id.clone())
+    }
+    if had_pending {
+        s.intents.drop(s.episode.view_id.clone())
+    }
+    let _ = c
+}
+
+priv fn li_episode_failure(mut s: LaunchIntent, mut c: Connection, status: u64, code: str,
+    message: str, uncertain: bool, now_ms: u64) {
+    launch_intent_sync_draft_thread(mut s, c)
+    s.episode.error_status = status
+    s.episode.error_code = code.clone()
+    s.episode.error_message = message.clone()
+    s.episode.uncertain = uncertain
+    s.episode.may_have_committed = uncertain
+    s.episode.request_token = 0
+    if !uncertain && protocol.launch_intent_refusal_retryable(status, code, .Dispatched, .None) {
+        s.episode.status = "refused"
+        s.episode.retry_waiting = false
+        if s.draft.active && s.draft.phase == "launching" {
+            li_episode_prepare_retry(mut s, mut c, message, status, code)
+        }
+        return
+    }
+    if uncertain {
+        s.episode.status = "reconciling"
+        s.episode.notified = false
+        let .Some(thread) = s.episode.thread.clone() else {
+            s.episode.status = "uncertain"
+            li_episode_warn(mut s)
+            return
+        }
+        s.episode.reconciled_count += 1
+        s.episode.reconcile = handoff_outcome_reconcile_new()
+        let started = handoff_outcome_reconcile_start(mut s.episode.reconcile, mut c, thread, now_ms)
+        let fx = handoff_outcome_reconcile_take_effects(mut s.episode.reconcile)
+        if fx.request_local_snapshots != 0 {
+            s.effects.local_snapshot_requests.push(fx.request_local_snapshots)
+        }
+        if fx.catalog_refresh { s.effects.catalog_refresh_requests += 1 }
+        if !started && s.episode.reconcile.completed {
+            li_episode_after_reconcile(mut s, mut c, false)
+        } else if !started && !s.episode.reconcile.active {
+            li_episode_after_reconcile(mut s, mut c, false)
+        }
+        return
+    }
+    s.episode.status = "failed"
+    s.episode.uncertain = false
+    s.episode.may_have_committed = false
+}
+
+priv fn li_episode_prepare_retry(mut s: LaunchIntent, mut c: Connection, message: str,
+    status: u64, code: str) {
+    let view_id = s.episode.view_id.clone()
+    let host_owned = s.episode.host_owned
+    let host = s.episode.host.clone()
+    let pending = s.intents.peek(view_id)
+    let .Some(input) = s.episode.input.clone() else { return }
+    let source_segments = match pending.clone() {
+        .Some(item) => if item.has_replay { item.replay.segments.clone() } else { input.segments.clone() },
+        .None => input.segments.clone()
+    }
+    let has_thread = source_segments.any { segment => segment.kind == "thread" }
+    let pending_has_replay = match pending.clone() {
+        .Some(item) => item.has_replay,
+        .None => false
+    }
+    let eligible = s.retry_count == 0 && s.episode.host_current && has_thread
+    if host_owned {
+        let metadata_ok = match pending.clone() {
+            .Some(item) => item.metadata_created,
+            .None => false
+        }
+        eligible = eligible && metadata_ok
+    } else {
+        eligible = eligible && !pending_has_replay
+    }
+    let .Some(project) = s.episode.project.clone() else { return }
+    if !eligible {
+        s.episode.status = "refused"
+        s.episode.error_message = message.clone()
+        s.episode.error_status = status
+        s.episode.error_code = code.clone()
+        return
+    }
+    let snapshot_segments = if host_owned && host.kind == .Paired && pending_has_replay {
+        launch_view_segments(source_segments, host)
+    } else { source_segments.clone() }
+    s.episode.retry_waiting = true
+    s.episode.snapshot_requested = true
+    s.episode.retry_captured_pending = pending
+    s.episode.retry_source_segments = source_segments
+    s.episode.retry_was_replay = pending_has_replay
+    s.effects.snapshot_requests.push(LaunchSnapshotRequest {
+        project: project, segments: snapshot_segments,
+        attachment_thread_id: s.episode.host_thread_id.clone(), force_snapshot: true
+    })
+    if s.draft.active { s.draft.phase = "snapshot_waiting" }
+    let _ = c
+}
+
+priv fn li_episode_after_reconcile(mut s: LaunchIntent, mut c: Connection, did_reconcile: bool) {
+    let view_id = s.episode.view_id.clone()
+    let .Some(original) = s.episode.thread.clone() else {
+        s.episode.status = "uncertain"
+        li_episode_warn(mut s)
+        return
+    }
+    let original_status = original.status.clone()
+    let blocked = !s.episode.provider_switch.is_empty() ||
+        !s.episode.resumable_session_ref.is_empty()
+    let definite = false
+    if did_reconcile && !blocked && original_status != "error" {
+        for row in c.workspace.threads {
+            if row.id != view_id { continue }
+            if row.status == "error" &&
+                handoff_outcome_thread_session_ref_json(row).is_empty() {
+                definite = true
+                let message = if !row.error.is_empty() {
+                    row.error.clone()
+                } else if !s.episode.error_message.is_empty() {
+                    s.episode.error_message.clone()
+                } else { "Thread launch failed." }
+                s.episode.error_status = 422
+                s.episode.error_code = protocol.LAUNCH_INTENT_FAILED_CODE.clone()
+                s.episode.error_message = message.clone()
+                s.episode.uncertain = false
+                s.episode.may_have_committed = false
+                s.episode.status = "failed"
+                if s.intents.peek(view_id).is_some() {
+                    s.intents.rearm(view_id, true)
+                }
+                break
+            }
+        }
+    }
+    if !definite {
+        s.episode.status = "uncertain"
+        s.episode.uncertain = true
+        s.episode.may_have_committed = true
+        li_episode_warn(mut s)
+    }
+}
+
+priv fn li_episode_warn(mut s: LaunchIntent) {
+    if s.episode.automatic_reopen || s.episode.notified { return }
+    s.episode.notified = true
+    li_note(mut s, protocol.LAUNCH_INTENT_UNCERTAIN_CODE.clone(), "")
+}

@@ -1,0 +1,183 @@
+namespace state
+
+pub fn rail_usage_visible(snapshot:Option<view Quota>) -> bool {
+    let .Some(q)=snapshot else {return true}
+    match q.status {
+        "ok"|"app-not-running"|"rate-limited"|"quota-hit"|"error"=>true
+        "auth-missing"=>!q.windows.is_empty() || q.retained
+        _=>false
+    }
+}
+
+@derive(Eq,std.Json)
+pub struct UsageIdentity {
+    pub id:str
+    pub label:str
+}
+
+pub fn usage_descriptors(source:str) -> Vec<UsageIdentity> fails {std.json.Bad,protocol.Rejection} {
+    let data=std.json.Cursor.new(source)
+    if !(data.kind()? is .Array) {fail .Invalid}
+    let rows:Vec<UsageIdentity>=[]
+    let seen=Set.new<str>()
+    while data.next_elem()? is .Some(row) {
+        let candidate=row.decode<UsageIdentity>()?
+        if rows.len()>=4096 || candidate.id.len()>256 || candidate.label.len()>1024 ||
+            candidate.id.is_empty() || candidate.label.is_empty() || !seen.insert(candidate.id.clone()) {fail .Invalid}
+        rows.push(move candidate)
+    }
+    move rows
+}
+
+pub struct UsageRailItem {
+    pub id:str
+    pub label:str
+    pub open_label:str
+}
+
+pub struct UsageRail {
+    pub title:str=""
+    pub inventory:Vec<UsageIdentity>=[]
+    pub all:Vec<UsageRailItem>=[]
+    pub indices:Vec<u64>=[]
+    pub visible:bool=false
+    pub remote:bool=false
+    pub ready:bool=false
+    pub generation:u64=0
+    pub row_overflow:str=""
+    pub column_overflow:Vec<str>=[]
+    pub selected:str=""
+    pub open:bool=false
+    pub chooser:bool=false
+    priv locale:str=""
+    priv account_revision:u64=0
+    priv model_revision:u64=0
+    priv client:str=""
+    priv host:str=""
+    priv epoch:u64=0
+    priv can_read:bool=false
+    priv display:str=""
+}
+
+pub fn UsageRail.new()->UsageRail {UsageRail {}}
+
+priv fn usage_named(readings:Usage,inventory:Vec<UsageIdentity>,agents:Vec<Agent>,local:bool) -> Vec<UsageIdentity> {
+    let named:Vec<UsageIdentity>=[]
+    let seen=Set.new<str>()
+    if local {
+        for entry in inventory {
+            if seen.insert(entry.id.clone()) {named.push(entry.clone())}
+        }
+    }
+    for q in readings.accounts {
+        if !seen.insert(q.account.clone()) {continue}
+        let name=for item in agents {
+            if item.kind==q.account {break item.name.clone()}
+        } else {q.account.clone()}
+        named.push(UsageIdentity {id:q.account.clone(),label:move name})
+    }
+    move named
+}
+
+priv fn usage_apply(mut rail:UsageRail,c:Connection,labels:Catalog,local:bool,settings:std.json.Cursor,display:str) {
+    let list=usage_named(c.usage,rail.inventory,c.providers,local)
+    let display_cursor=std.json.Cursor.new(if display.is_empty() {"{}"} else {display})
+    let order=if (display_cursor.get_field("providerOrder") ?? .None) is .Some(_) {
+        saved_links(display_cursor,"providerOrder",[])
+    } else {saved_links(settings,"providerOrder",[])}
+    let hidden=if (display_cursor.get_field("sidebarHiddenProviders") ?? .None) is .Some(_) {
+        saved_links(display_cursor,"sidebarHiddenProviders",[])
+    } else {saved_links(settings,"sidebarHiddenProviders",[])}
+    let disabled=saved_links(settings,"disabledProviders",[])
+    let available=std.OrderedMap.new<str,u64>()
+    for i in 0..list.len() {available.insert(list[i].id.clone(),i)}
+    let ordered:Vec<u64>=[]
+    for id in order {
+        if available.remove(id) is .Some(index) {ordered.push(index)}
+    }
+    available.for_each { _id,index=>ordered.push(index) }
+    for pos in ordered {
+        let row=list[pos]
+        if local && disabled.contains(row.id) {continue}
+        let label=labels.text("{label} usage — open usage panel").to_owned().replace("{label}",row.label)
+        if !hidden.contains(row.id) && rail_usage_visible(c.usage.find(row.id)) {rail.indices.push(rail.all.len())}
+        rail.all.push(UsageRailItem {id:row.id.clone(),label:row.label.clone(),open_label:move label})
+    }
+    let count=rail.indices.len()
+    let shown=usage_fit(usage_slots(317.0),count)
+    rail.row_overflow=if shown<count {"+${count-shown}"} else {""}
+    rail.column_overflow.clear()
+    for i in 0..5u64 {
+        rail.column_overflow.push(if count>i {"+${count-i}"} else {""})
+    }
+    if rail.open && !rail.selected.is_empty() && !(rail.all.any {item=>item.id==rail.selected}) {
+        rail.selected=""
+    }
+}
+
+/// A paired client reads only the selected host's accounts. The bundled
+/// collector descriptors supply pending rows solely for its managed owner.
+pub fn UsageRail.refresh(mut rail:UsageRail,c:Connection,labels:Catalog,local:bool) {
+    usage_rail_refresh(mut rail,c,labels,local,"")
+}
+
+/// Device display preferences override the host's legacy display fields while
+/// collection policy (disabled providers) always comes from the selected host.
+pub fn UsageRail.refresh_display(mut rail:UsageRail,c:Connection,labels:Catalog,local:bool,display:str) {
+    usage_rail_refresh(mut rail,c,labels,local,display)
+}
+
+priv fn usage_rail_refresh(mut rail:UsageRail,c:Connection,labels:Catalog,local:bool,display:str) {
+    let can_read=c.phase==.Live && c.permits("provider-usage")
+    let matches=rail.ready && rail.client==c.nonce && rail.host==c.host_id && rail.epoch==c.epoch &&
+        rail.can_read==can_read && rail.remote!=local && rail.display==display
+    if matches && rail.locale==labels.locale &&
+        rail.account_revision==c.usage.revision && rail.model_revision==c.model_revision {return}
+    if !rail.ready || rail.client!=c.nonce || rail.host!=c.host_id || rail.epoch!=c.epoch || rail.remote!=local || rail.can_read!=can_read {
+        rail.selected=""
+        rail.open=false
+        rail.chooser=false
+    }
+    rail.all.clear()
+    rail.indices.clear()
+    rail.generation+=1
+    rail.remote=!local
+    rail.can_read=can_read
+    rail.host=c.host_id.clone()
+    rail.client=c.nonce.clone()
+    rail.epoch=c.epoch
+    rail.ready=true
+    rail.display=display.clone()
+    rail.account_revision=c.usage.revision
+    rail.model_revision=c.model_revision
+    rail.locale=labels.locale.clone()
+    rail.title=std.text.upper(labels.text("Usage").to_owned())
+    let settings=std.json.Cursor.new(if c.settings.is_empty() {"{}"} else {c.settings}).opt_field("usage")??.None
+    let opts=settings??std.json.Cursor.new("{}")
+    let display_cursor=std.json.Cursor.new(if display.is_empty() {"{}"} else {display})
+    let enabled=(display_cursor.opt_bool("showInSidebar")??.None) ?? (opts.bool_or("showInSidebar",true)??false)
+    if can_read && enabled {usage_apply(mut rail,c,labels,local,opts,display)}
+    rail.visible=c.phase==.Live && enabled && (rail.remote || !rail.indices.is_empty())
+    if !rail.visible {rail.open=false;rail.chooser=false}
+}
+
+pub fn UsageRail.matches(rail:UsageRail,c:Connection,generation:u64) -> bool {
+    rail.ready && rail.visible && rail.client==c.nonce && rail.host==c.host_id && rail.epoch==c.epoch &&
+        c.phase==.Live && rail.generation==generation && rail.can_read && c.permits("provider-usage")
+}
+
+/// Overlay a new ordering onto just the displayed prefix. An account
+/// hidden by the user or overflow retains its absolute slot.
+pub fn UsageRail.reordered(rail:UsageRail,shown:u64,from:u64,to:u64) -> Option<Vec<str>> {
+    if shown>rail.indices.len() || from>=shown || to>=shown || from==to {return .None}
+    let order:Vec<str>=[]
+    for item in rail.all {order.push(item.id.clone())}
+    for i in 0..shown {
+        let source=if i==to {from}
+            else if from<to && i>=from && i<to {i+1}
+            else if to<from && i>to && i<=from {i-1}
+            else {i}
+        order[rail.indices[i]]=rail.all[rail.indices[source]].id.clone()
+    }
+    .Some(move order)
+}

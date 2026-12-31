@@ -1,0 +1,662 @@
+namespace state
+
+test "draft delivery refuses a second send after an unknown outcome even when configuration changes" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let first = ddt_preserve_default(mut d, mut dev, "submitted", "{\"branch\":\"generated-first\"}")
+    let start = draft_delivery_dispatch_start(mut d, first)
+    assert start.started
+    let finish = draft_delivery_dispatch_finish(mut d, start.token,
+        DraftDeliveryDispatchSettlement { outcome: .Uncertain, message: "response lost" })
+    assert finish.started && finish.failure.code == DRAFT_DELIVERY_CODE_OUTCOME_UNCERTAIN
+    assert finish.failure.message == "response lost" && finish.failure.request_may_have_committed
+    let record = draft_delivery_read_submission(d, first.id)
+    let .Some(stored) = record else { assert false; return }
+    assert stored.state == "uncertain"
+    assert !draft_delivery_update_submission_state(mut d, first.id, "failed")
+    let no_second_dispatch = draft_delivery_dispatch_start(mut d, first)
+    assert !no_second_dispatch.started && no_second_dispatch.failure.code == DRAFT_DELIVERY_CODE_PERSISTENCE_FAILED
+    assert !draft_delivery_retire_failed(mut d, first.id)
+    let still = draft_delivery_read_submission(d, first.id)
+    let .Some(kept) = still else { assert false; return }
+    assert kept.state == "uncertain"
+    let op = ddt_preserve_text(mut d, "submitted", "{\"branch\":\"generated-again\"}")
+    let checkpoint = draft_delivery_preserve_checkpoint(d, op)
+    let .Some(captured) = checkpoint else { assert false; return }
+    assert captured.draft_id == first.checkpoint.draft_id
+    assert captured.revision == first.checkpoint.revision
+    assert ddt_pump(mut d, mut dev).is_empty()
+    let result = draft_delivery_preserve_result(d, op)
+    let .Some(blocked) = result else { assert false; return }
+    assert !blocked.ok && blocked.submission.is_none()
+    assert blocked.failure.code == DRAFT_DELIVERY_CODE_ALREADY_PENDING
+    assert blocked.failure.message.contains("confirm")
+    let list = draft_delivery_list_submissions(d)
+    assert list.len() == 1 && list[0].id == first.id && list[0].state == "uncertain"
+    assert dev.uploads == 0
+}
+
+test "draft delivery permits an explicit retry after a definite refusal" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let first = ddt_preserve_default(mut d, mut dev, "submitted", "{}")
+    let start = draft_delivery_dispatch_start(mut d, first)
+    assert start.started
+    let finish = draft_delivery_dispatch_finish(mut d, start.token,
+        DraftDeliveryDispatchSettlement { outcome: .DefiniteFailure, message: "refused before effect" })
+    assert finish.started && finish.failure.message == "refused before effect"
+    assert !finish.failure.request_may_have_committed
+    assert !draft_delivery_was_error_notified(d, "refusal-1")
+    draft_delivery_mark_error_notified(mut d, "refusal-1")
+    assert draft_delivery_was_error_notified(d, "refusal-1")
+    assert !draft_delivery_was_error_notified(d, "refusal-2")
+    let record = draft_delivery_read_submission(d, first.id)
+    let .Some(stored) = record else { assert false; return }
+    assert stored.state == "failed"
+    assert draft_delivery_matches_recovery_content(stored, ddt_content("submitted"))
+    assert !draft_delivery_matches_recovery_content(stored, ddt_content("changed"))
+    assert draft_delivery_recovery_content(stored).segments[0].content == "submitted"
+    let retry = ddt_preserve_default(mut d, mut dev, "submitted", "{}")
+    assert retry.checkpoint.draft_id == first.checkpoint.draft_id
+    assert retry.checkpoint.revision == first.checkpoint.revision
+    let list = draft_delivery_list_submissions(d)
+    assert list.len() == 1 && list[0].id == retry.id
+}
+
+test "draft delivery retires a claimed submission after a definite failure so the draft can be retried" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let submission = ddt_preserve_default(mut d, mut dev, "submitted", "{}")
+    assert draft_delivery_claim_submission(mut d, submission.id)
+    assert draft_delivery_update_submission_state(mut d, submission.id, "failed")
+    assert draft_delivery_retire_failed(mut d, submission.id)
+    assert draft_delivery_read_submission(d, submission.id).is_none()
+    assert draft_delivery_take_reclamation(mut d).is_empty()
+    let retry = ddt_preserve_default(mut d, mut dev, "submitted", "{}")
+    assert retry.checkpoint.draft_id == submission.checkpoint.draft_id
+    assert draft_delivery_list_submissions(d).len() == 1
+}
+
+test "draft delivery keeps an in-flight project launch if its outcome could not be recorded" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let submission = ddt_preserve_default(mut d, mut dev, "submitted", "{}")
+    assert draft_delivery_claim_submission(mut d, submission.id)
+    assert !draft_delivery_retire_failed(mut d, submission.id)
+    let record = draft_delivery_read_submission(d, submission.id)
+    let .Some(kept) = record else { assert false; return }
+    assert kept.state == "dispatching"
+    let op = ddt_preserve_text(mut d, "submitted", "{}")
+    assert ddt_pump(mut d, mut dev).is_empty()
+    let blocked = draft_delivery_preserve_result(d, op)
+    let .Some(blocked_result) = blocked else { assert false; return }
+    assert !blocked_result.ok && blocked_result.submission.is_none()
+    assert blocked_result.failure.message.contains("confirm")
+    let after = draft_delivery_read_submission(d, submission.id)
+    let .Some(still) = after else { assert false; return }
+    assert still.state == "dispatching"
+}
+
+test "draft delivery refuses a replaced target immediately before dispatch" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    draft_delivery_set_owner(mut d, DraftDeliveryOwner {
+        key: "owner-a", kind: "managed", host_id: "host-a", current: true
+    })
+    let content = ddt_content("submitted")
+    let target = DraftDeliveryTarget { id: "p", owner_key: "owner-a" }
+    let submission = ddt_preserve_ok(mut d, mut dev,
+        ddt_preserve_input("project", "p", target, content, content.segments, "launch", "{}"))
+    draft_delivery_set_owner_current(mut d, "owner-a", false)
+    let start = draft_delivery_dispatch_start(mut d, submission)
+    assert !start.started && start.failure.message == "Remote server not found."
+    let record = draft_delivery_read_submission(d, submission.id)
+    let .Some(stored) = record else { assert false; return }
+    assert stored.state == "prepared"
+}
+
+test "draft delivery does not upload to a replacement owner while preserving a send" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let path = "poracode-draft-asset:asset-private/private.png"
+    ddt_stage(mut dev, path, "private.png", "image/png", ddt_bytes_text("private bytes"), true)
+    draft_delivery_set_owner(mut d, DraftDeliveryOwner {
+        key: "owner-a", kind: "managed", host_id: "host-a", current: true
+    })
+    let content = ddt_content("submitted")
+    let target = DraftDeliveryTarget { id: "p", owner_key: "owner-a" }
+    let submission = ddt_preserve_ok(mut d, mut dev,
+        ddt_preserve_input("project", "p", target, content, content.segments, "launch", "{}"))
+    draft_delivery_set_owner_current(mut d, "owner-a", false)
+    draft_delivery_set_owner(mut d, DraftDeliveryOwner {
+        key: "owner-b", kind: "managed", host_id: "host-b", current: true
+    })
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.draft_delivery_staged_segment(path, ""))
+    let replacement = DraftDeliveryTarget { id: "p", owner_key: "owner-b" }
+    let mop = draft_delivery_materialize_begin(mut d, ddt_materialize_input(replacement,
+        segments, "thread", .Some(submission.target.clone())))
+    let pending = ddt_pump(mut d, mut dev)
+    assert pending.is_empty() && dev.uploads == 0 && ddt_count_path(dev.reads, path) == 0
+    let result = draft_delivery_materialize_result(d, mop)
+    let .Some(failed) = result else { assert false; return }
+    assert !failed.ok && failed.failure.message == "Remote server not found."
+}
+
+test "draft delivery refuses a missing paired owner before uploading through the managed fallback" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let path = "poracode-draft-asset:asset-private/private.png"
+    ddt_stage(mut dev, path, "private.png", "image/png", ddt_bytes_text("private bytes"), true)
+    draft_delivery_set_bridge(mut d, "bridge-1", "https://host.test")
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.draft_delivery_staged_segment(path, ""))
+    let missing = DraftDeliveryTarget { id: "p", remote_server_id: "deleted-host" }
+    let mop = draft_delivery_materialize_begin(mut d,
+        ddt_materialize_input(missing, segments, "thread", .None))
+    let pending = ddt_pump(mut d, mut dev)
+    assert pending.is_empty() && dev.uploads == 0 && ddt_count_path(dev.reads, path) == 0
+    let result = draft_delivery_materialize_result(d, mop)
+    let .Some(failed) = result else { assert false; return }
+    assert !failed.ok && failed.failure.message == "Remote server not found."
+}
+
+test "draft delivery leaves newer typing intact when an older send is accepted" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let submission = ddt_preserve_default(mut d, mut dev, "submitted", "{}")
+    let start = draft_delivery_dispatch_start(mut d, submission)
+    assert start.started
+    let finish = draft_delivery_dispatch_finish(mut d, start.token,
+        DraftDeliveryDispatchSettlement { outcome: .Succeeded })
+    assert finish.started && finish.failure.code.is_empty()
+    let record = draft_delivery_read_submission(d, submission.id)
+    let .Some(stored) = record else { assert false; return }
+    assert stored.state == "dispatching"
+    let _ = draft_delivery_save_draft(mut d, "project", "p", ddt_content("next message"))
+    let accepted = draft_delivery_accept_begin(mut d, submission.id, submission.checkpoint)
+    assert accepted.done && !accepted.pending && !accepted.acknowledged && !accepted.retired
+    assert ddt_pump(mut d, mut dev).is_empty()
+    let loaded = draft_delivery_load_draft(d, "project", "p")
+    let .Some(current) = loaded else { assert false; return }
+    assert current.segments.len() == 1 && current.segments[0].content == "next message"
+    assert draft_delivery_list_submissions(d).is_empty()
+}
+
+test "draft delivery keeps a known acceptance receipt if local cleanup fails" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let submission = ddt_preserve_default(mut d, mut dev, "submitted", "{}")
+    let start = draft_delivery_dispatch_start(mut d, submission)
+    assert start.started
+    let finish = draft_delivery_dispatch_finish(mut d, start.token,
+        DraftDeliveryDispatchSettlement { outcome: .Succeeded })
+    assert finish.started
+    dev.remove_draft_ok = false
+    let first_attempt = draft_delivery_accept_begin(mut d, submission.id, submission.checkpoint)
+    assert !first_attempt.done && first_attempt.pending && first_attempt.token != 0
+    assert ddt_pump(mut d, mut dev).is_empty()
+    let failed = draft_delivery_accept_result(d, first_attempt.token)
+    let .Some(cleanup) = failed else { assert false; return }
+    assert cleanup.done && !cleanup.acknowledged && !cleanup.retired
+    assert cleanup.failure.code == DRAFT_DELIVERY_CODE_RETIREMENT_FAILED
+    assert cleanup.failure.status == 409 && cleanup.failure.request_may_have_committed
+    assert cleanup.failure.message == DRAFT_DELIVERY_MSG_RETIREMENT_FAILED
+    let receipt = draft_delivery_read_submission(d, submission.id)
+    let .Some(stored) = receipt else { assert false; return }
+    assert stored.state == "accepted"
+    assert !draft_delivery_update_submission_state(mut d, submission.id, "failed")
+    draft_delivery_settle_submission(mut d, submission.id, "failed")
+    let after_settle = draft_delivery_read_submission(d, submission.id)
+    let .Some(settled) = after_settle else { assert false; return }
+    assert settled.state == "accepted"
+    assert draft_delivery_load_draft(d, "project", "p").is_some()
+    dev.remove_draft_ok = true
+    let second = draft_delivery_accept_record_begin(mut d, submission.id)
+    assert !second.done && second.pending
+    assert ddt_pump(mut d, mut dev).is_empty()
+    let completed = draft_delivery_accept_result(d, second.token)
+    let .Some(retired) = completed else { assert false; return }
+    assert retired.done && retired.acknowledged && retired.retired && retired.failure.code.is_empty()
+    assert draft_delivery_load_draft(d, "project", "p").is_none()
+    assert draft_delivery_read_submission(d, submission.id).is_none()
+}
+
+test "draft delivery warms image previews during preserve and skips non-images" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let image_path = "poracode-draft-asset:asset-img/Image%201.png"
+    let text_path = "poracode-draft-asset:asset-txt/notes.txt"
+    ddt_stage(mut dev, image_path, "Image 1.png", "image/png", ddt_bytes3(1, 2, 3), true)
+    ddt_stage(mut dev, text_path, "notes.txt", "text/plain", ddt_bytes_text("hello"), true)
+    let input = ddt_preserve_input("project", "p", ddt_target("p"),
+        protocol.DraftDeliveryContent {
+            segments: [],
+            attachments: [
+                ddt_attachment("img", image_path, "Image 1.png", true, "image/png"),
+                ddt_attachment("txt", text_path, "notes.txt", false, "text/plain")
+            ]
+        },
+        [protocol.draft_delivery_staged_segment(image_path, "image/png"),
+         protocol.draft_delivery_staged_segment(text_path, "text/plain")],
+        "launch", "{}")
+    let _ = ddt_preserve_ok(mut d, mut dev, input)
+    assert dev.preview_creates == 1
+    assert draft_delivery_preview_url(d, image_path) == "blob:warmed-image-1"
+    assert draft_delivery_preview_url(d, text_path) == ""
+    assert ddt_count_path(dev.reads, image_path) == 1
+    assert ddt_count_path(dev.reads, text_path) == 0
+}
+
+test "draft delivery admits uploaded image bytes into paired cache and skips non-images" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let shot_path = "poracode-draft-asset:asset-shot/shot.png"
+    let svg_path = "poracode-draft-asset:asset-svg/diagram.svg"
+    let log_path = "poracode-draft-asset:asset-log/log.txt"
+    let shot_bytes = ddt_bytes3(9, 8, 7)
+    let svg_bytes = ddt_bytes_text("<svg/>")
+    let log_bytes = ddt_bytes_text("abc")
+    ddt_stage(mut dev, shot_path, "shot.png", "image/png", shot_bytes, true)
+    ddt_stage(mut dev, svg_path, "diagram.svg", "", svg_bytes, true)
+    ddt_stage(mut dev, log_path, "log.txt", "text/plain", log_bytes, true)
+    draft_delivery_set_owner(mut d, DraftDeliveryOwner {
+        key: "desktop-1", kind: "paired", connection_key: "desktop-1",
+        host_id: "desktop-1", current: true
+    })
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.draft_delivery_staged_segment(shot_path, "image/png"))
+    segments.push(protocol.draft_delivery_staged_segment(svg_path, ""))
+    segments.push(protocol.draft_delivery_staged_segment(log_path, "text/plain"))
+    let target = DraftDeliveryTarget {
+        id: "p", remote_server_id: "desktop-1", owner_key: "desktop-1"
+    }
+    let mop = draft_delivery_materialize_begin(mut d,
+        ddt_materialize_input(target, segments, "draft-1", .None))
+    let pending = ddt_pump(mut d, mut dev)
+    assert pending.len() == 3 && dev.uploads == 3
+    for upload in pending {
+        assert upload.kind == .UploadAsset && upload.transport == "owner"
+        assert upload.owner_key == "desktop-1" && upload.owner_kind == "paired"
+        assert upload.connection_key == "desktop-1" && upload.thread_id == "draft-1"
+    }
+    let left = ddt_upload_all(mut d, mut dev, pending, "/remote/attachments/")
+    assert left.is_empty()
+    assert dev.upload_records.len() == 3
+    let upload_names: Vec<str> = []
+    for upload in dev.upload_records { upload_names.push(upload.name.clone()) }
+    assert upload_names == ["shot.png", "diagram.svg", "log.txt"]
+    let result = draft_delivery_materialize_result(d, mop)
+    let .Some(done) = result else { assert false; return }
+    assert done.ok && done.segments.len() == 3
+    assert done.segments[0].kind == "attachment" && done.segments[1].kind == "attachment" &&
+        done.segments[2].kind == "attachment"
+    assert done.segments[0].path == "/remote/attachments/shot.png"
+    assert done.segments[0].mime_type == "image/png"
+    assert done.segments[1].path == "/remote/attachments/diagram.svg"
+    assert done.segments[1].mime_type == "application/octet-stream"
+    assert done.segments[2].path == "/remote/attachments/log.txt"
+    assert done.segments[2].mime_type == "text/plain"
+    assert dev.paired_admissions.len() == 2
+    let first = dev.paired_admissions[0]
+    assert first.cache_key == "desktop-1" && first.path == "/remote/attachments/shot.png"
+    assert first.content_type == "image/png" && first.data == shot_bytes
+    let second = dev.paired_admissions[1]
+    assert second.cache_key == "desktop-1" && second.path == "/remote/attachments/diagram.svg"
+    assert second.content_type == "image/svg+xml" && second.data == svg_bytes
+}
+
+test "draft delivery admits uploaded image bytes into bridge cache and skips stale targets" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    draft_delivery_set_bridge(mut d, "bridge-1", "https://host.test")
+    let bridge_path = "poracode-draft-asset:asset-bridge/bridge.png"
+    let bridge_bytes = ddt_bytes3(4, 5, 6)
+    ddt_stage(mut dev, bridge_path, "bridge.png", "image/png", bridge_bytes, true)
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.draft_delivery_staged_segment(bridge_path, "image/png"))
+    let mop = draft_delivery_materialize_begin(mut d,
+        ddt_materialize_input(ddt_target("p"), segments, "draft-bridge", .None))
+    let pending = ddt_pump(mut d, mut dev)
+    assert pending.len() == 1 && pending[0].transport == "bridge"
+    assert pending[0].bridge_key == "bridge-1" && pending[0].kind == .UploadAsset
+    assert pending[0].extension == "png"
+    assert draft_delivery_complete_upload(mut d, pending[0].token, true,
+        "/host/attachments/bridge.png", "")
+    assert ddt_pump(mut d, mut dev).is_empty()
+    let result = draft_delivery_materialize_result(d, mop)
+    let .Some(done) = result else { assert false; return }
+    assert done.ok && done.segments.len() == 1
+    assert done.segments[0].path == "/host/attachments/bridge.png"
+    assert done.segments[0].mime_type == "image/png"
+    assert dev.bridge_admissions.len() == 1
+    let admit = dev.bridge_admissions[0]
+    assert admit.bridge_key == "bridge-1" && admit.path == "/host/attachments/bridge.png"
+    assert admit.content_type == "image/png" && admit.data == bridge_bytes
+    assert ddt_bridge_resolve(dev, "/host/attachments/bridge.png") == "blob:bridge-uploaded-1"
+    let stale_path = "poracode-draft-asset:asset-stale/stale.png"
+    ddt_stage(mut dev, stale_path, "stale.png", "image/png", ddt_bytes_text("st"), true)
+    draft_delivery_set_owner(mut d, DraftDeliveryOwner {
+        key: "desktop-2", kind: "paired", connection_key: "desktop-2",
+        host_id: "desktop-2", current: true
+    })
+    let stale_segments: Vec<protocol.PromptSegment> = []
+    stale_segments.push(protocol.draft_delivery_staged_segment(stale_path, "image/png"))
+    let stale_target = DraftDeliveryTarget {
+        id: "p", remote_server_id: "desktop-2", owner_key: "desktop-2"
+    }
+    let mop2 = draft_delivery_materialize_begin(mut d,
+        ddt_materialize_input(stale_target, stale_segments, "draft-stale", .None))
+    let pending2 = ddt_pump(mut d, mut dev)
+    assert pending2.len() == 1 && pending2[0].transport == "owner"
+    assert pending2[0].owner_key == "desktop-2"
+    draft_delivery_set_guard_live(mut d, false)
+    assert draft_delivery_complete_upload(mut d, pending2[0].token, true,
+        "/remote/stale.png", "")
+    assert ddt_pump(mut d, mut dev).is_empty()
+    let stale_result = draft_delivery_materialize_result(d, mop2)
+    let .Some(stale_done) = stale_result else { assert false; return }
+    assert !stale_done.ok && stale_done.failure.message == "Remote server not found."
+    assert dev.paired_admissions.is_empty()
+    assert dev.bridge_admissions.len() == 1
+    assert dev.uploads == 2
+}
+
+test "draft delivery fetches and stages a cross-host legacy image once before preserving" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    draft_delivery_set_owner(mut d, DraftDeliveryOwner {
+        key: "source-a", kind: "paired", connection_key: "source-a",
+        host_id: "source-a", current: true
+    })
+    dev.legacy_image_data = ddt_bytes3(10, 20, 30)
+    let attachment = protocol.DraftDeliveryAttachment {
+        id: "legacy", path: "/source/photo.png", name: "photo.png", is_image: true,
+        mime_type: "image/png", has_mime: true,
+        source: protocol.DraftDeliverySource {
+            remote_server_id: "source-a", has_remote_server_id: true
+        }
+    }
+    let input = ddt_preserve_input("project", "p", ddt_target("p"),
+        protocol.DraftDeliveryContent { segments: [], attachments: [attachment] },
+        [protocol.draft_delivery_staged_segment("/source/photo.png", "image/png")],
+        "launch", "{}")
+    let submission = ddt_preserve_ok(mut d, mut dev, input)
+    assert dev.legacy_fetches.len() == 1 && dev.staged_assets == 1
+    let fetch = dev.legacy_fetches[0]
+    assert fetch.kind == .FetchLegacyImage && fetch.path == "/source/photo.png"
+    assert fetch.name == "photo.png" && fetch.mime_type == "image/png"
+    assert fetch.transport == "owner" && fetch.owner_key == "source-a"
+    assert fetch.owner_kind == "paired" && fetch.connection_key == "source-a"
+    assert dev.assets.len() == 1
+    let staged = dev.assets[0]
+    assert staged.path.starts_with("poracode-draft-asset:staged-")
+    assert staged.name == "photo.png" && staged.mime_type == "image/png"
+    assert staged.data == dev.legacy_image_data
+    assert submission.segments.len() == 1 && submission.segments[0].path == staged.path
+    assert submission.segments[0].mime_type == "image/png"
+    assert protocol.draft_delivery_attachment_file_name(submission.segments[0].path) == "photo.png"
+    assert submission.checkpoint.content.attachments[0].path == "/source/photo.png"
+    let record = draft_delivery_read_submission(d, submission.id)
+    let .Some(stored) = record else { assert false; return }
+    assert stored.assets.len() == 1 && stored.assets[0] == staged.path
+    assert stored.content.recovery_content.attachments[0].path == staged.path
+    let mop = draft_delivery_materialize_begin(mut d,
+        ddt_materialize_input(ddt_target("p"), submission.segments, "thread", .None))
+    let pending = ddt_pump(mut d, mut dev)
+    assert pending.len() == 1 && pending[0].name == "photo.png"
+    assert pending[0].data == dev.legacy_image_data
+    assert draft_delivery_complete_upload(mut d, pending[0].token, true, "/host/photo.png", "")
+    assert ddt_pump(mut d, mut dev).is_empty()
+    let result = draft_delivery_materialize_result(d, mop)
+    let .Some(done) = result else { assert false; return }
+    assert done.ok && done.segments[0].path == "/host/photo.png"
+}
+
+test "draft delivery refuses unavailable legacy sources and non-image cross-host files" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let missing_source = protocol.DraftDeliveryAttachment {
+        id: "missing", path: "/source/photo.png", name: "photo.png", is_image: true,
+        mime_type: "image/png", has_mime: true,
+        source: protocol.DraftDeliverySource {
+            remote_server_id: "deleted-source", has_remote_server_id: true
+        }
+    }
+    let op = draft_delivery_preserve_begin(mut d, ddt_preserve_input("project", "p",
+        ddt_target("p"), protocol.DraftDeliveryContent { segments: [], attachments: [missing_source] },
+        [], "launch", "{}"))
+    assert ddt_pump(mut d, mut dev).is_empty()
+    let result = draft_delivery_preserve_result(d, op)
+    let .Some(failed) = result else { assert false; return }
+    assert !failed.ok && failed.failure.message == "Remote server not found."
+    assert dev.legacy_fetches.is_empty() && dev.staged_assets == 0
+    draft_delivery_set_owner(mut d, DraftDeliveryOwner {
+        key: "source-a", kind: "paired", connection_key: "source-a",
+        host_id: "source-a", current: true
+    })
+    let text_attachment = protocol.DraftDeliveryAttachment {
+        id: "doc", path: "/source/doc.txt", name: "doc.txt", is_image: false,
+        mime_type: "text/plain", has_mime: true,
+        source: protocol.DraftDeliverySource {
+            remote_server_id: "source-a", has_remote_server_id: true
+        }
+    }
+    let op2 = draft_delivery_preserve_begin(mut d, ddt_preserve_input("project", "p",
+        ddt_target("p"), protocol.DraftDeliveryContent { segments: [], attachments: [text_attachment] },
+        [], "launch", "{}"))
+    assert ddt_pump(mut d, mut dev).is_empty()
+    let result2 = draft_delivery_preserve_result(d, op2)
+    let .Some(refused) = result2 else { assert false; return }
+    assert !refused.ok && refused.failure.message == DRAFT_DELIVERY_MSG_REATTACH
+    assert dev.legacy_fetches.is_empty() && dev.staged_assets == 0
+}
+
+
+test "draft delivery keeps unsourced attachments local and skips fetch for the same host" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    draft_delivery_set_owner(mut d, DraftDeliveryOwner {
+        key: "desktop-b", kind: "paired", connection_key: "desktop-b",
+        host_id: "desktop-b", current: true
+    })
+    let unsourced = protocol.DraftDeliveryAttachment {
+        id: "local", path: "/local/photo.png", name: "photo.png", is_image: true,
+        mime_type: "image/png", has_mime: true
+    }
+    let same_host = protocol.DraftDeliveryAttachment {
+        id: "same", path: "/remote/photo2.png", name: "photo2.png", is_image: true,
+        mime_type: "image/png", has_mime: true,
+        source: protocol.DraftDeliverySource {
+            has_source: true, remote_server_id: "desktop-b", has_remote_server_id: true
+        }
+    }
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.draft_delivery_staged_segment("/local/photo.png", "image/png"))
+    segments.push(protocol.draft_delivery_staged_segment("/remote/photo2.png", "image/png"))
+    let content = protocol.DraftDeliveryContent {
+        segments: segments.clone(), attachments: [unsourced, same_host]
+    }
+    let target = DraftDeliveryTarget {
+        id: "p", remote_server_id: "desktop-b", owner_key: "desktop-b"
+    }
+    let submission = ddt_preserve_ok(mut d, mut dev, ddt_preserve_input(
+        "project", "p", target, content, segments, "launch", "{}"))
+    assert dev.legacy_fetches.is_empty() && dev.staged_assets == 0
+    assert submission.segments.len() == 2
+    assert submission.segments[0].path == "/local/photo.png"
+    assert submission.segments[1].path == "/remote/photo2.png"
+    assert submission.segments[0].mime_type == "image/png"
+    assert submission.segments[1].mime_type == "image/png"
+    let record = draft_delivery_read_submission(d, submission.id)
+    let .Some(stored) = record else { assert false; return }
+    assert stored.content.recovery_content.attachments[0].path == "/local/photo.png"
+    assert stored.content.recovery_content.attachments[1].path == "/remote/photo2.png"
+}
+
+test "draft delivery distinguishes legacy source hosts by kind and connection" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    draft_delivery_set_owner(mut d, DraftDeliveryOwner {
+        key: "owner-target", kind: "paired", connection_key: "desktop-b",
+        host_id: "shared-host", current: true
+    })
+    draft_delivery_set_owner(mut d, DraftDeliveryOwner {
+        key: "source-old", kind: "paired", connection_key: "source-a",
+        host_id: "shared-host", current: false
+    })
+    draft_delivery_set_owner(mut d, DraftDeliveryOwner {
+        key: "source-a", kind: "paired", connection_key: "source-a",
+        host_id: "shared-host", current: true
+    })
+    dev.legacy_image_data = ddt_bytes3(7, 8, 9)
+    let attachment = protocol.DraftDeliveryAttachment {
+        id: "legacy", path: "/source/photo.png", name: "photo.png", is_image: true,
+        mime_type: "image/png", has_mime: true,
+        source: protocol.DraftDeliverySource {
+            has_source: true, remote_server_id: "source-a", has_remote_server_id: true
+        }
+    }
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.draft_delivery_staged_segment("/source/photo.png", "image/png"))
+    let target = DraftDeliveryTarget {
+        id: "p", remote_server_id: "desktop-b", owner_key: "owner-target"
+    }
+    let content = protocol.DraftDeliveryContent {
+        segments: segments.clone(), attachments: [attachment]
+    }
+    let submission = ddt_preserve_ok(mut d, mut dev, ddt_preserve_input(
+        "project", "p", target, content, segments, "launch", "{}"))
+    assert dev.legacy_fetches.len() == 1 && dev.staged_assets == 1
+    let fetch = dev.legacy_fetches[0]
+    assert fetch.transport == "owner" && fetch.owner_key == "source-a"
+    assert fetch.owner_kind == "paired" && fetch.connection_key == "source-a"
+    assert submission.segments[0].path.starts_with("poracode-draft-asset:staged-")
+    assert submission.segments[0].path != "/source/photo.png"
+}
+
+test "draft delivery refuses stale materialization before reading staged bytes" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let path = "poracode-draft-asset:asset-stale/stale.png"
+    ddt_stage(mut dev, path, "stale.png", "image/png", ddt_bytes3(1, 2, 3), true)
+    draft_delivery_set_guard_live(mut d, false)
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.draft_delivery_staged_segment(path, "image/png"))
+    let mop = draft_delivery_materialize_begin(mut d,
+        ddt_materialize_input(ddt_target("p"), segments, "thread", .None))
+    let pending = ddt_pump(mut d, mut dev)
+    assert pending.is_empty() && dev.uploads == 0
+    assert ddt_count_path(dev.reads, path) == 0
+    let result = draft_delivery_materialize_result(d, mop)
+    let .Some(failed) = result else { assert false; return }
+    assert !failed.ok && failed.failure.message == "Remote server not found."
+    assert failed.segments.is_empty()
+}
+
+test "draft delivery queues discarded client assets for reclamation" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let first_path = "poracode-draft-asset:asset-r1/first.png"
+    ddt_stage(mut dev, first_path, "first.png", "image/png", ddt_bytes3(1, 2, 3), true)
+    let first_attachment = protocol.DraftDeliveryAttachment {
+        id: "first", path: first_path.clone(), name: "first.png", is_image: true,
+        mime_type: "image/png", has_mime: true
+    }
+    let first_segments: Vec<protocol.PromptSegment> = []
+    first_segments.push(protocol.draft_delivery_staged_segment(first_path, "image/png"))
+    let first = ddt_preserve_ok(mut d, mut dev, ddt_preserve_input("project", "p",
+        ddt_target("p"), protocol.DraftDeliveryContent {
+            segments: [], attachments: [first_attachment]
+        }, first_segments, "launch", "{}"))
+    let start = draft_delivery_dispatch_start(mut d, first)
+    assert start.started
+    let finish = draft_delivery_dispatch_finish(mut d, start.token,
+        DraftDeliveryDispatchSettlement { outcome: .Succeeded })
+    assert finish.started
+    let accepted = draft_delivery_accept_begin(mut d, first.id, first.checkpoint)
+    assert !accepted.done && accepted.pending
+    let _ = ddt_pump(mut d, mut dev)
+    let completed = draft_delivery_accept_result(d, accepted.token)
+    let .Some(retired) = completed else { assert false; return }
+    assert retired.retired && retired.acknowledged
+    let first_reclaimed = draft_delivery_take_reclamation(mut d)
+    assert first_reclaimed.len() == 1 && first_reclaimed[0] == first_path
+    assert draft_delivery_take_reclamation(mut d).is_empty()
+
+    let second_path = "poracode-draft-asset:asset-r2/second.png"
+    ddt_stage(mut dev, second_path, "second.png", "image/png", ddt_bytes3(4, 5, 6), true)
+    let second_attachment = protocol.DraftDeliveryAttachment {
+        id: "second", path: second_path.clone(), name: "second.png", is_image: true,
+        mime_type: "image/png", has_mime: true
+    }
+    let second_segments: Vec<protocol.PromptSegment> = []
+    second_segments.push(protocol.draft_delivery_staged_segment(second_path, "image/png"))
+    let second = ddt_preserve_ok(mut d, mut dev, ddt_preserve_input("project", "p",
+        ddt_target("p"), protocol.DraftDeliveryContent {
+            segments: [], attachments: [second_attachment]
+        }, second_segments, "launch", "{}"))
+    let start2 = draft_delivery_dispatch_start(mut d, second)
+    assert start2.started
+    let refused = draft_delivery_dispatch_finish(mut d, start2.token,
+        DraftDeliveryDispatchSettlement { outcome: .DefiniteFailure, message: "refused" })
+    assert refused.started && !refused.failure.request_may_have_committed
+    assert draft_delivery_retire_failed(mut d, second.id)
+    let second_reclaimed = draft_delivery_take_reclamation(mut d)
+    assert second_reclaimed.len() == 1 && second_reclaimed[0] == second_path
+    assert draft_delivery_take_reclamation(mut d).is_empty()
+}
+
+
+test "draft delivery refuses materialization after the bound bridge is replaced" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    draft_delivery_set_bridge(mut d, "bridge-1", "https://one.test")
+    let path = "poracode-draft-asset:asset-bridge/stale.png"
+    ddt_stage(mut dev, path, "stale.png", "image/png", ddt_bytes3(1, 2, 3), true)
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.draft_delivery_staged_segment(path, "image/png"))
+    let mop = draft_delivery_materialize_begin(mut d,
+        ddt_materialize_input(ddt_target("p"), segments, "thread", .None))
+    let pending = ddt_pump(mut d, mut dev)
+    assert pending.len() == 1 && pending[0].transport == "bridge"
+    assert pending[0].bridge_key == "bridge-1"
+    draft_delivery_set_bridge(mut d, "bridge-2", "https://two.test")
+    assert draft_delivery_complete_upload(mut d, pending[0].token, true, "/host/stale.png", "")
+    assert ddt_pump(mut d, mut dev).is_empty()
+    let result = draft_delivery_materialize_result(d, mop)
+    let .Some(failed) = result else { assert false; return }
+    assert !failed.ok && failed.failure.message == "Remote server not found."
+    assert dev.bridge_admissions.is_empty() && dev.uploads == 1
+}
+
+test "draft delivery exposes source metadata when a staged asset read must resume" {
+    let d = draft_delivery_new()
+    let path = "poracode-draft-asset:asset-resume/photo.png"
+    let attachment = protocol.DraftDeliveryAttachment {
+        id: "resume", path: path.clone(), name: "photo.png", is_image: true,
+        mime_type: "image/png", has_mime: true,
+        source: protocol.DraftDeliverySource {
+            has_source: true, has_path: true, path: "/native/photo.png"
+        }
+    }
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.draft_delivery_staged_segment(path, "image/png"))
+    let op = draft_delivery_preserve_begin(mut d, ddt_preserve_input("project", "p",
+        ddt_target("p"), protocol.DraftDeliveryContent {
+            segments: [], attachments: [attachment]
+        }, segments, "launch", "{}"))
+    let first = draft_delivery_take_intents(mut d)
+    assert first.len() == 1 && first[0].kind == .ProbeAsset
+    assert draft_delivery_complete_probe(mut d, first[0].token, false)
+    let reads = draft_delivery_take_intents(mut d)
+    assert reads.len() == 1 && reads[0].kind == .ReadAsset
+    assert reads[0].purpose == "import" && reads[0].path == path
+    assert reads[0].source_path == "/native/photo.png"
+    assert reads[0].name == "photo.png" && reads[0].mime_type == "image/png"
+    let empty: Vec<u8> = []
+    assert draft_delivery_complete_read(mut d, reads[0].token, false, "", "", empty)
+    let result = draft_delivery_preserve_result(d, op)
+    let .Some(failed) = result else { assert false; return }
+    assert !failed.ok && failed.failure.message.contains("save this draft")
+}

@@ -1,0 +1,351 @@
+namespace state
+
+pub fn input_status_thread_state_event_parse(
+    text: str,
+) -> InputStatusThreadStateEvent fails { std.json.Bad, protocol.Rejection } {
+    let root = std.json.Cursor.new(text)
+    let event = InputStatusThreadStateEvent {
+        thread_id: protocol.required(root, "threadId")?,
+        status: protocol.required(root, "status")?,
+        attention: protocol.required(root, "attention")?,
+        can_resume_with_config: root.bool_or("canResumeWithConfig", false)?
+    }
+    if root.opt_field("agentKind")? is .Some(value) && !(value.kind()? is .Null) {
+        event.agent_kind = .Some(value.as_str()?)
+    }
+    if root.opt_field("sessionRef")? is .Some(value) && !(value.kind()? is .Null) {
+        event.session_ref = .Some(InputStatusSessionRef {
+            provider_session_id: value.str_or("providerSessionId", "")?,
+            discovered_at: value.str_or("discoveredAt", "")?,
+            execution_identity: value.str_or("executionIdentity", "")?
+        })
+    }
+    if root.get_field("interruptedTurn")? is .Some(value) {
+        if value.kind()? is .Null { event.interrupted_turn = .Clear }
+        else if value.kind()? is .Str { event.interrupted_turn = .Set { value: value.as_str()? } }
+    }
+    if root.opt_field("forceCloseActiveTurn")? is .Some(value) && value.kind()? is .Bool {
+        event.force_close_active_turn = value.as_bool()?
+    }
+    if root.opt_field("errorMessage")? is .Some(value) && value.kind()? is .Str {
+        event.error_message = .Some(value.as_str()?)
+    }
+    if root.opt_field("config")? is .Some(value) && !(value.kind()? is .Null) {
+        event.config = .Some(protocol.field_json(root, "config")?)
+    }
+    if root.opt_field("updatedAt")? is .Some(value) && value.kind()? is .Str {
+        event.updated_at = .Some(value.as_str()?)
+    }
+    if root.get_field("threadStatusSource")? is .Some(value) {
+        if value.kind()? is .Null { event.thread_status_source = .Clear }
+        else if value.kind()? is .Str {
+            event.thread_status_source = .Set { value: value.as_str()? }
+        }
+    }
+    event
+}
+
+pub fn input_status_apply_runtime_update(
+    mut s: InputStatusState, thread_id: str, update: InputStatusRuntimeUpdate, now_iso: str,
+) -> InputStatusApplyResult {
+    let result = InputStatusApplyResult {}
+    let .Some(index) = input_status_thread_index(s, thread_id) else { return result }
+    let thread = s.threads[index].clone()
+    if update.agent_kind is .Some(kind) && kind != thread.provider { return result }
+    if !(update.interrupted_turn is .Keep) {
+        input_status_note_interrupted_turn_stated(mut s, thread_id)
+    }
+    let eff_status = update.status.clone()
+    let eff_attention = update.attention.clone()
+    if update.status == "idle" && !update.force_close_active_turn {
+        let incoming = InputStatusThread {
+            status: "idle", attention: update.attention.clone(), ..thread.clone()
+        }
+        let carried = input_status_carry_thread_input(mut s, .Some(thread.clone()), incoming, .None)
+        eff_status = carried.row.status.clone()
+        eff_attention = carried.row.attention.clone()
+    }
+    if eff_status == "idle" && (thread.status == "working" || thread.status == "finished") &&
+        s.view_thread_id != thread.id {
+        eff_status = "finished"
+    }
+    let timing = input_status_turn_timing(thread, eff_status, now_iso, now_iso)
+    let next = thread.clone()
+    next.status = eff_status.clone()
+    next.attention = eff_attention
+    next.can_resume_with_config = update.can_resume_with_config
+    next.session_ref = input_status_merge_session_ref(
+        thread.session_ref, update.session_ref,
+    )
+    match update.thread_status_source.clone() {
+        .Keep => {}
+        .Clear => { next.thread_status_source = .None }
+        .Set { value } => { next.thread_status_source = .Some(value.clone()) }
+    }
+    if update.has_session_config_options is .Some(value) {
+        next.has_session_config_options = value
+    }
+    if update.config is .Some(config) {
+        let last = input_status_last_runtime_config(s, thread_id)
+        let changed_config = match last {
+            .Some(previous) => !input_status_config_equal(previous, config)
+            .None => true
+        }
+        if thread.presentation == "gui" || changed_config { next.config = config.clone() }
+        if changed_config {
+            let _ = input_status_record_runtime_config(mut s, thread_id, config)
+        }
+    }
+    let turn_started = update.status == "working" && thread.status != "working"
+    match update.interrupted_turn.clone() {
+        .Keep => { if turn_started { next.interrupted_turn = .None } }
+        .Clear => { next.interrupted_turn = .None }
+        .Set { value } => { next.interrupted_turn = .Some(value.clone()) }
+    }
+    let next_updated = thread.updated_at.clone()
+    if update.updated_at is .Some(value) && (turn_started || update.status == "working") {
+        next_updated = value.clone()
+    } else if turn_started && std.text.cmp(now_iso, thread.updated_at) == .Greater {
+        next_updated = now_iso.clone()
+    }
+    next.updated_at = next_updated.clone()
+    if turn_started {
+        next.done = false
+        if thread.done { next.done_at = .None }
+    }
+    let next_error: Option<str> = if update.error_message is .Some(value) { Option.Some(value.clone()) } else { thread.error_message.clone() }
+    if eff_status == "error" { next.error_message = next_error } else { next.error_message = .None }
+    next.active_turn_started_at = timing.active
+    next.last_turn_started_at = timing.last_started
+    next.last_turn_ended_at = timing.last_ended
+    if input_status_thread_equal(next, thread) {
+        result.row_reused = true
+        return result
+    }
+    let _ = input_status_store_thread(mut s, next, true)
+    result.row_changed = true
+    result
+}
+
+pub fn input_status_apply_thread_state_event(
+    mut s: InputStatusState, event: InputStatusThreadStateEvent, now_iso: str,
+) -> InputStatusApplyResult {
+    let old = input_status_get_thread(s, event.thread_id)
+    if old is .Some(thread) {
+        let same_owner = match event.agent_kind {
+            .None => true
+            .Some(kind) => kind == thread.provider
+        }
+        if same_owner && protocol.input_status_event_confirms_input(
+            event.status, event.force_close_active_turn,
+        ) {
+            input_status_confirm_pending_thread_input(mut s, event.thread_id)
+        }
+    }
+    let update = InputStatusRuntimeUpdate {
+        status: event.status.clone(), attention: event.attention.clone(),
+        can_resume_with_config: event.can_resume_with_config,
+        agent_kind: event.agent_kind.clone(), session_ref: event.session_ref.clone(),
+        interrupted_turn: event.interrupted_turn.clone(), force_close_active_turn: event.force_close_active_turn,
+        error_message: event.error_message.clone(), config: event.config.clone(),
+        updated_at: event.updated_at.clone(), thread_status_source: event.thread_status_source.clone()
+    }
+    input_status_apply_runtime_update(mut s, event.thread_id, update, now_iso)
+}
+
+pub fn input_status_apply_runtime_events(
+    mut s: InputStatusState, thread_id: str, events: Vec<protocol.RuntimeEvent>,
+) -> InputStatusApplyResult {
+    let result = InputStatusApplyResult {}
+    let runtime_index = input_status_ensure_runtime(mut s, thread_id)
+    let changed = false
+    for event in events {
+        if event.thread != thread_id { continue }
+        if protocol.input_status_event_marks_canonical(event.kind, event.category) {
+            input_status_note_pending_canonical_event(mut s, thread_id, event)
+        }
+        if event.kind == "item.started" {
+            let exists = input_status_items_contains(s.runtime[runtime_index].items.clone(), event.item)
+            if !exists {
+                s.runtime[runtime_index].items.push(InputStatusRuntimeItem {
+                    id: event.item.clone(), kind: event.category.clone(), state: "started",
+                    payload: event.payload.clone(), observed_live: true
+                })
+                changed = true
+            }
+        } else if event.kind == "item.updated" || event.kind == "item.completed" || event.kind == "content.delta" {
+            for i in 0..s.runtime[runtime_index].items.len() {
+                if s.runtime[runtime_index].items[i].id == event.item {
+                    if event.kind == "item.completed" {
+                        s.runtime[runtime_index].items[i].state = "completed"
+                    } else if s.runtime[runtime_index].items[i].state != "completed" {
+                        s.runtime[runtime_index].items[i].state = "updated"
+                    }
+                    if !event.payload.is_empty() {
+                        s.runtime[runtime_index].items[i].payload = event.payload.clone()
+                    }
+                    changed = true
+                    break
+                }
+            }
+        } else if event.kind == "turn.started" || event.kind == "session.started" {
+            s.runtime[runtime_index].open_turn = .Some(true)
+            changed = true
+        } else if event.kind == "turn.completed" || event.kind == "session.exited" {
+            s.runtime[runtime_index].open_turn = .Some(false)
+            changed = true
+        } else if event.kind == "request.opened" {
+            if !s.runtime[runtime_index].requests.contains(event.request) {
+                s.runtime[runtime_index].requests.push(event.request.clone())
+                changed = true
+            }
+        } else if event.kind == "request.resolved" {
+            let before = s.runtime[runtime_index].requests.len()
+            s.runtime[runtime_index].requests.retain { id => id != event.request }
+            if s.runtime[runtime_index].requests.len() != before { changed = true }
+        }
+    }
+    if changed {
+        let ids = input_status_runtime_item_ids(s, thread_id)
+        input_status_push_effect(mut s, .ReplaceRuntimeItems, thread_id, "", std.text.join(ids, ","))
+        s.revision += 1
+        result.row_changed = true
+    }
+    result
+}
+
+pub fn input_status_apply_runtime_event_json(
+    mut s: InputStatusState, thread_id: str, text: str,
+) -> InputStatusApplyResult fails { std.json.Bad, protocol.Rejection } {
+    let event = protocol.runtime(std.json.Cursor.new(text))?
+    if event.thread != thread_id { fail .Stale }
+    input_status_apply_runtime_events(mut s, thread_id, [event])
+}
+
+pub fn input_status_apply_supervisor_event_json(
+    mut s: InputStatusState, text: str, now_iso: str,
+) -> InputStatusApplyResult fails { std.json.Bad, protocol.Rejection } {
+    let root = std.json.Cursor.new(text)
+    let kind = protocol.required(root, "type")?
+    if kind == "thread-state" {
+        let event = input_status_thread_state_event_parse(text)?
+        return input_status_apply_thread_state_event(mut s, event, now_iso)
+    }
+    if kind == "thread-runtime-event" {
+        let thread_id = protocol.required(root, "threadId")?
+        let raw_event = protocol.field_json(root, "event")?
+        let event = protocol.runtime(std.json.Cursor.new(raw_event))?
+        if event.thread != thread_id { fail .Stale }
+        return input_status_apply_runtime_events(mut s, thread_id, [event])
+    }
+    if kind == "thread-runtime-events" {
+        let thread_id = protocol.required(root, "threadId")?
+        let rows = root.field("events")?
+        let events: Vec<protocol.RuntimeEvent> = []
+        while rows.next_elem()? is .Some(row) {
+            let event = protocol.runtime(row)?
+            if event.thread != thread_id { fail .Stale }
+            events.push(event.clone())
+        }
+        return input_status_apply_runtime_events(mut s, thread_id, events)
+    }
+    InputStatusApplyResult {}
+}
+
+pub fn input_status_apply_provider_switch(
+    mut s: InputStatusState, thread_id: str, spec: InputStatusProviderSwitchSpec, now_iso: str,
+) -> InputStatusApplyResult {
+    let result = InputStatusApplyResult {}
+    let .Some(index) = input_status_thread_index(s, thread_id) else { return result }
+    let previous = s.threads[index].clone()
+    let owner_changed = previous.provider != spec.provider ||
+        previous.agent_instance_id != spec.agent_instance_id ||
+        previous.presentation != spec.presentation
+    let next = input_status_provider_switch_row(previous, spec, now_iso)
+    if owner_changed {
+        input_status_confirm_pending_thread_input(mut s, thread_id)
+        input_status_retire_pending_provider_switch(mut s, thread_id)
+    }
+    let _ = input_status_record_runtime_config(mut s, thread_id, spec.config)
+    let .Some(runtime_index) = input_status_runtime_index(s, thread_id) else {
+        if !input_status_thread_equal(next, previous) {
+            let _ = input_status_store_thread(mut s, next, true)
+            result.row_changed = true
+        } else { result.row_reused = true }
+        return result
+    }
+    let had_tasks = s.runtime[runtime_index].background_tasks is .Some(_)
+    s.runtime[runtime_index].context_usage = .None
+    s.runtime[runtime_index].background_tasks = .None
+    s.runtime[runtime_index].requests.clear()
+    s.runtime[runtime_index].open_turn = .None
+    input_status_push_effect(mut s, .ClearRuntimeState, thread_id.clone(), "", if had_tasks { "background" } else { "" })
+    if !input_status_thread_equal(next, previous) {
+        let _ = input_status_store_thread(mut s, next, true)
+        result.row_changed = true
+    } else { result.row_reused = true }
+    result
+}
+
+pub fn input_status_clear_thread_runtime_events(
+    mut s: InputStatusState, thread_id: str, options: InputStatusClearOptions,
+) {
+    if !options.keep_transcript {
+        input_status_retain_pending_items(mut s, thread_id)
+    }
+    let runtime_index = input_status_ensure_runtime(mut s, thread_id)
+    if !options.keep_transcript {
+        s.runtime[runtime_index].items.clear()
+        s.runtime[runtime_index].completed_turns.clear()
+    }
+    if !options.keep_open_requests {
+        s.runtime[runtime_index].requests.clear()
+    }
+    s.runtime[runtime_index].open_turn = .None
+    s.runtime[runtime_index].context_usage = .None
+    s.runtime[runtime_index].background_tasks = .None
+    input_status_push_effect(mut s, .ClearRuntimeState, thread_id, "", "")
+    s.revision += 1
+}
+
+pub fn input_status_delete_thread(mut s: InputStatusState, thread_id: str) {
+    input_status_confirm_pending_thread_input(mut s, thread_id)
+    input_status_retire_pending_provider_switch(mut s, thread_id)
+    input_status_drop_pending_thread_launch(mut s, thread_id)
+    for i in 0..s.threads.len() {
+        if s.threads[i].id == thread_id {
+            let _ = s.threads.try_remove(i)
+            break
+        }
+    }
+    if input_status_runtime_index(s, thread_id) is .Some(runtime_index) {
+        let _ = s.runtime.try_remove(runtime_index)
+    }
+    for i in 0..s.last_runtime_config.len() {
+        if s.last_runtime_config[i].thread_id == thread_id {
+            let _ = s.last_runtime_config.try_remove(i)
+            break
+        }
+    }
+    s.queued_launches.retain { launch => launch.thread_id != thread_id }
+    s.row_versions.retain { version => version.thread_id != thread_id }
+    s.prepared_optimistic.retain { item => item.thread_id != thread_id }
+    input_status_push_effect(mut s, .ClearRuntimeState, thread_id, "", "deleted")
+    s.revision += 1
+}
+
+pub fn input_status_waiting_for_background(
+    s: InputStatusState, thread_id: str, has_background_activity: bool,
+) -> bool {
+    if input_status_has_pending_thread_input(s, thread_id) { return false }
+    let .Some(thread) = input_status_get_thread(s, thread_id) else { return false }
+    let .Some(false) = input_status_runtime_open_turn(s, thread_id) else { return false }
+    if protocol.input_status_attention_blocks_waiting(thread.attention) { return false }
+    let task_count = match input_status_runtime_background_tasks(s, thread_id) {
+        .Some(tasks) => tasks.len()
+        .None => 0u64
+    }
+    if thread.status == "working" && task_count > 0u64 { return true }
+    has_background_activity &&
+        (thread.status == "working" || thread.status == "idle" || thread.status == "finished")
+}

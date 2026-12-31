@@ -1,0 +1,291 @@
+namespace protocol
+
+priv fn mops_pt_thread(thread_id: str, title: str, filler_len: u64) -> str {
+    "{\"id\":${std.json.encode(thread_id)},\"title\":${std.json.encode(title)},\"filler\":\"${std.text.repeat("x", filler_len)}\"}"
+}
+
+priv fn mops_pt_app_json(thread_count: u64, filler_len: u64) -> str {
+    let out = "{\"state\":{\"projects\":[{\"id\":\"project-1\",\"name\":\"Project\"}],\"threads\":["
+    for i in 0..thread_count {
+        if i > 0 { out.push(",") }
+        out.push(mops_pt_thread("thread-${i}", "Thread ${i}", filler_len))
+    }
+    let last = if thread_count == 0 { "thread-none" } else { "thread-${thread_count - 1}" }
+    out.push("],\"view\":{\"kind\":\"thread\",\"panes\":[\"$last\"]},\"groupLayouts\":{\"group\":1}},\"version\":5}")
+    move out
+}
+
+priv fn mops_pt_parse(raw: str) -> std.json.Value {
+    std.json.Value.parse(raw) catch { std.json.Bad { .. } => return .Null }
+}
+
+priv fn mops_pt_app(thread_count: u64, filler_len: u64) -> std.json.Value {
+    mops_pt_parse(mops_pt_app_json(thread_count, filler_len))
+}
+
+priv fn mops_pt_value(threads_json: str, view_json: str, layouts_json: str, extra_state: str) -> std.json.Value {
+    let extra = if extra_state.is_empty() { "" } else { ",$extra_state" }
+    mops_pt_parse("{\"state\":{\"projects\":[{\"id\":\"project-1\",\"name\":\"Project\"}],\"threads\":$threads_json,\"view\":$view_json,\"groupLayouts\":$layouts_json$extra},\"version\":5}")
+}
+
+test "metadata projection: estimates size from the object graph without serializing it" {
+    let value = mops_pt_app(1, 10)
+    let meter = MetadataOpsSizeMeter {}
+    let small = metadata_ops_measure_shared(mut meter, 1, value)
+    let walks_after_first = meter.visits
+    assert walks_after_first > 0
+    let repeated = metadata_ops_measure_shared(mut meter, 1, value)
+    assert meter.visits == walks_after_first
+    let large = metadata_ops_measure_bytes(mut meter, mops_pt_app(10, 10))
+    assert small > 0
+    assert large > small
+    assert repeated == small
+    // Exact renderer formula parity for the shared fixture (verified against JS).
+    assert small == 760
+    assert metadata_ops_estimate_bytes(value) == small
+}
+
+test "metadata projection: reuses measured substructure sizes when a new root shares them" {
+    let heavy_raw = "{\"id\":\"thread-heavy\",\"filler\":\"${std.text.repeat("x", 128)}\"}"
+    let heavy = mops_pt_parse(heavy_raw)
+    let meter = MetadataOpsSizeMeter {}
+    let heavy_bytes = metadata_ops_measure_shared(mut meter, 7, heavy)
+    let walks_after_heavy = meter.visits
+    assert walks_after_heavy > 0
+
+    let threads_bytes = metadata_ops_measure_list(mut meter, [
+        MetadataOpsMeasurePart { shared_key: 7, by_key: true }
+    ])
+    let view_bytes = metadata_ops_measure_object(mut meter, [
+        MetadataOpsMeasurePart { name: "kind", value: .Str("home") }
+    ])
+    let state_bytes = metadata_ops_measure_object(mut meter, [
+        MetadataOpsMeasurePart { name: "threads", premeasured: true, bytes: threads_bytes },
+        MetadataOpsMeasurePart { name: "view", premeasured: true, bytes: view_bytes }
+    ])
+    let root_bytes = metadata_ops_measure_object(mut meter, [
+        MetadataOpsMeasurePart { name: "state", premeasured: true, bytes: state_bytes }
+    ])
+    assert root_bytes > 0
+    assert threads_bytes == 16 + heavy_bytes
+    // Only the new wrapper containers/leaf were walked; the shared heavy
+    // subtree reused the memo entry without any additional visits.
+    let wrapper_visits = meter.visits - walks_after_heavy
+    assert wrapper_visits == 5
+    let again = metadata_ops_measure_list(mut meter, [
+        MetadataOpsMeasurePart { shared_key: 7, by_key: true }
+    ])
+    assert again == threads_bytes
+    assert meter.visits - walks_after_heavy == wrapper_visits + 1
+}
+
+test "metadata projection: keeps the 8 MiB per-record cap" {
+    assert METADATA_OPS_MAX_RECORD_BYTES == 8 * 1024 * 1024
+}
+
+test "metadata projection: keeps a snapshot under the cap unchanged" {
+    let value = mops_pt_app(3, 0)
+    let projection = metadata_ops_project_bounded_cache_value(value, 64 * 1024)
+    assert projection.kind == .Unchanged
+    assert projection.dropped_thread_count == 0
+    assert projection.bytes == metadata_ops_estimate_bytes(value)
+    assert projection.value.encode() == value.encode()
+}
+
+test "metadata projection: drops the oldest threads while preserving projects, view, group layouts, and pinned panes" {
+    let newest = mops_pt_thread("thread-0", "Thread 0", 10)
+    let next = mops_pt_thread("thread-1", "Thread 1", 10)
+    let huge = mops_pt_thread("thread-2", "Thread 2", 4096)
+    let old = mops_pt_thread("thread-3", "Thread 3", 10)
+    let pinned = mops_pt_thread("thread-4", "Thread 4", 10)
+    let value = mops_pt_value("[$newest,$next,$huge,$old,$pinned]",
+        "{\"kind\":\"thread\",\"panes\":[\"thread-4\"]}", "{\"group\":1}", "")
+    let expected_value = mops_pt_value("[$newest,$next,$pinned]",
+        "{\"kind\":\"thread\",\"panes\":[\"thread-4\"]}", "{\"group\":1}", "")
+    let below_value = mops_pt_value("[$newest,$pinned]",
+        "{\"kind\":\"thread\",\"panes\":[\"thread-4\"]}", "{\"group\":1}", "")
+    let with_older_small_row = mops_pt_value("[$newest,$next,$old,$pinned]",
+        "{\"kind\":\"thread\",\"panes\":[\"thread-4\"]}", "{\"group\":1}", "")
+    let budget = metadata_ops_estimate_bytes(with_older_small_row)
+    let exact_budget = metadata_ops_estimate_bytes(expected_value)
+    assert exact_budget < budget
+
+    let at_budget = metadata_ops_project_bounded_cache_value(value, budget)
+    assert at_budget.kind == .Truncated
+    assert at_budget.bytes == exact_budget
+    assert at_budget.dropped_thread_count == 2
+    assert at_budget.value.encode() == expected_value.encode()
+
+    let at_exact = metadata_ops_project_bounded_cache_value(value, exact_budget)
+    assert at_exact.kind == .Truncated
+    assert at_exact.bytes == exact_budget
+    assert at_exact.dropped_thread_count == 2
+    assert at_exact.value.encode() == expected_value.encode()
+
+    let below = metadata_ops_project_bounded_cache_value(value, exact_budget - 1)
+    assert below.kind == .Truncated
+    assert below.bytes == metadata_ops_estimate_bytes(below_value)
+    assert below.dropped_thread_count == 3
+    assert below.value.encode() == below_value.encode()
+}
+
+test "metadata projection: reports oversized when nothing can be dropped under the cap" {
+    let value = mops_pt_parse("{\"state\":{\"projects\":[],\"view\":{\"kind\":\"home\"},\"groupLayouts\":{},\"blob\":\"${std.text.repeat("x", 4096)}\"},\"version\":5}")
+    let projection = metadata_ops_project_bounded_cache_value(value, 256)
+    assert projection.kind == .Oversized
+    assert projection.bytes == metadata_ops_estimate_bytes(value)
+}
+
+test "metadata projection: pins keep-alive panes, pane layout leaves, and saved group layout panes" {
+    let threads = "["
+    for i in 0..40 {
+        if i > 0 { threads.push(",") }
+        threads.push("{\"id\":\"thread-${i}\",\"filler\":\"${std.text.repeat("x", 200)}\"}")
+    }
+    threads.push("]")
+    let value = mops_pt_value(threads,
+        "{\"kind\":\"thread\",\"panes\":[\"thread-39\"],\"paneLayout\":{\"kind\":\"split\",\"axis\":\"vertical\",\"children\":[{\"kind\":\"leaf\",\"paneId\":\"thread-39\"},{\"kind\":\"leaf\",\"paneId\":\"thread-7\"}]}}",
+        "{\"group-a\":{\"panes\":[\"thread-5\"]}}",
+        "\"keepAlivePaneIds\":[\"thread-2\"]")
+    let projection = metadata_ops_project_bounded_cache_value(value, 4096)
+    assert projection.kind == .Truncated
+    let state = projection.value.get_view("state")
+    assert state is .Some(_)
+    let .Some(state_view) = state else { return }
+    let threads_view = state_view.get_view("threads")
+    assert threads_view is .Some(_)
+    let .Some(kept_threads) = threads_view else { return }
+    let kept_ids: Vec<str> = []
+    for i in 0..kept_threads.len() {
+        if kept_threads.at_view(i) is .Some(row) && row.get_view("id") is .Some(id_view) {
+            if id_view.as_str() is .Some(id_text) { kept_ids.push(id_text) }
+        }
+    }
+    assert kept_ids.len() < 40
+    assert kept_ids.contains("thread-39") && kept_ids.contains("thread-7")
+    assert kept_ids.contains("thread-2") && kept_ids.contains("thread-5")
+    if state_view.get_view("keepAlivePaneIds") is .Some(keep) {
+        assert keep.encode() == "[\"thread-2\"]"
+    } else { assert false }
+    if state_view.get_view("groupLayouts") is .Some(groups) {
+        assert groups.encode() == "{\"group-a\":{\"panes\":[\"thread-5\"]}}"
+    } else { assert false }
+}
+
+test "metadata projection: reports oversized when pinned panes alone exceed the cap" {
+    let value = mops_pt_parse("{\"state\":{\"projects\":[],\"threads\":[{\"id\":\"pinned\",\"filler\":\"${std.text.repeat("x", 4096)}\"}],\"view\":{\"kind\":\"thread\",\"panes\":[\"pinned\"]},\"groupLayouts\":{}},\"version\":5}")
+    let projection = metadata_ops_project_bounded_cache_value(value, 256)
+    assert projection.kind == .Oversized
+}
+
+test "metadata projection property: bounded output obeys cap and keeps pinned threads" (seed: u64) {
+    let thread_count = 2 + seed % 12
+    let filler_len = seed % 180
+    let pinned_index = seed % thread_count
+    let threads = "["
+    for i in 0..thread_count {
+        if i > 0 { threads.push(",") }
+        let filler = if seed % 5 == 0 && i == 0 { 300 + (seed % 300) } else { filler_len }
+        threads.push("{\"id\":\"thread-${i}\",\"filler\":\"${std.text.repeat("x", filler)}\"}")
+    }
+    threads.push("]")
+    let keep_alive = thread_count - 1
+    let pinned_view = "{\"kind\":\"thread\",\"panes\":[\"thread-${pinned_index}\"],\"paneLayout\":{\"kind\":\"split\",\"axis\":\"vertical\",\"children\":[{\"kind\":\"leaf\",\"paneId\":\"thread-${pinned_index}\"},{\"kind\":\"leaf\",\"paneId\":\"thread-0\"}]}}"
+    let value = mops_pt_value(threads, pinned_view, "{\"g\":{\"panes\":[\"thread-1\"]}}", "\"keepAlivePaneIds\":[\"thread-${keep_alive}\"]")
+    let cap = 200u64 + (seed % 800) * 4u64
+    let projection = metadata_ops_project_bounded_cache_value(value, cap)
+    assert projection.bytes > 0
+    assert projection.kind == .Truncated || projection.kind == .Unchanged || projection.kind == .Oversized
+    if projection.kind == .Truncated {
+        assert projection.bytes <= cap
+        assert projection.dropped_thread_count > 0
+        let .Some(state_view) = projection.value.get_view("state") else { assert false; return }
+        let .Some(kept) = state_view.get_view("threads") else { assert false; return }
+        let ids: Vec<str> = []
+        for i in 0..kept.len() {
+            if kept.at_view(i) is .Some(row) && row.get_view("id") is .Some(id_view) {
+                if id_view.as_str() is .Some(id_text) { ids.push(id_text) }
+            }
+        }
+        assert ids.len() + projection.dropped_thread_count == thread_count
+        assert ids.contains("thread-${pinned_index}")
+        assert ids.contains("thread-0")
+        assert ids.contains("thread-1")
+        assert ids.contains("thread-${keep_alive}")
+        if state_view.get_view("keepAlivePaneIds") is .Some(keep) {
+            assert keep.encode() == "[\"thread-${keep_alive}\"]"
+        } else { assert false }
+        if state_view.get_view("groupLayouts") is .Some(groups) {
+            assert groups.encode() == "{\"g\":{\"panes\":[\"thread-1\"]}}"
+        } else { assert false }
+    }
+    if projection.kind == .Unchanged {
+        assert projection.bytes <= cap
+        assert projection.value.encode() == value.encode()
+    }
+    if projection.kind == .Oversized {
+        assert metadata_ops_estimate_bytes(value) > cap
+    }
+}
+
+test "metadata projection: record write input rejects oversized projections" {
+    let huge = mops_pt_parse("{\"state\":{\"projects\":[],\"view\":{\"kind\":\"home\"},\"groupLayouts\":{},\"blob\":\"${std.text.repeat("x", 4096)}\"},\"version\":5}")
+    let oversized = metadata_ops_project_bounded_cache_value(huge, 256)
+    assert oversized.kind == .Oversized
+    let rejected = metadata_ops_record_write_input("poracode-app-v2", oversized, 0, 1024, .None, .None)
+    assert rejected is .None
+    let small = mops_pt_app(1, 0)
+    let unchanged = metadata_ops_project_bounded_cache_value(small, 65536)
+    assert unchanged.kind == .Unchanged
+    let accepted = metadata_ops_record_write_input("poracode-app-v2", unchanged, 3, 1024, .None, .None)
+    assert accepted is .Some(_)
+    let .Some(input) = accepted else { assert false; return }
+    assert input.key == "poracode-app-v2" && input.expected_revision == 3 && !input.truncated
+}
+
+test "metadata projection: record commit omits migration markers for empty source or fingerprint-only input" {
+    let value = mops_pt_app(1, 0)
+    let empty_result = metadata_ops_record_commit(.None, MetadataOpsRecordWriteInput {
+        key: "k",
+        value: value.clone(),
+        bytes: 100,
+        expected_revision: 0,
+        total_budget_bytes: 4096,
+        migrated_from: .Some(""),
+        migrated_fingerprint: .Some("fp")
+    }, 0, 50)
+    let empty_record = empty_result.record
+    assert empty_record is .Some(_)
+    let .Some(empty) = empty_record else { assert false; return }
+    assert empty.migrated_from is .None && empty.migrated_fingerprint is .None && empty.migrated_at is .None
+
+    let fp_result = metadata_ops_record_commit(.None, MetadataOpsRecordWriteInput {
+        key: "k",
+        value: value.clone(),
+        bytes: 100,
+        expected_revision: 0,
+        total_budget_bytes: 4096,
+        migrated_from: .None,
+        migrated_fingerprint: .Some("fp")
+    }, 0, 50)
+    let fp_record = fp_result.record
+    assert fp_record is .Some(_)
+    let .Some(fp_only) = fp_record else { assert false; return }
+    assert fp_only.migrated_from is .None && fp_only.migrated_fingerprint is .None && fp_only.migrated_at is .None
+
+    let migrated_result = metadata_ops_record_commit(.None, MetadataOpsRecordWriteInput {
+        key: "k",
+        value: value,
+        bytes: 100,
+        expected_revision: 0,
+        total_budget_bytes: 4096,
+        migrated_from: .Some("legacy-key"),
+        migrated_fingerprint: .Some("fp")
+    }, 0, 50)
+    let migrated_record = migrated_result.record
+    assert migrated_record is .Some(_)
+    let .Some(migrated) = migrated_record else { assert false; return }
+    assert migrated.migrated_from is .Some(source) && source == "legacy-key"
+    assert migrated.migrated_fingerprint is .Some(fingerprint) && fingerprint == "fp"
+    assert migrated.migrated_at == .Some(50)
+}

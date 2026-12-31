@@ -1,0 +1,574 @@
+namespace state
+
+priv fn po_fixture_contract() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("contracts/v3.schema")?
+}
+
+priv fn po_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let source = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?
+    let c = Connection.new()
+    assert c.install_contract(po_fixture_contract()?)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.epoch = 7
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    c.workspace = snapshot(source)?
+    move c
+}
+
+priv fn po_project_raw(name: str) -> str {
+    "{\"id\":\"project-fixture-001\",\"name\":${std.json.encode(name)},\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"},\"scripts\":{\"setupScript\":\"bun install\",\"worktreeCopyPatterns\":[\".env\"],\"actions\":[]},\"worktreeBaseBranch\":\"main\",\"searchSettings\":{\"exclude\":{\"**/dist\":false}},\"pluginOverrides\":{\"lint\":true},\"createdAt\":\"2026-08-12T10:00:00.000Z\"}"
+}
+
+priv fn po_empty_raw() -> str {
+    "{\"id\":\"project-fixture-001\",\"name\":\"Fixture Project\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"},\"createdAt\":\"2026-08-12T10:00:00.000Z\"}"
+}
+
+priv fn po_repos_single() -> str {
+    "{\"projectId\":\"project-fixture-001\",\"layout\":\"single\",\"repositories\":[{\"id\":\"\",\"name\":\"Fixture Project\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"},\"source\":\"root\",\"submodule\":false,\"state\":\"ready\",\"currentBranch\":\"main\",\"hidden\":false}]}"
+}
+
+priv fn po_repos_multi() -> str {
+    "{\"projectId\":\"project-fixture-001\",\"layout\":\"superproject\",\"truncated\":true,\"repositories\":[{\"id\":\"\",\"name\":\"Fixture Project\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"},\"source\":\"root\",\"submodule\":false,\"state\":\"ready\",\"currentBranch\":\"main\",\"baseBranch\":\"develop\",\"hidden\":false},{\"id\":\"added:1\",\"name\":\"api\",\"location\":{\"kind\":\"posix\",\"path\":\"/srv/api\"},\"source\":\"added\",\"submodule\":false,\"state\":\"ready\",\"currentBranch\":\"main\",\"description\":\"HTTP service\",\"hidden\":false,\"setupScript\":\"go build\",\"copyPatterns\":[\".env\"]}]}"
+}
+
+priv fn po_branches() -> str {
+    "{\"current\":\"main\",\"branches\":[{\"name\":\"main\",\"current\":true,\"commit\":\"a\",\"isRemote\":false},{\"name\":\"develop\",\"current\":false,\"commit\":\"b\",\"isRemote\":true}]}"
+}
+
+priv fn po_result(data: str) -> str {
+    "{\"result\":$data}"
+}
+
+priv fn po_dismiss_list(mut c: Connection, mut p: ProjectOptions, body: str) {
+    let .Some(req) = c.take() else { return }
+    assert req.operation == "procedure-call"
+    assert c.accept(req, 200, po_result(body), "")
+    p.reconcile(mut c)
+}
+
+test "project-options-open: exact repository read and response parsing with branches" {
+    let c = provide { std.sys.Host } { po_connection()? }
+    c.workspace.projects[0].raw = po_project_raw("Fixture Project")
+    let p = ProjectOptions {}
+    p.open(mut c, "project-fixture-001")
+    assert p.open && p.project_id == "project-fixture-001" && p.host_id == "host-1" && p.epoch == 7
+    let .Some(data) = p.data else { assert false; return }
+    assert data.setup_script == "bun install" && data.worktree_base_branch == "main"
+    assert p.name_draft == "Fixture Project" && p.setup_draft == "bun install" && p.copy_draft == ".env"
+    assert p.environments.len() == 1 && p.environments[0].machine == "Local" && p.environments[0].current
+    assert !p.has_repositories() && p.repos_loading
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.method == "POST" && req.path == "/api/git/call"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("procedure")?.as_str()? == "listProjectRepositories"
+    let payload = body.field("payload")?
+    assert payload.field("projectId")?.as_str()? == "project-fixture-001"
+    assert payload.get_field("refresh")?.is_none()
+    assert c.accept(req, 200, po_result(po_repos_multi()), "")
+    p.reconcile(mut c)
+    assert p.repos_loaded && !p.repos_loading && p.has_repositories() && p.repos_layout == "superproject"
+    assert p.repos.len() == 2 && p.repos[1].id == "added:1" && p.repos[1].description_draft == "HTTP service"
+    assert p.repos_truncated && p.repos[1].setup_draft == "go build" && p.repos[1].copy_draft == ".env"
+
+    p.open_section(mut c, .Worktrees)
+    let .Some(branch_req) = c.take() else { assert false; return }
+    let branch_body = std.json.Cursor.new(branch_req.body)
+    assert branch_body.field("procedure")?.as_str()? == "gitListBranches"
+    assert branch_body.field("payload")?.field("includeRemote")?.as_bool()?
+    assert branch_body.field("payload")?.field("projectLocation")?.field("path")?.as_str()? == "/Users/fixture/project"
+    assert c.accept(branch_req, 200, po_result(po_branches()), "")
+    p.reconcile(mut c)
+    assert p.branches == ["main", "develop"] && !p.branch_error
+
+    p.toggle_repo(mut c, 1)
+    assert p.repos[1].expanded
+    let .Some(repo_branch_req) = c.take() else { assert false; return }
+    let repo_body = std.json.Cursor.new(repo_branch_req.body)
+    assert repo_body.field("procedure")?.as_str()? == "gitListBranches"
+    assert repo_body.field("payload")?.field("projectLocation")?.field("path")?.as_str()? == "/srv/api"
+    assert c.accept(repo_branch_req, 200, po_result(po_branches()), "")
+    p.reconcile(mut c)
+    assert p.repos[1].branches == ["main", "develop"]
+}
+
+test "project-options-update: host patch, echo, failure rollback and retry keep the same command" {
+    let c = provide { std.sys.Host } { po_connection()? }
+    c.workspace.projects[0].raw = po_project_raw("Fixture Project")
+    let p = ProjectOptions {}
+    p.open(mut c, "project-fixture-001")
+    po_dismiss_list(mut c, mut p, po_repos_single())
+
+    p.edit_name(" Renamed ")
+    assert p.name_dirty && p.name_draft == " Renamed "
+    assert p.commit_name(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "project-command" && req.path == "/api/projects/command" && req.method == "POST"
+    assert req.command.is_empty()
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("kind")?.as_str()? == "update" && body.field("projectId")?.as_str()? == "project-fixture-001"
+    assert body.field("patch")?.field("name")?.as_str()? == "Renamed"
+    assert p.pending_ops.len() == 1
+    let renamed = po_project_raw("Renamed")
+    assert c.accept(req, 200, "{\"projects\":[$renamed]}", "")
+    p.reconcile(mut c)
+    assert p.name_draft == "Renamed" && !p.name_dirty && p.error.is_empty() && p.pending_ops.len() == 0
+    assert p.name() == "Renamed" && p.data.is_some()
+
+    p.edit_name("Nope")
+    assert p.commit_name(mut c)
+    let .Some(failed_req) = c.take() else { assert false; return }
+    assert c.accept(failed_req, 500, "{\"code\":\"host-error\"}", "")
+    p.reconcile(mut c)
+    assert p.error == PROJECT_OPTIONS_SAVE_ERROR && p.retry_kind == 1 && p.pending_ops.len() == 0
+    assert p.name_draft == "Renamed" && !p.name_dirty
+    assert p.retry(mut c)
+    let .Some(retry_req) = c.take() else { assert false; return }
+    assert retry_req.operation == "project-command" && retry_req.body.contains("\"name\":\"Nope\"")
+    let nope = po_project_raw("Nope")
+    assert c.accept(retry_req, 200, "{\"projects\":[$nope]}", "")
+    p.reconcile(mut c)
+    assert p.name_draft == "Nope" && p.error.is_empty() && p.retry_kind == 0 && p.pending_ops.len() == 0
+
+    // A closed view releases its pending receipt and never applies the late reply.
+    p.edit_name("After Close")
+    assert p.commit_name(mut c)
+    let .Some(late_req) = c.take() else { assert false; return }
+    p.close(mut c)
+    assert !p.open && p.pending_ops.len() == 0
+    let after = po_project_raw("After Close")
+    assert c.accept(late_req, 200, "{\"projects\":[$after]}", "")
+    p.reconcile(mut c)
+    assert !p.open && p.name_draft == ""
+}
+
+test "project-options-scripts-actions: exact scripts patches for scripts and action mutations" {
+    let c = provide { std.sys.Host } { po_connection()? }
+    c.workspace.projects[0].raw = po_project_raw("Fixture Project")
+    let p = ProjectOptions {}
+    p.open(mut c, "project-fixture-001")
+    po_dismiss_list(mut c, mut p, po_repos_single())
+
+    p.edit_setup(" pnpm install ")
+    assert p.commit_setup(mut c)
+    let .Some(setup_req) = c.take() else { assert false; return }
+    let setup_patch = std.json.Cursor.new(setup_req.body).field("patch")?.field("scripts")?
+    assert setup_patch.str_or("setupScript", "")? == "pnpm install" && setup_patch.get_field("cleanupScript")?.is_none()
+    assert setup_patch.field("actions")?.kind()? is .Array
+    assert c.accept(setup_req, 500, "{\"code\":\"host-error\"}", "")
+    p.reconcile(mut c)
+    assert p.setup_draft == "bun install" && p.error == PROJECT_OPTIONS_SAVE_ERROR
+
+    p.new_action_name(" Lint ")
+    p.new_action_command(" bun run lint ")
+    assert p.add_action(mut c)
+    let .Some(add_req) = c.take() else { assert false; return }
+    let actions = std.json.Cursor.new(add_req.body).field("patch")?.field("scripts")?.field("actions")?
+    let .Some(action) = actions.next_elem()? else { assert false; return }
+    assert action.field("id")?.as_str()? == "action-project-fixture-001-1"
+    assert action.field("name")?.as_str()? == "Lint" && action.field("command")?.as_str()? == "bun run lint" && action.field("icon")?.as_str()? == "play"
+    let with_action = "{\"id\":\"project-fixture-001\",\"name\":\"Fixture Project\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"},\"scripts\":{\"setupScript\":\"bun install\",\"worktreeCopyPatterns\":[\".env\"],\"actions\":[{\"id\":\"action-project-fixture-001-1\",\"name\":\"Lint\",\"command\":\"bun run lint\",\"icon\":\"play\"}]},\"worktreeBaseBranch\":\"main\",\"searchSettings\":{\"exclude\":{\"**/dist\":false}},\"pluginOverrides\":{\"lint\":true},\"createdAt\":\"2026-08-12T10:00:00.000Z\"}"
+    assert c.accept(add_req, 200, "{\"projects\":[$with_action]}", "")
+    p.reconcile(mut c)
+    assert p.actions.len() == 1 && p.new_action_name.is_empty() && p.new_action_command.is_empty()
+
+    assert p.edit_action_name(mut c, 0, "Check")
+    let .Some(edit_req) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(edit_req.body).field("patch")?.field("scripts")?.field("actions")?.index(0)?.field("name")?.as_str()? == "Check"
+    assert c.accept(edit_req, 500, "{\"code\":\"host-error\"}", "")
+    p.reconcile(mut c)
+    assert p.actions[0].name == "Lint" && p.error == PROJECT_OPTIONS_SAVE_ERROR
+
+    assert p.remove_action(mut c, 0)
+    let .Some(remove_req) = c.take() else { assert false; return }
+    let remove_actions = std.json.Cursor.new(remove_req.body).field("patch")?.field("scripts")?.field("actions")?
+    assert remove_actions.next_elem()?.is_none()
+}
+
+test "project-options-repositories: mutation payloads, failure restore and remove confirm" {
+    let c = provide { std.sys.Host } { po_connection()? }
+    c.workspace.projects[0].raw = po_project_raw("Fixture Project")
+    let p = ProjectOptions {}
+    p.open(mut c, "project-fixture-001")
+    po_dismiss_list(mut c, mut p, po_repos_multi())
+
+    p.edit_repo_description(1, "  ")
+    assert p.commit_repo_description(mut c, 1)
+    let .Some(desc_req) = c.take() else { assert false; return }
+    let desc_body = std.json.Cursor.new(desc_req.body)
+    assert desc_body.field("procedure")?.as_str()? == "updateProjectRepository"
+    let desc_payload = desc_body.field("payload")?
+    assert desc_payload.field("projectId")?.as_str()? == "project-fixture-001"
+    assert desc_payload.field("repositoryId")?.as_str()? == "added:1"
+    assert desc_payload.field("patch")?.field("description")?.kind()? is .Null
+    assert c.accept(desc_req, 500, "{\"code\":\"host-error\"}", "")
+    p.reconcile(mut c)
+    assert p.error == PROJECT_OPTIONS_SAVE_ERROR && p.repos[1].description_draft == "HTTP service"
+
+    p.edit_repo_copy(1, ".env\n\n.env.*")
+    assert p.commit_repo_copy(mut c, 1)
+    let .Some(copy_req) = c.take() else { assert false; return }
+    let copy_patch = std.json.Cursor.new(copy_req.body).field("payload")?.field("patch")?
+    assert copy_patch.field("copyPatterns")?.decode<Vec<str>>()? == [".env", ".env.*"]
+    let updated_repos = "{\"projectId\":\"project-fixture-001\",\"layout\":\"superproject\",\"repositories\":[{\"id\":\"\",\"name\":\"Fixture Project\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"},\"source\":\"root\",\"submodule\":false,\"state\":\"ready\",\"hidden\":false},{\"id\":\"added:1\",\"name\":\"api\",\"location\":{\"kind\":\"posix\",\"path\":\"/srv/api\"},\"source\":\"added\",\"submodule\":false,\"state\":\"ready\",\"description\":\"HTTP service\",\"hidden\":false,\"copyPatterns\":[\".env\",\".env.*\"]}]}"
+    assert c.accept(copy_req, 200, po_result(updated_repos), "")
+    p.reconcile(mut c)
+    assert p.repos[1].copy_patterns_text == ".env\n.env.*" && p.error.is_empty()
+
+    assert p.set_repo_hidden(mut c, 1, true)
+    let .Some(hidden_req) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(hidden_req.body).field("payload")?.field("patch")?.field("hidden")?.as_bool()?
+    assert c.accept(hidden_req, 200, po_result(updated_repos), "")
+    p.reconcile(mut c)
+
+    assert p.pick_repo_branch(mut c, 1, "develop")
+    let .Some(branch_req) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(branch_req.body).field("payload")?.field("patch")?.field("baseBranch")?.as_str()? == "develop"
+    assert c.accept(branch_req, 200, po_result(updated_repos), "")
+    p.reconcile(mut c)
+
+    p.confirm_remove_repo(1, true)
+    assert p.repos[1].confirm_remove
+    assert p.remove_repo(mut c, 1)
+    let .Some(remove_req) = c.take() else { assert false; return }
+    let remove_body = std.json.Cursor.new(remove_req.body)
+    assert remove_body.field("procedure")?.as_str()? == "removeProjectRepository"
+    assert remove_body.field("payload")?.field("repositoryId")?.as_str()? == "added:1"
+    let single_repos = "{\"projectId\":\"project-fixture-001\",\"layout\":\"single\",\"repositories\":[{\"id\":\"\",\"name\":\"Fixture Project\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"},\"source\":\"root\",\"submodule\":false,\"state\":\"ready\",\"hidden\":false}]}"
+    assert c.accept(remove_req, 200, po_result(single_repos), "")
+    p.reconcile(mut c)
+    assert p.repos.len() == 1 && p.repos_layout == "single" && !p.has_repositories()
+
+    p.open_add_repo()
+    p.edit_add_repo(" /srv/api ")
+    assert p.confirm_add_repo(mut c)
+    assert !p.add_repo_open
+    let .Some(add_req) = c.take() else { assert false; return }
+    let add_body = std.json.Cursor.new(add_req.body)
+    assert add_body.field("procedure")?.as_str()? == "addProjectRepository"
+    assert add_body.field("payload")?.field("path")?.as_str()? == "/srv/api"
+    assert c.accept(add_req, 200, po_result(po_repos_multi()), "")
+    p.reconcile(mut c)
+    assert p.repos.len() == 2
+}
+
+test "project-options-search-plugins: override maps send exact patches and inherit resets" {
+    let c = provide { std.sys.Host } { po_connection()? }
+    c.workspace.projects[0].raw = po_project_raw("Fixture Project")
+    let p = ProjectOptions {}
+    p.open(mut c, "project-fixture-001")
+    po_dismiss_list(mut c, mut p, po_repos_single())
+
+    p.edit_search_pattern("**/tmp")
+    assert p.add_search_pattern(mut c)
+    let .Some(add_req) = c.take() else { assert false; return }
+    let exclude = std.json.Cursor.new(add_req.body).field("patch")?.field("searchSettings")?.field("exclude")?
+    assert exclude.field("**/dist")?.as_bool()? == false && exclude.field("**/tmp")?.as_bool()? == true
+    assert c.accept(add_req, 500, "{\"code\":\"host-error\"}", "")
+    p.reconcile(mut c)
+    assert p.error == PROJECT_OPTIONS_SAVE_ERROR
+
+    assert p.set_use_ignore(mut c, false)
+    let .Some(ignore_req) = c.take() else { assert false; return }
+    let settings = std.json.Cursor.new(ignore_req.body).field("patch")?.field("searchSettings")?
+    assert settings.field("useIgnoreFiles")?.as_bool()? == false
+    assert c.accept(ignore_req, 500, "{\"code\":\"host-error\"}", "")
+    p.reconcile(mut c)
+
+    assert p.remove_search_pattern(mut c, "**/dist")
+    let .Some(remove_req) = c.take() else { assert false; return }
+    let removed = std.json.Cursor.new(remove_req.body).field("patch")?.field("searchSettings")?
+    assert removed.kind()? is .Null
+    assert c.accept(remove_req, 200, "{\"projects\":[${po_project_raw("Fixture Project")}]}", "")
+    p.reconcile(mut c)
+
+    assert p.set_plugin(mut c, "lint", "off")
+    let .Some(plugin_req) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(plugin_req.body).field("patch")?.field("pluginOverrides")?.field("lint")?.as_bool()? == false
+    assert c.accept(plugin_req, 200, "{\"projects\":[${po_project_raw("Fixture Project")}]}", "")
+    p.reconcile(mut c)
+    assert p.set_plugin(mut c, "lint", "inherit")
+    let .Some(clear_req) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(clear_req.body).field("patch")?.field("pluginOverrides")?.kind()? is .Null
+    assert c.accept(clear_req, 200, "{\"projects\":[${po_project_raw("Fixture Project")}]}", "")
+    p.reconcile(mut c)
+    p.edit_plugin_name("docs")
+    assert p.add_plugin_override(mut c, true)
+    let .Some(add_plugin) = c.take() else { assert false; return }
+    let overrides = std.json.Cursor.new(add_plugin.body).field("patch")?.field("pluginOverrides")?
+    assert overrides.field("lint")?.as_bool()? == true && overrides.field("docs")?.as_bool()? == true
+}
+
+test "project-options-permissions-fences: scopes refuse before enqueue and epoch/host changes invalidate pending" {
+    let c = provide { std.sys.Host } { po_connection()? }
+    c.workspace.projects[0].raw = po_project_raw("Fixture Project")
+    let p = ProjectOptions {}
+    p.open(mut c, "project-fixture-001")
+    po_dismiss_list(mut c, mut p, po_repos_single())
+
+    c.scopes = 1
+    p.edit_name("Denied")
+    assert !p.commit_name(mut c)
+    assert p.error == PROJECT_OPTIONS_SAVE_ERROR && p.pending_ops.len() == 0 && c.take().is_none()
+    assert p.retry_kind == 1 && !p.retry(mut c) && p.pending_ops.len() == 0
+    c.scopes = protocol.ALL_SCOPES
+
+    // Server refusal that means "host too old" retires the repositories section quietly.
+    let fresh = provide { std.sys.Host } { po_connection()? }
+    fresh.workspace.projects[0].raw = po_project_raw("Fixture Project")
+    let unsupported = ProjectOptions {}
+    unsupported.open(mut fresh, "project-fixture-001")
+    let .Some(list_req) = fresh.take() else { assert false; return }
+    assert fresh.accept(list_req, 403, "{\"code\":\"git_procedure_not_allowed\"}", "")
+    unsupported.reconcile(mut fresh)
+    assert unsupported.repos_unsupported && !unsupported.has_repositories() && unsupported.repos_error.is_empty()
+    assert unsupported.retry_kind == 0 && unsupported.pending_ops.len() == 0
+
+    // A refused list stays retryable with refresh=true.
+    let failed = provide { std.sys.Host } { po_connection()? }
+    failed.workspace.projects[0].raw = po_project_raw("Fixture Project")
+    let retry_list = ProjectOptions {}
+    retry_list.open(mut failed, "project-fixture-001")
+    let .Some(failed_req) = failed.take() else { assert false; return }
+    assert failed.accept(failed_req, 500, "{\"code\":\"host-error\"}", "")
+    retry_list.reconcile(mut failed)
+    assert retry_list.retry_kind == 2 && retry_list.repos_error == PROJECT_OPTIONS_REPOS_ERROR && !retry_list.repos_loading
+    assert retry_list.retry(mut failed)
+    let .Some(refresh_req) = failed.take() else { assert false; return }
+    assert std.json.Cursor.new(refresh_req.body).field("payload")?.field("refresh")?.as_bool()?
+
+    // A reconnect drops old tokens and asks with the new epoch.
+    let c2 = provide { std.sys.Host } { po_connection()? }
+    c2.workspace.projects[0].raw = po_project_raw("Fixture Project")
+    let fenced = ProjectOptions {}
+    fenced.open(mut c2, "project-fixture-001")
+    po_dismiss_list(mut c2, mut fenced, po_repos_single())
+    fenced.edit_name("Old Epoch")
+    assert fenced.commit_name(mut c2)
+    c2.epoch += 1
+    fenced.reconcile(mut c2)
+    assert fenced.epoch == 8 && fenced.pending_ops.len() == 1 && fenced.pending_ops[0].kind == .Repositories && fenced.pending_ops[0].epoch == 8
+    assert !c2.receive(7, 1, false, 200, "{\"projects\":[${po_project_raw("Old Epoch")}]}", "")
+    let .Some(rel_list) = c2.take() else { assert false; return }
+    assert rel_list.epoch == 8 && std.json.Cursor.new(rel_list.body).field("procedure")?.as_str()? == "listProjectRepositories"
+    assert fenced.pending_ops.len() == 1 && fenced.pending_ops[0].epoch == 8
+
+    // A different host closes the view without touching the new owner's jobs.
+    c2.host_id = "host-2"
+    fenced.reconcile(mut c2)
+    assert !fenced.open && fenced.project_id.is_empty() && fenced.pending_ops.len() == 0
+}
+
+test "project-options-environment-mcp-relocate: preserve section across machines and read project settings" {
+    let c = provide { std.sys.Host } { po_connection()? }
+    c.workspace.projects[0].raw = po_project_raw("Fixture Project")
+    let second = c.workspace.projects[0].clone()
+    second.id = "project-fixture-002"
+    second.name = "Fixture Project"
+    second.raw = "{\"id\":\"project-fixture-002\",\"name\":\"Fixture Project\",\"location\":{\"kind\":\"wsl\",\"distro\":\"Ubuntu\",\"linuxPath\":\"/work/project\",\"uncPath\":\"\\\\\\\\wsl.localhost\\\\Ubuntu\\\\work\\\\project\"},\"createdAt\":\"2026-08-12T10:00:00.000Z\"}"
+    c.workspace.projects.push(second)
+    let p = ProjectOptions {}
+    p.open(mut c, "project-fixture-001")
+    assert p.environments.len() == 2
+    po_dismiss_list(mut c, mut p, po_repos_single())
+
+    p.open_section(mut c, .Worktrees)
+    let .Some(branch1) = c.take() else { assert false; return }
+    p.switch_project(mut c, "project-fixture-002")
+    assert p.project_id == "project-fixture-002" && p.section == .Worktrees && p.compact_section
+    let .Some(data) = p.data else { assert false; return }
+    assert data.location.kind == "wsl" && data.location.display() == "/work/project"
+    assert p.pending_ops.len() == 2 && p.pending_ops[0].kind == .Repositories && p.pending_ops[1].kind == .Branches
+    assert c.accept(branch1, 200, po_result(po_branches()), "")
+    let .Some(list2) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(list2.body).field("payload")?.field("projectId")?.as_str()? == "project-fixture-002"
+    assert c.accept(list2, 200, po_result("{\"projectId\":\"project-fixture-002\",\"layout\":\"single\",\"repositories\":[]}"), "")
+    p.reconcile(mut c)
+    let .Some(branch2) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(branch2.body).field("procedure")?.as_str()? == "gitListBranches"
+    assert c.accept(branch2, 200, po_result(po_branches()), "")
+    p.reconcile(mut c)
+
+    p.open_section(mut c, .Mcp)
+    let .Some(mcp_req) = c.take() else { assert false; return }
+    assert mcp_req.operation == "project-settings" && mcp_req.method == "GET"
+    assert mcp_req.path == "/api/projects/project-fixture-002/settings" && mcp_req.body.is_empty()
+    let mcp_project = "{\"mcpServers\":[]}"
+    assert c.accept(mcp_req, 200, mcp_project, "")
+    p.reconcile(mut c)
+    assert p.mcp_loaded && !p.mcp_loading && p.mcp_error.is_empty() && p.mcp_servers == "[]"
+
+    p.open_relocate()
+    assert p.relocate_open && p.relocate_path == "/work/project"
+    p.edit_relocate(" /work/moved ")
+    assert p.confirm_relocate(mut c)
+    assert !p.relocate_open
+    let .Some(move_req) = c.take() else { assert false; return }
+    let move_body = std.json.Cursor.new(move_req.body)
+    assert move_body.field("kind")?.as_str()? == "relocate" && move_body.field("projectId")?.as_str()? == "project-fixture-002"
+    assert move_body.field("path")?.as_str()? == "/work/moved"
+    let moved = "{\"id\":\"project-fixture-002\",\"name\":\"Fixture Project\",\"location\":{\"kind\":\"wsl\",\"distro\":\"Ubuntu\",\"linuxPath\":\"/work/moved\",\"uncPath\":\"\\\\\\\\wsl.localhost\\\\Ubuntu\\\\work\\\\moved\"},\"createdAt\":\"2026-08-12T10:00:00.000Z\"}"
+    assert c.accept(move_req, 200, "{\"projects\":[${po_project_raw("Fixture Project")},$moved]}", "")
+    p.reconcile(mut c)
+    let .Some(data) = p.data else { assert false; return }
+    assert data.location.display() == "/work/moved"
+}
+
+test "project options prefer a newer workspace event to a late acknowledgement" {
+    let c=provide {std.sys.Host} {po_connection()?}
+    c.workspace.projects[0].raw=po_project_raw("Fixture Project")
+    let p=ProjectOptions {}
+    p.open(mut c,"project-fixture-001")
+    po_dismiss_list(mut c,mut p,po_repos_single())
+    p.edit_name("Submitted")
+    assert p.commit_name(mut c)
+    let .Some(write)=c.take() else {assert false;return}
+    let current=po_project_raw("Another client")
+    c.workspace.projects=project_list(std.json.Cursor.new("[$current]"))?
+    c.workspace.index_threads()
+    c.revision+=1
+    c.project_seq=c.cursor+1
+    p.reconcile(mut c)
+    let prior=po_project_raw("Submitted")
+    assert c.accept(write,200,"{\"projects\":[$prior]}","")
+    p.reconcile(mut c)
+    assert c.workspace.projects[0].name=="Another client"
+    assert p.name()=="Another client" && p.name_draft=="Another client" && !p.name_dirty
+    assert p.pending_ops.is_empty() && c.take().is_none()
+}
+
+test "typing during a project rename survives both acceptance and rejection without an implicit second write" {
+    for accepted in [false,true] {
+        let c=provide {std.sys.Host} {po_connection()?}
+        c.workspace.projects[0].raw=po_project_raw("Fixture Project")
+        let p=ProjectOptions {}
+        p.open(mut c,"project-fixture-001")
+        po_dismiss_list(mut c,mut p,po_repos_single())
+        p.edit_name("Submitted")
+        assert p.commit_name(mut c)
+        let .Some(write)=c.take() else {assert false;return}
+        p.edit_name("My next edit")
+        p.edit_cleanup("unsaved command")
+        if accepted {
+            let row=po_project_raw("Submitted")
+            assert c.accept(write,200,"{\"projects\":[$row]}","")
+        } else {
+            assert c.accept(write,409,r#"{"error":{"code":"conflict","message":"changed"}}"#,"")
+        }
+        p.reconcile(mut c)
+        assert p.name()==if accepted {"Submitted"} else {"Fixture Project"}
+        assert p.name_draft=="My next edit" && p.name_dirty
+        assert p.cleanup_draft=="unsaved command" && p.cleanup_dirty
+        assert p.pending_ops.is_empty() && c.take().is_none()
+    }
+}
+
+test "editing an action preserves saved scripts and cannot publish unrelated drafts" {
+    let c=provide {std.sys.Host} {po_connection()?}
+    let raw=po_project_raw("Fixture Project")
+    c.workspace.projects[0].raw=raw.replace("\"setupScript\":\"bun install\"","\"setupScript\":\"bun install\",\"cleanupScript\":\"clean\"")
+    let p=ProjectOptions {}
+    p.open(mut c,"project-fixture-001")
+    po_dismiss_list(mut c,mut p,po_repos_single())
+    p.edit_name("unfinished")
+    p.edit_setup("not saved")
+    p.edit_cleanup("in progress")
+    p.edit_copy("local.txt")
+    p.new_action_name("Inspect")
+    p.new_action_command("inspect")
+    assert p.add_action(mut c)
+    let .Some(write)=c.take() else {assert false;return}
+    let scripts=std.json.Cursor.new(write.body).field("patch")?.field("scripts")?
+    assert scripts.str_or("setupScript","")?=="bun install"
+    assert scripts.str_or("cleanupScript","")?=="clean"
+    assert scripts.field("worktreeCopyPatterns")?.decode<Vec<str>>()?==[".env"]
+    assert c.accept(write,409,"{}","")
+    p.reconcile(mut c)
+    assert p.name_draft=="unfinished" && p.name_dirty
+    assert p.setup_draft=="not saved" && p.setup_dirty
+    assert p.cleanup_draft=="in progress" && p.cleanup_dirty && p.copy_draft=="local.txt" && p.copy_dirty
+    assert p.actions.is_empty() && p.error==PROJECT_OPTIONS_SAVE_ERROR
+}
+
+test "project options cannot submit to a different owner before reconciliation" {
+    let c=provide {std.sys.Host} {po_connection()?}
+    c.workspace.projects[0].raw=po_project_raw("Fixture Project")
+    let p=ProjectOptions {}
+    p.open(mut c,"project-fixture-001")
+    po_dismiss_list(mut c,mut p,po_repos_single())
+    p.edit_name("Stale")
+    c.host_id="another-owner"
+    assert !p.commit_name(mut c) && !p.reload_repositories(mut c)
+    p.open_section(mut c,.Mcp)
+    assert c.take().is_none() && c.jobs.is_empty()
+}
+
+test "project overrides respect host false entries, locked rows and pending project patches" {
+    let c = provide { std.sys.Host } { po_connection()? }
+    c.workspace.projects[0].raw = po_project_raw("Fixture Project")
+    c.settings = "{\"searchUseIgnoreFiles\":true,\"searchExclude\":{\"**/node_modules\":false,\"**/generated\":true}}"
+    let p = ProjectOptions {}
+    p.open(mut c, "project-fixture-001")
+    po_dismiss_list(mut c, mut p, po_repos_single())
+    assert !p.remove_search_pattern(mut c, "**/.git")
+    assert !p.remove_search_pattern(mut c, "**/node_modules")
+    assert c.take().is_none()
+    assert p.remove_search_pattern(mut c, "**/generated")
+    assert p.search_pending()
+    assert !p.set_use_ignore(mut c, false)
+    let .Some(edit) = c.take() else { assert false; return }
+    assert edit.operation == "project-command"
+    let exclude = std.json.Cursor.new(edit.body).field("patch")?.field("searchSettings")?.field("exclude")?
+    assert !exclude.field("**/generated")?.as_bool()?
+    assert !exclude.field("**/dist")?.as_bool()?
+    assert exclude.get_field("**/node_modules")?.is_none()
+    assert c.take().is_none()
+}
+
+test "project-options submitted field saves survive closing behind a read and one access-token rotation" {
+    let c=provide {std.sys.Host} {po_connection()?}
+    c.workspace.projects[0].raw=po_project_raw("Fixture Project")
+    c.socket=17
+    c.grant.refresh="refresh"
+    let page=ProjectOptions {}
+    page.open(mut c,"project-fixture-001")
+    let .Some(read)=c.take() else {assert false;return}
+    assert read.body.contains("listProjectRepositories")
+    page.edit_setup("prepare")
+    assert page.commit_setup(mut c)
+    assert c.take().is_none()
+    page.close(mut c)
+    assert !page.open && page.pending_ops.is_empty()
+    assert c.accept(read,200,po_result(po_repos_single()),"")
+    let .Some(save)=c.take() else {assert false;return}
+    assert save.operation=="project-command" && save.body.contains("prepare")
+    assert c.accept(save,401,"{}","")
+    let .Some(rotate)=c.take() else {assert false;return}
+    assert rotate.operation=="token-exchange"
+    assert c.accept(rotate,200,r#"{"tokenType":"Bearer","accessToken":"new","expiresAt":"soon","scopes":["session:read","session:operate","projects:manage"]}"#,"")
+    let .Some(retry)=c.take() else {assert false;return}
+    assert retry.body==save.body && retry.bearer=="new" && retry.serial!=save.serial
+    assert c.accept(retry,200,"{\"projects\":[${po_project_raw("After Close")}]}", "")
+    page.reconcile(mut c)
+    assert !page.open && page.setup_draft.is_empty()
+    assert c.jobs.is_empty() && c.take().is_none() && c.retained==0
+}
+
+test "project-options clearing copy patterns omits worktreeCopyPatterns while keeping setupScript" {
+    let c = provide { std.sys.Host } { po_connection()? }
+    c.workspace.projects[0].raw = po_project_raw("Fixture Project").replace("\"worktreeCopyPatterns\":[\".env\"]", "\"worktreeCopyPatterns\":[\".env\",\".env.*\"]")
+    let p = ProjectOptions {}
+    p.open(mut c, "project-fixture-001")
+    po_dismiss_list(mut c, mut p, po_repos_single())
+    assert p.copy_draft == ".env\n.env.*"
+    p.edit_copy("")
+    assert p.commit_copy(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "project-command"
+    let scripts = std.json.Cursor.new(req.body).field("patch")?.field("scripts")?
+    assert scripts.str_or("setupScript", "")? == "bun install"
+    assert scripts.get_field("worktreeCopyPatterns")?.is_none()
+}

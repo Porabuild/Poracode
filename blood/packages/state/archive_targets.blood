@@ -1,0 +1,91 @@
+namespace state
+
+/// What a destructive confirmation actually covered. The same row id may
+/// describe a different worktree after a restore, relocation or re-archive.
+@derive(Eq)
+priv struct ArchiveIdentity {
+    project: str
+    remote: str
+    remote_id: str
+    worktree: str
+    archived_at: str
+    updated: str
+}
+
+pub struct ArchiveTargets {
+    priv rows: Map<str, ArchiveIdentity> = Map.new()
+}
+
+pub fn ArchiveTargets.empty() -> ArchiveTargets { ArchiveTargets {} }
+
+priv fn archive_identity(row: Thread) -> ArchiveIdentity {
+    let source = std.json.Cursor.new(row.raw)
+    ArchiveIdentity {
+        project: row.project.clone(), remote: ap_text(source, "remoteServerId") ?? ""
+        remote_id: ap_text(source, "remoteId") ?? "", worktree: row.worktree.clone()
+        archived_at: ap_text(source, "archivedAt") ?? "", updated: row.updated.clone()
+    }
+}
+
+/// A signal or partial snapshot cannot establish worktree ownership.
+pub fn Connection.archive_catalog_ready(c: Connection) -> bool {
+    !c.thread_pages.reading && c.thread_pages.next.is_empty() &&
+        !c.project_pages.reading && c.project_pages.next.is_empty()
+}
+
+/// Capture only the rows covered by this confirmation. Duplicate ids,
+/// missing rows and already restored rows invalidate the whole selection.
+pub fn archive_targets(c: Connection, ids: [str]) -> Option<ArchiveTargets> {
+    if ids.is_empty() || !c.archive_catalog_ready() { return .None }
+    let wanted = Set.new<str>()
+    for id in ids {
+        if id.is_empty() || !wanted.insert(id.clone()) { return .None }
+    }
+    let targets = ArchiveTargets {}
+    for row in c.workspace.threads {
+        if !wanted.contains(row.id) { continue }
+        if !row.archived || targets.rows.get_view(row.id).is_some() { return .None }
+        targets.rows.insert(row.id.clone(), archive_identity(row))
+    }
+    if targets.rows.len() != ids.len() { return .None }
+    .Some(move targets)
+}
+
+/// Recheck at confirmation, dispatch, retry and acknowledgement. Other
+/// commands in a bulk operation may have removed earlier members already.
+pub fn ArchiveTargets.current(targets: ArchiveTargets, c: Connection, ids: [str]) -> bool {
+    if ids.is_empty() || !c.archive_catalog_ready() { return false }
+    let pending = Set.new<str>()
+    for id in ids { if !pending.insert(id.clone()) { return false } }
+    for row in c.workspace.threads {
+        if !pending.contains(row.id) { continue }
+        let .Some(identity) = targets.rows.get_view(row.id) else { return false }
+        if !row.archived || identity != archive_identity(row) { return false }
+        let _ = pending.remove(row.id)
+    }
+    pending.is_empty()
+}
+
+fn ArchiveTargets.permits_command(targets: ArchiveTargets, c: Connection, command: ArchiveCommand) -> bool {
+    if !targets.current(c, command.affected) || !command.affected.contains(command.thread_id) { return false }
+    if command.kind != "delete-worktree-group" {
+        return command.affected.len() == 1 && (command.kind == "delete" || command.kind == "unarchive")
+    }
+    let .Some(owner) = targets.rows.get_view(command.thread_id) else { return false }
+    let body = std.json.Cursor.new(command.body)
+    if owner.worktree.is_empty() || ap_text(body, "projectId") != .Some(owner.project.clone()) ||
+        ap_text(body, "worktreePath") != .Some(owner.worktree.clone()) { return false }
+    let windows = ap_project_windows(c.workspace.projects, owner.project)
+    let path = ap_normalize_path(owner.worktree, windows)
+    let members = Set.new<str>()
+    for id in command.affected { let _ = members.insert(id.clone()) }
+    for row in c.workspace.threads {
+        if row.project != owner.project || row.worktree.is_empty() ||
+            ap_normalize_path(row.worktree, windows) != path { continue }
+        let remote = ap_text(std.json.Cursor.new(row.raw), "remoteServerId") ?? ""
+        if remote != owner.remote { continue }
+        if !members.contains(row.id) { return false }
+        let _ = members.remove(row.id)
+    }
+    members.is_empty()
+}

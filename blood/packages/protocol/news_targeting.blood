@@ -1,0 +1,68 @@
+namespace protocol
+
+@derive(std.Json)
+pub struct Audience {
+    pub now:i64
+    pub version:str
+    pub platform:str
+    pub locale:str
+    pub used:Map<str,bool>
+}
+
+pub struct NewsLine {
+    pub id:str
+    pub kind:str
+    pub weight:u64
+    pub text:str
+    pub template:str
+    pub count:u64
+    pub action:NewsAction
+    pub caption:str
+}
+
+priv fn eligible(item:Bulletin,target:Audience,known:Vec<str>) -> bool {
+    if item.start is .Some(start) && target.now<start {return false}
+    if item.end is .Some(end) && target.now>=end {return false}
+    if !item.min_version.is_empty() && compare_versions(target.version,item.min_version)<0 {return false}
+    if !item.max_version.is_empty() && compare_versions(target.version,item.max_version)>0 {return false}
+    if item.platforms is .Some(list) && !list.contains(target.platform) {return false}
+    for key in item.only {
+        if !known.contains(key) || !(target.used.get(key)??false) {return false}
+    }
+    for key in item.unless {
+        if !known.contains(key) || (target.used.get(key)??true) {return false}
+    }
+    true
+}
+
+pub fn Feed.select(feed:Feed,target:Audience) -> Vec<NewsLine> {
+    let lines:Vec<NewsLine> = []
+    if feed.paused {return move lines}
+    // Bounded weight buckets preserve the declaration order of equal scores.
+    for rank in 0..5 {
+        for item in feed.entries {
+            if item.weight!=5-rank || !eligible(item,target,feed.features) {continue}
+            lines.push(NewsLine {
+                id:item.id.clone(),kind:item.kind.clone(),weight:item.weight,text:item.content.pick(target.locale)
+                count:item.count,template:item.template.clone(),action:item.action.clone(),caption:item.action.label.pick(target.locale)
+            })
+        }
+    }
+    move lines
+}
+
+pub fn NewsLine.json(line:NewsLine) -> str {
+    let content=if line.template.is_empty() {"{\"text\":${std.json.encode(line.text)}}"}
+        else {"{\"template\":{\"name\":${std.json.encode(line.template)},\"count\":${line.count}}}"}
+    let result="{\"id\":${std.json.encode(line.id)},\"kind\":${std.json.encode(line.kind)},\"weight\":${line.weight},\"content\":$content"
+    let action=line.action
+    if !action.kind.is_empty() {
+        result.push(",\"action\":{\"type\":${std.json.encode(action.kind)}")
+        if action.kind=="feature" || action.kind=="url" {result.push(",\"${action.kind}\":${std.json.encode(action.destination)}")}
+        if !line.caption.is_empty() {result.push(",\"label\":${action.label.json()}")}
+        result.push("}")
+        if !line.caption.is_empty() {result.push(",\"actionLabel\":${std.json.encode(line.caption)}")}
+    }
+    result.push("}")
+    move result
+}

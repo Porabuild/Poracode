@@ -1,0 +1,186 @@
+namespace state
+
+priv fn cp_hd_caps() -> str {
+    r#"{"models":[{"id":"m-main","label":"Main 5.5"},{"id":"m-alt","label":"Alt 5.5"}],"efforts":["low","high"],"modelEfforts":{"m-main":["low","high"],"m-alt":["low","high"]},"defaultEffort":"low","fastModels":["m-main"],"modes":["agent"],"approvalPolicies":[{"id":"on-request","label":"On request"},{"id":"never","label":"Never"}],"defaultApprovalPolicy":"on-request","sandboxModes":[{"id":"workspace-write","label":"Workspace write"}],"defaultSandboxMode":"workspace-write","supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"gui","presentationModes":["gui"],"mcpScope":{"gui":"launch","terminal":"none"},"settingDefs":[]}"#
+}
+
+priv fn cp_hd_agent(kind: str, label: str, caps_json: str) -> Agent fails { std.json.Bad, protocol.Rejection } {
+    let raw = "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(label)},\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":$caps_json}"
+    let parsed = agent(std.json.Cursor.new(raw))?
+    move parsed
+}
+
+priv fn cp_hd_second_caps() -> str {
+    r#"{"models":[{"id":"m-2","label":"Second Model"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"gui","presentationModes":["gui"],"mcpScope":{"gui":"launch","terminal":"none"},"settingDefs":[]}"#
+}
+
+priv fn cp_hd_binding() -> protocol.CrewPolicyBinding {
+    let roles: Vec<protocol.CrewPolicyRole> = [
+        protocol.CrewPolicyRole {
+            id:"builder", label:"Builder",
+            selection: protocol.CrewPolicySelection { agent_kind:"second", model:"m-2" }
+        }
+    ]
+    protocol.CrewPolicyBinding {
+        version:1, crew_id:.Some("crew-1"), name:.Some("Night shift"), policy:"crew-only", roles
+    }
+}
+
+priv fn cp_hd_selection() -> protocol.CrewPolicySelection {
+    protocol.CrewPolicySelection {
+        agent_kind:"sample", model:"m-main", effort:.Some("high"), fast:.Some(true), context_size:.Some("1m")
+    }
+}
+
+priv fn cp_hd_input(agent: Agent) -> CrewPolicyHandoffConfigInput {
+    CrewPolicyHandoffConfigInput {
+        agent: agent.clone(), selection: cp_hd_selection(), binding: cp_hd_binding(),
+        source_config: r#"{"model":"m-2","crossagentMcp":true}"#,
+        deps: CrewPolicyProviderTargetDeps {}
+    }
+}
+
+priv fn cp_hd_context_base(target: Agent) -> CrewPolicyHandoffContextInput {
+    CrewPolicyHandoffContextInput {
+        thread_id:"thread-1", source_provider:"second", session_id:"", worktree_path:"",
+        source_label:"Second", source_presentation_mode:"gui", target_agent: target.clone(),
+        target_config:r#"{"model":"m-main"}"#, read_thread_tool_enabled:true,
+        thread_resolved_read_thread_tool:true, transcript:"",
+        extracted_at:"2026-10-01T00:00:00.000Z"
+    }
+}
+
+test "crew lead handoff lists the current provider first then every installed provider that can lead a crew" {
+    let caps = cp_hd_caps()
+    let second = cp_hd_agent("second", "Second", caps)?
+    let sample = cp_hd_agent("sample", "Sample", caps)?
+    let no_lead_caps = caps.replace(r#""mcpScope":{"gui":"launch","terminal":"none"}"#, r#""mcpScope":{"gui":"none","terminal":"none"}"#)
+    let no_lead = cp_hd_agent("third", "Third", no_lead_caps)?
+    let current = CrewPolicyMenuProvider { kind:"second", label:"Second", presentation_mode:"gui", capabilities:caps }
+    let providers = crew_policy_lead_handoff_providers([second, sample, no_lead], "{}", current)
+    assert providers.len() == 2
+    assert providers[0].kind == "second" && providers[0].label == "Second"
+    assert providers[1].kind == "sample"
+}
+
+test "crew lead handoff keeps hidden models out of the other providers" {
+    let caps = cp_hd_caps()
+    let second = cp_hd_agent("second", "Second", caps)?
+    let lead = cp_hd_agent("fixture-lead", "Fixture lead", caps)?
+    let current = CrewPolicyMenuProvider { kind:"second", label:"Second", presentation_mode:"gui", capabilities:caps }
+    let providers = crew_policy_lead_handoff_providers(
+        [second, lead], r#"{"fixture-lead":["m-alt"]}"#, current)
+    let .Some(other) = providers.find_index { item => item.kind == "fixture-lead" } else { assert false; return }
+    let models = protocol.crew_policy_capability_models(providers[other].capabilities)?
+    assert models.len() == 1 && models[0].id == "m-main"
+}
+
+test "crew lead handoff keeps the crew binding and applies the picked model effort Fast and context size" {
+    let input = cp_hd_input(cp_hd_agent("sample", "Sample", cp_hd_caps())?)
+    let config = crew_policy_lead_handoff_config(input)
+    let cursor = std.json.Cursor.new(config)
+    let crew = protocol.crew_policy_binding_from_cursor(cursor.field("crew")?)?
+    assert crew.version == 1 && crew.crew_id == .Some("crew-1") && crew.name == .Some("Night shift")
+    assert crew.policy == "crew-only" && crew.roles.len() == 1
+    assert crew.roles[0].id == "builder" && crew.roles[0].selection.model == "m-2"
+    assert cursor.field("model")?.as_str()? == "m-main"
+    assert cursor.field("effort")?.as_str()? == "high"
+    assert cursor.field("fast")?.as_bool()?
+    assert cursor.field("contextSize")?.as_str()? == "1m"
+}
+
+test "crew lead handoff carries the picked runtime variant" {
+    let input = cp_hd_input(cp_hd_agent("sample", "Sample", cp_hd_caps())?)
+    input.selection.runtime_variant = .Some("sdk")
+    let cursor = std.json.Cursor.new(crew_policy_lead_handoff_config(input))
+    assert cursor.field("runtimeVariant")?.as_str()? == "sdk"
+}
+
+test "crew lead handoff applies the target provider's saved defaults such as its permission level" {
+    let input = cp_hd_input(cp_hd_agent("sample", "Sample", cp_hd_caps())?)
+    input.deps.provider_configs = r#"{"sample":{"model":"m-alt","approvalPolicy":"never"}}"#
+    let cursor = std.json.Cursor.new(crew_policy_lead_handoff_config(input))
+    assert cursor.field("approvalPolicy")?.as_str()? == "never"
+    assert cursor.field("model")?.as_str()? == "m-main"
+}
+
+test "crew lead handoff falls back to the provider default permission level without saved defaults" {
+    let input = cp_hd_input(cp_hd_agent("sample", "Sample", cp_hd_caps())?)
+    let cursor = std.json.Cursor.new(crew_policy_lead_handoff_config(input))
+    assert cursor.field("approvalPolicy")?.as_str()? == "on-request"
+}
+
+test "crew lead handoff carries the source thread's MCP servers into the target config" {
+    let input = cp_hd_input(cp_hd_agent("sample", "Sample", cp_hd_caps())?)
+    let cursor = std.json.Cursor.new(crew_policy_lead_handoff_config(input))
+    assert cursor.field("crossagentMcp")?.as_bool()?
+}
+
+test "crew lead handoff hands the target the source thread to read when read_thread is available" {
+    let input = cp_hd_context_base(cp_hd_agent("sample", "Sample", cp_hd_caps())?)
+    let result = crew_policy_lead_handoff_context(input)
+    let .Some(context) = result else { assert false; return }
+    match context {
+        .ThreadTranscript => ()
+        .ContextFile { extracted: _ } => { assert false }
+    }
+}
+
+test "crew lead handoff writes the stored transcript to a context file when read_thread is unavailable" {
+    let input = cp_hd_context_base(cp_hd_agent("sample", "Sample", cp_hd_caps())?)
+    input.read_thread_tool_enabled = false
+    input.transcript = "Fix the flaky test"
+    let result = crew_policy_lead_handoff_context(input)
+    let .Some(context) = result else { assert false; return }
+    match context {
+        .ThreadTranscript => { assert false }
+        .ContextFile { extracted } => {
+            let .Some(payload) = extracted else { assert false; return }
+            assert payload.content_kind == "transcript" && payload.source_provider == "second"
+            assert payload.source_session_id == "thread-1"
+            assert payload.summary.contains("Fix the flaky test")
+            assert payload.summary.contains("Chat history of this conversation from the Second session")
+        }
+    }
+}
+
+test "crew lead handoff starts without context when there is neither history nor a session" {
+    let input = cp_hd_context_base(cp_hd_agent("sample", "Sample", cp_hd_caps())?)
+    input.read_thread_tool_enabled = false
+    let result = crew_policy_lead_handoff_context(input)
+    let .Some(context) = result else { assert false; return }
+    match context {
+        .ThreadTranscript => { assert false }
+        .ContextFile { extracted } => assert extracted is .None
+    }
+}
+
+test "crew lead handoff returns undefined when a stored session has to be extracted by the provider" {
+    let input = cp_hd_context_base(cp_hd_agent("sample", "Sample", cp_hd_caps())?)
+    input.read_thread_tool_enabled = false
+    input.session_id = "session-1"
+    assert crew_policy_lead_handoff_context(input) is .None
+}
+
+test "crew lead handoff returns undefined for a terminal source which cannot continue in place" {
+    let input = cp_hd_context_base(cp_hd_agent("sample", "Sample", cp_hd_caps())?)
+    input.source_presentation_mode = "terminal"
+    assert crew_policy_lead_handoff_context(input) is .None
+}
+
+test "crew lead handoff falls back to a context file when the target cannot guarantee read_thread" {
+    let caps = cp_hd_caps()
+    let no_mcp_caps = caps.replace(r#""mcpScope":{"gui":"launch","terminal":"none"}"#, r#""mcpScope":{"gui":"none","terminal":"none"}"#)
+    let target = cp_hd_agent("sample", "Sample", no_mcp_caps)?
+    let input = cp_hd_context_base(target)
+    input.transcript = "Fix the flaky test"
+    let result = crew_policy_lead_handoff_context(input)
+    let .Some(context) = result else { assert false; return }
+    match context {
+        .ThreadTranscript => { assert false }
+        .ContextFile { extracted } => {
+            let .Some(payload) = extracted else { assert false; return }
+            assert payload.summary.contains("Fix the flaky test")
+        }
+    }
+}

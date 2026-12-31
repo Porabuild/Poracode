@@ -1,0 +1,99 @@
+/// Write-side projection for pull request actions. It stays separate from the
+/// PR read caches; every stored row and detail entry carries a monotonic
+/// version so stale receipts can never target a replacement review.
+namespace state
+
+pub struct PrWriteRow {
+    pub pr: protocol.PrData = protocol.PrData {}
+    pub version: u64 = 0
+}
+
+pub struct PrWriteDetailsEntry {
+    pub details: protocol.Details = protocol.Details {}
+    pub version: u64 = 0
+}
+
+pub struct PrWriteStackEntry {
+    pub stack: Option<protocol.StackInfo> = .None
+}
+
+pub struct PrWriteStore {
+    pub rows: std.OrderedMap<str, PrWriteRow> = std.OrderedMap.new<str, PrWriteRow>()
+    pub details: std.OrderedMap<str, PrWriteDetailsEntry> = std.OrderedMap.new<str, PrWriteDetailsEntry>()
+    pub stacks: std.OrderedMap<str, PrWriteStackEntry> = std.OrderedMap.new<str, PrWriteStackEntry>()
+    pub merge_method: str = ""
+    pub revision: u64 = 0
+    priv next_version: u64 = 1
+}
+
+pub fn PrWriteStore.new() -> PrWriteStore { PrWriteStore {} }
+
+pub fn PrWriteStore.row(s: PrWriteStore, pr_key: str) -> Option<protocol.PrData> {
+    let .Some(entry) = s.rows.get_view(pr_key) else { return .None }
+    .Some(entry.pr.clone())
+}
+
+pub fn PrWriteStore.row_version(s: PrWriteStore, pr_key: str) -> u64 {
+    let .Some(entry) = s.rows.get_view(pr_key) else { return 0 }
+    entry.version
+}
+
+pub fn PrWriteStore.set_row(mut s: PrWriteStore, pr_key: str, pr: protocol.PrData) -> u64 {
+    let version = s.next_version
+    s.next_version += 1
+    let _ = s.rows.insert(pr_key.clone(), PrWriteRow { pr: pr.clone(), version })
+    s.revision += 1
+    version
+}
+
+pub fn PrWriteStore.remove_row(mut s: PrWriteStore, pr_key: str) {
+    let _ = s.rows.remove(pr_key)
+    s.revision += 1
+}
+
+pub fn PrWriteStore.details(s: PrWriteStore, details_key: str) -> Option<protocol.Details> {
+    let .Some(entry) = s.details.get_view(details_key) else { return .None }
+    .Some(entry.details.clone())
+}
+
+pub fn PrWriteStore.details_version(s: PrWriteStore, details_key: str) -> u64 {
+    let .Some(entry) = s.details.get_view(details_key) else { return 0 }
+    entry.version
+}
+
+pub fn PrWriteStore.set_details(mut s: PrWriteStore, details_key: str, details: protocol.Details) -> u64 {
+    let version = s.next_version
+    s.next_version += 1
+    let _ = s.details.insert(details_key.clone(), PrWriteDetailsEntry { details: details.clone(), version })
+    s.revision += 1
+    version
+}
+
+pub fn PrWriteStore.remove_details(mut s: PrWriteStore, details_key: str) {
+    let _ = s.details.remove(details_key)
+    s.revision += 1
+}
+
+pub fn PrWriteStore.stack(s: PrWriteStore, stack_key: str) -> Option<protocol.StackInfo> {
+    let .Some(entry) = s.stacks.get_view(stack_key) else { return .None }
+    entry.stack.clone()
+}
+
+pub fn PrWriteStore.has_stack(s: PrWriteStore, stack_key: str) -> bool {
+    s.stacks.contains(stack_key)
+}
+
+pub fn PrWriteStore.set_stack(mut s: PrWriteStore, stack_key: str, stack: Option<protocol.StackInfo>) {
+    let _ = s.stacks.insert(stack_key.clone(), PrWriteStackEntry { stack: stack.clone() })
+    s.revision += 1
+}
+
+pub fn PrWriteStore.set_merge_method(mut s: PrWriteStore, method: str) {
+    if s.merge_method == method { return }
+    s.merge_method = method.clone()
+    s.revision += 1
+}
+
+pub fn PrWriteStore.clear(mut s: PrWriteStore) {
+    s = PrWriteStore {}
+}

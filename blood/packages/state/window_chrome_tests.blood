@@ -1,0 +1,27 @@
+/// 1:1 behavioral parity tests for `src/renderer/components/layout/windowChrome.test.ts` (3/3 cases).
+namespace state
+
+test "keeps Mac traffic-light inset in Electron and drops it in the web client" {
+    let mac_electron = WindowHostSpec { is_electron: true, is_mac: true }
+    let mac_web = WindowHostSpec { is_electron: false, is_mac: true }
+    assert has_native_window_chrome(mac_electron) && has_mac_window_chrome(mac_electron)
+    assert !has_native_window_chrome(mac_web) && !has_mac_window_chrome(mac_web)
+}
+
+test "keeps Windows overlay inset in Electron and drops it in the web client" {
+    let win_electron = WindowHostSpec { is_electron: true, is_windows: true }
+    let win_web = WindowHostSpec { is_electron: false, is_windows: true }
+    assert has_windows_window_chrome(win_electron)
+    assert !has_windows_window_chrome(win_web)
+}
+
+test "keeps right window-controls chrome for non-macOS Electron hosts and drops it in the web client" {
+    let win_electron = WindowHostSpec { is_electron: true, is_windows: true }
+    let linux_electron = WindowHostSpec { is_electron: true }
+    let mac_electron = WindowHostSpec { is_electron: true, is_mac: true }
+    let linux_web = WindowHostSpec { is_electron: false }
+    assert has_right_window_chrome(win_electron)
+    assert has_right_window_chrome(linux_electron)
+    assert !has_right_window_chrome(mac_electron)
+    assert !has_right_window_chrome(linux_web)
+}

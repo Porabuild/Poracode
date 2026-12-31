@@ -1,0 +1,460 @@
+namespace ui_app
+
+pub enum PullRequestsAction {
+    Close
+    Sidebar {visible:bool}
+    Back
+    RefreshList
+    RefreshDetail
+    SetListState { state: protocol.PrListState }
+    SetSort { sort: protocol.PrSort }
+    SetDraftFilter { value: protocol.PrDraftFilter }
+    SetReviewFilter { value: protocol.PrReviewFilter }
+    SetChecksFilter { value: protocol.PrChecksFilter }
+    ToggleLabel { name: str }
+    ToggleProject { id: str }
+    ToggleAccount { key: str }
+    ClearFilters
+    ToggleGroup { group: str }
+    Query { value: str }
+    SubmitSearch
+    ToggleSearch
+    TimelineFilter {filter:str}
+    TimelineOrder
+    TimelineEvent {revision:u64,index:u64}
+    TimelineMore
+    ClearFocus
+    RetryFocus {generation:u64}
+    ScrollFocus {generation:u64,selection:u64,top:f32,column:u64}
+    ExpandChecks
+    Reveal {section:state.ReviewSection,generation:u64}
+    PatchLayout {generation:u64,layout:poradiff.Layout}
+    OpenCheck {index:u64,generation:u64,target:str,in_app:bool}
+    CloseSearch
+    Select { key: str }
+    Tab { tab: protocol.PrTab }
+    OpenMenu { menu: str }
+    CloseMenu
+    Merge { method: str }
+    AskEnqueue
+    ToggleBypass
+    ConfirmMerge
+    DismissMerge
+    Dequeue
+    ClosePr
+    ReopenPr
+    MarkReady
+    ConvertToDraft
+    UpdateBranch
+    CheckoutExisting
+    CheckoutStartThread
+    CheckoutNew
+    CheckoutRepository
+    BeginEditTitle
+    BeginEditBody
+    EditTitle { value: str }
+    EditBody { value: str }
+    CancelEdit
+    SaveEdit
+    ToggleReview
+    SetReviewDecision { value: str }
+    SetReviewBody { value: str }
+    SubmitReview
+    CommentDraft { value: str }
+    SubmitComment
+    RetryWithAdmin
+    OpenSource {generation:u64}
+    CopyLink
+    CopyNumber
+    DismissNotice
+}
+
+pub fn Model.open_pullreq(mut s: Model) {
+    s.news.device.record("view:pullRequests",s.news.now)
+    if s.connection.phase!=.Live {return}
+    s.close_navigation()
+    s.git.dialog=.Closed
+    if s.workflow.open {s.workflow_action(.Close)}
+    s.composer.menu=.Closed
+    s.pr_flow_on_pullreq_open()
+    let project = s.selected_project.clone()
+    let pr = s.pullreq.view_of_mut()
+    let _ = pr[0].open_on(mut s.connection, project)
+}
+
+pub fn Model.close_pullreq(mut s: Model) {
+    s.pr_ask_close_all()
+    s.pr_flow_on_pullreq_close()
+    s.pr_events.reset()
+    s.pr_activity.release(mut s.connection)
+    let pr = s.pullreq.view_of_mut()
+    pr[0].close(mut s.connection)
+}
+
+pub fn Model.update_pullreq(mut s: Model) {
+    let next_body: Option<str> = .None
+    {
+        let pr = s.pullreq.view_of_mut()
+        state.pr_activity_update(mut pr[0],mut s.pr_activity,mut s.connection)
+        if pr[0].details is .Some(details) {
+            if pr[0].body_markdown.raw != details.body {
+                next_body = .Some(details.body.clone())
+            }
+        } else if !pr[0].body_markdown.raw.is_empty() || !pr[0].body_markdown.blocks.is_empty() {
+            pr[0].body_markdown = state.Markdown {}
+        }
+    }
+    if next_body is .Some(raw) {
+        let parsed = state.Markdown.parse(raw)
+        let pr = s.pullreq.view_of_mut()
+        pr[0].body_markdown = move parsed
+    }
+    s.pr_events.refresh(s.pullreq.view(),s.pr_activity,s.catalog,s.connection.wall_ms)
+    s.pr_activity_ui_sync_comment_edit()
+    s.reconcile_pr_ask()
+}
+
+pub fn Model.select_pullreq(mut s: Model, key: str) -> bool {
+    if !s.pullreq.view().open { return false }
+    let worktree = matching_worktree(s, key)
+    let selected = {
+        let pr = s.pullreq.view_of_mut()
+        pr[0].select_key(mut s.connection, key, worktree)
+    }
+    if selected { s.pr_flow_on_pullreq_selection_change() }
+    selected
+}
+
+priv fn matching_worktree(s: Model, key: str) -> str {
+    for entry in s.pullreq.view().entries {
+        if protocol.entry_key(entry) != key { continue }
+        if s.git.repo.project != entry.project.id || s.git.repo.host != s.connection.host_id { return "" }
+        let branch = entry.summary.head_branch
+        for tree in s.git.repo.snapshot.worktrees {
+            if !tree.main && tree.name == branch { return tree.path.clone() }
+        }
+        return ""
+    }
+    ""
+}
+
+pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
+    defer {s.pr_events.refresh(s.pullreq.view(),s.pr_activity,s.catalog,s.connection.wall_ms)}
+    let t = s.theme
+    match event {
+        .Close => s.close_pullreq()
+        .Sidebar {visible} => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].sidebar_hidden = !visible
+            pr[0].sidebar_open = visible
+        }
+        .Back => {
+            if s.pullreq.view().selected {
+                {
+                    let pr = s.pullreq.view_of_mut()
+                    pr[0].deselect(mut s.connection)
+                }
+                s.pr_flow_on_pullreq_selection_change()
+            } else { s.close_pullreq() }
+        }
+        .RefreshList => {
+            let pr = s.pullreq.view_of_mut()
+            let _ = pr[0].refresh_list(mut s.connection)
+        }
+        .RefreshDetail => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
+            let _ = pr[0].reload_detail(mut s.connection)
+        }
+        .SetListState { state } => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].filter_menu = false
+            let _ = pr[0].set_list_state(mut s.connection, state)
+        }
+        .SetSort { sort } => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].sort_menu = false
+            pr[0].set_sort(sort)
+        }
+        .SetDraftFilter { value } => { let pr = s.pullreq.view_of_mut(); pr[0].filters.draft = value }
+        .SetReviewFilter { value } => { let pr = s.pullreq.view_of_mut(); pr[0].filters.review = value }
+        .SetChecksFilter { value } => { let pr = s.pullreq.view_of_mut(); pr[0].filters.checks = value }
+        .ToggleLabel { name } => { let pr = s.pullreq.view_of_mut(); pr[0].toggle_filter_label(name) }
+        .ToggleProject { id } => { let pr = s.pullreq.view_of_mut(); pr[0].toggle_filter_project(id) }
+        .ToggleAccount { key } => { let pr = s.pullreq.view_of_mut(); pr[0].toggle_filter_account(key) }
+        .ClearFilters => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].filter_menu = false
+            pr[0].clear_filters(mut s.connection)
+        }
+        .ToggleGroup { group } => { let pr = s.pullreq.view_of_mut(); pr[0].toggle_group(group) }
+        .Query { value } => { let pr = s.pullreq.view_of_mut(); pr[0].set_query(value) }
+        .SubmitSearch => {
+            let key = {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].search_reference()
+            }
+            if !key.is_empty() { let _ = s.select_pullreq(key) }
+        }
+        .ToggleSearch => {
+            let pr = s.pullreq.view_of_mut()
+            let next = !pr[0].search_open
+            pr[0].set_search_open(next)
+            if !pr[0].search_open {
+                pr[0].set_query("")
+                pr[0].reference_miss = false
+            }
+        }
+        .CloseSearch => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].set_search_open(false)
+            pr[0].set_query("")
+            pr[0].reference_miss = false
+        }
+        .Select { key } => {
+            {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].close_menus()
+            }
+            if s.select_pullreq(key) {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].sidebar_open=false
+            }
+        }
+        .TimelineFilter(filter)=>{
+            if s.pullreq.view().tab!=.Timeline || !s.pullreq.view().timeline_menu {return}
+            if filter!="all" && filter!="events" && filter!="commits" && filter!="reviews" {return}
+            s.pr_activity.set_timeline_filter(filter)
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
+        }
+        .TimelineOrder=>if s.pullreq.view().tab==.Timeline {s.pr_activity.toggle_timeline_order()}
+        .TimelineEvent {revision,index}=>{
+            let pr = s.pullreq.view_of_mut()
+            let _=pr[0].visit_event(mut s.connection,s.pr_events,revision,index)
+        }
+        .TimelineMore=>s.pr_events.shown=s.pr_events.shown.saturating_add(80)
+        .ClearFocus=>{ let pr = s.pullreq.view_of_mut(); pr[0].clear_review_focus(mut s.connection) }
+        .RetryFocus {generation}=>{ let pr = s.pullreq.view_of_mut(); pr[0].retry_review_focus(mut s.connection,generation) }
+        .ScrollFocus {generation,selection,top,column}=>{ let pr = s.pullreq.view_of_mut(); pr[0].scroll_focus(s.connection,generation,selection,top,column) }
+        .Tab {tab} => {
+            {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].close_menus()
+                if tab != .Changes && !pr[0].focus.nav.file.is_empty() {
+                    pr[0].clear_review_focus(mut s.connection)
+                }
+                pr[0].tab=tab
+                pr[0].checks_expanded=false
+                pr[0].update_checks(s.connection)
+                pr[0].revision+=1
+            }
+            s.pr_flow_restore_text_drafts()
+        }
+        .PatchLayout {generation,layout}=>{
+            let pr = s.pullreq.view_of_mut()
+            if pr[0].open && pr[0].selected && pr[0].tab==.Changes &&
+                pr[0].detail_generation==generation {
+                pr[0].patch.mode=.Some(layout)
+                if pr[0].focus.active() {pr[0].focus.patch.mode=.Some(layout)}
+                pr[0].revision+=1
+            }
+        }
+        .Reveal {section,generation}=>{
+            let pr = s.pullreq.view_of_mut()
+            if pr[0].open && pr[0].selected && pr[0].detail_generation==generation {
+                pr[0].limits.reveal(section)
+                pr[0].revision+=1
+            }
+        }
+        .ExpandChecks=>{
+            let pr = s.pullreq.view_of_mut()
+            pr[0].checks_expanded=!pr[0].checks_expanded
+            pr[0].update_checks(s.connection)
+            pr[0].revision+=1
+        }
+        .OpenCheck {index,generation,target,in_app}=>{
+            if !s.pullreq.view().check_link(s.connection,index,generation,target) {return}
+            if in_app {
+                let .Some(id)=protocol.actions_run_id(target) else {return}
+                let project=s.pullreq.view().detail_project.clone()
+                s.close_pullreq()
+                s.gh_actions.open(mut s.connection,project,id)
+                s.gh_title=std.text.upper(s.catalog.text("GitHub Actions").to_owned())
+            } else {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].open_check(s.connection,index,generation,target)
+            }
+        }
+        .OpenMenu { menu } => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
+            match menu {
+                "timeline"=>if pr[0].tab==.Timeline {pr[0].timeline_menu=true}
+                "host" => pr[0].host_menu=true
+                "filter" => pr[0].filter_menu = true
+                "sort" => pr[0].sort_menu = true
+                "checkout" => {
+                    pr[0].checkout_menu=true
+                    let _=pr[0].inspect_checkout(mut s.connection)
+                }
+                "state" => pr[0].state_menu = true
+                "more" => pr[0].more_menu = true
+                "merge" => pr[0].merge_menu = true
+                _ => ()
+            }
+            pr[0].revision += 1
+        }
+        .CloseMenu => { let pr = s.pullreq.view_of_mut(); pr[0].close_menus() }
+        .Merge { method } => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].ask_merge(method) }
+        .AskEnqueue => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].ask_enqueue() }
+        .ToggleBypass => { let pr = s.pullreq.view_of_mut(); pr[0].toggle_merge_bypass() }
+        .ConfirmMerge => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].confirm_merge(mut s.connection) }
+        .DismissMerge => { let pr = s.pullreq.view_of_mut(); pr[0].dismiss_merge() }
+        .Dequeue => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].dequeue(mut s.connection) }
+        .ClosePr => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].state_menu = false
+            pr[0].more_menu = false
+            let _ = pr[0].request_close(mut s.connection)
+        }
+        .ReopenPr => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].state_menu = false
+            pr[0].more_menu = false
+            let _ = pr[0].request_reopen(mut s.connection)
+        }
+        .MarkReady => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].state_menu = false
+            pr[0].more_menu = false
+            let _ = pr[0].request_ready(mut s.connection)
+        }
+        .ConvertToDraft => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].state_menu = false
+            pr[0].more_menu = false
+            let _ = pr[0].request_draft(mut s.connection)
+        }
+        .UpdateBranch => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].request_update_branch(mut s.connection) }
+        .CheckoutExisting=>{
+            let pr = s.pullreq.view_of_mut()
+            pr[0].checkout_menu=false
+            let _=pr[0].checkout_existing(s.connection)
+        }
+        .CheckoutStartThread=>{
+            let (ok, project_id) = {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].checkout_menu=false
+                let opened = pr[0].checkout_existing(s.connection)
+                (opened, pr[0].detail_project.clone())
+            }
+            if ok {
+                s.close_pullreq()
+                if !project_id.is_empty() { s.selected_project = move project_id }
+            }
+        }
+        .CheckoutRepository | .CheckoutNew=>{
+            let pr = s.pullreq.view_of_mut()
+            pr[0].checkout_menu=false
+            let _=pr[0].begin_checkout(mut s.connection,event is .CheckoutNew)
+        }
+        .BeginEditTitle => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
+            pr[0].begin_edit_title()
+        }
+        .BeginEditBody => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
+            pr[0].begin_edit_body()
+        }
+        .EditTitle { value } => { let pr = s.pullreq.view_of_mut(); pr[0].edit_title = value.clone(); pr[0].revision += 1 }
+        .EditBody { value } => { let pr = s.pullreq.view_of_mut(); pr[0].edit_body = value.clone(); pr[0].revision += 1 }
+        .CancelEdit => { let pr = s.pullreq.view_of_mut(); pr[0].cancel_edit() }
+        .SaveEdit => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].save_edit(mut s.connection) }
+        .ToggleReview => {
+            let opening = {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].close_menus()
+                if pr[0].review_open { pr[0].close_review(); false } else { pr[0].open_review(); true }
+            }
+            if opening { s.pr_flow_restore_text_drafts() }
+        }
+        .SetReviewDecision { value } => { let pr = s.pullreq.view_of_mut(); pr[0].set_review_decision(value) }
+        .SetReviewBody { value } => {
+            s.pr_flow_capture_review_body(value)
+            let pr = s.pullreq.view_of_mut()
+            pr[0].set_review_body(value)
+        }
+        .SubmitReview => {
+            let _ = s.pr_review_submit()
+        }
+        .CommentDraft { value } => {
+            s.pr_flow_capture_comment(value)
+            let pr = s.pullreq.view_of_mut()
+            pr[0].set_comment_draft(value)
+        }
+        .SubmitComment => {
+            let sent = {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].request_comment(mut s.connection)
+            }
+            if sent { s.pr_flow_mark_submit(.Comment) }
+        }
+        .RetryWithAdmin => { let pr = s.pullreq.view_of_mut(); let _ = pr[0].retry_with_admin(mut s.connection) }
+        .OpenSource {generation}=>{
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
+            let _=pr[0].open_source(s.connection,generation)
+        }
+        .CopyLink => {
+            let url = {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].close_menus()
+                if pr[0].pr is .Some(item) { item.url.clone() } else { "" }
+            }
+            if !url.is_empty() {
+                s.selection.offer("pullreq:link", .None, move url)
+                let notice = s.catalog.text("Copied link").to_owned()
+                let pr = s.pullreq.view_of_mut()
+                pr[0].action_notice = move notice
+                pr[0].revision += 1
+            }
+        }
+        .CopyNumber => {
+            let (selected, number) = {
+                let pr = s.pullreq.view_of_mut()
+                pr[0].close_menus()
+                (pr[0].selected, pr[0].detail_number)
+            }
+            if selected {
+                s.selection.offer("pullreq:number", .None, "#$number")
+                let notice = s.catalog.text("Copied number").to_owned()
+                let pr = s.pullreq.view_of_mut()
+                pr[0].action_notice = move notice
+                pr[0].revision += 1
+            }
+        }
+        .DismissNotice => {
+            s.pr_flow_clear_feedback()
+            let pr = s.pullreq.view_of_mut()
+            pr[0].action_notice = ""
+            pr[0].action_error = ""
+            pr[0].revision += 1
+        }
+    }
+    let _ = t
+}
+
+priv fn detail_title(s: Model) -> str {
+    let p = s.pullreq.view()
+    if p.details is .Some(details) && !details.title.is_empty() { return details.title.clone() }
+    if p.pr is .Some(pr) && !pr.title.is_empty() { return pr.title.clone() }
+    "#${p.detail_number}"
+}
+
+priv fn detail_head_branch(s: Model) -> str {
+    if s.pullreq.view().details is .Some(details) { return details.head_branch.clone() }
+    ""
+}

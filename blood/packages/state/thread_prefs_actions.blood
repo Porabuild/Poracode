@@ -1,0 +1,286 @@
+namespace state
+
+pub fn ThreadPrefs.owns(s: ThreadPrefs, c: Connection) -> bool {
+    s.host == c.host_id && s.client == c.nonce && s.endpoint==c.endpoint && s.epoch == c.epoch
+}
+
+pub fn ThreadPrefs.host_read_only(s: ThreadPrefs, c: Connection) -> bool {
+    !s.owns(c) || c.phase != .Live || !c.permits("settings-write") || s.write_active
+}
+
+pub fn ThreadPrefs.set_follow_up(mut s: ThreadPrefs, mut p: Preferences, mut c: Connection, value: str) -> bool {
+    if value != "queue" && value != "steer" { return false }
+    if thread_prefs_follow_up(p.local) == value { return true }
+    if p.pending { return false }
+    if !p.start(mut c, "followUpBehavior", std.json.encode(value)) {
+        p.failed = true
+        return false
+    }
+    true
+}
+
+pub fn ThreadPrefs.set_remove_action(mut s: ThreadPrefs, mut p: Preferences, mut c: Connection, value: str) -> bool {
+    if value != "archive" && value != "delete" { return false }
+    if thread_prefs_remove_action(p.local) == value { return true }
+    if p.pending { return false }
+    if !p.start(mut c, "threadRemoveAction", std.json.encode(value)) {
+        p.failed = true
+        return false
+    }
+    true
+}
+
+pub fn ThreadPrefs.set_open_chat_prs(mut s: ThreadPrefs, mut p: Preferences, mut c: Connection, value: bool) -> bool {
+    if thread_prefs_open_chat_prs(p.local) == value { return true }
+    if p.pending { return false }
+    let encoded = if value { "true" } else { "false" }
+    if !p.start(mut c, "openChatPullRequests", encoded) {
+        p.failed = true
+        return false
+    }
+    true
+}
+
+pub fn ThreadPrefs.set_confirm_delete(mut s: ThreadPrefs, mut p: Preferences, mut c: Connection, value: bool) -> bool {
+    if thread_prefs_confirm_delete(p.local) == value { return true }
+    if p.pending { return false }
+    let encoded = if value { "true" } else { "false" }
+    if !p.start(mut c, "confirmThreadDelete", encoded) {
+        p.failed = true
+        return false
+    }
+    true
+}
+
+pub fn ThreadPrefs.open_choice(mut s: ThreadPrefs, field: str, busy: bool) -> bool {
+    if !s.active || busy || (field != "follow-up" && field != "remove-action") { return false }
+    s.choice = field.clone()
+    s.choice_revision += 1
+    true
+}
+
+pub fn ThreadPrefs.close_choice(mut s: ThreadPrefs) {
+    s.choice = ""
+    s.choice_revision += 1
+}
+
+pub fn ThreadPrefs.number_editing(s: ThreadPrefs, field: str) -> bool {
+    match field {
+        "staleThreadUnloadMinutes" => s.stale_editing,
+        "autoArchiveDoneAfterDays" => s.archive_editing,
+        "maxActiveAgentSessions" => s.agents_editing,
+        "maxActiveTerminalShells" => s.shells_editing,
+        "maxActiveGenerationHelpers" => s.helpers_editing,
+        _ => false
+    }
+}
+
+pub fn ThreadPrefs.number_text(s: ThreadPrefs, field: str) -> str {
+    match field {
+        "staleThreadUnloadMinutes" => s.stale_draft.clone(),
+        "autoArchiveDoneAfterDays" => s.archive_draft.clone(),
+        "maxActiveAgentSessions" => s.agents_draft.clone(),
+        "maxActiveTerminalShells" => s.shells_draft.clone(),
+        "maxActiveGenerationHelpers" => s.helpers_draft.clone(),
+        _ => ""
+    }
+}
+
+pub fn ThreadPrefs.clear_number_draft(mut s: ThreadPrefs, field: str) {
+    match field {
+        "staleThreadUnloadMinutes" => { s.stale_editing = false; s.stale_draft = "" }
+        "autoArchiveDoneAfterDays" => { s.archive_editing = false; s.archive_draft = "" }
+        "maxActiveAgentSessions" => { s.agents_editing = false; s.agents_draft = "" }
+        "maxActiveTerminalShells" => { s.shells_editing = false; s.shells_draft = "" }
+        "maxActiveGenerationHelpers" => { s.helpers_editing = false; s.helpers_draft = "" }
+        _ => ()
+    }
+}
+
+pub fn ThreadPrefs.clear_number_drafts(mut s: ThreadPrefs) {
+    s.stale_editing = false
+    s.stale_draft = ""
+    s.archive_editing = false
+    s.archive_draft = ""
+    s.agents_editing = false
+    s.agents_draft = ""
+    s.shells_editing = false
+    s.shells_draft = ""
+    s.helpers_editing = false
+    s.helpers_draft = ""
+}
+
+pub fn ThreadPrefs.begin_number_edit(mut s: ThreadPrefs, field: str, text: str) -> bool {
+    if !s.active || text.len() > 64 { return false }
+    match field {
+        "staleThreadUnloadMinutes" => { s.stale_editing = true; s.stale_draft = text.clone() }
+        "autoArchiveDoneAfterDays" => { s.archive_editing = true; s.archive_draft = text.clone() }
+        "maxActiveAgentSessions" => { s.agents_editing = true; s.agents_draft = text.clone() }
+        "maxActiveTerminalShells" => { s.shells_editing = true; s.shells_draft = text.clone() }
+        "maxActiveGenerationHelpers" => { s.helpers_editing = true; s.helpers_draft = text.clone() }
+        _ => return false
+    }
+    true
+}
+
+pub fn ThreadPrefs.cancel_number(mut s: ThreadPrefs, field: str) {
+    s.clear_number_draft(field)
+}
+
+pub fn ThreadPrefs.step_number(mut s: ThreadPrefs, mut c: Connection, field: str, amount: i64) -> bool {
+    let view = s.projection()
+    let .Some(current) = thread_prefs_view_number(view, field) else { return false }
+    s.clear_number_draft(field)
+    if s.host_read_only(c) { return false }
+    let step = thread_prefs_number_step(field).to_i64()
+    let maximum = thread_prefs_number_max(field).to_i64()
+    let next = current.to_i64() + step * amount
+    if next < 0i64 { next = 0i64 }
+    if next > maximum { next = maximum }
+    let value = next.to_u64()
+    if value == current { return true }
+    if field == "staleThreadUnloadMinutes" || field == "autoArchiveDoneAfterDays" {
+        return s.change_host_number(mut c, field, value)
+    }
+    s.change_resource_limit(mut c, field, value)
+}
+
+pub fn ThreadPrefs.commit_number(mut s: ThreadPrefs, mut c: Connection, field: str) -> bool {
+    let view = s.projection()
+    let .Some(current) = thread_prefs_view_number(view, field) else {
+        s.clear_number_draft(field)
+        return false
+    }
+    let editing = s.number_editing(field)
+    let draft = s.number_text(field)
+    s.clear_number_draft(field)
+    if !editing { return true }
+    let raw = protocol.trim_js(draft)
+    if raw.is_empty() { return true }
+    let parsed = std.num.parse_f32(raw) catch {
+        std.Malformed { .. } => current.to_f32()
+    }
+    if !parsed.is_finite() { return true }
+    let floored = std.f32.floor(parsed)
+    let maximum = thread_prefs_number_max(field)
+    let value = if floored <= 0.0 { 0u64 }
+        else if floored >= maximum.to_f32() { maximum }
+        else { floored.to_u64() }
+    if value == current { return true }
+    if field == "staleThreadUnloadMinutes" || field == "autoArchiveDoneAfterDays" {
+        return s.change_host_number(mut c, field, value)
+    }
+    s.change_resource_limit(mut c, field, value)
+}
+
+pub fn ThreadPrefs.change_host_bool(mut s: ThreadPrefs, mut c: Connection, field: str, value: bool) -> bool {
+    if field != "showAllPermissionModes" && field != "autoMarkDoneOnPrMerge" { return false }
+    if s.host_read_only(c) { return false }
+    let view = s.projection()
+    let current = if field == "showAllPermissionModes" {
+        let .Some(v) = view.show_all_permission_modes else { return false }
+        v
+    } else {
+        let .Some(v) = view.mark_done_on_pr_merge else { return false }
+        v
+    }
+    if current == value { return true }
+    let encoded = if value { "true" } else { "false" }
+    let body = "{\"$field\":$encoded}"
+    s.start_host_write(mut c, body, field, encoded)
+}
+
+pub fn ThreadPrefs.change_host_number(mut s: ThreadPrefs, mut c: Connection, field: str, value: u64) -> bool {
+    if field != "staleThreadUnloadMinutes" && field != "autoArchiveDoneAfterDays" { return false }
+    if value > thread_prefs_number_max(field) { return false }
+    if s.host_read_only(c) { return false }
+    let view = s.projection()
+    let current = if field == "staleThreadUnloadMinutes" {
+        let .Some(v) = view.stale_minutes else { return false }
+        v
+    } else {
+        let .Some(v) = view.archive_days else { return false }
+        v
+    }
+    if current == value { return true }
+    let encoded = "$value"
+    let body = "{\"$field\":$encoded}"
+    s.start_host_write(mut c, body, field, encoded)
+}
+
+pub fn ThreadPrefs.change_resource_limit(mut s: ThreadPrefs, mut c: Connection, key: str, value: u64) -> bool {
+    if key != "maxActiveAgentSessions" && key != "maxActiveTerminalShells" &&
+        key != "maxActiveGenerationHelpers" { return false }
+    if value > THREAD_PREFS_MAX_SAFE { return false }
+    if s.host_read_only(c) { return false }
+    let view = s.projection()
+    let .Some(current) = view.limits else { return false }
+    let next = current
+    if key == "maxActiveAgentSessions" {
+        if current.max_active_agent_sessions == value { return true }
+        next.max_active_agent_sessions = value
+    } else if key == "maxActiveTerminalShells" {
+        if current.max_active_terminal_shells == value { return true }
+        next.max_active_terminal_shells = value
+    } else {
+        if current.max_active_generation_helpers == value { return true }
+        next.max_active_generation_helpers = value
+    }
+    let object = "{\"maxActiveAgentSessions\":${next.max_active_agent_sessions},\"maxActiveTerminalShells\":${next.max_active_terminal_shells},\"maxActiveGenerationHelpers\":${next.max_active_generation_helpers}}"
+    let body = "{\"hostResourceAdmission\":$object}"
+    s.start_host_write(mut c, body, "hostResourceAdmission", object)
+}
+
+priv fn ThreadPrefs.start_host_write(mut s: ThreadPrefs, mut c: Connection, body: str, field: str, value: str) -> bool {
+    let .Ok(token) = try c.request_json("settings-write", Command { body: body.clone() }) else {
+        s.failed = true
+        s.error = "save-failed"
+        return false
+    }
+    s.write_active = true
+    s.write_token = token
+    s.write_host = c.host_id.clone()
+    s.write_client = c.nonce.clone()
+    s.write_epoch = c.epoch
+    s.write_field = field.clone()
+    s.write_value = value.clone()
+    s.write_body = body.clone()
+    s.failed = false
+    s.error = ""
+    s.retry = false
+    s.retry_field = ""
+    s.retry_value = ""
+    s.retry_body = ""
+    s.revision += 1
+    true
+}
+
+pub fn ThreadPrefs.retry_host(mut s: ThreadPrefs, mut c: Connection) -> bool {
+    if !s.retry || s.write_active || s.retry_body.is_empty() { return false }
+    if s.host_read_only(c) { return false }
+    let body = s.retry_body.clone()
+    let field = s.retry_field.clone()
+    let value = s.retry_value.clone()
+    if !s.start_host_write(mut c, body.clone(), field.clone(), value.clone()) {
+        s.retry = true
+        s.retry_field = field
+        s.retry_value = value
+        s.retry_body = body
+        return false
+    }
+    true
+}
+
+priv fn thread_prefs_write_matches(raw: str, field: str, value: str) -> bool {
+    if field == "hostResourceAdmission" {
+        let actual = thread_prefs_host_settings(raw)
+        let desired = thread_prefs_host_settings("{\"hostResourceAdmission\":$value}")
+        let .Some(a) = actual.host_resource_admission else { return false }
+        let .Some(b) = desired.host_resource_admission else { return false }
+        return a == b
+    }
+    let actual = protocol.field_json(std.json.Cursor.new(raw), field) catch {
+        std.json.Bad { .. } => return false
+    }
+    actual == value
+}

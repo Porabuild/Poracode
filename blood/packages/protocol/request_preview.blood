@@ -1,0 +1,43 @@
+namespace protocol
+
+pub struct RequestItem {
+    pub item_type:str
+    pub status:str
+    pub data:str
+}
+
+/// A host history can still contain legacy request items, including numeric
+/// IDs. Only the inner payload is a decision, never the outer persisted item.
+pub fn request_preview(thread:str,source:RequestItem) -> RuntimeEvent
+    fails { std.json.Bad,Rejection } {
+    let RequestItem {item_type,status,data}=source
+    if status=="completed" || !item_type.contains("request") || thread.is_empty() || data.len()>4194304 {fail .Invalid}
+    let record=std.json.Cursor.new(data)
+    let id=record.field("requestId")?
+    let request=match id.kind()? {
+        .Str=>id.as_str()?
+        .Number=>number_label(id.as_f64()?)
+        _=>{fail .Invalid}
+    }
+    if request.is_empty() {fail .Invalid}
+    let payload=record.field("payload")?
+    let message=payload.field("summary")?.as_str()?
+    let _=payload.bool_or("multiSelect",false)?
+    if payload.get_field("options")? is .Some(choices) {
+        let options=choices
+        let count=0u64
+        while options.next_elem()? is .Some(choice) {
+            count+=1
+            if count>256 {fail .Limit}
+            let _=choice.field("optionId")?.as_str()?
+            let _=choice.field("label")?.as_str()?
+            let _=choice.str_or("description","")?
+        }
+    }
+    let type_name=record.str_or("requestType","")??""
+    RuntimeEvent {
+        kind:"request.opened",thread:thread.clone(),request:move request,message:move message
+        category:if request_type(type_name) {type_name.clone()} else {"tool_call_approval"}
+        payload:field_json(record,"payload")?
+    }
+}

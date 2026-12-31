@@ -1,0 +1,306 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum ModelNavigationPickKind { Model, Crew, NewCrew, Empty }
+
+/// Data-facing selection event emitted by the shared provider/model menu.
+pub struct ModelNavigationSelection {
+    pub kind: ModelNavigationPickKind = .Empty
+    pub agent_kind: str = ""
+    pub model: str = ""
+    pub presentation_mode: Option<str> = .None
+    pub runtime_variant: Option<str> = .None
+    pub selection_intent: str = "exact"
+    pub crew_id: str = ""
+    pub new_crew: bool = false
+    pub close_menu: bool = false
+}
+
+/// Row identity retained for one pending model choice until the host
+/// descriptor refresh confirms the same surface and model membership.
+pub struct ModelNavigationRowIdentity {
+    pub provider_kind: str = ""
+    pub provider_key: str = ""
+    pub hidden_models_key: str = ""
+    pub presentation_mode: str = ""
+    pub runtime_variant: str = ""
+    pub model_id: str = ""
+    pub selection_intent: str = "exact"
+}
+
+/// Current draft identity used to highlight the selected menu row.
+pub struct ModelNavigationCurrent {
+    pub agent_kind: str = ""
+    pub model: str = ""
+    pub provider_key: str = ""
+    pub runtime_variant: str = ""
+    pub family_representative: str = ""
+    pub crew_id: str = ""
+    pub crew_current: bool = false
+}
+
+/// Interactive selector state: query snapshot, active row, pointer guard and
+/// disabled model-row gate. Headers are never selectable.
+pub struct ModelNavigationState {
+    pub search: str = ""
+    pub rendered_search: Option<str> = .None
+    pub active_id: Option<str> = .None
+    pub pointer_down_id: Option<str> = .None
+    pub disabled: bool = false
+}
+
+pub fn model_navigation_is_selectable(item: ChoiceIndexItem) -> bool {
+    item.kind is .Model || item.kind is .Crew || item.kind is .NewCrew
+}
+
+pub fn model_navigation_find_selectable(
+    items: Vec<ChoiceIndexItem>,
+    item_id: str,
+) -> Option<ChoiceIndexItem> {
+    for item in items {
+        if item.id == item_id && model_navigation_is_selectable(item) {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+pub fn model_navigation_first_selectable_id(items: Vec<ChoiceIndexItem>) -> Option<str> {
+    for item in items {
+        if model_navigation_is_selectable(item) { return .Some(item.id.clone()) }
+    }
+    .None
+}
+
+/// Selected row keys for the current draft: crew shortcuts when a crew is
+/// current, otherwise favorite/recent/model/family/exact model rows.
+pub fn model_navigation_selected_keys(current: ModelNavigationCurrent) -> Vec<str> {
+    let keys: Vec<str> = []
+    if current.crew_current || !current.crew_id.is_empty() {
+        if !current.crew_id.is_empty() {
+            keys.push("fav:crew:${current.crew_id}")
+            keys.push("recent:crew:${current.crew_id}")
+            keys.push("crew:${current.crew_id}")
+        }
+        return move keys
+    }
+    let runtime = if current.runtime_variant.is_empty() {
+        ""
+    } else { ":${current.runtime_variant}" }
+    keys.push("fav:${current.agent_kind}:${current.model}${runtime}")
+    keys.push("recent:${current.agent_kind}:${current.model}${runtime}")
+    let provider_key = if current.provider_key.is_empty() {
+        current.agent_kind.clone()
+    } else { current.provider_key.clone() }
+    keys.push("model:${provider_key}:${current.model}")
+    if !current.family_representative.is_empty() {
+        keys.push("model:${provider_key}:${current.family_representative}")
+    }
+    keys.push("model-exact:${provider_key}:${current.model}")
+    move keys
+}
+
+/// Initial active row: first selectable match while searching, else the first
+/// selected key that names a selectable row, else the first selectable row.
+pub fn model_navigation_initial_active(
+    items: Vec<ChoiceIndexItem>,
+    selected_keys: Vec<str>,
+    searching: bool,
+) -> Option<str> {
+    if searching { return model_navigation_first_selectable_id(items) }
+    for key in selected_keys {
+        if model_navigation_find_selectable(items, key).is_some() {
+            return .Some(key.clone())
+        }
+    }
+    model_navigation_first_selectable_id(items)
+}
+
+/// Sync rows and query. A query change or an active row that is no longer a
+/// selectable row (for example after a list shrink or shortcut removal) resets
+/// the active row to the search-top or selected/first model.
+pub fn model_navigation_sync(
+    mut s: ModelNavigationState,
+    items: Vec<ChoiceIndexItem>,
+    selected_keys: Vec<str>,
+    search: str,
+) -> Option<str> {
+    let searching = !protocol.trim_js(search).is_empty()
+    let changed = s.rendered_search != .Some(search.clone())
+    let current_valid = false
+    if s.active_id is .Some(active) {
+        current_valid = model_navigation_find_selectable(items, active).is_some()
+    }
+    if changed || !current_valid {
+        s.active_id = model_navigation_initial_active(items, selected_keys, searching)
+    }
+    s.search = search.clone()
+    s.rendered_search = .Some(search.clone())
+    s.active_id.clone()
+}
+
+/// Move the active row among selectable rows, skipping headers and clamping at
+/// both ends.
+pub fn model_navigation_move(
+    mut s: ModelNavigationState,
+    items: Vec<ChoiceIndexItem>,
+    delta: i64,
+) -> Option<str> {
+    let selectable: Vec<u64> = []
+    for i in 0..items.len() {
+        if model_navigation_is_selectable(items[i]) { selectable.push(i) }
+    }
+    if selectable.is_empty() { return s.active_id.clone() }
+    let current_position: i64 = -1i64
+    if s.active_id is .Some(active) {
+        for i in 0..items.len() {
+            if items[i].id == active {
+                for pos in 0..selectable.len() {
+                    if selectable[pos] == i { current_position = pos.to_i64(); break }
+                }
+                break
+            }
+        }
+    }
+    let base = if current_position < 0i64 {
+        if delta > 0i64 { -1i64 } else { 0i64 }
+    } else { current_position }
+    let last = (selectable.len() - 1u64).to_i64()
+    let next = base + delta
+    if next < 0i64 { next = 0i64 }
+    if next > last { next = last }
+    let row_index = selectable[next.to_u64()]
+    s.active_id = .Some(items[row_index].id.clone())
+    s.active_id.clone()
+}
+
+/// Keyboard row activation accepts only selectable rows.
+pub fn model_navigation_activate(
+    mut s: ModelNavigationState,
+    items: Vec<ChoiceIndexItem>,
+    item_id: str,
+) -> bool {
+    if model_navigation_find_selectable(items, item_id).is_none() { return false }
+    s.active_id = .Some(item_id.clone())
+    true
+}
+
+pub fn model_navigation_pointer_down(mut s: ModelNavigationState, item_id: str) {
+    s.pointer_down_id = .Some(item_id.clone())
+}
+
+pub fn model_navigation_pointer_cancel(mut s: ModelNavigationState) {
+    s.pointer_down_id = .None
+}
+
+pub fn model_navigation_row_identity(item: ChoiceIndexItem) -> Option<ModelNavigationRowIdentity> {
+    if !(item.kind is .Model) || item.model_id.is_empty() || item.provider_kind.is_empty() {
+        return .None
+    }
+    let intent = if item.family_model_ids is .Some(_) { "family" } else { "exact" }
+    .Some(ModelNavigationRowIdentity {
+        provider_kind: item.provider_kind.clone(),
+        provider_key: item.provider_key.clone(),
+        hidden_models_key: item.hidden_models_key.clone(),
+        presentation_mode: item.presentation_mode.clone(),
+        runtime_variant: item.runtime_variant.clone(),
+        model_id: item.model_id.clone(),
+        selection_intent: intent
+    })
+}
+
+pub fn model_navigation_selection_from_identity(
+    identity: ModelNavigationRowIdentity,
+) -> ModelNavigationSelection {
+    let presentation: Option<str> = .None
+    if !identity.presentation_mode.is_empty() {
+        presentation = .Some(identity.presentation_mode.clone())
+    }
+    let runtime: Option<str> = .None
+    if identity.presentation_mode == "gui" && !identity.runtime_variant.is_empty() {
+        runtime = .Some(identity.runtime_variant.clone())
+    }
+    ModelNavigationSelection {
+        kind: .Model,
+        agent_kind: identity.provider_kind.clone(),
+        model: identity.model_id.clone(),
+        presentation_mode: presentation,
+        runtime_variant: runtime,
+        selection_intent: identity.selection_intent.clone(),
+        close_menu: true
+    }
+}
+
+/// Emit one selection for a selectable row. Disabled only blocks model rows,
+/// matching the shared picker where Crew rows remain actionable.
+pub fn model_navigation_pick(
+    item: ChoiceIndexItem,
+    disabled: bool,
+) -> ModelNavigationSelection {
+    if item.kind is .Model {
+        if disabled { return ModelNavigationSelection {} }
+        let .Some(identity) = model_navigation_row_identity(item) else {
+            return ModelNavigationSelection {}
+        }
+        return model_navigation_selection_from_identity(identity)
+    }
+    if item.kind is .Crew {
+        return ModelNavigationSelection {
+            kind: .Crew, crew_id: item.crew_id.clone(), close_menu: true
+        }
+    }
+    if item.kind is .NewCrew {
+        return ModelNavigationSelection {
+            kind: .NewCrew, new_crew: true, close_menu: true
+        }
+    }
+    ModelNavigationSelection {}
+}
+
+/// Keyboard Enter selects the active row, falling back to the first selectable
+/// row when the active row is absent or invalid.
+pub fn model_navigation_select_active(
+    s: ModelNavigationState,
+    items: Vec<ChoiceIndexItem>,
+) -> ModelNavigationSelection {
+    let target: Option<ChoiceIndexItem> = .None
+    if s.active_id is .Some(active) {
+        target = model_navigation_find_selectable(items, active)
+    }
+    if target is .None {
+        let first = model_navigation_first_selectable_id(items)
+        if first is .Some(id) {
+            target = model_navigation_find_selectable(items, id)
+        }
+    }
+    match target {
+        .Some(item) => model_navigation_pick(item, s.disabled),
+        .None => ModelNavigationSelection {}
+    }
+}
+
+/// Pointer click with the pointerdown row guard. A click on another row than
+/// pointerdown is ignored and clears the guard; pointercancel clears it too.
+pub fn model_navigation_click(
+    mut s: ModelNavigationState,
+    items: Vec<ChoiceIndexItem>,
+    item_id: str,
+) -> ModelNavigationSelection {
+    let down = s.pointer_down_id.clone()
+    s.pointer_down_id = .None
+    if down is .Some(down_id) && down_id != item_id {
+        return ModelNavigationSelection {}
+    }
+    let .Some(item) = model_navigation_find_selectable(items, item_id) else {
+        return ModelNavigationSelection {}
+    }
+    model_navigation_pick(item, s.disabled)
+}
+
+/// Close/reset the menu query, active row and pointer guard.
+pub fn model_navigation_reset(mut s: ModelNavigationState) {
+    s.search = ""
+    s.rendered_search = .None
+    s.active_id = .None
+    s.pointer_down_id = .None
+}

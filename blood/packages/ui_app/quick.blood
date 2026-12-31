@@ -1,0 +1,193 @@
+namespace ui_app
+
+pub const QUICK_TOGGLE:u32 = 0x5043
+@derive(Copy,Eq)
+pub enum QuickAction { Toggle, Dismiss, AddProject, CheckLaunch }
+
+/// The main and utility windows share one authoritative connection, one
+/// capability catalog and one preference owner. Only the draft and controls
+/// that belong to a window are exchanged around its input and draw calls.
+pub struct QuickBuffer {
+    pub indicator_clock:IndicatorClock=IndicatorClock {}
+    pub page: Page = .Draft
+    pub project: str = ""
+    pub composer: Composer = Composer {}
+    pub media: state.Media = state.Media {}
+    pub git: GitPanel = GitPanel {}
+    pub additions: state.ToolMenu = state.ToolMenu {}
+    pub servers: state.ComposerServers = state.ComposerServers.new()
+    pub voice: state.Voice = state.Voice {}
+    pub voice_job: state.VoiceJob = state.VoiceJob.new()
+    pub pixel_scale:f32=2.0
+    pub pictures: Map<u32,Texture> = Map.new()
+    pub terminal: bool = false
+    pub focus: ui.Id = ui.Id.none()
+    pub input: bool = false
+    pub palette: state.ComposerPalette = state.ComposerPalette.new()
+    palette_reveal: bool = false
+    pub mentions: state.ComposerMentions = state.ComposerMentions.new()
+    mention_reveal: bool = false
+    mention_seen: MentionSeen = MentionSeen {}
+}
+
+pub fn QuickBuffer.exchange(mut other:QuickBuffer,mut s:Model) {
+    std.mem.swap(mut s.page,mut other.page)
+    std.mem.swap(mut s.selected_project,mut other.project)
+    std.mem.swap(mut s.composer,mut other.composer)
+    std.mem.swap(mut s.git,mut other.git)
+    std.mem.swap(mut s.media,mut other.media)
+    std.mem.swap(mut s.pixel_scale,mut other.pixel_scale)
+    std.mem.swap(mut s.indicator_clock,mut other.indicator_clock)
+    std.mem.swap(mut s.pictures,mut other.pictures)
+    std.mem.swap(mut s.additions,mut other.additions)
+    std.mem.swap(mut s.servers,mut other.servers)
+    // Each window keeps its own open menu and inserted references.
+    if !s.quick_drawing { other.palette.registrations = s.command_registrations.clone() }
+    std.mem.swap(mut s.palette,mut other.palette)
+    std.mem.swap(mut s.palette_reveal,mut other.palette_reveal)
+    std.mem.swap(mut s.mentions,mut other.mentions)
+    std.mem.swap(mut s.mention_reveal,mut other.mention_reveal)
+    std.mem.swap(mut s.mention_seen,mut other.mention_seen)
+    std.mem.swap(mut s.voice,mut other.voice)
+    std.mem.swap(mut s.voice_job,mut other.voice_job)
+    std.mem.swap(mut s.terminal_open,mut other.terminal)
+    std.mem.swap(mut s.keys.focus,mut other.focus)
+    std.mem.swap(mut s.keys.input,mut other.input)
+    s.quick_drawing=!s.quick_drawing
+}
+
+pub fn Model.quick_action(mut s:Model,event:QuickAction) {
+    if s.surface!=.Desktop {return}
+    if event==.Toggle && (!s.quick.visible || s.quick.session.phase==.Closing) {
+        s.quick_requested=true
+        s.quick_draft_on_toggle(true)
+        return
+    }
+    if !s.quick.visible {return}
+    if event==.CheckLaunch {
+        if s.quick_drawing {s.quick.verify_failed=false}
+        return
+    }
+    if event==.Toggle || s.quick_drawing {
+        s.quick.dismiss(s.connection.clock(),event==.AddProject)
+        s.quick_draft_on_toggle(false)
+    }
+}
+
+/// First show follows the active pane. An explicit selection in the popup
+/// continues to win on later shows if it is still present on this owner.
+pub fn QuickBuffer.show(mut buffer:QuickBuffer,mut s:Model,now:u64) {
+    if s.surface!=.Desktop || s.quick_drawing {return}
+    if !s.quick.session.mounted || !s.quick.owns(s.connection) {
+        buffer=QuickBuffer {}
+        buffer.media.available=s.media.available
+        buffer.composer.host=s.connection.host_id.clone()
+    }
+    buffer.voice.enabled=s.voice.enabled
+    s.quick_requested=false
+    s.quick.open(s.connection,now)
+    s.update_quick_draft()
+    if s.quick.session.pending_form.is_some() {return}
+    let current=state.QuickDraftView {kind:if s.page==.Conversation {"thread"} else {"draft"},
+        project_id:s.selected_project.clone(),focused_pane_id:s.connection.timeline.thread.clone(),
+        panes:[s.connection.timeline.thread.clone()]}
+    let home=s.connection.quick_home_enabled()
+    let choice=state.quick_draft_resolve_project(s.connection.workspace.projects,s.connection.workspace.threads,
+        current,home,s.quick.session.selected_project_id)
+    // Reuse a ready snapshot when the selected project is already
+    // displayed by the main window. Neither window owns the repository.
+    if choice is .Some(active) && s.git.repo.host==s.connection.host_id &&
+        s.git.repo.project==active.id && s.git.repo.worktree.is_empty() &&
+        !s.git.repo.loading && s.git.repo.activity.is_empty() && buffer.git.repo.project.is_empty() {
+        buffer.git.repo = s.git.repo.clone()
+    }
+    buffer.exchange(mut s)
+    if choice is .Some(row) {
+        s.quick_project(row.id,false)
+    } else {
+        s.selected_project=""
+        s.composer.switch("")
+    }
+    buffer.exchange(mut s)
+}
+
+fn Model.quick_project(mut s:Model,id:str,explicit:bool) {
+    if !s.quick_drawing || s.quick.session.pending_form.is_some() {return}
+    let .Some(index)=s.connection.workspace.projects.find_index {row=>row.id==id} else {return}
+    let project=s.connection.workspace.projects[index]
+    if !state.quick_project_usable(project,s.connection.quick_home_enabled()) {return}
+    if explicit {let _=state.quick_draft_session_select_project(mut s.quick.session,id)}
+    s.selected_project=id.clone()
+    s.composer.switch("quick:$id")
+    s.composer.menu=.Closed
+    s.composer.hint=s.catalog.text("Ask {0} anything about this workspace").to_owned().replace("{0}",project.name)
+    s.quick.focus=true
+    s.restore_draft()
+    if s.connection.phase==.Live {
+        if s.servers.project!=id {s.servers.open(mut s.connection,id)}
+        s.refresh_repository()
+    }
+}
+
+pub fn Model.quick_tick(mut s:Model,now:u64) {
+    if !s.quick_drawing || !s.quick.session.mounted {return}
+    if !s.quick.owns(s.connection) {
+        s.quick=state.QuickPanel.new()
+        s.reset_quick_draft()
+        return
+    }
+    s.voice.enabled=s.audio.showVoiceInputButton
+    if !s.voice.enabled && s.voice.active() {s.voice_action(.Discard)}
+    let clear=s.quick.advance(mut s.connection,now)
+    if clear || (s.quick.refused && s.composer.pending.is_some()) {
+        if std.mem.replace(mut s.composer.pending,.None) is .Some(sent) {
+            if clear {s.servers.remember(s.connection,sent.thread,sent.agent,sent.launched.clone())}
+            let item=s.composer.current
+            if clear && sent.owner==item.key && sent.revision==item.doc.revision() && sent.file_revision==item.files.revision {
+                s.media.forget(mut s.composer.current.files)
+                s.composer.current.doc=poraui.TextAreaState.new("")
+                s.composer.generation+=1
+            }
+            s.composer.current.invalid=!clear
+        }
+    }
+    s.quick.refresh_agents(mut s.connection)
+    s.update_quick_draft()
+    if !s.quick.visible {return}
+    if s.quick.session.phase==.Closing {
+        if s.voice.active() {s.voice_action(.Discard)}
+        if s.media.transfer.busy() {s.media.transfer.cancel(mut s.connection)}
+        return
+    }
+    if s.composer.menu==.Project {s.composer.projects.refresh(s.connection)}
+    if s.quick.session.pending_form.is_none() {
+        s.restore_draft()
+        s.voice_tick()
+        s.transfer_tick()
+        s.servers.update(mut s.connection)
+        s.update_palette()
+        if s.media.menu {s.refresh_additions()}
+        s.refresh_repository()
+    }
+}
+
+/// Open a confirmed new thread in the main window. A refusal, lost reply
+/// or foreign connection must leave its current pane and editor untouched.
+pub fn Model.quick_reveal(mut s:Model) -> bool {
+    if s.quick_drawing || !s.quick.reveal || !s.quick.owns(s.connection) {return false}
+    s.quick.reveal=false
+    let thread=std.mem.replace(mut s.quick.accepted,"")
+    if !thread.is_empty() {
+        if (s.connection.workspace.threads.find_index {row=>row.id==thread}) is .Some(i) {
+            s.conversation(i)
+        } else if (try s.connection.select_thread(thread)).is_ok() {
+            s.composer.switch("thread:$thread")
+            s.page=.Conversation
+            s.terminal_open=false
+            s.title=s.catalog.text("New thread").to_owned()
+        }
+    } else {
+        s.open_create_menu()
+    }
+    true
+}

@@ -1,0 +1,57 @@
+namespace state
+
+/// Produce the exact accept response JSON and outcome for a valid form or URL
+/// request. Refuses while disabled or while any visible field is invalid.
+pub fn request_elicitation_accept(s: RequestElicitationState) -> Option<protocol.RequestElicitationResult> {
+    if s.disabled { return .None }
+    if s.request.mode == .Url {
+        let json = protocol.request_elicitation_accept_json(s.request, .None)
+        return .Some(protocol.RequestElicitationResult {
+            response_json: json
+            outcome: protocol.REQUEST_ELICITATION_OUTCOME_ANSWERED
+        })
+    }
+    if request_elicitation_has_missing(s) { return .None }
+    let pairs: Vec<protocol.RequestElicitationPair> = []
+    let visible = re_visible_indices(s)
+    for i in 0..visible.len() {
+        let index = visible[i]
+        let required = re_field_required(s, index)
+        if required || !protocol.request_elicitation_value_empty(s.fields[index].value) {
+            pairs.push(protocol.RequestElicitationPair {
+                key: s.request.fields[index].id.clone()
+                value: s.fields[index].value.clone()
+            })
+        }
+    }
+    let content = protocol.request_elicitation_content_json(pairs)
+    let json = protocol.request_elicitation_accept_json(s.request, .Some(content))
+    .Some(protocol.RequestElicitationResult {
+        response_json: json
+        outcome: protocol.REQUEST_ELICITATION_OUTCOME_ANSWERED
+    })
+}
+
+/// Produce the exact decline response JSON and outcome unless disabled.
+pub fn request_elicitation_decline(s: RequestElicitationState) -> Option<protocol.RequestElicitationResult> {
+    if s.disabled { return .None }
+    .Some(protocol.RequestElicitationResult {
+        response_json: protocol.request_elicitation_decline_json()
+        outcome: protocol.REQUEST_ELICITATION_OUTCOME_DECLINED
+    })
+}
+
+/// Semantic Enter/form-submit action: submit on the last step, otherwise
+/// advance when the active step is valid.
+pub fn request_elicitation_enter(
+    mut s: RequestElicitationState,
+) -> Option<protocol.RequestElicitationResult> {
+    if s.disabled { return .None }
+    if request_elicitation_active_is_last(s) {
+        return request_elicitation_accept(s)
+    }
+    if request_elicitation_active_can_advance(s) {
+        let _ = request_elicitation_advance(mut s)
+    }
+    .None
+}

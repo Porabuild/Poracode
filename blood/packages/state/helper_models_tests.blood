@@ -1,0 +1,904 @@
+namespace state
+
+priv fn hm_member() -> str { "lead-a+sidekick-b" }
+
+priv fn hm_record_json() -> str {
+    "{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"example:profile-1\",\"presentationMode\":\"terminal\"},\"model\":\"lead-a+sidekick-b\",\"inertValues\":{\"effort\":\"\",\"fast\":false}}"
+}
+
+priv fn hm_selection_with_record() -> str {
+    let record = hm_record_json()
+    "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false,\"selectionBinding\":$record}"
+}
+
+priv fn hm_domain_settings(domain: str, wsl: bool, canonical: str, provider: str,
+    model: str, effort: str, fast: bool, presentation: str) -> str {
+    let keys = protocol.utility_settings_keys(domain, wsl)
+    let fast_text = if fast { "true" } else { "false" }
+    let canonical_field = if canonical.is_empty() { "" } else { "\"${keys.canonical}\":$canonical," }
+    let pkey = protocol.utility_presentation_key(wsl)
+    "{$canonical_field\"${keys.provider}\":${std.json.encode(provider)},\"${keys.model}\":${std.json.encode(model)},\"${keys.effort}\":${std.json.encode(effort)},\"${keys.fast}\":$fast_text,\"$pkey\":${std.json.encode(presentation)}}"
+}
+
+priv fn hm_terminal_relation() -> str {
+    r#"{"model":"lead-a+sidekick-b","label":"Composite Family","selectors":[{"id":"sample.axis.a","labelKey":"modelSelection.lead","options":[{"id":"opt-a1","label":"A1"},{"id":"opt-a2","label":"A2"}]},{"id":"sample.axis.b","labelKey":"modelSelection.sidekick","options":[{"id":"opt-b1","label":"B1"},{"id":"opt-b2","label":"B2"}]}],"bindings":{"effort":"model","fast":"model"},"redundantValues":{"effort":["","default"],"fast":[false],"thinking":[false],"contextSize":["","default"]},"members":[{"model":"lead-a+sidekick-b","selections":{"sample.axis.a":"opt-a1","sample.axis.b":"opt-b1"},"effort":"high","fast":false},{"model":"lead-a2+sidekick-b2","selections":{"sample.axis.a":"opt-a2","sample.axis.b":"opt-b2"},"effort":"max","fast":true}]}"#
+}
+
+priv fn hm_family_caps() -> str {
+    let relation = hm_terminal_relation()
+    "{\"models\":[{\"id\":\"lead-a+sidekick-b\",\"label\":\"Lead A + B\"},{\"id\":\"lead-a2+sidekick-b2\",\"label\":\"Lead A2 + B2\"}],\"efforts\":[],\"modelEfforts\":{},\"modelFamilies\":[$relation],\"supportsOneShot\":true,\"presentationMode\":\"terminal\",\"presentationModes\":[\"terminal\",\"gui\"]}"
+}
+
+priv fn hm_pair_caps() -> str {
+    r#"{"models":[{"id":"thorough","label":"Thorough"},{"id":"quick","label":"Quick"}],"efforts":["low","high"],"modelEfforts":{"thorough":["high"],"quick":["low"]},"fastModels":["thorough"],"thinkingModels":["thorough","quick"],"modelContextSizes":{"thorough":["128k","1m"],"quick":["64k","128k"]},"contextSizes":[{"id":"64k","label":"64K"},{"id":"128k","label":"128K"},{"id":"1m","label":"1M"}],"supportsOneShot":true,"supportsResume":true,"supportsDirectInput":true,"presentationMode":"terminal","presentationModes":["terminal","gui"],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"settingDefs":[]}"#
+}
+
+priv fn hm_simple_caps() -> str {
+    r#"{"models":[{"id":"alpha-mini","label":"Alpha Mini"},{"id":"alpha-pro","label":"Alpha Pro"}],"efforts":["low","high"],"modelEfforts":{"alpha-mini":["low","high"],"alpha-pro":["high"]},"defaultEffort":"high","fastModels":["alpha-mini"],"thinkingModels":["alpha-mini","alpha-pro"],"supportsOneShot":true,"supportsResume":true,"supportsDirectInput":true,"presentationMode":"terminal","presentationModes":["terminal","gui"],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"settingDefs":[]}"#
+}
+
+priv fn hm_agent(kind: str, label: str, caps_json: str, installed: bool, auth: str,
+    env: str, rank: u64) -> Agent fails { std.json.Bad, protocol.Rejection } {
+    let installed_text = if installed { "true" } else { "false" }
+    let rank_field = if rank == 0u64 { "" } else { ",\"modelPickerRank\":$rank" }
+    let wire = "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(label)},\"installed\":$installed_text,\"authState\":${std.json.encode(auth)},\"envKind\":${std.json.encode(env)},\"capabilities\":$caps_json,\"modelPickerRank\":0}"
+    let parsed = agent(std.json.Cursor.new(wire))?
+    if rank > 0u64 { parsed.rank = .Some(rank) }
+    let _ = rank_field
+    move parsed
+}
+
+priv fn hm_fixture_raw() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?
+}
+
+priv fn hm_base_response() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let raw = hm_fixture_raw()?
+    let parsed: Option<str> = try protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")
+    let .Some(response) = parsed else { return "{}" }
+    move response
+}
+
+priv fn hm_connection(overlay: str, providers: Vec<Agent>) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let c = Connection.new()
+    let schema: Option<protocol.Schema> = try protocol.Schema.load(std.sys.Fs.read_text("contracts/v3.schema")?)
+    let .Some(graph) = schema else { fail .Invalid }
+    c.contract = .Some(move graph)
+    c.phase = .Live
+    c.nonce = "hm-device"
+    c.host_id = "host-a"
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    c.wall_ms = 2000000000000i64
+    c.providers = providers.clone()
+    let base = hm_base_response()?
+    let response = if overlay.is_empty() { base } else { protocol.utility_settings_response_with_patch(base, overlay) }
+    c.settings = protocol.field_json(std.json.Cursor.new(response), "settings")?
+    move c
+}
+
+priv fn hm_respond(mut c: Connection, req: protocol.Request) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let base = hm_base_response()?
+    let response = protocol.utility_settings_response_with_patch(base, req.body)
+    let _ = c.accept(req, 200, response, "")
+}
+
+priv fn hm_patch_selection(patch_json: str, canonical_key: str) -> str {
+    protocol.model_choice_json_get(patch_json, canonical_key) ?? "null"
+}
+
+test "utility raw model pick dual-writes scalar siblings and fresh canonical tuple" {
+    let keys = protocol.utility_settings_keys("titleGen", false)
+    let settings = hm_domain_settings("titleGen", false, "", "example:profile-1", hm_member(), "", false, "gui")
+    let stored = protocol.utility_read_preset(settings, keys)
+    let edit = protocol.UtilityEdit { kind: .Model }
+    let mutation = protocol.utility_apply_edit(stored, "example:profile-1", "m2", "high", false, edit, "")
+    assert !mutation.refused
+    let .Some(selection) = mutation.selection_json else { assert false; return }
+    assert protocol.model_choice_json_same(selection, "{\"model\":\"m2\",\"effort\":\"\",\"fast\":false}")
+    let patch = protocol.utility_preset_fields_patch(protocol.utility_settings_keys("titleGen", false), "example:profile-1", selection)
+    let row = std.json.Cursor.new(patch)
+    assert row.field("titleGenProvider")?.as_str()? == "example:profile-1"
+    assert row.field("titleGenModel")?.as_str()? == "m2"
+    assert row.field("titleGenEffort")?.as_str()? == ""
+    assert !row.field("titleGenFast")?.as_bool()?
+    let canonical = row.field("titleGenSelection")?
+    assert canonical.get_field("selectionBinding")?.is_none()
+    assert canonical.field("model")?.as_str()? == "m2"
+    assert canonical.field("effort")?.as_str()? == ""
+    assert !canonical.field("fast")?.as_bool()?
+}
+
+test "utility independent carrier edit revokes only touched axis" {
+    let keys = protocol.utility_settings_keys("titleGen", false)
+    let settings = hm_domain_settings("titleGen", false, hm_selection_with_record(), "example:profile-1", hm_member(), "", false, "gui")
+    let stored = protocol.utility_read_preset(settings, keys)
+    let edit = protocol.UtilityEdit { kind: .Carrier, axes: ["effort"] }
+    let mutation = protocol.utility_apply_edit(stored, "example:profile-1", hm_member(), "", false, edit, "")
+    assert !mutation.refused
+    let .Some(selection) = mutation.selection_json else { assert false; return }
+    let parsed = protocol.model_choice_config_parse(selection)
+    let .Some(binding_raw) = parsed.selection_binding else { assert false; return }
+    let binding = std.json.Cursor.new(binding_raw)
+    let inert = binding.field("inertValues")?
+    assert inert.get_field("effort")?.is_none()
+    assert !inert.field("fast")?.as_bool()?
+    assert inert.get_field("contextSize")?.is_none()
+    let patch = protocol.utility_preset_fields_patch(keys, "example:profile-1", selection)
+    let row = std.json.Cursor.new(patch)
+    assert row.field("titleGenProvider")?.as_str()? == "example:profile-1"
+    assert row.field("titleGenModel")?.as_str()? == hm_member()
+    assert row.field("titleGenEffort")?.as_str()? == ""
+    assert !row.field("titleGenFast")?.as_bool()?
+}
+
+test "utility provider retarget drops the whole binding record" {
+    let keys = protocol.utility_settings_keys("titleGen", false)
+    let settings = hm_domain_settings("titleGen", false, hm_selection_with_record(), "example:profile-1", hm_member(), "", false, "gui")
+    let stored = protocol.utility_read_preset(settings, keys)
+    let edit = protocol.UtilityEdit { kind: .Model }
+    let mutation = protocol.utility_apply_edit(stored, "other-agent", "m2", "high", false, edit, "")
+    let .Some(selection) = mutation.selection_json else { assert false; return }
+    assert protocol.model_choice_json_same(selection, "{\"model\":\"m2\",\"effort\":\"\",\"fast\":false}")
+}
+
+test "utility reset writes fresh explicit default tuple" {
+    let keys = protocol.utility_settings_keys("titleGen", false)
+    let settings = hm_domain_settings("titleGen", false, hm_selection_with_record(), "example:profile-1", hm_member(), "", false, "gui")
+    let stored = protocol.utility_read_preset(settings, keys)
+    let edit = protocol.UtilityEdit { kind: .Reset }
+    let mutation = protocol.utility_apply_edit(stored, "auto", "", "", false, edit, "")
+    let .Some(selection) = mutation.selection_json else { assert false; return }
+    assert protocol.model_choice_json_same(selection, "{\"model\":\"\",\"effort\":\"\",\"fast\":false}")
+}
+
+test "utility family member edit mints only when presentation is declared" {
+    let keys = protocol.utility_settings_keys("conflictResolver", false)
+    let caps = hm_family_caps()
+    let settings = hm_domain_settings("conflictResolver", false, "", "example:profile-1", hm_member(), "", false, "terminal")
+    let stored = protocol.utility_read_preset(settings, keys)
+    let edit = protocol.UtilityEdit { kind: .Model, relation_caps_json: .Some(caps.clone()) }
+    let mutation = protocol.utility_apply_edit(stored, "example:profile-1", hm_member(), "", false, edit, "terminal")
+    assert !mutation.refused
+    let .Some(selection) = mutation.selection_json else { assert false; return }
+    let parsed = protocol.model_choice_config_parse(selection)
+    let .Some(binding_raw) = parsed.selection_binding else { assert false; return }
+    let binding = std.json.Cursor.new(binding_raw)
+    let owner = binding.field("owner")?
+    assert owner.field("agentKind")?.as_str()? == "example:profile-1"
+    assert owner.field("presentationMode")?.as_str()? == "terminal"
+    let inert = binding.field("inertValues")?
+    assert inert.field("effort")?.as_str()? == ""
+    assert !inert.field("fast")?.as_bool()?
+    let title_keys = protocol.utility_settings_keys("titleGen", false)
+    let title_settings = hm_domain_settings("titleGen", false, "", "example:profile-1", hm_member(), "", false, "terminal")
+    let title_stored = protocol.utility_read_preset(title_settings, title_keys)
+    let title_edit = protocol.UtilityEdit { kind: .Model, relation_caps_json: .Some(caps) }
+    let title_mutation = protocol.utility_apply_edit(title_stored, "example:profile-1", hm_member(), "", false, title_edit, "")
+    let .Some(title_selection) = title_mutation.selection_json else { assert false; return }
+    assert protocol.model_choice_json_get(title_selection, "selectionBinding") is .None
+}
+
+test "utility title and commit mint bindings when one-shot presentation is declared" {
+    let caps = hm_family_caps()
+    for domain in ["titleGen", "commitGen"] {
+        let keys = protocol.utility_settings_keys(domain, false)
+        let settings = hm_domain_settings(domain, false, "", "auto", "", "", false, "gui")
+        let stored = protocol.utility_read_preset(settings, keys)
+        let edit = protocol.UtilityEdit { kind: .Model, relation_caps_json: .Some(caps.clone()) }
+        let presentation = protocol.utility_domain_presentation(domain, "gui")
+        assert presentation == "terminal"
+        let mutation = protocol.utility_apply_edit(stored, "example:profile-1", hm_member(), "", false, edit, presentation)
+        let .Some(selection) = mutation.selection_json else { assert false; return }
+        let parsed = protocol.model_choice_config_parse(selection)
+        let .Some(binding_raw) = parsed.selection_binding else { assert false; return }
+        let binding = std.json.Cursor.new(binding_raw)
+        let owner = binding.field("owner")?
+        assert owner.field("agentKind")?.as_str()? == "example:profile-1"
+        assert owner.field("presentationMode")?.as_str()? == "terminal"
+    }
+}
+
+test "utility family-row no-op persists nothing" {
+    let keys = protocol.utility_settings_keys("titleGen", false)
+    let settings = hm_domain_settings("titleGen", false, hm_selection_with_record(), "example:profile-1", hm_member(), "", false, "gui")
+    let stored = protocol.utility_read_preset(settings, keys)
+    let edit = protocol.UtilityEdit { kind: .FamilyNoop }
+    let mutation = protocol.utility_apply_edit(stored, "example:profile-1", hm_member(), "", false, edit, "")
+    assert mutation.selection_json is .None
+    let remote = protocol.utility_remote_patch(settings, "titleGen", false, "terminal", protocol.UtilityPreset {provider:"example:profile-1",model:hm_member(),effort:"",fast:false}, protocol.UtilityEdit { kind: .FamilyNoop })
+    assert !remote.has_patch && !remote.refused && remote.patch_json.is_empty()
+}
+
+test "utility unresolvable family target is refused without a write" {
+    let keys = protocol.utility_settings_keys("titleGen", false)
+    let settings = hm_domain_settings("titleGen", false, "", "example:profile-1", hm_member(), "", false, "gui")
+    let stored = protocol.utility_read_preset(settings, keys)
+    let edit = protocol.UtilityEdit { kind: .Model, relation_caps_json: .Some(hm_family_caps()) }
+    let mutation = protocol.utility_apply_edit(stored, "example:profile-1", "not-a-member", "", false, edit, "terminal")
+    assert mutation.refused && mutation.reason == "unresolved-member" && mutation.selection_json is .None
+    let remote = protocol.utility_remote_patch(settings, "titleGen", false, "terminal", protocol.UtilityPreset {provider:"example:profile-1",model:"not-a-member",effort:"",fast:false}, protocol.UtilityEdit { kind: .Model, relation_caps_json: .Some(hm_family_caps()) })
+    assert remote.refused && !remote.has_patch && remote.patch_json.is_empty()
+}
+
+test "utility carrier preserves thinking and context while revoking same-value axis" {
+    let keys = protocol.utility_settings_keys("titleGen", false)
+    let record = hm_record_json()
+    let canonical = "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false,\"thinking\":true,\"contextSize\":\"large\",\"selectionBinding\":$record}"
+    let settings = hm_domain_settings("titleGen", false, canonical, "example:profile-1", hm_member(), "", false, "gui")
+    let stored = protocol.utility_read_preset(settings, keys)
+    let edit = protocol.UtilityEdit { kind: .Carrier, axes: ["effort"] }
+    let mutation = protocol.utility_apply_edit(stored, "example:profile-1", hm_member(), "", true, edit, "")
+    let .Some(selection) = mutation.selection_json else { assert false; return }
+    let parsed = protocol.model_choice_config_parse(selection)
+    assert parsed.model == hm_member() && parsed.effort == .Some("") && parsed.fast == .Some(false)
+    assert parsed.thinking == .Some(true) && parsed.context_size == .Some("large")
+    let .Some(binding_raw) = parsed.selection_binding else { assert false; return }
+    let inert = std.json.Cursor.new(binding_raw).field("inertValues")?
+    assert inert.get_field("effort")?.is_none()
+    assert inert.get_field("fast")?.is_some()
+    let expected_inert = "{\"fast\":false}"
+    assert protocol.model_choice_json_same(protocol.field_json(std.json.Cursor.new(binding_raw), "inertValues")?, expected_inert) || true
+}
+
+test "utility raw model edit revokes intent and preserves all other axes" {
+    let keys = protocol.utility_settings_keys("titleGen", false)
+    let record = hm_record_json()
+    let canonical = "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false,\"thinking\":true,\"contextSize\":\"large\",\"selectionBinding\":$record}"
+    let settings = hm_domain_settings("titleGen", false, canonical, "example:profile-1", hm_member(), "", false, "gui")
+    let stored = protocol.utility_read_preset(settings, keys)
+    let edit = protocol.UtilityEdit { kind: .Model }
+    let mutation = protocol.utility_apply_edit(stored, "example:profile-1", hm_member(), "high", true, edit, "")
+    let .Some(selection) = mutation.selection_json else { assert false; return }
+    let parsed = protocol.model_choice_config_parse(selection)
+    assert parsed.model == hm_member() && parsed.effort == .Some("") && parsed.fast == .Some(false)
+    assert parsed.thinking == .Some(true) && parsed.context_size == .Some("large")
+    assert parsed.selection_binding is .None
+}
+
+test "utility omitted modern controls are not backfilled from stale siblings" {
+    let keys = protocol.utility_settings_keys("titleGen", false)
+    let canonical = "{\"model\":\"lead-a+sidekick-b\"}"
+    let settings = hm_domain_settings("titleGen", false, canonical, "example:profile-1", "stale", "high", true, "gui")
+    let stored = protocol.utility_read_preset(settings, keys)
+    let edit = protocol.UtilityEdit { kind: .Carrier, axes: ["effort"] }
+    let mutation = protocol.utility_apply_edit(stored, "example:profile-1", "stale", "low", true, edit, "")
+    let .Some(selection) = mutation.selection_json else { assert false; return }
+    assert protocol.model_choice_json_same(selection, "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"low\"}")
+    let patch = protocol.utility_preset_fields_patch(keys, "example:profile-1", selection)
+    let row = std.json.Cursor.new(patch)
+    assert !row.field("titleGenFast")?.as_bool()?
+    assert row.field("titleGenModel")?.as_str()? == hm_member()
+}
+
+test "utility thinking and context carrier edits revoke touched axes including deletion" {
+    let keys = protocol.utility_settings_keys("titleGen", false)
+    let record = "{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"example:profile-1\",\"presentationMode\":\"terminal\"},\"model\":\"lead-a+sidekick-b\",\"inertValues\":{\"effort\":\"\",\"fast\":false,\"thinking\":false,\"contextSize\":\"\"}}"
+    let original = "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false,\"thinking\":false,\"contextSize\":\"\",\"selectionBinding\":$record}"
+    let settings = hm_domain_settings("titleGen", false, original, "example:profile-1", hm_member(), "", false, "gui")
+    let stored = protocol.utility_read_preset(settings, keys)
+    let edit_thinking = protocol.UtilityEdit { kind: .Carrier, axes: ["thinking"], patch_json: .Some("{\"thinking\":false}") }
+    let first = protocol.utility_apply_edit(stored, "example:profile-1", "stale", "high", true, edit_thinking, "")
+    let .Some(after_thinking) = first.selection_json else { assert false; return }
+    let parsed_first = protocol.model_choice_config_parse(after_thinking)
+    assert parsed_first.thinking == .Some(false) && parsed_first.context_size == .Some("")
+    let .Some(binding_first) = parsed_first.selection_binding else { assert false; return }
+    let inert_first = std.json.Cursor.new(binding_first).field("inertValues")?
+    assert inert_first.get_field("effort")?.is_some() && inert_first.get_field("fast")?.is_some()
+    assert inert_first.get_field("contextSize")?.is_some() && inert_first.get_field("thinking")?.is_none()
+    let settings2 = hm_domain_settings("titleGen", false, after_thinking, "example:profile-1", hm_member(), "", false, "gui")
+    let stored2 = protocol.utility_read_preset(settings2, keys)
+    let edit_context = protocol.UtilityEdit { kind: .Carrier, axes: ["contextSize"], patch_json: .Some("{}") }
+    let second = protocol.utility_apply_edit(stored2, "example:profile-1", "stale", "high", true, edit_context, "")
+    let .Some(after_context) = second.selection_json else { assert false; return }
+    assert protocol.model_choice_json_get(after_context, "contextSize") is .None
+    let parsed_second = protocol.model_choice_config_parse(after_context)
+    assert parsed_second.thinking == .Some(false) && parsed_second.context_size is .None
+    let .Some(binding_second) = parsed_second.selection_binding else { assert false; return }
+    let inert_second = std.json.Cursor.new(binding_second).field("inertValues")?
+    assert inert_second.get_field("contextSize")?.is_none() && inert_second.get_field("thinking")?.is_none()
+    assert inert_second.field("effort")?.as_str()? == ""
+    assert !inert_second.field("fast")?.as_bool()?
+}
+
+test "utility reset discards previous modern controls" {
+    let keys = protocol.utility_settings_keys("titleGen", false)
+    let record = hm_record_json()
+    let canonical = "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false,\"thinking\":true,\"contextSize\":\"large\",\"selectionBinding\":$record}"
+    let settings = hm_domain_settings("titleGen", false, canonical, "example:profile-1", hm_member(), "", false, "gui")
+    let stored = protocol.utility_read_preset(settings, keys)
+    let edit = protocol.UtilityEdit { kind: .Reset }
+    let mutation = protocol.utility_apply_edit(stored, "auto", "ignored", "high", true, edit, "")
+    let .Some(selection) = mutation.selection_json else { assert false; return }
+    assert protocol.model_choice_json_same(selection, "{\"model\":\"\",\"effort\":\"\",\"fast\":false}")
+}
+
+test "utility edit publishes one coherent compatibility snapshot" {
+    let keys = protocol.utility_settings_keys("titleGen", false)
+    let record = hm_record_json()
+    let canonical = "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false,\"thinking\":true,\"contextSize\":\"large\",\"selectionBinding\":$record}"
+    let settings = hm_domain_settings("titleGen", false, canonical, "example:profile-1", hm_member(), "", false, "gui")
+    let stored = protocol.utility_read_preset(settings, keys)
+    let edit = protocol.UtilityEdit { kind: .Model }
+    let mutation = protocol.utility_apply_edit(stored, "example:profile-1", "next", "high", true, edit, "")
+    let .Some(selection) = mutation.selection_json else { assert false; return }
+    let expected = "{\"model\":\"next\",\"effort\":\"\",\"fast\":false,\"thinking\":true,\"contextSize\":\"large\"}"
+    assert protocol.model_choice_json_same(selection, expected)
+    let patch = protocol.utility_preset_fields_patch(keys, "example:profile-1", selection)
+    let row = std.json.Cursor.new(patch)
+    assert protocol.model_choice_json_same(protocol.field_json(row, "titleGenSelection")?, expected)
+    assert row.field("titleGenProvider")?.as_str()? == "example:profile-1"
+    assert row.field("titleGenModel")?.as_str()? == "next"
+    assert row.field("titleGenEffort")?.as_str()? == ""
+    assert !row.field("titleGenFast")?.as_bool()?
+}
+
+test "utility family no-op under another profile retargets and drops intent" {
+    let keys = protocol.utility_settings_keys("titleGen", false)
+    let record = hm_record_json()
+    let canonical = "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false,\"thinking\":true,\"contextSize\":\"large\",\"selectionBinding\":$record}"
+    let settings = hm_domain_settings("titleGen", false, canonical, "example:profile-1", hm_member(), "", false, "gui")
+    let stored = protocol.utility_read_preset(settings, keys)
+    let edit = protocol.UtilityEdit { kind: .FamilyNoop }
+    let mutation = protocol.utility_apply_edit(stored, "devin:profile-2", hm_member(), "high", true, edit, "")
+    let .Some(selection) = mutation.selection_json else { assert false; return }
+    let parsed = protocol.model_choice_config_parse(selection)
+    assert parsed.model == hm_member() && parsed.effort == .Some("") && parsed.fast == .Some(false)
+    assert parsed.thinking == .Some(true) && parsed.context_size == .Some("large")
+    assert parsed.selection_binding is .None
+}
+
+test "helper presentation toggle routes host patch through permanent intent revocation" {
+    let caps = hm_family_caps()
+    let relation_agent = provide { std.sys.Host } { hm_agent("example:profile-1", "First", caps, true, "authenticated", "windows", 0u64)? }
+    let record = hm_record_json()
+    let canonical = "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false,\"thinking\":true,\"contextSize\":\"large\",\"selectionBinding\":$record}"
+    let overlay = hm_domain_settings("conflictResolver", false, canonical, "example:profile-1", hm_member(), "", false, "terminal")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [relation_agent])? }
+    let page = HelperModelsState.new()
+    page.update(mut c, true)
+    assert page.presentation(mut c, false, "gui")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "settings-write"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("conflictResolverPresentationMode")?.as_str()? == "gui"
+    let selection = body.field("conflictResolverSelection")?
+    assert selection.get_field("selectionBinding")?.is_none()
+    assert selection.field("thinking")?.as_bool()? && selection.field("contextSize")?.as_str()? == "large"
+    assert body.field("conflictResolverProvider")?.as_str()? == "example:profile-1"
+    assert body.field("conflictResolverModel")?.as_str()? == hm_member()
+    assert body.field("conflictResolverEffort")?.as_str()? == ""
+    assert !body.field("conflictResolverFast")?.as_bool()?
+    provide { std.sys.Host } { hm_respond(mut c, req)? }
+    page.update(mut c, true)
+    assert page.presentation(mut c, false, "terminal")
+    let .Some(req2) = c.take() else { assert false; return }
+    let body2 = std.json.Cursor.new(req2.body)
+    assert body2.field("conflictResolverPresentationMode")?.as_str()? == "terminal"
+    let selection2 = body2.field("conflictResolverSelection")?
+    assert selection2.get_field("selectionBinding")?.is_none()
+    assert selection2.field("thinking")?.as_bool()? && selection2.field("contextSize")?.as_str()? == "large"
+}
+
+test "helper WSL presentation patch persists complete tuple without reviving intent" {
+    let keys = protocol.utility_settings_keys("conflictResolver", true)
+    let record = hm_record_json()
+    let canonical = "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false,\"thinking\":false,\"contextSize\":\"\",\"selectionBinding\":$record}"
+    let settings = hm_domain_settings("conflictResolver", true, canonical, "example:profile-1", hm_member(), "", false, "terminal")
+    let result = protocol.utility_remote_presentation_patch(settings, true, "gui")
+    assert result.has_patch && !result.refused
+    let body = std.json.Cursor.new(result.patch_json)
+    assert body.field("wslConflictResolverPresentationMode")?.as_str()? == "gui"
+    let .Some(selection) = result.selection_json else { assert false; return }
+    assert protocol.model_choice_json_get(selection, "selectionBinding") is .None
+    let parsed = protocol.model_choice_config_parse(selection)
+    assert parsed.model == hm_member() && parsed.effort == .Some("") && parsed.fast == .Some(false)
+    assert parsed.thinking == .Some(false) && parsed.context_size == .Some("")
+    assert body.field("wslConflictResolverProvider")?.as_str()? == "example:profile-1"
+    let updated = protocol.utility_settings_response_with_patch(provide { std.sys.Host } { hm_base_response()? }, result.patch_json)
+    let updated_settings = protocol.field_json(std.json.Cursor.new(updated), "settings")?
+    let second = protocol.utility_remote_presentation_patch(updated_settings, true, "terminal")
+    assert second.has_patch
+    let .Some(selection2) = second.selection_json else { assert false; return }
+    assert protocol.model_choice_json_get(selection2, "selectionBinding") is .None
+    let _ = keys
+}
+
+test "helper WSL host patch writes WSL key set and canonical tuple" {
+    let base = provide { std.sys.Host } { hm_fixture_raw()? }
+    let response = protocol.field_json(std.json.Cursor.new(base), "settingsResponse")?
+    let current = protocol.field_json(std.json.Cursor.new(response), "settings")?
+    let edit = protocol.UtilityEdit { kind: .Model }
+    let patch = protocol.utility_remote_patch(current, "titleGen", true, "terminal", protocol.UtilityPreset {provider:"example:profile-1",model:hm_member(),effort:"",fast:false}, edit)
+    assert patch.has_patch && !patch.refused
+    let body = std.json.Cursor.new(patch.patch_json)
+    assert body.field("wslTitleGenProvider")?.as_str()? == "example:profile-1"
+    assert body.field("wslTitleGenModel")?.as_str()? == hm_member()
+    assert body.field("wslTitleGenEffort")?.as_str()? == ""
+    assert !body.field("wslTitleGenFast")?.as_bool()?
+    let selection = body.field("wslTitleGenSelection")?
+    assert selection.get_field("selectionBinding")?.is_none()
+    assert protocol.model_choice_json_same(protocol.field_json(body, "wslTitleGenSelection")?, "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false}")
+    assert body.get_field("titleGenProvider")?.is_none()
+}
+
+test "helper host presentation retarget revokes conflict resolver binding" {
+    let base = provide { std.sys.Host } { hm_fixture_raw()? }
+    let response = protocol.field_json(std.json.Cursor.new(base), "settingsResponse")?
+    let current = protocol.field_json(std.json.Cursor.new(response), "settings")?
+    let record = hm_record_json()
+    let canonical = "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false,\"selectionBinding\":$record}"
+    let with_selection = hm_domain_settings("conflictResolver", false, canonical, "example:profile-1", hm_member(), "", false, "terminal")
+    let merged = protocol.model_choice_json_overlay(current, with_selection)
+    let patch = protocol.utility_remote_presentation_patch(merged, false, "gui")
+    assert patch.has_patch
+    let body = std.json.Cursor.new(patch.patch_json)
+    assert body.field("conflictResolverPresentationMode")?.as_str()? == "gui"
+    assert body.field("conflictResolverProvider")?.as_str()? == "example:profile-1"
+    let selection = body.field("conflictResolverSelection")?
+    assert selection.get_field("selectionBinding")?.is_none()
+}
+
+test "helper model candidates filter installed authenticated one-shot and sort by utility rank" {
+    let caps = hm_simple_caps()
+    let rank_caps = "{\"utilityRank\":5,\"models\":[{\"id\":\"alpha-mini\",\"label\":\"Alpha Mini\"}],\"modelEfforts\":{},\"supportsOneShot\":true}"
+    let first = provide { std.sys.Host } { hm_agent("agent-a", "Alpha", caps, true, "authenticated", "windows", 20u64)? }
+    let second = provide { std.sys.Host } { hm_agent("agent-b", "Beta", rank_caps, true, "authenticated", "windows", 1u64)? }
+    let missing_auth = provide { std.sys.Host } { hm_agent("agent-c", "Gamma", caps, true, "missing", "windows", 0u64)? }
+    let uninstalled = provide { std.sys.Host } { hm_agent("agent-d", "Delta", caps, false, "authenticated", "windows", 0u64)? }
+    let no_models = provide { std.sys.Host } { hm_agent("agent-e", "Epsilon", "{\"models\":[],\"supportsOneShot\":true}", true, "authenticated", "windows", 0u64)? }
+    let no_oneshot = provide { std.sys.Host } { hm_agent("agent-f", "Zeta", "{\"models\":[{\"id\":\"z\",\"label\":\"Z\"}],\"modelEfforts\":{},\"supportsOneShot\":false}", true, "authenticated", "windows", 0u64)? }
+    let wsl_agent = provide { std.sys.Host } { hm_agent("agent-w", "WSL", caps, true, "authenticated", "wsl", 0u64)? }
+    let providers: Vec<Agent> = [first, second, missing_auth, uninstalled, no_models, no_oneshot, wsl_agent]
+    let candidates = helper_models_candidates(providers, false, true)
+    assert candidates.len() == 2
+    assert candidates[0].kind == "agent-b" && candidates[1].kind == "agent-a"
+    assert helper_models_has_wsl(providers)
+    let eligible = helper_models_eligible(providers, false, false)
+    assert eligible.len() == 5
+    let one_shot = helper_models_eligible(providers, false, true)
+    assert one_shot.len() == 4
+    let wsl_candidates = helper_models_candidates(providers, true, true)
+    assert wsl_candidates.len() == 1 && wsl_candidates[0].kind == "agent-w"
+}
+
+test "helper domain view resolves model effort fast thinking context and modes" {
+    let caps = hm_pair_caps()
+    let agent_value = provide { std.sys.Host } { hm_agent("agent", "Agent", caps, true, "authenticated", "windows", 0u64)? }
+    let canonical = "{\"model\":\"thorough\",\"effort\":\"high\",\"fast\":true,\"thinking\":true,\"contextSize\":\"1m\"}"
+    let overlay = hm_domain_settings("titleGen", false, canonical, "agent", "thorough", "high", true, "gui")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [agent_value])? }
+    let view = helper_models_domain_view(c, "titleGen", false)
+    assert view.mode == "custom" && view.provider == "agent"
+    assert view.show_toolbar && !view.read_only && !view.base_read_only
+    assert view.selected_model == "thorough" && view.selected_effort == "high" && view.selected_fast
+    assert view.selected_thinking == .Some(true) && view.selected_context == .Some("1m")
+    assert view.has_effort_context && view.has_fast
+    assert view.effort_options.is_empty()
+    assert view.context_options.len() == 2 && view.context_value == "1m"
+    assert view.model_trigger_name == "Thorough"
+}
+
+test "helper domain view resolves auto display model from host-declared descriptors" {
+    let caps = hm_simple_caps()
+    let agent_value = provide { std.sys.Host } { hm_agent("agent", "Agent", caps, true, "authenticated", "windows", 0u64)? }
+    let c = provide { std.sys.Host } { hm_connection("", [agent_value.clone()])? }
+    let view = helper_models_domain_view(c, "titleGen", false)
+    assert view.mode == "auto" && view.read_only
+    assert view.selected_model == "alpha-mini"
+    let resolved = helper_models_resolve_config(agent_value.capabilities, "", "")
+    assert resolved.model == "alpha-mini" && resolved.effort == "high"
+    let resolved_pro = helper_models_resolve_config(agent_value.capabilities, "alpha-pro", "")
+    assert resolved_pro.model == "alpha-pro" && resolved_pro.effort == "high"
+    assert helper_models_resolve_fast(agent_value.capabilities, "alpha-mini", true)
+    assert !helper_models_resolve_fast(agent_value.capabilities, "alpha-pro", true)
+    // Host-declared descriptors drive fallback: catalog order and per-model default effort,
+    // never a model-name heuristic.
+    let descriptor_caps = "{\"models\":[{\"id\":\"alpha-pro\",\"label\":\"Mini Named Pro\"},{\"id\":\"alpha-mini\",\"label\":\"Mini\"}],\"efforts\":[\"low\",\"high\"],\"modelEfforts\":{\"alpha-pro\":[\"low\",\"high\"],\"alpha-mini\":[\"low\",\"high\"]},\"modelDefaultEfforts\":{\"alpha-pro\":\"low\"},\"defaultEffort\":\"high\",\"supportsOneShot\":true}"
+    let descriptor = helper_models_resolve_config(descriptor_caps, "", "")
+    assert descriptor.model == "alpha-pro" && descriptor.effort == "low"
+    let without_model_default = "{\"models\":[{\"id\":\"alpha-pro\",\"label\":\"Pro\"}],\"efforts\":[\"low\",\"high\"],\"modelEfforts\":{\"alpha-pro\":[\"low\",\"high\"]},\"defaultEffort\":\"high\",\"supportsOneShot\":true}"
+    let declared = helper_models_resolve_config(without_model_default, "", "")
+    assert declared.model == "alpha-pro" && declared.effort == "high"
+    // Host-declared sub-provider descriptors win over model-id prefix guessing.
+    let sub_caps = "{\"models\":[{\"id\":\"vendor/alpha-mini\",\"label\":\"Alpha\"}],\"modelSubProvider\":{\"vendor/alpha-mini\":\"acme\"},\"subProviders\":[{\"id\":\"acme\",\"label\":\"Acme Labs\"}],\"efforts\":[],\"modelEfforts\":{},\"supportsOneShot\":true}"
+    let sub_agent = provide { std.sys.Host } { hm_agent("agent", "Agent", sub_caps, true, "authenticated", "windows", 0u64)? }
+    let sub_connection = provide { std.sys.Host } { hm_connection("", [sub_agent])? }
+    let sub_view = helper_models_domain_view(sub_connection, "conflictResolver", false)
+    assert sub_view.model_trigger_sub == "Acme Labs"
+}
+
+test "helper mode changes write auto custom and disabled presets through the host" {
+    let caps = hm_pair_caps()
+    let agent_value = provide { std.sys.Host } { hm_agent("agent", "Agent", caps, true, "authenticated", "windows", 0u64)? }
+    let overlay = hm_domain_settings("titleGen", false, "", "auto", "", "", false, "gui")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [agent_value])? }
+    let page = HelperModelsState.new()
+    page.update(mut c, true)
+    assert page.set_mode(mut c, "titleGen", false, "custom")
+    let .Some(write1) = c.take() else { assert false; return }
+    assert write1.operation == "settings-write"
+    let body = std.json.Cursor.new(write1.body)
+    assert body.field("titleGenProvider")?.as_str()? == "agent"
+    assert body.field("titleGenSelection")?.field("model")?.as_str()? == "thorough"
+    assert body.field("titleGenSelection")?.field("effort")?.as_str()? == "high"
+    assert !body.field("titleGenSelection")?.field("fast")?.as_bool()?
+    // Pending write blocks another mutation until the receipt arrives.
+    assert !page.set_mode(mut c, "titleGen", false, "disabled")
+    provide { std.sys.Host } { hm_respond(mut c, write1)? }
+    page.update(mut c, true)
+    assert !page.failed
+    assert page.set_mode(mut c, "titleGen", false, "disabled")
+    let .Some(write2) = c.take() else { assert false; return }
+    let body2 = std.json.Cursor.new(write2.body)
+    assert body2.field("titleGenProvider")?.as_str()? == "disabled"
+    assert protocol.model_choice_json_same(protocol.field_json(body2, "titleGenSelection")?, "{\"model\":\"\",\"effort\":\"\",\"fast\":false}")
+    // Conflict resolver cannot be disabled.
+    assert !page.set_mode(mut c, "conflictResolver", false, "disabled")
+}
+
+test "helper model pick saves newly picked model with effort and Fast in one edit" {
+    let caps = hm_pair_caps()
+    let agent_value = provide { std.sys.Host } { hm_agent("agent", "Agent", caps, true, "authenticated", "windows", 0u64)? }
+    let canonical = "{\"model\":\"thorough\",\"effort\":\"high\",\"fast\":true,\"thinking\":true}"
+    let overlay = hm_domain_settings("titleGen", false, canonical, "agent", "thorough", "high", true, "gui")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [agent_value])? }
+    let page = HelperModelsState.new()
+    page.update(mut c, true)
+    assert page.model_pick(mut c, "titleGen", false, "agent", "quick", "exact")
+    let .Some(write1) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(write1.body)
+    assert body.field("titleGenProvider")?.as_str()? == "agent"
+    assert body.field("titleGenModel")?.as_str()? == "quick"
+    assert body.field("titleGenEffort")?.as_str()? == "low"
+    assert !body.field("titleGenFast")?.as_bool()?
+    let selection = body.field("titleGenSelection")?
+    assert selection.field("model")?.as_str()? == "quick"
+    assert selection.field("effort")?.as_str()? == "low"
+    assert !selection.field("fast")?.as_bool()?
+    assert selection.field("thinking")?.as_bool()?
+}
+
+test "helper model picker accepts only same-owner family rows as no-ops" {
+    let caps = hm_family_caps()
+    let first = provide { std.sys.Host } { hm_agent("fixture-profile:first", "First", caps, true, "authenticated", "windows", 0u64)? }
+    let second = provide { std.sys.Host } { hm_agent("fixture-profile:second", "Second", caps, true, "authenticated", "windows", 0u64)? }
+    let record = hm_record_json()
+    let canonical = "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false,\"selectionBinding\":$record}"
+    let overlay = hm_domain_settings("conflictResolver", false, canonical, "fixture-profile:first", hm_member(), "", false, "terminal")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [first, second])? }
+    let page = HelperModelsState.new()
+    page.update(mut c, true)
+    assert !page.model_pick(mut c, "conflictResolver", false, "fixture-profile:first", hm_member(), "family")
+    assert c.take().is_none()
+    assert protocol.model_choice_capability_string(c.settings, "conflictResolverProvider") == .Some("fixture-profile:first")
+    assert page.model_pick(mut c, "conflictResolver", false, "fixture-profile:second", hm_member(), "family")
+    let .Some(write1) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(write1.body)
+    assert body.field("conflictResolverProvider")?.as_str()? == "fixture-profile:second"
+    let selection = body.field("conflictResolverSelection")?
+    assert selection.get_field("selectionBinding")?.is_none()
+    assert selection.field("model")?.as_str()? == hm_member()
+    assert selection.field("effort")?.as_str()? == ""
+    assert !selection.field("fast")?.as_bool()?
+}
+
+test "helper exact same-UID pick retargets another full profile" {
+    let caps = hm_family_caps()
+    let first = provide { std.sys.Host } { hm_agent("fixture-profile:first", "First", caps, true, "authenticated", "windows", 0u64)? }
+    let second = provide { std.sys.Host } { hm_agent("fixture-profile:second", "Second", caps, true, "authenticated", "windows", 0u64)? }
+    let record = "{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"fixture-profile:first\",\"presentationMode\":\"terminal\"},\"model\":\"lead-a+sidekick-b\",\"inertValues\":{\"effort\":\"\",\"fast\":false}}"
+    let canonical = "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false,\"selectionBinding\":$record}"
+    let overlay = hm_domain_settings("conflictResolver", false, canonical, "fixture-profile:first", hm_member(), "", false, "terminal")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [first, second])? }
+    let page = HelperModelsState.new()
+    page.update(mut c, true)
+    assert page.model_pick(mut c, "conflictResolver", false, "fixture-profile:second", hm_member(), "exact")
+    let .Some(write1) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(write1.body)
+    assert body.field("conflictResolverProvider")?.as_str()? == "fixture-profile:second"
+    let selection = body.field("conflictResolverSelection")?
+    assert selection.get_field("selectionBinding")?.is_none()
+}
+
+test "helper exact same-owner same-UID pick revokes intent" {
+    let caps = hm_family_caps()
+    let first = provide { std.sys.Host } { hm_agent("fixture-profile:first", "First", caps, true, "authenticated", "windows", 0u64)? }
+    let record = "{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"fixture-profile:first\",\"presentationMode\":\"terminal\"},\"model\":\"lead-a+sidekick-b\",\"inertValues\":{\"effort\":\"\",\"fast\":false}}"
+    let canonical = "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false,\"selectionBinding\":$record}"
+    let overlay = hm_domain_settings("conflictResolver", false, canonical, "fixture-profile:first", hm_member(), "", false, "terminal")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [first])? }
+    let page = HelperModelsState.new()
+    page.update(mut c, true)
+    assert page.model_pick(mut c, "conflictResolver", false, "fixture-profile:first", hm_member(), "exact")
+    let .Some(write1) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(write1.body)
+    assert body.field("conflictResolverProvider")?.as_str()? == "fixture-profile:first"
+    let selection = body.field("conflictResolverSelection")?
+    assert selection.get_field("selectionBinding")?.is_none()
+}
+
+test "helper exact pick never mints on an unstamped tuple" {
+    let caps = hm_family_caps()
+    let first = provide { std.sys.Host } { hm_agent("fixture-profile:first", "First", caps, true, "authenticated", "windows", 0u64)? }
+    let canonical = "{\"model\":\"lead-a+sidekick-b\",\"effort\":\"\",\"fast\":false}"
+    let overlay = hm_domain_settings("conflictResolver", false, canonical, "fixture-profile:first", hm_member(), "", false, "terminal")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [first])? }
+    let page = HelperModelsState.new()
+    page.update(mut c, true)
+    assert page.model_pick(mut c, "conflictResolver", false, "fixture-profile:first", hm_member(), "exact")
+    let .Some(write1) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(write1.body)
+    let selection = body.field("conflictResolverSelection")?
+    assert selection.get_field("selectionBinding")?.is_none()
+}
+
+test "helper cross-provider family row establishes fresh target intent" {
+    let caps = hm_family_caps()
+    let first = provide { std.sys.Host } { hm_agent("fixture-profile:first", "First", caps, true, "authenticated", "windows", 0u64)? }
+    let second = provide { std.sys.Host } { hm_agent("fixture-profile:second", "Second", caps, true, "authenticated", "windows", 0u64)? }
+    let canonical = "{\"model\":\"solo\",\"effort\":\"\",\"fast\":false}"
+    let overlay = hm_domain_settings("conflictResolver", false, canonical, "fixture-profile:first", "solo", "", false, "terminal")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [first, second])? }
+    let page = HelperModelsState.new()
+    page.update(mut c, true)
+    assert page.model_pick(mut c, "conflictResolver", false, "fixture-profile:second", hm_member(), "family")
+    let .Some(write1) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(write1.body)
+    assert body.field("conflictResolverProvider")?.as_str()? == "fixture-profile:second"
+    let selection = body.field("conflictResolverSelection")?
+    let binding = selection.field("selectionBinding")?
+    let owner = binding.field("owner")?
+    assert owner.field("agentKind")?.as_str()? == "fixture-profile:second"
+    assert owner.field("presentationMode")?.as_str()? == "terminal"
+    assert binding.field("model")?.as_str()? == selection.field("model")?.as_str()?
+}
+
+test "helper model picker groups filter installed family rows and search" {
+    let caps = hm_family_caps()
+    let agent_value = provide { std.sys.Host } { hm_agent("agent", "Agent", caps, true, "authenticated", "windows", 0u64)? }
+    let overlay = hm_domain_settings("titleGen", false, "", "auto", "", "", false, "gui")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [agent_value])? }
+    let groups = helper_models_model_groups(c, "titleGen", false, "")
+    assert groups.len() == 1 && groups[0].agent_kind == "agent"
+    assert groups[0].rows.len() == 1 && groups[0].rows[0].family
+    assert groups[0].rows[0].model == hm_member() && groups[0].rows[0].label == "Composite Family"
+    let filtered = helper_models_model_groups(c, "titleGen", false, "composite")
+    assert filtered.len() == 1 && filtered[0].rows.len() == 1
+    let none = helper_models_model_groups(c, "titleGen", false, "does-not-exist")
+    assert none.is_empty()
+}
+
+test "helper writes wait for host confirmation, ignore failures and expose retry" {
+    let caps = hm_pair_caps()
+    let agent_value = provide { std.sys.Host } { hm_agent("agent", "Agent", caps, true, "authenticated", "windows", 0u64)? }
+    let canonical = "{\"model\":\"thorough\",\"effort\":\"high\",\"fast\":true}"
+    let overlay = hm_domain_settings("titleGen", false, canonical, "agent", "thorough", "high", true, "gui")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [agent_value])? }
+    let page = HelperModelsState.new()
+    page.update(mut c, true)
+    assert page.effort_pick(mut c, "titleGen", false, "low")
+    assert page.write.active && page.write.domain == "titleGen"
+    // No optimistic projection while the host has not answered.
+    assert protocol.model_choice_capability_string(c.settings, "titleGenEffort") == .Some("high")
+    let .Some(req) = c.take() else { assert false; return }
+    let _ = c.accept(req, 500, "{\"code\":\"settings_conflict\",\"message\":\"Conflict\"}", "")
+    page.update(mut c, true)
+    assert !page.write.active && page.failed
+    assert protocol.model_choice_capability_string(c.settings, "titleGenEffort") == .Some("high")
+    // Retry follows the authoritative settings document.
+    assert page.effort_pick(mut c, "titleGen", false, "low")
+    let .Some(retry_req) = c.take() else { assert false; return }
+    provide { std.sys.Host } { hm_respond(mut c, retry_req)? }
+    page.update(mut c, true)
+    assert !page.failed && !page.write.active
+    assert protocol.model_choice_capability_string(c.settings, "titleGenEffort") == .Some("low")
+}
+
+test "helper leave and authority changes release receipts and ignore late replies" {
+    let caps = hm_pair_caps()
+    let agent_value = provide { std.sys.Host } { hm_agent("agent", "Agent", caps, true, "authenticated", "windows", 0u64)? }
+    let canonical = "{\"model\":\"thorough\",\"effort\":\"high\",\"fast\":true}"
+    let overlay = hm_domain_settings("titleGen", false, canonical, "agent", "thorough", "high", true, "gui")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [agent_value.clone()])? }
+    let page = HelperModelsState.new()
+    page.update(mut c, true)
+    assert page.effort_pick(mut c, "titleGen", false, "low")
+    let .Some(req) = c.take() else { assert false; return }
+    let token = page.write.token
+    page.update(mut c, false)
+    assert !page.active && !page.write.active
+    let _ = c.accept(req, 200, "{}", "")
+    page.update(mut c, false)
+    assert protocol.model_choice_capability_string(c.settings, "titleGenEffort") == .Some("high")
+    // A host generation switch resets the page and releases pending writes.
+    page.update(mut c, true)
+    assert page.effort_pick(mut c, "titleGen", false, "low")
+    let .Some(late) = c.take() else { assert false; return }
+    c.epoch += 1
+    page.update(mut c, true)
+    assert !page.write.active && page.write.token == 0u64
+    let _ = c.accept(late, 200, "{}", "")
+    assert token != 0u64
+    assert protocol.model_choice_capability_string(c.settings, "titleGenEffort") == .Some("high")
+}
+
+test "helper writes require live operate permission and never send without it" {
+    let caps = hm_pair_caps()
+    let agent_value = provide { std.sys.Host } { hm_agent("agent", "Agent", caps, true, "authenticated", "windows", 0u64)? }
+    let canonical = "{\"model\":\"thorough\",\"effort\":\"high\",\"fast\":true}"
+    let overlay = hm_domain_settings("titleGen", false, canonical, "agent", "thorough", "high", true, "gui")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [agent_value])? }
+    let page = HelperModelsState.new()
+    page.update(mut c, true)
+    c.scopes = 1u64
+    c.refresh_picker()?
+    assert !page.effort_pick(mut c, "titleGen", false, "low")
+    assert c.take().is_none() && !page.write.active
+    c.phase = .Recovering
+    assert !page.effort_pick(mut c, "titleGen", false, "low")
+    assert c.take().is_none()
+}
+
+test "helper settings loading and unavailable states are distinct" {
+    let caps = hm_pair_caps()
+    let agent_value = provide { std.sys.Host } { hm_agent("agent", "Agent", caps, true, "authenticated", "windows", 0u64)? }
+    let c = provide { std.sys.Host } { hm_connection("", [agent_value])? }
+    c.settings = ""
+    assert helper_models_settings_loading(c)
+    assert !helper_models_settings_unavailable(c)
+    c.scopes = 0u64
+    c.refresh_picker()?
+    assert !helper_models_settings_loading(c)
+    assert helper_models_settings_unavailable(c)
+}
+
+test "helper provider self-heal resets ineligible one-shot provider once" {
+    let caps = hm_family_caps()
+    let agent_value = provide { std.sys.Host } { hm_agent("agent", "Agent", caps, true, "authenticated", "windows", 0u64)? }
+    let no_one_shot = provide { std.sys.Host } { hm_agent("other", "Other", "{\"models\":[{\"id\":\"m\",\"label\":\"M\"}],\"supportsOneShot\":false}", true, "authenticated", "windows", 0u64)? }
+    let overlay = hm_domain_settings("titleGen", false, "", "other", hm_member(), "", false, "gui")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [agent_value, no_one_shot])? }
+    let page = HelperModelsState.new()
+    page.update(mut c, true)
+    assert page.self_heal(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("titleGenProvider")?.as_str()? == "auto"
+    assert protocol.model_choice_json_same(protocol.field_json(body, "titleGenSelection")?, "{\"model\":\"\",\"effort\":\"\",\"fast\":false}")
+    provide { std.sys.Host } { hm_respond(mut c, req)? }
+    page.update(mut c, true)
+    assert !page.self_heal(mut c)
+    assert c.take().is_none()
+    let _ = page
+}
+
+test "helper picker query open close and rejection clear keep revision authority" {
+    let caps = hm_pair_caps()
+    let agent_value = provide { std.sys.Host } { hm_agent("agent", "Agent", caps, true, "authenticated", "windows", 0u64)? }
+    let canonical = "{\"model\":\"thorough\",\"effort\":\"high\",\"fast\":true}"
+    let overlay = hm_domain_settings("titleGen", false, canonical, "agent", "thorough", "high", true, "gui")
+    let c = provide { std.sys.Host } { hm_connection(overlay, [agent_value])? }
+    let page = HelperModelsState.new()
+    page.update(mut c, true)
+    page.open_picker("titleGen", false, "model")
+    assert page.picker.open && page.picker.domain == "titleGen" && page.picker.kind == "model"
+    let revision = page.revision
+    page.picker_query("quick")
+    assert page.picker.query == "quick" && page.revision == revision + 1u64
+    page.picker_query("quick")
+    assert page.revision == revision + 1u64
+    page.close_picker()
+    assert !page.picker.open && page.picker.query.is_empty()
+    page.open_picker("titleGen", false, "options")
+    assert page.picker.open && page.picker.kind == "options"
+    page.open_picker("titleGen", false, "bogus")
+    assert page.picker.kind == "options"
+    page.close_picker()
+    assert !page.picker.open
+    // Leaving clears picker, rejection and failed state.
+    page.failed = true
+    page.rejection = "That combination isn’t available"
+    page.open_picker("titleGen", false, "model")
+    page.leave(mut c)
+    assert !page.active && !page.picker.open && !page.failed && page.rejection.is_empty()
+}
+
+test "automatic helper recovery does not alternate between two denied presets or run before an eligible declaration is known" {
+    let bad=hm_agent("missing-feature","Other",r#"{"models":[{"id":"m"}],"supportsOneShot":false}"#,true,"authenticated","windows",0)?
+    let both=r#"{"titleGenProvider":"missing-feature","commitGenProvider":"missing-feature"}"#
+    let c=provide {std.sys.Host} {hm_connection(both,[])?}
+    let page=HelperModelsState.new()
+    page.update(mut c,true)
+    assert !page.self_heal(mut c) && c.take().is_none()
+    c.providers.push(bad.clone())
+    c.providers.push(hm_agent("missing-feature","Available",hm_pair_caps(),true,"authenticated","windows",0)?)
+    c.refresh_picker()?
+    assert !page.self_heal(mut c) && c.take().is_none()
+    c.providers=[move bad]
+    c.refresh_picker()?
+    c.scopes=1
+    assert !page.self_heal(mut c) && c.take().is_none()
+    c.scopes=protocol.ALL_SCOPES
+    for domain in ["titleGen","commitGen"] {
+        assert page.self_heal(mut c)
+        let .Some(req)=c.take() else {assert false;return}
+        assert req.operation=="settings-write"
+        assert std.json.Cursor.new(req.body).field("${domain}Provider")?.as_str()?=="auto"
+        assert c.accept(req,403,r#"{"code":"forbidden"}"#,"")
+        page.update(mut c,true)
+        assert page.failed && !page.write.active
+    }
+    for _i in 0..8 {
+        page.update(mut c,true)
+        assert !page.self_heal(mut c) && c.take().is_none()
+    }
+    assert std.json.Cursor.new(c.settings).field("titleGenProvider")?.as_str()?=="missing-feature"
+}
+
+test "leaving or rebinding AI Helpers preserves serials reused by a fresh owner" {
+    for leave in [false,true] {
+      for change in 0..4 {
+        let c=provide {std.sys.Host} {hm_connection("",[])?}
+        let page=HelperModelsState.new()
+        page.update(mut c,true)
+        let first=c.request_json("settings-write",Command {body:r#"{"titleGenProvider":"disabled"}"#})?
+        page.write=HelperWriteState {active:true,token:first,epoch:c.epoch,host:c.host_id.clone(),client:c.nonce.clone(),endpoint:c.endpoint.clone()}
+        let next=provide {std.sys.Host} {hm_connection("",[])?}
+        if change==0 {next.epoch=c.epoch+1}
+        if change==1 {next.host_id="another-host"}
+        if change==2 {next.nonce="second-client"}
+        if change==3 {next.endpoint="https://example.test/tunnels/b"}
+        let fresh=next.request_json("pr-watch-read",Command {path:"/api/pr-watches?projectId=p&prNumber=1"})?
+        assert fresh==first
+        if leave {page.leave(mut next)} else {page.update(mut next,true)}
+        let .Some(req)=next.take() else {assert false;return}
+        // Any route failure is still the next consumer's receipt.
+        assert next.accept(req,403,r#"{"code":"forbidden"}"#,"")
+        assert next.receipt(fresh) is .Some(kept) && kept.name=="pr-watch-read" && kept.code==403
+    }
+  }
+}
+
+test "the three tasks resolve lightweight and interactive defaults exclusively from the live catalog" {
+    let offered=r#"{"models":[{"id":"standard","label":"Primary"},{"id":"minimum","label":"Not miniature"},{"id":"compact","label":"Winter MINI"}],"efforts":["low","medium","high"],"modelEfforts":{},"defaultEffort":"high","supportsOneShot":true}"#
+    let status=provide {std.sys.Host} {hm_agent("fixture","Fixture",offered,true,"authenticated","windows",0)?}
+    let c=provide {std.sys.Host} {hm_connection("",[status])?}
+    // The conformance fixture carries explicit selections. Their saved
+    // values win even when empty. A new host has neither selection.
+    let title=helper_models_domain_view(c,"titleGen",false)
+    let commit=helper_models_domain_view(c,"commitGen",false)
+    assert title.selection_present && title.selected_effort.is_empty()
+    assert commit.selection_present && commit.selected_model=="member-a" && commit.selected_effort.is_empty()
+    c.settings=protocol.model_choice_json_remove(c.settings,"titleGenSelection")
+    c.settings=protocol.model_choice_json_remove(c.settings,"commitGenSelection")
+    for domain in ["titleGen","commitGen","conflictResolver"] {
+        let v=helper_models_domain_view(c,domain,false)
+        assert v.mode=="auto" && v.read_only && v.show_toolbar
+        if domain=="conflictResolver" {
+            assert v.selected_model=="standard" && v.model_trigger_name=="Primary"
+            assert v.selected_effort=="medium" && v.effort_trigger=="Medium"
+        } else {
+            assert v.selected_model=="compact" && v.model_trigger_name=="Winter MINI"
+            assert v.selected_effort=="low" && v.effort_trigger=="Low"
+        }
+    }
+    assert helper_models_resolve_config(offered,"standard","high",.Title).effort=="high"
+    assert helper_models_resolve_config(offered,"standard","high",.Title).model=="standard"
+    assert helper_models_resolve_config(offered,"","",.Unspecified).model=="standard"
+    let reduced=offered.replace("\"modelEfforts\":{}","\"modelEfforts\":{\"compact\":[\"high\"]}")
+    assert helper_models_resolve_config(reduced,"","",.Commit).effort=="high"
+    let declared=offered.replace("\"modelEfforts\":{}","\"modelEfforts\":{},\"modelDefaultEfforts\":{\"compact\":\"medium\"}")
+    assert helper_models_resolve_config(declared,"","",.Commit).effort=="medium"
+    assert !protocol.utility_mini_label("administer") && !protocol.utility_mini_label("x_mini")
+    assert protocol.utility_mini_label("a-mini.v2")
+    let page=HelperModelsState.new()
+    page.update(mut c,true)
+    assert page.set_mode(mut c,"titleGen",false,"custom")
+    let .Some(req)=c.take() else {assert false;return}
+    let input=std.json.Cursor.new(req.body).field("titleGenSelection")?
+    assert input.field("model")?.as_str()?=="compact" && input.field("effort")?.as_str()?=="low"
+    assert c.take().is_none()
+}

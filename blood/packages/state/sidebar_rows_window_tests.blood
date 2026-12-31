@@ -1,0 +1,275 @@
+namespace state
+
+test "sidebar rows: keeps the open done thread visible under the collapsed header" {
+    let live = srt_thread("live")
+    let done1 = srt_thread("done-1")
+    done1.done = true
+    let done2 = srt_thread("done-2")
+    done2.done = true
+    let threads: Vec<SidebarRowsThread> = [live, done1, done2]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([]), open_thread_ids: srt_set(["done-2"]),
+        visible_limit: 10,
+    })
+    let done_threads: Vec<SidebarRowsThread> = [threads[1].clone(), threads[2].clone()]
+    let expected: Vec<SidebarRowsRow> = [
+        srt_locked(threads[0], 0),
+        srt_label(true, done_threads, 2, false),
+        srt_locked(threads[2], 1),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: lists done threads when every group is forced open for keyboard navigation" {
+    let live = srt_thread("live")
+    let done = srt_thread("done-1")
+    done.done = true
+    let threads: Vec<SidebarRowsThread> = [live, done]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([]), expand_all_groups: true,
+        visible_limit: SIDEBAR_ROWS_MAX_SAFE_INTEGER,
+    })
+    let done_threads: Vec<SidebarRowsThread> = [threads[1].clone()]
+    let expected: Vec<SidebarRowsRow> = [
+        srt_locked(threads[0], 0),
+        srt_label(false, done_threads, 1, false),
+        srt_locked(threads[1], 1),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: keeps the expanded Done header when every done thread is behind See more" {
+    let threads: Vec<SidebarRowsThread> = []
+    for i in 0..12 { threads.push(srt_thread("live-$i")) }
+    for i in 0..3 {
+        let thread = srt_thread("done-$i")
+        thread.done = true
+        threads.push(move thread)
+    }
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([("done:project-1", false)]), visible_limit: 10,
+    })
+    let done_threads: Vec<SidebarRowsThread> = [threads[12].clone(), threads[13].clone(), threads[14].clone()]
+    let expected: Vec<SidebarRowsRow> = []
+    for i in 0..10 { expected.push(srt_locked(threads[i], i)) }
+    expected.push(srt_label(false, done_threads, 3, false))
+    expected.push(srt_see_more(5))
+    assert rows == expected
+}
+
+test "sidebar rows: puts See more above a collapsed Done header" {
+    let threads: Vec<SidebarRowsThread> = []
+    for i in 0..12 { threads.push(srt_thread("live-$i")) }
+    let done = srt_thread("done-1")
+    done.done = true
+    threads.push(done)
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+    })
+    let done_threads: Vec<SidebarRowsThread> = [threads[12].clone()]
+    let expected: Vec<SidebarRowsRow> = []
+    for i in 0..10 { expected.push(srt_locked(threads[i], i)) }
+    expected.push(srt_see_more(2))
+    expected.push(srt_label(true, done_threads, 1, false))
+    assert rows == expected
+}
+
+test "sidebar rows: keeps an open done thread under a collapsed header out of the main page" {
+    let threads: Vec<SidebarRowsThread> = []
+    for i in 0..10 { threads.push(srt_thread("live-$i")) }
+    let done = srt_thread("done-open")
+    done.done = true
+    threads.push(done)
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([]), open_thread_ids: srt_set(["done-open"]),
+        visible_limit: 10,
+    })
+    let done_threads: Vec<SidebarRowsThread> = [threads[10].clone()]
+    let expected: Vec<SidebarRowsRow> = []
+    for i in 0..10 { expected.push(srt_locked(threads[i], i)) }
+    expected.push(srt_label(true, done_threads, 1, false))
+    expected.push(srt_locked(threads[10], 10))
+    assert rows == expected
+}
+
+test "sidebar rows: keeps done threads out of the main page even when expanded" {
+    let threads: Vec<SidebarRowsThread> = []
+    for i in 0..12 { threads.push(srt_thread("live-$i")) }
+    for i in 0..5 {
+        let thread = srt_thread("done-$i")
+        thread.done = true
+        threads.push(move thread)
+    }
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([("done:project-1", false)]),
+        done_visible_limit: .Some(20), visible_limit: 10,
+    })
+    let done_threads: Vec<SidebarRowsThread> = []
+    for i in 0..5 { done_threads.push(threads[12 + i].clone()) }
+    let expected: Vec<SidebarRowsRow> = []
+    for i in 0..10 { expected.push(srt_locked(threads[i], i)) }
+    expected.push(srt_see_more(2))
+    expected.push(srt_label(false, done_threads, 5, false))
+    for i in 0..5 { expected.push(srt_locked(threads[12 + i], 10 + i)) }
+    assert rows == expected
+}
+
+test "sidebar rows: pages done threads with their own See more row after them" {
+    let threads: Vec<SidebarRowsThread> = [srt_thread("live")]
+    for i in 0..25 {
+        let thread = srt_thread("done-$i")
+        thread.done = true
+        thread.updated_at = "2020-01-01T00:00:00.000Z"
+        threads.push(move thread)
+    }
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([("done:project-1", false)]),
+        done_visible_limit: .Some(20), visible_limit: 10,
+    })
+    let done_threads: Vec<SidebarRowsThread> = []
+    for i in 1..26 { done_threads.push(threads[i].clone()) }
+    let expected: Vec<SidebarRowsRow> = [srt_locked(threads[0], 0)]
+    expected.push(srt_label(false, done_threads, 25, false))
+    for i in 1..21 { expected.push(srt_locked(threads[i], i)) }
+    expected.push(srt_done_see_more(5))
+    assert rows == expected
+}
+
+test "sidebar rows: keeps a thread that can't be reordered in its place but locks its row" {
+    let threads: Vec<SidebarRowsThread> = [
+        srt_thread("a"), srt_thread("locked"), srt_thread("b"),
+    ]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+        can_reorder_thread: .Some(srt_can_reorder),
+    })
+    let expected: Vec<SidebarRowsRow> = [
+        srt_plain(threads[0], 0),
+        srt_locked(threads[1], 1),
+        srt_plain(threads[2], 2),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: collapses Done by default counts it and leaves it out of the page in manual order" {
+    let threads: Vec<SidebarRowsThread> = []
+    for i in 0..10 { threads.push(srt_thread("live-$i")) }
+    for i in 0..3 {
+        let thread = srt_thread("done-$i")
+        thread.done = true
+        threads.push(move thread)
+    }
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+    })
+    let done_threads: Vec<SidebarRowsThread> = [threads[10].clone(), threads[11].clone(), threads[12].clone()]
+    let expected: Vec<SidebarRowsRow> = []
+    for i in 0..10 { expected.push(srt_plain(threads[i], i)) }
+    expected.push(srt_label(true, done_threads, 3, false))
+    assert rows == expected
+}
+
+test "sidebar rows: keeps the open done thread visible and locked under the collapsed header" {
+    let live = srt_thread("live")
+    let done1 = srt_thread("done-1")
+    done1.done = true
+    let done2 = srt_thread("done-2")
+    done2.done = true
+    let threads: Vec<SidebarRowsThread> = [live, done1, done2]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+        collapsed_worktrees: srt_collapsed([]), open_thread_ids: srt_set(["done-2"]),
+        visible_limit: 10,
+    })
+    let done_threads: Vec<SidebarRowsThread> = [threads[1].clone(), threads[2].clone()]
+    let expected: Vec<SidebarRowsRow> = [
+        srt_plain(threads[0], 0),
+        srt_label(true, done_threads, 2, false),
+        srt_locked(threads[2], 1),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: pages done threads on their own when the list pins Done" {
+    let threads: Vec<SidebarRowsThread> = []
+    for i in 0..3 { threads.push(srt_thread("live-$i")) }
+    for i in 0..4 {
+        let thread = srt_thread("done-$i")
+        thread.done = true
+        threads.push(move thread)
+    }
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+        collapsed_worktrees: srt_collapsed([("done:project-1", false)]),
+        done_visible_limit: .Some(3), visible_limit: 2,
+    })
+    let done_threads: Vec<SidebarRowsThread> = [
+        threads[3].clone(), threads[4].clone(), threads[5].clone(), threads[6].clone(),
+    ]
+    let expected: Vec<SidebarRowsRow> = [
+        srt_plain(threads[0], 0),
+        srt_plain(threads[1], 1),
+        srt_see_more(1),
+        srt_label(false, done_threads, 4, false),
+        srt_locked(threads[3], 3),
+        srt_locked(threads[4], 4),
+        srt_locked(threads[5], 5),
+        srt_done_see_more(1),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: pinned and active threads never hide and non-protected fill in order" {
+    let threads: Vec<SidebarRowsThread> = []
+    for i in 0..24 { threads.push(srt_thread("row-$i")) }
+    threads[5].starred = true
+    threads[9].status = "error"
+    threads[17].status = "needs_reply"
+    for limit in [0u64, 1, 5, 10, 30] {
+        let rows = sidebar_rows_build(SidebarRowsInput {
+            project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+            collapsed_worktrees: srt_collapsed([]), visible_limit: limit,
+            live_background_thread_ids: srt_set(["row-20"]),
+        })
+        let protected_seen = rows.any { row => match row {
+            .Thread { thread, .. } => thread.id == "row-5" || thread.id == "row-9" ||
+                thread.id == "row-17" || thread.id == "row-20",
+            _ => false,
+        } }
+        assert protected_seen
+        let hidden = match rows[rows.len() - 1] {
+            .SeeMore { hidden_count, .. } => hidden_count,
+            _ => 0,
+        }
+        assert hidden == 24 - (rows.len() - if hidden > 0 { 1u64 } else { 0u64 })
+    }
+}
+
+test "sidebar rows: adapts parsed workspace rows and project locations" {
+    let row = sidebar_rows_thread_from_state(Thread {
+        id: "t1", project: "p1", title: "T", provider: "sample", presentation: "gui",
+        status: "idle", attention: "none", done: true, starred: true, worktree: "/wt",
+        updated: "2026-01-02T00:00:00.000Z",
+        raw: r#"{"id":"t1","projectId":"p1","title":"T","agentKind":"sample","status":"idle","attention":"none","groupId":"g1","groupName":"G","worktreeBranch":"b","workspaceId":"w1","remoteServerId":"d1","remoteId":"r1","createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-02T00:00:00.000Z"}"#
+    })
+    assert row.id == "t1" && row.project_id == "p1" && row.group_id == "g1" && row.group_name == "G"
+    assert row.worktree_path == "/wt" && row.worktree_branch == "b" && row.workspace_id == "w1"
+    assert row.remote_server == "d1" && row.remote_id == "r1" && row.done && row.starred
+    assert row.created_at == "2026-01-01T00:00:00.000Z" && row.updated_at == "2026-01-02T00:00:00.000Z"
+    let project = sidebar_rows_project_from_state(Project {
+        id: "p1", name: "P", path: "/repo", location: r#"{"kind":"wsl","distro":"Ubuntu","remoteServerId":"d1"}"#,
+        raw: r#"{"id":"p1","name":"P","workspaceId":"w1","remoteServerId":"d1","remoteId":"r1","disabled":true,"icon":"lucide:rocket","location":{"kind":"wsl","distro":"Ubuntu"}}"#
+    })
+    assert project.id == "p1" && project.name == "P" && project.workspace_id == "w1"
+    assert project.remote_server == "d1" && project.remote_id == "r1" && project.disabled
+    assert project.icon == "lucide:rocket" && project.location_kind == "wsl" && project.distro == "Ubuntu"
+}

@@ -1,0 +1,316 @@
+namespace state
+
+priv fn input_status_remote_test_fixture(name: str) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn input_status_remote_test_connection() -> Connection
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let connection = Connection.new()
+    assert connection.install_contract(source)
+    connection.phase = .Live
+    connection.grant.access = "test-access"
+    connection.scopes = protocol.ALL_SCOPES
+    connection.host_id = "host-fixture"
+    connection.endpoint = "https://host.example.test"
+    connection.nonce = "client-fixture"
+    connection.epoch = 1
+    connection
+}
+
+priv fn input_status_remote_test_state() -> InputStatusState {
+    let store = InputStatusState.new()
+    input_status_add_thread(mut store, InputStatusThread {
+        id: "thread-fixture-001", project: "project-fixture-001",
+        title: "Fixture thread", presentation: "gui",
+        status: "working", attention: "working",
+        updated_at: "2026-01-01T00:00:00.000Z"
+    })
+    input_status_open_thread(mut store, "thread-fixture-001")
+    store
+}
+
+priv fn input_status_remote_test_state_row(store: InputStatusState) -> InputStatusThread {
+    let .Some(row) = input_status_get_thread(store, "thread-fixture-001") else {
+        assert false
+        return InputStatusThread {}
+    }
+    row
+}
+
+test "input status authority read issues scoped history request and applies authoritative snapshot" {
+    let connection = provide { std.sys.Host } { input_status_remote_test_connection()? }
+    let fixture = provide { std.sys.Host } { input_status_remote_test_fixture("thread-history")? }
+    let book = InputStatusAuthorityBook.new()
+    let read = InputStatusAuthorityRead.new()
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    assert read.pending && read.token != 0u64 && read.owner == "paired-a" &&
+        read.epoch == connection.epoch && read.lease != 0u64
+    let .Some(request) = connection.take() else { assert false; return }
+    assert request.operation == "thread-history" && request.method == "GET"
+    assert request.path == "/api/threads/thread-fixture-001/history?runtimePage=1"
+    assert request.required == protocol.scope_bit("session:read")
+    assert connection.accept(request, 200, fixture, "")
+    let state = input_status_remote_test_state()
+    assert input_status_authority_poll_apply(mut read, mut connection, mut book,
+        mut state, "paired-a", "2026-01-01T00:00:01.000Z")
+    assert !read.pending && read.token == 0u64 && read.snapshot_revision == 1u64
+    assert read.latest_snapshot_seq == 42u64 && connection.receipts_idle() &&
+        book.leases.is_empty()
+    let .Some(row) = input_status_get_thread(state, "thread-fixture-001") else {
+        assert false
+        return
+    }
+    assert row.status == "idle" && row.attention == "none"
+}
+
+test "input status authority read enforces thread-history scope and retries after permission recovery" {
+    let connection = provide { std.sys.Host } { input_status_remote_test_connection()? }
+    let fixture = provide { std.sys.Host } { input_status_remote_test_fixture("thread-history")? }
+    let book = InputStatusAuthorityBook.new()
+    let read = InputStatusAuthorityRead.new()
+    connection.scopes = protocol.scope_bit("session:operate")
+    assert !input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    assert !read.pending && read.failed && read.error == "scopes" &&
+        read.token == 0u64 && connection.take().is_none()
+    connection.scopes = protocol.ALL_SCOPES
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    assert read.pending && !read.failed && read.error.is_empty()
+    let .Some(request) = connection.take() else { assert false; return }
+    assert connection.accept(request, 200, fixture, "")
+    let state = input_status_remote_test_state()
+    assert input_status_authority_poll_apply(mut read, mut connection, mut book,
+        mut state, "paired-a", "2026-01-01T00:00:01.000Z")
+    assert read.snapshot_revision == 1u64 && connection.receipts_idle() &&
+        book.leases.is_empty()
+}
+
+test "input status authority read releases superseded receipts and ignores late lower sequences" {
+    let connection = provide { std.sys.Host } { input_status_remote_test_connection()? }
+    let fixture = provide { std.sys.Host } { input_status_remote_test_fixture("thread-history")? }
+    let book = InputStatusAuthorityBook.new()
+    let read = InputStatusAuthorityRead.new()
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    let first_token = read.token
+    let .Some(first_request) = connection.take() else { assert false; return }
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    assert read.token != first_token && read.pending && read.request_seq == 2u64
+    assert connection.accept(first_request, 200, fixture, "")
+    assert input_status_authority_poll(mut read, mut connection, mut book, "paired-a").is_none()
+    assert read.pending
+    let .Some(second_request) = connection.take() else { assert false; return }
+    assert connection.accept(second_request, 200, fixture, "")
+    let state = input_status_remote_test_state()
+    assert input_status_authority_poll_apply(mut read, mut connection, mut book,
+        mut state, "paired-a", "2026-01-01T00:00:01.000Z")
+    assert read.latest_snapshot_seq == 42u64 && read.snapshot_revision == 1u64
+    // A late reply with an older snapshot sequence cannot overwrite the row.
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    let .Some(third_request) = connection.take() else { assert false; return }
+    let stale = fixture.replace("\"snapshotSeq\": 42", "\"snapshotSeq\": 41")
+    assert connection.accept(third_request, 200, stale, "")
+    assert !input_status_authority_poll_apply(mut read, mut connection, mut book,
+        mut state, "paired-a", "2026-01-01T00:00:02.000Z")
+    assert read.latest_snapshot_seq == 42u64 && read.snapshot_revision == 1u64
+    assert connection.receipts_idle()
+}
+
+test "input status authority book fences coincident receipts by owner and lease" {
+    let connection = provide { std.sys.Host } { input_status_remote_test_connection()? }
+    let fixture = provide { std.sys.Host } { input_status_remote_test_fixture("thread-history")? }
+    let book = InputStatusAuthorityBook.new()
+    let owner_a = InputStatusAuthorityRead.new()
+    assert input_status_authority_refresh(mut owner_a, mut connection, mut book,
+        "owner-a", "thread-fixture-001")
+    let .Some(request) = connection.take() else { assert false; return }
+    let rival = InputStatusAuthorityRead.new()
+    rival.owner = "owner-b"
+    rival.host_id = connection.host_id.clone()
+    rival.endpoint = connection.endpoint.clone()
+    rival.nonce = connection.nonce.clone()
+    rival.epoch = connection.epoch
+    rival.thread_id = "thread-fixture-001"
+    rival.token = owner_a.token
+    rival.lease = owner_a.lease
+    rival.pending = true
+    assert connection.accept(request, 200, fixture, "")
+    assert input_status_authority_poll(mut rival, mut connection, mut book, "owner-b").is_none()
+    assert rival.failed && rival.error == "superseded"
+    let data = input_status_authority_poll(mut owner_a, mut connection, mut book, "owner-a")
+    assert data.is_some() && connection.receipts_idle()
+    // Wrong owner cannot cancel another owner's pending receipt.
+    assert input_status_authority_refresh(mut owner_a, mut connection, mut book,
+        "owner-a", "thread-fixture-001")
+    let .Some(second_request) = connection.take() else { assert false; return }
+    assert !input_status_authority_cancel(mut owner_a, mut connection, mut book, "owner-b")
+    assert owner_a.pending && owner_a.token != 0u64
+    assert connection.accept(second_request, 200, fixture, "")
+    let second_data = input_status_authority_poll(mut owner_a, mut connection, mut book, "owner-a")
+    assert second_data.is_some() && connection.receipts_idle()
+    // Wrong owner cannot retract another owner's queued request.
+    assert input_status_authority_refresh(mut owner_a, mut connection, mut book,
+        "owner-a", "thread-fixture-001")
+    assert !input_status_authority_retract(mut owner_a, mut connection, mut book, "owner-b")
+    let .Some(third_request) = connection.take() else { assert false; return }
+    assert third_request.operation == "thread-history"
+    // Wrong owner cannot dispose the owner's state or receipt.
+    input_status_authority_dispose(mut owner_a, mut connection, mut book, "owner-b")
+    assert owner_a.owner == "owner-a" && owner_a.pending
+    assert connection.accept(third_request, 200, fixture, "")
+    let third_data = input_status_authority_poll(mut owner_a, mut connection, mut book, "owner-a")
+    assert third_data.is_some() && connection.receipts_idle()
+    input_status_authority_dispose(mut owner_a, mut connection, mut book, "owner-a")
+    assert owner_a.owner.is_empty() && owner_a.token == 0u64 && book.leases.is_empty()
+}
+
+test "input status authority read drops pending work on epoch change and binds a fresh authority" {
+    let connection = provide { std.sys.Host } { input_status_remote_test_connection()? }
+    let fixture = provide { std.sys.Host } { input_status_remote_test_fixture("thread-history")? }
+    let book = InputStatusAuthorityBook.new()
+    let read = InputStatusAuthorityRead.new()
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    let .Some(old_request) = connection.take() else { assert false; return }
+    connection.disconnect()
+    assert connection.epoch > 1u64
+    assert !connection.accept(old_request, 200, fixture, "")
+    assert input_status_authority_poll(mut read, mut connection, mut book, "paired-a").is_none()
+    assert !read.pending && read.failed && read.error == "authority-changed" &&
+        book.leases.is_empty()
+    connection.phase = .Live
+    connection.grant.access = "test-access"
+    connection.scopes = protocol.ALL_SCOPES
+    connection.host_id = "host-second"
+    connection.endpoint = "https://second.example.test"
+    connection.nonce = "client-second"
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    assert read.pending && read.host_id == "host-second" && read.epoch == connection.epoch
+    let .Some(fresh_request) = connection.take() else { assert false; return }
+    assert connection.accept(fresh_request, 200, fixture, "")
+    let state = input_status_remote_test_state()
+    assert input_status_authority_poll_apply(mut read, mut connection, mut book,
+        mut state, "paired-a", "2026-01-01T00:00:01.000Z")
+    assert read.snapshot_revision == 1u64 && connection.receipts_idle() &&
+        book.leases.is_empty()
+}
+
+test "input status authority read records failed or malformed replies without altering state and retries" {
+    let connection = provide { std.sys.Host } { input_status_remote_test_connection()? }
+    let fixture = provide { std.sys.Host } { input_status_remote_test_fixture("thread-history")? }
+    let book = InputStatusAuthorityBook.new()
+    let read = InputStatusAuthorityRead.new()
+    let state = input_status_remote_test_state()
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    let .Some(first_request) = connection.take() else { assert false; return }
+    assert connection.accept(first_request, 403,
+        "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Denied\"}}", "")
+    assert !input_status_authority_poll_apply(mut read, mut connection, mut book,
+        mut state, "paired-a", "2026-01-01T00:00:01.000Z")
+    assert read.failed && read.error == "permission_denied" && !read.pending
+    assert connection.receipts_idle()
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    assert !read.failed && read.error.is_empty() && read.pending
+    let .Some(second_request) = connection.take() else { assert false; return }
+    assert connection.accept(second_request, 200, "{}", "")
+    assert !input_status_authority_poll_apply(mut read, mut connection, mut book,
+        mut state, "paired-a", "2026-01-01T00:00:02.000Z")
+    assert read.failed && read.error == "invalid-response"
+    assert connection.receipts_idle()
+    assert input_status_remote_test_state_row(state).status == "working"
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    let .Some(third_request) = connection.take() else { assert false; return }
+    let wrong_thread = fixture.replace("thread-fixture-001", "thread-other-002")
+    assert connection.accept(third_request, 200, wrong_thread, "")
+    assert !input_status_authority_poll_apply(mut read, mut connection, mut book,
+        mut state, "paired-a", "2026-01-01T00:00:03.000Z")
+    assert read.failed && read.error == "wrong-thread"
+    assert input_status_remote_test_state_row(state).status == "working"
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    let .Some(fourth_request) = connection.take() else { assert false; return }
+    assert connection.accept(fourth_request, 200, fixture, "")
+    assert input_status_authority_poll_apply(mut read, mut connection, mut book,
+        mut state, "paired-a", "2026-01-01T00:00:04.000Z")
+    assert !read.failed && read.snapshot_revision == 2u64 && connection.receipts_idle()
+    assert input_status_remote_test_state_row(state).status == "idle"
+}
+
+test "input status authority read cancels, retracts and disposes only its own receipt" {
+    let connection = provide { std.sys.Host } { input_status_remote_test_connection()? }
+    let fixture = provide { std.sys.Host } { input_status_remote_test_fixture("thread-history")? }
+    let book = InputStatusAuthorityBook.new()
+    let read = InputStatusAuthorityRead.new()
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    let .Some(first_request) = connection.take() else { assert false; return }
+    assert input_status_authority_cancel(mut read, mut connection, mut book, "paired-a")
+    assert !read.pending && read.token == 0u64
+    assert connection.accept(first_request, 200, fixture, "")
+    assert connection.receipts_idle()
+    assert input_status_authority_poll(mut read, mut connection, mut book, "paired-a").is_none()
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    let .Some(second_request) = connection.take() else { assert false; return }
+    input_status_authority_dispose(mut read, mut connection, mut book, "paired-a")
+    assert !read.pending && read.owner.is_empty() && read.token == 0u64
+    assert connection.accept(second_request, 200, fixture, "")
+    assert connection.receipts_idle()
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    assert input_status_authority_retract(mut read, mut connection, mut book, "paired-a")
+    assert connection.take().is_none() && !read.pending && read.token == 0u64 &&
+        book.leases.is_empty()
+}
+
+test "input status authority read retracts undelivered work on refresh, cancel and dispose" {
+    let connection = provide { std.sys.Host } { input_status_remote_test_connection()? }
+    let fixture = provide { std.sys.Host } { input_status_remote_test_fixture("thread-history")? }
+    let book = InputStatusAuthorityBook.new()
+    let read = InputStatusAuthorityRead.new()
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    let first_token = read.token
+    assert first_token != 0u64 && book.leases.len() == 1u64
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    assert read.token != 0u64 && read.token != first_token && book.leases.len() == 1u64
+    let .Some(request) = connection.take() else { assert false; return }
+    assert request.operation == "thread-history" && connection.take().is_none()
+    assert connection.accept(request, 200, fixture, "")
+    let state = input_status_remote_test_state()
+    assert input_status_authority_poll_apply(mut read, mut connection, mut book,
+        mut state, "paired-a", "2026-01-01T00:00:01.000Z")
+    assert connection.receipts_idle() && book.leases.is_empty()
+    // Cancel before dispatch drops the queued read without consuming a receipt.
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    assert book.leases.len() == 1u64
+    assert input_status_authority_cancel(mut read, mut connection, mut book, "paired-a")
+    assert connection.take().is_none() && connection.receipts_idle() &&
+        !read.pending && read.token == 0u64 && book.leases.is_empty()
+    // Dispose clears the owner row and retracts its queued read.
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    input_status_authority_dispose(mut read, mut connection, mut book, "paired-a")
+    assert connection.take().is_none() && connection.receipts_idle() &&
+        read.owner.is_empty() && read.token == 0u64 && book.leases.is_empty()
+    // Retract returns true only while the queued request was still undelivered.
+    assert input_status_authority_refresh(mut read, mut connection, mut book,
+        "paired-a", "thread-fixture-001")
+    assert input_status_authority_retract(mut read, mut connection, mut book, "paired-a")
+    assert connection.take().is_none() && connection.receipts_idle() &&
+        !read.pending && book.leases.is_empty()
+}

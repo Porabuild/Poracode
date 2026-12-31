@@ -1,0 +1,158 @@
+namespace state
+
+pub fn MemoryPageState.toggle_pin(mut s: MemoryPageState, mut c: Connection, id: str) -> bool {
+    if !s.active || !s.catalog_open || c.phase != .Live || !c.permits("memory-catalog") { return false }
+    let .Some(list) = s.entries.clone() else { return false }
+    for i in 0..list.len() {
+        let entry = list[i].clone()
+        if entry.id != id { continue }
+        let .Some(request) = protocol.memory_catalog_save_pin_body(entry, !entry.pinned) else {
+            s.catalog_error = true
+            return false
+        }
+        let .Ok(token) = try c.request_json("memory-catalog", Command { body: request }) else { s.catalog_error = true; return false }
+        s.catalog_error = false
+        s.mobile_actions_id = ""
+        s.mobile_confirm_delete = false
+        s.pending.push(MemoryPending { token, kind: .Save, host: c.host_id.clone(), epoch: c.epoch,
+            from_editor: false, entry_id: id.clone() })
+        return true
+    }
+    false
+}
+
+pub fn MemoryPageState.delete_entry(mut s: MemoryPageState, mut c: Connection, id: str) -> bool {
+    if !s.active || !s.catalog_open || c.phase != .Live || !c.permits("memory-catalog") { return false }
+    let .Some(request) = protocol.memory_catalog_delete_body(id, s.project_id) else {
+        s.catalog_error = true
+        return false
+    }
+    let .Ok(token) = try c.request_json("memory-catalog", Command { body: request }) else { s.catalog_error = true; return false }
+    s.catalog_error = false
+    s.delete_error = false
+    s.delete_confirm_id = ""
+    s.mobile_actions_id = ""
+    s.mobile_confirm_delete = false
+    s.pending.push(MemoryPending { token, kind: .Delete, host: c.host_id.clone(), epoch: c.epoch,
+        entry_id: id.clone() })
+    true
+}
+
+pub fn MemoryPageState.ask_delete(mut s: MemoryPageState, id: str) {
+    s.delete_error = false
+    s.delete_confirm_id = id.clone()
+}
+
+pub fn MemoryPageState.cancel_delete(mut s: MemoryPageState) {
+    s.delete_confirm_id = ""
+    s.delete_error = false
+}
+
+pub fn MemoryPageState.confirm_delete(mut s: MemoryPageState, mut c: Connection) -> bool {
+    let id = s.delete_confirm_id.clone()
+    if id.is_empty() { return false }
+    s.delete_confirm_id = ""
+    s.delete_entry(mut c, id)
+}
+
+pub fn MemoryPageState.open_mobile_actions(mut s: MemoryPageState, id: str) {
+    s.mobile_actions_id = id.clone()
+    s.mobile_confirm_delete = false
+    s.delete_error = false
+}
+
+pub fn MemoryPageState.close_mobile_actions(mut s: MemoryPageState) {
+    s.mobile_actions_id = ""
+    s.mobile_confirm_delete = false
+    s.delete_error = false
+}
+
+pub fn MemoryPageState.ask_mobile_delete(mut s: MemoryPageState) {
+    if !s.mobile_actions_id.is_empty() { s.mobile_confirm_delete = true; s.delete_error = false }
+}
+
+pub fn MemoryPageState.cancel_mobile_delete(mut s: MemoryPageState) {
+    s.mobile_confirm_delete = false
+    s.delete_error = false
+}
+
+pub fn MemoryPageState.confirm_mobile_delete(mut s: MemoryPageState, mut c: Connection) -> bool {
+    let id = s.mobile_actions_id.clone()
+    if id.is_empty() { return false }
+    s.mobile_actions_id = ""
+    s.mobile_confirm_delete = false
+    s.delete_entry(mut c, id)
+}
+
+priv fn mp_handle_save_reply(mut s: MemoryPageState, mut c: Connection, item: MemoryPending, ok: bool, data: str) {
+    let parsed_ok = false
+    if ok && (protocol.memory_save_response(data) is .Some(_)) { parsed_ok = true }
+    if item.from_editor {
+        s.saving_editor = false
+        if parsed_ok {
+            s.editor = .None
+            s.editor_revision += 1
+            s.editor_error = false
+            mp_schedule_return_focus(mut s)
+            s.return_focus_kind = ""
+            s.return_focus_id = ""
+            if item.is_add {
+                s.query = ""
+                s.search_term = ""
+                if s.active_scope != "__all__" && s.active_scope != item.scope_key {
+                    s.scope_filter = "__all__"
+                }
+            }
+            s.refilter(c)
+            mp_refresh_after_change(mut s, mut c)
+        } else { s.editor_error = true }
+    } else if parsed_ok {
+        mp_request_list(mut s, mut c)
+        s.start_status(mut c)
+    } else { s.catalog_error = true }
+}
+
+pub fn MemoryPageState.consume_receipts(mut s: MemoryPageState, mut c: Connection) {
+    let i = 0u64
+    while i < s.pending.len() {
+        let item = s.pending[i].clone()
+        let reply = c.receipt(item.token)
+        let .Some(receipt) = reply else { i += 1; continue }
+        let _ = s.pending.try_remove(i)
+        if item.host != s.host || item.epoch != s.epoch || item.host != c.host_id || item.epoch != c.epoch {
+            continue
+        }
+        match item.kind {
+            .Status => {
+                if item.generation != s.status_generation { continue }
+                s.status_loading = false
+                if receipt.ok() {
+                    let parsed = protocol.memory_status_response(receipt.data)
+                    if parsed is .Some(value) {
+                        s.status = .Some(value)
+                        s.status_error = false
+                    } else { s.status_error = true }
+                } else { s.status_error = true }
+            }
+            .List => {
+                if item.generation != s.list_generation { continue }
+                s.catalog_loading = false
+                if receipt.ok() {
+                    let parsed = protocol.memory_list_response(receipt.data)
+                    if parsed is .Some(list) {
+                        s.entries = .Some(list)
+                        s.catalog_error = false
+                        s.labels_ready = false
+                        s.refilter(c)
+                    } else { s.catalog_error = true }
+                } else { s.catalog_error = true }
+            }
+            .Save => mp_handle_save_reply(mut s, mut c, item, receipt.ok(), receipt.data)
+            .Delete => {
+                if receipt.ok() && protocol.memory_delete_response(receipt.data) {
+                    mp_refresh_after_change(mut s, mut c)
+                } else { s.catalog_error = true }
+            }
+        }
+    }
+}

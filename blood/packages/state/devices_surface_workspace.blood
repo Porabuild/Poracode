@@ -1,0 +1,305 @@
+/// Device workspace state for one thread and host. Every operation binds to
+/// a captured host authority; HTTP effects use generated v3 routes through
+/// `Connection.request_json`, consume receipts promptly, and ignore stale or
+/// superseded replies. Snapshot capture, pose polling and preview lifecycle
+/// stop while hidden and resume with the same lease.
+namespace state
+
+pub const DEVICES_SURFACE_WINDOW_NAME: str = "poracode-device-preview-v1"
+pub const DEVICES_SURFACE_WINDOW_URL: str = "about:blank#poracode-device-preview-v1"
+pub const DEVICES_SURFACE_FRAME_INTERVAL_MS: u64 = 750
+pub const DEVICES_SURFACE_POSE_INTERVAL_MS: u64 = 5_000
+pub const DEVICES_SURFACE_POLL_INTERVAL_MS: u64 = 2_000
+pub const DEVICES_SURFACE_LIVE_STALL_MS: u64 = 20_000
+
+/// Result of the Escape key guard for the active workspace surface.
+@derive(Copy, Eq)
+pub enum DevicesSurfaceEscapeAction { Ignore, Dock, Close }
+
+/// A deferred session detach that must be dispatched on its captured host.
+pub struct DevicesSurfaceDeferredRelease {
+    pub authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    pub session_id: str = ""
+}
+
+/// A late attach kept after unmount so its returned lease is released on the
+/// creating host instead of being carried to a replacement owner.
+pub struct DevicesSurfaceRetiredAttach {
+    pub authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    pub device_id: str = ""
+    priv token: u64 = 0
+    priv op: u64 = 0
+}
+
+struct DevicesSurfacePendingOpen {
+    device_id: str = ""
+    access: str = "view"
+}
+
+struct DevicesSurfaceReleasePending {
+    token: u64 = 0
+    authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    session_id: str = ""
+}
+
+struct DevicesSurfaceTempSession {
+    session_id: str = ""
+    authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    op: u64 = 0
+}
+
+struct DevicesSurfaceInventoryPending {
+    token: u64 = 0
+    authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    op: u64 = 0
+    after_start: bool = false
+    start_ok: bool = false
+    pending_access: str = ""
+    device_id: str = ""
+}
+
+struct DevicesSurfaceAttachPending {
+    token: u64 = 0
+    authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    op: u64 = 0
+    start: bool = false
+    device_id: str = ""
+    pending_access: str = ""
+}
+
+struct DevicesSurfaceActionPending {
+    token: u64 = 0
+    authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    op: u64 = 0
+    kind: str = ""
+    session_id: str = ""
+    control: Option<protocol.DeviceControl> = .None
+    submitted_text: str = ""
+    fold: bool = false
+    power_off: bool = false
+    follow_read: bool = false
+    device_id: str = ""
+    pending_access: str = ""
+}
+
+struct DevicesSurfaceInspectPending {
+    token: u64 = 0
+    authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    op: u64 = 0
+    session_id: str = ""
+}
+
+struct DevicesSurfaceStaleReceipt {
+    token: u64 = 0
+    authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    kind: str = ""
+    session_id: str = ""
+    op: u64 = 0
+}
+
+/// Complete portable workspace state; the view renders directly from these
+/// fields and passes every message key through the catalog.
+pub struct DevicesSurfaceWorkspace {
+    pub thread_id: str = ""
+    pub host_thread: str = ""
+    pub capabilities: str = ""
+    pub mounted: bool = false
+    pub visible: bool = true
+    pub paused: bool = false
+    pub revision: u64 = 0
+    pub inventory: Option<protocol.DeviceInventory> = .None
+    pub live_available: bool = false
+    pub session: Option<protocol.DeviceSession> = .None
+    pub session_authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    pub frame: Option<protocol.DeviceFrame> = .None
+    pub inspection: Option<protocol.DeviceInspection> = .None
+    pub copied_inspection: bool = false
+    pub text: str = ""
+    pub show_text_input: bool = true
+    pub framed: bool = false
+    pub depth: bool = false
+    pub orbit_x: f64 = -8.0
+    pub orbit_y: f64 = 14.0
+    pub tools_open: bool = false
+    pub control_state: Option<protocol.DeviceControlState> = .None
+    pub folding_angle: Option<u64> = .None
+    pub drag_angle: Option<u64> = .None
+    pub confirm_power_off: bool = false
+    pub snapshot_mode: bool = false
+    pub live_client_status: str = "idle"
+    pub live_press_button_available: bool = false
+    pub error: Option<str> = .None
+    pub error_status: u64 = 0
+    pub error_code: str = ""
+    pub busy: bool = false
+    pub detached: bool = false
+    pub window_generation: u64 = 0
+    pub window_close_requests: u64 = 0
+    pub gesture_active: bool = false
+    pub captures_cancelled: u64 = 0
+    pub preview: DevicesSurfacePreview = DevicesSurfacePreview {}
+    priv operation_seq: u64 = 0
+    priv operation_active: bool = false
+    priv inventory_pending: Option<DevicesSurfaceInventoryPending> = .None
+    priv attach_pending: Option<DevicesSurfaceAttachPending> = .None
+    priv retired_attaches: Vec<DevicesSurfaceAttachPending> = []
+    priv action_pending: Option<DevicesSurfaceActionPending> = .None
+    priv inspect_pending: Option<DevicesSurfaceInspectPending> = .None
+    priv stale: Vec<DevicesSurfaceStaleReceipt> = []
+    priv pending_open: Option<DevicesSurfacePendingOpen> = .None
+    priv releases: Vec<DevicesSurfaceReleasePending> = []
+    pub deferred_releases: Vec<DevicesSurfaceDeferredRelease> = []
+    priv start_temp: Option<DevicesSurfaceTempSession> = .None
+    priv frame_token: u64 = 0
+    priv frame_authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    priv frame_session_id: str = ""
+    priv frame_op: u64 = 0
+    priv frame_due_ms: u64 = 0
+    priv pose_token: u64 = 0
+    priv pose_authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    priv pose_session_id: str = ""
+    priv pose_due_ms: u64 = 0
+    priv adopt_token: u64 = 0
+    priv adopt_authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    priv adopt_due_ms: u64 = 0
+    priv starting_due_ms: u64 = 0
+    priv live_stall_ms: u64 = 0
+    priv window_close_pending: u64 = 0
+    priv create_duo_token: u64 = 0
+    priv create_duo_op: u64 = 0
+    priv create_duo_authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+}
+
+/// Create an unmounted workspace for one thread and captured host thread.
+pub fn DevicesSurfaceWorkspace.new(thread_id: str, host_thread: str) -> DevicesSurfaceWorkspace {
+    DevicesSurfaceWorkspace {
+        thread_id: thread_id.clone(),
+        host_thread: host_thread.clone(),
+        preview: DevicesSurfacePreview.new(),
+    }
+}
+
+/// Guard Escape handling by surface identity and provenance, before any DOM
+/// focus decision. Only the current visible surface or its exact openers act.
+priv fn devices_surface_escape_action(
+    key_is_escape: bool,
+    default_prevented: bool,
+    has_target: bool,
+    workspace_thread_matches: bool,
+    surface_active: bool,
+    detached_workspace: bool,
+    target_in_workspace: bool,
+    target_is_opener: bool,
+) -> DevicesSurfaceEscapeAction {
+    if !key_is_escape || default_prevented || !has_target { return .Ignore }
+    if !workspace_thread_matches || (!detached_workspace && !surface_active) { return .Ignore }
+    if !target_in_workspace && !target_is_opener { return .Ignore }
+    if detached_workspace { .Dock } else { .Close }
+}
+
+fn ds_clear_transient(mut w: DevicesSurfaceWorkspace) {
+    w.frame = .None
+    w.inspection = .None
+    w.copied_inspection = false
+    w.tools_open = false
+    w.control_state = .None
+    w.folding_angle = .None
+    w.drag_angle = .None
+    w.confirm_power_off = false
+    w.live_client_status = "idle"
+    w.live_press_button_available = false
+    w.copied_inspection = false
+}
+
+fn ds_perform_begin(mut w: DevicesSurfaceWorkspace) -> u64 {
+    w.operation_seq += 1
+    w.operation_active = true
+    w.busy = true
+    w.error = .None
+    w.error_status = 0
+    w.error_code = ""
+    let pending_action = std.mem.replace(mut w.action_pending, .None)
+    if pending_action is .Some(value) {
+        w.stale.push(DevicesSurfaceStaleReceipt {
+            token: value.token, authority: value.authority.clone(), kind: "action",
+            session_id: value.session_id.clone(), op: value.op,
+        })
+    }
+    let pending_inspect = std.mem.replace(mut w.inspect_pending, .None)
+    if pending_inspect is .Some(value) {
+        w.stale.push(DevicesSurfaceStaleReceipt {
+            token: value.token, authority: value.authority.clone(), kind: "inspect",
+            session_id: value.session_id.clone(), op: value.op,
+        })
+    }
+    w.revision += 1
+    w.operation_seq
+}
+
+fn ds_perform_finish(mut w: DevicesSurfaceWorkspace, op: u64) {
+    if w.operation_active && w.operation_seq == op {
+        w.operation_active = false
+        w.busy = false
+        w.folding_angle = .None
+        w.revision += 1
+    }
+}
+
+/// Report a failure. Permission/ownership refusals clear the local lease.
+pub fn devices_surface_workspace_report(
+    mut w: DevicesSurfaceWorkspace,
+    status: u64,
+    code: str,
+    message: str,
+) {
+    if !w.mounted && !w.detached { return }
+    w.error = .Some(if message.is_empty() {
+        DEVICES_SURFACE_MSG_OPERATION_FAILED.clone()
+    } else { message.clone() })
+    w.error_status = status
+    w.error_code = code.clone()
+    if status == 401 || status == 403 || status == 404 || status == 410 {
+        w.session = .None
+        w.session_authority = DevicesSurfaceAuthority {}
+        w.frame = .None
+        w.inspection = .None
+        w.control_state = .None
+        w.folding_angle = .None
+        w.drag_angle = .None
+        w.confirm_power_off = false
+        w.live_client_status = "idle"
+        w.live_press_button_available = false
+    }
+    w.revision += 1
+}
+
+fn ds_report_receipt(mut w: DevicesSurfaceWorkspace, reply: Receipt) {
+    let status = if reply.code >= 400 { reply.code } else if reply.ok() { 0u64 } else { 502u64 }
+    let message = reply.explanation().to_owned()
+    let code = reply.error.clone()
+    devices_surface_workspace_report(mut w, status, code, message)
+}
+
+priv fn ds_issue_inventory(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    authority: DevicesSurfaceAuthority,
+    op: u64,
+    after_start: bool,
+    start_ok: bool,
+    device_id: str,
+    pending_access: str,
+) -> bool {
+    if !devices_surface_authority_matches(authority, c) { return false }
+    let token = devices_surface_request(mut c, "device-inventory", Command {})
+    if token is .Some(value) {
+        w.inventory_pending = .Some(DevicesSurfaceInventoryPending {
+            token: value, authority: authority.clone(), op,
+            after_start, start_ok,
+            device_id: device_id.clone(), pending_access: pending_access.clone(),
+        })
+        w.revision += 1
+        return true
+    }
+    false
+}

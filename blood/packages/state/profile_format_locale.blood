@@ -1,0 +1,185 @@
+namespace state
+
+// ----- ICU-lite template rendering for catalog keys -----------------------
+
+priv fn profile_plural_category(locale:str, count:u64) -> str {
+    if locale == "ru" || locale == "uk" {
+        let m10 = count % 10u64
+        let m100 = count % 100u64
+        if m10 == 1u64 && m100 != 11u64 { return "one" }
+        if m10 >= 2u64 && m10 <= 4u64 && (m100 < 12u64 || m100 > 14u64) { return "few" }
+        return "many"
+    }
+    if locale == "pl" {
+        if count == 1u64 { return "one" }
+        let m10 = count % 10u64
+        let m100 = count % 100u64
+        if m10 >= 2u64 && m10 <= 4u64 && (m100 < 12u64 || m100 > 14u64) { return "few" }
+        return "many"
+    }
+    if count == 1u64 { return "one" }
+    "other"
+}
+
+priv fn profile_arg(args: Vec<(str,str)>, name:str) -> Option<str> {
+    for (key, value) in args {
+        if key == name { return .Some(value.clone()) }
+    }
+    .None
+}
+
+priv fn profile_matching_brace(text:str, open:u64) -> u64 {
+    let depth = 0u64
+    let i = open
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 123 { depth += 1u64 }
+        else if b == 125 {
+            depth -= 1u64
+            if depth == 0u64 { return i }
+        }
+        i += 1u64
+    }
+    text.len()
+}
+
+priv fn profile_trim_ascii(value:str) -> str {
+    let start = 0u64
+    let end = value.len()
+    while start < end && (value.byte(start) == 32 || value.byte(start) == 9 || value.byte(start) == 10) { start += 1u64 }
+    while end > start && (value.byte(end - 1u64) == 32 || value.byte(end - 1u64) == 9 || value.byte(end - 1u64) == 10) { end -= 1u64 }
+    value[start..end].clone()
+}
+
+priv fn profile_plural_branch(block:str, locale:str, count:u64) -> str {
+    let wanted = profile_plural_category(locale, count)
+    let chosen:Option<str> = .None
+    let fallback:Option<str> = .None
+    let other:Option<str> = .None
+    let many:Option<str> = .None
+    let i = 0u64
+    while i < block.len() {
+        while i < block.len() && (block.byte(i) == 32 || block.byte(i) == 44 || block.byte(i) == 9 || block.byte(i) == 10) { i += 1u64 }
+        if i >= block.len() { break }
+        let start = i
+        while i < block.len() && block.byte(i) != 32 && block.byte(i) != 123 && block.byte(i) != 44 { i += 1u64 }
+        let category = block[start..i].clone()
+        while i < block.len() && (block.byte(i) == 32 || block.byte(i) == 9) { i += 1u64 }
+        if i >= block.len() || block.byte(i) != 123 { break }
+        let close = profile_matching_brace(block, i)
+        if close >= block.len() { break }
+        let body = block[i + 1u64..close].clone()
+        if category == wanted { chosen = .Some(body.clone()) }
+        if category == "other" { other = .Some(body.clone()) }
+        if category == "many" { many = .Some(body.clone()) }
+        if fallback.is_none() { fallback = .Some(body) }
+        i = close + 1u64
+    }
+    let picked = if chosen is .Some(value) { value.clone() }
+        else if other is .Some(value) { value.clone() }
+        else if many is .Some(value) { value.clone() }
+        else if fallback is .Some(value) { value.clone() }
+        else { "" }
+    if picked.is_empty() { return "" }
+    // substitute "#" with the decimal count
+    let result = ""
+    let j = 0u64
+    while j < picked.len() {
+        let after = std.text.next_grapheme(picked, j)
+        if picked.byte(j) == 35u8 { result.push("$count") } else { result.push(picked[j..after]) }
+        j = after
+    }
+    move result
+}
+
+// Render a catalog template with ICU plural blocks, `{name}` placeholders and
+// rich-text tags removed. Unknown placeholders stay visible for diagnosis.
+pub fn profile_render(labels:Catalog, key:str, args:Vec<(str,str)>) -> str {
+    let locale = labels.locale.clone()
+    let template = labels.text(key).to_owned()
+    let substituted = ""
+    let i = 0u64
+    while i < template.len() {
+        let b = template.byte(i)
+        if b == 123u8 {
+            let close = profile_matching_brace(template, i)
+            if close < template.len() {
+                let inside = template[i + 1u64..close]
+                let comma = inside.find(",") ?? inside.len()
+                if comma < inside.len() {
+                    let name = profile_trim_ascii(inside[0..comma])
+                    let rest = profile_trim_ascii(inside[comma + 1u64..inside.len()])
+                    if rest.starts_with("plural,") {
+                        if profile_arg(args, name) is .Some(raw_count) {
+                            let count = std.text.parse_u64(raw_count) ?? 0u64
+                            let block = rest[7u64..rest.len()]
+                            substituted.push(profile_plural_branch(block, locale, count))
+                            i = close + 1u64
+                            continue
+                        }
+                    }
+                }
+                substituted.push("{")
+                substituted.push(inside)
+                substituted.push("}")
+                i = close + 1u64
+                continue
+            }
+        }
+        substituted.push(template[i..std.text.next_grapheme(template, i)])
+        i = std.text.next_grapheme(template, i)
+    }
+    let rendered = ""
+    let j = 0u64
+    while j < substituted.len() {
+        if substituted.byte(j) == 123u8 {
+            let close = profile_matching_brace(substituted, j)
+            if close < substituted.len() {
+                let name = substituted[j + 1u64..close].clone()
+                if profile_arg(args, name) is .Some(value) {
+                    rendered.push(value)
+                    j = close + 1u64
+                    continue
+                }
+            }
+        }
+        rendered.push(substituted[j..std.text.next_grapheme(substituted, j)])
+        j = std.text.next_grapheme(substituted, j)
+    }
+    // Strip rich-text tag markers <0>..</3>.
+    let clean = ""
+    let k = 0u64
+    while k < rendered.len() {
+        if rendered.byte(k) == 60u8 {
+            let end = rendered.find_from(">", k) ?? rendered.len()
+            if end < rendered.len() && end > k && (rendered.byte(k + 1u64) == 47u8 || (rendered.byte(k + 1u64) >= 48u8 && rendered.byte(k + 1u64) <= 57u8)) {
+                k = end + 1u64
+                continue
+            }
+        }
+        let next = std.text.next_grapheme(rendered, k)
+        clean.push(rendered[k..next])
+        k = next
+    }
+    move clean
+}
+
+pub fn profile_days_text(labels:Catalog, days:u64) -> str {
+    let key = if days == 1u64 { "{days} day" } else { "{days} days" }
+    let args:Vec<(str,str)> = [("days", "$days")]
+    profile_render(labels, key, args)
+}
+
+pub fn profile_runs_text(labels:Catalog, runs:u64) -> str {
+    let args:Vec<(str,str)> = if runs == 1u64 { [("count", "1")] } else { [("0", "$runs")] }
+    let key = if runs == 1u64 { "{count} run" } else { "{0} runs" }
+    profile_render(labels, key, args)
+}
+
+pub fn profile_highlights_text(count:u64) -> str {
+    if count == 1u64 { "1 highlight" } else { "$count highlights" }
+}
+
+// ----- Model labels -------------------------------------------------------
+
+// Safe neutral fallback: never infer a vendor from a raw model id.

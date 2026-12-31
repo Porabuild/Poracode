@@ -1,0 +1,189 @@
+namespace state
+
+fn cw_handle_paint_response(mut w: CatalogWalk, ci: u64, job: CatalogWalkJob, code: u64, data: str) -> bool {
+    let kind = job.kind
+    let attempt = job.attempt
+    if job.attempt != w.connections[ci].attempt {
+        cw_paint_finish(mut w, ci, kind, attempt)
+        return false
+    }
+    if cw_refresh_requested(w.connections[ci], kind) {
+        cw_paint_finish(mut w, ci, kind, attempt)
+        return false
+    }
+    if code != 200 {
+        cw_paint_recovery_failed(mut w, ci, kind)
+        cw_paint_finish(mut w, ci, kind, attempt)
+        return true
+    }
+    let cursor_provided = !job.cursor.is_empty()
+    let info_result: Option<protocol.CatalogWalkListInfo> = if kind == .Threads {
+        try protocol.catalog_walk_thread_envelope(data, "page", false, job.cursor)
+    } else {
+        try protocol.catalog_walk_project_envelope(data, "page", job.cursor)
+    }
+    let .Some(info) = info_result else {
+        let echo_code = cw_echo_code(data)
+        cw_report_protocol(mut w, ci, kind, echo_code, true)
+        cw_paint_recovery_failed(mut w, ci, kind)
+        cw_paint_finish(mut w, ci, kind, attempt)
+        return true
+    }
+    let _ = cursor_provided
+    if kind == .Threads {
+        let parsed: Option<Vec<Thread>> = try cw_parse_thread_rows(data)
+        let .Some(rows) = parsed else {
+            cw_report_protocol(mut w, ci, .Threads, "bounded_response_invalid", true)
+            cw_paint_recovery_failed(mut w, ci, .Threads)
+            cw_paint_finish(mut w, ci, .Threads, attempt)
+            return true
+        }
+        let ids = catalog_walk_thread_ids(rows)
+        cw_commit_thread_page(mut w, ci, rows, job.guard_seq)
+        if job.cursor.is_empty() {
+            let generation = w.order_generation(w.connections[ci].key.clone(), .Threads)
+            w.connections[ci].threads_paint = .Some(CatalogWalkPaint {
+                cursor: info.next.clone(), proof: true, attempt, generation, ordered_ids: ids
+            })
+        } else if w.connections[ci].threads_paint is .Some(paint_view) {
+            let next_paint = paint_view.clone()
+            next_paint.cursor = info.next.clone()
+            next_paint.proof = true
+            for i in 0..ids.len() { next_paint.ordered_ids.push(ids[i].clone()) }
+            w.connections[ci].threads_paint = .Some(next_paint)
+        } else {
+            let generation = w.order_generation(w.connections[ci].key.clone(), .Threads)
+            w.connections[ci].threads_paint = .Some(CatalogWalkPaint {
+                cursor: info.next.clone(), proof: true, attempt, generation, ordered_ids: ids
+            })
+        }
+        cw_paint_step(mut w, ci, .Threads, attempt)
+        return true
+    }
+    let parsed: Option<Vec<Project>> = try cw_parse_project_rows(data)
+    let .Some(rows) = parsed else {
+        cw_report_protocol(mut w, ci, .Projects, "bounded_response_invalid", true)
+        cw_paint_recovery_failed(mut w, ci, .Projects)
+        cw_paint_finish(mut w, ci, .Projects, attempt)
+        return true
+    }
+    let ids = catalog_walk_project_ids(rows)
+    cw_commit_project_page(mut w, ci, rows)
+    if job.cursor.is_empty() {
+        let generation = w.order_generation(w.connections[ci].key.clone(), .Projects)
+        w.connections[ci].projects_paint = .Some(CatalogWalkPaint {
+            cursor: info.next.clone(), proof: false, attempt, generation, ordered_ids: ids
+        })
+    } else if w.connections[ci].projects_paint is .Some(paint_view) {
+        let next_paint = paint_view.clone()
+        next_paint.cursor = info.next.clone()
+        next_paint.proof = false
+        for i in 0..ids.len() { next_paint.ordered_ids.push(ids[i].clone()) }
+        w.connections[ci].projects_paint = .Some(next_paint)
+    } else {
+        let generation = w.order_generation(w.connections[ci].key.clone(), .Projects)
+        w.connections[ci].projects_paint = .Some(CatalogWalkPaint {
+            cursor: info.next.clone(), proof: false, attempt, generation, ordered_ids: ids
+        })
+    }
+    cw_paint_step(mut w, ci, .Projects, attempt)
+    true
+}
+
+fn cw_handle_shell_response(mut w: CatalogWalk, ci: u64, job: CatalogWalkJob, code: u64, data: str, transport_message: str) -> bool {
+    let key = w.connections[ci].key.clone()
+    if w.connections[ci].shell_job != job.id { return false }
+    w.connections[ci].shell_job = 0
+    if code == 0 {
+        w.connections[ci].status = "error"
+        w.connections[ci].message = transport_message.clone()
+        w.connections[ci].status_history.push(transport_message.clone())
+        return true
+    }
+    if code != 200 {
+        w.connections[ci].status = "error"
+        w.connections[ci].message = CATALOG_WALK_ERROR_MESSAGE
+        w.connections[ci].status_history.push(CATALOG_WALK_ERROR_MESSAGE.clone())
+        return true
+    }
+    let envelope: Option<protocol.CatalogWalkShellInfo> = try protocol.catalog_walk_shell_envelope(data)
+    let .Some(page) = envelope else {
+        cw_report_protocol(mut w, ci, .Threads, "bounded_response_invalid", false)
+        return true
+    }
+    if !page.reads_present {
+        if !page.threads_next.is_empty() || !page.projects_next.is_empty() {
+            cw_report_protocol(mut w, ci, .Threads, "reads_echo_mismatch", false)
+            return true
+        }
+        return cw_install_legacy_rows(mut w, key, data)
+    }
+    if page.reads != protocol.CATALOG_WALK_READS {
+        cw_report_protocol(mut w, ci, .Threads, "reads_echo_mismatch", false)
+        return true
+    }
+    if !page.threads_next.is_empty() && !protocol.catalog_walk_valid_paint_cursor(page.threads_next, true) {
+        cw_report_protocol(mut w, ci, .Threads, "bounded_response_invalid", false)
+        return true
+    }
+    if !page.projects_next.is_empty() && !protocol.catalog_walk_valid_paint_cursor(page.projects_next, false) {
+        cw_report_protocol(mut w, ci, .Threads, "bounded_response_invalid", false)
+        return true
+    }
+    let threads: Option<Vec<Thread>> = try cw_parse_thread_rows(data)
+    let projects: Option<Vec<Project>> = try cw_parse_project_rows(data)
+    if threads.is_none() || projects.is_none() {
+        cw_report_protocol(mut w, ci, .Threads, "bounded_response_invalid", false)
+        return true
+    }
+    cw_clear_legacy(mut w, key)
+    cw_install_shell_data(mut w, key, data, job.removal_mark, page.snapshot_seq)
+}
+
+pub fn CatalogWalk.complete_request(mut w: CatalogWalk, id: u64, code: u64, data: str) -> bool {
+    let job_option = cw_remove_job(mut w, id)
+    let .Some(job) = job_option else { return false }
+    cw_remove_outbox(mut w, id)
+    let .Some(ci) = cw_conn_index(w, job.connection) else { return false }
+    match job.purpose {
+        .Shell => cw_handle_shell_response(mut w, ci, job, code, data, "")
+        .Paint => cw_handle_paint_response(mut w, ci, job, code, data)
+        .Inventory => cw_handle_inventory_response(mut w, ci, job, code, data)
+        .Membership => cw_handle_membership_response(mut w, ci, job, code, data)
+    }
+}
+
+/// Cancel an in-flight or queued request without treating it as a transport
+/// failure for the consumer. Used on epoch/authority retirements.
+pub fn CatalogWalk.cancel_request(mut w: CatalogWalk, id: u64) -> bool {
+    let job_option = cw_remove_job(mut w, id)
+    let .Some(job) = job_option else { return false }
+    cw_remove_outbox(mut w, id)
+    let .Some(ci) = cw_conn_index(w, job.connection) else { return false }
+    match job.purpose {
+        .Shell => {
+            if w.connections[ci].shell_job == job.id { w.connections[ci].shell_job = 0 }
+        }
+        .Paint => cw_paint_finish(mut w, ci, job.kind, job.attempt),
+        .Inventory => {
+            if job.kind == .Threads { w.connections[ci].pending_threads = true }
+            else { w.connections[ci].pending_projects = true }
+            cw_inventory_finish(mut w, ci, job.kind, job.attempt, false)
+        }
+        .Membership => cw_finish_gate(mut w, ci, job.kind, job.attempt)
+    }
+    true
+}
+
+pub fn CatalogWalk.fail_request(mut w: CatalogWalk, id: u64, message: str) -> bool {
+    let job_option = cw_remove_job(mut w, id)
+    let .Some(job) = job_option else { return false }
+    cw_remove_outbox(mut w, id)
+    let .Some(ci) = cw_conn_index(w, job.connection) else { return false }
+    match job.purpose {
+        .Shell => cw_handle_shell_response(mut w, ci, job, 0, "", message),
+        .Paint => cw_handle_paint_response(mut w, ci, job, 503, ""),
+        .Inventory => cw_handle_inventory_response(mut w, ci, job, 503, ""),
+        .Membership => cw_handle_membership_response(mut w, ci, job, 503, "")
+    }
+}

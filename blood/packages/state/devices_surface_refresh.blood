@@ -1,0 +1,280 @@
+namespace state
+
+fn ds_poll_inspect(mut w: DevicesSurfaceWorkspace, mut c: Connection) {
+    let pending = std.mem.replace(mut w.inspect_pending, .None)
+    if pending is .Some(item) {
+        let found = c.receipt(item.token)
+        if found is .None {
+            w.inspect_pending = .Some(item)
+        } else if found is .Some(reply) {
+            let current = w.mounted && item.op == w.operation_seq &&
+                devices_surface_authority_matches(item.authority, c)
+            if current {
+                if reply.ok() {
+                    let parsed = protocol.devices_surface_inspection(reply.data) catch { std.json.Bad { .. } => .None }
+                    if parsed is .Some(value) {
+                        w.inspection = .Some(value)
+                        w.copied_inspection = false
+                        w.revision += 1
+                    } else {
+                        devices_surface_workspace_report(
+                            mut w, 502, "invalid-response", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+                        )
+                    }
+                } else {
+                    ds_report_receipt(mut w, reply)
+                }
+                ds_perform_finish(mut w, item.op)
+            }
+        }
+    }
+}
+
+fn ds_poll_frame(mut w: DevicesSurfaceWorkspace, mut c: Connection, now_ms: u64) {
+    if w.frame_token == 0 { return }
+    let found = c.receipt(w.frame_token)
+    if found is .None { return }
+    let token = w.frame_token
+    w.frame_token = 0
+    let authority = w.frame_authority.clone()
+    let session_id = w.frame_session_id.clone()
+    let op = w.frame_op
+    w.frame_op = 0
+    let _ = token
+    let current_session = match w.session {
+        .Some(session) => session.id == session_id
+        .None => false
+    }
+    if found is .Some(reply) {
+        if w.mounted && devices_surface_authority_matches(authority, c) && current_session {
+            if reply.ok() {
+                let parsed = protocol.devices_surface_frame(reply.data) catch { std.json.Bad { .. } => .None }
+                if parsed is .Some(value) {
+                    w.frame = .Some(value)
+                    w.error = .None
+                    w.error_status = 0
+                    w.error_code = ""
+                    w.revision += 1
+                } else {
+                    devices_surface_workspace_report(
+                        mut w, 502, "invalid-response", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+                    )
+                }
+            } else {
+                ds_report_receipt(mut w, reply)
+            }
+        }
+    }
+    if w.mounted && w.visible && !w.paused {
+        w.frame_due_ms = now_ms + DEVICES_SURFACE_FRAME_INTERVAL_MS
+    } else {
+        w.frame_due_ms = 0
+    }
+    if op != 0 && op == w.operation_seq { ds_perform_finish(mut w, op) }
+}
+
+fn ds_poll_pose(mut w: DevicesSurfaceWorkspace, mut c: Connection, now_ms: u64) {
+    if w.pose_token == 0 { return }
+    let found = c.receipt(w.pose_token)
+    if found is .None { return }
+    w.pose_token = 0
+    let authority = w.pose_authority.clone()
+    let session_id = w.pose_session_id.clone()
+    let same_session = match w.session {
+        .Some(session) => session.id == session_id
+        .None => false
+    }
+    if found is .Some(reply) {
+        if w.mounted && same_session && devices_surface_authority_matches(authority, c) && reply.ok() {
+            let parsed = protocol.devices_surface_action_result(reply.data) catch { std.json.Bad { .. } => .None }
+            if parsed is .Some(result) {
+                if result.controls is .Some(controls) {
+                    let update = protocol.devices_surface_merge_pose(w.control_state, controls)
+                    w.control_state = .Some(update.state.clone())
+                    if update.display_switched && !devices_surface_workspace_wants_live(w) {
+                        w.frame = .None
+                    }
+                    w.revision += 1
+                }
+            }
+        }
+    }
+    let pose_ready = w.mounted && !w.paused && w.visible && same_session
+    if pose_ready {
+        w.pose_due_ms = now_ms + DEVICES_SURFACE_POSE_INTERVAL_MS
+    } else {
+        w.pose_due_ms = 0
+    }
+}
+
+fn ds_poll_adopt(mut w: DevicesSurfaceWorkspace, mut c: Connection, now_ms: u64) {
+    if w.adopt_token == 0 { return }
+    let found = c.receipt(w.adopt_token)
+    if found is .None { return }
+    let token = w.adopt_token
+    w.adopt_token = 0
+    let authority = w.adopt_authority.clone()
+    let _ = token
+    w.revision += 1
+    if found is .Some(reply) {
+        if w.mounted && reply.ok() {
+            let parsed = protocol.devices_surface_adopted_session(reply.data) catch { std.json.Bad { .. } => .None }
+            if parsed is .Some(adopted) {
+                if adopted.session is .Some(session) {
+                    if w.session is .Some(_) {
+                        let _ = ds_release_session(mut w, mut c, authority, session.id);
+                    } else if devices_surface_authority_matches(authority, c) {
+                        w.session = .Some(session.clone())
+                        w.session_authority = authority.clone()
+                        w.snapshot_mode = false
+                        w.frame_due_ms = 0
+                        w.pose_due_ms = 0
+                        w.live_client_status = "idle"
+                        w.revision += 1
+                    } else {
+                        let _ = ds_release_session(mut w, mut c, authority, session.id);
+                    }
+                }
+            }
+        }
+    }
+    if w.session.is_none() {
+        w.adopt_due_ms = now_ms + DEVICES_SURFACE_POLL_INTERVAL_MS
+    } else {
+        w.adopt_due_ms = 0
+    }
+}
+
+fn ds_poll_preview(mut w: DevicesSurfaceWorkspace, mut c: Connection, now_ms: u64) {
+    let preview_before = w.preview.revision
+    let live_requested = devices_surface_workspace_live_requested(w)
+    let _ = devices_surface_preview_sync(
+        mut w.preview, mut c, w.thread_id.clone(), w.host_thread.clone(),
+        w.session.clone(), live_requested, w.capabilities.clone(), now_ms,
+    );
+    let pre_state = devices_surface_preview_state(w.preview)
+    let pre_error = devices_surface_preview_error(w.preview)
+    if live_requested && pre_error.is_none() && pre_state is .Some(_) {
+        if w.live_client_status == "error" {
+            let _ = devices_surface_preview_fail_media(mut w.preview, mut c, now_ms);
+        } else if w.live_client_status != "streaming" && w.live_stall_ms != 0 &&
+            now_ms >= w.live_stall_ms {
+            let _ = devices_surface_preview_fail_media(mut w.preview, mut c, now_ms);
+            w.live_stall_ms = 0
+        }
+    }
+    let _ = devices_surface_preview_poll(mut w.preview, mut c, now_ms);
+    if w.preview.revision != preview_before { w.revision += 1 }
+    let denied = devices_surface_preview_take_denied(mut w.preview);
+    for event in denied {
+        let matches = match w.session {
+            .Some(session) => session.id == event.session_id
+            .None => false
+        }
+        if w.mounted && matches {
+            devices_surface_workspace_report(
+                mut w, event.status, event.code, event.message,
+            )
+        }
+    }
+    let live_requested_now = devices_surface_workspace_live_requested(w)
+    let live_error = devices_surface_preview_error(w.preview)
+    if !live_requested_now || live_error is .Some(_) {
+        if w.live_stall_ms != 0 { w.live_stall_ms = 0; w.revision += 1 }
+        return
+    }
+    let live_state = devices_surface_preview_state(w.preview)
+    let has_live = live_state is .Some(_)
+    if has_live && w.live_client_status == "error" {
+        let _ = devices_surface_preview_fail_media(mut w.preview, mut c, now_ms);
+        if w.live_stall_ms != 0 { w.live_stall_ms = 0; w.revision += 1 }
+    } else if has_live && w.live_client_status == "streaming" {
+        if w.live_stall_ms != 0 { w.live_stall_ms = 0; w.revision += 1 }
+    } else {
+        if w.live_stall_ms == 0 {
+            w.live_stall_ms = now_ms + DEVICES_SURFACE_LIVE_STALL_MS
+            w.revision += 1
+        } else if now_ms >= w.live_stall_ms {
+            let failed = devices_surface_preview_fail_media(mut w.preview, mut c, now_ms)
+            if failed {
+                w.live_stall_ms = 0
+            } else {
+                w.live_stall_ms = now_ms + DEVICES_SURFACE_LIVE_STALL_MS
+            }
+            w.revision += 1
+        }
+    }
+}
+
+fn ds_poll_pending_open(mut w: DevicesSurfaceWorkspace, mut c: Connection, now_ms: u64) {
+    if w.session.is_some() || w.busy || w.paused || !w.visible || w.pending_open.is_none() { return }
+    let pending = std.mem.replace(mut w.pending_open, .None)
+    let .Some(item) = pending else { return }
+    let .Some(inventory) = w.inventory else {
+        w.pending_open = .Some(item)
+        return
+    }
+    let target: Option<protocol.DeviceTarget> = .None
+    for entry in inventory.devices {
+        if entry.id == item.device_id { target = .Some(entry.clone()); break }
+    }
+    let .Some(device) = target else { return }
+    if device.state != "running" {
+        w.pending_open = .Some(item)
+        return
+    }
+    let _ = devices_surface_workspace_open_device(
+        mut w, mut c, item.device_id.clone(), item.access.clone(), now_ms,
+    );
+}
+
+fn ds_poll_capture_schedule(mut w: DevicesSurfaceWorkspace, mut c: Connection, now_ms: u64) {
+    if !w.mounted || w.paused || !w.visible || w.session.is_none() ||
+        devices_surface_workspace_wants_live(w) {
+        w.frame_due_ms = 0
+        return
+    }
+    if w.frame_token != 0 { return }
+    if w.frame_due_ms == 0 { w.frame_due_ms = now_ms }
+    if now_ms < w.frame_due_ms { return }
+    if w.gesture_active {
+        w.frame_due_ms = now_ms + DEVICES_SURFACE_FRAME_INTERVAL_MS
+        return
+    }
+    let .Some(session) = w.session else { return }
+    let authority = w.session_authority.clone()
+    let issued = ds_issue_frame(mut w, mut c, authority, session.id.clone(), 0)
+    w.frame_due_ms = now_ms + DEVICES_SURFACE_FRAME_INTERVAL_MS
+    let _ = issued
+}
+
+fn ds_poll_pose_schedule(mut w: DevicesSurfaceWorkspace, mut c: Connection, now_ms: u64) {
+    if !w.mounted || w.paused || !w.visible || w.pose_token != 0 {
+        return
+    }
+    let .Some(session) = w.session else {
+        w.pose_due_ms = 0
+        return
+    }
+    let can = session.access == "control" && ds_session_has(session, "fold") && ds_session_has(session, "read")
+    if !can {
+        w.pose_due_ms = 0
+        return
+    }
+    if w.pose_due_ms == 0 { w.pose_due_ms = now_ms }
+    if now_ms < w.pose_due_ms { return }
+    let path = protocol.devices_surface_action_path(w.session_authority.host_thread, session.id) ?? ""
+    let body = protocol.devices_surface_action_json(.Control { version: 1, control: .Read }) ?? ""
+    let token: Option<u64> = if path.is_empty() || body.is_empty() { .None } else {
+        devices_surface_request(mut c, "device-action", Command { path, body })
+    }
+    if token is .Some(value) {
+        w.pose_token = value
+        w.pose_authority = w.session_authority.clone()
+        w.pose_session_id = session.id.clone()
+        w.pose_due_ms = now_ms + DEVICES_SURFACE_POSE_INTERVAL_MS
+        w.revision += 1
+    } else {
+        w.pose_due_ms = now_ms + DEVICES_SURFACE_POSE_INTERVAL_MS
+    }
+}

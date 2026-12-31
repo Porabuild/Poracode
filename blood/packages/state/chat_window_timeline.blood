@@ -1,0 +1,367 @@
+namespace state
+
+/// One rendered chat timeline row: an individual item, a collapsed tool-call
+/// group or a sequential image mosaic.
+@derive(Eq)
+pub struct ChatWindowTimelineEntry {
+    pub kind: str = "item"
+    pub id: str = ""
+    pub item_ids: Vec<str> = []
+}
+
+/// Result of one visible-item-id selection with cache identity metadata.
+pub struct ChatWindowItemIdsSelection {
+    pub ids: Vec<str> = []
+    pub identity: u64 = 0
+    pub reused_previous: bool = false
+    pub stable_prefix_length: u64 = 0
+    pub source_indices: Vec<u64> = []
+    pub full_rebuild: bool = false
+}
+
+/// Result of one timeline-entry selection. `entry_identities` is parallel to
+/// `entries` and records which rows were kept in place by an incremental tail
+/// rebuild; `identity` identifies the entries array itself.
+pub struct ChatWindowTimelineSelection {
+    pub entries: Vec<ChatWindowTimelineEntry> = []
+    pub entry_identities: Vec<u64> = []
+    pub identity: u64 = 0
+    pub reused_previous: bool = false
+    pub full_rebuild: bool = false
+    pub incremental: bool = false
+    pub reused_prefix_entries: u64 = 0
+}
+
+/// Result of one user-attachment image path selection.
+pub struct ChatWindowAttachmentSelection {
+    pub paths: Vec<str> = []
+    pub identity: u64 = 0
+    pub reused_previous: bool = false
+}
+
+/// Result of one child-item-id selection.
+pub struct ChatWindowChildIdsSelection {
+    pub ids: Vec<str> = []
+    pub identity: u64 = 0
+    pub reused_previous: bool = false
+}
+
+priv struct ChatWindowVisibleCacheEntry {
+    source_token: u64 = 0
+    source_ids: Vec<str> = []
+    structural_version: u64 = 0
+    ids: Vec<str> = []
+    source_indices: Vec<u64> = []
+    identity: u64 = 0
+    stable_prefix_length: u64 = 0
+    full_rebuild: bool = true
+}
+
+priv struct ChatWindowTimelineCacheEntry {
+    visible_identity: u64 = 0
+    visible_len: u64 = 0
+    structural_version: u64 = 0
+    attachment_identity: u64 = 0
+    entries: Vec<ChatWindowTimelineEntry> = []
+    entry_identities: Vec<u64> = []
+    entry_start_indices: Vec<u64> = []
+    child_parent_ids: Vec<str> = []
+    identity: u64 = 0
+}
+
+priv struct ChatWindowAttachmentCacheEntry {
+    source_token: u64 = 0
+    structural_version: u64 = 0
+    paths: Vec<str> = []
+    identity: u64 = 0
+}
+
+priv struct ChatWindowChildIdsCacheEntry {
+    source_token: u64 = 0
+    structural_version: u64 = 0
+    ids: Vec<str> = []
+    identity: u64 = 0
+}
+
+priv struct ChatWindowChildTimelineCacheEntry {
+    child_ids_identity: u64 = 0
+    structural_version: u64 = 0
+    attachment_identity: u64 = 0
+    entries: Vec<ChatWindowTimelineEntry> = []
+    entry_identities: Vec<u64> = []
+    identity: u64 = 0
+}
+
+/// Caches for the timeline, child-timeline and attachment selectors. Cache
+/// hits preserve result/entry identities so virtualized rows do not remount on
+/// content-only updates.
+pub struct ChatWindowTimelineCache {
+    priv visibles: Map<str, ChatWindowVisibleCacheEntry> = Map.new<str, ChatWindowVisibleCacheEntry>()
+    priv timelines: Map<str, ChatWindowTimelineCacheEntry> = Map.new<str, ChatWindowTimelineCacheEntry>()
+    priv attachments: Map<str, ChatWindowAttachmentCacheEntry> = Map.new<str, ChatWindowAttachmentCacheEntry>()
+    priv child_ids: Map<str, ChatWindowChildIdsCacheEntry> = Map.new<str, ChatWindowChildIdsCacheEntry>()
+    priv child_timelines: Map<str, ChatWindowChildTimelineCacheEntry> = Map.new<str, ChatWindowChildTimelineCacheEntry>()
+    priv next_identity: u64 = 1
+}
+
+pub fn ChatWindowTimelineCache.new() -> ChatWindowTimelineCache {
+    ChatWindowTimelineCache {}
+}
+
+priv fn chat_window_next_identity(mut cache: ChatWindowTimelineCache) -> u64 {
+    let value = cache.next_identity
+    cache.next_identity += 1
+    value
+}
+
+priv fn chat_window_timeline_key(thread_id: str, suffix: str) -> str {
+    "${thread_id}\n${suffix}"
+}
+
+priv fn chat_window_hidden_suffix(hidden: Option<str>) -> str {
+    match hidden {
+        .Some(id) => id.clone(),
+        .None => ""
+    }
+}
+
+priv fn chat_window_hidden_matches(hidden: Option<str>, item_id: str) -> bool {
+    match hidden {
+        .Some(id) => id == item_id,
+        .None => false
+    }
+}
+
+/// Structural hint item ids for the current thread version, or none when no
+/// matching hint exists or the hint's item set is unknown (`null`).
+pub fn chat_window_hint_ids(store: ChatWindowStore, thread_id: str, version: u64) -> Option<Vec<str>> {
+    let .Some(thread) = store.threads.get_view(thread_id) else { return .None }
+    let hint_opt = thread.structural_hint.clone()
+    let .Some(hint) = hint_opt else { return .None }
+    if hint.version != version { return .None }
+    match hint.item_ids {
+        .Some(ids) => .Some(ids),
+        .None => .None
+    }
+}
+
+priv fn chat_window_lower_bound(values: [u64], target: u64) -> u64 {
+    let low = 0u64
+    let high = values.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if values[middle] < target { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+priv fn chat_window_take_id(mut values: Vec<str>, needle: str) -> bool {
+    for i in 0..values.len() {
+        if values[i] == needle {
+            let _ = values.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+priv fn chat_window_find_incremental_tail_start(
+    previous_item_ids: [str],
+    item_ids: [str],
+    changed_ids: [str],
+) -> Option<u64> {
+    if changed_ids.is_empty() || changed_ids.len() > 128 { return .None }
+    let remaining: Vec<str> = []
+    for id in changed_ids { remaining.push(id.clone()) }
+    let earliest: Option<u64> = .None
+    let current_start = if item_ids.len() > 128 { item_ids.len() - 128 } else { 0 }
+    let index = item_ids.len()
+    while index > current_start && !remaining.is_empty() {
+        index -= 1
+        let id = item_ids[index].clone()
+        if chat_window_take_id(mut remaining, id) {
+            earliest = match earliest {
+                .Some(found) => .Some(std.num.min(found, index)),
+                .None => .Some(index)
+            }
+        }
+    }
+    let previous_start = if previous_item_ids.len() > 128 { previous_item_ids.len() - 128 } else { 0 }
+    let previous_index = previous_item_ids.len()
+    while previous_index > previous_start && !remaining.is_empty() {
+        previous_index -= 1
+        let id = previous_item_ids[previous_index].clone()
+        if chat_window_take_id(mut remaining, id) {
+            earliest = match earliest {
+                .Some(found) => .Some(std.num.min(found, previous_index)),
+                .None => .Some(previous_index)
+            }
+        }
+    }
+    if !remaining.is_empty() { return .None }
+    let .Some(found) = earliest else { return .None }
+    if found > 0 && found <= previous_item_ids.len() && found <= item_ids.len() &&
+        previous_item_ids[found - 1] != item_ids[found - 1] { return .None }
+    .Some(std.num.min(found, item_ids.len()))
+}
+
+/// Visible top-level runtime item ids, incrementally updated only across the
+/// live tail when the structural hint covers the change; otherwise a full
+/// projection is rebuilt.
+pub fn ChatWindowTimelineCache.visible_item_ids(
+    mut cache: ChatWindowTimelineCache,
+    store: ChatWindowStore,
+    thread_id: str,
+    hidden: Option<str>,
+) -> ChatWindowItemIdsSelection {
+    let .Some(thread) = store.threads.get_view(thread_id) else {
+        return ChatWindowItemIdsSelection {}
+    }
+    if thread.item_ids.is_empty() { return ChatWindowItemIdsSelection {} }
+    let key = chat_window_timeline_key(thread_id, chat_window_hidden_suffix(hidden))
+    let version = thread.structural_version
+    let source_token = thread.item_ids_identity
+    let hit = match cache.visibles.get_view(key) {
+        .Some(entry) => entry.source_token == source_token && entry.structural_version == version,
+        .None => false
+    }
+    if hit {
+        let .Some(entry) = cache.visibles.get_cloned(key.clone()) else {
+            return ChatWindowItemIdsSelection {}
+        }
+        return ChatWindowItemIdsSelection {
+            ids: entry.ids.clone(),
+            identity: entry.identity,
+            reused_previous: true,
+            stable_prefix_length: entry.stable_prefix_length,
+            source_indices: entry.source_indices.clone(),
+            full_rebuild: false
+        }
+    }
+
+    let tail_start: Option<u64> = .None
+    let has_previous = match cache.visibles.get_view(key) {
+        .Some(entry) => entry.structural_version + 1 == version,
+        .None => false
+    }
+    if has_previous {
+        let .Some(previous) = cache.visibles.get_view(key) else { return ChatWindowItemIdsSelection {} }
+        match chat_window_hint_ids(store, thread_id, version) {
+            .Some(changed) => {
+                tail_start = chat_window_find_incremental_tail_start(
+                    previous.source_ids.view_of(),
+                    thread.item_ids.view_of(),
+                    changed.view_of()
+                )
+            }
+            .None => {}
+        }
+    }
+
+    let ids: Vec<str> = []
+    let source_indices: Vec<u64> = []
+    let stable_prefix_length = 0u64
+    let full_rebuild = true
+    if tail_start is .Some(start) {
+        let .Some(entry) = cache.visibles.get_cloned(key.clone()) else { return ChatWindowItemIdsSelection {} }
+        stable_prefix_length = chat_window_lower_bound(entry.source_indices.view_of(), start)
+        for i in 0..stable_prefix_length {
+            ids.push(entry.ids[i].clone())
+            source_indices.push(entry.source_indices[i])
+        }
+        for index in start..thread.item_ids.len() {
+            let item_id = thread.item_ids[index]
+            if chat_window_hidden_matches(hidden, item_id) { continue }
+            if thread.items.get_cloned(item_id) is .Some(item) {
+                if !item.parent_item_id.is_empty() || !chat_window_item_visible(item) { continue }
+            }
+            ids.push(item_id.clone())
+            source_indices.push(index)
+        }
+        full_rebuild = false
+    } else {
+        for index in 0..thread.item_ids.len() {
+            let item_id = thread.item_ids[index]
+            if chat_window_hidden_matches(hidden, item_id) { continue }
+            if thread.items.get_cloned(item_id) is .Some(item) {
+                if !item.parent_item_id.is_empty() || !chat_window_item_visible(item) { continue }
+            }
+            ids.push(item_id.clone())
+            source_indices.push(index)
+        }
+    }
+    let identity = chat_window_next_identity(mut cache)
+    let source_ids: Vec<str> = []
+    for id in thread.item_ids { source_ids.push(id.clone()) }
+    if cache.visibles.len() > 500 { cache.visibles.clear() }
+    cache.visibles.insert(key, ChatWindowVisibleCacheEntry {
+        source_token: source_token,
+        source_ids: source_ids,
+        structural_version: version,
+        ids: ids.clone(),
+        source_indices: source_indices.clone(),
+        identity: identity,
+        stable_prefix_length: stable_prefix_length,
+        full_rebuild: full_rebuild
+    })
+    ChatWindowItemIdsSelection {
+        ids: ids,
+        identity: identity,
+        reused_previous: false,
+        stable_prefix_length: stable_prefix_length,
+        source_indices: source_indices,
+        full_rebuild: full_rebuild
+    }
+}
+
+/// Scroll anchor key for the last visible top-level row, encoding id, growing
+/// stream length and lifecycle state.
+pub fn chat_window_scroll_anchor(store: ChatWindowStore, thread_id: str) -> str {
+    let .Some(thread) = store.threads.get_view(thread_id) else { return "" }
+    if thread.item_ids.is_empty() { return "" }
+    let last_id: Option<str> = .None
+    let index = thread.item_ids.len()
+    while index > 0 {
+        index -= 1
+        let id = thread.item_ids[index]
+        let item = thread.items.get_cloned(id)
+        if item is .Some(value) {
+            if !value.parent_item_id.is_empty() { continue }
+            if !chat_window_item_visible(value) { continue }
+        }
+        last_id = .Some(id.clone())
+        break
+    }
+    let .Some(found_id) = last_id else { return "" }
+    let .Some(item) = thread.items.get_cloned(found_id) else { return "" }
+    "${item.id}:${chat_window_growing_stream_length(item)}:${item.state}"
+}
+
+/// Clear all cached selections for one thread.
+pub fn ChatWindowTimelineCache.clear_thread(
+    mut cache: ChatWindowTimelineCache,
+    thread_id: str,
+) {
+    let prefix = "${thread_id}\n"
+    let visible_keys: Vec<str> = []
+    for key in cache.visibles.keys_view() { visible_keys.push(key.clone()) }
+    for key in visible_keys {
+        if key.starts_with(prefix) { let _ = cache.visibles.remove(key) }
+    }
+    let timeline_keys: Vec<str> = []
+    for key in cache.timelines.keys_view() { timeline_keys.push(key.clone()) }
+    for key in timeline_keys {
+        if key.starts_with(prefix) { let _ = cache.timelines.remove(key) }
+    }
+    let child_keys: Vec<str> = []
+    for key in cache.child_ids.keys_view() { child_keys.push(key.clone()) }
+    for key in child_keys {
+        if key.starts_with(prefix) { let _ = cache.child_ids.remove(key) }
+    }
+    let child_timeline_keys: Vec<str> = []
+    for key in cache.child_timelines.keys_view() { child_timeline_keys.push(key.clone()) }
+    for key in child_timeline_keys {
+        if key.starts_with(prefix) { let _ = cache.child_timelines.remove(key) }
+    }
+    if cache.attachments.contains(thread_id) { let _ = cache.attachments.remove(thread_id) }
+}

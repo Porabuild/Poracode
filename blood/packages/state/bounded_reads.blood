@@ -1,0 +1,231 @@
+/// Bounded thread-history state: continuation metadata, lossless completed
+/// turn pages, snapshot overlap and arbitration, history notices, and the
+/// canonical item/turn request continuations. Every request goes through
+/// `Connection.request_json` and its stable receipt; tails and notices are
+/// fenced by the captured connection authority and server event epoch.
+namespace state
+
+pub const BOUNDED_HISTORY_TAIL_PAGE_LIMIT: u64 = 200
+
+pub const BOUNDED_HISTORY_ITEMS_PAGE_LIMIT: u64 = 500
+
+pub const BOUNDED_HISTORY_TIMELINE_ENTRIES: u64 = 40
+
+pub const BOUNDED_HISTORY_MAX_TAILS: u64 = 256
+
+pub const BOUNDED_HISTORY_WINDOW: u64 = 8
+
+pub const BOUNDED_HISTORY_WINDOW_LIMIT: u64 = 17
+
+pub const BOUNDED_HISTORY_RETRY_DELAY_1_MS: u64 = 250
+
+pub const BOUNDED_HISTORY_RETRY_DELAY_2_MS: u64 = 500
+
+@derive(Copy)
+pub struct BoundedHistoryRetry {
+    pub attempts: u64 = 0
+    pub due_ms: Option<u64> = .None
+}
+
+/// Caller-supplied arbitration for one open snapshot. Held runtime frames
+/// were received behind the read but not applied to its transcript, so only
+/// applied watermarks make the transcript stale. Metadata stays stale unless
+/// the watermark itself is current.
+@derive(Copy)
+pub struct BoundedOpenArbitration {
+    pub last_seen_event_seq: Option<u64> = .None
+    pub runtime_frames_held: bool = false
+    pub thread_launching: bool = false
+}
+
+pub struct CompletedTurnRecord {
+    pub started_at: i64
+    pub ended_at: i64
+    pub anchor: Option<str> = .None
+}
+
+pub struct TurnMerge {
+    pub turns: Vec<CompletedTurnRecord> = []
+    pub changed: bool = false
+}
+
+pub struct BoundedHistoryTail {
+    pub id: u64 = 0
+    pub owner: CatalogAuthority
+    pub origin: str = ""
+    pub view_thread_id: str = ""
+    pub thread_id: str = ""
+    pub cursor: Option<str> = .None
+    pub proof_reads: str = ""
+    pub snapshot_seq: u64 = 0
+    pub compact_details: bool = false
+}
+
+pub struct BoundedHistoryNotice {
+    pub view_thread_id: str = ""
+    pub owner: CatalogAuthority
+    pub origin: str = ""
+    pub notice: Option<protocol.RuntimeNotice> = .None
+    pub needs_review: bool = false
+}
+
+pub struct BoundedHistoryView {
+    pub view_thread_id: str = ""
+    pub runtime_cursor: Option<u64> = .None
+    pub has_runtime_cursor: bool = false
+    pub applied_seq: Option<u64> = .None
+    pub applied_origin: str = ""
+    pub timeline_origin: str = ""
+    pub timeline_epoch_valid: bool = true
+    pub retry: BoundedHistoryRetry = BoundedHistoryRetry {}
+    pub hydrated: bool = false
+    pub generation: u64 = 0
+    pub removed_epoch: u64 = 0
+    pub load_error: str = ""
+    pub baseline_seq: Option<u64> = .None
+}
+
+pub struct BoundedPendingTurn {
+    pub token: u64 = 0
+    pub view_thread_id: str = ""
+    pub thread_id: str = ""
+    pub tail_id: u64 = 0
+    pub cursor: str = ""
+    pub owner: CatalogAuthority
+    pub origin: str = ""
+}
+
+pub struct BoundedPendingItems {
+    pub token: u64 = 0
+    pub view_thread_id: str = ""
+    pub tail_id: u64 = 0
+    pub owner: CatalogAuthority
+    pub origin: str = ""
+}
+
+@derive(Copy)
+pub struct BoundedOpenOptions {
+    pub compact_details: bool = true
+    pub completed_turns_limit: u64 = protocol.HISTORY_COMPLETED_TURNS_DEFAULT_LIMIT
+    pub target_timeline_entry_count: Option<u64> = .None
+}
+
+pub struct BoundedPendingOpen {
+    pub token: u64 = 0
+    pub view_thread_id: str = ""
+    pub thread_id: str = ""
+    pub owner: CatalogAuthority
+    pub origin: str = ""
+    pub removed_epoch: u64 = 0
+    pub open_requests: u64 = 0
+    pub baseline_reset: bool = false
+    pub compact_details: bool = true
+    pub completed_turns_limit: u64 = protocol.HISTORY_COMPLETED_TURNS_DEFAULT_LIMIT
+    pub target_timeline_entry_count: Option<u64> = .None
+}
+
+pub struct BoundedHistoryStore {
+    pub tails: Vec<BoundedHistoryTail> = []
+    pub notices: Vec<BoundedHistoryNotice> = []
+    pub pending_turns: Vec<BoundedPendingTurn> = []
+    pub pending_items: Vec<BoundedPendingItems> = []
+    pub pending_opens: Vec<BoundedPendingOpen> = []
+    pub views: Vec<BoundedHistoryView> = []
+    priv next_tail: u64 = 0
+}
+
+pub fn BoundedHistoryStore.new() -> BoundedHistoryStore {
+    BoundedHistoryStore {}
+}
+
+@derive(Copy, Eq)
+pub enum BoundedContinuation { Pending, More, Done, Rejected, Failed }
+
+@derive(Copy, Eq)
+pub enum BoundedOpenState {
+    Pending, Installed, Declined, Failed, Stale, Removed, Absent, AwaitingHost, Offline
+}
+
+pub struct BoundedOpenResult {
+    pub state: BoundedOpenState = .Pending
+    pub token: u64 = 0
+    pub open: bool = false
+    pub authoritative: bool = false
+    pub stale: bool = false
+    pub error: str = ""
+    pub error_code: str = ""
+    pub http_status: u64 = 0
+    pub retryable: bool = false
+    pub retry_at_ms: Option<u64> = .None
+}
+
+@derive(Copy, Eq)
+pub enum BoundedItemsStatus { Pending, Loaded, Rejected, Failed }
+
+pub struct BoundedItemsOutcome {
+    pub status: BoundedItemsStatus = .Pending
+    pub items: Vec<Item> = []
+    pub next_cursor: Option<u64> = .None
+}
+
+pub struct BoundedItemsPage {
+    pub items: Vec<Item> = []
+    pub next_cursor: Option<u64> = .None
+    pub notice: Option<protocol.RuntimeNotice> = .None
+    pub bounded: bool = false
+}
+
+pub struct BoundedLocatedItem {
+    pub item: Item
+    pub position: Option<u64> = .None
+}
+
+pub struct BoundedTailMerge {
+    pub records: Option<Vec<CompletedTurnRecord>> = .None
+}
+
+pub struct BoundedSnapshot {
+    pub meta: protocol.BoundedHistoryMeta
+    pub timeline: Timeline
+    pub row: Thread
+}
+
+pub fn bounded_reads_authority_matches(owner: CatalogAuthority, origin: str, c: Connection) -> bool {
+    CatalogAuthority.matches(owner, c) && origin == c.origin
+}
+
+pub fn bounded_reads_notices_capable(c: Connection) -> bool {
+    c.descriptor is .Some(host) && host.runtime_notices
+}
+
+/// Only the host's typed gap refusals justify an incomplete-history warning.
+pub fn bounded_reads_is_recovery_refusal(status: u64, code: str) -> bool {
+    (status == 503 && code == "persistence_contaminated") ||
+        (status == 409 && code == "runtime_history_notice_unsupported")
+}
+
+/// The first bounded history read retries transient transport or persistence
+/// refusals twice, matching the shared host-history retry policy.
+pub fn bounded_history_retry_delay_ms(attempt: u64) -> Option<u64> {
+    if attempt == 0u64 { .Some(BOUNDED_HISTORY_RETRY_DELAY_1_MS) }
+    else if attempt == 1u64 { .Some(BOUNDED_HISTORY_RETRY_DELAY_2_MS) }
+    else { .None }
+}
+
+pub fn bounded_history_retryable(status: u64, code: str) -> bool {
+    status == 0u64 ||
+        (status == 503u64 && (
+            code == "persistence_read_refused" || code == "persistence_busy" ||
+            code == "persistence_degraded" || code == "persistence_unavailable"))
+}
+
+/// A row still provisioning its host transcript must await the host rather
+/// than paint a load failure. Workspace rows or an in-flight local start both
+/// identify the launching thread.
+pub fn bounded_reads_thread_launching(c: Connection, thread_id: str) -> bool {
+    if c.starting && c.sending_to == thread_id { return true }
+    for row in c.workspace.threads {
+        if row.id == thread_id { return row.status == "launching" }
+    }
+    false
+}

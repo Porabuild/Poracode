@@ -1,0 +1,225 @@
+namespace ui_app
+
+priv fn up_host_status(s: Model, mut v: ui.View<Msg>, configured: bool, data: state.UsageDataState,
+    status: str, can_read: bool, can_refresh: bool) {
+    let message = usage_ui_host_status_message(s, configured, data, status, can_read)
+    let read_only = usage_ui_host_read_only(s, configured, can_read, can_refresh)
+    let empty = usage_ui_host_empty(s, configured, data, status, can_read)
+    if message.is_empty() && !read_only && !empty { return }
+    let t = page_theme(s)
+    v.col("status", ui.Box { gap: 4.0 }) { mut v =>
+        if !message.is_empty() {
+            poraui.text(mut v, "message", message, t, poraui.Text {
+                size: 12.0, line_height: 16.0, muted: true, width: .Fill
+            })
+        }
+        if read_only {
+            poraui.text(mut v, "read-only", s.catalog.text("This connection does not have permission to refresh usage."),
+                t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        }
+        if empty {
+            poraui.text(mut v, "empty", s.catalog.text("No usage data yet."), t,
+                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        }
+    }
+}
+
+priv fn up_host_card(s: Model, mut v: ui.View<Msg>, index: u64, card: state.UsageProviderCardData,
+    host: state.UsageHost, width: f32, phone: bool, display: state.UsageDisplayPrefs) {
+    let t = page_theme(s)
+    let primary = state.usage_snapshot_find(host.data.snapshots, card.source_id)
+    let snapshot: Option<state.UsageSnapshotData> = if primary is .Some(value) { .Some(value.clone()) }
+        else { state.usage_snapshot_find(host.data.snapshots, card.id) }
+    let show_cost = if snapshot is .Some(snap) && snap.cost is .Some(cost) {
+        !cost.estimated || display.show_estimated_cost
+    } else { false }
+    let credits_ok = snapshot is .Some(snap) && snap.credits is .Some(credits) &&
+        state.usage_credits_displayable(credits, snap.windows)
+    let has_windows = snapshot is .Some(snap) && !snap.windows.is_empty()
+    let has_usage = has_windows || show_cost || credits_ok
+    let collapsed = display.collapsed_providers.contains(card.id)
+    let label = card.label.clone()
+    let plan = if snapshot is .Some(snap) && snap.plan != label { snap.plan.clone() } else { "" }
+    let account = if snapshot is .Some(snap) { snap.authenticated_as.clone() } else { "" }
+    let windows: Vec<state.UsageWindowData> = if snapshot is .Some(snap) { snap.windows.clone() } else { [] }
+    let refreshing = host.data.refreshing
+    let can_refresh = host.can_refresh
+    let toggle_name = if collapsed {
+        s.catalog.text("Expand {label}").to_owned().replace("{label}", label)
+    } else {
+        s.catalog.text("Collapse {label}").to_owned().replace("{label}", label)
+    }
+    let refresh_name = s.catalog.text("Refresh {label}").to_owned().replace("{label}", label)
+    v.col_ix(index, ui.Box { gap: 0.0, style: v.style(scoped_surface(s, t)) }) { mut v =>
+        v.row("head", ui.Box {
+            align: .Center, gap: 6.0
+            pad: ui.Insets { left: 12.0, right: 8.0, top: 6.0, bottom: 6.0 }
+        }) { mut v =>
+            v.stack("main", ui.Box { w: .Fill }) { mut v =>
+                let clear = ui.Color.clear()
+                let style = ui.Style {
+                    color: .Some(clear), bg: .Some(clear), hover_bg: .Some(poraui.ink(t.surface_hover())), pad: ui.Insets.zero(), radius: 6.0
+                }
+                v.button_box("action", toggle_name, .Fill, .Fill, v.style(style), .UsagePrefs(.ToggleCollapse { id: card.id.clone() }))
+                v.describe(if collapsed { 0u8 } else { ui.EXPANDED }, "")
+                v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { right: 4.0 } }) { mut v =>
+                    agent_mark(s, mut v, "provider", card.id.clone(), 16.0, t.foreground)
+                    v.col("text", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
+                        v.row("title", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                            poraui.text(mut v, "label", label, t, poraui.Text {
+                                size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM
+                            })
+                            if !plan.is_empty() {
+                                poraui.text(mut v, "plan", plan, t, poraui.Text { size: 12.0, line_height: 16.0, muted: true })
+                            }
+                        }
+                        if !account.is_empty() {
+                            poraui.text(mut v, "account", account, t, poraui.Text {
+                                size: 12.0, line_height: 16.0, muted: true, width: .Fill
+                            })
+                        }
+                        if collapsed && (!has_windows || snapshot is .None) {
+                            let status = usage_ui_snapshot_status(s, snapshot, label, card.id)
+                            if !status.is_empty() {
+                                poraui.text(mut v, "status", status, t, poraui.Text {
+                                    size: 12.0, line_height: 16.0, muted: true, width: .Fill
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            v.row("actions", ui.Box { gap: 2.0, align: .Center }) { mut v =>
+                if snapshot is .Some(snap) {
+                    let refresh_failed = snap.status == "error" || snap.status == "rate-limited" ||
+                        (snap.status == "auth-missing" && has_usage)
+                    if refresh_failed {
+                        draw_icon(mut v, "warning", .TriangleAlert, 14.0, t.warning, s.catalog.text("Usage refresh failed"))
+                    }
+                }
+                action(mut v, "refresh", refresh_name, "", t, ActionStyle {
+                    width: 28.0, height: 28.0, icon: .Some(.RefreshCw), glyph: 14.0, label: false
+                    center: true, radius: 6.0, inset: 0.0, disabled: refreshing || !can_refresh, muted_icon: true
+                }, .UsagePrefs(.RefreshProvider { id: card.source_id.clone() }))
+                action(mut v, "expand", toggle_name, "", t, ActionStyle {
+                    width: 28.0, height: 28.0, icon: .Some(if collapsed { .ChevronRight } else { .ChevronDown }),
+                    glyph: 16.0, label: false, center: true, radius: 6.0, inset: 0.0, muted_icon: true
+                }, .UsagePrefs(.ToggleCollapse { id: card.id.clone() }))
+            }
+        }
+        if collapsed && has_windows && snapshot is .Some(snap) {
+            v.col("chips-wrap", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0, bottom: 8.0 } }) { mut v =>
+                let credits: Option<state.UsageCreditsData> = if snap.credits is .Some(value) && state.usage_credits_displayable(value, windows) {
+                    snap.credits
+                } else { .None }
+                usage_prefs_window_chips(s, mut v, "chips", windows, credits)
+            }
+        }
+        if !collapsed {
+            v.col("body", ui.Box {
+                gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 2.0, bottom: 10.0 }
+            }) { mut v =>
+                let inner_w = std.f32.max(1.0, width - 24.0)
+                let now_wall = usage_wall_now(s)
+                if has_usage && snapshot is .Some(snap) {
+                    if !snap.windows.is_empty() {
+                        v.col("windows", ui.Box { gap: 6.0 }) { mut v =>
+                            for j in 0..snap.windows.len() {
+                                usage_ui_window_bars(s, mut v, "window", snap.windows[j], inner_w, now_wall, "window-$j")
+                            }
+                        }
+                    }
+                    if snap.credits is .Some(credits) && state.usage_credits_displayable(credits, snap.windows) {
+                        usage_ui_credits_rows(s, mut v, snap)
+                    }
+                    if show_cost && snap.cost is .Some(_) {
+                        poraui.text(mut v, "cost", usage_ui_cost_line(s, snap, s.catalog.locale), t, poraui.Text {
+                            size: 11.0, line_height: 16.0, muted: true, width: .Fill
+                        })
+                    }
+                    if snap.local_activity is .Some(activity) {
+                        let amount = if activity.kind == "tokens" {
+                            s.catalog.text("{0} tokens").to_owned().replace("{0}", state.usage_format_tokens(activity.tokens.to_f64()))
+                        } else {
+                            s.catalog.text("{0} used").to_owned().replace("{0}", "${activity.credits_used}")
+                        }
+                        poraui.text(mut v, "local-activity", "${s.catalog.text("Local")} · $amount", t, poraui.Text {
+                            size: 12.0, line_height: 16.0, muted: true, width: .Fill
+                        })
+                    }
+                } else {
+                    let status = usage_ui_snapshot_status(s, snapshot, label, card.id)
+                    if !status.is_empty() {
+                        poraui.text(mut v, "status", status, t, poraui.Text {
+                            size: 12.0, line_height: 16.0, muted: true, width: .Fill
+                        })
+                    }
+                }
+                if snapshot is .Some(snap) && snap.fetched_at > 0 {
+                    let footer = s.catalog.text("Last updated: {fetchedAt}").to_owned()
+                        .replace("{fetchedAt}", usage_ui_datetime(s, snap.fetched_at))
+                    poraui.text(mut v, "footer", footer, t, poraui.Text {
+                        size: 11.0, line_height: 16.0, muted: true, width: .Fill
+                    })
+                }
+            }
+        }
+    }
+    let _ = phone
+}
+
+pub fn usage_prefs_host_body(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
+    let t = page_theme(s)
+    let display = usage_ui_display(s)
+    if phone && !usage_remote_client(s) && (!s.usage_prefs.hosts.is_empty() || s.usage_prefs.scope is .Some(_)) {
+        usage_prefs_host_selector_row(s, mut v, width, phone)
+    }
+    let scope_id = usage_ui_scope(s)
+    let host = usage_ui_selected_host(s)
+    let configured = host is .Some(_)
+    let status = if host is .Some(value) { value.status.clone() } else { "offline" }
+    let can_read = if host is .Some(value) { value.can_read } else { false }
+    let can_refresh = if host is .Some(value) { value.can_refresh } else { false }
+    let data = if host is .Some(value) { value.data.clone() } else { state.UsageDataState {} }
+    let mut_scope = scope_id
+    let cards: Vec<state.UsageProviderCardData> = []
+    if host is .Some(value) && can_read {
+        let agents = value.agents.clone()
+        for agent in s.connection.providers { agents.push(agent.clone()) }
+        let labels = state.usage_provider_label_map(s.usage_rail.inventory, agents,
+            s.usage_prefs.profiles)
+        cards = state.usage_host_providers(data.snapshots, display.provider_order,
+            labels, s.usage_prefs.aliases)
+    }
+    if configured && can_read && !cards.is_empty() {
+        let all_collapsed = cards.all { card => display.collapsed_providers.contains(card.id) }
+        v.col("quotas", ui.Box { gap: 8.0 }) { mut v =>
+            v.row("header", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
+                usage_ui_section_heading(s, mut v, "title", "Quotas")
+                if cards.len() > 1 {
+                    let collapse_label = if all_collapsed {
+                        s.catalog.text("Expand all").to_owned()
+                    } else { s.catalog.text("Collapse all").to_owned() }
+                    let font = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
+                    let cw = std.f32.max(48.0, v.measure_text(collapse_label, font) + 38.0)
+                    action(mut v, "collapse-all", collapse_label.clone(), collapse_label, t, ActionStyle {
+                        width: cw, height: 24.0, icon: .Some(if all_collapsed { .ChevronsUpDown } else { .ChevronsDown }),
+                        glyph: 14.0, gap: 4.0, inset: 4.0, radius: 6.0, size: 12.0, muted: true,
+                        disabled: s.prefs.pending, face: ui.FACE_MEDIUM
+                    }, .UsagePrefs(.CollapseAll))
+                }
+            }
+            up_host_status(s, mut v, configured, data.clone(), status.clone(), can_read, can_refresh)
+            v.col("cards", ui.Box { gap: 10.0 }) { mut v =>
+                for i in 0..cards.len() {
+                    if host is .Some(value) {
+                        up_host_card(s, mut v, i, cards[i], value, width, phone, display)
+                    }
+                }
+            }
+        }
+    } else {
+        up_host_status(s, mut v, configured, data, status, can_read, can_refresh)
+    }
+    let _ = mut_scope
+}

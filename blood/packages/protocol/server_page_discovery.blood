@@ -1,0 +1,114 @@
+namespace protocol
+
+pub fn mcp_candidate_rows(groups: Vec<McpGroup>, existing: Vec<str>) -> Vec<McpCandidateRow> {
+    let existing_names: Vec<str> = []
+    for item in existing { existing_names.push(std.text.lower(trim_js(item))) }
+    let discovered: Vec<str> = []
+    let rows: Vec<McpCandidateRow> = []
+    for group in groups {
+        let provider_id = group.provider_id.clone()
+        let provider_label = group.provider_label.clone()
+        for candidate in group.servers {
+            let normalized = std.text.lower(candidate.name)
+            let reason = ""
+            if mcp_reserved_name(candidate.name) { reason = "reserved" }
+            else if existing_names.contains(normalized.clone()) { reason = "existing" }
+            else if !candidate.unsupported.is_empty() { reason = candidate.unsupported.clone() }
+            else if discovered.contains(normalized.clone()) { reason = "duplicate" }
+            else { discovered.push(move normalized) }
+            rows.push(McpCandidateRow {
+                provider_id: provider_id.clone(), provider_label: provider_label.clone()
+                candidate: candidate.clone(), reason: move reason
+            })
+        }
+    }
+    move rows
+}
+
+pub fn mcp_selected_servers(rows: Vec<McpCandidateRow>, picks: Vec<McpCandidatePick>, seed: u64) -> Vec<McpServer> {
+    let result: Vec<McpServer> = []
+    for row in rows {
+        if !row.reason.is_empty() { continue }
+        let chosen = for i in 0..picks.len() {
+            if picks[i].provider_id == row.provider_id && picks[i].candidate_id == row.candidate.id { break true }
+        } else { false }
+        if !chosen { continue }
+        if result.len() >= MCP_MAX_SERVERS { break }
+        result.push(McpServer {
+            id: "mcp-$seed-${result.len()}", name: row.candidate.name.clone(), description: ""
+            enabled: row.candidate.enabled, timeout_ms: row.candidate.timeout_ms
+            transport: row.candidate.transport.clone()
+        })
+    }
+    move result
+}
+
+pub fn mcp_import_new(current: Vec<McpServer>, incoming: Vec<McpServer>) -> Vec<McpServer> {
+    let names: Vec<str> = []
+    for item in current { names.push(std.text.lower(trim_js(item.name))) }
+    let added: Vec<McpServer> = []
+    for item in incoming {
+        if added.len() >= MCP_MAX_SERVERS { break }
+        let lower = std.text.lower(trim_js(item.name))
+        if mcp_reserved_name(item.name) || names.contains(lower.clone()) { continue }
+        names.push(move lower)
+        added.push(item.clone())
+    }
+    move added
+}
+
+pub fn mcp_server_find(servers: Vec<McpServer>, id: str) -> Option<u64> {
+    for i in 0..servers.len() {
+        if servers[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn mcp_redacted(server: McpServer) -> bool {
+    let body=std.text.ascii_lower_str(mcp_transport_json(server.transport))
+    body.contains("«redacted»") || body.contains("<redacted>") ||
+        body.contains("%c2%abredacted%c2%bb") || body.contains("%3credacted%3e")
+}
+
+pub fn mcp_export_server_entry(mut out: str, server: McpServer) {
+    let entry = "{\"type\":${std.json.encode(server.transport.kind)}"
+    if server.transport.kind == "stdio" {
+        mcp_push_pair(mut entry, "command", std.json.encode(server.transport.command))
+        let list = "["
+        for i in 0..server.transport.args.len() {
+            if i > 0 { list.push(",") }
+            list.push(std.json.encode(server.transport.args[i]))
+        }
+        list.push("]")
+        mcp_push_pair(mut entry, "args", list)
+        if !server.transport.env.is_empty() { mcp_push_pair(mut entry, "env", mcp_pair_json(server.transport.env)) }
+        if !server.transport.cwd.is_empty() { mcp_push_pair(mut entry, "cwd", std.json.encode(server.transport.cwd)) }
+    } else {
+        mcp_push_pair(mut entry, "url", std.json.encode(server.transport.url))
+        if !server.transport.headers.is_empty() { mcp_push_pair(mut entry, "headers", mcp_pair_json(server.transport.headers)) }
+    }
+    mcp_push_pair(mut entry, "timeoutMs", "${server.timeout_ms}")
+    if !server.description.is_empty() { mcp_push_pair(mut entry, "description", std.json.encode(server.description)) }
+    if !server.enabled { mcp_push_pair(mut entry, "enabled", "false") }
+    entry.push("}")
+    mcp_push_pair(mut out, server.name, entry)
+}
+
+pub fn mcp_serialize_json(servers: Vec<McpServer>) -> str {
+    let entries = "{"
+    for server in servers { mcp_export_server_entry(mut entries, server) }
+    entries.push("}")
+    let compact = "{\"mcpServers\":$entries}"
+    let pretty: Option<str> = try { .Some(std.json.format_pretty(compact)?) } catch { std.json.Bad { .. } => .None }
+    pretty ?? compact
+}
+
+priv fn mcp_str_field(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    if value.kind()? is .Str { return .Some(value.as_str()?) }
+    .None
+}
+
+priv fn mcp_has_str(row: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    mcp_str_field(row, key)? is .Some(_)
+}

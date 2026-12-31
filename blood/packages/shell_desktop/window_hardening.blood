@@ -1,0 +1,183 @@
+namespace shell_desktop
+
+pub const MCP_APP_SANDBOX_PATH: str = "/mcp-apps/sandbox/v1"
+pub const DEVICE_PREVIEW_WINDOW_URL: str = "about:blank#poracode-device-preview-v1"
+pub const DEVICE_PREVIEW_WINDOW_NAME: str = "poracode-device-preview-v1"
+
+priv fn is_loopback_host(host: str) -> bool {
+    let low = std.text.ascii_lower_str(host)
+    low == "127.0.0.1" || low == "localhost" || low == "::1" || low == "[::1]"
+}
+
+/// Extract normalized `scheme://host[:port]` and `pathname` from a URL if it
+/// has no userinfo (`@` before `/`) and uses `http:` or `https:`.
+priv struct ParsedHttpOrigin {
+    pub origin: str
+    pub host: str
+    pub pathname: str
+}
+
+priv fn parse_http_origin(raw: str) -> Option<ParsedHttpOrigin> {
+    let scheme = if raw.starts_with("http://") {
+        "http"
+    } else if raw.starts_with("https://") {
+        "https"
+    } else {
+        return .None
+    }
+    let rest = raw[scheme.len() + 3..raw.len()]
+    let path_start = rest.find("/") catch { std.NotFound { .. } => rest.len() }
+    let q_start = rest.find("?") catch { std.NotFound { .. } => rest.len() }
+    let h_start = rest.find("#") catch { std.NotFound { .. } => rest.len() }
+    let auth_end = std.num.min(path_start, std.num.min(q_start, h_start))
+    let authority = rest[0..auth_end]
+    if authority.is_empty() || authority.contains("@") { return .None }
+    let host = if authority.starts_with("[") {
+        let close = authority.find("]") catch { std.NotFound { .. } => return .None }
+        authority[0..close + 1]
+    } else {
+        let colon = authority.find(":") catch { std.NotFound { .. } => authority.len() }
+        authority[0..colon]
+    }
+    if host.is_empty() { return .None }
+    let path_and_more = if auth_end < rest.len() && rest.byte(auth_end) == 47 {
+        rest[auth_end..rest.len()]
+    } else {
+        "/"
+    }
+    let pq = path_and_more.find("?") catch { std.NotFound { .. } => path_and_more.len() }
+    let ph = path_and_more.find("#") catch { std.NotFound { .. } => path_and_more.len() }
+    let pathname = path_and_more[0..std.num.min(pq, ph)].clone()
+    .Some(ParsedHttpOrigin {
+        origin: "$scheme://$authority"
+        host: host.clone()
+        pathname
+    })
+}
+
+/// Accept only an authenticated loopback HTTP/HTTPS origin with no credentials.
+priv fn normalize_managed_mcp_sandbox_origin(endpoint: Option<str>) -> Option<str> {
+    let .Some(raw) = endpoint else { return .None }
+    let .Some(parsed) = parse_http_origin(raw) else { return .None }
+    if !is_loopback_host(parsed.host) { return .None }
+    .Some(move parsed.origin)
+}
+
+priv fn is_allowed_app_navigation(target: str, is_dev: bool, dev_server_url: Option<str>) -> bool {
+    if target.starts_with("file:") { return true }
+    if is_dev {
+        if dev_server_url is .Some(dev_url) {
+            if parse_http_origin(dev_url) is .Some(dev_origin) &&
+                parse_http_origin(target) is .Some(tgt_origin) {
+                return dev_origin.origin == tgt_origin.origin
+            }
+        }
+    }
+    false
+}
+
+priv fn is_allowed_frame_navigation(
+    url: str,
+    is_main_frame: bool,
+    managed_sandbox_origin: Option<str>,
+) -> bool {
+    if is_main_frame { return true }
+    if url == "about:blank" || url == "about:srcdoc" { return true }
+    let .Some(expected) = managed_sandbox_origin else { return false }
+    let .Some(parsed) = parse_http_origin(url) else { return false }
+    parsed.origin == expected && parsed.pathname == MCP_APP_SANDBOX_PATH
+}
+
+priv fn is_allowed_device_preview_open(
+    allow_device_preview: bool,
+    url: str,
+    frame_name: str,
+) -> bool {
+    allow_device_preview &&
+        url == DEVICE_PREVIEW_WINDOW_URL &&
+        frame_name == DEVICE_PREVIEW_WINDOW_NAME
+}
+
+pub struct RendererArgumentsOptions {
+    pub app_version: str
+    pub is_dev: bool = false
+    pub window_kind: str = "main"
+    pub channel: str = "stable"
+    pub posthog_enable_dev: bool = false
+    pub posthog_enabled: bool = false
+    pub telemetry_hard_disabled: bool = false
+    pub posthog_host: str = ""
+    pub posthog_key: str = ""
+    pub sentry_enabled: bool = false
+    pub managed_profile_namespace: Option<str> = .None
+}
+
+/// Build renderer additionalArguments without ever embedding stream secrets.
+priv fn build_renderer_additional_arguments(opts: RendererArgumentsOptions) -> Vec<str> {
+    let args: Vec<str> = [
+        "--lc-app-version=${opts.app_version}"
+        "--lc-is-dev=${if opts.is_dev { "1" } else { "0" }}"
+        "--lc-window-kind=${opts.window_kind}"
+        "--lc-channel=${opts.channel}"
+        "--lc-posthog-enable-dev=${if opts.posthog_enable_dev { "1" } else { "0" }}"
+        "--lc-posthog-enabled=${if opts.posthog_enabled { "1" } else { "0" }}"
+        "--lc-telemetry-hard-disabled=${if opts.telemetry_hard_disabled { "1" } else { "0" }}"
+        "--lc-posthog-host=${opts.posthog_host}"
+        "--lc-posthog-key=${opts.posthog_key}"
+        "--lc-sentry-enabled=${if opts.sentry_enabled { "1" } else { "0" }}"
+    ]
+    if opts.managed_profile_namespace is .Some(ns) && !ns.is_empty() {
+        args.push("--lc-managed-profile-namespace=$ns")
+    }
+    args
+}
+
+/// Tracks renderer termination intent (`reload` / `window-close`) and bounded
+/// crash reload throttling (give up after > 3 crashes within 5s).
+pub struct RendererReloadGuard {
+    pub intent: Option<str> = .None
+    pub last_reload_ms: u64 = 0
+    pub reload_count: u64 = 0
+}
+
+priv fn reload_guard_note_close(mut g: RendererReloadGuard, default_prevented: bool) {
+    if default_prevented {
+        if g.intent == .Some("window-close") { g.intent = .None }
+        return
+    }
+    g.intent = .Some("window-close")
+}
+
+priv fn reload_guard_request_reload(mut g: RendererReloadGuard, destroyed: bool) -> bool {
+    if destroyed { return false }
+    g.intent = .Some("reload")
+    true
+}
+
+priv fn reload_guard_clear_reload(mut g: RendererReloadGuard) {
+    if g.intent == .Some("reload") { g.intent = .None }
+}
+
+pub struct RendererGoneDecision {
+    pub intent: Option<str> = .None
+    pub should_reload: bool = false
+}
+
+priv fn reload_guard_on_process_gone(
+    mut g: RendererReloadGuard,
+    reason: str,
+    destroyed: bool,
+    now_ms: u64,
+) -> RendererGoneDecision {
+    let intent = std.mem.replace(mut g.intent, .None)
+    if reason == "clean-exit" || destroyed {
+        return RendererGoneDecision { intent, should_reload: false }
+    }
+    if g.last_reload_ms != 0 && now_ms.saturating_sub(g.last_reload_ms) < 5000 {
+        g.reload_count += 1
+    } else {
+        g.reload_count = 1
+    }
+    g.last_reload_ms = now_ms
+    RendererGoneDecision { intent, should_reload: g.reload_count <= 3 }
+}

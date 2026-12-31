@@ -1,0 +1,165 @@
+namespace state
+
+priv fn cwtc_options(catalog_mutations: bool) -> CatalogWalkDispatchOptions {
+    CatalogWalkDispatchOptions { catalog_mutations }
+}
+
+test "shares removal capacity across environment endpoints on the same HTTP origin" {
+    let q = CatalogWalkCommands.new("command")
+    let options = CatalogWalkDispatchOptions {}
+    let parent = q.dispatch("http://parent.test", .Thread, "delete", "first",
+        catalog_walk_thread_delete_body(), .None, options)
+    let child = q.dispatch("http://parent.test/api/environments/child", .Thread, "delete", "second",
+        catalog_walk_thread_delete_body(), .None, options)
+    assert parent != 0 && child != 0
+    let .Some(first) = q.next_dispatch() else { assert false; return }
+    assert first.id == parent && first.endpoint == "http://parent.test" && first.origin == "http://parent.test"
+    assert q.next_dispatch().is_none()
+    assert q.complete(parent, true, "")
+    let .Some(second) = q.next_dispatch() else { assert false; return }
+    assert second.id == child && second.endpoint == "http://parent.test/api/environments/child"
+    assert second.path == "/api/threads/second/command"
+    assert q.complete(child, true, "")
+    assert q.next_dispatch().is_none() && q.outcomes.len() == 2
+    assert q.outcomes[0].ok && q.outcomes[1].ok
+}
+
+test "keeps foreground commands available during queued %s requests and continues after failure" {
+    let kinds: Vec<str> = ["delete", "archive", "delete-worktree-group", "remove-threads"]
+    for kind in kinds {
+        let q = CatalogWalkCommands.new("command")
+        let options = CatalogWalkDispatchOptions {}
+        let endpoint = "http://$kind.test"
+        let ids: Vec<u64> = []
+        for i in 0..8 {
+            let thread_id = "done-$i"
+            let body = if kind == "delete" { catalog_walk_thread_delete_body() }
+                else if kind == "archive" { catalog_walk_thread_archive_body() }
+                else if kind == "delete-worktree-group" {
+                    catalog_walk_thread_delete_group_body([thread_id.clone()], "project", "/wt/$i")
+                } else {
+                    catalog_walk_thread_remove_body([thread_id.clone(), "$thread_id-b"], "archive")
+                }
+            let command_id: Option<str> = if i == 0 { .Some("removal-0") } else { .None }
+            ids.push(q.dispatch(endpoint, .Thread, kind, thread_id, body, command_id, options))
+        }
+        let requested: Vec<str> = []
+        let .Some(first) = q.next_dispatch() else { assert false; continue }
+        assert first.id == ids[0] && first.command_id == "removal-0"
+        requested.push(first.path.clone())
+        assert q.next_dispatch().is_none()
+        // Foreground command on the same origin is not hidden behind removals.
+        let rename = q.dispatch(endpoint, .Thread, "rename", "selected",
+            catalog_walk_thread_rename_body("Open"), .None, options)
+        let .Some(foreground) = q.next_dispatch() else { assert false; continue }
+        assert foreground.id == rename && foreground.path == "/api/threads/selected/command"
+        requested.push(foreground.path.clone())
+        assert q.complete(rename, true, "")
+        // A different host is independent.
+        let other = q.dispatch("http://other.test", .Thread, "delete", "other",
+            catalog_walk_thread_delete_body(), .None, options)
+        let .Some(other_dispatch) = q.next_dispatch() else { assert false; continue }
+        assert other_dispatch.id == other && other_dispatch.path == "/api/threads/other/command"
+        requested.push(other_dispatch.path.clone())
+        assert q.complete(other, true, "")
+        // A failure is reported to its caller, then the queue continues in order.
+        assert q.complete(ids[0], false, "Expected worktree branch saved-branch, but found changed-branch")
+        let .Some(outcome) = q.outcome_for(ids[0]) else { assert false; continue }
+        assert !outcome.ok && outcome.error == "Expected worktree branch saved-branch, but found changed-branch"
+        for i in 1..8 {
+            let .Some(next) = q.next_dispatch() else { assert false; break }
+            assert next.id == ids[i] && next.path == "/api/threads/done-$i/command"
+            requested.push(next.path.clone())
+            assert q.complete(ids[i], true, "")
+        }
+        assert q.next_dispatch().is_none()
+        assert requested.len() == 10
+        assert requested[0] == "/api/threads/done-0/command"
+        assert requested[1] == "/api/threads/selected/command"
+        assert requested[2] == "/api/threads/other/command"
+        for i in 1..8 {
+            assert requested[2 + i] == "/api/threads/done-$i/command"
+        }
+    }
+}
+
+test "keeps a paired reorder local while the host has not advertised catalog mutations" {
+    let q = CatalogWalkCommands.new("command")
+    let refused = cwtc_options(false)
+    let thread_local = q.dispatch_thread_reorder(CatalogWalkReorderRequest {
+        endpoint: "http://paired.test", project_id: "p-a", target_id: "a1",
+        placement: "before", thread_ids: ["a2"]
+    }, .None, refused)
+    assert thread_local == 0 && q.jobs.is_empty() && q.next_dispatch().is_none()
+    let local_threads = catalog_walk_reorder_ids(["a1", "a2"], "a2", "a1", "before")
+    assert local_threads == ["a2", "a1"]
+    let project_local = q.dispatch_project_reorder(CatalogWalkReorderRequest {
+        endpoint: "http://paired.test", project_id: "p-a", target_id: "p-b",
+        placement: "before", thread_ids: []
+    }, .None, refused)
+    assert project_local == 0 && q.jobs.is_empty() && q.next_dispatch().is_none()
+    let local_projects = catalog_walk_reorder_ids(["p-a", "p-b"], "p-a", "p-b", "before")
+    assert local_projects[0] == "p-a" && local_projects[1] == "p-b"
+    // With the advertised capability the same drag becomes a real command.
+    let advertised = cwtc_options(true)
+    let thread_job = q.dispatch_thread_reorder(CatalogWalkReorderRequest {
+        endpoint: "http://paired.test", project_id: "p-a", target_id: "a1",
+        placement: "before", thread_ids: ["a2"]
+    }, .None, advertised)
+    assert thread_job != 0
+    let .Some(tdispatch) = q.next_dispatch() else { assert false; return }
+    assert !tdispatch.command_id.is_empty() && tdispatch.path == "/api/threads/a2/command"
+    assert tdispatch.body.contains("\"kind\":\"reorder\"") && tdispatch.body.contains("\"threadIds\":[\"a2\"]")
+    let project_job = q.dispatch_project_reorder(CatalogWalkReorderRequest {
+        endpoint: "http://paired.test", project_id: "p-a", target_id: "p-b",
+        placement: "before", thread_ids: []
+    }, .None, advertised)
+    assert project_job != 0
+    let .Some(pdispatch) = q.next_dispatch() else { assert false; return }
+    assert !pdispatch.command_id.is_empty() && pdispatch.path == "/api/projects/command"
+    assert pdispatch.body.contains("\"targetProjectId\":\"p-b\"")
+}
+
+test "catalog command queue retires completed jobs and bounds outcomes" {
+    let q = CatalogWalkCommands.new("command")
+    let options = CatalogWalkDispatchOptions {}
+    let last = 0u64
+    for i in 0..80u64 {
+        let id = q.dispatch("http://host.test", .Thread, "rename", "t$i",
+            catalog_walk_thread_rename_body("Renamed"), .None, options)
+        assert id != 0 && q.jobs.len() == 1
+        let .Some(dispatch) = q.next_dispatch() else { assert false; break }
+        assert dispatch.id == id
+        assert q.complete(id, true, "")
+        assert q.jobs.is_empty() && q.outcomes.len() <= CATALOG_WALK_COMMAND_MAX_OUTCOMES
+        last = id
+    }
+    assert last == 80 && q.outcomes.len() == CATALOG_WALK_COMMAND_MAX_OUTCOMES
+    assert q.outcome_for(last) is .Some && q.outcome_for(1) is .None
+}
+
+test "catalog command ids follow narrow mutation, bounded result and stable retry rules" {
+    let q = CatalogWalkCommands.new("command")
+    let options = CatalogWalkDispatchOptions { catalog_mutations: true }
+    let catalog = q.dispatch("http://host.test", .Thread, "reorder", "t1",
+        catalog_walk_thread_reorder_body("p", ["t1"], "t2", "before"), .None, options)
+    let .Some(dispatch_a) = q.next_dispatch() else { assert false; return }
+    assert catalog != 0 && !dispatch_a.command_id.is_empty() && dispatch_a.command_id == "command-1"
+    let explicit = q.dispatch("http://host.test", .Thread, "reorder", "t1",
+        catalog_walk_thread_reorder_body("p", ["t1"], "t2", "before"), .Some("retry-same"), options)
+    let .Some(dispatch_b) = q.next_dispatch() else { assert false; return }
+    assert explicit != 0 && dispatch_b.command_id == "retry-same"
+    let bounded = q.dispatch("http://host.test", .Project, "update", "",
+        "{\"kind\":\"update\",\"projectId\":\"p\",\"patch\":{}}", .None,
+        CatalogWalkDispatchOptions { bounded_result: true })
+    let .Some(dispatch_c) = q.next_dispatch() else { assert false; return }
+    assert bounded != 0 && !dispatch_c.command_id.is_empty() && dispatch_c.command_id == "command-2"
+    let legacy = q.dispatch("http://host.test", .Thread, "rename", "t1",
+        catalog_walk_thread_rename_body("New"), .None, options)
+    let .Some(dispatch_d) = q.next_dispatch() else { assert false; return }
+    assert legacy != 0 && dispatch_d.command_id.is_empty()
+    let start_with_id = q.dispatch("http://host.test", .Thread, "start", "t1",
+        "{\"kind\":\"start\"}", .Some("start-id"), options)
+    let .Some(dispatch_e) = q.next_dispatch() else { assert false; return }
+    assert start_with_id != 0 && dispatch_e.command_id == "start-id"
+}

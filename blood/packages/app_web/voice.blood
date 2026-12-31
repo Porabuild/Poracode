@@ -1,0 +1,42 @@
+namespace app_web
+
+@export("poracode_voice")
+pub fn take_voice(handle:u64) -> u64 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put<State>(handle,move s) }
+    s.model.take_voice()
+}
+
+@export("poracode_voice_settings")
+pub fn voice_settings(handle:u64,mut out:[u8]) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if !s.model.voice_owner() {return 0}
+    let bytes=std.json.encode(s.model.voice.active_options)
+    if out.len()>=bytes.len() {for i in 0..bytes.len() {out[i]=bytes.byte(i)}}
+    bytes.len().to_u32()
+}
+
+@export("poracode_voice_result")
+pub fn voice_result(handle:u64,serial:u32,kind:u32,now:u64,bytes:[u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle,move s) }
+    let text = if bytes.len() <= 1048576 { std.text.from_utf8_slice(bytes) ?? "" } else { "" }
+    let code = if bytes.len()>1048576 || (!bytes.is_empty() && text.is_empty()) { 9u32 } else { kind }
+    s.model.connection.advance(now)
+    let changed = s.model.voice_result(serial,code,text)
+    if changed { invalidate_frame(mut s) }
+    changed
+}
+
+@export("poracode_voice_audio")
+pub fn voice_audio(handle:u64,serial:u32,now:u64,bytes:[u8]) -> bool {
+    if bytes.len()<=36 || bytes.len()>19200036 {return false}
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let id=std.text.from_utf8_slice(bytes[0..36])??""
+    s.model.connection.advance(now)
+    let accepted=s.model.voice_audio(serial,id,bytes[36..bytes.len()])
+    if accepted {invalidate_frame(mut s)}
+    accepted
+}

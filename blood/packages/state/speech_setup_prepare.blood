@@ -1,0 +1,234 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum SpeechSetupPrepareState { Idle, Sending, Waiting, Polling, Done, Failed, Cancelled }
+
+@derive(Copy)
+pub struct SpeechSetupJobProgress {
+    pub phase: protocol.SpeechSetupJobPhase = .Preparing
+    pub progress: Option<f64> = .None
+}
+
+/// Tracked model-preparation job (the preparation-only counterpart of the
+/// immutable audio `VoiceJob`). It never uploads audio: it issues `prepare`,
+/// follows progress through `wait` or the legacy 400 ms `status` cadence,
+/// reports the host's job phases, and cleans up with `cancel`.
+pub struct SpeechSetupPrepareJob {
+    pub state: SpeechSetupPrepareState = .Idle
+    pub id: str = ""
+    pub model: str = ""
+    pub language: str = ""
+    pub job_phase: protocol.SpeechSetupJobPhase = .Preparing
+    pub transcript: str = ""
+    pub error_code: Option<protocol.SpeechSetupErrorCode> = .None
+    pub progress: Vec<SpeechSetupJobProgress> = []
+    pub supports_wait: bool = false
+    pub deadline_ms: u64 = 0
+    priv owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    priv token: u64 = 0
+    priv poll_at_ms: u64 = 0
+    priv sent: bool = false
+}
+
+pub fn SpeechSetupPrepareJob.new() -> SpeechSetupPrepareJob { SpeechSetupPrepareJob {} }
+
+pub fn SpeechSetupPrepareJob.running(j: SpeechSetupPrepareJob) -> bool {
+    j.state == .Sending || j.state == .Waiting || j.state == .Polling
+}
+
+/// Drain progress observations in host order for presentation callbacks.
+pub fn SpeechSetupPrepareJob.take_progress(mut j: SpeechSetupPrepareJob)
+    -> Vec<SpeechSetupJobProgress> {
+    let events = std.mem.replace(mut j.progress, [])
+    move events
+}
+
+priv fn speech_setup_priv_prepare_push(mut j: SpeechSetupPrepareJob, phase: protocol.SpeechSetupJobPhase,
+    progress: Option<f64>) {
+    if j.progress.len() >= 512 { let _ = j.progress.try_remove(0) }
+    j.progress.push(SpeechSetupJobProgress { phase, progress })
+}
+
+priv fn speech_setup_priv_prepare_fail(mut j: SpeechSetupPrepareJob,
+    code: protocol.SpeechSetupErrorCode) {
+    j.state = .Failed
+    j.error_code = .Some(code)
+}
+
+priv fn speech_setup_priv_prepare_cleanup(mut j: SpeechSetupPrepareJob, mut c: Connection) {
+    if !j.sent || j.id.is_empty() || !j.owner.matches(c) || !speech_setup_can_call(c) { return }
+    let .Some(payload) = protocol.speech_setup_request_cancel(j.id) else { return }
+    let token: Option<u64> = try c.call(protocol.SPEECH_SETUP_PROCEDURE, payload)
+    if token is .Some(value) { c.release_read(value) }
+    j.sent = false
+}
+
+/// Start preparation for one model/language. The caller supplies a fresh
+/// random UUID; on refusal the returned state is Failed with its error code
+/// and no request is sent.
+pub fn SpeechSetupPrepareJob.start(mut j: SpeechSetupPrepareJob, mut c: Connection, id: str,
+    model: str, language: str) -> bool {
+    if j.running() { return false }
+    j.state = .Sending
+    j.id = id.clone()
+    j.model = model.clone()
+    j.language = language.clone()
+    j.job_phase = .Preparing
+    j.transcript = ""
+    j.error_code = .None
+    j.progress.clear()
+    j.token = 0
+    j.poll_at_ms = 0
+    j.sent = false
+    j.supports_wait = false
+    j.deadline_ms = 0
+    let payload_opt = protocol.speech_setup_request_prepare(id, model, language)
+    let .Some(payload) = payload_opt else {
+        speech_setup_priv_prepare_fail(mut j, .InvalidRequest)
+        return false
+    }
+    if !speech_setup_can_call(c) {
+        speech_setup_priv_prepare_fail(mut j, speech_setup_blocked_code(c))
+        return false
+    }
+    let token: Option<u64> = try c.call(protocol.SPEECH_SETUP_PROCEDURE, payload)
+    let .Some(issued) = token else {
+        speech_setup_priv_prepare_fail(mut j, .Failed)
+        return false
+    }
+    j.owner = CatalogAuthority.capture(c)
+    j.token = issued
+    j.deadline_ms = c.clock() + protocol.SPEECH_SETUP_PREPARE_TIMEOUT_MS
+    j.sent = true
+    true
+}
+
+priv fn speech_setup_priv_prepare_finish(mut j: SpeechSetupPrepareJob, mut c: Connection,
+    code: protocol.SpeechSetupErrorCode) {
+    speech_setup_priv_prepare_fail(mut j, code)
+    speech_setup_priv_prepare_cleanup(mut j, mut c)
+}
+
+priv fn speech_setup_priv_prepare_send(mut j: SpeechSetupPrepareJob, mut c: Connection,
+    payload: Option<str>) -> bool {
+    let .Some(data) = payload else {
+        speech_setup_priv_prepare_finish(mut j, mut c, .InvalidRequest)
+        return false
+    }
+    let token: Option<u64> = try c.call(protocol.SPEECH_SETUP_PROCEDURE, data)
+    let .Some(issued) = token else {
+        speech_setup_priv_prepare_finish(mut j, mut c, speech_setup_blocked_code(c))
+        return false
+    }
+    j.token = issued
+    true
+}
+
+priv fn speech_setup_priv_prepare_follow(mut j: SpeechSetupPrepareJob, mut c: Connection,
+    job: protocol.SpeechSetupJob) {
+    j.job_phase = job.phase
+    j.supports_wait = job.supports_wait
+    if job.phase == .Done {
+        let transcript = job.transcript ?? ""
+        j.transcript = transcript.clone()
+        j.state = .Done
+        speech_setup_priv_prepare_cleanup(mut j, mut c)
+        return
+    }
+    if job.supports_wait {
+        let id = j.id.clone()
+        let payload = protocol.speech_setup_request_wait(id)
+        if speech_setup_priv_prepare_send(mut j, mut c, payload) {
+            j.state = .Waiting
+            j.poll_at_ms = 0
+        }
+        return
+    }
+    j.state = .Polling
+    j.poll_at_ms = c.clock() + protocol.SPEECH_SETUP_JOB_POLL_MS
+}
+
+priv fn speech_setup_priv_prepare_consume_job(mut j: SpeechSetupPrepareJob, mut c: Connection,
+    job: protocol.SpeechSetupJob) {
+    if job.id != j.id {
+        speech_setup_priv_prepare_finish(mut j, mut c, .Failed)
+        return
+    }
+    let initial = j.state == .Sending
+    speech_setup_priv_prepare_push(mut j, job.phase, job.progress)
+    // The tracked job reports the initial prepare reply once on arrival and
+    // once on entering its wait/status loop; subsequent replies report once.
+    if initial { speech_setup_priv_prepare_push(mut j, job.phase, job.progress) }
+    speech_setup_priv_prepare_follow(mut j, mut c, job)
+}
+
+/// Advance the preparation job against the connection's clock and receipts.
+pub fn SpeechSetupPrepareJob.update(mut j: SpeechSetupPrepareJob, mut c: Connection) -> bool {
+    if !j.running() { return false }
+    if !j.owner.matches(c) {
+        // The selected authority changed; a late reply from the old host is
+        // dropped without releasing its numeric token on the new connection.
+        j.token = 0
+        j.sent = false
+        speech_setup_priv_prepare_fail(mut j, .Disconnected)
+        return true
+    }
+    let now = c.clock()
+    if now >= j.deadline_ms {
+        if j.token != 0 {
+            c.release_read(j.token)
+            j.token = 0
+        }
+        speech_setup_priv_prepare_finish(mut j, mut c, .Timeout)
+        return true
+    }
+    if j.state == .Polling && j.token == 0 {
+        if now < j.poll_at_ms { return false }
+        let id = j.id.clone()
+        let payload = protocol.speech_setup_request_status(id)
+        if !speech_setup_priv_prepare_send(mut j, mut c, payload) { return true }
+        j.state = .Waiting
+        return true
+    }
+    if j.token == 0 { return false }
+    let token = j.token
+    let .Some(receipt) = c.receipt(token) else { return false }
+    j.token = 0
+    if !receipt.ok() {
+        speech_setup_priv_prepare_finish(mut j, mut c, speech_setup_priv_receipt_code(receipt))
+        return true
+    }
+    let parsed = speech_setup_priv_parse(receipt.data)
+    let .Some(response) = parsed else {
+        speech_setup_priv_prepare_finish(mut j, mut c, .Incompatible)
+        return true
+    }
+    match response {
+        .Error { code } => speech_setup_priv_prepare_finish(mut j, mut c, code)
+        .Job { job } => speech_setup_priv_prepare_consume_job(mut j, mut c, job)
+        .Setup { setup } => {
+            let _ = setup
+            speech_setup_priv_prepare_finish(mut j, mut c, .Failed)
+        }
+        .Catalog { models } => {
+            let _ = models
+            speech_setup_priv_prepare_finish(mut j, mut c, .Failed)
+        }
+        .Cancelled => speech_setup_priv_prepare_finish(mut j, mut c, .Failed)
+    }
+    true
+}
+
+/// User cancellation: discard the pending receipt, report cancelled and send
+/// the owner-scoped cleanup cancel once.
+pub fn SpeechSetupPrepareJob.cancel(mut j: SpeechSetupPrepareJob, mut c: Connection) -> bool {
+    if !j.running() { return false }
+    if j.token != 0 {
+        if j.owner.matches(c) { c.release_read(j.token) }
+        j.token = 0
+    }
+    speech_setup_priv_prepare_cleanup(mut j, mut c)
+    j.state = .Cancelled
+    j.error_code = .Some(.Cancelled)
+    true
+}

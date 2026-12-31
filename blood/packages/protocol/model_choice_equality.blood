@@ -1,0 +1,136 @@
+namespace protocol
+
+priv fn mcj_scalar_same(left: Option<str>, right: Option<str>) -> bool {
+    match left {
+        .None => right is .None
+        .Some(a) => match right {
+            .None => false
+            .Some(b) => model_choice_json_same(a, b)
+        }
+    }
+}
+
+priv fn mcj_binding_equal(left: str, right: str) -> bool {
+    let a = std.json.Cursor.new(left)
+    let b = std.json.Cursor.new(right)
+    let check: Option<bool> = try mcj_binding_fields(a, b)
+    check ?? false
+}
+
+priv fn mcj_binding_fields(a: std.json.Cursor, b: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !(a.kind()? is .Object) || !(b.kind()? is .Object) { return false }
+    for key in ["version", "kind", "model"] {
+        let left = a.get_field(key)?
+        let right = b.get_field(key)?
+        match left {
+            .None => if right.is_some() { return false }
+            .Some(x) => {
+                let .Some(y) = right else { return false }
+                if !mcj_same_cursor(x, y)? { return false }
+            }
+        }
+    }
+    let .Some(oa) = a.opt_field("owner")? else { return false }
+    let .Some(ob) = b.opt_field("owner")? else { return false }
+    for key in ["agentKind", "presentationMode", "agentInstanceId"] {
+        let left = oa.get_field(key)?
+        let right = ob.get_field(key)?
+        match left {
+            .None => if right.is_some() { return false }
+            .Some(x) => {
+                let .Some(y) = right else { return false }
+                if !mcj_same_cursor(x, y)? { return false }
+            }
+        }
+    }
+    let .Some(ia) = a.opt_field("inertValues")? else { return false }
+    let .Some(ib) = b.opt_field("inertValues")? else { return false }
+    let count_a = 0u64
+    let count_b = 0u64
+    for key in ["effort", "fast", "thinking", "contextSize"] {
+        let left = ia.get_field(key)?
+        let right = ib.get_field(key)?
+        match left {
+            .None => if right.is_some() { return false }
+            .Some(x) => {
+                let .Some(y) = right else { return false }
+                if !mcj_same_cursor(x, y)? { return false }
+                count_a += 1
+                count_b += 1
+            }
+        }
+    }
+    let total_a = 0u64
+    let total_b = 0u64
+    let ia_it = ia
+    while ia_it.next_field()? is .Some(_) { total_a += 1 }
+    let ib_it = ib
+    while ib_it.next_field()? is .Some(_) { total_b += 1 }
+    total_a == total_b && count_a == count_b
+}
+
+priv fn mcj_field_raw(raw: str, key: str) -> Option<str> {
+    model_choice_json_get(raw, key)
+}
+
+/// Compare two thread configs exactly like the shared config equality guard:
+/// selection binding, crew, permission fields and overrides participate.
+pub fn model_choice_config_equal(left: str, right: str) -> bool {
+    let l = if trim_js(left).is_empty() { "{}" } else { left }
+    let r = if trim_js(right).is_empty() { "{}" } else { right }
+    for key in ["model", "runtimeVariant", "effort", "contextSize", "fast", "thinking", "workflows",
+        "mode", "approvalPolicy", "approvalsReviewer", "sandboxMode", "browserMcp",
+        "crossagentMcp", "computerUse", "chromeMcp"] {
+        if !mcj_scalar_same(mcj_field_raw(l, key), mcj_field_raw(r, key)) { return false }
+    }
+    let lb = mcj_field_raw(l, "selectionBinding")
+    let rb = mcj_field_raw(r, "selectionBinding")
+    match lb {
+        .None => if rb is .Some(_) { return false }
+        .Some(a) => {
+            let .Some(b) = rb else { return false }
+            if !mcj_binding_equal(a, b) { return false }
+        }
+    }
+    let lc = mcj_field_raw(l, "crew")
+    let rc = mcj_field_raw(r, "crew")
+    let lc_null = lc is .None || lc is .Some(raw) && trim_js(raw) == "null"
+    let rc_null = rc is .None || rc is .Some(raw) && trim_js(raw) == "null"
+    if !lc_null || !rc_null {
+        if lc_null != rc_null { return false }
+        let .Some(a) = lc else { return false }
+        let .Some(b) = rc else { return false }
+        if !model_choice_json_same(a, b) { return false }
+    }
+    for key in ["mcpServerOverrides", "pluginOverrides"] {
+        let la = mcj_field_raw(l, key)
+        let ra = mcj_field_raw(r, key)
+        match la {
+            .None => if ra is .Some(_) { return false }
+            .Some(a) => {
+                let .Some(b) = ra else { return false }
+                if !model_choice_json_same(a, b) { return false }
+            }
+        }
+    }
+    mcj_environment_equal(l, r)
+}
+
+priv fn mcj_environment_equal(left: str, right: str) -> bool {
+    let la = mcj_field_raw(left, "executionEnvironment")
+    let ra = mcj_field_raw(right, "executionEnvironment")
+    match la {
+        .None => ra is .None
+        .Some(a) => match ra {
+            .None => false
+            .Some(b) => {
+                for key in ["kind", "distro"] {
+                    let av = model_choice_json_get(a, key)
+                    let bv = model_choice_json_get(b, key)
+                    if !mcj_scalar_same(av, bv) { return false }
+                }
+                true
+            }
+        }
+    }
+}

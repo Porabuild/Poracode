@@ -1,0 +1,309 @@
+namespace state
+
+priv fn session_import_agent_models(capabilities: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if capabilities.is_empty() { return move out }
+    let row = std.json.Cursor.new(capabilities)
+    if !(row.kind()? is .Object) { return move out }
+    let .Some(models) = row.get_field("models")? else { return move out }
+    if !(models.kind()? is .Array) { return move out }
+    let list = models
+    while list.next_elem()? is .Some(item) {
+        if !(item.kind()? is .Object) { continue }
+        let .Some(id) = item.get_field("id")? else { continue }
+        if !(id.kind()? is .Str) { continue }
+        let value = id.as_str()?
+        if !value.is_empty() { out.push(move value) }
+    }
+    move out
+}
+
+priv fn session_import_agent_model_ids(agent: Agent) -> Vec<str> {
+    let parsed: Option<Vec<str>> = try session_import_agent_models(agent.capabilities)
+    parsed ?? []
+}
+
+priv fn session_import_settings_model(settings: str, kind: str) -> str fails { std.json.Bad } {
+    if settings.is_empty() { return "" }
+    let root = std.json.Cursor.new(settings)
+    if !(root.kind()? is .Object) { return "" }
+    let catalog = root
+    if root.get_field("providerConfigs")? is .Some(field) { catalog = field }
+    if !(catalog.kind()? is .Object) { return "" }
+    let .Some(entry) = catalog.get_field(kind)? else { return "" }
+    if !(entry.kind()? is .Object) { return "" }
+    let .Some(model) = entry.get_field("model")? else { return "" }
+    if !(model.kind()? is .Str) { return "" }
+    model.as_str()?
+}
+
+priv fn session_import_project_last_model(project: Project, kind: str) -> str fails { std.json.Bad } {
+    if project.last_draft.is_empty() { return "" }
+    let row = std.json.Cursor.new(project.last_draft)
+    if !(row.kind()? is .Object) { return "" }
+    let .Some(agent) = row.get_field("agentKind")? else { return "" }
+    if !(agent.kind()? is .Str) { return "" }
+    if agent.as_str()? != kind { return "" }
+    let .Some(model) = row.get_field("model")? else { return "" }
+    if !(model.kind()? is .Str) { return "" }
+    model.as_str()?
+}
+
+/// Resolve the import model: the session's own offered model, then a saved
+/// project or provider model when the catalog offers it, then the catalog's
+/// first model, then the session's own model. Empty catalog and session stay
+/// empty so import fails closed.
+pub fn session_import_resolve_model(
+    session: protocol.ImportableSession,
+    project_id: str,
+    providers: Vec<Agent>,
+    projects: Vec<Project>,
+    provider_settings: str,
+) -> str {
+    let status_found = false
+    let models: Vec<str> = []
+    for i in 0..providers.len() {
+        if providers[i].kind != session.agent_kind { continue }
+        status_found = true
+        models = session_import_agent_model_ids(providers[i])
+        break
+    }
+    if !session.model.is_empty() && status_found && models.contains(session.model.clone()) {
+        return session.model.clone()
+    }
+    let saved = ""
+    if !project_id.is_empty() {
+        for i in 0..projects.len() {
+            if projects[i].id != project_id { continue }
+            let parsed: Option<str> = try session_import_project_last_model(projects[i], session.agent_kind)
+            if parsed is .Some(value) && !protocol.trim_js(value).is_empty() {
+                saved = value.clone()
+                break
+            }
+        }
+    }
+    if saved.is_empty() {
+        let parsed: Option<str> = try session_import_settings_model(provider_settings, session.agent_kind)
+        if parsed is .Some(value) { saved = value.clone() }
+    }
+    if !saved.is_empty() && status_found && models.contains(saved.clone()) {
+        return move saved
+    }
+    if status_found && !models.is_empty() { return models[0].clone() }
+    if !session.model.is_empty() { return session.model.clone() }
+    ""
+}
+
+/// Resolve the view project a session imports into: the host's registered
+/// project matching a live cwd, else the chosen fallback project on that host.
+pub fn session_import_resolve_project_id(
+    session: protocol.ImportableSession,
+    fallback_project_id: str,
+    host_key: Option<str>,
+    projects: Vec<Project>,
+    case_insensitive_posix: bool,
+) -> Option<str> {
+    if !session.cwd.is_empty() && session.cwd_exists {
+        let key = protocol.session_import_cwd_location_key(session.cwd, case_insensitive_posix)
+        for i in 0..projects.len() {
+            if !session_import_project_belongs_to_host(projects[i], host_key) { continue }
+            let parsed: Option<str> = try protocol.session_import_project_location_key(
+                projects[i].location, case_insensitive_posix)
+            if parsed is .Some(project_key) && project_key == key {
+                return .Some(projects[i].id.clone())
+            }
+        }
+    }
+    if fallback_project_id.is_empty() { return .None }
+    for i in 0..projects.len() {
+        if !session_import_project_belongs_to_host(projects[i], host_key) { continue }
+        if projects[i].id == fallback_project_id { return .Some(projects[i].id.clone()) }
+    }
+    .None
+}
+
+/// Convert a view project id into the host's own project id. Managed rows use
+/// view ids; paired rows carry their remote id in raw JSON.
+pub fn session_import_host_project_id(
+    projects: Vec<Project>,
+    view_project_id: str,
+    host_key: Option<str>,
+) -> Option<str> {
+    if host_key is .None { return .Some(view_project_id.clone()) }
+    for i in 0..projects.len() {
+        if projects[i].id != view_project_id { continue }
+        let remote = session_import_panel_raw_string(projects[i].raw, "remoteId")
+        if remote.is_empty() { return .None }
+        return .Some(move remote)
+    }
+    .None
+}
+
+priv fn session_import_actions_dispatch_thread(
+    mut a: SessionImportActions,
+    mut c: Connection,
+    bi: u64,
+    item: SessionImportActionItem,
+) -> bool {
+    let body = protocol.session_import_import_thread_body(
+        item.session, item.host_project_id, item.model, item.title)
+    let path = protocol.session_import_import_thread_path(item.thread_id)
+    let token_opt: Option<u64> = try c.request_json("thread-command", Command {
+        path: path.clone(), body: body.clone()
+    })
+    if token_opt is .Some(token) {
+        let next = item.clone()
+        next.stage = .ThreadPending
+        next.thread_token = token
+        next.thread_body = move body
+        next.thread_path = move path
+        next.project_token = 0
+        next.project_body = ""
+        next.project_command_id = ""
+        a.batches[bi].current = .Some(move next)
+        return true
+    }
+    let message = if !c.permits("thread-command") {
+        protocol.SESSION_IMPORT_MSG_PERMISSION_DENIED
+    } else if c.phase != .Live {
+        protocol.SESSION_IMPORT_MSG_OFFLINE
+    } else { "The session could not be imported." }
+    session_import_actions_complete_failure(mut a, bi, item, message, "", "", false, "thread_command_rejected")
+    true
+}
+
+fn session_import_actions_begin_session(
+    mut a: SessionImportActions,
+    mut c: Connection,
+    bi: u64,
+) -> bool {
+    let session = a.batches[bi].input.sessions[a.batches[bi].cursor].clone()
+    let host_key = a.batches[bi].host.host_key.clone()
+    let claim_key = session_import_actions_claim_key(host_key, session.path)
+    if session_import_actions_claim_active(a, claim_key) {
+        a.batches[bi].current = .Some(SessionImportActionItem {
+            session, stage: .WaitingClaim, claim_key
+        })
+        return true
+    }
+    if session_import_find_thread_id(session, c.workspace.threads,
+        host_key) is .Some(existing) {
+        let session_id = session.id.clone()
+        session_import_actions_record_thread(mut a, bi, session_id, existing)
+        a.batches[bi].cursor += 1
+        return true
+    }
+    let fallback = a.batches[bi].input.fallback_project_id.clone()
+    let case_insensitive = a.batches[bi].host.case_insensitive_posix
+    let project_view = session_import_resolve_project_id(
+        session, fallback, host_key, c.workspace.projects, case_insensitive)
+    let has_folder = !session.cwd.is_empty() && session.cwd_exists
+    let project_id_text = ""
+    if project_view is .Some(view_id) { project_id_text = view_id.clone() }
+    let model = session_import_resolve_model(
+        session, project_id_text, c.providers, c.workspace.projects, c.settings)
+    if (project_view is .None && !has_folder) || model.is_empty() {
+        a.batches[bi].failed += 1
+        a.batches[bi].cursor += 1
+        if project_view is .Some(_) || has_folder {
+            let agent = session.agent_kind.clone()
+            let message = protocol.session_import_no_model_message(agent)
+            session_import_actions_notice(mut a, .Danger, message,
+                protocol.SESSION_IMPORT_MSG_NO_MODEL, agent, 0, "no_model")
+        } else {
+            session_import_actions_notice(mut a, .Danger,
+                protocol.SESSION_IMPORT_MSG_CHOOSE_PROJECT,
+                protocol.SESSION_IMPORT_MSG_CHOOSE_PROJECT, "", 0, "missing_project")
+        }
+        return true
+    }
+    let host_project_id = ""
+    if project_view is .Some(view_id) {
+        if session_import_host_project_id(c.workspace.projects, view_id, host_key) is .Some(mapped) {
+            host_project_id = mapped
+        }
+    }
+    let thread_id = session_import_actions_uncertain_thread(a, claim_key)
+    if thread_id.is_empty() { thread_id = session_import_actions_next_thread(mut a, c) }
+    let batch_id = a.batches[bi].id
+    a.claims.push(SessionImportClaim {
+        key: claim_key.clone(), thread_id: thread_id.clone(), active: true, owner_batch: batch_id
+    })
+    let title = protocol.session_import_title(session)
+    let item = SessionImportActionItem {
+        session: session.clone(), stage: .Queued, claim_key: claim_key.clone(), thread_id,
+        host_project_id: host_project_id.clone(), model, title,
+        authority: SessionImportAuthority {
+            client: c.nonce.clone(), endpoint: c.endpoint.clone(),
+            host_id: c.host_id.clone(), epoch: c.epoch
+        }
+    }
+    if has_folder {
+        let body = protocol.session_import_add_existing_body(session.cwd)
+        let bounded = a.batches[bi].host.project_command_results
+        let command_id = ""
+        if bounded { command_id = session_import_actions_next_command(mut a, c) }
+        let token_opt: Option<u64> = try c.request_json("project-command", Command {
+            body: body.clone(), id: command_id.clone()
+        })
+        if token_opt is .Some(token) {
+            let next = item.clone()
+            next.stage = .ProjectPending
+            next.project_token = token
+            next.bounded = bounded
+            next.project_command_id = move command_id
+            next.project_body = move body
+            a.batches[bi].current = .Some(move next)
+            return true
+        }
+        let message = if !c.permits("project-command") {
+            protocol.SESSION_IMPORT_MSG_PERMISSION_DENIED.clone()
+        } else if c.phase != .Live {
+            protocol.SESSION_IMPORT_MSG_OFFLINE.clone()
+        } else { "The project could not be registered." }
+        session_import_actions_complete_failure(mut a, bi, item, message, "", "", false, "project_command_rejected")
+        return true
+    }
+    if host_project_id.is_empty() {
+        let message = protocol.SESSION_IMPORT_MSG_PROJECT_NOT_FOUND.clone()
+        session_import_actions_complete_failure(mut a, bi, item, message,
+            protocol.SESSION_IMPORT_MSG_PROJECT_NOT_FOUND.clone(), "", false, "project_not_found")
+        return true
+    }
+    session_import_actions_dispatch_thread(mut a, mut c, bi, item)
+}
+
+fn session_import_actions_poll_project(
+    mut a: SessionImportActions,
+    mut c: Connection,
+    bi: u64,
+    item: SessionImportActionItem,
+) -> bool {
+    if !item.authority.matches(c) {
+        let message = protocol.SESSION_IMPORT_MSG_CONNECTION_CHANGED.clone()
+        session_import_actions_complete_failure(mut a, bi, item, message, "", "", true, "connection_changed")
+        return true
+    }
+    let .Some(reply) = c.receipt(item.project_token) else { return false }
+    if !reply.ok() {
+        let code = reply.error.clone()
+        let message = session_import_actions_reply_message(reply)
+        let ambiguous = reply.possibly_applied()
+        session_import_actions_complete_failure(mut a, bi, item, message, "", "", ambiguous, code)
+        return true
+    }
+    let parsed = protocol.session_import_project_response_id(reply.data)
+    let .Some(project_id) = parsed else {
+        let message = protocol.SESSION_IMPORT_MSG_PROJECT_NOT_FOUND.clone()
+        session_import_actions_complete_failure(mut a, bi, item, message,
+            protocol.SESSION_IMPORT_MSG_PROJECT_NOT_FOUND.clone(), "", false, "project_not_found")
+        return true
+    }
+    let next = item.clone()
+    next.host_project_id = project_id
+    next.project_token = 0
+    next.project_body = ""
+    next.project_command_id = ""
+    let _ = session_import_actions_dispatch_thread(mut a, mut c, bi, next)
+    true
+}

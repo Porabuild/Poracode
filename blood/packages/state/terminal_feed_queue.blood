@@ -1,0 +1,148 @@
+namespace state
+
+/// Bounded live terminal output, including UTF-16 units already handed to the
+/// parser. One parser batch is at most 65_536 UTF-16 units; output beyond that
+/// coalesces until the current parse completes.
+pub const TERMINAL_FEED_WRITE_MAX_UNITS: u64 = 1000000
+pub const TERMINAL_FEED_WRITE_BATCH_UNITS: u64 = 65536
+
+/// Bounded write queue for one terminal grid. `write` accepts or rejects a
+/// whole chunk (rejection requires an authoritative resnapshot; never append a
+/// partial suffix). `parse_next` feeds the next parser batch into the caller's
+/// vt grid and retires its parse receipt, so a production loop can budget
+/// parser work per frame without changing byte order.
+pub struct TerminalFeedQueue {
+    pub queued_units: u64 = 0
+    pub pending_units: u64 = 0
+    pub parser_batches: u64 = 0
+    pub parsed_units: u64 = 0
+    pub disposed: bool = false
+    priv chunks: Vec<str> = []
+    priv parsing: Vec<str> = []
+}
+
+pub fn TerminalFeedQueue.new() -> TerminalFeedQueue { TerminalFeedQueue {} }
+
+pub fn TerminalFeedQueue.idle(q: TerminalFeedQueue) -> bool {
+    q.pending_units == 0
+}
+
+/// True after `dispose`; a disposed queue accepts no new work while batches
+/// already handed to the parser may still retire.
+pub fn TerminalFeedQueue.stopped(q: TerminalFeedQueue) -> bool { q.disposed }
+
+priv fn terminal_feed_queue_prefix(text: str, limit: u64) -> (u64, u64) {
+    let bytes = 0u64
+    let units = 0u64
+    for cp in text.chars() {
+        let width = if cp > 65535 { 2u64 } else { 1u64 }
+        if units + width > limit { break }
+        units += width
+        bytes += if cp <= 127 { 1u64 } else if cp <= 2047 { 2u64 } else if cp <= 65535 { 3u64 } else { 4u64 }
+    }
+    (bytes, units)
+}
+
+/// Count UTF-16 units in a string without splitting a scalar.
+pub fn terminal_feed_utf16_units(text: str) -> u64 {
+    protocol.utf16_len(text)
+}
+
+priv fn terminal_feed_queue_take_batch(mut q: TerminalFeedQueue) -> str {
+    let parts: Vec<str> = []
+    let units = 0u64
+    let consumed = 0u64
+    while consumed < q.chunks.len() && units < TERMINAL_FEED_WRITE_BATCH_UNITS {
+        let chunk = q.chunks[consumed].clone()
+        let chunk_len = chunk.len()
+        let (bytes, got) = terminal_feed_queue_prefix(chunk, TERMINAL_FEED_WRITE_BATCH_UNITS - units)
+        if bytes == 0 { break }
+        if bytes == chunk_len {
+            parts.push(chunk)
+            consumed += 1
+        } else {
+            parts.push(chunk[0..bytes].clone())
+            q.chunks[consumed] = chunk[bytes..chunk_len].clone()
+        }
+        units += got
+        if bytes < chunk_len { break }
+    }
+    if consumed > 0 {
+        let remaining: Vec<str> = []
+        for i in consumed..q.chunks.len() { remaining.push(q.chunks[i].clone()) }
+        q.chunks = remaining
+    }
+    q.queued_units -= units
+    std.text.join(parts, "")
+}
+
+priv fn terminal_feed_queue_submit(mut q: TerminalFeedQueue, data: str) {
+    q.parsing.push(data.clone())
+}
+
+priv fn terminal_feed_queue_pump(mut q: TerminalFeedQueue) {
+    if q.disposed || q.parsing.len() > 0 || q.queued_units == 0 { return }
+    let batch = terminal_feed_queue_take_batch(mut q)
+    terminal_feed_queue_submit(mut q, batch)
+}
+
+pub fn TerminalFeedQueue.write(mut q: TerminalFeedQueue, data: str) -> bool {
+    if q.disposed { return false }
+    let units = protocol.utf16_len(data)
+    if q.pending_units + units > TERMINAL_FEED_WRITE_MAX_UNITS { return false }
+    if units == 0 { return true }
+    q.chunks.push(data.clone())
+    q.queued_units += units
+    q.pending_units += units
+    terminal_feed_queue_pump(mut q)
+    true
+}
+
+/// Put accepted queued output ahead of a replay barrier or exit notification.
+/// Already parsing batches keep their receipts and drain in order.
+pub fn TerminalFeedQueue.flush(mut q: TerminalFeedQueue) {
+    if q.disposed { return }
+    while q.queued_units > 0 {
+        let batch = terminal_feed_queue_take_batch(mut q)
+        terminal_feed_queue_submit(mut q, batch)
+    }
+}
+
+/// Discard queued (not yet parsing) stale output while keeping the accounting
+/// of batches already handed to the parser.
+pub fn TerminalFeedQueue.clear(mut q: TerminalFeedQueue) {
+    q.pending_units -= q.queued_units
+    q.queued_units = 0
+    q.chunks.clear()
+}
+
+/// Stop pending work: queued chunks and unscheduled drains are dropped, while
+/// batches already handed to the parser stay in flight and drain in order.
+/// Already parsed text stays in the grid.
+pub fn TerminalFeedQueue.dispose(mut q: TerminalFeedQueue) {
+    q.disposed = true
+    q.clear()
+}
+
+/// Feed the next queued parser batch into the toggle grid and retire it.
+/// Returns the consumed batch for diagnostics, or None when idle. Repeated
+/// calls pump the next coalesced batch only after the prior batch retired, so
+/// dispose between parses can still cancel a queued drain; a disposed queue
+/// finishes retiring batches already submitted to the parser.
+pub fn TerminalFeedQueue.parse_next(
+    mut q: TerminalFeedQueue,
+    mut grid: vt.Terminal,
+) -> Option<str> {
+    if q.parsing.len() == 0 {
+        if q.disposed || q.queued_units == 0 { return .None }
+        terminal_feed_queue_pump(mut q)
+    }
+    if q.parsing.len() == 0 { return .None }
+    let batch = q.parsing.try_remove(0) ?? ""
+    let units = protocol.utf16_len(batch)
+    grid.feed_str(batch)
+    q.pending_units -= units
+    q.parser_batches += 1
+    q.parsed_units += units
+    .Some(batch)
+}

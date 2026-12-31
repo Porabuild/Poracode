@@ -1,0 +1,164 @@
+namespace ui_app
+
+priv struct FeedbackProbe {
+    model:Model
+    invoked:u64=0
+}
+
+impl ui.App<Msg> for FeedbackProbe {
+    fn draw(p:FeedbackProbe,mut v:ui.View<Msg>) {
+        let s=p.model
+        let t=page_theme(s)
+        let area=ui.Box {w:.Fill}
+        v.col("feedback",ui.Box {w:.Fixed(400.0),gap:8.0}) {mut v=>
+            inline_alert(s,mut v,"failure",InlineAlert {tone:.Danger},area,"Failed to load.")
+            inline_alert(s,mut v,"fine",InlineAlert {tone:.Success},area,"Notice")
+            inline_alert(s,mut v,"info",InlineAlert {tone:.Info},area,"Notice")
+            inline_alert(s,mut v,"silent",InlineAlert {tone:.Danger,role:.None},area,"Silent")
+            inline_alert(s,mut v,"polite",InlineAlert {tone:.Danger,role:.Status},area,"Not urgent")
+            inline_alert(s,mut v,"urgent",InlineAlert {tone:.Info,role:.Alert},area,"Urgent")
+            alert_content(s,mut v,"warning",InlineAlert {
+                tone:.Warning,compact:true,icon:.Some(.TriangleAlert),icon_size:14.0
+            },area,"Some items will be skipped.","Protected data",true) {mut v=>
+                app_button(s,mut v,"retry","Retry",t,poraui.Button {size:.Sm},.Home)
+            }
+            empty_state(s,mut v,"default",EmptyState {body:true},400.0,"No results")
+            empty_state(s,mut v,"compact",EmptyState {body:true,density:.Compact},400.0,"No results")
+            empty_state(s,mut v,"spacious",EmptyState {body:true,density:.Spacious},400.0,"No results")
+            empty_with_actions(s,mut v,"framed",EmptyState {framed:true,icon:.Some(.Box),icon_size:24.0},
+                400.0,"No skills found","Add a skill to .agents/skills.",s.appearance_ui.css.view().metrics.button_sm_height) {mut v=>
+                app_button(s,mut v,"browse","Browse",t,poraui.Button {size:.Sm},.Home)
+            }
+        }
+    }
+
+    fn on(mut p:FeedbackProbe,msg:Msg,mut cmds:ui.Cmds<Msg>) {
+        if msg is .Home {p.invoked+=1}
+        let _=cmds
+    }
+}
+
+priv fn feedback_probe(dark:bool) -> poraui.scene.Harness<FeedbackProbe,Msg> {
+    let model=new(.Desktop,dark)
+    let h=poraui.scene.Harness.open<FeedbackProbe,Msg>(FeedbackProbe {model:move model},430.0,1200.0,true)
+    h.redraw()
+    move h
+}
+
+priv fn feedback_style(h:poraui.scene.Harness<FeedbackProbe,Msg>,path:str) -> ui.Style {
+    let d=h.scene.slab.v.decl
+    let .Some(i)=d.find(poraui.scene.id(path)) else {assert false;return ui.Style.plain()}
+    d.styles[d.style[i.to_u64()].to_u64()]
+}
+
+test "inline alerts default to urgent danger and polite warning, success and information" {
+    for dark in [true,false] {
+        let h=feedback_probe(dark)
+        let p=h.model.model.appearance_ui.css.view().paint
+        for (box,label,expected,color) in [
+            ("failure","alert-copy",InlineAlertRole.Alert,p.inline_alert_danger_fg)
+            ("fine","status-copy",.Status,p.inline_alert_success_fg)
+            ("info","status-copy",.Status,p.inline_alert_info_fg)
+            ("warning/content","status-title",.Status,p.inline_alert_warning_fg)
+        ] {
+            let path="feedback/$box/$label"
+            let id=poraui.scene.id(path)
+            assert notice_role(poraui.scene.id("feedback/$box"),id)==expected
+            assert h.find(path).is_some()
+            let .Some(item)=h.scene.a11y.node(id) else {assert false;return}
+            assert item.role==.Label && item.label_len>0
+            assert notice_role(item.parent,item.id)==expected
+            assert feedback_style(h,path).color==.Some(poraui.ink(poraui.core.rgba32(color)))
+        }
+    }
+}
+
+test "inline alerts honor explicit silent, status and alert overrides without a text heuristic" {
+    let h=feedback_probe(true)
+    for (box,key,role) in [("silent","message",InlineAlertRole.None),("polite","status-copy",.Status),("urgent","alert-copy",.Alert)] {
+        let path="feedback/$box/$key"
+        assert h.find(path).is_some()
+        assert notice_role(poraui.scene.id("feedback/$box"),poraui.scene.id(path))==role
+    }
+    assert h.find("feedback/silent/alert-copy").is_none()
+    assert h.speak("feedback/silent/message").contains("Silent")
+}
+
+test "inline alerts with compact icon, title, copy and retry keep the action below its message" {
+    let h=feedback_probe(true)
+    let .Some(banner)=h.find("feedback/warning") else {assert false;return}
+    let .Some(above)=h.find("feedback/urgent") else {assert false;return}
+    assert banner.y==above.y+above.h+8.0
+    let .Some(icon)=h.find("feedback/warning/icon/glyph") else {assert false;return}
+    let .Some(title)=h.find("feedback/warning/content/status-title") else {assert false;return}
+    let .Some(body)=h.find("feedback/warning/content/status-copy") else {assert false;return}
+    let .Some(button)=h.find("feedback/warning/content/retry/action") else {assert false;return}
+    assert icon.w==14.0 && icon.x==banner.x+11.0
+    assert title.y==banner.y+9.0 && title.x==icon.x+icon.w+8.0
+    assert body.y==title.y+title.h && button.y==body.y+body.h+8.0
+    assert feedback_style(h,"feedback/warning/content/status-title").font.face==ui.FACE_MEDIUM
+    assert h.speak("feedback/warning/content/status-title").contains("Protected data")
+    assert h.speak("feedback/warning/content/status-copy").contains("Some items will be skipped.")
+    assert h.speak("feedback/warning/content/retry/action").contains("Retry")
+    assert h.click("feedback/warning/content/retry/action") && h.model.invoked==1
+}
+
+test "inline alerts without an icon or title put the message directly inside the surface" {
+    let h=feedback_probe(false)
+    assert h.speak("feedback/failure/alert-copy").contains("Failed to load.")
+    assert h.find("feedback/failure/content").is_none()
+    assert h.find("feedback/failure/icon").is_none()
+    let style=feedback_style(h,"feedback/failure")
+    assert style.radius==8.0 && style.border_w==1.0
+    let d=h.scene.slab.v.decl
+    let .Some(i)=d.find(poraui.scene.id("feedback/failure")) else {assert false;return}
+    assert d.end[i.to_u64()]==i+2
+}
+
+test "empty state centers muted copy for default, compact and spacious densities" {
+    let h=feedback_probe(false)
+    let t=page_theme(h.model.model)
+    for (key,px,py) in [("default",16.0f32,32.0f32),("compact",12.0,24.0),("spacious",24.0,48.0)] {
+        let path="feedback/$key"
+        let .Some(root)=h.find(path) else {assert false;return}
+        let .Some(title)=h.find("$path/title") else {assert false;return}
+        assert title.x==root.x+px && title.w==root.w-2.0*px
+        assert title.y==root.y+py && root.h==title.h+py*2.0
+        assert h.speak("$path/title").contains("No results")
+        let style=feedback_style(h,"$path/title")
+        assert style.font.align==.Center && style.color==.Some(poraui.ink(t.muted))
+        assert h.find("$path/frame").is_none() && h.find("$path/actions").is_none()
+    }
+}
+
+test "empty state framed variant includes its icon, heading, description and Browse action" {
+    let h=feedback_probe(true)
+    let t=page_theme(h.model.model)
+    let path="feedback/framed/content"
+    let .Some(icon)=h.find("$path/visual/icon") else {assert false;return}
+    assert icon.h==24.0 && icon.w==24.0
+    assert h.find("feedback/framed/frame").is_some()
+    let heading=feedback_style(h,"$path/title")
+    assert heading.font.face==ui.FACE_MEDIUM && heading.color==.Some(poraui.ink(t.foreground))
+    assert h.speak("$path/title").contains("No skills found")
+    let desc=feedback_style(h,"$path/description")
+    assert desc.font.size_pt==12.0 && desc.color==.Some(poraui.ink(t.muted))
+    assert h.speak("$path/description").contains("Add a skill to .agents/skills.")
+    assert h.speak("$path/actions/browse/action").contains("Browse")
+    assert h.click("$path/actions/browse/action") && h.model.invoked==1
+}
+
+@budget(max_heap_allocs:0)
+priv fn feedback_redraw(mut h:poraui.scene.Harness<FeedbackProbe,Msg>) {h.redraw()}
+
+test "empty state measures explicit newlines and graphemes and redraws with all alerts without allocations" {
+    let h=feedback_probe(true)
+    let face=ui.Font {size_pt:14.0,face:ui.FACE_REGULAR,explicit_face:true,line_height:20.0}
+    assert wrapped_label_lines(h.model.model,mut h.scene.slab.v,"one\r\n\n二",face,400.0)==3
+    assert wrapped_label_lines(h.model.model,mut h.scene.slab.v,"é👨‍👩‍👦",face,1.0)==2
+    assert wrapped_label_lines(h.model.model,mut h.scene.slab.v,"Довге повідомлення",face,24.0)>2
+    h.redraw()
+    let before=std.perf.heap_allocs()
+    feedback_redraw(mut h)
+    assert before==std.perf.heap_allocs()
+}

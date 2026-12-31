@@ -1,0 +1,50 @@
+namespace state
+
+/// Reset all visible editor state while keeping operation outcome logs.
+pub fn FileTabs.clear_session(mut tabs: FileTabs) {
+    tabs.root = .None
+    tabs.overlay = .None
+    tabs.tabs.clear()
+    tabs.active = .None
+    tabs.preview = .None
+    tabs.markdown_preview = .None
+    tabs.buffers.clear()
+    tabs.reveal = .None
+    tabs.refresh_token += 1
+    tabs.session += 1
+    tabs.revision += 1
+}
+
+priv fn file_tabs_same_root(a:FileTabsRoot,b:FileTabsRoot) -> bool {
+    a.project==b.project && a.worktree==b.worktree && a.host==b.host && a.remote==b.remote && a.location==b.location
+}
+
+/// Drain an open or save receipt after its consumer has observed it.
+pub fn FileTabs.take_outcome(mut f:FileTabs,id:u64) -> Option<FileTabsOutcome> {
+    let .Some(index)=f.outcomes.find_index {entry=>entry.id==id} else {return .None}
+    f.outcomes.try_remove(index)
+}
+
+/// Bind a new host-scoped root, clearing visible state on identity change.
+pub fn FileTabs.set_root(mut tabs: FileTabs, root: FileTabsRoot) {
+    if tabs.root is .Some(current) {
+        if file_tabs_same_root(current,root) {return}
+    }
+    tabs.root = .Some(root.clone())
+    tabs.overlay = .None
+    tabs.tabs.clear()
+    tabs.active = .None
+    tabs.preview = .None
+    tabs.markdown_preview = .None
+    tabs.buffers.clear()
+    tabs.reveal = .None
+    tabs.refresh_token += 1
+    tabs.session += 1
+    tabs.revision += 1
+}
+
+/// Clear the root context, keeping a no-op when no root is active.
+pub fn FileTabs.clear_root(mut tabs: FileTabs) {
+    if tabs.root is .None { return }
+    tabs.clear_session()
+}

@@ -1,0 +1,48 @@
+namespace state
+
+test "row window scroll write: writes the target offset and leaves an unchanged axis alone" {
+    let target = row_window_absolute_scroll_by(
+        RowWindowScrollPosition { left: 0.0, top: 300.0 },
+        RowWindowScrollDelta { behavior: .Some("auto"), left: .Some(0.0), top: .Some(45.0) },
+    )
+    assert target.behavior == .Some("auto")
+    assert target.left.is_none()
+    assert target.top == .Some(345.0)
+}
+
+test "row window scroll write: accepts the two-number form" {
+    let target = row_window_absolute_scroll_by(
+        RowWindowScrollPosition { left: 20.0, top: 300.0 },
+        RowWindowScrollDelta { left: .Some(5.0), top: .Some(-50.0) },
+    )
+    assert target.behavior.is_none()
+    assert target.left == .Some(25.0)
+    assert target.top == .Some(250.0)
+}
+
+test "row window scroll write: zero and NaN deltas are omitted while negative movement is kept" {
+    let target = row_window_absolute_scroll_by(
+        RowWindowScrollPosition { left: 20.0, top: 300.0 },
+        RowWindowScrollDelta {
+            left: .Some(std.f64.NAN),
+            top: .Some(-0.0),
+            behavior: .Some("smooth"),
+        },
+    )
+    assert target.behavior == .Some("smooth")
+    assert target.left.is_none() && target.top.is_none()
+    let upward = row_window_absolute_scroll_by(
+        RowWindowScrollPosition { left: 20.0, top: 300.0 },
+        RowWindowScrollDelta { left: .Some(-12.5), top: .Some(0.25) },
+    )
+    assert upward.left == .Some(7.5) && upward.top == .Some(300.25)
+}
+
+test "row window scroll write: fractional origins preserve exact sums" {
+    let target = row_window_absolute_scroll_by(
+        RowWindowScrollPosition { left: 0.25, top: 100.125 },
+        RowWindowScrollDelta { left: .Some(0.5), top: .Some(0.375) },
+    )
+    assert target.left == .Some(0.75)
+    assert target.top == .Some(100.5)
+}

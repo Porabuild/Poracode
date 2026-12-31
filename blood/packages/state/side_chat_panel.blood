@@ -1,0 +1,276 @@
+/// Side chat panel ownership, unsent drafts, auxiliary thread retention and
+/// the native ownership event reducer. Windows and panels share the same state.
+namespace state
+
+pub struct SideChatRetain {
+    pub id: str
+    pub count: u64
+}
+
+pub struct SideChatInbox {
+    pub composer_id: str
+    pub items: Vec<Vec<protocol.PromptSegment>>
+}
+
+pub struct SideChatState {
+    pub entry: Option<protocol.SideChatBootstrap> = .None
+    pub entries: Vec<protocol.SideChatBootstrap> = []
+    pub detached_ids: Vec<str> = []
+    pub panel_open: bool = false
+    pub right_panel_tab: str = ""
+    pub native_aux: Vec<str> = []
+    pub native_hidden: Vec<str> = []
+    pub own_window: Vec<str> = []
+    pub retained: Vec<SideChatRetain> = []
+    pub panel_retains: Vec<str> = []
+    pub composer_inbox: Vec<SideChatInbox> = []
+    pub composer_focus: str = ""
+    pub pending_disposals: Vec<str> = []
+    pub disposing_ids: Vec<str> = []
+    pub closed_thread_id: str = ""
+}
+
+pub fn side_chat_retain_auxiliary(mut s: SideChatState, id: str) {
+    if id.is_empty() { return }
+    for i in 0..s.retained.len() {
+        if s.retained[i].id == id {
+            s.retained[i].count += 1
+            return
+        }
+    }
+    s.retained.push(SideChatRetain { id: id.clone(), count: 1 })
+}
+
+pub fn side_chat_release_auxiliary(mut s: SideChatState, id: str) {
+    for i in 0..s.retained.len() {
+        if s.retained[i].id != id { continue }
+        if s.retained[i].count <= 1 { let _ = s.retained.try_remove(i) }
+        else { s.retained[i].count -= 1 }
+        return
+    }
+}
+
+pub fn side_chat_auxiliary_has(s: SideChatState, id: str) -> bool {
+    if id.is_empty() { return false }
+    if s.native_aux.contains(id) || s.own_window.contains(id) ||
+        s.disposing_ids.contains(id) || s.pending_disposals.contains(id) { return true }
+    for item in s.retained {
+        if item.id == id && item.count > 0 { return true }
+    }
+    false
+}
+
+pub fn side_chat_auxiliary_ids(s: SideChatState) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in s.native_aux { if !out.contains(id) { out.push(id.clone()) } }
+    for id in s.own_window { if !out.contains(id) { out.push(id.clone()) } }
+    for id in s.disposing_ids { if !out.contains(id) { out.push(id.clone()) } }
+    for id in s.pending_disposals { if !out.contains(id) { out.push(id.clone()) } }
+    for item in s.retained {
+        if item.count > 0 && !out.contains(item.id) { out.push(item.id.clone()) }
+    }
+    move out
+}
+
+priv fn side_chat_entries_set(entries: Vec<protocol.SideChatBootstrap>, item: protocol.SideChatBootstrap) -> Vec<protocol.SideChatBootstrap> {
+    let out: Vec<protocol.SideChatBootstrap> = []
+    let replaced = false
+    for old in entries {
+        if old.source.id == item.source.id {
+            out.push(item.clone())
+            replaced = true
+        } else {
+            out.push(old.clone())
+        }
+    }
+    if !replaced { out.push(item.clone()) }
+    move out
+}
+
+pub fn side_chat_find_entry(s: SideChatState, source_id: str) -> Option<protocol.SideChatBootstrap> {
+    for item in s.entries {
+        if item.source.id == source_id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+/// Native ownership is the authority across panel/window moves and reloads.
+pub fn side_chat_apply_panel(mut s: SideChatState, entry: Option<protocol.SideChatBootstrap>,
+    panels: Option<Vec<protocol.SideChatBootstrap>>, detached_ids: Option<Vec<str>>) {
+    let had_previous = s.entry is .Some(_)
+    let previous_id = if s.entry is .Some(prev) { prev.id.clone() } else { "" }
+    let now_present = entry is .Some(_)
+    let next_id = if entry is .Some(item) { item.id.clone() } else { "" }
+    let entries: Vec<protocol.SideChatBootstrap> = []
+    if panels is .Some(list) {
+        for item in list { entries = side_chat_entries_set(entries, item) }
+    } else if entry is .Some(item) {
+        for item in s.entries { entries.push(item.clone()) }
+        entries = side_chat_entries_set(entries, item)
+    }
+    let ids: Vec<str> = []
+    for item in entries.clone() {
+        if !item.existing_thread_id.is_empty() && !ids.contains(item.existing_thread_id) {
+            ids.push(item.existing_thread_id.clone())
+        }
+    }
+    let retained: Vec<str> = []
+    for id in s.panel_retains.clone() {
+        if ids.contains(id) { retained.push(id.clone()) } else { side_chat_release_auxiliary(mut s, id) }
+    }
+    for id in ids {
+        if !retained.contains(id) {
+            side_chat_retain_auxiliary(mut s, id)
+            retained.push(id.clone())
+        }
+    }
+    s.panel_retains = move retained
+    s.entry = entry.clone()
+    s.entries = move entries
+    let next_detached: Vec<str> = []
+    if detached_ids is .Some(list) {
+        for id in list.clone() { next_detached.push(id.clone()) }
+    }
+    s.detached_ids = move next_detached
+    let changed = had_previous != now_present || (had_previous && now_present && previous_id != next_id)
+    if changed {
+        s.panel_open = now_present
+        if now_present { s.right_panel_tab = "sideChat" }
+    }
+}
+
+pub fn side_chat_update_draft(mut s: SideChatState, id: str, prompt: str,
+    selection: Option<str>, segments: Option<Vec<protocol.PromptSegment>>, existing_thread_id: str) {
+    let .Some(current) = s.entry.clone() else { return }
+    if current.id != id { return }
+    if !existing_thread_id.is_empty() && !s.panel_retains.contains(existing_thread_id) {
+        side_chat_retain_auxiliary(mut s, existing_thread_id)
+        s.panel_retains.push(existing_thread_id.clone())
+    }
+    let next = current.clone()
+    next.prompt = prompt.clone()
+    next.auto_start = .Some(false)
+    if selection is .Some(value) {
+        next.selection = value.clone()
+        next.has_selection = true
+    }
+    if segments is .Some(list) {
+        next.segments = list.clone()
+        next.has_segments = true
+    }
+    if !existing_thread_id.is_empty() { next.existing_thread_id = existing_thread_id.clone() }
+    s.entry = .Some(next.clone())
+    s.entries = side_chat_entries_set(s.entries, next)
+}
+
+pub fn side_chat_close_all_panels(mut s: SideChatState) {
+    s.panel_open = false
+}
+
+pub fn side_chat_set_right_panel_tab(mut s: SideChatState, tab: str) {
+    s.right_panel_tab = tab.clone()
+    if tab == "sideChat" && !s.panel_open { s.panel_open = true }
+}
+
+pub fn side_chat_set_auxiliary(mut s: SideChatState, ids: Vec<str>, hidden: Option<Vec<str>>) {
+    let old_native = s.native_aux.clone()
+    let old_hidden = s.native_hidden.clone()
+    if hidden is .Some(list) {
+        s.native_hidden = list.clone()
+    } else {
+        let next: Vec<str> = []
+        for id in ids.clone() { next.push(id.clone()) }
+        for id in old_hidden {
+            if !old_native.contains(id) { next.push(id.clone()) }
+        }
+        s.native_hidden = move next
+    }
+    s.native_aux = ids.clone()
+}
+
+pub fn side_chat_enqueue_input(mut s: SideChatState, composer_id: str, segments: Vec<protocol.PromptSegment>) {
+    if segments.is_empty() { return }
+    for i in 0..s.composer_inbox.len() {
+        if s.composer_inbox[i].composer_id == composer_id {
+            s.composer_inbox[i].items.push(segments.clone())
+            return
+        }
+    }
+    let items: Vec<Vec<protocol.PromptSegment>> = []
+    items.push(segments.clone())
+    s.composer_inbox.push(SideChatInbox { composer_id: composer_id.clone(), items: move items })
+}
+
+pub fn side_chat_drain_input(mut s: SideChatState, composer_id: str) -> Vec<Vec<protocol.PromptSegment>> {
+    for i in 0..s.composer_inbox.len() {
+        if s.composer_inbox[i].composer_id == composer_id {
+            let .Some(entry) = s.composer_inbox.try_remove(i) else { return [] }
+            return entry.items
+        }
+    }
+    []
+}
+
+pub fn side_chat_inbox_items(s: SideChatState, composer_id: str) -> Vec<Vec<protocol.PromptSegment>> {
+    for item in s.composer_inbox {
+        if item.composer_id == composer_id { return item.items.clone() }
+    }
+    []
+}
+
+pub fn side_chat_apply_ownership(mut s: SideChatState, event: protocol.SideChatOwnershipEvent, main_window: bool) {
+    if event.composer_input is .Some(input) {
+        let segments: Vec<protocol.PromptSegment> = []
+        segments.push(protocol.side_chat_selection(input.text))
+        side_chat_enqueue_input(mut s, input.composer_id, segments)
+        s.composer_focus = input.composer_id.clone()
+    }
+    let hidden: Option<Vec<str>> = if event.has_hidden { .Some(event.hidden_thread_ids.clone()) } else { .None }
+    side_chat_set_auxiliary(mut s, event.thread_ids, hidden)
+    if !main_window { return }
+    if event.has_panel {
+        let panels: Option<Vec<protocol.SideChatBootstrap>> = if event.has_panels { .Some(event.panels.clone()) } else { .None }
+        let detached: Option<Vec<str>> = if event.has_detached { .Some(event.detached_ids.clone()) } else { .None }
+        side_chat_apply_panel(mut s, event.panel, panels, detached)
+    }
+    for id in event.disposing_ids.clone() {
+        if !s.disposing_ids.contains(id) { s.disposing_ids.push(id.clone()) }
+        if !s.pending_disposals.contains(id) { s.pending_disposals.push(id.clone()) }
+    }
+    if event.has_closed && !event.closed_thread_id.is_empty() && !event.disposing_ids.contains(event.closed_thread_id) {
+        s.closed_thread_id = event.closed_thread_id.clone()
+    }
+}
+
+pub fn side_chat_apply_ownership_json(mut s: SideChatState, text: str, main_window: bool) -> bool {
+    let parsed: Option<protocol.SideChatOwnershipEvent> = try protocol.side_chat_ownership_parse(text)
+    let .Some(event) = parsed else { return false }
+    side_chat_apply_ownership(mut s, event, main_window)
+    true
+}
+
+pub fn side_chat_take_closed(mut s: SideChatState) -> str {
+    let value = s.closed_thread_id.clone()
+    s.closed_thread_id = ""
+    move value
+}
+
+pub fn side_chat_next_disposal(s: SideChatState) -> Option<str> {
+    if s.pending_disposals.is_empty() { return .None }
+    .Some(s.pending_disposals[0].clone())
+}
+
+pub fn side_chat_queue_disposal(mut s: SideChatState, id: str) {
+    if id.is_empty() { return }
+    if !s.pending_disposals.contains(id) { s.pending_disposals.push(id.clone()) }
+    if !s.disposing_ids.contains(id) { s.disposing_ids.push(id.clone()) }
+}
+
+pub fn side_chat_disposal_failed(mut s: SideChatState, id: str) {
+    s.disposing_ids.retain { item => item != id }
+}
+
+pub fn side_chat_disposal_complete(mut s: SideChatState, id: str) {
+    s.pending_disposals.retain { item => item != id }
+    s.disposing_ids.retain { item => item != id }
+}

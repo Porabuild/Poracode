@@ -1,0 +1,127 @@
+/// Finds the work that only a worktree holds, before that worktree is removed.
+/// A check that failed is never reported as "nothing to lose".
+namespace state
+
+pub struct RepositoryWork {
+    pub id: str
+    pub name: str
+    pub uncommitted: u64 = 0
+    pub unpushed: u64 = 0
+    /// Its folder and branch stay after the removal.
+    pub kept: bool = false
+}
+
+pub struct WorktreeLoss {
+    pub project: str = ""
+    pub worktree: str = ""
+    pub rows: Vec<RepositoryWork> = []
+    pub failed: bool = false
+    /// The repository the host could not read, when it named one.
+    pub failed_name: str = ""
+    names: Vec<str> = []
+    listing: u64 = 0
+    checking: u64 = 0
+    owner: Option<CatalogAuthority> = .None
+}
+
+pub fn WorktreeLoss.new() -> WorktreeLoss { WorktreeLoss {} }
+
+pub fn WorktreeLoss.busy(w: WorktreeLoss) -> bool { w.listing != 0 || w.checking != 0 }
+
+pub fn RepositoryWork.at_risk(row: RepositoryWork) -> bool { row.uncommitted > 0 || row.unpushed > 0 }
+
+pub fn WorktreeLoss.needs_attention(w: WorktreeLoss) -> bool { w.failed || w.rows.any { row => row.at_risk() } }
+
+/// Every folder and branch stays, so only the conversations go.
+pub fn WorktreeLoss.keeps_all(w: WorktreeLoss) -> bool { !w.rows.is_empty() && !w.rows.any { row => !row.kept } }
+
+/// Look at one worktree. A project with a single repository has nothing extra
+/// to name, so its host only checks projects that hold several.
+pub fn WorktreeLoss.begin(mut w: WorktreeLoss, mut c: Connection, project: str, worktree: str, known: bool = false) {
+    w.cancel(mut c)
+    w = WorktreeLoss { project: project.clone(), worktree: worktree.clone(), owner: .Some(CatalogAuthority.capture(c)) }
+    if known { w.inspect(mut c); return }
+    if !c.can_call("listProjectRepositories") { return }
+    let payload: Option<str> = try protocol.project_options_repo_list_payload(project, false)
+    let .Some(body) = payload else { return }
+    let issued: Option<u64> = try c.call("listProjectRepositories", body)
+    w.listing = issued ?? 0
+    if w.listing == 0 { w.failed = true }
+}
+
+priv fn WorktreeLoss.inspect(mut w: WorktreeLoss, mut c: Connection) {
+    let body = "{\"projectId\":${std.json.encode(w.project)},\"worktreePath\":${std.json.encode(w.worktree)}}"
+    let issued: Option<u64> = try c.call("inspectWorktreeRemoval", body)
+    w.checking = issued ?? 0
+    if w.checking == 0 { w.failed = true }
+}
+
+pub fn WorktreeLoss.cancel(mut w: WorktreeLoss, mut c: Connection) {
+    if w.owner is .Some(owner) && owner.matches(c) {
+        if w.listing != 0 { c.release_read(w.listing) }
+        if w.checking != 0 { c.release_read(w.checking) }
+    }
+    w = WorktreeLoss {}
+}
+
+priv fn loss_row(source: std.json.Cursor) -> RepositoryWork fails { std.json.Bad, protocol.Rejection } {
+    RepositoryWork {
+        id: protocol.required(source, "repositoryId")?, name: source.field("name")?.as_str()?
+        uncommitted: source.field("uncommitted")?.as_u64()?, unpushed: source.field("unpushed")?.as_u64()?
+        kept: source.bool_or("kept", false)?
+    }
+}
+
+priv fn loss_rows(data: str) -> Option<Vec<RepositoryWork>> {
+    let parsed: Option<Vec<RepositoryWork>> = try {
+        let rows: Vec<RepositoryWork> = []
+        let list = std.json.Cursor.new(data)
+        while list.next_elem()? is .Some(entry) { rows.push(loss_row(entry)?) }
+        .Some(move rows)
+    } catch { std.json.Bad { .. } | protocol.Rejection.Version | protocol.Rejection.Invalid | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => .None }
+    parsed
+}
+
+/// Take finished replies. True when the answer changed.
+pub fn WorktreeLoss.update(mut w: WorktreeLoss, mut c: Connection) -> bool {
+    if !w.busy() { return false }
+    if !(w.owner is .Some(owner) && owner.matches(c)) {
+        w.listing = 0
+        w.checking = 0
+        w.failed = true
+        return true
+    }
+    if w.listing != 0 {
+        let .Some(reply) = c.receipt(w.listing) else { return false }
+        w.listing = 0
+        let listed: Option<protocol.ProjectOptionsRepositories> = if reply.ok() {
+            try { .Some(protocol.project_options_repositories(w.project, reply.data)?) } catch { std.json.Bad { .. } | protocol.Rejection.Version | protocol.Rejection.Invalid | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => .None }
+        } else { .None }
+        let .Some(found) = listed else { w.failed = true; return true }
+        w.names = []
+        for entry in found.repositories { w.names.push(entry.name.clone()) }
+        if w.names.len() > 1 { w.inspect(mut c) }
+        return true
+    }
+    let .Some(reply) = c.receipt(w.checking) else { return false }
+    w.checking = 0
+    let rows: Option<Vec<RepositoryWork>> = if reply.ok() { loss_rows(reply.data) } else { .None }
+    if rows is .Some(list) { w.rows = list.clone(); return true }
+    w.failed = true
+    let text = reply.explanation()
+    for name in w.names { if text.contains("$name could not be checked") { w.failed_name = name.clone(); break } }
+    true
+}
+
+/// Exactly the counts that were on screen. The host refuses if there is more.
+pub fn WorktreeLoss.consent(w: WorktreeLoss) -> str {
+    if w.failed || !w.rows.any({ row => row.at_risk() }) { return "" }
+    let out = "["
+    for row in w.rows {
+        if !row.at_risk() { continue }
+        if out.len() > 1 { out.push(",") }
+        out.push("{\"repositoryId\":${std.json.encode(row.id)},\"uncommitted\":${row.uncommitted},\"unpushed\":${row.unpushed}}")
+    }
+    out.push("]")
+    out
+}

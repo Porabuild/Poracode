@@ -970,6 +970,331 @@ setInterval(() => {}, 10000);
     expect(onFallback).not.toHaveBeenCalled();
     expect(controller.status().frontendFallbackReason).toBeUndefined();
   });
+
+  it("closes stdin first during dispose so active children exit cleanly without SIGTERM", async () => {
+    const dir = createTempDir("bf-graceful-eof-");
+    stageBundle(dir);
+    const signalLog = join(dir, "signals.log");
+    const stubScript = join(dir, "eof-exit.cjs");
+    writeFileSync(
+      stubScript,
+      `
+const fs = require("node:fs");
+process.on("SIGTERM", () => {
+  fs.appendFileSync(${JSON.stringify(signalLog)}, "SIGTERM\\n");
+  process.exit(143);
+});
+process.stdin.resume();
+process.stdin.on("end", () => {
+  fs.appendFileSync(${JSON.stringify(signalLog)}, "STDIN_EOF\\n");
+  process.exit(0);
+});
+process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1 }) + "\\n");
+setInterval(() => {}, 10000);
+`,
+      "utf8",
+    );
+    const { spawner, children } = createNodeStubSpawner(stubScript);
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      disposeGraceMs: 600,
+      execHello: validHelloReply(),
+      spawnProcess: spawner,
+    });
+
+    const launched = await controller.launch({
+      ownerLease: createFakeLease(),
+      rootDir: "/tmp/poracode-root",
+      channel: "stable",
+    });
+    expect(launched.launched).toBe(true);
+
+    await controller.dispose();
+    expect(children[0]!.exitCode).toBe(0);
+    expect(children[0]!.signalCode).toBeNull();
+    expect(readFileSync(signalLog, "utf8").trim()).toBe("STDIN_EOF");
+  });
+
+  it("queues pre-launch focus() to suppress --start-hidden and prevents duplicate windows", async () => {
+    const dir = createTempDir("bf-prelaunch-focus-");
+    stageBundle(dir);
+    const stubScript = join(dir, "ready-keepalive.cjs");
+    writeFileSync(
+      stubScript,
+      `process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1 }) + "\\n");
+process.stdin.resume();
+process.stdin.on("end", () => process.exit(0));
+setInterval(() => {}, 10000);
+`,
+      "utf8",
+    );
+    const { spawner, calls } = createNodeStubSpawner(stubScript);
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+      spawnProcess: spawner,
+    });
+
+    expect(controller.shouldLaunch()).toBe(true);
+    expect(controller.focus()).toBe(true);
+
+    const launched = await controller.launch({
+      ownerLease: createFakeLease(),
+      rootDir: "/tmp/poracode-root",
+      channel: "stable",
+      showOnReady: false,
+    });
+    expect(launched.launched).toBe(true);
+    expect(calls[0]!.args).not.toContain("--start-hidden");
+    expect(calls[0]!.env?.PORACODE_BLOOD_FRONTEND_START_HIDDEN).toBeUndefined();
+    await controller.dispose();
+  });
+
+  it("flushes focus() queued during launching immediately upon ready and tracks hidden crash visibility", async () => {
+    const dir = createTempDir("bf-launching-focus-");
+    stageBundle(dir);
+    const stdinLog = join(dir, "focus-flush.log");
+    const stubScript = join(dir, "delayed-ready.cjs");
+    writeFileSync(
+      stubScript,
+      `
+const fs = require("node:fs");
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => fs.appendFileSync(${JSON.stringify(stdinLog)}, line + "\\n"));
+process.stdin.on("end", () => process.exit(0));
+setTimeout(() => {
+  process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1 }) + "\\n");
+}, 60);
+setInterval(() => {}, 10000);
+`,
+      "utf8",
+    );
+    const { spawner } = createNodeStubSpawner(stubScript);
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+      spawnProcess: spawner,
+    });
+
+    const launchPromise = controller.launch({
+      ownerLease: createFakeLease(),
+      rootDir: "/tmp/poracode-root",
+      channel: "stable",
+      showOnReady: false,
+    });
+    expect(controller.isLaunching).toBe(true);
+    expect(controller.focus()).toBe(true);
+
+    const launched = await launchPromise;
+    expect(launched.launched).toBe(true);
+    await vi.waitFor(() => {
+      const lines = readFileSync(stdinLog, "utf8").trim().split("\n").filter(Boolean);
+      expect(lines.map((l) => JSON.parse(l))).toContainEqual({ type: "focus" });
+    });
+    await controller.dispose();
+
+    // Separate hidden launch that crashes post-ready before ever being shown reports wasVisible: false.
+    const crashScript = join(dir, "hidden-crash.cjs");
+    writeFileSync(
+      crashScript,
+      `process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1 }) + "\\n");
+setTimeout(() => process.exit(2), 40);
+`,
+      "utf8",
+    );
+    const { spawner: crashSpawner } = createNodeStubSpawner(crashScript);
+    const hiddenController = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+      spawnProcess: crashSpawner,
+    });
+    const onFallback = vi.fn<(event: BloodFrontendFallbackEvent) => void>();
+    await hiddenController.launch({
+      ownerLease: createFakeLease(),
+      rootDir: "/tmp/poracode-root",
+      channel: "stable",
+      showOnReady: false,
+      onFallback,
+    });
+    await vi.waitFor(() => {
+      expect(onFallback).toHaveBeenCalledOnce();
+    });
+    expect(onFallback.mock.calls[0]![0]).toMatchObject({
+      reason: "crashed",
+      afterReady: true,
+      wasVisible: false,
+    });
+  });
+
+  it("delivers bootstrap pairingUrl privately over stdin before ready and never in argv or env", async () => {
+    const dir = createTempDir("bf-bootstrap-");
+    stageBundle(dir);
+    const stdinLog = join(dir, "stdin.log");
+    const stubScript = join(dir, "stub-bootstrap.cjs");
+    writeFileSync(
+      stubScript,
+      `
+const fs = require("node:fs");
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin });
+let readySent = false;
+rl.on("line", (line) => {
+  fs.appendFileSync(${JSON.stringify(stdinLog)}, line + "\\n");
+  if (!readySent) {
+    const msg = JSON.parse(line);
+    if (msg.type === "bootstrap" && msg.protocolVersion === 1 && msg.pairingUrl) {
+      readySent = true;
+      process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, pid: process.pid }) + "\\n");
+    }
+  }
+});
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 10000);
+`,
+      "utf8",
+    );
+
+    const pairingUrl = "http://127.0.0.1:43210/#token=private-single-use-secret";
+    const { spawner, calls } = createNodeStubSpawner(stubScript);
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+      spawnProcess: spawner,
+    });
+
+    const result = await controller.launch({
+      ownerLease: createFakeLease(),
+      rootDir: "/tmp/poracode-root",
+      channel: "nightly",
+      pairingUrl,
+    });
+
+    expect(result.launched).toBe(true);
+    expect(controller.isActive).toBe(true);
+
+    // pairingUrl must NEVER leak into argv or environment variables.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.args.join(" ")).not.toContain("private-single-use-secret");
+    expect(calls[0]!.args.join(" ")).not.toContain("127.0.0.1:43210");
+    expect(JSON.stringify(calls[0]!.env ?? {})).not.toContain("private-single-use-secret");
+    expect(JSON.stringify(calls[0]!.env ?? {})).not.toContain("127.0.0.1:43210");
+
+    // stdin stays open after bootstrap so subsequent focus commands arrive cleanly.
+    expect(controller.focus()).toBe(true);
+    await vi.waitFor(() => {
+      const lines = readFileSync(stdinLog, "utf8").trim().split("\n");
+      expect(lines).toEqual([
+        JSON.stringify({ type: "bootstrap", protocolVersion: 1, pairingUrl }),
+        JSON.stringify({ type: "focus" }),
+      ]);
+    });
+
+    await controller.dispose();
+  });
+
+  it("latches handshake fallback without spawning when pairingUrl is empty", async () => {
+    const dir = createTempDir("bf-empty-pairing-");
+    stageBundle(dir);
+    const stubScript = join(dir, "never-spawned.cjs");
+    writeFileSync(stubScript, "process.exit(0);\n", "utf8");
+    const { spawner, calls } = createNodeStubSpawner(stubScript);
+
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+      spawnProcess: spawner,
+    });
+    const onFallback = vi.fn<(event: BloodFrontendFallbackEvent) => void>();
+
+    const result = await controller.launch({
+      ownerLease: createFakeLease(),
+      rootDir: "/tmp/poracode-root",
+      channel: "stable",
+      pairingUrl: "",
+      onFallback,
+    });
+
+    expect(result).toMatchObject({ launched: false, reason: "handshake" });
+    expect(calls).toHaveLength(0);
+    expect(controller.shouldLaunch()).toBe(false);
+    expect(onFallback).toHaveBeenCalledOnce();
+    expect(onFallback.mock.calls[0]![0]).toMatchObject({ reason: "handshake", afterReady: false });
+  });
+
+  it("handles stdin write failure safely during bootstrap without unhandled exceptions", async () => {
+    const dir = createTempDir("bf-stdin-fail-");
+    stageBundle(dir);
+    const stubScript = join(dir, "stall-stdin-fail.cjs");
+    writeFileSync(stubScript, "setInterval(() => {}, 10000);\n", "utf8");
+    const { spawner } = createNodeStubSpawner(stubScript);
+    const failingStdinSpawner = ((
+      binary: string,
+      args: readonly string[] = [],
+      opts: SpawnOptions = {},
+    ) => {
+      const child = spawner(binary, args, opts);
+      vi.spyOn(child.stdin!, "write").mockImplementation(() => {
+        throw new Error("EPIPE simulated");
+      });
+      return child;
+    }) as unknown as typeof spawn;
+
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      disposeGraceMs: 100,
+      execHello: validHelloReply(),
+      spawnProcess: failingStdinSpawner,
+    });
+    const onFallback = vi.fn<(event: BloodFrontendFallbackEvent) => void>();
+
+    const result = await controller.launch({
+      ownerLease: createFakeLease(),
+      rootDir: "/tmp/poracode-root",
+      channel: "stable",
+      pairingUrl: "http://127.0.0.1:43210/#token=abc",
+      onFallback,
+    });
+
+    expect(result).toMatchObject({ launched: false, reason: "handshake" });
+    expect(controller.status().frontendFallbackReason).toBe("handshake");
+    expect(onFallback).toHaveBeenCalledOnce();
+  });
+
+  it("recordFallback permanently latches fallback and clears shouldLaunch", async () => {
+    const dir = createTempDir("bf-record-fallback-");
+    stageBundle(dir);
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+    });
+    expect(controller.shouldLaunch()).toBe(true);
+
+    controller.recordFallback("handshake", "Managed loopback bootstrap unavailable.");
+
+    expect(controller.shouldLaunch()).toBe(false);
+    expect(controller.status()).toMatchObject({
+      activeFrontend: "electron",
+      frontendFallbackReason: "handshake",
+      frontendFallbackDetail: "Managed loopback bootstrap unavailable.",
+    });
+  });
 });
 
 describe("mergeBloodFrontendRuntime", () => {

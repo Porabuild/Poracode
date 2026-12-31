@@ -1,0 +1,113 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn trials_ops_idle_tick(mut m: Model) {
+    m.update_trials_ops()
+}
+
+priv fn trials_sample_candidates() -> Vec<TrialDraftCandidate> {
+    [
+        TrialDraftCandidate {
+            id: "candidate-1",
+            agent_kind: "alpha",
+            agent_label: "Alpha Code",
+            model_id: "alpha-fable-5",
+            model_label: "Fable 5",
+            effort: "low",
+            fast: false,
+            presentation: "gui",
+        },
+        TrialDraftCandidate {
+            id: "candidate-2",
+            agent_kind: "beta",
+            agent_label: "Beta Droid",
+            model_id: "beta-5.2-fast",
+            model_label: "Beta 5.2 Fast",
+            effort: "high",
+            fast: true,
+            presentation: "gui",
+        },
+    ]
+}
+
+test "trials_ops idle update allocates zero heap bytes" {
+    let m = new(.Desktop, true)
+    let before = std.perf.heap_allocs()
+    trials_ops_idle_tick(mut m)
+    assert std.perf.heap_allocs() == before
+}
+
+test "experiment draft dock renders picker labels, compact empty header, actions, and crew capacity warning" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.page = .Draft
+    m.trials_draft_action(.Open)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 900.0, true)
+    h.redraw()
+    let dock = "surface/workspace/body/stage/experiment-dock"
+    assert h.find("$dock/header/title").is_some()
+    assert h.find("$dock/rows").is_none()
+
+    for c in trials_sample_candidates() {
+        h.model.trials_draft_action(.AddCandidate { candidate: c.clone() })
+    }
+    h.redraw()
+    let p0 = h.speak("$dock/rows/candidate/#0/labels/primary")
+    assert p0.contains("Fable 5") && p0.contains("Low") && !p0.contains("alpha-fable-5")
+    let s0 = h.speak("$dock/rows/candidate/#0/labels/secondary")
+    assert s0.contains("Alpha Code") && s0.contains("Chat")
+    let p1 = h.speak("$dock/rows/candidate/#1/labels/primary")
+    assert p1.contains("Beta 5.2 Fast") && p1.contains("High") && p1.contains("Fast")
+    let s1 = h.speak("$dock/rows/candidate/#1/labels/secondary")
+    assert s1.contains("Beta Droid") && s1.contains("Chat")
+
+    // Add a Crew candidate exceeding the 8-agent capacity threshold.
+    h.model.trials_draft_action(.AddCandidate {
+        candidate: TrialDraftCandidate {
+            id: "candidate-crew",
+            agent_kind: "gamma",
+            agent_label: "Gamma",
+            model_id: "gamma-5",
+            model_label: "Gamma 5",
+            crew_name: "Night shift",
+            crew_helpers: 20u64,
+        }
+    })
+    h.redraw()
+    assert h.speak("$dock/rows/candidate/#2/labels/primary").contains("Night shift")
+    assert h.speak("$dock/rows/candidate/#2/labels/secondary").contains("gamma-5 + 20")
+    assert h.speak("$dock/header/summary").contains("3 candidates")
+    assert h.speak("$dock/header/summary").contains("up to 23 agents")
+
+    // Click Add candidate, Remove candidate 1, and Cancel through real UI buttons.
+    let before_adds = h.model.trials_ops.view().draft_add_clicks
+    assert h.click("$dock/header/add/action")
+    assert h.model.trials_ops.view().draft_add_clicks == before_adds + 1u64
+    assert h.click("$dock/rows/candidate/#0/remove/action")
+    h.redraw()
+    assert h.model.trials_ops.view().draft_candidates.len() == 2u64
+    assert h.model.trials_ops.view().draft_candidates[0].id == "candidate-2"
+    assert h.click("$dock/header/cancel/action")
+    h.redraw()
+    assert !h.model.trials_ops.view().draft_active
+    assert h.model.trials_ops.view().draft_candidates.is_empty()
+}
+
+test "trials_ops enforces host authority on launch, winner, judge, response read, and retirement resets" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.scopes = protocol.ALL_SCOPES
+    while m.connection.take() is .Some(_) {}
+
+    // Without experiment_authority, launch refuses cleanly before any effect.
+    let launched = m.trials_start_launch(
+        protocol.TrialLaunchInput { experiment_id: "exp-1", project_id: "proj-1", prompt: "Compare" },
+        state.TrialLaunchAuthority { reachable: true, supported: false },
+    )
+    assert !launched
+    assert m.trials_take_launch_effect().is_none()
+
+    // Response read starts and resets cleanly on authority drop.
+    let _ = m.trials_start_response_read("thread-judge-1")
+    assert m.trials_ops.view().response_read.is_some()
+    m.reset_trials_ops()
+    assert m.trials_ops.view().response_read.is_none()
+}

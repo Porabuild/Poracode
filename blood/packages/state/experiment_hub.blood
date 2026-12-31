@@ -1,0 +1,317 @@
+namespace state
+
+// Application-level helpers for the experiment screen: selectable draft
+// candidate labels, saved crew lookup/upsert for winner crew actions, and
+// project draft composition. Pure data only; nothing here calls a host.
+
+pub struct ExperimentHubDraft {
+    pub id: str
+    pub agent_kind: str
+    pub agent_label: str = ""
+    pub config: str = "{}"
+    pub presentation_mode: str = "gui"
+    pub model_label: str = ""
+}
+
+pub struct ExperimentHubDraftParts {
+    pub title: str = ""
+    pub details: str = ""
+    pub provider: str = ""
+    pub crew: bool = false
+    pub helpers: u64 = 0
+}
+
+priv fn eh_raw_text_inner(raw: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(raw).as_str()?
+}
+
+fn eh_raw_text(raw: str) -> str {
+    if raw.is_empty() || raw == "null" { return "" }
+    let parsed: Option<str> = try eh_raw_text_inner(raw)
+    parsed ?? ""
+}
+
+fn eh_config_text(config: str, key: str) -> str {
+    let raw = protocol.model_choice_json_get(config, key) ?? ""
+    eh_raw_text(raw)
+}
+
+fn eh_config_bool(config: str, key: str) -> bool {
+    let raw = protocol.model_choice_json_get(config, key) ?? ""
+    raw == "true"
+}
+
+pub fn experiment_hub_crew_binding(config: str) -> Option<protocol.CrewPolicyBinding> {
+    let crew = protocol.model_choice_json_get(config, "crew") ?? ""
+    if crew.is_empty() || crew == "null" { return .None }
+    protocol.crew_policy_binding_from_json(crew)
+}
+
+pub fn experiment_hub_crew_helpers(binding: Option<protocol.CrewPolicyBinding>) -> u64 {
+    let .Some(crew) = binding else { return 0 }
+    let count = 0u64
+    for role in crew.roles {
+        let parallel = role.parallel ?? 1
+        if parallel > 0 { count += parallel }
+    }
+    move count
+}
+
+pub fn experiment_hub_crew_name(binding: Option<protocol.CrewPolicyBinding>, catalog: Catalog) -> str {
+    let .Some(crew) = binding else { return catalog.text("Crew").to_owned() }
+    if crew.name is .Some(value) {
+        let trimmed = protocol.trim_js(value)
+        if !trimmed.is_empty() { return trimmed }
+    }
+    catalog.text("Crew").to_owned()
+}
+
+/// Lead label under the active host statuses, scoped to the GUI surface and
+/// falling back to the raw model id (matching the shared crew model helper).
+pub fn experiment_hub_crew_lead_label(providers: Vec<Agent>, agent_kind: str, model: str) -> str {
+    for i in 0..providers.len() {
+        if providers[i].kind != agent_kind || !providers[i].installed { continue }
+        for s in 0..providers[i].surfaces.len() {
+            if providers[i].surfaces[s].presentation != "gui" { continue }
+            for c in 0..providers[i].surfaces[s].choices.len() {
+                let choice = providers[i].surfaces[s].choices[c].clone()
+                let matches = choice.id == model || choice.ids.any { id => id == model }
+                if !matches { continue }
+                if !choice.label.is_empty() { return choice.label.clone() }
+                return model.clone()
+            }
+            return model.clone()
+        }
+        return model.clone()
+    }
+    model.clone()
+}
+
+pub fn experiment_hub_draft_parts(catalog: Catalog, providers: Vec<Agent>,
+    candidate: ExperimentHubDraft) -> ExperimentHubDraftParts {
+    let provider = if candidate.agent_label.trim_view().is_empty() {
+        candidate.agent_kind.clone()
+    } else {
+        candidate.agent_label.clone()
+    }
+    let model = eh_config_text(candidate.config, "model")
+    let effort = eh_config_text(candidate.config, "effort")
+    let fast = eh_config_bool(candidate.config, "fast")
+    let presentation = if candidate.presentation_mode == "terminal" {
+        catalog.text("CLI").to_owned()
+    } else {
+        catalog.text("Chat").to_owned()
+    }
+    let crew = experiment_hub_crew_binding(candidate.config)
+    let crew_helpers = experiment_hub_crew_helpers(crew)
+    let crew_title = experiment_hub_crew_name(crew, catalog)
+    if crew.is_some() {
+        let lead = experiment_hub_crew_lead_label(providers, candidate.agent_kind, model)
+        let helpers = crew_helpers
+        let label = "${lead} + $helpers"
+        let label = if effort.is_empty() { label } else { "${label} · ${exp_effort_label(catalog, effort)}" }
+        let label = if fast { "${label} · ${catalog.text("Fast").to_owned()}" } else { label }
+        let details = "${label} · ${presentation}"
+        let title = crew_title
+        return ExperimentHubDraftParts { title, details, provider, crew: true, helpers }
+    }
+    let model_label = protocol.trim_js(candidate.model_label)
+    let base = if model_label.is_empty() && !model.is_empty() { model.clone() } else { model_label }
+    let label = base.clone()
+    let label = if effort.is_empty() {
+        label
+    } else if label.is_empty() {
+        exp_effort_label(catalog, effort)
+    } else {
+        "${label} · ${exp_effort_label(catalog, effort)}"
+    }
+    let label = if fast {
+        if label.is_empty() { catalog.text("Fast").to_owned() } else { "${label} · ${catalog.text("Fast").to_owned()}" }
+    } else {
+        label
+    }
+    let details = if label.is_empty() { presentation } else { "${provider} · ${presentation}" }
+    let title = if label.is_empty() { provider.clone() } else { label.clone() }
+    ExperimentHubDraftParts { title, details, provider, crew: false, helpers: 0 }
+}
+
+pub fn experiment_hub_agent_count(candidates: Vec<ExperimentHubDraft>) -> u64 {
+    let count = 0u64
+    for i in 0..candidates.len() {
+        let config = candidates[i].config.clone()
+        count += 1 + experiment_hub_crew_helpers(experiment_hub_crew_binding(config))
+    }
+    move count
+}
+
+// ── Saved crews from shared settings ───────────────────────────────────────
+
+priv fn eh_saved_crew(row: std.json.Cursor) -> protocol.CrewPolicySaved
+    fails { std.json.Bad, protocol.Rejection } {
+    let id = protocol.required(row, "id")?
+    let name = protocol.required(row, "name")?
+    if !crew_policy_name_valid(name) { fail .Invalid }
+    let lead = protocol.crew_policy_saved_lead_from_cursor(row.field("lead")?)?
+    let roles: Vec<protocol.CrewPolicyRole> = []
+    let list = row.field("roles")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let items = list
+    while items.next_elem()? is .Some(item) {
+        if roles.len() >= protocol.CREW_POLICY_MAX_ROLES { fail .Invalid }
+        roles.push(protocol.crew_policy_role_from_cursor(item, false)?)
+    }
+    if roles.is_empty() { fail .Invalid }
+    let policy = protocol.required(row, "policy")?
+    if !protocol.crew_policy_policy_valid(policy) { fail .Invalid }
+    let updated_at: Option<u64> = .None
+    if row.opt_field("updatedAt")? is .Some(value) {
+        updated_at = .Some(value.as_u64()?)
+    }
+    let favorite: Option<bool> = .None
+    if row.opt_field("favorite")? is .Some(value) {
+        favorite = .Some(value.as_bool()?)
+    }
+    let last_used_at: Option<u64> = .None
+    if row.opt_field("lastUsedAt")? is .Some(value) {
+        last_used_at = .Some(value.as_u64()?)
+    }
+    protocol.CrewPolicySaved {
+        id, name, lead, roles, policy, updated_at, favorite, last_used_at
+    }
+}
+
+priv fn eh_parse_crews_inner(settings_json: str) -> Vec<protocol.CrewPolicySaved>
+    fails { std.json.Bad } {
+    let out: Vec<protocol.CrewPolicySaved> = []
+    let root = std.json.Cursor.new(settings_json)
+    let .Some(list) = root.opt_field("crews")? else { return [] }
+    if !(list.kind()? is .Array) { return [] }
+    let items = list
+    while items.next_elem()? is .Some(item) {
+        if out.len() >= 512 { break }
+        let parsed: Option<protocol.CrewPolicySaved> = try eh_saved_crew(item)
+        let .Some(saved) = parsed else { continue }
+        out.push(move saved)
+    }
+    move out
+}
+
+pub fn experiment_hub_parse_crews(settings_json: str) -> Vec<protocol.CrewPolicySaved> {
+    let parsed: Option<Vec<protocol.CrewPolicySaved>> = try eh_parse_crews_inner(settings_json)
+    if parsed is .Some(list) { return list }
+    []
+}
+
+pub fn experiment_hub_saved_crew_json(saved: protocol.CrewPolicySaved) -> str {
+    let out = "{\"id\":${std.json.encode(saved.id)},\"name\":${std.json.encode(saved.name)},\"lead\":${protocol.crew_policy_selection_json(saved.lead)},\"roles\":["
+    for i in 0..saved.roles.len() {
+        if i > 0 { out.push(",") }
+        out.push(protocol.crew_policy_role_json(saved.roles[i]))
+    }
+    out.push("],\"policy\":${std.json.encode(saved.policy)}")
+    if saved.updated_at is .Some(value) { out.push(",\"updatedAt\":$value") }
+    if saved.favorite is .Some(value) { out.push(",\"favorite\":$value") }
+    if saved.last_used_at is .Some(value) { out.push(",\"lastUsedAt\":$value") }
+    out.push("}")
+    move out
+}
+
+pub fn experiment_hub_crews_json(crews: Vec<protocol.CrewPolicySaved>) -> str {
+    let out = "["
+    for i in 0..crews.len() {
+        if i > 0 { out.push(",") }
+        out.push(experiment_hub_saved_crew_json(crews[i]))
+    }
+    out.push("]")
+    move out
+}
+
+pub fn experiment_hub_crews_upsert(crews: Vec<protocol.CrewPolicySaved>,
+    saved: protocol.CrewPolicySaved) -> Vec<protocol.CrewPolicySaved> {
+    let out: Vec<protocol.CrewPolicySaved> = []
+    let replaced = false
+    for i in 0..crews.len() {
+        if crews[i].id == saved.id {
+            out.push(saved.clone())
+            replaced = true
+        } else {
+            out.push(crews[i].clone())
+        }
+    }
+    if !replaced { out.push(saved.clone()) }
+    move out
+}
+
+pub fn experiment_hub_crews_find(crews: Vec<protocol.CrewPolicySaved>, crew_id: str) -> Option<protocol.CrewPolicySaved> {
+    if crew_id.is_empty() { return .None }
+    for item in crews {
+        if item.id == crew_id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+pub fn experiment_hub_settings_with_crews(settings_json: str, crews_json: str) -> str {
+    let trimmed = settings_json.trim_view()
+    let base = if trimmed.is_empty() || trimmed == "null" { "{}" } else { settings_json.clone() }
+    protocol.model_choice_json_set(base, "crews", crews_json)
+}
+
+/// Project last-draft update when applying a winner crew, mirroring the
+/// shared renderer composition: winner config, project draft, authoritative
+/// lead kind/model, then the applied crew binding.
+pub fn experiment_hub_project_crew_config(winner_config: str, winner_agent_kind: str,
+    draft_config: str, crew: protocol.CrewPolicyBinding) -> str {
+    let trimmed = draft_config.trim_view()
+    let draft = if trimmed.is_empty() || trimmed == "null" { "{}" } else { draft_config.clone() }
+    let merged = protocol.model_choice_json_overlay(winner_config, draft)
+    let draft_kind = eh_config_text(merged, "agentKind")
+    let draft_model = eh_config_text(merged, "model")
+    let kind_json = if draft_kind.is_empty() { std.json.encode(winner_agent_kind) } else { std.json.encode(draft_kind) }
+    let model_json = if draft_model.is_empty() {
+        let from_winner = eh_config_text(winner_config, "model")
+        std.json.encode(from_winner)
+    } else {
+        std.json.encode(draft_model)
+    }
+    let next = protocol.model_choice_json_set(merged, "agentKind", kind_json)
+    let next = protocol.model_choice_json_set(next, "model", model_json)
+    protocol.model_choice_json_set(next, "crew", protocol.crew_policy_binding_json(crew))
+}
+
+/// Read one string field from a raw JSON object.
+pub fn experiment_hub_json_string(raw: str, key: str) -> str {
+    let value = protocol.model_choice_json_get(raw, key) ?? ""
+    eh_raw_text(value)
+}
+
+/// Resolved winner crew view for the project action row.
+pub struct ExperimentHubWinnerCrew {
+    pub binding: protocol.CrewPolicyBinding
+    pub saved: bool
+    pub name: str
+    pub label: str
+}
+
+pub fn experiment_hub_winner_crew(catalog: Catalog, thread_config: str,
+    crews: Vec<protocol.CrewPolicySaved>) -> Option<ExperimentHubWinnerCrew> {
+    let crew_json = protocol.model_choice_json_get(thread_config, "crew") ?? ""
+    if crew_json.is_empty() || crew_json == "null" { return .None }
+    let binding = crew_policy_draft_from_config(crew_json, crews)
+    let .Some(current) = binding else { return .None }
+    let index = crew_policy_saved_index(.Some(current.clone()), crews)
+    if index is .Some(i) {
+        let saved = crews[i].clone()
+        let refreshed: Option<protocol.CrewPolicyBinding> = crew_policy_reset_binding(saved)
+        let .Some(resolved) = refreshed else { return .None }
+        return .Some(ExperimentHubWinnerCrew {
+            binding: resolved, saved: true, name: saved.name.clone(), label: saved.name
+        })
+    }
+    let name = if current.name is .Some(value) {
+        let trimmed = protocol.trim_js(value)
+        if !trimmed.is_empty() { trimmed } else { catalog.text("Crew").to_owned() }
+    } else {
+        catalog.text("Crew").to_owned()
+    }
+    .Some(ExperimentHubWinnerCrew { binding: current, saved: false, name: name.clone(), label: name })
+}

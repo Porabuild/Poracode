@@ -1,0 +1,94 @@
+/// Local GUI slash-command actions and their interaction with typed skill
+/// binding. Registrations are generic descriptors; nothing names a provider.
+namespace protocol
+
+@derive(Copy, Eq)
+pub enum CommandPaletteLocalActionKind { OpenSideChat, SetMode, OpenControl, ToggleFast }
+
+@derive(Eq)
+pub struct CommandPaletteActionDescriptor {
+    pub id: str
+    pub kind: CommandPaletteLocalActionKind = .OpenControl
+    pub target: str = ""
+    pub mode: str = ""
+}
+
+@derive(Eq)
+pub struct CommandPaletteLocalAction {
+    pub kind: CommandPaletteLocalActionKind = .OpenControl
+    pub prompt: str = ""
+    pub target: str = ""
+    pub mode: str = ""
+}
+
+/// Composer-local actions every structured GUI composer may offer. Labels and
+/// the final registration stay with the localized presentation layer.
+pub fn command_palette_standard_local_actions() -> Vec<CommandPaletteActionDescriptor> {
+    [
+        CommandPaletteActionDescriptor { id: "model", kind: .OpenControl, target: "model" },
+        CommandPaletteActionDescriptor { id: "crew", kind: .OpenControl, target: "crew" },
+        CommandPaletteActionDescriptor { id: "plan", kind: .SetMode, mode: "plan" },
+        CommandPaletteActionDescriptor { id: "agent", kind: .SetMode, mode: "agent" },
+        CommandPaletteActionDescriptor { id: "effort", kind: .OpenControl, target: "effort" },
+        CommandPaletteActionDescriptor { id: "fast", kind: .ToggleFast }
+    ]
+}
+
+/// Resolve a typed local command. Terminal surfaces never intercept input;
+/// GUI side chat wins before the registration, matching the shared route.
+pub fn command_palette_resolve_local_action(input: str, presentation: str,
+    supports_side_chat: bool, registration: Option<CommandPaletteRegistration>)
+    -> Option<CommandPaletteLocalAction> {
+    if presentation == "terminal" { return .None }
+    if presentation == "gui" && supports_side_chat {
+        if side_chat_command_prompt(input, presentation, supports_side_chat) is .Some(prompt) {
+            return .Some(CommandPaletteLocalAction {
+                kind: .OpenSideChat,
+                prompt: prompt,
+                target: "",
+                mode: ""
+            })
+        }
+    }
+    let .Some(reg) = registration else { return .None }
+    if !reg.enabled { return .None }
+    let normalized = std.text.lower(trim_js(input))
+    for i in 0..reg.actions.len() {
+        let action = reg.actions[i].clone()
+        let token = "/${std.text.lower(action.id)}"
+        if normalized == token {
+            return .Some(CommandPaletteLocalAction {
+                kind: action.kind,
+                prompt: "",
+                target: action.target.clone(),
+                mode: action.mode.clone()
+            })
+        }
+    }
+    .None
+}
+
+/// Bind a typed leading skill unless the same text resolves to a local GUI
+/// action; a local action keeps its command token for the action path.
+pub fn command_palette_bind_leading_skill_unless_local_action(
+    segments: Vec<PromptSegment>, commands: [SlashCommand], presentation: str,
+    supports_side_chat: bool, registration: Option<CommandPaletteRegistration>)
+    -> Vec<PromptSegment> {
+    let flat = flatten_segments(segments)
+    if command_palette_resolve_local_action(flat, presentation, supports_side_chat,
+        registration) is .Some(_) {
+        return segments.clone()
+    }
+    command_palette_bind_leading_skill(segments, commands)
+}
+
+/// A bound skill segment wins residual local-command collisions, so the local
+/// action resolver is only consulted for prompts without a skill segment.
+pub fn command_palette_local_action_unless_skill(segments: [PromptSegment], input: str,
+    presentation: str, supports_side_chat: bool,
+    registration: Option<CommandPaletteRegistration>) -> Option<CommandPaletteLocalAction> {
+    for i in 0..segments.len() {
+        if segments[i].kind == "skill" { return .None }
+    }
+    command_palette_resolve_local_action(input, presentation, supports_side_chat, registration)
+}

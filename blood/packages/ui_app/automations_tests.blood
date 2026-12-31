@@ -1,0 +1,734 @@
+namespace ui_app
+
+priv fn automation_task_id() -> str { "d2ac39e9-14ac-4776-9279-37a1e455a5db" }
+priv fn automation_run_id() -> str { "6f3b1a2c-1111-4d5e-8a9b-0c1d2e3f4a5b" }
+priv fn automation_thread_id() -> str { "thread-fixture-001" }
+
+priv fn automation_task_json() -> str {
+    let id = automation_task_id()
+    "{\"id\":\"$id\",\"name\":\"Daily brief\",\"prompt\":\"Summarize my priorities.\",\"agentKind\":\"acme\",\"config\":{\"model\":\"Vendor/Shared-Pro\",\"effort\":\"high\"},\"recurrence\":{\"kind\":\"weekly\",\"days\":[1,2,3,4,5],\"time\":\"08:00\"},\"enabled\":true,\"nextRunAt\":\"2026-07-13T15:00:00.000Z\",\"lastRunAt\":null,\"lastCompletedAt\":null,\"lastStatus\":\"never\",\"lastResult\":null,\"lastError\":null,\"createdAt\":\"2026-07-10T12:00:00.000Z\",\"updatedAt\":\"2026-07-10T12:00:00.000Z\"}"
+}
+
+priv fn automation_shell_task_json() -> str {
+    let id = automation_task_id()
+    "{\"id\":\"$id\",\"name\":\"Nightly tests\",\"prompt\":\"bun run test\",\"agentKind\":\"shell\",\"config\":{\"model\":\"shell\"},\"automation\":{\"action\":\"shell\",\"mode\":{\"kind\":\"new-thread\"},\"maxRuntimeSeconds\":600,\"misfirePolicy\":\"skip\",\"retryPolicy\":{\"kind\":\"none\"},\"stopOnError\":false,\"completionPolicy\":{\"kind\":\"none\"},\"maxIterations\":null,\"version\":1},\"recurrence\":{\"kind\":\"weekly\",\"days\":[0,1,2,3,4,5,6],\"time\":\"09:00\"},\"enabled\":true,\"nextRunAt\":\"2026-07-11T09:00:00.000Z\",\"lastRunAt\":\"2026-07-10T09:00:00.000Z\",\"lastCompletedAt\":\"2026-07-10T09:01:00.000Z\",\"lastStatus\":\"succeeded\",\"lastResult\":\"All tests passed\\n2 files\",\"lastError\":null,\"createdAt\":\"2026-07-10T12:00:00.000Z\",\"updatedAt\":\"2026-07-10T12:00:00.000Z\"}"
+}
+
+priv fn automation_run_json() -> str {
+    let id = automation_run_id()
+    let task = automation_task_id()
+    let thread = automation_thread_id()
+    "{\"id\":\"$id\",\"scheduleId\":\"$task\",\"threadId\":\"$thread\",\"startedAt\":\"2026-07-10T09:00:00.000Z\",\"completedAt\":\"2026-07-10T09:01:00.000Z\",\"status\":\"succeeded\",\"summary\":\"Reviewed priorities for today.\",\"error\":null}"
+}
+
+priv fn automation_shell_run_json() -> str {
+    let id = automation_run_id()
+    let task = automation_task_id()
+    let thread = automation_thread_id()
+    let snapshot = "{\"version\":1,\"action\":\"shell\",\"mode\":{\"kind\":\"new-thread\"},\"maxRuntimeSeconds\":600,\"misfirePolicy\":\"skip\",\"retryPolicy\":{\"kind\":\"none\"},\"stopOnError\":false,\"completionPolicy\":{\"kind\":\"none\"},\"maxIterations\":null}"
+    "{\"id\":\"$id\",\"scheduleId\":\"$task\",\"threadId\":\"$thread\",\"startedAt\":\"2026-07-10T09:00:00.000Z\",\"completedAt\":\"2026-07-10T09:01:00.000Z\",\"status\":\"succeeded\",\"summary\":\"Reviewed priorities for today.\",\"automationSnapshot\":$snapshot,\"error\":null}"
+}
+
+priv fn automation_unread_result_json() -> str {
+    let id = automation_run_id()
+    let task = automation_task_id()
+    let thread = automation_thread_id()
+    let result = "{\"outcome\":\"findings\",\"summary\":\"Two risks found.\",\"severity\":\"info\",\"unread\":true,\"archivedAt\":null,\"changedFiles\":[\"src/app.ts\"],\"stopReason\":null}"
+    "{\"id\":\"$id\",\"scheduleId\":\"$task\",\"threadId\":\"$thread\",\"startedAt\":\"2026-07-10T09:00:00.000Z\",\"completedAt\":\"2026-07-10T09:01:00.000Z\",\"status\":\"succeeded\",\"summary\":\"Two risks found.\",\"result\":$result,\"error\":null}"
+}
+
+priv fn automation_read_result_json() -> str {
+    let id = automation_run_id()
+    let task = automation_task_id()
+    let thread = automation_thread_id()
+    let result = "{\"outcome\":\"findings\",\"summary\":\"Two risks found.\",\"severity\":\"info\",\"unread\":false,\"archivedAt\":null,\"changedFiles\":[\"src/app.ts\"],\"stopReason\":null}"
+    "{\"id\":\"$id\",\"scheduleId\":\"$task\",\"threadId\":\"$thread\",\"startedAt\":\"2026-07-10T09:00:00.000Z\",\"completedAt\":\"2026-07-10T09:01:00.000Z\",\"status\":\"succeeded\",\"summary\":\"Two risks found.\",\"result\":$result,\"error\":null}"
+}
+
+priv fn automation_archived_result_json() -> str {
+    let id = automation_run_id()
+    let task = automation_task_id()
+    let thread = automation_thread_id()
+    let result = "{\"outcome\":\"findings\",\"summary\":\"Two risks found.\",\"severity\":\"info\",\"unread\":false,\"archivedAt\":\"2026-07-10T09:02:00.000Z\",\"changedFiles\":[\"src/app.ts\"],\"stopReason\":null}"
+    "{\"id\":\"$id\",\"scheduleId\":\"$task\",\"threadId\":\"$thread\",\"startedAt\":\"2026-07-10T09:00:00.000Z\",\"completedAt\":\"2026-07-10T09:01:00.000Z\",\"status\":\"succeeded\",\"summary\":\"Two risks found.\",\"result\":$result,\"error\":null}"
+}
+
+priv fn automation_snapshot(schedules: str, runs: str, unread: u64) -> str {
+    "{\"schedules\":[$schedules],\"runs\":[$runs],\"unreadCount\":$unread}"
+}
+
+priv fn automation_runs(runs: str) -> str { "{\"runs\":[$runs]}" }
+
+priv fn automation_schedules_response(schedule: str) -> str {
+    "{\"schedules\":[$schedule],\"schedule\":$schedule}"
+}
+
+priv fn automation_ui_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = new(surface, true)
+    m.connection.nonce = "per-device"
+    let graph = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !m.connection.install_contract(graph) { fail .Invalid }
+    m.connection.start(protocol.parse_pairing("https://example.test/relay#token=test")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = m.connection.take() else { fail .Invalid }
+        let data = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+        let source=if name=="environment" {
+            data.replace("\"protocolVersion\":","\"capabilities\":{\"automationOptions\":{\"versions\":[1]}},\"protocolVersion\":")
+        } else {data.clone()}
+        m.connection.answer(req.epoch, req.serial, 200, source, "")?
+    }
+    let .Some(ticket) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let .Some(socket) = m.connection.take() else { fail .Invalid }
+    m.connection.message(socket.epoch, socket.serial, "{\"type\":\"ready\",\"seq\":42}")?
+    let .Some(agents) = m.connection.take() else { fail .Invalid }
+    let data = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/client-model-visibility.json")?
+    let rows = protocol.field_json(std.json.Cursor.new(data), "agents")?
+    m.connection.answer(agents.epoch, agents.serial, 200, "{\"windows\":$rows,\"wsl\":[]}", "")?
+    let .Some(settings) = m.connection.take() else { fail .Invalid }
+    let settings_fixture = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?
+    let settings_body = protocol.field_json(std.json.Cursor.new(settings_fixture), "settingsResponse")?
+    m.connection.answer(settings.epoch, settings.serial, 200, settings_body, "")?
+    m.connection.wall_ms = 1783684800000i64
+    m.reconcile()
+    if m.git.repo.loading {
+        let .Some(snapshot) = m.connection.take() else { fail .Invalid }
+        assert protocol.call_name(snapshot.body)? == "gitProjectSnapshot"
+        let reply = "{\"result\":{\"status\":null,\"branches\":null,\"worktrees\":null,\"ghAvailable\":null}}"
+        m.connection.answer(snapshot.epoch, snapshot.serial, 200, reply, "")?
+        m.reconcile()
+        let .Some(watch) = m.connection.take() else { fail .Invalid }
+        assert protocol.interests(std.json.Cursor.new(watch.body))?.len() == 1
+    }
+    move m
+}
+
+priv fn open_automation_view(mut h: poraui.scene.Harness<Model, Msg>, snapshot: str, history: str) {
+    h.model.open_automations()
+    let .Some(request) = h.model.connection.take() else { assert false; return }
+    assert request.operation == "automations-snapshot" && request.method == "GET"
+    assert h.model.connection.accept(request, 200, snapshot, "")
+    h.model.update_automations()
+    if h.model.automations.data.view().history_ticket != 0 {
+        let .Some(read) = h.model.connection.take() else { assert false; return }
+        assert read.operation == "schedule-runs-read"
+        assert h.model.connection.accept(read, 200, history, "")
+        h.model.update_automations()
+    }
+    h.redraw()
+}
+
+test "automations show the paired empty state across desktop split, desktop rail, desktop web and compact phone widths" {
+    for surface in [Surface.Desktop, Surface.Browser] {
+        for width in [390.0f32, 700.0, 768.0, 1280.0] {
+            let model = provide { std.sys.Host } { automation_ui_model(surface)? }
+            let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
+            h.redraw()
+            open_automation_view(mut h, automation_snapshot("", "", 0), automation_runs(""))
+            assert h.model.automations.open && h.model.automations.data.view().loaded && h.model.automations.data.view().schedules.is_empty()
+            let small = surface == .Browser && width < 768.0
+            let rail = !small && width < 890.0
+            if small {
+                assert h.find("surface/automations/header/title").is_some()
+                assert h.find("surface/automations/list-page/controls/row/new/action").is_none()
+                assert h.find("surface/automations/list-page/controls/row/sections/items/#0").is_some()
+                assert h.find("surface/automations/list-page/list/empty-state/title").is_some()
+                assert h.find("surface/automations/list-page/list/empty-state/presets/group/item/#0/open").is_some()
+                assert h.find("surface/automations/toolbar/center/selector/connection/action").is_some()
+                assert h.find("surface/automations/toolbar/new/action").is_some()
+                assert h.find("surface/automations/layout").is_none()
+                let .Some(panel) = h.find("surface/automations/list-page") else { assert false; return }
+                assert panel.w <= width && panel.x >= 0.0
+                let .Some(plus) = h.find("surface/automations/toolbar/new/action") else { assert false; return }
+                assert std.f32.abs(plus.w - 44.0) < 0.05 && std.f32.abs(plus.h - 44.0) < 0.05 && std.f32.abs(plus.y - 788.0) < 0.05
+                assert h.click("surface/automations/toolbar/new/action")
+                h.redraw()
+                let _ = h.settle(90)
+                h.redraw()
+                let picker = "surface/automation-pick/place/panel"
+                assert h.find("$picker/choices/#0/pick/action").is_some()
+                assert h.find("$picker/choices/#1/pick/action").is_some()
+                assert h.click("$picker/choices/#0/pick/action")
+                h.redraw()
+                let _ = h.settle(90)
+                h.redraw()
+                assert h.model.automations.data.view().editing
+                assert h.find("surface/automations/toolbar").is_none()
+                assert h.click("surface/automations/header/back/action")
+                h.redraw()
+                assert !h.model.automations.data.view().editing
+                assert h.find("surface/automations/toolbar/new/action").is_some()
+                let _ = h.settle(90)
+                h.redraw()
+                assert h.click("surface/automations/header/back/action")
+            } else if rail {
+                assert h.find("surface/automations/layout/rail/tasks/automations/action").is_some()
+                assert h.find("surface/automations/layout/rail/footer/return/action").is_some()
+                assert h.find("surface/automations/layout/rail/footer/show_sidebar/action").is_some()
+                assert h.find("surface/automations/layout/content/page/empty-state/title").is_some()
+                assert h.find("surface/automations/layout/left").is_none()
+                assert h.click("surface/automations/layout/rail/footer/return/action")
+            } else {
+                assert h.find("surface/automations/layout/left/sidebar/controls/row/new/action").is_some()
+                assert h.find("surface/automations/layout/left/sidebar/footer/return/action").is_some()
+                assert h.find("surface/automations/layout/left/sidebar/footer/hide/action").is_some()
+                assert h.find("surface/automations/layout/content/page/empty-state/title").is_some()
+                assert h.find("surface/automations/layout/content/page/empty-state/presets/group/item/#0/open").is_some()
+                assert h.click("surface/automations/layout/left/sidebar/footer/return/action")
+            }
+            h.redraw()
+            assert !h.model.automations.open
+            assert !h.model.automations.data.view().open
+        }
+    }
+}
+
+test "automations desktop detail runs optimistic toggles, editor guards, delete confirmation and option gating" {
+    let model = provide { std.sys.Host } { automation_ui_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    open_automation_view(mut h, automation_snapshot(automation_task_json(), automation_unread_result_json(), 1), automation_runs(automation_run_json()))
+    assert h.model.automations.data.view().schedules.len() == 1 && h.model.automations.data.view().selected == automation_task_id()
+    let base = "surface/automations/layout"
+    let detail = "$base/content/page/detail"
+    let editor = "$base/content/page/editor"
+    assert h.find("$base/left/sidebar/list/#0/task/#0/open").is_some()
+    assert h.find("$detail/header/title/name").is_some()
+    assert h.find("$detail/body/recent/surface/run/#0/open").is_some()
+    assert h.find("$detail/header/actions/run/action").is_some()
+    assert h.find("$detail/header/actions/toggle/action").is_some()
+    assert h.find("$detail/header/actions/edit/action").is_some()
+    assert h.find("$detail/header/actions/delete/action").is_some()
+
+    // Pausing is optimistic; a failed host reply restores the row and shows the error.
+    assert h.click("$detail/header/actions/toggle/action")
+    h.redraw()
+    assert !h.model.automations.data.view().schedules[0].enabled
+    assert h.model.automations.data.view().schedules[0].name == "Daily brief"
+    let .Some(pause) = h.model.connection.take() else { assert false; return }
+    assert pause.operation == "schedules-command" && pause.method == "POST"
+    let pause_body = std.json.Cursor.new(pause.body)
+    assert pause_body.field("kind")?.as_str()? == "update"
+    assert !pause_body.field("task")?.field("enabled")?.as_bool()?
+    assert h.model.connection.accept(pause, 403, "{\"code\":\"Host unreachable\"}", "")
+    h.model.update_automations()
+    h.redraw()
+    assert h.model.automations.data.view().schedules[0].enabled
+    assert h.model.automations.data.view().error == "Host unreachable"
+    assert h.find("$base/content/page/error").is_some()
+
+    // Run now sends the exact v3 command and clears the prior error.
+    assert h.click("$detail/header/actions/run/action")
+    let .Some(run) = h.model.connection.take() else { assert false; return }
+    assert run.operation == "schedules-command" && run.method == "POST"
+    let run_body = std.json.Cursor.new(run.body)
+    assert run_body.field("kind")?.as_str()? == "run" && run_body.field("id")?.as_str()? == automation_task_id()
+    assert h.model.connection.accept(run, 200, automation_schedules_response(automation_task_json()), "")
+    h.model.update_automations()
+    h.redraw()
+    assert h.model.automations.data.view().error.is_empty()
+
+    // An untouched editor closes without a discard prompt.
+    assert h.click("$detail/header/actions/edit/action")
+    h.redraw()
+    assert h.model.automations.data.view().editing
+    assert h.find("$editor/header/title").is_some()
+    assert h.find("$editor/name/input/edit").is_some()
+    assert h.find("$editor/instructions/input/#${h.model.automations.data.view().form_id}/field").is_some()
+    assert h.find("$editor/actions/agent/action").is_some()
+    assert h.find("$editor/actions/shell/action").is_some()
+    assert h.find("$editor/frequency/ends/value/select/action").is_some()
+    assert h.click("$editor/header/actions/cancel/action")
+    h.redraw()
+    assert !h.model.automations.data.view().editing
+    assert h.find("surface/discard-automation/place/panel").is_none()
+
+    // Editing then cancelling asks first; keeping the form preserves edits, discarding closes it.
+    assert h.click("$detail/header/actions/edit/action")
+    h.redraw()
+    h.input(.Focus(poraui.scene.id("$editor/name/input/edit")))
+    h.input(.Commit { text: "Renamed brief" })
+    h.redraw()
+    assert h.model.automations.data.view().draft.name.contains("Renamed") && h.model.automations.data.view().dirty()
+    assert h.click("$editor/header/actions/cancel/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    let discard = "surface/discard-automation/place/panel"
+    assert h.model.automations.data.view().leaving && h.find(discard).is_some()
+    assert h.click("$discard/actions/cancel/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert !h.model.automations.data.view().leaving && h.model.automations.data.view().editing
+    assert h.model.automations.data.view().draft.name.contains("Renamed")
+    assert h.click("$editor/header/actions/cancel/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.click("$discard/actions/confirm/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert !h.model.automations.data.view().editing && !h.model.automations.data.view().leaving
+
+    // Delete confirms, sends the v3 delete command, refreshes the inbox and shows the empty state.
+    assert h.click("$detail/header/actions/delete/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    let remove = "surface/delete-automation/place/panel"
+    assert h.find(remove).is_some()
+    assert h.click("$remove/actions/cancel/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.find(remove).is_none() && h.model.automations.data.view().deleting.is_empty()
+    assert h.click("$detail/header/actions/delete/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.click("$remove/actions/confirm/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    let .Some(delete) = h.model.connection.take() else { assert false; return }
+    assert delete.operation == "schedules-command" && delete.method == "POST"
+    let delete_body = std.json.Cursor.new(delete.body)
+    assert delete_body.field("kind")?.as_str()? == "delete" && delete_body.field("id")?.as_str()? == automation_task_id()
+    assert h.model.connection.accept(delete, 200, "{\"schedules\":[]}", "")
+    h.model.update_automations()
+    let .Some(refresh) = h.model.connection.take() else { assert false; return }
+    assert refresh.operation == "automations-snapshot"
+    assert h.model.connection.accept(refresh, 200, automation_snapshot("", "", 0), "")
+    h.model.update_automations()
+    h.redraw()
+    assert h.model.automations.data.view().schedules.is_empty() && h.model.automations.data.view().selected.is_empty()
+    assert h.find("$base/content/page/empty-state/title").is_some()
+
+    // Without host option support, the editor hides action tabs and end-date controls.
+    let env=provide {std.sys.Host} {std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?}
+    h.model.connection.descriptor=.Some(protocol.environment(env)?)
+    assert h.model.automations.data.view().supports_options
+    h.model.open_automations()
+    assert !h.model.automations.data.view().supports_options
+    let .Some(reopen) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(reopen, 200, automation_snapshot("", "", 0), "")
+    h.model.update_automations()
+    h.redraw()
+    assert h.click("$base/left/sidebar/controls/row/new/action")
+    h.redraw()
+    assert h.model.automations.data.view().editing
+    assert h.find("$editor/actions").is_none()
+    assert h.find("$editor/frequency/ends").is_none()
+    assert h.find("$editor/name/input/edit").is_some()
+}
+
+test "automations compact keeps one pane, opens result triage and lays out the phone editor" {
+    let model = provide { std.sys.Host } { automation_ui_model(.Browser)? }
+    model.automations.machine_toolbar = false
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    open_automation_view(mut h, automation_snapshot(automation_task_json(), automation_unread_result_json(), 1), automation_runs(automation_run_json()))
+    let list = "surface/automations/list-page"
+    assert h.model.automations.data.view().auto_selected
+    assert h.find("surface/automations/header/title").is_some()
+    assert h.find("surface/automations/toolbar").is_none()
+    assert h.find("$list/controls/row/new/action").is_some()
+    assert h.find("$list/list/#0/task/#0/open").is_some()
+    assert h.find("$list/list/#0/task/#0/body/text/name").is_some()
+    assert h.find("surface/automations/page").is_none()
+
+    // Tapping a task opens the detail pane; Back returns to the list.
+    assert h.click("$list/list/#0/task/#0/open")
+    h.redraw()
+    assert h.model.automations.data.view().selected == automation_task_id() && !h.model.automations.data.view().auto_selected
+    let pane = "surface/automations/page/page"
+    assert h.find("$pane/detail/header/title/name").is_some()
+    assert h.find("surface/automations/header/back/action").is_some()
+    let .Some(detail_box) = h.find("$pane/detail") else { assert false; return }
+    assert detail_box.x >= 0.0 && detail_box.x + detail_box.w <= 390.0
+    assert h.click("surface/automations/header/back/action")
+    h.redraw()
+    assert h.model.automations.data.view().selected.is_empty() && h.find(list).is_some()
+
+    // Results list and result detail: reading marks the result read and refreshes the inbox.
+    assert h.click("$list/controls/row/sections/items/#1")
+    h.redraw()
+    assert h.find("$list/controls/search-row/query/edit").is_some()
+    assert h.find("$list/controls/search-row/filter/action").is_some()
+    assert h.find("$list/list/result/#0/open").is_some()
+    assert h.click("$list/list/result/#0/open")
+    h.redraw()
+    let .Some(read) = h.model.connection.take() else { assert false; return }
+    assert read.operation == "schedule-runs-read"
+    assert h.model.connection.accept(read, 200, automation_runs(automation_unread_result_json()), "")
+    h.model.update_automations()
+    let .Some(mark_read) = h.model.connection.take() else { assert false; return }
+    assert mark_read.operation == "schedule-run-command"
+    let read_body = std.json.Cursor.new(mark_read.body)
+    assert read_body.field("kind")?.as_str()? == "update-state"
+    assert !read_body.field("payload")?.field("unread")?.as_bool()?
+    assert h.model.connection.accept(mark_read, 200, "{\"run\":${automation_read_result_json()}}", "")
+    h.model.update_automations()
+    let .Some(refresh) = h.model.connection.take() else { assert false; return }
+    assert refresh.operation == "automations-snapshot"
+    assert h.model.connection.accept(refresh, 200, automation_snapshot(automation_task_json(), automation_read_result_json(), 0), "")
+    h.model.update_automations()
+    h.redraw()
+    assert h.find("$pane/run-detail/header/actions/thread/action").is_some()
+    assert h.find("$pane/run-detail/header/actions/archive/action").is_some()
+    assert h.find("$pane/run-detail/header/actions/unread/action").is_some()
+
+    // Archiving closes the detail, refreshes the inbox and returns to the results list.
+    assert h.click("$pane/run-detail/header/actions/archive/action")
+    let .Some(archive) = h.model.connection.take() else { assert false; return }
+    assert archive.operation == "schedule-run-command"
+    let archive_body = std.json.Cursor.new(archive.body)
+    assert archive_body.field("payload")?.field("archived")?.as_bool()?
+    assert h.model.connection.accept(archive, 200, "{\"run\":${automation_archived_result_json()}}", "")
+    h.model.update_automations()
+    let .Some(archive_refresh) = h.model.connection.take() else { assert false; return }
+    assert archive_refresh.operation == "automations-snapshot"
+    assert h.model.connection.accept(archive_refresh, 200, automation_snapshot(automation_task_json(), "", 0), "")
+    h.model.update_automations()
+    h.redraw()
+    assert h.model.automations.data.view().opened_run.is_empty() && h.model.automations.data.view().detail.is_none()
+    assert h.find(list).is_some() && h.find("$list/list/empty").is_some()
+
+    // Back to Scheduled, create from the compact editor with stacked full-width rows.
+    assert h.click("$list/controls/row/sections/items/#0")
+    h.redraw()
+    assert h.click("$list/controls/row/new/action")
+    h.redraw()
+    let editor = "$pane/editor"
+    assert h.model.automations.data.view().editing && h.find(editor).is_some()
+    assert h.find("$editor/name/input/edit").is_some()
+    assert h.find("$editor/instructions/input/#${h.model.automations.data.view().form_id}/field").is_some()
+    let .Some(enabled) = h.find("$editor/enabled/toggle/action") else { assert false; return }
+    assert enabled.x >= 0.0 && enabled.x + enabled.w <= 390.0
+    let .Some(name_box) = h.find("$editor/name/input/edit") else { assert false; return }
+    assert name_box.w > 250.0 && name_box.x >= 0.0 && name_box.x + name_box.w <= 390.0
+    h.input(.Focus(poraui.scene.id("$editor/name/input/edit")))
+    h.input(.Commit { text: "Compact check" })
+    h.input(.Focus(poraui.scene.id("$editor/instructions/input/#${h.model.automations.data.view().form_id}/field")))
+    h.input(.Commit { text: "Check the build." })
+    h.redraw()
+    assert h.model.automations.data.view().draft.name == "Compact check"
+    assert h.model.automations.data.view().draft.prompt == "Check the build."
+    assert h.find("$editor/header/actions/save/action").is_some()
+    assert h.click("$editor/header/actions/save/action")
+    let .Some(create) = h.model.connection.take() else { assert false; return }
+    assert create.operation == "schedules-command"
+    let create_body = std.json.Cursor.new(create.body)
+    assert create_body.field("kind")?.as_str()? == "create"
+    assert create_body.field("task")?.field("name")?.as_str()? == "Compact check"
+    assert create_body.field("task")?.field("prompt")?.as_str()? == "Check the build."
+    let created = automation_task_json()
+        .replace("\"name\":\"Daily brief\"", "\"name\":\"Compact check\"")
+        .replace("\"prompt\":\"Summarize my priorities.\"", "\"prompt\":\"Check the build.\"")
+    assert h.model.connection.accept(create, 200, automation_schedules_response(created), "")
+    h.model.update_automations()
+    let .Some(history) = h.model.connection.take() else { assert false; return }
+    assert history.operation == "schedule-runs-read"
+    assert h.model.connection.accept(history, 200, automation_runs(""), "")
+    h.model.update_automations()
+    h.redraw()
+    assert !h.model.automations.data.view().editing && h.model.automations.data.view().schedules[0].name == "Compact check"
+    assert h.find("$pane/detail/header/title/name").is_some()
+    assert h.find("surface/automations/header/back/action").is_some()
+}
+
+test "automations suggestions, command output and saved result details stay honest in the phone layout" {
+    // Empty state suggestions open a prefilled form and create only after Save.
+    let model = provide { std.sys.Host } { automation_ui_model(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    open_automation_view(mut h, automation_snapshot("", "", 0), automation_runs(""))
+    let list = "surface/automations/list-page"
+    assert h.find("$list/list/empty-state/presets/group/item/#0/open").is_some()
+    assert h.find("$list/list/empty-state/presets/group/item/#1/open").is_some()
+    assert h.find("$list/list/empty-state/presets/group/item/#2/open").is_some()
+    assert h.click("$list/list/empty-state/presets/group/item/#0/open")
+    h.redraw()
+    let pane = "surface/automations/page/page"
+    let editor = "$pane/editor"
+    assert h.model.automations.data.view().editing && h.model.automations.data.view().schedules.is_empty()
+    assert h.model.automations.data.view().draft.name == "Daily brief"
+    assert h.model.automations.data.view().draft.prompt.contains("priorities")
+    assert h.model.automations.data.view().schedules.is_empty()
+    assert h.model.automations.data.view().jobs.is_empty()
+    let .Some(heading)=h.find("$editor/header/title") else {assert false;return}
+    let .Some(create_button)=h.find("$editor/header/actions/save/action") else {assert false;return}
+    assert heading.w>=250.0 && heading.y+heading.h<=create_button.y
+    assert h.find("surface/automations/header/title").is_some()
+    // Escape asks before discarding an edited form; keeping it preserves the draft.
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    let escaped_discard = "surface/discard-automation/place/panel"
+    assert h.find(escaped_discard).is_some()
+    assert h.click("$escaped_discard/actions/cancel/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert !h.model.automations.data.view().leaving
+    assert h.model.automations.data.view().editing && h.model.automations.data.view().draft.name == "Daily brief"
+    // Opening a picker uses the full compact viewport.
+    assert h.click("$editor/frequency/repeat/select/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    let picker = "surface/automation-pick/place/panel"
+    let .Some(panel) = h.find(picker) else { assert false; return }
+    assert std.f32.abs(panel.x) < 0.05 && std.f32.abs(panel.y) < 0.05 && std.f32.abs(panel.w - 390.0) < 0.05 && std.f32.abs(panel.h - 844.0) < 0.05
+    assert h.find("$picker/choices/#0/pick/action").is_some()
+    assert h.click("$picker/choices/#1/pick/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.model.automations.data.view().draft.repeat_mode == "interval" && h.model.automations.data.view().pick.is_empty()
+    assert h.find("$editor/frequency/every/row/amount/edit").is_some()
+    assert h.find("$editor/frequency/every/row/select/action").is_some()
+    // Discarding the suggested form closes the editor without creating anything.
+    assert h.click("$editor/header/actions/cancel/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    let discard = "surface/discard-automation/place/panel"
+    assert h.find(discard).is_some()
+    assert h.click("$discard/actions/confirm/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert !h.model.automations.data.view().editing && h.model.automations.data.view().schedules.is_empty()
+    assert h.model.automations.data.view().jobs.is_empty()
+
+    // A shell automation shows its command output and offers no conversation link.
+    let shell_model = provide { std.sys.Host } { automation_ui_model(.Browser)? }
+    let sh = poraui.scene.Harness.open<Model, Msg>(move shell_model, 390.0, 844.0, true)
+    sh.redraw()
+    open_automation_view(mut sh, automation_snapshot(automation_shell_task_json(), automation_shell_run_json(), 0), automation_runs(automation_shell_run_json()))
+    assert sh.click("$list/list/#0/task/#0/open")
+    sh.redraw()
+    assert sh.find("$pane/detail/body/prompt/surface/text").is_some()
+    assert sh.find("$pane/detail/body/latest/surface/text").is_some()
+    assert sh.find("$pane/detail/body/facts/surface/action").is_some()
+    assert sh.find("$pane/detail/header/actions/run/action").is_some()
+    // Return to list and open Results instead, since the detail view is already open.
+    assert sh.click("surface/automations/header/back/action")
+    sh.redraw()
+    assert sh.click("$list/controls/row/sections/items/#1")
+    sh.redraw()
+    assert sh.find("$list/list/result/#0/open").is_some()
+    assert sh.click("$list/list/result/#0/open")
+    sh.redraw()
+    let .Some(detail_req) = sh.model.connection.take() else { assert false; return }
+    assert detail_req.operation == "schedule-runs-read"
+    assert sh.model.connection.accept(detail_req, 200, automation_runs(automation_shell_run_json()), "")
+    sh.model.update_automations()
+    sh.redraw()
+    assert sh.find("$pane/run-detail/header/actions/thread/action").is_none()
+    assert sh.find("$pane/run-detail/surface/summary").is_some()
+
+    // A saved result whose conversation is gone still opens and explains the missing thread.
+    let gone_model = provide { std.sys.Host } { automation_ui_model(.Desktop)? }
+    let gh = poraui.scene.Harness.open<Model, Msg>(move gone_model, 1280.0, 800.0, true)
+    gh.redraw()
+    let gone = automation_run_json().replace("\"threadId\":\"thread-fixture-001\"", "\"threadId\":\"thread-deleted-404\"")
+    open_automation_view(mut gh, automation_snapshot(automation_task_json(), gone, 0), automation_runs(gone))
+    assert gh.click("surface/automations/layout/content/page/detail/body/recent/surface/run/#0/open")
+    gh.redraw()
+    let .Some(gone_read) = gh.model.connection.take() else { assert false; return }
+    assert gone_read.operation == "schedule-runs-read"
+    assert gh.model.connection.accept(gone_read, 200, automation_runs(gone), "")
+    gh.model.update_automations()
+    gh.redraw()
+    assert gh.find("surface/automations/layout/content/page/run-detail/surface/summary").is_some()
+    assert gh.find("surface/automations/layout/content/page/run-detail/gone").is_some()
+    assert gh.find("surface/automations/layout/content/page/run-detail/header/actions/thread/action").is_some()
+}
+
+
+test "automations split menu starts an agent chat, filters duplicate suggestions and opens linked conversations" {
+    // The split-button menu's Create with Agent entry starts a draft chat, not a schedule.
+    let model = provide { std.sys.Host } { automation_ui_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    open_automation_view(mut h, automation_snapshot("", "", 0), automation_runs(""))
+    let sidebar = "surface/automations/layout/left/sidebar"
+    assert h.click("$sidebar/controls/row/more/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    let picker = "surface/automation-pick/place/panel"
+    assert h.find("$picker/choices/#0/pick/action").is_some()
+    assert h.find("$picker/choices/#1/pick/action").is_some()
+    assert h.click("$picker/choices/#1/pick/action")
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert !h.model.automations.open && h.model.page == .Draft
+    assert h.model.composer.current.doc.value().contains("Help me create an automation")
+    assert h.model.automations.data.view().jobs.is_empty()
+
+    // Suggestions already present as schedules are hidden; the remaining ones open prefilled forms.
+    let with_task = provide { std.sys.Host } { automation_ui_model(.Desktop)? }
+    let th = poraui.scene.Harness.open<Model, Msg>(move with_task, 1280.0, 800.0, true)
+    th.redraw()
+    open_automation_view(mut th, automation_snapshot(automation_task_json(), "", 0), automation_runs(""))
+    assert th.click("$sidebar/controls/row/new/action")
+    th.redraw()
+    let editor = "surface/automations/layout/content/page/editor"
+    assert th.find("$editor/presets/group/item/#0/open").is_some()
+    assert th.find("$editor/presets/group/item/#1/open").is_some()
+    assert th.find("$editor/presets/group/item/#2/open").is_none()
+    assert th.click("$editor/presets/group/item/#0/open")
+    th.redraw()
+    assert th.model.automations.data.view().draft.name == "Weekly review"
+    assert th.model.automations.data.view().draft.repeat_mode == "weekly"
+    assert th.model.automations.data.view().schedules.len() == 1
+
+    // Opening a recent run's linked thread closes Automations and selects that conversation.
+    let linked = provide { std.sys.Host } { automation_ui_model(.Desktop)? }
+    let lh = poraui.scene.Harness.open<Model, Msg>(move linked, 1280.0, 800.0, true)
+    lh.redraw()
+    open_automation_view(mut lh, automation_snapshot(automation_task_json(), automation_run_json(), 0), automation_runs(automation_run_json()))
+    let detail = "surface/automations/layout/content/page/run-detail"
+    assert lh.click("surface/automations/layout/content/page/detail/body/recent/surface/run/#0/open")
+    lh.redraw()
+    let .Some(read) = lh.model.connection.take() else { assert false; return }
+    assert read.operation == "schedule-runs-read"
+    assert lh.model.connection.accept(read, 200, automation_runs(automation_run_json()), "")
+    lh.model.update_automations()
+    lh.redraw()
+    assert lh.find("$detail/header/actions/thread/action").is_some()
+    assert lh.click("$detail/header/actions/thread/action")
+    lh.redraw()
+    assert !lh.model.automations.open && lh.model.page == .Conversation && lh.model.title == "Fixture thread"
+}
+
+test "the end date field survives an empty edit until a complete local date is entered" {
+    let model=provide {std.sys.Host} {automation_ui_model(.Desktop)?}
+    model.open_automations()
+    let a_data = model.automations.data.view_of_mut()
+    a_data[0].supports_options=true
+    model.automations_action(.New)
+    model.automations_action(.EndsOn {value:"2030-05-04"})
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,1220.0,true)
+    h.redraw()
+    let path="surface/automations/layout/content/page/editor/frequency/ends/value/end-date"
+    assert h.find(path).is_some()
+    let version=h.model.automations.data.view().revision
+    h.model.automations_action(.EndsOn {value:""})
+    h.redraw()
+    assert h.find(path).is_some()
+    assert h.model.automations.data.view().revision==version && h.model.automations.data.view().draft.ends_on=="2030-05-04"
+    h.model.automations_action(.EndsOn {value:"2030-06-04"})
+    h.redraw()
+    assert h.model.automations.data.view().revision==version+1 && h.model.automations.data.view().draft.ends_on=="2030-06-04"
+}
+
+priv fn automation_conversation(id:str,title:str,updated:str) -> state.Thread {
+    state.Thread {id:id.clone(),project:protocol.AUTOMATION_HOME_PROJECT.clone(),title:title.clone(),provider:"atlas:home",
+        presentation:"gui",status:"idle",attention:"none",updated:updated.clone(),raw:"{}"}
+}
+
+test "execution guardrails follow mode and scope and select the newest eligible conversation" {
+    let model=provide {std.sys.Host} {automation_ui_model(.Desktop)?}
+    model.open_automations()
+    let older=automation_conversation("older","Older","2026-07-10T09:00:00.000Z")
+    let newer=automation_conversation("newer","Release preparation","2026-07-10T10:00:00.000Z")
+    let terminal=state.Thread {id:"terminal",presentation:"terminal",..newer.clone()}
+    model.connection.workspace.threads=[older,newer.clone(),terminal.clone(),
+        state.Thread {id:"other-project",project:"project-2",..newer.clone()},
+        state.Thread {id:"other-agent",provider:"other",..newer.clone()},
+        state.Thread {id:"archived",archived:true,..newer}]
+    let draft=protocol.new_draft("atlas:home","model","",false,"UTC",0)
+    draft.heartbeat_target="stale-thread"
+    let a_data = model.automations.data.view_of_mut()
+    a_data[0].start_new(draft,protocol.draft_key(draft))
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,2100.0,true)
+    h.redraw()
+    let base="surface/automations/layout/content/page/editor/execution"
+    for field in ["mode/select/action","time-limit/input/edit","missed/select/action","retry/select/action",
+                  "iterations/input/edit","stop-on-error/toggle/action"] {
+        assert h.find("$base/$field").is_some()
+    }
+    assert h.find("$base/conversation").is_none() && h.find("$base/ai-stop").is_none()
+    assert h.click("$base/mode/select/action")
+    h.redraw()
+    let _=h.settle(90)
+    h.redraw()
+    let options=automation_options(h.model,"automation_mode")
+    assert options.len()==2 && options[1].label=="Heartbeat"
+    assert h.click("surface/automation-pick/place/panel/choices/#1/pick/action")
+    h.redraw()
+    let _=h.settle(90)
+    assert h.model.automations.data.view().draft.automation_mode=="heartbeat"
+    assert h.model.automations.data.view().draft.heartbeat_target=="newer"
+    let candidates=automation_heartbeat_threads(h.model,h.model.automations.data.view().draft)
+    assert candidates.len()==2 && candidates[0].id=="newer" && candidates[1].id=="older"
+    let a_data = h.model.automations.data.view_of_mut()
+    a_data[0].draft.retry_kind="exponential"
+    a_data[0].draft.completion_kind="ai-evaluated"
+    a_data[0].draft.stop_when="The release is ready."
+    h.redraw()
+    for field in ["conversation/select/action","attempts/input/edit","initial/input/edit","max-delay/input/edit",
+                  "iterations/input/edit","stop-on-error/toggle/action","ai-stop/toggle/action","stop-when/input/edit","confidence/input/edit"] {
+        assert h.find("$base/$field").is_some()
+    }
+    assert automation_pick_label(h.model,"heartbeat_target")=="Conversation"
+    assert automation_pick_display(h.model,"heartbeat_target")=="Release preparation"
+    assert h.model.automations.data.view().draft.stop_when=="The release is ready."
+    h.model.connection.workspace.threads=[terminal]
+    h.redraw()
+    assert h.find("$base/conversation/none").is_some()
+    assert h.find("$base/conversation/select/action").is_none()
+    assert !automation_heartbeat_valid(h.model,h.model.automations.data.view().draft)
+}
+
+test "form document delivery rejects old automation editors and updates only the selected mode" {
+    for width in [390.0f32,1280.0] {
+        let model=provide {std.sys.Host} {automation_ui_model(.Browser)?}
+        let _=model.theme_viewport(width)
+        model.open_automations()
+        let a_data = model.automations.data.view_of_mut()
+        a_data[0].loaded=true
+        a_data[0].loading=false
+        a_data[0].start_new(protocol.ScheduleDraft {action:"agent"},"initial")
+        model.sync_automation_docs()
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,900.0,true)
+        h.redraw()
+        let id=automation_form_id(h.model,false)
+        assert h.scene.rect_of(id).is_some()
+        let edit=ui.FieldChange {operation:.Type,text:"multi\n🌍",basis:.Some(h.model.automations.prompt_doc.revision()),
+            selection:ui.doc.Selection {anchor:0,caret:0}}
+        assert !h.model.edit_document(automation_form_id(h.model,true),edit)
+        assert h.model.edit_document(id,edit)
+        assert h.model.automations.data.view().draft.prompt==edit.text
+        assert !h.model.edit_document(id,edit)
+        assert h.model.composer.current.doc.value().is_empty()
+        let a_data = h.model.automations.data.view_of_mut()
+        a_data[0].start_new(protocol.ScheduleDraft {action:"agent"},"next")
+        h.model.sync_automation_docs()
+        assert !h.model.edit_document(id,edit)
+        assert h.model.automations.data.view().draft.prompt.is_empty()
+        let a_data = h.model.automations.data.view_of_mut()
+        a_data[0].start_new(protocol.ScheduleDraft {action:"shell"},"command")
+        h.model.sync_automation_docs()
+        let command=automation_form_id(h.model,true)
+        assert h.model.edit_document(command,edit)
+        assert h.model.automations.data.view().draft.command==edit.text && h.model.automations.data.view().draft.prompt.is_empty()
+        let later=ui.FieldChange {operation:.Type,text:"late",selection:ui.doc.Selection {anchor:0,caret:0}}
+        let a_data = h.model.automations.data.view_of_mut()
+        a_data[0].saving=true
+        assert !h.model.edit_document(command,later)
+        let a_data = h.model.automations.data.view_of_mut()
+        a_data[0].saving=false
+        h.model.connection.epoch+=1
+        assert !h.model.edit_document(command,later)
+    }
+}

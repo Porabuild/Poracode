@@ -1,0 +1,70 @@
+namespace protocol
+
+priv fn approval_event(raw:str) -> RuntimeEvent {
+    RuntimeEvent {kind:"request.opened",thread:"review",request:"id",payload:raw.clone(),
+        category:"tool_call_approval",message:std.json.Cursor.new(raw).str_or("summary","")??""}
+}
+
+test "approval payload retains option order and identity including duplicate labels and explanations" {
+    let source=approval_event(r#"{"summary":"Read the file?","options":[{"optionId":"session","label":"Allow","description":"This conversation"},{"optionId":"once","label":"Allow","description":"Only this time"},{"optionId":"denied","label":"No"}]}"#)
+    let p=approval(source,false)?
+    assert !p.defaults && p.deny==.Some(2) && p.options.len()==3
+    assert p.options[0].id=="session" && p.options[0].label=="Allow" && p.options[0].description=="This conversation"
+    assert p.options[1].id=="once" && p.options[1].description=="Only this time" && !p.options[1].negative
+    assert p.options[2].negative
+    let body=request_resolution("id",request_plan_resolve_response_json(p.options[1].id))?
+    assert body==r#"{"requestId":"id","method":"requestPermission","response":{"optionId":"once"}}"#
+    let absent=approval(approval_event(r#"{"summary":"Allow this?"}"#),false)?
+    assert absent.defaults && absent.options.len()==2 && absent.options[0].id=="allow" && absent.options[1].id=="deny"
+    let none=approval(approval_event(r#"{"summary":"Waiting","options":[]}"#),false)?
+    assert !none.defaults && none.options.is_empty()
+}
+
+test "long approval title uses the UTF-16 limit and does not duplicate its command or suppress the warning" {
+    let text=""
+    for _ in 0..80u64 {text.push("🌔")}
+    let summary="{\"summary\":${std.json.encode(text)}}"
+    assert !approval(approval_event(summary),false)?.long_summary
+    text.push("X")
+    let command=std.json.encode(text)
+    let title=std.json.encode("Shell: $text")
+    let raw="{\"summary\":$title,\"details\":{\"toolName\":\"Shell\",\"input\":{\"command\":$command},\"blockedPath\":\"/workspace\",\"decisionReason\":\"Needs permission\"}}"
+    let long=approval(approval_event(raw),false)?
+    assert long.long_summary && long.detail=="Shell"
+    assert long.blocked=="/workspace" && long.warning=="Needs permission"
+    let lines=approval(approval_event(r#"{"summary":"Script\nSecond line","details":{"toolName":"Shell","input":{"command":"read"}}}"#),false)?
+    assert lines.long_summary && lines.detail=="Shell read"
+}
+
+test "patterns and metadata stay visible and broken forms never fall back to an affirmative option" {
+    let p=approval(approval_event(r#"{"summary":"Access","details":{"permission":"read","patterns":["src/*","docs/*"],"metadata":{"mode":"text","recursive":true}}}"#),false)?
+    assert p.detail=="read" && p.patterns==["src/*","docs/*"] && p.fields.len()==2
+    let (label,value)=p.fields[1]
+    assert label=="recursive" && value=="true"
+    for data in [r#"{"structuredElicitation":{}}"#,r#"{"userInputForm":{"questions":[]}}"#,r#"{"mcpElicitation":3}"#] {
+        let source=approval_event("{\"summary\":\"Review\",\"details\":$data}")
+        let checked:Option<Approval> =try approval(source,false)
+        assert checked.is_none()
+    }
+    for raw in ["false","null","[]","{} {}",""] {
+        let checked:Option<str> =try request_resolution("i",raw)
+        assert checked.is_none()
+    }
+}
+
+test "request previews recover open legacy payloads, coerce numeric ids and skip completed or malformed records" {
+    let payload=r#"{"requestId":"req-1","requestType":"tool_user_input","payload":{"summary":"Which framework?","multiSelect":false}}"#
+    let item=request_preview("thread",RequestItem {item_type:"pending_request",status:"started",data:payload.clone()})?
+    assert item.thread=="thread" && item.category=="tool_user_input" && item.request=="req-1"
+    assert item.kind=="request.opened" && item.message=="Which framework?" && item.payload==r#"{"summary":"Which framework?","multiSelect":false}"#
+    let done:Option<RuntimeEvent> =try request_preview("thread",RequestItem {item_type:"pending_request",status:"completed",data:payload.clone()})
+    assert done.is_none()
+    let ignored:Option<RuntimeEvent> =try request_preview("thread",RequestItem {item_type:"tool_call",status:"started",data:payload.clone()})
+    assert ignored.is_none()
+    let old=request_preview("thread",RequestItem {item_type:"approval_request",status:"updated",data:r#"{"requestId":42,"requestType":"unknown","payload":{"summary":"Access?"}}"#})?
+    assert old.request=="42" && old.category=="tool_call_approval"
+    for raw in ["{}",r#"{"requestId":"a","payload":{"summary":true}}"#,r#"{"requestId":"a","payload":{"summary":"OK","options":[{}]}}"#] {
+        let missing:Option<RuntimeEvent> =try request_preview("thread",RequestItem {item_type:"pending_request",status:"updated",data:raw.clone()})
+        assert missing.is_none()
+    }
+}

@@ -1,0 +1,266 @@
+namespace state
+
+priv struct TreeOpsRootAttach {
+    request_id: u64 = 0
+    error: str = ""
+}
+
+priv struct TreeOpsParsedList {
+    ok: bool = false
+    entries: Vec<protocol.FileEntry> = []
+    message: str = ""
+}
+
+priv fn tree_ops_to_parse_list_result(reply: Receipt, expected: str) -> TreeOpsParsedList {
+    if !reply.ok() { return TreeOpsParsedList { message: tree_ops_to_reply_message(reply) } }
+    let parsed = protocol.tree_ops_parse_list(reply.data, expected) catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => {
+            return TreeOpsParsedList { message: "invalid-result" }
+        }
+    }
+    TreeOpsParsedList { ok: true, entries: parsed }
+}
+
+priv fn tree_ops_to_loader_is_current(ops: TreeOps, li: u64) -> bool {
+    if li >= ops.loaders.len() { return false }
+    if ops.loaders[li].disposed { return false }
+    if ops.loaders[li].owners.len() == 0 { return false }
+    ops.loaders[li].generation == ops.tree.generation
+}
+
+priv fn tree_ops_to_loader_clear_loading(mut ops: TreeOps, li: u64) {
+    if li >= ops.loaders.len() { return }
+    let loading = std.mem.replace(mut ops.loaders[li].loading_paths, std.OrderedMap.new<str, bool>())
+    let same_tree = ops.loaders[li].generation == ops.tree.generation
+    for (path, _) in loading.into_entries() {
+        if same_tree { let _ = ops.tree.loading.remove(path) }
+    }
+}
+
+priv fn tree_ops_to_loader_abandon_batch(mut ops: TreeOps, mut c: Connection, li: u64) {
+    if li >= ops.loaders.len() { return }
+    let batch_opt = std.mem.replace(mut ops.loaders[li].batch, .None)
+    let .Some(batch) = batch_opt else { return }
+    let same_connection = ops.loaders[li].epoch == c.epoch && ops.loaders[li].host == c.host_id
+    for req in move batch.requests {
+        if req.settled || req.root { continue }
+        if same_connection && req.token != 0 { c.release_read(req.token) }
+    }
+    ops.loaders[li].running = false
+}
+
+priv fn tree_ops_to_claims_current(
+    ops: TreeOps, key: str, claims: Vec<TreeOpsRootClaim>, waiters: Vec<TreeOpsRootWaiter>,
+) -> bool {
+    for claim in claims {
+        if ops.names.chats.get_view(claim.owner_id) is .Some(chat) {
+            if chat.active && chat.generation == claim.generation && chat.key == key { return true }
+        }
+    }
+    for waiter in waiters {
+        if waiter.loader_id == 0 || waiter.loader_id > ops.loaders.len() { continue }
+        let li = waiter.loader_id - 1
+        if ops.loaders[li].disposed { continue }
+        if ops.loaders[li].generation != waiter.generation || ops.tree.generation != waiter.generation { continue }
+        if ops.loaders[li].revision != waiter.revision { continue }
+        if ops.loaders[li].owners.len() == 0 { continue }
+        return true
+    }
+    false
+}
+
+priv fn tree_ops_to_root_at_current(ops: TreeOps, index: u64) -> bool {
+    if index >= ops.names.requests.len() { return false }
+    tree_ops_to_claims_current(
+        ops, ops.names.requests[index].key, ops.names.requests[index].chat_owners,
+        ops.names.requests[index].waiters,
+    )
+}
+
+priv fn tree_ops_to_find_root_index(ops: TreeOps, id: u64) -> Option<u64> {
+    for i in 0..ops.names.requests.len() {
+        if ops.names.requests[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn tree_ops_to_invalidate_project_root(mut ops: TreeOps, location: str) {
+    let key = protocol.tree_ops_project_key(location) catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => return
+    }
+    let _ = ops.names.inflight.remove(key)
+}
+
+priv fn tree_ops_to_abandon_root_at(mut ops: TreeOps, mut c: Connection, index: u64) {
+    if index >= ops.names.requests.len() { return }
+    let .Some(request) = ops.names.requests.try_remove(index) else { return }
+    if ops.names.inflight.get_view(request.key) is .Some(id) && id == request.id {
+        let _ = ops.names.inflight.remove(request.key)
+    }
+    if request.epoch==c.epoch && request.host==c.host_id {c.release_read(request.token)}
+}
+
+priv fn tree_ops_to_loader_prune_waiters(mut ops: TreeOps, mut c: Connection, loader_id: u64) {
+    let i = 0u64
+    while i < ops.names.requests.len() {
+        ops.names.requests[i].waiters.retain { waiter => waiter.loader_id != loader_id }
+        let has_waiters = !ops.names.requests[i].waiters.is_empty()
+        let inflight_match = ops.names.inflight.get_view(ops.names.requests[i].key) is .Some(id) && id == ops.names.requests[i].id
+        let current = tree_ops_to_root_at_current(ops, i)
+        if !has_waiters && (!inflight_match || !current) {
+            tree_ops_to_abandon_root_at(mut ops, mut c, i)
+            continue
+        }
+        i += 1
+    }
+}
+
+priv fn tree_ops_to_prune_ownerless_requests(mut ops: TreeOps, mut c: Connection) {
+    let i = 0u64
+    while i < ops.names.requests.len() {
+        let has_waiters = !ops.names.requests[i].waiters.is_empty()
+        if !has_waiters && !tree_ops_to_root_at_current(ops, i) {
+            tree_ops_to_abandon_root_at(mut ops, mut c, i)
+            continue
+        }
+        i += 1
+    }
+}
+
+priv fn tree_ops_to_loader_dispose(mut ops: TreeOps, mut c: Connection, li: u64) {
+    if li >= ops.loaders.len() || ops.loaders[li].disposed { return }
+    ops.loaders[li].disposed = true
+    ops.loaders[li].timer_due = .None
+    ops.loaders[li].pending_paths = std.OrderedMap.new<str, bool>()
+    ops.loaders[li].running = false
+    tree_ops_to_loader_clear_loading(mut ops, li)
+    tree_ops_to_loader_abandon_batch(mut ops, mut c, li)
+    tree_ops_to_loader_prune_waiters(mut ops, mut c, li + 1)
+    ops.loaders[li].owners = std.OrderedMap.new<u64, bool>()
+}
+
+priv fn tree_ops_to_loader_invalidate(mut ops: TreeOps, mut c: Connection, li: u64) {
+    if li >= ops.loaders.len() { return }
+    ops.loaders[li].revision += 1
+    let location = ops.loaders[li].location.clone()
+    tree_ops_to_invalidate_project_root(mut ops, location)
+    if !ops.loaders[li].disposed { tree_ops_to_loader_dispose(mut ops, mut c, li) }
+}
+
+priv fn tree_ops_to_loader_invalidate_current(mut ops: TreeOps, mut c: Connection, loader_id: u64) {
+    if loader_id == 0 || loader_id > ops.loaders.len() { return }
+    let li = loader_id - 1
+    if ops.loaders[li].disposed || !tree_ops_to_loader_is_current(ops, li) { return }
+    ops.loaders[li].revision += 1
+    let location = ops.loaders[li].location.clone()
+    tree_ops_to_invalidate_project_root(mut ops, location)
+}
+
+priv fn tree_ops_to_update_loader_visibility(
+    mut ops: TreeOps, mut c: Connection, li: u64, token: u64, now_ms: u64,
+) {
+    if li >= ops.loaders.len() || ops.loaders[li].disposed { return }
+    let next_visible = for i in 0..ops.loaders[li].owners.len() {
+        if ops.loaders[li].owners.value_view_at(i) is .Some(flag) {
+            if flag { break true }
+        }
+    } else { false }
+    let became_visible = !ops.loaders[li].visible && next_visible
+    ops.loaders[li].visible = next_visible
+    if token != ops.loaders[li].refresh_token {
+        ops.loaders[li].refresh_token = token
+        if next_visible && !became_visible && !ops.loaders[li].pending_refresh && ops.loaders[li].timer_due.is_none() {
+            ops.loaders[li].timer_due = .Some(now_ms + TREE_OPS_WATCH_DELAY_MS)
+        }
+        ops.loaders[li].pending_refresh = true
+    }
+    if !next_visible {
+        ops.loaders[li].timer_due = .None
+        if !ops.loaders[li].running { tree_ops_to_loader_clear_loading(mut ops, li) }
+    } else if became_visible {
+        tree_ops_to_loader_start(mut ops, mut c, li + 1, now_ms)
+    }
+}
+
+priv fn tree_ops_to_loader_update(
+    mut ops: TreeOps, mut c: Connection, loader_id: u64, owner_id: u64, token: u64,
+    visible: bool, now_ms: u64,
+) {
+    if loader_id == 0 || loader_id > ops.loaders.len() { return }
+    let li = loader_id - 1
+    if ops.loaders[li].disposed || ops.loaders[li].generation != ops.tree.generation { return }
+    ops.loaders[li].owners.insert(owner_id, visible)
+    tree_ops_to_update_loader_visibility(mut ops, mut c, li, token, now_ms)
+}
+
+priv fn tree_ops_to_loader_release(mut ops: TreeOps, mut c: Connection, loader_id: u64, owner_id: u64) {
+    if loader_id == 0 || loader_id > ops.loaders.len() { return }
+    let li = loader_id - 1
+    if ops.loaders[li].disposed { return }
+    let _ = ops.loaders[li].owners.remove(owner_id)
+    let token = ops.loaders[li].refresh_token
+    tree_ops_to_update_loader_visibility(mut ops, mut c, li, token, 0)
+    ops.deferred.push(loader_id)
+}
+
+priv fn tree_ops_to_flush_deferred(mut ops: TreeOps, mut c: Connection) {
+    let pending = std.mem.replace(mut ops.deferred, Vec.new<u64>())
+    for loader_id in pending {
+        if loader_id == 0 || loader_id > ops.loaders.len() { continue }
+        let li = loader_id - 1
+        if ops.loaders[li].disposed { continue }
+        if ops.loaders[li].owners.len() == 0 {
+            tree_ops_to_loader_dispose(mut ops, mut c, li)
+        } else if !ops.loaders[li].visible {
+            ops.loaders[li].pending_refresh = true
+        }
+    }
+}
+
+priv fn tree_ops_to_queue_refresh_paths(mut ops: TreeOps, li: u64) {
+    ops.loaders[li].pending_refresh = false
+    ops.loaders[li].pending_paths = std.OrderedMap.new<str, bool>()
+    ops.loaders[li].pending_paths.insert("", true)
+    let entry_keys: Vec<str> = []
+    for i in 0..ops.tree.entries.len() {
+        if ops.tree.entries.key_view_at(i) is .Some(key) { entry_keys.push(key.to_owned()) }
+    }
+    for key in move entry_keys { ops.loaders[li].pending_paths.insert(key, true) }
+    let flag_keys: Vec<str> = []
+    for i in 0..ops.tree.expanded.len() {
+        if ops.tree.expanded.key_view_at(i) is .Some(key) &&
+            ops.tree.expanded.value_view_at(i) is .Some(flag) && flag {
+            flag_keys.push(key.to_owned())
+        }
+    }
+    for key in move flag_keys { ops.loaders[li].pending_paths.insert(key, true) }
+    let loading_keys: Vec<str> = []
+    for i in 0..ops.loaders[li].loading_paths.len() {
+        if ops.loaders[li].loading_paths.key_view_at(i) is .Some(key) { loading_keys.push(key.to_owned()) }
+    }
+    for key in move loading_keys { ops.loaders[li].pending_paths.insert(key, true) }
+}
+
+priv fn tree_ops_to_take_paths(mut ops: TreeOps, li: u64) -> Vec<str> {
+    let map = std.mem.replace(mut ops.loaders[li].pending_paths, std.OrderedMap.new<str, bool>())
+    let paths = map.keys()
+    move paths
+}
+
+
+priv fn tree_ops_to_try_project_key(location: str) -> Option<str> {
+    let key = protocol.tree_ops_project_key(location) catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => return .None
+    }
+    .Some(key)
+}
+
+priv fn tree_ops_parent_root(project_id: str, worktree_path: str) -> str {
+    "${project_id}:$worktree_path"
+}

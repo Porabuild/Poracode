@@ -1,0 +1,343 @@
+namespace state
+
+/// Editable tree snapshot: cached directory listings plus expansion flags.
+/// `expanded` normally contains `"" -> true`; missing entries read as false.
+pub struct TreeOpsTree {
+    pub generation: u64 = 0
+    pub root_key: str = ""
+    pub expanded: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    pub loading: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    pub entries: std.OrderedMap<str, Vec<protocol.FileEntry>> = std.OrderedMap.new<str, Vec<protocol.FileEntry>>()
+    pub drop_target: Option<str> = .None
+    pub committed_search: str = ""
+}
+
+/// Inline tree draft, mirroring the client's `TreeDraftState`.
+@derive(Eq)
+pub struct TreeOpsDraft {
+    pub mode: str = "create"
+    pub entry_type: str = "file"
+    pub parent_path: str = ""
+    pub path: Option<str> = .None
+    pub value: str = ""
+}
+
+pub struct TreeOpsSavedEntry {
+    pub key: str
+    pub present: bool
+    pub value: Vec<protocol.FileEntry> = []
+}
+
+pub struct TreeOpsSavedFlag {
+    pub key: str
+    pub present: bool
+    pub value: bool = false
+}
+
+/// Restoration record for one optimistic edit, fenced by tree generation.
+pub struct TreeOpsRollback {
+    pub generation: u64 = 0
+    pub entries: Vec<TreeOpsSavedEntry> = []
+    pub expanded: Vec<TreeOpsSavedFlag> = []
+}
+
+pub fn TreeOpsTree.new() -> TreeOpsTree {
+    let tree = TreeOpsTree {}
+    tree.expanded.insert("", true)
+    move tree
+}
+
+/// `resetForRoot`: identical roots are a no-op; a different root bumps
+/// generation and clears cached listings, loading flags and transient state.
+pub fn TreeOpsTree.reset_for_root(mut tree: TreeOpsTree, root_key: str) {
+    if tree.root_key == root_key { return }
+    tree.generation += 1
+    tree.root_key = root_key.clone()
+    tree.expanded = std.OrderedMap.new<str, bool>()
+    tree.expanded.insert("", true)
+    tree.loading = std.OrderedMap.new<str, bool>()
+    tree.entries = std.OrderedMap.new<str, Vec<protocol.FileEntry>>()
+    tree.drop_target = .None
+    tree.committed_search = ""
+}
+
+pub fn TreeOpsTree.expanded_at(tree: TreeOpsTree, path: str) -> bool {
+    if tree.expanded.get_view(path) is .Some(value) { return value }
+    false
+}
+
+pub fn TreeOpsTree.loading_at(tree: TreeOpsTree, path: str) -> bool {
+    if tree.loading.get_view(path) is .Some(value) { return value }
+    false
+}
+
+pub fn TreeOpsTree.has_directory(tree: TreeOpsTree, path: str) -> bool {
+    tree.entries.contains(path)
+}
+
+pub fn TreeOpsTree.set_expanded(mut tree: TreeOpsTree, path: str, value: bool) {
+    if tree.expanded_at(path) == value { return }
+    tree.expanded.insert(path.clone(), value)
+}
+
+pub fn TreeOpsTree.toggle_expanded(mut tree: TreeOpsTree, path: str) {
+    let next = !tree.expanded_at(path)
+    tree.expanded.insert(path.clone(), next)
+}
+
+pub fn TreeOpsTree.expand_many(mut tree: TreeOpsTree, move paths: Vec<str>) {
+    for path in move paths {
+        if !tree.expanded_at(path) { tree.expanded.insert(path, true) }
+    }
+}
+
+pub fn TreeOpsTree.set_loading(mut tree: TreeOpsTree, path: str, value: bool) {
+    if value {
+        tree.loading.insert(path.clone(), true)
+    } else if tree.loading_at(path) {
+        let _ = tree.loading.remove(path)
+    }
+}
+
+pub fn TreeOpsTree.put_entries(mut tree: TreeOpsTree, path: str, move entries: Vec<protocol.FileEntry>) {
+    tree.entries.insert(path.clone(), move entries)
+}
+
+pub fn TreeOpsTree.clear_entries(mut tree: TreeOpsTree) {
+    tree.entries = std.OrderedMap.new<str, Vec<protocol.FileEntry>>()
+}
+
+pub fn TreeOpsTree.collapse_all(mut tree: TreeOpsTree) {
+    tree.expanded = std.OrderedMap.new<str, bool>()
+    tree.expanded.insert("", true)
+}
+
+pub fn TreeOpsTree.set_drop_target(mut tree: TreeOpsTree, path: Option<str>) {
+    if tree.drop_target == path { return }
+    tree.drop_target = path.clone()
+}
+
+pub fn TreeOpsTree.set_committed_search(mut tree: TreeOpsTree, query: str) {
+    if tree.committed_search == query { return }
+    tree.committed_search = query.clone()
+}
+
+/// Keep only the latest draft value edit when a draft is active.
+pub fn tree_ops_draft_edit_value(mut draft: Option<TreeOpsDraft>, value: str) -> Option<TreeOpsDraft> {
+    let .Some(current) = std.mem.replace(mut draft, .None) else { return .None }
+    current.value = value.clone()
+    .Some(current)
+}
+
+priv fn tree_ops_to_is_in_subtree(path: str, root: str) -> bool {
+    path == root || path.starts_with("${root}/")
+}
+
+priv fn tree_ops_to_remap_path(path: str, from: str, to: str) -> str {
+    if path == from { to.clone() } else { "${to}${path[from.len()..]}" }
+}
+
+priv fn tree_ops_to_record_entry(
+    mut rb: TreeOpsRollback, key: str, present: bool, move value: Vec<protocol.FileEntry>,
+) {
+    for i in 0..rb.entries.len() {
+        if rb.entries[i].key == key { return }
+    }
+    rb.entries.push(TreeOpsSavedEntry { key: key.clone(), present, value: move value })
+}
+
+priv fn tree_ops_to_record_flag(mut rb: TreeOpsRollback, key: str, present: bool, value: bool) {
+    for i in 0..rb.expanded.len() {
+        if rb.expanded[i].key == key { return }
+    }
+    rb.expanded.push(TreeOpsSavedFlag { key: key.clone(), present, value })
+}
+
+priv fn tree_ops_to_has_saved_entry(rb: TreeOpsRollback, key: str) -> bool {
+    for i in 0..rb.entries.len() {
+        if rb.entries[i].key == key { return true }
+    }
+    false
+}
+
+priv fn tree_ops_to_compare_names(a: str, b: str) -> std.Ordering {
+    let lower_a = std.text.lower(a)
+    let lower_b = std.text.lower(b)
+    match std.text.cmp(lower_a, lower_b) {
+        .Equal => std.text.cmp(a, b),
+        other => other
+    }
+}
+
+priv fn tree_ops_to_compare_entries(a: protocol.FileEntry, b: protocol.FileEntry) -> std.Ordering {
+    if a.folder != b.folder {
+        return if a.folder { .Less } else { .Greater }
+    }
+    tree_ops_to_compare_names(a.name, b.name)
+}
+
+priv fn tree_ops_to_sort_entries(mut entries: Vec<protocol.FileEntry>) {
+    entries.sort_by { left, right => tree_ops_to_compare_entries(left, right) }
+}
+
+/// Insert one entry into its cached parent (if the parent listing exists and
+/// no entry with that path is present), keeping directories-first sorted order.
+pub fn tree_ops_optimistic_create(
+    mut tree: TreeOpsTree, move entry: protocol.FileEntry,
+) -> TreeOpsRollback {
+    let rb = TreeOpsRollback { generation: tree.generation }
+    let parent = protocol.tree_ops_parent_path(entry.path)
+    if !tree.entries.contains(parent) { return rb }
+    let .Some(old) = tree.entries.get_cloned(parent) else { return rb }
+    for sibling in old {
+        if sibling.path == entry.path { return rb }
+    }
+    tree_ops_to_record_entry(mut rb, parent, true, old.clone())
+    let next = old
+    next.push(move entry)
+    tree_ops_to_sort_entries(mut next)
+    tree.entries.insert(parent, move next)
+    move rb
+}
+
+/// Remove `path` immediately: drop every cached subtree key/expansion and the
+/// entry row from its parent listing.
+pub fn tree_ops_optimistic_remove(mut tree: TreeOpsTree, path: str) -> TreeOpsRollback {
+    let rb = TreeOpsRollback { generation: tree.generation }
+    let entry_keys: Vec<str> = []
+    for i in 0..tree.entries.len() {
+        let .Some(key) = tree.entries.key_view_at(i) else { continue }
+        if tree_ops_to_is_in_subtree(key, path) { entry_keys.push(key.to_owned()) }
+    }
+    for key in entry_keys {
+        let .Some(old) = tree.entries.remove(key.clone()) else { continue }
+        tree_ops_to_record_entry(mut rb, key, true, move old)
+    }
+    let flag_keys: Vec<str> = []
+    for i in 0..tree.expanded.len() {
+        let .Some(key) = tree.expanded.key_view_at(i) else { continue }
+        if tree_ops_to_is_in_subtree(key, path) { flag_keys.push(key.to_owned()) }
+    }
+    for key in flag_keys {
+        let .Some(old) = tree.expanded.remove(key.clone()) else { continue }
+        tree_ops_to_record_flag(mut rb, key, true, old)
+    }
+    let parent = protocol.tree_ops_parent_path(path)
+    if tree.entries.contains(parent) {
+        let siblings = tree.entries.get_cloned(parent) ?? []
+        let found = false
+        for sibling in siblings { if sibling.path == path { found = true } }
+        if found {
+            let old = tree.entries.get_cloned(parent) ?? []
+            tree_ops_to_record_entry(mut rb, parent, true, old.clone())
+            old.retain { sibling => sibling.path != path }
+            tree.entries.insert(parent.clone(), move old)
+        }
+    }
+    move rb
+}
+
+/// Rename or move `path` to `next_path` in the cached tree; returns null when
+/// the target is the same path or inside the moved subtree.
+pub fn tree_ops_optimistic_move(
+    mut tree: TreeOpsTree, path: str, next_path: str,
+) -> Option<TreeOpsRollback> {
+    if path == next_path || tree_ops_to_is_in_subtree(next_path, path) { return .None }
+    let rb = TreeOpsRollback { generation: tree.generation }
+    let source_parent = protocol.tree_ops_parent_path(path)
+    let target_parent = protocol.tree_ops_parent_path(next_path)
+    let target_name = protocol.tree_ops_basename(next_path)
+    let moved: Option<protocol.FileEntry> = .None
+    if tree.entries.contains(source_parent) {
+        let siblings = tree.entries.get_cloned(source_parent) ?? []
+        let found = false
+        for sibling in siblings {
+            if sibling.path == path {
+                moved = .Some(sibling.clone())
+                found = true
+            }
+        }
+        if found {
+            let old = tree.entries.remove(source_parent.clone()) ?? []
+            tree_ops_to_record_entry(mut rb, source_parent, true, old.clone())
+            old.retain { sibling => sibling.path != path }
+            tree.entries.insert(source_parent.clone(), move old)
+        }
+    }
+    let sub_keys: Vec<str> = []
+    for i in 0..tree.entries.len() {
+        let .Some(key) = tree.entries.key_view_at(i) else { continue }
+        if tree_ops_to_is_in_subtree(key, path) { sub_keys.push(key.to_owned()) }
+    }
+    for key in sub_keys {
+        let .Some(old) = tree.entries.remove(key.clone()) else { continue }
+        tree_ops_to_record_entry(mut rb, key, true, old.clone())
+        let new_key = tree_ops_to_remap_path(key, path, next_path)
+        if tree.entries.contains(new_key) {
+            let replaced = tree.entries.remove(new_key.clone()) ?? []
+            tree_ops_to_record_entry(mut rb, new_key, true, move replaced)
+        } else {
+            tree_ops_to_record_entry(mut rb, new_key, false, [])
+        }
+        let remapped = old
+        for entry in mut remapped { entry.path = tree_ops_to_remap_path(entry.path, path, next_path) }
+        tree.entries.insert(new_key, move remapped)
+    }
+    let exp_keys: Vec<str> = []
+    for i in 0..tree.expanded.len() {
+        let .Some(key) = tree.expanded.key_view_at(i) else { continue }
+        if tree_ops_to_is_in_subtree(key, path) { exp_keys.push(key.to_owned()) }
+    }
+    for key in exp_keys {
+        let .Some(flag) = tree.expanded.remove(key.clone()) else { continue }
+        tree_ops_to_record_flag(mut rb, key, true, flag)
+        let new_key = tree_ops_to_remap_path(key, path, next_path)
+        if tree.expanded.contains(new_key) {
+            let old_flag = tree.expanded.remove(new_key.clone()) ?? false
+            tree_ops_to_record_flag(mut rb, new_key, true, old_flag)
+        } else {
+            tree_ops_to_record_flag(mut rb, new_key, false, false)
+        }
+        tree.expanded.insert(new_key, flag)
+    }
+    if moved is .Some(source) {
+        if tree.entries.contains(target_parent) {
+            let siblings = tree.entries.get_cloned(target_parent) ?? []
+            let exists = false
+            for sibling in siblings { if sibling.path == next_path { exists = true } }
+            if !exists {
+                if !tree_ops_to_has_saved_entry(rb, target_parent) {
+                    tree_ops_to_record_entry(mut rb, target_parent, true, siblings.clone())
+                }
+                let name = if target_name.is_empty() { source.name.clone() } else { target_name.clone() }
+                let next_list = siblings
+                next_list.push(protocol.FileEntry {
+                    name, path: next_path.clone(), folder: source.folder, children: source.children
+                })
+                tree_ops_to_sort_entries(mut next_list)
+                tree.entries.insert(target_parent.clone(), move next_list)
+            }
+        }
+    }
+    .Some(move rb)
+}
+
+/// Restore only the keys touched by an optimistic edit, unless a root switch
+/// changed the generation since the edit.
+pub fn tree_ops_rollback(mut tree: TreeOpsTree, move rollback: TreeOpsRollback) {
+    if tree.generation != rollback.generation { return }
+    for item in move rollback.entries {
+        if item.present {
+            tree.entries.insert(item.key, move item.value)
+        } else {
+            let _ = tree.entries.remove(item.key)
+        }
+    }
+    for item in move rollback.expanded {
+        if item.present {
+            tree.expanded.insert(item.key, item.value)
+        } else {
+            let _ = tree.expanded.remove(item.key)
+        }
+    }
+}

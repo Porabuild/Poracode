@@ -1,0 +1,367 @@
+/// Portable bounded-catalog wire contract (`reads=bounded-v1`).
+/// Builds the exact declared page/membership requests and validates the strict
+/// bounded envelopes independently of any transport or consumer store.
+namespace protocol
+
+@derive(Copy)
+pub struct CatalogWalkFault {}
+
+pub const CATALOG_WALK_READS: str = "bounded-v1"
+pub const CATALOG_WALK_WIRE_BYTES: u64 = 33554432
+pub const CATALOG_WALK_DECODE_BYTES: u64 = 67108864
+pub const CATALOG_WALK_PAGE_LIMIT: u64 = 100
+pub const CATALOG_WALK_INVENTORY_LIMIT: u64 = 200
+pub const CATALOG_WALK_PROJECT_LIMIT: u64 = 50
+pub const CATALOG_WALK_MEMBERSHIP_LIMIT: u64 = 200
+pub const CATALOG_WALK_CURSOR_LIMIT: u64 = 4096
+
+pub struct CatalogWalkShellInfo {
+    pub reads_present: bool = false
+    pub reads: str = ""
+    pub snapshot_seq: u64 = 0
+    pub threads_next: str = ""
+    pub projects_next: str = ""
+}
+
+pub struct CatalogWalkListInfo {
+    pub next: str = ""
+    pub frontier: str = ""
+    pub inventory_ids: Vec<str> = []
+    pub has_inventory_ids: bool = false
+    pub row_count: u64 = 0
+}
+
+/// HTTP origin key shared by environment endpoints on the same server.
+pub fn catalog_walk_origin(endpoint: str) -> str {
+    let addr = address(endpoint) catch { InvalidLink { .. } => return endpoint.clone() }
+    let scheme = if addr.secure { "https" } else { "http" }
+    let host = if addr.host.contains(":") { "[${addr.host}]" } else { addr.host.clone() }
+    let default_port = if addr.secure { 443u32 } else { 80u32 }
+    if addr.port == default_port { return "$scheme://$host" }
+    "$scheme://$host:${addr.port}"
+}
+
+fn walk_limit(value: u64) -> u64 fails { CatalogWalkFault } {
+    if value < 1 || value > 200 { fail CatalogWalkFault {} }
+    value
+}
+
+fn walk_budget_suffix() -> str {
+    "&maxBytes=${CATALOG_WALK_WIRE_BYTES}&maxDecodeBytes=${CATALOG_WALK_DECODE_BYTES}"
+}
+
+pub fn catalog_walk_shell_path(thread_limit: u64, project_limit: u64) -> str fails { CatalogWalkFault } {
+    if thread_limit < 1 || thread_limit > 200 || project_limit < 1 || project_limit > 200 { fail CatalogWalkFault {} }
+    let path = "/api/snapshot?reads=${CATALOG_WALK_READS}&order=manual&threadLimit=$thread_limit&projectLimit=$project_limit&summaries=0"
+    path.push(walk_budget_suffix())
+    move path
+}
+
+/// Exact `boundedThreadListPage` query order: reads, mode, [inventoryIds],
+/// [order, summaries], limit, [cursor], maxBytes, maxDecodeBytes.
+pub fn catalog_walk_thread_path(mode: str, inventory_ids: bool, limit: u64, cursor: str) -> str fails { CatalogWalkFault } {
+    if mode != "page" && mode != "inventory" { fail CatalogWalkFault {} }
+    if cursor.len() > CATALOG_WALK_CURSOR_LIMIT { fail CatalogWalkFault {} }
+    let _ = walk_limit(limit)?
+    let path = "/api/threads?reads=${CATALOG_WALK_READS}&mode=$mode"
+    if mode == "inventory" && inventory_ids { path.push("&inventoryIds=v1") }
+    if mode == "page" { path.push("&order=manual&summaries=0") }
+    path.push("&limit=$limit")
+    if !cursor.is_empty() { path.push("&cursor=${encode_param(cursor)}") }
+    path.push(walk_budget_suffix())
+    move path
+}
+
+/// Exact `boundedProjectListPage` query order.
+pub fn catalog_walk_project_path(mode: str, limit: u64, cursor: str) -> str fails { CatalogWalkFault } {
+    if mode != "page" && mode != "inventory" { fail CatalogWalkFault {} }
+    if cursor.len() > CATALOG_WALK_CURSOR_LIMIT { fail CatalogWalkFault {} }
+    let _ = walk_limit(limit)?
+    let path = "/api/projects?reads=${CATALOG_WALK_READS}&mode=$mode"
+    if mode == "page" { path.push("&order=manual") }
+    path.push("&projectLimit=$limit")
+    if !cursor.is_empty() { path.push("&cursor=${encode_param(cursor)}") }
+    path.push(walk_budget_suffix())
+    move path
+}
+
+pub fn catalog_walk_membership_body(thread_ids: Vec<str>, project_ids: Vec<str>) -> str fails { CatalogWalkFault } {
+    if thread_ids.len() > CATALOG_WALK_MEMBERSHIP_LIMIT || project_ids.len() > CATALOG_WALK_MEMBERSHIP_LIMIT {
+        fail CatalogWalkFault {}
+    }
+    if thread_ids.is_empty() && project_ids.is_empty() { fail CatalogWalkFault {} }
+    let seen_threads = Set.new<str>()
+    for i in 0..thread_ids.len() {
+        let id = thread_ids[i]
+        if id.is_empty() || id.len() > 512 || !seen_threads.insert(id.clone()) { fail CatalogWalkFault {} }
+    }
+    let seen_projects = Set.new<str>()
+    for i in 0..project_ids.len() {
+        let id = project_ids[i]
+        if id.is_empty() || id.len() > 512 || !seen_projects.insert(id.clone()) { fail CatalogWalkFault {} }
+    }
+    let body = "{"
+    if !thread_ids.is_empty() {
+        body.push("\"threadIds\":[")
+        for i in 0..thread_ids.len() {
+            if i > 0 { body.push(",") }
+            body.push(std.json.encode(thread_ids[i]))
+        }
+        body.push("]")
+        if !project_ids.is_empty() { body.push(",") }
+    }
+    if !project_ids.is_empty() {
+        body.push("\"projectIds\":[")
+        for i in 0..project_ids.len() {
+            if i > 0 { body.push(",") }
+            body.push(std.json.encode(project_ids[i]))
+        }
+        body.push("]")
+    }
+    body.push("}")
+    move body
+}
+
+pub fn catalog_walk_thread_command_path(thread_id: str) -> str {
+    "/api/threads/${encode_param(thread_id)}/command"
+}
+
+pub fn catalog_walk_project_command_path() -> str { "/api/projects/command" }
+
+priv fn cursor_manual_rank(text: str) -> bool fails { std.json.Bad } {
+    let tuple = std.json.Cursor.new(text)
+    let id = tuple.str_or("i", "")?
+    if id.is_empty() { return false }
+    let rank_field = tuple.field("s")?
+    if rank_field.kind()? is .Number {
+        let rank = rank_field.as_i64()?
+        if rank < -9007199254740991 || rank > 9007199254740991 { return false }
+        return true
+    }
+    false
+}
+
+priv fn cursor_updated(text: str) -> bool fails { std.json.Bad } {
+    let tuple = std.json.Cursor.new(text)
+    !tuple.str_or("i", "")?.is_empty() && !tuple.str_or("u", "")?.is_empty()
+}
+
+priv fn cursor_created(text: str) -> bool fails { std.json.Bad } {
+    let tuple = std.json.Cursor.new(text)
+    !tuple.str_or("i", "")?.is_empty() && !tuple.str_or("c", "")?.is_empty()
+}
+
+fn decode_prefix_value(raw: str, prefix: str) -> str {
+    if raw.len() > CATALOG_WALK_CURSOR_LIMIT || raw.len() <= prefix.len() || !raw.starts_with(prefix) { return "" }
+    let suffix = raw[prefix.len()..raw.len()]
+    let bytes = std.enc.base64_decode_vec(suffix, .UrlNoPad) catch { std.Malformed { .. } => return "" }
+    std.text.from_utf8(bytes) catch { std.Malformed { .. } => return "" }
+}
+
+/// Inventory cursors carry both the authorizing frontier and the row position.
+pub fn catalog_walk_inventory_cursor_frontier(cursor: str, threads: bool) -> str {
+    let prefix = if threads { "ti1." } else { "pi1." }
+    let text = decode_prefix_value(cursor, prefix)
+    if text.is_empty() { return "" }
+    let frontier = cursor_frontier(text) catch { std.json.Bad { .. } => return "" }
+    move frontier
+}
+
+priv fn cursor_frontier(text: str) -> str fails { std.json.Bad } {
+    let tuple = std.json.Cursor.new(text)
+    let id = tuple.str_or("i", "")?
+    if id.is_empty() { return "" }
+    tuple.str_or("f", "")?
+}
+
+pub fn catalog_walk_valid_paint_cursor(cursor: str, threads: bool) -> bool {
+    if cursor.len() > CATALOG_WALK_CURSOR_LIMIT { return false }
+    if threads {
+        if cursor.starts_with("tp1.") {
+            let text = decode_prefix_value(cursor, "tp1.")
+            if text.is_empty() { return false }
+            return (cursor_manual_rank(text) catch { std.json.Bad { .. } => false })
+        }
+        if cursor.starts_with("tu2.") {
+            let text = decode_prefix_value(cursor, "tu2.")
+            if text.is_empty() { return false }
+            return (cursor_updated(text) catch { std.json.Bad { .. } => false })
+        }
+        if cursor.starts_with("tc2.") {
+            let text = decode_prefix_value(cursor, "tc2.")
+            if text.is_empty() { return false }
+            return (cursor_created(text) catch { std.json.Bad { .. } => false })
+        }
+        return false
+    }
+    if !cursor.starts_with("pj1.") { return false }
+    let text = decode_prefix_value(cursor, "pj1.")
+    if text.is_empty() { return false }
+    cursor_manual_rank(text) catch { std.json.Bad { .. } => false }
+}
+
+fn cursor_has_frontier(text: str) -> bool fails { std.json.Bad } {
+    let tuple = std.json.Cursor.new(text)
+    let id = tuple.str_or("i", "")?
+    if id.is_empty() { return false }
+    !tuple.str_or("f", "")?.is_empty()
+}
+
+pub fn catalog_walk_valid_inventory_cursor(cursor: str, threads: bool) -> bool {
+    let text = decode_prefix_value(cursor, if threads { "ti1." } else { "pi1." })
+    if text.is_empty() { return false }
+    cursor_has_frontier(text) catch { std.json.Bad { .. } => false }
+}
+
+pub fn catalog_walk_thread_cursor_matches(cursor: str, mode: str) -> bool {
+    if mode == "inventory" { return catalog_walk_valid_inventory_cursor(cursor, true) }
+    catalog_walk_valid_paint_cursor(cursor, true)
+}
+
+pub fn catalog_walk_project_cursor_matches(cursor: str, mode: str) -> bool {
+    if mode == "inventory" { return catalog_walk_valid_inventory_cursor(cursor, false) }
+    catalog_walk_valid_paint_cursor(cursor, false)
+}
+
+priv fn optional_cursor(raw: Option<std.json.Cursor>) -> str fails { std.json.Bad, CatalogWalkFault } {
+    if raw is .Some(field) {
+        if field.kind()? is .Null { return "" }
+        let text = field.as_str()?
+        if text.len() > CATALOG_WALK_CURSOR_LIMIT { fail CatalogWalkFault {} }
+        return move text
+    }
+    ""
+}
+
+pub fn catalog_walk_shell_envelope(data: str) -> CatalogWalkShellInfo fails { std.json.Bad, CatalogWalkFault } {
+    if data.len() > CATALOG_WALK_WIRE_BYTES { fail CatalogWalkFault {} }
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail CatalogWalkFault {} }
+    let info = CatalogWalkShellInfo { snapshot_seq: row.field("snapshotSeq")?.as_u64()? }
+    if row.get_field("reads")? is .Some(reads) {
+        info.reads_present = true
+        info.reads = reads.as_str()?
+    }
+    info.threads_next = optional_cursor(row.opt_field("threadsNextCursor")?)?
+    info.projects_next = optional_cursor(row.opt_field("projectsNextCursor")?)?
+    move info
+}
+
+priv fn required_reads(row: std.json.Cursor) -> bool fails { std.json.Bad, CatalogWalkFault } {
+    if row.get_field("reads")? is .None { fail CatalogWalkFault {} }
+    let reads = row.field("reads")?.as_str()?
+    if reads != CATALOG_WALK_READS { fail CatalogWalkFault {} }
+    true
+}
+
+pub fn catalog_walk_thread_envelope(data: str, mode: str, inventory_ids_allowed: bool, cursor: str)
+    -> CatalogWalkListInfo fails { std.json.Bad, CatalogWalkFault } {
+    let cursor_provided = !cursor.is_empty()
+    if data.len() > CATALOG_WALK_WIRE_BYTES || (mode != "page" && mode != "inventory") { fail CatalogWalkFault {} }
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail CatalogWalkFault {} }
+    if !required_reads(row)? { fail CatalogWalkFault {} }
+    let info = CatalogWalkListInfo {}
+    info.next = optional_cursor(.Some(row.field("nextCursor")?))?
+    if row.opt_field("inventoryFrontier")? is .Some(frontier) {
+        info.frontier = frontier.as_str()?
+        if info.frontier.is_empty() { fail CatalogWalkFault {} }
+    }
+    let threads = row.field("threads")?
+    if !(threads.kind()? is .Array) { fail CatalogWalkFault {} }
+    let rows = threads
+    while rows.next_elem()? is .Some(item) {
+        if info.row_count >= 100000 { fail CatalogWalkFault {} }
+        info.row_count += 1
+        let id = item.str_or("id", "")?
+        if id.is_empty() { fail CatalogWalkFault {} }
+    }
+    if row.opt_field("inventoryIds")? is .Some(ids_field) {
+        if !(ids_field.kind()? is .Array) { fail CatalogWalkFault {} }
+        info.has_inventory_ids = true
+        if mode != "inventory" || !inventory_ids_allowed || info.row_count != 0 { fail CatalogWalkFault {} }
+        let seen = Set.new<str>()
+        let ids = ids_field
+        while ids.next_elem()? is .Some(item) {
+            let id = item.as_str()?
+            if id.is_empty() || !seen.insert(id.clone()) { fail CatalogWalkFault {} }
+            info.inventory_ids.push(move id)
+            if info.inventory_ids.len() > CATALOG_WALK_INVENTORY_LIMIT { fail CatalogWalkFault {} }
+        }
+    }
+    if mode == "inventory" && !cursor_provided {
+        let count = if info.has_inventory_ids { info.inventory_ids.len() } else { info.row_count }
+        if count > 0 && info.frontier.is_empty() { fail CatalogWalkFault {} }
+    }
+    if !info.next.is_empty() {
+        if !catalog_walk_thread_cursor_matches(info.next, mode) { fail CatalogWalkFault {} }
+        if mode == "inventory" && !info.frontier.is_empty() {
+            let cursor_front = catalog_walk_inventory_cursor_frontier(info.next, true)
+            if cursor_front != info.frontier { fail CatalogWalkFault {} }
+        }
+    }
+    move info
+}
+
+pub fn catalog_walk_project_envelope(data: str, mode: str, cursor: str)
+    -> CatalogWalkListInfo fails { std.json.Bad, CatalogWalkFault } {
+    let cursor_provided = !cursor.is_empty()
+    if data.len() > CATALOG_WALK_WIRE_BYTES || (mode != "page" && mode != "inventory") { fail CatalogWalkFault {} }
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail CatalogWalkFault {} }
+    if !required_reads(row)? { fail CatalogWalkFault {} }
+    let info = CatalogWalkListInfo {}
+    let next_field = row.field("projectsNextCursor")?
+    if next_field.kind()? is .Null { info.next = "" }
+    else {
+        info.next = next_field.as_str()?
+        if info.next.is_empty() { fail CatalogWalkFault {} }
+    }
+    if row.opt_field("inventoryFrontier")? is .Some(frontier) {
+        info.frontier = frontier.as_str()?
+        if info.frontier.is_empty() { fail CatalogWalkFault {} }
+    }
+    let projects = row.field("projects")?
+    if !(projects.kind()? is .Array) { fail CatalogWalkFault {} }
+    let rows = projects
+    while rows.next_elem()? is .Some(item) {
+        if info.row_count >= 100000 { fail CatalogWalkFault {} }
+        info.row_count += 1
+        if item.str_or("id", "")?.is_empty() { fail CatalogWalkFault {} }
+    }
+    if mode == "inventory" && !cursor_provided && info.row_count > 0 && info.frontier.is_empty() { fail CatalogWalkFault {} }
+    if !info.next.is_empty() {
+        if !catalog_walk_project_cursor_matches(info.next, mode) { fail CatalogWalkFault {} }
+        if mode == "inventory" && !info.frontier.is_empty() {
+            let cursor_front = catalog_walk_inventory_cursor_frontier(info.next, false)
+            if cursor_front != info.frontier { fail CatalogWalkFault {} }
+        }
+    }
+    move info
+}
+
+/// Validate a membership answer: both arrays present, unique non-empty ids,
+/// each id present in the request for that kind. Returns the matching kind's
+/// existing ids in response order.
+pub fn catalog_walk_membership_ids(data: str, requested: Vec<str>, threads: bool)
+    -> Vec<str> fails { std.json.Bad, CatalogWalkFault } {
+    if data.len() > CATALOG_WALK_WIRE_BYTES { fail CatalogWalkFault {} }
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail CatalogWalkFault {} }
+    let _ = row.field("existingThreadIds")?
+    let _ = row.field("existingProjectIds")?
+    let allowed = Set.new<str>()
+    for i in 0..requested.len() { let _ = allowed.insert(requested[i].clone()) }
+    let field_name = if threads { "existingThreadIds" } else { "existingProjectIds" }
+    let values = row.field(field_name)?
+    if !(values.kind()? is .Array) { fail CatalogWalkFault {} }
+    let seen = Set.new<str>()
+    let result: Vec<str> = []
+    let items = values
+    while items.next_elem()? is .Some(item) {
+        let id = item.as_str()?
+        if id.is_empty() || !allowed.contains(id) || !seen.insert(id.clone()) { fail CatalogWalkFault {} }
+        result.push(move id)
+    }
+    move result
+}

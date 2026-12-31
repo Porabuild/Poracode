@@ -1,0 +1,220 @@
+/// Link-a-pull-request dialog parsing, filtering and fallback link building.
+namespace protocol
+
+pub struct PrFlowParsedLink {
+    pub number: u64
+    pub url: str = ""
+    pub repository: str = ""
+}
+
+pub struct PrFlowManualLink {
+    pub existing_index: Option<u64> = .None
+    pub link: Option<PrFlowThreadLink> = .None
+    pub error: str = ""
+}
+
+priv fn prf_link_digits(value: str) -> Option<u64> {
+    if value.is_empty() || value.len() > 20 { return .None }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b < 48 || b > 57 { return .None }
+    }
+    let parsed: Option<u64> = try std.num.parse_u64(value)
+    let .Some(number) = parsed else { return .None }
+    if number == 0 || number > 9007199254740991 { return .None }
+    .Some(number)
+}
+
+priv fn prf_link_marker_at(path: str, pos: u64) -> Option<(u64, u64)> {
+    // Recognise /(?:-/)?(?:pull|merge_requests|pull-requests)/(\d+)
+    if path.byte(pos) != 47 { return .None }
+    let mut_index = pos + 1
+    if path.len() > mut_index + 2 && path[mut_index..mut_index + 2].clone() == "-/" {
+        mut_index += 2
+    }
+    let markers = ["merge_requests", "pull-requests", "pull"]
+    for marker in markers {
+        let end = mut_index + marker.len()
+        if end + 1 >= path.len() { continue }
+        if path[mut_index..end].clone() != marker { continue }
+        if path.byte(end) != 47 { continue }
+        let digits_start = end + 1
+        let mut_digits_end = digits_start
+        while mut_digits_end < path.len() {
+            let b = path.byte(mut_digits_end)
+            if b < 48 || b > 57 { break }
+            mut_digits_end += 1
+        }
+        if mut_digits_end == digits_start { continue }
+        let digits = path[digits_start..mut_digits_end].clone()
+        let parsed = prf_link_digits(digits)
+        let .Some(number) = parsed else { return .None }
+        return .Some((pos, number))
+    }
+    .None
+}
+
+pub fn pr_flow_parse_link(raw: str) -> Option<PrFlowParsedLink> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return .None }
+    let digits_raw = if trimmed.starts_with("#") {
+        trimmed[1..trimmed.len()].clone()
+    } else { trimmed.clone() }
+    let parsed_digits = prf_link_digits(digits_raw)
+    if parsed_digits is .Some(value) {
+        return .Some(PrFlowParsedLink { number: value })
+    }
+    // All digits but out of range is not a URL either.
+    let mut_all_digits = !digits_raw.is_empty()
+    for i in 0..digits_raw.len() {
+        let b = digits_raw.byte(i)
+        if b < 48 || b > 57 { mut_all_digits = false; break }
+    }
+    if mut_all_digits { return .None }
+    let lower = std.text.lower(trimmed)
+    let scheme = if lower.starts_with("https://") { 8u64 } else if lower.starts_with("http://") { 7u64 } else { return .None }
+    let rest = trimmed[scheme..trimmed.len()].clone()
+    let slash = rest.find("/") ?? rest.len()
+    if slash == 0 || slash >= rest.len() { return .None }
+    let path = rest[slash..rest.len()].clone()
+    // Repository text begins after the first slash.
+    let pos = 1u64
+    while pos < path.len() {
+        if path.byte(pos) == 47 {
+            let found = prf_link_marker_at(path, pos)
+            if found is .Some(pair) {
+                let marker_pos = pair.0
+                let number = pair.1
+                if marker_pos > 1 {
+                    let repository = path[1..marker_pos].clone()
+                    if !repository.is_empty() {
+                        return .Some(PrFlowParsedLink { number, url: trimmed.clone(), repository })
+                    }
+                }
+            }
+        }
+        pos += 1
+    }
+    .None
+}
+
+pub fn pr_flow_link_filter(items: Vec<PrSummary>, linked_numbers: Vec<u64>, query: str) -> Vec<PrSummary> {
+    let normalized = std.text.lower(query.trim())
+    let result: Vec<PrSummary> = []
+    for item in items {
+        if linked_numbers.contains(item.pr.number) { continue }
+        if !normalized.is_empty() {
+            let number_text = "#${item.pr.number}"
+            let title = std.text.lower(item.pr.title)
+            let branch = std.text.lower(item.head_branch)
+            if !number_text.contains(normalized) && !title.contains(normalized) &&
+                !branch.contains(normalized) { continue }
+        }
+        result.push(item.clone())
+    }
+    move result
+}
+
+pub fn pr_flow_link_visible(items: Vec<PrSummary>, linked_numbers: Vec<u64>, query: str) -> Vec<PrSummary> {
+    let filtered = pr_flow_link_filter(items, linked_numbers, query)
+    let visible: Vec<PrSummary> = []
+    for i in 0..filtered.len() {
+        if visible.len() >= 30 { break }
+        visible.push(filtered[i].clone())
+    }
+    move visible
+}
+
+pub fn pr_flow_link_empty_search(available_len: u64, visible_len: u64, query: str) -> bool {
+    available_len > 0 && visible_len == 0 && !query.trim().is_empty()
+}
+
+pub fn pr_flow_link_enter_allowed(manual_value: str, submitting: bool) -> bool {
+    !manual_value.trim().is_empty() && !submitting
+}
+
+pub fn pr_flow_link_from_summary(project_id: str, summary: PrSummary, source: str, now: str) -> PrFlowThreadLink {
+    let pr = summary.pr.clone()
+    let repository = if !summary.repository.is_empty() { summary.repository.clone() } else if pr.source is .Some(value) { value.repository.clone() } else { "" }
+    let stamp = if !now.is_empty() { now.clone() } else if !pr.updated_at.is_empty() { pr.updated_at.clone() } else { "" }
+    let queue: Option<PrFlowMergeQueueEntry> = if pr.merge_queue is .Some(value) {
+        .Some(PrFlowMergeQueueEntry { state: value.state.clone(), position: value.position, estimated_time_to_merge: value.eta })
+    } else { .None }
+    PrFlowThreadLink {
+        project_id: project_id.clone(), repository, number: pr.number, url: pr.url.clone(), source: source.clone(),
+        head_branch: summary.head_branch.clone(),
+        base_branch: if pr.base_branch.is_empty() { "" } else { pr.base_branch.clone() },
+        title: if pr.title.is_empty() { "" } else { pr.title.clone() },
+        state: pr.state.clone(), is_draft: pr.is_draft,
+        is_in_merge_queue: pr.is_in_merge_queue, merge_queue: queue,
+        additions: if summary.additions >= 0 { .Some(summary.additions) } else { .None },
+        deletions: if summary.deletions >= 0 { .Some(summary.deletions) } else { .None },
+        checks_status: pr.checks_status.clone(), review_decision: pr.review_decision.clone(),
+        mergeable: pr.mergeable.clone(), merge_state_status: pr.merge_state_status.clone(),
+        stack: pr.stack.clone(), linked_at: stamp.clone(), updated_at: stamp
+    }
+}
+
+priv fn prf_link_origin(sample_url: str) -> Option<str> {
+    let trimmed = sample_url.trim()
+    let lower = std.text.lower(trimmed)
+    let scheme = if lower.starts_with("https://") { "https://" } else if lower.starts_with("http://") { "http://" } else { return .None }
+    let rest = trimmed[scheme.len()..trimmed.len()].clone()
+    let end = rest.len()
+    for sep in ["/", "?", "#"] {
+        let at = rest.find(sep) ?? rest.len()
+        if at < end { end = at }
+    }
+    if end == 0 { return .None }
+    let authority = rest[0..end].clone()
+    if authority.contains(" ") || authority.contains("\t") || authority.contains("\n") { return .None }
+    .Some("${scheme}${std.text.lower(authority)}")
+}
+
+pub fn pr_flow_manual_link(project_id: str, items: Vec<PrSummary>, repository: str,
+    raw: str, now: str) -> PrFlowManualLink {
+    let parsed = pr_flow_parse_link(raw)
+    let .Some(parsed_link) = parsed else {
+        return PrFlowManualLink { error: "Enter a pull request number or URL." }
+    }
+    let found = -1i64
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        if item.pr.number != parsed_link.number { continue }
+        if !parsed_link.repository.is_empty() {
+            if std.text.lower(item.repository.trim()) != std.text.lower(parsed_link.repository.trim()) { continue }
+        }
+        found = i.to_i64()
+        break
+    }
+    if found >= 0 {
+        let item = items[found.to_u64()].clone()
+        return PrFlowManualLink {
+            existing_index: .Some(found.to_u64()),
+            link: .Some(pr_flow_link_from_summary(project_id, item, "manual", now))
+        }
+    }
+    let resolved_repo = if !parsed_link.repository.is_empty() { parsed_link.repository.clone() } else { repository.clone() }
+    if resolved_repo.is_empty() {
+        return PrFlowManualLink { error: "Could not determine repository. Paste the full pull request URL." }
+    }
+    let mut_origin = "https://github.com"
+    for item in items.clone() {
+        if item.pr.url.is_empty() { continue }
+        let origin = prf_link_origin(item.pr.url)
+        if origin is .Some(value) { mut_origin = value }
+        break
+    }
+    let fallback_path = if std.text.lower(mut_origin).contains("gitlab") { "merge_requests" } else { "pull" }
+    let url = if !parsed_link.url.is_empty() {
+        parsed_link.url.clone()
+    } else {
+        "${mut_origin}/${resolved_repo}/${fallback_path}/${parsed_link.number}"
+    }
+    let link = PrFlowThreadLink {
+        project_id: project_id.clone(), repository: resolved_repo, number: parsed_link.number, url,
+        source: "manual", state: "open", is_draft: false,
+        linked_at: now.clone(), updated_at: now.clone()
+    }
+    PrFlowManualLink { link: .Some(link) }
+}

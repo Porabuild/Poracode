@@ -1,0 +1,73 @@
+/// Reads the parts of a conversation before the loaded rows, one page at a
+/// time. The cursor lives on the timeline, so replacing the timeline drops a
+/// page that was still on its way.
+namespace state
+
+pub struct OlderHistory {
+    pub thread: str = ""
+    /// The last page could not be read. Only a retry asks again.
+    pub failed: bool = false
+    priv token: u64 = 0
+    priv before: u64 = 0
+    priv owner: Option<CatalogAuthority> = .None
+}
+
+pub fn OlderHistory.new() -> OlderHistory { OlderHistory {} }
+
+pub fn OlderHistory.loading(o: OlderHistory) -> bool { o.token != 0 }
+
+/// Position the next page ends at, when the host kept earlier rows back.
+pub fn Timeline.older_cursor(t: Timeline) -> Option<u64> {
+    if t.history_cursor.is_empty() || t.history_cursor == "null" { return .None }
+    let at: Option<u64> = try std.json.Cursor.new(t.history_cursor).as_u64()
+    at
+}
+
+/// Ask for the page before the first loaded row. False when there is none,
+/// one is already on its way, or this client may not read it.
+pub fn OlderHistory.begin(mut o: OlderHistory, mut c: Connection) -> bool {
+    if o.token != 0 || c.phase != .Live || c.timeline.loading || c.timeline.thread.is_empty() { return false }
+    if !c.permits("thread-history-items") { return false }
+    let .Some(before) = c.timeline.older_cursor() else { return false }
+    let options = protocol.HistoryReadOptions { compact_details: false, notices: true }
+    let path: Option<str> = try protocol.bounded_items_path(c.timeline.thread, .Some(before),
+        BOUNDED_HISTORY_ITEMS_PAGE_LIMIT, options, .Some(BOUNDED_HISTORY_TIMELINE_ENTRIES))
+    let .Some(path) = path else { return false }
+    let issued: Option<u64> = try c.request_json("thread-history-items", Command { path: move path })
+    let .Some(token) = issued else { return false }
+    o.thread = c.timeline.thread.clone()
+    o.before = before
+    o.token = token
+    o.owner = .Some(CatalogAuthority.capture(c))
+    o.failed = false
+    true
+}
+
+/// Take a finished page. True when the rows or this reader's state changed.
+pub fn OlderHistory.step(mut o: OlderHistory, mut c: Connection) -> bool {
+    if o.token == 0 {
+        if o.failed && o.thread != c.timeline.thread { o.failed = false; return true }
+        return false
+    }
+    let token = o.token
+    let owned = o.owner is .Some(owner) && CatalogAuthority.matches(owner, c)
+    if !owned || c.timeline.thread != o.thread || c.timeline.older_cursor() != .Some(o.before) {
+        o.token = 0
+        if owned { c.release_read(token) }
+        return true
+    }
+    let .Some(reply) = c.receipt(token) else {
+        if c.jobs.any({ job => job.token == token }) { return false }
+        o.token = 0
+        o.failed = true
+        return true
+    }
+    o.token = 0
+    let page: Option<BoundedItemsPage> = if reply.ok() { bounded_reads_items_page(reply.data, false) } else { .None }
+    let .Some(page) = page else { o.failed = true; return true }
+    if page.next_cursor is .Some(next) && next >= o.before { o.failed = true; return true }
+    let _ = c.timeline.prepend(page.items)
+    c.timeline.history_cursor = if page.next_cursor is .Some(next) { "$next" } else { "null" }
+    c.timeline.project_tools(c.tools)
+    true
+}

@@ -1,0 +1,169 @@
+namespace ui_app
+
+priv fn quick_test_model() -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m=prepared_composer_model(.Desktop,true)?
+    m.media.available=true
+    m.composer.current.doc=poraui.TextAreaState.new("Do not replace this draft")
+    m.page=.Settings
+    move m
+}
+
+test "quick compose reuses the active host while its draft stays separate from the main window" {
+    let s=provide {std.sys.Host} {quick_test_model()?}
+    let pad=QuickBuffer {}
+    let project=s.selected_project.clone()
+    let owner=s.connection.host_id.clone()
+    pad.show(mut s,900)
+    assert !s.quick_drawing && s.page==.Settings
+    pad.exchange(mut s)
+    assert s.quick_drawing && s.page==.Draft && s.selected_project==project
+    assert s.composer.current.key=="quick:$project" && s.composer.current.doc.value()==""
+    let h=poraui.scene.Harness.open<Model,Msg>(move s,560.0,470.0,true)
+    h.redraw()
+    let root="surface/workspace/body/stage/compose"
+    let prompt="$root/card/entry/#1/prompt"
+    let .Some(box)=h.find("surface/workspace/body") else {assert false;return}
+    assert box.x==32.0 && box.w==496.0 && std.f32.abs(box.y+box.h-438.0)<0.6
+    assert h.speak("surface/close").contains("Close")
+    assert h.speak("$root/target/project/action").contains("Switch project")
+    assert h.speak("$root/card/tools/model/action").contains("Select model")
+    assert h.speak("$root/card/tools/send/action").contains("Launch thread")
+    assert h.find("surface/workspace/sidebar").is_none()
+    assert h.find("surface/workspace/body/stage/branch/diff/action").is_none()
+    assert h.find(prompt).is_some()
+    h.input(.Focus(poraui.scene.id(prompt)))
+    h.input(.Commit {text:"Panel 日本語"})
+    h.redraw()
+    assert h.model.composer.current.doc.value()=="Panel 日本語"
+    pad.exchange(mut h.model)
+    assert h.model.connection.host_id==owner && h.model.page==.Settings
+    assert h.model.composer.current.doc.value()=="Do not replace this draft"
+    pad.exchange(mut h.model)
+    assert h.model.composer.current.doc.value()=="Panel 日本語"
+    assert h.click("$root/card/tools/model/action")
+    h.redraw()
+    assert h.model.composer.menu==.Models
+    h.input(.Key {key:.Escape,mods:ui.Mods {}})
+    h.redraw()
+    assert h.model.composer.menu==.Closed && h.model.quick.visible
+    assert h.click("surface/close")
+    h.redraw()
+    let due=h.model.quick.deadline()
+    assert due!=0
+    h.model.quick_tick(due)
+    assert !h.model.quick.visible && h.model.quick.deadline()==0
+    pad.exchange(mut h.model)
+    pad.show(mut h.model,due+100)
+    pad.exchange(mut h.model)
+    assert h.model.quick.visible && h.model.composer.current.doc.value()=="Panel 日本語"
+}
+
+test "quick compose never exposes a global panel to either web layout" {
+    for w in [390.0f32,1280.0f32] {
+        let s=provide {std.sys.Host} {prepared_composer_model(.Browser,true)?}
+        let other=QuickBuffer {}
+        s.quick_action(.Toggle)
+        other.show(mut s,1)
+        assert !s.quick_requested && !s.quick.visible && !s.quick_drawing
+        let h=poraui.scene.Harness.open<Model,Msg>(move s,w,844.0,true)
+        h.redraw()
+        h.input(.Key {key:.Hotkey {id:QUICK_TOGGLE},mods:ui.Mods {}})
+        h.redraw()
+        assert !h.model.quick_requested && !h.model.quick.visible
+    }
+}
+
+test "quick panel no project, detecting, unavailable and offline states do not launch" {
+    let s=provide {std.sys.Host} {quick_test_model()?}
+    let pad=QuickBuffer {}
+    pad.show(mut s,1)
+    pad.exchange(mut s)
+    s.connection.picker.clear()
+    s.connection.native_loaded=false
+    let h=poraui.scene.Harness.open<Model,Msg>(move s,560.0,470.0,true)
+    h.redraw()
+    let status="surface/workspace/body/stage/status"
+    assert h.speak("$status/message").contains("Detecting agents")
+    h.model.connection.native_loaded=true
+    h.redraw()
+    assert h.speak("$status/message").contains("No supported agents detected")
+    h.model.connection.phase=.Recovering
+    h.redraw()
+    assert h.speak("$status/message").contains("offline")
+    h.model.selected_project=""
+    h.redraw()
+    assert h.speak("$status/message").contains("Add a project to start")
+    assert h.click("$status/project/action")
+    let deadline=h.model.quick.deadline()
+    assert deadline!=0 && !h.model.quick.reveal
+    h.model.quick_tick(deadline)
+    assert h.model.quick.reveal && !h.model.quick.visible
+    assert !h.model.connection.sending
+}
+
+test "the primary window toggles Quick Composer through the configured shortcut and a registered OS event" {
+    let model=provide {std.sys.Host} {quick_test_model()?}
+    model.page=.Draft
+    model.keys=ShortcutMap.defaults("darwin")
+    model.quick_hotkeys=2
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    h.input(.Key {key:.Hotkey {id:QUICK_TOGGLE+1},mods:ui.Mods {}})
+    h.redraw()
+    assert h.model.quick_requested
+    h.model.quick_requested=false
+    h.input(.Key {key:.Hotkey {id:QUICK_TOGGLE+2},mods:ui.Mods {}})
+    assert !h.model.quick_requested
+    h.input(.Key {key:.Space,mods:ui.Mods {cmd:true,shift:true}})
+    h.redraw()
+    assert h.model.quick_requested && h.model.page==.Draft
+    assert h.model.composer.current.doc.value()=="Do not replace this draft"
+}
+
+test "Control is the primary native shortcut on Windows and Linux including when the panel has focus" {
+    for platform in ["linux","win32"] {
+        let s=provide {std.sys.Host} {quick_test_model()?}
+        s.page=.Draft
+        s.keys=ShortcutMap.defaults(platform)
+        let h=poraui.scene.Harness.open<Model,Msg>(move s,1280.0,800.0,true)
+        h.redraw()
+        let windows=platform=="win32"
+        let logical=ui.Mods {ctrl:true,opt:windows,shift:!windows}
+        h.input(.Key {key:.Space,mods:logical})
+        assert !h.model.quick_requested
+        let actual=ui.Mods {cmd:true,opt:windows,shift:!windows}
+        h.input(.Key {key:.Space,mods:actual})
+        assert h.model.quick_requested
+        let pad=QuickBuffer {}
+        pad.show(mut h.model,130)
+        pad.exchange(mut h.model)
+        h.redraw()
+        h.input(.Key {key:.Space,mods:actual})
+        assert h.model.quick.session.phase==.Closing
+        assert h.model.page==.Draft && pad.composer.current.doc.value()=="Do not replace this draft"
+    }
+}
+
+test "noninteractive frame space drags the utility window and never consumes a composer press" {
+    let m=provide {std.sys.Host} {quick_test_model()?}
+    let pad=QuickBuffer {}
+    pad.show(mut m,1)
+    pad.exchange(mut m)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,560.0,470.0,true)
+    h.redraw()
+    let .Some(grip)=h.find("surface/workspace/body/grip") else {assert false;return}
+    assert grip.w==496.0 && grip.h>100.0 && grip.h<220.0 && grip.y+grip.h==438.0
+    let x=grip.x+240.0
+    let y=grip.y+17.0
+    h.input(.Down {x,y})
+    h.input(.Move {x:x+34.0,y:y-12.0})
+    h.input(.Up {x:x+34.0,y:y-12.0})
+    h.redraw()
+    let .Some(delta)=h.model.quick_motion else {assert false;return}
+    let (dx,dy)=delta
+    assert dx==34.0 && dy== -12.0 && h.model.quick.visible && h.model.quick.closing==0
+    h.model.quick_motion=.None
+    assert h.click("surface/workspace/body/stage/compose/card/tools/model/action")
+    assert h.model.composer.menu==.Models && h.model.quick_motion.is_none()
+}

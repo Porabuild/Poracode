@@ -1,0 +1,119 @@
+namespace state
+
+@derive(Copy,Eq)
+pub enum ControlType { Flag, Options, Number }
+
+pub struct Preset {
+    pub id:str
+    pub name:str
+}
+
+pub struct SettingRow {
+    pub field:str
+    pub label:str
+    pub description:str = ""
+    pub kind:ControlType
+    pub selected:u64 = 0
+    pub checked:bool = false
+    pub items:Vec<Preset> = []
+    pub value:str = ""
+    pub host:bool = false
+    pub read_only:bool = false
+}
+
+pub struct SettingsForm {
+    pub section:str = ""
+    pub rows:Vec<SettingRow> = []
+    pub revision:u64 = 0
+    pub model:u64 = 0
+    pub preferences:u64 = 0
+    pub pick:Option<u64> = .None
+}
+
+priv fn SettingsForm.flag(mut form:SettingsForm, field:str,label:str,source:std.json.Cursor,fallback:bool,description:str="") {
+    let checked = source.bool_or(field,fallback)??fallback
+    form.rows.push(SettingRow {field:field.clone(),label:label.clone(),description:description.clone(),kind:.Flag,checked,host:host_field(field)})
+}
+
+priv fn SettingsForm.number(mut form:SettingsForm,field:str,label:str,source:std.json.Cursor,fallback:u64) {
+    let n=std.num.max(8u64,std.num.min(20u64,source.u64_or(field,fallback)??fallback))
+    form.rows.push(SettingRow {field:field.clone(),label:label.clone(),kind:.Number,value:"$n",selected:n})
+}
+
+priv fn SettingsForm.options(mut form:SettingsForm,field:str,label:str,source:std.json.Cursor,options:Vec<(str,str)>,description:str="") {
+    let current=source.str_or(field,"")??""
+    let row=SettingRow {field:field.clone(),label:label.clone(),description:description.clone(),kind:.Options,host:host_field(field)}
+    for (id,name) in options {
+        if current==id { row.selected=row.items.len() }
+        row.items.push(Preset {id:id.clone(),name:name.clone()})
+    }
+    if field=="prMergeMethod" && current.is_empty() {row.selected=1}
+    if field=="prCreateMode" && current.is_empty() {row.selected=1}
+    row.value=row.items[row.selected].name.clone()
+    form.rows.push(move row)
+}
+
+/// Each displayed field has a single owner and a typed mutation. Never
+/// offer a host write when the active pair lacks that field or its scope.
+pub fn SettingsForm.populate(mut form:SettingsForm,c:Connection,settings:Preferences,section:str) {
+    if form.section==section && form.model==c.model_revision && form.preferences==settings.revision {return}
+    form=SettingsForm {
+        section:section.clone(),revision:form.revision+1,model:c.model_revision,preferences:settings.revision
+    }
+    let local=std.json.Cursor.new(settings.local)
+    let remote=std.json.Cursor.new(if c.settings.is_empty() {"{}"} else {c.settings})
+    match section {
+        "general"=>{
+            form.options("locale","Language",local,[("system","System"),("en","English"),("de","Deutsch"),("es","Español"),("fr","Français"),("ja","日本語"),("ko","한국어"),("pl","Polski"),("pt-BR","Português"),("ru","Русский"),("tr","Türkçe"),("uk","Українська"),("vi","Tiếng Việt"),("zh-CN","中文")],"Interface display language.")
+            form.options("newThreadMode","Default new thread",local,[("page","Page"),("panel","Panel")],"Open new threads as a full page or a side-by-side panel.")
+            form.flag("homeScopeEnabled","Home scope",local,true,"Show a projectless Home scope for OS-level agent sessions.")
+            form.flag("newsLineEnabled","News line",local,true,"Show updates and tips below the new-thread composer.")
+            if local.bool_or("newsLineEnabled",true)??false {
+                form.flag("newsLineActivity","Activity highlights",local,true,"Include your streaks, prompt counts, and usage limits in the news line.")
+            }
+        }
+        "appearance"=>{
+            form.options("themeMode","Color scheme",local,[("dark","Dark"),("light","Light"),("system","System")])
+            form.number("guiChatFontSize","GUI chat font size",local,13)
+            form.options("chatWidth","Chat width",local,[("standard","Standard"),("wide","Wide"),("full","Full")])
+            form.flag("codeWordWrap","Word wrap",local,false)
+        }
+        "notifications"=>form.flag("notificationsEnabled","Enable notifications",local,true)
+        "terminal"=>{
+            form.number("agentTerminalFontSize","Agent terminal font size",local,12)
+            form.number("terminalPanelFontSize","Terminal panel font size",local,12)
+            form.flag("autoShowTerminalPanel","Auto-show terminal panel",local,true)
+        }
+        "threads"=>form.flag("autoMarkDoneOnPrMerge","Mark done when the pull request merges",local,true)
+        "git"=>{
+            form.options("gitReviewMode","Git review mode",local,[("panel","Panel"),("page","Page")])
+            form.options("prCreateMode","Create PR action",local,[("dialog","Open dialog"),("auto","Auto-generate")])
+            form.options("prAutomationDefault","Default PR automation",remote,[("off","Off"),("fix","Auto Fix"),("merge","Auto Merge")])
+            form.options("prMergeMethod","Merge method",remote,[("merge","Merge PR: Commit"),("squash","Merge PR: Squash"),("rebase","Merge PR: Rebase")])
+        }
+        "worktrees"=>form.options("worktreeStorageMode","Worktree storage location",remote,[("global","Global folder"),("project-relative","Inside each project")])
+        "search"=>form.flag("searchUseIgnoreFiles","Use ignore files",remote,true)
+        "usage"=>form.options("usageDisplayMode","Display quotas as amount used or remaining.",local,[("used","Used"),("remaining","Remaining")])
+        _=>()
+    }
+    for item in mut form.rows {
+        item.read_only=item.host && (!c.permits("settings-write") || (remote.get_field(item.field)??.None).is_none())
+    }
+}
+
+pub fn SettingsForm.submit(mut form:SettingsForm, mut p:Preferences, mut c:Connection,revision:u64,index:u64,target:u64) {
+    if index>=form.rows.len() || revision!=form.revision || p.pending {return}
+    let row=form.rows[index]
+    if row.read_only {return}
+    let value=match row.kind {
+        .Flag => if row.checked {"false"} else {"true"}
+        .Number => { if target<8 || target>20 {return}; "$target" }
+        .Options => {
+            if target>=row.items.len() || row.selected==target {form.pick=.None;return}
+            std.json.encode(row.items[target].id)
+        }
+    }
+    let ok=p.start(mut c,row.field,value)
+    if !ok { p.failed=true }
+    form.pick=.None
+}

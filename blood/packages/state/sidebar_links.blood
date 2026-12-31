@@ -1,0 +1,108 @@
+namespace state
+
+/// Preserve opaque destinations in the local settings document. A host or
+/// installed provider may leave and return while a user edits the order.
+pub struct SidebarLink {
+    pub id:str
+    pub name:str
+    pub reorder:str
+    pub key:u64
+    pub shown:bool=false
+}
+
+pub struct SidebarLinks {
+    pub generation:u64=0
+    pub directory:u64=0
+    pub prefs:u64=0
+    pub order:Vec<str> = []
+    pub hidden:Vec<str> = []
+    pub all:Vec<SidebarLink> = []
+    pub visible:Vec<u64> = []
+    pub count:str=""
+    pub summary:str=""
+}
+
+priv fn saved_links(source:std.json.Cursor,key:str,fallback:Vec<str>) -> Vec<str> {
+    let .Some(ids)=source.opt_field(key)??.None else {return fallback.clone()}
+    let .Ok(raw)=try ids.decode<Vec<str>>() else {return fallback.clone()}
+    let seen=Set.new<str>()
+    let rows=move raw
+    rows.retain {id=>seen.insert(id.clone())}
+    move rows
+}
+
+pub fn SidebarLinks.refresh(mut s:SidebarLinks,d:Directory,p:Preferences,catalog:Catalog) {
+    if s.generation!=0 && s.directory==d.generation && s.prefs==p.revision {return}
+    let current=std.json.Cursor.new(p.local)
+    let available=d.entries()
+    s.generation+=1
+    s.directory=d.generation
+    s.prefs=p.revision
+    s.order=saved_links(current,"sidebarShortcutOrder",protocol.core_actions())
+    s.hidden=saved_links(current,"sidebarHiddenShortcuts",["githubActions"])
+    s.visible.clear()
+    s.all.clear()
+    let known=std.OrderedMap.new<str,u64>()
+    for i in 0..available.len() {known.insert(available[i].clone(),i)}
+    let pool=s.order.clone()
+    let set=Set.new<str>()
+    for id in s.order {let _=set.insert(id.clone())}
+    for id in available {if !set.contains(id) {pool.push(id.clone())}}
+    for id in pool {
+        let .Some(key)=known.get_view(id) else {continue}
+        let shown=set.contains(id) && !s.hidden.contains(id)
+        let label=match id {
+            "pullRequests"=>catalog.text("Pull requests").to_owned()
+            "githubActions"=>catalog.text("GitHub Actions").to_owned()
+            "schedules"=>catalog.text("Automations").to_owned()
+            _=>d.pages[key-3].label.clone()
+        }
+        let reorder=catalog.text("Reorder {0}").to_owned().replace("{0}",label)
+        if shown {s.visible.push(s.all.len())}
+        s.all.push(SidebarLink {id:id.clone(),name:move label,reorder:move reorder,key:key,shown})
+    }
+    let count=s.visible.len()
+    let total=s.all.len()
+    s.count="$count / $total"
+    s.summary=catalog.text("{visibleCount} of {totalCount} visible").to_owned()
+        .replace("{visibleCount}","$count").replace("{totalCount}","$total")
+}
+
+@derive(Copy)
+pub enum PinChange { Toggle {index:u64}, ShowAll, HideAll, Reorder {source:u64,destination:u64} }
+
+pub fn SidebarLinks.change(s:SidebarLinks,revision:u64,event:PinChange) -> Option<protocol.HomePins> {
+    if revision!=s.generation {return .None}
+    let result=protocol.HomePins {order:s.order.clone(),hidden:s.hidden.clone()}
+    match event {
+        .Toggle(index)=>{
+            if index>=s.all.len() {return .None}
+            let entry=s.all[index]
+            if !result.order.contains(entry.id) {result.order.push(entry.id.clone())}
+            if entry.shown {result.hidden.push(entry.id.clone())}
+            else {result.hidden.retain {id=>id!=entry.id}}
+        }
+        .ShowAll | .HideAll=>{
+            let visible=event is .ShowAll
+            for entry in s.all {
+                if visible {
+                    if !result.order.contains(entry.id) {result.order.push(entry.id.clone())}
+                    result.hidden.retain {id=>id!=entry.id}
+                } else if !result.hidden.contains(entry.id) {result.hidden.push(entry.id.clone())}
+            }
+        }
+        .Reorder {source,destination}=>{
+            if source==destination || source>=s.all.len() || destination>=s.all.len() {return .None}
+            let entries:Vec<str> = []
+            for entry in s.all {
+                entries.push(entry.id.clone())
+                if result.order.contains(entry.id) {continue}
+                result.order.push(entry.id.clone())
+                if entry.id.starts_with("settings:") && !result.hidden.contains(entry.id) {result.hidden.push(entry.id.clone())}
+            }
+            result.reorder(entries,source,destination)
+        }
+    }
+    if result.order==s.order && result.hidden==s.hidden {return .None}
+    .Some(move result)
+}

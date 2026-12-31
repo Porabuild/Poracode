@@ -1,0 +1,923 @@
+namespace state
+
+// ---- Review wire fixture helpers ----
+
+priv fn pa_t_all_reactions() -> str {
+    r#"["+1","-1","laugh","hooray","confused","heart","rocket","eyes"]"#
+}
+
+priv fn pa_t_caps_json(edit: bool, labels: bool, requests: bool, reactions_json: str, comment_editing: bool) -> str {
+    let caps = "{\"adminMerge\":true,\"autoFix\":true,\"autoMerge\":true,\"checks\":true,\"draft\":true,\"edit\":${std.json.encode(edit)},\"expectedHeadMerge\":true,\"mergeMethods\":[\"merge\",\"squash\",\"rebase\"],\"rebaseBranch\":true,\"reopen\":true,\"reviewDecisions\":[\"comment\",\"approve\",\"request-changes\"],\"reviewThreads\":true,\"updateBranch\":true"
+    if !reactions_json.is_empty() { caps.push(",\"reactions\":$reactions_json") }
+    if labels { caps.push(",\"labels\":true") }
+    if requests { caps.push(",\"reviewRequests\":true") }
+    if comment_editing { caps.push(",\"commentEditing\":[\"conversation\",\"inline\"]") }
+    caps.push("}")
+    move caps
+}
+
+priv fn pa_t_source_json(account: bool, edit: bool, labels: bool, requests: bool,
+    reactions_json: str, comment_editing: bool) -> str {
+    let caps = pa_t_caps_json(edit, labels, requests, reactions_json, comment_editing)
+    let out = "{\"forge\":\"github\",\"host\":\"https://github.com\",\"remote\":\"origin\",\"repository\":\"owner/repo\",\"capabilities\":$caps"
+    if account {
+        out.push(",\"account\":{\"forge\":\"github\",\"host\":\"https://github.com\",\"login\":\"viewer\"}")
+    }
+    out.push("}")
+    move out
+}
+
+priv fn pa_t_full_source() -> str {
+    pa_t_source_json(true, true, true, true, pa_t_all_reactions(), true)
+}
+
+priv fn pa_t_pr_json(number: u64, title: str, head_sha: str, source_json: str,
+    mergeable: str, merge_state: str, review: str, checks: str) -> str {
+    let out = "{\"number\":$number,\"state\":\"open\",\"title\":${std.json.encode(title)},\"url\":\"https://github.com/owner/repo/pull/$number\",\"baseBranch\":\"main\",\"isDraft\":false,\"headSha\":\"$head_sha\",\"updatedAt\":\"2026-07-13T11:00:00Z\""
+    if !review.is_empty() { out.push(",\"reviewDecision\":\"$review\"") }
+    if !checks.is_empty() { out.push(",\"checksStatus\":\"$checks\"") }
+    if !mergeable.is_empty() { out.push(",\"mergeable\":\"$mergeable\"") }
+    if !merge_state.is_empty() { out.push(",\"mergeStateStatus\":\"$merge_state\"") }
+    if !source_json.is_empty() { out.push(",\"source\":$source_json") }
+    out.push("}")
+    move out
+}
+
+priv fn pa_t_row_json(number: u64, title: str, head_branch: str, source_json: str,
+    mergeable: str, merge_state: str, review: str, checks: str, labels_json: str) -> str {
+    let pr = pa_t_pr_json(number, title, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", source_json, mergeable, merge_state, review, checks)
+    let out = "{\"pr\":$pr,\"headBranch\":\"$head_branch\",\"additions\":12,\"deletions\":3,\"repository\":\"owner/repo\",\"reviewRequested\":true"
+    if !labels_json.is_empty() { out.push(",\"labels\":$labels_json") }
+    out.push("}")
+    move out
+}
+
+priv fn pa_t_list_reply(row_json: str) -> str {
+    "{\"result\":{\"pullRequests\":[$row_json],\"viewerLogin\":\"viewer\"}}"
+}
+
+priv fn pa_t_comment_json(id: str, login: str, body: str, at: str, reactions_json: str) -> str {
+    let out = "{\"id\":${std.json.encode(id)},\"author\":{\"login\":${std.json.encode(login)}},\"body\":${std.json.encode(body)},\"createdAt\":${std.json.encode(at)}"
+    if !reactions_json.is_empty() { out.push(",\"reactions\":$reactions_json") }
+    out.push("}")
+    move out
+}
+
+priv fn pa_t_review_json(id: str, login: str, state_value: str, body: str, at: str) -> str {
+    let out = "{\"id\":${std.json.encode(id)},\"author\":{\"login\":${std.json.encode(login)}},\"state\":\"$state_value\",\"body\":${std.json.encode(body)}"
+    if !at.is_empty() { out.push(",\"submittedAt\":${std.json.encode(at)}") }
+    out.push("}")
+    move out
+}
+
+priv fn pa_t_label_json(name: str, color: str) -> str {
+    let out = "{\"name\":${std.json.encode(name)}"
+    if !color.is_empty() { out.push(",\"color\":\"$color\"") }
+    out.push("}")
+    move out
+}
+
+priv fn pa_t_reviewer_json(id: str, login: str, name: str, avatar: str, team: bool) -> str {
+    let out = "{\"id\":${std.json.encode(id)},\"login\":${std.json.encode(login)}"
+    if !name.is_empty() { out.push(",\"name\":${std.json.encode(name)}") }
+    if !avatar.is_empty() { out.push(",\"avatarUrl\":${std.json.encode(avatar)}") }
+    if team { out.push(",\"team\":true") }
+    out.push("}")
+    move out
+}
+
+priv fn pa_t_thread_json(id: str, resolved: bool, outdated: bool, path: str,
+    line: Option<u64>, side: str, comments_json: str) -> str {
+    let out = "{\"id\":${std.json.encode(id)},\"isResolved\":$resolved,\"isOutdated\":$outdated,\"comments\":$comments_json"
+    if !path.is_empty() { out.push(",\"path\":${std.json.encode(path)}") }
+    if line is .Some(value) { out.push(",\"line\":$value") }
+    if !side.is_empty() { out.push(",\"side\":${std.json.encode(side)}") }
+    out.push("}")
+    move out
+}
+
+priv fn pa_t_threads_reply(threads_json: str) -> str {
+    if threads_json.is_empty() { return "{\"result\":{\"comments\":[],\"threads\":[]}}" }
+    "{\"result\":{\"comments\":[],\"threads\":$threads_json}}"
+}
+
+priv fn pa_t_files_reply() -> str {
+    "{\"result\":{\"files\":[{\"path\":\"src/a.ts\",\"additions\":5,\"deletions\":2}]}}"
+}
+
+priv fn pa_t_diff_reply() -> str {
+    "{\"result\":{\"diff\":\"diff --git a/src/a.ts b/src/a.ts\\n@@ -1 +1 @@\\n-old\\n+new\\n\"}}"
+}
+
+priv fn pa_t_stack_reply() -> str { "{\"result\":{\"stack\":null}}" }
+
+priv fn pa_t_join(values: [str]) -> str {
+    let out = ""
+    for i in 0..values.len() {
+        if i > 0 { out.push(",") }
+        out.push(values[i])
+    }
+    move out
+}
+
+priv fn pa_t_list(values: [str]) -> str { "[${pa_t_join(values)}]" }
+
+priv fn pa_t_details_reply(number: u64, title: str, body: str, source_json: str,
+    additions: i64, deletions: i64, changed_files: i64,
+    commits_json: str, comments_json: str, reviews_json: str, checks_json: str,
+    threads_json: str, labels_json: str, reviewers_json: str, reactions_json: str,
+    timeline_json: str, author_json: str, created_at: str, merged_at: str,
+    merged_by_json: str, removal_json: str, queue_json: str, in_queue: i8) -> str {
+    let commits = if commits_json.is_empty() { "[]" } else { commits_json }
+    let comments = if comments_json.is_empty() { "[]" } else { comments_json }
+    let reviews = if reviews_json.is_empty() { "[]" } else { reviews_json }
+    let checks = if checks_json.is_empty() { "[]" } else { checks_json }
+    let out = "{\"details\":{\"number\":$number,\"title\":${std.json.encode(title)},\"body\":${std.json.encode(body)},\"baseBranch\":\"main\",\"headBranch\":\"feature/test\",\"additions\":$additions,\"deletions\":$deletions,\"changedFiles\":$changed_files,\"commits\":$commits,\"comments\":$comments,\"reviews\":$reviews,\"checks\":$checks"
+    if !source_json.is_empty() { out.push(",\"source\":$source_json") }
+    if !author_json.is_empty() { out.push(",\"author\":$author_json") }
+    if !created_at.is_empty() { out.push(",\"createdAt\":${std.json.encode(created_at)}") }
+    if !merged_at.is_empty() { out.push(",\"mergedAt\":${std.json.encode(merged_at)}") }
+    if !merged_by_json.is_empty() { out.push(",\"mergedBy\":$merged_by_json") }
+    if !threads_json.is_empty() { out.push(",\"reviewThreads\":$threads_json") }
+    if !labels_json.is_empty() { out.push(",\"labels\":$labels_json") }
+    if !reviewers_json.is_empty() { out.push(",\"requestedReviewers\":$reviewers_json") }
+    if !reactions_json.is_empty() { out.push(",\"reactions\":$reactions_json") }
+    if !timeline_json.is_empty() { out.push(",\"timeline\":$timeline_json") }
+    if in_queue == 0 || in_queue == 1 {
+        let flag = if in_queue == 1 { "true" } else { "false" }
+        out.push(",\"isInMergeQueue\":$flag")
+    }
+    if !queue_json.is_empty() { out.push(",\"mergeQueue\":$queue_json") }
+    if !removal_json.is_empty() { out.push(",\"mergeQueueRemoval\":$removal_json") }
+    out.push("}")
+    if in_queue == 0 || in_queue == 1 {
+        let flag = if in_queue == 1 { "true" } else { "false" }
+        out.push(",\"isInMergeQueue\":$flag")
+        if !queue_json.is_empty() { out.push(",\"isMergeQueueEnabled\":true") }
+    }
+    if !queue_json.is_empty() { out.push(",\"mergeQueue\":$queue_json") }
+    if !removal_json.is_empty() { out.push(",\"mergeQueueRemoval\":$removal_json") }
+    out.push("}")
+    "{\"result\":$out}"
+}
+
+priv struct PaTDetails {
+    source: str = ""
+    additions: i64 = 12
+    deletions: i64 = 3
+    changed_files: i64 = 4
+    commits: str = ""
+    comments: str = ""
+    reviews: str = ""
+    checks: str = ""
+    threads: str = ""
+    labels: str = ""
+    reviewers: str = ""
+    reactions: str = ""
+    timeline: str = ""
+    author: str = ""
+    created_at: str = ""
+    merged_at: str = ""
+    merged_by: str = ""
+    removal: str = ""
+    queue: str = ""
+    in_queue: i8 = -1
+}
+
+priv fn pa_t_reply(number: u64, title: str, body: str, d: PaTDetails) -> str {
+    pa_t_details_reply(number, title, body, d.source, d.additions, d.deletions, d.changed_files,
+        d.commits, d.comments, d.reviews, d.checks, d.threads, d.labels, d.reviewers, d.reactions,
+        d.timeline, d.author, d.created_at, d.merged_at, d.merged_by, d.removal, d.queue, d.in_queue)
+}
+
+priv fn pa_t_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    selection_connection()?
+}
+
+priv fn pa_t_call_name(req: protocol.Request) -> Option<str> {
+    let name: Option<str> = try protocol.call_name(req.body)
+    name
+}
+
+priv fn pa_t_payload(req: protocol.Request) -> std.json.Cursor fails { std.json.Bad } {
+    std.json.Cursor.new(req.body).field("payload")?
+}
+
+priv fn pa_t_value(req: protocol.Request, key: str) -> std.json.Cursor fails { std.json.Bad } {
+    std.json.Cursor.new(req.body).field("payload")?.field(key)?
+}
+
+priv fn pa_t_bool(req: protocol.Request, key: str) -> bool fails { std.json.Bad } {
+    pa_t_value(req, key)?.as_bool()?
+}
+
+priv fn pa_t_str(req: protocol.Request, key: str) -> str fails { std.json.Bad } {
+    pa_t_value(req, key)?.as_str()?
+}
+
+priv fn pa_t_num(req: protocol.Request, key: str) -> u64 fails { std.json.Bad } {
+    pa_t_value(req, key)?.as_u64()?
+}
+
+priv fn pa_t_next_named(mut c: Connection, expected: str) -> Option<protocol.Request> {
+    let .Some(req) = c.take() else { return .None }
+    if pa_t_call_name(req) is .Some(name) {
+        if name == expected { return .Some(req) }
+    }
+    .None
+}
+
+priv fn pa_t_ok(mut c: Connection, req: protocol.Request) -> bool {
+    c.accept(req, 200, "{}", "")
+}
+
+priv fn pa_t_empty() -> PaTDetails { PaTDetails {} }
+
+priv fn pa_t_wrap_json(inner: str) -> str { "{\"result\":$inner}" }
+
+priv fn pa_t_load(mut c: Connection, mut p: PullRequests, mut a: PrActivityState,
+    row_json: str, details_reply: str, threads_reply: str) -> bool {
+    if !p.open_on(mut c, "project-fixture-001") { return false }
+    let .Some(list_req) = c.take() else { return false }
+    if !c.accept(list_req, 200, pa_t_list_reply(row_json), "") { return false }
+    pr_activity_update(mut p, mut a, mut c)
+    if p.entries.len() != 1 { return false }
+    let key = protocol.entry_key(p.entries[0].clone())
+    if !p.select_key(mut c, key, "") { return false }
+    let .Some(detail_req) = c.take() else { return false }
+    if pa_t_call_name(detail_req) is .Some(name) && name != "forgeGetPrDetails" { return false }
+    if !c.accept(detail_req, 200, details_reply, "") { return false }
+    pr_activity_update(mut p, mut a, mut c)
+    let .Some(files_req) = c.take() else { return false }
+    if !c.accept(files_req, 200, pa_t_files_reply(), "") { return false }
+    let .Some(diff_req) = c.take() else { return false }
+    if !c.accept(diff_req, 200, pa_t_diff_reply(), "") { return false }
+    let .Some(stack_req) = c.take() else { return false }
+    if !c.accept(stack_req, 200, pa_t_stack_reply(), "") { return false }
+    let .Some(threads_req) = c.take() else { return false }
+    if !c.accept(threads_req, 200, threads_reply, "") { return false }
+    pr_activity_update(mut p, mut a, mut c)
+    p.content_ready && !p.loading_detail && a.bound
+}
+
+priv fn pa_t_reload(mut c: Connection, mut p: PullRequests, mut a: PrActivityState,
+    details_reply: str, threads_reply: str) -> bool {
+    if !p.reload_detail(mut c) { return false }
+    let .Some(detail_req) = c.take() else { return false }
+    if !c.accept(detail_req, 200, details_reply, "") { return false }
+    pr_activity_update(mut p, mut a, mut c)
+    let .Some(files_req) = c.take() else { return false }
+    if !c.accept(files_req, 200, pa_t_files_reply(), "") { return false }
+    let .Some(diff_req) = c.take() else { return false }
+    if !c.accept(diff_req, 200, pa_t_diff_reply(), "") { return false }
+    let .Some(stack_req) = c.take() else { return false }
+    if !c.accept(stack_req, 200, pa_t_stack_reply(), "") { return false }
+    let .Some(threads_req) = c.take() else { return false }
+    if !c.accept(threads_req, 200, threads_reply, "") { return false }
+    pr_activity_update(mut p, mut a, mut c)
+    p.content_ready && !p.loading_detail
+}
+
+priv fn pa_t_rname(reactions: [protocol.PrActivityReaction]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in reactions { out.push("${item.content}:${item.count}:${item.viewer_reacted}") }
+    move out
+}
+
+priv fn pa_t_label_names(labels: [protocol.Label]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in labels { out.push(item.name.clone()) }
+    move out
+}
+
+priv fn pa_t_reviewer_ids(reviewers: [protocol.PrActivityReviewer]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in reviewers { out.push(item.id.clone()) }
+    move out
+}
+
+test "pr activity reactions add remove and roll back with real forge calls" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let reactions = r#"[{"content":"+1","count":2,"viewerReacted":false},{"content":"heart","count":1,"viewerReacted":true},{"content":"mystery","count":4,"viewerReacted":false}]"#
+    let details = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src.clone(), reactions: reactions })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    assert a.reaction_control_visible(p) && a.reaction_addable(p).len() == 8
+    assert pa_t_rname(a.subject_reactions("")) == ["+1:2:false", "heart:1:true", "mystery:4:false"]
+    assert pa_t_rname(a.reaction_chips("")) == ["+1:2:false", "heart:1:true"]
+    assert a.reaction_disabled(p) == false && !a.reaction_chip_disabled(p, "", "+1")
+    // Add optimistically on the description without a subject id or a reload.
+    assert a.toggle_reaction(mut p, mut c, "", "+1", true)
+    assert pa_t_rname(a.subject_reactions("")) == ["+1:3:true", "heart:1:true", "mystery:4:false"]
+    assert a.reaction_pending("", "+1") && a.reaction_chip_disabled(p, "", "+1")
+    assert !a.reaction_pending("", "heart") && !a.reaction_chip_disabled(p, "", "heart")
+    let .Some(add_req) = pa_t_next_named(mut c, "forgeSetPrReaction") else { assert false; return }
+    assert pa_t_bool(add_req, "reacted")? && pa_t_str(add_req, "content")? == "+1"
+    assert pa_t_num(add_req, "prNumber")? == 42
+    assert pa_t_str(add_req, "forgeRepository")? == "owner/repo"
+    assert pa_t_value(add_req, "forgeAccount")?.field("login")?.as_str()? == "viewer"
+    assert pa_t_payload(add_req)?.get_field("subjectId")?.is_none()
+    assert pa_t_ok(mut c, add_req)
+    pr_activity_update(mut p, mut a, mut c)
+    assert !a.reaction_pending("", "+1") && !a.reaction_chip_disabled(p, "", "+1")
+    assert a.take_error().is_empty() && c.take().is_none()
+    // Removing the viewer's last reaction drops the chip.
+    assert a.toggle_reaction(mut p, mut c, "", "heart", false)
+    assert pa_t_rname(a.subject_reactions("")) == ["+1:3:true", "mystery:4:false"]
+    let .Some(remove_req) = pa_t_next_named(mut c, "forgeSetPrReaction") else { assert false; return }
+    assert !pa_t_bool(remove_req, "reacted")? && pa_t_str(remove_req, "content")? == "heart"
+    assert pa_t_ok(mut c, remove_req)
+    pr_activity_update(mut p, mut a, mut c)
+    assert pa_t_rname(a.subject_reactions("")) == ["+1:3:true", "mystery:4:false"]
+    // Refusal restores the exact snapshot, order and unknown chip included.
+    assert a.toggle_reaction(mut p, mut c, "", "eyes", true)
+    let .Some(eyes_req) = pa_t_next_named(mut c, "forgeSetPrReaction") else { assert false; return }
+    assert pa_t_str(eyes_req, "content")? == "eyes"
+    assert c.accept(eyes_req, 403, "{\"code\":\"forbidden\"}", "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.take_error() == "Permission denied"
+    assert pa_t_rname(a.subject_reactions("")) == ["+1:3:true", "mystery:4:false"]
+    assert c.take().is_none()
+    a.release(mut c)
+}
+
+test "pr activity reaction failures keep fresh reload counts and reject unsupported or read-only toggles" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let before = r#"[{"content":"+1","count":2,"viewerReacted":false}]"#
+    let details = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src.clone(), reactions: before })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    assert a.toggle_reaction(mut p, mut c, "", "+1", true)
+    let .Some(req) = pa_t_next_named(mut c, "forgeSetPrReaction") else { assert false; return }
+    // A reload lands first with newer host counts while the toggle is still in flight.
+    let reloaded = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src.clone(), reactions: r#"[{"content":"+1","count":5,"viewerReacted":false}]"# })
+    let raw_result = protocol.call_result("forgeGetPrDetails", reloaded)?
+    let extras = protocol.pr_activity_decode_extras(raw_result)?
+    a.apply_extras(p, extras)
+    assert pa_t_rname(a.subject_reactions("")) == ["+1:6:true"]
+    assert c.accept(req, 500, "{\"code\":\"unavailable\"}", "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.take_error() == "Host unreachable"
+    assert pa_t_rname(a.subject_reactions("")) == ["+1:5:false"]
+    // Unsupported content and read-only writes do not reach the host.
+    assert !a.toggle_reaction(mut p, mut c, "", "mystery", true)
+    p.loading_detail = true
+    assert a.reaction_disabled(p) && a.reaction_chip_disabled(p, "", "+1")
+    assert !a.toggle_reaction(mut p, mut c, "", "+1", false)
+    assert c.take().is_none()
+}
+
+test "pr activity reactions target comments and hide controls without scoped support" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let comments = pa_t_list([
+        pa_t_comment_json("c1", "bob", "one", "2026-07-01T00:00:00Z", r#"[{"content":"eyes","count":1,"viewerReacted":false}]"#)
+        pa_t_comment_json("c2", "bob", "two", "2026-07-01T00:00:00Z", "")
+    ])
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src.clone(), comments: comments })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    assert a.toggle_reaction(mut p, mut c, "c1", "eyes", true)
+    let .Some(req) = pa_t_next_named(mut c, "forgeSetPrReaction") else { assert false; return }
+    assert pa_t_str(req, "subjectId")? == "c1" && pa_t_str(req, "content")? == "eyes"
+    assert pa_t_ok(mut c, req)
+    pr_activity_update(mut p, mut a, mut c)
+    assert pa_t_rname(a.subject_reactions("c1")) == ["eyes:2:true"]
+    assert a.subject_reactions("c2").is_empty()
+    // A bare legacy source (no pinned account) hides the control and refuses toggles.
+    let unscoped_src = pa_t_source_json(false, true, true, true, pa_t_all_reactions(), true)
+    let row2 = pa_t_row_json(43, "Legacy", "feature/legacy", unscoped_src, "MERGEABLE", "CLEAN", "", "", "")
+    let details2 = pa_t_reply(43, "Legacy", "Body", PaTDetails { source: unscoped_src.clone(), reactions: r#"[{"content":"+1","count":1,"viewerReacted":false}]"# })
+    let p2 = PullRequests.new()
+    let a2 = PrActivityState.new()
+    // legacy list source uses ghListPullRequests still valid
+    assert pa_t_load(mut c, mut p2, mut a2, row2, details2, pa_t_threads_reply(""))
+    assert !a2.reaction_control_visible(p2) && a2.reaction_addable(p2).is_empty()
+    assert !a2.toggle_reaction(mut p2, mut c, "", "+1", true)
+    assert c.take().is_none()
+    // Empty host support also hides the control.
+    let empty_src = pa_t_source_json(true, true, true, true, "[]", true)
+    let row3 = pa_t_row_json(44, "No reactions", "feature/none", empty_src, "MERGEABLE", "CLEAN", "", "", "")
+    let details3 = pa_t_reply(44, "No reactions", "Body", PaTDetails { source: empty_src.clone(), reactions: "[]" })
+    let p3 = PullRequests.new()
+    let a3 = PrActivityState.new()
+    assert pa_t_load(mut c, mut p3, mut a3, row3, details3, pa_t_threads_reply(""))
+    assert !a3.reaction_control_visible(p3) && a3.reaction_addable(p3).is_empty()
+    assert !a3.toggle_reaction(mut p3, mut c, "", "+1", true)
+    assert c.take().is_none()
+}
+
+test "pr activity label picker snapshots candidates filters and applies only net changes" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let labels = pa_t_list([pa_t_label_json("bug", "d73a4a"), pa_t_label_json("docs", "")])
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", labels)
+    let details = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src.clone(), labels: labels.clone() })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    assert a.label_can_edit(p) && a.label_visible(p)
+    assert pa_t_label_names(a.label_current(p)) == ["bug", "docs"]
+    assert !a.label_options(p).is_empty()
+    assert a.open_label_picker(mut p, mut c)
+    assert a.label_open && !a.label_selected("feature")
+    let .Some(cand_req) = pa_t_next_named(mut c, "forgeListPrLabelCandidates") else { assert false; return }
+    assert pa_t_num(cand_req, "prNumber")? == 42 && pa_t_str(cand_req, "forgeRepository")? == "owner/repo"
+    assert pa_t_value(cand_req, "forgeAccount")?.field("login")?.as_str()? == "viewer"
+    let cand_json = r#"{"labels":[{"name":"bug"},{"name":"docs"},{"name":"feature"},{"name":"ui"}],"truncated":false}"#
+    assert c.accept(cand_req, 200, pa_t_wrap_json(cand_json), "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.label_loaded_done && !a.label_failed && !a.label_truncated
+    assert pa_t_label_names(a.label_options(p)) == ["bug", "docs", "feature", "ui"]
+    assert a.toggle_label_draft( "feature") && a.label_selected("feature")
+    assert a.toggle_label_draft( "docs") && !a.label_selected("docs")
+    assert a.toggle_label_draft( "ui") && a.label_selected("ui")
+    assert a.toggle_label_draft( "ui") && !a.label_selected("ui")
+    assert c.take().is_none()
+    assert a.close_label_picker(mut p, mut c)
+    assert !a.label_open && !a.label_refused
+    let .Some(set_req) = pa_t_next_named(mut c, "forgeSetPrLabels") else { assert false; return }
+    assert pa_t_value(set_req, "add")?.decode<Vec<str>>()? == ["feature"]
+    assert pa_t_value(set_req, "remove")?.decode<Vec<str>>()? == ["docs"]
+    assert pa_t_str(set_req, "forgeRepository")? == "owner/repo"
+    assert a.label_pending
+    assert pa_t_label_names(a.label_current(p)) == ["bug", "feature"]
+    assert !a.open_label_picker(mut p, mut c)
+    assert pa_t_ok(mut c, set_req)
+    pr_activity_update(mut p, mut a, mut c)
+    assert !a.label_pending && a.take_error().is_empty()
+    assert pa_t_label_names(a.label_current(p)) == ["bug", "feature"]
+    let .Some(reload_req) = c.take() else { assert false; return }
+    assert pa_t_call_name(reload_req) is .Some("forgeGetPrDetails")
+}
+
+test "pr activity label mutations restore on refusal and keep host changes while editing" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let labels = pa_t_list([pa_t_label_json("bug", "d73a4a"), pa_t_label_json("docs", "")])
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", labels)
+    let details = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src.clone(), labels: labels.clone() })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    // Host changes labels while the picker is open; closing sends only the net change from open time.
+    assert a.open_label_picker(mut p, mut c)
+    let .Some(cand_req) = pa_t_next_named(mut c, "forgeListPrLabelCandidates") else { assert false; return }
+    let cand_json = r#"{"labels":[{"name":"bug"},{"name":"docs"},{"name":"feature"},{"name":"ui"}],"truncated":false}"#
+    assert c.accept(cand_req, 200, pa_t_wrap_json(cand_json), "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.toggle_label_draft( "feature")
+    if p.details is .Some(current) {
+        let copy = current.clone()
+        copy.labels = [protocol.Label { name: "bug", color: "d73a4a" }, protocol.Label { name: "docs" }, protocol.Label { name: "ui" }]
+        p.details = .Some(copy)
+    }
+    assert a.close_label_picker(mut p, mut c)
+    let .Some(set_req) = pa_t_next_named(mut c, "forgeSetPrLabels") else { assert false; return }
+    assert pa_t_value(set_req, "add")?.decode<Vec<str>>()? == ["feature"]
+    assert pa_t_value(set_req, "remove")?.decode<Vec<str>>()?.is_empty()
+    assert pa_t_label_names(a.label_current(p)) == ["bug", "docs", "ui", "feature"]
+    assert c.accept(set_req, 403, "{\"code\":\"forbidden\"}", "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.take_error() == "Permission denied" && !a.label_pending
+    // A reload replaced labels while the mutation was in flight; revert callback restores the snapshot labels.
+    assert a.open_label_picker(mut p, mut c)
+    let .Some(cand_req2) = pa_t_next_named(mut c, "forgeListPrLabelCandidates") else { assert false; return }
+    assert c.accept(cand_req2, 200, pa_t_wrap_json(cand_json), "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.toggle_label_draft( "feature")
+    assert a.close_label_picker(mut p, mut c)
+    let .Some(set_req2) = pa_t_next_named(mut c, "forgeSetPrLabels") else { assert false; return }
+    assert c.accept(set_req2, 403, "{\"code\":\"forbidden\"}", "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert pa_t_label_names(a.label_current(p)) == ["bug", "docs", "ui"]
+    assert c.take().is_none()
+}
+
+test "pr activity label picker keeps its draft while busy and supports discard filter and truncation" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let labels = pa_t_list([pa_t_label_json("bug", "d73a4a"), pa_t_label_json("docs", "")])
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", labels)
+    let details = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src.clone(), labels: labels.clone() })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    // Busy at close keeps the draft open with the notice, then a second close applies it.
+    assert a.open_label_picker(mut p, mut c)
+    let .Some(cand_req) = pa_t_next_named(mut c, "forgeListPrLabelCandidates") else { assert false; return }
+    let cand_json = r#"{"labels":[{"name":"bug"},{"name":"docs"},{"name":"feature"}],"truncated":true}"#
+    assert c.accept(cand_req, 200, pa_t_wrap_json(cand_json), "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.label_truncated
+    a.set_label_filter("  FEA ")
+    assert pa_t_label_names(a.label_options(p)) == ["feature"]
+    assert a.toggle_label_draft( "feature")
+    p.loading_detail = true
+    assert a.label_picker_disabled(p)
+    assert !a.close_label_picker(mut p, mut c)
+    assert a.label_open && a.label_refused && a.label_selected("feature")
+    assert c.take().is_none()
+    p.loading_detail = false
+    assert a.close_label_picker(mut p, mut c)
+    assert !a.label_open && !a.label_refused
+    let .Some(set_req) = pa_t_next_named(mut c, "forgeSetPrLabels") else { assert false; return }
+    assert pa_t_value(set_req, "add")?.decode<Vec<str>>()? == ["feature"]
+    assert c.accept(set_req, 200, "{}", "")
+    pr_activity_update(mut p, mut a, mut c)
+    // Discard a refused draft without calling the host.
+    let .Some(reload_req) = c.take() else { assert false; return }
+    assert c.accept(reload_req, 200, pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src.clone(), labels: labels.clone() }), "")
+    pr_activity_update(mut p, mut a, mut c)
+    // finish remaining reload reads
+    for name in ["forgeGetPrFiles", "forgeGetPrDiff", "forgeGetPrStack", "forgeGetPrReviewComments"] {
+        let .Some(req) = c.take() else { break }
+        let body = if name == "forgeGetPrFiles" { pa_t_files_reply() } else if name == "forgeGetPrDiff" { pa_t_diff_reply() } else if name == "forgeGetPrStack" { pa_t_stack_reply() } else { pa_t_threads_reply("") }
+        assert c.accept(req, 200, body, "")
+    }
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.open_label_picker(mut p, mut c)
+    let .Some(cand_req2) = pa_t_next_named(mut c, "forgeListPrLabelCandidates") else { assert false; return }
+    assert c.accept(cand_req2, 200, pa_t_wrap_json(cand_json), "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.toggle_label_draft( "feature")
+    p.loading_detail = true
+    assert !a.close_label_picker(mut p, mut c) && a.label_refused
+    a.discard_label_draft(mut c)
+    assert !a.label_open && !a.label_refused && c.take().is_none()
+    p.loading_detail = false
+    // No change closes without a notice even while busy.
+    assert a.open_label_picker(mut p, mut c)
+    let .Some(cand_req3) = pa_t_next_named(mut c, "forgeListPrLabelCandidates") else { assert false; return }
+    assert c.accept(cand_req3, 200, pa_t_wrap_json(cand_json), "")
+    pr_activity_update(mut p, mut a, mut c)
+    p.loading_detail = true
+    assert a.close_label_picker(mut p, mut c)
+    assert !a.label_open && !a.label_refused && c.take().is_none()
+}
+
+test "pr activity label failures stale candidate replies and capability gates" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let labels = pa_t_list([pa_t_label_json("bug", "d73a4a"), pa_t_label_json("docs", "")])
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", labels)
+    let details = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src.clone(), labels: labels.clone() })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    // Candidate failure, then late reply after close/reopen is ignored.
+    assert a.open_label_picker(mut p, mut c)
+    let .Some(cand_req) = pa_t_next_named(mut c, "forgeListPrLabelCandidates") else { assert false; return }
+    assert c.accept(cand_req, 500, "{\"code\":\"unavailable\"}", "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.label_failed && !a.label_loaded_done && a.take_error() == "Host unreachable"
+    assert a.close_label_picker(mut p, mut c) && !a.label_open
+    assert a.open_label_picker(mut p, mut c)
+    let .Some(cand_req2) = pa_t_next_named(mut c, "forgeListPrLabelCandidates") else { assert false; return }
+    // stale old response for a newer open generation is dropped after retract
+    assert a.close_label_picker(mut p, mut c)
+    assert a.open_label_picker(mut p, mut c)
+    assert c.accept(cand_req2, 200, pa_t_wrap_json(r#"{"labels":[{"name":"stale"}],"truncated":false}"#), "")
+    let .Some(cand_req3) = pa_t_next_named(mut c, "forgeListPrLabelCandidates") else { assert false; return }
+    pr_activity_update(mut p, mut a, mut c)
+    assert c.accept(cand_req3, 200, pa_t_wrap_json(r#"{"labels":[{"name":"only"}],"truncated":false}"#), "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert pa_t_label_names(a.label_loaded) == ["only"]
+    assert pa_t_label_names(a.label_options(p)) == ["bug", "docs", "only"]
+    a.discard_label_draft(mut c)
+    // Label mutation refusal restores labels and skips reload.
+    assert a.open_label_picker(mut p, mut c)
+    let .Some(c4) = pa_t_next_named(mut c, "forgeListPrLabelCandidates") else { assert false; return }
+    assert c.accept(c4, 200, pa_t_wrap_json(r#"{"labels":[{"name":"feature"}],"truncated":false}"#), "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.toggle_label_draft( "feature")
+    assert a.close_label_picker(mut p, mut c)
+    let .Some(set_req) = pa_t_next_named(mut c, "forgeSetPrLabels") else { assert false; return }
+    assert pa_t_label_names(a.label_current(p)) == ["bug", "docs", "feature"]
+    assert c.accept(set_req, 403, "{\"code\":\"forbidden\"}", "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.take_error() == "Permission denied"
+    assert pa_t_label_names(a.label_current(p)) == ["bug", "docs"]
+    assert c.take().is_none()
+    // Capability and visibility gates.
+    let no_cap_src = pa_t_source_json(true, true, false, true, pa_t_all_reactions(), true)
+    let row2 = pa_t_row_json(43, "No labels cap", "feature/none", no_cap_src, "MERGEABLE", "CLEAN", "", "", labels)
+    let details2 = pa_t_reply(43, "No labels cap", "Body", PaTDetails { source: no_cap_src.clone(), labels: labels.clone() })
+    let p2 = PullRequests.new()
+    let a2 = PrActivityState.new()
+    assert pa_t_load(mut c, mut p2, mut a2, row2, details2, pa_t_threads_reply(""))
+    assert !a2.label_can_edit(p2) && a2.label_visible(p2)
+    assert !a2.open_label_picker(mut p2, mut c) && c.take().is_none()
+    let row3 = pa_t_row_json(44, "No labels", "feature/empty", no_cap_src, "MERGEABLE", "CLEAN", "", "", "[]")
+    let details3 = pa_t_reply(44, "No labels", "Body", PaTDetails { source: no_cap_src.clone(), labels: "[]" })
+    let p3 = PullRequests.new()
+    let a3 = PrActivityState.new()
+    assert pa_t_load(mut c, mut p3, mut a3, row3, details3, pa_t_threads_reply(""))
+    assert !a3.label_can_edit(p3) && !a3.label_visible(p3)
+}
+
+priv fn pa_t_reviewer_details(number: u64, title: str, src: str, labels: str, reviewers: str, reviews: str, author: str) -> str {
+    pa_t_reply(number, title, "Body", PaTDetails {
+        source: src.clone(), labels: labels.clone(), reviewers: reviewers.clone(), reviews: reviews.clone(), author: author.clone()
+    })
+}
+
+test "pr activity reviewer rows and requested reviewer removal apply optimistically and roll back" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let reviewers = pa_t_list([pa_t_reviewer_json("u-alice", "alice", "", "", false)])
+    let reviews = pa_t_list([
+        pa_t_review_json("r1", "carol", "CHANGES_REQUESTED", "", "2026-07-01T00:00:00Z")
+        pa_t_review_json("r2", "carol", "APPROVED", "", "2026-07-02T00:00:00Z")
+        pa_t_review_json("r3", "alice", "COMMENTED", "x", "2026-07-01T00:00:00Z")
+    ])
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reviewer_details(42, "Improve the overlay", src, "", reviewers, reviews, r#"{"login":"author"}"#)
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    let rows = a.reviewer_rows(p)
+    assert rows.len() == 2
+    assert rows[0].login == "alice" && rows[0].state == "COMMENTED" && rows[0].requested is .Some(_)
+    assert rows[1].login == "carol" && rows[1].state == "APPROVED" && rows[1].requested.is_none()
+    assert a.reviewer_can_edit(p) && a.reviewer_visible(p) && !a.reviewer_controls_disabled(p)
+    let alice = protocol.PrActivityReviewer { id: "u-alice", login: "alice" }
+    assert a.remove_reviewer(mut p, mut c, alice)
+    assert a.reviewer_pending && a.reviewer_controls_disabled(p)
+    let .Some(remove_req) = pa_t_next_named(mut c, "forgeRequestPrReviewers") else { assert false; return }
+    assert pa_t_num(remove_req, "prNumber")? == 42
+    assert pa_t_value(remove_req, "add")?.decode<Vec<str>>()?.len() == 0
+    let removed = pa_t_payload(remove_req)?.field("remove")?
+    let .Some(remove_row) = removed.next_elem()? else { assert false; return }
+    assert remove_row.field("id")?.as_str()? == "u-alice" && remove_row.get_field("team")?.is_none()
+    assert p.details is .Some(current) && current.requested_reviewers.len() == 0
+    let dropped = a.reviewer_rows(p)
+    let alice_row = dropped[1]
+    assert dropped.len() == 2 && alice_row.login == "alice" && alice_row.requested.is_none()
+    assert pa_t_ok(mut c, remove_req)
+    pr_activity_update(mut p, mut a, mut c)
+    assert !a.reviewer_pending && a.take_error().is_empty()
+    let .Some(reload_req) = c.take() else { assert false; return }
+    assert pa_t_call_name(reload_req) is .Some("forgeGetPrDetails")
+    p.close(mut c)
+    a.release(mut c)
+    assert c.accept(reload_req, 200, "{}", "")
+    // Refusal restores alice as a requested reviewer and skips reload.
+    let p2 = PullRequests.new()
+    let a2 = PrActivityState.new()
+    assert pa_t_load(mut c, mut p2, mut a2, row, details, pa_t_threads_reply(""))
+    assert a2.remove_reviewer(mut p2, mut c, alice)
+    let .Some(remove_req2) = pa_t_next_named(mut c, "forgeRequestPrReviewers") else { assert false; return }
+    assert c.accept(remove_req2, 403, "{\"code\":\"forbidden\"}", "")
+    pr_activity_update(mut p2, mut a2, mut c)
+    assert a2.take_error() == "Permission denied" && !a2.reviewer_pending
+    assert p2.details is .Some(restored) && restored.requested_reviewers.len() == 1 && restored.requested_reviewers[0].login == "alice"
+    let restored_rows = a2.reviewer_rows(p2)
+    assert restored_rows[0].requested is .Some(_)
+    assert c.take().is_none()
+}
+
+test "pr activity reviewer picker debounces searches filters choices and sends team requests" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let reviewers = pa_t_list([pa_t_reviewer_json("u-alice", "alice", "", "", false)])
+    let reviews = pa_t_list([pa_t_review_json("r1", "carol", "APPROVED", "", "2026-07-01T00:00:00Z")])
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reviewer_details(42, "Improve the overlay", src, "", reviewers, reviews, r#"{"login":"author"}"#)
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    assert a.open_reviewer_picker(mut p, mut c, 1000)
+    assert a.reviewer_picker_open && a.reviewer_candidates_loading()
+    let .Some(search_req) = pa_t_next_named(mut c, "forgeListPrReviewerCandidates") else { assert false; return }
+    assert pa_t_num(search_req, "prNumber")? == 42
+    assert pa_t_str(search_req, "forgeRepository")? == "owner/repo"
+    assert pa_t_payload(search_req)?.get_field("query")?.is_none()
+    let cand_json = r#"{"reviewers":[{"id":"u-alice","login":"alice"},{"id":"u-author","login":"Author"},{"id":"u-bob","login":"bob","name":"Bob Builder"},{"id":"t-core","login":"core-team","team":true}],"truncated":false}"#
+    assert c.accept(search_req, 200, pa_t_wrap_json(cand_json), "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert !a.reviewer_candidates_loading()
+    let offered = a.reviewer_offered(p)
+    assert offered.len() == 2 && offered[0].login == "bob" && offered[0].name == "Bob Builder"
+    assert offered[1].login == "core-team" && offered[1].team
+    assert a.set_reviewer_query(mut p, mut c, "bo", 1100)
+    assert a.reviewer_search_due_at() == 1350 && a.reviewer_candidates_loading()
+    assert !a.tick_reviewer_search(mut p, mut c, 1200)
+    assert c.take().is_none()
+    assert a.tick_reviewer_search(mut p, mut c, 1350)
+    let .Some(query_req) = pa_t_next_named(mut c, "forgeListPrReviewerCandidates") else { assert false; return }
+    assert pa_t_str(query_req, "query")? == "bo"
+    assert c.accept(query_req, 200, pa_t_wrap_json(r#"{"reviewers":[{"id":"u-bob","login":"bob","name":"Bob Builder"},{"id":"t-core","login":"core-team","team":true}],"truncated":true}"#), "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.reviewer_truncated && a.reviewer_truncated_text() == "More people match. Refine your search."
+    assert a.reviewer_result_query == "bo" && !a.reviewer_candidates_loading()
+    assert a.select_reviewer(mut p, mut c, protocol.PrActivityReviewer { id: "u-bob", login: "bob", name: "Bob Builder" })
+    assert a.reviewer_pending && a.reviewer_picker_open
+    let .Some(add_req) = pa_t_next_named(mut c, "forgeRequestPrReviewers") else { assert false; return }
+    let adds = pa_t_value(add_req, "add")?
+    let .Some(bob_row) = adds.next_elem()? else { assert false; return }
+    assert bob_row.field("id")?.as_str()? == "u-bob" && bob_row.get_field("team")?.is_none()
+    assert pa_t_value(add_req, "remove")?.decode<Vec<str>>()?.len() == 0
+    let added_rows = a.reviewer_rows(p)
+    assert added_rows.len() == 3 && added_rows[1].login == "bob" && added_rows[1].requested is .Some(_)
+    assert pa_t_ok(mut c, add_req)
+    pr_activity_update(mut p, mut a, mut c)
+    assert !a.reviewer_pending && !a.reviewer_picker_open
+    let .Some(reload_req) = c.take() else { assert false; return }
+    assert pa_t_call_name(reload_req) is .Some("forgeGetPrDetails")
+    p.close(mut c)
+    a.release(mut c)
+    assert c.accept(reload_req, 200, "{}", "")
+    // Group requests send team=true; refused requests keep the popover open and skip reload.
+    let p2 = PullRequests.new()
+    let a2 = PrActivityState.new()
+    let row2 = pa_t_row_json(43, "Group", "feature/group", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details2 = pa_t_reviewer_details(43, "Group", src, "", reviewers, reviews, r#"{"login":"author"}"#)
+    assert pa_t_load(mut c, mut p2, mut a2, row2, details2, pa_t_threads_reply(""))
+    assert a2.open_reviewer_picker(mut p2, mut c, 2000)
+    let .Some(s2) = pa_t_next_named(mut c, "forgeListPrReviewerCandidates") else { assert false; return }
+    assert c.accept(s2, 200, pa_t_wrap_json(cand_json), "")
+    pr_activity_update(mut p2, mut a2, mut c)
+    assert a2.select_reviewer(mut p2, mut c, protocol.PrActivityReviewer { id: "t-core", login: "core-team", team: true })
+    let .Some(team_req) = pa_t_next_named(mut c, "forgeRequestPrReviewers") else { assert false; return }
+    let teams = pa_t_value(team_req, "add")?
+    let .Some(team_row) = teams.next_elem()? else { assert false; return }
+    assert team_row.field("id")?.as_str()? == "t-core" && team_row.field("team")?.as_bool()?
+    assert c.accept(team_req, 403, "{\"code\":\"forbidden\"}", "")
+    pr_activity_update(mut p2, mut a2, mut c)
+    assert a2.take_error() == "Permission denied" && a2.reviewer_picker_open && !a2.reviewer_pending
+    assert c.take().is_none()
+}
+
+test "pr activity reviewer capability gates stale searches failure retry and cleanup" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let reviewers = pa_t_list([pa_t_reviewer_json("u-alice", "alice", "", "", false)])
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reviewer_details(42, "Improve the overlay", src, "", reviewers, "", r#"{"login":"author"}"#)
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    assert a.open_reviewer_picker(mut p, mut c, 1000)
+    let .Some(old_req) = pa_t_next_named(mut c, "forgeListPrReviewerCandidates") else { assert false; return }
+    assert a.set_reviewer_query(mut p, mut c, "bo", 1100)
+    // The old active reply is discarded; a new debounced search is scheduled.
+    assert c.accept(old_req, 200, pa_t_wrap_json(r#"{"reviewers":[{"id":"u-old","login":"old"}],"truncated":false}"#), "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.reviewer_candidates.is_empty() && a.take_error().is_empty()
+    assert a.tick_reviewer_search(mut p, mut c, 1350)
+    let .Some(new_req) = pa_t_next_named(mut c, "forgeListPrReviewerCandidates") else { assert false; return }
+    assert pa_t_str(new_req, "query")? == "bo"
+    assert c.accept(new_req, 500, "{\"code\":\"unavailable\"}", "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.take_error() == "Host unreachable" && a.reviewer_candidates.is_empty()
+    assert a.reviewer_result_query == "bo" && a.reviewer_result_loaded && !a.reviewer_candidates_loading()
+    assert a.retry_reviewer_candidates(mut p, mut c)
+    let .Some(retry_req) = pa_t_next_named(mut c, "forgeListPrReviewerCandidates") else { assert false; return }
+    assert pa_t_str(retry_req, "query")? == "bo"
+    assert c.accept(retry_req, 200, pa_t_wrap_json(r#"{"reviewers":[{"id":"u-bob","login":"bob"}],"truncated":false}"#), "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.reviewer_offered(p).len() == 1 && a.reviewer_offered(p)[0].login == "bob"
+    // Closing clears the query and releases a pending search.
+    a.close_reviewer_picker(mut c)
+    assert !a.reviewer_picker_open && a.reviewer_query.is_empty()
+    // Read-only and missing capability block actions without host calls.
+    p.loading_detail = true
+    assert a.reviewer_controls_disabled(p)
+    assert !a.remove_reviewer(mut p, mut c, protocol.PrActivityReviewer { id: "u-alice", login: "alice" })
+    assert !a.open_reviewer_picker(mut p, mut c, 2000)
+    p.loading_detail = false
+    let no_cap_src = pa_t_source_json(true, true, true, false, pa_t_all_reactions(), true)
+    let row2 = pa_t_row_json(43, "No request cap", "feature/no", no_cap_src, "MERGEABLE", "CLEAN", "", "", "")
+    let details2 = pa_t_reviewer_details(43, "No request cap", no_cap_src, "", reviewers, "", r#"{"login":"author"}"#)
+    let p2 = PullRequests.new()
+    let a2 = PrActivityState.new()
+    assert pa_t_load(mut c, mut p2, mut a2, row2, details2, pa_t_threads_reply(""))
+    assert !a2.reviewer_can_edit(p2) && a2.reviewer_visible(p2)
+    assert !a2.remove_reviewer(mut p2, mut c, protocol.PrActivityReviewer { id: "u-alice", login: "alice" })
+    assert !a2.open_reviewer_picker(mut p2, mut c, 3000)
+    assert c.take().is_none()
+    // Selection change release cleans pending searches and receipts.
+    let p3 = PullRequests.new()
+    let a3 = PrActivityState.new()
+    let row3 = pa_t_row_json(44, "Cleanup", "feature/clean", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details3 = pa_t_reviewer_details(44, "Cleanup", src, "", reviewers, "", r#"{"login":"author"}"#)
+    assert pa_t_load(mut c, mut p3, mut a3, row3, details3, pa_t_threads_reply(""))
+    assert a3.open_reviewer_picker(mut p3, mut c, 4000)
+    assert c.take().is_some()
+    p3.deselect(mut c)
+    pr_activity_update(mut p3, mut a3, mut c)
+    assert !a3.bound && !a3.reviewer_picker_open && c.take().is_none()
+}
+
+test "pr activity empty description reactions still offer the add picker and add optimistically" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let row = pa_t_row_json(42, "Empty reactions", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Empty reactions", "Body", PaTDetails { source: src.clone(), reactions: "[]" })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    assert a.reaction_chips("").is_empty() && a.reaction_control_visible(p)
+    let addable = a.reaction_addable(p)
+    assert addable.len() == 8 && addable.contains("rocket")
+    assert a.toggle_reaction(mut p, mut c, "", "rocket", true)
+    assert pa_t_rname(a.subject_reactions("")) == ["rocket:1:true"]
+    let .Some(req) = pa_t_next_named(mut c, "forgeSetPrReaction") else { assert false; return }
+    assert pa_t_str(req, "content")? == "rocket" && pa_t_bool(req, "reacted")?
+    assert pa_t_payload(req)?.get_field("subjectId")?.is_none()
+    assert pa_t_ok(mut c, req)
+    pr_activity_update(mut p, mut a, mut c)
+    assert pa_t_rname(a.reaction_chips("")) == ["rocket:1:true"]
+    assert c.take().is_none()
+}
+
+test "pr activity denied scopes fail cleanly and selection changes release pending effects" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let comments = pa_t_list([pa_t_comment_json("c1", "viewer", "first", "2026-07-01T00:00:00Z", "")])
+    let threads = pa_t_list([pa_t_thread_json("t2", false, false, "src/a.ts", .Some(7), "LEFT", pa_t_list([pa_t_comment_json("tc2", "viewer", "inline", "2026-07-04T00:00:00Z", "")]))])
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", pa_t_list([pa_t_label_json("bug", "")]))
+    let details = pa_t_reply(42, "Improve the overlay", "Original body", PaTDetails {
+        source: src.clone(), comments: comments, labels: pa_t_list([pa_t_label_json("bug", "")])
+        reviewers: pa_t_list([pa_t_reviewer_json("u-alice", "alice", "", "", false)])
+    })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(threads))
+    // Read-only scope denies every write before any host effect or optimistic patch.
+    c.scopes = protocol.scope_bit("session:read")
+    assert !a.toggle_reaction(mut p, mut c, "", "+1", true)
+    assert a.take_error() == "Permission denied" && a.subject_reactions("").is_empty()
+    assert !a.apply_labels(mut p, mut c, ["feature"], [])
+    assert a.take_error() == "Permission denied"
+    assert !a.remove_reviewer(mut p, mut c, protocol.PrActivityReviewer { id: "u-alice", login: "alice" })
+    assert a.take_error() == "Permission denied"
+    assert !a.save_description(mut p, mut c)
+    let .Some(d) = p.details.clone() else { assert false; return }
+    assert a.begin_description_edit(p)
+    assert a.set_description_draft(p, "Draft")
+    assert a.save_description(mut p, mut c)
+    let .Some(read_req) = pa_t_next_named(mut c, "forgeGetPrDetails") else { assert false; return }
+    let live = pa_t_reply(42, "Improve the overlay", "Original body", PaTDetails { source: src.clone() })
+    assert c.accept(read_req, 200, live, "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert !a.description_saving && a.take_error() == "Permission denied"
+    assert a.description_draft(p) is .Some("Draft")
+    assert a.cancel_description_edit(p)
+    assert !a.edit_comment(mut p, mut c, d.comments[0].clone(), "", "edited", "first")
+    assert a.take_error() == "Permission denied"
+    assert a.open_label_picker(mut p, mut c)
+    assert !a.label_failed
+    let .Some(label_req) = pa_t_next_named(mut c, "forgeListPrLabelCandidates") else { assert false; return }
+    assert c.accept(label_req, 200, pa_t_wrap_json(r#"{"labels":[],"truncated":false}"#), "")
+    pr_activity_update(mut p, mut a, mut c)
+    a.discard_label_draft(mut c)
+    assert c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    // A pending reaction request is retracted and dropped when the review selection leaves.
+    assert a.toggle_reaction(mut p, mut c, "", "+1", true)
+    assert a.reaction_pending("", "+1")
+    p.deselect(mut c)
+    pr_activity_update(mut p, mut a, mut c)
+    assert !a.bound && !a.reaction_pending("", "+1") && a.subject_reactions("").is_empty()
+    assert c.take().is_none()
+    // Re-select and verify epoch changes fence pending work and clear host state.
+    let key = protocol.entry_key(p.entries[0].clone())
+    assert p.select_key(mut c, key, "")
+    let .Some(det_req) = c.take() else { assert false; return }
+    assert c.accept(det_req, 200, pa_t_reply(42, "Improve the overlay", "Original body", PaTDetails { source: src.clone(), reactions: r#"[{"content":"+1","count":1,"viewerReacted":false}]"# }), "")
+    pr_activity_update(mut p, mut a, mut c)
+    let .Some(files_req) = c.take() else { assert false; return }
+    assert c.accept(files_req, 200, pa_t_files_reply(), "")
+    let .Some(diff_req) = c.take() else { assert false; return }
+    assert c.accept(diff_req, 200, pa_t_diff_reply(), "")
+    let .Some(stack_req) = c.take() else { assert false; return }
+    assert c.accept(stack_req, 200, pa_t_stack_reply(), "")
+    let .Some(threads_req) = c.take() else { assert false; return }
+    assert c.accept(threads_req, 200, pa_t_threads_reply(""), "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.bound && pa_t_rname(a.subject_reactions("")) == ["+1:1:false"]
+    assert a.toggle_reaction(mut p, mut c, "", "+1", true)
+    assert c.take().is_some()
+    c.active = .None
+    c.epoch += 1
+    c.phase = .Live
+    p.epoch = c.epoch - 1
+    pr_activity_update(mut p, mut a, mut c)
+    assert !a.bound && !a.reaction_pending("", "+1") && a.subject_reactions("").is_empty()
+    assert p.open && p.epoch == c.epoch
+    let .Some(list_req) = c.take() else { assert false; return }
+    assert pa_t_call_name(list_req) is .Some("ghListPullRequests")
+    assert c.accept(list_req, 200, pa_t_list_reply(pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")), "")
+    pr_activity_update(mut p, mut a, mut c)
+}

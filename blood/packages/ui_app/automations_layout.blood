@@ -1,0 +1,254 @@
+namespace ui_app
+
+fn automation_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, title: str, back_label: str, close_label: str, small: bool) {
+    v.row("header", ui.Box { h: .Fixed(48.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(3.2, 0.0) }) { mut v =>
+        if small {
+            automation_action_button(mut v, "back", back_label, "", t, ActionStyle {
+                width:34.0,height:44.0,glyph:20.0,icon:.Some(.ChevronLeft),
+                label: false, center: true, inset: 0.0
+            }, if back_label == s.catalog.text("Back") { .Back } else { .Close })
+        }
+        poraui.text(mut v, "title", title, t, poraui.Text { size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+    }
+    let _ = close_label
+}
+
+fn automation_section_tabs(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let rows=s.automations.tabs
+    let selected=if s.automations.data.view().section=="results" {1u64} else {0u64}
+    let small=compact(s.surface,v.width())
+    let base=control_ground(mut v,t.background)
+    let theme=poraui.theme.Theme {
+        default:css_over(base,t.field),segment:t.segment
+        segment_foreground:t.foreground,font_xs:if small {14.0} else {12.0},..t
+    }
+    poraui.tabs(mut v,"sections",rows.view_of(),selected,theme,poraui.Tabs {size:.Sm}) {target=>
+        .Automations(.Section {section:rows[target.index].key.clone()})
+    }
+}
+
+priv fn style_automation_split(s:Model,mut v:ui.View<Msg>,key:str,t:poraui.theme.Theme,disabled:bool) {
+    let id=v.scope_id().child(key).child("action")
+    let .Some(index)=v.decl.find(id) else {return}
+    let i=index.to_u64()
+    let base=control_ground(mut v,t.background)
+    let p=s.appearance_ui.css.view().paint
+    let fill=css_over(base,poraui.core.rgba32(p.button_bg))
+    let bg=if disabled {control_tint(base,fill,t.disabled_opacity.to_f64())} else {fill}
+    let style=v.decl.styles[v.decl.style[i].to_u64()]
+    style.bg=.Some(poraui.ink(bg))
+    style.hover_bg=.Some(poraui.ink(if disabled {bg} else {css_over(base,poraui.core.rgba32(p.button_bg_hover))}))
+    style.pressed_bg=.Some(poraui.ink(if disabled {bg} else {css_over(base,poraui.core.rgba32(p.button_bg_pressed))}))
+    v.decl.style[i]=v.decl.intern_style(index,style)
+}
+
+fn automation_list_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let data = s.automations.data.view()
+    v.col("controls", ui.Box { gap: 0.0 }) { mut v =>
+        v.row("row",ui.Box {gap:0.0,h:.Fixed(40.0),align:.Center}) {mut v=>
+            automation_section_tabs(s,mut v,t)
+            v.spacer("gap",.Fill,.Hug)
+            if !small || !s.automations.machine_toolbar {
+                let disabled=!s.automations.has_agent && !data.supports_options
+                let style=ActionStyle {height:32.0,size:12.0,active:true,disabled,center:true,radius:5.0}
+                let base=control_ground(mut v,t.background)
+                let fill=css_over(base,poraui.core.rgba32(s.appearance_ui.css.view().paint.button_bg))
+                let split_bg=if disabled {control_tint(base,fill,t.disabled_opacity.to_f64())} else {fill}
+                automation_action_button(mut v,"new",s.catalog.text("New automation"),s.catalog.text("New"),t,
+                    ActionStyle {icon:.Some(.Plus),width:73.5,inset:11.0,gap:5.0,center:false,..style},.New)
+                style_automation_split(s,mut v,"new",t,disabled)
+                v.col("divider",ui.Box {w:.Fixed(1.0),h:.Fixed(32.0),align:.Center,justify:.Center,
+                    style:v.style(ui.Style {bg:.Some(poraui.ink(split_bg))})}) {mut v=>
+                    v.decorative()
+                    v.rect("line",ui.Box {w:.Fixed(1.0),h:.Fixed(18.0),
+                        style:v.style(ui.Style {bg:.Some(poraui.ink(css_over(split_bg,t.border)))})})
+                }
+                automation_action_button(mut v,"more",s.catalog.text("More creation options"),"",t,
+                    ActionStyle {icon:.Some(.ChevronDown),width:32.0,glyph:14.0,label:false,..style},.PickOpen {field:"create"})
+                style_automation_split(s,mut v,"more",t,disabled)
+            }
+        }
+        if !small && s.surface==.Browser && s.automations.machine_toolbar {
+            action(mut v,"host",s.catalog.text("Connections"),s.connection.label,t,
+                ActionStyle {icon:.Some(.Server),height:32.0,muted:true,gap:6.0,trailing:.Some(.ChevronDown)},
+                .Automations(.PickOpen {field:"machine"}))
+        }
+        if data.section == "results" {
+            v.row("search-row", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                app_input(s,mut v, "query", s.catalog.text("Search results"), data.result_query, t,
+                    poraui.Input { size: if small { .Lg } else { .Sm } }) { move value => .Automations(.ResultQuery { value: move value }) }
+                automation_action_button(mut v, "filter", s.catalog.text("Filter results"), "", t, ActionStyle {
+                    icon: .Some(.ListFilter), width: 32.0, height: 32.0, center: true, label: false, inset: 0.0, muted: true
+                }, .PickOpen { field: "filter" })
+            }
+        } else if !data.schedules.is_empty() {
+            app_input(s,mut v, "search", s.catalog.text("Search automations"), data.query, t,
+                poraui.Input { size: if small { .Lg } else { .Sm } }) { move value => .Automations(.Query { value: move value }) }
+        }
+    }
+}
+
+fn automation_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let data = s.automations.data.view()
+    v.col("sidebar",ui.Box {h:.Fill,gap:0.0,pad:ui.Insets {left:8.0,right:9.0,bottom:8.0},style:v.style(sidebar_style(s))}) {mut v=>
+        v.row("head",ui.Box {h:.Fixed(28.0),align:.Center,pad:ui.Insets {
+            left:if s.surface==.Desktop {78.0} else {0.0},top:if s.surface==.Desktop {9.0} else {4.0}
+        }}) {mut v=>
+            poraui.text(mut v,"title",s.automations.title,t,poraui.Text {size:12.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill})
+        }
+        automation_list_header(s, mut v, t, false)
+        v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+            if data.section == "results" { automation_results(s, mut v, t, false) }
+            else { automation_list(s, mut v, t, false) }
+        }
+        v.col("footer", ui.Box { gap: 4.0 }) { mut v =>
+            sidebar_footer_edge(s, mut v, t, 4.0)
+            automation_action_button(mut v, "return", s.catalog.text("Return to app"), s.catalog.text("Return to app"), t, ActionStyle {
+                icon: .Some(.ArrowLeft), height: 32.0, size: 14.0, inset: 8.0, muted: true
+            }, .Close)
+            automation_action_button(mut v, "hide", s.catalog.text("Hide sidebar"), s.catalog.text("Hide sidebar"), t, ActionStyle {
+                icon:.Some(.PanelLeftClose),height:32.0,size:14.0,inset:8.0,muted:true,gap:8.0
+            }, .HideSidebar)
+        }
+    }
+}
+
+fn automation_rail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let data = s.automations.data.view()
+    v.col("rail", ui.Box { w: .Fixed(48.0), h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { top:if s.surface==.Desktop {32.0} else {8.0},bottom:8.0,left:8.0,right:8.0 },style:v.style(ui.Style {bg:.Some(poraui.ink(t.background))}) }) { mut v =>
+        v.scroll("tasks", ui.Box { h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+            if data.schedules.is_empty() {
+                automation_action_button(mut v, "automations", s.catalog.text("Automations"), "", t, ActionStyle {
+                    icon:.Some(.CalendarClock),width:32.0,height:32.0, center: true, label: false, inset: 0.0, active: true
+                }, .PickClose)
+            }
+            let selected = if data.selected.is_empty() { data.effective_selected(automation_now(s)) } else { data.selected.clone() }
+            for i in 0..data.schedules.len() {
+                let task = data.schedules[i]
+                let active = task.id == selected
+                v.stack_at("task", i, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
+                    let style = ui.Style {
+                        color: .Some(ui.Color.clear()), bg: .Some(if active { poraui.ink(t.default) } else { ui.Color.clear() })
+                        hover_bg: .Some(poraui.ink(t.surface)), pad: ui.Insets.zero(), radius: 6.0
+                    }
+                    v.button_box("open", task.name, .Fill, .Fill, v.style(style), .Automations(.Select { id: task.id.clone() }))
+                    v.row("body", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        if protocol.is_shell_task(task) { draw_icon(mut v,"icon",.SquareTerminal, 15.0, t.muted) }
+                        else { agent_mark(s, mut v, "icon", task.agent_kind, 15.0, t.muted) }
+                    }
+                }
+            }
+        }
+        v.col("footer", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            compact_action(mut v, "return", s.catalog.text("Return to app"), .ArrowLeft, t, 32.0, .Automations(.Close))
+            rail_glyph(s,mut v, "show_sidebar", s.catalog.text("Show sidebar"), .PanelLeftOpen, t, 32.0, .Automations(.ShowSidebar))
+        }
+    }
+}
+
+fn automation_body_pane(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, pane_width: f32) {
+    let data = s.automations.data.view()
+    let content_w=std.f32.max(1.0,pane_width-48.0)
+    v.col("page",ui.Box {h:.Hug,gap:12.0,pad:ui.Insets.xy(24.0,16.0),align:.Center}) { mut v =>
+        automation_errors(s, mut v, t, small)
+        if data.editing {
+            automation_editor(s, mut v, t, small)
+        } else if !data.opened_run.is_empty() {
+            automation_run_detail(s, mut v, t, small)
+        } else if data.section == "results" {
+            if small {
+                poraui.text(mut v, "hint", s.catalog.text("Select a result to read it."), t, poraui.Text { size: 12.0, muted: true, width: .Fill })
+            } else {
+                poraui.text(mut v, "hint", s.catalog.text("Select a result to read it."), t, poraui.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
+            }
+        } else {
+            let selected = if !data.selected.is_empty() { data.selected.clone() } else if !small { data.effective_selected(automation_now(s)) } else { "" }
+            if data.find(selected) is .Some(index) {
+                let task = data.schedules[index]
+                automation_detail(s, mut v, task, t, small)
+            } else if data.schedules.is_empty() {
+                if data.loading && !data.loaded {
+                    poraui.text(mut v, "loading", s.catalog.text("Loading automations"), t, poraui.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
+                } else { automation_empty(s,mut v,t,content_w) }
+            } else {
+                automation_list(s, mut v, t, small)
+            }
+        }
+    }
+}
+
+
+fn automation_compact_toolbar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let glass=utility_glass(t)
+    v.row("toolbar", ui.Box { h: .Fixed(56.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 11.2, right: 11.2, bottom: 12.0 } }) { mut v =>
+        v.spacer("lead", .Fixed(44.0), .Hug)
+        utility_host(s,mut v,t,.Automations(.PickOpen {field:"machine"}))
+        v.stack("new", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }) { mut v =>
+            v.button_box("action", s.catalog.text("New automation"), .Fill, .Fill, v.style(glass), .Automations(.ToolbarNew))
+            v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                draw_icon(mut v, "icon", .Plus, 20.0, t.foreground, "")
+            }
+        }
+    }
+}
+
+pub fn automations_view(s: Model, mut v: ui.View<Msg>) {
+    let data = s.automations.data.view()
+    let small = compact(s.surface, v.width())
+    let collapsed = if v.width() < 890.0 { !s.automations.sidebar_open } else { s.automations.sidebar_hidden }
+    let t = if small { phone_theme(s) } else { page_theme(s) }
+    let bg = v.style(ui.Style { bg: .Some(poraui.ink(t.background)) })
+    v.col("automations", ui.Box { h: .Fill, style: bg }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Automations(.Back))
+        if small {
+            let has_task = !data.auto_selected && data.find(data.selected).is_some()
+            let pane = data.editing || !data.opened_run.is_empty() || (data.section == "scheduled" && has_task)
+            let title = s.catalog.text("Automations").to_owned()
+            let back_label = if pane { s.catalog.text("Back").to_owned() } else { s.catalog.text("Return to app").to_owned() }
+            automation_header(s, mut v, t, title, if pane { s.catalog.text("Back") } else { s.catalog.text("Return to app") },
+                s.catalog.text("Return to app"), true)
+            if pane {
+                v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+                    let width = v.width()
+                    automation_body_pane(s, mut v, t, true, width)
+                }
+            } else {
+                v.col("list-page", ui.Box { h: .Fill, gap: 8.0, pad:ui.Insets {left:11.2,right:11.2,top:4.0,bottom:10.0} }) { mut v =>
+                    automation_list_header(s, mut v, t, true)
+                    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+                        if data.section == "results" { automation_results(s, mut v, t, true) }
+                        else if data.schedules.is_empty() {
+                            if data.loading && !data.loaded {
+                                poraui.text(mut v, "loading", s.catalog.text("Loading automations"), t, poraui.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
+                            } else { let usable=v.width()-22.4;automation_empty(s,mut v,t,usable) }
+                        } else { automation_list(s, mut v, t, true) }
+                    }
+                }
+            }
+            if !pane && s.automations.machine_toolbar { automation_compact_toolbar(s, mut v, t) }
+            let _ = back_label
+        } else if collapsed {
+            v.row("layout", ui.Box { h: .Fill }) { mut v =>
+                automation_rail(s, mut v, t)
+                let content = v.width() - 48.0
+                v.scroll("content", ui.Box { h: .Fill, w: .Fixed(content) }) { mut v =>
+                    automation_body_pane(s, mut v, t, false, content)
+                }
+            }
+        } else {
+            let side = 350.0
+            v.row("layout", ui.Box { h: .Fill }) { mut v =>
+                v.col("left", ui.Box { w: .Fixed(side), h: .Fill }) { mut v =>
+                    automation_sidebar(s, mut v, t)
+                }
+                let content = v.width() - side
+                v.scroll("content", ui.Box { h: .Fill, w: .Fixed(content) }) { mut v =>
+                    automation_body_pane(s, mut v, t, false, content)
+                }
+            }
+        }
+    }
+    automation_modals(s, mut v, t)
+}

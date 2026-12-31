@@ -1,0 +1,579 @@
+namespace state
+
+priv fn smt_read(raw: str) -> SidebarMemoryStorageReadResult {
+    sidebar_memory_storage_read_result(true, true, true, raw, "")
+}
+
+priv fn smt_absent_read() -> SidebarMemoryStorageReadResult {
+    sidebar_memory_storage_read_result(true, true, false, "", "")
+}
+
+priv fn smt_unavailable_read() -> SidebarMemoryStorageReadResult {
+    sidebar_memory_storage_read_result(false, false, false, "", "Access is denied for this document.")
+}
+
+priv fn smt_ui_store() -> SidebarMemoryUiStore {
+    sidebar_memory_ui_hydrate(smt_absent_read(), smt_absent_read())
+}
+
+priv fn smt_legacy_projects(raw: str) -> SidebarMemoryStorageReadResult {
+    sidebar_memory_storage_read_result(true, true, true, raw, "")
+}
+
+// suite 971 sidebarOverlayStore.test.ts
+
+test "sidebar overlay: invalidates the ambiguous pre-v2 collapsed value in browser clients" {
+    let raw = r#"{"isCollapsed":true}"#
+    let hydrated = sidebar_memory_overlay_hydrate(smt_read(raw), smt_absent_read(), false)
+    assert hydrated.overlay.is_collapsed == false
+    assert hydrated.overlay.user_collapsed == false
+    assert !hydrated.overlay.is_auto_collapsed && !hydrated.overlay.is_narrow
+    assert !hydrated.overlay.writes_blocked
+    assert hydrated.migration && hydrated.migration_json == r#"{"version":2,"isCollapsed":false}"#
+    let stored = sidebar_memory_storage_apply_write(
+        protocol.SIDEBAR_MEMORY_OVERLAY_KEY.clone(),
+        .Some(raw.clone()),
+        hydrated.migration_json,
+        true,
+        "",
+    )
+    assert stored.applied && stored.warning.is_empty()
+    assert stored.stored == .Some(hydrated.migration_json.clone())
+    let written = stored.stored.clone() ?? ""
+    let repaired = protocol.sidebar_memory_overlay_parse(true, written)
+    assert repaired.kind is .V2 && repaired.slice.is_collapsed == .Some(false)
+}
+
+test "sidebar overlay: preserves the pre-v2 desktop preference in Electron" {
+    let raw = r#"{"isCollapsed":true}"#
+    let hydrated = sidebar_memory_overlay_hydrate(smt_read(raw), smt_absent_read(), true)
+    assert hydrated.overlay.is_collapsed == true
+    assert hydrated.overlay.user_collapsed == true
+    assert !hydrated.overlay.is_auto_collapsed && !hydrated.overlay.writes_blocked
+    assert hydrated.migration && hydrated.migration_json == r#"{"version":2,"isCollapsed":true}"#
+    let stored = sidebar_memory_storage_apply_write(
+        protocol.SIDEBAR_MEMORY_OVERLAY_KEY.clone(),
+        .Some(raw.clone()),
+        hydrated.migration_json,
+        true,
+        "",
+    )
+    assert stored.applied && stored.stored == .Some(hydrated.migration_json.clone())
+    let written = stored.stored.clone() ?? ""
+    let repaired = protocol.sidebar_memory_overlay_parse(true, written)
+    assert repaired.kind is .V2 && repaired.slice.is_collapsed == .Some(true)
+}
+
+test "sidebar overlay: does not persist responsive auto-collapse as the user preference" {
+    let raw = r#"{"version":2,"isCollapsed":false}"#
+    let hydrated = sidebar_memory_overlay_hydrate(smt_read(raw), smt_absent_read(), true)
+    assert hydrated.overlay.is_collapsed == false && hydrated.overlay.user_collapsed == false
+    assert !hydrated.migration && hydrated.migration_json.is_empty()
+    let auto_on = sidebar_memory_overlay_set_auto_collapsed(mut hydrated.overlay, true)
+    assert auto_on.changed && !auto_on.persist && auto_on.json.is_empty()
+    assert hydrated.overlay.is_collapsed == true
+    assert hydrated.overlay.user_collapsed == false
+    assert hydrated.overlay.is_auto_collapsed == true
+    assert sidebar_memory_overlay_slice_json(hydrated.overlay) == raw
+    let auto_off = sidebar_memory_overlay_set_auto_collapsed(mut hydrated.overlay, false)
+    assert auto_off.changed && !auto_off.persist && auto_off.json.is_empty()
+    assert hydrated.overlay.is_collapsed == false
+    assert hydrated.overlay.user_collapsed == false
+    assert hydrated.overlay.is_auto_collapsed == false
+    assert sidebar_memory_overlay_slice_json(hydrated.overlay) == raw
+}
+
+test "sidebar overlay: migrates pre-v2 values with Electron legacy fallbacks and keeps v2 authoritative" {
+    let legacy_true = smt_legacy_projects("true")
+    let electron_v1_false = sidebar_memory_overlay_hydrate(
+        smt_read(r#"{"version":1,"isCollapsed":false}"#), legacy_true, true,
+    )
+    assert electron_v1_false.overlay.user_collapsed == false
+    assert electron_v1_false.migration
+    assert electron_v1_false.migration_json == r#"{"version":2,"isCollapsed":false}"#
+
+    let electron_v1_missing = sidebar_memory_overlay_hydrate(
+        smt_read(r#"{"version":1}"#), legacy_true, true,
+    )
+    assert electron_v1_missing.overlay.user_collapsed == true
+    assert electron_v1_missing.migration
+    assert electron_v1_missing.migration_json == r#"{"version":2,"isCollapsed":true}"#
+
+    let electron_absent = sidebar_memory_overlay_hydrate(
+        smt_absent_read(), legacy_true, true,
+    )
+    assert electron_absent.overlay.user_collapsed == true
+    assert !electron_absent.migration && electron_absent.migration_json.is_empty()
+
+    let browser_absent = sidebar_memory_overlay_hydrate(
+        smt_absent_read(), legacy_true, false,
+    )
+    assert browser_absent.overlay.user_collapsed == false
+    assert !browser_absent.migration
+
+    let electron_malformed = sidebar_memory_overlay_hydrate(
+        smt_read("{bad"), legacy_true, true,
+    )
+    assert electron_malformed.overlay.user_collapsed == true
+    assert !electron_malformed.migration && electron_malformed.migration_json.is_empty()
+    let browser_malformed = sidebar_memory_overlay_hydrate(smt_read("{bad"), legacy_true, false)
+    assert browser_malformed.overlay.user_collapsed == false && !browser_malformed.migration
+
+    let wrapped_v2 = sidebar_memory_overlay_hydrate(
+        smt_read(r#"{"state":{"version":2,"isCollapsed":true},"version":1}"#),
+        smt_absent_read(),
+        false,
+    )
+    assert wrapped_v2.overlay.user_collapsed == true && !wrapped_v2.migration
+    let v2_missing = sidebar_memory_overlay_hydrate(
+        smt_read(r#"{"version":2}"#), legacy_true, true,
+    )
+    assert v2_missing.overlay.user_collapsed == false && !v2_missing.migration
+}
+
+test "sidebar overlay: preserves future overlay data and keeps unavailable storage in memory" {
+    let future_raw = r#"{"version":3,"isCollapsed":true}"#
+    let future = sidebar_memory_overlay_hydrate(smt_read(future_raw), smt_absent_read(), true)
+    assert future.overlay.is_collapsed == false && future.overlay.user_collapsed == false
+    assert future.overlay.writes_blocked && future.future_version == 3
+    assert !future.migration && future.migration_json.is_empty()
+    let future_change = sidebar_memory_overlay_set_collapsed(mut future.overlay, true)
+    assert future_change.changed && !future_change.persist && future_change.json.is_empty()
+    assert future.overlay.user_collapsed == true
+    assert sidebar_memory_overlay_slice_json(future.overlay) == r#"{"version":2,"isCollapsed":true}"#
+
+    let legacy = smt_legacy_projects("true")
+    let unavailable = sidebar_memory_overlay_hydrate(smt_unavailable_read(), legacy, true)
+    assert !unavailable.overlay.storage_available
+    assert unavailable.overlay.is_collapsed == false && unavailable.overlay.user_collapsed == false
+    assert !unavailable.migration && unavailable.migration_json.is_empty()
+    let offline_change = sidebar_memory_overlay_set_collapsed(mut unavailable.overlay, true)
+    assert offline_change.changed && !offline_change.persist && offline_change.json.is_empty()
+    assert unavailable.overlay.user_collapsed == true
+}
+
+test "sidebar overlay: writes only user collapse preference and treats transient updates as no-ops" {
+    let hydrated = sidebar_memory_overlay_hydrate(
+        smt_read(r#"{"version":2,"isCollapsed":false}"#), smt_absent_read(), false,
+    )
+    let collapse = sidebar_memory_overlay_set_collapsed(mut hydrated.overlay, true)
+    assert collapse.changed && collapse.persist
+    assert collapse.json == r#"{"version":2,"isCollapsed":true}"#
+    assert hydrated.overlay.is_collapsed && hydrated.overlay.user_collapsed
+    let revision = hydrated.overlay.revision
+    let duplicate = sidebar_memory_overlay_set_collapsed(mut hydrated.overlay, true)
+    assert !duplicate.changed && !duplicate.persist && duplicate.json.is_empty()
+    assert hydrated.overlay.revision == revision
+
+    let expand = sidebar_memory_overlay_set_collapsed(mut hydrated.overlay, false)
+    assert expand.changed && expand.persist
+    assert expand.json == r#"{"version":2,"isCollapsed":false}"#
+
+    let narrow = sidebar_memory_overlay_set_narrow(mut hydrated.overlay, true)
+    assert narrow.changed && !narrow.persist && hydrated.overlay.is_narrow
+    let narrow_again = sidebar_memory_overlay_set_narrow(mut hydrated.overlay, true)
+    assert !narrow_again.changed && hydrated.overlay.revision == revision + 2
+    assert sidebar_memory_overlay_should_overlay(hydrated.overlay)
+    assert sidebar_memory_overlay_is_overlay(hydrated.overlay)
+
+    let closing = sidebar_memory_overlay_set_closing_overlay(mut hydrated.overlay, true)
+    assert closing.changed && !closing.persist && sidebar_memory_overlay_is_overlay(hydrated.overlay)
+    let ready = sidebar_memory_overlay_set_overlay_ready(mut hydrated.overlay, true)
+    assert ready.changed && !ready.persist && hydrated.overlay.overlay_ready
+    let skip = sidebar_memory_overlay_set_skip_transition(mut hydrated.overlay, true)
+    assert skip.changed && !skip.persist && hydrated.overlay.skip_transition
+
+    let width = sidebar_memory_overlay_set_shell_width(mut hydrated.overlay, 100.0)
+    assert width.changed && !width.persist && hydrated.overlay.shell_width == 100.0
+    let width_rev = hydrated.overlay.revision
+    let jitter = sidebar_memory_overlay_set_shell_width(mut hydrated.overlay, 100.4)
+    assert !jitter.changed && hydrated.overlay.revision == width_rev
+    let moved = sidebar_memory_overlay_set_shell_width(mut hydrated.overlay, 100.6)
+    assert moved.changed && hydrated.overlay.shell_width == 100.6
+
+    let auto = sidebar_memory_overlay_set_auto_collapsed(mut hydrated.overlay, true)
+    assert auto.changed && !auto.persist
+    assert hydrated.overlay.is_collapsed && hydrated.overlay.is_auto_collapsed
+    assert !hydrated.overlay.user_collapsed
+    let user_expand = sidebar_memory_overlay_set_collapsed(mut hydrated.overlay, false)
+    assert user_expand.changed && !user_expand.persist
+    assert !hydrated.overlay.is_collapsed && !hydrated.overlay.is_auto_collapsed
+    assert !hydrated.overlay.user_collapsed
+}
+
+// suite 972 sidebarUiStore.test.ts
+
+test "sidebar ui store: keeps version 1 for the additive flatListProjectFilter field" {
+    assert protocol.SIDEBAR_MEMORY_UI_VERSION == 1
+    assert protocol.SIDEBAR_MEMORY_UI_KEY == "poracode-sidebar-ui"
+    let store = smt_ui_store()
+    let raw = sidebar_memory_ui_storage_json(store)
+    let root = std.json.Cursor.new(raw)
+    assert root.field("version")?.as_u64()? == 1
+    let state = root.field("state")?
+    assert state.kind()? is .Object
+    let filter = state.get_field("flatListProjectFilter")?
+    let .Some(filter_value) = filter else { assert false; return }
+    assert filter_value.kind()? is .Null
+}
+
+test "sidebar ui store: persists flatListProjectFilter via partialize" {
+    let store = smt_ui_store()
+    let changed = sidebar_memory_ui_set_flat_filter(mut store, .Some(["a", "b"]))
+    assert changed.changed && changed.persist
+    let partial = sidebar_memory_ui_payload_json(store)
+    assert partial.contains(r#""flatListProjectFilter":["a","b"]"#)
+    let parsed = protocol.sidebar_memory_ui_payload_parse(partial)
+    let .Some(payload) = parsed else { assert false; return }
+    assert payload.has_flat_list_project_filter
+    assert payload.flat_list_project_filter == .Some(["a", "b"])
+}
+
+test "sidebar ui store: keeps the compact Done view session-only, so a relaunch opens on Active" {
+    let store = smt_ui_store()
+    let changed = sidebar_memory_ui_set_flat_show_done(mut store, true)
+    assert changed.changed && !changed.persist && changed.json.is_empty()
+    assert store.ui.flat_list_show_done
+    let partial = sidebar_memory_ui_payload_json(store)
+    assert !partial.contains("flatListShowDone")
+    let stored = sidebar_memory_ui_storage_json(store)
+    assert !stored.contains("flatListShowDone")
+    let relaunched = sidebar_memory_ui_hydrate(smt_read(stored), smt_absent_read())
+    assert !relaunched.ui.flat_list_show_done
+}
+
+test "sidebar ui store: rehydrates a v1 payload without flatListProjectFilter to the default null" {
+    let store = smt_ui_store()
+    let parsed = protocol.sidebar_memory_ui_payload_parse(
+        r#"{"collapsedProjects":{"p1":true},"pinnedGitHubWorkflows":{"p2":[1]}}"#,
+    )
+    let .Some(payload) = parsed else { assert false; return }
+    let merged = sidebar_memory_ui_merge(mut store, payload)
+    assert merged
+    assert store.ui.flat_filter.is_none()
+    assert store.collapsed_projects.get_cloned("p1") == .Some(true)
+    let pinned = store.pinned_github_workflows.get_cloned("p2")
+    let .Some(pinned_ids) = pinned else { assert false; return }
+    assert pinned_ids == [1]
+}
+
+test "sidebar ui store: rehydrates a v1 payload with flatListProjectFilter to the stored value" {
+    let store = smt_ui_store()
+    let parsed = protocol.sidebar_memory_ui_payload_parse(
+        r#"{"collapsedProjects":{},"pinnedGitHubWorkflows":{},"flatListProjectFilter":["a","b"]}"#,
+    )
+    let .Some(payload) = parsed else { assert false; return }
+    let merged = sidebar_memory_ui_merge(mut store, payload)
+    assert merged
+    assert store.ui.flat_filter == .Some(["a", "b"])
+}
+
+test "sidebar ui store: persists footerCollapsed via partialize" {
+    let store = smt_ui_store()
+    let changed = sidebar_memory_ui_toggle_footer_collapsed(mut store)
+    assert changed.changed && changed.persist && store.footer_collapsed
+    let partial = sidebar_memory_ui_payload_json(store)
+    let parsed = protocol.sidebar_memory_ui_payload_parse(partial)
+    let .Some(payload) = parsed else { assert false; return }
+    assert payload.has_footer_collapsed && payload.footer_collapsed
+}
+
+test "sidebar ui store: rehydrates a v1 payload without footerCollapsed to the default false" {
+    let store = smt_ui_store()
+    let parsed = protocol.sidebar_memory_ui_payload_parse(
+        r#"{"collapsedProjects":{"p1":true},"pinnedGitHubWorkflows":{"p2":[1]},"flatListProjectFilter":null}"#,
+    )
+    let .Some(payload) = parsed else { assert false; return }
+    let _ = sidebar_memory_ui_merge(mut store, payload)
+    assert store.footer_collapsed == false
+}
+
+test "sidebar ui store: flips the footer between labeled rows and the icon row" {
+    let store = smt_ui_store()
+    let first = sidebar_memory_ui_toggle_footer_collapsed(mut store)
+    assert first.changed && first.persist && store.footer_collapsed
+    let second = sidebar_memory_ui_toggle_footer_collapsed(mut store)
+    assert second.changed && second.persist && !store.footer_collapsed
+}
+
+test "sidebar ui store: keeps the update when the persist write is rejected" {
+    let store = smt_ui_store()
+    let previous = sidebar_memory_ui_storage_json(store)
+    let change = sidebar_memory_ui_toggle_footer_collapsed(mut store)
+    assert change.changed && change.persist && store.footer_collapsed
+    let result = sidebar_memory_storage_apply_write(
+        protocol.SIDEBAR_MEMORY_UI_KEY.clone(),
+        .Some(previous.clone()),
+        change.json,
+        false,
+        "The quota has been exceeded.",
+    )
+    assert !result.applied
+    assert result.stored == .Some(previous.clone())
+    assert result.warning == "[localStorage] failed to persist poracode-sidebar-ui"
+    assert result.error == "The quota has been exceeded."
+    assert store.footer_collapsed == true
+}
+
+test "sidebar ui store: normalizes an empty array to null" {
+    let store = smt_ui_store()
+    let setup = sidebar_memory_ui_set_flat_filter(mut store, .Some(["a"]))
+    assert setup.changed && store.ui.flat_filter == .Some(["a"])
+    let change = sidebar_memory_ui_set_flat_filter(mut store, .Some([]))
+    assert change.changed && change.persist
+    assert store.ui.flat_filter.is_none()
+    assert sidebar_memory_ui_payload_json(store).contains(r#""flatListProjectFilter":null"#)
+}
+
+test "sidebar ui store: normalizes null to null" {
+    let store = smt_ui_store()
+    let setup = sidebar_memory_ui_set_flat_filter(mut store, .Some(["a"]))
+    assert setup.changed && store.ui.flat_filter == .Some(["a"])
+    let change = sidebar_memory_ui_set_flat_filter(mut store, .None)
+    assert change.changed && change.persist
+    assert store.ui.flat_filter.is_none()
+}
+
+test "sidebar ui store: deduplicates project ids" {
+    let store = smt_ui_store()
+    let change = sidebar_memory_ui_set_flat_filter(mut store, .Some(["a", "a", "b", "b"]))
+    assert change.changed && change.persist
+    assert store.ui.flat_filter == .Some(["a", "b"])
+    assert sidebar_memory_ui_payload_json(store).contains(r#""flatListProjectFilter":["a","b"]"#)
+}
+
+test "sidebar ui store: skips the update when the new value equals the current" {
+    let store = smt_ui_store()
+    let setup = sidebar_memory_ui_set_flat_filter(mut store, .Some(["a", "b"]))
+    assert setup.changed && store.ui.flat_filter == .Some(["a", "b"])
+    let revision = store.revision
+    let before = sidebar_memory_ui_payload_json(store)
+    let change = sidebar_memory_ui_set_flat_filter(mut store, .Some(["a", "b"]))
+    assert !change.changed && !change.persist && change.json.is_empty()
+    assert store.revision == revision
+    assert sidebar_memory_ui_payload_json(store) == before
+    assert store.ui.flat_filter == .Some(["a", "b"])
+}
+
+// extended hydration, no-op, transient and unavailable-storage guards
+
+test "sidebar ui store: hydrates legacy collapsed projects and overlays present v1 fields" {
+    let legacy = smt_legacy_projects(r#"{"p1":true,"p9":true}"#)
+    let legacy_only = sidebar_memory_ui_hydrate(smt_absent_read(), legacy)
+    assert legacy_only.hydrated && legacy_only.storage_available
+    assert legacy_only.collapsed_projects.len() == 2
+    assert legacy_only.collapsed_projects.get_cloned("p1") == .Some(true)
+    assert legacy_only.collapsed_projects.get_cloned("p9") == .Some(true)
+    assert legacy_only.ui.flat_filter.is_none() && !legacy_only.footer_collapsed
+
+    let present = smt_read(
+        r#"{"state":{"collapsedProjects":{"p2":false},"flatListProjectFilter":["b","a"],"footerCollapsed":true},"version":1}"#,
+    )
+    let merged = sidebar_memory_ui_hydrate(present, legacy)
+    assert merged.collapsed_projects.len() == 1
+    assert merged.collapsed_projects.get_cloned("p2") == .Some(false)
+    assert merged.collapsed_projects.get_cloned("p1").is_none()
+    assert merged.ui.flat_filter == .Some(["b", "a"]) && merged.footer_collapsed
+
+    let additive = smt_read(r#"{"state":{"footerCollapsed":true},"version":1}"#)
+    let kept_legacy = sidebar_memory_ui_hydrate(additive, legacy)
+    assert kept_legacy.collapsed_projects.len() == 2
+    assert kept_legacy.collapsed_projects.get_cloned("p1") == .Some(true)
+    assert kept_legacy.footer_collapsed
+
+    let malformed = sidebar_memory_ui_hydrate(smt_read(r#"{"state":{"collapsedProjects":{"p1":"yes"}},"version":1}"#), legacy)
+    assert malformed.collapsed_projects.len() == 2
+    assert malformed.collapsed_projects.get_cloned("p9") == .Some(true)
+    assert malformed.collapsed_projects.get_cloned("p1") == .Some(true)
+    assert malformed.ui.flat_filter.is_none() && !malformed.footer_collapsed
+
+    let unavailable = sidebar_memory_ui_hydrate(smt_unavailable_read(), legacy)
+    assert !unavailable.storage_available && unavailable.collapsed_projects.len() == 0
+    assert unavailable.ui.flat_filter.is_none() && !unavailable.footer_collapsed
+}
+
+test "sidebar ui store: rejects malformed and future payloads without partial state" {
+    let malformed = sidebar_memory_ui_hydrate(
+        smt_read(r#"{"state":{"collapsedProjects":{"p1":true},"flatListProjectFilter":"bad","footerCollapsed":true},"version":1}"#),
+        smt_absent_read(),
+    )
+    assert malformed.collapsed_projects.len() == 0
+    assert malformed.ui.flat_filter.is_none() && !malformed.footer_collapsed
+
+    let future = sidebar_memory_ui_hydrate(
+        smt_read(r#"{"state":{"collapsedProjects":{"p1":true},"footerCollapsed":true},"version":2}"#),
+        smt_absent_read(),
+    )
+    assert future.collapsed_projects.len() == 0 && !future.footer_collapsed
+    let zero = sidebar_memory_ui_hydrate(
+        smt_read(r#"{"state":{"footerCollapsed":true},"version":0}"#),
+        smt_absent_read(),
+    )
+    assert !zero.footer_collapsed
+    let unversioned = sidebar_memory_ui_hydrate(
+        smt_read(r#"{"state":{"footerCollapsed":true}}"#),
+        smt_absent_read(),
+    )
+    assert !unversioned.footer_collapsed
+}
+
+test "sidebar ui store: project collapse, pinned workflows and session-only actions keep exact no-ops" {
+    let store = smt_ui_store()
+    let show = sidebar_memory_ui_set_flat_show_done(mut store, true)
+    assert show.changed && !show.persist
+    let show_revision = store.revision
+    let show_again = sidebar_memory_ui_set_flat_show_done(mut store, true)
+    assert !show_again.changed && store.revision == show_revision
+    let hide = sidebar_memory_ui_set_flat_show_done(mut store, false)
+    assert hide.changed && !hide.persist
+
+    let worktree_default = sidebar_memory_ui_set_worktree_collapsed(mut store, "/repo/wt", true)
+    assert !worktree_default.changed && !worktree_default.persist
+    assert !store.ui.collapsed_worktrees.contains("/repo/wt")
+    let worktree_open = sidebar_memory_ui_set_worktree_collapsed(mut store, "/repo/wt", false)
+    assert worktree_open.changed && !worktree_open.persist
+    assert store.ui.collapsed_worktrees.get_cloned("/repo/wt") == .Some(false)
+    let worktree_toggle = sidebar_memory_ui_toggle_worktree_collapsed(mut store, "/repo/wt")
+    assert worktree_toggle.changed && !worktree_toggle.persist
+    assert store.ui.collapsed_worktrees.get_cloned("/repo/wt") == .Some(true)
+    let group_default = sidebar_memory_ui_set_worktree_collapsed(mut store, "group:g", false)
+    assert !group_default.changed
+    let group_set = sidebar_memory_ui_set_worktree_collapsed(mut store, "group:g", true)
+    assert group_set.changed && store.ui.collapsed_worktrees.get_cloned("group:g") == .Some(true)
+
+    let more = sidebar_memory_ui_reveal_more(mut store, "p1", 10)
+    assert more.changed && !more.persist
+    assert sidebar_rows_ui_limit(store.ui, "p1", 10) == 20
+    let more_again = sidebar_memory_ui_reveal_more(mut store, "p1", 10)
+    assert more_again.changed && sidebar_rows_ui_limit(store.ui, "p1", 10) == 30
+
+    let pin = sidebar_memory_ui_toggle_pinned_workflow(mut store, "p1", 7)
+    assert pin.changed && pin.persist
+    let pinned_one = store.pinned_github_workflows.get_cloned("p1")
+    let .Some(pinned_one_ids) = pinned_one else { assert false; return }
+    assert pinned_one_ids == [7]
+    let unpin = sidebar_memory_ui_toggle_pinned_workflow(mut store, "p1", 7)
+    assert unpin.changed
+    let unpinned = store.pinned_github_workflows.get_cloned("p1")
+    let .Some(unpinned_ids) = unpinned else { assert false; return }
+    assert unpinned_ids.is_empty()
+    let _ = sidebar_memory_ui_toggle_pinned_workflow(mut store, "p1", 8)
+    let _ = sidebar_memory_ui_toggle_pinned_workflow(mut store, "p1", 9)
+    let pinned_two = store.pinned_github_workflows.get_cloned("p1")
+    let .Some(pinned_two_ids) = pinned_two else { assert false; return }
+    assert pinned_two_ids == [8, 9]
+
+    let project_open = sidebar_memory_ui_set_project_collapsed(mut store, "p1", false)
+    assert !project_open.changed && !project_open.persist
+    let project_rev = store.revision
+    let project_collapsed = sidebar_memory_ui_set_project_collapsed(mut store, "p1", true)
+    assert project_collapsed.changed && project_collapsed.persist
+    assert store.revision == project_rev + 1
+    assert store.collapsed_projects.get_cloned("p1") == .Some(true)
+    assert !store.ui.thread_list_limits.contains("p1")
+    let project_same = sidebar_memory_ui_set_project_collapsed(mut store, "p1", true)
+    assert !project_same.changed && store.revision == project_rev + 1
+    let project_toggled = sidebar_memory_ui_toggle_project_collapsed(mut store, "p1")
+    assert project_toggled.changed && store.collapsed_projects.get_cloned("p1") == .Some(false)
+
+    let editing = sidebar_memory_ui_set_editing_thread(mut store, .Some("thread-1"))
+    assert editing.changed && !editing.persist && store.editing_thread_id == .Some("thread-1")
+    let editing_rev = store.revision
+    let editing_again = sidebar_memory_ui_set_editing_thread(mut store, .Some("thread-1"))
+    assert editing_again.changed && !editing_again.persist && store.revision == editing_rev + 1
+    let editing_clear = sidebar_memory_ui_set_editing_thread(mut store, .None)
+    assert editing_clear.changed && store.editing_thread_id.is_none()
+
+    let persisted = sidebar_memory_ui_payload_json(store)
+    assert persisted.contains(r#""collapsedProjects":{"p1":false}"#)
+    assert persisted.contains(r#""pinnedGitHubWorkflows":{"p1":[8,9]}"#)
+    assert !persisted.contains("collapsedWorktrees") && !persisted.contains("threadListLimits")
+    assert !persisted.contains("flatListShowDone") && !persisted.contains("editingThreadId")
+    assert persisted.contains(r#""flatListProjectFilter":null"#)
+    assert persisted.contains(r#""footerCollapsed":false"#)
+}
+
+test "sidebar ui store: unavailable storage updates memory and reports the zustand warning" {
+    let store = sidebar_memory_ui_hydrate(smt_unavailable_read(), smt_legacy_projects(r#"{"p1":true}"#))
+    assert !store.storage_available && store.collapsed_projects.len() == 0
+    let change = sidebar_memory_ui_toggle_footer_collapsed(mut store)
+    assert change.changed && !change.persist && change.json.is_empty()
+    assert change.warning == "[zustand persist middleware] Unable to update item 'poracode-sidebar-ui', the given storage is currently unavailable."
+    assert store.footer_collapsed == true
+    let session = sidebar_memory_ui_set_flat_show_done(mut store, true)
+    assert session.changed && !session.persist && !session.warning.is_empty()
+    assert store.ui.flat_list_show_done
+    let no_op = sidebar_memory_ui_set_project_collapsed(mut store, "p1", false)
+    assert !no_op.changed && !no_op.persist && !no_op.warning.is_empty()
+}
+
+// suite 1022 bestEffortJsonStorage.test.ts
+
+test "best effort json storage: writes and reads through and removes a document" {
+    let key = "poracode-best-effort-storage-test-v1"
+    let value = r#"{"state":{"count":1},"version":1}"#
+    let write = sidebar_memory_storage_apply_write(key, .None, value, true, "")
+    assert write.applied && write.warning.is_empty() && write.error.is_empty()
+    assert write.stored == .Some(value.clone())
+    let read = sidebar_memory_storage_read_result(true, true, true, write.stored.clone() ?? "", "")
+    assert read.available && read.ok && read.present && read.raw == value
+    let remove = sidebar_memory_storage_apply_remove(key, write.stored, true, "")
+    assert remove.applied && remove.warning.is_empty() && remove.stored.is_none()
+
+    let prefs = protocol.SidebarMemoryUiPrefs { footer_collapsed: true }
+    let encoded = protocol.sidebar_memory_ui_storage_json(prefs)
+    let stored = sidebar_memory_storage_apply_write(key, .None, encoded, true, "")
+    assert stored.applied && stored.stored == .Some(encoded.clone())
+    let decoded_read = sidebar_memory_storage_read_result(true, true, true, stored.stored.clone() ?? "", "")
+    let parsed = protocol.sidebar_memory_ui_storage_parse(decoded_read.present, decoded_read.raw)
+    assert parsed.kind is .V1 && parsed.payload.has_footer_collapsed && parsed.payload.footer_collapsed
+    let cleared = sidebar_memory_storage_apply_remove(key, stored.stored, true, "")
+    assert cleared.applied && cleared.stored.is_none() && cleared.warning.is_empty()
+}
+
+test "best effort json storage: keeps the previous value instead of throwing when the quota is exceeded" {
+    let key = "poracode-best-effort-storage-test-v1"
+    let value = r#"{"state":{"count":1},"version":1}"#
+    let first = sidebar_memory_storage_apply_write(key, .None, value, true, "")
+    assert first.applied && first.stored == .Some(value.clone())
+    let rejected = sidebar_memory_storage_apply_write(
+        key,
+        first.stored,
+        r#"{"state":{"count":2},"version":1}"#,
+        false,
+        "The quota has been exceeded.",
+    )
+    assert !rejected.applied
+    assert rejected.stored == .Some(value.clone())
+    assert rejected.warning == "[localStorage] failed to persist poracode-best-effort-storage-test-v1"
+    assert rejected.error == "The quota has been exceeded."
+}
+
+test "best effort json storage: swallows a failed remove" {
+    let key = "poracode-best-effort-storage-test-v1"
+    let previous = r#"{"state":{"count":1},"version":1}"#
+    let result = sidebar_memory_storage_apply_remove(
+        key,
+        .Some(previous.clone()),
+        false,
+        "The quota has been exceeded.",
+    )
+    assert !result.applied
+    assert result.stored == .Some(previous.clone())
+    assert result.warning == "[localStorage] failed to remove poracode-best-effort-storage-test-v1"
+    assert result.error == "The quota has been exceeded."
+}
+
+test "best effort json storage: returns none when localStorage cannot be accessed" {
+    assert sidebar_memory_best_effort_storage(false).is_none()
+    let handle = sidebar_memory_best_effort_storage(true)
+    let .Some(storage) = handle else { assert false; return }
+    assert storage.available
+    let unavailable = sidebar_memory_storage_read_result(
+        false, false, false, "", "Access is denied for this document.",
+    )
+    assert !unavailable.available && !unavailable.ok && !unavailable.present
+    assert unavailable.raw.is_empty() && unavailable.error == "Access is denied for this document."
+    let store = sidebar_memory_ui_hydrate(unavailable, smt_absent_read())
+    assert !store.storage_available && !store.footer_collapsed
+}

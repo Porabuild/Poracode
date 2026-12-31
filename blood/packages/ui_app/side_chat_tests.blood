@@ -1,0 +1,523 @@
+/// End-to-end Harness tests for side chat panel, /btw slash command,
+/// independent composer & model controls, transcript rendering, running/unread
+/// state and responsive layouts (Electron, desktop PWA, compact).
+namespace ui_app
+
+priv const SIDE_CHAT_CAPS: str = r#"{"conversationSnapshots":{"versions":[1]}}"#
+
+priv const SIDE_CHAT_AGENT_JSON: str = r#"{"kind":"agent-a","installed":true,"label":"Agent A","capabilities":{"presentationMode":"gui","modes":["agent","plan"],"models":[{"id":"fast-1","label":"Fast 1"},{"id":"pro-2","label":"Pro 2"}],"efforts":["low","high"]}}"#
+
+priv const SIDE_CHAT_PARENT_PAGE: str = r#"{"items":[{"id":"p-1","type":"user_message","state":"completed","payload":{"content":[{"kind":"text","text":"Parent prompt"}]},"streams":{}},{"id":"p-2","type":"assistant_message","state":"completed","payload":{"content":[{"kind":"text","text":"Parent answer"}]},"streams":{}}],"nextCursor":null,"reads":"bounded-v1"}"#
+
+priv fn side_chat_test_model(surface: Surface, with_caps: bool) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.connection.scopes = protocol.ALL_SCOPES
+    if with_caps {
+        if m.connection.descriptor is .Some(host) {
+            let next = host.clone()
+            next.capabilities_raw = SIDE_CHAT_CAPS.clone()
+            m.connection.descriptor = .Some(move next)
+        }
+    }
+    m.connection.providers = [state.agent(std.json.Cursor.new(SIDE_CHAT_AGENT_JSON))?]
+    m.connection.refresh_picker()?
+    m.connection.workspace.threads[0].provider = "agent-a"
+    m.connection.workspace.threads[0].presentation = "gui"
+    m.connection.workspace.threads[0].config = r#"{"model":"fast-1","mode":"agent"}"#
+    m.page = .Conversation
+    m.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
+    m.composer.switch("thread:thread-fixture-001")
+    m.composer.current.selection = state.Selection { provider: "agent-a", presentation: "gui", model: "fast-1", mode: "agent" }
+    m.media.available = true
+    m.reconcile()
+    side_chat_drain_background(mut m)
+    move m
+}
+
+priv fn side_chat_call_name(req: protocol.Request) -> str {
+    let parsed: Option<str> = try protocol.call_name(req.body)
+    parsed ?? ""
+}
+
+priv fn side_chat_drain_background(mut m: Model) {
+    let guard = 0u64
+    while guard < 16 {
+        guard += 1
+        let .Some(req) = m.connection.take() else { break }
+        if req.operation == "provider-usage" {
+            let _ = m.connection.accept(req, 200, "{}", "")
+        } else if req.operation == "thread-history-changes" {
+            let _ = m.connection.accept(req, 200, "{\"changes\":[]}", "")
+        } else if req.operation == "procedure-call" && side_chat_call_name(req) == "scanSkills" {
+            let _ = m.connection.accept(req, 200, "{\"result\":{\"skills\":[]}}", "")
+        } else if req.operation == "procedure-call" && side_chat_call_name(req) == "gitProjectSnapshot" {
+            let _ = m.connection.accept(req, 200, "{\"result\":{\"status\":null,\"branches\":null,\"worktrees\":null,\"ghAvailable\":null}}", "")
+        } else if req.method == "SEND" {
+            continue
+        } else {
+            let _ = m.connection.accept(req, 200, "{\"ok\":true}", "")
+        }
+        m.reconcile()
+    }
+}
+
+priv fn side_chat_take_op(mut m: Model, op: str, proc_name: str = "") -> Option<protocol.Request> {
+    let guard = 0u64
+    while guard < 16 {
+        guard += 1
+        let .Some(req) = m.connection.take() else { return .None }
+        let matched = req.operation == op && (proc_name.is_empty() || side_chat_call_name(req) == proc_name)
+        if matched { return .Some(move req) }
+        if req.operation == "provider-usage" {
+            let _ = m.connection.accept(req, 200, "{}", "")
+        } else if req.operation == "procedure-call" && side_chat_call_name(req) == "scanSkills" {
+            let _ = m.connection.accept(req, 200, "{\"result\":{\"skills\":[]}}", "")
+        } else if req.method == "SEND" {
+            continue
+        } else {
+            let _ = m.connection.accept(req, 200, "{\"ok\":true}", "")
+        }
+        m.reconcile()
+    }
+    .None
+}
+
+priv fn side_chat_history_reply(thread_id: str) -> str {
+    let thread = "{\"id\":${std.json.encode(thread_id)},\"projectId\":\"project-fixture-001\",\"title\":\"Side chat: Fixture thread\",\"agentKind\":\"agent-a\",\"config\":{\"model\":\"fast-1\",\"mode\":\"agent\"},\"status\":\"idle\",\"attention\":\"none\",\"archived\":false,\"canResumeWithConfig\":true,\"done\":false,\"starred\":false,\"presentationMode\":\"gui\",\"createdAt\":\"2026-08-12T10:01:00.000Z\",\"updatedAt\":\"2026-08-12T10:02:00.000Z\"}"
+    let items = r#"[{"id":"sc-u1","type":"user_message","state":"completed","payload":{"content":[{"kind":"text","text":"What broke here?"}]},"streams":{}},{"id":"sc-t1","type":"command_execution","state":"completed","payload":{"command":"echo ok","exitCode":0},"streams":{"command_output":"ok"}},{"id":"sc-a1","type":"assistant_message","state":"completed","payload":{"content":[{"kind":"text","text":"Look at **side_chat.blood**."}]},"streams":{}}]"#
+    let turns = r#"[{"startedAt":"2026-08-12T10:01:00.000Z","endedAt":"2026-08-12T10:01:05.000Z","anchorItemId":"sc-a1"}]"#
+    "{\"snapshotSeq\":50,\"thread\":$thread,\"runtimeItems\":$items,\"runtimeNextCursor\":null,\"completedTurns\":$turns,\"completedTurnsNextCursor\":null,\"contextUsage\":null,\"updatedAt\":\"2026-08-12T10:02:00.000Z\"}"
+}
+
+test "side chat full lifecycle via + menu: model picker, launch, transcript, follow-up, stop, hide, unread bubble, reopen, delete" {
+    let m = provide { std.sys.Host } { side_chat_test_model(.Desktop, true)? }
+    m.composer.current.doc = poraui.TextAreaState.new("main draft stays")
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+
+    assert h.click("surface/workspace/body/stage/compose/card/tools/add-file/add/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    let add_row = "surface/add-menu/place/panel/list/side-chat/item/action"
+    assert h.find(add_row).is_some()
+    assert h.speak(add_row).contains("Side chat")
+    assert h.click(add_row)
+    h.redraw()
+
+    assert h.model.side_chat_open()
+    assert h.model.composer.current.doc.value() == "main draft stays"
+    assert h.scene.focused() == side_chat_prompt_id(h.model, 0)
+
+    let panel_root = "surface/workspace/side-chat-panel/sheet/body"
+    assert h.click("$panel_root/compose/card/tools/model/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/side-chat-picker/place/panel/items/model/#1/pick/action")
+    h.redraw()
+    assert h.model.side_chat.selection.view().model == "pro-2"
+    assert h.model.composer.current.selection.model == "fast-1"
+
+    h.input(.Focus(side_chat_prompt_id(h.model, 0)))
+    h.input(.Commit { text: "What broke here?" })
+    h.redraw()
+    assert h.model.composer.current.doc.value() == "main draft stays"
+    h.key(.Enter)
+    h.redraw()
+
+    let .Some(ctx_req) = side_chat_take_op(mut h.model, "thread-history-items") else { assert false; return }
+    assert ctx_req.path.contains("thread-fixture-001")
+    assert h.model.connection.accept(ctx_req, 200, SIDE_CHAT_PARENT_PAGE, "")
+    h.model.reconcile()
+
+    let .Some(start_req) = side_chat_take_op(mut h.model, "procedure-call", "startThread") else { assert false; return }
+    assert start_req.body.contains("What broke here?") && start_req.body.contains("conversationSnapshot")
+    let payload = std.json.Cursor.new(start_req.body).field("payload")?
+    let side_tid = payload.field("threadId")?.as_str()?
+    assert payload.field("config")?.field("model")?.as_str()? == "pro-2"
+    assert h.model.connection.accept(start_req, 200, "{\"result\":{\"threadId\":${std.json.encode(side_tid)}}}", "")
+    h.model.reconcile()
+
+    let .Some(hist_req) = side_chat_take_op(mut h.model, "thread-history") else { assert false; return }
+    assert hist_req.path.contains(side_tid)
+    assert h.model.connection.accept(hist_req, 200, side_chat_history_reply(side_tid), "")
+    h.model.reconcile()
+    h.redraw()
+
+    assert h.find("$panel_root/transcript/items/item/#0").is_some()
+    assert h.find("$panel_root/transcript/items/item/#1").is_some()
+    assert h.find("$panel_root/transcript/items/item/#2").is_some()
+
+    h.model.connection.workspace.threads.push(state.Thread {
+        id: side_tid.clone(), project: "project-fixture-001", title: "Side chat: Fixture thread"
+        provider: "agent-a", presentation: "gui", status: "idle", attention: "none"
+        updated: "2026-12-29T17:00:00Z", raw: "", config: r#"{"model":"pro-2","mode":"agent"}"#
+    })
+    assert h.model.is_auxiliary_thread(side_tid)
+
+    h.input(.Focus(side_chat_prompt_id(h.model, 0)))
+    h.input(.Commit { text: "Any other spot?" })
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+    let .Some(ctx2) = side_chat_take_op(mut h.model, "thread-history-items") else { assert false; return }
+    assert ctx2.path.contains("thread-fixture-001")
+    assert h.model.connection.accept(ctx2, 200, SIDE_CHAT_PARENT_PAGE, "")
+    h.model.reconcile()
+    let .Some(send_req) = side_chat_take_op(mut h.model, "thread-send") else { assert false; return }
+    assert send_req.path.contains(side_tid) && send_req.body.contains("Any other spot?") && send_req.body.contains("conversationSnapshot")
+    assert h.model.connection.accept(send_req, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    if side_chat_take_op(mut h.model, "thread-history") is .Some(refresh_req) {
+        assert h.model.connection.accept(refresh_req, 200, side_chat_history_reply(side_tid), "")
+        h.model.reconcile()
+    }
+
+    let last_idx = h.model.connection.workspace.threads.len() - 1
+    h.model.connection.workspace.threads[last_idx].status = "working"
+    h.model.reconcile()
+    h.redraw()
+    assert h.click("$panel_root/compose/card/tools/stop/action")
+    let .Some(stop_req) = side_chat_take_op(mut h.model, "thread-interrupt") else { assert false; return }
+    assert stop_req.path.contains(side_tid)
+    assert h.model.connection.accept(stop_req, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+
+    assert h.click("$panel_root/title-row/hide/action")
+    h.redraw()
+    assert !h.model.side_chat_open()
+    let bubble = "surface/workspace/body/stage/chips/side-chat-bubble/action"
+    assert h.find(bubble).is_some()
+
+    h.model.connection.workspace.threads[last_idx].status = "idle"
+    h.model.connection.workspace.threads[last_idx].last_ended = "2026-12-29T17:10:00Z"
+    h.model.connection.revision += 1
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.side_chat.unread
+    assert h.find("surface/workspace/body/stage/chips/side-chat-bubble/badge/dot").is_some()
+
+    assert h.click(bubble)
+    h.redraw()
+    assert h.model.side_chat_open() && !h.model.side_chat.unread
+
+    assert h.click("$panel_root/title-row/delete/action")
+    h.redraw()
+    assert !h.model.side_chat_open() && !h.model.side_chat_has_entry()
+    let .Some(del_req) = side_chat_take_op(mut h.model, "thread-command") else { assert false; return }
+    assert del_req.path.contains(side_tid) && del_req.body.contains("\"delete\"")
+}
+
+test "/btw appears in slash menu, /btw <text> opens and launches side chat, and unsupported host reports error" {
+    let m = provide { std.sys.Host } { side_chat_test_model(.Desktop, true)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+    let prompt = h.model.prompt_id()
+    h.input(.Focus(prompt))
+    h.input(.Commit { text: "/" })
+    h.redraw()
+    assert h.model.palette.open()
+    assert (h.model.palette.rows.any { row => row.id == "btw" })
+    assert h.speak("surface/workspace/body/stage/compose/card/commands/list/row/#0/option").contains("/btw")
+
+    h.input(.Commit { text: "btw check the reducer" })
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.composer.current.doc.value().is_empty()
+    assert h.model.side_chat_open()
+    let .Some(ctx_req) = side_chat_take_op(mut h.model, "thread-history-items") else { assert false; return }
+    assert h.model.connection.accept(ctx_req, 200, SIDE_CHAT_PARENT_PAGE, "")
+    h.model.reconcile()
+    let .Some(start_req) = side_chat_take_op(mut h.model, "procedure-call", "startThread") else { assert false; return }
+    assert start_req.body.contains("check the reducer")
+
+    let old = provide { std.sys.Host } { side_chat_test_model(.Desktop, false)? }
+    let oh = poraui.scene.Harness.open<Model, Msg>(move old, 1280.0, 800.0, true)
+    oh.redraw()
+    oh.input(.Focus(oh.model.prompt_id()))
+    oh.input(.Commit { text: "/btw quick check" })
+    oh.redraw()
+    oh.key(.Enter)
+    oh.redraw()
+    assert !oh.model.side_chat_open()
+    assert oh.model.command_feedback.contains("Update the remote host")
+    assert side_chat_take_op(mut oh.model, "thread-send").is_none()
+}
+
+test "side chat renders within bounds on Electron, desktop PWA (>=768px) and compact (<768px)" {
+    let cases = [
+        (Surface.Desktop, 1280.0f32, 800.0f32),
+        (Surface.Browser, 1280.0f32, 800.0f32),
+        (Surface.Browser, 1024.0f32, 768.0f32),
+        (Surface.Browser, 390.0f32, 844.0f32),
+    ]
+    for entry in cases {
+        let (surface, width, height) = entry
+        let m = provide { std.sys.Host } { side_chat_test_model(surface, true)? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move m, width, height, true)
+        h.redraw()
+        let small = surface == .Browser && width < 768.0
+        let drawer = !small && width < 1370.0
+        let add_btn = if small {
+            "surface/workspace/body/stage/launch/buttons/add-file/add/action"
+        } else {
+            "surface/workspace/body/stage/compose/card/tools/add-file/add/action"
+        }
+        assert h.click(add_btn)
+        h.redraw()
+        let _ = h.settle(300)
+        h.redraw()
+        let row = if small {
+            "surface/add-menu/place/panel/list/side-chat/action"
+        } else {
+            "surface/add-menu/place/panel/list/side-chat/item/action"
+        }
+        assert h.click(row)
+        h.redraw()
+        if drawer {
+            let _ = h.settle(300)
+            h.redraw()
+        }
+        assert h.model.side_chat_open()
+        let panel_path = if small {
+            "surface/workspace/side-chat-page"
+        } else if drawer {
+            "surface/side-chat-overlay/place/panel/side-chat-panel"
+        } else {
+            "surface/workspace/side-chat-panel"
+        }
+        let .Some(box) = h.find(panel_path) else { assert false; return }
+        assert box.x >= 0.0 && box.x + box.w <= width + 1.0 && box.h > 0.0
+        let close_btn = if small {
+            "surface/workspace/side-chat-page/header/back/action"
+        } else {
+            "$panel_path/sheet/body/title-row/hide/action"
+        }
+        assert h.click(close_btn)
+        h.redraw()
+        assert !h.model.side_chat_open()
+    }
+}
+
+priv fn side_chat_seed_main_timeline(mut m: Model) fails { std.json.Bad, protocol.Rejection } {
+    let raw = r#"{"snapshotSeq":10,"thread":{"id":"thread-fixture-001","projectId":"project-fixture-001","title":"Fixture thread","agentKind":"agent-a","config":{"model":"fast-1","mode":"agent"},"status":"idle","attention":"none","archived":false,"canResumeWithConfig":true,"done":false,"starred":false,"presentationMode":"gui","createdAt":"2026-08-12T10:01:00.000Z","updatedAt":"2026-08-12T10:02:00.000Z"},"runtimeItems":[{"id":"m-u1","type":"user_message","state":"completed","payload":{"content":[{"kind":"text","text":"Main user prompt"}]},"streams":{}},{"id":"m-t1","type":"command_execution","state":"completed","payload":{"command":"echo main","exitCode":0},"streams":{"command_output":"main out"}},{"id":"m-a1","type":"assistant_message","state":"completed","payload":{"content":[{"kind":"text","text":"Main assistant answer"}]},"streams":{}}],"runtimeNextCursor":null,"completedTurns":[{"startedAt":"2026-08-12T10:01:00.000Z","endedAt":"2026-08-12T10:01:05.000Z","anchorItemId":"m-a1"}],"completedTurnsNextCursor":null,"contextUsage":null,"updatedAt":"2026-08-12T10:02:00.000Z"}"#
+    let tl = state.history(raw, "seed")?
+    tl.project_tools(m.connection.tools)
+    m.connection.timeline = move tl
+    m.reconcile()
+}
+
+priv fn side_chat_launch_and_load(mut h: poraui.scene.Harness<Model, Msg>, prompt: str) -> str
+    fails { std.json.Bad } {
+    assert h.click("surface/workspace/body/stage/compose/card/tools/add-file/add/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/add-menu/place/panel/list/side-chat/item/action")
+    h.redraw()
+    h.input(.Focus(side_chat_prompt_id(h.model, 0)))
+    h.input(.Commit { text: prompt.clone() })
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+    let .Some(ctx_req) = side_chat_take_op(mut h.model, "thread-history-items") else { assert false; return "" }
+    assert h.model.connection.accept(ctx_req, 200, SIDE_CHAT_PARENT_PAGE, "")
+    h.model.reconcile()
+    let .Some(start_req) = side_chat_take_op(mut h.model, "procedure-call", "startThread") else { assert false; return "" }
+    let tid = std.json.Cursor.new(start_req.body).field("payload")?.field("threadId")?.as_str()?
+    assert h.model.connection.accept(start_req, 200, "{\"result\":{\"threadId\":${std.json.encode(tid)}}}", "")
+    h.model.reconcile()
+    let .Some(hist_req) = side_chat_take_op(mut h.model, "thread-history") else { assert false; return "" }
+    assert h.model.connection.accept(hist_req, 200, side_chat_history_reply(tid), "")
+    h.model.reconcile()
+    h.redraw()
+    move tid
+}
+
+test "side chat transcript controls are isolated from main chat and never offer revert" {
+    let m = provide { std.sys.Host } { side_chat_test_model(.Desktop, true)? }
+    side_chat_seed_main_timeline(mut m)?
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+    let _ = side_chat_launch_and_load(mut h, "What broke here?")?
+
+    let panel_root = "surface/workspace/side-chat-panel/sheet/body"
+    let side_tool_btn = "$panel_root/transcript/items/item/#1/tool/header/hug/show"
+    let main_tool_btn = "surface/workspace/body/timeline/transcript/item/#1/tool/header/hug/show"
+    assert h.find(side_tool_btn).is_some() && h.find(main_tool_btn).is_some()
+
+    // Expanding side chat tool row must mutate ONLY side chat, not main chat.
+    assert h.click(side_tool_btn)
+    h.redraw()
+    assert h.model.side_chat.transcript.view().timeline.items[1].tool is .Some(st) && st.expanded
+    assert h.model.connection.timeline.items[1].tool is .Some(mt) && !mt.expanded
+
+    // Expanding main chat tool row must mutate ONLY main chat, not side chat.
+    assert h.click(main_tool_btn)
+    h.redraw()
+    assert h.model.connection.timeline.items[1].tool is .Some(mt2) && mt2.expanded
+    assert h.model.side_chat.transcript.view().timeline.items[1].tool is .Some(st2) && st2.expanded
+
+    // Copy on side chat assistant message copies side chat text, not main chat text.
+    let side_copy = "$panel_root/transcript/items/item/#2/time/actions/copy/action"
+    assert h.find(side_copy).is_some()
+    assert h.click(side_copy)
+    h.redraw()
+    assert h.model.selection.owner == "sc-a1" && h.model.selection.source.contains("side_chat.blood")
+
+    // Hovering side chat user message never renders Revert, and direct Revert/Press messages are ignored.
+    let side_user_id = ui.Id.root().child("surface").child("workspace").child("side-chat-panel")
+        .child("sheet").child("body").child("transcript").child("items").child("item").index(0)
+    h.model.hovered_answer = side_user_id
+    h.redraw()
+    assert h.find("$panel_root/transcript/items/item/#0/line/bubble/strip/actions/revert/action").is_none()
+    assert h.find("$panel_root/transcript/items/item/#0/line/bubble/strip/actions/copy/action").is_some()
+    assert h.click("$panel_root/transcript/items/item/#0/line/bubble/strip/actions/copy/action")
+    h.redraw()
+    assert h.model.selection.owner == "sc-u1" && h.model.selection.source == "What broke here?"
+
+    let sc_rev = h.model.side_chat.transcript.view().timeline.revision
+    let cmds = ui.Cmds.new<Msg>()
+    h.model.prompt_action(.Revert { index: FEED_SIDE_CHAT, revision: sc_rev }, mut cmds)
+    h.model.prompt_action(.Press { index: FEED_SIDE_CHAT, revision: sc_rev, x: 10.0, y: 10.0 }, mut cmds)
+    assert !h.model.revert.open && !h.model.prompts.pressing
+}
+
+test "side chat failed launch restores prompt and drops optimistic row while uncertain keeps it" {
+    let m = provide { std.sys.Host } { side_chat_test_model(.Desktop, true)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/stage/compose/card/tools/add-file/add/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/add-menu/place/panel/list/side-chat/item/action")
+    h.redraw()
+    h.input(.Focus(side_chat_prompt_id(h.model, 0)))
+    h.input(.Commit { text: "Retry me please" })
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.side_chat.transcript.view().timeline.items.len() == 1
+
+    let .Some(ctx1) = side_chat_take_op(mut h.model, "thread-history-items") else { assert false; return }
+    assert h.model.connection.accept(ctx1, 200, SIDE_CHAT_PARENT_PAGE, "")
+    h.model.reconcile()
+    let .Some(start1) = side_chat_take_op(mut h.model, "procedure-call", "startThread") else { assert false; return }
+    assert h.model.connection.accept(start1, 400, "{\"error\":\"bad request\"}", "")
+    h.model.reconcile()
+    h.redraw()
+
+    assert h.model.side_chat.doc.value() == "Retry me please"
+    assert h.model.side_chat.transcript.view().timeline.items.is_empty()
+    assert !h.model.side_chat.error.is_empty()
+
+    // Resend and receive a 500 (uncertain outcome): keep optimistic row and do not restore composer.
+    h.input(.Focus(side_chat_prompt_id(h.model, 0)))
+    h.key(.Enter)
+    h.redraw()
+    let .Some(ctx2) = side_chat_take_op(mut h.model, "thread-history-items") else { assert false; return }
+    assert h.model.connection.accept(ctx2, 200, SIDE_CHAT_PARENT_PAGE, "")
+    h.model.reconcile()
+    let .Some(start2) = side_chat_take_op(mut h.model, "procedure-call", "startThread") else { assert false; return }
+    assert h.model.connection.accept(start2, 500, "{\"error\":\"timeout\"}", "")
+    h.model.reconcile()
+    h.redraw()
+
+    assert h.model.side_chat.doc.value().is_empty()
+    assert h.model.side_chat.transcript.view().timeline.items.len() == 1
+    assert !h.model.side_chat.error.is_empty()
+}
+
+test "side chat launch preserves source approvalPolicy read-only and policy overrides" {
+    let m = provide { std.sys.Host } { side_chat_test_model(.Desktop, true)? }
+    m.connection.workspace.threads[0].config = r#"{"model":"fast-1","mode":"plan","approvalPolicy":"read-only","sandboxMode":"read-only","approvalsReviewer":"user","thinking":true,"mcpServerOverrides":{"srv":false}}"#
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/body/stage/compose/card/tools/add-file/add/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.click("surface/add-menu/place/panel/list/side-chat/item/action")
+    h.redraw()
+    h.input(.Focus(side_chat_prompt_id(h.model, 0)))
+    h.input(.Commit { text: "Check read-only" })
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+    let .Some(ctx_req) = side_chat_take_op(mut h.model, "thread-history-items") else { assert false; return }
+    assert h.model.connection.accept(ctx_req, 200, SIDE_CHAT_PARENT_PAGE, "")
+    h.model.reconcile()
+    let .Some(start_req) = side_chat_take_op(mut h.model, "procedure-call", "startThread") else { assert false; return }
+    assert start_req.body.contains("\"approvalPolicy\":\"read-only\"")
+    assert start_req.body.contains("\"sandboxMode\":\"read-only\"")
+    assert start_req.body.contains("\"approvalsReviewer\":\"user\"")
+    assert start_req.body.contains("\"mode\":\"agent\"")
+    assert start_req.body.contains("\"mcpServerOverrides\"")
+}
+
+test "side chat failed delete keeps thread hidden from sidebar, surfaces error and retries" {
+    let m = provide { std.sys.Host } { side_chat_test_model(.Desktop, true)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+    let side_tid = side_chat_launch_and_load(mut h, "Delete failure check")?
+    h.model.connection.workspace.threads.push(state.Thread {
+        id: side_tid.clone(), project: "project-fixture-001", title: "Side chat: Fixture thread"
+        provider: "agent-a", presentation: "gui", status: "idle", attention: "none"
+        updated: "2026-12-29T17:00:00Z", raw: "", config: r#"{"model":"fast-1","mode":"agent"}"#
+    })
+
+    let panel_root = "surface/workspace/side-chat-panel/sheet/body"
+    assert h.click("$panel_root/title-row/delete/action")
+    h.redraw()
+    let .Some(del1) = side_chat_take_op(mut h.model, "thread-command") else { assert false; return }
+    assert del1.path.contains(side_tid)
+    assert h.model.connection.accept(del1, 500, "{\"error\":\"delete failed\"}", "")
+    h.model.reconcile()
+    h.redraw()
+
+    assert h.model.is_auxiliary_thread(side_tid)
+    assert h.model.side_chat.actions.view().panels.pending_disposals.contains(side_tid)
+    assert !h.model.command_feedback.is_empty() && !h.model.side_chat.delete_error.is_empty()
+    let retry_btn = "surface/side-chat-delete-retry/retry/action"
+    assert h.find(retry_btn).is_some()
+
+    assert h.click(retry_btn)
+    h.redraw()
+    let .Some(del2) = side_chat_take_op(mut h.model, "thread-command") else { assert false; return }
+    assert del2.path.contains(side_tid)
+    assert h.model.connection.accept(del2, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    h.redraw()
+
+    assert !h.model.side_chat.actions.view().panels.pending_disposals.contains(side_tid)
+    assert h.model.side_chat.delete_error.is_empty()
+}
+
+test "side chat follows second thread via thread-item-interests, streams live deltas and unfollows on hide" {
+    let m = provide { std.sys.Host } { side_chat_test_model(.Desktop, true)? }
+    side_chat_seed_main_timeline(mut m)?
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+    let side_tid = side_chat_launch_and_load(mut h, "Stream check")?
+
+    assert h.model.connection.aux_following(side_tid)
+    let main_len = h.model.connection.timeline.items.len()
+    let started = "{\"type\":\"thread-runtime-event\",\"threadId\":${std.json.encode(side_tid)},\"event\":{\"type\":\"item.started\",\"threadId\":${std.json.encode(side_tid)},\"itemId\":\"sc-live-1\",\"itemType\":\"assistant_message\"}}"
+    let delta = "{\"type\":\"thread-runtime-event\",\"threadId\":${std.json.encode(side_tid)},\"event\":{\"type\":\"content.delta\",\"threadId\":${std.json.encode(side_tid)},\"itemId\":\"sc-live-1\",\"stream\":\"assistant_text\",\"delta\":\"Live streamed chunk\"}}"
+    assert h.model.connection.apply(std.json.Cursor.new(started), 61)?
+    assert h.model.connection.apply(std.json.Cursor.new(delta), 62)?
+    h.model.reconcile()
+    h.redraw()
+
+    let .Some(live_idx) = h.model.side_chat.transcript.view().timeline.index("sc-live-1") else { assert false; return }
+    assert h.model.side_chat.transcript.view().timeline.items[live_idx].body() == "Live streamed chunk"
+    assert h.model.connection.timeline.items.len() == main_len
+
+    assert h.click("surface/workspace/side-chat-panel/sheet/body/title-row/hide/action")
+    h.redraw()
+    assert !h.model.connection.aux_following(side_tid)
+}

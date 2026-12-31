@@ -1,0 +1,361 @@
+namespace ui_app
+
+priv const AUTH_DOCK: str = "surface/workspace/body/stage/compose/card/auth"
+priv const AUTH_EXPIRED_MSG: str = "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again."
+
+priv fn auth_ui_provider_json(auth_state: str, extra: str) -> str {
+    "{\"kind\":\"agent-a\",\"label\":\"Agent A\",\"installed\":true,\"authState\":${std.json.encode(auth_state)},\"envKind\":\"posix\"$extra,\"capabilities\":{\"models\":[{\"id\":\"m1\",\"label\":\"Model 1\"}],\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"settingDefs\":[]}}"
+}
+
+priv fn auth_ui_fixture(surface: Surface, auth_state: Option<str>, provider_extra: str) -> Model
+    needs { std.sys.Fs } fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = prepared_composer_model(surface, true)?
+    model.page = .Conversation
+    model.connection.workspace.threads[0].status = "idle"
+    model.connection.workspace.threads[0].provider = "agent-a"
+    model.connection.workspace.threads[0].presentation = "gui"
+    let id = model.connection.workspace.threads[0].id.clone()
+    model.connection.timeline = state.Timeline.new(id, "")
+    model.connection.providers.retain { entry => entry.kind != "agent-a" }
+    if auth_state is .Some(value) {
+        let raw = auth_ui_provider_json(value, provider_extra)
+        model.connection.providers.push(state.agent(std.json.Cursor.new(raw))?)
+    }
+    model.composer.current.doc = poraui.TextAreaState.new("retry message")
+    model.reconcile()
+    move model
+}
+
+test "runtime auth dock offers sign-in across detection states and gates composer input" {
+    let states: Vec<Option<str>> = [.Some("authenticated"), .Some("missing"), .Some("unknown"), .None]
+    for auth in states {
+        let model = provide { std.sys.Host } { auth_ui_fixture(.Desktop, auth, r#","loginCommand":"agent-a login""#)? }
+        let id = model.connection.timeline.thread.clone()
+        model.connection.timeline.apply(protocol.RuntimeEvent {
+            kind: "error", message: "Failed to authenticate", thread: id,
+        })?
+        model.reconcile()
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+        h.redraw()
+        let expected_required = !(auth is .Some(value) && value == "authenticated")
+        assert h.model.alerts.auth.auth_required == expected_required
+        assert h.model.alerts.auth.has_runtime_auth_error
+        assert h.model.can_submit() == !expected_required
+        if auth.is_some() {
+            assert h.speak("$AUTH_DOCK/header/title").contains("Sign in required")
+            assert h.speak("$AUTH_DOCK/header/summary").contains("Agent A: Run agent-a login before this thread can run.")
+            assert h.speak("$AUTH_DOCK/header/buttons/login/action").contains("Login")
+            assert h.speak("$AUTH_DOCK/header/buttons/refresh/action").contains("Refresh Agent A authentication")
+            assert h.find(ALERT_DOCK).is_none()
+        }
+    }
+}
+
+test "warning notice with auth wording or reason never offers sign-in or blocks input" {
+    for reason in ["", "auth_required"] {
+        let model = provide { std.sys.Host } { auth_ui_fixture(.Desktop, .Some("unknown"), r#","loginCommand":"agent-a login""#)? }
+        model.connection.timeline.append(state.Item {
+            id: "w1", kind: "error", status: "completed",
+            payload: if reason.is_empty() {
+                r#"{"message":"Please run /login soon","severity":"warning"}"#
+            } else {
+                r#"{"message":"Request failed","severity":"warning","reason":"auth_required"}"#
+            },
+        })?
+        model.reconcile()
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+        h.redraw()
+        assert !h.model.alerts.auth.has_runtime_auth_error && !h.model.alerts.auth.auth_required
+        assert h.find(AUTH_DOCK).is_none()
+        assert h.speak("$ALERT_DOCK/header/title").contains("Warning")
+        assert h.speak("$ALERT_DOCK/header/buttons/dismiss/action").contains("Dismiss warning")
+        assert h.model.can_submit()
+    }
+}
+
+test "structured auth reason offers sign-in while pre-upgrade plain error renders error dock" {
+    let structured = provide { std.sys.Host } { auth_ui_fixture(.Desktop, .Some("unknown"), r#","loginCommand":"agent-a login""#)? }
+    let id = structured.connection.timeline.thread.clone()
+    structured.connection.timeline.apply(protocol.RuntimeEvent {
+        kind: "error", message: AUTH_EXPIRED_MSG, reason: "auth_required", thread: id,
+    })?
+    structured.reconcile()
+    let hs = poraui.scene.Harness.open<Model, Msg>(move structured, 1280.0, 800.0, true)
+    hs.redraw()
+    assert hs.model.alerts.auth.has_runtime_auth_error && hs.model.alerts.auth.auth_required
+    assert !hs.model.can_submit()
+    assert hs.speak("$AUTH_DOCK/header/title").contains("Sign in required")
+
+    let legacy = provide { std.sys.Host } { auth_ui_fixture(.Desktop, .Some("unknown"), r#","loginCommand":"agent-a login""#)? }
+    let lid = legacy.connection.timeline.thread.clone()
+    legacy.connection.timeline.apply(protocol.RuntimeEvent {
+        kind: "error", message: AUTH_EXPIRED_MSG, thread: lid,
+    })?
+    legacy.reconcile()
+    let hl = poraui.scene.Harness.open<Model, Msg>(move legacy, 1280.0, 800.0, true)
+    hl.redraw()
+    assert !hl.model.alerts.auth.has_runtime_auth_error && !hl.model.alerts.auth.auth_required
+    assert hl.model.can_submit()
+    assert hl.find(AUTH_DOCK).is_none()
+    assert hl.speak("$ALERT_DOCK/header/buttons/dismiss/action").contains("Dismiss error")
+}
+
+test "agent oauth login authenticates, chains refresh, dismisses auth error and restores input" {
+    let extra = r#","authMethods":[{"id":"oauth","name":"Agent OAuth"}]"#
+    let model = provide { std.sys.Host } { auth_ui_fixture(.Desktop, .Some("unknown"), extra)? }
+    model.connection.timeline.append(state.Item {
+        id: "expired-auth", kind: "error", status: "completed",
+        payload: r#"{"message":"Failed to authenticate"}"#,
+    })?
+    model.connection.timeline.append(state.Item {
+        id: "network", kind: "error", status: "completed",
+        payload: r#"{"message":"Request failed"}"#,
+    })?
+    model.reconcile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    assert !h.model.can_submit()
+    assert h.speak("$AUTH_DOCK/header/summary").contains("Agent A: Complete Agent OAuth sign-in before this thread can run.")
+    assert h.click("$AUTH_DOCK/header/buttons/login/action")
+    h.redraw()
+    assert h.model.alerts.auth_pending == "login"
+    let .Some(auth_req) = auth_ui_call(mut h, "authenticateAcpAgent")? else { assert false; return }
+    assert h.model.connection.accept(auth_req, 200, "{}", "")
+    h.model.reconcile()
+    let .Some(refresh_req) = auth_ui_call(mut h, "refreshAgentStatuses")? else { assert false; return }
+    let refreshed = "{\"result\":{\"fromCache\":false,\"windows\":[${auth_ui_provider_json("authenticated", extra)}],\"wsl\":[]}}"
+    assert h.model.connection.accept(refresh_req, 200, refreshed, "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.alerts.auth_pending.is_empty()
+    assert !h.model.alerts.auth.auth_required && !h.model.alerts.auth.has_runtime_auth_error
+    assert h.find(AUTH_DOCK).is_none()
+    assert h.speak("$ALERT_DOCK/header/summary").contains("Request failed")
+    assert h.model.can_submit()
+}
+
+priv const LOGIN_PANEL: str = "surface/login-terminal/place/panel"
+
+/// Answer the shell start as the host does, with its prompt already in the
+/// first snapshot, and return the command the client then types.
+priv fn auth_ui_open_shell(mut h: poraui.scene.Harness<Model, Msg>, prompt: str) -> (str, str)
+    fails { protocol.Rejection, std.json.Bad } {
+    let .Some(start) = auth_ui_take(mut h, "terminal-start") else { assert false; return ("", "") }
+    let body = std.json.Cursor.new(start.body)
+    let id = body.field("shellId")?.as_str()?
+    assert body.bool_or("startInHome", false)?
+    assert h.model.connection.accept(start, 200, r#"{"ok":true}"#, "")
+    h.model.reconcile()
+    let .Some(watch) = h.model.connection.take() else { assert false; return ("", "") }
+    assert watch.body.contains("terminal-watch")
+    let .Some(at) = h.model.connection.terminals.find_index { feed => feed.id == id } else { assert false; return ("", "") }
+    let key = h.model.connection.terminals[at].watch_id.clone()
+    h.model.connection.terminal_message("{\"type\":\"terminal-watch-result\",\"id\":${std.json.encode(id)},\"cursorSync\":{\"version\":1,\"watchId\":${std.json.encode(key)},\"result\":{\"status\":\"ready\",\"generation\":\"g\",\"fromCursor\":0,\"toCursor\":${protocol.utf16_len(prompt)},\"data\":${std.json.encode(prompt)},\"processState\":\"running\",\"terminalSize\":{\"cols\":80,\"rows\":24}}}}")?
+    h.model.reconcile()
+    while h.model.connection.take() is .Some(sent) {
+        if sent.operation == "terminal-input" || sent.operation == "terminal-write" {
+            let data = std.json.Cursor.new(sent.body).field("data")?.as_str()?
+            // Requests leave one at a time, so the next key waits for this answer.
+            assert h.model.connection.accept(sent, 200, r#"{"ok":true}"#, "")
+            return (move id, move data)
+        }
+    }
+    (move id, "")
+}
+
+priv fn auth_ui_output(mut h: poraui.scene.Harness<Model, Msg>, id: str, data: str) fails { protocol.Rejection, std.json.Bad } {
+    let .Some(at) = h.model.connection.terminals.find_index { feed => feed.id == id } else { assert false; return }
+    let from = h.model.connection.terminals[at].tape.cursor
+    let key = h.model.connection.terminals[at].watch_id.clone()
+    let to = from + protocol.utf16_len(data)
+    h.model.connection.terminal_message("{\"type\":\"terminal-output\",\"id\":${std.json.encode(id)},\"data\":${std.json.encode(data)},\"cursorSync\":{\"version\":1,\"watchId\":${std.json.encode(key)},\"generation\":\"g\",\"fromCursor\":$from,\"toCursor\":$to}}")?
+    h.model.reconcile()
+    h.redraw()
+}
+
+/// The completion marker the typed command prints, with one exit code.
+priv fn auth_ui_marker(h: poraui.scene.Harness<Model, Msg>, code: str) -> str {
+    let flow = h.model.login_terminal.session.flows[h.model.login_terminal.session.flows.len() - 1]
+    "${state.login_session_completion_marker(flow.completion_token)}$code\x07"
+}
+
+/// Requests travel one at a time, so unrelated reads are answered on the way.
+priv fn auth_ui_take(mut h: poraui.scene.Harness<Model, Msg>, operation: str) -> Option<protocol.Request> {
+    while h.model.connection.take() is .Some(sent) {
+        if sent.operation == operation { return .Some(sent) }
+        if sent.operation != "send" { let _ = h.model.connection.accept(sent, 200, "{}", "") }
+    }
+    .None
+}
+
+priv fn auth_ui_call(mut h: poraui.scene.Harness<Model, Msg>, name: str) -> Option<protocol.Request> fails { std.json.Bad, protocol.Rejection } {
+    while auth_ui_take(mut h, "procedure-call") is .Some(sent) {
+        if protocol.call_name(sent.body)? == name { return .Some(sent) }
+        let _ = h.model.connection.accept(sent, 200, "{}", "")
+    }
+    .None
+}
+
+test "Login opens a sign-in terminal that types the command, reports failure, retries and closes on success" {
+    let extra = r#","loginCommand":"agent-a login""#
+    let model = provide { std.sys.Host } { auth_ui_fixture(.Desktop, .Some("missing"), extra)? }
+    model.connection.scopes = protocol.ALL_SCOPES
+    let .Some(host) = model.connection.descriptor.clone() else { assert false; return }
+    host.terminal_sync = 1
+    model.connection.descriptor = .Some(move host)
+    model.connection.timeline.append(state.Item {
+        id: "expired-auth", kind: "error", status: "completed",
+        payload: r#"{"message":"Failed to authenticate"}"#,
+    })?
+    model.reconcile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    assert !h.model.can_submit() && h.find(LOGIN_PANEL).is_none()
+    assert h.click("$AUTH_DOCK/header/buttons/login/action")
+    h.redraw()
+    // The panel says nothing until it has faded in.
+    let _ = h.settle(120)
+    assert h.speak("$LOGIN_PANEL/header/text/title").contains("Agent A login")
+    assert h.model.alerts.auth_pending == "login"
+    let (first, typed) = auth_ui_open_shell(mut h, "\x1b]133;B\x07$$ ")?
+    assert first.starts_with("login:") && first != "login:1"
+    assert typed.contains("agent-a login") && typed.ends_with("\r")
+    h.redraw()
+    assert h.scene.focused() == login_grid() && h.model.terminal_focus(login_grid())
+
+    // Escape belongs to the agent's own prompt.
+    h.key(.Escape)
+    h.redraw()
+    assert h.find(LOGIN_PANEL).is_some()
+    let .Some(escape) = h.model.connection.take() else { assert false; return }
+    assert escape.body.contains("\\u001b")
+    assert h.model.connection.accept(escape, 200, r#"{"ok":true}"#, "")
+
+    auth_ui_output(mut h, first, auth_ui_marker(h, "3"))?
+    assert h.speak("$LOGIN_PANEL/header/text/title").contains("Agent A login failed")
+    assert h.speak("$LOGIN_PANEL/header/text/detail").contains("Exited with code 3. Close to retry.")
+    assert h.model.alerts.auth_pending.is_empty()
+    let .Some(fail_refresh) = auth_ui_call(mut h, "refreshAgentStatuses")? else { assert false; return }
+    let still_missing = "{\"result\":{\"fromCache\":false,\"windows\":[${auth_ui_provider_json("missing", extra)}],\"wsl\":[]}}"
+    assert h.model.connection.accept(fail_refresh, 200, still_missing, "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.alerts.auth.has_runtime_auth_error && !h.model.can_submit()
+    assert h.click("$LOGIN_PANEL/header/close/action")
+    h.redraw()
+    assert h.find(LOGIN_PANEL).is_none()
+    let .Some(closed) = auth_ui_take(mut h, "terminal-close") else { assert false; return }
+    assert closed.path.contains(protocol.encode_param(first))
+    assert h.model.connection.accept(closed, 200, r#"{"ok":true}"#, "")
+
+    assert h.click("$AUTH_DOCK/header/buttons/login/action")
+    let (second, again) = auth_ui_open_shell(mut h, "\x1b]133;B\x07$$ ")?
+    assert second != first && again.contains("agent-a login")
+    auth_ui_output(mut h, second, auth_ui_marker(h, "0"))?
+    let .Some(ok_refresh) = auth_ui_call(mut h, "refreshAgentStatuses")? else { assert false; return }
+    let ok_reply = "{\"result\":{\"fromCache\":false,\"windows\":[${auth_ui_provider_json("authenticated", extra)}],\"wsl\":[]}}"
+    assert h.model.connection.accept(ok_refresh, 200, ok_reply, "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.alerts.auth.auth_required && !h.model.alerts.auth.has_runtime_auth_error
+    assert h.find(AUTH_DOCK).is_none() && h.model.can_submit()
+    // The finished terminal stays readable for a moment, then closes itself.
+    assert h.find(LOGIN_PANEL).is_some()
+    let due = h.model.login_terminal.next_wakeup()
+    assert due != 0
+    h.model.tick_reads(due)
+    h.redraw()
+    assert h.find(LOGIN_PANEL).is_none() && h.model.login_terminal.next_wakeup() == 0
+    assert auth_ui_take(mut h, "terminal-close").is_some()
+}
+
+test "a sign-in terminal that cannot start says so and unlocks Login" {
+    let model = provide { std.sys.Host } { auth_ui_fixture(.Desktop, .Some("missing"), r#","loginCommand":"agent-a login""#)? }
+    model.connection.scopes = protocol.ALL_SCOPES
+    model.reconcile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    assert h.click("$AUTH_DOCK/header/buttons/login/action")
+    let .Some(start) = auth_ui_take(mut h, "terminal-start") else { assert false; return }
+    assert h.model.connection.accept(start, 403, r#"{"error":{"code":"denied","message":"shell refused"}}"#, "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.find(LOGIN_PANEL).is_none() && h.model.login_terminal.notice == "shell refused"
+    assert h.model.alerts.auth_pending.is_empty()
+}
+
+test "refresh dismisses runtime auth failure only when this presentation authenticates" {
+    let extra = r#","loginCommand":"agent-a login""#
+    let model = provide { std.sys.Host } { auth_ui_fixture(.Desktop, .Some("missing"), extra)? }
+    model.connection.timeline.append(state.Item {
+        id: "expired-auth", kind: "error", status: "completed",
+        payload: r#"{"message":"Failed to authenticate"}"#,
+    })?
+    model.reconcile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    assert h.click("$AUTH_DOCK/header/buttons/refresh/action")
+    let .Some(req1) = auth_ui_call(mut h, "refreshAgentStatuses")? else { assert false; return }
+    let other_pres = "{\"result\":{\"fromCache\":false,\"windows\":[${auth_ui_provider_json("authenticated", r#","loginCommand":"agent-a login","presentationAuthStates":{"gui":"missing"}"#)}],\"wsl\":[]}}"
+    assert h.model.connection.accept(req1, 200, other_pres, "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.alerts.auth.has_runtime_auth_error && h.model.alerts.auth.auth_required && !h.model.can_submit()
+
+    assert h.click("$AUTH_DOCK/header/buttons/refresh/action")
+    let .Some(req2) = auth_ui_call(mut h, "refreshAgentStatuses")? else { assert false; return }
+    let ok_reply = "{\"result\":{\"fromCache\":false,\"windows\":[${auth_ui_provider_json("authenticated", extra)}],\"wsl\":[]}}"
+    assert h.model.connection.accept(req2, 200, ok_reply, "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.alerts.auth.has_runtime_auth_error && !h.model.alerts.auth.auth_required
+    assert h.find(AUTH_DOCK).is_none() && h.model.can_submit()
+}
+
+test "settings fallback opens settings and browser client hides desktop login buttons" {
+    let settings_model = provide { std.sys.Host } { auth_ui_fixture(.Desktop, .Some("missing"), "")? }
+    let hs = poraui.scene.Harness.open<Model, Msg>(move settings_model, 1280.0, 800.0, true)
+    hs.redraw()
+    assert hs.speak("$AUTH_DOCK/header/summary").contains("Agent A: Add credentials before this thread can run.")
+    assert hs.find("$AUTH_DOCK/header/buttons/login/action").is_none()
+    assert hs.speak("$AUTH_DOCK/header/buttons/settings/action").contains("Settings")
+    assert hs.click("$AUTH_DOCK/header/buttons/settings/action")
+    hs.redraw()
+    assert hs.model.page == .Settings
+
+    let browser_model = provide { std.sys.Host } { auth_ui_fixture(.Browser, .Some("missing"), r#","loginCommand":"agent-a login""#)? }
+    let hb = poraui.scene.Harness.open<Model, Msg>(move browser_model, 1280.0, 800.0, true)
+    hb.redraw()
+    assert hb.speak("$AUTH_DOCK/header/summary").contains("Agent A: Sign in on the paired desktop, then refresh this status.")
+    assert hb.find("$AUTH_DOCK/header/buttons/login/action").is_none()
+    assert hb.find("$AUTH_DOCK/header/buttons/settings/action").is_none()
+    assert hb.speak("$AUTH_DOCK/header/buttons/refresh/action").contains("Refresh Agent A authentication")
+}
+
+test "compact mode discloses auth chip and allows input after dismissing recovered auth error" {
+    let model = provide { std.sys.Host } { auth_ui_fixture(.Browser, .Some("unknown"), "")? }
+    model.connection.timeline.append(state.Item {
+        id: "expired-auth", kind: "error", status: "completed",
+        payload: r#"{"message":"Failed to authenticate"}"#,
+    })?
+    model.reconcile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let auth_chip = "surface/workspace/body/stage/chips/auth/target"
+    let error_chip = "surface/workspace/body/stage/chips/problems/target"
+    h.redraw()
+    assert !h.model.can_submit()
+    assert h.speak(auth_chip).contains("Sign in required")
+    assert h.find(AUTH_DOCK).is_none()
+    assert h.click(auth_chip)
+    h.redraw()
+    assert h.speak("$AUTH_DOCK/body/summary").contains("Sign in on the paired desktop, then refresh this status.")
+    // The outside-tap target ends where the dock begins.
+    h.model.track_scrim(h.scene)
+    h.redraw()
+    assert h.click(error_chip)
+    h.redraw()
+    assert h.click("$ALERT_DOCK/header/buttons/dismiss/action")
+    h.redraw()
+    assert !h.model.alerts.auth.has_runtime_auth_error && !h.model.alerts.auth.auth_required
+    assert h.find(auth_chip).is_none() && h.model.can_submit()
+}

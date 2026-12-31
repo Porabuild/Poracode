@@ -1,0 +1,156 @@
+namespace state
+
+// ----- Cost and token aggregation -----------------------------------------
+
+priv fn empty_cost_totals() -> protocol.ProfileCostTotals {
+    protocol.ProfileCostTotals {
+        tokens:0, unpriced_tokens:0, categorized_tokens:0, observed_tokens:0, estimated_tokens:0
+        observed_samples:0, estimated_samples:0, observed:[], estimated_usd:0.0
+        categories:protocol.ProfileCategories {}, cache_savings_usd:.None, category_cost_usd:.None
+    }
+}
+
+priv fn add_cost_totals(mut target:protocol.ProfileCostTotals, source:protocol.ProfileCostTotals) {
+    target.tokens += source.tokens
+    target.unpriced_tokens += source.unpriced_tokens
+    target.categorized_tokens += source.categorized_tokens
+    target.observed_tokens += source.observed_tokens
+    target.estimated_tokens += source.estimated_tokens
+    target.observed_samples += source.observed_samples
+    target.estimated_samples += source.estimated_samples
+    target.estimated_usd += source.estimated_usd
+    target.categories.input += source.categories.input
+    target.categories.output += source.categories.output
+    target.categories.cache_read += source.categories.cache_read
+    target.categories.cache_write += source.categories.cache_write
+    if source.cache_savings_usd is .Some(value) && value > 0.0 {
+        let prior = target.cache_savings_usd ?? 0.0
+        target.cache_savings_usd = .Some(prior + value)
+    }
+    if source.category_cost_usd is .Some(cost) {
+        let prior = target.category_cost_usd.clone() ?? protocol.ProfileCategoryCost {}
+        prior.input += cost.input
+        prior.output += cost.output
+        prior.cache_read += cost.cache_read
+        prior.cache_write += cost.cache_write
+        target.category_cost_usd = .Some(move prior)
+    }
+    for money in source.observed {
+        if (target.observed.find_index { item => item.currency == money.currency }) is .Some(index) {
+            target.observed[index].amount += money.amount
+        } else {
+            target.observed.push(protocol.ProfileMoney { amount:money.amount, currency:money.currency.clone() })
+        }
+    }
+}
+
+priv fn cost_has_attributed(entries:[protocol.ProfileCostBreakdown]) -> bool {
+    for entry in entries {
+        if !entry.key.is_empty() && (entry.totals.tokens > 0u64 || entry.totals.observed_samples > 0u64 ||
+            entry.totals.estimated_samples > 0u64) { return true }
+    }
+    false
+}
+
+priv fn add_cost_breakdowns(mut acc:Vec<protocol.ProfileCostBreakdown>, list:[protocol.ProfileCostBreakdown]) {
+    for entry in list {
+        let found:Option<u64> = .None
+        for i in 0u64..acc.len() {
+            if acc[i].key == entry.key { found = .Some(i); break }
+        }
+        if found is .Some(index) {
+            add_cost_totals(mut acc[index].totals, entry.totals)
+        } else {
+            acc.push(protocol.ProfileCostBreakdown { key:entry.key.clone(), label:entry.label.clone(), totals:entry.totals.clone() })
+        }
+    }
+}
+
+priv fn cost_breakdowns_result(acc:Vec<protocol.ProfileCostBreakdown>) -> Vec<protocol.ProfileCostBreakdown> {
+    let sorted = acc.clone()
+    sorted.sort_by { a, b =>
+        if a.totals.tokens > b.totals.tokens { .Less }
+        else if a.totals.tokens < b.totals.tokens { .Greater }
+        else { std.text.cmp(a.key, b.key) }
+    }
+    move sorted
+}
+
+priv fn merge_cost_stats(cost_stats:[protocol.ProfileCostStats]) -> protocol.ProfileCostStats {
+    let totals = empty_cost_totals()
+    let days:Vec<protocol.ProfileCostDay> = []
+    let day_providers:Vec<protocol.ProfileCostDayProvider> = []
+    let day_models:Vec<protocol.ProfileCostDayModel> = []
+    let providers:Vec<protocol.ProfileCostBreakdown> = []
+    let models:Vec<protocol.ProfileCostBreakdown> = []
+    let accounts:Vec<protocol.ProfileCostBreakdown> = []
+    let pricing:Vec<protocol.ProfilePricing> = []
+    let has_any_day_providers = false
+    let all_active_day_providers = true
+    let has_any_day_models = false
+    let all_active_day_models = true
+    for cost in cost_stats {
+        add_cost_totals(mut totals, cost.totals)
+        for day_entry in cost.days {
+            let found = days.find_index { item => item.day == day_entry.day }
+            if found is .Some(index) { add_cost_totals(mut days[index].totals, day_entry.totals)}
+            else { days.push(protocol.ProfileCostDay { day:day_entry.day.clone(), totals:day_entry.totals.clone() }) }
+        }
+        if cost.day_providers is .Some(entries) {
+            has_any_day_providers = true
+            for entry in entries {
+                let found = day_providers.find_index { item => item.day == entry.day && item.provider == entry.provider }
+                if found is .Some(index) { add_cost_totals(mut day_providers[index].totals, entry.totals) }
+                else {
+                    day_providers.push(protocol.ProfileCostDayProvider {
+                        day:entry.day.clone(), provider:entry.provider.clone(), totals:entry.totals.clone()
+                    })
+                }
+            }
+        } else if cost_has_attributed(cost.providers) {
+            all_active_day_providers = false
+        }
+        if cost.day_models is .Some(entries) {
+            has_any_day_models = true
+            for entry in entries {
+                let found = day_models.find_index { item => item.day == entry.day && item.model == entry.model }
+                if found is .Some(index) { add_cost_totals(mut day_models[index].totals, entry.totals) }
+                else {
+                    day_models.push(protocol.ProfileCostDayModel {
+                        day:entry.day.clone(), model:entry.model.clone(), totals:entry.totals.clone()
+                    })
+                }
+            }
+        } else if cost_has_attributed(cost.models) {
+            all_active_day_models = false
+        }
+        add_cost_breakdowns(mut providers, cost.providers)
+        add_cost_breakdowns(mut models, cost.models)
+        add_cost_breakdowns(mut accounts, cost.accounts)
+        for price in cost.pricing {
+            if (pricing.find_index { item => item.id == price.id }) is .Some(index) {
+                pricing[index] = price.clone()
+            } else {
+                pricing.push(price.clone())
+            }
+        }
+    }
+    days.sort_by { a, b => std.text.cmp(a.day, b.day) }
+    day_providers.sort_by { a, b =>
+        let by_day = std.text.cmp(a.day, b.day)
+        if by_day != .Equal { by_day } else { std.text.cmp(a.provider, b.provider) }
+    }
+    day_models.sort_by { a, b =>
+        let by_day = std.text.cmp(a.day, b.day)
+        if by_day != .Equal { by_day } else { std.text.cmp(a.model, b.model) }
+    }
+    pricing.sort_by { a, b => std.text.cmp(a.id, b.id) }
+    let out = protocol.ProfileCostStats {
+        totals:move totals, days:move days, providers:cost_breakdowns_result(providers)
+        models:cost_breakdowns_result(models), accounts:cost_breakdowns_result(accounts)
+        pricing:move pricing, day_providers:.None, day_models:.None
+    }
+    if has_any_day_providers && all_active_day_providers { out.day_providers = .Some(move day_providers) }
+    if has_any_day_models && all_active_day_models { out.day_models = .Some(move day_models) }
+    move out
+}

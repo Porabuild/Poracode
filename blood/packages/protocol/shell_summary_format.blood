@@ -1,0 +1,105 @@
+namespace protocol
+
+/// Format the prefix of a line-range view, converting range dashes to colons.
+pub fn shell_summary_format_view_prefix(label: str, lines: Option<str>) -> str {
+    if lines is .Some(value) {
+        if !value.is_empty() {
+            let out = "$label "
+            for ch in value.chars() {
+                if ch == '-' { out.push(":") } else { std.text.push_scalar(mut out, ch) }
+            }
+            out.push(": ")
+            return move out
+        }
+    }
+    "$label: "
+}
+
+priv fn ss_search_in(labels: ShellSummaryLabels, query: str, scope: str) -> str {
+    let out = ""
+    let template = labels.search_in
+    let i = 0u64
+    let n = template.len()
+    while i < n {
+        if std.text.matches_at(template, i, "{query}") {
+            out.push(query)
+            i += 7
+            continue
+        }
+        if std.text.matches_at(template, i, "{scope}") {
+            out.push(scope)
+            i += 7
+            continue
+        }
+        let d = std.text.decode_char(template, i)
+        std.text.push_scalar(mut out, d.c)
+        i += d.len
+    }
+    move out
+}
+
+/// Format one command meaning with resolved labels without re-parsing text.
+pub fn shell_summary_format_intent(
+    intent: ShellSummaryIntent,
+    labels: ShellSummaryLabels,
+) -> ShellSummaryDisplay {
+    let kind = intent.kind
+    let additional = intent.additional_actions
+    let path = intent.path
+    let base = ""
+    let view_prefix: Option<str> = .None
+
+    match intent.title {
+        .Label { label, text } => {
+            let token = labels.label(label)
+            base = match text {
+                .Some(value) => "$token: $value",
+                .None => token
+            }
+        }
+        .View { text, lines } => {
+            let prefix = shell_summary_format_view_prefix(labels.label(.View), lines)
+            let joined = prefix.clone()
+            joined.push(text)
+            base = move joined
+            view_prefix = .Some(prefix)
+        }
+        .Search { query, scope, additional_patterns } => {
+            let formatted = match scope {
+                .Some(value) => if !value.is_empty() {
+                    ss_search_in(labels, query, value)
+                } else {
+                    ss_plain_search(labels, query)
+                },
+                .None => ss_plain_search(labels, query)
+            }
+            base = if additional_patterns != 0 {
+                "$formatted +$additional_patterns"
+            } else {
+                formatted
+            }
+        }
+    }
+
+    let title = if additional != 0 { "$base +$additional" } else { base }
+    let parts: Option<ShellSummaryParts> = match view_prefix {
+        .Some(prefix) => match path {
+            .Some(found) => .Some(ShellSummaryParts {
+                prefix,
+                path: found.path.clone(),
+                file_path: found.file_path
+            }),
+            .None => .None
+        },
+        .None => .None
+    }
+    ShellSummaryDisplay { title, kind, parts }
+}
+
+priv fn ss_plain_search(labels: ShellSummaryLabels, query: str) -> str {
+    let out = labels.label(.Search)
+    out.push(": \"")
+    out.push(query)
+    out.push("\"")
+    move out
+}

@@ -1,0 +1,60 @@
+namespace ui_app
+
+priv fn terminal_fixture() -> Model {
+    let model = new(.Desktop, true)
+    model.connection.phase = .Live
+    model.connection.scopes = protocol.ALL_SCOPES
+    model.connection.socket = 1
+    let pane = state.Tape.open("project-terminal-session-active-1", "watch")
+    let data = ""
+    for i in 0..30 {
+        data.push("\x1b[32mproject\x1b[0m /workspace $i ✓ test result\r\n")
+    }
+    let frame = protocol.TerminalFrame {
+        id: pane.id.clone(), watch: "watch", generation: "session", version: 2, baseline: true
+        start: 0, end: protocol.utf16_len(data), data: move data, running: true, cols: 120, rows: 30
+    }
+    let _ = pane.apply(move frame)
+    model.terminal_open = true
+    model.connection.active_terminal = pane.id.clone()
+    let feed = state.TerminalFeed.open(pane.id)
+    feed.tape = move pane
+    model.connection.terminals.push(move feed)
+    move model
+}
+
+@budget(max_heap_allocs: 0)
+priv fn redraw_terminal(mut h: poraui.scene.Harness<Model, Msg>) {
+    h.redraw()
+}
+
+test "terminal viewport draws styled VT rows and the cursor without steady-state allocations" {
+    let h = poraui.scene.Harness.open<Model, Msg>(terminal_fixture(), 1440.0, 900.0, true)
+    h.redraw()
+    h.redraw()
+    assert h.find("surface/workspace/body/terminal/grid").is_some()
+    assert h.find("surface/workspace/body/terminal/grid/caret/bar").is_some()
+    assert h.model.connection.terminals[0].tape.display.rows.len() == 30
+    assert h.model.connection.terminals[0].tape.display.rows[0].runs.len() >= 2
+    let before = std.perf.heap_allocs()
+    redraw_terminal(mut h)
+    assert std.perf.heap_allocs() == before
+    assert h.scene.node_count() > 80
+    assert h.click("surface/workspace/body/terminal/grid")
+    h.redraw()
+    assert h.scene.focused() == screen_id()
+}
+
+test "terminal keys use the VT application's mode, including cursor and control sequences" {
+    let model = terminal_fixture()
+    let pane = model.connection.terminals[0].tape
+    let key = ui.InputEvent { kind: .Key { key: .Up, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: 1 }
+    let .Send(.TerminalInput(up)) = input(pane, key.clone()) else { assert false; return }
+    assert up == "\x1b[A"
+    let enter = ui.InputEvent { kind: .Key { key: .Enter, repeat: false }, ..key }
+    let .Send(.TerminalInput(cr)) = input(pane, move enter) else { assert false; return }
+    assert cr == "\r"
+    let interrupt = ui.InputEvent { kind: .Key { key: .Char(99), repeat: false }, mods: ui.Mods { ctrl: true }, ..key }
+    let .Send(.TerminalInput(ctrl)) = input(pane, move interrupt) else { assert false; return }
+    assert ctrl == "\x03"
+}

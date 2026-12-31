@@ -1,0 +1,145 @@
+namespace ui_app
+
+priv const PROMPT_LIST:str="surface/workspace/body/timeline/transcript"
+
+/// Read the way a host item is, so its content blocks are filled in.
+priv fn sent_prompt(id:str,blocks:str) -> state.Item fails {protocol.Rejection,std.json.Bad} {
+    let item=state.Item {id:id.clone(),kind:"user_message",status:"completed",payload:"{\"content\":$blocks}"}
+    item.present()?
+    move item
+}
+
+priv fn prompt_harness(surface:Surface,width:f32,blocks:str) -> poraui.scene.Harness<Model,Msg> needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let h=pqt_harness(surface,width,900.0)?
+    h.model.connection.timeline.append(state.Item {id:"answer",kind:"assistant_message",status:"completed",text:"Earlier answer"
+        payload:"{\"content\":[{\"kind\":\"text\",\"text\":\"Earlier answer\"}]}"})?
+    h.model.connection.timeline.append(sent_prompt("mine",blocks)?)?
+    for row in mut h.model.connection.workspace.threads {if row.id==h.model.connection.timeline.thread {row.status="idle"}}
+    let opened=h.model.connection.timeline.thread.clone()
+    h.model.composer.switch("thread:$opened")
+    h.model.reconcile()
+    h.redraw()
+    move h
+}
+
+priv fn prompt_plain(text:str) -> str {"[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]"}
+
+/// Answer everything until `name` leaves, and return that request.
+priv fn prompt_take(mut h:poraui.scene.Harness<Model,Msg>,name:str) -> Option<protocol.Request> {
+    while h.model.connection.take() is .Some(request) {
+        if request.operation==name {return .Some(move request)}
+        let _=h.model.connection.accept(request,200,"{\"result\":{}}","")
+        h.model.reconcile()
+    }
+    .None
+}
+
+priv fn prompt_confirm(mut h:poraui.scene.Harness<Model,Msg>) {
+    h.model.revert.confirm(mut h.model.connection)
+    h.model.reconcile()
+}
+
+test "a long prompt folds after four lines and opens in place" {
+    let text=""
+    for i in 0..30u64 {text.push("line $i\n\n")}
+    let h=provide {std.sys.Host} {prompt_harness(.Desktop,1440.0,prompt_plain(text))?}
+    let bubble="$PROMPT_LIST/item/#1/line/bubble"
+    let .Some(closed)=h.find(bubble) else {assert false;return}
+    assert closed.h<120.0 && h.speak("$bubble/fold/toggle/action").contains("Show more")
+    let full=h.model.connection.timeline.items[1].rich
+    assert full is .Some(doc) && doc.blocks.len()==30
+    // Folded text stops just past the fold instead of laying out every line.
+    assert h.find("$bubble/content/wrap/body/text/markdown/#9").is_none()
+    assert h.click("$bubble/fold/toggle/action")
+    h.redraw()
+    let .Some(open)=h.find(bubble) else {assert false;return}
+    assert open.h>300.0 && open.h<=900.0*0.5+20.0 && h.speak("$bubble/fold/toggle/action").contains("Show less")
+    assert h.click("$bubble/fold/toggle/action")
+    h.redraw()
+    assert h.find(bubble) is .Some(again) && again.h==closed.h
+}
+
+test "a short prompt has no fold and copies its references as text" {
+    let blocks="[{\"kind\":\"text\",\"text\":\"Look at \"},{\"kind\":\"file\",\"path\":\"src/app.ts\",\"source\":\"mention\"},{\"kind\":\"mcp\",\"name\":\"Docs\"}]"
+    let h=provide {std.sys.Host} {prompt_harness(.Desktop,1440.0,blocks)?}
+    let item="$PROMPT_LIST/item/#1"
+    assert h.find("$item/line/bubble/fold").is_none() && h.find("$item/line/bubble/strip").is_none()
+    let .Some(box)=h.find("$item/line/bubble") else {assert false;return}
+    h.input(.Move {x:box.x+30.0,y:box.y+box.h*0.5})
+    h.redraw()
+    assert h.click("$item/line/bubble/strip/actions/copy/action")
+    assert h.model.selection.source=="Look at src/app.ts@Docs"
+}
+
+test "Revert asks first, shows a failure, then puts the prompt back in the composer" {
+    let h=provide {std.sys.Host} {prompt_harness(.Browser,1280.0,prompt_plain("Try again"))?}
+    let item="$PROMPT_LIST/item/#1"
+    assert h.click("$item/line/bubble/strip/actions/revert/action")
+    h.redraw()
+    assert h.model.revert.open && !h.model.can_edit() && h.find("surface/revert").is_some()
+    prompt_confirm(mut h)
+    let .Some(first)=prompt_take(mut h,"thread-checkpoint-revert") else {assert false;return}
+    let _=h.model.connection.accept(first,503,"{\"error\":\"busy\"}","")
+    h.model.reconcile()
+    assert h.model.revert.open && h.model.revert.error==.Failed
+    h.model.revert.skip=true
+    prompt_confirm(mut h)
+    let .Some(second)=prompt_take(mut h,"thread-checkpoint-revert") else {assert false;return}
+    let _=h.model.connection.accept(second,200,r#"{"outcome":"completed_local_only","replayed":false,"numTurns":1,"providerPhase":"completed","filesPhase":"completed","truncatePhase":"completed","removedCompletedTurnAnchors":[]}"#,"")
+    h.model.reconcile()
+    // Skill references need the skill list, so the prompt waits for that read.
+    assert prompt_take(mut h,"none").is_none()
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.revert.open && h.model.composer.current.doc.value()=="Try again"
+    assert h.model.prompts.notice=="Provider conversation was not restored" && h.model.prompts.notice_tone==.Warning
+    // The answer is remembered only once a revert went through.
+    assert h.model.prefs.key=="skipRevertConfirm" && h.model.prefs.pending
+}
+
+test "with the question turned off a failed revert is announced in a toast" {
+    let h=provide {std.sys.Host} {prompt_harness(.Browser,1280.0,prompt_plain("Try again"))?}
+    assert h.model.prefs.accept_local("{\"skipRevertConfirm\":true}")
+    assert h.click("$PROMPT_LIST/item/#1/line/bubble/strip/actions/revert/action")
+    assert !h.model.revert.open && h.model.revert.busy()
+    let .Some(sent)=prompt_take(mut h,"thread-checkpoint-revert") else {assert false;return}
+    let _=h.model.connection.accept(sent,200,r#"{"outcome":"failed","replayed":false,"numTurns":1,"providerPhase":"completed","filesPhase":"completed","truncatePhase":"completed","removedCompletedTurnAnchors":[]}"#,"")
+    h.model.reconcile()
+    assert h.model.prompts.notice=="The checkpoint could not be restored." && h.model.composer.current.doc.value().is_empty()
+}
+
+test "on a phone a held message opens its actions and a moved finger does not" {
+    let h=provide {std.sys.Host} {prompt_harness(.Browser,390.0,prompt_plain("Try again\nplease"))?}
+    let path="$PROMPT_LIST/item/#1/line/bubble"
+    let .Some(box)=h.find(path) else {assert false;return}
+    assert h.find("$path/strip").is_none()
+    let x=box.x+40.0
+    let y=box.y+box.h*0.5
+    h.input(.Down {x,y})
+    h.input(.Move {x,y:y+9.0})
+    let _=h.frame(500000000)
+    assert h.model.prompts.sheet.is_empty()
+    h.input(.Up {x,y})
+    h.input(.Down {x,y})
+    let _=h.frame(500000000)
+    let _=h.frame(16000000)
+    h.redraw()
+    assert h.model.prompts.sheet=="mine" && !h.model.can_edit()
+    let rows="surface/message-actions/place/panel"
+    assert h.speak("$rows/copy/action").contains("Copy message")
+    assert h.speak("$rows/revert/action").contains("Revert to this checkpoint")
+    h.input(.Up {x,y})
+    let _=h.settle(60)
+    assert h.click("$rows/copy/action")
+    assert h.model.prompts.sheet.is_empty() && h.model.selection.source=="Try again\nplease"
+    assert h.model.prompts.copy_serial==h.model.selection.serial
+}
+
+test "a thread reference opens its thread and a missing one says so" {
+    let h=provide {std.sys.Host} {prompt_harness(.Desktop,1440.0,"[{\"kind\":\"text\",\"text\":\"See \"},{\"kind\":\"thread\",\"threadId\":\"gone\",\"title\":\"Design\"}]")?}
+    let chip="$PROMPT_LIST/item/#1/line/bubble/content/wrap/body/text/markdown/#0/paragraph/lines/#0/#0/chip/#2/frame/open"
+    assert h.speak(chip).contains("Open Design")
+    assert h.click(chip)
+    assert h.model.prompts.notice=="Thread not found"
+}

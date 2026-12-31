@@ -1,0 +1,179 @@
+namespace state
+
+priv const MENTION_SCAN:str=r#"{"skills":[{"id":"s1","name":"browser-control","description":"Drive the browser","folderName":"browser-control","absolutePath":"/p","skillFilePath":"/p/SKILL.md","rootPath":"/p","providerId":"plugin","providerLabel":"Browser","scope":"global","scopeLabel":"Global","origin":"plugin","pluginId":"browser-tools","enabled":true,"mutable":false,"valid":true,"portable":true,"linked":false}],"effectiveSkillIds":["s1"],"invocation":"dollar","issues":[],"canLinkToGlobal":true}"#
+priv const MENTION_PLUGINS:str=r#"{"plugins":[{"name":"browser-tools","source":"bundled","root":"/plugins/browser","manifest":{"$schema":"s","name":"browser-tools","keywords":["web"]},"poracode":{"title":"Browser","category":"developer-tools","featured":false,"communityMaintained":false,"defaultEnabled":true,"alwaysEnabled":false,"nativePluginNames":[],"skills":{},"coreSkill":"browser-control","builtInMcpServerIds":["browser"]},"skills":[{"folder":"browser-control","path":"/p"}],"mcpServers":[],"diagnostics":[]}],"userPluginsDir":"/plugins"}"#
+
+priv fn mention_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = selection_connection()?
+    c.scopes = protocol.ALL_SCOPES
+    while c.take() is .Some(_) {}
+    c.advance(1000)
+    let first = c.workspace.threads[0].clone()
+    c.workspace.threads.clear()
+    for (id, tree, updated) in [("one", "", "2026-08-29T10:00:00.000Z"), ("two", "/w/feature", "2026-08-28T10:00:00.000Z"),
+        ("three", "", "2026-08-30T10:00:00.000Z"), ("away", "/w/other", "2026-08-31T10:00:00.000Z")] {
+        let row = first.clone()
+        row.id = id.clone()
+        row.title = "Thread $id"
+        row.worktree = tree.clone()
+        row.worktree_branch = ""
+        row.updated = updated.clone()
+        row.archived = false
+        c.workspace.threads.push(move row)
+    }
+    move c
+}
+
+priv fn mention_for(mut c: Connection, thread: str, worktree: str) -> ComposerMentions {
+    let m = ComposerMentions.new()
+    m.follow(mut c, PaletteOwner { composer: "one", generation: 1, thread: thread.clone(), worktree: worktree.clone(),
+        location: r#"{"kind":"posix","path":"/work"}"# })
+    move m
+}
+
+priv fn mention_type(mut m: ComposerMentions, mut c: Connection, text: str, rev: u64) -> bool {
+    m.track(mut c, text, rev, text.len(), text.len(), true)
+}
+
+priv fn mention_rows(m: ComposerMentions) -> str {
+    let out = ""
+    for row in m.rows { if !out.is_empty() { out.push(",") }; out.push(row.id) }
+    move out
+}
+
+priv fn mention_context_for(c: Connection) -> MentionContext { MentionContext { project: c.workspace.threads[0].project.clone() } }
+
+/// Answer the request for `name`, returning its payload. Requests leave one
+/// at a time, so anything queued ahead of it is answered as well.
+priv fn mention_answer(mut c: Connection, name: str, data: str) -> str {
+    while c.take() is .Some(request) {
+        let body = request.body.clone()
+        if body.contains("\"$name\"") {
+            assert c.accept(request, 200, "{\"result\":$data}", "")
+            return body
+        }
+        let _ = c.accept(request, 200, "{\"result\":{}}", "")
+    }
+    ""
+}
+
+test "the current worktree's threads come first, then other worktrees, then the newest" {
+    let c = provide { std.sys.Host } { mention_connection()? }
+    let m = mention_for(mut c, "three", "/w/feature/")
+    assert mention_type(mut m, mut c, "@", 1)
+    let context = mention_context_for(c)
+    m.gather(mut c, context)
+    assert mention_rows(m) == "two,away,one"
+    context.hidden = ["two"]
+    m.gather(mut c, context)
+    assert mention_rows(m) == "away,one,two"
+    c.workspace.threads[3].archived = true
+    m.gather(mut c, context)
+    assert mention_rows(m) == "one,two"
+}
+
+test "threads are offered only while the agent can read them" {
+    let c = provide { std.sys.Host } { mention_connection()? }
+    let m = mention_for(mut c, "", "")
+    let _ = mention_type(mut m, mut c, "@", 1)
+    for settings in [r#"{"disabledBuiltInMcpServers":{"app-controls":true}}"#, r#"{"disabledBuiltInMcpTools":{"app-controls":["read_thread"]}}"#] {
+        c.settings = settings.clone()
+        m.gather(mut c, mention_context_for(c))
+        assert m.rows.is_empty() && !m.open() && m.listening()
+    }
+    c.settings = r#"{"disabledBuiltInMcpTools":{"app-controls":["other"]}}"#
+    m.gather(mut c, mention_context_for(c))
+    assert m.open()
+}
+
+test "files are searched after a pause and a late answer never replaces a newer query" {
+    let c = provide { std.sys.Host } { mention_connection()? }
+    let m = mention_for(mut c, "", "")
+    let project = c.workspace.threads[0].project.clone()
+    assert mention_type(mut m, mut c, "@", 1)
+    m.poll(mut c, project)
+    // The empty query lists the top files without waiting.
+    let first = mention_answer(mut c, "searchProjectFiles", r#"{"entries":[{"path":"src","name":"src","type":"directory"}],"totalIndexed":1}"#)
+    assert first.contains("\"limit\":20") && first.contains("\"query\":\"\"") && first.contains("\"excludePatterns\"")
+    m.poll(mut c, project)
+    assert mention_rows(m) == "src"
+    assert !mention_type(mut m, mut c, "@a", 2)
+    m.poll(mut c, project)
+    assert c.take().is_none() && m.deadline() == c.clock() + MENTION_SEARCH_DELAY_MS
+    c.advance(1150)
+    m.poll(mut c, project)
+    let .Some(old) = c.take() else { assert false; return }
+    let _ = mention_type(mut m, mut c, "@ap", 3)
+    c.advance(1400)
+    m.poll(mut c, project)
+    let _ = c.accept(old, 200, r#"{"result":{"entries":[{"path":"old","name":"old","type":"file"}],"totalIndexed":1}}"#, "")
+    m.poll(mut c, project)
+    assert mention_rows(m) == "src"
+    let _ = mention_answer(mut c, "searchProjectFiles", r#"{"entries":[{"path":"src/app.ts","name":"app.ts","type":"file"}],"totalIndexed":1}"#)
+    m.poll(mut c, project)
+    assert mention_rows(m) == "src/app.ts" && m.rows[0].detail == "src" && m.deadline() == 0
+}
+
+test "picking writes the token an agent reads and returns its typed reference" {
+    let c = provide { std.sys.Host } { mention_connection()? }
+    let m = mention_for(mut c, "", "")
+    let project = c.workspace.threads[0].project.clone()
+    let text = "see @ now"
+    let _ = m.track(mut c, text, 1, 5, 5, true)
+    m.gather(mut c, MentionContext { crew: [protocol.MentionSource { id: "Builder", name: "Builder" }]
+        servers: [ComposerTool { id: "docs", name: "Docs", enabled: true }, ComposerTool { id: "off", name: "Off", enabled: false }
+            ComposerTool { id: "browser", name: "Browser", enabled: true }, ComposerTool { id: "plugin:x", name: "X", enabled: true }]
+        ..mention_context_for(c) })
+    m.poll(mut c, project)
+    assert mention_rows(m).starts_with("docs,Builder,")
+    assert m.pick(mut c, m.revision + 1, 0, text).is_none()
+    let copy = m.clone()
+    let .Some(server) = m.pick(mut c, m.revision, 0, text) else { assert false; return }
+    // The caret already stands before a space.
+    assert server.text == "@Docs" && server.start == 4 && server.end == 5 && !m.listening()
+    assert server.reference is .Some(link) && link.kind == "mcp" && link.id == "docs" && link.inline_link()
+    let .Some(role) = copy.pick(mut c, copy.revision, 1, text) else { assert false; return }
+    assert role.text == "@Builder" && role.reference.is_none()
+}
+
+test "a plugin needs its skill and its server, and turns the server on for a draft only" {
+    for (thread, expected) in [("", "{\"browser\":true}"), ("one", "{}")] {
+        let c = provide { std.sys.Host } { mention_connection()? }
+        let m = mention_for(mut c, thread, "")
+        let _ = mention_type(mut m, mut c, "@web", 1)
+        let context = mention_context_for(c)
+        m.gather(mut c, context)
+        let known = m.catalogue
+        let _ = mention_answer(mut c, "listPlugins", MENTION_PLUGINS)
+        m.poll(mut c, "")
+        assert m.catalogue == known + 1
+        m.gather(mut c, context)
+        assert m.rows.is_empty()
+        context.skills = .Some(protocol.skill_scan(MENTION_SCAN)?)
+        m.gather(mut c, context)
+        assert m.rows.is_empty()
+        context.tools = [ComposerTool { id: "browser", name: "Browser", enabled: false }]
+        m.gather(mut c, context)
+        assert mention_rows(m) == "browser-tools" && m.rows[0].name == "Browser"
+        let .Some(entry) = m.pick(mut c, m.revision, 0, "@web") else { assert false; return }
+        assert entry.text == "$$browser-control " && entry.reference is .Some(link) && link.plugin_name == "Browser"
+        assert m.launch_tools("one") == expected && m.launch_tools("two") == "{}"
+        m.sent("one")
+        assert m.launch_tools("one") == "{}"
+    }
+}
+
+test "dismissing holds until the text moves and a new host starts clean" {
+    let c = provide { std.sys.Host } { mention_connection()? }
+    let m = mention_for(mut c, "", "")
+    let _ = mention_type(mut m, mut c, "@th", 1)
+    m.gather(mut c, mention_context_for(c))
+    assert m.open()
+    m.dismiss(mut c)
+    assert !mention_type(mut m, mut c, "@th", 1) && !m.listening()
+    assert mention_type(mut m, mut c, "@thr", 2) && m.open()
+    assert !m.track(mut c, "@thr", 3, 0, 4, true) && !m.listening()
+    c.epoch += 1
+    assert !mention_type(mut m, mut c, "@thre", 4) && !m.listening()
+}

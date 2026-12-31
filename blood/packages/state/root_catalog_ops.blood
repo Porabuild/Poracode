@@ -1,0 +1,362 @@
+/// Managed root catalog row reconciliation, loopback-only seq ledger,
+/// bounded project-command result adoption, remote offline project cache,
+/// paired item-interest capacity tracking, and pending remote thread-open tracker.
+namespace state
+
+pub const MANAGED_ITEM_INTERESTS_MAX: u64 = 16
+
+@derive(Copy, Eq)
+pub enum RootRowInventoryPatch { Omitted, Null, Present }
+
+pub struct RootCatalogRow {
+    pub id: str = ""
+    pub title: str = ""
+    pub agent_kind: str = ""
+    pub status: str = "idle"
+    pub archived: bool = false
+    pub done: bool = false
+    pub provider_session_id: str = ""
+    pub execution_identity: str = ""
+    pub has_session_ref: bool = false
+    pub has_inventory: bool = false
+    pub inventory_is_null: bool = false
+    pub inventory_tag: str = ""
+    pub pending_launch: bool = false
+}
+
+pub struct RootCatalogPageRow {
+    pub id: str = ""
+    pub title: str = ""
+    pub agent_kind: str = ""
+    pub status: str = "idle"
+    pub archived: bool = false
+    pub done: bool = false
+    pub provider_session_id: str = ""
+    pub execution_identity: str = ""
+    pub has_session_ref: bool = false
+    pub inventory_patch: RootRowInventoryPatch = .Omitted
+    pub inventory_tag: str = ""
+}
+
+priv fn rco_same_session_owner(res: RootCatalogRow, page: RootCatalogPageRow) -> bool {
+    res.has_session_ref && page.has_session_ref &&
+        res.agent_kind == page.agent_kind &&
+        res.provider_session_id == page.provider_session_id &&
+        res.execution_identity == page.execution_identity
+}
+
+priv fn rco_session_eligible(page: RootCatalogPageRow) -> bool {
+    !page.archived && page.status != "inactive"
+}
+
+/// Reconciles durable catalog page rows over live resident thread rows,
+/// preserving pending-launch status and carrying live session-config
+/// inventories across omitted page fields while respecting explicit resets,
+/// session/provider changes, and inactive/archived retirement.
+pub fn apply_root_catalog_thread_rows(
+    resident: Vec<RootCatalogRow>,
+    pages: Vec<RootCatalogPageRow>,
+) -> Vec<RootCatalogRow> {
+    let out: Vec<RootCatalogRow> = []
+    for i in 0..resident.len() { out.push(resident[i].clone()) }
+    for page in pages {
+        let idx_opt: Option<u64> = for i in 0..out.len() {
+            if out[i].id == page.id { break .Some(i) }
+        } else { .None }
+        if idx_opt is .Some(idx) {
+            let cur = out[idx].clone()
+            let next_status = if cur.pending_launch && cur.status == "launching" && page.status == "inactive" {
+                "launching"
+            } else {
+                page.status.clone()
+            }
+            let (has_inv, inv_null, inv_tag) = match page.inventory_patch {
+                .Present => (true, false, page.inventory_tag.clone())
+                .Null => (false, true, "")
+                .Omitted => {
+                    if cur.has_inventory && rco_same_session_owner(cur, page) && rco_session_eligible(page) {
+                        (true, false, cur.inventory_tag.clone())
+                    } else {
+                        (false, false, "")
+                    }
+                }
+            }
+            out[idx] = RootCatalogRow {
+                id: page.id.clone(),
+                title: page.title.clone(),
+                agent_kind: page.agent_kind.clone(),
+                status: next_status,
+                archived: page.archived,
+                done: page.done,
+                provider_session_id: page.provider_session_id.clone(),
+                execution_identity: page.execution_identity.clone(),
+                has_session_ref: page.has_session_ref,
+                has_inventory: has_inv,
+                inventory_is_null: inv_null,
+                inventory_tag: inv_tag,
+                pending_launch: cur.pending_launch,
+            }
+        }
+    }
+    move out
+}
+
+/// Loopback-only seq ledger for the managed root catalog. Desktop-internal IPC
+/// events never raise `connection_seq` or any thread's applied sequence.
+pub struct RootCatalogSeqLedger {
+    pub connection_seq: u64 = 0
+    pub thread_seqs: Vec<HostThreadMark> = []
+}
+
+pub fn root_catalog_seq_ledger_new() -> RootCatalogSeqLedger { RootCatalogSeqLedger {} }
+
+pub fn RootCatalogSeqLedger.record(
+    mut l: RootCatalogSeqLedger,
+    seq: u64,
+    thread_ids: Vec<str>,
+    space: HostSequenceSpace,
+) {
+    if space != .Loopback { return }
+    if seq > l.connection_seq { l.connection_seq = seq }
+    for tid in thread_ids {
+        let found = for i in 0..l.thread_seqs.len() {
+            if l.thread_seqs[i].thread_id == tid {
+                if l.thread_seqs[i].seq < seq { l.thread_seqs[i].seq = seq }
+                break true
+            }
+        } else { false }
+        if !found { l.thread_seqs.push(HostThreadMark { thread_id: tid.clone(), seq }) }
+    }
+}
+
+pub fn RootCatalogSeqLedger.applied_thread_seq(l: RootCatalogSeqLedger, thread_id: str) -> Option<u64> {
+    for row in l.thread_seqs {
+        if row.thread_id == thread_id { return .Some(row.seq) }
+    }
+    .None
+}
+
+pub fn RootCatalogSeqLedger.reset_for_activation(mut l: RootCatalogSeqLedger) {
+    l.connection_seq = 0
+    l.thread_seqs.clear()
+}
+
+pub struct RootProjectCommandOptions {
+    pub ok: bool = false
+    pub error: str = ""
+    pub command_id: Option<str> = .None
+    pub result_mode: Option<str> = .None
+}
+
+pub struct RootProjectCommandQuery {
+    pub connected: bool = false
+    pub kind: str = ""
+    pub supports_bounded_results: bool = false
+    pub command_id: str = ""
+}
+
+/// Resolves managed root project-command wire options: refuses locally when
+/// disconnected, declares `"bounded"` with a per-operation command id only when
+/// the live descriptor advertised `projectCommandResults` v1, and always gives
+/// catalog kinds (`"reorder"`, `"delete"`, `"create"`) a receipt identity.
+pub fn resolve_root_project_command_options(
+    q: RootProjectCommandQuery,
+) -> RootProjectCommandOptions {
+    if !q.connected {
+        return RootProjectCommandOptions {
+            ok: false,
+            error: "The desktop's own server is not connected.",
+        }
+    }
+    if q.supports_bounded_results {
+        return RootProjectCommandOptions {
+            ok: true,
+            command_id: .Some(q.command_id.clone()),
+            result_mode: .Some("bounded"),
+        }
+    }
+    let catalog_kind = q.kind == "reorder" || q.kind == "delete" || q.kind == "create"
+    if catalog_kind {
+        return RootProjectCommandOptions {
+            ok: true,
+            command_id: .Some(q.command_id.clone()),
+            result_mode: .None,
+        }
+    }
+    RootProjectCommandOptions { ok: true }
+}
+
+pub struct CachedRemoteProject {
+    pub id: str = ""
+    pub name: str = ""
+    pub icon: Option<str> = .None
+    pub path: str = ""
+    pub remote_server_id: str = ""
+    pub disabled: bool = false
+    pub created_at: str = ""
+}
+
+pub struct RemoteProjectCacheHost {
+    pub host_id: str = ""
+    pub projects: Vec<CachedRemoteProject> = []
+}
+
+/// Offline sidebar project cache: strips volatile/heavy fields (`iconDataUrl`,
+/// `scripts`, `mcpServers`, `runtime`, `openThread`), preserves `icon` omission
+/// vs `"none"`, and tracks revision so unchanged replacements or missing-host
+/// removals are zero-write no-ops.
+pub struct RemoteProjectCache {
+    pub hosts: Vec<RemoteProjectCacheHost> = []
+    pub revision: u64 = 0
+}
+
+pub fn remote_project_cache_new() -> RemoteProjectCache { RemoteProjectCache {} }
+
+priv fn rpc_same_project(a: CachedRemoteProject, b: CachedRemoteProject) -> bool {
+    a.id == b.id && a.name == b.name && a.icon == b.icon && a.path == b.path &&
+        a.remote_server_id == b.remote_server_id && a.disabled == b.disabled &&
+        a.created_at == b.created_at
+}
+
+priv fn rpc_same_list(a: Vec<CachedRemoteProject>, b: Vec<CachedRemoteProject>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if !rpc_same_project(a[i], b[i]) { return false }
+    }
+    true
+}
+
+pub fn RemoteProjectCache.replace(
+    mut c: RemoteProjectCache,
+    host_id: str,
+    incoming: Vec<CachedRemoteProject>,
+) -> bool {
+    for i in 0..c.hosts.len() {
+        if c.hosts[i].host_id == host_id {
+            if rpc_same_list(c.hosts[i].projects, incoming) { return false }
+            c.hosts[i].projects = incoming.clone()
+            c.revision += 1
+            return true
+        }
+    }
+    c.hosts.push(RemoteProjectCacheHost { host_id: host_id.clone(), projects: incoming.clone() })
+    c.revision += 1
+    true
+}
+
+pub fn RemoteProjectCache.remove_host(mut c: RemoteProjectCache, host_id: str) -> bool {
+    let before = c.hosts.len()
+    c.hosts.retain { h => h.host_id != host_id }
+    if c.hosts.len() == before { return false }
+    c.revision += 1
+    true
+}
+
+pub struct PairedItemInterestTracker {
+    pub retained: Vec<str> = []
+    pub excluded: Vec<str> = []
+    pub dropped_count: u64 = 0
+    pub rebaseline_threads: Vec<str> = []
+}
+
+pub fn paired_item_interest_tracker_new() -> PairedItemInterestTracker {
+    PairedItemInterestTracker {}
+}
+
+pub fn PairedItemInterestTracker.reconcile(
+    mut t: PairedItemInterestTracker,
+    connected: bool,
+) {
+    if !connected {
+        t.excluded.clear()
+        t.dropped_count = 0
+        return
+    }
+    let prev_excluded = std.mem.take(mut t.excluded)
+    let total = t.retained.len()
+    if total > MANAGED_ITEM_INTERESTS_MAX {
+        let drop_n = total - MANAGED_ITEM_INTERESTS_MAX
+        for i in 0..drop_n { t.excluded.push(t.retained[i].clone()) }
+    }
+    t.dropped_count = t.excluded.len()
+    for old_tid in prev_excluded {
+        if t.retained.contains(old_tid) && !t.excluded.contains(old_tid) {
+            t.rebaseline_threads.push(old_tid.clone())
+        }
+    }
+}
+
+pub struct PendingRemoteOp {
+    pub view_id: str = ""
+    pub token: u64 = 0
+}
+
+pub struct PendingRemoteThreadOpens {
+    pub history_lookups: Vec<PendingRemoteOp> = []
+    pub thread_opens: Vec<PendingRemoteOp> = []
+}
+
+pub fn pending_remote_thread_opens_new() -> PendingRemoteThreadOpens {
+    PendingRemoteThreadOpens {}
+}
+
+priv fn prto_set(mut list: Vec<PendingRemoteOp>, view_id: str, token: u64) {
+    for i in 0..list.len() {
+        if list[i].view_id == view_id {
+            list[i].token = token
+            return
+        }
+    }
+    list.push(PendingRemoteOp { view_id: view_id.clone(), token })
+}
+
+priv fn prto_get(list: Vec<PendingRemoteOp>, view_id: str) -> Option<u64> {
+    for row in list {
+        if row.view_id == view_id { return .Some(row.token) }
+    }
+    .None
+}
+
+priv fn prto_settle(mut list: Vec<PendingRemoteOp>, view_id: str, token: u64) {
+    list.retain { row => !(row.view_id == view_id && row.token == token) }
+}
+
+pub fn PendingRemoteThreadOpens.track_lookup(mut p: PendingRemoteThreadOpens, view_id: str, token: u64) {
+    prto_set(mut p.history_lookups, view_id, token)
+}
+
+pub fn PendingRemoteThreadOpens.lookup_for(p: PendingRemoteThreadOpens, view_id: str) -> Option<u64> {
+    prto_get(p.history_lookups, view_id)
+}
+
+pub fn PendingRemoteThreadOpens.settle_lookup(mut p: PendingRemoteThreadOpens, view_id: str, token: u64) {
+    prto_settle(mut p.history_lookups, view_id, token)
+}
+
+pub fn PendingRemoteThreadOpens.track_open(mut p: PendingRemoteThreadOpens, view_id: str, token: u64) {
+    prto_set(mut p.thread_opens, view_id, token)
+}
+
+pub fn PendingRemoteThreadOpens.open_for(p: PendingRemoteThreadOpens, view_id: str) -> Option<u64> {
+    prto_get(p.thread_opens, view_id)
+}
+
+pub fn PendingRemoteThreadOpens.settle_open(mut p: PendingRemoteThreadOpens, view_id: str, token: u64) {
+    prto_settle(mut p.thread_opens, view_id, token)
+}
+
+pub struct RootCatalogOpsState {
+    pub seq_ledger: RootCatalogSeqLedger = root_catalog_seq_ledger_new()
+    pub project_cache: RemoteProjectCache = remote_project_cache_new()
+    pub paired_interests: PairedItemInterestTracker = paired_item_interest_tracker_new()
+    pub pending_opens: PendingRemoteThreadOpens = pending_remote_thread_opens_new()
+}
+
+pub fn root_catalog_ops_state_new() -> RootCatalogOpsState { RootCatalogOpsState {} }
+
+pub fn RootCatalogOpsState.reset(mut s: RootCatalogOpsState) {
+    s.seq_ledger.reset_for_activation()
+    s.paired_interests.reconcile(false)
+    s.pending_opens.history_lookups.clear()
+    s.pending_opens.thread_opens.clear()
+}

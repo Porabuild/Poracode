@@ -1,0 +1,139 @@
+namespace state
+
+priv fn permission_session() -> Connection needs {std.sys.Fs}
+    fails {std.sys.IoError,std.Malformed,std.json.Bad,protocol.InvalidLink,protocol.Rejection} {
+    let c=selection_connection()?
+    let wire=r#"{"kind":"sample","installed":true,"label":"Example","capabilities":{"presentationMode":"gui","models":[{"id":"basic"}],"modes":["agent","plan"],"defaultApprovalPolicy":"restricted","defaultSandboxMode":"project","defaultApprovalsReviewer":"human","approvalPolicies":[{"id":"restricted","label":"Ask"},{"id":"read-only","label":"View"},{"id":"automatic","label":"Safe"},{"id":"full","label":"All"}],"autoApproval":{"approvalPolicy":"automatic","approvalsReviewer":"robot","sandboxMode":"project"},"bypassPermissions":{"approvalPolicy":"full","sandboxMode":"system"},"sandboxModes":[{"id":"system","label":"System"},{"id":"project","label":"Project"}]}}"#
+    c.providers=[agent(std.json.Cursor.new(wire))?]
+    c.settings="{}"
+    c.refresh_picker()?
+    move c
+}
+
+test "permission choice sends only the selected advertised companion fields after a concurrent setting change" {
+    let c=provide {std.sys.Host} {permission_session()?}
+    let slot=c.picker[0]
+    let choice=c.workspace.threads[0].selection()
+    assert choice.approval=="read-only" && c.can_plan(choice)
+    assert !c.pick_permission(mut choice,slot,0)
+    assert c.pick_permission(mut choice,slot,2)
+    assert choice.approval=="automatic" && choice.reviewer=="robot" && choice.sandbox=="project"
+    assert c.can_plan(choice) && choice.mode=="agent"
+    assert choice.effort=="low" && !c.active_model(choice)
+    c.workspace.threads[0].config=c.workspace.threads[0].config.replace("\"thinking\":false","\"thinking\":true")
+    assert c.send_selection("Next",choice)
+    let .Some(req)=c.take() else {assert false;return}
+    let config=std.json.Cursor.new(req.body).field("config")?
+    assert config.field("approvalPolicy")?.as_str()?=="automatic"
+    assert config.field("approvalsReviewer")?.as_str()?=="robot" && config.field("sandboxMode")?.as_str()?=="project"
+    assert config.field("thinking")?.as_bool()? && config.field("mode")?.as_str()?=="agent"
+    assert config.field("effort")?.as_str()?=="low"
+    assert !config.field("mcpServerOverrides")?.field("docs")?.as_bool()?
+}
+
+test "permission changes cannot be redirected by a reordered or withdrawn host inventory" {
+    let c=provide {std.sys.Host} {permission_session()?}
+    let slot=c.picker[0]
+    let choice=c.workspace.threads[0].selection()
+    c.settings=r#"{"showAllPermissionModes":true}"#
+    c.refresh_picker()?
+    assert !c.pick_permission(mut choice,slot,3) && choice.approval=="read-only" && choice.edits==0
+    assert c.pick_permission(mut choice,c.picker[0],3) && choice.reviewer.is_empty() && choice.sandbox=="system"
+    c.providers[0].surfaces[0].approvals.truncate(3)
+    c.refresh_picker()?
+    assert !c.active_model(choice)
+    assert !c.send_selection("No",choice) && c.take().is_none()
+}
+
+test "a saved permission overrides the new-draft choice and an explicit switch drops stale companions" {
+    let c=provide {std.sys.Host} {permission_session()?}
+    let slot=c.picker[0]
+    let .Some(initial)=c.selection(slot) else {assert false;return}
+    assert initial.approval=="full" && initial.sandbox=="system" && initial.reviewer.is_empty()
+    let saved=initial
+    saved.saved=r#"{"model":"basic","approvalPolicy":"automatic","approvalsReviewer":"robot","sandboxMode":"project"}"#
+    saved.approval="automatic"
+    saved.reviewer="robot"
+    saved.sandbox="project"
+    let config=start_body(saved.draft(saved,"project","hello"),"message")?
+    let old=std.json.Cursor.new(config).field("config")?
+    assert old.field("approvalPolicy")?.as_str()?=="automatic" && old.field("approvalsReviewer")?.as_str()?=="robot"
+    assert c.pick_permission(mut saved,slot,3)
+    let changed=start_body(saved.draft(saved,"project","hello"),"message")?
+    let next=std.json.Cursor.new(changed).field("config")?
+    assert next.field("approvalPolicy")?.as_str()?=="full" && next.field("sandboxMode")?.as_str()?=="system"
+    assert next.get_field("approvalsReviewer")?.is_none()
+    c.settings=r#"{"showAllPermissionModes":true}"#
+    c.refresh_picker()?
+    let .Some(native)=c.selection(c.picker[0]) else {assert false;return}
+    assert native.approval=="restricted" && native.sandbox=="project" && native.reviewer=="human"
+}
+
+test "a concurrent change to the running model blocks a stale permission target even for a retained effort" {
+    let c=provide {std.sys.Host} {permission_session()?}
+    let slot=c.picker[0]
+    let choice=c.workspace.threads[0].selection()
+    assert c.pick_permission(mut choice,slot,2)
+    c.workspace.threads[0].config=c.workspace.threads[0].config.replace("basic","switched")
+    assert !c.send_selection("Next",choice) && c.take().is_none()
+}
+
+test "the first explicit sandbox choice retains independent policy edits and refuses a stale change" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let wire=r#"{"kind":"sample","installed":true,"label":"Sample","capabilities":{"presentationMode":"gui","modes":["agent","plan"],"models":[{"id":"basic"}],"approvalPolicies":[{"id":"ask","label":"Review"},{"id":"never","label":"No prompts"}],"sandboxModes":[{"id":"read-only","label":"View only"},{"id":"workspace","label":"Workspace"}]}}"#
+    c.providers=[agent(std.json.Cursor.new(wire))?]
+    c.settings="{}"
+    c.refresh_picker()?
+    let slot=c.picker[0]
+    let .Some(choice)=c.selection(slot) else {assert false;return}
+    let untouched=start_body(choice.draft(choice,"p1","Inspect"),"message")?
+    let config=std.json.Cursor.new(untouched).field("config")?
+    assert config.get_field("approvalPolicy")?.is_none() && config.get_field("sandboxMode")?.is_none()
+    assert c.pick_sandbox(mut choice,slot,0) && choice.approval.is_empty()
+    assert c.pick_permission(mut choice,slot,0)
+    assert c.active_model(choice)
+    let request=start_body(choice.draft(choice,"p1","Inspect"),"message")?
+    let prepared=std.json.Cursor.new(request).field("config")?
+    assert prepared.field("approvalPolicy")?.as_str()?=="ask" && prepared.field("sandboxMode")?.as_str()?=="read-only"
+    c.refresh_picker()?
+    assert !c.pick_sandbox(mut choice,slot,1) && choice.sandbox=="read-only"
+}
+
+test "independent approval and unrestricted sandbox must both match to report a trusted posture" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let wire=r#"{"kind":"sample","installed":true,"label":"Example","capabilities":{"presentationMode":"gui","modes":[],"models":[{"id":"basic"}],"approvalPolicies":[{"id":"review","label":"Review"},{"id":"never","label":"Trusted"}],"sandboxModes":[{"id":"project","label":"Limited"},{"id":"danger-full-access","label":"Full"}]}}"#
+    c.providers=[agent(std.json.Cursor.new(wire))?]
+    c.settings="{}"
+    c.refresh_picker()?
+    let slot=c.picker[0]
+    let .Some(choice)=c.selection(slot) else {assert false;return}
+    let surface=c.providers[0].surfaces[0]
+    assert surface.permission_pair(choice,false)==.Default
+    assert choice.approval.is_empty() && choice.sandbox.is_empty()
+    choice.saved=r#"{"model":"basic","approvalPolicy":"never","sandboxMode":"project","approvalsReviewer":"human"}"#
+    choice.approval="never"
+    choice.sandbox="project"
+    choice.reviewer="human"
+    assert surface.permission_pair(choice,false)==.Custom
+    assert surface.permission_pair(choice,true)==.Separate
+    assert !c.switch_pair(mut choice,slot,.Default) && !c.switch_pair(mut choice,slot,.Trusted)
+    assert !c.pick_permission(mut choice,slot,1) && !c.pick_sandbox(mut choice,slot,1)
+    let before=std.json.Cursor.new(start_body(choice.draft(choice,"p1","Check"),"message")?).field("config")?
+    assert before.field("sandboxMode")?.as_str()?=="project" && before.field("approvalsReviewer")?.as_str()?=="human"
+    assert c.switch_pair(mut choice,slot,.Custom)
+    assert !c.switch_pair(mut choice,slot,.Custom)
+    assert c.active_model(choice)
+    assert surface.permission_pair(choice,false)==.Trusted
+    let granted=std.json.Cursor.new(start_body(choice.draft(choice,"p1","Check"),"message")?).field("config")?
+    assert granted.field("approvalPolicy")?.as_str()?=="never" && granted.field("sandboxMode")?.as_str()?=="danger-full-access"
+    assert granted.get_field("approvalsReviewer")?.is_none()
+    assert c.switch_pair(mut choice,slot,.Trusted) && c.active_model(choice)
+    assert surface.permission_pair(choice,false)==.Default
+    let reset=std.json.Cursor.new(start_body(choice.draft(choice,"p1","Check"),"message")?).field("config")?
+    for k in ["approvalPolicy","approvalsReviewer","sandboxMode"] {assert reset.get_field(k)?.is_none()}
+    c.refresh_picker()?
+    assert !c.switch_pair(mut choice,slot,.Default)
+    c.phase=.Disconnected
+    assert !c.switch_pair(mut choice,c.picker[0],.Default)
+    assert choice.approval.is_empty() && choice.sandbox.is_empty() && choice.reviewer.is_empty()
+}

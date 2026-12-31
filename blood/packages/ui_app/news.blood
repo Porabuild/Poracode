@@ -1,0 +1,157 @@
+namespace ui_app
+
+@derive(Copy)
+pub enum NewsAction {
+    Choose {intent:state.NewsIntent,sequence:u64}
+    Hover {inside:bool}
+}
+
+priv fn news_panel_visible(s:Model) -> bool {
+    if !s.news.device.loaded || s.connection.phase!=.Live || s.surface==.ChatSidebar ||
+        s.terminal_open || s.explorer.session.active() || s.quick_drawing || s.connection.settings.is_empty() ||
+        s.project_index().is_none() || s.automations.open || s.pullreq.view().open || s.gh_actions.open {return false}
+    if s.page==.Draft {return true}
+    s.page==.Start && s.surface==.Desktop && (!s.managed || !s.connection.workspace.threads.is_empty() ||
+        (s.connection.workspace.projects.any {project=>!state.sidebar_rows_is_home_id(project.id)}))
+}
+
+priv fn news_setting(s:Model,key:str) -> bool {
+    let own=std.json.Cursor.new(s.prefs.local)
+    // The v3 projection is read-only. Either the selected host or the
+    // device may opt out, including before the first news feed request.
+    if !(own.bool_or(key,true)??false) {return false}
+    if s.managed && !s.remote_session {return true}
+    std.json.Cursor.new(s.connection.settings).bool_or(key,true)??false
+}
+
+priv fn Model.news_world(s:Model) -> state.DiscoveryNewsWorld {
+    let n=s.news
+    let c=s.connection
+    let enabled=news_setting(s,"newsLineActivity")
+    let settings=std.json.Cursor.new(c.settings)
+    let prefs=std.json.Cursor.new(s.prefs.local)
+    let disabled:Vec<str>=[]
+    if (settings.opt_field("usage")??.None) is .Some(usage) {disabled=state.strings(usage,"disabledProviders")??Vec.new<str>()}
+    let dismissed=state.strings(prefs,"dismissedPromotions")??Vec.new<str>()
+    for id in n.state.world.view().dismissed_promotions {
+        if !dismissed.contains(id) {dismissed.push(id.clone())}
+    }
+    let identities:Vec<state.UsageIdentity>=[]
+    for row in s.usage_rail.all {
+        identities.push(state.UsageIdentity {id:row.id.clone(),label:row.label.clone()})
+    }
+    let desktop=c.descriptor is .Some(env) && env.mode=="desktop"
+    let inputs=n.inputs.view()
+    state.DiscoveryNewsWorld {
+        activity_enabled:enabled,usage_display_mode:if s.usage_remaining {"remaining"} else {"used"},
+        disabled_usage_providers:move disabled,dismissed_promotions:move dismissed,
+        app_version:s.releases.current.clone(),platform:s.platform.clone(),browser_client:s.surface==.Browser,
+        locale:s.catalog.locale.clone(),keybinding_platform:s.keys.platform.clone(),keybindings:s.keys.file.clone(),
+        releases:s.releases.releases.clone(),feed:n.device.cache.feed.clone(),
+        feed_fetched_at:n.device.cache.fetched_at,feed_failed_at:n.device.cache.failed_at,feed_in_flight:n.device.cache.in_flight,
+        context:inputs.context(c,n.device,s.prefs.local,desktop),tokens:inputs.tokens.clone(),
+        usage_snapshots:state.news_usage(c.usage),usage_labels:move identities,start_page_hidden:n.hidden
+    }
+}
+
+/// The viewport is a shell input. A wide-to-compact transition unmounts
+/// the line, stopping its deadline but preserving the current draft visit.
+pub fn Model.sync_news(mut s:Model,width:f32,clock:u64) -> bool {
+    if !s.news.device.loaded || s.quick_drawing {return false}
+    let old=s.news.revision
+    if !state.tree_authority_matches(s.news.scope,s.connection) {
+        let inputs_slot=s.news.inputs.view_of_mut()
+        inputs_slot[0].reset(mut s.connection)
+        s.news.suspend()
+        state.discovery_news_reset_visits(mut s.news.state)
+        let world_slot=s.news.state.world.view_of_mut()
+        world_slot[0]=state.DiscoveryNewsWorld {}
+        s.news.scope=state.tree_authority_capture(s.connection)
+        s.news.device.external=""
+        s.news.open=.None
+        s.news.wall=std.num.max(0i64,s.connection.wall_ms).to_u64()
+        s.news.monotonic=clock
+        s.news.dirty=true
+    }
+    s.news.advance(clock)
+    let inputs_slot=s.news.inputs.view_of_mut()
+    inputs_slot[0].receive(mut s.connection)
+    s.news.device.save_promotion(mut s.connection,mut s.prefs)
+    if !news_panel_visible(s) || compact(s.surface,width) || !news_setting(s,"newsLineEnabled") {
+        s.news.suspend()
+        return old!=s.news.revision
+    }
+    if !s.news.state.mounted {
+        let wall=s.connection.wall_ms
+        let offset=(protocol.wall_time(s.device_zone,wall)-wall)/60000
+        let inputs_slot=s.news.inputs.view_of_mut()
+        inputs_slot[0].request(mut s.connection,offset)
+    }
+    if s.news.state.mounted && !s.news.dirty &&
+        s.news.connection_revision==s.connection.revision && s.news.settings_revision==s.prefs.revision &&
+        s.news.models_revision==s.connection.model_revision && s.news.usage_revision==s.connection.usage.revision &&
+        s.news.releases_revision==s.releases.revision && s.news.inputs_revision==s.news.inputs.view().revision &&
+        s.news.locale==s.catalog.locale {return old!=s.news.revision}
+    let world=s.news_world()
+    s.news.connection_revision=s.connection.revision
+    s.news.settings_revision=s.prefs.revision
+    s.news.releases_revision=s.releases.revision
+    s.news.usage_revision=s.connection.usage.revision
+    s.news.models_revision=s.connection.model_revision
+    s.news.inputs_revision=s.news.inputs.view().revision
+    s.news.locale=s.catalog.locale.clone()
+    s.news.present(world,s.catalog)
+    old!=s.news.revision
+}
+
+pub fn Model.receive_news(mut s:Model,raw:str,now:u64) -> bool {
+    if !s.news.device.complete(raw,now) {return false}
+    s.news.dirty=true
+    s.news.state.mounted
+}
+
+pub fn Model.news_action(mut s:Model,action:NewsAction,mut cmds:ui.Cmds<Msg>) {
+    if !news_panel_visible(s) || !state.tree_authority_matches(s.news.scope,s.connection) {return}
+    match action {
+        .Hover {inside}=>{s.news.pointer(inside);return}
+        .Choose {intent,sequence}=>if !s.news.act(intent,sequence) {return}
+    }
+    s.news.device.save_promotion(mut s.connection,mut s.prefs)
+    if std.mem.replace(mut s.news.focus_trigger,false) {cmds.focus(news_action_id())}
+    let .Some(open)=s.news.open.take() else {return}
+    match open {
+        .OpenSettings {section}=>s.open_options(section,true)
+        .OpenSchedules=>s.open_automations()
+        .OpenPullRequests=>s.open_pullreq()
+        .OpenWhatsNew=>s.release_action(.Open)
+        .OpenUsage {provider_id}=>{
+            if (s.usage_rail.all.find_index {entry=>entry.id==provider_id}) is .Some(index) && s.usage_rail.visible {
+                s.usage_rail_action(.Select {generation:s.usage_rail.generation,index})
+            } else {s.open_options("usage",true)}
+        }
+        .RunAppCommand {command_id}=>{
+            if command(s,command_id,s.keys.focus) is .Some(message) {
+                s.news.device.record("command:$command_id",s.news.now)
+                cmds.send(move message)
+            }
+        }
+        _=>()
+    }
+}
+
+/// Projects the highest-pressure active provider quota fact for the news line
+/// using the connected host's usage snapshots and provider catalog.
+pub fn Model.news_quota_fact(s: Model) -> Option<state.QuotaFact> {
+    let settings = std.json.Cursor.new(s.connection.settings)
+    let disabled: Vec<str> = if (settings.opt_field("usage") ?? .None) is .Some(usage) {
+        state.strings(usage, "disabledProviders") ?? Vec.new<str>()
+    } else { [] }
+    state.quota_fact(s.connection.usage, disabled, s.connection.providers)
+}
+
+/// Projects activity insights (streak, weekly prompts, top model, active hour,
+/// longest task) from the host-projected personal activity snapshot.
+pub fn Model.news_insight_facts(s: Model, stats: Option<state.PersonalStats>) -> Vec<state.Insight> {
+    if !news_setting(s, "newsLineActivity") { return [] }
+    state.insight_facts(stats)
+}

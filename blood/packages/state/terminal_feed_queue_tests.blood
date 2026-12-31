@@ -1,0 +1,142 @@
+namespace state
+
+priv fn terminal_feed_queue_drain(mut q: TerminalFeedQueue, mut grid: vt.Terminal) -> Vec<str> {
+    let batches: Vec<str> = []
+    while q.parse_next(mut grid) is .Some(batch) { batches.push(batch.clone()) }
+    move batches
+}
+
+test "terminal-feed-queue: writes immediately then coalesces bursts only after parsing completes" {
+    let q = TerminalFeedQueue.new()
+    let grid = vt.Terminal.new(24, 80)
+    assert q.write("first")
+    for _i in 0..100 { assert q.write("next") }
+    assert q.parser_batches == 0 && q.parsing.len() == 1 && q.queued_units == 400
+    assert q.pending_units == 405 && !q.idle()
+    let .Some(first) = q.parse_next(mut grid) else { assert false; return }
+    assert first == "first" && q.parser_batches == 1
+    assert q.parsing.len() == 0 && q.queued_units == 400 && !q.idle()
+    let .Some(second) = q.parse_next(mut grid) else { assert false; return }
+    assert second == "next".repeat(100)
+    assert q.idle() && q.parse_next(mut grid).is_none()
+}
+
+test "terminal-feed-queue: bounds both queued output and output still parsing" {
+    let q = TerminalFeedQueue.new()
+    let grid = vt.Terminal.new(24, 80)
+    let body = "x".repeat(TERMINAL_FEED_WRITE_MAX_UNITS)
+    assert q.write(body)
+    assert !q.write("overflow")
+    assert q.parsing[0].len() == 65536
+    let batches = terminal_feed_queue_drain(mut q, mut grid)
+    let joined = std.text.join(batches, "")
+    assert joined.len() == 1_000_000u64
+    let mut_ok = true
+    for batch in batches { if protocol.utf16_len(batch) > 65536 { mut_ok = false } }
+    assert mut_ok && q.idle()
+    assert q.write("recovered")
+    let .Some(recovered) = q.parse_next(mut grid) else { assert false; return }
+    assert recovered == "recovered"
+    assert q.idle()
+}
+
+test "terminal-feed-queue: flushes accepted chunks ahead of a terminal barrier without duplicating them" {
+    let q = TerminalFeedQueue.new()
+    let grid = vt.Terminal.new(24, 80)
+    assert q.write("first")
+    assert q.write("second")
+    assert q.write("third")
+    q.flush()
+    assert q.write("last")
+    assert q.parsing.len() == 2 && q.parsing[0] == "first" && q.parsing[1] == "secondthird"
+    let .Some(first) = q.parse_next(mut grid) else { assert false; return }
+    assert first == "first" && q.parsing.len() == 1
+    let .Some(second) = q.parse_next(mut grid) else { assert false; return }
+    assert second == "secondthird" && q.parsing.len() == 0 && q.queued_units == 4
+    let .Some(last) = q.parse_next(mut grid) else { assert false; return }
+    assert last == "last" && q.idle()
+    assert grid.format_plain(100).trim_end().contains("firstsecondthirdlast")
+}
+
+test "terminal-feed-queue: discards queued stale output while keeping in-flight accounting" {
+    let q = TerminalFeedQueue.new()
+    let grid = vt.Terminal.new(24, 80)
+    assert q.write("old frame")
+    assert q.write("stale suffix")
+    q.clear()
+    assert !q.idle() && q.pending_units == 9
+    assert q.write("new frame")
+    let .Some(old) = q.parse_next(mut grid) else { assert false; return }
+    assert old == "old frame"
+    let .Some(new_frame) = q.parse_next(mut grid) else { assert false; return }
+    assert new_frame == "new frame"
+    assert q.idle()
+    let text = grid.format_plain(100).trim_end()
+    assert text.contains("old frame") && text.contains("new frame") && !text.contains("stale")
+}
+
+test "terminal-feed-queue: keeps flushed writes within the batch limit" {
+    let q = TerminalFeedQueue.new()
+    let grid = vt.Terminal.new(24, 80)
+    assert q.write("x".repeat(TERMINAL_FEED_WRITE_MAX_UNITS))
+    q.flush()
+    let batches = terminal_feed_queue_drain(mut q, mut grid)
+    let joined = std.text.join(batches, "")
+    assert joined.len() == 1_000_000u64
+    let within = true
+    for batch in batches {
+        if protocol.utf16_len(batch) > TERMINAL_FEED_WRITE_BATCH_UNITS { within = false }
+    }
+    assert within && q.idle()
+}
+
+test "terminal-feed-queue: stops pending work on disposal, including a scheduled drain" {
+    let q = TerminalFeedQueue.new()
+    let grid = vt.Terminal.new(24, 80)
+    assert q.write("first")
+    assert q.write("queued")
+    let .Some(first) = q.parse_next(mut grid) else { assert false; return }
+    assert first == "first"
+    q.dispose()
+    assert q.stopped() && q.idle() && q.parse_next(mut grid).is_none()
+    q.flush()
+    assert !q.write("late")
+    assert q.parser_batches == 1
+    assert grid.format_plain(100).trim_end() == "first"
+}
+
+test "terminal-feed-queue: preserves split Unicode and escape sequences with the installed parser" {
+    let q = TerminalFeedQueue.new()
+    let grid = vt.Terminal.new(24, 80)
+    let text = "\r".repeat(65535)
+    text.push("😀\x1b[31mred\x1b[0m")
+    assert q.write(text)
+    q.flush()
+    let batches = terminal_feed_queue_drain(mut q, mut grid)
+    let joined = std.text.join(batches, "")
+    assert joined == text && q.idle()
+    assert grid.row_text(0).trim_end() == "😀red"
+    let split = TerminalFeedQueue.new()
+    let second_grid = vt.Terminal.new(24, 80)
+    assert split.write("\x1b[31")
+    assert split.write("mred\x1b[0m")
+    let _ = terminal_feed_queue_drain(mut split, mut second_grid)
+    assert second_grid.row_text(0).trim_end() == "red"
+    assert split.idle()
+}
+
+test "terminal-feed-queue: disposal drains batches already handed to the parser" {
+    let q = TerminalFeedQueue.new()
+    let grid = vt.Terminal.new(24, 80)
+    assert q.write("first")
+    assert q.write("second")
+    q.flush()
+    q.dispose()
+    assert q.stopped() && !q.idle() && q.pending_units == 11
+    let .Some(first) = q.parse_next(mut grid) else { assert false; return }
+    assert first == "first" && !q.idle()
+    let .Some(second) = q.parse_next(mut grid) else { assert false; return }
+    assert second == "second" && q.idle() && q.parse_next(mut grid).is_none()
+    assert grid.format_plain(100).trim_end().contains("firstsecond")
+    assert !q.write("late")
+}

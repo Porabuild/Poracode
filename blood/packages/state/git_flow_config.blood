@@ -1,0 +1,317 @@
+/// Git review utility configuration: canonical/legacy selection resolution,
+/// host-descriptor candidate ordering, commit-generation and PR-summary
+/// payloads, and merge-conflict resolver launch state. Descriptors come from
+/// the host's agent-status list; this module never invents provider names.
+namespace state
+
+@derive(Eq)
+pub struct GitFlowUtilityScalars {
+    pub model: str = ""
+    pub effort: str = ""
+    pub fast: bool = false
+}
+
+@derive(Eq)
+pub struct GitFlowTaskDefaults {
+    pub model: str = ""
+    pub effort: str = ""
+}
+
+/// Canonical complete utility selection. Optional carrier axes keep presence
+/// distinct from absence; a recognized binding stays raw JSON so it travels
+/// only with its own selection and can be stripped at a thread boundary.
+@derive(Eq)
+pub struct GitFlowSelection {
+    pub model: str = ""
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub thinking: Option<bool> = .None
+    pub context_size: Option<str> = .None
+    pub selection_binding: Option<str> = .None
+}
+
+pub fn GitFlowSelection.json(sel: GitFlowSelection) -> str {
+    let body = "{\"model\":${std.json.encode(sel.model)}"
+    if sel.effort is .Some(value) { body.push(",\"effort\":${std.json.encode(value)}") }
+    if sel.fast is .Some(value) { body.push(",\"fast\":${std.json.encode(value)}") }
+    if sel.thinking is .Some(value) { body.push(",\"thinking\":${std.json.encode(value)}") }
+    if sel.context_size is .Some(value) { body.push(",\"contextSize\":${std.json.encode(value)}") }
+    if sel.selection_binding is .Some(value) { body.push(",\"selectionBinding\":$value") }
+    body.push("}")
+    move body
+}
+
+priv fn gf_selection_read(text: str) -> GitFlowSelection fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let selection = GitFlowSelection { model: row.field("model")?.as_str()? }
+    if row.get_field("effort")? is .Some(value) { selection.effort = .Some(value.as_str()?) }
+    if row.get_field("fast")? is .Some(value) { selection.fast = .Some(value.as_bool()?) }
+    if row.get_field("thinking")? is .Some(value) { selection.thinking = .Some(value.as_bool()?) }
+    if row.get_field("contextSize")? is .Some(value) { selection.context_size = .Some(value.as_str()?) }
+    if row.get_field("selectionBinding")? is .Some(value) {
+        if !(value.kind()? is .Object) { fail .Invalid }
+        let raw = protocol.field_json(row, "selectionBinding")?
+        selection.selection_binding = .Some(raw)
+    }
+    move selection
+}
+
+/// Parse a canonical selection object. Absent, null or malformed input is
+/// returned as `.None` so callers fall back to legacy scalar settings.
+/// Uses the shared closed model-selection schema so unknown fields and
+/// invalid selection bindings cannot travel as canonical tuples.
+pub fn git_flow_selection_parse(text: str) -> Option<GitFlowSelection> {
+    if text.is_empty() { return .None }
+    if !protocol.utility_selection_valid(text) { return .None }
+    let parsed: Option<GitFlowSelection> = try gf_selection_read(text)
+    parsed
+}
+
+fn gf_json_field_raw(row: std.json.Cursor, key: str) -> str {
+    let raw: Option<str> = try protocol.field_json(row, key)
+    raw ?? ""
+}
+
+fn gf_json_str(row: std.json.Cursor, key: str, fallback: str) -> str {
+    let value: Option<str> = try gf_json_read_str(row, key)
+    value ?? fallback.clone()
+}
+
+priv fn gf_json_read_str(row: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    row.field(key)?.as_str()?
+}
+
+fn gf_json_bool(row: std.json.Cursor, key: str, fallback: bool) -> bool {
+    let value: Option<bool> = try gf_json_read_bool(row, key)
+    value ?? fallback
+}
+
+priv fn gf_json_read_bool(row: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    row.field(key)?.as_bool()?
+}
+
+fn gf_json_selection(row: std.json.Cursor, key: str) -> Option<GitFlowSelection> {
+    let raw = gf_json_field_raw(row, key)
+    if raw.is_empty() { return .None }
+    git_flow_selection_parse(raw)
+}
+
+@derive(Eq)
+pub struct GitFlowCommitGenSettings {
+    pub provider: str = "auto"
+    pub legacy: GitFlowUtilityScalars = GitFlowUtilityScalars {}
+    pub canonical: Option<GitFlowSelection> = .None
+}
+
+/// Read the native or WSL commit-generation settings. WSL locations read the
+/// wsl* fields directly and never fall back to desktop values.
+pub fn git_flow_commit_gen_settings(settings_json: str, is_wsl: bool) -> GitFlowCommitGenSettings {
+    let row = std.json.Cursor.new(settings_json)
+    let prefix = if is_wsl { "wslCommitGen" } else { "commitGen" }
+    let provider_key = "${prefix}Provider"
+    let model_key = "${prefix}Model"
+    let effort_key = "${prefix}Effort"
+    let fast_key = "${prefix}Fast"
+    let selection_key = "${prefix}Selection"
+    let settings = GitFlowCommitGenSettings {}
+    settings.provider = gf_json_str(row, provider_key, "auto")
+    settings.legacy = GitFlowUtilityScalars {
+        model: gf_json_str(row, model_key, "")
+        effort: gf_json_str(row, effort_key, "")
+        fast: gf_json_bool(row, fast_key, false)
+    }
+    settings.canonical = gf_json_selection(row, selection_key)
+    move settings
+}
+
+@derive(Eq)
+priv struct GitFlowModelInfo {
+    pub id: str = ""
+    pub label: str = ""
+}
+
+@derive(Eq)
+priv struct GitFlowModelEffortsPair {
+    pub model: str = ""
+    pub efforts: Vec<str> = []
+}
+
+struct GitFlowAgentCaps {
+    pub models: Vec<GitFlowModelInfo> = []
+    pub efforts: Vec<str> = []
+    pub model_efforts: Vec<GitFlowModelEffortsPair> = []
+    pub default_effort: str = ""
+    pub fast_models: Vec<str> = []
+    pub fast_disabled: bool = false
+    pub utility_rank: Option<u64> = .None
+    pub presentation_mode: str = "terminal"
+    pub presentation_modes: Vec<str> = []
+    pub bypass_policy: Option<str> = .None
+    pub bypass_sandbox: Option<str> = .None
+}
+
+priv fn gf_read_caps_strings(row: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
+    let result: Vec<str> = []
+    let .Some(list) = row.opt_field(key)? else { return move result }
+    while list.next_elem()? is .Some(item) {
+        result.push(item.as_str()?)
+    }
+    move result
+}
+
+priv fn gf_read_caps(row: std.json.Cursor) -> GitFlowAgentCaps fails { std.json.Bad, protocol.Rejection } {
+    let caps = GitFlowAgentCaps {}
+    let .Some(models) = row.opt_field("models")? else { return move caps }
+    while models.next_elem()? is .Some(item) {
+        if caps.models.len() >= 8192 { fail .Limit }
+        if item.kind()? is .Str {
+            let id = item.as_str()?
+            caps.models.push(GitFlowModelInfo { id: id.clone(), label: id.clone() })
+        } else {
+            let id = protocol.required(item, "id")?
+            let label = item.str_or("label", id)?
+            caps.models.push(GitFlowModelInfo { id, label })
+        }
+    }
+    caps.efforts = gf_read_caps_strings(row, "efforts")?
+    if row.opt_field("modelEfforts")? is .Some(_) {
+        let .Some(map) = row.opt_field("modelEfforts")? else { return move caps }
+        while map.next_field()? is .Some(pair) {
+            let model = pair.key_str()?
+            let list: Vec<str> = []
+            let values = pair.value
+            while values.next_elem()? is .Some(item) { list.push(item.as_str()?) }
+            caps.model_efforts.push(GitFlowModelEffortsPair { model, efforts: move list })
+        }
+    }
+    caps.default_effort = row.str_or("defaultEffort", "")?
+    caps.fast_models = gf_read_caps_strings(row, "fastModels")?
+    let disabled_reason = row.str_or("fastDisabledReason", "")?
+    if !disabled_reason.is_empty() { caps.fast_disabled = true; caps.fast_models = [] }
+    if row.opt_field("utilityRank")? is .Some(value) { caps.utility_rank = .Some(value.as_u64()?) }
+    caps.presentation_mode = row.str_or("presentationMode", "terminal")?
+    caps.presentation_modes = gf_read_caps_strings(row, "presentationModes")?
+    if row.opt_field("bypassPermissions")? is .Some(bypass) {
+        if bypass.get_field("approvalPolicy")? is .Some(value) {
+            caps.bypass_policy = .Some(value.as_str()?)
+        }
+        if bypass.get_field("sandboxMode")? is .Some(value) {
+            caps.bypass_sandbox = .Some(value.as_str()?)
+        }
+    }
+    move caps
+}
+
+fn gf_agent_caps(agent: Agent) -> GitFlowAgentCaps {
+    if agent.capabilities.is_empty() { return GitFlowAgentCaps {} }
+    let parsed: Option<GitFlowAgentCaps> = try gf_read_caps(std.json.Cursor.new(agent.capabilities))
+    parsed ?? GitFlowAgentCaps {}
+}
+
+pub fn git_flow_agent_utility_rank(agent: Agent) -> Option<u64> {
+    gf_agent_caps(agent).utility_rank
+}
+
+fn gf_caps_has_model(caps: GitFlowAgentCaps, id: str) -> bool {
+    if id.is_empty() { return false }
+    for item in caps.models {
+        if item.id == id { return true }
+    }
+    false
+}
+
+priv fn gf_has_mini_word(text: str) -> bool {
+    let lower = std.text.lower(text)
+    let start = 0u64
+    while true {
+        let offset: Option<u64> = try lower[start..lower.len()].find("mini")
+        let .Some(relative) = offset else { return false }
+        let at = start + relative
+        let before_ok = at == 0 || !gf_word_byte(lower.byte(at - 1))
+        let after = at + 4
+        let after_ok = after >= lower.len() || !gf_word_byte(lower.byte(after))
+        if before_ok && after_ok { return true }
+        start = at + 1
+    }
+    false
+}
+
+priv fn gf_word_byte(value: u8) -> bool {
+    (value >= 48u8 && value <= 57u8) || (value >= 97u8 && value <= 122u8) || (value >= 65u8 && value <= 90u8) || value == 95u8
+}
+
+fn gf_mini_model_id(caps: GitFlowAgentCaps) -> str {
+    for model in caps.models {
+        if gf_has_mini_word(model.id) || (!model.label.is_empty() && gf_has_mini_word(model.label)) {
+            return model.id.clone()
+        }
+    }
+    ""
+}
+
+/// Resolve one task config (model and effort) against an agent's advertised
+/// capabilities and optional registered defaults. `fallback_ids` are checked
+/// in order before the registered default model; a missing model falls back
+/// to the agent's first advertised model.
+priv fn gf_efforts_for(caps: GitFlowAgentCaps, model: str) -> Vec<str> {
+    for pair in caps.model_efforts {
+        if pair.model == model { return pair.efforts.clone() }
+    }
+    caps.efforts.clone()
+}
+
+pub fn git_flow_task_config(
+    agent: Option<Agent>,
+    model: str,
+    effort: str,
+    defaults: Option<GitFlowTaskDefaults>,
+    fallback_ids: Vec<str>,
+) -> GitFlowTaskConfig {
+    let .Some(selected_agent) = agent else { return GitFlowTaskConfig {} }
+    let caps = gf_agent_caps(selected_agent)
+    let pick = GitFlowTaskConfig {}
+    let model_found = false
+    if gf_caps_has_model(caps, model) {
+        pick.model = model.clone()
+        model_found = true
+    }
+    if !model_found {
+        for id in fallback_ids {
+            if gf_caps_has_model(caps, id) {
+                pick.model = id.clone()
+                model_found = true
+                break
+            }
+        }
+    }
+    if !model_found && defaults is .Some(found) {
+        if gf_caps_has_model(caps, found.model) {
+            pick.model = found.model.clone()
+            model_found = true
+        }
+    }
+    if !model_found && !caps.models.is_empty() { pick.model = caps.models[0].id.clone() }
+    pick.available_efforts = gf_efforts_for(caps, pick.model)
+    if pick.available_efforts.is_empty() {
+        pick.effort = ""
+        return move pick
+    }
+    if pick.available_efforts.contains(effort) {
+        pick.effort = effort.clone()
+        return move pick
+    }
+    let selected = false
+    if defaults is .Some(found) {
+        if !found.effort.is_empty() && pick.available_efforts.contains(found.effort) {
+            pick.effort = found.effort.clone()
+            selected = true
+        }
+    }
+    if !selected && !caps.default_effort.is_empty() && pick.available_efforts.contains(caps.default_effort) {
+        pick.effort = caps.default_effort.clone()
+        selected = true
+    }
+    if !selected { pick.effort = pick.available_efforts[0].clone() }
+    move pick
+}

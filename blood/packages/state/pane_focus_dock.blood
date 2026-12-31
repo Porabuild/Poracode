@@ -1,0 +1,453 @@
+// Right-panel tab, split and bottom-dock actions plus the related terminal,
+// subagent and unloaded-thread reconciliation. Pure reducer helpers: host
+// terminal state is an explicit mirrored value, never spawned here.
+namespace state
+
+pub struct PaneFocusActionScope {
+    pub project_id: str = ""
+    pub project_name: str = ""
+    pub worktree_path: Option<str> = .None
+    pub root_label: str = ""
+    pub thread_id: Option<str> = .None
+}
+
+pub struct PaneFocusActionEnv {
+    pub git_review_mode: PaneFocusGitReviewMode = .Panel
+    pub terminal_position: PaneFocusTerminalPosition = .Bottom
+    pub focus: PaneFocusFocus = PaneFocusFocus {
+        key: "", is_draft: false, thread_id: .None, project_id: .None, followable: true
+    }
+    pub side_chat_thread_id: Option<str> = .None
+    pub scope: PaneFocusActionScope = PaneFocusActionScope {}
+}
+
+pub fn pane_focus_bottom_docked(s: PaneFocusPanelState, tab: PaneFocusTab, terminal_position: PaneFocusTerminalPosition) -> bool {
+    if terminal_position != .Bottom { return false }
+    (s.bottom_panel_docks.left is .Some(left) && left == tab) ||
+        (s.bottom_panel_docks.right is .Some(right) && right == tab)
+}
+
+/// Close all right-panel content through the action wrapper: when no bottom
+/// row exists (terminal on the right), stale bottom dock slots are cleared first.
+pub fn pane_focus_close_all_panels_with(terminal_position: PaneFocusTerminalPosition, mut panel: PaneFocusPanelState) -> bool {
+    let changed = false
+    if terminal_position != .Bottom {
+        if pane_focus_clear_bottom_panel_docks(mut panel) { changed = true }
+    }
+    if pane_focus_close_all_panels(mut panel) { changed = true }
+    changed
+}
+
+pub fn pane_focus_undock_panel_tab(mut panel: PaneFocusPanelState, tab: PaneFocusTab) -> bool {
+    let changed = false
+    if panel.right_panel_split is .Some(split) && split.tab == tab {
+        if pane_focus_set_right_panel_split(mut panel, .None) { changed = true }
+    }
+    if pane_focus_clear_bottom_panel_dock_tab(mut panel, tab) { changed = true }
+    changed
+}
+
+pub fn pane_focus_show_files_panel(mut panel: PaneFocusPanelState, scope: PaneFocusActionScope, worktree_path: Option<str>) -> bool {
+    if scope.project_id.is_empty() { return false }
+    let changed = false
+    let context = PaneFocusFilesPanelContext {
+        project_id: scope.project_id.clone(), project_name: scope.project_name.clone(),
+        worktree_path: worktree_path.clone(), root_label: scope.root_label.clone()
+    }
+    if pane_focus_set_files_panel_context(mut panel, .Some(context)) { changed = true }
+    if pane_focus_set_right_panel_tab(mut panel, .Files) { changed = true }
+    changed
+}
+
+pub fn pane_focus_show_git_review_panel(mut panel: PaneFocusPanelState, terminal: PaneFocusTerminalScope, scope: PaneFocusActionScope, worktree_path: Option<str>, origin_composer_id: Option<str>, env: PaneFocusActionEnv) -> bool {
+    if scope.project_id.is_empty() { return false }
+    let changed = false
+    let context = PaneFocusGitReviewContext {
+        project_id: scope.project_id.clone(), worktree_path: worktree_path.clone(),
+        origin_composer_id: origin_composer_id.clone()
+    }
+    if pane_focus_set_git_review_context(mut panel, .Some(context)) { changed = true }
+    if pane_focus_set_git_review_as_panel(mut panel, true) { changed = true }
+    if pane_focus_set_git_overlay_open(mut panel, false) { changed = true }
+    if pane_focus_set_right_panel_tab(mut panel, .Git) { changed = true }
+    if pane_focus_reveal_right_panel_tab(mut panel, env.focus, .Git, terminal, env.side_chat_thread_id, env.terminal_position) { changed = true }
+    changed
+}
+
+pub fn pane_focus_open_git_review(mut panel: PaneFocusPanelState, mut terminal: PaneFocusTerminalScope, scope: PaneFocusActionScope, worktree_path: Option<str>, origin_composer_id: Option<str>, env: PaneFocusActionEnv) -> bool {
+    if scope.project_id.is_empty() { return false }
+    if panel.compact_layout {
+        let changed = pane_focus_show_git_review_panel(mut panel, terminal, scope, worktree_path, origin_composer_id, env)
+        if pane_focus_open_mobile_utility_page(mut panel, .Workspace) { return true }
+        return changed
+    }
+    let mode = env.git_review_mode
+    let git_panel_open = panel.git_review_context.is_some() && panel.git_review_as_panel
+    let same_context = if panel.git_review_context is .Some(ctx) {
+        git_panel_open && ctx.project_id == scope.project_id && pane_focus_opt_str_equal(ctx.worktree_path, worktree_path)
+    } else { false }
+    if mode == .Panel && same_context && panel.right_panel_tab == .Git &&
+        !pane_focus_bottom_docked(panel, .Git, env.terminal_position) &&
+        !pane_focus_is_right_panel_hidden_for_focus(panel, env.focus, terminal, env.side_chat_thread_id, env.terminal_position) {
+        return pane_focus_close_all_panels_with(env.terminal_position, mut panel)
+    }
+    let changed = false
+    let context = PaneFocusGitReviewContext {
+        project_id: scope.project_id.clone(), worktree_path: worktree_path.clone(),
+        origin_composer_id: origin_composer_id.clone()
+    }
+    if pane_focus_set_git_review_context(mut panel, .Some(context)) { changed = true }
+    if mode == .Panel {
+        if pane_focus_undock_panel_tab(mut panel, .Git) { changed = true }
+        if pane_focus_set_git_review_as_panel(mut panel, true) { changed = true }
+        if pane_focus_set_right_panel_tab(mut panel, .Git) { changed = true }
+        if pane_focus_reveal_right_panel_tab(mut panel, env.focus, .Git, terminal, env.side_chat_thread_id, env.terminal_position) { changed = true }
+    } else {
+        if pane_focus_set_git_review_as_panel(mut panel, false) { changed = true }
+        if pane_focus_set_git_overlay_open(mut panel, true) { changed = true }
+    }
+    changed
+}
+
+pub fn pane_focus_show_git_review_page(mut panel: PaneFocusPanelState, terminal: PaneFocusTerminalScope, scope: PaneFocusActionScope, worktree_path: Option<str>, origin_composer_id: Option<str>, env: PaneFocusActionEnv) -> bool {
+    if scope.project_id.is_empty() { return false }
+    if panel.compact_layout {
+        let changed = pane_focus_show_git_review_panel(mut panel, terminal, scope, worktree_path, origin_composer_id, env)
+        if pane_focus_open_mobile_utility_page(mut panel, .Workspace) { return true }
+        return changed
+    }
+    let changed = false
+    let context = PaneFocusGitReviewContext {
+        project_id: scope.project_id.clone(), worktree_path: worktree_path.clone(),
+        origin_composer_id: origin_composer_id.clone()
+    }
+    if pane_focus_set_git_review_context(mut panel, .Some(context)) { changed = true }
+    if pane_focus_set_git_review_as_panel(mut panel, false) { changed = true }
+    if pane_focus_set_git_overlay_open(mut panel, true) { changed = true }
+    changed
+}
+
+pub fn pane_focus_open_git_review_for_worktree(mut panel: PaneFocusPanelState, terminal: PaneFocusTerminalScope, project_id: str, worktree_path: str, env: PaneFocusActionEnv) -> bool {
+    let changed = false
+    let context = PaneFocusGitReviewContext { project_id: project_id.clone(), worktree_path: .Some(worktree_path.clone()) }
+    if pane_focus_set_git_review_context(mut panel, .Some(context)) { changed = true }
+    if env.git_review_mode == .Panel {
+        if pane_focus_set_git_review_as_panel(mut panel, true) { changed = true }
+        if pane_focus_reveal_right_panel_tab(mut panel, env.focus, .Git, terminal, env.side_chat_thread_id, env.terminal_position) { changed = true }
+    } else {
+        if pane_focus_set_git_overlay_open(mut panel, true) { changed = true }
+    }
+    changed
+}
+
+pub fn pane_focus_open_git_overlay(mut panel: PaneFocusPanelState) -> bool {
+    pane_focus_set_git_overlay_open(mut panel, true)
+}
+
+fn pane_focus_files_context_matches(ctx: PaneFocusFilesPanelContext, project_id: str, worktree_path: Option<str>) -> bool {
+    ctx.project_id == project_id && pane_focus_opt_str_equal(ctx.worktree_path, worktree_path)
+}
+
+pub fn pane_focus_open_files_panel(mut panel: PaneFocusPanelState, terminal: PaneFocusTerminalScope, scope: PaneFocusActionScope, worktree_path: Option<str>, env: PaneFocusActionEnv) -> bool {
+    if scope.project_id.is_empty() { return false }
+    let context = PaneFocusFilesPanelContext {
+        project_id: scope.project_id.clone(), project_name: scope.project_name.clone(),
+        worktree_path: worktree_path.clone(), root_label: scope.root_label.clone()
+    }
+    let same_context = if panel.files_panel_context is .Some(current) {
+        pane_focus_files_context_matches(current, scope.project_id, worktree_path)
+    } else { false }
+    if panel.compact_layout {
+        let changed = false
+        if pane_focus_set_files_panel_context(mut panel, .Some(context)) { changed = true }
+        if pane_focus_set_right_panel_tab(mut panel, .Files) { changed = true }
+        if pane_focus_open_mobile_utility_page(mut panel, .Workspace) { changed = true }
+        return changed
+    }
+    if same_context && panel.files_panel_context.is_some() && panel.right_panel_tab == .Files &&
+        !pane_focus_bottom_docked(panel, .Files, env.terminal_position) &&
+        !pane_focus_is_right_panel_hidden_for_focus(panel, env.focus, terminal, env.side_chat_thread_id, env.terminal_position) {
+        return pane_focus_close_all_panels_with(env.terminal_position, mut panel)
+    }
+    let changed = false
+    if pane_focus_undock_panel_tab(mut panel, .Files) { changed = true }
+    if pane_focus_set_files_panel_context(mut panel, .Some(context)) { changed = true }
+    if pane_focus_set_right_panel_tab(mut panel, .Files) { changed = true }
+    if pane_focus_reveal_right_panel_tab(mut panel, env.focus, .Files, terminal, env.side_chat_thread_id, env.terminal_position) { changed = true }
+    changed
+}
+
+pub fn pane_focus_apply_terminal_panel(mut panel: PaneFocusPanelState, mut terminal: PaneFocusTerminalScope, env: PaneFocusActionEnv, project_id: str, worktree_path: Option<str>, toggle_close_if_active: bool) -> bool {
+    if project_id.is_empty() { return false }
+    let compact = panel.compact_layout
+    let is_bottom = env.terminal_position == .Bottom
+    if toggle_close_if_active {
+        let same_worktree = pane_focus_opt_str_equal(terminal.active_worktree_path, worktree_path)
+        let is_same_terminal = terminal.is_open && terminal.source == .Project &&
+            (terminal.active_project_id is .Some(active) && active == project_id) && same_worktree
+        let terminal_visible = if compact {
+            panel.mobile_utility_page is .Some(page) && page == .Terminal
+        } else {
+            is_bottom || (panel.right_panel_tab == .Terminal &&
+                !pane_focus_is_right_panel_hidden_for_focus(panel, env.focus, terminal, env.side_chat_thread_id, env.terminal_position))
+        }
+        if is_same_terminal && terminal_visible {
+            if compact { pane_focus_close_mobile_utility_page(mut panel) }
+            else if !is_bottom { let _ = pane_focus_close_all_panels_with(env.terminal_position, mut panel) }
+            terminal.close_panel()
+            return true
+        }
+    }
+    let changed = false
+    if worktree_path is .Some(path) { terminal.open_worktree(project_id, path) }
+    else { terminal.open_project(project_id) }
+    changed = true
+    if compact {
+        if pane_focus_open_mobile_utility_page(mut panel, .Terminal) { }
+    } else if !is_bottom {
+        if pane_focus_set_right_panel_tab(mut panel, .Terminal) { }
+    }
+    if pane_focus_reveal_right_panel_tab(mut panel, env.focus, .Terminal, terminal, env.side_chat_thread_id, env.terminal_position) { }
+    changed
+}
+
+pub fn pane_focus_open_worktree_terminal(mut panel: PaneFocusPanelState, mut terminal: PaneFocusTerminalScope, env: PaneFocusActionEnv, project_id: str, worktree_path: str) -> bool {
+    pane_focus_apply_terminal_panel(mut panel, mut terminal, env, project_id, .Some(worktree_path.clone()), true)
+}
+
+pub fn pane_focus_toggle_global_terminal(mut panel: PaneFocusPanelState, mut terminal: PaneFocusTerminalScope, env: PaneFocusActionEnv) -> bool {
+    let is_bottom = env.terminal_position == .Bottom
+    if terminal.is_open && terminal.source == .Global {
+        let split_terminal_visible = panel.right_panel_split is .Some(split) && split.tab == .Terminal &&
+            !pane_focus_is_right_panel_hidden_for_focus(panel, env.focus, terminal, env.side_chat_thread_id, env.terminal_position)
+        if is_bottom || panel.right_panel_tab == .Terminal || split_terminal_visible {
+            if !is_bottom {
+                if panel.right_panel_split is .Some(split) && split.tab == .Terminal {
+                    let _ = pane_focus_set_right_panel_split(mut panel, .None)
+                } else if panel.right_panel_tab == .Terminal {
+                    if panel.right_panel_split is .Some(split) {
+                        let previous_tab = split.tab
+                        let _ = pane_focus_set_right_panel_tab(mut panel, previous_tab)
+                        let _ = pane_focus_set_right_panel_split(mut panel, .None)
+                    } else {
+                        let _ = pane_focus_close_all_panels_with(env.terminal_position, mut panel)
+                    }
+                }
+            }
+            terminal.close_panel()
+            return true
+        }
+    }
+    terminal.open_global()
+    if !is_bottom {
+        let _ = pane_focus_set_right_panel_tab(mut panel, .Terminal)
+    }
+    true
+}
+
+pub fn pane_focus_ensure_panel_tab_content(mut panel: PaneFocusPanelState, mut terminal: PaneFocusTerminalScope, tab: PaneFocusTab, env: PaneFocusActionEnv) -> bool {
+    match tab {
+        .Usage => return pane_focus_set_usage_panel_open(mut panel, true),
+        .Notes => return pane_focus_set_notes_panel_open(mut panel, true),
+        .Browser => return pane_focus_set_browser_panel_open(mut panel, true),
+        .Git => {
+            let has_local = panel.git_review_context.is_some() &&
+                !pane_focus_is_panel_tab_foreign(panel, env.focus, terminal, env.side_chat_thread_id, env.terminal_position, .Git)
+            if has_local {
+                let changed = false
+                if pane_focus_set_git_review_as_panel(mut panel, true) { changed = true }
+                if pane_focus_set_git_overlay_open(mut panel, false) { changed = true }
+                return changed
+            }
+            if env.scope.project_id.is_empty() { return false }
+            let previous_tab = panel.right_panel_tab
+            let changed = pane_focus_show_git_review_panel(mut panel, terminal, env.scope, env.scope.worktree_path, env.scope.thread_id, env)
+            if pane_focus_set_right_panel_tab(mut panel, previous_tab) { changed = true }
+            return changed
+        }
+        .Files => {
+            let has_local = panel.files_panel_context.is_some() &&
+                !pane_focus_is_panel_tab_foreign(panel, env.focus, terminal, env.side_chat_thread_id, env.terminal_position, .Files)
+            if has_local { return false }
+            if env.scope.project_id.is_empty() { return false }
+            let previous_tab = panel.right_panel_tab
+            let changed = pane_focus_show_files_panel(mut panel, env.scope, env.scope.worktree_path)
+            if pane_focus_reveal_right_panel_tab(mut panel, env.focus, .Files, terminal, env.side_chat_thread_id, env.terminal_position) { }
+            if pane_focus_set_right_panel_tab(mut panel, previous_tab) { }
+            return changed
+        }
+        .Terminal => {
+            let has_local = terminal.is_open &&
+                !pane_focus_is_panel_tab_foreign(panel, env.focus, terminal, env.side_chat_thread_id, env.terminal_position, .Terminal)
+            if has_local { return false }
+            if env.scope.project_id.is_empty() { return false }
+            let previous_tab = panel.right_panel_tab
+            if env.scope.worktree_path is .Some(path) { terminal.open_worktree(env.scope.project_id, path) }
+            else { terminal.open_project(env.scope.project_id) }
+            if panel.compact_layout { pane_focus_open_mobile_utility_page(mut panel, .Terminal) }
+            else if env.terminal_position != .Bottom { pane_focus_set_right_panel_tab(mut panel, .Terminal) }
+            pane_focus_reveal_right_panel_tab(mut panel, env.focus, .Terminal, terminal, env.side_chat_thread_id, env.terminal_position)
+            pane_focus_set_right_panel_tab(mut panel, previous_tab)
+            true
+        }
+        _ => false
+    }
+}
+
+/// Apply a dragged panel-tab drop. Dockable tabs only; moving into a bottom
+/// slot opens content without stealing the active tab and closes the terminal
+/// only when the opposite slot is already filled.
+pub fn pane_focus_dock_panel_tab(mut panel: PaneFocusPanelState, mut terminal: PaneFocusTerminalScope, tab: PaneFocusTab, target: PaneFocusDockTarget, env: PaneFocusActionEnv) -> bool {
+    if !tab.dockable() { return false }
+    match target {
+        .BottomPanel { placement } => {
+            if tab == .Terminal { return false }
+            if terminal.is_open {
+                let opposite_occupied = if placement == .Left { panel.bottom_panel_docks.right.is_some() }
+                    else { panel.bottom_panel_docks.left.is_some() }
+                if opposite_occupied { terminal.close_panel() }
+            }
+            let _ = pane_focus_ensure_panel_tab_content(mut panel, mut terminal, tab, env)
+            if panel.right_panel_split is .Some(split) && split.tab == tab {
+                let _ = pane_focus_set_right_panel_split(mut panel, .None)
+            }
+            let _ = pane_focus_set_bottom_panel_dock(mut panel, placement, .Some(tab))
+            true
+        }
+        .RightPanel { placement } => {
+            let _ = pane_focus_ensure_panel_tab_content(mut panel, mut terminal, tab, env)
+            let _ = pane_focus_clear_bottom_panel_dock_tab(mut panel, tab)
+            if panel.right_panel_tab == tab {
+                let _ = pane_focus_set_right_panel_split(mut panel, .None)
+                return true
+            }
+            let _ = pane_focus_set_right_panel_split(mut panel, .Some(PaneFocusRightPanelSplit { tab, placement }))
+            true
+        }
+    }
+}
+
+pub fn pane_focus_open_usage_panel_surface(mut panel: PaneFocusPanelState, toggle: bool, terminal_position: PaneFocusTerminalPosition) -> bool {
+    if panel.compact_layout { return pane_focus_open_mobile_utility_page(mut panel, .Usage) }
+    let changed = false
+    if toggle && panel.usage_panel_open && panel.right_panel_tab == .Usage &&
+        !pane_focus_bottom_docked(panel, .Usage, terminal_position) {
+        if pane_focus_close_all_panels_with(terminal_position, mut panel) { changed = true }
+        return changed
+    }
+    if pane_focus_undock_panel_tab(mut panel, .Usage) { changed = true }
+    if pane_focus_open_usage_panel(mut panel) { changed = true }
+    changed
+}
+
+pub fn pane_focus_open_notes_panel_surface(mut panel: PaneFocusPanelState, terminal_position: PaneFocusTerminalPosition) -> bool {
+    if panel.compact_layout { return pane_focus_open_mobile_utility_page(mut panel, .Notes) }
+    let changed = false
+    if panel.notes_panel_open && panel.right_panel_tab == .Notes &&
+        !pane_focus_bottom_docked(panel, .Notes, terminal_position) {
+        if pane_focus_close_all_panels_with(terminal_position, mut panel) { changed = true }
+        return changed
+    }
+    if pane_focus_undock_panel_tab(mut panel, .Notes) { changed = true }
+    if pane_focus_open_notes_panel(mut panel) { changed = true }
+    changed
+}
+
+pub fn pane_focus_open_ports_panel_surface(mut panel: PaneFocusPanelState, terminal_position: PaneFocusTerminalPosition) -> bool {
+    if panel.compact_layout { return pane_focus_open_mobile_utility_page(mut panel, .Ports) }
+    let changed = false
+    if panel.ports_panel_open && panel.right_panel_tab == .Ports {
+        if pane_focus_close_all_panels_with(terminal_position, mut panel) { changed = true }
+        return changed
+    }
+    if pane_focus_open_ports_panel(mut panel) { changed = true }
+    changed
+}
+
+pub fn pane_focus_toggle_browser_panel_surface(mut panel: PaneFocusPanelState) -> bool {
+    if panel.compact_layout {
+        if panel.mobile_utility_page is .Some(page) && page == .Browser {
+            return pane_focus_close_mobile_utility_page(mut panel)
+        }
+        return pane_focus_open_mobile_utility_page(mut panel, .Browser)
+    }
+    if panel.browser_panel_open && panel.right_panel_tab == .Browser {
+        return pane_focus_set_browser_panel_open(mut panel, false)
+    }
+    let changed = false
+    if pane_focus_undock_panel_tab(mut panel, .Browser) { changed = true }
+    if pane_focus_set_browser_panel_open(mut panel, true) { changed = true }
+    if pane_focus_set_right_panel_tab(mut panel, .Browser) { changed = true }
+    changed
+}
+
+pub fn pane_focus_show_sub_agent_panel(mut panel: PaneFocusPanelState, thread_id: str, parent_item_id: str, project_location: Option<PaneFocusProjectLocation>) -> bool {
+    let context = PaneFocusSubAgentPanelContext {
+        thread_id: thread_id.clone(), parent_item_id: parent_item_id.clone(), project_location: project_location.clone()
+    }
+    if panel.compact_layout {
+        if panel.mobile_utility_page is .Some(page) && page == .Subagent && panel.sub_agent_panel_context.is_some() {
+            return pane_focus_push_sub_agent_panel_context(mut panel, context)
+        }
+        let changed = pane_focus_set_sub_agent_panel_context(mut panel, .Some(context))
+        if pane_focus_open_mobile_utility_page(mut panel, .Subagent) { return true }
+        return changed
+    }
+    let changed = pane_focus_set_sub_agent_panel_context(mut panel, .Some(context))
+    if pane_focus_set_right_panel_tab(mut panel, .Subagent) { return true }
+    changed
+}
+
+pub fn pane_focus_toggle_thread_docks_panel(mut panel: PaneFocusPanelState, focus: PaneFocusThreadDockFocus, thread_id: Option<str>, terminal_position: PaneFocusTerminalPosition) -> bool {
+    if panel.thread_docks_panel_open && panel.right_panel_tab == .Docks {
+        return pane_focus_close_all_panels_with(terminal_position, mut panel)
+    }
+    pane_focus_open_thread_docks_panel(mut panel, .Some(focus), thread_id)
+}
+
+@derive(Copy, Eq)
+pub struct PaneFocusThreadInfoToggle {
+    pub was_focused: bool = false
+    pub was_active: bool = false
+}
+
+pub fn pane_focus_toggle_thread_info_panel(mut panel: PaneFocusPanelState, toggle: PaneFocusThreadInfoToggle, terminal_position: PaneFocusTerminalPosition) -> bool {
+    if toggle.was_focused && toggle.was_active {
+        return pane_focus_close_all_panels_with(terminal_position, mut panel)
+    }
+    pane_focus_open_thread_docks_panel(mut panel, .None, .None)
+}
+
+pub fn pane_focus_set_thread_docks_placement(mut panel: PaneFocusPanelState, to_right_panel: bool) -> bool {
+    if to_right_panel { return pane_focus_open_thread_docks_panel(mut panel, .None, .None) }
+    pane_focus_set_thread_docks_panel_open(mut panel, false)
+}
+
+fn pane_focus_panel_context_matches_thread(project_id: str, worktree_path: Option<str>, ctx_project_id: str, ctx_worktree_path: Option<str>) -> bool {
+    if ctx_project_id != project_id { return false }
+    if pane_focus_worktree_present(worktree_path) { return pane_focus_opt_str_equal(ctx_worktree_path, worktree_path) }
+    ctx_worktree_path.is_none()
+}
+
+/// Close panel-owned content scoped to an unloaded thread. Devices hidden
+/// behind another tab are still matched by the exact thread id, and closing
+/// them does not steal the active tab.
+pub fn pane_focus_close_panels_for_unloaded_thread(mut panel: PaneFocusPanelState, thread_id: str, project_id: str, worktree_path: Option<str>) -> bool {
+    let changed = false
+    if panel.device_workspace_thread_id is .Some(device_thread) && device_thread == thread_id {
+        if pane_focus_set_device_workspace_thread_id(mut panel, .None) { changed = true }
+    }
+    if panel.git_review_context is .Some(ctx) &&
+        pane_focus_panel_context_matches_thread(project_id, worktree_path, ctx.project_id, ctx.worktree_path) {
+        if pane_focus_set_git_overlay_open(mut panel, false) { changed = true }
+        if pane_focus_set_git_review_context(mut panel, .None) { changed = true }
+    }
+    if panel.files_panel_context is .Some(ctx) &&
+        pane_focus_panel_context_matches_thread(project_id, worktree_path, ctx.project_id, ctx.worktree_path) {
+        if pane_focus_set_files_panel_context(mut panel, .None) { changed = true }
+    }
+    if panel.sub_agent_panel_context is .Some(ctx) && ctx.thread_id == thread_id {
+        if pane_focus_set_sub_agent_panel_context(mut panel, .None) { changed = true }
+    }
+    changed
+}

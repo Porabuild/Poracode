@@ -1,0 +1,230 @@
+/// Per-(project, worktree) Git review panel state: drafts, in-flight flags,
+/// the single action-phase slot, and the pending pull stash commit. The store
+/// is in-memory only and keyed so a panel can unmount and later observe results
+/// written by still-running host actions.
+namespace state
+
+/// Provenance of a generated draft, kept beside its text so a later commit or
+/// pull request can be attributed to the agent/model that produced it.
+@derive(Eq)
+pub struct GitFlowDraftMeta {
+    pub text: str = ""
+    pub agent_kind: str = ""
+    pub model: str = ""
+}
+
+/// Automation record returned while creating the newest PR in one panel.
+@derive(Eq)
+pub struct GitFlowCreatedPrWatch {
+    pub pr_number: u64 = 0
+    pub watch_json: str = ""
+}
+
+@derive(Eq)
+pub struct GitFlowPanelState {
+    pub commit_message: str = ""
+    pub merge_message_template: Option<str> = .None
+    pub commit_gen: Option<GitFlowDraftMeta> = .None
+    pub pr_title: str = ""
+    pub pr_body: str = ""
+    pub pr_gen: Option<GitFlowDraftMeta> = .None
+    pub pr_target_branch: Option<str> = .None
+    pub pr_draft_branch: Option<str> = .None
+    pub created_pr_watch: Option<GitFlowCreatedPrWatch> = .None
+    pub is_generating: bool = false
+    pub is_generating_pr: bool = false
+    pub is_committing: bool = false
+    pub is_syncing: bool = false
+    pub is_merging: bool = false
+    pub is_pulling_from_source: bool = false
+    pub is_aborting_merge: bool = false
+    pub is_finishing_merge: bool = false
+    pub is_creating_pr: bool = false
+    pub action_phase: Option<protocol.GitFlowPhase> = .None
+    pub pull_stash_commit: Option<str> = .None
+}
+
+/// Sparse update for one panel. Nullable state uses `Option<Option<T>>` so
+/// `Some(None)` clears a field while `None` leaves it untouched.
+@derive(Eq)
+pub struct GitFlowPanelPatch {
+    pub commit_message: Option<str> = .None
+    pub merge_message_template: Option<Option<str>> = .None
+    pub commit_gen: Option<Option<GitFlowDraftMeta>> = .None
+    pub pr_title: Option<str> = .None
+    pub pr_body: Option<str> = .None
+    pub pr_gen: Option<Option<GitFlowDraftMeta>> = .None
+    pub pr_target_branch: Option<Option<str>> = .None
+    pub pr_draft_branch: Option<Option<str>> = .None
+    pub created_pr_watch: Option<Option<GitFlowCreatedPrWatch>> = .None
+    pub is_generating: Option<bool> = .None
+    pub is_generating_pr: Option<bool> = .None
+    pub is_committing: Option<bool> = .None
+    pub is_syncing: Option<bool> = .None
+    pub is_merging: Option<bool> = .None
+    pub is_pulling_from_source: Option<bool> = .None
+    pub is_aborting_merge: Option<bool> = .None
+    pub is_finishing_merge: Option<bool> = .None
+    pub is_creating_pr: Option<bool> = .None
+    pub action_phase: Option<Option<protocol.GitFlowPhase>> = .None
+    pub pull_stash_commit: Option<Option<str>> = .None
+}
+
+/// Keyed panel store with a global and per-key update revision. No-op patches
+/// return false without rewriting the panel or touching any revision.
+pub struct GitFlowActionStore {
+    pub panels: std.OrderedMap<str, GitFlowPanelState> = std.OrderedMap.new<str, GitFlowPanelState>()
+    pub versions: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    pub revision: u64 = 0
+}
+
+pub fn git_flow_store_new() -> GitFlowActionStore {
+    GitFlowActionStore {}
+}
+
+/// The panel key equals the worktree path when present, otherwise the project
+/// id — the same key used by the review sidebar and writers outside it.
+pub fn git_flow_store_key(project_id: str, worktree_path: Option<str>) -> str {
+    if worktree_path is .Some(path) { return path.clone() }
+    project_id.clone()
+}
+
+/// Current state of one panel, or a stable default when untouched.
+pub fn git_flow_store_get(s: GitFlowActionStore, key: str) -> GitFlowPanelState {
+    if s.panels.get_view(key) is .Some(panel) { return panel.to_owned() }
+    GitFlowPanelState {}
+}
+
+pub fn git_flow_store_has(s: GitFlowActionStore, key: str) -> bool {
+    s.panels.contains(key)
+}
+
+/// Per-key update version; untouched keys report zero.
+pub fn git_flow_store_key_version(s: GitFlowActionStore, key: str) -> u64 {
+    s.versions.get_cloned(key) ?? 0u64
+}
+
+priv fn gf_apply_panel_patch(panel_in: GitFlowPanelState, patch: GitFlowPanelPatch) -> GitFlowPanelState {
+    let panel = panel_in.clone()
+    if patch.commit_message is .Some(value) { panel.commit_message = value.clone() }
+    if patch.merge_message_template is .Some(value) { panel.merge_message_template = value.clone() }
+    if patch.commit_gen is .Some(value) { panel.commit_gen = value.clone() }
+    if patch.pr_title is .Some(value) { panel.pr_title = value.clone() }
+    if patch.pr_body is .Some(value) { panel.pr_body = value.clone() }
+    if patch.pr_gen is .Some(value) { panel.pr_gen = value.clone() }
+    if patch.pr_target_branch is .Some(value) { panel.pr_target_branch = value.clone() }
+    if patch.pr_draft_branch is .Some(value) { panel.pr_draft_branch = value.clone() }
+    if patch.created_pr_watch is .Some(value) { panel.created_pr_watch = value.clone() }
+    if patch.is_generating is .Some(value) { panel.is_generating = value }
+    if patch.is_generating_pr is .Some(value) { panel.is_generating_pr = value }
+    if patch.is_committing is .Some(value) { panel.is_committing = value }
+    if patch.is_syncing is .Some(value) { panel.is_syncing = value }
+    if patch.is_merging is .Some(value) { panel.is_merging = value }
+    if patch.is_pulling_from_source is .Some(value) { panel.is_pulling_from_source = value }
+    if patch.is_aborting_merge is .Some(value) { panel.is_aborting_merge = value }
+    if patch.is_finishing_merge is .Some(value) { panel.is_finishing_merge = value }
+    if patch.is_creating_pr is .Some(value) { panel.is_creating_pr = value }
+    if patch.action_phase is .Some(value) { panel.action_phase = value }
+    if patch.pull_stash_commit is .Some(value) { panel.pull_stash_commit = value.clone() }
+    move panel
+}
+
+/// Merge `patch` into `key`'s panel. Writes with no changed field are skipped,
+/// preserving the state revision and every other key.
+pub fn git_flow_store_patch(mut s: GitFlowActionStore, key: str, patch: GitFlowPanelPatch) -> bool {
+    if key.is_empty() { return false }
+    let current = git_flow_store_get(s, key)
+    let next = gf_apply_panel_patch(current, patch)
+    if next == current { return false }
+    let version = git_flow_store_key_version(s, key) + 1
+    s.panels.insert(key.clone(), move next)
+    s.versions.insert(key.clone(), version)
+    s.revision += 1
+    true
+}
+
+/// Claim the panel's single tracked-action slot. Returns false while another
+/// tracked action owns it.
+pub fn git_flow_store_begin_action_phase(mut s: GitFlowActionStore, key: str, phase: protocol.GitFlowPhase) -> bool {
+    let current = git_flow_store_get(s, key)
+    if current.action_phase.is_some() { return false }
+    let _ = git_flow_store_patch(mut s, key, GitFlowPanelPatch { action_phase: .Some(.Some(phase)) })
+    true
+}
+
+/// Advance the phase only while the caller still owns the expected step.
+pub fn git_flow_store_transition_action_phase(
+    mut s: GitFlowActionStore,
+    key: str,
+    from: protocol.GitFlowPhase,
+    to: protocol.GitFlowPhase,
+) -> bool {
+    let current = git_flow_store_get(s, key)
+    if current.action_phase != .Some(from) { return false }
+    let _ = git_flow_store_patch(mut s, key, GitFlowPanelPatch { action_phase: .Some(.Some(to)) })
+    true
+}
+
+/// Release the phase slot only while the caller still owns that step.
+pub fn git_flow_store_clear_action_phase(mut s: GitFlowActionStore, key: str, phase: protocol.GitFlowPhase) -> bool {
+    let current = git_flow_store_get(s, key)
+    if current.action_phase != .Some(phase) { return false }
+    let _ = git_flow_store_patch(mut s, key, GitFlowPanelPatch { action_phase: .Some(.None) })
+    true
+}
+
+pub fn git_flow_store_reset(mut s: GitFlowActionStore) {
+    s.panels = std.OrderedMap.new<str, GitFlowPanelState>()
+    s.versions = std.OrderedMap.new<str, u64>()
+    s.revision += 1
+}
+
+/// Mirror the panel effect of a status update carrying a merge message.
+/// `None` means no status arrived yet and leaves the draft untouched. A new
+/// template replaces an empty draft or the previous automatically filled one.
+pub fn git_flow_store_sync_merge_message(
+    mut s: GitFlowActionStore,
+    key: str,
+    merge_message: Option<str>,
+) -> bool {
+    let .Some(raw) = merge_message else { return false }
+    let template: Option<str> = if raw.is_empty() { .None } else { .Some(raw.clone()) }
+    let current = git_flow_store_get(s, key)
+    if current.merge_message_template == template { return false }
+    let patch = GitFlowPanelPatch { merge_message_template: .Some(template.clone()) }
+    if template is .Some(text) {
+        let previous = current.merge_message_template ?? ""
+        if current.commit_message.is_empty() || current.commit_message == previous {
+            patch.commit_message = .Some(text.clone())
+            patch.commit_gen = .Some(.None)
+        }
+    }
+    git_flow_store_patch(mut s, key, patch)
+}
+
+/// Mirror the panel effect of the effective branch changing. The first
+/// observed branch records its ownership without clearing the draft; moving
+/// to a different branch drops the pull request draft fields.
+pub fn git_flow_store_sync_branch(
+    mut s: GitFlowActionStore,
+    key: str,
+    effective_branch: Option<str>,
+) -> bool {
+    let .Some(branch) = effective_branch else { return false }
+    if branch.is_empty() { return false }
+    let current = git_flow_store_get(s, key)
+    if current.pr_draft_branch == .Some(branch.clone()) { return false }
+    let clear = if current.pr_draft_branch is .Some(previous) {
+        !previous.is_empty()
+    } else {
+        false
+    }
+    let patch = GitFlowPanelPatch { pr_draft_branch: .Some(.Some(branch.clone())) }
+    if clear {
+        patch.pr_title = .Some("")
+        patch.pr_body = .Some("")
+        patch.pr_gen = .Some(.None)
+        patch.pr_target_branch = .Some(.None)
+    }
+    git_flow_store_patch(mut s, key, patch)
+}

@@ -1,0 +1,349 @@
+namespace state
+
+/// Zoom, pan, wheel settle and native gesture state of the image stage.
+/// `pointer_active`, `gesture_active` and `wheel_active` independently own the
+/// compositor layer promotion, so one input source finishing never ends
+/// another in-flight gesture.
+pub struct ImageMotionZoom {
+    pub canvas: CanvasZoomState = CanvasZoomState {}
+    pub pointer_active: bool = false
+    pub gesture_active: bool = false
+    pub wheel_active: bool = false
+    pub wheel_token: u64 = 0
+    pub wheel_deadline_ms: f64 = 0.0
+    pub native_scale: Option<f64> = .None
+    pub render_revision: u64 = 0
+}
+
+/// Initial zoom state: fitted image, base ceiling, no gesture in flight.
+pub fn image_motion_zoom_initial() -> ImageMotionZoom {
+    ImageMotionZoom {}
+}
+
+/// True while any pointer, gesture or wheel input owns the stage layer.
+pub fn image_motion_zoom_interacting(zoom: ImageMotionZoom) -> bool {
+    zoom.pointer_active || zoom.gesture_active || zoom.wheel_active
+}
+
+/// Rounded zoom percentage shown beside the toolbar controls.
+pub fn image_motion_zoom_percent(zoom: ImageMotionZoom) -> u64 {
+    std.f64.floor(zoom.canvas.scale * zoom.canvas.fit * 100.0 + 0.5).to_u64()
+}
+
+/// Whether zoom-in can still increase the scale toward the measured ceiling.
+pub fn image_motion_zoom_in_available(zoom: ImageMotionZoom) -> bool {
+    zoom.canvas.scale < zoom.canvas.max_scale
+}
+
+/// Whether zoom-out can step back toward the fitted scale.
+pub fn image_motion_zoom_out_available(zoom: ImageMotionZoom) -> bool {
+    zoom.canvas.scale > MIN_SCALE
+}
+
+priv fn image_motion_zoom_clamp_pan(
+    pan: CanvasPoint,
+    scale: f64,
+    stage_width: f64,
+    stage_height: f64,
+    image: Option<CanvasImageMetrics>,
+) -> CanvasPoint {
+    if scale <= MIN_SCALE { return CanvasPoint {} }
+    let .Some(metrics) = image else { return CanvasPoint {} }
+    canvas_zoom_clamp_pan(
+        pan,
+        scale,
+        stage_width,
+        stage_height,
+        metrics.layout_width,
+        metrics.layout_height,
+    )
+}
+
+priv fn image_motion_zoom_zoomed_canvas(
+    previous: CanvasZoomState,
+    requested_scale: f64,
+    old_anchor: CanvasPoint,
+    new_anchor: CanvasPoint,
+    animate: bool,
+    stage_width: f64,
+    stage_height: f64,
+    image: Option<CanvasImageMetrics>,
+) -> CanvasZoomState {
+    let image_width = 0.0
+    let image_height = 0.0
+    if image is .Some(metrics) {
+        image_width = metrics.layout_width
+        image_height = metrics.layout_height
+    }
+    canvas_zoomed_state(
+        previous,
+        requested_scale,
+        old_anchor,
+        new_anchor,
+        animate,
+        stage_width,
+        stage_height,
+        image_width,
+        image_height,
+    )
+}
+
+/// Applies an already-validated zoom multiplier around one stage anchor. A
+/// non-finite, non-positive or identity factor leaves the zoom untouched.
+pub fn image_motion_zoom_apply_factor(
+    mut zoom: ImageMotionZoom,
+    factor: f64,
+    anchor: CanvasPoint,
+    stage_width: f64,
+    stage_height: f64,
+    image: Option<CanvasImageMetrics>,
+) -> bool {
+    if !factor.is_finite() || factor <= 0.0 || factor == 1.0 { return false }
+    let next = image_motion_zoom_zoomed_canvas(
+        zoom.canvas,
+        zoom.canvas.scale * factor,
+        anchor,
+        anchor,
+        false,
+        stage_width,
+        stage_height,
+        image,
+    )
+    zoom.canvas = next
+    zoom.render_revision += 1
+    true
+}
+
+/// Zooms so `old_anchor` lands on `new_anchor`, clamped to the measured ceiling
+/// and pan bounds. Used by wheel, pinch and double-click zoom.
+pub fn image_motion_zoom_apply_zoomed(
+    mut zoom: ImageMotionZoom,
+    requested_scale: f64,
+    old_anchor: CanvasPoint,
+    new_anchor: CanvasPoint,
+    animate: bool,
+    stage_width: f64,
+    stage_height: f64,
+    image: Option<CanvasImageMetrics>,
+) -> bool {
+    let next = image_motion_zoom_zoomed_canvas(
+        zoom.canvas,
+        requested_scale,
+        old_anchor,
+        new_anchor,
+        animate,
+        stage_width,
+        stage_height,
+        image,
+    )
+    zoom.canvas = next
+    zoom.render_revision += 1
+    true
+}
+
+/// Pans by a pointer delta, clamped to the zoomed image's overflow. Panning is
+/// always immediate (no CSS transition).
+pub fn image_motion_zoom_apply_pan(
+    mut zoom: ImageMotionZoom,
+    delta_x: f64,
+    delta_y: f64,
+    stage_width: f64,
+    stage_height: f64,
+    image: Option<CanvasImageMetrics>,
+) -> bool {
+    let previous = zoom.canvas.pan
+    let requested = CanvasPoint { x: previous.x + delta_x, y: previous.y + delta_y }
+    let pan = image_motion_zoom_clamp_pan(
+        requested,
+        zoom.canvas.scale,
+        stage_width,
+        stage_height,
+        image,
+    )
+    zoom.canvas.pan = pan
+    zoom.canvas.animate = false
+    zoom.render_revision += 1
+    true
+}
+
+/// Steps the toolbar zoom-in ladder, stopping at a fit-derived pixel scale or
+/// the measured ceiling, and clamps the existing pan into the new bounds.
+pub fn image_motion_zoom_apply_in(
+    mut zoom: ImageMotionZoom,
+    stage_width: f64,
+    stage_height: f64,
+    image: Option<CanvasImageMetrics>,
+) {
+    let previous = zoom.canvas
+    let scale = canvas_zoom_in_scale(previous.scale, previous.max_scale, previous.fit)
+    let pan = image_motion_zoom_clamp_pan(
+        previous.pan,
+        scale,
+        stage_width,
+        stage_height,
+        image,
+    )
+    zoom.canvas = CanvasZoomState {
+        fit: previous.fit,
+        scale,
+        pan,
+        animate: true,
+        max_scale: previous.max_scale,
+    }
+    zoom.render_revision += 1
+}
+
+/// Steps the toolbar zoom-out ladder toward the fitted scale and clamps the pan.
+pub fn image_motion_zoom_apply_out(
+    mut zoom: ImageMotionZoom,
+    stage_width: f64,
+    stage_height: f64,
+    image: Option<CanvasImageMetrics>,
+) {
+    let previous = zoom.canvas
+    let scale = canvas_zoom_out_scale(previous.scale, previous.max_scale, previous.fit)
+    let pan = image_motion_zoom_clamp_pan(
+        previous.pan,
+        scale,
+        stage_width,
+        stage_height,
+        image,
+    )
+    zoom.canvas = CanvasZoomState {
+        fit: previous.fit,
+        scale,
+        pan,
+        animate: true,
+        max_scale: previous.max_scale,
+    }
+    zoom.render_revision += 1
+}
+
+/// Re-measures the ceiling and fit from the current layout. With
+/// `preserve_pixels` the chosen pixel scale survives a resize; an unchanged
+/// measurement returns false and leaves the state untouched.
+pub fn image_motion_zoom_measure(
+    mut zoom: ImageMotionZoom,
+    stage_width: f64,
+    stage_height: f64,
+    image: Option<CanvasImageMetrics>,
+    preserve_pixels: bool,
+) -> bool {
+    let next = canvas_measured_zoom_state(
+        zoom.canvas,
+        stage_width,
+        stage_height,
+        image,
+        preserve_pixels,
+    )
+    if next == zoom.canvas { return false }
+    zoom.canvas = next
+    zoom.render_revision += 1
+    true
+}
+
+/// Anchored double click: fit to 2x at the pointer, or back to fit from any
+/// zoomed scale. Fit and the measured ceiling survive the round trip.
+pub fn image_motion_zoom_apply_double_click(
+    mut zoom: ImageMotionZoom,
+    client_x: f64,
+    client_y: f64,
+    stage: ImageMotionStageRect,
+    image: Option<CanvasImageMetrics>,
+) {
+    let previous = zoom.canvas
+    if previous.scale > MIN_SCALE {
+        zoom.canvas = CanvasZoomState {
+            fit: previous.fit,
+            scale: MIN_SCALE,
+            pan: CanvasPoint {},
+            animate: true,
+            max_scale: previous.max_scale,
+        }
+    } else {
+        let anchor = image_motion_stage_anchor(stage, client_x, client_y)
+        zoom.canvas = image_motion_zoom_zoomed_canvas(
+            previous,
+            IMAGE_MOTION_DOUBLE_CLICK_SCALE,
+            anchor,
+            anchor,
+            true,
+            stage.width,
+            stage.height,
+            image,
+        )
+    }
+    zoom.render_revision += 1
+}
+
+/// Resets zoom and pan to fit while keeping the measured ceiling, and ends
+/// gesture, wheel and native-gesture ownership.
+pub fn image_motion_zoom_apply_reset(mut zoom: ImageMotionZoom) {
+    let max_scale = zoom.canvas.max_scale
+    zoom.canvas = CanvasZoomState {
+        fit: 1.0,
+        scale: MIN_SCALE,
+        pan: CanvasPoint {},
+        animate: true,
+        max_scale,
+    }
+    zoom.gesture_active = false
+    zoom.wheel_active = false
+    zoom.wheel_token += 1
+    zoom.wheel_deadline_ms = 0.0
+    zoom.native_scale = .None
+    zoom.render_revision += 1
+}
+
+/// Ctrl-wheel zoom. Plain wheel events are left to the page; while a native
+/// WebKit gesture owns the pinch, ctrl-wheel is prevented but not applied.
+pub fn image_motion_zoom_apply_wheel(
+    mut zoom: ImageMotionZoom,
+    ctrl_key: bool,
+    delta_y: f64,
+    delta_mode: u64,
+    client_x: f64,
+    client_y: f64,
+    stage: ImageMotionStageRect,
+    image: Option<CanvasImageMetrics>,
+    now_ms: f64,
+) -> ImageMotionWheelOutcome {
+    if !ctrl_key { return ImageMotionWheelOutcome {} }
+    if zoom.native_scale.is_some() {
+        return ImageMotionWheelOutcome { prevented: true }
+    }
+    let .Some(delta) = image_motion_wheel_delta(delta_y, delta_mode, stage.height) else {
+        return ImageMotionWheelOutcome { prevented: true }
+    }
+    let was_wheel = zoom.wheel_active
+    zoom.wheel_active = true
+    zoom.wheel_token += 1
+    zoom.wheel_deadline_ms = now_ms + IMAGE_MOTION_WHEEL_SETTLE_MS
+    if !was_wheel { zoom.render_revision += 1 }
+    let factor = image_motion_wheel_factor(delta)
+    let anchor = image_motion_stage_anchor(stage, client_x, client_y)
+    let applied = image_motion_zoom_apply_factor(
+        mut zoom,
+        factor,
+        anchor,
+        stage.width,
+        stage.height,
+        image,
+    )
+    ImageMotionWheelOutcome { prevented: true, applied, interacted: true }
+}
+
+/// Releases the wheel layer promotion once the quiet period has elapsed. A
+/// stale token or an early tick leaves the active wheel gesture alone.
+pub fn image_motion_zoom_wheel_timeout(
+    mut zoom: ImageMotionZoom,
+    token: u64,
+    now_ms: f64,
+) -> bool {
+    if !zoom.wheel_active { return false }
+    if token != zoom.wheel_token { return false }
+    if !(now_ms >= zoom.wheel_deadline_ms) { return false }
+    zoom.wheel_active = false
+    zoom.render_revision += 1
+    true
+}

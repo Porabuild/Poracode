@@ -1,0 +1,140 @@
+namespace protocol
+
+// ---- Reaction policy ----
+
+/// Host reaction names in display order. Unknown host names are skipped when
+/// rendering chips and when listing the add-reaction choices.
+pub fn pr_activity_reaction_contents() -> Vec<str> {
+    let names: Vec<str> = ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"]
+    move names
+}
+
+/// Whether a host reaction name is one this client renders.
+pub fn pr_activity_reaction_supported(content: str) -> bool {
+    match content {
+        "+1" | "-1" | "laugh" | "hooray" | "confused" | "heart" | "rocket" | "eyes" => true
+        _ => false
+    }
+}
+
+/// Accessible display label for a supported reaction name.
+pub fn pr_activity_reaction_label(content: str) -> str {
+    match content {
+        "+1" => "Thumbs up"
+        "-1" => "Thumbs down"
+        "laugh" => "Laugh"
+        "hooray" => "Hooray"
+        "confused" => "Confused"
+        "heart" => "Heart"
+        "rocket" => "Rocket"
+        "eyes" => "Eyes"
+        _ => ""
+    }
+}
+
+/// Emoji glyph for a supported reaction name.
+pub fn pr_activity_reaction_emoji(content: str) -> str {
+    match content {
+        "+1" => "👍"
+        "-1" => "👎"
+        "laugh" => "😄"
+        "hooray" => "🎉"
+        "confused" => "😕"
+        "heart" => "❤️"
+        "rocket" => "🚀"
+        "eyes" => "👀"
+        _ => ""
+    }
+}
+
+/// Accessible chip label `${name}: ${count}`.
+pub fn pr_activity_reaction_chip_label(content: str, count: u64) -> str {
+    let label = pr_activity_reaction_label(content)
+    if label.is_empty() { return "" }
+    "${label}: $count"
+}
+
+/// The host-supported reaction names this client can draw, preserving the
+/// host's order and skipping names it cannot present.
+pub fn pr_activity_addable_reactions(supported: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for content in supported {
+        if pr_activity_reaction_supported(content) { out.push(content.clone()) }
+    }
+    move out
+}
+
+/// Reactions with a positive count that this client can draw, keeping the
+/// stored order (including any unknown entries in the underlying list).
+pub fn pr_activity_reaction_chips(reactions: [PrActivityReaction]) -> Vec<PrActivityReaction> {
+    let out: Vec<PrActivityReaction> = []
+    for item in reactions {
+        if item.count > 0 && pr_activity_reaction_supported(item.content) {
+            out.push(item.clone())
+        }
+    }
+    move out
+}
+
+/// Order-sensitive equality of two reaction lists.
+pub fn pr_activity_same_reactions(left: [PrActivityReaction], right: [PrActivityReaction]) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        let a = left[i]
+        let b = right[i]
+        if a.content != b.content || a.count != b.count || a.viewer_reacted != b.viewer_reacted {
+            return false
+        }
+    }
+    true
+}
+
+/// The reaction list after the viewer sets `content` to `reacted`. Setting an
+/// already-set state copies the list unchanged; removing the last count drops
+/// the chip.
+pub fn pr_activity_with_reaction(reactions: [PrActivityReaction], content: str, reacted: bool) -> Vec<PrActivityReaction> {
+    let current: Vec<PrActivityReaction> = []
+    for item in reactions { current.push(item.clone()) }
+    let found = -1i64
+    for i in 0..current.len() {
+        if current[i].content == content { found = i.to_i64(); break }
+    }
+    if reacted {
+        if found < 0 {
+            current.push(PrActivityReaction { content: content.clone(), count: 1, viewer_reacted: true })
+            return move current
+        }
+        let index = found.to_u64()
+        if current[index].viewer_reacted { return move current }
+        current[index].count = current[index].count.saturating_add(1)
+        current[index].viewer_reacted = true
+        return move current
+    }
+    if found < 0 { return move current }
+    let index = found.to_u64()
+    if !current[index].viewer_reacted { return move current }
+    if current[index].count > 1 {
+        current[index].count -= 1
+        current[index].viewer_reacted = false
+        return move current
+    }
+    let next: Vec<PrActivityReaction> = []
+    for i in 0..current.len() {
+        if i != index { next.push(current[i].clone()) }
+    }
+    move next
+}
+
+/// Undo a refused toggle. When the current list still equals the optimistic
+/// write, restore the exact prior snapshot (order included); otherwise keep
+/// the counts a reload reported and revert only the viewer's own state.
+pub fn pr_activity_rollback_reaction(current: [PrActivityReaction], before: [PrActivityReaction],
+    optimistic: [PrActivityReaction], content: str) -> Vec<PrActivityReaction> {
+    if pr_activity_same_reactions(current, optimistic) {
+        let restored: Vec<PrActivityReaction> = []
+        for item in before { restored.push(item.clone()) }
+        return move restored
+    }
+    let was = before.any { item => item.content == content && item.viewer_reacted }
+    pr_activity_with_reaction(current, content, was)
+}

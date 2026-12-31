@@ -1,0 +1,310 @@
+namespace protocol
+
+pub struct TrialWinnerCommitResult {
+    pub hash: str = ""
+    pub message: str = ""
+}
+
+priv fn trial_winner_parse_commit(data: str) -> TrialWinnerCommitResult fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let hash = row.field("hash")?.as_str()?
+    if hash.is_empty() { fail .Invalid }
+    let message = if row.opt_field("message")? is .Some(value) {
+        if !(value.kind()? is .Str) { fail .Invalid }
+        value.as_str()?
+    } else { "" }
+    TrialWinnerCommitResult { hash, message }
+}
+
+pub fn trial_winner_commit_result(data: str) -> Option<TrialWinnerCommitResult> {
+    if data.is_empty() || data.len() > 1048576 { return .None }
+    let parsed: Option<TrialWinnerCommitResult> = try trial_winner_parse_commit(data)
+    parsed
+}
+
+pub struct TrialWinnerSourceBranchResult {
+    pub source_branch: Option<str> = .None
+}
+
+priv fn trial_winner_parse_source_branch(data: str) -> TrialWinnerSourceBranchResult fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let field = row.field("sourceBranch")?
+    let source: Option<str> = if field.kind()? is .Null {
+        .None
+    } else if field.kind()? is .Str {
+        .Some(field.as_str()?)
+    } else {
+        fail .Invalid
+    }
+    TrialWinnerSourceBranchResult { source_branch: source }
+}
+
+pub fn trial_winner_worktree_source_result(data: str) -> Option<TrialWinnerSourceBranchResult> {
+    if data.is_empty() || data.len() > 1048576 { return .None }
+    let parsed: Option<TrialWinnerSourceBranchResult> = try trial_winner_parse_source_branch(data)
+    parsed
+}
+
+pub struct TrialWinnerOwnerResult {
+    pub owner_token: Option<str> = .None
+}
+
+priv fn trial_winner_parse_owner(data: str) -> TrialWinnerOwnerResult fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let field = row.field("ownerToken")?
+    let owner: Option<str> = if field.kind()? is .Null {
+        .None
+    } else if field.kind()? is .Str {
+        .Some(field.as_str()?)
+    } else {
+        fail .Invalid
+    }
+    TrialWinnerOwnerResult { owner_token: owner }
+}
+
+pub fn trial_winner_worktree_owner_result(data: str) -> Option<TrialWinnerOwnerResult> {
+    if data.is_empty() || data.len() > 1048576 { return .None }
+    let parsed: Option<TrialWinnerOwnerResult> = try trial_winner_parse_owner(data)
+    parsed
+}
+
+pub struct TrialWinnerWorktree {
+    pub path: str = ""
+    pub branch: str = ""
+    pub commit: str = ""
+    pub is_main: bool = false
+}
+
+priv fn trial_winner_parse_worktrees(data: str) -> Vec<TrialWinnerWorktree> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let list = row.field("worktrees")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let result: Vec<TrialWinnerWorktree> = []
+    while list.next_elem()? is .Some(item) {
+        if result.len() >= 50000 { fail .Limit }
+        if !(item.kind()? is .Object) { fail .Invalid }
+        let path = item.field("path")?.as_str()?
+        let branch = item.field("branch")?.as_str()?
+        let commit = if item.opt_field("commit")? is .Some(value) {
+            if !(value.kind()? is .Str) { fail .Invalid }
+            value.as_str()?
+        } else { "" }
+        let is_main = if item.opt_field("isMain")? is .Some(value) {
+            if !(value.kind()? is .Bool) { fail .Invalid }
+            value.as_bool()?
+        } else { false }
+        result.push(TrialWinnerWorktree { path, branch, commit, is_main })
+    }
+    move result
+}
+
+pub fn trial_winner_worktrees_result(data: str) -> Option<Vec<TrialWinnerWorktree>> {
+    if data.is_empty() || data.len() > 4194304 { return .None }
+    let parsed: Option<Vec<TrialWinnerWorktree>> = try trial_winner_parse_worktrees(data)
+    parsed
+}
+
+pub struct TrialWinnerMergeResult {
+    pub merged: bool = false
+    pub fast_forward: bool = false
+    pub new_source_commit: str = ""
+    pub error: str = ""
+}
+
+priv fn trial_winner_parse_merge(data: str) -> TrialWinnerMergeResult fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let merged = row.field("merged")?.as_bool()?
+    let fast_forward = if row.opt_field("fastForward")? is .Some(value) {
+        if !(value.kind()? is .Bool) { fail .Invalid }
+        value.as_bool()?
+    } else { false }
+    let new_source = if row.opt_field("newSourceCommit")? is .Some(value) {
+        if !(value.kind()? is .Str) { fail .Invalid }
+        value.as_str()?
+    } else { "" }
+    let error = if row.opt_field("error")? is .Some(value) {
+        if !(value.kind()? is .Str) { fail .Invalid }
+        value.as_str()?
+    } else { "" }
+    TrialWinnerMergeResult {
+        merged, fast_forward, new_source_commit: new_source, error
+    }
+}
+
+pub fn trial_winner_merge_result(data: str) -> Option<TrialWinnerMergeResult> {
+    if data.is_empty() || data.len() > 4194304 { return .None }
+    let parsed: Option<TrialWinnerMergeResult> = try trial_winner_parse_merge(data)
+    parsed
+}
+
+priv fn trial_winner_parse_pr_number(data: str) -> u64 fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let number = row.field("number")?.as_u64()?
+    if number == 0 { fail .Invalid }
+    number
+}
+
+pub fn trial_winner_created_pr_number(data: str) -> Option<u64> {
+    if data.is_empty() || data.len() > 1048576 { return .None }
+    let parsed: Option<u64> = try trial_winner_parse_pr_number(data)
+    parsed
+}
+
+/// Find the winner's captured head commit inside a validated snapshot result.
+pub fn trial_winner_snapshot_head_commit(result: JudgeReviewSnapshotResult, thread_id: str) -> Option<str> {
+    for i in 0..result.candidates.len() {
+        if result.candidates[i].thread_id == thread_id {
+            let head = result.candidates[i].head_commit.clone()
+            if head.is_empty() { return .None }
+            return .Some(move head)
+        }
+    }
+    .None
+}
+
+/// Apply the confirmed winner decision to the authoritative base record.
+/// Cleaned candidates lose their worktree path and become `removed`; every
+/// other field (including concurrent changes and untouched candidates) stays.
+pub fn trial_winner_decided_record(record: Experiment, winner_thread_id: str,
+    cleaned_ids: Vec<str>, at: str) -> Option<Experiment> {
+    if at.is_empty() || record.candidate_index(winner_thread_id) is .None { return .None }
+    let next = record.clone()
+    next.winner_thread_id = winner_thread_id.clone()
+    next.status = .Decided
+    next.updated_at = at.clone()
+    for i in 0..next.candidates.len() {
+        let thread_id = next.candidates[i].thread_id.clone()
+        if cleaned_ids.contains(thread_id) && next.candidates[i].worktree_state != .Removed {
+            next.candidates[i].worktree_path = ""
+            next.candidates[i].worktree_state = .Removed
+        }
+    }
+    .Some(move next)
+}
+
+/// Narrow candidate-row updates for the cleaned candidates only.
+pub fn trial_winner_decided_rows(record: Experiment, cleaned_ids: Vec<str>) -> str {
+    let rows = "["
+    let first = true
+    for i in 0..record.candidates.len() {
+        let thread_id = record.candidates[i].thread_id.clone()
+        if !cleaned_ids.contains(thread_id.clone()) { continue }
+        if !first { rows.push(",") }
+        first = false
+        rows.push("{\"threadId\":${std.json.encode(thread_id)},\"worktree\":null,\"retire\":\"done\"}")
+    }
+    rows.push("]")
+    move rows
+}
+
+pub fn trial_winner_command_path(experiment_id: str) -> str {
+    "/api/experiments/${encode_param(experiment_id)}/command"
+}
+
+/// Bounded uncertain-write classification for experiment commands. Only the
+/// exact ambiguous outcomes are retried under the same id and body.
+pub fn trial_winner_command_uncertain(code: u64, error: str) -> bool {
+    if code == 409 && error == "command_outcome_uncertain" { return true }
+    if code == 503 && error == "host_busy" { return false }
+    if code == 501 && error == "experiments_unavailable" { return false }
+    if code >= 500 { return true }
+    if code == 0 { return true }
+    false
+}
+
+priv fn trial_winner_extract_error(data: str) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { return "" }
+    if row.get_field("error")? is .Some(err) {
+        if err.kind()? is .Str {
+            let value = err.as_str()?
+            if !value.is_empty() { return value }
+        }
+        if err.kind()? is .Object {
+            if err.get_field("message")? is .Some(message) && message.kind()? is .Str {
+                let value = message.as_str()?
+                if !value.is_empty() { return value }
+            }
+            if err.get_field("code")? is .Some(code) && code.kind()? is .Str {
+                let value = code.as_str()?
+                if !value.is_empty() { return value }
+            }
+        }
+    }
+    if row.get_field("message")? is .Some(message) && message.kind()? is .Str {
+        let value = message.as_str()?
+        if !value.is_empty() { return value }
+    }
+    if row.get_field("code")? is .Some(code) && code.kind()? is .Str {
+        let value = code.as_str()?
+        if !value.is_empty() { return value }
+    }
+    ""
+}
+
+/// Extract the user-safe message from a failed desktop procedure reply.
+pub fn trial_winner_error_message(data: str) -> str {
+    let trimmed = trim_js(data)
+    if trimmed.is_empty() { return "" }
+    let parsed: Option<str> = try trial_winner_extract_error(trimmed)
+    if parsed is .Some(message) {
+        if !message.is_empty() { return message }
+    }
+    trimmed
+}
+
+/// Case-folding chosen by the project location kind for worktree identity.
+pub fn trial_winner_normalize_path(path: str, case_insensitive: bool) -> str {
+    let normalized = path.replace("\\", "/")
+    let end = normalized.len()
+    while end > 0 && normalized.byte(end - 1) == 47 { end -= 1 }
+    let trimmed = normalized[0..end].clone()
+    if case_insensitive { std.text.lower(trimmed) } else { trimmed }
+}
+
+@derive(Copy, Eq)
+pub enum TrialWinnerWorktreeMatch { Found, BranchChanged, Missing }
+
+pub struct TrialWinnerWorktreeChoice {
+    pub status: TrialWinnerWorktreeMatch = .Missing
+    pub path: str = ""
+}
+
+/// Resolve a candidate's registered worktree path exactly like the shared
+/// worktree resolution: recorded paths first, branch fallback second, and a
+/// recorded path holding another branch is a branch-changed refusal.
+pub fn trial_winner_match_worktree(candidate: ExperimentCandidate, thread_path: str,
+    worktrees: Vec<TrialWinnerWorktree>, case_insensitive: bool) -> TrialWinnerWorktreeChoice {
+    let thread_path_set = !thread_path.is_empty()
+    let candidate_path_set = !candidate.worktree_path.is_empty()
+    let thread_norm = if thread_path_set { trial_winner_normalize_path(thread_path, case_insensitive) } else { "" }
+    let candidate_norm = if candidate_path_set { trial_winner_normalize_path(candidate.worktree_path, case_insensitive) } else { "" }
+    let recorded_hits: Vec<u64> = []
+    for i in 0..worktrees.len() {
+        let key = trial_winner_normalize_path(worktrees[i].path.clone(), case_insensitive)
+        if (thread_path_set && key == thread_norm) || (candidate_path_set && key == candidate_norm) {
+            recorded_hits.push(i)
+        }
+    }
+    for i in 0..recorded_hits.len() {
+        let index = recorded_hits[i]
+        if worktrees[index].branch == candidate.worktree_branch {
+            return TrialWinnerWorktreeChoice { status: .Found, path: worktrees[index].path.clone() }
+        }
+    }
+    if !recorded_hits.is_empty() {
+        return TrialWinnerWorktreeChoice { status: .BranchChanged }
+    }
+    for i in 0..worktrees.len() {
+        if worktrees[i].branch == candidate.worktree_branch {
+            return TrialWinnerWorktreeChoice { status: .Found, path: worktrees[i].path.clone() }
+        }
+    }
+    TrialWinnerWorktreeChoice { status: .Missing }
+}

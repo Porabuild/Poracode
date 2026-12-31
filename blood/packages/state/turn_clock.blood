@@ -1,0 +1,93 @@
+namespace state
+
+/// True while a turn runs or waits for an answer.
+pub fn turn_active(status: str) -> bool {
+    status == "launching" || status == "working" || status == "needs_approval" || status == "needs_reply"
+}
+
+/// Turn times of a conversation whose status just changed. The live event
+/// names only the status, so the client keeps the start and end itself.
+pub fn Thread.enter_status(mut row: Thread, next: str, wall_ms: i64) {
+    let was = turn_active(row.status)
+    let will = turn_active(next)
+    let now = if wall_ms > 0 { protocol.iso_from_ms(wall_ms) } else { "" }
+    if will {
+        if !was { row.turn_started = move now }
+        else if row.turn_started.is_empty() { row.turn_started = if row.updated.is_empty() { now } else { row.updated.clone() } }
+        return
+    }
+    if !was { return }
+    row.last_started = if !row.turn_started.is_empty() { row.turn_started.clone() }
+        else if !row.updated.is_empty() { row.updated.clone() } else { now.clone() }
+    row.last_ended = move now
+    row.turn_started = ""
+}
+
+/// Keep the time this client saw a turn begin when a full host list confirms
+/// the same turn with a later time.
+pub fn keep_turn_starts(before: Vec<Thread>, mut after: Vec<Thread>) {
+    for old in before {
+        if old.turn_started.is_empty() || !turn_active(old.status) { continue }
+        let first = protocol.timestamp_ms(old.turn_started)
+        if first == 0 { continue }
+        for row in mut after {
+            if row.id != old.id { continue }
+            let same = turn_active(row.status) && row.provider == old.provider && row.presentation == old.presentation &&
+                row.last_started == old.last_started && row.last_ended == old.last_ended &&
+                (old.session_id.is_empty() || row.session_id == old.session_id)
+            if same && first < protocol.timestamp_ms(row.turn_started) { row.turn_started = old.turn_started.clone() }
+            break
+        }
+    }
+}
+
+/// Elapsed time of the open conversation's turn. Waiting for an answer stops
+/// the count, and the wait stays out of the total afterwards.
+pub struct TurnClock {
+    pub thread: str = ""
+    pub seconds: u64 = 0
+    pub paused: bool = false
+    priv source: str = ""
+    priv started: i64 = 0
+    priv waited: i64 = 0
+    priv since: i64 = 0
+    priv due: u64 = 0
+}
+
+/// Start time the count measures from. A turn that only background work keeps
+/// alive has no start of its own and continues from the one before it.
+priv fn turn_source(row: Thread) -> view str from { row } {
+    if !row.turn_started.is_empty() { return row.turn_started }
+    if !row.last_started.is_empty() { return row.last_started }
+    row.created
+}
+
+pub fn TurnClock.new() -> TurnClock { TurnClock {} }
+
+pub fn TurnClock.stop(mut c: TurnClock) {
+    if !c.source.is_empty() { c = TurnClock {} }
+}
+
+/// `wall` and `now` are the wall clock and the wake-up clock, both in
+/// milliseconds. False when the conversation has no usable start.
+pub fn TurnClock.observe(mut c: TurnClock, row: Thread, paused: bool, wall: i64, now: u64) -> bool {
+    let source = turn_source(row)
+    if c.thread != row.id || c.source != source {
+        c = TurnClock { thread: row.id.clone(), source: source.to_owned(), started: protocol.timestamp_ms(source) }
+    }
+    if c.started == 0 || wall <= 0 { c.due = 0; return false }
+    if paused { if c.since == 0 { c.since = wall } }
+    else if c.since != 0 {
+        c.waited += std.num.max(0i64, wall - c.since)
+        c.since = 0
+    }
+    c.paused = paused
+    let at = if c.since != 0 { c.since } else { wall }
+    let elapsed = std.num.max(0i64, at - c.started - c.waited)
+    c.seconds = (elapsed / 1000).to_u64()
+    c.due = if paused { 0 } else { now + (1000 - elapsed % 1000).to_u64() }
+    true
+}
+
+/// When the shown second changes next, or zero while nothing counts.
+pub fn TurnClock.deadline(c: TurnClock) -> u64 { c.due }

@@ -1,0 +1,76 @@
+namespace state
+
+test "a persisted model missing from the picker retains only live host runtime controls" {
+    let c=provide {std.sys.Host} {permission_session()?}
+    c.workspace.threads[0].config=c.workspace.threads[0].config.replace("basic","previous")
+    c.providers[0].surfaces[0].default_efforts=["low","medium","high"]
+    c.refresh_picker()?
+    let choice=c.workspace.threads[0].selection()
+    let .Some(target)=c.control_key(choice) else {assert false;return}
+    assert target.choice.is_none() && c.resolve(choice).is_none() && !c.active_model(choice)
+    assert c.offers_runtime_model(.Some(target),c.picker[0],false)
+    assert c.select_reasoning(mut choice,target,2)
+    assert c.set_runtime_permission(mut choice,target,2)
+    assert c.select_mode(mut choice,target,1)
+    assert choice.approval=="automatic" && choice.model=="previous" && choice.mode=="plan" && choice.effort=="high"
+    assert c.send_selection("Next",choice)
+    let .Some(req)=c.take() else {assert false;return}
+    assert req.operation=="thread-send"
+    let config=std.json.Cursor.new(req.body).field("config")?
+    assert config.field("model")?.as_str()?=="previous"
+    assert config.field("mode")?.as_str()?=="plan"
+    assert config.field("effort")?.as_str()?=="high"
+    assert config.field("approvalPolicy")?.as_str()?=="automatic"
+    assert config.field("approvalsReviewer")?.as_str()?=="robot"
+    assert config.field("sandboxMode")?.as_str()?=="project"
+    assert !config.field("mcpServerOverrides")?.field("docs")?.as_bool()?
+    assert !req.body.contains("modelSwitchItemId")
+}
+
+test "an old control cannot elevate a replacement model, owner or capability revision" {
+    for case_name in ["owner","catalog","model","runtime","no_thread","uninstalled"] {
+        let c=provide {std.sys.Host} {permission_session()?}
+        c.workspace.threads[0].config=c.workspace.threads[0].config.replace("basic","previous")
+        let choice=c.workspace.threads[0].selection()
+        let .Some(target)=c.control_key(choice) else {assert false;return}
+        match case_name {
+            "owner"=>c.epoch+=1
+            "catalog"=>c.refresh_picker()?
+            "model"=>c.workspace.threads[0].config=r#"{"model":"other"}"#
+            "runtime"=>c.workspace.threads[0].config=r#"{"model":"previous","runtimeVariant":"next"}"#
+            "no_thread"=>c.timeline=Timeline.new("","")
+            _=>c.providers[0].surfaces[0].installed=false
+        }
+        assert !c.set_runtime_permission(mut choice,target,3)
+        assert !c.set_runtime_sandbox(mut choice,target,0)
+        assert !c.select_mode(mut choice,target,1)
+        assert choice.approval=="read-only" && choice.edits==0 && c.take().is_none()
+    }
+}
+
+test "a retained model honors a host-specific reasoning list and an explicit empty override" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let config=r#"{"kind":"sample","installed":true,"label":"Example","capabilities":{"presentationMode":"gui","modes":["agent"],"models":[{"id":"other"}],"efforts":["low","high"],"modelEfforts":{"basic":["custom","deep"],"hidden":[]}}}"#
+    c.providers=[agent(std.json.Cursor.new(config))?]
+    c.refresh_picker()?
+    let live=c.workspace.threads[0].selection()
+    let .Some(key)=c.control_key(live) else {assert false;return}
+    assert key.choice.is_none()
+    assert c.select_reasoning(mut live,key,1) && live.effort=="deep"
+    c.workspace.threads[0].config=r#"{"model":"hidden"}"#
+    let quiet=c.workspace.threads[0].selection()
+    let .Some(another)=c.control_key(quiet) else {assert false;return}
+    assert !c.select_reasoning(mut quiet,another,1) && quiet.effort.is_empty()
+    assert !c.send_selection("stale",live) && c.take().is_none()
+}
+
+test "a capability withdrawal after a toolbar edit invalidates the outgoing config" {
+    let c=provide {std.sys.Host} {permission_session()?}
+    c.workspace.threads[0].config=c.workspace.threads[0].config.replace("basic","previous")
+    let choice=c.workspace.threads[0].selection()
+    let .Some(target)=c.control_key(choice) else {assert false;return}
+    assert c.set_runtime_permission(mut choice,target,2)
+    c.providers[0].surfaces[0].approvals.truncate(1)
+    c.refresh_picker()?
+    assert !c.send_selection("stale",choice) && c.take().is_none()
+}

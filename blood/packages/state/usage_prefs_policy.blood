@@ -1,0 +1,162 @@
+namespace state
+
+pub fn usage_clamp_refresh_minutes(minutes: u64) -> u64 {
+    std.num.max(USAGE_REFRESH_MINUTES_MIN, std.num.min(USAGE_REFRESH_MINUTES_MAX, minutes))
+}
+
+pub fn usage_auto_refresh_minutes(value: f32) -> u64 {
+    if !value.is_finite() || value <= 0.5 { return 0u64 }
+    let floored = std.f32.floor(value)
+    usage_clamp_refresh_minutes(if floored <= 0.0 { 0u64 } else { floored.to_u64() })
+}
+
+pub fn usage_policy(settings_raw: str) -> UsagePolicy {
+    let out = UsagePolicy {}
+    if settings_raw.is_empty() { return move out }
+    let settings = std.json.Cursor.new(settings_raw)
+    let usage_opt = settings.opt_field("usage") ?? .None
+    let .Some(usage) = usage_opt else { return move out }
+    let kind = usage.kind() catch { std.json.Bad { .. } => return move out }
+    if kind != .Object { return move out }
+    out.auto_refresh = (usage.opt_bool("autoRefresh") ?? .None) ?? true
+    out.refresh_interval_minutes = std.num.clamp((usage.opt_u64("refreshIntervalMinutes") ?? .None) ?? 5u64,
+        USAGE_REFRESH_MINUTES_MIN, USAGE_REFRESH_MINUTES_MAX)
+    out.disabled_providers = usage_saved_list(usage, "disabledProviders")
+    let intervals: Vec<UsageProviderInterval> = []
+    let map_opt = usage.opt_field("providerRefreshIntervals") ?? .None
+    let .Some(map_orig) = map_opt else {
+        out.provider_intervals = move intervals
+        return move out
+    }
+    let map_kind = map_orig.kind() catch { std.json.Bad { .. } => return move out }
+    if map_kind == .Object {
+        let map = map_orig
+        for _ in 0..4096 {
+            let next = map.next_field() catch { std.json.Bad { .. } => break }
+            let .Some(entry) = next else { break }
+            let id = entry.key_str() ?? ""
+            let minutes = entry.value.as_u64() ?? 0u64
+            if id.is_empty() || minutes < USAGE_REFRESH_MINUTES_MIN || minutes > USAGE_REFRESH_MINUTES_MAX { continue }
+            let found = intervals.find_index { item => item.id == id }
+            if found.is_none() {
+                intervals.push(UsageProviderInterval { id: id.clone(), minutes })
+            }
+        }
+    }
+    out.provider_intervals = move intervals
+    move out
+}
+
+pub fn UsagePolicy.default_minutes(p: UsagePolicy) -> u64 {
+    if p.auto_refresh { p.refresh_interval_minutes } else { 0u64 }
+}
+
+pub fn UsagePolicy.provider_minutes(p: UsagePolicy, id: str) -> Option<u64> {
+    for item in p.provider_intervals {
+        if item.id == id { return .Some(item.minutes) }
+    }
+    .None
+}
+
+pub fn UsagePolicy.set_provider_minutes(mut p: UsagePolicy, id: str, minutes: Option<u64>) {
+    if id.is_empty() { return }
+    let out: Vec<UsageProviderInterval> = []
+    let mut_until = minutes
+    if mut_until is .Some(value) && value >= USAGE_REFRESH_MINUTES_MIN && value <= USAGE_REFRESH_MINUTES_MAX {
+        let next = UsageProviderInterval { id: id.clone(), minutes: value }
+        let inserted = false
+        for item in p.provider_intervals {
+            if item.id == id {
+                out.push(next.clone())
+                inserted = true
+            } else { out.push(item.clone()) }
+        }
+        if !inserted { out.push(move next) }
+    } else {
+        for item in p.provider_intervals {
+            if item.id != id { out.push(item.clone()) }
+        }
+    }
+    p.provider_intervals = move out
+}
+
+priv fn usage_policy_interval_json(p: UsagePolicy) -> str {
+    let out = "{"
+    for i in 0..p.provider_intervals.len() {
+        let item = p.provider_intervals[i]
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(item.id.clone()))
+        out.push(":")
+        out.push_u64(item.minutes)
+    }
+    out.push("}")
+    move out
+}
+
+// Replace only host collection policy fields in the usage object, keeping
+// every unrelated host/legacy field in place.
+pub fn usage_policy_json(settings_raw: str, policy: UsagePolicy) -> str fails { std.json.Bad } {
+    let bool_text = if policy.auto_refresh { "true" } else { "false" }
+    let interval_text = "${policy.refresh_interval_minutes}"
+    let intervals_text = usage_policy_interval_json(policy)
+    let disabled_text = std.json.encode(policy.disabled_providers)
+    let out = "{"
+    let emitted_auto = false
+    let emitted_interval = false
+    let emitted_intervals = false
+    let emitted_disabled = false
+    if !settings_raw.is_empty() {
+        let settings = std.json.Cursor.new(settings_raw)
+        if settings.opt_field("usage")? is .Some(usage_src) {
+            let usage = usage_src
+            if usage.kind()? is .Object {
+                for _ in 0..4096 {
+                    let entry_opt = usage.next_field()?
+                    let .Some(entry) = entry_opt else { break }
+                    let key = entry.key_str() ?? ""
+                    if key.is_empty() { continue }
+                    let raw = std.text.from_utf8_slice(entry.value.raw()?) ?? "null"
+                    let value = raw.clone()
+                    if key == "autoRefresh" { value = bool_text.clone(); emitted_auto = true }
+                    else if key == "refreshIntervalMinutes" { value = interval_text.clone(); emitted_interval = true }
+                    else if key == "providerRefreshIntervals" { value = intervals_text.clone(); emitted_intervals = true }
+                    else if key == "disabledProviders" { value = disabled_text.clone(); emitted_disabled = true }
+                    if out.len() > 1 { out.push(",") }
+                    out.push(std.json.encode(key))
+                    out.push(":")
+                    out.push(value)
+                }
+            }
+        }
+    }
+    if !emitted_auto {
+        if out.len() > 1 { out.push(",") }
+        out.push("\"autoRefresh\":$bool_text")
+    }
+    if !emitted_interval {
+        if out.len() > 1 { out.push(",") }
+        out.push("\"refreshIntervalMinutes\":$interval_text")
+    }
+    if !emitted_intervals {
+        if out.len() > 1 { out.push(",") }
+        out.push("\"providerRefreshIntervals\":$intervals_text")
+    }
+    if !emitted_disabled {
+        if out.len() > 1 { out.push(",") }
+        out.push("\"disabledProviders\":$disabled_text")
+    }
+    out.push("}")
+    move out
+}
+
+pub fn usage_policy_save(mut p: Preferences, mut c: Connection, policy: UsagePolicy) -> bool {
+    if p.pending { return false }
+    let merged: Option<str> = try usage_policy_json(c.settings, policy)
+    let .Some(merged) = merged else { return false }
+    if merged.len() > 1048576 { return false }
+    if !p.start(mut c, "usage", merged) {
+        p.failed = true
+        return false
+    }
+    true
+}

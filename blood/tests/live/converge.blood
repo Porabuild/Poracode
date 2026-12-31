@@ -1,0 +1,77 @@
+namespace live
+
+priv fn exchange(mut s: state.Connection, req: protocol.Request)
+    needs { transport_native.Network, std.sys.Clock }
+    fails { Check, std.Malformed, transport_native.Failure } {
+    let reply = transport_native.http(req)?
+    if reply.status != 200 { fail Check { step: "${req.operation} ${reply.status}" } }
+    let text = std.bytes.Bytes.into_str(move reply.body)?
+    if !s.accept(req, reply.status, text, reply.fingerprint) { fail Check { step: "invalid ${req.operation}" } }
+}
+
+priv fn open_live(mut s: state.Connection) -> transport_native.Socket
+    needs { transport_native.Network, std.sys.Clock }
+    fails { Check, std.Malformed, transport_native.Failure } {
+    for _i in 0..32 {
+        let .Some(req) = s.take() else { fail Check { step: "missing next" } }
+        if req.method != "WS" {
+            exchange(mut s, req)?
+            continue
+        }
+        let ws = transport_native.Socket.open(req)?
+        errdefer { transport_native.Socket.close(move ws) }
+        for _n in 0..128 {
+            let frame = ws.receive(10000)?
+            if !s.accept(req, 101, frame, ws.fingerprint()) { fail Check { step: "socket delivery" } }
+            if s.phase == .Live { return move ws }
+            if s.phase == .Recovering { break }
+        }
+        transport_native.Socket.close(move ws)
+    }
+    fail Check { step: "connection did not stabilize" }
+}
+
+priv fn both(s: state.Connection, local: str, remote: str) -> bool {
+    let a = 0u64
+    let b = 0u64
+    for p in s.workspace.projects {
+        if p.path == local { a += 1 }
+        if p.path == remote { b += 1 }
+    }
+    a == 1 && b == 1
+}
+
+priv fn converge(input: std.json.Cursor) needs { transport_native.Network, std.sys.Clock, std.sys.Stdio }
+    fails { Check, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, protocol.Rejection, transport_native.Failure } {
+    let local = input.field("native")?.as_str()?
+    let remote = input.field("web")?.as_str()?
+    let s=open_connection(input)?
+    let ws = open_live(mut s)?
+    defer { transport_native.Socket.close(move ws) }
+    let first = s.socket
+    while s.take() is .Some(request) { exchange(mut s, request)? }
+    std.sys.Stdio.write_out("ready\n")?
+    if !s.add_folder(local) { fail Check { step: "admit project" } }
+    let .Some(write) = s.take() else { fail Check { step: "missing mutation" } }
+    exchange(mut s, write)?
+    if s.mutating { fail Check { step: "missing write receipt" } }
+    for _i in 0..256 {
+        if both(s, local, remote) { break }
+        let event = ws.receive(10000)?
+        if !s.receive(s.epoch, first, true, 101, event, "") { fail Check { step: "project notification" } }
+    }
+    if !both(s, local, remote) || s.socket != first { fail Check { step: "did not converge live" } }
+    let epoch = s.epoch
+    s.message(epoch, first, "{\"type\":\"resync-required\",\"reason\":\"missed_event\",\"seq\":0}")?
+    if !s.awaiting_baseline() { fail Check { step: "resync did not fence baseline" } }
+    let .Some(fresh) = s.take() else { fail Check { step: "missing resync snapshot" } }
+    if fresh.operation != "shell-snapshot" { fail Check { step: "unexpected resync request" } }
+    exchange(mut s, fresh)?
+    if s.awaiting_baseline() || !both(s, local, remote) || s.socket != first { fail Check { step: "in-place resync failed" } }
+    s.reconnect(true)?
+    let replacement = open_live(mut s)?
+    defer { transport_native.Socket.close(move replacement) }
+    if s.socket == first || s.epoch == epoch || !both(s, local, remote) { fail Check { step: "did not recover" } }
+    check_ping(mut replacement, 77)?
+    std.sys.Stdio.write_out("PASS live projection and authoritative recovery\n")?
+}

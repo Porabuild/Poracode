@@ -162,6 +162,7 @@ pub fn List.rows(l: List, first: u64, end: u64) -> Rows {
     rows
 }
 
+/// Advance the visible-row iterator and yield the next row geometry.
 pub fn Rows.next(mut rows: Rows) -> Option<Row> {
     if rows.depth == 0 { return .None }
     rows.depth -= 1

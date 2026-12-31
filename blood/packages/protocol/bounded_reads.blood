@@ -1,0 +1,265 @@
+/// Bounded thread-history wire metadata, `ct1.` completed-turn cursors and
+/// canonical request paths. Reuses the shared bounded read echo and wire
+/// budget from `pages.blood`; full snapshot and item decoding stays in
+/// `state.history` and the remote v3 contract graph.
+namespace protocol
+
+pub const HISTORY_ITEMS_DEFAULT_LIMIT: u64 = 500
+pub const HISTORY_ITEMS_MAX_LIMIT: u64 = 500
+pub const HISTORY_TIMELINE_ENTRY_DEFAULT: u64 = 40
+pub const HISTORY_TIMELINE_ENTRY_MAX: u64 = 100
+pub const HISTORY_COMPLETED_TURNS_DEFAULT_LIMIT: u64 = 200
+pub const HISTORY_COMPLETED_TURNS_MAX_LIMIT: u64 = 500
+pub const HISTORY_TURNS_CURSOR_PREFIX: str = "ct1."
+pub const HISTORY_CURSOR_MAX_LENGTH: u64 = 4096
+pub const HISTORY_DETAILS_PROJECTION: str = "details-v1"
+pub const HISTORY_DEFER_BODIES: str = "file_change"
+pub const HISTORY_MAX_SAFE_INTEGER: u64 = 9007199254740991
+
+@derive(Copy, Eq)
+pub enum BoundedReadNegotiation { Legacy, Bounded }
+
+pub struct CompletedTurn {
+    pub started_at: str
+    pub ended_at: str
+    pub anchor: Option<str> = .None
+}
+
+pub struct RuntimeNotice {
+    pub source: str
+    pub reason: str
+    pub refused_events: u64 = 0
+    pub refused_bytes: u64 = 0
+    pub acknowledged_count: u64 = 0
+    pub first_acknowledged_at: u64 = 0
+    pub last_acknowledged_at: u64 = 0
+}
+
+pub struct BoundedHistoryMeta {
+    pub negotiation: BoundedReadNegotiation = .Legacy
+    pub completed_turns_cursor: Option<str> = .None
+    pub runtime_cursor: Option<u64> = .None
+    pub compact_details: bool = false
+    pub notice: Option<RuntimeNotice> = .None
+}
+
+pub struct TurnsPage {
+    pub turns: Vec<CompletedTurn> = []
+    pub next_cursor: Option<str> = .None
+}
+
+fn history_cursor_suffix_valid(suffix: str) -> bool {
+    if suffix.is_empty() { return false }
+    for i in 0..suffix.len() {
+        let b = suffix.byte(i)
+        let valid = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 45 || b == 95
+        if !valid { return false }
+    }
+    true
+}
+
+/// Validate both inbound and outbound ct1 tokens at the wire boundary.
+/// Keep the original token intact after decoding the same JSON index
+/// as the renderer's assertRemoteBoundedCompletedTurnCursor.
+pub fn completed_turn_cursor(cursor: str) -> u64 fails { std.json.Bad, Rejection } {
+    if cursor.len() <= HISTORY_TURNS_CURSOR_PREFIX.len() ||
+        cursor.len() > HISTORY_CURSOR_MAX_LENGTH ||
+        !cursor.starts_with(HISTORY_TURNS_CURSOR_PREFIX) { fail .Invalid }
+    let suffix = cursor[HISTORY_TURNS_CURSOR_PREFIX.len()..cursor.len()]
+    if !history_cursor_suffix_valid(suffix) { fail .Invalid }
+    let bytes = std.enc.base64_decode_vec(suffix, .UrlNoPad) catch { std.Malformed { .. } => fail .Invalid }
+    let text = std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail .Invalid }
+    let checked = std.json.Cursor.new(text)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let .Some(field) = row.get_field("i")? else { fail .Invalid }
+    let idx = field.as_f64()?
+    if !std.f64.is_finite(idx) || idx < 0.0 || idx > HISTORY_MAX_SAFE_INTEGER.to_f64() { fail .Invalid }
+    let position = idx.to_u64()
+    if position.to_f64() != idx { fail .Invalid }
+    position
+}
+
+fn notice_reason_valid(value: str) -> bool {
+    value == "thread-events" || value == "thread-bytes" || value == "global-events" ||
+        value == "global-bytes" || value == "oversize" || value == "age" ||
+        value == "degraded" || value == "rebase-dropped" || value == "shutdown" ||
+        value == "unclean-epoch"
+}
+
+fn notice_number(row: std.json.Cursor, key: str) -> u64 fails { std.json.Bad, Rejection } {
+    let value = row.field(key)?.as_u64()?
+    if value > HISTORY_MAX_SAFE_INTEGER { fail .Invalid }
+    move value
+}
+
+pub fn runtime_notice(row: std.json.Cursor, key: str) -> Option<RuntimeNotice> fails { std.json.Bad, Rejection } {
+    let .Some(entry) = row.get_field(key)? else { return .None }
+    if !(entry.kind()? is .Object) { fail .Invalid }
+    if required(entry, "kind")? != "history-incomplete" { fail .Invalid }
+    let source = required(entry, "source")?
+    if source != "exact" && source != "suspect" { fail .Invalid }
+    let reason = required(entry, "reason")?
+    if !notice_reason_valid(reason) { fail .Invalid }
+    let refused_events = notice_number(entry, "refusedEvents")?
+    let refused_bytes = notice_number(entry, "refusedBytes")?
+    let acknowledged_count = notice_number(entry, "acknowledgedCount")?
+    if acknowledged_count == 0 { fail .Invalid }
+    let first_acknowledged_at = notice_number(entry, "firstAcknowledgedAt")?
+    let last_acknowledged_at = notice_number(entry, "lastAcknowledgedAt")?
+    .Some(RuntimeNotice {
+        source, reason, refused_events, refused_bytes, acknowledged_count,
+        first_acknowledged_at, last_acknowledged_at
+    })
+}
+
+fn optional_runtime_cursor(row: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad, Rejection } {
+    let .Some(field) = row.get_field(key)? else { return .None }
+    if field.kind()? is .Null { return .None }
+    let value = field.as_u64()?
+    if value > HISTORY_MAX_SAFE_INTEGER { fail .Invalid }
+    .Some(value)
+}
+
+fn optional_completed_turns_cursor(row: std.json.Cursor) -> Option<str> fails { std.json.Bad, Rejection } {
+    let .Some(field) = row.get_field("completedTurnsNextCursor")? else { fail .Invalid }
+    if field.kind()? is .Null { return .None }
+    let raw = field.as_str()?
+    let _ = completed_turn_cursor(raw)?
+    .Some(move raw)
+}
+
+/// Decode only the bounded continuation metadata from a thread-history
+/// response. The full snapshot (items, turns, context) is decoded by
+/// `state.history`; this extension keeps the bounded echo and cursor rules in
+/// one place. An absent `reads` echo is the only legacy negotiation signal.
+pub fn bounded_history_meta(text: str) -> BoundedHistoryMeta fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let bounded = match row.get_field("reads")? {
+        .None => false
+        .Some(_) => {
+            declared(row)?
+            true
+        }
+    }
+    let runtime_cursor = optional_runtime_cursor(row, "runtimeNextCursor")?
+    let compact_details = match row.get_field("historyProjection")? {
+        .None => false
+        .Some(field) => {
+            if field.as_str()? != HISTORY_DETAILS_PROJECTION { fail .Invalid }
+            true
+        }
+    }
+    let notice = runtime_notice(row, "runtimeNotice")?
+    if bounded {
+        let completed_turns_cursor = optional_completed_turns_cursor(row)?
+        BoundedHistoryMeta {
+            negotiation: .Bounded, completed_turns_cursor, runtime_cursor,
+            compact_details, notice
+        }
+    } else {
+        BoundedHistoryMeta {
+            negotiation: .Legacy, runtime_cursor, compact_details, notice
+        }
+    }
+}
+
+fn completed_turn_row(entry: std.json.Cursor) -> CompletedTurn fails { std.json.Bad, Rejection } {
+    if !(entry.kind()? is .Object) { fail .Invalid }
+    let started_at = required(entry, "startedAt")?
+    let ended_at = required(entry, "endedAt")?
+    let .Some(anchor_field) = entry.get_field("anchorItemId")? else { fail .Invalid }
+    let anchor: Option<str> = if anchor_field.kind()? is .Null { .None } else {
+        let value = anchor_field.as_str()?
+        .Some(value)
+    }
+    CompletedTurn { started_at, ended_at, anchor }
+}
+
+/// Strict `thread-turns` page: the echo must be present and exact because the
+/// turn route exists only on declared hosts. Unparseable timestamps stay raw
+/// here and are dropped by the state record conversion.
+pub fn bounded_turns_page(text: str) -> TurnsPage fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    declared(row)?
+    let list = row.field("turns")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let turns: Vec<CompletedTurn> = []
+    while list.next_elem()? is .Some(entry) {
+        if turns.len() >= 100000 { fail .Limit }
+        turns.push(completed_turn_row(entry)?)
+    }
+    let next_cursor = optional_completed_turns_cursor(row)?
+    TurnsPage { turns: move turns, next_cursor }
+}
+
+/// Only send optional projections advertised by the selected owner.
+@derive(Copy)
+pub struct HistoryReadOptions {
+    pub compact_details:bool=false
+    pub notices:bool=false
+}
+
+pub fn bounded_history_path(thread_id: str, options:HistoryReadOptions,
+    completed_turns_limit: u64, target_entries: Option<u64>) -> str fails { Rejection } {
+    if thread_id.is_empty() || completed_turns_limit < 1 ||
+        completed_turns_limit > HISTORY_COMPLETED_TURNS_MAX_LIMIT { fail .Invalid }
+    if target_entries is .Some(count) {
+        if count < 1 || count > HISTORY_TIMELINE_ENTRY_MAX { fail .Invalid }
+    }
+    let path = "/api/threads/${encode_param(thread_id)}/history?"
+    if options.compact_details {
+        path.push("projection=$HISTORY_DETAILS_PROJECTION&deferBodies=$HISTORY_DEFER_BODIES&")
+    }
+    path.push("reads=$READS&runtimePage=1&completedTurnsLimit=$completed_turns_limit")
+    if target_entries is .Some(count) { path.push("&targetTimelineEntryCount=$count") }
+    if options.notices { path.push("&notices=v1") }
+    path.push("&maxBytes=$WIRE_LIMIT&maxDecodeBytes=$DECODE_LIMIT")
+    move path
+}
+
+pub fn bounded_turns_path(thread_id: str, cursor: Option<str>, limit: u64, notices: bool) -> str fails { Rejection } {
+    if thread_id.is_empty() || limit < 1 || limit > HISTORY_COMPLETED_TURNS_MAX_LIMIT { fail .Invalid }
+    let path = "/api/threads/${encode_param(thread_id)}/turns?reads=$READS&limit=$limit"
+    if cursor is .Some(value) {
+        let position: Option<u64> = try completed_turn_cursor(value)
+        if position.is_none() { fail .Invalid }
+        path.push("&cursor=${encode_param(value)}")
+    }
+    if notices { path.push("&notices=v1") }
+    path.push("&maxBytes=$WIRE_LIMIT&maxDecodeBytes=$DECODE_LIMIT")
+    move path
+}
+
+pub fn bounded_items_path(thread_id: str, before_position: Option<u64>, limit: u64,
+    options:HistoryReadOptions, target_entries: Option<u64>) -> str fails { Rejection } {
+    if thread_id.is_empty() || limit < 1 || limit > HISTORY_ITEMS_MAX_LIMIT { fail .Invalid }
+    if before_position is .Some(position) {
+        if position > HISTORY_MAX_SAFE_INTEGER { fail .Invalid }
+    }
+    if target_entries is .Some(count) {
+        if count < 1 || count > HISTORY_TIMELINE_ENTRY_MAX { fail .Invalid }
+    }
+    let path = "/api/threads/${encode_param(thread_id)}/history/items?"
+    if options.compact_details {
+        path.push("projection=$HISTORY_DETAILS_PROJECTION&deferBodies=$HISTORY_DEFER_BODIES&")
+    }
+    path.push("reads=$READS&limit=$limit")
+    if before_position is .Some(position) { path.push("&beforePosition=$position") }
+    if target_entries is .Some(count) { path.push("&targetTimelineEntryCount=$count") }
+    if options.notices { path.push("&notices=v1") }
+    path.push("&maxBytes=$WIRE_LIMIT&maxDecodeBytes=$DECODE_LIMIT")
+    move path
+}
+
+/// `thread-history-item` requires the notice declaration and bounded budgets
+/// on the route itself. `itemId` is a path segment, so it is percent-encoded.
+pub fn bounded_located_item_path(thread_id: str, item_id: str) -> str fails { Rejection } {
+    if thread_id.is_empty() || item_id.is_empty() { fail .Invalid }
+    "/api/threads/${encode_param(thread_id)}/history/items/${encode_param(item_id)}?notices=v1&maxBytes=$WIRE_LIMIT&maxDecodeBytes=$DECODE_LIMIT"
+}

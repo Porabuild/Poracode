@@ -1,0 +1,367 @@
+namespace state
+
+test "reconciles watcher events received before the save acknowledgment" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    tabs.tabs = ["README.md"]
+    tabs.buffers = [file_tabs_host_dirty("README.md", "submitted text", "original text", "1")]
+    let .Some(op) = tabs.save(mut s, "README.md") else { assert false; return }
+    let .Some(write) = s.take() else { assert false; return }
+    for i in 0..3u64 {
+        tabs.bump_refresh_token()
+        assert !tabs.refresh(mut s, .None)
+        assert i < 3
+    }
+    assert s.queue.is_empty() && s.jobs.len() == 1
+    assert s.accept(write, 200, file_tabs_host_write_ok("10"), "")
+    tabs.update(mut s)
+    let .Some(outcome) = tabs.outcome(op) else { assert false; return }
+    assert outcome.kind == .Saved
+    let .Some(read) = s.take() else { assert false; return }
+    assert protocol.call_name(read.body)? == "readProjectFile"
+    assert s.accept(read, 200, file_tabs_host_ready_response("README.md", "external update", "11"), "")
+    tabs.update(mut s)
+    let .Some(buffer) = tabs.buffer("README.md") else { assert false; return }
+    assert buffer.text == "external update" && buffer.modified_at == "11" && !buffer.dirty
+    assert s.take().is_none()
+}
+
+test "observes an external write immediately after a local save" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    tabs.tabs = ["README.md"]
+    tabs.buffers = [file_tabs_host_dirty("README.md", "submitted text", "original text", "1")]
+    let .Some(op) = tabs.save(mut s, "README.md") else { assert false; return }
+    let .Some(write) = s.take() else { assert false; return }
+    assert s.accept(write, 200, file_tabs_host_write_ok("10"), "")
+    tabs.update(mut s)
+    let .Some(saved) = tabs.buffer("README.md") else { assert false; return }
+    let saved_instance = saved.instance
+    let saved_revision = tabs.revision
+    assert saved.text == "submitted text" && saved.saved == "submitted text" && !saved.dirty
+    assert tabs.refresh(mut s, .None)
+    let .Some(read) = s.take() else { assert false; return }
+    assert s.accept(read, 200, file_tabs_host_ready_response("README.md", "submitted text", "10"), "")
+    tabs.update(mut s)
+    let .Some(same) = tabs.buffer("README.md") else { assert false; return }
+    assert same.instance == saved_instance && tabs.revision == saved_revision
+    assert tabs.refresh(mut s, .None)
+    let .Some(second) = s.take() else { assert false; return }
+    assert s.accept(second, 200, file_tabs_host_ready_response("README.md", "external update", "11"), "")
+    tabs.update(mut s)
+    let .Some(changed) = tabs.buffer("README.md") else { assert false; return }
+    assert changed.text == "external update" && changed.instance != saved_instance
+    let .Some(outcome) = tabs.outcome(op) else { assert false; return }
+    assert outcome.kind == .Saved
+}
+
+test "dismisses the empty panel after a missing, rejected or project-relative read so it cannot cover conversations" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let location = "{\"kind\":\"windows\",\"path\":\"D:/project\"}"
+    let invalid = "/D:/project/missing.md"
+    for failure in ["missing", "rejected", "project-relative"] {
+        let tabs = FileTabs.new()
+        let root = file_tabs_host_root("project", location, false)
+        tabs.set_root(root)
+        let path = if failure == "project-relative" { "missing.md" } else { invalid }
+        let op = tabs.open(mut s, path, FileTabsOpenOptions {
+            overlay: .Modal, preview: true, line: .Some(12), markdown_preview: true
+        })
+        let .Some(req) = s.take() else { assert false; return }
+        if failure == "missing" {
+            assert protocol.call_name(req.body)? == "readExternalFile"
+            assert s.accept(req, 200, file_tabs_host_media_response(invalid, "missing", "0", .None), "")
+        } else {
+            assert protocol.call_name(req.body)? == if failure == "project-relative" { "readProjectFile" } else { "readExternalFile" }
+            assert s.accept(req, 500, file_tabs_host_error("open_failed", "Cannot open this path"), "")
+        }
+        tabs.update(mut s)
+        let .Some(outcome) = tabs.outcome(op) else { assert false; return }
+        assert outcome.kind == .OpenFailed
+        if failure == "missing" {
+            assert outcome.error == "File not found: /D:/project/missing.md"
+        } else {
+            assert outcome.error == "Cannot open this path"
+        }
+        assert tabs.root is .Some
+        assert tabs.overlay == .None && tabs.tabs.is_empty() && tabs.active.is_none()
+        assert tabs.buffers.is_empty() && tabs.preview.is_none()
+        assert tabs.markdown_preview.is_none() && tabs.reveal.is_none()
+    }
+}
+
+test "keeps another file and its unsaved edits open when a later read fails" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    let location = "{\"kind\":\"windows\",\"path\":\"D:/project\"}"
+    tabs.set_root(file_tabs_host_root("project", location, false))
+    let valid = "D:/project/draft.md"
+    let invalid = "/D:/project/missing.md"
+    tabs.open(mut s, valid, FileTabsOpenOptions { overlay: .Modal })
+    let .Some(read) = s.take() else { assert false; return }
+    assert s.accept(read, 200, file_tabs_host_ready_response(valid, "original", "1"), "")
+    tabs.update(mut s)
+    tabs.update_buffer(valid, "unsaved changes")
+    let .Some(buffer) = tabs.buffer(valid) else { assert false; return }
+    let instance = buffer.instance
+    assert buffer.dirty
+    let failed = tabs.open(mut s, invalid, FileTabsOpenOptions { overlay: .Modal })
+    let .Some(bad) = s.take() else { assert false; return }
+    assert s.accept(bad, 500, file_tabs_host_error("open_failed", "Cannot open this path"), "")
+    tabs.update(mut s)
+    let .Some(outcome) = tabs.outcome(failed) else { assert false; return }
+    assert outcome.kind == .OpenFailed && outcome.error == "Cannot open this path"
+    assert tabs.overlay == .Modal && tabs.tabs == [valid.clone()]
+    let .Some(active) = tabs.active else { assert false; return }
+    assert active == valid
+    let .Some(kept) = tabs.buffer(valid) else { assert false; return }
+    assert kept.instance == instance && kept.dirty && kept.text == "unsaved changes"
+    assert tabs.buffers.len() == 1
+}
+
+test "preserves the fullscreen file browser when its only read fails" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("project", "{\"kind\":\"windows\",\"path\":\"D:/project\"}", false))
+    let failed = tabs.open(mut s, "/D:/project/missing.md", FileTabsOpenOptions { overlay: .Fullscreen })
+    let .Some(bad) = s.take() else { assert false; return }
+    assert s.accept(bad, 500, file_tabs_host_error("open_failed", "Cannot open this path"), "")
+    tabs.update(mut s)
+    let .Some(outcome) = tabs.outcome(failed) else { assert false; return }
+    assert outcome.kind == .OpenFailed && outcome.error == "Cannot open this path"
+    assert tabs.overlay == .Fullscreen && tabs.tabs.is_empty() && tabs.active.is_none()
+}
+
+test "dismisses the empty panel if a renamed file's retry also fails" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("project", "{\"kind\":\"windows\",\"path\":\"D:/project\"}", false))
+    let op = tabs.open(mut s, "draft.md", FileTabsOpenOptions {
+        overlay: .Modal, preview: true, line: .Some(12), markdown_preview: true
+    })
+    let .Some(first) = s.take() else { assert false; return }
+    tabs.rename_path("draft.md", "renamed.md")
+    assert s.accept(first, 500, file_tabs_host_error("missing", "Old path no longer exists"), "")
+    tabs.update(mut s)
+    let .Some(second) = s.take() else { assert false; return }
+    let payload_text = file_tabs_host_payload(second)?
+    let payload = std.json.Cursor.new(payload_text)
+    assert payload.field("path")?.as_str()? == "renamed.md"
+    assert s.accept(second, 500, file_tabs_host_error("missing", "Renamed file not found"), "")
+    tabs.update(mut s)
+    let .Some(outcome) = tabs.outcome(op) else { assert false; return }
+    assert outcome.kind == .OpenFailed && outcome.error == "Renamed file not found"
+    assert tabs.overlay == .None && tabs.tabs.is_empty() && tabs.active.is_none()
+    assert tabs.buffers.is_empty() && tabs.preview.is_none()
+    assert tabs.markdown_preview.is_none() && tabs.reveal.is_none()
+    assert s.jobs.is_empty() && s.queue.is_empty() && s.take().is_none()
+}
+
+test "does not close a file opened in a new context when an old read fails" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    let location = "{\"kind\":\"windows\",\"path\":\"D:/project\"}"
+    let invalid = "/D:/project/missing.md"
+    tabs.set_root(file_tabs_host_root("project", location, false))
+    let failed = tabs.open(mut s, invalid, FileTabsOpenOptions { overlay: .Modal })
+    let .Some(old_req) = s.take() else { assert false; return }
+    tabs.bind(mut s, file_tabs_host_root("other-project", location, false))
+    let opened = tabs.open(mut s, invalid, FileTabsOpenOptions { overlay: .Modal, line: .Some(4) })
+    let new_token = file_tabs_host_open_token(tabs, opened)
+    file_tabs_host_complete(mut s, new_token, 200, file_tabs_host_ready_response(invalid, "other context", "1"))
+    tabs.update(mut s)
+    let before_revision = tabs.revision
+    assert s.accept(old_req, 500, file_tabs_host_error("open_failed", "Cannot open this path"), "")
+    tabs.update(mut s)
+    let .Some(outcome) = tabs.outcome(failed) else { assert false; return }
+    assert outcome.kind == .OpenFailed && outcome.error == "Cannot open this path"
+    assert tabs.revision == before_revision
+    let .Some(buffer) = tabs.buffer(invalid) else { assert false; return }
+    assert buffer.text == "other context" && tabs.tabs == [invalid.clone()]
+    let .Some(active) = tabs.active else { assert false; return }
+    assert active == invalid && tabs.overlay == .Modal
+    let .Some(reveal) = tabs.reveal else { assert false; return }
+    assert reveal.path == invalid && reveal.line == 4
+}
+
+test "preserves a newer open of the same file (closeFirst and finishNewRead variants)" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let location = "{\"kind\":\"windows\",\"path\":\"D:/project\"}"
+    let invalid = "/D:/project/missing.md"
+    for close_first in [false, true] {
+        for finish_new in [false, true] {
+            let tabs = FileTabs.new()
+            tabs.set_root(file_tabs_host_root("project", location, false))
+            let old_op = tabs.open(mut s, invalid, FileTabsOpenOptions { overlay: .Modal })
+            let .Some(old_req) = s.take() else { assert false; return }
+            if close_first { assert tabs.close(invalid) }
+            let new_op = tabs.open(mut s, invalid, FileTabsOpenOptions { overlay: .Modal, line: .Some(8) })
+            let new_token = file_tabs_host_open_token(tabs, new_op)
+            if finish_new {
+                file_tabs_host_complete(mut s, new_token, 200, file_tabs_host_ready_response(invalid, "new read", "2"))
+                tabs.update(mut s)
+            }
+            let before_revision = tabs.revision
+            assert s.accept(old_req, 500, file_tabs_host_error("open_failed", "Old read failed"), "")
+            tabs.update(mut s)
+            let .Some(old_outcome) = tabs.outcome(old_op) else { assert false; return }
+            assert old_outcome.kind == .OpenFailed && old_outcome.error == "Old read failed"
+            assert tabs.revision == before_revision
+            if !finish_new {
+                file_tabs_host_complete(mut s, new_token, 200, file_tabs_host_ready_response(invalid, "new read", "2"))
+                tabs.update(mut s)
+            }
+            let .Some(buffer) = tabs.buffer(invalid) else { assert false; return }
+            assert buffer.text == "new read"
+            let .Some(outcome) = tabs.outcome(new_op) else { assert false; return }
+            assert outcome.kind == .Opened && outcome.path == invalid
+        }
+    }
+}
+
+test "preserves the current file and its reveal when a different file fails later" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    let location = "{\"kind\":\"windows\",\"path\":\"D:/project\"}"
+    let invalid = "/D:/project/missing.md"
+    let valid = "D:/project/draft.md"
+    tabs.set_root(file_tabs_host_root("project", location, false))
+    let failed = tabs.open(mut s, invalid, FileTabsOpenOptions { overlay: .Modal })
+    let .Some(old_req) = s.take() else { assert false; return }
+    tabs.open(mut s, valid, FileTabsOpenOptions { overlay: .Modal, line: .Some(4) })
+    let valid_token = 0u64
+    let _ = valid_token
+    let pending_count = tabs.pending_opens.len()
+    assert pending_count == 2
+    let valid_token_now = tabs.pending_opens[1].token
+    file_tabs_host_complete(mut s, valid_token_now, 200, file_tabs_host_ready_response(valid, "original", "1"))
+    tabs.update(mut s)
+    tabs.update_buffer(valid, "unsaved changes")
+    let .Some(buffer) = tabs.buffer(valid) else { assert false; return }
+    let instance = buffer.instance
+    let .Some(reveal) = tabs.reveal else { assert false; return }
+    let reveal_token = reveal.token
+    let reveal_line = reveal.line
+    assert s.accept(old_req, 500, file_tabs_host_error("open_failed", "Cannot open this path"), "")
+    tabs.update(mut s)
+    let .Some(outcome) = tabs.outcome(failed) else { assert false; return }
+    assert outcome.kind == .OpenFailed && outcome.error == "Cannot open this path"
+    assert tabs.tabs == [valid.clone()] && tabs.overlay == .Modal
+    let .Some(active) = tabs.active else { assert false; return }
+    assert active == valid
+    let .Some(kept) = tabs.buffer(valid) else { assert false; return }
+    assert kept.instance == instance && kept.dirty
+    let .Some(reveal_now) = tabs.reveal else { assert false; return }
+    assert reveal_now.path == valid && reveal_now.line == reveal_line && reveal_now.token == reveal_token
+}
+
+test "tracks a save across rename and retains newer edits (accepted and refused)" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    for refused in [false, true] {
+        let tabs = FileTabs.new()
+        tabs.set_root(file_tabs_host_root("p", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+        tabs.tabs = ["a.txt"]
+        tabs.active = .Some("a.txt")
+        tabs.buffers = [file_tabs_host_dirty("a.txt", "first", "original", "1")]
+        let .Some(op) = tabs.save(mut s, "a.txt") else { assert false; return }
+        let .Some(write) = s.take() else { assert false; return }
+        assert tabs.buffer("a.txt") is .Some
+        assert tabs.save(mut s, "a.txt").is_none()
+        tabs.rename_path("a.txt", "b.txt")
+        tabs.update_buffer("b.txt", "second")
+        if refused {
+            assert s.accept(write, 500, file_tabs_host_error("refused", "refused"), "")
+        } else {
+            assert s.accept(write, 200, file_tabs_host_write_ok("2"), "")
+        }
+        tabs.update(mut s)
+        let .Some(outcome) = tabs.outcome(op) else { assert false; return }
+        if refused {
+            assert outcome.kind == .SaveFailed && outcome.error == "refused"
+        } else {
+            assert outcome.kind == .Saved && outcome.error.is_empty()
+        }
+        let .Some(buffer) = tabs.buffer("b.txt") else { assert false; return }
+        assert buffer.text == "second" && buffer.dirty && buffer.save_id == 0
+        assert buffer.modified_at == if refused { "1" } else { "2" }
+        assert buffer.saved == if refused { "original" } else { "first" }
+        let .Some(next_op) = tabs.save(mut s, "b.txt") else { assert false; return }
+        let .Some(next_write) = s.take() else { assert false; return }
+        let payload_text = file_tabs_host_payload(next_write)?
+        let payload = std.json.Cursor.new(payload_text)
+        assert payload.field("path")?.as_str()? == "b.txt"
+        assert payload.field("content")?.as_str()? == "second"
+        assert payload.field("baseModifiedAtMs")?.as_f64()? == if refused { 1.0 } else { 2.0 }
+        assert s.accept(next_write, 200, file_tabs_host_write_ok("3"), "")
+        tabs.update(mut s)
+        let .Some(next_outcome) = tabs.outcome(next_op) else { assert false; return }
+        assert next_outcome.kind == .Saved
+    }
+}
+
+test "checks clean buffers together and reads only changed bodies, even with matching mtimes" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    let location = "{\"kind\":\"posix\",\"path\":\"/remote/project\"}"
+    tabs.set_root(file_tabs_host_root("p1", location, true))
+    tabs.tabs = ["a.txt", "b.txt", "c.txt"]
+    tabs.buffers = [
+        file_tabs_host_buffer("a.txt"), file_tabs_host_buffer("b.txt"),
+        file_tabs_host_dirty("c.txt", "c.txt", "c.txt", "1"),
+    ]
+    let candidate_paths = tabs.refresh_paths(.None)
+    assert candidate_paths == ["a.txt", "b.txt"]
+    let batches = protocol.file_tabs_revision_batches(candidate_paths)
+    assert batches.len() == 1 && batches[0] == ["a.txt", "b.txt"]
+    let envelope = protocol.file_tabs_revision_envelope(location, batches[0])
+    let request = std.json.Cursor.new(envelope)
+    assert request.field("procedure")?.as_str()? == "readProjectFile"
+    let extension = request.field("fileRevisions")?
+    assert extension.field("version")?.as_u64()? == 1
+    let response = "{\"result\":{\"version\":1,\"revisions\":[{\"path\":\"a.txt\",\"modifiedAtMs\":1,\"sha256\":\"18b7cb099a9ea3f50ba899b5ba81e0d377a5f3b16f8f6eeb8b3e58cd4692b993\"},{\"path\":\"b.txt\",\"modifiedAtMs\":1,\"sha256\":\"d67e2e944994496c8d8ec76eed0cf9f09679448d584b532bebf941852a37f5ed\"}]}}"
+    assert tabs.refresh_checked(mut s, .None, response)
+    let .Some(read) = s.take() else { assert false; return }
+    assert protocol.call_name(read.body)? == "readProjectFile"
+    let payload_text = file_tabs_host_payload(read)?
+    let payload = std.json.Cursor.new(payload_text)
+    assert payload.field("path")?.as_str()? == "b.txt"
+    assert s.accept(read, 200, file_tabs_host_ready_response("b.txt", "changed", "1"), "")
+    tabs.update(mut s)
+    let .Some(b) = tabs.buffer("b.txt") else { assert false; return }
+    assert b.text == "changed" && b.saved == "changed"
+    let .Some(a) = tabs.buffer("a.txt") else { assert false; return }
+    assert a.text == "a.txt" && a.instance == 0
+    let .Some(c) = tabs.buffer("c.txt") else { assert false; return }
+    assert c.dirty && c.text == "c.txt"
+    assert s.take().is_none()
+}
+
+test "saves project files through the remote bridge without local git side effects" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/remote/project\"}", true))
+    tabs.tabs = ["README.md"]
+    tabs.active = .Some("README.md")
+    tabs.buffers = [file_tabs_host_dirty("README.md", "updated", "old", "1")]
+    let .Some(op) = tabs.save(mut s, "README.md") else { assert false; return }
+    let .Some(req) = s.take() else { assert false; return }
+    assert req.operation == "procedure-call" && req.path == "/api/git/call" && req.endpoint == s.endpoint
+    assert protocol.call_name(req.body)? == "writeProjectFile"
+    let payload_text = file_tabs_host_payload(req)?
+    let payload = std.json.Cursor.new(payload_text)
+    let location = payload.field("projectLocation")?
+    assert location.field("kind")?.as_str()? == "posix" && location.field("path")?.as_str()? == "/remote/project"
+    assert location.get_field("remoteServerId")?.is_none()
+    assert payload.field("path")?.as_str()? == "README.md"
+    assert payload.field("content")?.as_str()? == "updated"
+    assert payload.field("baseModifiedAtMs")?.as_f64()? == 1.0
+    assert s.accept(req, 200, file_tabs_host_write_ok("2"), "")
+    tabs.update(mut s)
+    let .Some(buffer) = tabs.buffer("README.md") else { assert false; return }
+    assert buffer.modified_at == "2" && buffer.saved == "updated" && !buffer.dirty
+    let .Some(outcome) = tabs.outcome(op) else { assert false; return }
+    assert outcome.kind == .Saved
+    assert s.take().is_none() && s.queue.is_empty() && s.jobs.is_empty()
+}

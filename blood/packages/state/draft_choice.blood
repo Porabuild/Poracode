@@ -1,0 +1,42 @@
+namespace state
+
+/// Restore the saved draft record for one agent from the host project draft
+/// and the client's device settings envelope (`providerConfigs` and
+/// `providerModelPreferences`). Returns an empty string when neither a matching
+/// project draft nor a provider preset exists for the agent.
+pub fn draft_choice_saved_draft(agent: Agent, project_last_draft: str, settings: str) -> str {
+    let source = if protocol.trim_js(settings).is_empty() { "{}" } else { settings.clone() }
+    let preset_res: Option<str> = try protocol.provider_preset(source, agent.kind)
+    let preset = preset_res ?? ""
+    let preferences_res: Option<str> = try protocol.model_preference(source, agent.kind)
+    let preferences = preferences_res ?? ""
+    let saved: Option<str> = try protocol.saved_config(protocol.SavedConfig {
+        kind: agent.kind.clone(),
+        project: project_last_draft.clone(),
+        provider: preset,
+        preferences,
+        capabilities: agent.capabilities.clone()
+    })
+    saved ?? ""
+}
+
+/// Resolve the complete provider draft configuration for one agent from the
+/// same restoration inputs: saved project/provider/model preferences first,
+/// then host-declared normalization, family carrier rules, Fast/Thinking
+/// defaults and permission classification. The result is the provider draft
+/// JSON, not the project record, so callers can build controls or launch fields
+/// without duplicating restoration rules.
+pub fn draft_choice_resolve_agent_draft(agent: Agent, project_last_draft: str,
+    settings: str, show_all_permission_modes: bool,
+    provider: protocol.ModelChoiceProviderSpec,
+    normalized_approval_policy: Option<str>) -> str {
+    let saved = draft_choice_saved_draft(agent, project_last_draft, settings)
+    protocol.draft_choice_resolve_provider_draft(protocol.DraftChoiceResolveInput {
+        agent_kind: agent.kind.clone(),
+        capabilities: agent.capabilities.clone(),
+        preferred: saved,
+        provider: provider.clone(),
+        show_all_permission_modes: show_all_permission_modes,
+        normalized_approval_policy: normalized_approval_policy.clone()
+    })
+}

@@ -1,0 +1,101 @@
+/// Client-owned submission outbox for side chat and composer intents. States
+/// mirror the durable draft recovery contract: prepared -> dispatching ->
+/// accepted/failed/uncertain, with uncertain never downgraded to failed.
+namespace state
+
+pub struct SideChatSubmission {
+    pub id: str
+    pub thread: str
+    pub intent: str = "send"
+    pub state: str = "prepared"
+    pub segments: Vec<protocol.PromptSegment> = []
+    pub draft_segments: Vec<protocol.PromptSegment> = []
+    pub attachments: Vec<protocol.SideChatAttachment> = []
+    pub config: str = ""
+    pub revision: u64 = 1
+}
+
+pub struct SideChatOutbox {
+    pub records: Vec<SideChatSubmission> = []
+    pub next_id: u64 = 1
+    pub next_revision: u64 = 1
+}
+
+pub fn SideChatOutbox.new() -> SideChatOutbox { SideChatOutbox {} }
+
+priv fn side_chat_outbox_index(o: SideChatOutbox, id: str) -> Option<u64> {
+    for i in 0..o.records.len() {
+        if o.records[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn side_chat_outbox_preserve(mut o: SideChatOutbox, thread: str, intent: str,
+    segments: Vec<protocol.PromptSegment>, draft_segments: Vec<protocol.PromptSegment>,
+    attachments: Vec<protocol.SideChatAttachment>, config: str) -> str {
+    let id = "side-sub-${o.next_id}"
+    o.next_id += 1
+    let revision = o.next_revision
+    o.next_revision += 1
+    o.records.push(SideChatSubmission {
+        id: id.clone(), thread: thread.clone(), intent: intent.clone(), state: "prepared",
+        segments: segments.clone(), draft_segments: draft_segments.clone(), attachments: attachments.clone(),
+        config: config.clone(), revision
+    })
+    move id
+}
+
+pub fn side_chat_outbox_claim(mut o: SideChatOutbox, id: str) -> bool {
+    let .Some(index) = side_chat_outbox_index(o, id) else { return false }
+    if o.records[index].state != "prepared" { return false }
+    o.records[index].state = "dispatching"
+    true
+}
+
+pub fn side_chat_outbox_update(mut o: SideChatOutbox, id: str, next: str) -> bool {
+    let .Some(index) = side_chat_outbox_index(o, id) else { return false }
+    let current = o.records[index].state.clone()
+    if current == "accepted" { return false }
+    if current == "uncertain" && next == "failed" { return false }
+    o.records[index].state = next.clone()
+    true
+}
+
+pub fn side_chat_outbox_find(o: SideChatOutbox, id: str) -> Option<SideChatSubmission> {
+    let .Some(index) = side_chat_outbox_index(o, id) else { return .None }
+    .Some(o.records[index].clone())
+}
+
+pub fn side_chat_outbox_list(o: SideChatOutbox) -> Vec<SideChatSubmission> {
+    o.records.clone()
+}
+
+pub fn side_chat_outbox_find_by_thread(o: SideChatOutbox, thread: str, intent: str) -> Option<SideChatSubmission> {
+    for record in o.records {
+        if record.thread == thread && (intent.is_empty() || record.intent == intent) {
+            return .Some(record.clone())
+        }
+    }
+    .None
+}
+
+/// Drops a failed or prepared recovery copy. Accepted records and uncertain
+/// project launches must never be retired automatically.
+pub fn side_chat_outbox_retire_failed(mut o: SideChatOutbox, id: str) -> bool {
+    let .Some(index) = side_chat_outbox_index(o, id) else { return false }
+    let record = o.records[index].clone()
+    if record.state == "accepted" { return false }
+    if record.state == "uncertain" && record.intent == "launch" { return false }
+    let _ = o.records.try_remove(index)
+    true
+}
+
+pub fn side_chat_outbox_accept(mut o: SideChatOutbox, id: str) -> bool {
+    let .Some(index) = side_chat_outbox_index(o, id) else { return false }
+    if o.records[index].state != "accepted" {
+        if !side_chat_outbox_update(mut o, id, "accepted") { return false }
+    }
+    let .Some(index) = side_chat_outbox_index(o, id) else { return false }
+    let _ = o.records.try_remove(index)
+    true
+}

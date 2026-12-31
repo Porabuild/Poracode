@@ -1,0 +1,201 @@
+/// Immutable gallery data types shared by the thread media dock, lightbox
+/// navigation and host-aware image collection. Pure data: no capabilities,
+/// no browser APIs and no filesystem access.
+namespace state
+
+/// Hosts serve downscaled `card` variants only for refs above this encoded
+/// source size; smaller refs keep the full-resolution coordinate.
+pub const GALLERY_ITEMS_CARD_VARIANT_MIN_SOURCE_BYTES: u64 = 131072
+
+/// Where one gallery image came from in the transcript. The item id is the
+/// existing opaque runtime item identity; raw payload paths are not retained.
+@derive(Copy, Eq)
+pub enum GalleryItemsOriginKind {
+    Attachment,
+    UserFileAttachment,
+    AssistantBlock,
+    AssistantMarkdown,
+    ToolImage,
+}
+
+/// Origin metadata for selecting, grouping and deduplicating gallery items.
+@derive(Eq)
+pub struct GalleryItemsOrigin {
+    pub kind: GalleryItemsOriginKind = .Attachment
+    pub item_id: str = ""
+    pub item_kind: str = ""
+    pub block_index: u64 = 0
+}
+
+/// Pure descriptor of the host-ready coordinate behind one image. Consumers
+/// map `path`/`reference` onto their existing keyed readiness surface; image
+/// gestures and transforms stay in their own modules.
+pub struct GalleryItemsResource {
+    pub key: str = ""
+    /// `""` for the full coordinate or `"card"` when a downscaled variant is
+    /// requested for previews.
+    pub preview_variant: str = ""
+    pub path: str = ""
+    pub reference: Option<protocol.ImageRef> = .None
+}
+
+/// Renderable gallery entry or pending host stand-in. Field names mirror the
+/// lightbox image so the consumer can map them without renaming.
+pub struct GalleryItemsImage {
+    pub src: str = ""
+    pub alt: str = ""
+    pub file_name: str = ""
+    pub mime: str = ""
+    pub preview_src: Option<str> = .None
+    pub strip_preview_src: Option<str> = .None
+    pub source_url: Option<str> = .None
+    pub resource: Option<GalleryItemsResource> = .None
+    pub origin: GalleryItemsOrigin = GalleryItemsOrigin {}
+}
+
+/// Explicit failure of a caller-supplied host/path URL resolver. Extraction
+/// and collection propagate it instead of hiding a failed resolution.
+@derive(Eq)
+pub struct GalleryItemsResolveError {
+    pub message: str = ""
+}
+
+/// Thread/host authority scope attached to a collection. Selection and view
+/// updates compare this scope before carrying a selected key across updates.
+@derive(Eq)
+pub struct GalleryItemsScope {
+    pub thread_id: str = ""
+    pub owner_key: str = ""
+    pub epoch: u64 = 0
+}
+
+/// Pure resolver inputs for one collection pass. Absent callbacks mean the
+/// client has no resolver for that origin: host refs then stay unrendered
+/// (never resolved through another host) and local paths use the native
+/// `poracode-local://` URL. A present callback that returns `""` marks a
+/// pending host coordinate.
+pub struct GalleryItemsResolvers {
+    /// When true, pending/ready network coordinates also gain a resource
+    /// descriptor so the lightbox can subscribe without listing bytes.
+    pub lightbox_readiness: bool = false
+    pub image_url_for_path: Option<fn(str) -> Result<str, GalleryItemsResolveError>> = .None
+    pub remote_image_ref_url: Option<fn(protocol.ImageRef) -> Result<str, GalleryItemsResolveError>> = .None
+    pub remote_local_image_url: Option<fn(str) -> Result<str, GalleryItemsResolveError>> = .None
+    /// Decodes the local URL to the host path coordinate for keyed readiness.
+    pub local_image_path_for_url: Option<fn(str) -> str> = .None
+    /// Root for project-relative Markdown image targets.
+    pub project_root: str = ""
+    /// Extra roots for session-media relative images (`images/` and `videos/`
+    /// prefer these before the project root).
+    pub extra_roots: Vec<str> = []
+    /// Windows path platform for local URL coordinate decoding.
+    pub windows_paths: bool = false
+    /// Read item ids whose embedded file failed to load; their stored read
+    /// copy stands in for the dead Markdown embed.
+    pub unloadable_read_ids: Vec<str> = []
+    /// Owner/thread authority scope for this pass. Collection carries it so a
+    /// selection is cleared when the owner or thread changes and refs from a
+    /// different thread never resolve through this scope's callback.
+    pub scope: GalleryItemsScope = GalleryItemsScope {}
+}
+
+/// Result of one gallery collection pass: renderable images newest-first plus
+/// the host coordinates the consumer must keep subscribed.
+pub struct GalleryItemsCollection {
+    pub images: Vec<GalleryItemsImage> = []
+    pub pending_remote_refs: Vec<protocol.ImageRef> = []
+    pub pending_remote_paths: Vec<str> = []
+    pub ready_remote_refs: Vec<protocol.ImageRef> = []
+    pub ready_remote_paths: Vec<str> = []
+    pub scope: GalleryItemsScope = GalleryItemsScope {}
+}
+
+/// Metadata read from a display URL and its text alternative.
+@derive(Eq)
+pub struct GalleryItemsImageMetadata {
+    pub mime: str = ""
+    pub extension: str = ""
+    pub file_name: str = ""
+}
+
+/// One tool read whose embedded picture a later answer displays.
+@derive(Eq)
+pub struct GalleryItemsEmbeddedRead {
+    pub read_id: str = ""
+    pub path: str = ""
+    pub message_ids: Vec<str> = []
+}
+
+/// Pure projection of one thread record needed to build gallery resolvers.
+@derive(Eq)
+pub struct GalleryItemsThreadRecord {
+    pub id: str = ""
+    pub project_id: str = ""
+    pub agent_kind: str = ""
+    pub worktree_path: str = ""
+    pub session_id: str = ""
+    pub remote_server_id: Option<str> = .None
+    pub extra_roots: Vec<str> = []
+    pub epoch: u64 = 0
+}
+
+@derive(Eq)
+pub struct GalleryItemsProjectLocation {
+    pub kind: str = ""
+    pub path: str = ""
+}
+
+@derive(Eq)
+pub struct GalleryItemsProject {
+    pub id: str = ""
+    pub location: GalleryItemsProjectLocation = GalleryItemsProjectLocation {}
+}
+
+/// One host connection record projected from paired/environment state. The
+/// access token is consumed only by the cache revision key.
+@derive(Eq)
+pub struct GalleryItemsRemoteConnection {
+    pub connection_id: Option<str> = .None
+    pub desktop_id: str = ""
+    pub endpoint: str = ""
+    pub access_token: str = ""
+}
+
+/// Runtime status entry keyed by the local connection key.
+@derive(Eq)
+pub struct GalleryItemsRemoteRuntime {
+    pub connection_key: str = ""
+    pub status: str = ""
+}
+
+/// Non-secret host choice for UI/owner comparisons; never contains a token.
+@derive(Eq)
+pub struct GalleryItemsHostChoice {
+    pub found: bool = false
+    pub connection_key: str = ""
+    pub endpoint: str = ""
+    pub status: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum GalleryItemsOrder {
+    NewestFirst,
+    Chronological,
+}
+
+/// Stable selection identity carried across collection updates. The key is
+/// the image's resource key when present, otherwise its source URL.
+@derive(Eq)
+pub struct GalleryItemsSelection {
+    pub key: str = ""
+    pub scope: GalleryItemsScope = GalleryItemsScope {}
+}
+
+/// Portable gallery view: current enumeration plus a stable selection, epoch
+/// authority and monotonic accepted revision.
+pub struct GalleryItemsView {
+    pub collection: GalleryItemsCollection = GalleryItemsCollection {}
+    pub selection: GalleryItemsSelection = GalleryItemsSelection {}
+    pub revision: u64 = 0
+    pub applied: bool = false
+}

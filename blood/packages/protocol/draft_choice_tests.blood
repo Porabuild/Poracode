@@ -1,0 +1,620 @@
+namespace protocol
+
+priv fn dct_caps() -> str {
+    r#"{"models":[{"id":"fast-capable","label":"Fast Capable"},{"id":"plain","label":"Plain"}],"efforts":["low","high"],"modelEfforts":{"fast-capable":["low","high"],"plain":["high"]},"fastModels":["fast-capable"],"thinkingModels":[],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"direct","presentationMode":"gui","settingDefs":[]}"#
+}
+
+priv fn dct_thinking_caps() -> str {
+    r#"{"models":[{"id":"fast-capable","label":"Fast Capable"},{"id":"plain","label":"Plain"}],"efforts":["low","high"],"modelEfforts":{"fast-capable":["low","high"],"plain":["high"]},"fastModels":["fast-capable"],"thinkingModels":["plain"],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"direct","presentationMode":"gui","settingDefs":[]}"#
+}
+
+priv fn dct_family_caps() -> str {
+    r#"{"models":[{"id":"fast-capable","label":"Fast Capable"},{"id":"plain","label":"Plain"},{"id":"fusion-a-b","label":"Fusion A B"},{"id":"fusion-a-b-fast","label":"Fusion A B Fast"}],"efforts":["low","high"],"modelEfforts":{"fast-capable":["low","high"],"plain":["high"]},"fastModels":["fast-capable"],"thinkingModels":[],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"direct","presentationMode":"gui","settingDefs":[],"modelFamilies":[{"model":"fusion-a-b","label":"Fusion","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"A"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"b","label":"B"}]}],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"fusion-a-b","selections":{"lead":"a","sidekick":"b"},"effort":"low","fast":false},{"model":"fusion-a-b-fast","selections":{"lead":"a","sidekick":"b"},"effort":"low","fast":true}]}]}"#
+}
+
+priv fn dct_config_bound_family_caps() -> str {
+    r#"{"models":[{"id":"fast-capable","label":"Fast Capable"},{"id":"plain","label":"Plain"},{"id":"fusion-a-b","label":"Fusion A B"}],"efforts":["low","high"],"modelEfforts":{"fast-capable":["low","high"],"plain":["high"]},"fastModels":[],"thinkingModels":[],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"direct","presentationMode":"gui","settingDefs":[],"modelFamilies":[{"model":"fusion-a-b","label":"Fusion","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"A"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"b","label":"B"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"fusion-a-b","selections":{"lead":"a","sidekick":"b"}}]}]}"#
+}
+
+priv fn dct_profile_caps() -> str {
+    r#"{"models":[{"id":"profile-5-max","label":"Profile 5 Max"}],"efforts":[],"modelEfforts":{"profile-5-max":["high"]},"fastModels":["profile-5-max"],"thinkingModels":["profile-5-max"],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"presentationMode":"gui"}"#
+}
+
+priv fn dct_bracket_caps() -> str {
+    r#"{"models":[{"id":"profile-5.5","label":"Profile 5.5"}],"efforts":[],"modelEfforts":{"profile-5.5":["medium","high"]},"fastModels":["fast-capable"],"thinkingModels":[],"contextSizes":[{"id":"272k","label":"272K"},{"id":"1m","label":"1M"}],"modelContextSizes":{"profile-5.5":["272k","1m"]},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"presentationMode":"gui"}"#
+}
+
+priv fn dct_encoded_spec() -> ModelChoiceProviderSpec {
+    ModelChoiceProviderSpec {
+        kind: "profile",
+        normalize: ModelChoiceNormalizeSpec {
+            encoded: [ModelChoiceEncodedRule {
+                agent_kind: "profile",
+                migrations: [CrewPolicyModelAlias { model: "profile-5", canonical: "profile-5-max" }],
+                effort_suffixes: ["low", "medium", "high", "xhigh", "max"],
+                fast_suffix: "-fast",
+                thinking_suffix: "-thinking"
+            }]
+        }
+    }
+}
+
+priv fn dct_resolve(caps: str, preferred: str) -> str {
+    draft_choice_resolve_provider_draft(DraftChoiceResolveInput {
+        agent_kind: "test", capabilities: caps.clone(), preferred: preferred.clone()
+    })
+}
+
+priv fn dct_assert_resolved(caps: str, preferred: str, expected: str) -> bool {
+    model_choice_json_same(dct_resolve(caps, preferred), expected)
+}
+
+priv fn dct_gui_policies() -> str {
+    r#"[{"id":"default","label":"Default"},{"id":"auto_edit","label":"Auto Edit"},{"id":"never","label":"YOLO"}]"#
+}
+
+priv fn dct_preference_fixture() -> str {
+    r#"{"version":1,"capabilities":{"models":[{"id":"plain","label":"Plain"},{"id":"other","label":"Other"},{"id":"fusion-a-b","label":"Fusion"},{"id":"fusion-a-b-fast","label":"Fusion Fast"}],"modelFamilies":[{"model":"fusion-a-b","label":"Fusion","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"A"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"b","label":"B"}]}],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"fusion-a-b","selections":{"lead":"a","sidekick":"b"},"effort":"low","fast":false},{"model":"fusion-a-b-fast","selections":{"lead":"a","sidekick":"b"},"effort":"low","fast":true}]}]},"cases":[{"id":"ordinary-project-uses-client-model-choices","project":{"agentKind":"fixture","model":"plain","effort":"low","fast":false,"mode":"plan","approvalPolicy":"review"},"provider":{"model":"plain","contextSize":"256k","effort":"low","fast":false},"preferences":{"plain":{"effort":"high","fast":true}},"expected":{"agentKind":"fixture","model":"plain","effort":"high","fast":true,"mode":"agent","approvalPolicy":"review","contextSize":"256k"}},{"id":"ordinary-project-does-not-inherit-other-project-carriers","project":{"agentKind":"fixture","model":"plain","effort":"high","fast":true,"thinking":false},"provider":{"model":"other","contextSize":"256k","effort":"low","fast":true},"preferences":{},"expected":{"agentKind":"fixture","model":"plain","thinking":false,"contextSize":"256k"}},{"id":"explicit-fast-off-survives","project":{"agentKind":"fixture","model":"plain","fast":true},"provider":{"model":"plain","effort":"high","fast":true},"preferences":{"plain":{"fast":false}},"expected":{"agentKind":"fixture","model":"plain","fast":false}},{"id":"legacy-provider-preset-remains-readable","project":{"agentKind":"fixture","model":"plain","effort":"low"},"provider":{"model":"plain","effort":"high","fast":false},"preferences":{},"expected":{"agentKind":"fixture","model":"plain","effort":"high","fast":false}},{"id":"empty-model-preference-keeps-provider-preset-fields","provider":{"model":"plain","effort":"high","fast":true,"mode":"plan"},"preferences":{"plain":{}},"expected":{"model":"plain","effort":"high","fast":true,"mode":"agent"}},{"id":"family-project-retains-empty-carriers-and-binding","project":{"agentKind":"fixture","model":"fusion-a-b","effort":"","fast":false,"thinking":false,"contextSize":"","selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"fixture","presentationMode":"terminal"},"model":"fusion-a-b","inertValues":{"effort":"","fast":false,"contextSize":""}},"mode":"plan"},"provider":{"model":"fusion-a-b","effort":"high","fast":true,"contextSize":"256k"},"preferences":{"fusion-a-b":{"effort":"high","fast":true}},"expected":{"agentKind":"fixture","model":"fusion-a-b","effort":"","fast":false,"thinking":false,"contextSize":"","selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"fixture","presentationMode":"terminal"},"model":"fusion-a-b","inertValues":{"effort":"","fast":false,"contextSize":""}},"mode":"agent"}},{"id":"family-absent-context-inherits-only-missing-field","project":{"agentKind":"fixture","model":"fusion-a-b","effort":"","fast":false},"provider":{"model":"fusion-a-b","contextSize":"256k"},"preferences":{"fusion-a-b":{"effort":"high","fast":true}},"expected":{"agentKind":"fixture","model":"fusion-a-b","effort":"","fast":false,"contextSize":"256k"}},{"id":"family-provider-retains-own-carriers","provider":{"model":"fusion-a-b","effort":"","fast":false,"contextSize":"","selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"fixture","presentationMode":"terminal"},"model":"fusion-a-b","inertValues":{"effort":"","fast":false,"contextSize":""}}},"preferences":{"fusion-a-b":{"effort":"high","fast":true}},"expected":{"model":"fusion-a-b","effort":"","fast":false,"contextSize":"","selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"fixture","presentationMode":"terminal"},"model":"fusion-a-b","inertValues":{"effort":"","fast":false,"contextSize":""}}}}]}"#
+}
+
+test "restores every shared composer preference fixture case" {
+    let source = dct_preference_fixture()
+    let root = std.json.Cursor.new(source)
+    assert root.field("version")?.as_u64()? == 1
+    let capabilities = field_json(root, "capabilities")?
+    let rows = root.field("cases")?
+    let count = 0u64
+    while rows.next_elem()? is .Some(entry) {
+        let project = field_json(entry, "project")?
+        let provider = field_json(entry, "provider")?
+        let preferences = field_json(entry, "preferences")?
+        let expected = field_json(entry, "expected")?
+        let result = saved_config(SavedConfig {
+            kind: "fixture",
+            project: project.clone(),
+            provider: provider.clone(),
+            preferences: preferences.clone(),
+            capabilities: capabilities.clone()
+        })?
+        assert model_choice_json_same(result, expected)
+        count += 1
+    }
+    assert count == 8
+}
+
+test "turns Fast on for a supported model when nothing was saved" {
+    assert dct_assert_resolved(dct_caps(), r#"{"model":"fast-capable"}"#,
+        r#"{"model":"fast-capable","effort":"low","fast":true,"mode":"agent","approvalPolicy":"","sandboxMode":""}"#)
+}
+
+test "keeps Fast off when the saved draft explicitly disabled it" {
+    assert dct_assert_resolved(dct_caps(), r#"{"model":"fast-capable","fast":false}"#,
+        r#"{"model":"fast-capable","effort":"low","fast":false,"mode":"agent","approvalPolicy":"","sandboxMode":""}"#)
+}
+
+test "leaves Fast off for a model that does not support it" {
+    assert dct_assert_resolved(dct_caps(), r#"{"model":"plain"}"#,
+        r#"{"model":"plain","effort":"high","mode":"agent","approvalPolicy":"","sandboxMode":""}"#)
+}
+
+test "leaves Fast off when the account cannot use it" {
+    let caps = r#"{"models":[{"id":"fast-capable","label":"Fast Capable"},{"id":"plain","label":"Plain"}],"efforts":["low","high"],"modelEfforts":{"fast-capable":["low","high"],"plain":["high"]},"fastModels":["fast-capable"],"fastDisabledReason":"Fast requests are disabled for this account.","thinkingModels":[],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"presentationMode":"gui"}"#
+    assert dct_assert_resolved(caps, r#"{"model":"fast-capable"}"#,
+        r#"{"model":"fast-capable","effort":"low","mode":"agent","approvalPolicy":"","sandboxMode":""}"#)
+}
+
+test "clears a saved Fast=true when the selected family member cannot carry it" {
+    assert dct_assert_resolved(dct_config_bound_family_caps(), r#"{"model":"fusion-a-b","fast":true}"#,
+        r#"{"model":"fusion-a-b","effort":"low","fast":false,"mode":"agent","approvalPolicy":"","sandboxMode":""}"#)
+}
+
+test "keeps a fast-bound family off when Fast is omitted even when the provider defaults on" {
+    assert dct_assert_resolved(dct_family_caps(), r#"{"model":"fusion-a-b"}"#,
+        r#"{"model":"fusion-a-b","effort":"","fast":false,"mode":"agent","approvalPolicy":"","sandboxMode":""}"#)
+}
+
+test "keeps an explicit saved Fast on a config-bound family when fastModels is undeclared" {
+    let caps = model_choice_json_remove(dct_config_bound_family_caps(), "fastModels")
+    assert dct_assert_resolved(caps, r#"{"model":"fusion-a-b","fast":true}"#,
+        r#"{"model":"fusion-a-b","effort":"low","fast":true,"mode":"agent","approvalPolicy":"","sandboxMode":""}"#)
+}
+
+test "routes empty and unknown drafts on a family-first catalog through ordinary carriers" {
+    let caps = r#"{"models":[{"id":"fusion-a-b","label":"Fusion A B"},{"id":"fusion-a-b-fast","label":"Fusion A B Fast"}],"efforts":["low"],"modelEfforts":{"fusion-a-b":["low"]},"fastModels":["fusion-a-b"],"thinkingModels":[],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"presentationMode":"gui","modelFamilies":[{"model":"fusion-a-b","label":"Fusion","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"A"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"b","label":"B"}]}],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"fusion-a-b","selections":{"lead":"a","sidekick":"b"},"effort":"low","fast":false},{"model":"fusion-a-b-fast","selections":{"lead":"a","sidekick":"b"},"effort":"low","fast":true}]}]}"#
+    let expected = r#"{"model":"fusion-a-b","effort":"low","fast":true,"mode":"agent","approvalPolicy":"","sandboxMode":""}"#
+    assert dct_assert_resolved(caps, "{}", expected)
+    assert dct_assert_resolved(caps, r#"{"model":"ghost"}"#, expected)
+}
+
+test "normalizes profile bracket models before resolving draft controls" {
+    let result = draft_choice_resolve_provider_draft(DraftChoiceResolveInput {
+        agent_kind: "profile:work", capabilities: dct_profile_caps(),
+        preferred: r#"{"model":"profile-5-high-thinking-fast"}"#,
+        provider: dct_encoded_spec()
+    })
+    let expected = r#"{"model":"profile-5-max","effort":"high","fast":true,"thinking":true,"mode":"agent","approvalPolicy":"","sandboxMode":""}"#
+    assert model_choice_json_same(result, expected)
+}
+
+test "lifts context size from a bracketed ACP model id" {
+    let result = draft_choice_resolve_provider_draft(DraftChoiceResolveInput {
+        agent_kind: "profile", capabilities: dct_bracket_caps(),
+        preferred: r#"{"model":"profile-5.5[context=1m,reasoning=medium]"}"#
+    })
+    let expected = r#"{"model":"profile-5.5","effort":"medium","contextSize":"1m","mode":"agent","approvalPolicy":"","sandboxMode":""}"#
+    assert model_choice_json_same(result, expected)
+}
+
+test "turns Thinking on for a supported model when nothing was saved" {
+    assert dct_assert_resolved(dct_thinking_caps(), r#"{"model":"plain"}"#,
+        r#"{"model":"plain","effort":"high","thinking":true,"mode":"agent","approvalPolicy":"","sandboxMode":""}"#)
+}
+
+test "keeps Thinking off when the saved draft explicitly disabled it" {
+    assert dct_assert_resolved(dct_thinking_caps(), r#"{"model":"plain","thinking":false}"#,
+        r#"{"model":"plain","effort":"high","thinking":false,"mode":"agent","approvalPolicy":"","sandboxMode":""}"#)
+}
+
+test "leaves Thinking absent for a model that does not support it" {
+    assert dct_assert_resolved(dct_thinking_caps(), r#"{"model":"fast-capable"}"#,
+        r#"{"model":"fast-capable","effort":"low","fast":true,"mode":"agent","approvalPolicy":"","sandboxMode":""}"#)
+}
+
+test "keeps a saved permission tuple while capability lists are pending" {
+    let caps = r#"{"models":[{"id":"fast-capable","label":"Fast Capable"},{"id":"plain","label":"Plain"}],"efforts":["low","high"],"modelEfforts":{"fast-capable":["low","high"],"plain":["high"]},"fastModels":["fast-capable"],"thinkingModels":[],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"defaultApprovalPolicy":"on-request","defaultApprovalsReviewer":"auto_review","defaultSandboxMode":"workspace-write","bypassPermissions":{"approvalPolicy":"never","sandboxMode":"danger-full-access"}}"#
+    let saved = r#"{"model":"plain","approvalPolicy":"never","approvalsReviewer":"auto_review","sandboxMode":"danger-full-access"}"#
+    let expected = r#"{"model":"plain","effort":"high","mode":"agent","approvalPolicy":"never","approvalsReviewer":"auto_review","sandboxMode":"danger-full-access"}"#
+    assert dct_assert_resolved(caps, saved, expected)
+}
+
+test "keeps a saved permission tuple when capability lists arrive" {
+    let caps = r#"{"models":[{"id":"fast-capable","label":"Fast Capable"},{"id":"plain","label":"Plain"}],"efforts":["low","high"],"modelEfforts":{"fast-capable":["low","high"],"plain":["high"]},"fastModels":["fast-capable"],"thinkingModels":[],"modes":["agent"],"approvalPolicies":[{"id":"on-request","label":"On Request"},{"id":"never","label":"Full Access"}],"sandboxModes":[{"id":"workspace-write","label":"Workspace Write"},{"id":"danger-full-access","label":"Full Access"}],"defaultApprovalPolicy":"on-request","defaultApprovalsReviewer":"auto_review","defaultSandboxMode":"workspace-write","bypassPermissions":{"approvalPolicy":"never","sandboxMode":"danger-full-access"}}"#
+    let saved = r#"{"model":"plain","effort":"high","mode":"agent","approvalPolicy":"never","approvalsReviewer":"auto_review","sandboxMode":"danger-full-access"}"#
+    let expected = r#"{"model":"plain","effort":"high","mode":"agent","approvalPolicy":"never","approvalsReviewer":"auto_review","sandboxMode":"danger-full-access"}"#
+    assert dct_assert_resolved(caps, saved, expected)
+}
+
+test "restores a family member's empty context and recorded binding verbatim" {
+    let binding = r#"{"version":1,"kind":"family-member","owner":{"agentKind":"sample","presentationMode":"terminal"},"model":"fusion-a-b","inertValues":{"effort":"","fast":false}}"#
+    let preferred = "{\"model\":\"fusion-a-b\",\"effort\":\"\",\"fast\":false,\"contextSize\":\"\",\"selectionBinding\":$binding}"
+    let expected = "{\"model\":\"fusion-a-b\",\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"mode\":\"agent\",\"approvalPolicy\":\"\",\"sandboxMode\":\"\",\"selectionBinding\":$binding}"
+    assert dct_assert_resolved(dct_family_caps(), preferred, expected)
+}
+
+test "stays off without an explicit preference" {
+    assert !draft_choice_resolve_fast_value(dct_caps(), "fast-capable", .None)
+}
+
+test "honours an explicit preference for a supported model" {
+    assert draft_choice_resolve_fast_value(dct_caps(), "fast-capable", .Some(true))
+}
+
+test "refuses an explicit preference for an unsupported model" {
+    assert !draft_choice_resolve_fast_value(dct_caps(), "plain", .Some(true))
+}
+
+test "stays off without an explicit preference outside composer default resolution" {
+    assert !draft_choice_resolve_thinking_value(dct_thinking_caps(), "plain", .None)
+}
+
+test "fills an omitted context window and model controls from app-wide preferences" {
+    let result = saved_config(SavedConfig {
+        kind: "sample",
+        project: r#"{"agentKind":"sample","model":"model-sol","effort":"high"}"#,
+        provider: r#"{"model":"model-sol","contextSize":"400k","effort":"medium","fast":false}"#,
+        preferences: "",
+        capabilities: ""
+    })?
+    let expected = r#"{"agentKind":"sample","model":"model-sol","contextSize":"400k","effort":"medium","fast":false}"#
+    assert model_choice_json_same(result, expected)
+}
+
+test "uses global model preferences instead of a different project's effort and Fast" {
+    let result = saved_config(SavedConfig {
+        kind: "sample",
+        project: r#"{"agentKind":"sample","model":"model-luna","effort":"low","fast":false}"#,
+        provider: r#"{"model":"model-sol","effort":"high","fast":false}"#,
+        preferences: r#"{"model-luna":{"effort":"max","fast":true},"model-sol":{"effort":"high","fast":false}}"#,
+        capabilities: ""
+    })?
+    let expected = r#"{"agentKind":"sample","model":"model-luna","effort":"max","fast":true}"#
+    assert model_choice_json_same(result, expected)
+}
+
+test "keeps an explicit last-draft context size over the provider preset" {
+    let result = saved_config(SavedConfig {
+        kind: "sample",
+        project: r#"{"agentKind":"sample","model":"model-sol","contextSize":"1m"}"#,
+        provider: r#"{"model":"model-sol","contextSize":"400k"}"#,
+        preferences: "",
+        capabilities: ""
+    })?
+    let expected = r#"{"agentKind":"sample","model":"model-sol","contextSize":"1m"}"#
+    assert model_choice_json_same(result, expected)
+}
+
+test "keeps a saved family member's own carriers instead of the preference overlay" {
+    let result = saved_config(SavedConfig {
+        kind: "sample",
+        project: r#"{"agentKind":"sample","model":"fusion-a-b","effort":"","fast":false}"#,
+        provider: r#"{"model":"fusion-a-b","contextSize":"400k"}"#,
+        preferences: r#"{"fusion-a-b":{"effort":"high","fast":true}}"#,
+        capabilities: dct_family_caps()
+    })?
+    let expected = r#"{"agentKind":"sample","model":"fusion-a-b","contextSize":"400k","effort":"","fast":false}"#
+    assert model_choice_json_same(result, expected)
+}
+
+test "keeps a saved family member's own carriers on the provider-config branch" {
+    let result = saved_config(SavedConfig {
+        kind: "sample",
+        project: "",
+        provider: r#"{"model":"fusion-a-b","effort":"","fast":false}"#,
+        preferences: r#"{"fusion-a-b":{"effort":"high","fast":true}}"#,
+        capabilities: dct_family_caps()
+    })?
+    let expected = r#"{"model":"fusion-a-b","effort":"","fast":false}"#
+    assert model_choice_json_same(result, expected)
+}
+
+test "keeps the app-wide preference overlay when surface capabilities are absent" {
+    let result = saved_config(SavedConfig {
+        kind: "sample",
+        project: r#"{"agentKind":"sample","model":"fusion-a-b","effort":"","fast":false}"#,
+        provider: "",
+        preferences: r#"{"fusion-a-b":{"effort":"high","fast":true}}"#,
+        capabilities: ""
+    })?
+    let expected = r#"{"agentKind":"sample","model":"fusion-a-b","effort":"high","fast":true}"#
+    assert model_choice_json_same(result, expected)
+}
+
+test "keeps a saved family member's own empty context instead of the provider preset" {
+    let result = saved_config(SavedConfig {
+        kind: "sample",
+        project: r#"{"agentKind":"sample","model":"fusion-a-b","effort":"","fast":false,"contextSize":""}"#,
+        provider: r#"{"model":"fusion-a-b","contextSize":"400k"}"#,
+        preferences: "",
+        capabilities: dct_family_caps()
+    })?
+    let expected = r#"{"agentKind":"sample","model":"fusion-a-b","contextSize":"","effort":"","fast":false}"#
+    assert model_choice_json_same(result, expected)
+}
+
+test "normalizes Plan mode in a plain project draft" {
+    let draft = r#"{"agentKind":"sample","model":"plain","mode":"plan","contextSize":"1m","approvalPolicy":"never"}"#
+    let result = saved_config(SavedConfig {
+        kind: "sample", project: draft.clone(), provider: "", preferences: "", capabilities: dct_caps()
+    })?
+    let expected = r#"{"agentKind":"sample","model":"plain","mode":"agent","contextSize":"1m","approvalPolicy":"never"}"#
+    assert model_choice_json_same(result, expected) && draft.contains("\"plan\"")
+}
+
+test "normalizes Plan mode in a family member's project draft" {
+    let draft = r#"{"agentKind":"sample","model":"fusion-a-b","mode":"plan","contextSize":"1m","approvalPolicy":"never"}"#
+    let result = saved_config(SavedConfig {
+        kind: "sample", project: draft.clone(), provider: "", preferences: "", capabilities: dct_family_caps()
+    })?
+    let expected = r#"{"agentKind":"sample","model":"fusion-a-b","mode":"agent","contextSize":"1m","approvalPolicy":"never"}"#
+    assert model_choice_json_same(result, expected) && draft.contains("\"plan\"")
+}
+
+test "normalizes Plan mode in a plain provider config" {
+    let saved = r#"{"model":"plain","mode":"plan","contextSize":"1m","approvalPolicy":"never"}"#
+    let result = saved_config(SavedConfig {
+        kind: "sample", project: "", provider: saved.clone(), preferences: "", capabilities: dct_caps()
+    })?
+    let expected = r#"{"model":"plain","mode":"agent","contextSize":"1m","approvalPolicy":"never"}"#
+    assert model_choice_json_same(result, expected) && saved.contains("\"plan\"")
+}
+
+test "normalizes Plan mode in a family member's provider config" {
+    let saved = r#"{"model":"fusion-a-b","mode":"plan","contextSize":"1m","approvalPolicy":"never"}"#
+    let result = saved_config(SavedConfig {
+        kind: "sample", project: "", provider: saved.clone(), preferences: "", capabilities: dct_family_caps()
+    })?
+    let expected = r#"{"model":"fusion-a-b","mode":"agent","contextSize":"1m","approvalPolicy":"never"}"#
+    assert model_choice_json_same(result, expected) && saved.contains("\"plan\"")
+}
+
+test "keeps a saved policy the surface still advertises" {
+    let caps = "{\"approvalPolicies\":${dct_gui_policies()},\"defaultApprovalPolicy\":\"never\"}"
+    assert draft_choice_resolve_approval_policy(caps, .Some("auto_edit"), false) == "auto_edit"
+}
+
+test "preserves an explicit read-only selection the populated catalog stops advertising" {
+    let caps = "{\"approvalPolicies\":${dct_gui_policies()},\"defaultApprovalPolicy\":\"never\"}"
+    assert draft_choice_resolve_approval_policy(caps, .Some("read-only"), false) == "read-only"
+}
+
+test "preserves an explicit read-only selection with an empty catalog" {
+    assert draft_choice_resolve_approval_policy("{\"approvalPolicies\":[]}", .Some("read-only"), false) == "read-only"
+}
+
+test "falls back to the declared default for a foreign-runtime policy" {
+    let caps = "{\"approvalPolicies\":${dct_gui_policies()},\"defaultApprovalPolicy\":\"never\"}"
+    assert draft_choice_resolve_approval_policy(caps, .Some("yolo"), false) == "never"
+}
+
+test "falls back to the declared default for an empty saved policy" {
+    let caps = "{\"approvalPolicies\":${dct_gui_policies()},\"defaultApprovalPolicy\":\"never\"}"
+    assert draft_choice_resolve_approval_policy(caps, .Some(""), false) == "never"
+}
+
+test "falls back to the declared default when nothing was saved" {
+    let caps = "{\"approvalPolicies\":${dct_gui_policies()},\"defaultApprovalPolicy\":\"never\"}"
+    assert draft_choice_resolve_approval_policy(caps, .None, false) == "never"
+}
+
+test "falls back to the first policy when the declared default is not advertised either" {
+    let caps = "{\"approvalPolicies\":${dct_gui_policies()},\"defaultApprovalPolicy\":\"yolo\"}"
+    assert draft_choice_resolve_approval_policy(caps, .Some("yolo"), true) == "default"
+}
+
+test "falls back to Trusted when restricted modes are hidden and there is no Auto" {
+    let caps = "{\"approvalPolicies\":${dct_gui_policies()},\"defaultApprovalPolicy\":\"yolo\"}"
+    assert draft_choice_resolve_approval_policy(caps, .Some("yolo"), false) == "never"
+}
+
+test "falls back to Trusted (then Auto) when restricted modes are hidden" {
+    let caps = "{\"approvalPolicies\":${dct_gui_policies()},\"defaultApprovalPolicy\":\"default\",\"autoApproval\":{\"approvalPolicy\":\"auto_edit\"}}"
+    assert draft_choice_resolve_approval_policy(caps, .None, false) == "never"
+    let without = "{\"approvalPolicies\":[{\"id\":\"default\",\"label\":\"Default\"},{\"id\":\"auto_edit\",\"label\":\"Auto Edit\"}],\"defaultApprovalPolicy\":\"default\",\"autoApproval\":{\"approvalPolicy\":\"auto_edit\"}}"
+    assert draft_choice_resolve_approval_policy(without, .None, false) == "auto_edit"
+}
+
+test "does not preserve an undeclared policy when there is no catalog" {
+    assert draft_choice_resolve_approval_policy(dct_caps(), .Some("yolo"), false) == ""
+}
+
+test "preserves the provider-declared default while the catalog is empty (approval)" {
+    let caps = r#"{"defaultApprovalPolicy":"on-request","bypassPermissions":{"approvalPolicy":"never"}}"#
+    assert draft_choice_resolve_approval_policy(caps, .Some("on-request"), false) == "on-request"
+}
+
+test "preserves the provider-declared bypass while the catalog is empty (approval)" {
+    let caps = r#"{"defaultApprovalPolicy":"on-request","bypassPermissions":{"approvalPolicy":"never"}}"#
+    assert draft_choice_resolve_approval_policy(caps, .Some("never"), false) == "never"
+}
+
+test "returns empty for an undeclared policy while the catalog is empty (approval)" {
+    let caps = r#"{"defaultApprovalPolicy":"on-request","bypassPermissions":{"approvalPolicy":"never"}}"#
+    assert draft_choice_resolve_approval_policy(caps, .Some("other"), false) == ""
+}
+
+test "does not retain a declared bypass excluded by a populated catalog" {
+    let caps = r#"{"defaultApprovalPolicy":"on-request","approvalPolicies":[{"id":"on-request","label":"On Request"}],"sandboxModes":[{"id":"workspace-write","label":"Workspace Write"}],"bypassPermissions":{"approvalPolicy":"never","sandboxMode":"danger-full-access"}}"#
+    assert draft_choice_resolve_approval_policy(caps, .Some("never"), false) == "on-request"
+}
+
+test "preserves the provider-declared default while the catalog is empty (sandbox)" {
+    let caps = r#"{"defaultSandboxMode":"workspace-write","bypassPermissions":{"sandboxMode":"danger-full-access"}}"#
+    assert draft_choice_resolve_sandbox_mode(caps, .Some("workspace-write")) == "workspace-write"
+}
+
+test "preserves the provider-declared bypass while the catalog is empty (sandbox)" {
+    let caps = r#"{"defaultSandboxMode":"workspace-write","bypassPermissions":{"sandboxMode":"danger-full-access"}}"#
+    assert draft_choice_resolve_sandbox_mode(caps, .Some("danger-full-access")) == "danger-full-access"
+}
+
+test "returns empty for an undeclared mode while the catalog is empty (sandbox)" {
+    let caps = r#"{"defaultSandboxMode":"workspace-write","bypassPermissions":{"sandboxMode":"danger-full-access"}}"#
+    assert draft_choice_resolve_sandbox_mode(caps, .Some("other")) == ""
+}
+
+test "does not retain a declared sandbox bypass excluded by a populated catalog" {
+    let caps = r#"{"defaultApprovalPolicy":"on-request","approvalPolicies":[{"id":"on-request","label":"On Request"}],"sandboxModes":[{"id":"workspace-write","label":"Workspace Write"}],"bypassPermissions":{"approvalPolicy":"never","sandboxMode":"danger-full-access"}}"#
+    assert draft_choice_resolve_sandbox_mode(caps, .Some("danger-full-access")) == ""
+}
+
+test "launches a family member's exact own carriers and binding" {
+    let binding = r#"{"version":1,"kind":"family-member","owner":{"agentKind":"sample","presentationMode":"terminal"},"model":"fusion-a-b","inertValues":{"effort":"","fast":false}}"#
+    let config = "{\"model\":\"fusion-a-b\",\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"thinking\":false,\"selectionBinding\":$binding}"
+    let expected = "{\"model\":\"fusion-a-b\",\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"thinking\":false,\"selectionBinding\":$binding}"
+    let result = draft_choice_launch_selection_fields(config, dct_family_caps())
+    assert model_choice_json_same(result, expected)
+}
+
+test "keeps carrier absence as absence for a family member" {
+    let result = draft_choice_launch_selection_fields(r#"{"model":"fusion-a-b","fast":false}"#, dct_family_caps())
+    let expected = r#"{"model":"fusion-a-b","fast":false}"#
+    assert model_choice_json_same(result, expected)
+}
+
+test "keeps the ordinary projection for a model outside a family" {
+    let binding = r#"{"version":1,"kind":"family-member","owner":{"agentKind":"sample","presentationMode":"terminal"},"model":"fusion-a-b","inertValues":{"effort":"","fast":false}}"#
+    let config = "{\"model\":\"plain\",\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"thinking\":false,\"selectionBinding\":$binding}"
+    let result = draft_choice_launch_selection_fields(config, dct_family_caps())
+    assert model_choice_json_same(result, r#"{"model":"plain"}"#)
+}
+
+test "keeps the ordinary projection for a supported model's saved carriers" {
+    let result = draft_choice_launch_selection_fields(r#"{"model":"fast-capable","effort":"high","fast":false}"#, dct_family_caps())
+    let expected = r#"{"model":"fast-capable","effort":"high","fast":false}"#
+    assert model_choice_json_same(result, expected)
+}
+
+priv fn dct_encoded_caps() -> str {
+    r#"{"models":[{"id":"solo","label":"Solo"},{"id":"pair-alpha-x","label":"Pair (Alpha + X)"},{"id":"pair-alpha-y","label":"Pair (Alpha + Y)"},{"id":"pair-beta-x","label":"Pair (Beta + X)"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"gui","settingDefs":[],"modelFamilies":[{"model":"pair-alpha-x","label":"Pair","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"model","fast":"model"},"redundantValues":{"effort":[""],"fast":[false]},"members":[{"model":"pair-alpha-x","selections":{"lead":"alpha","sidekick":"x"},"effort":"low","fast":false},{"model":"pair-alpha-y","selections":{"lead":"alpha","sidekick":"y"},"effort":"high","fast":true},{"model":"pair-beta-x","selections":{"lead":"beta","sidekick":"x"},"effort":"low","fast":false}]}]}"#
+}
+
+priv fn dct_config_caps() -> str {
+    r#"{"models":[{"id":"solo","label":"Solo"},{"id":"pair-alpha-x","label":"Pair (Alpha + X)"},{"id":"pair-alpha-y","label":"Pair (Alpha + Y)"},{"id":"pair-beta-x","label":"Pair (Beta + X)"}],"efforts":["low","high"],"modelEfforts":{"solo":["low","high"],"pair-alpha-x":["low","high"],"pair-alpha-y":["low","high"]},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"gui","settingDefs":[],"modelFamilies":[{"model":"pair-alpha-x","label":"Pair","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"config","fast":"config"},"redundantValues":{"effort":["high"],"fast":[true]},"members":[{"model":"pair-alpha-x","selections":{"lead":"alpha","sidekick":"x"}},{"model":"pair-alpha-y","selections":{"lead":"alpha","sidekick":"y"}},{"model":"pair-beta-x","selections":{"lead":"beta","sidekick":"x"}}]}]}"#
+}
+
+priv fn dct_owner() -> ModelChoiceBindingOwner {
+    ModelChoiceBindingOwner { agent_kind: "agent", presentation_mode: "gui" }
+}
+
+priv fn dct_mutate(previous: str, effective: str, patch: str, origin: str, caps: str) -> ModelChoiceMutationResult {
+    draft_choice_apply_composer_patch(DraftChoiceComposerPatchInput {
+        previous: previous.clone(),
+        effective: effective.clone(),
+        patch: patch.clone(),
+        origin: origin.clone(),
+        capabilities: caps.clone(),
+        owner: dct_owner()
+    })
+}
+
+priv fn dct_no_binding(config: str) -> bool {
+    model_choice_config_parse(config).selection_binding is .None
+}
+
+priv fn dct_binding_is(config: str, expected: str) -> bool {
+    model_choice_json_get(config, "selectionBinding") is .Some(raw) &&
+        model_choice_json_same(raw, expected)
+}
+
+priv fn dct_record(owner: str, model: str, inert: str) -> str {
+    "{\"version\":1,\"kind\":\"family-member\",\"owner\":$owner,\"model\":${std.json.encode(model)},\"inertValues\":$inert}"
+}
+
+priv fn dct_stored() -> str {
+    r#"{"model":"pair-alpha-x","effort":"","fast":false,"mode":"agent","approvalPolicy":"default","sandboxMode":"workspace-read"}"#
+}
+
+priv fn dct_record_default() -> str {
+    dct_record(r#"{"agentKind":"agent","presentationMode":"gui"}"#, "pair-alpha-x", r#"{"effort":"","fast":false}"#)
+}
+
+test "mints a fresh record for a resolved member edit, replacing any old one" {
+    let stale = dct_record(r#"{"agentKind":"agent","presentationMode":"terminal"}"#, "pair-alpha-x", r#"{"effort":"","fast":false}"#)
+    let previous = "{\"model\":\"pair-alpha-x\",\"effort\":\"\",\"fast\":false,\"mode\":\"agent\",\"approvalPolicy\":\"default\",\"sandboxMode\":\"workspace-read\",\"selectionBinding\":$stale}"
+    let result = dct_mutate(previous, previous,
+        r#"{"model":"pair-alpha-y","effort":"","fast":false}"#, "family-resolved", dct_encoded_caps())
+    assert !result.refused
+    let config = model_choice_config_parse(result.config)
+    assert config.model == "pair-alpha-y"
+    let expected = dct_record(r#"{"agentKind":"agent","presentationMode":"gui"}"#, "pair-alpha-y", r#"{"effort":"","fast":false}"#)
+    assert dct_binding_is(result.config, expected)
+}
+
+test "preserves unrelated config fields and own-empty/false controls through the edit" {
+    let previous = dct_stored()
+    let result = dct_mutate(previous, previous,
+        r#"{"model":"pair-alpha-y","effort":"","fast":false}"#, "family-resolved", dct_encoded_caps())
+    assert !result.refused
+    let config = model_choice_config_parse(result.config)
+    assert config.effort == .Some("") && config.fast == .Some(false) && config.mode == .Some("agent")
+    assert config.approval_policy == .Some("default")
+    let row = std.json.Cursor.new(result.config)
+    assert row.field("sandboxMode")?.as_str()? == "workspace-read"
+}
+
+test "carries untouched live-overlay controls into the candidate" {
+    let previous = r#"{"model":"pair-alpha-x","effort":"","fast":false}"#
+    let effective = r#"{"model":"pair-alpha-x","effort":"","fast":false,"contextSize":"256k"}"#
+    let result = dct_mutate(previous, effective,
+        r#"{"model":"pair-alpha-y","effort":"","fast":false}"#, "family-resolved", dct_encoded_caps())
+    assert !result.refused
+    assert model_choice_config_parse(result.config).context_size == .Some("256k")
+}
+
+test "routes a family-resolved patch of a non-member model as an exact pick" {
+    let previous = "{\"model\":\"pair-alpha-x\",\"effort\":\"\",\"fast\":false,\"mode\":\"agent\",\"approvalPolicy\":\"default\",\"sandboxMode\":\"workspace-read\",\"selectionBinding\":${dct_record_default()}}"
+    let result = dct_mutate(previous, previous,
+        r#"{"model":"solo","effort":"","contextSize":"","fast":false,"thinking":false}"#, "family-resolved", dct_encoded_caps())
+    assert !result.refused
+    assert model_choice_config_parse(result.config).model == "solo" && dct_no_binding(result.config)
+}
+
+test "never mints for a generic model patch without family origin" {
+    let previous = "{\"model\":\"pair-alpha-x\",\"effort\":\"\",\"fast\":false,\"mode\":\"agent\",\"approvalPolicy\":\"default\",\"sandboxMode\":\"workspace-read\",\"selectionBinding\":${dct_record_default()}}"
+    let result = dct_mutate(previous, previous, r#"{"model":"pair-alpha-y"}"#, "", dct_encoded_caps())
+    assert !result.refused
+    assert model_choice_config_parse(result.config).model == "pair-alpha-y" && dct_no_binding(result.config)
+}
+
+test "drops the record for a raw same-UID same-value pick" {
+    let binding = dct_record(r#"{"agentKind":"agent","presentationMode":"gui"}"#, "solo", r#"{"fast":true}"#)
+    let previous = "{\"model\":\"solo\",\"fast\":true,\"mode\":\"agent\",\"selectionBinding\":$binding}"
+    let result = dct_mutate(previous, previous,
+        r#"{"model":"solo","effort":"","contextSize":"","fast":true,"thinking":false}"#, "raw-pick", dct_encoded_caps())
+    assert !result.refused
+    let config = model_choice_config_parse(result.config)
+    assert config.model == "solo" && config.fast == .Some(true) && dct_no_binding(result.config)
+}
+
+test "revokes only the touched carrier axis on a same-value independent edit" {
+    let binding = dct_record(r#"{"agentKind":"agent","presentationMode":"gui"}"#, "pair-alpha-x", r#"{"effort":"high","fast":true}"#)
+    let previous = "{\"model\":\"pair-alpha-x\",\"effort\":\"high\",\"fast\":true,\"selectionBinding\":$binding}"
+    let result = dct_mutate(previous, previous, r#"{"effort":"high"}"#, "", dct_config_caps())
+    assert !result.refused
+    assert model_choice_config_parse(result.config).effort == .Some("high")
+    let expected = dct_record(r#"{"agentKind":"agent","presentationMode":"gui"}"#, "pair-alpha-x", r#"{"fast":true}"#)
+    assert dct_binding_is(result.config, expected)
+}
+
+test "drops the record when a carrier reduction empties it" {
+    let binding = dct_record(r#"{"agentKind":"agent","presentationMode":"gui"}"#, "pair-alpha-x", r#"{"effort":"high"}"#)
+    let previous = "{\"model\":\"pair-alpha-x\",\"effort\":\"high\",\"fast\":true,\"selectionBinding\":$binding}"
+    let result = dct_mutate(previous, previous, r#"{"effort":"high"}"#, "", dct_config_caps())
+    assert !result.refused && dct_no_binding(result.config)
+}
+
+test "retains a still-matching record across an unrelated edit without minting" {
+    let previous = "{\"model\":\"pair-alpha-x\",\"effort\":\"\",\"fast\":false,\"mode\":\"agent\",\"approvalPolicy\":\"default\",\"sandboxMode\":\"workspace-read\",\"selectionBinding\":${dct_record_default()}}"
+    let result = dct_mutate(previous, previous, r#"{"mode":"plan"}"#, "", dct_encoded_caps())
+    assert !result.refused && dct_binding_is(result.config, dct_record_default())
+}
+
+test "persists the drop of a stale record through an empty unrelated patch" {
+    let stale = dct_record(r#"{"agentKind":"agent","presentationMode":"terminal"}"#, "pair-alpha-x", r#"{"effort":"","fast":false}"#)
+    let previous = "{\"model\":\"pair-alpha-x\",\"effort\":\"\",\"fast\":false,\"mode\":\"agent\",\"approvalPolicy\":\"default\",\"sandboxMode\":\"workspace-read\",\"selectionBinding\":$stale}"
+    let result = dct_mutate(previous, previous, "{}", "", dct_encoded_caps())
+    assert !result.refused
+    assert model_choice_config_parse(result.config).mode == .Some("agent") && dct_no_binding(result.config)
+}
+
+test "clears Fast when the edit targets a member its declared fastModels list omits" {
+    let caps = model_choice_json_set(dct_config_caps(), "fastModels", "[]")
+    let previous = r#"{"model":"pair-alpha-x","effort":"","fast":true}"#
+    let result = dct_mutate(previous, previous,
+        r#"{"model":"pair-alpha-y","effort":"","fast":true}"#, "family-resolved", caps)
+    assert !result.refused && model_choice_config_parse(result.config).fast == .Some(false)
+}
+
+test "keeps an explicit Fast on a provider that declares no per-model Fast list" {
+    let caps = dct_config_caps()
+    let previous = r#"{"model":"pair-alpha-x","effort":"","fast":true}"#
+    let result = dct_mutate(previous, previous, r#"{"fast":true}"#, "", caps)
+    assert !result.refused && model_choice_config_parse(result.config).fast == .Some(true)
+}
+
+test "preserves a model-bound Fast override across unrelated edits" {
+    let caps = model_choice_json_set(dct_encoded_caps(), "fastModels", "[]")
+    let previous = r#"{"model":"pair-alpha-x","effort":"","fast":true}"#
+    let result = dct_mutate(previous, previous, r#"{"mode":"plan"}"#, "", caps)
+    assert !result.refused && model_choice_config_parse(result.config).fast == .Some(true)
+}
+
+test "clears independent Fast when the account disables a supported model" {
+    let caps = model_choice_json_set(dct_config_caps(), "fastModels", r#"["pair-alpha-x"]"#)
+    let caps = model_choice_json_set(caps, "fastDisabledReason", "\"Fast requests are disabled for this account.\"")
+    let previous = r#"{"model":"pair-alpha-x","effort":"","fast":true}"#
+    let result = dct_mutate(previous, previous, r#"{"mode":"plan"}"#, "", caps)
+    assert !result.refused && model_choice_config_parse(result.config).fast == .Some(false)
+}
+
+test "mints with the actual instance id and drops a record owned by another one" {
+    let owner = ModelChoiceBindingOwner {
+        agent_kind: "agent", presentation_mode: "gui", agent_instance_id: .Some("inst-7")
+    }
+    let previous = dct_stored()
+    let minted = draft_choice_apply_composer_patch(DraftChoiceComposerPatchInput {
+        previous: previous.clone(),
+        effective: previous,
+        patch: r#"{"model":"pair-alpha-y","effort":"","fast":false}"#,
+        origin: "family-resolved",
+        capabilities: dct_encoded_caps(),
+        owner: owner
+    })
+    assert !minted.refused
+    let expected = dct_record(r#"{"agentKind":"agent","presentationMode":"gui","agentInstanceId":"inst-7"}"#, "pair-alpha-y", r#"{"effort":"","fast":false}"#)
+    assert dct_binding_is(minted.config, expected)
+    let instance_binding = dct_record(r#"{"agentKind":"agent","presentationMode":"gui","agentInstanceId":"inst-7"}"#, "pair-alpha-x", r#"{"effort":"","fast":false}"#)
+    let stamped = "{\"model\":\"pair-alpha-x\",\"effort\":\"\",\"fast\":false,\"mode\":\"agent\",\"approvalPolicy\":\"default\",\"sandboxMode\":\"workspace-read\",\"selectionBinding\":$instance_binding}"
+    let dropped = dct_mutate(stamped, stamped, r#"{"effort":""}"#, "", dct_encoded_caps())
+    assert !dropped.refused && dct_no_binding(dropped.config)
+}

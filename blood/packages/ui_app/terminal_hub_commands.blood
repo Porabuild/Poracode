@@ -1,0 +1,238 @@
+namespace ui_app
+
+/// Open/toggle project terminal panel for the active scope, or global when no
+/// project is active.
+pub fn Model.terminal_hub_toggle(mut s: Model) {
+    s.terminal_hub.bind(s.connection)
+    let (project, worktree) = terminal_hub_scope(s)
+    if project.is_empty() {
+        let env = terminal_hub_env(s)
+        let _ = state.terminal_tabs_toggle_global_terminal(mut s.terminal_hub.tabs.dev,
+            mut s.terminal_hub.tabs.global, mut s.terminal_hub.panel, env)
+    } else {
+        let projects = terminal_hub_projects(s)
+        let env = terminal_hub_env(s)
+        let _ = state.terminal_tabs_open_project_terminal(mut s.terminal_hub.tabs.dev,
+            mut s.terminal_hub.panel, env, projects, project, worktree, .Toggle, .None)
+    }
+    s.terminal_hub.menu_tab = ""
+    s.terminal_hub_refresh()
+}
+
+pub fn Model.terminal_hub_toggle_global(mut s: Model) {
+    s.terminal_hub.bind(s.connection)
+    let env = terminal_hub_env(s)
+    let _ = state.terminal_tabs_toggle_global_terminal(mut s.terminal_hub.tabs.dev,
+        mut s.terminal_hub.tabs.global, mut s.terminal_hub.panel, env)
+    s.terminal_hub.menu_tab = ""
+    s.terminal_hub_refresh()
+}
+
+/// Show a scope's terminal panel on a new shell tab (first call creates its
+/// only tab; subsequent calls add and activate another tab in the same scope).
+pub fn Model.terminal_hub_open_new_tab(mut s: Model, project_id: str, worktree_path: Option<str>) {
+    s.terminal_hub.bind(s.connection)
+    let projects = terminal_hub_projects(s)
+    let env = terminal_hub_env(s)
+    let _ = state.terminal_tabs_open_new_terminal_tab(mut s.terminal_hub.tabs.dev,
+        mut s.terminal_hub.panel, env, projects, project_id, worktree_path)
+    s.terminal_hub.menu_tab = ""
+    s.terminal_hub_refresh()
+}
+
+/// Run or restart a project-declared action in its tracked scoped tab.
+pub fn Model.terminal_hub_run_project_action(mut s: Model, project_id: str, action_id: str, worktree_path: Option<str>) {
+    s.terminal_hub.bind(s.connection)
+    let projects = terminal_hub_projects(s)
+    let env = terminal_hub_env(s)
+    let settings = state.TerminalTabsActionSettings {
+        auto_show_terminal_panel: s.terminal_prefs.values.auto_show,
+        settings_hydrated: !s.connection.awaiting_baseline()
+    }
+    let effects: Vec<state.TerminalTabsEffect> = []
+    let _ = state.terminal_tabs_run_project_action(mut s.terminal_hub.tabs.dev,
+        mut s.terminal_hub.tabs.actions, mut s.terminal_hub.tabs.launches,
+        mut s.terminal_hub.panel, env, projects, project_id, action_id, worktree_path,
+        settings, mut effects)
+    s.terminal_hub.menu_tab = ""
+    s.terminal_hub_apply_effects(effects)
+    s.terminal_hub_refresh()
+}
+
+/// Run the setup script of a worktree that was just made.
+fn Model.terminal_hub_run_setup(mut s: Model, project_id: str, worktree_path: str, script: str) {
+    s.terminal_hub.bind(s.connection)
+    let projects = terminal_hub_projects(s)
+    let env = terminal_hub_env(s)
+    let settings = state.TerminalTabsActionSettings {
+        auto_show_terminal_panel: s.terminal_prefs.values.auto_show,
+        settings_hydrated: !s.connection.awaiting_baseline()
+    }
+    let effects: Vec<state.TerminalTabsEffect> = []
+    let title = s.catalog.text("setup").to_owned()
+    let _ = state.terminal_tabs_run_setup(mut s.terminal_hub.tabs.dev,
+        mut s.terminal_hub.tabs.actions, mut s.terminal_hub.tabs.launches,
+        mut s.terminal_hub.panel, env, projects,
+        state.TerminalTabsSetupSpec { project_id: project_id.clone(), worktree_path: worktree_path.clone(), title, script: script.clone() },
+        settings, mut effects)
+    s.terminal_hub_apply_effects(effects)
+    s.terminal_hub_refresh()
+}
+
+/// Stop a project-declared action, removing its tracked tab and closing its PTY.
+pub fn Model.terminal_hub_stop_project_action(mut s: Model, project_id: str, action_id: str, worktree_path: Option<str>) {
+    s.terminal_hub.bind(s.connection)
+    let effects: Vec<state.TerminalTabsEffect> = []
+    let _ = state.terminal_tabs_action_stop_project_action(mut s.terminal_hub.tabs.dev,
+        mut s.terminal_hub.tabs.actions, mut s.terminal_hub.tabs.launches,
+        project_id, action_id, worktree_path, mut effects)
+    s.terminal_hub_apply_effects(effects)
+    s.terminal_hub_refresh()
+}
+
+/// Cycle the active terminal strip (global when focus lives in the global
+/// terminal surface, otherwise the active project/worktree dev strip).
+pub fn Model.terminal_hub_cycle_tab(mut s: Model, direction: state.TerminalTabsCycle, global: bool, mut cmds: ui.Cmds<Msg>) {
+    if global {
+        if state.terminal_tabs_global_cycle_tab(mut s.terminal_hub.tabs.global, direction) {
+            if s.terminal_hub.tabs.global.active_tab_id is .Some(id) {
+                let target = terminal_hub_grid_focus_id(s, id)
+                if !target.is_none() {
+                    s.keys.focus = target
+                    cmds.focus(target)
+                }
+            }
+        }
+        return
+    }
+    if state.terminal_tabs_dev_cycle_tab(mut s.terminal_hub.tabs.dev, direction) {
+        if terminal_hub_active_terminal(s) is .Some(id) {
+            let target = terminal_hub_grid_focus_id(s, id)
+            if !target.is_none() {
+                s.keys.focus = target
+                cmds.focus(target)
+            }
+        }
+    }
+}
+
+/// Follow-lock thread re-scope: fires once per thread switch while the terminal
+/// panel shows a project scope, clearing `explicitly_opened` without spawning.
+pub fn Model.terminal_hub_sync_scope(mut s: Model) {
+    if !s.terminal_hub.panel.right_panel_follows_thread {
+        s.terminal_hub.last_thread_scope = ""
+        return
+    }
+    if s.page != .Conversation || s.connection.timeline.thread.is_empty() {
+        s.terminal_hub.last_thread_scope = ""
+        return
+    }
+    let found = s.connection.workspace.threads.find_index { row => row.id == s.connection.timeline.thread }
+    let .Some(index) = found else {
+        s.terminal_hub.last_thread_scope = ""
+        return
+    }
+    let project = s.connection.workspace.threads[index].project.clone()
+    let worktree = s.connection.workspace.threads[index].worktree.clone()
+    if project.is_empty() || state.memory_is_home_project(project) {
+        s.terminal_hub.last_thread_scope = ""
+        return
+    }
+    let key = "${s.connection.timeline.thread}\x00$project\x00$worktree"
+    if s.terminal_hub.last_thread_scope == key { return }
+    s.terminal_hub.last_thread_scope = move key
+    if !s.terminal_hub.tabs.dev.is_open || s.terminal_hub.tabs.dev.source == .Global { return }
+    let wt: Option<str> = if worktree.is_empty() { .None } else { .Some(worktree.clone()) }
+    if s.terminal_prefs.values.position != "right" &&
+        !state.terminal_tabs_dev_scope_has_tab(s.terminal_hub.tabs.dev, project, wt) {
+        return
+    }
+    state.terminal_tabs_dev_set_panel_scope(mut s.terminal_hub.tabs.dev, project, wt)
+}
+
+/// Compact keyboard toggle routed through `terminal_tabs_accessory_textarea_index`
+/// and `terminal_tabs_accessory_keyboard_action`.
+pub fn Model.terminal_hub_toggle_keyboard(mut s: Model, mut cmds: ui.Cmds<Msg>) {
+    let layout = terminal_hub_layout_kind(s)
+    let plan = terminal_hub_plan(s)
+    let candidates: Vec<state.TerminalTabsFocusCandidate> = []
+    let grids: Vec<ui.Id> = []
+    for i in 0..plan.entries.len() {
+        let entry = plan.entries[i]
+        candidates.push(state.TerminalTabsFocusCandidate {
+            pane_terminal_id: .Some(entry.terminal_id.clone()), helper_textarea: true
+        })
+        grids.push(terminal_hub_surface_scene_id(layout, plan.split_layout, entry.is_split, i).child("grid"))
+    }
+    let idx = state.terminal_tabs_accessory_textarea_index(s.terminal_hub.accessory.terminal_id, candidates)
+    let target = if idx is .Some(i) { grids[i] } else { ui.Id.none() }
+    let focused = s.keys.focus
+    let target_focused = !target.is_none() && focused == target
+    let surface_focused = !focused.is_none() && grids.any { g => g == focused }
+    let action = state.terminal_tabs_accessory_keyboard_action(state.TerminalTabsKeyboardFocus {
+        keyboard_open: s.terminal_hub.accessory.keyboard_open,
+        target_exists: !target.is_none(),
+        target_focused,
+        active_surface_focused: surface_focused
+    })
+    match action {
+        .FocusTarget => {
+            s.terminal_hub.accessory.keyboard_open = true
+            s.keys.focus = target
+            cmds.focus(target)
+        }
+        .BlurTarget | .BlurActiveSurface => {
+            s.terminal_hub.accessory.keyboard_open = false
+            s.keys.focus = ui.Id.none()
+            cmds.focus(ui.Id.none())
+        }
+        .None => {
+            if s.terminal_hub.accessory.keyboard_open {
+                s.terminal_hub.accessory.keyboard_open = false
+                cmds.focus(ui.Id.none())
+            }
+        }
+    }
+}
+
+/// Whether `id` points to a visible grid inside the global terminal hub.
+pub fn Model.terminal_hub_global_focus(s: Model, id: ui.Id) -> bool {
+    if id.is_none() || !s.terminal_hub_open() || s.terminal_hub.tabs.dev.source != .Global { return false }
+    let layout = terminal_hub_layout_kind(s)
+    let plan = terminal_hub_plan(s)
+    for i in 0..plan.entries.len() {
+        let item = plan.entries[i]
+        if item.visible && id == terminal_hub_surface_scene_id(layout, plan.split_layout, item.is_split, i).child("grid") {
+            return terminal_hub_tape_index(s, item.terminal_id).is_some()
+        }
+    }
+    false
+}
+
+/// A retained hidden grid must never accept a keystroke or a paste.
+/// The two visible split columns are independent keyboard destinations.
+pub fn Model.terminal_focus(s: Model, id: ui.Id) -> bool {
+    if id.is_none() || s.add_project || s.quick_drawing { return false }
+    // The sign-in terminal covers every other surface while it is open.
+    if s.login_terminal.is_open() { return id == login_grid() }
+    if s.terminal_open && id == screen_id() { return true }
+    if s.page == .Conversation && id == thread_terminal_grid() && terminal_thread_presentation(s) {
+        let status = terminal_thread_status(s, s.connection.timeline.thread)
+        return state.terminal_feed_pane(status).enabled
+    }
+    if !s.terminal_hub_open() { return false }
+    let layout = terminal_hub_layout_kind(s)
+    let plan = terminal_hub_plan(s)
+    for i in 0..plan.entries.len() {
+        let item = plan.entries[i]
+        if item.visible && id == terminal_hub_surface_scene_id(layout, plan.split_layout, item.is_split, i).child("grid") {
+            return terminal_hub_tape_index(s, item.terminal_id).is_some()
+        }
+    }
+    false
+}
+
+pub fn thread_terminal_grid() -> ui.Id {
+    ui.Id.root().child("surface").child("workspace").child("body")
+        .child("terminal-thread").child("stage").child("pane").child("grid")
+}

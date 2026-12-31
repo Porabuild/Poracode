@@ -1,0 +1,322 @@
+/// Viewed-file synchronization on the active Connection. Device-local marks
+/// live in the client store; when the source exposes viewed files the host is
+/// authoritative and no write is optimistically shown before it is accepted.
+namespace state
+
+/// Friendly text for a failed host receipt, preferring the host explanation.
+pub fn pr_actions_failure_text(r: Receipt) -> str {
+    let explanation = r.explanation()
+    if !explanation.is_empty() { return explanation.to_owned() }
+    match r.error {
+        "unavailable" | "network" => "Host unreachable"
+        "permission_denied" | "forbidden" | "scopes" => "Permission denied"
+        "not_found" => "Not found"
+        "" => "Request failed"
+        code => code.clone()
+    }
+}
+
+/// Scoped host input for viewed-file synchronization.
+pub struct PrViewedInput {
+    pub location: str = ""
+    pub source: Option<protocol.Source> = .None
+    pub number: u64 = 0
+}
+
+pub struct PrViewedSnapshot {
+    pub scope: str = ""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub result: protocol.PrActionsViewedResult = protocol.PrActionsViewedResult {}
+}
+
+priv struct PrViewedJob {
+    token: u64 = 0
+    ticket: u64 = 0
+    scope: str = ""
+    host: str = ""
+    epoch: u64 = 0
+    kind: str = ""
+}
+
+/// Synced viewed marks for one review scope. A scope change, host change or
+/// epoch change fences late replies; a write for an old scope stays on its own
+/// source and never blocks or mutates a replacement review.
+pub struct PrViewedSync {
+    pub scope: str = ""
+    pub input: Option<PrViewedInput> = .None
+    pub local: protocol.PrActionsViewedMarks = protocol.PrActionsViewedMarks {}
+    priv client:str=""
+    priv endpoint:str=""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub disposed: bool = false
+    priv snapshot: Option<PrViewedSnapshot> = .None
+    priv job: Option<PrViewedJob> = .None
+    priv busy: bool = false
+    priv generation: u64 = 0
+    priv error: str = ""
+    priv local_dirty: bool = false
+}
+
+pub fn PrViewedSync.new(scope: str, input: Option<PrViewedInput>,
+    local_raw: Option<str>) -> PrViewedSync {
+    PrViewedSync {
+        scope: scope.clone(), input: input.clone(),
+        local: protocol.pr_actions_viewed_read(local_raw)
+    }
+}
+
+priv fn pr_viewed_drop_job(mut s: PrViewedSync, mut c: Connection) {
+    if s.job is .Some(job) {
+        pr_detach(mut c,job.token,job.host,job.epoch,s.client,s.endpoint)
+    }
+    s.job = .None
+}
+
+priv fn pr_viewed_sync_owner(mut s: PrViewedSync, mut c: Connection) {
+    if s.host.is_empty() {
+        s.client=c.nonce.clone()
+        s.endpoint=c.endpoint.clone()
+        s.host = c.host_id.clone()
+        s.epoch = c.epoch
+        return
+    }
+    if s.host != c.host_id || s.client!=c.nonce || s.endpoint!=c.endpoint {
+        s.job = .None
+        s.snapshot = .None
+        s.input = .None
+        s.local = protocol.PrActionsViewedMarks {}
+        s.local_dirty=false
+        s.disposed=true
+        s.error=""
+        s.busy = false
+        s.generation += 1
+        s.client=c.nonce.clone()
+        s.endpoint=c.endpoint.clone()
+        s.host = c.host_id.clone()
+        s.epoch = c.epoch
+        return
+    }
+    if s.epoch != c.epoch {
+        pr_viewed_drop_job(mut s,mut c)
+        s.error=""
+        s.snapshot = .None
+        s.busy = false
+        s.generation += 1
+        s.epoch = c.epoch
+    }
+}
+
+/// Bind the state to the current review scope and optional host input. A
+/// scope change cancels the old consumer while letting a queued host write
+/// continue on its source.
+pub fn PrViewedSync.configure(mut s: PrViewedSync, mut c: Connection, scope: str,
+    input: Option<PrViewedInput>) {
+    pr_viewed_sync_owner(mut s, mut c)
+    s.disposed = false
+    if s.scope != scope {
+        pr_viewed_drop_job(mut s, mut c)
+        s.busy = false
+        s.generation += 1
+        s.scope = scope.clone()
+    }
+    s.input = input.clone()
+}
+
+pub fn PrViewedSync.active(s: PrViewedSync, c: Connection) -> bool {
+    let .Some(snapshot) = s.snapshot else { return false }
+    snapshot.scope == s.scope && snapshot.host == s.host && snapshot.epoch == s.epoch &&
+        s.host == c.host_id && s.client==c.nonce && s.endpoint==c.endpoint && s.epoch == c.epoch
+}
+
+pub fn PrViewedSync.storage(s: PrViewedSync, c: Connection) -> str {
+    if s.input is .None { return "device" }
+    if s.active(c) {
+        if s.snapshot is .Some(snapshot) { return snapshot.result.storage.clone() }
+    }
+    "host"
+}
+
+pub fn PrViewedSync.loading(s: PrViewedSync, c: Connection) -> bool {
+    if s.input is .None { return false }
+    s.busy || !s.active(c)
+}
+
+priv fn pr_viewed_flat_lookup(files: Vec<protocol.PrActionsViewedFile>, path: str) -> Option<str> {
+    for file in files {
+        if file.path == path { return .Some(file.fingerprint.clone()) }
+    }
+    .None
+}
+
+/// Display state of one file for the supplied current patch fingerprint.
+pub fn PrViewedSync.state(s: PrViewedSync, c: Connection, path: str,
+    fingerprint: str) -> protocol.PrActionsViewedState {
+    if !s.host.is_empty() && (s.host!=c.host_id || s.endpoint!=c.endpoint || s.client!=c.nonce) {return .Unread}
+    if s.input is .None {
+        return protocol.pr_actions_viewed_file_state(s.local, s.scope, path, fingerprint)
+    }
+    if !s.active(c) { return .Unread }
+    let .Some(snapshot) = s.snapshot else { return .Unread }
+    if snapshot.result.storage == "forge" {
+        let saved = pr_viewed_flat_lookup(snapshot.result.files, path)
+        let .Some(value) = saved else { return .Unread }
+        if value == "VIEWED" { return .Viewed }
+        if value == "DISMISSED" { return .Changed }
+        return .Unread
+    }
+    let marks = protocol.PrActionsViewedMarks {
+        scopes: [protocol.PrActionsViewedScope {
+            scope: s.scope.clone(), marks: snapshot.result.files.clone()
+        }]
+    }
+    protocol.pr_actions_viewed_file_state(marks, s.scope, path, fingerprint)
+}
+
+/// Issue the authoritative host read. The result is applied only by `update`.
+pub fn PrViewedSync.refresh(mut s: PrViewedSync, mut c: Connection) -> bool {
+    if s.disposed { return false }
+    pr_viewed_sync_owner(mut s, mut c)
+    let .Some(input) = s.input.clone() else { return false }
+    if c.phase != .Live { return false }
+    let payload: Option<str> = try protocol.pr_actions_viewed_read_payload(protocol.PrActionsScope {
+        location: input.location.clone(), number: input.number
+        source: input.source.clone(), head_sha: ""
+    })
+    let .Some(body) = payload else {
+        s.error = "Invalid request"
+        s.busy = false
+        return false
+    }
+    pr_viewed_drop_job(mut s, mut c)
+    s.generation += 1
+    let ticket = s.generation
+    s.busy = true
+    s.error = ""
+    let ticket_opt: Option<u64> = try c.call("forgeGetPrViewedFiles", body)
+    let .Some(token) = ticket_opt else {
+        s.busy = false
+        s.error = "Permission denied"
+        return false
+    }
+    s.job = .Some(PrViewedJob {
+        token, ticket, scope: s.scope.clone(), host: c.host_id.clone(), epoch: c.epoch, kind: "read"
+    })
+    true
+}
+
+priv fn pr_viewed_write(mut s: PrViewedSync, mut c: Connection, path: str,
+    fingerprint: Option<str>) -> bool {
+    if s.disposed { return false }
+    pr_viewed_sync_owner(mut s,mut c)
+    if s.disposed {return false}
+    if s.input is .None {
+        let next = protocol.pr_actions_viewed_with_mark(s.local, s.scope,
+            path, fingerprint)
+        s.local = next
+        s.local_dirty = true
+        return true
+    }
+    if !s.active(c) || c.phase != .Live { return false }
+    let .Some(input) = s.input.clone() else { return false }
+    let payload: Option<str> = try protocol.pr_actions_viewed_set_payload(protocol.PrActionsScope {
+        location: input.location.clone(), number: input.number
+        source: input.source.clone(), head_sha: ""
+    }, path, fingerprint)
+    let .Some(body) = payload else {
+        s.error = "Invalid request"
+        return false
+    }
+    pr_viewed_drop_job(mut s, mut c)
+    s.generation += 1
+    let ticket = s.generation
+    s.busy = true
+    s.error = ""
+    let ticket_opt: Option<u64> = try c.call("forgeSetPrFileViewed", body)
+    let .Some(token) = ticket_opt else {
+        s.busy = false
+        s.error = "Permission denied"
+        return false
+    }
+    s.job = .Some(PrViewedJob {
+        token, ticket, scope: s.scope.clone(), host: c.host_id.clone(), epoch: c.epoch, kind: "write"
+    })
+    true
+}
+
+/// Mark one file viewed at its current patch fingerprint.
+pub fn PrViewedSync.mark(mut s: PrViewedSync, mut c: Connection, path: str,
+    fingerprint: str) -> bool {
+    pr_viewed_write(mut s, mut c, path, .Some(fingerprint.clone()))
+}
+
+/// Clear one file's viewed mark.
+pub fn PrViewedSync.clear(mut s: PrViewedSync, mut c: Connection, path: str) -> bool {
+    pr_viewed_write(mut s, mut c, path, .None)
+}
+
+/// Replace pending device-local ticks once the displayed patch is loaded.
+pub fn PrViewedSync.absorb(mut s: PrViewedSync,
+    entries: Vec<protocol.PrActionsViewedFile>) -> bool {
+    if s.input is .Some(_) { return false }
+    let outcome = protocol.pr_actions_viewed_absorb_ready(s.local, s.scope, entries)
+    if !outcome.changed { return false }
+    s.local = outcome.marks
+    s.local_dirty = true
+    true
+}
+
+/// Raw value to persist under `PR_ACTIONS_VIEWED_STORAGE_KEY`, if dirty.
+pub fn PrViewedSync.take_local_write(mut s: PrViewedSync) -> Option<str> {
+    if !s.local_dirty { return .None }
+    s.local_dirty = false
+    .Some(protocol.pr_actions_viewed_write(s.local))
+}
+
+/// Consume the one pending receipt when it completes. Stale scopes, tickets
+/// and epochs never publish.
+pub fn PrViewedSync.update(mut s: PrViewedSync, mut c: Connection) -> bool {
+    if s.disposed { return false }
+    pr_viewed_sync_owner(mut s, mut c)
+    let .Some(job) = s.job.clone() else { return false }
+    if job.host != c.host_id || job.epoch != c.epoch { return false }
+    let reply_opt = c.receipt(job.token)
+    let .Some(reply) = reply_opt else { return false }
+    s.job = .None
+    if job.ticket != s.generation || job.scope != s.scope ||
+        job.host != s.host || job.epoch != s.epoch { return true }
+    if !reply.ok() {
+        s.busy = false
+        s.error = pr_actions_failure_text(reply)
+        return true
+    }
+    let parsed = protocol.pr_actions_decode_viewed_result(reply.data)
+    let .Some(result) = parsed else {
+        s.busy = false
+        s.error = "The source host returned an invalid response."
+        return true
+    }
+    s.snapshot = .Some(PrViewedSnapshot {
+        scope: job.scope.clone(), host: job.host.clone(), epoch: job.epoch, result
+    })
+    s.busy = false
+    true
+}
+
+/// Report and clear the last write/read error so a consumer toasts it once.
+pub fn PrViewedSync.take_error(mut s: PrViewedSync) -> str {
+    std.mem.replace(mut s.error, "")
+}
+
+pub fn PrViewedSync.has_pending(s: PrViewedSync) -> bool { s.job.is_some() }
+
+/// Cancel the consumer and release its pending receipt. A queued write is not
+/// retracted, so leaving the surface never cancels a host write.
+pub fn PrViewedSync.dispose(mut s: PrViewedSync, mut c: Connection) {
+    if s.disposed { return }
+    pr_viewed_drop_job(mut s, mut c)
+    s.busy = false
+    s.generation += 1
+    s.disposed = true
+}

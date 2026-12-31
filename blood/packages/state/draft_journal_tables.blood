@@ -1,0 +1,151 @@
+namespace state
+
+priv fn dj_next_token(mut journal: DraftJournal) -> u64 {
+    journal.next_token += 1
+    journal.next_token
+}
+
+priv fn dj_mint_draft_id(mut journal: DraftJournal) -> str {
+    journal.next_draft += 1
+    "draft-${journal.writer_id}-${journal.next_draft}"
+}
+
+priv fn dj_find_stored(entries: Vec<DraftJournalStored>, name: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn dj_pending_has(entries: Vec<DraftJournalStored>, name: str) -> bool {
+    dj_find_stored(entries, name).is_some()
+}
+
+priv fn dj_stored_lookup(entries: Vec<DraftJournalStored>, name: str) -> Option<DraftJournalStored> {
+    for entry in entries {
+        if entry.name == name { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+priv fn dj_stored_put(mut entries: Vec<DraftJournalStored>, name: str, has_record: bool,
+    record: protocol.DraftJournalRecord) {
+    for i in 0..entries.len() {
+        if entries[i].name == name {
+            entries[i].has_record = has_record
+            entries[i].record = record.clone()
+            return
+        }
+    }
+    entries.push(DraftJournalStored {
+        name: name.clone(), has_record: has_record, record: record.clone()
+    })
+}
+
+priv fn dj_stored_delete(mut entries: Vec<DraftJournalStored>, name: str) {
+    match dj_find_stored(entries, name) {
+        .Some(index) => { let _ = entries.try_remove(index) }
+        .None => ()
+    }
+}
+
+priv fn dj_find_observed(entries: Vec<DraftJournalObserved>, name: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn dj_observed_has(entries: Vec<DraftJournalObserved>, name: str) -> bool {
+    dj_find_observed(entries, name).is_some()
+}
+
+priv fn dj_observed_lookup(entries: Vec<DraftJournalObserved>, name: str)
+    -> Option<DraftJournalObserved> {
+    for entry in entries {
+        if entry.name == name { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+priv fn dj_observed_put(mut entries: Vec<DraftJournalObserved>, name: str, has_value: bool,
+    value: str) {
+    for i in 0..entries.len() {
+        if entries[i].name == name {
+            entries[i].has_value = has_value
+            entries[i].value = value.clone()
+            return
+        }
+    }
+    entries.push(DraftJournalObserved {
+        name: name.clone(), has_value: has_value, value: value.clone()
+    })
+}
+
+priv fn dj_observed_delete(mut entries: Vec<DraftJournalObserved>, name: str) {
+    match dj_find_observed(entries, name) {
+        .Some(index) => { let _ = entries.try_remove(index) }
+        .None => ()
+    }
+}
+
+priv fn dj_legacy_lookup(entries: Vec<DraftJournalLegacy>, name: str) -> Option<DraftJournalLegacy> {
+    for entry in entries {
+        if entry.name == name { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+priv fn dj_legacy_put(mut entries: Vec<DraftJournalLegacy>, name: str, raw: str) {
+    for i in 0..entries.len() {
+        if entries[i].name == name {
+            entries[i].raw = raw.clone()
+            return
+        }
+    }
+    entries.push(DraftJournalLegacy { name: name.clone(), raw: raw.clone() })
+}
+
+priv fn dj_legacy_delete(mut entries: Vec<DraftJournalLegacy>, name: str) {
+    for i in 0..entries.len() {
+        if entries[i].name == name {
+            let _ = entries.try_remove(i)
+            return
+        }
+    }
+}
+
+priv fn dj_moved_find(entries: Vec<DraftJournalMoved>, name: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn dj_moved_lookup(entries: Vec<DraftJournalMoved>, name: str) -> Option<DraftJournalMoved> {
+    for entry in entries {
+        if entry.name == name { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+priv fn dj_moved_put(mut entries: Vec<DraftJournalMoved>, name: str, draft_id: str,
+    revision: u64) {
+    for i in 0..entries.len() {
+        if entries[i].name == name {
+            entries[i].draft_id = draft_id.clone()
+            entries[i].revision = revision
+            return
+        }
+    }
+    entries.push(DraftJournalMoved {
+        name: name.clone(), draft_id: draft_id.clone(), revision: revision
+    })
+}
+
+priv fn dj_moved_delete(mut entries: Vec<DraftJournalMoved>, name: str) {
+    match dj_moved_find(entries, name) {
+        .Some(index) => { let _ = entries.try_remove(index) }
+        .None => ()
+    }
+}

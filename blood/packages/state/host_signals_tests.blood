@@ -1,0 +1,143 @@
+namespace state
+
+priv const SIGNAL_TEST_NOTICE:str=r#"{"type":"remote-user-notification","threadId":"thread-1","category":"done","projectName":"Repo","threadTitle":"Thread","status":"finished"}"#
+priv const SIGNAL_TEST_FORGE:str=r#"{"type":"remote-forge-activity","threadId":"thread-1","projectId":"project-1","branch":"feature","worktreePath":"/a","action":"push"}"#
+
+priv fn signal_connection()->Connection {
+    let c=Connection.new()
+    c.phase=.Live
+    c.socket=81
+    c.epoch=5
+    c.host_id="host"
+    c.nonce="device"
+    c.endpoint="https://owner.test/"
+    c.grant.access="session"
+    c.scopes=protocol.scope_bit("session:read")
+    c.cursor=30
+    move c
+}
+
+priv fn signal_in(mut c:Connection,seq:u64,event:str) fails {protocol.Rejection,std.json.Bad} {
+    c.message(5,81,"{\"type\":\"event\",\"seq\":$seq,\"event\":$event}")?
+}
+
+test "replay and a duplicate notification advance without a second alert or a new connection" {
+    let c=signal_connection()
+    c.message(5,81,r#"{"type":"ready","seq":32}"#)?
+    signal_in(mut c,31,SIGNAL_TEST_NOTICE)?
+    signal_in(mut c,32,SIGNAL_TEST_NOTICE)?
+    assert c.take_notice().is_none() && c.cursor==32 && c.socket==81 && c.phase==.Live
+    signal_in(mut c,33,SIGNAL_TEST_NOTICE)?
+    signal_in(mut c,33,SIGNAL_TEST_NOTICE)?
+    let .Some(alert)=c.take_notice() else {assert false;return}
+    assert alert.thread=="thread-1" && alert.category=="done" && alert.status=="finished"
+    assert alert.title=="Thread" && alert.project=="Repo"
+    assert c.take_notice().is_none() && c.cursor==33 && c.socket==81 && c.epoch==5
+    assert c.take().is_none()
+}
+
+test "forge activity is a bounded checkout invalidation, including through replay and future actions" {
+    let c=signal_connection()
+    c.message(5,81,r#"{"type":"ready","seq":31}"#)?
+    signal_in(mut c,31,SIGNAL_TEST_FORGE)?
+    let replay=c.take_forge_activity()
+    assert replay.entries.len()==1 && !replay.all
+    assert replay.entries[0].action=="push" && replay.entries[0].branch=="feature"
+    assert replay.entries[0].project=="project-1" && replay.entries[0].thread=="thread-1"
+    signal_in(mut c,32,SIGNAL_TEST_FORGE)?
+    signal_in(mut c,33,SIGNAL_TEST_FORGE.replace("push","host-added-action"))?
+    signal_in(mut c,34,SIGNAL_TEST_FORGE.replace("/a","/other"))?
+    let batch=c.take_forge_activity()
+    assert batch.entries.len()==2 && !batch.all
+    assert batch.entries[0].action=="host-added-action" && batch.entries[0].worktree=="/a"
+    assert batch.entries[1].worktree=="/other"
+    assert c.take_forge_activity().entries.is_empty() && c.workspace.git_summaries.is_empty()
+    assert c.cursor==34 && c.socket==81 && c.epoch==5 && c.phase==.Live && c.take().is_none()
+}
+
+test "malformed broadcasts cannot poison replay and valid events following them remain deliverable" {
+    let c=signal_connection()
+    let inputs=[SIGNAL_TEST_NOTICE.replace("done","retry"),SIGNAL_TEST_NOTICE.replace("finished","working?"),
+        SIGNAL_TEST_NOTICE.replace("thread-1",""),SIGNAL_TEST_FORGE.replace("push",std.text.repeat("🗺",33)),
+        SIGNAL_TEST_FORGE.replace("feature",""),SIGNAL_TEST_FORGE.replace("project-1",""),
+        SIGNAL_TEST_FORGE.replace("\"/a\"","null")]
+    for i in 0..inputs.len() {signal_in(mut c,31+i,inputs[i])?}
+    assert c.take_notice().is_none() && c.take_forge_activity().entries.is_empty()
+    assert c.cursor==37 && c.phase==.Live && c.socket==81
+    signal_in(mut c,38,SIGNAL_TEST_FORGE.replace("push",std.text.repeat("🗺",32)))?
+    assert c.take_forge_activity().entries.len()==1
+    signal_in(mut c,39,SIGNAL_TEST_NOTICE)?
+    assert c.take_notice().is_some() && c.cursor==39
+    signal_in(mut c,41,SIGNAL_TEST_NOTICE)?
+    assert c.phase==.Recovering && c.cursor==39 && c.socket==0
+    assert c.take_notice().is_none()
+}
+
+test "discard pending display and refresh work across replacement, loss and epoch reset" {
+    for mode in ["reconnect","epoch","device","endpoint","host","socket"] {
+        let c=signal_connection()
+        signal_in(mut c,31,SIGNAL_TEST_NOTICE)?
+        signal_in(mut c,32,SIGNAL_TEST_FORGE)?
+        match mode {
+            "reconnect"=>c.reconnect(false)?
+            "epoch"=>c.epoch+=1
+            "device"=>c.nonce="new"
+            "endpoint"=>c.endpoint="https://other.test"
+            "host"=>c.host_id="replacement"
+            _=>c.socket+=1
+        }
+        assert c.take_notice().is_none() && c.take_forge_activity().entries.is_empty()
+    }
+}
+
+test "user notice policy honors hidden projects, notification categories, activity, permission and surface" {
+    let v=protocol.user_notice(std.json.Cursor.new(SIGNAL_TEST_NOTICE))?
+    let ctx=NoticeContext {}
+    let prefs=notification_prefs_view("{}")
+    assert notice_target(prefs,v,ctx)==.Toast
+    assert notice_target(prefs,v,NoticeContext {primary:false})==.Ignore
+    assert notice_target(prefs,v,NoticeContext {excluded:true})==.Ignore
+    assert notice_target(prefs,v,NoticeContext {active:true})==.Ignore
+    assert notice_target(prefs,v,NoticeContext {active:true,detached:true})==.Toast
+    assert notice_target(notification_prefs_view(r#"{"notificationsEnabled":false}"#),v,ctx)==.Ignore
+    assert notice_target(notification_prefs_view(r#"{"notificationStatuses":{"done":false}}"#),v,ctx)==.Ignore
+    assert notice_target(notification_prefs_view(r#"{"notifyL2Cli":false}"#),v,NoticeContext {terminal_parse:true})==.Ignore
+    let blurred=NoticeContext {focused:false,can_notify:true,active:true}
+    assert notice_target(prefs,v,blurred)==.Platform
+    assert notice_target(prefs,v,NoticeContext {focused:false})==.Ignore
+    assert notice_target(prefs,v,NoticeContext {browser:true,..blurred})==.Browser
+    assert notice_target(prefs,v,NoticeContext {browser:true,installed_push:true,..blurred})==.Ignore
+    let off=notification_prefs_view(r#"{"notifyL2Cli":false}"#)
+    assert notice_target(off,v,NoticeContext {browser:true,terminal_parse:true,..blurred})==.Ignore
+    assert notice_target(off,v,NoticeContext {terminal_parse:true,..blurred})==.Ignore
+    let background=NotificationPrefsView {filter:NOTIFICATION_FILTER_UNFOCUSED.clone()}
+    assert notice_target(background,v,ctx)==.Ignore && notice_target(background,v,blurred)==.Platform
+}
+
+test "notifications use the host status, trim both labels only in a toast, and fall back without duplicate text" {
+    let catalog=Catalog.source()
+    let v=protocol.user_notice(std.json.Cursor.new(SIGNAL_TEST_NOTICE))?
+    let toast=notice_copy(v,.Toast,catalog)
+    assert toast.title=="Thread" && toast.description=="Finished · Repo"
+    for target in [NoticeTarget.Platform,NoticeTarget.Browser] {
+        let os=notice_copy(v,target,catalog)
+        assert os.title=="Repo" && os.description=="Thread\nFinished · Waiting for your input"
+    }
+    v.title="   "
+    v.category="needsAttention"
+    v.status="needs_approval"
+    let fallback=notice_copy(v,.Toast,catalog)
+    assert fallback.title=="Repo" && fallback.description=="Needs approval"
+    v.project=" "
+    v.category="done"
+    v.status="finished"
+    let status=notice_copy(v,.Toast,catalog)
+    assert status.title=="Finished" && status.description.is_empty()
+    v.status="idle"
+    assert notice_status(v,false)=="Done"
+    v.category="error"
+    assert notice_status(v,false)=="Error" && notice_status(v,true)=="Error · Agent encountered an error"
+    v.category="needsAttention"
+    v.status="needs_reply"
+    assert notice_status(v,false)=="Needs reply" && notice_status(v,true)=="Needs Attention · Reply required"
+}

@@ -1,0 +1,691 @@
+namespace state
+
+test "pr activity description editor keeps drafts across tabs and shows empty state" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let row = pa_t_row_json(42, "Fix the thing", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Fix the thing", "Original body", PaTDetails { source: src.clone() })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    assert a.description_can_edit(p) && !a.description_editing(p)
+    assert a.description_text(p) == "Original body" && a.description_has_text(p)
+    assert a.begin_description_edit(p)
+    assert a.description_editing(p)
+    assert a.description_draft(p) is .Some("Original body")
+    assert a.description_started_from(p) is .Some("Original body")
+    assert a.set_description_draft(p, "Half written")
+    // Switching tabs leaves controller drafts intact; the saved card text is unchanged behind an open draft.
+    a.set_activity_filter("comments")
+    assert a.description_draft(p) is .Some("Half written")
+    assert a.description_text(p) == "Original body"
+    assert a.cancel_description_edit(p)
+    assert !a.description_editing(p) && a.description_text(p) == "Original body"
+    assert a.begin_description_edit(p)
+    assert a.description_draft(p) is .Some("Original body")
+    if p.details is .Some(current) {
+        let copy = current.clone()
+        copy.body = "  "
+        p.details = .Some(copy)
+    }
+    assert a.description_text(p).is_empty() && !a.description_has_text(p)
+    assert pr_activity_description_empty_message() == "No description provided"
+}
+
+test "pr activity description save reads live text guards the opened body and writes the live title" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let row = pa_t_row_json(42, "Fix the thing", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Fix the thing", "Original body", PaTDetails { source: src.clone() })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    assert a.begin_description_edit(p)
+    assert a.set_description_draft(p, "Rewritten")
+    assert a.description_save_enabled(p)
+    assert a.save_description(mut p, mut c)
+    assert a.description_saving && a.description_phase == "read"
+    let .Some(read_req) = pa_t_next_named(mut c, "forgeGetPrDetails") else { assert false; return }
+    assert pa_t_num(read_req, "prNumber")? == 42 && pa_t_str(read_req, "forgeRepository")? == "owner/repo"
+    let live = pa_t_reply(42, "Live title", "Original body", PaTDetails { source: src.clone() })
+    assert c.accept(read_req, 200, live, "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.description_saving && a.description_phase == "write"
+    let .Some(write_req) = pa_t_next_named(mut c, "forgeEditPr") else { assert false; return }
+    assert pa_t_str(write_req, "title")? == "Live title"
+    assert pa_t_str(write_req, "body")? == "Rewritten"
+    assert pa_t_num(write_req, "prNumber")? == 42
+    assert pa_t_str(write_req, "forgeRepository")? == "owner/repo"
+    assert pa_t_value(write_req, "forgeAccount")?.field("login")?.as_str()? == "viewer"
+    assert pa_t_ok(mut c, write_req)
+    pr_activity_update(mut p, mut a, mut c)
+    assert !a.description_saving && a.description_phase.is_empty()
+    assert !a.description_editing(p) && a.description_draft(p).is_none()
+    assert a.description_text(p) == "Rewritten"
+    assert p.details is .Some(updated) && updated.title == "Live title" && updated.body == "Rewritten"
+    assert p.pr is .Some(pr_row) && pr_row.title == "Live title"
+    let .Some(reload_req) = c.take() else { assert false; return }
+    assert pa_t_call_name(reload_req) is .Some("forgeGetPrDetails")
+}
+
+test "pr activity description save guards the opened body stays on refusal and cancel discards the draft" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let row = pa_t_row_json(42, "Fix the thing", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Fix the thing", "Original body", PaTDetails { source: src.clone() })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    assert a.begin_description_edit(p)
+    assert a.set_description_draft(p, "Mine")
+    if p.details is .Some(current) {
+        let copy = current.clone()
+        copy.body = "Someone else's newer text"
+        p.details = .Some(copy)
+    }
+    assert a.save_description(mut p, mut c)
+    let .Some(read_req) = pa_t_next_named(mut c, "forgeGetPrDetails") else { assert false; return }
+    let live = pa_t_reply(42, "Fix the thing", "Someone else's newer text", PaTDetails { source: src.clone() })
+    assert c.accept(read_req, 200, live, "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.take_error() == pr_activity_description_conflict_message()
+    assert !a.description_saving && a.description_phase.is_empty()
+    assert a.description_draft(p) is .Some("Mine")
+    assert c.take().is_none()
+    assert a.cancel_description_edit(p)
+    assert !a.description_editing(p)
+    assert a.begin_description_edit(p)
+    assert a.description_draft(p) is .Some("Someone else's newer text")
+    // A refused host write keeps the editor open with the typed draft.
+    assert a.set_description_draft(p, "Draft")
+    assert a.save_description(mut p, mut c)
+    let .Some(read_req2) = pa_t_next_named(mut c, "forgeGetPrDetails") else { assert false; return }
+    let live2 = pa_t_reply(42, "Fix the thing", "Someone else's newer text", PaTDetails { source: src.clone() })
+    assert c.accept(read_req2, 200, live2, "")
+    pr_activity_update(mut p, mut a, mut c)
+    let .Some(write_req) = pa_t_next_named(mut c, "forgeEditPr") else { assert false; return }
+    assert c.accept(write_req, 403, "{\"code\":\"forbidden\"}", "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.take_error() == "Permission denied"
+    assert !a.description_saving && a.description_phase.is_empty()
+    assert a.description_draft(p) is .Some("Draft")
+    assert p.details is .Some(unchanged) && unchanged.body == "Someone else's newer text"
+    assert c.take().is_none()
+    assert a.cancel_description_edit(p) && !a.description_editing(p)
+}
+
+test "pr activity description editor is hidden without edit capability or while read-only" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let no_edit = pa_t_source_json(true, false, true, true, pa_t_all_reactions(), true)
+    let row = pa_t_row_json(42, "Fix the thing", "feature/test", no_edit, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Fix the thing", "Original body", PaTDetails { source: no_edit.clone() })
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    assert !a.description_can_edit(p) && !a.description_save_enabled(p)
+    assert !a.begin_description_edit(p) && !a.save_description(mut p, mut c)
+    assert c.take().is_none()
+    let src = pa_t_full_source()
+    let row2 = pa_t_row_json(43, "Read only", "feature/ro", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details2 = pa_t_reply(43, "Read only", "Original body", PaTDetails { source: src.clone() })
+    let p2 = PullRequests.new()
+    let a2 = PrActivityState.new()
+    assert pa_t_load(mut c, mut p2, mut a2, row2, details2, pa_t_threads_reply(""))
+    p2.loading_detail = true
+    assert !a2.description_can_edit(p2)
+    assert !a2.begin_description_edit(p2) && !a2.description_save_enabled(p2)
+    assert c.take().is_none()
+}
+
+test "pr activity compact description draft keeps the saved card and guards the opened body" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let row = pa_t_row_json(42, "Fix the thing", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Fix the thing", "Original body", PaTDetails { source: src.clone() })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    assert a.begin_description_edit(p)
+    assert a.description_text(p) == "Original body"
+    assert a.set_description_draft(p, "Rewritten")
+    assert a.description_text(p) == "Original body"
+    assert a.description_started_from(p) is .Some("Original body")
+    // Cancelling the compact sheet discards the draft without touching the host.
+    assert a.cancel_description_edit(p)
+    assert !a.description_editing(p) && a.description_text(p) == "Original body"
+    assert c.take().is_none()
+}
+
+test "pr activity comment editing restricts to own comments sends host payload and reloads" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let comments = pa_t_list([
+        pa_t_comment_json("c1", "viewer", "first comment", "2026-07-01T10:00:00Z", "")
+        pa_t_comment_json("c3", "dave", "third comment", "2026-07-03T10:00:00Z", "")
+    ])
+    let thread_comment = pa_t_comment_json("tc2", "viewer", "inline note", "2026-07-04T10:00:00Z", "")
+    let threads = pa_t_list([pa_t_thread_json("t2", false, false, "src/a.ts", .Some(7), "LEFT", pa_t_list([thread_comment]))])
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src.clone(), comments: comments })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(threads))
+    let .Some(loaded) = p.details.clone() else { assert false; return }
+    let c_one = loaded.comments[0].clone()
+    let c_three = loaded.comments[1].clone()
+    assert a.comment_can_edit(p, c_one, "")
+    assert !a.comment_can_edit(p, c_three, "")
+    assert a.comment_edit_disabled(p) == false
+    assert a.edit_comment(mut p, mut c, c_one, "", "edited", "first comment")
+    assert a.comment_edit_in_flight("c1")
+    assert !a.edit_comment(mut p, mut c, c_one, "", "again", "first comment")
+    let .Some(edit_req) = pa_t_next_named(mut c, "forgeEditPrComment") else { assert false; return }
+    assert pa_t_str(edit_req, "commentId")? == "c1"
+    assert pa_t_str(edit_req, "body")? == "edited"
+    assert pa_t_str(edit_req, "expectedBody")? == "first comment"
+    assert pa_t_str(edit_req, "forgeRepository")? == "owner/repo"
+    assert pa_t_value(edit_req, "forgeAccount")?.field("login")?.as_str()? == "viewer"
+    assert pa_t_payload(edit_req)?.get_field("threadId")?.is_none()
+    assert pa_t_ok(mut c, edit_req)
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.take_notice() == "Comment updated" && a.take_error().is_empty()
+    assert !a.comment_edit_in_flight("c1")
+    assert p.details is .Some(unchanged) && unchanged.comments[0].body == "first comment"
+    let .Some(reload_req) = c.take() else { assert false; return }
+    assert pa_t_call_name(reload_req) is .Some("forgeGetPrDetails")
+    // Finish the reload started after the accepted edit.
+    assert c.accept(reload_req, 200, details, "")
+    pr_activity_update(mut p, mut a, mut c)
+    for name in ["forgeGetPrFiles", "forgeGetPrDiff", "forgeGetPrStack", "forgeGetPrReviewComments"] {
+        let .Some(r) = c.take() else { break }
+        let body = if name == "forgeGetPrFiles" { pa_t_files_reply() } else if name == "forgeGetPrDiff" { pa_t_diff_reply() } else if name == "forgeGetPrStack" { pa_t_stack_reply() } else { pa_t_threads_reply(threads) }
+        assert c.accept(r, 200, body, "")
+    }
+    pr_activity_update(mut p, mut a, mut c)
+    // Inline comments send their thread id when the capability includes inline.
+    let t_loaded = loaded.threads[0].clone()
+    let inline_comment = t_loaded.comments[0].clone()
+    assert a.comment_can_edit(p, inline_comment, "t2")
+    assert a.edit_comment(mut p, mut c, inline_comment, "t2", "inline edit", "inline note")
+    let .Some(inline_req) = pa_t_next_named(mut c, "forgeEditPrComment") else { assert false; return }
+    assert pa_t_str(inline_req, "commentId")? == "tc2" && pa_t_str(inline_req, "threadId")? == "t2"
+    assert pa_t_str(inline_req, "body")? == "inline edit"
+    assert pa_t_ok(mut c, inline_req)
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.take_notice() == "Comment updated"
+}
+
+test "pr activity comment editing fails retries and disables while read-only or without capability" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let comments = pa_t_list([pa_t_comment_json("c1", "viewer", "first comment", "2026-07-01T10:00:00Z", "")])
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src.clone(), comments: comments })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    let .Some(loaded) = p.details.clone() else { assert false; return }
+    let comment = loaded.comments[0].clone()
+    assert a.edit_comment(mut p, mut c, comment, "", "edited", "first comment")
+    let .Some(req) = pa_t_next_named(mut c, "forgeEditPrComment") else { assert false; return }
+    assert c.accept(req, 403, "{\"code\":\"forbidden\"}", "")
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.take_error() == "Permission denied" && !a.comment_edit_in_flight("c1")
+    assert c.take().is_none()
+    assert a.edit_comment(mut p, mut c, comment, "", "edited", "first comment")
+    let .Some(retry_req) = pa_t_next_named(mut c, "forgeEditPrComment") else { assert false; return }
+    assert pa_t_ok(mut c, retry_req)
+    pr_activity_update(mut p, mut a, mut c)
+    assert a.take_notice() == "Comment updated"
+    p.close(mut c)
+    a.release(mut c)
+    // Read-only disables editing but still offers the control for the viewer's own comment.
+    let p2 = PullRequests.new()
+    let a2 = PrActivityState.new()
+    assert pa_t_load(mut c, mut p2, mut a2, row, details, pa_t_threads_reply(""))
+    p2.loading_detail = true
+    assert a2.comment_edit_disabled(p2)
+    let .Some(d2) = p2.details.clone() else { assert false; return }
+    assert a2.comment_can_edit(p2, d2.comments[0].clone(), "")
+    assert !a2.edit_comment(mut p2, mut c, d2.comments[0].clone(), "", "edited", "first comment")
+    assert c.take().is_none()
+    p2.loading_detail = false
+    // Missing commentEditing capability hides edit support even for the viewer's own comment.
+    let no_cap = pa_t_source_json(true, true, true, true, pa_t_all_reactions(), false)
+    let row2 = pa_t_row_json(43, "No edit", "feature/no", no_cap, "MERGEABLE", "CLEAN", "", "", "")
+    let details2 = pa_t_reply(43, "No edit", "Body", PaTDetails { source: no_cap.clone(), comments: pa_t_list([pa_t_comment_json("c1", "viewer", "first comment", "2026-07-01T10:00:00Z", "")]) })
+    let p3 = PullRequests.new()
+    let a3 = PrActivityState.new()
+    assert pa_t_load(mut c, mut p3, mut a3, row2, details2, pa_t_threads_reply(""))
+    let .Some(d3) = p3.details.clone() else { assert false; return }
+    assert !a3.comment_can_edit(p3, d3.comments[0].clone(), "")
+    assert !a3.edit_comment(mut p3, mut c, d3.comments[0].clone(), "", "edited", "first comment")
+    assert c.take().is_none()
+}
+
+priv fn pa_t_extras_result(reactions_json: str) -> str {
+    "{\"details\":{\"reactions\":$reactions_json}}"
+}
+
+test "pr activity reaction holds survive an older reload while toggling and clear after acceptance" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let reactions = r#"[{"content":"+1","count":2,"viewerReacted":false},{"content":"heart","count":1,"viewerReacted":true},{"content":"mystery","count":4,"viewerReacted":false}]"#
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src.clone(), reactions: reactions.clone() })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    assert a.toggle_reaction(mut p, mut c, "", "+1", true)
+    let .Some(req) = pa_t_next_named(mut c, "forgeSetPrReaction") else { assert false; return }
+    // A reload lands mid-toggle with the host's older copy.
+    let old_extras = protocol.pr_activity_decode_extras(pa_t_extras_result(reactions))?
+    a.apply_extras(p, old_extras)
+    assert pa_t_rname(a.subject_reactions("")) == ["+1:3:true", "heart:1:true", "mystery:4:false"]
+    assert pa_t_ok(mut c, req)
+    pr_activity_update(mut p, mut a, mut c)
+    assert pa_t_rname(a.subject_reactions("")) == ["+1:3:true", "heart:1:true", "mystery:4:false"]
+    // Acceptance with nothing loading clears the hold so a later host copy wins.
+    let later = protocol.pr_activity_decode_extras(pa_t_extras_result(r#"[{"content":"+1","count":9,"viewerReacted":false}]"#))?
+    a.apply_extras(p, later)
+    assert pa_t_rname(a.subject_reactions("")) == ["+1:9:false"]
+    p.close(mut c)
+    a.release(mut c)
+    // A load that began before acceptance ends afterwards: confirmed state is written again once.
+    let p2 = PullRequests.new()
+    let a2 = PrActivityState.new()
+    assert pa_t_load(mut c, mut p2, mut a2, row, details, pa_t_threads_reply(""))
+    assert a2.toggle_reaction(mut p2, mut c, "", "+1", true)
+    let .Some(req2) = pa_t_next_named(mut c, "forgeSetPrReaction") else { assert false; return }
+    assert pa_t_ok(mut c, req2)
+    assert p2.reload_detail(mut c)
+    pr_activity_update(mut p2, mut a2, mut c)
+    assert a2.reaction_pending("", "+1") == false
+    let .Some(det_reload) = c.take() else { assert false; return }
+    assert c.accept(det_reload, 200, details, "")
+    pr_activity_update(mut p2, mut a2, mut c)
+    assert pa_t_rname(a2.subject_reactions("")) == ["+1:3:true", "heart:1:true", "mystery:4:false"]
+    for name in ["forgeGetPrFiles", "forgeGetPrDiff", "forgeGetPrStack", "forgeGetPrReviewComments"] {
+        let .Some(r) = c.take() else { break }
+        let body = if name == "forgeGetPrFiles" { pa_t_files_reply() } else if name == "forgeGetPrDiff" { pa_t_diff_reply() } else if name == "forgeGetPrStack" { pa_t_stack_reply() } else { pa_t_threads_reply("") }
+        assert c.accept(r, 200, body, "")
+    }
+    pr_activity_update(mut p2, mut a2, mut c)
+    assert p2.content_ready && !p2.loading_detail
+    assert pa_t_rname(a2.subject_reactions("")) == ["+1:3:true", "heart:1:true", "mystery:4:false"]
+}
+
+test "pr activity summary reports size counts readiness removal queue copy and read-only writes" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let src2 = src.clone()
+    let comments = pa_t_list([pa_t_comment_json("c1", "bob", "a remark", "2026-07-01T00:00:00Z", "")])
+    let labels = pa_t_list([pa_t_label_json("bug", "")])
+    let reviewers = pa_t_list([pa_t_reviewer_json("u1", "alice", "", "", false)])
+    let checks = r#"[{"name":"Typecheck","state":"COMPLETED","conclusion":"SUCCESS"}]"#
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", labels)
+    let details = pa_t_reply(42, "Improve the overlay", "Describes the change", PaTDetails {
+        source: src.clone(), additions: 12, deletions: 3, changed_files: 4, comments: comments
+        labels: labels.clone(), reviewers: reviewers.clone(), reactions: r#"[{"content":"+1","count":2,"viewerReacted":false}]"#
+        checks: checks, author: r#"{"login":"author"}"#
+    })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    let summary = a.summary(p, "en")
+    assert summary.phase == .Ready && !summary.read_only
+    assert summary.description == "Describes the change" && summary.has_description
+    assert summary.size_label == "12 additions and 3 deletions"
+    assert summary.files_label == "4 files" && summary.comment_count == 1 && summary.comment_count_label == "1 comment"
+    assert summary.additions == 12 && summary.deletions == 3 && summary.changed_files == 4
+    assert summary.block_reason.is_empty() && summary.queue_message.is_empty() && summary.queue_eta.is_empty()
+    let files_nav = pr_activity_changes_nav()
+    assert files_nav.tab == "changes" && files_nav.file.is_empty() && files_nav.commit.is_empty()
+    let labels_now = a.label_current(p)
+    assert pa_t_label_names(labels_now) == ["bug"]
+    let rows = a.reviewer_rows(p)
+    assert rows.len() == 1 && rows[0].login == "alice"
+    let header = a.reaction_chips("")
+    assert pa_t_rname(header) == ["+1:2:false"]
+    // Blocked merge reason and tone come from the shared readiness policy.
+    let row_blocked = pa_t_row_json(42, "Improve the overlay", "feature/test", src2, "CONFLICTING", "DIRTY", "", "", labels)
+    let p2 = PullRequests.new()
+    let a2 = PrActivityState.new()
+    let details2 = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src2.clone(), labels: labels.clone() })
+    assert pa_t_load(mut c, mut p2, mut a2, row_blocked, details2, pa_t_threads_reply(""))
+    let blocked = a2.summary(p2, "en")
+    assert blocked.block_reason == "Merge conflicts must be resolved."
+    assert blocked.readiness.is_blocked && blocked.readiness.tone == "danger"
+    assert blocked.readiness.status_label == "Merging is blocked"
+}
+
+test "pr activity summary shows merge queue removal notices and awaiting-checks copy" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let src = pa_t_full_source()
+    let removal = r#"{"id":"rem-1","reason":"checks-failed","removedAt":"2026-10-01T00:00:00Z"}"#
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src.clone(), removal: removal, in_queue: 0 })
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    let ejected = a.summary(p, "en")
+    assert !ejected.in_merge_queue && ejected.show_merge_removal
+    assert ejected.merge_removal_notice == "Removed from merge queue: checks failed"
+    assert ejected.merge_removal_sentence == "Removed from merge queue: checks failed."
+    let p2 = PullRequests.new()
+    let a2 = PrActivityState.new()
+    let details2 = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails {
+        source: src.clone(), removal: r#"{"id":"rem-2","reason":"merge-conflict","removedAt":"2026-10-01T00:00:00Z"}"#, in_queue: 0
+    })
+    assert pa_t_load(mut c, mut p2, mut a2, row, details2, pa_t_threads_reply(""))
+    assert a2.summary(p2, "en").merge_removal_notice == "Removed from merge queue: merge conflict"
+    let p3 = PullRequests.new()
+    let a3 = PrActivityState.new()
+    let details3 = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails {
+        source: src.clone(), in_queue: 1
+        queue: r#"{"state":"awaiting-checks","position":1,"estimatedTimeToMerge":240}"#
+    })
+    assert pa_t_load(mut c, mut p3, mut a3, row, details3, pa_t_threads_reply(""))
+    let queued = a3.summary(p3, "en")
+    assert queued.in_merge_queue && !queued.show_merge_removal
+    assert queued.queue_message == "Waiting for merge queue checks."
+    assert queued.queue_eta == "ETA 4m" && queued.queue_position is .Some(1)
+}
+
+priv fn pa_t_stack() -> protocol.StackInfo {
+    protocol.StackInfo {
+        kind: "derived", base: "main"
+        layers: [
+            protocol.StackLayer { number: 41, head_branch: "feat-1", base_branch: "main", title: "Lower", state: "open", is_draft: false }
+            protocol.StackLayer { number: 42, head_branch: "feat-2", base_branch: "feat-1", title: "Upper", state: "open", is_draft: false }
+        ]
+    }
+}
+
+test "pr activity stack isolation keeps the chain and opens layers in their own row" {
+    let stack = pa_t_stack()
+    let isolated = pr_activity_isolate_stack(stack, 42)
+    if isolated is .Some(found) {
+        assert found.layers.len() == 2 && found.layers[0].number == 41 && found.layers[1].number == 42
+        assert found.base == "main"
+    }
+    let target = pr_activity_stack_layer_target("project-1", "/wt/stack", .None, 41)
+    assert target.project_id == "project-1" && target.pr_number == 41
+    assert target.pr_key == "__review:project-1#41" && target.skip_local_sync && target.worktree_path.is_empty()
+    let branch_target = pr_activity_stack_layer_target("project-1", "/wt/stack", .Some(41), 41)
+    assert branch_target.pr_key.is_empty() && branch_target.worktree_path == "/wt/stack" && !branch_target.skip_local_sync
+    // A derived stack linked only through a shared branch drops the shared layer.
+    let shared = protocol.StackInfo {
+        kind: "derived", base: "main"
+        layers: [
+            protocol.StackLayer { number: 10, head_branch: "develop", base_branch: "main", title: "Release" }
+            protocol.StackLayer { number: 11, head_branch: "feat-a", base_branch: "develop", title: "Feature" }
+            protocol.StackLayer { number: 12, head_branch: "feat-b", base_branch: "feat-a", title: "Child" }
+        ]
+    }
+    let trimmed = pr_activity_isolate_stack(shared, 11)
+    assert trimmed.is_some()
+    if trimmed is .Some(found) {
+        assert found.layers.len() == 2 && found.layers[0].number == 11 && found.layers[1].number == 12
+        assert found.base == "develop"
+    }
+    assert pr_activity_isolate_stack(protocol.StackInfo { kind: "derived", base: "main" }, 5).is_none()
+    // The summary attaches the isolated stack and its layer count.
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let row = pa_t_row_json(42, "Upper", "feat-2", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Upper", "Body", PaTDetails { source: src.clone() })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    p.detail_stack = .Some(pa_t_stack())
+    let summary = a.summary(p, "en")
+    assert summary.stack_layer_count == 2 && summary.stack.is_some()
+    let .Some(inet) = summary.stack.clone() else { assert false; return }
+    assert inet.layers[1].title == "Upper"
+}
+
+test "pr activity summary phases and read-only gating cover loading empty and writes" {
+    let missing = PullRequests { open: true, selected: true, content_ready: false }
+    let a = PrActivityState.new()
+    assert a.detail_phase(missing) == .Loading && pr_activity_summary_loading(a, missing)
+    let empty = PullRequests { open: true, selected: true, content_ready: true }
+    assert a.detail_phase(empty) == .Empty
+    assert pr_activity_summary_empty_message() == "This pull request could not be loaded."
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a2 = PrActivityState.new()
+    let src = pa_t_full_source()
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails { source: src.clone(), labels: pa_t_list([pa_t_label_json("bug", "")]), reviewers: pa_t_list([pa_t_reviewer_json("u-alice", "alice", "", "", false)]) })
+    assert pa_t_load(mut c, mut p, mut a2, row, details, pa_t_threads_reply(""))
+    let ready = a2.summary(p, "en")
+    assert ready.phase == .Ready && !ready.read_only
+    p.loading_detail = true
+    let locked = a2.summary(p, "en")
+    assert locked.read_only
+    assert !a2.description_can_edit(p)
+    assert a2.label_picker_disabled(p)
+    assert a2.reviewer_controls_disabled(p)
+    assert a2.reaction_disabled(p)
+    assert a2.comment_edit_disabled(p)
+    assert !a2.open_label_picker(mut p, mut c)
+    assert !a2.open_reviewer_picker(mut p, mut c, 1000)
+    assert c.take().is_none()
+}
+
+test "pr activity conversation view orders filters threads and empty messages" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let comments = pa_t_list([
+        pa_t_comment_json("c1", "viewer", "first comment", "2026-07-01T10:00:00Z", "")
+        pa_t_comment_json("c3", "dave", "third comment", "2026-07-03T10:00:00Z", "")
+    ])
+    let reviews = pa_t_list([
+        pa_t_review_json("r1", "carol", "APPROVED", "", "2026-07-02T10:00:00Z")
+        pa_t_review_json("r2", "erin", "COMMENTED", "", "2026-07-02T11:00:00Z")
+    ])
+    let thread_comments = pa_t_list([pa_t_comment_json("tc1", "frank", "inline remark", "2026-07-04T10:00:00Z", "")])
+    let threads = pa_t_list([pa_t_thread_json("t1", true, false, "src/a.ts", .Some(7), "LEFT", thread_comments)])
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails {
+        source: src.clone(), comments: comments, reviews: reviews
+    })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(threads))
+    let entries = a.activity_entries(p)
+    assert entries.len() == 4
+    assert entries[0].kind() == .Comment && entries[1].kind() == .Review && entries[2].kind() == .Comment && entries[3].kind() == .Thread
+    assert entries[1].at() == "2026-07-02T10:00:00Z"
+    let review_one = match entries[1] {
+        .Review { review, .. } => review.clone()
+        _ => { assert false; return }
+    }
+    assert review_one.id == "r1" && review_one.state == "APPROVED"
+    assert a.activity_empty_message(p).is_empty()
+    a.toggle_activity_order()
+    let newest = a.activity_entries(p)
+    assert newest[0].kind() == .Thread && newest[3].kind() == .Comment
+    a.toggle_activity_order()
+    a.set_activity_filter( "comments")
+    assert a.activity_entries(p).len() == 2
+    a.set_activity_filter( "reviews")
+    let review_entries = a.activity_entries(p)
+    assert review_entries.len() == 2 && review_entries[0].kind() == .Review && review_entries[1].kind() == .Thread
+    let thread_entry = review_entries[1]
+    let thread = match thread_entry {
+        .Thread { thread, .. } => thread.clone()
+        _ => { assert false; return }
+    }
+    assert thread.id == "t1" && thread.resolved
+    assert protocol.pr_activity_thread_old_side(thread.side)
+    let nav = protocol.pr_activity_thread_nav(thread)
+    assert nav.tab == "changes" && nav.file == "src/a.ts" && nav.line is .Some(7) && nav.side == "LEFT"
+    assert protocol.pr_activity_thread_location(thread) == "src/a.ts:7"
+    let p2 = PullRequests.new()
+    let a2 = PrActivityState.new()
+    let row2 = pa_t_row_json(43, "Only comment", "feature/one", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details2 = pa_t_reply(43, "Only comment", "Body", PaTDetails {
+        source: src.clone(), comments: pa_t_list([pa_t_comment_json("c1", "bob", "x", "2026-07-01T00:00:00Z", "")])
+    })
+    assert pa_t_load(mut c, mut p2, mut a2, row2, details2, pa_t_threads_reply(""))
+    a2.set_activity_filter( "reviews")
+    assert a2.activity_entries(p2).is_empty()
+    assert a2.activity_empty_message(p2) == "Nothing matches this filter."
+}
+
+test "pr activity timeline view uses captured reviewer payloads filters and navigates commits and threads" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let sha = "1234567890abcdef1234567890abcdef12345678"
+    let timeline = pa_t_list([
+        r#"{"id":"e1","kind":"opened","createdAt":"2026-07-01T08:00:00Z","actor":{"login":"alice"}}"#
+        r#"{"id":"e2","kind":"labeled","createdAt":"2026-07-01T09:00:00Z","actor":{"login":"alice"},"label":{"name":"needs-review"}}"#
+        r#"{"id":"e3","kind":"review-requested","createdAt":"2026-07-01T09:30:00Z","actor":{"login":"alice"},"reviewer":{"id":"9","login":"carol","name":"Carol"}}"#
+        r#"{"id":"e4","kind":"force-pushed","createdAt":"2026-07-03T09:00:00Z","actor":{"login":"alice"},"fromRef":"1234567890abcdef1234567890abcdef12345678","toRef":"fedcba0987654321fedcba0987654321fedcba09"}"#
+        r#"{"id":"e5","kind":"closed","createdAt":"2026-07-04T08:00:00Z","actor":{"login":"bob"}}"#
+        r#"{"id":"e6","kind":"system","createdAt":"2026-07-04T09:00:00Z","text":"Conversation locked"}"#
+        r#"{"id":"e7","kind":"from-the-future","createdAt":"2026-07-04T10:00:00Z","actor":{"login":"bob"}}"#
+    ])
+    let commits = pa_t_list([r#"{"oid":"1234567890abcdef1234567890abcdef12345678","abbreviatedOid":"1234567","messageHeadline":"Add the rail","authoredDate":"2026-07-02T08:00:00Z","author":{"login":"alice"}}"#])
+    let reviews = pa_t_list([pa_t_review_json("r1", "bob", "CHANGES_REQUESTED", "Please split this up\nsecond line", "2026-07-02T12:00:00Z")])
+    let comments = pa_t_list([pa_t_comment_json("k1", "bob", "Looks good overall", "2026-07-02T13:00:00Z", "")])
+    let thread_comments = pa_t_list([pa_t_comment_json("tc1", "bob", "Rename this", "2026-07-02T14:00:00Z", "")])
+    let threads = pa_t_list([pa_t_thread_json("t1", false, false, "src/app.ts", .Some(12), "LEFT", thread_comments)])
+    let row = pa_t_row_json(42, "Improve the overlay", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Improve the overlay", "Body", PaTDetails {
+        source: src.clone(), timeline: timeline, commits: commits, reviews: reviews, comments: comments
+        author: r#"{"login":"author"}"#
+    })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(threads))
+    let all = a.timeline_all(p)
+    assert all.len() == 10
+    assert all[0].id() == "event:e1" && all[0].at() == "2026-07-01T08:00:00Z"
+    let reviewed = false
+    for entry in all {
+        if entry.id() == "event:e3" {
+            if entry.event() is .Some(event) {
+                assert protocol.pr_activity_event_phrase(event) == "alice requested review from Carol"
+                reviewed = true
+            }
+        }
+    }
+    assert reviewed
+    let entries = a.timeline_entries(p)
+    assert entries[0].id() == "event:e1" && entries[9].id() == "event:e6"
+    a.toggle_timeline_order()
+    let newest = a.timeline_entries(p)
+    assert newest[0].id() == "event:e6" && newest[9].id() == "event:e1"
+    a.set_timeline_filter( "commits")
+    let commits_only = a.timeline_entries(p)
+    assert commits_only.len() == 1 && commits_only[0].id() == "commit:$sha"
+    let .Some(commit) = commits_only[0].commit() else { assert false; return }
+    let commit_nav = protocol.pr_activity_commit_nav(commit)
+    assert commit_nav.tab == "changes" && commit_nav.commit == sha && commit_nav.file.is_empty()
+    a.toggle_timeline_order()
+    a.set_timeline_filter( "reviews")
+    let review_entries = a.timeline_entries(p)
+    assert review_entries.len() == 3
+    let .Some(raw_review) = review_entries[0].review() else { assert false; return }
+    assert protocol.pr_activity_timeline_review_state_label(raw_review.state) == "Changes requested"
+    assert protocol.pr_activity_timeline_excerpt(raw_review.body) == "Please split this up\nsecond line"
+    assert a.timeline_empty_message(p).is_empty()
+}
+
+test "pr activity timeline adds synthetic opened and merged events from wire metadata" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let row = pa_t_row_json(42, "Merged review", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Merged review", "Body", PaTDetails {
+        source: src.clone(), created_at: "2026-06-30T08:00:00Z", merged_at: "2026-07-05T08:00:00Z"
+        author: r#"{"login":"author"}"#, merged_by: r#"{"login":"merger"}"#
+    })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    let all = a.timeline_all(p)
+    assert all.len() == 2 && all[0].id() == "event:synthetic-opened" && all[1].id() == "event:synthetic-merged"
+    let opened = all[0].event()
+    assert opened is .Some(op) && op.kind == "opened" && op.actor is .Some(op_actor) && op_actor.login == "author"
+    let merged = all[1].event()
+    assert merged is .Some(me) && me.kind == "merged" && me.actor is .Some(me_actor) && me_actor.login == "merger"
+}
+
+test "pr activity thread replies update comment reactions and clear ones the host omitted" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let thread_comment = pa_t_comment_json("tc1", "bob", "nit", "2026-07-02T10:00:00Z", r#"[{"content":"eyes","count":1,"viewerReacted":false}]"#)
+    let threads = pa_t_list([pa_t_thread_json("t1", false, false, "src/a.ts", .Some(3), "RIGHT", pa_t_list([thread_comment]))])
+    let row = pa_t_row_json(42, "Thread reactions", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Thread reactions", "Body", PaTDetails { source: src })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(threads))
+    assert pa_t_rname(a.subject_reactions("tc1")) == ["eyes:1:false"]
+    assert a.toggle_reaction(mut p, mut c, "tc1", "eyes", true)
+    let .Some(req) = pa_t_next_named(mut c, "forgeSetPrReaction") else { assert false; return }
+    assert pa_t_str(req, "subjectId")? == "tc1"
+    assert pa_t_ok(mut c, req)
+    pr_activity_update(mut p, mut a, mut c)
+    assert pa_t_rname(a.subject_reactions("tc1")) == ["eyes:2:true"]
+    // A newer thread reply that omits reactions clears the host reaction list.
+    let omitted = pa_t_list([pa_t_thread_json("t1", false, false, "src/a.ts", .Some(3), "RIGHT", pa_t_list([pa_t_comment_json("tc1", "bob", "nit", "2026-07-02T10:00:00Z", "")]))])
+    assert pa_t_reload(mut c, mut p, mut a, details, pa_t_threads_reply(omitted))
+    assert a.subject_reactions("tc1").is_empty()
+}
+
+test "pr activity timeline empty state and loading phase match the view boundary" {
+    let c = provide { std.sys.Host } { pa_t_connection()? }
+    let p = PullRequests.new()
+    let a = PrActivityState.new()
+    let src = pa_t_full_source()
+    let row = pa_t_row_json(42, "Empty timeline", "feature/test", src, "MERGEABLE", "CLEAN", "", "", "")
+    let details = pa_t_reply(42, "Empty timeline", "Body", PaTDetails { source: src.clone() })
+    assert pa_t_load(mut c, mut p, mut a, row, details, pa_t_threads_reply(""))
+    assert a.timeline_all(p).is_empty()
+    assert a.timeline_empty_message(p) == "No activity yet."
+    let loading = PullRequests { open: true, selected: true, content_ready: false }
+    assert a.detail_phase(loading) == .Loading
+}
+
+test "the description, conversation and inline comment each own their first heart without changing other subjects" {
+    for subject in ["","c1","tc1"] {
+        let c=provide {std.sys.Host} {pa_t_connection()?}
+        let p=PullRequests.new()
+        let a=PrActivityState.new()
+        let source=pa_t_full_source()
+        let comments=pa_t_list([pa_t_comment_json("c1","a","","2026-07-01T10:00:00Z","")])
+        let replies=pa_t_list([pa_t_comment_json("tc1","a","","2026-07-01T10:00:00Z","")])
+        let threads=pa_t_list([pa_t_thread_json("t1",false,false,"",.None,"",replies)])
+        let row=pa_t_row_json(42,"Improve the overlay","feature/test",source,"MERGEABLE","CLEAN","","","")
+        let detail=pa_t_reply(42,"Improve the overlay","",PaTDetails {source,comments})
+        assert pa_t_load(mut c,mut p,mut a,row,detail,pa_t_threads_reply(threads))
+        // usePrReviewData excludes unanchored, unresolved singletons.
+        // reactionModel separately exercises the raw details object with
+        // precisely that singleton. Test both boundaries independently.
+        let .Some(raw)=p.details.take() else {assert false;return}
+        assert raw.threads.is_empty() && raw.comments.len()==1 && raw.comments[0].id=="c1"
+        let decoded=protocol.decode_threads("{\"comments\":[],\"threads\":$threads}")?
+        raw.threads=move decoded.threads
+        p.details=.Some(move raw)
+        assert a.toggle_reaction(mut p,mut c,subject,"heart",true)
+        let .Some(req)=pa_t_next_named(mut c,"forgeSetPrReaction") else {assert false;return}
+        let payload=std.json.Cursor.new(req.body).field("payload")?
+        if subject.is_empty() {assert payload.get_field("subjectId")?.is_none()}
+        else {assert payload.field("subjectId")?.as_str()?==subject}
+        assert pa_t_ok(mut c,req)
+        pr_activity_update(mut p,mut a,mut c)
+        for key in ["","c1","tc1"] {
+            if subject==key {assert pa_t_rname(a.subject_reactions(key))==["heart:1:true"]}
+            else {assert a.subject_reactions(key).is_empty()}
+        }
+        let .Some(d)=p.details else {assert false;return}
+        assert d.title=="Improve the overlay" && d.body.is_empty()
+        assert d.comments.len()==1 && d.comments[0].id=="c1" && d.comments[0].author.login=="a"
+        assert d.threads.len()==1 && d.threads[0].id=="t1" && d.threads[0].comments.len()==1
+        assert d.threads[0].comments[0].id=="tc1" && d.threads[0].comments[0].author.login=="a"
+    }
+}

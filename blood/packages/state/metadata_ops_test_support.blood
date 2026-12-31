@@ -1,0 +1,364 @@
+/// Shared pure test driver for the metadata cache lanes. Not production code.
+namespace state
+
+priv struct MopsStoredRecord {
+    host: str = ""
+    name: str = ""
+    record: protocol.MetadataOpsRecord = protocol.MetadataOpsRecord {}
+}
+
+priv struct MopsLegacyEntry {
+    host: str = ""
+    name: str = ""
+    raw: str = ""
+}
+
+priv struct MopsStore {
+    records: Vec<MopsStoredRecord> = []
+    legacy: Vec<MopsLegacyEntry> = []
+    now_ms: u64 = 1000
+    fail_legacy_remove: bool = false
+}
+
+priv struct MopsHarness {
+    cache: MetadataOpsCache = MetadataOpsCache {}
+    pending: Vec<MetadataOpsEffect> = []
+    write_statuses: Vec<MetadataOpsWriteSettlement> = []
+    read_results: Vec<MetadataOpsReadSettlement> = []
+    reports: Vec<MetadataOpsReport> = []
+    scheduled: Vec<MetadataOpsScope> = []
+}
+
+priv fn mops_same_scope(a: MetadataOpsScope, b: MetadataOpsScope) -> bool {
+    a.host == b.host && a.name == b.name
+}
+
+priv fn mops_test_scope(name: str) -> MetadataOpsScope {
+    MetadataOpsScope { host: "host-a", name: name.clone() }
+}
+
+priv fn mops_test_harness() -> MopsHarness { MopsHarness {} }
+
+priv fn mops_test_harness_options(options: MetadataOpsCacheOptions) -> MopsHarness {
+    MopsHarness { cache: metadata_ops_cache_with_options(options) }
+}
+
+priv fn mops_test_ingest(mut h: MopsHarness, out: MetadataOpsCacheOutput) {
+    for i in 0..out.effects.len() { h.pending.push(out.effects[i].clone()) }
+    for i in 0..out.write_settlements.len() { h.write_statuses.push(out.write_settlements[i]) }
+    for i in 0..out.read_settlements.len() { h.read_results.push(out.read_settlements[i].clone()) }
+    for i in 0..out.reports.len() { h.reports.push(out.reports[i].clone()) }
+    for i in 0..out.scheduled.len() { h.scheduled.push(out.scheduled[i].clone()) }
+}
+
+priv fn mops_h_write(mut h: MopsHarness, scope: MetadataOpsScope, value: std.json.Value, state_id: u64) -> u64 {
+    let out = metadata_ops_cache_write(mut h.cache, scope, value, state_id)
+    let request_id = out.request_id
+    mops_test_ingest(mut h, out)
+    request_id
+}
+
+priv fn mops_h_read(mut h: MopsHarness, scope: MetadataOpsScope) -> u64 {
+    let out = metadata_ops_cache_read(mut h.cache, scope)
+    let request_id = out.request_id
+    mops_test_ingest(mut h, out)
+    request_id
+}
+
+priv fn mops_h_remove(mut h: MopsHarness, scope: MetadataOpsScope) -> u64 {
+    let out = metadata_ops_cache_remove(mut h.cache, scope)
+    let request_id = out.request_id
+    mops_test_ingest(mut h, out)
+    request_id
+}
+
+priv fn mops_h_pump(mut h: MopsHarness, scope: MetadataOpsScope) -> bool {
+    let before_effects = h.pending.len()
+    let before_writes = h.write_statuses.len()
+    let before_reads = h.read_results.len()
+    let before_reports = h.reports.len()
+    let out = metadata_ops_cache_pump(mut h.cache, scope)
+    let changed = !out.effects.is_empty() || !out.write_settlements.is_empty() ||
+        !out.read_settlements.is_empty() || !out.reports.is_empty()
+    mops_test_ingest(mut h, out)
+    changed || h.pending.len() != before_effects || h.write_statuses.len() != before_writes ||
+        h.read_results.len() != before_reads || h.reports.len() != before_reports
+}
+
+priv fn mops_test_record_index(store: MopsStore, scope: MetadataOpsScope) -> Option<u64> {
+    for i in 0..store.records.len() {
+        if store.records[i].host == scope.host && store.records[i].name == scope.name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn mops_test_legacy_index(store: MopsStore, scope: MetadataOpsScope) -> Option<u64> {
+    for i in 0..store.legacy.len() {
+        if store.legacy[i].host == scope.host && store.legacy[i].name == scope.name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn mops_test_record(store: MopsStore, scope: MetadataOpsScope) -> Option<protocol.MetadataOpsRecord> {
+    let found = mops_test_record_index(store, scope)
+    if found is .None { return .None }
+    let .Some(index) = found else { return .None }
+    .Some(store.records[index].record.clone())
+}
+
+priv fn mops_test_seed_record(mut store: MopsStore, scope: MetadataOpsScope, record: protocol.MetadataOpsRecord) {
+    let found = mops_test_record_index(store, scope)
+    if found is .Some(index) {
+        store.records[index].record = record.clone()
+        return
+    }
+    store.records.push(MopsStoredRecord {
+        host: scope.host.clone(),
+        name: scope.name.clone(),
+        record: record.clone()
+    })
+}
+
+priv fn mops_test_seed_format_record(mut store: MopsStore, scope: MetadataOpsScope, value: std.json.Value,
+    format_version: u64, revision: u64) {
+    mops_test_seed_record(mut store, scope, protocol.MetadataOpsRecord {
+        key: scope.name.clone(),
+        format_version: format_version,
+        revision: revision,
+        updated_at: 1,
+        bytes: 8,
+        value: value.clone()
+    })
+}
+
+priv fn mops_test_apply_write(mut store: MopsStore, scope: MetadataOpsScope,
+    input: protocol.MetadataOpsRecordWriteInput) -> protocol.MetadataOpsWriteReply {
+    let existing = mops_test_record(store, scope)
+    let other_bytes = 0u64
+    for i in 0..store.records.len() {
+        if store.records[i].host == scope.host && store.records[i].name == scope.name { continue }
+        other_bytes = other_bytes.saturating_add(store.records[i].record.bytes)
+    }
+    let result = protocol.metadata_ops_record_commit(existing, input, other_bytes, store.now_ms)
+    if result.record is .Some(record) {
+        mops_test_seed_record(mut store, scope, record)
+    }
+    result.reply
+}
+
+priv fn mops_test_apply_delete(mut store: MopsStore, scope: MetadataOpsScope) -> protocol.MetadataOpsDeleteReply {
+    let existing = mops_test_record(store, scope)
+    let reply = protocol.metadata_ops_record_delete(existing)
+    if reply.kind == .Deleted {
+        let found = mops_test_record_index(store, scope)
+        if found is .Some(index) {
+            let _ = store.records.try_remove(index)
+        }
+    }
+    reply
+}
+
+priv fn mops_test_legacy_raw(store: MopsStore, scope: MetadataOpsScope) -> Option<str> {
+    let found = mops_test_legacy_index(store, scope)
+    if found is .None { return .None }
+    let .Some(index) = found else { return .None }
+    .Some(store.legacy[index].raw.clone())
+}
+
+priv fn mops_test_seed_legacy(mut store: MopsStore, scope: MetadataOpsScope, raw: str) {
+    let found = mops_test_legacy_index(store, scope)
+    if found is .Some(index) {
+        store.legacy[index].raw = raw.clone()
+        return
+    }
+    store.legacy.push(MopsLegacyEntry { host: scope.host.clone(), name: scope.name.clone(), raw: raw.clone() })
+}
+
+priv fn mops_test_clear_legacy(mut store: MopsStore, scope: MetadataOpsScope) {
+    let found = mops_test_legacy_index(store, scope)
+    if found is .Some(index) { let _ = store.legacy.try_remove(index) }
+}
+
+priv fn mops_test_apply_legacy_remove(mut store: MopsStore, scope: MetadataOpsScope, fingerprint: str) {
+    if store.fail_legacy_remove { return }
+    let raw_opt = mops_test_legacy_raw(store, scope)
+    if raw_opt is .None { return }
+    let .Some(raw) = raw_opt else { return }
+    if protocol.metadata_ops_legacy_fingerprint(raw) == fingerprint {
+        mops_test_clear_legacy(mut store, scope)
+    }
+}
+
+priv fn mops_h_pending_count(h: MopsHarness, kind: MetadataOpsEffectKind, scope: MetadataOpsScope) -> u64 {
+    let count = 0u64
+    for i in 0..h.pending.len() {
+        if h.pending[i].kind == kind && mops_same_scope(h.pending[i].scope, scope) { count += 1 }
+    }
+    count
+}
+
+priv fn mops_h_pending_index(h: MopsHarness, kind: MetadataOpsEffectKind, scope: MetadataOpsScope) -> Option<u64> {
+    for i in 0..h.pending.len() {
+        if h.pending[i].kind == kind && mops_same_scope(h.pending[i].scope, scope) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn mops_h_take_pending(mut h: MopsHarness, kind: MetadataOpsEffectKind, scope: MetadataOpsScope) -> Option<MetadataOpsEffect> {
+    let found = mops_h_pending_index(h, kind, scope)
+    if found is .None { return .None }
+    let .Some(index) = found else { return .None }
+    let taken = h.pending.try_remove(index)
+    if taken is .None { return .None }
+    taken
+}
+
+/// Execute and complete one effect through the pure record and legacy rules.
+priv fn mops_h_run_effect(mut h: MopsHarness, mut store: MopsStore, effect: MetadataOpsEffect) {
+    if effect.kind == .ReadRecord {
+        let existing = mops_test_record(store, effect.scope)
+        let out = metadata_ops_cache_complete_record_read(mut h.cache, effect.id, existing, false, "")
+        mops_test_ingest(mut h, out)
+        return
+    }
+    if effect.kind == .WriteRecord {
+        let reply = mops_test_apply_write(mut store, effect.scope, effect.write_input)
+        let out = metadata_ops_cache_complete_record_write(mut h.cache, effect.id, reply, false, "")
+        mops_test_ingest(mut h, out)
+        return
+    }
+    if effect.kind == .DeleteRecord {
+        let reply = mops_test_apply_delete(mut store, effect.scope)
+        let out = metadata_ops_cache_complete_record_delete(mut h.cache, effect.id, reply, false, "")
+        mops_test_ingest(mut h, out)
+        return
+    }
+    if effect.kind == .ReadLegacy {
+        let raw_opt = mops_test_legacy_raw(store, effect.scope)
+        let has_raw = raw_opt is .Some(_)
+        let raw = if raw_opt is .Some(text) { text.clone() } else { "" }
+        let parsed: Option<std.json.Value> = if has_raw { protocol.metadata_ops_parse_legacy_json(raw) } else { .None }
+        let reply = MetadataOpsLegacyReadReply {
+            has_raw: has_raw,
+            raw: raw,
+            parsed: parsed
+        }
+        let out = metadata_ops_cache_complete_legacy_read(mut h.cache, effect.id, reply)
+        mops_test_ingest(mut h, out)
+        return
+    }
+    if effect.kind == .RemoveLegacyIfMatch {
+        mops_test_apply_legacy_remove(mut store, effect.scope, effect.fingerprint)
+        let out = metadata_ops_cache_complete_legacy_remove(mut h.cache, effect.id)
+        mops_test_ingest(mut h, out)
+    }
+}
+
+/// Execute and complete the first pending effect.
+priv fn mops_h_step(mut h: MopsHarness, mut store: MopsStore) -> bool {
+    if h.pending.is_empty() { return false }
+    let taken = h.pending.try_remove(0)
+    if taken is .None { return false }
+    let .Some(effect) = taken else { return false }
+    mops_h_run_effect(mut h, mut store, effect)
+    true
+}
+
+/// Execute the first pending effect of a specific kind/scope, leaving other
+/// pending effects untouched (out-of-order interleavings).
+priv fn mops_h_step_kind(mut h: MopsHarness, mut store: MopsStore,
+    kind: MetadataOpsEffectKind, scope: MetadataOpsScope) -> bool {
+    let effect = mops_h_take_pending(mut h, kind, scope)
+    if effect is .None { return false }
+    let .Some(found) = effect else { return false }
+    mops_h_run_effect(mut h, mut store, found)
+    true
+}
+
+/// Complete the next legacy read, optionally rewriting the key during parse.
+priv fn mops_h_complete_legacy_read_rewrite(mut h: MopsHarness, mut store: MopsStore,
+    scope: MetadataOpsScope, rewrite: Option<str>) -> bool {
+    let effect = mops_h_take_pending(mut h, .ReadLegacy, scope)
+    if effect is .None { return false }
+    let .Some(found) = effect else { return false }
+    let raw_opt = mops_test_legacy_raw(store, scope)
+    let has_raw = raw_opt is .Some(_)
+    let raw = if raw_opt is .Some(text) { text.clone() } else { "" }
+    let parsed: Option<std.json.Value> = if has_raw { protocol.metadata_ops_parse_legacy_json(raw) } else { .None }
+    if rewrite is .Some(replacement) {
+        mops_test_seed_legacy(mut store, scope, replacement)
+    }
+    let reply = MetadataOpsLegacyReadReply { has_raw: has_raw, raw: raw, parsed: parsed }
+    let out = metadata_ops_cache_complete_legacy_read(mut h.cache, found.id, reply)
+    mops_test_ingest(mut h, out)
+    true
+}
+
+/// Fail the pending durable write to simulate quota/blocked/timeout errors.
+/// Returns the failed effect id for late-reply duplicate checks.
+priv fn mops_h_fail_pending_write(mut h: MopsHarness, scope: MetadataOpsScope, message: str) -> Option<u64> {
+    let effect = mops_h_take_pending(mut h, .WriteRecord, scope)
+    if effect is .None { return .None }
+    let .Some(found) = effect else { return .None }
+    let out = metadata_ops_cache_complete_record_write(mut h.cache, found.id,
+        protocol.MetadataOpsWriteReply { kind: .Failed }, true, message)
+    mops_test_ingest(mut h, out)
+    .Some(found.id)
+}
+
+/// Pump one scope and complete every effect until the cache is idle.
+priv fn mops_h_flush(mut h: MopsHarness, mut store: MopsStore, scope: MetadataOpsScope) {
+    loop {
+        if mops_h_step(mut h, mut store) { continue }
+        if !mops_h_pump(mut h, scope) { return }
+        if h.pending.is_empty() { return }
+    }
+}
+
+priv fn mops_h_write_status(h: MopsHarness, request_id: u64) -> Option<MetadataOpsWriteStatus> {
+    for i in 0..h.write_statuses.len() {
+        if h.write_statuses[i].request_id == request_id {
+            return .Some(h.write_statuses[i].status)
+        }
+    }
+    .None
+}
+
+priv fn mops_h_read_result(h: MopsHarness, request_id: u64) -> Option<MetadataOpsReadSettlement> {
+    for i in 0..h.read_results.len() {
+        if h.read_results[i].request_id == request_id {
+            return .Some(h.read_results[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn mops_h_read_settled(h: MopsHarness, request_id: u64) -> bool {
+    for i in 0..h.read_results.len() {
+        if h.read_results[i].request_id == request_id { return true }
+    }
+    false
+}
+
+priv fn mops_h_reports(h: MopsHarness) -> u64 { h.reports.len() }
+
+priv fn mops_snapshot_json(thread_id: str) -> str {
+    "{\"state\":{\"projects\":[{\"id\":\"project-1\"}],\"threads\":[{\"id\":${std.json.encode(thread_id)}}],\"view\":{\"kind\":\"thread\",\"panes\":[${std.json.encode(thread_id)}]},\"groupLayouts\":{}},\"version\":5}"
+}
+
+priv fn mops_parse_or_null(raw: str) -> std.json.Value {
+    let parsed = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return .Null }
+    parsed
+}
+
+priv fn mops_snapshot(thread_id: str) -> std.json.Value {
+    mops_parse_or_null(mops_snapshot_json(thread_id))
+}
+
+priv fn mops_json_same(a: std.json.Value, b: std.json.Value) -> bool {
+    a.encode() == b.encode()
+}

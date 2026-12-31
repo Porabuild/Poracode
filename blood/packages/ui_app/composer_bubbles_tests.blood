@@ -1,0 +1,121 @@
+namespace ui_app
+
+priv const CB: str = "surface/workspace/body/stage/chips"
+priv const CB_START: i64 = 1790000000000i64
+
+/// An open conversation whose turn began twelve seconds ago.
+priv fn cb_open(surface: Surface, width: f32, status: str) -> poraui.scene.Harness<Model, Msg> needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = prepared_composer_model(surface, true)?
+    model.page = .Conversation
+    let id = model.connection.workspace.threads[0].id.clone()
+    model.connection.timeline = state.Timeline.new(id, "")
+    model.connection.wall_ms = CB_START + 12000
+    model.connection.workspace.threads[0].status = status.clone()
+    model.connection.workspace.threads[0].turn_started = protocol.iso_from_ms(CB_START)
+    model.reconcile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
+    h.redraw()
+    move h
+}
+
+priv fn cb_summary(mut h: poraui.scene.Harness<Model, Msg>, additions: u64, deletions: u64, pr: str) {
+    let id = h.model.connection.workspace.threads[0].id.clone()
+    h.model.connection.workspace.summaries.insert(id, protocol.Summary {
+        repo: true, branch: "feature", counts: "", additions, deletions, ahead: 0, behind: 0, pr: pr.clone(), raw: ""
+    })
+    h.model.reconcile()
+    h.redraw()
+}
+
+test "the status pill counts the turn, stops for a question and leaves when it ends" {
+    for surface in [Surface.Desktop, .Browser] {
+        let h = provide { std.sys.Host } { cb_open(surface, 1280.0, "working")? }
+        assert h.speak("$CB/status/text").contains("Working for 12s")
+        assert h.model.bubbles_deadline() > 0
+        h.model.connection.wall_ms = CB_START + 75000
+        h.model.reconcile()
+        h.redraw()
+        assert h.speak("$CB/status/text").contains("Working for 1m 15s")
+        h.model.connection.timeline.requests.push(protocol.RuntimeEvent { kind: "request.opened", thread: h.model.bubbles.thread.clone(), request: "r" })
+        h.model.reconcile()
+        h.model.connection.wall_ms = CB_START + 99000
+        h.model.reconcile()
+        assert h.model.bubbles.elapsed == "1m 15s" && h.model.bubbles_deadline() == 0
+        h.model.connection.timeline.requests.clear()
+        h.model.connection.workspace.threads[0].status = "finished"
+        h.model.reconcile()
+        h.redraw()
+        assert h.find("$CB/status").is_none() && h.model.bubbles_deadline() == 0
+    }
+}
+
+test "the pill names what it waits for before and after the turn" {
+    let h = provide { std.sys.Host } { cb_open(.Desktop, 1280.0, "launching")? }
+    assert h.speak("$CB/status/text").contains("Starting agent")
+    h.model.connection.workspace.threads[0].status = "working"
+    h.model.connection.timeline.tasks = r#"[{"id":"t"}]"#
+    h.model.reconcile()
+    h.redraw()
+    assert h.speak("$CB/status/text").contains("Waiting for background tasks")
+    h.model.connection.workspace.threads[0].status = "finished"
+    h.model.reconcile()
+    h.redraw()
+    assert h.speak("$CB/status/text").contains("Working for")
+    h.model.connection.workspace.threads[0].status = "error"
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$CB/status").is_none()
+}
+
+test "the changes pill shows the pull request and the changed lines, and opens Git" {
+    // Wide enough for the changes to sit beside the conversation.
+    let h = provide { std.sys.Host } { cb_open(.Desktop, 1800.0, "idle")? }
+    h.model.connection.workspace.threads[0].worktree = ""
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$CB/diff").is_none()
+    cb_summary(mut h, 12, 3, "")
+    assert h.find("$CB/diff/item/count/added").is_some() && h.find("$CB/diff/item/count/removed").is_some()
+    assert h.speak("$CB/diff/target").contains("Review changes, +12 -3")
+    // A merged request of a shared checkout belongs to older work.
+    cb_summary(mut h, 0, 0, r#"{"number":7,"state":"merged","title":"T","url":"u","isDraft":false}"#)
+    assert h.find("$CB/diff").is_none()
+    cb_summary(mut h, 1, 0, r#"{"number":7,"state":"open","title":"T","url":"u","isDraft":false}"#)
+    assert h.find("$CB/diff/item/number").is_some() && h.speak("$CB/diff/target").contains("#7 ")
+    assert h.click("$CB/diff/target")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.git.visible && h.speak("$CB/diff/target").contains("Close changes")
+}
+
+test "a clean worktree keeps its mark" {
+    let h = provide { std.sys.Host } { cb_open(.Desktop, 1280.0, "idle")? }
+    h.model.connection.workspace.threads[0].worktree = "/wt/a"
+    h.model.reconcile()
+    h.redraw()
+    let .Some(pill) = h.find("$CB/diff") else { assert false; return }
+    assert pill.w == 28.0 && h.find("$CB/diff/item/fork").is_some()
+}
+
+test "the scroll button leaves the row when a pill reaches it" {
+    assert !bubbles_reach_center(700.0, 0.0, 0.0) && !bubbles_reach_center(700.0, 330.0, 0.0)
+    assert bubbles_reach_center(700.0, 331.0, 0.0)
+    assert !bubbles_reach_center(700.0, 0.0, 330.0) && bubbles_reach_center(700.0, 0.0, 331.0)
+    let h = provide { std.sys.Host } { cb_open(.Desktop, 1280.0, "working")? }
+    h.model.transcript.away = true
+    h.redraw()
+    let .Some(jump) = h.find("surface/workspace/body/jump/end") else { assert false; return }
+    let .Some(status) = h.find("$CB/status") else { assert false; return }
+    assert std.f32.abs(jump.y - status.y) < 0.6
+}
+
+test "a phone leads its chips with the running clock" {
+    let h = provide { std.sys.Host } { cb_open(.Browser, 390.0, "working")? }
+    assert h.model.bubbles.elapsed == "12s" && h.find("$CB/status/item/elapsed").is_some() && h.find("$CB/status/item/mark/ring").is_some()
+    assert h.speak("$CB/status").contains("Working for 12s")
+    h.model.connection.timeline.requests.push(protocol.RuntimeEvent { kind: "request.opened", thread: h.model.bubbles.thread.clone(), request: "r" })
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$CB/status/item/pause").is_some() && h.find("$CB/status/item/mark").is_none()
+}

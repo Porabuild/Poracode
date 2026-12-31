@@ -1,0 +1,336 @@
+namespace state
+
+// Event-socket health, timers and connect-pass fencing. All state is pure:
+// the platform owns the real timers and sockets and feeds deadlines, frames,
+// pongs and close events back with a monotonic millisecond clock.
+//
+// Timer contract for JS and native hosts:
+// - arm a one-shot connect deadline at `connect_deadline_ms` after
+//   `socket_created(..., open_now: false, ...)` and cancel it on activation,
+//   close, replacement or disposal;
+// - arm a 25000 ms interval on activation, clear it on close/replacement,
+//   and call `health_interval_tick(now, fresh_id)` on each tick;
+// - for a returned ping, send its body once over the current open socket and
+//   arm a one-shot at `deadline_ms` carrying the ping id and socket serial;
+// - arm the reconnect timer at `reconnect_deadline_ms` carrying the token
+//   from `reconnect_token()`, and cancel it on nudge, explicit reconnect,
+//   close, retirement or disposal.
+
+/// Paired event-socket timers and retry floors.
+pub const SOCKET_CONNECT_TIMEOUT_MS: u64 = 15000
+
+pub const SOCKET_HEALTH_INTERVAL_MS: u64 = 25000
+
+pub const SOCKET_HEALTH_TIMEOUT_MS: u64 = 5000
+
+pub const SOCKET_RESUME_HEALTH_TIMEOUT_MS: u64 = 2500
+
+pub const SOCKET_EVIDENCE_RETRY_MIN_MS: u64 = 5000
+
+pub const SOCKET_HEALTH_STALL_SLACK_MS: u64 = 1000
+
+pub const SOCKET_HEALTH_MAX_EXTENSIONS: u64 = 3
+
+@derive(Copy, Eq)
+pub enum SocketHealthExpiry { Ignored, Extended, Dead }
+
+@derive(Copy, Eq)
+pub struct SocketHealthStep {
+    pub outcome: SocketHealthExpiry = .Ignored
+    pub deadline_ms: u64 = 0
+    pub timeout_ms: u64 = 0
+    pub close_socket: u64 = 0
+}
+
+pub struct SocketHealthArm {
+    pub id: str = ""
+    pub deadline_ms: u64 = 0
+    pub timeout_ms: u64 = 0
+}
+
+/// One correlated ping/pong window. A stalled event loop or inbound activity
+/// grants a bounded number of extra windows before the socket is declared dead,
+/// and a forced resume probe replaces any pending probe with one short window.
+pub struct SocketHealthMonitor {
+    priv pending_id: str = ""
+    priv pending_from_ms: u64 = 0
+    priv deadline_ms: u64 = 0
+    priv timeout_ms: u64 = SOCKET_HEALTH_TIMEOUT_MS
+    priv extensions: u64 = 0
+    priv max_extensions: u64 = SOCKET_HEALTH_MAX_EXTENSIONS
+    priv activity_ms: u64 = 0
+    priv activity_seen: bool = false
+}
+
+pub fn SocketHealthMonitor.new() -> SocketHealthMonitor { SocketHealthMonitor {} }
+
+pub fn SocketHealthMonitor.reset(mut m: SocketHealthMonitor) {
+    m.pending_id = ""
+    m.pending_from_ms = 0
+    m.deadline_ms = 0
+    m.timeout_ms = SOCKET_HEALTH_TIMEOUT_MS
+    m.extensions = 0
+    m.max_extensions = SOCKET_HEALTH_MAX_EXTENSIONS
+}
+
+pub fn SocketHealthMonitor.pending(m: SocketHealthMonitor) -> bool {
+    !m.pending_id.is_empty()
+}
+
+pub fn SocketHealthMonitor.pending_id(m: SocketHealthMonitor) -> str {
+    m.pending_id.clone()
+}
+
+pub fn SocketHealthMonitor.deadline_ms(m: SocketHealthMonitor) -> u64 {
+    m.deadline_ms
+}
+
+pub fn SocketHealthMonitor.note_activity(mut m: SocketHealthMonitor, now_ms: u64) {
+    m.activity_seen = true
+    m.activity_ms = now_ms
+}
+
+pub fn SocketHealthMonitor.probe(
+    mut m: SocketHealthMonitor,
+    now_ms: u64,
+    id: str,
+    force: bool,
+    timeout_ms: u64,
+) -> Option<SocketHealthArm> {
+    if id.is_empty() { return .None }
+    if !m.pending_id.is_empty() && !force { return .None }
+    let effective = if timeout_ms == 0 { SOCKET_HEALTH_TIMEOUT_MS } else { timeout_ms }
+    m.pending_id = id.clone()
+    m.pending_from_ms = now_ms
+    m.timeout_ms = effective
+    m.deadline_ms = now_ms + effective
+    m.extensions = 0
+    m.max_extensions = if force { 1u64 } else { SOCKET_HEALTH_MAX_EXTENSIONS }
+    .Some(SocketHealthArm {
+        id: id.clone(), deadline_ms: m.deadline_ms, timeout_ms: effective
+    })
+}
+
+pub fn SocketHealthMonitor.accept_pong(mut m: SocketHealthMonitor, id: str) -> bool {
+    if id.is_empty() || id != m.pending_id { return false }
+    m.reset()
+    true
+}
+
+pub fn SocketHealthMonitor.expire(
+    mut m: SocketHealthMonitor,
+    now_ms: u64,
+    id: str,
+) -> SocketHealthStep {
+    if id.is_empty() || id != m.pending_id {
+        return SocketHealthStep { outcome: .Ignored }
+    }
+    if now_ms < m.deadline_ms { return SocketHealthStep { outcome: .Ignored } }
+    let stalled = now_ms > m.deadline_ms + SOCKET_HEALTH_STALL_SLACK_MS
+    let active = m.activity_seen && m.activity_ms >= m.pending_from_ms
+    if (stalled || active) && m.extensions < m.max_extensions {
+        m.extensions += 1
+        m.pending_from_ms = now_ms
+        m.deadline_ms = now_ms + m.timeout_ms
+        return SocketHealthStep {
+            outcome: .Extended, deadline_ms: m.deadline_ms, timeout_ms: m.timeout_ms
+        }
+    }
+    let timeout_ms = m.timeout_ms
+    m.reset()
+    SocketHealthStep { outcome: .Dead, timeout_ms: timeout_ms }
+}
+
+@derive(Copy, Eq)
+pub enum SocketStreamStatus { Idle, Connecting, Online, Offline, Error, Retired }
+
+priv fn socket_stream_status_name(status: SocketStreamStatus) -> str {
+    match status {
+        .Idle => "idle"
+        .Connecting => "connecting"
+        .Online => "online"
+        .Offline => "offline"
+        .Error => "error"
+        .Retired => "retired"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SocketAttemptFailure { Unauthorized, Transport, Application, VersionMismatch }
+
+@derive(Copy, Eq)
+pub enum SocketAttemptAction { Retired, RetryScheduled, RecoverTransport, Fenced }
+
+pub struct SocketPing {
+    pub id: str = ""
+    pub body: str = ""
+    pub deadline_ms: u64 = 0
+    pub timeout_ms: u64 = 0
+}
+
+/// One paired event-socket session: handshake deadline, health probing, close
+/// policy, reconnect ladder and evidence-driven nudges. Every callback takes
+/// the socket serial or timer token it belongs to and ignores stale ones.
+pub struct SocketEventSession {
+    pub status: SocketStreamStatus = .Idle
+    pub attempting: bool = false
+    pub socket: u64 = 0
+    pub activated: bool = false
+    pub can_send: bool = false
+    pub connect_armed: bool = false
+    pub connect_deadline_ms: u64 = 0
+    pub retry: SocketReconnectRetry = SocketReconnectRetry {}
+    pub failure: SocketFailurePolicy = SocketFailurePolicy {}
+    pub reconnect_armed: bool = false
+    pub reconnect_deadline_ms: u64 = 0
+    pub reconnect_delay_ms: u64 = 0
+    priv reconnect_seq: u64 = 0
+    pub health: SocketHealthMonitor = SocketHealthMonitor {}
+    pub health_interval_active: bool = false
+    priv nudge_seen: bool = false
+    priv nudge_last_ms: u64 = 0
+    pub retired: bool = false
+    pub disposed: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum SocketConnectDecision { SkipLive, Coalesced, Started, Superseded }
+
+@derive(Copy)
+pub struct SocketPassTicket {
+    pub decision: SocketConnectDecision = .Coalesced
+    pub token: u64 = 0
+    pub force: bool = false
+    pub close_socket: bool = false
+    pub superseded_token: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum SocketVerifyAction { ProbeLive, Nudge, Reconnect }
+
+@derive(Copy)
+priv struct SocketPassEntry {
+    token: u64 = 0
+    force: bool = false
+    explicit: bool = false
+}
+
+/// Per-connection coalescing for connect/verify passes. A forced transport
+/// replacement supersedes a non-forced pass, duplicates coalesce onto the
+/// in-flight pass, and a superseded pass can never finish the new one.
+pub struct SocketConnectPasses {
+    priv entries: Map<str, SocketPassEntry> = Map.new<str, SocketPassEntry>()
+    priv next_token: u64 = 0
+}
+
+pub fn SocketConnectPasses.new() -> SocketConnectPasses { SocketConnectPasses {} }
+
+pub fn SocketConnectPasses.begin(
+    mut b: SocketConnectPasses,
+    key: str,
+    force: bool,
+    explicit: bool,
+    live: bool,
+) -> SocketPassTicket {
+    if key.is_empty() { return SocketPassTicket { decision: .SkipLive } }
+    if b.entries.lookup(key) is .Some(entry) {
+        if !explicit && (!force || entry.force) {
+            return SocketPassTicket {
+                decision: .Coalesced, token: entry.token, force: entry.force
+            }
+        }
+        b.next_token += 1
+        let token = b.next_token
+        b.entries.insert(key.clone(), SocketPassEntry {
+            token: token, force: force, explicit: explicit
+        })
+        return SocketPassTicket {
+            decision: .Superseded, token: token, force: force,
+            close_socket: force && live, superseded_token: entry.token
+        }
+    }
+    if !force && !explicit && live {
+        return SocketPassTicket { decision: .SkipLive }
+    }
+    b.next_token += 1
+    let token = b.next_token
+    b.entries.insert(key.clone(), SocketPassEntry {
+        token: token, force: force, explicit: explicit
+    })
+    SocketPassTicket {
+        decision: .Started, token: token, force: force,
+        close_socket: force && live
+    }
+}
+
+pub fn SocketConnectPasses.finish(mut b: SocketConnectPasses, key: str, token: u64) -> bool {
+    if b.entries.lookup(key) is .Some(entry) {
+        if token != 0 && entry.token == token {
+            let _ = b.entries.remove(key.clone())
+            return true
+        }
+    }
+    false
+}
+
+pub fn SocketConnectPasses.remove(mut b: SocketConnectPasses, key: str) {
+    let _ = b.entries.remove(key.clone())
+}
+
+pub fn SocketConnectPasses.active_token(b: SocketConnectPasses, key: str) -> u64 {
+    if b.entries.lookup(key) is .Some(entry) { return entry.token }
+    0
+}
+
+pub fn SocketConnectPasses.in_flight(b: SocketConnectPasses, key: str) -> bool {
+    b.entries.lookup(key) is .Some(_)
+}
+
+/// Automatic passes keep a known offline/error host truthful; only an explicit
+/// reconnect shows "connecting" while a pass runs.
+pub fn socket_pass_initial_status(
+    current: SocketStreamStatus,
+    explicit: bool,
+) -> SocketStreamStatus {
+    if explicit { return .Connecting }
+    if current == .Offline || current == .Error { return current }
+    .Connecting
+}
+
+/// Verify policy: a live connection is only probe-pinged, a down host with its
+/// own pending ladder is nudged, and everything else runs a reconnect pass.
+priv fn socket_verify_action(
+    status: SocketStreamStatus,
+    live: bool,
+    pending_stream: bool,
+    force_non_live_reconnect: bool,
+    needs_transport_rebuild: bool,
+) -> SocketVerifyAction {
+    if live { return .ProbeLive }
+    if !force_non_live_reconnect && !needs_transport_rebuild &&
+        status == .Offline && pending_stream {
+        return .Nudge
+    }
+    .Reconnect
+}
+
+pub fn socket_evidence_retry_floor_ms(failed_attempts: u64) -> u64 {
+    let shift = if failed_attempts > 0 { failed_attempts - 1 } else { 0u64 }
+    let floor = SOCKET_EVIDENCE_RETRY_MIN_MS
+    let i = 0u64
+    while i < shift && floor < SOCKET_RECONNECT_MAX_MS {
+        if floor > SOCKET_RECONNECT_MAX_MS / 2 {
+            floor = SOCKET_RECONNECT_MAX_MS
+        } else {
+            floor = floor * 2
+            if floor > SOCKET_RECONNECT_MAX_MS { floor = SOCKET_RECONNECT_MAX_MS }
+        }
+        i += 1
+    }
+    std.num.min(floor, SOCKET_RECONNECT_MAX_MS)
+}
+
+pub struct SocketTransportVerdict {
+    pub deferred: bool = false
+    pub ping: Option<SocketPing> = .None
+}

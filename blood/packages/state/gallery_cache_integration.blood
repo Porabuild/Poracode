@@ -1,0 +1,299 @@
+/// Read-through integration of the gallery cache with the real gallery
+/// collection, transcript gallery and conversation projection surfaces.
+/// Collection stays in gallery_items_*; transcript collection stays in
+/// transcript_images_*. This module only builds explicit identity queries,
+/// bypasses the cache for live lightbox readiness/policy/owner mismatches, and
+/// returns the collected value unchanged when admission refuses it.
+namespace state
+
+/// Build an unambiguous resolver policy key from the actual resolver inputs.
+/// Function-pointer identity is not comparable in Blood; host authorization is
+/// carried by the scope owner/epoch and revision authority, while this key
+/// covers roots, platform, readiness mode, callback presence and unloadable
+/// embedded reads.
+pub fn gallery_cache_resolver_key(resolvers: GalleryItemsResolvers) -> str {
+    let out = "roots="
+    gallery_cache_key_add(mut out, resolvers.project_root)
+    gallery_cache_key_flag(mut out, resolvers.windows_paths)
+    gallery_cache_key_flag(mut out, resolvers.lightbox_readiness)
+    gallery_cache_key_flag(mut out, resolvers.image_url_for_path.is_some())
+    gallery_cache_key_flag(mut out, resolvers.remote_image_ref_url.is_some())
+    gallery_cache_key_flag(mut out, resolvers.remote_local_image_url.is_some())
+    gallery_cache_key_flag(mut out, resolvers.local_image_path_for_url.is_some())
+    gallery_cache_key_add(mut out, resolvers.scope.thread_id)
+    gallery_cache_key_add(mut out, resolvers.scope.owner_key)
+    gallery_cache_key_add(mut out, "${resolvers.scope.epoch}")
+    gallery_cache_key_add(mut out, "${resolvers.extra_roots.len()}")
+    for root in resolvers.extra_roots { gallery_cache_key_add(mut out, root) }
+    gallery_cache_key_add(mut out, "${resolvers.unloadable_read_ids.len()}")
+    for read_id in resolvers.unloadable_read_ids { gallery_cache_key_add(mut out, read_id) }
+    move out
+}
+
+priv fn gallery_cache_key_add(mut out: str, value: str) {
+    out.push("${protocol.utf16_len(value)}:")
+    out.push(value)
+}
+
+priv fn gallery_cache_key_flag(mut out: str, value: bool) {
+    if value { out.push("1;") } else { out.push("0;") }
+}
+
+pub fn gallery_cache_revision_copy(revision: GalleryCacheRevision) -> GalleryCacheRevision {
+    GalleryCacheRevision {
+        structural_version: revision.structural_version,
+        remote_revision: revision.remote_revision.clone(),
+        locale: revision.locale.clone(),
+        image_authority: revision.image_authority,
+        owner_key: revision.owner_key.clone(),
+        epoch: revision.epoch,
+    }
+}
+
+/// Owner-bound revision projection from the existing gallery scope.
+pub fn gallery_cache_revision_for_scope(
+    scope: GalleryItemsScope,
+    structural_version: u64,
+    remote_revision: str,
+    locale: str,
+    image_authority: GalleryCacheAuthority,
+) -> GalleryCacheRevision {
+    GalleryCacheRevision {
+        structural_version: structural_version,
+        remote_revision: remote_revision.clone(),
+        locale: locale.clone(),
+        image_authority: image_authority,
+        owner_key: scope.owner_key.clone(),
+        epoch: scope.epoch,
+    }
+}
+
+pub fn gallery_cache_query_new(
+    thread_id: str,
+    inputs: GalleryCacheInputIds,
+    resolver_key: str,
+    revision: GalleryCacheRevision,
+) -> GalleryCacheQuery {
+    GalleryCacheQuery {
+        thread_id: thread_id.clone(),
+        inputs: inputs,
+        resolver_key: resolver_key.clone(),
+        revision: gallery_cache_revision_copy(revision),
+    }
+}
+
+/// Query bound to the current resolver policy key and owner scope.
+pub fn gallery_cache_query_for_resolvers(
+    thread_id: str,
+    inputs: GalleryCacheInputIds,
+    revision: GalleryCacheRevision,
+    resolvers: GalleryItemsResolvers,
+) -> GalleryCacheQuery {
+    GalleryCacheQuery {
+        thread_id: thread_id.clone(),
+        inputs: inputs,
+        resolver_key: gallery_cache_resolver_key(resolvers),
+        revision: gallery_cache_revision_copy(revision),
+    }
+}
+
+/// Explicit input identity from the conversation projection's item-id
+/// revision plus the caller's item-table identity token.
+pub fn gallery_cache_conversation_inputs(
+    thread: ChatWindowThreadRuntime,
+    items_identity: u64,
+) -> GalleryCacheInputIds {
+    GalleryCacheInputIds {
+        item_ids: thread.item_ids_identity,
+        items: items_identity,
+    }
+}
+
+/// Invalidate one thread when the transcript replaces or removes its history.
+pub fn gallery_cache_invalidate_transcript(
+    mut cache: GalleryCache,
+    state: TranscriptImagesThreadState,
+) {
+    gallery_cache_forget(mut cache, state.thread_id)
+}
+
+/// Invalidate one thread when the conversation projection removes/replaces it.
+pub fn gallery_cache_invalidate_conversation(
+    mut cache: GalleryCache,
+    thread: ChatWindowThreadRuntime,
+) {
+    gallery_cache_forget(mut cache, thread.thread_id)
+}
+
+@derive(Copy, Eq)
+pub enum GalleryCacheLookupKind {
+    HitOwned,
+    HitBorrowed,
+    NeedCollect
+}
+
+pub struct GalleryCacheLookup {
+    pub kind: GalleryCacheLookupKind = .NeedCollect
+    pub collection: Option<GalleryItemsCollection> = .None
+    pub borrowed_handle: u64 = 0
+    pub entry_id: u64 = 0
+}
+
+/// The caller-owned oversized collection and its weak result handle. Passing
+/// this back on a hit lets the cache verify liveness without retaining or
+/// copying the oversized payload. A HitBorrowed fetch carries an empty
+/// collection; the caller keeps using its held collection.
+pub struct GalleryCacheHeldBorrowed {
+    pub handle: u64 = 0
+    pub collection: GalleryItemsCollection = GalleryItemsCollection {}
+}
+
+@derive(Copy, Eq)
+pub enum GalleryCacheFetchKind {
+    HitOwned,
+    HitBorrowed,
+    ComputedOwned,
+    ComputedBorrowed,
+    ComputedUncached,
+    Live
+}
+
+pub struct GalleryCacheFetch {
+    pub kind: GalleryCacheFetchKind = .HitOwned
+    pub collection: GalleryItemsCollection = GalleryItemsCollection {}
+    pub borrowed_handle: u64 = 0
+    pub entry_id: u64 = 0
+}
+
+/// Cache lookup against an explicit query. `held_handle` is the weak borrowed
+/// result handle currently held by the caller (0 when none).
+pub fn gallery_cache_lookup(
+    mut cache: GalleryCache,
+    query: GalleryCacheQuery,
+    held_handle: u64,
+) -> GalleryCacheLookup {
+    let read = gallery_cache_read(mut cache, query)
+    if !read.found { return GalleryCacheLookup { kind: .NeedCollect } }
+    if read.kind == .Owned {
+        if read.result is .Some(collection) {
+            return GalleryCacheLookup {
+                kind: .HitOwned,
+                collection: .Some(collection.clone()),
+                entry_id: read.entry_id,
+            }
+        }
+        return GalleryCacheLookup { kind: .NeedCollect }
+    }
+    if held_handle != 0 && held_handle == read.borrowed_handle {
+        return GalleryCacheLookup {
+            kind: .HitBorrowed,
+            borrowed_handle: held_handle,
+            entry_id: read.entry_id,
+        }
+    }
+    GalleryCacheLookup { kind: .NeedCollect }
+}
+
+priv fn gallery_cache_lookup_fetch(lookup: GalleryCacheLookup) -> Option<GalleryCacheFetch> {
+    if lookup.kind == .HitOwned {
+        if lookup.collection is .Some(collection) {
+            return .Some(GalleryCacheFetch {
+                kind: .HitOwned,
+                collection: collection.clone(),
+                entry_id: lookup.entry_id,
+            })
+        }
+        return .None
+    }
+    if lookup.kind == .HitBorrowed {
+        return .Some(GalleryCacheFetch {
+            kind: .HitBorrowed,
+            borrowed_handle: lookup.borrowed_handle,
+            entry_id: lookup.entry_id,
+        })
+    }
+    .None
+}
+
+priv fn gallery_cache_finish(
+    mut cache: GalleryCache,
+    query: GalleryCacheQuery,
+    move collection: GalleryItemsCollection,
+) -> GalleryCacheFetch {
+    if collection.scope.thread_id != query.thread_id ||
+        collection.scope.owner_key != query.revision.owner_key ||
+        collection.scope.epoch != query.revision.epoch {
+        return GalleryCacheFetch {
+            kind: .ComputedUncached,
+            collection: collection,
+        }
+    }
+    let write = gallery_cache_write(mut cache, query, collection)
+    let kind: GalleryCacheFetchKind = if write.kind == .Owned {
+        .ComputedOwned
+    } else if write.kind == .Borrowed {
+        .ComputedBorrowed
+    } else {
+        .ComputedUncached
+    }
+    GalleryCacheFetch {
+        kind: kind,
+        collection: collection,
+        borrowed_handle: if write.kind == .Borrowed { write.borrowed_handle } else { 0 },
+        entry_id: write.entry_id,
+    }
+}
+
+/// Read-through gallery collection for one thread. Live lightbox readiness and
+/// a query/resolver policy mismatch bypass the cache; target admission refusal
+/// returns the freshly collected value unchanged.
+pub fn gallery_cache_fetch(
+    mut cache: GalleryCache,
+    query: GalleryCacheQuery,
+    items: [Item],
+    resolvers: GalleryItemsResolvers,
+    held: Option<GalleryCacheHeldBorrowed>,
+) -> GalleryCacheFetch fails { GalleryItemsResolveError } {
+    if resolvers.lightbox_readiness {
+        let collection = gallery_items_collect(items, resolvers)?
+        return GalleryCacheFetch { kind: .Live, collection: collection }
+    }
+    if gallery_cache_resolver_key(resolvers) != query.resolver_key {
+        let collection = gallery_items_collect(items, resolvers)?
+        return GalleryCacheFetch { kind: .ComputedUncached, collection: collection }
+    }
+    let held_handle = if held is .Some(value) { value.handle } else { 0 }
+    let lookup = gallery_cache_lookup(mut cache, query, held_handle)
+    let hit = gallery_cache_lookup_fetch(lookup)
+    if hit is .Some(fetch) { return fetch }
+    let collection = gallery_items_collect(items, resolvers)?
+    gallery_cache_finish(mut cache, query, move collection)
+}
+
+/// Read-through transcript gallery backed by the actual transcript helper.
+/// The transcript thread/structural identity must match the query before any
+/// cache hit is served; mismatches fall back to uncached collection.
+pub fn gallery_cache_fetch_transcript(
+    mut cache: GalleryCache,
+    query: GalleryCacheQuery,
+    state: TranscriptImagesThreadState,
+    resolvers: GalleryItemsResolvers,
+    held: Option<GalleryCacheHeldBorrowed>,
+) -> GalleryCacheFetch fails { GalleryItemsResolveError } {
+    if resolvers.lightbox_readiness {
+        let collection = transcript_images_collect_thread_gallery(state.items, resolvers)?
+        return GalleryCacheFetch { kind: .Live, collection: collection }
+    }
+    if state.thread_id != query.thread_id ||
+        state.structural_version != query.revision.structural_version ||
+        gallery_cache_resolver_key(resolvers) != query.resolver_key {
+        let collection = transcript_images_collect_thread_gallery(state.items, resolvers)?
+        return GalleryCacheFetch { kind: .ComputedUncached, collection: collection }
+    }
+    let held_handle = if held is .Some(value) { value.handle } else { 0 }
+    let lookup = gallery_cache_lookup(mut cache, query, held_handle)
+    let hit = gallery_cache_lookup_fetch(lookup)
+    if hit is .Some(fetch) { return fetch }
+    let collection = transcript_images_collect_thread_gallery(state.items, resolvers)?
+    gallery_cache_finish(mut cache, query, move collection)
+}

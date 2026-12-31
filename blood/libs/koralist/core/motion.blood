@@ -11,6 +11,7 @@ pub fn List.follow_end(mut l: List, enabled: bool) {
     l.velocity = 0.0
 }
 
+/// Resize the viewport height while preserving scroll anchoring.
 pub fn List.resize(mut l: List, height: f64) -> bool {
     if !valid_view(height) { return false }
     l.viewport = height
@@ -25,6 +26,7 @@ priv fn position(mut l: List, to: f64) {
     l.pinned = l.follow && l.top == bottom
 }
 
+/// Scroll the viewport to a clamped target offset.
 pub fn List.scroll(mut l: List, to: f64) -> bool {
     if !to.is_finite() { return false }
     l.velocity = 0.0
@@ -32,11 +34,13 @@ pub fn List.scroll(mut l: List, to: f64) -> bool {
     true
 }
 
+/// Jump the viewport so the target row satisfies the requested alignment.
 pub fn List.jump(mut l: List, index: u64, align: Align = .Auto) -> bool {
     let .Some(to) = target(l.slots, index, align, l.top, l.viewport) else { return false }
     l.scroll(to)
 }
 
+/// Keyboard navigation keys supported by the virtualized list.
 @derive(Copy, Eq)
 pub enum Key { Up, Down, Home, End, PageUp, PageDown }
 
@@ -97,6 +101,7 @@ pub fn List.navigate(mut l: List, focus: u64, key: Key) -> Option<u64> {
     .Some(next.focus)
 }
 
+/// Apply an inertial fling velocity in pixels per second.
 pub fn List.fling(mut l: List, pixels_per_second: f64) -> bool {
     if !pixels_per_second.is_finite() { return false }
     l.velocity = std.f64.clamp(pixels_per_second, -100_000.0, 100_000.0)

@@ -1,0 +1,76 @@
+namespace protocol
+
+pub struct Prepared {
+    pub method: str
+    pub path: str
+    pub body: str
+    pub required: u64
+}
+
+pub fn Schema.procedure_body(s: Schema, source: str) -> str fails { std.json.Bad, Rejection } {
+    let name = call_name(source)?
+    let data = field_json(std.json.Cursor.new(source), "payload")?
+    let body = s.project("procedure.$name.request", data)?
+    call_body(name, body)?
+}
+
+pub fn Schema.procedure_result(s: Schema, name: str, envelope: str) -> str fails { std.json.Bad, Rejection } {
+    let content = call_result(name, envelope)?
+    if content.is_empty() { return "" }
+    s.project("procedure.$name.result", content)?
+}
+
+/// Render a registered URI template once. IDs that enter the path must
+/// never be taken from or silently duplicated into a JSON patch.
+pub fn Schema.prepare(s: Schema, operation: str, params: str, data: str) -> Prepared fails { std.json.Bad, Rejection } {
+    let .Some(spec) = route(operation) else { fail .Invalid }
+    let path_rule = "route.$operation.path"
+    let path = spec.path.clone()
+    let source = if s.has(path_rule) { s.project(path_rule, params)? } else { std.json.Value.parse(params)?.encode() }
+    let keys = std.json.Cursor.new(source)
+    if !(keys.kind()? is .Object) { fail .Invalid }
+    while keys.next_field()? is .Some(entry) {
+        let name = entry.key_str()?
+        let key = "{$name}"
+        if !path.contains(key) { fail .Invalid }
+        if !data.is_empty() && std.json.Cursor.new(data).get_field(name)?.is_some() { fail .Invalid }
+        let value = entry.value.as_str()?
+        if value.is_empty() || value == "." || value == ".." { fail .Invalid }
+        let part = encode_param(value).replace("%21", "!").replace("%27", "'")
+            .replace("%28", "(").replace("%29", ")").replace("%2A", "*")
+        path = path.replace(key, part)
+    }
+    if path.contains("{") || path.contains("}") || !valid_path(path) { fail .Invalid }
+    let required = spec.scopes
+    let body = match spec.body {
+        "empty" => {
+            if !data.is_empty() { fail .Invalid }
+            ""
+        }
+        "json" => {
+            let checked = s.project("route.$operation.request", data)?
+            if spec.dynamic {
+                let name = call_name(checked)?
+                let .Some(proc) = procedure(name) else { fail .Invalid }
+                required = proc.scope
+                s.procedure_body(checked)?
+            } else { move checked }
+        }
+        _ => fail .Invalid
+    }
+    Prepared { method: spec.method.clone(), path: move path, body: move body, required }
+}
+
+pub const HOST_DRIVES: str = "::drives::"
+
+pub fn wsl_directory(path: str) -> Option<Location> {
+    let lower = std.text.ascii_lower_str(path)
+    let offset = if lower.starts_with("\\\\wsl.localhost\\") { 16u64 }
+        else if lower.starts_with("\\\\wsl\x24\\") { 7u64 }
+        else { return .None }
+    let slash = path.find_from("\\", offset) ?? path.len()
+    if slash <= offset { return .None }
+    let distro = path[offset..slash].clone()
+    let linux = if slash == path.len() { "/" } else { path[slash..path.len()].clone().replace("\\", "/") }
+    .Some(Location { kind: "wsl", path: move linux, distro: move distro, unc: path.clone() })
+}

@@ -1,0 +1,558 @@
+/// Host read-model store and one-way projection into the legacy Git cache.
+/// The host snapshot stays authoritative; projection never feeds legacy cache
+/// state back into the host model.
+namespace state
+
+pub fn git_read_model_new() -> GitReadModel {
+    GitReadModel {}
+}
+
+pub fn git_read_identity_key(host: str, epoch: str) -> str {
+    "${host.len()}:$host|${epoch.len()}:$epoch"
+}
+
+pub fn git_read_host_key(host: str) -> str {
+    "host:${host.len()}:$host"
+}
+
+pub fn git_read_epoch_key(epoch: str) -> str {
+    "epoch:${epoch.len()}:$epoch"
+}
+
+pub fn git_read_model_epoch_retired(model: GitReadModel, host: str, epoch: str) -> bool {
+    if epoch.is_empty() { return false }
+    if !host.is_empty() && model.retired.contains(git_read_identity_key(host, epoch)) { return true }
+    if host.is_empty() && model.retired.contains(git_read_epoch_key(epoch)) { return true }
+    false
+}
+
+priv fn gc_identity_retired(model: GitReadModel, host: str, epoch: str) -> bool {
+    if !host.is_empty() && !epoch.is_empty() {
+        return model.retired.contains(git_read_identity_key(host, epoch))
+    }
+    if !host.is_empty() { return model.retired.contains(git_read_host_key(host)) }
+    if !epoch.is_empty() { return model.retired.contains(git_read_epoch_key(epoch)) }
+    false
+}
+
+priv fn gc_retire_identity(mut model: GitReadModel, host: str, epoch: str) {
+    if host.is_empty() && epoch.is_empty() { return }
+    let _ = model.retired.insert(git_read_identity_key(host, epoch))
+    if !host.is_empty() { let _ = model.retired.insert(git_read_host_key(host)) }
+    if !epoch.is_empty() { let _ = model.retired.insert(git_read_epoch_key(epoch)) }
+}
+
+pub fn git_read_model_reset(mut model: GitReadModel) {
+    model.snapshot = GitReadSnapshot {}
+    model.host_available = false
+    model.retired = Set.new<str>()
+}
+
+pub fn git_read_model_replace_snapshot(mut model: GitReadModel, move snapshot: GitReadSnapshot) -> bool {
+    let next = move snapshot
+    if !model.host_available {
+        model.snapshot = next
+        model.host_available = true
+        return true
+    }
+    let previous_host = model.snapshot.host_id.clone()
+    let previous_epoch = model.snapshot.epoch.clone()
+    let incoming_host = next.host_id.clone()
+    let incoming_epoch = next.epoch.clone()
+    if gc_identity_retired(model, incoming_host, incoming_epoch) { return false }
+    let host_changed = !incoming_host.is_empty() && !previous_host.is_empty() && incoming_host != previous_host
+    let epoch_changed = !incoming_epoch.is_empty() && !previous_epoch.is_empty() && incoming_epoch != previous_epoch
+    if host_changed || epoch_changed {
+        gc_retire_identity(mut model, previous_host, previous_epoch)
+        if !host_changed && next.host_id.is_empty() { next.host_id = model.snapshot.host_id.clone() }
+        model.snapshot = next
+        model.host_available = true
+        return true
+    }
+    if next.revision < model.snapshot.revision { return false }
+    if next.host_id.is_empty() { next.host_id = previous_host.clone() }
+    if next.epoch.is_empty() { next.epoch = previous_epoch.clone() }
+    model.snapshot = next
+    model.host_available = true
+    true
+}
+
+pub fn git_read_model_apply_patch(mut model: GitReadModel, patch: GitReadPatch) -> bool {
+    if patch.revision == 0 || patch.revision <= model.snapshot.revision { return false }
+    let was_available = model.host_available
+    if was_available {
+        let previous_host = model.snapshot.host_id.clone()
+        let previous_epoch = model.snapshot.epoch.clone()
+        let host_conflict = !patch.host_id.is_empty() && !previous_host.is_empty() &&
+            patch.host_id != previous_host
+        let epoch_conflict = !patch.epoch.is_empty() && !previous_epoch.is_empty() &&
+            patch.epoch != previous_epoch
+        if host_conflict || epoch_conflict { return false }
+        if !patch.epoch.is_empty() && previous_epoch.is_empty() { return false }
+        if !patch.host_id.is_empty() && !patch.epoch.is_empty() &&
+            model.retired.contains(git_read_identity_key(patch.host_id, patch.epoch)) {
+            return false
+        }
+        if !patch.epoch.is_empty() && model.retired.contains(git_read_epoch_key(patch.epoch)) &&
+            patch.epoch != previous_epoch { return false }
+    }
+    for key in patch.remove_projects.clone() { let _ = model.snapshot.projects.remove(key) }
+    for key in patch.remove_targets.clone() { let _ = model.snapshot.targets.remove(key) }
+    for key in patch.remove_pull_requests.clone() { let _ = model.snapshot.pull_requests.remove(key) }
+    for key in patch.projects.keys() {
+        if patch.projects.get_view(key) is .Some(value) {
+            let _ = model.snapshot.projects.insert(key.clone(), value.to_owned())
+        }
+    }
+    for key in patch.targets.keys() {
+        if patch.targets.get_view(key) is .Some(value) {
+            let _ = model.snapshot.targets.insert(key.clone(), value.to_owned())
+        }
+    }
+    for key in patch.pull_requests.keys() {
+        if patch.pull_requests.get_view(key) is .Some(value) {
+            let _ = model.snapshot.pull_requests.insert(key.clone(), value.to_owned())
+        }
+    }
+    for key in patch.pull_request_key_by_branch.keys() {
+        if patch.pull_request_key_by_branch.get_view(key) is .Some(value) {
+            match value.to_owned() {
+                .None => { let _ = model.snapshot.pull_request_key_by_branch.remove(key.clone()) }
+                .Some(pr_key) => { let _ = model.snapshot.pull_request_key_by_branch.insert(key.clone(), pr_key) }
+            }
+        }
+    }
+    for key in patch.remove_project_pull_request_lists.clone() {
+        let _ = model.snapshot.project_pull_request_lists.remove(key)
+    }
+    for key in patch.project_pull_request_lists.keys() {
+        if patch.project_pull_request_lists.get_view(key) is .Some(value) {
+            let _ = model.snapshot.project_pull_request_lists.insert(key.clone(), value.to_owned())
+        }
+    }
+    model.snapshot.revision = patch.revision
+    model.host_available = true
+    if !was_available {
+        if !patch.host_id.is_empty() { model.snapshot.host_id = patch.host_id.clone() }
+        if !patch.epoch.is_empty() { model.snapshot.epoch = patch.epoch.clone() }
+    } else if model.snapshot.host_id.is_empty() && !patch.host_id.is_empty() {
+        model.snapshot.host_id = patch.host_id.clone()
+    }
+    true
+}
+
+pub fn git_read_pr_for_target(snapshot: GitReadSnapshot, target_key: str) -> Option<GitReadPullRequest> {
+    let .Some(target) = snapshot.targets.get_view(target_key) else { return .None }
+    let link = target.pull_request_key.clone()
+    match link {
+        .Linked { key } => {
+            if snapshot.pull_requests.get_view(key) is .Some(pr) { return .Some(pr.to_owned()) }
+            .None
+        }
+        _ => .None
+    }
+}
+
+pub fn git_read_model_pr_for_target(model: GitReadModel, target_key: str) -> Option<GitReadPullRequest> {
+    git_read_pr_for_target(model.snapshot, target_key)
+}
+
+priv fn gc_previous_project(previous: Option<GitReadSnapshot>, key: str) -> Option<GitReadProject> {
+    if previous is .Some(snapshot) {
+        if snapshot.projects.get_view(key) is .Some(project) { return .Some(project.to_owned()) }
+    }
+    .None
+}
+
+priv fn gc_previous_target(previous: Option<GitReadSnapshot>, key: str) -> Option<GitReadTarget> {
+    if previous is .Some(snapshot) {
+        if snapshot.targets.get_view(key) is .Some(target) { return .Some(target.to_owned()) }
+    }
+    .None
+}
+
+priv fn gc_previous_pull_request(previous: Option<GitReadSnapshot>, target: Option<GitReadTarget>) -> Option<GitReadPullRequest> {
+    let .Some(previous_snapshot) = previous else { return .None }
+    let .Some(prev_target) = target else { return .None }
+    let link = prev_target.pull_request_key.clone()
+    match link {
+        .Linked { key } => {
+            if previous_snapshot.pull_requests.get_view(key) is .Some(pr) { return .Some(pr.to_owned()) }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv fn gc_link_equal(a: GitReadPullRequestLink, b: GitReadPullRequestLink) -> bool {
+    match a {
+        .Unset => b is .Unset
+        .Cleared => b is .Cleared
+        .Linked { key } => match b {
+            .Linked { key: other } => key == other
+            _ => false
+        }
+    }
+}
+
+priv fn gc_link_present(link: GitReadPullRequestLink) -> bool {
+    match link {
+        .Unset => false
+        _ => true
+    }
+}
+
+priv fn gc_project_status_changed(previous: Option<GitReadProject>, status: GitCacheStatus) -> bool {
+    if previous is .Some(project) {
+        if project.status is .Some(old) {
+            return !git_cache_status_equal(old, status)
+        }
+    }
+    true
+}
+
+priv fn gc_project_branches_changed(previous: Option<GitReadProject>, branches: GitRefreshBranches) -> bool {
+    if previous is .Some(project) {
+        if project.branches is .Some(old) {
+            return !git_cache_branches_equal(old, branches)
+        }
+    }
+    true
+}
+
+priv fn gc_project_worktrees_changed(previous: Option<GitReadProject>, worktrees: Vec<GitRefreshWorktree>) -> bool {
+    if previous is .Some(project) {
+        if project.worktrees is .Some(old) {
+            return !git_cache_worktrees_equal(old, worktrees)
+        }
+    }
+    true
+}
+
+priv fn gc_project_gh_changed(previous: Option<GitReadProject>, available: bool) -> bool {
+    if previous is .Some(project) {
+        if project.gh_available is .Some(old) {
+            return old != available
+        }
+    }
+    true
+}
+
+priv fn gc_legacy_project_id(host: str, project_id: str) -> str {
+    if host.is_empty() { project_id.clone() } else { "remote:$host:project:$project_id" }
+}
+
+priv fn gc_project_read_model_into(
+    mut store: GitCacheStore,
+    snapshot: GitReadSnapshot,
+    previous: Option<GitReadSnapshot>,
+    host: str
+) -> bool {
+    let changed = false
+    for key in snapshot.projects.keys() {
+        let .Some(project_view) = snapshot.projects.get_view(key) else { continue }
+        let project = project_view.to_owned()
+        let legacy_id = gc_legacy_project_id(host, project.project_id)
+        if git_cache_store_set_github_polling_problem(mut store, legacy_id, project.polling_problem) {
+            changed = true
+        }
+        let previous_project = gc_previous_project(previous, key)
+        let patch = GitCacheProjectSnapshot {}
+        if project.status is .Some(status) {
+            if gc_project_status_changed(previous_project, status) {
+                patch.status = .Some(status.clone())
+            }
+        }
+        if project.branches is .Some(branches) {
+            if gc_project_branches_changed(previous_project, branches) {
+                patch.branches = .Some(branches.clone())
+            }
+        }
+        if project.worktrees is .Some(trees) {
+            if gc_project_worktrees_changed(previous_project, trees) {
+                patch.worktrees = .Some(trees.clone())
+            }
+        }
+        if project.gh_available is .Some(available) {
+            if gc_project_gh_changed(previous_project, available) {
+                patch.gh_available = .Some(available)
+            }
+        }
+        if git_cache_store_set_project_snapshot(mut store, legacy_id, patch) { changed = true }
+    }
+    for key in snapshot.targets.keys() {
+        let .Some(target_view) = snapshot.targets.get_view(key) else { continue }
+        let target = target_view.to_owned()
+        let legacy_project = gc_legacy_project_id(host, target.project_id)
+        let previous_target = gc_previous_target(previous, key)
+        let target_status = target.status.clone()
+        match target_status {
+            .Some(status) => {
+                let differs = match previous_target.clone() {
+                    .None => true
+                    .Some(prev) => match prev.status.clone() {
+                        .None => true
+                        .Some(old) => !git_cache_status_equal(old, status)
+                    }
+                }
+                let missing_worktree_status = !target.worktree_path.is_empty() &&
+                    !store.state.worktree_statuses.contains(target.worktree_path.clone())
+                if differs || missing_worktree_status {
+                    if target.worktree_path.is_empty() {
+                        if git_cache_store_set_status(mut store, legacy_project, status.clone()) { changed = true }
+                    } else {
+                        if git_cache_store_set_worktree_status(mut store, target.worktree_path, status.clone()) { changed = true }
+                    }
+                }
+            }
+            .None => ()
+        }
+        let target_link = target.pull_request_key.clone()
+        let pr: Option<GitReadPullRequest> = match target_link.clone() {
+            .Linked { key: pr_key } => {
+                if snapshot.pull_requests.get_view(pr_key) is .Some(found) { .Some(found.to_owned()) } else { .None }
+            }
+            _ => .None
+        }
+        let pr_data: Option<protocol.GitRefreshPr> = .None
+        let pr_details: Option<protocol.Details> = .None
+        let pr_number = 0u64
+        match pr.clone() {
+            .Some(found) => {
+                pr_data = .Some(found.data.clone())
+                pr_details = found.details.clone()
+                pr_number = found.pr_number
+            }
+            .None => ()
+        }
+        let previous_pr = gc_previous_pull_request(previous, previous_target)
+        let previous_link = match previous_target.clone() {
+            .None => GitReadPullRequestLink.Unset
+            .Some(prev) => prev.pull_request_key.clone()
+        }
+        let association_changed = !gc_link_equal(target_link, previous_link)
+        let mut_pr_changed = association_changed
+        let same_data = match previous_pr.clone() {
+            .Some(prev_pr) => match pr_data.clone() {
+                .Some(data) => git_cache_pr_equal(prev_pr.data, data),
+                .None => false
+            },
+            .None => false
+        }
+        if pr_data is .Some(_) && !same_data { mut_pr_changed = true }
+        let legacy_key = protocol.resolve_pr_key(legacy_project, target.worktree_path)
+        let branch_status = target.status.clone()
+        let lookup_branch = ""
+        let has_status = false
+        match branch_status {
+            .Some(status) => {
+                lookup_branch = status.status.branch.clone()
+                has_status = true
+            }
+            .None => ()
+        }
+        if mut_pr_changed && gc_link_present(target_link) && has_status {
+            let branch_key = protocol.branch_pr_key(legacy_project, lookup_branch)
+            if git_cache_store_set_pr_lookup_error(mut store, branch_key, .None) { changed = true }
+        }
+        let cleared = match target_link.clone() {
+            .Cleared => true
+            _ => false
+        }
+        if cleared && association_changed {
+            if git_cache_store_set_pr_data(mut store, legacy_key, .Empty) { changed = true }
+        } else {
+            if mut_pr_changed {
+                match pr_data.clone() {
+                    .Some(data) => {
+                        let slot: protocol.GitRefreshSlot = .Current { pr: data }
+                        if git_cache_store_set_pr_data(mut store, legacy_key, slot) { changed = true }
+                    }
+                    .None => ()
+                }
+            }
+            match pr_details.clone() {
+                .Some(details) => {
+                    let same_details = match previous_pr.clone() {
+                        .Some(prev_pr) => match prev_pr.details.clone() {
+                            .Some(old) => git_cache_details_equal(old, details),
+                            .None => false
+                        },
+                        .None => false
+                    }
+                    if association_changed || !same_details {
+                        let detail = GitCacheDetail { details: details.clone() }
+                        let detail_key = "${legacy_project}#${pr_number}"
+                        if git_cache_store_set_pr_details(mut store, detail_key, detail) { changed = true }
+                    }
+                }
+                .None => ()
+            }
+        }
+    }
+    changed
+}
+
+pub fn git_cache_project_read_model(mut store: GitCacheStore, snapshot: GitReadSnapshot, previous: Option<GitReadSnapshot>) -> bool {
+    gc_project_read_model_into(mut store, snapshot, previous, "")
+}
+
+pub fn git_cache_remote_project_read_model(
+    mut store: GitCacheStore,
+    host: str,
+    snapshot: GitReadSnapshot,
+    previous: Option<GitReadSnapshot>
+) -> bool {
+    gc_project_read_model_into(mut store, snapshot, previous, host)
+}
+
+priv fn gc_files_total(files: Vec<protocol.FileChange>) -> str {
+    let plus = 0i64
+    let minus = 0i64
+    for file in files {
+        plus = plus.saturating_add(std.num.max(0i64, file.additions))
+        minus = minus.saturating_add(std.num.max(0i64, file.deletions))
+    }
+    protocol.change_count(plus, minus)
+}
+
+priv fn gc_summary_problem(raw: str) -> Option<GitFetchProblem> {
+    let parsed: Option<GitFetchProblem> = try {
+        let row = std.json.Cursor.new(raw)
+        if row.get_field("remoteFetchProblem")? is .None { .None } else {
+            let problem = row.field("remoteFetchProblem")?
+            if problem.kind()? is .Null { .None } else {
+                let remote = problem.field("remote")?.as_str()?
+                let message = problem.field("message")?.as_str()?
+                let failed_at = problem.field("failedAt")?.as_str()?
+                .Some(GitFetchProblem { remote, message, failed_at })
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    parsed
+}
+
+pub fn git_cache_summary_status(previous: Option<GitCacheStatus>, summary: protocol.Summary) -> GitCacheStatus {
+    let problem = gc_summary_problem(summary.raw)
+    let additions = summary.additions.to_i64()
+    let deletions = summary.deletions.to_i64()
+    let status = protocol.GitStatus {
+        repo: summary.repo, full: false, branch: summary.branch.clone(),
+        ahead: summary.ahead.to_i64(), behind: summary.behind.to_i64(),
+        additions, deletions, counts: protocol.change_count(additions, deletions)
+    }
+    let remote_info: Option<protocol.RemoteInfo> = .None
+    if previous is .Some(prev) {
+        status.head = prev.status.head.clone()
+        status.tracking = prev.status.tracking.clone()
+        status.has_remote = prev.status.has_remote
+        status.remote = prev.status.remote.clone()
+        status.staged = prev.status.staged.clone()
+        status.unstaged = prev.status.unstaged.clone()
+        status.conflicts = prev.status.conflicts.clone()
+        status.merging = prev.status.merging
+        status.merge_message = prev.status.merge_message.clone()
+        remote_info = prev.remote_info.clone()
+        let detailed_insertions = 0i64
+        let detailed_deletions = 0i64
+        for file in prev.status.staged {
+            detailed_insertions = detailed_insertions.saturating_add(file.additions)
+            detailed_deletions = detailed_deletions.saturating_add(file.deletions)
+        }
+        for file in prev.status.unstaged {
+            detailed_insertions = detailed_insertions.saturating_add(file.additions)
+            detailed_deletions = detailed_deletions.saturating_add(file.deletions)
+        }
+        let details_match = prev.status.repo == summary.repo && prev.status.branch == summary.branch &&
+            detailed_insertions == additions && detailed_deletions == deletions
+        status.full = if details_match { prev.status.full } else { false }
+    }
+    status.staged_label = "${status.staged.len()}"
+    status.unstaged_label = "${status.unstaged.len()}"
+    status.staged_total = gc_files_total(status.staged.clone())
+    status.unstaged_total = gc_files_total(status.unstaged.clone())
+    let remote_problem = ""
+    match problem.clone() {
+        .Some(found) => { remote_problem = found.message.clone() }
+        .None => { remote_problem = "" }
+    }
+    status.remote_problem = remote_problem
+    GitCacheStatus { status, remote_info, fetch_problem: problem }
+}
+
+priv fn gc_summary_mark(worktree_path: str, summary: protocol.Summary) -> GitSummaryMark {
+    GitSummaryMark {
+        worktree_path: worktree_path.clone(),
+        repo: summary.repo,
+        branch: summary.branch.clone(),
+        additions: summary.additions,
+        deletions: summary.deletions,
+        ahead: summary.ahead,
+        behind: summary.behind,
+        problem: gc_summary_problem(summary.raw)
+    }
+}
+
+priv fn gc_summary_matches(mark: GitSummaryMark, worktree_path: str, summary: protocol.Summary) -> bool {
+    if mark.worktree_path != worktree_path || mark.repo != summary.repo ||
+        mark.branch != summary.branch || mark.additions != summary.additions ||
+        mark.deletions != summary.deletions || mark.ahead != summary.ahead ||
+        mark.behind != summary.behind {
+        return false
+    }
+    let previous_problem = mark.problem.clone()
+    let next_problem = gc_summary_problem(summary.raw)
+    git_cache_fetch_problem_equal(previous_problem, next_problem)
+}
+
+pub fn git_cache_prune_summaries(mut tracker: GitSummaryTracker, members: std.OrderedMap<str, GitCacheMember>) {
+    let removed: Vec<str> = []
+    for id in tracker.applied.keys() {
+        if !members.contains(id.clone()) { removed.push(id.clone()) }
+    }
+    for id in removed {
+        let _ = tracker.applied.remove(id)
+    }
+}
+
+pub fn git_cache_apply_summaries(
+    mut tracker: GitSummaryTracker,
+    mut store: GitCacheStore,
+    host: str,
+    members: std.OrderedMap<str, GitCacheMember>,
+    summaries: std.OrderedMap<str, protocol.Summary>
+) -> bool {
+    let changed = false
+    for id in summaries.keys() {
+        let .Some(summary_view) = summaries.get_view(id) else { continue }
+        let .Some(member_view) = members.get_view(id) else { continue }
+        let summary = summary_view.to_owned()
+        let member = member_view.to_owned()
+        let worktree = member.worktree_path.clone()
+        let legacy = gc_legacy_project_id(host, member.project)
+        let current: Option<GitCacheStatus> = if !worktree.is_empty() {
+            if store.state.worktree_statuses.get_view(worktree) is .Some(value) { .Some(value.to_owned()) } else { .None }
+        } else if store.state.statuses.get_view(legacy) is .Some(value) {
+            .Some(value.to_owned())
+        } else { .None }
+        let skip = false
+        if current.is_some() {
+            if tracker.applied.get_view(id) is .Some(mark) {
+                skip = gc_summary_matches(mark.to_owned(), worktree, summary)
+            }
+        }
+        if skip { continue }
+        let mark = gc_summary_mark(worktree, summary)
+        let _ = tracker.applied.insert(id.clone(), mark)
+        let incoming = git_cache_summary_status(current, summary)
+        if !worktree.is_empty() {
+            if git_cache_store_set_remote_worktree_summary(mut store, worktree, incoming) { changed = true }
+        } else if git_cache_store_set_remote_status_summary(mut store, legacy, incoming) {
+            changed = true
+        }
+    }
+    git_cache_prune_summaries(mut tracker, members)
+    changed
+}

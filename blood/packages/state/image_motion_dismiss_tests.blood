@@ -1,0 +1,391 @@
+namespace state
+
+test "image motion: first vertical movement past slop locks dismissal for the gesture" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 297.0, 312.0, 1100.0)
+    assert motion.dismiss.phase == .Dragging && motion.dismiss.frame.y == 12.0
+    im_move(mut motion, 1, "touch", 100.0, 312.0, 1200.0)
+    assert !motion.pager.has_transform && motion.dismiss.frame.y == 12.0
+    let _ = im_up(mut motion, 1, "touch", 100.0, 312.0, 1700.0)
+    let _ = image_motion_dialog_transition_end(mut motion, true, "background-color")
+    assert im_rest(motion) && motion.pager.index == 1
+}
+
+test "image motion: movement inside swipe slop is ignored" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 200.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 200.0, 306.0, 1100.0)
+    assert im_rest(motion) && motion.pager.phase == .Idle
+    let _ = im_up(mut motion, 1, "touch", 200.0, 306.0, 1200.0)
+    assert im_rest(motion) && motion.pager.phase == .Idle
+}
+
+test "image motion: zoomed vertical drag pans and never dismisses" {
+    let motion = im_motion(3, 1, "b")
+    image_motion_zoom_in(mut motion)
+    assert image_motion_percent(motion) == 150
+    let _ = im_down(mut motion, 1, "touch", 200.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 200.0, 380.0, 1500.0)
+    let _ = im_up(mut motion, 1, "touch", 200.0, 380.0, 1600.0)
+    assert im_rest(motion) && !motion.dismiss.frame_active
+    assert motion.zoom.canvas.scale == 1.5
+    assert motion.zoom.canvas.pan.x == 0.0 && motion.zoom.canvas.pan.y == 75.0
+    assert image_motion_image_transform(motion.zoom.canvas.pan, motion.zoom.canvas.scale) ==
+        "translate3d(0px, 75px, 0) scale(1.5)"
+    assert !image_motion_dialog_transition_end(mut motion, true, "background-color")
+}
+
+test "image motion: zoomed back out dismisses again" {
+    let motion = im_motion(3, 1, "b")
+    image_motion_zoom_in(mut motion)
+    image_motion_zoom_out(mut motion)
+    assert image_motion_percent(motion) == 100 && motion.zoom.canvas.scale == 1.0
+    let released = im_vertical_drag(mut motion, "touch", 240.0, 1000.0, 1500.0, 1600.0)
+    assert released.close_deferred && motion.dismiss.phase == .Closing
+    assert image_motion_dialog_transition_end(mut motion, true, "background-color")
+}
+
+test "image motion: second finger cancels dismissal and pinch takes over" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 200.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 200.0, 400.0, 1100.0)
+    assert motion.dismiss.phase == .Dragging && motion.dismiss.frame.y == 100.0
+    let _ = im_down_target(mut motion, 2, "touch", 300.0, 400.0, 1200.0, true)
+    assert motion.dismiss.phase == .Settling && motion.dismiss.frame.y == 0.0
+    assert motion.dismiss.frame.duration_ms == 220.0
+    assert image_motion_percent(motion) == 100
+    im_move(mut motion, 2, "touch", 350.0, 400.0, 1300.0)
+    assert image_motion_percent(motion) != 100
+    im_move(mut motion, 1, "touch", 200.0, 700.0, 1400.0)
+    assert motion.dismiss.frame.y == 0.0
+    assert !image_motion_dialog_transition_end(mut motion, true, "background-color")
+    assert im_rest(motion)
+    let _ = im_up(mut motion, 2, "touch", 350.0, 400.0, 1500.0)
+    let _ = im_up(mut motion, 1, "touch", 200.0, 700.0, 1510.0)
+    assert im_rest(motion)
+}
+
+test "image motion: second finger before lock starts no dismissal" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 200.0, 300.0, 1000.0)
+    let _ = im_down_target(mut motion, 2, "touch", 300.0, 300.0, 1010.0, true)
+    im_move(mut motion, 1, "touch", 200.0, 600.0, 1100.0)
+    assert im_rest(motion) && !motion.dismiss.frame_active
+    let _ = im_up(mut motion, 1, "touch", 200.0, 600.0, 1200.0)
+    let _ = im_up(mut motion, 2, "touch", 300.0, 300.0, 1210.0)
+    assert im_rest(motion)
+}
+
+test "image motion: pointer cancel snaps dismissal back" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 200.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 200.0, 600.0, 1100.0)
+    assert motion.dismiss.frame.y == 300.0
+    let _ = im_cancel(mut motion, 1, "touch", 200.0, 600.0, 1200.0)
+    assert motion.dismiss.phase == .Settling && motion.dismiss.frame.y == 0.0
+    let _ = image_motion_dialog_transition_end(mut motion, true, "background-color")
+    assert im_rest(motion)
+}
+
+test "image motion: new drag takes over snap back in flight" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_vertical_drag(mut motion, "touch", 40.0, 1000.0, 1500.0, 1600.0)
+    assert motion.dismiss.phase == .Settling
+    let _ = im_down(mut motion, 2, "touch", 200.0, 300.0, 1700.0)
+    im_move(mut motion, 2, "touch", 200.0, 360.0, 1800.0)
+    assert motion.dismiss.phase == .Dragging && motion.dismiss.frame.y == 60.0
+    assert motion.dismiss.frame.duration_ms == 0.0
+    assert !image_motion_dialog_transition_end(mut motion, true, "background-color")
+    assert motion.dismiss.phase == .Dragging && motion.dismiss.frame.y == 60.0
+}
+
+test "image motion: page change drops in-flight dismissal drag" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 200.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 200.0, 500.0, 1100.0)
+    assert motion.dismiss.phase == .Dragging
+    image_motion_navigate(mut motion, "page-3", 2, 3, "c", true)
+    assert motion.pager.index == 2 && im_rest(motion)
+    let _ = im_up(mut motion, 1, "touch", 200.0, 700.0, 1200.0)
+    let _ = image_motion_dialog_transition_end(mut motion, true, "background-color")
+    assert im_rest(motion)
+    assert !image_motion_dialog_timeout(mut motion, 1, 5000.0)
+}
+
+test "image motion: long horizontal drag pages at dx -120 dy 110" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 200.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 80.0, 410.0, 1500.0)
+    assert motion.pager.track_x == -120.0 && motion.pager.has_transform
+    assert im_rest(motion)
+    let up = im_up(mut motion, 1, "touch", 80.0, 410.0, 1600.0)
+    assert up.navigates && motion.pager.phase == .Settling
+    assert image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 2 && im_rest(motion)
+}
+
+test "image motion: stepped drag locks pager at first movement past slop" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 200.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 188.0, 308.0, 1100.0)
+    assert motion.pager.track_x == -12.0 && motion.pager.has_transform
+    im_move(mut motion, 1, "touch", 140.0, 380.0, 1200.0)
+    im_move(mut motion, 1, "touch", 80.0, 410.0, 1300.0)
+    assert motion.pager.track_x == -120.0 && im_rest(motion)
+    let _ = im_up(mut motion, 1, "touch", 80.0, 410.0, 1900.0)
+    assert image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 2 && im_rest(motion)
+}
+
+test "image motion: slightly more vertical first movement dismisses" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 200.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 209.0, 310.0, 1100.0)
+    assert motion.dismiss.phase == .Dragging && motion.dismiss.frame.y == 10.0
+    assert !motion.pager.has_transform
+    im_move(mut motion, 1, "touch", 330.0, 340.0, 1200.0)
+    assert motion.dismiss.frame.y == 40.0 && !motion.pager.has_transform
+}
+
+test "image motion: slightly more horizontal first movement pages" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 200.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 210.0, 309.0, 1100.0)
+    assert im_rest(motion) && motion.pager.track_x == 10.0
+    im_move(mut motion, 1, "touch", 215.0, 500.0, 1200.0)
+    assert im_rest(motion) && motion.pager.track_x == 15.0
+}
+
+test "image motion: mouse drag neither pages nor dismisses" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "mouse", 200.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "mouse", 80.0, 410.0, 1500.0)
+    let _ = im_up(mut motion, 1, "mouse", 80.0, 410.0, 1600.0)
+    assert im_rest(motion) && !motion.pager.has_transform && motion.pager.index == 1
+}
+
+test "image motion: pen horizontal drag has no pager" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "pen", 200.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "pen", 80.0, 410.0, 1500.0)
+    assert im_rest(motion) && !motion.pager.has_transform
+    let _ = im_up(mut motion, 1, "pen", 80.0, 410.0, 1600.0)
+    assert im_rest(motion) && motion.pager.index == 1
+}
+
+test "image motion: committed close survives image change and closes once" {
+    let motion = im_motion(3, 1, "b")
+    let released = im_vertical_drag(mut motion, "touch", 240.0, 1000.0, 1500.0, 1600.0)
+    assert released.close_deferred && motion.dismiss.phase == .Closing
+    image_motion_navigate(mut motion, "page-3", 2, 3, "c", true)
+    assert motion.pager.index == 2 && motion.dismiss.phase == .Closing
+    assert motion.dismiss.frame.y == 800.0 && motion.dismiss.pending.is_some()
+    assert image_motion_dialog_transition_end(mut motion, true, "background-color")
+    assert !image_motion_dialog_transition_end(mut motion, true, "background-color")
+}
+
+test "image motion: committed close timer survives image change and closes once" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_vertical_drag(mut motion, "touch", 240.0, 1000.0, 1500.0, 1600.0)
+    let token = motion.dismiss.settle_token
+    image_motion_navigate(mut motion, "page-1", 0, 3, "a", true)
+    assert motion.pager.index == 0 && motion.dismiss.phase == .Closing
+    assert !image_motion_dialog_timeout(mut motion, token, 1999.0)
+    assert image_motion_dialog_timeout(mut motion, token, 2000.0)
+    assert !image_motion_dialog_transition_end(mut motion, true, "background-color")
+    assert !image_motion_dialog_timeout(mut motion, token, 4000.0)
+}
+
+test "image motion: committed close survives live relocation and closes once" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_vertical_drag(mut motion, "touch", 240.0, 1000.0, 1500.0, 1600.0)
+    image_motion_page_live(mut motion, "relocated", 2, 3, "b", true)
+    assert motion.pager.index == 2 && motion.dismiss.phase == .Closing
+    assert motion.dismiss.frame.y == 800.0 && motion.dismiss.pending.is_some()
+    assert image_motion_dialog_transition_end(mut motion, true, "background-color")
+    assert !image_motion_dialog_transition_end(mut motion, true, "background-color")
+}
+
+test "image motion: reduced motion closes immediately and page change does not repeat" {
+    let motion = im_motion(3, 1, "b")
+    motion.reduced_motion = true
+    let released = im_vertical_drag(mut motion, "touch", 240.0, 1000.0, 1500.0, 1600.0)
+    assert released.close_now && !released.close_deferred
+    image_motion_navigate(mut motion, "page-3", 2, 3, "c", true)
+    assert !image_motion_dialog_transition_end(mut motion, true, "background-color")
+    assert !image_motion_dialog_timeout(mut motion, 1, 5000.0)
+}
+
+test "image motion: page change resets uncommitted drag without closing" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 200.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 200.0, 500.0, 1100.0)
+    assert motion.dismiss.phase == .Dragging
+    image_motion_navigate(mut motion, "page-3", 2, 3, "c", true)
+    assert motion.pager.index == 2 && im_rest(motion)
+    let _ = im_up(mut motion, 1, "touch", 200.0, 700.0, 1200.0)
+    let _ = image_motion_dialog_transition_end(mut motion, true, "background-color")
+    assert im_rest(motion) && !image_motion_dialog_timeout(mut motion, 1, 5000.0)
+}
+
+test "image motion: page change drops snap back without closing" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_vertical_drag(mut motion, "touch", 40.0, 1000.0, 1500.0, 1600.0)
+    assert motion.dismiss.phase == .Settling
+    let token = motion.dismiss.settle_token
+    image_motion_navigate(mut motion, "page-3", 2, 3, "c", true)
+    assert im_rest(motion) && motion.pager.index == 2
+    assert !image_motion_dialog_transition_end(mut motion, true, "background-color")
+    assert !image_motion_dialog_timeout(mut motion, token, 5000.0)
+}
+
+test "image motion: video slide ignores gestures" {
+    let motion = im_motion(2, 0, "clip")
+    motion.gestures_enabled = false
+    image_motion_set_image(mut motion, "", false)
+    let down = im_down(mut motion, 1, "touch", 200.0, 300.0, 1000.0)
+    assert !down.registered && !down.captured.is_some()
+    im_move(mut motion, 1, "touch", 200.0, 700.0, 1500.0)
+    let _ = im_up(mut motion, 1, "touch", 200.0, 700.0, 1600.0)
+    assert im_rest(motion) && motion.pager.index == 0
+}
+
+test "image motion: drag moves do not bump render revision" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 200.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 200.0, 320.0, 1010.0)
+    let revision = image_motion_render_revision(motion)
+    for step in 1..=10 {
+        let y = 320.0 + step.to_f64() * 10.0
+        im_move(mut motion, 1, "touch", 200.0, y, 1010.0 + step.to_f64() * 10.0)
+    }
+    assert image_motion_render_revision(motion) == revision
+    assert motion.dismiss.frame.y == 120.0
+}
+
+test "image motion: reduced motion closes on commit without animated close frame" {
+    let motion = im_motion(3, 1, "b")
+    motion.reduced_motion = true
+    let released = im_vertical_drag(mut motion, "touch", 240.0, 1000.0, 1500.0, 1600.0)
+    assert released.close_now
+    assert motion.dismiss.frame.y == 240.0
+    assert motion.dismiss.frame.duration_ms == 0.0 && motion.dismiss.phase == .Closing
+    assert !image_motion_dialog_transition_end(mut motion, true, "background-color")
+}
+
+test "image motion: reduced motion snaps back instantly" {
+    let motion = im_motion(3, 1, "b")
+    motion.reduced_motion = true
+    let released = im_vertical_drag(mut motion, "touch", 40.0, 1000.0, 1500.0, 1600.0)
+    assert !released.close_now && !released.close_deferred
+    assert im_rest(motion)
+}
+
+test "image motion: reduced motion second finger cancels instantly" {
+    let motion = im_motion(3, 1, "b")
+    motion.reduced_motion = true
+    let _ = im_down(mut motion, 1, "touch", 200.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 200.0, 400.0, 1100.0)
+    let _ = im_down(mut motion, 2, "touch", 300.0, 300.0, 1200.0)
+    assert im_rest(motion) && motion.dismiss.frame.y == 0.0
+}
+
+// ---------------------------------------------------------------------------
+// Suite 173: swipe pager.
+// ---------------------------------------------------------------------------
+
+test "image motion: pager drags the track while current image keeps its transform" {
+    let motion = im_motion(3, 1, "b")
+    assert motion.pager.track_x == 0.0 && !motion.pager.has_transform
+    assert !image_motion_pager_active(motion.pager)
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 200.0, 200.0, 1500.0)
+    assert motion.pager.track_x == -100.0 && motion.pager.has_transform
+    assert image_motion_pager_active(motion.pager)
+    assert motion.zoom.canvas.pan.x == 0.0 && motion.zoom.canvas.scale == 1.0
+    assert image_motion_image_transform(motion.zoom.canvas.pan, motion.zoom.canvas.scale) ==
+        "translate3d(0px, 0px, 0) scale(1)"
+    assert motion.pager.index == 1
+}
+
+test "image motion: pager commits at 30 percent and navigates after transition" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 180.0, 200.0, 1600.0)
+    let up = im_up(mut motion, 1, "touch", 180.0, 200.0, 1700.0)
+    assert up.navigates && motion.pager.index == 1
+    assert motion.pager.track_x == -416.0 && motion.pager.phase == .Settling
+    assert motion.pager.transition.mode == .Animated
+    assert motion.pager.transition.easing == .Commit
+    assert image_motion_pager_style_transition(motion.pager).starts_with("transform ")
+    assert image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 2 && im_pager_rest(motion)
+    assert image_motion_pager_style_transform(motion.pager) == ""
+}
+
+test "image motion: pager commits a short fast flick with clamped duration" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 280.0, 200.0, 1030.0)
+    let up = im_up(mut motion, 1, "touch", 280.0, 200.0, 1030.0)
+    assert up.navigates && motion.pager.track_x == -416.0 && motion.pager.phase == .Settling
+    assert motion.pager.transition.duration_ms == 320.0
+    assert motion.pager.transition.easing == .Commit
+    assert image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 2
+}
+
+test "image motion: pager flicks backwards to previous" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 100.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 130.0, 200.0, 1030.0)
+    let up = im_up(mut motion, 1, "touch", 130.0, 200.0, 1035.0)
+    assert up.navigates && motion.pager.track_x == 416.0
+    assert image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 0
+}
+
+test "image motion: pager snaps back from a slow 20 percent release" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 220.0, 200.0, 1500.0)
+    let up = im_up(mut motion, 1, "touch", 220.0, 200.0, 1600.0)
+    assert !up.navigates && motion.pager.track_x == 0.0 && motion.pager.phase == .Settling
+    assert motion.pager.transition.duration_ms == 220.0
+    assert motion.pager.transition.easing == .SnapBack
+    assert image_motion_pager_active(motion.pager)
+    assert !image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 1 && im_pager_rest(motion)
+}
+
+test "image motion: pager ignores a flick opposing the drag direction" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 250.0, 200.0, 1040.0)
+    im_move(mut motion, 1, "touch", 280.0, 200.0, 1070.0)
+    let up = im_up(mut motion, 1, "touch", 280.0, 200.0, 1080.0)
+    assert !up.navigates && motion.pager.index == 1
+    assert motion.pager.track_x == 0.0 && motion.pager.phase == .Settling
+    assert motion.pager.transition.easing == .SnapBack
+}
+
+test "image motion: pager rubber bands at first image and never navigates past it" {
+    let motion = im_motion(3, 0, "a")
+    let _ = im_down(mut motion, 1, "touch", 100.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 300.0, 200.0, 1500.0)
+    let displayed = motion.pager.track_x
+    assert displayed > 0.0 && displayed < 200.0
+    assert im_close(displayed, 86.27, 0.02)
+    let up = im_up(mut motion, 1, "touch", 300.0, 200.0, 1600.0)
+    assert !up.navigates && motion.pager.index == 0
+    assert !image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 0 && im_pager_rest(motion)
+    // A fast flick has nothing to reveal either.
+    let _ = im_down(mut motion, 2, "touch", 100.0, 200.0, 2000.0)
+    im_move(mut motion, 2, "touch", 140.0, 200.0, 2030.0)
+    let up2 = im_up(mut motion, 2, "touch", 140.0, 200.0, 2030.0)
+    assert !up2.navigates
+    let _ = image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 0
+}

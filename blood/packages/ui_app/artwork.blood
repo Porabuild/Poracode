@@ -1,0 +1,240 @@
+namespace ui_app
+
+/// Installed artwork is presentation data only. Registration, labels and
+/// account selection always come from the connected host's inventory.
+/// Version 2 carries one antialiased Retina alpha mask per registered mark.
+pub struct Artwork {
+    priv stamp:u64=0
+    priv resolution: u32 = 0
+    priv masks: std.OrderedMap<str,Vec<u8>> = std.OrderedMap.new<str,Vec<u8>>()
+}
+
+priv const ARTWORK_VERSION: u64 = 2u64
+priv const ARTWORK_MAX_RESOLUTION: u64 = 192u64
+priv const ARTWORK_MAX_GRID: u64 = 128u64
+
+pub fn Artwork.load(data: str) -> Artwork fails { std.json.Bad, protocol.Rejection, std.Malformed } {
+    if data.len() > 1048576 { fail .Limit }
+    let root = std.json.Cursor.new(data)
+    if root.field("version")?.as_u64()? != ARTWORK_VERSION { fail .Invalid }
+    let resolution = root.field("resolution")?.as_u64()?
+    if resolution < 2u64 || resolution > ARTWORK_MAX_RESOLUTION { fail .Invalid }
+    let pixels = resolution * resolution
+    let encoded = ((pixels + 2u64) / 3u64) * 4u64
+    let rows = root.field("icons")?
+    let out = Artwork {resolution:resolution.to_u32(),stamp:ui.Stamp.stamp(data)}
+    while rows.next_elem()? is .Some(row) {
+        let id = protocol.required(row,"kind")?
+        let mask = protocol.required(row,"mask")?
+        if id.is_empty() || id.len() > 256 || mask.len() != encoded ||
+            out.masks.len() >= 512 || out.masks.contains(id) { fail .Invalid }
+        let bytes = std.enc.base64_decode_vec(mask, .Standard)?
+        if bytes.len() != pixels { fail .Invalid }
+        out.masks.insert(move id,move bytes)
+    }
+    move out
+}
+
+pub fn Artwork.resolution(a:Artwork) -> u32 { a.resolution }
+
+pub fn Artwork.kinds(a:Artwork) -> Vec<str> {
+    let keys:Vec<str> = []
+    for key in a.masks.keys() { keys.push(key.clone()) }
+    move keys
+}
+
+pub fn Artwork.icon(a:Artwork,kind:str) -> Option<view Vec<u8>> from { a } {
+    if a.masks.get_view(kind) is .Some(exact) { return .Some(exact) }
+    let at = kind.find(":") ?? 0u64
+    if at > 0 { return a.masks.get_view(kind[0..at]) }
+    .None
+}
+
+pub fn agent_mark(s:Model,mut v:ui.View<Msg>, key:str, kind:str, side:f32, color:poraui.core.RgbaColor) {
+    artwork_mark(s,mut v,key,kind,.Bot,side,color)
+}
+
+priv fn art_axis(i:u64,grid:u64,side:f32) -> f32 {
+    if i == 0u64 { return 0.0 }
+    if i == grid + 1u64 { return side }
+    ((i.to_f32() - 0.5) / grid.to_f32()) * side
+}
+
+priv fn art_linear_to_srgb(v:f64) -> f64 {
+    if v <= 0.0 { return 0.0 }
+    if v >= 1.0 { return 1.0 }
+    if v <= 0.0031308 { 12.92 * v } else { 1.055 * std.f64.pow(v,1.0 / 2.4) - 0.055 }
+}
+
+priv fn art_srgb_to_linear(v:f64) -> f64 {
+    if v <= 0.0 { return 0.0 }
+    if v >= 1.0 { return 1.0 }
+    if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055,2.4) }
+}
+
+/// CSS rasterizes these masks with sRGB blending while the shared compositor
+/// blends linear premultiplied colors. Convert coverage through the theme
+/// background so the painted antialiasing matches the CSS cascade.
+priv fn art_coverage_table(color:poraui.core.RgbaColor,bg:poraui.core.RgbaColor) -> [u8; 256] {
+    let table = [0u8; 256]
+    let fg = 0.2126 * color.r.to_f64() + 0.7152 * color.g.to_f64() + 0.0722 * color.b.to_f64()
+    let ground = 0.2126 * bg.r.to_f64() + 0.7152 * bg.g.to_f64() + 0.0722 * bg.b.to_f64()
+    let fg_srgb = art_linear_to_srgb(fg)
+    let bg_srgb = art_linear_to_srgb(ground)
+    let delta = fg - ground
+    let opacity=std.f64.clamp(color.a.to_f64(),0.0,1.0)
+    let maximum=if delta.abs()<0.000001 {opacity} else {
+        (art_srgb_to_linear(bg_srgb+(fg_srgb-bg_srgb)*opacity)-ground)/delta
+    }
+    for i in 0..256 {
+        let coverage=i.to_f32().to_f64()/255.0*opacity
+        if delta.abs() < 0.000001 {
+            table[i] = (coverage * 255.0 + 0.5).to_u32().to_u8()
+            continue
+        }
+        let target_srgb = bg_srgb + (fg_srgb - bg_srgb) * coverage
+        let target = art_srgb_to_linear(target_srgb)
+        let alpha = (target - ground) / delta
+        let shaped=if alpha<=0.0 || maximum<=0.0 {0.0}
+            else if alpha>=maximum {maximum}
+            else {std.f64.pow(alpha/maximum,1.4)*maximum}
+        table[i] = if shaped <= 0.0 { 0u8 }
+            else if shaped >= 1.0 { 255u8 }
+            else { (shaped * 255.0 + 0.5).to_u32().to_u8() }
+    }
+    move table
+}
+
+priv fn art_ink(base:ui.Color,alpha:u8) -> ui.Color {
+    if alpha == 0u8 { return ui.Color.clear() }
+    if alpha == 255u8 { return base }
+    ui.Color.scale_alpha(base,alpha.to_f32() / 255.0)
+}
+
+priv fn art_tri(mut v:ui.View<Msg>, ax:f32, ay:f32, bx:f32, by:f32, cx:f32, cy:f32,
+        ia:ui.Color, ib:ui.Color, ic:ui.Color) {
+    let flags = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+    v.tri(ui.engine.tri_inst(ax,ay,bx,by,cx,cy,ia,ib,ic,1.0,ui.engine.NO_CLIP,flags))
+}
+
+pub fn artwork_mark(s:Model,mut v:ui.View<Msg>,key:str,kind:str,fallback:poraui.theme.IconName,
+    side:f32,color:poraui.core.RgbaColor) {
+    let .Some(mask) = s.artwork.icon(kind) else {
+        draw_icon(mut v,key,fallback,side,color,"")
+        return
+    }
+    let resolution = s.artwork.resolution.to_u64()
+    if resolution < 2u64 || resolution > ARTWORK_MAX_RESOLUTION ||
+        mask.len() != resolution * resolution || !side.is_finite() || side <= 0.0 {
+        draw_icon(mut v,key,fallback,side,color,"")
+        return
+    }
+    let scale = if s.pixel_scale.is_finite() && s.pixel_scale > 0.0 { s.pixel_scale } else { 2.0 }
+    let wanted = std.f32.round(side * scale)
+    let grid = if !wanted.is_finite() || wanted < 1.0 { 1u64 }
+        else if wanted > ARTWORK_MAX_GRID.to_f32() { ARTWORK_MAX_GRID } else { wanted.to_u64() }
+    let base = ui.Color { r:color.r, g:color.g, b:color.b, a:1.0 }
+    let ground=control_ground(mut v,page_theme(s).background)
+    // A cached mark depends on the loaded registry, the exact variant, its
+    // display grid, the current tint, and the surface it composites over.
+    let stamp=ui.stamp_mix(s.artwork.stamp,ui.Stamp.stamp(kind))
+    stamp=ui.stamp_mix(stamp,ui.stamp_mix(ui.Stamp.stamp(side),grid))
+    stamp=ui.stamp_mix(stamp,ui.stamp_mix(color.packed().to_u64(),ground.packed().to_u64()))
+    let .Some(group)=v.begin_memo(key,stamp) else {return}
+    let table=art_coverage_table(color,ground)
+    v.stack(key,ui.Box { w:.Fixed(side), h:.Fixed(side) }) { mut v =>
+        if v.is_probe { return }
+        let gv = grid + 2u64
+        let values = [0u8; 16900]
+        let step = resolution.to_f32() / grid.to_f32()
+        let inv_area = 1.0 / (step * step)
+        for gy in 0..grid {
+            let y0 = gy.to_f32() * step
+            let y1 = y0 + step
+            let iy0 = std.f32.floor(y0).to_u64()
+            let iy1 = std.f32.ceil(y1).to_u64()
+            if iy1 > resolution { iy1 = resolution }
+            for gx in 0..grid {
+                let x0 = gx.to_f32() * step
+                let x1 = x0 + step
+                let ix0 = std.f32.floor(x0).to_u64()
+                let ix1 = std.f32.ceil(x1).to_u64()
+                if ix1 > resolution { ix1 = resolution }
+                let sum: f32 = 0.0
+                for iy in iy0..iy1 {
+                    let wy = std.f32.min(y1,(iy + 1u64).to_f32()) - std.f32.max(y0,iy.to_f32())
+                    if wy <= 0.0 { continue }
+                    let row = iy * resolution
+                    for ix in ix0..ix1 {
+                        let wx = std.f32.min(x1,(ix + 1u64).to_f32()) - std.f32.max(x0,ix.to_f32())
+                        if wx <= 0.0 { continue }
+                        sum += mask[row + ix].to_f32() * wx * wy
+                    }
+                }
+                let value = sum * inv_area
+                let raw = if value <= 0.0 { 0u8 }
+                    else if value >= 255.0 { 255u8 }
+                    else { (value + 0.5).to_u32().to_u8() }
+                values[(gy + 1u64) * gv + gx + 1u64] = table[raw]
+            }
+        }
+        let last = grid + 1u64
+        for j in 0..gv {
+            let at = j * gv
+            let source = (if j == 0u64 { 1u64 } else if j == last { grid } else { j }) * gv
+            values[at] = values[source + 1u64]
+            values[at + last] = values[source + grid]
+        }
+        for i in 0..gv {
+            values[i] = values[gv + i]
+            values[last * gv + i] = values[grid * gv + i]
+        }
+        let cells = grid + 1u64
+        for gy in 0..cells {
+            let y0 = art_axis(gy,grid,side)
+            let y1 = art_axis(gy + 1u64,grid,side)
+            let row = gy * gv
+            let next = row + gv
+            let gx = 0u64
+            while gx < cells {
+                let a00 = values[row + gx]
+                let a10 = values[row + gx + 1u64]
+                let a01 = values[next + gx]
+                let a11 = values[next + gx + 1u64]
+                if a00 == 0u8 && a10 == 0u8 && a01 == 0u8 && a11 == 0u8 { gx += 1u64; continue }
+                if a00 == 255u8 && a10 == 255u8 && a01 == 255u8 && a11 == 255u8 {
+                    let end = gx
+                    while end + 1u64 < cells {
+                        if values[row + end + 2u64] == 255u8 && values[next + end + 2u64] == 255u8 {
+                            end += 1u64
+                        } else { break }
+                    }
+                    let xa = art_axis(gx,grid,side)
+                    let xb = art_axis(end + 1u64,grid,side)
+                    art_tri(mut v,xa,y0,xb,y0,xb,y1,base,base,base)
+                    art_tri(mut v,xa,y0,xb,y1,xa,y1,base,base,base)
+                    gx = end + 1u64
+                    continue
+                }
+                let xa = art_axis(gx,grid,side)
+                let xb = art_axis(gx + 1u64,grid,side)
+                let ia = art_ink(base,a00)
+                let ib = art_ink(base,a10)
+                let ic = art_ink(base,a01)
+                let id = art_ink(base,a11)
+                art_tri(mut v,xa,y0,xb,y0,xb,y1,ia,ib,id)
+                art_tri(mut v,xa,y0,xb,y1,xa,y1,ia,id,ic)
+                gx += 1u64
+            }
+        }
+    }
+    v.end_memo(move group)
+}
+
+/// Reproject on actual backing-scale changes. Display settings never become
+/// host state. The compact breakpoint continues to use logical CSS pixels.
+pub fn Model.set_display_scale(mut s:Model,scale:f32) -> bool {
+    if !scale.is_finite() || scale<=0.0 || scale>16.0 || s.pixel_scale==scale {return false}
+    s.pixel_scale=scale
+    true
+}

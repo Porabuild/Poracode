@@ -1,0 +1,248 @@
+namespace state
+
+// --- provider.test.tsx (18/18) ---
+
+test "renders children" {
+    let p = resolve_app_provider(AppProviderInput {})
+    assert (p.children_mounted)
+}
+
+test "respects sidebarTranslucency for faux sidebar glass in the browser" {
+    let on = resolve_app_provider(AppProviderInput {
+        content_ready: true, is_browser: true, is_remote: true, sidebar_translucency: true
+    })
+    assert (on.sidebar_glass == "on" && on.native_material == "off")
+
+    let off = resolve_app_provider(AppProviderInput {
+        content_ready: true, is_browser: true, is_remote: true, sidebar_translucency: false
+    })
+    assert (off.sidebar_glass == "off" && off.native_material == "off")
+}
+
+test "uses a bounded compact toast width" {
+    let geom = toast_geometry(ToastGeometryInput { viewport_w: 1280.0, viewport_h: 800.0 })
+    assert (geom.width == TOAST_WIDTH_PX && geom.width <= 360.0)
+}
+
+test "renders pressable thread notifications with valid ARIA structure and clickable hit area" {
+    let q = ToastQueueState {}
+    let id1 = q.push(ToastRenderInput {
+        variant: "success", title: "Redesign notifications", description: "Finished · poracode",
+        action_label: "Open", opens_thread: true
+    })
+    assert (!q.items[0].spec.has_nested_button && q.items[0].spec.has_hit_area)
+    assert (q.items[0].spec.action_slot == .Inline)
+    assert (q.click_hit(id1) && q.body_press_count == 1 && q.items.is_empty())
+
+    let id2 = q.push(ToastRenderInput {
+        variant: "success", title: "Second notification", description: "Finished · poracode",
+        action_label: "Open", opens_thread: true
+    })
+    assert (q.click_action(id2) && q.action_press_count == 1 && q.items.is_empty())
+
+    let id3 = q.push(ToastRenderInput {
+        variant: "success", title: "Body press without visible action button",
+        description: "Finished · poracode", action_label: "   ", opens_thread: true
+    })
+    assert (q.items[0].spec.action_slot == .None)
+    assert (q.items[0].spec.hit_aria_label == "Body press without visible action button")
+    assert (q.click_hit(id3) && q.body_press_count == 2 && q.items.is_empty())
+
+    let id4 = q.push(ToastRenderInput {
+        variant: "success", title: "   ", description: "Finished · poracode", opens_thread: true
+    })
+    assert (q.items[0].spec.hit_aria_label == "Open")
+    assert (q.click_hit(id4) && q.body_press_count == 3 && q.items.is_empty())
+}
+
+test "dismisses a toast when its close button is clicked" {
+    let q = ToastQueueState {}
+    let id = q.push(ToastRenderInput { title: "Close me" })
+    assert (q.items[0].spec.show_close_button)
+    assert (q.dismiss(id) && q.items.is_empty())
+}
+
+test "renders a spinner inside the indicator when isLoading is true" {
+    let spec = resolve_toast_render(ToastRenderInput {
+        variant: "info", title: "Connecting to host…", is_loading: true
+    })
+    assert (spec.show_pixel_loader)
+}
+
+test "places localized copy actions in header controls, outside toast-content, without auto-closing" {
+    let q = ToastQueueState {}
+    let id = q.push(ToastRenderInput {
+        variant: "danger", title: "Push failed",
+        description: "remote: rejected\nerror: failed to push",
+        action_label: "Details kopieren", action_is_copy: true
+    })
+    assert (q.items[0].spec.show_header_copy && q.items[0].spec.header_copy_label == "Details kopieren")
+    assert (!q.items[0].spec.close_inside_content && !q.items[0].spec.action_inside_content)
+    assert (!q.items[0].spec.copy_auto_closes)
+    assert (q.click_copy(id) && q.copy_press_count == 1 && q.items.len() == 1)
+
+    let node_spec = resolve_toast_render(ToastRenderInput {
+        variant: "danger", title: "Push failed node copy",
+        description: "remote: rejected\nerror: failed to push",
+        action_label: "Copy", action_is_node_label: true, action_is_copy: true
+    })
+    assert (node_spec.show_header_copy && node_spec.header_copy_label == "Copy details")
+}
+
+test "copies the full text of any error toast and keeps its own action available" {
+    let q = ToastQueueState {}
+    let long_err = "Update error: ${std.text.repeat("detail ", 40).trim()}"
+    let id = q.push(ToastRenderInput {
+        variant: "danger", title: long_err.clone(), action_label: "Retry", has_clipboard: true
+    })
+    assert (q.items[0].spec.show_header_copy && q.items[0].spec.header_copy_label == "Copy details")
+    assert (q.items[0].spec.action_slot == .Footer && q.items[0].spec.action_label == "Retry")
+    assert (q.click_copy(id))
+    assert (q.last_copied_text == long_err)
+    assert (q.items[0].spec.header_copy_label == "Copied")
+    assert (q.items[0].spec.action_slot == .Footer && q.items[0].spec.action_label == "Retry")
+}
+
+test "hides the default copy button when the browser has no clipboard access" {
+    let spec = resolve_toast_render(ToastRenderInput {
+        variant: "danger", title: "Unable to open file", has_clipboard: false
+    })
+    assert (!spec.show_header_copy)
+}
+
+test "offers no copy button on non-error toasts or error notifications that open a thread" {
+    let ok = resolve_toast_render(ToastRenderInput {
+        variant: "success", title: "Saved", has_clipboard: true
+    })
+    assert (!ok.show_header_copy)
+
+    let thread_err = resolve_toast_render(ToastRenderInput {
+        variant: "danger", title: "Failed thread", description: "Error · poracode",
+        opens_thread: true, has_clipboard: true
+    })
+    assert (!thread_err.show_header_copy)
+}
+
+test "renders longer detailed actions and long description-less actions in the compact footer" {
+    let detailed = resolve_toast_render(ToastRenderInput {
+        variant: "danger", title: "Merge blocked",
+        description: "Branch protection rules blocked this merge.",
+        action_label: "Retry with admin"
+    })
+    assert (detailed.action_slot == .Footer && !detailed.action_inside_content && !detailed.close_inside_content)
+
+    let long_no_desc = resolve_toast_render(ToastRenderInput {
+        variant: "danger", title: "Pull requires stash",
+        action_label: "Schowaj (stash) i pobierz (pull)"
+    })
+    assert (long_no_desc.action_slot == .Footer)
+}
+
+test "marks long toast descriptions as a bounded scrolling region" {
+    let lines = std.text.repeat("Description line\n", 100)
+    let spec = resolve_toast_render(ToastRenderInput {
+        title: "Bounded toast", description: lines
+    })
+    assert (spec.scrollable_description)
+}
+
+test "dismisses a toast with a touch swipe down, left, or right" {
+    for (end_x, end_y) in [(100.0f32, 170.0f32), (30.0f32, 100.0f32), (170.0f32, 100.0f32)] {
+        let q = ToastQueueState {}
+        let id = q.push(ToastRenderInput { title: "Swipe test" })
+        assert (q.swipe(id, ToastSwipeInput {
+            pointer: .Touch, primary: true, start_x: 100.0, start_y: 100.0, end_x, end_y
+        }))
+        assert (q.items.is_empty())
+    }
+}
+
+test "keeps a toast for upward, short, and mouse drags" {
+    let q = ToastQueueState {}
+    let id = q.push(ToastRenderInput { title: "Keep test" })
+    // Upward touch drag
+    assert (!q.swipe(id, ToastSwipeInput {
+        pointer: .Touch, primary: true, start_x: 100.0, start_y: 100.0, end_x: 100.0, end_y: 20.0
+    }))
+    // Short diagonal touch drag
+    assert (!q.swipe(id, ToastSwipeInput {
+        pointer: .Touch, primary: true, start_x: 100.0, start_y: 100.0, end_x: 140.0, end_y: 140.0
+    }))
+    // Long mouse drag
+    assert (!q.swipe(id, ToastSwipeInput {
+        pointer: .Mouse, primary: true, start_x: 100.0, start_y: 100.0, end_x: 200.0, end_y: 200.0
+    }))
+    assert (q.items.len() == 1)
+}
+
+test "applies dark class + data-theme when themeMode is explicit 'dark'" {
+    let p = resolve_app_provider(AppProviderInput { theme_mode: "dark", theme_preset: "default", system_dark: false })
+    assert (p.resolved_theme == "dark" && p.theme_preset == "default" && p.dark_class && !p.light_class)
+}
+
+test "applies light class + data-theme when themeMode is explicit 'light'" {
+    let p = resolve_app_provider(AppProviderInput { theme_mode: "light", theme_preset: "default", system_dark: true })
+    assert (p.resolved_theme == "light" && p.light_class && !p.dark_class)
+}
+
+test "follows the system preference when themeMode is 'system' (dark)" {
+    let p = resolve_app_provider(AppProviderInput { theme_mode: "system", system_dark: true })
+    assert (p.resolved_theme == "dark" && p.dark_class)
+}
+
+test "follows the system preference when themeMode is 'system' (light)" {
+    let p = resolve_app_provider(AppProviderInput { theme_mode: "system", system_dark: false })
+    assert (p.resolved_theme == "light" && p.light_class)
+}
+
+// --- AppToastProvider.chromium.test.tsx (3/3) ---
+
+test "renders single-line, thread-notification, and error-copy toasts with compact geometry" {
+    let single = toast_geometry(ToastGeometryInput { viewport_w: 1280.0, viewport_h: 800.0 })
+    assert (single.width > 100.0 && single.width <= 360.0 && single.height <= TOAST_SINGLE_MAX_HEIGHT_PX)
+
+    let thread = toast_geometry(ToastGeometryInput {
+        viewport_w: 1280.0, viewport_h: 800.0, has_description: true
+    })
+    assert (thread.width <= 360.0 && thread.height <= TOAST_THREAD_MAX_HEIGHT_PX && thread.close_beside_content)
+
+    let q = ToastQueueState {}
+    let id = q.push(ToastRenderInput {
+        variant: "danger", title: "Pre-commit hook failed",
+        description: "line 1\nline 2", action_label: "Copy details", action_is_copy: true
+    })
+    assert (q.click_copy(id) && q.items.len() == 1)
+    assert (q.dismiss(id) && q.items.is_empty())
+}
+
+test "maintains readable contrast on frosted toast glass across all 13 themes in light and dark modes" {
+    let presets = protocol.theme_presets()?
+    assert (presets.len() == 13)
+    for preset in presets {
+        for dark in [false, true] {
+            let pal = if dark { preset.dark } else { preset.light }
+            let m = toast_frost_contrast(pal, dark)
+            let min_alpha: u8 = if dark { 235u8 } else { 240u8 }
+            assert (m.alpha >= min_alpha && m.alpha < 255u8)
+            assert (m.blur_px == 24)
+            assert (m.title_contrast >= 4.5)
+            assert (m.desc_contrast >= 4.5)
+            assert (m.close_contrast >= 3.0)
+        }
+    }
+}
+
+test "keeps toasts bounded and touch-friendly inside a compact 375px viewport" {
+    let thread = toast_geometry(ToastGeometryInput {
+        viewport_w: 375.0, viewport_h: 812.0, compact: true, coarse: true, has_description: true
+    })
+    assert (thread.left >= 8.0 && thread.right <= 375.0 && thread.width <= 355.0)
+    assert (thread.close_height >= 36.0 && thread.inset_end == 12.0)
+
+    let coarse_err = toast_geometry(ToastGeometryInput {
+        viewport_w: 375.0, viewport_h: 812.0, compact: true, coarse: true,
+        has_description: true, has_header_copy: true
+    })
+    assert (coarse_err.copy_height >= 36.0 && coarse_err.close_height >= 36.0)
+    assert (coarse_err.desc_below_controls)
+}

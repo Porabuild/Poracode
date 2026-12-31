@@ -1,0 +1,339 @@
+namespace state
+
+priv fn sync_list_rows(mut p: PullRequests, mut c: Connection, project_id: str, result: protocol.ListResult) {
+    for summary in result.entries {
+        let pr_key = protocol.branch_pr_key(project_id, summary.head_branch)
+        let .Some(existing) = p.row_overrides.get_view(pr_key) else { continue }
+        let same = existing.number == summary.pr.number &&
+            protocol.source_identity(existing.source.clone()) == protocol.source_identity(summary.pr.source)
+        if !same { continue }
+        if p.action is .Some(pending) {
+            if pending.pr_key == pr_key { continue }
+        }
+        p.row_overrides.insert(pr_key.clone(), summary.pr.clone())
+        if p.selected && p.detail_pr_key == pr_key && p.detail_number == summary.pr.number {
+            let moved_head = p.detail_head != summary.pr.head_sha
+            p.pr = .Some(summary.pr.clone())
+            check_merge_head(mut p)
+            if moved_head && p.detail_loaded && !p.loading_detail {
+                let _ = p.reload_detail(mut c)
+            }
+        }
+    }
+}
+
+priv fn apply_list_receipt(mut p: PullRequests, mut c: Connection, item: PrListPending, result: Receipt) {
+    let project_name = item.project.clone()
+    for project in p.projects {
+        if project.id == item.project { project_name = project.name.clone(); break }
+    }
+    if !result.ok() {
+        update_failure(mut p, item.project, project_name, failure_text(result.error))
+        p.revision += 1
+        return
+    }
+    let parsed: Option<protocol.ListResult> = try protocol.decode_list(result.data)
+    let .Some(values) = parsed else {
+        update_failure(mut p, item.project, project_name, "Invalid response")
+        p.revision += 1
+        return
+    }
+    let viewer = values.viewer_login.clone()
+    p.results.insert(item.project.clone(), values.clone())
+    p.viewers.insert(item.project.clone(), viewer)
+    let location = ""
+    for project in p.projects {
+        if project.id == item.project { location = project.location.clone(); break }
+    }
+    let rows = values.clone()
+    cache_store(mut p, p.host.clone(), item.state, item.project, location, c.wall_ms, values)
+    let _ = project_name
+    sync_list_rows(mut p, mut c, item.project, rows)
+    p.revision += 1
+}
+
+priv fn detail_pending_identity(p: PullRequests, item: PrDetailPending) -> bool {
+    item.generation == p.detail_generation && item.identity == detail_identity(p)
+}
+
+priv fn valid_detail_scope(p:PullRequests,result:protocol.DetailsResult) -> bool {
+    if result.details.number!=p.detail_number {return false}
+    let expected=protocol.source_identity(p.detail_source)
+    if result.pr is .Some(row) {
+        if row.number!=p.detail_number {return false}
+        if !expected.is_empty() && row.source.is_some() && protocol.source_identity(row.source)!=expected {return false}
+        if result.details.source.is_some() && row.source.is_some() &&
+            protocol.source_identity(row.source)!=protocol.source_identity(result.details.source) {return false}
+    }
+    expected.is_empty() || result.details.source.is_none() || protocol.source_identity(result.details.source)==expected
+}
+
+priv fn apply_details_reply(mut p: PullRequests, mut c: Connection, result: protocol.DetailsResult) {
+    if !valid_detail_scope(p,result) {
+        set_detail_error(mut p,mut c,"Invalid response")
+        return
+    }
+    let resolved_source: Option<protocol.Source> = if result.details.source is .Some(value) {
+        .Some(value.clone())
+    } else if result.pr is .Some(value) {
+        if value.source is .Some(inner) { .Some(inner.clone()) } else { p.detail_source.clone() }
+    } else { p.detail_source.clone() }
+    p.detail_source = resolved_source.clone()
+    let copy = result.details.clone()
+    copy.is_merge_queue_enabled = result.is_merge_queue_enabled
+    copy.is_in_merge_queue = result.is_in_merge_queue
+    copy.merge_queue = result.merge_queue.clone()
+    p.details = .Some(copy)
+    if result.pr is .Some(pr) {
+        if pr.number == p.detail_number {
+            p.pr = .Some(pr.clone())
+            p.detail_head = pr.head_sha.clone()
+            if p.row_overrides.get_view(p.detail_pr_key) is .Some(current) && current.number == pr.number {
+                p.row_overrides.insert(p.detail_pr_key.clone(), pr.clone())
+            }
+            check_merge_head(mut p)
+        }
+    }
+    if result.stack is .Some(value) { p.detail_stack = .Some(value.clone()) }
+    let need_threads = if resolved_source is .Some(value) {
+        value.capabilities.review_threads
+    } else { true }
+    let _ = request_stack(mut p, mut c)
+    if need_threads {
+        if !request_detail(mut p, mut c, "threads") {
+            set_detail_error(mut p, mut c, "unavailable")
+        }
+    }
+}
+
+priv fn apply_threads_reply(mut p: PullRequests, result: protocol.ThreadsResult) {
+    let conversations: Vec<protocol.ReviewThread> = []
+    let threaded: Vec<str> = []
+    for thread in result.threads {
+        if !thread.path.is_empty() || thread.comments.len() > 1 || thread.resolved {
+            for comment in thread.comments.clone() { threaded.push(comment.id.clone()) }
+            conversations.push(thread.clone())
+        }
+    }
+    if p.details is .Some(details) {
+        let copy = details.clone()
+        let kept: Vec<protocol.Comment> = []
+        for comment in details.comments.clone() {
+            if !threaded.contains(comment.id) { kept.push(comment.clone()) }
+        }
+        copy.comments = kept
+        p.detail_threads = conversations.clone()
+        copy.threads = conversations
+        p.details = .Some(copy)
+    }
+}
+
+priv fn finish_detail(mut p: PullRequests, mut c: Connection, failed: bool, message: str) {
+    if failed {
+        set_detail_error(mut p, mut c, message)
+        return
+    }
+    if p.detail_pending.is_empty() {
+        p.loading_detail = false
+        p.detail_loaded = true
+        p.content_ready = true
+        p.revision += 1
+        if p.pr is .Some(value) {
+            if p.row_overrides.get_view(p.detail_pr_key) is .Some(current) && current.number == p.detail_number {
+                p.row_overrides.insert(p.detail_pr_key.clone(), value.clone())
+            }
+        }
+    }
+}
+
+priv fn apply_detail_receipt(mut p: PullRequests, mut c: Connection, item: PrDetailPending, result: Receipt) {
+    if !detail_pending_identity(p, item) { return }
+    if item.kind == "stack" {
+        if result.ok() {
+            let parsed: Option<protocol.StackResult> = try protocol.decode_stack(result.data)
+            if parsed is .Some(value) { p.detail_stack = value.stack }
+        } else { p.detail_stack = .None }
+        finish_detail(mut p, mut c, false, "")
+        return
+    }
+    if !result.ok() {
+        finish_detail(mut p, mut c, true, failure_text(result.error))
+        return
+    }
+    if item.kind == "details" {
+        let parsed: Option<protocol.DetailsResult> = try protocol.decode_details(result.data)
+        let .Some(values) = parsed else { finish_detail(mut p, mut c, true, "Invalid response"); return }
+        apply_details_reply(mut p, mut c, values)
+    } else if item.kind == "files" {
+        let parsed: Option<protocol.FilesResult> = try protocol.decode_files(result.data)
+        let .Some(values) = parsed else { finish_detail(mut p, mut c, true, "Invalid response"); return }
+        p.detail_files = values.files
+    } else if item.kind == "diff" {
+        let parsed: Option<protocol.DiffResult> = try protocol.decode_diff(result.data)
+        let .Some(values) = parsed else { finish_detail(mut p, mut c, true, "Invalid response"); return }
+        let .Ok(patch)=try Patch.parse("",false,move values.diff) else {
+            finish_detail(mut p,mut c,true,"Invalid response")
+            return
+        }
+        p.patch=patch
+    } else if item.kind == "threads" {
+        let parsed: Option<protocol.ThreadsResult> = try protocol.decode_threads(result.data)
+        let .Some(values) = parsed else { finish_detail(mut p, mut c, true, "Invalid response"); return }
+        apply_threads_reply(mut p, values)
+    }
+    finish_detail(mut p, mut c, false, "")
+}
+
+priv fn complete_action(mut p: PullRequests, mut c: Connection, action: PrActionPending, result: Receipt) {
+    p.action_kind = ""
+    p.revision += 1
+    let current_selection = selected_matches(p, action.project, action.number, action.source_id)
+    if !current_selection || p.selection!=action.selection {
+        // Never post the write half of an edit, or append feedback to
+        // another PR's draft, after the user has left this selection.
+        if action.kind!="edit_read" {let _=p.refresh_list(mut c)}
+        return
+    }
+    if action.kind == "edit_read" {
+        if !result.ok() {
+            p.action_error = failure_text(result.error)
+            p.revision += 1
+            return
+        }
+        let parsed: Option<protocol.DetailsResult> = try protocol.decode_details(result.data)
+        let .Some(values) = parsed else { p.action_error = "Invalid response"; p.revision += 1; return }
+        if !review_current(p,c) || !valid_detail_scope(p,values) {p.action_error="Invalid response";return}
+        if action.body_changed && values.details.body != action.expected_body {
+            p.action_error = "The description changed since you started editing. Reload and reapply your edit."
+            p.revision += 1
+            return
+        }
+        let title = if action.title_changed { action.title.clone() } else { values.details.title.clone() }
+        let body = if action.body_changed { action.body.clone() } else { values.details.body.clone() }
+        if title.trim().is_empty() { p.action_error = "Title is required"; p.revision += 1; return }
+        let payload: Option<str> = try protocol.edit_payload(action.source, action.location, action.number, title, body)
+        let .Some(body_text) = payload else { p.action_error = "Invalid edit"; p.revision += 1; return }
+        let ticket: Option<u64> = try c.call("forgeEditPr", body_text)
+        let .Some(token) = ticket else { p.action_error = "Permission denied"; p.revision += 1; return }
+        let next = action.clone()
+        next.kind = "edit_write"
+        next.token = token
+        next.final_title = title
+        next.final_body = body
+        p.action = .Some(next)
+        p.action_kind = "edit"
+        p.revision += 1
+        return
+    }
+    if !result.ok() {
+        let message = failure_text(result.error)
+        if action.kind == "close" || action.kind == "reopen" || action.kind == "draft" {
+            restore_pr(mut p, action.clone())
+        }
+        if action.kind == "merge" && !action.admin && bypass_message(result.error) {
+            let ready = p.readiness()
+            if ready.admin_merge && p.can_pin() && action.head==p.current_head() {
+                p.retry_head=action.head.clone()
+                p.retry_admin = true
+                p.retry_method = action.method.clone()
+            }
+        }
+        p.action_error = message
+        p.revision += 1
+        return
+    }
+    if action.kind == "merge" {
+        // An acknowledgement can also mean the forge queued a merge.
+        // Leave the observed state untouched until the owner reports it.
+        p.action_notice = "Merge requested. Refresh to check its progress."
+        let _ = p.reload_detail(mut c)
+        let _ = p.refresh_list(mut c)
+        return
+    }
+    if action.kind == "enqueue" {
+        patch_pr(mut p, action.clone(), "", -1, 1, false, true, "", "")
+        p.action_notice = "Added pull request #${action.number} to the merge queue."
+        let _ = p.reload_detail(mut c)
+        let _ = p.refresh_list(mut c)
+        return
+    }
+    if action.kind == "dequeue" {
+        patch_pr(mut p, action.clone(), "", -1, -1, true, false, "", "")
+        p.action_notice = "Removed pull request #${action.number} from the merge queue."
+        let _ = p.reload_detail(mut c)
+        let _ = p.refresh_list(mut c)
+        return
+    }
+    if action.kind == "close" {
+        let _ = p.refresh_list(mut c)
+        return
+    }
+    if action.kind == "reopen" {
+        let _ = p.refresh_list(mut c)
+        if current_selection { let _ = p.reload_detail(mut c) }
+        return
+    }
+    if action.kind == "draft" {
+        let _ = p.refresh_list(mut c)
+        if current_selection { let _ = p.reload_detail(mut c) }
+        return
+    }
+    if action.kind == "ready" {
+        patch_pr(mut p, action.clone(), "open", -1, -1, false, false, "", "")
+        let _ = p.refresh_list(mut c)
+        if current_selection { let _ = p.reload_detail(mut c) }
+        return
+    }
+    if action.kind == "update" {
+        p.action_notice = "Branch update requested."
+        let _ = p.refresh_list(mut c)
+        if current_selection { let _ = p.reload_detail(mut c) }
+        return
+    }
+    if action.kind == "edit_write" {
+        patch_pr(mut p, action.clone(), "", -1, -1, false, false, action.final_title.clone(), action.final_body.clone())
+        if selected_matches(p, action.project, action.number, action.source_id) {
+            if p.details is .Some(details) {
+                let copy = details.clone()
+                copy.title = action.final_title.clone()
+                copy.body = action.final_body.clone()
+                p.details = .Some(copy)
+            }
+        }
+        p.editing_title = false
+        p.editing_body = false
+        p.edit_title = ""
+        p.edit_body = ""
+        p.action_notice = "Pull request updated."
+        let _ = p.refresh_list(mut c)
+        if current_selection { let _ = p.reload_detail(mut c) }
+        return
+    }
+    if action.kind == "comment" {
+        let parsed = protocol.decode_comment(result.data)
+        let appended = false
+        if parsed is .Some(comment) && p.details is .Some(details) {
+            let copy = details.clone()
+            let exists = false
+            for item in copy.comments { if item.id == comment.id { exists = true } }
+            if !exists { copy.comments.push(comment) }
+            p.details = .Some(copy)
+            appended = true
+        }
+        p.comment_draft = ""
+        p.action_notice = "Comment posted."
+        if !appended && current_selection { let _ = p.reload_detail(mut c) }
+        return
+    }
+    if action.kind == "review" {
+        p.action_notice = if action.decision == "approve" { "Approved" }
+            else if action.decision == "request-changes" { "Changes requested" }
+            else { "Comment posted." }
+        p.review_open = false
+        p.review_body = ""
+        p.review_decision = "comment"
+        let _ = p.refresh_list(mut c)
+        if current_selection { let _ = p.reload_detail(mut c) }
+        return
+    }
+}

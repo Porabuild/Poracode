@@ -1,0 +1,292 @@
+namespace ui_app
+
+priv fn appearance_busy(s:Model) -> bool {
+    s.prefs.pending || !s.appearance.queue.is_empty()
+}
+
+priv fn upper_label(s:Model,label:str) -> str {
+    std.text.upper(s.catalog.text(label).to_owned())
+}
+
+priv fn section_heading(s:Model,mut v:ui.View<Msg>,key:str,label:str) {
+    let text=upper_label(s,label)
+    poraui.text(mut v,key,text,s.theme,poraui.Text {size:11.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill,line_height:16.0})
+}
+
+priv fn rgb_ink(c:protocol.Rgb) -> poraui.core.RgbaColor {
+    rgb_color(c)
+}
+
+pub fn theme_section(s:Model,mut v:ui.View<Msg>,width:f32) {
+    v.col("theme",ui.Box {gap:9.0}) { mut v =>
+        let t=page_theme(s)
+        let busy=appearance_busy(s)
+        section_heading(s,mut v,"heading","Theme")
+        let all:Vec<protocol.ThemeFile>=[]
+        for preset in s.appearance.presets {all.push(preset.clone())}
+        for custom in s.appearance.custom {all.push(custom.clone())}
+        let total=all.len()
+        let has_more=total>4
+        let hidden=if total>4 {total-4} else {0}
+        let visible:Vec<protocol.ThemeFile>=[]
+        if s.appearance.expanded || !has_more {
+            for item in all {visible.push(item.clone())}
+        } else {
+            let active_first=false
+            for i in 0..std.num.min(4u64,total) {
+                if all[i].id==s.appearance.preset {active_first=true}
+            }
+            if active_first || total<=4 {
+                for i in 0..std.num.min(4u64,total) {visible.push(all[i].clone())}
+            } else {
+                let active_index:Option<u64>=.None
+                for i in 0..total {if all[i].id==s.appearance.preset {active_index=.Some(i)}}
+                if active_index is .Some(index) {
+                    for i in 0..3 {if i<total {visible.push(all[i].clone())}}
+                    visible.push(all[index].clone())
+                } else {
+                    for i in 0..std.num.min(4u64,total) {visible.push(all[i].clone())}
+                }
+            }
+        }
+        let narrow=v.width()<640.0
+        let cols:u64=if narrow {2} else {4}
+        let gap=10.0f32
+        let cell_w=std.f32.max(80.0,(width-gap*(cols-1).to_f32())/cols.to_f32())
+        let cell_h:f32=if compact(s.surface,v.width()) {99.0} else {100.0}
+        let tracks:[ui.GridTrack;4]=[ui.GridTrack.fixed(cell_w),ui.GridTrack.fixed(cell_w),ui.GridTrack.fixed(cell_w),ui.GridTrack.fixed(cell_w)]
+        v.grid("grid",ui.Box {gap},tracks[0..cols]) { mut v =>
+            for i in 0..visible.len() {
+                v.col_ix(i,ui.Box {}) { mut v =>
+                    theme_card(s,mut v,visible[i],cell_w,cell_h)
+                }
+            }
+        }
+        let split=width < if s.appearance.active_custom().is_some() {676.0} else {460.0}
+        let phone=compact(s.surface,v.width())
+        let height:f32=if phone {44.0} else if split {36.0} else {32.0}
+        let area=if split {v.open_col("actions",ui.Box {gap:8.0})} else {v.open_row("actions",ui.Box {gap:8.0,align:.Center})}
+        if has_more {
+            let label=if s.appearance.expanded {s.catalog.text("Show less").to_owned()} else {"${s.catalog.text("Show more")} ($hidden)"}
+            let extent=std.f32.min(width,std.f32.max(131.0,advance(s,mut v,label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+48.0))
+            action(mut v,"more",label,label,t,ActionStyle {
+                width:extent,height,size:12.0,inset:9.0,gap:8.0,glyph:14.0,muted:true,
+                icon:.Some(if s.appearance.expanded {.ChevronUp} else {.ChevronDown})
+            },.Appearance(.Expand))
+        }
+        if !split {v.spacer("space",.Fill,.Hug)}
+        let style=ActionStyle {height,active:true,disabled:busy,size:12.0,radius:5.0,inset:10.0,center:true}
+        v.row("custom",ui.Box {w:.Hug,gap:8.0}) {mut v=>
+            let p=s.appearance_ui.css.view().paint
+            let base=if phone {phone_theme(s)} else {settings_controls(s)}
+            let fill=css_over(base.background,poraui.core.rgba32(p.button_bg))
+            let hover=css_over(base.background,poraui.core.rgba32(p.button_bg_hover))
+            let pressed=css_over(base.background,poraui.core.rgba32(p.button_bg_pressed))
+            let alpha=base.disabled_opacity.to_f64()
+            let scheme=poraui.theme.Theme {
+                default:if busy {control_tint(base.background,fill,alpha)} else {fill}
+                default_hover:.Some(hover),surface_secondary:pressed
+                muted:if busy {control_tint(base.background,base.foreground,alpha)} else {base.muted}
+                disabled_opacity:if busy {1.0} else {base.disabled_opacity},..base
+            }
+            let label=s.catalog.text("Create custom theme")
+            let name=s.catalog.text("Import theme")
+            let font=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM}
+            let lead=std.f32.max(145.0,advance(s,mut v,label,font)+24.0)
+            let tail=std.f32.max(100.0,advance(s,mut v,name,font)+24.0)
+            let extent=std.f32.min(1.0,(width-8.0)/(lead+tail))
+            action(mut v,"create",label,label,scheme,ActionStyle {width:lead*extent,..style},.Appearance(.Create))
+            action(mut v,"import",name,name,scheme,ActionStyle {width:tail*extent,..style},.Appearance(.Import))
+        }
+        if s.appearance.active_custom() is .Some(_) {
+            let active_id=s.appearance.preset.clone()
+            let edit=s.catalog.text("Edit theme")
+            let delete=s.catalog.text("Delete theme")
+            action(mut v,"edit",edit,edit,t,ActionStyle {width:if split {width} else {108.0},active:false,..style},.Appearance(.Edit))
+            action(mut v,"delete",delete,delete,t,ActionStyle {width:if split {width} else {124.0},active:false,..style},.Appearance(.DeleteOpen {id:active_id}))
+        }
+        v.end(area)
+        if s.appearance.import_error {
+            poraui.field_error(mut v,"import-error",s.catalog.text("Could not import this theme. Use a version 1 theme JSON file under 32 KB with a name and valid light and dark palettes."),t)
+        }
+    }
+}
+
+pub fn interface_section(s:Model,mut v:ui.View<Msg>,width:f32) {
+    let t=page_theme(s)
+    let busy=appearance_busy(s)
+    let remote=appearance_remote(s)
+    let dark=appearance_dark(s)
+    let phone=compact(s.surface,v.width())
+    let stack_rows=width<560.0
+    v.col("interface",ui.Box {gap:8.0,pad:ui.Insets {top:8.0}}) { mut v =>
+        section_heading(s,mut v,"heading","Interface")
+        content_group(s,mut v,"rows",ui.Box {w:.Fill}) { mut v =>
+            let vals:[str;3]=["standard","wide","full"]
+            let labels:[str;3]=[s.catalog.text("Standard").to_owned(),s.catalog.text("Wide").to_owned(),s.catalog.text("Full").to_owned()]
+            if stack_rows {
+                v.col("chat-width",ui.Box {pad:row_padding(s,true),gap:4.0}) { mut v =>
+                    row_title(s,mut v,"title",s.catalog.text("Chat width"),true)
+                    row_desc(s,mut v,"description",s.catalog.text("Maximum width of the chat and composer column."),true)
+                    appearance_segments(s,mut v,vals,labels,s.appearance.chat_width.clone(),busy,"width")
+                }
+            } else {
+                v.row("chat-width",ui.Box {pad:row_padding(s,false),gap:16.0,align:.Center}) { mut v =>
+                    v.col("copy",ui.Box {gap:2.0,w:.Fill}) { mut v =>
+                        row_title(s,mut v,"title",s.catalog.text("Chat width"),phone)
+                        row_desc(s,mut v,"description",s.catalog.text("Maximum width of the chat and composer column."),phone)
+                    }
+                    appearance_segments(s,mut v,vals,labels,s.appearance.chat_width.clone(),busy,"width")
+                }
+            }
+            let dvals:[str;3]=["compact","comfortable","spacious"]
+            let dlabels:[str;3]=[s.catalog.text("Compact").to_owned(),s.catalog.text("Comfortable").to_owned(),s.catalog.text("Spacious").to_owned()]
+            if stack_rows {
+                v.col("density",ui.Box {pad:row_padding(s,true),gap:4.0}) { mut v =>
+                    row_title(s,mut v,"title",s.catalog.text("UI density"),true)
+                    row_desc(s,mut v,"description",s.catalog.text("Adjust spacing across panels and settings without resizing text."),true)
+                    appearance_segments(s,mut v,dvals,dlabels,s.appearance.density.clone(),busy,"density")
+                }
+            } else {
+                v.row("density",ui.Box {pad:row_padding(s,false),gap:16.0,align:.Center}) { mut v =>
+                    v.col("copy",ui.Box {gap:2.0,w:.Fill}) { mut v =>
+                        row_title(s,mut v,"title",s.catalog.text("UI density"),phone)
+                        row_desc(s,mut v,"description",s.catalog.text("Adjust spacing across panels and settings without resizing text."),phone)
+                    }
+                    appearance_segments(s,mut v,dvals,dlabels,s.appearance.density.clone(),busy,"density")
+                }
+            }
+            if stack_rows {
+                v.col("contrast",ui.Box {pad:row_padding(s,true),gap:4.0}) { mut v =>
+                    row_title(s,mut v,"title",s.catalog.text("Contrast"),true)
+                    row_desc(s,mut v,"description",s.catalog.text("Adjust border and divider contrast across the interface."),true)
+                    contrast_control(s,mut v,t,busy)
+                }
+            } else {
+                v.row("contrast",ui.Box {pad:row_padding(s,false),gap:16.0,align:.Center}) { mut v =>
+                    v.col("copy",ui.Box {gap:2.0,w:.Fill}) { mut v =>
+                        row_title(s,mut v,"title",s.catalog.text("Contrast"),phone)
+                        row_desc(s,mut v,"description",s.catalog.text("Adjust border and divider contrast across the interface."),phone)
+                    }
+                    contrast_control(s,mut v,t,busy)
+                }
+            }
+            v.row("badges",ui.Box {pad:row_padding(s,phone),gap:16.0,align:.Center}) { mut v =>
+                v.col("copy",ui.Box {gap:2.0,w:.Fill}) { mut v =>
+                    row_title(s,mut v,"title",s.catalog.text("Colorful project badges"),phone)
+                    row_desc(s,mut v,"description",s.catalog.text("Tint default project badges instead of using neutral tiles."),phone)
+                }
+                app_switch(s, mut v,"toggle",s.catalog.text("Colorful project badges"),s.appearance.colorful_badges,t,poraui.Choice {compact:true,disabled:busy},
+                    .Appearance(.Badges {value:!s.appearance.colorful_badges}))
+            }
+            v.row("translucent",ui.Box {pad:row_padding(s,phone),gap:16.0,align:.Center}) { mut v =>
+                let desc=if remote {s.catalog.text("Translucent tint on the sidebar.")}
+                    else if s.platform=="darwin" {s.catalog.text("Frost the sidebar with macOS vibrancy.")}
+                    else {s.catalog.text("Frost the sidebar with system blur.")}
+                v.col("copy",ui.Box {gap:2.0,w:.Fill}) { mut v =>
+                    row_title(s,mut v,"title",s.catalog.text("Translucent sidebar"),phone)
+                    row_desc(s,mut v,"description",desc,phone)
+                }
+                app_switch(s, mut v,"toggle",s.catalog.text("Translucent sidebar"),s.appearance.translucent,t,poraui.Choice {compact:true,disabled:busy},
+                    .Appearance(.Translucent {value:!s.appearance.translucent}))
+            }
+            if !remote && s.native_material {
+                if stack_rows {
+                    v.col("frosting",ui.Box {pad:row_padding(s,true),gap:4.0}) { mut v =>
+                        let mode=if dark {"dark"} else {"light"}
+                        let description=s.catalog.text("Tint opacity over the {appearance}-mode sidebar blur.").to_owned().replace("{appearance}",mode)
+                        row_title(s,mut v,"title",s.catalog.text("Sidebar frosting"),true)
+                        row_desc(s,mut v,"description",description,true)
+                        frosting_control(s,mut v,t,busy,dark)
+                    }
+                } else {
+                    v.row("frosting",ui.Box {pad:row_padding(s,false),gap:16.0,align:.Center}) { mut v =>
+                        let mode=if dark {"dark"} else {"light"}
+                        let description=s.catalog.text("Tint opacity over the {appearance}-mode sidebar blur.").to_owned().replace("{appearance}",mode)
+                        v.col("copy",ui.Box {gap:2.0,w:.Fill}) { mut v =>
+                            row_title(s,mut v,"title",s.catalog.text("Sidebar frosting"),phone)
+                            row_desc(s,mut v,"description",description,phone)
+                        }
+                        frosting_control(s,mut v,t,busy,dark)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn contrast_control(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,busy:bool) {
+    v.col("control",ui.Box {w:.Fixed(220.0),gap:2.0,min_h:54.0}) { mut v =>
+        v.row("top",ui.Box {align:.Center,gap:6.0}) { mut v =>
+            v.spacer("lead",.Fill,.Hug)
+            poraui.text(mut v,"output","${s.appearance.contrast}%",t,poraui.Text {size:12.0,muted:true})
+            if s.appearance.contrast!=100 {
+                app_button(s,mut v,"reset",s.catalog.text("Reset contrast to default"),t,poraui.Button {
+                    variant:.Ghost,icon:.Some(.RotateCcw),icon_only:true,size:.Sm,disabled:busy
+                },.Appearance(.Contrast {value:100.0}))
+            } else {
+                v.spacer("reserve",.Fixed(28.0),.Hug)
+            }
+        }
+        poraui.slider(mut v,"slider",s.catalog.text("Contrast"),s.appearance.contrast.to_f32(),t,poraui.Slider {
+            min:80.0,max:140.0,step:10.0,width:220.0,disabled:busy,show_label:false
+        }) { value => .Appearance(.Contrast {value:value}) }
+    }
+}
+
+priv fn frosting_control(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,busy:bool,dark:bool) {
+    v.col("control",ui.Box {w:.Fixed(220.0),gap:2.0,min_h:54.0}) { mut v =>
+        let value=s.appearance.effective_tint(dark,s.platform).to_f32()
+        v.row("top",ui.Box {align:.Center,gap:6.0}) { mut v =>
+            v.spacer("lead",.Fill,.Hug)
+            poraui.text(mut v,"output","${s.appearance.effective_tint(dark,s.platform)}%",t,poraui.Text {size:12.0,muted:true})
+            if s.appearance.tint_for(dark) is .Some(_) {
+                app_button(s,mut v,"reset",s.catalog.text("Reset sidebar frosting to default"),t,poraui.Button {
+                    variant:.Ghost,icon:.Some(.RotateCcw),icon_only:true,size:.Sm,disabled:busy
+                },.Appearance(.ResetTint))
+            } else {
+                v.spacer("reserve",.Fixed(28.0),.Hug)
+            }
+        }
+        poraui.slider(mut v,"slider",s.catalog.text("Sidebar frosting"),value,t,poraui.Slider {
+            min:0.0,max:100.0,step:5.0,width:220.0,disabled:busy,show_label:false
+        }) { value => .Appearance(.Tint {value:value}) }
+    }
+}
+
+pub fn appearance_content(s:Model,mut v:ui.View<Msg>,width:f32) {
+    let t=page_theme(s)
+    let remote=appearance_remote(s)
+    let busy=appearance_busy(s)
+    let phone=compact(s.surface,v.width())
+    let customized=s.appearance.has_customizations(remote)
+    let gap:f32=if s.appearance.density=="compact" {14.0} else if s.appearance.density=="spacious" {28.0} else {20.0}
+    v.col("appearance",ui.Box {gap:if phone {0.0} else if customized {if v.width()<640.0 {24.0} else {20.0}} else {26.0}}) { mut v =>
+        if phone {
+            if customized {
+                v.row("header",ui.Box {justify:.End,gap:10.0,pad:ui.Insets {bottom:6.0}}) { mut v =>
+                    let label=s.catalog.text("Restore defaults")
+                    action(mut v,"restore",label,label,t,ActionStyle {
+                        width:std.f32.min(width,std.f32.max(139.0,advance(s,mut v,label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+44.0)),
+                        height:44.0,size:12.0,muted:true,icon:.Some(.RotateCcw),center:true
+                    },.Appearance(.Restore))
+                }
+            }
+        } else {
+            v.row("header",ui.Box {align:.Center,gap:10.0,pad:ui.Insets {bottom:4.0}}) { mut v =>
+                poraui.text(mut v,"title",s.catalog.text("Appearance"),t,poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill})
+                if customized {
+                    app_button(s,mut v,"restore",s.catalog.text("Restore defaults"),t,poraui.Button {
+                        variant:.Ghost,icon:.Some(.RotateCcw),size:.Sm,disabled:busy
+                    },.Appearance(.Restore))
+                }
+            }
+        }
+        v.col("sections",ui.Box {gap}) { mut v =>
+            color_scheme_section(s,mut v,width)
+            theme_section(s,mut v,width)
+            interface_section(s,mut v,width)
+            typography_section(s,mut v,width)
+        }
+    }
+}

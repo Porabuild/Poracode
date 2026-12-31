@@ -1,0 +1,67 @@
+namespace state
+
+pub fn Automations.start_new(mut a: Automations, draft: protocol.ScheduleDraft, initial_key: str) {
+    a.editing = true
+    a.form_id += 1
+    a.draft = draft.clone()
+    a.initial_key = initial_key.clone()
+    a.saving = false
+    a.error = ""
+    a.revision += 1
+}
+
+pub fn Automations.close_editor(mut a: Automations) {
+    a.editing = false
+    a.saving = false
+    a.initial_key = ""
+    a.draft = protocol.ScheduleDraft {}
+    a.revision += 1
+}
+
+pub fn Automations.update_draft(mut a: Automations, draft: protocol.ScheduleDraft) {
+    a.draft = draft.clone()
+    a.revision += 1
+}
+
+pub fn Automations.end_days(draft: protocol.ScheduleDraft, day: u64) -> Vec<u64> {
+    let out: Vec<u64> = draft.days.clone()
+    if draft.repeat_mode == "weekly" { out.clear(); out.push(day); return move out }
+    if out.contains(day) {
+        if out.len() > 1 {
+            let kept: Vec<u64> = []
+            for value in out { if value != day { kept.push(value) } }
+            return move kept
+        }
+        return move out
+    }
+    out.push(day)
+    out.sort()
+    move out
+}
+
+pub fn Automations.replace_task(mut a: Automations, next: protocol.ScheduledTask) {
+    for i in 0..a.schedules.len() {
+        if a.schedules[i].id == next.id {
+            let older = match std.text.cmp(a.schedules[i].updated_at, next.updated_at) {
+                .Greater => false
+                _ => true
+            }
+            if older { a.schedules[i] = next.clone() }
+            return
+        }
+    }
+    a.schedules.push(next.clone())
+}
+
+pub fn Automations.apply_tasks(mut a: Automations, mut s: Connection, tasks: Vec<protocol.ScheduledTask>, optimistic: bool) {
+    if a.host != s.host_id { return }
+    a.schedules = tasks.clone()
+    a.revision += 1
+    interrupt_snapshot(mut a,mut s,optimistic)
+}
+
+fn interrupt_snapshot(mut a:Automations,mut s:Connection,optimistic:bool) {
+    if a.snapshot_ticket==0 && a.inbox_ticket==0 {return}
+    abandon_snapshot(mut a,mut s)
+    if !optimistic {a.refresh_snapshot(mut s)}
+}

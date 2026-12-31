@@ -1,0 +1,129 @@
+namespace state
+
+pub struct ExperimentPr {
+    pub number: u64
+    pub label: str
+    pub tone: str
+    pub closed: bool
+}
+
+priv fn exp_parse_pr(text: str) -> Option<ExperimentPr> fails { std.json.Bad } {
+    if text.is_empty() || text == "null" { return .None }
+    let pr = std.json.Cursor.new(text)
+    let number = pr.field("number")?.as_u64()?
+    let state = pr.str_or("state", "open")?
+    let draft = pr.bool_or("isDraft", false)?
+    let checks = pr.str_or("checksStatus", "")?
+    let queued = pr.bool_or("isInMergeQueue", false)?
+    let closed = state == "closed" || state == "merged"
+    let label = if state == "draft" || draft { "Draft" }
+        else if state == "merged" { "Merged" }
+        else if state == "closed" { "Closed" }
+        else if queued { "Queued" }
+        else if checks == "FAILURE" { "Checks failed" }
+        else if checks == "PENDING" { "Checks pending" }
+        else if checks == "SUCCESS" { "Checks passed" }
+        else { "Open" }
+    let tone = if state == "merged" { "success" }
+        else if state == "draft" { "muted" }
+        else if state == "closed" { "danger" }
+        else if queued || checks == "PENDING" { "warning" }
+        else if checks == "FAILURE" { "danger" }
+        else { "success" }
+    .Some(ExperimentPr { number, label, tone, closed })
+}
+
+priv fn exp_raw_pr(raw: str) -> u64 {
+    if raw.is_empty() { return 0 }
+    let found = std.json.Cursor.new(raw).opt_field("prNumber") catch { std.json.Bad { .. } => return 0 }
+    if found is .Some(field) {
+        let parsed = field.as_u64() catch { std.json.Bad { .. } => return 0 }
+        return parsed
+    }
+    0
+}
+
+pub fn Connection.candidate_pr(s: Connection, thread_id: str) -> Option<ExperimentPr> {
+    if s.workspace.summaries.get_view(thread_id) is .Some(summary) {
+        let parsed = exp_parse_pr(summary.pr) catch { std.json.Bad { .. } => .None }
+        if parsed.is_some() { return parsed }
+    }
+    for row in s.workspace.threads {
+        if row.id != thread_id { continue }
+        let number = exp_raw_pr(row.raw)
+        if number == 0 { return .None }
+        return .Some(ExperimentPr { number, label: "Open", tone: "success", closed: false })
+    }
+    .None
+}
+
+pub fn Connection.candidate_active(s: Connection, thread_id: str) -> bool {
+    for row in s.workspace.threads {
+        if row.id != thread_id { continue }
+        return row.status == "launching" || row.status == "working" ||
+            row.status == "needs_approval" || row.status == "needs_reply"
+    }
+    false
+}
+
+// ── Judge configuration, labels and winner presentation ────────────────────
+
+pub struct ExperimentJudgeConfig {
+    pub agent_kind: str = ""
+    pub model: str = ""
+    pub effort: str = ""
+    pub fast: bool = false
+    pub mode: protocol.ExperimentJudgeMode = .Changes
+}
+
+pub struct ExperimentWinnerAssessment {
+    pub thread_id: str
+    pub label: str
+    pub details: str
+    pub solution_label: str
+    pub rationale: str
+}
+
+pub struct ExperimentWinnerView {
+    pub label: str
+    pub details: str
+    pub solution_label: str
+    pub rationale: str
+    pub assessments: Vec<ExperimentWinnerAssessment> = []
+}
+
+pub fn format_number(value: u64) -> str {
+    let digits = "$value"
+    let out = ""
+    let count = digits.len()
+    for i in 0..count {
+        if i > 0 && (count - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    move out
+}
+
+/// A catalog message whose first plural argument is `count`, in the plural
+/// forms of its own language. Other placeholders are left for the caller.
+pub fn plural_text(catalog: Catalog, msgid: str, count: u64) -> str {
+    let pattern = catalog.text(msgid).to_owned()
+    let out = ""
+    let from = 0u64
+    let start = 0u64
+    while start < pattern.len() {
+        if pattern.byte(start) != 123u8 { start += 1; continue }
+        let close = profile_matching_brace(pattern, start)
+        if close >= pattern.len() { break }
+        let inside = pattern[start + 1..close].clone()
+        let kind = inside.find(", plural,") ?? std.u64.MAX
+        if kind == std.u64.MAX { start = close + 1; continue }
+        let choices = inside[kind + 9..inside.len()].clone()
+        let forms = choices.replace("#", format_number(count))
+        out.push(pattern[0..start])
+        out.push(profile_plural_branch(forms, catalog.locale, count))
+        from = close + 1
+        break
+    }
+    out.push(pattern[from..pattern.len()])
+    move out
+}

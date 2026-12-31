@@ -1,0 +1,321 @@
+import { writeFile } from "node:fs/promises";
+
+// Capture the same interactive surface a user can reach. ui.web's semantics()
+// owns transparent DOM controls over the painted canvas, including dialogs.
+export async function captureControls(page, image, reference) {
+  const snapshot = await page.evaluate(async (react) => {
+    const isOnscreen = (rect) =>
+      rect.width > 0 &&
+      rect.height > 0 &&
+      rect.right > 0 &&
+      rect.bottom > 0 &&
+      rect.left < innerWidth &&
+      rect.top < innerHeight;
+    const rectOf = ({ x, y, width, height }) => ({ x, y, w: width, h: height });
+    const read = (t) => (t ?? "").trim().replace(/\s+/gu, " ");
+    const visible = (el) =>
+      !el.closest('[inert],[hidden],[aria-hidden="true"]') &&
+      el.checkVisibility({ opacityProperty: react, visibilityProperty: true });
+    const controls = [];
+    const raw = [];
+    // Use Chromium's layout clips. A fixed sheet can escape a clipped
+    // app root or a zero-height portal, while a transformed ancestor
+    // establishes a containing block and clips its fixed descendants.
+    const intersections = async (els) => {
+      if (!els.length) return new Map();
+      return new Promise((resolve) => {
+        const rects = new Map();
+        const observer = new IntersectionObserver((entries) => {
+          for (const entry of entries) rects.set(entry.target, entry.intersectionRect);
+          if (rects.size === els.length) {
+            observer.disconnect();
+            resolve(rects);
+          }
+        });
+        for (const el of els) observer.observe(el);
+      });
+    };
+    // NumberFlow paints digits in a shadow tree. Its formatted string is
+    // exposed by ElementInternals. Preserve the visible separators and signs.
+    const paintedText = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) return node.textContent;
+      if (!(node instanceof HTMLElement) || node.classList.contains("sr-only")) return "";
+      if (node.localName === "number-flow-react")
+        return node._internals?.ariaLabel ?? node.textContent;
+      if (!node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return "";
+      return Array.from(node.childNodes, paintedText).map(read).filter(Boolean).join(" ");
+    };
+    // A visible key cap can be deliberately hidden from assistive
+    // technology. Keep painted text intact and derive the fallback name
+    // independently, using only the text of accessible descendants.
+    const childName = (control) => {
+      if (!control.querySelector('[aria-hidden="true"]')) return "";
+      const nodes = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+      const words = [];
+      while (nodes.nextNode()) {
+        const node = nodes.currentNode;
+        if (node.parentElement.closest("input,textarea,select,script,style,svg")) continue;
+        if (visible(node.parentElement)) words.push(read(node.data));
+      }
+      return words.filter(Boolean).join(" ");
+    };
+    const scope = react ? [document.body] : document.querySelectorAll("#access, #access-overlay");
+    const elements = [
+      ...new Set(
+        Array.from(scope).flatMap((root) =>
+          Array.from(
+            root.querySelectorAll(
+              'button, input, select, textarea, a[href], [role], [contenteditable="true"]',
+            ),
+          ).filter((el) => isOnscreen(el.getBoundingClientRect()) && visible(el)),
+        ),
+      ),
+    ];
+    // A native input in an accessible 1px wrapper controls its visible
+    // HeroUI label or track. Use that surface for clipping and occlusion
+    // while keeping the original input geometry in the raw evidence.
+    const painted = new Map();
+    if (react)
+      for (const el of elements) {
+        if (!(el instanceof HTMLInputElement)) continue;
+        const wrapper = el.parentElement;
+        if (!wrapper || getComputedStyle(wrapper).clipPath !== "inset(50%)") continue;
+        const target =
+          el.role === "switch"
+            ? el.closest('label[data-slot="switch-content"]')
+            : el.type === "checkbox"
+              ? el.closest('label[data-slot="checkbox-content"]')
+              : el.type === "range"
+                ? el.closest('[data-slot="slider-track"]')
+                : null;
+        if (target && visible(target)) painted.set(el, target);
+      }
+    const clips = await intersections([...new Set([...elements, ...painted.values()])]);
+    // An opaque utility page can cover an entire mounted workspace.
+    // IntersectionObserver only reports clipping. Require the same opaque
+    // element ahead of the target at every sample and across its full bounds.
+    // Retain transparent, partially visible and non-hit-testable controls.
+    const opaque = new WeakMap();
+    const solid = (element) => {
+      if (opaque.has(element)) return opaque.get(element);
+      const style = getComputedStyle(element);
+      const color = style.backgroundColor;
+      let result =
+        /^(?:rgb|oklab|oklch|lab|lch|color)\(/u.test(color) &&
+        !color.includes("/") &&
+        style.clipPath === "none" &&
+        style.maskImage === "none" &&
+        style.mixBlendMode === "normal";
+      for (let node = element; result && node; node = node.parentElement) {
+        const layer = getComputedStyle(node);
+        result = layer.opacity === "1" && layer.filter === "none";
+      }
+      opaque.set(element, result);
+      return result;
+    };
+    const covered = (element, box) => {
+      const x = box.left + box.width / 2,
+        y = box.top + box.height / 2;
+      const stack = document.elementsFromPoint(x, y);
+      const index = stack.indexOf(element);
+      if (index < 1) return false;
+      for (const above of stack.slice(0, index)) {
+        if (element.contains(above) || above.contains(element) || !solid(above)) continue;
+        const bounds = above.getBoundingClientRect();
+        if (
+          bounds.left > box.left ||
+          bounds.right < box.right ||
+          bounds.top > box.top ||
+          bounds.bottom < box.bottom
+        )
+          continue;
+        const dx = Math.min(0.5, box.width / 4),
+          dy = Math.min(0.5, box.height / 4);
+        const points = [box.left + dx, x, box.right - dx].flatMap((cx) =>
+          [box.top + dy, y, box.bottom - dy].map((cy) => [cx, cy]),
+        );
+        if (
+          points.every(([cx, cy]) => {
+            const hits = document.elementsFromPoint(cx, cy);
+            const covering = hits.indexOf(above);
+            // Rounded buttons do not participate in hit testing in the
+            // corners of their own rectangle. The covering page must still
+            // be present there and precede the button wherever it is hit.
+            const target = hits.indexOf(element);
+            return covering >= 0 && (target < 0 || target > covering);
+          })
+        )
+          return true;
+      }
+      return false;
+    };
+    for (const el of elements) {
+      const rect = el.getBoundingClientRect();
+      if (!isOnscreen(rect) || !visible(el)) continue;
+      const role =
+        el.getAttribute("role") ??
+        {
+          BUTTON: "button",
+          INPUT: el.type === "range" ? "slider" : el.type === "checkbox" ? "checkbox" : "textbox",
+          SELECT: "combobox",
+          A: "link",
+        }[el.tagName] ??
+        "textbox";
+      if (
+        !/^(button|checkbox|textbox|combobox|link|option|menuitem|menuitemradio|menuitemcheckbox|radio|slider|separator|spinbutton|switch|tab|treeitem)$/u.test(
+          role,
+        )
+      )
+        continue;
+      // Static separators have no action. Split handles participate in Tab
+      // traversal and need both geometry and interaction coverage.
+      if (role === "separator" && (el.tabIndex < 0 || !el.hasAttribute("aria-valuenow"))) continue;
+      const unfiltered = role === "textbox" ? "" : read(el.innerText);
+      const screenOnly = el.querySelector(".sr-only");
+      const text =
+        role === "textbox"
+          ? ""
+          : screenOnly || el.querySelector("number-flow-react")
+            ? read(paintedText(el))
+            : unfiltered;
+      const ids = read(el.getAttribute("aria-labelledby")).split(" ");
+      const heading = ids.map((id) => document.getElementById(id)?.textContent).join(" ");
+      // Never capture field values, link targets, or hidden attributes.
+      const label =
+        (role === "slider" ? read(el.closest('[data-slot="slider"]')?.ariaLabel) : "") ||
+        read(heading) ||
+        read(el.ariaLabel) ||
+        (role === "checkbox" && painted.has(el) && read(paintedText(painted.get(el)))) ||
+        (text && childName(el)) ||
+        text ||
+        read(el.placeholder) ||
+        read(el.title);
+      raw.push({
+        role,
+        label: label || unfiltered,
+        text: screenOnly ? unfiltered : text,
+        ...rectOf(rect),
+      });
+      const target = painted.get(el) ?? el;
+      const box = clips.get(target);
+      if (!isOnscreen(box) || (react && covered(target, box))) continue;
+      // A HeroUI tooltip can contribute a second, nameless role=button
+      // around the same native button. Preserve it in the raw export.
+      const child =
+        el.tagName !== "BUTTON" && role === "button" && !label && el.querySelector("button");
+      if (child && visible(child)) {
+        const inner = child.getBoundingClientRect();
+        if (["x", "y", "width", "height"].every((key) => Math.abs(inner[key] - rect[key]) < 0.5))
+          continue;
+      }
+      controls.push({ role, label: label || unfiltered, text, ...rectOf(box) });
+    }
+    const layout = [];
+    if (react) {
+      const cursor = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while (cursor.nextNode()) {
+        const t = cursor.currentNode;
+        if (!read(t.data) || !visible(t.parentElement)) continue;
+        const range = document.createRange();
+        range.selectNodeContents(t);
+        const rect = range.getBoundingClientRect();
+        if (!isOnscreen(rect)) continue;
+        const style = getComputedStyle(t.parentElement);
+        layout.push({
+          text: read(t.data),
+          ...rectOf(rect),
+          font: style.font,
+          color: style.color,
+          lineHeight: style.lineHeight,
+          letterSpacing: style.letterSpacing,
+        });
+      }
+    }
+    return { controls, layout, raw };
+  }, reference);
+  await writeFile(
+    image.replace(/\.png$/u, ".json"),
+    JSON.stringify(snapshot.controls, null, 2) + "\n",
+  );
+  await writeFile(
+    image.replace(/\.png$/u, ".raw.json"),
+    JSON.stringify(snapshot.raw, null, 2) + "\n",
+  );
+  if (reference)
+    await writeFile(
+      image.replace(/\.png$/u, ".layout.json"),
+      JSON.stringify(snapshot.layout, null, 2) + "\n",
+    );
+}
+
+// A background pane can expose a button called Terminal, Git or Search
+// even while the settings layer prevents the user from clicking it.
+export function settingsDestination(page, label, compact) {
+  const menu = compact
+    ? page.locator(".m-settings-group .m-more-list")
+    : page.locator('div:has(> div > label[data-poracode-find-scope="settings"])');
+  return menu
+    .getByText(label, { exact: true })
+    .or(menu.getByRole("button", { name: label, exact: true }))
+    .filter({ visible: true })
+    .first();
+}
+
+// A long comparison can cross the host quota window and reconnect. Wait
+// for the reference's transient connection and dev-only updater messages
+// again at shutter time. Other notifications remain part of the evidence.
+export async function settleReference(page) {
+  const ambient = page.locator(".lc-toast").filter({
+    has: page.getByText(
+      /^(?:Connected|Update error: Update checks are not available in development mode\.)$/u,
+    ),
+  });
+  await ambient.first().waitFor({ state: "hidden", timeout: 7000 });
+}
+
+export async function reachSettingsDestination(page, destination, viewport) {
+  const compact = viewport.width < 768;
+  if (!compact) {
+    // Only visible Blood controls enter the semantic tree. Reach
+    // lower sections through the real scrolling sidebar.
+    await page
+      .getByRole("textbox", { name: "Search settings", exact: true })
+      .waitFor({ timeout: 7000 });
+  }
+  if (await destination.isVisible()) return;
+  await page.mouse.move(compact ? viewport.width * 0.6 : 120, viewport.height * 0.7);
+  // A reused client can still be scrolled to the bottom of the previous
+  // Settings visit. The canvas only projects visible controls. Walk from
+  // the top, with overlap between viewport stops, until the end of the rail.
+  async function scroll(delta) {
+    await page.mouse.wheel(0, delta);
+    return page.evaluate(
+      async (width) => {
+        let previous,
+          unchanged = 0;
+        for (let frame = 0; frame < 60; frame++) {
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          const visible = [];
+          for (const node of document.querySelectorAll("button,[role=button]")) {
+            const box = node.getBoundingClientRect();
+            if (!box.height || box.x >= width || box.bottom <= 0 || box.y >= innerHeight) continue;
+            visible.push([node.ariaLabel, Math.round(box.y), Math.round(box.height)]);
+          }
+          const current = JSON.stringify(visible);
+          unchanged = current === previous ? unchanged + 1 : 0;
+          previous = current;
+          if (unchanged >= 3) return current;
+        }
+        throw Error("Settings controls did not settle after scrolling");
+      },
+      compact ? viewport.width : Math.min(350, viewport.width / 2),
+    );
+  }
+  const prior = await scroll(-10000);
+  const seen = new Set([prior]);
+  while (!(await destination.isVisible())) {
+    const next = await scroll(Math.max(100, viewport.height * 0.52));
+    if (seen.has(next)) break;
+    seen.add(next);
+  }
+}

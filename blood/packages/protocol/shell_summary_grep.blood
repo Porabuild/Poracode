@@ -1,0 +1,141 @@
+namespace protocol
+
+priv fn ss_grep_like_executable(name: str) -> bool {
+    match name {
+        "rg" | "ripgrep" | "grep" | "egrep" | "fgrep" | "ggrep" | "rgrep" => true
+        _ => false
+    }
+}
+
+priv fn ss_ripgrep_executable(name: str) -> bool {
+    name == "rg" || name == "ripgrep"
+}
+
+priv fn ss_ripgrep_value_option(word: str) -> bool {
+    match word {
+        "-A" | "-B" | "-C" | "-m" | "-j" | "-M" | "-t" | "-T" | "-g" | "-E" | "-d" | "-r" |
+        "--context" | "--after-context" | "--before-context" | "--max-count" | "--threads" |
+        "--max-columns" | "--type" | "--type-not" | "--glob" | "--iglob" | "--encoding" |
+        "--max-depth" | "--max-filesize" | "--sort" | "--sortr" | "--color" | "--colors" |
+        "--context-separator" | "--field-match-separator" | "--path-separator" | "--replace" |
+        "--pre" | "--pre-glob" | "--type-add" | "--ignore-file" | "--engine" => true
+        _ => false
+    }
+}
+
+priv fn ss_grep_value_option(word: str) -> bool {
+    match word {
+        "-A" | "-B" | "-C" | "-m" | "-d" | "-D" | "--context" | "--after-context" |
+        "--before-context" | "--max-count" | "--include" | "--exclude" | "--exclude-dir" |
+        "--label" | "--directories" | "--devices" | "--color" => true
+        _ => false
+    }
+}
+
+priv fn ss_grep_option_consumes_value(word: str, executable: str) -> bool {
+    if word.starts_with("--") && word.contains("=") { return false }
+    if ss_ripgrep_executable(executable) { return ss_ripgrep_value_option(word) }
+    ss_grep_value_option(word)
+}
+
+priv struct SsGrepArgs {
+    patterns: Vec<str> = []
+    paths: Vec<str> = []
+}
+
+priv fn ss_grep_collect(words: Vec<str>, executable: str) -> SsGrepArgs {
+    let patterns: Vec<str> = []
+    let paths: Vec<str> = []
+    let i = 1u64
+    while i < words.len() {
+        let word = words[i]
+        if word == "--" {
+            if patterns.is_empty() {
+                let next = i + 1
+                if next < words.len() && !words[next].is_empty() {
+                    patterns.push(words[next].clone())
+                }
+            } else {
+                for j in i + 1..words.len() {
+                    paths.push(words[j].clone())
+                }
+            }
+            break
+        }
+        if word == "-e" || word == "--regexp" || word == "-f" || word == "--file" {
+            let next = i + 1
+            if next < words.len() && !words[next].is_empty() {
+                patterns.push(words[next].clone())
+            }
+            i += 2
+            continue
+        }
+        if word.starts_with("--regexp=") {
+            patterns.push(word[9..word.len()].clone())
+            i += 1
+            continue
+        }
+        if word.starts_with("--file=") {
+            patterns.push(word[7..word.len()].clone())
+            i += 1
+            continue
+        }
+        if ss_grep_option_consumes_value(word, executable) {
+            i += 2
+            continue
+        }
+        if word.starts_with("-") {
+            i += 1
+            continue
+        }
+        if patterns.is_empty() {
+            patterns.push(word.clone())
+        } else {
+            paths.push(word.clone())
+        }
+        i += 1
+    }
+    SsGrepArgs { patterns, paths }
+}
+
+priv fn ss_all_lines_regex(pattern: str) -> bool {
+    let i = 0u64
+    while i < pattern.len() && pattern.byte(i) == 39 { i += 1 }
+    pattern[i..pattern.len()] == "^"
+}
+
+/// Recognize an all-lines regex window such as `rg -n '^' file | Select-Object`.
+pub fn shell_summary_parse_grep_file_view(command: str) -> Option<ShellSummaryFileView> {
+    let parts = shell_summary_split_ps_pipeline(command)
+    let first = if parts.is_empty() { command } else { parts[0] }
+    let words = shell_summary_split_ps_words(first)
+    let executable = if words.is_empty() { "" } else { ss_executable(words[0]) }
+    if executable.is_empty() || !ss_grep_like_executable(executable) { return .None }
+    let args = ss_grep_collect(words, executable)
+    if args.patterns.is_empty() { return .None }
+    let pattern = args.patterns[0]
+    if !ss_all_lines_regex(pattern) || args.paths.len() != 1 { return .None }
+    let path = args.paths[0].clone()
+
+    let lines: Option<str> = .None
+    for index in 1..parts.len() {
+        let part_words = shell_summary_split_ps_words(parts[index])
+        if shell_summary_parse_select_object_line_window(part_words) is .Some(window) {
+            if lines.is_none() && !window.is_empty() { lines = .Some(window) }
+        }
+    }
+    .Some(ShellSummaryFileView { path, lines, aggregate_label: .None })
+}
+
+/// Recognize grep/ripgrep style searches and return ordered patterns and scopes.
+pub fn shell_summary_parse_grep_search(command: str) -> Option<ShellSummaryGrepSearch> {
+    let parts = shell_summary_split_shell_pipeline(command)
+    let first = if parts.is_empty() { command } else { parts[0] }
+    let words = shell_summary_split_shell_words(first)
+    if words.len() < 2 { return .None }
+    let executable = ss_executable(words[0])
+    if executable.is_empty() || !ss_grep_like_executable(executable) { return .None }
+    let args = ss_grep_collect(words, executable)
+    if args.patterns.is_empty() { return .None }
+    .Some(ShellSummaryGrepSearch { patterns: args.patterns, scopes: args.paths })
+}

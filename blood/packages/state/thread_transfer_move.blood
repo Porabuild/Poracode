@@ -1,0 +1,444 @@
+// Portable move controller for `moveThreadToHost`. Requests are issued
+// through real `Connection.request_json` receipts scoped to the selected
+// source and target authorities; raw package uploads and local client
+// operations (adopt, open, archive, continue, focus) are emitted as
+// documented client commands for the parent shell. No broker code runs and
+// neither host's authoritative data is mutated by the client.
+namespace state
+
+@derive(Copy, Eq)
+pub enum ThreadTransferProgressPhase { Stopping, Packaging, Transferring, Restoring, Finishing }
+
+@derive(Copy)
+pub struct ThreadTransferProgress {
+    pub phase: ThreadTransferProgressPhase = .Packaging
+    pub transferred: u64 = 0
+    pub total: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum ThreadTransferMoveStage {
+    Idle, StoppingDescribe, StoppingInterrupt, StoppingSettle, Planning, Exporting,
+    Reading, Uploading, Committing, FinishingDescribe, Adopting, AwaitingAdopt,
+    AwaitingContinue, Done, Failed
+}
+
+@derive(Copy, Eq)
+pub enum ThreadTransferClientCommandKind {
+    UploadChunk, AdoptThread, OpenThread, ArchiveSource, SubmitPrompt, FocusComposer
+}
+
+/// One client-side action emitted for the parent shell. `UploadChunk` carries
+/// the exact raw-upload path, query, offset, total, digest and package bytes;
+/// the parent executes it against the target transport and reports the
+/// received byte count. `AdoptThread` carries the host-confirmed row; the
+/// parent installs it and reports the local view id. The remaining commands
+/// are fire-and-forget navigation/store actions.
+pub struct ThreadTransferClientCommand {
+    pub id: u64 = 0
+    pub kind: ThreadTransferClientCommandKind = .UploadChunk
+    pub transfer_id: str = ""
+    pub thread_id: str = ""
+    pub source_thread_id: str = ""
+    pub target_label: str = ""
+    pub branch: str = ""
+    pub branch_renamed: bool = false
+    pub prompt: str = ""
+    pub automatic_prompt: bool = false
+    pub reopen_runtime: bool = false
+    pub offset: u64 = 0
+    pub total: u64 = 0
+    pub sha256: str = ""
+    pub path: str = ""
+    pub data: Vec<u8> = []
+    pub raw: str = ""
+}
+
+pub struct ThreadTransferMoveOutcome {
+    pub thread_id: str = ""
+    pub thread_raw: str = ""
+    pub target_label: str = ""
+    pub branch: str = ""
+    pub branch_renamed: bool = false
+    pub continue_failed: bool = false
+    pub adopted: bool = false
+    pub source_archived: bool = false
+    pub replayed: bool = false
+}
+
+pub struct ThreadTransferMoveInput {
+    pub store_thread_id: str = ""
+    pub source_thread_id: str = ""
+    pub source_host: ThreadTransferHostView = ThreadTransferHostView {}
+    pub target_host: ThreadTransferHostView = ThreadTransferHostView {}
+    pub target_project_id: str = ""
+    pub target_label: str = ""
+    pub transfer_id: str = ""
+    pub target_thread_id: str = ""
+    pub broker_ids: bool = false
+    pub continue_prompt: str = ""
+    pub stop_first: bool = false
+    pub agent_kind: str = ""
+    pub agent_config: str = ""
+    pub without_navigation: bool = false
+}
+
+pub struct ThreadTransferMoveState {
+    pub stage: ThreadTransferMoveStage = .Idle
+    pub revision: u64 = 0
+    pub input: ThreadTransferMoveInput = ThreadTransferMoveInput {}
+    pub source_authority: ThreadTransferAuthority = ThreadTransferAuthority {}
+    pub target_authority: ThreadTransferAuthority = ThreadTransferAuthority {}
+    pub transfer_id: str = ""
+    pub target_thread_id: str = ""
+    pub target_label: str = ""
+    pub token: u64 = 0
+    pub interrupted: bool = false
+    pub preserve_import: bool = false
+    pub stop_deadline_ms: u64 = 0
+    pub settle_wait_until: u64 = 0
+    pub plan_haves: Vec<str> = []
+    pub export: protocol.ThreadTransferExport = protocol.ThreadTransferExport {}
+    pub offset: u64 = 0
+    priv chunk_count:u64=0
+    pub upload_command_id: u64 = 0
+    pub upload_result_ready: bool = false
+    pub upload_ok: bool = false
+    pub upload_received: u64 = 0
+    pub upload_reason: str = ""
+    pub commit_body: str = ""
+    pub commit_retried: bool = false
+    pub committed: protocol.ThreadTransferCommit = protocol.ThreadTransferCommit {}
+    pub adopt_command_id: u64 = 0
+    pub adoption_ready: bool = false
+    pub moved_thread_id: str = ""
+    pub continue_command_id: u64 = 0
+    pub continue_ready: bool = false
+    pub continue_ok: bool = false
+    pub source_archived: bool = false
+    pub outcome: Option<ThreadTransferMoveOutcome> = .None
+    pub error_code: str = ""
+    pub error: str = ""
+    pub progress: Vec<ThreadTransferProgress> = []
+    pub commands: Vec<ThreadTransferClientCommand> = []
+    pub next_command_id: u64 = 0
+}
+
+pub fn ThreadTransferMoveState.new() -> ThreadTransferMoveState { ThreadTransferMoveState {} }
+
+priv fn thread_transfer_priv_mint_id(c: Connection, tag: str) -> Option<str> {
+    let raw = c.identity(tag)
+    if raw.is_empty() { return .None }
+    let buf = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let ch = raw.byte(i)
+        let allowed = (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) ||
+            (ch >= 97 && ch <= 122) || ch == 45
+        if i == 0 && !((ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)) {
+            buf.push_byte(116)
+        }
+        buf.push_byte(if allowed { ch } else { 45 })
+    }
+    let cleaned = buf.to_str() catch { std.Malformed { .. } => return .None }
+    let sized = if cleaned.len() < 8 {
+        let out = cleaned.clone()
+        out.push("-0000")
+        move out
+    } else { cleaned.clone() }
+    let clipped = if sized.len() > 64 { sized[0..64].clone() } else { sized }
+    if !protocol.thread_transfer_valid_id(clipped) { return .None }
+    .Some(move clipped)
+}
+
+/// A client-minted transfer id derived from the live connection identity.
+pub fn thread_transfer_minted_transfer_id(c: Connection) -> Option<str> {
+    thread_transfer_priv_mint_id(c, "transfer")
+}
+
+/// Normalize a caller-provided or minted id to the closed transfer id format.
+pub fn thread_transfer_normalize_id(raw: str) -> Option<str> {
+    if raw.is_empty() { return .None }
+    let buf = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..std.num.min(raw.len(), 64u64) {
+        let ch = raw.byte(i)
+        let alpha = (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) ||
+            (ch >= 97 && ch <= 122)
+        let allowed = alpha || ch == 45
+        if i == 0 && !alpha { buf.push_byte(116) }
+        buf.push_byte(if allowed { ch } else { 45 })
+    }
+    let cleaned = buf.to_str() catch { std.Malformed { .. } => return .None }
+    let sized = if cleaned.len() < 8 {
+        let out = cleaned.clone()
+        out.push("-0000")
+        move out
+    } else { cleaned.clone() }
+    let clipped = if sized.len() > 64 { sized[0..64].clone() } else { sized }
+    if !protocol.thread_transfer_valid_id(clipped) { return .None }
+    .Some(move clipped)
+}
+
+fn thread_transfer_move_push_progress(
+    mut m: ThreadTransferMoveState,
+    phase: ThreadTransferProgressPhase,
+    transferred: u64,
+    total: u64,
+) {
+    m.progress.push(ThreadTransferProgress { phase, transferred, total })
+}
+
+pub fn ThreadTransferMoveState.take_progress(mut m: ThreadTransferMoveState) -> Vec<ThreadTransferProgress> {
+    std.mem.replace(mut m.progress, Vec.new<ThreadTransferProgress>())
+}
+
+pub fn ThreadTransferMoveState.take_command(mut m: ThreadTransferMoveState) -> Option<ThreadTransferClientCommand> {
+    if m.commands.is_empty() { return .None }
+    m.commands.try_remove(0)
+}
+
+pub fn ThreadTransferMoveState.busy(m: ThreadTransferMoveState) -> bool {
+    m.stage != .Idle && m.stage != .Done && m.stage != .Failed
+}
+
+fn thread_transfer_move_push_command(
+    mut m: ThreadTransferMoveState,
+    move command: ThreadTransferClientCommand,
+) -> u64 {
+    m.next_command_id += 1
+    let id = m.next_command_id
+    command.id=id
+    m.commands.push(move command)
+    m.revision += 1
+    id
+}
+
+fn thread_transfer_move_finish_fail(
+    mut m: ThreadTransferMoveState,
+    code: str,
+    message: str,
+) {
+    m.stage = .Failed
+    m.commands.retain {command=>command.kind!=.UploadChunk}
+    m.chunk_count=0
+    m.upload_command_id=0
+    m.error_code = code.clone()
+    m.error = message.clone()
+    m.outcome = .None
+    m.token = 0
+    m.revision += 1
+}
+
+priv fn thread_transfer_move_send_cleanup(
+    mut c: Connection,
+    authority: ThreadTransferAuthority,
+    body: str,
+) {
+    if body.is_empty() || !thread_transfer_authority_matches(authority, c) { return }
+    let ticket: Option<u64> = try c.request_json("thread-transfer-command", Command { body: body.clone() })
+    let .Some(value) = ticket else { return }
+    c.release_read(value)
+}
+
+fn thread_transfer_move_release_source(
+    mut m: ThreadTransferMoveState,
+    mut source: Connection,
+) {
+    let body = protocol.thread_transfer_command_release(m.transfer_id)
+    let .Some(command) = body else { return }
+    thread_transfer_move_send_cleanup(mut source, m.source_authority, command)
+}
+
+priv fn thread_transfer_move_abort_target(
+    mut m: ThreadTransferMoveState,
+    mut target: Connection,
+) {
+    let body = protocol.thread_transfer_command_abort(m.transfer_id)
+    let .Some(command) = body else { return }
+    thread_transfer_move_send_cleanup(mut target, m.target_authority, command)
+}
+
+fn thread_transfer_move_fail_raw(
+    mut m: ThreadTransferMoveState,
+    code: str,
+    message: str,
+) {
+    let safe = protocol.thread_transfer_safe_reason(code, message)
+    if m.interrupted {
+        thread_transfer_move_finish_fail(mut m, "stopped_move_failed",
+            thread_transfer_stopped_failure_message(safe))
+    } else {
+        thread_transfer_move_finish_fail(mut m, code, safe)
+    }
+}
+
+fn thread_transfer_move_fail_protected(
+    mut m: ThreadTransferMoveState,
+    mut source: Connection,
+    mut target: Connection,
+    code: str,
+    message: str,
+) {
+    if !m.preserve_import && thread_transfer_authority_matches(m.target_authority, target) {
+        thread_transfer_move_abort_target(mut m, mut target)
+    }
+    if thread_transfer_authority_matches(m.source_authority, source) {
+        thread_transfer_move_release_source(mut m, mut source)
+    }
+    let safe = protocol.thread_transfer_safe_reason(code, message)
+    if m.interrupted {
+        thread_transfer_move_finish_fail(mut m, "stopped_move_failed",
+            thread_transfer_stopped_failure_message(safe))
+    } else {
+        thread_transfer_move_finish_fail(mut m, code, safe)
+    }
+}
+
+pub fn ThreadTransferMoveState.finish_failure(mut m: ThreadTransferMoveState, code: str, message: str) {
+    thread_transfer_move_finish_fail(mut m, code, message)
+}
+
+/// Cancel an active move: release any in-flight receipt token on its owning
+/// authority, run cleanup/abort before commit (respecting `preserve_import`),
+/// and transition to `.Failed` without disturbing an already committed import.
+pub fn ThreadTransferMoveState.cancel(
+    mut m: ThreadTransferMoveState,
+    mut source: Connection,
+    mut target: Connection,
+) {
+    if !m.busy() { return }
+    let stage = m.stage
+    let token = m.token
+    if token != 0 {
+        match stage {
+            .Planning | .Uploading | .Committing => {
+                if thread_transfer_authority_matches(m.target_authority, target) {
+                    target.release_read(token)
+                }
+            }
+            .StoppingDescribe | .StoppingInterrupt | .StoppingSettle |
+            .Exporting | .Reading | .FinishingDescribe => {
+                if thread_transfer_authority_matches(m.source_authority, source) {
+                    source.release_read(token)
+                }
+            }
+            _ => ()
+        }
+        m.token = 0
+    }
+    match stage {
+        .Exporting | .Reading | .Uploading | .Committing => {
+            thread_transfer_move_fail_protected(mut m, mut source, mut target, "cancelled", "Transfer cancelled.")
+        }
+        _ => {
+            thread_transfer_move_fail_raw(mut m, "cancelled", "Transfer cancelled.")
+        }
+    }
+}
+
+/// Start one move. Requires live selected authorities, matching host views,
+/// command scope on both hosts, valid ids and explicit stop consent for busy
+/// sources. No command is issued when validation fails.
+pub fn ThreadTransferMoveState.begin(
+    mut m: ThreadTransferMoveState,
+    mut source: Connection,
+    mut target: Connection,
+    input: ThreadTransferMoveInput,
+) -> bool {
+    if m.busy() { return false }
+    let prior=m.next_command_id
+    m = ThreadTransferMoveState { input: input.clone(),next_command_id:prior }
+    m.source_authority = thread_transfer_authority_capture(source)
+    m.target_authority = thread_transfer_authority_capture(target)
+    if !thread_transfer_authority_ready(source) || !thread_transfer_authority_ready(target) ||
+        source.phase != .Live || target.phase != .Live ||
+        input.source_host.host_id.is_empty() || input.target_host.host_id.is_empty() ||
+        input.source_host.host_id != source.host_id ||
+        input.target_host.host_id != target.host_id ||
+        input.source_thread_id.is_empty() || input.target_project_id.is_empty() ||
+        input.store_thread_id.is_empty() {
+        thread_transfer_move_fail_raw(mut m, "unavailable", THREAD_TRANSFER_MSG_UNAVAILABLE)
+        return false
+    }
+    if !source.permits("thread-transfer-command") || !target.permits("thread-transfer-command") {
+        thread_transfer_move_fail_raw(mut m, "permission_denied", THREAD_TRANSFER_MSG_PERMISSION_DENIED)
+        return false
+    }
+    let transfer_id = if input.transfer_id.is_empty() {
+        if input.broker_ids { thread_transfer_move_fail_raw(mut m, "invalid", "Invalid transfer identities."); return false }
+        thread_transfer_minted_transfer_id(source) ?? ""
+    } else { input.transfer_id.clone() }
+    let target_thread_id = if input.target_thread_id.is_empty() {
+        if input.broker_ids { thread_transfer_move_fail_raw(mut m, "invalid", "Invalid transfer identities."); return false }
+        thread_transfer_priv_mint_id(target, "thread") ?? ""
+    } else { input.target_thread_id.clone() }
+    if !protocol.thread_transfer_valid_id(transfer_id) || target_thread_id.is_empty() ||
+        input.target_thread_id.len() > 1024 || transfer_id.is_empty() {
+        thread_transfer_move_fail_raw(mut m, "invalid", "Invalid transfer identities.")
+        return false
+    }
+    m.transfer_id = move transfer_id
+    m.target_thread_id = move target_thread_id
+    m.target_label = if input.target_label.is_empty() {
+        if input.target_host.label.is_empty() { input.target_host.host_id.clone() } else { input.target_host.label.clone() }
+    } else { input.target_label.clone() }
+    m.revision += 1
+    if input.stop_first {
+        thread_transfer_move_push_progress(mut m, .Stopping, 0, 0)
+        m.stage = .StoppingDescribe
+    } else {
+        m.stage = .Planning
+    }
+    true
+}
+
+fn thread_transfer_move_source_ready(
+    m: ThreadTransferMoveState,
+    source: Connection,
+    target: Connection,
+    operation: str,
+) -> bool {
+    thread_transfer_authority_live(m.source_authority, source) &&
+        thread_transfer_authority_live(m.target_authority, target) && source.permits(operation)
+}
+
+fn thread_transfer_move_target_ready(
+    m: ThreadTransferMoveState,
+    source: Connection,
+    target: Connection,
+    operation: str,
+) -> bool {
+    thread_transfer_authority_live(m.source_authority, source) &&
+        thread_transfer_authority_live(m.target_authority, target) && target.permits(operation)
+}
+
+fn thread_transfer_move_issue_source_command(
+    mut source: Connection,
+    body: str,
+) -> Option<u64> {
+    let ticket: Option<u64> = try source.request_json("thread-transfer-command", Command { body: body.clone() })
+    ticket
+}
+
+fn thread_transfer_move_issue_target_command(
+    mut target: Connection,
+    body: str,
+) -> Option<u64> {
+    let ticket: Option<u64> = try target.request_json("thread-transfer-command", Command { body: body.clone() })
+    ticket
+}
+
+fn thread_transfer_move_finish_success(mut m: ThreadTransferMoveState) {
+    let choice = thread_transfer_continue_choice(m.input.continue_prompt, m.interrupted)
+    let continue_failed = if choice.prompt.is_empty() { false } else { !m.continue_ok }
+    let outcome = ThreadTransferMoveOutcome {
+        thread_id: m.moved_thread_id.clone(), thread_raw: m.committed.thread_raw.clone(),
+        target_label: m.target_label.clone(), branch: m.committed.branch.clone(),
+        branch_renamed: m.committed.branch_renamed, continue_failed,
+        adopted: !m.moved_thread_id.is_empty(), source_archived: m.source_archived,
+        replayed: m.committed.replayed
+    }
+    m.outcome = .Some(move outcome)
+    m.stage = .Done
+    m.token = 0
+    m.revision += 1
+}

@@ -1,0 +1,222 @@
+namespace state
+
+test "keeps one thread per review, releasing it when the selection moves and reusing it on return" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let id = pr_ask_test_launch_ok(mut s, mut c, "About 42")?
+    assert pr_ask_thread_hidden(s, id)
+    pr_ask_sync(mut s, c, .Some(pr_ask_test_scope43()), .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+    assert s.thread_id.is_empty() && !s.open
+    assert !pr_ask_thread_hidden(s, id)
+    assert s.book.threads.len() == 1
+    pr_ask_test_sync42(mut s, c)
+    assert s.thread_id == id && pr_ask_thread_hidden(s, id)
+    let action = pr_ask_send(mut s, mut c, "Back again", .None)
+    assert action.started
+    let .Some(follow) = c.take() else { assert false; return }
+    assert follow.operation == "thread-send" && follow.path == "/api/threads/$id/send"
+    assert c.accept(follow, 200, "{\"ok\":true}", "")
+    assert pr_ask_update(mut s, mut c)
+    pr_ask_sync(mut s, c, .Some(pr_ask_test_scope43()), .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+    let about43 = pr_ask_send(mut s, mut c, "About 43", .None)
+    assert about43.started
+    let .Some(start) = c.take() else { assert false; return }
+    assert protocol.call_name(start.body)? == "startThread"
+    let payload = std.json.Cursor.new(pr_ask_test_payload(start)?)
+    let second_id = payload.field("threadId")?.as_str()?
+    assert second_id != id
+    let .Some(row) = pr_ask_book_thread(s.book, second_id) else { assert false; return }
+    assert row.title == "PR #43"
+    pr_ask_test_mark_idle(mut s, second_id)
+    assert c.accept(start, 200, "{\"result\":{\"threadId\":${std.json.encode(second_id)}}}", "")
+    assert pr_ask_update(mut s, mut c)
+}
+
+test "releases the thread when the overlay closes" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let id = pr_ask_test_launch_ok(mut s, mut c, "Hello")?
+    assert pr_ask_thread_hidden(s, id)
+    pr_ask_close_overlay(mut s, mut c)
+    assert !pr_ask_thread_hidden(s, id)
+    assert pr_ask_hidden_threads(s).is_empty()
+}
+
+test "starts a fresh thread when the user deleted the chat thread" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let id = pr_ask_test_launch_ok(mut s, mut c, "First")?
+    assert pr_ask_book_remove(mut s.book, id)
+    pr_ask_test_sync42(mut s, c)
+    assert s.thread_id.is_empty()
+    assert !pr_ask_thread_hidden(s, id)
+    let action = pr_ask_send(mut s, mut c, "Again", .None)
+    assert action.started
+    let .Some(req) = c.take() else { assert false; return }
+    let payload = std.json.Cursor.new(pr_ask_test_payload(req)?)
+    let next_id = payload.field("threadId")?.as_str()?
+    assert next_id != id
+    let accepted = pr_ask_test_accept_start(mut s, mut c, req)?
+    assert accepted == next_id
+    assert s.book.threads.len() == 1
+    let .Some(outcome) = pr_ask_outcome(s, action.seq) else { assert false; return }
+    assert outcome.accepted
+}
+
+test "does nothing when no agent can start a chat" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_sync(mut s, c, .Some(pr_ask_test_scope42()), .None, true, pr_ask_test_review42())
+    assert !s.available
+    let action = pr_ask_send(mut s, mut c, "Anyone there?", .None)
+    assert !action.started && action.reason == "unavailable"
+    assert c.take().is_none() && !s.open
+}
+
+test "is unavailable for a mirrored project whose server is unreachable, and returns with it" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    c.workspace.projects[0].location = "{\"kind\":\"posix\",\"path\":\"/repo\",\"remoteServerId\":\"mac\"}"
+    let s = PrAskSession.new()
+    let offline = protocol.pr_ask_project_reachable("mac", "offline")
+    pr_ask_sync(mut s, c, .Some(pr_ask_test_scope42()), .Some(pr_ask_test_selection()), offline, pr_ask_test_review42())
+    assert !s.available
+    assert !pr_ask_send(mut s, mut c, "Anyone there?", .None).started
+    assert c.take().is_none()
+    let online = protocol.pr_ask_project_reachable("mac", "online")
+    pr_ask_sync(mut s, c, .Some(pr_ask_test_scope42()), .Some(pr_ask_test_selection()), online, pr_ask_test_review42())
+    assert s.available
+}
+
+test "keeps the unsent question per review while the chat is closed or another review is shown" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    pr_ask_set_draft(mut s, "Why this change?")
+    pr_ask_set_open(mut s, true)
+    pr_ask_set_open(mut s, false)
+    assert s.draft == "Why this change?"
+    pr_ask_sync(mut s, c, .Some(pr_ask_test_scope43()), .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+    assert s.draft.is_empty()
+    pr_ask_set_draft(mut s, "About 43")
+    pr_ask_test_sync42(mut s, c)
+    assert s.draft == "Why this change?"
+    pr_ask_set_draft(mut s, "")
+    assert s.draft.is_empty()
+    pr_ask_sync(mut s, c, .Some(pr_ask_test_scope43()), .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+    assert s.draft == "About 43"
+}
+
+test "does nothing without a review" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_sync(mut s, c, .None, .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+    assert !s.available
+    assert !pr_ask_send(mut s, mut c, "Hi", .None).started
+    assert c.take().is_none()
+}
+
+test "ignores an empty question" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let action = pr_ask_send(mut s, mut c, "   ", .None)
+    assert !action.started && action.reason == "empty"
+    assert c.take().is_none() && !s.open
+}
+
+test "reports a failed launch and retries the same row with the same prompt" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let action = pr_ask_send(mut s, mut c, "Please explain", .None)
+    assert action.started
+    let .Some(req) = c.take() else { assert false; return }
+    let payload = std.json.Cursor.new(pr_ask_test_payload(req)?)
+    let id = payload.field("threadId")?.as_str()?
+    let message_id = payload.field("userMessageItemId")?.as_str()?
+    let first_prompt = payload.field("prompt")?.as_str()?
+    assert c.accept(req, 400, "{\"error\":{\"code\":\"launch_failed\",\"message\":\"Agent failed to start.\"}}", "")
+    assert pr_ask_update(mut s, mut c)
+    let .Some(error) = s.error.clone() else { assert false; return }
+    assert error.message == "Agent failed to start." && !error.uncertain
+    assert !s.starting
+    let .Some(failed) = pr_ask_outcome(s, action.seq) else { assert false; return }
+    assert !failed.accepted && !failed.uncertain && failed.message == "Agent failed to start."
+    let retry = pr_ask_retry(mut s, mut c)
+    assert retry.started
+    let .Some(again) = c.take() else { assert false; return }
+    let retry_payload = std.json.Cursor.new(pr_ask_test_payload(again)?)
+    assert retry_payload.field("threadId")?.as_str()? == id
+    assert retry_payload.field("prompt")?.as_str()? == first_prompt
+    assert retry_payload.field("userMessageItemId")?.as_str()? == message_id
+    pr_ask_test_mark_idle(mut s, id)
+    assert c.accept(again, 200, "{\"result\":{\"threadId\":${std.json.encode(id)}}}", "")
+    assert pr_ask_update(mut s, mut c)
+    assert s.error.is_none() && s.thread_id == id && s.book.threads.len() == 1
+    let .Some(retried) = pr_ask_outcome(s, retry.seq) else { assert false; return }
+    assert retried.accepted
+    let next = pr_ask_send(mut s, mut c, "Next", .None)
+    assert next.started
+    let .Some(send) = c.take() else { assert false; return }
+    assert send.operation == "thread-send"
+    assert c.accept(send, 200, "{\"ok\":true}", "")
+    assert pr_ask_update(mut s, mut c)
+    let .Some(sent) = pr_ask_outcome(s, next.seq) else { assert false; return }
+    assert sent.accepted && s.book.threads.len() == 1
+}
+
+test "marks an uncertain failure so the retry stays explicit" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let action = pr_ask_send(mut s, mut c, "Hello", .None)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 500, "{\"error\":{\"code\":\"host_failure\",\"message\":\"Could not confirm.\"}}", "")
+    assert pr_ask_update(mut s, mut c)
+    let .Some(error) = s.error.clone() else { assert false; return }
+    assert error.uncertain && error.message == "Could not confirm."
+    let .Some(outcome) = pr_ask_outcome(s, action.seq) else { assert false; return }
+    assert !outcome.accepted && outcome.uncertain
+    assert s.book.threads.len() == 1 && s.book.threads[0].status != "error"
+}
+
+test "opens the chat thread in the main app and leaves the overlay" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    assert !pr_ask_open_as_thread(mut s, c)
+    assert s.effects.open_thread.is_empty() && !s.effects.close_overlay
+    let id = pr_ask_test_launch_ok(mut s, mut c, "Hello")?
+    assert pr_ask_open_as_thread(mut s, c)
+    assert s.effects.open_thread == id && s.effects.focus_composer
+    assert s.effects.close_overlay
+    let effects = pr_ask_take_effects(mut s)
+    assert effects.open_thread == id && effects.focus_composer && effects.close_overlay
+    assert s.effects.open_thread.is_empty()
+}
+
+test "closes the compact mobile pull requests utility page when opening chat as a thread" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let _id = pr_ask_test_launch_ok(mut s, mut c, "Hello")?
+    assert pr_ask_open_as_thread(mut s, c)
+    assert s.effects.close_mobile_utility_page
+    let effects = pr_ask_take_effects(mut s)
+    assert effects.close_mobile_utility_page && effects.focus_composer
+}
+
+test "closes and reopens the panel without touching the thread" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let id = pr_ask_test_launch_ok(mut s, mut c, "Hello")?
+    pr_ask_set_open(mut s, false)
+    assert !s.open
+    pr_ask_set_open(mut s, true)
+    assert s.open && s.thread_id == id
+    assert c.take().is_none()
+}

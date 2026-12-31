@@ -1,0 +1,403 @@
+/// Portable environment ownership, routing fences, grant custody, image
+/// readiness and media ticket custody. Transports, host calls, secure storage
+/// and certificate probes stay with their platform adapters.
+namespace state
+
+pub fn environment_scope_not_connected_error() -> str {
+    "The paired server that owns this environment is not connected."
+}
+
+pub fn environment_scope_desktop_not_connected_error() -> str {
+    "The desktop's own server is not connected."
+}
+
+pub fn environment_scope_revision_conflict_error() -> str {
+    "The environment changed on the host. Refresh and try again."
+}
+
+pub fn environment_scope_identity_changed_error() -> str {
+    "This environment's host identity changed. Re-pair it explicitly from the host."
+}
+
+pub fn environment_scope_invalid_pairing_error() -> str {
+    "The host returned an invalid environment pairing endpoint."
+}
+
+pub fn environment_scope_host_rejected_error() -> str {
+    "The host rejected the request."
+}
+
+pub fn environment_scope_view_permission_error() -> str {
+    "You don't have permission to view environments on this server."
+}
+
+pub fn environment_scope_change_permission_error() -> str {
+    "You don't have permission to change environments on this server."
+}
+
+/// Runtime server record used by the environment session and management
+/// layers. Credentials and pins are supplied by the host adapter; nothing here
+/// persists, logs or encrypts them.
+pub struct EnvironmentScopeServer {
+    pub connection_id: str = ""
+    pub desktop_id: str = ""
+    pub label: str = ""
+    pub endpoint: str = ""
+    pub access_token: str = ""
+    pub scopes: u64 = 0
+    pub transport_kind: str = "direct"
+    pub environment_id: str = ""
+    pub child_desktop_id: str = ""
+    pub parent_connection_id: Option<str> = .None
+    pub managed_host_desktop_id: Option<str> = .None
+    pub approved_pin: Option<str> = .None
+}
+
+pub struct EnvironmentScopeManagedParent {
+    pub host_desktop_id: str = ""
+    pub endpoint: str = ""
+    pub access_token: str = ""
+    pub pin: Option<str> = .None
+    pub active: bool = false
+}
+
+pub struct EnvironmentScopeParentSession {
+    pub id: u64 = 0
+    pub connection_key: str = ""
+    pub endpoint: str = ""
+    pub access_token: str = ""
+    pub pin: Option<str> = .None
+    pub incarnation: u64 = 0
+    pub active: bool = true
+    pub disposed: bool = false
+}
+
+pub struct EnvironmentScopeImageRequest {
+    pub kind: str = "ref"
+    pub key: str = ""
+    pub priority: str = "foreground"
+    pub variant: str = ""
+    pub rank: u64 = 0
+    pub has_rank: bool = false
+    pub thread_id: str = ""
+    pub item_id: str = ""
+    pub path_json: str = ""
+    pub local_path: str = ""
+}
+
+pub struct EnvironmentScopeClientSubscription {
+    pub binding_id: u64 = 0
+    pub key: str = ""
+    pub priority: str = "foreground"
+    pub listener_id: u64 = 0
+}
+
+pub struct EnvironmentScopeImageResolution {
+    pub key: str = ""
+    pub url: str = ""
+    pub pending: bool = true
+}
+
+pub struct EnvironmentScopeAdmittedImage {
+    pub path: str = ""
+    pub bytes: Vec<u8> = []
+    pub content_type: str = ""
+}
+
+pub struct EnvironmentScopeClientCall {
+    pub kind: str = ""
+    pub key: str = ""
+    pub priority: str = "foreground"
+    pub variant: str = ""
+    pub listener_id: u64 = 0
+    pub path: str = ""
+    pub content_type: str = ""
+    pub byte_count: u64 = 0
+}
+
+pub struct EnvironmentScopeMediaSource {
+    pub child_ticket: str = ""
+    pub parent_ticket: str = ""
+    pub url: str = ""
+    pub released: bool = false
+}
+
+pub struct EnvironmentScopeMediaRelease {
+    pub kind: str = ""
+    pub endpoint: str = ""
+    pub ticket: str = ""
+    pub connection_key: str = ""
+}
+
+pub struct EnvironmentScopeChildSession {
+    pub id: u64 = 0
+    pub connection_key: str = ""
+    pub parent_ref: protocol.EnvironmentScopeParentRef = protocol.EnvironmentScopeParentRef {}
+    pub parent_key: str = ""
+    pub environment_id: str = ""
+    pub endpoint: str = ""
+    pub fingerprint: str = ""
+    pub child_desktop_id: str = ""
+    pub pin: Option<str> = .None
+    pub access_token: str = ""
+    pub grant_key: str = ""
+    pub grant_owner: u64 = 0
+    pub active: bool = true
+    pub disposed: bool = false
+    pub calls: Vec<EnvironmentScopeClientCall> = []
+    pub requests: Vec<EnvironmentScopeImageRequest> = []
+    pub subscriptions: Vec<EnvironmentScopeClientSubscription> = []
+    pub resolutions: Vec<EnvironmentScopeImageResolution> = []
+    pub admitted: Vec<EnvironmentScopeAdmittedImage> = []
+    pub media_sources: Vec<EnvironmentScopeMediaSource> = []
+    pub media_released: Vec<EnvironmentScopeMediaRelease> = []
+}
+
+pub struct EnvironmentScopeImageBinding {
+    pub id: u64 = 0
+    pub connection_key: str = ""
+    pub key: str = ""
+    pub client_session_id: u64 = 0
+    pub listener_id: u64 = 0
+    pub has_target: bool = false
+    pub target_kind: str = ""
+    pub ref_thread_id: str = ""
+    pub ref_item_id: str = ""
+    pub ref_path_json: str = ""
+    pub local_path: str = ""
+    pub priority: str = "foreground"
+    pub variant: str = ""
+}
+
+pub struct EnvironmentScopeSessions {
+    pub servers: Vec<EnvironmentScopeServer> = []
+    pub managed_parents: Vec<EnvironmentScopeManagedParent> = []
+    pub parents: Vec<EnvironmentScopeParentSession> = []
+    pub children: Vec<EnvironmentScopeChildSession> = []
+    pub bindings: Vec<EnvironmentScopeImageBinding> = []
+    pub notifications: Vec<u64> = []
+    pub grants: RefreshGrants = refresh_grants_new()
+    pub next_id: u64 = 0
+}
+
+pub fn environment_scope_sessions_new() -> EnvironmentScopeSessions { EnvironmentScopeSessions {} }
+
+pub fn environment_scope_server_key(server: EnvironmentScopeServer) -> str {
+    if !server.connection_id.is_empty() { server.connection_id.clone() } else { server.desktop_id.clone() }
+}
+
+pub fn environment_scope_is_environment(server: EnvironmentScopeServer) -> bool {
+    server.transport_kind == "environment"
+}
+
+pub fn environment_scope_server_index(sessions: EnvironmentScopeSessions, key: str) -> Option<u64> {
+    for i in 0..sessions.servers.len() {
+        if environment_scope_server_key(sessions.servers[i]) == key { return .Some(i) }
+    }
+    .None
+}
+
+pub fn environment_scope_find_server(
+    sessions: EnvironmentScopeSessions, key: str,
+) -> Option<EnvironmentScopeServer> {
+    let .Some(index) = environment_scope_server_index(sessions, key) else { return .None }
+    .Some(sessions.servers[index].clone())
+}
+
+pub fn environment_scope_put_server(mut sessions: EnvironmentScopeSessions, server: EnvironmentScopeServer) {
+    let key = environment_scope_server_key(server)
+    for i in 0..sessions.servers.len() {
+        if environment_scope_server_key(sessions.servers[i]) == key {
+            sessions.servers[i] = server.clone()
+            return
+        }
+    }
+    sessions.servers.push(server.clone())
+}
+
+pub fn environment_scope_set_server_token(
+    mut sessions: EnvironmentScopeSessions, key: str, access_token: str,
+) -> bool {
+    for i in 0..sessions.servers.len() {
+        if environment_scope_server_key(sessions.servers[i]) == key {
+            sessions.servers[i].access_token = access_token.clone()
+            return true
+        }
+    }
+    false
+}
+
+pub fn environment_scope_parent_ref_for_server(
+    server: EnvironmentScopeServer,
+) -> Option<protocol.EnvironmentScopeParentRef> {
+    if !environment_scope_is_environment(server) { return .None }
+    protocol.environment_scope_parent_ref_from_options(
+        server.parent_connection_id, server.managed_host_desktop_id)
+}
+
+pub fn environment_scope_parent_connection_id_for_server(server: EnvironmentScopeServer) -> str {
+    let found = environment_scope_parent_ref_for_server(server)
+    let .Some(ref) = found else { return "" }
+    if ref.kind != .Connection { return "" }
+    ref.id
+}
+
+pub fn environment_scope_parent_endpoint(
+    sessions: EnvironmentScopeSessions, ref: protocol.EnvironmentScopeParentRef,
+) -> Option<str> {
+    if !protocol.environment_scope_parent_ref_valid(ref) { return .None }
+    if ref.kind == .Connection {
+        let parent = environment_scope_find_server(sessions, ref.id)
+        let .Some(server) = parent else { return .None }
+        // No second proxy hop: an environment record is never a parent.
+        if environment_scope_is_environment(server) { return .None }
+        if !protocol.environment_scope_endpoint_valid(server.endpoint) { return .None }
+        return .Some(server.endpoint.clone())
+    }
+    for managed in sessions.managed_parents {
+        if managed.active && managed.host_desktop_id == ref.id {
+            if !protocol.environment_scope_endpoint_valid(managed.endpoint) { return .None }
+            return .Some(managed.endpoint.clone())
+        }
+    }
+    .None
+}
+
+pub fn environment_scope_copy_pin(value: Option<str>) -> Option<str> {
+    if value is .Some(text) { .Some(text.clone()) } else { .None }
+}
+
+pub fn environment_scope_parent_access_token(
+    sessions: EnvironmentScopeSessions, ref: protocol.EnvironmentScopeParentRef,
+) -> Option<str> {
+    if !protocol.environment_scope_parent_ref_valid(ref) { return .None }
+    if ref.kind == .Connection {
+        let parent = environment_scope_find_server(sessions, ref.id)
+        let .Some(server) = parent else { return .None }
+        if environment_scope_is_environment(server) { return .None }
+        if !server.access_token.is_empty() { return .Some(server.access_token.clone()) }
+        for session in sessions.parents {
+            if session.active && !session.disposed && session.connection_key == ref.id {
+                return .Some(session.access_token.clone())
+            }
+        }
+        return .None
+    }
+    for managed in sessions.managed_parents {
+        if managed.active && managed.host_desktop_id == ref.id {
+            return .Some(managed.access_token.clone())
+        }
+    }
+    .None
+}
+
+pub fn environment_scope_approved_parent_pin(
+    sessions: EnvironmentScopeSessions, ref: protocol.EnvironmentScopeParentRef,
+) -> Option<str> {
+    if !protocol.environment_scope_parent_ref_valid(ref) { return .None }
+    if ref.kind == .Connection {
+        let parent = environment_scope_find_server(sessions, ref.id)
+        let .Some(server) = parent else { return .None }
+        if environment_scope_is_environment(server) { return .None }
+        return environment_scope_copy_pin(server.approved_pin)
+    }
+    for managed in sessions.managed_parents {
+        if managed.active && managed.host_desktop_id == ref.id {
+            return environment_scope_copy_pin(managed.pin)
+        }
+    }
+    .None
+}
+
+pub fn environment_scope_parent_pin_text(pin: Option<str>) -> str {
+    if pin is .Some(value) { value.clone() } else { "" }
+}
+
+pub fn environment_scope_option_text(value: Option<str>) -> str {
+    if value is .Some(text) { text.clone() } else { "" }
+}
+
+pub fn environment_scope_next_id(mut sessions: EnvironmentScopeSessions) -> u64 {
+    sessions.next_id += 1
+    if sessions.next_id == 0 { sessions.next_id = 1 }
+    sessions.next_id
+}
+
+pub fn environment_scope_child_index_by_id(sessions: EnvironmentScopeSessions, id: u64) -> Option<u64> {
+    for i in 0..sessions.children.len() {
+        if sessions.children[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn environment_scope_child_by_id(
+    sessions: EnvironmentScopeSessions, id: u64,
+) -> Option<EnvironmentScopeChildSession> {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, id) else { return .None }
+    .Some(sessions.children[index].clone())
+}
+
+pub fn environment_scope_active_child_index(
+    sessions: EnvironmentScopeSessions, connection_key: str,
+) -> Option<u64> {
+    for i in 0..sessions.children.len() {
+        if sessions.children[i].active && !sessions.children[i].disposed &&
+            sessions.children[i].connection_key == connection_key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn environment_scope_parent_index_by_id(sessions: EnvironmentScopeSessions, id: u64) -> Option<u64> {
+    for i in 0..sessions.parents.len() {
+        if sessions.parents[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn environment_scope_active_parent_index(
+    sessions: EnvironmentScopeSessions, connection_key: str,
+) -> Option<u64> {
+    for i in 0..sessions.parents.len() {
+        if sessions.parents[i].active && !sessions.parents[i].disposed &&
+            sessions.parents[i].connection_key == connection_key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn environment_scope_parent_by_id(
+    sessions: EnvironmentScopeSessions, id: u64,
+) -> Option<EnvironmentScopeParentSession> {
+    let .Some(index) = environment_scope_parent_index_by_id(sessions, id) else { return .None }
+    .Some(sessions.parents[index].clone())
+}
+
+pub fn environment_scope_publish_managed_parent(
+    mut sessions: EnvironmentScopeSessions, host_desktop_id: str, endpoint: str,
+    access_token: str, pin: Option<str>,
+) {
+    for i in 0..sessions.managed_parents.len() {
+        if sessions.managed_parents[i].host_desktop_id == host_desktop_id {
+            sessions.managed_parents[i].endpoint = endpoint.clone()
+            sessions.managed_parents[i].access_token = access_token.clone()
+            sessions.managed_parents[i].pin = environment_scope_copy_pin(pin)
+            sessions.managed_parents[i].active = true
+            return
+        }
+    }
+    sessions.managed_parents.push(EnvironmentScopeManagedParent {
+        host_desktop_id: host_desktop_id.clone(), endpoint: endpoint.clone(),
+        access_token: access_token.clone(), pin: environment_scope_copy_pin(pin), active: true
+    })
+}
+
+pub fn environment_scope_clear_managed_parent(mut sessions: EnvironmentScopeSessions, host_desktop_id: str) {
+    for i in 0..sessions.managed_parents.len() {
+        if sessions.managed_parents[i].host_desktop_id == host_desktop_id {
+            sessions.managed_parents[i].active = false
+        }
+    }
+}

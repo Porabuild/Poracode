@@ -1,0 +1,298 @@
+namespace state
+
+/// Top-level compact pages shared by the home More sheet, history controller
+/// and page shell. Settings and Project settings own nested back handlers.
+@derive(Copy, Eq)
+pub enum MobileUtilityPage {
+    None, Settings, ProjectSettings, Workspace, Notes, Terminal, Browser, Ports, Projects,
+    Profile, Usage, PullRequests, Schedules, GithubActions, Subagent
+}
+
+pub fn MobileUtilityPage.id(page: MobileUtilityPage) -> str {
+    match page {
+        .None => "home", .Settings => "settings", .ProjectSettings => "projectSettings"
+        .Workspace => "workspace", .Notes => "notes", .Terminal => "terminal", .Browser => "browser"
+        .Ports => "ports", .Projects => "projects", .Profile => "profile", .Usage => "usage"
+        .PullRequests => "pullRequests", .Schedules => "schedules", .GithubActions => "githubActions"
+        .Subagent => "subagent"
+    }
+}
+
+pub fn mobile_utility_page_from_id(id: str) -> Option<MobileUtilityPage> {
+    match id {
+        "settings" => .Some(.Settings), "projectSettings" => .Some(.ProjectSettings)
+        "workspace" => .Some(.Workspace), "notes" => .Some(.Notes), "terminal" => .Some(.Terminal)
+        "browser" => .Some(.Browser), "ports" => .Some(.Ports), "projects" => .Some(.Projects)
+        "profile" => .Some(.Profile), "usage" => .Some(.Usage)
+        "pullRequests" => .Some(.PullRequests), "schedules" => .Some(.Schedules)
+        "githubActions" => .Some(.GithubActions), "subagent" => .Some(.Subagent),
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum MobileWorkspaceTab { Files, Git }
+
+pub struct MobileGitContext {
+    pub project_id: str = ""
+    pub worktree_path: str = ""
+}
+
+pub struct MobileFilesContext {
+    pub project_id: str = ""
+    pub project_name: str = ""
+    pub worktree_path: str = ""
+    pub root_label: str = ""
+}
+
+/// Dedicated compact Git/Files workspace state. The active pane prefers its
+/// own context and falls back to the sibling context; switching to Git syncs
+/// the effective worktree so the desktop panel never keeps a stale context.
+pub struct MobileWorkspaceState {
+    pub tab: MobileWorkspaceTab = .Git
+    pub git: Option<MobileGitContext> = .None
+    pub files: Option<MobileFilesContext> = .None
+    pub git_overlay_open: bool = false
+    pub keyboard_remembered: u64 = 0
+    pub keyboard_measured: u64 = 0
+    pub input_focused: bool = false
+    pub keyboard_geometry: MobileKeyboardGeometryTracker = mobile_keyboard_geometry_new(.Other, true)
+    pub scroll_lock: ComposeScrollLockState = compose_scroll_lock_new()
+    pub composer_dock: std.Box<FloatingDockState> = std.Box.new(floating_dock_state_new())
+}
+
+pub fn mobile_workspace_state() -> MobileWorkspaceState { MobileWorkspaceState {} }
+
+pub fn mobile_workspace_active_context(w: MobileWorkspaceState) -> Option<MobileFilesContext> {
+    if w.tab == .Files {
+        if w.files is .Some(files) { return .Some(files.clone()) }
+        if w.git is .Some(git) {
+            return .Some(MobileFilesContext { project_id: git.project_id.clone(), worktree_path: git.worktree_path.clone() })
+        }
+    } else {
+        if w.git is .Some(git) {
+            return .Some(MobileFilesContext { project_id: git.project_id.clone(), worktree_path: git.worktree_path.clone() })
+        }
+        if w.files is .Some(files) { return .Some(files.clone()) }
+    }
+    .None
+}
+
+pub fn mobile_workspace_effective_git(w: MobileWorkspaceState) -> Option<MobileGitContext> {
+    match mobile_workspace_active_context(w) {
+        .Some(context) => .Some(MobileGitContext {
+            project_id: context.project_id.clone(), worktree_path: context.worktree_path.clone(),
+        }),
+        .None => .None,
+    }
+}
+
+pub fn mobile_workspace_select_tab(mut w: MobileWorkspaceState, files: bool) -> bool {
+    if files {
+        if w.files is .None {
+            if mobile_workspace_active_context(w) is .Some(context) {
+                w.files = .Some(MobileFilesContext {
+                    project_id: context.project_id.clone(),
+                    worktree_path: context.worktree_path.clone(),
+                })
+            }
+        }
+        w.tab = .Files
+    } else {
+        if mobile_workspace_active_context(w) is .Some(context) {
+            w.git = .Some(MobileGitContext {
+                project_id: context.project_id.clone(),
+                worktree_path: context.worktree_path.clone(),
+            })
+        }
+        w.tab = .Git
+    }
+    true
+}
+
+pub fn mobile_workspace_show_git(mut w: MobileWorkspaceState, project_id: str, worktree_path: str) -> bool {
+    if project_id.is_empty() { return false }
+    w.tab = .Git
+    w.git = .Some(MobileGitContext { project_id: project_id.clone(), worktree_path: worktree_path.clone() })
+    w.git_overlay_open = false
+    true
+}
+
+pub fn mobile_workspace_show_files(mut w: MobileWorkspaceState, context: MobileFilesContext) -> bool {
+    if context.project_id.is_empty() { return false }
+    w.tab = .Files
+    w.files = .Some(context.clone())
+    true
+}
+
+/// Close the compact workspace page without leaving a desktop panel or
+/// overlay visible.
+pub fn mobile_workspace_close(mut w: MobileWorkspaceState) -> bool {
+    let changed = w.git.is_some() || w.files.is_some() || w.git_overlay_open
+    w.git = .None
+    w.files = .None
+    w.git_overlay_open = false
+    changed
+}
+
+pub const MOBILE_KEYBOARD_OPEN_THRESHOLD_PX: u64 = 80
+
+/// Bottom padding lift of the compact workspace page. A remembered keyboard
+/// height returns while an input is focused; dropping the live keyboard
+/// offset clears focus even when the platform never blurred the field.
+pub fn mobile_workspace_keyboard_lift(w: MobileWorkspaceState) -> u64 {
+    if w.keyboard_measured > MOBILE_KEYBOARD_OPEN_THRESHOLD_PX { return w.keyboard_measured }
+    if w.input_focused { return w.keyboard_remembered }
+    0
+}
+
+pub fn mobile_workspace_keyboard_measured(mut w: MobileWorkspaceState, measured: u64) -> u64 {
+    let previous = w.keyboard_measured
+    w.keyboard_measured = measured
+    if measured > MOBILE_KEYBOARD_OPEN_THRESHOLD_PX {
+        w.keyboard_remembered = measured
+    } else if previous > MOBILE_KEYBOARD_OPEN_THRESHOLD_PX {
+        w.input_focused = false
+    }
+    mobile_workspace_keyboard_lift(w)
+}
+
+pub fn mobile_workspace_keyboard_focus(mut w: MobileWorkspaceState, focused: bool) -> u64 {
+    w.input_focused = focused
+    mobile_workspace_keyboard_lift(w)
+}
+
+/// Project-scoped Notes target. Disabled and Home rows never open the panel.
+pub struct MobileNotesTarget {
+    pub project_id: str = ""
+    pub project_name: str = ""
+    pub remote: bool = false
+    pub remote_server: str = ""
+    pub offline_cached: bool = false
+    pub available: bool = false
+}
+
+priv fn mobile_project_remote_server(project: Project) -> str {
+    let source = std.json.Cursor.new(project.raw)
+    let raw = source.str_or("remoteServerId", "") ?? ""
+    if !raw.is_empty() { return raw }
+    protocol.parse_location_remote(project.location)
+}
+
+pub fn mobile_notes_project_list(projects: Vec<Project>) -> Vec<Project> {
+    let out: Vec<Project> = []
+    for project in projects {
+        if project.id == SIDEBAR_ROWS_HOME_ID || sidebar_rows_is_home_id(project.id) { continue }
+        if protocol.parse_project_disabled(project.raw) { continue }
+        out.push(project.clone())
+    }
+    move out
+}
+
+pub fn mobile_notes_target(projects: Vec<Project>, current_project: str, selected_project: str,
+    runtime_offline: bool) -> MobileNotesTarget {
+    let available = mobile_notes_project_list(projects)
+    let chosen: Option<Project> = .None
+    if !selected_project.is_empty() {
+        for project in available {
+            if project.id == selected_project { chosen = .Some(project.clone()); break }
+        }
+    }
+    if chosen.is_none() && !current_project.is_empty() {
+        for project in available {
+            if project.id == current_project { chosen = .Some(project.clone()); break }
+        }
+    }
+    if chosen.is_none() && !available.is_empty() { chosen = .Some(available[0].clone()) }
+    let target = MobileNotesTarget {}
+    if chosen is .Some(project) {
+        target.project_id = project.id.clone()
+        target.project_name = project.name.clone()
+        target.remote_server = mobile_project_remote_server(project)
+        target.remote = !target.remote_server.is_empty()
+        target.offline_cached = target.remote && runtime_offline
+        target.available = true
+    }
+    move target
+}
+
+pub fn mobile_notes_select(mut pages: MobilePages, projects: Vec<Project>, project_id: str) -> bool {
+    for project in mobile_notes_project_list(projects) {
+        if project.id == project_id {
+            pages.notes_project = project_id.clone()
+            return true
+        }
+    }
+    false
+}
+
+@derive(Copy)
+pub struct MobilePageCover {
+    pub pull_requests_overlay: bool = false
+    pub review_open: bool = false
+}
+
+/// The pull-request list or an open review covers the compact utility page.
+pub fn mobile_page_covered(input: MobilePageCover) -> bool {
+    input.pull_requests_overlay || input.review_open
+}
+
+/// State owned by the compact page shell. `page` is the active top-level
+/// route; Settings, project settings, workspace, notes, browser, ports,
+/// terminal and subagent each keep their own entry and cleanup.
+pub struct MobilePages {
+    pub page: MobileUtilityPage = .None
+    pub project_settings_id: str = ""
+    pub project_settings_section: str = ""
+    pub notes_project: str = ""
+    pub browser_project: str = ""
+    pub workspace: MobileWorkspaceState = MobileWorkspaceState {}
+    pub subagent: MobileSubagentState = MobileSubagentState {}
+    pub review_open: bool = false
+    pub pull_requests_overlay: bool = false
+}
+
+pub fn mobile_pages_new() -> MobilePages { MobilePages {} }
+
+pub fn mobile_pages_open_workspace(mut pages: MobilePages) -> bool {
+    pages.page = .Workspace
+    true
+}
+
+pub fn mobile_pages_open_project_settings(mut pages: MobilePages, project_id: str, section: str) -> bool {
+    if project_id.is_empty() { return false }
+    pages.page = .ProjectSettings
+    pages.project_settings_id = project_id.clone()
+    pages.project_settings_section = section.clone()
+    true
+}
+
+pub fn mobile_pages_close_project_settings(mut pages: MobilePages) -> bool {
+    let changed = !pages.project_settings_id.is_empty() || pages.page == .ProjectSettings
+    pages.project_settings_id = ""
+    pages.project_settings_section = ""
+    if pages.page == .ProjectSettings { pages.page = .None }
+    changed
+}
+
+pub fn mobile_pages_close_workspace(mut pages: MobilePages) -> bool {
+    let changed = mobile_workspace_close(mut pages.workspace)
+    if pages.page == .Workspace { pages.page = .None; return true }
+    changed
+}
+
+pub fn mobile_pages_close(mut pages: MobilePages) -> bool {
+    let previous = pages.page
+    pages.page = .None
+    if previous == .Workspace {
+        let _ = mobile_workspace_close(mut pages.workspace)
+    }
+    if previous == .ProjectSettings {
+        pages.project_settings_id = ""
+        pages.project_settings_section = ""
+    }
+    if previous == .Subagent {
+        let _ = mobile_subagent_dismiss(mut pages.subagent)
+    }
+    previous != .None
+}

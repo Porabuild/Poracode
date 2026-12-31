@@ -1,0 +1,164 @@
+// Multi-pane view state: stable GUI slot keys, ordered render plans for visible
+// and keep-alive hidden panes, size-projection cache and focused pane session.
+namespace state
+
+pub fn pane_focus_resolve_pane_dom_key(pane_id: str, slot_id: str, mode: PaneFocusPresentationMode) -> str {
+    if mode == .Gui { return "pane-slot:$slot_id" }
+    pane_id.clone()
+}
+
+pub struct PaneFocusPaneMode {
+    pub pane_id: str = ""
+    pub mode: PaneFocusPresentationMode = .Terminal
+}
+
+pub struct PaneFocusRenderedPane {
+    pub pane_id: str = ""
+    pub dom_key: str = ""
+    pub rect: protocol.PaneFocusRect = protocol.PaneFocusRect {}
+    pub hidden: bool = false
+}
+
+priv fn pane_focus_pane_mode(modes: Vec<PaneFocusPaneMode>, pane_id: str) -> PaneFocusPresentationMode {
+    for entry in modes { if entry.pane_id == pane_id { return entry.mode } }
+    .Terminal
+}
+
+priv fn pane_focus_dom_key_for(layout: protocol.PaneFocusLayout, modes: Vec<PaneFocusPaneMode>, pane_id: str) -> str {
+    let slot = protocol.pane_focus_find_slot_id(layout, pane_id) ?? pane_id
+    pane_focus_resolve_pane_dom_key(pane_id, slot, pane_focus_pane_mode(modes, pane_id))
+}
+
+/// Render entries sorted by DOM key, with hidden keep-alive panes marked
+/// invisible and zero-sized. The ordering keeps each pane at the same React
+/// slot across layout swaps so scroll state survives.
+pub fn pane_focus_pane_render_plan(layout: protocol.PaneFocusLayout, rect: protocol.PaneFocusRect, hidden_pane_ids: Vec<str>, modes: Vec<PaneFocusPaneMode>, store: protocol.PaneFocusSizeStore) -> Vec<PaneFocusRenderedPane> {
+    let computed = protocol.pane_focus_compute_layout(layout, rect, store)
+    let entries: Vec<PaneFocusRenderedPane> = []
+    for pane in computed.panes {
+        let dom_key = pane_focus_dom_key_for(layout, modes, pane.pane_id)
+        entries.push(PaneFocusRenderedPane { pane_id: pane.pane_id.clone(), dom_key, rect: pane.rect, hidden: false })
+    }
+    for pane_id in hidden_pane_ids {
+        let dom_key = pane_focus_dom_key_for(layout, modes, pane_id)
+        entries.push(PaneFocusRenderedPane { pane_id: pane_id.clone(), dom_key, rect: protocol.PaneFocusRect {}, hidden: true })
+    }
+    entries.sort_by { left, right => std.text.cmp(left.dom_key, right.dom_key) }
+    move entries
+}
+
+pub struct PaneFocusCommittedSizes {
+    pub key: str = ""
+    pub sizes: Vec<f64> = []
+}
+
+pub struct PaneFocusPaneProjection {
+    pub signature: str = ""
+    pub committed: Vec<PaneFocusCommittedSizes> = []
+    pub transient: Vec<PaneFocusCommittedSizes> = []
+}
+
+pub fn PaneFocusPaneProjection.new() -> PaneFocusPaneProjection { PaneFocusPaneProjection {} }
+
+priv fn pane_focus_projection_lookup(entries: Vec<PaneFocusCommittedSizes>, key: str, count: u64) -> Option<Vec<f64>> {
+    for entry in entries {
+        if entry.key == key && entry.sizes.len() == count { return .Some(entry.sizes.clone()) }
+    }
+    .None
+}
+
+priv fn pane_focus_projection_store(mut entries: Vec<PaneFocusCommittedSizes>, key: str, sizes: Vec<f64>) {
+    for i in 0..entries.len() {
+        if entries[i].key == key {
+            entries[i].sizes = sizes.clone()
+            return
+        }
+    }
+    entries.push(PaneFocusCommittedSizes { key: key.clone(), sizes: sizes.clone() })
+}
+
+pub struct PaneFocusSplitKey {
+    pub key: str = ""
+    pub count: u64 = 0
+}
+
+priv fn pane_focus_collect_split_keys(layout: protocol.PaneFocusLayout, mut out: Vec<PaneFocusSplitKey>) {
+    if layout.kind == .Leaf { return }
+    out.push(PaneFocusSplitKey { key: protocol.pane_focus_split_storage_key(layout, layout.axis), count: layout.children.len() })
+    for child in layout.children { pane_focus_collect_split_keys(child, mut out) }
+}
+
+/// Resolve split sizes through transient, committed, then persistent storage.
+priv fn pane_focus_projection_resolve(mut projection: PaneFocusPaneProjection, key: str, count: u64, store: protocol.PaneFocusSizeStore) -> Vec<f64> {
+    if pane_focus_projection_lookup(projection.transient, key, count) is .Some(found) { return found }
+    if pane_focus_projection_lookup(projection.committed, key, count) is .Some(found) { return found }
+    let restored = protocol.pane_focus_size_store_read(store, key, count)
+    pane_focus_projection_store(mut projection.committed, key, restored)
+    restored
+}
+
+/// Compute a layout projection while caching resolved sizes per split. A
+/// layout signature change drops both caches so returning to an earlier layout
+/// re-reads updated stored sizes.
+pub fn pane_focus_pane_projection_compute(mut projection: PaneFocusPaneProjection, layout: protocol.PaneFocusLayout, rect: protocol.PaneFocusRect, store: protocol.PaneFocusSizeStore) -> protocol.PaneFocusComputedLayout {
+    let signature = protocol.pane_focus_layout_signature(layout)
+    if projection.signature != signature {
+        projection.signature = signature
+        projection.committed.clear()
+        projection.transient.clear()
+    }
+    let keys: Vec<PaneFocusSplitKey> = []
+    pane_focus_collect_split_keys(layout, mut keys)
+    let merged = store.clone()
+    for entry in keys {
+        let sizes = pane_focus_projection_resolve(mut projection, entry.key, entry.count, merged)
+        protocol.pane_focus_size_store_write(mut merged, entry.key, sizes)
+    }
+    protocol.pane_focus_compute_layout(layout, rect, merged)
+}
+
+pub fn pane_focus_pane_projection_set_transient(mut projection: PaneFocusPaneProjection, key: str, sizes: Vec<f64>) {
+    pane_focus_projection_store(mut projection.transient, key, sizes)
+}
+
+pub fn pane_focus_pane_projection_commit_resize(mut projection: PaneFocusPaneProjection, mut store: protocol.PaneFocusSizeStore, key: str, sizes: Vec<f64>) {
+    for i in 0..projection.transient.len() {
+        if projection.transient[i].key == key { let _ = projection.transient.try_remove(i); break }
+    }
+    pane_focus_projection_store(mut projection.committed, key, sizes)
+    protocol.pane_focus_size_store_write(mut store, key, sizes)
+}
+
+pub fn pane_focus_pane_projection_clear_transient(mut projection: PaneFocusPaneProjection) {
+    projection.transient.clear()
+}
+
+pub struct PaneFocusPaneSession {
+    pub full_layout: protocol.PaneFocusLayout = protocol.PaneFocusLayout {}
+    pub panes: Vec<str> = []
+    pub focused_pane_id: Option<str> = .None
+    pub compact_layout: bool = false
+}
+
+pub fn pane_focus_pane_session_active(s: PaneFocusPaneSession) -> Option<str> {
+    pane_focus_resolve_active_pane_id(s.panes, s.focused_pane_id)
+}
+
+pub fn pane_focus_pane_session_view(s: PaneFocusPaneSession) -> Option<PaneFocusResponsiveLayout> {
+    pane_focus_resolve_responsive_pane_layout(s.full_layout, s.panes, s.focused_pane_id, s.compact_layout)
+}
+
+pub fn pane_focus_pane_session_set_compact(mut s: PaneFocusPaneSession, compact: bool) -> bool {
+    if s.compact_layout == compact { return false }
+    s.compact_layout = compact
+    true
+}
+
+pub fn pane_focus_pane_session_focus(mut s: PaneFocusPaneSession, pane_id: str) -> bool {
+    if !s.panes.contains(pane_id) { return false }
+    if s.focused_pane_id is .Some(current) {
+        if current == pane_id { return false }
+    }
+    s.focused_pane_id = .Some(pane_id.clone())
+    true
+}

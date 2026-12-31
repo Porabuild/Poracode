@@ -1,0 +1,54 @@
+namespace shell_desktop
+
+/// hostd creates Home on startup. A bounded catalog may not contain
+/// that row yet. Read its location from the authenticated owner and never
+/// guess a path on the client or manufacture a persisted project.
+priv fn skill_home(data:str) -> str fails {protocol.Rejection,std.json.Bad} {
+    let rows=std.json.Cursor.new(data)
+    while rows.next_elem()? is .Some(row) {
+        if row.str_or("id","")?!=state.SKILL_HOME_ID {continue}
+        let location=protocol.field_json(row,"location")?
+        let _=protocol.location(std.json.Cursor.new(location))?
+        let name=std.json.encode(protocol.required(row,"name")?)
+        let id=std.json.encode(state.SKILL_HOME_ID)
+        return "{\"id\":$id,\"name\":$name,\"disabled\":true,\"location\":$location}"
+    }
+    fail .Invalid
+}
+
+priv fn skill_request(job:ui_app.SkillDeviceJob) -> str fails {std.json.Bad,protocol.Rejection} {
+    let row=std.json.Cursor.new(job.payload)
+    let action=protocol.required(row,"action")?
+    if job.home {
+        if action!="ensureHomeScopeProject" {fail .Invalid}
+        return "{\"name\":\"dbGetProjects\",\"payload\":{}}"
+    }
+    if action=="suggestion" {
+        let decision=protocol.required(row,"decision")?
+        if decision!="approve" && decision!="dismiss" {fail .Invalid}
+        let _=protocol.required(row,"id")?
+    } else if action!="suggestions" {fail .Invalid}
+    "{\"name\":\"memoryCommand\",\"payload\":${job.payload}}"
+}
+
+priv fn skill_command(control:std.sync.Mutex<Option<transport_native.Stream>>,job:ui_app.SkillDeviceJob) -> Delivery
+    needs {transport_native.Network,std.sys.Clock} {
+    let rejected=Delivery {epoch:job.epoch,serial:job.id,skill_command:true,status:503}
+    let command:Option<str>=try skill_request(job)
+    let .Some(body)=command else {return move rejected}
+    control.with {mut socket=>
+        let .Some(channel)=socket.take() else {return rejected.clone()}
+        let result:Option<str>=try request(mut channel,"skill-settings-${job.id}","call-database",body)
+        match std.mem.replace(mut socket,.Some(move channel)) {
+            .Some(stale)=>transport_native.Stream.close(move stale)
+            .None=>()
+        }
+        let .Some(data)=result else {return rejected.clone()}
+        if job.home {
+            let item:Option<str>=try skill_home(data)
+            let .Some(project)=item else {return rejected.clone()}
+            return Delivery {epoch:job.epoch,serial:job.id,skill_command:true,status:200,data:move project}
+        }
+        Delivery {epoch:job.epoch,serial:job.id,skill_command:true,status:200,data:move data}
+    }
+}

@@ -1,0 +1,341 @@
+namespace ui_app
+
+/// Locate a tracked terminal tape on the selected host. The UI never invents a
+/// tape or starts a process; a missing tape is a connecting surface.
+pub fn terminal_hub_tape_index(s: Model, id: str) -> Option<u64> {
+    for i in 0..s.connection.terminals.len() {
+        if s.connection.terminals[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Actual terminal VT grid view (reuses the shared `paint_row`/VT model).
+priv fn terminal_surface_grid(s: Model, mut v: ui.View<Msg>, terminal_id: str, enabled: bool, scroll_button: bool) {
+    let t = s.theme
+    let cell = terminal_cell(s,terminal_id)
+    let speed = s.terminal_prefs.values.scroll_speed.to_i64()
+    let grid_bg = poraui.ink(poraui.core.rgba32(s.appearance_ui.css.view().paint.content_background))
+    let .Some(index) = terminal_hub_tape_index(s, terminal_id) else {
+        v.stack("grid", ui.Box { w: .Fill, h: .Fill,
+            style: v.style(ui.Style { clip_children: true, bg: .Some(grid_bg) }) }) { mut v =>
+            if enabled && s.terminal_hub.start_blocked(terminal_id) {
+                v.col("failed",ui.Box {w:.Fill,h:.Fill,justify:.Center,align:.Center}) {mut v=>
+                    app_button(s,mut v,"retry",s.catalog.text("Retry"),t,poraui.Button {
+                        size:.Sm,variant:.Tertiary,icon:.Some(.RefreshCw),disabled:s.connection.phase!=.Live
+                    },.TerminalHub(.Retry {id:terminal_id.clone()}))
+                }
+            } else {terminal_feed_status_card(s, mut v, terminal_id, scroll_button)}
+        }
+        // An unavailable surface must not intercept its retry button.
+        if !s.terminal_hub.start_blocked(terminal_id) {
+            v.on_input { move event =>
+                match event.kind {
+                    .Down => if enabled { .Take } else { .Pass }
+                    _ => .Pass
+                }
+            }
+            v.describe(ui.DISABLED,s.catalog.text("Terminal input"))
+        }
+        return
+    }
+    let pane = s.connection.terminals[index].tape
+    v.stack("grid", ui.Box { w: .Fill, h: .Fill,
+        style: v.style(ui.Style { clip_children: true, bg: .Some(grid_bg) }) }) { mut v =>
+        v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for row in 0..pane.display.rows.len() { paint_row(mut v, t, pane, row, cell) }
+        }
+        if pane.display.cursor is .Visible { row, col, .. } {
+            let style = v.style(ui.Style { bg: .Some(poraui.ink(t.accent)), blocks_input: false })
+            v.col("caret", ui.Box { pad: ui.Insets { top: row.to_f32() * cell.height, left: col.to_f32() * cell.advance } }) { mut v =>
+                v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fixed(cell.height), style })
+            }
+        }
+        terminal_feed_status_card(s, mut v, terminal_id, scroll_button)
+    }
+    v.on_input { move event =>
+        match event.kind {
+            .Down => if enabled { .Take } else { .Pass }
+            .Wheel { dy, .. } => {
+                if !enabled || dy == 0.0 { return .Pass }
+                let delta: i64 = if dy > 0.0 { -speed } else { speed }
+                .Send(.TerminalHub(.Scroll { id: terminal_id.clone(), delta }))
+            }
+            .Key { key, repeat } => {
+                if !enabled || event.mods.cmd || (event.mods.ctrl && key == .Char(96)) || s.terminal_key_is_tab_shortcut(key, event.mods) { return .Pass }
+                let .Some(k) = terminal_key(key) else { return .Pass }
+                let key_event = vt.KeyEvent {
+                    key: k, action: if repeat { .Repeat } else { .Press }
+                    mods: vt.KeyMods { shift: event.mods.shift, alt: event.mods.opt, ctrl: event.mods.ctrl }
+                }
+                let data = pane.grid.encode_key(key_event, .Both).to_str() ?? ""
+                if data.is_empty() { .Pass }
+                else { .Send(.TerminalHub(.Input { id: terminal_id.clone(), data: move data })) }
+            }
+            .Text { text } => {
+                if !enabled { return .Pass }
+                .Send(.TerminalHub(.Input { id: terminal_id.clone(), data: text.clone() }))
+            }
+            _ => .Pass
+        }
+    }
+    v.describe(if enabled {0u8} else {ui.DISABLED},s.catalog.text("Terminal input"))
+}
+
+/// Corner status card on the shared raised content surface. Hidden while a
+/// connecting state is inside its grace window; lifted above the terminal's
+/// scroll-to-bottom button when that button is visible.
+pub fn terminal_feed_status_card(s: Model, mut v: ui.View<Msg>, terminal_id: str, scroll_button: bool) {
+    if !s.terminal_hub.status_visible(terminal_id) { return }
+    let t = s.theme
+    let message = s.terminal_hub.status_message(terminal_id)
+    let pending = s.terminal_hub.status_pending(terminal_id)
+    let bottom = s.terminal_hub.status_card_bottom(terminal_id).to_f32() * 4.0
+    let card = if scroll_button && bottom < 56.0 { 56.0 } else { bottom }
+    v.col("status-layer", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End,
+        pad: ui.Insets { left: 8.0, right: 8.0, bottom: card, top: 2.0 } }) { mut v =>
+        v.row("status", ui.Box {
+            max_w: 384.0, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 8.0),
+            style: v.style(scoped_surface(s, t))
+        }) { mut v =>
+            if pending { pixel_loader(s, mut v, "spinner", 12.0, t.muted) }
+            else { draw_icon(mut v, "warning", .TriangleAlert, 14.0, t.warning, "") }
+            poraui.text(mut v, "message", s.catalog.text(message), t, poraui.Text { size: 12.0, line_height: 16.0 })
+        }
+    }
+}
+
+/// The host can attach private details to a launch warning. Render the
+/// same disclosure as a chat alert, outside the collapsing CLI composer.
+fn terminal_hub_notices(s:Model,mut v:ui.View<Msg>) {
+    if !(s.alerts.rows.any {entry=>entry.warning}) {return}
+    v.col("terminal-notices",ui.Box {w:.Fill}) {mut v=>thread_alerts(s,mut v,true)}
+}
+
+/// Terminal-presentation thread content: notices, the live terminal surface
+/// (opacity/spinner driven by the shared pane status) and the thread composer.
+pub fn terminal_thread_content(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let thread_id = s.connection.timeline.thread.clone()
+    let status = terminal_thread_status(s, thread_id)
+    let pane = state.terminal_feed_pane(status)
+    if s.terminal_hub.has_reset(thread_id) { pane.after_reset() }
+    v.col("terminal-thread", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+        terminal_hub_notices(s, mut v)
+        v.stack("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.stack("pane", ui.Box { w: .Fill, h: .Fill,
+                style: v.style(ui.Style { opacity: if pane.visible { 1.0 } else { 0.0 } }) }) { mut v =>
+                terminal_surface_grid(s, mut v, thread_id.clone(), pane.enabled, false)
+            }
+            if status == "launching" {
+                v.col("launching", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+                    pixel_loader(s, mut v, "spinner", 20.0, t.muted, s.catalog.text("Starting agent…"))
+                    poraui.text(mut v, "label", s.catalog.text("Starting agent…"), t, poraui.Text { size: 14.0, muted: true })
+                }
+            }
+        }
+        v.col("composer-wrap", ui.Box { h: .Hug, align: .Center, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+            let width = std.f32.max(240.0, std.f32.min(720.0, v.width() - 48.0))
+            composer(s, mut v, width, false)
+        }
+    }
+}
+
+fn terminal_thread_status(s: Model, thread_id: str) -> str {
+    for row in s.connection.workspace.threads {
+        if row.id == thread_id { return row.status.clone() }
+    }
+    "inactive"
+}
+
+/// Whether the active conversation thread uses terminal presentation.
+pub fn terminal_thread_presentation(s: Model) -> bool {
+    if s.page != .Conversation || s.connection.timeline.thread.is_empty() { return false }
+    for row in s.connection.workspace.threads {
+        if row.id == s.connection.timeline.thread { return row.presentation == "terminal" }
+    }
+    false
+}
+
+fn terminal_hub_nav_bind(mut v: ui.View<Msg>, ids: Vec<str>, orientation: state.TerminalTabsTabOrientation, current: str, key: ui.KeyIn) {
+    let name = match key {
+        .Left => "ArrowLeft"
+        .Right => "ArrowRight"
+        .Up => "ArrowUp"
+        .Down => "ArrowDown"
+        .Home => "Home"
+        .End => "End"
+        _ => return
+    }
+    if state.terminal_tabs_tab_key_nav(name, orientation, ids, current) is .Some(nav) {
+        v.on_key(key, ui.Mods {}, .TerminalHub(.KeyNav { target_id: nav.next_id, row_index: nav.next_index }))
+    }
+}
+
+fn terminal_hub_nav_all(mut v: ui.View<Msg>, ids: Vec<str>, orientation: state.TerminalTabsTabOrientation, current: str) {
+    if orientation == .Vertical {
+        terminal_hub_nav_bind(mut v, ids, orientation, current, .Up)
+        terminal_hub_nav_bind(mut v, ids, orientation, current, .Down)
+    } else {
+        terminal_hub_nav_bind(mut v, ids, orientation, current, .Left)
+        terminal_hub_nav_bind(mut v, ids, orientation, current, .Right)
+    }
+    terminal_hub_nav_bind(mut v, ids, orientation, current, .Home)
+    terminal_hub_nav_bind(mut v, ids, orientation, current, .End)
+}
+
+fn terminal_hub_row_icon(s: Model, mut v: ui.View<Msg>, key: str, row: state.TerminalTabsRowModel, t: poraui.theme.Theme) {
+    match row.icon {
+        .Split => draw_icon(mut v, key, .Columns2, 14.0, t.accent, "")
+        .ActionRunning => pixel_loader(s, mut v, key, 14.0, t.accent)
+        .ActionIdle => draw_icon(mut v, key, .Play, 14.0, t.accent, "")
+        .Terminal => draw_icon(mut v, key, .Terminal, 14.0, t.muted, "")
+    }
+}
+
+fn terminal_hub_row_view(s: Model, mut v: ui.View<Msg>, row: state.TerminalTabsRowModel, index: u64,
+    ids: Vec<str>, orientation: state.TerminalTabsTabOrientation, current: str, move close_msg: Msg, pad_x: f32, height: f32) {
+    let t = s.theme
+    let bg = if row.selected { poraui.ink(t.default) } else { ui.Color.clear() }
+    let style = ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(poraui.ink(t.default)),
+        pressed_bg: .Some(poraui.ink(t.default)), pad: ui.Insets.zero(), radius: 12.0
+    }
+    let aria = if row.aria_label is .Some(label) { label.clone() } else { row.title.clone() }
+    v.row_at("row", index, ui.Box { h: .Fixed(height), w: .Fill, align: .Center, gap: 2.0 }) { mut v =>
+        v.stack("select", ui.Box { h: .Fixed(height), w: .Fill }) { mut v =>
+            v.button_box("action", row.title, .Fill, .Fill, v.style(style), .TerminalHub(.SelectTab { id: row.id.clone() }))
+            v.describe(ui.SELECTABLE | (if row.selected { ui.SELECTED } else { 0u8 }), aria)
+            terminal_hub_nav_all(mut v, ids.clone(), orientation, current.clone())
+            v.on_key(.F { n: 10 }, ui.Mods {}, .TerminalHub(.ContextMenu { id: row.id.clone(), x: 64.0, y: 120.0 }))
+            v.row("content", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets { left: pad_x, right: 4.0 } }) { mut v =>
+                v.decorative()
+                terminal_hub_row_icon(s, mut v, "icon", row, t)
+                poraui.text(mut v, "label", row.title, t, poraui.Text {
+                    size: 12.0, width: .Fill, muted: !row.selected && !row.parent_selected
+                })
+            }
+        }
+        let close_label = row.close_label.clone()
+        v.stack("close", ui.Box { w: .Fixed(24.0), h: .Fixed(height) }) { mut v =>
+            v.button_box("action", close_label, .Fill, .Fill,
+                v.style(ui.Style {
+                    color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()),
+                    hover_bg: .Some(poraui.ink(t.default)), pressed_bg: .Some(poraui.ink(t.default)),
+                    pad: ui.Insets.zero(), radius: 12.0
+                }), move close_msg)
+            v.describe(0u8, row.close_label.clone())
+            v.row("mark", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                draw_icon(mut v, "icon", .X, 12.0, t.muted, "")
+            }
+        }
+    }
+}
+
+fn terminal_hub_add_row(s: Model, mut v: ui.View<Msg>, add: state.TerminalTabsAddControl, key_prefix: str, width: ui.Sizing, height: f32, pad_x: f32) {
+    let t = s.theme
+    let style = ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), hover_bg: .Some(poraui.ink(t.default)),
+        pressed_bg: .Some(poraui.ink(t.default)), pad: ui.Insets.zero(), radius: 12.0
+    }
+    v.stack("add", ui.Box { h: .Fixed(height), w: width }) { mut v =>
+        v.button_box("action", add.label, .Fill, .Fill, v.style(style), .TerminalHub(.AddTab))
+        v.describe(if add.role_is_tab { ui.SELECTABLE } else { 0u8 }, add.aria_label)
+        v.row("content", ui.Box { h: .Fill, align: .Center, justify: if key_prefix == "mobile" { .Center } else { .Start },
+            gap: 6.0, pad: ui.Insets { left: pad_x, right: pad_x } }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, "icon", .Plus, 14.0, t.muted, "")
+            if key_prefix != "mobile" {
+                poraui.text(mut v, "label", add.label, t, poraui.Text { size: 12.0, muted: true })
+            }
+        }
+    }
+}
+
+/// One mounted terminal surface. Hidden keep-alive surfaces stay mounted at
+/// opacity 0 so scrollback, parser state and future frames survive tab switches.
+fn terminal_hub_surface_entry(s: Model, mut v: ui.View<Msg>, entry: state.TerminalTabsSurfaceEntry, index: u64) {
+    let opacity = if entry.visible { 1.0 } else { 0.0 }
+    v.stack_at("surface", index, ui.Box { w: .Fill, h: .Fill,
+        style: v.style(ui.Style { opacity, clip_children: true }) }) { mut v =>
+        terminal_surface_grid(s, mut v, entry.terminal_id.clone(), entry.visible, false)
+    }
+}
+
+fn terminal_hub_surfaces(s: Model, mut v: ui.View<Msg>, plan: state.TerminalTabsSurfacePlan, labels: state.TerminalTabsLabels, layout: state.TerminalTabsLayoutKind) {
+    let t = s.theme
+    let frame_pad = if layout == .Bottom { ui.Insets.xy(8.0, 0.0) } else { ui.Insets.all(8.0) }
+    v.stack("surfaces", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("frame", ui.Box { w: .Fill, h: .Fill, pad: frame_pad }) { mut v =>
+            if plan.split_layout {
+                let total = std.f32.max(160.0, v.width())
+                let left = std.f32.max(80.0, (total - 6.0) * (plan.split_percent / 100.0).to_f32())
+                v.row("split", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                    v.col("main", ui.Box { w: .Fixed(left), h: .Fill }) { mut v =>
+                        v.stack("stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            for i in 0..plan.entries.len() {
+                                if !plan.entries[i].is_split { terminal_hub_surface_entry(s, mut v, plan.entries[i], i) }
+                            }
+                        }
+                    }
+                    v.stack("divider", ui.Box { w: .Fixed(6.0), h: .Fill }) { mut v =>
+                        if !plan.split_divider_hidden {
+                            let style = ui.Style {
+                                color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()),
+                                hover_bg: .Some(poraui.ink(t.border)), pressed_bg: .Some(poraui.ink(t.border)),
+                                pad: ui.Insets.zero()
+                            }
+                            v.button_box("handle", labels.resize_split, .Fill, .Fill, v.style(style), .TerminalHub(.Noop))
+                            v.describe(ui.READ_ONLY, labels.resize_split)
+                            v.on_key(.Left, ui.Mods {}, .TerminalHub(.SplitKey { key: "ArrowLeft" }))
+                            v.on_key(.Right, ui.Mods {}, .TerminalHub(.SplitKey { key: "ArrowRight" }))
+                            v.on_key(.Home, ui.Mods {}, .TerminalHub(.SplitKey { key: "Home" }))
+                            v.on_key(.End, ui.Mods {}, .TerminalHub(.SplitKey { key: "End" }))
+                            v.on_drag { drag =>
+                                let phase: u8 = match drag.kind { .Start => 0u8, .Move => 1u8, _ => 2u8 }
+                                .Some(.TerminalHub(.SplitDrag { phase, x: drag.x, total }))
+                            }
+                        }
+                    }
+                    v.col("split", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+                        v.stack("stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            for i in 0..plan.entries.len() {
+                                if plan.entries[i].is_split { terminal_hub_surface_entry(s, mut v, plan.entries[i], i) }
+                            }
+                        }
+                    }
+                }
+            } else {
+                v.stack("single", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for i in 0..plan.entries.len() {
+                        terminal_hub_surface_entry(s, mut v, plan.entries[i], i)
+                    }
+                }
+            }
+        }
+        if layout == .Bottom {
+            let model = terminal_hub_panel_model_for(s, layout)
+            if model.show_collapse {
+                v.col("overlay", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .Start,
+                    pad: frame_pad }) { mut v =>
+                    let fill = content_fill(s)
+                    let hover = poraui.ink(control_tint(fill, t.foreground, 0.10))
+                    let style = ui.Style {
+                        color: .Some(ui.Color.clear()), bg: .Some(poraui.ink(fill)),
+                        hover_bg: .Some(hover), pressed_bg: .Some(hover),
+                        pad: ui.Insets.zero(), radius: 11.0,
+                        shadow_alpha: 0.05, shadow_blur: 2.0, shadow_dy: 1.0
+                    }
+                    v.stack("collapse", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0) }) { mut v =>
+                        v.button_box("action", "", .Fill, .Fill, v.style(style), .TerminalHub(.Collapse))
+                        v.describe(0u8, model.collapse_label.clone())
+                        v.row("mark", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.decorative()
+                            draw_icon(mut v, "icon", .ChevronDown, 14.0, t.muted, "")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

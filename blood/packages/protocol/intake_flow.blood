@@ -1,0 +1,406 @@
+/// Portable wire contract for the desktop host's private loopback intake:
+/// loopback target resolution, managed item interests, upgrade declaration,
+/// private frame framing and frame routing effects. No transport, host or UI
+/// service is created here; callers reuse the existing authenticated
+/// Connection/grant/schema path.
+namespace protocol
+
+pub const INTAKE_FLOW_ITEM_INTERESTS_MAX: u64 = 200
+
+/// Result of resolving a ready desktop pairing record to its loopback target.
+/// `pin` is the verified TLS leaf fingerprint when the target is HTTPS.
+pub struct IntakeFlowTarget {
+    pub endpoint: str = ""
+    pub pairing_token: str = ""
+    pub pin: Option<str> = .None
+}
+
+/// Pairing endpoint projection returned by the desktop pairing lookup.
+/// `observed_pin` is the transport's verified TLS leaf fingerprint, if any;
+/// it must match a pairing-url certificate pin before an HTTPS target is
+/// returned and must be absent for plain HTTP loopback targets.
+pub struct IntakeFlowPairingInfo {
+    pub status: str = ""
+    pub local_http_base_url: str = ""
+    pub pairing_url: str = ""
+    pub observed_pin: Option<str> = .None
+}
+
+/// Parse the pairing credential from a pairing URL fragment, reusing the
+/// strict pairing parser (http/https, fragment token, no cleartext downgrade).
+pub fn intake_flow_pairing_credential(pairing_url: str) -> Option<str> {
+    let parsed: Option<Pairing> = try parse_pairing(pairing_url)
+    let .Some(link) = parsed else { return .None }
+    if link.token.is_empty() { return .None }
+    .Some(link.token)
+}
+
+priv fn intake_flow_decimal_octet(part: str) -> Option<u64> {
+    if part.is_empty() || part.len() > 3 { return .None }
+    if part.len() > 1 && part.byte(0) == 48 { return .None }
+    let value = 0u64
+    for i in 0..part.len() {
+        let b = part.byte(i)
+        if b < 48 || b > 57 { return .None }
+        value = value * 10 + (b - 48).to_u64()
+    }
+    if value > 255 { return .None }
+    .Some(value)
+}
+
+priv fn intake_flow_four_octet_loopback(host: str) -> bool {
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    for i in 0..parts.len() {
+        let .Some(octet) = intake_flow_decimal_octet(parts[i]) else { return false }
+        if i == 0 && octet != 127 { return false }
+    }
+    true
+}
+
+priv fn intake_flow_dns_label(label: str) -> bool {
+    if label.is_empty() || label.len() > 63 { return false }
+    if label.byte(0) == 45 || label.byte(label.len() - 1) == 45 { return false }
+    for i in 0..label.len() {
+        let b = label.byte(i)
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 { continue }
+        return false
+    }
+    true
+}
+
+priv fn intake_flow_sub_localhost(host: str) -> bool {
+    let suffix = ".localhost"
+    if host.len() <= suffix.len() || !host.ends_with(suffix) { return false }
+    let prefix = host[0..host.len() - suffix.len()].clone()
+    for label in prefix.split(".") {
+        if !intake_flow_dns_label(label) { return false }
+    }
+    true
+}
+
+/// Diagnostic loopback classifier for renderer-compatible candidates only.
+/// Supports exact localhost/[::1], valid *.localhost and canonical four-octet
+/// 127.x.x.x. Userinfo, query/fragment host overrides, outer whitespace,
+/// ambiguous numeric hosts and invalid scheme/port fail closed. This predicate
+/// never spends credentials; target resolution below enforces the shipping
+/// shell's narrower allowlist and exact pairing binding.
+pub fn intake_flow_loopback_endpoint(endpoint: str) -> bool {
+    if endpoint.is_empty() || endpoint != endpoint.trim() { return false }
+    if endpoint.contains("?") || endpoint.contains("#") { return false }
+    let host = port_panel_endpoint_host(endpoint) catch { InvalidLink { .. } => return false }
+    if host == "localhost" || host == "[::1]" { return true }
+    if intake_flow_four_octet_loopback(host) { return true }
+    intake_flow_sub_localhost(host)
+}
+
+priv fn intake_flow_target_url(value: str, pairing: bool) -> bool {
+    if value.is_empty() || value != value.trim() { return false }
+    if value.contains("?") { return false }
+    if !pairing && value.contains("#") { return false }
+    if pairing {
+        let hash = value.find("#") ?? value.len()
+        if hash < value.len() {
+            let fragment = value[hash + 1..value.len()].clone()
+            if fragment.is_empty() || fragment.contains("#") { return false }
+        }
+    }
+    let host = port_panel_endpoint_host(value) catch { InvalidLink { .. } => return false }
+    !host.is_empty()
+}
+
+priv fn intake_flow_pin_lower_hex(pin: str) -> bool {
+    if pin.len() != 64 { return false }
+    for i in 0..pin.len() {
+        let b = pin.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 97 && b <= 102) { continue }
+        return false
+    }
+    true
+}
+
+/// Resolve the credential-bearing attachment target only for a ready loopback
+/// pairing record. Matches the shipping shell's trust boundary: the existing
+/// `protocol.loopback` endpoint allowlist, exact normalized endpoint equality
+/// between the local base URL and pairing URL, no host override/query/userinfo
+/// or redirect path, and no unverified TLS. HTTPS targets require the pairing
+/// certificate pin and its matching observed transport pin; HTTP targets
+/// reject any stale/observed pin.
+pub fn intake_flow_resolve_target(info: IntakeFlowPairingInfo) -> Option<IntakeFlowTarget> {
+    if info.status != "ready" { return .None }
+    if !intake_flow_target_url(info.local_http_base_url, false) { return .None }
+    if !intake_flow_target_url(info.pairing_url, true) { return .None }
+    let parsed: Option<Pairing> = try parse_pairing(info.pairing_url)
+    let .Some(link) = parsed else { return .None }
+    if link.token.is_empty() || link.host.is_some() { return .None }
+    if !loopback(link.endpoint) { return .None }
+    let normalized_local: Option<str> = try normalize_endpoint(info.local_http_base_url)
+    let .Some(endpoint) = normalized_local else { return .None }
+    if link.endpoint != endpoint { return .None }
+    let pin = link.pin.clone()
+    if link.endpoint.starts_with("https://") {
+        let .Some(expected) = pin.clone() else { return .None }
+        let .Some(observed) = info.observed_pin.clone() else { return .None }
+        if !intake_flow_pin_lower_hex(observed) || observed != expected { return .None }
+    } else {
+        if pin.is_some() || info.observed_pin.is_some() { return .None }
+    }
+    .Some(IntakeFlowTarget {
+        endpoint: move endpoint, pairing_token: link.token, pin
+    })
+}
+
+/// One bounded item-interest selection. `restored_thread_ids` is populated by
+/// the state tracker when a previously retained thread re-enters the wire cap.
+pub struct IntakeFlowInterestSelection {
+    pub thread_ids: Vec<str> = []
+    pub dropped_count: u64 = 0
+    pub restored_thread_ids: Vec<str> = []
+}
+
+/// Dedupe and validate an interest list, preserving priority order. Empty ids
+/// and duplicates are dropped; valid ids are never reordered.
+pub fn intake_flow_normalize_item_interests(thread_ids: Vec<str>) -> Vec<str> {
+    let valid: Vec<str> = []
+    let seen = Set.new<str>()
+    for thread_id in thread_ids {
+        if thread_id.is_empty() || seen.contains(thread_id) { continue }
+        let _ = seen.insert(thread_id.clone())
+        valid.push(thread_id.clone())
+    }
+    move valid
+}
+
+/// Dedupe/validate and bound an interest list without reordering priority.
+/// `dropped_count` is the number of distinct active ids beyond the wire cap.
+pub fn intake_flow_bound_item_interests(thread_ids: Vec<str>) -> IntakeFlowInterestSelection {
+    let valid = intake_flow_normalize_item_interests(thread_ids)
+    let selected: Vec<str> = if valid.len() > INTAKE_FLOW_ITEM_INTERESTS_MAX {
+        valid.slice(0, INTAKE_FLOW_ITEM_INTERESTS_MAX)
+    } else {
+        valid.clone()
+    }
+    let dropped = if valid.len() > INTAKE_FLOW_ITEM_INTERESTS_MAX {
+        valid.len() - INTAKE_FLOW_ITEM_INTERESTS_MAX
+    } else { 0u64 }
+    IntakeFlowInterestSelection { thread_ids: move selected, dropped_count: dropped }
+}
+
+/// True when the applied list and the next bounded list are identical.
+pub fn intake_flow_same_item_interests(left: Vec<str>, right: Option<Vec<str>>) -> bool {
+    let .Some(other) = right else { return false }
+    if left.len() != other.len() { return false }
+    for i in 0..left.len() {
+        if left[i] != other[i] { return false }
+    }
+    true
+}
+
+/// Exact wire frame for an interest update. The ids are normalized and bounded
+/// before encoding, so a malformed or oversized array is never sent.
+pub fn intake_flow_item_interests_frame(thread_ids: Vec<str>) -> str {
+    let selection = intake_flow_bound_item_interests(thread_ids)
+    let encoded = std.json.encode(selection.thread_ids)
+    "{\"type\":\"thread-item-interests\",\"threadIds\":$encoded}"
+}
+
+/// Build the live-only desktop-internal upgrade URL. Reuses `socket_url` for
+/// endpoint validation and scheme/path construction, then applies the same
+/// query order as the shared remote client: ticket, threadItemInterests,
+/// notices=v1, optional catalogChanges=bounded-v1, desktopInternal=1.
+pub fn intake_flow_upgrade_url(endpoint: str, ticket: str, thread_ids: Vec<str>,
+    bounded_catalog_changes: bool) -> str fails { InvalidLink } {
+    let selection = intake_flow_bound_item_interests(thread_ids)
+    let base = socket_url(endpoint, ticket, 0)?
+    let encoded = encode_param(std.json.encode(selection.thread_ids))
+    let url = base.replace("&lastSeenSeq=0", "&threadItemInterests=$encoded")
+    url.push("&notices=v1")
+    if bounded_catalog_changes { url.push("&catalogChanges=bounded-v1") }
+    url.push("&desktopInternal=1")
+    move url
+}
+
+@derive(Copy, Eq)
+pub enum IntakeFlowSpace { Ipc, Loopback }
+
+@derive(Copy, Eq)
+pub enum IntakeFlowFrameKind { Invalid, Event, Terminal, AgentVision, Pong, Ready, ResyncRequired }
+
+/// Validated private frame. `event` and `frame` retain the original JSON
+/// object text so routing never re-validates or widens the payload.
+pub struct IntakeFlowFrame {
+    pub kind: IntakeFlowFrameKind = .Invalid
+    pub event: str = ""
+    pub event_type: str = ""
+    pub seq: u64 = 0
+    pub has_seq: bool = false
+    pub space: IntakeFlowSpace = .Loopback
+    pub omitted_runtime_thread_ids: Vec<str> = []
+    pub omitted_present: bool = false
+    pub frame: str = ""
+    pub pong_id: Option<str> = .None
+}
+
+priv fn intake_flow_agent_vision_image(value: str) -> bool {
+    if !value.starts_with("data:image/png;base64,") && !value.starts_with("data:image/jpeg;base64,") {
+        return false
+    }
+    if utf16_len(value) > 3145728 { return false }
+    inline_image(value)
+}
+
+/// Validate the private agent-vision-frame envelope accepted by
+/// desktopLoopbackFrames.ts (watchId 1..128 UTF-16 units; null vision or the
+/// v1 agent-vision response with source/status enums, required numbers, and
+/// an optional png/jpeg base64 image capped at 3 MiB characters).
+priv fn intake_flow_validate_agent_vision(row: std.json.Cursor) fails { std.json.Bad, Rejection } {
+    let watch_id = row.field("watchId")?.as_str()?
+    let watch_len = utf16_len(watch_id)
+    if watch_len < 1 || watch_len > 128 { fail .Invalid }
+    let .Some(vision) = row.get_field("vision")? else { fail .Invalid }
+    if vision.kind()? is .Null { return }
+    if !(vision.kind()? is .Object) { fail .Invalid }
+    let version = vision.field("version")?
+    if !(version.kind()? is .Number) || version.as_f64()? != 1.0 { fail .Invalid }
+    if vision.get_field("streamVersion")? is .Some(stream) {
+        if !(stream.kind()? is .Number) || stream.as_f64()? != 1.0 { fail .Invalid }
+    }
+    let source = vision.field("source")?.as_str()?
+    if source != "browser" && source != "chrome" && source != "computer" { fail .Invalid }
+    let _ = vision.field("toolName")?.as_str()?
+    let status = vision.field("status")?.as_str()?
+    if status != "running" && status != "idle" && status != "error" { fail .Invalid }
+    let updated = vision.field("updatedAt")?
+    if !(updated.kind()? is .Number) { fail .Invalid }
+    if !std.f64.is_finite(updated.as_f64()?) { fail .Invalid }
+    if vision.get_field("target")? is .Some(target) {
+        if !(target.kind()? is .Str) { fail .Invalid }
+        let _ = target.as_str()?
+    }
+    if vision.get_field("image")? is .Some(image) {
+        if !(image.kind()? is .Str) { fail .Invalid }
+        if !intake_flow_agent_vision_image(image.as_str()?) { fail .Invalid }
+    }
+}
+
+priv fn decode_loopback_frame(raw: str) -> IntakeFlowFrame fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let kind = row.field("type")?.as_str()?
+    if kind == "event" || kind == "desktop-event" {
+        let event = row.field("event")?
+        if !(event.kind()? is .Object) { fail .Invalid }
+        let event_type = event.field("type")?.as_str()?
+        let has_seq = false
+        let seq = 0u64
+        if row.get_field("seq")? is .Some(value) {
+            if !(value.kind()? is .Number) { fail .Invalid }
+            seq = value.as_u64()?
+            if seq == 0 { fail .Invalid }
+            has_seq = true
+        }
+        let space = if kind == "desktop-event" { IntakeFlowSpace.Ipc } else { IntakeFlowSpace.Loopback }
+        if row.get_field("space")? is .Some(value) {
+            let label = value.as_str()?
+            if label == "ipc" { space = .Ipc }
+            else if label == "loopback" { space = .Loopback }
+            else { fail .Invalid }
+        }
+        let omitted: Vec<str> = []
+        let omitted_present = false
+        if row.get_field("omittedRuntimeThreadIds")? is .Some(value_ids) {
+            let ids=value_ids
+            if !(ids.kind()? is .Array) { fail .Invalid }
+            while ids.next_elem()? is .Some(item) {
+                if !(item.kind()? is .Str) { fail .Invalid }
+                let id = item.as_str()?
+                if id.is_empty() { fail .Invalid }
+                omitted.push(id)
+            }
+            omitted_present = true
+        }
+        return IntakeFlowFrame {
+            kind: .Event, event: field_json(row, "event")?, event_type
+            seq, has_seq, space, omitted_runtime_thread_ids: move omitted, omitted_present
+        }
+    }
+    if kind == "agent-vision-frame" {
+        intake_flow_validate_agent_vision(row)?
+        return IntakeFlowFrame { kind: .AgentVision, frame: raw.clone() }
+    }
+    if kind == "terminal-output" || kind == "terminal-watch-result" ||
+        kind == "terminal-watch-baseline-chunk" {
+        return IntakeFlowFrame { kind: .Terminal, frame: raw.clone() }
+    }
+    if kind == "pong" {
+        let pong_id: Option<str> = .None
+        if row.get_field("id")? is .Some(value) {
+            if value.kind()? is .Str { pong_id = .Some(value.as_str()?) }
+        }
+        return IntakeFlowFrame { kind: .Pong, pong_id }
+    }
+    if kind == "ready" { return IntakeFlowFrame { kind: .Ready } }
+    if kind == "resync-required" { return IntakeFlowFrame { kind: .ResyncRequired } }
+    return IntakeFlowFrame { kind: .Invalid }
+}
+
+/// Parse and validate one private loopback frame without throwing or widening:
+/// malformed input and unknown envelopes become the invalid frame.
+pub fn intake_flow_parse_frame(raw: str) -> IntakeFlowFrame {
+    let parsed: Option<IntakeFlowFrame> = try decode_loopback_frame(raw)
+    parsed ?? IntakeFlowFrame {}
+}
+
+pub struct IntakeFlowRoute {
+    pub dispatch: bool = false
+    pub event: str = ""
+    pub event_type: str = ""
+    pub seq: u64 = 0
+    pub has_seq: bool = false
+    pub space: IntakeFlowSpace = .Loopback
+    pub omitted_runtime_thread_ids: Vec<str> = []
+    pub server_frame: bool = false
+    pub frame: str = ""
+    pub pong: bool = false
+    pub pong_id: Option<str> = .None
+    pub rebuild: bool = false
+    pub resync: bool = false
+    pub ready: bool = false
+}
+
+/// Route one validated frame into explicit effects. Event frames carry their
+/// space/seq; a private resync-required frame requests both the subscribed
+/// rebuild and the bounded catalog recovery port.
+pub fn intake_flow_route_frame(frame: IntakeFlowFrame) -> IntakeFlowRoute {
+    let route = IntakeFlowRoute {}
+    match frame.kind {
+        .Event => {
+            route.dispatch = true
+            route.event = frame.event.clone()
+            route.event_type = frame.event_type.clone()
+            route.seq = frame.seq
+            route.has_seq = frame.has_seq
+            route.space = frame.space
+            route.omitted_runtime_thread_ids = frame.omitted_runtime_thread_ids.clone()
+        }
+        .Terminal => {
+            route.server_frame = true
+            route.frame = frame.frame.clone()
+        }
+        .AgentVision => {
+            route.server_frame = true
+            route.frame = frame.frame.clone()
+        }
+        .Pong => {
+            route.pong = true
+            route.pong_id = frame.pong_id.clone()
+        }
+        .Ready => { route.ready = true }
+        .ResyncRequired => {
+            route.rebuild = true
+            route.resync = true
+        }
+        .Invalid => ()
+    }
+    move route
+}

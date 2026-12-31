@@ -1,0 +1,48 @@
+namespace ui_app
+
+/// Prepared transcript prose payload. Long unformatted streaming text is split
+/// into stable plain-text chunks; formatted or shorter text parses through the
+/// shared markdown preprocessor (short-fence repair and GFM table separators).
+pub struct TranscriptProse {
+    pub chunked: bool = false
+    pub chunks: Vec<str> = []
+    pub markdown: Option<state.Markdown> = .None
+}
+
+/// Normalize streaming or persisted prose before markdown parsing.
+pub fn transcript_prepare_prose_markdown(text: str) -> str {
+    state.prose_policy_prepare_markdown(text)
+}
+
+/// Parse transcript prose with short-fence and GFM table normalization applied.
+pub fn transcript_parse_prose_markdown(text: str) -> state.Markdown {
+    state.prose_policy_parse_markdown(text)
+}
+
+/// Choose between chunked plain text (for long unformatted streaming prose) and
+/// normalized markdown parsing.
+pub fn transcript_build_prose(text: str) -> TranscriptProse {
+    if state.prose_policy_should_use_chunked_plain_text(text) {
+        return TranscriptProse {
+            chunked: true,
+            chunks: state.prose_policy_split_streaming_plain_text(text)
+        }
+    }
+    TranscriptProse {
+        markdown: .Some(state.prose_policy_parse_markdown(text))
+    }
+}
+
+/// Normalize an explicit code-fence or token highlight language identifier.
+pub fn transcript_normalize_code_language(value: Option<str>) -> Option<str> {
+    state.prose_policy_normalize_highlight_language(value)
+}
+
+/// Resolve the highlight language for a transcript code block from an optional
+/// fence info string, falling back to the associated file path.
+pub fn transcript_code_language(fence_language: Option<str>, path: Option<str>) -> str {
+    if state.prose_policy_normalize_highlight_language(fence_language) is .Some(lang) {
+        return lang
+    }
+    state.prose_policy_detect_language_from_path(path)
+}

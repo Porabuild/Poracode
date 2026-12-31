@@ -1,0 +1,379 @@
+namespace state
+
+priv fn ho_cmd_read(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn ho_cmd_connection() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, ho_cmd_read("environment")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, ho_cmd_read("pairing-token-response")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, ho_cmd_read("shell-snapshot")?, "")?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = s.take()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let graph = protocol.Schema.load(source)?
+    s.contract = .Some(move graph)
+    s.nonce = "client"
+    s.phase = .Live
+    move s
+}
+
+priv fn ho_cmd_thread(id: str, remote: bool, remote_id: str = "") -> Thread
+    fails { std.json.Bad, protocol.Rejection } {
+    let remote_field = if remote { ",\"remoteServerId\":\"desktop-1\"" } else { "" }
+    let remote_id_field = if remote_id.is_empty() { "" } else { ",\"remoteId\":${std.json.encode(remote_id)}" }
+    let raw = "{\"id\":${std.json.encode(id)},\"projectId\":\"project-fixture-001\",\"title\":\"Thread\",\"agentKind\":\"sample\",\"config\":{\"model\":\"basic\"},\"status\":\"working\",\"attention\":\"working\",\"canResumeWithConfig\":true,\"archived\":false,\"done\":false,\"starred\":false,\"presentationMode\":\"gui\",\"createdAt\":\"2026-08-12T10:01:00.000Z\",\"updatedAt\":\"2026-08-12T10:02:00.000Z\"$remote_field$remote_id_field}"
+    let parsed = thread(std.json.Cursor.new(raw))?
+    parsed
+}
+
+priv fn ho_cmd_history_for(thread_id: str, status: str, attention: str, seq: u64) -> str {
+    "{\"snapshotSeq\":$seq,\"thread\":{\"id\":${std.json.encode(thread_id)},\"projectId\":\"project-fixture-001\",\"title\":\"Fixture thread\",\"agentKind\":\"sample\",\"config\":{\"model\":\"basic\"},\"status\":${std.json.encode(status)},\"attention\":${std.json.encode(attention)},\"archived\":false,\"canResumeWithConfig\":true,\"done\":false,\"starred\":false,\"presentationMode\":\"gui\",\"createdAt\":\"2026-08-12T10:01:00.000Z\",\"updatedAt\":\"2026-08-12T10:02:00.000Z\"},\"runtimeItems\":[],\"runtimeNextCursor\":null,\"completedTurns\":[],\"completedTurnsNextCursor\":null,\"contextUsage\":null,\"reads\":\"bounded-v1\",\"historyProjection\":\"details-v1\",\"updatedAt\":\"2026-08-12T10:02:00.000Z\"}"
+}
+
+test "handoff reconcile reads a host-owned thread back once from its host" {
+    let c = provide { std.sys.Host } { ho_cmd_connection()? }
+    c.workspace.threads = []
+    c.workspace.index_threads()
+    let thread = ho_cmd_thread("thread-fixture-001", true, "remote-thread")?
+    assert handoff_outcome_thread_owned(thread)
+    let r = handoff_outcome_reconcile_new()
+    assert handoff_outcome_reconcile_start(mut r, mut c, thread, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    let expected_path = protocol.handoff_outcome_launch_read_path("remote-thread")?
+    assert req.operation == "thread-history" && req.path == expected_path
+    assert req.path.contains("projection=details-v1&deferBodies=file_change&reads=bounded-v1&runtimePage=1&completedTurnsLimit=1&omitScrollback=1&maxBytes=33554432&maxDecodeBytes=67108864")
+    assert c.take().is_none()
+    assert r.active && !r.applied && c.workspace.threads.is_empty()
+    let host_row = ho_cmd_history_for("remote-thread", "idle", "none", 42u64)
+        .replace("\"projectId\":\"project-fixture-001\"", "\"projectId\":\"remote-project\"")
+    assert c.accept(req, 200, host_row, "")
+    assert handoff_outcome_reconcile_update(mut r, mut c, 2000)
+    assert r.applied && !r.timed_out && !r.failed && r.completed && !r.active
+    assert r.existence == "present"
+    assert c.workspace.threads.len() == 1
+    let adopted = c.workspace.threads[0]
+    assert adopted.id == "thread-fixture-001" && adopted.project == "project-fixture-001"
+    assert adopted.status == "idle" && adopted.attention == "none"
+    assert handoff_outcome_thread_owned(adopted)
+    assert handoff_outcome_thread_remote_server_id(adopted) == "desktop-1"
+    assert handoff_outcome_thread_remote_id(adopted) == "remote-thread"
+    let effects = handoff_outcome_reconcile_take_effects(mut r)
+    assert effects.catalog_refresh && effects.request_local_snapshots == 0 && effects.reconcile is .None
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "handoff reconcile uses the view id as host thread id when no remote id is projected" {
+    let c = provide { std.sys.Host } { ho_cmd_connection()? }
+    c.workspace.threads = []
+    c.workspace.index_threads()
+    let thread = ho_cmd_thread("thread-fixture-001", true)?
+    assert handoff_outcome_thread_host_id(thread) == "thread-fixture-001"
+    let r = handoff_outcome_reconcile_new()
+    assert handoff_outcome_reconcile_start(mut r, mut c, thread, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-history" && req.path == protocol.handoff_outcome_launch_read_path("thread-fixture-001")?
+    assert c.accept(req, 200, ho_cmd_history_for("thread-fixture-001", "idle", "none", 7u64), "")
+    assert handoff_outcome_reconcile_update(mut r, mut c, 2000)
+    assert r.applied && r.existence == "present"
+    assert c.workspace.threads.len() == 1 && c.workspace.threads[0].id == "thread-fixture-001"
+    assert handoff_outcome_thread_owned(c.workspace.threads[0])
+    assert handoff_outcome_thread_remote_id(c.workspace.threads[0]).is_empty()
+    assert handoff_outcome_reconcile_take_effects(mut r).catalog_refresh
+}
+
+test "handoff reconcile bounds the host read with a deadline and ignores the late reply" {
+    let c = provide { std.sys.Host } { ho_cmd_connection()? }
+    c.workspace.threads = []
+    c.workspace.index_threads()
+    let thread = ho_cmd_thread("thread-fixture-001", true, "remote-thread")?
+    let r = handoff_outcome_reconcile_new()
+    assert handoff_outcome_reconcile_start(mut r, mut c, thread, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    assert r.deadline() == 31000
+    assert handoff_outcome_reconcile_update(mut r, mut c, 31000)
+    assert r.timed_out && !r.applied && r.completed && !r.active
+    assert r.existence == "unknown" && c.take().is_none()
+    let _ = c.accept(req, 200, ho_cmd_history_for("remote-thread", "idle", "none", 42u64), "")
+    assert !handoff_outcome_reconcile_update(mut r, mut c, 32000)
+    let effects = handoff_outcome_reconcile_take_effects(mut r)
+    assert !effects.catalog_refresh && effects.request_local_snapshots == 0 && effects.reconcile is .None
+    assert !r.applied && c.workspace.threads.is_empty() && c.receipts_idle()
+}
+
+test "handoff reconcile reports an absent or unreadable host row as not applied without a second attempt" {
+    for mode in ["absent", "unreadable", "unavailable", "mismatch"] {
+        let c = provide { std.sys.Host } { ho_cmd_connection()? }
+        c.workspace.threads = []
+        c.workspace.index_threads()
+        let thread = ho_cmd_thread("thread-fixture-001", true, "remote-thread")?
+        let r = handoff_outcome_reconcile_new()
+        assert handoff_outcome_reconcile_start(mut r, mut c, thread, 1000)
+        let .Some(req) = c.take() else { assert false; return }
+        if mode == "absent" {
+            assert c.accept(req, 404, "{\"error\":{\"code\":\"not_found\",\"message\":\"no such thread\"}}", "")
+        } else if mode == "unreadable" {
+            assert c.accept(req, 200, "{\"bad\":true}", "")
+        } else if mode == "unavailable" {
+            assert c.accept(req, 503, "{\"error\":{\"code\":\"host_busy\",\"message\":\"busy\"}}", "")
+        } else {
+            assert c.accept(req, 200, ho_cmd_history_for("other-thread", "idle", "none", 42u64), "")
+        }
+        assert handoff_outcome_reconcile_update(mut r, mut c, 2000)
+        assert !r.applied && r.failed && r.completed && r.existence != "present"
+        if mode == "absent" { assert r.existence == "absent" } else { assert r.existence == "unknown" }
+        let effects = handoff_outcome_reconcile_take_effects(mut r)
+        assert effects.catalog_refresh && c.workspace.threads.is_empty()
+        assert c.take().is_none() && c.receipts_idle()
+    }
+    // A host action that cannot even issue its read is reported as unknown and
+    // does not create or adopt a row.
+    let offline = provide { std.sys.Host } { ho_cmd_connection()? }
+    offline.scopes = 0
+    let offline_thread = ho_cmd_thread("thread-fixture-001", true, "remote-thread")?
+    let offline_r = handoff_outcome_reconcile_new()
+    assert !handoff_outcome_reconcile_start(mut offline_r, mut offline, offline_thread, 1000)
+    assert offline_r.failed && !offline_r.applied && offline_r.completed && offline_r.existence == "unknown"
+    let offline_effects = handoff_outcome_reconcile_take_effects(mut offline_r)
+    assert offline_effects.catalog_refresh && offline.take().is_none() && offline.receipts_idle()
+}
+
+test "handoff reconcile re-reads a local thread for that thread only" {
+    let c = provide { std.sys.Host } { ho_cmd_connection()? }
+    let target = ho_cmd_thread("thread-fixture-001", false)?
+    let other = ho_cmd_thread("thread-other", false)?
+    c.workspace.threads = [target.clone(), other.clone()]
+    c.workspace.index_threads()
+    let r = handoff_outcome_reconcile_new()
+    assert handoff_outcome_reconcile_start(mut r, mut c, target, 1000)
+    // Local reconcile never manufactures a remote thread-history request.
+    assert c.take().is_none()
+    let started = handoff_outcome_reconcile_take_effects(mut r)
+    assert started.request_local_snapshots == 1 && started.reconcile is .None && !started.catalog_refresh
+    let snapshots = "[{\"threadId\":\"thread-fixture-001\",\"agentKind\":\"sample\",\"status\":\"working\",\"attention\":\"working\",\"config\":{\"model\":\"basic\"},\"launchConfig\":{\"model\":\"basic\"},\"threadMentionToolsAvailable\":true,\"crossHostThreadReadsAvailable\":false,\"sessionRef\":{\"providerSessionId\":\"ses_1\",\"discoveredAt\":\"2026-01-01T00:00:00.000Z\"},\"canResumeWithConfig\":true,\"errorMessage\":\"boom\",\"threadStatusSource\":\"server\",\"slashCommands\":[],\"sessionConfigOptions\":null},{\"threadId\":\"thread-other\",\"status\":\"idle\"}]"
+    assert handoff_outcome_reconcile_complete_local(mut r, mut c, started.request_local_snapshots, snapshots, 2000)
+    assert r.applied && !r.failed && r.completed && r.existence == "present"
+    let effect = handoff_outcome_reconcile_take_effects(mut r)
+    let .Some(reconciled) = effect.reconcile else { assert false; return }
+    assert reconciled.snapshots.len() == 1
+    let snap = reconciled.snapshots[0]
+    assert snap.thread_id == "thread-fixture-001" && snap.status == "working"
+    assert snap.has_agent_kind && snap.agent_kind == "sample"
+    assert snap.has_attention && snap.attention == "working"
+    assert snap.has_config && snap.config == "{\"model\":\"basic\"}"
+    assert snap.has_launch_config && snap.launch_config == "{\"model\":\"basic\"}"
+    assert snap.has_thread_mention_tools_available && snap.thread_mention_tools_available
+    assert snap.has_cross_host_thread_reads_available && !snap.cross_host_thread_reads_available
+    assert snap.has_session_ref && snap.session_ref.contains("ses_1")
+    assert snap.has_can_resume_with_config && snap.can_resume_with_config
+    assert snap.has_error_message && snap.error_message == "boom"
+    assert snap.has_thread_status_source && snap.thread_status_source == "server"
+    assert snap.has_slash_commands && snap.slash_commands == "[]"
+    assert snap.has_session_config_options && snap.session_config_options == "null"
+    assert reconciled.requested_thread_ids.len() == 1 && reconciled.requested_thread_ids[0] == "thread-fixture-001"
+    assert !reconciled.preserve_host_owned_root_rows && effect.request_local_snapshots == 0 && !effect.catalog_refresh
+    assert c.take().is_none() && c.receipts_idle()
+    // preserveHostOwnedRootRows is carried unchanged from the caller.
+    let preserved = handoff_outcome_reconcile_new()
+    preserved.preserve_host_owned_root_rows = true
+    assert handoff_outcome_reconcile_start(mut preserved, mut c, target, 3000)
+    let req2 = handoff_outcome_reconcile_take_effects(mut preserved)
+    assert req2.request_local_snapshots == 1
+    assert handoff_outcome_reconcile_complete_local(mut preserved, mut c, req2.request_local_snapshots, snapshots, 4000)
+    let second = handoff_outcome_reconcile_take_effects(mut preserved)
+    let .Some(reconciled2) = second.reconcile else { assert false; return }
+    assert reconciled2.preserve_host_owned_root_rows && reconciled2.snapshots.len() == 1
+    // A present row with no matching supervisor snapshot still reconciles the
+    // exact requested set with an empty filtered snapshot list.
+    let empty_filtered = handoff_outcome_reconcile_new()
+    assert handoff_outcome_reconcile_start(mut empty_filtered, mut c, target, 5000)
+    let req3 = handoff_outcome_reconcile_take_effects(mut empty_filtered)
+    assert handoff_outcome_reconcile_complete_local(mut empty_filtered, mut c,
+        req3.request_local_snapshots, "[{\"threadId\":\"thread-other\",\"status\":\"idle\"}]", 6000)
+    assert empty_filtered.applied && empty_filtered.existence == "present"
+    let third = handoff_outcome_reconcile_take_effects(mut empty_filtered)
+    let .Some(reconciled3) = third.reconcile else { assert false; return }
+    assert reconciled3.snapshots.is_empty() && reconciled3.requested_thread_ids.len() == 1
+    assert reconciled3.requested_thread_ids[0] == "thread-fixture-001"
+}
+
+test "handoff reconcile reports a failed local read without throwing" {
+    let c = provide { std.sys.Host } { ho_cmd_connection()? }
+    let thread = ho_cmd_thread("thread-fixture-001", false)?
+    c.workspace.threads = [thread.clone()]
+    c.workspace.index_threads()
+    let r = handoff_outcome_reconcile_new()
+    assert handoff_outcome_reconcile_start(mut r, mut c, thread, 1000)
+    let req = handoff_outcome_reconcile_take_effects(mut r)
+    assert req.request_local_snapshots == 1
+    assert handoff_outcome_reconcile_fail_local(mut r, c, req.request_local_snapshots, 2000)
+    assert !r.applied && r.failed && r.completed && r.existence == "unknown"
+    let effect = handoff_outcome_reconcile_take_effects(mut r)
+    assert effect.reconcile is .None && effect.request_local_snapshots == 0
+    // A malformed supervisor reply is also a failed read, never applied.
+    let malformed = handoff_outcome_reconcile_new()
+    assert handoff_outcome_reconcile_start(mut malformed, mut c, thread, 3000)
+    let req2 = handoff_outcome_reconcile_take_effects(mut malformed)
+    assert handoff_outcome_reconcile_complete_local(mut malformed, mut c, req2.request_local_snapshots, "not json", 4000)
+    assert malformed.failed && !malformed.applied
+    let effect2 = handoff_outcome_reconcile_take_effects(mut malformed)
+    assert effect2.reconcile is .None
+    let invalid = handoff_outcome_reconcile_new()
+    assert handoff_outcome_reconcile_start(mut invalid, mut c, thread, 5000)
+    let req3 = handoff_outcome_reconcile_take_effects(mut invalid)
+    assert handoff_outcome_reconcile_complete_local(mut invalid, mut c, req3.request_local_snapshots,
+        "[{\"threadId\":\"thread-fixture-001\",\"status\":\"working\",\"config\":\"bad\"}]", 6000)
+    assert invalid.failed && !invalid.applied
+    assert handoff_outcome_reconcile_take_effects(mut invalid).reconcile is .None
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "handoff reconcile bounds the local read with a deadline without a second attempt" {
+    let c = provide { std.sys.Host } { ho_cmd_connection()? }
+    let thread = ho_cmd_thread("thread-fixture-001", false)?
+    c.workspace.threads = [thread.clone()]
+    c.workspace.index_threads()
+    let r = handoff_outcome_reconcile_new()
+    assert handoff_outcome_reconcile_start(mut r, mut c, thread, 1000)
+    let req = handoff_outcome_reconcile_take_effects(mut r)
+    assert req.request_local_snapshots == 1
+    assert handoff_outcome_reconcile_update(mut r, mut c, 31000)
+    assert r.timed_out && !r.applied && r.completed && !r.active
+    let effects = handoff_outcome_reconcile_take_effects(mut r)
+    assert effects.request_local_snapshots == 0 && effects.reconcile is .None
+    assert c.take().is_none()
+    // A late reply for the timed-out request id is ignored.
+    let snapshots = "[{\"threadId\":\"thread-fixture-001\",\"status\":\"working\"}]"
+    assert !handoff_outcome_reconcile_complete_local(mut r, mut c, req.request_local_snapshots, snapshots, 32000)
+    let late = handoff_outcome_reconcile_take_effects(mut r)
+    assert late.reconcile is .None && late.request_local_snapshots == 0
+    assert c.workspace.threads[0].status == "working" && c.receipts_idle()
+}
+
+test "handoff reconcile skips a local read whose thread disappeared while in flight" {
+    let c = provide { std.sys.Host } { ho_cmd_connection()? }
+    let target = ho_cmd_thread("thread-fixture-001", false)?
+    let other = ho_cmd_thread("thread-other", false)?
+    c.workspace.threads = [target.clone(), other.clone()]
+    c.workspace.index_threads()
+    let r = handoff_outcome_reconcile_new()
+    assert handoff_outcome_reconcile_start(mut r, mut c, target, 1000)
+    let req = handoff_outcome_reconcile_take_effects(mut r)
+    c.workspace.threads.retain { row => row.id != "thread-fixture-001" }
+    assert c.workspace.threads.len() == 1
+    let snapshots = "[{\"threadId\":\"thread-fixture-001\",\"status\":\"idle\"}]"
+    assert handoff_outcome_reconcile_complete_local(mut r, mut c, req.request_local_snapshots, snapshots, 2000)
+    assert !r.applied && r.completed && r.existence == "absent"
+    let effect = handoff_outcome_reconcile_take_effects(mut r)
+    assert effect.reconcile is .None && effect.request_local_snapshots == 0
+    assert c.workspace.threads.len() == 1 && c.workspace.threads[0].id == "thread-other"
+    assert c.receipts_idle()
+}
+
+test "handoff reconcile fails closed without permission and fences host switching and disconnect" {
+    let denied = provide { std.sys.Host } { ho_cmd_connection()? }
+    let host_thread = ho_cmd_thread("thread-fixture-001", true, "remote-thread")?
+    denied.scopes = 0
+    let refused = handoff_outcome_reconcile_new()
+    assert !handoff_outcome_reconcile_start(mut refused, mut denied, host_thread, 1000)
+    assert refused.failed && !refused.active && refused.existence == "unknown"
+    assert handoff_outcome_reconcile_take_effects(mut refused).catalog_refresh
+    assert denied.take().is_none()
+    let stale = provide { std.sys.Host } { ho_cmd_connection()? }
+    let pending = handoff_outcome_reconcile_new()
+    assert handoff_outcome_reconcile_start(mut pending, mut stale, host_thread, 1000)
+    let .Some(old) = stale.take() else { assert false; return }
+    stale.disconnect()
+    assert handoff_outcome_reconcile_update(mut pending, mut stale, 2000)
+    assert pending.failed && !pending.applied && pending.completed
+    assert !stale.accept(old, 200, "{}", "")
+    let switched = provide { std.sys.Host } { ho_cmd_connection()? }
+    let switched_pending = handoff_outcome_reconcile_new()
+    assert handoff_outcome_reconcile_start(mut switched_pending, mut switched, host_thread, 1000)
+    assert switched.take() is .Some(_)
+    let other = provide { std.sys.Host } { ho_cmd_connection()? }
+    other.nonce = "other-client"
+    let other_token = other.request_json("thread-history",
+        Command { path: protocol.handoff_outcome_launch_read_path("remote-thread")? })?
+    assert handoff_outcome_reconcile_update(mut switched_pending, mut other, 2000)
+    assert switched_pending.failed && !switched_pending.applied
+    let .Some(other_req) = other.take() else { assert false; return }
+    assert other.accept(other_req, 200, ho_cmd_history_for("remote-thread", "idle", "none", 42u64), "")
+    let other_receipt = other.receipt(other_token)
+    assert other_receipt is .Some(reply) && reply.ok()
+    assert switched_pending.thread == "thread-fixture-001"
+    // A local reply from a replaced connection authority is ignored too.
+    let local = provide { std.sys.Host } { ho_cmd_connection()? }
+    let local_thread = ho_cmd_thread("thread-fixture-001", false)?
+    local.workspace.threads = [local_thread.clone()]
+    let local_pending = handoff_outcome_reconcile_new()
+    assert handoff_outcome_reconcile_start(mut local_pending, mut local, local_thread, 1000)
+    let local_req = handoff_outcome_reconcile_take_effects(mut local_pending)
+    local.nonce = "replaced"
+    assert handoff_outcome_reconcile_complete_local(mut local_pending, mut local,
+        local_req.request_local_snapshots,
+        "[{\"threadId\":\"thread-fixture-001\",\"status\":\"idle\"}]", 2000)
+    assert local_pending.failed && !local_pending.applied
+    assert handoff_outcome_reconcile_take_effects(mut local_pending).reconcile is .None
+}
+
+test "handoff reconcile adopts a missing host row requests catalog refresh and arbitrates snapshots" {
+    let c = provide { std.sys.Host } { ho_cmd_connection()? }
+    let thread = ho_cmd_thread("thread-fixture-001", true, "remote-thread")?
+    c.workspace.threads = [thread.clone()]
+    c.workspace.index_threads()
+    // Newer live event (seq 100) outranks the returned snapshot (seq 90): keep
+    // the resident row untouched and still report present.
+    let stale = handoff_outcome_reconcile_new()
+    stale.applied_event_seq = .Some(100u64)
+    assert handoff_outcome_reconcile_start(mut stale, mut c, thread, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, ho_cmd_history_for("remote-thread", "idle", "none", 90u64), "")
+    assert handoff_outcome_reconcile_update(mut stale, mut c, 2000)
+    assert stale.applied && stale.existence == "present" && !stale.failed
+    assert c.workspace.threads[0].status == "working"
+    assert handoff_outcome_reconcile_take_effects(mut stale).catalog_refresh
+    // Same stale snapshot with no resident row adopts the host row.
+    c.workspace.threads = []
+    c.workspace.index_threads()
+    let missing = handoff_outcome_reconcile_new()
+    missing.applied_event_seq = .Some(100u64)
+    assert handoff_outcome_reconcile_start(mut missing, mut c, thread, 3000)
+    let .Some(req2) = c.take() else { assert false; return }
+    assert c.accept(req2, 200, ho_cmd_history_for("remote-thread", "idle", "none", 90u64), "")
+    assert handoff_outcome_reconcile_update(mut missing, mut c, 4000)
+    assert missing.applied && missing.existence == "present"
+    assert c.workspace.threads.len() == 1 && c.workspace.threads[0].status == "idle"
+    // A snapshot at or above the applied sequence also adopts normally.
+    let fresh = handoff_outcome_reconcile_new()
+    fresh.applied_event_seq = .Some(100u64)
+    assert handoff_outcome_reconcile_start(mut fresh, mut c, thread, 5000)
+    let .Some(req3) = c.take() else { assert false; return }
+    assert c.accept(req3, 200, ho_cmd_history_for("remote-thread", "working", "working", 100u64), "")
+    assert handoff_outcome_reconcile_update(mut fresh, mut c, 6000)
+    assert fresh.applied && c.workspace.threads[0].status == "working"
+}
+
+test "handoff outcome classifies real command receipts including disconnect ambiguity" {
+    let c = provide { std.sys.Host } { ho_cmd_connection()? }
+    for (status, body, uncertain) in [
+        (409u64, "{\"error\":{\"code\":\"command_outcome_uncertain\",\"message\":\"uncertain\"}}", true),
+        (409u64, "{\"error\":{\"code\":\"command_id_conflict\",\"message\":\"conflict\"}}", false),
+        (500u64, "{\"error\":{\"code\":\"internal_error\",\"message\":\"boom\"}}", true),
+        (401u64, "{\"error\":{\"code\":\"unauthorized\",\"message\":\"expired\"}}", false)
+    ] {
+        let token = c.request_json("provider-usage", Command {})?
+        let .Some(req) = c.take() else { assert false; return }
+        assert c.accept(req, status, body, "")
+        let .Some(reply) = c.receipt(token) else { assert false; return }
+        assert handoff_outcome_receipt_uncertain(reply) == uncertain
+        assert !handoff_outcome_receipt_resolved(reply)
+    }
+}

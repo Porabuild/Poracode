@@ -1,0 +1,19 @@
+namespace poradiff
+
+test "inline slots are reachable at either edge and scroll without drifting source coordinates" {
+    let panel=InlineSlot {before:26,height:148.0}
+    assert visible_inline(100,20.0,520.0,0.0,.None)==visible_rows(100,20.0,520.0,0.0)
+    let opened=visible_inline(100,20.0,520.0,0.0,.Some(InlineSlot {reveal:true,..panel}))
+    assert opened.height==2148.0 && opened.count==101
+    assert opened.offset==148.0 && opened.first==6 && opened.top== -28.0
+    assert opened.end>26
+    let inside=visible_inline(100,20.0,520.0,600.0,.Some(panel))
+    assert inside.first==25 && inside.top== -100.0
+    let after=visible_inline(100,20.0,520.0,768.0,.Some(panel))
+    assert after.first==31 && after.top== -20.0
+    let last=visible_inline(100,20.0,520.0,0.0,.Some(InlineSlot {before:100,height:148.0,reveal:true}))
+    assert last.end==101 && last.offset==1628.0
+    assert visible_inline(100,20.0,520.0,100.0,.Some(InlineSlot {before:0,height:148.0,reveal:true})).offset==0.0
+    assert visible_inline(10,20.0,520.0,0.0,.Some(panel)).count==0
+    assert visible_inline(10,20.0,520.0,0.0,.Some(InlineSlot {before:0,height:std.f32.NAN})).count==0
+}

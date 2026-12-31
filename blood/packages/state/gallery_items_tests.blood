@@ -1,0 +1,363 @@
+namespace state
+
+priv const gallery_items_test_first: str = "data:image/png;base64,AAAA"
+priv const gallery_items_test_second: str = "data:image/png;base64,BBBB"
+priv const gallery_items_test_preview: str = "data:image/png;base64,AAAA"
+priv const gallery_items_test_png: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+priv fn gallery_items_test_join(blocks: [str]) -> str {
+    let parts: Vec<str> = []
+    for block in blocks { parts.push(block.clone()) }
+    std.text.join(parts, ",")
+}
+
+priv fn gallery_items_test_user_item(id: str, blocks: [str]) -> Item {
+    Item {
+        id: id.clone(), kind: "user_message", status: "completed",
+        payload: "{\"content\":[${gallery_items_test_join(blocks)}]}",
+    }
+}
+
+priv fn gallery_items_test_assistant_item(id: str, blocks: [str], text: str) -> Item {
+    let streams: Vec<Stream> = []
+    if !text.is_empty() { streams.push(Stream.hydrate("assistant_text", text)) }
+    Item {
+        id: id.clone(), kind: "assistant_message", status: "completed",
+        payload: "{\"content\":[${gallery_items_test_join(blocks)}]}",
+        streams: move streams,
+    }
+}
+
+priv fn gallery_items_test_tool_item(id: str, kind: str, payload: str) -> Item {
+    Item { id: id.clone(), kind: kind.clone(), status: "completed", payload: payload.clone() }
+}
+
+priv fn gallery_items_test_user_image(path: str, name: str) -> str {
+    "{\"kind\":\"image\",\"source\":\"attachment\",\"path\":${std.json.encode(path)},\"name\":${std.json.encode(name)},\"mimeType\":\"image/png\",\"dataUrl\":\"\"}"
+}
+
+priv fn gallery_items_test_user_file(path: str, name: str, mime: str) -> str {
+    if mime.is_empty() {
+        "{\"kind\":\"file\",\"source\":\"attachment\",\"path\":${std.json.encode(path)},\"name\":${std.json.encode(name)}}"
+    } else {
+        "{\"kind\":\"file\",\"source\":\"attachment\",\"path\":${std.json.encode(path)},\"name\":${std.json.encode(name)},\"mimeType\":${std.json.encode(mime)}}"
+    }
+}
+
+priv fn gallery_items_test_ref_json(
+    thread: str, item: str, path: str, mime: str, bytes: u64,
+    width: u64, height: u64, preview: str,
+) -> str {
+    let out = "{\"__poracodeImageRef\":{\"threadId\":${std.json.encode(thread)},\"itemId\":${std.json.encode(item)},\"path\":$path,\"mime\":${std.json.encode(mime)},\"bytes\":$bytes"
+    if width > 0 { out.push(",\"width\":$width") }
+    if height > 0 { out.push(",\"height\":$height") }
+    if !preview.is_empty() { out.push(",\"preview\":${std.json.encode(preview)}") }
+    out.push("}}")
+    move out
+}
+
+priv fn gallery_items_test_assistant_image(data_url_json: str, name: str) -> str {
+    if name.is_empty() {
+        "{\"kind\":\"image\",\"dataUrl\":$data_url_json}"
+    } else {
+        "{\"kind\":\"image\",\"dataUrl\":$data_url_json,\"name\":${std.json.encode(name)}}"
+    }
+}
+
+priv fn gallery_items_test_items(one: Item) -> Vec<Item> {
+    let items: Vec<Item> = []
+    items.push(one.clone())
+    move items
+}
+
+// Resolver callbacks used by tests.
+priv fn gallery_items_test_path_desktop(path: str) -> Result<str, GalleryItemsResolveError> {
+    .Ok("https://desktop/images?path=${protocol.encode_param(path)}")
+}
+
+priv fn gallery_items_test_path_empty(path: str) -> Result<str, GalleryItemsResolveError> {
+    .Ok("")
+}
+
+priv fn gallery_items_test_path_blob_attachment(path: str) -> Result<str, GalleryItemsResolveError> {
+    .Ok("blob:attachment")
+}
+
+priv fn gallery_items_test_path_ready_only(path: str) -> Result<str, GalleryItemsResolveError> {
+    if path == "/remote/attachments/ready.png" { .Ok("blob:ready") } else { .Ok("unexpected:$path") }
+}
+
+priv fn gallery_items_test_local_ready_else_pending(url: str) -> Result<str, GalleryItemsResolveError> {
+    if url.contains("/ready.png") { .Ok("blob:ready") } else { .Ok("") }
+}
+
+priv fn gallery_items_test_local_passthrough(url: str) -> Result<str, GalleryItemsResolveError> {
+    .Ok(url.clone())
+}
+
+priv fn gallery_items_test_local_windows_ready(url: str) -> Result<str, GalleryItemsResolveError> {
+    .Ok("blob:windows")
+}
+
+priv fn gallery_items_test_local_opaque(url: str) -> Result<str, GalleryItemsResolveError> {
+    .Ok("https://desktop/images?token=opaque")
+}
+
+priv fn gallery_items_test_local_fail(url: str) -> Result<str, GalleryItemsResolveError> {
+    .Err(GalleryItemsResolveError { message: "resolver failed" })
+}
+
+priv fn gallery_items_test_local_empty(url: str) -> Result<str, GalleryItemsResolveError> {
+    .Ok("")
+}
+
+priv fn gallery_items_test_ref_shared(ref: protocol.ImageRef) -> Result<str, GalleryItemsResolveError> {
+    .Ok("blob:shared")
+}
+
+priv fn gallery_items_test_ref_ready(ref: protocol.ImageRef) -> Result<str, GalleryItemsResolveError> {
+    .Ok("blob:ready")
+}
+
+priv fn gallery_items_test_ref_empty(ref: protocol.ImageRef) -> Result<str, GalleryItemsResolveError> {
+    .Ok("")
+}
+
+priv fn gallery_items_test_ref_pending_first(ref: protocol.ImageRef) -> Result<str, GalleryItemsResolveError> {
+    if ref.path == "[\"images\",0]" { .Ok("") } else { .Ok("blob:shared") }
+}
+
+priv fn gallery_items_test_win_path(url: str) -> str {
+    "C:/project/ready.png"
+}
+
+priv fn gallery_items_test_assert_image_fields(
+    image: GalleryItemsImage, src: str, alt: str, file_name: str, mime: str,
+) {
+    assert image.src == src
+    assert image.alt == alt
+    assert image.file_name == file_name
+    assert image.mime == mime
+}
+
+test "collects all distinct images within a tool row newest-first" {
+    for kind in ["image_view", "tool_call", "mcp_tool_call", "dynamic_tool_call"] {
+        let payload = "{\"status\":\"success\",\"images\":[\"${gallery_items_test_first}\",\"${gallery_items_test_second}\",\"${gallery_items_test_first}\"]}"
+        let items = gallery_items_test_items(gallery_items_test_tool_item("multiple", kind, payload))
+        let images = gallery_items_collect_images(items, GalleryItemsResolvers {})?
+        assert images.len() == 2
+        gallery_items_test_assert_image_fields(
+            images[0], gallery_items_test_first, "Generated image", "generated-image.png", "image/png",
+        )
+        gallery_items_test_assert_image_fields(
+            images[1], gallery_items_test_second, "Generated image", "generated-image.png", "image/png",
+        )
+    }
+}
+
+test "collects all images within a tool row newest-first" {
+    for kind in ["image_view", "tool_call", "mcp_tool_call", "dynamic_tool_call"] {
+        let payload = "{\"status\":\"success\",\"images\":[\"${gallery_items_test_first}\",\"${gallery_items_test_second}\"]}"
+        let items = gallery_items_test_items(gallery_items_test_tool_item("multiple", kind, payload))
+        let images = gallery_items_collect_images(items, GalleryItemsResolvers {})?
+        assert images.len() == 2
+        gallery_items_test_assert_image_fields(
+            images[0], gallery_items_test_second, "Generated image", "generated-image.png", "image/png",
+        )
+        gallery_items_test_assert_image_fields(
+            images[1], gallery_items_test_first, "Generated image", "generated-image.png", "image/png",
+        )
+    }
+}
+
+test "collects user attachment images newest-first" {
+    let blocks: Vec<str> = []
+    blocks.push(gallery_items_test_user_image("/tmp/a.png", "a.png"))
+    blocks.push(gallery_items_test_user_file("/tmp/b.jpg", "b.jpg", ""))
+    blocks.push(gallery_items_test_user_file("/tmp/c.txt", "c.txt", ""))
+    let items = gallery_items_test_items(gallery_items_test_user_item("u1", blocks))
+    let images = gallery_items_collect_images(items, GalleryItemsResolvers {})?
+    assert images.len() == 2
+    gallery_items_test_assert_image_fields(
+        images[0], "poracode-local://local/tmp/b.jpg", "b.jpg", "b.jpg", "image/jpeg",
+    )
+    gallery_items_test_assert_image_fields(
+        images[1], "poracode-local://local/tmp/a.png", "a.png", "a.png", "image/png",
+    )
+}
+
+test "collects later thread items before earlier items" {
+    let items: Vec<Item> = []
+    items.push(gallery_items_test_user_item("older", [gallery_items_test_user_image("/tmp/older.png", "older.png")]))
+    items.push(gallery_items_test_user_item("newer", [gallery_items_test_user_image("/tmp/newer.png", "newer.png")]))
+    let images = gallery_items_collect_images(items, GalleryItemsResolvers {})?
+    assert images.len() == 2
+    gallery_items_test_assert_image_fields(
+        images[0], "poracode-local://local/tmp/newer.png", "newer.png", "newer.png", "image/png",
+    )
+    gallery_items_test_assert_image_fields(
+        images[1], "poracode-local://local/tmp/older.png", "older.png", "older.png", "image/png",
+    )
+}
+
+test "resolves remote attachment paths through the desktop endpoint" {
+    let items = gallery_items_test_items(
+        gallery_items_test_user_item("u1", [gallery_items_test_user_image("/tmp/a.png", "a.png")]),
+    )
+    let resolvers = GalleryItemsResolvers {
+        image_url_for_path: .Some(gallery_items_test_path_desktop),
+    }
+    let images = gallery_items_collect_images(items, resolvers)?
+    assert images.len() == 1
+    gallery_items_test_assert_image_fields(
+        images[0], "https://desktop/images?path=%2Ftmp%2Fa.png", "a.png", "a.png", "image/png",
+    )
+}
+
+test "collects assistant image blocks and markdown images newest-first" {
+    let block = gallery_items_test_assistant_image(
+        std.json.encode(gallery_items_test_first), "gen.png",
+    )
+    let items = gallery_items_test_items(gallery_items_test_assistant_item(
+        "a1", [block], "Here ![alt](https://example.test/x.png) done",
+    ))
+    let images = gallery_items_collect_images(items, GalleryItemsResolvers {})?
+    assert images.len() == 2
+    gallery_items_test_assert_image_fields(
+        images[0], gallery_items_test_first, "gen.png", "gen-png.png", "image/png",
+    )
+    gallery_items_test_assert_image_fields(
+        images[1], "https://example.test/x.png", "alt", "x.png", "image/png",
+    )
+}
+
+test "collects generated image_view tool images" {
+    let payload = "{\"name\":\"imageGeneration\",\"status\":\"success\",\"result\":{\"image\":\"${gallery_items_test_second}\"}}"
+    let items = gallery_items_test_items(gallery_items_test_tool_item("t1", "image_view", payload))
+    let images = gallery_items_collect_images(items, GalleryItemsResolvers {})?
+    assert images.len() == 1
+    gallery_items_test_assert_image_fields(
+        images[0], gallery_items_test_second, "Generated image", "generated-image.png", "image/png",
+    )
+}
+
+test "skips errored image_view rows like the transcript does" {
+    let payload = "{\"name\":\"imageGeneration\",\"status\":\"error\",\"result\":{\"image\":\"data:image/png;base64,BBB\"}}"
+    let items = gallery_items_test_items(gallery_items_test_tool_item("t1", "image_view", payload))
+    let images = gallery_items_collect_images(items, GalleryItemsResolvers {})?
+    assert images.is_empty()
+}
+
+test "skips sub-agent children that render in the overlay" {
+    let payload = "{\"content\":[${gallery_items_test_assistant_image(std.json.encode(gallery_items_test_first), "gen.png")}]}"
+    let items = gallery_items_test_items(Item {
+        id: "child-1", parent: "agent-1", kind: "assistant_message", status: "completed",
+        payload: move payload,
+    })
+    let images = gallery_items_collect_images(items, GalleryItemsResolvers {})?
+    assert images.is_empty()
+}
+
+test "skips host-held refs without a resolver (remote, no session)" {
+    let ref = gallery_items_test_ref_json("t", "t1", "[\"result\",\"image\"]", "image/png", 1234u64, 8u64, 8u64, "")
+    let payload = "{\"name\":\"imageView\",\"status\":\"success\",\"result\":{\"image\":$ref}}"
+    let items = gallery_items_test_items(gallery_items_test_tool_item("t1", "image_view", payload))
+    let images = gallery_items_collect_images(items, GalleryItemsResolvers {})?
+    assert images.is_empty()
+}
+
+test "deduplicates identical URLs while preserving order" {
+    let items = gallery_items_test_items(gallery_items_test_assistant_item(
+        "a1", [], "![one](https://example.test/x.png) ![two](https://example.test/x.png)",
+    ))
+    let images = gallery_items_collect_images(items, GalleryItemsResolvers {})?
+    assert images.len() == 1
+    gallery_items_test_assert_image_fields(
+        images[0], "https://example.test/x.png", "two", "x.png", "image/png",
+    )
+}
+
+test "tracks all pending and ready tool coordinates before URL deduplication" {
+    let refs: Vec<str> = []
+    for index in 0..3u64 {
+        refs.push(gallery_items_test_ref_json(
+            "thread", "multiple", "[\"images\",$index]", "image/png", 100u64, 0u64, 0u64, "",
+        ))
+    }
+    let payload = "{\"images\":[${gallery_items_test_join(refs)}]}"
+    let items = gallery_items_test_items(gallery_items_test_tool_item("multiple", "tool_call", payload))
+    let resolvers = GalleryItemsResolvers {
+        remote_image_ref_url: .Some(gallery_items_test_ref_pending_first),
+    }
+    let collection = gallery_items_collect(items, resolvers)?
+    assert collection.images.len() == 1
+    gallery_items_test_assert_image_fields(
+        collection.images[0], "blob:shared", "Generated image", "generated-image.png", "image/png",
+    )
+    assert collection.pending_remote_refs.len() == 1
+    assert collection.pending_remote_refs[0].bytes == 100 &&
+        collection.pending_remote_refs[0].item == "multiple" &&
+        collection.pending_remote_refs[0].mime == "image/png" &&
+        collection.pending_remote_refs[0].path == "[\"images\",0]" &&
+        collection.pending_remote_refs[0].thread == "thread"
+    assert collection.ready_remote_refs.len() == 2
+    assert collection.ready_remote_refs[0].path == "[\"images\",2]" &&
+        collection.ready_remote_refs[0].bytes == 100 &&
+        collection.ready_remote_refs[0].item == "multiple" &&
+        collection.ready_remote_refs[0].thread == "thread"
+    assert collection.ready_remote_refs[1].path == "[\"images\",1]"
+    assert collection.pending_remote_paths.is_empty() && collection.ready_remote_paths.is_empty()
+}
+
+test "retains a pending remote attachment path while its resolver returns an empty URL" {
+    let items = gallery_items_test_items(
+        gallery_items_test_user_item("u1", [gallery_items_test_user_image("/tmp/a.png", "a.png")]),
+    )
+    let resolvers = GalleryItemsResolvers { image_url_for_path: .Some(gallery_items_test_path_empty) }
+    let collection = gallery_items_collect(items, resolvers)?
+    assert collection.images.is_empty() && collection.pending_remote_refs.is_empty()
+    assert collection.pending_remote_paths == ["/tmp/a.png"]
+    assert collection.ready_remote_refs.is_empty() && collection.ready_remote_paths.is_empty()
+}
+
+test "retains a remote attachment path as ready once its resolver returns a blob URL" {
+    let items = gallery_items_test_items(
+        gallery_items_test_user_item("u1", [gallery_items_test_user_image("/tmp/a.png", "a.png")]),
+    )
+    let resolvers = GalleryItemsResolvers {
+        image_url_for_path: .Some(gallery_items_test_path_blob_attachment),
+    }
+    let collection = gallery_items_collect(items, resolvers)?
+    assert collection.images.len() == 1
+    gallery_items_test_assert_image_fields(
+        collection.images[0], "blob:attachment", "a.png", "a.png", "image/png",
+    )
+    assert collection.pending_remote_refs.is_empty() && collection.pending_remote_paths.is_empty()
+    assert collection.ready_remote_refs.is_empty() && collection.ready_remote_paths == ["/tmp/a.png"]
+}
+
+test "retains both ready coordinates when identical resolved URLs collapse to one gallery entry" {
+    let items: Vec<Item> = []
+    for item_id in ["older", "newer"] {
+        let ref = gallery_items_test_ref_json(
+            "thread", item_id, "[\"images\",0]", "image/png", 4u64, 0u64, 0u64, "",
+        )
+        let payload = "{\"images\":[$ref]}"
+        items.push(gallery_items_test_tool_item(item_id, "image_view", payload))
+    }
+    let resolvers = GalleryItemsResolvers {
+        remote_image_ref_url: .Some(gallery_items_test_ref_shared),
+    }
+    let collection = gallery_items_collect(items, resolvers)?
+    assert collection.images.len() == 1
+    gallery_items_test_assert_image_fields(
+        collection.images[0], "blob:shared", "Generated image", "generated-image.png", "image/png",
+    )
+    assert collection.pending_remote_refs.is_empty() && collection.pending_remote_paths.is_empty()
+    assert collection.ready_remote_paths.is_empty()
+    assert collection.ready_remote_refs.len() == 2
+    assert collection.ready_remote_refs[0].item == "newer" &&
+        collection.ready_remote_refs[0].bytes == 4 &&
+        collection.ready_remote_refs[0].path == "[\"images\",0]"
+    assert collection.ready_remote_refs[1].item == "older"
+}

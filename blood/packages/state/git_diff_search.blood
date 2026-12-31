@@ -1,0 +1,355 @@
+/// Portable Git diff search index, bounded oversized-patch scanner, expanded
+/// context snapshot cache, and deferred reveal tracker. Mirrors
+/// `src/renderer/components/find/gitDiffSearch.ts` and `GitFindBar.tsx`.
+namespace state
+
+/// One bounded oversized scan stops here; the result may be incomplete.
+pub const OVERSIZED_DIFF_MATCH_LIMIT: u64 = 250
+
+pub struct GitDiffSearchEntry {
+    pub file_path: str
+    pub staged: bool = false
+    pub raw_diff: str = ""
+    pub too_large: bool = false
+    pub old_name: str = ""
+    pub deletions: u64 = 0
+}
+
+@derive(Eq, Show)
+pub struct GitDiffSearchLine {
+    pub selector: str
+    pub text: str
+}
+
+@derive(Eq, Show)
+pub struct OversizedDiffMatch {
+    pub side: str
+    pub line: u64
+    pub hunk: str
+    pub text: str
+}
+
+pub struct OversizedDiffSearchResult {
+    pub matches: Vec<OversizedDiffMatch> = []
+    /// True when the scan reached `OVERSIZED_DIFF_MATCH_LIMIT`, so more matches may exist.
+    pub capped: bool = false
+    /// True when the lookup was cancelled because the query was replaced.
+    pub aborted: bool = false
+}
+
+pub struct GitDiffExpandedLine {
+    pub side: str
+    pub line: u64
+    pub split: bool = false
+    pub text: str
+}
+
+pub struct GitDiffExpandedSnapshot {
+    pub key: str
+    pub revision: str
+    pub lines: Vec<GitDiffSearchLine> = []
+}
+
+/// Retains rendered expanded-context lines after a diff body unmounts and
+/// invalidates them as soon as the content revision changes.
+pub struct GitDiffExpandedCache {
+    pub entries: Vec<GitDiffExpandedSnapshot> = []
+}
+
+pub fn GitDiffExpandedCache.new() -> GitDiffExpandedCache {
+    GitDiffExpandedCache {}
+}
+
+pub fn GitDiffExpandedCache.clear(mut cache: GitDiffExpandedCache) {
+    cache.entries.clear()
+}
+
+/// Keeps an active Git Find match scrolled into view through deferred layout
+/// shifts until the user scrolls manually.
+pub struct GitDiffRevealTracker {
+    pub pending: bool = false
+    pub user_scrolled: bool = false
+    pub last_top: f64 = 0.0
+}
+
+pub fn GitDiffRevealTracker.request(mut r: GitDiffRevealTracker) {
+    r.pending = true
+    r.user_scrolled = false
+}
+
+pub fn GitDiffRevealTracker.note_user_scroll(mut r: GitDiffRevealTracker) {
+    r.user_scrolled = true
+    r.pending = false
+}
+
+pub fn GitDiffRevealTracker.reset(mut r: GitDiffRevealTracker) {
+    r.pending = false
+    r.user_scrolled = false
+}
+
+/// Compute a corrected scroll offset when a deferred layout shift moves the
+/// current match outside the viewport, unless the user already scrolled.
+pub fn GitDiffRevealTracker.on_layout_change(
+    mut r: GitDiffRevealTracker,
+    viewport_top: f64,
+    viewport_bottom: f64,
+    match_top: f64,
+    match_height: f64,
+    current_scroll_top: f64,
+) -> Option<f64> {
+    if !r.pending || r.user_scrolled { return .None }
+    let vh = if viewport_bottom > viewport_top { viewport_bottom - viewport_top } else { 0.0 }
+    if vh <= 0.0 { return .None }
+    let input = protocol.FindScrollInput {
+        container: protocol.FindRect { left: 0.0, top: viewport_top, width: 800.0, height: vh }
+        range: protocol.FindRect { left: 0.0, top: match_top, width: 40.0, height: match_height }
+        container_top: current_scroll_top
+        horizontally: false
+    }
+    let plan = protocol.scroll_range_into_view(input)
+    if plan.effects.is_empty() { return .None }
+    let next_top = if plan.container_top < 0.0 { 0.0 } else { plan.container_top }
+    r.last_top = next_top
+    .Some(next_top)
+}
+
+pub fn git_diff_line_selector(side: str, line: u64, split: bool) -> str {
+    let cell = if split {
+        ".diff-line-$side-num:has([data-line-num=\"$line\"]) + .diff-line-$side-content"
+    } else {
+        "tr:has([data-line-$side-num=\"$line\"]) .diff-line-content"
+    }
+    "$cell :is(.diff-line-syntax-raw, .diff-line-content-raw)"
+}
+
+priv fn parse_u64_digits(text: str, start: u64) -> Option<(u64, u64)> {
+    let i = start
+    let value = 0u64
+    let digits = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 { break }
+        value = value * 10 + (b - 48).to_u64()
+        digits += 1
+        i += 1
+    }
+    if digits == 0 { return .None }
+    .Some((value, i))
+}
+
+/// Parse `@@ -oldStart[,oldCount] +newStart[,newCount] @@`.
+pub fn git_diff_parse_hunk_header(line: str) -> Option<(u64, u64)> {
+    if !line.starts_with("@@ -") { return .None }
+    let .Some((old_start, p1)) = parse_u64_digits(line, 4) else { return .None }
+    let pos = p1
+    if pos < line.len() && line.byte(pos) == 44 {
+        let .Some((_, after_old)) = parse_u64_digits(line, pos + 1) else { return .None }
+        pos = after_old
+    }
+    if pos + 2 >= line.len() || line.byte(pos) != 32 || line.byte(pos + 1) != 43 { return .None }
+    let .Some((new_start, p2)) = parse_u64_digits(line, pos + 2) else { return .None }
+    let pos2 = p2
+    if pos2 < line.len() && line.byte(pos2) == 44 {
+        let .Some((_, after_new)) = parse_u64_digits(line, pos2 + 1) else { return .None }
+        pos2 = after_new
+    }
+    if pos2 + 3 > line.len() || line[pos2..pos2 + 3] != " @@" { return .None }
+    .Some((old_start, new_start))
+}
+
+priv fn trim_cr(text: str) -> str {
+    if !text.is_empty() && text.byte(text.len() - 1) == 13 {
+        let out = ""
+        out.push(text[0..text.len() - 1])
+        return move out
+    }
+    text.clone()
+}
+
+priv fn slice_at_char_boundary(text: str, target: u64, forward: bool) -> u64 {
+    if target >= text.len() { return text.len() }
+    let pos = 0u64
+    while pos < text.len() {
+        if pos == target { return pos }
+        let next = std.text.next_grapheme(text, pos)
+        if next > target { return if forward { next } else { pos } }
+        pos = next
+    }
+    text.len()
+}
+
+priv fn clip_prefix(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes { return text.clone() }
+    let end = slice_at_char_boundary(text, max_bytes, false)
+    let out = ""
+    out.push(text[0..end])
+    move out
+}
+
+/// Index patch text without constructing highlighted models for unseen files.
+/// Uses unified selectors for mode 4 and for newly added files, and only the
+/// filename selector for oversized files.
+pub fn git_diff_search_lines(entry: GitDiffSearchEntry, mode: u64) -> Vec<GitDiffSearchLine> {
+    let lines: Vec<GitDiffSearchLine> = [
+        GitDiffSearchLine { selector: "[data-diff-file-name]", text: entry.file_path.clone() }
+    ]
+    if entry.too_large { return move lines }
+    let is_new = entry.deletions == 0 && (entry.old_name.is_empty() || entry.old_name == "/dev/null")
+    let split = mode != 4 && !is_new
+    let old_line = 0u64
+    let new_line = 0u64
+    let in_hunk = false
+    for raw_line in entry.raw_diff.split("\n") {
+        let line = trim_cr(raw_line)
+        if git_diff_parse_hunk_header(line) is .Some((o, n)) {
+            old_line = o
+            new_line = n
+            in_hunk = true
+            continue
+        }
+        if !in_hunk || line.is_empty() { continue }
+        let marker = line.byte(0)
+        if marker != 32 && marker != 43 && marker != 45 { continue }
+        let body = ""
+        body.push(line[1..line.len()])
+        let has_old = marker != 43
+        let has_new = marker != 45
+        let cur_old = old_line
+        let cur_new = new_line
+        if has_old { old_line += 1 }
+        if has_new { new_line += 1 }
+        if has_old && (!has_new || split) {
+            lines.push(GitDiffSearchLine {
+                selector: git_diff_line_selector("old", cur_old, split)
+                text: body.clone()
+            })
+        }
+        if has_new {
+            lines.push(GitDiffSearchLine {
+                selector: git_diff_line_selector("new", cur_new, split)
+                text: move body
+            })
+        }
+    }
+    move lines
+}
+
+/// Search an oversized raw patch without retaining every line, capping at 250
+/// matches and aborting immediately if the query has already been replaced.
+pub fn find_oversized_diff_matches(
+    diff: str,
+    query: str,
+    case_sensitive: bool,
+    cancelled: bool,
+) -> OversizedDiffSearchResult {
+    if cancelled {
+        return OversizedDiffSearchResult { aborted: true }
+    }
+    if query.is_empty() {
+        return OversizedDiffSearchResult {}
+    }
+    let matches: Vec<OversizedDiffMatch> = []
+    let capped = false
+    let old_line = 0u64
+    let new_line = 0u64
+    let heading = ""
+    for raw_line in diff.split("\n") {
+        let line = trim_cr(raw_line)
+        if git_diff_parse_hunk_header(line) is .Some((o, n)) {
+            old_line = o
+            new_line = n
+            heading = line.clone()
+            continue
+        }
+        if heading.is_empty() || line.is_empty() { continue }
+        let marker = line.byte(0)
+        if marker != 32 && marker != 43 && marker != 45 { continue }
+        let body = ""
+        body.push(line[1..line.len()])
+        let has_old = marker != 43
+        let has_new = marker != 45
+        let cur_old = old_line
+        let cur_new = new_line
+        if has_old { old_line += 1 }
+        if has_new { new_line += 1 }
+        let line_num = if has_new { cur_new } else { cur_old }
+        if line_num < 1 { continue }
+        let hits = protocol.find_occurrences(body, query, case_sensitive)
+        if hits.is_empty() { continue }
+        let first = hits[0]
+        let raw_start = if first.start > 100 { first.start - 100 } else { 0u64 }
+        let raw_end = std.num.min(body.len(), first.end + 100)
+        let start = slice_at_char_boundary(body, raw_start, false)
+        let end = slice_at_char_boundary(body, raw_end, true)
+        let excerpt = ""
+        if start > 0 { excerpt.push("…") }
+        excerpt.push(body[start..end])
+        if end < body.len() { excerpt.push("…") }
+        matches.push(OversizedDiffMatch {
+            side: if has_new { "new" } else { "old" }
+            line: line_num
+            hunk: clip_prefix(heading, 200)
+            text: move excerpt
+        })
+        if matches.len() >= OVERSIZED_DIFF_MATCH_LIMIT {
+            capped = true
+            break
+        }
+    }
+    OversizedDiffSearchResult { matches: move matches, capped, aborted: false }
+}
+
+/// Read search lines from a mounted diff section, caching expanded context by
+/// revision so it survives unmount and invalidates when the revision changes.
+pub fn GitDiffExpandedCache.read_or_cached(
+    mut cache: GitDiffExpandedCache,
+    section_key: str,
+    file_name: str,
+    mounted_rows: Option<[GitDiffExpandedLine]>,
+    revision: Option<str>,
+) -> Option<Vec<GitDiffSearchLine>> {
+    if mounted_rows is .Some(rows) && !rows.is_empty() {
+        let lines: Vec<GitDiffSearchLine> = [
+            GitDiffSearchLine { selector: "[data-diff-file-name]", text: file_name.clone() }
+        ]
+        for row in rows {
+            if row.line > 0 {
+                lines.push(GitDiffSearchLine {
+                    selector: git_diff_line_selector(row.side, row.line, row.split)
+                    text: row.text.clone()
+                })
+            }
+        }
+        if revision is .Some(rev) {
+            let saved = GitDiffExpandedSnapshot {
+                key: section_key.clone()
+                revision: rev.clone()
+                lines: lines.clone()
+            }
+            if (cache.entries.find_index { e => e.key == section_key }) is .Some(idx) {
+                cache.entries[idx] = move saved
+            } else {
+                cache.entries.push(move saved)
+            }
+        }
+        return .Some(move lines)
+    }
+    if revision is .Some(rev) {
+        for entry in cache.entries {
+            if entry.key == section_key && entry.revision == rev {
+                return .Some(entry.lines.clone())
+            }
+        }
+    }
+    .None
+}
+
+/// Format the localized oversized-match hunk location caption (`file, new/old line N`).
+pub fn git_diff_match_location_label(catalog: Catalog, file_path: str, side: str, line: u64) -> str {
+    let template = if side == "old" {
+        catalog.text("{0}, old line {1}").to_owned()
+    } else {
+        catalog.text("{0}, new line {1}").to_owned()
+    }
+    template.replace("{0}", file_path).replace("{1}", "$line")
+}

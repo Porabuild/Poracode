@@ -1,0 +1,168 @@
+/// Live catalog plan for project grouping. Reads the already-authorized
+/// projection on one connection (its workspace project rows and cached git
+/// project summaries), derives confirmed origin keys with the existing remote
+/// identity parser, and memoizes the group index on host authority plus project
+/// content, origin and override signatures. Unrelated connection revisions do
+/// not invalidate it; a reconnect or non-live connection cannot reuse a
+/// previous client index as authority.
+namespace state
+
+@derive(Eq)
+pub struct GroupIndexAuthority {
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+}
+
+pub struct GroupIndexCache {
+    pub authority: GroupIndexAuthority = GroupIndexAuthority {}
+    pub prepared: bool = false
+    pub projects_signature: str = ""
+    pub repo_signature: str = ""
+    pub manual_groups: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub revision: u64 = 0
+    pub index: GroupIndex = GroupIndex {}
+}
+
+pub struct GroupIndexPlanResult {
+    pub live: bool = false
+    pub changed: bool = false
+    pub authority: GroupIndexAuthority = GroupIndexAuthority {}
+    pub revision: u64 = 0
+    pub index: GroupIndex = GroupIndex {}
+}
+
+pub fn group_index_authority(c: Connection) -> GroupIndexAuthority {
+    GroupIndexAuthority {
+        host: c.host_id.clone()
+        client: c.nonce.clone()
+        endpoint: c.endpoint.clone()
+        epoch: c.epoch
+    }
+}
+
+pub fn group_index_authority_current(authority: GroupIndexAuthority, c: Connection) -> bool {
+    authority.host == c.host_id && authority.client == c.nonce &&
+        authority.endpoint == c.endpoint && authority.epoch == c.epoch
+}
+
+/// Confirmed origin key from one cached git summary row. The existing remote
+/// parser rejects unconfirmed SSH/SCP aliases and malformed origins.
+pub fn group_index_repo_key_from_status(raw: str) -> str {
+    if raw.is_empty() { return "" }
+    let info = protocol.parse_remote_info(raw)
+    protocol.project_repo_key("", "", info)
+}
+
+/// Repository keys for the listed projects from this connection's cached git
+/// summaries, addressed by the same host-scoped ProjectRef key the catalog
+/// uses. Missing or unconfirmed rows stay absent.
+pub fn group_index_connection_repo_keys(c: Connection, projects: [Project]) -> std.OrderedMap<str, str> {
+    let keys: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    for project in projects {
+        let reference = protocol.ProjectRef { host: c.host_id.clone(), project: project.id.clone() }
+        let ref_key = reference.key("project", "")
+        if c.workspace.git.projects.rows.get_view(ref_key) is .Some(raw) {
+            let key = group_index_repo_key_from_status(raw.to_owned())
+            if !key.is_empty() { keys.insert(project.id.clone(), move key) }
+        }
+    }
+    move keys
+}
+
+/// Ordered project-row signature covering every field that feeds the picker
+/// projection. Replacing a connection snapshot without changing these rows
+/// keeps the cached index stable.
+pub fn group_index_projects_signature(projects: [Project]) -> str {
+    let parts: Vec<str> = []
+    for project in projects {
+        let home = if project.home { "1" } else { "0" }
+        let row = "${home}\x1f${project.id.len()}:${project.id}\x1f${project.name.len()}:${project.name}\x1f${project.initial.len()}:${project.initial}\x1f${project.path.len()}:${project.path}\x1f${project.location.len()}:${project.location}\x1f${project.last_draft.len()}:${project.last_draft}\x1f${project.raw.len()}:${project.raw}"
+        parts.push(move row)
+    }
+    std.text.join(parts, "\x1e")
+}
+
+/// Comparable origin signature in project order, matching the client's
+/// memoization input so a host refresh can invalidate only when origins change.
+pub fn group_index_repo_signature(projects: [Project], repo_keys: std.OrderedMap<str, str>) -> str {
+    let parts: Vec<str> = []
+    for project in projects {
+        parts.push(repo_keys.get_cloned(project.id.clone()) ?? "")
+    }
+    std.text.join(parts, "\n")
+}
+
+/// Update the memoized index. Returns true only when a caller input changed;
+/// a different host, client, endpoint or epoch always recomputes.
+pub fn group_index_cache_update(
+    mut cache: GroupIndexCache,
+    authority: GroupIndexAuthority,
+    projects: [Project],
+    repo_keys: std.OrderedMap<str, str>,
+    overrides: GroupIndexOverrides,
+) -> bool {
+    let projects_signature = group_index_projects_signature(projects)
+    let signature = group_index_repo_signature(projects, repo_keys)
+    let same = cache.prepared && cache.authority == authority &&
+        cache.projects_signature == projects_signature &&
+        cache.repo_signature == signature &&
+        group_index_manual_groups_equal(cache.manual_groups, overrides.manual_groups)
+    if same { return false }
+    cache.authority = authority.clone()
+    cache.prepared = true
+    cache.projects_signature = projects_signature
+    cache.repo_signature = signature
+    cache.manual_groups = overrides.manual_groups.clone()
+    cache.index = group_index_derive(projects, repo_keys, overrides)
+    cache.revision += 1
+    true
+}
+
+/// Consume the live connection catalog into a grouping plan. Not-live or
+/// incomplete authority yields an empty plan and clears a previously prepared
+/// cache once; repeated offline calls keep the same empty snapshot and
+/// revision. This never mutates the connection or issues requests.
+pub fn group_index_live_plan(
+    mut cache: GroupIndexCache,
+    c: Connection,
+    overrides: GroupIndexOverrides,
+) -> GroupIndexPlanResult {
+    let authority = group_index_authority(c)
+    if c.phase != .Live || c.host_id.is_empty() || c.nonce.is_empty() || c.endpoint.is_empty() {
+        let had_state = cache.prepared || !cache.index.groups.is_empty() ||
+            !cache.authority.host.is_empty() || !cache.authority.client.is_empty() ||
+            !cache.authority.endpoint.is_empty() || cache.authority.epoch != 0 ||
+            !cache.projects_signature.is_empty() || !cache.repo_signature.is_empty() ||
+            !cache.manual_groups.is_empty()
+        if had_state {
+            cache.prepared = false
+            cache.authority = GroupIndexAuthority {}
+            cache.projects_signature = ""
+            cache.repo_signature = ""
+            cache.manual_groups = std.OrderedMap.new<str, str>()
+            cache.index = GroupIndex {}
+            cache.revision += 1
+        }
+        return GroupIndexPlanResult {
+            live: false
+            changed: false
+            authority: authority
+            revision: cache.revision
+            index: GroupIndex {}
+        }
+    }
+    let projects = c.workspace.projects.clone()
+    let repo_keys = group_index_connection_repo_keys(c, projects)
+    let changed = group_index_cache_update(
+        mut cache, authority, projects, repo_keys, overrides,
+    )
+    GroupIndexPlanResult {
+        live: true
+        changed: changed
+        authority: authority
+        revision: cache.revision
+        index: cache.index.clone()
+    }
+}

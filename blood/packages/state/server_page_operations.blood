@@ -1,0 +1,224 @@
+namespace state
+
+priv fn server_page_finish_write(mut p: ServerPage, mut c: Connection) {
+    if !p.write.active { return }
+    if p.write.epoch != c.epoch || p.write.host != c.host_id {
+        p.write = ServerWriteState {}
+        return
+    }
+    let token = p.write.token
+    let reply_opt = c.receipt(token)
+    let .Some(reply) = reply_opt else { return }
+    let write = p.write.clone()
+    p.write = ServerWriteState {}
+    if !reply.ok() {
+        let code = server_page_error_code(reply.error)
+        p.write_error = code.clone()
+        if !write.checking && !write.scope.is_empty() && write.scope==p.project_id {p.project_wants_read=true}
+        if write.is_editor && p.editor.open && p.editor.key == write.editor_key { p.editor.error = code.clone() }
+        if write.is_import {
+            p.import.busy = false
+            p.import.import_error = code.clone()
+            p.import.pending_servers = []
+        }
+        p.revision += 1
+        return
+    }
+    if write.checking {
+        let code=apply_server_refresh(mut p,mut c,write,reply.data)
+        p.write_error=code.clone()
+        if write.is_editor && p.editor.open && p.editor.key==write.editor_key {p.editor.error=move code}
+        p.revision+=1
+        return
+    }
+    let parsed: Option<Vec<protocol.McpServer>> = try protocol.mcp_read_servers(reply.data)
+    let .Some(servers) = parsed else {
+        p.write_error = "invalid-response"
+        if write.is_editor && p.editor.open { p.editor.error = "invalid-response" }
+        if write.is_import {
+            p.import.busy = false
+            p.import.import_error = "invalid-response"
+            p.import.pending_servers = []
+        }
+        p.revision += 1
+        return
+    }
+    p.global = move servers
+    p.write_error = ""
+    let touched_project = !write.scope.is_empty() || !write.source_scope.is_empty()
+    if touched_project && !p.project_id.is_empty() { p.project_wants_read = true }
+    if write.is_editor && p.editor.open && p.editor.key == write.editor_key {
+        p.editor = ServerEditorState {}
+    }
+    if write.is_import {
+        p.import.import_error = ""
+        if p.import.pending_servers.is_empty() {
+            p.import.busy = false
+            p.import.pending_servers = []
+        }
+    }
+    p.revision += 1
+}
+
+priv fn server_page_finish_jobs(mut p: ServerPage, mut c: Connection) {
+    let index = 0u64
+    while index < p.jobs.len() {
+        if !p.jobs[index].active || p.jobs[index].token == 0 {
+            let _ = p.jobs.try_remove(index)
+            continue
+        }
+        if p.jobs[index].epoch != c.epoch {
+            let _ = p.jobs.try_remove(index)
+            continue
+        }
+        let token = p.jobs[index].token
+        let reply_opt = c.receipt(token)
+        let .Some(reply) = reply_opt else { index += 1; continue }
+        let job = p.jobs[index].clone()
+        let _ = p.jobs.try_remove(index)
+        server_page_handle_job(mut p, mut c, job, reply)
+    }
+}
+
+priv fn server_page_handle_job(mut p: ServerPage, mut c: Connection, job: ServerOpJob, reply: Receipt) {
+    if job.kind == "probe" {
+        let .Some(index) = p.probe_index(job.scope, job.server_id) else { return }
+        if p.probes[index].serial != job.probe_serial { return }
+        let .Some(current) = server_page_find(server_page_existing_for(p, c, job.scope), job.server_id) else { return }
+        if protocol.mcp_server_json(current) != job.fingerprint { return }
+        if !reply.ok() {
+            p.probes[index].status = "unavailable"
+            p.probes[index].tool_count = 0
+            p.probes[index].tools = []
+            p.probes[index].error_code = "probe-unavailable"
+            p.revision += 1
+            return
+        }
+        let parsed: Option<protocol.McpProbeResult> = try protocol.mcp_parse_probe(reply.data)
+        let .Some(result) = parsed else {
+            p.probes[index].status = "unavailable"
+            p.probes[index].tool_count = 0
+            p.probes[index].tools = []
+            p.probes[index].error_code = "probe-unavailable"
+            p.revision += 1
+            return
+        }
+        let status = result.status.clone()
+        let tool_count = result.tool_count
+        let tools = result.tools.clone()
+        let error_code = result.error_code.clone()
+        p.probes[index].status = move status
+        p.probes[index].tool_count = tool_count
+        p.probes[index].tools = move tools
+        p.probes[index].error_code = move error_code
+        p.revision += 1
+        return
+    }
+    if job.kind == "oauth-status" {
+        let .Some(index) = server_page_oauth_scope_index(p, job.scope) else { return }
+        if p.oauth_scopes[index].generation != job.scope_generation { return }
+        if !reply.ok() {
+            p.oauth_scopes[index].loaded = true
+            p.oauth_scopes[index].authenticated = []
+            p.revision += 1
+            return
+        }
+        let parsed: Option<Vec<str>> = try protocol.mcp_parse_oauth_status(reply.data)
+        let .Some(ids) = parsed else {
+            p.oauth_scopes[index].loaded = true
+            p.oauth_scopes[index].authenticated = []
+            p.revision += 1
+            return
+        }
+        p.oauth_scopes[index].authenticated = move ids
+        p.oauth_scopes[index].loaded = true
+        p.revision += 1
+        return
+    }
+    if job.oauth_generation != p.oauth_serial { return }
+    if job.kind == "oauth-begin" {
+        p.oauth_busy = false
+        if !reply.ok() {
+            p.oauth_error = "save-failed"
+            p.revision += 1
+            return
+        }
+        let parsed: Option<protocol.McpOauthBegin> = try protocol.mcp_parse_oauth_begin(reply.data)
+        let .Some(result) = parsed else {
+            p.oauth_error = "save-failed"
+            p.revision += 1
+            return
+        }
+        if result.status == "authorized" {
+            p.oauth_error = ""
+            server_page_refresh_oauth(mut p, mut c, job.scope.clone())
+            server_page_reprobe(mut p, mut c, job.scope.clone(), job.server_id.clone())
+            p.revision += 1
+            return
+        }
+        if result.status == "error" {
+            p.oauth_error = if result.message.is_empty() { "save-failed" } else { result.message.clone() }
+            p.revision += 1
+            return
+        }
+        if !protocol.mcp_oauth_redirect_valid(result.authorization_url) {
+            p.oauth_error = "save-failed"
+            p.revision += 1
+            return
+        }
+        p.oauth_flow = ServerOauthFlow {
+            active: true, scope: job.scope.clone(), server_id: job.server_id.clone(), server_name: job.server_name.clone()
+            flow_id: result.flow_id.clone(), authorization_url: result.authorization_url.clone(), generation: p.oauth_serial
+        }
+        p.oauth_busy = false
+        p.revision += 1
+        return
+    }
+    if job.kind == "oauth-complete" || job.kind == "oauth-wait" {
+        p.oauth_busy = false
+        p.oauth_flow.pending = false
+        if !reply.ok() {
+            p.oauth_flow.error = "save-failed"
+            p.oauth_error = "save-failed"
+            p.revision += 1
+            return
+        }
+        let parsed: Option<protocol.McpOauthOutcome> = try protocol.mcp_parse_oauth_outcome(reply.data, job.kind)
+        let .Some(result) = parsed else {
+            p.oauth_flow.error = "save-failed"
+            p.oauth_error = "save-failed"
+            p.revision += 1
+            return
+        }
+        if result.status == "error" {
+            let message = if result.message.is_empty() { "save-failed" } else { result.message.clone() }
+            p.oauth_flow.error = message.clone()
+            p.oauth_error = message
+            p.revision += 1
+            return
+        }
+        let scope = p.oauth_flow.scope.clone()
+        let server_id = p.oauth_flow.server_id.clone()
+        p.oauth_flow = ServerOauthFlow {}
+        p.oauth_error = ""
+        p.oauth_serial += 1
+        server_page_refresh_oauth(mut p, mut c, scope.clone())
+        server_page_reprobe(mut p, mut c, scope, server_id)
+        p.revision += 1
+        return
+    }
+    if job.kind == "oauth-clear" {
+        p.oauth_busy = false
+        if !reply.ok() {
+            p.oauth_error = "save-failed"
+            p.revision += 1
+            return
+        }
+        p.oauth_error = ""
+        server_page_refresh_oauth(mut p, mut c, job.scope.clone())
+        server_page_reprobe(mut p, mut c, job.scope.clone(), job.server_id.clone());
+        p.revision += 1
+    }
+}
+
+// Probe and OAuth reconciliation

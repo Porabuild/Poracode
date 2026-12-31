@@ -1,0 +1,377 @@
+/// Shared project settings propagation across linked environments. Rows are
+/// written only when they are proven to be the same project (same known
+/// origin repository or a user-linked manual group), each through its own
+/// owner row; unreachable environments are skipped and named once per burst.
+namespace state
+
+/// Catalog msgid of the offline-machine warning (English fallback expanded by
+/// the caller's localized catalog when available).
+pub const PROJECT_SYNC_OFFLINE_NOTICE_TEMPLATE: str = "Not saved on {names} — it's offline. Apply again once it's back."
+
+/// One notice per burst: typing in a shared field writes on every keystroke.
+pub const PROJECT_SYNC_NOTICE_WINDOW_MS: u64 = 5000
+
+pub fn project_sync_offline_notice(names: str) -> str {
+    PROJECT_SYNC_OFFLINE_NOTICE_TEMPLATE.replace("{names}", names)
+}
+
+/// Coalescing state for offline-environment notices.
+pub struct ProjectSyncNoticeState {
+    pub last_names: str = ""
+    pub last_at_ms: u64 = 0
+}
+
+/// Whether a notice for `names` at `now_ms` should be shown now. Repeated
+/// names inside the 5s window stay silent; a new name or expired window warns.
+pub fn project_sync_notice_should_emit(
+    mut notice: ProjectSyncNoticeState, names: str, now_ms: u64,
+) -> bool {
+    let repeated = notice.last_names == names && now_ms >= notice.last_at_ms &&
+        now_ms - notice.last_at_ms < PROJECT_SYNC_NOTICE_WINDOW_MS
+    // The quiet window slides with every typed edit, not only emitted notices.
+    notice.last_names = names.clone()
+    notice.last_at_ms = now_ms
+    !repeated
+}
+
+/// Inputs shared by every fan-out: the client's project rows, manual group
+/// tokens, known-origin repository keys, paired server status/labels and time.
+pub struct ProjectSyncGroupContext {
+    pub projects: Vec<Project> = []
+    pub manual_groups: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub repo_keys: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub servers: Vec<WorkspacePickerServer> = []
+    pub now_ms: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum ProjectSyncGroupWriteKind {
+    Rename, Icon, Scripts, Search, PluginOverride, PluginOverrides, WorktreeBaseBranch
+}
+
+/// One per-row write planned for an owner. The caller routes each write to the
+/// host that owns `project_id` (local rows apply directly).
+pub struct ProjectSyncGroupWrite {
+    pub kind: ProjectSyncGroupWriteKind = .Rename
+    pub project_id: str = ""
+    pub name: str = ""
+    pub icon: str = ""
+    pub has_icon_value: bool = false
+    pub scripts: protocol.ProjectSyncScripts = protocol.ProjectSyncScripts {}
+    pub search_clear: bool = true
+    pub search: protocol.ProjectSyncSearchSettings = protocol.ProjectSyncSearchSettings {}
+    pub plugin_name: str = ""
+    pub plugin_has_value: bool = false
+    pub plugin_value: bool = false
+    pub overrides: Vec<protocol.ProjectOptionsBoolField> = []
+    pub base_branch_clear: bool = true
+    pub base_branch: str = ""
+}
+
+pub struct ProjectSyncGroupResult {
+    pub writes: Vec<ProjectSyncGroupWrite> = []
+    pub skipped: Vec<Project> = []
+    pub notice_message: str = ""
+    pub notice_names: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum ProjectSyncActionChangeKind { Add, Remove, Update }
+
+/// One shared action-list edit applied to each environment's own list.
+pub struct ProjectSyncActionChange {
+    pub kind: ProjectSyncActionChangeKind = .Add
+    pub action: protocol.ProjectSyncScriptAction = protocol.ProjectSyncScriptAction {}
+    pub action_id: str = ""
+    pub has_name: bool = false
+    pub name: str = ""
+    pub has_command: bool = false
+    pub command: str = ""
+    pub has_icon: bool = false
+    pub icon: Option<str> = .None
+}
+
+/// Rows proven to share settings with `project_id`, in logical group order.
+/// Known origin repositories decide when both rows carry one; a user manual
+/// group token pins rows; name-only matches never share settings. Home rows
+/// never share settings with another environment.
+pub fn project_sync_shared_rows(ctx: ProjectSyncGroupContext, project_id: str) -> Vec<Project> {
+    let entries = workspace_picker_entries(ctx.projects, ctx.repo_keys)
+    let index = workspace_picker_derive_groups(entries, ctx.manual_groups)
+    let own_index: Option<u64> = index.group_by_project.get_cloned(project_id)
+    let .Some(group_index) = own_index else {
+        let own: Vec<Project> = []
+        for i in 0..ctx.projects.len() {
+            if ctx.projects[i].id == project_id { own.push(ctx.projects[i].clone()); break }
+        }
+        return move own
+    }
+    let group = index.groups[group_index]
+    let by_id = std.OrderedMap.new<str, Project>()
+    for i in 0..ctx.projects.len() {
+        by_id.insert(ctx.projects[i].id.clone(), ctx.projects[i].clone())
+    }
+    let own_home = false
+    for member in group.members {
+        if member.meta.id == project_id { own_home = member.meta.home }
+    }
+    let result: Vec<Project> = []
+    if own_home {
+        if by_id.get_cloned(project_id) is .Some(row) { result.push(row) }
+        return move result
+    }
+    let token_opt: Option<str> = ctx.manual_groups.get_cloned(project_id)
+    let own_repo: str = ctx.repo_keys.get_cloned(project_id) ?? ""
+    for member in group.members {
+        let id = member.meta.id.clone()
+        let include = if id == project_id {
+            true
+        } else if token_opt is .Some(token) {
+            ctx.manual_groups.get_cloned(id) == .Some(token.clone())
+        } else if own_repo.is_empty() {
+            false
+        } else {
+            (ctx.repo_keys.get_cloned(id) ?? "") == own_repo
+        }
+        if !include { continue }
+        if by_id.get_cloned(id) is .Some(row) { result.push(row) }
+    }
+    move result
+}
+
+priv struct ProjectSyncGroupTargets {
+    pub rows: Vec<Project> = []
+    pub skipped: Vec<Project> = []
+}
+
+priv fn psg_targets(ctx: ProjectSyncGroupContext, project_id: str) -> ProjectSyncGroupTargets {
+    let rows = project_sync_shared_rows(ctx, project_id)
+    let targets = ProjectSyncGroupTargets {}
+    for i in 0..rows.len() {
+        let row = rows[i].clone()
+        if row.id != project_id && project_sync_row_unreachable(project_sync_row(row), ctx.servers) {
+            targets.skipped.push(move row)
+            continue
+        }
+        targets.rows.push(move row)
+    }
+    targets
+}
+
+priv fn psg_finish(
+    move writes: Vec<ProjectSyncGroupWrite>, targets: ProjectSyncGroupTargets,
+    mut notice: ProjectSyncNoticeState, ctx: ProjectSyncGroupContext,
+) -> ProjectSyncGroupResult {
+    let result = ProjectSyncGroupResult { writes: writes, skipped: targets.skipped.clone() }
+    if result.skipped.len() > 0 {
+        let names = project_sync_skipped_names(result.skipped, ctx.servers)
+        result.notice_names = names.clone()
+        if project_sync_notice_should_emit(mut notice, names, ctx.now_ms) {
+            result.notice_message = project_sync_offline_notice(names)
+        }
+    }
+    move result
+}
+
+priv fn psg_row_scripts(row: ProjectSyncRow) -> protocol.ProjectSyncScripts {
+    let scripts = row.scripts.clone()
+    scripts.present = true
+    move scripts
+}
+
+/// Rename every linked environment whose displayed name differs.
+pub fn project_sync_group_rename(
+    ctx: ProjectSyncGroupContext, project_id: str, name: str,
+    mut notice: ProjectSyncNoticeState,
+) -> ProjectSyncGroupResult {
+    let targets = psg_targets(ctx, project_id)
+    let writes: Vec<ProjectSyncGroupWrite> = []
+    for i in 0..targets.rows.len() {
+        let row = targets.rows[i]
+        if row.name == name { continue }
+        writes.push(ProjectSyncGroupWrite {
+            kind: .Rename, project_id: row.id.clone(), name: name.clone()
+        })
+    }
+    psg_finish(move writes, targets, mut notice, ctx)
+}
+
+/// Fan out a shared glyph icon; file icons stay on the picked environment.
+pub fn project_sync_group_icon(
+    ctx: ProjectSyncGroupContext, project_id: str, icon: Option<str>,
+    mut notice: ProjectSyncNoticeState,
+) -> ProjectSyncGroupResult {
+    let icon_owned: str = if icon is .Some(value) { value.clone() } else { "" }
+    let has_icon = icon is .Some(_)
+    if icon_owned.starts_with("file:") {
+        let writes: Vec<ProjectSyncGroupWrite> = []
+        let found = ctx.projects.any { row => row.id == project_id }
+        if found {
+            writes.push(ProjectSyncGroupWrite {
+                kind: .Icon, project_id: project_id.clone(), icon: icon_owned.clone(), has_icon_value: has_icon
+            })
+        }
+        let empty = ProjectSyncGroupTargets {}
+        return psg_finish(move writes, empty, mut notice, ctx)
+    }
+    let targets = psg_targets(ctx, project_id)
+    let writes: Vec<ProjectSyncGroupWrite> = []
+    for i in 0..targets.rows.len() {
+        let row = targets.rows[i].clone()
+        let current = project_sync_row(row).icon
+        if current == icon_owned { continue }
+        writes.push(ProjectSyncGroupWrite {
+            kind: .Icon, project_id: row.id.clone(), icon: icon_owned.clone(), has_icon_value: has_icon
+        })
+    }
+    psg_finish(move writes, targets, mut notice, ctx)
+}
+
+priv fn psg_write_scripts(
+    ctx: ProjectSyncGroupContext, project_id: str, mut notice: ProjectSyncNoticeState,
+    change_actions: u8, actions: Vec<protocol.ProjectSyncScriptAction>,
+    clear_copy: bool, copy_patterns: Vec<str>, change: ProjectSyncActionChange,
+) -> ProjectSyncGroupResult {
+    let targets = psg_targets(ctx, project_id)
+    let writes: Vec<ProjectSyncGroupWrite> = []
+    for i in 0..targets.rows.len() {
+        let row = targets.rows[i].clone()
+        let scripts = psg_row_scripts(project_sync_row(row))
+        if change_actions == 1u8 {
+            scripts.actions = actions.clone()
+        } else if change_actions == 2u8 {
+            let next: Vec<protocol.ProjectSyncScriptAction> = []
+            for j in 0..scripts.actions.len() {
+                let existing = scripts.actions[j]
+                if change.kind == .Add && existing.id == change.action.id {
+                    next.push(change.action.clone())
+                } else if change.kind == .Remove {
+                    if existing.id != change.action_id { next.push(existing.clone()) }
+                } else if change.kind == .Update && existing.id == change.action_id {
+                    let updated = existing.clone()
+                    if change.has_name { updated.name = change.name.clone() }
+                    if change.has_command { updated.command = change.command.clone() }
+                    if change.has_icon { updated.icon = change.icon.clone() }
+                    next.push(move updated)
+                } else {
+                    next.push(existing.clone())
+                }
+            }
+            if change.kind == .Add && !(scripts.actions.any { item => item.id == change.action.id }) {
+                next.push(change.action.clone())
+            }
+            scripts.actions = move next
+        } else if change_actions == 3u8 {
+            if clear_copy { scripts.copy_patterns = .None }
+            else { scripts.copy_patterns = .Some(copy_patterns.clone()) }
+        }
+        writes.push(ProjectSyncGroupWrite {
+            kind: .Scripts, project_id: row.id.clone(), scripts: move scripts
+        })
+    }
+    psg_finish(move writes, targets, mut notice, ctx)
+}
+
+/// Replace each linked row's shared action list while keeping its own setup,
+/// cleanup and copy patterns.
+pub fn project_sync_group_set_actions(
+    ctx: ProjectSyncGroupContext, project_id: str,
+    actions: Vec<protocol.ProjectSyncScriptAction>, mut notice: ProjectSyncNoticeState,
+) -> ProjectSyncGroupResult {
+    psg_write_scripts(ctx, project_id, mut notice, 1u8, actions, false, [], ProjectSyncActionChange {})
+}
+
+/// Apply one action edit to each linked row's own action list.
+pub fn project_sync_group_change_actions(
+    ctx: ProjectSyncGroupContext, project_id: str, change: ProjectSyncActionChange,
+    mut notice: ProjectSyncNoticeState,
+) -> ProjectSyncGroupResult {
+    psg_write_scripts(ctx, project_id, mut notice, 2u8, [], false, [], change)
+}
+
+/// Set or clear copy patterns without touching other script fields.
+pub fn project_sync_group_set_copy_patterns(
+    ctx: ProjectSyncGroupContext, project_id: str, clear: bool, patterns: Vec<str>,
+    mut notice: ProjectSyncNoticeState,
+) -> ProjectSyncGroupResult {
+    psg_write_scripts(ctx, project_id, mut notice, 3u8, [], clear, patterns, ProjectSyncActionChange {})
+}
+
+/// Fan out a project search-settings override to every linked environment.
+pub fn project_sync_group_search_settings(
+    ctx: ProjectSyncGroupContext, project_id: str, clear: bool,
+    settings: protocol.ProjectSyncSearchSettings, mut notice: ProjectSyncNoticeState,
+) -> ProjectSyncGroupResult {
+    let targets = psg_targets(ctx, project_id)
+    let writes: Vec<ProjectSyncGroupWrite> = []
+    for i in 0..targets.rows.len() {
+        writes.push(ProjectSyncGroupWrite {
+            kind: .Search, project_id: targets.rows[i].id.clone()
+            search_clear: clear, search: settings.clone()
+        })
+    }
+    psg_finish(move writes, targets, mut notice, ctx)
+}
+
+/// Fan out one plugin override switch to every linked environment.
+pub fn project_sync_group_plugin_override(
+    ctx: ProjectSyncGroupContext, project_id: str, plugin_name: str,
+    enabled: Option<bool>, mut notice: ProjectSyncNoticeState,
+) -> ProjectSyncGroupResult {
+    let targets = psg_targets(ctx, project_id)
+    let writes: Vec<ProjectSyncGroupWrite> = []
+    let has_value = enabled is .Some(_)
+    let value = if enabled is .Some(flag) { flag } else { false }
+    for i in 0..targets.rows.len() {
+        writes.push(ProjectSyncGroupWrite {
+            kind: .PluginOverride, project_id: targets.rows[i].id.clone()
+            plugin_name: plugin_name.clone(), plugin_has_value: has_value, plugin_value: value
+        })
+    }
+    psg_finish(move writes, targets, mut notice, ctx)
+}
+
+/// Reconcile a whole plugin override map row by row: each row loses keys not
+/// present in `overrides` and receives every supplied key.
+pub fn project_sync_group_plugin_overrides(
+    ctx: ProjectSyncGroupContext, project_id: str,
+    overrides: Vec<protocol.ProjectOptionsBoolField>, mut notice: ProjectSyncNoticeState,
+) -> ProjectSyncGroupResult {
+    let targets = psg_targets(ctx, project_id)
+    let writes: Vec<ProjectSyncGroupWrite> = []
+    for i in 0..targets.rows.len() {
+        let row = targets.rows[i].clone()
+        let current = project_sync_row(row).plugin_overrides
+        let merged: Vec<protocol.ProjectOptionsBoolField> = []
+        for j in 0..current.len() {
+            let existing = current[j]
+            for k in 0..overrides.len() {
+                if overrides[k].id == existing.id { merged.push(overrides[k].clone()); break }
+            }
+        }
+        for j in 0..overrides.len() {
+            let item = overrides[j]
+            if !(merged.any { row_field => row_field.id == item.id }) { merged.push(item.clone()) }
+        }
+        writes.push(ProjectSyncGroupWrite {
+            kind: .PluginOverrides, project_id: row.id.clone(), overrides: move merged
+        })
+    }
+    psg_finish(move writes, targets, mut notice, ctx)
+}
+
+/// Fan out the default worktree base branch to every linked environment.
+pub fn project_sync_group_worktree_base_branch(
+    ctx: ProjectSyncGroupContext, project_id: str, clear: bool, branch: str,
+    mut notice: ProjectSyncNoticeState,
+) -> ProjectSyncGroupResult {
+    let targets = psg_targets(ctx, project_id)
+    let writes: Vec<ProjectSyncGroupWrite> = []
+    for i in 0..targets.rows.len() {
+        writes.push(ProjectSyncGroupWrite {
+            kind: .WorktreeBaseBranch, project_id: targets.rows[i].id.clone()
+            base_branch_clear: clear, base_branch: branch.clone()
+        })
+    }
+    psg_finish(move writes, targets, mut notice, ctx)
+}

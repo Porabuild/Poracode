@@ -1,0 +1,454 @@
+namespace state
+
+/// One provider menu surface. Keys and labels are derived only from the
+/// provider-declared specification and the live host descriptor.
+pub struct ModelChoiceProvider {
+    pub kind: str = ""
+    pub label: str = ""
+    pub presentation_mode: str = ""
+    pub runtime_variant: str = ""
+    pub runtime_label: str = ""
+    pub grouped_runtime_label: str = ""
+    pub model_picker_key: str = ""
+    pub hidden_models_key: str = ""
+    pub capabilities: str = "{}"
+}
+
+pub struct ModelChoiceVisibilityEntry {
+    pub key: str
+    pub hidden: Vec<str> = []
+}
+
+pub struct ModelChoiceVisibleSelection {
+    pub agent_kind: str
+    pub model: str
+    pub presentation_mode: Option<str> = .None
+    pub runtime_variant: Option<str> = .None
+}
+
+pub struct ModelChoiceMenuOptions {
+    pub presentation_mode: str = ""
+    pub hidden_models: Vec<ModelChoiceVisibilityEntry> = []
+    pub visible_selection: Option<ModelChoiceVisibleSelection> = .None
+    pub include_alternate_presentations: bool = false
+    pub include_runtime_variants: Option<bool> = .None
+    pub include_hidden_models: bool = false
+    pub lock_presentation: bool = false
+    pub specs: Vec<protocol.ModelChoiceProviderSpec> = []
+    pub synthetic_models: Vec<str> = []
+}
+
+priv struct McmRuntimeVariant {
+    key: str
+    presentation_mode: str
+    installed: bool
+    auth_state: str
+    auth_uses_provider_login: bool
+    capabilities: str
+}
+
+priv fn mcm_spec(specs: Vec<protocol.ModelChoiceProviderSpec>, kind: str) -> protocol.ModelChoiceProviderSpec {
+    let base = base_identity(kind)
+    for spec in specs {
+        if spec.kind == base { return spec.clone() }
+    }
+    protocol.ModelChoiceProviderSpec {}
+}
+
+priv fn mcm_retired(specs: Vec<protocol.ModelChoiceProviderSpec>, kind: str) -> bool {
+    let base = base_identity(kind)
+    for spec in specs {
+        for retired in spec.retired_picker_kinds {
+            if base == retired { return true }
+        }
+    }
+    false
+}
+
+priv fn mcm_opt(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    let value = row.opt_field(key) catch { std.json.Bad { .. } => return .None }
+    value
+}
+
+priv fn mcm_raw_strict(row: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed } {
+    let bytes = row.raw()?
+    std.text.from_utf8_slice(bytes)?
+}
+
+priv fn mcm_raw(row: std.json.Cursor) -> str {
+    let value: Option<str> = try mcm_raw_strict(row)
+    value ?? "{}"
+}
+
+priv fn mcm_str_field(raw: str, key: str, fallback: str) -> str {
+    let row = std.json.Cursor.new(raw)
+    let value = row.str_or(key, fallback) catch { std.json.Bad { .. } => return fallback.clone() }
+    value
+}
+
+priv fn mcm_bool_field(raw: str, key: str, fallback: bool) -> bool {
+    let row = std.json.Cursor.new(raw)
+    let value = row.bool_or(key, fallback) catch { std.json.Bad { .. } => return fallback }
+    value
+}
+
+priv fn mcm_caps_json(agent_json: str) -> str {
+    let .Some(raw) = protocol.model_choice_json_get(agent_json, "capabilities") else { return "{}" }
+    raw
+}
+
+priv fn mcm_runtime_raw(agent_json: str) -> Option<str> {
+    let .Some(raw) = protocol.model_choice_json_get(agent_json, "runtimeVariants") else { return .None }
+    let trimmed = protocol.trim_js(raw)
+    if trimmed.is_empty() || trimmed == "null" { return .None }
+    .Some(raw)
+}
+
+priv fn mcm_runtime_entries(raw: str) -> Vec<McmRuntimeVariant> {
+    let variants: Vec<McmRuntimeVariant> = []
+    let row = std.json.Cursor.new(raw)
+    loop {
+        let next = row.next_field() catch { std.json.Bad { .. } => return move variants }
+        let .Some(field) = next else { break }
+        let key = field.key_str() catch { std.json.Bad { .. } => return move variants }
+        let value = field.value
+        let caps_raw = ""
+        if mcm_opt(value, "capabilities") is .Some(caps) { caps_raw = mcm_raw(caps) }
+        variants.push(McmRuntimeVariant {
+            key, presentation_mode: mcm_str_field(mcm_raw(value), "presentationMode", ""),
+            installed: mcm_bool_field(mcm_raw(value), "installed", false),
+            auth_state: mcm_str_field(mcm_raw(value), "authState", ""),
+            auth_uses_provider_login: mcm_bool_field(mcm_raw(value), "authUsesProviderLogin", false),
+            capabilities: caps_raw
+        })
+    }
+    move variants
+}
+
+priv fn mcm_runtime_lookup(agent_json: str, key: str) -> Option<McmRuntimeVariant> {
+    let .Some(raw) = mcm_runtime_raw(agent_json) else { return .None }
+    for variant in mcm_runtime_entries(raw) {
+        if variant.key == key { return .Some(variant.clone()) }
+    }
+    .None
+}
+
+priv fn mcm_presented_caps(caps_json: str, mode: str) -> str {
+    let result: Option<str> = try protocol.crew_policy_capability_presented(caps_json, mode)
+    match result {
+        .Some(value) => value,
+        .None => caps_json.clone()
+    }
+}
+
+priv fn mcm_supported_modes(caps_json: str, mode_fallback: str) -> Vec<str> {
+    let .Some(raw) = protocol.model_choice_json_get(caps_json, "presentationModes") else {
+        return [mode_fallback.clone()]
+    }
+    let row = std.json.Cursor.new(raw)
+    let values: Option<Vec<str>> = try row.decode<Vec<str>>()
+    match values {
+        .Some(list) => list,
+        .None => [mode_fallback.clone()]
+    }
+}
+
+priv fn mcm_label_for_provider(label: str, caps_json: str, presentation: str, spec: protocol.ModelChoiceProviderSpec) -> str {
+    if mcm_bool_field(caps_json, "showRuntimeLabelInPicker", true) == false { return label.clone() }
+    let legacy = if presentation == "terminal" { spec.legacy_terminal_runtime_label.clone() } else { "" }
+    let runtime = if !legacy.is_empty() {
+        legacy
+    } else {
+        let value: Option<str> = protocol.model_choice_capability_string(caps_json, "runtimeLabel")
+        match value {
+            .Some(found) => found,
+            .None => ""
+        }
+    }
+    if runtime.is_empty() { return label.clone() }
+    let suffix = " $runtime"
+    if label.ends_with(suffix) { return label.clone() }
+    "${label}$suffix"
+}
+
+/// Provider menu key: kind, presentation, and named runtime variant when set.
+pub fn model_choice_provider_menu_key(kind: str, presentation_mode: str, runtime_variant: str) -> str {
+    if presentation_mode.is_empty() { return kind.clone() }
+    if runtime_variant.is_empty() { return "${kind}:${presentation_mode}" }
+    "${kind}:${presentation_mode}:${runtime_variant}"
+}
+
+/// Visibility persistence key. GUI surfaces are runtime-scoped; terminal
+/// surfaces are never runtime-scoped.
+pub fn model_choice_visibility_key(spec: protocol.ModelChoiceProviderSpec, kind: str, presentation_mode: str, runtime_variant: str) -> str {
+    let variant = if presentation_mode != "gui" {
+        ""
+    } else if !runtime_variant.is_empty() {
+        std.text.lower(runtime_variant)
+    } else {
+        spec.legacy_gui_runtime_variant.clone()
+    }
+    if variant.is_empty() { return kind.clone() }
+    "${kind}-${variant}"
+}
+
+priv fn mcm_make_provider(agent_json: str, mode: str, runtime_arg: Option<str>, spec: protocol.ModelChoiceProviderSpec) -> ModelChoiceProvider {
+    let caps_raw = mcm_caps_json(agent_json)
+    let kind = mcm_str_field(agent_json, "kind", "")
+    let label = mcm_str_field(agent_json, "label", kind)
+    let presented = mcm_presented_caps(caps_raw, mode)
+    let runtime_label_declared: Option<str> = protocol.model_choice_capability_string(presented, "runtimeLabel")
+    let declared_runtime: Option<str> = .None
+    if runtime_label_declared is .Some(value) && !value.is_empty() {
+        declared_runtime = .Some(std.text.lower(value))
+    }
+    let resolved: Option<str> = .None
+    if runtime_arg is .Some(value) { resolved = .Some(value.clone()) }
+    else if spec.group_picker_runtimes && mode == "terminal" { resolved = .Some("cli") }
+    else if declared_runtime is .Some(value) {
+        if mcm_runtime_lookup(agent_json, value) is .Some(variant) && variant.presentation_mode == mode {
+            resolved = .Some(value.clone())
+        }
+    }
+    let capabilities = presented.clone()
+    let mut_runtime_variant = ""
+    let mut_runtime_label = ""
+    if resolved is .Some(value) {
+        mut_runtime_variant = value.clone()
+        if mcm_runtime_lookup(agent_json, value) is .Some(variant) {
+            if !variant.capabilities.is_empty() { capabilities = variant.capabilities.clone() }
+        }
+    }
+    let active_label = protocol.model_choice_capability_string(capabilities, "runtimeLabel")
+    if active_label is .Some(text) && !text.is_empty() { mut_runtime_label = text }
+    if mut_runtime_label.is_empty() && !mut_runtime_variant.is_empty() {
+        mut_runtime_label = std.text.upper(mut_runtime_variant)
+    }
+    let final_label = if spec.group_picker_runtimes {
+        label.clone()
+    } else {
+        mcm_label_for_provider(label, capabilities, mode, spec)
+    }
+    let grouped = if spec.group_picker_runtimes { mut_runtime_label.clone() } else { "" }
+    ModelChoiceProvider {
+        kind: kind.clone(), label: final_label, presentation_mode: mode.clone(),
+        runtime_variant: mut_runtime_variant.clone(), runtime_label: mut_runtime_label.clone(),
+        grouped_runtime_label: grouped,
+        model_picker_key: model_choice_provider_menu_key(kind, mode, mut_runtime_variant),
+        hidden_models_key: model_choice_visibility_key(spec, kind, mode, mut_runtime_variant),
+        capabilities
+    }
+}
+
+priv fn mcm_hidden_lookup(entries: Vec<ModelChoiceVisibilityEntry>, key: str) -> Option<Vec<str>> {
+    for entry in entries {
+        if entry.key == key { return .Some(entry.hidden.clone()) }
+    }
+    .None
+}
+
+priv fn mcm_visible_matches(provider: ModelChoiceProvider, selection: ModelChoiceVisibleSelection) -> bool {
+    if selection.agent_kind != provider.kind { return false }
+    if selection.presentation_mode is .Some(mode) && mode != provider.presentation_mode { return false }
+    if selection.runtime_variant is .Some(variant) && variant != provider.runtime_variant { return false }
+    true
+}
+
+priv fn mcm_requested_mode(requested: str, caps_raw: str) -> str {
+    if requested.is_empty() { return mcm_str_field(caps_raw, "presentationMode", "terminal") }
+    requested.clone()
+}
+
+/// Build menu providers for a list of live host agent descriptors. Hidden
+/// models resolve per provider visibility key; the current running model is
+/// re-admitted in source order for the matching surface.
+pub fn model_choice_build_provider_menu_providers(agents: Vec<str>, options: ModelChoiceMenuOptions) -> Vec<ModelChoiceProvider> {
+    let result: Vec<ModelChoiceProvider> = []
+    let include_runtime = match options.include_runtime_variants {
+        .Some(value) => value,
+        .None => options.include_alternate_presentations
+    }
+    let requested_mode = options.presentation_mode.clone()
+    for agent_json in agents {
+        let kind_value = mcm_str_field(agent_json, "kind", "")
+        if mcm_retired(options.specs, kind_value) { continue }
+        let spec = mcm_spec(options.specs, kind_value)
+        let caps_raw = mcm_caps_json(agent_json)
+        let selected_mode = mcm_requested_mode(requested_mode, caps_raw)
+        let supported = mcm_supported_modes(caps_raw, selected_mode)
+        let presentations: Vec<str> = []
+        if !options.lock_presentation && options.include_alternate_presentations && spec.offer_all_presentation_modes_in_picker {
+            for i in 0..supported.len() { presentations.push(supported[i].clone()) }
+        } else {
+            presentations.push(selected_mode.clone())
+        }
+        let built: Vec<ModelChoiceProvider> = []
+        for mode in presentations {
+            if !supported.contains(mode.clone()) { continue }
+            if !include_runtime || !spec.group_picker_runtimes {
+                built.push(mcm_make_provider(agent_json, mode, .None, spec))
+            } else {
+                let runtime_providers: Vec<ModelChoiceProvider> = []
+                if mcm_runtime_raw(agent_json) is .Some(raw) {
+                    for variant in mcm_runtime_entries(raw) {
+                        if variant.presentation_mode != mode { continue }
+                        if !variant.installed { continue }
+                        if !(variant.auth_uses_provider_login || variant.auth_state == "authenticated") { continue }
+                        runtime_providers.push(mcm_make_provider(agent_json, mode, .Some(variant.key.clone()), spec))
+                    }
+                }
+                if runtime_providers.len() == 0 {
+                    built.push(mcm_make_provider(agent_json, mode, .None, spec))
+                } else {
+                    for provider in runtime_providers { built.push(provider.clone()) }
+                }
+            }
+        }
+        for provider in built {
+            let next = provider.clone()
+            let hidden: Option<Vec<str>> = .None
+            if !options.include_hidden_models {
+                hidden = mcm_hidden_lookup(options.hidden_models, provider.hidden_models_key)
+            }
+            let filtered = if options.include_hidden_models {
+                provider.capabilities.clone()
+            } else {
+                protocol.model_choice_filter_hidden_models(provider.capabilities, hidden)
+            }
+            let mut_caps = filtered
+            if options.visible_selection is .Some(selection) {
+                if mcm_visible_matches(provider, selection) {
+                    mut_caps = protocol.model_choice_with_model_visible(mut_caps, provider.capabilities, selection.model)
+                }
+            }
+            next.capabilities = mut_caps
+            result.push(next)
+        }
+    }
+    move result
+}
+
+priv fn mcm_model_ids(caps_json: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    let models: Vec<protocol.CrewPolicyModelChoice> = protocol.crew_policy_capability_models(caps_json) catch { std.json.Bad { .. } => return move ids }
+    for model in models { ids.push(model.id.clone()) }
+    move ids
+}
+
+priv fn mcm_override_models(caps_json: str, mode: str) -> Option<str> {
+    let caps = std.json.Cursor.new(caps_json)
+    let .Some(overrides) = mcm_opt(caps, "presentationCapabilities") else { return .None }
+    let .Some(override) = mcm_opt(overrides, mode.clone()) else { return .None }
+    let .Some(models) = mcm_opt(override, "models") else { return .None }
+    .Some(mcm_raw(models))
+}
+
+priv fn mcm_has_distinct_presentation_catalog(caps_json: str, mode: str) -> bool {
+    let .Some(override_raw) = mcm_override_models(caps_json, mode) else { return false }
+    let .Some(root_raw) = protocol.model_choice_json_get(caps_json, "models") else { return false }
+    let override_ids = mcm_model_ids("{\"models\":$override_raw}")
+    let root_ids = mcm_model_ids("{\"models\":$root_raw}")
+    if override_ids.len() != root_ids.len() { return true }
+    for id in override_ids {
+        if !root_ids.contains(id.clone()) { return true }
+    }
+    false
+}
+
+priv fn mcm_has_real_model(caps_json: str, synthetic_models: Vec<str>) -> bool {
+    let models: Vec<protocol.CrewPolicyModelChoice> = protocol.crew_policy_capability_models(caps_json) catch { std.json.Bad { .. } => return false }
+    for model in models {
+        if !synthetic_models.contains(model.id.clone()) { return true }
+    }
+    false
+}
+
+/// Expand one agent descriptor into model-visibility surfaces: named runtime
+/// variants first, otherwise distinct presentation catalogs, otherwise the
+/// ordinary single row. Surfaces without a real model are dropped.
+pub fn model_choice_expand_visibility_providers(agent_json: str, specs: Vec<protocol.ModelChoiceProviderSpec>, synthetic_models: Vec<str>) -> Vec<ModelChoiceProvider> {
+    let result: Vec<ModelChoiceProvider> = []
+    let kind_value = mcm_str_field(agent_json, "kind", "")
+    if mcm_retired(specs, kind_value) { return move result }
+    let spec = mcm_spec(specs, kind_value)
+    let caps_raw = mcm_caps_json(agent_json)
+    let fallback_mode = mcm_str_field(caps_raw, "presentationMode", "terminal")
+    let supported = mcm_supported_modes(caps_raw, fallback_mode)
+    let runtime_raw = mcm_runtime_raw(agent_json)
+    let mut_has_runtimes = false
+    if runtime_raw is .Some(raw) {
+        let trimmed = protocol.trim_js(raw)
+        if trimmed.starts_with("{") && trimmed.len() > 2 {
+            if mcm_runtime_entries(raw).len() > 0 { mut_has_runtimes = true }
+        }
+    }
+    if !mut_has_runtimes {
+        let mut_distinct = for i in 0..supported.len() {
+            if mcm_has_distinct_presentation_catalog(caps_raw, supported[i]) { break true }
+        } else { false }
+        if !mut_distinct {
+            let label = mcm_str_field(agent_json, "label", kind_value)
+            let ordinary = ModelChoiceProvider {
+                kind: kind_value.clone(), label, capabilities: caps_raw.clone()
+            }
+            if mcm_has_real_model(caps_raw, synthetic_models) { result.push(ordinary) }
+            return move result
+        }
+        for mode in supported {
+            let provider = mcm_make_provider(agent_json, mode, .None, spec)
+            if mcm_has_real_model(provider.capabilities, synthetic_models) { result.push(provider.clone()) }
+        }
+        return move result
+    }
+    let mut_providers: Vec<ModelChoiceProvider> = []
+    for mode in supported {
+        let runtime_providers: Vec<ModelChoiceProvider> = []
+        if runtime_raw is .Some(raw) {
+            for variant in mcm_runtime_entries(raw) {
+                if !variant.installed || variant.auth_state != "authenticated" || variant.presentation_mode != mode { continue }
+                runtime_providers.push(mcm_make_provider(agent_json, mode, .Some(variant.key.clone()), spec))
+            }
+        }
+        if runtime_providers.len() > 0 {
+            for provider in runtime_providers { mut_providers.push(provider.clone()) }
+        } else {
+            mut_providers.push(mcm_make_provider(agent_json, mode, .None, spec))
+        }
+    }
+    for provider in mut_providers {
+        if mcm_has_real_model(provider.capabilities, synthetic_models) { result.push(provider.clone()) }
+    }
+    move result
+}
+
+/// Capabilities of one named runtime variant when it exists for the mode.
+pub fn model_choice_runtime_variant_capabilities(runtime_variants_json: str, variant: str, presentation_mode: str) -> Option<str> {
+    for item in mcm_runtime_entries(runtime_variants_json) {
+        if item.key == variant && item.presentation_mode == presentation_mode && !item.capabilities.is_empty() {
+            return .Some(item.capabilities.clone())
+        }
+    }
+    .None
+}
+
+/// Parse ready ModelOption rows for one provider menu surface through the
+/// existing models descriptor parser. The supplied capability document is
+/// projected for one presentation mode before parsing.
+pub fn model_choice_provider_options(provider: ModelChoiceProvider) -> Vec<ModelOption> {
+    let mode = if provider.presentation_mode.is_empty() {
+        protocol.model_choice_capability_string(provider.capabilities, "presentationMode") ?? "terminal"
+    } else {
+        provider.presentation_mode.clone()
+    }
+    let caps = protocol.model_choice_json_remove(provider.capabilities, "presentationCapabilities")
+    let next = protocol.model_choice_json_set(caps, "presentationMode", std.json.encode(mode))
+    let modes: Vec<str> = []
+    modes.push(mode)
+    let with_modes = protocol.model_choice_json_set(next, "presentationModes", std.json.encode(modes))
+    let row_cursor = std.json.Cursor.new("{}")
+    let caps_cursor = std.json.Cursor.new(with_modes)
+    let parsed: Option<Vec<RuntimeSurface>> = try surfaces(row_cursor, caps_cursor, provider.kind)
+    let .Some(list) = parsed else { return [] }
+    if list.is_empty() { return [] }
+    list[0].choices.clone()
+}

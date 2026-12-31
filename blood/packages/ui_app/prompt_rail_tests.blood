@@ -1,0 +1,528 @@
+namespace ui_app
+
+priv fn pr_reply(id: str, text: str) -> state.Item {
+    let item = state.Item {
+        id: id.clone(), kind: "assistant_message", status: "completed", authoritative: true, text: text.clone()
+        payload: "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]}"
+    }
+    item.typeset(false)
+    move item
+}
+
+priv fn pr_prompt(id: str, text: str) -> state.Item fails { protocol.Rejection, std.json.Bad } {
+    sent_prompt(id, prompt_plain(text))?
+}
+
+priv fn pr_model_cfg(surface: Surface, width: f32, coarse: bool, sticky_enabled: bool) -> Model
+    needs { std.sys.Fs } fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.page = .Conversation
+    m.coarse_pointer = coarse
+    m.prompt_rail.sticky_enabled = sticky_enabled
+    m.prompt_rail.pane_w = width
+    m.prompt_rail.pane_h = 800.0
+    let id = m.connection.workspace.threads[0].id.clone()
+    m.connection.timeline = state.Timeline.new(id, "")
+    m.connection.timeline.append(pr_prompt("prompt-1", "First question")?)?
+    m.connection.timeline.append(pr_reply("reply-1", "First answer"))?
+    m.connection.timeline.append(pr_prompt("prompt-2", "Second question")?)?
+    m.connection.timeline.append(pr_reply("reply-2", "Working on it"))?
+    m.connection.timeline.append(pr_reply("reply-2b", "Final **second**\nanswer with [a link](https://x.dev)"))?
+    m.reconcile()
+    move m
+}
+
+priv fn pr_model(surface: Surface, width: f32) -> Model
+    needs { std.sys.Fs } fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    pr_model_cfg(surface, width, false, true)?
+}
+
+priv fn pr_drain_prompts_req(mut m: Model) -> Option<protocol.Request> {
+    while m.connection.take() is .Some(req) {
+        if req.operation == "thread-history-prompts" { return .Some(move req) }
+        let _ = m.connection.accept(req, 200, "{}", "")
+    }
+    .None
+}
+
+priv fn pr_index_json(items: [(str, u64, str)]) -> str {
+    let body = ""
+    for i in 0..items.len() {
+        if i > 0 { body.push(",") }
+        let (id, pos, text) = items[i]
+        body.push("{\"itemId\":${std.json.encode(id)},\"position\":$pos,\"text\":${std.json.encode(text)}}")
+    }
+    "{\"prompts\":[$body],\"truncated\":false}"
+}
+
+priv fn pr_long_index_json(count: u64) -> str {
+    let body = ""
+    for i in 0..count {
+        if i > 0 { body.push(",") }
+        let pos = i * 2
+        body.push("{\"itemId\":\"old-$i\",\"position\":$pos,\"text\":\"Old question $i\"}")
+    }
+    body.push(",{\"itemId\":\"prompt-1\",\"position\":200,\"text\":\"First question\"}")
+    body.push(",{\"itemId\":\"prompt-2\",\"position\":202,\"text\":\"Second question\"}")
+    "{\"prompts\":[$body],\"truncated\":false}"
+}
+
+priv fn pr_dispatch(mut m: Model, action: PromptRailAction) -> ui.Cmds<Msg> {
+    let cmds = ui.Cmds.new<Msg>()
+    m.prompt_rail_action(action, mut cmds)
+    move cmds
+}
+
+priv fn pr_settle_ready(mut m: Model, first: u64, last: u64, json: str) {
+    m.reconcile_prompt_rail()
+    m.prompt_rail.settled = true
+    m.transcript.first_visible = .Some(first)
+    m.transcript.last_visible = .Some(last)
+    m.reconcile_prompt_rail()
+    if pr_drain_prompts_req(mut m) is .Some(req) {
+        let _ = m.connection.accept(req, 200, json, "")
+    }
+    m.reconcile_prompt_rail()
+}
+
+priv fn pr_tick_labels(m: Model) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in m.prompt_rail.prompts {
+        if p.loaded_index is .Some(idx) && idx < m.connection.timeline.items.len() {
+            out.push(prompt_rail_item_summary(m.connection.timeline.items[idx]).preview.clone())
+        } else {
+            out.push(prompt_rail_collapse_prompt_text(p.text))
+        }
+    }
+    move out
+}
+
+// --- promptRailTarget.test.ts ---
+
+test "promptRailTarget: active position, windowing, in-view, scale, markdown strip and buildRailPrompts" {
+    assert state.row_window_find_active_prompt_position([.Some(0), .Some(4), .Some(9)], .Some(0)) == 0
+    assert state.row_window_find_active_prompt_position([.Some(0), .Some(4), .Some(9)], .Some(3)) == 0
+    assert state.row_window_find_active_prompt_position([.Some(0), .Some(4), .Some(9)], .Some(4)) == 1
+    assert state.row_window_find_active_prompt_position([.Some(0), .Some(4), .Some(9)], .Some(12)) == 2
+    assert state.row_window_find_active_prompt_position([.Some(2), .Some(5)], .Some(0)) == 0
+    assert state.row_window_find_active_prompt_position([.Some(2), .Some(5)], .None) == 1
+    assert state.row_window_find_active_prompt_position([.None, .None, .Some(0), .Some(4)], .Some(1)) == 2
+    assert state.row_window_find_active_prompt_position([.None, .None, .Some(0), .Some(4)], .Some(4)) == 3
+    assert state.row_window_find_active_prompt_position([.None, .None, .Some(3), .Some(6)], .Some(1)) == 1
+    assert state.row_window_find_active_prompt_position([.None, .None, .None], .Some(5)) == 2
+    let w_fit = state.row_window_window_rail_positions(5, 2, 8)
+    assert w_fit.start == 0 && w_fit.end == 5
+    let w_mid = state.row_window_window_rail_positions(30, 15, 10)
+    assert w_mid.start == 10 && w_mid.end == 20
+    let w_lo = state.row_window_window_rail_positions(30, 1, 10)
+    assert w_lo.start == 0 && w_lo.end == 10
+    let w_hi = state.row_window_window_rail_positions(30, 29, 10)
+    assert w_hi.start == 20 && w_hi.end == 30
+    assert state.row_window_is_prompt_turn_in_view([.Some(0), .Some(4), .Some(9)], 0, .Some(state.RowWindowVisibleRange { first: 2, last: 3 }), 12)
+    assert !state.row_window_is_prompt_turn_in_view([.Some(0), .Some(4), .Some(9)], 0, .Some(state.RowWindowVisibleRange { first: 4, last: 6 }), 12)
+    assert !state.row_window_is_prompt_turn_in_view([.None, .Some(0), .Some(4)], 0, .Some(state.RowWindowVisibleRange { first: 0, last: 9 }), 10)
+    assert state.row_window_next_loaded_index_after([.None, .Some(0), .None, .Some(4)], 0) == .Some(0)
+    assert state.row_window_next_loaded_index_after([.None, .Some(0), .None, .Some(4)], 1) == .Some(4)
+    assert state.row_window_next_loaded_index_after([.None, .Some(0), .None, .Some(4)], 3).is_none()
+    assert state.row_window_tick_scale(state.RowWindowTickInput { position: 5, hovered_position: .Some(5) }) == 1.0
+    assert state.row_window_tick_scale(state.RowWindowTickInput { position: 4, hovered_position: .Some(5) }) == state.row_window_tick_scale(state.RowWindowTickInput { position: 6, hovered_position: .Some(5) })
+    assert state.row_window_tick_scale(state.RowWindowTickInput { position: 3, hovered_position: .Some(5) }) < state.row_window_tick_scale(state.RowWindowTickInput { position: 4, hovered_position: .Some(5) })
+    assert state.row_window_tick_scale(state.RowWindowTickInput { position: 1, is_active: true, is_in_view: true }) > state.row_window_tick_scale(state.RowWindowTickInput { position: 1, is_in_view: true })
+    assert state.row_window_strip_markdown_preview("## Done\n\n- fixed **parse_value** in [the parser](https://x.dev)\n> `ok`\n```ts\nconst a = 1;\n```") == "Done fixed parse_value in the parser ok const a = 1;"
+    let entries = [
+        state.RowWindowTimelineEntry { id: "u3" }
+        state.RowWindowTimelineEntry { id: "a3" }
+        state.RowWindowTimelineEntry { id: "u4" }
+    ]
+    let built = state.row_window_build_rail_prompts(
+        .Some(state.RowWindowPromptIndex {
+            prompts: [
+                state.RowWindowPromptIndexPrompt { item_id: "u2", position: 2, text: "two" }
+                state.RowWindowPromptIndexPrompt { item_id: "u3", position: 4, text: "three" }
+                state.RowWindowPromptIndexPrompt { item_id: "hidden", position: 5, text: "never loadable" }
+            ]
+        }),
+        entries,
+        [0, 2],
+    )
+    assert built.len() == 3 && built[0].id == "u2" && built[0].loaded_index.is_none() && built[1].id == "u3" && built[2].id == "u4"
+    let empty_loaded = state.row_window_build_rail_prompts(
+        .Some(state.RowWindowPromptIndex { prompts: [state.RowWindowPromptIndexPrompt { item_id: "u1", position: 0, text: "one" }] }),
+        [], [],
+    )
+    assert empty_loaded.len() == 1 && empty_loaded[0].id == "u1"
+    let cache = state.RowWindowPromptIndexCache.new()
+    let partial = Map.new<str, state.RowWindowPromptRuntimeItem>()
+    let _ = partial.insert("u3", state.RowWindowPromptRuntimeItem { kind: "user_message" })
+    let _ = partial.insert("a3", state.RowWindowPromptRuntimeItem { kind: "assistant_message" })
+    let r1 = state.RowWindowPromptIndexCache.select(mut cache, 1, entries, partial)
+    assert !r1.cache_hit && r1.indexes == [0]
+    let _ = partial.insert("u4", state.RowWindowPromptRuntimeItem { kind: "user_message" })
+    let r2 = state.RowWindowPromptIndexCache.select(mut cache, 1, entries, partial)
+    assert !r2.cache_hit && r2.indexes == [0, 2]
+    let r3 = state.RowWindowPromptIndexCache.select(mut cache, 1, entries, partial)
+    assert r3.cache_hit && r3.indexes == [0, 2]
+}
+
+// --- ChatPromptRail.test.tsx ---
+
+test "ChatPromptRail: waits for index, strips selector payloads, ignores unreachable newer prompts, falls back when unavailable" {
+    let m = provide { std.sys.Host } { pr_model(.Desktop, 1280.0)? }
+    m.prompt_rail.settled = true
+    m.transcript.first_visible = .Some(0)
+    m.transcript.last_visible = .Some(1)
+    m.reconcile_prompt_rail()
+    assert !m.prompt_rail_shown()
+    let .Some(req) = pr_drain_prompts_req(mut m) else { assert false; return }
+    assert req.operation == "thread-history-prompts"
+    let index = pr_index_json([
+        ("old-1", 0, "Make this red\n```lc-selector\n{\"selector\":\"#x\"}\n```")
+        ("old-2", 2, "Older question\nwith a second line")
+        ("prompt-1", 4, "First question")
+        ("hidden-newer", 5, "Never loadable")
+        ("prompt-2", 6, "Second question")
+    ])
+    assert m.connection.accept(req, 200, index, "")
+    m.reconcile_prompt_rail()
+    assert m.prompt_rail_shown()
+    let labels = pr_tick_labels(m)
+    assert labels == ["Make this red", "Older question with a second line", "First question", "Second question"]
+    assert m.prompt_rail.active_position == 2
+    // Unloaded hover preview shows prompt without reply.
+    let _ = pr_dispatch(mut m, .HoverTick { position: 1 })
+    assert m.prompt_rail.last_preview_prompt == "Older question with a second line"
+    assert !m.prompt_rail.last_preview_has_reply
+    // Loaded hover preview shows plain-text final reply (not intermediate "Working on it").
+    let _ = pr_dispatch(mut m, .HoverTick { position: 3 })
+    assert m.prompt_rail.last_preview_prompt == "Second question"
+    assert m.prompt_rail.last_preview_reply == "Final second answer with a link"
+    // Close grace period only clears when matching serial fires.
+    let _ = pr_dispatch(mut m, .LeaveRail)
+    let stale = m.prompt_rail.close_serial
+    let _ = pr_dispatch(mut m, .HoverTick { position: 0 })
+    let _ = pr_dispatch(mut m, .ClosePreviewDue { serial: stale })
+    assert m.prompt_rail.hovered_position == .Some(0)
+    let _ = pr_dispatch(mut m, .LeaveRail)
+    let fresh = m.prompt_rail.close_serial
+    let _ = pr_dispatch(mut m, .ClosePreviewDue { serial: fresh })
+    assert m.prompt_rail.hovered_position.is_none()
+}
+
+test "ChatPromptRail: wheel distance accumulation, long-thread browse, short-thread forward, and arrow window slide" {
+    let m = provide { std.sys.Host } { pr_model(.Desktop, 1280.0)? }
+    pr_settle_ready(mut m, 0, 1, pr_long_index_json(60))
+    assert m.prompt_rail.prompts.len() == 62 && m.prompt_rail.active_position == 60
+    let before = m.prompt_rail.browse_center
+    // 30 tiny -1px trackpad events = 30px < 40px per tick -> window does not move.
+    for _ in 0..30u64 { let _ = pr_dispatch(mut m, .Wheel { dy: -1.0, ctrl: false }) }
+    assert m.prompt_rail.browse_center == before
+    // Ctrl-wheel is ignored.
+    let _ = pr_dispatch(mut m, .Wheel { dy: -400.0, ctrl: true })
+    assert m.prompt_rail.browse_center == before
+    // Real wheel scroll moves browse center toward oldest prompts.
+    for _ in 0..30u64 { let _ = pr_dispatch(mut m, .Wheel { dy: -100.0, ctrl: false }) }
+    assert (m.prompt_rail.browse_center ?? 99u64) == 0u64
+    let _ = pr_dispatch(mut m, .LeaveRail)
+    let serial = m.prompt_rail.close_serial
+    let _ = pr_dispatch(mut m, .ClosePreviewDue { serial })
+    assert m.prompt_rail.browse_center.is_none()
+    // Arrow keys step up and slide window to Old question 21 after 40 steps from last (61).
+    let pos = 61u64
+    for _ in 0..40u64 {
+        let _ = pr_dispatch(mut m, .Arrow { down: false, current: pos })
+        pos -= 1
+    }
+    assert pos == 21 && m.prompt_rail.focus_position == .Some(21) && m.prompt_rail.browse_center == .Some(24)
+    assert m.prompt_rail.last_preview_prompt == "Old question 21"
+    // Short thread forwards wheel gestures to transcript scroller.
+    let s = provide { std.sys.Host } { pr_model(.Desktop, 1280.0)? }
+    pr_settle_ready(mut s, 0, 1, pr_index_json([]))
+    let _ = pr_dispatch(mut s, .Wheel { dy: 40.0, ctrl: false })
+    assert s.prompt_rail.wheel_forward_dy == 40.0
+}
+
+test "ChatPromptRail: hidden when no gutter, coarse pointer, single prompt, unsettled, or Find open" {
+    // Narrow pane (no gutter) with sticky disabled: must not read index or build prompts.
+    let narrow = provide { std.sys.Host } { pr_model(.Desktop, 920.0)? }
+    narrow.prompt_rail.sticky_enabled = false
+    narrow.prompt_rail.settled = true
+    narrow.transcript.first_visible = .Some(0)
+    narrow.transcript.last_visible = .Some(1)
+    narrow.reconcile_prompt_rail()
+    assert !narrow.prompt_rail_shown() && narrow.prompt_rail.prompt_build_count == 0
+    assert pr_drain_prompts_req(mut narrow).is_none()
+    // Coarse pointer (touch): must not read index or show rail.
+    let touch = provide { std.sys.Host } { pr_model_cfg(.Desktop, 1280.0, true, false)? }
+    touch.prompt_rail.settled = true
+    touch.reconcile_prompt_rail()
+    assert !touch.prompt_rail_shown() && pr_drain_prompts_req(mut touch).is_none()
+    // Single prompt: rail stays hidden.
+    let one = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    one.page = .Conversation
+    one.prompt_rail.pane_w = 1280.0
+    let tid = one.connection.workspace.threads[0].id.clone()
+    one.connection.timeline = state.Timeline.new(tid, "")
+    one.connection.timeline.append(pr_prompt("p1", "Only one")?)?
+    one.connection.timeline.append(pr_reply("r1", "Reply"))?
+    pr_settle_ready(mut one, 0, 1, pr_index_json([]))
+    assert !one.prompt_rail_shown()
+    // Find open hides both rail and sticky header immediately.
+    let f = provide { std.sys.Host } { pr_model(.Desktop, 1280.0)? }
+    pr_settle_ready(mut f, 1, 2, pr_index_json([]))
+    assert f.prompt_rail_shown() && f.sticky_prompt_shown()
+    let cmds = ui.Cmds.new<Msg>()
+    f.find_action(.Open, mut cmds)
+    assert !f.prompt_rail_shown() && !f.sticky_prompt_shown()
+    f.find_action(.Close { surface: .Chat }, mut cmds)
+    assert f.prompt_rail_shown() && f.sticky_prompt_shown()
+    // Unsettled hides both rail and sticky header.
+    let u = provide { std.sys.Host } { pr_model(.Desktop, 1280.0)? }
+    u.transcript.first_visible = .Some(1)
+    u.transcript.last_visible = .Some(2)
+    u.reconcile_prompt_rail()
+    assert !u.prompt_rail_shown() && !u.sticky_prompt_shown()
+}
+
+test "ChatPromptRail: keeps same prompt active on prepend and renders toolbar/ticks/preview in scene" {
+    let m = provide { std.sys.Host } { pr_model(.Desktop, 1280.0)? }
+    pr_settle_ready(mut m, 2, 4, pr_index_json([]))
+    assert m.prompt_rail.active_position == 1
+    let _ = m.connection.timeline.prepend([pr_prompt("prompt-0", "Oldest")?, pr_reply("reply-0", "Oldest answer")])
+    m.transcript.first_visible = .Some(4)
+    m.transcript.last_visible = .Some(6)
+    m.reconcile_prompt_rail()
+    assert m.prompt_rail.prompts.len() == 3 && m.prompt_rail.active_position == 2
+    assert m.prompt_rail.prompts[2].id == "prompt-2"
+    // Verify steady recompute does zero extra work when unchanged.
+    let before = m.prompt_rail.recompute_count
+    let builds = m.prompt_rail.prompt_build_count
+    assert !m.prompt_rail_recompute(0)
+    assert m.prompt_rail.recompute_count == before && m.prompt_rail.prompt_build_count == builds
+}
+
+// --- StickyPrompt.test.tsx & ChatPromptOverlays.test.tsx ---
+
+test "StickyPrompt: keeps prior prompt across later prompt, omits single-prompt ordinals, handles chips, attachments, publishStickyPrompt=false, and animate flag" {
+    let m = provide { std.sys.Host } { pr_model(.Desktop, 1280.0)? }
+    // Top of transcript: no sticky prompt, marks thread settled for animation.
+    pr_settle_ready(mut m, 0, 1, pr_index_json([]))
+    assert !m.sticky_prompt_shown()
+    // Scroll down to reply-1: prompt-1 appears with animate=true and 1/2 ordinal.
+    m.transcript.first_visible = .Some(1)
+    m.transcript.last_visible = .Some(2)
+    m.reconcile_prompt_rail()
+    assert m.sticky_prompt_shown() && m.prompt_rail.sticky.item_id == "prompt-1"
+    assert m.prompt_rail.sticky.prompt_number == .Some(1) && m.prompt_rail.sticky.total_prompts == .Some(2)
+    assert m.prompt_rail.sticky.animate
+    let step_before = m.prompt_rail.sticky.swap_step
+    // Crossing prompt-2 at first visible keeps prompt-1 without bumping swap_step.
+    m.transcript.first_visible = .Some(2)
+    m.transcript.last_visible = .Some(3)
+    m.reconcile_prompt_rail()
+    assert m.prompt_rail.sticky.item_id == "prompt-1" && m.prompt_rail.sticky.swap_step == step_before
+    // Scrolling past prompt-2 swaps to prompt-2 (2/2).
+    m.transcript.first_visible = .Some(3)
+    m.transcript.last_visible = .Some(4)
+    m.reconcile_prompt_rail()
+    assert m.prompt_rail.sticky.item_id == "prompt-2" && m.prompt_rail.sticky.prompt_number == .Some(2)
+    // Back at top clears sticky prompt.
+    m.transcript.first_visible = .Some(0)
+    m.reconcile_prompt_rail()
+    assert !m.sticky_prompt_shown()
+    // publish_sticky = false suppresses publication.
+    m.prompt_rail.publish_sticky = false
+    m.transcript.first_visible = .Some(3)
+    m.reconcile_prompt_rail()
+    assert !m.sticky_prompt_shown()
+    // Initial scrolled publish skips animation (animate=false).
+    let pre = provide { std.sys.Host } { pr_model(.Desktop, 1280.0)? }
+    pr_settle_ready(mut pre, 1, 2, pr_index_json([]))
+    assert pre.sticky_prompt_shown() && !pre.prompt_rail.sticky.animate
+    pre.transcript.first_visible = .Some(3)
+    pre.reconcile_prompt_rail()
+    assert pre.prompt_rail.sticky.item_id == "prompt-2" && pre.prompt_rail.sticky.animate
+    // Attachment-only prompt: filename preview, has_copy_text=false.
+    let att = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    att.page = .Conversation
+    att.prompt_rail.pane_w = 1280.0
+    let tid = att.connection.workspace.threads[0].id.clone()
+    att.connection.timeline = state.Timeline.new(tid, "")
+    att.connection.timeline.append(sent_prompt("a1", "[{\"kind\":\"image\",\"source\":\"attachment\",\"path\":\"/tmp/shot.png\",\"name\":\"shot.png\",\"mimeType\":\"image/png\",\"dataUrl\":\"data:image/png;base64,\"}]")?)?
+    att.connection.timeline.append(pr_reply("r1", "Nice image"))?
+    pr_settle_ready(mut att, 1, 1, pr_index_json([]))
+    assert att.prompt_rail.sticky.preview == "shot.png" && !att.prompt_rail.sticky.has_copy_text
+    assert att.prompt_rail.sticky.prompt_number.is_none() && att.prompt_rail.sticky.total_prompts.is_none()
+    // Skill chip inline pieces preserved.
+    let sk = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    sk.page = .Conversation
+    sk.prompt_rail.pane_w = 1280.0
+    let stid = sk.connection.workspace.threads[0].id.clone()
+    sk.connection.timeline = state.Timeline.new(stid, "")
+    sk.connection.timeline.append(sent_prompt("s1", "[{\"kind\":\"skill\",\"name\":\"finalize\",\"invocation\":\"$$finalize\",\"provider\":\"fixture\",\"scope\":\"project\"},{\"kind\":\"text\",\"text\":\"  the\\n release\"}]")?)?
+    sk.connection.timeline.append(pr_reply("sr1", "Done"))?
+    pr_settle_ready(mut sk, 1, 1, pr_index_json([]))
+    assert sk.prompt_rail.sticky.preview == "$$finalize the release"
+    assert sk.prompt_rail.sticky.copy_text == "$$finalize  the\n release"
+    assert sk.prompt_rail.sticky.pieces.len() >= 2 && sk.prompt_rail.sticky.pieces[0].chip == .Some(.Skill)
+}
+
+test "ChatPromptOverlays: retains warm preview across snapshot drop, falls back to Prompt on empty text, hides without index" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Browser, true)? }
+    m.page = .Conversation
+    m.prompt_rail.pane_w = 390.0
+    let tid = m.connection.workspace.threads[0].id.clone()
+    m.connection.timeline = state.Timeline.new(tid, "")
+    m.connection.timeline.append(sent_prompt("p1", "[{\"kind\":\"skill\",\"name\":\"finalize\",\"invocation\":\"$$finalize\",\"provider\":\"fixture\",\"scope\":\"project\"},{\"kind\":\"text\",\"text\":\" the release\"}]")?)?
+    m.connection.timeline.append(pr_reply("r1", "First answer"))?
+    pr_settle_ready(mut m, 1, 1, pr_index_json([("p1", 0, " ")]))
+    assert !m.prompt_rail_shown() && m.prompt_rail.sticky.preview == "$$finalize the release"
+    // Snapshot drops p1, leaving only r1 with blank host index text -> retained preview stays.
+    m.connection.timeline = state.Timeline.new(tid, "")
+    m.connection.timeline.history_cursor = "1"
+    m.connection.timeline.append(pr_reply("r1", "First answer"))?
+    m.transcript.first_visible = .Some(0)
+    m.transcript.last_visible = .Some(0)
+    m.reconcile_prompt_rail()
+    assert m.prompt_rail.sticky.item_id == "p1" && m.prompt_rail.sticky.preview == "$$finalize the release"
+    // Accept the snapshot-invalidation refresh request before forgetting cache.
+    while pr_drain_prompts_req(mut m) is .Some(stale_req) {
+        let _ = m.connection.accept(stale_req, 200, pr_index_json([("p1", 0, " ")]), "")
+    }
+    // Different unloaded prompt with empty text does NOT reuse p1's retained preview -> falls back to "Prompt".
+    state.prompt_index_cache_forget(mut m.prompt_rail.engine.cache, tid)
+    m.reconcile_prompt_rail()
+    while pr_drain_prompts_req(mut m) is .Some(req) {
+        let _ = m.connection.accept(req, 200, pr_index_json([("p1", 0, " "), ("p2", 2, " ")]), "")
+    }
+    m.reconcile_prompt_rail()
+    assert m.prompt_rail.sticky.item_id == "p2" && m.prompt_rail.sticky.preview == "Prompt"
+    // Without an index, unloaded prompt hides sticky header completely.
+    let no_idx = provide { std.sys.Host } { pr_model(.Desktop, 1280.0)? }
+    let ntid = no_idx.connection.workspace.threads[0].id.clone()
+    no_idx.connection.timeline = state.Timeline.new(ntid, "")
+    no_idx.connection.timeline.append(pr_reply("r1", "Only reply"))?
+    no_idx.prompt_rail.settled = true
+    no_idx.transcript.first_visible = .Some(0)
+    no_idx.transcript.last_visible = .Some(0)
+    no_idx.reconcile_prompt_rail()
+    for t_ms in [0u64, 1500u64, 7500u64] {
+        no_idx.prompt_rail_tick(t_ms)
+        if pr_drain_prompts_req(mut no_idx) is .Some(req) {
+            let _ = no_idx.connection.accept(req, 503, "{}", "")
+        }
+        no_idx.prompt_rail_tick(t_ms)
+    }
+    assert no_idx.prompt_rail.index_view.kind == .Unavailable && !no_idx.sticky_prompt_shown()
+}
+
+// --- useThreadPromptIndex.test.tsx & stale fencing ---
+
+test "useThreadPromptIndex: retries at 1.5s and 6s, stops after 3 attempts, reuses cache, fences stale host/epoch replies" {
+    let m = provide { std.sys.Host } { pr_model(.Desktop, 1280.0)? }
+    m.prompt_rail.settled = true
+    m.transcript.first_visible = .Some(0)
+    m.transcript.last_visible = .Some(1)
+    m.prompt_rail_tick(0)
+    let .Some(r1) = pr_drain_prompts_req(mut m) else { assert false; return }
+    assert m.connection.accept(r1, 503, "{}", "")
+    m.prompt_rail_tick(0)
+    assert m.prompt_rail.index_view.kind == .Loading
+    assert m.prompt_rail_deadline() == 1500
+    // Before 1500ms, no retry request leaves.
+    m.prompt_rail_tick(1499)
+    assert pr_drain_prompts_req(mut m).is_none()
+    // At 1500ms, second attempt succeeds.
+    m.prompt_rail_tick(1500)
+    let .Some(r2) = pr_drain_prompts_req(mut m) else { assert false; return }
+    assert m.connection.accept(r2, 200, pr_index_json([("old-1", 0, "Recovered")]), "")
+    m.prompt_rail_tick(1500)
+    assert m.prompt_rail.index_view.kind == .Ready && m.prompt_rail_deadline() == 0
+    // Hiding and showing reuses cached index without another request.
+    m.prompt_rail.pane_w = 900.0
+    m.prompt_rail.sticky_enabled = false
+    m.prompt_rail_tick(1600)
+    m.prompt_rail.pane_w = 1280.0
+    m.prompt_rail_tick(1700)
+    assert pr_drain_prompts_req(mut m).is_none() && m.prompt_rail.index_view.kind == .Ready
+    // Stale epoch change clears cached index and never displays old host reply.
+    let stale_model = provide { std.sys.Host } { pr_model(.Desktop, 1280.0)? }
+    stale_model.prompt_rail.settled = true
+    stale_model.transcript.first_visible = .Some(0)
+    stale_model.transcript.last_visible = .Some(1)
+    stale_model.reconcile_prompt_rail()
+    let .Some(old_req) = pr_drain_prompts_req(mut stale_model) else { assert false; return }
+    stale_model.connection.epoch += 1
+    stale_model.reconcile_prompt_rail()
+    let _ = stale_model.connection.accept(old_req, 200, pr_index_json([("stale-1", 0, "Old host")]), "")
+    stale_model.reconcile_prompt_rail()
+    assert stale_model.prompt_rail.prompts.all { p => p.id != "stale-1" }
+}
+
+// --- usePromptJump.test.tsx ---
+
+test "usePromptJump: loaded jumps skip paging, unloaded pages freeze and land, failures toast, thread switch/scroll cancel" {
+    let m = provide { std.sys.Host } { pr_model(.Desktop, 1280.0)? }
+    pr_settle_ready(mut m, 2, 4, pr_index_json([("old-1", 0, "Oldest question")]))
+    // Loaded prompt goes straight to Landing without paging.
+    let _ = pr_dispatch(mut m, .Jump { item_id: "prompt-1" })
+    assert m.prompt_rail.jump.stage == .Landing && !m.prompt_rail.jump.frozen && !m.transcript.following
+    // Unloaded prompt freezes list and starts OlderHistory paging.
+    m.connection.timeline.history_cursor = "50"
+    let _ = pr_dispatch(mut m, .Jump { item_id: "old-1" })
+    assert m.prompt_rail.jump.stage == .Paging && m.prompt_rail.jump.frozen && m.older.loading()
+    let frozen_len = m.prompt_rail.prompts.len()
+    // Second unloaded jump keeps first snapshot and updates target.
+    let _ = pr_dispatch(mut m, .Jump { item_id: "old-0" })
+    assert m.prompt_rail.jump.frozen && m.prompt_rail.jump.target_id == "old-0"
+    // Mid-jump loaded prompt releases freeze into Releasing.
+    let _ = pr_dispatch(mut m, .Jump { item_id: "prompt-1" })
+    assert !m.prompt_rail.jump.frozen && m.prompt_rail.jump.stage == .Releasing
+    // Failing page finishes unavailable and sets exact warning toast.
+    while m.connection.take() is .Some(sent) {
+        if sent.operation == "thread-history-items" { let _ = m.connection.accept(sent, 503, "{}", "") }
+        else { let _ = m.connection.accept(sent, 200, "{}", "") }
+    }
+    m.reconcile()
+    m.reconcile_prompt_rail()
+    m.older.failed = false
+    let _ = pr_dispatch(mut m, .Jump { item_id: "gone" })
+    let .Some(req) = m.connection.take() else { assert false; return }
+    assert m.prompt_rail.jump.stage == .Paging && m.prompt_rail.prompts.len() == frozen_len
+    assert m.connection.accept(req, 503, "{}", "")
+    m.reconcile()
+    m.reconcile_prompt_rail()
+    assert m.prompt_rail.jump.stage == .Idle && m.prompt_rail.jump.unavailable_count == 1
+    assert m.prompt_rail.toast_text == "That prompt is no longer available."
+    // Thread switch cancels an active jump cleanly.
+    m.older.failed = false
+    m.connection.timeline.history_cursor = "20"
+    let _ = pr_dispatch(mut m, .Jump { item_id: "old-1" })
+    assert m.prompt_rail.jump.stage == .Paging
+    m.connection.timeline = state.Timeline.new("other-thread", "")
+    m.reconcile_prompt_rail()
+    assert m.prompt_rail.jump.stage == .Idle && !m.prompt_rail.jump.frozen && !m.prompt_rail.jump.hidden
+}
+
+test "PromptRail and StickyPrompt popover actions: hover, focus, escape, and copy lifecycle" {
+    let m = provide { std.sys.Host } { pr_model(.Desktop, 1280.0)? }
+    pr_settle_ready(mut m, 1, 2, pr_index_json([]))
+    assert m.sticky_prompt_shown() && !m.sticky_prompt_popover_shown()
+    let _ = pr_dispatch(mut m, .StickyHoverEnter)
+    let serial = m.prompt_rail.sticky.hover_serial
+    let _ = pr_dispatch(mut m, .StickyHoverShow { serial })
+    assert m.sticky_prompt_popover_shown()
+    let _ = pr_dispatch(mut m, .StickyCopy)
+    assert m.selection.source == "First question"
+    let copy_serial = m.selection.serial
+    let _ = pr_dispatch(mut m, .StickyCopyClear { serial: copy_serial })
+    assert m.selection.source.is_empty()
+    let _ = pr_dispatch(mut m, .StickyPopoverEscape)
+    assert !m.sticky_prompt_popover_shown() && m.prompt_rail.sticky.returning_focus
+    // Returning focus is swallowed once instead of immediately reopening popover.
+    let _ = pr_dispatch(mut m, .StickyFocus)
+    assert !m.sticky_prompt_popover_shown() && !m.prompt_rail.sticky.returning_focus
+    let _ = pr_dispatch(mut m, .StickyFocus)
+    assert m.sticky_prompt_popover_shown()
+    let _ = pr_dispatch(mut m, .StickyBlur)
+    assert !m.sticky_prompt_popover_shown()
+}

@@ -1,0 +1,132 @@
+namespace protocol
+
+pub fn mcp_parse_probe(data: str) -> McpProbeResult fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    if required(root, "kind")? != "probe" { fail .Invalid }
+    let result = root.field("result")?
+    if !(result.kind()? is .Object) { fail .Invalid }
+    let status = required(result, "status")?
+    let out = McpProbeResult {}
+    if result.get_field("environment")? is .Some(env) {
+        if !(env.kind()? is .Object) { fail .Invalid }
+        out.runtime = mcp_opt_string(env, "runtime", "")?
+        out.project_scoped = mcp_opt_bool(env, "projectScoped", false)?
+    }
+    if status == "available" {
+        out.status = "connected"
+        out.tool_count = mcp_opt_integer(result, "toolCount", 0)?
+        if result.get_field("tools")? is .Some(tools) { out.tools = mcp_strings_from_cursor(tools)? }
+        return move out
+    }
+    if result.get_field("error")? is .Some(error) {
+        if !(error.kind()? is .Object) { fail .Invalid }
+        out.error_code = mcp_opt_string(error, "code", "")?
+        out.error_message = mcp_opt_string(error, "message", "")?
+    }
+    if status == "auth-required" {
+        out.status = "auth-required"
+        out.tool_count = 0
+        return move out
+    }
+    if status == "unavailable" {
+        out.status = "unavailable"
+        out.tool_count = 0
+        if out.error_code == "auth-required" { out.error_code = "connection-failed" }
+        if out.error_code.is_empty() { out.error_code = "probe-unavailable" }
+        return move out
+    }
+    fail .Invalid
+}
+
+pub fn mcp_parse_oauth_status(data: str) -> Vec<str> fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    if required(root, "kind")? != "oauth-status" { fail .Invalid }
+    let ids = root.field("authenticatedServerIds")?
+    mcp_strings_from_cursor(ids)?
+}
+
+pub fn mcp_parse_oauth_begin(data: str) -> McpOauthBegin fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    if required(root, "kind")? != "oauth-begin" { fail .Invalid }
+    let result = root.field("result")?
+    if !(result.kind()? is .Object) { fail .Invalid }
+    let status = required(result, "status")?
+    let out = McpOauthBegin { status: move status }
+    if out.status == "authorized" { return move out }
+    if out.status == "redirect" {
+        out.flow_id = required(result, "flowId")?
+        out.authorization_url = required(result, "authorizationUrl")?
+        if out.authorization_url.len() > 65536 { fail .Limit }
+        return move out
+    }
+    if out.status == "error" {
+        out.message = required(result, "message")?
+        return move out
+    }
+    fail .Invalid
+}
+
+pub fn mcp_parse_oauth_outcome(data: str, expected_kind: str) -> McpOauthOutcome fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    if required(root, "kind")? != expected_kind { fail .Invalid }
+    let result = root.field("result")?
+    if !(result.kind()? is .Object) { fail .Invalid }
+    let status = required(result, "status")?
+    let out = McpOauthOutcome { status: move status }
+    if out.status == "authorized" { return move out }
+    if out.status == "error" {
+        out.message = required(result, "message")?
+        return move out
+    }
+    fail .Invalid
+}
+
+pub fn mcp_parse_oauth_clear(data: str) fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    if required(root, "kind")? != "oauth-clear" { fail .Invalid }
+}
+
+pub fn mcp_parse_discovery(data: str) -> Vec<McpGroup> fails { std.json.Bad, Rejection } {
+    if data.len() > MCP_MAX_TEXT * 64 { fail .Limit }
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let groups_cursor = root.field("groups")?
+    if !(groups_cursor.kind()? is .Array) { fail .Invalid }
+    let groups: Vec<McpGroup> = []
+    let total = 0u64
+    while groups_cursor.next_elem()? is .Some(entry) {
+        if groups.len() >= 256 { fail .Limit }
+        if !(entry.kind()? is .Object) { fail .Invalid }
+        let group = McpGroup {
+            provider_id: required(entry, "providerId")?, provider_label: required(entry, "providerLabel")?
+            source_path: mcp_opt_string(entry, "sourcePath", "")?
+        }
+        let servers = entry.field("servers")?
+        if !(servers.kind()? is .Array) { fail .Invalid }
+        while servers.next_elem()? is .Some(item) {
+            if total >= MCP_MAX_SERVERS { fail .Limit }
+            total += 1
+            if !(item.kind()? is .Object) { fail .Invalid }
+            let name = required(item, "name")?
+            if !mcp_name_pattern(name) { fail .Invalid }
+            let candidate = McpCandidate {
+                id: required(item, "id")?, name: move name, enabled: mcp_opt_bool(item, "enabled", true)?
+                timeout_ms: mcp_opt_timeout(item, "timeoutMs")?, transport: mcp_transport_from_cursor(item.field("transport")?)?
+            }
+            if item.get_field("unsupportedReason")? is .Some(reason) {
+                if !(reason.kind()? is .Str) { fail .Invalid }
+                let text = reason.as_str()?
+                if text != "authentication" && text != "tool-restrictions" && text != "sensitive-values" { fail .Invalid }
+                candidate.unsupported = move text
+            }
+            group.servers.push(move candidate)
+        }
+        groups.push(move group)
+    }
+    move groups
+}

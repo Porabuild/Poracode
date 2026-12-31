@@ -1,0 +1,368 @@
+namespace ui_app
+
+/// File previews keep a separate document generation, unrelated to the
+/// snapshot revision or real message positions in the chat timeline.
+const EDITOR_MARKDOWN:u64=std.u64.MAX
+const REQUEST_MARKDOWN:u64=std.u64.MAX-1
+
+priv fn rich_revision(s:Model,item:u64) -> u64 {
+    if item==REQUEST_MARKDOWN {return s.requests.generation}
+    if item==EDITOR_MARKDOWN {s.explorer.generation} else {s.feed_revision(item)}
+}
+
+priv fn code_ink(t: poraui.theme.Theme, tone: state.Highlight) -> poraui.core.RgbaColor {
+    let p=css_swatch(t)
+    match tone {
+        .Keyword => poraui.core.rgba32(p.syntax_keyword)
+        .Type | .Call => poraui.core.rgba32(p.syntax_entity)
+        .Name | .Number => poraui.core.rgba32(p.syntax_constant)
+        .Quoted => poraui.core.rgba32(p.syntax_string)
+        .Property => poraui.core.rgba32(p.syntax_variable)
+        .Muted => poraui.core.rgba32(p.syntax_comment)
+        .Added => t.success, .Removed => t.danger
+        _ => poraui.core.rgba32(p.syntax_text)
+    }
+}
+
+// Dock requests inherit the 12pt surrounding label. Chat headings are
+// relative to the selected body size in both the timeline and the dock.
+priv fn markdown_base(s:Model,item:u64) -> f32 {
+    if item==REQUEST_MARKDOWN {12.0} else {s.chat_size}
+}
+
+priv fn heading_size(base:f32,level:u64) -> f32 {
+    match level {1=>base*1.35,2=>base*1.22,3=>base*1.05,_=>base}
+}
+
+priv fn rich_font(piece: state.RichPiece, heading: u64, base: f32) -> ui.Font {
+    let face = if piece.monospace { ui.FACE_MONO } else if piece.strong || heading > 0 { ui.FACE_SEMIBOLD }
+        else if piece.emphasis { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+    let size: f32 = if piece.monospace { base * 0.875 } else {heading_size(base,heading)}
+    ui.Font { size_pt:size, face, explicit_face:true, line_height: if heading!=0 {size*1.3} else {size*1.375} }
+}
+
+priv fn piece_style(t: poraui.theme.Theme, part: state.RichPiece, code: bool, face: ui.Font) -> ui.Style {
+    let ink = if !part.link.is_empty() { t.accent } else if part.strike { t.muted } else if code { code_ink(t,part.tone) } else { t.foreground }
+    let inline_code = !code && part.monospace
+    ui.Style {
+        font:face, color:.Some(poraui.ink(ink)), skip_text_measure:true
+        bg:if inline_code { .Some(poraui.ink(t.surface)) } else { .None }
+        radius:if inline_code { 4.0 } else { 0.0 }
+    }
+}
+
+priv struct SourceLine {
+    item: u64
+    block: u64
+    line: u64
+    width: f32
+    toolbar_width: f32 = 0.0
+    toolbar_height: f32 = 0.0
+    pan_limit: u64 = 0
+    /// Stop after this many rows. The caller clips what is left.
+    max_rows: u64 = std.u64.MAX
+    /// Find is open and this message has matches; `find` is the current one.
+    marks: bool = false
+    find: Option<FindSpot> = .None
+}
+
+pub fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
+    if text.is_empty() { return 0.0 }
+    if face.face == ui.FACE_MONO {
+        let cells = 0u64
+        let byte = 0u64
+        while byte < text.len() {
+            if text.byte(byte) < 128 {
+                cells += if text.byte(byte) == 9 { 4u64 - cells % 4 } else { 1u64 }
+                byte += 1
+            } else {
+                let end = std.text.next_grapheme(text, byte)
+                cells += std.text.grapheme_width(text[byte..end])
+                byte = end
+            }
+        }
+        return cells.to_f32() * face.size_pt * 0.6
+    }
+    if s.surface == .Desktop { return v.measure_text(text,native_typeface(s,face)) }
+    let extent=0.0f32
+    let at=0u64
+    while at<text.len() {
+        let c=std.text.decode_char(text,at)
+        extent+=s.metrics.advance(c.c,face)
+        if at>0 && c.c<128 {extent+=s.metrics.pair(text.byte(at-1),c.c.to_u8(),face)}
+        at+=c.len
+    }
+    extent
+}
+
+/// Break only at complete graphemes. Keep individual syntax spans aligned
+/// even when a preceding inline run wraps at a different viewport width.
+priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: state.RichBlock, spec: SourceLine) -> u64 {
+    let code = block.kind == .Code
+    let base=markdown_base(s,spec.item)
+    let height: f32 = if code {base*0.875*1.375}
+        else if block.level>0 {heading_size(base,block.level)*1.3} else {base*1.375}
+    let row = ui.Box { h:.Fixed(height), align:.Center }
+    let ordinal = 0u64
+    let group = v.open_row_ix(ordinal, row)
+    let x = 0.0f32
+    let rows = 1u64
+    let available = std.f32.max(1.0,spec.width - (if spec.toolbar_height > 0.0 { spec.toolbar_width } else { 0.0 }))
+    let skip = if code && !block.wrap { std.num.min(block.left,spec.pan_limit) } else { 0u64 }
+    for i in 0..line.parts.len() {
+        let part = line.parts[i]
+        if part.chip is .Some(kind) {
+            let w = prompt_chip_width(s,mut v,part,kind,base)
+            if x > 0.5 && w > available - x + 0.5 {
+                v.end(move group)
+                if rows >= spec.max_rows { return rows + 1 }
+                ordinal += 1
+                group = v.open_row_ix(ordinal,row)
+                rows += 1
+                x = 0.0
+            }
+            ordinal += 1
+            prompt_chip(s,mut v,ordinal,part,kind,std.f32.min(w,available),base)
+            x += w
+            continue
+        }
+        let face = rich_font(part,block.level,base)
+        let style = v.style(piece_style(s.theme,part,code,face))
+        let text = part.text
+        let start = 0u64
+        while start < text.len() && skip > 0 {
+            start = std.text.next_grapheme(text,start)
+            skip -= 1
+        }
+        if code && !block.wrap && x > available + 30.0 { break }
+        while start < text.len() {
+            let end = text.len()
+            // Avoid measuring the entire suffix again for every wrapped row.
+            let prefix: u64 = std.num.max(128u64, (available * 4.0).to_u64())
+            let w = if end - start > prefix && (!code || block.wrap) { available + 1.0 }
+                else { advance(s,mut v, text[start..end],face) }
+            if (!code || block.wrap) && w > available - x + 0.5 {
+                let last = start
+                let pos = start
+                let remaining = std.f32.max(0.0,available - x)
+                let amount = 0.0f32
+                while pos < text.len() {
+                    let step = std.text.next_grapheme(text,pos)
+                    amount += advance(s,mut v, text[pos..step],face)
+                    if amount > remaining + 0.5 { break }
+                    if text.byte(pos) == 32 || text.byte(pos) == 9 { last = step }
+                    pos = step
+                }
+                if !code && last > start { end = last }
+                else if x > 0.5 && pos < text.len() && (!code || pos == start) { end = start }
+                else if pos == start { end = std.text.next_grapheme(text,start) }
+                else { end = pos }
+                w = advance(s,mut v, text[start..end],face)
+            }
+            if end > start {
+                ordinal += 1
+                let bounds = ui.Box { h:.Fixed(height), w:.Fixed(std.f32.max(1.0,w)), align:.Center }
+                if spec.marks {
+                    v.stack_at("marks",ordinal,ui.Box { w:.Fixed(0.0),h:.Fixed(height) }) { mut v =>
+                        find_marks(s,mut v,text,start,end,face,height,spec.block,spec.line,i,spec.find)
+                    }
+                }
+                v.row_at("run",ordinal,bounds) { mut v =>
+                    if part.link.is_empty() {
+                        v.text_box("value",text[start..end],.Fixed(std.f32.max(1.0,w + 1.0)),.Fixed(height),style)
+                    } else {
+                        let clear = ui.Color.clear()
+                        let link = ui.Style { color:.Some(poraui.ink(s.theme.accent)),bg:.Some(clear),pad:ui.Insets.zero(),font:face }
+                        v.button_box("copy-link",text[start..end],.Fill,.Fill,v.style(link),Msg.Transcript(.CopyLink {
+                            item:spec.item,revision:rich_revision(s,spec.item),block:spec.block,line:spec.line,part:i
+                        }))
+                        v.describe(0u8,s.catalog.text("Copy link"))
+                    }
+                }
+                x += w
+            }
+            if end < text.len() {
+                v.end(move group)
+                if rows >= spec.max_rows { return rows + 1 }
+                ordinal += 1
+                group = v.open_row_ix(ordinal, row)
+                if rows.to_f32()*height >= spec.toolbar_height { available = std.f32.max(1.0,spec.width) }
+                rows += 1
+                x = 0.0
+                if !code { while end < text.len() && text.byte(end) == 32 { end += 1 } }
+            }
+            start = end
+        }
+    }
+    v.end(move group)
+    rows
+}
+
+priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.RichBlock, item: u64, width: f32, limit_height: f32, found: SourceLine) -> f32 {
+    let t = page_theme(s)
+    let small = compact(s.surface, v.width())
+    let side: f32 = if small || (s.surface != .Desktop && s.coarse_pointer) { 44.0 } else { 24.0 }
+    let size = markdown_base(s,item) * 0.875
+    let inset = size * 0.25
+    // The full hit target determines the minimum height. Keep a short
+    // body centered under the same box as the two pinned actions.
+    let corner = side + 2.0*inset + 2.0
+    let body_width = std.f32.max(1.0,width - 2.0 - size)
+    let revision = rich_revision(s,item)
+    let available = std.f32.max(1.0,body_width - 2.0 * side)
+    let limit = block.longest.saturating_sub((available / (size * 0.6)).to_u64())
+    let copied = s.selection.block==.Some(index) && (if item==EDITOR_MARKDOWN {
+        s.selection.owner==s.explorer.ui.preview_owner
+    } else if item==REQUEST_MARKDOWN {s.selection.owner==s.request_ui.copy_owner}
+    else {let owner=s.feed_item_id(item); !owner.is_empty() && s.selection.owner==owner})
+    let bg = ui.Style {
+        bg:.Some(poraui.ink(t.surface)), radius:8.0, clip_children:true
+        border:.Some(poraui.ink(poraui.core.with_alpha(t.foreground,0.06))), border_w:1.0
+    }
+    let line_height = size*1.375
+    let body = 0.0f32
+    v.stack("code", ui.Box { style:v.style(bg) }) { mut v =>
+        if !block.resolved_language.is_empty() && block.resolved_language != "plain" {
+            v.describe(0u8, block.resolved_language)
+        }
+        v.col("source",ui.Box { pad:ui.Insets.xy(1.0 + size * 0.5,1.0 + size * 0.375), min_h:corner,justify:.Center }) { mut v =>
+            if limit > 0 && !block.wrap {
+                v.on_drag { drag =>
+                    let delta = std.f32.round((drag.start_x - drag.x) / 7.3).to_i64()
+                    .Some(Msg.Transcript(.Pan { item,revision,block:index,limit,amount:delta,mode: if drag.kind == .Start { .Start } else { .Drag } }))
+                }
+                v.on_input { move e =>
+                    let delta = match e.kind {
+                        .Key { key:.Left, .. } => -6i64
+                        .Key { key:.Right, .. } => 6i64
+                        .Wheel { dx, dy, .. } => {
+                            let distance = if e.mods.shift && dx == 0.0 { dy } else { dx }
+                            if distance == 0.0 { return .Pass }
+                            std.f32.round(distance / 7.3).to_i64()
+                        }
+                        _ => return .Pass
+                    }
+                    .Send(Msg.Transcript(.Pan { item,revision,block:index,limit,amount:delta,mode:.Increment }))
+                }
+            }
+            let remaining = corner-2.0-size*0.375
+            for k in 0..block.lines.len() {
+                if limit_height > 0.0 && body > limit_height { break }
+                v.col_ix(k,ui.Box {}) { mut v =>
+                    let count = render_line(s,mut v,block.lines[k],block,SourceLine {
+                        item,block:index,line:k,width:body_width,toolbar_height:remaining
+                        toolbar_width:2.0*side,pan_limit:limit
+                        marks:found.marks,find:found.find
+                    })
+                    remaining -= count.to_f32()*line_height
+                    body += count.to_f32()*line_height
+                }
+            }
+        }
+        v.row("actions",ui.Box { h:.Fixed(corner), align:.Center, justify:.End, pad:ui.Insets { right:inset+1.0 } }) { mut v =>
+            let clear = ui.Color.clear()
+            let wrap = ui.Style {
+                color:.Some(clear),bg:.Some(poraui.ink(if block.wrap { t.default } else { t.surface }))
+                hover_bg:.Some(poraui.ink(t.default)),radius:5.0,pad:ui.Insets.zero()
+            }
+            v.stack("wrap",ui.Box { w:.Fixed(side),h:.Fixed(side) }) { mut v =>
+                v.button_box("trigger",s.catalog.text("Wrap lines"),.Fill,.Fill,v.style(wrap),Msg.Transcript(.Wrap {
+                    item,revision,block:index
+                }))
+                v.describe(ui.SELECTABLE | if block.wrap { ui.SELECTED } else { 0u8 },"")
+                v.row("mark",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
+                    v.decorative()
+                    draw_icon(mut v,"icon",.WrapText,14.0,t.muted)
+                }
+            }
+            let mark = if copied && s.selection.copied { poraui.theme.IconName.Check } else { poraui.theme.IconName.Copy }
+            action(mut v,"copy",s.catalog.text("Copy code"),"",t,ActionStyle {
+                icon:.Some(mark), glyph:14.0, width:side, height:side, center:true, inset:0.0, muted:true, label:false
+            },.Transcript(.CopyCode {
+                item,revision,block:index
+            }))
+        }
+    }
+    std.f32.max(corner,body + 2.0 + size*0.75)
+}
+
+priv fn table(s: Model, mut v: ui.View<Msg>, block: state.RichBlock, index:u64, item:u64, width:f32, spec:SourceLine) -> f32 {
+    if block.columns == 0 { return 0.0 }
+    let rows = block.lines.len() / block.columns
+    let w = std.f32.max(1.0,width / block.columns.to_f32() - 12.0)
+    let height = 0.0f32
+    for r in 0..rows {
+        let most = 1u64
+        let bg = if r == 0 { s.theme.default } else if r % 2 == 0 { page_theme(s).background } else { page_theme(s).surface }
+        v.row_ix(r,ui.Box { style:v.style(ui.Style { bg:.Some(poraui.ink(bg)),clip_children:true }) }) { mut v =>
+            for col in 0..block.columns {
+                let line = r * block.columns + col
+                v.col_ix(col,ui.Box { w:.Fill,pad:ui.Insets.xy(6.0,4.0) }) { mut v =>
+                    let count = render_line(s,mut v,block.lines[line],block,SourceLine { item,block:index,line,width:w,marks:spec.marks,find:spec.find })
+                    most = std.num.max(most,count)
+                }
+            }
+        }
+        height += most.to_f32()*markdown_base(s,item)*1.375 + 8.0
+    }
+    height
+}
+
+/// Returns the drawn height. With a limit, drawing stops just past it: a
+/// folded message costs its visible lines, not its whole text. `first` and
+/// `last` draw one part of a document that holds several texts.
+pub fn render_markdown(s: Model, mut v: ui.View<Msg>, doc: state.Markdown, item: u64, width: f32, limit: f32 = 0.0,
+    first: u64 = 0, last: u64 = std.u64.MAX) -> f32 {
+    let base=markdown_base(s,item)
+    let height = 0.0f32
+    let found=SourceLine {item,block:0,line:0,width}
+    if feed_of(item)==FEED_MAIN && s.find_chat_has_highlights() && item<s.connection.timeline.items.len() &&
+        s.find_chat_item_has_match(s.connection.timeline.items[item].id) {
+        found.marks=true
+        found.find=s.find_spot(doc,s.connection.timeline.items[item].id)
+    }
+    for index in first..std.num.min(last, doc.blocks.len()) {
+        if limit > 0.0 && height > limit { break }
+        let block = doc.blocks[index]
+        let indent = block.indent.to_f32() * base * 1.5 + block.depth.to_f32() * 14.0
+        let gap: f32 = if index == first { 0.0 }
+            else if block.kind==.Heading {
+                std.f32.max(heading_size(base,block.level)*0.6,if doc.blocks[index-1].tight {base*0.75} else {0.0})
+            } else if doc.blocks[index-1].kind==.Heading {heading_size(base,doc.blocks[index-1].level)*0.2}
+            else if block.tight && doc.blocks[index - 1].tight {
+                if block.marker.ends_with(".") { base * 0.3 } else { base * 0.1 }
+            } else if doc.blocks[index - 1].tight { base * 0.75 + 1.0 }
+            else if block.tight { 16.0 } else { 12.0 }
+        let length = std.f32.max(1.0,width - indent)
+        height += gap
+        v.col_at("markdown",index,ui.Box { pad:ui.Insets { top:gap } }) { mut v =>
+            match block.kind {
+                .Code => height += markdown_code(s,mut v,index,block,item,length,limit,found)
+                .Table => height += table(s,mut v,block,index,item,length,found)
+                .Rule => { v.spacer("rule",.Fill,.Fixed(12.0)); height += 12.0 }
+                .Paragraph | .Heading => {
+                    let left = if block.marker.is_empty() { indent } else { std.f32.max(0.0,indent - 18.0) }
+                    v.row("paragraph",ui.Box { pad:ui.Insets { left },align:.Start }) { mut v =>
+                        if !block.marker.is_empty() {
+                            poraui.text(mut v,"marker",block.marker,s.theme,poraui.Text {
+                                size:base + 2.0,width:.Fixed(18.0),line_height:base * 1.375,align:.Center
+                            })
+                        }
+                        v.col("lines",ui.Box {}) { mut v =>
+                            let step = if block.level>0 {heading_size(base,block.level)*1.3} else {base*1.375}
+                            for i in 0..block.lines.len() {
+                                if limit > 0.0 && height > limit { break }
+                                let most = if limit > 0.0 { std.f32.max(1.0,std.f32.ceil((limit - height)/step)).to_u64() } else { std.u64.MAX }
+                                v.col_ix(i,ui.Box {}) { mut v =>
+                                    let count = render_line(s,mut v,block.lines[i],block,SourceLine { item,block:index,line:i,width:length,max_rows:most,marks:found.marks,find:found.find })
+                                    height += count.to_f32()*step
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    height
+}

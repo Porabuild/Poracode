@@ -1,0 +1,142 @@
+namespace protocol
+
+priv fn ss_action_kind(kind: str) -> bool {
+    kind == "read" || kind == "list" || kind == "search"
+}
+
+priv fn ss_single_action(action: ShellSummaryAction) -> Option<ShellSummaryIntent> {
+    if action.kind == "read" {
+        let label: Option<str> = if action.name is .Some(name) {
+            .Some(name.clone())
+        } else if action.path is .Some(path) && !path.is_empty() {
+            .Some(shell_summary_basename_from_path(path))
+        } else {
+            .None
+        }
+        let .Some(text) = label else { return .None }
+        if text.is_empty() { return .None }
+        let intent = ShellSummaryIntent {
+            kind: .View,
+            title: .View { text, lines: .None }
+        }
+        if action.path is .Some(path) && !path.is_empty() {
+            intent.path = .Some(ShellSummaryPath {
+                path: path.clone(),
+                file_path: .Some(!path.contains("$"))
+            })
+        }
+        return .Some(intent)
+    }
+    if action.kind == "list" {
+        let text = if action.path is .Some(path) { path.clone() } else { "." }
+        return .Some(ShellSummaryIntent {
+            kind: .List,
+            title: .Label { label: .List, text: .Some(text) }
+        })
+    }
+    if action.kind == "search" {
+        let query: Option<str> = if action.query is .Some(value) {
+            .Some(trim_js(value))
+        } else {
+            .None
+        }
+        let scope: Option<str> = if action.path is .Some(path) && !path.is_empty() {
+            let shown = shell_summary_scope_display_path(path)
+            if shown.is_empty() { .None } else { .Some(shown) }
+        } else {
+            .None
+        }
+        if query is .Some(value) && !value.is_empty() {
+            return .Some(ShellSummaryIntent {
+                kind: .Search,
+                title: .Search {
+                    query: value.clone(),
+                    scope: if scope is .Some(shown) { .Some(shown.clone()) } else { .None },
+                    additional_patterns: 0
+                }
+            })
+        }
+        if scope is .Some(shown) {
+            return .Some(ShellSummaryIntent {
+                kind: .Search,
+                title: .Label { label: .Search, text: .Some(shown.clone()) }
+            })
+        }
+        return .None
+    }
+    .None
+}
+
+/// Derive a display intent from host-declared actions only when every action
+/// kind is understood. Mixed lists keep the first title, count the rest, and
+/// group as search when any action is a search.
+pub fn shell_summary_derive_actions_intent(actions: Vec<ShellSummaryAction>) -> Option<ShellSummaryIntent> {
+    if actions.is_empty() { return .None }
+    for action in actions {
+        if !ss_action_kind(action.kind) { return .None }
+    }
+    if actions.len() == 1 { return ss_single_action(actions[0]) }
+
+    let all_read = for action in actions {
+        if action.kind != "read" { break false }
+    } else { true }
+    if all_read {
+        let labels: Vec<str> = []
+        for action in actions {
+            if action.name is .Some(name) {
+                if !name.is_empty() { labels.push(name.clone()) }
+            } else if action.path is .Some(path) && !path.is_empty() {
+                let label = shell_summary_basename_from_path(path)
+                if !label.is_empty() { labels.push(move label) }
+            }
+        }
+        if labels.is_empty() { return .None }
+        let text = shell_summary_finalize_title(std.text.join(labels, ", "))
+        return .Some(ShellSummaryIntent {
+            kind: .View,
+            title: .View { text, lines: .None }
+        })
+    }
+
+    let .Some(result) = ss_single_action(actions[0]) else { return .None }
+    let has_search = for action in actions {
+        if action.kind == "search" { break true }
+    } else { false }
+    if has_search { result.kind = .Search }
+    result.path = .None
+    result.additional_actions = actions.len() - 1
+    .Some(result)
+}
+
+priv fn ss_optional_action_string(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        return .Some(value.as_str()?)
+    }
+    .None
+}
+
+priv fn ss_actions_from_array(list: std.json.Cursor) -> Option<Vec<ShellSummaryAction>> fails { std.json.Bad } {
+    let items = list
+    let result: Vec<ShellSummaryAction> = []
+    while items.next_elem()? is .Some(row) {
+        if result.len() >= 4096 { return .None }
+        let kind = row.field("kind")?.as_str()?
+        let path = ss_optional_action_string(row, "path")?
+        let name = ss_optional_action_string(row, "name")?
+        let query = ss_optional_action_string(row, "query")?
+        result.push(ShellSummaryAction { kind, path, name, query })
+    }
+    .Some(result)
+}
+
+/// Parse the optional `actions` array from a command payload cursor. Absent,
+/// malformed, oversized, or wrongly typed entries return none so the caller
+/// falls back to text heuristics.
+pub fn shell_summary_payload_actions(payload: std.json.Cursor) -> Option<Vec<ShellSummaryAction>> {
+    let found = payload.get_field("actions") catch { std.json.Bad { .. } => return .None }
+    let .Some(list) = found else { return .None }
+    let kind = list.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Array) { return .None }
+    let parsed = ss_actions_from_array(list) catch { std.json.Bad { .. } => return .None }
+    parsed
+}

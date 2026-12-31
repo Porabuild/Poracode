@@ -1,0 +1,202 @@
+/// Saves unsent composer drafts on this device.
+///
+/// The journal decides what to write. This adapter keeps a copy of the stored
+/// entries, applies the journal's writes to it, and hands the same writes to
+/// the platform. The platform reports only a write that failed.
+namespace state
+
+/// Saving waits this long after the first unsaved edit.
+pub const DRAFT_SAVE_DELAY_MS: u64 = 250
+pub const DRAFT_STORE_LIMIT: u64 = 16777216
+priv const DRAFT_KEY_FAMILY: str = "poracode-composer-draft-"
+
+/// One stored value to write, or to delete when `value` is none.
+@derive(std.Json)
+pub struct DraftChange {
+    pub key: str
+    pub value: Option<str> = .None
+}
+
+/// A draft that another window changed too. Both texts were kept.
+pub struct MergedDraft {
+    pub kind: str
+    pub owner: str
+    pub content: protocol.DraftDeliveryContent
+}
+
+pub struct DraftStore {
+    pub ready: bool = false
+    /// The platform should run `flush` in its next turn.
+    pub wanted: bool = false
+    /// A write failed and the person has not been told yet.
+    pub failed: bool = false
+    pub changes: Vec<DraftChange> = []
+    pub merged: Vec<MergedDraft> = []
+    priv due: u64 = 0
+    priv entries: Vec<protocol.DraftJournalStorageEntry> = []
+    priv journal: DraftJournal = DraftJournal {}
+}
+
+pub fn DraftStore.new() -> DraftStore { DraftStore {} }
+
+/// Stored drafts as one document: `[["key","value"], …]`.
+priv fn read_entries(raw: str) -> Vec<protocol.DraftJournalStorageEntry> fails { std.json.Bad } {
+    let out: Vec<protocol.DraftJournalStorageEntry> = []
+    let list = std.json.Cursor.new(raw)
+    if !(list.kind()? is .Array) { return move out }
+    while list.next_elem()? is .Some(row) {
+        let cells = row
+        let .Some(key) = cells.next_elem()? else { continue }
+        let .Some(value) = cells.next_elem()? else { continue }
+        let name = key.as_str()?
+        if !name.starts_with(DRAFT_KEY_FAMILY) { continue }
+        out.push(protocol.DraftJournalStorageEntry { key: move name, value: value.as_str()? })
+    }
+    move out
+}
+
+pub fn DraftStore.document(s: DraftStore) -> str {
+    let out = "["
+    for i in 0..s.entries.len() {
+        if i > 0 { out.push(",") }
+        out.push("[${std.json.encode(s.entries[i].key)},${std.json.encode(s.entries[i].value)}]")
+    }
+    out.push("]")
+    move out
+}
+
+/// Take the stored drafts before the first edit. `writer` names this window.
+pub fn DraftStore.load(mut s: DraftStore, writer: str, raw: str) {
+    s.journal = draft_journal_new(writer, false)
+    let rows: Option<Vec<protocol.DraftJournalStorageEntry>> = try read_entries(raw)
+    s.entries = rows ?? []
+    s.ready = true
+}
+
+/// Replace the copy with what is stored now. Another window may have written.
+pub fn DraftStore.refresh(mut s: DraftStore, raw: str) {
+    if !s.ready { return }
+    let rows: Option<Vec<protocol.DraftJournalStorageEntry>> = try read_entries(raw)
+    if rows is .Some(current) { s.entries = current.clone() }
+}
+
+pub fn DraftStore.edited(mut s: DraftStore, now: u64) {
+    if s.ready && !s.wanted && s.due == 0 { s.due = now + DRAFT_SAVE_DELAY_MS }
+}
+
+pub fn DraftStore.deadline(s: DraftStore) -> u64 { s.due }
+
+pub fn DraftStore.tick(mut s: DraftStore, now: u64) {
+    if s.due == 0 || s.due > now { return }
+    s.request()
+}
+
+/// Ask the platform to save now, without waiting for the delay.
+pub fn DraftStore.request(mut s: DraftStore) {
+    s.due = 0
+    s.wanted = s.ready
+}
+
+pub fn DraftStore.find(mut s: DraftStore, kind: str, owner: str) -> Option<protocol.DraftDeliveryContent> {
+    if !s.ready { return .None }
+    draft_journal_current_draft(mut s.journal, s.entries, kind, owner)
+}
+
+/// Queue one draft. Empty content removes it.
+pub fn DraftStore.put(mut s: DraftStore, kind: str, owner: str, content: protocol.DraftDeliveryContent) {
+    if !s.ready { return }
+    if content.segments.is_empty() && content.attachments.is_empty() {
+        if s.find(kind, owner).is_some() { let _ = draft_journal_remove(mut s.journal, s.entries, kind, owner, false) }
+        return
+    }
+    let _ = draft_journal_save(mut s.journal, s.entries, kind, owner, content)
+}
+
+/// Write everything queued. A draft that another window changed is merged with
+/// this one and returned in `merged`, so neither text is lost.
+pub fn DraftStore.flush(mut s: DraftStore) {
+    s.due = 0
+    s.wanted = false
+    if !s.ready { return }
+    draft_journal_flush(mut s.journal, s.entries)
+    s.pump()
+    let stuck: Vec<str> = []
+    for row in s.journal.pending { stuck.push(row.name.clone()) }
+    for name in stuck {
+        let .Some(scope) = protocol.draft_journal_name_scope(name) else { continue }
+        let removed = s.journal.pending.any { row => row.name == name && !row.has_record }
+        // A draft sent or cleared here but edited elsewhere stays as it is there.
+        if !removed {
+            draft_journal_recover(mut s.journal, s.entries, scope.kind, scope.owner_id)
+            s.pump()
+        }
+        if draft_journal_take_recovered(mut s.journal) is .Some(content) {
+            s.merged.push(MergedDraft { kind: scope.kind.clone(), owner: scope.owner_id.clone(), content: content.clone() })
+        }
+        let left = s.journal.pending.any { row => row.name == name }
+        if left {
+            if !removed { s.failed = true }
+            draft_journal_refresh(mut s.journal, scope.kind, scope.owner_id)
+        }
+    }
+}
+
+priv fn DraftStore.pump(mut s: DraftStore) {
+    loop {
+        let effects = draft_journal_take_effects(mut s.journal)
+        if effects.is_empty() { return }
+        for effect in effects {
+            match effect.kind {
+                .WriteValue => {
+                    s.apply(effect.key, .Some(effect.value.clone()))
+                    let _ = draft_journal_complete_write(mut s.journal, effect.token, .Ok, "", s.entries)
+                }
+                .RemoveValue => {
+                    let stored = protocol.draft_journal_snapshot_get(s.entries, effect.key)
+                    let same = if stored is .Some(value) { !effect.has_expected || value == effect.expected } else { false }
+                    if same { s.apply(effect.key, .None) }
+                    let _ = draft_journal_complete_remove(mut s.journal, effect.token, .Ok, "", s.entries)
+                }
+                .RelievePressure => { let _ = draft_journal_complete_relief(mut s.journal, effect.token, 0, s.entries) }
+                .AcquireMetadataWrite => { let _ = draft_journal_complete_barrier(mut s.journal, effect.token, true, s.entries) }
+                // The flush reports what is still queued, and this client owns
+                // the delay. Draft files are kept by their own store.
+                .ReleaseMetadataWrite | .BackupRecovery | .ReportFailure | .ScheduleFlush | .CancelFlush |
+                    .ProtectReferences | .ReclaimAssets => ()
+            }
+        }
+    }
+}
+
+priv fn DraftStore.apply(mut s: DraftStore, key: str, value: Option<str>) {
+    let at = s.entries.find_index { row => row.key == key }
+    match value {
+        .Some(text) => {
+            if at is .Some(i) { s.entries[i].value = text.clone() }
+            else { s.entries.push(protocol.DraftJournalStorageEntry { key: key.clone(), value: text.clone() }) }
+        }
+        .None => { if at is .Some(i) { let _ = s.entries.try_remove(i) } }
+    }
+    s.changes.retain { change => change.key != key }
+    s.changes.push(DraftChange { key: key.clone(), value: value.clone() })
+}
+
+/// The platform could not write `key`. Forget the assumed result, so the next
+/// edit starts from what is really stored.
+pub fn DraftStore.reject(mut s: DraftStore, key: str) {
+    s.failed = true
+    if protocol.draft_journal_name_scope(key) is .Some(scope) {
+        draft_journal_refresh(mut s.journal, scope.kind, scope.owner_id)
+    }
+}
+
+/// Another window changed one stored value.
+pub fn DraftStore.observe(mut s: DraftStore, key: str, old: Option<str>, new: Option<str>) {
+    if !s.ready || !key.starts_with(DRAFT_KEY_FAMILY) { return }
+    let event = DraftJournalStorageEvent { key: key.clone(), has_new: new.is_some() }
+    if old is .Some(value) {
+        event.has_old = true
+        event.old_value = value.clone()
+    }
+    draft_journal_handle_storage_event(mut s.journal, event)
+}

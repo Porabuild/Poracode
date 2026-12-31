@@ -1,0 +1,353 @@
+namespace state
+
+priv fn clw_test_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    let rules = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(rules) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-fixture-001"
+    c.endpoint = "https://host.test"
+    c.nonce = "client-fixture"
+    c.grant.access = "token-a"
+    c.scopes = protocol.ALL_SCOPES
+    c.wall_ms = 2000000000000i64
+    move c
+}
+
+priv fn clw_test_connection_with(
+    threads: Vec<Thread>,
+    projects: Vec<Project>,
+) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = clw_test_connection()?
+    c.workspace.threads = threads.clone()
+    c.workspace.projects = projects.clone()
+    c.workspace.index_threads()
+    c.revision += 1
+    move c
+}
+
+priv fn clw_now() -> str { "2026-03-22T00:00:00.000Z" }
+
+test "deletes a shared-worktree thread without prompting to remove the worktree" {
+    let path = "/repo/.worktrees/feature"
+    let first = cl_test_thread(ClTestThreadSpec { id: "thread-a", worktree: path.clone(), branch: "poracode/feature" })?
+    let second = cl_test_thread(ClTestThreadSpec { id: "thread-b", worktree: path.clone(), branch: "poracode/feature" })?
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with([first, second], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("")
+    assert command_lifecycle_delete_thread(mut c, mut s, "thread-a", path, "project-1", clw_now())
+    assert c.workspace.threads.len() == 1 && c.workspace.threads[0].id == "thread-b"
+    let effects = command_lifecycle_take_effects(mut s)
+    assert cl_test_find_effect(effects, "close-thread", "thread-a").is_some()
+    assert s.dialog.is_none() && s.group_actions.is_empty()
+}
+
+test "removes a worktree once when every linked thread is selected" {
+    let path = "/repo/.worktrees/feature"
+    let first = cl_test_thread(ClTestThreadSpec { id: "thread-a", worktree: path.clone() })?
+    let second = cl_test_thread(ClTestThreadSpec { id: "thread-b", worktree: path.clone() })?
+    let standalone = cl_local_thread("thread-c", "project-1")?
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with(
+            [first, second, standalone],
+            [cl_test_project("project-1")],
+        )?
+    }
+    let s = command_lifecycle_new("")
+    assert command_lifecycle_delete_threads_and_owned_worktrees(
+        mut c, mut s, ["thread-a", "thread-b", "thread-c"], clw_now(),
+    )
+    assert s.group_actions.len() == 1
+    let action = s.group_actions[0]
+    assert action.project_id == "project-1" && action.worktree_path == path
+    assert action.thread_ids == ["thread-a", "thread-b"] && action.has_threads_changed
+    assert !action.remote
+    let remaining: Vec<str> = []
+    for row in c.workspace.threads { remaining.push(row.id.clone()) }
+    assert remaining == ["thread-a", "thread-b"]
+    let effects = command_lifecycle_take_effects(mut s)
+    assert cl_test_find_effect(effects, "close-thread", "thread-c").is_some()
+    assert cl_test_find_effect(effects, "close-thread", "thread-a").is_none()
+}
+
+test "keeps a worktree when an unselected linked thread remains" {
+    let path = "/repo/.worktrees/feature"
+    let selected = cl_test_thread(ClTestThreadSpec { id: "thread-a", worktree: path.clone() })?
+    let remaining_thread = cl_test_thread(ClTestThreadSpec { id: "thread-b", worktree: path.clone() })?
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with(
+            [selected, remaining_thread],
+            [cl_test_project("project-1")],
+        )?
+    }
+    let s = command_lifecycle_new("")
+    assert command_lifecycle_delete_threads_and_owned_worktrees(
+        mut c, mut s, ["thread-a"], clw_now(),
+    )
+    assert s.group_actions.is_empty()
+    assert c.workspace.threads.len() == 1 && c.workspace.threads[0].id == "thread-b"
+    let effects = command_lifecycle_take_effects(mut s)
+    assert cl_test_find_effect(effects, "close-thread", "thread-a").is_some()
+}
+
+test "prompts to remove the worktree when deleting the sole thread using it" {
+    let path = "/repo/.worktrees/feature"
+    let thread = cl_test_thread(ClTestThreadSpec { id: "thread-1", worktree: path.clone(), branch: "poracode/feature" })?
+    let project = cl_test_project("project-1")
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with([thread], [project])?
+    }
+    let s = command_lifecycle_new("")
+    assert command_lifecycle_request_delete_thread(
+        mut c, mut s, "thread-1", path, "project-1", 240, 120, true, clw_now(),
+    )
+    assert c.workspace.threads.len() == 1
+    assert s.effects.is_empty()
+    let .Some(dialog) = s.dialog.clone() else { assert false; return }
+    assert dialog.kind == "single-thread"
+    assert dialog.thread_id == "thread-1" && dialog.project_id == "project-1"
+    assert dialog.worktree_path == .Some(path.clone())
+    assert dialog.worktree_branch == .Some("poracode/feature")
+    assert dialog.anchor_x == 240 && dialog.anchor_y == 120 && dialog.has_anchor
+}
+
+test "asks again for the legacy thread-only preference instead of deleting a worktree" {
+    let path = "/repo/.worktrees/feature"
+    let thread = cl_test_thread(ClTestThreadSpec { id: "thread-1", worktree: path.clone(), branch: "poracode/feature" })?
+    let project = cl_test_project("project-1")
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with([thread], [project])?
+    }
+    let s = command_lifecycle_new("")
+    command_lifecycle_set_delete_pref(mut s, "thread-only")
+    assert command_lifecycle_request_delete_thread(
+        mut c, mut s, "thread-1", path, "project-1", 240, 120, true, clw_now(),
+    )
+    assert c.workspace.threads.len() == 1
+    assert s.group_actions.is_empty() && s.effects.is_empty()
+    let .Some(dialog) = s.dialog.clone() else { assert false; return }
+    assert dialog.kind == "single-thread"
+}
+
+test "confirms a thread that has no worktree without naming one" {
+    let thread = cl_local_thread("thread-1")?
+    let project = cl_test_project("project-1")
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with([thread], [project])?
+    }
+    let s = command_lifecycle_new("")
+    assert command_lifecycle_request_delete_thread(
+        mut c, mut s, "thread-1", "", "project-1", 240, 120, true, clw_now(),
+    )
+    assert c.workspace.threads.len() == 1 && s.effects.is_empty()
+    let .Some(dialog) = s.dialog.clone() else { assert false; return }
+    assert dialog.kind == "single-thread" && dialog.thread_id == "thread-1"
+    assert dialog.project_id == "project-1"
+    assert dialog.worktree_path.is_none() && dialog.worktree_branch.is_none()
+    assert dialog.anchor_x == 240 && dialog.anchor_y == 120
+}
+
+test "confirms a shared-worktree thread without promising to remove the worktree" {
+    let path = "/repo/.worktrees/feature"
+    let first = cl_test_thread(ClTestThreadSpec { id: "thread-a", worktree: path.clone() })?
+    let second = cl_test_thread(ClTestThreadSpec { id: "thread-b", worktree: path.clone() })?
+    let project = cl_test_project("project-1")
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with([first, second], [project])?
+    }
+    let s = command_lifecycle_new("")
+    assert command_lifecycle_request_delete_thread(
+        mut c, mut s, "thread-a", path, "project-1", 240, 120, true, clw_now(),
+    )
+    assert c.workspace.threads.len() == 2 && s.effects.is_empty()
+    let .Some(dialog) = s.dialog.clone() else { assert false; return }
+    assert dialog.kind == "single-thread" && dialog.thread_id == "thread-a"
+    assert dialog.worktree_path.is_none() && dialog.worktree_branch.is_none()
+}
+
+test "skips the confirmation entirely once the user opted out" {
+    let thread = cl_local_thread("thread-1")?
+    let project = cl_test_project("project-1")
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with([thread], [project])?
+    }
+    let s = command_lifecycle_new("")
+    command_lifecycle_set_delete_pref(mut s, "thread-and-worktree")
+    assert command_lifecycle_request_delete_thread(
+        mut c, mut s, "thread-1", "", "project-1", 240, 120, true, clw_now(),
+    )
+    assert c.workspace.threads.is_empty() && s.dialog.is_none()
+    let effects = command_lifecycle_take_effects(mut s)
+    assert cl_test_find_effect(effects, "close-thread", "thread-1").is_some()
+}
+
+test "routes local worktree deletion through the group action" {
+    let path = "/repo/.worktrees/feature"
+    let thread = cl_test_thread(ClTestThreadSpec { id: "thread-1", worktree: path.clone(), branch: "poracode/feature" })?
+    let project = cl_test_project("project-1")
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with([thread], [project])?
+    }
+    let s = command_lifecycle_new("")
+    assert command_lifecycle_delete_thread(mut c, mut s, "thread-1", path, "project-1", clw_now())
+    assert c.take().is_none()
+    assert s.group_actions.len() == 1
+    let action = s.group_actions[0]
+    assert action.project_id == "project-1" && action.worktree_path == path
+    assert action.thread_ids == ["thread-1"] && !action.remote && action.has_threads_changed
+    let effects = command_lifecycle_take_effects(mut s)
+    assert cl_test_find_effect(effects, "close-thread", "thread-1").is_none()
+    let .Some(local) = cl_test_find_effect(effects, "worktree-group-delete-local", "thread-1") else {
+        assert false; return
+    }
+    assert local.project == "project-1" && local.worktree == path
+}
+
+test "routes remote worktree deletion through the remote-aware group action" {
+    let path = "/repo/.worktrees/feature"
+    let thread = cl_remote_thread(
+        "thread-1", "project-1", "remote-server", "remote-thread", "idle", path,
+        "poracode/feature",
+    )?
+    let project = cl_test_project("project-1", "", false, "remote-server", "remote-project")
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with([thread], [project])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    assert command_lifecycle_delete_thread(mut c, mut s, "thread-1", path, "project-1", clw_now())
+    assert s.group_actions.len() == 1
+    let action = s.group_actions[0]
+    assert action.project_id == "project-1" && action.host_project_id == "remote-project"
+    assert action.worktree_path == path && action.thread_ids == ["thread-1"]
+    assert action.remote && action.host_key == "remote-server"
+    assert action.has_threads_changed
+    let effects = command_lifecycle_take_effects(mut s)
+    assert cl_test_find_effect(effects, "close-thread", "thread-1").is_none()
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "thread-command" && request.path == "/api/threads/remote-thread/command"
+    assert request.body == "{\"kind\":\"delete-worktree-group\",\"projectId\":\"remote-project\",\"worktreePath\":\"/repo/.worktrees/feature\",\"threadIds\":[\"remote-thread\"]}"
+    assert c.accept(request, 200, "{\"ok\":true}", "")
+    assert command_lifecycle_reconcile(mut c, mut s)
+    assert c.workspace.threads.is_empty()
+    assert !s.group_actions[0].active
+}
+
+test "closes worktree dev terminals when marking a worktree thread done" {
+    let path = "/repo/.worktrees/feature"
+    let thread = cl_local_thread("thread-1", "project-1", "idle", path, "")?
+    let project = cl_test_project("project-1")
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with([thread], [project])?
+    }
+    let s = command_lifecycle_new("")
+    s.terminal = CommandLifecycleTerminal {
+        is_open: true,
+        source: "project",
+        active_project: "project-1",
+        active_worktree: path.clone(),
+        tabs: [
+            CommandLifecycleTerminalTab {
+                id: "shell:worktree", project: "project-1", worktree: path.clone(),
+                split_id: .Some("shell:worktree-split"),
+            },
+            CommandLifecycleTerminalTab {
+                id: "shell:other", project: "project-1",
+                worktree: "/repo/.worktrees/other",
+            },
+        ],
+        active_tab: "shell:worktree",
+        activity: ["shell:worktree", "shell:worktree-split", "shell:other"],
+    }
+    assert command_lifecycle_toggle_mark_done(mut c, mut s, "thread-1", clw_now())
+    assert !s.terminal.is_open
+    assert s.terminal.active_project == "" && s.terminal.active_worktree == ""
+    assert s.terminal.tabs.len() == 1 && s.terminal.tabs[0].id == "shell:other"
+    assert s.terminal.active_tab == "shell:other"
+    assert s.terminal.activity == ["shell:other"]
+    let effects = command_lifecycle_take_effects(mut s)
+    assert cl_test_find_effect(effects, "close-thread", "thread-1").is_some()
+    assert cl_test_find_effect(effects, "close-thread", "shell:worktree").is_some()
+    assert cl_test_find_effect(effects, "close-thread", "shell:worktree-split").is_some()
+}
+
+test "forgets a hidden terminal's worktree scope when marking its last worktree thread done" {
+    let path = "/repo/.worktrees/feature"
+    let thread = cl_local_thread("thread-1", "project-1", "idle", path, "")?
+    let project = cl_test_project("project-1")
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with([thread], [project])?
+    }
+    let s = command_lifecycle_new("")
+    command_lifecycle_terminal_open_worktree(mut s.terminal, "project-1", path)
+    command_lifecycle_terminal_hide(mut s.terminal)
+    assert command_lifecycle_toggle_mark_done(mut c, mut s, "thread-1", clw_now())
+    assert s.terminal.active_project == "" && s.terminal.active_worktree == ""
+    assert !s.terminal.is_open
+}
+
+test "keeps the home terminal open when marking the last worktree thread done" {
+    let path = "/repo/.worktrees/feature"
+    let thread = cl_local_thread("thread-1", "project-1", "idle", path, "")?
+    let project = cl_test_project("project-1")
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with([thread], [project])?
+    }
+    let s = command_lifecycle_new("")
+    command_lifecycle_terminal_open_worktree(mut s.terminal, "project-1", path)
+    command_lifecycle_terminal_open_global(mut s.terminal)
+    assert command_lifecycle_toggle_mark_done(mut c, mut s, "thread-1", clw_now())
+    assert s.terminal.is_open && s.terminal.source == "global"
+}
+
+test "keeps worktree dev terminals open when marking one of multiple worktree threads done" {
+    let path = "/repo/.worktrees/feature"
+    let first = cl_local_thread("thread-1", "project-1", "idle", path, "")?
+    let second = cl_local_thread("thread-2", "project-1", "idle", path, "")?
+    let project = cl_test_project("project-1")
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with([first, second], [project])?
+    }
+    let s = command_lifecycle_new("")
+    s.terminal.is_open = true
+    s.terminal.source = "project"
+    s.terminal.active_project = "project-1"
+    s.terminal.active_worktree = path.clone()
+    s.terminal.tabs.push(CommandLifecycleTerminalTab {
+        id: "shell:worktree",
+        project: "project-1",
+        worktree: path.clone(),
+    })
+    s.terminal.active_tab = "shell:worktree"
+    s.terminal.activity.push("shell:worktree")
+    assert command_lifecycle_toggle_mark_done(mut c, mut s, "thread-1", clw_now())
+    assert s.terminal.is_open && s.terminal.active_project == "project-1"
+    assert s.terminal.active_worktree == path && s.terminal.tabs.len() == 1
+    let effects = command_lifecycle_take_effects(mut s)
+    assert cl_test_find_effect(effects, "close-thread", "thread-1").is_some()
+    assert cl_test_find_effect(effects, "close-thread", "shell:worktree").is_none()
+    assert !c.workspace.threads[1].done
+}
+
+test "worktree ownership scopes by project and folds Windows path case" {
+    let windows_project = cl_test_project("project-1")
+    windows_project.location = "{\"kind\":\"windows\",\"path\":\"C:\\\\work\"}"
+    let other_project = cl_test_project("project-2")
+    let first = cl_test_thread(ClTestThreadSpec { id: "thread-a", worktree: "C:\\Repo\\WT" })?
+    let second = cl_test_thread(ClTestThreadSpec { id: "thread-b", worktree: "c:/repo/wt/" })?
+    let foreign = cl_test_thread(ClTestThreadSpec { id: "thread-c", project: "project-2", worktree: "C:\\Repo\\WT" })?
+    let c = provide { std.sys.Host } {
+        clw_test_connection_with(
+            [first, second, foreign], [windows_project, other_project],
+        )?
+    }
+    let groups = command_lifecycle_collect_owned_worktrees(c, ["thread-a", "thread-b"])
+    assert groups.len() == 1 && groups[0].project_id == "project-1"
+    assert groups[0].thread_ids == ["thread-a", "thread-b"]
+    assert command_lifecycle_worktree_path_key("C:\\Repo\\WT\\", true) == "c:/repo/wt"
+    assert command_lifecycle_worktree_path_key("/Repo/WT", false) == "/Repo/WT"
+    assert command_lifecycle_linked_worktree_thread_ids(c, "project-1", "c:/repo/wt/").len() == 2
+}

@@ -1,0 +1,102 @@
+namespace state
+
+priv fn interest_connection(host: str) -> Connection fails { std.json.Bad, protocol.Rejection } {
+    let s = Connection.new()
+    s.host_id = host.clone()
+    s.endpoint = "https://$host.test"
+    s.phase = .Live
+    s.socket = 1
+    s.scopes = protocol.ALL_SCOPES
+    s.workspace.projects.push(project(std.json.Cursor.new("{\"id\":\"p\",\"name\":\"Repo\"}"))?)
+    move s
+}
+
+priv fn sample_thread(id: str, status: str, path: str) -> Thread fails { protocol.Rejection, std.json.Bad } {
+    let data = "{\"id\":${std.json.encode(id)},\"projectId\":\"p\",\"status\":${std.json.encode(status)},\"updatedAt\":\"2026-12-10T12:00:00.000Z\",\"worktreePath\":${std.json.encode(path)}}"
+    thread(std.json.Cursor.new(data))?
+}
+
+test "linked worktrees and root watches deduplicate the selected target without crossing host boundaries" {
+    let pc = interest_connection("pc")?
+    let other = interest_connection("other")?
+    pc.workspace.threads.push(sample_thread("selected", "idle", "/repo/wt")?)
+    pc.focus_git("selected")
+    let empty: Vec<str> = []
+    assert pc.watch_git("p", .Some(move empty))
+    let worktrees: Vec<str> = ["/repo/wt","/repo/other"]
+    assert pc.watch_git("p", .Some(move worktrees))
+    let targets = pc.git_targets()
+    assert targets.len() == 3 && targets[0].details == .Some(true) && targets[0].path == "/repo/wt"
+    assert targets[1].details.is_none() && targets[1].path.is_empty() && targets[1].project == "p"
+    assert targets[2].details.is_none() && targets[2].path == "/repo/other" && targets[2].project == "p"
+    assert other.git_targets().is_empty()
+    assert pc.watch_git("p", .None)
+    assert protocol.interest_message(pc.git_targets())? == protocol.interest_message([targets[0].clone()])?
+}
+
+test "select the oldest thread first, retain live turns and exclude newer idle, orphan and foreign rows" {
+    let pc = interest_connection("pc")?
+    let other = interest_connection("other")?
+    let idle = sample_thread("recent", "idle", "/repo/wt-idle")?
+    idle.updated = "2026-12-10T13:00:00.000Z"
+    let working = sample_thread("working", "working", "/repo/wt-working")?
+    working.updated = "2026-12-10T11:00:00.000Z"
+    pc.workspace.threads.push(move idle)
+    pc.workspace.threads.push(move working)
+    pc.workspace.threads.push(sample_thread("selected", "idle", "/repo/wt-selected")?)
+    other.workspace.threads.push(sample_thread("other-thread", "working", "")?)
+    let orphan = sample_thread("orphaned", "working", "/repo/orphan")?
+    orphan.project = "unmapped-project"
+    pc.workspace.threads.push(move orphan)
+    pc.focus_git("selected")
+    let rows = pc.git_targets()
+    assert rows.len() == 2 && rows[0].project == "p" && rows[0].path == "/repo/wt-selected"
+    assert rows[1].project == "p" && rows[1].path == "/repo/wt-working"
+    for row in rows { assert row.kind == "target" && row.details == .Some(true) }
+    let foreign = other.git_targets()
+    assert foreign.len() == 1 && foreign[0].project == "p" && foreign[0].path.is_empty()
+    assert !pc.watch_git("unmapped-project", .None)
+}
+
+test "send only changed subscriptions, including a final empty list and a fresh frame on the next socket" {
+    let s = interest_connection("pc")?
+    s.workspace.threads.push(sample_thread("selected", "idle", "")?)
+    s.sync_git()?
+    assert s.take().is_none()
+    s.focus_git("selected")
+    s.sync_git()?
+    let .Some(first) = s.take() else { assert false; return }
+    assert first.body == "{\"type\":\"git-state-interests\",\"interests\":[{\"kind\":\"target\",\"projectId\":\"p\",\"includePrDetails\":true}]}"
+    s.workspace.projects = s.workspace.projects.clone()
+    s.sync_git()?
+    assert s.take().is_none()
+    s.socket = 2
+    s.sync_git()?
+    let .Some(next) = s.take() else { assert false; return }
+    assert first.body == next.body && next.serial != first.serial
+    s.focus_git("local-unselected")
+    s.sync_git()?
+    let .Some(clear) = s.take() else { assert false; return }
+    assert clear.body == "{\"type\":\"git-state-interests\",\"interests\":[]}"
+    s.sync_git()?
+    assert s.take().is_none()
+}
+
+test "watch an open editor without a selected chat and reject unrelated hosts, worktrees and replayed revisions" {
+    let pc = interest_connection("pc")?
+    let other = interest_connection("other")?
+    pc.watch_editor("p", "")
+    let rows = pc.git_targets()
+    assert rows.len() == 1 && rows[0].kind == "target" && rows[0].project == "p"
+    assert rows[0].details.is_none() && rows[0].path.is_empty()
+    let wire = "{\"type\":\"remote-git-state\",\"patch\":{\"revision\":1,\"treeChanged\":{\"hostId\":\"host\",\"projectId\":\"p\"}}}"
+    assert other.apply(std.json.Cursor.new(wire), 1)?
+    assert pc.apply(std.json.Cursor.new(wire.replace("\"hostId\"", "\"worktreePath\":\"/other\",\"hostId\"")), 1)?
+    assert pc.demand.tree_revision == 0
+    let current = wire.replace(":1,", ":2,")
+    assert pc.apply(std.json.Cursor.new(current), 2)?
+    assert pc.demand.tree_revision == 2
+    pc.demand.tree_revision = 0
+    assert pc.apply(std.json.Cursor.new(current), 3)?
+    assert pc.demand.tree_revision == 0
+}

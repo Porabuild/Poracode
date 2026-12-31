@@ -1,0 +1,247 @@
+namespace kodaqr
+
+/// Projective module-grid to image-pixel mapping with denominator `g*u+h*v+1`.
+@derive(Copy)
+priv struct scan_transform {
+    a: f64
+    b: f64
+    c: f64
+    d: f64
+    e: f64
+    f: f64
+    g: f64
+    h: f64
+}
+
+/// Append the two linear homography equations for one point correspondence.
+priv fn scan_push_equation(mut mat: Vec<f64>, s: scan_point, d: scan_point) {
+    mat.push(s.x)
+    mat.push(s.y)
+    mat.push(1.0)
+    mat.push(0.0)
+    mat.push(0.0)
+    mat.push(0.0)
+    mat.push(-d.x * s.x)
+    mat.push(-d.x * s.y)
+    mat.push(d.x)
+    mat.push(0.0)
+    mat.push(0.0)
+    mat.push(0.0)
+    mat.push(s.x)
+    mat.push(s.y)
+    mat.push(1.0)
+    mat.push(-d.y * s.x)
+    mat.push(-d.y * s.y)
+    mat.push(d.y)
+}
+
+/// Solve the 8x8 projective system mapping four source points to four
+/// destination points; returns none when the correspondences are degenerate.
+priv fn scan_solve_homography(
+    s0: scan_point, s1: scan_point, s2: scan_point, s3: scan_point,
+    d0: scan_point, d1: scan_point, d2: scan_point, d3: scan_point,
+) -> Option<scan_transform> {
+    let mat = Vec.new<f64>()
+    scan_push_equation(mut mat, s0, d0)
+    scan_push_equation(mut mat, s1, d1)
+    scan_push_equation(mut mat, s2, d2)
+    scan_push_equation(mut mat, s3, d3)
+    let col = 0u64
+    while col < 8 {
+        let pivot = col
+        let best = std.f64.abs(mat[col * 9 + col])
+        let r = col + 1
+        while r < 8 {
+            let value = std.f64.abs(mat[r * 9 + col])
+            if value > best {
+                best = value
+                pivot = r
+            }
+            r += 1
+        }
+        if !(best > 1.0e-12) { return .None }
+        if pivot != col {
+            let c = 0u64
+            while c < 9 {
+                let tmp = mat[col * 9 + c]
+                mat[col * 9 + c] = mat[pivot * 9 + c]
+                mat[pivot * 9 + c] = tmp
+                c += 1
+            }
+        }
+        let diag = mat[col * 9 + col]
+        let c2 = col
+        while c2 < 9 {
+            mat[col * 9 + c2] /= diag
+            c2 += 1
+        }
+        let r2 = 0u64
+        while r2 < 8 {
+            if r2 != col {
+                let factor = mat[r2 * 9 + col]
+                if factor != 0.0 {
+                    let c3 = col
+                    while c3 < 9 {
+                        mat[r2 * 9 + c3] -= factor * mat[col * 9 + c3]
+                        c3 += 1
+                    }
+                }
+            }
+            r2 += 1
+        }
+        col += 1
+    }
+    .Some(scan_transform {
+        a: mat[8],
+        b: mat[17],
+        c: mat[26],
+        d: mat[35],
+        e: mat[44],
+        f: mat[53],
+        g: mat[62],
+        h: mat[71],
+    })
+}
+
+/// Sample every module center of the grid through the inverse transform.
+priv fn scan_sample_grid(
+    map: [u8], width: u64, height: u64, inv: u8,
+    side: u64, transform: scan_transform,
+) -> Option<Vec<u8>> {
+    let cells = Vec.with_capacity<u8>(side * side)
+    let wf = width.to_f64()
+    let hf = height.to_f64()
+    let row = 0u64
+    while row < side {
+        let v = row.to_f64() + 0.5
+        let col = 0u64
+        while col < side {
+            let u = col.to_f64() + 0.5
+            let denom = transform.g * u + transform.h * v + 1.0
+            if std.f64.abs(denom) < 1.0e-9 { return .None }
+            let px = (transform.a * u + transform.b * v + transform.c) / denom
+            let py = (transform.d * u + transform.e * v + transform.f) / denom
+            if !px.is_finite() || !py.is_finite() { return .None }
+            if px < 0.0 || py < 0.0 || px >= wf || py >= hf { return .None }
+            let ix = px.floor().to_u64()
+            let iy = py.floor().to_u64()
+            if ix >= width || iy >= height { return .None }
+            cells.push((map[iy * width + ix] ^ inv) & 1)
+            col += 1
+        }
+        row += 1
+    }
+    .Some(cells)
+}
+
+/// Expected dark/light value of a finder pattern cell at local row/column.
+priv fn scan_expected_finder_at(row: u64, col: u64) -> u8 {
+    let border = row == 0 || row == 6 || col == 0 || col == 6
+    let center = row >= 2 && row <= 4 && col >= 2 && col <= 4
+    if border || center { 1 } else { 0 }
+}
+
+/// Count sampled cells that disagree with a 7x7 finder pattern.
+priv fn scan_check_finder(
+    cells: [u8], side: u64, origin_col: u64, origin_row: u64,
+) -> u64 {
+    let misses = 0u64
+    let r = 0u64
+    while r < 7 {
+        let c = 0u64
+        while c < 7 {
+            let expected = scan_expected_finder_at(r, c)
+            if cells[(origin_row + r) * side + origin_col + c] != expected {
+                misses += 1
+            }
+            c += 1
+        }
+        r += 1
+    }
+    misses
+}
+
+/// Check sampled geometry against the fixed finder, timing, and bottom-right
+/// alignment patterns so false-positive triples are rejected before output.
+priv fn scan_validate_cells(side: u64, cells: [u8]) -> bool {
+    if side < 21 || side > 177 { return false }
+    if (side - 17) % 4 != 0 { return false }
+    if cells.len() != side * side { return false }
+    if scan_check_finder(cells, side, 0, 0) > 10 { return false }
+    if scan_check_finder(cells, side, side - 7, 0) > 10 { return false }
+    if scan_check_finder(cells, side, 0, side - 7) > 10 { return false }
+    let misses = 0u64
+    let total = 0u64
+    let i = 8u64
+    let last = side - 9
+    while i <= last {
+        let expected: u8 = if i % 2 == 0 { 1 } else { 0 }
+        if cells[6 * side + i] != expected { misses += 1 }
+        if cells[i * side + 6] != expected { misses += 1 }
+        total += 2
+        i += 1
+    }
+    if misses > total / 10 + 2 { return false }
+    if side > 21 {
+        let origin = side - 9
+        let amiss = 0u64
+        let r = 0u64
+        while r < 5 {
+            let c = 0u64
+            while c < 5 {
+                let dark = r == 0 || r == 4 || c == 0 || c == 4 || (r == 2 && c == 2)
+                let expected: u8 = if dark { 1 } else { 0 }
+                if cells[(origin + r) * side + origin + c] != expected {
+                    amiss += 1
+                }
+                c += 1
+            }
+            r += 1
+        }
+        if amiss > 6 { return false }
+    }
+    true
+}
+
+/// Project a grid side with the found alignment point when available, or the
+/// affine fallback when it is absent, then sample and validate the grid.
+priv fn scan_attempt_sample(
+    map: [u8], width: u64, height: u64, inv: u8, side: u64,
+    ftl: scan_finder, ftr: scan_finder, fbl: scan_finder,
+    align_opt: Option<scan_alignment>,
+) -> Option<Sample> {
+    let dim = side.to_f64()
+    let s_tl = scan_point { x: 3.5, y: 3.5 }
+    let s_tr = scan_point { x: dim - 3.5, y: 3.5 }
+    let s_bl = scan_point { x: 3.5, y: dim - 3.5 }
+    let d_tl = scan_point { x: ftl.x, y: ftl.y }
+    let d_tr = scan_point { x: ftr.x, y: ftr.y }
+    let d_bl = scan_point { x: fbl.x, y: fbl.y }
+    let s_br = scan_point { x: 0.0, y: 0.0 }
+    let d_br = scan_point { x: 0.0, y: 0.0 }
+    if align_opt is .Some(a) {
+        s_br = scan_point { x: dim - 6.5, y: dim - 6.5 }
+        d_br = scan_point { x: a.x, y: a.y }
+    } else if side > 21 {
+        let t = (dim - 10.0) / (dim - 7.0)
+        s_br = scan_point { x: dim - 6.5, y: dim - 6.5 }
+        d_br = scan_point {
+            x: ftl.x + t * (ftr.x - ftl.x + fbl.x - ftl.x),
+            y: ftl.y + t * (ftr.y - ftl.y + fbl.y - ftl.y),
+        }
+    } else {
+        s_br = scan_point { x: dim - 3.5, y: dim - 3.5 }
+        d_br = scan_point {
+            x: ftr.x + fbl.x - ftl.x,
+            y: ftr.y + fbl.y - ftl.y,
+        }
+    }
+    if scan_solve_homography(s_tl, s_tr, s_br, s_bl, d_tl, d_tr, d_br, d_bl) is .Some(transform) {
+        if scan_sample_grid(map, width, height, inv, side, transform) is .Some(cells) {
+            if scan_validate_cells(side, cells) {
+                return .Some(Sample { side, cells })
+            }
+        }
+    }
+    .None
+}

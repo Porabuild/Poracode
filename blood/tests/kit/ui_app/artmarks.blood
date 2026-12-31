@@ -1,0 +1,141 @@
+namespace ui_app
+
+priv fn kit_artmark_mark(s: Model, mut v: ui.View<Msg>, key: str, kind: str, side: f32, t: poraui.theme.Theme) {
+    let brand=kind.starts_with("brand/")
+    artwork_mark(s,mut v,key,kind,.Bot,side,if brand {t.foreground} else {status_ink(s,t,.Inactive)})
+}
+
+fn kit_artmarks(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let phone = compact(s.surface, v.width())
+    let cols: u64 = if phone { 6u64 } else { 9u64 }
+    let count = s.kit.kinds.len()
+    let rows = if count == 0u64 { 0u64 } else { (count + cols - 1u64) / cols }
+    let grid_width = cols.to_f32() * 40.0 + (cols - 1u64).to_f32() * 8.0
+    v.col("artmarks", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("stage", ui.Box { w: .Fixed(grid_width), gap: 12.0, align: .Center }) { mut v =>
+            v.col("grid", ui.Box { w: .Fixed(grid_width), gap: 8.0, align: .Center }) { mut v =>
+                for r in 0..rows {
+                    v.row_at("row", r, ui.Box { w: .Fixed(grid_width), gap: 8.0, align: .Center }) { mut v =>
+                        for c in 0..cols {
+                            let index = r * cols + c
+                            if index >= count { continue }
+                            let kind = s.kit.kinds[index]
+                            v.col_at("cell", c, ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v =>
+                                kit_artmark_mark(s, mut v, "mark", kind, 16.0, t)
+                            }
+                        }
+                    }
+                }
+            }
+            let sizes = [12.0f32, 14.0, 16.0, 20.0, 24.0, 32.0]
+            v.row("sizes", ui.Box { w: .Fixed(grid_width), h: .Fixed(40.0), gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+                if count > 0u64 {
+                    let kind = s.kit.kinds[0]
+                    for i in 0..sizes.len() {
+                        let side = sizes[i]
+                        v.col_at("cell", i, ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v =>
+                            kit_artmark_mark(s, mut v, "mark", kind, side, t)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn isolated_artwork(count: u64, mask: str) -> Option<Artwork> {
+    let rows: Vec<str> = []
+    for i in 0..count {
+        rows.push("{\"kind\":\"mark-$i\",\"mask\":\"$mask\"}")
+    }
+    let data = "{\"version\":2,\"resolution\":2,\"icons\":[${std.text.join(rows,",")}]}"
+    let loaded: Option<Artwork> = try Artwork.load(data)
+    loaded
+}
+
+test "isolated kit artmarks renders every registered asset and the six canonical sizes" {
+    let .Some(artwork) = isolated_artwork(18u64, "/////w==") else { assert false; return }
+    let desktop = new(.Desktop, true)
+    desktop.artwork = move artwork
+    assert desktop.kit_open(KitSpec { scene: "kit-chrome",variant:"artmarks", dark: true, scale: 2.0 }, 1280.0)
+    assert desktop.kit.kinds.len() == 18u64
+    let h = poraui.scene.Harness.open<Model, Msg>(move desktop, 1280.0, 800.0, true)
+    h.redraw()
+    let .Some(first) = h.find("kit/artmarks/stage/grid/row/#0/cell/#0/mark") else { assert false; return }
+    assert first.w == 16.0 && first.h == 16.0
+    assert h.find("kit/artmarks/stage/grid/row/#1/cell/#8/mark").is_some()
+    let sizes = [12.0f32, 14.0, 16.0, 20.0, 24.0, 32.0]
+    for i in 0..sizes.len() {
+        let path = "kit/artmarks/stage/sizes/cell/#$i/mark"
+        let .Some(mark) = h.find(path) else { assert false; return }
+        assert mark.w == sizes[i] && mark.h == sizes[i]
+    }
+
+    let .Some(compact_artwork) = isolated_artwork(18u64, "/////w==") else { assert false; return }
+    let phone = new(.Browser, true)
+    phone.artwork = move compact_artwork
+    assert phone.kit_open(KitSpec { scene: "kit-chrome",variant:"artmarks", dark: true, scale: 3.0 }, 390.0)
+    assert phone.appearance_ui.phone && phone.kit.kinds.len() == 18u64
+    let c = poraui.scene.Harness.open<Model, Msg>(move phone, 390.0, 844.0, true)
+    c.redraw()
+    assert c.find("kit/artmarks/stage/grid/row/#2/cell/#5/mark").is_some()
+    let .Some(narrow) = c.find("kit/artmarks/stage/grid/row/#0/cell/#0/mark") else { assert false; return }
+    assert narrow.w == 16.0 && narrow.h == 16.0
+    let .Some(last) = c.find("kit/artmarks/stage/sizes/cell/#5/mark") else { assert false; return }
+    assert last.w == 32.0 && last.h == 32.0
+}
+
+test "isolated kit artmarks allocate nothing in steady state at canonical sizes and scale" {
+    let .Some(artwork) = isolated_artwork(2u64, "AAAA/w==") else { assert false; return }
+    let model = new(.Desktop, true)
+    model.artwork = move artwork
+    assert model.kit_open(KitSpec { scene: "kit-chrome",variant:"artmarks", dark: true, scale: 2.0 }, 1280.0)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    h.redraw()
+    let before = std.perf.heap_allocs()
+    h.redraw()
+    assert std.perf.heap_allocs() == before
+
+    let .Some(retina_artwork) = isolated_artwork(2u64, "AAAA/w==") else { assert false; return }
+    let phone = new(.Browser, true)
+    phone.artwork = move retina_artwork
+    assert phone.kit_open(KitSpec { scene: "kit-chrome",variant:"artmarks", dark: true, scale: 3.0 }, 390.0)
+    let p = poraui.scene.Harness.open<Model, Msg>(move phone, 390.0, 844.0, true)
+    p.redraw()
+    p.redraw()
+    let base = std.perf.heap_allocs()
+    p.redraw()
+    assert std.perf.heap_allocs() == base
+}
+
+test "isolated kit artmarks falls back to the supplied glyph when the kind is absent" {
+    let .Some(artwork) = isolated_artwork(1u64, "/////w==") else { assert false; return }
+    let model = new(.Desktop, true)
+    model.artwork = move artwork
+    assert model.kit_open(KitSpec { scene: "kit-chrome",variant:"artmarks", dark: true, scale: 2.0 }, 1280.0)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    assert h.model.artwork.icon("missing").is_none()
+    assert h.model.artwork.icon("mark-0:work") is .Some(mask) && mask.len() == 4u64
+}
+
+test "isolated kit artwork invalidates a warm drawing after display and asset changes" {
+    let .Some(art)=isolated_artwork(1u64,"AAAA/w==") else {assert false;return}
+    let model=new(.Browser,true)
+    model.artwork=move art
+    assert model.kit_open(KitSpec {scene:"kit-chrome",variant:"artmarks",scale:1.0},390.0)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    let simple=h.scene.slab.v.decl.tris.len()
+    assert simple>0
+    assert h.model.set_display_scale(3.0)
+    h.redraw()
+    let retina=h.scene.slab.v.decl.tris.len()
+    assert retina>simple
+    let .Some(cleared)=isolated_artwork(1u64,"AAAAAA==") else {assert false;return}
+    h.model.artwork=move cleared
+    h.redraw()
+    assert h.scene.slab.v.decl.tris.is_empty()
+    assert h.find("kit/artmarks/stage/grid/row/#0/cell/#0/mark").is_some()
+}

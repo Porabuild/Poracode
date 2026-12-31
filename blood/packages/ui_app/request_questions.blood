@@ -1,0 +1,301 @@
+namespace ui_app
+
+fn request_constraints(p:state.RuntimePrompt,catalog:state.Catalog) -> str {
+    let .Some(form)=p.elicitation else {return ""}
+    let .Some(i)=state.request_elicitation_active_field_index(form) else {return ""}
+    let field=form.request.fields[i]
+    let entries:Vec<str>=[]
+    if field.minimum is .Some(n) {entries.push(catalog.text("Minimum: {0}").to_owned().replace("{0}",protocol.number_label(n)))}
+    if field.maximum is .Some(n) {entries.push(catalog.text("Maximum: {0}").to_owned().replace("{0}",protocol.number_label(n)))}
+    if field.min_length is .Some(n) {entries.push(catalog.text("Minimum characters: {0}").to_owned().replace("{0}","$n"))}
+    if field.max_length is .Some(n) {entries.push(catalog.text("Maximum characters: {0}").to_owned().replace("{0}","$n"))}
+    if field.min_items is .Some(n) {entries.push(catalog.text("Minimum selections: {0}").to_owned().replace("{0}","$n"))}
+    if field.max_items is .Some(n) {entries.push(catalog.text("Maximum selections: {0}").to_owned().replace("{0}","$n"))}
+    let format=match field.format {"email"=>"Email address","uri"=>"URL","date"=>"Date","date-time"=>"Date and time",_=>""}
+    if !format.is_empty() {entries.push(catalog.text(format).to_owned())}
+    std.text.join(entries," · ")
+}
+
+// UPSTREAM(blood/focus-key-owner): question_tabs retargets arrow and digit keys to each selectable tab.
+priv fn question_tabs(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,disabled:bool) {
+    let fields=s.requests.panel.view
+    let size=fields.steps.len()
+    if size<2 {return}
+    let available=std.f32.max(1.0,width-56.0)
+    let cols=std.num.max(1u64,(available/90.0).to_u64())
+    let extent=std.f32.max(1.0,available/std.num.min(size,cols).to_f32()-4.0)
+    let font=ui.Font {size_pt:11.0,face:ui.FACE_MEDIUM,explicit_face:true}
+    v.scroll("tabs",ui.Box {max_h:52.0,gap:2.0,pad:ui.Insets.xy(4.0,2.0)}) {mut v=>
+        let first=0u64
+        while first<size {
+            v.row_at("line",first,ui.Box {h:.Fixed(20.0),gap:4.0,align:.Center}) {mut v=>
+                if first==0 && fields.source.is_empty() {draw_icon(mut v,"icon",.CircleHelp,14.0,t.foreground,"")}
+                else {v.spacer("indent",.Fixed(14.0),.Hug)}
+                v.spacer("gap",.Fixed(0.1),.Hug)
+                for i in first..std.num.min(size,first+cols) {
+                    let step=fields.steps[i]
+                    let span=std.f32.min(extent,std.f32.ceil(advance(s,mut v,step.label,font))+28.0)
+                    v.col_at("step",i,ui.Box {w:.Fixed(span)}) {mut v=>
+                        let colors=poraui.theme.Theme {
+                            default:if step.answered {t.accent} else {control_tint(t.surface,t.foreground,0.18)}
+                            foreground:if step.answered {t.accent_foreground} else {t.foreground},..t
+                        }
+                        action_with_leading(mut v,"tab",step.label,step.label,colors,ActionStyle {
+                            height:20.0,size:11.0,inset:6.0,gap:4.0,radius:5.0,active:step.active || step.answered,
+                            muted:!step.active && !step.answered,toggle:.Some(step.active),disabled
+                        },request_msg(s,.Step,i)) {mut v=>
+                            if step.answered {draw_icon(mut v,"check",.Check,12.0,colors.foreground,"",3.0)}
+                            else {poraui.text(mut v,"step","${i+1}",colors,poraui.Text {size:10.0,face:ui.FACE_MEDIUM,
+                                align:.Center,width:.Fixed(12.0),muted:!step.active})}
+                        }
+                        if !disabled {
+                            let owner=v.scope_id().child("tab").child("action")
+                            let from=v.decl.keys.len()
+                            v.on_key(.Left,ui.Mods {},request_msg(s,.Step,(i+size-1)%size))
+                            v.on_key(.Right,ui.Mods {},request_msg(s,.Step,(i+1)%size))
+                            v.on_key(.Home,ui.Mods {},request_msg(s,.Step,0))
+                            v.on_key(.End,ui.Mods {},request_msg(s,.Step,size-1))
+                            for k in from..v.decl.keys.len() {v.decl.keys[k].owner=owner;v.decl.keys[k].scope=owner}
+                        }
+                    }
+                }
+            }
+            first+=cols
+        }
+    }
+}
+
+priv fn request_title(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,disabled:bool) {
+    let p=s.requests.panel
+    let f=p.view
+    let note=poraui.Text {size:11.0,line_height:15.0,muted:true,width:.Fill}
+    let tabs=f.steps.len()>1
+    if !f.source.is_empty() {
+        v.row("source",ui.Box {gap:8.0,pad:ui.Insets {left:4.0,top:2.0,bottom:9.0,right:4.0}}) {mut v=>
+            draw_icon(mut v,"icon",.Plug,14.0,t.muted)
+            poraui.text(mut v,"text",f.source,t,note)
+        }
+    }
+    question_tabs(s,mut v,t,width,disabled)
+    v.scroll("heading",ui.Box {max_h:std.f32.min(v.height()*0.16,108.0),pad:ui.Insets.xy(4.0,1.0)}) {mut v=>
+        v.row("label",ui.Box {gap:8.0}) {mut v=>
+            if !tabs && f.source.is_empty() {draw_icon(mut v,"icon",.CircleHelp,14.0,t.muted,"")}
+            else {v.spacer("indent",.Fixed(14.0),.Hug)}
+            v.col("text",ui.Box {gap:2.0}) {mut v=>
+                let title=if p.kind==.Rows {p.summary} else if tabs && !f.description.is_empty() {f.description} else {f.title}
+                let face=if tabs {ui.FACE_REGULAR} else {ui.FACE_SEMIBOLD}
+                let ink=if tabs {control_tint(t.surface,t.foreground,0.75)} else {t.foreground}
+                let measured=advance(s,mut v,title,ui.Font {size_pt:12.0,face,explicit_face:true})
+                let size=std.f32.max(1.0,std.f32.min(std.f32.ceil(measured)+1.0,width-49.0))
+                v.row("question",ui.Box {gap:3.0}) {mut v=>
+                    poraui.text(mut v,"title",title,t,poraui.Text {size:12.0,line_height:16.5,face,color:.Some(ink),
+                        width:if f.required {.Fixed(size)} else {.Fill}})
+                    if f.required {poraui.text(mut v,"required","*",t,poraui.Text {size:12.0,color:.Some(t.warning)})}
+                }
+                if !tabs && !f.description.is_empty() {poraui.text(mut v,"description",f.description,t,note)}
+                if p.kind==.Rows {poraui.text(mut v,"context",s.request_ui.label,t,note)}
+                if f.multiple && p.kind!=.Rows {poraui.text(mut v,"hint",s.catalog.text("Select all that apply"),t,note)}
+            }
+        }
+    }
+}
+
+fn question_label(s:Model,index:u64) -> view str from {s} {
+    let f=s.requests.panel.view
+    if f.defaults {
+        if index==0 {return s.catalog.text("Allow")}
+        return s.catalog.text("Deny")
+    }
+    f.choices[index].label
+}
+
+priv fn request_option_keys(s:Model,mut v:ui.View<Msg>,i:u64) {
+    let f=s.requests.panel.view
+    let generation=s.requests.generation
+    let count=f.choices.len()+(if f.input && !f.full {1u64} else {0u64})
+    if count==0 {return}
+    v.on_key(.Up,ui.Mods {},.Runtime(.Focus {generation,index:(i+count-1)%count,tab:false}))
+    v.on_key(.Down,ui.Mods {},.Runtime(.Focus {generation,index:(i+1)%count,tab:false}))
+    if i>=f.choices.len() {return}
+    v.on_key(.Home,ui.Mods {},.Runtime(.Focus {generation,index:0,tab:false}))
+    v.on_key(.End,ui.Mods {},.Runtime(.Focus {generation,index:count-1,tab:false}))
+    v.on_key(.Enter,ui.Mods {},request_msg(s,.EnterOption,i))
+    request_shortcuts(s,mut v,f.choices.len())
+}
+
+priv fn question_option(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,i:u64,width:f32,disabled:bool) {
+    let option=s.requests.panel.view.choices[i]
+    let name=question_label(s,i)
+    let clear=ui.Color.clear()
+    let shade=if option.selected {poraui.ink(poraui.core.with_alpha(t.accent,0.10))} else {clear}
+    let style=ui.Style {color:.Some(clear),bg:.Some(shade),pad:ui.Insets.zero(),radius:14.0,
+        hover_bg:.Some(poraui.ink(if option.selected {poraui.core.with_alpha(t.accent,0.15)} else {t.default}))}
+    v.stack("row",ui.Box {}) {mut v=>
+        let caption:view str=if i<s.request_ui.option_names.len() {s.request_ui.option_names[i]} else {name}
+        v.button_box("select",caption,.Fill,.Fill,v.style(style),request_msg(s,.Choose,i))
+        let flags=ui.SELECTABLE | (if option.selected {ui.SELECTED} else {0u8}) | (if disabled {ui.DISABLED} else {0u8})
+        v.describe(flags,"")
+        if !disabled {
+            request_option_keys(s,mut v,i)
+            let available=std.f32.max(1.0,width-67.0)
+            let font=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true}
+            let extent=advance(s,mut v,name,font)
+            bind_request_hint(s,mut v,i,extent,available,!option.description.is_empty())
+        }
+        v.row("content",ui.Box {pad:ui.Insets.xy(10.0,6.0),gap:10.0}) {mut v=>
+            v.decorative()
+            prompt_marker(mut v,t,i,option.selected)
+            v.col("labels",ui.Box {gap:2.0}) {mut v=>
+                poraui.text(mut v,"name",name,t,poraui.Text {width:.Fill,size:12.0,line_height:16.0,face:ui.FACE_MEDIUM})
+                if !option.description.is_empty() {
+                    poraui.text(mut v,"detail",option.description,t,poraui.Text {width:.Fill,size:11.0,line_height:15.0,muted:true})
+                }
+            }
+        }
+    }
+}
+
+priv fn answer_hint(s:Model) -> view str from {s} {
+    let field=s.requests.panel.view
+    if !field.placeholder.is_empty() {return field.placeholder}
+    if field.custom_entry {return s.catalog.text("Something else…")}
+    if field.numeric && !field.title.is_empty() {return field.title}
+    s.catalog.text("Type your answer…")
+}
+
+// UPSTREAM(blood/focus-key-owner): request_field binds to the generated child field rather than the surrounding card.
+priv fn request_field(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,disabled:bool) {
+    let f=s.requests.panel.view
+    if f.boolean {
+        app_checkbox(s,mut v,"yes",s.catalog.text("Yes"),f.checked,t,
+            poraui.Choice {compact:true,disabled},request_msg(s,.Toggle))
+    }
+    if !f.input {return}
+    for i in 0..f.custom.len() {
+        v.row_at("added",i,ui.Box {align:.Center,gap:8.0,pad:ui.Insets.xy(8.0,0.0)}) {mut v=>
+            prompt_marker(mut v,t,i,true)
+            poraui.text(mut v,"value",if f.secret {"••••••"} else {f.custom[i]},t,
+                poraui.Text {width:.Fill,size:12.0,line_height:16.0})
+            compact_action(mut v,"remove",s.catalog.text("Remove"),.X,t,24.0,request_msg(s,.Remove,i))
+        }
+    }
+    let field=poraui.theme.Theme {field:t.default,field_border_width:0.0,field_radius:12.0,font_sm:12.0,..t}
+    let generation=s.requests.generation
+    let height=if f.secret || f.custom_entry || f.numeric {48.0f32} else {64.0f32}
+    if f.custom_entry {
+        v.row("custom",ui.Box {gap:10.0,h:.Fixed(29.0),align:.Center,pad:ui.Insets.xy(10.0,0.0)}) {mut v=>
+            prompt_marker(mut v,t,f.choices.len(),!f.text.is_empty())
+            custom_answer(s,mut v,t,disabled || f.full)
+        }
+    } else {
+        poraui.text_area(mut v,"answer",answer_hint(s),s.request_ui.answer,height,field,
+            poraui.Input {disabled:disabled || f.full,invalid:f.invalid,size:.Sm}) {move change=>
+            .Runtime(.Edit {generation,field:.Answer,change:move change})
+        }
+    }
+    if !disabled && !f.full {
+        let from=v.decl.keys.len()
+        let custom=f.multiple && s.requests.panel.kind==.Elicitation
+        v.on_key(.Enter,ui.Mods {},request_msg(s,if custom {.Add} else {.Next}))
+        if f.custom_entry && !f.choices.is_empty() {request_option_keys(s,mut v,f.choices.len())}
+        if f.custom_entry {
+            let owner=v.scope_id().child("custom").child("answer")
+            for k in from..v.decl.keys.len() {v.decl.keys[k].owner=owner;v.decl.keys[k].scope=owner}
+        }
+        if custom && f.can_add {
+            app_button(s,mut v,"add",s.catalog.text("Add"),t,
+                poraui.Button {size:.Sm,variant:.Tertiary,icon:.Some(.Plus)},request_msg(s,.Add),.Standard,3.0)
+        }
+    }
+    if f.invalid {poraui.field_error(mut v,"invalid",s.catalog.text("Enter a valid value."),t)}
+}
+
+priv fn custom_answer(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,disabled:bool) {
+    let f=s.requests.panel.view
+    let generation=s.requests.generation
+    let doc=s.request_ui.answer
+    let hint=answer_hint(s)
+    let label=if !f.description.is_empty() {f.description} else {f.title}
+    let style=ui.Style {
+        font:ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true,line_height:16.0}
+        bg:.Some(ui.Color.clear())
+        color:.Some(poraui.ink(if doc.value().is_empty() {t.muted} else {t.foreground}))
+        caret_ink:.Some(poraui.ink(t.accent)),clip_children:true,pad:ui.Insets.zero()
+    }
+    v.platform_field_with_hint("answer",label,hint,doc.value(),doc.range(),doc.revision(),true,
+        ui.FieldSpec {w:.Fill,h:.Fixed(16.0),style:v.style(style)})
+    if disabled {v.describe(ui.DISABLED,doc.value());return}
+    let rtl=v.rtl()
+    v.on_input {move event=>
+        let .Some(change)=inline_edit(doc,move event,rtl) else {return .Pass}
+        .Send(.Runtime(.Edit {generation,field:.Answer,change:move change}))
+    }
+}
+
+priv fn request_links(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,disabled:bool) {
+    let .Some(f)=s.requests.panel.elicitation else {return}
+    let generation=s.requests.generation
+    if f.request.mode==.Url {
+        let title=s.catalog.text("Open required URL")
+        action(mut v,"url",title,title,t,ActionStyle {disabled,trailing:.Some(.ArrowUpRight)},
+            .Runtime(.Link {generation,index:0}))
+    } else {
+        for i in 0..f.request.links.len() {
+            let item=f.request.links[i]
+            v.col_at("link",i,ui.Box {}) {mut v=>
+                action(mut v,"open",item.title,item.title,t,ActionStyle {disabled,trailing:.Some(.ArrowUpRight)},
+                    .Runtime(.Link {generation,index:i}))
+                if !item.description.is_empty() {
+                    poraui.text(mut v,"detail",item.description,t,poraui.Text {size:11.0,width:.Fill,muted:true})
+                }
+            }
+        }
+    }
+}
+
+// UPSTREAM(blood/focus-key-owner): question_panel scopes navigation to the active question control.
+fn question_panel(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,disabled:bool) {
+    let p=s.requests.panel
+    let f=p.view
+    request_title(s,mut v,t,width,disabled)
+    let cap=std.f32.max(54.0,std.f32.min(272.0,v.height()*0.32))
+    v.scroll("questions",ui.Box {max_h:cap,gap:1.0,pad:ui.Insets.xy(3.0,1.0)}) {mut v=>
+        request_links(s,mut v,t,disabled)
+        for i in 0..f.choices.len() {
+            v.col_at("option",i,ui.Box {}) {mut v=>question_option(s,mut v,t,i,width,disabled)}
+        }
+        request_field(s,mut v,t,disabled)
+        if !s.request_ui.constraints.is_empty() {
+            v.col("limits",ui.Box {pad:ui.Insets {top:7.0,left:10.0,right:10.0,bottom:2.0}}) {mut v=>
+                poraui.text(mut v,"summary",s.request_ui.constraints,t,poraui.Text {width:.Fill,muted:true,size:11.0,line_height:15.0})
+            }
+        }
+    }
+    if !f.footer {return}
+    v.row("actions",ui.Box {justify:.End,gap:4.0,pad:ui.Insets.xy(4.0,2.0)}) {mut v=>
+        if p.kind!=.Rows {
+            app_button(s,mut v,"decline",s.catalog.text("Decline"),t,poraui.Button {
+                size:.Sm,variant:.Ghost,disabled
+            },request_msg(s,.Dismiss))
+        }
+        if f.early {
+            dialog_button(s,mut v,"submit",s.catalog.text("Submit"),t,poraui.Button {
+                size:.Sm,variant:.Tertiary,disabled
+            },request_msg(s,.Submit))
+        }
+        let last=f.last && !(p.elicitation is .Some(form) && form.request.mode==.Url)
+        dialog_button(s,mut v,"next",s.catalog.text(if last {"Submit"} else {"Continue"}),t,
+            poraui.Button {size:.Sm,disabled:disabled || !f.advance,trailing:true,icon:if last {.None} else {.Some(.ArrowRight)}},
+            request_msg(s,if p.kind==.Rows {.Submit} else {.Next}))
+        if !disabled && !f.choices.is_empty() {
+            let from=v.decl.keys.len()
+            let gen=s.requests.generation
+            let last_option=f.choices.len()-1
+            v.on_key(.Up,ui.Mods {},.Runtime(.Focus {generation:gen,index:last_option,tab:false}))
+            v.on_key(.Down,ui.Mods {},.Runtime(.Focus {generation:gen,index:0,tab:false}))
+            request_shortcuts(s,mut v,f.choices.len())
+            let owner=v.scope_id().child("next").child("action")
+            for k in from..v.decl.keys.len() {v.decl.keys[k].owner=owner;v.decl.keys[k].scope=owner}
+        }
+    }
+}

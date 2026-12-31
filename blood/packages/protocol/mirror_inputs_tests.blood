@@ -1,0 +1,63 @@
+namespace protocol
+
+priv fn mirror_inputs_test_rules() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("contracts/v3.schema")?
+}
+
+test "mirror inputs serialize every browser input variant and pass the canonical schema" {
+    let source = provide { std.sys.Host } { mirror_inputs_test_rules()? }
+    let schema = Schema.load(source)?
+    let tap = mirror_inputs_input_json(.Tap { x: 144.5, y: 280.25 })
+    assert tap == "{\"kind\":\"tap\",\"x\":144.5,\"y\":280.25}"
+    let tap_row = std.json.Cursor.new(schema.browser_control("{\"type\":\"browser-input\",\"input\":$tap}")?)
+    assert tap_row.field("type")?.as_str()? == "browser-input"
+    let tap_input = tap_row.field("input")?
+    assert tap_input.field("kind")?.as_str()? == "tap" &&
+        tap_input.field("x")?.as_f64()? == 144.5 && tap_input.field("y")?.as_f64()? == 280.25
+    let rounded = mirror_inputs_input_json(.Tap { x: 0.0, y: 12.0 })
+    assert rounded == "{\"kind\":\"tap\",\"x\":0,\"y\":12}"
+    let scroll = mirror_inputs_input_json(.Scroll { x: 120.0, y: 240.0, delta_x: -12.5, delta_y: 96.75 })
+    assert scroll == "{\"kind\":\"scroll\",\"x\":120,\"y\":240,\"deltaX\":-12.5,\"deltaY\":96.75}"
+    let scroll_row = std.json.Cursor.new(schema.browser_control("{\"type\":\"browser-input\",\"input\":$scroll}")?)
+    let scroll_input = scroll_row.field("input")?
+    assert scroll_input.field("kind")?.as_str()? == "scroll" &&
+        scroll_input.field("deltaX")?.as_f64()? == -12.5 && scroll_input.field("deltaY")?.as_f64()? == 96.75
+    let text = "héllo 日本 👋"
+    let inserted = mirror_inputs_input_json(.InsertText { text: text.clone() })
+    let text_row = std.json.Cursor.new(schema.browser_control("{\"type\":\"browser-input\",\"input\":$inserted}")?)
+    assert text_row.field("input")?.field("kind")?.as_str()? == "insert-text" &&
+        text_row.field("input")?.field("text")?.as_str()? == text
+    for key in ["enter", "backspace", "tab", "escape", "arrow-up", "arrow-down", "arrow-left", "arrow-right"] {
+        assert mirror_inputs_key_allowed(key)
+        let encoded = mirror_inputs_input_json(.Key { key: key.clone() })
+        let row = std.json.Cursor.new(schema.browser_control("{\"type\":\"browser-input\",\"input\":$encoded}")?)
+        assert row.field("input")?.field("key")?.as_str()? == key
+    }
+    let rejected: Option<str> = try schema.browser_control(
+        "{\"type\":\"browser-input\",\"input\":{\"kind\":\"key\",\"key\":\"delete\"}}")
+    assert rejected.is_none()
+    let nonfinite = mirror_inputs_input_json(.Tap { x: std.f64.NAN, y: 1.0 })
+    assert nonfinite == "{\"kind\":\"tap\",\"x\":null,\"y\":1}"
+    let invalid: Option<str> = try schema.browser_control("{\"type\":\"browser-input\",\"input\":$nonfinite}")
+    assert invalid.is_none()
+}
+
+test "mirror inputs map DOM hardware keys to the safe allowlist only" {
+    assert mirror_inputs_key_from_dom("Enter") == .Some("enter")
+    assert mirror_inputs_key_from_dom("Backspace") == .Some("backspace")
+    assert mirror_inputs_key_from_dom("Tab") == .Some("tab")
+    assert mirror_inputs_key_from_dom("Escape") == .Some("escape")
+    assert mirror_inputs_key_from_dom("ArrowUp") == .Some("arrow-up")
+    assert mirror_inputs_key_from_dom("ArrowDown") == .Some("arrow-down")
+    assert mirror_inputs_key_from_dom("ArrowLeft") == .Some("arrow-left")
+    assert mirror_inputs_key_from_dom("ArrowRight") == .Some("arrow-right")
+    for key in ["a", "Delete", "", "Shift", "F5", "Space"] {
+        assert mirror_inputs_key_from_dom(key).is_none()
+    }
+    assert !mirror_inputs_key_allowed("delete") && !mirror_inputs_key_allowed("ArrowUp")
+    assert !mirror_inputs_key_allowed("a")
+    for dom_key in ["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"] {
+        let .Some(wire) = mirror_inputs_key_from_dom(dom_key) else { assert false; return }
+        assert mirror_inputs_key_allowed(wire)
+    }
+}

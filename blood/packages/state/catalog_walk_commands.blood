@@ -1,0 +1,279 @@
+namespace state
+
+/// Client catalog command dispatch: origin-scoped removal queue shared by
+/// environment endpoints on the same HTTP origin, foreground commands that
+/// never wait behind removal capacity, and per-action command ids for the
+/// catalog mutation / bounded-result command overloads.
+@derive(Copy, Eq)
+pub enum CatalogWalkCommandFamily { Thread, Project }
+
+@derive(Copy, Eq)
+pub enum CatalogWalkCommandState { Queued, Dispatched, Succeeded, Failed }
+
+pub struct CatalogWalkCommandDispatch {
+    pub owner:Option<CatalogAuthority>=.None
+    pub id: u64 = 0
+    pub endpoint: str = ""
+    pub origin: str = ""
+    pub family: CatalogWalkCommandFamily = .Thread
+    pub kind: str = ""
+    pub operation: str = ""
+    pub path: str = ""
+    pub body: str = ""
+    pub command_id: str = ""
+    pub removal: bool = false
+    pub command_number: u64 = 0
+}
+
+pub struct CatalogWalkCommandJob {
+    pub owner:Option<CatalogAuthority>=.None
+    pub id: u64 = 0
+    pub endpoint: str = ""
+    pub origin: str = ""
+    pub family: CatalogWalkCommandFamily = .Thread
+    pub kind: str = ""
+    pub operation: str = ""
+    pub path: str = ""
+    pub body: str = ""
+    pub command_id: str = ""
+    pub removal: bool = false
+    pub state: CatalogWalkCommandState = .Queued
+}
+
+pub struct CatalogWalkCommandOutcome {
+    pub id: u64 = 0
+    pub kind: str = ""
+    pub ok: bool = false
+    pub error: str = ""
+}
+
+pub struct CatalogWalkDispatchOptions {
+    pub owner:Option<CatalogAuthority>=.None
+    pub bounded_result: bool = false
+    pub catalog_mutations: bool = false
+    pub flat_thread_reorder:bool=false
+}
+
+pub struct CatalogWalkReorderRequest {
+    pub endpoint: str = ""
+    pub project_id: str = ""
+    pub target_id: str = ""
+    pub placement: str = ""
+    pub thread_ids: Vec<str> = []
+}
+
+pub struct CatalogWalkOriginSlot {
+    pub origin: str = ""
+    pub job: u64 = 0
+}
+
+pub struct CatalogWalkCommands {
+    pub client_id:str
+    pub jobs: Vec<CatalogWalkCommandJob> = []
+    pub outbox: Vec<CatalogWalkCommandDispatch> = []
+    pub outcomes: Vec<CatalogWalkCommandOutcome> = []
+    pub origins: Vec<CatalogWalkOriginSlot> = []
+    pub next_id: u64 = 0
+    pub next_command: u64 = 0
+}
+
+pub const CATALOG_WALK_COMMAND_MAX_OUTCOMES: u64 = 64
+
+pub fn CatalogWalkCommands.new(client_id:str) -> CatalogWalkCommands {
+    CatalogWalkCommands {client_id:client_id.clone()}
+}
+
+pub fn catalog_walk_thread_command_is_catalog(kind: str) -> bool {
+    kind == "create" || kind == "fork" || kind == "reorder" || kind == "reorder-flat" || kind == "set-workspace"
+}
+
+pub fn catalog_walk_project_command_is_catalog(kind: str) -> bool {
+    kind == "reorder" || kind == "set-workspace" || kind == "set-draft-config"
+}
+
+pub fn catalog_walk_thread_command_is_removal(kind: str) -> bool {
+    kind == "delete" || kind == "archive" || kind == "delete-worktree-group" || kind == "remove-threads"
+}
+
+pub fn catalog_walk_thread_delete_body() -> str { "{\"kind\":\"delete\"}" }
+pub fn catalog_walk_thread_archive_body() -> str { "{\"kind\":\"archive\"}" }
+
+pub fn catalog_walk_thread_rename_body(title: str) -> str {
+    "{\"kind\":\"rename\",\"title\":${std.json.encode(title)}}"
+}
+
+fn cw_json_ids(ids: Vec<str>) -> str {
+    let out = "["
+    for i in 0..ids.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(ids[i]))
+    }
+    out.push("]")
+    move out
+}
+
+pub fn catalog_walk_thread_remove_body(ids: Vec<str>, action: str) -> str {
+    "{\"kind\":\"remove-threads\",\"action\":${std.json.encode(action)},\"threadIds\":${cw_json_ids(ids)}}"
+}
+
+pub fn catalog_walk_thread_delete_group_body(ids: Vec<str>, project_id: str, worktree_path: str) -> str {
+    "{\"kind\":\"delete-worktree-group\",\"projectId\":${std.json.encode(project_id)},\"worktreePath\":${std.json.encode(worktree_path)},\"threadIds\":${cw_json_ids(ids)}}"
+}
+
+pub fn catalog_walk_thread_reorder_body(project_id: str, thread_ids: Vec<str>, target_thread_id: str, placement: str) -> str {
+    protocol.encode_thread_reorder(project_id,thread_ids,target_thread_id,placement)
+}
+
+pub fn catalog_walk_project_reorder_body(project_id: str, target_project_id: str, placement: str) -> str {
+    protocol.encode_project_reorder(project_id,target_project_id,placement)
+}
+
+pub fn CatalogWalkCommands.origin_active(q: CatalogWalkCommands, origin: str) -> Option<u64> {
+    for i in 0..q.origins.len() {
+        if q.origins[i].origin == origin { return .Some(q.origins[i].job) }
+    }
+    .None
+}
+
+fn cw_set_origin(mut q: CatalogWalkCommands, origin: str, job: u64) {
+    for i in 0..q.origins.len() {
+        if q.origins[i].origin == origin {
+            if job == 0 { let _ = q.origins.try_remove(i) }
+            else { q.origins[i].job = job }
+            return
+        }
+    }
+    if job != 0 { q.origins.push(CatalogWalkOriginSlot { origin: origin.clone(), job }) }
+}
+
+fn cw_job_index(q: CatalogWalkCommands, id: u64) -> Option<u64> {
+    for i in 0..q.jobs.len() { if q.jobs[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn cw_push_dispatch(mut q: CatalogWalkCommands, index: u64) {
+    let job = q.jobs[index].clone()
+    q.outbox.push(CatalogWalkCommandDispatch {
+        owner:job.owner.clone(),id: job.id, endpoint: job.endpoint.clone(), origin: job.origin.clone(), family: job.family,
+        kind: job.kind.clone(), operation: job.operation.clone(), path: job.path.clone(),
+        body: job.body.clone(), command_id: job.command_id.clone(), removal: job.removal,
+        command_number: job.id
+    })
+}
+
+fn cw_mint_id(q: CatalogWalkCommands) -> str {
+    "${q.client_id}-${q.next_command + 1}"
+}
+
+/// Dispatch one thread or project command. Returns the job id (0 when a
+/// catalog reorder is refused because the host has not advertised catalog
+/// mutations; the caller keeps its local optimistic paint in that case).
+pub fn CatalogWalkCommands.dispatch(mut q: CatalogWalkCommands, endpoint: str, family: CatalogWalkCommandFamily,
+    kind: str, target_id: str, body: str, explicit_command_id: Option<str>,
+    options: CatalogWalkDispatchOptions) -> u64 {
+    if q.client_id.is_empty() {return 0}
+    if options.owner is .Some(owner) && (owner.endpoint!=endpoint || owner.client!=q.client_id) {return 0}
+    let bounded_result = options.bounded_result
+    let catalog_mutations = options.catalog_mutations
+    let is_catalog = if family == .Thread { catalog_walk_thread_command_is_catalog(kind) }
+        else { catalog_walk_project_command_is_catalog(kind) }
+    let is_reorder = kind == "reorder" || kind == "reorder-flat"
+    if is_reorder && !catalog_mutations { return 0 }
+    if kind=="reorder-flat" && (!options.flat_thread_reorder || family!=.Thread) {return 0}
+    let needs_id = is_catalog || (family == .Project && bounded_result)
+    let supplied = if explicit_command_id is .Some(value) { !value.is_empty() } else { false }
+    let command_id = if needs_id {
+        if supplied {
+            if explicit_command_id is .Some(value) { value.clone() } else { "" }
+        } else {
+            let minted = cw_mint_id(q)
+            q.next_command += 1
+            minted
+        }
+    } else if supplied {
+        if explicit_command_id is .Some(value) { value.clone() } else { "" }
+    } else { "" }
+    let removal = family == .Thread && catalog_walk_thread_command_is_removal(kind)
+    let path = if family == .Thread { protocol.catalog_walk_thread_command_path(target_id) }
+        else { protocol.catalog_walk_project_command_path() }
+    let operation = if family == .Thread { "thread-command" } else { "project-command" }
+    let origin = protocol.catalog_walk_origin(endpoint)
+    let id = q.next_id + 1
+    q.next_id = id
+    let state: CatalogWalkCommandState = if removal && q.origin_active(origin).is_some() { .Queued } else { .Dispatched }
+    let job = CatalogWalkCommandJob {
+        owner:options.owner.clone(),id, endpoint: endpoint.clone(), origin: origin.clone(), family, kind: kind.clone(),
+        operation: operation.clone(), path, body: body.clone(), command_id: command_id.clone(),
+        removal, state
+    }
+    q.jobs.push(move job)
+    if state == .Dispatched {
+        let index = q.jobs.len() - 1
+        if removal { cw_set_origin(mut q, origin, id) }
+        cw_push_dispatch(mut q, index)
+    }
+    id
+}
+
+/// Complete a dispatched command. A failed removal still releases the origin
+/// capacity and starts the next queued removal; its error stays on its outcome.
+pub fn CatalogWalkCommands.complete(mut q: CatalogWalkCommands, id: u64, ok: bool, move error: str) -> bool {
+    let .Some(index) = cw_job_index(q, id) else { return false }
+    if q.jobs[index].state != .Dispatched { return false }
+    let kind = q.jobs[index].kind.clone()
+    let removal = q.jobs[index].removal
+    let origin = q.jobs[index].origin.clone()
+    q.jobs[index].state = if ok { .Succeeded } else { .Failed }
+    q.outcomes.push(CatalogWalkCommandOutcome {
+        id, kind, ok, error: if ok { "" } else { error }
+    })
+    if q.outcomes.len() > CATALOG_WALK_COMMAND_MAX_OUTCOMES {
+        let _ = q.outcomes.try_remove(0)
+    }
+    if removal {
+        // Remove the active slot, then promote the first queued removal for
+        // this origin in dispatch order.
+        cw_set_origin(mut q, origin, 0)
+        let promoted = 0u64
+        for i in 0..q.jobs.len() {
+            if q.jobs[i].state == .Queued && q.jobs[i].removal && q.jobs[i].origin == origin {
+                promoted = q.jobs[i].id
+                q.jobs[i].state = .Dispatched
+                cw_push_dispatch(mut q, i)
+                break
+            }
+        }
+        if promoted != 0 { cw_set_origin(mut q, origin, promoted) }
+    }
+    for i in 0..q.jobs.len() {
+        if q.jobs[i].id == id { let _ = q.jobs.try_remove(i); break }
+    }
+    true
+}
+
+pub fn CatalogWalkCommands.next_dispatch(mut q: CatalogWalkCommands) -> Option<CatalogWalkCommandDispatch> {
+    if q.outbox.is_empty() { return .None }
+    .Some(q.outbox.try_remove(0) ?? CatalogWalkCommandDispatch {})
+}
+
+pub fn CatalogWalkCommands.outcome_for(q: CatalogWalkCommands, id: u64) -> Option<CatalogWalkCommandOutcome> {
+    for i in 0..q.outcomes.len() { if q.outcomes[i].id == id { return .Some(q.outcomes[i].clone()) } }
+    .None
+}
+
+/// Host-advertised catalog mutation gate for optimistic drag dispatches.
+/// Without the capability the caller keeps the local paint and no command is
+/// sent; with it the reorder command carries a fresh command id.
+pub fn CatalogWalkCommands.dispatch_thread_reorder(mut q: CatalogWalkCommands, request: CatalogWalkReorderRequest,
+    explicit_command_id: Option<str>, options: CatalogWalkDispatchOptions) -> u64 {
+    let body = catalog_walk_thread_reorder_body(request.project_id, request.thread_ids,
+        request.target_id, request.placement)
+    let command_thread = if request.thread_ids.is_empty() { request.target_id.clone() } else { request.thread_ids[0].clone() }
+    q.dispatch(request.endpoint, .Thread, "reorder", command_thread, body, explicit_command_id, options)
+}
+
+pub fn CatalogWalkCommands.dispatch_project_reorder(mut q: CatalogWalkCommands, request: CatalogWalkReorderRequest,
+    explicit_command_id: Option<str>, options: CatalogWalkDispatchOptions) -> u64 {
+    let body = catalog_walk_project_reorder_body(request.project_id, request.target_id, request.placement)
+    q.dispatch(request.endpoint, .Project, "reorder", "", body, explicit_command_id, options)
+}

@@ -1,0 +1,118 @@
+/// Pure filtering and facet rules for the host-scoped import listing. The
+/// same predicate runs on the host scan and on a complete local page.
+namespace state
+
+pub struct SessionImportFilters {
+    pub agent_kind: str = "all"
+    pub folder: str = "all"
+    pub query: str = ""
+}
+
+pub fn session_import_filters_empty() -> SessionImportFilters { SessionImportFilters {} }
+
+pub fn session_import_is_unfiltered(filters: SessionImportFilters) -> bool {
+    filters.agent_kind == protocol.SESSION_IMPORT_ALL &&
+        filters.folder == protocol.SESSION_IMPORT_ALL &&
+        protocol.trim_js(filters.query).is_empty()
+}
+
+pub fn session_import_has_active_filters(filters: SessionImportFilters, hide_imported: bool) -> bool {
+    !session_import_is_unfiltered(filters) || hide_imported
+}
+
+priv fn session_import_folder_norm(value: str, case_insensitive: bool) -> str {
+    let end = value.len()
+    while end > 0 {
+        let byte = value.byte(end - 1)
+        if byte != 47 && byte != 92 { break }
+        end -= 1
+    }
+    let trimmed = if end < value.len() { value[0..end].clone() } else { value.clone() }
+    let slashed = trimmed.replace("\\", "/")
+    if case_insensitive { std.text.lower(slashed) } else { move slashed }
+}
+
+/// Case folding is the caller's platform rule; comparison ignores trailing
+/// separators and treats `\` and `/` alike.
+pub fn session_import_same_folder(left: str, right: str, case_insensitive: bool) -> bool {
+    if left.is_empty() || right.is_empty() { return false }
+    session_import_folder_norm(left, case_insensitive) == session_import_folder_norm(right, case_insensitive)
+}
+
+pub fn session_import_apply_filters(
+    sessions: Vec<protocol.ImportableSession>,
+    filters: SessionImportFilters,
+    windows: bool,
+) -> Vec<protocol.ImportableSession> {
+    let out: Vec<protocol.ImportableSession> = []
+    for i in 0..sessions.len() {
+        let session = sessions[i]
+        if filters.agent_kind != protocol.SESSION_IMPORT_ALL && session.agent_kind != filters.agent_kind { continue }
+        if filters.folder != protocol.SESSION_IMPORT_ALL &&
+            !session_import_same_folder(session.cwd, filters.folder, windows) { continue }
+        if !protocol.session_import_matches_query(session, filters.query) { continue }
+        out.push(session.clone())
+    }
+    move out
+}
+
+priv fn session_import_push_unique(mut values: Vec<str>, value: str) {
+    if value.is_empty() || values.contains(value) { return }
+    values.push(value.clone())
+}
+
+/// Mirrors the host scanner's cross-filtered facets for complete local hosts.
+pub fn session_import_compute_facets(
+    sessions: Vec<protocol.ImportableSession>,
+    agent_kind: str,
+    folder: str,
+    windows: bool,
+) -> protocol.ImportSessionFacets {
+    let agent_kinds: Vec<str> = []
+    let folders: Vec<str> = []
+    for i in 0..sessions.len() {
+        let session = sessions[i]
+        if folder == protocol.SESSION_IMPORT_ALL ||
+            session_import_same_folder(session.cwd, folder, windows) {
+            session_import_push_unique(mut agent_kinds, session.agent_kind)
+        }
+        if !session.cwd.is_empty() && (agent_kind == protocol.SESSION_IMPORT_ALL || session.agent_kind == agent_kind) {
+            session_import_push_unique(mut folders, session.cwd)
+        }
+    }
+    agent_kinds.sort_by { left, right => std.text.cmp(std.text.lower(left), std.text.lower(right)) }
+    folders.sort_by { left, right => std.text.cmp(std.text.lower(left), std.text.lower(right)) }
+    protocol.ImportSessionFacets { agent_kinds: move agent_kinds, folders: move folders }
+}
+
+/// Drop a dropdown selection the latest scan no longer offers, adopting the
+/// scan's exact folder spelling when the normalized paths match.
+pub fn session_import_reconcile_filters(
+    filters: SessionImportFilters,
+    facets: protocol.ImportSessionFacets,
+    windows: bool,
+) -> SessionImportFilters {
+    let folder = protocol.SESSION_IMPORT_ALL.clone()
+    if filters.folder != protocol.SESSION_IMPORT_ALL {
+        for i in 0..facets.folders.len() {
+            if session_import_same_folder(facets.folders[i], filters.folder, windows) {
+                folder = facets.folders[i].clone()
+                break
+            }
+        }
+    }
+    let agent_kind = if filters.agent_kind == protocol.SESSION_IMPORT_ALL ||
+        facets.agent_kinds.contains(filters.agent_kind.clone()) {
+        filters.agent_kind.clone()
+    } else { protocol.SESSION_IMPORT_ALL.clone() }
+    if folder == filters.folder && agent_kind == filters.agent_kind { return filters.clone() }
+    SessionImportFilters { agent_kind: move agent_kind, folder: move folder, query: filters.query.clone() }
+}
+
+pub fn session_import_folder_basename(path: str) -> str {
+    protocol.session_import_folder_basename(path)
+}
+
+pub fn session_import_compact_folder_path(path: str) -> str {
+    protocol.session_import_compact_folder(path)
+}

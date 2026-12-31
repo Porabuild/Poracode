@@ -1,0 +1,465 @@
+namespace state
+
+pub fn input_status_runtime_snapshot_parse(
+    row: std.json.Cursor,
+) -> InputStatusRuntimeSnapshot fails { std.json.Bad, protocol.Rejection } {
+    let snapshot = InputStatusRuntimeSnapshot {
+        thread_id: protocol.required(row, "threadId")?,
+        status: protocol.required(row, "status")?,
+        attention: protocol.required(row, "attention")?,
+        can_resume_with_config: row.bool_or("canResumeWithConfig", false)?
+    }
+    if row.opt_field("agentKind")? is .Some(value) {
+        if !(value.kind()? is .Null) { snapshot.agent_kind = .Some(value.as_str()?) }
+    }
+    if row.opt_field("sessionRef")? is .Some(value) && !(value.kind()? is .Null) {
+        snapshot.session_ref = .Some(InputStatusSessionRef {
+            provider_session_id: value.str_or("providerSessionId", "")?,
+            discovered_at: value.str_or("discoveredAt", "")?,
+            execution_identity: value.str_or("executionIdentity", "")?
+        })
+    }
+    if row.opt_field("config")? is .Some(value) && !(value.kind()? is .Null) {
+        snapshot.config = .Some(protocol.field_json(row, "config")?)
+    }
+    if row.opt_field("errorMessage")? is .Some(value) && value.kind()? is .Str {
+        snapshot.error_message = .Some(value.as_str()?)
+    }
+    if row.opt_field("threadStatusSource")? is .Some(value) && value.kind()? is .Str {
+        snapshot.thread_status_source = .Some(value.as_str()?)
+    }
+    snapshot
+}
+
+priv fn input_status_reconcile_timing(
+    resident: InputStatusThread, next_status: str, now_iso: str,
+) -> InputStatusTurnTiming {
+    let entered = if resident.active_turn_started_at is .Some(value) {
+        value.clone()
+    } else if !resident.updated_at.is_empty() {
+        resident.updated_at.clone()
+    } else { now_iso.clone() }
+    input_status_turn_timing(resident, next_status, entered, now_iso)
+}
+
+pub fn input_status_reconcile_runtime_snapshots(
+    mut s: InputStatusState, snapshots: Vec<InputStatusRuntimeSnapshot>,
+    requested_ids: Option<Vec<str>>, preserve_host_root: bool, now_iso: str,
+) -> InputStatusApplyResult {
+    let result = InputStatusApplyResult {}
+    for thread_index in 0..s.threads.len() {
+        let resident = s.threads[thread_index].clone()
+        let selected: Option<InputStatusRuntimeSnapshot> = .None
+        for j in 0..snapshots.len() {
+            if snapshots[j].thread_id == resident.id { selected = .Some(snapshots[j].clone()) }
+        }
+        if selected is .Some(snapshot) {
+            if snapshot.agent_kind is .Some(kind) && kind != resident.provider { continue }
+            let incoming = resident.clone()
+            incoming.status = snapshot.status.clone()
+            incoming.attention = snapshot.attention.clone()
+            incoming.can_resume_with_config = snapshot.can_resume_with_config
+            incoming.session_ref = input_status_merge_session_ref(
+                resident.session_ref, snapshot.session_ref,
+            )
+            let carry = input_status_carry_thread_input(mut s, .Some(resident.clone()), incoming, .None)
+            if carry.confirmed_pending { result.confirmed_pending = true }
+            let runtime_row = carry.row
+            let timing = input_status_reconcile_timing(resident, runtime_row.status, now_iso)
+            let next = runtime_row.clone()
+            if snapshot.config is .Some(config) {
+                let last = input_status_last_runtime_config(s, resident.id)
+                let changed_config = match last {
+                    .Some(previous) => !input_status_config_equal(previous, config)
+                    .None => true
+                }
+                if resident.presentation == "gui" || changed_config { next.config = config.clone() }
+            }
+            if snapshot.thread_status_source is .Some(source) {
+                next.thread_status_source = .Some(source.clone())
+            }
+            if next.status == "error" {
+                if snapshot.error_message is .Some(message) { next.error_message = .Some(message.clone()) }
+            } else { next.error_message = .None }
+            next.active_turn_started_at = timing.active
+            next.last_turn_started_at = timing.last_started
+            next.last_turn_ended_at = timing.last_ended
+            if snapshot.config is .Some(config) {
+                let _ = input_status_record_runtime_config(mut s, resident.id, config)
+            }
+            if !input_status_thread_equal(next, resident) {
+                let _ = input_status_store_thread(mut s, next, true)
+                result.row_changed = true
+            } else { result.row_reused = true }
+            continue
+        }
+        let skip = resident.remote_server_id != "" ||
+            (resident.thread_status_source is .Some("server")) ||
+            (preserve_host_root && resident.remote_server_id == "") ||
+            (requested_ids is .Some(ids) && !input_status_contains(ids, resident.id)) ||
+            resident.status == "launching" ||
+            ((resident.status == "inactive" || resident.status == "error") && !resident.has_session_config_options)
+        if skip { continue }
+        if resident.status == "inactive" || resident.status == "error" {
+            let next = resident.clone()
+            next.has_session_config_options = false
+            if !input_status_thread_equal(next, resident) {
+                let _ = input_status_store_thread(mut s, next, true)
+                result.row_changed = true
+            } else { result.row_reused = true }
+            continue
+        }
+        let incoming = InputStatusThread {
+            status: "inactive", attention: "none", has_session_config_options: false,
+            ..resident.clone()
+        }
+        let carry = input_status_carry_thread_input(mut s, .Some(resident.clone()), incoming, .None)
+        if carry.confirmed_pending { result.confirmed_pending = true }
+        if !input_status_thread_equal(carry.row, resident) {
+            let _ = input_status_store_thread(mut s, carry.row, true)
+            result.row_changed = true
+        } else { result.row_reused = true }
+    }
+    result
+}
+
+priv fn input_status_snapshot_meta(snapshot: InputStatusSnapshot) -> protocol.InputStatusHistoryMeta {
+    let ids: Vec<str> = []
+    for item in snapshot.runtime_items.clone() { ids.push(item.id.clone()) }
+    protocol.InputStatusHistoryMeta {
+        runtime_state_current: snapshot.runtime_state_current,
+        item_ids: move ids, completed_turns: snapshot.completed_turns.clone()
+    }
+}
+
+fn input_status_items_contains(items: Vec<InputStatusRuntimeItem>, id: str) -> bool {
+    for item in items { if item.id == id { return true } }
+    false
+}
+
+priv fn input_status_request_ids(items: Vec<InputStatusRuntimeItem>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        if item.kind.contains("request") && item.state != "completed" {
+            if !item.payload.is_empty() {
+                let parsed: Option<str> = try {
+                    let root = std.json.Cursor.new(item.payload)
+                    root.str_or("requestId", "")?
+                }
+                if parsed is .Some(id) && !id.is_empty() && !out.contains(id) { out.push(id.clone()) }
+            }
+        }
+    }
+    move out
+}
+
+priv fn input_status_turn_lists_equal(
+    left: Vec<protocol.InputStatusCompletedTurn>, right: Vec<protocol.InputStatusCompletedTurn>,
+) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if left[i].started_at != right[i].started_at ||
+            left[i].ended_at != right[i].ended_at ||
+            left[i].anchor_item_id != right[i].anchor_item_id {
+            return false
+        }
+    }
+    true
+}
+
+priv fn input_status_merge_completed_turns(
+    existing: Vec<protocol.InputStatusCompletedTurn>,
+    incoming: Vec<protocol.InputStatusCompletedTurn>,
+) -> Vec<protocol.InputStatusCompletedTurn> {
+    if incoming.is_empty() { return existing.clone() }
+    let out: Vec<protocol.InputStatusCompletedTurn> = []
+    for i in 0..existing.len() { out.push(existing[i].clone()) }
+    let changed = false
+    for i in 0..incoming.len() {
+        let candidate = incoming[i].clone()
+        let found: Option<u64> = .None
+        for j in 0..out.len() {
+            if out[j].started_at == candidate.started_at &&
+                out[j].ended_at == candidate.ended_at {
+                found = .Some(j)
+                break
+            }
+        }
+        if found is .Some(index) {
+            if out[index].anchor_item_id is .None {
+                if candidate.anchor_item_id is .Some(_) {
+                    out[index] = candidate.clone()
+                    changed = true
+                }
+            }
+        } else {
+            out.push(candidate.clone())
+            changed = true
+        }
+    }
+    if !changed { return out }
+    out.sort_by { left, right =>
+        let order = left.started_at.cmp(right.started_at)
+        if order == .Equal { left.ended_at.cmp(right.ended_at) } else { order }
+    }
+    out
+}
+
+priv fn input_status_tasks_equal(
+    left: Option<Vec<str>>, right: Option<Vec<str>>,
+) -> bool {
+    if left is .Some(a) {
+        if right is .Some(b) { return a == b }
+        return false
+    }
+    right is .None
+}
+
+/// Apply one host history snapshot: metadata reconciliation first, then the
+/// transcript install with pending optimistic prompts kept ahead of admission.
+/// Stale metadata is fenced by the last applied sequence; held live frames only
+/// fence metadata, not a recovering transcript baseline.
+pub fn input_status_apply_snapshot_with_options(
+    mut s: InputStatusState, snapshot: InputStatusSnapshot, now_iso: str,
+    options: InputStatusSnapshotOptions,
+) -> InputStatusApplyResult {
+    let result = InputStatusApplyResult {}
+    let metadata_stale = match options.last_seen_event_seq {
+        .Some(seq) => snapshot.snapshot_seq < seq,
+        .None => false
+    }
+    let transcript_stale = if options.runtime_frames_held { false } else { metadata_stale }
+    result.metadata_stale = metadata_stale
+    result.transcript_stale = transcript_stale
+    let thread_id = snapshot.thread.id.clone()
+    let resident_opt = input_status_get_thread(s, thread_id)
+    if resident_opt is .Some(resident_row) {
+        let queued = input_status_queued_switch_from(s, resident_row.id)
+        if input_status_is_pending_provider_switch_stale_row(
+            s, .Some(resident_row.clone()), snapshot.thread, queued,
+        ) {
+            result.rejected_stale_provider = true
+            result.row_reused = true
+            return result
+        }
+        if options.from_server && !metadata_stale {
+            let replacement = snapshot.thread.clone()
+            replacement.session_ref = input_status_merge_session_ref(
+                resident_row.session_ref, snapshot.thread.session_ref,
+            )
+            if s.view_thread_id == replacement.id && replacement.status == "finished" {
+                replacement.status = "idle"
+            }
+            let meta = input_status_snapshot_meta(snapshot)
+            let carry = input_status_carry_thread_input(
+                mut s, .Some(resident_row.clone()), replacement, .Some(meta),
+            )
+            if carry.confirmed_pending { result.confirmed_pending = true }
+            if !input_status_thread_equal(carry.row, resident_row) {
+                let _ = input_status_store_thread(mut s, carry.row, true)
+                result.row_changed = true
+            } else { result.row_reused = true }
+        } else {
+            result.row_reused = true
+        }
+    }
+    let current_thread = input_status_get_thread(s, thread_id)
+    let current_status = match current_thread {
+        .Some(row) => row.status.clone()
+        .None => snapshot.thread.status.clone()
+    }
+    let runtime_index = input_status_ensure_runtime(mut s, thread_id)
+    let existing_items = s.runtime[runtime_index].items.clone()
+    let pending_items = input_status_pending_items(mut s, thread_id)
+    let existing_count = existing_items.len()
+    let snapshot_count = snapshot.runtime_items.len()
+    let observed_live = for item in existing_items.clone() { if item.observed_live { break true } } else { false }
+    let thread_active = protocol.input_status_turn_active(snapshot.thread.status) ||
+        protocol.input_status_turn_active(current_status)
+    let replace_allowed = if existing_count == 0u64 { true }
+        else if snapshot_count > existing_count { true }
+        else if snapshot_count == 0u64 && observed_live { false }
+        else if thread_active { false }
+        else if options.from_server { true }
+        else { snapshot_count >= existing_count }
+    let should_replace = !transcript_stale && replace_allowed
+    let runtime_changed = false
+    if should_replace {
+        let next_items: Vec<InputStatusRuntimeItem> = snapshot.runtime_items.clone()
+        for i in 0..next_items.len() {
+            for j in 0..existing_items.len() {
+                if existing_items[j].id == next_items[i].id && existing_items[j].observed_live {
+                    next_items[i].observed_live = true
+                    break
+                }
+            }
+        }
+        for i in 0..pending_items.len() {
+            if !input_status_items_contains(next_items, pending_items[i].id) {
+                next_items.push(pending_items[i].clone())
+            }
+        }
+        s.runtime[runtime_index].items = next_items
+        runtime_changed = true
+    } else if options.from_server && existing_count > 0u64 && snapshot_count > 0u64 {
+        let first_id = existing_items[0].id.clone()
+        let overlap: Option<u64> = .None
+        for i in 0..snapshot.runtime_items.len() {
+            if snapshot.runtime_items[i].id == first_id { overlap = .Some(i); break }
+        }
+        if overlap is .Some(position) && position > 0u64 {
+            let prefix: Vec<InputStatusRuntimeItem> = []
+            for i in 0..position {
+                let candidate = snapshot.runtime_items[i].clone()
+                if !input_status_items_contains(existing_items, candidate.id) {
+                    prefix.push(candidate)
+                }
+            }
+            if !prefix.is_empty() {
+                let existing = std.mem.replace(mut s.runtime[runtime_index].items, [])
+                for item in prefix { s.runtime[runtime_index].items.push(item.clone()) }
+                for item in existing { s.runtime[runtime_index].items.push(item.clone()) }
+                runtime_changed = true
+            }
+        }
+    }
+    if options.from_server && !transcript_stale {
+        if !input_status_turn_lists_equal(
+            s.runtime[runtime_index].completed_turns.clone(), snapshot.completed_turns,
+        ) {
+            runtime_changed = true
+        }
+        s.runtime[runtime_index].completed_turns = snapshot.completed_turns.clone()
+    } else if !options.from_server && !snapshot.completed_turns.is_empty() {
+        let merged = input_status_merge_completed_turns(
+            s.runtime[runtime_index].completed_turns.clone(),
+            snapshot.completed_turns,
+        )
+        if !input_status_turn_lists_equal(
+            s.runtime[runtime_index].completed_turns.clone(), merged,
+        ) {
+            runtime_changed = true
+        }
+        s.runtime[runtime_index].completed_turns = merged
+    }
+    if options.from_server && !metadata_stale &&
+        snapshot.thread.presentation == "gui" &&
+        !protocol.input_status_turn_active(snapshot.thread.status) {
+        if s.runtime[runtime_index].open_turn != .Some(false) {
+            s.runtime[runtime_index].open_turn = .Some(false)
+            runtime_changed = true
+        }
+    }
+    if snapshot.context_usage is .Some(usage) && !transcript_stale {
+        let changed_usage = match s.runtime[runtime_index].context_usage.clone() {
+            .Some(previous) => previous != usage.clone(),
+            .None => true
+        }
+        if changed_usage {
+            s.runtime[runtime_index].context_usage = .Some(usage.clone())
+            runtime_changed = true
+        }
+    }
+    if options.from_server && !metadata_stale {
+        let next_tasks: Option<Vec<str>> = match snapshot.background_tasks.clone() {
+            .Some(list) => if list.is_empty() { .None } else { .Some(list.clone()) }
+            .None => .None
+        }
+        if !input_status_tasks_equal(
+            s.runtime[runtime_index].background_tasks.clone(), next_tasks,
+        ) {
+            s.runtime[runtime_index].background_tasks = next_tasks
+            runtime_changed = true
+        }
+    }
+    if !metadata_stale {
+        let attention_status = protocol.input_status_attention_status(
+            snapshot.thread.status, snapshot.thread.attention,
+        )
+        let awaiting = attention_status == "needs_approval" || attention_status == "needs_reply"
+        if !awaiting {
+            if !s.runtime[runtime_index].requests.is_empty() { runtime_changed = true }
+            s.runtime[runtime_index].requests.clear()
+        } else if s.runtime[runtime_index].requests.is_empty() {
+            let derived = input_status_request_ids(snapshot.runtime_items)
+            if !derived.is_empty() {
+                s.runtime[runtime_index].requests = derived
+                runtime_changed = true
+            }
+        }
+    }
+    if runtime_changed {
+        let ids = input_status_runtime_item_ids(s, thread_id)
+        input_status_push_effect(mut s, .ReplaceRuntimeItems, thread_id, "", std.text.join(ids, ","))
+        s.revision += 1
+    }
+    result
+}
+
+pub fn input_status_apply_snapshot(
+    mut s: InputStatusState, snapshot: InputStatusSnapshot, now_iso: str,
+) -> InputStatusApplyResult {
+    input_status_apply_snapshot_with_options(
+        mut s, snapshot, now_iso, InputStatusSnapshotOptions {},
+    )
+}
+
+pub fn input_status_snapshot_parse(
+    text: str,
+) -> InputStatusSnapshot fails { std.json.Bad, protocol.Rejection } {
+    let root = std.json.Cursor.new(text)
+    let thread_row = root.field("thread")?
+    let base = thread(thread_row)?
+    let snapshot_thread = input_status_thread_from_state(base)?
+    let timeline = history(text, "")?
+    let runtime_items: Vec<InputStatusRuntimeItem> = []
+    for item in timeline.items {
+        runtime_items.push(InputStatusRuntimeItem {
+            id: item.id.clone(), kind: item.kind.clone(), state: item.status.clone(),
+            payload: item.payload.clone()
+        })
+    }
+    let turns: Vec<protocol.InputStatusCompletedTurn> = []
+    for turn in timeline.turns {
+        turns.push(protocol.InputStatusCompletedTurn {
+            started_at: turn.start.clone(), ended_at: turn.end.clone(),
+            anchor_item_id: if turn.anchor.is_empty() { .None } else { .Some(turn.anchor.clone()) }
+        })
+    }
+    let runtime_current = false
+    if root.opt_field("runtimeStateCurrent")? is .Some(value) && value.kind()? is .Bool {
+        runtime_current = value.as_bool()?
+    }
+    let context_usage: Option<str> = .None
+    if root.opt_field("contextUsage")? is .Some(value) && !(value.kind()? is .Null) {
+        context_usage = .Some(protocol.field_json(root, "contextUsage")?)
+    }
+    let background_tasks: Option<Vec<str>> = .None
+    if root.opt_field("backgroundTasks")? is .Some(value) && value.kind()? is .Array {
+        let tasks: Vec<str> = []
+        let list = value
+        while list.next_elem()? is .Some(element) {
+            tasks.push(std.text.from_utf8_slice(element.raw()?) ?? "")
+        }
+        background_tasks = .Some(tasks)
+    }
+    InputStatusSnapshot {
+        snapshot_seq: root.field("snapshotSeq")?.as_u64()?,
+        thread: snapshot_thread, runtime_state_current: runtime_current,
+        runtime_items, completed_turns: turns, context_usage, background_tasks
+    }
+}
+
+pub fn input_status_apply_snapshot_json(
+    mut s: InputStatusState, text: str, now_iso: str,
+) -> InputStatusApplyResult fails { std.json.Bad, protocol.Rejection } {
+    let parsed = input_status_snapshot_parse(text)?
+    input_status_apply_snapshot(mut s, parsed, now_iso)
+}
+
+pub fn input_status_apply_snapshot_json_with_options(
+    mut s: InputStatusState, text: str, now_iso: str, options: InputStatusSnapshotOptions,
+) -> InputStatusApplyResult fails { std.json.Bad, protocol.Rejection } {
+    let parsed = input_status_snapshot_parse(text)?
+    input_status_apply_snapshot_with_options(mut s, parsed, now_iso, options)
+}

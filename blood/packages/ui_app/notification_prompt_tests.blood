@@ -1,0 +1,69 @@
+namespace ui_app
+
+test "notification disclosure stays browser-only and closes without changing permission when dismissed" {
+    for surface in [Surface.Browser,.Desktop,.ChatSidebar] {
+        let model=provide {std.sys.Host} {prepared_composer_model(surface,true)?}
+        model.push.update(mut model.connection)
+        assert model.push.offer(1)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        h.redraw()
+        let _=h.settle(200)
+        let path="surface/notification-prompt/place/panel"
+        if surface!=.Browser {
+            assert h.find(path).is_none()
+            continue
+        }
+        assert h.speak("$path/message").contains("Allow the browser")
+        assert h.click("$path/actions/cancel/action")
+        h.redraw()
+        assert !h.model.push.visible && h.model.push.take_permission()==0
+        assert !h.model.push.offer(1)
+    }
+}
+
+test "only Allow initiates a permission request and compact disclosure owns the whole viewport" {
+    let model=provide {std.sys.Host} {prepared_composer_model(.Browser,true)?}
+    model.push.update(mut model.connection)
+    assert model.push.offer(1)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    let _=h.settle(200)
+    let key="surface/notification-prompt/place/panel"
+    let .Some(box)=h.find(key) else {assert false;return}
+    assert box.x==0.0 && box.y==0.0 && box.w==390.0 && box.h==844.0
+    assert h.model.push.take_permission()==0 && h.click("$key/actions/allow/action")
+    assert h.model.push.take_permission()==1 && h.model.push.take_permission()==0
+    assert h.model.push.requesting && !h.model.push.respond(2)
+    assert h.model.push.respond(1) && !h.model.push.visible
+}
+
+test "shared alert heading reserves its close target, matches each inset and never overlaps the footer" {
+    for w in [390.0f32,767.0f32,768.0f32,1280.0f32] {
+        let model=provide {std.sys.Host} {prepared_composer_model(.Browser,true)?}
+        model.push.update(mut model.connection)
+        assert model.push.offer(1)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,w,844.0,true)
+        h.redraw()
+        let _=h.settle(200)
+        let path="surface/notification-prompt/place/panel"
+        let .Some(box)=h.find(path) else {assert false;return}
+        let .Some(close)=h.find("$path/title/close/action") else {assert false;return}
+        let .Some(bell)=h.find("$path/title/leading/icon") else {assert false;return}
+        let .Some(heading)=h.find("$path/title/text") else {assert false;return}
+        let .Some(body)=h.find("$path/message") else {assert false;return}
+        let .Some(action)=h.find("$path/actions/allow/action") else {assert false;return}
+        let small=w<768.0
+        assert box.w==(if small {w} else {460.0})
+        assert close.w==(if small {36.0} else {28.0}) && close.h==close.w
+        assert close.y==box.y+(if small {10.0} else {16.0})
+        let right=box.x+box.w-close.x-close.w
+        assert if small {right>11.1 && right<11.3} else {right==16.0}
+        assert bell.w==40.0 && bell.h==40.0 && bell.y==box.y+(if small {12.0} else {24.0})
+        assert heading.x>=bell.x+bell.w+11.99 && heading.x+heading.w<close.x
+        assert body.y>=bell.y+bell.h+16.0 && body.y+body.h<action.y
+        assert action.h==(if small {44.0} else {36.0})
+        assert h.click("$path/title/close/action")
+        h.redraw()
+        assert !h.model.push.visible && h.model.push.take_permission()==0
+    }
+}

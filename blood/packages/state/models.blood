@@ -1,0 +1,214 @@
+namespace state
+
+/// All capabilities belong to one host, environment, presentation and optional
+/// named runtime. Never combine a model from one surface with another's login.
+pub struct ModelOption {
+    pub id: str
+    pub label: str
+    pub search: str
+    pub context: str = ""
+    pub vendor: str = ""
+    pub ids: Vec<str> = []
+    pub family: bool = false
+    pub efforts: Vec<str> = []
+    pub preferred: str = ""
+    pub fast: bool = false
+    pub thinking: bool = false
+    pub workflow: bool = false
+}
+
+pub struct RuntimeSurface {
+    pub key: str
+    pub runtime: str
+    pub presentation: str
+    pub label: str
+    pub installed: bool
+    pub auth: str
+    pub approvals: Vec<str> = []
+    pub permissions:protocol.PermissionRules=protocol.PermissionRules {}
+    pub policies: Vec<LabeledOption> = []
+    pub sandboxes:Vec<LabeledOption> = []
+    pub default_approval: str = ""
+    pub default_efforts: Vec<str> = []
+    pub model_efforts: Map<str,Vec<str>> = Map.new<str,Vec<str>>()
+    pub modes: Vec<str>
+    pub hidden: Vec<str>
+    pub choices: Vec<ModelOption> = []
+    pub input: str
+    pub raw: str
+}
+
+pub fn strings(row: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
+    if row.opt_field(key)? is .Some(list) { return list.decode<Vec<str>>()? }
+    []
+}
+
+priv fn mapped(row: std.json.Cursor, name: str, id: str) -> str fails { std.json.Bad } {
+    if row.opt_field(name)? is .Some(map) { return map.str_or(id, "")? }
+    ""
+}
+
+priv fn resolve_choices(row: std.json.Cursor, kind: str) -> Vec<ModelOption> fails { std.json.Bad, protocol.Rejection } {
+    let choices: Vec<ModelOption> = []
+    let .Some(models) = row.opt_field("models")? else { return move choices }
+    let defaults = strings(row, "efforts")?
+    let fast = if row.str_or("fastDisabledReason","")?.is_empty() { strings(row, "fastModels")? } else { Vec.new<str>() }
+    let thinking = strings(row, "thinkingModels")?
+    let workflow = strings(row, "workflowModels")?
+    let fallback = row.str_or("defaultEffort", "")?
+    let families = std.OrderedMap.new<str, Vec<str>>()
+    let names = std.OrderedMap.new<str, str>()
+    let siblings = Set.new<str>()
+    let vendors = Set.new<str>()
+    if row.opt_field("subProviders")? is .Some(values) {
+        let list = values
+        while list.next_elem()? is .Some(vendor) {
+            let _ = vendors.insert(protocol.required(vendor, "id")?)
+        }
+    }
+    if row.opt_field("modelFamilies")? is .Some(values) {
+        let list = values
+        while list.next_elem()? is .Some(entry) {
+            let root = protocol.required(entry, "model")?
+            let ids: Vec<str> = []
+            let members = entry.field("members")?
+            while members.next_elem()? is .Some(member) {
+                let id = protocol.required(member, "model")?
+                if id != root { let _ = siblings.insert(id.clone()) }
+                ids.push(move id)
+            }
+            if ids.is_empty() { continue }
+            names.insert(root.clone(), entry.str_or("label", "")?)
+            families.insert(move root, move ids)
+        }
+    }
+    let list = models
+    while list.next_elem()? is .Some(item) {
+        let bare = item.kind()? is .Str
+        let id = if bare { item.as_str()? } else { protocol.required(item, "id")? }
+        if siblings.contains(id) { continue }
+        if choices.len() >= 8192 { fail .Limit }
+        let label = if bare { id.clone() } else { item.str_or("label", id)? }
+        let context = if bare { "" } else { item.str_or("description", "")? }
+        let ids: Vec<str> = []
+        if families.get_view(id) is .Some(group) { ids = group.to_owned() } else { ids.push(id.clone()) }
+        if names.get_view(id) is .Some(text) && !text.is_empty() { label = text.to_owned() }
+        let vendor = mapped(row, "modelSubProvider", id)?
+        let end = id.find("/") ?? id.len()
+        if vendor.is_empty() && end < id.len() {
+            let key = id[0..end].clone()
+            if vendors.contains(key) { vendor = move key }
+        }
+        let efforts = defaults.clone()
+        if row.opt_field("modelEfforts")? is .Some(map) && map.opt_field(id)? is .Some(values) {
+            efforts = values.decode<Vec<str>>()?
+        }
+        let preferred = mapped(row, "modelDefaultEfforts", id)?
+        if preferred.is_empty() || !efforts.contains(preferred) {
+            preferred = if efforts.contains(fallback) { fallback.clone() } else { "" }
+        }
+        choices.push(ModelOption {
+            search: std.text.lower("$kind $label $id $context")
+            label: move label, context: move context, vendor: move vendor, ids: move ids
+            family: families.contains(id), efforts: move efforts, preferred: move preferred
+            fast: fast.contains(id), thinking: thinking.contains(id), workflow: workflow.contains(id), id: move id
+        })
+    }
+    move choices
+}
+
+pub struct LabeledOption {
+    pub id:str
+    pub label:str
+    pub description:str
+    pub tip:str
+}
+
+priv fn policy(row:std.json.Cursor) -> LabeledOption fails { std.json.Bad,protocol.Rejection } {
+    LabeledOption {
+        id:protocol.required(row,"id")?,label:protocol.required(row,"label")?
+        description:row.str_or("description","")?,tip:row.str_or("tooltipDescription","")?
+    }
+}
+
+priv fn surface_for(source: std.json.Cursor, caps: std.json.Cursor, kind: str, mode: str, variant: str)
+    -> RuntimeSurface fails { std.json.Bad, protocol.Rejection } {
+    let key = if mode == "gui" && !variant.is_empty() { "$kind-${std.text.lower(variant)}" } else { kind.clone() }
+    let approvals:Vec<str> = []
+    let policies:Vec<LabeledOption> = []
+    if caps.opt_field("approvalPolicies")? is .Some(values) {
+        let options = values
+        while options.next_elem()? is .Some(value) {
+            if approvals.len() >= 512 { fail .Limit }
+            let item = policy(value)?
+            approvals.push(item.id.clone())
+            policies.push(move item)
+        }
+    }
+    let sandboxes:Vec<LabeledOption>=[]
+    if caps.opt_field("sandboxModes")? is .Some(values) {
+        let options=values
+        while options.next_elem()? is .Some(value) {
+            if sandboxes.len()>=512 {fail .Limit}
+            sandboxes.push(policy(value)?)
+        }
+    }
+    let rules=protocol.permission_rules(std.text.from_utf8_slice(caps.raw()?)??"",approvals)?
+    // Existing sessions can outlive an entry in the new-thread model
+    // picker. Preserve orphaned overrides, including an explicit empty list.
+    let model_efforts=Map.new<str,Vec<str>>()
+    if caps.opt_field("modelEfforts")? is .Some(sets) {
+        let map=sets
+        while map.next_field()? is .Some(entry) {
+            let model=entry.key_str()?
+            let values=entry.value.decode<Vec<str>>()?
+            model_efforts.insert(move model,move values)
+        }
+    }
+    RuntimeSurface {
+        permissions:move rules,sandboxes:move sandboxes,key: move key, runtime: variant.clone(), presentation: mode.clone()
+        auth: source.str_or("authState", "unknown")?, installed: source.bool_or("installed", false)?
+        label: caps.str_or("runtimeLabel", "")?, modes: strings(caps, "modes")?
+        approvals:move approvals,policies:move policies,default_approval:caps.str_or("defaultApprovalPolicy","")?
+        hidden: strings(caps, "defaultHiddenModels")?, choices: resolve_choices(caps, kind)?
+        model_efforts,default_efforts:strings(caps,"efforts")?
+        input: caps.str_or("liveInputMode", "terminal")?, raw: std.text.from_utf8_slice(caps.raw()?) ?? ""
+    }
+}
+
+pub fn surfaces(row: std.json.Cursor, caps: std.json.Cursor, kind: str) -> Vec<RuntimeSurface>
+    fails { std.json.Bad, protocol.Rejection } {
+    let entries: Vec<RuntimeSurface> = []
+    let supported = strings(caps, "presentationModes")?
+    if supported.is_empty() { supported.push(caps.str_or("presentationMode", "terminal")?) }
+    let available = row.opt_field("runtimeVariants")?
+    for mode in supported {
+        if mode != "terminal" && mode != "gui" { continue }
+        let before = entries.len()
+        if available is .Some(runtimes) {
+            let list = runtimes
+            while list.next_field()? is .Some(pair) {
+                let variant = pair.value
+                if variant.str_or("presentationMode", "")? != mode || !variant.bool_or("installed", false)? ||
+                    variant.str_or("authState", "")? != "authenticated" { continue }
+                if entries.len() >= 128 { fail .Limit }
+                entries.push(surface_for(variant, variant.field("capabilities")?, kind, mode, pair.key_str()?)?)
+            }
+        }
+        if entries.len() != before { continue }
+        if caps.opt_field("presentationCapabilities")? is .Some(by_mode) && by_mode.opt_field(mode)? is .Some(over) {
+            let scoped = surface_for(row, over, kind, mode, "")?
+            if over.get_field("modes")?.is_none() { scoped.modes = strings(caps, "modes")? }
+            if over.get_field("liveInputMode")?.is_none() { scoped.input = caps.str_or("liveInputMode", "terminal")? }
+            entries.push(move scoped)
+        } else {
+            entries.push(surface_for(row, caps, kind, mode, "")?)
+        }
+    }
+    move entries
+}
+
+pub fn RuntimeSurface.supports(surface: RuntimeSurface, id: str) -> bool {
+    for choice in surface.choices { if choice.ids.contains(id) { return true } }
+    false
+}

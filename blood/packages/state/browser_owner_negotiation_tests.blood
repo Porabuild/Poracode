@@ -1,0 +1,224 @@
+namespace state
+
+priv const BON_DESCRIBE_PANEL: str = r#"{"capabilities":{"ssh":true,"browserPanel":true,"chromeBridge":false,"computerUse":false,"nativeSecrets":false,"portForward":true,"autoUpdate":false,"osNotifications":true}}"#
+priv const BON_DESCRIBE_NOTIFY: str = r#"{"capabilities":{"ssh":false,"browserPanel":false,"chromeBridge":false,"computerUse":false,"nativeSecrets":false,"portForward":false,"autoUpdate":false,"osNotifications":true}}"#
+priv const BON_DESCRIBE_NONE: str = r#"{"capabilities":{"ssh":false,"browserPanel":false,"chromeBridge":false,"computerUse":false,"nativeSecrets":false,"portForward":false,"autoUpdate":false,"osNotifications":false}}"#
+
+priv fn bon_shell() -> BrowserOwnerShell {
+    BrowserOwnerShell {
+        host: "browser", transport: "remote-http-websocket", window_present: true, bridged: true,
+    }
+}
+
+priv fn bon_connection(endpoint: str, host: str, nonce: str, token: str, epoch: u64) -> Connection
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    let rules = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(rules) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = epoch
+    c.host_id = host.clone()
+    c.endpoint = endpoint.clone()
+    c.nonce = nonce.clone()
+    c.grant.access = token.clone()
+    c.scopes = protocol.ALL_SCOPES
+    move c
+}
+
+priv fn bon_server(key: str, endpoint: str, status: str, panel: bool, notify: bool) -> BrowserOwnerServer {
+    BrowserOwnerServer {
+        connection_key: key.clone(), desktop_id: key.clone(), endpoint: endpoint.clone(),
+        authorized: true, access_token: "token-${key}", status: status.clone(),
+        host_capabilities: protocol.BrowserOwnerCapabilities { browser_panel: panel, os_notifications: notify },
+    }
+}
+
+priv fn bon_pref(key: str, endpoint: str) -> str {
+    "[1,${std.json.encode(key)},${std.json.encode(key)},${std.json.encode(endpoint)}]"
+}
+
+test "browser owner negotiation requests host describe with live scope and applies selected capabilities" {
+    let c = provide { std.sys.Host } { bon_connection("http://first.test/", "host-a", "device-a", "token-a", 1)? }
+    let n = browser_owner_negotiation_new()
+    assert n.request(mut c, "first", "http://first.test/")
+    assert n.pending && !n.loaded && !n.failed && !n.capabilities.browser_panel
+    assert n.revision > 0 && n.selected_key == "first" && n.target_endpoint == "http://first.test/"
+    assert !n.request(mut c, "first", "http://first.test/")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "host-describe" && req.method == "GET" && req.path == "/api/host/describe"
+    assert req.bearer == "token-a" && req.body.is_empty() && req.epoch == 1
+    assert !n.poll(mut c, "first", "http://first.test/")
+    assert c.accept(req, 200, BON_DESCRIBE_PANEL, "")
+    assert n.poll(mut c, "first", "http://first.test/")
+    assert n.loaded && !n.pending && !n.failed && n.error.is_empty()
+    assert n.capabilities.browser_panel && n.capabilities.os_notifications && n.capabilities.ssh
+    assert n.capabilities.port_forward && !n.capabilities.chrome_bridge
+    assert c.receipts_idle() && c.retained == 0 && c.take().is_none()
+    assert !n.poll(mut c, "first", "http://first.test/")
+}
+
+test "browser owner negotiation clears stale capabilities on failure and retries on refresh" {
+    let c = provide { std.sys.Host } { bon_connection("http://first.test/", "host-a", "device-a", "token-a", 1)? }
+    let n = browser_owner_negotiation_new()
+    assert n.request(mut c, "first", "http://first.test/")
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 200, BON_DESCRIBE_PANEL, "")
+    assert n.poll(mut c, "first", "http://first.test/") && n.capabilities.os_notifications
+    assert !n.request(mut c, "first", "http://first.test/")
+    assert n.refresh(mut c, "first", "http://first.test/")
+    assert !n.capabilities.os_notifications && !n.loaded && n.pending
+    let .Some(failed) = c.take() else { assert false; return }
+    assert c.accept(failed, 500, r#"{"error":{"code":"unavailable","message":"No"}}"#, "")
+    assert n.poll(mut c, "first", "http://first.test/")
+    assert n.failed && !n.loaded && !n.capabilities.os_notifications && n.error == "unavailable"
+    assert c.receipts_idle() && c.retained == 0
+    assert n.request(mut c, "first", "http://first.test/")
+    let .Some(not_found) = c.take() else { assert false; return }
+    assert c.accept(not_found, 404, r#"{"error":{"code":"not_found","message":"Missing"}}"#, "")
+    assert n.poll(mut c, "first", "http://first.test/")
+    assert n.failed && !n.capabilities.browser_panel && n.error == "not_found" && c.receipts_idle()
+    assert n.request(mut c, "first", "http://first.test/")
+    let .Some(malformed) = c.take() else { assert false; return }
+    assert c.accept(malformed, 200, r#"{"capabilities":42}"#, "")
+    assert n.poll(mut c, "first", "http://first.test/")
+    assert n.failed && !n.loaded && n.error == "invalid-response" && !n.capabilities.os_notifications
+    assert c.receipts_idle() && c.retained == 0
+    assert n.request(mut c, "first", "http://first.test/")
+    let .Some(good) = c.take() else { assert false; return }
+    assert c.accept(good, 200, BON_DESCRIBE_PANEL, "")
+    assert n.poll(mut c, "first", "http://first.test/") && n.loaded && n.capabilities.browser_panel
+    c.scopes = protocol.scope_bit("projects:manage")
+    assert !n.refresh(mut c, "first", "http://first.test/")
+    assert !n.capabilities.browser_panel && n.failed && n.error == "permission-denied" && !n.pending
+    assert c.take().is_none() && c.receipts_idle()
+    let blank = Connection.new()
+    let n2 = browser_owner_negotiation_new()
+    assert !n2.request(mut blank, "first", "http://first.test/")
+    assert n2.selected_key.is_empty() && !n2.pending && !n2.capabilities.browser_panel
+}
+
+test "browser owner negotiation fences epoch changes and never releases replacement receipts" {
+    let epoch_conn = provide { std.sys.Host } { bon_connection("http://first.test/", "host-a", "device-a", "token-a", 1)? }
+    let epoch_neg = browser_owner_negotiation_new()
+    assert epoch_neg.request(mut epoch_conn, "first", "http://first.test/")
+    epoch_conn.epoch += 1
+    assert !epoch_neg.poll(mut epoch_conn, "first", "http://first.test/")
+    assert !epoch_neg.pending && !epoch_neg.loaded && !epoch_neg.capabilities.browser_panel
+    assert epoch_conn.take().is_none() && epoch_conn.receipts_idle()
+    assert epoch_neg.request(mut epoch_conn, "first", "http://first.test/")
+    let .Some(second_epoch) = epoch_conn.take() else { assert false; return }
+    assert second_epoch.epoch == 2 && second_epoch.operation == "host-describe"
+    assert epoch_conn.accept(second_epoch, 200, BON_DESCRIBE_PANEL, "")
+    assert epoch_neg.poll(mut epoch_conn, "first", "http://first.test/") && epoch_neg.capabilities.browser_panel
+
+    let left = provide { std.sys.Host } { bon_connection("http://left.test/", "host-left", "device-left", "token-left", 1)? }
+    let right = provide { std.sys.Host } { bon_connection("http://right.test/", "host-right", "device-right", "token-right", 1)? }
+    let replacement = browser_owner_negotiation_new()
+    assert replacement.request(mut left, "left", "http://left.test/")
+    let right_token_opt: Option<u64> = try right.request_json("host-describe", Command {})
+    let .Some(right_token) = right_token_opt else { assert false; return }
+    assert right_token == 1
+    replacement.detach(mut right)
+    assert !replacement.pending && !replacement.loaded && !replacement.capabilities.browser_panel
+    let .Some(right_req) = right.take() else { assert false; return }
+    assert right_req.operation == "host-describe" && right_req.serial == right_token && right_req.epoch == 1
+    assert right.accept(right_req, 200, BON_DESCRIBE_NOTIFY, "")
+    let right_reply = right.receipt(right_token)
+    let .Some(receipt) = right_reply else { assert false; return }
+    assert receipt.ok() && receipt.data.contains("osNotifications")
+    let host_neg = browser_owner_negotiation_new()
+    let host_left = provide { std.sys.Host } { bon_connection("http://left.test/", "host-left", "device-left", "token-left", 1)? }
+    assert host_neg.request(mut host_left, "left", "http://left.test/")
+    let other_host = provide { std.sys.Host } { bon_connection("http://left.test/", "host-other", "device-left", "token-other", 1)? }
+    let host_token_opt: Option<u64> = try other_host.request_json("host-describe", Command {})
+    let .Some(host_token) = host_token_opt else { assert false; return }
+    host_neg.detach(mut other_host)
+    assert !host_neg.pending && !host_neg.loaded
+    let .Some(host_req) = other_host.take() else { assert false; return }
+    assert other_host.accept(host_req, 200, BON_DESCRIBE_NOTIFY, "")
+    let host_reply = other_host.receipt(host_token)
+    let .Some(host_receipt) = host_reply else { assert false; return }
+    assert host_receipt.ok()
+    let nonce_neg = browser_owner_negotiation_new()
+    let nonce_left = provide { std.sys.Host } { bon_connection("http://left.test/", "host-left", "device-left", "token-left", 1)? }
+    assert nonce_neg.request(mut nonce_left, "left", "http://left.test/")
+    let other_nonce = provide { std.sys.Host } { bon_connection("http://left.test/", "host-left", "device-other", "token-other-nonce", 1)? }
+    let nonce_token_opt: Option<u64> = try other_nonce.request_json("host-describe", Command {})
+    let .Some(nonce_token) = nonce_token_opt else { assert false; return }
+    nonce_neg.detach(mut other_nonce)
+    assert !nonce_neg.pending && !nonce_neg.loaded
+    let .Some(nonce_req) = other_nonce.take() else { assert false; return }
+    assert other_nonce.accept(nonce_req, 200, BON_DESCRIBE_NOTIFY, "")
+    let nonce_reply = other_nonce.receipt(nonce_token)
+    let .Some(nonce_receipt) = nonce_reply else { assert false; return }
+    assert nonce_receipt.ok()
+
+    let reuse = provide { std.sys.Host } { bon_connection("http://reuse.test/", "host-reuse", "device-reuse", "token-reuse", 1)? }
+    let reuse_neg = browser_owner_negotiation_new()
+    assert reuse_neg.request(mut reuse, "reuse", "http://reuse.test/")
+    reuse.epoch = 2
+    let new_token_opt: Option<u64> = try reuse.request_json("host-describe", Command {})
+    let .Some(new_token) = new_token_opt else { assert false; return }
+    assert new_token == 2
+    reuse_neg.detach(mut reuse)
+    let .Some(current_req) = reuse.take() else { assert false; return }
+    assert current_req.serial == new_token && current_req.epoch == 2
+    assert reuse.accept(current_req, 200, BON_DESCRIBE_NONE, "")
+    let current_reply = reuse.receipt(new_token)
+    let .Some(reply) = current_reply else { assert false; return }
+    assert reply.ok()
+}
+
+test "browser owner negotiation hooks resolve only the selected active connection" {
+    let selection = browser_owner_selection_new()
+    let first = bon_server("first", "http://first.test/", "online", false, true)
+    let second = bon_server("second", "http://second.test/", "online", true, false)
+    let servers = [first.clone(), second.clone()]
+    let pref = bon_pref("second", "http://second.test/")
+    let shell = bon_shell()
+    let c_first = provide { std.sys.Host } { bon_connection("http://first.test/", "host-first", "device-first", "token-first", 1)? }
+    let c_second = provide { std.sys.Host } { bon_connection("http://second.test/", "host-second", "device-second", "token-second", 1)? }
+    let n = browser_owner_negotiation_new()
+    assert !browser_owner_negotiation_attach(mut n, mut c_first, selection, servers, shell, true, pref)
+    assert c_first.take().is_none() && !n.pending && !n.capabilities.os_notifications && n.selected_key.is_empty()
+    assert browser_owner_negotiation_attach(mut n, mut c_second, selection, servers, shell, true, pref)
+    assert n.pending && n.selected_key == "second"
+    let .Some(req) = c_second.take() else { assert false; return }
+    assert req.operation == "host-describe" && req.bearer == "token-second"
+    assert c_second.accept(req, 200, BON_DESCRIBE_PANEL, "")
+    assert browser_owner_negotiation_event(mut n, mut c_second, selection, servers, shell, true, pref)
+    assert n.loaded && n.capabilities.browser_panel && n.selected_key == "second"
+    let switched = [
+        first.clone(),
+        bon_server("second", "http://second.test/", "offline", true, false),
+    ]
+    assert !browser_owner_negotiation_event(mut n, mut c_second, selection, switched, shell, true, pref)
+    assert !n.capabilities.browser_panel && !n.loaded && n.selected_key.is_empty()
+    c_first.phase = .Live
+    assert browser_owner_negotiation_attach(mut n, mut c_first, selection, switched, shell, true, pref)
+    let .Some(first_req) = c_first.take() else { assert false; return }
+    assert first_req.operation == "host-describe" && first_req.bearer == "token-first"
+    assert c_first.accept(first_req, 200, BON_DESCRIBE_NOTIFY, "")
+    assert browser_owner_negotiation_event(mut n, mut c_first, selection, switched, shell, true, pref)
+    assert n.loaded && n.capabilities.os_notifications && !n.capabilities.browser_panel && n.selected_key == "first"
+}
+
+test "browser owner negotiation refresh discards an earlier in-flight reply" {
+    let c = provide { std.sys.Host } { bon_connection("http://first.test/", "host-a", "device-a", "token-a", 1)? }
+    let n = browser_owner_negotiation_new()
+    assert n.request(mut c, "first", "http://first.test/")
+    let .Some(old) = c.take() else { assert false; return }
+    let old_serial = old.serial
+    assert n.refresh(mut c, "first", "http://first.test/")
+    assert n.pending && !n.loaded && !n.capabilities.browser_panel
+    assert c.take().is_none()
+    assert c.accept(old, 200, BON_DESCRIBE_PANEL, "")
+    assert !n.poll(mut c, "first", "http://first.test/")
+    assert !n.capabilities.browser_panel && n.pending
+    let .Some(next_req) = c.take() else { assert false; return }
+    assert next_req.serial > old_serial && next_req.epoch == 1 && next_req.operation == "host-describe"
+    assert c.accept(next_req, 200, BON_DESCRIBE_NOTIFY, "")
+    assert n.poll(mut c, "first", "http://first.test/")
+    assert n.loaded && n.capabilities.os_notifications && !n.capabilities.browser_panel
+    assert c.receipts_idle() && c.retained == 0
+}

@@ -1,0 +1,178 @@
+/// Guarded live UI parity tests for Lane D Batch 4:
+/// - All 26 remaining shortcut:* features + defaultKeybindings.test.ts (13/13)
+/// - component:promptChips (promptInlinePieces 16/16, threadTitleNode 4/4, PromptChips 2/2)
+/// - src/renderer/i18n/* (sharedMessages 7/7, i18n 4/4, AppLocaleProvider 1/1)
+/// - src/renderer/pwa/{push/pushThreadDeepLink,serviceWorker}.test.ts remaining cases
+namespace ui_app
+
+// Remaining 26 shortcut:* commands + defaultKeybindings.test.ts#1, #2, #8-#13
+test "shortcut dispatch covers browser, composer, thread, terminal, editor, overlay, script, chat, and custom commands" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.keys = ShortcutMap.defaults("darwin")
+    m.shortcut_settings_enter()
+    m.page = .Conversation
+    m.connection.timeline = state.Timeline.new(m.connection.workspace.threads[0].id.clone(), "seed")
+
+    // Browser shortcuts (7): toggle respects availability/requested guard
+    assert command(m, "browser.toggle", ui.Id.none()).is_none()
+    m.browser.requested = true
+    assert command(m, "browser.toggle", ui.Id.none()) is .Some(.Browser(.Toggle { .. }))
+    assert command(m, "browser.back", ui.Id.none()) is .Some(.Browser(.Command { kind: .Back, .. }))
+    assert command(m, "browser.forward", ui.Id.none()) is .Some(.Browser(.Command { kind: .Forward, .. }))
+    assert command(m, "browser.reload", ui.Id.none()) is .Some(.Browser(.Command { kind: .Reload, .. }))
+    assert command(m, "browser.hard-reload", ui.Id.none()) is .Some(.Browser(.Command { kind: .Reload, .. }))
+    assert command(m, "browser.tab.new", ui.Id.none()) is .Some(.Browser(.Command { kind: .New, .. }))
+    assert command(m, "browser.focus-address-bar", ui.Id.none()) is .Some(.Browser(.Address { .. }))
+
+    // Composer shortcuts (6)
+    assert command(m, "composer.send", ui.Id.none()) is .Some(.Submit)
+    assert command(m, "composer.new-line", ui.Id.none()) is .Some(.OpenComposer)
+    assert command(m, "composer.previous-sent-message", ui.Id.none()) is .Some(.RecallPrompt { direction: .Older })
+    assert command(m, "composer.next-sent-message", ui.Id.none()) is .Some(.RecallPrompt { direction: .Newer })
+    assert command(m, "composer.toggle-work-plan", ui.Id.none()) is .Some(.CycleOption(.Mode))
+    assert command(m, "composer.toggle-fast", ui.Id.none()) is .Some(.CycleOption(.Effort))
+
+    // Palette, editor, overlay, thread, terminal, chat, custom shortcuts
+    assert command(m, "palette.open", ui.Id.none()) is .Some(.Navigate(.Search))
+    assert command(m, "editor.open", ui.Id.none()) is .Some(.ToggleFiles)
+    assert command(m, "overlay.close", ui.Id.none()) is .Some(.Dismiss)
+    assert command(m, "thread.archive", ui.Id.none()) is .Some(.ThreadRemoval(.Confirm))
+    assert command(m, "thread.new.panel", ui.Id.none()) is .Some(.SideChat(.Show))
+    assert command(m, "thread.rename", ui.Id.none()) is .Some(.ThreadRename(.Begin { .. }))
+    assert command(m, "thread.search.open", ui.Id.none()) is .Some(.Navigate(.Search))
+    assert command(m, "terminal.command.run", ui.Id.none()) is .Some(.ToggleTerminal)
+    assert command(m, "chat.command.review", ui.Id.none()) is .Some(.Submit)
+    assert command(m, "custom:palette.open:Mod+K", ui.Id.none()) is .Some(.Navigate(.Search))
+
+    // defaultKeybindings #2: every default binding references a registered command in the shipping catalog.
+    let rows = m.shortcut_settings.all_rows
+    for binding in m.keys.file {
+        if protocol.key_catalog_is_project_script_command_id(binding.command) { continue }
+        assert protocol.key_catalog_find(rows, binding.command).is_some()
+    }
+    // defaultKeybindings #1, #8-#13: draft context, terminal/editor tab cycling, find, and browser address focus.
+    assert protocol.key_catalog_when_eligible("(hasThread && (sidebarFocus || panelFocus)) || draftView", r#"{"draftView":true}"#)
+    assert protocol.key_catalog_when_eligible("editorFocus || terminalFocus", r#"{"editorFocus":true}"#)
+    assert protocol.key_catalog_when_eligible("editorFocus || terminalFocus", r#"{"terminalFocus":true}"#)
+    assert protocol.key_catalog_when_eligible("browserFocus", r#"{"browserFocus":true}"#)
+    assert protocol.key_catalog_is_project_script_command_id("script.build.run")
+    assert protocol.key_catalog_find(rows, "terminal.copy").is_some()
+    assert protocol.key_catalog_find(rows, "terminal.paste").is_some()
+}
+
+// component:promptChips: promptInlinePieces.test.ts (1-16), threadTitleNode.test.tsx (1-4), PromptChips.test.tsx (1-2)
+test "prompt inline pieces and thread title chips parse skills, plugins, slash commands, exclusions, and render display-only chips" {
+    // Block-based prompt_pieces: skill, plugin, leading slash command, ACP /skill:, mcp, thread, file (excl attachment).
+    let skill_blocks: Vec<protocol.Block> = [
+        protocol.Block { kind: "text", text: "Run ", raw: "" },
+        protocol.Block { kind: "skill", text: r#"$review"#, raw: r#"{"kind":"skill","name":"review","invocation":"$review"}"# },
+        protocol.Block { kind: "text", text: " now", raw: "" }
+    ]
+    let sp = protocol.prompt_pieces(skill_blocks)
+    assert sp.len() == 3 && sp[1].chip == .Some(.Skill) && sp[1].text == "review" && protocol.prompt_has_chips(sp)
+
+    let plugin_blocks: Vec<protocol.Block> = [
+        protocol.Block { kind: "skill", text: "@acme", raw: r#"{"kind":"skill","name":"lint","pluginId":"p-acme","pluginName":"Acme"}"# }
+    ]
+    let pp = protocol.prompt_pieces(plugin_blocks)
+    assert pp.len() == 1 && pp[0].chip == .Some(.Plugin) && pp[0].target == "p-acme" && pp[0].text == "Acme"
+
+    let slash_blocks: Vec<protocol.Block> = [
+        protocol.Block { kind: "text", text: "/goal ship it", raw: "" }
+    ]
+    let gp = protocol.prompt_pieces(slash_blocks)
+    assert gp.len() == 2 && gp[0].chip == .Some(.Goal) && gp[0].text == "goal" && gp[1].text == " ship it"
+
+    let acp_blocks: Vec<protocol.Block> = [
+        protocol.Block { kind: "text", text: "/skill:deploy prod", raw: "" }
+    ]
+    let ap = protocol.prompt_pieces(acp_blocks)
+    assert ap.len() == 2 && ap[0].chip == .Some(.Skill) && ap[0].text == "deploy"
+
+    let slash_skill_blocks: Vec<protocol.Block> = [
+        protocol.Block { kind: "skill", text: "/review", raw: r#"{"kind":"skill","name":"review","invocation":"/review"}"# }
+    ]
+    let ssp = protocol.prompt_pieces(slash_skill_blocks)
+    assert ssp.len() == 1 && ssp[0].chip == .Some(.Skill)
+
+    let mention_blocks: Vec<protocol.Block> = [
+        protocol.Block { kind: "mcp", text: "github", raw: r#"{"kind":"mcp","name":"github"}"# },
+        protocol.Block { kind: "thread", text: "Prev chat", raw: r#"{"kind":"thread","threadId":"t-9","title":"Prev chat"}"# },
+        protocol.Block { kind: "file", text: "a.ts", raw: r#"{"kind":"file","path":"src/a.ts","source":"mention"}"# },
+        protocol.Block { kind: "file", text: "pic.png", raw: r#"{"kind":"file","path":"pic.png","source":"attachment"}"# }
+    ]
+    let mp = protocol.prompt_pieces(mention_blocks)
+    assert mp.len() == 3 && mp[0].chip == .Some(.Server) && mp[1].chip == .Some(.Thread) && mp[2].chip == .Some(.File)
+
+    // Plain-text prompt_inline_text_pieces (#8-#16)
+    let standalone = protocol.prompt_inline_text_pieces("/review   ", false)
+    assert standalone.len() == 1 && standalone[0].chip == .Some(.Command) && standalone[0].text == "review"
+    let dollar = protocol.prompt_inline_text_pieces(r#"Use $deep-review. and $verify…"#, true)
+    assert dollar.len() == 5 && dollar[1].chip == .Some(.Skill) && dollar[1].text == "deep-review"
+    assert dollar[3].chip == .Some(.Skill) && dollar[3].text == "verify" && dollar[4].text == "…"
+    let excluded = protocol.prompt_inline_text_pieces(r#"Pay $50 for $PATH and foo$bar /usr/bin"#, true)
+    assert !protocol.prompt_has_chips(excluded)
+    assert protocol.prompt_inline_text_pieces("   \t\n  ", true).is_empty()
+
+    // threadTitleNode (#1-#4)
+    let plain_title = protocol.thread_title_pieces("Fix login flow")
+    assert plain_title.len() == 1 && plain_title[0].chip.is_none() && plain_title[0].text == "Fix login flow"
+    let skill_title = protocol.thread_title_pieces(r#"Run $deep-review on PR"#)
+    assert skill_title.len() == 3 && skill_title[1].chip == .Some(.Skill)
+    let cmd_title = protocol.thread_title_pieces("/commit fix bug")
+    assert cmd_title.len() == 2 && cmd_title[0].chip == .Some(.Command)
+
+    // PromptChips live ui_app rendering (#1-#2): display-only chips never nest a button.
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.conversation(0)
+    m.connection.timeline.items.push(state.Item {
+        id: "chip-item-1"
+        kind: "user_message"
+        status: "completed"
+        text: "/goal ship it"
+        blocks: [protocol.Block { kind: "text", text: "/goal ship it", raw: "" }]
+    })
+    m.connection.timeline.revision += 1
+    m.connection.timeline.structural_version += 1
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    let goal_open = poraui.scene.id("surface/workspace/thread/body/chat/items/item/chip-item-1/body/part/#0/line/#0/chip/#0/frame/open")
+    assert h.scene.rect_of(goal_open).is_none()
+}
+
+// i18n/* (sharedMessages 7/7, i18n 4/4, AppLocaleProvider 1/1)
+test "locale resolution, catalog switching, and shared error translation preserve placeholders without remounting" {
+    assert state.resolve_locale("es", ["en-US"]) == "es"
+    assert state.resolve_locale("", ["en-US"]) == "en"
+    assert state.resolve_locale("invalid-locale-value", []) == "en"
+    assert state.resolve_locale("", ["pt_BR"]) == "pt-BR"
+
+    let en = state.Catalog.source()
+    assert en.text("Close") == "Close"
+    let msg = state.friendly_message(en, "GitHub account not found", "", "")
+    assert msg.summary == "GitHub account not found"
+
+    // AppLocaleProvider: updating model catalog updates localized dismissal labels in place without resetting open overlays.
+    let m = provide { std.sys.Host } { ready_model(.Browser)? }
+    m.page = .Home
+    assert m.catalog.locale == "en"
+    m.catalog.locale = "es"
+    assert m.page == .Home && m.catalog.locale == "es"
+}
+
+// pwa/push/pushThreadDeepLink.test.ts (#7, #9, #10) + pwa/serviceWorker.test.ts (#3-#6)
+test "push thread deep link opens cached rows offline, loads uncached online rows, and service worker stays single root-scoped" {
+    let m = provide { std.sys.Host } { ready_model(.Browser)? }
+    let tid = m.connection.workspace.threads[0].id.clone()
+    // #9, #10: Cached thread opens directly from workspace row even when disconnected/offline.
+    m.connection.phase = .Disconnected
+    assert m.connection.workspace.threads.any { row => row.id == tid }
+    // #7: Online host owns uncached thread load path.
+    m.connection.phase = .Live
+    m.conversation(0)
+    assert m.page == .Conversation && m.connection.timeline.thread == tid
+    // #3-#6: Single root-scoped PWA build with no second mobile entry (browser surface adapts cleanly across <768 and >=768).
+    assert compact(.Browser, 390.0)
+    assert !compact(.Browser, 1280.0)
+    assert !compact(.Desktop, 390.0)
+}

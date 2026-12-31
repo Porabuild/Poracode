@@ -1,0 +1,144 @@
+namespace state
+
+/// A temporary commit or review-thread projection never replaces the
+/// complete PR patch. Its request is bound to the current detail load.
+pub struct ReviewFocus {
+    pub nav:protocol.PrActivityNav=protocol.PrActivityNav {}
+    pub patch:Patch=Patch {}
+    pub position:Option<poradiff.Position>=.None
+    priv unified:Option<u64>=.None
+    priv split:Option<u64>=.None
+    priv scrolled:bool=false
+    pub loading:bool=false
+    pub failed:bool=false
+    priv token:u64=0
+    priv version:u64=0
+    priv selection:u64=0
+    priv head:str=""
+}
+
+pub fn ReviewFocus.active(f:ReviewFocus)->bool {
+    !f.nav.commit.is_empty() || !f.nav.file.is_empty()
+}
+
+pub fn PullRequests.clear_review_focus(mut p:PullRequests,mut c:Connection) {
+    if !p.focus.active() && p.focus.token==0 {return}
+    pr_release_token(p,mut c,p.focus.token)
+    p.focus=ReviewFocus {}
+    p.revision+=1
+}
+
+priv fn focus_commit(mut p:PullRequests,mut c:Connection) {
+    let source=p.detail_source
+    let oid=p.focus.nav.commit
+    if !(source is .Some(found) && found.capabilities.commit_diffs) ||
+        !c.can_call("forgeGetPrCommitDiff") {p.focus.failed=true;return}
+    let .Ok(scope)=try protocol.scope_fields(source) else {p.focus.failed=true;return}
+    let payload="{\"projectLocation\":${p.detail_location},\"prNumber\":${p.detail_number}$scope,\"commit\":${std.json.encode(oid)}}"
+    let ticket:Option<u64>=try c.call("forgeGetPrCommitDiff",payload)
+    let .Some(token)=ticket else {p.focus.failed=true;return}
+    p.focus.token=token
+    p.focus.loading=true
+}
+
+priv fn focus_file(mut p:PullRequests) {
+    let doc=p.patch.doc
+    let .Some(index)=doc.sections.find_index {file=>file.name==p.focus.nav.file} else {
+        p.focus.failed=true
+        return
+    }
+    let .Ok(file)=try doc.section_file(index) else {p.focus.failed=true;return}
+    p.focus.patch=Patch {path:p.focus.nav.file.clone(),doc:move file,mode:p.patch.mode}
+    let .Some(line)=p.focus.nav.line else {return}
+    let pos=poradiff.Position {side:if p.focus.nav.side=="LEFT" {.Deletions} else {.Additions},line}
+    let focused=p.focus.patch.doc
+    p.focus.unified=focused.index_of(.Unified,pos)
+    p.focus.split=focused.index_of(.Split,pos)
+    if p.focus.unified.is_some() {p.focus.position=.Some(pos)}
+}
+
+/// Preserve several context lines above the selected side. Once the user
+/// has scrolled the viewport their chosen offset wins over the initial jump.
+pub fn ReviewFocus.top(f:ReviewFocus,layout:poradiff.Layout,pitch:f32)->f32 {
+    if f.scrolled {return f.patch.top}
+    let index=if layout==.Unified {f.unified} else {f.split}
+    (index??0u64).saturating_sub(3).to_f32()*pitch
+}
+
+priv fn focus_current(p:PullRequests,c:Connection,generation:u64)->bool {
+    p.tab==.Changes && p.focus.active() && generation==p.detail_generation &&
+        p.focus.version==generation && p.focus.selection==p.selection &&
+        p.focus.head==p.detail_head && review_current(p,c)
+}
+
+/// Accept a wheel gesture only while the matching detail is still open.
+pub fn PullRequests.scroll_focus(mut p:PullRequests,c:Connection,generation:u64,selection:u64,top:f32,column:u64) {
+    if !focus_current(p,c,generation) || selection!=p.revision || p.focus.failed ||
+        p.focus.loading || !top.is_finite() || top<0.0 {return}
+    p.focus.scrolled=true
+    p.focus.patch.top=top
+    p.focus.patch.column=std.num.min(1000000u64,column)
+}
+
+/// Retry reads from the active owner only, preserving the complete patch.
+pub fn PullRequests.retry_review_focus(mut p:PullRequests,mut c:Connection,generation:u64) {
+    if !focus_current(p,c,generation) || !p.focus.failed || p.focus.loading {return}
+    p.focus.failed=false
+    if !p.focus.nav.commit.is_empty() {focus_commit(mut p,mut c)} else {focus_file(mut p)}
+    p.revision+=1
+}
+
+/// Navigate directly from an activity-feed review thread into Changes focused on
+/// its file, line and side.
+pub fn PullRequests.focus_thread_line(mut p:PullRequests,mut c:Connection,path:str,line:u64,side:str) {
+    p.clear_review_focus(mut c)
+    p.close_menus()
+    p.tab=.Changes
+    let target=protocol.PrActivityNav {
+        tab:"changes", file:path.clone(), line:if line>0 {.Some(line)} else {.None}, side:side.clone()
+    }
+    p.focus=ReviewFocus {nav:move target,version:p.detail_generation,selection:p.selection,head:p.detail_head.clone()}
+    if !p.focus.nav.file.is_empty() {focus_file(mut p)}
+    p.revision+=1
+}
+
+/// Timeline actions carry the identity of their projection. Late clicks
+/// cannot request a different commit after a selection or filter change.
+pub fn PullRequests.visit_event(mut p:PullRequests,mut c:Connection,list:ReviewEventList,
+    revision:u64,index:u64)->bool {
+    if revision!=list.revision || index>=list.rows.len() || p.tab!=.Timeline ||
+        list.selection!=p.selection || list.generation!=p.detail_generation || !review_current(p,c) {return false}
+    let item=list.rows[index]
+    if item.label.is_empty() {return false}
+    let target=item.nav.clone()
+    p.clear_review_focus(mut c)
+    p.close_menus()
+    p.tab=if target.tab=="changes" {.Changes} else {.Summary}
+    p.focus=ReviewFocus {nav:move target,version:p.detail_generation,selection:p.selection,head:p.detail_head.clone()}
+    if !p.focus.nav.commit.is_empty() {focus_commit(mut p,mut c)}
+    else if !p.focus.nav.file.is_empty() {focus_file(mut p)}
+    p.revision+=1
+    true
+}
+
+priv fn update_review_focus(mut p:PullRequests,mut c:Connection) {
+    if !p.focus.active() {return}
+    if p.focus.version!=p.detail_generation || p.focus.selection!=p.selection ||
+        !review_current(p,c) || p.focus.head!=p.detail_head {
+        p.clear_review_focus(mut c)
+        return
+    }
+    if p.focus.token==0 {return}
+    let .Some(result)=c.receipt(p.focus.token) else {return}
+    p.focus.token=0
+    p.focus.loading=false
+    p.focus.failed=true
+    p.revision+=1
+    if !result.ok() {return}
+    let decoded:Option<protocol.DiffResult>=try protocol.decode_diff(result.data)
+    let .Some(values)=decoded else {return}
+    let .Ok(patch)=try Patch.parse("",false,move values.diff) else {return}
+    p.focus.patch=move patch
+    p.focus.patch.mode=p.patch.mode
+    p.focus.failed=false
+}

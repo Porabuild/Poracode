@@ -1,0 +1,297 @@
+/// Live Git Review sidebar PR section state and actions: wires PR creation,
+/// branch PR panel actions, stack inspection/restack/merge-stack, PR watch
+/// automation controls, agent sync, watch status store, and status/checks
+/// hover popovers into `ui_app`.
+namespace ui_app
+
+pub enum PrSidebarAction {
+    OpenCreate
+    CloseCreate
+    CreateTitle { value: str }
+    CreateBody { value: str }
+    CreateTarget { value: str }
+    GenerateSummary
+    SubmitCreate { draft: bool }
+    ToggleWatchPopover
+    CloseWatchPopover
+    SetWatchMode { mode: str }
+    RearmWatch
+    Restack
+    MergeStack { method: str }
+    LinkStack
+    StatusHoverEnter
+    StatusHoverLeave
+    StatusHoverContentEnter
+    StatusToggleClick
+    ChecksHoverEnter
+    ChecksHoverLeave
+    ChecksHoverContentEnter
+    ChecksToggleClick
+    OpenPrInOverlay
+    SyncWatchAgents
+}
+
+pub struct PrSidebarUi {
+    pub create: state.PrFlowCreateState = state.PrFlowCreateState.new()
+    pub panel_req: state.PrFlowPanelDetailsRequest = state.PrFlowPanelDetailsRequest {}
+    pub stack: state.PrFlowPanelStack = state.PrFlowPanelStack {}
+    pub stack_actions: state.PrFlowStackActions = state.PrFlowStackActions {}
+    pub watch: state.PrFlowWatchState = state.PrFlowWatchState.new()
+    pub agent_sync: state.PrFlowWatchAgentSyncState = state.PrFlowWatchAgentSyncState {}
+    pub sync_store: state.PrFlowWatchSyncStore = state.PrFlowWatchSyncStore {}
+    pub status_hover: state.PrFlowHover = state.PrFlowHover.new()
+    pub checks_hover: state.PrFlowHover = state.PrFlowHover.new()
+    pub pr: Option<protocol.PrData> = .None
+    pub details: Option<protocol.Details> = .None
+    pub source: Option<protocol.Source> = .None
+    pub cache_key: str = ""
+    pub action_phase: str = ""
+    pub bypass: bool = false
+    pub pr_loading: bool = false
+    pub configured_key: str = ""
+}
+
+pub fn pr_sidebar_ui_new() -> PrSidebarUi { PrSidebarUi {} }
+
+pub fn PrSidebarUi.has_work(sb: PrSidebarUi) -> bool {
+    sb.create.open || sb.create.pr_loading || sb.create.is_generating_pr ||
+        sb.stack_actions.busy ||
+        sb.watch.busy || sb.watch.popover_open || sb.watch.pr_number > 0 ||
+        sb.status_hover.is_open() || sb.checks_hover.is_open() ||
+        sb.pr.is_some()
+}
+
+pub fn Model.pr_sidebar_reset(mut s: Model) {
+    let pf = s.pr_flow.view_of_mut()
+    let sb = pf[0].sidebar.view_of_mut()
+    sb[0].create.close(mut s.connection)
+    sb[0].stack.close(mut s.connection)
+    sb[0].stack_actions.close(mut s.connection)
+    sb[0].watch.close(mut s.connection)
+    sb[0].agent_sync.close(mut s.connection)
+    sb[0].status_hover.cleanup()
+    sb[0].checks_hover.cleanup()
+    sb[0] = pr_sidebar_ui_new()
+}
+
+priv fn pr_sidebar_watch_context(s: Model) -> state.PrFlowWatchResolutionContext {
+    let settings_cursor = std.json.Cursor.new(s.connection.settings)
+    let settings = protocol.PrFlowWatchSettings {
+        provider: settings_cursor.str_or("prWatchProvider", "") ?? ""
+        model: settings_cursor.str_or("prWatchModel", "") ?? ""
+        effort: settings_cursor.str_or("prWatchEffort", "") ?? ""
+        selection_json: protocol.field_json(settings_cursor, "prWatchSelection") ?? ""
+    }
+    let agents: Vec<protocol.PrFlowWatchAgent> = []
+    for p in s.connection.providers {
+        if protocol.pr_flow_watch_agent_from_raw(p.raw) is .Some(agent) {
+            agents.push(move agent)
+        }
+    }
+    state.PrFlowWatchResolutionContext {
+        location_kind: "posix", distro: "", windows_agents: agents, wsl_agents: [], settings
+    }
+}
+
+pub fn Model.pr_sidebar_sync_branch_pr(mut s: Model, project_id: str, location: str,
+    branch: str, pr: Option<protocol.PrData>, details: Option<protocol.Details>,
+    source: Option<protocol.Source>) {
+    let now_ms = pr_flow_now_ms(s).to_u64()
+    let key = state.pr_flow_branch_pr_key(project_id)
+    let pr_num = if pr is .Some(item) { item.number } else { 0u64 }
+    let head_sha: Option<str> = if pr is .Some(item) && !item.head_sha.is_empty() { .Some(item.head_sha.clone()) } else { .None }
+    let base_branch: Option<str> = if pr is .Some(item) && !item.base_branch.is_empty() { .Some(item.base_branch.clone()) } else { .None }
+    let has_details = details.is_some()
+    let pr_state = if pr is .Some(item) { item.state.clone() } else { "" }
+    let pf = s.pr_flow.view_of_mut()
+    let sb = pf[0].sidebar.view_of_mut()
+    sb[0].cache_key = key.clone()
+    sb[0].pr = pr.clone()
+    sb[0].details = details.clone()
+    sb[0].source = source.clone()
+    sb[0].sync_store.set_status(project_id, branch)
+    if pr is .Some(item) { sb[0].sync_store.set_pr_data(key, item) }
+    if details is .Some(det) { sb[0].sync_store.set_details(key, det) }
+    let _ = sb[0].panel_req.sync(key, state.PrFlowPanelDetailsFlags {
+        has_details, has_refresh: true, is_refreshing: sb[0].pr_loading
+    }, pr_state)
+    let stack_input = state.PrFlowStackInput {
+        enabled: pr_num > 0, cache_key: key.clone()
+        pr_number: if pr_num > 0 { .Some(pr_num) } else { .None }
+        head_sha, base_branch, source: source.clone(), location: location.clone(), refresh_key: ""
+    }
+    let _ = sb[0].stack.sync(mut s.connection, stack_input)
+    if pr_num > 0 && sb[0].configured_key != "$key#$pr_num" {
+        sb[0].configured_key = "$key#$pr_num"
+        let auto_fix: Option<bool> = if source is .Some(src) { .Some(src.capabilities.auto_fix) } else { .None }
+        let auto_merge: Option<bool> = if source is .Some(src) { .Some(src.capabilities.auto_merge) } else { .None }
+        sb[0].watch.open(mut s.connection, project_id, pr_num, branch, source, s.git.repo.worktree,
+            .None, auto_fix, auto_merge, now_ms)
+    }
+}
+
+pub fn Model.pr_sidebar_apply_watch_event(mut s: Model, event: state.PrFlowWatchStatusEvent) {
+    let pf = s.pr_flow.view_of_mut()
+    let sb = pf[0].sidebar.view_of_mut()
+    sb[0].sync_store.apply(event)
+}
+
+pub fn Model.pr_sidebar_update(mut s: Model, now_ms: i64) {
+    let now_u64 = if now_ms > 0 { now_ms.to_u64() } else { 0u64 }
+    let pf = s.pr_flow.view_of_mut()
+    let sb = pf[0].sidebar.view_of_mut()
+    if !sb[0].has_work() && !s.git.visible { return }
+    sb[0].status_hover.tick(now_u64)
+    sb[0].checks_hover.tick(now_u64)
+    if sb[0].create.open || sb[0].create.pr_loading || sb[0].create.is_generating_pr {
+        sb[0].create.update(mut s.connection)
+        if sb[0].create.created is .Some(created) {
+            sb[0].pr = .Some(created.clone())
+        }
+        if sb[0].create.close_requested {
+            sb[0].create.close(mut s.connection)
+        }
+    }
+    sb[0].stack.update(mut s.connection)
+    sb[0].stack_actions.update(mut s.connection)
+    if sb[0].watch.pr_number > 0 {
+        sb[0].watch.update(mut s.connection)
+        sb[0].watch.tick(mut s.connection, now_u64)
+    }
+    sb[0].agent_sync.update(mut s.connection)
+    sb[0].agent_sync.tick(mut s.connection, now_u64)
+}
+
+pub fn Model.pr_sidebar_action(mut s: Model, event: PrSidebarAction) {
+    let now_u64 = if pr_flow_now_ms(s) > 0 { pr_flow_now_ms(s).to_u64() } else { 0u64 }
+    match event {
+        .OpenCreate => {
+            let project_id = s.git.repo.project.clone()
+            let location = s.git.repo.location.clone()
+            let branch = s.git.repo.snapshot.status.branch.clone()
+            let default_target = if !s.git.repo.snapshot.branches.is_empty() {
+                s.git.repo.snapshot.branches[0].name.clone()
+            } else { "main" }
+            let can_gen = s.connection.commit_agent().is_some()
+            let source = s.pr_flow.view().sidebar.view().source.clone()
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            sb[0].create.open(mut s.connection, project_id, location, source, branch, default_target, "", can_gen)
+        }
+        .CloseCreate => {
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            sb[0].create.close(mut s.connection)
+        }
+        .CreateTitle { value } => {
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            sb[0].create.set_title(value)
+        }
+        .CreateBody { value } => {
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            sb[0].create.set_body(value)
+        }
+        .CreateTarget { value } => {
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            sb[0].create.set_target_branch(if value.is_empty() { .None } else { .Some(value.clone()) })
+        }
+        .GenerateSummary => {
+            let kind = if s.connection.commit_agent() is .Some(idx) {
+                s.connection.providers[idx].kind.clone()
+            } else { "" }
+            let locale = s.catalog.locale.clone()
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            let _ = sb[0].create.generate_summary(mut s.connection, kind, "", locale)
+        }
+        .SubmitCreate { draft } => {
+            let kind = if s.connection.commit_agent() is .Some(idx) {
+                s.connection.providers[idx].kind.clone()
+            } else { "" }
+            let locale = s.catalog.locale.clone()
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            let _ = sb[0].create.submit(mut s.connection, draft, kind, "", locale)
+        }
+        .ToggleWatchPopover => {
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            sb[0].watch.toggle_popover()
+        }
+        .CloseWatchPopover => {
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            sb[0].watch.close_popover()
+        }
+        .SetWatchMode { mode } => {
+            let ctx = pr_sidebar_watch_context(s)
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            let _ = sb[0].watch.set_mode(mut s.connection, mode, ctx)
+        }
+        .RearmWatch => {
+            let ctx = pr_sidebar_watch_context(s)
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            let _ = sb[0].watch.rearm(mut s.connection, ctx)
+        }
+        .Restack => {
+            let location = s.git.repo.location.clone()
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            if sb[0].pr is .Some(pr) && sb[0].stack.current_stack() is .Some(stack) {
+                let src = sb[0].source.clone()
+                let pins = protocol.pr_flow_stack_restack_pins(stack)
+                let _ = sb[0].stack_actions.request_restack(mut s.connection, src, location, pr.number, pins, stack.base)
+            }
+        }
+        .MergeStack { method } => {
+            let location = s.git.repo.location.clone()
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            if sb[0].pr is .Some(pr) && sb[0].stack.current_stack() is .Some(stack) {
+                let src = sb[0].source.clone()
+                let scope = protocol.pr_flow_compute_stack_merge_scope(stack, pr.number)
+                let _ = sb[0].stack_actions.request_merge_stack(mut s.connection, src, location, pr.number, scope.expected, method, .None)
+            }
+        }
+        .LinkStack => {
+            let location = s.git.repo.location.clone()
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            if sb[0].pr is .Some(pr) {
+                let src = sb[0].source.clone()
+                let _ = sb[0].stack_actions.request_link_stack(mut s.connection, src, location, pr.number)
+            }
+        }
+        .StatusHoverEnter => { let pf = s.pr_flow.view_of_mut(); let sb = pf[0].sidebar.view_of_mut(); sb[0].status_hover.enter_trigger(now_u64) }
+        .StatusHoverLeave => { let pf = s.pr_flow.view_of_mut(); let sb = pf[0].sidebar.view_of_mut(); sb[0].status_hover.leave_trigger(now_u64) }
+        .StatusHoverContentEnter => { let pf = s.pr_flow.view_of_mut(); let sb = pf[0].sidebar.view_of_mut(); sb[0].status_hover.enter_content(now_u64) }
+        .StatusToggleClick => { let pf = s.pr_flow.view_of_mut(); let sb = pf[0].sidebar.view_of_mut(); sb[0].status_hover.toggle_by_click(now_u64) }
+        .ChecksHoverEnter => { let pf = s.pr_flow.view_of_mut(); let sb = pf[0].sidebar.view_of_mut(); sb[0].checks_hover.enter_trigger(now_u64) }
+        .ChecksHoverLeave => { let pf = s.pr_flow.view_of_mut(); let sb = pf[0].sidebar.view_of_mut(); sb[0].checks_hover.leave_trigger(now_u64) }
+        .ChecksHoverContentEnter => { let pf = s.pr_flow.view_of_mut(); let sb = pf[0].sidebar.view_of_mut(); sb[0].checks_hover.enter_content(now_u64) }
+        .ChecksToggleClick => { let pf = s.pr_flow.view_of_mut(); let sb = pf[0].sidebar.view_of_mut(); sb[0].checks_hover.toggle_by_click(now_u64) }
+        .OpenPrInOverlay => s.open_pullreq()
+        .SyncWatchAgents => {
+            let ctx = pr_sidebar_watch_context(s)
+            let projects: Vec<state.PrFlowAgentSyncProject> = []
+            for p in s.connection.workspace.projects {
+                if p.id != "__lightcode_home__" && !p.location.is_empty() {
+                    projects.push(state.PrFlowAgentSyncProject {
+                        project_id: p.id.clone(), location_kind: "posix", distro: ""
+                        windows_agents: ctx.windows_agents.clone()
+                    })
+                }
+            }
+            let pf = s.pr_flow.view_of_mut()
+            let sb = pf[0].sidebar.view_of_mut()
+            sb[0].agent_sync.configure(mut s.connection, state.PrFlowAgentSyncFlags {
+                enabled: true, hydrated: true
+            }, projects, ctx.settings, now_u64)
+        }
+    }
+}

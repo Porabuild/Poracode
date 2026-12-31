@@ -1,0 +1,49 @@
+namespace protocol
+
+test "checkpoint-turn-sequences: pair every finalize result with its exact base across captures and list" {
+    let text = provide { std.sys.Host } { fixture("checkpoint-turn-sequences")? }
+    let data = std.json.Cursor.new(text)
+    let create = data.field("captures")?
+    let ids: Vec<str> = []
+    while create.next_elem()? is .Some(pair) {
+        let capture = checkpoint_query("createFileCheckpoint", pair.field("request")?)?
+        let actual = checkpoint(pair.field("result")?.field("checkpoint")?, false)?
+        assert actual.id == capture.item && actual.thread == capture.thread
+        assert capture.project.kind == "posix" && capture.project.path == "/srv/fixture"
+        ids.push(actual.id.clone())
+    }
+    assert ids.len() == 2
+    let finish = data.field("turns")?
+    let turns: Vec<str> = []
+    while finish.next_elem()? is .Some(pair) {
+        let request = checkpoint_query("finalizeFileCheckpoint", pair.field("request")?)?
+        let actual = checkpoint(pair.field("result")?.field("checkpoint")?, true)?
+        assert actual.id == request.item && actual.thread == request.thread && actual.base == request.base
+        assert ids.contains(actual.base)
+        turns.push(actual.id.clone())
+    }
+    let query = checkpoint_query("listFileCheckpoints", data.field("listRequest")?)?
+    let result = checkpoints(data.field("listResult")?, query.thread)?
+    assert result.captures.len() == 2 && result.turns.len() == 2
+    for i in 0..2u64 {
+        assert turns[i] == result.turns[i].id && ids[i] == result.captures[i].id
+        assert result.turns[i].base_ref == result.captures[i].ref
+    }
+    assert result.turns[1].changes[0].old == "src/new.ts"
+    let wrong: Option<Checkpoints> = try checkpoints(data.field("listResult")?, "elsewhere")
+    assert wrong.is_none()
+}
+
+test "all rich transcript fixtures are plain standalone JSON under 500 lines and round trip" {
+    for name in [
+        "attachment-boundaries", "checkpoint-turn-sequences", "rich-content-blocks", "rich-image-markers",
+        "rich-inline-visuals", "rich-mcp-apps", "rich-persisted-transcript", "rich-request-events",
+        "rich-stream-cases", "terminal-cursor-sequence", "thread-pending-steer-envelope"
+    ] {
+        let text = provide { std.sys.Host } { fixture(name)? }
+        assert !(text.len() >= 3 && text.byte(0) == 239 && text.byte(1) == 187 && text.byte(2) == 191)
+        assert text.split("\n").len() < 500
+        let serialized = std.json.Value.parse(text)?.encode()
+        assert std.json.Value.parse(serialized)?.encode() == serialized
+    }
+}

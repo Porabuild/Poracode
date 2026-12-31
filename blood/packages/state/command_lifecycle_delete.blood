@@ -1,0 +1,370 @@
+namespace state
+
+priv fn cl_delete_thread_only(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_id: str,
+    now: str,
+) -> bool {
+    let .Some(row) = cl_lookup(c, thread_id) else { return false }
+    if cl_is_remote(s,row) {
+        let reason = cl_host_command_reason(c, s, row)
+        if !reason.is_empty() {
+            cl_error_effect(mut s, thread_id, reason)
+            return false
+        }
+        let remote_server = handoff_outcome_thread_remote_server_id(row)
+        let remote_id = handoff_outcome_thread_remote_id(row)
+        let visual_host = command_lifecycle_visual_host(s, remote_server)
+        let visual_host_id = ""
+        let visual_thread_id = ""
+        let forget_visual = false
+        if visual_host is .Some(host) {
+            visual_host_id = host
+            visual_thread_id = if remote_id.is_empty() { thread_id.clone() } else { remote_id.clone() }
+            forget_visual = true
+        }
+        let old_view = s.view.clone()
+        let old_layout = s.pane_layout.clone()
+        let base_raw = row.raw.clone()
+        let fields: Vec<str> = ["archived", "archivedAt", "updatedAt"]
+        let revision = cl_register_fields(mut s, thread_id, base_raw, fields)
+        cl_apply_archive_row(mut c, thread_id, now)
+        cl_view_remove_thread(mut s, thread_id)
+        let job = CommandLifecycleJob {
+            id: s.next_id,
+            kind: "delete",
+            thread_id: thread_id.clone(),
+            host_thread_id: handoff_outcome_thread_host_id(row),
+            revision,
+            fields: fields.clone(),
+            old_view,
+            painted_view: s.view.clone(),
+            old_pane_layout: old_layout,
+            restore_view: true,
+            close_window: true,
+            now: now.clone(),
+            visual_host: visual_host_id,
+            visual_thread: visual_thread_id,
+            forget_visual: forget_visual,
+        }
+        let token = cl_request_thread_command(
+            mut c, job.host_thread_id.clone(), catalog_walk_thread_delete_body(),
+        )
+        let .Some(value) = token else {
+            s.next_id += 1
+            cl_fail_job(mut c, mut s, job, "request-rejected")
+            return false
+        }
+        s.next_id += 1
+        let accepted = job
+        accepted.token = value
+        accepted.owner = .Some(CatalogAuthority.capture(c))
+        s.jobs.push(accepted)
+        s.revision += 1
+        return true
+    }
+    let _ = cl_remove_row(mut c, thread_id)
+    cl_view_remove_thread(mut s, thread_id)
+    cl_push_effect(mut s, CommandLifecycleEffect {
+        kind: "close-thread-window",
+        thread: thread_id.clone(),
+        return_to_main: false,
+    })
+    cl_push_effect(mut s, CommandLifecycleEffect {
+        kind: "close-thread",
+        thread: thread_id.clone(),
+    })
+    s.provisioning.retain { id => id != thread_id }
+    s.launch_created.retain { id => id != thread_id }
+    s.launch_uncertain.retain { id => id != thread_id }
+    s.pending_launches.retain { id => id != thread_id }
+    s.revision += 1
+    true
+}
+
+priv fn cl_basename(path: str) -> str {
+    if path.is_empty() { return "" }
+    let end = path.len()
+    let start = 0u64
+    let i = end
+    while i > 0 {
+        let b = path.byte(i - 1)
+        if b == 47u8 || b == 92u8 {
+            start = i
+            break
+        }
+        i -= 1
+    }
+    if start >= end { return path.clone() }
+    path[start..end].clone()
+}
+
+pub fn command_lifecycle_delete_worktree_group(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    project_id: str,
+    worktree_path: str,
+    thread_ids: Vec<str>,
+    now: str,
+) -> bool {
+    if project_id.is_empty() || worktree_path.is_empty() || thread_ids.is_empty() { return false }
+    let project_row: Option<Project> = .None
+    for project in c.workspace.projects {
+        if project.id == project_id { project_row = .Some(project.clone()); break }
+    }
+    let .Some(project) = project_row else {
+        let ok = false
+        for thread_id in thread_ids.clone() {
+            if cl_delete_thread_only(mut c, mut s, thread_id, now) { ok = true }
+        }
+        return ok
+    }
+    let remote_server = cl_raw_string(project.raw, "remoteServerId", "")
+    if remote_server.is_empty() {
+        remote_server = protocol.parse_location_remote(project.location)
+    }
+    if remote_server.is_empty() {
+        for thread_id in thread_ids.clone() {
+            let .Some(row) = cl_lookup(c, thread_id) else { continue }
+            let row_server = handoff_outcome_thread_remote_server_id(row)
+            if !row_server.is_empty() { remote_server = row_server; break }
+        }
+    }
+    if s.attached.is_some() && (!s.current(c) || !remote_server.is_empty()) {return false}
+    let remote = s.attached.is_some() || !remote_server.is_empty()
+    let host_project_id = if remote {
+        let raw_remote_id = cl_raw_string(project.raw, "remoteId", "")
+        if raw_remote_id.is_empty() { project.id.clone() } else { raw_remote_id }
+    } else {
+        project.id.clone()
+    }
+    let host_thread_ids: Vec<str> = []
+    for thread_id in thread_ids.clone() {
+        let .Some(row) = cl_lookup(c, thread_id) else {
+            host_thread_ids.push(thread_id.clone())
+            continue
+        }
+        if remote && !cl_host_command_reason(c,s,row).is_empty() {
+            cl_error_effect(mut s, thread_id, "host-mismatch")
+            return false
+        }
+        host_thread_ids.push(handoff_outcome_thread_host_id(row))
+    }
+    let action_id = s.next_id
+    s.next_id += 1
+    let action = CommandLifecycleGroupAction {
+        id: action_id,
+        project_id: project_id.clone(),
+        host_project_id: host_project_id.clone(),
+        worktree_path: worktree_path.clone(),
+        thread_ids: thread_ids.clone(),
+        host_key: s.host_key.clone(),
+        host_thread_id: host_thread_ids[0].clone(),
+        remote,
+        has_threads_changed: true,
+        active: true,
+    }
+    if !remote {
+        s.group_actions.push(action.clone())
+        cl_push_effect(mut s, CommandLifecycleEffect {
+            kind: "worktree-group-delete-local",
+            thread: thread_ids[0].clone(),
+            project: project_id.clone(),
+            worktree: worktree_path.clone(),
+            thread_ids: thread_ids.clone(),
+        })
+        s.revision += 1
+        return true
+    }
+    let first_row = cl_lookup(c, thread_ids[0].clone())
+    let .Some(row) = first_row else {
+        cl_error_effect(mut s, thread_ids[0].clone(), "missing-thread")
+        return false
+    }
+    let reason = cl_host_command_reason(c, s, row)
+    if !reason.is_empty() {
+        cl_error_effect(mut s, thread_ids[0].clone(), reason)
+        return false
+    }
+    let command = archive_worktree_command(
+        host_project_id, worktree_path, host_thread_ids,
+    )
+    let .Some(wire) = command else {
+        cl_error_effect(mut s, thread_ids[0].clone(), "invalid-worktree")
+        return false
+    }
+    let confirmed = std.mem.replace(mut s.confirmed_work, "")
+    if !confirmed.is_empty() {
+        wire.body = "${wire.body[0..wire.body.len() - 1]},\"confirmedRepositoryWork\":$confirmed}"
+    }
+    let job_id = s.next_id
+    let job = CommandLifecycleJob {
+        id: job_id,
+        kind: "delete-worktree-group",
+        thread_id: thread_ids[0].clone(),
+        host_thread_id: host_thread_ids[0].clone(),
+        project_id: project_id.clone(),
+        host_project_id: host_project_id.clone(),
+        worktree_path: worktree_path.clone(),
+        affected: thread_ids.clone(),
+        group_action_id: action_id,
+        body: wire.body.clone(),
+    }
+    let token = cl_request_thread_command(mut c, job.host_thread_id, wire.body)
+    let .Some(value) = token else {
+        s.next_id += 1
+        cl_error_effect(mut s, thread_ids[0].clone(), "request-rejected")
+        return false
+    }
+    s.next_id += 1
+    let accepted = job
+    accepted.token = value
+    accepted.owner = .Some(CatalogAuthority.capture(c))
+    s.jobs.push(accepted)
+    action.job_id = job_id
+    s.group_actions.push(action.clone())
+    s.revision += 1
+    true
+}
+
+pub fn command_lifecycle_delete_thread(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_id: str,
+    worktree_path: str,
+    project_id: str,
+    now: str,
+) -> bool {
+    if cl_lookup(c, thread_id).is_none() { return false }
+    let persisted_provisioning =
+        s.launch_created.contains(thread_id.clone()) ||
+        s.launch_uncertain.contains(thread_id.clone())
+    if s.provisioning.contains(thread_id.clone()) && !persisted_provisioning {
+        let _ = cl_remove_row(mut c, thread_id)
+        cl_view_remove_thread(mut s, thread_id)
+        s.provisioning.retain { id => id != thread_id }
+        s.revision += 1
+        return true
+    }
+    if !worktree_path.is_empty() &&
+        command_lifecycle_owns_worktree_alone(c, thread_id, worktree_path) {
+        let project_exists = for project in c.workspace.projects {
+            if project.id == project_id { break true }
+        } else { false }
+        if project_exists {
+            return command_lifecycle_delete_worktree_group(
+                mut c, mut s, project_id, worktree_path, [thread_id.clone()], now,
+            )
+        }
+    }
+    cl_delete_thread_only(mut c, mut s, thread_id, now)
+}
+
+pub fn command_lifecycle_delete_threads_and_owned_worktrees(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_ids: Vec<str>,
+    now: str,
+) -> bool {
+    let unique: Vec<str> = []
+    for id in thread_ids {
+        if !id.is_empty() && !unique.contains(id.clone()) { unique.push(id.clone()) }
+    }
+    if unique.is_empty() { return false }
+    let eligible: Vec<str> = []
+    for id in unique.clone() {
+        if cl_lookup(c, id).is_none() {
+            eligible.push(id.clone())
+            continue
+        }
+        let persisted_provisioning = s.launch_created.contains(id.clone()) ||
+            s.launch_uncertain.contains(id.clone())
+        if s.provisioning.contains(id.clone()) && !persisted_provisioning {
+            let _ = cl_remove_row(mut c, id)
+            cl_view_remove_thread(mut s, id)
+            s.provisioning.retain { item => item != id }
+            s.revision += 1
+            continue
+        }
+        eligible.push(id.clone())
+    }
+    if eligible.is_empty() { return true }
+    let groups = command_lifecycle_collect_owned_worktrees(c, eligible)
+    let handled: Vec<str> = []
+    for group in groups {
+        for id in group.thread_ids.clone() { handled.push(id.clone()) }
+        let _ = command_lifecycle_delete_worktree_group(
+            mut c, mut s, group.project_id, group.worktree_path,
+            group.thread_ids, now,
+        )
+    }
+    for id in eligible {
+        if handled.contains(id.clone()) { continue }
+        let _ = command_lifecycle_delete_thread(mut c, mut s, id, "", "", now)
+    }
+    true
+}
+
+pub fn command_lifecycle_request_delete_thread(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_id: str,
+    worktree_path: str,
+    project_id: str,
+    anchor_x: i64,
+    anchor_y: i64,
+    has_anchor: bool,
+    now: str,
+) -> bool {
+    if command_lifecycle_should_confirm_delete(s.delete_pref) {
+        let thread_opt = cl_lookup(c, thread_id)
+        let owns = !worktree_path.is_empty() && !project_id.is_empty() &&
+            command_lifecycle_owns_worktree_alone(c, thread_id, worktree_path)
+        let branch = ""
+        if owns {
+            match thread_opt {
+                .Some(thread) => {
+                    branch = cl_raw_string(thread.raw, "worktreeBranch", "")
+                }
+                .None => {}
+            }
+            if branch.is_empty() { branch = cl_basename(worktree_path) }
+        }
+        let dialog = CommandLifecycleDeleteDialog {
+            kind: "single-thread",
+            thread_id: thread_id.clone(),
+            project_id: project_id.clone(),
+            worktree_path: if owns { .Some(worktree_path.clone()) } else { .None },
+            worktree_branch: if owns { .Some(branch.clone()) } else { .None },
+            anchor_x,
+            anchor_y,
+            has_anchor,
+        }
+        s.dialog = .Some(dialog)
+        s.revision += 1
+        return true
+    }
+    s.dialog = .None
+    command_lifecycle_delete_thread(
+        mut c, mut s, thread_id, worktree_path, project_id, now,
+    )
+}
+
+pub fn command_lifecycle_unload_stored_thread(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_id: str,
+    close_thread_pane: bool,
+    keep_side_panels: bool,
+) -> bool {
+    cl_unload_stored_internal(mut c, mut s, thread_id, close_thread_pane, keep_side_panels)
+}
+
+pub fn command_lifecycle_unload_thread(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_id: str,
+) -> bool {
+    cl_unload_stored_internal(mut c, mut s, thread_id, true, false)
+}

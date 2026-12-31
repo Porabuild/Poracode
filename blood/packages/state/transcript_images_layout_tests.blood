@@ -1,0 +1,87 @@
+namespace state
+
+test "derives the box the loaded image will settle on" {
+    let slot = transcript_images_reserve_inline_slot(.Some(369), .Some(800))
+    let .Some(value) = slot else {
+        assert false
+        return
+    }
+    assert value.width == "min(369px, calc(min(18rem,40vh) * 369 / 800))"
+    assert value.aspect_ratio == "369 / 800"
+    assert value.height == "auto"
+}
+
+test "uses no percentage term, which would collapse the box to 0x0" {
+    let slot = transcript_images_reserve_inline_slot(.Some(369), .Some(800))
+    let .Some(value) = slot else {
+        assert false
+        return
+    }
+    assert !value.width.contains("100%")
+}
+
+test "undefined, undefined" {
+    assert transcript_images_reserve_inline_slot(.None, .None).is_none()
+}
+
+test "369, undefined" {
+    assert transcript_images_reserve_inline_slot(.Some(369), .None).is_none()
+}
+
+test "0, 800" {
+    assert transcript_images_reserve_inline_slot(.Some(0), .Some(800)).is_none()
+}
+
+test "-1, 800" {
+    assert transcript_images_reserve_inline_slot(.Some(-1i64), .Some(800)).is_none()
+}
+
+test "keeps the height cap as a statically discoverable Tailwind utility" {
+    assert TRANSCRIPT_IMAGES_INLINE_MAX_HEIGHT == "min(18rem,40vh)"
+    assert TRANSCRIPT_IMAGES_INLINE_CLASS ==
+        "block max-h-[min(18rem,40vh)] w-auto max-w-full object-contain"
+}
+
+test "preserves full-resolution metadata when downscaled variant shares the same aspect ratio" {
+    let resolved = transcript_images_resolve_inline_dimensions(
+        .Some(2360), .Some(1640), .Some(960), .Some(667),
+    )
+    let .Some(value) = resolved else {
+        assert false
+        return
+    }
+    assert value.width == 2360 && value.height == 1640
+}
+
+test "transposes pre-upgrade unrotated metadata when EXIF-oriented pixels load" {
+    let resolved = transcript_images_resolve_inline_dimensions(
+        .Some(1640), .Some(2360), .Some(960), .Some(667),
+    )
+    let .Some(value) = resolved else {
+        assert false
+        return
+    }
+    assert value.width == 2360 && value.height == 1640
+}
+
+test "undefined, undefined, 960, 540" {
+    let resolved = transcript_images_resolve_inline_dimensions(
+        .None, .None, .Some(960), .Some(540),
+    )
+    let .Some(value) = resolved else {
+        assert false
+        return
+    }
+    assert value.width == 960 && value.height == 540
+}
+
+test "800, 600, 1200, 400" {
+    let resolved = transcript_images_resolve_inline_dimensions(
+        .Some(800), .Some(600), .Some(1200), .Some(400),
+    )
+    let .Some(value) = resolved else {
+        assert false
+        return
+    }
+    assert value.width == 1200 && value.height == 400
+}

@@ -1,0 +1,28 @@
+/// Adapters from the host Git projections into the portable checkout facts.
+namespace state
+
+/// Convert the git refresh worktree rows for one project into checkout facts.
+pub fn pr_ask_worktrees_from_refresh(rows: Vec<GitRefreshWorktree>) -> Vec<protocol.PrAskWorktree> {
+    let out: Vec<protocol.PrAskWorktree> = []
+    for row in rows {
+        out.push(protocol.PrAskWorktree { path: row.path.clone(), commit: row.commit.clone() })
+    }
+    move out
+}
+
+/// Convert repository-snapshot worktrees into checkout facts.
+pub fn pr_ask_worktrees_from_repo(rows: Vec<protocol.Worktree>) -> Vec<protocol.PrAskWorktree> {
+    let out: Vec<protocol.PrAskWorktree> = []
+    for row in rows {
+        out.push(protocol.PrAskWorktree { path: row.path.clone(), commit: row.commit.clone() })
+    }
+    move out
+}
+
+/// Whether a host project location uses Windows path comparison.
+pub fn pr_ask_project_windows(project: Project) -> bool {
+    if project.location.is_empty() { return false }
+    let row = std.json.Cursor.new(project.location)
+    let kind: Option<str> = row.opt_str("kind") catch { std.json.Bad { .. } => .None }
+    (kind ?? "") == "windows"
+}

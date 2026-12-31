@@ -1,0 +1,294 @@
+namespace ui_app
+
+// ---- dialogs and notices ----
+
+priv fn gh_ui_modal(s: Model, mut v: ui.View<Msg>, key: str, title: view str, t: poraui.theme.Theme,
+    small: bool, spec: poraui.Panel, move dismiss: Msg, body: (mut ui.View<Msg>) -> ()) {
+    if small {
+        let height = std.f32.max(spec.height, 260.0)
+        compact_layer(s, mut v, key, title, t, poraui.Panel { height, ..spec }, true, move dismiss, body)
+        return
+    }
+    modal(s, mut v, key, title, t, spec, move dismiss, body)
+}
+
+priv fn gh_ui_dialogs(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let a = s.gh_actions
+    if a.project_picker { gh_ui_project_dialog(s, mut v, t, small) }
+    if a.branch_picker { gh_ui_branch_dialog(s, mut v, t, small) }
+    if a.dispatch_open { gh_ui_dispatch_dialog(s, mut v, t, small) }
+    if a.workflow_menu != 0 { gh_ui_workflow_menu_dialog(s, mut v, t, small) }
+    if a.run_actions != 0 { gh_ui_run_actions_dialog(s, mut v, t, small) }
+    if a.delete_run != 0 { gh_ui_delete_dialog(s, mut v, t, small) }
+}
+
+priv fn gh_ui_project_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    gh_ui_modal(s, mut v, "gh-project-picker", s.catalog.text("Project"), t, small,
+        poraui.Panel { width: 320.0, height: 420.0, header_icon: .Some(.Folder) }, Msg.GitHubActions(.ToggleProjectPicker { open: false })) { mut v =>
+        v.scroll("projects", ui.Box { gap: 2.0, max_h: 420.0 }) { mut v =>
+            let projects = gh_ui_active_projects(s)
+            for i in 0..projects.len() {
+                let project = projects[i]
+                let selected = project.id == s.gh_actions.project
+                v.row_ix(i, ui.Box {}) { mut v =>
+                    action(mut v, "pick", project.name, project.name, t, ActionStyle {
+                        icon: .Some(.Folder), active: selected, height: 44.0, size: 14.0
+                        trailing: if selected { .Some(.Check) } else { .None }
+                    }, Msg.GitHubActions(.SelectProject { id: project.id.clone() }))
+                }
+            }
+            if projects.is_empty() {
+                poraui.text(mut v, "empty", s.catalog.text("Add a project to use GitHub Actions."), t,
+                    poraui.Text { size: 12.0, muted: true, width: .Fill })
+            }
+        }
+    }
+}
+
+priv fn gh_ui_branch_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    gh_ui_modal(s, mut v, "gh-branch-picker", s.catalog.text("Filter by branch"), t, small,
+        poraui.Panel { width: 320.0, height: 420.0, header_icon: .Some(.GitBranch) }, Msg.GitHubActions(.ToggleBranchPicker { open: false })) { mut v =>
+        v.scroll("branches", ui.Box { gap: 2.0, max_h: 420.0 }) { mut v =>
+            let active = s.gh_actions.active_branch()
+            action(mut v, "all", s.catalog.text("All branches"), s.catalog.text("All branches"), t, ActionStyle {
+                icon: .Some(.GitBranch), active: active.is_empty(), height: 40.0, size: 13.0
+                trailing: if active.is_empty() { .Some(.Check) } else { .None }
+            }, Msg.GitHubActions(.SetBranchFilter { branch: "" }))
+            let branches = protocol.distinct_branches(s.gh_actions.runs.clone())
+            for i in 0..branches.len() {
+                let name = branches[i]
+                let selected = name == active
+                v.row_ix(i, ui.Box {}) { mut v =>
+                    action(mut v, "pick", name, name, t, ActionStyle {
+                        active: selected, height: 40.0, size: 13.0, face: ui.FACE_MONO
+                        trailing: if selected { .Some(.Check) } else { .None }
+                    }, Msg.GitHubActions(.SetBranchFilter { branch: name.clone() }))
+                }
+            }
+        }
+    }
+}
+
+priv fn gh_ui_dispatch_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let a = s.gh_actions
+    let .Some(workflow) = a.selected_workflow_data() else { return }
+    let title = gh_ui_text_arg(s, "Run {0}", workflow.name)
+    let panel = poraui.Panel { width: 420.0, height: 640.0, header_icon: .Some(.Play), padding: 16.0, gap: 12.0 }
+    gh_ui_modal(s, mut v, "gh-dispatch", title, t, small, panel, Msg.GitHubActions(.CloseDispatch)) { mut v =>
+        let selected_def = a.selected_definition()
+        let loading = a.loading_definition && !(selected_def is .Some(def) && def.dispatchable)
+        let usable = false
+        if selected_def is .Some(def) {
+            usable = def.dispatchable && !a.loading_definition && s.connection.can_call("ghDispatchWorkflow")
+        }
+        v.scroll("dispatch", ui.Box { max_h: 500.0, gap: 12.0 }) { mut v =>
+            if !a.dispatch_default_branch.is_empty() {
+                poraui.text(mut v, "from", s.catalog.text("Use workflow from"), t, poraui.Text { size: 12.0, muted: true })
+            }
+            let current_ref = if a.dispatch_ref.is_empty() { a.dispatch_default_branch.clone() } else { a.dispatch_ref.clone() }
+            action(mut v, "branch", s.catalog.text("Branch or tag"), current_ref, t, ActionStyle {
+                icon: .Some(.GitBranch), trailing: .Some(.ChevronDown), active: a.dispatch_branch_open
+                height: 36.0, size: 13.0
+            }, Msg.GitHubActions(.ToggleDispatchBranch))
+            if a.dispatch_branch_open {
+                let refs = gh_ui_dispatch_refs(s, current_ref)
+                v.col("refs", ui.Box { gap: 2.0 }) { mut v =>
+                    for i in 0..refs.len() {
+                        let option = refs[i]
+                        let selected = option == a.dispatch_ref
+                        v.row_ix(i, ui.Box {}) { mut v =>
+                            action(mut v, "ref", option, option, t, ActionStyle {
+                                active: selected, height: 36.0, size: 13.0, face: ui.FACE_MONO
+                                trailing: if selected { .Some(.Check) } else { .None }
+                            }, Msg.GitHubActions(.SetDispatchRef { ref_name: option.clone() }))
+                        }
+                    }
+                }
+            }
+            if loading {
+                v.row("loading", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
+                    pixel_loader(s, mut v, "spinner", 14.0, t.muted)
+                    poraui.text(mut v, "label", s.catalog.text("Loading workflow inputs"), t, poraui.Text { size: 12.0, muted: true })
+                }
+            } else if selected_def is .None {
+                let message = if a.definition_error.is_empty() { gh_ui_own(s, "Could not load the workflow inputs.") } else { a.definition_error.clone() }
+                poraui.alert(mut v, "definition-error", t, poraui.Alert { title: message, color: .Danger, radius: .Some(12.0) }, .None)
+            } else if selected_def is .Some(def) {
+                if !def.dispatchable {
+                    poraui.alert(mut v, "definition-warning", t, poraui.Alert {
+                        title: gh_ui_own(s, "This workflow cannot be started manually."), color: .Warning, radius: .Some(12.0)
+                    }, .None)
+                } else {
+                    v.col("inputs", ui.Box { gap: 12.0 }) { mut v =>
+                        for i in 0..def.inputs.len() {
+                            let input = def.inputs[i]
+                            let label = if input.description.is_empty() { input.name.clone() } else { input.description.clone() }
+                            let value = protocol.value_at(a.dispatch_values.clone(), i)
+                            v.col_ix(i, ui.Box { gap: 4.0 }) { mut v =>
+                                if input.kind == "boolean" {
+                                    app_checkbox(s,mut v, "check", label, value.flag, t, poraui.Choice {},
+                                        Msg.GitHubActions(.DispatchBool { index: i, checked: !value.flag }))
+                                    if !input.description.is_empty() {
+                                        poraui.text(mut v, "hint", input.name, t, poraui.Text { size: 11.0, face: ui.FACE_MONO, muted: true })
+                                    }
+                                } else if input.kind == "choice" && !input.options.is_empty() {
+                                    poraui.label(mut v, "label", label, input.required, t)
+                                    action(mut v, "choice", label, value.text, t, ActionStyle {
+                                        active: true, height: 34.0, size: 13.0, trailing: .Some(.ChevronDown)
+                                    }, Msg.GitHubActions(.ToggleDispatchChoice { index: i }))
+                                    if a.dispatch_choice is .Some(open) && open == i {
+                                        v.col("options", ui.Box { gap: 2.0 }) { mut v =>
+                                            for j in 0..input.options.len() {
+                                                let option = input.options[j]
+                                                let chosen = option == value.text
+                                                v.row_ix(j, ui.Box {}) { mut v =>
+                                                    action(mut v, "option", option, option, t, ActionStyle {
+                                                        active: chosen, height: 34.0, size: 13.0
+                                                        trailing: if chosen { .Some(.Check) } else { .None }
+                                                    }, Msg.GitHubActions(.DispatchChoice { index: i, option: j }))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !input.description.is_empty() {
+                                        poraui.text(mut v, "hint", input.name, t, poraui.Text { size: 11.0, face: ui.FACE_MONO, muted: true })
+                                    }
+                                } else {
+                                    poraui.label(mut v, "label", label, input.required, t)
+                                    app_input(s,mut v, "field", label, value.text, t,
+                                        poraui.Input { size: .Sm, invalid: a.dispatch_missing.contains(input.name) }) { move text =>
+                                        Msg.GitHubActions(.DispatchText { index: i, value: move text })
+                                    }
+                                    if !input.description.is_empty() {
+                                        poraui.description(mut v, "hint", input.name, t)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !a.dispatch_missing.is_empty() {
+                poraui.field_error(mut v, "missing", s.catalog.text("Fill in all required workflow inputs."), t)
+            }
+        }
+        v.row("footer", ui.Box { justify: .End, align: .Center, gap: 8.0 }) { mut v =>
+            if !small {
+                app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t,
+                    poraui.Button { variant: .Ghost, disabled: a.dispatching }, Msg.GitHubActions(.CloseDispatch))
+            }
+            app_button(s,mut v, "run", s.catalog.text("Run"), t,
+                poraui.Button { variant: .Tertiary, icon: .Some(.Play), pending: a.dispatching, disabled: !usable },
+                Msg.GitHubActions(.SubmitDispatch))
+        }
+    }
+}
+
+priv fn gh_ui_own(s: Model, value: str) -> str {
+    s.catalog.text(value).to_owned()
+}
+
+priv fn gh_ui_add_ref(mut refs: Vec<str>, name: str) {
+    if !name.is_empty() && !refs.contains(name) { refs.push(name.clone()) }
+}
+
+priv fn gh_ui_dispatch_refs(s: Model, current: str) -> Vec<str> {
+    let refs: Vec<str> = []
+    gh_ui_add_ref(mut refs, s.gh_actions.dispatch_default_branch)
+    gh_ui_add_ref(mut refs, current)
+    gh_ui_add_ref(mut refs, s.gh_actions.dispatch_ref)
+    if s.git.repo.host == s.connection.host_id && s.git.repo.project == s.gh_actions.project {
+        for branch in s.git.repo.snapshot.branches {
+            gh_ui_add_ref(mut refs, branch.name)
+        }
+    }
+    move refs
+}
+
+priv fn gh_ui_delete_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let a = s.gh_actions
+    let .Some(run) = gh_ui_find_run(a, a.delete_run) else { return }
+    gh_ui_modal(s, mut v, "gh-delete", s.catalog.text("Delete workflow run?"), t, small,
+        poraui.Panel { width: 420.0, height: 260.0, header_icon: .Some(.TriangleAlert) }, Msg.GitHubActions(.DismissDelete)) { mut v =>
+        poraui.text(mut v, "body", gh_ui_text_arg(s, "This permanently deletes run #{0} and its logs from GitHub.", "${run.number}"), t,
+            poraui.Text { size: 13.0, muted: true, width: .Fill })
+        v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost }, Msg.GitHubActions(.DismissDelete))
+            let allowed = a.pending_run == 0 && s.connection.can_call("ghDeleteWorkflowRun")
+            app_button(s,mut v, "confirm", s.catalog.text("Delete run"), t,
+                poraui.Button { variant: .Danger, disabled: !allowed, pending: a.pending_run == run.id },
+                Msg.GitHubActions(.ConfirmDelete))
+        }
+    }
+}
+
+priv fn gh_ui_workflow_menu_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let a = s.gh_actions
+    let .Some(workflow) = gh_ui_find_workflow(a, a.workflow_menu) else { return }
+    gh_ui_modal(s, mut v, "gh-workflow-menu", workflow.name, t, small,
+        poraui.Panel { width: 320.0, height: 240.0, header_icon: .Some(.FileCode) }, Msg.GitHubActions(.CloseWorkflowMenu)) { mut v =>
+        v.col("actions", ui.Box { gap: 2.0 }) { mut v =>
+            let run_label = s.catalog.text("Run workflow")
+            action(mut v, "run", run_label, run_label, t, ActionStyle { icon: .Some(.Play), height: 44.0, size: 14.0 },
+                Msg.GitHubActions(.OpenWorkflowDispatch { id: workflow.id }))
+            let pinned = a.is_pinned(workflow.id)
+            let pin_label = if pinned { s.catalog.text("Unpin workflow") } else { s.catalog.text("Pin workflow") }
+            action(mut v, "toggle-pin", pin_label, pin_label, t, ActionStyle {
+                icon: .Some(.Pin), height: 44.0, size: 14.0, active: pinned
+            }, Msg.GitHubActions(.TogglePin { id: workflow.id }))
+        }
+    }
+}
+
+priv fn gh_ui_run_actions_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let a = s.gh_actions
+    let .Some(run) = gh_ui_find_run(a, a.run_actions) else { return }
+    let completed = protocol.is_run_completed(run.status)
+    let failed = protocol.run_failed(run)
+    let pending = a.pending_run != 0
+    gh_ui_modal(s, mut v, "gh-run-actions", s.catalog.text("Run actions"), t, small,
+        poraui.Panel { width: 320.0, height: 420.0, header_icon: .Some(.Ellipsis) }, Msg.GitHubActions(.CloseRunActions)) { mut v =>
+        v.col("actions", ui.Box { gap: 2.0 }) { mut v =>
+            let refresh_label = s.catalog.text("Refresh run")
+            action(mut v, "refresh", refresh_label, refresh_label, t, ActionStyle { icon: .Some(.RefreshCw), height: 42.0, size: 13.0 },
+                Msg.GitHubActions(.RefreshRun))
+            if !run.url.is_empty() {
+                let open_label = s.catalog.text("Open on GitHub")
+                action(mut v, "open", open_label, open_label, t, ActionStyle { icon: .Some(.ExternalLink), height: 42.0, size: 13.0 },
+                    Msg.GitHubActions(.OpenExternal { url: run.url.clone() }))
+            }
+            let cancel_label = s.catalog.text("Cancel workflow")
+            action(mut v, "cancel", cancel_label, cancel_label, t, ActionStyle {
+                icon: .Some(.CircleMinus), height: 42.0, size: 13.0
+                disabled: completed || pending || !s.connection.can_call("ghCancelWorkflowRun")
+            }, Msg.GitHubActions(.Cancel { run: run.id }))
+            let rerun_label = s.catalog.text("Re-run all jobs")
+            action(mut v, "rerun", rerun_label, rerun_label, t, ActionStyle {
+                icon: .Some(.RotateCcw), height: 42.0, size: 13.0
+                disabled: !completed || pending || !s.connection.can_call("ghRerunWorkflowRun")
+            }, Msg.GitHubActions(.Rerun { run: run.id, failedOnly: false }))
+            if failed {
+                let label = s.catalog.text("Re-run failed jobs")
+                action(mut v, "rerun-failed", label, label, t, ActionStyle {
+                    icon: .Some(.RotateCcw), height: 42.0, size: 13.0
+                    disabled: pending || !s.connection.can_call("ghRerunWorkflowRun")
+                }, Msg.GitHubActions(.Rerun { run: run.id, failedOnly: true }))
+            }
+            let delete_label = s.catalog.text("Delete workflow run")
+            action(mut v, "delete", delete_label, delete_label, t, ActionStyle {
+                icon: .Some(.Trash2), height: 42.0, size: 13.0
+                disabled: !completed || pending || !s.connection.can_call("ghDeleteWorkflowRun")
+            }, Msg.GitHubActions(.AskDelete { run: run.id }))
+        }
+    }
+}
+
+priv fn gh_ui_notice(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let a = s.gh_actions
+    if a.notice.is_empty() { return }
+    let toast = poraui.Toast {
+        key: "notice-${a.notice_id}", title: a.notice.clone()
+        color: if a.notice_error { poraui.core.Color.Danger } else { poraui.core.Color.Success }
+    }
+    poraui.toast_region(mut v, "gh-toast", [toast], t) { key => Msg.GitHubActions(.DismissNotice { key: key.clone() }) }
+}

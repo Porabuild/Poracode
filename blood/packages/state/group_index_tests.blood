@@ -1,0 +1,612 @@
+namespace state
+
+priv fn gidx_project(raw: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    project(std.json.Cursor.new(raw))?
+}
+
+priv fn gidx_local_at(id: str, name: str, location: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location,\"createdAt\":\"2026-07-13T10:00:00.000Z\"}"
+    gidx_project(raw)?
+}
+
+priv fn gidx_local(id: str, name: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let path = "E:\\work\\$id"
+    let location = "{\"kind\":\"windows\",\"path\":${std.json.encode(path)}}"
+    gidx_local_at(id, name, location)?
+}
+
+priv fn gidx_remote(server: str, remote_id: str, name: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let id = "remote:$server:project:$remote_id"
+    let location = "{\"kind\":\"posix\",\"path\":${std.json.encode("/Users/me/$remote_id")},\"remoteServerId\":${std.json.encode(server)}}"
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"remoteServerId\":${std.json.encode(server)},\"remoteId\":${std.json.encode(remote_id)},\"location\":$location,\"createdAt\":\"2026-07-13T10:00:00.000Z\"}"
+    gidx_project(raw)?
+}
+
+priv fn gidx_wsl(id: str, name: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let location = "{\"distro\":\"Ubuntu\",\"kind\":\"wsl\",\"linuxPath\":\"/home/me/app\",\"uncPath\":${std.json.encode("\\\\wsl$")}}"
+    gidx_local_at(id, name, location)?
+}
+
+priv fn gidx_list(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items { out.push(item.clone()) }
+    move out
+}
+
+priv fn gidx_expected(move rows: Vec<Vec<str>>) -> Vec<Vec<str>> { move rows }
+
+priv fn gidx_manual(pairs: Vec<(str, str)>) -> std.OrderedMap<str, str> {
+    let map: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    for pair in pairs { map.insert(pair.0.clone(), pair.1.clone()) }
+    move map
+}
+
+priv fn gidx_repo_keys(pairs: Vec<(str, str)>) -> std.OrderedMap<str, str> {
+    let map: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    for pair in pairs { map.insert(pair.0.clone(), pair.1.clone()) }
+    move map
+}
+
+priv fn gidx_empty_repo_keys() -> std.OrderedMap<str, str> {
+    std.OrderedMap.new<str, str>()
+}
+
+priv fn gidx_overrides(pairs: Vec<(str, str)>) -> GroupIndexOverrides {
+    GroupIndexOverrides { manual_groups: gidx_manual(pairs) }
+}
+
+priv fn gidx_none() -> GroupIndexOverrides { GroupIndexOverrides {} }
+
+priv fn gidx_group_ids(index: GroupIndex) -> Vec<Vec<str>> {
+    let result: Vec<Vec<str>> = []
+    for group in index.groups {
+        let ids: Vec<str> = []
+        for member in group.members { ids.push(member.meta.id.clone()) }
+        result.push(move ids)
+    }
+    move result
+}
+
+priv fn gidx_member_ids(group: GroupIndexGroup) -> Vec<str> {
+    let ids: Vec<str> = []
+    for member in group.members { ids.push(member.meta.id.clone()) }
+    move ids
+}
+
+priv fn gidx_entry_ids(entries: [WorkspacePickerEntry]) -> Vec<str> {
+    let ids: Vec<str> = []
+    for entry in entries { ids.push(entry.meta.id.clone()) }
+    move ids
+}
+
+priv fn gidx_env_keys(group: GroupIndexGroup) -> Vec<str> {
+    let keys: Vec<str> = []
+    for member in group.members { keys.push(group_index_entry_environment_key(member)) }
+    move keys
+}
+
+priv fn gidx_sync_value(group: GroupIndexGroup, id: str) -> Option<str> {
+    let value: Option<str> = group.sync_keys.get_cloned(id.clone()) ?? .None
+    move value
+}
+
+priv fn gidx_sync_null(group: GroupIndexGroup, id: str) -> bool {
+    group.sync_keys.contains(id.clone()) && gidx_sync_value(group, id).is_none()
+}
+
+test "project group index: honors separate and join overrides" {
+    let a = gidx_local("a", "App")?
+    let mac = gidx_remote("mac", "x", "App")?
+    let other = gidx_remote("mac2", "z", "Different")?
+    let projects: Vec<Project> = [a.clone(), mac.clone(), other.clone()]
+    let auto = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    let separated_overrides = group_index_separate_from_group(gidx_none(), mac.id)
+    let separated = group_index_derive(projects, gidx_empty_repo_keys(), separated_overrides)
+    let expected_separated: Vec<Vec<str>> = []
+    expected_separated.push(gidx_list(["a"]))
+    expected_separated.push(gidx_list([mac.id.clone()]))
+    expected_separated.push(gidx_list([other.id.clone()]))
+    assert gidx_group_ids(separated) == expected_separated
+    let joined_opt = group_index_combine_groups(gidx_none(), auto.groups[0].clone(), auto.groups[1].clone())
+    let .Some(joined) = joined_opt else { assert false; return }
+    let joined_index = group_index_derive(projects, gidx_empty_repo_keys(), joined)
+    let expected_joined: Vec<Vec<str>> = []
+    expected_joined.push(gidx_list(["a", mac.id.clone(), other.id.clone()]))
+    assert gidx_group_ids(joined_index) == expected_joined
+}
+
+test "project group index: groups the same project name across environments, local first" {
+    let mac = gidx_remote("mac", "p1", "Pora.code")?
+    let pc = gidx_local("pc", "pora.code")?
+    let projects: Vec<Project> = [mac, pc]
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    assert index.groups.len() == 1
+    let group = index.groups[0].clone()
+    assert group.id == "pc"
+    assert group.anchor.meta.id == "pc" && group.anchor.meta.name == "pora.code"
+    assert gidx_member_ids(group) == gidx_list(["pc", "remote:mac:project:p1"])
+    assert gidx_sync_null(group, "pc") && gidx_sync_null(group, "remote:mac:project:p1")
+    assert index.group_by_project.get_cloned("pc") == .Some(0)
+    assert index.group_by_project.get_cloned("remote:mac:project:p1") == .Some(0)
+}
+
+test "project group index: never puts two rows from one environment in a group" {
+    let projects: Vec<Project> = [gidx_local("a", "App")?, gidx_local("b", "App")?]
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    assert gidx_group_ids(index) == gidx_expected([gidx_list(["a"]), gidx_list(["b"])])
+    assert index.groups[0].id == "a" && index.groups[1].id == "b"
+    assert gidx_sync_null(index.groups[0], "a") && gidx_sync_null(index.groups[1], "b")
+    assert index.group_by_project.get_cloned("a") == .Some(0)
+    assert index.group_by_project.get_cloned("b") == .Some(1)
+}
+
+test "project group index: keeps a WSL checkout as its own environment" {
+    let projects: Vec<Project> = [gidx_local("a", "App")?, gidx_wsl("w", "App")?]
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    assert index.groups.len() == 1
+    let group = index.groups[0].clone()
+    assert group.id == "a" && group.anchor.meta.id == "a"
+    assert gidx_member_ids(group) == gidx_list(["a", "w"])
+    assert gidx_env_keys(group) == gidx_list(["local", "local/wsl:Ubuntu"])
+    assert gidx_sync_null(group, "a") && gidx_sync_null(group, "w")
+    assert index.group_by_project.get_cloned("w") == .Some(0)
+}
+
+test "project group index: orders environments like the machine list: Local, WSL, then paired machines" {
+    let projects: Vec<Project> = [gidx_remote("mac", "x", "App")?, gidx_wsl("w", "App")?, gidx_local("a", "App")?]
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    assert index.groups.len() == 1
+    let group = index.groups[0].clone()
+    assert group.id == "a" && group.anchor.meta.id == "a"
+    assert gidx_member_ids(group) == gidx_list(["a", "w", "remote:mac:project:x"])
+    assert gidx_env_keys(group) == gidx_list(["local", "local/wsl:Ubuntu", "remote:mac"])
+    assert gidx_sync_null(group, "a") && gidx_sync_null(group, "w") &&
+        gidx_sync_null(group, "remote:mac:project:x")
+    assert index.group_by_project.get_cloned("remote:mac:project:x") == .Some(0)
+}
+
+test "project group index: lets known origins override names in both directions" {
+    let projects: Vec<Project> = [
+        gidx_local("a", "App")?
+        gidx_remote("mac", "x", "Renamed")?
+        gidx_local("b", "Same")?
+        gidx_remote("mac2", "y", "Same")?
+    ]
+    let repos = gidx_repo_keys([
+        ("a", "github.com/me/app"),
+        ("remote:mac:project:x", "github.com/me/app"),
+        ("b", "github.com/me/other"),
+        ("remote:mac2:project:y", "github.com/someone/else")
+    ])
+    let index = group_index_derive(projects, repos, gidx_none())
+    assert gidx_group_ids(index) == gidx_expected([
+        gidx_list(["a", "remote:mac:project:x"]),
+        gidx_list(["b"]),
+        gidx_list(["remote:mac2:project:y"])
+    ])
+    assert index.groups[0].id == "a" && index.groups[1].id == "b" &&
+        index.groups[2].id == "remote:mac2:project:y"
+    assert gidx_sync_value(index.groups[0], "a") == .Some("github.com/me/app")
+    assert gidx_sync_value(index.groups[0], "remote:mac:project:x") == .Some("github.com/me/app")
+    assert gidx_sync_value(index.groups[1], "b") == .Some("github.com/me/other")
+    assert gidx_sync_value(index.groups[2], "remote:mac2:project:y") == .Some("github.com/someone/else")
+    assert index.group_by_project.get_cloned("remote:mac:project:x") == .Some(0)
+    assert index.group_by_project.get_cloned("b") == .Some(1)
+    assert index.group_by_project.get_cloned("remote:mac2:project:y") == .Some(2)
+}
+
+test "project group index: falls back to the name when only one side's origin is known" {
+    let projects: Vec<Project> = [gidx_local("a", "App")?, gidx_remote("mac", "x", "App")?]
+    let repos = gidx_repo_keys([("a", "github.com/me/app")])
+    let index = group_index_derive(projects, repos, gidx_none())
+    assert gidx_group_ids(index) == gidx_expected([gidx_list(["a", "remote:mac:project:x"])])
+    let group = index.groups[0].clone()
+    assert gidx_sync_value(group, "a") == .Some("github.com/me/app")
+    assert gidx_sync_null(group, "remote:mac:project:x")
+    assert index.group_by_project.get_cloned("remote:mac:project:x") == .Some(0)
+}
+
+test "project group index: groups Home rows from distinct machines with null sync keys" {
+    let projects: Vec<Project> = [
+        gidx_local("__lightcode_home__", "Home")?
+        gidx_remote("mac", "__lightcode_home__", "Home")?
+    ]
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    assert index.groups.len() == 1
+    let group = index.groups[0].clone()
+    assert group.id == "__lightcode_home__" && group.anchor.meta.home
+    assert gidx_member_ids(group) == gidx_list(["__lightcode_home__", "remote:mac:project:__lightcode_home__"])
+    assert group.members[1].meta.home
+    assert gidx_sync_null(group, "__lightcode_home__") &&
+        gidx_sync_null(group, "remote:mac:project:__lightcode_home__")
+    assert index.group_by_project.get_cloned("remote:mac:project:__lightcode_home__") == .Some(0)
+}
+
+test "project group index: never merges a real home-folder project or ordinary project named Home into Home" {
+    let real_location = "{\"kind\":\"windows\",\"path\":${std.json.encode("C:\\Users\\me")}}"
+    let projects: Vec<Project> = [
+        gidx_local("__lightcode_home__", "Home")?
+        gidx_local_at("real-home", "sdsle", real_location)?
+        gidx_local("named-home", "Home")?
+        gidx_remote("mac", "__lightcode_home__", "Home")?
+    ]
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    assert gidx_group_ids(index) == gidx_expected([
+        gidx_list(["__lightcode_home__", "remote:mac:project:__lightcode_home__"]),
+        gidx_list(["real-home"]),
+        gidx_list(["named-home"])
+    ])
+    assert index.groups[0].id == "__lightcode_home__" && index.groups[0].anchor.meta.home
+    assert index.groups[1].id == "real-home" && !index.groups[1].anchor.meta.home
+    assert index.groups[2].id == "named-home" && !index.groups[2].anchor.meta.home
+    assert gidx_sync_null(index.groups[0], "__lightcode_home__") &&
+        gidx_sync_null(index.groups[0], "remote:mac:project:__lightcode_home__")
+    assert gidx_sync_null(index.groups[1], "real-home") && gidx_sync_null(index.groups[2], "named-home")
+    assert index.group_by_project.get_cloned("__lightcode_home__") == .Some(0)
+    assert index.group_by_project.get_cloned("remote:mac:project:__lightcode_home__") == .Some(0)
+    assert index.group_by_project.get_cloned("real-home") == .Some(1)
+    assert index.group_by_project.get_cloned("named-home") == .Some(2)
+}
+
+test "project group index: ignores repository identity and manual tokens for Home" {
+    let projects: Vec<Project> = [
+        gidx_local("__lightcode_home__", "Home")?
+        gidx_remote("mac", "__lightcode_home__", "Home")?
+    ]
+    let repos = gidx_repo_keys([
+        ("__lightcode_home__", "github.com/me/app"),
+        ("remote:mac:project:__lightcode_home__", "github.com/me/app")
+    ])
+    let overrides = gidx_overrides([
+        ("__lightcode_home__", "group:home"),
+        ("remote:mac:project:__lightcode_home__", "group:other")
+    ])
+    let index = group_index_derive(projects, repos, overrides)
+    assert index.groups.len() == 1
+    let group = index.groups[0].clone()
+    assert gidx_member_ids(group) == gidx_list(["__lightcode_home__", "remote:mac:project:__lightcode_home__"])
+    assert gidx_sync_null(group, "__lightcode_home__") &&
+        gidx_sync_null(group, "remote:mac:project:__lightcode_home__")
+    assert index.group_by_project.get_cloned("__lightcode_home__") == .Some(0)
+    assert index.group_by_project.get_cloned("remote:mac:project:__lightcode_home__") == .Some(0)
+}
+
+test "project group index: keeps a same-machine Home row separate instead of merging environments" {
+    let first = gidx_remote("mac", "__lightcode_home__", "Home")?
+    let location = "{\"kind\":\"posix\",\"path\":${std.json.encode("/Users/me/__lightcode_home__")},\"remoteServerId\":\"mac\"}"
+    let raw = "{\"id\":\"remote:mac:project:duplicate:project:__lightcode_home__\",\"name\":\"Home\",\"remoteServerId\":\"mac\",\"remoteId\":\"__lightcode_home__\",\"location\":$location,\"createdAt\":\"2026-07-13T10:00:00.000Z\"}"
+    let second = gidx_project(raw)?
+    let projects: Vec<Project> = [first, second]
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    assert index.groups.len() == 2
+    assert index.groups[0].id == "remote:mac:project:__lightcode_home__"
+    assert index.groups[1].id == "remote:mac:project:duplicate:project:__lightcode_home__"
+    assert gidx_member_ids(index.groups[0]) == gidx_list(["remote:mac:project:__lightcode_home__"])
+    assert gidx_member_ids(index.groups[1]) == gidx_list(["remote:mac:project:duplicate:project:__lightcode_home__"])
+    assert gidx_sync_null(index.groups[0], "remote:mac:project:__lightcode_home__")
+    assert gidx_sync_null(index.groups[1], "remote:mac:project:duplicate:project:__lightcode_home__")
+    assert index.group_by_project.get_cloned("remote:mac:project:__lightcode_home__") == .Some(0)
+    assert index.group_by_project.get_cloned("remote:mac:project:duplicate:project:__lightcode_home__") == .Some(1)
+}
+
+test "project group index: two possible groups from the overlapping environment fixture" {
+    let projects: Vec<Project> = [
+        gidx_local("a", "App")?
+        gidx_remote("mac", "x", "App")?
+        gidx_remote("mac", "y", "Other")?
+    ]
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    assert gidx_group_ids(index) == gidx_expected([
+        gidx_list(["a", "remote:mac:project:x"]),
+        gidx_list(["remote:mac:project:y"])
+    ])
+    assert index.groups[0].id == "a" && index.groups[1].id == "remote:mac:project:y"
+    assert gidx_sync_null(index.groups[0], "a") && gidx_sync_null(index.groups[0], "remote:mac:project:x")
+    assert gidx_sync_null(index.groups[1], "remote:mac:project:y")
+    assert index.group_by_project.get_cloned("a") == .Some(0)
+    assert index.group_by_project.get_cloned("remote:mac:project:x") == .Some(0)
+    assert index.group_by_project.get_cloned("remote:mac:project:y") == .Some(1)
+}
+
+test "project group index: keeps the earliest member's position in the input order" {
+    let projects: Vec<Project> = [
+        gidx_remote("mac", "b", "B")?
+        gidx_local("a", "A")?
+        gidx_local("b", "B")?
+    ]
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    assert gidx_group_ids(index) == gidx_expected([
+        gidx_list(["b", "remote:mac:project:b"]),
+        gidx_list(["a"])
+    ])
+    assert index.groups[0].id == "b" && index.groups[1].id == "a"
+    assert gidx_sync_null(index.groups[0], "b") && gidx_sync_null(index.groups[0], "remote:mac:project:b")
+    assert gidx_sync_null(index.groups[1], "a")
+    assert index.group_by_project.get_cloned("b") == .Some(0)
+    assert index.group_by_project.get_cloned("remote:mac:project:b") == .Some(0)
+    assert index.group_by_project.get_cloned("a") == .Some(1)
+}
+
+test "project group index: keeps a manual group to one row per environment" {
+    let projects: Vec<Project> = [
+        gidx_local("a", "One")?
+        gidx_local("b", "Two")?
+        gidx_remote("mac", "x", "Three")?
+    ]
+    let overrides = gidx_overrides([
+        ("a", "g"),
+        ("b", "g"),
+        ("remote:mac:project:x", "g")
+    ])
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), overrides)
+    assert gidx_group_ids(index) == gidx_expected([
+        gidx_list(["a", "remote:mac:project:x"]),
+        gidx_list(["b"])
+    ])
+    assert index.groups[0].id == "a" && index.groups[1].id == "b"
+    assert gidx_sync_value(index.groups[0], "a") == .Some("manual:g")
+    assert gidx_sync_value(index.groups[0], "remote:mac:project:x") == .Some("manual:g")
+    assert gidx_sync_value(index.groups[1], "b") == .Some("manual:g")
+    assert index.group_by_project.get_cloned("a") == .Some(0)
+    assert index.group_by_project.get_cloned("remote:mac:project:x") == .Some(0)
+    assert index.group_by_project.get_cloned("b") == .Some(1)
+}
+
+test "project group index: moves the group id to the next member when the anchor is separated" {
+    let projects: Vec<Project> = [
+        gidx_local("a", "App")?
+        gidx_remote("mac", "x", "App")?
+        gidx_remote("mac2", "y", "App")?
+    ]
+    let overrides = gidx_overrides([("a", "solo:a")])
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), overrides)
+    assert gidx_group_ids(index) == gidx_expected([
+        gidx_list(["a"]),
+        gidx_list(["remote:mac:project:x", "remote:mac2:project:y"])
+    ])
+    assert index.groups[0].id == "a" && index.groups[1].id == "remote:mac:project:x"
+    assert index.groups[1].anchor.meta.id == "remote:mac:project:x"
+    assert gidx_sync_value(index.groups[0], "a") == .Some("manual:solo:a")
+    assert gidx_sync_null(index.groups[1], "remote:mac:project:x")
+    assert gidx_sync_null(index.groups[1], "remote:mac2:project:y")
+    assert index.group_by_project.get_cloned("a") == .Some(0)
+    assert index.group_by_project.get_cloned("remote:mac:project:x") == .Some(1)
+    assert index.group_by_project.get_cloned("remote:mac2:project:y") == .Some(1)
+}
+
+test "project group index: matches names regardless of case and surrounding spaces, never empty names" {
+    let projects: Vec<Project> = [
+        gidx_local("a", " App ")?
+        gidx_remote("mac", "x", "app")?
+        gidx_local("e", "  ")?
+        gidx_remote("mac", "z", "")?
+    ]
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    assert gidx_group_ids(index) == gidx_expected([
+        gidx_list(["a", "remote:mac:project:x"]),
+        gidx_list(["e"]),
+        gidx_list(["remote:mac:project:z"])
+    ])
+    assert index.groups[0].id == "a" && index.groups[1].id == "e" &&
+        index.groups[2].id == "remote:mac:project:z"
+    assert index.groups[0].anchor.meta.name == " App "
+    assert gidx_sync_null(index.groups[0], "a") && gidx_sync_null(index.groups[0], "remote:mac:project:x")
+    assert gidx_sync_null(index.groups[1], "e") && gidx_sync_null(index.groups[2], "remote:mac:project:z")
+    assert index.group_by_project.get_cloned("a") == .Some(0)
+    assert index.group_by_project.get_cloned("remote:mac:project:x") == .Some(0)
+    assert index.group_by_project.get_cloned("e") == .Some(1)
+    assert index.group_by_project.get_cloned("remote:mac:project:z") == .Some(2)
+}
+
+test "project group index: the three-project fixture used by the row list" {
+    let projects: Vec<Project> = [
+        gidx_remote("mac", "x", "App")?
+        gidx_local("b", "Beta")?
+        gidx_local("a", "App")?
+    ]
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    assert gidx_group_ids(index) == gidx_expected([
+        gidx_list(["a", "remote:mac:project:x"]),
+        gidx_list(["b"])
+    ])
+    assert index.groups[0].id == "a" && index.groups[1].id == "b"
+    assert gidx_sync_null(index.groups[0], "a") && gidx_sync_null(index.groups[0], "remote:mac:project:x")
+    assert gidx_sync_null(index.groups[1], "b")
+    assert index.group_by_project.get_cloned("a") == .Some(0)
+    assert index.group_by_project.get_cloned("remote:mac:project:x") == .Some(0)
+    assert index.group_by_project.get_cloned("b") == .Some(1)
+}
+
+test "project group index: links members only by a shared known origin or a manual group" {
+    let projects: Vec<Project> = [
+        gidx_local("a", "App")?
+        gidx_remote("mac", "x", "App")?
+        gidx_remote("mac2", "y", "App")?
+    ]
+    let repos = gidx_repo_keys([
+        ("a", "github.com/me/app"),
+        ("remote:mac:project:x", "github.com/me/app")
+    ])
+    let index = group_index_derive(projects, repos, gidx_none())
+    let group = index.groups[0].clone()
+    assert gidx_member_ids(group).len() == 3
+    assert gidx_entry_ids(group_index_synced_members(group, "a")) ==
+        gidx_list(["a", "remote:mac:project:x"])
+    assert gidx_entry_ids(group_index_unconfirmed_members(group, "a")) ==
+        gidx_list(["remote:mac2:project:y"])
+    assert gidx_entry_ids(group_index_synced_members(group, "remote:mac2:project:y")) ==
+        gidx_list(["remote:mac2:project:y"])
+    let linked = group_index_derive(projects, gidx_empty_repo_keys(), group_index_link_group_members(gidx_none(), group))
+    let linked_group = linked.groups[0].clone()
+    assert group_index_synced_members(linked_group, "a").len() == 3
+    assert gidx_member_ids(linked_group) == gidx_list(["a", "remote:mac:project:x", "remote:mac2:project:y"])
+}
+
+test "project group index: never re-links a separated row when its old group is linked again" {
+    let a = gidx_local("a", "One")?
+    let b = gidx_remote("mac", "b", "Two")?
+    let d = gidx_remote("mac2", "d", "Three")?
+    let projects: Vec<Project> = [a.clone(), b.clone(), d.clone()]
+    let index_none = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    let linked_opt = group_index_combine_groups(gidx_none(), index_none.groups[0].clone(), index_none.groups[1].clone())
+    let .Some(linked) = linked_opt else { assert false; return }
+    let separated = group_index_separate_from_group(linked, "a")
+    let index_separated = group_index_derive(projects, gidx_empty_repo_keys(), separated)
+    let a_group = index_separated.group_by_project.get_cloned("a") ?? 0
+    let d_group = index_separated.group_by_project.get_cloned(d.id.clone()) ?? 0
+    let relinked_opt = group_index_combine_groups(
+        separated, index_separated.groups[a_group].clone(), index_separated.groups[d_group].clone()
+    )
+    let .Some(relinked) = relinked_opt else { assert false; return }
+    let index_relinked = group_index_derive(projects, gidx_empty_repo_keys(), relinked)
+    assert gidx_group_ids(index_relinked) == gidx_expected([
+        gidx_list(["a", d.id.clone()]),
+        gidx_list([b.id.clone()])
+    ])
+}
+
+test "project group index: all listed members in group order" {
+    let x = gidx_remote("mac", "x", "App")?
+    let b = gidx_local("b", "Beta")?
+    let a = gidx_local("a", "App")?
+    let all: Vec<Project> = [a.clone(), x.clone(), b.clone()]
+    let index = group_index_derive(all, gidx_empty_repo_keys(), gidx_none())
+    let listed: Vec<Project> = [x, b, a]
+    let rows = group_index_rows(listed, index)
+    assert rows.len() == 2
+    assert rows[0].id == "a" && rows[0].group == .Some(0)
+    assert gidx_entry_ids(rows[0].members) == gidx_list(["a", "remote:mac:project:x"])
+    assert rows[1].id == "b" && rows[1].group == .Some(1)
+    assert gidx_entry_ids(rows[1].members) == gidx_list(["b"])
+    assert index.groups[0].id == "a" && index.groups[1].id == "b"
+    assert gidx_member_ids(index.groups[0]) == gidx_list(["a", "remote:mac:project:x"])
+    assert gidx_member_ids(index.groups[1]) == gidx_list(["b"])
+}
+
+test "project group index: only the remote member is listed" {
+    let x = gidx_remote("mac", "x", "App")?
+    let b = gidx_local("b", "Beta")?
+    let a = gidx_local("a", "App")?
+    let all: Vec<Project> = [a, x.clone(), b]
+    let index = group_index_derive(all, gidx_empty_repo_keys(), gidx_none())
+    let listed: Vec<Project> = [x]
+    let rows = group_index_rows(listed, index)
+    assert rows.len() == 1
+    assert rows[0].id == "remote:mac:project:x" && rows[0].group == .Some(0)
+    assert gidx_entry_ids(rows[0].members) == gidx_list(["remote:mac:project:x"])
+    assert index.groups.len() == 2 && index.groups[0].id == "a"
+    assert gidx_member_ids(index.groups[0]) == gidx_list(["a", "remote:mac:project:x"])
+    assert index.group_by_project.get_cloned("remote:mac:project:x") == .Some(0)
+}
+
+test "project group index: the most recent usable member" {
+    let projects: Vec<Project> = [
+        gidx_local("a", "App")?
+        gidx_remote("mac", "x", "App")?
+        gidx_remote("mac2", "y", "App")?
+    ]
+    let entries = workspace_picker_entries(projects, gidx_empty_repo_keys())
+    let last_used: std.OrderedMap<str, f64> = std.OrderedMap.new<str, f64>()
+    last_used.insert("remote:mac2:project:y", 20.0)
+    last_used.insert("remote:mac:project:x", 10.0)
+    let picked = group_index_pick_member(entries, { _entry => true }, last_used)
+    let .Some(chosen) = picked else { assert false; return }
+    assert chosen.meta.id == "remote:mac2:project:y"
+}
+
+test "project group index: the next usable member after the most recent one" {
+    let projects: Vec<Project> = [
+        gidx_local("a", "App")?
+        gidx_remote("mac", "x", "App")?
+        gidx_remote("mac2", "y", "App")?
+    ]
+    let entries = workspace_picker_entries(projects, gidx_empty_repo_keys())
+    let last_used: std.OrderedMap<str, f64> = std.OrderedMap.new<str, f64>()
+    last_used.insert("remote:mac2:project:y", 20.0)
+    last_used.insert("remote:mac:project:x", 10.0)
+    let picked = group_index_pick_member(
+        entries, { entry => entry.meta.id != "remote:mac2:project:y" }, last_used
+    )
+    let .Some(chosen) = picked else { assert false; return }
+    assert chosen.meta.id == "remote:mac:project:x"
+}
+
+test "project group index: a local fallback with no recent choices" {
+    let projects: Vec<Project> = [
+        gidx_local("a", "App")?
+        gidx_remote("mac", "x", "App")?
+        gidx_remote("mac2", "y", "App")?
+    ]
+    let entries = workspace_picker_entries(projects, gidx_empty_repo_keys())
+    let last_used: std.OrderedMap<str, f64> = std.OrderedMap.new<str, f64>()
+    let picked = group_index_pick_member(entries, { _entry => true }, last_used)
+    let .Some(chosen) = picked else { assert false; return }
+    assert chosen.meta.id == "a"
+}
+
+test "project group index: no member passes the usability predicate" {
+    let projects: Vec<Project> = [
+        gidx_local("a", "App")?
+        gidx_remote("mac", "x", "App")?
+        gidx_remote("mac2", "y", "App")?
+    ]
+    let entries = workspace_picker_entries(projects, gidx_empty_repo_keys())
+    let last_used: std.OrderedMap<str, f64> = std.OrderedMap.new<str, f64>()
+    let picked = group_index_pick_member(
+        entries, { entry => entry.meta.id == "not-a-member" }, last_used
+    )
+    assert picked.is_none()
+}
+
+test "project group index: a solo override for the current anchor" {
+    let overrides = group_index_separate_from_group(GroupIndexOverrides {}, "a")
+    assert overrides.manual_groups.len() == 1
+    assert overrides.manual_groups.get_cloned("a") == .Some("solo:a")
+}
+
+test "project group index: two groups sharing the same paired environment" {
+    let projects: Vec<Project> = [
+        gidx_local("a", "App")?
+        gidx_remote("mac", "x", "App")?
+        gidx_remote("mac", "y", "Other")?
+    ]
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    assert index.groups.len() == 2
+    let combined = group_index_combine_groups(
+        GroupIndexOverrides {}, index.groups[0].clone(), index.groups[1].clone()
+    )
+    assert combined.is_none()
+}
+
+test "project group index: a WSL checkout environment key" {
+    let wsl = gidx_wsl("w", "App")?
+    assert group_index_project_environment_key(wsl) == "local/wsl:Ubuntu"
+}
+
+test "project group index: linking never reuses a token still held by another row" {
+    let a = gidx_local("a", "One")?
+    let b = gidx_remote("mac", "b", "Two")?
+    let c = gidx_remote("mac2", "c", "Three")?
+    let projects: Vec<Project> = [a.clone(), b.clone(), c.clone()]
+    let index = group_index_derive(projects, gidx_empty_repo_keys(), gidx_none())
+    let linked_opt = group_index_combine_groups(gidx_none(), index.groups[0].clone(), index.groups[1].clone())
+    let .Some(linked) = linked_opt else { assert false; return }
+    let first_token = linked.manual_groups.get_cloned("a") ?? ""
+    let separated = group_index_separate_from_group(linked, "a")
+    let separated_index = group_index_derive(projects, gidx_empty_repo_keys(), separated)
+    let a_group = separated_index.group_by_project.get_cloned("a") ?? 0
+    let c_group = separated_index.group_by_project.get_cloned(c.id.clone()) ?? 0
+    let relinked_opt = group_index_combine_groups(
+        separated, separated_index.groups[a_group].clone(), separated_index.groups[c_group].clone()
+    )
+    let .Some(relinked) = relinked_opt else { assert false; return }
+    let second_token = relinked.manual_groups.get_cloned("a") ?? ""
+    assert !first_token.is_empty() && !second_token.is_empty() && second_token != first_token
+    assert relinked.manual_groups.get_cloned(b.id.clone()) == .Some(first_token)
+    assert relinked.manual_groups.get_cloned(c.id.clone()) == .Some(second_token)
+    let relinked_index = group_index_derive(projects, gidx_empty_repo_keys(), relinked)
+    assert gidx_group_ids(relinked_index) == gidx_expected([
+        gidx_list(["a", c.id.clone()]),
+        gidx_list([b.id.clone()])
+    ])
+}

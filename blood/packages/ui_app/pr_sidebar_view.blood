@@ -1,0 +1,176 @@
+/// Live Git Review sidebar PR section, status/checks hover popovers, PR watch
+/// automation controls, stack controls, and Create PR modal.
+namespace ui_app
+
+priv fn pr_sidebar_create_modal(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let sb = s.pr_flow.view().sidebar.view()
+    if !sb.create.open { return }
+    let branches: Vec<protocol.PrFlowBranchInfo> = []
+    for br in s.git.repo.snapshot.branches {
+        branches.push(protocol.PrFlowBranchInfo { name: br.name.clone(), is_remote: br.remote, remote: "" })
+    }
+    let flags = protocol.PrFlowCreateFlags {
+        pr_loading: sb.create.pr_loading, is_generating_pr: sb.create.is_generating_pr
+        can_generate: sb.create.can_generate
+    }
+    let vm = protocol.pr_flow_create_modal_model(branches, sb.create.branch, sb.create.default_target_branch,
+        sb.create.target_value(), flags, sb.create.action_phase)
+    modal_tone_desc(s, mut v, "pr-flow-create", s.catalog.text("Create PR"), "", t,
+        poraui.Panel { width: 460.0, padding: 16.0, gap: 10.0 }, .Default, vm.create_disabled,
+        .PrFlow(.Sidebar { action: .CloseCreate })) { mut v =>
+        if !vm.target_branches.is_empty() {
+            v.row("targets", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                poraui.text(mut v, "label", s.catalog.text("Target branch"), t, poraui.Text { size: 11.5, muted: true })
+                for i in 0..std.num.min(vm.target_branches.len(), 5u64) {
+                    let target = vm.target_branches[i]
+                    action(mut v, "target-$i", target, target, t, ActionStyle {
+                        height: 24.0, size: 11.0, active: target == vm.target_value, disabled: vm.create_disabled
+                    }, .PrFlow(.Sidebar { action: .CreateTarget { value: target.clone() } }))
+                }
+            }
+        }
+        app_input(s, mut v, "title", s.catalog.text("Title"), sb.create.title.clone(), t,
+            poraui.Input { size: .Sm, disabled: vm.create_disabled }) { move value =>
+            .PrFlow(.Sidebar { action: .CreateTitle { value } })
+        }
+        app_input(s, mut v, "body", s.catalog.text("Description"), sb.create.body.clone(), t,
+            poraui.Input { size: .Sm, disabled: vm.create_disabled }) { move value =>
+            .PrFlow(.Sidebar { action: .CreateBody { value } })
+        }
+        if !sb.create.error.is_empty() { poraui.field_error(mut v, "error", sb.create.error, t) }
+        v.row("actions", ui.Box { gap: 8.0, justify: .End, align: .Center }) { mut v =>
+            if sb.create.can_generate {
+                app_button(s, mut v, "generate", s.catalog.text("Generate"), t,
+                    poraui.Button { size: .Sm, variant: .Tertiary, disabled: vm.generate_disabled },
+                    .PrFlow(.Sidebar { action: .GenerateSummary }))
+            }
+            app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
+                poraui.Button { size: .Sm, variant: .Ghost, disabled: vm.create_disabled },
+                .PrFlow(.Sidebar { action: .CloseCreate }))
+            app_button(s, mut v, "draft", s.catalog.text("Draft"), t,
+                poraui.Button { size: .Sm, variant: .Tertiary, disabled: vm.draft_option_disabled },
+                .PrFlow(.Sidebar { action: .SubmitCreate { draft: true } }))
+            app_button(s, mut v, "create", s.catalog.text(vm.create_label), t,
+                poraui.Button { size: .Sm, variant: .Primary, disabled: vm.create_disabled, pending: vm.create_pending },
+                .PrFlow(.Sidebar { action: .SubmitCreate { draft: false } }))
+        }
+    }
+}
+
+priv fn pr_sidebar_watch_view(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let sb = s.pr_flow.view().sidebar.view()
+    if sb.watch.pr_number == 0 { return }
+    let trig = sb.watch.trigger()
+    let mode = sb.watch.mode()
+    let slider_max = sb.watch.slider_max()
+    v.col("watch", ui.Box { gap: 4.0 }) { mut v =>
+        action(mut v, "trigger", s.catalog.text("PR automation"), trig.label, t, ActionStyle {
+            height: 24.0, size: 11.0, active: trig.enabled, expanded: sb.watch.popover_open
+        }, .PrFlow(.Sidebar { action: .ToggleWatchPopover }))
+        if sb.watch.popover_open {
+            v.col("popover", ui.Box { gap: 4.0, pad: ui.Insets.all(8.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+                v.row("modes", ui.Box { gap: 4.0 }) { mut v =>
+                    let limit = std.num.min(slider_max + 1, 4u64)
+                    for step in 0..limit {
+                        let m = protocol.pr_flow_watch_slider_mode(step)
+                        action(mut v, "mode-$step", m, m, t, ActionStyle {
+                            height: 24.0, size: 11.0, active: mode == m, disabled: sb.watch.slider_disabled()
+                        }, .PrFlow(.Sidebar { action: .SetWatchMode { mode: m.clone() } }))
+                    }
+                }
+                let warn = sb.watch.scope_warning()
+                if !warn.is_empty() { poraui.text(mut v, "warning", warn, t, poraui.Text { size: 10.5, color: .Some(t.warning) }) }
+                if sb.watch.rearm_available() {
+                    app_button(s, mut v, "rearm", s.catalog.text("Retry"), t,
+                        poraui.Button { size: .Sm, variant: .Tertiary }, .PrFlow(.Sidebar { action: .RearmWatch }))
+                }
+            }
+        }
+    }
+}
+
+priv fn pr_sidebar_checks_view(s: Model, mut v: ui.View<Msg>, checks: Vec<protocol.Check>, t: poraui.theme.Theme) {
+    if checks.is_empty() { return }
+    let sb = s.pr_flow.view().sidebar.view()
+    let stats = protocol.summarize_checks(checks.view_of())
+    let label = "Checks: ${stats.passed} of ${stats.total} passed"
+    v.col("checks-indicator", ui.Box { gap: 4.0 }) { mut v =>
+        action(mut v, "trigger", label, "${stats.passed}/${stats.total}", t, ActionStyle {
+            height: 24.0, size: 11.0, expanded: sb.checks_hover.is_open()
+        }, .PrFlow(.Sidebar { action: .ChecksToggleClick }))
+        if sb.checks_hover.is_open() {
+            v.col("popover", ui.Box { gap: 2.0, pad: ui.Insets.all(6.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+                for i in 0..std.num.min(checks.len(), 8u64) {
+                    poraui.text(mut v, "item-$i", checks[i].name, t, poraui.Text { size: 11.0 })
+                }
+            }
+        }
+    }
+}
+
+pub fn pr_sidebar_section(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let _ = small
+    let sb = s.pr_flow.view().sidebar.view()
+    if sb.create.open { pr_sidebar_create_modal(s, mut v, t) }
+    let .Some(pr) = sb.pr else {
+        if sb.source.is_some() && !s.git.repo.snapshot.status.branch.is_empty() {
+            v.row("pr-create-bar", ui.Box { pad: ui.Insets { bottom: 6.0 } }) { mut v =>
+                app_button(s, mut v, "create-pr", s.catalog.text("Create PR"), t,
+                    poraui.Button { size: .Sm, variant: .Tertiary, full_width: true },
+                    .PrFlow(.Sidebar { action: .OpenCreate }))
+            }
+        }
+        return
+    }
+    let ready = state.pr_flow_readiness(pr, sb.details, sb.source, "")
+    let stack_opt = sb.stack.current_stack()
+    let actions = protocol.pr_flow_panel_actions(protocol.PrFlowPanelInput {
+        pr: pr.clone(), ready: ready.clone(), details: sb.details.clone()
+        stack_actions: sb.source is .Some(src) && src.capabilities.stack_actions
+        stack: stack_opt.clone(), pr_loading: sb.pr_loading, pending_action: sb.action_phase.clone()
+        bypass: sb.bypass, has_on_bypass_change: true, has_link_pr: true, has_refresh_pr: true
+    })
+    let title = protocol.pr_flow_panel_title_text(pr.title, pr.state, pr.number)
+    v.col("pr-section", ui.Box { gap: 6.0, pad: ui.Insets.all(8.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            action(mut v, "open", title.clone(), title, t, ActionStyle {
+                height: 24.0, size: 11.5, face: ui.FACE_MEDIUM
+            }, .PrFlow(.Sidebar { action: .OpenPrInOverlay }))
+            action(mut v, "status", ready.status_label, ready.status_label, t, ActionStyle {
+                height: 22.0, size: 10.5, muted: true, expanded: sb.status_hover.is_open()
+            }, .PrFlow(.Sidebar { action: .StatusToggleClick }))
+        }
+        if sb.status_hover.is_open() {
+            v.col("status-popover", ui.Box { gap: 2.0, pad: ui.Insets.all(6.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+                poraui.text(mut v, "mode", sb.status_hover.mode(), t, poraui.Text { size: 10.5, muted: true })
+                if !ready.block_reason.is_empty() {
+                    poraui.text(mut v, "reason", ready.block_reason, t, poraui.Text { size: 11.0, color: .Some(t.warning) })
+                }
+            }
+        }
+        if sb.details is .Some(det) {
+            pr_sidebar_checks_view(s, mut v, det.checks, t)
+        }
+        pr_sidebar_watch_view(s, mut v, t)
+        if stack_opt is .Some(stack) {
+            let layers = protocol.pr_flow_stack_layers_view(stack, pr.number)
+            if layers.len() >= 2 {
+                v.col("stack", ui.Box { gap: 2.0 }) { mut v =>
+                    for i in 0..layers.len() {
+                        let layer = layers[i]
+                        poraui.text(mut v, "layer-$i", "#${layer.number} ${layer.title}", t, poraui.Text { size: 11.0, muted: layer.number != pr.number })
+                    }
+                    if protocol.pr_flow_stack_needs_restack(stack) {
+                        app_button(s, mut v, "restack", s.catalog.text("Restack"), t,
+                            poraui.Button { size: .Sm, variant: .Tertiary }, .PrFlow(.Sidebar { action: .Restack }))
+                    }
+                    if actions.merge_scope.is_some() {
+                        app_button(s, mut v, "merge-stack", s.catalog.text("Merge stack"), t,
+                            poraui.Button { size: .Sm, variant: .Primary }, .PrFlow(.Sidebar { action: .MergeStack { method: ready.preferred.clone() } }))
+                    }
+                }
+            }
+        }
+        let _ = actions
+    }
+}

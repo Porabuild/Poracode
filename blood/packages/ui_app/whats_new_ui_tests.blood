@@ -1,0 +1,96 @@
+namespace ui_app
+
+priv fn whats_new_sample_json() -> str {
+    r#"{"releases":[
+        {"version":"2.4.0","date":"2026-10-15","title":"Autumn release","summary":"Faster workspace navigation.","changes":[
+            {"kind":"added","label":"Changelog","text":"Inspect release history inside Settings."},
+            {"kind":"improved","label":"Sidebar","text":"Compact controls align with desktop chrome."},
+            {"kind":"fixed","label":"Updates","text":"Avoid repeating acknowledged notices."}
+        ]},
+        {"version":"2.3.0","date":"2026-09-20","title":"Late summer","summary":"Reliability pass.","changes":[
+            {"kind":"fixed","label":"Sync","text":"Keep draft selection stable."}
+        ]},
+        {"version":"2.2.0","date":"2026-08-18","title":"Mid summer","summary":"Performance tuning.","changes":[
+            {"kind":"improved","label":"Frames","text":"Zero allocations at rest."}
+        ]},
+        {"version":"2.1.0","date":"2026-07-10","title":"Early summer","summary":"Settings polish.","changes":[
+            {"kind":"added","label":"Profiles","text":"Inspect device usage breakdowns."}
+        ]},
+        {"version":"2.0.0","date":"2026-06-01","title":"Major milestone","summary":"Unified client surface.","changes":[
+            {"kind":"added","label":"Workspaces","text":"Organize projects into groups."}
+        ]}
+    ]}"#
+}
+
+priv fn whats_new_ready_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = ready_model(surface)?
+    m.managed = true
+    m.connection.settings = "{}"
+    m.releases.boot("2.4.0", r#"{"version":1,"seen":"2.3.0","acknowledged":"2.3.0","hidden":false}"#)
+    assert m.releases.replace(whats_new_sample_json())
+    move m
+}
+
+test "whats new overlay renders unseen release notes, navigates to full changelog, and dismisses cleanly" {
+    let m = provide { std.sys.Host } { whats_new_ready_model(.Desktop)? }
+    assert m.releases.visible()
+    assert m.releases.announce
+    assert m.releases.unseen.len() == 1u64
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 1600.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/sidebar/news/open/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    assert h.model.releases.open
+    let panel = "surface/whats-new/place/panel"
+    assert h.find("$panel/releases/entry/#0/version/tag").is_some()
+    assert h.speak("$panel/releases/entry/#0/version/tag").contains("v2.4.0")
+    assert h.speak("$panel/releases/entry/#0/summary").contains("Faster workspace navigation.")
+    assert h.click("$panel/footer/all/action")
+    h.redraw()
+    assert !h.model.releases.open
+    assert h.model.page == .Settings
+    assert h.model.directory.active == "changelog"
+    assert h.model.releases.marker.seen == "2.4.0"
+    assert h.model.releases.marker.acknowledged == "2.4.0"
+    assert !h.model.releases.announce
+    assert h.model.directory.limit == 4u64
+    let detail = "surface/settings/detail/page"
+    assert h.find("$detail/entry/#3").is_some()
+    assert h.find("$detail/entry/#4").is_none()
+    assert h.click("$detail/more/action")
+    h.redraw()
+    assert h.model.directory.limit == 8u64
+    assert h.find("$detail/entry/#4").is_some()
+}
+
+test "whats new modal Got it button acknowledges and hides release banner" {
+    let m = provide { std.sys.Host } { whats_new_ready_model(.Browser)? }
+    m.release_action(.Open)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 1600.0, true)
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    let panel = "surface/whats-new/place/panel"
+    assert h.model.releases.open
+    assert h.click("$panel/footer/got/action")
+    h.redraw()
+    assert !h.model.releases.open
+    assert h.model.releases.marker.hidden
+    assert h.model.releases.marker.seen == "2.4.0"
+    assert h.model.releases.dirty
+    assert !h.model.releases.visible()
+}
+
+test "changelog shortcut dispatches full changelog history through live key action" {
+    let m = provide { std.sys.Host } { whats_new_ready_model(.Desktop)? }
+    let bindings = m.keys.file.clone()
+    bindings.push(protocol.Shortcut { command: "changelog.open", key: "Ctrl+Shift+N" })
+    m.keys.apply_bindings(move bindings)
+    let act = m.key_action("ctrl+shift+n", ui.Id.none(), false)
+    assert act is .Some(.Releases(.History))
+    m.release_action(.History)
+    assert m.page == .Settings && m.directory.active == "changelog"
+}

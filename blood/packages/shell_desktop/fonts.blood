@@ -1,0 +1,134 @@
+namespace shell_desktop
+
+/// Window.font accepts both families and files. Device preferences only
+/// select installed families, never paths, URIs or a remote font resource.
+priv fn safe_family(name:str) -> bool {
+    if name.is_empty() || name=="system" || !protocol.valid_font_family(name) ||
+        name.contains("/") || name.contains("\\") || name.contains(":") {return false}
+    let folded=std.text.ascii_lower_str(name)
+    !folded.ends_with(".ttf") && !folded.ends_with(".otf") && !folded.ends_with(".ttc")
+}
+
+/// Font files come exclusively from the installed application. A preference
+/// may select a local family or the system default, never a path.
+priv fn bundled_face(root:str,face:u8) -> str {
+    if root.is_empty() {return ""}
+    let file=match face {
+        ui.FACE_MONO | ui.FACE_TABULAR_MONO=>"GeistMono-400.ttf"
+        ui.FACE_LIGHT=>"Geist-300.ttf"
+        ui.FACE_MEDIUM=>"Geist-500.ttf"
+        ui.FACE_SEMIBOLD=>"Geist-600.ttf"
+        ui.FACE_BOLD=>"Geist-700.ttf"
+        _=>"Geist-400.ttf"
+    }
+    local_path(local_path(root,"fonts"),file)
+}
+
+// UPSTREAM(blood/tabular-features): Register bundled tnum faces only for weights that actually use bundled files.
+priv fn bundled_figures(root:str,face:u8) -> str {
+    if root.is_empty() {return ""}
+    let file=match face {
+        ui.FACE_LIGHT=>"TableFigures-300.ttf"
+        ui.FACE_REGULAR=>"TableFigures-400.ttf"
+        ui.FACE_MEDIUM=>"TableFigures-500.ttf"
+        ui.FACE_SEMIBOLD=>"TableFigures-600.ttf"
+        ui.FACE_BOLD=>"TableFigures-700.ttf"
+        _=>return ""
+    }
+    local_path(local_path(root,"fonts"),file)
+}
+
+priv const BUNDLED_FACES:u16=127u16 | (47u16<<ui_app.TABULAR_OFFSET)
+
+priv fn install_families(mut window:ui.Window,settings:state.Appearance,root:str) -> u16 needs {ui.WindowHost} {
+    let mask=0u16
+    for i in 0..7u64 {
+        let face=i.to_u8()
+        let mono=face==ui.FACE_MONO || face==ui.FACE_TABULAR_MONO
+        let name=if mono {settings.code_font.trim()} else {settings.ui_font.trim()}
+        if name==protocol.SYSTEM_UI_FONT {continue}
+        let weight=if face<=ui.FACE_BOLD {face} else {0u8}
+        let slot=ui.FACE_USER+face
+        if safe_family(name) && window.font(slot,name,weight) {
+            mask=mask | (1u16<<face)
+            continue
+        }
+        let path=bundled_face(root,face)
+        if path.is_empty() || !window.font(slot,path,0) {continue}
+        mask=mask | (1u16<<face)
+        let figures=bundled_figures(root,face)
+        if !figures.is_empty() && window.font(slot+ui_app.TABULAR_OFFSET,figures,0) {
+            mask=mask | (1u16<<(face+ui_app.TABULAR_OFFSET))
+        }
+    }
+    mask
+}
+
+test "only packaged faces use file paths and each UI weight selects its own static instance" {
+    let root="app"
+    let paths=["Geist-400.ttf","Geist-500.ttf","Geist-600.ttf","Geist-700.ttf",
+        "GeistMono-400.ttf","Geist-300.ttf","GeistMono-400.ttf"]
+    for i in 0..paths.len() {
+        let path=bundled_face(root,i.to_u8())
+        assert path==local_path(local_path(root,"fonts"),paths[i])
+        assert !safe_family(path)
+        assert !safe_family(paths[i])
+        let digits=bundled_figures(root,i.to_u8())
+        assert !digits.is_empty()==((BUNDLED_FACES & (1u16<<(i.to_u8()+ui_app.TABULAR_OFFSET)))!=0)
+        if !digits.is_empty() {
+            assert digits==path.replace("Geist","TableFigures")
+            assert !safe_family(digits)
+        }
+    }
+    assert bundled_face("",ui.FACE_REGULAR).is_empty()
+    assert !safe_family("system") && safe_family("Geist")
+}
+
+priv struct WindowStyle {
+    revision:u64=std.u64.MAX
+    family:str=""
+    fixed:str=""
+    terminal:str=""
+    agent_size:u64=0
+    panel_size:u64=0
+    faces:u16=0
+    dark:Option<bool> = .None
+}
+
+priv fn sync_window_style(mut style:WindowStyle,mut window:ui.Window,mut model:ui_app.Model) -> bool needs {ui.WindowHost,Installation,std.sys.Fs} {
+    // Main and companion surfaces may have different platform face masks.
+    model.appearance_ui.faces=style.faces
+    let family=model.terminal_prefs.values.font_family
+    let agent=model.terminal_prefs.values.agent_font_size
+    let panel=model.terminal_prefs.values.panel_font_size
+    let remeasure=style.terminal!=family || agent!=style.agent_size || panel!=style.panel_size
+    if style.revision==model.appearance.revision && !remeasure {return false}
+    if style.terminal!=family {
+        model.terminal_ui.device_face=safe_family(family) && window.font(ui_app.TERMINAL_FACE,family,0)
+        style.terminal=family.clone()
+    }
+    if remeasure {
+        style.agent_size=agent
+        style.panel_size=panel
+        if model.terminal_ui.device_face {
+            let a=window.measure_text("MMMMMMMMMM",agent.to_f32(),0,family)/10.0
+            let p=if agent==panel {a} else {window.measure_text("MMMMMMMMMM",panel.to_f32(),0,family)/10.0}
+            let _=model.terminal_metrics(a,p)
+        }
+    }
+    let next=model.theme.is_dark()
+    let opened=style.dark.is_none()
+    if style.dark!=.Some(next) {
+        let _=window.set_theme(if next {.Dark} else {.Light})
+        style.dark=.Some(next)
+    }
+    style.revision=model.appearance.revision
+    if opened || style.family!=model.appearance.ui_font || style.fixed!=model.appearance.code_font {
+        let root=asset_dir()??""
+        style.faces=install_families(mut window,model.appearance,root)
+        model.appearance_ui.faces=style.faces
+        style.family=model.appearance.ui_font.clone()
+        style.fixed=model.appearance.code_font.clone()
+    }
+    true
+}

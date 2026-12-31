@@ -1,0 +1,45 @@
+namespace shell_desktop
+
+priv fn server_documents(mut m:ui_app.Model,jobs:std.sync.Channel<DeviceJob>) -> bool needs {Installation} {
+    let choice=m.server_page.take_document()
+    if choice==0 {return false}
+    let ticket=m.server_page.document.serial
+    if choice==1 {
+        let data=std.mem.replace(mut m.server_page.document.download,"")
+        let .Some(path)=choose_document(2) else {m.server_page.write_error="save-failed";return true}
+        if path.is_empty() {return false}
+        if jobs.try_send(.WriteServers {ticket,path,data}).is_err() {m.server_page.write_error="save-failed"}
+        return true
+    }
+    let .Some(path)=choose_document(0) else {return m.server_page.import_document(mut m.connection,ticket,2,"")}
+    if path.is_empty() {return m.server_page.import_document(mut m.connection,ticket,0,"")}
+    if jobs.try_send(.ReadServers {ticket,path}).is_err() {return m.server_page.import_document(mut m.connection,ticket,2,"")}
+    true
+}
+
+priv fn load_servers(path:str,ticket:u64) -> Delivery needs {std.sys.Fs} {
+    let data=local_value(path,protocol.MCP_MAX_JSON)
+    Delivery {epoch:0,serial:ticket,status:if data.is_empty() {422} else {200},server_document:true,data:move data}
+}
+
+priv fn server_document_valid(raw:str) -> bool fails {std.json.Bad} {
+    let source=std.json.Cursor.new(raw)
+    let .Some(object)=source.next_doc()? else {return false}
+    if !(object.field("mcpServers")?.kind()? is .Object) {return false}
+    source.next_doc()?.is_none()
+}
+
+priv fn store_servers(path:str,ticket:u64,data:str) -> Delivery needs {std.sys.Fs} {
+    let valid=data.len()<=protocol.DECODE_LIMIT && (server_document_valid(data)??false)
+    let ok=valid && (try std.sys.Fs.write_atomic(path,data)).is_ok()
+    Delivery {epoch:0,serial:ticket,status:if ok {200} else {507},server_document:true,server_write:true}
+}
+
+priv fn server_document_result(mut m:ui_app.Model,reply:Delivery) -> bool {
+    if !m.server_page.active || m.server_page.document.serial!=reply.serial {return false}
+    if reply.server_write {
+        if reply.status!=200 {m.server_page.write_error="save-failed"}
+        return true
+    }
+    m.server_page.import_document(mut m.connection,reply.serial,if reply.status==200 {1} else {2},reply.data)
+}

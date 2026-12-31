@@ -1,0 +1,111 @@
+namespace protocol
+
+priv fn mbref_portable(host: str, thread: str, grant: str) -> MentionBridgeThreadReference {
+    MentionBridgeThreadReference {
+        source_host_id: host.clone(),
+        source_thread_id: thread.clone(),
+        grant_id: grant.clone()
+    }
+}
+
+priv fn mbref_bound(host: str, thread: str, grant: str) -> MentionBridgeThreadReference {
+    MentionBridgeThreadReference {
+        source_host_id: host.clone(),
+        source_thread_id: thread.clone(),
+        grant_id: grant.clone(),
+        bound: true,
+        broker_epoch: "0529e0a1-37dc-4db8-a167-980e2d2422ea",
+        owner: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        responder: "managed",
+        proof: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    }
+}
+
+test "mention bridge references: canonical portable and bound round trips reject aliases and malformed codes" (seed: u64) {
+    let grant = "5704a46b-a965-44fe-983e-e00a0d2288b0"
+    let portable = mbref_portable("desktop-mac", "source", grant)
+    let .Some(encoded) = mention_bridge_reference_encode_portable(portable) else { assert false; return }
+    assert encoded.starts_with(MENTION_BRIDGE_PORTABLE_PREFIX)
+    let .Some(parsed) = mention_bridge_reference_parse(encoded) else { assert false; return }
+    assert parsed.source_host_id == "desktop-mac" && parsed.source_thread_id == "source"
+    assert parsed.grant_id == grant && !parsed.bound
+    assert mention_bridge_reference_parse_bound(encoded).is_none()
+
+    let bound = mbref_bound("desktop-mac", "source", grant)
+    let .Some(bound_code) = mention_bridge_reference_encode_bound(bound) else { assert false; return }
+    assert bound_code.starts_with(MENTION_BRIDGE_BOUND_PREFIX)
+    let .Some(parsed_bound) = mention_bridge_reference_parse_bound(bound_code) else { assert false; return }
+    assert parsed_bound.bound && parsed_bound.responder == "managed"
+    assert parsed_bound.source_host_id == "desktop-mac" && parsed_bound.source_thread_id == "source"
+    assert parsed_bound.grant_id == grant && parsed_bound.broker_epoch == bound.broker_epoch
+    assert parsed_bound.owner == bound.owner && parsed_bound.proof == bound.proof
+    let .Some(generic) = mention_bridge_reference_parse(bound_code) else { assert false; return }
+    assert generic.bound && generic.responder == "managed"
+
+    // Every seeded identifier shape round-trips without losing its exact
+    // source identity and remains bounded and canonical.
+    for i in 0..24u64 {
+        let host = "host-${(seed + i) % 97}-x"
+        let thread = "thread/${(seed * 3 + i) % 101}:lane"
+        let .Some(ref_code) = mention_bridge_reference_encode_portable(
+            mbref_portable(host, thread, grant)) else { assert false; return }
+        let .Some(decoded) = mention_bridge_reference_parse(ref_code) else { assert false; continue }
+        assert decoded.source_host_id == host && decoded.source_thread_id == thread
+        assert decoded.grant_id == grant && !decoded.bound
+        let .Some(reencoded) = mention_bridge_reference_encode_portable(decoded) else { assert false; continue }
+        assert reencoded == ref_code
+    }
+
+    // Noncanonical JSON whitespace/order, extra fields and noncanonical base64
+    // are refused even when they decode to the same logical reference.
+    let canonical_json = "{\"sourceHostId\":\"desktop-mac\",\"sourceThreadId\":\"source\",\"grantId\":\"$grant\"}"
+    let spaced_json = "{\"sourceHostId\": \"desktop-mac\", \"sourceThreadId\": \"source\", \"grantId\": \"$grant\"}"
+    let reordered_json = "{\"grantId\":\"$grant\",\"sourceHostId\":\"desktop-mac\",\"sourceThreadId\":\"source\"}"
+    let extra_json = "{\"sourceHostId\":\"desktop-mac\",\"sourceThreadId\":\"source\",\"grantId\":\"$grant\",\"extra\":true}"
+    assert mention_bridge_reference_parse("xhost-thread-read:v1.${std.enc.base64_str(spaced_json, .UrlNoPad)}").is_none()
+    assert mention_bridge_reference_parse("xhost-thread-read:v1.${std.enc.base64_str(reordered_json, .UrlNoPad)}").is_none()
+    assert mention_bridge_reference_parse("xhost-thread-read:v1.${std.enc.base64_str(extra_json, .UrlNoPad)}").is_none()
+    assert mention_bridge_reference_parse("xhost-thread-read:v1.${std.enc.base64_str(canonical_json, .UrlNoPad)}") is .Some(_)
+    assert mention_bridge_reference_parse("${encoded}x").is_none()
+    assert mention_bridge_reference_parse("xhost-thread-read:v9.abc").is_none()
+    assert mention_bridge_reference_parse("xhost-thread-read:v1.!!!").is_none()
+    assert mention_bridge_reference_parse("").is_none()
+
+    // Encoders reject control ids, oversized ids and malformed bound fields.
+    assert mention_bridge_reference_encode_portable(mbref_portable("host\n", "source", grant)).is_none()
+    assert mention_bridge_reference_encode_portable(mbref_portable("", "source", grant)).is_none()
+    let long_host = ""
+    for _ in 0..257 { long_host.push("h") }
+    assert mention_bridge_reference_encode_portable(mbref_portable(long_host, "source", grant)).is_none()
+    let long_thread = ""
+    for _ in 0..513 { long_thread.push("t") }
+    assert mention_bridge_reference_encode_portable(mbref_portable("host", long_thread, grant)).is_none()
+    assert mention_bridge_reference_encode_portable(mbref_portable("host", "source", "5704a46b-a965-14fe-983e-e00a0d2288b0")).is_none()
+    let bad_responder = mbref_bound("host", "source", grant)
+    bad_responder.responder = "other"
+    assert mention_bridge_reference_encode_bound(bad_responder).is_none()
+    let short_proof = mbref_bound("host", "source", grant)
+    short_proof.proof = "short"
+    assert mention_bridge_reference_encode_bound(short_proof).is_none()
+    let bad_epoch = mbref_bound("host", "source", grant)
+    bad_epoch.broker_epoch = "not-a-uuid"
+    assert mention_bridge_reference_encode_bound(bad_epoch).is_none()
+}
+
+test "parses projected remote thread ids and ignores non-projected ids" {
+    let .Some(owner) = mention_bridge_parse_projected_remote_thread_id("remote:env-mac:thread:t-5001") else { assert false; return }
+    assert owner.desktop_id == "env-mac" && owner.remote_id == "t-5001"
+    assert mention_bridge_parse_projected_remote_thread_id("local-thread").is_none()
+    assert mention_bridge_parse_projected_remote_thread_id("remote::thread:t1").is_none()
+    assert mention_bridge_parse_projected_remote_thread_id("remote:env-mac:thread:").is_none()
+    assert mention_bridge_remote_thread_id("env-mac", "t-5001") == "remote:env-mac:thread:t-5001"
+    let .Some(nested) = mention_bridge_parse_projected_remote_thread_id("remote:d1:thread:t:thread:x") else { assert false; return }
+    assert nested.desktop_id == "d1" && nested.remote_id == "t:thread:x"
+    let .Some(project) = mention_bridge_parse_projected_remote_project_id("remote:d1:project:p1") else { assert false; return }
+    assert project.desktop_id == "d1" && project.remote_id == "p1"
+    assert mention_bridge_parse_projected_remote_project_id("remote:d1:thread:p1").is_none()
+    assert mention_bridge_remote_project_id("d1", "p1") == "remote:d1:project:p1"
+    assert mention_bridge_uuid_v4("5704a46b-a965-44fe-983e-e00a0d2288b0")
+    assert !mention_bridge_uuid_v4("5704a46b-a965-14fe-983e-e00a0d2288b0")
+    assert !mention_bridge_uuid_v4("00000000-0000-0000-0000-000000000000")
+}

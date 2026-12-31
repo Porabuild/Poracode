@@ -1,0 +1,199 @@
+namespace state
+
+/// The shell declares capabilities once. Labels are resolved on inventory
+/// changes so drawing a settings list never allocates or reads the host.
+pub struct Destination {
+    pub id:str
+    pub group:str
+    pub label:str
+    pub search:str
+    pub pin:str
+    pub agent:Option<u64> = .None
+}
+
+pub struct Directory {
+    pub pages:Vec<Destination> = []
+    /// Preserve the user's edit separately from the normalized match key.
+    pub filter_text:str = ""
+    pub query:str = ""
+    pub host:str = ""
+    pub revision:u64 = 0
+    pub language:str = ""
+    pub active:str = "general"
+    pub detail:bool = false
+    pub suspended:bool=false
+    pub direct:bool = false
+    pub limit:u64 = 4
+    pub generation:u64 = 0
+    pub expanded:bool = true
+    pub local:bool = false
+    pub paired:bool = false
+    pub device_pages:Vec<PhonePage> = []
+    pub host_pages:Vec<PhonePage> = []
+    pub link:u32 = 0
+}
+
+priv fn Directory.add(mut d:Directory,id:str,group:str,label:str,agent:Option<u64>) {
+    d.pages.push(Destination { id:id.clone(),group:std.text.upper(group),label:label.clone(),agent,
+        pin:"settings:$id",search:std.text.lower("$group $label $id") })
+}
+
+pub fn Directory.index(d:Directory, id:str) -> Option<u64> {
+    d.pages.find_index { page => page.id==id }
+}
+
+/// Surface capabilities that decide which host settings a client may reach.
+@derive(Copy)
+pub struct SettingsClientFlags {
+    pub remote_session: bool = false
+    pub local_backend: bool = false
+    pub manage_remote_environments: bool = false
+}
+
+pub struct SettingsProfileEntry {
+    pub kind: str
+    pub installed: bool = true
+    pub shared_with: str = ""
+}
+
+/// Emit one `agents:<kind>` settings destination per shared profile, collapsing
+/// companion SDK entries whose shared owner profile is already represented.
+pub fn settings_shared_profile_destinations(entries: Vec<SettingsProfileEntry>) -> Vec<str> {
+    let owners = Set.new<str>()
+    for entry in entries {
+        if entry.installed && entry.shared_with.is_empty() {
+            let _ = owners.insert(entry.kind.clone())
+        }
+    }
+    let seen = Set.new<str>()
+    let out: Vec<str> = []
+    for entry in entries {
+        if !entry.installed { continue }
+        let target = if !entry.shared_with.is_empty() && owners.contains(entry.shared_with) {
+            entry.shared_with.clone()
+        } else {
+            entry.kind.clone()
+        }
+        if seen.insert(target.clone()) {
+            out.push("agents:$target")
+        }
+    }
+    move out
+}
+
+/// Whether a settings section is reachable from the selected host surface.
+/// Machine-only sections stay hidden for remote clients; remote environments
+/// require the client capability that manages them, and Remote Access needs
+/// the local backend that serves it.
+pub fn settings_section_visible(id:str, client:SettingsClientFlags) -> bool {
+    if id=="remoteAccess" && !client.local_backend {return false}
+    if !client.remote_session {return true}
+    if id=="privacy" || id=="browser" || id=="about" || id=="remoteAccess" {return false}
+    if id=="remoteServers" {return client.manage_remote_environments}
+    true
+}
+
+/// Web/PWA clients can pin every visible Settings page on this device.
+pub fn settings_shortcut_visible(id:str, client:SettingsClientFlags) -> bool {
+    settings_section_visible(id,client)
+}
+
+/// Native mobile clients adopt the narrower shared Settings catalog. Device
+/// locals such as keyboard Shortcuts and host-only management pages are not
+/// part of that catalog.
+pub fn settings_native_remote_shortcut_visible(id:str, manage_remote_environments:bool) -> bool {
+    let client=SettingsClientFlags { remote_session:true, local_backend:false, manage_remote_environments }
+    if !settings_section_visible(id,client) {return false}
+    match id {
+        "profile" | "workspaces" | "general" | "appearance" | "audio" | "notifications" |
+        "terminal" | "git" | "worktrees" | "archived" | "agentsGeneral" | "ai" | "memory" |
+        "crews" | "usage" | "import" | "remoteServers" | "changelog" => true,
+        _ => false
+    }
+}
+
+/// Settings sidebar search over the visible destination catalog and indexed
+/// setting rows. Hidden sections never enter the directory, so search never
+/// offers a page the sidebar hides.
+pub fn settings_search_ids(d:Directory, query:str) -> Vec<str> {
+    let out: Vec<str> = []
+    let needle=std.text.lower(protocol.trim_js(query))
+    if needle.is_empty() {return move out}
+    for page in d.pages {
+        if page.search.contains(needle) {out.push(page.id.clone())}
+    }
+    let opts = SettingsSearchOptions { remote_session: !d.local }
+    for hit in search_settings(query, Catalog.source(), opts) {
+        if d.index(hit.section).is_some() && !out.contains(hit.section.clone()) {
+            out.push(hit.section.clone())
+        }
+    }
+    move out
+}
+
+pub fn Directory.entries(d:Directory) -> Vec<str> {
+    let ids=protocol.core_actions()
+    for page in d.pages { ids.push(page.pin.clone()) }
+    move ids
+}
+
+pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool) {
+    if !d.pages.is_empty() && c.host_id==d.host && c.model_revision==d.revision &&
+        locale.locale==d.language && d.local==local { return }
+    d.pages.clear()
+    d.generation+=1
+    d.revision=c.model_revision
+    d.host=c.host_id.clone()
+    d.language=locale.locale.clone()
+    d.local=local
+    for (group,id,label) in [
+        ("Personal","profile","Profile"),("Personal","workspaces","Workspaces"),
+        ("Personal","general","General"),("Personal","appearance","Appearance"),
+        ("Personal","audio","Audio"),("Personal","notifications","Notifications"),
+        ("Personal","privacy","Privacy"),("Personal","shortcuts","Shortcuts"),
+        ("Workspace","terminal","Terminal"),("Workspace","threads","Threads"),
+        ("Workspace","git","Git"),("Workspace","worktrees","Worktrees"),
+        ("Workspace","search","Search"),("Workspace","browser","Browser"),("Workspace","archived","Archived Threads"),
+        ("Agents","agentsGeneral","Agents · General"),("Agents","acpRegistry","Agent Registry"),
+        ("Agents","ai","AI Helpers"),("Agents","skills","Skills"),("Agents","memory","Memory"),
+        ("Agents","mcpServers","MCP Servers"),("Agents","plugins","Plugins"),("Agents","crews","Crews"),
+        ("Agents","usage","Provider Usage"),("Agents","import","Import"),
+        ("Remote","remoteAccess","Remote Access"),("Remote","remoteServers","Remote Environments"),
+        ("About","changelog","Changelog"),("About","about","About")
+    ] {
+        if !settings_section_visible(id, SettingsClientFlags { remote_session: !local, local_backend: local, manage_remote_environments: true }) {continue}
+        if id=="ai" {
+            let entries: Vec<SettingsProfileEntry> = []
+            for item in c.providers {
+                entries.push(SettingsProfileEntry { kind: item.kind.clone(), installed: item.installed })
+            }
+            for dest in settings_shared_profile_destinations(entries) {
+                let kind = dest[7..dest.len()].clone()
+                let found = c.providers.find_index { p => p.installed && p.kind == kind }
+                if found is .Some(i) {
+                    d.add(dest, locale.text(group).to_owned(), c.providers[i].name.clone(), .Some(i))
+                }
+            }
+        }
+        d.add(id,locale.text(group).to_owned(),locale.text(label).to_owned(),.None)
+    }
+    d.phone_pages(locale)
+    if d.index(d.active).is_none() { d.active="general";d.detail=false }
+}
+
+pub fn Directory.select(mut d:Directory,id:str,direct:bool) -> bool {
+    if d.index(id).is_none() {return false}
+    d.filter_text=""
+    d.query=""
+    d.active=id.clone()
+    d.detail=true
+    d.suspended=false
+    d.direct=direct
+    d.limit=4
+    true
+}
+
+pub fn Directory.filter(mut d:Directory, query:str) {
+    d.filter_text=query.clone()
+    d.query=std.text.lower(protocol.trim_js(query))
+}

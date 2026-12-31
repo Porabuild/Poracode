@@ -1,0 +1,255 @@
+/// Portable thread error-dock selection, abort filtering and auth-required
+/// resolution. Providers report structured reasons; text heuristics cover older
+/// producers that do not.
+namespace state
+
+@derive(Eq)
+pub struct ContextRowsErrorDockState {
+    pub source_item_id: str = ""
+    pub message: str = ""
+    /// Set for an advisory notice; absent for an error.
+    pub severity: Option<str> = .None
+    /// Structured cause reported by the producer, when known.
+    pub reason: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+pub struct ContextRowsAuthState {
+    pub auth_required: bool = false,
+    pub has_runtime_auth_error: bool = false,
+}
+
+pub struct ContextRowsErrorSelection {
+    pub states: Vec<ContextRowsErrorDockState> = []
+    pub cache_hit: bool = false,
+}
+
+priv struct CtxrErrorCacheEntry {
+    thread_id: str = ""
+    item_ids_token: u64 = 0
+    states: Vec<ContextRowsErrorDockState> = []
+}
+
+/// Per-thread selector cache keyed by the history's id-list identity token.
+/// Callers pass the identity token of the current item-id list; a matching
+/// token reuses the previous result without rescanning rows.
+pub struct ContextRowsErrorCache {
+    entries: Vec<CtxrErrorCacheEntry> = []
+}
+
+pub fn ContextRowsErrorCache.new() -> ContextRowsErrorCache {
+    ContextRowsErrorCache {}
+}
+
+pub fn ContextRowsErrorCache.select(
+    mut cache: ContextRowsErrorCache,
+    thread_id: str,
+    item_ids_token: u64,
+    snapshot: ContextRowsThreadSnapshot,
+) -> ContextRowsErrorSelection {
+    let index_opt = cache.entries.find_index { entry => entry.thread_id == thread_id }
+    if index_opt is .Some(index) {
+        if cache.entries[index].item_ids_token == item_ids_token {
+            return ContextRowsErrorSelection {
+                states: cache.entries[index].states.clone(),
+                cache_hit: true,
+            }
+        }
+        cache.entries[index].item_ids_token = item_ids_token
+        cache.entries[index].states = context_rows_select_error_states(snapshot)
+        return ContextRowsErrorSelection {
+            states: cache.entries[index].states.clone(),
+            cache_hit: false,
+        }
+    }
+    let states = context_rows_select_error_states(snapshot)
+    cache.entries.push(CtxrErrorCacheEntry {
+        thread_id: thread_id.clone(),
+        item_ids_token,
+        states: states.clone(),
+    })
+    ContextRowsErrorSelection { states, cache_hit: false }
+}
+
+pub fn ContextRowsErrorCache.select_timeline(
+    mut cache: ContextRowsErrorCache,
+    timeline: Timeline,
+) -> ContextRowsErrorSelection {
+    let token = timeline.structural_version
+    let hit = cache.entries.any { entry =>
+        entry.thread_id == timeline.thread && entry.item_ids_token == token
+    }
+    if hit {
+        return cache.select(timeline.thread, token, ContextRowsThreadSnapshot {})
+    }
+    let ids: Vec<str> = []
+    let by_id = Map.new<str, ContextRowsItem>()
+    for i in 0..timeline.items.len() {
+        let item = timeline.items[i]
+        ids.push(item.id.clone())
+        if item.kind == "error" || item.kind == "user_message" {
+            by_id.insert(item.id.clone(), ContextRowsItem {
+                id: item.id.clone(),
+                kind: item.kind.clone(),
+                status: item.status.clone(),
+                payload: if item.kind == "error" { item.payload.clone() } else { "" },
+            })
+        }
+    }
+    cache.select(
+        timeline.thread,
+        token,
+        ContextRowsThreadSnapshot { item_ids: move ids, items_by_id: move by_id },
+    )
+}
+
+/// A thread whose status is `error` must explain itself without a transient
+/// error item. Append the fallback only when every existing row is a warning.
+pub fn context_rows_with_status_error_dock(
+    item_states: Vec<ContextRowsErrorDockState>,
+    status_error: Option<ContextRowsErrorDockState>,
+) -> Vec<ContextRowsErrorDockState> {
+    let out = item_states.clone()
+    let .Some(fallback) = status_error else { return move out }
+    for state in item_states {
+        if !ctxr_error_is_warning(state) { return move out }
+    }
+    out.push(fallback.clone())
+    move out
+}
+
+priv fn ctxr_error_is_warning(state: ContextRowsErrorDockState) -> bool {
+    state.severity is .Some(value) && value == "warning"
+}
+
+priv fn ctxr_abort_only(message: str) -> bool {
+    let lower = std.text.lower(protocol.trim_js(message))
+    let rest = protocol.trim_js(lower)
+    if rest.starts_with("error:") {
+        rest = protocol.trim_js(rest[6u64..rest.len()].clone())
+    }
+    if rest.starts_with("aborterror:") {
+        rest = protocol.trim_js(rest[11u64..rest.len()].clone())
+    }
+    rest == "aborted" || rest == "aborted."
+}
+
+/// Convert one error item into its dock state, suppressing abort-only errors,
+/// blank messages and non-error rows.
+pub fn context_rows_error_state_for_item(item: ContextRowsItem) -> Option<ContextRowsErrorDockState> {
+    if item.kind != "error" { return .None }
+    if protocol.trim_js(item.payload).is_empty() { return .None }
+    let parsed = ctxr_parse_error_item(item) catch {
+        std.json.Bad { .. } => .None
+    }
+    parsed
+}
+
+priv fn ctxr_parse_error_item(item: ContextRowsItem) -> Option<ContextRowsErrorDockState> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(item.payload)
+    if !(root.kind()? is .Object) { return .None }
+    let .Some(message_field) = root.opt_field("message")? else { return .None }
+    if !(message_field.kind()? is .Str) { return .None }
+    let message = protocol.trim_js(message_field.as_str()?)
+    if message.is_empty() || ctxr_abort_only(message) { return .None }
+    let severity: Option<str> = .None
+    if root.opt_str("severity")? is .Some(value) && value == "warning" {
+        severity = .Some("warning")
+    }
+    let reason: Option<str> = .None
+    if root.opt_str("reason")? is .Some(value) && !value.is_empty() {
+        reason = .Some(value)
+    }
+    .Some(ContextRowsErrorDockState {
+        source_item_id: item.id.clone(),
+        message,
+        severity,
+        reason,
+    })
+}
+
+/// Both the retained transcript and a history window scan newest first.
+/// Keep the newest id for adjacent duplicates so a later repeat can be dismissed.
+fn keep_latest_alert(mut reversed:Vec<ContextRowsErrorDockState>,move alert:ContextRowsErrorDockState) {
+    if !reversed.is_empty() {
+        let newer=reversed[reversed.len()-1]
+        if newer.message==alert.message && newer.reason==alert.reason && newer.severity==alert.severity {return}
+    }
+    reversed.push(move alert)
+}
+
+/// Errors since the latest user message, oldest to newest. Consecutive
+/// identical docks collapse to one, keeping the newest source item id.
+pub fn context_rows_select_error_states(snapshot: ContextRowsThreadSnapshot) -> Vec<ContextRowsErrorDockState> {
+    if snapshot.item_ids.is_empty() { return [] }
+    let since_last_user: Vec<ContextRowsErrorDockState> = []
+    let index = snapshot.item_ids.len()
+    while index > 0 {
+        index -= 1
+        let .Some(item) = snapshot.items_by_id.get_cloned(snapshot.item_ids[index].clone()) else { continue }
+        if item.kind == "user_message" { break }
+        if item.kind != "error" { continue }
+        if context_rows_error_state_for_item(item) is .Some(dock) {
+            keep_latest_alert(mut since_last_user,move dock)
+        }
+    }
+    since_last_user.reverse()
+    move since_last_user
+}
+
+priv fn ctxr_ascii_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+priv fn ctxr_has_not_logged_in(lower: str) -> bool {
+    let needle = "not logged in"
+    let start = 0u64
+    while start < lower.len() {
+        let at = lower.find_from(needle, start) ?? return false
+        let before_ok = at == 0u64 || !ctxr_ascii_word_byte(lower.byte(at - 1u64))
+        let end = at + needle.len()
+        let after_ok = end >= lower.len() || !ctxr_ascii_word_byte(lower.byte(end))
+        if before_ok && after_ok { return true }
+        start = at + 1u64
+    }
+    false
+}
+
+/// Text heuristic for runtime errors that indicate missing or expired sign-in.
+pub fn context_rows_is_auth_error_message(message: str) -> bool {
+    let lower = std.text.lower(message)
+    lower.contains("failed to authenticate") ||
+        lower.contains("invalid authentication credentials") ||
+        lower.contains("api error: 401") ||
+        lower.contains("please run /login") ||
+        lower.contains("session expired") ||
+        lower.contains("authentication_failed") ||
+        lower.contains("oauth_org_not_allowed") ||
+        ctxr_has_not_logged_in(lower)
+}
+
+pub fn context_rows_is_runtime_auth_error(state: ContextRowsErrorDockState) -> bool {
+    if ctxr_error_is_warning(state) { return false }
+    if state.reason is .Some(value) && value == "auth_required" { return true }
+    context_rows_is_auth_error_message(state.message)
+}
+
+/// Resolve the sign-in requirement from the provider's auth state and the
+/// current runtime error docks. Authenticated surfaces keep input available so
+/// a historical error cannot block retry after sign-in elsewhere.
+pub fn context_rows_resolve_auth_state(
+    auth_state: Option<str>,
+    error_dock_states: [ContextRowsErrorDockState],
+) -> ContextRowsAuthState {
+    let has_runtime_auth_error = for state in error_dock_states {
+        if context_rows_is_runtime_auth_error(state) { break true }
+    } else { false }
+    let auth_required = ctxr_auth_is(auth_state, "missing") ||
+        (!ctxr_auth_is(auth_state, "authenticated") && has_runtime_auth_error)
+    ContextRowsAuthState { auth_required, has_runtime_auth_error }
+}
+
+priv fn ctxr_auth_is(auth_state: Option<str>, value: str) -> bool {
+    if auth_state is .Some(state) { return state == value }
+    false
+}

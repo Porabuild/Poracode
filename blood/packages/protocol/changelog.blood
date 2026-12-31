@@ -1,0 +1,105 @@
+namespace protocol
+
+@derive(std.Json)
+pub struct ReleaseChange {
+    pub kind:str
+    pub text:str
+    pub label:str = ""
+    pub headline:str = ""
+    pub feature:str = ""
+}
+
+@derive(std.Json)
+pub struct Release {
+    pub version:str
+    pub date:str
+    pub title:str
+    pub tagline:str = ""
+    pub summary:str
+    pub changes:Vec<ReleaseChange>
+}
+
+priv fn version_parts(input:str) -> Vec<f64> {
+    let source=trim_js(input)
+    let first=if source.starts_with("v") || source.starts_with("V") { 1u64 } else { 0u64 }
+    let end=std.num.min(source.find("-")??source.len(),source.find("+")??source.len())
+    let result:Vec<f64> = []
+    for component in source[first..end].clone().split(".") {
+        let part=trim_js(component)
+        let n=0u64
+        while n<part.len() && std.text.is_ascii_digit(part.byte(n)) { n+=1 }
+        let value=if n==0 {0.0f64} else {std.num.parse_f64(part[0..n])??0.0f64}
+        result.push(if value.is_finite() {value} else {0.0})
+    }
+    move result
+}
+
+priv fn version_diff(a:Vec<f64>,b:Vec<f64>) -> i64 {
+    for i in 0..std.num.max(a.len(),b.len()) {
+        let x=if i<a.len() { a[i] } else { 0.0f64 }
+        let y=if i<b.len() { b[i] } else { 0.0f64 }
+        if x!=y { return if x>y {1} else {-1} }
+    }
+    0
+}
+
+pub fn compare_versions(a:str,b:str) -> i64 { version_diff(version_parts(a),version_parts(b)) }
+
+priv fn valid_tagline(text:str) -> bool {
+    if text.is_empty() || text.starts_with(" ") || text.ends_with(" ") { return false }
+    let separator=false
+    for cp in text.chars() {
+        if js_space(cp) {
+            if cp!=32 || separator {return false}
+            separator=true
+        }
+    }
+    separator
+}
+
+pub fn changelog(raw:str) -> Vec<Release> fails { std.json.Bad,Rejection } {
+    if raw.len()>8388608 {fail .Limit}
+    let list=std.json.Cursor.new(raw).field("releases")?
+    let rows:Vec<Release> = []
+    let versions:Vec<Vec<f64>> = []
+    let order:Vec<u64> = []
+    while list.next_elem()? is .Some(entry) {
+        if rows.len()>=4096 {fail .Limit}
+        let row=entry.decode<Release>()?
+        if entry.get_field("tagline")?.is_some() && !valid_tagline(row.tagline) {fail .Invalid}
+        for change in row.changes {
+            if change.kind!="added" && change.kind!="improved" && change.kind!="fixed" {fail .Invalid}
+        }
+        order.push(rows.len())
+        versions.push(version_parts(row.version))
+        rows.push(move row)
+    }
+    order.sort_by { left,right =>
+        let cmp=version_diff(versions[left],versions[right])
+        if cmp>0 || (cmp==0 && left<right) { .Less }
+        else if cmp<0 || (cmp==0 && left>right) { .Greater } else { .Equal }
+    }
+    let result:Vec<Release> = []
+    for i in order {
+        result.push(std.mem.replace(mut rows[i], Release { version:"",date:"",title:"",summary:"",changes:[] }))
+    }
+    move result
+}
+
+pub fn Release.kinds(r:Release) -> Vec<str> {
+    let out:Vec<str> = []
+    for kind in ["added","improved","fixed"] {
+        if (r.changes.any { item=>item.kind==kind }) {out.push(kind.clone())}
+    }
+    move out
+}
+
+pub fn unread_releases(rows:Vec<Release>,current:str,seen:str) -> Vec<u64> {
+    let indices:Vec<u64> = []
+    if !seen.is_empty() {
+        for i in 0..rows.len() {
+            if compare_versions(rows[i].version,seen)>0 && compare_versions(rows[i].version,current)<=0 { indices.push(i) }
+        }
+    }
+    move indices
+}

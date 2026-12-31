@@ -1,0 +1,227 @@
+namespace state
+
+priv fn begin_action(mut p: PullRequests, pending: PrActionPending) -> bool {
+    if p.action.is_some() { return false }
+    p.action_kind = pending.kind.clone()
+    p.action_error = ""
+    p.action_notice = ""
+    p.retry_admin = false
+    p.retry_method = ""
+    p.action = .Some(pending.clone())
+    p.revision += 1
+    true
+}
+
+priv fn action_base(p: PullRequests, kind: str, source: Option<protocol.Source>, head: str) -> PrActionPending {
+    PrActionPending {
+        token: 0, selection:p.selection,kind: kind.clone(), project: p.detail_project.clone(), location: p.detail_location.clone()
+        number: p.detail_number, pr_key: p.detail_pr_key.clone(), cache_key: p.detail_cache_key.clone()
+        source: source.clone(), source_id: protocol.source_identity(p.detail_source), head: head.clone()
+    }
+}
+
+priv fn action_ready(p: PullRequests) -> bool {
+    p.selected && !p.read_only() && !p.busy() && !p.host.is_empty()
+}
+
+pub fn PullRequests.request_merge(mut p: PullRequests, mut c: Connection, method: str, admin: bool) -> bool {
+    if !action_ready(p) || !review_current(p,c) { return false }
+    let .Some(pr) = p.pr else { return false }
+    if pr.number != p.detail_number || pr.state != "open" { return false }
+    let ready = p.readiness()
+    if !ready.merge_methods.contains(method) { return false }
+    if ready.is_blocked && !(admin && ready.can_bypass) {
+        p.action_error = if ready.can_bypass { "Merge is blocked. Confirm with admin bypass." } else { if ready.block_reason.is_empty() { "Merge is blocked." } else { ready.block_reason.clone() } }
+        p.revision += 1
+        return false
+    }
+    if admin && !ready.admin_merge { return false }
+    if !p.can_pin() {return false}
+    let head = p.current_head()
+    let payload: Option<str> = try protocol.merge_payload(p.detail_source, p.detail_location, p.detail_number, method, admin, head)
+    let .Some(body) = payload else { return false }
+    let operation = "forgeMergePrAtHead"
+    let ticket: Option<u64> = try c.call(operation, body)
+    let .Some(token) = ticket else {
+        p.action_error = "Permission denied"
+        p.revision += 1
+        return false
+    }
+    let pending = action_base(p, "merge", p.detail_source, head)
+    pending.token = token
+    pending.method = method.clone()
+    pending.admin = admin
+    if !begin_action(mut p, pending) { let _ = c.retract(token); return false }
+    p.preferred_merge = method.clone()
+    p.revision += 1
+    true
+}
+
+pub fn PullRequests.request_enqueue(mut p: PullRequests, mut c: Connection) -> bool {
+    if !action_ready(p) || !review_current(p,c) { return false }
+    let .Some(pr) = p.pr else { return false }
+    if pr.number != p.detail_number || pr.state != "open" { return false }
+    let ready = p.readiness()
+    if !ready.supports_merge_queue || ready.is_enqueue_blocked || ready.is_in_merge_queue { return false }
+    if !p.can_pin() {return false}
+    let head = p.current_head()
+    let payload: Option<str> = try protocol.enqueue_payload(p.detail_source, p.detail_location, p.detail_number, head)
+    let .Some(body) = payload else { return false }
+    let ticket: Option<u64> = try c.call("forgeEnqueuePr", body)
+    let .Some(token) = ticket else {
+        p.action_error = "Permission denied"
+        p.revision += 1
+        return false
+    }
+    let pending = action_base(p, "enqueue", p.detail_source, head)
+    pending.token = token
+    if !begin_action(mut p, pending) { let _ = c.retract(token); return false }
+    true
+}
+
+pub fn PullRequests.request_dequeue(mut p: PullRequests, mut c: Connection) -> bool {
+    if !action_ready(p) || !review_current(p,c) { return false }
+    let .Some(pr) = p.pr else { return false }
+    if pr.number != p.detail_number || !pr.is_in_merge_queue { return false }
+    let payload: Option<str> = try protocol.state_payload(p.detail_source, p.detail_location, p.detail_number)
+    let .Some(body) = payload else { return false }
+    let ticket: Option<u64> = try c.call("forgeDequeuePr", body)
+    let .Some(token) = ticket else {
+        p.action_error = "Permission denied"
+        p.revision += 1
+        return false
+    }
+    let pending = action_base(p, "dequeue", p.detail_source, p.current_head())
+    pending.token = token
+    if !begin_action(mut p, pending) { let _ = c.retract(token); return false }
+    true
+}
+
+pub fn PullRequests.dequeue(mut p: PullRequests, mut c: Connection) -> bool {
+    p.dismiss_merge()
+    p.request_dequeue(mut c)
+}
+
+priv fn request_state_change(mut p: PullRequests, mut c: Connection, action: str, optimistic: bool) -> bool {
+    if !action_ready(p) || !review_current(p,c) { return false }
+    let .Some(pr) = p.pr else { return false }
+    if pr.number != p.detail_number { return false }
+    match action {
+        "close" => if pr.state != "open" && pr.state != "draft" { return false }
+        "reopen" => if pr.state != "closed" { return false }
+        "ready" => if pr.state != "draft" { return false }
+        "draft" => {
+            if pr.state != "open" || pr.is_draft { return false }
+            let ready = p.readiness()
+            if !ready.can_convert_to_draft { return false }
+        }
+        _ => return false
+    }
+    let operation = protocol.state_operation(p.detail_source, action)
+    let payload: Option<str> = try protocol.state_payload(p.detail_source, p.detail_location, p.detail_number)
+    let .Some(body) = payload else { return false }
+    let ticket: Option<u64> = try c.call(operation, body)
+    let .Some(token) = ticket else {
+        p.action_error = "Permission denied"
+        p.revision += 1
+        return false
+    }
+    let pending = action_base(p, action, p.detail_source, p.current_head())
+    pending.token = token
+    pending.previous = .Some(pr.clone())
+    if !begin_action(mut p, pending) { let _ = c.retract(token); return false }
+    if optimistic {
+        let next = pr.clone()
+        if action == "close" { next.state = "closed" }
+        else if action == "reopen" { next.state = "open" }
+        else if action == "draft" { next.state = "draft"; next.is_draft = true }
+        set_row(mut p, p.detail_pr_key.clone(), p.detail_number, protocol.source_identity(p.detail_source), next.clone())
+        p.pr = .Some(next)
+    }
+    true
+}
+
+pub fn PullRequests.request_close(mut p: PullRequests, mut c: Connection) -> bool {
+    request_state_change(mut p, mut c, "close", true)
+}
+
+pub fn PullRequests.request_reopen(mut p: PullRequests, mut c: Connection) -> bool {
+    request_state_change(mut p, mut c, "reopen", true)
+}
+
+pub fn PullRequests.request_ready(mut p: PullRequests, mut c: Connection) -> bool {
+    request_state_change(mut p, mut c, "ready", false)
+}
+
+pub fn PullRequests.request_draft(mut p: PullRequests, mut c: Connection) -> bool {
+    request_state_change(mut p, mut c, "draft", true)
+}
+
+pub fn PullRequests.request_update_branch(mut p: PullRequests, mut c: Connection) -> bool {
+    if !action_ready(p) || !review_current(p,c) { return false }
+    let .Some(pr) = p.pr else { return false }
+    if pr.number != p.detail_number || pr.state != "open" { return false }
+    let ready = p.readiness()
+    if !ready.can_update_branch && !ready.can_rebase_branch { return false }
+    let rebase = !ready.can_update_branch
+    let operation = protocol.update_branch_operation(p.detail_source)
+    let payload: Option<str> = try protocol.update_branch_payload(p.detail_source, p.detail_location, p.detail_number, rebase)
+    let .Some(body) = payload else { return false }
+    let ticket: Option<u64> = try c.call(operation, body)
+    let .Some(token) = ticket else {
+        p.action_error = "Permission denied"
+        p.revision += 1
+        return false
+    }
+    let pending = action_base(p, "update", p.detail_source, p.current_head())
+    pending.token = token
+    if !begin_action(mut p, pending) { let _ = c.retract(token); return false }
+    true
+}
+
+pub fn PullRequests.request_comment(mut p: PullRequests, mut c: Connection) -> bool {
+    if !action_ready(p) || !review_current(p,c) { return false }
+    let body_text = p.comment_draft.trim()
+    if body_text.is_empty() { return false }
+    let operation = protocol.comment_operation(p.detail_source)
+    let payload: Option<str> = try protocol.comment_payload(p.detail_source, p.detail_location, p.detail_number, body_text)
+    let .Some(body) = payload else { return false }
+    let ticket: Option<u64> = try c.call(operation, body)
+    let .Some(token) = ticket else {
+        p.action_error = "Permission denied"
+        p.revision += 1
+        return false
+    }
+    let pending = action_base(p, "comment", p.detail_source, p.current_head())
+    pending.token = token
+    pending.body = body_text.clone()
+    if !begin_action(mut p, pending) { let _ = c.retract(token); return false }
+    true
+}
+
+pub fn PullRequests.request_review(mut p: PullRequests, mut c: Connection) -> bool {
+    if !action_ready(p) || !review_current(p,c) { return false }
+    let ready = p.readiness()
+    let decision = p.review_decision.clone()
+    let allowed = if decision == "approve" { ready.can_approve }
+        else if decision == "request-changes" { ready.can_request_changes }
+        else if decision == "comment" { ready.can_comment_review } else { false }
+    if !allowed { return false }
+    let review_body = p.review_body.trim()
+    if (decision == "request-changes" || decision == "comment") && review_body.is_empty() { return false }
+    let operation = protocol.review_operation(p.detail_source)
+    let payload: Option<str> = try protocol.review_payload(p.detail_source, p.detail_location, p.detail_number, decision, review_body)
+    let .Some(body) = payload else { return false }
+    let ticket: Option<u64> = try c.call(operation, body)
+    let .Some(token) = ticket else {
+        p.action_error = "Permission denied"
+        p.revision += 1
+        return false
+    }
+    let pending = action_base(p, "review", p.detail_source, p.current_head())
+    pending.token = token
+    pending.decision = decision.clone()
+    pending.body = review_body.clone()
+    if !begin_action(mut p, pending) { let _ = c.retract(token); return false }
+    true
+}

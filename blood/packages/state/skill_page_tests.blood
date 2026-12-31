@@ -1,0 +1,974 @@
+namespace state
+
+priv struct SkTestSpec {
+    id:str = ""
+    name:str = ""
+    description:str = ""
+    path:str = ""
+    file:str = ""
+    root:str = ""
+    folder:str = ""
+    provider_id:str = "agents"
+    provider_label:str = "Shared agents"
+    group_id:str = ""
+    group_label:str = ""
+    order:i64 = 0
+    scope:str = "global"
+    scope_label:str = "Global"
+    origin:str = "managed"
+    availability:str = ""
+    plugin_id:str = ""
+    plugin_name:str = ""
+    enabled:bool = true
+    mutable:bool = true
+    valid:bool = true
+    portable:bool = true
+    linked:bool = false
+    import_state:str = ""
+    invalid_reason:str = ""
+    extra:str = ""
+}
+
+priv fn sk_test_json(spec:SkTestSpec) -> str {
+    let folder = if spec.folder.is_empty() { spec.name.clone() } else { spec.folder.clone() }
+    let file = if spec.file.is_empty() { "${spec.path}/SKILL.md" } else { spec.file.clone() }
+    let root = if spec.root.is_empty() { spec.path.clone() } else { spec.root.clone() }
+    let suffix = if spec.enabled { "on" } else { "off" }
+    let id = if spec.id.is_empty() { "${spec.scope}:${spec.provider_id}:${spec.name}:$suffix" } else { spec.id.clone() }
+    let out = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(spec.name)},\"description\":${std.json.encode(spec.description)},\"folderName\":${std.json.encode(folder)},\"absolutePath\":${std.json.encode(spec.path)},\"skillFilePath\":${std.json.encode(file)},\"rootPath\":${std.json.encode(root)},\"providerId\":${std.json.encode(spec.provider_id)},\"providerLabel\":${std.json.encode(spec.provider_label)}"
+    if !spec.group_id.is_empty() { out.push(",\"providerGroupId\":${std.json.encode(spec.group_id)}") }
+    if !spec.group_label.is_empty() { out.push(",\"providerGroupLabel\":${std.json.encode(spec.group_label)}") }
+    if spec.order != 0 { out.push(",\"providerGroupOrder\":${spec.order}") }
+    out.push(",\"scope\":${std.json.encode(spec.scope)},\"scopeLabel\":${std.json.encode(spec.scope_label)},\"origin\":${std.json.encode(spec.origin)}")
+    if !spec.availability.is_empty() { out.push(",\"availability\":${std.json.encode(spec.availability)}") }
+    if !spec.plugin_id.is_empty() { out.push(",\"pluginId\":${std.json.encode(spec.plugin_id)}") }
+    if !spec.plugin_name.is_empty() { out.push(",\"pluginName\":${std.json.encode(spec.plugin_name)}") }
+    out.push(",\"enabled\":${spec.enabled},\"mutable\":${spec.mutable},\"valid\":${spec.valid},\"portable\":${spec.portable},\"linked\":${spec.linked}")
+    if !spec.import_state.is_empty() { out.push(",\"importState\":${std.json.encode(spec.import_state)}") }
+    if !spec.invalid_reason.is_empty() { out.push(",\"invalidReason\":${std.json.encode(spec.invalid_reason)}") }
+    if !spec.extra.is_empty() { out.push(",${spec.extra}") }
+    out.push("}")
+    move out
+}
+
+priv fn sk_test_scan(specs:[SkTestSpec], can_link:bool) -> str {
+    let scan = "{\"skills\":["
+    for i in 0..specs.len() {
+        if i > 0 { scan.push(",") }
+        scan.push(sk_test_json(specs[i].clone()))
+    }
+    scan.push("],\"effectiveSkillIds\":[],\"invocation\":\"slash\",\"issues\":[],\"canLinkToGlobal\":$can_link}")
+    move scan
+}
+
+priv fn sk_test_envelope(scan:str) -> str {
+    "{\"result\":$scan}"
+}
+
+priv fn sk_test_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = selection_connection()?
+    c.scopes = protocol.ALL_SCOPES
+    let draining = true
+    while draining {
+        if c.take() is .Some(_) { continue }
+        draining = false
+    }
+    move c
+}
+
+priv fn sk_test_name(req:protocol.Request) -> str fails { std.json.Bad, protocol.Rejection } {
+    protocol.call_name(req.body)?
+}
+
+priv fn sk_test_payload(req:protocol.Request) -> str fails { std.json.Bad } {
+    protocol.field_json(std.json.Cursor.new(req.body), "payload")?
+}
+
+priv fn sk_test_accept_scan(mut c:Connection, req:protocol.Request, scan:str) -> bool {
+    c.accept(req, 200, sk_test_envelope(scan), "")
+}
+
+priv fn sk_test_project(location:str, id:str, name:str) -> Project {
+    Project { id:id.clone(), name:name.clone(), path:"", location:location.clone(), raw:"" }
+}
+
+// ---------------------------------------------------------------------------
+
+test "skill-page-targets-and-groups: Windows, WSL user, project destinations and provider grouping" {
+    let c = provide { std.sys.Host } { sk_test_connection()? }
+    c.workspace.projects.clear()
+    c.workspace.projects.push(sk_test_project(r#"{"kind":"windows","path":"C:\\work\\app"}"#, "windows-project", "Windows project"))
+    c.workspace.projects.push(sk_test_project(r#"{"kind":"wsl","distro":"Ubuntu","linuxPath":"/work/app","uncPath":"\\\\wsl.localhost\\Ubuntu\\work\\app"}"#, "wsl-project", "WSL project"))
+    c.workspace.projects.push(sk_test_project(r#"{"kind":"posix","path":"/home/me"}"#, "__lightcode_home__", "Home"))
+    let list = skill_destinations(c.workspace, [])
+    assert list.len() == 4 && list[0].id == "user"
+    assert list[1].id == "wsl:Ubuntu" && list[1].kind == "wsl" && list[1].wsl == "Ubuntu"
+    assert list[2].id == "project:windows-project" && list[3].id == "project:wsl-project"
+    let user = skill_resolve_target("user", c.workspace, [])
+    assert user.scope == "global" && user.wsl.is_empty() && user.location.is_empty()
+    let wsl = skill_resolve_target("wsl:Ubuntu", c.workspace, [])
+    assert wsl.scope == "global" && wsl.wsl == "Ubuntu" && wsl.location.is_empty()
+    let project = skill_resolve_target("project:wsl-project", c.workspace, [])
+    assert project.scope == "project" && project.project_name == "WSL project" && project.wsl.is_empty()
+    assert project.location.contains("Ubuntu")
+    let missing = skill_resolve_target("project:gone", c.workspace, [])
+    assert missing.id == "user"
+    let have_discovered = skill_destinations(c.workspace, ["Debian", "Ubuntu"])
+    assert have_discovered.len() == 5 && have_discovered[2].id == "wsl:Debian"
+    assert skill_global_msgid("darwin") == "Global (macOS)"
+    assert skill_global_msgid("linux") == "Global (Linux)"
+    assert skill_global_msgid("win32") == "Global (Windows)"
+    assert skill_destination_label(project, "win32") == "WSL project"
+    assert skill_destination_label(wsl, "win32") == "Ubuntu"
+    assert skill_destination_label(user, "win32") == "Global (Windows)"
+
+    let p = SkillPage {}
+    let specs:Vec<SkTestSpec> = [
+        SkTestSpec { id:"global:agents:review:on", name:"review", description:"Review changes", path:"C:\\Users\\me\\.agents\\skills\\review" }
+        SkTestSpec { id:"global:poracode:private-review:on", name:"private-review", path:"C:\\Users\\me\\.poracode\\skills\\private-review",
+            provider_id:"poracode", provider_label:"Poracode only", group_id:"poracode", group_label:"Poracode", order:-1, availability:"poracode" }
+        SkTestSpec { id:"global:cedar:testing:off", name:"testing", path:"C:\\Users\\me\\.cedar\\skills.poracode-disabled\\testing",
+            provider_id:"cedar", provider_label:"Cedar Code", origin:"external", enabled:false, valid:false, import_state:"available" }
+        SkTestSpec { id:"global:cobalt:cobalt-review:on", name:"cobalt-review", path:"C:\\Users\\me\\.cobalt\\skills\\cobalt-review",
+            provider_id:"cobalt", provider_label:"Cobalt", origin:"external" }
+        SkTestSpec { id:"global:cobalt-built-in:skill-creator:on", name:"skill-creator", path:"C:\\builtin\\creator",
+            provider_id:"cobalt-built-in", provider_label:"Cobalt built-ins", group_id:"cobalt", group_label:"Cobalt", origin:"built-in", mutable:false }
+        SkTestSpec { id:"global:poracode-built-in:create-skill:on", name:"create-skill", path:"C:\\builtin\\create",
+            provider_id:"poracode-built-in", provider_label:"Poracode built-ins", group_id:"poracode", group_label:"Poracode", order:-1, origin:"built-in", mutable:false }
+        SkTestSpec { id:"global:orchid:orchid-review:on", name:"orchid-review", path:"C:\\Users\\me\\.config\\orchid\\skills\\orchid-review",
+            provider_id:"orchid", provider_label:"Orchid", origin:"external" }
+        SkTestSpec { id:"global:orchid-singular:legacy-review:on", name:"legacy-review", path:"C:\\Users\\me\\.config\\orchid\\skill\\legacy-review",
+            provider_id:"orchid-singular", provider_label:"Orchid legacy", group_id:"orchid", group_label:"Orchid", origin:"external" }
+    ]
+    p.open(mut c, "win32", c.workspace)
+    let .Some(scan_req) = c.take() else { assert false; return }
+    assert sk_test_accept_scan(mut c, scan_req, sk_test_scan(specs, true))
+    p.publish_scan(mut c)
+    assert p.scan.is_some() && p.scan_target == "user" && !p.loading && !p.error
+    let groups = p.groups()
+    let titles:Vec<str> = []
+    for group in groups { titles.push(group.title.clone()) }
+    assert titles == ["Poracode","Shared","Cedar Code","Cobalt","Orchid"]
+    assert groups[0].skills.len() == 2 && groups[1].skills.len() == 1 && groups[1].managed
+    assert groups[3].skills.len() == 2
+    assert groups[0].skills[0].origin == "built-in" || groups[0].skills[1].origin == "built-in"
+    assert p.scope_skills().len() == 8 && p.target_skills().len() == 8
+    assert p.external_count() == 3
+    let review = groups[1].skills[0]
+    assert p.effective(review) && review.mutable && skill_display_name(review) == "review"
+    assert p.is_pending("global:agents:review:on") == false
+    // Filter and search are case-insensitive over name, description, provider, path.
+    p.set_query("  REVIEW ")
+    let hits = p.target_skills()
+    assert hits.len() == 5
+    assert hits.any { item => item.name == "review" }
+    p.set_filter("enabled")
+    let enabled = p.target_skills()
+    assert enabled.any { item => item.name == "review" } && !(enabled.any { item => item.name == "testing" })
+    p.set_query("")
+    p.set_filter("disabled")
+    let disabled = p.target_skills()
+    assert disabled.len() == 1 && disabled[0].name == "testing"
+    p.set_filter("all")
+    // Invalid enabled skills may still be flipped off; display helpers keep raw names.
+    assert p.effective(disabled[0]) == false && !disabled[0].valid
+}
+
+test "skill-page-plugin-copy: plugin skills use bundled display copy for title, search and rows" {
+    let c = provide { std.sys.Host } { sk_test_connection()? }
+    let p = SkillPage {}
+    let specs:Vec<SkTestSpec> = [
+        SkTestSpec { id:"global:plugin:browser-tools:browser-control", name:"browser-control", description:"Navigate, inspect, and test pages",
+            path:"C:\\Users\\me\\.poracode\\plugins\\browser-tools\\browser-control", folder:"browser-control",
+            provider_id:"plugin:browser-tools", provider_label:"Browser", group_id:"plugin:browser-tools",
+            origin:"plugin", plugin_id:"browser-tools", plugin_name:"Browser", enabled:false, mutable:false, valid:true }
+        SkTestSpec { id:"global:cedar:linked-review:on", name:"linked-review", path:"C:\\Users\\me\\.cedar\\skills\\linked-review",
+            provider_id:"cedar", provider_label:"Cedar Code", origin:"external", linked:true, import_state:"already-imported" }
+    ]
+    p.open(mut c, "win32", c.workspace)
+    let .Some(req) = c.take() else { assert false; return }
+    assert sk_test_accept_scan(mut c, req, sk_test_scan(specs, true))
+    p.publish_scan(mut c)
+    let groups = p.groups()
+    assert groups[0].title == "Browser" && groups[0].skills[0].name == "browser-control"
+    let skill = groups[0].skills[0]
+    assert skill_display_name(skill) == "Browser Control"
+    assert skill_display_description(skill) == "Navigate, inspect, and test pages with the in-app Browser MCP."
+    assert skill_section_title(skill) == "Browser"
+    assert skill_search_text(skill).contains("in-app browser mcp")
+    p.set_query("in-app Browser MCP")
+    assert p.target_skills().len() == 1 && p.target_skills()[0].name == "browser-control"
+    assert !p.effective(skill) && !skill.mutable
+    // Linked skills retain the linked marker and are not relabeled as already imported.
+    p.set_query("")
+    let linked = p.target_skills().find { item => item.name == "linked-review" }
+    assert linked is .Some(row) && row.linked && row.import_state == "already-imported"
+    assert skill_plugin_copy("browser-tools", "browser-control").name == "Browser Control"
+    assert skill_plugin_copy("unknown", "x").name == ""
+}
+
+test "skill-page-scan: cached display, latest reload, stale reads, errors and retry" {
+    let c = provide { std.sys.Host } { sk_test_connection()? }
+    let p = SkillPage {}
+    p.open(mut c, "win32", c.workspace)
+    assert p.active && p.loading && p.scan.is_none()
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.operation == "procedure-call" && first.path == "/api/git/call"
+    assert sk_test_name(first)? == "scanSkills"
+    assert sk_test_payload(first)? == "{}"
+    let initial = sk_test_scan([SkTestSpec { id:"global:agents:review:on", name:"review", path:"/skills/review" }], true)
+    assert sk_test_accept_scan(mut c, first, initial)
+    assert p.scan.is_none()
+    p.publish_scan(mut c)
+    assert p.scan.is_some() && !p.loading && !p.error && p.scan_target == "user"
+    let key = "${p.destination}:${p.target.location}:${p.target.wsl}"
+    assert p.cached(key) is .Some(cached) && cached.skills.len() == 1
+    // Refresh twice: only the newest run may publish, and the older read is released.
+    p.reload(mut c)
+    let .Some(old) = c.take() else { assert false; return }
+    p.reload(mut c)
+    // Only one HTTP request is in flight at a time; the newer scan waits behind it.
+    assert c.take().is_none()
+    let stale = sk_test_scan([SkTestSpec { id:"global:agents:stale:on", name:"stale", path:"/skills/stale" }], false)
+    assert sk_test_accept_scan(mut c, old, stale)
+    p.publish_scan(mut c)
+    assert p.scan is .Some(scan) && scan.skills[0].name == "review"
+    let .Some(latest) = c.take() else { assert false; return }
+    let newer = sk_test_scan([SkTestSpec { id:"global:agents:new:on", name:"new", path:"/skills/new" }], false)
+    assert sk_test_accept_scan(mut c, latest, newer)
+    p.publish_scan(mut c)
+    assert p.scan is .Some(scan2) && scan2.skills[0].name == "new" && !scan2.can_link_to_global
+    // Re-open after close shows the warm cached result immediately while refreshing.
+    p.close(mut c)
+    assert !p.active && p.scan.is_none() && p.cached(key) is .Some(_)
+    p.open(mut c, "win32", c.workspace)
+    assert p.scan is .Some(scan3) && scan3.skills[0].name == "new" && p.loading && p.scan_target == "user"
+    let .Some(refresh) = c.take() else { assert false; return }
+    // A close retires the in-flight request; its late reply cannot publish.
+    p.close(mut c)
+    assert sk_test_accept_scan(mut c, refresh, initial)
+    p.publish_scan(mut c)
+    assert p.scan.is_none()
+    // Failure keeps the error flag and Retry issues a fresh authorized read.
+    p.open(mut c, "win32", c.workspace)
+    let .Some(bad_req) = c.take() else { assert false; return }
+    assert c.accept(bad_req, 500, "{\"code\":\"host-error\"}", "")
+    p.publish_scan(mut c)
+    assert p.error && !p.loading && p.scan is .Some(scan4) && scan4.skills[0].name == "new"
+    p.reload(mut c)
+    let .Some(retry) = c.take() else { assert false; return }
+    assert sk_test_accept_scan(mut c, retry, initial)
+    p.publish_scan(mut c)
+    assert !p.error && p.scan is .Some(scan5) && scan5.skills[0].name == "review"
+    // Missing read permission never enqueues a call.
+    p.close(mut c)
+    c.scopes = protocol.scope_bit("session:operate")
+    p.open(mut c, "win32", c.workspace)
+    assert p.error && !p.loading && c.take().is_none()
+}
+
+test "skill-page-toggles: optimistic, serialized per path, rollback and latest reload" {
+    let c = provide { std.sys.Host } { sk_test_connection()? }
+    let p = SkillPage {}
+    let specs:Vec<SkTestSpec> = [
+        SkTestSpec { id:"global:agents:review:on", name:"review", path:"/skills/review" }
+    ]
+    p.open(mut c, "linux", c.workspace)
+    let .Some(open_req) = c.take() else { assert false; return }
+    assert sk_test_accept_scan(mut c, open_req, sk_test_scan(specs, true))
+    p.publish_scan(mut c)
+    let .Some(opened) = p.scan else { assert false; return }
+    let skill = opened.skills[0].clone()
+    assert p.effective(skill)
+    assert p.toggle(mut c, skill, c.workspace)
+    assert !p.effective(skill)
+    let .Some(first) = c.take() else { assert false; return }
+    assert sk_test_name(first)? == "setSkillEnabled"
+    let first_body = std.json.Cursor.new(sk_test_payload(first)?)
+    assert first_body.field("absolutePath")?.as_str()? == "/skills/review"
+    assert !first_body.field("enabled")?.as_bool()?
+    assert first_body.get_field("projectLocation")?.is_none()
+    // A second click flips UI state immediately but waits for the first write.
+    assert p.toggle(mut c, skill, c.workspace)
+    assert p.effective(skill)
+    assert c.take().is_none()
+    assert c.accept(first, 200, "{}", "")
+    p.process_toggles(mut c)
+    let .Some(lookup) = c.take() else { assert false; return }
+    assert sk_test_name(lookup)? == "scanSkills" && !p.loading && p.scan_token == 0
+    assert sk_test_accept_scan(mut c, lookup, sk_test_scan([
+        SkTestSpec { id:"global:agents:review:off", name:"review", path:"/off/review", root:"/skills/review", enabled:false }
+        SkTestSpec { name:"review", path:"/other/review", root:"/other", enabled:false }
+    ], true))
+    p.process_toggles(mut c)
+    assert p.scan is .Some(still) && still.skills.len() == 1 && still.skills[0].absolute_path == "/skills/review"
+    assert p.effective(skill) && !p.loading && p.scan_token == 0
+    let .Some(second) = c.take() else { assert false; return }
+    assert sk_test_name(second)? == "setSkillEnabled"
+    assert std.json.Cursor.new(sk_test_payload(second)?).field("absolutePath")?.as_str()? == "/off/review"
+    assert std.json.Cursor.new(sk_test_payload(second)?).field("enabled")?.as_bool()?
+    assert p.effective(skill)
+    assert c.accept(second, 200, "{}", "")
+    p.process_toggles(mut c)
+    let .Some(reload) = c.take() else { assert false; return }
+    assert sk_test_name(reload)? == "scanSkills"
+    let toggled_scan = sk_test_scan([SkTestSpec { id:"global:agents:review:on", name:"review", path:"/skills/review", enabled:true }], true)
+    assert sk_test_accept_scan(mut c, reload, toggled_scan)
+    p.publish_scan(mut c)
+    assert p.overrides.is_empty() && p.toggles.is_empty() && p.effective(skill)
+    // Failure rolls the optimistic switch back and reports the shared toast copy.
+    assert p.toggle(mut c, skill, c.workspace)
+    let .Some(fail_req) = c.take() else { assert false; return }
+    assert !p.effective(skill)
+    assert c.accept(fail_req, 403, "{\"code\":\"permission_denied\"}", "")
+    p.process_toggles(mut c)
+    assert p.effective(skill) && p.overrides.is_empty()
+    assert p.failure == "Couldn't update the skill." && c.take().is_none()
+    // Project-scoped writes carry the sanitized project location.
+    c.workspace.projects.clear()
+    c.workspace.projects.push(sk_test_project(r#"{"kind":"posix","path":"/repo","remoteServerId":"remote-mac"}"#, "demo", "Demo"))
+    p.select_destination(mut c, c.workspace, "project:demo")
+    let .Some(project_scan) = c.take() else { assert false; return }
+    let project_specs:Vec<SkTestSpec> = [
+        SkTestSpec { id:"project:agents:review:on", name:"review", path:"/repo/.agents/skills/review", scope:"project", scope_label:"Demo" }
+    ]
+    assert sk_test_accept_scan(mut c, project_scan, sk_test_scan(project_specs, true))
+    p.publish_scan(mut c)
+    let project_skill = p.target_skills()[0]
+    assert p.toggle(mut c, project_skill, c.workspace)
+    let .Some(project_write) = c.take() else { assert false; return }
+    let project_body = std.json.Cursor.new(sk_test_payload(project_write)?)
+    assert project_body.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert project_body.field("projectLocation")?.get_field("remoteServerId")?.is_none()
+    // Losing the operate scope refuses without a call or optimistic flip.
+    p.close(mut c)
+    c.scopes = protocol.scope_bit("session:read")
+    assert !p.toggle(mut c, project_skill, c.workspace) && c.take().is_none()
+    assert p.failure == "Couldn't update the skill."
+}
+
+test "skill-page-delete: confirmation, pending row, authoritative reload and error rollback" {
+    let c = provide { std.sys.Host } { sk_test_connection()? }
+    let p = SkillPage {}
+    let specs:Vec<SkTestSpec> = [
+        SkTestSpec { id:"global:agents:review:on", name:"review", path:"/skills/review" }
+        SkTestSpec { id:"global:plugin:x:y", name:"fixed", path:"/builtin/y", origin:"built-in", mutable:false }
+    ]
+    p.open(mut c, "linux", c.workspace)
+    let .Some(open_req) = c.take() else { assert false; return }
+    assert sk_test_accept_scan(mut c, open_req, sk_test_scan(specs, true))
+    p.publish_scan(mut c)
+    let rows = p.target_skills()
+    let mutable_skill = rows.find { item => item.name == "review" } ?? protocol.SkillEntry {}
+    let fixed_skill = rows.find { item => item.name == "fixed" } ?? protocol.SkillEntry {}
+    p.ask_delete(fixed_skill)
+    assert p.confirm_delete.is_none()
+    p.ask_delete(mutable_skill)
+    assert p.confirm_delete.is_some()
+    p.cancel_delete()
+    assert p.confirm_delete.is_none()
+    p.ask_delete(mutable_skill)
+    assert p.delete_confirm(mut c, c.workspace)
+    assert p.confirm_delete.is_none() && p.pending.contains("global:agents:review:on")
+    assert p.is_pending("global:agents:review:on") && p.pending_delete_busy()
+    let .Some(delete_req) = c.take() else { assert false; return }
+    assert sk_test_name(delete_req)? == "deleteSkill"
+    assert std.json.Cursor.new(sk_test_payload(delete_req)?).field("absolutePath")?.as_str()? == "/skills/review"
+    assert c.accept(delete_req, 200, "{}", "")
+    p.publish_delete(mut c)
+    assert !p.pending_delete_busy() && p.pending.is_empty()
+    let .Some(reload) = c.take() else { assert false; return }
+    assert sk_test_name(reload)? == "scanSkills"
+    let after = sk_test_scan([SkTestSpec { id:"global:plugin:x:y", name:"fixed", path:"/builtin/y", origin:"built-in", mutable:false }], true)
+    assert sk_test_accept_scan(mut c, reload, after)
+    p.publish_scan(mut c)
+    assert p.target_skills().len() == 1 && p.target_skills()[0].name == "fixed"
+    // Rejection clears pending and reports the toast without reloading.
+    p.ask_delete(mutable_skill)
+    assert p.delete_confirm(mut c, c.workspace)
+    let .Some(fail_req) = c.take() else { assert false; return }
+    assert c.accept(fail_req, 500, "{\"code\":\"denied\"}", "")
+    p.publish_delete(mut c)
+    assert p.pending.is_empty() && !p.pending_delete_busy()
+    assert p.failure == "Couldn't update the skill." && c.take().is_none()
+    // A late delete reply after leaving is dropped with its released token.
+    p.ask_delete(mutable_skill)
+    assert p.delete_confirm(mut c, c.workspace)
+    let .Some(late) = c.take() else { assert false; return }
+    p.close(mut c)
+    assert c.accept(late, 200, "{}", "")
+    p.publish_delete(mut c)
+    assert p.pending.is_empty()
+}
+
+test "skill-page-view: raw toggle, edit/save, WSL and project locations, stale close and save failure" {
+    let c = provide { std.sys.Host } { sk_test_connection()? }
+    let p = SkillPage {}
+    let spec = SkTestSpec { id:"global:agents:review:on", name:"review", description:"Review changes",
+        path:r"C:\Users\me\.agents\skills\review", file:r"C:\Users\me\.agents\skills\review\SKILL.md" }
+    p.open(mut c, "win32", c.workspace)
+    let .Some(open_req) = c.take() else { assert false; return }
+    assert sk_test_accept_scan(mut c, open_req, sk_test_scan([spec.clone()], true))
+    p.publish_scan(mut c)
+    let skill = p.target_skills()[0].clone()
+    p.open_view(mut c, skill.clone(), c.workspace)
+    assert p.view is .Some(open_view) && !open_view.loaded && !open_view.error
+    let .Some(read_req) = c.take() else { assert false; return }
+    assert sk_test_name(read_req)? == "readExternalFile"
+    let read_body = std.json.Cursor.new(sk_test_payload(read_req)?)
+    assert read_body.field("absolutePath")?.as_str()? == r"C:\Users\me\.agents\skills\review\SKILL.md"
+    assert read_body.field("projectLocation")?.field("kind")?.as_str()? == "windows"
+    assert read_body.field("projectLocation")?.field("path")?.as_str()? == r"C:\Users\me\.agents\skills\review"
+    let content = "---\nname: review\ndescription: Review changes\n---\n\n# Review\n"
+    let read_result = "{\"result\":{\"path\":\"C:\\\\Users\\\\me\\\\.agents\\\\skills\\\\review\\\\SKILL.md\",\"status\":\"ready\",\"modifiedAtMs\":1,\"content\":${std.json.encode(content)}}}"
+    assert c.accept(read_req, 200, read_result, "")
+    p.view_read_done(mut c)
+    assert p.view is .Some(view) && view.loaded && view.content == content && view.modified_at_ms == "1"
+    p.toggle_raw()
+    assert p.view is .Some(raw) && raw.raw
+    p.toggle_raw()
+    assert p.edit_view()
+    assert p.view is .Some(editing) && editing.editing && editing.draft == content
+    let updated = "---\nname: review\ndescription: Review changes\n---\n\n# Updated\n"
+    p.set_view_draft(updated)
+    assert p.save_view(mut c)
+    assert p.view is .Some(saving_view) && saving_view.saving
+    let .Some(write_req) = c.take() else { assert false; return }
+    assert sk_test_name(write_req)? == "writeExternalFile"
+    let write_body = std.json.Cursor.new(sk_test_payload(write_req)?)
+    assert write_body.field("content")?.as_str()? == updated
+    assert write_body.field("baseModifiedAtMs")?.as_u64()? == 1
+    assert c.accept(write_req, 200, "{\"result\":{\"modifiedAtMs\":2}}", "")
+    p.view_write_done(mut c)
+    assert p.view is .Some(saved) && !saved.editing && !saved.saving && saved.content == updated && saved.modified_at_ms == "2"
+    let .Some(reload) = c.take() else { assert false; return }
+    assert sk_test_name(reload)? == "scanSkills"
+    assert sk_test_accept_scan(mut c, reload, sk_test_scan([spec.clone()], true))
+    p.publish_scan(mut c)
+    // Save failure preserves the draft and marks the modal.
+    assert p.edit_view()
+    p.set_view_draft("broken draft")
+    assert p.save_view(mut c)
+    let .Some(bad_write) = c.take() else { assert false; return }
+    assert c.accept(bad_write, 409, "{\"code\":\"conflict\"}", "")
+    p.view_write_done(mut c)
+    assert p.view is .Some(failed) && failed.save_error && failed.editing && failed.draft == "broken draft"
+    // Closing with a read in flight drops the late payload.
+    p.close_view(mut c)
+    p.open_view(mut c, skill.clone(), c.workspace)
+    let .Some(late_read) = c.take() else { assert false; return }
+    p.close_view(mut c)
+    assert c.accept(late_read, 200, "{\"result\":{\"path\":\"/a\",\"status\":\"ready\",\"modifiedAtMs\":1,\"content\":\"x\"}}", "")
+    p.view_read_done(mut c)
+    assert p.view.is_none()
+    // WSL skills read through their Linux path and WSL root projection.
+    c.workspace.projects.clear()
+    p.close(mut c)
+    p.set_discovered(["Ubuntu"])
+    let wsl_spec = SkTestSpec { id:"global:agents:agent-browser:on", name:"agent-browser",
+        path:r"\\wsl.localhost\Ubuntu\home\alice\.agents\skills\agent-browser",
+        file:"/home/alice/.agents/skills/agent-browser/SKILL.md" }
+    p.open(mut c, "win32", c.workspace)
+    let .Some(open2) = c.take() else { assert false; return }
+    assert sk_test_accept_scan(mut c, open2, sk_test_scan([wsl_spec.clone()], true))
+    p.publish_scan(mut c)
+    p.select_destination(mut c, c.workspace, "wsl:Ubuntu")
+    let .Some(wsl_scan_req) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(sk_test_payload(wsl_scan_req)?).field("wslDistro")?.as_str()? == "Ubuntu"
+    assert sk_test_accept_scan(mut c, wsl_scan_req, sk_test_scan([wsl_spec], true))
+    p.publish_scan(mut c)
+    let wsl_skill = p.target_skills()[0].clone()
+    p.open_view(mut c, wsl_skill, c.workspace)
+    let .Some(wsl_read) = c.take() else { assert false; return }
+    let wsl_body = std.json.Cursor.new(sk_test_payload(wsl_read)?)
+    assert wsl_body.field("absolutePath")?.as_str()? == "/home/alice/.agents/skills/agent-browser/SKILL.md"
+    assert wsl_body.field("projectLocation")?.field("kind")?.as_str()? == "wsl"
+    assert wsl_body.field("projectLocation")?.field("distro")?.as_str()? == "Ubuntu"
+    assert wsl_body.field("projectLocation")?.field("linuxPath")?.as_str()? == "/"
+    assert wsl_body.field("projectLocation")?.field("uncPath")?.as_str()? == r#"\\wsl.localhost\Ubuntu\"#
+    // Missing read permission disables content without a host call.
+    p.close_view(mut c)
+    c.scopes = 0
+    p.open_view(mut c, p.target_skills()[0].clone(), c.workspace)
+    assert p.view is .Some(denied) && denied.error && c.take().is_none()
+}
+
+test "skill-page-import: candidate discovery, conflict consent, destination scans and exact payloads" {
+    let c = provide { std.sys.Host } { sk_test_connection()? }
+    c.workspace.projects.clear()
+    c.workspace.projects.push(sk_test_project(r#"{"kind":"posix","path":"/repo","remoteServerId":"remote-mac"}"#, "demo", "Demo"))
+    let p = SkillPage {}
+    let specs:Vec<SkTestSpec> = [
+        SkTestSpec { id:"global:agents:review:on", name:"review", description:"Review changes", path:"C:\\Users\\me\\.agents\\skills\\review", origin:"managed" }
+        SkTestSpec { id:"global:cedar:review:on", name:"review", description:"External review", path:"C:\\Users\\me\\.cedar\\skills\\review",
+            provider_id:"cedar", provider_label:"Cedar Code", origin:"external", import_state:"already-imported" }
+        SkTestSpec { id:"global:cedar:other:on", name:"other", path:"C:\\Users\\me\\.cedar\\skills\\other",
+            provider_id:"cedar", provider_label:"Cedar Code", origin:"external", import_state:"available", portable:false }
+        SkTestSpec { id:"global:cedar:invalid:on", name:"invalid", path:"C:\\Users\\me\\.cedar\\skills\\invalid",
+            provider_id:"cedar", provider_label:"Cedar Code", origin:"external", valid:false }
+    ]
+    p.open(mut c, "win32", c.workspace)
+    let .Some(open_req) = c.take() else { assert false; return }
+    assert sk_test_accept_scan(mut c, open_req, sk_test_scan(specs, true))
+    p.publish_scan(mut c)
+    p.open_import()
+    assert p.import_open && p.import_destination == "user" && p.import_mode == "copy"
+    let candidates = p.import_candidates()
+    assert candidates.len() == 1 && candidates[0].name == "review"
+    let candidate = candidates[0].clone()
+    assert p.import_state_for(c.workspace, candidate) == "already-imported"
+    assert !p.import_allowed(c.workspace, candidate) && !p.import_can_submit(c.workspace)
+    p.toggle_import_selected(c.workspace, candidate)
+    assert p.import_selected.is_empty()
+    // Same folder with a different byte state becomes a conflict requiring explicit consent.
+    let conflict = p.import_state_for(c.workspace, protocol.SkillEntry {
+        id:"global:cedar:review:on", name:"review", folder_name:"review", scope:"global",
+        origin:"external", import_state:"conflict", valid:true, portable:true
+    })
+    // Source scan still says available; linked state in the scan yields conflict.
+    assert conflict == "conflict"
+    // Use a source scan reflecting a conflict.
+    p.close_import(mut c)
+    p.close(mut c)
+    p.open(mut c, "win32", c.workspace)
+    let .Some(reopen) = c.take() else { assert false; return }
+    let conflict_specs:Vec<SkTestSpec> = [
+        SkTestSpec { id:"global:agents:review:on", name:"review", description:"Review changes", path:"C:\\Users\\me\\.agents\\skills\\review", origin:"managed" }
+        SkTestSpec { id:"global:cedar:review:on", name:"review", description:"External review", path:"C:\\Users\\me\\.cedar\\skills\\review",
+            provider_id:"cedar", provider_label:"Cedar Code", origin:"external", import_state:"conflict", folder:"review" }
+    ]
+    assert sk_test_accept_scan(mut c, reopen, sk_test_scan(conflict_specs, true))
+    p.publish_scan(mut c)
+    p.open_import()
+    let conflict_candidate = p.import_candidates()[0].clone()
+    assert p.import_state_for(c.workspace, conflict_candidate) == "conflict"
+    assert !p.import_allowed(c.workspace, conflict_candidate)
+    p.toggle_import_selected(c.workspace, conflict_candidate)
+    assert p.import_selected.is_empty()
+    p.set_import_replace(true)
+    p.toggle_import_selected(c.workspace, conflict_candidate)
+    assert p.import_selected.len() == 1 && p.import_can_submit(c.workspace)
+    // Unchecking consent blocks submission.
+    p.set_import_replace(false)
+    assert !p.import_can_submit(c.workspace)
+    p.set_import_replace(true)
+    assert p.import_can_submit(c.workspace)
+}
+
+test "skill-page-import-payloads: copy, Poracode root, replacement consent and completion" {
+    let c = provide { std.sys.Host } { sk_test_connection()? }
+    let p = SkillPage {}
+    let specs:Vec<SkTestSpec> = [
+        SkTestSpec { id:"global:cedar:review:on", name:"review", description:"Review changes", path:"C:\\Users\\me\\.cedar\\skills\\review",
+            provider_id:"cedar", provider_label:"Cedar Code", origin:"external", import_state:"available" }
+    ]
+    p.open(mut c, "win32", c.workspace)
+    let .Some(open_req) = c.take() else { assert false; return }
+    assert sk_test_accept_scan(mut c, open_req, sk_test_scan(specs, true))
+    p.publish_scan(mut c)
+    p.open_import()
+    let candidate = p.import_candidates()[0].clone()
+    p.toggle_import_selected(c.workspace, candidate)
+    assert p.import_submit(mut c, c.workspace)
+    assert p.import_busy && p.import_can_submit(c.workspace) == false
+    let .Some(req1) = c.take() else { assert false; return }
+    assert sk_test_name(req1)? == "importSkills"
+    assert sk_test_payload(req1)? == r#"{"skills":[{"sourcePath":"C:\\Users\\me\\.cedar\\skills\\review","destinationScope":"global","availability":"shared","mode":"copy","replace":false}]}"#
+    assert c.accept(req1, 200, "{\"result\":{\"imported\":[\"C:\\\\Users\\\\me\\\\.agents\\\\skills\\\\review\"]}}", "")
+    p.import_done(mut c)
+    assert !p.import_open && !p.import_busy && p.notice == "Imported 1 skill." && p.notice_arg == "1"
+    let .Some(reload) = c.take() else { assert false; return }
+    assert sk_test_name(reload)? == "scanSkills"
+    assert sk_test_accept_scan(mut c, reload, sk_test_scan(specs, true))
+    p.publish_scan(mut c)
+    // Poracode-only root.
+    p.open_import()
+    p.set_import_availability("poracode")
+    p.toggle_import_selected(c.workspace, candidate)
+    assert p.import_submit(mut c, c.workspace)
+    let .Some(req2) = c.take() else { assert false; return }
+    assert sk_test_payload(req2)? == r#"{"skills":[{"sourcePath":"C:\\Users\\me\\.cedar\\skills\\review","destinationScope":"global","availability":"poracode","mode":"copy","replace":false}]}"#
+    // Failure keeps modal open and sets the error flag.
+    assert c.accept(req2, 500, "{\"code\":\"denied\"}", "")
+    p.import_done(mut c)
+    assert p.import_open && !p.import_busy && p.import_failed
+    // Link option only for matching global targets with canLinkToGlobal.
+    p.close_import(mut c)
+    p.close(mut c)
+    p.open(mut c, "win32", c.workspace)
+    let .Some(reopen) = c.take() else { assert false; return }
+    assert sk_test_accept_scan(mut c, reopen, sk_test_scan(specs, false))
+    p.publish_scan(mut c)
+    p.open_import()
+    p.set_import_mode("link", c.workspace)
+    assert p.import_mode == "copy" && !p.import_can_link(c.workspace)
+    // Destination switch scans the new project scope with sanitized coordinates.
+    c.workspace.projects.clear()
+    c.workspace.projects.push(sk_test_project(r#"{"kind":"posix","path":"/repo","remoteServerId":"remote-mac"}"#, "demo", "Demo"))
+    p.import_select_destination(mut c, c.workspace, "project:demo")
+    assert p.import_loading && p.import_scan_target == "project:demo" && !p.import_effective_scan(c.workspace)
+    let .Some(dest_req) = c.take() else { assert false; return }
+    assert sk_test_name(dest_req)? == "scanSkills"
+    let dest_payload = std.json.Cursor.new(sk_test_payload(dest_req)?)
+    assert dest_payload.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert dest_payload.field("projectLocation")?.get_field("remoteServerId")?.is_none()
+    assert sk_test_accept_scan(mut c, dest_req, sk_test_scan([], true))
+    p.import_destination_done(mut c)
+    assert !p.import_loading && !p.import_error && p.import_effective_scan(c.workspace)
+    // Source project payload carries sourceProjectLocation.
+    p.close_import(mut c)
+    p.close(mut c)
+    c.workspace.projects.clear()
+    c.workspace.projects.push(sk_test_project(r#"{"kind":"posix","path":"/repo","remoteServerId":"remote-mac"}"#, "demo", "Demo"))
+    let project_specs:Vec<SkTestSpec> = [
+        SkTestSpec { id:"project:cedar:review:on", name:"review", path:"/repo/.cedar/skills/review", scope:"project", scope_label:"Demo",
+            provider_id:"cedar", provider_label:"Cedar Code", origin:"external", import_state:"available" }
+    ]
+    p.open(mut c, "linux", c.workspace)
+    let .Some(open3) = c.take() else { assert false; return }
+    assert sk_test_accept_scan(mut c, open3, sk_test_scan([], true))
+    p.publish_scan(mut c)
+    p.select_destination(mut c, c.workspace, "project:demo")
+    let .Some(p_scan) = c.take() else { assert false; return }
+    assert sk_test_accept_scan(mut c, p_scan, sk_test_scan(project_specs, true))
+    p.publish_scan(mut c)
+    p.open_import()
+    let scoped = p.import_candidates()[0].clone()
+    p.toggle_import_selected(c.workspace, scoped)
+    p.set_import_mode("link", c.workspace)
+    assert p.import_mode == "copy"
+    p.set_import_availability("shared")
+    p.import_submit(mut c, c.workspace)
+    let .Some(req3) = c.take() else { assert false; return }
+    assert sk_test_payload(req3)? == r#"{"skills":[{"sourcePath":"/repo/.cedar/skills/review","sourceProjectLocation":{"kind":"posix","path":"/repo"},"destinationScope":"project","availability":"shared","mode":"copy","replace":false,"projectLocation":{"kind":"posix","path":"/repo"}}]}"#
+    assert c.accept(req3, 200, "{\"result\":{\"imported\":[\"/repo/.agents/skills/review\",\"/repo/.agents/skills/other\"]}}", "")
+    p.import_done(mut c)
+    assert p.notice == "Imported 1 skill." && p.notice_arg == "1"
+}
+
+test "skill-page-marketplace: metrics, filters, Skills Directory query, install and failures" {
+    let c = provide { std.sys.Host } { sk_test_connection()? }
+    let p = SkillPage {}
+    let specs:Vec<SkTestSpec> = [
+        SkTestSpec { id:"global:agents:review:on", name:"review", path:"/skills/review" }
+    ]
+    p.open(mut c, "linux", c.workspace)
+    let .Some(open_req) = c.take() else { assert false; return }
+    assert sk_test_accept_scan(mut c, open_req, sk_test_scan(specs, true))
+    p.publish_scan(mut c)
+    // Drain no extra requests.
+    p.open_market(mut c)
+    assert p.market_open && p.market_loading && !p.market_error
+    let .Some(list_req) = c.take() else { assert false; return }
+    assert sk_test_name(list_req)? == "listSkillMarketplace"
+    assert sk_test_payload(list_req)? == r#"{"marketplace":"skills-sh","sort":"rank"}"#
+    let sh = r#"{"result":{"marketplace":"skills-sh","skills":[{"id":"vercel-labs/skills/find-skills","marketplace":"skills-sh","name":"find-skills","source":"vercel-labs/skills","skillId":"find-skills","installs":24531,"weeklyInstalls":[100,200],"official":true,"rank":1},{"id":"example/community/review-code","marketplace":"skills-sh","name":"review-code","source":"example/community","skillId":"review-code","installs":120,"weeklyInstalls":[5,9],"official":false,"rank":2}],"total":2}}"#
+    assert c.accept(list_req, 200, sh, "")
+    p.market_done(mut c)
+    assert p.market_current() is .Some(catalog) && catalog.skills.len() == 2 && !p.market_loading
+    assert p.market_sources() == ["example/community","vercel-labs/skills"]
+    assert p.market_metric_total() == 24651
+    assert p.market_visible()[0].name == "find-skills"
+    p.set_market_query(mut c, "find")
+    assert p.market_visible().len() == 1 && p.market_visible()[0].name == "find-skills" && c.take().is_none()
+    p.set_market_sort("installs")
+    p.set_market_query(mut c, "")
+    p.set_market_official(true)
+    assert p.market_visible().len() == 1 && p.market_visible()[0].official
+    p.set_market_official(false)
+    p.set_market_source("example/community")
+    assert p.market_visible().len() == 1 && p.market_visible()[0].name == "review-code"
+    p.set_market_source("all")
+    p.set_market_availability("poracode")
+    assert p.market_install(mut c, c.workspace, p.market_visible()[0].clone())
+    assert p.market_installing == "vercel-labs/skills/find-skills"
+    let .Some(install_req) = c.take() else { assert false; return }
+    assert sk_test_name(install_req)? == "installMarketplaceSkill"
+    assert sk_test_payload(install_req)? == r#"{"marketplace":"skills-sh","marketplaceSkillId":"vercel-labs/skills/find-skills","destinationScope":"global","availability":"poracode","replace":false}"#
+    assert c.accept(install_req, 200, r#"{"result":{"installed":"/skills/find-skills"}}"#, "")
+    p.market_install_done(mut c)
+    assert p.market_installing.is_empty() && p.notice == "Installed {0}." && p.notice_arg == "find-skills"
+    let .Some(reload) = c.take() else { assert false; return }
+    assert sk_test_name(reload)? == "scanSkills"
+    let with_install:Vec<SkTestSpec> = [
+        SkTestSpec { id:"global:agents:review:on", name:"review", path:"/skills/review" }
+        SkTestSpec { id:"global:agents:find-skills:on", name:"find-skills", path:"/skills/find-skills", availability:"poracode", folder:"find-skills" }
+    ]
+    assert sk_test_accept_scan(mut c, reload, sk_test_scan(with_install, true))
+    p.publish_scan(mut c)
+    let installed_skill = p.market_visible()[0].clone()
+    assert p.market_installed(installed_skill, c.workspace)
+    assert !p.market_install(mut c, c.workspace, installed_skill)
+    // Switching to Skills Directory retires the old token and trims a remote query.
+    p.set_marketplace(mut c, "skills-directory")
+    assert p.market_loading && p.market_catalog.is_none() && p.market_request_key.starts_with("skills-directory")
+    let .Some(directory_req) = c.take() else { assert false; return }
+    assert sk_test_payload(directory_req)? == r#"{"marketplace":"skills-directory","sort":"rank"}"#
+    p.set_market_query(mut c, "  review ")
+    assert c.take().is_none()
+    // The retired first request cannot publish; its reply frees the transport for the query.
+    assert c.accept(directory_req, 200, sh, "")
+    p.market_done(mut c)
+    assert p.market_current().is_none()
+    let .Some(query_req) = c.take() else { assert false; return }
+    assert sk_test_payload(query_req)? == r#"{"marketplace":"skills-directory","query":"review","sort":"rank"}"#
+    let directory = r#"{"result":{"marketplace":"skills-directory","skills":[{"id":"example-secure-review","marketplace":"skills-directory","name":"Secure review","source":"example/skills","skillId":"secure-review","stars":120,"official":true,"rank":1},{"id":"example-another-review","marketplace":"skills-directory","name":"Another review","source":"example/skills","skillId":"another-review","stars":120,"official":false,"rank":2}],"total":96920}}"#
+    assert c.accept(query_req, 200, directory, "")
+    p.market_done(mut c)
+    let catalog = p.market_current() ?? protocol.MarketplaceResult {}
+    assert catalog.marketplace == "skills-directory" && catalog.total == 96920
+    assert p.market_metric_total() == 120
+    assert p.market_visible().len() == 2
+    p.set_market_query(mut c, "secure")
+    let .Some(secure_req) = c.take() else { assert false; return }
+    assert sk_test_payload(secure_req)? == r#"{"marketplace":"skills-directory","query":"secure","sort":"rank"}"#
+    assert c.accept(secure_req, 200, directory, "")
+    p.market_done(mut c)
+    assert p.market_visible().len() == 1
+    p.set_market_sort("installs")
+    assert p.market_visible()[0].name == "Secure review" || p.market_visible()[0].name == "Another review"
+    // Failure sets the load error.
+    p.set_marketplace(mut c, "skills-sh")
+    let .Some(fail_req) = c.take() else { assert false; return }
+    assert c.accept(fail_req, 500, "{\"code\":\"offline\"}", "")
+    p.market_done(mut c)
+    assert p.market_error && !p.market_loading && p.market_current().is_none()
+    // Install failure reports the localized template and clears the pending id.
+    p.close_market(mut c)
+    p.open_market(mut c)
+    let .Some(ok_req) = c.take() else { assert false; return }
+    assert c.accept(ok_req, 200, sh, "")
+    p.market_done(mut c)
+    assert p.market_install(mut c, c.workspace, p.market_visible()[1].clone())
+    let .Some(bad_install) = c.take() else { assert false; return }
+    assert c.accept(bad_install, 403, "{\"code\":\"denied\"}", "")
+    p.market_install_done(mut c)
+    assert p.market_installing.is_empty() && p.notice.contains("Couldn't install")
+}
+
+test "skill-page-suggestions: typed outgoing request, edited approval, validation, cancel and results" {
+    let c = provide { std.sys.Host } { sk_test_connection()? }
+    let p = SkillPage {}
+    p.ensure_suggestions(true, "u", "")
+    assert p.memory_outgoing == "{\"action\":\"suggestions\"}"
+    assert p.take_memory() == "{\"action\":\"suggestions\"}" && p.take_memory() == ""
+    p.ensure_suggestions(true, "u", "")
+    assert p.take_memory() == ""
+    p.ensure_suggestions(false, "u", "")
+    assert p.take_memory() == ""
+    let raw = r#"[{"id":"suggestion-1","projectId":null,"name":"review-diff","description":"Review a diff before committing","body":"---\nname: review-diff\n---\n\n# Review\n","scope":"global","availability":"poracode","why":"Repeated across 3 notes.","status":"suggested","createdAt":"2026-11-16T00:00:00.000Z","updatedAt":"2026-11-16T00:00:00.000Z"},{"id":"dismissed","name":"old","description":"","body":"x","scope":"global","availability":"shared","why":"","status":"dismissed"}]"#
+    p.memory_result(true, raw)
+    assert !p.suggestion_error && p.suggestions.len() == 1 && p.suggestions[0].name == "review-diff"
+    assert p.suggestions[0].why == "Repeated across 3 notes." && p.suggestions[0].availability == "poracode"
+    // Editing keeps the edited draft when approved.
+    p.begin_suggestion_edit("suggestion-1")
+    assert p.suggestion_editing == "suggestion-1" && p.suggestion_name == "review-diff"
+    p.set_suggestion_field(0, "review-carefully")
+    p.set_suggestion_field(1, "Look twice")
+    p.set_suggestion_field(2, "Updated body")
+    assert p.suggestion_approve_valid("suggestion-1")
+    assert p.suggestion_decide("suggestion-1", "approve")
+    let out = p.take_memory()
+    let body = std.json.Cursor.new(out)
+    assert body.field("action")?.as_str()? == "suggestion" && body.field("decision")?.as_str()? == "approve"
+    assert body.field("id")?.as_str()? == "suggestion-1"
+    assert body.field("name")?.as_str()? == "review-carefully"
+    assert body.field("description")?.as_str()? == "Look twice"
+    assert body.field("body")?.as_str()? == "Updated body"
+    assert body.field("scope")?.as_str()? == "global" && body.field("availability")?.as_str()? == "poracode"
+    assert body.get_field("projectId")?.is_none()
+    assert p.suggestion_pending == "suggestion-1"
+    assert !p.suggestion_decide("suggestion-1", "dismiss")
+    p.suggestion_done(mut c, true)
+    assert p.suggestions.is_empty() && p.suggestion_editing.is_empty() && p.suggestion_pending.is_empty()
+    let .Some(reload) = c.take() else { assert false; return }
+    assert sk_test_name(reload)? == "scanSkills"
+    assert sk_test_accept_scan(mut c, reload, sk_test_scan([], true))
+    p.publish_scan(mut c)
+    // Invalid edited names keep Approve disabled and refuse to send.
+    p.memory_result(true, raw)
+    p.begin_suggestion_edit("suggestion-1")
+    p.set_suggestion_field(0, "Not A Skill")
+    assert !p.suggestion_approve_valid("suggestion-1")
+    assert !p.suggestion_decide("suggestion-1", "approve") && p.take_memory() == ""
+    // Cancel restores the non-editing view.
+    p.cancel_suggestion_edit()
+    assert p.suggestion_editing.is_empty() && p.suggestion_approve_valid("suggestion-1")
+    // Dismiss builds a dismiss request; a failed response keeps the row with an error.
+    assert p.suggestion_decide("suggestion-1", "dismiss")
+    assert std.json.Cursor.new(p.take_memory()).field("decision")?.as_str()? == "dismiss"
+    p.suggestion_done(mut c, false)
+    assert p.suggestions.len() == 1 && p.suggestion_error && p.suggestion_pending.is_empty()
+    // Malformed host results surface an error instead of inventing suggestions.
+    p.memory_result(true, "not json")
+    assert p.suggestion_error
+    p.memory_result(false, "")
+    assert p.suggestion_error
+}
+
+test "skill-page-create: project, global home and WSL scopes plus desktop home request" {
+    let c = provide { std.sys.Host } { sk_test_connection()? }
+    c.workspace.projects.clear()
+    c.workspace.projects.push(sk_test_project(r#"{"kind":"windows","path":"C:\\Demo"}"#, "demo", "Demo project"))
+    let p = SkillPage {}
+    let _ = p.bind(mut c, "win32")
+    p.set_discovered(["Ubuntu"])
+    let project = p.create_skill(c.workspace, "project:demo")
+    assert project is .Some(create) && create.project_id == "demo" && create.prompt == "this project"
+    // Without a Home project the global create queues the desktop-only ensure request.
+    let missing = p.create_skill(c.workspace, "user")
+    assert missing.is_none()
+    let target = skill_resolve_target("user", c.workspace, [])
+    p.request_home_skill(target)
+    let out = p.take_home()
+    assert std.json.Cursor.new(out).field("action")?.as_str()? == "ensureHomeScopeProject"
+    assert p.take_home() == ""
+    let result = p.home_result("home-created")
+    assert result is .Some(create2) && create2.project_id == "home-created" && create2.prompt == "the Windows user"
+    p.request_home_skill(skill_resolve_target("wsl:Ubuntu", c.workspace, ["Ubuntu"]))
+    let wsl_result = p.home_result("home-created")
+    assert wsl_result is .Some(create3) && create3.prompt == "the global {0} WSL scope" && create3.prompt_arg == "Ubuntu"
+    p.request_home_skill(skill_resolve_target("user", c.workspace, []))
+    p.home_result("")
+    assert p.failure == "Add a project before creating a skill."
+    p.failure = ""
+    p.request_home_skill(skill_resolve_target("user", c.workspace, []))
+    p.home_failed()
+    assert p.failure == "Add a project before creating a skill."
+    // With a Home project present, global and WSL targets launch from it.
+    c.workspace.projects.push(sk_test_project(r#"{"kind":"windows","path":"C:\\Users\\me"}"#, "__lightcode_home__", "Home"))
+    let home = p.create_skill(c.workspace, "user")
+    assert home is .Some(create4) && create4.project_id == "__lightcode_home__" && create4.prompt == "the Windows user"
+    p.platform = "darwin"
+    let mac = p.create_skill(c.workspace, "user")
+    assert mac is .Some(create5) && create5.prompt == "the macOS user"
+    p.platform = "linux"
+    let linux = p.create_skill(c.workspace, "user")
+    assert linux is .Some(create6) && create6.prompt == "the Linux user"
+    let wsl = p.create_skill(c.workspace, "wsl:Ubuntu")
+    assert wsl is .Some(create7) && create7.prompt == "the global {0} WSL scope" && create7.prompt_arg == "Ubuntu"
+}
+
+test "skill-page-properties: filtered groups partition visible rows in deterministic order" {
+    let c = provide { std.sys.Host } { sk_test_connection()? }
+    let p = SkillPage {}
+    let specs:Vec<SkTestSpec> = []
+    for i in 0..24 {
+        let provider = "p${i % 3}"
+        let origin = if i % 4 == 0 { "managed" } else if i % 4 == 1 { "external" } else if i % 4 == 2 { "built-in" } else { "plugin" }
+        let availability = if i % 7 == 0 { "poracode" } else { "shared" }
+        let mutable = origin == "managed" || origin == "external"
+        specs.push(SkTestSpec {
+            id:"global:$provider:s$i:on", name:"skill-$i", description:"Skill number $i", path:"/skills/$provider/s$i",
+            provider_id:provider, provider_label:"Provider $provider", origin:origin, availability:availability,
+            enabled:i % 2 == 0, valid:i % 5 != 0, mutable:mutable
+        })
+    }
+    p.open(mut c, "linux", c.workspace)
+    let .Some(req) = c.take() else { assert false; return }
+    assert sk_test_accept_scan(mut c, req, sk_test_scan(specs, true))
+    p.publish_scan(mut c)
+    for status_filter in ["all","enabled","disabled"] {
+        p.set_filter(status_filter)
+        for query in ["","skill-1","p1","number 2","missing"] {
+            p.set_query(query)
+            let visible = p.target_skills()
+            let expected = p.scope_skills().filter { item =>
+                (status_filter == "all" || if status_filter == "enabled" { p.effective(item) } else { !p.effective(item) }) &&
+                (query.is_empty() || skill_search_text(item).contains(std.text.lower(query)))
+            }
+            assert visible.len() == expected.len()
+            for item in expected { assert visible.any { row => row.id == item.id } }
+            let groups = p.groups()
+            let flattened = 0u64
+            let managed_shared = 0u64
+            for gi in 0..groups.len() {
+                let group = groups[gi]
+                if group.managed {
+                    managed_shared += group.skills.len()
+                    for item in group.skills {
+                        assert item.origin == "managed" && item.availability != "poracode"
+                    }
+                }
+                flattened += group.skills.len()
+            }
+            assert flattened == visible.len()
+            let managed_count = visible.filter { item => item.origin == "managed" && item.availability != "poracode" }.len()
+            assert managed_shared == managed_count
+            let again = p.groups()
+            if groups.len() != again.len() { assert false; return }
+            for gi in 0..groups.len() { assert groups[gi].key == again[gi].key && groups[gi].skills.len() == again[gi].skills.len() }
+        }
+    }
+}
+
+test "a second click during refresh resolves the moved skill and refuses ambiguous destinations" {
+    let c = provide { std.sys.Host } { sk_test_connection()? }
+    let p = SkillPage {}
+    p.open(mut c, "linux", c.workspace)
+    let .Some(open) = c.take() else { assert false; return }
+    let initial = sk_test_scan([SkTestSpec { name:"review", path:"/skills/review", root:"/skills" }],true)
+    let off = SkTestSpec { name:"review", path:"/off/review", root:"/skills", enabled:false }
+    assert sk_test_accept_scan(mut c,open,initial)
+    p.publish_scan(mut c)
+    let skill = p.target_skills()[0]
+    assert p.toggle(mut c,skill,c.workspace)
+    let .Some(write) = c.take() else { assert false; return }
+    assert c.accept(write,200,"{}","")
+    p.process_toggles(mut c)
+    let .Some(refresh) = c.take() else { assert false; return }
+    assert p.toggle(mut c,skill,c.workspace) && p.effective(skill)
+    assert sk_test_accept_scan(mut c,refresh,sk_test_scan([off.clone()],true))
+    p.publish_scan(mut c)
+    let changed = p.target_skills()[0]
+    assert !changed.enabled && p.effective(changed) && p.effective(skill)
+    let .Some(lookup) = c.take() else { assert false; return }
+    assert sk_test_name(lookup)? == "scanSkills"
+    assert sk_test_accept_scan(mut c,lookup,sk_test_scan([
+        off.clone(),SkTestSpec { name:"review", path:"/conflict/review", root:"/skills" }
+    ],true))
+    p.process_toggles(mut c)
+    assert p.failure == "Couldn't update the skill." && !p.effective(changed)
+    let .Some(reconcile) = c.take() else { assert false; return }
+    assert sk_test_name(reconcile)? == "scanSkills"
+    assert sk_test_accept_scan(mut c,reconcile,sk_test_scan([off],true))
+    p.publish_scan(mut c)
+    assert c.take().is_none() && p.toggles.is_empty() && p.overrides.is_empty()
+}
+
+test "a pending folder lookup cannot move a skill on a replacement connection or another destination" {
+    let c = provide { std.sys.Host } { sk_test_connection()? }
+    let p = SkillPage {}
+    p.open(mut c,"linux",c.workspace)
+    let .Some(open) = c.take() else { assert false; return }
+    let initial = sk_test_scan([SkTestSpec { name:"review", path:"/skills/review", root:"/skills" }],true)
+    assert sk_test_accept_scan(mut c,open,initial)
+    p.publish_scan(mut c)
+    let skill = p.target_skills()[0]
+    assert p.toggle(mut c,skill,c.workspace)
+    assert p.toggle(mut c,skill,c.workspace)
+    let .Some(write) = c.take() else { assert false; return }
+    assert c.accept(write,200,"{}","")
+    p.process_toggles(mut c)
+    let .Some(lookup) = c.take() else { assert false; return }
+    assert sk_test_name(lookup)? == "scanSkills"
+    assert sk_test_accept_scan(mut c,lookup,sk_test_scan([
+        SkTestSpec { name:"review", path:"/off/review", root:"/skills", enabled:false }
+    ],true))
+    let owner = c.nonce.clone()
+    c.nonce = "replacement"
+    p.process_toggles(mut c)
+    assert c.take().is_none() && p.toggles.len() == 1
+    assert !p.toggle(mut c,skill,c.workspace)
+    c.nonce = move owner
+    p.set_discovered(["Ubuntu"])
+    p.select_destination(mut c,c.workspace,"wsl:Ubuntu")
+    p.process_toggles(mut c)
+    let .Some(next) = c.take() else { assert false; return }
+    assert sk_test_name(next)? == "scanSkills"
+    assert std.json.Cursor.new(sk_test_payload(next)?).field("wslDistro")?.as_str()? == "Ubuntu"
+    assert sk_test_accept_scan(mut c,next,sk_test_scan([],true))
+    p.publish_scan(mut c)
+    assert p.toggles.is_empty() && p.overrides.is_empty() && c.take().is_none()
+}

@@ -1,0 +1,83 @@
+namespace state
+
+pub fn helper_models_settings_loading(c: Connection) -> bool {
+    c.settings.is_empty() && c.phase == .Live && c.permits("settings-read")
+}
+
+pub fn helper_models_settings_unavailable(c: Connection) -> bool {
+    c.settings.is_empty() && !helper_models_settings_loading(c)
+}
+
+priv fn release_helper_write(s: HelperModelsState, mut c: Connection) {
+    let owner = s.write
+    if !owner.active || owner.token == 0 || owner.host != c.host_id || owner.client!=c.nonce || owner.endpoint!=c.endpoint { return }
+    if owner.epoch != c.epoch {
+        c.retire_epoch(owner.token, owner.epoch)
+    } else {
+        // The user explicitly requested the write. Leave dispatch intact
+        // and release only this page's interest in the confirmation.
+        c.release_read(owner.token)
+    }
+}
+
+pub fn HelperModelsState.bind(mut s: HelperModelsState, mut c: Connection) {
+    if s.host == c.host_id && s.epoch == c.epoch && s.client == c.nonce && s.endpoint==c.endpoint { return }
+    release_helper_write(s, mut c)
+    s = HelperModelsState {
+        host:c.host_id.clone(),epoch:c.epoch,client:c.nonce.clone(),endpoint:c.endpoint.clone(),revision:s.revision+1
+    }
+}
+
+pub fn HelperModelsState.leave(mut s: HelperModelsState, mut c: Connection) {
+    release_helper_write(s, mut c)
+    s = HelperModelsState {
+        host:c.host_id.clone(),epoch:c.epoch,client:c.nonce.clone(),endpoint:c.endpoint.clone(),revision:s.revision+1
+    }
+}
+
+pub fn HelperModelsState.update(mut s: HelperModelsState, mut c: Connection, active: bool) {
+    s.bind(mut c)
+    if !active {
+        if s.active || s.write.active || s.picker.open {
+            s.leave(mut c)
+        }
+        return
+    }
+    if !s.active {
+        s.active = true
+        s.revision += 1
+    }
+    if !helper_models_has_wsl(c.providers) { s.env = "windows" }
+    if s.write.active {
+        if s.write.host != c.host_id || s.write.epoch != c.epoch || s.write.client != c.nonce || s.write.endpoint!=c.endpoint {
+            release_helper_write(s, mut c)
+            s.write = HelperWriteState {}
+            s.failed = true
+            s.error = "authority-changed"
+            s.revision += 1
+            return
+        }
+        let reply_opt = c.receipt(s.write.token)
+        let .Some(reply) = reply_opt else { return }
+        s.write = HelperWriteState {}
+        if reply.ok() {
+            let published: Option<()> = try c.publish_settings("settings-write", reply.data)
+            if published.is_some() {
+                s.failed = false
+                s.error = ""
+                s.rejection = ""
+            } else {
+                s.failed = true
+                s.error = "invalid-response"
+            }
+        } else {
+            s.failed = true
+            s.error = if reply.explanation().is_empty() { "save-failed" } else { reply.explanation().to_owned() }
+        }
+        s.revision += 1
+    }
+}
+
+pub fn HelperModelsState.can_write(c: Connection) -> bool {
+    c.phase == .Live && c.permits("settings-write")
+}

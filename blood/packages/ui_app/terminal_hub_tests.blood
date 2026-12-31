@@ -1,0 +1,761 @@
+namespace ui_app
+
+priv fn th_tape(id: str, data: str, ready: bool) -> state.TerminalFeed {
+    let feed=state.TerminalFeed.open(id)
+    let _=feed.attach_visual()
+    let actions=feed.open_connection(1,protocol.TerminalFeedCapabilities {cursor_sync:1,terminal_input:true})
+    assert actions.len()==1
+    if ready {
+        let baseline = protocol.TerminalFrame {
+            id: id.clone(), watch: feed.watch_id.clone(), generation: "gen", version: 1, baseline: true
+            start: 0, end: protocol.utf16_len(data), data: data.clone(), running: true, cols: 80, rows: 24
+        }
+        let _ = feed.handle_frame(move baseline)
+        assert feed.tape.ready
+    }
+    move feed
+}
+
+priv fn th_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.selected_project = "project-fixture-001"
+    m.page = .Start
+    m.usage_rail.visible = false
+    move m
+}
+
+priv fn th_open(surface: Surface, width: f32, height: f32) -> poraui.scene.Harness<Model, Msg>
+    needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = th_model(surface)?
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.redraw()
+    h.model.terminal_hub_toggle()
+    h.redraw()
+    move h
+}
+
+priv fn th_tab_id(h: poraui.scene.Harness<Model, Msg>) -> str {
+    let dev = h.model.terminal_hub.tabs.dev
+    if dev.tabs.is_empty() { return "" }
+    dev.tabs[0].id.clone()
+}
+
+priv fn th_attach(mut h: poraui.scene.Harness<Model, Msg>, id: str, data: str) {
+    h.model.connection.terminals.push(th_tape(id, data, true))
+    h.model.terminal_hub_refresh()
+    h.redraw()
+}
+
+priv fn th_style(h: poraui.scene.Harness<Model, Msg>, path: str) -> ui.Style {
+    let target = poraui.scene.id(path)
+    for i in 0..h.scene.slab.v.decl.len() {
+        if h.scene.slab.v.decl.id[i] == target { return h.scene.slab.v.decl.style_of(i) }
+    }
+    ui.Style.plain()
+}
+
+priv fn th_surface_grid(layout: str, index: u64) -> str {
+    let base = if layout == "right" { "surface/workspace/panel/terminal-hub/right" }
+        else if layout == "mobile" { "surface/workspace/body/terminal-hub/mobile" }
+        else { "surface/workspace/body/terminal-hub/bottom" }
+    "$base/surfaces/frame/single/surface/#$index/grid"
+}
+
+test "terminal feed status card hides connecting states through grace, shows exact failures on the raised corner surface and lifts above scroll" {
+    let h = provide { std.sys.Host } { th_open(.Desktop, 1280.0, 800.0)? }
+    let id = th_tab_id(h)
+    h.model.connection.terminals.push(th_tape(id, "", false))
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    let base = "surface/workspace/body/terminal-hub/bottom/surfaces/frame/single/surface/#0/grid"
+    assert h.find("$base/status-layer/status").is_none()
+    assert h.find("$base/loading").is_none()
+    assert h.model.terminal_hub.status_visible(id) == false
+    let due = h.model.deadline()
+    assert due == 2000
+    h.model.tick_reads(1999)
+    h.redraw()
+    assert h.find("$base/status-layer/status").is_none()
+    assert h.find("$base/loading").is_none()
+    // A real failure shows immediately even while a connecting state is hidden.
+    h.model.connection.terminals[0].tape.error = "forbidden"
+    h.model.connection.terminals[0].tape.error_retryable = false
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    assert h.speak("$base/status-layer/status/message").contains("Terminal access denied.")
+    assert h.find("$base/status-layer/status/warning").is_some()
+    // Clearing back to connecting hides the card again inside the grace window.
+    h.model.connection.terminals[0].tape.error = ""
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    assert h.find("$base/status-layer/status").is_none()
+    h.model.tick_reads(2000)
+    h.redraw()
+    let .Some(status_box) = h.find("$base/status-layer/status") else { assert false; return }
+    let .Some(grid_box) = h.find(base) else { assert false; return }
+    assert h.model.terminal_hub.status_message(id) == "Loading terminal…"
+    assert h.speak("$base/status-layer/status/message").contains("Loading terminal")
+    assert h.find("$base/status-layer/status/spinner").is_some()
+    let style = th_style(h, "$base/status-layer/status")
+    let content=content_surface_style(h.model,ui.Style {})
+    assert style.bg==content.bg && style.border==content.border
+    assert style.bg==.Some(poraui.ink(content_fill(h.model))) && style.border_w==1.0 && style.radius==8.0
+    assert grid_box.x + grid_box.w - (status_box.x + status_box.w) <= 9.0
+    assert grid_box.x + grid_box.w - (status_box.x + status_box.w) >= 7.0
+    assert grid_box.y + grid_box.h - (status_box.y + status_box.h) <= 9.0
+    assert grid_box.y + grid_box.h - (status_box.y + status_box.h) >= 7.0
+
+    h.model.connection.terminals[0].tape.error = "forbidden"
+    h.model.connection.terminals[0].tape.error_retryable = false
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    assert h.speak("$base/status-layer/status/message").contains("Terminal access denied.")
+    assert h.find("$base/status-layer/status/warning").is_some()
+    h.model.connection.terminals[0].tape.error = "unavailable"
+    h.model.connection.terminals[0].tape.error_retryable = true
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    assert h.model.terminal_hub.status_message(id) == "Reconnecting to terminal…"
+    assert h.speak("$base/status-layer/status/message").contains("Reconnecting to terminal")
+    h.model.connection.terminals[0].tape.error = "not-found"
+    h.model.connection.terminals[0].tape.error_retryable = false
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    assert h.speak("$base/status-layer/status/message").contains("Terminal output is unavailable. Reconnect to try again.")
+    h.model.connection.terminals[0].tape.input.failed = true
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    assert h.speak("$base/status-layer/status/message").contains("Terminal input failed.")
+    assert th_style(h, "$base/status-layer/status").opacity == 1.0
+
+    h.model.connection.terminals[0].tape.input.failed = false
+    h.model.connection.terminals[0].tape.error = "forbidden"
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    let .Some(before_lift) = h.find("$base/status-layer/status") else { assert false; return }
+    h.model.terminal_hub.set_scroll_button(id, true)
+    h.redraw()
+    let .Some(after_lift) = h.find("$base/status-layer/status") else { assert false; return }
+    assert after_lift.y == before_lift.y - 48.0
+    h.model.connection.terminals[0].tape.error = ""
+    h.model.connection.terminals[0].tape.ready = true
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    assert h.find("$base/status-layer/status").is_none()
+    h.model.connection.terminals[0].tape.ready = false
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    assert h.model.terminal_hub.status_visible(id) == false
+    h.model.tick_reads(4000)
+    h.redraw()
+    assert h.find("$base/status-layer/status").is_some()
+}
+
+test "terminal thread notices stay hidden until an explicit notice warning, dismiss, and no notice appears on open" {
+    let m = provide { std.sys.Host } { th_model(.Desktop)? }
+    m.page = .Conversation
+    m.connection.workspace.threads[0].presentation="terminal"
+    m.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    assert h.find("surface/workspace/body/terminal-thread/terminal-notices").is_none()
+    h.model.connection.timeline.apply(protocol.RuntimeEvent {
+        kind: "warning", thread: "thread-fixture-001", message: "A server was left out."
+    })?
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("surface/workspace/body/terminal-thread/terminal-notices").is_none()
+    h.model.terminal_hub_toggle()
+    h.redraw()
+    assert h.find("surface/workspace/body/terminal-thread/terminal-notices").is_none()
+    h.model.connection.timeline.apply(protocol.RuntimeEvent {
+        kind: "warning", thread: "thread-fixture-001", message: "A server was left out.", category: "notice"
+    })?
+    h.model.reconcile()
+    h.redraw()
+    let path = "surface/workspace/body/terminal-thread/terminal-notices/notice/#0/header"
+    assert h.speak("$path/summary").contains("A server was left out.")
+    assert h.speak("$path/buttons/dismiss/action").contains("Dismiss warning")
+    assert h.find("surface/workspace/body/terminal-thread/composer-wrap/compose/card/notice/#0").is_none()
+    assert h.click("$path/buttons/dismiss/action")
+    h.redraw()
+    assert h.find("surface/workspace/body/terminal-thread/terminal-notices").is_none()
+}
+
+test "terminal pane opacity follows inactive, launching and reset states and launching keeps input enabled" {
+    let m = provide { std.sys.Host } { th_model(.Desktop)? }
+    m.page = .Conversation
+    m.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
+    for row in mut m.connection.workspace.threads {
+        if row.id == "thread-fixture-001" { row.presentation = "terminal" }
+    }
+    m.connection.terminals.push(th_tape("thread-fixture-001", "ready\r\n", true))
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let base = "surface/workspace/body/terminal-thread"
+    let pane = "$base/stage/pane"
+    h.model.connection.workspace.threads[0].status = "inactive"
+    h.redraw()
+    assert th_style(h, pane).opacity == 0.0
+    h.model.connection.workspace.threads[0].status = "idle"
+    h.redraw()
+    assert th_style(h, pane).opacity == 1.0
+    let idle_pane = state.terminal_feed_pane("idle")
+    idle_pane.after_reset()
+    assert idle_pane.enabled && idle_pane.visible
+    assert h.find("$pane/grid/rows").is_some()
+    // Deliver a real generation-boundary reset through the connection and verify
+    // no reset callback hides or disables the rendered pane.
+    h.model.connection.terminals[0].connection_epoch = h.model.connection.epoch
+    h.model.terminal_hub.bind(h.model.connection)
+    // The next event in order: a gap would ask the host for a fresh snapshot first.
+    let next = h.model.connection.cursor + 1
+    h.model.connection.message(h.model.connection.epoch, h.model.connection.socket,
+        "{\"type\":\"event\",\"seq\":$next,\"event\":{\"type\":\"thread-stream-generation\",\"threadId\":\"thread-fixture-001\",\"generation\":\"gen2\",\"fromCursor\":0}}")?
+    let .Some(rewatch) = h.model.connection.take() else { assert false; return }
+    assert rewatch.operation == "send" && rewatch.body.contains("terminal-watch")
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    assert h.model.terminal_hub.has_reset("thread-fixture-001")
+    assert th_style(h, pane).opacity == 1.0
+    assert h.model.connection.take().is_none()
+    h.click("$pane/grid")
+    h.input(.Commit { text: "a" })
+    let .Some(sent) = h.model.connection.take() else { assert false; return }
+    assert sent.operation == "terminal-write"
+    assert th_style(h, pane).opacity == 1.0
+    h.model.connection.answer(sent.epoch, sent.serial, 200, "{\"ok\":true}", "")?
+    h.model.connection.workspace.threads[0].status = "launching"
+    h.redraw()
+    assert th_style(h, pane).opacity == 0.0
+    let launching_pane = state.terminal_feed_pane("launching")
+    assert launching_pane.enabled && !launching_pane.visible
+    assert h.find("$pane/grid/rows").is_some()
+    assert h.find("$base/stage/launching").is_some()
+    assert h.speak("$base/stage/launching/label").contains("Starting agent")
+    h.model.connection.workspace.threads[0].status = "inactive"
+    h.redraw()
+    assert h.click("$pane/grid")
+    h.input(.Commit { text: "c" })
+    assert h.model.connection.take().is_none()
+    h.model.connection.workspace.threads[0].status = "idle"
+    h.redraw()
+    assert th_style(h, pane).opacity == 1.0
+}
+
+test "terminal hub bottom layout renders scope, tabs, add/select/close, opaque collapse and persisted sidebar resize" {
+    let h = provide { std.sys.Host } { th_open(.Desktop, 1280.0, 800.0)? }
+    let id = th_tab_id(h)
+    th_attach(mut h, id, "hello\r\n")
+    let root = "surface/workspace/body/terminal-hub/bottom"
+    assert h.speak("$root/sidebar/header/scope").contains("Fixture Project")
+    assert h.speak("$root/sidebar/tabs").contains("Terminal tabs")
+    assert !h.speak("$root/sidebar").contains("Close terminal")
+    assert h.find("$root/sidebar/header/close").is_none()
+    let sidebar_style = th_style(h, "$root/sidebar")
+    assert sidebar_style.bg == .Some(poraui.ink(content_fill(h.model)))
+    assert sidebar_style.border_w == h.model.appearance_ui.css.view().metrics.card_border
+    assert h.speak("$root/sidebar/tabs/row/#0/select/action").contains("Fixture Project")
+    assert h.speak("$root/sidebar/tabs/add/action").contains("New terminal")
+    let grid = "$root/surfaces/frame/single/surface/#0/grid"
+    assert h.find("$grid/rows").is_some() && h.find("$grid/caret/bar").is_some()
+    assert h.click("$root/sidebar/tabs/add/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.tabs.len() == 2
+    let second = h.model.terminal_hub.tabs.dev.tabs[1].id.clone()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(second.clone())
+    th_attach(mut h, second, "second\r\n")
+    assert th_style(h, "$root/surfaces/frame/single/surface/#0").opacity == 0.0
+    assert th_style(h, "$root/surfaces/frame/single/surface/#1").opacity == 1.0
+    assert h.click("$root/sidebar/tabs/row/#0/select/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(id.clone())
+    assert th_style(h, "$root/surfaces/frame/single/surface/#0").opacity == 1.0
+    assert th_style(h, "$root/surfaces/frame/single/surface/#1").opacity == 0.0
+    let row0 = "$root/sidebar/tabs/row/#0/select/action"
+    let row1 = "$root/sidebar/tabs/row/#1/select/action"
+    h.input(.Focus(poraui.scene.id(row0)))
+    h.key(.Down)
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(second.clone())
+    assert h.scene.focused() == poraui.scene.id(row1)
+    h.key(.Down)
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(id.clone())
+    assert h.scene.focused() == poraui.scene.id(row0)
+    h.key(.Up)
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(second.clone())
+    assert h.scene.focused() == poraui.scene.id(row1)
+    h.key(.Up)
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(id.clone())
+    assert h.scene.focused() == poraui.scene.id(row0)
+    assert h.click("$root/sidebar/tabs/row/#1/close/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.tabs.len() == 1
+    let collapse = "$root/surfaces/overlay/collapse/action"
+    let collapse_style = th_style(h, collapse)
+    assert collapse_style.bg == .Some(poraui.ink(content_fill(h.model)))
+    assert collapse_style.hover_bg == .Some(poraui.ink(control_tint(content_fill(h.model), h.model.theme.foreground, 0.10)))
+    assert h.speak(collapse).contains("Collapse terminal")
+    assert !h.speak(collapse).contains("Close terminal")
+    let sep = "$root/separator/handle"
+    h.click(sep)
+    h.model.terminal_hub.set_sidebar_width(140)
+    h.redraw()
+    h.input(.Focus(poraui.scene.id(sep)))
+    h.key(.Right)
+    h.redraw()
+    assert h.model.terminal_hub.sidebar_width == 164
+    assert h.model.terminal_hub.sidebar_raw == .Some("164")
+    let .Some(sep_box) = h.find(sep) else { assert false; return }
+    h.input(.Move { x: sep_box.x + 3.0, y: sep_box.y + 40.0 })
+    h.input(.Down { x: sep_box.x + 3.0, y: sep_box.y + 40.0 })
+    h.input(.Move { x: sep_box.x + 73.0, y: sep_box.y + 40.0 })
+    h.input(.Up { x: sep_box.x + 73.0, y: sep_box.y + 40.0 })
+    h.redraw()
+    assert h.model.terminal_hub.sidebar_width == 234
+    assert h.click(collapse)
+    h.redraw()
+    assert !h.model.terminal_hub.tabs.dev.is_open
+    assert h.find("surface/workspace/body/terminal-hub").is_none()
+}
+
+test "terminal hub bottom split opens from the context menu, fills on main exit and closes the whole tab after split exit" {
+    let h = provide { std.sys.Host } { th_open(.Desktop, 1280.0, 800.0)? }
+    let id = th_tab_id(h)
+    th_attach(mut h, id, "main\r\n")
+    let root = "surface/workspace/body/terminal-hub/bottom"
+    h.input(.Focus(poraui.scene.id("$root/sidebar/tabs/row/#0/select/action")))
+    h.key(.F { n: 10 })
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    let item = "surface/workspace/body/terminal-hub/context/place/panel/items/split-terminal/action"
+    assert h.find(item).is_some()
+    assert h.click(item)
+    h.redraw()
+    let tab = h.model.terminal_hub.tabs.dev.tabs[0]
+    assert tab.split_id is .Some(_)
+    let split = tab.split_id ?? ""
+    th_attach(mut h, split.clone(), "split\r\n")
+    let split_divider = "$root/surfaces/frame/split/divider/handle"
+    assert h.find(split_divider).is_some()
+    assert th_style(h, "$root/surfaces/frame/split/main/stack/surface/#0").opacity == 1.0
+    assert th_style(h, "$root/surfaces/frame/split/split/stack/surface/#1").opacity == 1.0
+    h.input(.Focus(poraui.scene.id(split_divider)))
+    h.key(.Right)
+    h.redraw()
+    assert h.model.terminal_hub.split_percent == 52.0
+    assert h.model.terminal_hub.split_raw == .Some("52")
+    h.key(.Home)
+    h.redraw()
+    assert h.model.terminal_hub.split_percent == 15.0
+    let .Some(div_box) = h.find(split_divider) else { assert false; return }
+    h.input(.Move { x: div_box.x + 3.0, y: div_box.y + 60.0 })
+    h.input(.Down { x: div_box.x + 3.0, y: div_box.y + 60.0 })
+    h.input(.Move { x: div_box.x + 53.0, y: div_box.y + 60.0 })
+    h.input(.Up { x: div_box.x + 53.0, y: div_box.y + 60.0 })
+    h.redraw()
+    assert h.model.terminal_hub.split_percent > 15.0 && h.model.terminal_hub.split_percent <= 85.0
+    // The main shell exits: the split fills the tab without removing the surface.
+    h.model.terminal_hub.tabs.dev.tabs[0].main_exited = true
+    h.redraw()
+    assert th_style(h, "$root/surfaces/frame/split/main/stack/surface/#0").opacity == 0.0
+    assert th_style(h, "$root/surfaces/frame/split/split/stack/surface/#1").opacity == 1.0
+    assert h.find("$root/surfaces/frame/split/divider/handle").is_none()
+    // The split now closes the whole tab.
+    h.click("$root/sidebar/tabs/row/#0/close/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.tabs.is_empty()
+    assert !h.model.terminal_hub.tabs.dev.is_open
+}
+
+test "terminal hub right layout hides its duplicate header; global panel uses layouts and hides on last tab" {
+    let h = provide { std.sys.Host } { th_open(.Desktop, 1280.0, 800.0)? }
+    h.model.terminal_prefs.values.position = "right"
+    h.redraw()
+    let right = "surface/workspace/panel/terminal-hub/right"
+    assert h.find(right).is_some()
+    assert h.find("$right/header").is_none()
+    assert h.find("$right/tabs/row/#0/select/action").is_some()
+    let first = h.model.terminal_hub.tabs.dev.tabs[0].id.clone()
+    assert h.click("$right/tabs/new/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.tabs.len() == 2
+    assert h.click("$right/tabs/row/#0/select/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(first)
+    assert h.click("$right/tabs/row/#1/close/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.tabs.len() == 1
+    // Global panel opens in the bottom layout without a project and hides on last tab.
+    h.model.terminal_prefs.values.position = "bottom"
+    h.model.terminal_hub_toggle_global()
+    h.redraw()
+    let bottom = "surface/workspace/body/terminal-hub/bottom"
+    assert h.model.terminal_hub.tabs.dev.source == .Global
+    assert h.model.terminal_hub.tabs.global.tabs.len() == 1
+    assert h.speak("$bottom/sidebar/header/scope").contains("Terminal")
+    assert h.speak("$bottom/sidebar/tabs/row/#0/select/action").contains("~")
+    let global_id = h.model.terminal_hub.tabs.global.tabs[0].id.clone()
+    assert h.click("$bottom/sidebar/tabs/add/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.global.tabs.len() == 2
+    assert h.click("$bottom/sidebar/tabs/row/#0/close/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.global.tabs.len() == 1
+    assert h.model.terminal_hub.tabs.dev.is_open
+    assert h.click("$bottom/sidebar/tabs/row/#0/close/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.global.tabs.is_empty()
+    assert !h.model.terminal_hub.tabs.dev.is_open
+    let _ = global_id
+    // Right layout global panel hides its header too, and supports add + close controls.
+    h.model.terminal_hub_toggle_global()
+    h.model.terminal_prefs.values.position = "right"
+    h.redraw()
+    assert h.find("surface/workspace/panel/terminal-hub/right").is_some()
+    assert h.find("surface/workspace/panel/terminal-hub/right/header").is_none()
+    assert h.speak("$right/tabs/row/#0/select/action").contains("~")
+    assert h.click("$right/tabs/new/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.global.tabs.len() == 2
+    assert h.click("$right/tabs/row/#0/close/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.global.tabs.len() == 1 && h.model.terminal_hub.tabs.dev.is_open
+    assert h.click("$right/tabs/row/#0/close/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.global.tabs.is_empty() && !h.model.terminal_hub.tabs.dev.is_open
+}
+
+test "terminal hub action tabs announce idle/running localized status and close buttons carry tab labels" {
+    let h = provide { std.sys.Host } { th_open(.Desktop, 1280.0, 800.0)? }
+    let root = "surface/workspace/body/terminal-hub/bottom"
+    let action_tab = state.TerminalTabsTab {
+        id: "shell:action", project_id: .Some("project-fixture-001"), title: "Dev",
+        created_at: "2026-08-08T00:00:00.000Z", run_action_id: .Some("dev")
+    }
+    h.model.terminal_hub.tabs.dev.tabs.push(move action_tab)
+    h.model.terminal_hub.tabs.dev.active_tab_id = .Some("shell:action")
+    h.redraw()
+    assert h.speak("$root/sidebar/tabs/row/#1/select/action").contains("Dev, Idle")
+    h.model.terminal_hub.tabs.dev.running_tabs.push("shell:action")
+    h.redraw()
+    assert h.speak("$root/sidebar/tabs/row/#1/select/action").contains("Dev, Running")
+    h.model.terminal_hub.labels.idle_pattern = "{0}, Leerlauf"
+    h.model.terminal_hub.tabs.dev.running_tabs.clear()
+    h.redraw()
+    assert h.speak("$root/sidebar/tabs/row/#1/select/action").contains("Dev, Leerlauf")
+    assert h.speak("$root/sidebar/tabs/row/#1/close/action").contains("Close tab")
+}
+
+test "terminal hub mobile layout exposes accessory keys, modifier chords, missing queue toast and keyboard focus toggle" {
+    let h = provide { std.sys.Host } { th_open(.Browser, 390.0, 844.0)? }
+    let root = "surface/workspace/body/terminal-hub/mobile"
+    assert h.find(root).is_some()
+    assert h.speak("surface/workspace/body/top/back/action").contains("Return to app")
+    assert h.speak("surface/workspace/body/top/back/content/label").contains("Terminal")
+    assert h.find("$root/surfaces/frame/single/surface/#0/loading").is_none()
+    let id = h.model.terminal_hub.tabs.dev.tabs[0].id.clone()
+    let accessory = "$root/dock/accessory"
+    assert h.find(accessory).is_some()
+    assert h.find("$accessory/mods/shift").is_some()
+    assert h.find("$accessory/mods/ctrl").is_some()
+    assert h.find("$accessory/mods/cmd").is_some()
+    assert h.find("$accessory/keys/tab").is_some()
+    assert h.find("$accessory/keys/key-t").is_some()
+    assert h.find("$accessory/keys/terminal-input").is_none()
+    // Missing queue reports the exact localized input-failed toast once.
+    assert h.click("$accessory/mods/ctrl")
+    h.redraw()
+    let flags = h.flags("$accessory/mods/ctrl") ?? 0u8
+    assert (flags & ui.SELECTED) != 0
+    assert h.click("$accessory/keys/tab")
+    h.redraw()
+    assert h.find("surface/terminal-toast/messages/terminal-1").is_some()
+    assert h.model.terminal_hub.toast ==
+        "Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."
+    assert ((h.flags("$accessory/mods/ctrl") ?? 0u8) & ui.SELECTED) == 0
+    let _ = h.settle(120)
+    h.redraw()
+    assert h.click("surface/terminal-toast/messages/terminal-1/close/action")
+    h.redraw()
+    assert h.model.terminal_hub.toast.is_empty()
+    // With a live tape, Ctrl+T and Ctrl+Tab send scoped chord bytes.
+    // Widen within compact layout (<768px) so key-t is unclipped (no horizontal scroll in ui v0.2.0 yet).
+    h.input(.Resize { width: 760.0, height: 844.0 })
+    h.redraw()
+    th_attach(mut h, id, "ready\r\n")
+    assert h.click("$accessory/mods/ctrl")
+    h.click("$accessory/keys/key-t")
+    let .Some(sent) = h.model.connection.take() else { assert false; return }
+    assert sent.operation == "terminal-write"
+    let body = std.json.Cursor.new(sent.body)
+    assert body.field("data")?.as_str()? == "\x14"
+    h.model.connection.answer(sent.epoch, sent.serial, 200, "{\"ok\":true}", "")?
+    h.redraw()
+    assert h.click("$accessory/mods/ctrl")
+    h.click("$accessory/keys/tab")
+    let .Some(sent2) = h.model.connection.take() else { assert false; return }
+    let body2 = std.json.Cursor.new(sent2.body)
+    assert body2.field("data")?.as_str()? == "\x1b[9;5u"
+    h.model.connection.answer(sent2.epoch, sent2.serial, 200, "{\"ok\":true}", "")?
+    h.redraw()
+    // Keyboard button toggles focus on the active terminal grid from unfocused state.
+    let grid = "$root/surfaces/frame/single/surface/#0/grid"
+    let keyboard = "$accessory/keyboard/action"
+    h.model.track_controls(h.scene)
+    assert h.scene.focused() != poraui.scene.id(grid)
+    assert h.speak(keyboard).contains("Show keyboard")
+    assert h.click(keyboard)
+    h.redraw()
+    assert h.model.terminal_hub.accessory.keyboard_open
+    assert h.scene.focused() == poraui.scene.id(grid)
+    assert h.speak(keyboard).contains("Hide keyboard")
+    assert h.click(keyboard)
+    h.redraw()
+    assert !h.model.terminal_hub.accessory.keyboard_open
+    assert h.scene.focused() == ui.Id.none()
+    // Multi-tab surface targets only the active pane's grid and never the sibling.
+    assert h.click("$root/dock/tabbar/add/action")
+    h.redraw()
+    let second = h.model.terminal_hub.tabs.dev.tabs[1].id.clone()
+    th_attach(mut h, second, "tab2\r\n")
+    let grid1 = "$root/surfaces/frame/single/surface/#1/grid"
+    assert h.model.terminal_hub.accessory.terminal_id == second
+    h.model.track_controls(h.scene)
+    assert h.click(keyboard)
+    h.redraw()
+    assert h.scene.focused() == poraui.scene.id(grid1)
+    assert h.scene.focused() != poraui.scene.id(grid)
+    assert h.click(keyboard)
+    h.redraw()
+    assert h.scene.focused() == ui.Id.none()
+    assert h.click("$root/dock/tabbar/tabs/list/row/#0/select/action")
+    h.redraw()
+    assert h.model.terminal_hub.accessory.terminal_id == id
+    assert h.click(keyboard)
+    h.redraw()
+    assert h.scene.focused() == poraui.scene.id(grid)
+    assert h.scene.focused() != poraui.scene.id(grid1)
+    assert h.click(keyboard)
+    h.redraw()
+    assert h.scene.focused() == ui.Id.none()
+}
+
+test "terminal hub mobile pill tabs add/select/close and roving ArrowLeft/Right/Home/End navigation" {
+    let h = provide { std.sys.Host } { th_open(.Browser, 390.0, 844.0)? }
+    let root = "surface/workspace/body/terminal-hub/mobile"
+    let id = th_tab_id(h)
+    assert h.click("$root/dock/tabbar/add/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.tabs.len() == 2
+    let row0 = "$root/dock/tabbar/tabs/list/row/#0/select/action"
+    let row1 = "$root/dock/tabbar/tabs/list/row/#1/select/action"
+    assert ((h.flags(row0) ?? 0u8) & ui.SELECTED) == 0
+    assert ((h.flags(row1) ?? 0u8) & ui.SELECTED) != 0
+    assert h.click(row0)
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(id.clone())
+    assert ((h.flags(row0) ?? 0u8) & ui.SELECTED) != 0
+    h.input(.Focus(poraui.scene.id(row0)))
+    h.key(.Right)
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(h.model.terminal_hub.tabs.dev.tabs[1].id.clone())
+    assert h.scene.focused() == poraui.scene.id(row1)
+    h.key(.End)
+    h.redraw()
+    assert h.scene.focused() == poraui.scene.id(row1)
+    h.key(.Home)
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(id.clone())
+    assert h.scene.focused() == poraui.scene.id(row0)
+    h.key(.Up)
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(id.clone())
+    assert h.scene.focused() == poraui.scene.id(row0)
+    h.key(.Left)
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(h.model.terminal_hub.tabs.dev.tabs[1].id.clone())
+    assert h.scene.focused() == poraui.scene.id(row1)
+    assert h.click("$root/dock/tabbar/tabs/list/row/#0/close/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.tabs.len() == 1
+    assert h.speak("$root/dock/tabbar/tabs/list/row/#0/close/action").contains("Close")
+}
+
+test "terminal hub keeps desktop layouts on native narrow windows and uses compact page only on phone-width web" {
+    for (surface, width, layout, compact_page) in [
+        (Surface.Desktop, 390.0f32, "bottom", false),
+        (Surface.Browser, 768.0f32, "bottom", false),
+        (Surface.Browser, 767.0f32, "mobile", true)
+    ] {
+        let model = provide { std.sys.Host } { th_model(surface)? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
+        h.redraw()
+        h.model.track_controls(h.scene)
+        h.redraw()
+        h.model.terminal_hub_toggle()
+        h.redraw()
+        let base = if layout == "mobile" { "surface/workspace/body/terminal-hub/mobile" }
+            else if surface == .Desktop { "surface/workspace/body/terminal-hub/bottom" }
+            else { "surface/workspace/body/terminal-hub/bottom" }
+        assert h.find(base).is_some()
+        assert h.model.terminal_hub.compact_layout == compact_page
+        if layout == "mobile" {
+            assert h.find("surface/workspace/body/terminal-hub/mobile/dock/tabbar/add/action").is_some()
+        } else {
+            assert h.find("surface/workspace/body/terminal-hub/bottom/sidebar/tabs").is_some()
+        }
+    }
+}
+
+test "terminal hub input is scoped per terminal, respects terminal-write permission and recovers on refresh" {
+    let h = provide { std.sys.Host } { th_open(.Desktop, 1280.0, 800.0)? }
+    let root = "surface/workspace/body/terminal-hub/bottom"
+    let first = th_tab_id(h)
+    th_attach(mut h, first, "one\r\n")
+    assert h.click("$root/sidebar/tabs/add/action")
+    h.redraw()
+    let second = h.model.terminal_hub.tabs.dev.tabs[1].id.clone()
+    th_attach(mut h, second, "two\r\n")
+    let grid0 = th_surface_grid("bottom", 0)
+    let grid1 = th_surface_grid("bottom", 1)
+    assert h.click(grid1)
+    h.input(.Commit { text: "b" })
+    let .Some(sent) = h.model.connection.take() else { assert false; return }
+    assert sent.operation == "terminal-write"
+    let body = std.json.Cursor.new(sent.body)
+    assert body.field("data")?.as_str()? == "b"
+    h.model.connection.answer(sent.epoch, sent.serial, 200, "{\"ok\":true}", "")?
+    h.redraw()
+    h.key(.Up)
+    h.redraw()
+    let .Some(sent_key) = h.model.connection.take() else { assert false; return }
+    let key_body = std.json.Cursor.new(sent_key.body)
+    assert key_body.field("data")?.as_str()? == "\x1b[A"
+    h.model.connection.answer(sent_key.epoch, sent_key.serial, 200, "{\"ok\":true}", "")?
+    h.redraw()
+    assert h.click("$root/sidebar/tabs/row/#0/select/action")
+    h.redraw()
+    assert h.click(grid0)
+    h.input(.Commit { text: "a" })
+    let .Some(sent2) = h.model.connection.take() else { assert false; return }
+    assert first.starts_with("shell:dev-") && first.contains(h.model.connection.nonce)
+    assert sent2.path=="/api/threads/${protocol.encode_param(first)}/terminal/write"
+    assert sent2.path != sent.path
+    h.model.connection.answer(sent2.epoch, sent2.serial, 200, "{\"ok\":true}", "")?
+    h.redraw()
+    // Permission loss fails input visibly and queues nothing; restoring permission clears it.
+    h.model.connection.scopes = 0
+    h.click(grid0)
+    h.input(.Commit { text: "x" })
+    assert h.model.connection.take().is_none()
+    assert h.model.terminal_hub.status_visible(first)
+    assert h.model.terminal_hub.status_message(first).contains("Terminal input failed.")
+    h.redraw()
+    assert h.find("$grid0/status-layer/status").is_some()
+    h.model.connection.scopes = protocol.ALL_SCOPES
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    assert !h.model.terminal_hub.status_visible(first)
+    assert h.click(grid0)
+    h.input(.Commit { text: "y" })
+    let .Some(sent3) = h.model.connection.take() else { assert false; return }
+    let body3 = std.json.Cursor.new(sent3.body)
+    assert body3.field("data")?.as_str()? == "y"
+    h.model.connection.answer(sent3.epoch, sent3.serial, 200, "{\"ok\":true}", "")?
+    h.redraw()
+}
+
+test "terminal hub deferred remote shell start reports failure, allows retry and settles success" {
+    let model = provide { std.sys.Host } { th_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.redraw()
+    h.model.terminal_hub_toggle()
+    h.redraw()
+    h.model.track_controls(h.scene)
+    let id = h.model.terminal_hub.tabs.dev.tabs[0].id.clone()
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert req.operation == "terminal-start"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("shellId")?.as_str()? == id
+    assert h.model.terminal_hub.pending_starts.len() == 1
+    // A second measured resize while the start is in flight dedupes.
+    h.model.track_controls(h.scene)
+    assert h.model.terminal_hub.pending_starts.len() == 1
+    let request = h.model.terminal_hub.pending_starts[0].request
+    // A real failed HTTP receipt clears the launch mark and permits
+    // another attempt with a distinct identity. No synthetic callback.
+    assert h.model.connection.accept(req,403,r#"{"error":{"code":"denied","message":"remote server offline"}}"#,"")
+    h.model.terminal_hub_refresh()
+    assert h.model.connection.receipts_idle()
+    h.redraw()
+    assert h.model.terminal_hub.toast == "remote server offline"
+    assert h.find("surface/terminal-toast/messages/terminal-1").is_some()
+    assert !h.model.terminal_hub.tabs.launches.launched.contains(id.clone())
+    assert h.model.connection.terminals.is_empty()
+    for _i in 0..4u64 {
+        h.model.track_controls(h.scene)
+        h.redraw()
+        assert h.model.connection.take().is_none() && h.model.terminal_hub.pending_starts.is_empty()
+    }
+    let grid="surface/workspace/body/terminal-hub/bottom/surfaces/frame/single/surface/#0/grid"
+    assert h.model.terminal_hub.start_blocked(id)
+    assert h.click("$grid/failed/retry/action")
+    h.redraw()
+    assert !h.model.terminal_hub.start_blocked(id) && h.model.terminal_hub.toast.is_empty()
+    h.model.track_controls(h.scene)
+    assert h.model.terminal_hub.pending_starts.len()==1
+    let retry_request = h.model.terminal_hub.pending_starts[0].request
+    assert retry_request > request
+    let .Some(second)=h.model.connection.take() else {assert false;return}
+    assert second.operation=="terminal-start" && second.serial!=req.serial
+    assert h.model.connection.accept(second,200,r#"{"ok":true}"#,"")
+    h.model.terminal_hub_refresh()
+    let .Some(watch)=h.model.connection.take() else {assert false;return}
+    assert watch.operation=="send" && watch.body.contains("terminal-watch")
+    assert h.model.connection.receipts_idle() && h.model.connection.terminals.len()==1
+    h.redraw()
+    assert h.model.terminal_hub.pending_starts.is_empty()
+    assert h.model.terminal_hub.tabs.launches.launched.contains(id.clone())
+    let pending_before = h.model.terminal_hub.pending_starts.len()
+    h.model.track_controls(h.scene)
+    assert h.model.terminal_hub.pending_starts.len() == pending_before
+}
+
+test "terminal hub renders host output frames, preserves cursor, and never replays queued input after refresh" {
+    let h = provide { std.sys.Host } { th_open(.Desktop, 1280.0, 800.0)? }
+    let root = "surface/workspace/body/terminal-hub/bottom"
+    let grid = "$root/surfaces/frame/single/surface/#0/grid"
+    let id = th_tab_id(h)
+    th_attach(mut h, id, "before\r\n")
+    assert h.find("$grid/caret/bar").is_some()
+    let epoch = h.model.connection.epoch
+    let serial = h.model.connection.socket
+    let watch=h.model.connection.terminals[0].watch_id.clone()
+    h.model.connection.message(epoch, serial,
+        "{\"type\":\"terminal-output\",\"id\":\"$id\",\"data\":\"after\\r\\n\",\"cursorSync\":{\"version\":1,\"watchId\":\"$watch\",\"generation\":\"gen\",\"fromCursor\":8,\"toCursor\":15}}")?
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    let pane = h.model.connection.terminals[0].tape
+    assert pane.display.rows[0].runs.len() > 0
+    let plain = pane.plain()
+    assert plain.contains("before") && plain.contains("after")
+    assert h.find("$grid/rows").is_some() && h.find("$grid/caret/bar").is_some()
+    // Reconnect/resnapshot replaces tape content without replaying prior input.
+    h.model.connection.terminals[0] = th_tape(id, "reconnected\r\n", true)
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    assert h.find("$grid/rows").is_some()
+    assert h.model.connection.take().is_none()
+    assert h.model.terminal_hub.status_index(id).is_none()
+}

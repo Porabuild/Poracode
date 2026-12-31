@@ -1,0 +1,31 @@
+namespace protocol
+
+/// Exact path-scoped `thread-command` bodies that the catalog-walk and
+/// archive-preference modules do not already own. The route carries the
+/// target thread in its path, so bodies omit `threadId`.
+pub fn command_lifecycle_acknowledge_body() -> str {
+    "{\"kind\":\"acknowledge\"}"
+}
+
+pub fn command_lifecycle_set_done_body(done: bool) -> str {
+    "{\"kind\":\"set-done\",\"done\":${if done { "true" } else { "false" }}}"
+}
+
+pub fn command_lifecycle_set_starred_body(starred: bool) -> str {
+    "{\"kind\":\"set-starred\",\"starred\":${if starred { "true" } else { "false" }}}"
+}
+
+pub fn command_lifecycle_set_worktree_body(
+    worktree_path: str,
+    worktree_branch: str,
+    is_new_worktree: bool,
+) -> str fails { Rejection } {
+    if trim_js(worktree_path).is_empty() { fail .Invalid }
+    let body = "{\"kind\":\"set-worktree\",\"worktreePath\":${std.json.encode(worktree_path)}"
+    if !worktree_branch.is_empty() {
+        body.push(",\"worktreeBranch\":${std.json.encode(worktree_branch)}")
+    }
+    if is_new_worktree { body.push(",\"isNewWorktree\":true") }
+    body.push("}")
+    move body
+}

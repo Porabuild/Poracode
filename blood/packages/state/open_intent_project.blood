@@ -1,0 +1,113 @@
+/// New-thread project resolution and workspace-switch selection. Reuses the
+/// shared sidebar project projection, workspace membership, Home scope and
+/// host reachability rules instead of maintaining parallel parsers.
+namespace state
+
+pub struct OpenIntentProjectInput {
+    pub projects: Vec<Project> = []
+    pub threads: Vec<Thread> = []
+    pub workspaces: Vec<SidebarRowsWorkspace> = []
+    pub active_workspace: str = ""
+    pub last_project_by_workspace: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub home_scope_enabled: bool = false
+    pub runtime: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub view_kind: str = "home"
+    pub view_project_id: str = ""
+    pub view_panes: Vec<str> = []
+    pub view_focused_pane_id: str = ""
+}
+
+priv fn oi_project_visible(
+    input: OpenIntentProjectInput,
+    row: SidebarRowsProject,
+    active: str,
+    known: Set<str>,
+) -> bool {
+    if sidebar_rows_is_home_project(row) { return true }
+    if row.disabled { return false }
+    sidebar_rows_project_in_scope(row, input.workspaces, false, .None, active, known)
+}
+
+priv fn oi_visible_project_id(
+    input: OpenIntentProjectInput,
+    active: str,
+    known: Set<str>,
+    project_id: str,
+) -> Option<str> {
+    if project_id.is_empty() { return .None }
+    for project in input.projects {
+        if project.id != project_id { continue }
+        let row = sidebar_rows_project_from_state(project)
+        let home = sidebar_rows_is_home_project(row)
+        if !oi_project_visible(input, row, active, known) { return .None }
+        if home && !sidebar_rows_project_reachable(row, input.runtime) { return .None }
+        return .Some(project.id.clone())
+    }
+    .None
+}
+
+/// Resolve the project for an untargeted new thread. On-screen and remembered
+/// candidates obey the active workspace; a Home candidate must be reachable
+/// and only the final fallback may leave the active workspace. Returns none
+/// when only Home candidates existed and all were offline, which opens Home.
+pub fn open_intent_resolve_new_thread_project(input: OpenIntentProjectInput) -> Option<str> {
+    let workspaces = input.workspaces.clone()
+    let active = sidebar_rows_active_workspace(workspaces, input.active_workspace)
+    let known = sidebar_rows_known_workspaces(workspaces)
+    let view = QuickDraftView {
+        kind: input.view_kind.clone(),
+        project_id: input.view_project_id.clone(),
+        panes: input.view_panes.clone(),
+        focused_pane_id: input.view_focused_pane_id.clone(),
+    }
+    let current_id = quick_draft_view_project_id(view, input.threads)
+    let current = oi_visible_project_id(input, active, known, current_id)
+    if current is .Some(found) { return .Some(found.clone()) }
+    let last_id = input.last_project_by_workspace.get_cloned(active.clone()) ?? ""
+    let last = oi_visible_project_id(input, active, known, last_id)
+    if last is .Some(remembered) { return .Some(remembered.clone()) }
+    if input.home_scope_enabled {
+        for project in input.projects {
+            let row = sidebar_rows_project_from_state(project)
+            if sidebar_rows_is_home_project(row) &&
+                sidebar_rows_project_reachable(row, input.runtime) {
+                return .Some(project.id.clone())
+            }
+        }
+    }
+    for project in input.projects {
+        let row = sidebar_rows_project_from_state(project)
+        if sidebar_rows_is_home_project(row) { continue }
+        if oi_project_visible(input, row, active, known) {
+            return .Some(project.id.clone())
+        }
+    }
+    for project in input.projects {
+        let row = sidebar_rows_project_from_state(project)
+        if sidebar_rows_is_home_project(row) { continue }
+        if !row.disabled { return .Some(project.id.clone()) }
+    }
+    .None
+}
+
+/// Workspace the thread-project switch must select, or none when the project
+/// is already visible in the active workspace (Home, unfiled, dangling tags).
+pub fn open_intent_switch_workspace_target(
+    projects: Vec<Project>,
+    workspaces: Vec<SidebarRowsWorkspace>,
+    active_workspace: str,
+    project_id: str,
+) -> Option<str> {
+    for project in projects {
+        if project.id != project_id { continue }
+        let row = sidebar_rows_project_from_state(project)
+        if row.workspace_id.is_empty() { return .None }
+        let active = sidebar_rows_active_workspace(workspaces, active_workspace)
+        let known = sidebar_rows_known_workspaces(workspaces)
+        if sidebar_rows_project_in_scope(row, workspaces, false, .None, active, known) {
+            return .None
+        }
+        return .Some(row.workspace_id.clone())
+    }
+    .None
+}

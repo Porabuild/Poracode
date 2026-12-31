@@ -1,0 +1,112 @@
+namespace protocol
+
+priv fn cwt_cursor_payload(text: str) -> str {
+    std.enc.base64_str(text, .UrlNoPad)
+}
+
+priv fn cwt_thread_page(next: str, ids: str) -> str {
+    "{\"reads\":\"bounded-v1\",\"threads\":$ids,\"runtimeSummariesByThread\":{},\"nextCursor\":$next}"
+}
+
+priv fn cwt_project_page(next: str, projects: str) -> str {
+    "{\"reads\":\"bounded-v1\",\"projects\":$projects,\"projectsNextCursor\":$next}"
+}
+
+test "bounded catalog wire builders mirror the declared v3 paths and membership envelope" {
+    assert catalog_walk_origin("http://parent.test") == "http://parent.test"
+    assert catalog_walk_origin("http://parent.test/api/environments/child") == "http://parent.test"
+    assert catalog_walk_origin("http://parent.test:80/prefix") == "http://parent.test"
+    assert catalog_walk_origin("https://relay.test:443/s/a") == "https://relay.test"
+    assert catalog_walk_origin("http://other.test") != catalog_walk_origin("http://parent.test")
+    assert catalog_walk_shell_path(100, 50)? == "/api/snapshot?reads=bounded-v1&order=manual&threadLimit=100&projectLimit=50&summaries=0&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert catalog_walk_thread_path("page", false, 100, "")? == "/api/threads?reads=bounded-v1&mode=page&order=manual&summaries=0&limit=100&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert catalog_walk_thread_path("inventory", true, 200, "ti1.x")? == "/api/threads?reads=bounded-v1&mode=inventory&inventoryIds=v1&limit=200&cursor=ti1.x&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert catalog_walk_project_path("page", 100, "")? == "/api/projects?reads=bounded-v1&mode=page&order=manual&projectLimit=100&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert catalog_walk_project_path("inventory", 200, "pi1.x")? == "/api/projects?reads=bounded-v1&mode=inventory&projectLimit=200&cursor=pi1.x&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert catalog_walk_membership_body(["a", "b"], [])? == "{\"threadIds\":[\"a\",\"b\"]}"
+    assert catalog_walk_membership_body([], ["p"])? == "{\"projectIds\":[\"p\"]}"
+    let bad: Option<str> = try catalog_walk_membership_body(["a", "a"], [])
+    assert bad.is_none()
+    let empty: Option<str> = try catalog_walk_membership_body([], [])
+    assert empty.is_none()
+    let bad_limit: Option<str> = try catalog_walk_thread_path("page", false, 201, "")
+    assert bad_limit.is_none()
+    assert catalog_walk_thread_command_path("a/b c") == "/api/threads/a%2Fb%20c/command"
+    assert catalog_walk_project_command_path() == "/api/projects/command"
+}
+
+test "bounded catalog cursors validate exact prefixes and inventory frontier" {
+    let paint = "tp1.${cwt_cursor_payload("{\"s\":1,\"i\":\"one\"}")}"
+    let project_paint = "pj1.${cwt_cursor_payload("{\"s\":1,\"i\":\"p\"}")}"
+    let inventory = "ti1.${cwt_cursor_payload("{\"i\":\"x\",\"f\":\"z\"}")}"
+    let project_inventory = "pi1.${cwt_cursor_payload("{\"i\":\"p\",\"f\":\"q\"}")}"
+    assert catalog_walk_valid_paint_cursor(paint, true)
+    assert !catalog_walk_valid_paint_cursor(paint, false)
+    assert catalog_walk_valid_paint_cursor(project_paint, false)
+    assert !catalog_walk_valid_paint_cursor(project_paint, true)
+    assert catalog_walk_valid_inventory_cursor(inventory, true)
+    assert catalog_walk_inventory_cursor_frontier(inventory, true) == "z"
+    assert catalog_walk_inventory_cursor_frontier(inventory, false) == ""
+    assert catalog_walk_valid_inventory_cursor(project_inventory, false)
+    assert catalog_walk_inventory_cursor_frontier(project_inventory, false) == "q"
+    assert !catalog_walk_valid_paint_cursor("tp1.${cwt_cursor_payload("{\"s\":0,\"i\":\"\"}")}", true)
+    assert !catalog_walk_valid_paint_cursor("tp1.${cwt_cursor_payload("{\"s\":9007199254740992,\"i\":\"x\"}")}", true)
+    assert !catalog_walk_valid_inventory_cursor("ti1.${cwt_cursor_payload("{\"i\":\"x\",\"f\":\"\"}")}", true)
+    assert !catalog_walk_thread_cursor_matches(project_paint, "page")
+    assert catalog_walk_project_cursor_matches(project_paint, "page")
+    assert catalog_walk_thread_cursor_matches(inventory, "inventory")
+}
+
+test "bounded catalog envelopes require strict echoes, valid cursors and matching inventory frontier" {
+    let valid = cwt_thread_page("null", "[{\"id\":\"a\"}]")
+    let parsed = catalog_walk_thread_envelope(valid, "page", false, "")?
+    assert parsed.next.is_empty() && parsed.row_count == 1
+    let paint = "tp1.${cwt_cursor_payload("{\"s\":1,\"i\":\"a\"}")}"
+    let continued = catalog_walk_thread_envelope(cwt_thread_page(std.json.encode(paint), "[{\"id\":\"b\"}]"), "page", false, paint)?
+    assert continued.next == paint
+    let inventory = "ti1.${cwt_cursor_payload("{\"i\":\"a\",\"f\":\"z\"}")}"
+    let ids = catalog_walk_thread_envelope("{\"reads\":\"bounded-v1\",\"threads\":[],\"runtimeSummariesByThread\":{},\"nextCursor\":${std.json.encode(inventory)},\"inventoryFrontier\":\"z\",\"inventoryIds\":[\"a\"]}", "inventory", true, "")?
+    assert ids.has_inventory_ids && ids.frontier == "z" && ids.inventory_ids[0] == "a"
+    let wrong_frontier: Option<CatalogWalkListInfo> = try catalog_walk_thread_envelope("{\"reads\":\"bounded-v1\",\"threads\":[],\"runtimeSummariesByThread\":{},\"nextCursor\":${std.json.encode(inventory)},\"inventoryFrontier\":\"other\"}", "inventory", false, "")
+    assert wrong_frontier.is_none()
+    for bad in [
+        "{\"threads\":[],\"runtimeSummariesByThread\":{},\"nextCursor\":null}",
+        "{\"reads\":\"future\",\"threads\":[],\"runtimeSummariesByThread\":{},\"nextCursor\":null}",
+        "{\"reads\":\"bounded-v1\",\"threads\":[],\"runtimeSummariesByThread\":{}}",
+        "{\"reads\":\"bounded-v1\",\"threads\":[],\"runtimeSummariesByThread\":{},\"nextCursor\":null,\"inventoryIds\":[\"a\"]}",
+        "{\"reads\":\"bounded-v1\",\"threads\":[],\"runtimeSummariesByThread\":{},\"nextCursor\":null,\"inventoryIds\":[\"a\",\"a\"]}",
+        "{\"reads\":\"bounded-v1\",\"threads\":[{\"id\":\"x\"}],\"runtimeSummariesByThread\":{},\"nextCursor\":null,\"inventoryIds\":[\"a\"]}",
+        "{\"reads\":\"bounded-v1\",\"threads\":[],\"runtimeSummariesByThread\":{},\"nextCursor\":null,\"inventoryFrontier\":\"\"}"
+    ] {
+        let rejected: Option<CatalogWalkListInfo> = try catalog_walk_thread_envelope(bad, "page", false, "")
+        assert rejected.is_none()
+    }
+    let inventory_missing_frontier: Option<CatalogWalkListInfo> = try catalog_walk_thread_envelope("{\"reads\":\"bounded-v1\",\"threads\":[{\"id\":\"a\"}],\"runtimeSummariesByThread\":{},\"nextCursor\":null}", "inventory", false, "")
+    assert inventory_missing_frontier.is_none()
+    assert catalog_walk_project_envelope(cwt_project_page("null", "[{\"id\":\"p\"}]"), "page", "")?.row_count == 1
+    let project_bad: Option<CatalogWalkListInfo> = try catalog_walk_project_envelope("{\"reads\":\"bounded-v1\",\"projects\":[{\"id\":\"p\"}]}", "page", "")
+    assert project_bad.is_none()
+    let project_inventory = "pi1.${cwt_cursor_payload("{\"i\":\"p\",\"f\":\"q\"}")}"
+    let project_parsed = catalog_walk_project_envelope("{\"reads\":\"bounded-v1\",\"projects\":[{\"id\":\"p\"}],\"projectsNextCursor\":${std.json.encode(project_inventory)},\"inventoryFrontier\":\"q\"}", "inventory", "")?
+    assert project_parsed.frontier == "q" && project_parsed.next == project_inventory
+    let shell = catalog_walk_shell_envelope("{\"snapshotSeq\":9,\"threads\":[],\"projects\":[],\"runtimeSummariesByThread\":{},\"updatedAt\":\"now\"}")?
+    assert !shell.reads_present && shell.threads_next.is_empty()
+    let bounded_shell = catalog_walk_shell_envelope("{\"snapshotSeq\":9,\"reads\":\"bounded-v1\",\"threads\":[],\"projects\":[],\"runtimeSummariesByThread\":{},\"updatedAt\":\"now\",\"threadsNextCursor\":null}")?
+    assert bounded_shell.reads_present && bounded_shell.reads == "bounded-v1"
+}
+
+test "membership responses reject unrequested, duplicate and missing-kind ids" {
+    let existing = catalog_walk_membership_ids("{\"existingThreadIds\":[\"a\"],\"existingProjectIds\":[]}", ["a", "b"], true)?
+    assert existing.len() == 1 && existing[0] == "a"
+    for bad in [
+        "{\"existingThreadIds\":[\"x\"],\"existingProjectIds\":[]}",
+        "{\"existingThreadIds\":[\"a\",\"a\"],\"existingProjectIds\":[]}",
+        "{\"existingThreadIds\":[\"a\"]}",
+        "{\"existingThreadIds\":[\"\"],\"existingProjectIds\":[]}"
+    ] {
+        let rejected: Option<Vec<str>> = try catalog_walk_membership_ids(bad, ["a"], true)
+        assert rejected.is_none()
+    }
+    let projects = catalog_walk_membership_ids("{\"existingThreadIds\":[],\"existingProjectIds\":[\"p\"]}", ["p"], false)?
+    assert projects[0] == "p"
+}

@@ -1,0 +1,120 @@
+namespace protocol
+
+test "edit actions platform detection table matches dataset and navigator precedence" {
+    assert edit_actions_detect_platform("darwin", "Win32") == "darwin"
+    assert edit_actions_detect_platform("win32", "Linux x86_64") == "win32"
+    assert edit_actions_detect_platform("linux", "MacIntel") == "linux"
+    assert edit_actions_detect_platform("", "MacIntel") == "darwin"
+    assert edit_actions_detect_platform("", "iPhone") == "darwin"
+    assert edit_actions_detect_platform("", "iPad") == "darwin"
+    assert edit_actions_detect_platform("", "Linux x86_64") == "linux"
+    assert edit_actions_detect_platform("", "Win32") == "win32"
+    assert edit_actions_detect_platform("", "BrowserOS") == "unknown"
+    assert edit_actions_detect_platform("unknown", "MacIntel") == "darwin"
+    assert edit_actions_detect_platform("web", "Linux x86_64") == "unknown"
+    assert edit_actions_resolve_platform("", "BrowserOS") == "win32"
+    assert edit_actions_resolve_platform("", "MacIntel") == "darwin"
+    assert edit_actions_resolve_platform("web", "Linux x86_64") == "win32"
+    assert edit_actions_resolve_platform("linux", "MacIntel") == "linux"
+}
+
+test "edit actions URL validation and normalization follow browser anchor rules" {
+    assert edit_actions_link_href_supported("https://example.com")
+    assert edit_actions_link_href_supported(" HTTP://example.com ")
+    assert edit_actions_link_href_supported("  https://example.com/pr/1  ")
+    assert edit_actions_link_href_supported("mailto:user@example.com")
+    assert edit_actions_link_href_supported("HTTPS://EXAMPLE.COM")
+    assert !edit_actions_link_href_supported("javascript:alert(1)")
+    assert !edit_actions_link_href_supported("/relative/path")
+    assert !edit_actions_link_href_supported("")
+    let .Some(root) = edit_actions_normalize_url("https://example.com") else { assert false; return }
+    assert root == "https://example.com/"
+    let .Some(pr) = edit_actions_normalize_url("https://example.com/pr/2220") else { assert false; return }
+    assert pr == "https://example.com/pr/2220"
+    let .Some(http) = edit_actions_normalize_url("HTTP://Example.COM:80/a?x=1") else { assert false; return }
+    assert http == "http://example.com/a?x=1"
+    let .Some(tls) = edit_actions_normalize_url("https://Example.com:443?x=1") else { assert false; return }
+    assert tls == "https://example.com/?x=1"
+    let .Some(mail) = edit_actions_normalize_url("MAILTO:user@example.com") else { assert false; return }
+    assert mail == "mailto:user@example.com"
+    assert edit_actions_normalize_url("javascript:alert(1)").is_none()
+    assert edit_actions_normalize_url("https://").is_none()
+    assert edit_actions_normalize_url("http://:80").is_none()
+}
+
+test "edit actions text range helpers clamp UTF-8 boundaries and order reversed ranges" {
+    let text = "hello"
+    assert edit_actions_slice(text, 1, 4) == "ell"
+    assert edit_actions_slice(text, 4, 1) == "ell"
+    assert edit_actions_slice(text, 0, 99) == "hello"
+    assert edit_actions_slice(text, 99, 100) == ""
+    assert edit_actions_text_replace_range(text, 1, 4, "") == "ho"
+    assert edit_actions_text_replace_range("ab", 1, 1, "X") == "aXb"
+    assert edit_actions_text_replace_range("hello world", 5, 11, "") == "hello"
+    assert edit_actions_text_replace_range("hello", 0, 5, "") == ""
+    let unicode = "aébc"
+    let cut = edit_actions_clamp_boundary(unicode, 2)
+    assert cut == 1 && edit_actions_slice(unicode, cut, unicode.len()) == "ébc"
+}
+
+test "edit actions expose the complete unique action identifier set" {
+    let ids = edit_actions_all_ids()
+    assert ids.len() == 17
+    let seen = Set.new<str>()
+    for id in ids {
+        assert seen.insert(id.clone())
+    }
+    assert seen.contains("emoji") && seen.contains("paste-plain") && seen.contains("add-to-side-chat")
+}
+
+
+test "edit actions UTF-16 helpers map accented and surrogate selections to byte slices" {
+    assert edit_actions_utf16_len("aébc") == 4
+    assert edit_actions_utf16_len("a😀b") == 4
+    assert edit_actions_utf16_to_byte("aébc", 1) == 1
+    assert edit_actions_utf16_to_byte("aébc", 2) == 3
+    assert edit_actions_utf16_to_byte("aébc", 3) == 4
+    assert edit_actions_byte_to_utf16("aébc", 3) == 2
+    assert edit_actions_slice("aébc", 1, 2) == "é"
+    assert edit_actions_slice("aébc", 1, 3) == "éb"
+    assert edit_actions_slice("a😀b", 1, 3) == "😀"
+    assert edit_actions_utf16_to_byte("a😀b", 2) == 1
+    assert edit_actions_utf16_to_byte("a😀b", 3) == 5
+    assert edit_actions_byte_to_utf16("a😀b", 5) == 3
+    assert edit_actions_text_replace_range("a😀b", 1, 3, "X") == "aXb"
+    assert edit_actions_text_replace_range("a😀b", 1, 1, "é") == "aé😀b"
+    assert edit_actions_slice("é", 0, 1) == "é"
+    assert edit_actions_slice("é", 1, 0) == "é"
+    assert edit_actions_slice("a😀b", 0, 99) == "a😀b"
+}
+
+test "edit actions URL normalization preserves credentials and resolves dot segments" {
+    let .Some(creds) = edit_actions_normalize_url("https://User:Pass@Example.COM/a/../b") else {
+        assert false
+        return
+    }
+    assert creds == "https://User:Pass@example.com/b"
+    let .Some(path) = edit_actions_normalize_url("https://example.com/a/./b/../c?x=1#f") else {
+        assert false
+        return
+    }
+    assert path == "https://example.com/a/c?x=1#f"
+    let .Some(bs) = edit_actions_normalize_url("https:\\Example.COM\\a\\b") else {
+        assert false
+        return
+    }
+    assert bs == "https://example.com/a/b"
+    let .Some(compact) = edit_actions_normalize_url("https:example.com/p") else {
+        assert false
+        return
+    }
+    assert compact == "https://example.com/p"
+    let .Some(pct) = edit_actions_normalize_url("https://User:Pass@EXAMPLE.com/a%20b") else {
+        assert false
+        return
+    }
+    assert pct == "https://User:Pass@example.com/a%20b"
+    assert edit_actions_url_http(creds) && edit_actions_url_absolute("https://User:Pass@Example.COM/b")
+    assert !edit_actions_url_http("mailto:user@example.com")
+    assert !edit_actions_url_absolute("https:example.com")
+}

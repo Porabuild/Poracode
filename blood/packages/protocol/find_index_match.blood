@@ -1,0 +1,193 @@
+/// Pure Unicode search primitives and a flat text index for the client Find
+/// engine. This module has no OS, DOM, or external service dependency: it turns text
+/// segments into one searchable string and maps byte offsets back to the
+/// segment and offset a view can resolve to a selection range.
+namespace protocol
+
+@derive(Copy, Eq, Show)
+pub struct FindOccurrence {
+    pub start: u64
+    pub end: u64
+}
+
+priv fn in_case_ranges(edges:[u32],scalar:u32) -> bool {
+    let lo=0u64
+    let hi=edges.len()
+    while lo<hi {
+        let mid=lo+(hi-lo)/2
+        if scalar<edges[mid] {hi=mid} else {lo=mid+1}
+    }
+    lo%2!=0
+}
+
+priv fn find_ignorable(cp:u32) -> bool {
+    if cp<128 {return cp==39 || cp==46 || cp==58 || cp==94 || cp==96}
+    in_case_ranges(FIND_IGNORABLE,cp)
+}
+
+priv fn find_cased(cp:u32) -> bool {
+    if cp<128 {return (cp>=65 && cp<=90) || (cp>=97 && cp<=122)}
+    in_case_ranges(FIND_CASED,cp)
+}
+
+priv fn following_cased(text:str,at:u64) -> bool {
+    for cp in text[at..text.len()].chars() {
+        if !find_ignorable(cp) {return find_cased(cp)}
+    }
+    false
+}
+
+@derive(Copy)
+struct FindFold {
+    at:u64=0
+    start:u64=0
+    prior:bool=false
+    dot:bool=false
+}
+
+/// Iterate Unicode lowercase scalars with the original UTF-8 byte interval.
+/// The two scalars produced by U+0130 map to the same source interval.
+// UPSTREAM(blood/unicode-properties): FindFold.read handles contextual sigma and expansion without losing source indices.
+fn FindFold.read(mut f:FindFold,text:str,sensitive:bool) -> Option<u32> {
+    if f.dot {f.dot=false;return .Some(0x307)}
+    if f.at>=text.len() {return .None}
+    f.start=f.at
+    let cp=std.text.decode_char(text,f.at).c
+    f.at+=if cp<128 {1} else if cp<2048 {2} else if cp<65536 {3} else {4}
+    if sensitive {return .Some(cp)}
+    let result:u32=std.text.lower_char(cp)
+    if cp==0x130 {f.dot=true;result=105}
+    else if cp==0x3A3 && f.prior && !following_cased(text,f.at) {result=0x3C2}
+    if !find_ignorable(cp) {f.prior=find_cased(cp)}
+    .Some(result)
+}
+
+/// Stream the document through one KMP state. When only a count is
+/// requested there is no allocation per occurrence or per source scalar.
+priv fn find_scan(haystack:str,needle:str,sensitive:bool,collect:bool,mut matches:Vec<FindOccurrence>) -> u64 {
+    if needle.is_empty() || haystack.is_empty() {return 0}
+    let query:Vec<u32>=[]
+    let word=FindFold {}
+    while word.read(needle,sensitive) is .Some(cp) {query.push(cp)}
+    let m=query.len()
+    if m==0 {return 0}
+    let failure=Vec.filled<u64>(m,0)
+    let prefix=0u64
+    for i in 1..m {
+        while prefix>0 && query[i]!=query[prefix] {prefix=failure[prefix-1]}
+        if query[i]==query[prefix] {prefix+=1}
+        failure[i]=prefix
+    }
+    let source=FindFold {}
+    let offsets=Vec.filled<u64>(if collect {m} else {0},0)
+    let next=0u64
+    let count=0u64
+    let matched=0u64
+    while source.read(haystack,sensitive) is .Some(cp) {
+        if collect {
+            offsets[next]=source.start
+            next=(next+1)%m
+        }
+        while matched>0 && cp!=query[matched] {matched=failure[matched-1]}
+        if cp==query[matched] {matched+=1}
+        if matched==m {
+            if collect {matches.push(FindOccurrence {start:offsets[next],end:source.at})}
+            count+=1
+            matched=0
+        }
+    }
+    count
+}
+
+pub fn find_occurrences(haystack:str,needle:str,case_sensitive:bool) -> Vec<FindOccurrence> {
+    let matches:Vec<FindOccurrence>=[]
+    let _=find_scan(haystack,needle,case_sensitive,true,mut matches)
+    move matches
+}
+
+pub fn count_occurrences(haystack:str,needle:str,case_sensitive:bool) -> u64 {
+    let matches:Vec<FindOccurrence>=[]
+    find_scan(haystack,needle,case_sensitive,false,mut matches)
+}
+
+/// One visible text node or flat text segment in document order. `hidden`
+/// stands for an ancestor that is `[hidden]` or `[aria-hidden='true']`.
+pub struct FindTextSegment {
+    pub node: u64
+    pub text: str
+    pub hidden: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct FindTextSpan {
+    pub node: u64
+    pub start: u64
+    pub end: u64
+}
+
+/// Flattened visible text plus byte spans back to the source segments.
+pub struct FindTextIndex {
+    pub text: str = ""
+    pub spans: Vec<FindTextSpan> = []
+}
+
+/// Build the searchable index: skip hidden and empty segments, concatenate
+/// visible text in document order and record each segment's byte span.
+pub fn find_text_index(segments: [FindTextSegment]) -> FindTextIndex {
+    let text = ""
+    let spans: Vec<FindTextSpan> = []
+    for i in 0..segments.len() {
+        if segments[i].hidden || segments[i].text.is_empty() { continue }
+        let start = text.len()
+        text.push(segments[i].text)
+        spans.push(FindTextSpan { node: segments[i].node, start, end: text.len() })
+    }
+    FindTextIndex { text: move text, spans: move spans }
+}
+
+@derive(Copy, Eq)
+priv struct FindAnchor {
+    node: u64
+    offset: u64
+}
+
+/// Locate an offset in the spans using the DOM walker's boundary rule: the
+/// first span whose inclusive range contains the offset wins, so an offset at
+/// a segment boundary resolves to the end of the earlier segment.
+priv fn find_locate(spans: [FindTextSpan], offset: u64) -> Option<FindAnchor> {
+    let lo=0u64
+    let hi=spans.len()
+    while lo<hi {
+        let mid=lo+(hi-lo)/2
+        if spans[mid].end<offset {lo=mid+1} else {hi=mid}
+    }
+    if lo==spans.len() || offset<spans[lo].start {return .None}
+    .Some(FindAnchor {node:spans[lo].node,offset:offset-spans[lo].start})
+}
+
+/// One match resolved to two source text segments and byte offsets within
+/// each segment's text.
+@derive(Copy, Eq, Show)
+pub struct FindMatchRange {
+    pub start_node: u64
+    pub start_offset: u64
+    pub end_node: u64
+    pub end_offset: u64
+}
+
+/// Build a range for every occurrence of `needle` in the index's visible
+/// text, in document order. Matches may span segment (markup) boundaries.
+pub fn build_match_ranges(index: FindTextIndex, needle: str, case_sensitive: bool) -> Vec<FindMatchRange> {
+    let ranges: Vec<FindMatchRange> = []
+    if needle.is_empty() || index.spans.is_empty() { return ranges }
+    let occurrences = find_occurrences(index.text, needle, case_sensitive)
+    for i in 0..occurrences.len() {
+        let .Some(start) = find_locate(index.spans, occurrences[i].start) else { continue }
+        let .Some(end) = find_locate(index.spans, occurrences[i].end) else { continue }
+        ranges.push(FindMatchRange {
+            start_node: start.node, start_offset: start.offset,
+            end_node: end.node, end_offset: end.offset
+        })
+    }
+    move ranges
+}

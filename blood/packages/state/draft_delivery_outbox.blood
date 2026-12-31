@@ -1,0 +1,184 @@
+/// Pure client draft submission outbox. Mirrors the IndexedDB handoff
+/// contract: a revision + target admits at most one live submission, claims
+/// move prepared -> dispatching, uncertain is never downgraded and accepted
+/// records survive a failed local cleanup attempt.
+namespace state
+
+pub struct DraftDeliveryEnvelope {
+    pub checkpoint: DraftDeliveryCheckpoint = DraftDeliveryCheckpoint {}
+    pub segments: Vec<protocol.PromptSegment> = []
+    pub intent: str = "launch"
+    pub configuration_json: str = "{}"
+    pub recovery_content: protocol.DraftDeliveryContent = protocol.DraftDeliveryContent {}
+}
+
+pub struct DraftDeliveryRecord {
+    pub format_version: u64 = protocol.DRAFT_DELIVERY_FORMAT_VERSION
+    pub id: str = ""
+    pub draft_id: str = ""
+    pub scope: str = ""
+    pub revision: u64 = 0
+    pub target: str = ""
+    pub fingerprint: str = ""
+    pub state: str = "prepared"
+    pub content: DraftDeliveryEnvelope = DraftDeliveryEnvelope {}
+    pub assets: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+pub enum DraftDeliveryAdmit {
+    Admitted
+    AlreadyPending
+    Invalid
+}
+
+pub struct DraftDeliveryOutbox {
+    pub records: Vec<DraftDeliveryRecord> = []
+    pub reclamation: Vec<str> = []
+    pub notifications: u64 = 0
+}
+
+pub fn draft_delivery_outbox_new() -> DraftDeliveryOutbox {
+    DraftDeliveryOutbox {}
+}
+
+priv fn dd_outbox_find(store: DraftDeliveryOutbox, id: str) -> Option<u64> {
+    for i in 0..store.records.len() {
+        if store.records[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn DraftDeliveryOutbox.read(store: DraftDeliveryOutbox, id: str) -> Option<DraftDeliveryRecord> {
+    match dd_outbox_find(store, id) {
+        .Some(index) => {
+            let record = store.records[index].clone()
+            if record.format_version != protocol.DRAFT_DELIVERY_FORMAT_VERSION { return .None }
+            .Some(record)
+        }
+        .None => .None
+    }
+}
+
+pub fn DraftDeliveryOutbox.list(store: DraftDeliveryOutbox) -> Vec<DraftDeliveryRecord> {
+    let out: Vec<DraftDeliveryRecord> = []
+    for record in store.records {
+        if record.format_version == protocol.DRAFT_DELIVERY_FORMAT_VERSION {
+            out.push(record.clone())
+        }
+    }
+    move out
+}
+
+pub fn DraftDeliveryOutbox.count(store: DraftDeliveryOutbox) -> u64 {
+    store.list().len()
+}
+
+/// Whether admitting this revision + target would collide with an existing
+/// non-failed submission.
+pub fn DraftDeliveryOutbox.has_pending_revision(store: DraftDeliveryOutbox, draft_id: str,
+    revision: u64, target: str) -> bool {
+    for existing in store.records {
+        if existing.draft_id == draft_id && existing.revision == revision &&
+            existing.target == target &&
+            (existing.format_version != protocol.DRAFT_DELIVERY_FORMAT_VERSION || existing.state != "failed") {
+            return true
+        }
+    }
+    false
+}
+
+/// Atomic outbox admission: a different state for the same
+/// (draftId, revision, target) admits as AlreadyPending. A failed record for
+/// the same revision is replaced only when its asset list is identical.
+pub fn DraftDeliveryOutbox.admit(mut store: DraftDeliveryOutbox, record: DraftDeliveryRecord) -> DraftDeliveryAdmit {
+    if store.has_pending_revision(record.draft_id, record.revision, record.target) {
+        return .AlreadyPending
+    }
+    if record.format_version != protocol.DRAFT_DELIVERY_FORMAT_VERSION { return .Invalid }
+    let assets_json = protocol.draft_delivery_assets_json(record.assets)
+    let previous = std.mem.replace(mut store.records, [])
+    let keep: Vec<DraftDeliveryRecord> = []
+    for existing in move previous {
+        if existing.format_version == protocol.DRAFT_DELIVERY_FORMAT_VERSION &&
+            existing.state == "failed" && existing.draft_id == record.draft_id &&
+            existing.revision == record.revision && existing.target == record.target &&
+            protocol.draft_delivery_assets_json(existing.assets) == assets_json {
+            continue
+        }
+        keep.push(move existing)
+    }
+    keep.push(record.clone())
+    store.records = move keep
+    store.notifications += 1
+    .Admitted
+}
+
+/// Claim a prepared submission for its single dispatcher.
+pub fn DraftDeliveryOutbox.claim(mut store: DraftDeliveryOutbox, id: str) -> bool {
+    let .Some(index) = dd_outbox_find(store, id) else { return false }
+    let record = store.records[index].clone()
+    if record.format_version != protocol.DRAFT_DELIVERY_FORMAT_VERSION || record.state != "prepared" {
+        return false
+    }
+    store.records[index].state = "dispatching"
+    true
+}
+
+/// Update a submission state. Accepted is terminal and uncertain never
+/// becomes failed.
+pub fn DraftDeliveryOutbox.update(mut store: DraftDeliveryOutbox, id: str, next_state: str) -> bool {
+    let .Some(index) = dd_outbox_find(store, id) else { return false }
+    let record = store.records[index].clone()
+    if record.format_version != protocol.DRAFT_DELIVERY_FORMAT_VERSION { return false }
+    if record.state == "accepted" { return false }
+    if record.state == "uncertain" && next_state == "failed" { return false }
+    store.records[index].state = next_state.clone()
+    store.notifications += 1
+    true
+}
+
+priv fn dd_outbox_discard(mut store: DraftDeliveryOutbox, id: str, explicit: bool,
+    has_expected_state: bool, expected_state: str) -> bool {
+    let .Some(index) = dd_outbox_find(store, id) else { return false }
+    let record = store.records[index].clone()
+    if has_expected_state && record.state != expected_state { return false }
+    if record.format_version != protocol.DRAFT_DELIVERY_FORMAT_VERSION { return false }
+    if !explicit && record.state != "prepared" && record.state != "failed" && record.state != "accepted" {
+        return false
+    }
+    let _ = store.records.try_remove(index)
+    store.notifications += 1
+    true
+}
+
+/// Explicit discard of a recovery copy by id (no state fence).
+pub fn DraftDeliveryOutbox.discard_by_id(mut store: DraftDeliveryOutbox, id: str) -> bool {
+    dd_outbox_discard(mut store, id, false, false, "")
+}
+
+/// Retire a failed submission only if its observed state did not change in
+/// another window before the transaction.
+pub fn DraftDeliveryOutbox.discard_observed_state(mut store: DraftDeliveryOutbox, id: str,
+    observed_state: str) -> bool {
+    dd_outbox_discard(mut store, id, true, true, observed_state)
+}
+
+/// Queue client asset paths for device reclamation. Non-asset host paths and
+/// duplicates are ignored.
+pub fn DraftDeliveryOutbox.queue_reclamation(mut store: DraftDeliveryOutbox, assets: Vec<str>) {
+    for asset in assets {
+        if !protocol.draft_delivery_is_client_asset(asset) { continue }
+        if !store.reclamation.contains(asset) { store.reclamation.push(asset.clone()) }
+    }
+}
+
+pub fn DraftDeliveryOutbox.take_reclamation(mut store: DraftDeliveryOutbox) -> Vec<str> {
+    std.mem.replace(mut store.reclamation, [])
+}
+
+/// A project launch may have created a worktree or started a thread.
+pub fn DraftDeliveryRecord.is_uncertain_project_launch(record: DraftDeliveryRecord) -> bool {
+    (record.state == "uncertain" || record.state == "dispatching") &&
+        record.content.intent == "launch"
+}

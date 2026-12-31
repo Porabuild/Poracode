@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Pin the TLS implementation at link time, even with multiple SDKs installed."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+cc = os.environ.get("PORACODE_CLANG", "clang")
+args = sys.argv[1:]
+# An unprivileged Linux build may supply the Clang/WGPU and distribution
+# headers in an unpacked SDK. Blood intentionally sanitizes C_INCLUDE_PATH.
+if sys.platform == "linux" and os.environ.get("PORACODE_LINUX_SDK"):
+    sdk = Path(os.environ["PORACODE_LINUX_SDK"])
+    multiarch = subprocess.check_output(["gcc", "-print-multiarch"], text=True).strip()
+    if any(a.endswith(".c") for a in args):
+        if os.environ.get("PORACODE_CLANG_RESOURCE_DIR"):
+            args.insert(0, "-resource-dir=" + os.environ["PORACODE_CLANG_RESOURCE_DIR"])
+        for directory in (multiarch, "harfbuzz", "dbus-1.0"):
+            args[:0] = ["-isystem", f"/usr/local/include/{directory}"]
+    elif "-c" not in args and "-o" in args:
+        args.extend([f"-L{sdk}/lib", f"-L{sdk}/lib/{multiarch}"])
+if "-lssl" in args or "-lcrypto" in args or any(Path(a).name == "openssl.c" for a in args):
+    root = os.environ.get("OPENSSL3_ROOT")
+    if sys.platform == "darwin" and not root:
+        root = "/opt/homebrew/opt/openssl@3" if Path("/opt/homebrew/opt/openssl@3").exists() else "/usr/local/opt/openssl@3"
+    if root:
+        lib = Path(os.environ.get("OPENSSL3_LIBDIR", Path(root) / "lib"))
+        include = Path(root) / "include"
+    else:
+        def sdk(key):
+            return Path(subprocess.check_output(["pkg-config", f"--variable={key}", "openssl"], text=True).strip())
+        lib, include = sdk("libdir"), sdk("includedir")
+    if "-lssl" in args:
+        args = [a for a in args if a not in ("-lssl", "-lcrypto")]
+        args.extend([str(lib / "libssl.a"), str(lib / "libcrypto.a")])
+    else:
+        args = [str(lib / "libcrypto.a") if a == "-lcrypto" else a for a in args]
+    args.insert(0, f"-I{include}")
+# Standalone macOS binaries also need the microphone purpose string.
+if sys.platform == "darwin" and "-c" not in args and "-o" in args and "AVFoundation" in args:
+    info = Path(__file__).with_name("desktop-info.plist")
+    args.extend(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
+                 "-Xlinker", "__info_plist", "-Xlinker", str(info)])
+os.execvp(cc, [cc, *args])

@@ -1,0 +1,104 @@
+namespace state
+
+// Settings AI Helpers state: host settings projection, provider/model
+// resolution and one host-confirmed settings write owner per page.
+//
+// Authority is always the selected host generation (host, endpoint, epoch, nonce).
+// Writes use `settings-write` request receipts, are released when the page
+// leaves or authority changes, and never mutate `connection.settings`
+// optimistically: the host response publishes the authoritative document.
+
+pub struct HelperWriteState {
+    pub active: bool = false
+    pub token: u64 = 0
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub client: str = ""
+    pub endpoint:str=""
+    pub domain: str = ""
+}
+
+pub struct HelperPickerState {
+    pub open: bool = false
+    pub domain: str = ""
+    pub wsl: bool = false
+    pub kind: str = ""
+    pub query: str = ""
+}
+
+pub struct HelperModelsState {
+    pub active: bool = false
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub client: str = ""
+    pub endpoint:str=""
+    pub env: str = "windows"
+    pub write: HelperWriteState = HelperWriteState {}
+    pub failed: bool = false
+    pub error: str = ""
+    pub rejection: str = ""
+    pub picker: HelperPickerState = HelperPickerState {}
+    pub heal_version: u64 = 0
+    pub heal_attempts: u8 = 0
+    pub revision: u64 = 0
+}
+
+pub fn HelperModelsState.new() -> HelperModelsState { HelperModelsState {} }
+
+pub struct HelperEffortOption {
+    pub id: str
+    pub label: str
+}
+
+pub struct HelperModelRow {
+    pub agent_kind: str
+    pub agent_label: str
+    pub model: str
+    pub label: str
+    pub search: str
+    pub family: bool
+    pub current: bool
+}
+
+pub struct HelperModelGroup {
+    pub agent_kind: str
+    pub agent_label: str
+    pub rows: Vec<HelperModelRow> = []
+}
+
+pub struct HelperDomainView {
+    pub domain: str
+    pub wsl: bool = false
+    pub mode: str = "auto"
+    pub provider: str = "auto"
+    pub presentation_mode: str = "gui"
+    pub show_toolbar: bool = false
+    pub base_read_only: bool = false
+    pub read_only: bool = false
+    pub eligible_count: u64 = 0
+    pub custom_available: bool = false
+    pub display_agent_kind: str = ""
+    pub display_agent_label: str = ""
+    pub effort_scale:EffortIndicator=EffortIndicator {bars:1,lit:0}
+    pub model_trigger_name: str = ""
+    pub model_trigger_sub: str = ""
+    pub has_effort_context: bool = false
+    pub effort_trigger: str = ""
+    pub effort_value: str = ""
+    pub effort_options: Vec<HelperEffortOption> = []
+    pub context_value: str = ""
+    pub context_options: Vec<HelperEffortOption> = []
+    pub thinking_supported: bool = false
+    pub thinking_value: bool = false
+    pub has_fast: bool = false
+    pub fast_selected: bool = false
+    pub fast_gated: bool = false
+    pub fast_reason: str = ""
+    pub selected_agent_kind: str = ""
+    pub selected_model: str = ""
+    pub selected_effort: str = ""
+    pub selected_fast: bool = false
+    pub selected_thinking: Option<bool> = .None
+    pub selected_context: Option<str> = .None
+    pub selection_present: bool = false
+}

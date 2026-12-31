@@ -1,0 +1,161 @@
+namespace protocol
+
+test "project-workspace: project files and Git operations use typed requests and JSON results" {
+    let source = provide { std.sys.Host } { project_fixture("workspace")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let rows = std.json.Cursor.new(source).field("cases")?
+    let names = [
+        "searchProjectFiles", "listProjectTree", "searchProjectTree", "readProjectFile",
+        "readProjectFile", "writeProjectFile", "getGitStatus", "getGitDiff", "getGitDiffBatch",
+        "getGitFileContent", "gitProjectSnapshot"
+    ]
+    let found = 0u64
+    for name in names {
+        let .Some(entry) = rows.next_elem()? else { assert false; return }
+        assert required(entry, "procedure")? == name
+        let .Some(contract) = procedure(name) else { assert false; return }
+        assert !contract.omitted
+        let payload = field_json(entry, "payload")?
+        let body = schema.procedure_body(call_body(name, payload)?)?
+        assert call_name(body)? == name
+        let output = field_json(entry, "result")?
+        let result = schema.procedure_result(name, "{\"result\":$output}")?
+        let value = std.json.Cursor.new(result)
+        match required(entry, "id")? {
+            "read-text-fractional-mtime" => {
+                assert value.field("modifiedAtMs")?.as_f64()? == 1786543210.625
+                let file = file_content(value, required(value, "path")?)?
+                assert file.mtime == "1786543210.625"
+                found += 1
+            }
+            "write-text-fractional-mtime" => {
+                assert value.field("modifiedAtMs")?.as_f64()? == 1786543212.875
+                found += 2
+            }
+            "search-tree-wsl" => {
+                verify_ubuntu(std.json.Cursor.new(body).field("payload")?.field("projectLocation")?)?
+                found += 4
+            }
+            _ => ()
+        }
+    }
+    assert found == 7 && rows.next_elem()?.is_none()
+}
+
+test "project-browse-host-directory: preserve order, roots, truncation, Unicode and both WSL UNC spellings" {
+    let source = provide { std.sys.Host } { project_fixture("browse-host-directory")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let rows = std.json.Cursor.new(source).field("cases")?
+    let truncated = 0u64
+    for i in 0..5u64 {
+        let .Some(entry) = rows.next_elem()? else { assert false; return }
+        let request = check_projection(schema, "procedure.browseHostDirectory.request", entry.field("request")?)?
+        let result = schema.project("procedure.browseHostDirectory.result", field_json(entry, "result")?)?
+        let projected = std.json.Cursor.new(result)
+        let path = std.json.Cursor.new(request).field("path")?.as_str()?
+        let list = projected.field("entries")?
+        assert same_json(list, entry.field("result")?.field("entries")?)?
+        if projected.bool_or("truncated", false)? { truncated += 1 }
+        if i == 0 {
+            assert path.is_empty()
+            let kinds = Set.new<str>()
+            for name in [".config", "项目", "résumé.md"] {
+                let .Some(item) = list.next_elem()? else { assert false; return }
+                assert required(item, "name")? == name
+                let _ = kinds.insert(required(item, "type")?)
+            }
+            assert list.next_elem()?.is_none()
+            assert kinds.len() == 2 && kinds.contains("directory") && kinds.contains("file")
+        } else if i == 1 { assert projected.field("parentPath")?.kind()? is .Null }
+        else if i == 2 { assert required(projected, "path")? == HOST_DRIVES }
+        else {
+            let .Some(location) = wsl_directory(path) else { assert false; return }
+            if i == 3 { assert location.distro == "Ubuntu-24.04" && location.path == "/home/zoë/项目" }
+            else { assert location.distro == "Debian" && location.path == "/home/dev/repo" }
+        }
+    }
+    assert rows.next_elem()?.is_none() && truncated == 1
+    assert wsl_directory("C:\\Windows").is_none() && wsl_directory("\\\\server\\share").is_none()
+    let .Some(bare) = wsl_directory("\\\\WSL.LOCALHOST\\Example") else { assert false; return }
+    assert bare.path == "/" && bare.distro == "Example"
+}
+
+test "project-detect-setup-script: retain both absent and concrete setup results" {
+    let source = provide { std.sys.Host } { project_fixture("detect-setup-script")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let rows = std.json.Cursor.new(source).field("cases")?
+    for id in ["omitted-result", "concrete-result"] {
+        let .Some(entry) = rows.next_elem()? else { assert false; return }
+        assert required(entry, "id")? == id
+        let _ = check_projection(schema, "procedure.detectSetupScript.request", entry.field("request")?)?
+        let data = check_projection(schema, "procedure.detectSetupScript.result", entry.field("result")?)?
+        if id == "concrete-result" { assert required(std.json.Cursor.new(data), "setupScript")? == "pnpm install" }
+        else { assert std.json.Cursor.new(data).get_field("setupScript")?.is_none() }
+    }
+    assert rows.next_elem()?.is_none()
+}
+
+test "project-procedure-envelopes: exact empty response for void and one result wrapper for JSON" {
+    let source = provide { std.sys.Host } { project_fixture("procedure-envelopes")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let accepted = std.json.Cursor.new(source).field("accepted")?
+    for omitted in [false,true] {
+        let .Some(entry) = accepted.next_elem()? else { assert false; return }
+        let name = required(entry, "procedure")?
+        let .Some(contract) = procedure(name) else { assert false; return }
+        assert contract.omitted == omitted
+        let envelope = field_json(entry, "envelope")?
+        let result = schema.procedure_result(name, envelope)?
+        let expected = if omitted { "{}" } else { "{\"result\":$result}" }
+        assert result.is_empty() == omitted && same_json(std.json.Cursor.new(envelope), std.json.Cursor.new(expected))?
+    }
+    assert accepted.next_elem()?.is_none()
+    let rejected = std.json.Cursor.new(source).field("rejected")?
+    let .Some(entry) = rejected.next_elem()? else { assert false; return }
+    let name = required(entry, "procedure")?
+    let envelope = field_json(entry, "envelope")?
+    let invalid: Option<str> = try schema.procedure_result(name, envelope)
+    assert invalid.is_none() && rejected.next_elem()?.is_none()
+}
+
+test "project-route-projections: path IDs use encoded route segments and never appear in JSON bodies" {
+    let source = provide { std.sys.Host } { project_fixture("route-projections")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let rows = std.json.Cursor.new(source).field("cases")?
+    for id in ["project-command","project-settings","project-notes-read","project-notes-write","procedure-detect-setup-script"] {
+        let .Some(entry) = rows.next_elem()? else { assert false; return }
+        assert required(entry, "id")? == id
+        let op = required(entry, "routeId")?
+        let .Some(spec) = route(op) else { assert false; return }
+        assert spec.path == required(entry, "pathTemplate")? && spec.method == required(entry, "method")?
+        let args = field_json(entry, "pathParams")?
+        let rule = "route.$op.path"
+        if schema.has(rule) { let _ = check_projection(schema, rule, entry.field("pathParams")?)? }
+        else { assert std.json.Value.parse(args)?.encode() == "{}" }
+        let body = field_json(entry, "body")?
+        assert !body.is_empty() == (spec.body == "json")
+        let command = schema.prepare(op, args, body)?
+        assert command.method == spec.method && command.path == required(entry, "resolvedPath")?
+        if !body.is_empty() {
+            let params = entry.field("pathParams")?
+            let actual = std.json.Cursor.new(command.body)
+            let initial = std.json.Cursor.new(body)
+            while params.next_field()? is .Some(field) {
+                let key = field.key_str()?
+                assert actual.get_field(key)?.is_none() && initial.get_field(key)?.is_none()
+            }
+            if op == "procedure-call" {
+                assert same_json(initial.field("payload")?, actual.field("payload")?)?
+                assert command.required == scope_bit("session:read")
+            }
+        }
+    }
+    assert rows.next_elem()?.is_none()
+    let duplicate: Option<Prepared> = try schema.prepare("project-notes-write", "{\"projectId\":\"a\"}", "{\"projectId\":\"b\",\"doc\":{},\"todos\":[]}")
+    assert duplicate.is_none()
+}

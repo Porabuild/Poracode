@@ -1,0 +1,359 @@
+namespace protocol
+
+/// Resolved composer permission posture for one draft surface.
+pub struct DraftChoicePermissionTuple {
+    pub approval_policy: str = ""
+    pub approvals_reviewer: Option<str> = .None
+    pub sandbox_mode: str = ""
+}
+
+@derive(Copy, Eq)
+priv enum DcPermissionKind { Restricted, Auto, Trusted }
+
+priv struct DcPermissionCaps {
+    policies: Vec<str> = []
+    sandboxes: Vec<str> = []
+    default_approval: Option<str> = .None
+    default_reviewer: Option<str> = .None
+    default_sandbox: Option<str> = .None
+    bypass_approval: Option<str> = .None
+    bypass_sandbox: Option<str> = .None
+    bypass_prefer_declared: bool = false
+    auto_present: bool = false
+    auto_approval: Option<str> = .None
+    auto_reviewer: Option<str> = .None
+    auto_sandbox: Option<str> = .None
+    trusted_policy: Option<str> = .None
+    auto_policy: Option<str> = .None
+}
+
+priv struct DcEffectivePermission {
+    default_approval: Option<str> = .None
+    default_reviewer: Option<str> = .None
+    default_sandbox: Option<str> = .None
+}
+
+priv fn dc_cursor_opt_str(row: std.json.Cursor, key: str) -> Option<str> {
+    let field: Option<std.json.Cursor> = row.get_field(key) catch { std.json.Bad { .. } => .None }
+    let .Some(value) = field else { return .None }
+    let kind: Option<std.json.Kind> = try value.kind()
+    if !(kind is .Some(.Str)) { return .None }
+    let parsed: Option<str> = try value.as_str()
+    parsed
+}
+
+priv fn dc_cursor_opt_bool(row: std.json.Cursor, key: str) -> Option<bool> {
+    let field: Option<std.json.Cursor> = row.get_field(key) catch { std.json.Bad { .. } => .None }
+    let .Some(value) = field else { return .None }
+    let kind: Option<std.json.Kind> = try value.kind()
+    if !(kind is .Some(.Bool)) { return .None }
+    let parsed: Option<bool> = try value.as_bool()
+    parsed
+}
+
+priv fn dc_labeled_ids(caps_json: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let caps = std.json.Cursor.new(caps_json)
+    let found: Option<std.json.Cursor> = caps.opt_field(key) catch { std.json.Bad { .. } => return move out }
+    let .Some(list) = found else { return move out }
+    let kind: Option<std.json.Kind> = try list.kind()
+    if !(kind is .Some(.Array)) { return move out }
+    let it = list
+    loop {
+        let next = it.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(item) = next else { break }
+        let item_kind: Option<std.json.Kind> = try item.kind()
+        if item_kind is .Some(.Str) {
+            let text: Option<str> = try item.as_str()
+            if text is .Some(value) && !value.is_empty() { out.push(value.clone()) }
+        } else if item_kind is .Some(.Object) {
+            let id = dc_cursor_opt_str(item, "id")
+            if id is .Some(value) && !value.is_empty() { out.push(value.clone()) }
+        }
+    }
+    move out
+}
+
+priv fn dc_unrestricted_approval(caps: DcPermissionCaps) -> Option<str> {
+    if caps.bypass_prefer_declared {
+        if caps.bypass_approval is .Some(value) && !value.is_empty() &&
+            (caps.policies.is_empty() || caps.policies.contains(value.clone())) {
+            return .Some(value.clone())
+        }
+        return .None
+    }
+    for id in ["bypassPermissions", "yolo", "never", "dontAsk"] {
+        if caps.policies.contains(id) { return .Some(id.clone()) }
+    }
+    if caps.bypass_approval is .Some(value) && !value.is_empty() &&
+        (caps.policies.is_empty() || caps.policies.contains(value.clone())) {
+        return .Some(value.clone())
+    }
+    .None
+}
+
+priv fn dc_parse_permission_caps(caps_json: str) -> DcPermissionCaps {
+    let caps = DcPermissionCaps {}
+    caps.policies = dc_labeled_ids(caps_json, "approvalPolicies")
+    caps.sandboxes = dc_labeled_ids(caps_json, "sandboxModes")
+    let row = std.json.Cursor.new(caps_json)
+    caps.default_approval = dc_cursor_opt_str(row, "defaultApprovalPolicy")
+    caps.default_reviewer = dc_cursor_opt_str(row, "defaultApprovalsReviewer")
+    caps.default_sandbox = dc_cursor_opt_str(row, "defaultSandboxMode")
+    let bypass: Option<std.json.Cursor> = row.opt_field("bypassPermissions") catch { std.json.Bad { .. } => .None }
+    if bypass is .Some(entry) {
+        let kind: Option<std.json.Kind> = try entry.kind()
+        if kind is .Some(.Object) {
+            caps.bypass_approval = dc_cursor_opt_str(entry, "approvalPolicy")
+            caps.bypass_sandbox = dc_cursor_opt_str(entry, "sandboxMode")
+            let prefer: Option<bool> = try entry.bool_or("preferDeclaredApprovalPolicy", false)
+            caps.bypass_prefer_declared = prefer ?? false
+        }
+    }
+    let auto: Option<std.json.Cursor> = row.opt_field("autoApproval") catch { std.json.Bad { .. } => .None }
+    if auto is .Some(entry) {
+        let kind: Option<std.json.Kind> = try entry.kind()
+        if kind is .Some(.Object) {
+            caps.auto_present = true
+            caps.auto_approval = dc_cursor_opt_str(entry, "approvalPolicy")
+            caps.auto_reviewer = dc_cursor_opt_str(entry, "approvalsReviewer")
+            caps.auto_sandbox = dc_cursor_opt_str(entry, "sandboxMode")
+        }
+    }
+    // Trusted requires the declared unrestricted approval id to be advertised
+    // and its declared bypass sandbox (when present) to stay supported.
+    let sandbox_ok = true
+    if caps.bypass_sandbox is .Some(value) && !value.is_empty() {
+        sandbox_ok = caps.sandboxes.is_empty() || caps.sandboxes.contains(value.clone())
+    }
+    if sandbox_ok {
+        let unrestricted = dc_unrestricted_approval(caps.clone())
+        if unrestricted is .Some(policy) && caps.policies.contains(policy.clone()) {
+            caps.trusted_policy = .Some(policy.clone())
+        }
+    }
+    if caps.auto_present && caps.auto_approval is .Some(policy) &&
+        caps.policies.contains(policy.clone()) {
+        let trusted_conflict = caps.trusted_policy is .Some(trusted) && trusted == policy
+        if !trusted_conflict { caps.auto_policy = .Some(policy.clone()) }
+    }
+    caps
+}
+
+priv fn dc_classify_approval(caps: DcPermissionCaps, policy: Option<str>) -> DcPermissionKind {
+    if policy is .Some(value) {
+        if caps.trusted_policy is .Some(trusted) && trusted == value { return .Trusted }
+        if caps.auto_policy is .Some(automatic) && automatic == value { return .Auto }
+    }
+    .Restricted
+}
+
+priv fn dc_classify_config(caps: DcPermissionCaps, approval: Option<str>,
+    reviewer: Option<str>, sandbox: Option<str>) -> DcPermissionKind {
+    let sandbox_text = if sandbox is .Some(value) && !value.is_empty() {
+        value.clone()
+    } else if caps.default_sandbox is .Some(value) {
+        value.clone()
+    } else { "" }
+    if caps.trusted_policy is .Some(trusted) && approval is .Some(policy) && policy == trusted {
+        let trusted_sandbox_ok = if caps.bypass_sandbox is .Some(required) && !required.is_empty() {
+            sandbox_text == required
+        } else { true }
+        if trusted_sandbox_ok { return .Trusted }
+    }
+    if caps.auto_policy is .Some(automatic) && approval is .Some(policy) && policy == automatic {
+        let reviewer_text = if reviewer is .Some(value) && !value.is_empty() {
+            value.clone()
+        } else if caps.default_reviewer is .Some(value) {
+            value.clone()
+        } else { "" }
+        let reviewer_ok = if caps.auto_reviewer is .Some(required) && !required.is_empty() {
+            reviewer_text == required
+        } else { true }
+        let sandbox_ok = if caps.auto_sandbox is .Some(required) && !required.is_empty() {
+            sandbox_text == required
+        } else { true }
+        if reviewer_ok && sandbox_ok { return .Auto }
+    }
+    .Restricted
+}
+
+priv fn dc_resolve_composer_default(caps: DcPermissionCaps,
+    default_approval: Option<str>, show_all: bool) -> Option<str> {
+    if show_all { return default_approval.clone() }
+    if caps.policies.is_empty() { return default_approval.clone() }
+    if default_approval is .Some(declared) {
+        if dc_classify_approval(caps, .Some(declared.clone())) != .Restricted {
+            return .Some(declared.clone())
+        }
+    }
+    if caps.trusted_policy is .Some(value) { return .Some(value.clone()) }
+    if caps.auto_policy is .Some(value) { return .Some(value.clone()) }
+    default_approval.clone()
+}
+
+priv fn dc_effective_permissions(caps: DcPermissionCaps, show_all: bool) -> DcEffectivePermission {
+    let unchanged = DcEffectivePermission {
+        default_approval: caps.default_approval.clone(),
+        default_reviewer: caps.default_reviewer.clone(),
+        default_sandbox: caps.default_sandbox.clone()
+    }
+    let rule = dc_resolve_composer_default(caps, caps.default_approval, show_all)
+    let approve_default: Option<str> = if caps.default_approval is .Some(value) && !value.is_empty() {
+        .Some(value.clone())
+    } else { .None }
+    let reviewer_default: Option<str> = if caps.default_reviewer is .Some(value) && !value.is_empty() {
+        .Some(value.clone())
+    } else { .None }
+    let sandbox_default: Option<str> = if caps.default_sandbox is .Some(value) && !value.is_empty() {
+        .Some(value.clone())
+    } else { .None }
+    let kind = dc_classify_config(caps, approve_default, reviewer_default, sandbox_default)
+    let companions_match = show_all || kind != .Restricted
+    let same_default = (rule is .None && caps.default_approval is .None) ||
+        (rule is .Some(left) && caps.default_approval is .Some(right) && left == right)
+    if same_default && companions_match { return unchanged.clone() }
+    if caps.trusted_policy is .Some(trusted) && rule is .Some(value) && value == trusted {
+        let sandbox: Option<str> = if caps.bypass_sandbox is .Some(required) && !required.is_empty() {
+            .Some(required.clone())
+        } else { caps.default_sandbox.clone() }
+        return DcEffectivePermission {
+            default_approval: rule,
+            default_reviewer: .None,
+            default_sandbox: sandbox
+        }
+    }
+    if caps.auto_policy is .Some(automatic) && rule is .Some(value) && value == automatic {
+        let reviewer: Option<str> = if caps.auto_reviewer is .Some(required) && !required.is_empty() {
+            .Some(required.clone())
+        } else { caps.default_reviewer.clone() }
+        let sandbox_supported = caps.auto_sandbox is .Some(required) && !required.is_empty() &&
+            (caps.sandboxes.is_empty() || caps.sandboxes.contains(required.clone()))
+        let sandbox: Option<str> = if sandbox_supported {
+            caps.auto_sandbox.clone()
+        } else { caps.default_sandbox.clone() }
+        return DcEffectivePermission {
+            default_approval: rule,
+            default_reviewer: reviewer,
+            default_sandbox: sandbox
+        }
+    }
+    if !same_default {
+        return DcEffectivePermission {
+            default_approval: rule,
+            default_reviewer: caps.default_reviewer.clone(),
+            default_sandbox: caps.default_sandbox.clone()
+        }
+    }
+    move unchanged
+}
+
+priv fn dc_resolve_approval(caps: DcPermissionCaps, default_approval: Option<str>,
+    preferred: Option<str>, show_all: bool) -> str {
+    if preferred is .Some(value) && value == "read-only" { return "read-only" }
+    if caps.policies.is_empty() {
+        if preferred is .Some(value) && !value.is_empty() {
+            let matches_default = default_approval is .Some(declared) && declared == value
+            let matches_bypass = caps.bypass_approval is .Some(declared) && declared == value
+            if matches_default || matches_bypass { return value.clone() }
+        }
+        return ""
+    }
+    if preferred is .Some(value) && caps.policies.contains(value.clone()) {
+        return value.clone()
+    }
+    let explicit = dc_resolve_composer_default(caps, default_approval, show_all)
+    if explicit is .Some(value) && !value.is_empty() && caps.policies.contains(value.clone()) {
+        return value.clone()
+    }
+    if !caps.policies.is_empty() { return caps.policies[0].clone() }
+    ""
+}
+
+priv fn dc_resolve_sandbox(caps: DcPermissionCaps, default_sandbox: Option<str>,
+    preferred: Option<str>) -> str {
+    if caps.sandboxes.is_empty() {
+        if preferred is .Some(value) && !value.is_empty() {
+            let matches_default = default_sandbox is .Some(declared) && declared == value
+            let matches_bypass = caps.bypass_sandbox is .Some(declared) && declared == value
+            if matches_default || matches_bypass { return value.clone() }
+        }
+        return ""
+    }
+    if preferred is .Some(value) {
+        if caps.sandboxes.contains(value.clone()) { return value.clone() }
+        return ""
+    }
+    if default_sandbox is .Some(value) && !value.is_empty() &&
+        caps.sandboxes.contains(value.clone()) {
+        return value.clone()
+    }
+    if !caps.sandboxes.is_empty() { return caps.sandboxes[0].clone() }
+    ""
+}
+
+/// Whether Fast is usable for the model and the account, and whether the
+/// caller explicitly opted in. Without an explicit preference this stays off
+/// so background work never spends Fast requests on its own.
+pub fn draft_choice_resolve_fast_value(caps_json: str, model: str, preferred: Option<bool>) -> bool {
+    if !model_choice_usable_fast(caps_json, model) { return false }
+    match preferred {
+        .Some(value) => value,
+        .None => false
+    }
+}
+
+/// Whether Thinking is supported for the model and the caller explicitly
+/// opted in. Without an explicit preference this stays off outside the
+/// composer draft resolver.
+pub fn draft_choice_resolve_thinking_value(caps_json: str, model: str, preferred: Option<bool>) -> bool {
+    if !model_choice_thinking_supported(caps_json, model) { return false }
+    match preferred {
+        .Some(value) => value,
+        .None => false
+    }
+}
+
+/// Resolve one approval-policy value directly against the presentation
+/// surface's advertised catalog and declared defaults. A deliberate read-only
+/// choice fails closed even when the catalog drops it; a populated catalog
+/// only accepts its advertised ids.
+pub fn draft_choice_resolve_approval_policy(caps_json: str, preferred: Option<str>,
+    show_all_permission_modes: bool) -> str {
+    let caps = dc_parse_permission_caps(caps_json)
+    let default_approval = caps.default_approval.clone()
+    dc_resolve_approval(caps, default_approval, preferred, show_all_permission_modes)
+}
+
+/// Resolve one sandbox mode directly against the presentation surface's
+/// advertised catalog and declared default/bypass values.
+pub fn draft_choice_resolve_sandbox_mode(caps_json: str, preferred: Option<str>) -> str {
+    let caps = dc_parse_permission_caps(caps_json)
+    let default_sandbox = caps.default_sandbox.clone()
+    dc_resolve_sandbox(caps, default_sandbox, preferred)
+}
+
+/// Resolve the complete permission tuple a draft shows for one surface:
+/// projector defaults (Trusted/Auto collapse when restricted modes are hidden),
+/// saved preference restoration, unpredictable default fallback and reviewer
+/// preservation. Existing saved postures keep their own tuple instead of
+/// being replaced by the collapsed default.
+pub fn draft_choice_resolve_permission_tuple(caps_json: str,
+    preferred_approval: Option<str>, preferred_reviewer: Option<str>,
+    preferred_sandbox: Option<str>, show_all_permission_modes: bool) -> DraftChoicePermissionTuple {
+    let caps = dc_parse_permission_caps(caps_json)
+    let effective = dc_effective_permissions(caps, show_all_permission_modes)
+    let approval = dc_resolve_approval(caps, effective.default_approval,
+        preferred_approval, show_all_permission_modes)
+    let sandbox = dc_resolve_sandbox(caps, effective.default_sandbox, preferred_sandbox)
+    let reviewer: Option<str> = if preferred_reviewer is .Some(value) {
+        .Some(value.clone())
+    } else {
+        effective.default_reviewer.clone()
+    }
+    DraftChoicePermissionTuple {
+        approval_policy: approval,
+        approvals_reviewer: reviewer,
+        sandbox_mode: sandbox
+    }
+}

@@ -1,0 +1,101 @@
+namespace state
+
+/// Request a read of one asset. Staged entries answer immediately once loaded
+/// (or wait for a deferred load); persisted assets queue a `ReadRecord` effect.
+/// Returns a read token whose outcome is queried with `read_outcome`.
+pub fn draft_assets_read_request(mut assets: DraftAssets, path: str) -> u64 {
+    let token = da_assets_next_token(mut assets)
+    match da_assets_find_staged(assets, path) {
+        .Some(index) => {
+            if assets.staged[index].asset_ready {
+                let asset = da_assets_staged_asset(assets.staged[index])
+                assets.reads.push(DraftAssetsReadOp {
+                    token: token,
+                    path: path.clone(),
+                    done: true,
+                    outcome: DraftAssetsReadOutcome { ok: true, asset: move asset }
+                })
+            } else if assets.staged[index].asset_failed {
+                let failure = assets.staged[index].failure.clone()
+                assets.reads.push(DraftAssetsReadOp {
+                    token: token,
+                    path: path.clone(),
+                    done: true,
+                    outcome: DraftAssetsReadOutcome { ok: false, failure: failure }
+                })
+            } else {
+                assets.reads.push(DraftAssetsReadOp {
+                    token: token,
+                    path: path.clone(),
+                    staged_wait: true
+                })
+                assets.staged[index].waiters.push(token)
+            }
+        }
+        .None => {
+            assets.reads.push(DraftAssetsReadOp {
+                token: token,
+                path: path.clone()
+            })
+            assets.effects.push(DraftAssetsEffect {
+                kind: .ReadRecord,
+                token: token,
+                path: path.clone()
+            })
+        }
+    }
+    token
+}
+
+/// Complete a persisted asset read record. Validates the stored format and
+/// restores either the stored Blob or inline bytes; invalid records fail closed.
+pub fn draft_assets_complete_read(mut assets: DraftAssets, token: u64, ok: bool,
+    record: protocol.DraftAssetsRecord, error_message: str) -> bool {
+    let found = da_assets_find_read(assets, token)
+    let .Some(index) = found else { return false }
+    if assets.reads[index].done || assets.reads[index].staged_wait { return false }
+    assets.reads[index].done = true
+    if !ok {
+        assets.reads[index].outcome = DraftAssetsReadOutcome {
+            ok: false,
+            failure: protocol.DraftAssetsFailure {
+                code: protocol.DRAFT_ASSETS_CODE_READ_FAILED,
+                message: error_message.clone()
+            }
+        }
+        return true
+    }
+    match protocol.draft_assets_restore_record(record) {
+        .Ok(asset) => {
+            assets.reads[index].outcome = DraftAssetsReadOutcome {
+                ok: true,
+                asset: move asset
+            }
+        }
+        .Err(failure) => {
+            assets.reads[index].outcome = DraftAssetsReadOutcome {
+                ok: false,
+                failure: move failure
+            }
+        }
+    }
+    true
+}
+
+pub fn draft_assets_read_outcome(assets: DraftAssets, token: u64)
+    -> Option<DraftAssetsReadOutcome> {
+    match da_assets_find_read(assets, token) {
+        .Some(index) => {
+            if !assets.reads[index].done { return .None }
+            .Some(assets.reads[index].outcome.clone())
+        }
+        .None => .None
+    }
+}
+
+pub fn draft_assets_read_pending(assets: DraftAssets, token: u64) -> bool {
+    match da_assets_find_read(assets, token) {
+        .Some(index) => !assets.reads[index].done,
+        .None => false
+    }
+}

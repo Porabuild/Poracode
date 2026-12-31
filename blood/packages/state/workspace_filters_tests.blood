@@ -1,0 +1,53 @@
+namespace state
+
+priv const WORK_GROUPS:str=r#"[{"id":"work","name":"Work","createdAt":"2026","icon":"briefcase"},{"id":"personal","name":"Side Hustle","createdAt":"2026","icon":"briefcase"}]"#
+
+test "desktop workspace filters revive on resize, compact All expands projects and Home threads independently" {
+    let w=WorkspaceFilter {}
+    assert w.current(false)=="" && w.current(true)==""
+    w.install(WORK_GROUPS)?
+    assert w.current(false)=="work" && w.current(true)==""
+    assert w.names[0].icon=="briefcase" && w.names[1].icon=="rocket"
+    let home="__lightcode_home__"
+    for compact in [false,true] {
+        assert w.contains_project(home,"personal",compact)
+        assert w.contains_project("untagged","",compact) && w.contains_project("orphaned","deleted",compact)
+        assert w.contains_project("work-repo","work",compact)
+        assert w.contains_project("personal-repo","personal",compact)==compact
+        assert w.contains_thread(home,"work",compact)
+        assert w.contains_thread(home,"",compact) && w.contains_thread(home,"invalid",compact)
+        assert w.contains_thread(home,"personal",compact)==compact
+        assert w.contains_thread("regular","personal",compact)
+    }
+    assert !w.contains_project("personal-repo","personal",false)
+    assert w.select("personal",true)
+    assert w.current(true)=="personal" && w.current(false)=="personal"
+    assert !w.contains_project("work-repo","work",true) && !w.contains_thread(home,"work",true)
+    assert w.select("",true) && w.current(true)=="" && w.current(false)=="personal"
+    assert w.contains_project("work-repo","work",true) && !w.contains_project("work-repo","work",false)
+    assert !w.select("missing",false) && w.current(false)=="personal"
+}
+
+test "workspace targets survive version one snapshots, fallback from deleted ids and independent remembered projects" {
+    let w=WorkspaceFilter {}
+    w.install(WORK_GROUPS)?
+    w.restore(r#"{"version":1,"state":{"activeWorkspaceId":"personal"}}"#)?
+    assert w.current(false)=="personal" && w.last().is_none()
+    w.remember("A")
+    assert w.select("work",false) && w.last().is_none()
+    w.remember("B")
+    assert w.select("personal",false)
+    assert w.last() is .Some(last) && last=="A"
+    let old=w.saved()
+    w.restore(old)?
+    assert w.select("work",true)
+    assert w.last() is .Some(pick) && pick=="B"
+    w.restore(r#"{"version":1,"state":{"activeWorkspaceId":"unknown","compactWorkspaceFilter":"stale","lastProjectIdByWorkspace":{"":"pending"}}}"#)?
+    assert w.current(true)=="" && w.current(false)=="work"
+    w.install("[]")?
+    assert w.current(false)=="" && w.last() is .Some(none) && none=="pending"
+    w.install(r#"[{"id":"work","name":"Work","createdAt":"2026"}]"#)?
+    assert w.select("work",true) && w.current(true)=="" && w.current(false)=="work"
+    let refused:Option<()> = try w.restore(r#"{"version":2,"state":{"activeWorkspaceId":"outside"}}"#)
+    assert refused.is_none() && w.active=="work"
+}

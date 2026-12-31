@@ -1,0 +1,41 @@
+/// Live `ui_app.Model` wiring checks for syntax highlight LRU cache,
+/// user-message collapsed height cache, handoff extraction selection, and
+/// remote thread image readiness routing mounted on `TranscriptRuntimeUi`.
+namespace ui_app
+
+test "transcript runtime wires highlight cache, user overflow height cache, handoff extraction, and image readiness" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.transcript_highlight_set("fn main()", "<span>fn main()</span>")
+    assert m.transcript_highlight_get("fn main()") == .Some("<span>fn main()</span>")
+    m.transcript_highlight_delete("fn main()")
+    assert m.transcript_highlight_get("fn main()") is .None
+
+    let px = m.transcript_user_collapsed_height(state.ComputedTypography { font_size: "16px", line_height: "22px" })
+    assert px == 88.0
+    m.transcript_clear_user_collapsed_height()
+
+    let sel = m.transcript_resolve_handoff_extract(state.HandoffExtractInput {
+        agent_kind: "agent-alpha",
+        thread_model: "model-5.4",
+        thread_effort: "high",
+        source_agent: .Some(state.HandoffExtractAgentCaps {
+            model_ids: ["model-5.4"],
+            efforts: ["low", "high"],
+            default_effort: "low",
+        }),
+    })
+    assert sel.model == "model-5.4" && sel.effort == "high"
+
+    let env = state.ImageReadinessRoutingEnv {
+        is_remote_session: true,
+        bridge_endpoint: .Some("http://bridge.test/"),
+        bridge_readiness_owner: .Some("bridge"),
+        servers: [state.ImageReadinessServer {
+            connection_key: "host-2",
+            endpoint: "http://host2.test/",
+            readiness_owner: "host-2",
+        }],
+    }
+    assert m.transcript_image_readiness_for(env, .Some("host-2"), false) == .Some("host-2")
+    assert m.transcript_admit_uploaded_image_route(env, false, .Some("host-2")) == .PairedServer { connection_key: "host-2" }
+}

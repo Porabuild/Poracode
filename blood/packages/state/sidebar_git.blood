@@ -1,0 +1,126 @@
+/// What a sidebar row shows about its checkout. The host publishes one compact
+/// summary per conversation, so no row asks for Git state of its own.
+namespace state
+
+@derive(Eq)
+pub struct RowGit {
+    /// False until the host has published a summary for the conversation.
+    pub known: bool = false
+    pub repo: bool = false
+    pub branch: str = ""
+    pub ahead: u64 = 0
+    pub behind: u64 = 0
+    pub additions: u64 = 0
+    pub deletions: u64 = 0
+    pub pr_number: u64 = 0
+    pub pr_state: str = ""
+    pub pr_draft: bool = false
+    pub pr_queued: bool = false
+    pub pr_tone: str = ""
+    pub pr_phrase: str = ""
+    pub fetch_remote: str = ""
+    pub fetch_message: str = ""
+}
+
+pub fn RowGit.changed(g: RowGit) -> bool { g.additions > 0 || g.deletions > 0 }
+pub fn RowGit.merged(g: RowGit) -> bool { g.pr_state == "merged" }
+
+pub fn row_git(w: Workspace, thread: str) -> RowGit {
+    let .Some(summary) = w.summaries.get_view(thread) else { return RowGit {} }
+    let git = RowGit {
+        known: true, repo: summary.repo, branch: summary.branch.clone(), ahead: summary.ahead, behind: summary.behind
+        additions: summary.additions, deletions: summary.deletions
+    }
+    let read: Option<()> = try row_git_details(mut git, summary)
+    let _ = read
+    git
+}
+
+priv fn row_git_details(mut git: RowGit, summary: protocol.Summary) -> () fails { std.json.Bad } {
+    if summary.raw.contains("\"remoteFetchProblem\"") {
+        if std.json.Cursor.new(summary.raw).get_field("remoteFetchProblem")? is .Some(problem) {
+            git.fetch_remote = problem.str_or("remote", "")?
+            git.fetch_message = problem.str_or("message", "")?
+        }
+    }
+    if summary.pr.is_empty() || summary.pr == "null" { return }
+    let pr = std.json.Cursor.new(summary.pr)
+    git.pr_number = pr.field("number")?.as_u64()?
+    git.pr_state = pr.str_or("state", "")?
+    git.pr_draft = pr.bool_or("isDraft", false)?
+    git.pr_queued = pr.bool_or("isInMergeQueue", false)?
+    let facts = protocol.MergeFacts { state: git.pr_state.clone(), checks_status: pr.str_or("checksStatus", "")? }
+    git.pr_tone = protocol.pr_status_tone(facts, git.pr_queued)
+    git.pr_phrase = protocol.pr_status_phrase(facts, git.pr_queued)
+}
+
+/// The one mark that stands for every pull request linked to a conversation.
+@derive(Eq)
+pub struct RowPulls {
+    pub count: u64 = 0
+    pub number: u64 = 0
+    pub url: str = ""
+    pub state: str = ""
+    pub draft: bool = false
+    pub queued: bool = false
+    pub tone: str = ""
+    pub phrase: str = ""
+}
+
+priv fn pull_rank(link: protocol.PrFlowThreadLink) -> u64 {
+    if link.is_in_merge_queue && link.state != "merged" && link.state != "closed" { return 0 }
+    if link.state == "open" { return 1 }
+    if link.state == "draft" || link.is_draft { return 2 }
+    if link.state == "merged" { return 3 }
+    if link.state == "closed" { 4 } else { 1 }
+}
+
+priv fn pull_tone(link: protocol.PrFlowThreadLink) -> str {
+    if link.state == "merged" { return "merged" }
+    if link.state == "closed" { return "danger" }
+    if link.state == "draft" || link.is_draft { return "draft" }
+    if link.is_in_merge_queue {
+        return if link.merge_queue is .Some(entry) && entry.state == "unmergeable" { "danger" } else { "queued" }
+    }
+    if link.checks_status == "FAILURE" || link.review_decision == "CHANGES_REQUESTED" ||
+        link.mergeable == "CONFLICTING" || link.merge_state_status == "DIRTY" { return "danger" }
+    if link.checks_status == "PENDING" || link.merge_state_status == "BEHIND" ||
+        link.merge_state_status == "UNSTABLE" || link.merge_state_status == "BLOCKED" { return "warning" }
+    "success"
+}
+
+priv fn tone_rank(link: protocol.PrFlowThreadLink) -> u64 {
+    match pull_tone(link) { "queued" => 0, "danger" => 1, "warning" => 2, _ => 3 }
+}
+
+/// Queued first, then open, draft, merged and closed. Trouble goes before
+/// success, and the most recently updated request breaks the tie.
+priv fn pull_before(a: protocol.PrFlowThreadLink, b: protocol.PrFlowThreadLink) -> bool {
+    if pull_rank(a) != pull_rank(b) { return pull_rank(a) < pull_rank(b) }
+    if tone_rank(a) != tone_rank(b) { return tone_rank(a) < tone_rank(b) }
+    if a.updated_at != b.updated_at { return a.updated_at > b.updated_at }
+    a.number > b.number
+}
+
+/// Every pull request linked to a conversation, once each.
+pub fn linked_pulls(thread: Thread) -> Vec<protocol.PrFlowThreadLink> {
+    if !thread.raw.contains("\"pullRequests\"") { return [] }
+    protocol.pr_flow_dedupe_thread_links(protocol.pr_flow_thread_links_from_thread_raw(thread.raw))
+}
+
+pub fn row_pulls(thread: Thread) -> RowPulls {
+    let links = linked_pulls(thread)
+    if links.is_empty() { return RowPulls {} }
+    let best = 0u64
+    for i in 1..links.len() { if pull_before(links[i], links[best]) { best = i } }
+    let link = links[best]
+    let queued = link.is_in_merge_queue && link.state != "merged" && link.state != "closed"
+    let facts = protocol.MergeFacts {
+        state: link.state.clone(), checks_status: link.checks_status.clone(), review_decision: link.review_decision.clone()
+        mergeable: link.mergeable.clone(), merge_state: link.merge_state_status.clone()
+    }
+    RowPulls {
+        count: links.len(), number: link.number, url: link.url.clone(), state: link.state.clone()
+        draft: link.is_draft, queued, tone: pull_tone(link), phrase: protocol.pr_status_phrase(facts, queued)
+    }
+}

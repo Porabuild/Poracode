@@ -1,0 +1,258 @@
+namespace state
+
+/// The composer stores only server names and enablement. Credentials and
+/// transport definitions remain on the host. A toggle reads the current
+/// scope again and resubmits exactly one row with its redaction markers.
+@derive(Copy,Eq)
+pub enum ServerPhase { Idle,Global,Workspace,Reload,Writing,ReadBack }
+
+pub struct ServerToggle {
+    pub id:str
+    pub project:bool
+    pub enabled:bool
+}
+
+pub struct ComposerServers {
+    pub host:str=""
+    pub epoch:u64=0
+    pub project:str=""
+    pub revision:u64=0
+    pub loaded:bool=false
+    pub failed:bool=false
+    pub phase:ServerPhase = .Idle
+    pub rows:Vec<ComposerTool> = []
+    priv global:Vec<ComposerTool> = []
+    priv local:Vec<ComposerTool> = []
+    priv pending:Vec<ServerToggle> = []
+    priv token:u64=0
+    priv snapshot_revision:u64=0
+    priv sessions:std.OrderedMap<str,LaunchServers> = std.OrderedMap.new<str,LaunchServers>()
+}
+
+priv struct LaunchServers {
+    provider:str
+    items:Vec<ComposerTool>
+}
+
+pub fn ComposerServers.new() -> ComposerServers {ComposerServers {}}
+
+pub fn ComposerServers.busy(s:ComposerServers) -> bool {s.phase!=.Idle}
+
+priv fn composer_server_rows(data:str,project:bool) -> Vec<ComposerTool> fails {protocol.Rejection,std.json.Bad} {
+    let source=std.json.Cursor.new(data)
+    let list=source.opt_field(if project {"mcpServers"} else {"servers"})?
+    let .Some(items)=list else {
+        if project {return []}
+        fail .Invalid
+    }
+    let names:Vec<ComposerTool> = []
+    let ids=Set.new<str>()
+    while items.next_elem()? is .Some(row) {
+        let id=protocol.required(row,"id")?
+        let name=protocol.required(row,"name")?
+        if names.len()>=4096 || name.len()>1024 || id.len()>4096 || !ids.insert(id.clone()) {fail .Invalid}
+        names.push(ComposerTool {id:move id,name:move name,project,enabled:row.bool_or("enabled",true)?})
+    }
+    move names
+}
+
+priv fn publish_servers(mut s:ComposerServers) {
+    let by_name=std.OrderedMap.new<str,u64>()
+    let rows:Vec<ComposerTool> = []
+    for group in 0..2 {
+        let list=if group==0 {s.global} else {s.local}
+        for item in list {
+            let key=std.text.lower(item.name)
+            if by_name.get_view(key) is .Some(index) {rows[index]=item.clone()}
+            else {by_name.insert(move key,rows.len());rows.push(item.clone())}
+        }
+    }
+    s.rows=move rows
+    s.revision+=1
+    s.loaded=true
+}
+
+priv fn issue_server_read(mut s:ComposerServers,mut c:Connection,stage:ServerPhase,project:bool) -> bool {
+    if s.token!=0 || c.phase!=.Live || c.host_id!=s.host || c.epoch!=s.epoch {return false}
+    let path=if project {"/api/projects/${protocol.encode_param(s.project)}/settings"} else {""}
+    let op=if project {"project-settings"} else {"mcp-settings-read"}
+    let .Ok(token)=try c.request_json(op,Command {path:move path}) else {return false}
+    s.token=token
+    s.phase=stage
+    true
+}
+
+pub fn ComposerServers.open(mut s:ComposerServers,mut c:Connection,project:str) {
+    if c.phase!=.Live || c.host_id.is_empty() || project.is_empty() || !c.permits("mcp-settings-read") {return}
+    if s.host!=c.host_id || s.epoch!=c.epoch || s.project!=project {
+        let sessions=std.OrderedMap.new<str,LaunchServers>()
+        if s.host==c.host_id && s.epoch==c.epoch {
+            let _=c.retract(s.token)
+            sessions=std.mem.replace(mut s.sessions,std.OrderedMap.new<str,LaunchServers>())
+        }
+        s=ComposerServers {host:c.host_id.clone(),epoch:c.epoch,project:project.clone(),revision:s.revision+1,sessions:move sessions}
+    }
+    if s.busy() {return}
+    s.failed=false
+    if !issue_server_read(mut s,mut c,.Global,false) {s.failed=true}
+}
+
+priv fn patch_server(s:ComposerServers,change:ServerToggle,body:str) -> str fails {protocol.Rejection,std.json.Bad} {
+    let items=std.json.Cursor.new(body).field(if change.project {"mcpServers"} else {"servers"})?
+    let desired=""
+    let expected=""
+    while items.next_elem()? is .Some(row) {
+        if protocol.required(row,"id")?!=change.id {continue}
+        if !expected.is_empty() {fail .Invalid}
+        expected=std.text.from_utf8_slice(row.raw()?)??""
+        if row.bool_or("enabled",true)?==change.enabled {continue}
+        desired=merge(expected,"{\"enabled\":${change.enabled}}")?
+    }
+    if expected.is_empty() {fail .Stale}
+    if desired.is_empty() {return ""}
+    if !change.project {return "{\"kind\":\"upsert\",\"scope\":{\"kind\":\"global\"},\"server\":$desired}"}
+    let id=std.json.encode(change.id)
+    let project=std.json.encode(s.project)
+    "{\"kind\":\"compare-and-set-project\",\"scope\":{\"kind\":\"project\",\"projectId\":$project},\"serverId\":$id,\"expected\":$expected,\"desired\":$desired}"
+}
+
+priv fn resume_server_queue(mut s:ComposerServers,mut c:Connection) -> bool {
+    s.phase=.Idle
+    if s.pending.is_empty() {return true}
+    let project=s.pending[0].project
+    issue_server_read(mut s,mut c,.Reload,project)
+}
+
+pub fn ComposerServers.switch_server(mut s:ComposerServers,mut c:Connection,index:u64,revision:u64) -> bool {
+    if s.host!=c.host_id || s.epoch!=c.epoch || !s.loaded || revision!=s.revision || c.phase!=.Live ||
+        !c.permits("mcp-settings-command") || index>=s.rows.len() || s.pending.len()>=64 {return false}
+    let row=s.rows[index]
+    let enabled=!row.enabled
+    for prior in s.pending {
+        if prior.id==row.id && prior.project==row.project {enabled=!prior.enabled}
+    }
+    s.pending.push(ServerToggle {id:row.id.clone(),project:row.project,enabled})
+    if s.busy() || resume_server_queue(mut s,mut c) {return true}
+    s.pending.clear()
+    s.failed=true
+    false
+}
+
+priv fn take_server_reply(mut s:ComposerServers,mut c:Connection,data:str) -> bool fails {std.json.Bad,protocol.Rejection} {
+    if s.phase==.Reload {
+        if s.pending.is_empty() {return false}
+        let cmd=patch_server(s,s.pending[0],data)?
+        if !cmd.is_empty() {
+            s.token=c.request_json("mcp-settings-command",Command {body:move cmd})?
+            s.phase=.Writing
+            return true
+        }
+        let local=s.pending[0].project
+        if local {s.local=composer_server_rows(data,true)?} else {s.global=composer_server_rows(data,false)?}
+        let _=s.pending.try_remove(0)
+    } else if s.phase==.Writing {
+        // The command always returns the global inventory, even when
+        // the change affected a project. Verify that scope separately.
+        s.global=composer_server_rows(data,false)?
+        if s.pending.is_empty() {return false}
+        if s.pending[0].project {return issue_server_read(mut s,mut c,.ReadBack,true)}
+        let .Some(saved)=s.pending.try_remove(0) else {return false}
+        if !(s.global.any {server=>server.id==saved.id && server.enabled==saved.enabled}) {return false}
+    } else if s.phase==.ReadBack {
+        s.local=composer_server_rows(data,true)?
+        let .Some(saved)=s.pending.try_remove(0) else {return false}
+        if !(s.local.any {server=>server.id==saved.id && server.enabled==saved.enabled}) {return false}
+    } else if s.phase==.Global {
+        s.global=composer_server_rows(data,false)?
+        if s.project!="__lightcode_home__" {return issue_server_read(mut s,mut c,.Workspace,true)}
+        s.local.clear()
+    } else if s.phase==.Workspace {s.local=composer_server_rows(data,true)?}
+    else {return false}
+    publish_servers(mut s)
+    resume_server_queue(mut s,mut c)
+}
+
+pub fn ComposerServers.update(mut s:ComposerServers,mut c:Connection) {
+    if s.epoch!=c.epoch || s.host!=c.host_id {
+        s=ComposerServers {host:c.host_id.clone(),epoch:c.epoch,revision:s.revision+1}
+        return
+    }
+    if !c.permits("mcp-settings-read") && (s.token!=0 || s.loaded || s.sessions.len()>0) {
+        let _=c.retract(s.token)
+        s=ComposerServers {host:c.host_id.clone(),epoch:c.epoch,revision:s.revision+1}
+        return
+    }
+    if s.snapshot_revision!=c.revision && s.sessions.len()>0 {
+        // Once a different runtime has replaced a session, going back to
+        // the first agent must not resurrect its earlier server names.
+        let retired:Vec<str> = []
+        for row in c.workspace.threads {
+            if s.sessions.get_view(row.id) is .Some(saved) && saved.provider!=row.provider {
+                retired.push(row.id.clone())
+            }
+        }
+        for id in retired {let _=s.sessions.remove(id)}
+        s.snapshot_revision=c.revision
+    }
+    if s.token==0 {return}
+    let .Some(receipt)=c.receipt(s.token) else {return}
+    s.token=0
+    let ok:Option<bool> = if receipt.ok() {try take_server_reply(mut s,mut c,receipt.data)} else {.None}
+    if ok==.Some(true) {return}
+    s.failed=true
+    s.phase=.Idle
+    s.pending.clear()
+    s.loaded=false
+    s.rows.clear()
+    s.revision+=1
+}
+
+/// Resolve launch names from the authorized view. The supervisor still
+/// applies the actual settings. An open session never uses a fresh global
+/// list to infer the servers it was started with.
+pub fn ComposerServers.launch(s:ComposerServers,c:Connection,project:str,config:str) -> Vec<ComposerTool> {
+    let output:Vec<ComposerTool> = []
+    if !s.loaded || s.host!=c.host_id || s.epoch!=c.epoch || s.project!=project ||
+        !c.permits("mcp-settings-read") {return move output}
+    let overrides=std.json.Cursor.new(config).opt_field("mcpServerOverrides")??.None
+    for row in s.rows {
+        let enabled=if overrides is .Some(flags) {flags.bool_or(row.id,row.enabled)??false} else {row.enabled}
+        if !enabled {continue}
+        let key=std.text.ascii_lower_str(row.name.trim())
+        if key=="browser" || key=="crossagents" || key=="chrome" || key=="computer_use" || key=="poracode" {continue}
+        output.push(ComposerTool {id:row.id.clone(),name:row.name.clone(),project:row.project,enabled:true})
+    }
+    move output
+}
+
+pub fn ComposerServers.remember(mut s:ComposerServers,c:Connection,thread:str,provider:str,move items:Vec<ComposerTool>) {
+    if !thread.is_empty() && c.host_id==s.host && c.epoch==s.epoch && c.permits("mcp-settings-read") {
+        s.sessions.insert(thread.clone(),LaunchServers {provider:provider.clone(),items:move items})
+    }
+}
+
+pub fn ToolMenu.project_servers(mut menu:ToolMenu,s:ComposerServers,c:Connection) {
+    menu.servers.clear()
+    menu.servers_badge=""
+    menu.server_revision=s.revision
+    if c.host_id!=s.host || c.epoch!=s.epoch || !c.permits("mcp-settings-read") ||
+        (menu.owner && !menu.project_settings) {return}
+    if menu.active {
+        let .Some(snapshot)=s.sessions.get_view(menu.thread) else {return}
+        let same=c.workspace.threads.any {row=>row.id==menu.thread && row.provider==snapshot.provider}
+        if !same {return}
+        for item in snapshot.items {menu.servers.push(item.clone())}
+    } else if menu.project==s.project && s.loaded {
+        for row in s.rows {
+            if !menu.owner || row.enabled {menu.servers.push(row.clone())}
+        }
+    }
+    menu.servers_badge=option_count(menu.servers)
+}
+
+pub fn ToolMenu.change_server(menu:ToolMenu,mut s:ComposerServers,mut c:Connection,index:u64,revision:u64) -> bool {
+    if menu.active || menu.owner || menu.pane!=.Servers || menu.project!=s.project || revision!=menu.server_revision ||
+        index>=menu.servers.len() || index>=s.rows.len() || menu.servers[index].id!=s.rows[index].id ||
+        menu.servers[index].project!=s.rows[index].project {return false}
+    s.switch_server(mut c,index,revision)
+}

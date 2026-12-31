@@ -1,0 +1,65 @@
+namespace poraicons
+
+/// Version of the caller-owned memory API for C and Wasm.
+@export("poraicons_abi_version")
+pub fn abi_version() -> u32 {1u32}
+
+/// Resolve a UTF-8 path against a text catalog. Directory is 1 for a folder
+/// and 0 for a file. Return the required UTF-8 byte count, or zero on error.
+/// A short destination is untouched. No terminator or path bytes are copied.
+@export("poraicons_resolve")
+pub fn resolve_into(table:[u8],name:[u8],directory:u32,mut out:[u8]) -> u32 {
+    if directory>1 || name.len()==0 || name.len()>65536 || table.len()>CATALOG_MAX_BYTES {return 0}
+    let path=std.text.from_utf8_slice(name) ?? return 0
+    if path.contains("\0") {return 0}
+    let data=std.text.from_utf8_slice(table) ?? return 0
+    let .Ok(catalog)=try Catalog.parse(data) else {return 0}
+    let id=catalog.entry_icon(basename(path),directory==1)
+    if out.len()>=id.len() {
+        for i in 0..id.len() {out[i]=id.byte(i)}
+    }
+    id.len().to_u32()
+}
+
+/// Decode one pack for an entire list of entries. Each UTF-8 path is prefixed
+/// by F or D and terminated with NUL. The destination contains consecutive
+/// square, top-down RGBA8 cells in input order. All paths and bounds are
+/// validated before writing. Zero means invalid input. A short destination
+/// remains untouched and the return value gives the required byte count.
+@export("poraicons_raster")
+pub fn raster_into(pack:[u8],entries:[u8],side:u32,mut out:[u8]) -> u32 {
+    if side==0 || side>512 || entries.len()==0 || entries.len()>1048576 {return 0}
+    let list=std.text.from_utf8_slice(entries) ?? return 0
+    if !list.ends_with("\0") {return 0}
+    let .Ok(atlas)=try Atlas.parse(pack) else {return 0}
+    let grid=side.to_u64()
+    let dimension=std.num.max(grid,atlas.side)
+    let limit=std.num.min(16384u64,16777216u64/(dimension*dimension))
+    let ids:Vec<u64>=[]
+    let start=0u64
+    for i in 0..list.len() {
+        if list.byte(i)!=0 {continue}
+        if i<=start+1 || i-start>65537 || ids.len()>=limit {return 0}
+        let kind=list.byte(start)
+        if kind!='F' && kind!='D' {return 0}
+        ids.push(atlas.path(list[start+1..i],kind=='D'))
+        start=i+1
+    }
+    let bytes=ids.len()*grid*grid*4
+    if bytes<=out.len() {
+        let cursor=0u64
+        for id in ids {
+            for y in 0..grid {
+                for x in 0..grid {
+                    let rgba=atlas.sample(id,x,y,grid)
+                    out[cursor]=(rgba>>24u32).to_u8()
+                    out[cursor+1]=((rgba>>16u32)&255u32).to_u8()
+                    out[cursor+2]=((rgba>>8u32)&255u32).to_u8()
+                    out[cursor+3]=(rgba&255u32).to_u8()
+                    cursor+=4
+                }
+            }
+        }
+    }
+    bytes.to_u32()
+}

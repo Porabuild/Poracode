@@ -1,0 +1,87 @@
+namespace protocol
+
+@derive(std.Json)
+pub struct BrowserTab {
+    @std.Json(rename: "tabId") pub id: str
+    pub title: str
+    pub url: str
+    @std.Json(rename: "faviconUrl") pub icon: str = ""
+    pub loading: bool
+    @std.Json(rename: "canGoBack") pub back: bool
+    @std.Json(rename: "canGoForward") pub forward: bool
+}
+
+@derive(std.Json)
+pub struct BrowserState {
+    pub tabs: Vec<BrowserTab> = []
+    @std.Json(rename: "activeTabId") pub active: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct MirrorStatus {
+    pub status: str
+    @std.Json(rename: "tabId") pub tab: Option<str>
+    pub reason: str = ""
+}
+
+@derive(std.Json, Copy)
+pub struct BrowserMetadata {
+    @std.Json(rename: "deviceWidth") pub width: f64
+    @std.Json(rename: "deviceHeight") pub height: f64
+    @std.Json(rename: "pageScaleFactor") pub scale: f64
+    @std.Json(rename: "offsetTop") pub top: f64
+    @std.Json(rename: "scrollOffsetX") pub scroll_x: f64
+    @std.Json(rename: "scrollOffsetY") pub scroll_y: f64
+}
+
+@derive(std.Json)
+pub struct BrowserFrame {
+    @std.Json(rename: "tabId") pub tab: str
+    pub data: str
+    pub metadata: BrowserMetadata
+}
+
+@derive(std.Json, Copy, Eq)
+pub struct ViewportPoint { pub x: f64, pub y: f64 }
+
+@derive(std.Json, Copy)
+pub struct ImageBounds { pub left: f64, pub top: f64, pub width: f64, pub height: f64 }
+
+/// The host expects viewport CSS pixels. Scroll offsets, pinch zoom and
+/// display density do not shift this point into document coordinates.
+pub fn page_point(image: ImageBounds, width: f64, height: f64, point: ViewportPoint) -> Option<ViewportPoint> {
+    if !image.width.is_finite() || !image.height.is_finite() || !width.is_finite() || !height.is_finite() ||
+        image.width <= 0.0 || image.height <= 0.0 || width <= 0.0 || height <= 0.0 { return .None }
+    let ratio = std.f64.min(image.width / width, image.height / height)
+    let left = image.left + (image.width - width * ratio) * 0.5
+    let top = image.top + (image.height - height * ratio) * 0.5
+    let x = (point.x - left) / ratio
+    let y = (point.y - top) / ratio
+    if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 || x > width || y > height { return .None }
+    .Some(ViewportPoint { x, y })
+}
+
+pub enum BrowserUpdate {
+    State { data: BrowserState }
+    Frame { data: BrowserFrame }
+    Status { data: MirrorStatus }
+}
+
+pub fn Schema.browser_update(s: Schema, wire: str) -> BrowserUpdate fails { std.json.Bad, Rejection } {
+    let kind = required(std.json.Cursor.new(wire), "type")?
+    if kind != "browser-state" && kind != "browser-frame" && kind != "browser-mirror-status" { fail .Invalid }
+    let value = s.project("websocket.server.$kind", wire)?
+    let row = std.json.Cursor.new(value)
+    match kind {
+        "browser-state" => .State(row.field("state")?.decode<BrowserState>()?)
+        "browser-frame" => .Frame(row.decode<BrowserFrame>()?)
+        "browser-mirror-status" => .Status(row.field("status")?.decode<MirrorStatus>()?)
+        _ => fail .Invalid
+    }
+}
+
+pub fn Schema.browser_control(s: Schema, wire: str) -> str fails { std.json.Bad, Rejection } {
+    let kind = required(std.json.Cursor.new(wire), "type")?
+    if kind != "browser-watch" && kind != "browser-unwatch" && kind != "browser-input" { fail .Invalid }
+    s.project("websocket.client.$kind", wire)?
+}

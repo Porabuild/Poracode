@@ -1,0 +1,346 @@
+/// Size estimation and bounded projection for browser-persisted metadata.
+///
+/// Mirrors the renderer metadata-cache projection without touching browser
+/// storage, IndexedDB, or FFI: `metadata_ops_estimate_bytes` walks a value
+/// graph instead of serializing it, and `metadata_ops_project_bounded_cache_value`
+/// keeps a durable record under the per-record cap by dropping the oldest
+/// non-pinned threads while preserving projects, view, pane layouts, keep-alive
+/// ids, and saved group layouts. The cache stays a cache: a truncated
+/// projection is only ever a durable-cache value, never written back to a
+/// live snapshot or host authority.
+namespace protocol
+
+/// Per-record byte cap (8 MiB), matching the renderer cache.
+pub const METADATA_OPS_MAX_RECORD_BYTES: u64 = 8388608
+
+/// Aggregate durable cache cap across store names (32 MiB).
+pub const METADATA_OPS_MAX_TOTAL_BYTES: u64 = 33554432
+
+/// Durable record schema version. Records of any other version are preserved.
+pub const METADATA_OPS_RECORD_FORMAT_VERSION: u64 = 1
+
+@derive(Copy, Eq)
+pub enum MetadataOpsProjectionKind { Unchanged, Truncated, Oversized }
+
+/// Result of bounding one snapshot for the durable cache.
+pub struct MetadataOpsProjection {
+    pub kind: MetadataOpsProjectionKind = .Unchanged
+    pub value: std.json.Value = .Null
+    pub bytes: u64 = 0
+    pub dropped_thread_count: u64 = 0
+}
+
+/// Deterministic walk accounting plus an explicit-token memo table.
+///
+/// Blood JSON values are owned trees without JS object identity or WeakMap, so
+/// shared-subtree reuse is expressed with caller-stable nonzero node keys.
+/// `visits` counts walked nodes; a cache hit walks nothing.
+pub struct MetadataOpsSizeMeter {
+    pub visits: u64 = 0
+    priv memo: Map<u64, u64> = Map.new()
+}
+
+/// One field/item supplied to incremental measurement. `shared_key != 0`
+/// reuses the meter memo; with `by_key` the value is ignored on a hit and only
+/// the cached size is needed. `premeasured` supplies a child size already
+/// measured in this meter.
+pub struct MetadataOpsMeasurePart {
+    pub name: str = ""
+    pub shared_key: u64 = 0
+    pub by_key: bool = false
+    pub premeasured: bool = false
+    pub bytes: u64 = 0
+    pub value: std.json.Value = .Null
+}
+
+/// Measure a JSON value tree exactly as the renderer cache does, counting
+/// visited nodes and never invoking a serializer.
+pub fn metadata_ops_measure_bytes(mut meter: MetadataOpsSizeMeter, value: std.json.Value) -> u64 {
+    mops_measure_value(mut meter, value)
+}
+
+/// Measure a node identified by `key`. A repeat call with the same nonzero key
+/// returns the cached size without visiting the subtree again.
+pub fn metadata_ops_measure_shared(mut meter: MetadataOpsSizeMeter, key: u64, value: std.json.Value) -> u64 {
+    if key != 0 {
+        if meter.memo.get_view(key) is .Some(cached) { return cached }
+    }
+    let bytes = mops_measure_value(mut meter, value)
+    if key != 0 { let _ = meter.memo.insert(key, bytes) }
+    bytes
+}
+
+/// Measure an object from fields, reusing cached/shared children without
+/// walking them again.
+pub fn metadata_ops_measure_object(mut meter: MetadataOpsSizeMeter, parts: Vec<MetadataOpsMeasurePart>) -> u64 {
+    meter.visits += 1
+    let total = 16u64
+    for i in 0..parts.len() {
+        let part = parts[i]
+        total += 16 + utf16_len(part.name) * 2 + mops_measure_part(mut meter, part)
+    }
+    total
+}
+
+/// Measure a list from items, reusing cached/shared children without walking
+/// them again.
+pub fn metadata_ops_measure_list(mut meter: MetadataOpsSizeMeter, parts: Vec<MetadataOpsMeasurePart>) -> u64 {
+    meter.visits += 1
+    let total = 16u64
+    for i in 0..parts.len() {
+        total += mops_measure_part(mut meter, parts[i])
+    }
+    total
+}
+
+/// Content-size estimate for a JSON value using the renderer formula:
+/// strings 16 + 2 * UTF-16 units, numbers 8, booleans/null 4, containers 16
+/// plus entries (object keys cost 16 + 2 * UTF-16 units). No serialization.
+pub fn metadata_ops_estimate_bytes(value: std.json.Value) -> u64 {
+    let meter = MetadataOpsSizeMeter {}
+    mops_measure_value(mut meter, value)
+}
+
+/// Bound a snapshot to `max_bytes`: unchanged when it fits, otherwise keep the
+/// newest non-pinned threads that fit plus every pinned thread. A snapshot
+/// with no trimmable threads (or whose pinned threads alone exceed the cap)
+/// reports `Oversized` so callers keep it in memory only.
+pub fn metadata_ops_project_bounded_cache_value(value: std.json.Value, max_bytes: u64) -> MetadataOpsProjection {
+    let bytes = metadata_ops_estimate_bytes(value)
+    if bytes <= max_bytes {
+        return MetadataOpsProjection { kind: .Unchanged, value: value.clone(), bytes: bytes }
+    }
+    let trimmed = mops_trim_threads(value, max_bytes)
+    if trimmed is .None {
+        return MetadataOpsProjection { kind: .Oversized, value: .Null, bytes: bytes }
+    }
+    let .Some(result) = trimmed else { return MetadataOpsProjection { kind: .Oversized, value: .Null, bytes: bytes } }
+    let projected_bytes = metadata_ops_estimate_bytes(result.value)
+    if projected_bytes > max_bytes {
+        return MetadataOpsProjection { kind: .Oversized, value: .Null, bytes: bytes }
+    }
+    MetadataOpsProjection {
+        kind: .Truncated,
+        value: result.value,
+        bytes: projected_bytes,
+        dropped_thread_count: result.dropped_thread_count
+    }
+}
+
+priv struct MetadataOpsTrimmedCacheValue {
+    value: std.json.Value
+    dropped_thread_count: u64
+}
+
+priv fn mops_measure_part(mut meter: MetadataOpsSizeMeter, part: MetadataOpsMeasurePart) -> u64 {
+    if part.premeasured { return part.bytes }
+    if part.shared_key != 0 {
+        if meter.memo.get_view(part.shared_key) is .Some(cached) { return cached }
+        if part.by_key { return 0 }
+        let bytes = mops_measure_value(mut meter, part.value)
+        let _ = meter.memo.insert(part.shared_key, bytes)
+        return bytes
+    }
+    mops_measure_value(mut meter, part.value)
+}
+
+priv fn mops_measure_value(mut meter: MetadataOpsSizeMeter, value: std.json.Value) -> u64 {
+    meter.visits += 1
+    match value {
+        .Null => 4
+        .Bool(_) => 4
+        .Number(_) => 8
+        .Str(text) => 16 + utf16_len(text) * 2
+        .List(items) => {
+            let total = 16u64
+            for i in 0..items.len() {
+                total += mops_measure_value(mut meter, items[i])
+            }
+            total
+        }
+        .Object { keys, values } => {
+            let total = 16u64
+            for i in 0..keys.len() {
+                total += 16 + utf16_len(keys[i]) * 2 + mops_measure_value(mut meter, values[i])
+            }
+            total
+        }
+    }
+}
+
+priv fn mops_get_field(value: std.json.Value, name: str) -> Option<std.json.Value> {
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == name { return .Some(values[i].clone()) }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv fn mops_replace_field(value: std.json.Value, name: str, replacement: std.json.Value) -> Option<std.json.Value> {
+    match value {
+        .Object { keys, values } => {
+            let next_keys = std.buf.new<str>()
+            let next_values = std.buf.new<std.json.Value>()
+            let found = false
+            for i in 0..keys.len() {
+                std.buf.push(mut next_keys, keys[i].clone())
+                if keys[i] == name {
+                    std.buf.push(mut next_values, replacement.clone())
+                    found = true
+                } else {
+                    std.buf.push(mut next_values, values[i].clone())
+                }
+            }
+            if !found { return .None }
+            .Some(.Object { keys: move next_keys, values: move next_values })
+        }
+        _ => .None
+    }
+}
+
+priv fn mops_push_unique(mut values: Vec<str>, value: str) {
+    if !values.contains(value) { values.push(value.clone()) }
+}
+
+priv fn mops_add_string_values(mut pinned: Vec<str>, value: std.json.Value) {
+    match value {
+        .List(items) => {
+            for i in 0..items.len() {
+                let item = items[i].clone()
+                if item.as_str() is .Some(text) { mops_push_unique(mut pinned, text) }
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn mops_collect_layout_panes(layout: std.json.Value, mut pinned: Vec<str>) {
+    let kind = mops_get_field(layout, "kind")
+    if kind is .None { return }
+    let .Some(kind_value) = kind else { return }
+    let kind_text = if kind_value.as_str() is .Some(text) { text } else { return }
+    if kind_text == "leaf" {
+        if mops_get_field(layout, "paneId") is .Some(pane) {
+            if pane.as_str() is .Some(id) { mops_push_unique(mut pinned, id) }
+        }
+        return
+    }
+    if kind_text != "split" { return }
+    if mops_get_field(layout, "children") is .Some(children) {
+        match children {
+            .List(items) => {
+                for i in 0..items.len() {
+                    mops_collect_layout_panes(items[i].clone(), mut pinned)
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn mops_pinned_thread_ids(state: std.json.Value) -> Vec<str> {
+    let pinned: Vec<str> = []
+    if mops_get_field(state, "view") is .Some(view) {
+        let is_thread_view = if mops_get_field(view, "kind") is .Some(kind) {
+            if kind.as_str() is .Some(text) { text == "thread" } else { false }
+        } else { false }
+        if is_thread_view {
+            if mops_get_field(view, "panes") is .Some(panes) { mops_add_string_values(mut pinned, panes) }
+            if mops_get_field(view, "paneLayout") is .Some(layout) { mops_collect_layout_panes(layout, mut pinned) }
+        }
+    }
+    if mops_get_field(state, "keepAlivePaneIds") is .Some(ids) { mops_add_string_values(mut pinned, ids) }
+    if mops_get_field(state, "groupLayouts") is .Some(groups) {
+        match groups {
+            .Object { keys, values } => {
+                for i in 0..keys.len() {
+                    let layout = values[i].clone()
+                    if mops_get_field(layout, "panes") is .Some(panes) { mops_add_string_values(mut pinned, panes) }
+                    if mops_get_field(layout, "paneLayout") is .Some(nested) { mops_collect_layout_panes(nested, mut pinned) }
+                }
+            }
+            _ => ()
+        }
+    }
+    move pinned
+}
+
+priv fn mops_thread_id(thread: std.json.Value) -> Option<str> {
+    if mops_get_field(thread, "id") is .Some(id) {
+        if id.as_str() is .Some(text) { return .Some(text) }
+    }
+    .None
+}
+
+/// Keeps the newest threads that fit the remaining budget plus every pinned
+/// thread, preserving order and dropping from the first overflow onward.
+priv fn mops_trim_threads(value: std.json.Value, max_bytes: u64) -> Option<MetadataOpsTrimmedCacheValue> {
+    let state = match mops_get_field(value, "state") {
+        .Some(found) => found
+        .None => return .None
+    }
+    if !state.is_object() { return .None }
+    let threads = match mops_get_field(state, "threads") {
+        .Some(found) => found
+        .None => return .None
+    }
+    let thread_items = match threads {
+        .List(items) => items
+        _ => return .None
+    }
+    if thread_items.len() == 0 { return .None }
+    let pinned = mops_pinned_thread_ids(state)
+    let empty_items = std.buf.new<std.json.Value>()
+    let empty_state = mops_replace_field(state, "threads", .List { items: move empty_items })
+    if empty_state is .None { return .None }
+    let .Some(shell_state) = empty_state else { return .None }
+    let shell = mops_replace_field(value, "state", shell_state)
+    if shell is .None { return .None }
+    let .Some(shell_value) = shell else { return .None }
+    let shell_bytes = metadata_ops_estimate_bytes(shell_value)
+
+    let pinned_bytes = 0u64
+    for i in 0..thread_items.len() {
+        let thread = thread_items[i].clone()
+        if mops_thread_id(thread) is .Some(id) && pinned.contains(id) {
+            pinned_bytes = pinned_bytes.saturating_add(metadata_ops_estimate_bytes(thread))
+        }
+    }
+    let fixed = shell_bytes.saturating_add(pinned_bytes)
+    let budget = if fixed > max_bytes { 0u64 } else { max_bytes - fixed }
+    let kept = std.buf.new<std.json.Value>()
+    let dropped = 0u64
+    let dropping = false
+    for i in 0..thread_items.len() {
+        let thread = thread_items[i].clone()
+        let pinned_thread = if mops_thread_id(thread) is .Some(id) { pinned.contains(id) } else { false }
+        if pinned_thread {
+            std.buf.push(mut kept, move thread)
+            continue
+        }
+        if dropping {
+            dropped += 1
+            continue
+        }
+        let thread_bytes = metadata_ops_estimate_bytes(thread)
+        if thread_bytes <= budget {
+            budget -= thread_bytes
+            std.buf.push(mut kept, move thread)
+        } else {
+            dropping = true
+            dropped += 1
+        }
+    }
+    if dropped == 0 { return .None }
+    let next_state = mops_replace_field(state, "threads", .List { items: move kept })
+    if next_state is .None { return .None }
+    let .Some(with_threads) = next_state else { return .None }
+    let next = mops_replace_field(value, "state", with_threads)
+    if next is .None { return .None }
+    let .Some(result_value) = next else { return .None }
+    .Some(MetadataOpsTrimmedCacheValue { value: result_value, dropped_thread_count: dropped })
+}

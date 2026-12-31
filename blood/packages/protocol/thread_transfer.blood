@@ -1,0 +1,484 @@
+// Portable wire model for owner-mediated thread transfers between paired
+// hosts. Both hosts remain the only writers of their own data; this module
+// only validates, builds and decodes the v3 thread transfer contract.
+namespace protocol
+
+pub const THREAD_TRANSFER_VERSION: u64 = 1
+pub const THREAD_TRANSFER_CHUNK_MAX_BYTES: u64 = 4194304
+pub const THREAD_TRANSFER_PACKAGE_MAX_BYTES: u64 = 536870912
+pub const THREAD_TRANSFER_HAVES_MAX: u64 = 256
+pub const THREAD_TRANSFER_REPO_IDENTITIES_MAX: u64 = 16
+pub const THREAD_TRANSFER_PLAN_PROJECTS_MAX: u64 = 500
+pub const THREAD_TRANSFER_CHUNK_BASE64_MAX: u64 = 5592408
+pub const THREAD_TRANSFER_MAX_AGENTS: u64 = 2048
+
+pub struct ThreadTransferCapability {
+    pub versions: Vec<u64> = []
+    pub carries_crew: bool = false
+}
+
+pub struct ThreadTransferSourceGit {
+    pub branch: str = ""
+    pub head: str = ""
+    pub changed_files: u64 = 0
+    pub repo_identities: Vec<str> = []
+}
+
+pub struct ThreadTransferSource {
+    pub thread_id: str = ""
+    pub title: str = ""
+    pub agent_kind: str = ""
+    pub presentation_mode: str = ""
+    pub blocker: str = ""
+    pub has_git: bool = false
+    pub git: ThreadTransferSourceGit = ThreadTransferSourceGit {}
+}
+
+pub struct ThreadTransferPlanProject {
+    pub project_id: str = ""
+    pub name: str = ""
+    pub matched: bool = false
+    pub git: bool = false
+}
+
+pub struct ThreadTransferPlan {
+    pub projects: Vec<ThreadTransferPlanProject> = []
+    pub selected_project_id: str = ""
+    pub haves: Vec<str> = []
+}
+
+pub struct ThreadTransferExportGit {
+    pub branch: str = ""
+    pub head: str = ""
+    pub changed_files: u64 = 0
+    pub basis_count: u64 = 0
+    pub bundle_bytes: u64 = 0
+}
+
+pub struct ThreadTransferExport {
+    pub transfer_id: str = ""
+    pub byte_length: u64 = 0
+    pub sha256: str = ""
+    pub item_count: u64 = 0
+    pub turn_count: u64 = 0
+    pub attachment_count: u64 = 0
+    pub has_git: bool = false
+    pub git: ThreadTransferExportGit = ThreadTransferExportGit {}
+}
+
+pub struct ThreadTransferRead {
+    pub offset: u64 = 0
+    pub data: str = ""
+}
+
+pub struct ThreadTransferCommit {
+    pub thread_id: str = ""
+    pub project_id: str = ""
+    pub thread_raw: str = ""
+    pub branch: str = ""
+    pub branch_renamed: bool = false
+    pub replayed: bool = false
+}
+
+pub struct ThreadTransferAgent {
+    pub kind: str = ""
+    pub label: str = ""
+    pub raw: str = ""
+    pub capabilities: str = ""
+    pub installed: bool = false
+    pub auth_state: str = ""
+    pub gui_auth_state: str = ""
+}
+
+pub struct ThreadTransferAgentSlim {
+    pub kind: str = ""
+    pub label: str = ""
+    pub capabilities: str = ""
+}
+
+pub struct ThreadTransferLineage {
+    pub thread_id: str = ""
+    pub project_id: str = ""
+    pub worktree_branch: str = ""
+    pub thread_raw: str = ""
+    pub has_fork: bool = false
+    pub fork_thread_id: str = ""
+    pub has_transfer: bool = false
+    pub transfer_id: str = ""
+    pub source_host_id: str = ""
+}
+
+pub struct ThreadTransferFastCapability {
+    pub supported: bool = false
+    pub available: bool = false
+    pub reason: str = ""
+}
+
+/// Transfer ids are bounded, client-minted staging names.
+pub fn thread_transfer_valid_id(value: str) -> bool {
+    if value.len() < 8 || value.len() > 64 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        let alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+        if i == 0 && !alpha { return false }
+        if !alpha && c != 45 { return false }
+    }
+    true
+}
+
+/// A package digest is exactly 64 lowercase hexadecimal digits.
+pub fn thread_transfer_valid_sha256(value: str) -> bool {
+    if value.len() != 64 { return false }
+    for i in 0..64 {
+        if !thread_transfer_hex_lower(value.byte(i)) { return false }
+    }
+    true
+}
+
+/// Git object ids are 40 or 64 lowercase hexadecimal digits.
+pub fn thread_transfer_valid_commit(value: str) -> bool {
+    if value.len() != 40 && value.len() != 64 { return false }
+    for i in 0..value.len() {
+        if !thread_transfer_hex_lower(value.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn thread_transfer_hex_lower(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+}
+
+/// Host-side identifier fields are non-empty strings on the wire.
+pub fn thread_transfer_valid_text(value: str) -> bool {
+    !value.is_empty()
+}
+
+pub fn thread_transfer_capability_supports(capability: ThreadTransferCapability) -> bool {
+    capability.versions.contains(THREAD_TRANSFER_VERSION)
+}
+
+priv fn thread_transfer_parse_capability(caps_json: str) -> ThreadTransferCapability
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(caps_json)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let .Some(entry) = root.opt_field("threadTransfer")? else { return ThreadTransferCapability {} }
+    if !(entry.kind()? is .Object) { return ThreadTransferCapability {} }
+    let versions: Vec<u64> = []
+    let versions_opt = entry.opt_field("versions")?
+    if versions_opt is .Some(_) {
+        let .Some(list) = entry.opt_field("versions")? else { fail .Invalid }
+        if !(list.kind()? is .Array) { fail .Invalid }
+        while list.next_elem()? is .Some(item) {
+            let version = item.as_u64()?
+            if !versions.contains(version) { versions.push(version) }
+            if versions.len() > 128 { fail .Limit }
+        }
+    }
+    let carries_crew = entry.bool_or("carriesCrew", false)?
+    ThreadTransferCapability { versions: move versions, carries_crew }
+}
+
+/// Read the thread transfer capability declaration from a host capabilities
+/// object. A missing or malformed declaration fails closed to version 0.
+pub fn thread_transfer_capability_from_capabilities(caps_json: str) -> ThreadTransferCapability {
+    let parsed: Option<ThreadTransferCapability> = try thread_transfer_parse_capability(caps_json)
+    parsed ?? ThreadTransferCapability {}
+}
+
+/// Read the thread transfer capability declaration from a host environment
+/// descriptor (the JSON returned by the public environment route).
+pub fn thread_transfer_capability_from_environment(environment_json: str) -> ThreadTransferCapability {
+    let caps = protocol.field_json(std.json.Cursor.new(environment_json), "capabilities") ?? ""
+    if caps.is_empty() { return ThreadTransferCapability {} }
+    thread_transfer_capability_from_capabilities(caps)
+}
+
+/// Build a source `describe` command body.
+pub fn thread_transfer_command_describe(thread_id: str) -> Option<str> {
+    if !thread_transfer_valid_text(thread_id) { return .None }
+    .Some("{\"kind\":\"describe\",\"threadId\":${std.json.encode(thread_id)}}")
+}
+
+/// Build a target `plan` command body. An empty project id omits the hint.
+pub fn thread_transfer_command_plan(project_id: str, repo_identities: Vec<str>) -> Option<str> {
+    if repo_identities.len() > THREAD_TRANSFER_REPO_IDENTITIES_MAX { return .None }
+    let out = "{\"kind\":\"plan\""
+    if !project_id.is_empty() {
+        out.push(",\"projectId\":${std.json.encode(project_id)}")
+    }
+    out.push(",\"repoIdentities\":[")
+    for i in 0..repo_identities.len() {
+        let identity = repo_identities[i]
+        if identity.is_empty() || identity.len() > 512 { return .None }
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(identity))
+    }
+    out.push("]}")
+    .Some(move out)
+}
+
+/// Build a source `export` command body.
+pub fn thread_transfer_command_export(transfer_id: str, thread_id: str, haves: Vec<str>) -> Option<str> {
+    if !thread_transfer_valid_id(transfer_id) || !thread_transfer_valid_text(thread_id) ||
+        haves.len() > THREAD_TRANSFER_HAVES_MAX { return .None }
+    let out = "{\"kind\":\"export\",\"transferId\":${std.json.encode(transfer_id)},\"threadId\":${std.json.encode(thread_id)},\"haves\":["
+    for i in 0..haves.len() {
+        let have = haves[i]
+        if !thread_transfer_valid_commit(have) { return .None }
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(have))
+    }
+    out.push("]}")
+    .Some(move out)
+}
+
+/// Build a source `read` command body for one bounded byte range.
+pub fn thread_transfer_command_read(transfer_id: str, offset: u64, length: u64) -> Option<str> {
+    if !thread_transfer_valid_id(transfer_id) || length == 0 ||
+        length > THREAD_TRANSFER_CHUNK_MAX_BYTES { return .None }
+    .Some("{\"kind\":\"read\",\"transferId\":${std.json.encode(transfer_id)},\"offset\":$offset,\"length\":$length}")
+}
+
+/// Build a source `release` command body.
+pub fn thread_transfer_command_release(transfer_id: str) -> Option<str> {
+    if !thread_transfer_valid_id(transfer_id) { return .None }
+    .Some("{\"kind\":\"release\",\"transferId\":${std.json.encode(transfer_id)}}")
+}
+
+/// Build a target `abort` command body.
+pub fn thread_transfer_command_abort(transfer_id: str) -> Option<str> {
+    if !thread_transfer_valid_id(transfer_id) { return .None }
+    .Some("{\"kind\":\"abort\",\"transferId\":${std.json.encode(transfer_id)}}")
+}
+
+/// Build a target `commit` command body. Host-bound configuration fields are
+/// stripped so they cannot travel to a different machine.
+pub fn thread_transfer_command_commit(
+    transfer_id: str,
+    thread_id: str,
+    project_id: str,
+    byte_length: u64,
+    sha256: str,
+    agent_kind: str,
+    agent_config: str,
+) -> Option<str> {
+    if !thread_transfer_valid_id(transfer_id) || !thread_transfer_valid_text(thread_id) ||
+        !thread_transfer_valid_text(project_id) || byte_length == 0 ||
+        byte_length > THREAD_TRANSFER_PACKAGE_MAX_BYTES || !thread_transfer_valid_sha256(sha256) {
+        return .None
+    }
+    let out = "{\"kind\":\"commit\",\"transferId\":${std.json.encode(transfer_id)},\"threadId\":${std.json.encode(thread_id)},\"projectId\":${std.json.encode(project_id)},\"byteLength\":$byte_length,\"sha256\":${std.json.encode(sha256)}"
+    if !agent_kind.is_empty() || !agent_config.is_empty() {
+        if agent_kind.is_empty() || agent_config.is_empty() { return .None }
+        let config = thread_transfer_portable_config(agent_config) ?? return .None
+        let config_row = std.json.Cursor.new(config)
+        let .Some(model) = config_row.opt_field("model") ?? .None else { return .None }
+        if !((model.kind() ?? .Null) is .Str) { return .None }
+        out.push(",\"agent\":{\"kind\":${std.json.encode(agent_kind)},\"config\":$config}")
+    }
+    out.push("}")
+    .Some(move out)
+}
+
+/// Build the raw upload request path and query for one chunk.
+pub fn thread_transfer_upload_path(transfer_id: str, offset: u64, total: u64, sha256: str) -> Option<str> {
+    if !thread_transfer_valid_id(transfer_id) || total == 0 ||
+        total > THREAD_TRANSFER_PACKAGE_MAX_BYTES || offset >= total ||
+        !thread_transfer_valid_sha256(sha256) { return .None }
+    .Some("/api/thread-transfers/${encode_param(transfer_id)}/package?offset=$offset&total=$total&sha256=$sha256")
+}
+
+/// Exact GET route for the target roster preview (`windows` only).
+pub fn thread_transfer_agents_path() -> str { "/api/agent-statuses?slashCommands=0" }
+
+/// Exact POST route for stopping the source run before a transfer.
+pub fn thread_transfer_interrupt_path(thread_id: str) -> Option<str> {
+    if !thread_transfer_valid_text(thread_id) { return .None }
+    .Some("/api/threads/${encode_param(thread_id)}/interrupt")
+}
+
+/// Exact bounded GET route used to confirm a saved transfer without
+/// repackaging or uploading anything again.
+pub fn thread_transfer_history_path(thread_id: str) -> Option<str> {
+    if !thread_transfer_valid_text(thread_id) { return .None }
+    .Some("/api/threads/${encode_param(thread_id)}/history?runtimePage=1&targetTimelineEntryCount=1&omitScrollback=1&notices=v1")
+}
+
+priv fn thread_transfer_parse_portable_config(config_json: str) -> str
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(config_json)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let out = "{"
+    let fields = std.json.Cursor.new(config_json)
+    while fields.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if key == "executionEnvironment" || key == "importedFrom" ||
+            key == "selectionBinding" { continue }
+        let raw_bytes = field.value.raw()?
+        let raw_value = std.text.from_utf8_slice(raw_bytes) ?? ""
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(key))
+        out.push(":")
+        out.push(raw_value)
+        if out.len() > 16777216 { fail .Limit }
+    }
+    out.push("}")
+    move out
+}
+
+/// Strip host-local thread configuration fields before a config can travel.
+/// All portable fields, including crew bindings, stay verbatim.
+pub fn thread_transfer_portable_config(config_json: str) -> Option<str> {
+    let built: Option<str> = try thread_transfer_parse_portable_config(config_json)
+    built
+}
+
+priv fn thread_transfer_priv_hex_value(c: u8) -> u8 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    let lower = std.text.ascii_lower(c)
+    if lower >= 97 && lower <= 102 { return lower - 87 }
+    255u8
+}
+
+priv fn thread_transfer_priv_percent_decode(value: str) -> Option<str> {
+    let buf = std.bytes.Bytes.with_capacity(value.len())
+    let i = 0u64
+    while i < value.len() {
+        let c = value.byte(i)
+        if c == 37 {
+            if i + 2 >= value.len() { return .None }
+            let hi = thread_transfer_priv_hex_value(value.byte(i + 1))
+            let lo = thread_transfer_priv_hex_value(value.byte(i + 2))
+            if hi == 255 || lo == 255 { return .None }
+            buf.push_byte(hi * 16 + lo)
+            i += 3
+        } else {
+            buf.push_byte(c)
+            i += 1
+        }
+    }
+    let decoded = buf.to_str() catch { std.Malformed { .. } => return .None }
+    .Some(move decoded)
+}
+
+priv fn thread_transfer_priv_authority(value: str) -> Option<str> {
+    if value.is_empty() { return .None }
+    let end = if value.starts_with("[") {
+        (value.find("]") ?? return .None) + 1
+    } else {
+        value.find(":") ?? value.len()
+    }
+    if end == 0 || end > value.len() { return .None }
+    let stem = value[0..end].clone()
+    if stem.is_empty() { return .None }
+    .Some(std.text.ascii_lower_str(stem))
+}
+
+priv fn thread_transfer_priv_valid_segments(parts: Vec<str>) -> bool {
+    if parts.len() < 2 { return false }
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." { return false }
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if c < 32 || c == 127 || c == 92 || c == 47 { return false }
+        }
+    }
+    true
+}
+
+priv fn thread_transfer_priv_split_path(raw: str) -> Option<Vec<str>> {
+    let without_git = if raw.ends_with(".git") {
+        raw[0..raw.len() - 4].clone()
+    } else { raw.clone() }
+    let out: Vec<str> = []
+    for piece in without_git.split("/") {
+        let decoded = thread_transfer_priv_percent_decode(piece) ?? return .None
+        out.push(move decoded)
+    }
+    while out.len() > 0 && out[0].is_empty() { let _ = out.try_remove(0) }
+    while out.len() > 0 && out[out.len() - 1].is_empty() { let _ = out.try_remove(out.len() - 1) }
+    .Some(move out)
+}
+
+priv fn thread_transfer_priv_repo_tail(host: str, parts: Vec<str>) -> Option<str> {
+    if host == "ssh.dev.azure.com" && parts.len() == 4 && parts[0] == "v3" {
+        let combined = "dev.azure.com/${encode_param(parts[1])}/${parts[2]}/${parts[3]}"
+        return .Some(std.text.ascii_lower_str(combined))
+    }
+    if host == "dev.azure.com" && parts.len() == 4 && parts[2] == "_git" {
+        let combined = "dev.azure.com/${parts[0]}/${parts[1]}/${parts[3]}"
+        return .Some(std.text.ascii_lower_str(combined))
+    }
+    if host.ends_with(".visualstudio.com") && parts.contains("_git") {
+        let idx = parts.find_index { part => part == "_git" }
+        let .Some(index) = idx else { return .None }
+        if index == 0 || index + 1 >= parts.len() { return .None }
+        let combined = "$host/${parts[index - 1]}/${parts[index + 1]}"
+        return .Some(std.text.ascii_lower_str(combined))
+    }
+    if !thread_transfer_priv_valid_segments(parts) { return .None }
+    let out = host.clone()
+    for part in parts { out.push("/"); out.push(part) }
+    .Some(std.text.ascii_lower_str(out))
+}
+
+/// Lowercase host/owner/repo identity of a remote URL with credentials,
+/// query strings, fragments and `.git` suffixes removed. Ambiguous or
+/// non-HTTP(S)/SSH inputs yield None.
+pub fn thread_transfer_repo_identity(url: str) -> Option<str> {
+    let raw = protocol.trim_js(url)
+    if raw.is_empty() || raw.len() > 2048 { return .None }
+    if raw.contains("://") {
+        let sep = raw.find("://") ?? 0
+        let scheme = std.text.ascii_lower_str(raw[0..sep].clone())
+        if scheme != "https" && scheme != "http" && scheme != "ssh" { return .None }
+        let rest = raw[sep + 3..raw.len()].clone()
+        let hash = rest.find("#") ?? rest.len()
+        let before_hash = rest[0..hash].clone()
+        let query = before_hash.find("?") ?? before_hash.len()
+        let address = before_hash[0..query].clone()
+        let slash = address.find("/") ?? address.len()
+        let authority = address[0..slash].clone()
+        let at = authority.rfind("@") ?? authority.len()
+        let host_port = if at < authority.len() {
+            authority[at + 1..authority.len()].clone()
+        } else { authority.clone() }
+        let host = if scheme == "ssh" {
+            thread_transfer_priv_authority(host_port) ?? return .None
+        } else {
+            if host_port.is_empty() || host_port.contains("@") { return .None }
+            std.text.ascii_lower_str(host_port)
+        }
+        if host.is_empty() { return .None }
+        let path_raw = if slash < address.len() { address[slash..address.len()].clone() } else { "" }
+        let parts = thread_transfer_priv_split_path(path_raw) ?? return .None
+        return thread_transfer_priv_repo_tail(host, parts)
+    }
+    let colon = raw.find(":") ?? return .None
+    let left = raw[0..colon].clone()
+    let right = raw[colon + 1..raw.len()].clone()
+    if left.is_empty() || right.is_empty() || left.contains("/") { return .None }
+    let at = left.find("@") ?? left.len()
+    let host = if at < left.len() { left[at + 1..left.len()].clone() } else { left.clone() }
+    if host.is_empty() || host.contains("/") || host.contains(":") { return .None }
+    let parts = thread_transfer_priv_split_path(right) ?? return .None
+    thread_transfer_priv_repo_tail(std.text.ascii_lower_str(host), parts)
+}
+
+/// Safe bounded error text: control characters are neutralized and long
+/// messages are truncated on a character boundary. Production never echoes
+/// raw response bodies.
+pub fn thread_transfer_safe_reason(code: str, message: str) -> str {
+    let text = protocol.trim_js(message)
+    let source = if text.is_empty() { protocol.trim_js(code) } else { text.clone() }
+    if source.is_empty() { return "The transfer failed." }
+    let clean = std.bytes.Bytes.with_capacity(source.len())
+    for i in 0..source.len() {
+        let c = source.byte(i)
+        if c < 32 || c == 127 { clean.push_byte(32) } else { clean.push_byte(c) }
+    }
+    let normalized = clean.to_str() ?? "The transfer failed."
+    if normalized.len() <= 512 { return move normalized }
+    let end = normalized.floor_char_boundary(512)
+    normalized[0..end].clone()
+}

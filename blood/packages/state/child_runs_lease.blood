@@ -1,0 +1,145 @@
+namespace state
+
+priv struct ChildRunReleaseOutcome {
+    requested: bool = false
+    skipped: bool = false
+    pending: bool = false
+    state: str = "none"
+}
+
+/// Send the unsubscribe procedure for the viewer's exact identity. Legacy
+/// (unleased) releases are skipped when another mounted viewer owns the
+/// target slot; scoped leases always release their own viewer id. When the
+/// transport is not callable the release stays pending for a later refresh.
+priv fn child_run_viewer_try_release(
+    mut v: ChildRunViewers,
+    index: u64,
+    mut conn: Connection,
+) -> ChildRunReleaseOutcome {
+    let viewer = v.viewers[index].clone()
+    if viewer.release_state == "done" || viewer.release_state == "sent" || viewer.release_state == "skipped" {
+        return ChildRunReleaseOutcome { state: viewer.release_state }
+    }
+    if !viewer.scoped_lease && child_run_viewers_has_newer(v, index) {
+        v.viewers[index].release_state = "skipped"
+        return ChildRunReleaseOutcome { skipped: true, state: "skipped" }
+    }
+    let payload: Option<str> = try protocol.child_run_unsubscribe_payload(
+        viewer.thread_id, viewer.parent_item_id, viewer.viewer_id)
+    let .Some(body) = payload else {
+        v.viewers[index].release_state = "pending"
+        return ChildRunReleaseOutcome { pending: true, state: "pending" }
+    }
+    let token: Option<u64> = try conn.call(protocol.CHILD_RUN_UNSUBSCRIBE_PROCEDURE, body)
+    let .Some(issued) = token else {
+        v.viewers[index].release_state = "pending"
+        return ChildRunReleaseOutcome { pending: true, state: "pending" }
+    }
+    v.viewers[index].release_state = "sent"
+    v.viewers[index].release_token = issued
+    v.viewers[index].release_epoch = conn.epoch
+    v.viewers[index].release_host = conn.host_id.clone()
+    v.viewers[index].unsubscribe_count += 1
+    ChildRunReleaseOutcome { requested: true, state: "sent" }
+}
+
+priv fn child_run_viewer_schedule_retry(mut v: ChildRunViewers, index: u64, now_ms: u64) {
+    let delay = v.viewers[index].retry_delay_ms
+    v.viewers[index].retry_at_ms = .Some(now_ms + delay)
+    v.viewers[index].renew_at_ms = .None
+    if delay > CHILD_RUN_MAX_RETRY_MS / 2 {
+        v.viewers[index].retry_delay_ms = CHILD_RUN_MAX_RETRY_MS
+    } else {
+        v.viewers[index].retry_delay_ms = delay * 2
+    }
+}
+
+/// Start one subscribe attempt if no attempt is in flight. The first attempt
+/// runs even for a completed parent (one-shot legacy history); after it
+/// settles, a completed parent never retries or renews.
+pub fn ChildRunViewers.attempt(
+    mut v: ChildRunViewers,
+    handle: u64,
+    mut conn: Connection,
+    now_ms: u64,
+    parent_active: bool,
+) -> ChildRunViewerReport {
+    let .Some(index) = child_run_viewers_index(v, handle) else { return ChildRunViewerReport {} }
+    if !child_run_admit(mut v,index,conn) {
+        return ChildRunViewerReport {stopped:true,failed:true,release_skipped:true,error:"connection-changed"}
+    }
+    if v.viewers[index].closed || v.viewers[index].stopped || v.viewers[index].in_flight {
+        return child_run_viewer_empty(v.viewers[index].clone())
+    }
+    if v.viewers[index].initial_settled && !parent_active {
+        v.viewers[index].stopped = true
+        let current = v.viewers[index].clone()
+        child_run_viewer_clear_deadlines(mut current)
+        v.viewers[index] = move current
+        let report = ChildRunViewerReport { stopped: true }
+        if v.viewers[index].scoped_lease {
+            let outcome = child_run_viewer_try_release(mut v, index, mut conn)
+            report.release_requested = outcome.requested
+            report.release_skipped = outcome.skipped
+        }
+        return child_run_viewer_fill(v.viewers[index].clone(), move report)
+    }
+    v.viewers[index].retry_at_ms = .None
+    v.viewers[index].renew_at_ms = .None
+    let thread_id = v.viewers[index].thread_id.clone()
+    let parent_item_id = v.viewers[index].parent_item_id.clone()
+    let viewer_id = v.viewers[index].viewer_id.clone()
+    let payload: Option<str> = try protocol.child_run_subscribe_payload(thread_id, parent_item_id, viewer_id)
+    let .Some(body) = payload else {
+        return child_run_viewer_attempt_failed(mut v, index, mut conn, now_ms, parent_active, "invalid-payload")
+    }
+    let token: Option<u64> = try conn.call(protocol.CHILD_RUN_SUBSCRIBE_PROCEDURE, body)
+    let .Some(issued) = token else {
+        return child_run_viewer_attempt_failed(mut v, index, mut conn, now_ms, parent_active, "unavailable")
+    }
+    if v.viewers[index].scoped_lease && v.viewers[index].initial_settled {
+        v.viewers[index].renewals += 1
+    }
+    v.viewers[index].subscribe_count += 1
+    v.viewers[index].in_flight = true
+    v.viewers[index].token = issued
+    v.viewers[index].call_epoch = conn.epoch
+    v.viewers[index].call_host = conn.host_id.clone()
+    let report = ChildRunViewerReport { token: issued, pending: true, lease_ms: v.viewers[index].lease_ms }
+    child_run_viewer_fill(v.viewers[index].clone(), move report)
+}
+
+priv fn child_run_viewer_attempt_failed(
+    mut v: ChildRunViewers,
+    index: u64,
+    mut conn: Connection,
+    now_ms: u64,
+    parent_active: bool,
+    message: str,
+) -> ChildRunViewerReport {
+    v.viewers[index].last_error = message.clone()
+    let report = ChildRunViewerReport { failed: true, error: message.clone() }
+    if !v.viewers[index].closed && !v.viewers[index].initial_settled {
+        v.viewers[index].initial_settled = true
+        v.viewers[index].history_ready = true
+        report.history_ready = true
+    }
+    if v.viewers[index].closed || v.viewers[index].stopped {
+        let outcome = child_run_viewer_try_release(mut v, index, mut conn)
+        report.release_requested = outcome.requested
+        report.release_skipped = outcome.skipped
+        return child_run_viewer_fill(v.viewers[index].clone(), move report)
+    }
+    if !parent_active {
+        if v.viewers[index].scoped_lease {
+            v.viewers[index].stopped = true
+            report.stopped = true
+            let outcome = child_run_viewer_try_release(mut v, index, mut conn)
+            report.release_requested = outcome.requested
+            report.release_skipped = outcome.skipped
+        }
+        return child_run_viewer_fill(v.viewers[index].clone(), move report)
+    }
+    child_run_viewer_schedule_retry(mut v, index, now_ms)
+    child_run_viewer_fill(v.viewers[index].clone(), move report)
+}

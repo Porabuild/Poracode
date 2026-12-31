@@ -1,0 +1,260 @@
+namespace state
+
+pub fn command_lifecycle_reconcile(mut c: Connection, mut s: CommandLifecycle) -> bool {
+    let changed = false
+    let i = 0u64
+    while i < s.jobs.len() {
+        let job = s.jobs[i].clone()
+        let owner_ok = cl_authority_matches(job.owner, c)
+        if !owner_ok {
+            let same_family = cl_same_connection_family(job.owner, c)
+            cl_release_stale_token(mut c, job)
+            if same_family {
+                cl_fail_job(mut c, mut s, job, "connection-changed")
+            } else {
+                cl_drop_edit(mut s, job.thread_id)
+            }
+            cl_remove_job(mut s, job.id)
+            changed = true
+            continue
+        }
+        let receipt_opt = c.receipt(job.token)
+        let .Some(receipt) = receipt_opt else {
+            i += 1
+            continue
+        }
+        if receipt.ok() {
+            let kind = job.kind.clone()
+            match kind {
+                "archive" => {
+                    cl_commit_fields(mut s, job.thread_id, job.fields, job.revision)
+                    if s.own_windows.contains(job.thread_id.clone()) {
+                        cl_push_effect(mut s, CommandLifecycleEffect {
+                            kind: "close-thread-window",
+                            thread: job.thread_id.clone(),
+                            return_to_main: false,
+                        })
+                    }
+                }
+                "delete" => {
+                    let _ = cl_remove_row(mut c, job.thread_id)
+                    cl_view_remove_thread(mut s, job.thread_id)
+                    cl_drop_edit(mut s, job.thread_id)
+                    cl_push_effect(mut s, CommandLifecycleEffect {
+                        kind: "close-thread-window",
+                        thread: job.thread_id.clone(),
+                        return_to_main: false,
+                    })
+                    if job.forget_visual {
+                        let kept: Vec<CommandLifecycleVisual> = []
+                        let visuals = s.visuals.clone()
+                        for visual in visuals {
+                            if visual.host != job.visual_host || visual.thread != job.visual_thread {
+                                kept.push(visual.clone())
+                            }
+                        }
+                        s.visuals = move kept
+                    }
+                    s.provisioning.retain { id => id != job.thread_id }
+                    s.launch_created.retain { id => id != job.thread_id }
+                    s.launch_uncertain.retain { id => id != job.thread_id }
+                    s.pending_launches.retain { id => id != job.thread_id }
+                }
+                "set-done" => {
+                    cl_commit_fields(mut s, job.thread_id, job.fields, job.revision)
+                    if job.cleanup_done {
+                        let _ = cl_cleanup_done_thread(
+                            mut c, mut s, job.thread_id,
+                        )
+                    }
+                }
+                "set-starred" => {
+                    cl_commit_fields(mut s, job.thread_id, job.fields, job.revision)
+                }
+                "acknowledge" | "rename" | "clear-group" => {
+                    cl_commit_fields(mut s, job.thread_id, job.fields, job.revision)
+                }
+                "set-worktree" => {
+                    cl_apply_worktree_row(
+                        mut c, ClWorktreePatch {
+                            thread_id: job.thread_id.clone(), worktree_path: job.worktree_path.clone(),
+                            worktree_branch: job.worktree_branch.clone(), now: job.now.clone()
+                        },
+                    )
+                    if !job.preserve_provisioning {
+                        s.provisioning.retain { id => id != job.thread_id }
+                    }
+                    s.revision += 1
+                }
+                "delete-worktree-group" => {
+                    let _ = command_lifecycle_complete_group_action(
+                        mut c, mut s, job.group_action_id,
+                    )
+                }
+                _ => {}
+            }
+        } else if job.kind == "delete-worktree-group" && job.affected.len() == 1 && receipt.code == 409 &&
+            (receipt.error == "worktree_threads_changed" || receipt.error == "thread_stop_unconfirmed") {
+            // The host still has other conversations there. Delete only this
+            // one and keep their folder.
+            cl_remove_job(mut s, job.id)
+            let _ = cl_delete_thread_only(mut c, mut s, job.thread_id, job.now)
+            changed = true
+            s.revision += 1
+            continue
+        } else if job.kind == "delete-worktree-group" && receipt.error == "repository_work_at_risk" {
+            cl_push_effect(mut s, CommandLifecycleEffect {
+                kind: "work-at-risk", thread: job.thread_id.clone(), project: job.project_id.clone()
+                worktree: job.worktree_path.clone(), thread_ids: job.affected.clone()
+            })
+        } else {
+            cl_fail_job(mut c, mut s, job, cl_receipt_message(receipt))
+        }
+        cl_remove_job(mut s, job.id)
+        changed = true
+        s.revision += 1
+    }
+    changed
+}
+
+pub fn command_lifecycle_retry_last(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    now: str,
+) -> bool {
+    if s.retries.is_empty() { return false }
+    let index = s.retries.len() - 1
+    let retry = s.retries[index].clone()
+    let _ = s.retries.try_remove(index)
+    let kind = retry.kind.clone()
+    match kind {
+        "archive" => command_lifecycle_archive_thread(
+            mut c, mut s, retry.thread_id, now,
+        ),
+        "delete" => command_lifecycle_delete_thread(
+            mut c, mut s, retry.thread_id, retry.worktree_path,
+            retry.project_id, now,
+        ),
+        "set-done" => command_lifecycle_toggle_mark_done(
+            mut c, mut s, retry.thread_id, now,
+        ),
+        "set-starred" => command_lifecycle_toggle_star(
+            mut c, mut s, retry.thread_id,
+        ),
+        "acknowledge" => command_lifecycle_acknowledge(
+            mut c, mut s, retry.thread_id,
+        ),
+        "set-worktree" => command_lifecycle_set_thread_worktree(
+            mut c, mut s, retry.thread_id, retry.worktree_path,
+            retry.worktree_branch, retry.worktree_is_new,
+            retry.preserve_provisioning, now,
+        ),
+        _ => false
+    }
+}
+
+pub fn command_lifecycle_switch_adjacent_project(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    current_id: str,
+    direction: CommandLifecycleDirection,
+) -> bool {
+    let next = command_lifecycle_next_in_project(
+        c.workspace.threads, current_id, direction,
+        s.workspaces, s.active_workspace, s.hidden, s.sort_mode,
+    )
+    let .Some(next_id) = next else { return false }
+    cl_open_selected(mut s, next_id)
+    true
+}
+
+pub fn command_lifecycle_switch_adjacent_workspace(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    current_id: str,
+    direction: CommandLifecycleDirection,
+) -> bool {
+    let input = CommandLifecycleNavInput {
+        projects: c.workspace.projects.clone(),
+        threads: c.workspace.threads.clone(),
+        workspaces: s.workspaces.clone(),
+        active_workspace: s.active_workspace.clone(),
+        hidden_thread_ids: s.hidden.clone(),
+        sort_mode: s.sort_mode,
+        layout: s.list_layout.clone(),
+        flat_filter: s.flat_filter.clone(),
+        runtime: s.runtime.clone(),
+        home_scope_enabled: s.home_scope_enabled,
+    }
+    let next = command_lifecycle_next_in_workspace(input, current_id, direction)
+    let .Some(next_id) = next else { return false }
+    cl_open_selected(mut s, next_id)
+    true
+}
+
+priv fn cl_open_selected(mut s: CommandLifecycle, thread_id: str) {
+    let current = s.view.clone()
+    match current {
+        .Thread { panes, .. } => {
+            if panes.is_empty() {
+                s.view = .Thread { panes: [thread_id.clone()], focused: thread_id.clone() }
+                s.pane_layout = .None
+                return
+            }
+            let old_first = panes[0].clone()
+            let next_panes: Vec<str> = [thread_id.clone()]
+            for i in 1..panes.len() { next_panes.push(panes[i].clone()) }
+            s.view = .Thread { panes: next_panes, focused: thread_id.clone() }
+            let slot = match s.pane_layout.clone() {
+                .Some(layout) => layout.slot_id.clone(),
+                .None => old_first,
+            }
+            s.pane_layout = .Some(CommandLifecyclePaneSlot {
+                pane_id: thread_id.clone(),
+                slot_id: slot,
+            })
+        }
+        _ => {
+            s.view = .Thread { panes: [thread_id.clone()], focused: thread_id.clone() }
+            s.pane_layout = .None
+        }
+    }
+    s.revision += 1
+}
+
+pub fn command_lifecycle_show_thread_placeholder(mut s: CommandLifecycle, thread_id: str) {
+    s.view = .Thread { panes: [thread_id.clone()], focused: thread_id.clone() }
+    s.pane_layout = .None
+    s.revision += 1
+}
+
+pub fn command_lifecycle_reopen_pane_threads_if_inactive(
+    c: Connection,
+    mut s: CommandLifecycle,
+) -> bool {
+    if !s.reopen_enabled { return false }
+    let view = s.view.clone()
+    let panes: Vec<str> = match view {
+        .Thread { panes, .. } => panes,
+        _ => return false
+    }
+    let queued = false
+    for pane in panes {
+        if sidebar_rows_parse_draft_project_id(pane) is .Some(_) { continue }
+        let .Some(row) = cl_lookup(c, pane) else { continue }
+        if row.status != "inactive" { continue }
+        if !s.in_thread_window && s.own_windows.contains(pane.clone()) { continue }
+        if !s.pending_launches.contains(pane.clone()) {
+            s.pending_launches.push(pane.clone())
+            queued = true
+        }
+    }
+    queued
+}
+
+pub fn command_lifecycle_group_action(s: CommandLifecycle, id: u64) -> Option<CommandLifecycleGroupAction> {
+    for action in s.group_actions {
+        if action.id == id { return .Some(action.clone()) }
+    }
+    .None
+}

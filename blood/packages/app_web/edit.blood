@@ -1,0 +1,432 @@
+/// ui.web 0.0.25 projects only single-line fields. Publish the composer as
+/// one DOM edit owner, using the reserved bits of its committed a11y node.
+/// BloodHeroUI v0.2.0 uses the low seven bits for the editor's visual
+/// attributes. Retain the application's field kind above those bits.
+namespace app_web
+
+// UPSTREAM(blood/web-multiline): mount_field and multiline add revisioned edit owners and masked fields.
+priv const MULTILINE:u16=1
+priv const COMMIT:u16=128
+priv const DOCUMENT:u16=256
+priv const COLLAPSED:u16=512
+priv const SECONDARY:u16=1024
+priv const PLACEHOLDER:u16=2048
+priv const PRIVATE_FIELD:u16=4096
+priv const REQUEST:u16=8192
+priv const COMPOSER:u16=32768
+
+priv fn inset_byte(value:f32) -> u32 {
+    if !value.is_finite() || value<=0.0 {return 0}
+    std.f32.min(value+0.5,255.0).to_u32()
+}
+
+// ui.web removes the text runs of DOM-owned fields. Forward the same
+// resolved style as native, including insets for clear and leading icons.
+// UPSTREAM(blood/web-multiline): project_field_style restores text style and insets for DOM fields.
+priv fn project_field_style(mut input:ui.engine.A11yNode, style:ui.Style, fallback:ui.TextAlign) {
+    let alignment:u16=match style.text_align ?? fallback {
+        .Left=>0
+        .Center=>4
+        .Right=>8
+    }
+    input.reserved=input.reserved | alignment
+    if style.color is .Some(color) && color.a<=0.0 {input.reserved=input.reserved | 16u16}
+    if style.direction==.RightToLeft {input.reserved=input.reserved | 64u16}
+    if style.pad.specified {
+        input.reserved=input.reserved | 32u16
+        input.pad=inset_byte(style.pad.top) | (inset_byte(style.pad.right)<<8u32) |
+            (inset_byte(style.pad.bottom)<<16u32) | (inset_byte(style.pad.left)<<24u32)
+    }
+}
+
+/// A modal drawer removes the DOM edit layer. Project the retained code
+/// as clipped lines at the same origin and pitch as the visible document.
+/// Avoid the paragraph renderer's center alignment across the whole field.
+// UPSTREAM(blood/web-multiline): covered_document removes duplicate painted glyph runs under the editable field.
+priv fn covered_document(mut runs:Vec<ui.engine.TextRun>,at:ui.Rect,start:u32,end:u32,source:str) {
+    if source.is_empty() || start>=end {return}
+    let count=runs.len()
+    for i in 0..count {
+        let run=runs[i]
+        if run.byte_off<start || run.byte_off>=end {continue}
+        let origin=std.simd.f32x4.to_array(run.rect)
+        let y=at.y+4.0
+        let off=0u64
+        let first=true
+        while off<source.len() && y<at.y+at.h {
+            let line=source.find_from("\n",off)??source.len()
+            let after=if line>off && source.byte(line-1)==13 {line-1} else {line}
+            let rect=std.simd.f32x4.from_array([origin[0],y,origin[2],20.0])
+            let row=ui.engine.TextRun {
+                rect,face:ui.FACE_MONO,size_milli:832u16,
+                byte_off:start+off.to_u32(),byte_len:(after-off).to_u32(),..run
+            }
+            if first {runs[i]=row;first=false}
+            else if after>off {runs.push(row)}
+            y+=20.0
+            off=line+1
+        }
+        break
+    }
+}
+
+priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
+    let shown=s.surface.win.slab.shown
+    let decl=s.surface.win.slab.v.decl
+    for entry in s.surface.win.slab.v.fields {
+        let i=entry.node.to_u64()
+        if i>=shown.style.len() || i>=decl.font.len() || i>=shown.id.len() || shown.id[i]!=entry.id {continue}
+        let style=shown.style[i]
+        if !(entry.kind is .MultiLine) {
+            for input in mut s.surface.controls {
+                if input.id==entry.id.bits {
+                    project_field_style(mut input,style,decl.font[i].align)
+                    // Empty search fields have their own visual placeholder.
+                    // Keep the accessible name unchanged and never send a
+                    // document value or an unrelated field as the hint.
+                    let parent=decl.parent[i].to_u64()
+                    if parent<i && decl.parent[parent].to_u64()<parent && entry.value_len==0 &&
+                        decl.id[parent]==decl.id[decl.parent[parent].to_u64()].child("search-input") {
+                        let at=decl.text_at[i]
+                        let length=decl.text_len[i]
+                        if length>0 && at<=frame.text_bytes && length<=frame.text_bytes-at {
+                            input.reserved=input.reserved | PLACEHOLDER
+                            input.value_at=at
+                            input.value_len=length
+                        }
+                    }
+                    if s.model.server_page.oauth_flow.active && ui_app.server_callback_field(input.id) {
+                        input.reserved=input.reserved | 16384u16
+                    }
+                    break
+                }
+            }
+            continue
+        }
+        let start=decl.text_at[i]
+        let end=start+decl.text_len[i]
+        // A modal filters the background field out of both the accessible
+        // controls and the hit list before this adapter sees them.
+        if frame.has_modal && s.model.explorer.is_document(entry.id) &&
+            s.surface.win.rect_of(entry.id) is .Some(rect) {
+            covered_document(mut s.surface.runs,rect,start,end,s.model.explorer.editor.value())
+            continue
+        }
+        let .Some(semantic) = s.surface.win.a11y.node(entry.id) else { continue }
+        // Merge multiline owners back into the same hit order as the
+        // single-line fields and buttons. Appending one at the end also
+        // moves its DOM Tab stop to the end of the form.
+        let position=0u64
+        for target in s.surface.mirror.hits {
+            if !(target.kind is .Button) {continue}
+            if target.id!=entry.id {
+                if position<s.surface.controls.len() && s.surface.controls[position].id==target.id.bits {position+=1}
+                continue
+            }
+            let control = semantic.to_abi(semantic.label_at, semantic.value_at)
+            control.reserved = MULTILINE | (if entry.id == ui_app.compact_editor() {COLLAPSED}
+                else if s.model.is_prompt(entry.id) {COMPOSER}
+                else if ui_app.is_commit_field(entry.id.bits) {COMMIT}
+                else if s.model.explorer.is_document(entry.id) {DOCUMENT}
+                else {0u16})
+            // A composer or secondary field may use a visible placeholder
+            // distinct from its accessible name. The text plane is used
+            // only while the committed document is empty.
+            if entry.id==ui_app.pair_token_id() {control.reserved=control.reserved|REQUEST|PRIVATE_FIELD}
+            if s.model.requests.panel.visible() && entry.id==s.model.request_answer_id() {
+                control.reserved=control.reserved|REQUEST
+                if s.model.requests.panel.view.custom_entry {control.reserved=control.reserved|SECONDARY}
+                if s.model.request_private_input(entry.id) {control.reserved=control.reserved|PRIVATE_FIELD}
+            }
+            if s.model.git.is_note_field(entry.id) || (s.model.requests.panel.plan.open &&
+                s.model.request_edit_id(entry.id)==.Some(.Overall)) {control.reserved=control.reserved | SECONDARY}
+            if (control.reserved & (SECONDARY | COMPOSER))!=0 {
+                if entry.value_len==0 && start<end && end<=frame.text_bytes {
+                    control.reserved=control.reserved | PLACEHOLDER
+                    control.value_at=start
+                    control.value_len=end-start
+                }
+            }
+            // The source editor owns its monospace line height and padding
+            // in the browser stylesheet. Other multiline widgets use the
+            // same field insets as the native HeroUI text area.
+            let parent=decl.parent[i].to_u64()
+            if parent<i && control.reserved==MULTILINE &&
+                entry.id==decl.id[parent].child("field") &&
+                decl.find(decl.id[parent].child("resize").child("grip")).is_some() {
+                control.reserved=control.reserved|4096u16
+                if decl.font[i].face==ui.FACE_MONO {
+                    control.reserved=control.reserved|128u16
+                    if decl.font[i].size_pt==s.model.appearance_ui.css.view().metrics.text_xs.size {
+                        control.reserved=control.reserved|SECONDARY
+                    }
+                }
+            }
+            if control.reserved & DOCUMENT == 0 {
+                project_field_style(mut control,style,decl.font[i].align)
+            }
+            control.x = target.at.x
+            control.y = target.at.y
+            control.w = target.at.w
+            control.h = target.at.h
+            if target.overlay { control.flags = control.flags | 128u8 }
+            let end_control=s.surface.controls.len()
+            s.surface.controls.push(control)
+            while end_control>position {
+                s.surface.controls[end_control]=s.surface.controls[end_control-1]
+                end_control-=1
+            }
+            s.surface.controls[position]=control
+            if frame.focus == entry.id.bits {
+                frame.focus_rev = entry.text_rev
+                frame.selection_caret = entry.selection.caret.to_u32()
+                frame.selection_anchor = entry.selection.anchor.to_u32()
+            }
+            // Paint text once, including while the browser is composing.
+            s.surface.runs.retain { draw => draw.byte_off < start || draw.byte_off >= end }
+            break
+        }
+    }
+    frame.runs = s.surface.runs.len().to_u32()
+}
+
+// UPSTREAM(blood/web-semantic-roles): project_controls maps selectable, grouped and passive labels into the browser ABI.
+pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
+    mount_field(mut s, mut frame)
+    // UPSTREAM(bloodheroui/choice-subrole): project_controls recovers tab labels and group ownership from child state.
+    // hero.tabs projects the label as the value on its selectable row.
+    // Reuse the text slice already committed by the accessibility tree.
+    if s.model.explorer.session.active() && !ui_app.editor_prompt_open(s.model) {
+        let id=ui_app.editor_tabs_id(s.model.explorer.session.tabs.overlay==.Modal)
+        if s.surface.win.a11y.node(id) is .Some(group) && group.value_len!=0 {
+            let parent=id.child("items")
+            for node in mut s.surface.controls {
+                if node.role!=7u8 || node.label_len!=0 || node.value_len==0 || (node.flags&ui.SELECTABLE)==0 {continue}
+                let belongs=for i in 0..s.model.explorer.ui.tabs.len() {
+                    if parent.index(i).bits==node.id {break true}
+                } else {false}
+                if !belongs {continue}
+                node.reserved=node.reserved|8u16
+                node.label_at=node.value_at
+                node.label_len=node.value_len
+                node.value_at=group.value_at
+                node.value_len=group.value_len
+            }
+        }
+    }
+    if s.model.project_options.icon_open {
+        // Only the first match belongs to the Tab order. The remaining
+        // controls keep their own hit targets, titles and arrow focus.
+        let first=ui_app.project_glyph_owner(s.model.project_options,.Some(0)).bits
+        let search=ui_app.project_glyph_owner(s.model.project_options,.None).bits
+        for node in mut s.surface.controls {
+            // Callback and request inputs are mutually exclusive. Their
+            // combined tag denotes the search owner of this grid.
+            if node.role==8u8 && node.id==search {node.reserved=node.reserved|24576u16}
+            if node.role==7u8 && (node.flags&128u8)!=0 && (node.flags&ui.SELECTABLE)!=0 && node.value_len!=0 {
+                node.pad=if node.id==first {0x49430001u32} else {0x49430000u32}
+            }
+        }
+    }
+    if s.model.requests.panel.visible() && s.model.page==.Conversation {
+        for node in mut s.surface.controls {
+            if node.role!=7u8 {continue}
+            let control=s.model.request_control_info(ui.Id {bits:node.id})
+            // Non-field nodes have no text insets. Keep request-specific
+            // keyboard metadata in that unused word with a distinct marker.
+            if s.model.requests.panel.plan.open {
+                if (node.flags&ui.SELECTABLE)!=0 && (node.flags&128u8)!=0 {
+                    node.pad=if control.role==.Line {0x51520001u32} else {0x51520000u32}
+                }
+                continue
+            }
+            if control.role==.None {continue}
+            if control.role==.Choice {node.reserved=node.reserved|2048u16}
+            else if control.role==.Tab {node.reserved=node.reserved|8u16;node.value_len=0}
+            node.pad=if control.tab_stop {0x51520001u32} else {0x51520000u32}
+            if control.role==.Choice || control.role==.Approval {
+                node.pos_in_set=(control.index+1).to_u32()
+                node.set_size=control.count.to_u32()
+            }
+        }
+    }
+    if s.model.workflow.open || s.model.automations.open || s.model.gh_actions.open ||
+        s.model.page==.Draft || s.model.page==.Start {
+        for node in mut s.surface.controls {
+            if node.id==ui_app.news_action_id().bits && s.model.news.view.item is .Some(item) && item.view().highlight.is_some() {
+                node.reserved=node.reserved|8192u16
+            } else if node.role==7u8 && (node.flags & ui.SELECTABLE)!=0 &&
+                ui_app.presentation_tab(ui.Id {bits:node.id}) {
+                node.reserved=node.reserved|8u16
+            } else if node.role == 7u8 && node.label_len == 0 && node.value_len > 0 && (node.flags & ui.SELECTABLE)!=0 {
+                node.reserved = node.reserved | 8u16
+                node.label_at = node.value_at
+                node.label_len = node.value_len
+                node.value_len = 0
+            }
+        }
+    }
+    if s.model.profile.open && !ui_app.profile_overlay(s.model) {
+        for node in mut s.surface.controls {
+            if node.role==7u8 && node.label_len!=0 && node.value_len!=0 && (node.flags&ui.SELECTABLE)!=0 {
+                node.reserved=node.reserved|8u16
+            }
+        }
+    }
+    if s.model.page==.Settings && (s.model.directory.active=="appearance" || s.model.directory.active=="git" || s.model.directory.active=="terminal") {
+        let terminal=s.model.directory.active=="terminal"
+        let font_input=if terminal {ui_app.terminal_font_input_id(s.model).bits} else {0u64}
+        for node in mut s.surface.controls {
+            if node.role==8u8 && (ui_app.appearance_font(node.id) || (font_input!=0 && node.id==font_input)) {
+                node.reserved=node.reserved | 4096u16
+            } else if node.role==7u8 && ui_app.appearance_more(node.id) {
+                node.reserved=node.reserved | 8192u16
+                if s.model.appearance.expanded {node.flags=node.flags | ui.EXPANDED}
+            } else if (node.role==4u8 || node.role==7u8) && (node.flags & ui.SELECTABLE)!=0 {
+                if terminal && s.model.terminal_prefs.picker.open && node.label_len!=0 {
+                    node.reserved=node.reserved | 2048u16
+                } else if node.label_len==0 && node.value_len>0 {
+                    node.reserved=node.reserved | 2048u16
+                    node.label_at=node.value_at
+                    node.label_len=node.value_len
+                    node.value_len=0
+                } else {node.reserved=node.reserved | (ui_app.appearance_group(node.id)<<7u16)}
+            } else if node.role==7u8 && node.value_len>0 {
+                node.reserved=node.reserved | (ui_app.settings_slider(node.id)<<9u16)
+            }
+        }
+    }
+    if s.model.add_project && s.model.project_form.page==.Clone {
+        for node in mut s.surface.controls {
+            if node.role==7u8 && ui_app.project_source_tab(ui.Id {bits:node.id}) {
+                node.reserved=node.reserved|8u16
+            }
+        }
+    }
+    if (s.model.add_project && s.model.project_form.page==.Menu) || s.model.ports.modal() {
+        for node in mut s.surface.controls {
+            if node.role==7u8 && (ui_app.project_menu_command(ui.Id {bits:node.id}) || ui_app.port_menu_command(ui.Id {bits:node.id})) {
+                node.reserved=node.reserved|32768u16
+            }
+        }
+    }
+    let menu=s.model.composer.menu
+    // A compact sheet uses pressed buttons. Only a desktop popover
+    // publishes permission choices through the option list.
+    let permissions=menu==.Permissions && !ui_app.compact(s.model.surface,s.surface.win.slab.v.width())
+    let templates=s.model.crew_page.state.new_menu_open && !ui_app.compact(s.model.surface,s.surface.win.slab.v.width())
+    if menu==.Models || menu==.Project || menu==.Effort || permissions || templates || s.model.usage_prefs_ui.visibility_open {
+        for node in mut s.surface.controls {
+            if (node.flags&128u8)==0 {continue}
+            if menu==.Models && node.id==ui_app.composer_query_id().bits && node.role==8u8 {
+                node.reserved=node.reserved|4096u16
+                node.flags=node.flags|ui.EXPANDED
+            } else if node.role==7u8 && (node.flags&ui.SELECTABLE)!=0 {
+                node.reserved=node.reserved|(if menu==.Project {16384u16} else {2048u16})
+            }
+        }
+    }
+    if s.model.pullreq.view().open && s.model.pullreq.view().selected {
+        for node in mut s.surface.controls {
+            if node.role==7u8 && (node.flags&ui.SELECTABLE)!=0 && ui_app.review_section_control(ui.Id {bits:node.id}) {
+                node.reserved=node.reserved|8u16
+            }
+        }
+    }
+    if s.model.page==.Settings && s.model.directory.active=="ai" && !s.model.helper_models.picker.open {
+        for node in mut s.surface.controls {
+            if node.role!=7u8 || (node.flags&ui.SELECTABLE)==0 {continue}
+            // Bit 12 is only a family-input flag on a text field. For
+            // buttons it extends the appearance radio group index.
+            let group=ui_app.helper_group(node.id)
+            node.reserved=node.reserved | ((group&3u16)<<7u16) | ((group&4u16)<<10u16)
+        }
+    }
+    if s.model.git.visible {
+        for node in mut s.surface.controls {
+            if node.id == ui_app.tab_id(true).bits || node.id == ui_app.tab_id(false).bits {
+                node.reserved = node.reserved | 8u16
+            }
+        }
+    }
+    let tree = s.surface.win.slab.v.decl
+    for node in mut s.surface.controls {
+        if node.role==7u8 && node.value_len>0 && ui_app.caption_owner(tree,ui.Id {bits:node.id}) {
+            node.pad=0x43410000u32
+        }
+        if node.role==7u8 && s.model.appearance_ui.phone && ui_app.mobile_wordmark(tree,ui.Id {bits:node.id}) {
+            node.pad=0x484d0000u32
+        }
+        if node.role==7u8 && s.model.appearance_ui.phone && ui_app.floating_circle(tree,ui.Id {bits:node.id}) {
+            node.pad=0x46430000u32
+        }
+        if node.role==7u8 && node.value_len>0 && ui_app.split_handle(tree,ui.Id {bits:node.id}) {
+            node.pad=if s.model.panel_split.size.dragging {0x53500001u32} else {0x53500000u32}
+        }
+        if node.role==7u8 && (node.flags&ui.SELECTABLE)!=0 && ui_app.is_list_option(tree,ui.Id {bits:node.id}) {
+            node.reserved=node.reserved|2048u16
+        }
+    }
+    let visible = s.surface.win.slab.shown
+    let n = std.num.min(tree.len(), std.num.min(visible.id.len(), visible.exiting_from.to_u64()))
+    let overlay = 0u64
+    let region_end=0u64
+    let region_owner=0u64
+    for i in 0..n {
+        if tree.is_overlay(i) { overlay = std.num.max(overlay, tree.end[i].to_u64()) }
+        if tree.id[i] != visible.id[i] || i >= visible.alpha.len() || visible.alpha[i] <= 0.0 { continue }
+        let .Some(item) = s.surface.win.a11y.node(tree.id[i]) else { continue }
+        // HeroUI draws the progress graphic as a canvas inside a
+        // read-only semantic group. Keep its description on the image.
+        let spinner=item.role==.Group && (item.flags&ui.READ_ONLY)!=0 && item.id==item.parent.child("spinner")
+        let owner=tree.parent[i].to_u64()
+        let landmark=item.role==.Group && (item.flags&ui.READ_ONLY)!=0 && owner<i &&
+            item.id==tree.id[owner].child("context-window")
+        if !(item.role is .Label | .Heading) && !spinner && !landmark {continue}
+        if item.label_len+item.value_len==0 {continue}
+        if item.bounds.w <= 0.0 || item.bounds.h <= 0.0 { continue }
+        let label = item.to_abi(item.label_at, item.value_at)
+        label.reserved = if spinner {2u16|16384u16} else {2u16}
+        if landmark {
+            region_owner=item.id.bits
+            region_end=tree.end[i].to_u64()
+            label.reserved=label.reserved|8192u16
+        } else if i<region_end {
+            label.parent=region_owner
+            label.reserved=label.reserved|256u16
+        }
+        if item.role==.Heading {label.reserved=label.reserved|512u16}
+        if item.role==.Label && tree.parent[i].to_u64()<i {
+            // Include the local grouping id even if the native tree
+            // elides an unnamed container above these labels.
+            let parent=tree.id[tree.parent[i].to_u64()]
+            let live=ui_app.notice_role(parent,item.id)
+            if live is .Alert | .Status {
+                label.parent=parent.bits
+                label.reserved=label.reserved | (if live==.Alert {1024u16} else {4096u16})
+            }
+        }
+        if i < overlay { label.flags = label.flags | 128u8 }
+        s.surface.controls.push(label)
+    }
+    frame.controls = s.surface.controls.len().to_u32()
+}
+
+pub fn multiline(mut s: State, id: u64, basis: u64, command: u32,
+    a: u32, b: u32, time: u64, input: [u8]) -> bool {
+    if s.surface.win.focused().bits != id || input.len() > ui.web.MAX_EDIT_BYTES { return false }
+    let live = s.surface.controls.any { c => c.id == id && (c.reserved & 1u16) != 0 && (c.flags & ui.DISABLED) == 0 }
+    if !live { return false }
+    let operation: ui.FieldOperation = match command {
+        0 => .Select, 1 => .Type, 2 => .Paste, 3 => .Backspace, 4 => .ForwardDelete
+        5 => .Cut, 6 => .Undo, 7 => .Redo, 8 => .Commit, _ => return false
+    }
+    let value = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => return false }
+    let change = ui.FieldChange {
+        operation, text: move value, basis: .Some(basis), time_ns: time
+        selection: ui.doc.Selection { anchor: a.to_u64(), caret: b.to_u64() }
+    }
+    if !s.model.edit_document(ui.Id {bits:id},change) {return false}
+    invalidate_frame(mut s)
+    true
+}

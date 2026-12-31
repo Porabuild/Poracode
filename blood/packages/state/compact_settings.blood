@@ -1,0 +1,69 @@
+namespace state
+
+/// The phone index distinguishes local settings from mutations on the
+/// selected host. The remote section can outlive a viewport change.
+pub struct PhonePage {
+    pub id:str
+    pub title:str
+    pub hint:str
+    pub label:str
+    pub index:Option<u64> = .None
+}
+
+priv fn phone_page(id:str,title:str,hint:str,labels:Catalog,index:Option<u64>) -> PhonePage {
+    let name=labels.text(title)
+    let detail=labels.text(hint)
+    let label=if hint.is_empty() {name.to_owned()} else {"$name $detail"}
+    PhonePage {id:id.clone(),title:name.to_owned(),hint:detail.to_owned(),index,label:move label}
+}
+
+pub fn Directory.phone_pages(mut d:Directory,labels:Catalog) {
+    d.device_pages.clear()
+    d.host_pages.clear()
+    for (id,title,hint) in [
+        ("general","General","Language, home scope, and shortcuts")
+        ("appearance","Appearance","Theme and chat font size")
+        ("audio","Audio","Microphone and voice input backend")
+        ("notifications","Notifications","Alerts when threads need you")
+        ("terminal","Terminal","Fonts and scrolling")
+        ("shortcuts","Shortcuts","Keyboard shortcuts on this device")
+        ("desktop","Desktop Settings","Agents, skills, MCP, plugins, usage, and more")
+        ("policy","Privacy Policy",""),("support","Support","")
+    ] {
+        let index=d.index(id)
+        d.device_pages.push(phone_page(id,title,hint,labels,index))
+    }
+    for (id,title,hint) in [
+        ("profile","Profile","Identity and usage stats")
+        ("usage","Provider Usage","Tracking and display")
+        ("schedules","Automations","Automated tasks on this desktop")
+        ("ai","AI Helpers","Title, commit, and conflict models")
+        ("skills","Skills","Shared skills across agents")
+        ("memory","Memory","Shared notes across providers")
+        ("mcpServers","MCP Servers","Configured MCP servers")
+        ("plugins","Plugins","Skill and MCP bundles")
+        ("agentsGeneral","Agents","Installed agents, registry, and model order")
+        ("crews","Crews","Saved crews for the model picker")
+        ("import","Import sessions","")
+        ("git","Git","Pull request defaults")
+        ("worktrees","Worktrees","Storage location and base folder")
+        ("threads","Threads","Follow-up and archive behavior")
+        ("search","Search","File search exclusions")
+        ("archived","Archived Threads","Restore or delete")
+    ] {
+        let index=d.index(id)
+        d.host_pages.push(phone_page(id,title,hint,labels,index))
+    }
+}
+
+pub fn Directory.back(mut d:Directory) -> bool {
+    if d.detail && !d.direct {
+        d.detail=false
+        return true
+    }
+    if d.paired && !d.direct {
+        d.paired=false
+        return true
+    }
+    false
+}

@@ -1,0 +1,403 @@
+namespace state
+
+pub struct Draft {
+    pub project: str
+    pub provider: str
+    pub model: str
+    pub runtime: str = ""
+    pub environment: str = ""
+    pub distro: str = ""
+    pub presentation: str
+    pub prompt: str
+    pub attachments: Vec<protocol.AttachedFile> = []
+    pub notes: Vec<protocol.PromptSegment> = []
+    pub mentions:str="{}"
+    pub thread_id:str=""
+    pub effort: str = ""
+    pub mode: str = ""
+    pub permission:Option<protocol.PermissionConfig> = .None
+    pub saved: str = ""
+    pub context: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub thinking: Option<bool> = .None
+}
+
+priv const AUX_FOLLOW_LIMIT: u64 = 4
+pub const INTEREST_RELEASE_GRACE_MS: u64 = 250
+
+priv fn Connection.interest_ids_json(s: Connection, primary: str) -> str {
+    let out = "["
+    let count = 0u64
+    let head = if !primary.is_empty() { primary.clone() }
+        else if s.interest_release_due != 0 { s.interest_held_thread.clone() }
+        else { "" }
+    if !head.is_empty() {
+        out.push(std.json.encode(head))
+        count += 1
+    }
+    for tid in s.aux_threads {
+        if tid.is_empty() || tid == head { continue }
+        if count >= protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX { break }
+        if count > 0 { out.push(",") }
+        out.push(std.json.encode(tid))
+        count += 1
+    }
+    out.push("]")
+    move out
+}
+
+pub fn Connection.follow(mut s: Connection, id: str) fails { protocol.Rejection } {
+    if !id.is_empty() {
+        s.interest_release_due = 0
+        s.interest_held_thread = ""
+    }
+    let ids = s.interest_ids_json(id)
+    s.send_frame("{\"type\":\"thread-item-interests\",\"threadIds\":$ids}")?
+    s.aux_interests_dirty = false
+}
+
+pub fn Connection.interest_release_deadline(s: Connection) -> u64 {
+    if s.socket == 0 || s.phase != .Live { return 0 }
+    s.interest_release_due
+}
+
+pub fn Connection.tick_interest_release(mut s: Connection) fails { protocol.Rejection } {
+    if s.socket == 0 || s.phase != .Live || s.interest_release_due == 0 { return }
+    if s.clock() < s.interest_release_due { return }
+    s.interest_release_due = 0
+    s.interest_held_thread = ""
+    let primary = s.timeline.thread.clone()
+    s.follow(primary)?
+}
+
+pub fn Connection.aux_following(s: Connection, id: str) -> bool {
+    !id.is_empty() && s.aux_threads.contains(id)
+}
+
+pub fn Connection.follow_aux(mut s: Connection, id: str) -> bool {
+    if id.is_empty() { return false }
+    if s.aux_threads.contains(id) { return true }
+    if s.aux_threads.len() >= AUX_FOLLOW_LIMIT {
+        if s.aux_threads.try_remove(0) is .Some(evicted) {
+            s.aux_events.retain { batch => batch.thread != evicted }
+            s.aux_overflow.retain { item => item != evicted }
+        }
+    }
+    s.aux_threads.push(id.clone())
+    if s.phase == .Live && s.socket != 0 && s.permits("thread-history") {
+        let primary = s.timeline.thread.clone()
+        // A list the host never got is asked for again on the next frame.
+        s.follow(primary) catch {
+            protocol.Rejection.Version | protocol.Rejection.Invalid | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => {
+                s.aux_threads.retain { item => item != id }
+                return false
+            }
+        }
+    }
+    true
+}
+
+pub fn Connection.unfollow_aux(mut s: Connection, id: str) {
+    if id.is_empty() || !s.aux_threads.contains(id) { return }
+    s.aux_threads.retain { item => item != id }
+    s.aux_events.retain { batch => batch.thread != id }
+    s.aux_overflow.retain { item => item != id }
+    if s.phase == .Live && s.socket != 0 && s.permits("thread-history") {
+        let primary = s.timeline.thread.clone()
+        // Retry on the next frame if the host could not take the updated list yet.
+        if (try s.follow(primary)).is_err() { s.aux_interests_dirty = true }
+    }
+}
+
+pub fn Connection.drain_aux_events(mut s: Connection, id: str) -> Vec<AuxEventBatch> {
+    if id.is_empty() || s.aux_events.is_empty() { return [] }
+    let matched: Vec<AuxEventBatch> = []
+    for batch in s.aux_events {
+        if batch.thread == id { matched.push(batch.clone()) }
+    }
+    if !matched.is_empty() { s.aux_events.retain { batch => batch.thread != id } }
+    move matched
+}
+
+pub fn Connection.take_aux_overflow(mut s: Connection, id: str) -> bool {
+    if id.is_empty() || !s.aux_overflow.contains(id) { return false }
+    s.aux_overflow.retain { item => item != id }
+    true
+}
+
+fn history_path(s:Connection,id:str) -> str {
+    let path = "/api/threads/${protocol.encode_param(id)}/history?runtimePage=1"
+    if s.descriptor is .Some(host) && host.runtime_notices { path.push("&notices=v1") }
+    move path
+}
+
+pub fn Connection.read_thread(mut s: Connection, id: str) fails { protocol.Rejection } {
+    if id.is_empty() || s.socket == 0 { fail .Invalid }
+    let path=history_path(s,id)
+    s.enqueue("thread-history", Command { path: move path })?
+    s.history_read = s.next_id
+    s.history_opened=s.opened_requests
+    s.history_prompt_changed=false
+    if s.timeline.thread != id {
+        s.progress.park(s.timeline.thread,s.task_sequence)
+        s.timeline = Timeline.new(id, s.nonce)
+        s.task_sequence=s.progress.cut_for(id)
+    }
+    s.timeline.loading = true
+    s.backlog.begin(id)
+}
+
+pub fn Connection.select_thread(mut s: Connection, id: str) fails { protocol.Rejection } {
+    if s.phase != .Live || !s.permits("thread-history") { fail .Scopes }
+    if id.is_empty() {
+        let previous = s.timeline.thread.clone()
+        s.progress.park(previous, s.task_sequence)
+        s.task_sequence = 0
+        s.timeline = Timeline.new("", s.nonce)
+        s.history_read = 0
+        s.backlog.clear()
+        if !previous.is_empty() && s.socket != 0 {
+            s.interest_held_thread = previous
+            s.interest_release_due = s.clock().saturating_add(INTEREST_RELEASE_GRACE_MS)
+            return
+        }
+        s.interest_release_due = 0
+        s.interest_held_thread = ""
+        s.follow("")?
+        return
+    }
+    s.follow(id)?
+    s.read_thread(id)?
+}
+
+pub fn Connection.publish_history(mut s: Connection, serial: u64, data: str)
+    fails { protocol.Rejection, std.json.Bad } {
+    if s.history_read != serial { return }
+    let next = history(data, s.nonce)?
+    if next.thread != s.timeline.thread { fail .Stale }
+    let floor = s.backlog.required_cut
+    let retried = s.backlog.retried_cut
+    if next.seq < floor {
+        // A read already in flight can legitimately predate the event.
+        // Never publish that page or loop on a stale replacement.
+        if retried >= floor || s.socket == 0 || (try s.read_thread(next.thread)).is_err() {
+            // A stale history page is not a session or authorization failure.
+            s.timeline = Timeline.new(next.thread, s.nonce)
+            s.timeline.last_error = "history"
+            s.history_read = 0
+            s.backlog.clear()
+            s.revision += 1
+            return
+        }
+        s.backlog.required_cut = floor
+        s.backlog.retried_cut = floor
+        return
+    }
+    let history_seq = next.seq
+    let suffix = s.backlog.commit(next.thread, history_seq)
+    if suffix.stale { fail .Stale }
+    if suffix.lost {
+        // An evicted suffix cannot be declared converged. The read cut
+        // belongs only to the discarded candidate, never the active state.
+        s.history_read = 0
+        if s.socket != 0 {
+            s.read_thread(next.thread)?
+            s.backlog.required_cut = floor
+            s.backlog.retried_cut = retried
+        }
+        return
+    }
+    let raw=if next.tasks.is_empty() || next.tasks=="null" {"[]"} else {next.tasks.clone()}
+    let active=protocol.task_list_payload(raw)?
+    let wall=std.num.max(0i64,s.wall_ms).to_u64()
+    for batch in suffix.frames {
+        next.batch(std.json.Cursor.new(batch.events))?
+        next.seq = batch.seq
+    }
+    s.restore_requests(next)?
+    // Buffered task transitions have already been applied by the socket.
+    // Compare the snapshot's own cut, not the replayed suffix sequence, so a
+    // stale page cannot resurrect the live list that just changed or drained.
+    if history_seq>=s.task_sequence {
+        task_progress_apply_snapshot(mut s.progress,next.thread,active,wall)
+        s.task_sequence=history_seq
+    }
+    if std.json.Cursor.new(data).field("thread")?.opt_str("title")? is .Some(title) && !title.is_empty() {
+        for row in mut s.workspace.threads {
+            if row.id == next.thread { row.title = move title; break }
+        }
+    }
+    next.project_tools(s.tools)
+    s.timeline = move next
+    s.refresh_control()
+    s.backlog.clear()
+    s.history_read = 0
+    s.revision += 1
+}
+
+/// Request IDs are operation identities. A retry of the same serialized
+/// request keeps its original id, even across a credential rotation.
+pub fn Connection.identity(s: Connection, tag: str) -> str {
+    "$tag-${s.nonce}-${s.epoch}-${s.next_id + 1}"
+}
+
+pub fn start_body(d: Draft, message_id: str) -> str fails { protocol.Rejection } {
+    start_with_preferences(d,message_id,d.saved)?
+}
+
+/// Single projection for a launch and the user's remembered project draft.
+/// The prompt and all other per-send data stay outside the configuration.
+fn draft_config(d:Draft,saved:str) -> str fails {protocol.Rejection} {
+    let config = "{\"model\":${std.json.encode(d.model)}"
+    if d.environment == "wsl" {
+        if d.distro.is_empty() { fail .Invalid }
+        config.push(",\"executionEnvironment\":{\"kind\":\"wsl\",\"distro\":${std.json.encode(d.distro)}}")
+    }
+    if !d.runtime.is_empty() { config.push(",\"runtimeVariant\":${std.json.encode(d.runtime)}") }
+    if !d.effort.is_empty() { config.push(",\"effort\":${std.json.encode(d.effort)}") }
+    if !d.mode.is_empty() { config.push(",\"mode\":${std.json.encode(d.mode)}") }
+    optional_controls(d,mut config)
+    config.push("}")
+    if !saved.is_empty() {
+        let safe: Option<str> = try launch_config(saved,config,d.permission.is_some())
+        let .Some(restored) = safe else { fail .Invalid }
+        config = move restored
+        if protocol.model_choice_json_get(config,"selectionBinding") is .Some(record) {
+            let owner=protocol.ModelChoiceBindingOwner {agent_kind:d.provider.clone(),presentation_mode:d.presentation.clone()}
+            if !protocol.model_choice_selection_binding_matches(record,owner,config) {
+                return protocol.model_choice_config_strip_binding(config)
+            }
+        }
+    }
+    move config
+}
+
+priv fn start_with_preferences(d:Draft,message_id:str,saved:str) -> str fails {protocol.Rejection} {
+    if (d.prompt.trim().is_empty() && d.attachments.is_empty() && d.notes.is_empty()) || d.project.is_empty() || d.provider.is_empty() || d.model.is_empty() ||
+        (d.presentation != "terminal" && d.presentation != "gui") { fail .Invalid }
+    let config=draft_config(d,saved)?
+    let segments=protocol.prompt_segments(d.prompt,d.attachments,d.notes)?
+    let prompt=std.json.encode(protocol.review_prompt(d.prompt,d.notes))
+    let project = std.json.encode(d.project)
+    let provider = std.json.encode(d.provider)
+    let message = std.json.encode(message_id)
+    "{\"kind\":\"start\",\"projectId\":$project,\"agentKind\":$provider,\"config\":$config,\"prompt\":$prompt,\"segments\":$segments,\"presentationMode\":\"${d.presentation}\",\"userMessageItemId\":$message}"
+}
+
+/// A validated start can be followed immediately by the main window,
+/// or submitted from an auxiliary composer with an independent receipt.
+struct ThreadLaunchRequest {
+    thread:str
+    operation:str
+    command:Command
+}
+
+fn prepare_thread_start(s:Connection, draft:Draft) -> Option<ThreadLaunchRequest> {
+    if s.phase != .Live || s.sending || s.nonce.is_empty() || !s.permits("thread-command") { return .None }
+    let capabilities=""
+    let installed = for agent in s.providers {
+        if agent.kind != draft.provider || (!draft.environment.is_empty() && agent.environment != draft.environment) || agent.distro != draft.distro { continue }
+        let available = for surface in agent.surfaces {
+            if draft.permission is .Some(policy) && !surface.accepts_permission(policy) {continue}
+            if surface.installed && surface.presentation == draft.presentation && surface.runtime == draft.runtime &&
+                surface.supports(draft.model) && (draft.effort.is_empty() || surface.choices.any { m =>
+                    m.ids.contains(draft.model) && (m.efforts.contains(draft.effort) || m.family)
+                }) &&
+                (draft.mode.is_empty() || surface.modes.contains(draft.mode)) { capabilities=surface.raw.clone(); break true }
+        } else { false }
+        if available { break true }
+    } else { false }
+    if !installed { return .None }
+    if !draft.thread_id.is_empty() && (!draft.thread_id.starts_with("thread-${s.nonce}-${s.epoch}-") ||
+        draft.thread_id.contains("/") || draft.attachments.is_empty()) {return .None}
+    let id = if draft.thread_id.is_empty() {s.identity("thread")} else {draft.thread_id.clone()}
+    let message = s.identity("message")
+    let saved:Option<str> = try tools_for(s,draft,capabilities)
+    let .Some(config)=saved else {return .None}
+    let request: Option<str> = try start_with_preferences(draft,message,config)
+    let .Some(encoded) = request else { return .None }
+    let explicit = explicit_runtime(encoded)
+    if explicit && !s.supports_runtime() { return .None }
+    let operation = if explicit { "thread-runtime-command" } else { "thread-command" }
+    let .Some(route) = protocol.route(operation) else { return .None }
+    let body = Command {
+        path: route.path.replace("{threadId}",protocol.encode_param(id))
+        id: "thread-start:$id", body: move encoded
+    }
+    .Some(ThreadLaunchRequest {thread:id,operation:operation.clone(),command:move body})
+}
+
+pub fn Connection.start_thread(mut s: Connection, draft: Draft) -> bool {
+    let .Some(plan)=prepare_thread_start(s,draft) else {return false}
+    let id=plan.thread
+    let operation=plan.operation
+    let body=plan.command
+    // Reserve both effects transactionally. A refused start must not
+    // redirect the previous thread's subscription.
+    if s.socket == 0 { return false }
+    if (try s.enqueue(operation, body)).is_err() { return false }
+    if (try s.follow(id)).is_err() {
+        s.queue.truncate(s.queue.len() - 1)
+        return false
+    }
+    s.history_read = 0
+    s.backlog.clear()
+    s.timeline = Timeline.new(id, s.nonce)
+    s.sending_to = id.clone()
+    s.starting = true
+    s.pending_prompt = protocol.review_prompt(draft.prompt,draft.notes)
+    s.sending = true
+    s.send_failed = false
+    true
+}
+
+pub fn Connection.send_prompt(mut s: Connection, prompt: str) -> bool {
+    s.send_selection(prompt,Selection {})
+}
+
+pub fn Connection.send_selection(mut s: Connection, prompt: str, choice: Selection) -> bool {
+    s.send_files(prompt,choice,[])
+}
+
+pub fn Connection.send_files(mut s:Connection,prompt:str,choice:Selection,files:Vec<protocol.AttachedFile>,notes:Vec<protocol.PromptSegment>=[]) -> bool {
+    if choice.edits!=0 && !s.active_model(choice) && !s.accepts_retained_edits(choice) {return false}
+    if (prompt.trim().is_empty() && files.is_empty() && notes.is_empty()) || s.phase != .Live || s.sending || !s.permits("thread-send") { return false }
+    let id = s.timeline.thread.clone()
+    let message = s.identity("message")
+    let config = ""
+    let divider = ""
+    for row in s.workspace.threads {
+        if row.id == id {
+            if choice.edits != 0 && row.provider != choice.provider {
+                return s.handoff_files(row.clone(), choice, prompt,files,notes)
+            }
+            let checked: Option<str> = try edited_config(row,choice)
+            let .Some(data) = checked else { return false }
+            config = move data
+            if choice.edits != 0 && (std.json.Cursor.new(row.config).str_or("model","") ?? "") != choice.model {
+                divider = ",\"modelSwitchItemId\":${std.json.encode(s.identity("model-switch"))}"
+            }
+            break
+        }
+    }
+    if id.is_empty() || config.is_empty() { return false }
+    let .Ok(segments)=try protocol.prompt_segments(prompt,files,notes) else {return false}
+    let plain=protocol.review_prompt(prompt,notes)
+    let body = Command {
+        path: "/api/threads/${protocol.encode_param(id)}/send", id: message.clone()
+        body: "{\"config\":$config,\"prompt\":${std.json.encode(plain)},\"segments\":$segments,\"userMessageItemId\":${std.json.encode(message)}$divider}"
+    }
+    if (try s.enqueue("thread-send", body)).is_err() { return false }
+    s.sending_to = id.clone()
+    s.starting = false
+    s.pending_prompt = move plain
+    s.sending = true
+    s.send_failed = false
+    true
+}
+
+pub fn Connection.interrupt(mut s: Connection) -> bool {
+    if s.phase != .Live || s.timeline.thread.is_empty() { return false }
+    let path = "/api/threads/${protocol.encode_param(s.timeline.thread)}/interrupt"
+    (try s.enqueue("thread-interrupt", Command { path: move path })).is_ok()
+}

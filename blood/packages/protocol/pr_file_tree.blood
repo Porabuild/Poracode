@@ -1,0 +1,144 @@
+namespace protocol
+
+/// Flat or nested tree node representing a changed PR file or folded directory.
+pub struct PrFileTreeNode {
+    pub is_dir: bool = false
+    pub name: str
+    pub path: str
+    pub children: Vec<PrFileTreeNode> = []
+}
+
+priv fn pft_last_slash(path: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..path.len() {
+        if path.byte(i) == 47 { found = .Some(i) }
+    }
+    found
+}
+
+priv fn pft_dir_part(path: str) -> str {
+    let .Some(slash) = pft_last_slash(path) else { return "" }
+    path[0..slash].clone()
+}
+
+priv fn pft_name_part(path: str) -> str {
+    let .Some(slash) = pft_last_slash(path) else { return path.clone() }
+    path[(slash + 1)..path.len()].clone()
+}
+
+priv fn pft_cmp_base(a: str, b: str) -> std.Ordering {
+    let al = std.text.ascii_lower_str(a)
+    let bl = std.text.ascii_lower_str(b)
+    if al < bl { return .Less }
+    if al > bl { return .Greater }
+    if a < b { return .Less }
+    if a > b { return .Greater }
+    .Equal
+}
+
+/// Compares two paths by directory (case-insensitive) then filename, matching
+/// `compareFilesByDirThenName`.
+pub fn pr_compare_files_by_dir_then_name(a: str, b: str) -> std.Ordering {
+    let dir_cmp = pft_cmp_base(pft_dir_part(a), pft_dir_part(b))
+    if dir_cmp != .Equal { return dir_cmp }
+    pft_cmp_base(pft_name_part(a), pft_name_part(b))
+}
+
+priv fn pft_insert(mut children: Vec<PrFileTreeNode>, segments: Vec<str>, depth: u64, full_path: str) {
+    if depth + 1 == segments.len() {
+        children.push(PrFileTreeNode {
+            is_dir: false
+            name: segments[depth].clone()
+            path: full_path.clone()
+        })
+        return
+    }
+    let seg = segments[depth].clone()
+    let dir_path = ""
+    for i in 0..(depth + 1) {
+        if i > 0 { dir_path.push("/") }
+        dir_path.push(segments[i])
+    }
+    let existing: Option<u64> = for i in 0..children.len() {
+        if children[i].is_dir && children[i].path == dir_path { break .Some(i) }
+    } else { .None }
+    let pos = if existing is .Some(i) { i } else {
+        children.push(PrFileTreeNode { is_dir: true, name: seg, path: dir_path })
+        children.len() - 1
+    }
+    let next = std.mem.replace(mut children[pos].children, [])
+    pft_insert(mut next, segments, depth + 1, full_path)
+    children[pos].children = move next
+}
+
+priv fn pft_order_and_compress(node: PrFileTreeNode) -> PrFileTreeNode {
+    if !node.is_dir { return node.clone() }
+    let files: Vec<PrFileTreeNode> = []
+    let dirs: Vec<PrFileTreeNode> = []
+    for child in node.children {
+        if child.is_dir { dirs.push(pft_order_and_compress(child)) }
+        else { files.push(child.clone()) }
+    }
+    let ordered: Vec<PrFileTreeNode> = []
+    for f in files { ordered.push(f.clone()) }
+    for d in dirs { ordered.push(d.clone()) }
+    let cur = PrFileTreeNode { is_dir: true, name: node.name.clone(), path: node.path.clone(), children: ordered }
+    while cur.children.len() == 1 && cur.children[0].is_dir {
+        let only = cur.children[0].clone()
+        cur = PrFileTreeNode {
+            is_dir: true
+            name: "${cur.name}/${only.name}"
+            path: only.path
+            children: only.children
+        }
+    }
+    cur
+}
+
+/// Builds a folder tree of changed PR file paths: files before folders at every
+/// level, siblings sorted by dir-then-name, single-child folder chains folded
+/// with the innermost folder path kept as key.
+pub fn build_pr_file_tree(paths: Vec<str>) -> Vec<PrFileTreeNode> {
+    if paths.is_empty() { return [] }
+    let sorted = paths.clone()
+    // Insertion sort preserving deterministic order.
+    for i in 1..sorted.len() {
+        let j = i
+        while j > 0 && pr_compare_files_by_dir_then_name(sorted[j], sorted[j - 1]) == .Less {
+            let tmp = sorted[j - 1].clone()
+            sorted[j - 1] = sorted[j].clone()
+            sorted[j] = tmp
+            j -= 1
+        }
+    }
+    let root_children: Vec<PrFileTreeNode> = []
+    for path in sorted {
+        let segs: Vec<str> = []
+        for s in path.split("/") { segs.push(s.clone()) }
+        if !segs.is_empty() { pft_insert(mut root_children, segs, 0, path) }
+    }
+    let files: Vec<PrFileTreeNode> = []
+    let dirs: Vec<PrFileTreeNode> = []
+    for child in root_children {
+        if child.is_dir { dirs.push(pft_order_and_compress(child)) }
+        else { files.push(child.clone()) }
+    }
+    let out: Vec<PrFileTreeNode> = []
+    for f in files { out.push(f.clone()) }
+    for d in dirs { out.push(d.clone()) }
+    out
+}
+
+priv fn pft_collect_flat(nodes: Vec<PrFileTreeNode>, mut out: Vec<str>) {
+    for node in nodes {
+        if node.is_dir { pft_collect_flat(node.children, mut out) }
+        else { out.push(node.path.clone()) }
+    }
+}
+
+/// File paths in the exact display order shown by the folder tree.
+pub fn flatten_pr_file_tree(nodes: Vec<PrFileTreeNode>) -> Vec<str> {
+    let out: Vec<str> = []
+    pft_collect_flat(nodes, mut out)
+    out
+}

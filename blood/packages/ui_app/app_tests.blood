@@ -1,0 +1,34 @@
+namespace ui_app
+
+test "only browser widths under 768 enter compact presentation" {
+    assert !compact(.Desktop, 390.0)
+    assert !compact(.Browser, 768.0)
+    assert compact(.Browser, 767.0)
+    let h = poraui.scene.Harness.open<Model, Msg>(new(.Browser, false), 390.0, 844.0, false)
+    h.redraw()
+    assert h.find("page/pair/link/url/edit").is_none()
+    assert h.click("page/pair/manual/action")
+    h.redraw()
+    assert h.find("page/pair/link/url/edit").is_none()
+    assert h.find("page/manual/place/panel/body/link/url/edit").is_some()
+    assert h.find("page/manual/place/panel/body/server/edit").is_some()
+    assert h.find("page/manual/place/panel/body/token").is_some()
+}
+
+test "desktop link paste validates, clears transient credentials and queues only once" {
+    let h = poraui.scene.Harness.open<Model, Msg>(new(.Desktop, true), 1280.0, 800.0, true)
+    h.redraw()
+    assert h.speak("page/pair/link/connect/action").contains("Connect")
+    h.input(.Focus(poraui.scene.id("page/pair/link/url/edit")))
+    h.input(.Commit { text: "https://example.test/relay/app#token=single-use" })
+    h.redraw()
+    assert h.click("page/pair/link/connect/action")
+    h.redraw()
+    assert h.model.link.is_empty()
+    assert h.model.connection.endpoint == "https://example.test/relay"
+    assert h.model.connection.phase == .Discovering
+    let .Some(request) = h.model.connection.take() else { assert false; return }
+    assert request.operation == "environment" && request.bearer.is_empty() && request.body.is_empty()
+    let _ = h.click("page/pair/link/connect/action")
+    assert h.model.connection.epoch == 1
+}

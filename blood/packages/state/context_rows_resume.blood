@@ -1,0 +1,216 @@
+/// Portable resume-plan selection for a cut-off GUI turn: resend the latest
+/// plain typed message when the agent never answered it, otherwise ask the
+/// agent to continue. Cached by the identities of the id list and item map.
+namespace state
+
+@derive(Eq)
+pub enum ContextRowsResumePlan {
+    Continue,
+    Resend { prompt: str },
+}
+
+pub struct ContextRowsResumeSelection {
+    pub plan: Option<ContextRowsResumePlan> = .None,
+    pub cache_hit: bool = false,
+}
+
+priv struct CtxrResumeCacheEntry {
+    ids_token: u64 = 0
+    items_token: u64 = 0
+    plan: Option<ContextRowsResumePlan> = .None
+}
+
+/// Memoizes by the identity tokens of the ordered id list and item map.
+/// Callers pass stable tokens for those snapshots; equal tokens reuse the plan
+/// across thread keys, while a new item-map token recomputes (for example when
+/// streamed text fills an existing row).
+pub struct ContextRowsResumeCache {
+    entries: Vec<CtxrResumeCacheEntry> = []
+}
+
+pub fn ContextRowsResumeCache.new() -> ContextRowsResumeCache {
+    ContextRowsResumeCache {}
+}
+
+pub fn ContextRowsResumeCache.select(
+    mut cache: ContextRowsResumeCache,
+    ids_token: u64,
+    items_token: u64,
+    snapshot: ContextRowsThreadSnapshot,
+) -> ContextRowsResumeSelection {
+    // Empty id lists short-circuit before the cache, mirroring the reference.
+    if snapshot.item_ids.is_empty() {
+        return ContextRowsResumeSelection { plan: .None, cache_hit: false }
+    }
+    for entry in cache.entries {
+        if entry.ids_token == ids_token && entry.items_token == items_token {
+            return ContextRowsResumeSelection { plan: entry.plan.clone(), cache_hit: true }
+        }
+    }
+    let plan = context_rows_resume_plan(snapshot)
+    if cache.entries.len() >= 256u64 {
+        cache.entries.clear()
+    }
+    cache.entries.push(CtxrResumeCacheEntry {
+        ids_token,
+        items_token,
+        plan: plan.clone(),
+    })
+    ContextRowsResumeSelection { plan, cache_hit: false }
+}
+
+priv fn ctxr_non_output_kind(kind: str) -> bool {
+    kind == "error" || kind == "provider_handoff" || kind == "model_switch"
+}
+
+priv fn ctxr_json_truthy(value: std.json.Cursor) -> bool fails { std.json.Bad } {
+    match value.kind()? {
+        .Null => false
+        .Bool => value.as_bool()?
+        .Str => !value.as_str()?.is_empty()
+        .Number => value.as_f64()? != 0.0
+        _ => true
+    }
+}
+
+priv fn ctxr_turn_independent(item: ContextRowsItem) -> bool {
+    if protocol.trim_js(item.payload).is_empty() { return false }
+    let parsed = ctxr_turn_independent_json(item.payload) catch {
+        std.json.Bad { .. } => false
+    }
+    parsed
+}
+
+priv fn ctxr_turn_independent_json(raw: str) -> bool fails { std.json.Bad } {
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return false }
+    let .Some(value) = root.get_field("turnIndependent")? else { return false }
+    ctxr_json_truthy(value)?
+}
+
+/// Null when nothing in the loaded history can be resumed.
+pub fn context_rows_resume_plan(snapshot: ContextRowsThreadSnapshot) -> Option<ContextRowsResumePlan> {
+    if snapshot.item_ids.is_empty() { return .None }
+    let saw_output = false
+    let index = snapshot.item_ids.len()
+    while index > 0 {
+        index -= 1
+        let .Some(item) = snapshot.items_by_id.get_cloned(snapshot.item_ids[index].clone()) else { continue }
+        // A sub-agent row belongs to delegated work; its prompt is not the user's.
+        if !item.parent.is_empty() { continue }
+        if item.kind != "user_message" {
+            if ctxr_is_agent_output(item) { saw_output = true }
+            continue
+        }
+        if ctxr_turn_independent(item) { continue }
+        if saw_output { return .Some(.Continue) }
+        let .Some(text) = ctxr_resendable_text(item) else { return .Some(.Continue) }
+        return .Some(.Resend { prompt: text })
+    }
+    if saw_output { return .Some(.Continue) }
+    .None
+}
+
+/// A reply or reasoning row the producer opened but never filled is not output.
+priv fn ctxr_is_agent_output(item: ContextRowsItem) -> bool {
+    if ctxr_non_output_kind(item.kind) { return false }
+    if item.details_deferred { return true }
+    if context_rows_item_has_stream_text(item) { return true }
+    if item.kind == "goal" { return ctxr_goal_is_output(item) }
+    if item.kind == "assistant_message" { return ctxr_assistant_has_output(item) }
+    if item.kind == "reasoning" { return ctxr_reasoning_has_output(item) }
+    true
+}
+
+/// A bare clear can report an absent goal on attach; retained details may
+/// record work. Unknown or non-clear goal payloads count as output.
+priv fn ctxr_goal_is_output(item: ContextRowsItem) -> bool {
+    if protocol.trim_js(item.payload).is_empty() { return true }
+    let result = ctxr_goal_is_output_json(item.payload) catch {
+        std.json.Bad { .. } => true
+    }
+    result
+}
+
+priv fn ctxr_goal_is_output_json(raw: str) -> bool fails { std.json.Bad } {
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return true }
+    let action = root.opt_str("action")?
+    if action is .Some(value) && value == "cleared" {
+        let fields = root
+        while fields.next_field()? is .Some(pair) {
+            let key = pair.key_str()?
+            if key != "action" && key != "providerThreadId" { return true }
+        }
+        return false
+    }
+    true
+}
+
+priv fn ctxr_assistant_has_output(item: ContextRowsItem) -> bool {
+    if protocol.trim_js(item.payload).is_empty() { return false }
+    let result = ctxr_assistant_has_output_json(item.payload) catch {
+        std.json.Bad { .. } => false
+    }
+    result
+}
+
+priv fn ctxr_assistant_has_output_json(raw: str) -> bool fails { std.json.Bad } {
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return false }
+    let .Some(content) = root.get_field("content")? else { return false }
+    if !(content.kind()? is .Array) { return false }
+    let items = content
+    while items.next_elem()? is .Some(block) {
+        if !(block.kind()? is .Object) { return true }
+        let kind = block.opt_str("kind")? ?? ""
+        if kind != "text" { return true }
+        let text = block.opt_str("text")? ?? ""
+        if !protocol.trim_js(text).is_empty() { return true }
+    }
+    false
+}
+
+priv fn ctxr_reasoning_has_output(item: ContextRowsItem) -> bool {
+    if protocol.trim_js(item.payload).is_empty() { return false }
+    let result = ctxr_reasoning_has_output_json(item.payload) catch {
+        std.json.Bad { .. } => false
+    }
+    result
+}
+
+priv fn ctxr_reasoning_has_output_json(raw: str) -> bool fails { std.json.Bad } {
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return false }
+    let summary = root.opt_str("summary")? ?? ""
+    !protocol.trim_js(summary).is_empty()
+}
+
+/// Only plain typed text is sent again. Attachments, skills, mentions and form
+/// answers cannot be rebuilt from the painted message, so those turns continue.
+priv fn ctxr_resendable_text(item: ContextRowsItem) -> Option<str> {
+    if protocol.trim_js(item.payload).is_empty() { return .None }
+    let parsed = ctxr_resendable_text_json(item.payload) catch {
+        std.json.Bad { .. } => .None
+    }
+    parsed
+}
+
+priv fn ctxr_resendable_text_json(raw: str) -> Option<str> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return .None }
+    if root.get_field("questionAnswer")? is .Some(value) && ctxr_json_truthy(value)? { return .None }
+    if root.get_field("replyForm")? is .Some(value) && ctxr_json_truthy(value)? { return .None }
+    let .Some(content) = root.get_field("content")? else { return .None }
+    if !(content.kind()? is .Array) { return .None }
+    let joined = ""
+    let items = content
+    while items.next_elem()? is .Some(block) {
+        if !(block.kind()? is .Object) { return .None }
+        let kind = block.opt_str("kind")? ?? ""
+        if kind != "text" { return .None }
+        if block.opt_str("text")? is .Some(text) { joined.push(text) }
+    }
+    if protocol.trim_js(joined).is_empty() { return .None }
+    .Some(move joined)
+}

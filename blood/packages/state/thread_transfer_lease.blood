@@ -1,0 +1,80 @@
+namespace state
+
+/// The shell leases exactly one decoded package chunk. Its bytes never
+/// enter a request document. Keep the lease until this ticket settles or
+/// is cancelled so a single authorized bearer retry reads the same bytes.
+@derive(Copy)
+pub struct PackageUpload {
+    pub lease:u32
+    pub token:u64
+    pub command:u64
+}
+
+pub fn ThreadTransferMoveState.issue_upload(mut m:ThreadTransferMoveState,
+    source:Connection,mut target:Connection,cmd:ThreadTransferClientCommand,lease:u32) -> Option<PackageUpload> {
+    if m.stage!=.Uploading || m.upload_result_ready || m.token!=0 ||
+        cmd.kind!=.UploadChunk || cmd.id==0 || cmd.id!=m.upload_command_id ||
+        cmd.transfer_id!=m.transfer_id || cmd.thread_id!=m.target_thread_id || cmd.offset!=m.offset ||
+        cmd.total!=m.export.byte_length || cmd.sha256!=m.export.sha256 || cmd.data.len()!=m.chunk_count ||
+        !thread_transfer_authority_live(m.source_authority,source) ||
+        !thread_transfer_authority_live(m.target_authority,target) ||
+        source.awaiting_baseline() || target.awaiting_baseline() ||
+        !source.permits("thread-transfer-command") || !target.permits("thread-transfer-upload") {return .None}
+    let .Some(path)=protocol.thread_transfer_upload_path(m.transfer_id,m.offset,cmd.total,cmd.sha256) else {return .None}
+    let part=protocol.UploadRange {handle:lease,transfer:true,offset:m.offset,count:cmd.data.len(),total:cmd.total}
+    if path!=cmd.path || !part.valid("thread-transfer-upload") {return .None}
+    let .Some(contract)=target.contract else {return .None}
+    let query="{\"offset\":${m.offset},\"total\":${cmd.total},\"sha256\":${std.json.encode(cmd.sha256)}}"
+    let validated:Option<str> = try contract.project("route.thread-transfer-upload.query",query)
+    if validated.is_none() {return .None}
+    let sent:Option<u64> = try target.request_json("thread-transfer-upload",
+        Command {path:move path,upload:.Some(part)})
+    let .Some(token)=sent else {return .None}
+    m.token=token
+    .Some(PackageUpload {token,lease,command:cmd.id})
+}
+
+priv fn PackageUpload.current(ticket:PackageUpload,m:ThreadTransferMoveState) -> bool {
+    ticket.token!=0 && ticket.lease!=0 && m.stage==.Uploading && ticket.token==m.token &&
+        ticket.command==m.upload_command_id && !m.upload_result_ready
+}
+
+priv fn PackageUpload.withdraw(ticket:PackageUpload,m:ThreadTransferMoveState,mut target:Connection) {
+    let owner=m.target_authority
+    if target.issued_to(ticket.token,CatalogAuthority {
+        host:owner.host.clone(),client:owner.client.clone(),endpoint:owner.endpoint.clone(),epoch:owner.epoch
+    }) {let _=target.retract(ticket.token)}
+}
+
+/// True releases this exact lease. A stale completion is terminal for the
+/// old lease and cannot complete another move or spend a replacement token.
+pub fn PackageUpload.poll(ticket:PackageUpload,mut m:ThreadTransferMoveState,
+    source:Connection,mut target:Connection) -> bool {
+    if !ticket.current(m) {return true}
+    if !thread_transfer_authority_live(m.source_authority,source) ||
+        !thread_transfer_authority_live(m.target_authority,target) ||
+        source.awaiting_baseline() || target.awaiting_baseline() ||
+        !source.permits("thread-transfer-command") || !target.permits("thread-transfer-upload") {
+        ticket.withdraw(m,mut target)
+        m.token=0
+        let _=m.note_upload_result(ticket.command,false,0,THREAD_TRANSFER_MSG_UNAVAILABLE)
+        return true
+    }
+    if target.receipt(ticket.token) is .Some(reply) {
+        let amount:Option<u64> =if reply.ok() {protocol.thread_transfer_upload_received_from_result(reply.data)} else {.None}
+        m.token=0
+        let _=m.note_upload_result(ticket.command,amount.is_some(),amount??0,reply.explanation())
+        return true
+    }
+    if target.jobs.any({entry=>entry.token==ticket.token}) {return false}
+    m.token=0
+    let _=m.note_upload_result(ticket.command,false,0,THREAD_TRANSFER_MSG_UNAVAILABLE)
+    true
+}
+
+pub fn PackageUpload.cancel(ticket:PackageUpload,mut m:ThreadTransferMoveState,mut target:Connection) {
+    if !ticket.current(m) {return}
+    ticket.withdraw(m,mut target)
+    m.token=0
+    let _=m.note_upload_result(ticket.command,false,0,THREAD_TRANSFER_MSG_UNAVAILABLE)
+}

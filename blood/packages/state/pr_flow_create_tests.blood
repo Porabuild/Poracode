@@ -1,0 +1,219 @@
+namespace state
+
+test "closes only once the pull request exists ($created)" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let s = PrFlowCreateState {}
+    s.open(mut c, "p1", prf_loc(), .None, "feature/worktree", "main", "main", true)
+    s.set_title("Ship the worktree")
+    assert protocol.pr_flow_create_should_close(false) == false
+    assert s.submit(mut c, false, "", "", "")
+    let .Some(first) = c.take() else { assert false; return }
+    assert protocol.call_name(first.body)? == "ghCreatePr"
+    assert c.accept(first, 503, "{\"error\":{\"code\":\"unavailable\",\"message\":\"Try again\"}}", "")
+    s.update(mut c)
+    assert s.open && !s.close_requested && s.title == "Ship the worktree" && s.error == "Try again"
+    assert s.created is .None
+    assert s.submit(mut c, false, "", "", "")
+    let .Some(second) = c.take() else { assert false; return }
+    let result = "{\"number\":42,\"state\":\"open\",\"title\":\"Ship the worktree\",\"url\":\"https://example.test/example/poracode/pull/42\",\"baseBranch\":\"main\",\"isDraft\":false,\"updatedAt\":\"2026-10-01T00:00:00.000Z\"}"
+    assert c.accept(second, 200, prf_result(result), "")
+    s.update(mut c)
+    assert s.close_requested && !s.open
+    let .Some(created) = s.created else { assert false; return }
+    assert created.number == 42 && created.title == "Ship the worktree" && created.state == "open"
+    assert protocol.pr_flow_create_should_close(true)
+}
+
+test "labels the create button with the active phase" {
+    let branches: Vec<protocol.PrFlowBranchInfo> = []
+    let model = protocol.pr_flow_create_modal_model(branches, "feature/worktree", "main", "", protocol.PrFlowCreateFlags {
+        pr_loading: true, is_generating_pr: false, can_generate: true
+    }, "generating-pr-summary")
+    assert model.create_phase == "generating-pr-summary"
+    assert model.create_label == "Summarizing…" && model.create_status_text == "Summarizing…"
+    assert model.create_pending && model.show_create_spinner && model.create_disabled
+    assert model.draft_option_disabled
+}
+
+test "keeps the create button captioned when idle" {
+    let branches: Vec<protocol.PrFlowBranchInfo> = []
+    let model = protocol.pr_flow_create_modal_model(branches, "feature/worktree", "main", "", protocol.PrFlowCreateFlags {
+        pr_loading: false, is_generating_pr: false, can_generate: true
+    }, "")
+    assert model.create_phase.is_empty() && model.create_status_text.is_empty()
+    assert model.create_label == "Create PR" && !model.create_pending && !model.show_create_spinner
+    assert !model.create_disabled && !model.generate_disabled
+}
+
+test "disables PR controls while another phase owns the panel" {
+    let branches: Vec<protocol.PrFlowBranchInfo> = []
+    let model = protocol.pr_flow_create_modal_model(branches, "feature/worktree", "main", "", protocol.PrFlowCreateFlags {
+        pr_loading: false, is_generating_pr: false, can_generate: true
+    }, "committing")
+    assert model.create_phase.is_empty() && model.create_label == "Create PR"
+    assert model.create_disabled && model.draft_option_disabled && model.generate_disabled
+    assert protocol.pr_flow_create_controls_disabled(protocol.PrFlowCreateFlags {}, "committing")
+    assert protocol.pr_flow_generate_summary_disabled(protocol.PrFlowCreateFlags { can_generate: true }, "committing")
+    assert !protocol.pr_flow_create_shortcut_allowed("Enter", protocol.PrFlowCreateFlags { ctrl: true }, "committing")
+    assert protocol.pr_flow_create_shortcut_allowed("Enter", protocol.PrFlowCreateFlags { ctrl: true }, "")
+}
+
+
+test "accepts a leading #, submits on Enter, supports GitLab/Bitbucket URLs, and shows empty search copy" {
+    let item = prf_summary("owner/repo", 123, "Queue status support", "feat/queue")
+    let items: Vec<protocol.PrSummary> = [item]
+    let filtered = protocol.pr_flow_link_visible(items, [], "does-not-exist")
+    assert filtered.is_empty()
+    assert protocol.pr_flow_link_empty_search(items.len(), filtered.len(), "does-not-exist")
+    assert !protocol.pr_flow_link_empty_search(items.len(), filtered.len(), "")
+    let linked = protocol.pr_flow_link_visible(items, [123], "")
+    assert linked.is_empty()
+    let parsed_hash = protocol.pr_flow_parse_link("#123")
+    let .Some(parsed_link) = parsed_hash else { assert false; return }
+    assert parsed_link.number == 123 && parsed_link.repository.is_empty()
+    assert protocol.pr_flow_link_enter_allowed("#123", false)
+    let manual = protocol.pr_flow_manual_link("p1", items, "owner/repo", "#123", "2026-10-01T00:00:00.000Z")
+    assert manual.error.is_empty() && manual.existing_index is .Some(0)
+    let .Some(existing_link) = manual.link else { assert false; return }
+    assert existing_link.number == 123 && existing_link.source == "manual" && existing_link.repository == "owner/repo"
+    assert existing_link.head_branch == "feat/queue" && existing_link.additions is .Some(10) && existing_link.deletions is .Some(2)
+
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowLinkState {}
+    state.open(mut c, PrFlowLinkOpenRequest {
+        thread_id: "thread-1", project_id: "p1", location: prf_loc(),
+        repository: "owner/repo", linked_numbers: []
+    })
+    let .Some(list_req) = c.take() else { assert false; return }
+    assert protocol.call_name(list_req.body)? == "forgeListPullRequestsInState"
+    assert c.accept(list_req, 200, prf_result(prf_list_reply("")), "")
+    state.update(mut c)
+    state.list_items = items.clone()
+    state.set_manual_value("#123")
+    assert state.submit_on_enter(mut c, "2026-10-01T00:00:00.000Z")
+    let .Some(link_req) = c.take() else { assert false; return }
+    assert link_req.operation == "thread-command" && link_req.path == "/api/threads/thread-1/command"
+    let link_body = std.json.Cursor.new(link_req.body)
+    assert link_body.field("kind")?.as_str()? == "link-pull-request"
+    let link_obj = link_body.field("link")?
+    assert link_obj.field("number")?.as_u64()? == 123 && link_obj.field("source")?.as_str()? == "manual"
+    assert c.accept(link_req, 200, "{\"ok\":true}", "")
+    state.update(mut c)
+    assert !state.open && state.last_linked is .Some(_) && state.error.is_empty()
+
+    let gitlab = protocol.pr_flow_manual_link("p1", [], "owner/repo", "https://gitlab.example.com/group/sub/repo/-/merge_requests/45", "2026-10-01T00:00:00.000Z")
+    let .Some(gitlab_link) = gitlab.link else { assert false; return }
+    assert gitlab_link.repository == "group/sub/repo" && gitlab_link.number == 45 && gitlab_link.source == "manual"
+    let bitbucket = protocol.pr_flow_manual_link("p1", [], "owner/repo", "https://bitbucket.org/team/repo/pull-requests/78", "2026-10-01T00:00:00.000Z")
+    let .Some(bitbucket_link) = bitbucket.link else { assert false; return }
+    assert bitbucket_link.repository == "team/repo" && bitbucket_link.number == 78 && bitbucket_link.source == "manual"
+    let bad = protocol.pr_flow_manual_link("p1", [], "owner/repo", "not-a-pr", "2026-10-01T00:00:00.000Z")
+    assert bad.error == "Enter a pull request number or URL."
+    let no_repo = protocol.pr_flow_manual_link("p1", [], "", "#55", "2026-10-01T00:00:00.000Z")
+    assert no_repo.error == "Could not determine repository. Paste the full pull request URL."
+}
+
+
+test "renders circular progress without inline count and excludes skipped checks from incomplete count" {
+    let checks: Vec<protocol.Check> = [
+        prf_check("Lint", "COMPLETED", "SUCCESS"), prf_check("Typecheck", "COMPLETED", "SUCCESS"),
+        prf_check("iOS", "COMPLETED", "SKIPPED"), prf_check("Android", "COMPLETED", "SKIPPED")
+    ]
+    let eta = PrFlowChecksEta {}
+    let view = eta.view(checks, 0, "en")
+    assert view.summary.total == 4 && view.summary.relevant == 2 && view.summary.passed == 2
+    assert view.summary.skipped == 2 && view.summary.completed == 2 && view.summary.tone == "success"
+    if view.summary.progress is .Some(progress) { assert progress == 1.0 } else { assert false }
+    assert view.trigger_label == "Checks: 2 of 2 passed"
+    assert !view.trigger_label.contains("2/2")
+    assert view.progress_ratio == 1.0 && view.ring_complete == "success"
+    assert view.header_counts == "2/2" && view.skipped_text == "2 skipped" && view.percent_text == "100%"
+}
+
+test "limits popup list height and orders failed, running, pending, passed, and skipped checks" {
+    let failed = protocol.Check {
+        name: "Failed check", state: "COMPLETED", conclusion: "FAILURE",
+        url: "https://example.test/owner/repo/actions/runs/1/job/2"
+    }
+    let checks: Vec<protocol.Check> = [
+        prf_check("Passed check", "COMPLETED", "SUCCESS"), prf_check("Skipped check", "COMPLETED", "SKIPPED"),
+        prf_check("Queued check", "QUEUED", ""), prf_check("Running check", "IN_PROGRESS", ""), failed
+    ]
+    let eta = PrFlowChecksEta {}
+    let view = eta.view(checks, 0, "en")
+    assert view.sorted_names == ["Failed check", "Running check", "Queued check", "Passed check", "Skipped check"]
+    assert view.scrollable && view.sorted[0].url == "https://example.test/owner/repo/actions/runs/1/job/2"
+    assert view.failed_text == "1 failed"
+}
+
+test "opens on hover and stays open when pointer moves into popup content" {
+    let hover = PrFlowHover {}
+    hover.enter_trigger(0)
+    assert !hover.is_open()
+    hover.tick(150)
+    assert hover.is_open() && hover.is_hover_region() && !hover.is_dialog() && hover.mode() == "region"
+    hover.leave_trigger(150)
+    hover.enter_content(150)
+    hover.tick(350)
+    assert hover.is_open() && hover.mode() == "region"
+    hover.leave_trigger(350)
+    hover.tick(500)
+    assert !hover.is_open() && hover.mode() == "closed"
+}
+
+test "shows estimated completion time from previous check history and updates on tick" {
+    let history = protocol.PrFlowChecksHistory {}
+    let completed = prf_check_timed("Test", "COMPLETED", "SUCCESS", "2026-07-13T10:00:00Z", "2026-07-13T10:02:00Z")
+    let now = protocol.timestamp_ms("2026-07-13T12:01:00Z")
+    assert protocol.pr_flow_checks_history_record(mut history, "project:project-1", [completed], now)
+    let checks: Vec<protocol.Check> = [
+        prf_check("Lint", "COMPLETED", "SUCCESS"),
+        protocol.Check {
+            name: "Test", state: "IN_PROGRESS", conclusion: "",
+            started_at: "2026-07-13T12:00:00Z"
+        }
+    ]
+    let eta = PrFlowChecksEta { history: history.clone(), history_key: "project:project-1" }
+    let view = eta.view(checks, now, "en")
+    assert view.remaining_text == "1m 00s" && view.remaining_short == "~1m 00s"
+    assert view.clock_text == "12:02 PM"
+    assert view.estimate_line.contains("Est. end ") && view.estimate_line.contains("(~1m 00s left)")
+    assert view.remaining_text != "59s"
+    let ticked = eta.view(checks, now + 1000, "en")
+    assert ticked.remaining_text == "59s" && ticked.remaining_short == "~59s"
+    assert ticked.has_estimate && !ticked.overdue
+}
+
+test "fetches GitHub workflow runs to estimate end time when local history is empty" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let now = protocol.timestamp_ms("2026-07-13T12:01:00Z")
+    let checks: Vec<protocol.Check> = [protocol.Check {
+        name: "Test shard (1/8)", state: "QUEUED", conclusion: "",
+        workflow_name: "CI", url: "https://example.test/owner/repo/actions/runs/91/job/123"
+    }]
+    let eta = PrFlowChecksEta {}
+    assert eta.sync(mut c, "project-1", prf_loc(), false, "github", "", "", checks, now)
+    let .Some(list_req) = c.take() else { assert false; return }
+    assert protocol.call_name(list_req.body)? == "ghListWorkflowRuns"
+    let payload = std.json.Cursor.new(list_req.body).field("payload")?
+    assert payload.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    let run90 = prf_run_json(90, 10, "CI", "completed", "success",
+        "2026-07-13T10:00:00Z", "2026-07-13T10:00:00Z", "2026-07-13T10:05:00Z", "").clone()
+    let run91 = prf_run_json(91, 10, "CI", "in_progress", "",
+        "2026-07-13T12:00:00Z", "2026-07-13T12:00:00Z", "2026-07-13T12:01:00Z", "").clone()
+    assert c.accept(list_req, 200, prf_result("{\"runs\":[$run90,$run91]}"), "")
+    eta.update(mut c, now)
+    assert eta.list_requests == 1 && eta.detail_requests == 1
+    let .Some(detail_req) = c.take() else { assert false; return }
+    assert protocol.call_name(detail_req.body)? == "ghGetWorkflowRun"
+    let detail_payload = std.json.Cursor.new(detail_req.body).field("payload")?
+    assert detail_payload.field("runId")?.as_u64()? == 90
+    assert c.accept(detail_req, 200, prf_result("{\"run\":$run90}"), "")
+    eta.update(mut c, now)
+    let view = eta.view(checks, now, "en")
+    assert view.remaining_text == "4m 00s" && view.remaining_short == "~4m 00s"
+    assert view.estimate_line.contains("Est. end ") && view.estimate_line.contains("(~4m 00s left)")
+    // Cached runs prevent a duplicate list fetch for the same history key.
+    assert !eta.sync(mut c, "project-1", prf_loc(), false, "github", "", "", checks, now + 1000)
+    assert eta.list_requests == 1 && eta.detail_requests == 1
+}

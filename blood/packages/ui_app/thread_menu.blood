@@ -1,0 +1,442 @@
+/// What a conversation's own menu offers, and what each choice does.
+namespace ui_app
+
+/// A name being typed in place of a row's title.
+pub struct ThreadRename {
+    pub thread: str = ""
+    /// Set instead of `thread` while a whole group is being renamed.
+    pub group: str = ""
+    pub doc: poraui.TextAreaState = poraui.TextAreaState.new("")
+    before: str = ""
+    /// What gets the focus back when the field closes.
+    back: ui.Id = ui.Id.none()
+}
+
+pub struct ThreadRemoval {
+    pub thread: str = ""
+    pub anchor: ui.Rect = ui.Rect.zero()
+    pub skip: bool = false
+    /// Deletes this directory too, when no other conversation uses it.
+    pub worktree: str = ""
+    pub branch: str = ""
+    /// False while the check that can skip the question is still running.
+    pub asking: bool = false
+    pub loss: state.WorktreeLoss = state.WorktreeLoss.new()
+    origin: ui.Id = ui.Id.none()
+    owner: Option<state.CatalogAuthority> = .None
+}
+
+@derive(Copy)
+pub enum ThreadRemovalEvent { Skip, Confirm, Close }
+pub enum ThreadRenameEvent { Begin { thread: str, row: ui.Id }, Edit { change: ui.FieldChange }, Commit, Cancel }
+
+fn ThreadRename.active(s: ThreadRename) -> bool { !s.thread.is_empty() || !s.group.is_empty() }
+
+/// Where a row draws its title field, under the row itself.
+priv fn rename_field(row: ui.Id) -> ui.Id { row.child("item").child("info").child("first").child("rename") }
+
+fn Model.thread_row(s: Model, id: str) -> Option<u64> { s.connection.workspace.threads.find_index { row => row.id == id } }
+
+priv fn raw_text(raw: str, key: str) -> str {
+    let value: Option<str> = try { .Some(std.json.Cursor.new(raw).str_or(key, "")?) } catch { std.json.Bad { .. } => .None }
+    value ?? ""
+}
+
+fn menu_item(s: Model, id: str, label: str, icon: Lucide) -> MenuEntry {
+    MenuEntry { id: id.clone(), label: s.catalog.text(label).to_owned(), icon: .Some(icon) }
+}
+
+fn thread_menu_entries(s: Model, id: str) -> Vec<MenuEntry> {
+    let out: Vec<MenuEntry> = []
+    let .Some(i) = s.thread_row(id) else { return out }
+    let row = s.connection.workspace.threads[i]
+    let candidate = !s.ordinary_thread(id)
+    let blocked = !s.connection.permits("thread-command") || s.connection.awaiting_baseline()
+    if !candidate && !row.worktree.is_empty() {
+        out.push(menu_item(s, "new-in-worktree", "New Thread in Worktree", .Builtin(.Plus)))
+    }
+    let run = thread_run_entries(s, row)
+    if !run.is_empty() && (!row.worktree.is_empty() || !candidate) {
+        out.push(MenuEntry { items: move run, ..menu_item(s, "run-action", "Run", .Builtin(.Play)) })
+    }
+    out.push(MenuEntry { disabled: blocked, ..menu_item(s, "rename", "Rename", .Builtin(.Pencil)) })
+    let idle = row.status == "inactive"
+    let launching = row.status == "launching"
+    out.push(MenuEntry {
+        disabled: idle || launching || !s.connection.permits("thread-close")
+        reason: s.catalog.text(if idle { "Thread is already unloaded." } else if launching { "Wait for the thread to finish starting." } else { "" }).to_owned()
+        ..menu_item(s, "unload", "Unload Thread", .Builtin(.ArrowDownToLine))
+    })
+    if !candidate {
+        out.push(MenuEntry { disabled: blocked, ..menu_item(s, "mark-done", if row.done { "Unmark Done" } else { "Mark Done" }, .Extra(.CircleCheck)) })
+    }
+    out.push(MenuEntry { disabled: blocked, ..menu_item(s, "toggle-star", if row.starred { "Unpin" } else { "Pin to top" },
+        if row.starred { Lucide.Builtin(.PinOff) } else { Lucide.Builtin(.Pin) }) })
+    if candidate { return out }
+    if row.presentation == "gui" {
+        out.push(MenuEntry { disabled: blocked || !row.can_fork(), ..menu_item(s, "fork-thread", "Fork thread", .Builtin(.GitFork)) })
+        if !s.thread_transfer_targets_for(row.project).is_empty() {
+            out.push(MenuEntry { disabled: blocked, ..menu_item(s, "move-to-host", "Move to host…", .Builtin(.ArrowLeftRight)) })
+        }
+    }
+    if !raw_text(row.raw, "groupId").is_empty() {
+        out.push(MenuEntry { id: "ungroup", label: s.catalog.text("Remove from group").to_owned(), disabled: blocked })
+    }
+    out.push(MenuEntry { separator: true })
+    out.push(MenuEntry { disabled: blocked, tone: .Warning, ..menu_item(s, "archive", "Archive Thread", .Builtin(.Archive)) })
+    out.push(MenuEntry { disabled: blocked, tone: .Danger, ..menu_item(s, "delete", "Delete Thread", .Builtin(.Trash2)) })
+    out
+}
+
+/// The sheet behind a phone conversation's "…" button.
+fn conversation_menu_entries(s: Model, id: str) -> Vec<MenuEntry> {
+    let out: Vec<MenuEntry> = []
+    let .Some(i) = s.thread_row(id) else { return out }
+    let row = s.connection.workspace.threads[i]
+    let blocked = !s.connection.permits("thread-command") || s.connection.awaiting_baseline()
+    let pending = s.dock_worktree_pending()
+    out.push(MenuEntry { disabled: blocked, ..menu_item(s, "rename", "Rename", .Builtin(.Pencil)) })
+    out.push(menu_item(s, "notes", "Notes & to-dos", .Builtin(.NotebookPen)))
+    if !state.sidebar_rows_is_home_id(row.project) {
+        out.push(MenuEntry { disabled: pending, ..menu_item(s, "files", "Files", .Builtin(.Folder)) })
+        out.push(MenuEntry { disabled: pending, ..menu_item(s, "git-review", "Git", .Builtin(.GitBranch)) })
+    }
+    let terminal = if row.worktree.is_empty() { "Open terminal" } else { "Open terminal in worktree" }
+    out.push(MenuEntry { disabled: pending, ..menu_item(s, "open-terminal", terminal, .Builtin(.SquareTerminal)) })
+    if !row.worktree.is_empty() { out.push(menu_item(s, "new-in-worktree", "New thread in worktree", .Builtin(.Plus))) }
+    // Everything after this is what the conversation's own menu says too.
+    for entry in thread_menu_entries(s, id) {
+        let shared = entry.id == "mark-done" || entry.id == "toggle-star" || entry.id == "archive" || entry.id == "delete"
+        if shared { out.push(entry.clone()) }
+    }
+    out
+}
+
+/// The branch of the worktree a conversation works in, or the folder's name.
+priv fn worktree_label(row: state.Thread) -> str {
+    if row.worktree_branch.is_empty() { protocol.file_tabs_basename(row.worktree) } else { row.worktree_branch.clone() }
+}
+
+/// The project's own commands, to run where this conversation works.
+priv fn thread_run_entries(s: Model, row: state.Thread) -> Vec<MenuEntry> { run_entries(s, row.project, row.worktree) }
+
+fn run_entries(s: Model, owner: str, worktree: str) -> Vec<MenuEntry> {
+    let out: Vec<MenuEntry> = []
+    let .Some(p) = s.connection.workspace.projects.find_index { project => project.id == owner } else { return out }
+    if state.sidebar_rows_is_home_id(owner) { return out }
+    let project = state.terminal_tabs_project_from_state(s.connection.workspace.projects[p])
+    let dev = s.terminal_hub.tabs.dev
+    for action in project.actions {
+        out.push(MenuEntry { id: "action:${action.id}", label: action.name.clone(), icon: .Some(.Builtin(.Play)) })
+        let running = dev.tabs.any { tab =>
+            (tab.project_id ?? "") == owner && (tab.worktree_path ?? "") == worktree &&
+                (tab.run_action_id ?? "") == action.id && state.terminal_tabs_dev_is_running(dev, tab.id)
+        }
+        if running {
+            out.push(MenuEntry { id: "stop-action:${action.id}", label: s.catalog.text("Stop {0}").to_owned().replace("{0}", action.name), icon: .Some(.Builtin(.Square)) })
+        }
+    }
+    out
+}
+
+/// Start or stop one of the project's commands, when that is what was chosen.
+fn run_choice(project: str, worktree: str, choice: str) -> Option<Msg> {
+    let path: Option<str> = if worktree.is_empty() { .None } else { .Some(worktree.clone()) }
+    if choice.starts_with("action:") {
+        return .Some(.TerminalHub(.RunProjectAction { project_id: project.clone(), action_id: choice[7..choice.len()].clone(), worktree_path: path }))
+    }
+    if choice.starts_with("stop-action:") {
+        return .Some(.TerminalHub(.StopProjectAction { project_id: project.clone(), action_id: choice[12..choice.len()].clone(), worktree_path: path }))
+    }
+    .None
+}
+
+fn Model.prepare_thread_commands(mut s: Model) {
+    if !s.thread_commands.current(s.connection) { s.thread_commands = state.command_lifecycle_attached(s.connection) }
+    let open = s.page == .Conversation && !s.connection.timeline.thread.is_empty()
+    s.thread_commands.view = if open {
+        .Thread { focused: s.connection.timeline.thread.clone(), panes: [s.connection.timeline.thread.clone()] }
+    } else { .Home }
+    s.command_feedback = ""
+}
+
+/// Leave a conversation that is about to go away. A refused command brings the
+/// reader back, because its rollback knows where they were.
+fn Model.leave_removed_thread(mut s: Model, thread: str) {
+    if s.page != .Conversation || s.connection.timeline.thread != thread { return }
+    s.command_origin = thread.clone()
+    s.close_conversation_tools()
+    s.close_navigation()
+    s.terminal_open = false
+    s.page = .Home
+    s.title = "Home"
+    s.connection.focus_git("")
+    s.overview.ready = false
+    s.overview.sync(s.connection, s.workspaces, s.prefs, s.catalog)
+}
+
+fn Model.thread_menu_choice(mut s: Model, thread: str, choice: str, anchor: ui.Rect, origin: ui.Id, mut cmds: ui.Cmds<Msg>) {
+    let .Some(i) = s.thread_row(thread) else { return }
+    let row = s.connection.workspace.threads[i].clone()
+    let now = protocol.iso_from_ms(s.connection.wall_ms)
+    if run_choice(row.project, row.worktree, choice) is .Some(event) { cmds.send(event); return }
+    if choice == "rename" { s.thread_rename_event(.Begin { thread: thread.clone(), row: origin }, mut cmds); return }
+    if choice == "new-in-worktree" {
+        s.close_navigation()
+        s.draft_in_worktree(row.project, row.worktree, worktree_label(row))
+        return
+    }
+    if choice == "delete" { s.request_thread_removal(row, anchor, origin); return }
+    if choice == "fork-thread" {
+        let title = s.catalog.text("{0} (fork)").to_owned().replace("{0}", row.title)
+        let _ = s.fork.begin_thread(s.connection, thread, title)
+        return
+    }
+    if choice == "move-to-host" {
+        s.thread_transfer_action(.Open { thread_id: thread.clone() }, mut cmds)
+        return
+    }
+    s.prepare_thread_commands()
+    match choice {
+        "unload" => {
+            if state.command_lifecycle_unload_thread(mut s.connection, mut s.thread_commands, thread) { s.leave_removed_thread(thread) }
+        }
+        "mark-done" => {
+            if s.ordinary_thread(thread) && state.command_lifecycle_toggle_mark_done(mut s.connection, mut s.thread_commands, thread, now) &&
+                !row.done { s.leave_removed_thread(thread) }
+        }
+        "toggle-star" => { let _ = state.command_lifecycle_toggle_star(mut s.connection, mut s.thread_commands, thread) }
+        "ungroup" => { let _ = state.command_lifecycle_ungroup(mut s.connection, mut s.thread_commands, thread) }
+        "archive" => {
+            if s.ordinary_thread(thread) && state.command_lifecycle_archive_thread(mut s.connection, mut s.thread_commands, thread, now) {
+                s.leave_removed_thread(thread)
+            }
+        }
+        _ => ()
+    }
+    s.reconcile_thread_commands()
+}
+
+fn Model.conversation_menu_choice(mut s: Model, thread: str, choice: str, anchor: ui.Rect, header: ui.Id, mut cmds: ui.Cmds<Msg>) {
+    match choice {
+        "rename" => {
+            let field = header.child("summary").child("rename")
+            s.begin_thread_rename(thread, field, header.child("more").child("action"), mut cmds)
+        }
+        "notes" => s.tool_activate(.Notes)
+        "files" => s.tool_activate(.Files)
+        "git-review" => s.tool_activate(.Git)
+        "open-terminal" => s.tool_activate(.Terminal)
+        _ => s.thread_menu_choice(thread, choice, anchor, header, mut cmds)
+    }
+}
+
+/// Ask before a conversation is deleted. Even a reader who turned the question
+/// off is asked when its worktree holds work that is nowhere else.
+fn Model.request_thread_removal(mut s: Model, row: state.Thread, anchor: ui.Rect, origin: ui.Id, at_risk: bool = false) {
+    if !s.ordinary_thread(row.id) || s.connection.phase != .Live { return }
+    s.thread_removal.loss.cancel(mut s.connection)
+    let owns = !row.worktree.is_empty() && state.command_lifecycle_owns_worktree_alone(s.connection, row.id, row.worktree)
+    let branch = raw_text(row.raw, "worktreeBranch")
+    if owns && branch.is_empty() {
+        let at = row.worktree.replace("\\", "/").rfind("/") catch { std.NotFound { .. } => std.u64.MAX }
+        branch = if at == std.u64.MAX { row.worktree.clone() } else { row.worktree[at + 1..row.worktree.len()].clone() }
+    }
+    s.thread_removal = ThreadRemoval {
+        thread: row.id.clone(), anchor, origin, owner: .Some(state.CatalogAuthority.capture(s.connection))
+        worktree: if owns { row.worktree.clone() } else { "" }, branch: if owns { branch } else { "" }
+        asking: at_risk || state.thread_prefs_confirm_delete(s.prefs.local)
+    }
+    if owns { s.thread_removal.loss.begin(mut s.connection, row.project, row.worktree, at_risk) }
+    s.reconcile_thread_removal()
+}
+
+fn Model.reconcile_thread_removal(mut s: Model) {
+    if s.thread_removal.thread.is_empty() { return }
+    let gone = s.thread_row(s.thread_removal.thread).is_none() ||
+        !(s.thread_removal.owner is .Some(owner) && owner.matches(s.connection))
+    if gone { s.close_thread_removal(); return }
+    let _ = s.thread_removal.loss.update(mut s.connection)
+    if s.thread_removal.asking || s.thread_removal.loss.busy() { return }
+    if s.thread_removal.loss.needs_attention() { s.thread_removal.asking = true } else { s.confirm_thread_removal() }
+}
+
+fn Model.close_thread_removal(mut s: Model) {
+    s.thread_removal.loss.cancel(mut s.connection)
+    s.thread_removal = ThreadRemoval {}
+}
+
+fn Model.confirm_thread_removal(mut s: Model) {
+    if s.thread_removal.loss.busy() { return }
+    let thread = s.thread_removal.thread.clone()
+    let consent = s.thread_removal.loss.consent()
+    let .Some(i) = s.thread_row(thread) else { s.close_thread_removal(); return }
+    let row = s.connection.workspace.threads[i].clone()
+    if s.thread_removal.skip { let _ = s.thread_prefs.set_confirm_delete(mut s.prefs, mut s.connection, false) }
+    s.close_thread_removal()
+    s.prepare_thread_commands()
+    s.thread_commands.confirmed_work = move consent
+    let now = protocol.iso_from_ms(s.connection.wall_ms)
+    let sent = state.command_lifecycle_delete_thread(mut s.connection, mut s.thread_commands, thread, row.worktree, row.project, now)
+    s.thread_commands.confirmed_work = ""
+    if sent { s.leave_removed_thread(thread) }
+    s.reconcile_thread_commands()
+}
+
+fn Model.thread_removal_event(mut s: Model, event: ThreadRemovalEvent, mut cmds: ui.Cmds<Msg>) {
+    if s.thread_removal.thread.is_empty() { return }
+    match event {
+        .Skip => s.thread_removal.skip = !s.thread_removal.skip
+        .Confirm => s.confirm_thread_removal()
+        .Close => {
+            let origin = s.thread_removal.origin
+            s.close_thread_removal()
+            if !origin.is_none() { cmds.focus(origin.child("open")) }
+        }
+    }
+}
+
+priv fn risk_text(s: Model, row: state.RepositoryWork) -> str {
+    let files = state.plural_text(s.catalog, r#"{0, plural, one {# changed file} other {# changed files}}"#, row.uncommitted)
+    let commits = state.plural_text(s.catalog, r#"{0, plural, one {# commit} other {# commits}}"#, row.unpushed)
+    let text = if !row.at_risk() { "" } else if row.unpushed == 0 { files } else if row.uncommitted == 0 { commits } else { "$commits, $files" }
+    if !row.kept { return text }
+    let stays = s.catalog.text("Folder stays")
+    if text.is_empty() { stays.to_owned() } else { "$text · $stays" }
+}
+
+/// The work a removal would lose, repository by repository.
+fn removal_details(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, loss: state.WorktreeLoss) {
+    if !loss.needs_attention() { return }
+    if loss.failed {
+        let text = if loss.failed_name.is_empty() { s.catalog.text("Couldn't check for work that has not been pushed.").to_owned() }
+            else { s.catalog.text("Couldn't check {name} for work that has not been pushed.").to_owned().replace("{name}", loss.failed_name) }
+        poraui.text(mut v, "failed", text, t, poraui.Text { size: 12.0, line_height: 16.0, color: .Some(t.warning), width: .Fill })
+        return
+    }
+    poraui.text(mut v, "risk", s.catalog.text("This work has not been pushed."), t, poraui.Text { size: 12.0, line_height: 16.0, width: .Fill })
+    v.scroll("repositories", ui.Box { max_h: 240.0, gap: 4.0 }) { mut v =>
+        for i in 0..loss.rows.len() {
+            let row = loss.rows[i]
+            if !row.at_risk() && !row.kept { continue }
+            v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                poraui.text(mut v, "name", row.name, t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM })
+                poraui.text(mut v, "work", risk_text(s, row), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill, align: .Right })
+            }
+        }
+    }
+}
+
+priv fn removal_body(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, phone: bool) {
+    let removal = s.thread_removal
+    let text = if removal.branch.is_empty() || removal.loss.keeps_all() {
+        s.catalog.text("This will permanently delete the thread.").to_owned()
+    } else {
+        s.catalog.text("This will permanently delete the thread and remove worktree <0>{0}</0>.").to_owned()
+            .replace("<0>", "").replace("</0>", "").replace("{0}", removal.branch)
+    }
+    poraui.text(mut v, "message", text, t, poraui.Text { size: 12.0, line_height: 20.0, muted: true, width: .Fill })
+    removal_details(s, mut v, t, removal.loss)
+    app_checkbox(s, mut v, "skip", s.catalog.text("Don't ask again"), removal.skip, t, poraui.Choice {}, .ThreadRemoval(.Skip))
+    v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+        if phone { app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost, size: .Sm }, .ThreadRemoval(.Close)) }
+        app_button(s, mut v, "delete", s.catalog.text("Delete"), t,
+            poraui.Button { variant: .Danger, size: .Sm, disabled: removal.loss.busy() }, .ThreadRemoval(.Confirm))
+    }
+}
+
+pub fn thread_removal_dialog(s: Model, mut v: ui.View<Msg>) {
+    let removal = s.thread_removal
+    let t = page_theme(s)
+    let title = s.catalog.text("Delete thread?")
+    let shown = if removal.loss.needs_attention() { 24.0 + 24.0 * removal.loss.rows.len().to_f32() } else { 0.0 }
+    let extra = std.f32.min(264.0, shown)
+    let phone = compact(s.surface, v.width())
+    if phone {
+        let height = compact_sheet_insets(s.appearance_ui.css.view().metrics) + 168.0 + extra
+        compact_layer(s, mut v, "delete-thread", title, t, poraui.Panel { height, padding: 10.0, gap: 8.0 }, true, .ThreadRemoval(.Close)) { mut v =>
+            removal_body(s, mut v, t, true)
+        }
+        return
+    }
+    let anchor = if removal.anchor.w > 0.0 { removal.anchor } else { ui.Rect.new(v.width() / 2.0, v.height() / 2.0, 1.0, 1.0) }
+    app_popover(s, mut v, "delete-thread", t, poraui.Popover {
+        anchor, placement: .BottomStart, width: 320.0, height: 172.0 + extra, offset: 4.0, padding: 16.0
+    }, .ThreadRemoval(.Close)) { mut v =>
+        v.col("body", ui.Box { gap: 12.0, h: .Fill }) { mut v =>
+            poraui.text(mut v, "title", title, t, poraui.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
+            removal_body(s, mut v, t, false)
+        }
+    }
+}
+
+fn Model.thread_rename_event(mut s: Model, event: ThreadRenameEvent, mut cmds: ui.Cmds<Msg>) {
+    match event {
+        .Begin { thread, row } => {
+            s.begin_thread_rename(thread, rename_field(row), if row.is_none() { row } else { row.child("open") }, mut cmds)
+        }
+        .Edit { change } => { if s.thread_rename.active() { let _ = s.thread_rename.doc.apply(change) } }
+        .Cancel => s.end_thread_rename(mut cmds)
+        .Commit => {
+            if !s.thread_rename.active() { return }
+            let group = s.thread_rename.group.clone()
+            let thread = s.thread_rename.thread.clone()
+            let title = protocol.trim_js(s.thread_rename.doc.value().to_owned())
+            let changed = !title.is_empty() && title != s.thread_rename.before
+            s.thread_rename = ThreadRename {}
+            if !changed { return }
+            s.prepare_thread_commands()
+            if group.is_empty() {
+                let _ = state.command_lifecycle_rename(mut s.connection, mut s.thread_commands, thread, title)
+            } else {
+                for member in s.group_members(group) {
+                    let _ = state.command_lifecycle_name_group(mut s.connection, mut s.thread_commands, member, title)
+                }
+            }
+            s.reconcile_thread_commands()
+            s.sync_side_list()
+        }
+    }
+}
+
+fn Model.begin_group_rename(mut s: Model, group: str, name: str, row: ui.Id, mut cmds: ui.Cmds<Msg>) {
+    if s.connection.phase != .Live || !s.connection.permits("thread-command") { return }
+    s.thread_rename = ThreadRename { group: group.clone(), before: name.clone(), doc: rename_doc(name), back: row.child("open") }
+    cmds.focus(rename_field(row))
+}
+
+/// The name, selected so that typing replaces it.
+priv fn rename_doc(name: str) -> poraui.TextAreaState {
+    let doc = poraui.TextAreaState.new(name.clone())
+    let _ = doc.apply(ui.FieldChange { operation: .Select, selection: ui.doc.Selection { anchor: 0, caret: name.len() } })
+    doc
+}
+
+priv fn Model.begin_thread_rename(mut s: Model, thread: str, field: ui.Id, back: ui.Id, mut cmds: ui.Cmds<Msg>) {
+    let .Some(i) = s.thread_row(thread) else { return }
+    if s.connection.phase != .Live || !s.connection.permits("thread-command") { return }
+    let title = s.connection.workspace.threads[i].title.clone()
+    s.thread_rename = ThreadRename { thread: thread.clone(), doc: rename_doc(title), before: move title, back }
+    cmds.focus(field)
+}
+
+priv fn Model.end_thread_rename(mut s: Model, mut cmds: ui.Cmds<Msg>) {
+    let back = s.thread_rename.back
+    s.thread_rename = ThreadRename {}
+    if !back.is_none() { cmds.focus(back) }
+}
+
+/// The title of a row, as a field that takes the row's own type.
+fn thread_rename_field(s: Model, mut v: ui.View<Msg>, style: ui.Style, height: f32) {
+    let rtl = v.rtl()
+    let doc = s.thread_rename.doc
+    v.platform_field_with_hint("rename", s.catalog.text(if s.thread_rename.group.is_empty() { "Rename thread" } else { "Rename Group" }), "", doc.value(), doc.range(), doc.revision(), false,
+        ui.FieldSpec { w: .Fill, h: .Fixed(height), style: v.style(style) })
+    v.on_input { move event =>
+        if event.kind is .Key { key: .Enter, .. } { return .Send(.ThreadRename(.Commit)) }
+        if event.kind is .Key { key: .Escape, .. } { return .Send(.ThreadRename(.Cancel)) }
+        if event.kind is .Blur { return .Send(.ThreadRename(.Commit)) }
+        let .Some(change) = inline_edit(s.thread_rename.doc, move event, rtl) else { return .Pass }
+        .Send(.ThreadRename(.Edit { change: move change }))
+    }
+}

@@ -1,0 +1,95 @@
+namespace protocol
+
+priv const ON_FLAGS:str=r#"{"browserMcp":true,"crossagentMcp":true,"chromeMcp":true,"computerUse":true}"#
+priv const IN_DISTRO:str=r#"{"browserMcp":true,"crossagentMcp":true}"#
+priv const DEFAULT_FLAGS:str=r#"{"enabledMcpServers":{"browser":true,"crossagents":true,"chrome":true,"computer-use":true},"disabledBuiltInMcpServers":{}}"#
+priv const GUI_ONLY:str=r#"{"mcpScope":{"terminal":"none","gui":"launch"}}"#
+priv const OPT_OUT:str=r#"{"mcpScope":{"terminal":"none","gui":"none"}}"#
+priv const BOTH:str=r#"{"mcpScope":{"terminal":"launch","gui":"launch"}}"#
+
+test "handoff carries enabled tools independently of the visible switches and filters WSL and host-owned config" {
+    for (caps,presentation,location,expected) in [
+        (GUI_ONLY,"gui","windows",ON_FLAGS),(OPT_OUT,"gui","windows",ON_FLAGS),
+        (GUI_ONLY,"terminal","windows",ON_FLAGS),(GUI_ONLY,"gui","posix",ON_FLAGS),
+        (GUI_ONLY,"gui","wsl",IN_DISTRO),(r#"{"mcpConfigSource":"agentSettings"}"#,"gui","","{}")
+    ] {
+        assert carried_tools(caps,presentation,location=="wsl",ON_FLAGS)?==expected
+    }
+    assert carried_tools(GUI_ONLY,"gui",false,r#"{"browserMcp":true}"#)?==r#"{"browserMcp":true}"#
+}
+
+test "composer toggle snapshots exclude unrelated settings and preserve explicit off values" {
+    let source=r#"{"model":"sample","effort":"high","browserMcp":true,"chromeMcp":false}"#
+    assert explicit_tools(source)?==r#"{"browserMcp":true,"crossagentMcp":false,"chromeMcp":false,"computerUse":false}"#
+}
+
+test "computer use availability obeys host presentation declarations for WSL, Linux, Windows and remote browsers" {
+    for (caps,mode,location,allowed) in [
+        (BOTH,"terminal","wsl",false),("{}","gui","posix",true),(OPT_OUT,"gui","windows",false),
+        ("{}","gui","windows",true),("{}","terminal","posix",false),(BOTH,"terminal","posix",true)
+    ] {
+        let data=LaunchTools {capabilities:caps.clone(),presentation:mode.clone(),wsl:location=="wsl",settings:DEFAULT_FLAGS}
+        let result=data.resolve()?
+        assert std.json.Cursor.new(result).bool_or("computerUse",false)?==allowed
+    }
+}
+
+test "standing tool defaults never override a hard disable or a presentation restriction" {
+    let data=LaunchTools {capabilities:"{}",presentation:"gui",settings:DEFAULT_FLAGS}
+    assert data.resolve()?==ON_FLAGS
+    data.settings=DEFAULT_FLAGS.replace(":{}",":{\"browser\":true}")
+    data.mentions=r#"{"browser":true}"#
+    assert !data.resolve()?.contains("browserMcp")
+    data.settings=DEFAULT_FLAGS
+    data.mentions="{}"
+    data.capabilities=OPT_OUT
+    assert data.resolve()?=="{}"
+    data.capabilities="{}"
+    data.presentation="terminal"
+    assert data.resolve()?=="{}"
+    data.presentation="gui"
+    data.wsl=true
+    assert data.resolve()?==IN_DISTRO
+    data.wsl=false
+    data.settings=r#"{"enabledMcpServers":{},"disabledBuiltInMcpServers":{}}"#
+    data.implicit=["computer-use"]
+    data.mentions=r#"{"browser":true}"#
+    assert data.resolve()?==r#"{"browserMcp":true,"computerUse":true}"#
+    assert data.settings==r#"{"enabledMcpServers":{},"disabledBuiltInMcpServers":{}}"#
+}
+
+test "agent settings override fallback tool declarations without bleeding into another account" {
+    let settings=std.json.Cursor.new(r#"{"agentSettings":{"first":{"browserMcp":false},"second":{"chromeMcp":true}}}"#)
+    let caps=r#"{"agentSettingsDefaults":{"browserMcp":true}}"#
+    assert !bound_flag(settings,"first","browserMcp",caps) && !bound_flag(settings,"first","chromeMcp",caps)
+    assert bound_flag(settings,"second","browserMcp",caps) && bound_flag(settings,"second","chromeMcp",caps)
+    assert !bound_flag(settings,"third","chromeMcp",caps)
+}
+
+test "built-in launch flags respect every combination of mentions and host disables" (seed:u64) {
+    for disabled in 0..16 {
+        let limits="{"
+        let mentions="{"
+        let bit=1u64
+        for (id,_,_) in built_in_tools() {
+            if bit>1 {limits.push(",");mentions.push(",")}
+            let off=(disabled & bit)!=0
+            let chosen=(seed & bit)!=0
+            limits.push("\"$id\":$off")
+            mentions.push("\"$id\":$chosen")
+            bit*=2
+        }
+        limits.push("}")
+        mentions.push("}")
+        let inputs=LaunchTools {capabilities:OPT_OUT,presentation:"gui",mentions:move mentions,
+            settings:"{\"disabledBuiltInMcpServers\":$limits,\"enabledMcpServers\":{\"browser\":true}}"}
+        let result=std.json.Cursor.new(inputs.resolve()?)
+        bit=1
+        for (_,field,_) in built_in_tools() {
+            let on=(seed & bit)!=0 && (disabled & bit)==0
+            assert result.get_field(field)?.is_some()==on
+            assert result.bool_or(field,false)?==on
+            bit*=2
+        }
+    }
+}

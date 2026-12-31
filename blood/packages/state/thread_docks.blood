@@ -1,0 +1,368 @@
+namespace state
+
+// Live thread details docks: ordered panel sections, workspace facts, context
+// window usage, agent account usage, error/status derivation and the tool rail
+// projection. Host reads travel through Connection.call receipts bound to the
+// active host, epoch, endpoint and client nonce.
+
+pub const THREAD_TOOL_RAIL_DEFAULT_OFFSET: i64 = 56
+
+pub const THREAD_TOOL_RAIL_EDGE: i64 = 8
+
+pub struct ThreadUsageHost {
+    pub id: str
+    pub status: str = "online"
+    pub snapshots: Vec<UsageSnapshotData> = []
+    pub revision: u64 = 0
+}
+
+pub struct ThreadUsageCache {
+    pub hosts: Vec<ThreadUsageHost> = []
+}
+
+pub fn ThreadUsageCache.find(c: ThreadUsageCache, id: str) -> Option<ThreadUsageHost> {
+    for host in c.hosts {
+        if host.id == id { return .Some(host.clone()) }
+    }
+    .None
+}
+
+/// Publish a completed host usage read from the paired-host bridge. Only the
+/// exact connection id receives its cached snapshots.
+pub fn ThreadUsageCache.publish(mut c: ThreadUsageCache, id: str, status: str, snapshots: Vec<UsageSnapshotData>) -> bool {
+    if id.is_empty() { return false }
+    let entry = ThreadUsageHost { id: id.clone(), status: status.clone(), snapshots: snapshots.clone(), revision: 1 }
+    for i in 0..c.hosts.len() {
+        if c.hosts[i].id == id {
+            let revision = c.hosts[i].revision + 1u64
+            if status == c.hosts[i].status && thread_usage_snapshots_equal(c.hosts[i].snapshots, snapshots) { return false }
+            c.hosts[i] = ThreadUsageHost { id: id.clone(), status: status.clone(), snapshots: snapshots.clone(), revision }
+            return true
+        }
+    }
+    if c.hosts.len() >= 64u64 { return false }
+    c.hosts.push(move entry)
+    true
+}
+
+pub fn ThreadUsageCache.set_status(mut c: ThreadUsageCache, id: str, status: str) -> bool {
+    if id.is_empty() { return false }
+    for i in 0..c.hosts.len() {
+        if c.hosts[i].id != id { continue }
+        if c.hosts[i].status == status { return false }
+        c.hosts[i].status = status.clone()
+        c.hosts[i].revision += 1u64
+        return true
+    }
+    false
+}
+
+priv fn thread_usage_snapshots_equal(a: Vec<UsageSnapshotData>, b: Vec<UsageSnapshotData>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x.provider_id != y.provider_id || x.status != y.status || x.plan != y.plan ||
+            x.fetched_at != y.fetched_at || x.windows.len() != y.windows.len() ||
+            x.has_tokens != y.has_tokens || x.tokens_total != y.tokens_total { return false }
+        for j in 0..x.windows.len() {
+            if x.windows[j].id != y.windows[j].id || x.windows[j].used_percent != y.windows[j].used_percent ||
+                x.windows[j].resets_at != y.windows[j].resets_at { return false }
+        }
+        if x.cost is .Some(c1) && y.cost is .Some(c2) {
+            if c1.amount != c2.amount || c1.currency != c2.currency || c1.estimated != c2.estimated { return false }
+        } else if x.cost is .Some(_) || y.cost is .Some(_) { return false }
+        if (x.credits is .Some(_)) != (y.credits is .Some(_)) { return false }
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Panel state
+
+pub struct ThreadDocks {
+    pub panel: str = ""
+    pub thread: str = ""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub endpoint: str = ""
+    pub client: str = ""
+    pub order: Vec<str> = []
+    pub hidden: Vec<str> = []
+    pub expanded: Vec<str> = []
+    pub focus: str = ""
+    pub focus_thread: str = ""
+    pub return_thread: str = ""
+    pub panel_generation: u64 = 0
+    pub hover_generation: u64 = 0
+    pub tool_menu: bool = false
+    pub tool_menu_hover: bool = false
+    pub status_open: bool = false
+    pub tool_hover: str = ""
+    pub tool_hover_serial: u64 = 0
+    pub tool_hover_active: bool = false
+    pub tool_hover_visible: bool = false
+    pub hover_x: f32 = 0.0
+    pub hover_y: f32 = 0.0
+    pub hover_w: f32 = 0.0
+    pub hover_h: f32 = 0.0
+    pub rail_offset: i64 = THREAD_TOOL_RAIL_DEFAULT_OFFSET
+    pub usage_hover_serial: u64 = 0
+    pub usage_hover_active: bool = false
+    pub usage_hover_visible: bool = false
+    pub usage_anchor_x: f32 = 0.0
+    pub usage_anchor_y: f32 = 0.0
+    pub usage_anchor_w: f32 = 0.0
+    pub usage_anchor_h: f32 = 0.0
+    pub tool_menu_serial: u64 = 0
+    pub tool_menu_hover_serial: u64 = 0
+    pub rail_press: bool = false
+    pub rail_moved: bool = false
+    pub rail_dragged: bool = false
+    pub rail_start_y: f32 = 0.0
+    pub rail_start_offset: i64 = THREAD_TOOL_RAIL_DEFAULT_OFFSET
+    pub drag: str = ""
+    pub drag_from: u64 = 0
+    pub prefs_revision: u64 = 0
+    pub usage_token: u64 = 0
+    pub usage_host: str = ""
+    pub usage_epoch: u64 = 0
+    pub usage_endpoint: str = ""
+    pub usage_client: str = ""
+    pub usage_generation: u64 = 0
+    pub usage_pending: bool = false
+    pub usage_loaded: bool = false
+    pub usage_failed: bool = false
+    pub usage_key: str = ""
+    pub usage_retry_at: u64 = 0
+    pub snapshots: Vec<UsageSnapshotData> = []
+    pub remote_usage: ThreadUsageCache = ThreadUsageCache {}
+    pub error_dismissed: str = ""
+    pub error_thread: str = ""
+    pub background_open: bool = false
+    pub background_hidden_key: str = ""
+}
+
+pub fn ThreadDocks.new() -> ThreadDocks { ThreadDocks {} }
+
+pub fn ThreadDocks.ordered(d: ThreadDocks) -> Vec<str> {
+    if d.order.is_empty() { return protocol.thread_docks_default_order() }
+    protocol.thread_docks_normalize_order(d.order)
+}
+
+pub fn ThreadDocks.tool_panel_open(d: ThreadDocks) -> bool {
+    !d.panel.is_empty()
+}
+
+pub fn ThreadDocks.thread_info_open(d: ThreadDocks) -> bool {
+    d.panel == "thread-info"
+}
+
+pub fn ThreadDocks.visible_order(d: ThreadDocks, available: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for kind in d.ordered() {
+        if !available.contains(kind) || d.hidden.contains(kind) { continue }
+        out.push(kind.clone())
+    }
+    move out
+}
+
+pub fn ThreadDocks.is_expanded(d: ThreadDocks, kind: str) -> bool {
+    d.expanded.contains(kind)
+}
+
+pub fn ThreadDocks.toggle_expanded(mut d: ThreadDocks, kind: str) {
+    let next: Vec<str> = []
+    let removed = false
+    for item in d.expanded {
+        if item == kind { removed = true; continue }
+        next.push(item.clone())
+    }
+    d.expanded = move next
+    if !removed { d.expanded.push(kind.clone()) }
+}
+
+pub fn ThreadDocks.set_expanded(mut d: ThreadDocks, kind: str, open: bool) {
+    let has = d.expanded.contains(kind)
+    if open == has { return }
+    d.toggle_expanded(kind)
+}
+
+pub fn ThreadDocks.toggle_hidden(mut d: ThreadDocks, kind: str) {
+    if d.hidden.contains(kind) {
+        let next: Vec<str> = []
+        for item in d.hidden { if item != kind { next.push(item.clone()) } }
+        d.hidden = move next
+    } else { d.hidden.push(kind.clone()) }
+}
+
+/// Move one visible dock to another visible position while hidden slots keep
+/// their persisted positions. Returns true when the order changed.
+pub fn ThreadDocks.reorder(mut d: ThreadDocks, visible: Vec<str>, from: u64, to: u64) -> bool {
+    let base = d.ordered()
+    let next = protocol.thread_docks_reorder_visible(base, visible, from, to)
+    if thread_strs_equal(next, base) { return false }
+    d.order = next
+    true
+}
+
+pub fn ThreadDocks.persist_order(mut d: ThreadDocks, mut prefs: Preferences, mut c: Connection) -> bool {
+    let encoded = std.json.encode(d.order)
+    prefs.start(mut c, "threadDocksOrder", encoded)
+}
+
+priv fn thread_strs_equal(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+pub fn ThreadDocks.hide_dock(mut d: ThreadDocks, kind: str) {
+    if !d.hidden.contains(kind) { d.hidden.push(kind.clone()) }
+}
+
+pub fn ThreadDocks.show_dock(mut d: ThreadDocks, kind: str) {
+    let next: Vec<str> = []
+    for item in d.hidden { if item != kind { next.push(item.clone()) } }
+    d.hidden = move next
+}
+
+pub fn ThreadDocks.clear_hover(mut d: ThreadDocks) {
+    if d.tool_hover_active || d.tool_hover_visible || !d.tool_hover.is_empty() {
+        d.tool_hover_serial += 1u64
+        d.tool_hover = ""
+        d.tool_hover_active = false
+        d.tool_hover_visible = false
+    }
+}
+
+pub fn ThreadDocks.clear_usage_hover(mut d: ThreadDocks) {
+    d.usage_hover_serial += 1u64
+    d.usage_hover_active = false
+    d.usage_hover_visible = false
+    d.usage_anchor_x = 0.0
+    d.usage_anchor_y = 0.0
+    d.usage_anchor_w = 0.0
+    d.usage_anchor_h = 0.0
+}
+
+pub fn ThreadDocks.usage_hover_enter(mut d: ThreadDocks, x: f32, y: f32, w: f32, h: f32) -> u64 {
+    d.usage_hover_serial += 1u64
+    d.usage_hover_active = true
+    d.usage_hover_visible = false
+    d.usage_anchor_x = x
+    d.usage_anchor_y = y
+    d.usage_anchor_w = w
+    d.usage_anchor_h = h
+    d.usage_hover_serial
+}
+
+pub fn ThreadDocks.usage_hover_show(mut d: ThreadDocks, serial: u64) {
+    if !d.usage_hover_active || serial != d.usage_hover_serial { return }
+    d.usage_hover_visible = true
+}
+
+pub fn ThreadDocks.hover_enter(mut d: ThreadDocks, tool: str, x: f32, y: f32, w: f32, h: f32) -> u64 {
+    d.hover_generation += 1u64
+    d.tool_hover = tool.clone()
+    d.tool_hover_serial += 1u64
+    d.tool_hover_active = true
+    d.tool_hover_visible = false
+    d.hover_x = x
+    d.hover_y = y
+    d.hover_w = w
+    d.hover_h = h
+    d.tool_hover_serial
+}
+
+pub fn ThreadDocks.hover_reveal(mut d: ThreadDocks, serial: u64) {
+    if !d.tool_hover_active || serial != d.tool_hover_serial || d.tool_hover.is_empty() { return }
+    d.tool_hover_visible = true
+}
+
+pub fn ThreadDocks.hover_leave(mut d: ThreadDocks, tool: str) {
+    if d.tool_hover != tool { return }
+    d.clear_hover()
+}
+
+pub fn ThreadDocks.rail_pointer(mut d: ThreadDocks, y: f32, max_offset: i64, end: bool) -> bool {
+    let clamped = std.num.clamp(d.rail_start_offset.to_f64() + (y - d.rail_start_y).to_f64(), THREAD_TOOL_RAIL_EDGE.to_f64(), max_offset.to_f64()).to_i64()
+    let delta_y = y - d.rail_start_y
+    if !d.rail_moved && (delta_y > 4.0 || delta_y < -4.0) { d.rail_moved = true }
+    let changed = clamped != d.rail_offset
+    if d.rail_moved { d.rail_offset = clamped }
+    if end { d.rail_press = false }
+    changed && d.rail_moved
+}
+
+pub fn ThreadDocks.rail_press_begin(mut d: ThreadDocks, y: f32) {
+    d.rail_press = true
+    d.rail_moved = false
+    d.rail_dragged = false
+    d.rail_start_y = y
+    d.rail_start_offset = d.rail_offset
+}
+
+pub fn ThreadDocks.rail_consume_click(mut d: ThreadDocks) -> bool {
+    let dragged = d.rail_moved
+    d.rail_moved = false
+    dragged
+}
+
+pub fn ThreadDocks.persist_rail_offset(mut d: ThreadDocks, mut prefs: Preferences, mut c: Connection) -> bool {
+    if prefs.pending { return false }
+    let text = "${d.rail_offset}"
+    prefs.start(mut c, "threadToolRailOffset", text)
+}
+
+/// Open the right-panel tool surface, retaining the previous panel context so
+/// closing returns to it. Notes/Devices bodies are owned by their own modules.
+pub fn ThreadDocks.open_panel(mut d: ThreadDocks, panel: str, thread_id: str) {
+    if d.panel == panel && d.return_thread.is_empty() { return }
+    d.panel = panel.clone()
+    d.thread = thread_id.clone()
+    d.panel_generation += 1u64
+    d.hover_generation += 1u64
+    d.clear_usage_hover()
+    d.clear_hover()
+    d.tool_menu = false
+    d.tool_menu_hover = false
+    d.status_open = false
+    if panel == "thread-info" {
+        d.focus = ""
+        d.focus_thread = ""
+        d.return_thread = thread_id.clone()
+    } else {
+        d.return_thread = thread_id.clone()
+    }
+}
+
+pub fn ThreadDocks.close_panel(mut d: ThreadDocks) {
+    d.panel = ""
+    d.return_thread = ""
+    d.focus = ""
+    d.focus_thread = ""
+    d.tool_menu = false
+    d.tool_menu_hover = false
+    d.panel_generation += 1u64
+    d.hover_generation += 1u64
+    d.clear_usage_hover()
+    d.clear_hover()
+}
+
+pub fn ThreadDocks.request_focus(mut d: ThreadDocks, section: str, thread_id: str) -> bool {
+    if section.is_empty() || !d.ordered().contains(section) { return false }
+    if d.hidden.contains(section) { d.show_dock(section) }
+    d.focus = section.clone()
+    d.focus_thread = thread_id.clone()
+    true
+}
+
+pub fn ThreadDocks.consume_focus(mut d: ThreadDocks, section: str) -> bool {
+    if d.focus != section || d.focus_thread != d.thread { return false }
+    d.focus = ""
+    d.focus_thread = ""
+    true
+}

@@ -1,0 +1,107 @@
+/// Typed command-outcome classification for mutation failures. The ambiguity
+/// decision itself is the shared protocol rule in `failures.blood`; this module
+/// only models the transport's phase/verdict evidence and wrapper cause chain.
+namespace protocol
+
+pub const HANDOFF_OUTCOME_UNCERTAIN_CODE: str = "command_outcome_uncertain"
+pub const HANDOFF_OUTCOME_UNKNOWN_SESSION_CODE: str = "unknown_thread_session"
+
+/// One classified failure link. A wrapper link preserves a transport cause
+/// instead of carrying transport status/code evidence itself.
+pub struct HandoffOutcomeFailure {
+    pub wrapper: bool = false
+    pub status: u64 = 0
+    pub code: str = ""
+    pub phase: RequestPhase = .Dispatched
+    pub may_have_committed: Option<bool> = .None
+}
+
+/// The failure value at the action boundary: only a real typed transport error
+/// may classify as uncertain. `undefined`, structural plain objects that merely
+/// look like an error, and unclassified errors stay definite.
+pub enum HandoffOutcomeError {
+    Undefined
+    PlainObject { status: u64, code: str }
+    Unclassified
+    Remote { chain: Vec<HandoffOutcomeFailure> }
+}
+
+pub fn handoff_outcome_failure(status: u64, code: str, phase: RequestPhase,
+    may_have_committed: Option<bool>) -> HandoffOutcomeFailure {
+    HandoffOutcomeFailure {
+        status, code:code.clone(), phase, may_have_committed
+    }
+}
+
+pub fn handoff_outcome_wrapper_failure() -> HandoffOutcomeFailure {
+    HandoffOutcomeFailure { wrapper: true }
+}
+
+/// Classify a host HTTP failure body through the shared host-failure parser.
+pub fn handoff_outcome_wire_failure(status: u64, body: str, phase: RequestPhase) -> HandoffOutcomeFailure {
+    let reply = host_failure(status, body)
+    handoff_outcome_failure(status, reply.code, phase, .None)
+}
+
+/// A dispatched mutation whose transport dropped without a definite response.
+pub fn handoff_outcome_disconnect_failure() -> HandoffOutcomeFailure {
+    handoff_outcome_failure(0, "network", .Dispatched, .None)
+}
+
+/// Follow a wrapper cause chain (at most four wrappers, matching the shared
+/// remote mutation rule) to the first transport-classified failure.
+pub fn handoff_outcome_may_have_committed(chain: Vec<HandoffOutcomeFailure>) -> bool {
+    let wrappers = 0u64
+    for failure in chain {
+        if failure.wrapper {
+            wrappers += 1
+            if wrappers > 4 { return false }
+            continue
+        }
+        if failure.status == 409 && failure.code == HANDOFF_OUTCOME_UNCERTAIN_CODE { return true }
+        if failure.may_have_committed is .Some(value) { return value }
+        return uncertain_mutation(failure.status, failure.code, failure.phase)
+    }
+    false
+}
+
+pub fn handoff_outcome_undefined_error() -> HandoffOutcomeError {
+    .Undefined
+}
+
+pub fn handoff_outcome_plain_object_error(status: u64, code: str) -> HandoffOutcomeError {
+    .PlainObject { status, code: code.clone() }
+}
+
+pub fn handoff_outcome_unclassified_error() -> HandoffOutcomeError {
+    .Unclassified
+}
+
+pub fn handoff_outcome_remote_error(chain: Vec<HandoffOutcomeFailure>) -> HandoffOutcomeError {
+    .Remote { chain:chain.clone() }
+}
+
+/// The single classification entry point over an untyped error boundary.
+pub fn handoff_outcome_error_may_have_committed(error: HandoffOutcomeError) -> bool {
+    match error {
+        .Undefined => false,
+        .PlainObject { .. } => false,
+        .Unclassified => false,
+        .Remote { chain } => handoff_outcome_may_have_committed(chain)
+    }
+}
+
+/// The host's typed 422 refusal and the legacy message-only refusal share one
+/// resume trigger. Never classify an untyped value as an unknown session.
+pub fn handoff_outcome_unknown_session(error_code: str, message: str) -> bool {
+    if error_code == HANDOFF_OUTCOME_UNKNOWN_SESSION_CODE { return true }
+    std.text.lower(message).contains("unknown thread session")
+}
+
+/// The bounded compact read issued before a launch: newest bounded history tail,
+/// compact details, one completed turn, no terminal scrollback, bounded budgets.
+pub fn handoff_outcome_launch_read_path(thread_id: str) -> str fails { Rejection } {
+    let path = bounded_history_path(thread_id,
+        HistoryReadOptions { compact_details: true, notices: false }, 1u64, .None)?
+    path.replace("&maxBytes=", "&omitScrollback=1&maxBytes=")
+}

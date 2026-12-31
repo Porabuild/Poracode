@@ -1,0 +1,72 @@
+namespace poraicons.ui
+
+priv struct Page {
+    atlas:poraicons.Atlas
+    scale:f32=1.0
+    side:f32=16.0
+    cell:u64=0
+    bg:Option<poraui.core.RgbaColor> = .None
+}
+
+impl ui.App<u64> for Page {
+    fn draw(p:Page,mut v:ui.View<u64>) {
+        v.row("row",ui.Box {w:.Fill,h:.Fill}) {mut v=>
+            let _=icon(mut v,"icon",p.atlas,p.cell,p.side,p.scale,p.bg)
+        }
+    }
+
+    fn on(mut _p:Page,_a:u64,mut _cmds:ui.Cmds<u64>) {}
+}
+
+priv fn fixture()->Page fails {image.Error,poraicons.Error} {
+    let source=image.Image {w:2,h:1,pixels:[255,0,0,128,0,255,0,255]}
+    let png=image.png_encode(source)?
+    let header="PORAICONS/1\01\0[defaults]\nfile\ta\nfolder\tb\n[file_names]\n[file_extensions]\n[folder_names]\n[language_ids]\n[ext_languages]\n\0a\nb\0"
+    let bytes:Vec<u8>=[]
+    for i in 0..header.len() {bytes.push(header.byte(i))}
+    bytes.push_bytes(png.view_of())
+    Page {atlas:poraicons.Atlas.parse(bytes.view_of())?}
+}
+
+@budget(max_heap_allocs:0)
+priv fn redraw(mut h:poraui.scene.Harness<Page,u64>) {h.redraw()}
+
+test "DPR scales the paint grid without resizing or adding an independent hit target" {
+    let h=poraui.scene.Harness.open<Page,u64>(fixture()?,160.0,100.0,true)
+    h.redraw()
+    let .Some(box)=h.find("row/icon") else {assert false;return}
+    assert box.w==16.0 && box.h==16.0
+    assert h.speak("row/icon").is_empty()
+    assert h.scene.slab.v.decl.paints.len()==16
+    let a=h.scene.slab.v.decl.paints[0].mark.fill
+    h.model.scale=3.0
+    h.redraw()
+    assert h.scene.slab.v.decl.paints.len()==48
+    assert h.scene.slab.v.decl.paints[0].mark.fill==a
+    h.model.cell=1
+    h.redraw()
+    assert h.scene.slab.v.decl.paints[0].mark.fill!=a
+    for _ in 0..5 {h.redraw()}
+    let before=std.perf.heap_allocs()
+    for _ in 0..8 {redraw(mut h)}
+    assert std.perf.heap_allocs()==before
+}
+
+test "invalid dimensions, scale and cell identities emit no stale artwork" {
+    let h=poraui.scene.Harness.open<Page,u64>(fixture()?,160.0,100.0,false)
+    h.redraw()
+    assert h.scene.slab.v.decl.paints.len()>0
+    for invalid in [std.f32.NAN,0.0f32,-1.0,600.0] {
+        h.model.side=invalid
+        h.redraw()
+        assert h.find("row/icon").is_none() && h.scene.slab.v.decl.paints.is_empty()
+        h.model.side=16.0
+        h.model.scale=invalid
+        h.redraw()
+        assert h.find("row/icon").is_none() && h.scene.slab.v.decl.paints.is_empty()
+        h.model.scale=1.0
+    }
+    h.model.cell=2
+    h.redraw()
+    assert h.find("row/icon").is_none() && h.scene.slab.v.decl.paints.is_empty()
+}

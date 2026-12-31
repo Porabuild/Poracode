@@ -1,0 +1,373 @@
+namespace protocol
+
+priv const DS_GEN: str = "5468f955-91e6-4629-9b19-998164332157"
+priv const DS_SESSION: str = "11111111-1111-4111-8111-111111111111"
+priv const DS_PREVIEW: str = "22222222-2222-4222-8222-222222222222"
+priv const DS_TICKET: str = "dwp1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+priv fn ds_test_preview() -> DevicePreview {
+    DevicePreview {
+        version: 1, id: DS_PREVIEW.clone(), generation: DS_GEN.clone(), session_id: DS_SESSION.clone(),
+        platform: "android", client_device_id: "emulator-5554", access: "view", mode: "h264",
+        expires_at: 10_000.0,
+    }
+}
+
+priv fn ds_test_ios_preview() -> DevicePreview {
+    DevicePreview {
+        version: 1, id: DS_PREVIEW.clone(), generation: DS_GEN.clone(), session_id: DS_SESSION.clone(),
+        platform: "ios", client_device_id: "ios-duo-fixture", access: "control", mode: "h264",
+        expires_at: 10_000.0,
+    }
+}
+
+priv fn ds_avcc_total(total: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(total, 0u8)
+    let frame = total - 4
+    out[0] = ((frame >> 24) & 255).to_u8()
+    out[1] = ((frame >> 16) & 255).to_u8()
+    out[2] = ((frame >> 8) & 255).to_u8()
+    out[3] = (frame & 255).to_u8()
+    if total >= 5 { out[4] = 1 }
+    out
+}
+
+test "devices surface workspace decodes inventory sessions frames and rejects malformed bounds" {
+    let inventory_raw = "{\"version\":1,\"generation\":\"$DS_GEN\",\"platforms\":[{\"platform\":\"ios\",\"status\":\"ready\",\"diagnostic\":\"warn\",\"foldableRuntimeAvailable\":true,\"foldableDeviceExists\":false}],\"devices\":[{\"id\":\"ios:duo\",\"platform\":\"ios\",\"name\":\"Fixture Duo\",\"state\":\"running\",\"input\":true,\"accessibility\":true,\"foldable\":true,\"controls\":{\"version\":1,\"bootId\":\"$DS_GEN\",\"actions\":[\"read\",\"fold\"]}}]}"
+    let .Some(inventory) = devices_surface_inventory(inventory_raw)? else { assert false; return }
+    assert inventory.generation == DS_GEN && inventory.platforms.len() == 1
+    assert inventory.platforms[0].foldable_runtime_available is .Some(true)
+    assert inventory.platforms[0].foldable_device_exists is .Some(false)
+    assert inventory.devices.len() == 1 && inventory.devices[0].foldable is .Some(true)
+    let .Some(controls) = inventory.devices[0].controls else { assert false; return }
+    assert controls.actions == ["read", "fold"]
+    let wrong_version = devices_surface_inventory(inventory_raw.replace("\"version\":1", "\"version\":2")) catch { std.json.Bad { .. } => .None }
+    assert wrong_version.is_none()
+    let too_many_actions = devices_surface_inventory("{\"version\":1,\"generation\":\"$DS_GEN\",\"platforms\":[],\"devices\":[{\"id\":\"a\",\"platform\":\"android\",\"name\":\"A\",\"state\":\"running\",\"input\":true,\"accessibility\":true,\"controls\":{\"version\":1,\"bootId\":\"$DS_GEN\",\"actions\":[\"read\",\"read\",\"read\",\"read\",\"read\",\"read\",\"read\",\"read\",\"read\",\"read\",\"read\",\"read\",\"read\",\"read\",\"read\",\"read\",\"read\"]}}]}") catch { std.json.Bad { .. } => .None }
+    assert too_many_actions.is_none()
+    let session_raw = "{\"version\":1,\"generation\":\"$DS_GEN\",\"id\":\"$DS_SESSION\",\"threadId\":\"host-thread\",\"device\":{\"id\":\"android:fixture\",\"platform\":\"android\",\"name\":\"Fixture\",\"state\":\"running\",\"input\":true,\"accessibility\":true},\"access\":\"view\",\"agentAccess\":\"view\",\"expiresAt\":1000.5}"
+    let .Some(session) = devices_surface_session(session_raw)? else { assert false; return }
+    assert session.id == DS_SESSION && session.thread_id == "host-thread"
+    assert session.access == "view" && session.agent_access == "view" && session.expires_at == 1000.5
+    let bad_session = devices_surface_session(session_raw.replace("\"view\"", "\"owner\"")) catch { std.json.Bad { .. } => .None }
+    assert bad_session.is_none()
+    let adopted_none = "{\"session\":null}"
+    let .Some(adopted) = devices_surface_adopted_session(adopted_none)? else { assert false; return }
+    assert adopted.session.is_none()
+    let adopted_some = "{\"session\":$session_raw}"
+    let .Some(adopted_live) = devices_surface_adopted_session(adopted_some)? else { assert false; return }
+    assert adopted_live.session is .Some(found) && found.id == DS_SESSION
+    let frame_raw = "{\"version\":1,\"id\":\"$DS_PREVIEW\",\"capturedAt\":12,\"mimeType\":\"image/jpeg\",\"base64\":\"AA==\",\"width\":20,\"height\":40}"
+    let .Some(frame) = devices_surface_frame(frame_raw)? else { assert false; return }
+    assert frame.id == DS_PREVIEW && frame.width == 20 && frame.height == 40
+    let bad_frame = devices_surface_frame(frame_raw.replace("\"AA==\"", "\"not-base64!\"")) catch { std.json.Bad { .. } => .None }
+    assert bad_frame.is_none()
+    let wide_frame = devices_surface_frame(frame_raw.replace("\"width\":20", "\"width\":2049")) catch { std.json.Bad { .. } => .None }
+    assert wide_frame.is_none()
+    let inspect = "{\"version\":1,\"format\":\"android-uiautomator-xml\",\"text\":\"<hierarchy/>\"}"
+    let .Some(tree) = devices_surface_inspection(inspect)? else { assert false; return }
+    assert tree.format == "android-uiautomator-xml" && tree.text == "<hierarchy/>"
+    let bad_format = devices_surface_inspection(inspect.replace("android-uiautomator-xml", "html")) catch { std.json.Bad { .. } => .None }
+    assert bad_format.is_none()
+}
+
+test "devices surface controls admit only advertised actions and encode typed bodies" {
+    let target = DeviceTarget {
+        id: "android:fixture", platform: "android", name: "Fixture", state: "running",
+        input: true, accessibility: true,
+        controls: .Some(DeviceControlCapabilities {
+            version: 1, boot_id: DS_GEN.clone(), actions: ["read", "appearance", "powerOff", "openUrl"],
+        }),
+    }
+    let network = devices_surface_admit_control(target, .Network { enabled: true })
+    assert !network.admitted && !network.requires_confirmation
+    let appearance = devices_surface_admit_control(target, .Appearance { value: "dark" })
+    assert appearance.admitted && appearance.needs_refresh && !appearance.requires_confirmation
+    let power = devices_surface_admit_control(target, .PowerOff)
+    assert power.admitted && power.requires_confirmation && !power.needs_refresh
+    let read = devices_surface_admit_control(target, .Read)
+    assert read.admitted && !read.needs_refresh && !read.requires_confirmation
+    let fold = devices_surface_admit_control(target, .Fold { angle: 180 })
+    assert !fold.admitted
+    let no_controls = DeviceTarget { controls: .None, ..target }
+    assert !devices_surface_admit_control(no_controls, .Read).admitted
+    assert devices_surface_control_json(.Network { enabled: false }) == .Some("{\"type\":\"network\",\"enabled\":false}")
+    assert devices_surface_control_json(.Read) == .Some("{\"type\":\"read\"}")
+    assert devices_surface_control_json(.PowerOff) == .Some("{\"type\":\"powerOff\"}")
+    assert devices_surface_control_json(.OpenUrl { url: "file:///host" }).is_none()
+    assert devices_surface_control_json(.OpenUrl { url: "javascript://x" }).is_none()
+    let .Some(open) = devices_surface_control_json(.OpenUrl { url: "myapp://safe" }) else { assert false; return }
+    assert open == "{\"type\":\"openUrl\",\"url\":\"myapp://safe\"}"
+    let .Some(launch) = devices_surface_control_json(.LaunchApp { application_id: "com.example.app" }) else { assert false; return }
+    assert launch == "{\"type\":\"launchApp\",\"applicationId\":\"com.example.app\"}"
+    assert devices_surface_control_json(.LaunchApp { application_id: "invalid" }).is_none()
+    let .Some(permission) = devices_surface_control_json(.Permission { application_id: "com.example.app", permission: "camera", decision: "grant" }) else { assert false; return }
+    assert permission == "{\"type\":\"permission\",\"applicationId\":\"com.example.app\",\"permission\":\"camera\",\"decision\":\"grant\"}"
+    assert devices_surface_control_json(.Permission { application_id: "com.example.app", permission: "sms", decision: "grant" }).is_none()
+    assert devices_surface_control_json(.Location { latitude: 91.0, longitude: 0.0 }).is_none()
+    let .Some(location) = devices_surface_control_json(.Location { latitude: -12.5, longitude: 180.0 }) else { assert false; return }
+    assert location.contains("\"latitude\":-12.5,") && location.contains("\"longitude\":180}")
+    assert devices_surface_control_json(.Fold { angle: 181 }).is_none()
+    assert devices_surface_control_json(.Fold { angle: 180 }) == .Some("{\"type\":\"fold\",\"angle\":180}")
+    let .Some(tap) = devices_surface_action_json(.Tap { frame_id: DS_PREVIEW.clone(), x: 0.25, y: 0.75 }) else { assert false; return }
+    assert tap.contains("\"kind\":\"tap\"") && tap.contains("\"frameId\":\"$DS_PREVIEW\"")
+    assert devices_surface_action_json(.Tap { frame_id: "bad", x: 0.25, y: 0.75 }).is_none()
+    assert devices_surface_action_json(.Swipe { frame_id: DS_PREVIEW.clone(), x: 0.0, y: 0.0, end_x: 1.0, end_y: 1.0, duration_ms: 99 }).is_none()
+    let .Some(swipe) = devices_surface_action_json(.Swipe { frame_id: DS_PREVIEW.clone(), x: 0.0, y: 0.0, end_x: 1.0, end_y: 1.0, duration_ms: 100 }) else { assert false; return }
+    assert swipe.contains("\"durationMs\":100")
+    assert devices_surface_action_json(.Text { text: "" }).is_none()
+    assert devices_surface_action_json(.Key { key: "menu" }).is_none()
+    assert devices_surface_action_json(.Key { key: "home" }) == .Some("{\"kind\":\"key\",\"key\":\"home\"}")
+    assert devices_surface_action_json(.Start) == .Some("{\"kind\":\"start\"}")
+    let .Some(control) = devices_surface_action_json(.Control { version: 1, control: .Network { enabled: true } }) else { assert false; return }
+    assert control == "{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"network\",\"enabled\":true}}"
+    assert devices_surface_action_json(.Control { version: 2, control: .Read }).is_none()
+    let attach = devices_surface_attach_body_for(DS_GEN.clone(), "android:fixture", .Start)
+    assert attach == .Some("{\"version\":1,\"generation\":\"$DS_GEN\",\"deviceId\":\"android:fixture\",\"access\":\"control\",\"agentAccess\":\"none\"}")
+    let view = devices_surface_attach_body_for(DS_GEN.clone(), "android:fixture", .OpenView)
+    assert view == .Some("{\"version\":1,\"generation\":\"$DS_GEN\",\"deviceId\":\"android:fixture\",\"access\":\"view\",\"agentAccess\":\"view\"}")
+    let control_open = devices_surface_attach_body_for(DS_GEN.clone(), "android:fixture", .OpenControl)
+    assert control_open == .Some("{\"version\":1,\"generation\":\"$DS_GEN\",\"deviceId\":\"android:fixture\",\"access\":\"control\",\"agentAccess\":\"control\"}")
+    assert devices_surface_attach_body("bad", "android:fixture", "view", "view").is_none()
+    let result = "{\"version\":1,\"delivered\":true,\"controls\":{\"version\":1,\"appearance\":\"dark\",\"networkEnabled\":true,\"reduceMotion\":true}}"
+    let .Some(parsed) = devices_surface_action_result(result)? else { assert false; return }
+    assert parsed.delivered
+    let .Some(state) = parsed.controls else { assert false; return }
+    assert state.appearance is .Some("dark") && state.network_enabled == .Some(true) && state.reduce_motion == .Some(true)
+    let not_delivered = devices_surface_action_result(result.replace("\"delivered\":true", "\"delivered\":false")) catch { std.json.Bad { .. } => .None }
+    assert not_delivered.is_none()
+}
+
+test "devices surface pose merge keeps last hinge angle and folds display labels" {
+    let previous = DeviceControlState {
+        version: 1, hinge_angle: .Some(180), active_display: .Some("inner"), appearance: .Some("light"),
+    }
+    let incoming = DeviceControlState {
+        version: 1, hinge_angle: .None, active_display: .Some("inner"), appearance: .Some("dark"),
+    }
+    let update = devices_surface_merge_pose(.Some(previous), incoming)
+    assert !update.display_switched && update.state.hinge_angle == .Some(180)
+    assert update.state.appearance is .Some("dark")
+    let switched = DeviceControlState {
+        version: 1, hinge_angle: .Some(0), active_display: .Some("outer"),
+    }
+    let update2 = devices_surface_merge_pose(.Some(DeviceControlState { version: 1, active_display: .Some("inner"), hinge_angle: .Some(90) }), switched)
+    assert update2.display_switched && update2.state.hinge_angle == .Some(0)
+    assert update2.state.active_display is .Some("outer")
+    let fresh = devices_surface_merge_pose(.None, DeviceControlState { version: 1 })
+    assert !fresh.display_switched && fresh.state.hinge_angle.is_none()
+    assert devices_surface_effective_angle(.Some(12), .Some(34), .Some(56)) == .Some(12)
+    assert devices_surface_effective_angle(.None, .Some(34), .Some(56)) == .Some(34)
+    assert devices_surface_effective_angle(.None, .None, .Some(56)) == .Some(56)
+    assert devices_surface_effective_angle(.None, .None, .None).is_none()
+    assert devices_surface_pose_name(0) == "Closed"
+    assert devices_surface_pose_name(90) == "Half open"
+    assert devices_surface_pose_name(180) == "Open"
+    assert devices_surface_pose_name(65) == "65°"
+    assert devices_surface_fold_pose(.Some(0), .Some("outer")) == "Closed · Outer display"
+    assert devices_surface_fold_pose(.Some(180), .Some("inner")) == "Open · Inner display"
+    assert devices_surface_fold_pose(.Some(65), .Some("outer")) == "65° · Outer display"
+    assert devices_surface_fold_pose(.None, .Some("outer")) == "Outer display"
+    assert devices_surface_fold_pose(.Some(90), .None) == "Half open"
+    let orbit = devices_surface_orbit_default()
+    let moved = devices_surface_orbit_adjust(orbit.x, orbit.y, "ArrowRight")
+    assert moved.y == 19.0
+    let clamped = devices_surface_orbit_adjust(28.0, 38.0, "ArrowDown")
+    assert clamped.x == 30.0 && clamped.y == 38.0
+    let side = devices_surface_orbit_adjust(0.0, 38.0, "ArrowRight")
+    assert side.x == 0.0 && side.y == 40.0
+    let reset = devices_surface_orbit_adjust(25.0, -20.0, "Home")
+    assert reset.x == -8.0 && reset.y == 14.0
+    assert devices_surface_supports_workspace("{\"deviceWorkspace\":{\"versions\":[1]}}")
+    assert !devices_surface_supports_workspace("{}")
+    assert !devices_surface_supports_workspace("not json")
+    assert devices_surface_supports_live_preview("{\"deviceWorkspace\":{\"versions\":[1],\"livePreview\":{\"versions\":[1],\"modes\":[\"h264\"]}}}")
+    assert !devices_surface_supports_live_preview("{\"deviceWorkspace\":{\"versions\":[1],\"livePreview\":{\"versions\":[1],\"modes\":[\"vp9\"]}}}")
+    assert !devices_surface_supports_live_preview("{\"deviceWorkspace\":{\"versions\":[1]}}")
+}
+
+test "devices surface preview routes reject endpoint target query path and method escapes" {
+    let preview = ds_test_preview()
+    let endpoint = "https://parent.example/api/environments/child/proxy/"
+    let base = devices_surface_preview_base_url(endpoint, "host-thread", preview) ?? ""
+    assert base == "https://parent.example/api/environments/child/proxy/api/threads/host-thread/devices/$DS_SESSION/preview/v1/vendor/serve-emu"
+    let valid = "$base/api?device=emulator-5554"
+    let .Some(route) = devices_surface_preview_route(base, preview, valid, false) else { assert false; return }
+    assert route.path == "/api"
+    let plain = devices_surface_preview_route(base, preview, "$base/api/devices", false)
+    assert plain is .Some(found) && found.path == "/api/devices"
+    for raw in [
+        "http://127.0.0.1:5555/api",
+        "$base/../../api",
+        "$base/api?device=foreign",
+        "$base/api?device=emulator-5554&device=emulator-5554",
+        "$base/api?token=foreign",
+        "$base/api?frame-meta=1",
+        "$base/api#fragment",
+        "$base/api?device=emulator-5554#fragment",
+        "${base.replace("parent.example", "untrusted@parent.example")}/api",
+        "${base.replace("https:", "http:")}/api",
+        "${base.replace("/vendor/serve-emu", "/vendor/other")}/api",
+        "$base/api?device=",
+    ] {
+        assert devices_surface_preview_route(base, preview, raw, false).is_none()
+    }
+    assert devices_surface_preview_route(base, preview, "ws://parent.example/api", true).is_none()
+    assert devices_surface_preview_route(base, preview, "$base/helper/ws", true).is_none()
+    let ws_base = base.replace("https:", "wss:")
+    let ws_ok = "$ws_base/ws?device=emulator-5554&frame-meta=1"
+    let .Some(ws_route) = devices_surface_preview_route(base, preview, ws_ok, true) else { assert false; return }
+    assert ws_route.path == "/ws"
+    assert devices_surface_preview_route(base, preview, "$ws_base/ws?device=foreign", true).is_none()
+    assert devices_surface_preview_route(base, preview, "$ws_base/ws?device=emulator-5554&frame-meta=0", true).is_none()
+    assert devices_surface_preview_route(base, preview, "$ws_base/ws?device=emulator-5554&frame-meta=1&frame-meta=1", true).is_none()
+    assert devices_surface_preview_resource("/api", preview) == .Some(.AndroidApi)
+    assert devices_surface_preview_resource("/api/devices", preview) == .Some(.AndroidDevices)
+    assert devices_surface_preview_resource("/helper/emulator-5554/config", preview).is_none()
+    assert devices_surface_preview_resource("/logs", preview).is_none()
+    assert devices_surface_preview_resource("/exec", preview).is_none()
+    assert devices_surface_preview_resource("/api/settings", preview).is_none()
+    assert devices_surface_preview_resource("/api/devices/boot", preview).is_none()
+    let ios = ds_test_ios_preview()
+    let ios_base = devices_surface_preview_base_url(endpoint, "host-thread", ios) ?? ""
+    assert ios_base.ends_with("/vendor/serve-sim")
+    let helper = "$ios_base/helper/ios-duo-fixture"
+    assert devices_surface_preview_resource("/helper/ios-duo-fixture/stream.avcc", ios) == .Some(.IosVideo)
+    assert devices_surface_preview_resource("/helper/ios-duo-fixture/config", ios) == .Some(.IosConfig)
+    assert devices_surface_preview_resource("/api/devices", ios).is_none()
+    assert devices_surface_preview_route(ios_base, ios, "$helper/stream.avcc?device=ios-duo-fixture", false) is .Some(video) && video.path == "/helper/ios-duo-fixture/stream.avcc"
+    assert devices_surface_preview_socket_path(ios, "/helper/ws")
+    assert !devices_surface_preview_socket_path(ios, "/ws")
+    assert devices_surface_preview_socket_path(preview, "/ws")
+    assert !devices_surface_preview_socket_path(preview, "/helper/ws")
+}
+
+test "devices surface preview leases tickets and metadata enforce owner platform and expiry" {
+    let preview = ds_test_preview()
+    let json = "{\"version\":1,\"id\":\"$DS_PREVIEW\",\"generation\":\"$DS_GEN\",\"sessionId\":\"$DS_SESSION\",\"platform\":\"android\",\"clientDeviceId\":\"emulator-5554\",\"access\":\"view\",\"mode\":\"h264\",\"expiresAt\":10000}"
+    let .Some(parsed) = devices_surface_preview(json)? else { assert false; return }
+    assert parsed.id == DS_PREVIEW && parsed.access == "view" && parsed.mode == "h264"
+    let wrong_mode = devices_surface_preview(json.replace("h264", "vp9")) catch { std.json.Bad { .. } => .None }
+    assert wrong_mode.is_none()
+    let bad_uuid = devices_surface_preview(json.replace(DS_SESSION, "bad")) catch { std.json.Bad { .. } => .None }
+    assert bad_uuid.is_none()
+    assert devices_surface_preview_start_body(DS_GEN.clone()) == .Some("{\"version\":1,\"generation\":\"$DS_GEN\"}")
+    assert devices_surface_preview_start_body("bad").is_none()
+    assert devices_surface_preview_id_body(DS_PREVIEW.clone()) == .Some("{\"version\":1,\"previewId\":\"$DS_PREVIEW\"}")
+    assert devices_surface_preview_ticket_body(preview, "android") is .Some(and_body) && and_body.contains("\"channel\":\"android\"")
+    assert devices_surface_preview_ticket_body(preview, "ios").is_none()
+    assert devices_surface_preview_ticket_body(preview, "ios-video").is_none()
+    assert devices_surface_preview_ticket_body(preview, "bogus").is_none()
+    let ios = ds_test_ios_preview()
+    assert devices_surface_preview_ticket_body(ios, "ios") is .Some(ios_body) && ios_body.contains("\"channel\":\"ios\"")
+    assert devices_surface_preview_ticket_body(ios, "ios-video") is .Some(video_body) && video_body.contains("\"channel\":\"ios-video\"")
+    assert devices_surface_preview_ticket_body(ios, "android").is_none()
+    let ticket_json = "{\"version\":1,\"ticket\":\"$DS_TICKET\",\"expiresAt\":2000}"
+    let .Some(ticket) = devices_surface_preview_ticket(ticket_json)? else { assert false; return }
+    assert ticket.ticket == DS_TICKET && devices_surface_ticket_valid(ticket, 1500)
+    assert !devices_surface_ticket_valid(ticket, 2000) && !devices_surface_ticket_valid(ticket, 2001)
+    let bad_ticket = devices_surface_preview_ticket(ticket_json.replace(DS_TICKET, "dwp1_short")) catch { std.json.Bad { .. } => .None }
+    assert bad_ticket.is_none()
+    let same = devices_surface_preview(json)? ?? preview
+    assert devices_surface_preview_same_owner(parsed, same)
+    let rotated = devices_surface_preview(json.replace(DS_SESSION, DS_PREVIEW)) catch { std.json.Bad { .. } => .None }
+    assert rotated is .Some(other) && !devices_surface_preview_same_owner(parsed, other)
+    assert devices_surface_preview_matches_session(parsed, DS_SESSION.clone(), DS_GEN.clone(), "android", "view")
+    assert !devices_surface_preview_matches_session(parsed, DS_SESSION.clone(), DS_GEN.clone(), "android", "control")
+    assert !devices_surface_preview_matches_session(parsed, DS_SESSION.clone(), DS_GEN.clone(), "ios", "view")
+    assert devices_surface_preview_metadata_op(preview, .AndroidApi) == .Some("device-preview-android-api")
+    assert devices_surface_preview_metadata_op(preview, .AndroidDevices) == .Some("device-preview-android-devices")
+    assert devices_surface_preview_metadata_op(preview, .IosApi).is_none()
+    assert devices_surface_preview_metadata_op(ios, .IosApi) == .Some("device-preview-ios-api")
+    assert devices_surface_preview_metadata_op(ios, .IosConfig) == .Some("device-preview-ios-config")
+    assert devices_surface_preview_metadata_op(ios, .IosVideo).is_none()
+    let meta_path = devices_surface_preview_metadata_path("host-thread", preview, .AndroidDevices) ?? ""
+    assert meta_path == "/api/threads/host-thread/devices/$DS_SESSION/preview/v1/vendor/serve-emu/api/devices?previewId=$DS_PREVIEW&device=emulator-5554"
+    let ios_meta = devices_surface_preview_metadata_path("host-thread", ios, .IosConfig) ?? ""
+    assert ios_meta == "/api/threads/host-thread/devices/$DS_SESSION/preview/v1/vendor/serve-sim/helper/ios-duo-fixture/config?previewId=$DS_PREVIEW&device=ios-duo-fixture"
+    assert devices_surface_preview_metadata_path("host-thread", preview, .IosApi).is_none()
+    let base = devices_surface_preview_base_url("https://parent.example", "host-thread", preview) ?? ""
+    assert base == "https://parent.example/api/threads/host-thread/devices/$DS_SESSION/preview/v1/vendor/serve-emu"
+    let socket_url = devices_surface_preview_socket_url(base, preview, "android", DS_TICKET.clone()) ?? ""
+    assert socket_url == "wss://parent.example/api/threads/host-thread/devices/$DS_SESSION/preview/v1/vendor/serve-emu/ws?ticket=$DS_TICKET&device=emulator-5554"
+    let ios_base = devices_surface_preview_base_url("https://parent.example", "host-thread", ios) ?? ""
+    assert devices_surface_preview_socket_url(ios_base, ios, "ios-video", DS_TICKET.clone()) is .Some(video_url) && video_url.ends_with("/helper/video-ws?ticket=$DS_TICKET&device=ios-duo-fixture")
+    assert devices_surface_preview_socket_url(ios_base, ios, "android", DS_TICKET.clone()).is_none()
+    let ios_api = "{\"device\":\"ios-duo\",\"url\":\".\",\"proxyHelpers\":true,\"inputAdmission\":true,\"streamSettings\":{\"transport\":\"http\",\"codec\":\"h264\"}}"
+    let .Some(api) = devices_surface_ios_api(ios_api)? else { assert false; return }
+    assert api.device == "ios-duo" && api.transport == "http" && api.codec == "h264"
+    assert (devices_surface_ios_api(ios_api.replace("\"url\":\".\"", "\"url\":\"other\"")) catch { std.json.Bad { .. } => .None }).is_none()
+    let ios_config = "{\"width\":1170,\"height\":2532,\"orientation\":\"landscape_left\",\"screenId\":3,\"supportsHingeAngle\":true,\"hingeAngle\":90.5}"
+    let .Some(config) = devices_surface_ios_config(ios_config)? else { assert false; return }
+    assert config.width == 1170 && config.height == 2532 && config.orientation is .Some("landscape_left")
+    assert config.hinge_angle == .Some(90.5) && config.screen_id == .Some(3)
+    assert (devices_surface_ios_config(ios_config.replace("90.5", "181")) catch { std.json.Bad { .. } => .None }).is_none()
+    assert (devices_surface_ios_config(ios_config.replace("1170", "16385")) catch { std.json.Bad { .. } => .None }).is_none()
+    let android_api = "{\"size\":{\"width\":1080,\"height\":2400},\"stream\":{\"transport\":\"websocket\"}}"
+    let .Some(a_api) = devices_surface_android_api(android_api)? else { assert false; return }
+    assert a_api.width == 1080 && a_api.height == 2400 && a_api.transport == "websocket"
+    assert (devices_surface_android_api(android_api.replace("websocket", "http")) catch { std.json.Bad { .. } => .None }).is_none()
+    let android_devices = "{\"devices\":[{\"serial\":\"emulator-5554\"}],\"defaultSerial\":\"emulator-5554\"}"
+    let .Some(devices) = devices_surface_android_devices(android_devices)? else { assert false; return }
+    assert devices.serial == "emulator-5554" && devices.default_serial == "emulator-5554"
+    assert (devices_surface_android_devices(android_devices.replace("emulator-5554", "")) catch { std.json.Bad { .. } => .None }).is_none()
+}
+
+test "devices surface wire guard validates chunked avcc envelopes and bounded credits" {
+    let full = ds_avcc_total(12)
+    let fresh = devices_surface_avcc_new()
+    assert devices_surface_avcc_push(mut fresh, full)
+    let guard = devices_surface_avcc_new()
+    let part_a = full[0..2].clone()
+    let part_b = full[2..5].clone()
+    let part_c = full[5..12].clone()
+    assert devices_surface_avcc_push(mut guard, part_a)
+    assert devices_surface_avcc_push(mut guard, part_b)
+    assert !devices_surface_avcc_finish(guard)
+    assert devices_surface_avcc_push(mut guard, part_c)
+    assert devices_surface_avcc_finish(guard)
+    let malformed: Vec<u8> = [0, 0, 0, 1, 255]
+    let bad_guard = devices_surface_avcc_new()
+    assert !devices_surface_avcc_push(mut bad_guard, malformed)
+    let oversized = b"\x00\x20\x00\x01"
+    let over_guard = devices_surface_avcc_new()
+    assert !devices_surface_avcc_push(mut over_guard, oversized)
+    let zero = b"\x00\x00\x00\x00"
+    let zero_guard = devices_surface_avcc_new()
+    assert !devices_surface_avcc_push(mut zero_guard, zero)
+    let incomplete = ds_avcc_total(5)
+    let partial = devices_surface_avcc_new()
+    assert devices_surface_avcc_push(mut partial, incomplete[0..3].clone())
+    assert !devices_surface_avcc_finish(partial)
+    assert devices_surface_credit_json(DEVICE_PREVIEW_MAX_BUFFER_BYTES, DEVICE_PREVIEW_MAX_QUEUED_PACKETS) == .Some("{\"type\":\"device-preview-credit\",\"version\":1,\"bytes\":4194304,\"packets\":64}")
+    assert devices_surface_credit_json(8, 1) == .Some("{\"type\":\"device-preview-credit\",\"version\":1,\"bytes\":8,\"packets\":1}")
+    assert devices_surface_credit_json(0, 1).is_none()
+    assert devices_surface_credit_json(DEVICE_PREVIEW_MAX_BUFFER_BYTES + 1, 1).is_none()
+    assert devices_surface_credit_json(1, 0).is_none()
+    assert devices_surface_credit_json(1, DEVICE_PREVIEW_MAX_QUEUED_PACKETS + 1).is_none()
+}
+
+test "devices surface input and downstream envelopes distinguish geometry reset and malformed frames" {
+    let epoch = DS_PREVIEW.clone()
+    let .Some(text) = devices_surface_input_text_envelope(epoch, "{\"type\":\"reset-video\",\"ack\":false}") else { assert false; return }
+    assert text.contains("\"binary\":false") && text.contains("\"epoch\":\"$epoch\"")
+    assert devices_surface_input_text_envelope("bad", "x").is_none()
+    let bytes: Vec<u8> = [1, 2, 3]
+    let .Some(binary) = devices_surface_input_binary_envelope(epoch, bytes) else { assert false; return }
+    assert binary.contains("\"binary\":true") && binary.contains("\"data\":\"AQID\"")
+    let too_big_bytes = Vec.filled<u8>(DEVICE_PREVIEW_MAX_INPUT_CHUNK_BYTES + 1, 1u8)
+    assert devices_surface_input_binary_envelope(epoch, too_big_bytes).is_none()
+    let large = std.text.repeat("a", 70_000)
+    assert devices_surface_input_text_envelope(epoch, large).is_none()
+    let geometry = "{\"type\":\"device-preview-geometry\",\"version\":1,\"epoch\":\"$epoch\"}"
+    assert devices_surface_text_kind(geometry) == .Geometry
+    assert devices_surface_geometry_epoch(geometry) == .Some(epoch.clone())
+    assert devices_surface_text_kind("{\"type\":\"device-preview-geometry\",\"version\":2,\"epoch\":\"$epoch\"}") == .InvalidGeometry
+    assert devices_surface_text_kind("{\"type\":\"device-preview-geometry\",\"version\":1,\"epoch\":\"bad\"}") == .InvalidGeometry
+    assert devices_surface_text_kind("{\"type\":\"key\",\"key\":\"home\"}") == .Other
+    assert devices_surface_text_kind("not json") == .Malformed
+    assert devices_surface_text_kind("{} trailing") == .Malformed
+    assert devices_surface_packet_kind("{\"type\":\"reset-video\",\"ack\":false}") == .Reset
+    assert devices_surface_packet_kind("{\"type\":\"key\",\"key\":\"home\"}") == .Other
+    assert devices_surface_packet_kind("broken") == .Malformed
+}

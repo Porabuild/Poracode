@@ -1,0 +1,68 @@
+namespace state
+
+priv fn terminal_feed_test_prewarm_ready(family: str) -> TerminalFeedPrewarm {
+    let p = TerminalFeedPrewarm.new()
+    assert p.start(family)
+    assert !p.open_surface()
+    assert p.font_loaded()
+    assert p.open_surface()
+    move p
+}
+
+test "terminal-feed-prewarm: warms a hidden terminal with the WebGL renderer then tears it down" {
+    let p = TerminalFeedPrewarm.new()
+    assert p.start("") && p.stage == .LoadingFont
+    let queries = terminal_feed_prewarm_font_queries(p.font_family)
+    assert queries == ["12px \"Geist Mono\"", "700 12px \"Geist Mono\""]
+    assert !p.open_surface() && p.surface_count == 0
+    assert p.font_loaded() && p.stage == .OpeningSurface
+    assert p.open_surface() && p.surface_count == 1 && p.host_attached
+    assert p.surface_font == terminal_feed_prewarm_default_family()
+    assert p.attach_webgl(true) && p.webgl_attached
+    assert p.write_glyphs() && p.written && p.stage == .WaitingFrames
+    assert p.wait_frame() && p.wait_frame() && !p.wait_frame()
+    assert p.dispose() && p.finished && p.stage == .Finished
+    assert p.webgl_disposed && p.surface_disposed && !p.host_attached
+}
+
+test "terminal-feed-prewarm: warms the persisted selected font before creating xterm" {
+    let p = TerminalFeedPrewarm.new()
+    assert p.start("Menlo")
+    assert p.font_family == "Menlo" && p.surface_count == 0
+    let queries = terminal_feed_prewarm_font_queries(p.font_family)
+    assert queries.contains("12px \"Menlo\"") && queries.contains("700 12px \"Menlo\"")
+    assert queries.contains("12px \"Geist Mono\"") && queries.contains("700 12px \"Geist Mono\"")
+    assert !p.open_surface()
+    assert p.font_loaded() && p.open_surface()
+    assert p.surface_font == "\"Menlo\", 'Geist Mono', 'JetBrains Mono', 'Cascadia Code', monospace"
+    assert terminal_feed_prewarm_font_stack("Me\"n\\lo") == "\"Me\\22 n\\5c lo\", 'Geist Mono', 'JetBrains Mono', 'Cascadia Code', monospace"
+}
+
+test "terminal-feed-prewarm: runs only once across repeated calls" {
+    let p = TerminalFeedPrewarm.new()
+    assert p.start("")
+    assert !p.start("Menlo") && p.font_family == ""
+    assert p.font_loaded() && p.open_surface()
+    assert p.attach_webgl(true) && p.write_glyphs()
+    assert p.wait_frame() && p.wait_frame() && p.dispose()
+    assert !p.start("Menlo") && p.surface_count == 1 && p.finished
+}
+
+test "terminal-feed-prewarm: still resolves when the WebGL addon is unavailable" {
+    let p = terminal_feed_test_prewarm_ready("")
+    assert p.attach_webgl(false) && p.webgl_failed && !p.webgl_attached
+    assert p.write_glyphs() && p.wait_frame() && p.wait_frame()
+    assert p.dispose() && p.finished && p.surface_disposed && !p.host_attached
+    assert !p.webgl_disposed
+}
+
+test "terminal-feed-prewarm: loads the bundled terminal font before opening the warm-up surface" {
+    let p = TerminalFeedPrewarm.new()
+    assert p.start("")
+    let queries = terminal_feed_prewarm_font_queries(p.font_family)
+    assert queries.contains("12px \"Geist Mono\"") && queries.contains("700 12px \"Geist Mono\"")
+    assert !p.open_surface() && p.surface_count == 0
+    assert p.font_loaded()
+    assert p.surface_count == 0 && p.open_surface() && p.surface_count == 1
+    assert p.surface_font == "'Geist Mono', 'JetBrains Mono', 'Cascadia Code', monospace"
+}

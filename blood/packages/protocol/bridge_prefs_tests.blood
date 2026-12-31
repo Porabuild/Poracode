@@ -1,0 +1,651 @@
+namespace protocol
+
+priv fn bpt_keys(raw: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return [] }
+    while root.next_field()? is .Some(field) {
+        out.push(field.key_str()?)
+    }
+    move out
+}
+
+priv fn bpt_has(raw: str, key: str) -> bool {
+    protocol.model_choice_json_get(raw, key).is_some()
+}
+
+priv fn bpt_rule_field_names_fallible(source: str, id: u64) -> Vec<str> fails { std.json.Bad } {
+    let rules = std.json.Cursor.new(source).field("rules")?
+    let index = 0u64
+    while rules.next_elem()? is .Some(entry) {
+        index += 1
+        if index == id {
+            let out: Vec<str> = []
+            let fields = entry.field("fields")?
+            while fields.next_elem()? is .Some(field) {
+                out.push(field.field("name")?.as_str()?)
+            }
+            return move out
+        }
+    }
+    let _ = std.json.Cursor.new("{}").field("missing")?
+    []
+}
+
+priv fn bpt_rule_field_names(source: str, id: u64) -> Vec<str> {
+    let found: Option<Vec<str>> = try bpt_rule_field_names_fallible(source, id)
+    found ?? []
+}
+
+priv fn bpt_rule_field_id_fallible(source: str, id: u64, want: str) -> u64 fails { std.json.Bad } {
+    let rules = std.json.Cursor.new(source).field("rules")?
+    let index = 0u64
+    while rules.next_elem()? is .Some(entry) {
+        index += 1
+        if index == id {
+            let fields = entry.field("fields")?
+            while fields.next_elem()? is .Some(field) {
+                if field.str_or("name", "")? == want { return field.field("rule")?.as_u64()? }
+            }
+        }
+    }
+    let _ = std.json.Cursor.new("{}").field("missing")?
+    0
+}
+
+priv fn bpt_rule_field_id(source: str, id: u64, want: str) -> Option<u64> {
+    let found: Option<u64> = try bpt_rule_field_id_fallible(source, id, want)
+    found
+}
+
+priv fn bpt_str(raw: str, key: str) -> str {
+    let value = protocol.model_choice_json_get(raw, key) ?? ""
+    if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") {
+        return value[1..value.len() - 1].clone()
+    }
+    move value
+}
+
+test "bridge prefs policy separates host remote, client-owned and device-local keys" {
+    let keys = bridge_prefs_remote_keys()
+    assert keys.len() == 68
+    for key in keys {
+        assert bridge_prefs_remote_key(key)
+        assert !bridge_prefs_device_local_key(key)
+    }
+    assert bridge_prefs_remote_key("titleGenProvider")
+    assert bridge_prefs_remote_key("enabledMcpServers")
+    assert bridge_prefs_remote_key("usage")
+    assert !bridge_prefs_remote_key("audio") && !bridge_prefs_remote_key("terminalFontFamily")
+    for key in [
+        "bloodHelpersBackend",
+        "bloodFrontend",
+        "experimentalRuntime",
+        "newsLineEnabled",
+        "newsLineActivity",
+        "followUpBehavior",
+        "prCreateMode",
+    ] {
+        assert bridge_prefs_remote_key(key) && bridge_prefs_client_owned_key(key)
+        assert !bridge_prefs_device_local_key(key)
+    }
+    for key in [
+        "usage",
+        "searchUseIgnoreFiles",
+        "searchExclude",
+        "crews",
+        "crossagentPausedProviders",
+        "crossagentHiddenModels",
+        "wslCrews",
+        "autoArchiveDoneAfterDays",
+        "autoMarkDoneOnPrMerge",
+        "showAllPermissionModes",
+        "staleThreadUnloadMinutes",
+        "hostResourceAdmission",
+        "windowsShellPath",
+        "windowsInternalShellPath",
+        "windowsShellArguments",
+        "prCreateMode",
+        "memory",
+        "installedPlugins",
+    ] {
+        assert bridge_prefs_additive_key(key)
+    }
+    assert !bridge_prefs_additive_key("titleGenProvider") && !bridge_prefs_additive_key("enabledMcpServers")
+    for key in [
+        "audio",
+        "terminalFontFamily",
+        "usageDisplayMode",
+        "colorfulProjectBadges",
+        "chatWidth",
+        "uiDensity",
+        "interfaceContrast",
+        "uiFontFamily",
+        "codeFontFamily",
+        "codeWordWrap",
+        "themeMode",
+        "locale",
+    ] {
+        assert bridge_prefs_device_local_key(key) && !bridge_prefs_remote_key(key)
+    }
+    assert !bridge_prefs_device_local_key("unknownFutureKey")
+    for key in ["privacy", "providerConfigs", "providerModelPreferences", "mcpServers", "machineSettings", "agentHookSupport"] {
+        assert bridge_prefs_private_key(key) && !bridge_prefs_remote_key(key)
+    }
+    for key in ["autoRefresh", "refreshIntervalMinutes", "providerRefreshIntervals", "disabledProviders"] {
+        assert bridge_prefs_host_usage_key(key) && !bridge_prefs_usage_display_key(key)
+    }
+    for key in ["showInSidebar", "showEstimatedCost", "sidebarHiddenProviders", "providerOrder", "collapsedProviders", "selectedRingGroups"] {
+        assert bridge_prefs_usage_display_key(key) && !bridge_prefs_host_usage_key(key)
+    }
+    let defaults = bridge_prefs_default_usage()
+    let row = std.json.Cursor.new(defaults)
+    assert row.field("autoRefresh")?.as_bool()? && row.field("refreshIntervalMinutes")?.as_u64()? == 5
+    assert row.field("providerRefreshIntervals")?.kind()? is .Object
+    assert !row.field("showEstimatedCost")?.as_bool()? && row.field("showInSidebar")?.as_bool()?
+    assert row.field("sidebarHiddenProviders")?.kind()? is .Array
+    assert row.field("disabledProviders")?.kind()? is .Array
+    assert row.field("providerOrder")?.kind()? is .Array
+    assert row.field("collapsedProviders")?.kind()? is .Array
+    assert row.field("selectedRingGroups")?.kind()? is .Object
+
+    // Every allowed remote key survives the wire pick and only client-owned
+    // keys are dropped from the store view.
+    let full = "{"
+    for i in 0..keys.len() {
+        if i > 0u64 { full.push(",") }
+        full.push(std.json.encode(keys[i].clone()))
+        full.push(":null")
+    }
+    full.push("}")
+    let picked_all = bridge_prefs_pick_remote(full)
+    let picked_keys = bpt_keys(picked_all)?
+    assert picked_keys.len() == keys.len()
+    for key in keys {
+        assert picked_keys.contains(key)
+        assert !bridge_prefs_private_key(key) && !bridge_prefs_device_local_key(key)
+    }
+    let view_all = bridge_prefs_store_view(full, "")
+    let view_keys = bpt_keys(view_all)?
+    assert view_keys.len() == keys.len() - 7
+    for key in keys {
+        assert view_keys.contains(key) != bridge_prefs_client_owned_key(key)
+    }
+}
+
+test "bridge prefs device-local table is rejected by pick and diff for every row" {
+    let rows = [
+        ("usageDisplayMode", "\"remaining\"")
+        ("colorfulProjectBadges", "true")
+        ("chatWidth", "\"wide\"")
+        ("uiDensity", "\"compact\"")
+        ("interfaceContrast", "120")
+        ("uiFontFamily", "\"Inter\"")
+        ("codeFontFamily", "\"JetBrains Mono\"")
+        ("codeWordWrap", "true")
+    ]
+    for (key, value) in rows {
+        let payload = "{\"titleGenProvider\":\"v0\",${std.json.encode(key)}:$value}"
+        let picked = bridge_prefs_pick_remote(payload)
+        assert bpt_has(picked, "titleGenProvider") && !bpt_has(picked, key)
+        let view = bridge_prefs_store_view(picked, "")
+        assert bpt_has(view, "titleGenProvider") && !bpt_has(view, key)
+        let diff = bridge_prefs_push_diff(payload, "{\"titleGenProvider\":\"v0\"}")
+        assert !diff.changed && diff.patch == "{}" && diff.merged == "{\"titleGenProvider\":\"v0\"}"
+    }
+    let audio = r#"{"titleGenProvider":"v0","audio":{"showVoiceInputButton":true,"microphoneDeviceId":"browser-mic","transcriptionLanguage":"en","transcriptionModel":"tiny","transcriptionBackend":"hex","hexModel":"whisper_large_v3_turbo","useWebGpu":true}}"#
+    assert !bpt_has(bridge_prefs_pick_remote(audio), "audio")
+    assert !bpt_has(bridge_prefs_store_view(audio, ""), "audio")
+    assert !bridge_prefs_push_diff(audio, "{\"titleGenProvider\":\"v0\"}").changed
+    let terminal = "{\"titleGenProvider\":\"v0\",\"terminalFontFamily\":\"Menlo\"}"
+    assert !bpt_has(bridge_prefs_pick_remote(terminal), "terminalFontFamily")
+    assert !bpt_has(bridge_prefs_store_view(terminal, ""), "terminalFontFamily")
+    assert !bridge_prefs_push_diff(terminal, "{\"titleGenProvider\":\"v0\"}").changed
+}
+
+test "bridge prefs projections drop client-owned, private and unlisted host fields" {
+    let payload = r#"{"titleGenProvider":"v0","enabledMcpServers":{"alpha":true},"followUpBehavior":"steer","prCreateMode":"dialog","newsLineEnabled":false,"newsLineActivity":false,"audio":{"microphoneDeviceId":"browser-mic"},"terminalFontFamily":"Menlo","privacy":{"productAnalytics":true},"providerConfigs":{"sample":{"secret":"local"}},"mcpServers":[{"name":"private"}],"unknownFuture":true,"agentSettings":{"sample":{"label":"Neutral","sdkApiKey":"top-secret"}}}"#
+    let picked = bridge_prefs_pick_remote(payload)
+    assert bpt_has(picked, "titleGenProvider") && bpt_has(picked, "enabledMcpServers")
+    assert bpt_has(picked, "followUpBehavior") && bpt_has(picked, "prCreateMode")
+    assert bpt_has(picked, "newsLineEnabled") && bpt_has(picked, "newsLineActivity")
+    assert bpt_has(picked, "agentSettings")
+    assert !bpt_has(picked, "audio") && !bpt_has(picked, "terminalFontFamily")
+    assert !bpt_has(picked, "privacy") && !bpt_has(picked, "providerConfigs")
+    assert !bpt_has(picked, "mcpServers") && !bpt_has(picked, "unknownFuture")
+    assert picked.contains("Neutral") && !picked.contains("sdkApiKey") && !picked.contains("top-secret")
+
+    let view = bridge_prefs_store_view(payload, "")
+    assert bpt_has(view, "titleGenProvider") && bpt_has(view, "enabledMcpServers")
+    assert bpt_has(view, "agentSettings")
+    assert !bpt_has(view, "followUpBehavior") && !bpt_has(view, "prCreateMode")
+    assert !bpt_has(view, "newsLineEnabled") && !bpt_has(view, "newsLineActivity")
+    assert !bpt_has(view, "audio") && !bpt_has(view, "terminalFontFamily")
+    assert !bpt_has(view, "privacy") && !bpt_has(view, "providerConfigs")
+    assert !bpt_has(view, "mcpServers") && !bpt_has(view, "unknownFuture")
+    assert view.contains("Neutral") && !view.contains("sdkApiKey") && !view.contains("top-secret")
+
+    let keys: Vec<str> = ["titleGenProvider", "audio", "privacy", "newsLineEnabled", "mcpServers", "installedPlugins"]
+    let raw = bridge_prefs_select_raw(payload, keys)
+    let selected = bridge_prefs_store_view_keys(payload, keys, "")
+    for projection in [raw, selected] {
+        assert bpt_keys(projection)?.len() == 1
+        assert bpt_has(projection, "titleGenProvider")
+        for key in ["audio", "privacy", "newsLineEnabled", "mcpServers", "installedPlugins"] {
+            assert !bpt_has(projection, key)
+        }
+    }
+    let private_only = r#"{"privacy":{"productAnalytics":true},"providerConfigs":{"sample":{"secret":"local"}},"audio":{},"unknownFuture":true}"#
+    assert bridge_prefs_pick_remote(private_only) == "{}"
+    assert bridge_prefs_store_view(private_only, "") == "{}"
+    assert bridge_prefs_empty_object(bridge_prefs_pick_remote(private_only))
+    assert !bridge_prefs_empty_object(picked)
+    for bad in ["", "[]", "not json", "42"] {
+        assert bridge_prefs_pick_remote(bad) == "{}" && bridge_prefs_store_view(bad, "") == "{}"
+    }
+    let local_secret = "{\"titleGenProvider\":\"v0\",\"agentSettings\":{\"sample\":{\"label\":\"Neutral\",\"sdkApiKey\":\"top-secret\"}}}"
+    let secret_diff = bridge_prefs_push_diff(local_secret, "{\"titleGenProvider\":\"v0\"}")
+    assert !secret_diff.patch.contains("sdkApiKey") && !secret_diff.patch.contains("top-secret")
+    assert !secret_diff.merged.contains("sdkApiKey") && !secret_diff.merged.contains("top-secret")
+}
+
+test "bridge prefs usage projection and collection-policy diff keep display fields client-local" {
+    let host_usage = bridge_prefs_default_usage()
+    host_usage = protocol.model_choice_json_set(host_usage, "showInSidebar", "true")
+    host_usage = protocol.model_choice_json_set(host_usage, "showEstimatedCost", "false")
+    host_usage = protocol.model_choice_json_set(host_usage, "sidebarHiddenProviders", "[]")
+    host_usage = protocol.model_choice_json_set(host_usage, "collapsedProviders", "[]")
+    host_usage = protocol.model_choice_json_set(host_usage, "providerOrder", "[\"host-order\"]")
+    host_usage = protocol.model_choice_json_set(host_usage, "selectedRingGroups", "{\"fixture\":\"host-ring\"}")
+    host_usage = protocol.model_choice_json_set(host_usage, "autoRefresh", "true")
+    host_usage = protocol.model_choice_json_set(host_usage, "refreshIntervalMinutes", "5")
+    host_usage = protocol.model_choice_json_set(host_usage, "disabledProviders", "[\"fixture\"]")
+    host_usage = protocol.model_choice_json_set(host_usage, "providerRefreshIntervals", "{\"fixture\":10}")
+
+    let local_usage = bridge_prefs_default_usage()
+    local_usage = protocol.model_choice_json_set(local_usage, "showInSidebar", "false")
+    local_usage = protocol.model_choice_json_set(local_usage, "showEstimatedCost", "true")
+    local_usage = protocol.model_choice_json_set(local_usage, "sidebarHiddenProviders", "[\"local-only\"]")
+    local_usage = protocol.model_choice_json_set(local_usage, "collapsedProviders", "[\"collapsed-local\"]")
+    local_usage = protocol.model_choice_json_set(local_usage, "providerOrder", "[\"local-order\"]")
+    local_usage = protocol.model_choice_json_set(local_usage, "selectedRingGroups", "{\"fixture\":\"local-ring\"}")
+
+    let projected = bridge_prefs_project_host_usage(host_usage, local_usage)
+    let row = std.json.Cursor.new(projected)
+    assert !row.field("showInSidebar")?.as_bool()? && row.field("showEstimatedCost")?.as_bool()?
+    assert row.field("sidebarHiddenProviders")?.index(0)?.as_str()? == "local-only"
+    assert row.field("collapsedProviders")?.index(0)?.as_str()? == "collapsed-local"
+    assert row.field("providerOrder")?.index(0)?.as_str()? == "local-order"
+    assert row.field("selectedRingGroups")?.field("fixture")?.as_str()? == "local-ring"
+    assert row.field("autoRefresh")?.as_bool()? && row.field("refreshIntervalMinutes")?.as_u64()? == 5
+    assert row.field("providerRefreshIntervals")?.field("fixture")?.as_u64()? == 10
+    assert row.field("disabledProviders")?.index(0)?.as_str()? == "fixture"
+    assert bridge_prefs_project_host_usage(host_usage, "") == host_usage
+
+    let display_local = bridge_prefs_project_host_usage(host_usage, local_usage)
+    assert !bridge_prefs_host_usage_changed(display_local, host_usage)
+    let policy_local = protocol.model_choice_json_set(display_local, "autoRefresh", "false")
+    policy_local = protocol.model_choice_json_set(policy_local, "refreshIntervalMinutes", "15")
+    assert bridge_prefs_host_usage_changed(policy_local, host_usage)
+    assert bridge_prefs_host_usage_changed(
+        protocol.model_choice_json_set(display_local, "providerRefreshIntervals", "{}"),
+        host_usage,
+    )
+    assert bridge_prefs_host_usage_changed(
+        protocol.model_choice_json_set(display_local, "disabledProviders", "[]"),
+        host_usage,
+    )
+    let wire = bridge_prefs_merge_host_usage(policy_local, host_usage)
+    let wire_row = std.json.Cursor.new(wire)
+    assert !wire_row.field("autoRefresh")?.as_bool()? && wire_row.field("refreshIntervalMinutes")?.as_u64()? == 15
+    assert wire_row.field("providerRefreshIntervals")?.field("fixture")?.as_u64()? == 10
+    assert wire_row.field("disabledProviders")?.index(0)?.as_str()? == "fixture"
+    assert wire_row.field("showInSidebar")?.as_bool()? && !wire_row.field("showEstimatedCost")?.as_bool()?
+    assert wire_row.field("providerOrder")?.index(0)?.as_str()? == "host-order"
+    assert wire_row.field("selectedRingGroups")?.field("fixture")?.as_str()? == "host-ring"
+    assert wire_row.field("sidebarHiddenProviders")?.kind()? is .Array
+    assert wire_row.field("collapsedProviders")?.kind()? is .Array
+
+    let synced = "{\"titleGenProvider\":\"owner\",\"usage\":$host_usage}"
+    let display_doc = "{\"titleGenProvider\":\"owner\",\"usage\":$display_local}"
+    let noop = bridge_prefs_push_diff(display_doc, synced)
+    assert !noop.changed && noop.patch == "{}" && noop.merged == synced
+    let policy_doc = "{\"titleGenProvider\":\"owner\",\"usage\":$policy_local}"
+    let diff = bridge_prefs_push_diff(policy_doc, synced)
+    assert diff.changed
+    let patch_usage = protocol.model_choice_json_get(diff.patch, "usage") ?? ""
+    assert protocol.model_choice_json_same(patch_usage, wire)
+    assert bpt_keys(diff.patch)?.len() == 1
+    assert protocol.model_choice_json_same(diff.merged, "{\"titleGenProvider\":\"owner\",\"usage\":$wire}")
+}
+
+test "bridge prefs push diff forwards only changed advertised keys and preserves the snapshot baseline" {
+    let usage = bridge_prefs_default_usage()
+    usage = protocol.model_choice_json_set(usage, "sidebarHiddenProviders", "[\"host-hidden\"]")
+    usage = protocol.model_choice_json_set(usage, "providerOrder", "[\"host-order\"]")
+    let synced = r#"{"titleGenProvider":"v0","enabledMcpServers":{"alpha":true,"beta":false},"disabledBuiltInMcpServers":{},"worktreeStorageMode":"global","worktreeBasePath":"D:\\worktrees","wslWorktreeBasePath":"/mnt/worktrees","searchUseIgnoreFiles":false,"installedPlugins":{},"usage":"#
+    synced.push(usage)
+    synced.push("}")
+    let local = synced.clone()
+    local = protocol.model_choice_json_set(local, "enabledMcpServers", "{\"alpha\":true,\"beta\":true}")
+    local = protocol.model_choice_json_set(local, "worktreeStorageMode", "\"project-relative\"")
+    local = protocol.model_choice_json_set(local, "worktreeBasePath", "\"E:\\\\worktrees\"")
+    local = protocol.model_choice_json_set(local, "wslWorktreeBasePath", "\"/home/me/worktrees\"")
+    let display_usage = protocol.model_choice_json_set(usage, "showInSidebar", "false")
+    display_usage = protocol.model_choice_json_set(display_usage, "providerOrder", "[\"client-order\"]")
+    local = protocol.model_choice_json_set(local, "usage", display_usage)
+    let diff = bridge_prefs_push_diff(local, synced)
+    assert diff.changed
+    let changed = bpt_keys(diff.patch)?
+    assert changed.len() == 4
+    for key in [
+        "enabledMcpServers",
+        "worktreeStorageMode",
+        "worktreeBasePath",
+        "wslWorktreeBasePath",
+    ] {
+        assert changed.contains(key)
+    }
+    assert !changed.contains("disabledBuiltInMcpServers")
+    assert !changed.contains("installedPlugins")
+    assert !changed.contains("searchUseIgnoreFiles") && !changed.contains("usage")
+    assert bpt_str(diff.patch, "worktreeStorageMode") == "project-relative"
+    assert protocol.model_choice_json_same(
+        protocol.model_choice_json_get(diff.patch, "worktreeBasePath") ?? "",
+        "\"E:\\\\worktrees\"",
+    )
+    assert bpt_str(diff.patch, "wslWorktreeBasePath") == "/home/me/worktrees"
+    assert protocol.model_choice_json_same(
+        protocol.model_choice_json_get(diff.patch, "enabledMcpServers") ?? "",
+        "{\"alpha\":true,\"beta\":true}",
+    )
+    assert bpt_str(diff.merged, "titleGenProvider") == "v0"
+    assert protocol.model_choice_json_same(
+        protocol.model_choice_json_get(diff.merged, "searchUseIgnoreFiles") ?? "",
+        "false",
+    )
+    assert protocol.model_choice_json_same(
+        protocol.model_choice_json_get(diff.merged, "installedPlugins") ?? "",
+        "{}",
+    )
+    // Unchanged fields never appear in a diff.
+    let same = bridge_prefs_push_diff(synced, synced)
+    assert !same.changed && same.patch == "{}" && same.merged == synced
+}
+
+test "bridge prefs additive fields only push when the host advertises them" {
+    let base = "{\"titleGenProvider\":\"v0\"}"
+    let rows = [
+        ("searchUseIgnoreFiles", "true", "false")
+        ("searchExclude", "{\"**/generated\":true}", "{\"**/generated\":false}")
+        ("crews", "[]", "[{\"id\":\"ship\",\"name\":\"Ship crew\",\"roles\":[]}]")
+        ("crossagentPausedProviders", "[]", "[\"example\"]")
+        ("crossagentHiddenModels", "{}", "{\"example\":[\"mini\"]}")
+        ("wslCrews", "{}", "{\"sample-distro\":[]}")
+        ("autoArchiveDoneAfterDays", "3", "7")
+        ("autoMarkDoneOnPrMerge", "true", "false")
+        ("showAllPermissionModes", "false", "true")
+        ("staleThreadUnloadMinutes", "60", "45")
+        ("hostResourceAdmission", "{\"maxActiveAgentSessions\":0,\"maxActiveTerminalShells\":0,\"maxActiveGenerationHelpers\":0}", "{\"maxActiveAgentSessions\":4,\"maxActiveTerminalShells\":2,\"maxActiveGenerationHelpers\":1}")
+        ("windowsShellPath", "\"auto\"", "\"custom-shell\"")
+        ("windowsInternalShellPath", "\"auto\"", "\"internal-shell\"")
+        ("windowsShellArguments", "\"\"", "\"-NoProfile\"")
+        ("memory", "{\"enabled\":false}", "{\"enabled\":true}")
+        ("installedPlugins", "{}", "{\"sample\":{\"enabled\":true}}")
+    ]
+    for (key, baseline, changed) in rows {
+        let local = protocol.model_choice_json_set(base, key, changed)
+        let omitted = bridge_prefs_push_diff(local, base)
+        assert !omitted.changed && omitted.patch == "{}" && omitted.merged == base
+        let advertised = protocol.model_choice_json_set(base, key, baseline)
+        let diff = bridge_prefs_push_diff(local, advertised)
+        assert diff.changed
+        let keys = bpt_keys(diff.patch)?
+        assert keys.len() == 1 && keys.contains(key)
+        assert protocol.model_choice_json_same(
+            protocol.model_choice_json_get(diff.patch, key) ?? "",
+            changed,
+        )
+        assert protocol.model_choice_json_same(
+            protocol.model_choice_json_get(diff.merged, key) ?? "",
+            changed,
+        )
+    }
+    let usage_local = protocol.model_choice_json_set(base, "usage", "{\"autoRefresh\":false}")
+    let omitted_usage = bridge_prefs_push_diff(usage_local, base)
+    assert !omitted_usage.changed && omitted_usage.patch == "{}"
+    let synced_usage = protocol.model_choice_json_set(base, "usage", bridge_prefs_default_usage())
+    let usage_diff = bridge_prefs_push_diff(usage_local, synced_usage)
+    assert usage_diff.changed && bpt_keys(usage_diff.patch)?.len() == 1 && bpt_has(usage_diff.patch, "usage")
+
+    let owned_a = "{\"titleGenProvider\":\"v0\",\"followUpBehavior\":\"steer\",\"prCreateMode\":\"dialog\",\"newsLineEnabled\":false,\"newsLineActivity\":false}"
+    let owned_b = "{\"titleGenProvider\":\"v0\",\"followUpBehavior\":\"queue\",\"prCreateMode\":\"auto\",\"newsLineEnabled\":true,\"newsLineActivity\":true}"
+    let ignored = bridge_prefs_push_diff(owned_b, owned_a)
+    assert !ignored.changed && ignored.patch == "{}"
+}
+
+test "bridge prefs projections and diffs preserve policy invariants across randomized documents" {
+    let seed = 20261227u64
+    let device_candidates = [
+        "audio",
+        "terminalFontFamily",
+        "usageDisplayMode",
+        "colorfulProjectBadges",
+        "chatWidth",
+        "uiDensity",
+        "interfaceContrast",
+        "uiFontFamily",
+        "codeFontFamily",
+        "codeWordWrap",
+    ]
+    let private_candidates = ["privacy", "providerConfigs", "providerModelPreferences", "mcpServers"]
+    let client_owned = ["newsLineEnabled", "newsLineActivity", "followUpBehavior", "prCreateMode"]
+    let local_usage = bridge_prefs_default_usage()
+    local_usage = protocol.model_choice_json_set(local_usage, "showInSidebar", "false")
+    local_usage = protocol.model_choice_json_set(local_usage, "showEstimatedCost", "true")
+    for iteration in 0..64u64 {
+        seed = (seed.wrapping_mul(1103515245u64).wrapping_add(12345u64)) & 0x7fffffffu64
+        let advertised_usage = (seed & 1u64) != 0
+        let advertised_search = ((seed >> 1u64) & 1u64) != 0
+        let advertised_plugins = ((seed >> 2u64) & 1u64) != 0
+        let change_provider = ((seed >> 3u64) & 1u64) != 0
+        let change_search = ((seed >> 4u64) & 1u64) != 0
+        let change_plugins = ((seed >> 5u64) & 1u64) != 0
+        let change_usage_policy = ((seed >> 6u64) & 1u64) != 0
+        let use_usage = ((seed >> 7u64) & 1u64) != 0
+        let synced = "{\"titleGenProvider\":\"v0\"}"
+        if advertised_search {
+            synced = protocol.model_choice_json_set(synced, "searchUseIgnoreFiles", "true")
+        }
+        if advertised_plugins {
+            synced = protocol.model_choice_json_set(synced, "installedPlugins", "{}")
+        }
+        if advertised_usage {
+            synced = protocol.model_choice_json_set(synced, "usage", bridge_prefs_default_usage())
+        }
+        let local = synced.clone()
+        if change_provider {
+            local = protocol.model_choice_json_set(local, "titleGenProvider", "\"v1\"")
+        }
+        if change_search {
+            local = protocol.model_choice_json_set(local, "searchUseIgnoreFiles", "false")
+        }
+        if change_plugins {
+            local = protocol.model_choice_json_set(local, "installedPlugins", "{\"sample\":{\"enabled\":true}}")
+        }
+        if use_usage {
+            let usage = if change_usage_policy {
+                protocol.model_choice_json_set(bridge_prefs_default_usage(), "autoRefresh", "false")
+            } else {
+                protocol.model_choice_json_set(bridge_prefs_default_usage(), "showInSidebar", "false")
+            }
+            local = protocol.model_choice_json_set(local, "usage", usage)
+        }
+        let add_agent_secret = ((seed >> 30u64) & 1u64) != 0
+        if add_agent_secret {
+            local = protocol.model_choice_json_set(
+                local,
+                "agentSettings",
+                "{\"sample\":{\"label\":\"Neutral\",\"sdkApiKey\":\"secret-$iteration\"}}",
+            )
+        }
+        let expected: Vec<str> = []
+        if change_provider { expected.push("titleGenProvider") }
+        if change_search && advertised_search { expected.push("searchUseIgnoreFiles") }
+        if change_plugins && advertised_plugins { expected.push("installedPlugins") }
+        if use_usage && advertised_usage && change_usage_policy { expected.push("usage") }
+        if add_agent_secret { expected.push("agentSettings") }
+        for index in 0..device_candidates.len() {
+            let shift = 8u64 + index
+            if ((seed >> shift) & 1u64) != 0 {
+                local = protocol.model_choice_json_set(local, device_candidates[index], "\"local\"")
+            }
+        }
+        for index in 0..private_candidates.len() {
+            let shift = 20u64 + index
+            if ((seed >> shift) & 1u64) != 0 {
+                local = protocol.model_choice_json_set(
+                    local,
+                    private_candidates[index],
+                    "{\"secret\":\"secret-$iteration\"}",
+                )
+            }
+        }
+        for index in 0..client_owned.len() {
+            let shift = 26u64 + index
+            if ((seed >> shift) & 1u64) != 0 {
+                local = protocol.model_choice_json_set(local, client_owned[index], "true")
+            }
+        }
+        local = protocol.model_choice_json_set(local, "unknownFutureKey", "{\"value\":$iteration}")
+
+        let picked = bridge_prefs_pick_remote(local)
+        for key in bpt_keys(picked)? {
+            assert bridge_prefs_remote_key(key)
+            assert !bridge_prefs_private_key(key)
+            assert !bridge_prefs_device_local_key(key)
+        }
+        assert !picked.contains("sdkApiKey") && !picked.contains("secret-")
+        if add_agent_secret { assert picked.contains("Neutral") }
+        let view = bridge_prefs_store_view(local, local_usage)
+        for key in bpt_keys(view)? {
+            assert bridge_prefs_remote_key(key)
+            assert !bridge_prefs_client_owned_key(key)
+            assert !bridge_prefs_private_key(key)
+            assert !bridge_prefs_device_local_key(key)
+        }
+        assert !view.contains("sdkApiKey") && !view.contains("secret-")
+        if add_agent_secret { assert view.contains("Neutral") }
+        if bpt_has(view, "usage") {
+            let usage_view = protocol.model_choice_json_get(view, "usage") ?? ""
+            assert bpt_str(usage_view, "showInSidebar") == "false"
+            assert protocol.model_choice_json_get(usage_view, "showEstimatedCost") == .Some("true")
+        }
+        let diff = bridge_prefs_push_diff(local, synced)
+        assert !diff.patch.contains("sdkApiKey") && !diff.patch.contains("secret-")
+        assert !diff.merged.contains("sdkApiKey") && !diff.merged.contains("secret-")
+        if expected.is_empty() {
+            assert !diff.changed && diff.patch == "{}" && diff.merged == synced
+        } else {
+            assert diff.changed
+            let keys = bpt_keys(diff.patch)?
+            assert keys.len() == expected.len()
+            for key in expected {
+                assert keys.contains(key)
+            }
+            for key in keys {
+                assert bridge_prefs_remote_key(key)
+                assert !bridge_prefs_client_owned_key(key)
+                assert !bridge_prefs_private_key(key)
+                assert !bridge_prefs_device_local_key(key)
+                if bridge_prefs_additive_key(key) {
+                    assert bpt_has(synced, key)
+                }
+            }
+            assert !diff.patch.contains("audio") && !diff.patch.contains("privacy")
+            assert !diff.patch.contains("secret-") && !diff.patch.contains("unknownFutureKey")
+            if add_agent_secret {
+                let agent_patch = protocol.model_choice_json_get(diff.patch, "agentSettings") ?? ""
+                assert protocol.model_choice_json_same(
+                    agent_patch,
+                    "{\"sample\":{\"label\":\"Neutral\"}}",
+                )
+            }
+            assert protocol.model_choice_json_same(
+                diff.merged,
+                protocol.model_choice_json_overlay(synced, diff.patch),
+            )
+        }
+        let mirror_keys: Vec<str> = ["titleGenProvider", "audio", "privacy", "newsLineEnabled", "installedPlugins"]
+        let raw = bridge_prefs_select_raw(local, mirror_keys)
+        for key in bpt_keys(raw)? {
+            assert bridge_prefs_remote_key(key)
+            assert !bridge_prefs_client_owned_key(key)
+            assert !bridge_prefs_private_key(key)
+        }
+        let mirror_view = bridge_prefs_store_view_keys(local, mirror_keys, local_usage)
+        for key in bpt_keys(mirror_view)? {
+            assert mirror_keys.contains(key) && bridge_prefs_remote_key(key)
+            assert !bridge_prefs_client_owned_key(key)
+            assert !bridge_prefs_private_key(key)
+        }
+    }
+}
+
+test "bridge prefs allowlist matches generated settings contract and usage defaults" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    let roots = std.json.Cursor.new(source).field("roots")?
+    let route_id = 0u64
+    let patch_id = 0u64
+    while roots.next_elem()? is .Some(entry) {
+        let name=entry.str_or("name","")?
+        if name == "route.settings-read.response" {
+            route_id = entry.field("rule")?.as_u64()?
+        }
+        if name == "route.settings-write.request" {
+            patch_id = entry.field("rule")?.as_u64()?
+        }
+    }
+    assert route_id > 0 && patch_id > 0
+    let edit_keys=bridge_prefs_write_keys()
+    let patch_keys=bpt_rule_field_names(source,patch_id)
+    assert edit_keys.len()==65 && edit_keys.len()==patch_keys.len()
+    for key in edit_keys {
+        assert patch_keys.contains(key) && bridge_prefs_remote_key(key)
+        assert !bridge_prefs_private_key(key)
+    }
+    for key in ["newsLineActivity","newsLineEnabled","experimentalRuntime"] {
+        assert !edit_keys.contains(key) && bridge_prefs_remote_key(key)
+    }
+    let .Some(settings_rule) = bpt_rule_field_id(source, route_id, "settings") else { assert false; return }
+    let contract_keys = bpt_rule_field_names(source, settings_rule)
+    let remote_keys = bridge_prefs_remote_keys()
+    assert contract_keys.len() == remote_keys.len() && remote_keys.len() == 68
+    for key in remote_keys {
+        assert contract_keys.contains(key)
+        assert bridge_prefs_remote_key(key)
+        assert !bridge_prefs_private_key(key) && !bridge_prefs_device_local_key(key)
+    }
+    let .Some(usage_rule) = bpt_rule_field_id(source, settings_rule, "usage") else { assert false; return }
+    let usage_fields = bpt_rule_field_names(source, usage_rule)
+    let defaults = bridge_prefs_default_usage()
+    let default_row = std.json.Cursor.new(defaults)
+    for name in usage_fields {
+        assert default_row.get_field(name)?.is_some()
+        assert bridge_prefs_host_usage_key(name) || bridge_prefs_usage_display_key(name)
+    }
+    assert usage_fields.len() == 10
+}
+
+test "bridge prefs never copies cached experimental choices to a different or older desktop" {
+    let local = "{\"titleGenProvider\":\"v0\",\"bloodHelpersBackend\":\"blood\",\"bloodFrontend\":true}"
+    for remote in [
+        "{\"titleGenProvider\":\"v0\"}"
+        "{\"titleGenProvider\":\"v0\",\"bloodHelpersBackend\":\"rust\",\"bloodFrontend\":false}"
+    ] {
+        let diff = bridge_prefs_push_diff(local, remote)
+        assert !diff.changed && diff.patch == "{}"
+        let view = bridge_prefs_store_view(remote, "")
+        assert !view.contains("bloodHelpersBackend") && !view.contains("bloodFrontend")
+    }
+}

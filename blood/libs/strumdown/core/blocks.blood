@@ -117,6 +117,7 @@ priv fn parse_range(mut b: Builder, bytes: [u8], dialect: md.Flavor, start: u64,
     if !b.stack.is_empty() { b.failed = true }
 }
 
+/// Dialect mode controlling GFM, CommonMark, and chat-streaming extensions.
 @derive(Copy, Eq)
 pub enum Mode { Chat, Gfm, CommonMark }
 

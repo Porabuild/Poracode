@@ -1,0 +1,177 @@
+namespace ui_app
+
+priv fn news_model(surface:Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m=ready_model(surface)?
+    m.page=.Draft
+    m.connection.wall_ms=1793450000000
+    m.connection.settings="{}"
+    m.news.load("","",1793450000000,144)
+    m.releases.current="1.8.2"
+    m.releases.releases=[protocol.Release {
+        version:"1.8.2",date:"2026-10-11",title:"New release",summary:"Summary",
+        changes:[
+            protocol.ReleaseChange {kind:"added",label:"Threads",text:"A new way to compose messages.",headline:"New message tools"},
+            protocol.ReleaseChange {kind:"fixed",label:"Delivery",text:"Retry after a failed transfer."}
+        ]
+    }]
+    move m
+}
+
+test "news waits for hydration and never mounts or requests the public feed in compact web or a quick view" {
+    let m=provide {std.sys.Host} {news_model(.Browser)?}
+    m.connection.settings=""
+    assert !m.sync_news(1280.0,500) && !m.news.device.refresh && !m.news.state.mounted
+    m.connection.settings=r#"{"newsLineEnabled":false}"#
+    assert !m.sync_news(1280.0,502) && !m.news.device.refresh && !m.news.state.mounted
+    m.connection.settings="{}"
+    assert !m.sync_news(767.0,503) && !m.news.device.refresh && !m.news.state.mounted
+    m.quick_drawing=true
+    assert !m.sync_news(1280.0,504)
+    m.quick_drawing=false
+    assert m.sync_news(768.0,505)
+    assert m.news.device.refresh && m.news.state.mounted && m.news.view.has_item
+    let snapshot=m.news.view.slot_key.clone()
+    assert m.sync_news(390.0,506)
+    assert m.news.deadline()==0 && !m.news.state.mounted
+    assert m.sync_news(1280.0,507) && m.news.view.slot_key==snapshot
+    let before=m.news.visit
+    m.news.fresh_visit()
+    assert m.news.visit!=before && m.sync_news(1280.0,508)
+    m.surface=.ChatSidebar
+    assert m.sync_news(1440.0,509) && !m.news.state.mounted
+    m.surface=.Desktop
+    assert m.sync_news(390.0,510) && m.news.state.mounted
+}
+
+test "the news line leaves the composer anchored and full-size controls reachable without steady frame allocations" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let model=provide {std.sys.Host} {news_model(surface)?}
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        h.redraw()
+        let root="surface/workspace/body/stage"
+        let .Some(before)=h.find("$root/compose/card") else {assert false;return}
+        assert h.model.sync_news(1280.0,800)
+        h.redraw()
+        let .Some(after)=h.find("$root/compose/card") else {assert false;return}
+        assert before.y==after.y && before.h==after.h
+        h.model.git.repo.snapshot.status.repo=!h.model.git.repo.snapshot.status.repo
+        h.redraw()
+        let .Some(changed)=h.find("$root/compose/card") else {assert false;return}
+        assert after.y==changed.y && after.h==changed.h
+        let .Some(banner)=h.find("$root/news/rows/banner") else {assert false;return}
+        let .Some(buttons)=h.find("$root/news/rows/controls") else {assert false;return}
+        assert banner.y>=after.y+after.h && buttons.y==banner.y+34.0
+        assert buttons.y+buttons.h<=800.0 && banner.w==after.w
+        let .Some(center)=h.find("$root/news/rows/controls/next/action") else {assert false;return}
+        assert std.f32.abs(center.x+11.0-(banner.x+banner.w/2.0))<=28.0
+        h.model.news.pointer(true)
+        h.redraw()
+        let next="$root/news/rows/controls/next/action"
+        let pause="$root/news/rows/controls/pause/action"
+        let prev="$root/news/rows/controls/previous/action"
+        assert (h.flags(prev)??0u8)&ui.DISABLED!=0
+        assert h.speak(pause).contains("Pause news")
+        let current=h.model.news.sequence
+        assert h.click(next)
+        h.redraw()
+        assert h.model.news.view.index==1 && h.model.news.sequence!=current
+        assert !h.model.news.act(.Hide,current)
+        assert h.click(prev)
+        h.redraw()
+        assert h.model.news.view.index==0
+        assert h.click(pause)
+        h.redraw()
+        assert h.speak(pause).contains("Resume news") && h.model.news.deadline()==0
+        assert h.model.news.view.aria_live=="polite"
+        h.redraw()
+        let start=std.perf.heap_allocs()
+        redraw_list(mut h)
+        assert std.perf.heap_allocs()==start
+        assert h.click("$root/news/rows/controls/hide/action")
+        h.redraw()
+        assert !h.model.news.view.has_item || h.model.news.sequence!=current
+    }
+}
+
+test "news deadlines advance once, pause for typing and page hiding, and do not wake after leaving the draft" {
+    let m=provide {std.sys.Host} {news_model(.Desktop)?}
+    assert m.sync_news(1280.0,1000)
+    let due=m.news.deadline()
+    assert due==1000+m.news.view.rotate_ms
+    let slot=m.news.sequence
+    m.tick_reads(due-1)
+    assert m.news.sequence==slot
+    m.tick_reads(due)
+    assert m.news.sequence!=slot
+    let second=m.news.sequence
+    m.news.typing()
+    assert m.news.deadline()==due+15000
+    m.news.tick(due+14999)
+    assert m.news.sequence==second
+    m.news.tick(due+15000)
+    assert m.news.sequence==second && m.news.deadline()==due+15000+m.news.view.rotate_ms
+    m.news.visibility(false)
+    assert m.news.deadline()==0
+    m.news.advance(due+50000)
+    m.news.visibility(true)
+    assert m.news.sequence==second && m.news.deadline()==due+50000+m.news.view.rotate_ms
+    m.page=.Home
+    assert m.sync_news(1280.0,due+51000) && m.news.deadline()==0
+}
+
+test "release points expand, move forward and close back to the original news action" {
+    let m=provide {std.sys.Host} {news_model(.Desktop)?}
+    assert m.sync_news(1280.0,500)
+    for _i in 0..50u64 {
+        if m.news.view.item is .Some(item) && item.view().kind=="changelog" {break}
+        assert m.news.act(.Next,m.news.sequence)
+    }
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    let open="surface/workspace/body/stage/news/rows/banner/open/action"
+    assert h.speak(open).contains("Show me")
+    assert h.click(open)
+    h.redraw()
+    let _=h.settle(110)
+    assert h.model.news.deadline()==0
+    let first_id: str = if h.model.news.view.card is .Some(first_box) {
+        assert !first_box.view().text.is_empty() && first_box.view().has_next
+        first_box.view().id.clone()
+    } else { assert false; return }
+    assert h.click("surface/workspace/body/stage/news/rows/note/card/footer/next")
+    h.redraw()
+    let second_id: str = if h.model.news.view.card is .Some(second_box) {
+        second_box.view().id.clone()
+    } else { assert false; return }
+    assert second_id!=first_id
+    assert h.click("surface/workspace/body/stage/news/rows/note/card/heading/close/action")
+    h.redraw()
+    let _=h.settle(110)
+    assert h.model.news.view.card.is_none() && h.scene.focused()==news_action_id()
+}
+
+test "preference and network errors keep news history isolated and stale actions cannot route into another host" {
+    let m=provide {std.sys.Host} {news_model(.Browser)?}
+    assert m.sync_news(1280.0,40)
+    assert m.news.device.refresh
+    let feed=r#"{"version":1,"items":[{"kind":"announcement","id":"note","text":{"en":"Hello"}}]}"#
+    assert m.receive_news(feed,m.news.now)
+    assert m.sync_news(1280.0,41) && m.news.device.cache_dirty
+    let stored=m.news.device.document.clone()
+    m.news.device.refresh_if_stale(m.news.now+state.DISCOVERY_FEED_REFRESH_MS)
+    assert !m.receive_news("bad",m.news.now+state.DISCOVERY_FEED_REFRESH_MS)
+    assert m.news.device.document==stored && m.news.device.cache.feed.is_some()
+    let old=m.news.sequence
+    m.connection.epoch+=1
+    assert m.sync_news(1280.0,70)
+    assert !m.news.act(.Activate,old)
+    assert m.news.device.external.is_empty()
+    m.news.device.record("command:composer.start-dictation",m.news.now)
+    let raw=m.news.device.encode(m.news.state.memory)
+    assert !raw.contains("accessToken") && !raw.contains(m.connection.endpoint)
+    let copy=state.News {}
+    copy.load(raw,stored,m.news.now,7)
+    assert copy.device.cache.feed.is_some() && state.discovery_signals_has(copy.device.hints,"command:composer.start-dictation")
+}

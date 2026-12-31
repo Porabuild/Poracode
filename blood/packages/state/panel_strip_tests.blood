@@ -1,0 +1,49 @@
+namespace state
+
+test "panel header combines thread information and subagent into one slot with an explicit back action" {
+    let bar=PanelStrip {active:.Docks}
+    bar.include(.Docks)
+    bar.include(.Subagent)
+    bar.include(.Git)
+    assert bar.count==2
+    assert bar.item(0)==.Some(PaneFocusTab.Docks)
+    assert bar.press(.Docks)==.Select(PaneFocusTab.Docks)
+    assert bar.item(1)==.Some(PaneFocusTab.Git) && bar.item(2).is_none()
+    bar.active=.Subagent
+    assert bar.item(0)==.Some(PaneFocusTab.Subagent)
+    assert bar.press(.Subagent)==.Back
+    assert bar.press(.Docks)==.Back
+    assert bar.press(.Git)==.Select(PaneFocusTab.Git)
+}
+
+test "panel header keeps a narrow device tab active in More and pins its close action" {
+    let bar=PanelStrip {active:.Devices}
+    for tab in [PaneFocusTab.Terminal,.Files,.Git,.Usage,.Notes,.Devices,.Browser] {bar.include(tab)}
+    let m=PanelMeasure {row:304.0,leading:150.0,accessory:74.0}
+    assert m.available()==.Some(42.0)
+    let o=bar.layout(m)
+    assert o.shown==0 && o.trigger && o.folded(.Devices)
+    assert o.active(bar.active,bar.split,[])
+    let whole=bar.layout(PanelMeasure {row:464.0})
+    assert whole.shown==7 && !whole.trigger
+}
+
+test "panel header sends only folded tabs to More and keeps the selected subagent in its shared slot" {
+    let bar=PanelStrip.new(.Subagent)
+    for tab in [PaneFocusTab.Docks,.Subagent,.Files,.Git,.Browser,.Devices,.SideChat] {bar.include(tab)}
+    let packed=bar.overflow(bar.layout(PanelMeasure {row:94.0}))
+    assert packed.count==5
+    assert packed.item(0)==.Some(PaneFocusTab.Subagent)
+    assert packed.item(1)==.Some(PaneFocusTab.Files)
+    assert packed.item(2)==.Some(PaneFocusTab.Git)
+    assert packed.item(3)==.Some(PaneFocusTab.Browser)
+    assert packed.item(4)==.Some(PaneFocusTab.Devices)
+    assert packed.item(5).is_none()
+    assert packed.move_focus(0,.Previous)==.Some(4)
+    assert packed.move_focus(4,.Next)==.Some(0)
+    assert packed.move_focus(2,.First)==.Some(0)
+    assert packed.move_focus(1,.Last)==.Some(4)
+    assert packed.move_focus(5,.Previous).is_none()
+    let wide=bar.overflow(bar.layout(PanelMeasure {row:480.0}))
+    assert wide.count==0 && wide.move_focus(0,.First).is_none()
+}

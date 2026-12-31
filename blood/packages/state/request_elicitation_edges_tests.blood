@@ -1,0 +1,210 @@
+namespace state
+
+test "request elicitation: coercions, clears and optional values match renderer rules" {
+    let raw = r#"{"structuredElicitation":{"mode":"form","message":"Edge","sourceText":"Agent","requestedSchema":{"type":"object","required":["count","requiredChoice"],"properties":{"count":{"type":"integer","title":"Count","minimum":-2,"maximum":3},"ratio":{"type":"number","title":"Ratio","default":1.5},"flag":{"type":"boolean","title":"Flag","default":true},"optionalFlag":{"type":"boolean","title":"Optional flag"},"requiredChoice":{"type":"string","title":"Required choice","oneOf":[{"const":"a","title":"A"},{"const":"b","title":"B"}]},"optionalChoice":{"type":"string","title":"Optional choice","default":"a","enum":["a","b"]},"other":{"type":"string","title":"Other","visibleWhen":[{"field":"flag","notEquals":true}]},"list":{"type":"array","title":"List","default":["x"],"items":{"enum":["x","y"]}}}}}}"#
+    let state = re_test_state(raw, false)?
+    assert request_elicitation_checked(state, "flag")
+    assert request_elicitation_value_text(state, "ratio") == "1.5"
+    assert !request_elicitation_checked(state, "optionalFlag")
+    assert !request_elicitation_is_visible(state, "other")
+    assert request_elicitation_selected_values(state, "list") == ["x"]
+    assert request_elicitation_option_selected(state, "optionalChoice", "a")
+    assert request_elicitation_set_number_text(mut state, "count", " 2 ")
+    assert request_elicitation_value_text(state, "count") == "2"
+    let .Some(count_index) = request_elicitation_field_index(state, "count") else { assert false; return }
+    assert protocol.request_elicitation_value_valid(state.request.fields[count_index], state.fields[count_index].value, true)
+    assert request_elicitation_set_number_text(mut state, "count", "1e0")
+    assert request_elicitation_value_text(state, "count") == "1"
+    assert request_elicitation_set_number_text(mut state, "count", "1.5")
+    assert request_elicitation_value_text(state, "count") == "1.5"
+    assert !protocol.request_elicitation_value_valid(state.request.fields[count_index], state.fields[count_index].value, true)
+    assert request_elicitation_set_number_text(mut state, "count", "")
+    assert request_elicitation_value_text(state, "count") == ""
+    assert request_elicitation_set_number_text(mut state, "count", "not-a-number")
+    assert request_elicitation_value_text(state, "count") == "not-a-number"
+    assert !request_elicitation_can_submit(state)
+    assert request_elicitation_set_number_text(mut state, "count", "-2")
+    assert request_elicitation_value_text(state, "count") == "-2"
+    assert request_elicitation_set_number_text(mut state, "ratio", "2.5")
+    assert request_elicitation_value_text(state, "ratio") == "2.5"
+    assert request_elicitation_set_number_text(mut state, "ratio", "Infinity")
+    assert request_elicitation_value_text(state, "ratio") == "Infinity"
+    let .Some(ratio_index) = request_elicitation_field_index(state, "ratio") else { return }
+    assert !protocol.request_elicitation_value_valid(state.request.fields[ratio_index], state.fields[ratio_index].value, false)
+    assert request_elicitation_set_number(mut state, "ratio", 2.5)
+    assert protocol.request_elicitation_value_valid(state.request.fields[ratio_index], state.fields[ratio_index].value, false)
+    assert !request_elicitation_set_text(mut state, "count", "x")
+    assert !request_elicitation_toggle_option(mut state, "optionalChoice", "a")
+    assert request_elicitation_choose_option(mut state, "requiredChoice", "missing", false).is_none()
+    let _ = request_elicitation_choose_option(mut state, "requiredChoice", "a", false)
+    assert request_elicitation_option_selected(state, "requiredChoice", "a")
+    let _ = request_elicitation_choose_option(mut state, "requiredChoice", "a", false)
+    assert request_elicitation_option_selected(state, "requiredChoice", "a")
+    assert request_elicitation_choose_option(mut state, "requiredChoice", "a", true).is_none()
+    assert request_elicitation_option_selected(state, "requiredChoice", "a")
+    assert request_elicitation_choose_option(mut state, "optionalChoice", "a", false).is_none()
+    assert !request_elicitation_option_selected(state, "optionalChoice", "a")
+    assert request_elicitation_value_text(state, "optionalChoice") == ""
+    assert request_elicitation_toggle_boolean(mut state, "flag")
+    assert !request_elicitation_checked(state, "flag")
+    assert request_elicitation_is_visible(state, "other")
+    assert request_elicitation_visible_ids(state).contains("other")
+    assert request_elicitation_toggle_boolean(mut state, "flag")
+    assert !request_elicitation_is_visible(state, "other")
+    assert request_elicitation_toggle_option(mut state, "list", "x")
+    assert request_elicitation_selected_values(state, "list").is_empty()
+    assert request_elicitation_can_submit(state)
+    assert request_elicitation_set_boolean(mut state, "optionalFlag", true)
+    assert request_elicitation_checked(state, "optionalFlag")
+}
+
+test "request elicitation: custom multi-select drafts trim, deduplicate, remove and respect disabled state" {
+    let raw = r#"{"structuredElicitation":{"mode":"form","message":"Tags","sourceText":"Agent","requestedSchema":{"type":"object","required":["tags"],"properties":{"tags":{"type":"array","title":"Tags","allowCustom":true,"default":["existing","one"],"items":{"enum":["existing"]}}}}}}"#
+    let state = re_test_state(raw, false)?
+    assert request_elicitation_selected_values(state, "tags") == ["existing", "one"]
+    assert request_elicitation_custom_values(state, "tags") == ["one"]
+    assert request_elicitation_set_custom_draft(mut state, "tags", "  spaced  ")
+    assert request_elicitation_add_custom_value(mut state, "tags")
+    assert request_elicitation_selected_values(state, "tags") == ["existing", "one", "spaced"]
+    assert request_elicitation_custom_draft(state, "tags") == ""
+    assert request_elicitation_set_custom_draft(mut state, "tags", "spaced")
+    assert request_elicitation_add_custom_value(mut state, "tags")
+    assert request_elicitation_selected_values(state, "tags") == ["existing", "one", "spaced"]
+    assert request_elicitation_custom_draft(state, "tags") == ""
+    assert request_elicitation_set_custom_draft(mut state, "tags", "   ")
+    assert !request_elicitation_add_custom_value(mut state, "tags")
+    assert request_elicitation_custom_draft(state, "tags") == "   "
+    assert request_elicitation_remove_custom_value(mut state, "tags", "one")
+    assert request_elicitation_selected_values(state, "tags") == ["existing", "spaced"]
+    assert request_elicitation_custom_values(state, "tags") == ["spaced"]
+    assert request_elicitation_remove_custom_value(mut state, "tags", "existing")
+    assert request_elicitation_selected_values(state, "tags") == ["existing", "spaced"]
+    assert !request_elicitation_set_custom_draft(mut state, "missing", "x")
+    let disabled = re_test_state(raw, true)?
+    assert !request_elicitation_set_custom_draft(mut disabled, "tags", "nope")
+    assert !request_elicitation_add_custom_value(mut disabled, "tags")
+    assert !request_elicitation_remove_custom_value(mut disabled, "tags", "one")
+    assert !request_elicitation_toggle_boolean(mut disabled, "tags")
+    assert request_elicitation_custom_draft(disabled, "tags") == ""
+}
+
+test "request elicitation: event parsing binds request identity and refuses malformed events" {
+    let details = r#"{"mcpElicitation":{"mode":"form","serverName":"deploy","message":"Confirm?","requestedSchema":{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean","title":"OK"}}}}}"#
+    let payload = "{\"summary\":\"Confirm?\",\"details\":$details}"
+    let event = protocol.RuntimeEvent {
+        kind: "request.opened"
+        thread: "thread-1"
+        request: "req-1"
+        category: "tool_user_input"
+        payload: payload.clone()
+    }
+    let state = request_elicitation_state_from_event(event, false)?
+    assert state.request.request_id == "req-1"
+    assert state.request.request_type == "tool_user_input"
+    assert state.request.source_text == "MCP server \"deploy\""
+    assert request_elicitation_can_submit(state)
+    let wrong_kind = protocol.RuntimeEvent {
+        kind: "request.resolved"
+        thread: "thread-1"
+        request: "req-1"
+        category: "tool_user_input"
+        payload: payload.clone()
+    }
+    assert try { let _ = request_elicitation_state_from_event(wrong_kind, false)?; false } catch {
+        protocol.RequestElicitationError.WrongEventKind => true
+        _ => ?
+    }
+    let no_id = protocol.RuntimeEvent {
+        kind: "request.opened"
+        thread: "thread-1"
+        request: ""
+        category: "tool_user_input"
+        payload: payload.clone()
+    }
+    assert try { let _ = request_elicitation_state_from_event(no_id, false)?; false } catch {
+        protocol.RequestElicitationError.MissingRequestId => true
+        _ => ?
+    }
+    let bad_type = protocol.RuntimeEvent {
+        kind: "request.opened"
+        thread: "thread-1"
+        request: "req-1"
+        category: "bogus"
+        payload: payload.clone()
+    }
+    assert try { let _ = request_elicitation_state_from_event(bad_type, false)?; false } catch {
+        protocol.RequestElicitationError.InvalidRequestType => true
+        _ => ?
+    }
+    let bad_json = protocol.RuntimeEvent {
+        kind: "request.opened"
+        thread: "thread-1"
+        request: "req-1"
+        category: "tool_user_input"
+        payload: "{"
+    }
+    assert try { let _ = request_elicitation_state_from_event(bad_json, false)?; false } catch {
+        protocol.RequestElicitationError.Malformed => true
+        _ => ?
+    }
+    let missing_details = protocol.RuntimeEvent {
+        kind: "request.opened"
+        thread: "thread-1"
+        request: "req-1"
+        category: "tool_user_input"
+        payload: "{\"summary\":\"x\"}"
+    }
+    assert try { let _ = request_elicitation_state_from_event(missing_details, false)?; false } catch {
+        protocol.RequestElicitationError.MissingDetails => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_state_from_details("{}", false)?; false } catch {
+        protocol.RequestElicitationError.InvalidMode => true
+        _ => ?
+    }
+}
+
+test "request elicitation: deterministic number and cardinality edit sequences stay consistent" {
+    let raw = r#"{"structuredElicitation":{"mode":"form","message":"Sequence","sourceText":"Agent","requestedSchema":{"type":"object","required":["count"],"properties":{"count":{"type":"integer","title":"Count","minimum":0,"maximum":10},"tags":{"type":"array","title":"Tags","minItems":1,"maxItems":2,"allowCustom":true,"items":{"enum":["a","b"]}}}}}}"#
+    for step in 0..24 {
+        let value = step.to_i64() - 6
+        let text = if step % 3 == 0 { "${value}.5" } else { "$value" }
+        let state = re_test_state(raw, false)?
+        assert request_elicitation_set_number_text(mut state, "count", text)
+        let integral = step % 3 != 0
+        let in_range = value >= 0 && value <= 10
+        let valid_count = integral && in_range
+        let .Some(index) = request_elicitation_field_index(state, "count") else { assert false; return }
+        assert protocol.request_elicitation_value_valid(
+            state.request.fields[index], state.fields[index].value, true) == valid_count
+        assert request_elicitation_can_submit(state) == valid_count
+        if valid_count {
+            let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+            let content = std.json.Cursor.new(result.response_json).field("content")?
+            assert content.field("count")?.as_f64()? == value.to_f64()
+        }
+    }
+    for step in 0..18 {
+        let state = re_test_state(raw, false)?
+        assert request_elicitation_set_number(mut state, "count", 1.0)
+        if step % 2 == 0 { assert request_elicitation_toggle_option(mut state, "tags", "a") }
+        if step % 3 == 0 { assert request_elicitation_toggle_option(mut state, "tags", "b") }
+        if step % 5 == 0 {
+            assert request_elicitation_set_custom_draft(mut state, "tags", "custom-$step")
+            let _ = request_elicitation_add_custom_value(mut state, "tags")
+        }
+        let selected = request_elicitation_selected_values(state, "tags")
+        let expected = selected.len() <= 2
+        assert request_elicitation_can_submit(state) == expected
+        if expected {
+            let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+            let content = std.json.Cursor.new(result.response_json).field("content")?
+            if selected.is_empty() {
+                assert content.get_field("tags")?.is_none()
+            } else {
+                let parsed = content.field("tags")?.decode<Vec<str>>()?
+                assert parsed == selected
+            }
+        }
+    }
+}

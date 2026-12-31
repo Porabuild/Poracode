@@ -1,0 +1,258 @@
+/// Slash-command descriptors and pure match ranking. Provider-specific
+/// catalogues arrive through descriptors; shared matching never branches on an
+/// agent or provider name. Highlight offsets are UTF-16 code units in the
+/// original displayed name, matching the renderer's string slicing contract.
+namespace protocol
+
+/// One host or provider slash-command catalogue entry.
+pub struct SlashCommand {
+    pub id: str
+    pub label: str = ""
+    pub description: str = ""
+    pub argument_hint: str = ""
+    pub section: str = ""
+    pub skill_name: Option<str> = .None
+    pub skill_path: Option<str> = .None
+    pub skill_invocation: Option<str> = .None
+    pub skill_provider: Option<str> = .None
+    pub skill_scope: str = ""
+    pub plugin_id: Option<str> = .None
+    pub plugin_name: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+pub enum SlashCommandMatchTier { Prefix, WordStart, Substring }
+
+@derive(Copy, Eq)
+pub struct SlashCommandHighlight {
+    pub start: u64
+    pub end: u64
+}
+
+@derive(Copy, Eq)
+pub struct SlashCommandMatch {
+    pub tier: SlashCommandMatchTier
+    pub highlight: Option<SlashCommandHighlight>
+}
+
+pub fn is_skill_command(command: SlashCommand) -> bool {
+    command.section == "skills"
+}
+
+pub fn slash_command_display_id(command: SlashCommand) -> str {
+    if is_skill_command(command) {
+        if command.skill_name is .Some(name) { return name.clone() }
+    }
+    command.id.clone()
+}
+
+priv struct CommandSearchLoweredName {
+    lowered: str
+    source_start: Vec<u64>
+    source_end: Vec<u64>
+}
+
+/// The displayed name is lowercased one source character at a time.
+/// Reuse the find engine for expansions and map every output unit back
+/// to the full input character, including surrogate pairs.
+priv fn command_search_lowercase(text:str) -> CommandSearchLoweredName {
+    let result=CommandSearchLoweredName {lowered:"",source_start:[],source_end:[]}
+    let pos=0u64
+    let unit=0u64
+    while pos<text.len() {
+        let scalar=std.text.decode_char(text,pos)
+        let end=pos+scalar.len
+        let width=if scalar.c>65535 {2u64} else {1u64}
+        let fold=FindFold {}
+        while fold.read(text[pos..end],false) is .Some(cp) {
+            result.lowered.push_scalar(cp)
+            let emitted=if cp>65535 {2u64} else {1u64}
+            for _i in 0..emitted {
+                result.source_start.push(unit)
+                result.source_end.push(unit+width)
+            }
+        }
+        pos=end
+        unit+=width
+    }
+    move result
+}
+
+/// Queries and wire identifiers retain whole-word lowercasing context.
+priv fn command_search_lowercase_text(text:str) -> str {
+    let lowered=""
+    let fold=FindFold {}
+    while fold.read(text,false) is .Some(cp) {lowered.push_scalar(cp)}
+    move lowered
+}
+
+@derive(Copy)
+priv struct CommandSearchNameMatch {
+    tier: SlashCommandMatchTier
+    start: u64
+}
+
+priv fn command_search_separator(b: u8) -> bool {
+    b == '-' || b == '_' || b == ':' || b == '.' || b == '/'
+}
+
+priv fn command_search_word_start(name: str, query: str) -> Option<u64> {
+    if query.is_empty() || name.len() <= 1 { return .None }
+    let at = name.find_from(query, 1) ?? name.len()
+    while at < name.len() {
+        if command_search_separator(name.byte(at - 1)) { return .Some(at) }
+        let next = at + 1
+        if next >= name.len() { break }
+        at = name.find_from(query, next) ?? name.len()
+    }
+    .None
+}
+
+priv fn command_search_match_name(name: str, query: str) -> Option<CommandSearchNameMatch> {
+    if name.starts_with(query) {
+        return .Some(CommandSearchNameMatch { tier: .Prefix, start: 0 })
+    }
+    if command_search_word_start(name, query) is .Some(start) {
+        return .Some(CommandSearchNameMatch { tier: .WordStart, start })
+    }
+    let at = name.find(query) ?? name.len()
+    if at >= name.len() { return .None }
+    .Some(CommandSearchNameMatch { tier: .Substring, start: at })
+}
+
+priv fn command_search_utf16_index_at_byte(text: str, byte_index: u64) -> u64 {
+    let units = 0u64
+    let at = 0u64
+    for cp in text.chars() {
+        if at >= byte_index { break }
+        let size = if cp < 128 { 1u64 } else if cp < 2048 { 2u64 } else if cp < 65536 { 3u64 } else { 4u64 }
+        at += size
+        if cp > 65535 { units += 2 } else { units += 1 }
+    }
+    units
+}
+
+/// Match a slash query against the displayed name first, then the wire id.
+pub fn slash_command_match(command: SlashCommand, query: str) -> Option<SlashCommandMatch> {
+    let skill_only = query.starts_with("$")
+    if skill_only && !is_skill_command(command) { return .None }
+    let raw_query = if skill_only { query[1..query.len()].clone() } else { query.clone() }
+    let normalized = command_search_lowercase_text(raw_query)
+    let display_name = command_search_lowercase(slash_command_display_id(command))
+    if command_search_match_name(display_name.lowered, normalized) is .Some(found) {
+        let start_unit = command_search_utf16_index_at_byte(display_name.lowered, found.start)
+        let start = display_name.source_start.get_cloned(start_unit) ?? 0
+        let query_units = utf16_len(normalized)
+        let end = if query_units == 0 {
+            start
+        } else {
+            let last_unit = start_unit + query_units - 1
+            display_name.source_end.get_cloned(last_unit) ?? start
+        }
+        return .Some(SlashCommandMatch {
+            tier: found.tier,
+            highlight: .Some(SlashCommandHighlight { start, end })
+        })
+    }
+    let wire_name = command_search_lowercase_text(command.id)
+    if command_search_match_name(wire_name, normalized) is .Some(found) {
+        return .Some(SlashCommandMatch { tier: found.tier, highlight: .None })
+    }
+    .None
+}
+
+priv fn cs_slash_optional_string(row: std.json.Cursor, key: str) -> Option<str>
+    fails { std.json.Bad, Rejection } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    if !(value.kind()? is .Str) { fail .Invalid }
+    .Some(value.as_str()?)
+}
+
+priv fn cs_slash_optional_nonempty(row: std.json.Cursor, key: str) -> Option<str>
+    fails { std.json.Bad, Rejection } {
+    let .Some(text) = cs_slash_optional_string(row, key)? else { return .None }
+    if text.is_empty() { fail .Invalid }
+    .Some(text)
+}
+
+priv fn cs_slash_command(row: std.json.Cursor) -> SlashCommand fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let id = required(row, "id")?
+    let label = required(row, "label")?
+    let section = cs_slash_optional_nonempty(row, "section")? ?? ""
+    if !section.is_empty() && section != "skills" { fail .Invalid }
+    let skill_scope = cs_slash_optional_nonempty(row, "skillScope")? ?? ""
+    if !skill_scope.is_empty() && skill_scope != "global" && skill_scope != "project" { fail .Invalid }
+    SlashCommand {
+        id: move id,
+        label: move label,
+        description: cs_slash_optional_string(row, "description")? ?? "",
+        argument_hint: cs_slash_optional_string(row, "argumentHint")? ?? "",
+        section,
+        skill_name: cs_slash_optional_nonempty(row, "skillName")?,
+        skill_path: cs_slash_optional_nonempty(row, "skillPath")?,
+        skill_invocation: cs_slash_optional_nonempty(row, "skillInvocation")?,
+        skill_provider: cs_slash_optional_nonempty(row, "skillProvider")?,
+        skill_scope,
+        plugin_id: cs_slash_optional_nonempty(row, "pluginId")?,
+        plugin_name: cs_slash_optional_nonempty(row, "pluginName")?
+    }
+}
+
+priv fn cs_slash_commands_cursor(source: std.json.Cursor) -> Vec<SlashCommand>
+    fails { std.json.Bad, Rejection } {
+    let list = source
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let out: Vec<SlashCommand> = []
+    while list.next_elem()? is .Some(item) {
+        if out.len() >= 16384 { fail .Limit }
+        out.push(cs_slash_command(item)?)
+    }
+    move out
+}
+
+priv fn cs_slash_commands_raw(raw: str) -> Vec<SlashCommand> fails { std.json.Bad, Rejection } {
+    if raw.is_empty() || raw.len() > 16777216 { fail .Limit }
+    let checked = std.json.Cursor.new(raw)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let row = std.json.Cursor.new(raw)
+    cs_slash_commands_cursor(row)?
+}
+
+/// Decode one command catalogue array. Invalid entries reject the whole list
+/// and unknown additive fields are ignored like the wire contract.
+pub fn slash_commands(raw: str) -> Option<Vec<SlashCommand>> {
+    let parsed: Option<Vec<SlashCommand>> = try {
+        .Some(cs_slash_commands_raw(raw)?)
+    } catch {
+        std.json.Bad { .. } | Rejection.Invalid | Rejection.Version | Rejection.Scopes |
+        Rejection.Grant | Rejection.Stale | Rejection.Limit | Rejection.Transport => .None
+    }
+    parsed
+}
+
+priv fn cs_slash_commands_from_capabilities_works(caps_json: str) -> Vec<SlashCommand>
+    fails { std.json.Bad, Rejection } {
+    if caps_json.is_empty() || caps_json.len() > 16777216 { fail .Limit }
+    let checked = std.json.Cursor.new(caps_json)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let row = std.json.Cursor.new(caps_json)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let .Some(list) = row.get_field("slashCommands")? else { return [] }
+    cs_slash_commands_cursor(list)?
+}
+
+/// Read the `capabilities.slashCommands` catalogue embedded in an agent
+/// descriptor. A valid capabilities document without commands yields an empty
+/// list; malformed documents yield null.
+pub fn slash_commands_from_capabilities(caps_json: str) -> Option<Vec<SlashCommand>> {
+    let parsed: Option<Vec<SlashCommand>> = try {
+        .Some(cs_slash_commands_from_capabilities_works(caps_json)?)
+    } catch {
+        std.json.Bad { .. } | Rejection.Invalid | Rejection.Version | Rejection.Scopes |
+        Rejection.Grant | Rejection.Stale | Rejection.Limit | Rejection.Transport => .None
+    }
+    parsed
+}

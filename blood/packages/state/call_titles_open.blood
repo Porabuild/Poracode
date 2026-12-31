@@ -1,0 +1,216 @@
+namespace state
+
+/// One delegated run, reduced to what its title says.
+pub struct AgentCall {
+    pub task: str = ""
+    pub role: str = ""
+    pub crossagent: bool = false
+    pub crew: bool = false
+    pub resumed: bool = false
+}
+
+priv fn agent_role(args: std.json.Cursor) -> str { call_first(args, ["subagent_type", "agent_type", "agentType"]) }
+
+/// A crew run is named for its crew, and a follow-up never reads as a second,
+/// unrelated agent.
+pub fn agent_title(catalog: Catalog, call: AgentCall) -> str {
+    let task = !call.task.is_empty()
+    let role = !call.role.is_empty()
+    let pattern = if call.crew && role {
+        if call.resumed { if task { "Crew Follow-up ({subagent}): {description}" } else { "Crew Follow-up: {subagent}" } }
+        else if task { "Crew ({subagent}): {description}" } else { "Crew: {subagent}" }
+    } else if call.resumed && call.crossagent {
+        if task && role { "Crossagent Follow-up ({subagent}): {description}" }
+        else if task { "Crossagent Follow-up: {description}" }
+        else if role { "Crossagent Follow-up: {subagent}" } else { "Crossagent Follow-up" }
+    } else if call.resumed {
+        if task && role { "Agent Resume ({subagent}): {description}" }
+        else if task { "Agent Resume: {description}" }
+        else if role { "Agent Resume: {subagent}" } else { "Agent Resume" }
+    } else if call.crossagent {
+        if task && role { "Crossagent ({subagent}): {description}" }
+        else if task { "Crossagent: {description}" }
+        else if role { "Crossagent: {subagent}" } else { "Crossagent" }
+    } else if task && role { "Agent ({subagent}): {description}" }
+    else if task { "Agent: {description}" }
+    else if role { "Agent: {subagent}" } else { "Agent" }
+    catalog.text(pattern).to_owned().replace("{subagent}", call.role).replace("{description}", call.task)
+}
+
+priv fn call_places(payload: std.json.Cursor) -> Vec<str> {
+    let places: Vec<str> = []
+    let .Some(list) = (payload.opt_field("locations") ?? .None) else { return move places }
+    if !((list.kind() ?? .Null) is .Array) { return move places }
+    let rows = list
+    while (rows.next_elem() ?? .None) is .Some(row) {
+        let path = call_string(row, "path")
+        if !path.is_empty() { places.push(move path) }
+        if places.len() >= 256 { break }
+    }
+    move places
+}
+
+priv fn patch_name(name: str) -> bool {
+    match std.text.lower(protocol.trim_js(name)) { "applypatch" | "apply_patch" | "apply-patch" => true, _ => false }
+}
+
+priv fn call_patch(payload: std.json.Cursor, args: std.json.Cursor) -> str {
+    if (payload.opt_field("args") ?? .None) is .Some(raw) && (raw.kind() ?? .Null) is .Str {
+        return protocol.patch_target(raw.as_str() ?? "")
+    }
+    protocol.patch_target(call_first(args, ["patchText", "patch_text", "patch", "patchContent", "patch_content"]))
+}
+
+/// Compare against the English verb the agent sent, but show the local label.
+priv fn path_title(catalog: Catalog, mark: CallMark, verb: str, path: str, title: str) -> CallTitle {
+    let label = catalog.text(verb).to_owned()
+    if !path.is_empty() || title.is_empty() { return target_title(mark, label, path, true) }
+    if std.text.lower(title).starts_with(std.text.lower(verb)) { return plain_title(mark, title.clone()) }
+    valued_title(mark, label, title)
+}
+
+priv fn drop_read_verb(title: str) -> str {
+    let low = std.text.ascii_lower_str(title)
+    for verb in ["reading", "read file", "read"] {
+        if !low.starts_with(verb) { continue }
+        let end = verb.len()
+        while end < title.len() && (title.byte(end) == 58 || title.byte(end) == 32 || title.byte(end) == 9) { end += 1 }
+        if end == verb.len() { continue }
+        let rest = protocol.trim_js(title[end..title.len()])
+        return if rest.is_empty() { title.clone() } else { move rest }
+    }
+    title.clone()
+}
+
+priv fn search_title(catalog: Catalog, args: std.json.Cursor, title: str, place: str) -> CallTitle {
+    let label = catalog.text("Search").to_owned()
+    let term = call_first(args, ["query", "needle", "term", "pattern"])
+    if !term.is_empty() { return plain_title(.Search, "$label: \"$term\"") }
+    let scope = call_first(args, ["path", "glob"])
+    if scope.is_empty() && (args.opt_field("paths") ?? .None) is .Some(list) && (list.kind() ?? .Null) is .Array {
+        let rows = list
+        while (rows.next_elem() ?? .None) is .Some(row) {
+            let entry = row.as_str() ?? ""
+            if !entry.is_empty() { scope = move entry; break }
+        }
+    }
+    if scope.is_empty() { scope = place.clone() }
+    if !scope.is_empty() { return target_title(.Search, label, scope, false) }
+    if std.text.lower(title).starts_with("search") { return plain_title(.Search, title.clone()) }
+    plain_title(.Search, "$label: $title")
+}
+
+/// Calls from open-protocol agents carry a kind, locations and a sentence.
+priv fn open_title(catalog: Catalog, payload: std.json.Cursor, args: std.json.Cursor, name: str, given: str) -> CallTitle {
+    let kind = std.text.lower(protocol.trim_js(call_string(payload, "kind")))
+    let title = if given.is_empty() { protocol.trim_js(name) } else { given.clone() }
+    let patch = patch_name(name) || patch_name(title)
+    let places = call_places(payload)
+    let place = if places.is_empty() { "" } else if kind == "move" { places[places.len() - 1].clone() } else { places[0].clone() }
+    let path = place.clone()
+    if path.is_empty() { path = call_first(args, call_path_keys()) }
+    if path.is_empty() && (kind == "edit" || kind == "delete" || patch) { path = call_patch(payload, args) }
+    if path.is_empty() { path = protocol.leading_path(title) }
+    match kind {
+        "read" => {
+            let label = view_label(catalog, args)
+            if !path.is_empty() || title.is_empty() { return target_title(.View, label, path, true) }
+            return valued_title(.View, label, drop_read_verb(title))
+        }
+        "edit" => return path_title(catalog, .Edit, "Edit", path, title)
+        "delete" => return path_title(catalog, .Delete, "Delete", path, title)
+        "move" => {
+            if places.len() >= 2 {
+                return plain_title(.Edit, "${catalog.text("Move")}: ${places[0]} -> ${places[places.len() - 1]}")
+            }
+            return path_title(catalog, .Edit, "Move", path, title)
+        }
+        "search" => return search_title(catalog, args, title, place)
+        "fetch" => {
+            let url = call_string(args, "url")
+            return target_title(.Web, catalog.text("Fetch").to_owned(), if url.is_empty() { title } else { url }, false)
+        }
+        "switch_mode" => {
+            if title.is_empty() { return plain_title(.Tool, catalog.text("Switch mode").to_owned()) }
+            return plain_title(.Tool, catalog.text("Switch mode: {title}").to_owned().replace("{title}", title))
+        }
+        "execute" => {
+            let command = call_string(args, "command")
+            return plain_title(.Command, "${catalog.text("Run")}: ${if command.is_empty() { title } else { command }}")
+        }
+        _ => ()
+    }
+    if patch { return path_title(catalog, .Edit, "Edit", path, title) }
+    if (kind == "think" || kind == "other") && !title.is_empty() { return plain_title(sentence_mark(title), move title) }
+    plain_title(sentence_mark(name), name.clone())
+}
+
+priv fn generic_search(name: str) -> bool {
+    match std.text.lower(protocol.trim_js(name)) {
+        "websearch" | "web search" | "web_search" | "web-search" | "websearch:" | "web search:" | "web_search:" | "web-search:" => true
+        _ => false
+    }
+}
+
+/// Structured page actions already read as a label. Only a plain search gets
+/// the localized `Web search` lead.
+pub fn web_title(catalog: Catalog, payload: std.json.Cursor) -> CallTitle {
+    let label = catalog.text("Web search").to_owned()
+    let name = call_string(payload, "name")
+    let query = protocol.trim_js(call_string(payload, "query"))
+    if generic_search(query) { query = "" }
+    let action = call_string(payload, "action")
+    let url = call_string(payload, "url")
+    let pattern = call_string(payload, "pattern")
+    if (action == "open_page" || (action == "find_in_page" && pattern.is_empty())) && !url.is_empty() {
+        return target_title(.Web, catalog.text("Open page").to_owned(), url, false)
+    }
+    if action == "find_in_page" && !pattern.is_empty() {
+        if url.is_empty() { return plain_title(.Web, "${catalog.text("Find in page")}: \"$pattern\"") }
+        return plain_title(.Web, catalog.text("Find \"{pattern}\" in {url}").to_owned()
+            .replace("{pattern}", pattern).replace("{url}", url))
+    }
+    if action.is_empty() || action == "search" {
+        let joined = ""
+        let count = 0u64
+        if (payload.opt_field("queries") ?? .None) is .Some(list) && (list.kind() ?? .Null) is .Array {
+            let rows = list
+            while (rows.next_elem() ?? .None) is .Some(row) {
+                let entry = row.as_str() ?? ""
+                if entry.is_empty() { continue }
+                if count > 0 { joined.push(" · ") }
+                joined.push(entry)
+                count += 1
+            }
+        }
+        if count > 1 { return target_title(.Web, label, joined, false) }
+    }
+    if !query.is_empty() && generic_search(name) { return target_title(.Web, label, query, false) }
+    if !query.is_empty() { return plain_title(.Web, move query) }
+    plain_title(.Web, if name.is_empty() || generic_search(name) { move label } else { move name })
+}
+
+/// Results reported by the provider, or counted from its content blocks.
+pub fn web_results(payload: std.json.Cursor) -> Option<u64> {
+    if (payload.opt_u64("resultCount") ?? .None) is .Some(count) { return .Some(count) }
+    let .Some(result) = (payload.opt_field("result") ?? .None) else { return .None }
+    let .Some(list) = (result.opt_field("contents") ?? .None) else { return .None }
+    if !((list.kind() ?? .Null) is .Array) { return .None }
+    let rows = list
+    let count = 0u64
+    while (rows.next_elem() ?? .None).is_some() { count += 1 }
+    .Some(count)
+}
+
+/// A file change without a path falls back to the name its agent gave it.
+pub fn change_title(catalog: Catalog, payload: std.json.Cursor) -> CallTitle {
+    let verb = match call_string(payload, "changeKind") { "create" => "Create", "delete" => "Delete", _ => "Edit" }
+    let label = catalog.text(verb).to_owned()
+    let path = call_string(payload, "path")
+    if !path.is_empty() { return target_title(.File, label, path, true) }
+    let name = call_first(payload, ["title", "name"])
+    if name.is_empty() || std.text.lower(name) == std.text.lower(verb) {
+        return plain_title(.File, catalog.text("$verb file").to_owned())
+    }
+    plain_title(.File, "$label: $name")
+}

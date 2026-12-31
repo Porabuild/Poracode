@@ -1,0 +1,344 @@
+namespace state
+
+priv fn rgt_status(behind: i64) -> str {
+    "{\"isRepo\":true,\"branch\":\"main\",\"tracking\":\"origin/main\",\"hasRemote\":true,\"remoteInfo\":null,\"ahead\":0,\"behind\":$behind,\"staged\":[],\"unstaged\":[],\"totalInsertions\":0,\"totalDeletions\":0}"
+}
+
+priv fn rgt_git_state(host: str, behind: i64, revision: u64) -> str {
+    "{\"revision\":$revision,\"projects\":{\"p1\":{\"ref\":{\"hostId\":${std.json.encode(host)},\"projectId\":\"p1\"},\"status\":${rgt_status(behind)},\"refreshedAt\":\"now\"}},\"targets\":{},\"pullRequests\":{},\"pullRequestKeyByBranch\":{},\"projectPullRequestLists\":{}}"
+}
+
+priv fn rgt_project() -> str {
+    "{\"id\":\"p1\",\"name\":\"Remote App\",\"location\":{\"kind\":\"posix\",\"path\":\"/r/app\"},\"createdAt\":\"2026-01-01T00:00:00.000Z\"}"
+}
+
+priv fn rgt_thread() -> str {
+    "{\"id\":\"rt-1\",\"projectId\":\"p1\",\"title\":\"Remote thread\",\"agentKind\":\"sample\",\"config\":{\"model\":\"default\"},\"status\":\"idle\",\"attention\":\"none\",\"presentationMode\":\"gui\",\"archived\":false,\"canResumeWithConfig\":true,\"done\":false,\"starred\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}"
+}
+
+priv fn rgt_summary(behind: i64) -> str {
+    "{\"isRepo\":true,\"branch\":\"main\",\"totalInsertions\":0,\"totalDeletions\":0,\"ahead\":0,\"behind\":$behind,\"pr\":null}"
+}
+
+priv fn rgt_snapshot(seq: u64, epoch: str, threads: str, summaries: bool, summary_behind: i64, git: str) -> str {
+    let out = "{\"snapshotSeq\":$seq"
+    if !epoch.is_empty() { out.push(",\"snapshotEpoch\":${std.json.encode(epoch)}") }
+    out.push(",\"projects\":[${rgt_project()}],\"threads\":[$threads],\"runtimeSummariesByThread\":{}")
+    if summaries { out.push(",\"gitSummariesByThread\":{\"rt-1\":${rgt_summary(summary_behind)}}") }
+    if !git.is_empty() { out.push(",\"gitState\":$git") }
+    out.push(",\"updatedAt\":\"now\"}")
+    move out
+}
+
+priv fn rgt_connection(host: str, nonce: str) -> Connection
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    let rules = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(rules) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = host.clone()
+    c.grant.access = "token-a"
+    c.scopes = protocol.ALL_SCOPES
+    c.endpoint = "https://host.example.test"
+    c.nonce = nonce.clone()
+    move c
+}
+
+priv fn rgt_project_key(host: str) -> str {
+    "remote:$host:project:p1"
+}
+
+priv fn rgt_cache_status(behind: i64) -> GitCacheStatus {
+    GitCacheStatus {
+        status: protocol.GitStatus {
+            repo: true, full: true, branch: "main", tracking: "origin/main",
+            has_remote: true, ahead: 0, behind, additions: 0, deletions: 0
+        }
+    }
+}
+
+priv fn rgt_behind(store: GitCacheStore, key: str) -> i64 {
+    if store.state.statuses.get_view(key) is .Some(status) { return status.status.behind }
+    -999i64
+}
+
+priv fn rgt_fetch(mut r: RemoteGitReconcile, mut c: Connection, mut store: GitCacheStore, body: str) -> bool {
+    if !remote_git_reconcile_refresh(mut r, mut c) { return false }
+    let .Some(request) = c.take() else { return false }
+    if !c.accept(request, 200, body, "") { return false }
+    remote_git_reconcile_poll(mut r, mut c, mut store)
+}
+
+test "remote git reconcile accepts a lower gitState revision after a host restart changes snapshotEpoch" {
+    let c = provide { std.sys.Host } { rgt_connection("d1", "client-a")? }
+    let r = RemoteGitReconcile {}
+    let store = git_cache_store_new()
+    let key = rgt_project_key("d1")
+    assert remote_git_reconcile_refresh(mut r, mut c)
+    let .Some(first_req) = c.take() else { assert false; return }
+    assert first_req.operation == "shell-snapshot" && first_req.method == "GET" &&
+        first_req.path == "/api/snapshot" && first_req.bearer == "token-a"
+    assert c.accept(first_req, 200, rgt_snapshot(5, "epoch-1", "", false, 0,
+        rgt_git_state("d1", 4, 10)), "")
+    assert remote_git_reconcile_poll(mut r, mut c, mut store)
+    assert !r.failed && !r.pending && r.snapshot_epoch == "epoch-1" && r.snapshot_seq == 5
+    assert r.model.host_available && r.model.snapshot.revision == 10 && r.model.snapshot.epoch == "epoch-1"
+    assert rgt_behind(store, key) == 4 && c.receipts_idle()
+    assert remote_git_reconcile_refresh(mut r, mut c)
+    let .Some(second_req) = c.take() else { assert false; return }
+    assert c.accept(second_req, 200, rgt_snapshot(1, "epoch-2", "", false, 0,
+        rgt_git_state("d1", 1, 2)), "")
+    assert remote_git_reconcile_poll(mut r, mut c, mut store)
+    assert r.snapshot_epoch == "epoch-2" && r.model.snapshot.revision == 2 &&
+        r.model.snapshot.epoch == "epoch-2" && rgt_behind(store, key) == 1 && c.receipts_idle()
+    // An old-epoch snapshot arriving after the new epoch must not overwrite.
+    assert !remote_git_reconcile_apply_page(mut r, mut store,
+        rgt_snapshot(6, "epoch-1", "", false, 0, rgt_git_state("d1", 9, 99)))
+    assert rgt_behind(store, key) == 1 && r.model.snapshot.revision == 2 &&
+        r.model.snapshot.epoch == "epoch-2"
+    // Old-epoch live patches are fenced before touching source or cache state.
+    let old_patch = "{\"type\":\"remote-git-state\",\"patch\":{\"revision\":100,\"projects\":{\"p1\":{\"ref\":{\"hostId\":\"d1\",\"projectId\":\"p1\"},\"status\":${rgt_status(9)},\"refreshedAt\":\"old\"}}}}"
+    assert !remote_git_reconcile_apply_event(mut r, mut store, "epoch-1", std.json.Cursor.new(old_patch))
+    assert r.source_git.revision == 2 && r.model.snapshot.revision == 2 && rgt_behind(store, key) == 1
+    // A snapshot missing its epoch identity cannot install a lower revision.
+    let _ = remote_git_reconcile_apply_page(mut r, mut store,
+        rgt_snapshot(7, "", "", false, 0, rgt_git_state("d1", 6, 1)))
+    assert r.model.snapshot.revision == 2 && r.model.snapshot.epoch == "epoch-2" &&
+        rgt_behind(store, key) == 1
+}
+
+test "remote git reconcile reconciles cached Git counts from the authoritative shell snapshot" {
+    let c = provide { std.sys.Host } { rgt_connection("d1", "client-a")? }
+    let r = RemoteGitReconcile {}
+    let store = git_cache_store_new()
+    let key = rgt_project_key("d1")
+    let _ = git_cache_store_set_status(mut store, key, rgt_cache_status(6))
+    assert remote_git_reconcile_refresh(mut r, mut c)
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "shell-snapshot" && request.method == "GET" &&
+        request.path == "/api/snapshot" && request.bearer == "token-a"
+    assert c.accept(request, 200, rgt_snapshot(1, "", rgt_thread(), true, 0, ""), "")
+    assert remote_git_reconcile_poll(mut r, mut c, mut store)
+    assert !r.failed && rgt_behind(store, key) == 0 && r.members.contains("rt-1") &&
+        r.summaries.applied.contains("rt-1") && c.receipts_idle()
+}
+
+test "remote git reconcile reconciles a remote project row from the host Git state snapshot" {
+    let c = provide { std.sys.Host } { rgt_connection("d1", "client-a")? }
+    let r = RemoteGitReconcile {}
+    let store = git_cache_store_new()
+    let key = rgt_project_key("d1")
+    let _ = git_cache_store_set_status(mut store, key, rgt_cache_status(7))
+    assert rgt_fetch(mut r, mut c, mut store,
+        rgt_snapshot(1, "", "", false, 0, rgt_git_state("d1", 0, 1)))
+    assert !r.failed && rgt_behind(store, key) == 0 && r.model.snapshot.revision == 1 &&
+        c.receipts_idle()
+}
+
+test "remote git reconcile updates cached Git counts when the remote desktop publishes a pull result" {
+    let c = provide { std.sys.Host } { rgt_connection("d1", "client-a")? }
+    let r = RemoteGitReconcile {}
+    let store = git_cache_store_new()
+    let key = rgt_project_key("d1")
+    let _ = git_cache_store_set_status(mut store, key, rgt_cache_status(6))
+    assert rgt_fetch(mut r, mut c, mut store, rgt_snapshot(1, "", rgt_thread(), false, 0, ""))
+    assert rgt_behind(store, key) == 6 && r.members.contains("rt-1")
+    let event = "{\"type\":\"remote-git-summaries\",\"summaries\":{\"rt-1\":${rgt_summary(0)}}}"
+    assert remote_git_reconcile_apply_event(mut r, mut store, "", std.json.Cursor.new(event))
+    assert rgt_behind(store, key) == 0
+    // A newer direct status read survives a re-sent unchanged summary.
+    let _ = git_cache_store_set_status(mut store, key, rgt_cache_status(3))
+    assert remote_git_reconcile_apply_event(mut r, mut store, "", std.json.Cursor.new(event))
+    assert rgt_behind(store, key) == 3
+    let changed = "{\"type\":\"remote-git-summaries\",\"summaries\":{\"rt-1\":${rgt_summary(2)}}}"
+    assert remote_git_reconcile_apply_event(mut r, mut store, "", std.json.Cursor.new(changed))
+    assert rgt_behind(store, key) == 2
+}
+
+test "remote git reconcile updates a remote project row from a live host Git state patch" {
+    let c = provide { std.sys.Host } { rgt_connection("d1", "client-a")? }
+    let r = RemoteGitReconcile {}
+    let store = git_cache_store_new()
+    let key = rgt_project_key("d1")
+    assert rgt_fetch(mut r, mut c, mut store,
+        rgt_snapshot(1, "epoch-1", "", false, 0, rgt_git_state("d1", 7, 1)))
+    assert rgt_behind(store, key) == 7 && r.model.snapshot.revision == 1
+    let patch = "{\"type\":\"remote-git-state\",\"patch\":{\"revision\":2,\"projects\":{\"p1\":{\"ref\":{\"hostId\":\"d1\",\"projectId\":\"p1\"},\"status\":${rgt_status(0)},\"refreshedAt\":\"later\"}}}}"
+    assert remote_git_reconcile_apply_event(mut r, mut store, "epoch-1", std.json.Cursor.new(patch))
+    assert rgt_behind(store, key) == 0 && r.model.snapshot.revision == 2 && r.source_git.revision == 2
+    // Same-owner equal and lower revisions are ignored.
+    assert !remote_git_reconcile_apply_event(mut r, mut store, "epoch-1", std.json.Cursor.new(patch))
+    let stale = "{\"type\":\"remote-git-state\",\"patch\":{\"revision\":1,\"projects\":{\"p1\":{\"ref\":{\"hostId\":\"d1\",\"projectId\":\"p1\"},\"status\":${rgt_status(8)},\"refreshedAt\":\"stale\"}}}}"
+    assert !remote_git_reconcile_apply_event(mut r, mut store, "epoch-1", std.json.Cursor.new(stale))
+    assert rgt_behind(store, key) == 0 && r.model.snapshot.revision == 2 && r.source_git.revision == 2
+    // A malformed patch leaves the model and cache untouched.
+    let malformed = "{\"type\":\"remote-git-state\",\"patch\":{\"revision\":3,\"projects\":[]}}"
+    assert !remote_git_reconcile_apply_event(mut r, mut store, "epoch-1", std.json.Cursor.new(malformed))
+    assert rgt_behind(store, key) == 0 && r.model.snapshot.revision == 2 && r.source_git.revision == 2
+}
+
+test "remote git reconcile refresh uses scoped receipts and recovers after failures" {
+    let c = provide { std.sys.Host } { rgt_connection("d1", "client-a")? }
+    let r = RemoteGitReconcile {}
+    let store = git_cache_store_new()
+    let key = rgt_project_key("d1")
+    let _ = git_cache_store_set_status(mut store, key, rgt_cache_status(8))
+    c.scopes = protocol.scope_bit("session:operate")
+    assert !remote_git_reconcile_refresh(mut r, mut c)
+    assert r.failed && r.error == "scopes" && !r.pending && c.take().is_none() && c.receipts_idle()
+    c.scopes = protocol.ALL_SCOPES
+    assert remote_git_reconcile_refresh(mut r, mut c)
+    let first_token = r.token
+    assert r.pending && first_token != 0 && r.request_seq == 1
+    let .Some(first_req) = c.take() else { assert false; return }
+    // A second refresh releases the superseded receipt; its late reply is ignored.
+    assert remote_git_reconcile_refresh(mut r, mut c)
+    assert r.token != first_token && r.request_seq == 2
+    assert c.accept(first_req, 200,
+        rgt_snapshot(1, "epoch-1", "", false, 0, rgt_git_state("d1", 9, 1)), "")
+    assert !remote_git_reconcile_poll(mut r, mut c, mut store)
+    assert r.pending && rgt_behind(store, key) == 8
+    let .Some(second_req) = c.take() else { assert false; return }
+    assert c.accept(second_req, 200,
+        rgt_snapshot(1, "epoch-1", "", false, 0, rgt_git_state("d1", 0, 1)), "")
+    assert remote_git_reconcile_poll(mut r, mut c, mut store)
+    assert !r.failed && !r.pending && rgt_behind(store, key) == 0 && c.receipts_idle()
+    // Failed and malformed replies preserve prior state and can be retried.
+    assert remote_git_reconcile_refresh(mut r, mut c)
+    let .Some(fail_req) = c.take() else { assert false; return }
+    assert c.accept(fail_req, 403,
+        "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Denied\"}}", "")
+    assert !remote_git_reconcile_poll(mut r, mut c, mut store)
+    assert r.failed && r.error == "permission_denied" && c.receipts_idle() &&
+        rgt_behind(store, key) == 0
+    assert remote_git_reconcile_refresh(mut r, mut c)
+    let .Some(malformed_req) = c.take() else { assert false; return }
+    assert c.accept(malformed_req, 200, "{}", "")
+    assert !remote_git_reconcile_poll(mut r, mut c, mut store)
+    assert r.failed && r.error == "invalid-response" && c.receipts_idle() &&
+        rgt_behind(store, key) == 0
+    assert remote_git_reconcile_refresh(mut r, mut c)
+    assert !r.failed && r.error.is_empty()
+    let .Some(good_req) = c.take() else { assert false; return }
+    assert c.accept(good_req, 200,
+        rgt_snapshot(2, "epoch-1", "", false, 0, rgt_git_state("d1", 3, 2)), "")
+    assert remote_git_reconcile_poll(mut r, mut c, mut store)
+    assert !r.failed && rgt_behind(store, key) == 3 && c.receipts_idle()
+    // Permission loss releases a held read and the discarded reply cannot apply.
+    assert remote_git_reconcile_refresh(mut r, mut c)
+    let .Some(held) = c.take() else { assert false; return }
+    c.scopes = protocol.scope_bit("session:operate")
+    assert !remote_git_reconcile_poll(mut r, mut c, mut store)
+    assert !r.pending && r.failed && r.error == "scopes"
+    assert c.accept(held, 200,
+        rgt_snapshot(3, "epoch-1", "", false, 0, rgt_git_state("d1", 6, 3)), "")
+    assert rgt_behind(store, key) == 3 && c.receipts_idle()
+    c.scopes = protocol.ALL_SCOPES
+    assert remote_git_reconcile_refresh(mut r, mut c)
+    assert !r.failed && r.error.is_empty()
+    let .Some(scope_req) = c.take() else { assert false; return }
+    assert c.accept(scope_req, 200,
+        rgt_snapshot(4, "epoch-1", "", false, 0, rgt_git_state("d1", 4, 4)), "")
+    assert remote_git_reconcile_poll(mut r, mut c, mut store)
+    assert !r.failed && rgt_behind(store, key) == 4 && c.receipts_idle()
+}
+
+test "remote git reconcile fences old epoch receipts and resets authority on a host change" {
+    let c = provide { std.sys.Host } { rgt_connection("d1", "client-a")? }
+    let r = RemoteGitReconcile {}
+    let store = git_cache_store_new()
+    let d1_key = rgt_project_key("d1")
+    assert rgt_fetch(mut r, mut c, mut store,
+        rgt_snapshot(5, "epoch-1", "", false, 0, rgt_git_state("d1", 4, 4)))
+    assert rgt_behind(store, d1_key) == 4 && r.model.snapshot.revision == 4
+    assert remote_git_reconcile_refresh(mut r, mut c)
+    let .Some(old_req) = c.take() else { assert false; return }
+    let old_token = r.token
+    c.epoch += 1
+    assert !remote_git_reconcile_poll(mut r, mut c, mut store)
+    assert !r.bound && !r.pending && old_token != 0 && r.model.snapshot.host_id.is_empty() &&
+        !r.model.host_available && r.host.is_empty()
+    assert !c.accept(old_req, 200,
+        rgt_snapshot(6, "epoch-1", "", false, 0, rgt_git_state("d1", 9, 9)), "")
+    assert rgt_behind(store, d1_key) == 4
+    // A different owner accepts a lower revision under the same epoch string.
+    let c2 = provide { std.sys.Host } { rgt_connection("d2", "client-b")? }
+    assert rgt_fetch(mut r, mut c2, mut store,
+        rgt_snapshot(1, "epoch-1", "", false, 0, rgt_git_state("d2", 1, 1)))
+    let d2_key = rgt_project_key("d2")
+    assert r.host == "d2" && r.model.snapshot.host_id == "d2" && r.model.snapshot.revision == 1 &&
+        rgt_behind(store, d2_key) == 1 && rgt_behind(store, d1_key) == 4 && c2.receipts_idle()
+}
+
+test "remote git reconcile prunes summary membership and forget clears replay guards" {
+    let c = provide { std.sys.Host } { rgt_connection("d1", "client-a")? }
+    let r = RemoteGitReconcile {}
+    let store = git_cache_store_new()
+    let key = rgt_project_key("d1")
+    assert rgt_fetch(mut r, mut c, mut store,
+        rgt_snapshot(1, "epoch-1", rgt_thread(), true, 5, ""))
+    assert rgt_behind(store, key) == 5 && r.summaries.applied.contains("rt-1")
+    let _ = git_cache_store_set_status(mut store, key, rgt_cache_status(7))
+    let event = "{\"type\":\"remote-git-summaries\",\"summaries\":{\"rt-1\":${rgt_summary(5)}}}"
+    assert remote_git_reconcile_apply_event(mut r, mut store, "epoch-1", std.json.Cursor.new(event))
+    assert rgt_behind(store, key) == 7
+    // Removing the thread from membership tears down its applied summary mark.
+    assert rgt_fetch(mut r, mut c, mut store, rgt_snapshot(2, "epoch-1", "", false, 0, ""))
+    assert !r.members.contains("rt-1") && !r.summaries.applied.contains("rt-1")
+    let _ = git_cache_store_set_status(mut store, key, rgt_cache_status(8))
+    assert rgt_fetch(mut r, mut c, mut store,
+        rgt_snapshot(3, "epoch-1", rgt_thread(), true, 5, ""))
+    assert rgt_behind(store, key) == 5 && r.summaries.applied.contains("rt-1")
+    // Forget releases a pending read and drops the model so revision 1 lands again.
+    assert remote_git_reconcile_refresh(mut r, mut c)
+    let .Some(pending) = c.take() else { assert false; return }
+    assert r.pending
+    remote_git_reconcile_forget(mut r, mut c)
+    assert !r.pending && r.bound && r.host == "d1" && !r.model.host_available &&
+        r.summaries.applied.is_empty() && r.members.is_empty() && r.snapshot_epoch.is_empty()
+    assert c.accept(pending, 200,
+        rgt_snapshot(9, "epoch-1", "", false, 0, rgt_git_state("d1", 9, 9)), "")
+    assert c.receipts_idle() && rgt_behind(store, key) == 5
+    assert rgt_fetch(mut r, mut c, mut store,
+        rgt_snapshot(1, "epoch-1", "", false, 0, rgt_git_state("d1", 2, 1)))
+    assert rgt_behind(store, key) == 2 && r.model.snapshot.revision == 1
+    // Dispose also releases pending work and unbinds the connection.
+    assert remote_git_reconcile_refresh(mut r, mut c)
+    let .Some(last) = c.take() else { assert false; return }
+    remote_git_reconcile_dispose(mut r, mut c)
+    assert !r.bound && r.host.is_empty() && !r.pending && !r.model.host_available
+    assert c.accept(last, 200, rgt_snapshot(2, "epoch-1", "", false, 0,
+        rgt_git_state("d1", 8, 2)), "")
+    assert c.receipts_idle() && rgt_behind(store, key) == 2
+}
+
+test "remote git reconcile carries host branch PR mappings through pages and patches" {
+    let c = provide { std.sys.Host } { rgt_connection("d1", "client-a")? }
+    let r = RemoteGitReconcile {}
+    let store = git_cache_store_new()
+    let git = "{\"revision\":1,\"projects\":{},\"targets\":{},\"pullRequests\":{},\"pullRequestKeyByBranch\":{\"branch-key\":\"pr-key\"},\"projectPullRequestLists\":{}}"
+    assert rgt_fetch(mut r, mut c, mut store, rgt_snapshot(1, "epoch-1", "", false, 0, git))
+    if r.model.snapshot.pull_request_key_by_branch.get_view("branch-key") is .Some(found) {
+        assert found.to_owned() == "pr-key"
+    } else { assert false }
+    let clear = "{\"type\":\"remote-git-state\",\"patch\":{\"revision\":2,\"pullRequestKeyByBranch\":{\"branch-key\":null}}}"
+    assert remote_git_reconcile_apply_event(mut r, mut store, "epoch-1", std.json.Cursor.new(clear))
+    assert !r.model.snapshot.pull_request_key_by_branch.contains("branch-key")
+    assert r.source_git.revision == 2
+}
+
+test "remote git reconcile refuses a malformed patch row without advancing source state" {
+    let c = provide { std.sys.Host } { rgt_connection("d1", "client-a")? }
+    let r = RemoteGitReconcile {}
+    let store = git_cache_store_new()
+    assert rgt_fetch(mut r, mut c, mut store,
+        rgt_snapshot(1, "epoch-1", "", false, 0, rgt_git_state("d1", 4, 1)))
+    let bad = "{\"type\":\"remote-git-state\",\"patch\":{\"revision\":2,\"projects\":{\"p2\":{\"ref\":{\"hostId\":\"\",\"projectId\":\"\"}}}}}"
+    assert !remote_git_reconcile_apply_event(mut r, mut store, "epoch-1", std.json.Cursor.new(bad))
+    assert r.source_git.revision == 1 && r.model.snapshot.revision == 1
+    let good = "{\"type\":\"remote-git-state\",\"patch\":{\"revision\":2,\"projects\":{\"p2\":{\"ref\":{\"hostId\":\"d1\",\"projectId\":\"p2\"}}}}}"
+    assert remote_git_reconcile_apply_event(mut r, mut store, "epoch-1", std.json.Cursor.new(good))
+    assert r.source_git.revision == 2 && r.model.snapshot.revision == 2 &&
+        r.model.snapshot.projects.contains("p2")
+}

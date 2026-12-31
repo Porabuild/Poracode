@@ -1,0 +1,301 @@
+/// Owner-scoped agent vision stream subscriptions plus the authenticated
+/// Connection adapters for watch/unwatch frames, pushed-frame validation and
+/// fallback thread reads. Timers are driven by explicit logical milliseconds;
+/// no OS clock, transport or UI service is created here.
+namespace state
+
+pub const VISION_STREAM_GRACE_MS: u64 = 10000
+pub const VISION_STREAM_POLL_MS: u64 = 1000
+pub const VISION_STREAM_STALL_MS: u64 = 3000
+
+/// One subscriber's shared-watch state. `updates` counts listener deliveries;
+/// `vision` is the latest delivered nullable frame (or null after a clear).
+pub struct VisionStreamSnapshot {
+    pub token: u64 = 0
+    pub owner: str = ""
+    pub thread_id: str = ""
+    pub watch_id: str = ""
+    pub vision: Option<protocol.Vision> = .None
+    pub updates: u64 = 0
+}
+
+priv struct VisionStreamSubscriber {
+    token: u64 = 0
+    owner: str = ""
+    thread_id: str = ""
+    watch_id: str = ""
+    vision: Option<protocol.Vision> = .None
+    updates: u64 = 0
+}
+
+priv struct VisionStreamWatch {
+    owner: str = ""
+    thread_id: str = ""
+    watch_id: str = ""
+    subscribers: Vec<u64> = []
+    started: bool = false
+}
+
+priv struct VisionStreamOwner {
+    owner: str = ""
+    attached: bool = false
+    source: Option<CatalogAuthority> = .None
+    socket: u64 = 0
+    loss_deadline_ms: Option<u64> = .None
+}
+
+/// The owner key is empty for the managed host and nonempty for a paired host,
+/// so a paired server whose key is literally `"undefined"` stays distinct.
+pub struct VisionStreamHub {
+    priv watches: Vec<VisionStreamWatch> = []
+    priv subscribers: Vec<VisionStreamSubscriber> = []
+    priv owners: Vec<VisionStreamOwner> = []
+    priv next_watch: u64 = 0
+    priv next_subscriber: u64 = 0
+}
+
+pub fn VisionStreamHub.new() -> VisionStreamHub { VisionStreamHub {} }
+
+priv fn vsh_owner_index(h: VisionStreamHub, owner: str) -> Option<u64> {
+    for i in 0..h.owners.len() {
+        if h.owners[i].owner == owner { return .Some(i) }
+    }
+    .None
+}
+
+priv fn vsh_ensure_owner(mut h: VisionStreamHub, owner: str) -> u64 {
+    if vsh_owner_index(h, owner) is .Some(index) { return index }
+    h.owners.push(VisionStreamOwner { owner: owner.clone() })
+    h.owners.len() - 1
+}
+
+priv fn vsh_watch_index(h: VisionStreamHub, owner: str, thread_id: str) -> Option<u64> {
+    for i in 0..h.watches.len() {
+        if h.watches[i].owner == owner && h.watches[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn vsh_subscriber_index(h: VisionStreamHub, token: u64) -> Option<u64> {
+    for i in 0..h.subscribers.len() {
+        if h.subscribers[i].token == token { return .Some(i) }
+    }
+    .None
+}
+
+pub fn vision_stream_has_sender(h: VisionStreamHub, owner: str) -> bool {
+    let .Some(index) = vsh_owner_index(h, owner) else { return false }
+    h.owners[index].attached
+}
+
+/// Whether any live shared watch or subscriber still belongs to `owner`.
+/// Controllers use this before an explicit old-owner detach on an owner switch.
+pub fn vision_stream_owner_used(h: VisionStreamHub, owner: str) -> bool {
+    for i in 0..h.watches.len() { if h.watches[i].owner == owner { return true } }
+    for i in 0..h.subscribers.len() { if h.subscribers[i].owner == owner { return true } }
+    false
+}
+
+priv fn vsh_can_stream(c:Connection) -> bool {
+    c.phase==.Live && c.socket!=0 && !c.socket_gated && c.contract.is_some() && !c.grant.access.is_empty() &&
+        c.permits("thread-agent-vision") && (c.scopes & protocol.scope_bit("session:read"))!=0
+}
+
+// A desktop label is not sufficient authority. Pairings, reconnect epochs
+// and the socket serial can all differ for two otherwise identical watches.
+priv fn vsh_is_sender(h:VisionStreamHub,owner:str,c:Connection) -> bool {
+    let .Some(index)=vsh_owner_index(h,owner) else {return false}
+    let slot=h.owners[index]
+    let .Some(origin)=slot.source else {return false}
+    slot.attached && slot.socket==c.socket && CatalogAuthority.matches(origin,c) && vsh_can_stream(c)
+}
+
+/// A reconnect reuses watches only on the same host and client. A new
+/// pairing must explicitly subscribe its own views, even at the same key.
+pub fn vision_stream_attach(mut h:VisionStreamHub, owner:str, mut c:Connection) {
+    if vsh_is_sender(h,owner,c) {return}
+    let index=vsh_ensure_owner(mut h,owner)
+    if h.owners[index].source is .Some(prior) &&
+        (prior.host!=c.host_id || prior.client!=c.nonce || prior.endpoint!=c.endpoint) {
+        h.watches.retain {watch=>watch.owner!=owner}
+        h.subscribers.retain {sub=>sub.owner!=owner}
+    }
+    h.owners[index].source=.Some(CatalogAuthority.capture(c))
+    h.owners[index].socket=c.socket
+    h.owners[index].attached=vsh_can_stream(c)
+    if !h.owners[index].attached {return}
+    h.owners[index].loss_deadline_ms=.None
+    for i in 0..h.watches.len() {
+        if h.watches[i].owner!=owner {continue}
+        h.watches[i].started=c.vision_stream_watch(h.watches[i].thread_id,h.watches[i].watch_id)
+    }
+}
+
+/// Mark a host owner's socket lost. Repeated failed reconnects keep the first
+/// deadline instead of extending the grace window; nothing is cleared until
+/// `vision_stream_advance` reaches that deadline.
+pub fn vision_stream_detach(mut h: VisionStreamHub, owner: str, now_ms: u64) {
+    let .Some(index) = vsh_owner_index(h, owner) else { return }
+    if !h.owners[index].attached { return }
+    h.owners[index].attached = false
+    for watch in mut h.watches { if watch.owner==owner {watch.started=false} }
+    h.owners[index].loss_deadline_ms = .Some(now_ms + VISION_STREAM_GRACE_MS)
+}
+
+/// Fire one expired loss timer per owner. Every subscriber of that owner gets
+/// one null delivery, including watches created during the grace window.
+pub fn vision_stream_advance(mut h: VisionStreamHub, now_ms: u64) {
+    for oi in 0..h.owners.len() {
+        let .Some(deadline) = h.owners[oi].loss_deadline_ms else { continue }
+        if now_ms < deadline { continue }
+        let owner = h.owners[oi].owner.clone()
+        h.owners[oi].loss_deadline_ms = .None
+        for si in 0..h.subscribers.len() {
+            if h.subscribers[si].owner != owner { continue }
+            h.subscribers[si].vision = .None
+            h.subscribers[si].updates += 1
+        }
+    }
+}
+
+/// Subscribe one listener view to a shared per-owner thread watch. Only the
+/// first subscriber starts the watch; later subscribers share the watch id and
+/// do not send another frame. A sender loss does not drop the watch.
+pub fn vision_stream_subscribe(mut h: VisionStreamHub, owner: str, thread_id: str,
+    mut c: Connection) -> u64 {
+    h.next_subscriber += 1
+    let token = h.next_subscriber
+    let existing = vsh_watch_index(h, owner, thread_id)
+    let wi = if existing is .Some(index) {
+        index
+    } else {
+        h.next_watch += 1
+        let number = h.next_watch
+        let watch_id = "vision-${number}"
+        h.watches.push(VisionStreamWatch {
+            owner: owner.clone(), thread_id: thread_id.clone(), watch_id: watch_id.clone()
+        })
+        let created = h.watches.len() - 1
+        if vsh_is_sender(h, owner, c) {
+            h.watches[created].started=c.vision_stream_watch(thread_id, watch_id)
+        }
+        created
+    }
+    let watch_id = h.watches[wi].watch_id.clone()
+    h.watches[wi].subscribers.push(token)
+    h.subscribers.push(VisionStreamSubscriber {
+        token, owner: owner.clone(), thread_id: thread_id.clone(), watch_id: watch_id
+    })
+    token
+}
+
+/// Stop one subscription by its exact token. Stale tokens are inert and never
+/// affect a replacement watch; only the last subscriber sends an unwatch and
+/// removes the shared watch.
+pub fn vision_stream_unsubscribe(mut h: VisionStreamHub, token: u64, mut c: Connection) -> bool {
+    let .Some(si) = vsh_subscriber_index(h, token) else { return false }
+    let sub = h.subscribers[si].clone()
+    let _ = h.subscribers.try_remove(si)
+    let .Some(wi) = vsh_watch_index(h, sub.owner, sub.thread_id) else { return true }
+    h.watches[wi].subscribers.retain { id => id != token }
+    if h.watches[wi].subscribers.is_empty() {
+        let watch_id = h.watches[wi].watch_id.clone()
+        let owner = h.watches[wi].owner.clone()
+        let started=h.watches[wi].started
+        let _ = h.watches.try_remove(wi)
+        if started && vsh_is_sender(h,owner,c) {
+            let _ = c.vision_stream_unwatch(watch_id)
+        }
+    }
+    true
+}
+
+pub fn vision_stream_snapshot(h: VisionStreamHub, token: u64) -> Option<VisionStreamSnapshot> {
+    let .Some(index) = vsh_subscriber_index(h, token) else { return .None }
+    let row = h.subscribers[index]
+    .Some(VisionStreamSnapshot {
+        token: row.token, owner: row.owner.clone(), thread_id: row.thread_id.clone(),
+        watch_id: row.watch_id.clone(), vision: row.vision.clone(), updates: row.updates
+    })
+}
+
+/// Validate one pushed server frame through the live Connection contract and
+/// deliver it to every subscriber of the matching owner and watch id. Invalid
+/// input returns false. A valid frame for another owner or retired
+/// socket is consumed without touching any subscriber.
+pub fn vision_stream_receive(mut h: VisionStreamHub, owner: str, mut c: Connection, raw: str) -> bool {
+    let parsed = c.vision_stream_receive_frame(raw)
+    let .Some(frame) = parsed else { return false }
+    if !vsh_is_sender(h,owner,c) {return true}
+    for wi in 0..h.watches.len() {
+        if !h.watches[wi].started || h.watches[wi].owner != owner || h.watches[wi].watch_id != frame.watch_id { continue }
+        let tokens = h.watches[wi].subscribers.clone()
+        for i in 0..h.subscribers.len() {
+            if !tokens.contains(h.subscribers[i].token) { continue }
+            h.subscribers[i].vision = frame.vision.clone()
+            h.subscribers[i].updates += 1
+        }
+    }
+    true
+}
+
+/// Queue a canonical agent-vision-watch frame through the authenticated
+/// Connection socket. Authority is fail-closed: live phase, live socket,
+/// installed contract, retained bearer and session read route scope are all
+/// required before the bounded schema validates the frame.
+pub fn Connection.vision_stream_watch(mut s: Connection, thread_id: str, watch_id: str) -> bool {
+    if !vsh_can_stream(s) { return false }
+    let .Some(graph) = s.contract else { return false }
+    let message: Option<str> = try graph.vision_stream_watch(thread_id, watch_id)
+    let .Some(frame) = message else { return false }
+    (try s.send_frame(move frame)).is_ok()
+}
+
+/// Queue a canonical agent-vision-unwatch frame with the same fail-closed
+/// authority checks as the watch frame.
+pub fn Connection.vision_stream_unwatch(mut s: Connection, watch_id: str) -> bool {
+    if !vsh_can_stream(s) { return false }
+    let .Some(graph) = s.contract else { return false }
+    let message: Option<str> = try graph.vision_stream_unwatch(watch_id)
+    let .Some(frame) = message else { return false }
+    (try s.send_frame(move frame)).is_ok()
+}
+
+/// Validate one received pushed frame against the installed contract. This is
+/// the adapter the future socket receive hook calls for `agent-vision-frame`;
+/// malformed input or missing session authority returns none.
+pub fn Connection.vision_stream_receive_frame(mut s: Connection, raw: str) -> Option<protocol.VisionFrame> {
+    if !vsh_can_stream(s) { return .None }
+    let .Some(graph) = s.contract else { return .None }
+    let parsed: Option<protocol.VisionFrame> = try graph.vision_stream_frame(raw)
+    parsed
+}
+
+/// Issue the scoped fallback thread vision read on the live Connection. Path
+/// parameters and preview query pass through the canonical route schemas and
+/// `request_json` owns the receipt, expiry and response projection.
+pub fn Connection.request_vision_stream_read(mut s: Connection, host_id: str, preview: bool) -> Option<u64> {
+    if host_id.is_empty() || !vsh_can_stream(s) {return .None}
+    let .Some(graph) = s.contract else { return .None }
+    let path: Option<str> = try graph.vision_stream_read_path(host_id, preview)
+    let .Some(path) = path else { return .None }
+    let token: Option<u64> = try s.request_json("thread-agent-vision", Command { path: move path })
+    token
+}
+
+fn VisionStreamHub.deadline(h:VisionStreamHub) -> u64 {
+    let next=0u64
+    for host in h.owners {
+        if host.loss_deadline_ms is .Some(due) && (next==0 || due<next) {next=due}
+    }
+    next
+}
+
+fn VisionStreamHub.needed(h:VisionStreamHub) -> bool {!h.watches.is_empty()}
+
+fn VisionStreamHub.listening(h:VisionStreamHub,token:u64) -> bool {
+    let .Some(index)=vsh_subscriber_index(h,token) else {return false}
+    let sub=h.subscribers[index]
+    let .Some(wi)=vsh_watch_index(h,sub.owner,sub.thread_id) else {return false}
+    h.watches[wi].started && vision_stream_has_sender(h,sub.owner)
+}

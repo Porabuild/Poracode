@@ -1,0 +1,32 @@
+/// Pure tooltip gating for option rows: a tooltip opens only when it adds
+/// something, meaning the option has a description or its label overflows.
+namespace state
+
+/// Hover delay used by option tooltips.
+pub const REQUEST_QUESTIONS_TOOLTIP_DELAY_MS: u64 = 400
+
+/// Open/overflow state matching useOverflowTooltip.
+@derive(Copy, Eq)
+pub struct RequestQuestionsTooltip {
+    pub is_open: bool = false
+    pub label_overflows: bool = false
+}
+
+/// One open-change request with the label measurements.
+@derive(Copy, Eq)
+pub struct RequestQuestionsTooltipRequest {
+    pub has_description: bool = false
+    pub scroll_width: u64 = 0
+    pub client_width: u64 = 0
+    pub requested_open: bool = false
+}
+
+/// Apply one open-change request after measuring the label's scroll and client
+/// widths, matching useOverflowTooltip's open and overflow state.
+pub fn request_questions_tooltip_update(request: RequestQuestionsTooltipRequest) -> RequestQuestionsTooltip {
+    let overflows = request.scroll_width > request.client_width
+    RequestQuestionsTooltip {
+        is_open: request.requested_open && (request.has_description || overflows),
+        label_overflows: overflows,
+    }
+}

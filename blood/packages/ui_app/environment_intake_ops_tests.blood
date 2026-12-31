@@ -1,0 +1,139 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn env_intake_idle_tick(mut m: Model) {
+    m.update_host_remote_ops()
+}
+
+test "environment and intake ops idle reconcile allocates zero heap bytes" {
+    let m = new(.Desktop, true)
+    let before = std.perf.heap_allocs()
+    env_intake_idle_tick(mut m)
+    assert std.perf.heap_allocs() == before
+}
+
+test "environment_scope_ops dispatches all 17 environment HTTP routes with scope and id validation" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.phase = .Live
+    m.connection.host_id = "host-env-1"
+    m.connection.endpoint = "https://env.example.test"
+    m.connection.nonce = "nonce-env-1"
+    m.connection.scopes = protocol.ALL_SCOPES
+    while m.connection.take() is .Some(_) {}
+
+    // Reject invalid environment ids with path traversal before queueing any HTTP call.
+    assert m.env_get("../escape").is_none()
+    assert m.env_disconnect("bad/id").is_none()
+    assert m.connection.take().is_none()
+
+    // Managed parent environment list/connect/update/delete/pairing via EnvironmentScopeManagement.
+    let parent = protocol.environment_scope_managed_ref("host-env-1")
+    let _ = m.env_refresh(parent)
+    let _ = m.env_connect(parent, "env-1")
+    let _ = m.env_update(parent, "env-1", r#"{"name":"Renamed"}"#)
+    let _ = m.env_delete(parent, "env-1")
+    let _ = m.env_pair_device(parent, "env-1")
+    while m.connection.take() is .Some(req) {
+        let _ = m.connection.accept(req, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+    }
+
+    // Direct typed route calls for all remaining environment HTTP operations.
+    assert m.env_create(r#"{"label":"Linux box","target":"dev@box.example.test"}"#).is_some()
+    let .Some(r_create) = m.connection.take() else { assert false; return }
+    assert r_create.operation == "environment-create"
+    let _ = m.connection.accept(r_create, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+
+    assert m.env_get("env-1").is_some()
+    let .Some(r_get) = m.connection.take() else { assert false; return }
+    assert r_get.operation == "environment-get" && r_get.path == "/api/environments/env-1"
+    let _ = m.connection.accept(r_get, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+
+    assert m.env_disconnect("env-1").is_some()
+    let .Some(r_disc) = m.connection.take() else { assert false; return }
+    assert r_disc.operation == "environment-disconnect" && r_disc.path.contains("/disconnect")
+    let _ = m.connection.accept(r_disc, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+
+    assert m.env_adopt_legacy("env-1", r#"{"expectedRevision":1,"legacyConnectionId":"11111111-1111-4111-8111-111111111111"}"#).is_some()
+    let .Some(r_adopt) = m.connection.take() else { assert false; return }
+    assert r_adopt.operation == "environment-adopt-legacy"
+    let _ = m.connection.accept(r_adopt, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+
+    assert m.env_trust_probe("env-1").is_some()
+    let .Some(r_tp) = m.connection.take() else { assert false; return }
+    assert r_tp.operation == "environment-trust-probe"
+    let _ = m.connection.accept(r_tp, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+
+    assert m.env_trust_accept("env-1", r#"{"expectedRevision":1,"fingerprint":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#).is_some()
+    let .Some(r_ta) = m.connection.take() else { assert false; return }
+    assert r_ta.operation == "environment-trust-accept"
+    let _ = m.connection.accept(r_ta, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+
+    assert m.env_upgrade("env-1", r#"{"expectedRevision":1}"#).is_some()
+    let .Some(r_up) = m.connection.take() else { assert false; return }
+    assert r_up.operation == "environment-upgrade"
+    let _ = m.connection.accept(r_up, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+
+    assert m.env_websocket_ticket("env-1").is_some()
+    let .Some(r_ws) = m.connection.take() else { assert false; return }
+    assert r_ws.operation == "environment-websocket-ticket"
+    let _ = m.connection.accept(r_ws, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+
+    assert m.env_media_ticket("env-1", r#"{"childTicket":"pc_media_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#).is_some()
+    let .Some(r_mt) = m.connection.take() else { assert false; return }
+    assert r_mt.operation == "environment-media-ticket"
+    let _ = m.connection.accept(r_mt, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+
+    assert m.env_media_renew("env-1", r#"{"ticket":"pc_media_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#).is_some()
+    let .Some(r_mr) = m.connection.take() else { assert false; return }
+    assert r_mr.operation == "environment-media-renew"
+    let _ = m.connection.accept(r_mr, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+
+    assert m.env_media_release_http("env-1", r#"{"ticket":"pc_media_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#).is_some()
+    let .Some(r_mrel) = m.connection.take() else { assert false; return }
+    assert r_mrel.operation == "environment-media-release"
+    let _ = m.connection.accept(r_mrel, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+
+    // Public (non-bearer) legacy probe route verified last so it does not disturb bearer jobs.
+    assert m.env_probe_legacy().is_some()
+    let .Some(r_leg) = m.connection.take() else { assert false; return }
+    assert r_leg.operation == "environment-legacy"
+
+    // Persisted v1 -> v2 server document migration and media/image custody hooks.
+    let migrated = env_migrate_servers_document(r#"{"servers":[{"desktopId":"d-1","endpoint":"https://x.test"}]}"#, 1u64)
+    assert migrated is .Some(doc) && doc.changed && doc.document.contains("connectionId")
+    assert !m.env_media_open_custody(999u64, state.EnvironmentScopeMediaOpen {})
+    m.env_rebind_images("conn-1", 1u64)
+
+    m.reset_host_remote_ops()
+}
+
+test "intake_barrier_ops wires loopback intake, revision barrier, receipt wait, and settings catalog discovery" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.phase = .Live
+    m.connection.scopes = protocol.ALL_SCOPES
+    while m.connection.take() is .Some(_) {}
+
+    // Loopback intake drain, batching, interests, decode-leg recovery.
+    assert m.intake_subscribe_interest()
+    m.intake_begin_batch(1u64, 1u64)
+    let pending = m.intake_push_frame(r#"{"type":"ping"}"#, 1000u64)
+    assert pending == 1u64
+
+    // Revision barrier scheduling and thread discard.
+    let adv = m.revision_barrier_schedule(1000u64)
+    assert !adv.has_more
+    assert m.revision_barrier_discard("thread-1") == 0u64
+
+    // Submission receipt wait lifecycle (begin -> subscribe/read effects -> cancel).
+    let effects = m.receipt_wait_start("sub-1", false, 1000u64)
+    assert !effects.is_empty()
+    assert m.receipt_wait_cancel_active()
+
+    // Discovery catalog coverage and all remaining settings catalog sections.
+    assert discovery_catalog_complete()
+    for section in ["about", "acpRegistry", "agents", "agentsGeneral", "dev", "memory", "privacy"] {
+        assert discovery_settings_section_known(section)
+    }
+
+    m.reset_host_remote_ops()
+}

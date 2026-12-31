@@ -1,0 +1,164 @@
+namespace protocol
+
+pub fn mcp_reserved_name(name: str) -> bool {
+    let text = std.text.lower(trim_js(name))
+    text == "browser" || text == "crossagents" || text == "chrome" ||
+        text == "computer_use" || text == "poracode"
+}
+
+pub fn mcp_name_pattern(name: str) -> bool {
+    if name.is_empty() || name.len() > 512 { return false }
+    let first = name.byte(0)
+    if !((first >= 48 && first <= 57) || (first >= 65 && first <= 90) || (first >= 97 && first <= 122)) {
+        return false
+    }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 95 || b == 46 || b == 45) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn mcp_valid_name(name: str) -> bool {
+    mcp_name_pattern(name) && !mcp_reserved_name(name)
+}
+
+priv fn mcp_lower_owned(value: str) -> str {
+    let out = ""
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let c: u32 = if b >= 65 && b <= 90 { b.to_u32() + 32u32 } else { b.to_u32() }
+        std.text.push_scalar(mut out, c)
+    }
+    move out
+}
+
+priv fn mcp_url_info(value: str) -> Option<McpUrl> {
+    let trimmed = trim_js(value)
+    if trimmed.is_empty() || trimmed.len() > 16384 { return .None }
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b <= 32 || b == 127 || b==92 || b==34 || b==60 || b==62 { return .None }
+    }
+    if trimmed.contains("#") { return .None }
+    let lower = std.text.ascii_lower_str(trimmed)
+    let start = if lower.starts_with("https://") { 8u64 }
+        else if lower.starts_with("http://") { 7u64 } else { return .None }
+    let scheme = if start == 8 { "https" } else { "http" }
+    let rest = trimmed[start..trimmed.len()]
+    if rest.is_empty() { return .None }
+    let path_at = std.num.min(rest.find("/") ?? rest.len(), rest.find("?") ?? rest.len())
+    let authority = rest[0..path_at]
+    if authority.is_empty() || authority.contains("@") || authority.contains("%") { return .None }
+    let host = ""
+    if authority.starts_with("[") {
+        let close = authority.find("]") ?? 0u64
+        if close <= 1 { return .None }
+        let after = authority[close + 1..authority.len()]
+        if !after.is_empty() {
+            if !after.starts_with(":") || after.len() <= 1 { return .None }
+            if !mcp_port_valid(after[1..after.len()]) {return .None}
+        }
+        host = mcp_lower_owned(authority[0..close + 1])
+    } else {
+        let colon = authority.find(":") catch { std.NotFound { .. } => authority.len() }
+        if colon < authority.len() {
+            if colon == 0 { return .None }
+            let port = authority[colon + 1..authority.len()]
+            if !mcp_port_valid(port) {return .None}
+            host = mcp_lower_owned(authority[0..colon])
+        } else { host = mcp_lower_owned(authority) }
+    }
+    if host.is_empty() { return .None }
+    .Some(McpUrl { scheme: scheme.clone(), host: move host })
+}
+
+priv fn mcp_port_valid(port:str)->bool {
+    if port.is_empty() || port.len()>5 {return false}
+    let number=0u32
+    for i in 0..port.len() {
+        let digit=port.byte(i)
+        if digit<48 || digit>57 {return false}
+        number=number*10u32+digit.to_u32()-48u32
+    }
+    number<=65535
+}
+
+pub fn mcp_valid_url(value: str) -> bool {
+    mcp_url_info(value) is .Some(_)
+}
+
+pub fn mcp_oauth_redirect_valid(value: str) -> bool {
+    if trim_js(value)!=value {return false}
+    let info = mcp_url_info(value)
+    let .Some(parts) = info else { return false }
+    if parts.scheme == "https" { return true }
+    parts.host == "localhost" || parts.host == "127.0.0.1" || parts.host == "[::1]"
+}
+
+priv fn mcp_push_pair(mut out: str, key: str, value_json: str) {
+    if out.len() > 1 { out.push(",") }
+    out.push(std.json.encode(key))
+    out.push(":")
+    out.push(value_json)
+}
+
+priv fn mcp_set_pair(mut pairs: Vec<McpPair>, key: str, value: str) {
+    for i in 0..pairs.len() {
+        if pairs[i].key == key {
+            pairs[i].value = value.clone()
+            return
+        }
+    }
+    pairs.push(McpPair { key: key.clone(), value: value.clone() })
+}
+
+pub fn mcp_record_lines_valid(text: str, separator: str) -> bool {
+    if text.len() > MCP_MAX_TEXT || separator.is_empty() { return false }
+    for line in text.replace("\r\n", "\n").split("\n") {
+        let trimmed = trim_js(line)
+        if trimmed.is_empty() { continue }
+        let index = trimmed.find(separator) catch { std.NotFound { .. } => return false }
+        if index == 0 || trim_js(trimmed[0..index]).is_empty() { return false }
+    }
+    true
+}
+
+pub fn mcp_parse_record_lines(text: str, separator: str) -> Option<Vec<McpPair>> {
+    if text.len() > MCP_MAX_TEXT || separator.is_empty() { return .None }
+    let result: Vec<McpPair> = []
+    for line in text.replace("\r\n", "\n").split("\n") {
+        let trimmed = trim_js(line)
+        if trimmed.is_empty() { continue }
+        let index = trimmed.find(separator) catch { std.NotFound { .. } => trimmed.len() }
+        if index >= trimmed.len() || index == 0 { continue }
+        let key = trim_js(trimmed[0..index])
+        let value = trim_js(trimmed[index + separator.len()..trimmed.len()])
+        if key.is_empty() || result.len() >= 1024 || key.len() > 4096 || value.len() > MCP_MAX_TEXT { return .None }
+        mcp_set_pair(mut result, key, value)
+    }
+    .Some(move result)
+}
+
+pub fn mcp_record_text(pairs: Vec<McpPair>, separator: str) -> str {
+    let out = ""
+    for i in 0..pairs.len() {
+        if i > 0 { out.push("\n") }
+        out.push(pairs[i].key.clone())
+        out.push(separator)
+        out.push(pairs[i].value.clone())
+    }
+    move out
+}
+
+pub fn mcp_args_text(args: Vec<str>) -> str {
+    let out = ""
+    for i in 0..args.len() {
+        if i > 0 { out.push(" ") }
+        out.push(std.json.encode(args[i]))
+    }
+    move out
+}

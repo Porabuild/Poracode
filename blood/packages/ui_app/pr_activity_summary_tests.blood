@@ -1,0 +1,170 @@
+namespace ui_app
+
+priv fn pa_ui_seed_scoped_detail(mut h: poraui.scene.Harness<Model, Msg>) {
+    h.redraw()
+    ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(1, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "[{\"name\":\"bug\"}]")]))
+    let row = if h.find("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open").is_some() {
+        "surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open"
+    } else {
+        "surface/pullreq/compact/list/entries-scroll/entries/section/#0/row/#0/open"
+    }
+    assert h.click(row)
+    h.redraw()
+    ui_pr_finish_detail(mut h, 1, "Fix the pixel renderer", "Describes the change", "fix/pixels", std.text.repeat("a", 40))
+    let src = protocol.Source {
+        forge: "github", host: "https://github.com", repository: "example/app", remote: "origin",
+        account: .Some(protocol.PrAccount { forge: "github", host: "https://github.com", login: "viewer" }),
+        capabilities: protocol.Capabilities {
+            edit: true,
+            review_decisions: ["comment", "approve", "request-changes"],
+            review_drafts: true, commit_diffs: true,
+            reactions: ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+            labels: true, review_requests: true, comment_editing: ["conversation", "inline"]
+        }
+    }
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].detail_source = .Some(src.clone())
+        if pr[0].details is .Some(det) {
+            let updated = det.clone()
+            updated.source = .Some(src)
+            updated.additions = 12
+            updated.deletions = 3
+            updated.changed_files = 4
+            updated.checks = [protocol.Check { name: "CI", state: "completed", conclusion: "SUCCESS" }]
+            updated.labels = [protocol.Label { name: "bug", color: "d73a4a" }]
+            updated.requested_reviewers = [protocol.Reviewer { id: "u1", login: "alice" }]
+            updated.comments = [
+                protocol.Comment { id: "c1", author: protocol.Author { login: "viewer" }, body: "a remark", created_at: "2026-07-01T00:00:00Z" }
+            ]
+            pr[0].details = .Some(move updated)
+        }
+        pr[0].revision += 1
+    }
+    let extras = protocol.PrActivityDetailExtras {
+        reactions: [protocol.PrActivityReaction { content: "+1", count: 2, viewer_reacted: false }],
+        reactions_present: true,
+        comment_reactions: [protocol.PrActivityCommentReactions {
+            id: "c1",
+            reactions: [protocol.PrActivityReaction { content: "heart", count: 1, viewer_reacted: false }],
+            present: true
+        }],
+        comment_editing: ["conversation", "inline"],
+        requested_reviewers: [protocol.PrActivityReviewer { id: "u1", login: "alice" }],
+        requested_reviewers_present: true,
+        labels_present: true
+    }
+    h.model.pr_activity.apply_extras(h.model.pullreq.view(), extras)
+    h.redraw()
+}
+
+test "pr_activity summary tab renders description, activity, composer, all rail headings and reactions" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    pa_ui_seed_scoped_detail(mut h)
+    let base = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid"
+    assert h.find("$base/main/description/body/markdown/#0").is_some()
+    assert h.speak("$base/main/conversation/comment/#0/body").contains("a remark")
+    assert h.find("$base/main/conversation/comment-form/comment/edit").is_some()
+    assert h.speak("$base/rail/status/heading").contains("Merge status")
+    assert h.speak("$base/rail/changes-card/heading").contains("Changes")
+    assert h.speak("$base/rail/reviewers-card/head/heading").contains("Reviewers")
+    assert h.speak("$base/rail/labels-card/head/heading").contains("Labels")
+    assert h.speak("$base/rail/status/checks/heading/label").contains("Checks")
+    assert h.speak("$base/main/description/body/reactions/chips/chip-0/action").contains("Thumbs up: 2")
+    assert h.speak("$base/main/conversation/comment/#0/reactions/chips/chip-0/action").contains("Heart: 1")
+}
+
+test "pr_activity desktop reaction picker lays eight reactions in a 4x2 grid inside viewport and closes on toggle" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    pa_ui_seed_scoped_detail(mut h)
+    let rx = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/description/body/reactions"
+    assert h.click("$rx/chips/add/action")
+    h.redraw()
+    let grid = "$rx/reaction-popover/reaction-picker-grid"
+    assert h.find("$grid/row/#0/cell-0/action").is_some()
+    assert h.find("$grid/row/#0/cell-3/action").is_some()
+    assert h.find("$grid/row/#1/cell-4/action").is_some()
+    assert h.find("$grid/row/#1/cell-7/action").is_some()
+    assert h.speak("$grid/row/#1/cell-6/action").contains("Rocket")
+    assert h.click("$grid/row/#1/cell-6/action")
+    h.redraw()
+    assert h.model.pr_flow.view().activity_ui.reaction_picker_subject.is_none()
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "forgeSetPrReaction"
+    assert std.json.Cursor.new(req.body).field("payload")?.field("content")?.as_str()? == "rocket"
+}
+
+test "pr_activity compact reaction picker opens bottom sheet with 48px touch cells" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    pa_ui_seed_scoped_detail(mut h)
+    let rx = "surface/pullreq/compact/content/description/body/reactions"
+    assert h.click("$rx/chips/add/action")
+    h.redraw()
+    ui_pr_settle(mut h)
+    let sheet = "$rx/reaction-sheet/place/panel/reaction-picker-grid"
+    assert h.find("$sheet/row/#0/cell-0/action").is_some()
+    assert h.find("$sheet/row/#1/cell-7/action").is_some()
+    let .Some(rect) = h.scene.rect_of(poraui.scene.id("$sheet/row/#0/cell-0/action")) else { assert false; return }
+    assert rect.w >= 47.0 && rect.h >= 47.0
+}
+
+test "pr_activity comment composer posts, blocks empty drafts, and disables while read-only" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    pa_ui_seed_scoped_detail(mut h)
+    let submit = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/conversation/comment-form/comment-submit/action"
+    // Empty comment cannot post
+    assert ((h.flags(submit) ?? 0u8) & ui.DISABLED) != 0u8
+    let _ = h.click(submit)
+    assert h.model.connection.take().is_none()
+    // Read-only cannot post even with text
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].comment_draft = "Hold on"
+        pr[0].loading_detail = true
+        pr[0].revision += 1
+    }
+    h.redraw()
+    assert ((h.flags(submit) ?? 0u8) & ui.DISABLED) != 0u8
+    // Restoring live state enables posting and adds the returned comment
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].loading_detail = false
+        pr[0].revision += 1
+    }
+    h.redraw()
+    assert ((h.flags(submit) ?? 0u8) & ui.DISABLED) == 0u8
+    assert h.click(submit)
+    h.redraw()
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "forgePostPrComment"
+    assert h.model.connection.accept(req, 200, "{\"result\":{\"id\":\"c2\",\"author\":{\"login\":\"viewer\"},\"body\":\"Hold on\",\"createdAt\":\"2026-07-09T00:00:00Z\"}}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.pullreq.view().details is .Some(det) && det.comments.len() == 2
+}
+
+test "pr_activity rail labels, reviewers and inline description editor dispatch live host calls" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    pa_ui_seed_scoped_detail(mut h)
+    let rail = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/rail"
+    assert h.click("$rail/labels-card/head/edit/action")
+    h.redraw()
+    assert h.model.pr_activity.label_open
+    let .Some(lbl_req) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(lbl_req.body)? == "forgeListPrLabelCandidates"
+    assert h.model.connection.accept(lbl_req, 200, "{\"result\":{\"labels\":[]}}", "")
+    h.model.reconcile()
+    assert h.click("$rail/reviewers-card/head/request/action")
+    h.redraw()
+    assert h.model.pr_activity.reviewer_picker_open
+    let .Some(rev_req) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(rev_req.body)? == "forgeListPrReviewerCandidates"
+    assert h.click("surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/description/head/inline-edit/action")
+    h.redraw()
+    assert h.model.pr_activity.description_editing(h.model.pullreq.view())
+}

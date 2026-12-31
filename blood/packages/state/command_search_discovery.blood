@@ -1,0 +1,158 @@
+/// Agent discovery cards over host agent status descriptors. Provider-specific
+/// profile drivers arrive through descriptors; this module has no provider
+/// names or provider branches.
+namespace state
+
+/// Profile-capable driver declarations from the host/provider descriptor
+/// catalogue. Legacy drivers keep their saved runtime kind prefix.
+pub struct AgentProfileDriverDescriptor {
+    pub driver: str
+    pub legacy_drivers: Vec<str> = []
+}
+
+pub struct AgentDiscoveryGroup {
+    /// Card kind: the base kind for profiles, else the status kind itself.
+    pub kind: str
+    pub statuses: Vec<Agent>
+}
+
+pub struct DiscoveryCardRows {
+    /// Status the card header represents: the base agent when found, else
+    /// the first status.
+    pub header: Agent
+    /// The base agent's own status when found; absent for profile-only cards.
+    pub base: Option<Agent>
+    /// Statuses that need their own row: every status in a multi-env scan,
+    /// otherwise only the profiles.
+    pub detail: Vec<Agent>
+}
+
+priv fn cs_profile_driver_registered(profiles: [AgentProfileDriverDescriptor], driver: str) -> bool {
+    for profile in profiles {
+        if profile.driver == driver { return true }
+        for legacy in profile.legacy_drivers {
+            if legacy == driver { return true }
+        }
+    }
+    false
+}
+
+priv fn cs_discovery_group_kind(kind: str, profiles: [AgentProfileDriverDescriptor]) -> str {
+    let base = base_identity(kind)
+    if base != kind && cs_profile_driver_registered(profiles, base) { return base }
+    kind.clone()
+}
+
+priv fn cs_status_wsl(status: Agent) -> bool {
+    status.environment == "wsl" && !status.distro.is_empty()
+}
+
+priv fn cs_compare_status_envs(a: Agent, b: Agent) -> std.Ordering {
+    let a_wsl = cs_status_wsl(a)
+    let b_wsl = cs_status_wsl(b)
+    if a_wsl != b_wsl { return if a_wsl { .Greater } else { .Less } }
+    if a_wsl { return std.text.cmp(a.distro, b.distro) }
+    .Equal
+}
+
+/// Base statuses first, then profiles by label; one kind's statuses are
+/// ordered by environment with native first and WSL distros alphabetically.
+priv fn cs_compare_group_statuses(group_kind: str, a: Agent, b: Agent) -> std.Ordering {
+    let a_base = a.kind == group_kind
+    let b_base = b.kind == group_kind
+    if a_base != b_base { return if a_base { .Less } else { .Greater } }
+    if a.kind != b.kind {
+        let by_label = std.text.cmp(a.name, b.name)
+        if by_label != .Equal { return by_label }
+        return std.text.cmp(a.kind, b.kind)
+    }
+    cs_compare_status_envs(a, b)
+}
+
+/// Group found statuses into discovery cards, in first-arrival order.
+pub fn group_discovered_agents(statuses: [Agent], profiles: [AgentProfileDriverDescriptor]) -> Vec<AgentDiscoveryGroup> {
+    let groups: Vec<AgentDiscoveryGroup> = []
+    for status in statuses {
+        let kind = cs_discovery_group_kind(status.kind, profiles)
+        let found = groups.find_index { group => group.kind == kind }
+        if found is .Some(index) {
+            groups[index].statuses.push(status.clone())
+        } else {
+            let grouped: Vec<Agent> = []
+            grouped.push(status.clone())
+            groups.push(AgentDiscoveryGroup { kind: kind.clone(), statuses: grouped })
+        }
+    }
+    for group in mut groups {
+        let group_kind = group.kind.clone()
+        group.statuses.sort_by { a, b => cs_compare_group_statuses(group_kind, a, b) }
+    }
+    move groups
+}
+
+/// The "agents found" count: base agents and standalone agents, not profiles
+/// or environments. Missing installations are ignored.
+pub fn count_discovered_agent_groups(statuses: [Agent], profiles: [AgentProfileDriverDescriptor]) -> u64 {
+    let kinds = Set.new<str>()
+    for status in statuses {
+        if !status.installed { continue }
+        let kind = cs_discovery_group_kind(status.kind, profiles)
+        let _ = kinds.insert(kind)
+    }
+    kinds.len()
+}
+
+/// Header/base/detail projection for one discovery card.
+pub fn discovery_card_rows(group: AgentDiscoveryGroup, multi_env: bool) -> Option<DiscoveryCardRows> {
+    if group.statuses.is_empty() { return .None }
+    let base_index = group.statuses.find_index { status => status.kind == group.kind }
+    let detail: Vec<Agent> = []
+    if multi_env {
+        for status in group.statuses { detail.push(status.clone()) }
+    } else {
+        for status in group.statuses {
+            if status.kind != group.kind { detail.push(status.clone()) }
+        }
+    }
+    let base: Option<Agent> = .None
+    let header_index = 0u64
+    if base_index is .Some(index) {
+        base = .Some(group.statuses[index].clone())
+        header_index = index
+    }
+    .Some(DiscoveryCardRows {
+        header: group.statuses[header_index].clone(),
+        base,
+        detail
+    })
+}
+
+priv fn cs_strip_profile_base_prefix(label: str, kind: str) -> str {
+    let trimmed = protocol.trim_js(label)
+    let driver = base_identity(kind)
+    if driver.is_empty() { return trimmed }
+    let lowered = std.text.lower(trimmed)
+    let prefix = "${std.text.lower(driver)} "
+    if !lowered.starts_with(prefix) { return trimmed }
+    if driver.len() > trimmed.len() || !trimmed.is_char_boundary(driver.len()) { return trimmed }
+    let rest = protocol.trim_js(trimmed[driver.len()..trimmed.len()].clone())
+    if !rest.is_empty() { return rest }
+    trimmed
+}
+
+/// A profile's short label under its base agent's card. The driver word is
+/// stripped first; the base label is a fallback for labels not built that way.
+pub fn profile_row_label(status: Agent, base_label: str) -> str {
+    let label = protocol.trim_js(status.name)
+    let by_driver = cs_strip_profile_base_prefix(label, status.kind)
+    if by_driver != label { return by_driver }
+    let lower_label = std.text.lower(label)
+    let lower_base = std.text.lower(base_label)
+    if !base_label.is_empty() && lower_label.starts_with("${lower_base} ") {
+        if base_label.len() <= label.len() && label.is_char_boundary(base_label.len()) {
+            let rest = protocol.trim_js(label[base_label.len()..label.len()].clone())
+            if !rest.is_empty() { return rest }
+        }
+    }
+    label
+}

@@ -5,6 +5,7 @@ import {
   BLOOD_FRONTEND_HELLO_TIMEOUT_MS,
   BLOOD_FRONTEND_PROTOCOL_VERSION,
   BLOOD_FRONTEND_STABILITY_WINDOW_MS,
+  bloodFrontendCommandSchema,
   bloodFrontendReadyMessageSchema,
 } from "@/shared/bloodFrontend";
 import type {
@@ -44,6 +45,7 @@ export interface BloodFrontendFallbackEvent {
   readonly reason: FrontendFallbackReason;
   readonly detail: string;
   readonly afterReady: boolean;
+  readonly wasVisible?: boolean;
 }
 
 export interface LaunchBloodFrontendOptions {
@@ -54,6 +56,11 @@ export interface LaunchBloodFrontendOptions {
   };
   readonly rootDir: string;
   readonly channel: string;
+  /**
+   * Single-use loopback pairing URL delivered privately over `stdin` as a
+   * `bootstrap` JSON line (never passed via CLI argv or environment).
+   */
+  readonly pairingUrl?: string;
   /** False for start-minimized / login launches so Blood Frontend starts hidden in tray. */
   readonly showOnReady?: boolean;
   readonly assignWindowsJobPid?: (pid: number) => Promise<void>;
@@ -109,18 +116,24 @@ function formatExitDetail(
   return tail ? `${prefix} ${tail}` : prefix;
 }
 
-function terminateChildBounded(child: ChildProcess, graceMs: number): Promise<void> {
+function terminateChildBounded(
+  child: ChildProcess,
+  graceMs: number,
+  options: { readonly gracefulStdinEof?: boolean } = {},
+): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) {
     return Promise.resolve();
   }
   return new Promise((resolvePromise) => {
     let settled = false;
+    let eofTimer: ReturnType<typeof setTimeout> | null = null;
     let graceTimer: ReturnType<typeof setTimeout> | null = null;
     let hardTimer: ReturnType<typeof setTimeout> | null = null;
 
     const finish = (): void => {
       if (settled) return;
       settled = true;
+      if (eofTimer) clearTimeout(eofTimer);
       if (graceTimer) clearTimeout(graceTimer);
       if (hardTimer) clearTimeout(hardTimer);
       child.removeListener("exit", finish);
@@ -128,34 +141,57 @@ function terminateChildBounded(child: ChildProcess, graceMs: number): Promise<vo
       resolvePromise();
     };
 
-    child.once("exit", finish);
-    child.once("close", finish);
-
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      finish();
-      return;
-    }
-
-    graceTimer = setTimeout(() => {
-      if (child.exitCode !== null || child.signalCode !== null) {
+    const sendSigterm = (remainingGraceMs: number): void => {
+      if (settled || child.exitCode !== null || child.signalCode !== null) {
         finish();
         return;
       }
-      if (process.platform === "win32") {
-        terminateChildProcessTree(child);
-      } else {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Process already exited.
-        }
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        finish();
+        return;
       }
-      hardTimer = setTimeout(finish, KILL_HARD_WAIT_MS);
-      hardTimer.unref?.();
-    }, graceMs);
-    graceTimer.unref?.();
+
+      graceTimer = setTimeout(() => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          finish();
+          return;
+        }
+        if (process.platform === "win32") {
+          terminateChildProcessTree(child);
+        } else {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // Process already exited.
+          }
+        }
+        hardTimer = setTimeout(finish, KILL_HARD_WAIT_MS);
+        hardTimer.unref?.();
+      }, remainingGraceMs);
+      graceTimer.unref?.();
+    };
+
+    child.once("exit", finish);
+    child.once("close", finish);
+
+    const eofGraceMs = options.gracefulStdinEof ? Math.min(500, Math.floor(graceMs / 2)) : 0;
+    const stdin = child.stdin;
+    if (eofGraceMs > 0 && stdin && !stdin.destroyed && stdin.writable) {
+      try {
+        stdin.end();
+      } catch {
+        // Fall through to SIGTERM if closing stdin throws.
+      }
+      eofTimer = setTimeout(() => {
+        sendSigterm(Math.max(0, graceMs - eofGraceMs));
+      }, eofGraceMs);
+      eofTimer.unref?.();
+      return;
+    }
+
+    sendSigterm(graceMs);
   });
 }
 
@@ -215,6 +251,8 @@ export class DesktopBloodFrontend {
   private disposing = false;
   private disposePromise: Promise<void> | null = null;
   private launchAttempted = false;
+  private pendingFocus = false;
+  private wasShown = false;
   private cancelPendingLaunch: (() => void) | null = null;
 
   constructor(config: DesktopBloodFrontendConfig) {
@@ -273,13 +311,33 @@ export class DesktopBloodFrontend {
     };
   }
 
-  /** Send a JSON focus command to an active Blood Frontend child. Returns true if sent. */
+  /**
+   * Latches a pre-launch fallback (for example when managed loopback bootstrap
+   * is unavailable) so status reporting and restart prompts never treat Blood
+   * Frontend as still launchable in this session.
+   */
+  recordFallback(reason: FrontendFallbackReason, detail: string): void {
+    this.launchAttempted = true;
+    this.latchFallback(reason, detail, false);
+  }
+
+  /**
+   * Send a JSON focus command to an active Blood Frontend child, or queue a
+   * pending focus when Blood Frontend is about to launch / mid-handshake so
+   * Tray Show and Dock activate never spawn a duplicate Electron window or
+   * drop a Show request on `--start-hidden` launches. Returns true if handled.
+   */
   focus(): boolean {
+    if (this.shouldLaunch() || this.isLaunching) {
+      this.pendingFocus = true;
+      return true;
+    }
     if (!this.isActive) return false;
     const stdin = this.child?.stdin;
     if (!stdin || stdin.destroyed || !stdin.writable) return false;
     try {
       stdin.write(`${JSON.stringify({ type: "focus" })}\n`, () => undefined);
+      this.wasShown = true;
       return true;
     } catch {
       return false;
@@ -299,10 +357,29 @@ export class DesktopBloodFrontend {
     // exclusive host owner lease before spawning a delegated UI child.
     options.ownerLease.assertActive();
 
+    const bootstrapCommand =
+      options.pairingUrl !== undefined
+        ? bloodFrontendCommandSchema.safeParse({
+            type: "bootstrap",
+            protocolVersion: BLOOD_FRONTEND_PROTOCOL_VERSION,
+            pairingUrl: options.pairingUrl,
+          })
+        : null;
+    if (bootstrapCommand && !bootstrapCommand.success) {
+      const detail = "Blood Frontend bootstrap pairing URL is invalid.";
+      this.launchAttempted = true;
+      this.latchFallback("handshake", detail, false, options.onFallback);
+      return { launched: false, reason: "handshake", detail };
+    }
+
     this.launchAttempted = true;
     this.state = "launching";
 
-    const startHidden = options.showOnReady === false;
+    const startHidden = options.showOnReady === false && !this.pendingFocus;
+    if (!startHidden) {
+      this.pendingFocus = false;
+    }
+    this.wasShown = !startHidden;
     const args = [
       "--managed-desktop",
       "--protocol-version",
@@ -468,6 +545,18 @@ export class DesktopBloodFrontend {
           this.state = "active";
           this.activeFrontend = "blood";
           this.readyAtMs = this.now();
+          if (this.pendingFocus) {
+            this.pendingFocus = false;
+            const stdin = child.stdin;
+            if (stdin && !stdin.destroyed && stdin.writable) {
+              try {
+                stdin.write(`${JSON.stringify({ type: "focus" })}\n`, () => undefined);
+                this.wasShown = true;
+              } catch {
+                // Child exited concurrently; exit listener handles lifecycle.
+              }
+            }
+          }
           resolveLaunch({
             launched: true,
             ...(typeof child.pid === "number" ? { pid: child.pid } : {}),
@@ -526,6 +615,27 @@ export class DesktopBloodFrontend {
           options.onFallback,
         );
       });
+
+      if (bootstrapCommand) {
+        const stdin = child.stdin;
+        if (!stdin || stdin.destroyed || !stdin.writable) {
+          failDuringLaunch(
+            "handshake",
+            "Blood Frontend stdin pipe is unavailable for bootstrap.",
+            true,
+          );
+          return;
+        }
+        try {
+          stdin.write(`${JSON.stringify(bootstrapCommand.data)}\n`, () => undefined);
+        } catch {
+          failDuringLaunch(
+            "handshake",
+            "Failed to write bootstrap command to Blood Frontend stdin.",
+            true,
+          );
+        }
+      }
     });
   }
 
@@ -543,6 +653,7 @@ export class DesktopBloodFrontend {
       this.stdoutReader = null;
     }
 
+    const wasActive = this.state === "active";
     const child = this.child;
     this.child = null;
     if (this.state === "active" || this.state === "launching" || this.state === "idle") {
@@ -555,7 +666,9 @@ export class DesktopBloodFrontend {
       return this.disposePromise;
     }
 
-    this.disposePromise = terminateChildBounded(child, this.disposeGraceMs);
+    this.disposePromise = terminateChildBounded(child, this.disposeGraceMs, {
+      gracefulStdinEof: wasActive,
+    });
     return this.disposePromise;
   }
 
@@ -565,6 +678,8 @@ export class DesktopBloodFrontend {
     afterReady: boolean,
     onFallback?: (event: BloodFrontendFallbackEvent) => void,
   ): void {
+    const wasVisible = this.wasShown || this.pendingFocus;
+    this.pendingFocus = false;
     if (!this.fallbackReason) {
       this.fallbackReason = reason;
       this.fallbackDetail = detail;
@@ -577,6 +692,7 @@ export class DesktopBloodFrontend {
         reason: this.fallbackReason,
         detail: this.fallbackDetail ?? detail,
         afterReady,
+        wasVisible,
       });
     }
   }

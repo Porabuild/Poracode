@@ -1,0 +1,395 @@
+namespace protocol
+
+/// Emoji-panel menu action identifier.
+pub const EDIT_ACTION_EMOJI: str = "emoji"
+/// Composer voice-input toggle menu action identifier.
+pub const EDIT_ACTION_VOICE_INPUT: str = "voice-input"
+/// Undo menu action identifier.
+pub const EDIT_ACTION_UNDO: str = "undo"
+/// Redo menu action identifier.
+pub const EDIT_ACTION_REDO: str = "redo"
+/// Cut menu action identifier.
+pub const EDIT_ACTION_CUT: str = "cut"
+/// Copy menu action identifier.
+pub const EDIT_ACTION_COPY: str = "copy"
+/// Paste menu action identifier.
+pub const EDIT_ACTION_PASTE: str = "paste"
+/// Plain-text paste menu action identifier.
+pub const EDIT_ACTION_PASTE_PLAIN: str = "paste-plain"
+/// Selection delete menu action identifier.
+pub const EDIT_ACTION_DELETE: str = "delete"
+/// Select-all menu action identifier.
+pub const EDIT_ACTION_SELECT_ALL: str = "select-all"
+/// Clear-field menu action identifier.
+pub const EDIT_ACTION_CLEAR: str = "clear"
+/// Review-pull-request link action identifier.
+pub const EDIT_ACTION_REVIEW_PR: str = "review-pr"
+/// Open-in-app-browser link action identifier.
+pub const EDIT_ACTION_OPEN_IN_APP_BROWSER: str = "open-in-app-browser"
+/// Open-in-system-browser link action identifier.
+pub const EDIT_ACTION_OPEN_IN_SYSTEM_BROWSER: str = "open-in-system-browser"
+/// Copy-link action identifier.
+pub const EDIT_ACTION_COPY_LINK: str = "copy-link"
+/// Add selected text to the thread composer action identifier.
+pub const EDIT_ACTION_ADD_TO_CHAT: str = "add-to-chat"
+/// Add selected text to the side-chat composer action identifier.
+pub const EDIT_ACTION_ADD_TO_SIDE_CHAT: str = "add-to-side-chat"
+
+/// Every edit-menu action identifier in canonical order.
+pub fn edit_actions_all_ids() -> Vec<str> {
+    [
+        EDIT_ACTION_EMOJI, EDIT_ACTION_VOICE_INPUT, EDIT_ACTION_UNDO, EDIT_ACTION_REDO,
+        EDIT_ACTION_CUT, EDIT_ACTION_COPY, EDIT_ACTION_PASTE, EDIT_ACTION_PASTE_PLAIN,
+        EDIT_ACTION_DELETE, EDIT_ACTION_SELECT_ALL, EDIT_ACTION_CLEAR, EDIT_ACTION_REVIEW_PR,
+        EDIT_ACTION_OPEN_IN_APP_BROWSER, EDIT_ACTION_OPEN_IN_SYSTEM_BROWSER,
+        EDIT_ACTION_COPY_LINK, EDIT_ACTION_ADD_TO_CHAT, EDIT_ACTION_ADD_TO_SIDE_CHAT
+    ]
+}
+
+/// Host capabilities and bridge method presence observed when the menu opens.
+/// Every flag is explicit data; no platform bridge is read by this package.
+@derive(Copy, Eq)
+pub struct EditClientCapabilities {
+    pub has_bridge: bool = false
+    pub browser_client: bool = false
+    pub native_shell: bool = false
+    pub native_browser_web_contents: bool = false
+    pub bridge_show_emoji_panel: bool = false
+    pub bridge_open_external: bool = false
+    pub bridge_open_external_native: bool = false
+}
+
+/// Snapshot of a registered rich-editor controller's query methods.
+@derive(Copy, Eq)
+pub struct EditControllerSnapshot {
+    pub registered: bool = false
+    pub can_undo: bool = false
+    pub can_redo: bool = false
+    pub has_content: bool = false
+    pub has_voice: bool = false
+    pub voice_can_toggle: bool = false
+    pub voice_active: bool = false
+}
+
+/// Raw editable owner observation supplied by the DOM adapter.
+pub struct EditEditableCandidate {
+    pub key: str = ""
+    /// `input` or `contenteditable`.
+    pub kind: str = "input"
+    /// `input` or `textarea` when `kind == "input"`.
+    pub field_kind: str = "input"
+    /// HTML input type when this is an `<input>`.
+    pub input_type: str = "text"
+    /// Current input value.
+    pub value: str = ""
+    /// Current rich owner text content.
+    pub text: str = ""
+    /// Current rich owner innerHTML.
+    pub html: str = ""
+    /// Input selection start in UTF-16 code units (DOM `selectionStart`).
+    pub start: u64 = 0
+    /// Input selection end in UTF-16 code units (DOM `selectionEnd`).
+    pub end: u64 = 0
+    /// Input selection direction (`forward`, `backward`, or `none`).
+    pub direction: str = "none"
+    /// `contenteditable` attribute value for rich owners.
+    pub contenteditable: str = "true"
+    pub connected: bool = true
+    pub disabled: bool = false
+    /// `readOnly` for inputs.
+    pub read_only: bool = false
+    pub aria_disabled: bool = false
+    pub aria_readonly: bool = false
+    /// True when this owner is `document.activeElement`.
+    pub focused: bool = false
+    /// True when `document.queryCommandEnabled` exists.
+    pub history_query_available: bool = false
+    /// Observed `document.queryCommandEnabled("undo")` result.
+    pub history_undo_enabled: bool = false
+    /// Observed `document.queryCommandEnabled("redo")` result.
+    pub history_redo_enabled: bool = false
+    pub controller: EditControllerSnapshot = EditControllerSnapshot {}
+}
+
+/// Document selection observation used for rich owners, quotes, and page selections.
+pub struct EditSelectionSnapshot {
+    pub present: bool = false
+    pub range_count: bool = false
+    pub collapsed: bool = true
+    /// Raw `selection.toString()`.
+    pub text: str = ""
+    pub has_anchor: bool = false
+    pub has_focus: bool = false
+    /// Selection range start lies inside the editable owner.
+    pub anchor_inside_editable: bool = false
+    /// Selection range end lies inside the editable owner.
+    pub end_inside_editable: bool = false
+    pub anchor_inside_thread: bool = false
+    pub focus_inside_thread: bool = false
+    /// Range start offset in UTF-16 code units inside the editable owner when contained.
+    pub range_start: u64 = 0
+    /// Range end offset in UTF-16 code units inside the editable owner when contained.
+    pub range_end: u64 = 0
+}
+
+/// Anchor observation supplied by the DOM adapter.
+pub struct EditLinkSnapshot {
+    /// Raw `href` attribute; validated for an accepted scheme.
+    pub raw_href: str = ""
+    /// Resolved `anchor.href` when the adapter already has it.
+    pub resolved_href: str = ""
+    /// Adapter-confirmed review thread binding for a chat link.
+    pub review_thread_id: Option<str> = .None
+}
+
+/// Thread row facts needed to decide side-chat availability.
+pub struct EditThreadInfo {
+    pub id: str = ""
+    pub presentation_mode: str = "gui"
+    /// The adapter's `sideChatAvailable` result for this thread.
+    pub side_chat_openable: bool = false
+}
+
+/// Complete right-click target snapshot for pure menu resolution.
+pub struct EditContextInput {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub default_prevented: bool = false
+    pub target_present: bool = true
+    pub foreign_surface: bool = false
+    pub chrome_control: bool = false
+    pub user_select: str = ""
+    pub webkit_user_select: str = ""
+    pub text_block_is_root: bool = false
+    pub text_block_text: str = ""
+    pub thread_pane_id: str = ""
+    /// Adapter-owned monotonic menu generation used to key retained Range/root handles.
+    pub menu_generation: u64 = 0
+    /// Adapter-owned opaque handle for the captured page selection Range.
+    pub page_selection_handle: str = ""
+    /// Adapter-owned opaque handle for the captured select-all root element.
+    pub select_all_root_handle: str = ""
+    pub editable: Option<EditEditableCandidate> = .None
+    pub link: Option<EditLinkSnapshot> = .None
+    pub selection: EditSelectionSnapshot = EditSelectionSnapshot {}
+    /// Detected platform: `darwin`, `win32`, `linux`, or `unknown`.
+    pub platform: str = "unknown"
+    pub capabilities: EditClientCapabilities = EditClientCapabilities {}
+    pub threads: Vec<EditThreadInfo> = []
+}
+
+/// One context-menu row: a separator or an action with enabled/active state.
+pub struct EditMenuEntry {
+    pub separator: bool = false
+    pub id: str = ""
+    pub enabled: bool = false
+    pub active: Option<bool> = .None
+}
+
+/// Validated editable snapshot captured when the menu opens.
+pub struct EditEditableTarget {
+    pub key: str = ""
+    pub kind: str = "input"
+    pub field_kind: str = "input"
+    pub input_type: str = "text"
+    /// Selection/range start in UTF-16 code units (DOM selection/Range offset).
+    pub start: u64 = 0
+    /// Selection/range end in UTF-16 code units (DOM selection/Range offset).
+    pub end: u64 = 0
+    pub direction: str = "none"
+    /// Rich owner range exists fully inside the element.
+    pub range_present: bool = false
+    pub has_selection: bool = false
+    pub selected_text: str = ""
+    pub read_only: bool = false
+    pub password: bool = false
+    pub has_text: bool = false
+    pub controller: EditControllerSnapshot = EditControllerSnapshot {}
+}
+
+/// Resolved link target and its available openers.
+pub struct EditLinkTarget {
+    pub url: str = ""
+    pub review_thread_id: Option<str> = .None
+    pub app_browser: bool = false
+    pub system_browser: bool = false
+}
+
+/// Selected thread text eligible for quote actions.
+pub struct EditThreadQuote {
+    pub thread_id: str = ""
+    pub text: str = ""
+}
+
+/// Non-editable page text selection captured for copy/restore.
+pub struct EditPageSelection {
+    pub text: str = ""
+    pub has_range: bool = false
+    /// Adapter-owned opaque Range handle retained for this menu generation.
+    pub handle: str = ""
+}
+
+/// Resolved menu request retained while actions run against the snapshot.
+pub struct EditContextMenu {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub entries: Vec<EditMenuEntry> = []
+    pub editable: Option<EditEditableTarget> = .None
+    pub link: Option<EditLinkTarget> = .None
+    pub thread_quote: Option<EditThreadQuote> = .None
+    pub page_selection: Option<EditPageSelection> = .None
+    pub select_all_root: bool = false
+    pub select_all_root_text: str = ""
+    /// Adapter menu generation supplied when the request was resolved.
+    pub generation: u64 = 0
+    /// Adapter-owned opaque handle for the select-all root element.
+    pub select_all_root_handle: str = ""
+    pub platform: str = "unknown"
+    pub capabilities: EditClientCapabilities = EditClientCapabilities {}
+}
+
+/// Pointer media-query results used to gate pointer-driven menus.
+@derive(Copy, Eq)
+pub struct EditPointerMedia {
+    pub supported: bool = false,
+    pub coarse: bool = false,
+    pub fine: bool = false,
+}
+
+/// Live editable owner mirror updated by the adapter before each action/reply.
+pub struct EditEditableState {
+    pub key: str = ""
+    pub kind: str = "input"
+    pub field_kind: str = "input"
+    pub input_type: str = "text"
+    pub value: str = ""
+    pub html: str = ""
+    pub connected: bool = true
+    pub disabled: bool = false
+    pub read_only: bool = false
+    pub aria_disabled: bool = false
+    pub aria_readonly: bool = false
+    pub contenteditable: str = "true"
+    /// Selection/range start in UTF-16 code units.
+    pub start: u64 = 0
+    /// Selection/range end in UTF-16 code units.
+    pub end: u64 = 0
+    pub direction: str = "none"
+    /// Current document selection range is fully inside a rich owner.
+    pub selection_inside: bool = false
+    pub focused: bool = false
+}
+
+priv fn edit_actions_contains_ci(text: str, needle: str) -> bool {
+    std.text.lower(text).contains(needle)
+}
+
+/// Detects the platform from the document dataset and navigator platform.
+pub fn edit_actions_detect_platform(dataset_platform: str, navigator_platform: str) -> str {
+    if dataset_platform == "darwin" || dataset_platform == "win32" || dataset_platform == "linux" {
+        return dataset_platform.clone()
+    }
+    if !dataset_platform.is_empty() && dataset_platform != "unknown" { return "unknown" }
+    if edit_actions_contains_ci(navigator_platform, "mac") ||
+        edit_actions_contains_ci(navigator_platform, "iphone") ||
+        edit_actions_contains_ci(navigator_platform, "ipad") { return "darwin" }
+    if edit_actions_contains_ci(navigator_platform, "linux") { return "linux" }
+    if edit_actions_contains_ci(navigator_platform, "win") { return "win32" }
+    "unknown"
+}
+
+/// Resolves the active platform for labels and keybindings; unknown defaults to win32.
+pub fn edit_actions_resolve_platform(dataset_platform: str, navigator_platform: str) -> str {
+    let detected = edit_actions_detect_platform(dataset_platform, navigator_platform)
+    if detected == "unknown" { "win32" } else { detected }
+}
+
+/// True when a raw anchor href uses an accepted scheme (`http:`, `https:`, `mailto:`).
+pub fn edit_actions_link_href_supported(raw: str) -> bool {
+    let trimmed = trim_js(raw)
+    if trimmed.is_empty() { return false }
+    let lower = std.text.lower(trimmed)
+    lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("mailto:")
+}
+
+/// Clamps a byte offset to a UTF-8 code-point boundary no larger than the text length.
+pub fn edit_actions_clamp_boundary(text: str, index: u64) -> u64 {
+    let limit = std.num.min(text.len(), index)
+    let at = limit
+    while at > 0 && !text.is_char_boundary(at) { at -= 1 }
+    at
+}
+
+priv fn edit_actions_cp_bytes(cp: u32) -> u64 {
+    if cp < 128 { 1u64 } else if cp < 2048 { 2u64 } else if cp < 65536 { 3u64 } else { 4u64 }
+}
+
+/// UTF-16 code-unit length of `text`, matching DOM string offsets.
+pub fn edit_actions_utf16_len(text: str) -> u64 {
+    let units = 0u64
+    for cp in text.chars() {
+        let size = if cp > 65535 { 2u64 } else { 1u64 }
+        units += size
+    }
+    move units
+}
+
+/// Clamps a UTF-16 code-unit offset to the text length.
+pub fn edit_actions_clamp_utf16(text: str, index: u64) -> u64 {
+    std.num.min(index, edit_actions_utf16_len(text))
+}
+
+/// Converts a UTF-16 code-unit offset to a UTF-8 byte offset, flooring inside a surrogate pair.
+pub fn edit_actions_utf16_to_byte(text: str, offset: u64) -> u64 {
+    let target = edit_actions_clamp_utf16(text, offset)
+    let units = 0u64
+    let bytes = 0u64
+    for cp in text.chars() {
+        let char_units = if cp > 65535 { 2u64 } else { 1u64 }
+        if units + char_units > target { break }
+        units += char_units
+        bytes += edit_actions_cp_bytes(cp)
+    }
+    move bytes
+}
+
+/// Converts a UTF-8 byte offset to a UTF-16 code-unit offset, flooring inside a code point.
+pub fn edit_actions_byte_to_utf16(text: str, byte_index: u64) -> u64 {
+    let target = edit_actions_clamp_boundary(text, byte_index)
+    let units = 0u64
+    let offset = 0u64
+    for cp in text.chars() {
+        let size = edit_actions_cp_bytes(cp)
+        if offset >= target { break }
+        if offset + size > target { break }
+        offset += size
+        units += if cp > 65535 { 2u64 } else { 1u64 }
+    }
+    move units
+}
+
+/// Returns a slice between UTF-16 code-unit offsets, ordering reversed bounds.
+pub fn edit_actions_slice(text: str, start: u64, end: u64) -> str {
+    let a = edit_actions_clamp_utf16(text, start)
+    let b = edit_actions_clamp_utf16(text, end)
+    let lo = std.num.min(a, b)
+    let hi = std.num.max(a, b)
+    let first = edit_actions_utf16_to_byte(text, lo)
+    let last = edit_actions_utf16_to_byte(text, hi)
+    if last <= first { return "" }
+    text[first..last].clone()
+}
+
+/// Replaces a UTF-16 code-unit range with `insert`, returning the updated text.
+pub fn edit_actions_text_replace_range(text: str, start: u64, end: u64, insert: str) -> str {
+    let a = edit_actions_clamp_utf16(text, start)
+    let b = edit_actions_clamp_utf16(text, end)
+    let lo = std.num.min(a, b)
+    let hi = std.num.max(a, b)
+    let first = edit_actions_utf16_to_byte(text, lo)
+    let last = edit_actions_utf16_to_byte(text, hi)
+    let out = text[0..first].clone()
+    out.push(insert)
+    out.push(text[last..text.len()].clone())
+    move out
+}

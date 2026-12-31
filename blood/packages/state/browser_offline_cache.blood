@@ -1,0 +1,370 @@
+/// Browser offline history window merger, offline review snapshot cache, and
+/// authority-isolated recent history cache mirroring
+/// `src/renderer/browser/{offlineThreadHistoryWindow,offlineReviewCache,recentHistoryCache}.ts`.
+namespace state
+
+pub const OFFLINE_WINDOW_MAX_BYTES: u64 = 8 * 1024 * 1024
+pub const RECENT_HISTORY_MAX_BYTES: u64 = 2 * 1024 * 1024
+pub const RECENT_HISTORY_MAX_TOTAL_BYTES: u64 = 8 * RECENT_HISTORY_MAX_BYTES
+pub const RECENT_HISTORY_MAX_ENTRIES: u64 = 20
+pub const RECENT_HISTORY_MAX_ITEMS: u64 = 2_049
+pub const OFFLINE_REBASE_SENTINEL: u64 = 9_007_199_254_740_991
+
+pub struct OfflineHistoryItem {
+    pub id: str = ""
+    pub kind: str = "assistant_message"
+    pub byte_size: u64 = 64
+}
+
+pub struct OfflineThreadSnapshot {
+    pub snapshot_seq: u64 = 1
+    pub items: Vec<OfflineHistoryItem> = []
+    pub next_cursor: Option<u64> = .Some(20u64)
+}
+
+pub struct OfflineRuntimePage {
+    pub before_position: u64 = 20
+    pub next_cursor: Option<u64> = .None
+    pub boundary_item_id: Option<str> = .None
+    pub items: Vec<OfflineHistoryItem> = []
+}
+
+priv fn boc_item_index(items: Vec<OfflineHistoryItem>, id: str) -> Option<u64> {
+    for i in 0..items.len() {
+        if items[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn boc_total_bytes(items: Vec<OfflineHistoryItem>) -> u64 {
+    let total = 0u64
+    for item in items { total += item.byte_size }
+    total
+}
+
+/// Prepends an older raw history page onto a cached thread snapshot, enforcing
+/// located rebase boundaries, canonical goal placement, advancing cursors,
+/// deduplication, and the 8 MiB logical content budget.
+pub fn prepend_cached_runtime_page(
+    cached: OfflineThreadSnapshot,
+    page: OfflineRuntimePage,
+) -> Option<OfflineThreadSnapshot> {
+    let is_rebase = page.before_position == OFFLINE_REBASE_SENTINEL
+    let page_prefix: Vec<OfflineHistoryItem> = []
+    if is_rebase {
+        let .Some(bid) = page.boundary_item_id else { return .None }
+        if boc_item_index(cached.items, bid).is_none() { return .None }
+        let .Some(cut) = boc_item_index(page.items, bid) else { return .None }
+        for i in 0..cut { page_prefix.push(page.items[i].clone()) }
+    } else {
+        if page.next_cursor is .Some(nc) && nc >= page.before_position { return .None }
+        for item in page.items { page_prefix.push(item.clone()) }
+    }
+    // Separate leading detached goal items so a goal located in the incoming page
+    // moves to its canonical position while an unlocated global goal stays pinned.
+    let detached_goals: Vec<OfflineHistoryItem> = []
+    let cached_tail: Vec<OfflineHistoryItem> = []
+    let leading = true
+    for item in cached.items {
+        if leading && item.kind == "goal" {
+            if boc_item_index(page_prefix, item.id).is_none() {
+                detached_goals.push(item.clone())
+            }
+        } else {
+            leading = false
+            cached_tail.push(item.clone())
+        }
+    }
+    let merged: Vec<OfflineHistoryItem> = []
+    for g in detached_goals {
+        if boc_item_index(merged, g.id).is_none() { merged.push(g.clone()) }
+    }
+    for p in page_prefix {
+        if boc_item_index(merged, p.id).is_none() { merged.push(p.clone()) }
+    }
+    for t in cached_tail {
+        if boc_item_index(merged, t.id).is_none() { merged.push(t.clone()) }
+    }
+    if boc_total_bytes(merged) > OFFLINE_WINDOW_MAX_BYTES { return .None }
+    .Some(OfflineThreadSnapshot {
+        snapshot_seq: cached.snapshot_seq,
+        items: move merged,
+        next_cursor: page.next_cursor,
+    })
+}
+
+/// Merges a newer host snapshot over a cached snapshot. Disjoint resets,
+/// sparse-control tails, and restarted event sequences (`snapshot_seq == 0`)
+/// replace the cached window rather than guessing an overlap.
+pub fn merge_cached_thread_snapshot(
+    cached: OfflineThreadSnapshot,
+    incoming: OfflineThreadSnapshot,
+) -> OfflineThreadSnapshot {
+    if incoming.snapshot_seq == 0u64 || incoming.next_cursor.is_none() {
+        return incoming.clone()
+    }
+    if incoming.items.is_empty() || cached.items.is_empty() {
+        return incoming.clone()
+    }
+    // Sparse-control tail (leading goal followed by tail without older overlap) or disjoint reset.
+    if incoming.items[0].kind == "goal" { return incoming.clone() }
+    let first_id = incoming.items[0].id.clone()
+    let .Some(overlap) = boc_item_index(cached.items, first_id) else {
+        return incoming.clone()
+    }
+    let merged: Vec<OfflineHistoryItem> = []
+    for i in 0..overlap { merged.push(cached.items[i].clone()) }
+    for item in incoming.items {
+        if boc_item_index(merged, item.id).is_none() { merged.push(item.clone()) }
+    }
+    OfflineThreadSnapshot {
+        snapshot_seq: incoming.snapshot_seq,
+        items: move merged,
+        next_cursor: cached.next_cursor,
+    }
+}
+
+pub struct BrowserReviewCacheRow {
+    pub id: str = ""
+    pub version: u64 = 1
+    pub serialized: str = ""
+    pub valid_shape: bool = true
+}
+
+pub struct BrowserReviewCallResult {
+    pub ok: bool = false
+    pub payload: str = ""
+    pub status: u64 = 0
+    pub code: str = ""
+}
+
+pub struct BrowserReviewCache {
+    pub db_version: u64 = 1
+    pub rows: Vec<BrowserReviewCacheRow> = []
+    pub active_owner: str = ""
+    pub online: bool = true
+    pub host_calls: u64 = 0
+}
+
+pub fn browser_review_cache_new() -> BrowserReviewCache { BrowserReviewCache {} }
+
+priv fn brc_find_row(c: BrowserReviewCache, id: str) -> Option<u64> {
+    for i in 0..c.rows.len() {
+        if c.rows[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn BrowserReviewCache.write_snapshot(
+    mut c: BrowserReviewCache,
+    id: str,
+    serialized: str,
+    valid_shape: bool,
+) -> bool {
+    if c.db_version > 1u64 { return false }
+    if brc_find_row(c, id) is .Some(idx) {
+        if c.rows[idx].version > 1u64 { return false }
+        c.rows[idx].serialized = serialized.clone()
+        c.rows[idx].valid_shape = valid_shape
+        return true
+    }
+    c.rows.push(BrowserReviewCacheRow { id: id.clone(), version: 1u64, serialized: serialized.clone(), valid_shape })
+    true
+}
+
+pub fn BrowserReviewCache.put_raw_row(mut c: BrowserReviewCache, row: BrowserReviewCacheRow) {
+    if brc_find_row(c, row.id) is .Some(idx) { c.rows[idx] = row.clone() }
+    else { c.rows.push(row.clone()) }
+}
+
+pub fn BrowserReviewCache.read_snapshot(c: BrowserReviewCache, id: str) -> Option<str> {
+    if c.db_version > 1u64 { return .None }
+    let .Some(idx) = brc_find_row(c, id) else { return .None }
+    let row = c.rows[idx]
+    if row.version != 1u64 || !row.valid_shape { return .None }
+    .Some(row.serialized.clone())
+}
+
+pub struct BrowserReviewCallInput {
+    pub cache_key: str = ""
+    pub owner: str = ""
+    pub is_write: bool = false
+    pub host_ok: bool = true
+    pub host_payload: str = ""
+    pub host_status: u64 = 200
+    pub host_code: str = ""
+    pub owner_changes_during_write: bool = false
+}
+
+pub fn BrowserReviewCache.call_procedure(
+    mut c: BrowserReviewCache,
+    input: BrowserReviewCallInput,
+) -> BrowserReviewCallResult {
+    if c.active_owner != input.owner {
+        return BrowserReviewCallResult { ok: false, code: "cancelled" }
+    }
+    if !c.online {
+        if !input.is_write {
+            if c.read_snapshot(input.cache_key) is .Some(cached) {
+                return BrowserReviewCallResult { ok: true, payload: cached, status: 200u64 }
+            }
+        }
+        return BrowserReviewCallResult { ok: false, code: "offline" }
+    }
+    c.host_calls += 1
+    if !input.host_ok {
+        // Never substitute cached reads on 403/auth rejections or replay uncertain writes.
+        return BrowserReviewCallResult {
+            ok: false, status: input.host_status, code: input.host_code.clone(),
+        }
+    }
+    if !input.is_write {
+        let _ = c.write_snapshot(input.cache_key, input.host_payload, true)
+    }
+    if input.owner_changes_during_write || c.active_owner != input.owner {
+        return BrowserReviewCallResult { ok: false, code: "cancelled" }
+    }
+    BrowserReviewCallResult { ok: true, payload: input.host_payload.clone(), status: 200u64 }
+}
+
+pub struct RecentHistoryRecord {
+    pub version: u64 = 2
+    pub key: str = ""
+    pub authority: str = ""
+    pub thread_id: str = ""
+    pub updated_at: u64 = 0
+    pub bytes: u64 = 0
+    pub item_count: u64 = 0
+    pub payload_valid: bool = true
+    pub payload_json: str = ""
+}
+
+pub struct RecentHistoryWriteArgs {
+    pub authority: str = ""
+    pub thread_id: str = ""
+    pub updated_at: u64 = 0
+    pub bytes: u64 = 0
+    pub item_count: u64 = 0
+    pub payload_json: str = ""
+    pub is_current_start: bool = true
+    pub is_current_commit: bool = true
+}
+
+pub struct BrowserRecentHistoryCache {
+    pub rows: Vec<RecentHistoryRecord> = []
+}
+
+pub fn browser_recent_history_new() -> BrowserRecentHistoryCache { BrowserRecentHistoryCache {} }
+
+pub fn recent_history_cache_key(authority: str, thread_id: str) -> str {
+    "[${std.json.encode(authority)},${std.json.encode(thread_id)}]"
+}
+
+priv fn brh_paired_prefix(connection_key: str) -> str {
+    "paired:${protocol.encode_param(connection_key)}:"
+}
+
+pub fn paired_recent_history_authority(
+    connection_key: str,
+    cache_id: str,
+    host_desktop_id: str,
+) -> str {
+    "${brh_paired_prefix(connection_key)}${protocol.encode_param(cache_id)}:${protocol.encode_param(host_desktop_id)}"
+}
+
+priv fn brh_find_key(c: BrowserRecentHistoryCache, key: str) -> Option<u64> {
+    for i in 0..c.rows.len() {
+        if c.rows[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn brh_prune(mut c: BrowserRecentHistoryCache, protected_key: str) {
+    // Evict oldest unprotected records until count <= MAX_ENTRIES and total bytes <= MAX_TOTAL_BYTES.
+    while c.rows.len() > RECENT_HISTORY_MAX_ENTRIES {
+        let victim: Option<u64> = .None
+        for i in 0..c.rows.len() {
+            if c.rows[i].key == protected_key { continue }
+            if victim is .Some(v) {
+                if c.rows[i].updated_at < c.rows[v].updated_at { victim = .Some(i) }
+            } else { victim = .Some(i) }
+        }
+        let .Some(vi) = victim else { break }
+        let _ = c.rows.try_remove(vi)
+    }
+    while true {
+        let total = 0u64
+        for r in c.rows { total += r.bytes }
+        if total <= RECENT_HISTORY_MAX_TOTAL_BYTES { break }
+        let victim: Option<u64> = .None
+        for i in 0..c.rows.len() {
+            if c.rows[i].key == protected_key { continue }
+            if victim is .Some(v) {
+                if c.rows[i].updated_at < c.rows[v].updated_at { victim = .Some(i) }
+            } else { victim = .Some(i) }
+        }
+        let .Some(vi) = victim else { break }
+        let _ = c.rows.try_remove(vi)
+    }
+}
+
+pub fn BrowserRecentHistoryCache.write(mut c: BrowserRecentHistoryCache, args: RecentHistoryWriteArgs) -> bool {
+    if !args.is_current_start { return false }
+    let key = recent_history_cache_key(args.authority, args.thread_id)
+    if args.bytes == 0u64 || args.bytes > RECENT_HISTORY_MAX_BYTES || args.item_count > RECENT_HISTORY_MAX_ITEMS {
+        c.rows.retain { row => row.key != key }
+        return false
+    }
+    if !args.is_current_commit { return false }
+    let rec = RecentHistoryRecord {
+        version: 2u64,
+        key: key.clone(),
+        authority: args.authority.clone(),
+        thread_id: args.thread_id.clone(),
+        updated_at: args.updated_at,
+        bytes: args.bytes,
+        item_count: args.item_count,
+        payload_valid: true,
+        payload_json: args.payload_json.clone(),
+    }
+    if brh_find_key(c, key) is .Some(idx) { c.rows[idx] = move rec }
+    else { c.rows.push(move rec) }
+    brh_prune(mut c, key)
+    true
+}
+
+pub fn BrowserRecentHistoryCache.put_raw(mut c: BrowserRecentHistoryCache, rec: RecentHistoryRecord) {
+    if brh_find_key(c, rec.key) is .Some(idx) { c.rows[idx] = rec.clone() }
+    else { c.rows.push(rec.clone()) }
+}
+
+pub fn BrowserRecentHistoryCache.read(
+    c: BrowserRecentHistoryCache,
+    authority: str,
+    thread_id: str,
+) -> Option<str> {
+    let key = recent_history_cache_key(authority, thread_id)
+    let .Some(idx) = brh_find_key(c, key) else { return .None }
+    let row = c.rows[idx]
+    if row.version != 2u64 || row.thread_id != thread_id || row.bytes == 0u64 ||
+        row.bytes > RECENT_HISTORY_MAX_BYTES || row.item_count > RECENT_HISTORY_MAX_ITEMS ||
+        !row.payload_valid {
+        return .None
+    }
+    .Some(row.payload_json.clone())
+}
+
+pub fn BrowserRecentHistoryCache.purge_for_connection(
+    mut c: BrowserRecentHistoryCache,
+    connection_key: str,
+) {
+    let prefix = brh_paired_prefix(connection_key)
+    c.rows.retain { row => !row.authority.starts_with(prefix) }
+}
+
+pub struct BrowserOfflineCache {
+    pub review: BrowserReviewCache = browser_review_cache_new()
+    pub recent: BrowserRecentHistoryCache = browser_recent_history_new()
+}
+
+pub fn browser_offline_cache_new() -> BrowserOfflineCache { BrowserOfflineCache {} }

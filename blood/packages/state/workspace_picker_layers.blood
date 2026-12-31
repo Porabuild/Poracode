@@ -1,0 +1,188 @@
+namespace state
+
+/// Project the current picker state into a render-ready view. All labels are
+/// resolved through the supplied catalog msgids; status dots and buttons read
+/// their flags without re-deriving filter rules in the view.
+pub fn workspace_picker_view(picker: WorkspacePicker, catalog: Catalog) -> WorkspacePickerView {
+    let rows = workspace_picker_project_filter_rows(picker.projects, picker.repo_keys, picker.group_index, picker.filterable_ids)
+    let selected = workspace_picker_selected_set(rows, picker.selection)
+    let is_all = picker.selection is .None
+    let has_workspace_section = picker.workspace.names.len() >= 2
+    let workspace_value = picker.workspace.current(true).to_owned()
+    let sheet_label_key = if picker.has_status_view { WORKSPACE_PICKER_MSG_FILTER_THREADS } else { WORKSPACE_PICKER_MSG_FILTER_BY_PROJECT }
+    let label = wp_view_trigger_label(rows, picker.selection, picker.servers)
+    let label_text = workspace_picker_label_text(label, catalog)
+    let filtered = !is_all || (picker.has_status_view && picker.show_done) || (has_workspace_section && !workspace_value.is_empty())
+    let trigger = WorkspacePickerTrigger {
+        label, text: label_text, sheet_label_key: sheet_label_key.clone(), sheet_label: catalog.text(sheet_label_key).to_owned()
+        desktop_aria_label_key: WORKSPACE_PICKER_MSG_FILTER_BY_PROJECT
+        desktop_aria_label: catalog.text(WORKSPACE_PICKER_MSG_FILTER_BY_PROJECT).to_owned()
+        mobile_icon_trigger: picker.mobile_icon_trigger
+        expanded: picker.filter_open()
+        filtered, accent: filtered
+    }
+    let selected_keys = workspace_picker_selected_keys(rows, picker.selection)
+    let desktop_menu: Option<WorkspacePickerDesktopMenu> = .None
+    if !picker.mobile && picker.filter_open() {
+        let filterable_rows: Vec<WorkspacePickerRowView> = []
+        let unavailable_rows: Vec<WorkspacePickerRowView> = []
+        for i in 0..rows.available.len() {
+            let row = rows.available[i]
+            let is_selected = workspace_picker_row_is_selected(row, selected)
+            let row_view = wp_view_row(row, true, is_selected, picker, catalog, false)
+            filterable_rows.push(move row_view)
+        }
+        for i in 0..rows.unavailable.len() {
+            let row = rows.unavailable[i]
+            let row_view = wp_view_row(row, false, false, picker, catalog, false)
+            unavailable_rows.push(move row_view)
+        }
+        let any_rows = !filterable_rows.is_empty() || !unavailable_rows.is_empty()
+        let both = !filterable_rows.is_empty() && !unavailable_rows.is_empty()
+        let separators = (if any_rows { 1u64 } else { 0u64 }) + (if both { 1u64 } else { 0u64 })
+        desktop_menu = .Some(WorkspacePickerDesktopMenu {
+            aria_label: catalog.text(WORKSPACE_PICKER_MSG_PROJECTS_MENU).to_owned()
+            all_label: catalog.text(WORKSPACE_PICKER_MSG_ALL_PROJECTS).to_owned()
+            all_selected: is_all, selected_keys: selected_keys.clone()
+            filterable: filterable_rows, unavailable: unavailable_rows
+            separator_count: separators, has_unavailable_section: !unavailable_rows.is_empty()
+        })
+    }
+    let sheet: Option<WorkspacePickerSheet> = .None
+    if picker.mobile && (picker.filter_open() || picker.filter_closing) {
+        let has_projects_section = picker.projects.len() > 0 || !has_workspace_section
+        let slots: Vec<WorkspacePickerSlot> = []
+        let separator_count = 0u64
+        if picker.has_status_view {
+            slots.push(.Active)
+            slots.push(.Done)
+            if has_workspace_section || has_projects_section { slots.push(.Separator); separator_count += 1 }
+        }
+        let workspace_rows: Vec<WorkspacePickerSheetWorkspaceRow> = []
+        if has_workspace_section {
+            slots.push(.WorkspaceHeading)
+            slots.push(.AllWorkspaces)
+            for wi in 0..picker.workspace.names.len() {
+                let workspace = picker.workspace.names[wi]
+                slots.push(.Workspace(wi))
+                workspace_rows.push(WorkspacePickerSheetWorkspaceRow {
+                    id: workspace.id.clone(), name: workspace.name.clone(), icon: workspace.icon.clone()
+                    selected: !workspace_value.is_empty() && workspace.id == workspace_value
+                })
+            }
+            if has_projects_section { slots.push(.Separator); separator_count += 1 }
+        }
+        let filterable_rows: Vec<WorkspacePickerRowView> = []
+        let unavailable_rows: Vec<WorkspacePickerRowView> = []
+        if has_projects_section {
+            if has_workspace_section { slots.push(.ProjectsHeading) }
+            slots.push(.AllProjects)
+            for i in 0..rows.available.len() {
+                let row = rows.available[i]
+                let is_selected = workspace_picker_row_is_selected(row, selected)
+                let row_view = wp_view_row(row, true, is_selected, picker, catalog, true)
+                filterable_rows.push(move row_view)
+                slots.push(.Filterable(i))
+            }
+            for i in 0..rows.unavailable.len() {
+                let row = rows.unavailable[i]
+                let row_view = wp_view_row(row, false, false, picker, catalog, true)
+                unavailable_rows.push(move row_view)
+                slots.push(.Unavailable(i))
+            }
+        }
+        sheet = .Some(WorkspacePickerSheet {
+            label_key: sheet_label_key, label: catalog.text(sheet_label_key).to_owned()
+            closing: picker.filter_closing, slots, separator_count
+            has_status: picker.has_status_view
+            status_active_label: catalog.text(WORKSPACE_PICKER_MSG_ACTIVE).to_owned()
+            status_active_selected: !picker.show_done
+            status_done_label: catalog.text(WORKSPACE_PICKER_MSG_DONE).to_owned()
+            status_done_count: picker.done_count, status_done_selected: picker.show_done
+            has_workspace_section
+            workspace_heading: catalog.text(WORKSPACE_PICKER_MSG_WORKSPACE).to_owned()
+            all_workspaces_label: catalog.text(WORKSPACE_PICKER_MSG_ALL_WORKSPACES).to_owned()
+            all_workspaces_selected: workspace_value.is_empty(), workspaces: workspace_rows
+            has_projects_section
+            projects_heading: catalog.text(WORKSPACE_PICKER_MSG_PROJECTS).to_owned()
+            all_projects_label: catalog.text(WORKSPACE_PICKER_MSG_ALL_PROJECTS).to_owned()
+            all_projects_selected: is_all, filterable: filterable_rows, unavailable: unavailable_rows
+        })
+    }
+    let project_menu: Option<WorkspacePickerProjectMenu> = .None
+    let submenu: Option<WorkspacePickerSubmenu> = .None
+    if picker.layers.len() >= 2 && picker.layers[1].kind == "project" {
+        let layer = picker.layers[1]
+        if wp_view_find_entry(rows, layer.project_id) is .Some(entry) {
+            let role = if picker.mobile { "button" } else { "menuitem" }
+            let items = wp_view_project_items(picker, entry, catalog, picker.mobile)
+            project_menu = .Some(WorkspacePickerProjectMenu {
+                project_id: entry.meta.id.clone(), project_name: entry.meta.name.clone()
+                title: entry.meta.name.clone()
+                role: if picker.mobile { "dialog" } else { "menu" }
+                mobile: picker.mobile, items
+                backdrop: !picker.mobile, anchor_x: picker.anchor_x, anchor_y: picker.anchor_y
+            })
+            if picker.layers.len() >= 3 && picker.layers[2].kind == "submenu" {
+                let sub = picker.layers[2]
+                let label_key = wp_view_submenu_label_key(sub.submenu_id)
+                let sub_items = wp_view_submenu_items(picker, entry, sub.submenu_id, catalog, role)
+                submenu = .Some(WorkspacePickerSubmenu {
+                    project_id: entry.meta.id.clone(), project_name: entry.meta.name.clone()
+                    submenu_id: sub.submenu_id.clone(), label_key
+                    label: catalog.text(label_key).to_owned()
+                    role: if picker.mobile { "dialog" } else { "menu" }
+                    mobile: picker.mobile, items: sub_items
+                })
+            }
+        }
+    }
+    let layers: Vec<WorkspacePickerLayerView> = []
+    for i in 0..picker.layers.len() {
+        let layer = picker.layers[i]
+        if layer.kind == "filter" {
+            let key = wp_view_layer_label_key(picker, layer.kind)
+            layers.push(WorkspacePickerLayerView { kind: "filter", label_key: key, label: catalog.text(key).to_owned() })
+        } else if layer.kind == "project" {
+            layers.push(WorkspacePickerLayerView {
+                kind: "project", label: layer.project_name.clone(), project_id: layer.project_id.clone(), project_name: layer.project_name.clone()
+            })
+        } else {
+            let key = wp_view_submenu_label_key(layer.submenu_id)
+            layers.push(WorkspacePickerLayerView {
+                kind: "submenu", label_key: key, label: catalog.text(key).to_owned()
+                project_id: layer.project_id.clone(), project_name: layer.project_name.clone()
+                submenu_id: layer.submenu_id.clone()
+            })
+        }
+    }
+    let connection_details: Option<WorkspacePickerTooltip> = .None
+    if !picker.details_row.is_empty() {
+        if wp_view_find_row(rows, picker.details_row) is .Some(row) {
+            let connection = wp_view_connection(row.environments, picker.servers, row.project, catalog)
+            if connection.indicator {
+                let entries: Vec<WorkspacePickerTooltipEntry> = []
+                let lines: Vec<str> = []
+                for i in 0..connection.entries.len() {
+                    let env = connection.entries[i]
+                    entries.push(WorkspacePickerTooltipEntry {
+                        machine_label: env.option_label.clone(), path: env.path.clone()
+                        status: env.status.clone(), status_title_key: env.status_title_key.clone()
+                        status_title: env.status_title.clone()
+                    })
+                    lines.push(env.option_label.clone())
+                    lines.push(env.path.clone())
+                }
+                connection_details = .Some(WorkspacePickerTooltip {
+                    row_id: row.id.clone(), project_id: row.project.meta.id.clone()
+                    entries, visible_text: std.text.join(lines, "\n"), aria_label: connection.aria_label.clone()
+                })
+            }
+        }
+    }
+    WorkspacePickerView {
+        mobile: picker.mobile, open: !picker.layers.is_empty() || picker.filter_closing
+        filter_open: picker.filter_open(), filter_closing: picker.filter_closing
+        trigger, desktop_menu, sheet, project_menu, submenu, layers, connection_details, selected_keys
+    }
+}

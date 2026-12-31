@@ -1,0 +1,283 @@
+namespace state
+
+test "keeps the chats of different source hosts apart for the same project and number" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let github = pr_ask_test_scope42()
+    let gitlab_source = protocol.Source {
+        forge: "gitlab", host: "https://gitlab.example", repository: "owner/repo", remote: "origin"
+    }
+    let gitlab = pr_ask_test_scope42()
+    gitlab.source = .Some(gitlab_source)
+    let s = PrAskSession.new()
+    pr_ask_sync(mut s, c, .Some(github.clone()), .Some(pr_ask_test_selection()), true, pr_ask_test_review42())
+    let first = pr_ask_test_launch_ok(mut s, mut c, "On the first host")?
+    assert s.thread_id == first
+    pr_ask_sync(mut s, c, .Some(gitlab.clone()), .Some(pr_ask_test_selection()), true, pr_ask_test_review42())
+    assert s.thread_id.is_empty()
+    let action = pr_ask_send(mut s, mut c, "On the second host", .None)
+    assert action.started
+    let .Some(start) = c.take() else { assert false; return }
+    let payload = std.json.Cursor.new(pr_ask_test_payload(start)?)
+    let second = payload.field("threadId")?.as_str()?
+    assert second != first
+    let .Some(row) = pr_ask_book_thread(s.book, second) else { assert false; return }
+    assert row.project_id == "project-1"
+    pr_ask_test_mark_idle(mut s, second)
+    assert c.accept(start, 200, "{\"result\":{\"threadId\":${std.json.encode(second)}}}", "")
+    assert pr_ask_update(mut s, mut c)
+    assert s.thread_id == second
+    pr_ask_sync(mut s, c, .Some(github), .Some(pr_ask_test_selection()), true, pr_ask_test_review42())
+    assert s.thread_id == first
+}
+
+test "never splits a surrogate pair in the thread title" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let review = pr_ask_test_review42()
+    review.title = "${std.text.repeat("x", 88)}😀 tail"
+    let s = PrAskSession.new()
+    pr_ask_sync(mut s, c, .Some(pr_ask_test_scope42()), .Some(pr_ask_test_selection()), true, review)
+    assert pr_ask_send(mut s, mut c, "Hi", .None).started
+    let .Some(req) = c.take() else { assert false; return }
+    let payload = std.json.Cursor.new(pr_ask_test_payload(req)?)
+    let id = payload.field("threadId")?.as_str()?
+    let .Some(row) = pr_ask_book_thread(s.book, id) else { assert false; return }
+    let title = row.title
+    assert protocol.utf16_len(title) <= protocol.PR_ASK_TITLE_MAX_CHARS
+    assert title.starts_with("PR #42: xxx")
+    assert title.contains("😀")
+    assert title.ends_with(" t")
+    assert protocol.utf16_len(title) == protocol.PR_ASK_TITLE_MAX_CHARS
+}
+
+test "resolves true for the first message and for a follow-up that was submitted" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let first = pr_ask_send(mut s, mut c, "First", .None)
+    assert first.started
+    let .Some(start) = c.take() else { assert false; return }
+    let _id = pr_ask_test_accept_start(mut s, mut c, start)?
+    let .Some(first_outcome) = pr_ask_outcome(s, first.seq) else { assert false; return }
+    assert first_outcome.accepted
+    let second = pr_ask_send(mut s, mut c, "Second", .None)
+    assert second.started
+    let .Some(follow) = c.take() else { assert false; return }
+    assert follow.operation == "thread-send"
+    assert c.accept(follow, 200, "{\"ok\":true}", "")
+    assert pr_ask_update(mut s, mut c)
+    let .Some(second_outcome) = pr_ask_outcome(s, second.seq) else { assert false; return }
+    assert second_outcome.accepted && !s.starting && s.book.threads.len() == 1
+}
+
+test "shows exactly one user message after a definite launch failure and a retry" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let project = c.workspace.projects[0].clone()
+    let book = PrAskBook.new()
+    let l1 = PrAskLaunch {}
+    let input1 = PrAskLaunchInput {
+        project: project.clone(), selection: pr_ask_test_selection(),
+        title: "PR #42: Improve the overlay", prompt: "Why was the cache removed?"
+    }
+    assert pr_ask_launch_start(mut book, mut l1, mut c, input1)
+    let .Some(req1) = c.take() else { assert false; return }
+    let payload1 = std.json.Cursor.new(pr_ask_test_payload(req1)?)
+    let id = payload1.field("threadId")?.as_str()?
+    let painted = payload1.field("userMessageItemId")?.as_str()?
+    assert book.threads.len() == 1
+    assert book.threads[0].user_message_ids.len() == 1
+    assert book.threads[0].user_message_ids[0] == painted
+    assert c.accept(req1, 400, "{\"error\":{\"code\":\"launch_failed\",\"message\":\"Agent failed to start.\"}}", "")
+    assert pr_ask_launch_update(mut book, mut l1, mut c)
+    assert l1.status == "failed" && l1.thread_id == id && !l1.uncertain
+    assert l1.error == "Agent failed to start."
+    assert book.threads.len() == 1 && book.threads[0].user_message_ids.len() == 1
+    assert book.threads[0].status == "error" && book.threads[0].error == "Agent failed to start."
+    let l2 = PrAskLaunch {}
+    let input2 = PrAskLaunchInput {
+        project: project.clone(), selection: pr_ask_test_selection(),
+        title: "PR #42: Improve the overlay", prompt: "Why was the cache removed?",
+        existing_thread_id: id.clone()
+    }
+    assert pr_ask_launch_start(mut book, mut l2, mut c, input2)
+    let .Some(req2) = c.take() else { assert false; return }
+    let payload2 = std.json.Cursor.new(pr_ask_test_payload(req2)?)
+    assert payload2.field("threadId")?.as_str()? == id
+    assert payload2.field("userMessageItemId")?.as_str()? == painted
+    assert book.threads.len() == 1 && book.threads[0].user_message_ids.len() == 1
+    assert c.accept(req2, 200, "{\"result\":{\"threadId\":${std.json.encode(id)}}}", "")
+    assert pr_ask_launch_update(mut book, mut l2, mut c)
+    assert l2.status == "succeeded" && l2.thread_id == id
+    assert book.threads.len() == 1
+    assert book.threads[0].user_message_ids == [painted]
+}
+
+test "paints the first message once on a clean launch" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let project = c.workspace.projects[0].clone()
+    let book = PrAskBook.new()
+    let l = PrAskLaunch {}
+    let input = PrAskLaunchInput {
+        project, selection: pr_ask_test_selection(),
+        title: "PR #42: Improve the overlay", prompt: "Why was the cache removed?"
+    }
+    assert pr_ask_launch_start(mut book, mut l, mut c, input)
+    let .Some(req) = c.take() else { assert false; return }
+    let payload = std.json.Cursor.new(pr_ask_test_payload(req)?)
+    let id = payload.field("threadId")?.as_str()?
+    let painted = payload.field("userMessageItemId")?.as_str()?
+    assert book.threads.len() == 1
+    assert book.threads[0].user_message_ids.len() == 1
+    assert book.threads[0].user_message_ids[0] == painted
+    assert c.accept(req, 200, "{\"result\":{\"threadId\":${std.json.encode(id)}}}", "")
+    assert pr_ask_launch_update(mut book, mut l, mut c)
+    assert l.status == "succeeded"
+    assert book.threads.len() == 1 && book.threads[0].user_message_ids.len() == 1
+    assert book.threads[0].user_message_ids[0] == painted
+}
+
+test "keeps a failed first question in the composer for an explicit retry" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    pr_ask_set_draft(mut s, "Please explain this review")
+    let action = pr_ask_send(mut s, mut c, "Please explain this review", .None)
+    assert action.started
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 500, "{\"error\":{\"code\":\"host_failure\",\"message\":\"Could not confirm.\"}}", "")
+    assert pr_ask_update(mut s, mut c)
+    let .Some(outcome) = pr_ask_outcome(s, action.seq) else { assert false; return }
+    assert !outcome.accepted && outcome.uncertain
+    let .Some(error) = s.error.clone() else { assert false; return }
+    assert error.message == "Could not confirm." && error.uncertain
+    assert s.draft == "Please explain this review"
+}
+
+test "resolves false and says so when the chat thread or its project is gone" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let id = pr_ask_test_launch_ok(mut s, mut c, "First")?
+    for i in 0..s.book.threads.len() {
+        if s.book.threads[i].id == id { s.book.threads[i].project_id = "removed-project" }
+    }
+    pr_ask_test_sync42(mut s, c)
+    let action = pr_ask_send(mut s, mut c, "Is anyone there?", .None)
+    assert !action.started && action.reason == "thread_unavailable"
+    assert c.take().is_none()
+    let notices = pr_ask_take_notices(mut s)
+    assert notices.len() == 1 && notices[0].kind == "danger" && notices[0].code == "thread_unavailable"
+    let .Some(outcome) = pr_ask_outcome(s, action.seq) else { assert false; return }
+    assert !outcome.accepted
+    assert !s.starting
+}
+
+test "resolves false and surfaces the error when the submit fails" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let _id = pr_ask_test_launch_ok(mut s, mut c, "First")?
+    let action = pr_ask_send(mut s, mut c, "Second", .None)
+    assert action.started
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 400, "{\"error\":{\"code\":\"host_refused\",\"message\":\"host refused\"}}", "")
+    assert pr_ask_update(mut s, mut c)
+    let .Some(outcome) = pr_ask_outcome(s, action.seq) else { assert false; return }
+    assert !outcome.accepted && outcome.message == "host refused"
+    let notices = pr_ask_take_notices(mut s)
+    assert notices.len() == 1 && notices[0].kind == "danger" && notices[0].code == "send_failed" &&
+        notices[0].detail == "host refused"
+    assert !s.starting
+}
+
+test "resolves true without a second error for an uncertain outcome" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let _id = pr_ask_test_launch_ok(mut s, mut c, "First")?
+    let action = pr_ask_send(mut s, mut c, "Second", .None)
+    assert action.started
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 409, "{\"error\":{\"code\":\"command_outcome_uncertain\",\"message\":\"Remote command outcome is uncertain and was not repeated.\"}}", "")
+    assert pr_ask_update(mut s, mut c)
+    let .Some(outcome) = pr_ask_outcome(s, action.seq) else { assert false; return }
+    assert outcome.accepted && outcome.uncertain
+    assert pr_ask_take_notices(mut s).is_empty()
+    assert !s.starting
+}
+
+test "resolves false while the agent is answering and for blank text" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_test_sync42(mut s, c)
+    let id = pr_ask_test_launch_ok(mut s, mut c, "First")?
+    pr_ask_test_mark_working(mut s, id)
+    pr_ask_test_sync42(mut s, c)
+    let busy = pr_ask_send(mut s, mut c, "Too soon", .None)
+    assert !busy.started && busy.reason == "busy"
+    let notices = pr_ask_take_notices(mut s)
+    assert notices.len() == 1 && notices[0].kind == "warning" && notices[0].code == "agent_busy"
+    let blank = pr_ask_send(mut s, mut c, "  ", .None)
+    assert !blank.started && blank.reason == "empty"
+    assert pr_ask_take_notices(mut s).is_empty()
+}
+
+test "resolves false when no agent can start the chat" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let s = PrAskSession.new()
+    pr_ask_sync(mut s, c, .Some(pr_ask_test_scope42()), .None, true, pr_ask_test_review42())
+    let action = pr_ask_send(mut s, mut c, "Anyone?", .None)
+    assert !action.started && action.reason == "unavailable"
+    assert c.take().is_none()
+    let .Some(outcome) = pr_ask_outcome(s, action.seq) else { assert false; return }
+    assert !outcome.accepted
+}
+
+test "keeps at most twenty review chats and drafts in least-recently-used order" {
+    let c = provide { std.sys.Host } { pr_ask_test_connection()? }
+    let drafts_session = PrAskSession.new()
+    for number in 1..=21u64 {
+        pr_ask_sync(mut drafts_session, c, .Some(pr_ask_test_scope_number(number)),
+            .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+        pr_ask_set_draft(mut drafts_session, "draft-$number")
+    }
+    assert drafts_session.drafts.len() == PR_ASK_REMEMBERED_THREADS
+    pr_ask_sync(mut drafts_session, c, .Some(pr_ask_test_scope_number(1)),
+        .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+    assert drafts_session.draft.is_empty()
+    pr_ask_sync(mut drafts_session, c, .Some(pr_ask_test_scope_number(2)),
+        .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+    assert drafts_session.draft == "draft-2"
+    pr_ask_set_draft(mut drafts_session, "updated-2")
+    for number in 22..=22u64 {
+        pr_ask_sync(mut drafts_session, c, .Some(pr_ask_test_scope_number(number)),
+            .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+        pr_ask_set_draft(mut drafts_session, "draft-$number")
+    }
+    pr_ask_sync(mut drafts_session, c, .Some(pr_ask_test_scope_number(3)),
+        .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+    assert drafts_session.draft.is_empty()
+    pr_ask_sync(mut drafts_session, c, .Some(pr_ask_test_scope_number(2)),
+        .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+    assert drafts_session.draft == "updated-2"
+
+    let s = PrAskSession.new()
+    for number in 1..=21u64 {
+        pr_ask_sync(mut s, c, .Some(pr_ask_test_scope_number(number)),
+            .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+        let action = pr_ask_send(mut s, mut c, "Question $number", .None)
+        assert action.started
+        let .Some(req) = c.take() else { assert false; return }
+        let payload = std.json.Cursor.new(pr_ask_test_payload(req)?)
+        assert !payload.field("threadId")?.as_str()?.is_empty()
+        let id = pr_ask_test_accept_start(mut s, mut c, req)?
+        assert !id.is_empty()
+    }
+    assert s.threads.len() == PR_ASK_REMEMBERED_THREADS
+    assert s.book.threads.len() == 21
+    pr_ask_sync(mut s, c, .Some(pr_ask_test_scope_number(1)),
+        .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+    assert s.thread_id.is_empty()
+    pr_ask_sync(mut s, c, .Some(pr_ask_test_scope_number(2)),
+        .Some(pr_ask_test_selection()), true, PrAskReviewData {})
+    assert !s.thread_id.is_empty()
+}

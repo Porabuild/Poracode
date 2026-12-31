@@ -1,0 +1,232 @@
+/// Pure thread files & artifacts extraction (port of `threadArtifacts.ts`)
+/// plus gallery/video adapter reusing `state/gallery_items*.blood` and
+/// `state/gallery_cache*.blood`.
+namespace state
+
+pub const DOCK_ARTIFACTS_COLLAPSED_COUNT: u64 = 5
+
+@derive(Copy, Eq)
+pub enum ThreadArtifactCategory { File, Artifact }
+
+@derive(Eq)
+pub struct ThreadArtifact {
+    pub target: str = ""
+    pub name: str = ""
+    pub external: bool = false
+    pub category: ThreadArtifactCategory = .Artifact
+}
+
+@derive(Eq)
+pub struct ThreadFilesAndArtifacts {
+    pub files: Vec<ThreadArtifact> = []
+    pub artifacts: Vec<ThreadArtifact> = []
+}
+
+priv struct ArtifactCacheEntry {
+    thread_id: str = ""
+    structural_version: u64 = 0
+    formatter_key: str = ""
+    all: Vec<ThreadArtifact> = []
+    split: ThreadFilesAndArtifacts = ThreadFilesAndArtifacts {}
+}
+
+pub struct ThreadArtifactCache {
+    entries: Vec<ArtifactCacheEntry> = []
+}
+
+@derive(Eq)
+pub struct ThreadVideo {
+    pub target: str = ""
+    pub name: str = ""
+    pub mime: str = ""
+}
+
+pub struct DockMediaProjection {
+    pub images: Vec<GalleryItemsImage> = []
+    pub videos: Vec<ThreadVideo> = []
+    pub total: u64 = 0
+    pub collection: GalleryItemsCollection = GalleryItemsCollection {}
+}
+
+pub fn ThreadArtifactCache.new() -> ThreadArtifactCache { ThreadArtifactCache {} }
+
+pub fn ThreadArtifactCache.clear(mut cache: ThreadArtifactCache, thread_id: str) {
+    let .Some(idx) = cache.entries.find_index { e => e.thread_id == thread_id } else { return }
+    let _ = cache.entries.try_remove(idx)
+}
+
+priv fn art_item_artifacts(item: Item, formatter: Option<fn(str) -> str>) -> Vec<ThreadArtifact> {
+    let out: Vec<ThreadArtifact> = []
+    if !item.parent.is_empty() || item.status != "completed" { return move out }
+    if item.kind != "assistant_message" && item.kind != "user_message" { return move out }
+    if !item.payload.is_empty() {
+        let _parsed: Option<()> = try {
+            let root = std.json.Cursor.new(item.payload)
+            if root.kind()? is .Object {
+                if root.opt_field("content")? is .Some(content) && content.kind()? is .Array {
+                    let blocks = content
+                    while blocks.next_elem()? is .Some(entry) {
+                        if !(entry.kind()? is .Object) { continue }
+                        if entry.str_or("kind", "")? != "file" { continue }
+                        let path = entry.str_or("path", "")?
+                        if path.is_empty() { continue }
+                        let mime = entry.str_or("mimeType", "")?
+                        if gallery_items_is_image_path(path, mime) || gallery_items_is_video_path(path, mime) {
+                            continue
+                        }
+                        let normalized = chat_window_normalize_windows_drive_path(path)
+                        let raw_name = entry.str_or("name", "")?
+                        let name = if raw_name.is_empty() { gallery_items_file_name_from_path(normalized) } else { raw_name }
+                        out.push(ThreadArtifact {
+                            target: normalized, name, external: false, category: .File,
+                        })
+                    }
+                }
+            }
+            .Some(())
+        } catch { std.json.Bad { .. } => .None }
+    }
+    if item.kind == "assistant_message" {
+        let raw_text = find_assistant_display_text(item)
+        let hrefs: Vec<str> = if formatter is .Some(fmt) {
+            art_extract_markdown_hrefs(fmt(raw_text))
+        } else {
+            art_extract_markdown_hrefs(raw_text)
+        }
+        for href in hrefs {
+            if art_from_href(href) is .Some(artifact) {
+                out.push(move artifact)
+            }
+        }
+    }
+    move out
+}
+
+pub fn collect_thread_artifacts(items: [Item], formatter: Option<fn(str) -> str> = .None) -> Vec<ThreadArtifact> {
+    let out: Vec<ThreadArtifact> = []
+    let index_by_target: Map<str, u64> = Map.new<str, u64>()
+    let i = items.len()
+    while i > 0u64 {
+        i -= 1
+        let found = art_item_artifacts(items[i], formatter)
+        for artifact in found {
+            if index_by_target.get_cloned(artifact.target) is .Some(pos) {
+                let existing = out[pos].clone()
+                let category = if existing.category != .File && artifact.category == .File { ThreadArtifactCategory.File } else { existing.category }
+                let default_name = gallery_items_file_name_from_path(existing.target)
+                let incoming_custom = artifact.category == .File && artifact.name != gallery_items_file_name_from_path(artifact.target)
+                let name = if existing.name == default_name && incoming_custom { artifact.name.clone() } else { existing.name.clone() }
+                if category != existing.category || name != existing.name {
+                    out[pos] = ThreadArtifact { target: existing.target.clone(), name, external: existing.external, category }
+                }
+                continue
+            }
+            index_by_target.insert(artifact.target.clone(), out.len())
+            out.push(artifact.clone())
+        }
+    }
+    move out
+}
+
+pub fn split_thread_artifacts(items: [ThreadArtifact]) -> ThreadFilesAndArtifacts {
+    let files: Vec<ThreadArtifact> = []
+    let artifacts: Vec<ThreadArtifact> = []
+    for item in items {
+        if item.category == .File { files.push(item.clone()) }
+        else { artifacts.push(item.clone()) }
+    }
+    ThreadFilesAndArtifacts { files, artifacts }
+}
+
+pub fn collect_thread_files_and_artifacts(items: [Item], formatter: Option<fn(str) -> str> = .None) -> ThreadFilesAndArtifacts {
+    split_thread_artifacts(collect_thread_artifacts(items, formatter))
+}
+
+pub fn ThreadArtifactCache.select(
+    mut cache: ThreadArtifactCache,
+    thread_id: str,
+    structural_version: u64,
+    formatter_key: str,
+    items: [Item],
+    formatter: Option<fn(str) -> str> = .None,
+) -> ThreadFilesAndArtifacts {
+    if (cache.entries.find_index { e => e.thread_id == thread_id }) is .Some(idx) {
+        if cache.entries[idx].structural_version == structural_version &&
+            cache.entries[idx].formatter_key == formatter_key {
+            return cache.entries[idx].split.clone()
+        }
+    }
+    let all = collect_thread_artifacts(items, formatter)
+    let split = split_thread_artifacts(all)
+    if cache.entries.len() > 200u64 { cache.entries.clear() }
+    let entry = ArtifactCacheEntry {
+        thread_id: thread_id.clone(),
+        structural_version,
+        formatter_key: formatter_key.clone(),
+        all,
+        split: split.clone(),
+    }
+    if (cache.entries.find_index { e => e.thread_id == thread_id }) is .Some(idx) {
+        cache.entries[idx] = entry
+    } else {
+        cache.entries.push(entry)
+    }
+    move split
+}
+
+/// Collect video attachments newest-first alongside gallery images.
+pub fn collect_thread_videos(items: [Item]) -> Vec<ThreadVideo> {
+    let out: Vec<ThreadVideo> = []
+    let seen: Set<str> = Set.new<str>()
+    let i = items.len()
+    while i > 0u64 {
+        i -= 1
+        let item = items[i]
+        if !item.parent.is_empty() || item.payload.is_empty() { continue }
+        if item.kind != "user_message" && item.kind != "assistant_message" { continue }
+        let _parsed: Option<()> = try {
+            let root = std.json.Cursor.new(item.payload)
+            if root.kind()? is .Object {
+                if root.opt_field("content")? is .Some(content) && content.kind()? is .Array {
+                    let blocks = content
+                    while blocks.next_elem()? is .Some(entry) {
+                        if !(entry.kind()? is .Object) { continue }
+                        let kind = entry.str_or("kind", "")?
+                        if kind != "file" && kind != "video" { continue }
+                        let path = entry.str_or("path", "")?
+                        if path.is_empty() { continue }
+                        let mime = entry.str_or("mimeType", "")?
+                        if !gallery_items_is_video_path(path, mime) { continue }
+                        let target = chat_window_normalize_windows_drive_path(path)
+                        if !seen.insert(target.clone()) { continue }
+                        let raw_name = entry.str_or("name", "")?
+                        let name = if raw_name.is_empty() { gallery_items_file_name_from_path(target) } else { raw_name }
+                        out.push(ThreadVideo { target, name, mime })
+                    }
+                }
+            }
+            .Some(())
+        } catch { std.json.Bad { .. } => .None }
+    }
+    move out
+}
+
+/// Combined Media dock projection reusing `gallery_cache_fetch` and
+/// returning images and videos newest-first (chronological view helpers live
+/// in `gallery_items_ordered`).
+pub fn dock_media_collect(
+    mut cache: GalleryCache,
+    query: GalleryCacheQuery,
+    items: [Item],
+    resolvers: GalleryItemsResolvers,
+) -> DockMediaProjection {
+    let videos = collect_thread_videos(items)
+    let fetched: Option<GalleryCacheFetch> = try {
+        .Some(gallery_cache_fetch(mut cache, query, items, resolvers, .None)?)
+    } catch { GalleryItemsResolveError { .. } => .None }
+    let collection = if fetched is .Some(f) { f.collection } else { GalleryItemsCollection { scope: resolvers.scope.clone() } }
+    let images = collection.images.clone()
+    let total = images.len() + videos.len()
+    DockMediaProjection { images, videos, total, collection }
+}
+

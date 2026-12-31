@@ -1,0 +1,212 @@
+namespace state
+
+priv fn wp_view_server_info(servers: [WorkspacePickerServer], desktop_id: str) -> WorkspacePickerServerInfo {
+    if desktop_id.is_empty() { return WorkspacePickerServerInfo {} }
+    for i in 0..servers.len() {
+        let key = if !servers[i].connection_id.is_empty() { servers[i].connection_id.clone() } else { servers[i].desktop_id.clone() }
+        if key == desktop_id {
+            let name = if servers[i].label.is_empty() { "" } else { protocol.workspace_picker_desktop_title(servers[i].label) }
+            return WorkspacePickerServerInfo { index: .Some(i), name, status: servers[i].status.clone() }
+        }
+    }
+    WorkspacePickerServerInfo {}
+}
+
+/// Display name of the paired machine hosting `entry`, if its record is known.
+pub fn workspace_picker_entry_server_name(entry: WorkspacePickerEntry, servers: [WorkspacePickerServer]) -> str {
+    let desktop_id = entry.host_server()
+    let info = wp_view_server_info(servers, desktop_id)
+    info.name
+}
+
+/// Mirrored project whose owning connection is neither online nor reporting a
+/// non-transport error; local projects are always reachable.
+pub fn workspace_picker_entry_unreachable(entry: WorkspacePickerEntry, servers: [WorkspacePickerServer]) -> bool {
+    if entry.meta.remote_server.is_empty() { return false }
+    let info = wp_view_server_info(servers, entry.meta.remote_server)
+    info.status != "online" && info.status != "error"
+}
+
+priv fn wp_view_is_remote_kind(kind: str) -> bool {
+    kind == "remote" || kind == "remote-wsl"
+}
+
+priv fn wp_view_machine_status(raw: str, remote: bool) -> str {
+    if !remote || raw == "online" || raw == "error" { return "online" }
+    if raw == "connecting" { return "connecting" }
+    "offline"
+}
+
+priv fn wp_view_status_key(status: str) -> str {
+    if status == "online" { return WORKSPACE_PICKER_MSG_ONLINE }
+    if status == "connecting" { return WORKSPACE_PICKER_MSG_CONNECTING }
+    if status == "error" { return WORKSPACE_PICKER_MSG_CONNECTION_ERROR }
+    WORKSPACE_PICKER_MSG_OFFLINE
+}
+
+priv fn wp_view_environment(entry: WorkspacePickerEntry, servers: [WorkspacePickerServer], catalog: Catalog) -> WorkspacePickerEnvironmentView {
+    let desktop_id = entry.host_server()
+    let path = entry.display_path()
+    let wsl = entry.meta.location_kind == "wsl"
+    if desktop_id.is_empty() {
+        let kind = if wsl { "local-wsl" } else { "local" }
+        let label = if wsl {
+            let args: Vec<(str, str)> = [("0", entry.meta.distro.clone())]
+            profile_render(catalog, WORKSPACE_PICKER_MSG_WSL_LABEL, args)
+        } else {
+            catalog.text(WORKSPACE_PICKER_MSG_LOCAL).to_owned()
+        }
+        let option = if kind == "local-wsl" && !entry.meta.distro.is_empty() { entry.meta.distro.clone() } else { label.clone() }
+        let description = "$option: $path"
+        return WorkspacePickerEnvironmentView {
+            project_id: entry.meta.id.clone(), machine_kind: kind, machine_label: label
+            option_label: option, path, description
+        }
+    }
+    let info = wp_view_server_info(servers, desktop_id)
+    let server_label = if info.name.is_empty() { desktop_id } else { info.name.clone() }
+    let kind = if wsl { "remote-wsl" } else { "remote" }
+    let label = if wsl {
+        let args: Vec<(str, str)> = [("serverName", server_label), ("0", entry.meta.distro.clone())]
+        profile_render(catalog, WORKSPACE_PICKER_MSG_REMOTE_WSL_LABEL, args)
+    } else {
+        server_label
+    }
+    let status = wp_view_machine_status(info.status, true)
+    let title_key = wp_view_status_key(status)
+    let title = catalog.text(title_key).to_owned()
+    let option = label.clone()
+    let description = "$option: $path"
+    WorkspacePickerEnvironmentView {
+        project_id: entry.meta.id.clone(), machine_kind: kind, machine_label: label
+        option_label: option, path, status, status_title_key: title_key, status_title: title, description
+    }
+}
+
+priv fn wp_view_connection(environments: [WorkspacePickerEntry], servers: [WorkspacePickerServer], project: WorkspacePickerEntry, catalog: Catalog) -> WorkspacePickerConnectionView {
+    let entries: Vec<WorkspacePickerEnvironmentView> = []
+    let labels: Vec<str> = []
+    let descriptions: Vec<str> = []
+    for i in 0..environments.len() {
+        let view = wp_view_environment(environments[i], servers, catalog)
+        labels.push(view.option_label.clone())
+        descriptions.push(view.description.clone())
+        entries.push(move view)
+    }
+    let show_details = entries.len() > 0 && (entries.len() > 1 || entries[0].machine_kind != "local")
+    if !show_details {
+        let mobile_text = if environments.len() == 1 { workspace_picker_entry_server_name(project, servers) } else { "" }
+        let has_text = !mobile_text.is_empty()
+        return WorkspacePickerConnectionView {
+            entries, mobile_indicator: environments.len() > 1
+            mobile_text, mobile_has_text: has_text
+        }
+    }
+    let remote_count = 0u64
+    let any_online = false
+    let any_connecting = false
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        if wp_view_is_remote_kind(entry.machine_kind) {
+            remote_count += 1
+            if entry.status == "online" { any_online = true }
+            if entry.status == "connecting" { any_connecting = true }
+        }
+    }
+    let kind = if remote_count > 0 { "remote" } else { "machine" }
+    let status = if remote_count == 0 { "" } else if any_online { "online" } else if any_connecting { "connecting" } else { "offline" }
+    let status_key = if status.is_empty() { "" } else { wp_view_status_key(status).clone() }
+    let status_title = if status_key.is_empty() { "" } else { catalog.text(status_key).to_owned() }
+    let machine_kind = if entries.is_empty() { "" } else { entries[0].machine_kind.clone() }
+    let mobile_text = if environments.len() == 1 { workspace_picker_entry_server_name(project, servers) } else { "" }
+    let has_text = !mobile_text.is_empty()
+    WorkspacePickerConnectionView {
+        indicator: true, kind, machine_kind, status, status_title_key: status_key, status_title
+        aria_label: std.text.join(labels, ", "), description: std.text.join(descriptions, "; ")
+        entries, mobile_indicator: environments.len() > 1, mobile_text, mobile_has_text: has_text
+    }
+}
+
+priv fn wp_view_row_count(picker: WorkspacePicker, row: WorkspacePickerFilterRow) -> u64 {
+    let total = 0u64
+    for member in row.members {
+        for i in 0..picker.thread_counts.len() {
+            if picker.thread_counts[i].project_id == member.meta.id { total += picker.thread_counts[i].count }
+        }
+    }
+    total
+}
+
+priv fn wp_view_row(row: WorkspacePickerFilterRow, available: bool, selected: bool, picker: WorkspacePicker, catalog: Catalog, mobile_row: bool) -> WorkspacePickerRowView {
+    let project = row.project
+    let connection = wp_view_connection(row.environments, picker.servers, project, catalog)
+    let home = project.meta.home
+    let show_environment = mobile_row && row.environments.len() == 1
+    let icon_kind = if home {
+        "house"
+    } else if show_environment {
+        let desktop_id = project.host_server()
+        if !desktop_id.is_empty() {
+            "remote-server"
+        } else if project.meta.location_kind == "windows" {
+            "monitor"
+        } else if project.meta.location_kind == "wsl" {
+            "tux"
+        } else {
+            "folder-open"
+        }
+    } else {
+        "folder-open"
+    }
+    let icon_status = if icon_kind == "remote-server" {
+        let desktop_id = project.host_server()
+        let info = wp_view_server_info(picker.servers, desktop_id)
+        if info.name.is_empty() { "" } else if info.status.is_empty() { "offline" } else { info.status.clone() }
+    } else { "" }
+    let action_args: Vec<(str, str)> = [("0", project.meta.name.clone())]
+    let unavailable_overflow = WorkspacePickerOverflow {
+        label: profile_render(catalog, WORKSPACE_PICKER_MSG_PROJECT_ACTIONS, action_args)
+        mobile: mobile_row, hover_bg: !mobile_row, ms_auto: !mobile_row && !available
+    }
+    let overflow: Option<WorkspacePickerOverflow> = if home { .None } else { .Some(unavailable_overflow) }
+    let role = if mobile_row {
+        if available { "button" } else { "static" }
+    } else if available { "menuitemcheckbox" } else { "menuitem" }
+    let count: Option<u64> = if available { .Some(wp_view_row_count(picker, row)) } else { .None }
+    let description = if mobile_row { "" } else { connection.description.clone() }
+    let mobile_text = connection.mobile_text.clone()
+    let mobile_indicator = connection.mobile_indicator
+    WorkspacePickerRowView {
+        id: row.id.clone(), project_id: project.meta.id.clone(), name: project.meta.name.clone()
+        available, selected, count, home, disabled: project.meta.disabled
+        mirrored: project.mirrored(), unreachable: workspace_picker_entry_unreachable(project, picker.servers)
+        icon_kind, icon_show_environment: show_environment, icon_status
+        connection, description, overflow
+        overflow_spacer: home && mobile_row
+        mobile_text, mobile_indicator
+        role, static_row: !available, item_indicator: !mobile_row
+    }
+}
+
+fn wp_view_trigger_label(rows: WorkspacePickerFilterRows, selection: Option<Vec<str>>, servers: [WorkspacePickerServer]) -> WorkspacePickerLabel {
+    let is_all = selection is .None
+    let selected = workspace_picker_selected_set(rows, selection)
+    let selected_rows: Vec<u64> = []
+    for ri in 0..rows.available.len() {
+        if workspace_picker_row_is_selected(rows.available[ri], selected) { selected_rows.push(ri) }
+    }
+    if is_all || (selected_rows.is_empty() && selection is .Some(_)) {
+        return WorkspacePickerLabel { kind: "all-projects" }
+    }
+    if selected_rows.len() == 1 {
+        let row = rows.available[selected_rows[0]]
+        let machine = if row.environments.len() == 1 { workspace_picker_entry_server_name(row.project, servers) } else { "" }
+        return WorkspacePickerLabel { kind: "project", project_name: row.project.meta.name.clone(), machine }
+    }
+    WorkspacePickerLabel { kind: "count", count: selected_rows.len() }
+}
+
+priv struct WorkspacePickerItemText {
+    key: str
+    label: str
+}

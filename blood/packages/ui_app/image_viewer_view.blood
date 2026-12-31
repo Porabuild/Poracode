@@ -1,0 +1,405 @@
+namespace ui_app
+
+priv fn inline_image_size(slide: ImageViewerSlideData, max_width: f32, viewport_h: f32) -> ui.Size {
+    let max_h = std.f32.min(288.0, std.f32.max(96.0, viewport_h * 0.4))
+    let max_w = std.f32.max(48.0, max_width)
+    let resolved = state.transcript_images_resolve_inline_dimensions(
+        if slide.width > 0 { .Some(slide.width) } else { .None },
+        if slide.height > 0 { .Some(slide.height) } else { .None },
+        .None, .None,
+    )
+    if resolved is .Some(dims) {
+        let _ = state.transcript_images_reserve_inline_slot(.Some(dims.width.to_i64()), .Some(dims.height.to_i64()))
+        let fitted = fit_picture(dims.width.to_f32(), dims.height.to_f32(), ui.Size { w: max_w, h: max_h })
+        return ui.Size { w: std.f32.max(48.0, fitted.w), h: std.f32.max(36.0, fitted.h) }
+    }
+    ui.Size { w: std.f32.min(max_w, 240.0), h: std.f32.min(max_h, 160.0) }
+}
+
+pub fn transcript_item_images(s: Model, mut v: ui.View<Msg>, item: state.Item, max_width: f32) {
+    if !item.pictured { return }
+    let .Some(entry) = s.image_viewer.inline.get_view(item.id) else { return }
+    let images = entry.images
+    let t = page_theme(s)
+    let card_style = content_surface_style(s, ui.Style { clip_children: true })
+    v.col("images", ui.Box { gap: 6.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
+        for i in 0..images.len() {
+            let img = images[i]
+            let size = inline_image_size(img, max_width, v.height())
+            let label = s.catalog.text("Open image preview")
+            let caption = if !img.alt.is_empty() { img.alt.clone() }
+                else if !img.file_name.is_empty() { img.file_name.clone() }
+                else { s.catalog.text("Image preview").to_owned() }
+            v.stack_at("image-card", i, ui.Box {
+                w: .Fixed(size.w), h: .Fixed(size.h)
+                style: v.style(card_style)
+            }) { mut v =>
+                let clear = ui.Color.clear()
+                let hit = ui.Style {
+                    color: .Some(clear), bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.04)))
+                    hover_bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.08)))
+                    pressed_bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.12)))
+                    pad: ui.Insets.zero()
+                }
+                v.button_box("open", label, .Fill, .Fill, v.style(hit), Msg.ImageViewer(.OpenThreadImage { item_id: item.id.clone(), slot: i }))
+                v.describe(0u8, caption.clone())
+                v.row("preview", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.all(8.0) }) { mut v =>
+                    v.decorative()
+                    if (try s.image_viewer.textures.get(img.key)) is .Ok(texture) {
+                        let fitted = fit_picture(texture.width, texture.height, size)
+                        v.image("bitmap", fitted, texture.image)
+                    } else {
+                        draw_icon(mut v, "icon", .Image, 18.0, t.muted, "")
+                        poraui.text(mut v, "caption", caption, t, poraui.Text { size: 12.0, muted: true })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn lightbox_glass_style(s: Model, t: poraui.theme.Theme, radius: f32) -> ui.Style {
+    let base = popover_theme(s, t)
+    let fill = control_tint(base.overlay, t.foreground, 0.02)
+    let border = css_over(fill, t.border)
+    floating_shadow(ui.Style {
+        bg: .Some(poraui.ink(fill))
+        border: .Some(poraui.ink(border))
+        border_w: 1.0
+        radius
+        overlay: true
+        blocks_input: true
+    }, t, false)
+}
+
+priv fn lightbox_circle_button(
+    s: Model,
+    mut v: ui.View<Msg>,
+    key: str,
+    label: view str,
+    icon: poraui.theme.IconName,
+    glyph_size: f32,
+    t: poraui.theme.Theme,
+    disabled: bool,
+    side: f32,
+    move msg: Msg,
+) {
+    let base = popover_theme(s, t)
+    let fill = control_tint(base.overlay, t.foreground, 0.02)
+    let border = css_over(fill, t.border)
+    let hover = if disabled { fill } else { css_over(fill, poraui.core.rgba32(s.appearance_ui.css.view().paint.row_hover)) }
+    let ink = if disabled { poraui.core.with_alpha(t.muted, 0.35) } else { t.muted }
+    let style = floating_shadow(ui.Style {
+        color: .Some(ui.Color.clear())
+        bg: .Some(poraui.ink(fill))
+        hover_bg: .Some(poraui.ink(hover))
+        pressed_bg: .Some(poraui.ink(hover))
+        border: .Some(poraui.ink(border))
+        border_w: 1.0
+        radius: side * 0.5
+        pad: ui.Insets.zero()
+        opacity: if disabled { 0.35 } else { 1.0 }
+    }, t, false)
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, v.style(style), move msg)
+        v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
+        v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, "icon", icon, glyph_size, ink, "")
+        }
+    }
+}
+
+priv fn lightbox_bar_button(
+    s: Model,
+    mut v: ui.View<Msg>,
+    key: str,
+    label: view str,
+    icon: poraui.theme.IconName,
+    t: poraui.theme.Theme,
+    disabled: bool,
+    move msg: Msg,
+) {
+    let base = popover_theme(s, t)
+    let clear = ui.Color.clear()
+    let hover = if disabled { clear } else { poraui.ink(css_over(base.overlay, poraui.core.rgba32(s.appearance_ui.css.view().paint.row_hover))) }
+    let ink = if disabled { poraui.core.with_alpha(t.muted, 0.35) } else { t.muted }
+    let style = ui.Style {
+        color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hover), pressed_bg: .Some(hover)
+        radius: 14.0, pad: ui.Insets.zero()
+    }
+    v.stack(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, v.style(style), move msg)
+        v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
+        v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, "icon", icon, 16.0, ink, "")
+        }
+    }
+}
+
+priv fn lightbox_render_slide(
+    s: Model,
+    mut v: ui.View<Msg>,
+    slide: ImageViewerSlideData,
+    stage: ui.Rect,
+    t: poraui.theme.Theme,
+) {
+    let motion = s.image_viewer.motion
+    let scale = std.f64.max(1.0, motion.zoom.canvas.scale).to_f32()
+    let pan_x = motion.zoom.canvas.pan.x.to_f32()
+    let pan_y = motion.zoom.canvas.pan.y.to_f32()
+    let track_x = if motion.pager.has_transform { motion.pager.track_x.to_f32() } else { 0.0f32 }
+    let dismiss_y = if motion.dismiss.frame_active { motion.dismiss.frame.y.to_f32() } else { 0.0f32 }
+    let dismiss_scale = if motion.dismiss.frame_active { motion.dismiss.frame.scale.to_f32() } else { 1.0f32 }
+    let tex: Option<Texture> = if slide.attachment_handle != 0 {
+        if (try s.pictures.get(slide.attachment_handle)) is .Ok(tx) { .Some(tx) } else { .None }
+    } else {
+        if (try s.image_viewer.textures.get(slide.key)) is .Ok(tx) { .Some(tx) } else { .None }
+    }
+    let nat_w: f32 = if tex is .Some(tx) && tx.width > 0.0 { tx.width }
+        else if slide.width > 0 { slide.width.to_f32() } else { 480.0 }
+    let nat_h: f32 = if tex is .Some(tx) && tx.height > 0.0 { tx.height }
+        else if slide.height > 0 { slide.height.to_f32() } else { 320.0 }
+    let base_size = fit_picture(nat_w, nat_h, ui.Size { w: stage.w, h: stage.h })
+    let paint_w = std.f32.max(1.0, base_size.w * scale * dismiss_scale)
+    let paint_h = std.f32.max(1.0, base_size.h * scale * dismiss_scale)
+    let dx = pan_x + track_x
+    let dy = pan_y + dismiss_y
+    let frame_style = ui.Style {
+        bg: .Some(poraui.ink(t.surface))
+        radius: 8.0
+        clip_children: true
+        blocks_input: true
+        shadow_alpha: 0.5
+        shadow_blur: 24.0
+        shadow_dy: 8.0
+    }
+    v.col("slide", ui.Box {
+        w: .Fill, h: .Fill, align: .Center, justify: .Center
+        pad: ui.Insets {
+            left: std.f32.max(0.0, dx * 2.0), right: std.f32.max(0.0, -dx * 2.0)
+            top: std.f32.max(0.0, dy * 2.0), bottom: std.f32.max(0.0, -dy * 2.0)
+        }
+    }) { mut v =>
+        v.stack("image", ui.Box {
+            w: .Fixed(paint_w), h: .Fixed(paint_h)
+            style: v.style(frame_style)
+        }) { mut v =>
+            let caption = if !slide.alt.is_empty() { slide.alt.clone() }
+                else if !slide.file_name.is_empty() { slide.file_name.clone() }
+                else { s.catalog.text("Image preview").to_owned() }
+            if slide.attachment_handle != 0 && s.surface != .Desktop {
+                v.surface_styled("surface", slide.attachment_handle, .Fill, .Fill, v.style(ui.Style { radius: 8.0 }))
+            } else if tex is .Some(tx) {
+                v.image_styled("bitmap", ui.Size { w: paint_w, h: paint_h }, tx.image, v.style(ui.Style { radius: 8.0 }))
+            } else {
+                v.col("placeholder", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                    v.decorative()
+                    draw_icon(mut v, "icon", .Image, 28.0, t.muted, "")
+                    poraui.text(mut v, "label", caption.clone(), t, poraui.Text { size: 13.0, align: .Center })
+                    if slide.width > 0 && slide.height > 0 {
+                        poraui.text(mut v, "dims", "${slide.width} × ${slide.height}", t, poraui.Text { size: 11.0, muted: true })
+                    }
+                }
+            }
+            v.on_input { move e =>
+                let now_ms = (e.time_ns / 1000000).to_f64()
+                let cx = (e.rect.x + e.x).to_f64()
+                let cy = (e.rect.y + e.y).to_f64()
+                match e.kind {
+                    .Down { button, .. } => if button == .Left {
+                        .Send(Msg.ImageViewer(.PointerDown {
+                            pointer_id: 1, pointer_type: "mouse", x: cx, y: cy, now_ms, on_image: true
+                        }))
+                    } else { .Pass }
+                    .Move => .Send(Msg.ImageViewer(.PointerMove { pointer_id: 1, x: cx, y: cy, now_ms }))
+                    .Up { button } => if button == .Left {
+                        .Send(Msg.ImageViewer(.PointerUp { pointer_id: 1, x: cx, y: cy, now_ms }))
+                    } else { .Pass }
+                    .Cancel | .Blur => .Send(Msg.ImageViewer(.PointerCancel { pointer_id: 1, x: cx, y: cy, now_ms }))
+                    .Wheel { dy, .. } => if e.mods.ctrl || e.mods.cmd {
+                        .Send(Msg.ImageViewer(.Wheel { ctrl: true, dy: dy.to_f64(), x: cx, y: cy, now_ms }))
+                    } else { .Pass }
+                    _ => .Pass
+                }
+            }
+        }
+    }
+}
+
+priv fn lightbox_thumbnail_strip(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let count = s.image_viewer.slides.len()
+    if count <= 1 { return }
+    let max_w = std.f32.min(704.0, std.f32.max(120.0, v.width() - 32.0))
+    let strip_style = lightbox_glass_style(s, t, 18.0)
+    v.row("strip", ui.Box {
+        w: .Hug, max_w, h: .Fixed(46.0), align: .Center, gap: 4.0
+        pad: ui.Insets.all(4.0), style: v.style(strip_style)
+    }) { mut v =>
+        for i in 0..count {
+            let active = i == s.image_viewer.index
+            let item = s.image_viewer.slides[i]
+            let label = s.catalog.text("Open image {0} of {1}").to_owned()
+                .replace("{0}", "${i + 1}")
+                .replace("{1}", "$count")
+            let border_ink = if active { poraui.ink(t.foreground) } else { ui.Color.clear() }
+            let tile_bg = css_over(t.overlay, poraui.core.rgba32(s.appearance_ui.css.view().paint.row_hover))
+            let style = ui.Style {
+                color: .Some(ui.Color.clear())
+                bg: .Some(poraui.ink(tile_bg))
+                hover_bg: .Some(poraui.ink(tile_bg))
+                pressed_bg: .Some(poraui.ink(tile_bg))
+                border: .Some(border_ink)
+                border_w: 1.5
+                radius: 10.0
+                pad: ui.Insets.zero()
+                opacity: if active { 1.0 } else { 0.62 }
+                clip_children: true
+            }
+            v.stack_at("thumb", i, ui.Box { w: .Fixed(52.0), h: .Fixed(38.0) }) { mut v =>
+                v.button_box("select", label, .Fill, .Fill, v.style(style), .ImageViewer(.Select { index: i }))
+                v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), item.alt)
+                v.row("content", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    if (try s.image_viewer.textures.get(item.key)) is .Ok(tx) {
+                        let sz = fit_picture(tx.width, tx.height, ui.Size { w: 52.0, h: 38.0 })
+                        v.image("bitmap", sz, tx.image)
+                    } else {
+                        draw_icon(mut v, "icon", .Image, 14.0, t.muted, "")
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn image_viewer_overlay(s: Model, mut v: ui.View<Msg>) {
+    if !s.image_viewer.open || s.image_viewer.slides.is_empty() { return }
+    let small = compact(s.surface, v.width())
+    let t = if small { phone_theme(s) } else { page_theme(s) }
+    let count = s.image_viewer.slides.len()
+    let index = std.num.min(s.image_viewer.index, count - 1)
+    let current = s.image_viewer.slides[index]
+    let motion = s.image_viewer.motion
+    let dismiss_backdrop: f32 = if motion.dismiss.frame_active { motion.dismiss.frame.backdrop_opacity.to_f32() } else { 1.0 }
+    let dismiss_chrome: f32 = if motion.dismiss.frame_active { motion.dismiss.frame.chrome_opacity.to_f32() } else { 1.0 }
+    let base_backdrop = poraui.core.rgba32(s.appearance_ui.css.view().paint.lightbox_backdrop)
+    let backdrop = poraui.ink(poraui.core.with_alpha(base_backdrop, base_backdrop.a * dismiss_backdrop))
+    let root_style = ui.Style {
+        bg: .Some(backdrop)
+        overlay: true
+        blocks_input: true
+        clip_children: true
+    }
+    let stage = image_viewer_stage_bounds(v.width(), v.height(), count, small)
+    let side_btn: f32 = if small { 44.0 } else { 36.0 }
+    let close_top: f32 = if has_inset_chrome(s) { 48.0 } else { 16.0 }
+    let close_right: f32 = if small { 12.0 } else { 24.0 }
+    let nav_inset: f32 = if small { 8.0 } else { 24.0 }
+
+    v.stack("image-viewer", ui.Box { w: .Fill, h: .Fill, style: v.style(root_style) }) { mut v =>
+        v.describe_dialog()
+        v.key(.Escape, ui.Mods {}, .ImageViewer(.Close))
+        v.key(.Left, ui.Mods {}, .ImageViewer(.Previous))
+        v.key(.Right, ui.Mods {}, .ImageViewer(.Next))
+        v.key(.Char(43), ui.Mods {}, .ImageViewer(.ZoomIn))
+        v.key(.Char(61), ui.Mods {}, .ImageViewer(.ZoomIn))
+        v.key(.Char(45), ui.Mods {}, .ImageViewer(.ZoomOut))
+        v.key(.Char(48), ui.Mods {}, .ImageViewer(.ResetZoom))
+
+        let clear = ui.Color.clear()
+        let hit = ui.Style {
+            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero()
+        }
+        v.button_box("backdrop", s.catalog.text("Close preview"), .Fill, .Fill, v.style(hit), .ImageViewer(.BackdropClick))
+
+        v.stack("stage", ui.Box {
+            w: .Fill, h: .Fill
+            pad: ui.Insets {
+                left: stage.x, right: stage.x, top: stage.y
+                bottom: std.f32.max(0.0, v.height() - stage.y - stage.h)
+            }
+            style: v.style(ui.Style { clip_children: true, blocks_input: false })
+        }) { mut v =>
+            v.on_input { move e =>
+                let now_ms = (e.time_ns / 1000000).to_f64()
+                let cx = (e.rect.x + e.x).to_f64()
+                let cy = (e.rect.y + e.y).to_f64()
+                match e.kind {
+                    .Wheel { dy, .. } => if e.mods.ctrl || e.mods.cmd {
+                        .Send(Msg.ImageViewer(.Wheel { ctrl: true, dy: dy.to_f64(), x: cx, y: cy, now_ms }))
+                    } else { .Pass }
+                    .Move => if s.image_viewer.pointer_down {
+                        .Send(Msg.ImageViewer(.PointerMove { pointer_id: 1, x: cx, y: cy, now_ms }))
+                    } else { .Pass }
+                    .Up { button } => if button == .Left && s.image_viewer.pointer_down {
+                        .Send(Msg.ImageViewer(.PointerUp { pointer_id: 1, x: cx, y: cy, now_ms }))
+                    } else { .Pass }
+                    _ => .Pass
+                }
+            }
+            lightbox_render_slide(s, mut v, current, stage, t)
+        }
+
+        v.row("close-wrap", ui.Box {
+            w: .Fill, h: .Hug, justify: .End, align: .Start
+            pad: ui.Insets { top: close_top, right: close_right }
+            style: v.style(ui.Style { opacity: dismiss_chrome, blocks_input: false })
+        }) { mut v =>
+            lightbox_circle_button(s, mut v, "close", s.catalog.text("Close preview"), .X, 16.0, t, false, side_btn, .ImageViewer(.Close))
+        }
+
+        if count > 1 {
+            v.row("nav", ui.Box {
+                w: .Fill, h: .Fill, align: .Center
+                pad: ui.Insets.xy(nav_inset, 0.0)
+                style: v.style(ui.Style { opacity: dismiss_chrome, blocks_input: false })
+            }) { mut v =>
+                lightbox_circle_button(s, mut v, "prev", s.catalog.text("Previous image"), .ChevronLeft, 20.0, t, index == 0, side_btn, .ImageViewer(.Previous))
+                v.spacer("gap", .Fill, .Hug)
+                lightbox_circle_button(s, mut v, "next", s.catalog.text("Next image"), .ChevronRight, 20.0, t, index + 1 >= count, side_btn, .ImageViewer(.Next))
+            }
+        }
+
+        v.col("footer-wrap", ui.Box {
+            w: .Fill, h: .Fill, align: .Center, justify: .End
+            pad: ui.Insets { bottom: 20.0, left: 16.0, right: 16.0 }
+            gap: 8.0
+            style: v.style(ui.Style { opacity: dismiss_chrome, blocks_input: false })
+        }) { mut v =>
+            v.row("controls", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+                let bar_style = lightbox_glass_style(s, t, 18.0)
+                v.row("zoom-bar", ui.Box {
+                    w: .Hug, h: .Fixed(36.0), align: .Center, gap: 2.0
+                    pad: ui.Insets.xy(4.0, 3.0), style: v.style(bar_style)
+                }) { mut v =>
+                    let can_out = state.image_motion_can_zoom_out(motion)
+                    let can_in = state.image_motion_can_zoom_in(motion)
+                    let pct = state.image_motion_percent(motion)
+                    lightbox_bar_button(s, mut v, "zoom-out", s.catalog.text("Zoom out"), .ZoomOut, t, !can_out, .ImageViewer(.ZoomOut))
+                    v.stack("zoom-reset", ui.Box { w: .Fixed(46.0), h: .Fixed(28.0) }) { mut v =>
+                        let clear_btn = ui.Style {
+                            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero()
+                        }
+                        v.button_box("action", s.catalog.text("Reset zoom"), .Fill, .Fill, v.style(clear_btn), .ImageViewer(.ResetZoom))
+                        v.row("label-row", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.decorative()
+                            poraui.text(mut v, "value", "$pct%", t, poraui.Text { size: 11.0, muted: true, align: .Center })
+                        }
+                    }
+                    lightbox_bar_button(s, mut v, "zoom-in", s.catalog.text("Zoom in"), .ZoomIn, t, !can_in, .ImageViewer(.ZoomIn))
+                }
+                if count > 1 {
+                    v.row("counter", ui.Box {
+                        w: .Hug, h: .Fixed(36.0), align: .Center, justify: .Center
+                        pad: ui.Insets.xy(10.0, 3.0), style: v.style(bar_style)
+                    }) { mut v =>
+                        poraui.text(mut v, "value", "${index + 1} / $count", t, poraui.Text { size: 11.0, muted: true })
+                    }
+                }
+            }
+            lightbox_thumbnail_strip(s, mut v, t, small)
+        }
+    }
+}

@@ -1,0 +1,198 @@
+namespace state
+
+priv fn oip_project(
+    id: str,
+    name: str,
+    workspace_id: str,
+    remote_server: str,
+    remote_id: str,
+    disabled: bool,
+) -> Project {
+    let workspace = if workspace_id.is_empty() { "" } else { ",\"workspaceId\":${std.json.encode(workspace_id)}" }
+    let remote = if remote_server.is_empty() { "" } else { ",\"remoteServerId\":${std.json.encode(remote_server)}" }
+    let remote_field = if remote_id.is_empty() { "" } else { ",\"remoteId\":${std.json.encode(remote_id)}" }
+    let disabled_flag = if disabled { "true" } else { "false" }
+    let location = "{\"kind\":\"posix\",\"path\":\"/repo-$id\"}"
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location,\"disabled\":$disabled_flag$workspace$remote$remote_field}"
+    let home = sidebar_rows_is_home_id(id) || sidebar_rows_is_home_id(remote_id)
+    Project {
+        id: id.clone(),
+        name: name.clone(),
+        home: home,
+        path: "/repo-$id",
+        location: location,
+        raw: raw,
+    }
+}
+
+priv fn oip_home(desktop_id: str) -> Project {
+    let id = "remote:${desktop_id}:project:__lightcode_home__"
+    oip_project(id, "Home", "", desktop_id, "__lightcode_home__", true)
+}
+
+priv fn oip_workspace(id: str, name: str) -> SidebarRowsWorkspace {
+    SidebarRowsWorkspace { id: id.clone(), name: name.clone() }
+}
+
+priv fn oip_runtime(pairs: Vec<(str, str)>) -> std.OrderedMap<str, str> {
+    let map: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    for pair in pairs { map.insert(pair.0.clone(), pair.1.clone()) }
+    move map
+}
+
+priv fn oip_draft_is(ui: SidebarRowsUiState, project_id: str) -> bool {
+    let view = ui.view.clone()
+    match view {
+        .Draft { project_id: active } => active == project_id,
+        _ => false,
+    }
+}
+
+priv fn oip_is_home(ui: SidebarRowsUiState) -> bool {
+    let view = ui.view.clone()
+    match view {
+        .Home => true,
+        _ => false,
+    }
+}
+
+priv fn oip_open_target(input: OpenIntentProjectInput) -> str {
+    let target = open_intent_resolve_new_thread_project(input) ?? ""
+    let ui = sidebar_rows_ui_state()
+    let _ = open_intent_new_thread_open(mut ui, target, "page", "draft:$target#1")
+    let expected = target.clone()
+    assert if expected.is_empty() { oip_is_home(ui) } else { oip_draft_is(ui, expected) }
+    target
+}
+
+test "starts an untargeted new thread in the active workspace's last project" {
+    let alpha = oip_project("alpha", "Alpha", "workspace-alpha", "", "", false)
+    let beta = oip_project("beta", "Beta", "workspace-beta", "", "", false)
+    let input = OpenIntentProjectInput {}
+    input.projects = [alpha.clone(), beta.clone()]
+    input.workspaces = [oip_workspace("workspace-alpha", "Alpha"), oip_workspace("workspace-beta", "Beta")]
+    input.active_workspace = "workspace-alpha"
+    input.last_project_by_workspace.insert("workspace-alpha", alpha.id.clone())
+    let target = oip_open_target(input)
+    assert target == alpha.id
+}
+
+test "ignores a remembered project that the active workspace hides" {
+    let alpha = oip_project("alpha", "Alpha", "workspace-alpha", "", "", false)
+    let beta = oip_project("beta", "Beta", "workspace-beta", "", "", false)
+    let input = OpenIntentProjectInput {}
+    input.projects = [alpha.clone(), beta.clone()]
+    input.workspaces = [oip_workspace("workspace-alpha", "Alpha"), oip_workspace("workspace-beta", "Beta")]
+    input.active_workspace = "workspace-beta"
+    input.last_project_by_workspace.insert("workspace-beta", alpha.id.clone())
+    let target = oip_open_target(input)
+    assert target == beta.id
+}
+
+test "leaves the on-screen project behind when it belongs to another workspace" {
+    let alpha = oip_project("alpha", "Alpha", "workspace-alpha", "", "", false)
+    let beta = oip_project("beta", "Beta", "workspace-beta", "", "", false)
+    let input = OpenIntentProjectInput {}
+    input.projects = [alpha.clone(), beta.clone()]
+    input.workspaces = [oip_workspace("workspace-alpha", "Alpha"), oip_workspace("workspace-beta", "Beta")]
+    input.active_workspace = "workspace-beta"
+    input.view_kind = "draft"
+    input.view_project_id = alpha.id.clone()
+    let target = oip_open_target(input)
+    assert target == beta.id
+}
+
+test "starts an untargeted new thread in the Home of a machine that is online" {
+    let offline = oip_home("d1")
+    let online = oip_home("d2")
+    let input = OpenIntentProjectInput {}
+    input.projects = [offline.clone(), online.clone()]
+    input.home_scope_enabled = true
+    input.runtime = oip_runtime([("d1", "offline"), ("d2", "online")])
+    let target = oip_open_target(input)
+    assert target == online.id
+}
+
+test "skips the current offline Home when another machine's Home is online" {
+    let offline = oip_home("d1")
+    let online = oip_home("d2")
+    let input = OpenIntentProjectInput {}
+    input.projects = [offline.clone(), online.clone()]
+    input.home_scope_enabled = true
+    input.runtime = oip_runtime([("d1", "offline"), ("d2", "online")])
+    input.view_kind = "draft"
+    input.view_project_id = offline.id.clone()
+    let target = oip_open_target(input)
+    assert target == online.id
+}
+
+test "skips the remembered offline Home when another machine's Home is online" {
+    let offline = oip_home("d1")
+    let online = oip_home("d2")
+    let input = OpenIntentProjectInput {}
+    input.projects = [offline.clone(), online.clone()]
+    input.home_scope_enabled = true
+    input.runtime = oip_runtime([("d1", "offline"), ("d2", "online")])
+    input.last_project_by_workspace.insert("", offline.id.clone())
+    let target = oip_open_target(input)
+    assert target == online.id
+}
+
+test "preserves an explicitly targeted offline Home" {
+    let offline = oip_home("d1")
+    let online = oip_home("d2")
+    let ui = sidebar_rows_ui_state()
+    let opened = open_intent_new_thread_open(mut ui, offline.id, "page", "draft:d1#1")
+    assert opened && oip_draft_is(ui, offline.id)
+    // The implicit resolver would have chosen the online Home; explicit targets bypass it.
+    let input = OpenIntentProjectInput {}
+    input.projects = [offline.clone(), online.clone()]
+    input.home_scope_enabled = true
+    input.runtime = oip_runtime([("d1", "offline"), ("d2", "online")])
+    assert open_intent_resolve_new_thread_project(input) is .Some(id) && id == online.id
+}
+
+test "returns to Home when all implicit Home candidates are offline" {
+    let offline_one = oip_home("d1")
+    let offline_two = oip_home("d2")
+    let input = OpenIntentProjectInput {}
+    input.projects = [offline_one.clone(), offline_two.clone()]
+    input.home_scope_enabled = true
+    input.runtime = oip_runtime([("d1", "offline"), ("d2", "offline")])
+    input.last_project_by_workspace.insert("", offline_one.id.clone())
+    input.view_kind = "draft"
+    input.view_project_id = offline_one.id.clone()
+    assert open_intent_resolve_new_thread_project(input).is_none()
+    let ui = sidebar_rows_ui_state()
+    let opened = open_intent_new_thread_open(mut ui, "", "page", "draft:none#1")
+    assert !opened && oip_is_home(ui)
+}
+
+test "preserves a remembered ordinary remote project even when its host is offline" {
+    let offline = oip_home("d1")
+    let project = oip_project("remote:d1:project:repo", "Repo", "", "d1", "repo", false)
+    let input = OpenIntentProjectInput {}
+    input.projects = [offline.clone(), project.clone()]
+    input.home_scope_enabled = true
+    input.runtime = oip_runtime([("d1", "offline"), ("d2", "online")])
+    input.last_project_by_workspace.insert("", project.id.clone())
+    let target = oip_open_target(input)
+    assert target == project.id
+}
+
+test "open intent project: malformed project fields do not hide a valid offline ordinary fallback" {
+    let offline = oip_home("d1")
+    let malformed = Project {
+        id: "odd",
+        name: "Odd",
+        path: "/odd",
+        location: "{\"kind\":\"posix\",\"path\":\"/odd\"}",
+        raw: "{\"id\":\"odd\",\"name\":\"Odd\",\"disabled\":\"yes\",\"workspaceId\":7,\"remoteServerId\":\"\"}",
+    }
+    let input = OpenIntentProjectInput {}
+    input.projects = [offline.clone(), malformed.clone()]
+    input.home_scope_enabled = true
+    input.runtime = oip_runtime([("d1", "offline")])
+    let target = oip_open_target(input)
+    assert target == malformed.id
+}

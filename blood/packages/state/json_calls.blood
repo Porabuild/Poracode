@@ -1,0 +1,63 @@
+namespace state
+
+/// A command with its own UI lifecycle uses a stable receipt token. Replies
+/// are delivered once to that consumer even if the bearer rotated in flight.
+pub fn Connection.request_json(mut s: Connection, operation: str, cmd: Command) -> u64 fails { protocol.Rejection } {
+    let .Some(route) = protocol.route(operation) else { fail .Invalid }
+    let cleanup=operation=="attachment-upload-cancel" && (s.phase==.Recovering || s.phase==.Pairing)
+    if route.dynamic || route.auth != "bearer" || route.wire != "json" || !s.permits(operation) ||
+        (s.phase != .Live && !cleanup) || s.contract.is_none() { fail .Scopes }
+    if s.jobs.len() >= 32 { fail .Limit }
+    if (route.body == "json") != !cmd.body.is_empty() || (route.body=="raw-upload")!=cmd.upload.is_some() ||
+        (route.body!="json" && route.body!="empty" && route.body!="raw-upload") {fail .Invalid}
+    s.enqueue(operation,cmd)?
+    let token = s.next_id
+    let issuer=CatalogAuthority.capture(s)
+    s.jobs.push(Receipt { token, serial: token, epoch:s.epoch, issuer:.Some(move issuer),
+        name: operation.clone(), http: true })
+    token
+}
+
+/// A cancelled reader may release its old job even after the host has
+/// rotated the session, but never a replacement job with the same token.
+pub fn Connection.issued_to(s:Connection,token:u64,owner:CatalogAuthority) -> bool {
+    s.owns_receipt(token,owner,true)
+}
+
+fn Connection.owns_receipt(s:Connection,token:u64,owner:CatalogAuthority,http:bool)->bool {
+    for job in s.jobs {
+        if job.token!=token || job.http!=http || job.epoch!=owner.epoch {continue}
+        let .Some(stamp)=job.issuer else {return false}
+        return owner.host==stamp.host && owner.client==stamp.client && owner.endpoint==stamp.endpoint &&
+            owner.epoch==stamp.epoch
+    }
+    false
+}
+
+priv fn checked_reply(graph: protocol.Schema, operation: str, body: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    if operation=="environment" {return graph.upload_environment(body)?}
+    let name = "route.$operation.response"
+    graph.project(name, body)?
+}
+
+pub fn Connection.complete_json(mut s: Connection, serial: u64, code: u64, data: str) -> bool {
+    for job in mut s.jobs {
+        if job.serial != serial || !job.http || job.completed { continue }
+        job.completed = true
+        if job.discarded || job.detached_write {job.discarded=true;return true}
+        job.code = code
+        let .Some(spec) = protocol.route(job.name) else { job.error = "invalid-route"; return true }
+        if code != spec.status {
+            record_failure(mut job,mut s.retained,data)
+            return true
+        }
+        let .Some(graph) = s.contract else { job.error = "missing-contract"; return true }
+        let parsed: Option<str> = try checked_reply(graph,job.name,data)
+        let .Some(value) = parsed else { job.error = "invalid-response"; return true }
+        if value.len() > protocol.DECODE_LIMIT - s.retained { job.error = "over-budget"; return true }
+        s.retained += value.len()
+        job.data = move value
+        return true
+    }
+    false
+}

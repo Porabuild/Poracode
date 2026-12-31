@@ -1,0 +1,29 @@
+namespace protocol
+
+test "ordinary files precede text and canvas images stay paired with the right generated prompts" {
+    let list:Vec<AttachedFile> = [
+        AttachedFile {path:"/a.png",mime:"image/png",prompt:"Inspect area one",source:"https://example.test/"},
+        AttachedFile {path:"/ordinary \"file\".txt"},
+        AttachedFile {path:"/b.png",mime:"image/png",prompt:"Inspect area two"}
+    ]
+    let output=prompt_segments("/review",list)?
+    let expected=r#"[{"kind":"attachment","path":"/ordinary \"file\".txt"},{"kind":"text","content":"/review"},{"kind":"attachment","path":"/a.png","mimeType":"image/png"},{"kind":"text","content":"\n\nCanvas area 1 of 2 (image 1 of the last 2 attached), from https://example.test/:\nInspect area one\n"},{"kind":"attachment","path":"/b.png","mimeType":"image/png"},{"kind":"text","content":"\n\nCanvas area 2 of 2 (image 2 of the last 2 attached):\nInspect area two\n"}]"#
+    assert same_json(std.json.Cursor.new(output),std.json.Cursor.new(expected))?
+    assert prompt_segments("",[list[2].clone()])?.contains("1 of 1 (the last attached image)")
+    assert (try prompt_segments("forbidden",[AttachedFile {path:"poracode-draft-asset:secret"}])).is_err()
+    assert prompt_segments("dictated words",[])?==r#"[{"kind":"text","content":"dictated words"}]"#
+}
+
+test "upload capabilities constrain versions, chunk widths and maximum host file size" {
+    let input=r#"{"chunkedAttachmentUpload":{"versions":[2],"maxBytes":9000000000,"chunkBytes":4194304}}"#
+    let settings=upload_support(std.json.Cursor.new(input))?
+    assert settings.parallel==1 && settings.max_bytes==2147483648 && settings.chunk==4194304
+    let unknown=upload_support(std.json.Cursor.new(input.replace("[2]","[3]")))?
+    assert unknown.max_bytes==0
+    let invalid:Option<UploadSupport> = try upload_support(std.json.Cursor.new(input.replace("4194304","0")))
+    assert invalid.is_none()
+    let chunk=UploadRange {handle:1,offset:0,count:1,total:1}
+    assert !chunk.valid("thread-command") && chunk.valid("attachment-upload")
+    let overflow=UploadRange {offset:std.u64.MAX,..chunk}
+    assert !overflow.valid("attachment-upload-chunk")
+}

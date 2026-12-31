@@ -1,0 +1,35 @@
+namespace shell_desktop
+
+test "capture roles distinguish choice markers without inferring roles from editable text" {
+    assert choice_role(.Switch,ui.CHECKED,"")=="checkbox"
+    assert choice_role(.Switch,0,"mixed")=="checkbox"
+    assert choice_role(.Switch,ui.CHECKED,"On")=="switch"
+    assert choice_role(.Switch,0,"Off")=="switch"
+    assert choice_role(.Button,ui.SELECTABLE,"Radio option")=="radio"
+    assert choice_role(.Button,0,"Radio option")=="button"
+    assert choice_role(.TextField,ui.SELECTABLE,"")=="combobox"
+    assert choice_role(.TextField,ui.EXPANDED,"")=="combobox"
+    assert choice_role(.TextField,0,"Collapsed")=="textbox"
+    assert choice_role(.TextField,0,"Radio option")=="textbox"
+}
+
+test "named presentation tabs export their visible titles without the group title or draft text" {
+    let model=ui_app.new(.Desktop,true)
+    model.page=.Draft
+    model.connection.phase=.Live
+    model.composer.current.doc=poraui.TextAreaState.new("private and unsent")
+    for width in [390.0f32,1280.0] {
+        let h=poraui.scene.Harness.open<ui_app.Model,ui_app.Msg>(model.clone(),width,844.0,true)
+        h.redraw()
+        let nodes=controls(h.scene,width,844.0,false)
+        let seen:Vec<str> = []
+        for node in nodes {
+            assert node.text!="private and unsent" && node.label!="private and unsent"
+            if node.label=="Chat" || node.label=="CLI" {
+                assert node.role=="tab" && node.text==node.label
+                seen.push(node.label.clone())
+            }
+        }
+        assert seen.len()==2 && seen.contains("Chat") && seen.contains("CLI")
+    }
+}

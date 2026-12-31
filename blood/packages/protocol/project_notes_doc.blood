@@ -1,0 +1,308 @@
+/// Structured project-notes editor document. The tree keeps every unknown
+/// node, attribute, mark and field as its original JSON text, while exposing
+/// the prose blocks, inline text, mark toggling and block wrapping the Notes
+/// editor needs.
+namespace protocol
+
+pub const PROJECT_NOTES_DOC_DEPTH: u64 = 128
+pub const PROJECT_NOTES_DOC_NODES: u64 = 32768
+
+@derive(Eq)
+pub struct ProjectNotesDocMark {
+    pub kind: str = ""
+    pub raw: str = ""
+}
+
+@derive(Eq)
+pub struct ProjectNotesDocField {
+    pub key: str = ""
+    pub raw: str = ""
+}
+
+pub struct ProjectNotesDocNode {
+    pub kind: str = ""
+    /// Raw JSON text of `attrs`, empty when the node has no attrs field.
+    pub attrs: str = ""
+    pub marks: Vec<ProjectNotesDocMark> = []
+    pub has_marks: bool = false
+    pub has_text: bool = false
+    pub text: str = ""
+    pub has_content: bool = false
+    pub content: Vec<ProjectNotesDocNode> = []
+    pub extras: Vec<ProjectNotesDocField> = []
+}
+
+/// One editable or preserved block projected from the document tree.
+pub struct ProjectNotesDocBlock {
+    /// Index path from the document root to the leaf node.
+    pub path: Vec<u64> = []
+    /// paragraph, heading, code, bullet, ordered, quote, rule or unknown.
+    pub style: str = "paragraph"
+    pub level: u64 = 0
+    pub depth: u64 = 0
+    pub ordinal: u64 = 0
+    pub text: str = ""
+    pub editable: bool = true
+    pub node_kind: str = ""
+    /// Original node JSON for unknown blocks that must be shown read-only.
+    pub raw: str = ""
+}
+
+priv fn pn_doc_cursor_text(row: std.json.Cursor) -> str fails { std.json.Bad } {
+    let bytes = row.raw()?
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+priv fn pn_doc_parse_node(row: std.json.Cursor, depth: u64, mut count: u64)
+    -> ProjectNotesDocNode fails { std.json.Bad, Rejection } {
+    count += 1
+    if depth > PROJECT_NOTES_DOC_DEPTH || count > PROJECT_NOTES_DOC_NODES { fail .Limit }
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let .Some(type_cursor) = row.get_field("type")? else { fail .Invalid }
+    let kind = type_cursor.as_str()?
+    if kind.is_empty() { fail .Invalid }
+    let node = ProjectNotesDocNode { kind: move kind }
+    let fields = row
+    while fields.next_field()? is .Some(entry) {
+        let key = entry.key_str()?
+        if key == "type" {
+        } else if key == "attrs" {
+            node.attrs = pn_doc_cursor_text(entry.value)?
+        } else if key == "marks" {
+            if !(entry.value.kind()? is .Array) { fail .Invalid }
+            node.has_marks = true
+            let marks = entry.value
+            while marks.next_elem()? is .Some(mark) {
+                if !(mark.kind()? is .Object) { fail .Invalid }
+                let .Some(mark_type) = mark.get_field("type")? else { fail .Invalid }
+                let mark_kind = mark_type.as_str()?
+                if mark_kind.is_empty() { fail .Invalid }
+                if node.marks.len() >= 256 { fail .Limit }
+                node.marks.push(ProjectNotesDocMark { kind: move mark_kind, raw: pn_doc_cursor_text(mark)? })
+            }
+        } else if key == "text" {
+            node.has_text = true
+            node.text = entry.value.as_str()?
+        } else if key == "content" {
+            if !(entry.value.kind()? is .Array) { fail .Invalid }
+            node.has_content = true
+            let items = entry.value
+            while items.next_elem()? is .Some(child) {
+                if node.content.len() >= PROJECT_NOTES_DOC_NODES { fail .Limit }
+                node.content.push(pn_doc_parse_node(child, depth + 1u64, mut count)?)
+            }
+        } else {
+            node.extras.push(ProjectNotesDocField { key: move key, raw: pn_doc_cursor_text(entry.value)? })
+        }
+    }
+    move node
+}
+
+/// Parse a document JSON string. `null` or a non-doc root yields None.
+pub fn project_notes_doc_parse(raw: str) -> Option<ProjectNotesDocNode> fails { std.json.Bad, Rejection } {
+    if raw.len() > DECODE_LIMIT { fail .Limit }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "null" { return .None }
+    let row = std.json.Cursor.new(trimmed)
+    if !(row.kind()? is .Object) { return .None }
+    let .Some(kind_cursor) = row.get_field("type")? else { return .None }
+    if kind_cursor.as_str()? != "doc" { return .None }
+    let count = 0u64
+    let node = pn_doc_parse_node(row, 0u64, mut count)?
+    .Some(move node)
+}
+
+/// Convenience parser for callers that treat malformed documents as absent.
+pub fn project_notes_doc_read(raw: str) -> Option<ProjectNotesDocNode> {
+    project_notes_doc_parse(raw) catch {
+        std.json.Bad { .. } => .None
+        Rejection.Version | Rejection.Invalid | Rejection.Scopes | Rejection.Grant |
+        Rejection.Stale | Rejection.Limit | Rejection.Transport => .None
+    }
+}
+
+/// Editable root for a new or empty project-notes document.
+pub fn project_notes_doc_new() -> ProjectNotesDocNode {
+    ProjectNotesDocNode {
+        kind: "doc",
+        has_content: true,
+        content: [ProjectNotesDocNode { kind: "paragraph" }]
+    }
+}
+
+/// A document with no prose content is persisted as JSON null, matching the
+/// renderer editor.
+pub fn project_notes_doc_is_empty(root: ProjectNotesDocNode) -> bool {
+    if root.content.is_empty() { return true }
+    if root.content.len() != 1 { return false }
+    let only = root.content[0]
+    if only.kind != "paragraph" && only.kind != "heading" && only.kind != "codeBlock" { return false }
+    if !pn_inline_editable(only) { return false }
+    pn_inline_text(only).0.is_empty()
+}
+
+priv fn pn_node_write(mut out: str, node: ProjectNotesDocNode) {
+    out.push("{\"type\":${std.json.encode(node.kind)}")
+    if !node.attrs.is_empty() { out.push(",\"attrs\":${node.attrs}") }
+    if node.has_marks {
+        out.push(",\"marks\":[")
+        for i in 0..node.marks.len() {
+            if i != 0 { out.push(",") }
+            out.push(node.marks[i].raw)
+        }
+        out.push("]")
+    }
+    if node.has_text { out.push(",\"text\":${std.json.encode(node.text)}") }
+    if node.has_content {
+        out.push(",\"content\":[")
+        for i in 0..node.content.len() {
+            if i != 0 { out.push(",") }
+            pn_node_write(mut out, node.content[i].clone())
+        }
+        out.push("]")
+    }
+    for i in 0..node.extras.len() {
+        out.push(",")
+        out.push(std.json.encode(node.extras[i].key))
+        out.push(":")
+        out.push(node.extras[i].raw)
+    }
+    out.push("}")
+}
+
+/// Serialize a tree back to JSON while keeping unknown fields verbatim.
+pub fn project_notes_doc_encode(root: ProjectNotesDocNode) -> str {
+    let out = ""
+    pn_node_write(mut out, root)
+    move out
+}
+
+priv fn pn_inline_text(node: ProjectNotesDocNode) -> (str, bool) {
+    let text = ""
+    let editable = true
+    for i in 0..node.content.len() {
+        let child = node.content[i]
+        if child.kind == "hardBreak" {
+            text.push("\n")
+            continue
+        }
+        if child.kind == "text" && child.has_text {
+            text.push(child.text)
+            continue
+        }
+        if child.kind == "text" {
+            continue
+        }
+        editable = false
+    }
+    (move text, editable)
+}
+
+priv fn pn_inline_editable(node: ProjectNotesDocNode) -> bool {
+    pn_inline_text(node).1
+}
+
+priv fn pn_attrs_level(attrs: str) -> u64 fails { std.json.Bad } {
+    if attrs.is_empty() { return 1 }
+    let row = std.json.Cursor.new(attrs)
+    if !(row.kind()? is .Object) { return 1 }
+    if row.get_field("level")? is .Some(level) {
+        if level.kind()? is .Number {
+            let value = level.as_u64()?
+            if value >= 1 && value <= 6 { return value }
+        }
+    }
+    1
+}
+
+priv fn pn_heading_level(attrs: str) -> u64 {
+    pn_attrs_level(attrs) catch { std.json.Bad { .. } => 1 }
+}
+
+priv fn pn_block_from(node: ProjectNotesDocNode, path: Vec<u64>, depth: u64, wrapper: u8, ordinal: u64)
+    -> ProjectNotesDocBlock {
+    let style = if node.kind == "heading" { "heading" }
+        else if node.kind == "codeBlock" { "code" }
+        else if node.kind == "horizontalRule" { "rule" }
+        else if wrapper == 1 { "quote" }
+        else if wrapper == 2 { "bullet" }
+        else if wrapper == 3 { "ordered" }
+        else { "paragraph" }
+    if node.kind == "horizontalRule" {
+        return ProjectNotesDocBlock {
+            path: path.clone(), style: move style, depth, ordinal, editable: false,
+            node_kind: node.kind.clone(), raw: project_notes_doc_encode(node)
+        }
+    }
+    let inline = pn_inline_text(node)
+    let level = if node.kind == "heading" { pn_heading_level(node.attrs) } else { 0u64 }
+    ProjectNotesDocBlock {
+        path: path.clone(), style: move style, level, depth, ordinal, text: inline.0, editable: inline.1,
+        node_kind: node.kind.clone()
+    }
+}
+
+priv fn pn_collect_block(node: ProjectNotesDocNode, move path: Vec<u64>, depth: u64, wrapper: u8, ordinal: u64,
+    mut out: Vec<ProjectNotesDocBlock>) {
+    let kind = node.kind.clone()
+    if kind == "paragraph" || kind == "heading" || kind == "codeBlock" || kind == "horizontalRule" {
+        out.push(pn_block_from(node, path, depth, wrapper, ordinal))
+        return
+    }
+    if kind == "blockquote" {
+        for i in 0..node.content.len() {
+            let child_path = path.clone()
+            child_path.push(i)
+            pn_collect_block(node.content[i].clone(), move child_path, depth + 1u64, 1u8, 0u64, mut out)
+        }
+        return
+    }
+    if kind == "bulletList" || kind == "orderedList" {
+        let next_wrapper: u8 = if kind == "bulletList" { 2u8 } else { 3u8 }
+        for i in 0..node.content.len() {
+            let item = node.content[i].clone()
+            let item_path = path.clone()
+            item_path.push(i)
+            if item.kind == "listItem" {
+                for j in 0..item.content.len() {
+                    let child_path = item_path.clone()
+                    child_path.push(j)
+                    let next_ordinal = if kind == "orderedList" { i + 1u64 } else { 0u64 }
+                    pn_collect_block(item.content[j].clone(), move child_path, depth + 1u64, next_wrapper,
+                        next_ordinal, mut out)
+                }
+            } else {
+                pn_collect_block(item, move item_path, depth + 1u64, next_wrapper,
+                    if kind == "orderedList" { i + 1u64 } else { 0u64 }, mut out)
+            }
+        }
+        return
+    }
+    let raw = project_notes_doc_encode(node)
+    out.push(ProjectNotesDocBlock {
+        path: move path, style: "unknown", depth, ordinal, editable: false, node_kind: kind, raw
+    })
+}
+
+/// Flatten the document tree into ordered prose blocks. Unknown nodes keep
+/// their original JSON for read-only display.
+pub fn project_notes_doc_blocks(root: ProjectNotesDocNode) -> Vec<ProjectNotesDocBlock> {
+    let out: Vec<ProjectNotesDocBlock> = []
+    for i in 0..root.content.len() {
+        let start_path: Vec<u64> = [i]
+        pn_collect_block(root.content[i].clone(), move start_path, 0u64, 0u8, 0u64, mut out)
+    }
+    move out
+}
+
+pub fn project_notes_doc_plain_text(root: ProjectNotesDocNode) -> str {
+    let blocks = project_notes_doc_blocks(root)
+    let out = ""
+    for i in 0..blocks.len() {
+        if blocks[i].style == "rule" || blocks[i].style == "unknown" { continue }
+        if !out.is_empty() { out.push("\n") }
+        out.push(blocks[i].text)
+    }
+    move out
+}
+

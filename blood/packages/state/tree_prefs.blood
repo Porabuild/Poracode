@@ -1,0 +1,243 @@
+namespace state
+
+/// Worktree placement settings are host-owned shared settings. The selected
+/// host's settings document is authoritative for both local and paired
+/// transports; every write is a receipt-bound settings-write transaction and
+/// every remote refresh is a receipt-bound settings-read.
+pub const TREE_PREFS_SAVE_ERROR: str = "Couldn't save this change on the host. Check your connection and permissions, then try again."
+
+pub struct TreeHostFields {
+    pub loaded: bool = false
+    pub storage_mode: Option<str> = .None
+    pub base_path: str = ""
+    pub wsl_base_path: str = ""
+}
+
+pub struct TreePrefsView {
+    pub remote: bool = false
+    pub available: bool = false
+    pub unavailable: bool = false
+    pub storage_mode: str = "global"
+    pub base_path: str = ""
+    pub wsl_base_path: str = ""
+}
+
+pub struct TreeAuthority {
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+}
+
+pub fn tree_authority_capture(c: Connection) -> TreeAuthority {
+    TreeAuthority {
+        host: c.host_id.clone(), client: c.nonce.clone(),
+        endpoint: c.endpoint.clone(), epoch: c.epoch
+    }
+}
+
+pub fn tree_authority_matches(a: TreeAuthority, c: Connection) -> bool {
+    a.host == c.host_id && a.client == c.nonce && a.endpoint == c.endpoint && a.epoch == c.epoch
+}
+
+pub fn tree_prefs_field(key: str) -> bool {
+    key == "worktreeStorageMode" || key == "worktreeBasePath" || key == "wslWorktreeBasePath"
+}
+
+priv fn tree_opt_text(row: std.json.Cursor, key: str) -> Option<str> {
+    let parsed = row.opt_str(key) catch { std.json.Bad { .. } => return .None }
+    parsed
+}
+
+pub fn tree_host_fields(raw: str) -> TreeHostFields {
+    if protocol.trim_js(raw).is_empty() { return TreeHostFields {} }
+    let row = std.json.Cursor.new(raw)
+    let kind = row.kind() catch { std.json.Bad { .. } => return TreeHostFields {} }
+    if !(kind is .Object) { return TreeHostFields {} }
+    let mode = tree_opt_text(row, "worktreeStorageMode") ?? ""
+    let base = tree_opt_text(row, "worktreeBasePath") ?? ""
+    let wsl = tree_opt_text(row, "wslWorktreeBasePath") ?? ""
+    TreeHostFields {
+        loaded: true
+        storage_mode: if protocol.worktree_storage_mode_ok(mode) { .Some(move mode) } else { .None }
+        base_path: move base, wsl_base_path: move wsl
+    }
+}
+
+priv fn tree_prefs_project(host_raw: str, remote: bool, unavailable: bool, read_failed: bool) -> TreePrefsView {
+    let fields = tree_host_fields(host_raw)
+    let mode = fields.storage_mode.clone() ?? protocol.WORKTREE_STORAGE_GLOBAL.clone()
+    if !remote {
+        return TreePrefsView {
+            remote: false, available: true, unavailable: false
+            storage_mode: move mode
+            base_path: move fields.base_path, wsl_base_path: move fields.wsl_base_path
+        }
+    }
+    if unavailable || read_failed || !fields.loaded || fields.storage_mode is .None {
+        return TreePrefsView { remote: true, available: false, unavailable: true }
+    }
+    TreePrefsView {
+        remote: true, available: true, unavailable: false
+        storage_mode: move mode
+        base_path: move fields.base_path, wsl_base_path: move fields.wsl_base_path
+    }
+}
+
+pub fn tree_prefs_can_browse(desktop: bool, host: str) -> bool {
+    desktop || !host.is_empty()
+}
+
+pub fn tree_prefs_has_wsl_project(c: Connection) -> bool {
+    for project in c.workspace.projects {
+        let disabled = std.json.Cursor.new(project.raw).bool_or("disabled", false) catch {
+            std.json.Bad { .. } => false
+        }
+        if !disabled && protocol.project_location_is_wsl(project.location) { return true }
+    }
+    false
+}
+
+pub fn tree_prefs_write_matches(raw: str, key: str, encoded: str) -> bool {
+    let actual = protocol.field_json(std.json.Cursor.new(raw), key) catch {
+        std.json.Bad { .. } => return false
+    }
+    actual == encoded
+}
+
+/// Queue one validated worktree host write through Preferences. The receipt,
+/// scope check and selected-host epoch remain owned by the shared authority.
+pub fn tree_prefs_save(mut p: Preferences, mut c: Connection, key: str, value: str) -> bool {
+    if !tree_prefs_field(key) { return false }
+    if key == "worktreeStorageMode" {
+        if !protocol.worktree_storage_mode_ok(value) { return false }
+    } else if !protocol.worktree_path_valid(value) { return false }
+    if p.pending { return false }
+    if c.phase != .Live || !c.permits("settings-write") {
+        p.failed = true
+        return false
+    }
+    let encoded = std.json.encode(value)
+    if p.start(mut c, key, encoded) { return true }
+    p.failed = true
+    false
+}
+
+pub struct HostBrowser {
+    pub open: bool = false
+    pub field: str = ""
+    pub authority: TreeAuthority = TreeAuthority {}
+    pub has_authority: bool = false
+    pub token: u64 = 0
+    pub loading: bool = false
+    pub failed: bool = false
+    pub error: str = ""
+    pub request_path: str = ""
+    pub start_path: str = ""
+    pub listing: Option<protocol.HostDirectoryListing> = .None
+    pub query: str = ""
+    pub revision: u64 = 0
+}
+
+pub struct TreePrefs {
+    pub active: bool = false
+    pub remote: bool = false
+    pub online: bool = false
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub settings_raw: str = ""
+    pub read_wanted: bool = false
+    pub read_active: bool = false
+    pub read_token: u64 = 0
+    pub read_failed: bool = false
+    pub revision: u64 = 0
+    priv folder_pending:bool=false
+    priv folder_open:bool=false
+    priv folder_serial:u64=0
+    pub browser: HostBrowser = HostBrowser {}
+    pub wsl_draft: str = ""
+    pub wsl_dirty: bool = false
+    pub wsl_synced: str = ""
+    pub wsl_synced_once: bool = false
+}
+
+pub fn TreePrefs.owns(s: TreePrefs, c: Connection) -> bool {
+    s.host == c.host_id && s.client == c.nonce && s.endpoint == c.endpoint && s.epoch == c.epoch
+}
+
+pub fn TreePrefs.view(s: TreePrefs) -> TreePrefsView {
+    tree_prefs_project(s.settings_raw, s.remote, !s.online, s.read_failed)
+}
+
+pub fn TreePrefs.sync_drafts(mut s: TreePrefs, view: TreePrefsView) {
+    if !s.wsl_synced_once || s.wsl_synced != view.wsl_base_path {
+        s.wsl_synced = view.wsl_base_path.clone()
+        s.wsl_synced_once = true
+        if !s.wsl_dirty {
+            s.wsl_draft = view.wsl_base_path.clone()
+        } else if view.wsl_base_path == s.wsl_draft {
+            s.wsl_dirty = false
+        }
+    }
+}
+
+pub fn TreePrefs.set_wsl_draft(mut s: TreePrefs, value: str) {
+    if !s.wsl_dirty || s.wsl_draft != value {
+        s.wsl_draft = value.clone()
+        s.wsl_dirty = true
+        s.revision += 1
+    }
+}
+
+pub fn TreePrefs.commit_wsl(mut s: TreePrefs, mut p: Preferences, mut c: Connection) -> bool {
+    if !s.owns(c) || p.pending || c.phase != .Live || !c.permits("settings-write") { return false }
+    let view = s.view()
+    if !view.available { return false }
+    let trimmed = protocol.worktree_path_trim(s.wsl_draft)
+    if !protocol.worktree_path_valid(trimmed) { return false }
+    s.wsl_draft = trimmed.clone()
+    if trimmed == view.wsl_base_path {
+        s.wsl_dirty = false
+        s.revision += 1
+        return true
+    }
+    s.wsl_dirty = true
+    tree_prefs_save(mut p, mut c, "wslWorktreeBasePath", trimmed)
+}
+
+pub fn TreePrefs.reset_wsl(mut s: TreePrefs, mut p: Preferences, mut c: Connection) -> bool {
+    if !s.owns(c) || p.pending || c.phase != .Live || !c.permits("settings-write") { return false }
+    let view = s.view()
+    if !view.available { return false }
+    s.wsl_draft = ""
+    s.wsl_dirty = true
+    if view.wsl_base_path.is_empty() { return true }
+    tree_prefs_save(mut p, mut c, "wslWorktreeBasePath", "")
+}
+
+pub fn TreePrefs.reset_base(mut s: TreePrefs, mut p: Preferences, mut c: Connection) -> bool {
+    if !s.owns(c) || p.pending || c.phase != .Live || !c.permits("settings-write") { return false }
+    let view = s.view()
+    if !view.available || view.base_path.is_empty() { return false }
+    tree_prefs_save(mut p, mut c, "worktreeBasePath", "")
+}
+
+pub fn TreePrefs.select_mode(mut s: TreePrefs, mut p: Preferences, mut c: Connection, mode: str) -> bool {
+    if !protocol.worktree_storage_mode_ok(mode) { return false }
+    if !s.owns(c) || p.pending || c.phase != .Live || !c.permits("settings-write") { return false }
+    let view = s.view()
+    if !view.available || mode == view.storage_mode { return true }
+    tree_prefs_save(mut p, mut c, "worktreeStorageMode", mode)
+}
+
+pub fn TreePrefs.select_base(mut s: TreePrefs, mut p: Preferences, mut c: Connection, path: str) -> bool {
+    if path.is_empty() || !protocol.worktree_path_valid(path) { return false }
+    if !s.owns(c) || p.pending || c.phase != .Live || !c.permits("settings-write") { return false }
+    let view = s.view()
+    if !view.available { return false }
+    if path == view.base_path { return true }
+    tree_prefs_save(mut p, mut c, "worktreeBasePath", path)
+}

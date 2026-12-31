@@ -1,0 +1,85 @@
+/// Live vision stream controller and capture feed integration inside
+/// `ui_app.AgentVisionUi`, including managed PiP subscription & release.
+namespace ui_app
+
+pub struct AgentVisionStreamUi {
+    pub hub: state.VisionStreamHub = state.VisionStreamHub.new()
+    pub view: state.VisionStreamView = state.VisionStreamView.new()
+    pub feed: state.VisionFeed = state.VisionFeed.new()
+    pub pip_open: bool = false
+    pub last_released_sub: u64 = 0
+}
+
+pub fn agent_vision_stream_new() -> AgentVisionStreamUi { AgentVisionStreamUi {} }
+
+pub fn Model.vision_stream_sync(mut s: Model, visible: bool, thread: str, now_ms: u64) {
+    let active_or_pip = {
+        let sf = s.vision.stream_feed.view()
+        sf.pip_open || state.vision_stream_view_active(sf.view)
+    }
+    if !active_or_pip { return }
+    let host_id = s.connection.host_id.clone()
+    let owner = if host_id.is_empty() { "local" } else { host_id.clone() }
+    let preview = !s.vision.collapsed
+    let sf = s.vision.stream_feed.view_of_mut()
+    let hub = std.mem.replace(mut sf[0].hub, state.VisionStreamHub.new())
+    let view = std.mem.replace(mut sf[0].view, state.VisionStreamView.new())
+    if visible {
+        state.vision_stream_attach(mut hub, owner, mut s.connection)
+        state.vision_stream_view_bind(
+            mut view, thread, owner, host_id,
+            true, preview, mut s.connection, mut hub, now_ms,
+        )
+        state.vision_stream_view_apply_stream(mut view, hub, now_ms)
+        state.vision_stream_view_tick(mut view, mut s.connection, mut hub, now_ms)
+    } else if !sf[0].pip_open {
+        state.vision_stream_view_close(mut view, mut s.connection, mut hub)
+    }
+    sf[0].hub = move hub
+    sf[0].view = move view
+    let released = state.vision_feed_advance(mut sf[0].feed, now_ms)
+    if released != 0 { sf[0].last_released_sub = released }
+}
+
+pub fn Model.vision_pip_open(mut s: Model, thread: str, now_ms: u64) -> state.VisionFeedRead {
+    let host_id = s.connection.host_id.clone()
+    let owner = if host_id.is_empty() { "local" } else { host_id.clone() }
+    let sf = s.vision.stream_feed.view_of_mut()
+    sf[0].pip_open = true
+    let hub = std.mem.replace(mut sf[0].hub, state.VisionStreamHub.new())
+    let view = std.mem.replace(mut sf[0].view, state.VisionStreamView.new())
+    state.vision_stream_attach(mut hub, owner, mut s.connection)
+    state.vision_stream_view_bind(
+        mut view, thread, owner, host_id,
+        true, true, mut s.connection, mut hub, now_ms,
+    )
+    sf[0].hub = move hub
+    sf[0].view = move view
+    state.vision_feed_read(mut sf[0].feed, false, true, now_ms)
+}
+
+pub fn Model.vision_pip_push_frame(mut s: Model, sub_id: u64, data: str, now_ms: u64) {
+    let sf = s.vision.stream_feed.view_of_mut()
+    state.vision_feed_push_frame(mut sf[0].feed, sub_id, false, data, now_ms)
+}
+
+pub fn Model.vision_pip_complete_capture(mut s: Model, capture_id: u64, image: Option<str>) -> Option<str> {
+    let sf = s.vision.stream_feed.view_of_mut()
+    state.vision_feed_capture_complete(mut sf[0].feed, capture_id, image, false)
+}
+
+pub fn Model.vision_pip_native_close(mut s: Model) -> u64 {
+    let sf = s.vision.stream_feed.view_of_mut()
+    sf[0].pip_open = false
+    let released = state.vision_feed_release(mut sf[0].feed)
+    if released != 0 {
+        state.vision_feed_ended(mut sf[0].feed, released)
+        sf[0].last_released_sub = released
+    }
+    let hub = std.mem.replace(mut sf[0].hub, state.VisionStreamHub.new())
+    let view = std.mem.replace(mut sf[0].view, state.VisionStreamView.new())
+    state.vision_stream_view_close(mut view, mut s.connection, mut hub)
+    sf[0].hub = move hub
+    sf[0].view = move view
+    released
+}

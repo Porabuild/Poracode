@@ -1,0 +1,326 @@
+/// Runtime event slice helpers (`getRuntimeItemPayload`), bounded history
+/// trim/prepend preservation (`runtimeEventSlice.history`), and per-thread
+/// live control inventories (`threadSessionConfigOptions`) mounted live under
+/// `ThreadSlicesState`.
+namespace state
+
+/// One canonical runtime item row with optional JSON payload and instance
+/// identity token (`instance_id`) so live object identity is preserved across
+/// trims and prepends.
+pub struct RuntimeSliceItem {
+    pub id: str = ""
+    pub kind: str = ""
+    pub item_state: str = "started"
+    pub payload: Option<str> = .None
+    pub instance_id: u64 = 0
+}
+
+/// Return the item's payload only when its canonical `kind` matches
+/// `expected_kind`, preserving `.None` payloads unchanged.
+pub fn runtime_item_payload(item: RuntimeSliceItem, expected_kind: str) -> Option<str> {
+    if item.kind != expected_kind { return .None }
+    item.payload.clone()
+}
+
+/// Structural change hint keyed by structural version so trims invalidate
+/// stale version hints cleanly.
+pub struct RuntimeStructuralHint {
+    pub version: u64 = 0
+    pub touched_ids: Vec<str> = []
+}
+
+/// Per-thread runtime item window supporting control-preserving trim and
+/// overlap-relocating prepend without replacing live item objects or dropping
+/// active request state.
+pub struct RuntimeHistoryWindowState {
+    pub item_ids: Vec<str> = []
+    pub items_by_id: std.OrderedMap<str, RuntimeSliceItem> = std.OrderedMap.new<str, RuntimeSliceItem>()
+    pub request_ids: Vec<str> = []
+    pub structural_version: u64 = 0
+    pub structural_hint: Option<RuntimeStructuralHint> = .None
+}
+
+pub fn runtime_history_window_new() -> RuntimeHistoryWindowState {
+    RuntimeHistoryWindowState {}
+}
+
+pub fn RuntimeHistoryWindowState.hydrate(mut w: RuntimeHistoryWindowState, rows: Vec<RuntimeSliceItem>) {
+    w.item_ids.clear()
+    w.items_by_id = std.OrderedMap.new<str, RuntimeSliceItem>()
+    for row in rows {
+        if !w.item_ids.contains(row.id) {
+            w.item_ids.push(row.id.clone())
+        }
+        let _ = w.items_by_id.insert(row.id.clone(), row.clone())
+    }
+    w.structural_version += 1
+    w.structural_hint = .None
+}
+
+pub fn RuntimeHistoryWindowState.record_hint(mut w: RuntimeHistoryWindowState, version: u64, touched: Vec<str>) {
+    w.structural_hint = .Some(RuntimeStructuralHint { version, touched_ids: touched.clone() })
+}
+
+pub fn RuntimeHistoryWindowState.read_hint(w: RuntimeHistoryWindowState, version: u64) -> Option<Vec<str>> {
+    if w.structural_hint is .Some(h) && h.version == version {
+        return .Some(h.touched_ids.clone())
+    }
+    .None
+}
+
+/// Trim `[start..end)` from the item list while keeping any id in
+/// `preserve_ids` with its existing object identity and leaving `request_ids`
+/// untouched. Increments `structural_version` and clears stale hints.
+pub fn RuntimeHistoryWindowState.trim(
+    mut w: RuntimeHistoryWindowState,
+    start: u64,
+    end: u64,
+    preserve_ids: Vec<str>,
+) -> bool {
+    let next_ids: Vec<str> = []
+    let removed: Vec<str> = []
+    for i in 0..w.item_ids.len() {
+        let id = w.item_ids[i].clone()
+        let in_range = i >= start && i < end
+        if in_range && !preserve_ids.contains(id) {
+            removed.push(move id)
+        } else {
+            next_ids.push(move id)
+        }
+    }
+    if removed.is_empty() { return false }
+    for id in removed {
+        let _ = w.items_by_id.remove(id)
+    }
+    w.item_ids = move next_ids
+    w.structural_version += 1
+    w.structural_hint = .None
+    true
+}
+
+/// Prepend older page items while keeping unmatched pinned controls ahead of
+/// prepended pages, relocating canonical overlaps once without replacing live
+/// objects, and deduplicating repeated ids. Returns `false` when no order or
+/// membership change occurs.
+pub fn RuntimeHistoryWindowState.prepend(
+    mut w: RuntimeHistoryWindowState,
+    rows: Vec<RuntimeSliceItem>,
+    pinned_controls: Vec<str>,
+) -> bool {
+    let page_ids: Vec<str> = []
+    let page_by_id: std.OrderedMap<str, RuntimeSliceItem> = std.OrderedMap.new<str, RuntimeSliceItem>()
+    for row in rows {
+        if !page_ids.contains(row.id) {
+            page_ids.push(row.id.clone())
+            let _ = page_by_id.insert(row.id.clone(), row.clone())
+        }
+    }
+    // Check if every incoming id is already present in `w.item_ids` in order.
+    let all_present = true
+    for id in page_ids {
+        if !w.item_ids.contains(id) { all_present = false; break }
+    }
+    if all_present { return false }
+
+    // Unmatched pinned controls stay ahead of prepended pages.
+    let next_ids: Vec<str> = []
+    for id in w.item_ids {
+        if pinned_controls.contains(id) && !page_ids.contains(id) && !next_ids.contains(id) {
+            next_ids.push(id.clone())
+        }
+    }
+    for id in page_ids {
+        if !next_ids.contains(id) {
+            next_ids.push(id.clone())
+        }
+        let existing: Option<RuntimeSliceItem> = try w.items_by_id.get(id)
+        if existing.is_none() {
+            let incoming: Option<RuntimeSliceItem> = try page_by_id.get(id)
+            if incoming is .Some(item) {
+                let _ = w.items_by_id.insert(id.clone(), move item)
+            }
+        }
+    }
+    for id in w.item_ids {
+        if !next_ids.contains(id) {
+            next_ids.push(id.clone())
+        }
+    }
+    if next_ids == w.item_ids { return false }
+    w.item_ids = move next_ids
+    w.structural_version += 1
+    w.structural_hint = .None
+    true
+}
+
+/// Tri-state session control inventory for a thread (`threadSessionConfigOptions`).
+@derive(Eq)
+pub enum SessionOptionsValue {
+    Unset,
+    Cleared,
+    Present(str),
+}
+
+pub enum SessionOptionsPatch {
+    Omit,
+    Clear,
+    Set(str),
+}
+
+pub struct ThreadControlEntry {
+    pub id: str = ""
+    pub agent_kind: str = ""
+    pub status: str = "idle"
+    pub status_source: str = ""
+    pub config_model: str = ""
+    pub config_effort: str = ""
+    pub pending_effort_edit: bool = false
+    pub launch_config_model: str = ""
+    pub launch_config_effort: str = ""
+    pub session_options: SessionOptionsValue = .Unset
+    pub mention_tools_available: Option<bool> = .None
+    pub cross_host_reads_available: Option<bool> = .None
+}
+
+pub struct ThreadRuntimeSnapshotInput {
+    pub thread_id: str = ""
+    pub agent_kind: str = ""
+    pub status: str = "idle"
+    pub status_source: str = ""
+    pub config_model: str = ""
+    pub config_effort: str = ""
+    pub launch_config_model: str = ""
+    pub launch_config_effort: str = ""
+    pub session_options: SessionOptionsPatch = .Omit
+    pub mention_tools_available: Option<bool> = .None
+    pub cross_host_reads_available: Option<bool> = .None
+}
+
+/// Per-thread live control inventory and eligibility tracker.
+pub struct SessionControlInventoryState {
+    pub threads: std.OrderedMap<str, ThreadControlEntry> = std.OrderedMap.new<str, ThreadControlEntry>()
+}
+
+pub fn session_control_inventory_new() -> SessionControlInventoryState {
+    SessionControlInventoryState {}
+}
+
+pub fn SessionControlInventoryState.upsert_thread(
+    mut s: SessionControlInventoryState,
+    entry: ThreadControlEntry,
+) {
+    let _ = s.threads.insert(entry.id.clone(), entry.clone())
+}
+
+pub fn SessionControlInventoryState.update_effort_edit(
+    mut s: SessionControlInventoryState,
+    thread_id: str,
+    effort: str,
+) {
+    let existing: Option<ThreadControlEntry> = try s.threads.get(thread_id)
+    let .Some(row) = existing else { return }
+    row.config_effort = effort.clone()
+    row.pending_effort_edit = true
+    let _ = s.threads.insert(thread_id.clone(), move row)
+}
+
+pub fn SessionControlInventoryState.apply_provider_switch(
+    mut s: SessionControlInventoryState,
+    thread_id: str,
+    next_agent_kind: str,
+    next_model: str,
+) {
+    let existing: Option<ThreadControlEntry> = try s.threads.get(thread_id)
+    let .Some(row) = existing else { return }
+    row.agent_kind = next_agent_kind.clone()
+    row.config_model = next_model.clone()
+    row.config_effort = ""
+    row.pending_effort_edit = false
+    row.launch_config_model = ""
+    row.launch_config_effort = ""
+    row.session_options = .Unset
+    row.mention_tools_available = .None
+    row.cross_host_reads_available = .None
+    let _ = s.threads.insert(thread_id.clone(), move row)
+}
+
+/// Apply one runtime update for a thread, rejecting stale provider events
+/// after a provider switch and preserving pending effort edits.
+pub fn SessionControlInventoryState.update_runtime(
+    mut s: SessionControlInventoryState,
+    input: ThreadRuntimeSnapshotInput,
+) -> bool {
+    let existing: Option<ThreadControlEntry> = try s.threads.get(input.thread_id)
+    let .Some(row) = existing else { return false }
+    if !input.agent_kind.is_empty() && !row.agent_kind.is_empty() && input.agent_kind != row.agent_kind {
+        return false
+    }
+    row.status = input.status.clone()
+    if !input.status_source.is_empty() { row.status_source = input.status_source.clone() }
+    if !input.config_model.is_empty() { row.config_model = input.config_model.clone() }
+    if !input.config_effort.is_empty() && !row.pending_effort_edit {
+        row.config_effort = input.config_effort.clone()
+    }
+    if !input.launch_config_model.is_empty() {
+        row.launch_config_model = input.launch_config_model.clone()
+        row.launch_config_effort = input.launch_config_effort.clone()
+    }
+    match input.session_options {
+        .Omit => ()
+        .Clear => row.session_options = .Cleared
+        .Set(val) => row.session_options = .Present(val.clone())
+    }
+    if input.mention_tools_available is .Some(v) { row.mention_tools_available = .Some(v) }
+    if input.cross_host_reads_available is .Some(v) { row.cross_host_reads_available = .Some(v) }
+    let _ = s.threads.insert(input.thread_id.clone(), move row)
+    true
+}
+
+/// Authoritative thread exit retires live controls and cross-host eligibility
+/// while preserving the thread's saved config.
+pub fn SessionControlInventoryState.mark_exited(mut s: SessionControlInventoryState, thread_id: str) {
+    let existing: Option<ThreadControlEntry> = try s.threads.get(thread_id)
+    let .Some(row) = existing else { return }
+    row.status = "inactive"
+    row.session_options = .Cleared
+    row.mention_tools_available = .None
+    row.cross_host_reads_available = .None
+    let _ = s.threads.insert(thread_id.clone(), move row)
+}
+
+/// Reconcile a full or scoped snapshot pull. When `scoped_ids` is `.Some`,
+/// only threads in that scope are reconciled; on a full pull (`.None`),
+/// host-owned (`status_source == "server"`) rows keep their metadata while
+/// unowned/local absent rows retire their live controls.
+pub fn SessionControlInventoryState.reconcile_snapshots(
+    mut s: SessionControlInventoryState,
+    snapshots: Vec<ThreadRuntimeSnapshotInput>,
+    scoped_ids: Option<Vec<str>>,
+) {
+    let seen: Vec<str> = []
+    for snap in snapshots {
+        seen.push(snap.thread_id.clone())
+        let _ = s.update_runtime(snap)
+    }
+    let keys: Vec<str> = []
+    for id in s.threads.keys() { keys.push(id.clone()) }
+    for id in keys {
+        if seen.contains(id) { continue }
+        if scoped_ids is .Some(scope) {
+            if !scope.contains(id) { continue }
+            let existing: Option<ThreadControlEntry> = try s.threads.get(id)
+            if existing is .Some(row) {
+                row.mention_tools_available = .None
+                row.cross_host_reads_available = .None
+                let _ = s.threads.insert(id.clone(), move row)
+            }
+            continue
+        }
+        let existing: Option<ThreadControlEntry> = try s.threads.get(id)
+        let .Some(row) = existing else { continue }
+        if row.status_source == "server" { continue }
+        if row.status != "error" { row.status = "inactive" }
+        row.session_options = .Cleared
+        let _ = s.threads.insert(id.clone(), move row)
+    }
+}

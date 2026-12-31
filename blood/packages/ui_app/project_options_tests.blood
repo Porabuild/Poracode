@@ -1,0 +1,565 @@
+namespace ui_app
+
+priv fn po_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let source = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?
+    let m = new(surface, true)
+    assert m.connection.install_contract(std.sys.Fs.read_text("contracts/v3.schema")?)
+    m.connection.nonce = "per-device"
+    m.connection.start(protocol.parse_pairing("https://example.test/relay#token=test")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = m.connection.take() else { fail .Invalid }
+        let data = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+        m.connection.answer(req.epoch, req.serial, 200, data, "")?
+    }
+    let .Some(ticket) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let .Some(socket) = m.connection.take() else { fail .Invalid }
+    m.connection.message(socket.epoch, socket.serial, "{\"type\":\"ready\",\"seq\":42}")?
+    let .Some(agents) = m.connection.take() else { fail .Invalid }
+    let visibility = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/client-model-visibility.json")?
+    let rows = protocol.field_json(std.json.Cursor.new(visibility), "agents")?
+    m.connection.answer(agents.epoch, agents.serial, 200, "{\"windows\":$rows,\"wsl\":[]}", "")?
+    let .Some(settings) = m.connection.take() else { fail .Invalid }
+    let native_settings = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?
+    let settings_response = protocol.field_json(std.json.Cursor.new(native_settings), "settingsResponse")?
+    m.connection.answer(settings.epoch, settings.serial, 200, settings_response, "")?
+    m.connection.host_id = "host-1"
+    m.connection.epoch = 3
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.connection.phase = .Live
+    m.connection.settings = "{}"
+    m.page = .Home
+    m.connection.workspace = state.snapshot(source)?
+    m.connection.workspace.projects[0].raw = "{\"id\":\"project-fixture-001\",\"name\":\"Fixture Project\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"},\"scripts\":{\"setupScript\":\"bun install\",\"actions\":[]},\"createdAt\":\"2026-08-12T10:00:00.000Z\"}"
+    m.selected_project = "project-fixture-001"
+    move m
+}
+
+priv fn po_repos_answer() -> str {
+    "{\"result\":{\"projectId\":\"project-fixture-001\",\"layout\":\"superproject\",\"repositories\":[{\"id\":\"\",\"name\":\"Fixture Project\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"},\"source\":\"root\",\"submodule\":false,\"state\":\"ready\",\"hidden\":false},{\"id\":\"added:1\",\"name\":\"api\",\"location\":{\"kind\":\"posix\",\"path\":\"/srv/api\"},\"source\":\"added\",\"submodule\":false,\"state\":\"ready\",\"hidden\":false}]}}"
+}
+
+priv fn po_branches_answer() -> str {
+    "{\"result\":{\"current\":\"main\",\"branches\":[{\"name\":\"main\",\"current\":true,\"commit\":\"a\",\"isRemote\":false},{\"name\":\"develop\",\"current\":false,\"commit\":\"b\",\"isRemote\":true}]}}"
+}
+
+test "project-options compact index: rows, section mount, back to index and close" {
+    let model = provide { std.sys.Host } { po_model(.Browser)? }
+    model.open_project_options()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    h.redraw()
+    assert h.model.project_options.open
+    let base = "surface/project-options/compact"
+    let first = "$base/index/row/#0/action"
+    let .Some(box) = h.find(first) else { assert false; return }
+    assert box.h == 44.0 && box.w > 360.0 && box.x >= 10.0 && box.x + box.w <= 380.0
+    assert std.f32.abs(box.y-56.0)<0.1
+    for i in 0..8 {
+        let .Some(item)=h.find("$base/index/row/#$i/action") else {assert false;return}
+        assert item.h==44.0 && std.f32.abs(item.y-(56.0+50.0*i.to_f32()))<0.1
+    }
+    assert h.speak(first).contains("General")
+    let next="$base/index/row/#1/action"
+    let help="$base/body/rows/name/text/hint"
+    assert h.speak(next).contains("Worktrees") && h.find(help).is_none()
+    assert h.speak("$base/compact-header/back/action").contains("Return to app")
+    assert h.click(first)
+    h.redraw()
+    assert h.model.project_options.compact_section && h.model.project_options.section == .General
+    assert h.speak("$base/compact-header/back/action").contains("Back")
+    assert h.find("$base/body/rows/name/field/name/edit").is_some()
+    assert h.speak(help).contains("Display name in the sidebar.") && h.find(next).is_none()
+    assert h.click("$base/compact-header/back/action")
+    h.redraw()
+    assert !h.model.project_options.compact_section && h.find(first).is_some()
+    assert h.speak(next).contains("Worktrees") && h.find(help).is_none()
+    assert h.click("$base/compact-header/back/action")
+    h.redraw()
+    assert !h.model.project_options.open
+}
+
+test "project-options deep link opens the section with compact back to the index" {
+    let model = provide { std.sys.Host } { po_model(.Browser)? }
+    model.open_project_options()
+    model.update_project_options(.Section { section: .Search })
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, false)
+    h.redraw()
+    h.redraw()
+    assert h.model.project_options.section == .Search && h.model.project_options.compact_section
+    assert h.find("surface/project-options/compact/body/title").is_some()
+    assert h.speak("surface/project-options/compact/body/description").contains("Project-specific overrides on top of the global search settings.")
+    let rows = "surface/project-options/compact/body/rows"
+    let toggle = "$rows/ignore-group/group/ignore-files/control/toggle/action"
+    assert h.find(toggle).is_some()
+    assert h.speak(toggle).contains("Use ignore files")
+    assert h.speak("$rows/ignore-group/group/ignore-files/text/description").contains("Inheriting the global setting (currently on).")
+    let list = "$rows/exclude-section/items/list"
+    assert h.speak("$list/row/#0/name").contains("**/.git")
+    assert h.find("$list/row/#0/remove").is_none()
+    assert h.speak("$list/row/#1/inherited").contains("INHERITED")
+    assert h.click(toggle)
+    h.redraw()
+    assert h.model.project_options.search_pending()
+    assert h.click("surface/project-options/compact/compact-header/back/action")
+    h.redraw()
+    assert !h.model.project_options.compact_section
+    assert h.find("surface/project-options/compact/index/row/#0/action").is_some()
+    assert h.speak("surface/project-options/compact/index/row/#6/action").contains("Plugins")
+}
+
+test "project-options desktop split: expanded sidebar at 1280 and rail at narrow Desktop, Browser breakpoint at 768" {
+    let model = provide { std.sys.Host } { po_model(.Desktop)? }
+    model.open_project_options()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    h.redraw()
+    let base = "surface/project-options/shell"
+    let .Some(side) = h.find("$base/sidebar") else { assert false; return }
+    assert side.w == 350.0 && side.h == 800.0
+    let row0 = "$base/sidebar/column/sections/row/#0/action"
+    let .Some(first) = h.find(row0) else { assert false; return }
+    assert first.h == 32.0 && h.speak(row0).contains("General")
+    let .Some(inner) = h.find("$base/content/scroll/center/inner") else { assert false; return }
+    assert inner.w == 720.0 && inner.x >= 350.0 && inner.x + inner.w <= 1280.0
+    let .Some(input) = h.find("$base/content/scroll/center/inner/rows/name/field/name/edit") else { assert false; return }
+    assert input.w == 240.0 && input.h == 36.0
+    assert h.speak("$base/content/scroll/center/inner/rows/icon/icon/action").contains("Change project icon")
+    assert h.speak("$base/sidebar/column/footer/back/action").contains("Return to app")
+    assert h.click("$base/sidebar/column/sections/row/#1/action")
+    h.redraw()
+    assert h.model.project_options.section == .Worktrees
+    assert h.speak("$base/content/scroll/center/inner/title").contains("Worktrees")
+    assert h.click("$base/sidebar/column/footer/hide/action")
+    h.redraw()
+    assert !h.model.project_options.sidebar
+    let rail = "$base/sidebar/rail/sections/item/#0/action"
+    assert h.find(rail).is_some() && h.speak(rail).contains("General")
+    h.input(.Resize { width: 390.0, height: 844.0 })
+    h.redraw()
+    let .Some(smallSide) = h.find("$base/sidebar") else { assert false; return }
+    assert smallSide.w == 48.0 && h.find("surface/project-options/compact").is_none()
+
+    let browser = provide { std.sys.Host } { po_model(.Browser)? }
+    browser.open_project_options()
+    let bh = poraui.scene.Harness.open<Model, Msg>(move browser, 768.0, 844.0, true)
+    bh.redraw()
+    bh.redraw()
+    assert bh.find("surface/project-options/compact").is_none()
+    assert bh.find("surface/project-options/shell/sidebar").is_some()
+    bh.input(.Resize { width: 767.0, height: 844.0 })
+    bh.redraw()
+    assert bh.find("surface/project-options/compact/index/row/#0/action").is_some()
+    assert bh.find("surface/project-options/shell").is_none()
+}
+
+test "project-options harness: repository reply refresh, dialog mutation and real request bodies" {
+    let model = provide { std.sys.Host } { po_model(.Desktop)? }
+    model.open_project_options()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    h.redraw()
+    let .Some(list_req) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(list_req.body).field("procedure")?.as_str()? == "listProjectRepositories"
+    assert h.model.connection.accept(list_req, 200, po_repos_answer(), "")
+    h.model.project_options.reconcile(mut h.model.connection)
+    h.redraw()
+    assert h.model.project_options.has_repositories()
+    let repos_row = "surface/project-options/shell/sidebar/column/sections/row/#1/action"
+    assert h.speak(repos_row).contains("Repositories")
+    assert h.click(repos_row)
+    h.redraw()
+    assert h.model.project_options.section == .Repositories
+    assert h.speak("surface/project-options/shell/content/scroll/center/inner/repo/#1/head/action").contains("api")
+    let .Some(branch_req) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(branch_req.body).field("procedure")?.as_str()? == "gitListBranches"
+    assert h.model.connection.accept(branch_req, 200, po_branches_answer(), "")
+    h.model.project_options.reconcile(mut h.model.connection)
+    h.redraw()
+
+    // Icon dialog opens from General and commits the chosen icon.
+    assert h.click("surface/project-options/shell/sidebar/column/sections/row/#0/action")
+    h.redraw()
+    assert h.click("surface/project-options/shell/content/scroll/center/inner/rows/icon/icon/action")
+    h.redraw()
+    h.redraw()
+    let _ = h.settle(120)
+    let dialog = "surface/project-icon-picker/place/panel"
+    assert h.find(dialog).is_some()
+    assert h.click("$dialog/footer/default/action")
+    h.redraw()
+    assert !h.model.project_options.icon_open
+    assert h.model.project_options.error.is_empty()
+    assert h.model.connection.phase == .Live
+    assert h.model.connection.permits("project-command")
+    assert h.model.project_options.pending_ops.len() == 1
+    let .Some(icon_req) = h.model.connection.take() else { assert false; return }
+    assert icon_req.operation == "project-command"
+    let icon_body = std.json.Cursor.new(icon_req.body)
+    assert icon_body.field("kind")?.as_str()? == "update"
+    assert icon_body.field("patch")?.field("icon")?.as_str()? == "none"
+    assert h.model.connection.accept(icon_req, 200, "{\"projects\":[{\"id\":\"project-fixture-001\",\"name\":\"Fixture Project\",\"icon\":\"none\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"},\"createdAt\":\"2026-08-12T10:00:00.000Z\"}]}", "")
+    h.model.project_options.reconcile(mut h.model.connection)
+    h.redraw()
+
+    // Add repository dialog validates and sends the exact add payload from the Repositories page.
+    assert h.click("surface/project-options/shell/sidebar/column/sections/row/#1/action")
+    h.redraw()
+    assert h.click("surface/project-options/shell/content/scroll/center/inner/actions/add/action")
+    h.redraw()
+    h.redraw()
+    let _ = h.settle(120)
+    assert h.find("surface/project-add-repository/place/panel").is_some()
+    assert h.find("surface/project-add-repository/place/panel/actions/confirm/action").is_some()
+    h.model.update_project_options(.EditAddRepo { value: " /srv/new " })
+    h.redraw()
+    assert h.click("surface/project-add-repository/place/panel/actions/confirm/action")
+    h.redraw()
+    assert h.model.project_options.add_repo_open == false
+    let .Some(add_req) = h.model.connection.take() else { assert false; return }
+    assert add_req.operation == "procedure-call"
+    let add_body = std.json.Cursor.new(add_req.body)
+    assert add_body.field("procedure")?.as_str()? == "addProjectRepository"
+    assert add_body.field("payload")?.field("path")?.as_str()? == "/srv/new"
+    assert h.model.connection.accept(add_req, 200, po_repos_answer(), "")
+    h.model.project_options.reconcile(mut h.model.connection)
+    h.redraw()
+    assert h.click("surface/project-options/shell/sidebar/column/sections/row/#0/action")
+    h.redraw()
+
+    // Rename input is wired to the model draft; committing sends project-command.
+    let field = "surface/project-options/shell/content/scroll/center/inner/rows/name/field/name/edit"
+    h.input(.Focus(poraui.scene.id(field)))
+    h.redraw()
+    h.model.update_project_options(.EditName { value: "Renamed" })
+    h.redraw()
+    assert h.model.project_options.name_dirty
+    h.model.update_project_options(.CommitName)
+    h.redraw()
+    let .Some(name_req) = h.model.connection.take() else { assert false; return }
+    let name_body = std.json.Cursor.new(name_req.body)
+    assert name_body.field("kind")?.as_str()? == "update" && name_body.field("patch")?.field("name")?.as_str()? == "Renamed"
+}
+
+test "project settings from Search consumes Escape before the underlying composer shortcut" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        let model=provide {std.sys.Host} {po_model(surface)?}
+        model.navigation.menu=.Search
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        h.redraw()
+        let _=h.settle(120)
+        h.redraw()
+        let path="surface/navigate/place/panel/results/project-settings/action"
+        assert h.speak(path).contains("Open Project Settings")
+        assert h.click(path)
+        h.redraw()
+        assert h.model.project_options.open && h.model.navigation.menu==.Closed && !h.model.can_edit()
+        assert h.find("surface/project-options/shell").is_some()
+        assert h.model.key_action("meta+k",ui.Id.none(),false).is_none()
+        h.input(.Key {key:.Escape,mods:ui.Mods {}})
+        h.redraw()
+        assert !h.model.project_options.open && h.model.project_options.pending_ops.is_empty()
+    }
+}
+
+test "project name has a single field and commits exactly once on Enter or blur" {
+    for enter in [true,false] {
+        let model=provide {std.sys.Host} {po_model(.Desktop)?}
+        model.open_project_options()
+        let .Some(list)=model.connection.take() else {assert false;return}
+        assert model.connection.accept(list,200,po_repos_answer(),"")
+        model.project_options.reconcile(mut model.connection)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        h.redraw()
+        let rows="surface/project-options/shell/content/scroll/center/inner/rows"
+        let field="$rows/name/field/name"
+        assert h.speak("$field/edit").contains("Project name")
+        let .Some(group)=h.scene.a11y.node(poraui.scene.id(field)) else {assert false;return}
+        assert group.role is .Group
+        let target=poraui.scene.id("$field/edit")
+        h.input(.Focus(target))
+        h.input(.Key {key:.End,mods:ui.Mods {}})
+        h.input(.Commit {text:" Next"})
+        h.redraw()
+        let name=h.model.project_options.name_draft.clone()
+        assert name.contains("Next") && h.model.connection.take().is_none()
+        if enter {
+            h.input(.Key {key:.Enter,mods:ui.Mods {}})
+            assert h.model.project_options.pending_ops.len()==1
+        }
+        h.input(.Focus(poraui.scene.id("$rows/icon/icon/action")))
+        h.redraw()
+        assert h.model.project_options.pending_ops.len()==1
+        let .Some(write)=h.model.connection.take() else {assert false;return}
+        assert write.operation=="project-command"
+        let payload=std.json.Cursor.new(write.body)
+        assert payload.field("patch")?.field("name")?.as_str()?==name.trim()
+    }
+}
+
+test "one machine has no machine scope and the compact repository page follows the host layout" {
+    for mode in ["unsupported","single","superproject"] {
+        let model=provide {std.sys.Host} {po_model(.Browser)?}
+        model.open_project_options()
+        let .Some(list)=model.connection.take() else {assert false;return}
+        let single=r#"{"result":{"projectId":"project-fixture-001","layout":"single","repositories":[{"id":"","name":"Fixture Project","location":{"kind":"posix","path":"/Users/fixture/project"},"source":"root","submodule":false,"state":"ready","hidden":false}]}}"#
+        if mode=="unsupported" {assert model.connection.accept(list,403,r#"{"error":{"code":"git_procedure_not_allowed","message":"not available"}}"#,"")}
+        else {assert model.connection.accept(list,200,if mode=="single" {single} else {po_repos_answer()},"")}
+        model.project_options.reconcile(mut model.connection)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+        h.redraw()
+        let root="surface/project-options/compact"
+        let second="$root/index/row/#1/action"
+        if mode=="superproject" {
+            assert h.speak(second).contains("Repositories")
+            assert h.click(second)
+            h.redraw()
+            assert h.speak("$root/body/repo/#1/head/action").contains("api")
+        } else {
+            assert h.speak(second).contains("Worktrees")
+            assert h.click("$root/index/row/#0/action")
+            h.redraw()
+            assert h.find("$root/body/machines").is_none() && h.find("$root/body/rows/scope").is_none()
+            assert h.find("$root/body/rows/repositories/add/action").is_some()==(mode=="single")
+            if mode=="unsupported" {
+                assert h.find("$root/body/rows/repositories").is_none()
+                assert h.model.project_options.error.is_empty() && h.model.project_options.repos_error.is_empty()
+            } else {
+                assert h.speak("$root/body/rows/repositories/add/action").contains("Add repository")
+            }
+        }
+    }
+}
+
+test "narrow project fields stack a readable label above each control on desktop and compact web" {
+    for browser in [true,false] {
+        let surface:Surface=if browser {.Browser} else {.Desktop}
+        let m=provide { std.sys.Host } {po_model(surface)?}
+        m.open_project_options()
+        m.update_project_options(.Section(.General))
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,browser)
+        h.redraw()
+        h.redraw()
+        let panel=if browser {"surface/project-options/compact/body"}
+            else {"surface/project-options/shell/content/scroll/center/inner"}
+        let rows="$panel/rows"
+        for field in ["name","icon","folder"] {
+            let suffix=if field=="name" {"field/name/edit"} else {"$field/action"}
+            let .Some(box)=h.find("$rows/$field/$suffix") else {assert false;continue}
+            let .Some(hint)=h.find("$rows/$field/text/hint") else {assert false;continue}
+            assert hint.w > 220.0 && hint.y+hint.h <= box.y+0.5
+            assert box.x >= 0.0 && box.x+box.w <= 390.5
+        }
+        h.model.update_project_options(.Section(.Worktrees))
+        h.redraw()
+        h.redraw()
+        let .Some(field)=h.find("$panel/groups/shared/base-branch/value/action") else {assert false;continue}
+        assert field.x>=0.0 && field.x+field.w<=390.5
+    }
+}
+
+test "script buffer keeps its textarea selection and undo history and commits the scoped draft on blur" {
+    for width in [390.0f32,1280.0] {
+        let model=provide {std.sys.Host} {po_model(.Browser)?}
+        let _=model.theme_viewport(width)
+        model.open_project_options()
+        model.update_project_options(.Section(.Worktrees))
+        while model.connection.take() is .Some(request) {
+            let repos=request.body.contains("listProjectRepositories")
+            assert repos || request.body.contains("gitListBranches")
+            assert model.connection.accept(request,200,if repos {po_repos_answer()} else {po_branches_answer()},"")
+            model.project_options.reconcile(mut model.connection)
+        }
+        model.sync_project_areas()
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,1080.0,true)
+        h.redraw()
+        let id=script_field_id(h.model,.Setup)
+        let other=script_field_id(h.model,.Cleanup)
+        assert h.scene.rect_of(id).is_some() && h.scene.rect_of(other).is_some()
+        h.input(.Focus(id))
+        h.redraw()
+        assert h.scene.focused()==id
+        let rev=h.model.script_buffers[1].doc.revision()
+        let change=ui.FieldChange {operation:.Type,text:"Привіт 👏\nline 2",basis:.Some(rev),
+            selection:ui.doc.Selection {anchor:0,caret:11}}
+        assert !h.model.edit_document(id.child("stale"),change)
+        assert h.model.edit_document(id,change)
+        h.redraw()
+        assert h.model.project_options.setup_draft==change.text && h.model.project_options.cleanup_draft.is_empty()
+        assert !h.model.edit_document(id,change) && h.model.connection.take().is_none()
+        let selection=ui.doc.Selection {anchor:0,caret:0}
+        assert h.model.edit_document(id,ui.FieldChange {operation:.Undo,selection})
+        assert h.model.project_options.setup_draft=="bun install"
+        assert h.model.edit_document(id,ui.FieldChange {operation:.Redo,selection})
+        assert h.model.project_options.setup_draft==change.text
+        h.redraw()
+        assert h.scene.focused()==id
+        assert h.model.script_buffers[1].modified
+        h.input(.Focus(other))
+        h.redraw()
+        assert h.scene.focused()==other
+        assert !h.model.script_buffers[1].modified
+        let .Some(save)=h.model.connection.take() else {assert false;return}
+        assert save.operation=="project-command" && save.body.contains("setupScript")
+        assert save.body.contains("Привіт") && save.body.contains("line 2") && !save.body.contains("cleanupScript")
+        assert h.model.connection.take().is_none()
+        h.model.connection.epoch+=1
+        assert !h.model.edit_document(id,ui.FieldChange {operation:.Type,text:"late",selection})
+        h.model.sync_project_areas()
+        assert h.model.script_buffers.is_empty()
+    }
+}
+
+test "script buffer rejects foreign repository identities and cannot mutate a read-only host" {
+    let model=provide {std.sys.Host} {po_model(.Browser)?}
+    model.open_project_options()
+    let .Some(req)=model.connection.take() else {assert false;return}
+    assert model.connection.accept(req,200,po_repos_answer(),"")
+    model.project_options.reconcile(mut model.connection)
+    model.update_project_options(.Section(.Repositories))
+    if !model.project_options.repos[1].expanded {model.update_project_options(.ToggleRepo(1))}
+    while model.connection.take() is .Some(read) {
+        assert read.body.contains("gitListBranches")
+        assert model.connection.accept(read,200,po_branches_answer(),"")
+        model.project_options.reconcile(mut model.connection)
+    }
+    model.sync_project_areas()
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,1200.0,true)
+    h.redraw()
+    let id=script_field_id(h.model,.RepoSetup(1))
+    assert h.scene.rect_of(id).is_some()
+    let edit=ui.FieldChange {operation:.Type,text:"prepare",selection:ui.doc.Selection {anchor:0,caret:0}}
+    assert h.model.edit_document(id,edit)
+    assert h.model.project_options.repos[1].setup_draft=="prepare"
+    assert h.model.connection.take().is_none()
+    h.model.project_options.repos[1].id="swapped"
+    assert !h.model.edit_document(id,edit)
+    h.model.commit_project_area(id)
+    assert h.model.connection.take().is_none()
+    h.model.project_options.repos[1].id="added:1"
+    h.model.connection.scopes=0
+    assert !h.model.edit_document(id,edit)
+    h.model.commit_project_area(id)
+    assert h.model.connection.take().is_none()
+    h.model.close_project_options()
+    assert h.model.script_buffers.is_empty()
+}
+
+test "project glyphs route arrow focus, preserve tint and fence stale hits before a host update" {
+    let m=provide {std.sys.Host} {po_model(.Desktop)?}
+    let project=m.connection.workspace.projects[0].raw
+    m.connection.workspace.projects[0].raw=project.replace("\"scripts\":","\"icon\":\"lucide:code:amber\",\"scripts\":")
+    m.open_project_options()
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    let .Some(list)=h.model.connection.take() else {assert false;return}
+    assert h.model.connection.accept(list,200,po_repos_answer(),"")
+    h.model.project_options.reconcile(mut h.model.connection)
+    h.redraw()
+    assert h.click("surface/project-options/shell/content/scroll/center/inner/rows/icon/icon/action")
+    h.redraw()
+    let _=h.settle(120)
+    let panel="surface/project-icon-picker/place/panel"
+    let edit=poraui.scene.id("$panel/search/edit")
+    let code="$panel/icons/grid/#0/cell/#0/action"
+    assert h.speak(code).contains("Project icon: Code")
+    assert h.model.project_options.icon_tint=="amber"
+    assert h.scene.focused()==edit
+    h.key(.Down)
+    h.redraw()
+    assert h.scene.focused()==poraui.scene.id(code)
+    h.key(.Tab)
+    h.redraw()
+    assert h.scene.focused()==poraui.scene.id("$panel/footer/auto/action")
+    h.input(.Key {key:.Tab,mods:ui.Mods {shift:true}})
+    h.redraw()
+    assert h.scene.focused()==poraui.scene.id(code)
+    h.key(.Right)
+    h.redraw()
+    assert h.scene.focused()==project_glyph_owner(h.model.project_options,.Some(1))
+    h.key(.Down)
+    h.redraw()
+    assert h.scene.focused()==project_glyph_owner(h.model.project_options,.Some(9))
+    h.key(.Left)
+    h.redraw()
+    h.key(.Up)
+    h.redraw()
+    assert h.scene.focused()==poraui.scene.id(code)
+    h.key(.Up)
+    h.redraw()
+    assert h.scene.focused()==edit
+    let old=h.model.project_options.icon_revision
+    h.input(.Commit {text:"Deploy rock"})
+    h.redraw()
+    assert h.model.project_options.icon_matches.len()==1
+    let slot=h.model.project_options.icon_matches[0].slot
+    let target="$panel/icons/grid/#0/cell/#$slot/action"
+    assert h.speak(target).contains("Project icon: Rocket")
+    h.model.update_project_options(.PickGlyph {index:0,revision:old,finish:false})
+    assert h.model.connection.take().is_none()
+    assert h.click(target)
+    h.redraw()
+    assert h.model.project_options.icon_open && h.model.project_options.icon_query=="Deploy rock"
+    let .Some(request)=h.model.connection.take() else {assert false;return}
+    assert request.operation=="project-command"
+    assert std.json.Cursor.new(request.body).field("patch")?.field("icon")?.as_str()?=="lucide:rocket:amber"
+    assert h.model.project_options.icon_key=="lucide:code"
+    assert h.model.connection.accept(request,200,"{\"projects\":[{\"id\":\"project-fixture-001\",\"name\":\"Fixture Project\",\"icon\":\"lucide:rocket:amber\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"},\"createdAt\":\"2026-08-12T10:00:00.000Z\"}]}","")
+    h.model.project_options.reconcile(mut h.model.connection)
+    h.redraw()
+    assert h.model.project_options.icon_key=="lucide:rocket"
+    h.input(.Focus(edit))
+    h.key(.Enter)
+    h.redraw()
+    assert !h.model.project_options.icon_open && h.model.project_options.icon_query.is_empty()
+    let .Some(done)=h.model.connection.take() else {assert false;return}
+    assert std.json.Cursor.new(done.body).field("patch")?.field("icon")?.as_str()?=="lucide:rocket:amber"
+    assert po_icon_name("lucide:folder-git:blue")=="Folder Git"
+    assert po_icon_name("file:app/public/favicon.png")=="favicon.png"
+}
+
+test "project glyphs match growth, empty search and Enter with the exact top hit on both layouts" {
+    for entry in [("","rocket","lucide:rocket"),("lucide:rocket:teal","anchor","lucide:anchor:teal")] {
+        let m=provide {std.sys.Host} {po_model(.Browser)?}
+        if !entry.0.is_empty() {
+            let project=m.connection.workspace.projects[0].raw
+            m.connection.workspace.projects[0].raw=project.replace("\"scripts\":","\"icon\":\"${entry.0}\",\"scripts\":")
+        }
+        m.open_project_options()
+        let narrow=!entry.0.is_empty()
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,if narrow {390.0} else {1280.0},800.0,true)
+        h.redraw()
+        let .Some(list)=h.model.connection.take() else {assert false;return}
+        assert h.model.connection.accept(list,200,po_repos_answer(),"")
+        h.model.project_options.reconcile(mut h.model.connection)
+        h.model.update_project_options(.ToggleIcon)
+        h.redraw()
+        let _=h.settle(120)
+        let root="surface/project-icon-picker/place/panel"
+        let edit=poraui.scene.id("$root/search/edit")
+        assert h.model.project_options.icon_matches.len()>100
+        h.model.update_project_options(.SearchIcons {value:entry.1.clone()})
+        h.redraw()
+        assert h.model.project_options.icon_matches.len()==1
+        h.model.update_project_options(.SearchIcons {value:"no-such-glyph"})
+        h.redraw()
+        assert h.model.project_options.icon_matches.is_empty()
+        assert h.speak("$root/icons/empty/title").contains("No icons found")
+        h.input(.Focus(edit))
+        h.key(.Enter)
+        h.redraw()
+        assert h.model.project_options.icon_open && h.model.connection.take().is_none()
+        h.model.update_project_options(.SearchIcons {value:entry.1.clone()})
+        h.redraw()
+        h.input(.Focus(edit))
+        h.key(.Enter)
+        h.redraw()
+        assert h.find("$root/search/edit").is_none() && !h.model.project_options.icon_open
+        let .Some(done)=h.model.connection.take() else {assert false;return}
+        assert done.operation=="project-command"
+        let body=std.json.Cursor.new(done.body)
+        assert body.field("projectId")?.as_str()?=="project-fixture-001"
+        assert body.field("patch")?.field("icon")?.as_str()?==entry.2
+    }
+}

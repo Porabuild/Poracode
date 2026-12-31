@@ -1,0 +1,77 @@
+namespace live
+
+priv fn settle_repo(mut repo: state.Repository, mut s: state.Connection, mut ws: transport_native.Socket)
+    needs { transport_native.Network, std.sys.Clock }
+    fails { Check, std.Malformed, transport_native.Failure } {
+    for _step in 0..16 {
+        let name = repo.activity.clone()
+        flush(mut s, mut ws)?
+        repo.update(mut s)
+        if !repo.failure.is_empty() { fail Check { step: "$name ${repo.failure} ${repo.status}" } }
+        if !repo.loading && repo.active == 0 { return }
+    }
+    fail Check { step: "repository did not settle" }
+}
+
+priv fn repository(input: std.json.Cursor)
+    needs { transport_native.Network, std.sys.Clock, std.sys.Stdio }
+    fails { Check, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, protocol.Rejection, transport_native.Failure } {
+    let path = input.field("repository")?.as_str()?
+    let checkout = input.field("worktree")?.as_str()?
+    let s=open_connection(input)?
+    let ws = open_live(mut s)?
+    defer { transport_native.Socket.close(move ws) }
+    flush(mut s, mut ws)?
+    if !s.add_folder(path) { fail Check { step: "repository admission" } }
+    flush(mut s, mut ws)?
+    let .Some(index) = s.workspace.projects.find_index({ p => p.path == path }) else { fail Check { step: "missing repository" } }
+    let repo = state.Repository.new()
+    repo.target(s.host_id, s.workspace.projects[index], "")?
+    review_watch(mut s, mut ws, repo.project)?
+    let list: Vec<str> = []
+    if !s.watch_git(repo.project, .Some(move list)) || !repo.refresh(mut s) { fail Check { step: "repository snapshot" } }
+    settle_repo(mut repo, mut s, mut ws)?
+    let start = repo.snapshot.status
+    if !start.repo || start.branch != "main" || !start.staged.is_empty() || start.unstaged.len() != 1 {
+        fail Check { step: "status ${start.repo} ${start.staged.len()} ${start.unstaged.len()}" }
+    }
+    let file = start.unstaged[0].clone()
+    if file.path != "design notes.md" || file.staged || !repo.diff(mut s, file) { fail Check { step: "unstaged file" } }
+    settle_repo(mut repo, mut s, mut ws)?
+    let addition = repo.patch.doc.lines.any { line => line.kind == .Add && line.after == "2" && line.text == "+Café 🌱" }
+    let removal = repo.patch.doc.lines.any { line => line.kind == .Delete && line.before == "2" && line.text == "-Original" }
+    if !addition || !removal { fail Check { step: "numbered patch ${repo.patch.doc.lines.len()}" } }
+    if !repo.toggle(mut s, file) || repo.toggle(mut s, file) { fail Check { step: "one stage" } }
+    settle_repo(mut repo, mut s, mut ws)?
+    if repo.snapshot.status.staged.len() != 1 || !repo.snapshot.status.unstaged.is_empty() { fail Check { step: "staged projection" } }
+    let staged = repo.snapshot.status.staged[0].clone()
+    if !staged.staged || !repo.diff(mut s, staged) { fail Check { step: "staged diff" } }
+    settle_repo(mut repo, mut s, mut ws)?
+    if !repo.patch.staged || !repo.patch.doc.source.contains("+Café 🌱") { fail Check { step: "staged patch" } }
+    if !repo.toggle(mut s, staged) { fail Check { step: "unstage" } }
+    settle_repo(mut repo, mut s, mut ws)?
+    if repo.snapshot.status.unstaged.len() != 1 || repo.commit(mut s, "Nothing staged", false) { fail Check { step: "unstaged projection" } }
+    if !repo.all(mut s, true) { fail Check { step: "stage all" } }
+    settle_repo(mut repo, mut s, mut ws)?
+    if !repo.commit(mut s, "Update the garden", false) { fail Check { step: "commit" } }
+    settle_repo(mut repo, mut s, mut ws)?
+    if repo.commit_hash.is_empty() || !repo.snapshot.status.staged.is_empty() || !repo.snapshot.status.unstaged.is_empty() {
+        fail Check { step: "commit receipt" }
+    }
+    if !repo.add_worktree(mut s, protocol.NewWorktree { path: checkout.clone(), branch: "garden-side" }) {
+        fail Check { step: "worktree create" }
+    }
+    settle_repo(mut repo, mut s, mut ws)?
+    if repo.created != checkout || repo.snapshot.worktrees.len() != 2 { fail Check { step: "worktree list ${repo.snapshot.worktrees.len()}" } }
+    let .Some(linked) = repo.snapshot.worktrees.find({ tree => !tree.main }) else { fail Check { step: "missing linked" } }
+    if linked.name != "garden-side" { fail Check { step: "linked branch" } }
+    if !repo.remove_worktree(mut s, linked) { fail Check { step: "worktree remove" } }
+    settle_repo(mut repo, mut s, mut ws)?
+    if repo.snapshot.worktrees.len() != 1 || !repo.snapshot.worktrees[0].main { fail Check { step: "worktree detach" } }
+    if !repo.checkout(mut s, "garden-side", false) { fail Check { step: "branch switch" } }
+    settle_repo(mut repo, mut s, mut ws)?
+    if repo.snapshot.status.branch != "garden-side" { fail Check { step: "branch projection" } }
+    if !s.watch_git(repo.project, .None) { fail Check { step: "git unwatch" } }
+    flush(mut s, mut ws)?
+    std.sys.Stdio.write_out("PASS diff stage unstage commit worktree checkout watch-null-save-delete\n")?
+}

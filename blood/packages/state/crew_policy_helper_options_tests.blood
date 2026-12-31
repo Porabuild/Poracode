@@ -1,0 +1,175 @@
+namespace state
+
+priv fn cp_ho_agent_from_caps(kind: str, label: str, caps_json: str) -> Agent fails { std.json.Bad, protocol.Rejection } {
+    let raw = "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(label)},\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":$caps_json}"
+    let parsed = agent(std.json.Cursor.new(raw))?
+    move parsed
+}
+
+priv fn cp_ho_status(kind: str, label: str, models: Vec<str>, effort: str) -> Agent fails { std.json.Bad, protocol.Rejection } {
+    let entries = "["
+    let efforts = "{"
+    let defaults = "{"
+    for i in 0..models.len() {
+        if i > 0 { entries.push(",") }
+        let model_label = if models.len() == 1 { label } else { models[i] }
+        entries.push("{\"id\":${std.json.encode(models[i])},\"label\":${std.json.encode(model_label)}}")
+        if i > 0 { efforts.push(","); defaults.push(",") }
+        efforts.push("${std.json.encode(models[i])}:[${std.json.encode(effort)}]")
+        defaults.push("${std.json.encode(models[i])}:${std.json.encode(effort)}")
+    }
+    entries.push("]"); efforts.push("}"); defaults.push("}")
+    let caps = "{\"models\":$entries,\"efforts\":[${std.json.encode(effort)}],\"modelEfforts\":$efforts,\"modelDefaultEfforts\":$defaults,\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"mcpScope\":{\"gui\":\"launch\",\"terminal\":\"none\"},\"settingDefs\":[]}"
+    let built = cp_ho_agent_from_caps(kind, label, caps)?
+    move built
+}
+
+priv fn cp_ho_routing() -> CrewPolicyRouting {
+    CrewPolicyRouting {
+        providers: [
+            CrewPolicyRoutingProvider { kind:"alpha", label:"Alpha", execution:"structured" },
+            CrewPolicyRoutingProvider { kind:"beta", label:"Beta", execution:"structured" }
+        ],
+        ranked: [
+            CrewPolicyRankedEntry { provider:"alpha", label:"Alpha", execution:"structured", rank:1, model_id:"m-one", model_label:"One" },
+            CrewPolicyRankedEntry { provider:"beta", label:"Beta", execution:"structured", rank:2, model_id:"m-two", model_label:"Two" }
+        ]
+    }
+}
+
+test "crew helper options skip the lead's own model and use the next ranked model's default effort" {
+    let alpha = cp_ho_status("alpha", "Alpha", ["m-one"], "high")?
+    let beta = cp_ho_status("beta", "Beta", ["m-two"], "medium")?
+    let options = crew_policy_build_helper_options(
+        [alpha, beta], .None, CrewPolicyVisibility {}, .Some(cp_ho_routing()), .None)
+    let chosen = options.default_selection_for(CrewPolicyHelperLead { agent_kind:"alpha", model:.Some("m-one") })
+    let .Some(value) = chosen else { assert false; return }
+    assert value.agent_kind == "beta" && value.model == "m-two"
+    assert value.effort == .Some("medium") && value.fast is .None && value.runtime_variant is .None
+}
+
+test "crew helper options exclude paused providers and models hidden from crossagents" {
+    let alpha = cp_ho_status("alpha", "Alpha", ["m-main"], "medium")?
+    let routing = CrewPolicyRouting {
+        providers: [CrewPolicyRoutingProvider { kind:"alpha", label:"Alpha", execution:"structured" }],
+        ranked: [CrewPolicyRankedEntry { provider:"alpha", label:"Alpha", execution:"structured", rank:1, model_id:"m-main", model_label:"Main" }]
+    }
+    let visibility = CrewPolicyVisibility {}
+    visibility.paused_providers.push("alpha")
+    let options = crew_policy_build_helper_options(
+        [alpha.clone()], .None, visibility, .Some(routing.clone()), .None)
+    assert options.providers.is_empty()
+    let label = options.model_label(protocol.CrewPolicySelection { agent_kind:"alpha", model:"m-main" })
+    assert label == "Alpha"
+    let hidden_visibility = CrewPolicyVisibility {}
+    hidden_visibility.hidden_models.push(CrewPolicyNameList { name:"alpha", values:["m-main"] })
+    let hidden_options = crew_policy_build_helper_options(
+        [alpha], .None, hidden_visibility, .Some(routing), .None)
+    assert hidden_options.providers.is_empty()
+}
+
+test "crew helper options use the structured GUI catalog when routing is unavailable" {
+    let caps = r#"{"models":[{"id":"m-low","label":"Low"},{"id":"m-mid","label":"Mid"},{"id":"m-high","label":"High"}],"efforts":["low","medium","high"],"modelEfforts":{"m-low":["low","medium","high"],"m-mid":["low","medium","high"],"m-high":["low","medium","high"]},"presentationMode":"terminal","presentationModes":["terminal","gui"],"defaultEffort":"medium","presentationCapabilities":{"gui":{"models":[{"id":"g-model","label":"GUI Model"}],"efforts":["low","medium","high"],"modelEfforts":{"g-model":["low","medium","high"]},"defaultEffort":"medium"}}}"#
+    let status = cp_ho_agent_from_caps("sample", "Sample", caps)?
+    let options = crew_policy_build_helper_options([status], .None, CrewPolicyVisibility {}, .None, .None)
+    assert options.providers.len() == 1
+    let provider = options.providers[0]
+    assert provider.kind == "sample" && provider.presentation_mode == "gui"
+    let models = protocol.crew_policy_capability_models(provider.capabilities)?
+    assert models.len() == 1 && models[0].id == "g-model" && models[0].label == "GUI Model"
+    assert provider.capabilities.contains("\"defaultEffort\":\"medium\"")
+    let listed_efforts: Option<Vec<str>> = try protocol.crew_policy_capability_efforts(provider.capabilities, "g-model")
+    let .Some(efforts_found) = listed_efforts else { assert false; return }
+    assert efforts_found.len() == 3
+    let probe: Option<Vec<str>> = try protocol.crew_policy_capability_string_list(r#"{"a":1}"#, "fastModels")
+    let .Some(probe_found) = probe else { assert false; return }
+    assert probe_found.is_empty()
+    assert !provider.capabilities.contains("fastModels")
+    let listed_fast: Option<Vec<str>> = try protocol.crew_policy_capability_string_list(provider.capabilities, "fastModels")
+    let .Some(found_fast) = listed_fast else { assert false; return }
+    assert found_fast.is_empty()
+    let parsed_selection: Option<protocol.CrewPolicyModelSelection> = try protocol.crew_policy_capability_model_selection(provider.capabilities, "g-model")
+    let .Some(parsed) = parsed_selection else { assert false; return }
+    assert parsed.efforts.len() == 3 && parsed.efforts[0] == "low" && parsed.efforts[1] == "medium"
+    assert parsed.default_effort == .Some("medium")
+    let chosen = options.selection_for("sample", "g-model", .Exact, "")
+    let .Some(value) = chosen else { assert false; return }
+    assert value.agent_kind == "sample"
+    assert value.model == "g-model"
+    assert value.effort == .Some("medium")
+}
+
+test "crew helper options fold provider model variants into the composer Fast control" {
+    let caps = r#"{"models":[{"id":"m-base","label":"Base"}],"fastModels":["m-base"],"efforts":["medium"],"modelEfforts":{"m-base":["medium"]},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"gui","presentationModes":["gui"],"mcpScope":{"gui":"launch","terminal":"none"},"settingDefs":[]}"#
+    let status = cp_ho_agent_from_caps("fixture", "Fixture", caps)?
+    let normalizer = protocol.CrewPolicyModelNormalizer { aliases:[protocol.CrewPolicyModelAlias {
+        model:"m-base-plus", canonical:"m-base", fast:.Some(true)
+    }] }
+    let options = crew_policy_build_helper_options(
+        [status], .None, CrewPolicyVisibility {}, .None, .Some(normalizer))
+    assert options.providers.len() == 1
+    let provider = options.providers[0]
+    let models = protocol.crew_policy_capability_models(provider.capabilities)?
+    assert models.len() == 1 && models[0].id == "m-base"
+    let fast_models = protocol.crew_policy_capability_string_list(provider.capabilities, "fastModels")?
+    assert fast_models.contains("m-base")
+    let chosen = options.selection_for("fixture", "m-base-plus", .Exact, "")
+    let .Some(value) = chosen else { assert false; return }
+    assert value.agent_kind == "fixture" && value.model == "m-base"
+    assert value.effort == .Some("medium") && value.fast == .Some(true)
+}
+
+test "crew helper options prefer the cheapest tier then the lead's provider within that tier" {
+    let alpha = cp_ho_status("alpha", "Alpha", ["alpha-pro", "alpha-core", "alpha-mini"], "medium")?
+    let beta = cp_ho_status("beta", "Beta", ["beta-flash", "beta-core"], "low")?
+    let options = crew_policy_build_helper_options(
+        [alpha, beta], .None, CrewPolicyVisibility {}, .None, .None)
+    let first = options.default_selection_for(CrewPolicyHelperLead { agent_kind:"alpha", model:.Some("alpha-pro") })
+    let .Some(a) = first else { assert false; return }
+    assert a.agent_kind == "alpha" && a.model == "alpha-mini" && a.effort == .Some("medium")
+    let second = options.default_selection_for(CrewPolicyHelperLead { agent_kind:"beta", model:.Some("beta-core") })
+    let .Some(b) = second else { assert false; return }
+    assert b.agent_kind == "beta" && b.model == "beta-flash" && b.effort == .Some("low")
+}
+
+test "crew helper options take a cheaper tier from another provider before a pricier one from the lead's" {
+    let alpha = cp_ho_status("alpha", "Alpha", ["alpha-pro", "alpha-core"], "medium")?
+    let beta = cp_ho_status("beta", "Beta", ["beta-max", "beta-nano"], "low")?
+    let options = crew_policy_build_helper_options(
+        [alpha.clone(), beta], .None, CrewPolicyVisibility {}, .None, .None)
+    let chosen = options.default_selection_for(CrewPolicyHelperLead { agent_kind:"alpha", model:.Some("alpha-pro") })
+    let .Some(value) = chosen else { assert false; return }
+    assert value.agent_kind == "beta" && value.model == "beta-nano" && value.effort == .Some("low")
+    let single = crew_policy_build_helper_options(
+        [alpha], .None, CrewPolicyVisibility {}, .None, .None)
+    let only = single.default_selection_for(CrewPolicyHelperLead { agent_kind:"alpha", model:.Some("alpha-pro") })
+    let .Some(second) = only else { assert false; return }
+    assert second.agent_kind == "alpha" && second.model == "alpha-core" && second.effort == .Some("medium")
+}
+
+test "crew helper options avoid the lead's exact model unless it is the only one" {
+    let alpha = cp_ho_status("alpha", "Alpha", ["alpha-mini"], "medium")?
+    let options = crew_policy_build_helper_options(
+        [alpha], .None, CrewPolicyVisibility {}, .None, .None)
+    let own = options.default_selection_for(CrewPolicyHelperLead { agent_kind:"alpha", model:.Some("alpha-mini") })
+    let .Some(first) = own else { assert false; return }
+    assert first.agent_kind == "alpha" && first.model == "alpha-mini" && first.effort == .Some("medium")
+    let other = options.default_selection_for(CrewPolicyHelperLead { agent_kind:"beta", model:.Some("beta-pro") })
+    let .Some(second) = other else { assert false; return }
+    assert second.agent_kind == "alpha" && second.model == "alpha-mini" && second.effort == .Some("medium")
+}
+
+test "crew helper providers re-admit a hidden helper model for its selection row and fallback" {
+    let status = cp_ho_status("alpha", "Alpha", ["alpha-mini", "alpha-hidden"], "medium")?
+    let visibility = CrewPolicyVisibility {}
+    visibility.hidden_models.push(CrewPolicyNameList { name:"alpha", values:["alpha-hidden"] })
+    let built = crew_policy_build_helper_options(
+        [status], .None, visibility, .None, .None)
+    assert built.providers.len() == 1
+    let models = protocol.crew_policy_capability_models(built.providers[0].capabilities)?
+    assert models.len() == 1 && models[0].id == "alpha-mini"
+    let restored = built.providers_for(protocol.CrewPolicySelection { agent_kind:"alpha", model:"alpha-hidden" })
+    assert restored.len() == 1
+    let shown = protocol.crew_policy_capability_models(restored[0].capabilities)?
+    assert shown.len() == 2 && shown[0].id == "alpha-mini" && shown[1].id == "alpha-hidden"
+}

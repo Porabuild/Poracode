@@ -1,0 +1,55 @@
+namespace shell_desktop
+
+/// Only a user gesture can create an import or export request. Never pass a
+/// picker path to ui_app, the network worker or the remote settings owner.
+priv fn choose_document(kind:u32) -> Option<str> needs {Installation} {
+    let path=Vec.filled<u8>(131072,0)
+    let n=Installation.json_path(mut path,kind).to_u64()
+    single_selection(path.view_of(),n)
+}
+
+priv fn theme_io(mut model:ui_app.Model,jobs:std.sync.Channel<DeviceJob>) -> bool needs {Installation} {
+    if model.page!=.Settings || model.directory.active!="appearance" {return false}
+    let ticket=model.appearance.take_import()
+    if ticket!=0 {
+        let .Some(path)=choose_document(0) else {return model.appearance_import_failed(ticket)}
+        if path.is_empty() {return model.appearance_import_cancelled(ticket)}
+        if jobs.try_send(.ReadTheme {ticket,path}).is_err() {return model.appearance_import_failed(ticket)}
+        return true
+    }
+    if model.appearance.export_waiting {
+        let data=model.appearance_take_export()
+        let .Some(path)=choose_document(1) else {model.appearance.export_failed=true;return true}
+        if path.is_empty() {return false}
+        let ticket=model.appearance.export_serial
+        if jobs.try_send(.WriteTheme {ticket,path,data}).is_err() {model.appearance.export_failed=true}
+        return true
+    }
+    false
+}
+
+priv fn load_theme(path:str,ticket:u64) -> Delivery needs {std.sys.Fs} {
+    let data=local_value(path,protocol.THEME_BYTES)
+    Delivery {epoch:0,serial:ticket,status:if data.is_empty() {422} else {200},theme_import:true,data}
+}
+
+priv fn store_theme(path:str,ticket:u64,document:str) -> Delivery needs {std.sys.Fs} {
+    let checked:Option<protocol.ThemeFile> = try protocol.theme_document(document)
+    let valid=checked.is_some()
+    let ok=valid && (try std.sys.Fs.write_atomic(path,document)).is_ok()
+    Delivery {epoch:0,serial:ticket,status:if ok {200} else {507},theme_export:true}
+}
+
+priv fn theme_result(mut model:ui_app.Model,reply:Delivery) -> bool {
+    if model.page!=.Settings || model.directory.active!="appearance" {return false}
+    if reply.theme_import {
+        if reply.status==200 {let _=model.appearance_import_file(reply.serial,reply.data)}
+        else {let _=model.appearance_import_failed(reply.serial)}
+        return true
+    }
+    if reply.theme_export && reply.serial==model.appearance.export_serial {
+        model.appearance.export_failed=reply.status!=200
+        return true
+    }
+    false
+}

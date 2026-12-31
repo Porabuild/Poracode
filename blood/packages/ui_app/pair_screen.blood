@@ -1,0 +1,222 @@
+namespace ui_app
+
+pub enum PairScreenAction {
+    Manual, Camera, Close, Paste, Photo, Install
+    Address {value:str}
+    Token {change:ui.FieldChange}
+}
+
+pub fn pair_token_id() -> ui.Id {
+    ui.Id.root().child("page").child("manual").child("place").child("panel").child("body").child("token")
+}
+
+pub fn pair_video_id() -> ui.Id {
+    ui.Id.root().child("page").child("scanner").child("place").child("panel").child("body").child("video")
+}
+
+fn Model.pair_submit(mut s:Model) {
+    if !state.pairing_available(s.connection) || s.managed || s.pairing.panel==.Scanner {return}
+    let device=if s.surface==.Desktop {"desktop"} else {"browser"}
+    if s.pairing.connect(mut s.connection,mut s.link,device) {
+        s.invalid=false
+        s.pair_token=poraui.TextAreaState.new("")
+    } else {s.invalid=true}
+}
+
+fn Model.edit_pair_token(mut s:Model,change:ui.FieldChange) -> bool {
+    if !state.pairing_available(s.connection) || s.pairing.panel!=.Manual || s.surface!=.Browser {return false}
+    if change.operation is .Select {return s.pair_token.apply(change)}
+    if change.text.len()>16384 {return false}
+    let .Some(value)=edit_private(mut s.pair_token,s.pairing.token,change) else {return false}
+    s.pairing.edited()
+    s.pairing.token=move value
+    s.invalid=false
+    true
+}
+
+fn Model.pair_screen(mut s:Model,action:PairScreenAction) {
+    if !state.pairing_available(s.connection) || s.managed || s.surface!=.Browser {return}
+    match action {
+        .Manual=>s.pairing.select(.Manual)
+        .Camera=>s.pairing.select(.Scanner)
+        .Close=>s.pairing.select(.Start)
+        .Install=>{let _=s.pairing.ask(.Install)}
+        .Paste=>{let _=s.pairing.ask(.Paste)}
+        .Photo=>{let _=s.pairing.ask(.Photo)}
+        .Address(value)=>{
+            if s.pairing.panel!=.Manual || value.len()>16384 {return}
+            s.pairing.endpoint=value.clone()
+            s.pairing.edited()
+        }
+        .Token(change)=>{let _=s.edit_pair_token(change)}
+    }
+    if s.pairing.panel!=.Manual {s.pair_token=poraui.TextAreaState.new("")}
+    s.invalid=false
+}
+
+/// Browser permission, clipboard, camera and photo results are accepted only
+/// by the same surface generation. A good camera result immediately retires
+/// the scanner, before another frame can exchange a single-use token.
+pub fn Model.pair_result(mut s:Model,serial:u32,kind:state.PairingCallback,input:str) -> bool {
+    if s.surface!=.Browser || !state.pairing_available(s.connection) || serial!=s.pairing.generation {return false}
+    if !s.pairing.receive(s.connection,serial,kind,input,mut s.link) {return false}
+    s.pair_submit()
+    true
+}
+
+pub fn Model.pair_width(mut s:Model,width:f32) -> bool {
+    if s.surface!=.Browser || compact(s.surface,width) {return false}
+    if s.pairing.panel==.Start {
+        if !s.pairing.file_open {return false}
+        let generation=s.pairing.generation
+        let _=s.pairing.receive(s.connection,generation,.Closed,"",mut s.link)
+        return true
+    }
+    s.pairing.select(.Start)
+    s.pair_token=poraui.TextAreaState.new("")
+    true
+}
+
+fn pair_status(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let source=match s.pairing.issue {
+        .Invalid=>"Enter the pairing URL shown on your desktop."
+        .Unrelated=>"That isn't a Poracode pairing code."
+        .NoCode=>"No Poracode pairing QR code found."
+        .Image=>"Unable to read the pairing QR code."
+        .None=>if s.connection.phase==.Refused {"Connection failed."} else {""}
+    }
+    if !source.is_empty() {field_alert(mut v,"error",s.catalog.text(source),t)}
+}
+
+priv fn pair_progress(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,busy:bool) {
+    if !busy {app_icon(mut v);return}
+    v.col("progress",ui.Box {w:.Fixed(96.0),h:.Fixed(96.0),align:.Center,justify:.Center}) {mut v=>
+        poraui.spinner(mut v,"busy",s.catalog.text("Pairing…"),t,.Accent,48.0)
+    }
+}
+
+priv fn install_action(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,phone:bool,busy:bool) {
+    let p=s.pairing
+    if !p.install_available && !p.safari_recipe {return}
+    let note=poraui.Text {size:12.0,line_height:20.0,align:.Center,width:.Fill,muted:true}
+    v.col("install",ui.Box {align:.Center,pad:ui.Insets {top:24.0},gap:8.0}) {mut v=>
+        if p.install_available {
+            app_button(s,mut v,"action",s.catalog.text(if phone {"Add to Home Screen"} else {"Install app"}),t,
+                poraui.Button {size:if phone {.Lg} else {.Md},variant:if phone {.Tertiary} else {.Secondary},
+                    disabled:busy,full_width:phone,icon:.Some(.Download)},Msg.PairScreen(.Install))
+        }
+        poraui.text(mut v,"about",s.catalog.text("Install Poracode for faster access and offline launch."),t,note)
+        if p.safari_recipe && !p.install_available {
+            poraui.text(mut v,"recipe",s.catalog.text("In Safari, tap Share, then Add to Home Screen."),t,note)
+        }
+    }
+}
+
+priv fn scan_card(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,busy:bool) {
+    let top=control_tint(t.background,t.surface_secondary,0.88)
+    let bottom=control_tint(t.background,t.default,0.82)
+    let style=ui.Style {bg:.Some(poraui.ink(bottom)),hover_bg:.Some(poraui.ink(t.default)),radius:28.0,
+        border:.Some(poraui.ink(control_tint(bottom,t.accent,0.2))),border_w:1.0,
+        gradient:.Some(ui.Gradient {from:poraui.ink(top),to:poraui.ink(bottom),vertical:true}),
+        shadow_alpha:0.2,shadow_blur:24.0,shadow_dy:9.0,pressed_opacity:.Some(0.8),
+        color:.Some(ui.Color.clear()),pad:ui.Insets.zero()}
+    v.stack("scan",ui.Box {min_h:92.0}) {mut v=>
+        v.button_box("open",s.catalog.text("Scan the desktop pairing code with the camera"),.Fill,.Fill,
+            v.style(style),Msg.PairScreen(.Camera))
+        if busy {v.describe(ui.DISABLED,"")}
+        v.row("content",ui.Box {align:.Center,gap:16.0,pad:ui.Insets.all(20.0)}) {mut v=>
+            v.decorative()
+            let badge=ui.Style {bg:.Some(poraui.ink(control_tint(bottom,t.accent,0.12))),radius:5.0}
+            v.col("icon",ui.Box {w:.Fixed(48.0),h:.Fixed(48.0),align:.Center,justify:.Center,style:v.style(badge)}) {mut v=>
+                draw_icon(mut v,"qr",.QrCode,24.0,t.accent)
+            }
+            v.col("description",ui.Box {gap:2.0}) {mut v=>
+                poraui.text(mut v,"title",s.catalog.text(if busy {"Pairing…"} else {"Scan pairing code"}),t,
+                    poraui.Text {size:15.0,line_height:22.5,face:ui.FACE_SEMIBOLD,width:.Fill})
+                poraui.text(mut v,"subtitle",s.catalog.text("Open Settings → Remote Access on your desktop to show the code."),t,
+                    poraui.Text {size:12.0,line_height:20.0,muted:true,width:.Fill})
+            }
+            draw_icon(mut v,"arrow",.ChevronRight,16.0,t.muted,"")
+        }
+    }
+}
+
+fn pair_field_theme(t:poraui.theme.Theme,background:poraui.core.RgbaColor) -> poraui.theme.Theme {
+    let fill=control_tint(background,t.foreground,if t.is_dark() {0.065} else {0.075})
+    return poraui.theme.Theme {font_md:16.0,fill,field:fill,field_radius:4.0,field_border_width:0.0,
+        field_foreground:t.foreground,field_placeholder:control_tint(t.muted,t.foreground,0.25),..t}
+}
+
+fn pair_link(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,phone:bool) {
+    let busy=!state.pairing_available(s.connection)
+    let field=if phone {t} else {pair_field_theme(t,t.background)}
+    app_input(s,mut v,"url",s.catalog.text("Pairing URL"),s.link,field,
+        poraui.Input {size:.Lg,min_height:if phone {48.0} else {44.0},secondary:true,invalid:s.invalid,disabled:busy}) {move value=>.EditLink(move value)}
+    input_enter(mut v,"url",Msg.Connect)
+    if !phone {
+        let button=poraui.theme.Theme {font_md:14.0,radius:4.0,default:t.surface,..t}
+        app_button(s,mut v,"connect",s.catalog.text(if busy {"Pairing…"} else {"Connect"}),button,
+            poraui.Button {size:.Lg,min_height:44.0,radius:.Lg,variant:.Tertiary,disabled:!s.pairing.available(s.link),pending:busy},Msg.Connect)
+    }
+}
+
+fn pairing_screen(s:Model,mut v:ui.View<Msg>) {
+    let phone=compact(s.surface,v.width())
+    let t=pair_background_theme(s,phone)
+    let busy=!state.pairing_available(s.connection)
+    let w=std.f32.clamp(v.width()-48.0,120.0,if phone {384.0} else {460.0})
+    let edge=std.f32.max(0.0,(v.width()-w)*0.5)
+    let about=poraui.Text {size:14.0,line_height:24.0,muted:true,align:.Center,width:.Fixed(std.f32.min(w,384.0))}
+    let chrome=ui.Style {bg:.Some(poraui.ink(t.background))}
+    // The page and all of its overlays share one viewport. Sibling
+    // top-level boxes have geometry but cannot receive overlay input.
+    v.stack("page",ui.Box {h:.Fill,style:v.style(chrome)}) {mut v=>
+        v.stack("backdrop",ui.Box {h:.Fill}) {mut v=>
+            welcome_background(s,mut v,t)
+        }
+        // Expose only actual controls to accessibility. Pointer light
+        // belongs to the ornamental background behind the fields.
+        if s.pairing.panel==.Start && !s.coarse_pointer {
+            v.on_input {move event=>match event.kind {
+                .Move=>.Send(.WelcomeGlow {x:event.x,y:event.y})
+                .Leave | .Cancel=>.Send(.WelcomeGlow {x:-1000.0,y:-1000.0})
+                _=>.Pass
+            }}
+        }
+        v.decorative()
+        if phone {
+            v.col("pair",ui.Box {h:.Fill,pad:ui.Insets.xy(edge,48.0),gap:12.0,align:.Center}) {mut v=>
+                v.col("hero",ui.Box {h:.Fill,align:.Center,justify:.Center,pad:ui.Insets {top:v.height()*0.08}}) {mut v=>
+                    pair_progress(s,mut v,t,busy)
+                    v.spacer("between",.Fill,.Fixed(24.0))
+                    wordmark(mut v,t,28.0)
+                    v.spacer("gap",.Fill,.Fixed(8.0))
+                    poraui.text(mut v,"hint",s.catalog.text("Scan the pairing code shown in Remote Access on your desktop."),t,about)
+                }
+                scan_card(s,mut v,t,busy)
+                if s.pairing.panel==.Start {pair_status(s,mut v,t)}
+                let title=s.catalog.text("Other ways to connect")
+                action(mut v,"manual",title,title,t,ActionStyle {
+                    size:14.0,height:48.0,face:ui.FACE_REGULAR,glyph:16.0,trailing_size:16.0,gap:8.0,icon:.Some(.Ellipsis),trailing:.Some(.ChevronRight),center:true,muted:true,
+                    expanded:s.pairing.panel==.Manual,disabled:busy,radius:16.0
+                },Msg.Manual)
+                install_action(s,mut v,t,true,busy)
+            }
+        } else {
+            v.col("pair",ui.Box {h:.Fill,pad:ui.Insets {left:edge,right:edge,bottom:v.height()*0.03},gap:32.0,align:.Center,justify:.Center}) {mut v=>
+                pair_progress(s,mut v,t,busy)
+                v.col("brand",ui.Box {align:.Center,gap:12.0}) {mut v=>
+                    wordmark(mut v,t,std.f32.clamp(v.width()*0.04,36.0,48.0))
+                    poraui.text(mut v,"sync",s.catalog.text("Pair with Poracode on your desktop to sync threads, projects, and settings."),t,about)
+                }
+                v.row("link",ui.Box {gap:8.0,align:.Center}) {mut v=>pair_link(s,mut v,t,false)}
+                pair_status(s,mut v,t)
+                install_action(s,mut v,t,false,busy)
+                poraui.text(mut v,"help",s.catalog.text("Open Settings → Remote Access in Poracode on your desktop, then copy the pairing URL shown there."),t,
+                    poraui.Text {size:12.0,line_height:20.0,width:.Fixed(std.f32.min(w,384.0)),muted:true,align:.Center})
+            }
+        }
+        if phone && s.pairing.panel==.Manual {pair_manual(s,mut v,t,busy)}
+        else if phone && s.pairing.panel==.Scanner {pair_scanner(s,mut v)}
+    }
+}

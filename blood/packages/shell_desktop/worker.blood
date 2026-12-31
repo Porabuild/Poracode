@@ -1,0 +1,497 @@
+namespace shell_desktop
+
+priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native.Watch,
+    inbox: std.sync.Channel<LinkTask>, out: std.sync.Channel<Delivery>,jobs:std.sync.Channel<DeviceJob>,
+    files:std.sync.Mutex<LocalFiles>,feedback_files:std.sync.Mutex<FeedbackFiles>,reports:std.sync.Channel<FeedbackJob>,source:SpeechRequest,speech:std.sync.Channel<SpeechRequest>,
+    recorder:std.sync.Mutex<SpeechControl>,sound:str) -> u8
+    needs { Notifier, ui.WindowHost, transport_native.Network, std.sys.Clock, std.sys.Fs, Installation, std.sys.Env } {
+    let scene = ui.Scene.open<ui_app.Msg>(1024, 1440.0, 900.0)
+    defer scene.close()
+    scene.escape_keeps_pointer_focus=true
+    poraui.scene.reserve_motion(mut scene)
+    let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
+    model.native_material=supports_native_window_material(model.platform,"")
+    let style=WindowStyle {}
+    let sleep_guard=SleepPolicyGuard.new(model.platform)
+    defer {
+        let _=sleep_guard.sleep.dispose()
+        let _=sleep_guard.screen_lock.dispose()
+    }
+    let close_lifecycle=MainWindowCloseLifecycle {}
+    let focus_gate=WindowFocusGate {}
+    let sandbox_origin:Option<str>=.None
+    let sandbox_epoch=0u64
+    let stream_epoch=0u64
+    let stream_serial=0u64
+    let hotkeys=quick_keys_register(mut sh,model.keys)
+    defer { quick_keys_release(mut sh,mut hotkeys) }
+    let key_host=KeybindingsHost {}
+    let feedback_tracked=0u64
+    model.quick_hotkeys=hotkeys.active.len().to_u32()
+    let quick=quick_window()
+    defer { quick_window_close(mut quick) }
+    let notices=NoticeReader {}
+    let alerts=start_notices(mut model,sh.host_handle(),sound)
+    defer {Notifier.shutdown()}
+    let armed = false
+    let reading_notes=false
+    let font_request=0u64
+    while sh.is_open() {
+        let changed=out.len()>0
+        for _i in 0..32 {
+            let .Ok(reply) = out.try_recv() else { break }
+            if reply.listener is .Some(kind) {
+                if listener_reply(mut model,reply,kind) {scene.invalidate()}
+                continue
+            }
+            if reply.clone_parent {
+                if model.managed && !model.remote_session && model.project_form.accept_clone_parent(
+                    model.connection,reply.serial,reply.epoch,reply.data) {scene.invalidate()}
+                continue
+            }
+            if reply.voice is .Some(report) {
+                model.connection.advance(std.sys.Clock.now()/1000000)
+                if report.quick {
+                    if quick.displayed && model.quick.visible && model.quick.owns(model.connection) {
+                        quick.buffer.exchange(mut model)
+                        if speech_reply(mut model,recorder,report,reply.epoch) {quick.scene.invalidate()}
+                        quick.buffer.exchange(mut model)
+                    }
+                } else if speech_reply(mut model,recorder,report,reply.epoch) {scene.invalidate()}
+                continue
+            }
+            if reply.wsls {
+                if model.managed && !model.remote_session && model.connection.epoch==reply.epoch &&
+                    model.wsls.receive(model.connection,reply.serial,reply.data) {
+                    if model.skill_page.active && model.skill_page.owns(model.connection) {
+                        model.skill_page_set_wsl_distros(model.wsls.names)
+                    }
+                    scene.invalidate()
+                }
+                continue
+            }
+            if reply.font_inventory {
+                if model.terminal_prefs_fonts_result(reply.serial,reply.status==200,reply.fonts) {scene.invalidate()}
+                continue
+            }
+            if reply.skill_command {
+                if model.skill_device_result(reply.epoch,reply.serial,reply.status==200,reply.data) {scene.invalidate()}
+                continue
+            }
+            if reply.routing {
+                if routing_result(mut model,reply) {scene.invalidate()}
+                continue
+            }
+            if reply.memory_command {
+                if memory_receipt(mut model,reply) {scene.invalidate()}
+                continue
+            }
+            if reply.tool_access {
+                if model.managed && model.server_page.tool_access_result(reply.serial,reply.status==200,reply.data) {
+                    scene.invalidate()
+                }
+                continue
+            }
+            if reply.server_document {
+                if server_document_result(mut model,reply) {scene.invalidate()}
+                continue
+            }
+            if reply.theme_import || reply.theme_export {
+                if theme_result(mut model,reply) {scene.invalidate()}
+                continue
+            }
+            if reply.keybindings {
+                let updated=keybindings_apply_reply(key_host,mut hotkeys,mut model,reply) {add,id,key=>
+                    if add {sh.register_hotkey(id,key.code,key.mods)} else {sh.unregister_hotkey(id)}
+                }
+                if updated {scene.invalidate()}
+                continue
+            }
+            if reply.feedback_kind!=0 {
+                model.connection.advance(std.sys.Clock.now()/1000000)
+                if feedback_apply_reply(mut model,feedback_files,reply,mut feedback_tracked) {scene.invalidate()}
+                continue
+            }
+            if reply.live is .Some(slot) {
+                if picture_reply(mut model,mut sh,slot,reply) {scene.invalidate()}
+                continue
+            }
+            if reply.picture is .Some(pixels) {
+                let key=reply.serial.to_u32()
+                if ready_file(files,key) {
+                    if reply.quick_picture {
+                        if quick.window.is_open() {
+                            let texture=quick.window.upload_image(pixels.pixels.view_of(),pixels.w.to_u64(),pixels.h.to_u64())
+                            if !texture.is_none() {
+                                quick.buffer.pictures.insert(key,ui_app.Texture {image:texture,width:pixels.w.to_f32(),height:pixels.h.to_f32()})
+                                quick.scene.invalidate()
+                            }
+                        }
+                        continue
+                    }
+                    let id=sh.upload_image(pixels.pixels.view_of(),pixels.w.to_u64(),pixels.h.to_u64())
+                    if !id.is_none() {
+                        model.pictures.insert(key,ui_app.Texture {image:id,width:pixels.w.to_f32(),height:pixels.h.to_f32()})
+                        scene.invalidate()
+                    }
+                }
+                continue
+            }
+            if reply.learning {
+                if model.managed && model.additions.learning.accept(model.connection,reply.serial,reply.data,model.catalog) {
+                    scene.invalidate()
+                }
+                continue
+            }
+            if reply.preferences {
+                let lang=std.json.Cursor.new(model.prefs.local).str_or("locale","system")??"system"
+                model.device_result(reply.serial,reply.status==200,reply.data)
+                let updated=std.json.Cursor.new(model.prefs.local).str_or("locale","system")??"system"
+                if lang!=updated {
+                    let changed:Option<state.Catalog> = try dictionary(updated)
+                    if changed is .Some(labels) {
+                        model.catalog=labels.clone()
+                        model.directory.refresh(model.connection,model.catalog,model.managed)
+                        message_times(mut model)
+                    } else {model.prefs.failed=true}
+                }
+                scene.invalidate()
+                continue
+            }
+            if reply.public_news {
+                if reply.status==507 {model.news.device.failed=true}
+                else if model.receive_news(reply.data,std.num.max(0i64,std.sys.Clock.wall().ns/1000000).to_u64()) {scene.invalidate()}
+                continue
+            }
+            if reply.unsent_drafts {
+                model.draft_rejected("")
+                scene.invalidate()
+                continue
+            }
+            if reply.public_notes {
+                if reply.status==507 { model.releases.storage_failed=true }
+                reading_notes=false
+                if !reply.data.is_empty() && model.releases.replace(reply.data) { scene.invalidate() }
+                continue
+            }
+            if reply.managed_command is .Some(cmd) {
+                match cmd {
+                    .Focus => {
+                        sh.set_visible(true)
+                        model.notices.focused = true
+                        scene.invalidate()
+                    }
+                    .Quit => { return 0 }
+                }
+                continue
+            }
+            if reply.epoch == 0 { return 1 }
+            model.connection.wall_ms = std.sys.Clock.wall().ns / 1000000
+            model.connection.advance(std.sys.Clock.now() / 1000000)
+            let _ = model.connection.receive(reply.epoch, reply.serial, reply.socket, reply.status, reply.data, reply.pin)
+            model.reconcile()
+            message_times(mut model)
+            scene.invalidate()
+        }
+        let sign_in=model.server_page.take_authorization(model.connection)
+        if !sign_in.is_empty() && Installation.open_authorization(sign_in)==0 {
+            model.server_page.oauth_flow.error=model.catalog.text("Connection failed.").to_owned()
+            scene.invalidate()
+        }
+        if model.take_mic_settings() && Installation.open_mic_settings()==0 {
+            model.voice.failure="Microphone permission was denied."
+            scene.invalidate()
+        }
+        if listener_offers(mut model,mut sh,jobs) {scene.invalidate()}
+        let external=model.take_external_url()
+        if !external.is_empty() && Installation.open_https(external)==0 {
+            if model.gh_actions.open {model.gh_actions.set_notice(model.catalog.text("Error").to_owned(),true)}
+            scene.invalidate()
+        }
+        if drain_edit_menu(mut model, mut sh) {scene.invalidate()}
+        if !model.selection.source.is_empty() {
+            let text = std.mem.replace(mut model.selection.source,"")
+            let serial = model.selection.serial
+            let copied = sh.clipboard_write(text)
+            model.selection.finish(serial,copied)
+            scene.invalidate()
+        }
+        if model.profile.copy_pending {
+            let ok=share_profile(model)
+            model.profile_copy_result(ok,std.sys.Clock.now()/1000000)
+            scene.invalidate()
+        }
+        if model.terminal_prefs.active && model.terminal_prefs.fonts.loading && jobs.len()<16 &&
+            font_request!=model.terminal_prefs.fonts.request {
+            font_request=model.terminal_prefs.fonts.request
+            if jobs.try_send(.Fonts(font_request)).is_err() {
+                let _=model.terminal_prefs_fonts_failed(font_request)
+                scene.invalidate()
+            }
+        }
+        if model.managed && !model.remote_session && jobs.len()<16 &&
+            model.server_page.take_tool_access() is .Some(policy) {
+            let serial=policy.id
+            if jobs.try_send(.ToolAccess(move policy)).is_err() {
+                let _=model.server_page.tool_access_result(serial,false,"")
+                scene.invalidate()
+            }
+        }
+        if model.platform=="win32" && jobs.len()<16 {
+            let wants=model.managed && !model.remote_session && (model.add_project || model.server_page.import.open ||
+                (model.skill_page.active && model.skill_page.owns(model.connection)))
+            if model.wsls.pending(model.connection,wants) is .Some(id) {
+                if jobs.try_send(.WslSources {id,epoch:model.connection.epoch}).is_err() {
+                    let _=model.wsls.receive(model.connection,id,"[]")
+                }
+            }
+        }
+        if jobs.len()<16 && model.managed && !model.remote_session && model.add_project &&
+            model.project_form.take_clone_parent(model.connection) is .Some(check) {
+            let epoch=check.epoch
+            let id=check.id
+            if jobs.try_send(.CloneParent(move check)).is_err() {
+                let _=model.project_form.accept_clone_parent(model.connection,id,epoch,"")
+                scene.invalidate()
+            }
+        }
+        if jobs.len()<16 && model.take_skill_device() is .Some(job) {
+            let epoch=job.epoch
+            let id=job.id
+            if jobs.try_send(.Skills(move job)).is_err() {
+                let _=model.skill_device_result(epoch,id,false,"")
+                scene.invalidate()
+            }
+        }
+        if pump_routing(mut model,jobs) {scene.invalidate()}
+        if dispatch_memory(mut model,jobs) {scene.invalidate()}
+        if server_documents(mut model,jobs) {scene.invalidate()}
+        if folder_io(mut model) {scene.invalidate()}
+        if theme_io(mut model,jobs) {scene.invalidate()}
+        if file_actions(mut model,mut sh,files,jobs) {scene.invalidate()}
+        let kb=keybindings_pump(mut key_host,mut hotkeys,mut model) {add,id,key=>
+            if add {sh.register_hotkey(id,key.code,key.mods)} else {sh.unregister_hotkey(id)}
+        }
+        if kb.write is .Some(req) {
+            let rev=req.revision
+            if jobs.len()>=16 || jobs.try_send(.SaveKeybindings(move req)).is_err() {
+                let _=keybindings_apply_reply(key_host,mut hotkeys,mut model,
+                    Delivery {epoch:0,serial:rev,status:507,keybindings:true}) {add,id,key=>
+                    if add {sh.register_hotkey(id,key.code,key.mods)} else {sh.unregister_hotkey(id)}
+                }
+            }
+        }
+        if kb.changed {scene.invalidate()}
+        if feedback_pump(mut model,feedback_files,reports,mut feedback_tracked) {scene.invalidate()}
+        if speech_setup_pump(mut model,{url=>Installation.open_https(url)!=0},{=>voice_id()}) {scene.invalidate()}
+        if model.managed && jobs.len()<16 && model.additions.learning.take(model.connection) is .Some(job) {
+            let id=job.revision
+            if jobs.try_send(.Learning(move job)).is_err() {
+                let _=model.additions.learning.accept(model.connection,id,"",model.catalog)
+                scene.invalidate()
+            }
+        }
+        if !model.prefs.outgoing.is_empty() && jobs.len()<16 {
+            let revision=model.prefs.revision
+            let change=model.prefs.take()
+            if jobs.try_send(.Preference {revision,change:move change}).is_err() {model.device_result(revision,false,"")}
+        }
+        if model.panel_split.persist is .Some(percent) && jobs.len()<16 &&
+            jobs.try_send(.SavePanelSplit(percent)).is_ok() {let _=model.panel_split.take_change()}
+        if model.releases.dirty && jobs.try_send(.ReadMarker(std.json.encode(model.releases.marker))).is_ok() { model.releases.dirty=false }
+        if model.releases.reload {
+            if reading_notes || jobs.try_send(.Releases).is_ok() { reading_notes=true; model.releases.reload=false }
+        }
+        if sync_window_style(mut style,mut sh,mut model) {scene.invalidate()}
+        let port_revision=model.ports.revision
+        let recording_seconds=model.voice.elapsed
+        let pre_tick=model.pullreq.view().revision
+        let prior_notices=model.notices.revision
+        let copy_due=model.profile.copied_until
+        let news=model.news.revision
+        let fb_active=model.feedback.config_pending || model.feedback.busy
+        let now=std.sys.Clock.now()/1000000
+        model.tick_reads(now)
+        if fb_active!=(model.feedback.config_pending || model.feedback.busy) {scene.invalidate()}
+        if model.unsent.store.wanted {model.save_drafts();scene.invalidate()}
+        if !model.unsent.store.changes.is_empty() && jobs.len()<16 &&
+            jobs.try_send(.UnsentDrafts(model.unsent.store.document())).is_ok() {model.unsent.store.changes.clear()}
+        let _=model.sync_news(scene.slab.v.vw,now)
+        if alerts.pump(mut model,mut sh) {scene.invalidate()}
+        if prior_notices!=model.notices.revision || news!=model.news.revision {scene.invalidate()}
+        if port_revision!=model.ports.revision || recording_seconds!=model.voice.elapsed || pre_tick!=model.pullreq.view().revision || copy_due!=model.profile.copied_until {scene.invalidate()}
+        if quick_window_pump(mut quick,mut sh,mut model,changed,files,jobs) {scene.invalidate()}
+        if speech_reconcile(mut model,mut quick,source,speech,recorder) {scene.invalidate()}
+        if sh.window_display() is .Some(display) && model.set_display_scale(display.scale) {
+            scene.set_pixel_scale(display.scale)
+            scene.invalidate()
+        }
+        picture_requests(mut model,mut sh,jobs)
+        ui_app.prepare_frame(mut model,mut scene)
+        let frame = scene.step_host(model, mut sh)
+        announce_notices(mut notices,sh,scene.a11y)
+        model.fit_terminal(scene)
+        if model.fit_pictures(scene) {scene.invalidate()}
+        if model.track_transcript(scene) {scene.invalidate()}
+        let painted_news=model.news.revision
+        model.track_controls(scene)
+        let changed_news=painted_news!=model.news.revision
+        if changed_news {scene.invalidate()}
+        if model.news.device.refresh && jobs.try_send(.ReadNews).is_ok() {model.news.device.refresh=false}
+        if model.workspaces.window_changed() && jobs.len()<16 {
+            let value=model.workspaces.window_snapshot()
+            if !value.is_empty() {let _=jobs.try_send(.WorkspaceWindow(move value))}
+        }
+        if model.side_memory_changed() && jobs.len()<16 {
+            let value=model.side_memory_snapshot()
+            if !value.is_empty() {let _=jobs.try_send(.SidebarMemory(move value))}
+        }
+        if model.news.device.dirty && jobs.len()<16 {
+            let value=model.news.device.encode(model.news.state.memory)
+            if jobs.try_send(.WriteNews {value:move value,cache:false}).is_ok() {model.news.device.dirty=false}
+        }
+        if model.news.device.cache_dirty && jobs.len()<16 {
+            let value=model.news.device.document.clone()
+            if jobs.try_send(.WriteNews {value:move value,cache:true}).is_ok() {model.news.device.cache_dirty=false}
+        }
+        sh.core.sidebar_w=if ui_app.glass_enabled(model) {ui_app.glass_width(scene)} else {0.0}
+        if stream_serial!=0 && !model.connection.holds_stream(stream_epoch,stream_serial) {
+            if inbox.try_send(.Release {epoch:stream_epoch,serial:stream_serial}).is_err() {return 1}
+            stream_serial=0
+            watch.signal()
+        }
+        while inbox.len() < 24 && model.connection.take() is .Some(req) {
+            // A held status read must not block WebSocket traffic or the
+            // host cancellation, which share the main transport worker.
+            if req.voice_wait() && jobs.try_send(.VoiceWait(req.clone())).is_ok() {continue}
+            if req.upload is .Some(part) && !part.transfer {dispatch_upload(files,part.handle,req.serial)}
+            if req.method=="WS" {stream_epoch=req.epoch;stream_serial=req.serial}
+            if inbox.try_send(.Dispatch(move req)).is_err() { return 1 }
+            watch.signal()
+        }
+        let active = scene.wants_frame()
+        if !(frame is .Idle) || sh.has_pending_submit() || (armed && !active) {
+            let _ = sh.present(mut scene, frame, active)
+            armed = active
+        }
+        if model.managed && model.connection.phase==.Live && sandbox_epoch!=model.connection.epoch {
+            sandbox_epoch=model.connection.epoch
+            sandbox_origin=normalize_managed_mcp_sandbox_origin(.Some(model.connection.endpoint.clone()))
+        } else if model.connection.phase!=.Live && sandbox_origin.is_some() {
+            sandbox_origin=.None
+            sandbox_epoch=0
+        }
+        if !sh.is_open() {
+            let _=main_window_handle_close(mut close_lifecycle,false,false)
+            window_focus_keep_hidden(mut focus_gate)
+        }
+        if model.connection.phase==.Live && sleep_guard.last_revision!=model.connection.workspace.seq {
+            let working=0u64
+            for t in model.connection.workspace.threads {
+                if t.status=="working" { working+=1 }
+            }
+            let _=sleep_guard.sync_policy(
+                model.connection.workspace.seq,
+                SleepPolicySettings {},
+                KeepAwakeActivity { working_thread_count: working, computer_use_active: false },
+            )
+        }
+        let due = quick_wait(model.deadline(),quick_deadline(quick,model))
+        let wait = if changed_news || out.len() > 0 { 0u64 } else if due == 0 { 2147483647u64 }
+            else { due.saturating_sub(std.sys.Clock.now()/1000000) }
+        for i in 0..events.len() {events[i].kind=0}
+        if !sh.poll_inputs(wait, mut events, mut scene, mut model, ui.OutlineText {}) { break }
+        if focus_change(events) is .Some(focused) {model.notices.focused=focused}
+    }
+    0
+}
+
+pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
+    needs { Wake, Notifier, FontInventory, LocalListeners, Microphone, std.sys.Process, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env, std.sys.Stdio, ManagedStdin }
+    fails { Startup, transport_native.Failure, std.sys.IoError } {
+    interactive_with_session(mut model, lease, backend, base, control, .None)?
+}
+
+pub fn interactive_with_session(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>,move managed:Option<ManagedSession>) -> u8
+    needs { Wake, Notifier, FontInventory, LocalListeners, Microphone, std.sys.Process, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env, std.sys.Stdio, ManagedStdin }
+    fails { Startup, transport_native.Failure, std.sys.IoError } {
+    let managed_active = false
+    let start_hidden = false
+    let initial_stdin: Vec<u8> = []
+    let initial_eof = false
+    if managed is .Some(session) {
+        managed_active = true
+        let ManagedSession { start_hidden: hidden, remainder, eof } = move session
+        start_hidden = hidden
+        initial_stdin = move remainder
+        initial_eof = eof
+    }
+    let sh = ui.Window.open(1440.0, 900.0, "Poracode", if model.theme.is_dark() { .Dark } else { .Light }, .Standard { start_hidden })
+    if !sh.is_open() { fail .Install }
+    defer sh.close()
+    let handle = sh.host_handle()
+    let watch = transport_native.Watch.open(lease, backend)?
+    defer { transport_native.Watch.close(move watch) }
+    let stdin_gate = if managed_active {
+        let g = ManagedStdin.open()
+        if g == 0 { fail .IPC }
+        g
+    } else { 0u64 }
+    defer { if stdin_gate != 0 { ManagedStdin.free(stdin_gate) } }
+    let inbox = std.sync.Channel.new<LinkTask>(32)
+    let out = std.sync.Channel.new<Delivery>(32)
+    defer { std.sync.Channel.release(move out) }
+    defer { std.sync.Channel.release(move inbox) }
+    let jobs=std.sync.Channel.new<DeviceJob>(16)
+    defer { std.sync.Channel.release(move jobs) }
+    let files=file_store()
+    defer {close_files(move files)}
+    let feedback_files=feedback_file_store()
+    defer {close_feedback_files(move feedback_files)}
+    let reports=std.sync.Channel.new<FeedbackJob>(4)
+    defer {std.sync.Channel.release(move reports)}
+    let install=install_dir()?
+    let assets=asset_dir()?
+    let speech_suffix=if std.os.target() is .Windows {".exe"} else {""}
+    let speech_root=if std.sys.Fs.exists(local_path(install,"libexec/poracode-speech$speech_suffix")) ?? false {
+        install.clone()
+    } else {
+        assets.clone()
+    }
+    let source=speech_base(base,speech_root)
+    let speech=std.sync.Channel.new<SpeechRequest>(2)
+    defer {std.sync.Channel.release(move speech)}
+    let recorder=std.sync.Mutex.new<SpeechControl>(SpeechControl {})
+    defer {let _=std.sync.Mutex.into_inner(move recorder)}
+    let initial_box=std.sync.Mutex.new<Vec<u8>>(move initial_stdin)
+    defer {let _=std.sync.Mutex.into_inner(move initial_box)}
+    let observer = watch.observer()
+    if managed_active {
+        write_ready_signal(std.os.current_pid())?
+    }
+    scope {
+        let work = fork { worker(handle, observer, inbox, out,files) }
+        let storage = fork { device_worker(handle,base,jobs,out,control,files) }
+        let feedback=fork {feedback_worker(handle,reports,out,feedback_files)}
+        let dictation=fork {speech_worker(handle,speech,out,recorder)}
+        let stdin_ctrl=fork {managed_stdin_worker(handle,stdin_gate,initial_box,initial_eof,out)}
+        let status = pump(mut sh, mut model, watch, inbox, out,jobs,files,feedback_files,reports,source,speech,recorder,local_path(assets,"notification.mp3"))
+        recorder.with {mut current=>current.active=0}
+        if stdin_gate != 0 { ManagedStdin.signal(stdin_gate) }
+        speech.close()
+        jobs.close()
+        reports.close()
+        inbox.close()
+        out.close()
+        watch.signal()
+        std.tasks.Task.join_ok(move stdin_ctrl)
+        std.tasks.Task.join_ok(move work)
+        std.tasks.Task.join_ok(move storage)
+        std.tasks.Task.join_ok(move dictation)
+        // The last edits of a closing window have no later turn to save them.
+        model.save_drafts()
+        if !model.unsent.store.changes.is_empty() {let _=save_unsent(base,model.unsent.store.document())}
+        std.tasks.Task.join_ok(move feedback)
+        status
+    }
+}

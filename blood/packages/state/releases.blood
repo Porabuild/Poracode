@@ -1,0 +1,101 @@
+namespace state
+
+/// Version acknowledgement and seen content intentionally advance separately.
+/// A late publication can be unread even after the binary was acknowledged.
+@derive(std.Json)
+pub struct ReadMarker {
+    pub version:u64 = 1
+    pub seen:str = ""
+    pub acknowledged:str = ""
+    pub hidden:bool = false
+}
+
+pub struct ChangeGroup {
+    pub kind:str
+    pub rows:Vec<str> = []
+}
+
+pub struct Notes {
+    pub tag:str
+    pub groups:Vec<ChangeGroup> = []
+}
+
+pub struct Releases {
+    pub marker:ReadMarker = ReadMarker {}
+    pub current:str = ""
+    pub releases:Vec<protocol.Release> = []
+    pub notes:Vec<Notes> = []
+    pub unseen:Vec<u64> = []
+    pub announce:bool = false
+    pub open:bool = false
+    pub dirty:bool = false
+    pub reload:bool = false
+    pub storage_failed:bool = false
+    pub revision:u64 = 0
+}
+
+priv fn Releases.flag(mut log:Releases) {
+    log.unseen=protocol.unread_releases(log.releases,log.current,log.marker.seen)
+    log.announce=!log.marker.seen.is_empty() && !log.marker.acknowledged.is_empty() &&
+        (protocol.compare_versions(log.current,log.marker.acknowledged)>0 || !log.unseen.is_empty())
+}
+
+pub fn Releases.boot(mut log:Releases, version:str, saved:str) {
+    let source:Option<ReadMarker> = try std.json.decode<ReadMarker>(saved)
+    let marker=source ?? ReadMarker {}
+    log.current=version.clone()
+    log.dirty=false
+    log.open=false
+    if marker.version!=1 { marker=ReadMarker {} }
+    if marker.seen.is_empty() {
+        marker.seen=version.clone()
+        marker.acknowledged=version.clone()
+        log.dirty=true
+    } else if marker.acknowledged.is_empty() {
+        marker.acknowledged=marker.seen.clone()
+        log.dirty=true
+    }
+    log.marker=move marker
+    log.flag()
+}
+
+pub fn Releases.replace(mut log:Releases,source:str) -> bool {
+    let decoded:Option<Vec<protocol.Release>> = try protocol.changelog(source)
+    let .Some(valid) = decoded else { return false }
+    let rendered:Vec<Notes> = []
+    for item in valid {
+        let version = Notes { tag:"v${item.version}" }
+        for kind in item.kinds() {
+            let group = ChangeGroup { kind:kind.clone() }
+            for change in item.changes {
+                if change.kind!=kind { continue }
+                group.rows.push(if change.label.is_empty() {change.text.clone()} else {"${change.label} — ${change.text}"})
+            }
+            version.groups.push(move group)
+        }
+        rendered.push(move version)
+    }
+    log.releases=move valid
+    log.notes=move rendered
+    log.revision+=1
+    log.flag()
+    true
+}
+
+pub fn Releases.acknowledge(mut log:Releases,hide:bool) {
+    if log.current.is_empty() { return }
+    for entry in log.releases {
+        if protocol.compare_versions(entry.version,log.current)<=0 &&
+            protocol.compare_versions(entry.version,log.marker.seen)>0 {
+            log.marker.seen=entry.version.clone()
+        }
+    }
+    log.marker.acknowledged=log.current.clone()
+    if hide { log.marker.hidden=true; log.open=false }
+    log.dirty=true
+    log.flag()
+}
+
+pub fn Releases.visible(log:Releases) -> bool { !log.marker.hidden || log.announce }
+
+pub fn Releases.show(mut log:Releases) { log.open=true; log.reload=true }

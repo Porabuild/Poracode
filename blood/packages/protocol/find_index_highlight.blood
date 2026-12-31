@@ -1,0 +1,186 @@
+/// Pure state and declarative effects for Find highlights and scroll reveal.
+/// The DOM adapter owns the Highlight registry and scroll positions; this
+/// module records what the registry should contain and which scroll offsets
+/// should change.
+namespace protocol
+
+pub const FIND_HIGHLIGHT_ATTRIBUTE: str = "data-poracode-find-highlights"
+pub const FIND_HIGHLIGHT_NAME: str = "lc-find"
+pub const FIND_HIGHLIGHT_CURRENT_NAME: str = "lc-find-current"
+pub const FIND_HIGHLIGHT_CURRENT_PRIORITY: u64 = 1
+pub const FIND_SCROLL_MARGIN: f64 = 56.0
+
+/// Declarative registry operations emitted by the Find highlight state.
+pub enum FindHighlightEffect {
+    Style { active: bool }
+    SetMatches { ranges: Vec<FindMatchRange> }
+    SetCurrent { range: FindMatchRange, priority: u64 }
+    DeleteMatches
+    DeleteCurrent
+}
+
+/// Pure mirror of the document-global highlight registry. `active` maps to
+/// `FIND_HIGHLIGHT_ATTRIBUTE` on the document root; `matches_registered` and
+/// `current_registered` map to the two names in the CSS highlight registry.
+pub struct FindHighlights {
+    pub supported: bool = true
+    pub active: bool = false
+    pub matches_registered: bool = false
+    pub matches: Vec<FindMatchRange> = []
+    pub current_registered: bool = false
+    pub current: Option<FindMatchRange> = .None
+    pub current_priority: u64 = 0
+}
+
+pub fn FindHighlights.registry_size(h: FindHighlights) -> u64 {
+    let size = 0u64
+    if h.matches_registered { size += 1 }
+    if h.current_registered { size += 1 }
+    size
+}
+
+priv fn find_copied_ranges(ranges: [FindMatchRange]) -> Vec<FindMatchRange> {
+    let out: Vec<FindMatchRange> = []
+    for i in 0..ranges.len() { out.push(ranges[i]) }
+    move out
+}
+
+/// Publish match ranges and the optional current match. Without highlight API
+/// support this is a no-op, matching the browser feature check in the view.
+pub fn set_find_highlights(mut h: FindHighlights, ranges: [FindMatchRange], current: Option<FindMatchRange>) -> Vec<FindHighlightEffect> {
+    let effects: Vec<FindHighlightEffect> = []
+    if !h.supported { return effects }
+    let active = ranges.len() > 0 || current is .Some(_)
+    h.active = active
+    h.matches_registered = true
+    h.matches = find_copied_ranges(ranges)
+    effects.push(FindHighlightEffect.Style { active })
+    effects.push(FindHighlightEffect.SetMatches { ranges: find_copied_ranges(ranges) })
+    if current is .Some(range) {
+        h.current_registered = true
+        h.current = .Some(range)
+        h.current_priority = FIND_HIGHLIGHT_CURRENT_PRIORITY
+        effects.push(FindHighlightEffect.SetCurrent { range, priority: FIND_HIGHLIGHT_CURRENT_PRIORITY })
+    } else {
+        h.current_registered = false
+        h.current = .None
+        h.current_priority = 0
+        effects.push(FindHighlightEffect.DeleteCurrent)
+    }
+    move effects
+}
+
+/// Clear both registry names and remove the root style attribute. The style
+/// removal is emitted even when the highlight API is unavailable.
+pub fn clear_find_highlights(mut h: FindHighlights) -> Vec<FindHighlightEffect> {
+    let effects: Vec<FindHighlightEffect> = []
+    h.active = false
+    effects.push(FindHighlightEffect.Style { active: false })
+    if h.supported {
+        h.matches_registered = false
+        h.matches = []
+        h.current_registered = false
+        h.current = .None
+        h.current_priority = 0
+        effects.push(FindHighlightEffect.DeleteMatches)
+        effects.push(FindHighlightEffect.DeleteCurrent)
+    }
+    move effects
+}
+
+@derive(Copy, Eq)
+pub struct FindRect {
+    pub left: f64 = 0.0
+    pub top: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+}
+
+pub fn FindRect.right(r: FindRect) -> f64 { r.left + r.width }
+pub fn FindRect.bottom(r: FindRect) -> f64 { r.top + r.height }
+
+/// One horizontally scrollable ancestor between the match and the Find
+/// container. The view reports the scroller's viewport rect, client metrics,
+/// computed overflow-x, and current scrollLeft.
+pub struct FindScrollAncestor {
+    pub rect_left: f64 = 0.0
+    pub client_left: f64 = 0.0
+    pub client_width: f64 = 0.0
+    pub scroll_width: f64 = 0.0
+    pub overflow_x: str = "visible"
+    pub scroll_left: f64 = 0.0
+}
+
+pub struct FindScrollInput {
+    pub container: FindRect = FindRect {}
+    pub range: FindRect = FindRect {}
+    pub container_top: f64 = 0.0
+    pub container_left: f64 = 0.0
+    pub ancestors: Vec<FindScrollAncestor> = []
+    pub horizontally: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum FindScrollEffect {
+    ContainerTop { value: f64 }
+    AncestorLeft { index: u64, value: f64 }
+}
+
+pub struct FindScrollPlan {
+    pub container_top: f64 = 0.0
+    pub container_left: f64 = 0.0
+    pub ancestors_left: Vec<f64> = []
+    pub effects: Vec<FindScrollEffect> = []
+}
+
+/// Plan the vertical nudge and (optionally) horizontal reveals for a match
+/// range. Vertical movement uses the 56px container margin; horizontal
+/// movement walks `ancestors` from the innermost scroller outward and clamps
+/// scroll offsets at zero like a DOM scroller.
+pub fn scroll_range_into_view(input: FindScrollInput) -> FindScrollPlan {
+    let plan = FindScrollPlan {
+        container_top: input.container_top,
+        container_left: input.container_left,
+        ancestors_left: [],
+        effects: []
+    }
+    for i in 0..input.ancestors.len() { plan.ancestors_left.push(input.ancestors[i].scroll_left) }
+    if input.range.height == 0.0 && input.range.width == 0.0 { return plan }
+    let view = input.container
+    let rect = FindRect { left: input.range.left, top: input.range.top, width: input.range.width, height: input.range.height }
+    if rect.top < view.top + FIND_SCROLL_MARGIN {
+        let desired = plan.container_top - (view.top + FIND_SCROLL_MARGIN - rect.top)
+        let next = std.f64.max(0.0, desired)
+        if next != plan.container_top {
+            plan.container_top = next
+            plan.effects.push(FindScrollEffect.ContainerTop { value: next })
+        }
+    } else if rect.bottom() > view.bottom() - FIND_SCROLL_MARGIN {
+        let desired = plan.container_top + (rect.bottom() - (view.bottom() - FIND_SCROLL_MARGIN))
+        let next = std.f64.max(0.0, desired)
+        if next != plan.container_top {
+            plan.container_top = next
+            plan.effects.push(FindScrollEffect.ContainerTop { value: next })
+        }
+    }
+    if input.horizontally {
+        for i in 0..input.ancestors.len() {
+            let ancestor = input.ancestors[i]
+            if ancestor.scroll_width <= ancestor.client_width { continue }
+            if ancestor.overflow_x != "auto" && ancestor.overflow_x != "scroll" { continue }
+            let left = ancestor.rect_left + ancestor.client_left
+            let right = left + ancestor.client_width
+            let delta = if rect.left < left { rect.left - left } else if rect.right() > right { rect.right() - right } else { 0.0 }
+            if delta == 0.0 { continue }
+            let previous = plan.ancestors_left[i]
+            let next = std.f64.max(0.0, previous + delta)
+            let moved = next - previous
+            if moved != 0.0 {
+                plan.ancestors_left[i] = next
+                rect.left -= moved
+                plan.effects.push(FindScrollEffect.AncestorLeft { index: i, value: next })
+            }
+        }
+    }
+    move plan
+}

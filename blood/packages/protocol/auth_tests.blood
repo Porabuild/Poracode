@@ -1,0 +1,55 @@
+namespace protocol
+
+test "environment: full operator scopes and documented endpoint metadata" {
+    let data = provide { std.sys.Host } { fixture("environment")? }
+    let host = environment(data)?
+    assert host.mode == "desktop" && host.platform == "darwin" && host.version == "3.0.0-fixture"
+    assert host.id == "desktop-fixture-001" && host.label == "Fixture Mac"
+    assert host.scopes.len() == 7 && known_scopes(host.scopes) == ALL_SCOPES
+    assert host.terminal_sync == 0
+    assert try { let _ = environment(data.replace("\"protocolVersion\": 17", "\"protocolVersion\": 16"))?; false }
+        catch { Rejection.Version => true, _ => ? }
+}
+
+test "environment-forward-compatible: filter new scopes, ignore unknown fields and deny empty overlap" {
+    let data = provide { std.sys.Host } { fixture("environment-forward-compatible")? }
+    let host = environment(data)?
+    let raw = std.json.Cursor.new(data)
+    assert raw.field("auth")?.field("scopes")?.decode<Vec<str>>()? == ["session:read", "future:observe"]
+    assert raw.get_field("futureCapability")?.is_some() && raw.field("auth")?.get_field("futureAuthMetadata")?.is_some()
+    assert host.id == "desktop-fixture-forward"
+    assert host.mode == "helper" && host.label == "Future Fixture Host"
+    assert host.scopes == ["session:read"]
+    assert try { let _ = environment(data.replace("session:read", "future:read"))?; false }
+        catch { Rejection.Scopes => true, _ => ? }
+}
+
+test "environment-terminal-cursor-sync: select only mutually supported versions" {
+    let data = provide { std.sys.Host } { fixture("environment-terminal-cursor-sync")? }
+    assert environment(data)?.terminal_sync == 1
+    assert environment(data.replace("[1]", "[2,1,3]"))?.terminal_sync == 2
+    assert environment(data.replace("[1]", "[3]"))?.terminal_sync == 0
+}
+
+test "pairing-token-request: exact historical body, metadata and scope order" {
+    let data = provide { std.sys.Host } { fixture("pairing-token-request")? }
+    let row = std.json.Cursor.new(data)
+    let scopes = row.field("scopes")?.decode<Vec<str>>()?
+    assert scopes.len() == 5 && known_scopes(scopes) == 31
+    let body = token_request("lc_pair_fixture_001", scopes,
+        "{\"label\":\"Fixture iPhone\",\"deviceType\":\"mobile\",\"os\":\"iOS\"}")?
+    assert std.json.Value.parse(data)?.encode() == body
+    assert (try token_request("x", ["future:read"], "{}")).is_err()
+    assert (try token_request("x", [], "{}")).is_err()
+}
+
+test "pairing-token-response: accept pre-rotation grant, reject untrusted bearer" {
+    let data = provide { std.sys.Host } { fixture("pairing-token-response")? }
+    let grant = tokens(data)?
+    assert grant.access == "lc_access_fixture_001" && grant.expires == "2026-09-11T12:00:00.000Z"
+    assert grant.scopes.len() == 5 && known_scopes(grant.scopes) == 31
+    assert grant.refresh.is_empty() && grant.session_id.is_empty() && grant.refresh_expires.is_empty()
+    assert (try rotate_request(grant.refresh)).is_err()
+    assert try { let _ = tokens(data.replace("Bearer", "Other"))?; false } catch { Rejection.Grant => true, _ => ? }
+    assert !header_value("access\r\nx-header")
+}

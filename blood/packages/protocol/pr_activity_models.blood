@@ -1,0 +1,208 @@
+/// Pure reaction, label, reviewer, conversation and timeline policies for the
+/// pull-request summary and timeline surfaces. These functions operate on inert
+/// values only and never call the host or render anything.
+namespace protocol
+
+// ---- Label policy ----
+
+priv fn pa_unique_names(values: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for value in values {
+        if !out.contains(value) { out.push(value.clone()) }
+    }
+    move out
+}
+
+/// Names to add and remove so `current` becomes `selected`; toggling a name
+/// twice produces no change.
+pub fn pr_activity_net_label_change(current: [Label], selected: [str]) -> PrActivityLabelDelta {
+    let current_names: Vec<str> = []
+    for label in current {
+        if !current_names.contains(label.name) { current_names.push(label.name.clone()) }
+    }
+    let selected_names = pa_unique_names(selected)
+    let add: Vec<str> = []
+    for name in selected_names {
+        if !current_names.contains(name) { add.push(name.clone()) }
+    }
+    let remove: Vec<str> = []
+    for name in current_names {
+        if !selected_names.contains(name) { remove.push(name.clone()) }
+    }
+    PrActivityLabelDelta { add: move add, remove: move remove }
+}
+
+priv fn pa_label_name_cmp(left: Label, right: Label) -> Ordering {
+    let lower = std.text.cmp(std.text.lower(left.name), std.text.lower(right.name))
+    if lower != .Equal { return lower }
+    std.text.cmp(left.name, right.name)
+}
+
+/// Host candidates plus the review's own labels (a truncated read may omit
+/// them), deduplicated by name and sorted by display name.
+pub fn pr_activity_merge_label_options(candidates: [Label], current: [Label]) -> Vec<Label> {
+    let seen: Vec<str> = []
+    let merged: Vec<Label> = []
+    for label in current {
+        if seen.contains(label.name) { continue }
+        seen.push(label.name.clone())
+        merged.push(label.clone())
+    }
+    for label in candidates {
+        if seen.contains(label.name) { continue }
+        seen.push(label.name.clone())
+        merged.push(label.clone())
+    }
+    // Stable insertion sort keeps equal keys in first-seen order.
+    let i = 1u64
+    while i < merged.len() {
+        let item = merged[i].clone()
+        let j = i
+        while j > 0 {
+            let prev = merged[j - 1u64].clone()
+            if pa_label_name_cmp(item, prev) == .Less {
+                merged[j] = prev
+                j -= 1
+            } else { break }
+        }
+        merged[j] = item
+        i += 1
+    }
+    move merged
+}
+
+/// `current` after the host accepts `add` and `remove`; added labels keep only
+/// their name until the reload brings their colour and description.
+pub fn pr_activity_apply_label_change(current: [Label], add: [str], remove: [str]) -> Vec<Label> {
+    let removed: Vec<str> = []
+    for name in remove { if !removed.contains(name) { removed.push(name.clone()) } }
+    let kept: Vec<Label> = []
+    for label in current {
+        if !removed.contains(label.name) { kept.push(label.clone()) }
+    }
+    let present: Vec<str> = []
+    for label in kept { present.push(label.name.clone()) }
+    for name in add {
+        if present.contains(name) { continue }
+        present.push(name.clone())
+        kept.push(Label { name: name.clone(), color: "", description: "" })
+    }
+    move kept
+}
+
+/// The options remaining after the case-insensitive name filter.
+pub fn pr_activity_filter_label_options(options: [Label], filter: str) -> Vec<Label> {
+    let needle = std.text.lower(trim_js(filter))
+    if needle.is_empty() {
+        let all: Vec<Label> = []
+        for label in options { all.push(label.clone()) }
+        return move all
+    }
+    let out: Vec<Label> = []
+    for label in options {
+        if std.text.lower(label.name).contains(needle) { out.push(label.clone()) }
+    }
+    move out
+}
+
+// ---- Conversation activity policy ----
+
+/// Build the conversation feed from details, oldest first, skipping empty non-verdict reviews.
+pub fn pr_activity_build_activity(details: Option<Details>) -> Vec<PrActivityActivityEntry> {
+    let .Some(detail) = details else { return [] }
+    let entries: Vec<PrActivityActivityEntry> = []
+    for comment in detail.comments {
+        entries.push(.Comment { at: comment.created_at.clone(), comment: comment.clone() })
+    }
+    for review in detail.reviews {
+        let empty = review.body.is_empty()
+        if empty && review.state != "APPROVED" && review.state != "CHANGES_REQUESTED" { continue }
+        entries.push(.Review { at: review.submitted_at.clone(), review: review.clone() })
+    }
+    for thread in detail.threads {
+        let at = if thread.comments.len() > 0 { thread.comments[0].created_at.clone() } else { "" }
+        entries.push(.Thread { at: at.clone(), thread: thread.clone() })
+    }
+    // Stable insertion sort by timestamp string, preserving source order on ties.
+    let i = 1u64
+    while i < entries.len() {
+        let j = i
+        while j > 0 {
+            if std.text.cmp(entries[j].at(), entries[j - 1u64].at()) == .Less {
+                entries.swap(j, j - 1u64)
+                j -= 1
+            } else { break }
+        }
+        i += 1
+    }
+    move entries
+}
+
+/// Filter and order conversation entries by activity filter and order.
+pub fn pr_activity_filter_activity(entries: [PrActivityActivityEntry], filter: str, order: str) -> Vec<PrActivityActivityEntry> {
+    let kept: Vec<PrActivityActivityEntry> = []
+    for entry in entries {
+        let kind = entry.kind()
+        let keep = if filter == "all" { true }
+            else if filter == "comments" { kind == .Comment }
+            else if filter == "reviews" { kind != .Comment }
+            else { true }
+        if keep { kept.push(entry.clone()) }
+    }
+    if order == "newest" { kept.reverse() }
+    move kept
+}
+
+/// Empty-state copy for the activity feed.
+pub fn pr_activity_activity_empty_message(filter: str) -> str {
+    if filter == "all" { "No conversation yet. Be the first to comment." } else { "Nothing matches this filter." }
+}
+
+/// Display location for a thread (`path:line` or `path`).
+pub fn pr_activity_thread_location(thread: ReviewThread) -> str {
+    if thread.path.is_empty() { return "" }
+    if thread.line is .Some(line) { return "${thread.path}:$line" }
+    thread.path.clone()
+}
+
+/// Whether a thread anchors on the old (LEFT) diff side.
+pub fn pr_activity_thread_old_side(side: str) -> bool { side == "LEFT" }
+
+/// The navigation intent for opening a review thread. A thread with a path
+/// opens its file and line on the old/new side in Changes; an unanchored thread
+/// returns to the summary.
+pub fn pr_activity_thread_nav(thread: ReviewThread) -> PrActivityNav {
+    if thread.path.is_empty() { return PrActivityNav { tab: "summary" } }
+    PrActivityNav { tab: "changes", file: thread.path.clone(), line: thread.line, side: thread.side.clone() }
+}
+
+/// Accessible label for opening a thread in Changes or Summary.
+pub fn pr_activity_thread_open_label(thread: ReviewThread) -> str {
+    let location = pr_activity_thread_location(thread)
+    if location.is_empty() { "Open thread in summary" } else { "Open $location in changes" }
+}
+
+/// First line of a commit headline.
+pub fn pr_activity_commit_headline(commit: Commit) -> str {
+    let text = commit.headline.clone()
+    let end = text.find("\n") ?? text.len()
+    let first = text[0..end]
+    first.trim_end().clone()
+}
+
+/// Short commit id (abbreviated id or seven-char prefix).
+pub fn pr_activity_commit_sha(commit: Commit) -> str {
+    if !commit.abbreviated_oid.is_empty() { return commit.abbreviated_oid.clone() }
+    let end = std.num.min(7u64, commit.oid.len())
+    commit.oid[0..end].clone()
+}
+
+/// Navigation intent that scopes Changes to one commit.
+pub fn pr_activity_commit_nav(commit: Commit) -> PrActivityNav {
+    PrActivityNav { tab: "changes", commit: commit.oid.clone() }
+}
+
+/// Accessible label for opening a commit diff.
+pub fn pr_activity_commit_changes_label(commit: Commit) -> str {
+    "Show changes of commit ${pr_activity_commit_sha(commit)}"
+}

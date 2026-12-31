@@ -1,0 +1,555 @@
+/// Pure client draft asset staging, persistence and read lifecycle.
+///
+/// Assets are reserved with a stable `poracode-draft-asset:` path before any
+/// asynchronous load or device write, stored as inline typed bytes at or below
+/// the single-request limit or as a Blob reference above it, and read back
+/// through the same record validation. All browser work (loading a deferred
+/// blob, reading inline bytes, writing/reading the device record) crosses the
+/// boundary as ordered typed effects; completions carry the effect token so
+/// late or retired replies are ignored. No database implementation lives here.
+namespace state
+
+@derive(Copy, Eq)
+pub enum DraftAssetsSourceKind {
+    Blob
+    Loader
+}
+
+@derive(Copy, Eq)
+pub enum DraftAssetsEffectKind {
+    LoadSource
+    ReadInlineBytes
+    WriteRecord
+    ReadRecord
+}
+
+@derive(Copy)
+pub struct DraftAssetsLimits {
+    pub single_request_bytes: u64 = 0
+    pub max_attachment_bytes: u64 = 0
+}
+
+/// Default limits reuse the immutable draft delivery attachment lengths.
+pub fn draft_assets_limits_default() -> DraftAssetsLimits {
+    DraftAssetsLimits {
+        single_request_bytes: protocol.DRAFT_DELIVERY_SINGLE_REQUEST_ATTACHMENT_BYTES,
+        max_attachment_bytes: protocol.DRAFT_DELIVERY_MAX_ATTACHMENT_BYTES
+    }
+}
+
+/// One caller-supplied blob around a file: synchronous metadata plus pure model
+/// bytes. A deferred loader starts with this empty and completes through
+/// `complete_source_load`.
+pub struct DraftAssetsInputBlob {
+    pub size: u64 = 0
+    pub mime_type: str = ""
+    pub data: Vec<u8> = []
+}
+
+/// One file selected for staging/import. `asset_id` is the caller-minted
+/// unique id used in the reserved path.
+pub struct DraftAssetsFile {
+    pub asset_id: str = ""
+    pub name: str = ""
+    pub source_kind: DraftAssetsSourceKind = .Blob
+    pub has_existing_path: bool = false
+    pub existing_path: str = ""
+    pub blob: DraftAssetsInputBlob = DraftAssetsInputBlob {}
+}
+
+pub struct DraftAssetsEffect {
+    pub kind: DraftAssetsEffectKind = .LoadSource
+    pub token: u64 = 0
+    pub path: str = ""
+    pub name: str = ""
+    pub deadline_ms: u64 = 0
+    pub record: protocol.DraftAssetsRecord = protocol.DraftAssetsRecord {}
+}
+
+pub struct DraftAssetsStageResult {
+    pub ok: bool = false
+    pub path: str = ""
+    pub save_token: u64 = 0
+    pub failure: protocol.DraftAssetsFailure = protocol.DraftAssetsFailure {}
+}
+
+pub struct DraftAssetsImportResult {
+    pub ok: bool = false
+    pub paths: Vec<str> = []
+    pub save_tokens: Vec<u64> = []
+    pub failure: protocol.DraftAssetsFailure = protocol.DraftAssetsFailure {}
+}
+
+pub struct DraftAssetsSaveOutcome {
+    pub token: u64 = 0
+    pub path: str = ""
+    pub ok: bool = false
+    pub failure: protocol.DraftAssetsFailure = protocol.DraftAssetsFailure {}
+}
+
+pub struct DraftAssetsReadOutcome {
+    pub ok: bool = false
+    pub asset: protocol.DraftAssetsAsset = protocol.DraftAssetsAsset {}
+    pub failure: protocol.DraftAssetsFailure = protocol.DraftAssetsFailure {}
+}
+
+pub struct DraftAssetsReadOp {
+    pub token: u64 = 0
+    pub path: str = ""
+    pub done: bool = false
+    pub staged_wait: bool = false
+    pub outcome: DraftAssetsReadOutcome = DraftAssetsReadOutcome {}
+}
+
+pub struct DraftAssetsStaged {
+    pub path: str = ""
+    pub name: str = ""
+    pub save_token: u64 = 0
+    pub load_token: u64 = 0
+    pub inline_token: u64 = 0
+    pub write_token: u64 = 0
+    pub phase: str = "loading_source"
+    pub source_kind: DraftAssetsSourceKind = .Blob
+    pub blob_size: u64 = 0
+    pub mime_type: str = ""
+    pub blob_type: str = ""
+    pub data: Vec<u8> = []
+    pub asset_ready: bool = false
+    pub asset_failed: bool = false
+    pub saved_settled: bool = false
+    pub saved_ok: bool = false
+    pub retired: bool = false
+    pub failure: protocol.DraftAssetsFailure = protocol.DraftAssetsFailure {}
+    pub waiters: Vec<u64> = []
+}
+
+pub struct DraftAssets {
+    pub limits: DraftAssetsLimits = DraftAssetsLimits {}
+    pub window: DraftAssetsWindow = DraftAssetsWindow {}
+    pub staged: Vec<DraftAssetsStaged> = []
+    pub settled_saves: Vec<DraftAssetsSaveOutcome> = []
+    pub reads: Vec<DraftAssetsReadOp> = []
+    pub effects: Vec<DraftAssetsEffect> = []
+    pub next_token: u64 = 0
+    pub next_save: u64 = 0
+}
+
+pub fn draft_assets_new(window_id: str) -> DraftAssets {
+    DraftAssets {
+        limits: draft_assets_limits_default(),
+        window: draft_assets_window_new(window_id)
+    }
+}
+
+pub fn draft_assets_new_with_limits(window_id: str, limits: DraftAssetsLimits) -> DraftAssets {
+    DraftAssets {
+        limits: limits,
+        window: draft_assets_window_new(window_id)
+    }
+}
+
+pub fn draft_assets_take_effects(mut assets: DraftAssets) -> Vec<DraftAssetsEffect> {
+    let out: Vec<DraftAssetsEffect> = std.mem.replace(mut assets.effects, [])
+    move out
+}
+
+pub fn draft_assets_take_window_effects(mut assets: DraftAssets)
+    -> Vec<DraftAssetsWindowEffect> {
+    draft_assets_window_take_effects(mut assets.window)
+}
+
+priv fn da_assets_next_token(mut assets: DraftAssets) -> u64 {
+    assets.next_token += 1
+    assets.next_token
+}
+
+priv fn da_assets_next_save(mut assets: DraftAssets) -> u64 {
+    assets.next_save += 1
+    assets.next_save
+}
+
+priv fn da_assets_find_staged(assets: DraftAssets, path: str) -> Option<u64> {
+    for i in 0..assets.staged.len() {
+        if assets.staged[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+priv fn da_assets_find_read(assets: DraftAssets, token: u64) -> Option<u64> {
+    for i in 0..assets.reads.len() {
+        if assets.reads[i].token == token { return .Some(i) }
+    }
+    .None
+}
+
+priv fn da_assets_staged_asset(entry: DraftAssetsStaged) -> protocol.DraftAssetsAsset {
+    protocol.DraftAssetsAsset {
+        format_version: protocol.DRAFT_DELIVERY_FORMAT_VERSION,
+        path: entry.path.clone(),
+        name: entry.name.clone(),
+        mime_type: entry.mime_type.clone(),
+        blob_type: entry.blob_type.clone(),
+        size: entry.blob_size,
+        data: entry.data.clone()
+    }
+}
+
+priv fn da_assets_record_outcome(mut assets: DraftAssets, index: u64, ok: bool,
+    failure: protocol.DraftAssetsFailure) {
+    let token = assets.staged[index].save_token
+    let path = assets.staged[index].path.clone()
+    assets.staged[index].saved_settled = true
+    assets.staged[index].saved_ok = ok
+    assets.staged[index].failure = failure.clone()
+    assets.settled_saves.push(DraftAssetsSaveOutcome {
+        token: token,
+        path: path,
+        ok: ok,
+        failure: failure.clone()
+    })
+}
+
+priv fn da_assets_resolve_waiters(mut assets: DraftAssets, index: u64, ok: bool,
+    failure: protocol.DraftAssetsFailure) {
+    let waiters: Vec<u64> = std.mem.replace(mut assets.staged[index].waiters, [])
+    for token in waiters {
+        match da_assets_find_read(assets, token) {
+            .Some(read_index) => {
+                if assets.reads[read_index].done { continue }
+                assets.reads[read_index].done = true
+                assets.reads[read_index].staged_wait = false
+                if ok {
+                    let asset = da_assets_staged_asset(assets.staged[index])
+                    assets.reads[read_index].outcome = DraftAssetsReadOutcome {
+                        ok: true,
+                        asset: move asset
+                    }
+                } else {
+                    assets.reads[read_index].outcome = DraftAssetsReadOutcome {
+                        ok: false,
+                        failure: failure.clone()
+                    }
+                }
+            }
+            .None => ()
+        }
+    }
+}
+
+priv fn da_assets_fail_save(mut assets: DraftAssets, index: u64,
+    failure: protocol.DraftAssetsFailure) {
+    if assets.staged[index].saved_settled { return }
+    assets.staged[index].load_token = 0
+    assets.staged[index].inline_token = 0
+    assets.staged[index].write_token = 0
+    assets.staged[index].phase = "failed"
+    da_assets_record_outcome(mut assets, index, false, failure)
+}
+
+priv fn da_assets_fail_load(mut assets: DraftAssets, index: u64,
+    failure: protocol.DraftAssetsFailure) {
+    assets.staged[index].asset_failed = true
+    assets.staged[index].asset_ready = false
+    da_assets_resolve_waiters(mut assets, index, false, failure)
+    da_assets_fail_save(mut assets, index, failure)
+}
+
+/// Accept a resolved Blob for one staged entry. Validates the maximum size,
+/// normalizes the MIME type, resolves waiting staged reads, then queues either
+/// the inline byte read or the Blob record write effect.
+priv fn da_assets_accept_blob(mut assets: DraftAssets, index: u64,
+    blob: DraftAssetsInputBlob) {
+    let name = assets.staged[index].name.clone()
+    if blob.size > assets.limits.max_attachment_bytes {
+        da_assets_fail_load(mut assets, index, protocol.draft_assets_failure_too_large(name))
+        return
+    }
+    let mime_type = protocol.draft_delivery_asset_mime(blob.mime_type)
+    assets.staged[index].blob_size = blob.size
+    assets.staged[index].blob_type = blob.mime_type.clone()
+    assets.staged[index].mime_type = move mime_type
+    assets.staged[index].data = blob.data.clone()
+    assets.staged[index].asset_ready = true
+    assets.staged[index].asset_failed = false
+    assets.staged[index].phase = "loaded"
+    let empty_failure = protocol.DraftAssetsFailure {}
+    da_assets_resolve_waiters(mut assets, index, true, empty_failure)
+    if protocol.draft_assets_inline_payload(blob.size, assets.limits.single_request_bytes) {
+        let token = da_assets_next_token(mut assets)
+        assets.staged[index].inline_token = token
+        assets.staged[index].phase = "reading_bytes"
+        let path = assets.staged[index].path.clone()
+        assets.effects.push(DraftAssetsEffect {
+            kind: .ReadInlineBytes,
+            token: token,
+            path: path,
+            name: name
+        })
+    } else {
+        let path = assets.staged[index].path.clone()
+        let record = protocol.draft_assets_record_for_blob(
+            path, name, blob.mime_type, blob.data, blob.size)
+        let token = da_assets_next_token(mut assets)
+        assets.staged[index].write_token = token
+        assets.staged[index].phase = "writing"
+        assets.effects.push(DraftAssetsEffect {
+            kind: .WriteRecord,
+            token: token,
+            path: path,
+            name: name,
+            deadline_ms: protocol.draft_assets_write_deadline_ms(blob.size),
+            record: move record
+        })
+    }
+}
+
+/// Reserve a stable asset path synchronously and start its background save.
+/// The window lease marker is published before any async effect can yield.
+pub fn draft_assets_stage(mut assets: DraftAssets, file: DraftAssetsFile)
+    -> DraftAssetsStageResult {
+    draft_assets_window_register(mut assets.window)
+    let path = if file.has_existing_path {
+        file.existing_path.clone()
+    } else {
+        protocol.draft_assets_stage_path(file.asset_id, file.name)
+    }
+    if !protocol.draft_delivery_is_client_asset(path) {
+        return DraftAssetsStageResult {
+            ok: false,
+            failure: protocol.draft_assets_failure_invalid_path()
+        }
+    }
+    let save_token = da_assets_next_save(mut assets)
+    let phase = if file.source_kind is .Loader { "loading_source" } else { "loading" }
+    assets.staged.push(DraftAssetsStaged {
+        path: path.clone(),
+        name: file.name.clone(),
+        save_token: save_token,
+        phase: phase,
+        source_kind: file.source_kind,
+        blob_size: file.blob.size
+    })
+    let index = assets.staged.len() - 1
+    if file.source_kind is .Loader {
+        let token = da_assets_next_token(mut assets)
+        assets.staged[index].load_token = token
+        let effect_path = assets.staged[index].path.clone()
+        let effect_name = assets.staged[index].name.clone()
+        assets.effects.push(DraftAssetsEffect {
+            kind: .LoadSource,
+            token: token,
+            path: effect_path,
+            name: effect_name
+        })
+    } else {
+        da_assets_accept_blob(mut assets, index, file.blob)
+    }
+    DraftAssetsStageResult {
+        ok: true,
+        path: path.clone(),
+        save_token: save_token
+    }
+}
+
+/// Validate every file size before staging anything, then reserve paths for
+/// all files. A too-large failure is returned unwrapped and leaves no staged
+/// entries, no effects and no window registration.
+pub fn draft_assets_import(mut assets: DraftAssets, files: Vec<DraftAssetsFile>)
+    -> DraftAssetsImportResult {
+    for file in files {
+        if file.source_kind is .Blob {
+            let failure = protocol.draft_assets_validate_size(
+                file.name, file.blob.size, assets.limits.max_attachment_bytes)
+            if failure is .Some(rejected) {
+                return DraftAssetsImportResult { ok: false, failure: rejected }
+            }
+        }
+    }
+    let paths: Vec<str> = []
+    let tokens: Vec<u64> = []
+    for file in files {
+        let result = draft_assets_stage(mut assets, file)
+        if !result.ok {
+            return DraftAssetsImportResult { ok: false, failure: result.failure }
+        }
+        paths.push(result.path.clone())
+        tokens.push(result.save_token)
+    }
+    DraftAssetsImportResult {
+        ok: true,
+        paths: move paths,
+        save_tokens: move tokens
+    }
+}
+
+/// Complete a deferred loader. A failed load rejects both the staged asset and
+/// its save; an oversized result rejects with the exact too-large failure.
+pub fn draft_assets_complete_source_load(mut assets: DraftAssets, token: u64, ok: bool,
+    blob: DraftAssetsInputBlob, error_message: str) -> bool {
+    if token == 0 { return false }
+    let found: Option<u64> = .None
+    for i in 0..assets.staged.len() {
+        if assets.staged[i].load_token == token { found = .Some(i); break }
+    }
+    let .Some(index) = found else { return false }
+    assets.staged[index].load_token = 0
+    if !ok {
+        let failure = protocol.DraftAssetsFailure {
+            code: protocol.DRAFT_ASSETS_CODE_SOURCE_FAILED,
+            message: error_message.clone()
+        }
+        da_assets_fail_load(mut assets, index, failure)
+        return true
+    }
+    da_assets_accept_blob(mut assets, index, blob)
+    true
+}
+
+/// Complete the browser `blob.arrayBuffer()` read for an inline record. A
+/// failed read rejects only the save promise; the staged asset stays readable
+/// and no device write is queued.
+pub fn draft_assets_complete_inline_bytes(mut assets: DraftAssets, token: u64, ok: bool,
+    data: Vec<u8>, error_message: str) -> bool {
+    if token == 0 { return false }
+    let found: Option<u64> = .None
+    for i in 0..assets.staged.len() {
+        if assets.staged[i].inline_token == token { found = .Some(i); break }
+    }
+    let .Some(index) = found else { return false }
+    assets.staged[index].inline_token = 0
+    if !ok {
+        let failure = protocol.DraftAssetsFailure {
+            code: protocol.DRAFT_ASSETS_CODE_SAVE_FAILED,
+            message: error_message.clone()
+        }
+        da_assets_fail_save(mut assets, index, failure)
+        return true
+    }
+    assets.staged[index].data = data.clone()
+    let path = assets.staged[index].path.clone()
+    let name = assets.staged[index].name.clone()
+    let mime_type = assets.staged[index].mime_type.clone()
+    let record = protocol.draft_assets_record_for_inline(path, name, mime_type, data)
+    let write_token = da_assets_next_token(mut assets)
+    assets.staged[index].write_token = write_token
+    assets.staged[index].phase = "writing"
+    let size = assets.staged[index].blob_size
+    assets.effects.push(DraftAssetsEffect {
+        kind: .WriteRecord,
+        token: write_token,
+        path: path,
+        name: name,
+        deadline_ms: protocol.draft_assets_write_deadline_ms(size),
+        record: move record
+    })
+    true
+}
+
+/// Complete a device record write. Success deletes the staged entry and
+/// resolves its save; failure keeps the failed staged entry addressable while
+/// recording a rejected save outcome. Late completions are ignored.
+pub fn draft_assets_complete_write(mut assets: DraftAssets, token: u64, ok: bool,
+    error_message: str) -> bool {
+    if token == 0 { return false }
+    let found: Option<u64> = .None
+    for i in 0..assets.staged.len() {
+        if assets.staged[i].write_token == token { found = .Some(i); break }
+    }
+    let .Some(index) = found else { return false }
+    assets.staged[index].write_token = 0
+    if !ok {
+        let failure = protocol.DraftAssetsFailure {
+            code: protocol.DRAFT_ASSETS_CODE_SAVE_FAILED,
+            message: error_message.clone()
+        }
+        da_assets_fail_save(mut assets, index, failure)
+        return true
+    }
+    assets.staged[index].phase = "saved"
+    let empty_failure = protocol.DraftAssetsFailure {}
+    da_assets_record_outcome(mut assets, index, true, empty_failure)
+    let _ = assets.staged.try_remove(index)
+    true
+}
+
+/// Pending save token for a staged path, including a rejected save whose staged
+/// entry is retained for retry. None after a successful save or unknown path.
+pub fn draft_assets_pending_save(assets: DraftAssets, path: str) -> Option<u64> {
+    match da_assets_find_staged(assets, path) {
+        .Some(index) => .Some(assets.staged[index].save_token),
+        .None => .None
+    }
+}
+
+/// Recorded save outcome once the save settled, whether succeeded or failed.
+pub fn draft_assets_save_outcome(assets: DraftAssets, token: u64) -> Option<DraftAssetsSaveOutcome> {
+    for outcome in assets.settled_saves {
+        if outcome.token == token { return .Some(outcome.clone()) }
+    }
+    .None
+}
+
+/// Collect unsettled save tokens among `paths`. Unknown or already settled
+/// (including failed) paths contribute nothing and never raise.
+pub fn draft_assets_pending_save_tokens(assets: DraftAssets, paths: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for path in paths {
+        match da_assets_find_staged(assets, path) {
+            .Some(index) => {
+                if !assets.staged[index].saved_settled {
+                    let token = assets.staged[index].save_token
+                    if !out.contains(token) { out.push(token) }
+                }
+            }
+            .None => ()
+        }
+    }
+    move out
+}
+
+/// Retire a staged asset when device reclamation commits. Late load/byte/write
+/// completions are ignored because their tokens no longer match; waiting staged
+/// reads fail closed and an unsettled save resolves without writing.
+pub fn draft_assets_retire_staged(mut assets: DraftAssets, path: str) -> bool {
+    match da_assets_find_staged(assets, path) {
+        .Some(index) => {
+            let save_token = assets.staged[index].save_token
+            let staged_path = assets.staged[index].path.clone()
+            let settled = assets.staged[index].saved_settled
+            let waiters: Vec<u64> = std.mem.replace(mut assets.staged[index].waiters, [])
+            let failure = protocol.DraftAssetsFailure {
+                code: protocol.DRAFT_ASSETS_CODE_RETIRED,
+                message: "The staged draft asset was removed."
+            }
+            for token in waiters {
+                match da_assets_find_read(assets, token) {
+                    .Some(read_index) => {
+                        if assets.reads[read_index].done { continue }
+                        assets.reads[read_index].done = true
+                        assets.reads[read_index].staged_wait = false
+                        assets.reads[read_index].outcome = DraftAssetsReadOutcome {
+                            ok: false,
+                            failure: failure.clone()
+                        }
+                    }
+                    .None => ()
+                }
+            }
+            assets.staged[index].retired = true
+            let _ = assets.staged.try_remove(index)
+            if !settled {
+                assets.settled_saves.push(DraftAssetsSaveOutcome {
+                    token: save_token,
+                    path: staged_path,
+                    ok: true
+                })
+            }
+            true
+        }
+        .None => false
+    }
+}
+
+pub fn draft_assets_staged_count(assets: DraftAssets) -> u64 {
+    assets.staged.len()
+}

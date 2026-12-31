@@ -1,0 +1,212 @@
+namespace ui_app
+
+priv fn sk_alert_box(mut v:ui.View<Msg>, key:str, t:poraui.theme.Theme, tone:poraui.core.Color, body:(mut ui.View<Msg>) -> ()) {
+    let role_color = if tone == .Warning { t.warning } else if tone == .Success { t.success } else { t.danger }
+    let edge = poraui.core.with_alpha(role_color, 0.28)
+    let fill = poraui.core.with_alpha(role_color, 0.08)
+    let style = ui.Style { bg:.Some(poraui.ink(fill)), border:.Some(poraui.ink(edge)), border_w:1.0, radius:8.0, pad:ui.Insets.xy(12.0,10.0) }
+    v.row(key, ui.Box { gap:8.0, align:.Start, style:v.style(style), w:.Fill }) { mut v =>
+        draw_icon(mut v,"icon",if tone == .Warning {.TriangleAlert} else {.CircleAlert},16.0,role_color,"")
+        v.col("body", ui.Box { gap:4.0, w:.Fill }) { mut v => body(mut v) }
+    }
+}
+
+priv fn sk_alerts(s:Model, mut v:ui.View<Msg>, t:poraui.theme.Theme) {
+    let p = s.skill_page
+    let small = compact(s.surface, v.width())
+    let text_size:f32 = if small { 13.0 } else { 14.0 }
+    let text_pitch:f32 = if small { 16.25 } else { 20.0 }
+    if !p.failure.is_empty() {
+        sk_alert_box(mut v,"failure",t,.Danger) { mut v =>
+            v.row("line", ui.Box { align:.Center, gap:8.0, w:.Fill }) { mut v =>
+                poraui.text(mut v,"text",s.catalog.text(p.failure),t,poraui.Text { size:text_size, line_height:text_pitch, width:.Fill, color:.Some(t.danger) })
+                app_button(s,mut v,"dismiss",s.catalog.text("Dismiss"),t,poraui.Button {variant:.Tertiary,size:.Sm},.SkillPage(.DismissError))
+            }
+        }
+    }
+    if !p.notice.is_empty() {
+        let message = s.catalog.text(p.notice).to_owned().replace("{0}", p.notice_arg)
+        let danger = p.notice.contains("Couldn't")
+        sk_alert_box(mut v,"notice",t,if danger {.Danger} else {.Success}) { mut v =>
+            v.row("line", ui.Box { align:.Center, gap:8.0, w:.Fill }) { mut v =>
+                poraui.text(mut v,"message",message,t,poraui.Text { size:text_size, line_height:text_pitch, width:.Fill, color:.Some(if danger {t.danger} else {t.success}) })
+                app_button(s,mut v,"dismiss",s.catalog.text("Dismiss"),t,poraui.Button {variant:.Tertiary,size:.Sm},.SkillPage(.DismissNotice))
+            }
+        }
+    }
+    if p.error {
+        sk_alert_box(mut v,"error",t,.Danger) { mut v =>
+            v.row("line", ui.Box { align:.Center, gap:8.0, w:.Fill }) { mut v =>
+                poraui.text(mut v,"message",s.catalog.text("Couldn't scan agent skills."),t,poraui.Text { size:text_size, line_height:text_pitch, width:.Fill, color:.Some(t.danger) })
+                app_button(s,mut v,"retry",s.catalog.text("Retry"),t,poraui.Button {variant:.Tertiary,size:.Sm},.SkillPage(.Refresh))
+            }
+        }
+    }
+    if p.scan is .Some(scan) && !scan.issues.is_empty() {
+        sk_alert_box(mut v,"issues",t,.Warning) { mut v =>
+            poraui.text(mut v,"message",s.catalog.text("Some provider folders couldn't be scanned. Successfully loaded skills are still shown."),t,
+                poraui.Text { size:text_size, line_height:text_pitch, width:.Fill, color:.Some(t.warning) })
+            for i in 0..scan.issues.len() {
+                let issue = scan.issues[i]
+                poraui.text(mut v,"issue#$i","${issue.provider_id}: ${issue.path}",t,poraui.Text { size:10.0, face:ui.FACE_MONO, width:.Fill })
+            }
+        }
+    }
+}
+
+priv fn sk_badge(mut v:ui.View<Msg>, key:str, text:str, t:poraui.theme.Theme, warning:bool) {
+    if warning {
+        poraui.text(mut v, key, text, t, poraui.Text { size:10.0, color:.Some(t.warning) })
+        return
+    }
+    let style = ui.Style { bg:.Some(poraui.ink(t.surface_secondary)), radius:4.0, pad:ui.Insets.xy(6.0,2.0) }
+    v.row(key, ui.Box {w:.Hug, style:v.style(style), align:.Center }) { mut v =>
+        v.text_box("text",text,.Hug,.Fixed(14.0),v.style(ui.Style {
+            font:ui.Font {size_pt:10.0},color:.Some(poraui.ink(t.muted)),clip_children:true
+        }))
+    }
+}
+
+/// Keep long paths, descriptions and host names within a single visible
+/// line, while retaining the complete value in the text declaration.
+priv fn skill_summary_line(mut v:ui.View<Msg>,key:str,text:str,size:f32,height:f32,face:u8,ink:poraui.core.RgbaColor,align:ui.TextAlign=.Left) {
+    v.text_box(key,text,.Fill,.Fixed(height),v.style(ui.Style {
+        font:ui.Font {size_pt:size,face,explicit_face:true},color:.Some(poraui.ink(ink)),clip_children:true,
+        text_align:.Some(align)
+    }))
+}
+
+priv fn sk_row(s:Model, mut v:ui.View<Msg>, t:poraui.theme.Theme, gi:u64, ri:u64, skill:protocol.SkillEntry, small:bool) {
+    let p = s.skill_page
+    let copy = state.skill_plugin_copy(skill.plugin_id,skill.folder_name)
+    let display_name = if copy.name.is_empty() { skill.name.clone() } else { s.catalog.text(copy.name).to_owned() }
+    let display_description = if copy.description.is_empty() { skill.description.clone() } else { s.catalog.text(copy.description).to_owned() }
+    let name_size:f32 = if small { 13.0 } else { 14.0 }
+    let name_pitch:f32 = if small { 16.25 } else { 20.0 }
+    let body_size:f32 = if small { 11.0 } else { 12.0 }
+    let body_pitch:f32 = if small { 14.85 } else { 16.0 }
+    let enabled = p.effective(skill)
+    let pending = p.is_pending(skill.id)
+    let invalid = if !skill.invalid_reason.is_empty() { protocol.skill_invalid_msgid(skill.invalid_reason) } else { "" }
+    let description = if !invalid.is_empty() { s.catalog.text(invalid).to_owned() } else if !display_description.is_empty() { display_description } else { s.catalog.text("No description").to_owned() }
+    v.row_at("row", ri, ui.Box { min_h:64.0,align:.Center,gap:12.0,pad:ui.Insets.xy(12.0,8.0), w:.Fill }) { mut v =>
+        // Leading icon tile
+        let tile = ui.Style { bg:.Some(poraui.ink(t.surface_secondary)), radius:8.0, border:.Some(poraui.ink(poraui.core.with_alpha(t.foreground,0.09))), border_w:1.0 }
+        v.row("tile", ui.Box { w:.Fixed(32.0), h:.Fixed(32.0), align:.Center, justify:.Center, style:v.style(tile) }) { mut v =>
+            draw_icon(mut v,"icon",.Box,16.0,t.muted,"")
+        }
+        v.col("info", ui.Box {h:.Hug,gap:2.0,w:.Fill,justify:.Center}) { mut v =>
+            v.row("line", ui.Box { align:.Center, gap:8.0, w:.Fill }) { mut v =>
+                let view_label=state.profile_render(s.catalog,"View {displayName}",[("displayName",display_name.clone())])
+                // Name button is ghost and hugs its text.
+                v.stack("name", ui.Box { w:.Hug, h:.Fixed(name_pitch) }) { mut v =>
+                    let strip = ui.Style { color:.Some(ui.Color.clear()), bg:.Some(ui.Color.clear()), pad:ui.Insets.zero(), hover_bg:.Some(ui.Color.clear()), pressed_bg:.Some(ui.Color.clear()) }
+                    v.button_box("action", view_label, .Hug, .Fixed(name_pitch), v.style(strip), .SkillPage(.ViewOpen { id:skill.id.clone() }))
+                    v.describe(0u8, display_name)
+                    v.row("text", ui.Box { h:.Fill, align:.Center }) { mut v =>
+                        v.decorative()
+                        v.text_box("label", display_name, .Hug, .Fixed(name_pitch), v.style(ui.Style {
+                            font:ui.Font { size_pt:name_size, face:ui.FACE_MEDIUM, explicit_face:true }
+                            color:.Some(poraui.ink(t.foreground)), text_trim:.Cap
+                        }))
+                    }
+                }
+                if skill.origin == "built-in" { sk_badge(mut v,"builtin",s.catalog.text("Built-in"),t,false) }
+                else if skill.origin == "plugin" { sk_badge(mut v,"plugin",s.catalog.text("Plugin"),t,false) }
+                if skill.availability == "poracode" { sk_badge(mut v,"availability",s.catalog.text("Poracode only"),t,false) }
+                if skill.linked { sk_badge(mut v,"linked",s.catalog.text("Linked"),t,false) }
+                if !skill.linked && skill.import_state == "already-imported" { sk_badge(mut v,"imported",s.catalog.text("Already imported"),t,true) }
+                else if skill.import_state == "conflict" { sk_badge(mut v,"conflict",s.catalog.text("Import conflict"),t,true) }
+                if !skill.mutable && !enabled { sk_badge(mut v,"disabled",s.catalog.text("Disabled"),t,false) }
+            }
+            skill_summary_line(mut v,"description",description,body_size,body_pitch,ui.FACE_REGULAR,t.muted)
+            let path_ink = control_tint(t.surface, t.muted, 0.7)
+            skill_summary_line(mut v,"path",skill.absolute_path,10.0,15.0,ui.FACE_MONO,path_ink)
+        }
+        if skill.mutable {
+            let switch_label=state.profile_render(s.catalog,if enabled {"Disable {0}"} else {"Enable {0}"},[("0",skill.name.clone())])
+            let switch_off = pending || (!skill.valid && !enabled)
+            app_switch(s, mut v,"toggle",switch_label,enabled,t,poraui.Choice { compact:true, disabled:switch_off },
+                .SkillPage(.Toggle { id:skill.id.clone() }))
+            app_button(s,mut v,"delete",state.profile_render(s.catalog,"Delete {0}",[("0",skill.name.clone())]),t,poraui.Button {
+                variant:.Tertiary, size:if small {.Md} else {.Sm}, icon:.Some(.Trash2), icon_only:true, disabled:pending, color:.Danger
+            }, .SkillPage(.DeleteAsk { id:skill.id.clone() }))
+        } else {
+            let plugin_name = if !skill.plugin_id.is_empty() {
+                let localized = state.skill_plugin_name(skill.plugin_id)
+                if localized.is_empty() { skill.plugin_name.clone() } else { s.catalog.text(localized).to_owned() }
+            } else { skill.plugin_name.clone() }
+            let managed = if plugin_name.is_empty() { s.catalog.text("Managed by provider").to_owned() }
+                else { s.catalog.text("Managed by {pluginName}").to_owned().replace("{pluginName}", plugin_name) }
+            poraui.text(mut v,"managed",managed,t,poraui.Text { size:body_size, line_height:body_pitch, muted:true })
+        }
+    }
+}
+
+pub fn skill_page_content(s:Model, mut v:ui.View<Msg>, width:f32) {
+    let t = page_theme(s)
+    let small = compact(s.surface, v.width())
+    let p = s.skill_page
+    // The compact shell already owns the page title; desktop Settings renders it above.
+    let desc_size:f32 = if small { 11.0 } else { 12.0 }
+    let desc_pitch:f32 = if small { 15.4 } else { 16.0 }
+    let heading_size:f32 = if small { 11.0 } else { 12.0 }
+    let heading_pitch:f32 = if small { 14.85 } else { 16.0 }
+    let lead_size:f32 = if small { 13.0 } else { 14.0 }
+    let lead_pitch:f32 = if small { 16.25 } else { 20.0 }
+    let note_size:f32 = if small { 11.0 } else { 12.0 }
+    let note_pitch:f32 = if small { 14.85 } else { 16.0 }
+    v.col("skills", ui.Box { gap:0.0, w:.Fill }) { mut v =>
+        if small { v.spacer("top", .Hug, .Fixed(6.0)) }
+        poraui.text(mut v,"description",s.catalog.text(if skill_project_view(s) {"Project skills are available only when agents run in this project. Each provider applies its own precedence rules when names overlap."} else {"Manage shared skills across global and project scopes."}),t,
+            poraui.Text { size:desc_size, line_height:desc_pitch, muted:true, width:.Fill })
+        v.spacer("lead", .Hug, .Fixed(if small {12.0} else {20.0}))
+        v.col("body", ui.Box { gap:20.0, w:.Fill }) { mut v =>
+        if skill_project_view(s) {po_scope_heading(s,mut v,t,"environment")}
+        sk_toolbar(s, mut v, t, small, width)
+        sk_search_row(s, mut v, t, small)
+        sk_info(s, mut v, t, small)
+        sk_suggestions(s, mut v, t, small)
+        sk_alerts(s, mut v, t)
+        if p.loading && p.scan.is_none() {
+            v.row("loading", ui.Box { align:.Center, justify:.Center, gap:8.0, w:.Fill, pad:ui.Insets.xy(0.0,40.0) }) { mut v =>
+                draw_icon(mut v,"icon",.RefreshCw,14.0,t.muted,"")
+                poraui.text(mut v,"text",s.catalog.text("Loading skills…"),t,poraui.Text { size:lead_size, line_height:lead_pitch, muted:true })
+            }
+        }
+        let groups = p.groups()
+        for gi in 0..groups.len() {
+            let group = groups[gi].clone()
+            v.col_at("section", gi, ui.Box { gap:8.0, w:.Fill }) { mut v =>
+                v.row("head", ui.Box { align:.Center, gap:8.0, pad:ui.Insets.xy(4.0,0.0), w:.Fill }) { mut v =>
+                    poraui.text(mut v,"title",s.catalog.text(group.title),t,poraui.Text { size:heading_size, line_height:heading_pitch, face:ui.FACE_SEMIBOLD })
+                    poraui.text(mut v,"count",sk_count(s,group.skills.len()),t,poraui.Text { size:note_size, line_height:note_pitch, muted:true })
+                    if !group.managed && !group.subtitle.is_empty() {
+                        skill_summary_line(mut v,"subtitle",group.subtitle,note_size,note_pitch,ui.FACE_REGULAR,t.muted,.Right)
+                    }
+                }
+                let surface = ui.Style {
+                    bg:.Some(poraui.ink(t.surface)), radius:8.0, clip_children:true
+                    border:.Some(poraui.ink(poraui.core.with_alpha(t.foreground,0.03))), border_w:1.0
+                }
+                v.col("rows", ui.Box { gap:0.0, style:v.style(surface), w:.Fill }) { mut v =>
+                    for ri in 0..group.skills.len() { sk_row(s, mut v, t, gi, ri, group.skills[ri].clone(), small) }
+                }
+            }
+        }
+        let scope_skills = p.scope_skills()
+        if !p.loading && scope_skills.is_empty() {
+            empty_state(s,mut v,"empty",EmptyState {icon:.Some(.Box),framed:true},width,
+                s.catalog.text("No skills found"),
+                s.catalog.text("Add a skill to .agents/skills or .poracode/skills, or import one from another provider."))
+        }
+        if !p.loading && !scope_skills.is_empty() && p.target_skills().is_empty() {
+            empty_state(s,mut v,"nomatch",EmptyState {framed:true,body:true},width,
+                s.catalog.text("No skills match your search and filter."))
+        }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Modals

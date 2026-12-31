@@ -1,0 +1,213 @@
+namespace state
+
+priv fn gr_pr_post_push_active(target: GitRefreshPostPushTarget, world: GitRefreshWorld) -> bool {
+    let slot = git_refresh_world_pr_slot(target.pr_key, world)
+    let .Current { pr } = slot else { return false }
+    if pr.data.state != "open" { return false }
+    if !world.projects.is_empty() {
+        let found = for project in world.projects { if project.id == target.project_id { break true } } else { false }
+        if !found { return false }
+    }
+    if target.pr_key == git_refresh_branch_pr_key(target.project_id) {
+        if world.statuses.get_view(target.project_id) is .Some(status) {
+            return status.branch == target.branch
+        }
+        return false
+    }
+    let active = git_refresh_active_worktree_paths(target.project_id, world)
+    if !active.contains(target.pr_key) { return false }
+    for thread in world.threads {
+        if thread.project == target.project_id && thread.worktree_path == target.pr_key &&
+            thread.worktree_branch == target.branch { return true }
+    }
+    false
+}
+
+priv fn gr_pr_post_push_start(mut g: GitRefresh, target: GitRefreshPostPushTarget, world: GitRefreshWorld, now_ms: u64) {
+    let slot = git_refresh_world_pr_slot(target.pr_key, world)
+    let .Current { pr } = slot else { return }
+    if pr.data.state != "open" { return }
+    let entry = GrPostPush { target: target.clone(), attempts: 0, has_latest: false, latest: .Missing, due: now_ms + GIT_REFRESH_POST_PUSH_POLL_MS }
+    let _ = g.post_push.insert(target.pr_key.clone(), move entry)
+}
+
+/// Begin a short post-push watch of an open PR so new pending checks are
+/// caught without waiting for the next poll cycle.
+pub fn git_refresh_start_post_push(mut g: GitRefresh, target: GitRefreshPostPushTarget, world: GitRefreshWorld, now_ms: u64) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    gr_pr_post_push_start(mut g, target, world, now_ms)
+    move out
+}
+
+priv fn gr_pr_post_push_fire(mut g: GitRefresh, key: str, world: GitRefreshWorld, mut out: GitRefreshOutput) {
+    let .Some(existing) = g.post_push.get_view(key) else { return }
+    let entry = existing.to_owned()
+    if !gr_pr_post_push_active(entry.target, world) {
+        let _ = g.post_push.remove(key)
+        return
+    }
+    let next = entry.clone()
+    next.attempts += 1
+    next.due = 0
+    let _ = g.post_push.insert(key.clone(), next.clone())
+    let _ = gr_issue(mut g, mut out
+        GitRefreshCall { kind: .PollPr, project: next.target.project_id.clone(), location: next.target.project_location, branch: next.target.branch.clone() }
+        "post_push", 0, key, 0)
+}
+
+priv fn gr_pr_post_push_on_reply(
+    mut g: GitRefresh
+    inflight: GrInflightCall
+    reply: GitRefreshReply
+    world: GitRefreshWorld
+    now_ms: u64
+    mut out: GitRefreshOutput
+) {
+    let key = inflight.purpose.clone()
+    let .Some(existing) = g.post_push.get_view(key) else { return }
+    let entry = existing.to_owned()
+    if !gr_pr_post_push_active(entry.target, world) {
+        let _ = g.post_push.remove(key)
+        return
+    }
+    let next = entry.clone()
+    if reply.ok {
+        next.has_latest = true
+        next.latest = gr_slot(reply.pr.clone())
+        if reply.pr is .Some(pr) {
+            if pr.data.state == "open" && pr.data.checks_status == "PENDING" {
+                let _ = gr_store_pr(mut out, next.target.pr_key, .Current { pr: pr.clone() }, world, true)
+                let _ = g.post_push.remove(key)
+                return
+            }
+        }
+    }
+    if next.attempts * GIT_REFRESH_POST_PUSH_POLL_MS >= GIT_REFRESH_POST_PUSH_WAIT_MS {
+        if next.has_latest {
+            let _ = gr_store_pr(mut out, next.target.pr_key, next.latest.clone(), world, true)
+        }
+        let _ = g.post_push.remove(key)
+        return
+    }
+    next.due = now_ms + GIT_REFRESH_POST_PUSH_POLL_MS
+    let _ = g.post_push.insert(key, move next)
+}
+
+// ---- forge activity coalescing ------------------------------------------------
+
+priv fn gr_pr_forge_key(input: GitRefreshForgeInput) -> str {
+    "${input.project_id}\x00${input.worktree_path}"
+}
+
+/// Coalesce a burst of host forge-activity frames for one checkout into one
+/// refresh plus at most one follow-up, and reset the bulk prefetch throttle.
+pub fn git_refresh_refresh_after_activity(mut g: GitRefresh, input: GitRefreshForgeInput, world: GitRefreshWorld, now_ms: u64) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    gr_pr_forge_entry(mut g, input, world, now_ms, mut out)
+    move out
+}
+
+priv fn gr_pr_forge_entry(mut g: GitRefresh, input: GitRefreshForgeInput, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    if git_refresh_is_home_id(input.project_id) { return }
+    if git_refresh_world_project(input.project_id, world) is .None { return }
+    let key = gr_pr_forge_key(input)
+    if g.forge_activity.get_view(key) is .Some(existing) {
+        let next = existing.to_owned()
+        next.latest = input.clone()
+        next.rerun = true
+        let _ = g.forge_activity.insert(key.clone(), move next)
+        return
+    }
+    let entry = GrForgeActivity { key: key.clone(), latest: input.clone(), rerun: false, pr_done: false, prefetch_done: false, pr_token: 0, started: false }
+    let _ = g.forge_activity.insert(key.clone(), move entry)
+    gr_pr_forge_start(mut g, key, world, now_ms, mut out)
+}
+
+priv fn gr_pr_forge_branch(input: GitRefreshForgeInput, world: GitRefreshWorld) -> str {
+    if !input.worktree_path.is_empty() {
+        for thread in world.threads {
+            if thread.project == input.project_id && thread.worktree_path == input.worktree_path {
+                if !thread.worktree_branch.is_empty() { return thread.worktree_branch.clone() }
+                break
+            }
+        }
+        if world.worktree_statuses.get_view(input.worktree_path) is .Some(status) {
+            if !status.branch.is_empty() { return status.branch.clone() }
+        }
+        return input.branch.clone()
+    }
+    if world.statuses.get_view(input.project_id) is .Some(status) {
+        if !status.branch.is_empty() { return status.branch.clone() }
+    }
+    input.branch.clone()
+}
+
+priv fn gr_pr_forge_start(mut g: GitRefresh, key: str, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let .Some(existing) = g.forge_activity.get_view(key) else { return }
+    let entry = existing.to_owned()
+    if entry.started { return }
+    let input = entry.latest.clone()
+    let .Some(project) = git_refresh_world_project(input.project_id, world) else {
+        let _ = g.forge_activity.remove(key)
+        return
+    }
+    let pr_key = git_refresh_pr_key(input.project_id, input.worktree_path)
+    let branch = gr_pr_forge_branch(input, world)
+    let next = entry.clone()
+    next.started = true
+    next.prefetch_done = false
+    if branch.is_empty() {
+        next.pr_done = true
+    } else {
+        next.pr_done = false
+        let params = GitRefreshSinglePr {
+            project_location: project.location.clone(), pr_key: pr_key.clone(), branch: branch.clone(), project_id: input.project_id.clone()
+            details_cache_key: "", pr_number: 0
+        }
+        let token = gr_pr_single_start(mut g, params, "forge", key, world, mut out)
+        next.pr_token = token
+        if input.action == "push" {
+            gr_pr_post_push_start(mut g, GitRefreshPostPushTarget {
+                project_id: input.project_id.clone(), project_location: project.location.clone(), pr_key, branch: branch.clone()
+            }, world, now_ms)
+        }
+    }
+    let _ = g.forge_activity.insert(key.clone(), next.clone())
+    let started = gr_pr_prefetch_start(mut g, project, true, world, now_ms, mut out)
+    let current = if g.forge_activity.get_view(key) is .Some(value) { value.to_owned() } else { next }
+    let settled = current
+    settled.prefetch_done = !started.waiting
+    let _ = g.forge_activity.insert(key.clone(), settled)
+    gr_pr_forge_advance(mut g, key, world, now_ms, mut out)
+}
+
+priv fn gr_pr_forge_pr_done(mut g: GitRefresh, key: str, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let .Some(existing) = g.forge_activity.get_view(key) else { return }
+    let next = existing.to_owned()
+    next.pr_done = true
+    let _ = g.forge_activity.insert(key.clone(), next)
+    gr_pr_forge_advance(mut g, key, world, now_ms, mut out)
+}
+
+priv fn gr_pr_forge_prefetch_done(mut g: GitRefresh, project_id: str, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let keys = g.forge_activity.keys()
+    for key in keys {
+        let .Some(entry) = g.forge_activity.get_view(key) else { continue }
+        let item = entry.to_owned()
+        if !item.started || item.latest.project_id != project_id || item.prefetch_done { continue }
+        let next = item.clone()
+        next.prefetch_done = true
+        let _ = g.forge_activity.insert(key.clone(), next)
+        gr_pr_forge_advance(mut g, key, world, now_ms, mut out)
+    }
+}
+
+priv fn gr_pr_forge_advance(mut g: GitRefresh, key: str, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let .Some(existing) = g.forge_activity.get_view(key) else { return }
+    let entry = existing.to_owned()
+    if !entry.started || !entry.pr_done || !entry.prefetch_done { return }
+    let _ = g.forge_activity.remove(key)
+    if entry.rerun {
+        gr_pr_forge_entry(mut g, entry.latest, world, now_ms, mut out)
+    }
+}

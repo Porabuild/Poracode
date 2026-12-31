@@ -1,0 +1,71 @@
+namespace live
+
+/// A host-confirmed write may require several steps, including cloning
+/// first and registering its returned path. Observe every actual receipt.
+priv fn settle_project(mut task:state.ProjectCreateState,mut c:state.Connection,mut ws:transport_native.Socket,
+    name:str,steps:u64) -> str needs {transport_native.Network,std.sys.Clock}
+    fails {Check,transport_native.Failure,std.Malformed,protocol.Rejection} {
+    for _i in 0..steps {
+        if !task.is_busy() {fail Check {step:"early project completion"}}
+        flush(mut c,mut ws)?
+        if !task.reconcile(mut c,c.clock()) || !task.error.is_empty() {fail Check {step:"project receipt"}}
+    }
+    if task.is_busy() || task.retry.is_some() {fail Check {step:"pending project"}}
+    let id=""
+    let refresh=false
+    let events=task.take_effects()
+    for event in events {
+        if event.kind==.OpenDraft {
+            if !id.is_empty() {fail Check {step:"duplicate open"}}
+            id=event.project_id.clone()
+        } else if event.kind==.RefreshCatalog {
+            refresh=true
+            let _=c.refresh_projects(c.cursor)?
+        }
+    }
+    if id.is_empty() || !refresh {fail Check {step:"missing project effects"}}
+    flush(mut c,mut ws)?
+    let .Some(project)=c.workspace.projects.find({row=>row.id==id}) else {fail Check {step:"absent from refreshed catalog"}}
+    if project.name!=name {fail Check {step:"registered name"}}
+    move id
+}
+
+priv fn projects(input:std.json.Cursor)
+    needs {transport_native.Network,std.sys.Clock,std.sys.Stdio}
+    fails {Check,std.sys.IoError,std.Malformed,std.json.Bad,protocol.InvalidLink,protocol.Rejection,transport_native.Failure} {
+    let c=open_connection(input)?
+    let ws=open_live(mut c)?
+    defer {transport_native.Socket.close(move ws)}
+    flush(mut c,mut ws)?
+    let .Some(host)=c.descriptor else {fail Check {step:"host descriptor"}}
+    let task=state.ProjectCreateState.new()
+    task.set_platform(host.platform)
+    let choice=protocol.project_create_choice_native()
+    let parent=input.field("projectRoot")?.as_str()?
+    let source=protocol.project_create_clone_source_url(input.field("origin")?.as_str()?)
+    if !task.commit_create(mut c,"scratch",choice,parent,"Fresh","") {fail Check {step:"new project admission"}}
+    let scratch=settle_project(mut task,mut c,mut ws,"Fresh",1)?
+    if !task.clone_project(mut c,choice,parent,"Checkout",source,"") {fail Check {step:"clone admission"}}
+    if task.clone_project(mut c,choice,parent,"Second",source,"") {fail Check {step:"duplicate clone"}}
+    let copied=settle_project(mut task,mut c,mut ws,"Checkout",2)?
+    let paths=std.json.decode<Vec<str>>(protocol.field_json(input,"members")?)?
+    if paths.len()!=2 || !task.project_from_folders(mut c,"",choice,"Services",paths,"") {
+        fail Check {step:"multi-folder admission"}
+    }
+    let grouped=settle_project(mut task,mut c,mut ws,"Services",1)?
+    if task.applied_count!=3 || scratch==copied || copied==grouped || grouped==scratch {fail Check {step:"project identities"}}
+    let payload="{\"projectId\":${std.json.encode(grouped)}}"
+    let read=c.call("listProjectRepositories",payload)?
+    flush(mut c,mut ws)?
+    let .Some(reply)=c.receipt(read) else {fail Check {step:"member listing"}}
+    let listing=std.json.Cursor.new(reply.data)
+    if !reply.ok() || listing.field("layout")?.as_str()?!="separate" {fail Check {step:"grouped layout"}}
+    let rows=listing.field("repositories")?
+    let recorded=Set.new<str>()
+    while rows.next_elem()? is .Some(row) {
+        let id=protocol.required(row,"id")?
+        if !recorded.insert(id.clone()) {fail Check {step:"duplicate member"}}
+    }
+    if recorded.len()!=2 {fail Check {step:"member count"}}
+    std.sys.Stdio.write_out("PASS created cloned and verified two distinct repositories in one project\n")?
+}

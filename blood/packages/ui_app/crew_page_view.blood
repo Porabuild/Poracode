@@ -1,0 +1,308 @@
+namespace ui_app
+
+priv fn crp_hairline(t: poraui.theme.Theme) -> poraui.core.RgbaColor {
+    poraui.core.mix_oklab(t.surface, t.foreground, 0.03)
+}
+
+priv fn crp_hairline_strong(t: poraui.theme.Theme) -> poraui.core.RgbaColor {
+    poraui.core.mix_oklab(t.surface, t.foreground, 0.09)
+}
+
+priv fn crp_row_hover(t: poraui.theme.Theme) -> poraui.core.RgbaColor {
+    poraui.core.mix_oklab(t.surface, t.foreground, 0.06)
+}
+
+priv fn crp_empty_state(s: Model, mut v: ui.View<Msg>, width: f32) {
+    empty_state(s,mut v,"empty",EmptyState {icon:.Some(.Users),framed:true},width,
+        s.catalog.text("No crews yet"),s.catalog.text("Create one from a template to use it in the model picker."))
+}
+
+priv fn crp_pt(x: f32, y: f32, k: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * k, y * k) }
+
+priv fn crp_pencil_off(mut v: ui.View<Msg>, key: str, side: f32, tint: poraui.core.RgbaColor) {
+    v.canvas_static(key, ui.Size { w: side, h: side }) { mut ctx =>
+        let k = side / 24.0
+        let pen = ui.canvas.StrokeStyle { width: 2.0 * k, ink: poraui.ink(tint), caps: ui.CAP_ROUND }
+        ctx.line(crp_pt(3.0, 3.0, k), crp_pt(21.0, 21.0, k), pen)
+        ctx.line(crp_pt(15.0, 5.0, k), crp_pt(19.0, 9.0, k), pen)
+        ctx.line(crp_pt(11.0, 13.0, k), crp_pt(3.0, 21.0, k), pen)
+        ctx.line(crp_pt(3.0, 21.0, k), crp_pt(3.0, 17.0, k), pen)
+        ctx.line(crp_pt(11.0, 13.0, k), crp_pt(15.0, 17.0, k), pen)
+    }
+}
+
+priv fn crp_tone_colors(t: poraui.theme.Theme, role_id: str, is_lead: bool) -> (poraui.core.RgbaColor, poraui.core.RgbaColor) {
+    if is_lead {
+        return (t.accent, poraui.core.with_alpha(t.accent, 0.13))
+    }
+    let tone = protocol.crew_policy_role_tone(role_id, false)
+    if tone == "builder" {
+        let color = poraui.core.rgba32(css_swatch(t).project_icon_teal)
+        return (color, poraui.core.with_alpha(color, 0.13))
+    }
+    if tone == "reviewer" {
+        let color = poraui.core.rgba32(css_swatch(t).project_icon_pink)
+        return (color, poraui.core.with_alpha(color, 0.13))
+    }
+    if tone == "scout" {
+        let color = poraui.core.rgba32(css_swatch(t).project_icon_amber)
+        return (color, poraui.core.with_alpha(color, 0.13))
+    }
+    (t.muted, t.overlay)
+}
+
+priv fn crp_role_pill(mut v: ui.View<Msg>, key: str, text: str, t: poraui.theme.Theme, role_id: str, is_lead: bool, wide: bool) {
+    let (fg, bg) = crp_tone_colors(t, role_id, is_lead)
+    let width: ui.Sizing = if wide { .Fixed(64.0) } else { .Hug }
+    let space: ui.Sizing = if wide { .Fill } else { .Hug }
+    v.row(key, ui.Box {
+        w: width, h: .Fixed(20.0), align: .Center, justify: .Center
+        pad: ui.Insets.xy(6.0, 0.0)
+        style: v.style(ui.Style { bg: .Some(poraui.ink(bg)), radius: 4.0 })
+    }) { mut v =>
+        let font = ui.Font { size_pt: 10.0, face: ui.FACE_MEDIUM, explicit_face: true }
+        v.text_box("text", text, space, .Fixed(20.0), v.style(ui.Style {
+            font, color: .Some(poraui.ink(fg)), text_trim: .Cap,
+            text_align: .Some(if wide { .Center } else { .Left })
+        }))
+    }
+}
+
+priv fn crp_row_icon_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, icon: poraui.theme.IconName,
+    danger: bool, disabled: bool, move msg: Msg) {
+    let t = page_theme(s)
+    let tint = if danger { t.danger } else { poraui.core.mix_oklab(t.surface, t.muted, 0.7) }
+    let hover = if danger { poraui.core.with_alpha(t.danger, 0.10) } else { crp_row_hover(t) }
+    let clear = ui.Color.clear()
+    let style = ui.Style {
+        color: .Some(clear), bg: .Some(clear)
+        hover_bg: .Some(if disabled { clear } else { poraui.ink(hover) })
+        pressed_bg: .Some(if disabled { clear } else { poraui.ink(hover) })
+        pad: ui.Insets.zero(), corners: .Circle, opacity: if disabled { 0.5 } else { 1.0 }
+    }
+    v.stack(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+        v.button_box("action", name, .Fill, .Fill, v.style(style), msg)
+        v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
+        v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, "icon", icon, 14.0, tint, "")
+        }
+    }
+}
+
+priv fn crp_close_button(s: Model, mut v: ui.View<Msg>, key: str, t: poraui.theme.Theme, disabled: bool, move msg: Msg) {
+    let clear = ui.Color.clear()
+    let bg = poraui.core.mix_oklab(t.surface, t.default, 0.5)
+    let hover = poraui.core.mix_oklab(t.surface, t.default, 0.7)
+    let style = ui.Style {
+        color: .Some(clear), bg: .Some(poraui.ink(bg)), hover_bg: .Some(if disabled { poraui.ink(bg) } else { poraui.ink(hover) })
+        pressed_bg: .Some(if disabled { poraui.ink(bg) } else { poraui.ink(hover) }), pad: ui.Insets.zero(), corners: .Circle
+        opacity: if disabled { 0.5 } else { 1.0 }
+    }
+    let label = s.catalog.text("Close")
+    v.stack(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, v.style(style), msg)
+        v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
+        v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, "icon", .X, 16.0, t.muted, "")
+        }
+    }
+}
+
+priv fn crp_selection_copy(value: protocol.CrewPolicySelection) -> protocol.CrewPolicySelection {
+    value.clone()
+}
+
+priv fn crp_member_summary(s: Model, mut v: ui.View<Msg>, crew: protocol.CrewPolicySaved, index: u64) {
+    let t = page_theme(s)
+    let lead = crew.lead
+    let entries = crew.roles.len() + 1
+    for j in 0..entries {
+        let is_lead = j == 0
+        let selection = if is_lead { crp_selection_copy(lead) } else { crp_selection_copy(crew.roles[j - 1].selection) }
+        let role_label = if is_lead { s.catalog.text("Lead").to_owned() } else { crew.roles[j - 1].label.clone() }
+        let role_id = if is_lead { "" } else { crew.roles[j - 1].id.clone() }
+        let no_edits = if is_lead { false } else { crew.roles[j - 1].no_edits }
+        let parallel: Option<u64> = if is_lead { .None } else { crew.roles[j - 1].parallel }
+        let model_label = state.crew_policy_model_label(s.connection.providers, selection)
+        let effort = if selection.effort is .Some(value) && !value.is_empty() {
+            state.crew_policy_effort_label(value, s.catalog)
+        } else { "" }
+        let fast = selection.fast is .Some(true)
+        v.row_at("member", j, ui.Box { h: .Fixed(20.0), gap: 6.0, align: .Center, w: .Hug }) { mut v =>
+            agent_mark(s, mut v, "icon", selection.agent_kind.clone(), 14.0, t.muted)
+            poraui.text(mut v, "model", model_label, t, poraui.Text { size: 12.0, line_height: 16.0 })
+            if !effort.is_empty() {
+                poraui.text(mut v, "effort", effort, t, poraui.Text { size: 12.0, line_height: 16.0, muted: true })
+            }
+            if fast { draw_icon(mut v, "fast", .Zap, 12.0, t.muted, "") }
+            if no_edits { crp_pencil_off(mut v, "no-edits", 12.0, t.muted) }
+            let pill_text = if is_lead {
+                role_label.clone()
+            } else if parallel is .Some(count) && count > 1 {
+                "${role_label} ×$count"
+            } else { role_label.clone() }
+            crp_role_pill(mut v, "pill", pill_text, t, role_id.clone(), is_lead, false)
+        }
+    }
+}
+
+priv fn crp_crew_row(s: Model, mut v: ui.View<Msg>, crew: protocol.CrewPolicySaved, index: u64, row_width: f32, can_add: bool, t: poraui.theme.Theme) {
+    let pad_y = 10.0
+    v.row_at("crew", index, ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, pad_y) }) { mut v =>
+        let name = crew.name.clone()
+        let id = crew.id.clone()
+        let clear = ui.Color.clear()
+        let hit = ui.Style {
+            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear)
+            pad: ui.Insets.zero(), radius: 4.0
+        }
+        v.stack("open", ui.Box { w: .Fill, h: .Fixed(46.0) }) { mut v =>
+            v.button_box("action", name.clone(), .Fill, .Fill, v.style(hit), .CrewPage(.Edit { id: id.clone() }))
+            v.col("body", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                v.decorative()
+                let face = ui.Font { size_pt: 14.0, face: ui.FACE_MEDIUM, explicit_face: true }
+                let policy_text = if crew.policy == "crew-only" { s.catalog.text("Crew only") } else { s.catalog.text("Crew first") }
+                let policy_face = ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true }
+                let policy_w = 12.0 + 4.0 + v.measure_text(policy_text, policy_face)
+                let natural_w = v.measure_text(crew.name, face)
+                let max_name = std.f32.max(40.0, row_width - policy_w - 8.0)
+                let name_w = std.f32.min(natural_w + 1.0, max_name)
+                v.row("name-line", ui.Box { h: .Fixed(20.0), gap: 8.0, align: .Center, w: .Fill }) { mut v =>
+                    v.text_box("name", crew.name.clone(), .Fixed(name_w), .Fixed(20.0), v.style(ui.Style {
+                        font: face, color: .Some(poraui.ink(t.foreground)), text_trim: .Cap
+                    }))
+                    v.row("policy", ui.Box { h: .Fixed(16.0), gap: 4.0, align: .Center, w: .Hug }) { mut v =>
+                        draw_icon(mut v, "lock", if crew.policy == "crew-only" { .Lock } else { .LockOpen }, 12.0, t.muted, "")
+                        poraui.text(mut v, "label", policy_text, t, poraui.Text { size: 12.0, line_height: 16.0, muted: true })
+                    }
+                }
+                v.spacer("name-gap", .Hug, .Fixed(6.0))
+                v.row("members", ui.Box { h: .Fixed(20.0), gap: 12.0, align: .Center, w: .Fill }) { mut v =>
+                    crp_member_summary(s, mut v, crew.clone(), index)
+                }
+            }
+        }
+        let edit_label = s.catalog.text("Edit {0}").to_owned().replace("{0}", crew.name.clone())
+        crp_row_icon_button(s, mut v, "edit", edit_label, .Pencil, false, false, .CrewPage(.Edit { id: crew.id.clone() }))
+        let duplicate_label = s.catalog.text("Duplicate {0}").to_owned().replace("{0}", crew.name.clone())
+        crp_row_icon_button(s, mut v, "duplicate", duplicate_label, .Copy, false, !can_add, .CrewPage(.Duplicate { id: crew.id.clone() }))
+        let delete_label = s.catalog.text("Delete {0}").to_owned().replace("{0}", crew.name.clone())
+        crp_row_icon_button(s, mut v, "delete", delete_label, .Trash2, true, false, .CrewPage(.DeleteAsk { id: crew.id.clone() }))
+    }
+}
+
+priv fn crp_crew_list(s: Model, mut v: ui.View<Msg>, inner_width: f32, t: poraui.theme.Theme, small: bool) {
+    let crews = s.crew_page.state.crews
+    v.col("crews.list", ui.Box { w: .Fill }) { mut v =>
+        if crews.is_empty() {
+            crp_empty_state(s, mut v, inner_width)
+            return
+        }
+        let card = ui.Style {
+            bg: .Some(poraui.ink(t.surface)), radius: 8.0, border_w: 1.0,
+            border: .Some(poraui.ink(crp_hairline(t))), clip_children: true
+        }
+        v.col("card", ui.Box { w: .Fill, style: v.style(card) }) { mut v =>
+            let can_add = s.crew_page.state.add_allowed
+            let row_width = std.f32.max(80.0, inner_width - 24.0 - 3.0 * 24.0 - 3.0 * 12.0)
+            let _ = small
+            for i in 0..crews.len() {
+                crp_crew_row(s, mut v, crews[i].clone(), i, row_width, can_add, t)
+            }
+        }
+    }
+}
+
+priv fn crp_new_crew_button(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let label = s.catalog.text("New crew")
+    let face = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    let width = std.f32.ceil(v.measure_text(label, face)) + 68.0
+    let disabled = !s.crew_page.state.add_allowed
+    let p = s.appearance_ui.css.view().paint
+    let m = s.appearance_ui.css.view().metrics
+    let base_fill = css_over(t.background, poraui.core.rgba32(p.button_bg))
+    let alpha = t.disabled_opacity.to_f64()
+    let button = poraui.theme.Theme {
+        default_hover: .Some(css_over(t.background, poraui.core.rgba32(p.button_bg_hover)))
+        default: if disabled { control_tint(t.background, base_fill, alpha) } else { base_fill }
+        surface_secondary: css_over(t.background, poraui.core.rgba32(p.button_bg_pressed))
+        muted: if disabled { control_tint(t.background, t.foreground, alpha) } else { t.muted }
+        disabled_opacity: if disabled { 1.0 } else { t.disabled_opacity }
+        ..t
+    }
+    let height = small_action_size(s.surface, v.width())
+    action(mut v, "new-crew", label, label, button, ActionStyle {
+        icon: .Some(.Plus), trailing: .Some(.ChevronDown), trailing_size: 14.0, glyph: 16.0
+        width, height, gap: 7.0, inset: 12.0, radius: m.button_radius
+        active: true, disabled, expanded: s.crew_page.state.new_menu_open
+    }, .CrewPage(.NewMenuToggle))
+}
+
+pub fn crew_page_content(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let small = compact(s.surface, v.width())
+    let t = if small { phone_theme(s) } else { page_theme(s) }
+    let inner_width = std.f32.min(width, 920.0)
+    v.col("crew-page", ui.Box { w: .Fill, align: .Center }) { mut v =>
+        v.col("inner", ui.Box { w: .Fixed(inner_width), gap: 0.0 }) { mut v =>
+            let justify: ui.Justify = if small { .End } else { .Start }
+            let header_h: f32 = if small { 44.0 } else if inner_width < 768.0 { 36.0 } else { 32.0 }
+            v.row("header", ui.Box { h: .Fixed(header_h), w: .Fill, align: .Center, justify, gap: 16.0 }) { mut v =>
+                if !small {
+                    poraui.text(mut v, "title", s.catalog.text("Crews"), t,
+                        poraui.Text { size: 18.0, face: ui.FACE_SEMIBOLD, line_height: 28.0, width: .Fill })
+                }
+                crp_new_crew_button(s, mut v, t)
+            }
+            v.spacer("header-gap", .Hug, .Fixed(if small { 5.3333 } else { 6.0 }))
+            if small {
+                poraui.text(mut v, "description", s.catalog.text("Reusable teams of a lead model and helper roles."), t,
+                    poraui.Text { size: 11.0, line_height: 15.4, muted: true, width: .Fill })
+                v.spacer("description-gap", .Hug, .Fixed(12.0))
+            } else {
+                poraui.text(mut v, "description", s.catalog.text("Reusable teams of a lead model and helper roles."), t,
+                    poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                v.spacer("description-gap", .Hug, .Fixed(20.0))
+            }
+            if s.crew_page.state.notice_failed {
+                poraui.field_error(mut v, "notice", s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."), t)
+                v.spacer("notice-gap", .Hug, .Fixed(8.0))
+            }
+            crp_crew_list(s, mut v, inner_width, t, small)
+        }
+    }
+}
+
+pub fn crew_page_modals(s: Model, mut v: ui.View<Msg>) {
+    if s.crew_page.state.new_menu_open { crew_template_menu(s, mut v) }
+    if !s.crew_page.state.delete_id.is_empty() { crp_delete_dialog(s, mut v) }
+    if s.crew_page.state.editor is .Some(_) { crp_editor_modal(s, mut v) }
+    if !s.crew_page.state.picker.is_empty() { crp_picker_modal(s, mut v) }
+    if !s.crew_page.state.template_role_id.is_empty() { crp_role_template_modal(s, mut v) }
+    if s.crew_page.routing.open_modal { crew_page_routing_modal(s, mut v) }
+}
+
+priv fn crp_delete_dialog(s: Model, mut v: ui.View<Msg>) {
+    let t = page_theme(s)
+    let id = s.crew_page.state.delete_id.clone()
+    let mut_name = ""
+    for crew in s.crew_page.state.crews {
+        if crew.id == id { mut_name = crew.name.clone() }
+    }
+    let title = if mut_name.is_empty() {
+        s.catalog.text("Delete crew?").to_owned()
+    } else {
+        s.catalog.text("Delete {0}?").to_owned().replace("{0}", mut_name)
+    }
+    modal(s, mut v, "crew-page-delete", title, t,
+        poraui.Panel { width: 448.0, padding: 24.0, gap: 14.0, header_icon: .Some(.TriangleAlert), close_button: false, dismiss_outside: false },
+        .CrewPage(.DeleteCancel)) { mut v =>
+        poraui.text(mut v, "detail", s.catalog.text("This cannot be undone."), t,
+            poraui.Text { size: 13.0, line_height: 20.0, muted: true, width: .Fill })
+        v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+            dialog_button(s, mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost }, .CrewPage(.DeleteCancel))
+            dialog_button(s, mut v, "confirm", s.catalog.text("Delete"), t, poraui.Button { variant: .Danger }, .CrewPage(.DeleteConfirm))
+        }
+    }
+}

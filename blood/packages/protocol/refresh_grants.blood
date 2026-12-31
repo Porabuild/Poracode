@@ -1,0 +1,59 @@
+/// Refresh-grant custody identity and failure classification. This module owns
+/// no storage or transport: platform adapters encrypt and persist the opaque
+/// grant under the vault key selected here, and only a definitive token
+/// endpoint refusal may retire a grant.
+namespace protocol
+
+@derive(Copy, Eq)
+pub enum RefreshSubjectKind { Connection, RemoteEnvironment, ManagedEnvironment }
+
+/// One typed custody identity. `kind` is part of the cache and vault key so
+/// identical identifier values never share a grant authority.
+pub struct RefreshSubject {
+    pub kind: RefreshSubjectKind = .Connection
+    pub owner: str = ""
+    pub environment: str = ""
+}
+
+pub fn connection_refresh_subject(connection_id: str) -> RefreshSubject {
+    RefreshSubject { kind: .Connection, owner: connection_id.clone() }
+}
+
+pub fn remote_environment_refresh_subject(parent_connection_id: str, environment_id: str) -> RefreshSubject {
+    RefreshSubject {
+        kind: .RemoteEnvironment
+        owner: parent_connection_id.clone()
+        environment: environment_id.clone()
+    }
+}
+
+pub fn managed_environment_refresh_subject(host_desktop_id: str, environment_id: str) -> RefreshSubject {
+    RefreshSubject {
+        kind: .ManagedEnvironment
+        owner: host_desktop_id.clone()
+        environment: environment_id.clone()
+    }
+}
+
+/// Direct connection ids keep the historical `refresh.<id>` slot bytes. Both
+/// environment roots live outside `refresh.` so a direct id can never address
+/// them and an older reader's `refresh.` sweep cannot purge them.
+pub fn refresh_subject_vault_key(subject: RefreshSubject) -> str {
+    match subject.kind {
+        .Connection => "refresh.${subject.owner}"
+        .RemoteEnvironment => "environmentRefresh.${subject.owner}.${subject.environment}"
+        .ManagedEnvironment => "managedEnvironment.${subject.owner}.${subject.environment}"
+    }
+}
+
+/// The direct-connection alias that shared the retired remote-environment slot.
+pub fn legacy_remote_environment_direct_alias(subject: RefreshSubject) -> str {
+    if subject.kind != .RemoteEnvironment { return "" }
+    "environment.${subject.owner}.${subject.environment}"
+}
+
+/// Retired pre-correction root, read only for an unambiguous migration.
+pub fn legacy_remote_environment_vault_key(subject: RefreshSubject) -> str {
+    if subject.kind != .RemoteEnvironment { return "" }
+    "refresh.environment.${subject.owner}.${subject.environment}"
+}

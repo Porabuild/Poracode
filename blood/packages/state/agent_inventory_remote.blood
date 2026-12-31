@@ -1,0 +1,277 @@
+/// Connection-bound agent inventory reads for a paired host. Uses the shared
+/// receipt lifecycle (`request_json` / `receipt` / `release_read`), session
+/// scopes and epoch authority so late replies cannot overwrite a newer host.
+namespace state
+
+/// Per-connection agent inventory row with one in-flight read receipt.
+pub struct AgentInventoryRemoteState {
+    pub host_id: str = ""
+    pub endpoint: str = ""
+    pub nonce: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub pending: bool = false
+    pub token: u64 = 0
+    pub request_seq: u64 = 0
+    priv started_seq: u64 = 0
+    priv before: Option<AgentInventoryState> = .None
+    pub has_statuses: bool = false
+    pub windows: Vec<protocol.AgentInventoryStatus> = []
+    pub wsl: Vec<protocol.AgentInventoryStatus> = []
+    pub detecting: bool = false
+    pub loaded: bool = false
+    pub failed: bool = false
+    pub error: str = ""
+    pub updated_at: str = ""
+    pub revision: u64 = 0
+}
+
+pub fn AgentInventoryRemoteState.new() -> AgentInventoryRemoteState { AgentInventoryRemoteState {} }
+
+priv struct AirReply {
+    detecting: bool = false
+    windows: Vec<protocol.AgentInventoryStatus> = []
+    wsl: Vec<protocol.AgentInventoryStatus> = []
+    updated_at: str = ""
+}
+
+priv fn air_authority_matches(r: AgentInventoryRemoteState, s: Connection) -> bool {
+    !r.host_id.is_empty() && !r.endpoint.is_empty() && !r.nonce.is_empty() &&
+        r.host_id == s.host_id && r.endpoint == s.endpoint && r.nonce == s.nonce && r.epoch == s.epoch
+}
+
+priv fn air_opt_field(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    row.opt_field(key) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn air_child_text(child: std.json.Cursor) -> str {
+    let raw = child.raw() catch { std.json.Bad { .. } => return "" }
+    std.text.from_utf8_slice(raw) ?? ""
+}
+
+priv fn air_parse_list(raw: str, wsl: bool) -> Option<Vec<protocol.AgentInventoryStatus>> {
+    let row = std.json.Cursor.new(raw)
+    let kind = row.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Array) { return .None }
+    let list = row
+    let out: Vec<protocol.AgentInventoryStatus> = []
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => return .None }
+        let .Some(item) = next else { break }
+        let item_kind = item.kind() catch { std.json.Bad { .. } => return .None }
+        if !(item_kind is .Object) { return .None }
+        let parsed = protocol.agent_inventory_status_parse(air_child_text(item))
+        let .Some(status) = parsed else { return .None }
+        if wsl {
+            if status.env_kind is .Some(env) && env != "wsl" { return .None }
+            if status.env_kind is .None {
+                out.push(protocol.agent_inventory_status_with_env(status, "wsl"))
+            } else {
+                out.push(move status)
+            }
+        } else {
+            if status.env_kind is .Some(env) && env == "wsl" { return .None }
+            out.push(move status)
+        }
+    }
+    .Some(move out)
+}
+
+priv fn air_parse_reply(data: str) -> Option<AirReply> {
+    let trimmed = protocol.trim_js(data)
+    if trimmed.is_empty() { return .None }
+    let row = std.json.Cursor.new(trimmed)
+    let kind = row.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    let .Some(windows_cursor) = air_opt_field(row, "windows") else { return .None }
+    let .Some(wsl_cursor) = air_opt_field(row, "wsl") else { return .None }
+    let windows_kind = windows_cursor.kind() catch { std.json.Bad { .. } => return .None }
+    let wsl_kind = wsl_cursor.kind() catch { std.json.Bad { .. } => return .None }
+    if !(windows_kind is .Array) || !(wsl_kind is .Array) { return .None }
+    let windows = air_parse_list(air_child_text(windows_cursor), false)
+    let .Some(window_list) = windows else { return .None }
+    let wsl_rows = air_parse_list(air_child_text(wsl_cursor), true)
+    let .Some(wsl_list) = wsl_rows else { return .None }
+    let .Some(updated) = air_opt_field(row, "updatedAt") else { return .None }
+    let updated_at = updated.as_str() catch {std.json.Bad {..}=>return .None}
+    if updated_at.is_empty() {return .None}
+    let detecting = row.bool_or("detecting",false) catch {std.json.Bad {..}=>return .None}
+    .Some(AirReply { windows: move window_list, wsl: move wsl_list, updated_at, detecting })
+}
+
+priv fn inventory_snapshot(s:Connection) -> AgentInventoryState {
+    let source=agent_inventory_connection_pools(s)
+    AgentInventoryState {
+        agent_statuses:move source.windows,wsl_agent_statuses:move source.wsl,
+        native_revision:s.windows_agents_seq,wsl_revision:s.wsl_agents_seq,
+        windows_loaded:s.native_loaded,wsl_loaded:s.wsl_loaded
+    }
+}
+
+priv fn release_inventory_request(mut r:AgentInventoryRemoteState,mut s:Connection) -> bool {
+    let owner=CatalogAuthority {host:r.host_id.clone(),client:r.nonce.clone(),epoch:r.epoch,endpoint:r.endpoint.clone()}
+    let held=r.pending && r.token!=0 && s.issued_to(r.token,owner)
+    if held {s.release_read(r.token)}
+    r.before=.None
+    r.started_seq=0
+    r.pending=false
+    r.token=0
+    held
+}
+
+/// Issue a fresh agent status read on this connection. A pending read is
+/// released first; an authority change clears the previous host's row without
+/// releasing a token that belongs to a new connection generation.
+pub fn agent_inventory_remote_refresh(mut r: AgentInventoryRemoteState,
+    mut s: Connection) -> bool {
+    if r.pending {let _=release_inventory_request(mut r,mut s)}
+    if !air_authority_matches(r, s) {
+        r.host_id = s.host_id.clone()
+        r.endpoint = s.endpoint.clone()
+        r.nonce = s.nonce.clone()
+        r.epoch = s.epoch
+        r.generation += 1
+        r.pending = false
+        r.token = 0
+        r.detecting = false
+        r.has_statuses = false
+        r.loaded = false
+        r.failed = false
+        r.error = ""
+        r.updated_at = ""
+        r.windows.clear()
+        r.wsl.clear()
+    }
+    if s.phase != .Live {
+        if r.loaded {agent_inventory_remote_dispose(mut r,mut s)}
+        r.failed = true
+        r.error = "offline"
+        r.detecting = false
+        return false
+    }
+    if !s.permits("agent-statuses") || s.host_id.is_empty() || s.nonce.is_empty() || s.endpoint.is_empty() {
+        if r.loaded {agent_inventory_remote_dispose(mut r,mut s)}
+        r.failed = true
+        r.error = "scopes"
+        r.detecting = false
+        return false
+    }
+    let issued: Option<u64> = try s.request_json("agent-statuses", Command {})
+    let .Some(token) = issued else {
+        r.failed = true
+        r.error = "request_failed"
+        r.detecting = false
+        return false
+    }
+    r.pending = true
+    r.started_seq=s.agent_seq
+    r.before=.Some(inventory_snapshot(s))
+    r.token = token
+    r.request_seq += 1
+    r.detecting = true
+    r.failed = false
+    r.error = ""
+    true
+}
+
+/// Consume the completed receipt when authority and token still match. A
+/// failed or malformed reply records the failure without altering pools.
+pub fn agent_inventory_remote_poll(mut r: AgentInventoryRemoteState, mut s: Connection) -> bool {
+    if (r.pending || r.has_statuses) && (!air_authority_matches(r,s) ||
+        s.phase!=.Live || !s.permits("agent-statuses")) {
+        agent_inventory_remote_dispose(mut r,mut s)
+        return false
+    }
+    if !r.pending || r.token == 0 { return false }
+    let reply_option = s.receipt(r.token)
+    let .Some(reply) = reply_option else {
+        if !(s.jobs.any {job=>job.token==r.token}) {let _=agent_inventory_remote_cancel(mut r,mut s)}
+        return false
+    }
+    let baseline=std.mem.replace(mut r.before,.None)
+    r.pending = false
+    r.token = 0
+    r.detecting = false
+    if !reply.ok() {
+        r.failed = true
+        r.error = if reply.error.is_empty() { "request_failed" } else { reply.error.clone() }
+        return false
+    }
+    let parsed = air_parse_reply(reply.data)
+    let .Some(payload) = parsed else {
+        r.failed = true
+        r.error = "invalid-response"
+        return false
+    }
+    r.detecting=payload.detecting
+    if s.agent_seq>r.started_seq && baseline is .Some(previous) {
+        // A streamed update wins for its own row. A full-pool event
+        // supersedes that whole pool, independently of the other OS.
+        let current=inventory_snapshot(s)
+        let next=AgentInventoryStatusesResponse {windows:payload.windows,wsl:payload.wsl}
+        let _=agent_inventory_apply_partial_statuses(mut current,next,previous)
+        if current.native_revision!=previous.native_revision {r.detecting=false}
+        r.windows=move current.agent_statuses
+        r.wsl=move current.wsl_agent_statuses
+    } else {
+        r.windows = payload.windows
+        r.wsl = payload.wsl
+    }
+    r.has_statuses = true
+    r.loaded = true
+    r.failed = false
+    r.error = ""
+    r.updated_at = payload.updated_at
+    r.revision += 1
+    true
+}
+
+/// Cancel the pending consumer and release its receipt on the same authority.
+pub fn agent_inventory_remote_cancel(mut r: AgentInventoryRemoteState, mut s: Connection) -> bool {
+    let released=release_inventory_request(mut r,mut s)
+    r.detecting = false
+    r.generation += 1
+    r.request_seq += 1
+    released
+}
+
+/// Release any pending read on the same authority and clear the row.
+pub fn agent_inventory_remote_dispose(mut r: AgentInventoryRemoteState, mut s: Connection) {
+    let _=release_inventory_request(mut r,mut s)
+    let generation = r.generation + 1
+    r.host_id = ""
+    r.endpoint = ""
+    r.nonce = ""
+    r.epoch = 0
+    r.generation = generation
+    r.pending = false
+    r.token = 0
+    r.request_seq += 1
+    r.has_statuses = false
+    r.windows.clear()
+    r.wsl.clear()
+    r.detecting = false
+    r.loaded = false
+    r.failed = false
+    r.error = ""
+    r.updated_at = ""
+}
+
+pub fn agent_inventory_remote_pools(r: AgentInventoryRemoteState) -> AgentInventoryHostPools {
+    if !r.has_statuses { return AgentInventoryHostPools {} }
+    AgentInventoryHostPools { windows: r.windows.clone(), wsl: r.wsl.clone() }
+}
+
+/// Project the remote row into the paired host runtime shape used by selectors.
+pub fn agent_inventory_remote_host_runtime(r: AgentInventoryRemoteState,
+    connection_status: str) -> AgentInventoryHostRuntime {
+    AgentInventoryHostRuntime {
+        status: connection_status.clone(),
+        has_statuses: r.has_statuses,
+        windows: r.windows.clone(),
+        wsl: r.wsl.clone(),
+        detecting: r.detecting,
+        updated_at: r.updated_at.clone(),
+        revision: r.revision
+    }
+}

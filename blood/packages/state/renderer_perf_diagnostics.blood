@@ -1,0 +1,315 @@
+/// Portable bounded ring buffer and renderer performance diagnostics session
+/// (`src/renderer/diagnostics/perfRingBuffer.ts`, `rendererPerfDiagnostics.ts`).
+namespace state
+
+pub const RENDERER_FRAME_BUDGET_MS: f64 = 1000.0 / 120.0
+pub const RENDERER_PERF_DIAG_FORMAT_VERSION: u64 = 1
+pub const RENDERER_PERF_MAX_PHASES: u64 = 8
+
+pub struct PerfIntRing {
+    pub capacity: u64 = 0
+    pub items: Vec<i64> = []
+    pub dropped_count: u64 = 0
+}
+
+pub fn PerfIntRing.new(capacity: u64) -> Option<PerfIntRing> {
+    if capacity == 0 { return .None }
+    .Some(PerfIntRing { capacity })
+}
+
+pub fn PerfIntRing.push(mut r: PerfIntRing, value: i64) {
+    if r.capacity == 0 { return }
+    if r.items.len() >= r.capacity {
+        if r.items.try_remove(0).is_some() { r.dropped_count += 1 }
+    }
+    r.items.push(value)
+}
+
+pub fn PerfIntRing.clear(mut r: PerfIntRing) { r.items.clear() }
+
+/// Requires `?poracodePerfDiag=1` query flag or stored `"1"` flag.
+pub fn is_renderer_perf_diagnostics_requested(query: str, stored_flag: str) -> bool {
+    query.contains("poracodePerfDiag=1") || stored_flag == "1"
+}
+
+pub struct PerfSpanRecord {
+    pub name: str = ""
+    pub start_ms: f64 = 0.0
+    pub duration_ms: f64 = 0.0
+    pub detail: str = ""
+}
+
+pub struct PerfSpanAggregate {
+    pub name: str = ""
+    pub count: u64 = 0
+    pub total_ms: f64 = 0.0
+    pub max_ms: f64 = 0.0
+}
+
+@derive(Copy, Eq)
+pub struct PerfSlowFrame {
+    pub at_ms: f64 = 0.0
+    pub delta_ms: f64 = 0.0
+}
+
+@derive(Copy, Eq)
+pub struct PerfEventSummary {
+    pub count: u64 = 0
+    pub max_input_delay_ms: f64 = 0.0
+    pub max_processing_ms: f64 = 0.0
+    pub max_interaction_duration_ms: f64 = 0.0
+}
+
+@derive(Copy, Eq)
+pub struct PerfLongTaskSummary {
+    pub count: u64 = 0
+    pub max_duration_ms: f64 = 0.0
+}
+
+pub struct PerfPhaseStats {
+    pub name: str = "session"
+    pub frames: u64 = 0
+    pub on_time_frames: u64 = 0
+    pub max_frame_delta_ms: f64 = 0.0
+    pub spans: Vec<PerfSpanAggregate> = []
+    pub event_timings: PerfEventSummary = PerfEventSummary {}
+    pub long_tasks: PerfLongTaskSummary = PerfLongTaskSummary {}
+}
+
+@derive(Copy, Eq)
+pub struct PerfObserverCounters {
+    pub status: PerfObserverSupport = .NotInstalled
+    pub requested_threshold_ms: Option<f64> = .None
+    pub duration_threshold_ms: Option<f64> = .None
+    pub sample_count: u64 = 0
+    pub skipped_entry_count: u64 = 0
+}
+
+pub struct RendererPerfDiagnostics {
+    pub format_version: u64 = RENDERER_PERF_DIAG_FORMAT_VERSION
+    pub time_origin_epoch_ms: u64 = 1700000000000
+    pub phase: str = "session"
+    pub span_capacity: u64 = 64
+    pub frame_capacity: u64 = 64
+    pub recent_spans: Vec<PerfSpanRecord> = []
+    pub dropped_spans: u64 = 0
+    pub recent_slow_frames: Vec<PerfSlowFrame> = []
+    pub recent_event_timings: Vec<AdaptedEventTiming> = []
+    pub recent_long_tasks: Vec<AdaptedLongTask> = []
+    pub recent_long_frames: Vec<AdaptedLongAnimationFrame> = []
+    pub dropped_long_frames: u64 = 0
+    pub phases: Vec<PerfPhaseStats> = []
+    pub event_observer: PerfObserverCounters = PerfObserverCounters {}
+    pub long_task_observer: PerfObserverCounters = PerfObserverCounters {}
+    pub frame_observer: PerfObserverCounters = PerfObserverCounters {}
+    pub event_threshold: EventTimingThreshold = EventTimingThreshold {}
+    pub last_frame_ms: Option<f64> = .None
+    pub frame_monitor_active: bool = false
+    pub scheduled_frames: u64 = 0
+    pub active_frame_handle: u64 = 0
+    pub owned_native_entries: u64 = 0
+    pub observed_native_marks: u64 = 0
+    pub observed_native_measures: u64 = 0
+    pub disposed: bool = false
+    pub handle_id: u64 = 0
+}
+
+pub fn RendererPerfDiagnostics.new(
+    span_capacity: u64 = 64, frame_capacity: u64 = 64, threshold_ms: Option<f64> = .None,
+) -> RendererPerfDiagnostics {
+    let d = RendererPerfDiagnostics {
+        span_capacity: if span_capacity == 0 { 64 } else { span_capacity }
+        frame_capacity: if frame_capacity == 0 { 64 } else { frame_capacity }
+        event_threshold: resolve_event_timing_duration_threshold_ms(threshold_ms)
+    }
+    d.phases.push(PerfPhaseStats { name: "session" })
+    d
+}
+
+priv fn RendererPerfDiagnostics.phase_index(mut d: RendererPerfDiagnostics, name: str) -> u64 {
+    for i in 0..d.phases.len() {
+        if d.phases[i].name == name { return i }
+    }
+    if d.phases.len() >= RENDERER_PERF_MAX_PHASES {
+        if d.phases.try_remove(0).is_none() { return 0 }
+    }
+    d.phases.push(PerfPhaseStats { name: name.clone() })
+    d.phases.len() - 1
+}
+
+pub fn RendererPerfDiagnostics.set_phase(mut d: RendererPerfDiagnostics, name: str) {
+    if d.disposed || name.is_empty() { return }
+    d.phase = name.clone()
+    let idx = d.phase_index(name)
+    if idx < d.phases.len() { d.phases[idx].name = d.phase.clone() }
+}
+
+pub fn RendererPerfDiagnostics.get_phase(d: RendererPerfDiagnostics, name: str) -> Option<PerfPhaseStats> {
+    for p in d.phases {
+        if p.name == name { return .Some(p.clone()) }
+    }
+    .None
+}
+
+pub fn RendererPerfDiagnostics.handle_frame(mut d: RendererPerfDiagnostics, now_ms: f64) {
+    if d.disposed { return }
+    if d.last_frame_ms is .Some(prev) {
+        let delta = now_ms - prev
+        let idx = d.phase_index(d.phase.clone())
+        d.phases[idx].frames += 1
+        if delta <= RENDERER_FRAME_BUDGET_MS + 1.0 {
+            d.phases[idx].on_time_frames += 1
+        } else {
+            d.recent_slow_frames.push(PerfSlowFrame { at_ms: now_ms, delta_ms: delta })
+        }
+        if delta > d.phases[idx].max_frame_delta_ms {
+            d.phases[idx].max_frame_delta_ms = delta
+        }
+    }
+    d.last_frame_ms = .Some(now_ms)
+}
+
+pub fn RendererPerfDiagnostics.record_span(
+    mut d: RendererPerfDiagnostics, name: str, start_ms: f64, duration_ms: f64, detail: str = "",
+) {
+    if d.disposed { return }
+    d.observed_native_marks += 1
+    d.observed_native_measures += 1
+    d.owned_native_entries = 0
+    if d.recent_spans.len() >= d.span_capacity {
+        if d.recent_spans.try_remove(0).is_some() { d.dropped_spans += 1 }
+    }
+    d.recent_spans.push(PerfSpanRecord {
+        name: name.clone(), start_ms, duration_ms, detail: detail.clone()
+    })
+    let idx = d.phase_index(d.phase.clone())
+    let found = for i in 0..d.phases[idx].spans.len() {
+        if d.phases[idx].spans[i].name == name {
+            d.phases[idx].spans[i].count += 1
+            d.phases[idx].spans[i].total_ms += duration_ms
+            if duration_ms > d.phases[idx].spans[i].max_ms {
+                d.phases[idx].spans[i].max_ms = duration_ms
+            }
+            break true
+        }
+    } else { false }
+    if !found {
+        d.phases[idx].spans.push(PerfSpanAggregate {
+            name: name.clone(), count: 1, total_ms: duration_ms, max_ms: duration_ms
+        })
+    }
+}
+
+pub fn RendererPerfDiagnostics.record_event_timings(
+    mut d: RendererPerfDiagnostics, entries: Vec<RawEventTiming>,
+) {
+    if d.disposed { return }
+    let idx = d.phase_index(d.phase.clone())
+    for raw in entries {
+        if adapt_event_timing_entry(raw) is .Some(ev) {
+            d.event_observer.sample_count += 1
+            d.phases[idx].event_timings.count += 1
+            if ev.input_delay_ms > d.phases[idx].event_timings.max_input_delay_ms {
+                d.phases[idx].event_timings.max_input_delay_ms = ev.input_delay_ms
+            }
+            if ev.processing_ms > d.phases[idx].event_timings.max_processing_ms {
+                d.phases[idx].event_timings.max_processing_ms = ev.processing_ms
+            }
+            if ev.interaction_duration_ms is .Some(id) && id > d.phases[idx].event_timings.max_interaction_duration_ms {
+                d.phases[idx].event_timings.max_interaction_duration_ms = id
+            }
+            d.recent_event_timings.push(ev)
+        } else {
+            d.event_observer.skipped_entry_count += 1
+        }
+    }
+}
+
+pub fn RendererPerfDiagnostics.record_long_tasks(
+    mut d: RendererPerfDiagnostics, entries: Vec<RawLongTask>,
+) {
+    if d.disposed { return }
+    let idx = d.phase_index(d.phase.clone())
+    for raw in entries {
+        if adapt_long_task_entry(raw) is .Some(lt) {
+            d.long_task_observer.sample_count += 1
+            d.phases[idx].long_tasks.count += 1
+            if lt.duration_ms > d.phases[idx].long_tasks.max_duration_ms {
+                d.phases[idx].long_tasks.max_duration_ms = lt.duration_ms
+            }
+            d.recent_long_tasks.push(lt)
+        } else {
+            d.long_task_observer.skipped_entry_count += 1
+        }
+    }
+}
+
+pub fn RendererPerfDiagnostics.record_long_frames(
+    mut d: RendererPerfDiagnostics, entries: Vec<RawLongAnimationFrame>,
+) {
+    if d.disposed { return }
+    for raw in entries {
+        if adapt_long_animation_frame_entry(raw) is .Some(lf) {
+            d.frame_observer.sample_count += 1
+            if d.recent_long_frames.len() >= d.frame_capacity {
+                if d.recent_long_frames.try_remove(0).is_some() { d.dropped_long_frames += 1 }
+            }
+            d.recent_long_frames.push(lf)
+        } else {
+            d.frame_observer.skipped_entry_count += 1
+        }
+    }
+}
+
+pub fn RendererPerfDiagnostics.start_frame_monitor(mut d: RendererPerfDiagnostics) {
+    if d.disposed || d.frame_monitor_active { return }
+    d.frame_monitor_active = true
+    d.scheduled_frames += 1
+    d.active_frame_handle = d.scheduled_frames
+}
+
+pub fn RendererPerfDiagnostics.tick_scheduled_frame(mut d: RendererPerfDiagnostics, now_ms: f64) {
+    if d.disposed || !d.frame_monitor_active { return }
+    d.handle_frame(now_ms)
+    d.scheduled_frames += 1
+    d.active_frame_handle = d.scheduled_frames
+}
+
+pub fn RendererPerfDiagnostics.stop_frame_monitor(mut d: RendererPerfDiagnostics) {
+    d.frame_monitor_active = false
+    d.active_frame_handle = 0
+}
+
+pub fn RendererPerfDiagnostics.dispose(mut d: RendererPerfDiagnostics) {
+    d.disposed = true
+    d.stop_frame_monitor()
+    d.owned_native_entries = 0
+}
+
+pub struct PerfProbeRegistry {
+    pub active_handle_id: u64 = 0
+    pub next_handle_id: u64 = 1
+    pub published: Option<RendererPerfDiagnostics> = .None
+}
+
+pub fn PerfProbeRegistry.start(
+    mut reg: PerfProbeRegistry, requested: bool, query: str, stored_flag: str,
+    threshold_ms: Option<f64> = .None,
+) -> Option<u64> {
+    if !requested && !is_renderer_perf_diagnostics_requested(query, stored_flag) { return .None }
+    if reg.active_handle_id != 0 { return .None }
+    let id = reg.next_handle_id
+    reg.next_handle_id += 1
+    let diag = RendererPerfDiagnostics.new(64, 64, threshold_ms)
+    diag.handle_id = id
+    reg.active_handle_id = id
+    reg.published = .Some(diag)
+    .Some(id)
+}
+
+/// Only the currently published controller handle may unpublish itself.
+pub fn PerfProbeRegistry.dispose_handle(mut reg: PerfProbeRegistry, handle_id: u64) {
+    if reg.active_handle_id != handle_id || handle_id == 0 { return }
+    reg.active_handle_id = 0
+    reg.published = .None
+}

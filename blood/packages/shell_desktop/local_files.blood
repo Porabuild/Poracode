@@ -1,0 +1,202 @@
+namespace shell_desktop
+
+/// Only descriptor-backed, regular files chosen by the local user are
+/// eligible for upload. A path replacement cannot retarget an open grant.
+priv linear struct FileLease {
+    id:u32
+    quick:bool
+    fd:std.os.Fd
+    snapshot:std.sys.Stat
+    cancelled:u64=0
+    dispatched:u64=0
+}
+
+priv linear struct LocalFiles {
+    leases:Vec<FileLease>
+    next:u32=0
+}
+
+priv fn file_store() -> std.sync.Mutex<LocalFiles> {
+    std.sync.Mutex.new<LocalFiles>(LocalFiles {leases:Vec.new_linear<FileLease>()})
+}
+
+priv fn drop_file(move entry:FileLease) needs {std.sys.Fs} {
+    let FileLease {fd,..}=move entry
+    std.sys.Fs.close_quiet(move fd)
+}
+
+priv fn close_files(move store:std.sync.Mutex<LocalFiles>) needs {std.sys.Fs} {
+    let LocalFiles {leases,..}=std.sync.Mutex.into_inner(move store)
+    leases.drain_with {move entry=>drop_file(move entry)}
+}
+
+priv fn release_file(store:std.sync.Mutex<LocalFiles>,id:u32,quick:bool) needs {std.sys.Fs} {
+    store.with {mut files=>
+        let i=0u64
+        while i<files.leases.len() {
+            if files.leases[i].quick==quick && (id==0 || files.leases[i].id==id) {
+                match files.leases.try_remove(i) {
+                    .Some(found)=>drop_file(move found)
+                    .None=>break
+                }
+            } else {i+=1}
+        }
+    }
+}
+
+priv fn ready_file(store:std.sync.Mutex<LocalFiles>,id:u32) -> bool {
+    store.with {mut files=>
+        for i in 0..files.leases.len() {if files.leases[i].id==id {return true}}
+        false
+    }
+}
+
+/// A queued native operation can outlive a tab switch. Retire only the
+/// already dispatched serials. A retry will have a later serial and may
+/// reuse the same file descriptor, but a stale worker may not read it.
+priv fn dispatch_upload(store:std.sync.Mutex<LocalFiles>,id:u32,serial:u64) {
+    store.with {mut files=>
+        for i in 0..files.leases.len() {
+            if files.leases[i].id==id {files.leases[i].dispatched=serial;return}
+        }
+    }
+}
+
+priv fn stop_upload(store:std.sync.Mutex<LocalFiles>,id:u32) {
+    store.with {mut files=>
+        for i in 0..files.leases.len() {
+            if files.leases[i].id==id {
+                files.leases[i].cancelled=files.leases[i].dispatched
+                return
+            }
+        }
+    }
+}
+
+priv fn file_allowed(store:std.sync.Mutex<LocalFiles>,id:u32,serial:u64) -> bool {
+    store.with {mut files=>
+        for i in 0..files.leases.len() {
+            if files.leases[i].id==id {
+                return serial>files.leases[i].cancelled && serial<=files.leases[i].dispatched
+            }
+        }
+        false
+    }
+}
+
+priv fn guessed_type(name:str) -> str {
+    let lower=std.text.ascii_lower_str(name)
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {return "image/jpeg"}
+    if lower.ends_with(".png") {return "image/png"}
+    if lower.ends_with(".webp") {return "image/webp"}
+    if lower.ends_with(".gif") {return "image/gif"}
+    if lower.ends_with(".bmp") {return "image/bmp"}
+    if lower.ends_with(".avif") {return "image/avif"}
+    if lower.ends_with(".pdf") {return "application/pdf"}
+    if lower.ends_with(".txt") {return "text/plain"}
+    if lower.ends_with(".json") {return "application/json"}
+    if lower.ends_with(".md") {return "text/markdown"}
+    "application/octet-stream"
+}
+
+priv fn admit_file(store:std.sync.Mutex<LocalFiles>,path:str,quick:bool) -> state.LocalFile
+    needs {std.sys.Fs} fails {Startup,std.sys.IoError} {
+    let name=std.path.file_name_in(std.path.host_flavor(),path)??""
+    if !protocol.safe_file_name(name) {fail .Profile}
+    let id=store.with {mut files=>
+        if files.next==std.u32.MAX || files.leases.len()>=1024 {return 0u32}
+        files.next+=1
+        files.next
+    }
+    if id==0 {fail .Profile}
+    let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    errdefer {std.sys.Fs.close_quiet(move fd)}
+    let info=std.sys.Fs.stat_fd(fd)?
+    if info.kind!=.File || info.len==0 || info.len>protocol.MAX_UPLOAD {fail .Profile}
+    let metadata=state.LocalFile {handle:id,name:name.clone(),size:info.len,mime:guessed_type(name)}
+    store.with {mut files=>files.leases.push_linear(FileLease {id,quick,fd:move fd,snapshot:info})}
+    move metadata
+}
+
+priv fn same_snapshot(a:std.sys.Stat,b:std.sys.Stat) -> bool {
+    a.kind==.File && b.kind==.File && a.dev==b.dev && a.inode==b.inode && a.inode_hi==b.inode_hi &&
+        a.len==b.len && a.modified.ns==b.modified.ns && a.changed.ns==b.changed.ns
+}
+
+priv fn read_file(store:std.sync.Mutex<LocalFiles>,part:protocol.UploadRange) -> Option<Vec<u8>> needs {std.sys.Fs} {
+    if part.transfer {return .None}
+    if part.offset>=part.total || part.count==0 || part.count>protocol.ATTACHMENT_LIMIT ||
+        part.count>part.total-part.offset {return .None}
+    store.with {mut files=>
+        for i in 0..files.leases.len() {
+            if files.leases[i].id!=part.handle {continue}
+            let frozen=files.leases[i].snapshot
+            if frozen.len!=part.total {return .None}
+            let .Ok(before)=try std.sys.Fs.stat_fd(files.leases[i].fd) else {return .None}
+            if !same_snapshot(frozen,before) {return .None}
+            let .Ok(bytes)=try std.sys.Fs.read_exact_at(files.leases[i].fd,part.offset,part.count) else {return .None}
+            let .Ok(after)=try std.sys.Fs.stat_fd(files.leases[i].fd) else {return .None}
+            if bytes.len()!=part.count || !same_snapshot(frozen,after) {return .None}
+            return .Some(move bytes)
+        }
+        .None
+    }
+}
+
+priv fn render_file(store:std.sync.Mutex<LocalFiles>,id:u32,size:u64) -> Option<image.Image> needs {std.sys.Fs} {
+    let part=protocol.UploadRange { handle:id,offset:0,count:size,total:size }
+    let .Some(bytes)=read_file(store,part) else {return .None}
+    let .Ok(pixels)=try image.decode(bytes.view_of(),image.Caps {max_pixels:16777216}) else {return .None}
+    let longest=std.num.max(pixels.w,pixels.h)
+    if longest<=1280 {return .Some(move pixels)}
+    let w=std.num.max(1u32,pixels.w*1280/longest)
+    let h=std.num.max(1u32,pixels.h*1280/longest)
+    let scaled:Option<image.Image> = try image.resize(pixels,w,h)
+    move scaled
+}
+
+priv fn pick_into(mut model:ui_app.Model,store:std.sync.Mutex<LocalFiles>,grant:u32,jobs:std.sync.Channel<DeviceJob>)
+    needs {Installation,std.sys.Fs} {
+    let paths=Vec.filled<u8>(1048576,0)
+    let n=Installation.choose(mut paths).to_u64()
+    if n==0 {return}
+    if n>paths.len() || paths[n-1]!=0 {model.composer.current.files.failed=true;return}
+    let start=0u64
+    for i in 0..n {
+        if paths[i]!=0 {continue}
+        let path=std.text.from_utf8_slice(paths[start..i])??""
+        start=i+1
+        let admitted:Option<state.LocalFile> = try admit_file(store,path,model.quick_drawing)
+        let .Some(metadata)=admitted else {model.composer.current.files.failed=true;continue}
+        let id=metadata.handle
+        let size=metadata.size
+        let preview=metadata.image()
+        if !model.attach(grant,move metadata) {release_file(store,id,model.quick_drawing)}
+        else if preview {let _=jobs.try_send(.Preview {id,size,quick:model.quick_drawing})}
+    }
+}
+
+priv fn file_actions(mut model:ui_app.Model,mut window:ui.Window,store:std.sync.Mutex<LocalFiles>,
+    jobs:std.sync.Channel<DeviceJob>) -> bool needs {Installation,std.sys.Fs,ui.WindowHost} {
+    let changed=false
+    loop {
+        let cmd=model.media.pending()
+        if cmd==0 {return changed}
+        let id=(cmd/8).to_u32()
+        match cmd%8 {
+            1=>{pick_into(mut model,store,id,jobs);changed=true}
+            2=>{
+                release_file(store,id,model.quick_drawing)
+                if model.pictures.remove(id) is .Some(pic) {window.release_image(pic.image)}
+            }
+            3=>stop_upload(store,id)
+            4=>{
+                release_file(store,0,model.quick_drawing)
+                for key in model.pictures.keys() {
+                    if model.pictures.remove(key) is .Some(pic) {window.release_image(pic.image)}
+                }
+            }
+            _=>()
+        }
+    }
+}

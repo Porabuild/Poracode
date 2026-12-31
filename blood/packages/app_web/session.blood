@@ -1,0 +1,66 @@
+namespace app_web
+
+/// Called only at document creation, never on a callback to an active view.
+@export("poracode_resume_session")
+pub fn resume_session(handle:u64,bytes:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser || bytes.len()>protocol.SESSION_BYTES {return false}
+    let raw=std.text.from_utf8_slice(bytes)??""
+    if !s.model.connection.resume_session(raw) {return false}
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_session_document")
+pub fn session_document(handle:u64,mut out:[u8]) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser {return 0}
+    let data=s.model.connection.session_document()
+    if data.len()>out.len() {return 0}
+    for i in 0..data.len() {out[i]=data.byte(i)}
+    data.len().to_u32()
+}
+
+@export("poracode_adopt_rotation")
+pub fn adopt_rotation(handle:u64,epoch:u64,serial:u64,bytes:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser || bytes.len()>protocol.SESSION_BYTES {return false}
+    let raw=std.text.from_utf8_slice(bytes)??""
+    if !s.model.connection.adopt_rotation(epoch,serial,raw) {return false}
+    s.model.reconcile()
+    s.model.push.update(mut s.model.connection)
+    invalidate_frame(mut s)
+    true
+}
+
+/// Do not transfer a token endpoint response back into script. Export
+/// only the decision used by the encrypted storage adapter.
+@export("poracode_grant_rejected")
+pub fn grant_rejected(status:u32,bytes:[u8]) -> bool {
+    if (status!=400 && status!=401) || bytes.len()>protocol.DECODE_LIMIT {return false}
+    let body=std.text.from_utf8_slice(bytes)??return false
+    protocol.definitive_refresh_grant_refusal(status.to_u64(),body)
+}
+
+/// A caller that failed to acquire the expected session lineage cannot
+/// reuse even an otherwise valid grant. Only the exact request may retire.
+@export("poracode_retire_exchange")
+pub fn retire_exchange(handle:u64,epoch:u64,serial:u64) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser || !s.model.connection.retire_exchange(epoch,serial) {return false}
+    s.model.reconcile()
+    s.model.push.update(mut s.model.connection)
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_holds_stream")
+pub fn holds_stream(handle:u64,epoch:u64,serial:u64) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    s.model.connection.holds_stream(epoch,serial)
+}

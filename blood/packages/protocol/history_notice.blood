@@ -1,0 +1,198 @@
+/// Durable runtime-history notice wire declarations, gap descriptors and
+/// explicit gap-acknowledgement codecs. The notice payload itself stays on the
+/// existing `RuntimeNotice` codec; this module adds the two declared-only gap
+/// routes and the idempotent WebSocket `notices=v1` declaration.
+namespace protocol
+
+pub const HISTORY_NOTICES_PARAM: str = "notices"
+pub const HISTORY_NOTICES_DECLARATION: str = "v1"
+
+/// Add or replace the `notices=v1` declaration on an absolute WS upgrade URL,
+/// preserving other query parameters, parameter order and any fragment.
+/// Idempotent; malformed or non-WebSocket URLs fail closed.
+pub fn history_notice_upgrade_url(value: str) -> str fails { InvalidLink } {
+    if value.is_empty() || value.len() > 16384 { fail InvalidLink {} }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b <= 32 || b == 92 || b == 127 { fail InvalidLink {} }
+    }
+    let scheme_end = value.find("://") catch { NotFound { .. } => fail InvalidLink {} }
+    let scheme = std.text.ascii_lower_str(value[0..scheme_end].clone())
+    if scheme != "ws" && scheme != "wss" { fail InvalidLink {} }
+    let rest = value[scheme_end + 3..value.len()]
+    let hash = rest.find("#") ?? rest.len()
+    let base = rest[0..hash]
+    let fragment = if hash < rest.len() { rest[hash..rest.len()].clone() } else { "" }
+    let q = base.find("?") ?? base.len()
+    let address = base[0..q]
+    if address.is_empty() { fail InvalidLink {} }
+    let slash = address.find("/") ?? address.len()
+    let authority = address[0..slash]
+    if authority.is_empty() || authority.contains("@") { fail InvalidLink {} }
+    for i in 0..authority.len() {
+        let b = authority.byte(i)
+        let allowed = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) ||
+            (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 58 || b == 91 ||
+            b == 93 || b == 95
+        if !allowed { fail InvalidLink {} }
+    }
+    let path = address[slash..address.len()]
+    if !path.is_empty() && !path.starts_with("/") { fail InvalidLink {} }
+    let query = if q < base.len() { base[q + 1..base.len()].clone() } else { "" }
+    let pairs: Vec<str> = []
+    let declared = false
+    if !query.is_empty() {
+        for pair in query.split("&") {
+            if pair.is_empty() { continue }
+            let at = pair.find("=") ?? pair.len()
+            let key = pair[0..at].clone()
+            let decoded_opt: Option<str> = try decode_param(key)
+            let decoded = decoded_opt ?? key.clone()
+            if decoded == HISTORY_NOTICES_PARAM {
+                if !declared {
+                    pairs.push("${HISTORY_NOTICES_PARAM}=${HISTORY_NOTICES_DECLARATION}")
+                    declared = true
+                }
+                continue
+            }
+            pairs.push(pair.clone())
+        }
+    }
+    if !declared { pairs.push("${HISTORY_NOTICES_PARAM}=${HISTORY_NOTICES_DECLARATION}") }
+    let out = "${scheme}://${authority}${path}?"
+    for i in 0..pairs.len() {
+        if i > 0 { out.push("&") }
+        out.push(pairs[i].clone())
+    }
+    out.push(fragment)
+    move out
+}
+
+pub struct HistoryGapDescriptor {
+    pub token: str = ""
+    pub source: str = ""
+    pub reason: str = ""
+    pub refused_events: u64 = 0
+    pub refused_bytes: u64 = 0
+    pub created_at: u64 = 0
+}
+
+pub struct HistoryGapReadResult {
+    pub gap: Option<HistoryGapDescriptor> = .None
+    pub notice: Option<RuntimeNotice> = .None
+}
+
+@derive(Copy, Eq)
+pub enum HistoryGapAckOutcome { Applied, Already, Stale }
+
+pub struct HistoryGapAckResult {
+    pub outcome: HistoryGapAckOutcome = .Applied
+    pub notice: Option<RuntimeNotice> = .None
+    pub current: Option<HistoryGapDescriptor> = .None
+    pub descriptor: Option<HistoryGapDescriptor> = .None
+    pub superseded_accepted_events: u64 = 0
+}
+
+/// Decode one current unacknowledged gap descriptor. Token is an opaque
+/// non-empty precondition; numeric counters share the notice wire bounds.
+pub fn history_gap_descriptor(entry: std.json.Cursor) -> HistoryGapDescriptor
+    fails { std.json.Bad, Rejection } {
+    if !(entry.kind()? is .Object) { fail .Invalid }
+    let token = required(entry, "token")?
+    let source = required(entry, "source")?
+    if source != "exact" && source != "suspect" { fail .Invalid }
+    let reason = required(entry, "reason")?
+    if !notice_reason_valid(reason) { fail .Invalid }
+    let refused_events = notice_number(entry, "refusedEvents")?
+    let refused_bytes = notice_number(entry, "refusedBytes")?
+    let created_at = notice_number(entry, "createdAt")?
+    HistoryGapDescriptor {
+        token, source, reason, refused_events, refused_bytes, created_at
+    }
+}
+
+/// Both `gap` and `notice` are required (each nullable) on the declared route.
+/// The notice field delegates to the existing `runtime_notice` validator.
+pub fn history_gap_read_result(text: str) -> HistoryGapReadResult
+    fails { std.json.Bad, Rejection } {
+    let checked = std.json.Cursor.new(text)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let .Some(gap_field) = row.get_field("gap")? else { fail .Invalid }
+    let gap: Option<HistoryGapDescriptor> = if gap_field.kind()? is .Null {
+        .None
+    } else {
+        .Some(history_gap_descriptor(gap_field)?)
+    }
+    let .Some(notice_field) = row.get_field("notice")? else { fail .Invalid }
+    // This route always supplies the key, even before acknowledgement.
+    // Other history projections omit the key and reject explicit null.
+    let notice:Option<RuntimeNotice> = if notice_field.kind()? is .Null { .None }
+        else { runtime_notice(row, "notice")? }
+    HistoryGapReadResult { gap, notice }
+}
+
+/// Decode the acknowledgement result. `applied` carries the recorded notice and
+/// descriptor, `already` replays the recorded notice with zero effect, and
+/// `stale` carries the truthful replacement descriptor (or null) without an
+/// acknowledgement.
+pub fn history_gap_ack_result(text: str) -> HistoryGapAckResult
+    fails { std.json.Bad, Rejection } {
+    let checked = std.json.Cursor.new(text)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let outcome_name = required(row, "outcome")?
+    let notice = runtime_notice(row, "notice")?
+    if outcome_name == "applied" {
+        let .Some(descriptor_field) = row.get_field("descriptor")? else { fail .Invalid }
+        let descriptor = history_gap_descriptor(descriptor_field)?
+        let .Some(parsed_notice) = notice else { fail .Invalid }
+        let superseded = notice_number(row, "supersededAcceptedEvents")?
+        return HistoryGapAckResult {
+            outcome: .Applied, notice: .Some(parsed_notice), current: .None,
+            descriptor: .Some(descriptor), superseded_accepted_events: superseded
+        }
+    }
+    if outcome_name == "already" {
+        let .Some(parsed_notice) = notice else { fail .Invalid }
+        return HistoryGapAckResult {
+            outcome: .Already, notice: .Some(parsed_notice), current: .None,
+            descriptor: .None, superseded_accepted_events: 0
+        }
+    }
+    if outcome_name == "stale" {
+        let .Some(current_field) = row.get_field("current")? else { fail .Invalid }
+        let current: Option<HistoryGapDescriptor> = if current_field.kind()? is .Null {
+            .None
+        } else {
+            .Some(history_gap_descriptor(current_field)?)
+        }
+        return HistoryGapAckResult {
+            outcome: .Stale, notice: .None, current,
+            descriptor: .None, superseded_accepted_events: 0
+        }
+    }
+    fail .Invalid
+}
+
+pub fn history_gap_path(thread_id: str) -> str fails { Rejection } {
+    if thread_id.is_empty() { fail .Invalid }
+    "/api/threads/${encode_param(thread_id)}/runtime/gap?${HISTORY_NOTICES_PARAM}=${HISTORY_NOTICES_DECLARATION}"
+}
+
+pub fn history_gap_ack_path(thread_id: str) -> str fails { Rejection } {
+    if thread_id.is_empty() { fail .Invalid }
+    "/api/threads/${encode_param(thread_id)}/runtime/gap/acknowledge?${HISTORY_NOTICES_PARAM}=${HISTORY_NOTICES_DECLARATION}"
+}
+
+/// The acknowledgement body carries the host thread id as well as the exact
+/// episode token so the local contract projection validates the same required
+/// fields the server derives from the path param plus body.
+pub fn history_gap_ack_body(thread_id: str, episode_token: str) -> str fails { Rejection } {
+    if thread_id.is_empty() || episode_token.is_empty() { fail .Invalid }
+    "{\"threadId\":${std.json.encode(thread_id)},\"episodeToken\":${std.json.encode(episode_token)}}"
+}

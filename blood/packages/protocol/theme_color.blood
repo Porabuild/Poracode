@@ -1,0 +1,137 @@
+namespace protocol
+
+/// Match colorMath.ts for authored hex anchors and contrast floors.
+/// CSS two-color mixtures use the UI adapter's OKLab implementation.
+@derive(Copy,Eq)
+pub struct Rgb {pub r:u8,pub g:u8,pub b:u8}
+
+pub fn rgb(value:str) -> Rgb {
+    if !hex_color(value) {return Rgb {r:0,g:0,b:0}}
+    let channels=[0u8;3]
+    let stride=if value.len()==4 {1u64} else {2u64}
+    for i in 0..3 {
+        let hi=std.enc.hex_nibble(value.byte(i*stride+1))??0u8
+        let lo=std.enc.hex_nibble(value.byte(i*stride+stride))??0u8
+        channels[i]=hi*16+lo
+    }
+    Rgb {r:channels[0],g:channels[1],b:channels[2]}
+}
+
+pub fn Rgb.hex(c:Rgb) -> str {
+    let bytes=[c.r,c.g,c.b]
+    "#${std.enc.hex_str(bytes)}"
+}
+
+pub fn Rgb.rgba(c:Rgb) -> u32 {
+    (c.r.to_u32()<<24)|(c.g.to_u32()<<16)|(c.b.to_u32()<<8)|255
+}
+
+priv fn linear_value(ch:u8) -> f64 {
+    let n=ch.to_f64()/255.0
+    if n<=0.04045 {n/12.92} else {std.f64.pow((n+0.055)/1.055,2.4)}
+}
+
+pub fn Rgb.luminance(c:Rgb) -> f64 {
+    0.2126*linear_value(c.r)+0.7152*linear_value(c.g)+0.0722*linear_value(c.b)
+}
+
+pub fn contrast(a:Rgb,b:Rgb) -> f64 {
+    let x=a.luminance()+0.05
+    let y=b.luminance()+0.05
+    if x>=y {x/y} else {y/x}
+}
+
+priv fn blend_channel(a:u8,b:u8,t:f64) -> u8 {
+    std.f64.floor(a.to_f64()*t+b.to_f64()*(1.0-t)+0.5).to_u8()
+}
+
+pub fn mix_rgb(a:Rgb,b:Rgb,t:f64) -> Rgb {
+    Rgb {r:blend_channel(a.r,b.r,t),g:blend_channel(a.g,b.g,t),b:blend_channel(a.b,b.b,t)}
+}
+
+@derive(Copy)
+pub struct ThemeInk {
+    pub background:Rgb
+    pub foreground:Rgb
+    pub surface:Rgb
+    pub content:Rgb
+    pub panel:Rgb
+    pub sidebar:Rgb
+    pub sidebar_base:Rgb
+    pub active:Rgb
+    pub accent:Rgb
+    pub accent_fg:Rgb
+    pub border:Rgb
+    pub muted:Rgb
+    pub composer:Rgb
+}
+
+priv fn secondary(fg:Rgb,bg:Rgb,content:Rgb,surface:Rgb,panel:Rgb,sidebar:Rgb) -> Rgb {
+    let step=0.3f64
+    while step<=0.85+1e-9 {
+        let color=mix_rgb(fg,bg,step)
+        if contrast(color,bg)>=4.5 && contrast(color,content)>=4.5 &&
+            contrast(color,surface)>=4.0 && contrast(color,panel)>=4.5 && contrast(color,sidebar)>=4.0 {return color}
+        step+=0.01
+    }
+    mix_rgb(fg,bg,0.85)
+}
+
+pub fn inks(p:Palette,dark:bool) -> ThemeInk {
+    let fg=rgb(p.fg)
+    let bg=rgb(p.bg)
+    let surface=rgb(p.surface)
+    let content=if p.content.is_empty() {bg} else {rgb(p.content)}
+    let sidebar=if p.sidebar.is_empty() {surface} else {rgb(p.sidebar)}
+    let tinted=mix_rgb(fg,surface,if dark {0.06} else {0.085})
+    let readable=if contrast(fg,tinted)>=9.0 {tinted} else {surface}
+    let panel=if dark {mix_rgb(Rgb {r:0,g:0,b:0},readable,0.05)} else {readable}
+    let base=if p.fill??false {sidebar} else {content}
+    let minimum=mix_rgb(fg,base,0.075)
+    let active=if !p.active.is_empty() {rgb(p.active)}
+        else if !dark {mix_rgb(fg,base,0.11)} else if contrast(base,panel)>=contrast(base,minimum) {panel} else {minimum}
+    ThemeInk {
+        background:bg,foreground:fg,surface,content,panel,sidebar,sidebar_base:base,active,
+        accent:rgb(p.accent),accent_fg:rgb(p.accent_fg),border:rgb(p.border)
+        muted:secondary(fg,bg,content,surface,panel,sidebar)
+        composer:if p.composer.is_empty() {panel} else {rgb(p.composer)}
+    }
+}
+
+priv fn ratio(a:str,b:str) -> Option<f64> {
+    if !hex_color(a) || !hex_color(b) {return .None}
+    .Some(contrast(rgb(a),rgb(b)))
+}
+
+pub fn text_contrast(row:std.json.Cursor,dark:bool) -> Vec<(str,Option<f64>)> {
+    let bg=row.str_or("bg","")??""
+    let surface=row.str_or("surface","")??""
+    let fg=row.str_or("fg","")??""
+    let content=row.str_or("content",bg)??""
+    let parsed:Option<Palette> = try Palette.parse(row)
+    let muted:Option<f64> = if parsed is .Some(value) {ratio(inks(value,dark).muted.hex(),content)} else {.None}
+    [
+        ("content",ratio(fg,content)),("surface",ratio(fg,surface))
+        ("sidebar",ratio(fg,row.str_or("sidebar",surface)??"")),("muted",muted)
+        ("composer",ratio(fg,row.str_or("composer","")??""))
+        ("sidebarRowActive",ratio(fg,row.str_or("sidebarRowActive","")??""))
+        ("accent",ratio(row.str_or("accentFg","")??"",row.str_or("accent","")??""))
+    ]
+}
+
+pub fn from_packed(value:u32) -> Rgb {
+    Rgb {r:(value>>24).to_u8(),g:((value>>16)&255u32).to_u8(),b:((value>>8)&255u32).to_u8()}
+}
+
+/// A missing or unreadable local catalog still uses the renderer's default
+/// theme. This fallback never overrides a valid authored document.
+fn generated_anchors(dark:bool) -> Palette {
+    let p=theme_paint(.Electron,dark)
+    Palette {
+        bg:from_packed(p.background).hex(),content:from_packed(p.content_background).hex()
+        surface:from_packed(p.surface).hex(),fg:from_packed(p.foreground).hex()
+        accent:from_packed(p.accent).hex(),accent_fg:from_packed(p.accent_foreground).hex()
+        border:from_packed(p.border).hex(),sidebar:from_packed(p.sidebar_background).hex()
+        composer:from_packed(p.composer_surface).hex()
+    }
+}

@@ -1,0 +1,292 @@
+/// Pull-request automation watch model, display policy, route paths and wire
+/// payloads for the host-scoped watch endpoints.
+namespace protocol
+
+pub struct PrFlowWatch {
+    pub project_id: str = ""
+    pub pr_number: u64 = 0
+    pub head_branch: str = ""
+    pub worktree_path: str = ""
+    pub watch_enabled: bool = false
+    pub auto_merge: bool = false
+    pub agent_kind: str = ""
+    pub config_json: str = ""
+    pub review_scope_json: str = ""
+    pub review_scope_unsupported: bool = false
+    pub active_thread_id: str = ""
+    pub last_error: str = ""
+    pub blocked_reason: str = ""
+}
+
+pub struct PrFlowWatchLookup {
+    pub watch: Option<PrFlowWatch> = .None
+}
+
+pub struct PrFlowWatchStatusView {
+    pub kind: str = ""
+    pub text: str = ""
+    pub role: str = ""
+    pub warning: bool = false
+}
+
+pub struct PrFlowWatchTriggerView {
+    pub label: str = ""
+    pub icon: str = "workflow"
+    pub tone: str = "muted"
+    pub enabled: bool = false
+    pub blocked: bool = false
+}
+
+pub fn pr_flow_watch_mode(watch: Option<PrFlowWatch>) -> str {
+    let .Some(value) = watch else { return "off" }
+    if value.auto_merge { return "merge" }
+    if value.watch_enabled { return "fix" }
+    "off"
+}
+
+pub fn pr_flow_watch_mode_value(mode: str) -> u64 {
+    match mode {
+        "merge" => 2
+        "fix" => 1
+        _ => 0
+    }
+}
+
+pub fn pr_flow_watch_slider_mode(value: u64) -> str {
+    if value >= 2 { return "merge" }
+    if value >= 1 { return "fix" }
+    "off"
+}
+
+pub fn pr_flow_watch_slider_max(auto_merge_available: Option<bool>) -> u64 {
+    match auto_merge_available {
+        .Some(false) => 1,
+        _ => 2
+    }
+}
+
+pub fn pr_flow_watch_scope_warning(watch: Option<PrFlowWatch>) -> str {
+    let .Some(value) = watch else { return "" }
+    if value.review_scope_unsupported {
+        return "This review watch uses an unsupported source-scope version. Update the app before changing it."
+    }
+    if value.review_scope_json.is_empty() {
+        return "This saved review watch has no source scope. Review the pull request and enable automation again."
+    }
+    ""
+}
+
+pub fn pr_flow_watch_blocked(watch: Option<PrFlowWatch>) -> bool {
+    let warning = pr_flow_watch_scope_warning(watch)
+    if !warning.is_empty() { return true }
+    let .Some(value) = watch else { return false }
+    !value.blocked_reason.is_empty() && value.last_error.is_empty() && value.active_thread_id.is_empty()
+}
+
+pub fn pr_flow_watch_blocked_message(reason: str) -> str {
+    if reason == "duplicate-project-watches" {
+        return "Duplicate projects had different automation threads. Review those threads, then choose an automation mode to resume."
+    }
+    if reason == "agent-unavailable" {
+        return "Automation is paused: the configured helper agent is unavailable. Check the agent connection and helper settings."
+    }
+    "Automation is paused: this PR's branch could not be checked out. Poracode keeps retrying automatically."
+}
+
+pub fn pr_flow_watch_trigger(watch: Option<PrFlowWatch>) -> PrFlowWatchTriggerView {
+    let mode = pr_flow_watch_mode(watch)
+    let blocked = pr_flow_watch_blocked(watch)
+    let enabled = mode != "off"
+    let label = if blocked {
+        if mode == "merge" { "PR automation paused: Auto Merge" }
+        else if mode == "fix" { "PR automation paused: Auto Fix" }
+        else { "PR automation paused" }
+    } else if mode == "merge" { "PR automation: Auto Merge" }
+    else if mode == "fix" { "PR automation: Auto Fix" }
+    else { "PR automation" }
+    let icon = if mode == "merge" { "merge" } else if mode == "fix" { "wrench" } else { "workflow" }
+    let tone = if blocked { "warning" } else if enabled { "foreground" } else { "muted" }
+    PrFlowWatchTriggerView { label, icon, tone, enabled, blocked }
+}
+
+pub fn pr_flow_watch_status(watch: Option<PrFlowWatch>) -> PrFlowWatchStatusView {
+    let warning = pr_flow_watch_scope_warning(watch)
+    if !warning.is_empty() {
+        return PrFlowWatchStatusView {
+            kind: "warning", text: warning, role: "status", warning: true
+        }
+    }
+    let .Some(value) = watch else { return PrFlowWatchStatusView {} }
+    if !value.active_thread_id.is_empty() {
+        return PrFlowWatchStatusView {
+            kind: "accent", text: "An agent is fixing this PR."
+        }
+    }
+    if !value.last_error.is_empty() {
+        return PrFlowWatchStatusView { kind: "error", text: value.last_error.clone() }
+    }
+    if !value.blocked_reason.is_empty() {
+        return PrFlowWatchStatusView {
+            kind: "warning", text: pr_flow_watch_blocked_message(value.blocked_reason),
+            role: "status", warning: true
+        }
+    }
+    PrFlowWatchStatusView {}
+}
+
+pub fn pr_flow_watch_rearm_available(watch: Option<PrFlowWatch>, source_account: bool) -> bool {
+    let .Some(value) = watch.clone() else { return false }
+    if value.review_scope_unsupported { return false }
+    if !value.review_scope_json.is_empty() { return false }
+    let mode = pr_flow_watch_mode(.Some(value))
+    mode != "off" && source_account
+}
+
+pub fn pr_flow_watch_caption(auto_fix_available: Option<bool>, auto_merge_available: Option<bool>) -> str {
+    if auto_fix_available is .Some(false) { return "Automation requires a branch in this repository." }
+    if auto_merge_available is .Some(false) {
+        return "Auto Fix repairs merge blockers. Auto Merge is unavailable on this source host."
+    }
+    "Auto Fix waits for checks and repairs merge blockers. Auto Merge uses your selected merge method when ready."
+}
+
+// ---- Route payloads ----
+
+pub fn pr_flow_watch_read_path(project_id: str, pr_number: u64) -> str {
+    "/api/pr-watches?projectId=${encode_param(project_id)}&prNumber=$pr_number"
+}
+
+pub fn pr_flow_watch_key_body(project_id: str, pr_number: u64) -> str {
+    "{\"projectId\":${std.json.encode(project_id)},\"prNumber\":$pr_number}"
+}
+
+pub fn pr_flow_review_scope_json(source: Option<Source>) -> str {
+    let .Some(src) = source else { return "" }
+    let .Some(account) = src.account else { return "" }
+    "{\"version\":1,\"forge\":${std.json.encode(src.forge)},\"host\":${std.json.encode(src.host)},\"repository\":${std.json.encode(src.repository)},\"account\":{\"forge\":${std.json.encode(account.forge)},\"host\":${std.json.encode(account.host)},\"login\":${std.json.encode(account.login)}}}"
+}
+
+pub fn pr_flow_watch_upsert_operation(review_scope_json: str) -> str {
+    if review_scope_json.is_empty() { "pr-watch-upsert" } else { "pr-watch-scoped-upsert" }
+}
+
+pub struct PrFlowWatchInput {
+    pub project_id: str = ""
+    pub pr_number: u64 = 0
+    pub head_branch: str = ""
+    pub worktree_path: str = ""
+    pub watch_enabled: bool = false
+    pub auto_merge: bool = false
+    pub agent_kind: str = ""
+    pub config_json: str = ""
+    pub review_scope_json: str = ""
+}
+
+pub fn pr_flow_watch_input_body(input: PrFlowWatchInput) -> str fails { std.json.Bad, Rejection } {
+    if input.project_id.is_empty() || input.pr_number == 0 || input.head_branch.is_empty() { fail .Invalid }
+    if input.watch_enabled && (input.agent_kind.is_empty() || input.config_json.is_empty()) { fail .Invalid }
+    if !input.config_json.is_empty() {
+        if !(std.json.Cursor.new(input.config_json).kind()? is .Object) { fail .Invalid }
+    }
+    if !input.review_scope_json.is_empty() {
+        if !(std.json.Cursor.new(input.review_scope_json).kind()? is .Object) { fail .Invalid }
+    }
+    let out = "{\"projectId\":${std.json.encode(input.project_id)},\"prNumber\":${input.pr_number},\"headBranch\":${std.json.encode(input.head_branch)}"
+    if !input.worktree_path.is_empty() { out.push(",\"worktreePath\":${std.json.encode(input.worktree_path)}") }
+    out.push(",\"watchEnabled\":${input.watch_enabled},\"autoMerge\":${input.auto_merge}")
+    if !input.agent_kind.is_empty() { out.push(",\"agentKind\":${std.json.encode(input.agent_kind)}") }
+    if !input.config_json.is_empty() { out.push(",\"config\":${std.json.Value.parse(input.config_json)?.encode()}") }
+    if !input.review_scope_json.is_empty() { out.push(",\"reviewScope\":${std.json.Value.parse(input.review_scope_json)?.encode()}") }
+    out.push("}")
+    move out
+}
+
+pub fn pr_flow_watch_agent_sync_body(project_id: str, agent_kind: str, config_json: str) -> str fails { std.json.Bad, Rejection } {
+    if project_id.is_empty() || agent_kind.is_empty() || config_json.is_empty() { fail .Invalid }
+    if !(std.json.Cursor.new(config_json).kind()? is .Object) { fail .Invalid }
+    "{\"projectId\":${std.json.encode(project_id)},\"agentKind\":${std.json.encode(agent_kind)},\"config\":${std.json.Value.parse(config_json)?.encode()}}"
+}
+
+// ---- Watch response decoding ----
+
+priv fn prf_watch_opt_text_value(row: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Str { return value.as_str()? }
+    }
+    ""
+}
+
+priv fn prf_watch_opt_text(row: std.json.Cursor, key: str) -> str {
+    let value: Option<str> = try prf_watch_opt_text_value(row, key)
+    value ?? ""
+}
+
+priv fn prf_watch_opt_obj_json(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad, Rejection } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Null { return .None }
+        if value.kind()? is .Object {
+            let raw = std.text.from_utf8_slice(value.raw()?) ?? ""
+            return .Some(move raw)
+        }
+        fail .Invalid
+    }
+    .None
+}
+
+priv fn prf_watch_decode(data: str) -> PrFlowWatch fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    let project_id = required(row, "projectId")?
+    let pr_number = row.field("prNumber")?.as_u64()?
+    if pr_number == 0 { fail .Invalid }
+    let head_branch = required(row, "headBranch")?
+    let watch_enabled = row.field("watchEnabled")?.as_bool()?
+    let auto_merge = row.field("autoMerge")?.as_bool()?
+    let agent_kind = prf_watch_opt_text(row, "agentKind")
+    let maybe_config = prf_watch_opt_obj_json(row, "config")?
+    let config_json = maybe_config ?? ""
+    if watch_enabled && (agent_kind.is_empty() || config_json.is_empty()) { fail .Invalid }
+    let maybe_scope = prf_watch_opt_obj_json(row, "reviewScope")?
+    let review_scope_json = maybe_scope ?? ""
+    PrFlowWatch {
+        project_id, pr_number, head_branch,
+        worktree_path: prf_watch_opt_text(row, "worktreePath"),
+        watch_enabled, auto_merge, agent_kind, config_json,
+        review_scope_json,
+        review_scope_unsupported: row.bool_or("reviewScopeUnsupported", false)?,
+        active_thread_id: prf_watch_opt_text(row, "activeThreadId"),
+        last_error: prf_watch_opt_text(row, "lastError"),
+        blocked_reason: prf_watch_opt_text(row, "blockedReason")
+    }
+}
+
+pub fn pr_flow_decode_watch_read(data: str) -> Option<PrFlowWatchLookup> {
+    if data.len() > DECODE_LIMIT { return .None }
+    let parsed: Option<PrFlowWatchLookup> = try prf_watch_read(data)
+    parsed
+}
+
+priv fn prf_watch_read(data: str) -> PrFlowWatchLookup fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let field = row.get_field("watch")?
+    let .Some(value) = field else { fail .Invalid }
+    if value.kind()? is .Null { return PrFlowWatchLookup { watch: .None } }
+    let raw = std.text.from_utf8_slice(value.raw()?) ?? ""
+    PrFlowWatchLookup { watch: .Some(prf_watch_decode(raw)?) }
+}
+
+pub fn pr_flow_decode_watch_upsert(data: str) -> Option<PrFlowWatch> {
+    if data.len() > DECODE_LIMIT { return .None }
+    let parsed: Option<PrFlowWatch> = try prf_watch_upsert(data)
+    parsed
+}
+
+priv fn prf_watch_upsert(data: str) -> PrFlowWatch fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let field = row.get_field("watch")?
+    let .Some(value) = field else { fail .Invalid }
+    if value.kind()? is .Null { fail .Invalid }
+    let raw = std.text.from_utf8_slice(value.raw()?) ?? ""
+    prf_watch_decode(raw)?
+}

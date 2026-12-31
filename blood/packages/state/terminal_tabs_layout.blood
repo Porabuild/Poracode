@@ -1,0 +1,517 @@
+/// Layout/data models for the bottom, right and compact terminal tab strips,
+/// terminal panel selection/close handlers, context items, roving tab
+/// navigation and the persisted sidebar/split settings. No pixels are drawn.
+namespace state
+
+@derive(Copy, Eq)
+pub enum TerminalTabsTabOrientation { Horizontal, Vertical }
+
+@derive(Copy, Eq)
+pub enum TerminalTabsRowIcon { Terminal, ActionIdle, ActionRunning, Split }
+
+@derive(Copy, Eq)
+pub enum TerminalTabsRowClose { Tab, Split }
+
+pub struct TerminalTabsRowModel {
+    pub id: str = ""
+    pub tab_id: str = ""
+    pub tab_index: u64 = 0
+    pub title: str = ""
+    pub is_split: bool = false
+    pub selected: bool = false
+    pub parent_selected: bool = false
+    pub action_owned: bool = false
+    pub running_action: bool = false
+    pub aria_label: Option<str> = .None
+    pub icon: TerminalTabsRowIcon = .Terminal
+    pub close_label: str = ""
+    pub close_kind: TerminalTabsRowClose = .Tab
+}
+
+pub struct TerminalTabsAddControl {
+    pub key: str = "__add__"
+    pub label: str = ""
+    pub aria_label: str = ""
+    pub role_is_tab: bool = true
+}
+
+@derive(Copy)
+pub struct TerminalTabsLayoutOptions {
+    pub visible: bool = true
+    pub hide_header: bool = false
+}
+
+pub struct TerminalTabsPanelModel {
+    pub layout: TerminalTabsLayoutKind = .Right
+    pub scope_label: Option<str> = .None
+    pub scope_visible: bool = false
+    pub visible: bool = true
+    pub hide_header: bool = false
+    pub tablist_label: str = ""
+    pub tablist_orientation: TerminalTabsTabOrientation = .Horizontal
+    pub rows: Vec<TerminalTabsRowModel> = []
+    pub add: TerminalTabsAddControl = TerminalTabsAddControl {}
+    pub selected_row_id: Option<str> = .None
+    pub selected_tab_id: Option<str> = .None
+    pub has_empty_state: bool = false
+    pub empty_label: str = ""
+    pub show_collapse: bool = false
+    pub collapse_label: str = ""
+    pub close_terminal_label: Option<str> = .None
+    pub sidebar_separator_label: Option<str> = .None
+    pub row_close_sibling: bool = false
+    pub accessory_terminal_id: Option<str> = .None
+}
+
+pub struct TerminalTabsContextItem {
+    pub key: str = ""
+    pub label: str = ""
+}
+
+@derive(Eq)
+pub struct TerminalTabsKeyNav {
+    pub next_id: str = ""
+    pub next_index: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum TerminalTabsContextAction {
+    None,
+    Split,
+    CloseSplit,
+}
+
+fn tt_action_owned(tab: TerminalTabsTab) -> bool {
+    tab.run_action_id is .Some(id) && !id.is_empty()
+}
+
+fn tt_action_running(tab: TerminalTabsTab, running_tabs: Vec<str>) -> bool {
+    tt_action_owned(tab) && running_tabs.contains(tab.id)
+}
+
+/// Active terminal id for the compact dock: the surviving split after the
+/// main shell exited, and none when an exited shell has no survivor.
+pub fn terminal_tabs_active_terminal_id(tab: Option<TerminalTabsTab>) -> Option<str> {
+    let .Some(current) = tab else { return .None }
+    if current.main_exited { return current.split_id.clone() }
+    .Some(current.id.clone())
+}
+
+fn tt_main_row(tab: TerminalTabsTab, index: u64, selected_tab_id: str, running_tabs: Vec<str>, labels: TerminalTabsLabels, mobile: bool) -> TerminalTabsRowModel {
+    let action_owned = tt_action_owned(tab)
+    let running = tt_action_running(tab, running_tabs)
+    let title = tab.title.clone()
+    let aria: Option<str> = if action_owned {
+        .Some(terminal_tabs_action_status_label(title, running, labels))
+    } else { .None }
+    let icon: TerminalTabsRowIcon = if action_owned {
+        if running { .ActionRunning } else { .ActionIdle }
+    } else { .Terminal }
+    TerminalTabsRowModel {
+        id: tab.id.clone(), tab_id: tab.id.clone(), tab_index: index, title,
+        selected: selected_tab_id == tab.id, parent_selected: selected_tab_id == tab.id,
+        action_owned, running_action: running, aria_label: move aria, icon,
+        close_label: if mobile { labels.close.clone() } else { labels.close_tab.clone() },
+        close_kind: .Tab
+    }
+}
+
+/// Compute the accessible control model for a terminal layout.
+pub fn terminal_tabs_build_layout(layout: TerminalTabsLayoutKind, project_tabs: Vec<TerminalTabsTab>, selected_tab_id: str, active_scope_label: Option<str>, options: TerminalTabsLayoutOptions, running_tabs: Vec<str>, active_tab: Option<TerminalTabsTab>, labels: TerminalTabsLabels) -> TerminalTabsPanelModel {
+    let model = TerminalTabsPanelModel {
+        layout, visible: options.visible, hide_header: options.hide_header,
+        tablist_label: labels.terminal_tabs.clone(), has_empty_state: project_tabs.is_empty(),
+        empty_label: labels.open_a_terminal.clone(), selected_tab_id: if selected_tab_id == "__add__" { .None } else { .Some(selected_tab_id.clone()) }
+    }
+    if layout == .Mobile {
+        model.tablist_orientation = .Horizontal
+        model.add = TerminalTabsAddControl { key: "__add__", label: labels.open_terminal.clone(), aria_label: labels.open_terminal.clone(), role_is_tab: false }
+        model.row_close_sibling = true
+        model.accessory_terminal_id = terminal_tabs_active_terminal_id(active_tab)
+        for i in 0..project_tabs.len() {
+            let row = tt_main_row(project_tabs[i], i, selected_tab_id, running_tabs, labels, true)
+            model.rows.push(row)
+        }
+        return move model
+    }
+    if layout == .Bottom {
+        model.tablist_orientation = .Vertical
+        model.add = TerminalTabsAddControl { key: "__add__", label: labels.new_label.clone(), aria_label: labels.new_terminal.clone(), role_is_tab: true }
+        model.show_collapse = true
+        model.collapse_label = labels.collapse_terminal.clone()
+        model.sidebar_separator_label = .Some(labels.resize_sidebar.clone())
+        for i in 0..project_tabs.len() {
+            let tab = project_tabs[i]
+            let mut_row = tt_main_row(tab, i, selected_tab_id, running_tabs, labels, false)
+            if tab.main_exited {
+                mut_row.title = if tab.split_title is .Some(title) { title.clone() } else { tab.title.clone() }
+            }
+            model.rows.push(mut_row)
+            if tab.split_id is .Some(split) && !tab.main_exited {
+                let split_title = if tab.split_title is .Some(title) { title.clone() } else { tab.title.clone() }
+                model.rows.push(TerminalTabsRowModel {
+                    id: split.clone(), tab_id: tab.id.clone(), tab_index: i, title: split_title,
+                    is_split: true, selected: selected_tab_id == split,
+                    parent_selected: selected_tab_id == tab.id, close_label: labels.close_tab.clone(),
+                    close_kind: .Split, icon: .Split
+                })
+            }
+        }
+        model.scope_visible = active_scope_label is .Some(label) && !label.is_empty()
+        model.scope_label = active_scope_label.clone()
+        return move model
+    }
+    // Right panel layout.
+    model.tablist_orientation = .Horizontal
+    model.add = TerminalTabsAddControl { key: "__add__", label: labels.new_label.clone(), aria_label: labels.new_terminal.clone(), role_is_tab: true }
+    for i in 0..project_tabs.len() {
+        model.rows.push(tt_main_row(project_tabs[i], i, selected_tab_id, running_tabs, labels, false))
+    }
+    let visible_scope = !options.hide_header && active_scope_label is .Some(label) && !label.is_empty()
+    model.scope_label = active_scope_label.clone()
+    model.scope_visible = visible_scope
+    if visible_scope { model.close_terminal_label = .Some(labels.close_terminal.clone()) }
+    move model
+}
+
+fn tt_selected_tab_id(project_tabs: Vec<TerminalTabsTab>, active_tab_id: Option<str>) -> str {
+    if active_tab_id is .Some(active) {
+        for tab in project_tabs {
+            if tab.id == active { return tab.id.clone() }
+        }
+    }
+    if project_tabs.is_empty() { return "__add__" }
+    project_tabs[project_tabs.len() - 1].id.clone()
+}
+
+fn tt_find_active_tab(project_tabs: Vec<TerminalTabsTab>, selected_tab_id: str) -> Option<TerminalTabsTab> {
+    if selected_tab_id == "__add__" { return .None }
+    for tab in project_tabs {
+        if tab.id == selected_tab_id { return .Some(tab.clone()) }
+    }
+    .None
+}
+
+fn tt_layout_from_position(position: TerminalTabsPosition) -> TerminalTabsLayoutKind {
+    match position { .Bottom => .Bottom, .Right => .Right }
+}
+
+/// Build the dev-terminal panel model for the active project/worktree scope,
+/// honoring a caller layout override without changing the saved position.
+pub fn terminal_tabs_dev_panel_model(dev: TerminalTabsDevState, projects: Vec<TerminalTabsProject>, saved_position: TerminalTabsPosition, override_layout: Option<TerminalTabsLayoutKind>, options: TerminalTabsLayoutOptions, labels: TerminalTabsLabels) -> TerminalTabsPanelModel {
+    let layout = if override_layout is .Some(value) { value } else { tt_layout_from_position(saved_position) }
+    let project_tabs: Vec<TerminalTabsTab> = []
+    for tab in dev.tabs {
+        if terminal_tabs_tab_in_scope(tab, dev.active_project_id, dev.active_worktree_path) {
+            project_tabs.push(tab.clone())
+        }
+    }
+    let scope_label: Option<str> = .None
+    if dev.active_project_id is .Some(pid) {
+        if terminal_tabs_find_project(projects, pid) is .Some(project) {
+            scope_label = .Some(terminal_tabs_scope_label(project.name, dev.active_worktree_path))
+        }
+    }
+    let selected = tt_selected_tab_id(project_tabs, dev.active_tab_id)
+    let active_tab = tt_find_active_tab(project_tabs, selected)
+    terminal_tabs_build_layout(layout, project_tabs, selected, scope_label, options, dev.running_tabs, active_tab, labels)
+}
+
+/// Build the global-terminal panel model. Right layout suppresses its own
+/// header because the surrounding panel already shows one.
+pub fn terminal_tabs_global_panel_model(global: TerminalTabsGlobalState, dev: TerminalTabsDevState, saved_position: TerminalTabsPosition, visible: bool, labels: TerminalTabsLabels) -> TerminalTabsPanelModel {
+    let layout = tt_layout_from_position(saved_position)
+    let hide_header = layout == .Right
+    let effective_visible = visible && dev.is_open && dev.source == .Global
+    let selected = global.active_tab_id ?? "__add__"
+    let active_tab = tt_find_active_tab(global.tabs, selected)
+    let empty_running: Vec<str> = []
+    terminal_tabs_build_layout(
+        layout, global.tabs, selected, .Some(labels.terminal.clone()),
+        TerminalTabsLayoutOptions { visible: effective_visible, hide_header },
+        empty_running, active_tab, labels
+    )
+}
+
+/// Map a selected row key (including split row ids) to the tab that owns it.
+pub fn terminal_tabs_layout_select_key(project_tabs: Vec<TerminalTabsTab>, key: str) -> str {
+    if key == "__add__" { return key.clone() }
+    for tab in project_tabs {
+        if tab.split_id is .Some(split) && split == key { return tab.id.clone() }
+    }
+    key.clone()
+}
+
+/// Dev-panel tab/add handler: `__add__` creates a scoped tab for the active
+/// project/worktree; any other key selects its owning tab.
+pub fn terminal_tabs_dev_panel_select(mut dev: TerminalTabsDevState, projects: Vec<TerminalTabsProject>, key: str) -> bool {
+    let scoped: Vec<TerminalTabsTab> = []
+    for tab in dev.tabs {
+        if terminal_tabs_tab_in_scope(tab, dev.active_project_id, dev.active_worktree_path) { scoped.push(tab.clone()) }
+    }
+    let mapped = terminal_tabs_layout_select_key(scoped, key)
+    if mapped == "__add__" {
+        let active_pid = if dev.active_project_id is .Some(pid) { pid.clone() } else { "" }
+        let .Some(project) = terminal_tabs_find_project(projects, active_pid) else { return false }
+        let active_wt = dev.active_worktree_path.clone()
+        let _ = terminal_tabs_create_scoped_tab(mut dev, project, active_wt)
+        return true
+    }
+    terminal_tabs_dev_set_active_tab(mut dev, mapped)
+    true
+}
+
+/// Global-panel tab/add handler.
+pub fn terminal_tabs_global_panel_select(mut global: TerminalTabsGlobalState, key: str) -> bool {
+    if key == "__add__" {
+        let _ = terminal_tabs_global_add_tab(mut global)
+        return true
+    }
+    terminal_tabs_global_set_active_tab(mut global, key)
+}
+
+/// Panel new-tab button for the dev terminal: requires an active project.
+pub fn terminal_tabs_dev_panel_add(mut dev: TerminalTabsDevState, projects: Vec<TerminalTabsProject>) -> Option<TerminalTabsTab> {
+    let .Some(project_id) = dev.active_project_id else { return .None }
+    let .Some(project) = terminal_tabs_find_project(projects, project_id) else { return .None }
+    let active_wt = dev.active_worktree_path.clone()
+    .Some(terminal_tabs_create_scoped_tab(mut dev, project, active_wt))
+}
+
+fn tt_close_shell_effect(mut launches: TerminalTabsLaunchRegistry, mut actions: TerminalTabsActionState, shell_id: str, mut effects: Vec<TerminalTabsEffect>) {
+    terminal_tabs_launches_clear_eager(mut launches, shell_id)
+    let _ = terminal_tabs_actions_dispose_shell(mut actions, shell_id)
+    effects.push(TerminalTabsEffect.CloseShell(shell_id.clone()))
+}
+
+/// Dev panel tab close: close every shell owned by the tab (split first), then
+/// remove the tab through the shared remove policy with the resolved layout
+/// position. Returns whether the panel was hidden.
+pub fn terminal_tabs_dev_panel_close_tab(mut dev: TerminalTabsDevState, mut launches: TerminalTabsLaunchRegistry, mut actions: TerminalTabsActionState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, tab: TerminalTabsTab, saved_position: TerminalTabsPosition, override_layout: Option<TerminalTabsLayoutKind>, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsRemoveResult {
+    if tab.split_id is .Some(split) {
+        tt_close_shell_effect(mut launches, mut actions, split, mut effects)
+    }
+    tt_close_shell_effect(mut launches, mut actions, tab.id, mut effects)
+    let layout = if override_layout is .Some(value) { value } else { tt_layout_from_position(saved_position) }
+    let position: TerminalTabsPosition = if layout == .Mobile { .Bottom } else if layout == .Right { .Right } else { .Bottom }
+    terminal_tabs_remove_terminal_tab(mut dev, mut launches, mut panel, env, tab, TerminalTabsRemoveOptions {
+        panel_shows_tab: .Some(true), position: .Some(position)
+    })
+}
+
+/// Dev panel split close: close the split shell only, or close the whole tab
+/// when the main shell already exited and the split fills the tab.
+pub fn terminal_tabs_dev_panel_close_split(mut dev: TerminalTabsDevState, mut launches: TerminalTabsLaunchRegistry, mut actions: TerminalTabsActionState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, tab: TerminalTabsTab, saved_position: TerminalTabsPosition, override_layout: Option<TerminalTabsLayoutKind>, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsRemoveResult {
+    if tab.main_exited {
+        return terminal_tabs_dev_panel_close_tab(mut dev, mut launches, mut actions, mut panel, env, tab, saved_position, override_layout, mut effects)
+    }
+    let split = terminal_tabs_dev_close_split(mut dev, mut launches, tab.id)
+    if split is .Some(split_id) {
+        tt_close_shell_effect(mut launches, mut actions, split_id, mut effects)
+    }
+    TerminalTabsRemoveResult {}
+}
+
+/// Bottom-layout tab context menu items: split only when the main shell is
+/// present and the terminal is docked at the bottom.
+pub fn terminal_tabs_dev_panel_context_items(layout: TerminalTabsLayoutKind, tab: TerminalTabsTab, labels: TerminalTabsLabels) -> Vec<TerminalTabsContextItem> {
+    let items: Vec<TerminalTabsContextItem> = []
+    if layout != .Bottom || tab.main_exited { return move items }
+    if tab.split_id is .Some(_) {
+        items.push(TerminalTabsContextItem { key: "close-split", label: labels.close_split.clone() })
+    } else {
+        items.push(TerminalTabsContextItem { key: "split-terminal", label: labels.split_terminal.clone() })
+    }
+    move items
+}
+
+/// Apply one context-menu action to the tab.
+pub fn terminal_tabs_dev_panel_context_action(mut dev: TerminalTabsDevState, mut launches: TerminalTabsLaunchRegistry, mut actions: TerminalTabsActionState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, projects: Vec<TerminalTabsProject>, tab: TerminalTabsTab, key: str, saved_position: TerminalTabsPosition, override_layout: Option<TerminalTabsLayoutKind>, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsContextAction {
+    if key == "split-terminal" {
+        let active_pid = if dev.active_project_id is .Some(pid) { pid.clone() } else { "" }
+        if terminal_tabs_find_project(projects, active_pid) is .None { return .None }
+        let _ = terminal_tabs_dev_split_tab(mut dev, tab.id)
+        return .Split
+    }
+    if key == "close-split" {
+        let _ = terminal_tabs_dev_panel_close_split(mut dev, mut launches, mut actions, mut panel, env, tab, saved_position, override_layout, mut effects)
+        return .CloseSplit
+    }
+    .None
+}
+
+/// Roving-tabindex arrow navigation for a terminal tablist. Returns the next
+/// tab id/index for the orientation axis, wrapping at the ends; other-axis
+/// arrows and unknown keys are ignored.
+pub fn terminal_tabs_tab_key_nav(key: str, orientation: TerminalTabsTabOrientation, tab_ids: Vec<str>, current_id: str) -> Option<TerminalTabsKeyNav> {
+    if tab_ids.len() < 2 { return .None }
+    let mut_current = tab_ids.len()
+    for i in 0..tab_ids.len() {
+        if tab_ids[i] == current_id { mut_current = i; break }
+    }
+    if mut_current == tab_ids.len() { return .None }
+    let prev_key = if orientation == .Vertical { "ArrowUp" } else { "ArrowLeft" }
+    let next_key = if orientation == .Vertical { "ArrowDown" } else { "ArrowRight" }
+    let target: Option<u64> = if key == prev_key {
+        if mut_current == 0 { .Some(tab_ids.len() - 1) } else { .Some(mut_current - 1) }
+    } else if key == next_key {
+        if mut_current + 1 >= tab_ids.len() { .Some(0) } else { .Some(mut_current + 1) }
+    } else if key == "Home" { .Some(0) }
+    else if key == "End" { .Some(tab_ids.len() - 1) }
+    else { .None }
+    let .Some(index) = target else { return .None }
+    .Some(TerminalTabsKeyNav { next_id: tab_ids[index].clone(), next_index: index })
+}
+
+// ---- persisted sidebar and split configuration ----
+
+pub const TERMINAL_TABS_SIDEBAR_STORAGE_KEY: str = "poracode-bottom-terminal-sidebar-width"
+pub const TERMINAL_TABS_SIDEBAR_MIN_WIDTH: u64 = 100
+pub const TERMINAL_TABS_SIDEBAR_MAX_WIDTH: u64 = 360
+pub const TERMINAL_TABS_SIDEBAR_DEFAULT_WIDTH: u64 = 140
+pub const TERMINAL_TABS_SIDEBAR_KEY_STEP: u64 = 24
+
+pub const TERMINAL_TABS_SPLIT_STORAGE_KEY: str = "poracode-split-percent"
+pub const TERMINAL_TABS_SPLIT_MIN_PERCENT: f64 = 15.0
+pub const TERMINAL_TABS_SPLIT_MAX_PERCENT: f64 = 85.0
+pub const TERMINAL_TABS_SPLIT_DEFAULT_PERCENT: f64 = 50.0
+pub const TERMINAL_TABS_SPLIT_KEY_STEP: f64 = 2.0
+
+fn tt_parse_js_number(raw: str) -> Option<f64> {
+    let trimmed = protocol.trim_js(raw)
+    if trimmed.is_empty() { return .Some(0.0) }
+    let parsed: Option<f64> = try { .Some(std.num.parse_f64(trimmed)?) } catch {
+        std.Malformed { .. } => .None
+    }
+    let .Some(value) = parsed else { return .None }
+    if !std.f64.is_finite(value) { return .None }
+    .Some(value)
+}
+
+/// Parse a persisted number string the way the renderer's stored-number reader
+/// does: missing/unreadable/non-finite values use the fallback, while an empty
+/// numeric string parses as zero before clamping.
+pub fn terminal_tabs_sidebar_read(raw: Option<str>) -> u64 {
+    let .Some(text) = raw else { return TERMINAL_TABS_SIDEBAR_DEFAULT_WIDTH }
+    let .Some(parsed) = tt_parse_js_number(text) else { return TERMINAL_TABS_SIDEBAR_DEFAULT_WIDTH }
+    terminal_tabs_sidebar_clamp(parsed)
+}
+
+pub fn terminal_tabs_sidebar_clamp(width: f64) -> u64 {
+    if !std.f64.is_finite(width) { return TERMINAL_TABS_SIDEBAR_DEFAULT_WIDTH }
+    let rounded = std.f64.round(width)
+    let clamped = std.f64.min(TERMINAL_TABS_SIDEBAR_MAX_WIDTH.to_f64(), std.f64.max(TERMINAL_TABS_SIDEBAR_MIN_WIDTH.to_f64(), rounded))
+    clamped.to_u64()
+}
+
+pub fn terminal_tabs_sidebar_encode(width: u64) -> str {
+    let out = ""
+    out.push_u64(width)
+    move out
+}
+
+/// Sidebar width change for one keyboard resize key. Returns the new clamped
+/// width, or none when the key is not a sidebar control.
+pub fn terminal_tabs_sidebar_key_width(width: u64, key: str) -> Option<u64> {
+    let mut_next: Option<i64> = .None
+    if key == "ArrowLeft" { mut_next = .Some(width.to_i64() - TERMINAL_TABS_SIDEBAR_KEY_STEP.to_i64()) }
+    else if key == "ArrowRight" { mut_next = .Some(width.to_i64() + TERMINAL_TABS_SIDEBAR_KEY_STEP.to_i64()) }
+    else if key == "Home" { mut_next = .Some(TERMINAL_TABS_SIDEBAR_MIN_WIDTH.to_i64()) }
+    else if key == "End" { mut_next = .Some(TERMINAL_TABS_SIDEBAR_MAX_WIDTH.to_i64()) }
+    let .Some(next) = mut_next else { return .None }
+    let lo = TERMINAL_TABS_SIDEBAR_MIN_WIDTH.to_i64()
+    let hi = TERMINAL_TABS_SIDEBAR_MAX_WIDTH.to_i64()
+    let clamped = if next < lo { lo } else if next > hi { hi } else { next }
+    .Some(clamped.to_u64())
+}
+
+@derive(Copy)
+pub struct TerminalTabsSidebarDrag {
+    pub start_x: f64 = 0.0
+    pub start_width: u64 = TERMINAL_TABS_SIDEBAR_DEFAULT_WIDTH
+    pub current_width: u64 = TERMINAL_TABS_SIDEBAR_DEFAULT_WIDTH
+}
+
+pub fn terminal_tabs_sidebar_drag_begin(width: u64, client_x: f64) -> TerminalTabsSidebarDrag {
+    TerminalTabsSidebarDrag { start_x: client_x, start_width: width, current_width: width }
+}
+
+pub fn terminal_tabs_sidebar_drag_move(mut drag: TerminalTabsSidebarDrag, client_x: f64) -> u64 {
+    let candidate = drag.start_width.to_f64() + client_x - drag.start_x
+    drag.current_width = terminal_tabs_sidebar_clamp(candidate)
+    drag.current_width
+}
+
+/// Pointer up/cancel commits the last dragged width.
+pub fn terminal_tabs_sidebar_drag_end(drag: TerminalTabsSidebarDrag) -> u64 {
+    drag.current_width
+}
+
+/// Read the persisted split percentage; invalid/out-of-range values fall back
+/// to 50%.
+pub fn terminal_tabs_split_read(raw: Option<str>) -> f64 {
+    let .Some(text) = raw else { return TERMINAL_TABS_SPLIT_DEFAULT_PERCENT }
+    let .Some(parsed) = tt_parse_js_number(text) else { return TERMINAL_TABS_SPLIT_DEFAULT_PERCENT }
+    if parsed < TERMINAL_TABS_SPLIT_MIN_PERCENT || parsed > TERMINAL_TABS_SPLIT_MAX_PERCENT {
+        return TERMINAL_TABS_SPLIT_DEFAULT_PERCENT
+    }
+    parsed
+}
+
+fn tt_format_number(value: f64) -> str {
+    if value == std.f64.trunc(value) && value >= 0.0 && value <= 9007199254740991.0 {
+        let out = ""
+        out.push_i64(value.to_i64())
+        return move out
+    }
+    std.text.show(value)
+}
+
+pub fn terminal_tabs_split_encode(percent: f64) -> str {
+    tt_format_number(percent)
+}
+
+pub fn terminal_tabs_split_aria_now(percent: f64) -> u64 {
+    std.f64.round(percent).to_u64()
+}
+
+/// Keyboard split-divider resize: clamped to 15..85%.
+pub fn terminal_tabs_split_key(percent: f64, key: str) -> Option<f64> {
+    let mut_next: Option<f64> = .None
+    if key == "ArrowLeft" { mut_next = .Some(percent - TERMINAL_TABS_SPLIT_KEY_STEP) }
+    else if key == "ArrowRight" { mut_next = .Some(percent + TERMINAL_TABS_SPLIT_KEY_STEP) }
+    else if key == "Home" { mut_next = .Some(TERMINAL_TABS_SPLIT_MIN_PERCENT) }
+    else if key == "End" { mut_next = .Some(TERMINAL_TABS_SPLIT_MAX_PERCENT) }
+    let .Some(next) = mut_next else { return .None }
+    .Some(std.f64.min(TERMINAL_TABS_SPLIT_MAX_PERCENT, std.f64.max(TERMINAL_TABS_SPLIT_MIN_PERCENT, next)))
+}
+
+@derive(Copy)
+pub struct TerminalTabsSplitDrag {
+    pub total_width: f64 = 0.0
+    pub start_x: f64 = 0.0
+    pub start_percent: f64 = TERMINAL_TABS_SPLIT_DEFAULT_PERCENT
+    pub current_percent: f64 = TERMINAL_TABS_SPLIT_DEFAULT_PERCENT
+}
+
+pub fn terminal_tabs_split_drag_begin(total_width: f64, percent: f64, start_x: f64) -> TerminalTabsSplitDrag {
+    TerminalTabsSplitDrag { total_width, start_x, start_percent: percent, current_percent: percent }
+}
+
+/// Pointer drag moves the divider only while the candidate stays inside the
+/// 15..85% bounds; out-of-range positions are ignored rather than clamped.
+pub fn terminal_tabs_split_drag_move(mut drag: TerminalTabsSplitDrag, client_x: f64) -> f64 {
+    if drag.total_width > 0.0 {
+        let delta_percent = (client_x - drag.start_x) / drag.total_width * 100.0
+        let next = drag.start_percent + delta_percent
+        if next >= TERMINAL_TABS_SPLIT_MIN_PERCENT && next <= TERMINAL_TABS_SPLIT_MAX_PERCENT {
+            drag.current_percent = next
+        }
+    }
+    drag.current_percent
+}
+
+/// Pointer up commits the last valid dragged percentage.
+pub fn terminal_tabs_split_drag_end(drag: TerminalTabsSplitDrag) -> f64 {
+    drag.current_percent
+}

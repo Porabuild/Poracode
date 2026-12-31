@@ -1,0 +1,57 @@
+namespace state
+
+priv fn ps_test_staged(id: str, at: f64) -> protocol.Staged {
+    protocol.Staged { id: id.clone(), prompt: "Wait until the current turn stops", at, parts: [] }
+}
+
+test "pending steer visibility delay reveals only after five seconds and clamps clock skew" {
+    assert PENDING_STEER_VISIBILITY_DELAY_MS == 5000
+    assert pending_steer_visibility_delay(1000.0, 1000) == 5000
+    assert pending_steer_visibility_delay(1000.0, 1000 + 4999) == 1
+    assert pending_steer_visibility_delay(1000.0, 1000 + 5000) == 0
+    assert pending_steer_visibility_delay(1000.0, 500) == 5000
+    assert pending_steer_visibility_delay(61000.0, 1000) == 5000
+    assert pending_steer_visibility_delay(1000.0, 2000) == 4000
+}
+
+test "pending steer dock reveals after its deadline, reveals immediately when stale and resets when cleared" {
+    let staged = ps_test_staged("pending-delayed", 1000.0)
+    let dock = PendingSteerDock {}
+    assert pending_steer_dock_sync(mut dock, "thread", .Some(staged.clone()), 1000, 100)
+    assert !pending_steer_dock_visible(dock, "thread", .Some(staged.clone()))
+    assert pending_steer_dock_deadline(dock) == 5100
+    assert !pending_steer_dock_sync(mut dock, "thread", .Some(staged.clone()), 1000, 5099)
+    assert !pending_steer_dock_visible(dock, "thread", .Some(staged.clone()))
+    assert pending_steer_dock_sync(mut dock, "thread", .Some(staged.clone()), 1000, 5100)
+    assert pending_steer_dock_visible(dock, "thread", .Some(staged.clone()))
+    assert pending_steer_dock_deadline(dock) == 0
+
+    let cleared = PendingSteerDock {}
+    assert pending_steer_dock_sync(mut cleared, "thread", .Some(staged.clone()), 1000, 100)
+    assert pending_steer_dock_sync(mut cleared, "thread", .None, 1000, 150)
+    assert !pending_steer_dock_sync(mut cleared, "thread", .None, 1000, 5100)
+    assert !pending_steer_dock_visible(cleared, "thread", .Some(staged.clone()))
+    assert pending_steer_dock_deadline(cleared) == 0
+
+    let stale = ps_test_staged("pending-stale", 1000.0)
+    let immediate = PendingSteerDock {}
+    assert pending_steer_dock_sync(mut immediate, "thread", .Some(stale.clone()), 6000, 0)
+    assert pending_steer_dock_visible(immediate, "thread", .Some(stale.clone()))
+    assert pending_steer_dock_deadline(immediate) == 0
+}
+
+test "pending steer dock clamps a future staged time to the full delay and resets on a new id" {
+    let future = ps_test_staged("pending-future-skew", 61000.0)
+    let dock = PendingSteerDock {}
+    assert pending_steer_dock_sync(mut dock, "thread", .Some(future.clone()), 1000, 0)
+    assert pending_steer_dock_deadline(dock) == 5000
+    assert !pending_steer_dock_sync(mut dock, "thread", .Some(future.clone()), 1000, 4999)
+    assert !pending_steer_dock_visible(dock, "thread", .Some(future.clone()))
+    assert pending_steer_dock_sync(mut dock, "thread", .Some(future.clone()), 1000, 5000)
+    assert pending_steer_dock_visible(dock, "thread", .Some(future.clone()))
+
+    let next = ps_test_staged("pending-next", 7000.0)
+    assert pending_steer_dock_sync(mut dock, "thread", .Some(next.clone()), 7000, 5000)
+    assert !pending_steer_dock_visible(dock, "thread", .Some(next.clone()))
+    assert pending_steer_dock_deadline(dock) == 10000
+}

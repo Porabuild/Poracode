@@ -1,0 +1,166 @@
+namespace state
+
+test "git-flow store: panel state stays keyed and isolated across keys" {
+    let s = git_flow_store_new()
+    assert git_flow_store_patch(mut s, "projA", GitFlowPanelPatch {
+        commit_message: .Some("feat: a"), pr_target_branch: .Some(.Some("main"))
+    })
+    assert git_flow_store_patch(mut s, "projB", GitFlowPanelPatch { commit_message: .Some("fix: b") })
+    let a = git_flow_store_get(s, "projA")
+    let b = git_flow_store_get(s, "projB")
+    assert a.commit_message == "feat: a" && a.pr_target_branch == .Some("main")
+    assert b.commit_message == "fix: b" && b.pr_target_branch.is_none()
+    assert git_flow_store_patch(mut s, "projA", GitFlowPanelPatch { commit_message: .Some("feat: a2") })
+    assert git_flow_store_get(s, "projB").commit_message == "fix: b"
+    assert git_flow_store_get(s, "projA").commit_message == "feat: a2"
+}
+
+test "git-flow store: captures a generation result and clears the spinner after the panel is absent" {
+    let s = git_flow_store_new()
+    assert git_flow_store_patch(mut s, "projA", GitFlowPanelPatch { is_generating: .Some(true) })
+    assert git_flow_store_get(s, "projA").is_generating
+    // Another panel works independently while A is absent.
+    assert git_flow_store_patch(mut s, "projB", GitFlowPanelPatch { commit_message: .Some("wip") })
+    // The result lands through A's key even though no reader is mounted.
+    assert git_flow_store_patch(mut s, "projA", GitFlowPanelPatch {
+        commit_message: .Some("feat: captured"), is_generating: .Some(false)
+    })
+    let a = git_flow_store_get(s, "projA")
+    assert a.commit_message == "feat: captured" && !a.is_generating
+    assert git_flow_store_get(s, "projB").commit_message == "wip"
+}
+
+test "git-flow store: preserves commit and push flags across a panel switch" {
+    let s = git_flow_store_new()
+    assert git_flow_store_patch(mut s, "p", GitFlowPanelPatch {
+        is_committing: .Some(true), is_syncing: .Some(true)
+    })
+    let p = git_flow_store_get(s, "p")
+    assert p.is_committing && p.is_syncing
+    assert git_flow_store_patch(mut s, "p", GitFlowPanelPatch {
+        is_committing: .Some(false), is_syncing: .Some(false)
+    })
+    let done = git_flow_store_get(s, "p")
+    assert !done.is_committing && !done.is_syncing
+}
+
+test "git-flow store: advances and clears the commit push PR pipeline phase" {
+    let s = git_flow_store_new()
+    assert git_flow_store_patch(mut s, "p", GitFlowPanelPatch {
+        is_committing: .Some(true), action_phase: .Some(.Some(.GeneratingMessage))
+    })
+    assert git_flow_store_patch(mut s, "p", GitFlowPanelPatch {
+        is_generating: .Some(false), action_phase: .Some(.Some(.Committing))
+    })
+    assert git_flow_store_patch(mut s, "p", GitFlowPanelPatch {
+        is_syncing: .Some(true), action_phase: .Some(.Some(.Pushing))
+    })
+    assert git_flow_store_patch(mut s, "p", GitFlowPanelPatch {
+        is_creating_pr: .Some(true), action_phase: .Some(.Some(.CreatingPr))
+    })
+    let active = git_flow_store_get(s, "p")
+    assert active.action_phase == .Some(.CreatingPr) && active.is_creating_pr
+    assert git_flow_store_patch(mut s, "p", GitFlowPanelPatch {
+        is_creating_pr: .Some(false), action_phase: .Some(.None)
+    })
+    assert git_flow_store_get(s, "p").action_phase.is_none()
+    assert git_flow_store_get(s, "p").action_phase.is_none()
+}
+
+test "git-flow store: overlapping actions neither take nor clear another phase slot" {
+    let s = git_flow_store_new()
+    assert git_flow_store_begin_action_phase(mut s, "p", .Committing)
+    assert !git_flow_store_begin_action_phase(mut s, "p", .CreatingPr)
+    assert !git_flow_store_transition_action_phase(mut s, "p", .CreatingPr, .Pushing)
+    assert git_flow_store_transition_action_phase(mut s, "p", .Committing, .Pushing)
+    assert !git_flow_store_clear_action_phase(mut s, "p", .Committing)
+    assert git_flow_store_get(s, "p").action_phase == .Some(.Pushing)
+    assert git_flow_store_clear_action_phase(mut s, "p", .Pushing)
+    assert git_flow_store_get(s, "p").action_phase.is_none()
+}
+
+test "git-flow store: tracks each in-flight action flag independently" {
+    let s = git_flow_store_new()
+    assert git_flow_store_patch(mut s, "p", GitFlowPanelPatch {
+        is_merging: .Some(true), is_pulling_from_source: .Some(true), is_creating_pr: .Some(true)
+    })
+    assert git_flow_store_patch(mut s, "p", GitFlowPanelPatch { is_merging: .Some(false) })
+    let p = git_flow_store_get(s, "p")
+    assert !p.is_merging && p.is_pulling_from_source && p.is_creating_pr
+}
+
+test "git-flow store: skips no-op writes so revisions do not advance" {
+    let s = git_flow_store_new()
+    assert git_flow_store_patch(mut s, "p", GitFlowPanelPatch { commit_message: .Some("x") })
+    let before_revision = s.revision
+    let before_version = git_flow_store_key_version(s, "p")
+    let before_state = git_flow_store_get(s, "p")
+    assert !git_flow_store_patch(mut s, "p", GitFlowPanelPatch { commit_message: .Some("x") })
+    assert s.revision == before_revision
+    assert git_flow_store_key_version(s, "p") == before_version
+    assert git_flow_store_get(s, "p") == before_state
+}
+
+test "git-flow store: holds and clears a pull stash commit across writers" {
+    let s = git_flow_store_new()
+    let stash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert git_flow_store_patch(mut s, "wt", GitFlowPanelPatch { pull_stash_commit: .Some(.Some(stash.clone())) })
+    assert git_flow_store_get(s, "wt").pull_stash_commit == .Some(stash)
+    assert git_flow_store_patch(mut s, "wt", GitFlowPanelPatch { pull_stash_commit: .Some(.None) })
+    assert git_flow_store_get(s, "wt").pull_stash_commit.is_none()
+}
+
+test "git-flow store: derives the panel key from worktree path with project fallback" {
+    assert git_flow_store_key("proj-1", .Some("/path/to/worktree")) == "/path/to/worktree"
+    assert git_flow_store_key("proj-1", .None) == "proj-1"
+}
+
+test "git-flow store: leaves untouched keys and their versions stable when another key changes" {
+    let s = git_flow_store_new()
+    assert git_flow_store_patch(mut s, "a", GitFlowPanelPatch { commit_message: .Some("a") })
+    assert git_flow_store_patch(mut s, "b", GitFlowPanelPatch { commit_message: .Some("b") })
+    let panel_b = git_flow_store_get(s, "b")
+    let version_b = git_flow_store_key_version(s, "b")
+    let revision = s.revision
+    assert git_flow_store_patch(mut s, "a", GitFlowPanelPatch { commit_message: .Some("a2") })
+    assert git_flow_store_get(s, "b") == panel_b
+    assert git_flow_store_key_version(s, "b") == version_b
+    assert git_flow_store_key_version(s, "a") == 2
+    assert s.revision == revision + 1
+    assert s.panels.keys() == ["a", "b"]
+}
+
+test "git-flow store: merge message template fills an empty or stale draft and branch switch clears only an owned PR draft" {
+    let s = git_flow_store_new()
+    assert git_flow_store_patch(mut s, "p", GitFlowPanelPatch { commit_message: .Some("typed") })
+    assert !git_flow_store_sync_merge_message(mut s, "p", .None)
+    assert git_flow_store_sync_merge_message(mut s, "p", .Some("Merge main into feature"))
+    let state = git_flow_store_get(s, "p")
+    assert state.merge_message_template == .Some("Merge main into feature") && state.commit_message == "typed"
+    // A stale auto-filled draft is replaced; a new template without change is a no-op.
+    assert git_flow_store_patch(mut s, "p", GitFlowPanelPatch { commit_message: .Some("Merge main into feature") })
+    assert git_flow_store_sync_merge_message(mut s, "p", .Some("Merge release into feature"))
+    assert git_flow_store_get(s, "p").commit_message == "Merge release into feature"
+    let rev = s.revision
+    assert !git_flow_store_sync_merge_message(mut s, "p", .Some("Merge release into feature"))
+    assert s.revision == rev
+    // Merge template clears when the host no longer has an active merge.
+    assert git_flow_store_sync_merge_message(mut s, "p", .Some(""))
+    assert git_flow_store_get(s, "p").merge_message_template.is_none()
+    assert git_flow_store_get(s, "p").commit_message == "Merge release into feature"
+
+    // First observed branch records ownership without clearing the PR draft.
+    assert git_flow_store_patch(mut s, "p", GitFlowPanelPatch {
+        pr_title: .Some("Title"), pr_body: .Some("Body")
+        pr_target_branch: .Some(.Some("release"))
+    })
+    assert git_flow_store_sync_branch(mut s, "p", .Some("feature/one"))
+    let owned = git_flow_store_get(s, "p")
+    assert owned.pr_draft_branch == .Some("feature/one") && owned.pr_title == "Title"
+    assert !git_flow_store_sync_branch(mut s, "p", .Some("feature/one"))
+    // Moving to another branch drops the draft.
+    assert git_flow_store_sync_branch(mut s, "p", .Some("feature/two"))
+    let moved = git_flow_store_get(s, "p")
+    assert moved.pr_draft_branch == .Some("feature/two")
+    assert moved.pr_title.is_empty() && moved.pr_body.is_empty() && moved.pr_target_branch.is_none()
+}

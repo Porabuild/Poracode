@@ -1,0 +1,101 @@
+namespace protocol
+
+test "ws-client-terminal-watch-legacy: round-trip the exact watch without cursor metadata" {
+    let text = provide { std.sys.Host } { fixture("ws-client-terminal-watch-legacy")? }
+    let watch = watch_request(text)?
+    assert watch.id == "terminal-fixture-001" && watch.version == 0 && watch.watch.is_empty()
+    assert watch.encode() == std.json.Value.parse(text)?.encode()
+}
+
+test "ws-client-terminal-watch-cursor-sync-v1: preserve positive future requests, reject non-positive versions" {
+    let text = provide { std.sys.Host } { fixture("ws-client-terminal-watch-cursor-sync-v1")? }
+    let watch = watch_request(text)?
+    assert watch.id == "terminal-fixture-001" && watch.version == 1 && watch.watch == "watch-fixture-001"
+    assert watch.encode() == std.json.Value.parse(text)?.encode()
+    let future = watch_request(text.replace("\"version\": 1", "\"version\": 99"))?
+    assert future.version == 99 && future.watch == watch.watch
+    for invalid in ["0", "-1"] {
+        let result: Option<Watch> = try watch_request(text.replace("\"version\": 1", "\"version\": $invalid"))
+        assert result.is_none()
+    }
+}
+
+test "ws-server-terminal-watch-result-live: validate generation, complete range, state and geometry" {
+    let text = provide { std.sys.Host } { fixture("ws-server-terminal-watch-result-live")? }
+    let f = terminal_frame(text)?
+    assert f.baseline && f.id == "terminal-fixture-001" && f.version == 1 && f.watch == "watch-fixture-001"
+    assert f.generation == "instance-fixture-aaa" && f.start == 0 && f.end == 11 && f.data == "hello world"
+    assert f.running && f.cols == 120 && f.rows == 30
+    let invalid: Option<TerminalFrame> = try terminal_frame(text.replace("hello world", "wrong"))
+    assert invalid.is_none()
+}
+
+test "ws-server-terminal-watch-result-persisted: null generation is replace-only" {
+    let text = provide { std.sys.Host } { fixture("ws-server-terminal-watch-result-persisted")? }
+    let f = terminal_frame(text)?
+    assert f.baseline && f.id == "thread-fixture-001" && f.version == 1 && f.watch == "watch-fixture-002"
+    assert f.generation.is_empty() && f.start == 100 && f.end == 110 && f.data == "persisted\n"
+    assert !f.running && f.cols == 0 && f.rows == 0
+}
+
+test "ws-server-terminal-watch-result-error: keep not-found and nonretryable distinct from an empty baseline" {
+    let text = provide { std.sys.Host } { fixture("ws-server-terminal-watch-result-error")? }
+    let f = terminal_frame(text)?
+    assert f.id == "terminal-fixture-missing" && f.version == 1 && f.watch == "watch-fixture-003"
+    assert f.error == "not-found" && !f.retryable && !f.baseline
+}
+
+test "ws-server-terminal-output-legacy: no cursor metadata is synthesized" {
+    let text = provide { std.sys.Host } { fixture("ws-server-terminal-output-legacy")? }
+    let f = terminal_frame(text)?
+    assert f.id == "terminal-fixture-001" && f.version == 0 && f.watch.is_empty()
+    assert f.data == "legacy frame" && !f.baseline
+    assert std.json.Cursor.new(text).get_field("cursorSync")?.is_none()
+}
+
+test "ws-server-terminal-output-cursor-sync-v1: enforce UTF-16 range and reject malformed sequences" {
+    let text = provide { std.sys.Host } { fixture("ws-server-terminal-output-cursor-sync-v1")? }
+    let f = terminal_frame(text)?
+    assert f.id == "terminal-fixture-001" && f.version == 1 && f.watch == "watch-fixture-001"
+    assert f.start == 11 && f.end == 21 && f.data == "live frame" && f.generation == "instance-fixture-aaa"
+    let unicode = "a😀é"
+    assert utf16_len(unicode) == 5
+    let changed = text.replace("live frame", unicode).replace("21", "16")
+    let next = terminal_frame(changed)?
+    assert next.end - next.start == 5 && next.data == unicode
+    let invalid: Option<TerminalFrame> = try terminal_frame(changed.replace("16", "15"))
+    assert invalid.is_none()
+}
+
+test "ws-terminal-cursor-sync-v2: round-trip watch and resume, contiguous chunks, ACK credit and current cursor" {
+    let data = provide { std.sys.Host } { fixture("ws-terminal-cursor-sync-v2")? }
+    let root = std.json.Cursor.new(data)
+    let watch = watch_request(field_json(root, "watchV2")?)?
+    assert watch.version == 2 && watch.chunk == 4096 && watch.window == 8192
+    let resume = watch_request(field_json(root, "watchV2Resume")?)?
+    assert resume.generation == "instance-fixture-aaa" && resume.cursor == 108
+    assert resume.encode() == root.field("watchV2Resume")?.decode<std.json.Value>()?.encode()
+    let ack = field_json(root, "ack")?
+    assert ack_cursor(ack, watch.id, watch.watch)? == 106
+    assert acknowledgement(watch.id, watch.watch, 106) == std.json.Value.parse(ack)?.encode()
+    let invalid: Option<u64> = try ack_cursor(ack.replace("\"version\": 2", "\"version\": 1"), watch.id, watch.watch)
+    assert invalid.is_none()
+    let chunks = root.field("chunks")?
+    let i = 0u64
+    let end = 100u64
+    let full = ""
+    while chunks.next_elem()? is .Some(child) {
+        let f = terminal_frame(std.text.from_utf8_slice(child.raw()?)?)?
+        assert f.version == 2 && f.watch == watch.watch && f.id == watch.id
+        assert f.generation == resume.generation && f.baseline && !f.resume && f.running
+        assert f.count == 3 && f.index == i && f.start == end && f.end - f.start == utf16_len(f.data)
+        if i == 2 { assert f.cols == 80 && f.rows == 24 } else { assert f.cols == 0 && f.rows == 0 }
+        full.push(f.data)
+        end = f.end
+        i += 1
+    }
+    assert i == 3 && end == 108 && full == "abcdefgh"
+    let current = terminal_frame(field_json(root, "resumeUpToDateChunk")?)?
+    assert current.watch == resume.watch && current.resume && current.data.is_empty()
+    assert current.count == 1 && current.index == 0 && current.start == 108 && current.end == 108
+}

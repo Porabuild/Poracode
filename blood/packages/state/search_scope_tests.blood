@@ -1,0 +1,64 @@
+/// 1:1 behavioral parity tests for:
+/// - `src/renderer/commands/searchScope.test.ts` (5/5)
+/// - `src/renderer/commands/everythingSearchSections.test.ts` (2/2)
+namespace state
+
+// searchScope.test.ts (1-5)
+test "searches the open file tree from Home without an editor overlay" {
+    let scope = resolve_search_scope(SearchScopeInput {
+        files_project_id: "p-home", files_worktree_path: "/wt/home"
+    })
+    assert scope.project_id == "p-home" && scope.worktree_path == "/wt/home"
+}
+
+test "uses a visible editor's project/worktree ahead of the thread behind it" {
+    let scope = resolve_search_scope(SearchScopeInput {
+        view_project_id: "p-thread", thread_worktree_path: "/wt/thread", thread_worktree_branch: "feat"
+        editor_visible: true, editor_project_id: "p-ed", editor_worktree_path: "/wt/ed"
+    })
+    assert scope.project_id == "p-ed" && scope.worktree_path == "/wt/ed" && scope.worktree_branch.is_empty()
+}
+
+test "uses a focused tree ahead of the underlying view" {
+    let scope = resolve_search_scope(SearchScopeInput {
+        view_project_id: "p-thread", focused_tree: true
+        files_project_id: "p-tree", files_worktree_path: "/wt/tree"
+    })
+    assert scope.project_id == "p-tree" && scope.worktree_path == "/wt/tree"
+}
+
+test "ignores a closed stale editor and preserves the focused thread worktree" {
+    let scope = resolve_search_scope(SearchScopeInput {
+        view_project_id: "p-thread", thread_worktree_path: "/wt/t", thread_worktree_branch: "main"
+        editor_visible: false, editor_project_id: "p-stale", editor_worktree_path: "/wt/stale"
+    })
+    assert scope.project_id == "p-thread" && scope.worktree_path == "/wt/t" && scope.worktree_branch == "main"
+}
+
+test "preserves split-draft project scope without inventing a worktree" {
+    let scope = resolve_search_scope(SearchScopeInput {
+        view_project_id: "p-draft", files_project_id: "p-other", files_worktree_path: "/wt/other"
+    })
+    assert scope.project_id == "p-draft" && scope.worktree_path.is_empty() && scope.worktree_branch.is_empty()
+}
+
+// everythingSearchSections.test.ts (1-2)
+test "shows counts and a selectable expansion result without losing matches in category view" {
+    let ranked = rank_search_sections([
+        SearchSectionSummary { category: "threads", total_count: 11, top_score: 80 },
+        SearchSectionSummary { category: "commands", total_count: 3, top_score: 60 },
+        SearchSectionSummary { category: "empty", total_count: 0, top_score: 99 }
+    ], 5)
+    assert ranked.len() == 2
+    assert ranked[0].total_count == 11 && ranked[0].visible_count == 5 && ranked[0].has_expansion
+    assert ranked[1].total_count == 3 && ranked[1].visible_count == 3 && !ranked[1].has_expansion
+}
+
+test "puts the group with the most relevant match first" {
+    let ranked = rank_search_sections([
+        SearchSectionSummary { category: "commands", total_count: 2, top_score: 45 },
+        SearchSectionSummary { category: "files", total_count: 4, top_score: 120 },
+        SearchSectionSummary { category: "threads", total_count: 6, top_score: 90 }
+    ], 5)
+    assert ranked.len() == 3 && ranked[0].category == "files" && ranked[1].category == "threads" && ranked[2].category == "commands"
+}

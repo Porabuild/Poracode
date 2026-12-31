@@ -1,0 +1,244 @@
+namespace state
+
+// Experiment winner decision controller: merges a crowned winner through the
+// real host Git procedures, opens a candidate pull request through the real
+// host PR procedures, verifies snapshot freshness before merge, and hands
+// candidate retirement to a separate controller through one typed,
+// authority-bound intent. No deletion or judging engine lives here.
+
+@derive(Copy, Eq)
+pub enum TrialWinnerKind { None, Merge, CreatePr }
+
+@derive(Copy, Eq)
+pub enum TrialWinnerPhase {
+    Idle
+    ListingWorktrees
+    CheckingOwner
+    PreSnapshot
+    StatusCheck
+    Committing
+    WaitingSnapshot
+    SourceBranch
+    MergeStatus
+    Merging
+    Retiring
+    CommittingDecision
+    Pushing
+    Summarizing
+    CreatingPr
+    Releasing
+    Done
+    Failed
+    Cancelled
+}
+
+@derive(Copy, Eq)
+pub enum TrialWinnerIntentKind { Snapshot, Retire, PrAutomation, RefreshGit }
+
+/// Authority-bound typed effect for a local-only desktop action (`Snapshot`),
+/// a retirement-controller handoff (`Retire`), or a non-blocking client
+/// follow-up (`PrAutomation`, `RefreshGit`). Snapshot and Retire require a
+/// matching completion callback before the controller advances.
+pub struct TrialWinnerIntent {
+    pub id: u64 = 0
+    pub kind: TrialWinnerIntentKind = .RefreshGit
+    pub experiment_id: str = ""
+    pub thread_id: str = ""
+    pub project_id: str = ""
+    pub project_location: str = ""
+    pub worktree_path: str = ""
+    pub branch: str = ""
+    pub pr_number: u64 = 0
+    pub operation: str = ""
+    pub payload: str = ""
+    pub body: str = ""
+    pub candidates: Vec<protocol.ExperimentCandidate> = []
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub generation: u64 = 0
+}
+
+/// Result for one candidate from the separate retirement controller. Results
+/// must match the intent's candidate order exactly.
+pub struct TrialWinnerRetirementResult {
+    pub thread_id: str
+    pub removed: bool = false
+}
+
+pub struct TrialWinner {
+    pub kind: TrialWinnerKind = .None
+    pub phase: TrialWinnerPhase = .Idle
+    pub active: bool = false
+    pub completed: bool = false
+    pub succeeded: bool = false
+    pub cancelled: bool = false
+    pub experiment_id: str = ""
+    pub thread_id: str = ""
+    pub winner_thread_id: str = ""
+    pub pr_number: u64 = 0
+    pub merged_source_branch: str = ""
+    pub cleaned_thread_ids: Vec<str> = []
+    pub released_thread_ids: Vec<str> = []
+    pub removed_experiment_id: str = ""
+    pub cleanup_complete: bool = false
+    pub error_kind: TrialWinnerErrorKind = .None
+    pub error: str = ""
+    pub generation: u64 = 0
+    priv owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    priv experiment: Option<protocol.Experiment> = .None
+    priv candidate: Option<protocol.ExperimentCandidate> = .None
+    priv candidate_thread_ids: Vec<str> = []
+    priv project_id: str = ""
+    priv project_location: str = ""
+    priv worktree_path: str = ""
+    priv worktree_location: str = ""
+    priv source_branch: str = ""
+    priv expected_worktree_commit: str = ""
+    priv requires_snapshot_hash: bool = false
+    priv snapshot_expected_hash: str = ""
+    priv snapshot_revision: str = ""
+    priv snapshot_seq: u64 = 0
+    priv snapshot_crown_json: str = ""
+    priv language: str = ""
+    priv token: u64 = 0
+    priv pending_command: Option<TrialWinnerPendingCommand> = .None
+    priv next_intent_id: u64 = 1
+    priv queued: Vec<TrialWinnerIntent> = []
+    priv inflight_id: u64 = 0
+    priv inflight_taken: bool = false
+}
+
+priv struct TrialWinnerPendingCommand {
+    pub token: u64 = 0
+    pub command_id: str = ""
+    pub body: str = ""
+    pub kind: str = ""
+    pub experiment_id: str = ""
+    pub starting_revision: str = ""
+    pub record: Option<protocol.Experiment> = .None
+    pub retries: u64 = 0
+    pub uncertain_seen: bool = false
+}
+
+priv struct TrialWinnerCall {
+    pub ok: bool = false
+    pub token: u64 = 0
+    pub invalid: bool = false
+    pub error: str = ""
+}
+
+pub fn TrialWinner.new() -> TrialWinner { TrialWinner {} }
+
+pub fn trial_winner_busy(w: TrialWinner) -> bool { w.active }
+
+pub fn trial_winner_pending_intent(w: TrialWinner) -> bool {
+    !w.queued.is_empty() || w.inflight_taken
+}
+
+priv fn tw_reply_error(reply: Receipt) -> str {
+    if !reply.message.is_empty() { return reply.message.clone() }
+    if !reply.error.is_empty() { return reply.error.clone() }
+    "host-error"
+}
+
+priv fn tw_flow_prefix(kind: TrialWinnerKind) -> str {
+    if kind == .Merge { return "Unable to merge the experiment winner: " }
+    if kind == .CreatePr { return "Unable to create the pull request: " }
+    ""
+}
+
+priv fn tw_issue(mut c: Connection, name: str, payload: Option<str>) -> TrialWinnerCall {
+    let .Some(body) = payload.clone() else {
+        return TrialWinnerCall { invalid: true, error: "The request could not be prepared." }
+    }
+    if !c.can_call(name) {
+        return TrialWinnerCall { error: "The desktop's own server refused the change." }
+    }
+    let ticket: Option<u64> = try c.call(name, body)
+    let .Some(token) = ticket else {
+        return TrialWinnerCall { error: "The desktop's own server refused the change." }
+    }
+    TrialWinnerCall { ok: true, token }
+}
+
+priv fn tw_release_tokens(mut w: TrialWinner, mut c: Connection) {
+    if w.token != 0 {
+        c.release_read(w.token)
+        w.token = 0
+    }
+    if w.pending_command is .Some(pending) && pending.token != 0 {
+        c.release_read(pending.token)
+    }
+}
+
+priv fn tw_fail(mut w: TrialWinner, mut c: Connection, kind: TrialWinnerErrorKind, message: str) {
+    tw_release_tokens(mut w, mut c)
+    w.pending_command = .None
+    w.active = false
+    w.completed = true
+    w.succeeded = false
+    w.phase = .Failed
+    w.error_kind = kind
+    w.error = message.clone()
+    w.inflight_id = 0
+    w.inflight_taken = false
+    let keep: Vec<TrialWinnerIntent> = []
+    for i in 0..w.queued.len() {
+        if w.queued[i].kind == .PrAutomation { keep.push(w.queued[i].clone()) }
+    }
+    w.queued = move keep
+}
+
+priv fn tw_fail_issue(mut w: TrialWinner, mut c: Connection, issued: TrialWinnerCall) {
+    if issued.invalid {
+        tw_fail(mut w, mut c, .Invalid, "${tw_flow_prefix(w.kind)}${issued.error}")
+    } else {
+        tw_fail(mut w, mut c, .Permission, "${tw_flow_prefix(w.kind)}${issued.error}")
+    }
+}
+
+priv fn tw_start_cleanup(mut w: TrialWinner, mut c: Connection) {
+    tw_release_tokens(mut w, mut c)
+    let next_generation = w.generation + 1
+    let next_intent_id = w.next_intent_id
+    w = TrialWinner { generation: next_generation, next_intent_id }
+}
+
+pub fn trial_winner_reset(mut w: TrialWinner, mut c: Connection) {
+    tw_release_tokens(mut w, mut c)
+    let next_generation = w.generation + 1
+    let next_intent_id = w.next_intent_id
+    w = TrialWinner { generation: next_generation, next_intent_id }
+    w.phase = .Cancelled
+    w.cancelled = true
+    w.completed = true
+}
+
+priv fn tw_emit_refresh(mut w: TrialWinner) {
+    let id = w.next_intent_id
+    w.next_intent_id += 1
+    w.queued.push(TrialWinnerIntent {
+        id, kind: .RefreshGit, experiment_id: w.experiment_id.clone(),
+        project_id: w.project_id.clone(), project_location: w.project_location.clone(),
+        owner: w.owner.clone(), generation: w.generation
+    })
+}
+
+pub fn trial_winner_take_intent(mut w: TrialWinner, mut c: Connection) -> Option<TrialWinnerIntent> {
+    while !w.queued.is_empty() {
+        let .Some(intent) = w.queued.try_remove(0) else { return .None }
+        let authority_ok = CatalogAuthority.matches(intent.owner, c) && c.phase == .Live &&
+            c.experiment_authority()
+        if !authority_ok {
+            if w.active && intent.generation == w.generation {
+                tw_fail(mut w, mut c, .Stale, "Connection changed during the experiment action.")
+            }
+            continue
+        }
+        if intent.kind == .Snapshot || intent.kind == .Retire {
+            w.inflight_id = intent.id
+            w.inflight_taken = true
+        }
+        return .Some(intent)
+    }
+    .None
+}

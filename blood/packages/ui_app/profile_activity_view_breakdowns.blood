@@ -1,0 +1,240 @@
+namespace ui_app
+
+priv fn pv_breakdown_bars(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme, key:str, title:str, caption:str,
+    entries:Vec<protocol.ProfileBreakdownEntry>, loading:bool, loading_rows:u64, empty_text:str, show_percent:bool,
+    format_kind:str, limit:u64, width:f32) {
+    v.col(key, ui.Box { w:.Fixed(width), gap:12.0 }) { mut v =>
+        v.row("head", ui.Box { align:.Center, gap:8.0 }) { mut v =>
+            poraui.text(mut v, "title", title, t, poraui.Text { size:14.0, face:ui.FACE_SEMIBOLD, width:.Fill })
+            if !caption.is_empty() { poraui.text(mut v, "caption", caption, t, poraui.Text { size:12.0, muted:true }) }
+        }
+        pv_tile(mut v, "list", t, 14.0, 10.0) { mut v =>
+            if loading && entries.is_empty() {
+                for i in 0u64..loading_rows {
+                    v.col_at("skeleton", i, ui.Box { gap:6.0 }) { mut v =>
+                        v.row("line", ui.Box { align:.Center }) { mut v =>
+                            poraui.skeleton(mut v, "name", t, 110.0, 12.0)
+                            pv_spacer_h(mut v, "space")
+                            poraui.skeleton(mut v, "value", t, 36.0, 12.0)
+                        }
+                        poraui.skeleton(mut v, "bar", t, std.f32.max(40.0, width - 28.0), 6.0)
+                    }
+                }
+            } else if entries.is_empty() {
+                poraui.text(mut v,"empty",empty_text,t,poraui.Text {size:12.0,line_height:24.0,muted:true,width:.Fill})
+            } else {
+                let count = if entries.len() < limit { entries.len() } else { limit }
+                let bar_max = std.f32.max(40.0, width - 28.0)
+                for i in 0u64..count {
+                    let entry = entries[i]
+                    v.col_at("row", i, ui.Box { gap:5.0 }) { mut v =>
+                        v.row("line", ui.Box { align:.Center, gap:8.0 }) { mut v =>
+                            if key == "models" {
+                                let display=state.profile_model_entry(entry.key,entry.label,s.connection.providers)
+                                agent_mark(s,mut v,"provider",display.provider_key,16.0,t.foreground)
+                                poraui.text(mut v, "name", display.model_label.clone(), t, poraui.Text { size:12.0, face:ui.FACE_MEDIUM, width:.Fill, line_height:17.0 })
+                                if !display.account_suffix.is_empty() {
+                                    poraui.text(mut v, "suffix", "· ${display.account_suffix}", t, poraui.Text { size:11.0, muted:true })
+                                }
+                            } else {
+                                if key=="providers" || key=="accounts" {
+                                    agent_mark(s,mut v,"provider",entry.key,16.0,t.foreground)
+                                }
+                                poraui.text(mut v, "name", entry.label, t, poraui.Text { size:12.0, face:ui.FACE_MEDIUM, width:.Fill })
+                            }
+                            let count_text = if format_kind == "tokens" { state.profile_compact(entry.count) }
+                                else { state.profile_number(if entry.count < 0.0 { 0u64 } else { std.f64.floor(entry.count + 0.5).to_u64() }) }
+                            poraui.text(mut v, "count", count_text, t, poraui.Text { size:12.0, muted:true })
+                            if show_percent {
+                                let pct = state.profile_percent_number(entry.percent)
+                                poraui.text(mut v, "percent", "${pct}%", t, poraui.Text { size:12.0, muted:true })
+                            }
+                        }
+                        let pct_val = std.f32.clamp(entry.percent.to_f32(), 0.0, 100.0)
+                        let fill_w = if pct_val > 0.0 { std.f32.max(2.0, bar_max * pct_val / 100.0) } else { 0.0 }
+                        v.row("track", ui.Box { h:.Fixed(6.0), style:v.style(ui.Style {
+                            bg:.Some(poraui.ink(t.default)), radius:3.0, clip_children:true
+                        }) }) { mut v =>
+                            if fill_w > 0.0 {
+                                v.row("fill", ui.Box { w:.Fixed(fill_w), h:.Fill, style:v.style(ui.Style {
+                                    bg:.Some(poraui.ink(t.foreground)), radius:3.0
+                                }) }) { mut _v => }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn pv_plugin_entries(items:[protocol.ProfileSkillUsage]) -> Vec<protocol.ProfileBreakdownEntry> {
+    let out:Vec<protocol.ProfileBreakdownEntry> = []
+    let max = 0u64
+    for item in items { if item.run_count > max { max = item.run_count } }
+    for item in items {
+        out.push(protocol.ProfileBreakdownEntry {
+            key:"${item.kind}:${item.name}", label:item.display_name.clone(), count:item.run_count.to_f64()
+            percent: if max > 0u64 { item.run_count.to_f64() / max.to_f64() * 100.0 } else { 0.0 }
+        })
+    }
+    move out
+}
+
+priv fn pv_plugins(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+    core_pending:bool, tokens_pending:bool, width:f32) {
+    let labels = s.catalog
+    let loaded = core is .Some(_)
+    let mut_skills = 0u64
+    let mut_mcps = 0u64
+    if core is .Some(c) { mut_skills = c.skills.len(); mut_mcps = c.mcps.len() }
+    let show_skills = core_pending || (loaded && mut_skills > 0u64)
+    let show_mcps = core_pending || (loaded && mut_mcps > 0u64)
+    if !show_skills && !show_mcps { return }
+    let skills:Vec<protocol.ProfileBreakdownEntry> = if core is .Some(c) { pv_plugin_entries(c.skills.clone()) } else { [] }
+    let mcps:Vec<protocol.ProfileBreakdownEntry> = if core is .Some(c) { pv_plugin_entries(c.mcps.clone()) } else { [] }
+    if show_skills && show_mcps && width >= 640.0 {
+        let half = (width - 16.0) / 2.0
+        v.row("plugins", ui.Box { gap:16.0, align:.Start }) { mut v =>
+            pv_breakdown_bars(s, mut v, t, "skills", labels.text("Skills").to_owned(), "", skills, core_pending, 4u64,
+                labels.text("No skills used yet.").to_owned(), false, "plugin", 12u64, half)
+            pv_breakdown_bars(s, mut v, t, "mcps", labels.text("MCP servers").to_owned(), "", mcps, core_pending, 4u64,
+                labels.text("No MCP tools used yet.").to_owned(), false, "plugin", 12u64, half)
+        }
+    } else {
+        if show_skills {
+            pv_breakdown_bars(s, mut v, t, "skills", labels.text("Skills").to_owned(), "", skills, core_pending, 4u64,
+                labels.text("No skills used yet.").to_owned(), false, "plugin", 12u64, width)
+        }
+        if show_mcps {
+            pv_breakdown_bars(s, mut v, t, "mcps", labels.text("MCP servers").to_owned(), "", mcps, core_pending, 4u64,
+                labels.text("No MCP tools used yet.").to_owned(), false, "plugin", 12u64, width)
+        }
+    }
+}
+
+priv fn pv_token_provider_entries(list:Vec<protocol.ProfileTokenProvider>) -> Vec<protocol.ProfileBreakdownEntry> {
+    let out:Vec<protocol.ProfileBreakdownEntry> = []
+    for item in list {
+        out.push(protocol.ProfileBreakdownEntry {
+            key:item.provider.clone(), label:item.label.clone(), count:item.tokens.to_f64(), percent:item.percent
+        })
+    }
+    move out
+}
+
+priv fn pv_ai_actions_card(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+    loading:bool, width:f32) {
+    let labels = s.catalog
+    v.col("ai", ui.Box { w:.Fixed(width), gap:12.0 }) { mut v =>
+        poraui.text(mut v, "title", labels.text("AI git actions"), t, poraui.Text { size:14.0, face:ui.FACE_SEMIBOLD, width:.Fill })
+        pv_tile(mut v, "list", t, 12.0, 8.0) { mut v =>
+            let actions = if core is .Some(c) { c.ai_actions.len() } else { 0u64 }
+            if loading && actions == 0u64 {
+                for i in 0u64..3u64 {
+                    v.row_at("skeleton", i, ui.Box { h:.Fixed(24.0), align:.Center }) { mut v =>
+                        poraui.skeleton(mut v, "name", t, 110.0, 12.0)
+                        pv_spacer_h(mut v, "space")
+                        poraui.skeleton(mut v, "value", t, 30.0, 12.0)
+                    }
+                }
+            } else if actions == 0u64 {
+                poraui.text(mut v, "empty", labels.text("No AI commits, PRs, or conflict resolutions tracked yet."), t,
+                    poraui.Text { size:12.0, muted:true, width:.Fill })
+            } else if core is .Some(c) {
+                for i in 0u64..c.ai_actions.len() {
+                    let action = c.ai_actions[i]
+                    v.row_at("row", i, ui.Box { h:.Fixed(28.0), align:.Center, gap:8.0 }) { mut v =>
+                        let icon = match action.action_type.clone() {
+                            "commit" => poraui.theme.IconName.GitCommitHorizontal
+                            "pr" => poraui.theme.IconName.GitPullRequest
+                            _ => poraui.theme.IconName.GitMerge
+                        }
+                        draw_icon(mut v, "icon", icon, 14.0, t.muted, "")
+                        poraui.text(mut v, "name", action.label.clone(), t, poraui.Text { size:12.0, face:ui.FACE_MEDIUM, width:.Fill })
+                        if action.top_provider is .Some(prov) {
+                            let via = if action.top_model is .Some(model) { "$prov - $model" } else { prov.clone() }
+                            poraui.text(mut v, "via", via, t, poraui.Text { size:11.0, muted:true })
+                        }
+                        poraui.text(mut v, "count", state.profile_number(action.count), t, poraui.Text { size:12.0, face:ui.FACE_MEDIUM })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn pv_breakdowns(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+    tokens:Option<protocol.ProfileTokenStats>, metric:str, tokens_available:bool, core_pending:bool, tokens_pending:bool,
+    width:f32, narrow:bool) {
+    let labels = s.catalog
+    let models_pending = core_pending || tokens_pending
+    let metric_is_tokens = metric == "tokens" && tokens_available
+    let providers_by_tokens = metric_is_tokens && tokens is .Some(tk) && tk.providers.len() > 0u64
+    let provider_entries = if providers_by_tokens && tokens is .Some(tk) {
+        pv_token_provider_entries(tk.providers)
+    } else if core is .Some(c) { c.providers.clone() } else { [] }
+    let accounts_by_tokens = metric_is_tokens && tokens is .Some(tk) && tk.accounts.len() > 0u64
+    let account_entries = if accounts_by_tokens && tokens is .Some(tk) {
+        pv_token_provider_entries(tk.accounts)
+    } else if core is .Some(c) { c.accounts.clone() } else { [] }
+    let multiple = s.profile.data.selection.provider.is_empty() && account_entries.len() > 1u64 && account_entries.any { e => e.key.contains(":") }
+    let token_models:Vec<protocol.ProfileBreakdownEntry> = if tokens is .Some(tk) { tk.models.clone() } else { [] }
+    let core_models:Vec<protocol.ProfileBreakdownEntry> = if core is .Some(c) { c.models.clone() } else { [] }
+    let models_by_tokens = metric_is_tokens && token_models.len() > 0u64
+    let model_entries = if models_by_tokens { token_models.clone() } else { core_models.clone() }
+    let show_models = models_pending || (metric_is_tokens && token_models.len() > 0u64) || core_models.len() > 0u64
+    let providers_title = labels.text("Providers").to_owned()
+    let caption = labels.text(if providers_by_tokens { "by tokens" } else { "by prompts" }).to_owned()
+    let empty_activity = labels.text("No activity yet.").to_owned()
+    let col_w = width
+    if show_models && !narrow && width >= 640.0 {
+        let half = (width - 16.0) / 2.0
+        v.row("providers-models", ui.Box { gap:16.0, align:.Start }) { mut v =>
+            pv_breakdown_bars(s, mut v, t, "providers", providers_title.clone(), caption.clone(), provider_entries,
+                models_pending, 4u64, empty_activity.clone(), true, if providers_by_tokens { "tokens" } else { "providers" }, 6u64, half)
+            pv_breakdown_bars(s, mut v, t, "models", labels.text("Model usage").to_owned(),
+                labels.text(if models_by_tokens { "by tokens" } else { "by prompts" }).to_owned(), model_entries,
+                models_pending, 4u64, labels.text("No data yet.").to_owned(), true,
+                if models_by_tokens { "tokens" } else { "model" }, 6u64, half)
+        }
+    } else {
+        pv_breakdown_bars(s, mut v, t, "providers", providers_title, caption, provider_entries,
+            models_pending, 4u64, empty_activity, true, if providers_by_tokens { "tokens" } else { "providers" }, 6u64, col_w)
+        if show_models {
+            pv_breakdown_bars(s, mut v, t, "models", labels.text("Model usage").to_owned(),
+                labels.text(if models_by_tokens { "by tokens" } else { "by prompts" }).to_owned(), model_entries,
+                models_pending, 4u64, labels.text("No data yet.").to_owned(), true,
+                if models_by_tokens { "tokens" } else { "model" }, 6u64, col_w)
+        }
+    }
+    if multiple {
+        pv_breakdown_bars(s, mut v, t, "accounts", labels.text("Accounts").to_owned(),
+            labels.text(if accounts_by_tokens { "by tokens" } else { "by prompts" }).to_owned(), account_entries,
+            core_pending, 3u64, empty_activity.clone(), true, if accounts_by_tokens { "tokens" } else { "accounts" }, 12u64, width)
+    }
+    let modes_entries:Vec<protocol.ProfileBreakdownEntry> = if core is .Some(c) { c.modes.clone() } else { [] }
+    let show_modes = core_pending || modes_entries.len() > 0u64
+    let actions_len = if core is .Some(c) { c.ai_actions.len() } else { 0u64 }
+    let show_ai = core_pending || actions_len > 0u64
+    if show_modes || show_ai {
+        if show_modes && show_ai && width >= 640.0 {
+            let half = (width - 16.0) / 2.0
+            v.row("modes-ai", ui.Box { gap:16.0, align:.Start }) { mut v =>
+                pv_breakdown_bars(s, mut v, t, "modes", labels.text("Modes").to_owned(), "", modes_entries,
+                    core_pending, 2u64, labels.text("No threads yet.").to_owned(), true, "plain", 12u64, half)
+                pv_ai_actions_card(s, mut v, t, core.clone(), core_pending, half)
+            }
+        } else {
+            if show_modes {
+                pv_breakdown_bars(s, mut v, t, "modes", labels.text("Modes").to_owned(), "", modes_entries,
+                    core_pending, 2u64, labels.text("No threads yet.").to_owned(), true, "plain", 12u64, width)
+            }
+            if show_ai {
+                pv_ai_actions_card(s, mut v, t, core, core_pending, width)
+            }
+        }
+    }
+}
+
+// ----- Costs --------------------------------------------------------------

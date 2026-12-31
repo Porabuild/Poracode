@@ -1,0 +1,239 @@
+namespace state
+
+// A front trim may land inside a UTF-16 pair following an ASCII prefix.
+// Drop the entire scalar in that case, never keep an over-budget unit.
+priv fn terminal_feed_front(data:str,excess:u64) -> (u64,u64) {
+    if protocol.byte_offset(data,excess) is .Some(offset) {return (offset,excess)}
+    if protocol.byte_offset(data,excess+1) is .Some(offset) {return (offset,excess+1)}
+    (data.len(),protocol.utf16_len(data))
+}
+
+fn terminal_feed_trim_front(data: str, cap: u64) -> (str, u64) {
+    let total=protocol.utf16_len(data)
+    if total<=cap {return (data.clone(),0u64)}
+    let (at,removed)=terminal_feed_front(data,total-cap)
+    let tail:view str=data[at..data.len()]
+    (tail.to_owned(),removed)
+}
+
+priv fn terminal_feed_trim_cache(mut f: TerminalFeed) {
+    if f.cache_units<=f.limits.cache_units {return}
+    let (at,removed)=terminal_feed_front(f.cache_data,f.cache_units-f.limits.cache_units)
+    let tail:view str=f.cache_data[at..f.cache_data.len()]
+    f.cache_data=tail.to_owned()
+    f.cache_from+=removed
+    f.cache_units-=removed
+}
+
+fn terminal_feed_set_cache(
+    mut f: TerminalFeed,
+    data: str,
+    from_cursor: u64,
+    to_cursor: u64,
+    generation: str,
+    running: bool,
+) {
+    let (kept, trimmed) = terminal_feed_trim_front(data, f.limits.cache_units)
+    f.cache_data = kept
+    f.cache_units = protocol.utf16_len(f.cache_data)
+    f.cache_from = from_cursor + trimmed
+    f.cache_cursor = to_cursor
+    f.cache_generation = generation.clone()
+    f.cache_running = running
+    f.cache_valid = true
+}
+
+fn terminal_feed_ack(
+    mut f: TerminalFeed,
+    frame: protocol.TerminalFrame,
+    mut effects: Vec<TerminalFeedEffect>,
+) {
+    if frame.version != 2 || frame.watch != f.watch_id { return }
+    if f.ack_watch != frame.watch {
+        f.ack_watch = frame.watch.clone()
+        f.acked_through = 0
+    }
+    // Every accepted index gets credit, even the empty completion
+    // marker at cursor zero. Duplicate indices have already returned.
+    if frame.end < f.acked_through { return }
+    f.acked_through = frame.end
+    effects.push(.Ack(protocol.acknowledgement(frame.id, frame.watch, frame.end)))
+}
+
+priv fn terminal_feed_buffer(
+    mut f: TerminalFeed,
+    frame: protocol.TerminalFrame,
+    mut effects: Vec<TerminalFeedEffect>,
+) {
+    if frame.end <= frame.start { return }
+    let units = frame.end - frame.start
+    if units > f.limits.pending_units || f.pending_units + units > f.limits.pending_units ||
+        f.pending_frames.len() >= f.limits.pending_frames {
+        terminal_feed_clear_pending(mut f)
+        let resync = terminal_feed_resync(mut f)
+        for effect in resync { effects.push(effect.clone()) }
+        return
+    }
+    f.pending_units += units
+    f.pending_frames.push(frame.clone())
+}
+
+priv fn terminal_feed_apply_live(
+    mut f: TerminalFeed,
+    frame: protocol.TerminalFrame,
+    mut effects: Vec<TerminalFeedEffect>,
+) -> bool {
+    if f.awaiting_baseline || !f.cache_valid {
+        terminal_feed_buffer(mut f, frame, mut effects)
+        return false
+    }
+    if f.cache_generation.is_empty() || f.cache_generation != frame.generation {
+        let resync = terminal_feed_resync(mut f)
+        for effect in resync { effects.push(effect.clone()) }
+        return true
+    }
+    if frame.start > f.cache_cursor {
+        let resync = terminal_feed_resync(mut f)
+        for effect in resync { effects.push(effect.clone()) }
+        return true
+    }
+    if frame.end <= f.cache_cursor { return false }
+    let skip = f.cache_cursor - frame.start
+    let .Some(offset) = protocol.byte_offset(frame.data, skip) else {
+        // Never split a UTF-16 surrogate pair or guess bytes: resnapshot.
+        let resync = terminal_feed_resync(mut f)
+        for effect in resync { effects.push(effect.clone()) }
+        return true
+    }
+    let suffix = frame.data[offset..frame.data.len()].clone()
+    let geometry_from = f.cache_cursor
+    let action = f.tape.apply(frame.clone())
+    if action == .Resync {
+        let resync = terminal_feed_resync(mut f)
+        for effect in resync { effects.push(effect.clone()) }
+        return true
+    }
+    if action == .Ignore || action == .Stopped || action == .Buffer { return false }
+    if !suffix.is_empty() {
+        terminal_feed_columns_record(mut f.cache_columns, geometry_from, frame.end, frame.width)
+    }
+    f.cache_data.push(suffix)
+    f.cache_units += protocol.utf16_len(suffix)
+    f.cache_cursor = frame.end
+    f.resyncs = 0
+    terminal_feed_trim_cache(mut f)
+    effects.push(.Output(suffix))
+    false
+}
+
+fn terminal_feed_flush_pending(
+    mut f: TerminalFeed,
+    mut effects: Vec<TerminalFeedEffect>,
+) {
+    let pending = std.mem.replace(mut f.pending_frames, [])
+    f.pending_units = 0
+    for frame in pending {
+        let resynced = terminal_feed_apply_live(mut f, frame, mut effects)
+        if resynced { return }
+    }
+}
+
+pub fn TerminalFeed.handle_frame(
+    mut f: TerminalFeed,
+    move frame: protocol.TerminalFrame,
+) -> Vec<TerminalFeedEffect> {
+    let effects: Vec<TerminalFeedEffect> = []
+    if !f.connected || !f.watch_active || f.stopped { return effects }
+    if frame.id != f.id { return effects }
+    if frame.version == 0 {
+        if f.version != 0 {return terminal_feed_resync(mut f)}
+        let data = frame.data.clone()
+        let action = f.tape.apply(move frame)
+        if action == .Append || action == .Replace || action == .Suffix { effects.push(.Output(data)) }
+        return effects
+    }
+    if f.watch_id.is_empty() || frame.watch != f.watch_id { return effects }
+    if !frame.error.is_empty() {
+        if !f.awaiting_baseline {return effects}
+        let code = frame.error.clone()
+        if f.version == 2 && !f.downgraded_to_v1 && frame.reason == "unsupported-version" {
+            // Explicit v2 downgrade on this connection: discard the v2 attempt
+            // and re-arm a fresh v1 watch immediately, without surfacing error.
+            f.downgraded_to_v1 = true
+            f.stopped = false
+            f.retrying = false
+            f.error = ""
+            f.error_retryable = false
+            f.error_delivered = false
+            f.awaiting_baseline = false
+            f.watch_active = false
+            f.watch_id = ""
+            f.tape.watch = ""
+            terminal_feed_clear_pending(mut f)
+            terminal_feed_clear_assembly(mut f)
+            f.cache_valid = false
+            f.cache_data = ""
+            f.cache_units = 0
+            f.cache_from = 0
+            f.cache_cursor = 0
+            f.cache_generation = ""
+            f.cache_cols = 0
+            f.cache_rows = 0
+            f.cache_columns.clear()
+            f.cache_boundaries.clear()
+            f.acked_through = 0
+            f.ack_watch = ""
+            if f.connected && f.watched() {
+                if terminal_feed_start_watch(mut f) is .Some(watch) { effects.push(.Watch(watch)) }
+            }
+            return effects
+        }
+        if frame.retryable {return f.defer_retry(code)}
+        return terminal_feed_stop(mut f, code, false)
+    }
+    if frame.baseline {
+        if !f.awaiting_baseline { return effects }
+        if frame.version == 2 {
+            if f.version != 2 || f.downgraded_to_v1 { return effects }
+            return terminal_feed_handle_chunk(mut f, move frame)
+        }
+        let data = frame.data.clone()
+        let start = frame.start
+        let end = frame.end
+        let generation = frame.generation.clone()
+        let running = frame.running
+        let replies = frame.replies
+        let cols = frame.cols
+        let rows = frame.rows
+        let history = frame.history.clone()
+        let boundaries = frame.boundaries.clone()
+        let previous_valid = f.cache_valid
+        let previous_gen = f.cache_generation.clone()
+        let previous_cursor = f.cache_cursor
+        let action = f.tape.apply(move frame)
+        if action == .Resync {
+            return terminal_feed_resync(mut f)
+        }
+        if action == .Stopped || action == .Ignore { return effects }
+        terminal_feed_set_cache(mut f, data, start, end, generation, running)
+        f.cache_cols = cols
+        f.cache_rows = rows
+        f.cache_columns.clear()
+        let changes = terminal_feed_parse_columns(history)
+        terminal_feed_columns_install(mut f.cache_columns, f.cache_from, f.cache_cursor, changes)
+        f.cache_boundaries.clear()
+        terminal_feed_boundaries_append(mut f.cache_boundaries, terminal_feed_parse_boundaries(boundaries))
+        f.awaiting_baseline = false
+        f.retry_attempt = 0
+        f.retrying = false
+        let progressed = !generation.is_empty() &&
+            (!previous_valid || previous_gen != generation || end > previous_cursor)
+        if progressed { f.resyncs = 0 }
+        let replies_from: Option<u64> = if replies < end { .Some(replies) } else { .None }
+        effects.push(.Snapshot(terminal_feed_make_snapshot(f, true, replies_from)))
+        terminal_feed_flush_pending(mut f, mut effects)
+        return effects
+    }
+    let _ = terminal_feed_apply_live(mut f, frame, mut effects)
+    effects
+}

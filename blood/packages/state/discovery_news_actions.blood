@@ -1,0 +1,155 @@
+namespace state
+
+priv fn discovery_news_retire(mut s: DiscoveryNewsState, id: str) {
+    if s.memory.highlight_history.retired.contains(id) { return }
+    s.memory.highlight_history.retire(id)
+    s.effects.push(.RetireHighlight { id: id.clone() })
+    s.effects.push(.PersistHighlights { json: s.memory.highlight_history.json() })
+}
+
+priv fn discovery_news_hide_device(mut s: DiscoveryNewsState, id: str) -> bool {
+    if id.is_empty() || s.memory.hidden_ids.contains(id) { return false }
+    s.memory.hidden_ids = discovery_hide_id(s.memory.hidden_ids, id)
+    s.effects.push(.HideItem { id: id.clone(), persisted: true })
+    s.effects.push(.PersistHidden { json: discovery_hidden_json(s.memory.hidden_ids) })
+    true
+}
+
+priv fn discovery_news_hide_session(mut s: DiscoveryNewsState, id: str) -> bool {
+    if id.is_empty() || s.memory.session_hidden_ids.contains(id) { return false }
+    s.memory.session_hidden_ids = discovery_hide_session(s.memory.session_hidden_ids, id)
+    s.effects.push(.HideItemForSession { id: id.clone() })
+    true
+}
+
+priv fn discovery_news_dismiss_promotion(mut s: DiscoveryNewsState, id: str) -> bool {
+    if id.is_empty() || s.world.view().dismissed_promotions.contains(id) { return false }
+    let next = discovery_dismiss_promotion(s.world.view().dismissed_promotions, id)
+    let w = s.world.view_of_mut()
+    w[0].dismissed_promotions = move next
+    s.effects.push(.DismissPromotion { promotion_id: id.clone() })
+    true
+}
+
+pub fn discovery_news_action(mut s: DiscoveryNewsState, now_ms: u64) -> DiscoveryNewsView {
+    if !s.mounted || !s.enabled { return discovery_news_view(s) }
+    let .Some(current_box) = s.current else { return discovery_news_view(s) }
+    let current = current_box.view().clone()
+    if current.highlight is .Some(highlight) {
+        if s.open_highlight.is_some() {
+            s.open_highlight = .None
+            s.focus_request += 1u64
+            s.effects.push(.FocusActionTrigger)
+            discovery_news_update_timer(mut s, now_ms)
+            discovery_news_remember(mut s)
+            return discovery_news_view(s)
+        }
+        discovery_news_retire(mut s, highlight.id)
+        s.open_highlight = .Some(highlight.id.clone())
+        discovery_news_update_timer(mut s, now_ms)
+        discovery_news_remember(mut s)
+        return discovery_news_view(s)
+    }
+    match current.kind {
+        "promotion" => {
+            let url = discovery_promotion_url(current.promotion_id)
+            let .Some(route) = discovery_external_route(url, s.world.view().browser_client) else {
+                return discovery_news_view(s)
+            }
+            s.effects.push(route)
+            discovery_news_dismiss_promotion(mut s, current.promotion_id)
+            discovery_news_rebuild(mut s, now_ms)
+        }
+        "announcement" => {
+            if current.remote_action_kind == "url" {
+                let .Some(route) = discovery_external_route(current.remote_action_destination,
+                    s.world.view().browser_client) else { return discovery_news_view(s) }
+                s.effects.push(route)
+                discovery_news_hide_device(mut s, current.id)
+                discovery_news_rebuild(mut s, now_ms)
+            } else if current.remote_action_kind == "whats-new" {
+                s.effects.push(.OpenWhatsNew)
+                discovery_news_hide_device(mut s, current.id)
+                discovery_news_rebuild(mut s, now_ms)
+            } else if current.remote_action_kind == "feature" {
+                if discovery_feature_effect(current.feature_id) is .Some(open) {
+                    discovery_news_hide_device(mut s, current.id)
+                    s.effects.push(open)
+                    discovery_news_rebuild(mut s, now_ms)
+                }
+            }
+        }
+        "discovery" => {
+            if discovery_feature_effect(current.feature_id) is .Some(open) {
+                discovery_news_hide_device(mut s, current.id)
+                s.effects.push(open)
+                discovery_news_rebuild(mut s, now_ms)
+            }
+        }
+        "tip" => {
+            if !current.command_id.is_empty() {
+                s.effects.push(.RunAppCommand { command_id: current.command_id.clone() })
+            }
+        }
+        "insight" => s.effects.push(.OpenSettings { section: "profile" }),
+        "usage" => {
+            if current.usage is .Some(usage) {
+                s.effects.push(.OpenUsage { provider_id: usage.provider_id.clone() })
+            }
+        }
+        _ => ()
+    }
+    discovery_news_view(s)
+}
+
+pub fn discovery_news_dismiss(mut s: DiscoveryNewsState, now_ms: u64) -> DiscoveryNewsView {
+    if !s.mounted || !s.enabled { return discovery_news_view(s) }
+    let .Some(current_box) = s.current else { return discovery_news_view(s) }
+    let current = current_box.view().clone()
+    if current.highlight is .Some(_) { s.open_highlight = .None }
+    if current.kind == "changelog" {
+        if current.highlight is .Some(highlight) {
+            discovery_news_retire(mut s, highlight.id)
+            discovery_news_hide_session(mut s, current.id)
+        }
+    } else if current.kind == "promotion" {
+        discovery_news_dismiss_promotion(mut s, current.promotion_id)
+    } else if current.kind == "usage" {
+        discovery_news_hide_session(mut s, current.id)
+    } else if current.kind == "announcement" || current.kind == "discovery" ||
+        current.kind == "tip" || current.kind == "insight" {
+        discovery_news_hide_device(mut s, current.id)
+    }
+    discovery_news_rebuild(mut s, now_ms)
+    discovery_news_view(s)
+}
+
+pub fn discovery_news_highlight_next(mut s: DiscoveryNewsState, now_ms: u64) -> DiscoveryNewsView {
+    if !s.mounted || !s.enabled { return discovery_news_view(s) }
+    let .Some(open_id) = s.open_highlight else { return discovery_news_view(s) }
+    let len = s.pool.view().highlights.len()
+    if len <= 1u64 { return discovery_news_view(s) }
+    let index: i64 = -1i64
+    for i in 0..len {
+        if s.pool.view().highlights[i].id == open_id { index = i.to_i64(); break }
+    }
+    if index < 0i64 { return discovery_news_view(s) }
+    let next_index = (index.to_u64() + 1u64) % len
+    let next_id = s.pool.view().highlights[next_index].id.clone()
+    discovery_news_retire(mut s, next_id)
+    s.open_highlight = .Some(move next_id)
+    discovery_news_update_timer(mut s, now_ms)
+    discovery_news_remember(mut s)
+    discovery_news_view(s)
+}
+
+pub fn discovery_news_highlight_close(mut s: DiscoveryNewsState, now_ms: u64) -> DiscoveryNewsView {
+    if !s.mounted || !s.enabled { return discovery_news_view(s) }
+    if s.open_highlight.is_none() { return discovery_news_view(s) }
+    s.open_highlight = .None
+    s.focus_request += 1u64
+    s.effects.push(.FocusActionTrigger)
+    discovery_news_update_timer(mut s, now_ms)
+    discovery_news_remember(mut s)
+    discovery_news_view(s)
+}

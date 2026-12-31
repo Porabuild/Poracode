@@ -1,0 +1,92 @@
+namespace ui_app
+
+fn automation_pad2(n: u64) -> str {
+    if n < 10 { return "0$n" }
+    "$n"
+}
+
+fn automation_now(s: Model) -> i64 {
+    if s.connection.wall_ms > 0 { s.connection.wall_ms } else { 0i64 }
+}
+
+fn automation_date_time(s: Model, iso: str) -> str {
+    let .Some(ms) = protocol.parse_ms(iso) else { return iso.clone() }
+    let stamp = std.time.Timestamp { ns:protocol.wall_time(s.device_zone,ms).saturating_mul(1000000) }
+    let now_ms = automation_now(s)
+    let now_stamp = std.time.Timestamp { ns:protocol.wall_time(s.device_zone,now_ms).saturating_mul(1000000) }
+    let format = state.time_format(s.catalog.locale)
+    format.display(std.time.utc(stamp), std.time.utc(now_stamp).date)
+}
+
+fn automation_date_only(s: Model, iso: str) -> str {
+    let ms = protocol.parse_ms(iso) ?? 0i64
+    let dt = std.time.utc(std.time.Timestamp { ns:protocol.wall_time(s.device_zone,ms).saturating_mul(1000000) })
+    std.time.format_date(dt.date)
+}
+
+fn automation_time_label(s: Model, value: str) -> str {
+    if !protocol.valid_time(value) { return value.clone() }
+    let hour = std.num.parse_u64(value[0..2].clone()) ?? 0u64
+    let minute = std.num.parse_u64(value[3..5].clone()) ?? 0u64
+    let format = state.time_format(s.catalog.locale)
+    let twelve = if hour % 12 == 0 { 12 } else { hour % 12 }
+    let period = if hour < 12 { format.morning } else { format.afternoon }
+    if period.is_empty() { return "${automation_pad2(hour)}:${automation_pad2(minute)}" }
+    "$twelve:${automation_pad2(minute)} $period"
+}
+
+fn automation_recurrence_text(s: Model, value: protocol.Recurrence) -> str {
+    if value.kind == "once" {
+        return s.catalog.text("Once on {0}").to_owned().replace("{0}", automation_date_time(s, value.run_at))
+    }
+    if value.kind == "hourly" {
+        if value.minute == 0 { return s.catalog.text("Every hour").to_owned() }
+        return s.catalog.text("Every hour at {0} minutes past").to_owned().replace("{0}", "${value.minute}")
+    }
+    if value.kind == "interval" {
+        let unit = if value.unit == "hours" { "Every {every} hours" }
+            else if value.unit == "days" { "Every {every} days" } else { "Every {every} minutes" }
+        return s.catalog.text(unit).to_owned().replace("{every}", "${value.every}")
+    }
+    if value.kind == "cron" {
+        return s.catalog.text("Cron {0} ({1})").to_owned().replace("{0}", value.expression).replace("{1}", value.time_zone)
+    }
+    let time = automation_time_label(s, value.time)
+    let names = state.time_format(s.catalog.locale).weekdays
+    let description = if value.days.len() == 7 {
+        s.catalog.text("Every day at {time}").to_owned().replace("{time}", time)
+    } else if value.days == [1, 2, 3, 4, 5] {
+        s.catalog.text("Weekdays at {time}").to_owned().replace("{time}", time)
+    } else {
+        let joined = ""
+        for i in 0..value.days.len() {
+            if i > 0 { joined.push(", ") }
+            let day = value.days[i]
+            let index = (day + 6) % 7
+            if index < names.len() { joined.push(names[index]) }
+        }
+        s.catalog.text("{0} at {time}").to_owned().replace("{0}", joined).replace("{time}", time)
+    }
+    if !value.time_zone.is_empty() && value.time_zone != protocol.AUTOMATION_DEVICE_ZONE &&
+        value.time_zone!=s.device_zone {
+        return "${description} (${value.time_zone})"
+    }
+    description
+}
+
+fn automation_next_run(s: Model, task: protocol.ScheduledTask) -> str {
+    if task.last_status == "running" { return s.catalog.text("Running now").to_owned() }
+    if task.last_status == "waiting-for-approval" { return s.catalog.text("Waiting for approval").to_owned() }
+    if !task.enabled || task.next_run_at is .None { return s.catalog.text("Not scheduled").to_owned() }
+    if task.next_run_at is .Some(stamp) { return automation_date_time(s, stamp) }
+    s.catalog.text("Not scheduled").to_owned()
+}
+
+fn automation_project_name(s: Model, task: protocol.ScheduledTask) -> str {
+    let .Some(id) = task.project_id else { return s.catalog.text("Home").to_owned() }
+    if id.is_empty() || id == protocol.AUTOMATION_HOME_PROJECT { return s.catalog.text("Home").to_owned() }
+    for project in s.connection.workspace.projects {
+        if project.id == id { return project.name.clone() }
+    }
+    s.catalog.text("Unavailable project").to_owned()
+}

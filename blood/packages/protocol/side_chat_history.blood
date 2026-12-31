@@ -1,0 +1,220 @@
+namespace protocol
+
+// ---- bounded history pages and context rows ----
+
+pub struct SideChatHistoryItem {
+    pub id: str
+    pub kind: str
+    pub state: str
+    pub parent: str = ""
+    pub payload: str = ""
+    pub streams: str = ""
+}
+
+pub fn side_chat_history_item_parse(row: std.json.Cursor) -> SideChatHistoryItem fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let id = required(row, "id")?
+    let kind = required(row, "type")?
+    let state = required(row, "state")?
+    if state != "started" && state != "updated" && state != "completed" { fail .Invalid }
+    let streams = row.field("streams")?
+    if !(streams.kind()? is .Object) { fail .Invalid }
+    let walk = streams
+    while walk.next_field()? is .Some(pair) {
+        let _ = pair.value.as_str()?
+    }
+    SideChatHistoryItem {
+        id: move id, kind: move kind, state: move state, parent: row.str_or("parentItemId", "")?,
+        payload: field_json(row, "payload")?, streams: std.text.from_utf8_slice(row.field("streams")?.raw()?) ?? ""
+    }
+}
+
+pub struct SideChatHistoryPage {
+    pub items: Vec<SideChatHistoryItem> = []
+    pub has_next: bool = false
+    pub next_cursor: u64 = 0
+    pub reads: str = ""
+    pub has_reads: bool = false
+}
+
+pub fn side_chat_history_page(text: str, strict: bool) -> SideChatHistoryPage fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let page = SideChatHistoryPage {}
+    if row.get_field("reads")? is .Some(echo) {
+        if !(echo.kind()? is .Str) { fail .Version }
+        let value = echo.as_str()?
+        if value != SIDE_CHAT_READS { fail .Version }
+        page.has_reads = true
+        page.reads = value
+    } else if strict { fail .Version }
+    let items = row.field("items")?
+    if !(items.kind()? is .Array) { fail .Invalid }
+    while items.next_elem()? is .Some(item) {
+        if page.items.len() >= 250000 { fail .Limit }
+        page.items.push(side_chat_history_item_parse(item)?)
+    }
+    let next = row.field("nextCursor")?
+    if next.kind()? is .Null {
+        page.has_next = false
+    } else {
+        page.next_cursor = next.as_u64()?
+        if page.next_cursor > 9007199254740991 { fail .Invalid }
+        page.has_next = true
+    }
+    move page
+}
+
+pub fn side_chat_history_path(thread_id: str, before: Option<u64>) -> str {
+    let path = "/api/threads/${encode_param(thread_id)}/history/items?reads=bounded-v1&limit=$SIDE_CHAT_LIMIT"
+    if before is .Some(cursor) { path.push("&beforePosition=$cursor") }
+    path.push("&maxBytes=$SIDE_CHAT_WIRE_MAX&maxDecodeBytes=$SIDE_CHAT_DECODE_MAX")
+    move path
+}
+
+// ---- context row formatting ----
+
+priv fn side_chat_payload_row(payload: str) -> Option<std.json.Cursor> {
+    if payload.is_empty() { return .None }
+    let row = std.json.Cursor.new(payload)
+    let is_object: Option<bool> = try side_chat_is_object(row)
+    if is_object ?? false { return .Some(row) }
+    .None
+}
+
+priv fn side_chat_is_object(row: std.json.Cursor) -> bool fails { std.json.Bad } {
+    row.kind()? is .Object
+}
+
+pub fn side_chat_strip_ansi(text: str) -> str {
+    terminal_text(text.clone()) catch { Rejection.Version | Rejection.Invalid | Rejection.Scopes | Rejection.Grant | Rejection.Stale | Rejection.Limit | Rejection.Transport => text.clone() }
+}
+
+priv fn side_chat_bounded_tail(text: str) -> str {
+    let plain = side_chat_strip_ansi(text)
+    if utf16_len(plain) <= SIDE_CHAT_ROW_MAX { return move plain }
+    let tail = side_chat_slice_tail(plain, SIDE_CHAT_ROW_MAX)
+    "[output truncated]\n$tail"
+}
+
+priv fn side_chat_pretty_json(text: str) -> str {
+    let trimmed = trim_js(text)
+    let n = trimmed.len()
+    if n < 2 { return text.clone() }
+    let head = trimmed.byte(0)
+    let tail = trimmed.byte(n - 1)
+    let delimited = (head == 123 && tail == 125) || (head == 91 && tail == 93)
+    if !delimited { return text.clone() }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(trimmed)
+    let .Some(value) = parsed else { return text.clone() }
+    let pretty: Option<str> = try std.json.format_pretty(value.encode())
+    pretty ?? text.clone()
+}
+
+priv fn side_chat_safe_json(text: str) -> str {
+    side_chat_pretty_json(text)
+}
+
+priv fn side_chat_number_text(row: std.json.Cursor) -> str fails { std.json.Bad } {
+    if row.kind()? is .Str { return row.as_str()? }
+    if row.kind()? is .Number {
+        let integer: Option<i64> = try row.as_i64()
+        if integer is .Some(value) { return "$value" }
+        let decimal: Option<f64> = try row.as_f64()
+        if decimal is .Some(value) {
+            let out = ""
+            std.text.push_f64_trimmed(mut out, value, 12)
+            return move out
+        }
+    }
+    if row.kind()? is .Bool {
+        let truth: Option<bool> = try row.as_bool()
+        if truth is .Some(value) { return if value { "true" } else { "false" } }
+    }
+    std.text.from_utf8_slice(row.raw()?) ?? ""
+}
+
+priv fn side_chat_tool_result_text(payload: str) -> str fails { std.json.Bad } {
+    let .Some(root) = side_chat_payload_row(payload) else { return "" }
+    let .Some(alias) = side_chat_field(root, "result")? else { return "" }
+    if alias.kind()? is .Null { return "" }
+    if alias.kind()? is .Str {
+        return side_chat_pretty_json(alias.as_str()?)
+    }
+    if alias.kind()? is .Number || alias.kind()? is .Bool {
+        return side_chat_number_text(alias)?
+    }
+    if alias.kind()? is .Object {
+        let checks = ["detailedContent", "text", "content"]
+        for key in checks {
+            if alias.get_field(key)? is .Some(value) {
+                if value.kind()? is .Str {
+                    let text = value.as_str()?
+                    if !text.is_empty() { return side_chat_pretty_json(text) }
+                }
+            }
+        }
+        if alias.get_field("content")? is .Some(list) && list.kind()? is .Array {
+            let combined = side_chat_text_list(list)?
+            if !combined.is_empty() { return move combined }
+        }
+        let .Some(contents) = alias.get_field("contents")? else { return side_chat_safe_json_raw(alias)? }
+        if contents.kind()? is .Array {
+            let combined = side_chat_text_list(contents)?
+            if !combined.is_empty() { return move combined }
+        }
+        return side_chat_safe_json_raw(alias)?
+    }
+    ""
+}
+
+priv fn side_chat_safe_json_raw(row: std.json.Cursor) -> str fails { std.json.Bad } {
+    let raw = std.text.from_utf8_slice(row.raw()?) ?? ""
+    side_chat_safe_json(raw)
+}
+
+priv fn side_chat_text_list(list: std.json.Cursor) -> str fails { std.json.Bad } {
+    let out = ""
+    let walk = list
+    while walk.next_elem()? is .Some(entry) {
+        if !(entry.kind()? is .Object) { continue }
+        let .Some(text_value) = entry.get_field("text")? else { continue }
+        if !(text_value.kind()? is .Str) { continue }
+        let text = text_value.as_str()?
+        if text.is_empty() { continue }
+        let part = side_chat_pretty_json(text)
+        if !out.is_empty() { out.push("\n\n") }
+        out.push(part)
+    }
+    move out
+}
+
+priv fn side_chat_field(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    row.get_field(key)?
+}
+
+priv fn side_chat_tool_args_text(payload: str) -> str fails { std.json.Bad } {
+    let .Some(root) = side_chat_payload_row(payload) else { return "" }
+    let .Some(alias) = side_chat_field(root, "args")? else { return "" }
+    if alias.kind()? is .Null { return "" }
+    if alias.kind()? is .Str { return side_chat_pretty_json(alias.as_str()?) }
+    side_chat_safe_json_raw(alias)?
+}
+
+priv fn side_chat_stream_text(streams_json: str, key: str) -> str fails { std.json.Bad } {
+    if streams_json.is_empty() { return "" }
+    let row = std.json.Cursor.new(streams_json)
+    if !(row.kind()? is .Object) { return "" }
+    let .Some(value) = row.get_field(key)? else { return "" }
+    if value.kind()? is .Str { return value.as_str()? }
+    ""
+}
+
+priv fn side_chat_payload_string(payload: str, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(root) = side_chat_payload_row(payload) else { return .None }
+    let .Some(value) = root.get_field(key)? else { return .None }
+    if value.kind()? is .Null { return .None }
+    if value.kind()? is .Str { return .Some(value.as_str()?) }
+    if value.kind()? is .Number || value.kind()? is .Bool { return .Some(side_chat_number_text(value)?) }
+    .None
+}

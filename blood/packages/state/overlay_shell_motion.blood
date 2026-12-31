@@ -1,0 +1,153 @@
+/// Portable `OverlayShell` mount/fade/exit lifecycle and `panelMotion`
+/// deferred heavy-body & activity suspension state (`OverlayShell.tsx`, `panelMotion.tsx`).
+namespace state
+
+pub const OVERLAY_EXIT_FALLBACK_MS: u64 = 200
+pub const PANEL_EXIT_DURATION_MS: u64 = 300
+pub const PANEL_SUSPEND_DELAY_MS: u64 = 120
+
+@derive(Copy, Eq)
+pub struct OverlayShellState {
+    pub open: bool = false
+    pub mounted: bool = false
+    pub visible: bool = false
+    pub escape_closing: bool = false
+    pub exit_completed: bool = false
+    pub instant_enter: bool = false
+    pub active_content_id: u64 = 0
+    pub exit_content_id: u64 = 0
+    pub on_exited_count: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub struct OverlayOpenInput {
+    pub open: bool = false
+    pub instant_enter: bool = false
+    pub content_id: u64 = 0
+}
+
+pub fn overlay_shell_sync(mut s: OverlayShellState, input: OverlayOpenInput) {
+    s.instant_enter = input.instant_enter
+    if input.open && input.content_id != 0 {
+        s.active_content_id = input.content_id
+        s.exit_content_id = input.content_id
+    }
+    if s.open == input.open { return }
+    s.open = input.open
+    if !input.open {
+        s.escape_closing = false
+        s.visible = false
+    } else if !s.escape_closing {
+        s.mounted = true
+        s.exit_completed = false
+        if input.instant_enter {
+            s.visible = true
+        }
+    }
+}
+
+pub fn overlay_shell_raf_enter(mut s: OverlayShellState) {
+    if !s.open || s.instant_enter || s.escape_closing { return }
+    s.visible = true
+}
+
+pub fn overlay_shell_escape(mut s: OverlayShellState, has_open_popup: bool) -> bool {
+    if !s.open || has_open_popup { return false }
+    s.escape_closing = true
+    s.visible = false
+    true
+}
+
+pub fn overlay_shell_transition_end(mut s: OverlayShellState, is_own_surface: bool, property_name: str) {
+    if !is_own_surface || property_name != "opacity" { return }
+    if !s.visible && !s.exit_completed {
+        s.exit_completed = true
+        s.mounted = false
+        s.on_exited_count += 1
+    }
+}
+
+pub fn overlay_shell_exit_timeout(mut s: OverlayShellState) {
+    if !s.mounted || s.visible { return }
+    if s.open && !s.escape_closing { return }
+    if s.exit_completed { return }
+    s.exit_completed = true
+    s.mounted = false
+    s.on_exited_count += 1
+}
+
+/// Returns the rendered content ID (retains last open content during exit fade).
+pub fn overlay_shell_rendered_content(s: OverlayShellState) -> u64 {
+    if !s.mounted { return 0 }
+    if s.open { s.active_content_id } else { s.exit_content_id }
+}
+
+/// Panel activity suspension & deferred heavy-body lifecycle (`panelMotion.tsx`).
+@derive(Copy, Eq)
+pub struct PanelMotionState {
+    pub visible: bool = false
+    pub exiting: bool = false
+    pub suspended: bool = true
+    pub opening: bool = false
+    pub body_deferred: bool = false
+    pub current_view_id: u64 = 0
+    pub last_visible_view_id: u64 = 0
+    pub suspend_deadline_ms: u64 = 0
+}
+
+pub fn panel_motion_set_visible(mut p: PanelMotionState, visible: bool, view_id: u64, now_ms: u64) {
+    let was_visible = p.visible
+    p.visible = visible
+    if visible {
+        p.exiting = true
+        p.suspended = false
+        p.suspend_deadline_ms = 0
+        p.current_view_id = view_id
+        if view_id != 0 { p.last_visible_view_id = view_id }
+        if !was_visible {
+            p.opening = true
+            p.body_deferred = true
+        }
+    } else {
+        p.opening = false
+        p.body_deferred = true
+        p.current_view_id = view_id
+        p.suspend_deadline_ms = now_ms + PANEL_SUSPEND_DELAY_MS
+    }
+}
+
+pub fn panel_motion_tick_suspend(mut p: PanelMotionState, now_ms: u64) {
+    if p.visible || !p.exiting || p.suspend_deadline_ms == 0 { return }
+    if now_ms >= p.suspend_deadline_ms {
+        p.exiting = false
+        p.suspended = true
+        p.suspend_deadline_ms = 0
+    }
+}
+
+pub fn panel_motion_resize(mut p: PanelMotionState) {
+    if p.visible && !p.opening { p.body_deferred = false }
+}
+
+pub fn panel_motion_is_motion_property(property_name: str) -> bool {
+    property_name == "opacity" || property_name == "transform" || property_name == "translate"
+}
+
+pub fn panel_motion_transition_end(mut p: PanelMotionState, property_name: str) {
+    if !panel_motion_is_motion_property(property_name) { return }
+    if p.visible && p.opening {
+        p.opening = false
+        p.body_deferred = false
+    }
+}
+
+pub fn panel_motion_open_timeout(mut p: PanelMotionState) {
+    if p.visible && p.opening {
+        p.opening = false
+        p.body_deferred = false
+    }
+}
+
+pub fn panel_motion_rendered_view(p: PanelMotionState) -> u64 {
+    if p.visible { p.current_view_id } else { p.last_visible_view_id }
+}

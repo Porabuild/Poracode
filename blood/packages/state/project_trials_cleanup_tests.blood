@@ -1,0 +1,221 @@
+namespace state
+
+test "does not delete an unproven worktree when worktree creation rejects" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_three_input()
+    plt_test_start_ok(mut l, c, input)
+    plt_test_branches_ok(mut l, mut c, mut experiments)
+    let create_req = plt_test_take_request(mut c)
+    plt_test_accept_command(mut c, mut l, mut experiments, create_req, "rev-1")
+    let worktrees = plt_test_next(mut l, .CreateWorktrees)
+    let wt = std.json.Cursor.new(worktrees.payload)
+    let wlist = wt.field("candidates")?
+    let _ = wlist.next_elem()?
+    let _ = wlist.next_elem()?
+    let .Some(third) = wlist.next_elem()? else { assert false; return }
+    let orphan_branch = third.str_or("branch", "")?
+    let data = plt_test_batch(worktrees, ["/repo/one", "/repo/two", ""], ["", "", "metadata rollback failed"])
+    assert l.complete_effect(mut c, mut experiments, worktrees.id, .Ok, data)
+    let list1 = plt_test_next(mut l, .ListWorktrees)
+    assert list1.payload == protocol.trial_launch_list_worktrees_payload(input.project_location)
+    let orphan = "{\"worktrees\":[{\"path\":\"/repo/orphan\",\"branch\":${std.json.encode(orphan_branch)}}]}"
+    assert l.complete_effect(mut c, mut experiments, list1.id, .Ok, orphan)
+    let owner = plt_test_next(mut l, .GetWorktreeOwner)
+    assert owner.branch == orphan_branch
+    assert l.complete_effect(mut c, mut experiments, owner.id, .Ok, "{\"ownerToken\":null}")
+    let list2 = plt_test_next(mut l, .ListWorktrees)
+    assert l.complete_effect(mut c, mut experiments, list2.id, .Ok, orphan)
+    let remove = plt_test_next(mut l, .RemoveWorktrees)
+    let removal = std.json.Cursor.new(remove.payload)
+    let rlist = removal.field("candidates")?
+    let removal_count = 0u64
+    while (rlist.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(item) {
+        let tid = item.str_or("threadId", "") ?? ""
+        assert tid != "thread-3"
+        let wp = item.str_or("worktreePath", "") ?? ""
+        assert wp != "/repo/orphan"
+        removal_count += 1
+    }
+    assert removal_count == 2
+    let removal_data = plt_test_batch(remove, ["", ""], [])
+    assert l.complete_effect(mut c, mut experiments, remove.id, .Ok, removal_data)
+    let cleanup_req = plt_test_take_request(mut c)
+    let cleanup_body = std.json.Cursor.new(cleanup_req.body)
+    assert cleanup_body.str_or("kind", "")? == "replace"
+    let record = cleanup_body.field("record")?
+    let candidates = record.field("candidates")?
+    let .Some(cand1) = candidates.next_elem()? else { assert false; return }
+    let .Some(cand2) = candidates.next_elem()? else { assert false; return }
+    let .Some(cand3) = candidates.next_elem()? else { assert false; return }
+    assert cand1.str_or("worktreeState", "")? == "removed" && cand2.str_or("worktreeState", "")? == "removed"
+    assert cand3.str_or("worktreeState", "")? == "pending" && cand3.str_or("worktreeBranch", "")? == orphan_branch
+    let rows = cleanup_body.field("rows")?
+    let .Some(row1) = rows.next_elem()? else { assert false; return }
+    let .Some(row2) = rows.next_elem()? else { assert false; return }
+    assert row1.bool_or("fail", false)?
+    let tree_opt = row1.get_field("worktree")?
+    let .Some(tree) = tree_opt else { assert false; return }
+    assert tree.kind()? is .Null
+    assert row2.bool_or("fail", false)?
+    assert rows.next_elem()? is .None
+    plt_test_accept_command(mut c, mut l, mut experiments, cleanup_req, "rev-2")
+    assert l.outcome == .Preserved && l.result_id() == "exp-1"
+    let rec_opt = experiments.record("exp-1")
+    let .Some(rec) = rec_opt else { assert false; return }
+    assert rec.candidates.len() == 3
+    let third_candidate = rec.candidates[2]
+    assert third_candidate.worktree_branch == orphan_branch && third_candidate.worktree_state == .Pending
+    assert l.rows.len() == 3
+    for row in l.rows { assert row.status == "error" }
+    assert !plt_test_has_kind(l, .PrepareWorktreeRemoval)
+}
+
+test "removes failed candidates in one bulk command before rolling back" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_three_input()
+    plt_test_start_ok(mut l, c, input)
+    plt_test_branches_ok(mut l, mut c, mut experiments)
+    let create_req = plt_test_take_request(mut c)
+    plt_test_accept_command(mut c, mut l, mut experiments, create_req, "rev-1")
+    let worktrees = plt_test_next(mut l, .CreateWorktrees)
+    let wt = std.json.Cursor.new(worktrees.payload)
+    let wlist = wt.field("candidates")?
+    let .Some(first) = wlist.next_elem()? else { assert false; return }
+    let first_branch = first.str_or("branch", "")?
+    let first_owner = first.str_or("ownerToken", "")?
+    let data = plt_test_batch(worktrees, ["/repo/0", "", ""], ["", "creation failed 1", "creation failed 2"])
+    assert l.complete_effect(mut c, mut experiments, worktrees.id, .Ok, data)
+    let list1 = plt_test_next(mut l, .ListWorktrees)
+    let trees = "{\"worktrees\":[{\"path\":\"/repo/0\",\"branch\":${std.json.encode(first_branch)}}]}"
+    assert l.complete_effect(mut c, mut experiments, list1.id, .Ok, trees)
+    let remove_failed = plt_test_next(mut l, .RemoveWorktrees)
+    let failed_payload = std.json.Cursor.new(remove_failed.payload)
+    let failed_list = failed_payload.field("candidates")?
+    let failed_count = 0u64
+    while (failed_list.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(_) { failed_count += 1 }
+    assert failed_count == 2
+    let failed_data = plt_test_batch(remove_failed, ["", ""], [])
+    assert l.complete_effect(mut c, mut experiments, remove_failed.id, .Ok, failed_data)
+    let list2 = plt_test_next(mut l, .ListWorktrees)
+    assert l.complete_effect(mut c, mut experiments, list2.id, .Ok, trees)
+    let owner = plt_test_next(mut l, .GetWorktreeOwner)
+    assert owner.branch == first_branch
+    assert l.complete_effect(mut c, mut experiments, owner.id, .Ok, "{\"ownerToken\":${std.json.encode(first_owner)}}")
+    let prepare = plt_test_next(mut l, .PrepareWorktreeRemoval)
+    assert prepare.worktree_path == "/repo/0" && prepare.cleanup_script == ""
+    assert l.complete_effect(mut c, mut experiments, prepare.id, .Ok, "")
+    let remove_prepared = plt_test_next(mut l, .RemoveWorktrees)
+    let prepared_payload = std.json.Cursor.new(remove_prepared.payload)
+    let prepared_list = prepared_payload.field("candidates")?
+    let prepared_count = 0u64
+    while (prepared_list.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(item) {
+        let present = item.str_or("worktreePath", "") ?? ""
+        assert present == "/repo/0"
+        prepared_count += 1
+    }
+    assert prepared_count == 1
+    let prepared_data = plt_test_batch(remove_prepared, [""], [])
+    assert l.complete_effect(mut c, mut experiments, remove_prepared.id, .Ok, prepared_data)
+    let remove_req = plt_test_take_request(mut c)
+    assert remove_req.operation == "experiment-command" && remove_req.method == "POST"
+    let body = std.json.Cursor.new(remove_req.body)
+    assert body.str_or("kind", "")? == "remove" && body.str_or("candidateDisposition", "")? == "delete"
+    assert body.str_or("revision", "")? == "rev-1"
+    plt_test_accept_command(mut c, mut l, mut experiments, remove_req, "rev-2")
+    assert l.outcome == .RolledBack && l.result_id().is_empty()
+    assert l.rows.is_empty() && experiments.record("exp-1").is_none()
+    assert l.view_kind == "home" && l.view_experiment_id == ""
+    assert !plt_test_has_kind(l, .LaunchCandidate) && !plt_test_has_kind(l, .RunSetup)
+}
+
+test "keeps the experiment recoverable when the bulk cleanup host call fails" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_three_input()
+    plt_test_start_ok(mut l, c, input)
+    plt_test_branches_ok(mut l, mut c, mut experiments)
+    let create_req = plt_test_take_request(mut c)
+    plt_test_accept_command(mut c, mut l, mut experiments, create_req, "rev-1")
+    let worktrees = plt_test_next(mut l, .CreateWorktrees)
+    let wt = std.json.Cursor.new(worktrees.payload)
+    let wlist = wt.field("candidates")?
+    let .Some(first) = wlist.next_elem()? else { assert false; return }
+    let first_branch = first.str_or("branch", "")?
+    let first_owner = first.str_or("ownerToken", "")?
+    let data = plt_test_batch(worktrees, ["/repo/0", "", ""], ["", "creation failed 1", "creation failed 2"])
+    assert l.complete_effect(mut c, mut experiments, worktrees.id, .Ok, data)
+    let list1 = plt_test_next(mut l, .ListWorktrees)
+    let trees = "{\"worktrees\":[{\"path\":\"/repo/0\",\"branch\":${std.json.encode(first_branch)}}]}"
+    assert l.complete_effect(mut c, mut experiments, list1.id, .Ok, trees)
+    let remove_failed = plt_test_next(mut l, .RemoveWorktrees)
+    assert l.complete_effect(mut c, mut experiments, remove_failed.id, .Failed, "supervisor unavailable")
+    let list2 = plt_test_next(mut l, .ListWorktrees)
+    assert l.complete_effect(mut c, mut experiments, list2.id, .Ok, trees)
+    let owner = plt_test_next(mut l, .GetWorktreeOwner)
+    assert l.complete_effect(mut c, mut experiments, owner.id, .Ok, "{\"ownerToken\":${std.json.encode(first_owner)}}")
+    let prepare = plt_test_next(mut l, .PrepareWorktreeRemoval)
+    assert l.complete_effect(mut c, mut experiments, prepare.id, .Ok, "")
+    let remove_prepared = plt_test_next(mut l, .RemoveWorktrees)
+    assert l.complete_effect(mut c, mut experiments, remove_prepared.id, .Failed, "supervisor unavailable")
+    let cleanup_req = plt_test_take_request(mut c)
+    assert cleanup_req.operation == "experiment-command" && !cleanup_req.command.is_empty()
+    let body = std.json.Cursor.new(cleanup_req.body)
+    assert body.str_or("kind", "")? == "replace" && body.str_or("revision", "")? == "rev-1"
+    let record = body.field("record")?
+    let candidates = record.field("candidates")?
+    let .Some(cand1) = candidates.next_elem()? else { assert false; return }
+    assert cand1.str_or("worktreeState", "")? == "owned" && cand1.str_or("worktreePath", "")? == "/repo/0"
+    plt_test_accept_command(mut c, mut l, mut experiments, cleanup_req, "rev-2")
+    assert l.outcome == .Preserved && l.result_id() == "exp-1"
+    assert l.notice == "Some experiment worktrees could not be removed."
+    let rec_opt = experiments.record("exp-1")
+    let .Some(rec) = rec_opt else { assert false; return }
+    assert rec.candidates.len() == 3
+    assert l.rows.len() == 3
+    for row in l.rows { assert row.status == "error" && row.attention == "error" && !row.can_resume_with_config }
+    assert !plt_test_has_kind(l, .LaunchCandidate)
+}
+
+test "leaves candidates in place when the worktree list cannot be verified" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_three_input()
+    plt_test_start_ok(mut l, c, input)
+    plt_test_branches_ok(mut l, mut c, mut experiments)
+    let create_req = plt_test_take_request(mut c)
+    plt_test_accept_command(mut c, mut l, mut experiments, create_req, "rev-1")
+    let worktrees = plt_test_next(mut l, .CreateWorktrees)
+    let data = plt_test_batch(worktrees, ["/repo/0", "/repo/1", ""], ["", "", "creation failed"])
+    assert l.complete_effect(mut c, mut experiments, worktrees.id, .Ok, data)
+    let list1 = plt_test_next(mut l, .ListWorktrees)
+    assert l.complete_effect(mut c, mut experiments, list1.id, .Failed, "git unavailable")
+    let list2 = plt_test_next(mut l, .ListWorktrees)
+    assert l.complete_effect(mut c, mut experiments, list2.id, .Failed, "git unavailable")
+    assert !plt_test_has_kind(l, .RemoveWorktrees) && !plt_test_has_kind(l, .PrepareWorktreeRemoval)
+    let cleanup_req = plt_test_take_request(mut c)
+    let body = std.json.Cursor.new(cleanup_req.body)
+    assert body.str_or("kind", "")? == "replace" && body.str_or("revision", "")? == "rev-1"
+    let record = body.field("record")?
+    let candidates = record.field("candidates")?
+    let .Some(c1) = candidates.next_elem()? else { assert false; return }
+    let .Some(c2) = candidates.next_elem()? else { assert false; return }
+    let .Some(c3) = candidates.next_elem()? else { assert false; return }
+    assert c1.str_or("worktreeState", "")? == "owned" && c1.str_or("worktreePath", "")? == "/repo/0"
+    assert c2.str_or("worktreeState", "")? == "owned" && c3.str_or("worktreeState", "")? == "pending"
+    let rows = body.field("rows")?
+    let .Some(r1) = rows.next_elem()? else { assert false; return }
+    let .Some(r2) = rows.next_elem()? else { assert false; return }
+    assert r1.field("worktree")?.str_or("path", "")? == "/repo/0"
+    assert r2.field("worktree")?.str_or("path", "")? == "/repo/1"
+    assert rows.next_elem()? is .None
+    plt_test_accept_command(mut c, mut l, mut experiments, cleanup_req, "rev-2")
+    assert l.outcome == .Preserved && l.result_id() == "exp-1"
+    assert l.rows.len() == 3 && experiments.records.len() == 1
+    assert !plt_test_has_kind(l, .RemoveWorktrees) && !plt_test_has_kind(l, .PrepareWorktreeRemoval)
+}

@@ -1,0 +1,79 @@
+namespace protocol
+
+priv fn normalized_url(value: str) -> str {
+    let trimmed = value.trim()
+    if trimmed.is_empty() { return "" }
+    let lower = std.text.lower(trimmed)
+    if !lower.starts_with("http://") && !lower.starts_with("https://") { return "" }
+    let sep = lower.find("://") ?? lower.len()
+    if sep + 3 >= lower.len() { return "" }
+    let rest = lower[sep + 3..lower.len()]
+    let end = rest.find("?") ?? rest.len()
+    let hash = rest.find("#") ?? rest.len()
+    let cut = std.num.min(end, hash)
+    let limited = rest[0..cut].clone()
+    if limited.is_empty() { return "" }
+    let slash = limited.find("/") ?? limited.len()
+    if slash == 0 || slash >= limited.len() { return limited }
+    let origin = limited[0..slash].clone()
+    if origin.contains(" ") || origin.contains("\t") || origin.contains("\n") { return "" }
+    let path = limited[slash..limited.len()].clone()
+    let trimmed_path = trim_slash(path)
+    "${lower[0..sep + 3]}$origin$trimmed_path"
+}
+
+pub enum ReferenceLookup { Missing, One { key: str }, Ambiguous }
+
+pub fn find_referenced(query: str, entries: Vec<PrEntry>) -> ReferenceLookup {
+    let trimmed = query.trim()
+    if trimmed.starts_with("#") {
+        let digits = trimmed[1..trimmed.len()].clone()
+        if !digits.is_empty() {
+            let parsed: Option<u64> = try std.num.parse_u64(digits)
+            if parsed is .Some(number) {
+                let found: Vec<str> = []
+                for entry in entries {
+                    if entry.summary.pr.number == number { found.push(entry_key(entry)) }
+                }
+                if found.len() == 1 { return .One { key: found[0].clone() } }
+                if found.len() > 1 { return .Ambiguous }
+                return .Missing
+            }
+        }
+    }
+    let target = normalized_url(trimmed)
+    if target.is_empty() { return .Missing }
+    for entry in entries {
+        if normalized_url(entry.summary.pr.url) == target {
+            return .One { key: entry_key(entry) }
+        }
+    }
+    .Missing
+}
+
+pub fn looks_like_reference(query: str) -> bool {
+    let trimmed = query.trim()
+    if trimmed.starts_with("#") {
+        let digits = trimmed[1..trimmed.len()].clone()
+        if !digits.is_empty() {
+            let parsed: Option<u64> = try std.num.parse_u64(digits)
+            if parsed.is_some() { return true }
+        }
+    }
+    let lower = std.text.lower(trimmed)
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+pub fn normalize_checks_status(value: str) -> str {
+    let upper = std.text.upper(value)
+    if upper == "FAILURE" || upper == "ERROR" { return "FAILURE" }
+    if upper == "PENDING" { return "PENDING" }
+    if upper == "SUCCESS" { return "SUCCESS" }
+    ""
+}
+
+priv fn is_failure_conclusion(value: str) -> bool {
+    let upper = std.text.upper(value)
+    upper == "FAILURE" || upper == "TIMED_OUT" || upper == "CANCELLED" ||
+        upper == "ACTION_REQUIRED" || upper == "STARTUP_FAILURE"
+}

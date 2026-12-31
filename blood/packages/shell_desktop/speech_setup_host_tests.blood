@@ -1,0 +1,60 @@
+namespace shell_desktop
+
+test "speech setup host drains docs link safely and primes random v4 job ids only when needed" {
+    let model = ui_app.for_platform(.Desktop, true, "darwin")
+    let opened: Vec<str> = []
+    let generated = 0u64
+    let ids: Vec<str> = [
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-9222-222222222222"
+    ]
+
+    // Idle frame calls neither URL opener nor random id generator.
+    let _ = speech_setup_pump(mut model, { url => opened.push(url.clone()); true }, { =>
+        generated += 1
+        ids[0].clone()
+    })
+    assert opened.is_empty() && generated == 0
+
+    // Opening the dialog primes one v4 job id and does not regenerate on subsequent frames.
+    let cmds = ui.Cmds.new<ui_app.Msg>()
+    model.speech_setup_action(.OpenDialog, mut cmds)
+    let _ = speech_setup_pump(mut model, { url => opened.push(url.clone()); true }, { =>
+        let idx = generated
+        generated += 1
+        ids[idx].clone()
+    })
+    assert generated == 1 && !model.speech_setup_needs_job_id()
+    let _ = speech_setup_pump(mut model, { url => opened.push(url.clone()); true }, { =>
+        generated += 1
+        "33333333-3333-4333-a333-333333333333"
+    })
+    assert generated == 1
+
+    // Clicking OpenDocs opens the exact Hex docs link.
+    model.speech_setup_action(.OpenDocs, mut cmds)
+    let _ = speech_setup_pump(mut model, { url => opened.push(url.clone()); true }, { =>
+        generated += 1
+        ids[1].clone()
+    })
+    assert opened.len() == 1 && opened[0] == ui_app.SPEECH_SETUP_DOCS_URL
+    assert model.take_speech_setup_external_url().is_empty()
+
+    // Non-docs URLs are dropped without invoking the OS opener.
+    model.speech_setup_ui.external_url = "https://evil.example/readme"
+    let _ = speech_setup_pump(mut model, { url => opened.push(url.clone()); true }, { =>
+        generated += 1
+        ids[1].clone()
+    })
+    assert opened.len() == 1 && model.take_speech_setup_external_url().is_empty()
+
+    // Preparing consumes the primed id and the next pump refills a fresh one.
+    model.speech_setup_action(.Prepare, mut cmds)
+    assert model.speech_setup_needs_job_id()
+    let _ = speech_setup_pump(mut model, { url => opened.push(url.clone()); true }, { =>
+        let idx = generated
+        generated += 1
+        ids[idx].clone()
+    })
+    assert generated == 2 && !model.speech_setup_needs_job_id()
+}

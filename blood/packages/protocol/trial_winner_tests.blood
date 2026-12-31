@@ -1,0 +1,376 @@
+namespace protocol
+
+priv fn twp_candidate(model: str, effort: str, fast: Option<bool>) -> ExperimentCandidate {
+    ExperimentCandidate {
+        thread_id: "thread-1", agent_kind: "sample", model: model.clone(), effort: effort.clone(),
+        fast, worktree_path: "/repo/one", worktree_branch: "poracode/one",
+        worktree_owner_token: "experiment-1:thread-1", worktree_state: .Owned
+    }
+}
+
+priv fn twp_experiment() -> Experiment {
+    Experiment {
+        id: "experiment-1", project_id: "project-1", title: "Experiment", prompt: "Implement it",
+        base_branch: "main", base_commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        candidates: [
+            twp_candidate("basic", "high", .Some(true)),
+            ExperimentCandidate {
+                thread_id: "thread-2", agent_kind: "sample", model: "basic", effort: "high", fast: .Some(true),
+                worktree_path: "/repo/two", worktree_branch: "poracode/two",
+                worktree_owner_token: "experiment-1:thread-2", worktree_state: .Owned
+            }
+        ],
+        status: .Running, created_at: "2026-07-13T00:00:00.000Z", updated_at: "2026-07-13T00:00:00.000Z"
+    }
+}
+
+test "trial winner pr selection carries actual controls without thread binding" {
+    let binding = "\"selectionBinding\":{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"sample\",\"presentationMode\":\"gui\"},\"model\":\"member\",\"inertValues\":{\"fast\":false}}"
+    let only_model = trial_winner_selection_from_config("{\"model\":\"uncatalogued\",${binding}}")
+    let .Some(first) = only_model else { assert false; return }
+    assert first.model == "uncatalogued"
+    assert first.effort is .None && first.fast is .None && first.thinking is .None && first.context_size is .None
+    assert first.encode() == "{\"model\":\"uncatalogued\"}"
+
+    let all_fields = trial_winner_selection_from_config("{\"model\":\"uncatalogued\",\"effort\":\"\",\"fast\":false,\"thinking\":false,\"contextSize\":\"\",${binding}}")
+    let .Some(second) = all_fields else { assert false; return }
+    assert second.model == "uncatalogued"
+    let second_effort_ok = if second.effort is .Some(value) { value == "" } else { false }
+    let second_fast_ok = if second.fast is .Some(value) { value == false } else { false }
+    let second_thinking_ok = if second.thinking is .Some(value) { value == false } else { false }
+    let second_context_ok = if second.context_size is .Some(value) { value == "" } else { false }
+    assert second_effort_ok && second_fast_ok && second_thinking_ok && second_context_ok
+    let second_json = second.encode()
+    assert !second_json.contains("selectionBinding") && !second_json.contains("inertValues")
+    let second_row = std.json.Cursor.new(second_json)
+    assert second_row.field("model")?.as_str()? == "uncatalogued"
+    assert second_row.field("effort")?.as_str()? == ""
+    assert second_row.field("fast")?.as_bool()? == false
+    assert second_row.field("thinking")?.as_bool()? == false
+    assert second_row.field("contextSize")?.as_str()? == ""
+
+    let full = trial_winner_selection_from_config("{\"model\":\"uncatalogued\",\"effort\":\"high\",\"fast\":true,\"thinking\":true,\"contextSize\":\"large\",${binding}}")
+    let .Some(third) = full else { assert false; return }
+    let third_effort_ok = if third.effort is .Some(value) { value == "high" } else { false }
+    let third_fast_ok = if third.fast is .Some(value) { value == true } else { false }
+    let third_thinking_ok = if third.thinking is .Some(value) { value == true } else { false }
+    let third_context_ok = if third.context_size is .Some(value) { value == "large" } else { false }
+    assert third.model == "uncatalogued" && third_effort_ok && third_fast_ok && third_thinking_ok && third_context_ok
+    let third_json = third.encode()
+    let third_row = std.json.Cursor.new(third_json)
+    assert third_row.field("effort")?.as_str()? == "high"
+    assert third_row.field("fast")?.as_bool()? == true
+    assert third_row.field("thinking")?.as_bool()? == true
+    assert third_row.field("contextSize")?.as_str()? == "large"
+    assert third_row.get_field("selectionBinding")?.is_none()
+
+    let fallback = trial_winner_selection_from_candidate(twp_candidate("legacy-model", "high", .Some(false)))
+    assert fallback.model == "legacy-model"
+    let fallback_effort_ok = if fallback.effort is .Some(value) { value == "high" } else { false }
+    let fallback_fast_ok = if fallback.fast is .Some(value) { value == false } else { false }
+    assert fallback_effort_ok && fallback_fast_ok && fallback.thinking is .None && fallback.context_size is .None
+    let fallback_json = fallback.encode()
+    let fallback_row = std.json.Cursor.new(fallback_json)
+    assert fallback_row.get_field("thinking")?.is_none() && fallback_row.get_field("contextSize")?.is_none()
+
+    let absent_thread = trial_winner_pr_selection(twp_candidate("legacy-model", "high", .Some(false)), .None)
+    let .Some(picked) = absent_thread else { assert false; return }
+    assert picked.model == "legacy-model"
+    let empty_config = trial_winner_pr_selection(twp_candidate("legacy-model", "high", .Some(false)), .Some(""))
+    let .Some(picked_empty) = empty_config else { assert false; return }
+    assert picked_empty.model == "legacy-model"
+
+    assert trial_winner_selection_from_config("[]").is_none()
+    assert trial_winner_selection_from_config("{\"model\":\"x\",\"effort\":false}").is_none()
+    assert trial_winner_pr_selection(twp_candidate("x", "high", .None), .Some("[]")).is_none()
+}
+
+test "trial winner selection serialization is lossless for the control matrix" {
+    let selections: Vec<TrialWinnerSelection> = []
+    selections.push(TrialWinnerSelection { model: "" })
+    selections.push(TrialWinnerSelection { model: "basic" })
+    selections.push(TrialWinnerSelection { model: "basic", effort: .Some(""), fast: .Some(false) })
+    selections.push(TrialWinnerSelection { model: "basic", effort: .Some("high"), fast: .Some(true), thinking: .Some(false), context_size: .Some("large") })
+    selections.push(TrialWinnerSelection { model: "model \"quoted\" \\ slash", effort: .Some("低"), fast: .Some(false), thinking: .Some(true), context_size: .Some("") })
+    for i in 0..selections.len() {
+        let selected = selections[i].clone()
+        let encoded = selected.encode()
+        assert !encoded.contains("selectionBinding") && !encoded.contains("inertValues")
+        let row = std.json.Cursor.new(encoded)
+        assert row.field("model")?.as_str()? == selected.model
+        let effort_ok = if selected.effort is .Some(expected) {
+            if row.get_field("effort")? is .Some(field) { field.as_str()? == expected } else { false }
+        } else { row.get_field("effort")?.is_none() }
+        let fast_ok = if selected.fast is .Some(expected) {
+            if row.get_field("fast")? is .Some(field) { field.as_bool()? == expected } else { false }
+        } else { row.get_field("fast")?.is_none() }
+        let thinking_ok = if selected.thinking is .Some(expected) {
+            if row.get_field("thinking")? is .Some(field) { field.as_bool()? == expected } else { false }
+        } else { row.get_field("thinking")?.is_none() }
+        let context_ok = if selected.context_size is .Some(expected) {
+            if row.get_field("contextSize")? is .Some(field) { field.as_str()? == expected } else { false }
+        } else { row.get_field("contextSize")?.is_none() }
+        assert effort_ok && fast_ok && thinking_ok && context_ok
+    }
+}
+
+test "trial winner procedure payloads match real host request shapes" {
+    let location = r#"{"kind":"posix","path":"/repo","extra":true}"#
+    let status_payload = trial_winner_location_payload(location)
+    let .Some(status_json) = status_payload else { assert false; return }
+    let status_row = std.json.Cursor.new(status_json)
+    assert status_row.field("projectLocation")?.field("kind")?.as_str()? == "posix"
+    assert status_row.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert status_row.field("projectLocation")?.get_field("extra")?.is_none()
+    assert trial_winner_location_payload(r#"{"kind":"other","path":"/repo"}"#).is_none()
+    assert trial_winner_location_payload(r#"{"kind":"posix","path":""}"#).is_none()
+
+    let worktree_location = trial_winner_worktree_location(location, "/repo/one")
+    let .Some(worktree_json) = worktree_location else { assert false; return }
+    assert worktree_json == r#"{"kind":"posix","path":"/repo/one"}"#
+    let wsl_base = r#"{"kind":"wsl","distro":"Ubuntu","linuxPath":"/home/repo","uncPath":"\\\\wsl.localhost\\Ubuntu\\home\\repo","remoteServerId":"host-2"}"#
+    let wsl_location = trial_winner_worktree_location(wsl_base, "/home/repo/wt")
+    let .Some(wsl_json) = wsl_location else { assert false; return }
+    let wsl_row = std.json.Cursor.new(wsl_json)
+    assert wsl_row.field("kind")?.as_str()? == "wsl"
+    assert wsl_row.field("distro")?.as_str()? == "Ubuntu"
+    assert wsl_row.field("linuxPath")?.as_str()? == "/home/repo/wt"
+    assert wsl_row.field("uncPath")?.as_str()?.contains("Ubuntu")
+    assert wsl_row.field("remoteServerId")?.as_str()? == "host-2"
+    assert trial_winner_worktree_location(location, "").is_none()
+
+    let branch_payload = trial_winner_worktree_branch_payload(location, "poracode/one")
+    let .Some(branch_json) = branch_payload else { assert false; return }
+    let branch_row = std.json.Cursor.new(branch_json)
+    assert branch_row.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert branch_row.field("branch")?.as_str()? == "poracode/one"
+    assert trial_winner_worktree_branch_payload(location, "").is_none()
+
+    let commit_payload = trial_winner_git_commit_payload(worktree_json, "chore: apply experiment winner", true)
+    let .Some(commit_json) = commit_payload else { assert false; return }
+    let commit_row = std.json.Cursor.new(commit_json)
+    assert commit_row.field("projectLocation")?.field("path")?.as_str()? == "/repo/one"
+    assert commit_row.field("message")?.as_str()? == "chore: apply experiment winner"
+    assert commit_row.field("addAll")?.as_bool()? == true
+    assert trial_winner_git_commit_payload(worktree_json, "   ", true).is_none()
+
+    let push_payload = trial_winner_git_push_payload(worktree_json, "poracode/one", true)
+    let .Some(push_json) = push_payload else { assert false; return }
+    let push_row = std.json.Cursor.new(push_json)
+    assert push_row.field("projectLocation")?.field("path")?.as_str()? == "/repo/one"
+    assert push_row.field("branch")?.as_str()? == "poracode/one"
+    assert push_row.field("setUpstream")?.as_bool()? == true
+    assert trial_winner_git_push_payload(worktree_json, "", true).is_none()
+
+    let merge_payload = trial_winner_merge_to_source_payload(TrialWinnerMergeRequest {
+        project_location: worktree_json.clone(), worktree_location: worktree_json.clone(),
+        worktree_branch: "poracode/one", source_branch: "main",
+        expected_commit: .Some("cccccccccccccccccccccccccccccccccccccccc")
+    })
+    let .Some(merge_json) = merge_payload else { assert false; return }
+    let merge_row = std.json.Cursor.new(merge_json)
+    assert merge_row.field("projectLocation")?.field("path")?.as_str()? == "/repo/one"
+    assert merge_row.field("worktreeLocation")?.field("path")?.as_str()? == "/repo/one"
+    assert merge_row.field("worktreeBranch")?.as_str()? == "poracode/one"
+    assert merge_row.field("sourceBranch")?.as_str()? == "main"
+    assert merge_row.field("expectedWorktreeCommit")?.as_str()? == "cccccccccccccccccccccccccccccccccccccccc"
+    let merge_no_commit = trial_winner_merge_to_source_payload(TrialWinnerMergeRequest {
+        project_location: worktree_json.clone(), worktree_location: worktree_json.clone(),
+        worktree_branch: "poracode/one", source_branch: "main", expected_commit: .None
+    })
+    let .Some(no_commit_json) = merge_no_commit else { assert false; return }
+    assert std.json.Cursor.new(no_commit_json).get_field("expectedWorktreeCommit")?.is_none()
+    assert trial_winner_merge_to_source_payload(TrialWinnerMergeRequest {
+        project_location: worktree_json.clone(), worktree_location: worktree_json.clone(),
+        worktree_branch: "poracode/one", source_branch: "main",
+        expected_commit: .Some("short")
+    }).is_none()
+    assert trial_winner_merge_to_source_payload(TrialWinnerMergeRequest {
+        project_location: worktree_json.clone(), worktree_location: worktree_json.clone(),
+        worktree_branch: "", source_branch: "main"
+    }).is_none()
+
+    let selection = TrialWinnerSelection {
+        model: "uncatalogued", effort: .Some("high"), fast: .Some(false),
+        thinking: .Some(true), context_size: .Some("large")
+    }
+    let summary_payload = trial_winner_pr_summary_payload(TrialWinnerPrSummaryRequest {
+        location: location.clone(), agent_kind: "sample", branch: "poracode/one",
+        base_branch: "main", selection: selection.clone(), language: "German"
+    })
+    let .Some(summary_json) = summary_payload else { assert false; return }
+    let summary_row = std.json.Cursor.new(summary_json)
+    assert summary_row.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert summary_row.field("agentKind")?.as_str()? == "sample"
+    assert summary_row.field("branch")?.as_str()? == "poracode/one"
+    assert summary_row.field("baseBranch")?.as_str()? == "main"
+    assert summary_row.field("language")?.as_str()? == "German"
+    let carried = summary_row.field("selection")?
+    assert carried.field("model")?.as_str()? == "uncatalogued"
+    assert carried.field("effort")?.as_str()? == "high"
+    assert carried.field("fast")?.as_bool()? == false
+    assert carried.field("thinking")?.as_bool()? == true
+    assert carried.field("contextSize")?.as_str()? == "large"
+    assert carried.get_field("selectionBinding")?.is_none()
+    let no_language = trial_winner_pr_summary_payload(TrialWinnerPrSummaryRequest {
+        location: location.clone(), agent_kind: "sample", branch: "poracode/one", base_branch: "main",
+        selection: TrialWinnerSelection { model: "legacy-model", effort: .Some("high"), fast: .Some(false) }
+    })
+    let .Some(no_language_json) = no_language else { assert false; return }
+    let no_language_row = std.json.Cursor.new(no_language_json)
+    assert no_language_row.get_field("language")?.is_none()
+    let legacy = no_language_row.field("selection")?
+    assert legacy.field("model")?.as_str()? == "legacy-model"
+    assert legacy.field("effort")?.as_str()? == "high"
+    assert legacy.field("fast")?.as_bool()? == false
+    assert legacy.get_field("thinking")?.is_none() && legacy.get_field("contextSize")?.is_none()
+    assert trial_winner_pr_summary_payload(TrialWinnerPrSummaryRequest {
+        location: location.clone(), agent_kind: "", branch: "poracode/one",
+        base_branch: "main", selection: selection.clone()
+    }).is_none()
+    assert trial_winner_pr_summary_payload(TrialWinnerPrSummaryRequest {
+        location: location.clone(), agent_kind: "sample", branch: "",
+        base_branch: "main", selection: selection
+    }).is_none()
+
+    let create_payload = trial_winner_create_pr_payload(TrialWinnerCreatePrRequest {
+        location: location.clone(), branch: "poracode/one", base_branch: "main",
+        title: "Candidate pull request", body: "Candidate summary", is_draft: false
+    })
+    let .Some(create_json) = create_payload else { assert false; return }
+    let create_row = std.json.Cursor.new(create_json)
+    assert create_row.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert create_row.field("branch")?.as_str()? == "poracode/one"
+    assert create_row.field("baseBranch")?.as_str()? == "main"
+    assert create_row.field("title")?.as_str()? == "Candidate pull request"
+    assert create_row.field("body")?.as_str()? == "Candidate summary"
+    assert create_row.field("isDraft")?.as_bool()? == false
+    assert trial_winner_create_pr_payload(TrialWinnerCreatePrRequest {
+        location: location, branch: "poracode/one", base_branch: "main", title: "", body: "body"
+    }).is_none()
+}
+
+test "trial winner result decoders validate host replies and errors" {
+    let commit = trial_winner_commit_result("{\"hash\":\"def456\",\"message\":\"\"}")
+    let .Some(commit_result) = commit else { assert false; return }
+    assert commit_result.hash == "def456" && commit_result.message == ""
+    assert trial_winner_commit_result("{\"message\":\"missing\"}").is_none()
+    assert trial_winner_commit_result("{\"hash\":\"\",\"message\":\"\"}").is_none()
+
+    let source = trial_winner_worktree_source_result("{\"sourceBranch\":\"main\",\"commitsAhead\":1,\"sourceAhead\":0}")
+    let .Some(source_result) = source else { assert false; return }
+    let source_ok = if source_result.source_branch is .Some(value) { value == "main" } else { false }
+    assert source_ok
+    let null_source = trial_winner_worktree_source_result("{\"sourceBranch\":null,\"commitsAhead\":0,\"sourceAhead\":0}")
+    let .Some(no_source) = null_source else { assert false; return }
+    assert no_source.source_branch is .None
+    assert trial_winner_worktree_source_result("{}").is_none()
+
+    let owner = trial_winner_worktree_owner_result("{\"ownerToken\":\"experiment-1:thread-1\"}")
+    let .Some(owner_result) = owner else { assert false; return }
+    let owner_ok = if owner_result.owner_token is .Some(value) { value == "experiment-1:thread-1" } else { false }
+    assert owner_ok
+    let null_owner = trial_winner_worktree_owner_result("{\"ownerToken\":null}")
+    let .Some(no_owner) = null_owner else { assert false; return }
+    assert no_owner.owner_token is .None
+
+    let worktrees = trial_winner_worktrees_result("{\"worktrees\":[{\"path\":\"/repo/one\",\"branch\":\"poracode/one\",\"commit\":\"aaa\",\"isMain\":false},{\"path\":\"/repo/two\",\"branch\":\"poracode/two\",\"commit\":\"bbb\",\"isMain\":true}]}")
+    let .Some(trees) = worktrees else { assert false; return }
+    assert trees.len() == 2
+    assert trees[0].path == "/repo/one" && trees[0].branch == "poracode/one" && trees[0].commit == "aaa" && !trees[0].is_main
+    assert trees[1].path == "/repo/two" && trees[1].is_main
+    assert trial_winner_worktrees_result("{\"worktrees\":\"bad\"}").is_none()
+
+    let merged = trial_winner_merge_result("{\"merged\":true,\"fastForward\":true,\"newSourceCommit\":\"def456\"}")
+    let .Some(merge_result) = merged else { assert false; return }
+    assert merge_result.merged && merge_result.fast_forward && merge_result.new_source_commit == "def456" && merge_result.error == ""
+    let failed = trial_winner_merge_result("{\"merged\":false,\"fastForward\":false,\"newSourceCommit\":\"\",\"error\":\"conflict\"}")
+    let .Some(failed_result) = failed else { assert false; return }
+    assert !failed_result.merged && failed_result.error == "conflict"
+    assert trial_winner_merge_result("{\"merged\":\"yes\"}").is_none()
+
+    let number = trial_winner_created_pr_number("{\"number\":328,\"state\":\"open\"}")
+    let .Some(pr_number) = number else { assert false; return }
+    assert pr_number == 328
+    assert trial_winner_created_pr_number("{\"number\":0}").is_none()
+    assert trial_winner_created_pr_number("{\"title\":\"x\"}").is_none()
+
+    assert trial_winner_error_message("{\"error\":{\"code\":\"host_busy\",\"message\":\"Try again later\"}}") == "Try again later"
+    assert trial_winner_error_message("{\"error\":\"plain failure\"}") == "plain failure"
+    assert trial_winner_error_message("{\"message\":\"top-level\"}") == "top-level"
+    assert trial_winner_error_message("{\"code\":\"refused\"}") == "refused"
+    assert trial_winner_error_message("raw failure") == "raw failure"
+    assert trial_winner_error_message("   ") == ""
+
+    assert trial_winner_command_uncertain(409, "command_outcome_uncertain")
+    assert !trial_winner_command_uncertain(503, "host_busy")
+    assert !trial_winner_command_uncertain(501, "experiments_unavailable")
+    assert trial_winner_command_uncertain(500, "host_failure")
+    assert trial_winner_command_uncertain(0, "")
+    assert !trial_winner_command_uncertain(409, "experiment_revision_conflict")
+    assert trial_winner_command_path("experiment 1") == "/api/experiments/experiment%201/command"
+}
+
+test "trial winner decided record and snapshot proof preserve authoritative fields" {
+    let experiment = twp_experiment()
+    let snapshot_data = "{\"hash\":\"first|second\",\"candidates\":[{\"threadId\":\"thread-1\",\"headCommit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"files\":1,\"insertions\":1,\"deletions\":0},{\"threadId\":\"thread-2\",\"headCommit\":\"dddddddddddddddddddddddddddddddddddddddd\",\"files\":2,\"insertions\":3,\"deletions\":1}]}"
+    let snapshot = judge_review_snapshot_result(snapshot_data)
+    let .Some(result) = snapshot else { assert false; return }
+    let head = trial_winner_snapshot_head_commit(result, "thread-1")
+    let .Some(head_commit) = head else { assert false; return }
+    assert head_commit == "cccccccccccccccccccccccccccccccccccccccc"
+    assert trial_winner_snapshot_head_commit(result, "missing").is_none()
+
+    let cleaned: Vec<str> = ["thread-1"]
+    let decided = trial_winner_decided_record(experiment, "thread-1", cleaned, "2026-07-13T00:00:00.000Z")
+    let .Some(record) = decided else { assert false; return }
+    assert record.status == .Decided && record.winner_thread_id == "thread-1"
+    assert record.updated_at == "2026-07-13T00:00:00.000Z"
+    assert record.candidates[0].worktree_state == .Removed && record.candidates[0].worktree_path.is_empty()
+    assert record.candidates[1].worktree_state == .Owned && record.candidates[1].worktree_path == "/repo/two"
+    assert record.title == "Experiment" && record.prompt == "Implement it" && record.base_commit == experiment.base_commit
+    let reencoded = record.encode()
+    let reparsed = experiment_record(std.json.Cursor.new(reencoded))?
+    assert reparsed.id == "experiment-1" && reparsed.status == .Decided
+    let rows: str = trial_winner_decided_rows(experiment, cleaned)
+    let rows_row = std.json.Cursor.new(rows)
+    assert rows_row.index(0)?.field("threadId")?.as_str()? == "thread-1"
+    assert rows_row.index(0)?.field("worktree")?.kind()? is .Null
+    assert rows_row.index(0)?.field("retire")?.as_str()? == "done"
+    assert rows.contains("thread-1") && !rows.contains("thread-2")
+    let empty: Vec<str> = []
+    assert trial_winner_decided_rows(experiment, empty) == "[]"
+    assert trial_winner_decided_record(experiment, "missing", ["thread-1"], "now").is_none()
+    assert trial_winner_decided_record(experiment, "thread-1", ["thread-1"], "").is_none()
+}
+
+test "trial winner worktree resolution follows recorded paths then branch fallback" {
+    let candidate = twp_candidate("basic", "high", .Some(true))
+    let trees: Vec<TrialWinnerWorktree> = [
+        TrialWinnerWorktree { path: "/repo/one", branch: "poracode/one", commit: "aaa", is_main: false },
+        TrialWinnerWorktree { path: "/repo/two", branch: "poracode/two", commit: "bbb", is_main: false }
+    ]
+    let recorded = trial_winner_match_worktree(candidate, "/repo/one", trees, false)
+    assert recorded.status == .Found && recorded.path == "/repo/one"
+    let moved = trial_winner_match_worktree(candidate, "/repo/moved", trees, false)
+    assert moved.status == .Found && moved.path == "/repo/one"
+    let switched_candidate = twp_candidate("basic", "high", .Some(true))
+    switched_candidate.worktree_path = "/repo/two"
+    let switched = trial_winner_match_worktree(switched_candidate, "", trees, false)
+    assert switched.status == .BranchChanged && switched.path.is_empty()
+    let missing_candidate = twp_candidate("basic", "high", .Some(true))
+    missing_candidate.worktree_path = "/repo/unknown"
+    let missing = trial_winner_match_worktree(missing_candidate, "/repo/unknown-2", [
+        TrialWinnerWorktree { path: "/repo/two", branch: "poracode/two", commit: "bbb", is_main: false }
+    ], false)
+    assert missing.status == .Missing
+    let windows_candidate = ExperimentCandidate {
+        thread_id: "thread-1", agent_kind: "sample", model: "basic", effort: "high", fast: .Some(true),
+        worktree_path: "C:\\Repo\\One", worktree_branch: "poracode/one",
+        worktree_owner_token: "experiment-1:thread-1", worktree_state: .Owned
+    }
+    let windows = trial_winner_match_worktree(windows_candidate, "", [
+        TrialWinnerWorktree { path: "c:/repo/one/", branch: "poracode/one", commit: "aaa", is_main: false }
+    ], true)
+    assert windows.status == .Found && windows.path == "c:/repo/one/"
+}

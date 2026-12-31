@@ -1,0 +1,595 @@
+/// Host-normalized agent inventory status records and their portable equality.
+/// Shared code never branches on a vendor name: host descriptors declare the
+/// identities and capabilities. Raw JSON is retained so unknown fields survive
+/// projection and persistence except for stripped lazy catalogs.
+namespace protocol
+
+/// One labeled option in a host-normalized capability list.
+pub struct AgentInventoryOption {
+    pub id: str = ""
+    pub label: str = ""
+    pub description: Option<str> = .None
+    pub tooltip: Option<str> = .None
+}
+
+/// One lazy slash-command catalog entry. Every compared field stays distinct
+/// from absence so a catalog rewrite replaces the cached status.
+pub struct AgentInventorySlashCommand {
+    pub id: str = ""
+    pub label: str = ""
+    pub description: Option<str> = .None
+    pub argument_hint: Option<str> = .None
+    pub section: Option<str> = .None
+    pub skill_name: Option<str> = .None
+    pub skill_path: Option<str> = .None
+    pub skill_invocation: Option<str> = .None
+    pub skill_provider: Option<str> = .None
+    pub skill_scope: Option<str> = .None
+    pub plugin_id: Option<str> = .None
+    pub plugin_name: Option<str> = .None
+}
+
+/// The capability subset whose change invalidates a cached status row.
+pub struct AgentInventoryCapabilities {
+    pub models: Vec<AgentInventoryOption> = []
+    pub efforts: Vec<str> = []
+    pub default_effort: Option<str> = .None
+    pub model_efforts: Option<str> = .None
+    pub model_default_efforts: Option<str> = .None
+    pub thinking_models: Option<str> = .None
+    pub workflow_models: Option<str> = .None
+    pub workflow_label: Option<str> = .None
+    pub slash_commands: Vec<AgentInventorySlashCommand> = []
+    pub slash_commands_present: bool = false
+    pub supports_one_shot: bool = false
+    pub supports_read_only_one_shot_workspace: bool = false
+    pub context_change_reloads: bool = false
+    pub context_reload_stops_subagents: bool = false
+    pub context_sizes: Vec<AgentInventoryOption> = []
+    pub model_context_sizes: Option<str> = .None
+    pub default_context_size: Option<str> = .None
+    pub presentation_capabilities: Option<str> = .None
+}
+
+/// One normalized status row. `raw` owns every host field, including fields
+/// this portable layer does not interpret.
+pub struct AgentInventoryStatus {
+    pub kind: str = ""
+    pub label: str = ""
+    pub installed: bool = false
+    pub auth_state: str = "unknown"
+    pub env_kind: Option<str> = .None
+    pub env_distro: Option<str> = .None
+    pub raw: str = ""
+    pub has_capabilities: bool = false
+    pub capabilities: AgentInventoryCapabilities = AgentInventoryCapabilities {}
+    pub icon: Option<str> = .None
+    pub version: Option<str> = .None
+    pub acp_session_established: Option<bool> = .None
+    pub login_command: Option<str> = .None
+    pub login_command_display: Option<str> = .None
+    pub presentation_auth_states: str = ""
+    pub presentation_auth_uses_provider_login: str = ""
+    pub runtime_variants: str = ""
+    pub session_runtime_routing: str = ""
+    pub auth_methods: str = ""
+    pub provider_metadata: str = ""
+}
+
+priv fn ai_json_same_cursor(a: std.json.Cursor, b: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let kind = a.kind()?
+    if b.kind()? != kind { return false }
+    match kind {
+        .Null => true
+        .Bool => a.as_bool()? == b.as_bool()?
+        .Number => a.as_f64()? == b.as_f64()?
+        .Str => a.as_str()? == b.as_str()?
+        .Array => {
+            let source = a
+            let to = b
+            while source.next_elem()? is .Some(item) {
+                let .Some(other) = to.next_elem()? else { return false }
+                if !ai_json_same_cursor(item, other)? { return false }
+            }
+            to.next_elem()?.is_none()
+        }
+        .Object => {
+            let source = a
+            let to = b
+            let keys = Set.new<str>()
+            while source.next_field()? is .Some(entry) {
+                let key = entry.key_str()?
+                let .Some(other) = b.get_field(key)? else { return false }
+                if !keys.insert(key.clone()) || !ai_json_same_cursor(entry.value, other)? { return false }
+            }
+            while to.next_field()? is .Some(entry) {
+                if !keys.remove(entry.key_str()?) { return false }
+            }
+            keys.is_empty()
+        }
+    }
+}
+
+/// Deep JSON equality: object order is ignored, arrays stay ordered.
+pub fn agent_inventory_json_same(left: str, right: str) -> bool {
+    let l = protocol.trim_js(left)
+    let r = protocol.trim_js(right)
+    if l == r { return true }
+    if l.is_empty() || r.is_empty() { return false }
+    let a = std.json.Cursor.new(l)
+    let b = std.json.Cursor.new(r)
+    let result: Option<bool> = try ai_json_same_cursor(a, b)
+    result ?? false
+}
+
+pub fn agent_inventory_json_trimmed(raw: str) -> str {
+    protocol.trim_js(raw).clone()
+}
+
+priv fn ai_append_pair(mut out: str, name: str, value: str) {
+    if out.len() > 1 { out.push(",") }
+    out.push(std.json.encode(name))
+    out.push(":")
+    out.push(value)
+}
+
+priv fn ai_opt_field(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    row.opt_field(key) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn ai_get_field(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    row.get_field(key) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn ai_opt_string(row: std.json.Cursor, key: str) -> Option<str> {
+    let .Some(child) = ai_opt_field(row, key) else { return .None }
+    let kind = child.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Str) { return .None }
+    let value = child.as_str() catch { std.json.Bad { .. } => return .None }
+    .Some(value)
+}
+
+priv fn ai_opt_bool(row: std.json.Cursor, key: str) -> Option<bool> {
+    let .Some(child) = ai_opt_field(row, key) else { return .None }
+    let kind = child.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Bool) { return .None }
+    let value = child.as_bool() catch { std.json.Bad { .. } => return .None }
+    .Some(value)
+}
+
+priv fn ai_bool(row: std.json.Cursor, key: str, fallback: bool) -> bool {
+    let value = ai_opt_bool(row, key)
+    if value is .Some(flag) { return flag }
+    fallback
+}
+
+priv fn ai_child_text(child: std.json.Cursor) -> str {
+    let raw = child.raw() catch { std.json.Bad { .. } => return "" }
+    std.text.from_utf8_slice(raw) ?? ""
+}
+
+priv fn ai_field_raw(row: std.json.Cursor, key: str) -> str {
+    let .Some(child) = ai_opt_field(row, key) else { return "" }
+    ai_child_text(child)
+}
+
+priv fn ai_has_field(row: std.json.Cursor, key: str) -> bool {
+    ai_get_field(row, key).is_some()
+}
+
+priv fn ai_opt_string_equal(a: Option<str>, b: Option<str>) -> bool {
+    if a is .Some(left) && b is .Some(right) { return left == right }
+    a.is_none() && b.is_none()
+}
+
+priv fn ai_opt_bool_equal(a: Option<bool>, b: Option<bool>) -> bool {
+    if a is .Some(left) && b is .Some(right) { return left == right }
+    a.is_none() && b.is_none()
+}
+
+priv fn ai_opt_json_equal(a: Option<str>, b: Option<str>, absent_default: str) -> bool {
+    let left = if a is .Some(raw) { raw } else { absent_default }
+    let right = if b is .Some(raw) { raw } else { absent_default }
+    agent_inventory_json_same(left, right)
+}
+
+priv fn ai_opt_json_presence_equal(a: Option<str>, b: Option<str>) -> bool {
+    if a is .Some(left) && b is .Some(right) { return agent_inventory_json_same(left, right) }
+    a.is_none() && b.is_none()
+}
+
+priv fn ai_parse_option(row: std.json.Cursor) -> Option<AgentInventoryOption> {
+    let kind = row.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    let .Some(id) = ai_opt_string(row, "id") else { return .None }
+    let .Some(label) = ai_opt_string(row, "label") else { return .None }
+    if id.is_empty() || label.is_empty() { return .None }
+    .Some(AgentInventoryOption {
+        id, label,
+        description: ai_opt_string(row, "description"),
+        tooltip: ai_opt_string(row, "tooltipDescription")
+    })
+}
+
+priv fn ai_option_list(raw: str) -> Vec<AgentInventoryOption> {
+    let result: Vec<AgentInventoryOption> = []
+    let trimmed = protocol.trim_js(raw)
+    if trimmed.is_empty() { return move result }
+    let row = std.json.Cursor.new(trimmed)
+    let kind = row.kind() catch { std.json.Bad { .. } => return move result }
+    if !(kind is .Array) { return move result }
+    let list = row
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => return move result }
+        let .Some(item) = next else { break }
+        if ai_parse_option(item) is .Some(option) { result.push(move option) }
+    }
+    move result
+}
+
+priv fn ai_string_list_field(row: std.json.Cursor, key: str) -> Vec<str> {
+    let result: Vec<str> = []
+    let .Some(list) = ai_opt_field(row, key) else { return move result }
+    let kind = list.kind() catch { std.json.Bad { .. } => return move result }
+    if !(kind is .Array) { return move result }
+    let entries = list
+    loop {
+        let next = entries.next_elem() catch { std.json.Bad { .. } => return move result }
+        let .Some(item) = next else { break }
+        let item_kind = item.kind() catch { std.json.Bad { .. } => return move result }
+        if item_kind is .Str {
+            let value = item.as_str() catch { std.json.Bad { .. } => return move result }
+            result.push(move value)
+        }
+    }
+    move result
+}
+
+priv fn ai_parse_command(row: std.json.Cursor) -> AgentInventorySlashCommand {
+    AgentInventorySlashCommand {
+        id: ai_opt_string(row, "id") ?? "",
+        label: ai_opt_string(row, "label") ?? "",
+        description: ai_opt_string(row, "description"),
+        argument_hint: ai_opt_string(row, "argumentHint"),
+        section: ai_opt_string(row, "section"),
+        skill_name: ai_opt_string(row, "skillName"),
+        skill_path: ai_opt_string(row, "skillPath"),
+        skill_invocation: ai_opt_string(row, "skillInvocation"),
+        skill_provider: ai_opt_string(row, "skillProvider"),
+        skill_scope: ai_opt_string(row, "skillScope"),
+        plugin_id: ai_opt_string(row, "pluginId"),
+        plugin_name: ai_opt_string(row, "pluginName")
+    }
+}
+
+priv fn ai_command_list(raw: str) -> Vec<AgentInventorySlashCommand> {
+    let result: Vec<AgentInventorySlashCommand> = []
+    let trimmed = protocol.trim_js(raw)
+    if trimmed.is_empty() { return move result }
+    let row = std.json.Cursor.new(trimmed)
+    let kind = row.kind() catch { std.json.Bad { .. } => return move result }
+    if !(kind is .Array) { return move result }
+    let list = row
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => return move result }
+        let .Some(item) = next else { break }
+        let item_kind = item.kind() catch { std.json.Bad { .. } => return move result }
+        if item_kind is .Object { result.push(ai_parse_command(item)) }
+    }
+    move result
+}
+
+/// Normalize the known comparison fields from a capabilities JSON object.
+/// Missing or malformed data maps to empty comparison defaults; raw statuses
+/// keep their original fields for projection.
+pub fn agent_inventory_capabilities_parse(raw: str) -> AgentInventoryCapabilities {
+    let result = AgentInventoryCapabilities {}
+    let trimmed = protocol.trim_js(raw)
+    if trimmed.is_empty() { return move result }
+    let row = std.json.Cursor.new(trimmed)
+    let kind = row.kind() catch { std.json.Bad { .. } => return move result }
+    if !(kind is .Object) { return move result }
+    result.models = ai_option_list(ai_field_raw(row, "models"))
+    result.efforts = ai_string_list_field(row, "efforts")
+    result.default_effort = ai_opt_string(row, "defaultEffort")
+    if ai_has_field(row, "modelEfforts") { result.model_efforts = .Some(ai_field_raw(row, "modelEfforts")) }
+    if ai_has_field(row, "modelDefaultEfforts") { result.model_default_efforts = .Some(ai_field_raw(row, "modelDefaultEfforts")) }
+    if ai_has_field(row, "thinkingModels") { result.thinking_models = .Some(ai_field_raw(row, "thinkingModels")) }
+    if ai_has_field(row, "workflowModels") { result.workflow_models = .Some(ai_field_raw(row, "workflowModels")) }
+    result.workflow_label = ai_opt_string(row, "workflowLabel")
+    result.slash_commands_present = ai_has_field(row, "slashCommands")
+    if result.slash_commands_present { result.slash_commands = ai_command_list(ai_field_raw(row, "slashCommands")) }
+    result.supports_one_shot = ai_bool(row, "supportsOneShot", false)
+    result.supports_read_only_one_shot_workspace = ai_bool(row, "supportsReadOnlyOneShotWorkspace", false)
+    result.context_change_reloads = ai_bool(row, "contextSizeChangeReloadsSession", false)
+    result.context_reload_stops_subagents = ai_bool(row, "contextSizeReloadStopsSubagents", false)
+    result.context_sizes = ai_option_list(ai_field_raw(row, "contextSizes"))
+    if ai_has_field(row, "modelContextSizes") { result.model_context_sizes = .Some(ai_field_raw(row, "modelContextSizes")) }
+    result.default_context_size = ai_opt_string(row, "defaultContextSize")
+    if ai_has_field(row, "presentationCapabilities") { result.presentation_capabilities = .Some(ai_field_raw(row, "presentationCapabilities")) }
+    move result
+}
+
+priv fn ai_option_equal(a: AgentInventoryOption, b: AgentInventoryOption) -> bool {
+    a.id == b.id && a.label == b.label &&
+        ai_opt_string_equal(a.description, b.description) &&
+        ai_opt_string_equal(a.tooltip, b.tooltip)
+}
+
+priv fn ai_command_equal(a: AgentInventorySlashCommand, b: AgentInventorySlashCommand) -> bool {
+    a.id == b.id && a.label == b.label &&
+        ai_opt_string_equal(a.description, b.description) &&
+        ai_opt_string_equal(a.argument_hint, b.argument_hint) &&
+        ai_opt_string_equal(a.section, b.section) &&
+        ai_opt_string_equal(a.skill_name, b.skill_name) &&
+        ai_opt_string_equal(a.skill_path, b.skill_path) &&
+        ai_opt_string_equal(a.skill_invocation, b.skill_invocation) &&
+        ai_opt_string_equal(a.skill_provider, b.skill_provider) &&
+        ai_opt_string_equal(a.skill_scope, b.skill_scope) &&
+        ai_opt_string_equal(a.plugin_id, b.plugin_id) &&
+        ai_opt_string_equal(a.plugin_name, b.plugin_name)
+}
+
+/// Capability equality with the exact replacement boundaries of the renderer
+/// status store.
+pub fn agent_inventory_capabilities_equal(a: AgentInventoryCapabilities, b: AgentInventoryCapabilities) -> bool {
+    if !ai_opt_json_equal(a.presentation_capabilities, b.presentation_capabilities, "{}") { return false }
+    if a.models.len() != b.models.len() { return false }
+    for i in 0..a.models.len() {
+        if !ai_option_equal(a.models[i], b.models[i]) { return false }
+    }
+    if a.efforts.len() != b.efforts.len() { return false }
+    for i in 0..a.efforts.len() {
+        if a.efforts[i] != b.efforts[i] { return false }
+    }
+    if (a.default_effort ?? "") != (b.default_effort ?? "") { return false }
+    if !ai_opt_json_presence_equal(a.model_efforts, b.model_efforts) { return false }
+    if !ai_opt_json_equal(a.model_default_efforts, b.model_default_efforts, "{}") { return false }
+    if !ai_opt_json_equal(a.thinking_models, b.thinking_models, "[]") { return false }
+    if !ai_opt_json_equal(a.workflow_models, b.workflow_models, "[]") { return false }
+    if !ai_opt_string_equal(a.workflow_label, b.workflow_label) { return false }
+    if a.slash_commands_present != b.slash_commands_present { return false }
+    if a.slash_commands_present {
+        if a.slash_commands.len() != b.slash_commands.len() { return false }
+        for i in 0..a.slash_commands.len() {
+            if !ai_command_equal(a.slash_commands[i], b.slash_commands[i]) { return false }
+        }
+    }
+    if a.supports_one_shot != b.supports_one_shot { return false }
+    if a.supports_read_only_one_shot_workspace != b.supports_read_only_one_shot_workspace { return false }
+    if a.context_change_reloads != b.context_change_reloads { return false }
+    if a.context_reload_stops_subagents != b.context_reload_stops_subagents { return false }
+    if a.context_sizes.len() != b.context_sizes.len() { return false }
+    for i in 0..a.context_sizes.len() {
+        if !ai_option_equal(a.context_sizes[i], b.context_sizes[i]) { return false }
+    }
+    if !ai_opt_json_equal(a.model_context_sizes, b.model_context_sizes, "{}") { return false }
+    if (a.default_context_size ?? "") != (b.default_context_size ?? "") { return false }
+    true
+}
+
+/// Normalize a provider metadata object to the credential-free fields shared
+/// with the status store. Invalid input returns "" so cache decode drops it.
+pub fn agent_inventory_provider_metadata_parse(raw: str) -> str {
+    let trimmed = protocol.trim_js(raw)
+    if trimmed.is_empty() { return "" }
+    let row = std.json.Cursor.new(trimmed)
+    let kind = row.kind() catch { std.json.Bad { .. } => return "" }
+    if !(kind is .Object) { return "" }
+    let out = "{"
+    for key in ["authenticatedAs", "organization", "plan", "authMethod"] {
+        if ai_has_field(row, key) {
+            let value = ai_opt_string(row, key)
+            let .Some(text) = value else { return "" }
+            if text.is_empty() { return "" }
+            ai_append_pair(mut out, key, std.json.encode(text))
+        }
+    }
+    if ai_has_field(row, "connectedProviders") {
+        let list_raw = ai_field_raw(row, "connectedProviders")
+        let list = std.json.Cursor.new(list_raw)
+        let list_kind = list.kind() catch { std.json.Bad { .. } => return "" }
+        if !(list_kind is .Array) { return "" }
+        let entries = list
+        let array = "["
+        let count = 0u64
+        loop {
+            let next = entries.next_elem() catch { std.json.Bad { .. } => return "" }
+            let .Some(item) = next else { break }
+            let item_kind = item.kind() catch { std.json.Bad { .. } => return "" }
+            if !(item_kind is .Object) { return "" }
+            let .Some(label) = ai_opt_string(item, "label") else { return "" }
+            if label.is_empty() { return "" }
+            let entry = "{"
+            ai_append_pair(mut entry, "label", std.json.encode(label))
+            for key in ["detail", "id"] {
+                if ai_has_field(item, key) {
+                    let .Some(text) = ai_opt_string(item, key) else { return "" }
+                    if text.is_empty() { return "" }
+                    ai_append_pair(mut entry, key, std.json.encode(text))
+                }
+            }
+            entry.push("}")
+            if count > 0 { array.push(",") }
+            array.push(entry)
+            count += 1
+        }
+        array.push("]")
+        ai_append_pair(mut out, "connectedProviders", array)
+    }
+    out.push("}")
+    move out
+}
+
+/// Parse a host-normalized status object. Core identity fields must be
+/// present; capabilities may be absent for a legacy bare row so persistence
+/// still preserves it without throwing.
+pub fn agent_inventory_status_parse(text: str) -> Option<AgentInventoryStatus> {
+    let trimmed = protocol.trim_js(text)
+    if trimmed.is_empty() { return .None }
+    let row = std.json.Cursor.new(trimmed)
+    let kind = row.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    let .Some(kind_value) = ai_opt_string(row, "kind") else { return .None }
+    if kind_value.is_empty() { return .None }
+    let .Some(label) = ai_opt_string(row, "label") else { return .None }
+    if label.is_empty() { return .None }
+    let installed_value = ai_opt_bool(row, "installed")
+    let .Some(installed) = installed_value else { return .None }
+    let auth_state = ai_opt_string(row, "authState") ?? "unknown"
+    let has_capabilities = if ai_opt_field(row, "capabilities") is .Some(caps) {
+        let caps_kind = caps.kind() catch { std.json.Bad { .. } => .Null }
+        caps_kind is .Object
+    } else { false }
+    let capabilities = if has_capabilities {
+        protocol.agent_inventory_capabilities_parse(ai_field_raw(row, "capabilities"))
+    } else {
+        AgentInventoryCapabilities {}
+    }
+    let raw = ai_child_text(row)
+    if raw.is_empty() { return .None }
+    let provider_metadata = agent_inventory_provider_metadata_parse(ai_field_raw(row, "providerMetadata"))
+    Option.Some(AgentInventoryStatus {
+        kind: kind_value,
+        label,
+        installed,
+        auth_state,
+        env_kind: ai_opt_string(row, "envKind"),
+        env_distro: ai_opt_string(row, "envDistro"),
+        raw,
+        has_capabilities,
+        capabilities,
+        icon: ai_opt_string(row, "icon"),
+        version: ai_opt_string(row, "version"),
+        acp_session_established: ai_opt_bool(row, "acpSessionEstablished"),
+        login_command: ai_opt_string(row, "loginCommand"),
+        login_command_display: ai_opt_string(row, "loginCommandDisplay"),
+        presentation_auth_states: ai_field_raw(row, "presentationAuthStates"),
+        presentation_auth_uses_provider_login: ai_field_raw(row, "presentationAuthUsesProviderLogin"),
+        runtime_variants: ai_field_raw(row, "runtimeVariants"),
+        session_runtime_routing: ai_field_raw(row, "sessionRuntimeRouting"),
+        auth_methods: ai_field_raw(row, "authMethods"),
+        provider_metadata
+    })
+}
+
+/// Status identity equality using the same replacement boundaries as the
+/// renderer cache store.
+pub fn agent_inventory_status_equal(a: AgentInventoryStatus, b: AgentInventoryStatus) -> bool {
+    if a.raw == b.raw && !a.raw.is_empty() { return true }
+    if a.kind != b.kind || a.label != b.label || a.installed != b.installed { return false }
+    if !ai_opt_string_equal(a.icon, b.icon) { return false }
+    if !ai_opt_string_equal(a.version, b.version) { return false }
+    if a.auth_state != b.auth_state { return false }
+    if !ai_opt_bool_equal(a.acp_session_established, b.acp_session_established) { return false }
+    if !agent_inventory_json_same(ai_default_object(a.presentation_auth_states), ai_default_object(b.presentation_auth_states)) { return false }
+    if !agent_inventory_json_same(ai_default_object(a.presentation_auth_uses_provider_login), ai_default_object(b.presentation_auth_uses_provider_login)) { return false }
+    if !agent_inventory_json_same(ai_default_object(a.runtime_variants), ai_default_object(b.runtime_variants)) { return false }
+    if !agent_inventory_json_same(ai_default_object(a.session_runtime_routing), ai_default_object(b.session_runtime_routing)) { return false }
+    if !ai_opt_string_equal(a.login_command, b.login_command) { return false }
+    if !ai_opt_string_equal(a.login_command_display, b.login_command_display) { return false }
+    if !ai_opt_string_equal(a.env_kind, b.env_kind) { return false }
+    if !ai_opt_string_equal(a.env_distro, b.env_distro) { return false }
+    if !agent_inventory_json_same(ai_default_array(a.auth_methods), ai_default_array(b.auth_methods)) { return false }
+    let left_meta = if a.provider_metadata.is_empty() { "" } else { a.provider_metadata }
+    let right_meta = if b.provider_metadata.is_empty() { "" } else { b.provider_metadata }
+    if left_meta.is_empty() != right_meta.is_empty() { return false }
+    if !left_meta.is_empty() && !agent_inventory_json_same(left_meta, right_meta) { return false }
+    if a.has_capabilities != b.has_capabilities { return false }
+    if a.has_capabilities && !agent_inventory_capabilities_equal(a.capabilities, b.capabilities) { return false }
+    true
+}
+
+priv fn ai_default_object(value: str) -> str {
+    if protocol.trim_js(value).is_empty() { "{}" } else { value.clone() }
+}
+
+priv fn ai_default_array(value: str) -> str {
+    if protocol.trim_js(value).is_empty() { "[]" } else { value.clone() }
+}
+
+pub fn agent_inventory_statuses_equal(a: Vec<AgentInventoryStatus>, b: Vec<AgentInventoryStatus>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if !agent_inventory_status_equal(a[i], b[i]) { return false }
+    }
+    true
+}
+
+/// Target identity (kind, envKind, envDistro): WSL rows keep their exact
+/// distro identity, including legacy rows without one, separate from native.
+pub fn agent_inventory_target_equal(a: AgentInventoryStatus, b: AgentInventoryStatus) -> bool {
+    if a.kind != b.kind { return false }
+    let a_wsl = if a.env_kind is .Some(kind) { kind == "wsl" } else { false }
+    let b_wsl = if b.env_kind is .Some(kind) { kind == "wsl" } else { false }
+    if a_wsl || b_wsl {
+        if a_wsl != b_wsl { return false }
+        return ai_opt_string_equal(a.env_distro, b.env_distro)
+    }
+    true
+}
+
+/// Base64-free compact object rewrite used by cache migrations and catalog
+/// stripping. A missing patch key appends the replacement; an absent
+/// replacement removes the key. Non-object input is returned unchanged.
+pub fn agent_inventory_patch_object(text: str, key: str, replacement: Option<str>) -> str {
+    let row = std.json.Cursor.new(text)
+    let kind = row.kind() catch { std.json.Bad { .. } => return text.clone() }
+    if !(kind is .Object) { return text.clone() }
+    let fields = row
+    let out = "{"
+    loop {
+        let next = fields.next_field() catch { std.json.Bad { .. } => return text.clone() }
+        let .Some(field) = next else { break }
+        let name = field.key_str() catch { std.json.Bad { .. } => return text.clone() }
+        if name == key { continue }
+        ai_append_pair(mut out, name, ai_child_text(field.value))
+    }
+    if replacement is .Some(value) { ai_append_pair(mut out, key, value) }
+    out.push("}")
+    move out
+}
+
+/// Whether an object text owns a field, including a null value.
+pub fn agent_inventory_object_has_field(text: str, key: str) -> bool {
+    let row = std.json.Cursor.new(text)
+    ai_has_field(row, key)
+}
+
+pub fn agent_inventory_object_field_raw(text: str, key: str) -> str {
+    let row = std.json.Cursor.new(text)
+    ai_field_raw(row, key)
+}
+
+/// Return the status with an explicit environment kind patched into its raw
+/// JSON, e.g. legacy WSL cache rows that omitted `envKind`.
+pub fn agent_inventory_status_with_env(status: AgentInventoryStatus, env_kind: str) -> AgentInventoryStatus {
+    if status.env_kind is .Some(existing) && existing == env_kind { return status.clone() }
+    let raw = status.raw.clone()
+    if raw.is_empty() {
+        raw = agent_inventory_status_to_raw(status)
+    }
+    let patched = agent_inventory_patch_object(raw, "envKind", .Some(std.json.encode(env_kind)))
+    let reparsed = agent_inventory_status_parse(patched)
+    if reparsed is .Some(value) { return value }
+    status.clone()
+}
+
+pub fn agent_inventory_status_to_raw(status: AgentInventoryStatus) -> str {
+    if !status.raw.is_empty() { return status.raw.clone() }
+    let installed = if status.installed { "true" } else { "false" }
+    "{\"kind\":${std.json.encode(status.kind)},\"label\":${std.json.encode(status.label)},\"installed\":$installed,\"authState\":${std.json.encode(status.auth_state)}}"
+}
+
+/// Whether a cached status belongs to the given host cache version under
+/// host-declared policy rows.
+pub fn agent_inventory_policy_compatible(kind: str, host_version: u64, policies: Vec<AgentInventoryCachePolicy>) -> bool {
+    for policy in policies {
+        for retired in policy.retired_kinds {
+            if kind == retired || kind.starts_with("${retired}:") { return false }
+        }
+        if (kind == policy.kind || kind.starts_with("${policy.kind}:")) &&
+            host_version < policy.minimum_version { return false }
+    }
+    true
+}

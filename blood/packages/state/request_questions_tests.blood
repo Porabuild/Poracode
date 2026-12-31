@@ -1,0 +1,570 @@
+namespace state
+
+priv fn rq_test_event(request_id: str, payload: str) -> protocol.RuntimeEvent {
+    protocol.RuntimeEvent {
+        kind: "request.opened",
+        thread: "thread-1",
+        request: request_id.clone(),
+        category: "tool_user_input",
+        payload: payload.clone(),
+    }
+}
+
+priv fn rq_test_payload_form(questions: str) -> str {
+    "{\"summary\":\"Questions\",\"details\":{\"userInputForm\":{\"questions\":$questions}}}"
+}
+
+priv fn rq_test_payload_alternate(questions: str) -> str {
+    "{\"summary\":\"Questions\",\"details\":{\"wrappedUserInput\":{\"questions\":$questions}}}"
+}
+
+priv fn rq_test_color_question() -> str {
+    r#"{"id":"color","header":"Color","question":"Which color?","isSecret":false,"multiSelect":false,"options":[{"optionId":"blue","label":"Blue"},{"optionId":"green","label":"Green"}]}"#
+}
+
+priv fn rq_test_notes_question() -> str {
+    r#"{"id":"notes","header":"Notes","question":"Any notes?","isSecret":false,"multiSelect":false,"options":null}"#
+}
+
+priv fn rq_test_color_choices_question(multi: bool) -> str {
+    let flag = if multi { "true" } else { "false" }
+    "{\"id\":\"color\",\"header\":\"Color\",\"question\":\"Which color?\",\"isSecret\":false,\"multiSelect\":$flag,\"options\":[{\"optionId\":\"blue\",\"label\":\"Blue\"},{\"optionId\":\"green\",\"label\":\"Green\"}]}"
+}
+
+priv fn rq_test_two_choice_question(multi: bool) -> str {
+    let flag = if multi { "true" } else { "false" }
+    "{\"id\":\"choice\",\"header\":\"Choice\",\"question\":\"Pick?\",\"isSecret\":false,\"multiSelect\":$flag,\"options\":[{\"optionId\":\"first\",\"label\":\"First\"},{\"optionId\":\"second\",\"label\":\"Second\"}]}"
+}
+
+priv fn rq_test_rows_payload(multi: bool, options: str) -> str {
+    let flag = if multi { "true" } else { "false" }
+    "{\"summary\":\"Options\",\"options\":$options,\"multiSelect\":$flag}"
+}
+
+priv fn rq_test_key(key: str) -> RequestQuestionsKeyEvent {
+    RequestQuestionsKeyEvent { key: key.clone() }
+}
+
+priv fn rq_test_form_state(request_id: str, payload: str) -> RequestQuestionsState {
+    let s = RequestQuestionsState {}
+    assert request_questions_apply_event(mut s, rq_test_event(request_id, payload))
+    move s
+}
+
+priv fn rq_test_rows_state(request_id: str, payload: str) -> RequestQuestionsState {
+    let s = RequestQuestionsState {}
+    assert request_questions_apply_event(mut s, rq_test_event(request_id, payload))
+    move s
+}
+
+test "question rows navigates options in both directions and activates the numbered answer" {
+    let s = rq_test_rows_state("rows-nav", rq_test_rows_payload(false, r#"[{"optionId":"first","label":"First"},{"optionId":"second","label":"Second"}]"#))
+    let view = request_questions_rows_view(s)
+    assert view.active && !view.multi_select && view.options.len() == 2
+    assert view.options[0].id == "first" && view.options[0].label == "First"
+    assert view.options[1].id == "second" && view.options[1].label == "Second"
+    assert view.options[0].tab_stop && !view.options[1].tab_stop
+    let up = request_questions_rows_key(mut s, rq_test_key("ArrowUp"), .OptionRow, .Some(0), .Some(0), false)
+    assert up.handled && up.prevent_default && up.stop_propagation
+    assert up.focus == .OptionRow(1) && !up.changed && up.response.is_none()
+    let down = request_questions_rows_key(mut s, rq_test_key("ArrowDown"), .OptionRow, .Some(1), .Some(1), false)
+    assert down.handled && down.focus == .OptionRow(0) && down.response.is_none()
+    let chosen = request_questions_rows_key(mut s, rq_test_key("2"), .OptionRow, .Some(0), .Some(0), false)
+    assert chosen.handled && chosen.focus == .OptionRow(1)
+    assert chosen.response == .Some(r#"{"optionId":"second"}"#)
+    assert request_questions_rows_view(s).selected.is_empty()
+}
+
+test "question rows toggles numbered choices in multi-select without submitting" {
+    let s = rq_test_rows_state("rows-multi", rq_test_rows_payload(true, r#"[{"optionId":"first","label":"First"},{"optionId":"second","label":"Second"}]"#))
+    let first = request_questions_rows_key(mut s, rq_test_key("1"), .OptionRow, .Some(0), .Some(0), false)
+    assert first.handled && first.changed && first.response.is_none()
+    assert request_questions_rows_view(s).selected == ["first"]
+    let second = request_questions_rows_key(mut s, rq_test_key("2"), .OptionRow, .Some(0), .Some(0), false)
+    assert second.handled && second.changed && second.response.is_none()
+    let repeat = request_questions_rows_key(mut s, RequestQuestionsKeyEvent { key: "2", repeat: true }, .OptionRow, .Some(1), .Some(1), false)
+    assert repeat.handled && repeat.prevent_default && repeat.stop_propagation
+    assert !repeat.changed && repeat.response.is_none()
+    let view = request_questions_rows_view(s)
+    assert view.selected == ["first", "second"]
+    assert view.options[0].selected && view.options[1].selected
+    assert view.show_submit_footer && view.can_submit
+    let submitted = request_questions_rows_submit(s)
+    assert submitted.response == .Some(r#"{"optionId":"first","optionIds":["first","second"]}"#)
+}
+
+test "question rows does not activate disabled options" {
+    let s = rq_test_rows_state("rows-disabled", rq_test_rows_payload(false, r#"[{"optionId":"first","label":"First"},{"optionId":"second","label":"Second"}]"#))
+    let digit = request_questions_rows_key(mut s, rq_test_key("2"), .OptionRow, .Some(0), .Some(0), true)
+    assert !digit.handled && !digit.changed && digit.response.is_none()
+    let enter = request_questions_rows_key(mut s, rq_test_key("Enter"), .OptionRow, .Some(0), .Some(0), true)
+    assert !enter.handled && enter.response.is_none()
+    assert request_questions_rows_view(s).selected.is_empty()
+}
+
+test "question rows keeps option keyboard shortcuts available from the shared footer" {
+    let s = rq_test_rows_state("rows-footer", rq_test_rows_payload(true, r#"[{"optionId":"first","label":"First"},{"optionId":"second","label":"Second"}]"#))
+    let clicked = request_questions_rows_activate_option(mut s, "first")
+    assert clicked.changed && clicked.response.is_none()
+    let up = request_questions_rows_key(mut s, rq_test_key("ArrowUp"), .SubmitButton, .None, .None, false)
+    assert up.handled && up.focus == .OptionRow(1)
+    let number = request_questions_rows_key(mut s, rq_test_key("2"), .SubmitButton, .None, .None, false)
+    assert number.handled && number.changed && number.focus == .OptionRow(1)
+    assert number.response.is_none()
+    let view = request_questions_rows_view(s)
+    assert view.selected == ["first", "second"] && view.options[1].selected
+    let submitted = request_questions_rows_submit(s)
+    assert submitted.response == .Some(r#"{"optionId":"first","optionIds":["first","second"]}"#)
+}
+
+test "question rows shows the full clipped label on hover" {
+    let label = "Rust, Apache-2.0. Measured 51 MB private memory and 0 ms idle CPU when connected to a separate server. Fullscreen by default, with inline mode available."
+    let payload = rq_test_rows_payload(false, "[{\"optionId\":\"rust\",\"label\":\"$label\"}]")
+    let s = rq_test_rows_state("tooltip-clipped", payload)
+    let view = request_questions_rows_view(s)
+    assert view.options.len() == 1 && view.options[0].label == label && view.options[0].description.is_empty()
+    let tip = request_questions_tooltip_update(RequestQuestionsTooltipRequest { has_description: false, scroll_width: 400, client_width: 100, requested_open: true })
+    assert tip.is_open && tip.label_overflows
+}
+
+test "question rows does not show a tooltip for a label that fits" {
+    let s = rq_test_rows_state("tooltip-fits", rq_test_rows_payload(false, r#"[{"optionId":"short","label":"Short answer"}]"#))
+    let view = request_questions_rows_view(s)
+    assert view.options.len() == 1 && view.options[0].label == "Short answer"
+    let tip = request_questions_tooltip_update(RequestQuestionsTooltipRequest { has_description: false, scroll_width: 100, client_width: 100, requested_open: true })
+    assert !tip.is_open && !tip.label_overflows
+    assert REQUEST_QUESTIONS_TOOLTIP_DELAY_MS == 400
+}
+
+test "question rows shows a described option's label and description even when the label fits" {
+    let description = "A fast, memory-efficient systems language."
+    let payload = rq_test_rows_payload(false, "[{\"optionId\":\"rust\",\"label\":\"Rust\",\"description\":\"$description\"}]")
+    let s = rq_test_rows_state("tooltip-described", payload)
+    let view = request_questions_rows_view(s)
+    assert view.options.len() == 1 && view.options[0].label == "Rust"
+    assert view.options[0].description == description
+    let tip = request_questions_tooltip_update(RequestQuestionsTooltipRequest { has_description: true, scroll_width: 100, client_width: 100, requested_open: true })
+    assert tip.is_open && !tip.label_overflows
+}
+
+test "user input form starts false when questions are unanswered" {
+    let s = rq_test_form_state("form-empty", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let view = request_questions_form_view(s)
+    assert view.active && view.question_count == 2
+    assert !view.all_answered && !view.active_answered && !view.can_submit && view.can_advance == false
+    assert !view.show_early_submit
+}
+
+test "user input form requires every question, not just the visible one" {
+    let s = rq_test_form_state("form-all", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let clicked = request_questions_form_click_option(mut s, "blue")
+    assert clicked.changed && clicked.focus == .StepControl
+    assert !request_questions_form_all_answered(s)
+    assert request_questions_form_view(s).active_index == 1
+    let set = request_questions_form_set_direct(mut s, "notes", "looks good")
+    assert set && request_questions_form_all_answered(s)
+    let view = request_questions_form_view(s)
+    assert view.all_answered && view.can_submit && view.is_last_step
+}
+
+test "user input form treats whitespace-only text as unanswered" {
+    let s = rq_test_form_state("form-whitespace", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let _ = request_questions_form_click_option(mut s, "blue")
+    let _ = request_questions_form_set_direct(mut s, "notes", "   ")
+    assert !request_questions_form_all_answered(s)
+    assert !request_questions_form_view(s).can_submit
+    let _ = request_questions_form_set_direct(mut s, "notes", "real note")
+    assert request_questions_form_all_answered(s)
+    assert request_questions_form_view(s).can_submit
+}
+
+test "user input form gates the shared footer and builds a selected single answer" {
+    let s = rq_test_form_state("question-request", rq_test_payload_form("[${rq_test_color_question()}]"))
+    assert s.request_id == "question-request" && s.thread_id == "thread-1" && s.request_type == "tool_user_input"
+    let view = request_questions_form_view(s)
+    assert view.active && view.question_count == 1 && !view.show_steps
+    assert view.title == "Color" && view.description == "Which color?" && view.question == "Which color?"
+    assert view.active_question_id == "color" && view.input_kind == .Options
+    assert view.can_submit == false && !view.show_early_submit
+    let blocked = request_questions_form_submit(mut s)
+    assert blocked.response.is_none()
+    let chosen = request_questions_form_click_option(mut s, "blue")
+    assert chosen.changed && chosen.focus == .None
+    let after = request_questions_form_view(s)
+    assert after.custom_answer == "" && after.answer_selected.is_empty()
+    assert after.options[0].selected && !after.options[1].selected
+    assert after.can_submit && after.all_answered
+    let submitted = request_questions_form_submit(mut s)
+    assert submitted.response == .Some(r#"{"answers":{"color":"blue"}}"#)
+}
+
+test "user input form submits all answers early from another step while keeping Continue available" {
+    let s = rq_test_form_state("question-early-submit", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let initial = request_questions_form_view(s)
+    assert !initial.show_early_submit && !initial.can_submit && !initial.is_last_step
+    let _ = request_questions_form_click_option(mut s, "blue")
+    let second = request_questions_form_view(s)
+    assert second.active_index == 1 && second.is_last_step && !second.all_answered && !second.can_submit
+    let _ = request_questions_form_set_direct(mut s, "notes", "Ready")
+    let complete = request_questions_form_view(s)
+    assert complete.is_last_step && complete.all_answered && complete.can_submit && !complete.show_early_submit
+    let _ = request_questions_form_select_step(mut s, 0)
+    let earlier = request_questions_form_view(s)
+    assert earlier.active_index == 0 && !earlier.is_last_step
+    assert earlier.all_answered && earlier.can_submit && earlier.show_early_submit
+    assert request_questions_form_all_answered(s)
+    let early = request_questions_form_submit_early(s)
+    assert early.response == .Some(r#"{"answers":{"color":"blue","notes":"Ready"}}"#)
+}
+
+test "user input form titles with the active question and dismisses with one cancel response" {
+    let s = rq_test_form_state("question-request", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let view = request_questions_form_view(s)
+    assert view.title == "Color" && view.description == "Which color?"
+    assert view.title != "Questions" && view.has_distinct_header
+    assert view.show_steps && view.steps.len() == 2
+    assert protocol.request_questions_cancel_response() == r#"{"action":"cancel"}"#
+    let resolved = protocol.RuntimeEvent {
+        kind: "request.resolved",
+        thread: "thread-1",
+        request: "question-request",
+        outcome: "cancelled",
+    }
+    assert request_questions_apply_event(mut s, resolved)
+    assert s.mode == .None && s.request_id.is_empty() && s.form.questions.is_empty()
+}
+
+test "user input form refuses form submission until every answer is nonblank" {
+    let s = rq_test_form_state("guarded-question", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let first = request_questions_form_submit(mut s)
+    assert first.response.is_none() && request_questions_form_view(s).active_index == 0
+    let _ = request_questions_form_click_option(mut s, "blue")
+    let second = request_questions_form_submit(mut s)
+    assert second.response.is_none()
+    let _ = request_questions_form_set_direct(mut s, "notes", "   ")
+    let third = request_questions_form_submit(mut s)
+    assert third.response.is_none()
+    let _ = request_questions_form_set_direct(mut s, "notes", "Verified answer")
+    let done = request_questions_form_submit(mut s)
+    assert done.response == .Some(r#"{"answers":{"color":"blue","notes":"Verified answer"}}"#)
+}
+
+test "user input form submits complete answers from an earlier step" {
+    let s = rq_test_form_state("early-submit-question", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let initial = request_questions_form_view(s)
+    assert !initial.show_early_submit && initial.can_submit == false
+    let _ = request_questions_form_click_option(mut s, "blue")
+    let _ = request_questions_form_set_direct(mut s, "notes", "Ready")
+    let complete = request_questions_form_view(s)
+    assert complete.is_last_step && !complete.show_early_submit && complete.can_submit
+    let _ = request_questions_form_select_step(mut s, 0)
+    let earlier = request_questions_form_view(s)
+    assert !earlier.is_last_step && earlier.show_early_submit && earlier.can_submit
+    let submitted = request_questions_form_submit_early(s)
+    assert submitted.response == .Some(r#"{"answers":{"color":"blue","notes":"Ready"}}"#)
+}
+
+test "user input form places step tabs before the active question view data" {
+    let s = rq_test_form_state("step-order", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let view = request_questions_form_view(s)
+    assert view.show_steps && view.steps.len() == 2
+    assert view.steps[0].label == "Color" && view.steps[1].label == "Notes"
+    assert view.title == "Color" && view.description == "Which color?"
+    assert view.active_question_id == "color"
+}
+
+test "user input form keeps one option tab stop with Home and End jumps" {
+    let s = rq_test_form_state("option-tabstop", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let initial = request_questions_form_view(s)
+    assert initial.options.len() == 2
+    assert initial.options[0].tab_stop && !initial.options[1].tab_stop
+    let to_end = request_questions_form_key(mut s, rq_test_key("End"), .OptionRow, .Some(0), .Some(0), false)
+    assert to_end.handled && to_end.focus == .OptionRow(2) && !to_end.changed
+    let home_custom = request_questions_form_key(mut s, rq_test_key("Home"), .CustomRow, .Some(2), .Some(2), false)
+    assert !home_custom.handled && home_custom.focus == .None
+    let up = request_questions_form_key(mut s, rq_test_key("ArrowUp"), .CustomRow, .Some(2), .Some(2), false)
+    assert up.handled && up.focus == .OptionRow(1)
+    let home = request_questions_form_key(mut s, rq_test_key("Home"), .OptionRow, .Some(1), .Some(1), false)
+    assert home.handled && home.focus == .OptionRow(0)
+    let _ = request_questions_form_click_option(mut s, "green")
+    let _ = request_questions_form_select_step(mut s, 0)
+    let after = request_questions_form_view(s)
+    assert !after.options[0].tab_stop && after.options[1].tab_stop
+    assert !after.options[0].selected && after.options[1].selected
+}
+
+test "user input form moves between steps with tablist arrows without losing tab focus" {
+    let s = rq_test_form_state("tabs-nav", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let start = request_questions_form_view(s)
+    assert start.steps[0].tab_stop && !start.steps[1].tab_stop
+    let right = request_questions_form_tab_key(mut s, 0, rq_test_key("ArrowRight"))
+    assert right.handled && right.prevent_default && right.stop_propagation
+    assert right.focus == .Tab(1) && request_questions_form_view(s).steps[1].active
+    let wrap = request_questions_form_tab_key(mut s, 1, rq_test_key("ArrowRight"))
+    assert wrap.focus == .Tab(0) && request_questions_form_view(s).steps[0].active
+    let left = request_questions_form_tab_key(mut s, 0, rq_test_key("ArrowLeft"))
+    assert left.focus == .Tab(1) && request_questions_form_view(s).steps[1].active
+    let left_wrap = request_questions_form_tab_key(mut s, 1, rq_test_key("ArrowLeft"))
+    assert left_wrap.focus == .Tab(0)
+    let end = request_questions_form_tab_key(mut s, 0, rq_test_key("End"))
+    assert end.focus == .Tab(1) && request_questions_form_view(s).active_index == 1
+    let home = request_questions_form_tab_key(mut s, 1, rq_test_key("Home"))
+    assert home.focus == .Tab(0) && request_questions_form_view(s).active_index == 0
+    assert request_questions_form_view(s).active_answered == false
+}
+
+test "user input form keeps visible labels on both unanswered and answered tabs" {
+    let s = rq_test_form_state("tab-labels", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let initial = request_questions_form_view(s)
+    assert initial.steps[0].label == "Color" && initial.steps[1].label == "Notes"
+    assert !initial.steps[0].answered && !initial.steps[1].answered
+    let _ = request_questions_form_click_option(mut s, "blue")
+    let _ = request_questions_form_set_direct(mut s, "notes", "Ready")
+    let answered = request_questions_form_view(s)
+    assert answered.steps[0].label == "Color" && answered.steps[1].label == "Notes"
+    assert answered.steps[0].answered && answered.steps[1].answered
+    let _ = request_questions_form_select_step(mut s, 0)
+    let back = request_questions_form_view(s)
+    assert back.steps[0].active && back.options[0].selected
+}
+
+test "user input form Enter on a custom answer advances and only the final step submits" {
+    let s = rq_test_form_state("custom-enter", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let empty_enter = request_questions_form_key(mut s, rq_test_key("Enter"), .CustomRow, .Some(2), .Some(2), false)
+    assert empty_enter.handled && empty_enter.prevent_default && empty_enter.response.is_none()
+    assert request_questions_form_view(s).active_index == 0
+    let _ = request_questions_form_set_custom(mut s, "color", "Purple")
+    let shift_enter = RequestQuestionsKeyEvent { key: "Enter", shift: true }
+    let modified = request_questions_form_key(mut s, shift_enter, .CustomRow, .Some(2), .Some(2), false)
+    assert modified.handled && modified.prevent_default && modified.stop_propagation
+    assert request_questions_form_view(s).active_index == 0 && modified.response.is_none()
+    let enter = request_questions_form_key(mut s, rq_test_key("Enter"), .CustomRow, .Some(2), .Some(2), false)
+    assert enter.handled && enter.prevent_default && enter.focus == .StepControl && enter.response.is_none()
+    let notes = request_questions_form_view(s)
+    assert notes.active_index == 1 && notes.active_question_id == "notes"
+    assert notes.input_kind == .Text && notes.custom_answer == ""
+    assert request_questions_step_focus(s) == .TextArea
+    let _ = request_questions_form_set_direct(mut s, "notes", "Ready")
+    let _ = request_questions_form_select_step(mut s, 0)
+    let forwarded = request_questions_form_submit(mut s)
+    assert forwarded.response.is_none() && forwarded.focus == .StepControl
+    assert request_questions_form_view(s).active_index == 1
+    let final_enter = request_questions_form_key(mut s, rq_test_key("Enter"), .FreeTextArea, .None, .None, false)
+    assert final_enter.handled && final_enter.prevent_default
+    assert final_enter.response == .Some(r#"{"answers":{"color":"Purple","notes":"Ready"}}"#)
+}
+
+test "user input form Enter selects the final option for answers-map and wrapped replies" {
+    for wrapped in [false, true] {
+        let questions = r#"[{"id":"color","header":"Color","question":"Which color?","isSecret":false,"multiSelect":false,"options":[{"optionId":"blue","label":"Blue"},{"optionId":"green","label":"Green"}]},{"id":"notes","header":"Notes","question":"Review?","isSecret":false,"multiSelect":false,"options":[{"optionId":"approved","label":"Approved"},{"optionId":"revise","label":"Revise"}]}]"#
+        let payload = if wrapped { rq_test_payload_alternate(questions) } else { rq_test_payload_form(questions) }
+        let s = rq_test_form_state(if wrapped { "final-option-wrapped" } else { "final-option-map" }, payload)
+        let first = request_questions_form_key(mut s, rq_test_key("Enter"), .OptionRow, .Some(0), .Some(0), false)
+        assert first.handled && first.prevent_default && first.response.is_none()
+        let after_first = request_questions_form_view(s)
+        assert first.focus == .StepControl && after_first.active_index == 1
+        assert request_questions_step_focus(s) == .OptionRow(0)
+        assert after_first.options[0].id == "approved" && after_first.options[1].id == "revise"
+        let _ = request_questions_form_set_custom(mut s, "notes", "Old custom answer")
+        let second = request_questions_form_key(mut s, rq_test_key("Enter"), .OptionRow, .Some(1), .Some(1), false)
+        assert second.handled && second.prevent_default && second.stop_propagation
+        let expected = if wrapped {
+            r#"{"answers":{"color":{"answers":["blue"]},"notes":{"answers":["revise"]}}}"#
+        } else {
+            r#"{"answers":{"color":"blue","notes":"revise"}}"#
+        }
+        assert second.response == .Some(expected)
+        assert request_questions_form_view(s).custom_answer == ""
+    }
+}
+
+test "user input form arrows navigate without selecting and numbers select and advance" {
+    let questions = r#"[{"id":"color","header":"Color","question":"Which color?","isSecret":false,"multiSelect":false,"options":[{"optionId":"blue","label":"Blue"},{"optionId":"green","label":"Green"}]},{"id":"notes","header":"Notes","question":"Review?","isSecret":false,"multiSelect":false,"options":[{"optionId":"ready","label":"Ready"},{"optionId":"revise","label":"Revise"}]}]"#
+    let s = rq_test_form_state("arrows-numbers", rq_test_payload_form(questions))
+    let up_wrap = request_questions_form_key(mut s, rq_test_key("ArrowUp"), .OptionRow, .Some(0), .Some(0), false)
+    assert up_wrap.handled && up_wrap.focus == .OptionRow(2)
+    let up_custom = request_questions_form_key(mut s, rq_test_key("ArrowUp"), .CustomRow, .Some(2), .Some(2), false)
+    assert up_custom.handled && up_custom.focus == .OptionRow(1)
+    assert !request_questions_form_view(s).options[1].selected
+    let down_green = request_questions_form_key(mut s, rq_test_key("ArrowDown"), .OptionRow, .Some(1), .Some(1), false)
+    assert down_green.focus == .OptionRow(2)
+    let down_wrap = request_questions_form_key(mut s, rq_test_key("ArrowDown"), .CustomRow, .Some(2), .Some(2), false)
+    assert down_wrap.focus == .OptionRow(0)
+    let number = request_questions_form_key(mut s, rq_test_key("2"), .OptionRow, .Some(0), .Some(0), false)
+    assert number.handled && number.changed && number.focus == .StepControl && number.response.is_none()
+    let moved = request_questions_form_view(s)
+    assert moved.active_index == 1 && moved.options[0].id == "ready"
+    assert moved.options[0].tab_stop && !moved.options[1].tab_stop
+    let repeat = RequestQuestionsKeyEvent { key: "2", repeat: true }
+    let blocked = request_questions_form_key(mut s, repeat, .OptionRow, .Some(0), .Some(0), false)
+    assert blocked.handled && blocked.prevent_default && blocked.stop_propagation
+    assert !blocked.changed && blocked.response.is_none()
+    assert !request_questions_form_view(s).options[1].selected
+    let ready = request_questions_form_key(mut s, rq_test_key("1"), .OptionRow, .Some(0), .Some(0), false)
+    assert ready.handled && ready.changed && ready.response.is_none()
+    assert request_questions_form_view(s).options[0].selected
+    let submit = request_questions_form_key(mut s, rq_test_key("Enter"), .OptionRow, .Some(0), .Some(0), false)
+    assert submit.response == .Some(r#"{"answers":{"color":"green","notes":"ready"}}"#)
+}
+
+test "user input form number shortcuts toggle multi-select without advancing" {
+    let s = rq_test_form_state("multi-numbers", rq_test_payload_form("[${rq_test_color_choices_question(true)},${rq_test_notes_question()}]"))
+    let one = request_questions_form_key(mut s, rq_test_key("1"), .OptionRow, .Some(0), .Some(0), false)
+    assert one.handled && one.changed && one.response.is_none()
+    let two = request_questions_form_key(mut s, rq_test_key("2"), .OptionRow, .Some(0), .Some(0), false)
+    assert two.handled && two.changed && two.focus == .OptionRow(1) && two.response.is_none()
+    let view = request_questions_form_view(s)
+    assert view.answer_selected == ["blue", "green"]
+    assert view.options[0].selected && view.options[1].selected
+    let back = request_questions_form_key(mut s, rq_test_key("1"), .OptionRow, .Some(1), .Some(1), false)
+    assert back.handled && back.changed && back.focus == .OptionRow(0) && back.response.is_none()
+    let after = request_questions_form_view(s)
+    assert after.answer_selected == ["green"]
+    assert !after.options[0].selected && after.options[1].selected
+    assert after.steps[0].active && after.active_index == 0 && !after.all_answered
+}
+
+test "user input form keeps choices and custom answers exclusive for multi-select" {
+    for multi in [false, true] {
+        let s = rq_test_form_state(if multi { "exclusive-multi" } else { "exclusive-single" }, rq_test_payload_form("[${rq_test_color_choices_question(multi)}]"))
+        let _ = request_questions_form_click_option(mut s, "blue")
+        let first = request_questions_form_view(s)
+        assert first.custom_answer == "" && first.options[0].selected
+        let _ = request_questions_form_set_custom(mut s, "color", "blue")
+        let second = request_questions_form_view(s)
+        assert second.custom_answer == "blue" && !second.options[0].selected
+        assert second.answer_selected.is_empty()
+        let _ = request_questions_form_click_option(mut s, "blue")
+        let third = request_questions_form_view(s)
+        assert third.custom_answer == "" && third.options[0].selected
+        let submitted = request_questions_form_submit(mut s)
+        let expected = if multi {
+            r#"{"answers":{"color":["blue"]}}"#
+        } else {
+            r#"{"answers":{"color":"blue"}}"#
+        }
+        assert submitted.response == .Some(expected)
+    }
+}
+
+test "user input form leaves typed answers, modifiers, composition and missing shortcuts alone" {
+    let s = rq_test_form_state("modifier-guard", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let one = request_questions_form_key(mut s, rq_test_key("1"), .CustomRow, .Some(2), .Some(2), false)
+    assert !one.handled && !one.changed && one.focus == .None
+    let up = request_questions_form_key(mut s, rq_test_key("ArrowUp"), .CustomRow, .Some(2), .Some(2), false)
+    assert up.handled && up.focus == .OptionRow(1) && !up.changed
+    let down = request_questions_form_key(mut s, rq_test_key("ArrowDown"), .CustomRow, .Some(2), .Some(1), false)
+    assert down.handled && down.focus == .OptionRow(2) && !down.changed
+    for extra in [
+        RequestQuestionsKeyEvent { key: "2", ctrl: true },
+        RequestQuestionsKeyEvent { key: "2", alt: true },
+        RequestQuestionsKeyEvent { key: "2", meta: true },
+        RequestQuestionsKeyEvent { key: "2", shift: true },
+        RequestQuestionsKeyEvent { key: "2", composing: true },
+        RequestQuestionsKeyEvent { key: "2", key_code: 229 },
+    ] {
+        let blocked = request_questions_form_key(mut s, extra, .OptionRow, .Some(0), .Some(0), false)
+        assert !blocked.handled && !blocked.prevent_default && !blocked.stop_propagation
+        assert !blocked.changed && blocked.response.is_none()
+    }
+    let missing = request_questions_form_key(mut s, rq_test_key("9"), .OptionRow, .Some(0), .Some(0), false)
+    assert !missing.handled && !missing.changed
+    let unchanged = request_questions_form_view(s)
+    assert unchanged.active_index == 0 && !unchanged.options[0].selected && unchanged.steps[0].active
+    let _ = request_questions_form_set_custom(mut s, "color", "123")
+    assert request_questions_form_view(s).custom_answer == "123"
+}
+
+test "user input form ignores Enter while answer resolution is disabled" {
+    let s = rq_test_form_state("disabled-form", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let enter = request_questions_form_key(mut s, rq_test_key("Enter"), .OptionRow, .Some(0), .Some(0), true)
+    assert !enter.handled && !enter.prevent_default && enter.response.is_none()
+    let number = request_questions_form_key(mut s, rq_test_key("2"), .OptionRow, .Some(0), .Some(0), true)
+    assert !number.handled && !number.changed && number.response.is_none()
+    let down = request_questions_form_key(mut s, rq_test_key("ArrowDown"), .OptionRow, .Some(0), .Some(0), true)
+    assert !down.handled && down.focus == .None
+    let view = request_questions_form_view(s)
+    assert view.steps[0].active && view.active_index == 0 && !view.all_answered
+    assert !view.options[0].selected
+}
+
+test "request questions state clears answers across request ids and ignores stale resolved events" {
+    let s = rq_test_form_state("request-a", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    let _ = request_questions_form_click_option(mut s, "blue")
+    let _ = request_questions_form_set_direct(mut s, "notes", "secret draft")
+    assert request_questions_form_all_answered(s)
+    let generation = s.generation
+    assert request_questions_apply_event(mut s, rq_test_event("request-b", rq_test_payload_form("[${rq_test_color_question()}]")))
+    assert s.generation > generation && s.request_id == "request-b"
+    let fresh = request_questions_form_view(s)
+    assert fresh.question_count == 1 && !fresh.all_answered && fresh.answer_text == "" && fresh.answer_selected.is_empty()
+    let stale = protocol.RuntimeEvent { kind: "request.resolved", thread: "thread-1", request: "request-a", outcome: "answered" }
+    assert !request_questions_apply_event(mut s, stale)
+    assert s.mode == .Form && s.request_id == "request-b"
+    let wrong_thread = protocol.RuntimeEvent { kind: "request.resolved", thread: "other-thread", request: "request-b", outcome: "answered" }
+    assert !request_questions_apply_event(mut s, wrong_thread)
+    let _ = request_questions_form_click_option(mut s, "green")
+    assert !request_questions_apply_event(mut s, rq_test_event("request-b", rq_test_payload_form("[${rq_test_color_question()}]")))
+    assert request_questions_form_all_answered(s)
+    let changed_payload = rq_test_event("request-b", rq_test_payload_form("[${rq_test_color_question()},${rq_test_notes_question()}]"))
+    assert request_questions_apply_event(mut s, changed_payload)
+    assert !request_questions_form_all_answered(s)
+    let done = protocol.RuntimeEvent { kind: "request.resolved", thread: "thread-1", request: "request-b", outcome: "answered" }
+    assert request_questions_apply_event(mut s, done)
+    assert !request_questions_is_active(s) && s.form.questions.is_empty() && s.rows.options.is_empty()
+    let reopened = rq_test_form_state("request-a", rq_test_payload_form("[${rq_test_color_question()}]"))
+    assert !request_questions_form_all_answered(reopened)
+    let cleared_generation = s.generation
+    request_questions_clear(mut s)
+    assert !request_questions_is_active(s) && s.generation == cleared_generation + 1
+}
+
+test "user input form preserves back and forward edits and secret field masking" {
+    let secret = r#"{"id":"token","header":"Token","question":"Secret?","isSecret":true,"multiSelect":false,"options":null}"#
+    let pick = r#"{"id":"pick","header":"Pick","question":"Pick a scope?","isSecret":true,"multiSelect":false,"options":[{"optionId":"one","label":"One"}]}"#
+    let s = rq_test_form_state("secret-form", rq_test_payload_form("[$secret,$pick]"))
+    let view = request_questions_form_view(s)
+    assert view.input_kind == .SecretText && view.is_secret && !view.has_options
+    assert request_questions_step_focus(s) == .SecretTextField
+    let _ = request_questions_form_set_direct(mut s, "token", "hidden-value")
+    assert request_questions_form_view(s).answer_text == "hidden-value"
+    let enter = request_questions_form_key(mut s, rq_test_key("Enter"), .FreeTextInput, .None, .None, false)
+    assert enter.focus == .StepControl && request_questions_form_view(s).active_index == 1
+    let second = request_questions_form_view(s)
+    assert second.input_kind == .Options && second.is_secret && second.has_options
+    let _ = request_questions_form_select_step(mut s, 0)
+    let back = request_questions_form_view(s)
+    assert back.answer_text == "hidden-value" && back.input_kind == .SecretText
+    let _ = request_questions_form_select_step(mut s, 1)
+    let _ = request_questions_form_click_option(mut s, "one")
+    let _ = request_questions_form_select_step(mut s, 0)
+    assert request_questions_form_set_active_index(mut s, 1)
+    assert !request_questions_form_set_active_index(mut s, 1)
+    let submitted = request_questions_form_submit(mut s)
+    assert submitted.response == .Some(r#"{"answers":{"token":"hidden-value","pick":"one"}}"#)
+}
+
+test "request questions property: multi-select toggles stay unique and deterministic" (seed: u64) {
+    let question = r#"{"id":"color","header":"Color","question":"Choose?","isSecret":false,"multiSelect":true,"options":[{"optionId":"a","label":"A"},{"optionId":"b","label":"B"},{"optionId":"c","label":"C"}]}"#
+    for round in 0..16u64 {
+        let s = rq_test_form_state("prop-$round", rq_test_payload_form("[$question]"))
+        for step in 0..12u64 {
+            let pick = (seed + round * 5 + step * 7) % 3
+            let option_id = if pick == 0 { "a" } else if pick == 1 { "b" } else { "c" }
+            let action = request_questions_form_click_option(mut s, option_id)
+            assert action.changed && action.response.is_none()
+            let view = request_questions_form_view(s)
+            let values = view.answer_selected.clone()
+            let seen = Set.new<str>()
+            for i in 0..values.len() {
+                assert seen.insert(values[i].clone())
+            }
+            assert values.len() <= 3
+        }
+        let before = request_questions_form_view(s).answer_selected.clone()
+        let _ = request_questions_form_click_option(mut s, "a")
+        let _ = request_questions_form_click_option(mut s, "a")
+        let after = request_questions_form_view(s).answer_selected
+        assert after == before
+    }
+}

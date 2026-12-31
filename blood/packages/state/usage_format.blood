@@ -1,0 +1,385 @@
+namespace state
+
+// App-level usage presentation and host identity resolution. Everything here
+// consumes the validated host reading and descriptor declarations; no provider
+// identity is hardcoded and no unreported values are inferred.
+
+@derive(Copy, Eq)
+pub enum UsagePaceTone { Normal, Warning, Danger, Unknown }
+
+@derive(Copy)
+pub struct UsagePaceProjection {
+    pub elapsed_fraction: f64
+    pub projected_percent: f64
+    pub pace_delta: f64
+    pub lasts_to_reset: bool
+    pub runs_out_at: Option<u64> = .None
+}
+
+pub struct UsagePaceSummary {
+    pub text: str
+    pub tone: UsagePaceTone
+}
+
+pub struct UsageProviderSplit {
+    pub current: Option<UsageIdentity> = .None
+    pub rest: Vec<UsageIdentity> = []
+}
+
+pub struct UsageAccountInventoryEntry {
+    pub id: str
+    pub supported: bool = true
+}
+
+priv fn usage_format_digit(byte: u8) -> bool { byte >= 48 && byte <= 57 }
+
+priv fn usage_format_group_digits(text: str, decimal_sep: u8, grouping: str) -> str {
+    let out = ""
+    let chunk = 0u64
+    let i = 0u64
+    let n = text.len()
+    while i < n {
+        let byte = text.byte(i)
+        if usage_format_digit(byte) {
+            let start = i
+            while i < n && usage_format_digit(text.byte(i)) { i += 1u64 }
+            let end = i
+            if start > chunk { out.push(text[chunk..start].clone()) }
+            let fraction = false
+            if start > 0u64 { fraction = text.byte(start - 1u64) == decimal_sep }
+            if fraction || end - start <= 3u64 {
+                out.push(text[start..end].clone())
+            } else {
+                let count = end - start
+                let remainder = count % 3u64
+                let first = if remainder == 0u64 { 3u64 } else { remainder }
+                let at = start
+                while at < end {
+                    if at > start { out.push(grouping) }
+                    let width = if at == start { first } else { 3u64 }
+                    out.push(text[at..at + width].clone())
+                    at += width
+                }
+            }
+            chunk = end
+        } else { i += 1u64 }
+    }
+    if chunk < n { out.push(text[chunk..n].clone()) }
+    move out
+}
+
+/// Currency amount with locale decimals and grouped integer digits.
+pub fn usage_format_money(amount: f64, currency: str, locale: str) -> str {
+    let code = if currency.is_empty() { "USD" } else { currency }
+    let formatted = profile_cost(amount, code, locale)
+    let probe = profile_cost(0.0, "USD", locale)
+    let comma_decimal = probe.contains(",")
+    let decimal_byte: u8 = if comma_decimal { 44 } else { 46 }
+    let grouping = if comma_decimal { "." } else { "," }
+    usage_format_group_digits(formatted, decimal_byte, grouping)
+}
+
+/// Whole credits unless the host reported a currency balance.
+pub fn usage_format_credit_balance(credits: UsageCreditsData, locale: str) -> str {
+    let value = credits.balance.balance
+    if !credits.balance.currency.is_empty() {
+        return usage_format_money(value, credits.balance.currency, locale)
+    }
+    if !std.f64.is_finite(value) || value <= 0.0 { return "0" }
+    let floored = std.f64.floor(value)
+    if floored >= 9007199254740991.0 { return usage_format_count(9007199254740991u64) }
+    usage_format_count(floored.to_u64())
+}
+
+pub fn usage_format_has_displayable_credits(credits: Option<UsageCreditsData>, windows: Vec<UsageWindowData>) -> bool {
+    let .Some(bundle) = credits else { return false }
+    usage_credits_displayable(bundle, windows)
+}
+
+/// Shared status line for a provider reading. Missing readings are distinct
+/// from unsupported browsers, signed-out accounts, quota hits and errors.
+pub fn usage_format_status_text(snapshot: Option<UsageSnapshotData>, provider_label: str, provider_id: str,
+    desc: Option<protocol.LoginSessionUsageDescriptor>, catalog: Catalog, now: u64) -> str {
+    let .Some(snap) = snapshot else { return catalog.text("No data yet").to_owned() }
+    match snap.status {
+        "ok" => {
+            let .Some(credits) = snap.credits else {
+                return catalog.text("No windows reported").to_owned()
+            }
+            if credits.balance.unlimited { return catalog.text("Unlimited").to_owned() }
+            let label = if credits.balance.label.is_empty() {
+                catalog.text("Credits").to_owned()
+            } else { credits.balance.label.clone() }
+            let value = usage_format_credit_balance(credits, catalog.locale)
+            "$label: $value"
+        }
+        "auth-missing" => catalog.text("Not signed in").to_owned(),
+        "app-not-running" => {
+            let app_name = if provider_label.is_empty() {
+                catalog.text("the app").to_owned()
+            } else { provider_label.clone() }
+            catalog.text("Start {appName} to see usage").to_owned().replace("{appName}", app_name)
+        }
+        "rate-limited" => {
+            let retry = usage_reset_countdown(snap.rate_limited_until, now)
+            if !retry.is_empty() && retry != "now" {
+                catalog.text("Rate limited · retry in {retry}").to_owned().replace("{retry}", retry)
+            } else { catalog.text("Rate limited. Try again shortly.").to_owned() }
+        }
+        "quota-hit" => catalog.text("Quota reached").to_owned(),
+        "unsupported" => {
+            let browser_balance = match desc {
+                .Some(value) => protocol.usage_format_supports_browser_balance(provider_id, value),
+                .None => false
+            }
+            if browser_balance {
+                catalog.text("Not signed in").to_owned()
+            } else { catalog.text("Usage not supported").to_owned() }
+        }
+        _ => {
+            if snap.error.is_empty() {
+                catalog.text("Error").to_owned()
+            } else { snap.error.clone() }
+        }
+    }
+}
+
+/// Secondary amount label for a window, preserving the core credits/request
+/// rules while adding grouped, locale-aware money amounts.
+pub fn usage_format_window_secondary(window: UsageWindowData, mode: str, locale: str) -> str {
+    if window.unit == "usd" || !window.currency.is_empty() {
+        let .Some(used) = window.used else { return "" }
+        let amount = if mode == "remaining" {
+            match window.limit {
+                .Some(limit) => std.f64.max(0.0, limit - used),
+                .None => used
+            }
+        } else { used }
+        let code = if window.currency.is_empty() { "USD" } else { window.currency }
+        let formatted = usage_format_money(amount, code, locale)
+        if window.limit is .Some(limit) {
+            return "$formatted / ${usage_format_money(limit, code, locale)}"
+        }
+        return formatted
+    }
+    usage_window_secondary(window, mode)
+}
+
+priv fn usage_format_duration_token_ms(token: str) -> Option<u64> {
+    let n = token.len()
+    if n < 2u64 { return .None }
+    let unit = token.byte(n - 1u64)
+    let scale = match unit {
+        109 => 60_000u64,
+        104 => 3_600_000u64,
+        100 => 86_400_000u64,
+        119 => 604_800_000u64,
+        _ => return .None
+    }
+    let digits = token[0..n - 1u64].clone()
+    if digits.is_empty() { return .None }
+    let count = std.num.parse_u64(digits) ?? return .None
+    if count == 0u64 { return .None }
+    .Some(count.saturating_mul(scale))
+}
+
+priv fn usage_format_calendar_month_ms(resets_at: u64) -> Option<u64> {
+    if resets_at > 9223372036854u64 { return .None }
+    let stamp = std.time.Timestamp { ns: (resets_at * 1_000_000u64).to_i64() }
+    let date = std.time.utc(stamp).date
+    let previous = std.time.add_months_checked(date, -1i64) ?? return .None
+    let span = std.time.days_from_civil(date) - std.time.days_from_civil(previous)
+    if span <= 0i64 { return .None }
+    .Some(span.to_u64() * 86_400_000u64)
+}
+
+priv fn usage_format_cadence_ms(cadence: str, resets_at: u64) -> Option<u64> {
+    if cadence == "session-5h" { return .Some(18_000_000u64) }
+    if cadence == "daily" { return .Some(86_400_000u64) }
+    if cadence == "weekly" || cadence.starts_with("weekly-") { return .Some(604_800_000u64) }
+    if cadence == "monthly" { return usage_format_calendar_month_ms(resets_at) }
+    .None
+}
+
+pub fn usage_format_window_duration_ms(window_id: str, resets_at: u64) -> Option<u64> {
+    if window_id == "extra-usage" { return .None }
+    let direct = usage_format_cadence_ms(window_id, resets_at)
+    if direct.is_some() { return direct }
+    let parts = window_id.split(":")
+    if parts.is_empty() { return .None }
+    let suffix = parts[parts.len() - 1u64].clone()
+    if suffix.is_empty() { return .None }
+    let named = usage_format_cadence_ms(suffix, resets_at)
+    if named.is_some() { return named }
+    usage_format_duration_token_ms(suffix)
+}
+
+pub fn usage_format_tone(percent: f64) -> UsagePaceTone {
+    if !std.f64.is_finite(percent) { return .Unknown }
+    if percent >= 90.0 { return .Danger }
+    if percent >= 70.0 { return .Warning }
+    .Normal
+}
+
+/// Forward usage projection from current utilization and the reported reset.
+/// Declines when the cadence is unknown, too little time has elapsed, the
+/// window is dollar-denominated, or there is too little usage signal.
+pub fn usage_format_project_window(window: UsageWindowData, now: u64) -> Option<UsagePaceProjection> {
+    if window.unit == "usd" || !std.f64.is_finite(window.used_percent) { return .None }
+    let .Some(resets_at) = window.resets_at else { return .None }
+    if resets_at > 9223372036854775807u64 || now > 9223372036854775807u64 { return .None }
+    let duration = usage_format_window_duration_ms(window.id, resets_at) ?? return .None
+    if duration == 0u64 { return .None }
+    let resets_ms = resets_at.to_i64()
+    let now_ms = now.to_i64()
+    let window_start = resets_ms - duration.to_i64()
+    let elapsed_ms = now_ms - window_start
+    let elapsed_fraction = elapsed_ms.to_f64() / duration.to_i64().to_f64()
+    if !std.f64.is_finite(elapsed_fraction) || elapsed_fraction < 0.05 || elapsed_fraction >= 1.0 {
+        return .None
+    }
+    let used = std.f64.clamp(window.used_percent, 0.0, 100.0)
+    if used < 1.0 { return .None }
+    let projected = used / elapsed_fraction
+    let lasts = projected <= 100.0
+    let out = UsagePaceProjection {
+        elapsed_fraction, projected_percent: projected,
+        pace_delta: used - elapsed_fraction * 100.0,
+        lasts_to_reset: lasts, runs_out_at: .None
+    }
+    if !lasts && used > 0.0 {
+        let ms_to_full = (100.0 / used) * elapsed_ms.to_f64()
+        let runout = window_start.to_f64() + ms_to_full
+        if std.f64.is_finite(runout) && runout >= 0.0 && runout <= 9007199254740991.0 {
+            out.runs_out_at = .Some(std.f64.floor(runout).to_u64())
+        }
+    }
+    .Some(out)
+}
+
+/// Pace text for a projection in either display mode, including run-out and
+/// exhausted-reset warnings.
+pub fn usage_format_pace_summary(projection: UsagePaceProjection, resets_at: u64, now: u64,
+    mode: str, catalog: Catalog) -> UsagePaceSummary {
+    let tone = usage_format_tone(projection.projected_percent)
+    if projection.lasts_to_reset {
+        if mode == "remaining" {
+            let left = usage_display_percent(projection.projected_percent, "remaining")
+            let text = catalog.text("≈{leftByReset}% left by reset").to_owned()
+                .replace("{leftByReset}", "$left")
+            return UsagePaceSummary { text, tone }
+        }
+        let shown = usage_display_percent(projection.projected_percent, "used")
+        let text = catalog.text("≈{0}% by reset").to_owned().replace("{0}", "$shown")
+        return UsagePaceSummary { text, tone }
+    }
+    let .Some(runs_out_at) = projection.runs_out_at else {
+        return UsagePaceSummary { text: catalog.text("Over pace — runs out early").to_owned(), tone }
+    }
+    if runs_out_at <= now {
+        let resets = usage_reset_countdown(.Some(resets_at), now)
+        let text = if resets.is_empty() {
+            catalog.text("Ran out").to_owned()
+        } else {
+            catalog.text("Ran out · resets in {resets}").to_owned().replace("{resets}", resets)
+        }
+        return UsagePaceSummary { text, tone }
+    }
+    let run_out = usage_reset_countdown(.Some(runs_out_at), now)
+    let text = if run_out.is_empty() {
+        catalog.text("Runs out early").to_owned()
+    } else {
+        catalog.text("Runs out in {runOut}").to_owned().replace("{runOut}", run_out)
+    }
+    UsagePaceSummary { text, tone }
+}
+
+pub fn usage_format_window_pace(window: UsageWindowData, now: u64, mode: str,
+    catalog: Catalog) -> Option<UsagePaceSummary> {
+    let projection = usage_format_project_window(window, now) ?? return .None
+    let .Some(resets_at) = window.resets_at else { return .None }
+    .Some(usage_format_pace_summary(projection, resets_at, now, mode, catalog))
+}
+
+/// Pull one provider into a separate current section without changing the
+/// caller's saved provider order.
+pub fn usage_format_separate_current(providers: Vec<UsageIdentity>, provider_id: str) -> UsageProviderSplit {
+    let current: Option<UsageIdentity> = .None
+    let rest: Vec<UsageIdentity> = []
+    for item in providers {
+        if current.is_none() && !provider_id.is_empty() && item.id == provider_id {
+            current = .Some(item.clone())
+        } else { rest.push(item.clone()) }
+    }
+    UsageProviderSplit { current, rest }
+}
+
+/// Resolve host-reported snapshot ids against descriptor labels and remote host
+/// agent labels, preserving one card per canonical account and the exact source
+/// collector id used for refresh.
+pub fn usage_format_resolve_host_providers(snapshots: Vec<UsageSnapshotData>, provider_order: Vec<str>,
+    catalog: Vec<UsageIdentity>, agents: Vec<Agent>, aliases: Vec<UsageAccountAlias>) -> Vec<UsageProviderCardData> {
+    let profiles: Vec<UsageIdentity> = []
+    let labels = usage_provider_label_map(catalog, agents, profiles)
+    usage_host_providers(snapshots, provider_order, labels, aliases)
+}
+
+priv fn usage_format_alias_profile_scoped(id: str, aliases: Vec<UsageAccountAlias>) -> bool {
+    for alias in aliases {
+        if alias.id == id { return alias.profile_scoped }
+    }
+    let has_colon = (id.find(":") ?? id.len()) < id.len()
+    let has_at = (id.find("@") ?? id.len()) < id.len()
+    has_colon || has_at
+}
+
+/// One supported flag per host profile-scoped snapshot id.
+pub fn usage_format_account_inventory(snapshots: Vec<UsageSnapshotData>,
+    aliases: Vec<UsageAccountAlias>) -> Vec<UsageAccountInventoryEntry> {
+    let out: Vec<UsageAccountInventoryEntry> = []
+    for snapshot in snapshots {
+        if !usage_format_alias_profile_scoped(snapshot.provider_id, aliases) { continue }
+        let supported = snapshot.status != "unsupported"
+        let existing = out.find_index { entry => entry.id == snapshot.provider_id }
+        if existing is .Some(index) {
+            out[index].supported = supported
+        } else {
+            out.push(UsageAccountInventoryEntry { id: snapshot.provider_id.clone(), supported })
+        }
+    }
+    move out
+}
+
+/// Build descriptor-labeled profiles from supported host profile accounts,
+/// replacing configured canonical profiles for the same account group.
+pub fn usage_format_provider_profiles(configured: Vec<UsageIdentity>,
+    inventory: Vec<UsageAccountInventoryEntry>, aliases: Vec<UsageAccountAlias>) -> Vec<UsageIdentity> {
+    let out: Vec<UsageIdentity> = []
+    let seen = Set.new<str>()
+    let blocked = Set.new<str>()
+    for entry in inventory {
+        if !entry.supported || !usage_format_alias_profile_scoped(entry.id, aliases) { continue }
+        let _ = blocked.insert(usage_account_group_id(entry.id, aliases))
+        if seen.insert(entry.id.clone()) {
+            let alias_label = usage_provider_alias_label(entry.id, aliases)
+            let label = if alias_label.is_empty() { entry.id.clone() } else { alias_label }
+            out.push(UsageIdentity { id: entry.id.clone(), label })
+        }
+    }
+    for item in configured {
+        if seen.contains(item.id) { continue }
+        let group = usage_account_group_id(item.id, aliases)
+        if blocked.contains(group) || blocked.contains(item.id) { continue }
+        if seen.insert(item.id.clone()) { out.push(item.clone()) }
+    }
+    move out
+}
+
+/// Combine the descriptor catalog with configured and host-discovered profiles
+/// in the shared inventory order.
+pub fn usage_format_provider_inventory(catalog: Vec<UsageIdentity>, configured: Vec<UsageIdentity>,
+    inventory: Vec<UsageAccountInventoryEntry>, aliases: Vec<UsageAccountAlias>) -> Vec<UsageIdentity> {
+    let agents: Vec<Agent> = []
+    let profiles = usage_format_provider_profiles(configured, inventory, aliases)
+    usage_provider_inventory(catalog, agents, profiles, aliases)
+}

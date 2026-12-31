@@ -1,0 +1,363 @@
+/// PR review guide wire payloads, result decoding, writer qualification and
+/// display policy. Hashing is pure Blood so plaintext LAN origins never need
+/// WebCrypto.
+namespace protocol
+
+@derive(Copy, Eq)
+pub enum PrActionsGuideStatus { Empty, Generating, Ready, Failed }
+
+pub fn PrActionsGuideStatus.wire(s: PrActionsGuideStatus) -> str {
+    match s {
+        .Empty => "empty"
+        .Generating => "generating"
+        .Ready => "ready"
+        .Failed => "failed"
+    }
+}
+
+pub struct PrActionsGuideExcerpt {
+    pub path: str = ""
+    pub side: PrActionsSide = .Right
+    pub start_line: u64 = 0
+    pub end_line: u64 = 0
+    pub text: str = ""
+}
+
+pub struct PrActionsGuideStop {
+    pub title: str = ""
+    pub body: str = ""
+    pub look_closely: bool = false
+    pub files: Vec<str> = []
+    pub excerpts: Vec<PrActionsGuideExcerpt> = []
+    pub questions: Vec<str> = []
+}
+
+pub struct PrActionsReviewGuide {
+    pub version: u64 = 0
+    pub fingerprint: str = ""
+    pub created_at: str = ""
+    pub model: str = ""
+    pub summary: str = ""
+    pub stops: Vec<PrActionsGuideStop> = []
+}
+
+pub struct PrActionsGuideResult {
+    pub status: PrActionsGuideStatus = .Empty
+    pub guide: Option<PrActionsReviewGuide> = .None
+    pub stale: bool = false
+    pub diff_hash: Option<str> = .None
+}
+
+/// One selectable guide writer parsed from host agent capabilities.
+pub struct PrActionsGuideModel {
+    pub id: str = ""
+    pub label: str = ""
+}
+
+pub struct PrActionsGuideModelEffort {
+    pub model: str = ""
+    pub efforts: Vec<str> = []
+}
+
+pub struct PrActionsGuideWriter {
+    pub kind: str = ""
+    pub label: str = ""
+    pub models: Vec<PrActionsGuideModel> = []
+    pub efforts: Vec<str> = []
+    pub default_effort: str = ""
+    pub model_efforts: Vec<PrActionsGuideModelEffort> = []
+    pub fast_models: Vec<str> = []
+    pub fast_disabled: bool = false
+}
+
+pub struct PrActionsGuideConfig {
+    pub model: str = ""
+    pub effort: str = ""
+    pub available_efforts: Vec<str> = []
+}
+
+priv struct PrActionsGuideCanonical {
+    model: str = ""
+    effort: Option<str> = .None
+    fast: Option<bool> = .None
+    thinking: Option<bool> = .None
+    context_size: Option<str> = .None
+    binding: Option<str> = .None
+}
+
+/// SHA-256 hex digest of the displayed diff.
+pub fn pr_actions_guide_sha256_hex(text: str) -> str {
+    sha256_hex(text)
+}
+
+pub fn pr_actions_guide_parse_status(value: str) -> Option<PrActionsGuideStatus> {
+    if value == "empty" { return .Some(.Empty) }
+    if value == "generating" { return .Some(.Generating) }
+    if value == "ready" { return .Some(.Ready) }
+    if value == "failed" { return .Some(.Failed) }
+    .None
+}
+
+priv fn pr_actions_guide_text(row: std.json.Cursor, key: str, min_len: u64,
+    max_len: u64) -> str fails { std.json.Bad, Rejection } {
+    let value = row.field(key)?.as_str()?
+    if value.len() < min_len || value.len() > max_len { fail .Invalid }
+    move value
+}
+
+priv fn pr_actions_guide_parse_excerpt(row: std.json.Cursor) -> PrActionsGuideExcerpt
+    fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let path = pr_actions_guide_text(row, "path", 1, 4096)?
+    let side_text = row.field("side")?.as_str()?
+    let .Some(side) = pr_actions_side_parse(side_text) else { fail .Invalid }
+    let start = row.field("startLine")?.as_u64()?
+    let end = row.field("endLine")?.as_u64()?
+    if start == 0 || end == 0 || start > 9007199254740991 || end > 9007199254740991 { fail .Invalid }
+    let text = pr_actions_guide_text(row, "text", 1, 32000)?
+    PrActionsGuideExcerpt { path, side, start_line: start, end_line: end, text }
+}
+
+priv fn pr_actions_guide_parse_stop(row: std.json.Cursor) -> PrActionsGuideStop
+    fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let title = pr_actions_guide_text(row, "title", 1, 500)?
+    let body = pr_actions_guide_text(row, "body", 1, 16000)?
+    let look_closely = row.field("lookClosely")?.as_bool()?
+    let files: Vec<str> = []
+    let file_list = row.field("files")?
+    if !(file_list.kind()? is .Array) { fail .Invalid }
+    while file_list.next_elem()? is .Some(item) {
+        if files.len() >= 10000 { fail .Limit }
+        let path = item.as_str()?
+        if path.is_empty() { fail .Invalid }
+        files.push(move path)
+    }
+    if files.is_empty() { fail .Invalid }
+    let excerpts: Vec<PrActionsGuideExcerpt> = []
+    let excerpt_list = row.field("excerpts")?
+    if !(excerpt_list.kind()? is .Array) { fail .Invalid }
+    while excerpt_list.next_elem()? is .Some(item) {
+        if excerpts.len() >= 30 { fail .Limit }
+        excerpts.push(pr_actions_guide_parse_excerpt(item)?)
+    }
+    let questions: Vec<str> = []
+    let question_list = row.field("questions")?
+    if !(question_list.kind()? is .Array) { fail .Invalid }
+    while question_list.next_elem()? is .Some(item) {
+        if questions.len() >= 5 { fail .Limit }
+        let question = item.as_str()?
+        if question.len() < 1 || question.len() > 1000 { fail .Invalid }
+        questions.push(move question)
+    }
+    PrActionsGuideStop {
+        title, body, look_closely, files, excerpts, questions
+    }
+}
+
+priv fn pr_actions_guide_parse_document(row: std.json.Cursor) -> PrActionsReviewGuide
+    fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let version = row.field("version")?.as_u64()?
+    if version != 1 { fail .Invalid }
+    let fingerprint = pr_actions_guide_text(row, "fingerprint", 1, 4096)?
+    let created_at = row.field("createdAt")?.as_str()?
+    let model = row.field("model")?.as_str()?
+    let summary = pr_actions_guide_text(row, "summary", 1, 16000)?
+    let stops: Vec<PrActionsGuideStop> = []
+    let stop_list = row.field("stops")?
+    if !(stop_list.kind()? is .Array) { fail .Invalid }
+    while stop_list.next_elem()? is .Some(item) {
+        if stops.len() >= 500 { fail .Limit }
+        stops.push(pr_actions_guide_parse_stop(item)?)
+    }
+    if stops.is_empty() { fail .Invalid }
+    PrActionsReviewGuide {
+        version, fingerprint, created_at, model, summary, stops
+    }
+}
+
+priv fn pr_actions_guide_parse_result(data: str) -> PrActionsGuideResult
+    fails { std.json.Bad, Rejection } {
+    if data.len() > DECODE_LIMIT { fail .Limit }
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let status_text = root.field("status")?.as_str()?
+    let .Some(status) = pr_actions_guide_parse_status(status_text) else { fail .Invalid }
+    let guide_field = root.get_field("guide")?
+    let .Some(guide_value) = guide_field else { fail .Invalid }
+    let guide: Option<PrActionsReviewGuide> = .None
+    if !(guide_value.kind()? is .Null) {
+        guide = .Some(pr_actions_guide_parse_document(guide_value)?)
+    }
+    let stale = root.field("stale")?.as_bool()?
+    let hash: Option<str> = .None
+    if root.opt_field("diffHash")? is .Some(value) && !(value.kind()? is .Null) {
+        let text = value.as_str()?
+        if !pr_actions_viewed_is_sha256_hex(text) { fail .Invalid }
+        hash = .Some(text)
+    }
+    PrActionsGuideResult { status, guide, stale, diff_hash: hash }
+}
+
+pub fn pr_actions_decode_guide_result(data: str) -> Option<PrActionsGuideResult> {
+    let parsed: Option<PrActionsGuideResult> = try pr_actions_guide_parse_result(data)
+    parsed
+}
+
+/// Scoped read payload for one review's guide.
+pub fn pr_actions_guide_read_payload(scope: PrActionsScope) -> str fails { Rejection } {
+    pr_actions_base_payload(scope)?
+}
+
+priv fn pr_actions_guide_string_list(row: std.json.Cursor, key: str) -> Vec<str>
+    fails { std.json.Bad, Rejection } {
+    let out: Vec<str> = []
+    let .Some(list) = row.opt_field(key)? else { return move out }
+    if list.kind()? is .Null { return move out }
+    if !(list.kind()? is .Array) { fail .Invalid }
+    while list.next_elem()? is .Some(item) {
+        if out.len() >= 512 { fail .Limit }
+        out.push(item.as_str()?)
+    }
+    move out
+}
+
+priv fn pr_actions_guide_parse_writer(kind: str, label: str, installed: bool, auth: str,
+    capabilities_json: str) -> PrActionsGuideWriter fails { std.json.Bad, Rejection } {
+    if kind.is_empty() || !installed || auth == "missing" { fail .Invalid }
+    let caps = std.json.Cursor.new(capabilities_json)
+    if !(caps.kind()? is .Object) { fail .Invalid }
+    if !caps.bool_or("supportsOneShot", false)? ||
+        !caps.bool_or("supportsReadOnlyOneShotWorkspace", false)? { fail .Invalid }
+    let models: Vec<PrActionsGuideModel> = []
+    let model_list = caps.field("models")?
+    if !(model_list.kind()? is .Array) { fail .Invalid }
+    while model_list.next_elem()? is .Some(item) {
+        if models.len() >= 2048 { fail .Limit }
+        if item.kind()? is .Str {
+            let id = item.as_str()?
+            if id.is_empty() { fail .Invalid }
+            models.push(PrActionsGuideModel { id: id.clone(), label: id })
+        } else if item.kind()? is .Object {
+            let id = item.field("id")?.as_str()?
+            if id.is_empty() { fail .Invalid }
+            let label_text = item.str_or("label", id)?
+            models.push(PrActionsGuideModel { id, label: label_text })
+        } else { fail .Invalid }
+    }
+    if models.is_empty() { fail .Invalid }
+    let efforts = pr_actions_guide_string_list(caps, "efforts")?
+    let default_effort = caps.str_or("defaultEffort", "")?
+    let fast_models = pr_actions_guide_string_list(caps, "fastModels")?
+    let fast_disabled = caps.opt_field("fastDisabledReason")? is .Some(reason) &&
+        !(reason.kind()? is .Null)
+    let model_efforts: Vec<PrActionsGuideModelEffort> = []
+    if caps.opt_field("modelEfforts")? is .Some(found) && !(found.kind()? is .Null) {
+        let map = found
+        if !(map.kind()? is .Object) { fail .Invalid }
+        while map.next_field()? is .Some(field) {
+            if model_efforts.len() >= 2048 { fail .Limit }
+            let model = field.key_str()?
+            let list = field.value
+            if !(list.kind()? is .Array) { fail .Invalid }
+            let values: Vec<str> = []
+            while list.next_elem()? is .Some(item) {
+                if values.len() >= 512 { fail .Limit }
+                values.push(item.as_str()?)
+            }
+            model_efforts.push(PrActionsGuideModelEffort { model, efforts: values })
+        }
+    }
+    PrActionsGuideWriter {
+        kind: kind.clone(), label: label.clone(), models, efforts, default_effort
+        model_efforts, fast_models, fast_disabled
+    }
+}
+
+/// Build a qualified guide writer from one host status. Agents that cannot
+/// run a one-shot enforced read-only workspace are refused.
+pub fn pr_actions_guide_writer(kind: str, label: str, installed: bool, auth: str,
+    capabilities_json: str) -> Option<PrActionsGuideWriter> {
+    let parsed: Option<PrActionsGuideWriter> = try pr_actions_guide_parse_writer(
+        kind, label, installed, auth, capabilities_json)
+    parsed
+}
+
+/// Pick the requested writer kind, falling back to the first qualified one.
+pub fn pr_actions_guide_choose_writer(writers: Vec<PrActionsGuideWriter>,
+    preferred: str) -> Option<PrActionsGuideWriter> {
+    if !preferred.is_empty() {
+        for writer in writers {
+            if writer.kind == preferred { return .Some(writer.clone()) }
+        }
+    }
+    for writer in writers {
+        return .Some(writer.clone())
+    }
+    .None
+}
+
+pub fn pr_actions_guide_has_model(writer: PrActionsGuideWriter, model: str) -> bool {
+    for choice in writer.models {
+        if choice.id == model { return true }
+    }
+    false
+}
+
+priv fn pr_actions_guide_mini_model(writer: PrActionsGuideWriter) -> Option<str> {
+    for choice in writer.models {
+        if utility_mini_label(choice.id) ||
+            utility_mini_label(choice.label) { return .Some(choice.id.clone()) }
+    }
+    .None
+}
+
+priv fn pr_actions_guide_model_efforts(writer: PrActionsGuideWriter, model: str) -> Option<Vec<str>> {
+    for row in writer.model_efforts {
+        if row.model == model { return .Some(row.efforts.clone()) }
+    }
+    .None
+}
+
+pub fn pr_actions_guide_config(writer: PrActionsGuideWriter, model: str,
+    effort: str) -> PrActionsGuideConfig {
+    if writer.models.is_empty() {
+        return PrActionsGuideConfig {}
+    }
+    let next_model = if pr_actions_guide_has_model(writer, model) {
+        model.clone()
+    } else if pr_actions_guide_mini_model(writer) is .Some(mini) {
+        mini
+    } else {
+        writer.models[0].id.clone()
+    }
+    let available = if pr_actions_guide_model_efforts(writer, next_model) is .Some(list) {
+        list
+    } else {
+        writer.efforts.clone()
+    }
+    if available.is_empty() {
+        return PrActionsGuideConfig { model: next_model, effort: "", available_efforts: available }
+    }
+    if available.contains(effort) {
+        return PrActionsGuideConfig { model: next_model, effort: effort.clone(), available_efforts: available }
+    }
+    let chosen = ""
+    if !writer.default_effort.is_empty() && available.contains(writer.default_effort) {
+        chosen = writer.default_effort.clone()
+    } else {
+        for value in available {
+            if !value.is_empty() {
+                chosen = value.clone()
+                break
+            }
+        }
+    }
+    PrActionsGuideConfig { model: next_model, effort: chosen, available_efforts: available }
+}
+
+pub fn pr_actions_guide_fast_allowed(writer: PrActionsGuideWriter, model: str) -> bool {
+    !writer.fast_disabled && writer.fast_models.contains(model)
+}
+

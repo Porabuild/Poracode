@@ -1,0 +1,430 @@
+/// Thread video collection and history-index merge (`threadVideos`):
+/// extracts video attachments, Markdown video links/reference definitions,
+/// HTML `<video>` / `<source>` tags (strictly inside `<video>`), and completed
+/// tool `resource_link` videos newest-first without duplicates.
+namespace state
+
+pub struct ThreadVideoResolvers {
+    pub project_root: str = ""
+    pub extra_roots: Vec<str> = []
+}
+
+pub struct CollectedThreadVideo {
+    pub target: str = ""
+    pub name: str = ""
+    pub src: str = ""
+    pub mime_type: str = ""
+    pub external: bool = false
+    pub file_path: str = ""
+}
+
+pub struct VideoToolResource {
+    pub kind: str = "resource_link"
+    pub uri: str = ""
+    pub name: str = ""
+    pub mime_type: str = ""
+}
+
+pub struct VideoRuntimeItem {
+    pub id: str = ""
+    pub kind: str = "assistant_message"
+    pub state: str = "completed"
+    pub parent_item_id: str = ""
+    pub blocks: Vec<RevertedContentBlock> = []
+    pub tool_status: str = ""
+    pub tool_resources: Vec<VideoToolResource> = []
+}
+
+pub struct VideoHistoryIndexEntry {
+    pub status: str = ""
+    pub items: Vec<VideoRuntimeItem> = []
+    pub generation: u64 = 0
+}
+
+priv struct VideoCandidate {
+    pub offset: u64 = 0
+    pub href: str = ""
+    pub label: str = ""
+    pub from_video_tag: bool = false
+}
+
+priv fn tv_slice(s: str, a: u64, b: u64) -> str {
+    let out = ""
+    if a < b && b <= s.len() { out.push(s[a..b]) }
+    out
+}
+
+priv fn tv_basename(path: str) -> str {
+    let slash: Option<u64> = try path.rfind("/")
+    let bslash: Option<u64> = try path.rfind("\\")
+    let cut: Option<u64> = match (slash, bslash) {
+        (.Some(a), .Some(b)) => .Some(if a > b { a } else { b })
+        (.Some(a), .None) => .Some(a)
+        (.None, .Some(b)) => .Some(b)
+        (.None, .None) => .None
+    }
+    if cut is .Some(i) && i + 1 < path.len() { return tv_slice(path, i + 1, path.len()) }
+    path.clone()
+}
+
+priv fn tv_is_video_path(path: str, mime: str) -> bool {
+    if !mime.is_empty() && std.text.ascii_lower_str(mime).starts_with("video/") { return true }
+    let clean = path.clone()
+    let q: Option<u64> = try clean.find("?")
+    if q is .Some(i) { clean = tv_slice(clean, 0, i) }
+    let h: Option<u64> = try clean.find("#")
+    if h is .Some(i) { clean = tv_slice(clean, 0, i) }
+    let dot: Option<u64> = try clean.rfind(".")
+    let .Some(di) = dot else { return false }
+    let ext = std.text.ascii_lower_str(tv_slice(clean, di + 1, clean.len()))
+    ext == "mp4" || ext == "webm" || ext == "mov" || ext == "m4v"
+        || ext == "ogv" || ext == "mkv" || ext == "avi"
+}
+
+priv fn tv_has_ctrl(s: str) -> bool {
+    let i = 0u64
+    while i < s.len() {
+        if s.byte(i) < 32 { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn tv_is_win_drive(s: str) -> bool {
+    if s.len() < 3 { return false }
+    let c0 = std.text.ascii_lower(s.byte(0))
+    c0 >= 'a' && c0 <= 'z' && s.byte(1) == ':' && (s.byte(2) == '/' || s.byte(2) == '\\')
+}
+
+priv fn tv_normalize_win_drive(s: str) -> str {
+    if s.len() >= 4 && s.byte(0) == '/' && tv_is_win_drive(tv_slice(s, 1, s.len())) {
+        return tv_slice(s, 1, s.len())
+    }
+    s.clone()
+}
+
+priv fn tv_has_scheme(s: str) -> bool {
+    if s.len() < 2 { return false }
+    let c0 = std.text.ascii_lower(s.byte(0))
+    if c0 < 'a' || c0 > 'z' { return false }
+    let i = 1u64
+    while i < s.len() {
+        let c = std.text.ascii_lower(s.byte(i))
+        if c == ':' { return true }
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.') {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn tv_to_local_url(path: str) -> str {
+    if path.starts_with("/") { return "poracode-local://local$path" }
+    "poracode-local://local/$path"
+}
+
+priv fn tv_build_video(
+    raw_path: str,
+    name: str,
+    mime_type: str,
+    resolvers: ThreadVideoResolvers,
+) -> Option<CollectedThreadVideo> {
+    let trimmed = raw_path.trim().clone()
+    if trimmed.is_empty() || tv_has_ctrl(trimmed) { return .None }
+    let lower = std.text.ascii_lower_str(trimmed)
+
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        if !tv_is_video_path(trimmed, mime_type) { return .None }
+        let label = name.trim().clone()
+        let final_name = if !label.is_empty() { label } else { tv_basename(trimmed) }
+        return .Some(CollectedThreadVideo {
+            target: trimmed.clone(),
+            name: move final_name,
+            src: trimmed.clone(),
+            mime_type: mime_type.clone(),
+            external: true,
+            file_path: "",
+        })
+    }
+
+    if tv_has_scheme(trimmed)
+        && !lower.starts_with("file://")
+        && !lower.starts_with("poracode-local://local/")
+        && !tv_is_win_drive(trimmed)
+    {
+        return .None
+    }
+
+    let resolved = trimmed.clone()
+    if lower.starts_with("file://") {
+        resolved = tv_slice(trimmed, 7, trimmed.len())
+    } else if lower.starts_with("poracode-local://local/") {
+        resolved = tv_slice(trimmed, 23, trimmed.len())
+    } else if !trimmed.starts_with("/") && !tv_is_win_drive(trimmed) && !resolvers.project_root.is_empty() {
+        let root = resolvers.project_root.clone()
+        resolved = if root.ends_with("/") { "$root$trimmed" } else { "$root/$trimmed" }
+    }
+
+    let norm = tv_normalize_win_drive(resolved)
+    if !tv_is_video_path(norm, mime_type) { return .None }
+    let label = name.trim().clone()
+    let final_name = if !label.is_empty() { label } else { tv_basename(norm) }
+    .Some(CollectedThreadVideo {
+        target: norm.clone(),
+        name: move final_name,
+        src: tv_to_local_url(norm),
+        mime_type: mime_type.clone(),
+        external: false,
+        file_path: move norm,
+    })
+}
+
+priv fn tv_from_href(
+    href: str,
+    label: str,
+    from_video_tag: bool,
+    resolvers: ThreadVideoResolvers,
+) -> Option<CollectedThreadVideo> {
+    let mime = if from_video_tag { "video/*" } else { "" }
+    if parse_path_ref_url(href) is .Some(r) {
+        if r.kind == "folder" { return .None }
+        return tv_build_video(r.path, label, mime, resolvers)
+    }
+    if href.starts_with(AUTO_PATH_FILE_HREF_PREFIX) || href.starts_with(AUTO_PATH_FOLDER_HREF_PREFIX) {
+        return .None
+    }
+    tv_build_video(href, label, mime, resolvers)
+}
+
+priv fn tv_extract_attr(tag: str, attr_name: str) -> str {
+    let lower = std.text.ascii_lower_str(tag)
+    let needle = "$attr_name="
+    let pos: Option<u64> = try lower.find(needle)
+    let .Some(i) = pos else { return "" }
+    let start = i + needle.len()
+    while start < tag.len() && tag.byte(start) == ' ' { start += 1 }
+    if start >= tag.len() { return "" }
+    let q = tag.byte(start)
+    if q == '"' || q == '\'' {
+        let j = start + 1
+        while j < tag.len() && tag.byte(j) != q { j += 1 }
+        return tv_slice(tag, start + 1, j)
+    }
+    let j = start
+    while j < tag.len() && tag.byte(j) != ' ' && tag.byte(j) != '>' && tag.byte(j) != '/' { j += 1 }
+    tv_slice(tag, start, j)
+}
+
+priv fn tv_strip_code_and_comments(text: str) -> str {
+    let out = ""
+    let n = text.len()
+    let i = 0u64
+    let in_fence = false
+    while i < n {
+        let at_line_start = i == 0 || text.byte(i - 1) == '\n'
+        if at_line_start && i + 2 < n && text.byte(i) == '`' && text.byte(i + 1) == '`' && text.byte(i + 2) == '`' {
+            in_fence = !in_fence
+            while i < n && text.byte(i) != '\n' { out.push(" "); i += 1 }
+            continue
+        }
+        if in_fence {
+            out.push(if text.byte(i) == '\n' { "\n" } else { " " })
+            i += 1
+            continue
+        }
+        if i + 3 < n && text.byte(i) == '<' && text.byte(i + 1) == '!' && text.byte(i + 2) == '-' && text.byte(i + 3) == '-' {
+            i += 4
+            while i + 2 < n && !(text.byte(i) == '-' && text.byte(i + 1) == '-' && text.byte(i + 2) == '>') {
+                out.push(if text.byte(i) == '\n' { "\n" } else { " " })
+                i += 1
+            }
+            if i + 2 < n { i += 3 }
+            continue
+        }
+        if text.byte(i) == '`' {
+            let j = i + 1
+            while j < n && text.byte(j) != '`' && text.byte(j) != '\n' { j += 1 }
+            if j < n && text.byte(j) == '`' {
+                let k = i
+                while k <= j { out.push(" "); k += 1 }
+                i = j + 1
+                continue
+            }
+        }
+        out.push(text[i..(i + 1)])
+        i += 1
+    }
+    out
+}
+
+priv fn tv_collect_definitions(clean: str) -> std.OrderedMap<str, str> {
+    let defs: std.OrderedMap<str, str> = std.OrderedMap.new()
+    for line in clean.lines() {
+        let t = line.trim().clone()
+        if !t.starts_with("[") { continue }
+        let close: Option<u64> = try t.find("]:")
+        let .Some(ci) = close else { continue }
+        if ci <= 1 { continue }
+        let id = std.text.ascii_lower_str(tv_slice(t, 1, ci).trim().clone())
+        let url = tv_slice(t, ci + 2, t.len()).trim().clone()
+        if !id.is_empty() && !url.is_empty() && !defs.contains(id) {
+            let _ = defs.insert(move id, move url)
+        }
+    }
+    defs
+}
+
+priv fn tv_scan_markdown_candidates(clean: str) -> Vec<VideoCandidate> {
+    let defs = tv_collect_definitions(clean)
+    let out: Vec<VideoCandidate> = []
+    let n = clean.len()
+    let i = 0u64
+    let inside_video = false
+
+    while i < n {
+        if clean.byte(i) == '<' {
+            let gt = i + 1
+            while gt < n && clean.byte(gt) != '>' { gt += 1 }
+            if gt < n {
+                let tag = tv_slice(clean, i, gt + 1)
+                let lt = std.text.ascii_lower_str(tag)
+                if lt.starts_with("</video") {
+                    inside_video = false
+                } else if lt.starts_with("<video") && (lt.len() == 7 || lt.byte(6) == ' ' || lt.byte(6) == '>' || lt.byte(6) == '/') {
+                    inside_video = !lt.ends_with("/>")
+                    let src = tv_extract_attr(tag, "src")
+                    if !src.is_empty() {
+                        out.push(VideoCandidate { offset: i, href: move src, label: tv_extract_attr(tag, "title"), from_video_tag: true })
+                    }
+                } else if lt.starts_with("<source") && inside_video {
+                    let src = tv_extract_attr(tag, "src")
+                    if !src.is_empty() {
+                        out.push(VideoCandidate { offset: i, href: move src, label: tv_extract_attr(tag, "title"), from_video_tag: true })
+                    }
+                }
+                i = gt + 1
+                continue
+            }
+        }
+        if clean.byte(i) == '[' {
+            let j = i + 1
+            while j < n && clean.byte(j) != ']' && clean.byte(j) != '\n' { j += 1 }
+            if j < n && clean.byte(j) == ']' {
+                let label = tv_slice(clean, i + 1, j).trim().clone()
+                if j + 1 < n && clean.byte(j + 1) == '(' {
+                    let k = j + 2
+                    while k < n && clean.byte(k) != ')' && clean.byte(k) != '\n' { k += 1 }
+                    if k < n && clean.byte(k) == ')' {
+                        let href = tv_slice(clean, j + 2, k).trim().clone()
+                        if !href.is_empty() {
+                            out.push(VideoCandidate { offset: i, href: move href, label: move label, from_video_tag: false })
+                        }
+                        i = k + 1
+                        continue
+                    }
+                } else if j + 1 < n && clean.byte(j + 1) == '[' {
+                    let k = j + 2
+                    while k < n && clean.byte(k) != ']' && clean.byte(k) != '\n' { k += 1 }
+                    if k < n && clean.byte(k) == ']' {
+                        let ref_id = std.text.ascii_lower_str(tv_slice(clean, j + 2, k).trim().clone())
+                        let resolved: Option<str> = try defs.get(ref_id)
+                        if resolved is .Some(href) {
+                            out.push(VideoCandidate { offset: i, href: move href, label: move label, from_video_tag: false })
+                        }
+                        i = k + 1
+                        continue
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn tv_item_videos(item: VideoRuntimeItem, resolvers: ThreadVideoResolvers) -> Vec<CollectedThreadVideo> {
+    let out: Vec<CollectedThreadVideo> = []
+    if !item.parent_item_id.is_empty() { return out }
+
+    if item.kind == "user_message" || item.kind == "assistant_message" {
+        let idx = item.blocks.len()
+        while idx > 0 {
+            idx -= 1
+            let blk = item.blocks[idx]
+            if blk.kind != "file" || !tv_is_video_path(blk.path, blk.mime_type) { continue }
+            if tv_build_video(blk.path, blk.name, blk.mime_type, resolvers) is .Some(v) { out.push(move v) }
+        }
+        if item.kind == "assistant_message" && item.state == "completed" {
+            let text = ""
+            for blk in item.blocks {
+                if blk.kind == "text" { text.push(blk.text) }
+            }
+            let has_link = text.contains("](") || text.contains("]:")
+            let has_html = if text.contains("<") {
+                let low = std.text.ascii_lower_str(text)
+                low.contains("<video") || low.contains("<source")
+            } else { false }
+            if has_link || has_html {
+                let cands = tv_scan_markdown_candidates(tv_strip_code_and_comments(text))
+                let ci = cands.len()
+                while ci > 0 {
+                    ci -= 1
+                    let c = cands[ci]
+                    if tv_from_href(c.href, c.label, c.from_video_tag, resolvers) is .Some(v) { out.push(move v) }
+                }
+            }
+        }
+    } else if item.state == "completed" && item.tool_status == "success" {
+        let ti = item.tool_resources.len()
+        while ti > 0 {
+            ti -= 1
+            let res = item.tool_resources[ti]
+            if res.kind != "resource_link" || !tv_is_video_path(res.uri, res.mime_type) { continue }
+            if tv_build_video(res.uri, res.name, res.mime_type, resolvers) is .Some(v) { out.push(move v) }
+        }
+    }
+    out
+}
+
+/// Collect unique thread videos newest-first across runtime items.
+pub fn collect_runtime_thread_videos(
+    items: Vec<VideoRuntimeItem>,
+    resolvers: ThreadVideoResolvers,
+) -> Vec<CollectedThreadVideo> {
+    let seen: std.OrderedMap<str, bool> = std.OrderedMap.new()
+    let out: Vec<CollectedThreadVideo> = []
+    let idx = items.len()
+    while idx > 0 {
+        idx -= 1
+        let found = tv_item_videos(items[idx], resolvers)
+        for v in found {
+            if seen.contains(v.target) { continue }
+            let _ = seen.insert(v.target.clone(), true)
+            out.push(v.clone())
+        }
+    }
+    out
+}
+
+/// Select videos across live runtime items plus a matching-generation
+/// `VideoHistoryIndexEntry`, excluding stale history generations.
+pub fn select_runtime_thread_videos(
+    live_items: Vec<VideoRuntimeItem>,
+    entry: Option<VideoHistoryIndexEntry>,
+    active_generation: u64,
+    resolvers: ThreadVideoResolvers,
+) -> Vec<CollectedThreadVideo> {
+    let merged: Vec<VideoRuntimeItem> = []
+    let live_ids: std.OrderedMap<str, bool> = std.OrderedMap.new()
+    for it in live_items { let _ = live_ids.insert(it.id.clone(), true) }
+    if entry is .Some(idx_entry) {
+        if idx_entry.status == "complete" && idx_entry.generation == active_generation {
+            for old in idx_entry.items {
+                if !live_ids.contains(old.id) { merged.push(old.clone()) }
+            }
+        }
+    }
+    for it in live_items { merged.push(it.clone()) }
+    collect_runtime_thread_videos(merged, resolvers)
+}

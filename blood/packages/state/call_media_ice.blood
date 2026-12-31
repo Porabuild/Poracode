@@ -1,0 +1,63 @@
+namespace state
+
+/// One-shot ICE candidate gathering wait. Signaling sends one complete SDP,
+/// so the wait settles exactly once: complete, cancel, or timeout.
+@derive(Copy)
+pub struct CallMediaIce {
+    pub outcome: CallMediaIceOutcome = .Idle
+    pub deadline_ms: u64 = 0
+}
+
+/// A fresh idle gathering wait.
+pub fn CallMediaIce.new() -> CallMediaIce { CallMediaIce {} }
+
+/// True while gathering has neither completed, cancelled, nor timed out.
+pub fn CallMediaIce.pending(s: CallMediaIce) -> bool { s.outcome == .Pending }
+
+/// Start waiting. An aborted signal cancels immediately; an already complete
+/// state resolves immediately; otherwise the wait expires after 8 seconds.
+pub fn CallMediaIce.begin(mut s: CallMediaIce, now_ms: u64, already_complete: bool, aborted: bool) -> CallMediaIceOutcome {
+    if s.outcome != .Idle { return s.outcome }
+    if aborted {
+        s.outcome = .Cancelled
+        s.deadline_ms = 0
+        return s.outcome
+    }
+    if already_complete {
+        s.outcome = .Complete
+        s.deadline_ms = 0
+        return s.outcome
+    }
+    s.outcome = .Pending
+    s.deadline_ms = call_media_deadline(now_ms, CALL_MEDIA_ICE_TIMEOUT_MS)
+    s.outcome
+}
+
+/// Feed an ICE gathering completion event. Late events after cancel, timeout,
+/// or completion leave the settled outcome untouched.
+pub fn CallMediaIce.complete(mut s: CallMediaIce) -> CallMediaIceOutcome {
+    if s.outcome == .Pending {
+        s.outcome = .Complete
+        s.deadline_ms = 0
+    }
+    s.outcome
+}
+
+/// Abort gathering when local media is released. Completion already observed
+/// wins; cancel before completion or timeout settles as cancelled.
+pub fn CallMediaIce.cancel(mut s: CallMediaIce) -> CallMediaIceOutcome {
+    if s.outcome == .Pending || s.outcome == .Idle {
+        s.outcome = .Cancelled
+        s.deadline_ms = 0
+    }
+    s.outcome
+}
+
+/// Advance the clock to `now_ms`, timing out an incomplete candidate set.
+pub fn CallMediaIce.tick(mut s: CallMediaIce, now_ms: u64) -> CallMediaIceOutcome {
+    if s.outcome == .Pending && now_ms >= s.deadline_ms {
+        s.outcome = .Timeout
+        s.deadline_ms = 0
+    }
+    s.outcome
+}

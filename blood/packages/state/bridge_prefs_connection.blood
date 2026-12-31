@@ -1,0 +1,238 @@
+namespace state
+
+// Remote-surface adapter only. `PreferenceOwner` is the single application
+// settings authority over Connection/Preferences; this file must not be
+// mounted as an application settings controller alongside it.
+
+priv fn bpc_owner_matches(s: BridgePrefs, c: Connection) -> bool {
+    s.host == c.host_id && s.client == c.nonce && s.endpoint == c.endpoint && s.epoch == c.epoch
+}
+
+priv fn bpc_begin_recovery(mut s: BridgePrefs, mut c: Connection) {
+    if !s.recovery_pending { return }
+    s.recovery_pending = false
+    if s.bound && c.phase == .Live && c.permits("settings-read") && c.contract.is_some() {
+        let _ = s.bridge_prefs_refresh(mut c)
+    }
+}
+
+priv fn bpc_release_exact(mut s: BridgePrefs, mut c: Connection) {
+    for record in s.reads {
+        if record.receipt_token == 0 || record.host != s.host || record.client != s.client ||
+            record.endpoint != s.endpoint || record.epoch != s.epoch { continue }
+        let _ = c.retract(record.receipt_token)
+        c.release_read(record.receipt_token)
+    }
+    for record in s.writes {
+        if record.receipt_token == 0 || record.host != s.host || record.client != s.client ||
+            record.endpoint != s.endpoint || record.epoch != s.epoch { continue }
+        let _ = c.retract(record.receipt_token)
+        c.release_read(record.receipt_token)
+    }
+}
+
+priv fn bpc_retire_epoch(mut s: BridgePrefs, mut c: Connection, old_epoch: u64) {
+    for record in s.reads {
+        if record.receipt_token == 0 || record.epoch != old_epoch ||
+            record.host != c.host_id || record.client != c.nonce ||
+            record.endpoint != c.endpoint { continue }
+        let _ = c.retire_epoch(record.receipt_token, old_epoch)
+    }
+    for record in s.writes {
+        if record.receipt_token == 0 || record.epoch != old_epoch ||
+            record.host != c.host_id || record.client != c.nonce ||
+            record.endpoint != c.endpoint { continue }
+        let _ = c.retire_epoch(record.receipt_token, old_epoch)
+    }
+}
+
+priv fn bpc_clear_binding(mut s: BridgePrefs) {
+    s.bound = false
+    s.host = ""
+    s.client = ""
+    s.endpoint = ""
+    s.epoch = 0
+}
+
+/// Bind the bridge to the connection's current owner generation. Switching
+/// host/client/endpoint or disconnecting resets the snapshot without touching
+/// another owner's receipts; an epoch change on the same owner safely retires
+/// only the old epoch's requests. Non-Live phases on the same owner and epoch
+/// (credential rotation, sync, recovery) keep the snapshot and pending work so
+/// retried requests can still settle; new requests gate on Live.
+pub fn BridgePrefs.bridge_prefs_bind(mut s: BridgePrefs, mut c: Connection) {
+    let live = c.phase == .Live && !c.host_id.is_empty()
+    if !s.bound {
+        if live {
+            s.bound = true
+            s.host = c.host_id.clone()
+            s.client = c.nonce.clone()
+            s.endpoint = c.endpoint.clone()
+            s.epoch = c.epoch
+        }
+        return
+    }
+    let same_identity = s.host == c.host_id && s.client == c.nonce && s.endpoint == c.endpoint
+    if !same_identity || c.host_id.is_empty() || c.phase == .Disconnected {
+        if same_identity && s.epoch == c.epoch {
+            bpc_release_exact(mut s, mut c)
+        } else if same_identity {
+            bpc_retire_epoch(mut s, mut c, s.epoch)
+        }
+        s.bridge_prefs_reset()
+        bpc_clear_binding(mut s)
+        return
+    }
+    if s.epoch != c.epoch {
+        bpc_retire_epoch(mut s, mut c, s.epoch)
+        s.bridge_prefs_reset()
+        s.bound = true
+        s.epoch = c.epoch
+        return
+    }
+}
+
+/// Reset the bridge and cancel only receipts owned by the current connection
+/// generation. A replacement connection's coincident ticket is never touched.
+/// The bridge becomes unbound so the next live operation binds afresh.
+pub fn BridgePrefs.bridge_prefs_reset_with(mut s: BridgePrefs, mut c: Connection) {
+    let same_identity = s.bound && s.host == c.host_id && s.client == c.nonce &&
+        s.endpoint == c.endpoint
+    if same_identity && s.epoch == c.epoch {
+        bpc_release_exact(mut s, mut c)
+    } else if same_identity {
+        bpc_retire_epoch(mut s, mut c, s.epoch)
+    }
+    s.bridge_prefs_reset()
+    bpc_clear_binding(mut s)
+}
+
+/// Issue a scoped `settings-read` request and remember its truth stamp.
+pub fn BridgePrefs.bridge_prefs_refresh(mut s: BridgePrefs, mut c: Connection) -> bool {
+    s.bridge_prefs_bind(mut c)
+    if !s.bound || c.phase != .Live || !c.permits("settings-read") ||
+        c.contract.is_none() { return false }
+    let ticket = bridge_prefs_begin_refresh(mut s)
+    let result: Option<u64> = try c.request_json("settings-read", Command {})
+    let .Some(receipt_token) = result else { return false }
+    s.reads.push(BridgePrefsPendingRead {
+        clock: ticket.clock
+        generation: ticket.generation
+        receipt_token
+        host: s.host.clone()
+        client: s.client.clone()
+        endpoint: s.endpoint.clone()
+        epoch: s.epoch
+    })
+    true
+}
+
+/// Diff local settings and issue a scoped `settings-write` request. A write
+/// that cannot be authorized is treated like a host refusal: the snapshot is
+/// invalidated, the save notice is emitted, and recovery reads the host truth
+/// when reading is permitted.
+pub fn BridgePrefs.bridge_prefs_push(mut s: BridgePrefs, mut c: Connection, local_settings_json: str) -> bool {
+    s.bridge_prefs_bind(mut c)
+    if !s.bound || c.phase != .Live || s.snapshot.is_none() { return false }
+    let push = bridge_prefs_begin_push(mut s, local_settings_json)
+    if push.token == 0 { return false }
+    if !c.permits("settings-write") || c.contract.is_none() {
+        s.bridge_prefs_complete_push(push, false, "")
+        bpc_begin_recovery(mut s, mut c)
+        return false
+    }
+    let result: Option<u64> = try c.request_json("settings-write", Command { body: push.patch.clone() })
+    let .Some(receipt_token) = result else {
+        s.bridge_prefs_complete_push(push, false, "")
+        bpc_begin_recovery(mut s, mut c)
+        return false
+    }
+    s.writes.push(BridgePrefsPendingWrite {
+        push_token: push.token
+        generation: push.generation
+        receipt_token
+        host: s.host.clone()
+        client: s.client.clone()
+        endpoint: s.endpoint.clone()
+        epoch: s.epoch
+    })
+    true
+}
+
+/// Advance the connection integration: bind the owner, consume completed
+/// owned receipts, commit host truths, and start recovery reads for refused
+/// pushes. Call once per reducer pass.
+pub fn BridgePrefs.bridge_prefs_update(mut s: BridgePrefs, mut c: Connection) {
+    s.bridge_prefs_bind(mut c)
+    if !s.bound { return }
+    let index = 0u64
+    while index < s.writes.len() {
+        let owned = s.writes[index].host == c.host_id && s.writes[index].client == c.nonce &&
+            s.writes[index].endpoint == c.endpoint && s.writes[index].epoch == c.epoch
+        if !owned {
+            let _ = s.writes.try_remove(index)
+            continue
+        }
+        let token = s.writes[index].receipt_token
+        let push_token = s.writes[index].push_token
+        let generation = s.writes[index].generation
+        let reply_opt = c.receipt(token)
+        if reply_opt is .None {
+            index += 1
+            continue
+        }
+        let .Some(reply) = reply_opt else {
+            index += 1
+            continue
+        }
+        let _ = s.writes.try_remove(index)
+        let ok = false
+        let next_settings = ""
+        if reply.ok() {
+            let accepted: Option<()> = try c.publish_settings("settings-write", reply.data)
+            if accepted.is_some() {
+                ok = true
+                next_settings = c.settings.clone()
+            }
+        }
+        let push = BridgePrefsPush {
+            token: push_token
+            generation
+            patch: ""
+            merged: ""
+        }
+        s.bridge_prefs_complete_push(push, ok, next_settings)
+    }
+    let read_index = 0u64
+    while read_index < s.reads.len() {
+        let owned = s.reads[read_index].host == c.host_id && s.reads[read_index].client == c.nonce &&
+            s.reads[read_index].endpoint == c.endpoint && s.reads[read_index].epoch == c.epoch
+        if !owned {
+            let _ = s.reads.try_remove(read_index)
+            continue
+        }
+        let token = s.reads[read_index].receipt_token
+        let clock = s.reads[read_index].clock
+        let generation = s.reads[read_index].generation
+        let reply_opt = c.receipt(token)
+        if reply_opt is .None {
+            read_index += 1
+            continue
+        }
+        let .Some(reply) = reply_opt else {
+            read_index += 1
+            continue
+        }
+        let _ = s.reads.try_remove(read_index)
+        if reply.ok() {
+            let accepted: Option<()> = try c.publish_settings("settings-read", reply.data)
+            if accepted.is_some() {
+                let settings = c.settings.clone()
+                let current = bpc_owner_matches(s, c)
+                let ticket = BridgePrefsReadTicket { clock, generation }
+                s.bridge_prefs_finish_refresh(ticket, current, settings)
+            }
+        }
+    }
+    bpc_begin_recovery(mut s, mut c)
+}

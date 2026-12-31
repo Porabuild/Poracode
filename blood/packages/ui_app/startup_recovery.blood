@@ -1,0 +1,175 @@
+/// Startup recovery screen shown when desktop initialization stalls.
+/// Mirrors `StartupRecoveryScreen.tsx`: offers Keep waiting, Restart Poracode,
+/// Check for updates (or Install vX.Y.Z when downloaded), and determinate vs
+/// indeterminate download progress without a misleading 0% before first byte.
+namespace ui_app
+
+pub enum StartupRecoveryAction {
+    Show
+    Hide
+    SetUpdate {
+        phase: state.StartupUpdatePhase
+        version: str
+        percent: f64
+        transferred: Option<u64>
+        total: Option<u64>
+        error: str
+    }
+    CheckUpdates
+    InstallUpdate
+    Restart
+    KeepWaiting
+}
+
+pub fn Model.startup_recovery_visible(s: Model) -> bool {
+    s.startup_recovery.view().visible
+}
+
+pub fn Model.startup_recovery_action(mut s: Model, action: StartupRecoveryAction) {
+    match action {
+        .Show => {
+            let sr = s.startup_recovery.view_of_mut()
+            sr[0].visible = true
+        }
+        .Hide => {
+            let sr = s.startup_recovery.view_of_mut()
+            sr[0].visible = false
+        }
+        .SetUpdate { phase, version, percent, transferred, total, error } => {
+            let sr = s.startup_recovery.view_of_mut()
+            sr[0].phase = phase
+            sr[0].version = version.clone()
+            sr[0].download_percent = percent
+            sr[0].download_transferred = transferred
+            sr[0].download_total = total
+            sr[0].error_message = error.clone()
+        }
+        .CheckUpdates => {
+            let sr = s.startup_recovery.view_of_mut()
+            let _ = sr[0].request_check()
+        }
+        .InstallUpdate => {
+            let sr = s.startup_recovery.view_of_mut()
+            let _ = sr[0].request_install()
+        }
+        .Restart => {
+            let sr = s.startup_recovery.view_of_mut()
+            sr[0].request_restart()
+        }
+        .KeepWaiting => {
+            let sr = s.startup_recovery.view_of_mut()
+            sr[0].keep_waiting()
+        }
+    }
+}
+
+pub fn startup_recovery_view(s: Model, mut v: ui.View<Msg>) {
+    let r = s.startup_recovery.view()
+    if !r.visible { return }
+    let t = page_theme(s)
+    let m = s.appearance_ui.css.view().metrics
+    let progress = r.progress()
+    let title = s.catalog.text("Startup is taking longer than expected")
+    let body = s.catalog.text("Poracode may be waiting on saved data or a background service. You can keep waiting, restart, or install an available update.")
+    let downloading_label = s.catalog.text("Downloading update")
+    let card_w = std.f32.min(512.0, std.f32.max(260.0, v.width() - 48.0))
+
+    v.stack("startup-recovery", ui.Box {
+        h: .Fill
+        style: v.style(ui.Style {
+            overlay: true, blocks_input: true, bg: .Some(poraui.ink(t.background))
+        })
+    }) { mut v =>
+        v.col("center", ui.Box {
+            w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 24.0)
+        }) { mut v =>
+            v.col("card", ui.Box {
+                w: .Fixed(card_w), gap: 16.0, pad: ui.Insets.all(24.0)
+                style: v.style(content_surface_style(s, ui.Style {}))
+            }) { mut v =>
+                v.row("header", ui.Box { w: .Fill, align: .Start, gap: 16.0 }) { mut v =>
+                    v.row("badge", ui.Box {
+                        w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center
+                        style: v.style(ui.Style {
+                            bg: .Some(poraui.ink(poraui.core.with_alpha(t.warning, 0.12))), radius: 8.0
+                        })
+                    }) { mut v =>
+                        draw_icon(mut v, "icon", .TriangleAlert, 20.0, t.warning, "")
+                    }
+                    v.col("copy", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                        poraui.text(mut v, "heading", title, t, poraui.Text {
+                            size: 18.0, line_height: 24.0, face: ui.FACE_SEMIBOLD, width: .Fill
+                        })
+                        poraui.text(mut v, "detail", body, t, poraui.Text {
+                            size: m.text_sm.size, line_height: 22.0, muted: true, width: .Fill
+                        })
+                    }
+                }
+                if r.phase == .Downloading {
+                    v.col("progress", ui.Box {
+                        w: .Fill, gap: 8.0, pad: ui.Insets.all(12.0)
+                        style: v.style(content_surface_style(s, ui.Style {}))
+                    }) { mut v =>
+                        let bar_id = v.scope_id()
+                        label_control(mut v, bar_id, downloading_label)
+                        v.row("meta", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                            draw_icon(mut v, "dl", .Download, 14.0, t.muted, "")
+                            poraui.text(mut v, "label", downloading_label, t, poraui.Text {
+                                size: m.text_xs.size, muted: true, width: .Fill
+                            })
+                            if progress.determinate {
+                                poraui.text(mut v, "percent", "${progress.percent}%", t, poraui.Text {
+                                    size: m.text_xs.size
+                                })
+                            }
+                        }
+                        v.row("track", ui.Box {
+                            w: .Fill, h: .Fixed(6.0)
+                            style: v.style(ui.Style {
+                                bg: .Some(poraui.ink(t.surface_secondary)), radius: 3.0
+                                clip_children: true
+                            })
+                        }) { mut v =>
+                            let fill_pct = if progress.determinate {
+                                std.f32.max(0.0, progress.percent.to_f32() / 100.0)
+                            } else { 0.5 }
+                            v.spacer("fill", .Fixed(std.f32.max(2.0, (card_w - 72.0) * fill_pct)), .Fill)
+                        }
+                    }
+                }
+                if r.phase == .Error && !r.error_message.is_empty() {
+                    inline_alert(s, mut v, "error", InlineAlert { tone: .Danger },
+                        ui.Box { w: .Fill }, r.error_message)
+                }
+                v.row("actions", ui.Box { w: .Fill, justify: .End, align: .Center, gap: 8.0 }) { mut v =>
+                    app_button(s, mut v, "keep-waiting", s.catalog.text("Keep waiting"), t,
+                        poraui.Button { variant: .Ghost, size: .Sm }, .StartupRecovery(.KeepWaiting))
+                    app_button(s, mut v, "restart", s.catalog.text("Restart Poracode"), t,
+                        poraui.Button { variant: .Secondary, size: .Sm, icon: .Some(.RotateCcw) },
+                        .StartupRecovery(.Restart))
+                    if r.phase == .Downloaded {
+                        let install_label = if !r.version.is_empty() {
+                            s.catalog.text("Install v{0}").to_owned().replace("{0}", r.version)
+                        } else {
+                            s.catalog.text("Install update").to_owned()
+                        }
+                        app_button(s, mut v, "install", install_label, t,
+                            poraui.Button { variant: .Primary, size: .Sm, icon: .Some(.RefreshCw) },
+                            .StartupRecovery(.InstallUpdate))
+                    } else {
+                        let disabled = !r.can_check_updates()
+                        let check_label = if r.phase == .Checking {
+                            s.catalog.text("Checking…")
+                        } else {
+                            s.catalog.text("Check for updates")
+                        }
+                        app_button(s, mut v, "check", check_label, t,
+                            poraui.Button {
+                                variant: .Secondary, size: .Sm, icon: .Some(.RefreshCw), disabled
+                            }, .StartupRecovery(.CheckUpdates))
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,30 @@
+namespace protocol
+
+test "lspStart encodes and parses posix, windows, and wsl payloads and rejects invalid inputs" {
+    let .Some(proc) = procedure(LSP_START_PROCEDURE) else { assert false; return }
+    assert proc.scope == 2 && proc.owner == "projectLocation" && proc.omitted
+
+    let .Some(posix_raw) = lsp_start_payload(LspStartWireInput {
+        session_id: "proj:typescript", location_kind: "posix",
+        location_path: "/repo", language_id: "typescript"
+    }) else { assert false; return }
+    let .Some(parsed) = lsp_start_parse(posix_raw) else { assert false; return }
+    assert parsed.session_id == "proj:typescript" && parsed.location_kind == "posix"
+        && parsed.location_path == "/repo" && parsed.language_id == "typescript"
+
+    let .Some(wsl_raw) = lsp_start_payload(LspStartWireInput {
+        session_id: "proj:rust", location_kind: "wsl", wsl_distro: "Ubuntu",
+        location_path: "/home/dev/repo", language_id: "rust"
+    }) else { assert false; return }
+    let .Some(wsl_parsed) = lsp_start_parse(wsl_raw) else { assert false; return }
+    assert wsl_parsed.wsl_distro == "Ubuntu"
+
+    assert lsp_start_payload(LspStartWireInput {
+        session_id: "", location_kind: "posix", location_path: "/repo", language_id: "typescript"
+    }).is_none()
+    assert lsp_start_payload(LspStartWireInput {
+        session_id: "s", location_kind: "wsl", wsl_distro: "", location_path: "/repo", language_id: "ts"
+    }).is_none()
+    assert lsp_start_parse("{\"sessionId\":\"s\",\"projectLocation\":{\"kind\":\"invalid\",\"path\":\"/a\"},\"languageId\":\"ts\"}").is_none()
+    assert lsp_start_result_valid("") && lsp_start_result_valid("null") && !lsp_start_result_valid("{\"error\":1}")
+}

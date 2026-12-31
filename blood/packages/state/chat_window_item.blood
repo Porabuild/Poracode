@@ -1,0 +1,284 @@
+namespace state
+
+/// Growing transcript stream buffers read by scroll anchoring.
+pub struct ChatWindowStreams {
+    pub assistant_text: str = ""
+    pub reasoning_text: str = ""
+    pub plan_text: str = ""
+    pub command_output: str = ""
+    pub file_change_output: str = ""
+}
+
+/// One message content block the visibility and attachment rules inspect.
+pub struct ChatWindowContentBlock {
+    pub kind: str = ""
+    pub text: str = ""
+    pub path: str = ""
+    pub source: str = ""
+    pub mime_type: str = ""
+    pub data_url: str = ""
+}
+
+/// Portable runtime chat item projected from host/remote item payloads. The
+/// fields mirror only the host-declared payload facts shared selectors read.
+pub struct ChatWindowItem {
+    pub id: str
+    pub item_type: str = "assistant_message"
+    pub state: str = "completed"
+    pub parent_item_id: str = ""
+    pub observed_live: bool = false
+    pub details_deferred: bool = false
+    pub name: str = ""
+    pub title: str = ""
+    pub status: str = ""
+    pub server_id: str = ""
+    pub is_subagent: bool = false
+    pub is_crossagent: bool = false
+    pub subagent_type: str = ""
+    pub payload_kind: str = ""
+    pub payload_path: str = ""
+    pub payload_json: str = ""
+    pub args_path: str = ""
+    pub args_file_path: str = ""
+    pub location_paths: Vec<str> = []
+    pub images: Vec<str> = []
+    pub result_is_error: bool = false
+    pub result_has_image: bool = false
+    pub result_has_video: bool = false
+    pub result_image_text: str = ""
+    pub result_resource_uri: str = ""
+    pub result_resource_mime: str = ""
+    pub result_resource_text: str = ""
+    pub content: Vec<ChatWindowContentBlock> = []
+    pub display_authoritative: bool = false
+    pub automatic: bool = false
+    pub has_reply_form: bool = false
+    pub reply_form_fallback: bool = false
+    pub streams: ChatWindowStreams = ChatWindowStreams {}
+}
+
+/// Project the item's tool fields into the shared delegated-run payload type,
+/// merging `payload_json` when present while preserving explicit struct fields.
+pub fn chat_window_tool_payload(item: ChatWindowItem) -> protocol.ChildRunToolPayload {
+    if item.payload_json.is_empty() {
+        return protocol.ChildRunToolPayload {
+            name: item.name.clone(),
+            title: item.title.clone(),
+            status: item.status.clone(),
+            server_id: item.server_id.clone(),
+            is_subagent: item.is_subagent,
+            is_crossagent: item.is_crossagent,
+            subagent_type: item.subagent_type.clone()
+        }
+    }
+    let parsed = protocol.child_run_parse_tool_payload(item.payload_json)
+    if !item.name.is_empty() { parsed.name = item.name.clone() }
+    if !item.title.is_empty() { parsed.title = item.title.clone() }
+    if !item.status.is_empty() { parsed.status = item.status.clone() }
+    if !item.server_id.is_empty() { parsed.server_id = item.server_id.clone() }
+    if item.is_subagent { parsed.is_subagent = true }
+    if item.is_crossagent { parsed.is_crossagent = true }
+    if !item.subagent_type.is_empty() { parsed.subagent_type = item.subagent_type.clone() }
+    move parsed
+}
+
+/// Whether the item is a tool-like row that carries tool payload fields.
+pub fn chat_window_is_tool_like_item(item: ChatWindowItem) -> bool {
+    item.item_type == "tool_call" || item.item_type == "mcp_tool_call" ||
+        item.item_type == "image_view" || item.item_type == "dynamic_tool_call"
+}
+
+/// Whether the item is a delegated-agent parent row.
+pub fn chat_window_item_is_delegated_agent(item: ChatWindowItem) -> bool {
+    child_run_delegated(item.name,item.server_id,item.subagent_type,item.is_subagent || item.is_crossagent)
+}
+
+priv fn chat_window_parse_mcp_pair(name: str, server_id: str) -> Option<(str, str)> {
+    if name.starts_with("mcp__") && name.len() > 7 {
+        let marker = name.find_from("__", 5) ?? name.len()
+        if marker > 5 && marker + 2 < name.len() {
+            return .Some((
+                name[5..marker].clone(),
+                name[marker + 2..name.len()].clone()
+            ))
+        }
+    }
+    if name.len() > 12 {
+        let marker = name.find_from("-mcp-server-", 1) ?? name.len()
+        if marker > 0 && marker + 12 < name.len() {
+            return .Some((
+                name[0..marker].clone(),
+                name[marker + 12..name.len()].clone()
+            ))
+        }
+    }
+    if !server_id.is_empty() { return .Some((server_id.clone(), name.clone())) }
+    .None
+}
+
+/// Successful delegated-agent transport calls render as the delegated row.
+pub fn chat_window_is_crossagent_spawn_tool(item: ChatWindowItem) -> bool {
+    if item.name.is_empty() { return false }
+    let parsed = chat_window_parse_mcp_pair(item.name, item.server_id)
+    if parsed is .Some(pair) {
+        let server = std.text.lower(pair.0)
+        let tool = std.text.lower(pair.1)
+        if server == "crossagents" && (tool == "spawn_agent" || tool == "run_agent") {
+            return true
+        }
+    }
+    let lower = std.text.lower(item.name)
+    lower == "crossagents__spawn_agent" || lower == "crossagents__run_agent" ||
+        lower == "crossagents_spawn_agent" || lower == "crossagents_run_agent"
+}
+
+priv fn chat_window_word_char(byte: u8) -> bool {
+    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) ||
+        (byte >= 48 && byte <= 57) || byte == 95
+}
+
+priv fn chat_window_match_at(text: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > text.len() { return false }
+    for i in 0..needle.len() {
+        if text.byte(at + i) != needle.byte(i) { return false }
+    }
+    true
+}
+
+priv fn chat_window_boundary_or_colon(text: str, at: u64) -> bool {
+    if at >= text.len() { return true }
+    if text.byte(at) == 58 { return true }
+    !chat_window_word_char(text.byte(at))
+}
+
+/// Recognize interaction-plumbing question tool names even when a tool name is
+/// revealed only on a later update.
+pub fn chat_window_is_ask_user_question_name(candidate: str) -> bool {
+    let trimmed = protocol.trim_js(candidate)
+    if trimmed.is_empty() { return false }
+    let lower = std.text.ascii_lower_str(trimmed)
+    // ask[_ ]?user[_ ]?question
+    let p = 3u64
+    if chat_window_match_at(lower, 0, "ask") {
+        if p < lower.len() && (lower.byte(p) == 95 || lower.byte(p) == 32) { p += 1 }
+        if chat_window_match_at(lower, p, "user") {
+            let after_user = p + 4
+            let q = after_user
+            if q < lower.len() && (lower.byte(q) == 95 || lower.byte(q) == 32) { q += 1 }
+            if chat_window_match_at(lower, q, "question") &&
+                chat_window_boundary_or_colon(lower, q + 8) { return true }
+            if chat_window_boundary_or_colon(lower, after_user) { return true }
+        }
+    }
+    // ask user \d+ questions?
+    if chat_window_match_at(lower, 0, "ask user ") {
+        let q = 9u64
+        let digits_start = q
+        while q < lower.len() {
+            let byte = lower.byte(q)
+            if byte < 48 || byte > 57 { break }
+            q += 1
+        }
+        if q > digits_start && chat_window_match_at(lower, q, " question") {
+            let end = q + 9
+            if end < lower.len() && lower.byte(end) == 115 { end += 1 }
+            if chat_window_boundary_or_colon(lower, end) { return true }
+        }
+    }
+    false
+}
+
+/// Whether an assistant item has non-whitespace display text. Stream-first
+/// providers keep their stream unless a completed payload is authoritative.
+pub fn chat_window_has_visible_assistant_text(item: ChatWindowItem) -> bool {
+    let texts: Vec<str> = []
+    for block in item.content {
+        if block.kind == "text" { texts.push(block.text.clone()) }
+    }
+    let has_payload_texts = !texts.is_empty()
+    if item.state == "completed" && has_payload_texts && item.display_authoritative {
+        for text in texts {
+            if !protocol.trim_js(text).is_empty() { return true }
+        }
+        return false
+    }
+    if item.streams.assistant_text.len() > 0 {
+        return !protocol.trim_js(item.streams.assistant_text).is_empty()
+    }
+    if has_payload_texts {
+        for text in texts {
+            if !protocol.trim_js(text).is_empty() { return true }
+        }
+        return false
+    }
+    false
+}
+
+/// Display text selected for an assistant message, matching the stream/payload
+/// arbitration shared with the transcript.
+pub fn chat_window_assistant_display_text(item: ChatWindowItem) -> str {
+    let texts: Vec<str> = []
+    for block in item.content {
+        if block.kind == "text" { texts.push(block.text.clone()) }
+    }
+    let has_payload_texts = !texts.is_empty()
+    if item.state == "completed" && has_payload_texts && item.display_authoritative {
+        return chat_window_join_assistant_texts(texts, true)
+    }
+    if item.streams.assistant_text.len() > 0 { return item.streams.assistant_text.clone() }
+    if has_payload_texts { return chat_window_join_assistant_texts(texts, false) }
+    ""
+}
+
+priv fn chat_window_join_assistant_texts(texts: Vec<str>, authoritative: bool) -> str {
+    let out = ""
+    for text in texts {
+        if text.is_empty() { continue }
+        if out.len() > 0 { out.push("\n") }
+        out.push(text)
+    }
+    if authoritative && protocol.trim_js(out).is_empty() { return "" }
+    move out
+}
+
+priv fn chat_window_block_is_video(block: ChatWindowContentBlock) -> bool {
+    chat_window_is_chat_video_source(block.path, block.mime_type)
+}
+
+/// Whether a runtime item renders as a transcript row. Plans/goals, automatic
+/// prompts, open request records, errors, empty completed assistant messages,
+/// question tools, successful delegated spawn calls and unnamed tool calls are
+/// excluded.
+pub fn chat_window_item_visible(item: ChatWindowItem) -> bool {
+    if item.item_type == "plan" || item.item_type == "goal" { return false }
+    if item.item_type == "user_message" && item.automatic { return false }
+    if item.item_type == "pending_request" { return false }
+    if item.item_type == "error" { return false }
+    if item.item_type == "assistant_message" && item.state == "completed" {
+        let has_image = for block in item.content {
+            if block.kind == "image" || (block.kind == "file" && chat_window_block_is_video(block)) {
+                break true
+            }
+        } else { false }
+        if !has_image && item.has_reply_form && item.reply_form_fallback { return false }
+        if !has_image && !item.has_reply_form && !chat_window_has_visible_assistant_text(item) {
+            return false
+        }
+    }
+    if chat_window_is_tool_like_item(item) {
+        if chat_window_is_ask_user_question_name(item.name) ||
+            chat_window_is_ask_user_question_name(item.title) { return false }
+        if item.status != "error" && chat_window_is_crossagent_spawn_tool(item) { return false }
+        if protocol.trim_js(item.name).is_empty() { return false }
+    }
+    true
+}
+
+/// Sum of growing stream text lengths in UTF-16 units, the scroll-anchor key.
+pub fn chat_window_growing_stream_length(item: ChatWindowItem) -> u64 {
+    protocol.utf16_len(item.streams.assistant_text) +
+        protocol.utf16_len(item.streams.reasoning_text) +
+        protocol.utf16_len(item.streams.plan_text) +
+        protocol.utf16_len(item.streams.command_output) +
+        protocol.utf16_len(item.streams.file_change_output)
+}

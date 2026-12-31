@@ -1,0 +1,475 @@
+/// Paint-first thread navigation, supersession, prepared history-reader
+/// ownership and authorized reconnect handoff. Effects are data; the shell
+/// adapts them to existing runtime readers and prompt-index reads.
+namespace state
+
+priv fn oi_emit(
+    mut s: OpenIntentState,
+    kind: OpenIntentEffectKind,
+    thread_id: str,
+    generation: u64,
+    reader_token: u64,
+) {
+    s.effects.push(OpenIntentEffect {
+        kind: kind,
+        thread_id: thread_id.clone(),
+        request_generation: generation,
+        reader_token,
+    })
+}
+
+priv fn oi_cancel_navigation(mut s: OpenIntentState, clear_pending: bool) -> bool {
+    if !s.navigation.active { return false }
+    let nav = s.navigation.clone()
+    s.navigation.active = false
+    if !nav.adopted && nav.reader_required && nav.reader_phase == .Prepared {
+        s.navigation.reader_phase = .Released
+        oi_emit(mut s, .ReleaseHistoryOwner, nav.thread_id, nav.generation, nav.reader_token)
+    }
+    if clear_pending && !nav.adopted {
+        if s.pending_active is .Some(active_id) && active_id == nav.thread_id {
+            s.pending_active = .None
+        }
+    }
+    true
+}
+
+priv fn oi_begin_request(mut s: OpenIntentState) -> u64 {
+    let _ = oi_cancel_navigation(mut s, true)
+    s.navigation = OpenIntentNavigation {}
+    s.navigation_serial += 1
+    s.navigation_serial
+}
+
+priv fn oi_assign_view(mut s: OpenIntentState, move view: OpenIntentView) {
+    s.view = move view
+    s.view_generation += 1
+    let active_view = s.view.clone()
+    s.suppressed_reopens.retain { id =>
+        active_view.kind == "thread" && active_view.panes.contains(id)
+    }
+}
+
+/// Change the view through the controller so departing navigations cancel
+/// immediately and remember only reopens still present in thread panes.
+pub fn open_intent_set_view(mut s: OpenIntentState, view: OpenIntentView) {
+    let next = view.clone()
+    if s.navigation.active {
+        let nav = s.navigation.clone()
+        let departed = if nav.opened {
+            next.kind != "thread" || !next.panes.contains(nav.thread_id)
+        } else {
+            true
+        }
+        if departed { let _ = oi_cancel_navigation(mut s, true) }
+    }
+    oi_assign_view(mut s, move next)
+}
+
+pub fn open_intent_open_home(mut s: OpenIntentState) {
+    let view = open_intent_view_home()
+    open_intent_set_view(mut s, view)
+}
+
+/// Start one paint-first open. Phase 1 records the optimistic active id and
+/// reader preparation immediately; the pane swap waits for the frame/finish.
+pub fn open_intent_open_thread(
+    mut s: OpenIntentState,
+    thread_id: str,
+    options: OpenIntentOptions,
+) -> u64 {
+    let serial = oi_begin_request(mut s)
+    let _ = open_intent_clear_suppression(mut s, thread_id)
+    let presentation = ""
+    let status = ""
+    let remote = ""
+    for row in s.threads {
+        if row.id != thread_id { continue }
+        presentation = row.presentation.clone()
+        status = row.status.clone()
+        remote = handoff_outcome_thread_remote_server_id(row.clone())
+        break
+    }
+    if options.switch_workspace && !options.switch_workspace_target.is_empty() {
+        s.active_workspace = options.switch_workspace_target.clone()
+        oi_emit(mut s, .SwitchWorkspace, thread_id.clone(), serial, 0)
+    }
+    s.pending_active = .Some(thread_id.clone())
+    let nav = OpenIntentNavigation {
+        active: true,
+        generation: serial,
+        thread_id: thread_id.clone(),
+        scheduled_view_generation: s.view_generation,
+        standalone: options.standalone,
+        focus_composer: options.focus_composer,
+        reopen_runtime: options.reopen_runtime,
+        reader_required: presentation == "gui",
+        reader_phase: .None,
+        reader_token: 0,
+        ready: false,
+        succeeded: false,
+        opened: false,
+        adopted: false,
+        frame_elapsed: false,
+        remote_lookup_pending: false,
+        thread_presentation: presentation.clone(),
+        thread_status: status.clone(),
+        thread_remote_server: remote.clone(),
+    }
+    if presentation == "gui" {
+        s.next_reader_token += 1
+        let token = s.next_reader_token
+        nav.reader_token = token
+        nav.reader_phase = .Prepared
+        s.navigation = move nav
+        if remote.is_empty() {
+            oi_emit(mut s, .StartPromptOutline, thread_id.clone(), serial, 0)
+        }
+        oi_emit(mut s, .PrepareHistoryOwner, thread_id.clone(), serial, token)
+        return token
+    }
+    s.navigation = move nav
+    0
+}
+
+/// A remote host gateway's local history lookup may hold the pane swap so the
+/// mounted rail does not race it; only the remote open registers this gate.
+pub fn open_intent_track_remote_lookup(mut s: OpenIntentState, thread_id: str) -> bool {
+    if !s.navigation.active || s.navigation.thread_id != thread_id || s.navigation.opened {
+        return false
+    }
+    s.navigation.remote_lookup_pending = true
+    true
+}
+
+priv fn oi_remote_lookup_resolved(mut s: OpenIntentState, thread_id: str) -> bool {
+    if !s.navigation.active || s.navigation.thread_id != thread_id ||
+        !s.navigation.remote_lookup_pending {
+        return false
+    }
+    s.navigation.remote_lookup_pending = false
+    if s.navigation.frame_elapsed && !s.navigation.opened {
+        let nav = s.navigation.clone()
+        let reconnect_ready = if nav.reader_required { nav.ready && nav.succeeded } else { true }
+        return oi_finish_open(mut s, reconnect_ready)
+    }
+    true
+}
+
+pub fn open_intent_remote_lookup_resolved(mut s: OpenIntentState, thread_id: str) -> bool {
+    if s.owner_bound { return false }
+    oi_remote_lookup_resolved(mut s, thread_id)
+}
+
+pub fn open_intent_remote_lookup_resolved_authorized(
+    mut s: OpenIntentState,
+    thread_id: str,
+    c: Connection,
+) -> bool {
+    if s.owner_bound && !open_intent_authority_valid(s, c) {
+        open_intent_invalidate_navigation(mut s)
+        return false
+    }
+    oi_remote_lookup_resolved(mut s, thread_id)
+}
+
+priv fn oi_compose_open_view(s: OpenIntentState, nav: OpenIntentNavigation) -> OpenIntentView {
+    if nav.standalone {
+        let single: Vec<str> = [nav.thread_id.clone()]
+        return OpenIntentView {
+            kind: "thread",
+            panes: move single,
+            focused_pane_id: nav.thread_id.clone(),
+        }
+    }
+    let group_id = ""
+    for row in s.threads {
+        if row.id != nav.thread_id { continue }
+        let meta = sidebar_rows_thread_from_state(row)
+        group_id = meta.group_id.clone()
+        break
+    }
+    // An active group view keeps its current panes: opening a sibling adds or
+    // focuses only that thread, and opening any thread outside the group leaves
+    // the group for a single pane.
+    if s.view.kind == "thread" && !s.view.active_group_id.is_empty() {
+        if !group_id.is_empty() && group_id == s.view.active_group_id {
+            let next = s.view.panes.clone()
+            if !next.contains(nav.thread_id.clone()) { next.push(nav.thread_id.clone()) }
+            return OpenIntentView {
+                kind: "thread",
+                panes: move next,
+                focused_pane_id: nav.thread_id.clone(),
+                active_group_id: s.view.active_group_id.clone(),
+            }
+        }
+        let single: Vec<str> = [nav.thread_id.clone()]
+        return OpenIntentView {
+            kind: "thread",
+            panes: move single,
+            focused_pane_id: nav.thread_id.clone(),
+        }
+    }
+    if !group_id.is_empty() {
+        let group_panes: Vec<str> = []
+        for row in s.threads {
+            let meta = sidebar_rows_thread_from_state(row)
+            if meta.group_id == group_id && !meta.done && !meta.archived {
+                group_panes.push(meta.id.clone())
+            }
+        }
+        if group_panes.len() >= 2 {
+            return OpenIntentView {
+                kind: "thread",
+                panes: move group_panes,
+                focused_pane_id: nav.thread_id.clone(),
+                active_group_id: group_id.clone(),
+            }
+        }
+    }
+    if s.view.kind == "thread" && !s.view.panes.is_empty() {
+        let next = s.view.panes.clone()
+        if !next.contains(nav.thread_id.clone()) { next[0] = nav.thread_id.clone() }
+        return OpenIntentView {
+            kind: "thread",
+            panes: move next,
+            focused_pane_id: nav.thread_id.clone(),
+        }
+    }
+    let single: Vec<str> = [nav.thread_id.clone()]
+    OpenIntentView {
+        kind: "thread",
+        panes: move single,
+        focused_pane_id: nav.thread_id.clone(),
+    }
+}
+
+priv fn oi_finish_open(mut s: OpenIntentState, reconnect_ready: bool) -> bool {
+    if !s.navigation.active || s.navigation.opened { return false }
+    let nav = s.navigation.clone()
+    if s.view_generation != nav.scheduled_view_generation {
+        let _ = oi_cancel_navigation(mut s, true)
+        return false
+    }
+    let next_view = oi_compose_open_view(s, nav)
+    oi_assign_view(mut s, move next_view)
+    s.navigation.opened = true
+    s.pending_active = .None
+    if protocol.open_intent_focus_requested(nav.focus_composer, s.compact_layout) {
+        s.pending_focus = .Some(nav.thread_id.clone())
+        oi_emit(mut s, .RequestComposerFocus, nav.thread_id, nav.generation, 0)
+    }
+    if nav.thread_presentation == "gui" {
+        oi_emit(mut s, .RequestScrollToBottom, nav.thread_id, nav.generation, 0)
+    }
+    if !nav.reopen_runtime {
+        open_intent_suppress_automatic_reopen(mut s, nav.thread_id)
+    }
+    if reconnect_ready && nav.reopen_runtime && s.reopen_enabled && nav.thread_status == "inactive" {
+        let _ = open_intent_queue_reopen(mut s, nav.thread_id, nav.generation)
+    }
+    true
+}
+
+priv fn oi_frame_due(mut s: OpenIntentState) -> bool {
+    if !s.navigation.active || s.navigation.opened { return false }
+    s.navigation.frame_elapsed = true
+    if s.navigation.remote_lookup_pending { return false }
+    let nav = s.navigation.clone()
+    let reconnect_ready = if nav.reader_required { nav.ready && nav.succeeded } else { true }
+    oi_finish_open(mut s, reconnect_ready)
+}
+
+pub fn open_intent_frame_due(mut s: OpenIntentState) -> bool {
+    if s.owner_bound { return false }
+    oi_frame_due(mut s)
+}
+
+pub fn open_intent_frame_due_authorized(mut s: OpenIntentState, c: Connection) -> bool {
+    if s.owner_bound && !open_intent_authority_valid(s, c) {
+        open_intent_invalidate_navigation(mut s)
+        return false
+    }
+    oi_frame_due(mut s)
+}
+
+priv fn oi_timeout_due(mut s: OpenIntentState) -> bool {
+    if !s.navigation.active || s.navigation.opened { return false }
+    s.navigation.frame_elapsed = true
+    let nav = s.navigation.clone()
+    let reconnect_ready = if nav.reader_required { nav.ready && nav.succeeded } else { true }
+    oi_finish_open(mut s, reconnect_ready)
+}
+
+pub fn open_intent_timeout_due(mut s: OpenIntentState) -> bool {
+    if s.owner_bound { return false }
+    oi_timeout_due(mut s)
+}
+
+pub fn open_intent_timeout_due_authorized(mut s: OpenIntentState, c: Connection) -> bool {
+    if s.owner_bound && !open_intent_authority_valid(s, c) {
+        open_intent_invalidate_navigation(mut s)
+        return false
+    }
+    oi_timeout_due(mut s)
+}
+
+priv fn oi_history_apply(mut s: OpenIntentState, reader_token: u64, succeeded: bool) -> bool {
+    if !s.navigation.active || !s.navigation.reader_required ||
+        s.navigation.reader_token != reader_token {
+        return false
+    }
+    if s.navigation.reader_phase != .Prepared && s.navigation.reader_phase != .Adopted {
+        return false
+    }
+    s.navigation.ready = true
+    s.navigation.succeeded = succeeded
+    if !s.navigation.opened { return true }
+    let nav = s.navigation.clone()
+    if succeeded && nav.generation == s.navigation_serial && s.view.kind == "thread" &&
+        s.view.panes.contains(nav.thread_id.clone()) && s.reopen_enabled && nav.reopen_runtime {
+        let _ = open_intent_queue_reopen(mut s, nav.thread_id, nav.generation)
+    }
+    true
+}
+
+/// Deliver the prepared reader's baseline outcome. Only an opened navigation
+/// whose baseline succeeded, whose view still contains the thread, and whose
+/// reopen flag is enabled hands off a reconnect continuation.
+pub fn open_intent_history_ready(mut s: OpenIntentState, reader_token: u64, succeeded: bool) -> bool {
+    if s.owner_bound { return false }
+    oi_history_apply(mut s, reader_token, succeeded)
+}
+
+pub fn open_intent_history_ready_authorized(
+    mut s: OpenIntentState,
+    reader_token: u64,
+    succeeded: bool,
+    c: Connection,
+) -> bool {
+    if s.owner_bound && !open_intent_authority_valid(s, c) {
+        open_intent_invalidate_navigation(mut s)
+        return false
+    }
+    oi_history_apply(mut s, reader_token, succeeded)
+}
+
+/// Destination pane adoption retires the navigation's release ownership while
+/// preserving access to the adopted reader's eventual baseline.
+pub fn open_intent_pane_adopted(mut s: OpenIntentState, reader_token: u64) -> bool {
+    if !s.navigation.active || s.navigation.reader_token != reader_token ||
+        s.navigation.reader_phase != .Prepared {
+        return false
+    }
+    s.navigation.adopted = true
+    s.navigation.reader_phase = .Adopted
+    true
+}
+
+pub fn open_intent_invalidate_navigation(mut s: OpenIntentState) {
+    let _ = oi_cancel_navigation(mut s, true)
+    s.pending_focus = .None
+    s.navigation = OpenIntentNavigation {}
+}
+
+pub fn open_intent_remove_thread(mut s: OpenIntentState, thread_id: str) -> bool {
+    let found = s.threads.find_index { row => row.id == thread_id }
+    let removed = false
+    if found is .Some(index) {
+        let _ = s.threads.try_remove(index)
+        removed = true
+    }
+    if s.navigation.active && s.navigation.thread_id == thread_id {
+        let _ = oi_cancel_navigation(mut s, true)
+        s.navigation = OpenIntentNavigation {}
+    }
+    if s.pending_active is .Some(active) && active == thread_id {
+        s.pending_active = .None
+    }
+    if s.pending_focus is .Some(focus) && focus == thread_id {
+        s.pending_focus = .None
+    }
+    let kept_launches: Vec<OpenIntentPendingLaunch> = []
+    for item in s.pending_launch_threads {
+        if item.thread_id != thread_id { kept_launches.push(item.clone()) }
+    }
+    s.pending_launch_threads = move kept_launches
+    let kept_connecting: Vec<OpenIntentConnecting> = []
+    for item in s.connecting {
+        if item.thread_id != thread_id { kept_connecting.push(item.clone()) }
+    }
+    s.connecting = move kept_connecting
+    if s.view.kind == "thread" && s.view.panes.contains(thread_id.clone()) {
+        let remaining: Vec<str> = []
+        for pane in s.view.panes.clone() {
+            if pane != thread_id { remaining.push(pane.clone()) }
+        }
+        if remaining.is_empty() {
+            let home = open_intent_view_home()
+            oi_assign_view(mut s, move home)
+        } else {
+            let focused = if !s.view.focused_pane_id.is_empty() &&
+                s.view.focused_pane_id != thread_id &&
+                remaining.contains(s.view.focused_pane_id.clone()) {
+                s.view.focused_pane_id.clone()
+            } else {
+                remaining[0].clone()
+            }
+            let view = OpenIntentView {
+                kind: "thread",
+                panes: move remaining,
+                focused_pane_id: focused,
+                active_group_id: s.view.active_group_id.clone(),
+            }
+            oi_assign_view(mut s, move view)
+        }
+    }
+    if open_intent_is_suppressed(s, thread_id) {
+        let _ = open_intent_clear_suppression(mut s, thread_id)
+    }
+    removed
+}
+
+/// Reserve navigation while a slow search row resolves; any older open is
+/// cancelled immediately and the returned serial owns navigation until another
+/// request replaces it.
+pub fn open_intent_claim_navigation(mut s: OpenIntentState) -> u64 {
+    let serial = oi_begin_request(mut s)
+    s.pending_active = .None
+    serial
+}
+
+pub fn open_intent_navigation_owned(s: OpenIntentState, serial: u64) -> bool {
+    serial == s.navigation_serial
+}
+
+/// New-thread press also supersedes an active thread open, without disturbing
+/// an already adopted pane reader. An empty target opens Home.
+pub fn open_intent_open_new_thread(
+    mut s: OpenIntentState,
+    target_project_id: Option<str>,
+    mode: str,
+    draft_pane_id: str,
+) -> u64 {
+    let serial = oi_begin_request(mut s)
+    let target = target_project_id ?? ""
+    if target.is_empty() {
+        open_intent_open_home(mut s)
+        return serial
+    }
+    if mode == "panel" && s.view.kind == "thread" && !s.view.panes.is_empty() {
+        let panes = s.view.panes.clone()
+        panes.push(draft_pane_id.clone())
+        let view = OpenIntentView {
+            kind: "thread",
+            panes: move panes,
+            focused_pane_id: s.view.focused_pane_id.clone(),
+            active_group_id: s.view.active_group_id.clone(),
+        }
+        open_intent_set_view(mut s, view)
+        return serial
+    }
+    let view = OpenIntentView { kind: "draft", project_id: target.clone() }
+    open_intent_set_view(mut s, view)
+    serial
+}

@@ -1,0 +1,105 @@
+namespace state
+
+priv fn recovery_pair() -> Connection needs {std.sys.Fs}
+    fails {protocol.Rejection,protocol.InvalidLink,std.Malformed,std.sys.IoError,std.json.Bad} {
+    let c=paired()?
+    let .Some(socket)=c.take() else {fail .Invalid}
+    if socket.method!="WS" {fail .Invalid}
+    c.phase=.Live
+    c.scopes=protocol.scope_bit("session:read")
+    c.grant.refresh="refresh-0"
+    move c
+}
+
+priv fn recovery_failed_call(mut c:Connection) -> u64 fails {protocol.Rejection,std.json.Bad} {
+    let token=c.call("getGitStatus",r#"{"projectLocation":{"kind":"posix","path":"/repo"}}"#)?
+    let .Some(request)=c.take() else {fail .Invalid}
+    if !c.accept(request,401,"{}","") {fail .Invalid}
+    token
+}
+
+test "session recovery keeps the live grant and the original unauthorized result on temporary rotation failures" {
+    for status in [0u64,400,401,403,429,500,503] {
+        let c=provide {std.sys.Host} {recovery_pair()?}
+        let epoch=c.epoch
+        let socket=c.socket
+        let token=recovery_failed_call(mut c)?
+        let .Some(rotate)=c.take() else {assert false;return}
+        assert rotate.operation=="token-exchange" && rotate.body==protocol.rotate_request("refresh-0")?
+        let refusal=r#"{"error":{"code":"origin_not_allowed","message":"Blocked"}}"#
+        assert c.accept(rotate,status,refusal,"")
+        assert c.last_status==status && c.phase==.Live && c.epoch==epoch && c.socket==socket
+        assert c.holds_stream(epoch,socket)
+        assert !c.holds_stream(epoch+1,socket) && !c.holds_stream(epoch,socket+1)
+        assert !c.can_resume_session() && c.grant.refresh=="refresh-0"
+        assert c.cursor==42 && c.workspace.threads.len()==1
+        let .Some(receipt)=c.receipt(token) else {assert false;return}
+        assert receipt.code==401 && !receipt.ok() && receipt.data.is_empty()
+        assert c.receipt(token).is_none() && c.take().is_none()
+    }
+}
+
+test "session recovery preserves the successor when the retried operation is unauthorized again" {
+    let c=provide {std.sys.Host} {recovery_pair()?}
+    let token=recovery_failed_call(mut c)?
+    let .Some(rotate)=c.take() else {assert false;return}
+    let response=r#"{"tokenType":"Bearer","accessToken":"new","expiresAt":"soon","refreshToken":"refresh-1","scopes":["session:read"]}"#
+    assert c.accept(rotate,200,response,"")
+    let .Some(second)=c.take() else {assert false;return}
+    assert second.operation=="procedure-call" && second.bearer=="new"
+    assert c.accept(second,401,"{}","")
+    let .Some(receipt)=c.receipt(token) else {assert false;return}
+    assert receipt.code==401 && !receipt.ok()
+    assert c.grant.refresh=="refresh-1" && c.phase==.Live && c.take().is_none()
+}
+
+test "session recovery retires a revoked or superseded owner but never an unrelated exchange" {
+    let c=provide {std.sys.Host} {recovery_pair()?}
+    let _=recovery_failed_call(mut c)?
+    let .Some(rotate)=c.take() else {assert false;return}
+    let stream=c.socket
+    assert c.holds_stream(rotate.epoch,stream)
+    assert !c.retire_exchange(rotate.epoch+1,rotate.serial)
+    assert !c.retire_exchange(rotate.epoch,rotate.serial-1)
+    assert !c.accept(rotate,401,r#"{"error":{"code":"invalid_grant","message":"Revoked"}}"#,"")
+    assert !c.can_resume_session() && c.phase==.Refused && c.take().is_none()
+    assert !c.holds_stream(rotate.epoch,stream) && !c.holds_stream(c.epoch,0)
+    assert c.grant.refresh.is_empty() && c.scopes==0 && c.workspace.threads.is_empty()
+    let other=provide {std.sys.Host} {recovery_pair()?}
+    let _=recovery_failed_call(mut other)?
+    let .Some(request)=other.take() else {assert false;return}
+    assert other.retire_exchange(request.epoch,request.serial)
+    assert !other.retire_exchange(request.epoch,request.serial)
+    assert !other.can_resume_session() && other.grant.refresh.is_empty()
+    assert other.phase==.Refused && other.take().is_none()
+}
+
+test "session recovery requires fresh public discovery and the same owner after a bootstrap denial" {
+    for swapped in [false,true] {
+        let c=provide {std.sys.Host} {fresh_browser_connection()?}
+        let environment=provide {std.sys.Host} {read_case("environment")?}
+        assert c.resume_session(saved_browser_session())
+        let .Some(info)=c.take() else {assert false;return}
+        assert c.accept(info,200,environment,"")
+        let .Some(shell)=c.take() else {assert false;return}
+        assert c.accept(shell,401,"{}","")
+        let .Some(renewal)=c.take() else {assert false;return}
+        assert !c.accept(renewal,429,"{}","")
+        assert c.can_resume_session() && c.scopes==0 && c.workspace.threads.is_empty()
+        assert c.host_id.is_empty() && c.take().is_none() && c.session_document().is_empty()
+        assert !c.retry_session(shell.epoch)
+        let epoch=c.epoch
+        assert c.retry_session(epoch) && !c.retry_session(epoch)
+        let .Some(rediscover)=c.take() else {assert false;return}
+        assert rediscover.operation=="environment" && rediscover.bearer.is_empty() && rediscover.body.is_empty()
+        if swapped {
+            assert !c.accept(rediscover,200,environment.replace("desktop-fixture-001","other-owner"),"")
+            assert c.take().is_none() && !c.can_resume_session() && c.grant.refresh.is_empty()
+        } else {
+            assert c.accept(rediscover,200,environment,"")
+            let .Some(read)=c.take() else {assert false;return}
+            assert read.operation=="shell-snapshot" && read.bearer=="access-first"
+            assert c.grant.refresh=="rotate-first" && !c.permits("project-command")
+        }
+    }
+}

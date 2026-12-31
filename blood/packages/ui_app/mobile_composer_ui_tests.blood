@@ -1,0 +1,39 @@
+/// Live UI-boundary integration tests for compact mobile composer geometry,
+/// scroll lock, summary model label resolution, and info chips wired into
+/// `mobile_workspace` and `composer_bubbles`.
+namespace ui_app
+
+test "mobile workspace observes viewport geometry into live keyboard lift and compose scroll lock" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let g0 = m.mobile_workspace_observe_viewport(state.MobileViewportSnapshot {
+        inner_height: 800.0, client_height: 800.0, visual_height: 800.0
+    })
+    assert g0.lift_offset == 0 && state.mobile_workspace_keyboard_lift(m.mobile_pages.workspace) == 0
+
+    let g1 = m.mobile_workspace_observe_viewport(state.MobileViewportSnapshot {
+        inner_height: 800.0, client_height: 800.0, visual_height: 500.0
+    })
+    assert g1.lift_offset == 300 && state.mobile_workspace_keyboard_lift(m.mobile_pages.workspace) == 300
+
+    assert m.mobile_workspace_lock_compose_scroll(true)
+    assert !m.mobile_workspace_lock_compose_scroll(false)
+}
+
+test "composer bubbles resolve compact model label, toggle info chip sheet, and format goal chip" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let label = m.compact_composer_model_label(
+        r#"{"capabilities":{"models":[{"id":"root-m","label":"Root Model"}]}}"#,
+        r#"{"model":"root-m"}"#,
+        "",
+    )
+    assert label == "Root Model"
+
+    let tasks: Vec<state.CompactTaskRow> = [state.CompactTaskRow { task_id: "t1", description: "bun test", finished: false }]
+    assert m.compact_info_chips_toggle_tasks("thread-1", tasks)
+    assert m.bubbles.info_chips.sheet_open
+    assert !m.compact_info_chips_toggle_tasks("thread-1", tasks)
+    assert !m.bubbles.info_chips.sheet_open
+
+    let goal = m.compact_goal_chip("active", 7200)
+    assert goal.visible && goal.active_icon && goal.elapsed_label == "2h"
+}

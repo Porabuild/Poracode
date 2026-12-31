@@ -1,0 +1,164 @@
+namespace state
+
+pub struct ProfilePulseCard {
+    pub label:str = ""
+    pub value:str = ""
+    pub sub:str = ""
+    pub badge:str = ""
+    pub tone:str = "neutral"
+}
+
+priv fn pi_join_dot(parts:Vec<str>) -> str {
+    let out = ""
+    for part in parts {
+        if part.is_empty() { continue }
+        if !out.is_empty() { out.push(" · ") }
+        out.push(part)
+    }
+    move out
+}
+
+pub fn profile_pulse_cards(core:protocol.ProfileCoreStats, tokens:Option<protocol.ProfileTokenStats>, window:str,
+    labels:Catalog) -> Vec<ProfilePulseCard> {
+    let out:Vec<ProfilePulseCard> = []
+    let .Some(recent) = core.recent.clone() else { return move out }
+    let compare_monthly = window == "30d"
+    let current = if compare_monthly { recent.last_30d.clone() } else { recent.last_7d.clone() }
+    let prior = if compare_monthly { recent.prev_30d.clone() } else { recent.prev_7d.clone() }
+    let period_delta:Option<i64> = if prior.prompts > 0u64 {
+        .Some(std.f64.floor((current.prompts.to_f64() - prior.prompts.to_f64()) / prior.prompts.to_f64() * 100.0 + 0.5).to_i64())
+    } else { .None }
+    let avg_turn = if current.prompts > 0u64 { current.total_turn_ms.to_f64() / current.prompts.to_f64() } else { 0.0 }
+    let yesterday = recent.yesterday.clone()
+    let y_tokens = if tokens is .Some(tk) {
+        if tk.recent is .Some(tr) { tr.yesterday.tokens } else { 0u64 }
+    } else { 0u64 }
+    let prompts_word = if yesterday.prompts == 1u64 { labels.text("prompt") } else { labels.text("prompts") }
+    let y_value = "${profile_number(yesterday.prompts)} $prompts_word"
+    let y_sub = if yesterday.prompts == 0u64 { labels.text("No prompts yesterday").to_owned() }
+        else if yesterday.providers.len() > 0u64 {
+            let top = yesterday.providers[0]
+            let pct = pi_round(top.percent)
+            "${top.label} · $pct%"
+        } else if y_tokens > 0u64 {
+            "${profile_compact(y_tokens.to_f64())} ${labels.text("tokens")}"
+        } else { labels.text("Active yesterday").to_owned() }
+    let y_badge = if y_tokens > 0u64 { "${profile_compact(y_tokens.to_f64())} tok" } else { "" }
+    out.push(ProfilePulseCard {
+        label:labels.text("Yesterday").to_owned(), value:y_value, sub:y_sub, badge:y_badge, tone:"accent"
+    })
+    let period_word = if current.prompts == 1u64 { labels.text("prompt") } else { labels.text("prompts") }
+    let period_value = "${profile_number(current.prompts)} $period_word"
+    let period_parts:Vec<str> = []
+    let active_text = labels.text("{0}/{1} active days").to_owned()
+        .replace("{0}", "${current.active_days}").replace("{1}", "${current.days}")
+    period_parts.push(active_text)
+    if avg_turn >= 1000.0 {
+        let avg_text = labels.text("avg {0}").to_owned().replace("{0}", profile_duration(avg_turn))
+        period_parts.push(avg_text)
+    } else if tokens is .Some(tk) && tk.recent is .Some(tr) {
+        let period_tokens = if compare_monthly { tr.last_30d.tokens } else { tr.last_7d.tokens }
+        if period_tokens > 0u64 {
+            period_parts.push("${profile_compact(period_tokens.to_f64())} ${labels.text("tokens")}")
+        }
+    }
+    let period_badge = ""
+    let period_tone = "neutral"
+    if period_delta is .Some(delta) {
+        period_badge = if delta >= 0i64 { "+$delta%" } else { "$delta%" }
+        period_tone = if delta >= 0i64 { "positive" } else { "negative" }
+    }
+    out.push(ProfilePulseCard {
+        label:labels.text(if compare_monthly { "Last 30 days" } else { "Last 7 days" }).to_owned()
+        value:period_value, sub:pi_join_dot(period_parts), badge:period_badge, tone:period_tone
+    })
+    let top_mode:Option<protocol.ProfileBreakdownEntry> = .None
+    if current.modes.len() > 0u64 { top_mode = .Some(current.modes[0].clone()) }
+    else if core.modes.len() > 0u64 { top_mode = .Some(core.modes[0].clone()) }
+    let rhythm_value = if core.insights.most_active_hour is .Some(hour) {
+        labels.text("Peak {0}").to_owned().replace("{0}", profile_hour_label(hour.hour))
+    } else if top_mode is .Some(mode) {
+        "${mode.label} · ${pi_round(mode.percent)}%"
+    } else { "-" }
+    let rhythm_parts:Vec<str> = []
+    let rhythm_source:Option<protocol.ProfilePeriodSnapshot> = if recent.last_30d.prompts >= 10u64 { .Some(recent.last_30d.clone()) }
+        else if recent.last_7d.prompts >= 10u64 { .Some(recent.last_7d.clone()) } else { .None }
+    if rhythm_source is .Some(period) {
+        let total = period.weekday_prompts + period.weekend_prompts
+        if total > 0u64 {
+            let weekday_pct = pi_round(period.weekday_prompts.to_f64() / total.to_f64() * 100.0)
+            rhythm_parts.push(labels.text("{weekdayPct}% Mon–Fri").to_owned().replace("{weekdayPct}", "$weekday_pct"))
+        }
+    }
+    if top_mode is .Some(mode) {
+        rhythm_parts.push("${mode.label} ${pi_round(mode.percent)}%")
+    }
+    if core.insights.fast_mode_percent > 0.0 {
+        let fast = pi_round(core.insights.fast_mode_percent)
+        rhythm_parts.push(labels.text("{0}% fast").to_owned().replace("{0}", "$fast"))
+    }
+    out.push(ProfilePulseCard {
+        label:labels.text("Work rhythm").to_owned(), value:rhythm_value, sub:pi_join_dot(rhythm_parts)
+        badge:"", tone:"neutral"
+    })
+    move out
+}
+
+pub fn profile_metric_rows(core:protocol.ProfileCoreStats, tokens:Option<protocol.ProfileTokenStats>, window:str,
+    labels:Catalog) -> Vec<(str,str)> {
+    let rows:Vec<(str,str)> = []
+    let compare_monthly = window == "30d"
+    let totals = core.totals
+    let insights = core.insights
+    if insights.top_provider is .Some(entry) {
+        let pct = if entry.percent.is_finite() { pi_round(entry.percent) } else { 0u64 }
+        rows.push((labels.text("Most used provider").to_owned(), "${entry.label} - $pct%"))
+    }
+    if insights.top_reasoning is .Some(entry) {
+        let pct = pi_round(entry.percent)
+        rows.push((labels.text("Most used reasoning").to_owned(), "${entry.label} - $pct%"))
+    }
+    if insights.fast_mode_percent > 0.0 {
+        rows.push((labels.text("Fast mode").to_owned(), "${pi_round(insights.fast_mode_percent)}%"))
+    }
+    if insights.most_active_hour is .Some(hour) {
+        rows.push((labels.text("Most active hour").to_owned(), hour.label.clone()))
+    }
+    if core.recent is .Some(recent) {
+        let current = if compare_monthly { recent.last_30d.clone() } else { recent.last_7d.clone() }
+        let avg_turn = if current.prompts > 0u64 { current.total_turn_ms.to_f64() / current.prompts.to_f64() } else { 0.0 }
+        if avg_turn >= 1000.0 {
+            rows.push((labels.text("Avg task duration").to_owned(), profile_duration(avg_turn)))
+        }
+    }
+    if tokens is .Some(tk) && tk.recent is .Some(tr) {
+        let current = if compare_monthly { tr.last_30d.clone() } else { tr.last_7d.clone() }
+        let denom = current.input_tokens + current.cache_read_tokens + current.cache_write_tokens
+        if denom > 0u64 && current.cache_read_tokens > 0u64 {
+            let pct = pi_round(current.cache_read_tokens.to_f64() / denom.to_f64() * 100.0)
+            rows.push((labels.text("Prompt cache hit").to_owned(), "$pct%"))
+        }
+    }
+    if totals.messages_sent > 0u64 {
+        rows.push((labels.text("Messages sent").to_owned(), profile_number(totals.messages_sent)))
+    }
+    if totals.goals_set > 0u64 {
+        rows.push((labels.text("Goals set").to_owned(), profile_number(totals.goals_set)))
+    }
+    if insights.skills_explored > 0u64 {
+        rows.push((labels.text("Skills explored").to_owned(), "${insights.skills_explored}"))
+    }
+    if insights.total_skills_used > 0u64 {
+        rows.push((labels.text("Skill runs").to_owned(), profile_number(insights.total_skills_used)))
+    }
+    if insights.workflow_runs > 0u64 {
+        rows.push((labels.text("Workflow runs").to_owned(), profile_number(insights.workflow_runs)))
+    }
+    if insights.subagent_runs > 0u64 {
+        rows.push((labels.text("Subagent runs").to_owned(), profile_number(insights.subagent_runs)))
+    }
+    if insights.mcp_tool_calls > 0u64 {
+        rows.push((labels.text("MCP tool calls").to_owned(), profile_number(insights.mcp_tool_calls)))
+    }
+    move rows
+}

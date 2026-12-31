@@ -1,0 +1,163 @@
+/// Declarative open-target signal consumption and index-only hydration flow
+/// for delegated run rows. The caller performs the page request named by a
+/// `PageHistory` action and reports its outcome back; navigation, right-panel
+/// tab changes and panel closure cancel a stale hydration silently.
+namespace state
+
+@derive(Copy, Eq)
+pub enum ChildRunOpenPage {
+    Unavailable,
+    ParentMissing,
+    ParentLoaded
+}
+
+@derive(Eq)
+pub enum ChildRunOpenAction {
+    None
+    OpenPanel { thread_id: str, item_id: str }
+    OpenTransient { thread_id: str, item_id: str }
+    PageHistory { request_id: u64, thread_id: str, item_id: str }
+    ToastFailedToLoadEarlier
+}
+
+pub struct ChildRunOpenRequest {
+    pub thread_id: str
+    pub item_id: str
+    pub placement: ChildRunPlacement = .Composer
+    pub focused_thread_id: str = ""
+    pub item_in_window: bool = false
+}
+
+pub struct ChildRunOpenContext {
+    pub focused_thread_id: str = ""
+    pub panel_open: bool = false
+    pub right_panel_tab: str = ""
+    pub right_panel_split_tab: str = ""
+}
+
+priv struct ChildRunOpenPending {
+    request_id: u64 = 0
+    thread_id: str = ""
+    item_id: str = ""
+    placement: ChildRunPlacement = .Composer
+}
+
+/// Tracks the latest row-open intent across all rows and hydration steps.
+/// A newer click always wins; stale resolution never opens or toasts.
+pub struct ChildRunOpenCoordinator {
+    priv latest_request: u64 = 0
+    priv pending: Option<ChildRunOpenPending> = .None
+}
+
+pub fn child_run_open_coordinator() -> ChildRunOpenCoordinator {
+    ChildRunOpenCoordinator {}
+}
+
+pub fn ChildRunOpenCoordinator.new() -> ChildRunOpenCoordinator {
+    ChildRunOpenCoordinator {}
+}
+
+/// Begin a row click. In-window rows open immediately without paging; an
+/// index-only row starts history paging only while its thread is focused.
+pub fn ChildRunOpenCoordinator.begin(
+    mut c: ChildRunOpenCoordinator,
+    request: ChildRunOpenRequest,
+) -> ChildRunOpenAction {
+    c.latest_request += 1
+    let request_id = c.latest_request
+    if request.item_in_window {
+        c.pending = .None
+        if request.placement == .Right {
+            return .OpenPanel { thread_id: request.thread_id.clone(), item_id: request.item_id.clone() }
+        }
+        return .OpenTransient { thread_id: request.thread_id.clone(), item_id: request.item_id.clone() }
+    }
+    if request.focused_thread_id != request.thread_id {
+        c.pending = .None
+        return .None
+    }
+    c.pending = .Some(ChildRunOpenPending {
+        request_id: request_id,
+        thread_id: request.thread_id.clone(),
+        item_id: request.item_id.clone(),
+        placement: request.placement
+    })
+    .PageHistory { request_id: request_id, thread_id: request.thread_id.clone(), item_id: request.item_id.clone() }
+}
+
+/// Report one hydration page result. While the page loaded but the parent is
+/// still absent, another page is requested; exhaustion surfaces the shared
+/// load-failure toast unless the user already moved on. Once the parent lands,
+/// right-panel opens require the docks surface that owned the click to still
+/// be showing.
+pub fn ChildRunOpenCoordinator.page_result(
+    mut c: ChildRunOpenCoordinator,
+    request_id: u64,
+    outcome: ChildRunOpenPage,
+    context: ChildRunOpenContext,
+) -> ChildRunOpenAction {
+    let .Some(pending) = c.pending.clone() else { return .None }
+    if pending.request_id != request_id { return .None }
+    if request_id != c.latest_request || pending.thread_id != context.focused_thread_id {
+        c.pending = .None
+        return .None
+    }
+    if outcome == .Unavailable {
+        c.pending = .None
+        return .ToastFailedToLoadEarlier
+    }
+    if outcome == .ParentMissing {
+        return .PageHistory {
+            request_id: request_id,
+            thread_id: pending.thread_id,
+            item_id: pending.item_id
+        }
+    }
+    c.pending = .None
+    if pending.placement == .Right {
+        let docks_showing = context.panel_open &&
+            (context.right_panel_tab == "docks" || context.right_panel_split_tab == "docks")
+        if !docks_showing { return .None }
+        return .OpenPanel { thread_id: pending.thread_id, item_id: pending.item_id }
+    }
+    .OpenTransient { thread_id: pending.thread_id, item_id: pending.item_id }
+}
+
+/// Whether a row's hydration is still the newest intent for the focused
+/// thread. Callers can use this before issuing each page request.
+pub fn ChildRunOpenCoordinator.is_current(
+    c: ChildRunOpenCoordinator,
+    request_id: u64,
+    focused_thread_id: str,
+) -> bool {
+    let .Some(pending) = c.pending else { return false }
+    request_id == c.latest_request && pending.request_id == request_id &&
+        pending.thread_id == focused_thread_id
+}
+
+/// Consumes the transient open-subagent store signal exactly once per value.
+/// Clearing the signal (null) resets the one-shot edge so the same target can
+/// open again later.
+pub struct ChildRunOpenSignal {
+    priv handled: Option<str> = .None
+}
+
+pub fn child_run_open_signal() -> ChildRunOpenSignal {
+    ChildRunOpenSignal {}
+}
+
+pub fn ChildRunOpenSignal.poll(mut s: ChildRunOpenSignal, open_parent_item_id: Option<str>) -> Option<str> {
+    let parent_id: Option<str> = match open_parent_item_id {
+        .Some(value) => if value.is_empty() { .None } else { .Some(value.clone()) },
+        .None => .None
+    }
+    let .Some(next) = parent_id else {
+        s.handled = .None
+        return .None
+    }
+    if s.handled is .Some(previous) {
+        if previous == next { return .None }
+    }
+    s.handled = .Some(next.clone())
+    .Some(next)
+}

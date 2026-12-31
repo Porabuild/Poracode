@@ -1,0 +1,231 @@
+namespace state
+
+fn tt_dev_take_tabs(mut d: TerminalTabsDevState, removed_tabs: Vec<TerminalTabsTab>) {
+    let kept: Vec<TerminalTabsTab> = []
+    let removed_ids: Vec<str> = []
+    let split_ids: Vec<str> = []
+    for tab in removed_tabs {
+        removed_ids.push(tab.id.clone())
+        if tab.split_id is .Some(split) { split_ids.push(split.clone()) }
+    }
+    for tab in d.tabs {
+        if removed_ids.contains(tab.id) { continue }
+        kept.push(tab.clone())
+    }
+    if d.active_tab_id is .Some(active) && removed_ids.contains(active) {
+        d.active_tab_id = if kept.is_empty() { .None } else { .Some(kept[kept.len() - 1].id.clone()) }
+    }
+    d.tabs = move kept
+    for id in removed_ids.clone() {
+        tt_remove_id(mut d.tab_activity, id)
+        tt_remove_streaming(mut d.streaming_tabs, id)
+        tt_remove_id(mut d.running_tabs, id)
+    }
+    for split in split_ids.clone() {
+        tt_remove_id(mut d.tab_activity, split)
+        tt_remove_streaming(mut d.streaming_tabs, split)
+        tt_remove_id(mut d.running_tabs, split)
+    }
+}
+
+/// Remove every tab of a project (all checkouts) and return the removed shell
+/// ids (tabs then splits) for the caller's close effect.
+pub fn terminal_tabs_dev_remove_tabs_for_project(mut d: TerminalTabsDevState, mut launches: TerminalTabsLaunchRegistry, project_id: str) -> Vec<str> {
+    let removed_tabs: Vec<TerminalTabsTab> = []
+    for tab in d.tabs {
+        if tab.project_id is .Some(pid) && pid == project_id { removed_tabs.push(tab.clone()) }
+    }
+    let result: Vec<str> = []
+    if removed_tabs.is_empty() { return move result }
+    for tab in removed_tabs.clone() {
+        terminal_tabs_launches_forget(mut launches, tab.id)
+        result.push(tab.id.clone())
+    }
+    for tab in removed_tabs.clone() {
+        if tab.split_id is .Some(split) {
+            terminal_tabs_launches_forget(mut launches, split)
+            result.push(split.clone())
+        }
+    }
+    tt_dev_take_tabs(mut d, removed_tabs)
+    move result
+}
+
+/// Remove the tabs bound to one worktree checkout and return the removed shell
+/// ids. Project-root tabs and other worktrees stay untouched.
+pub fn terminal_tabs_dev_remove_tabs_for_worktree(mut d: TerminalTabsDevState, mut launches: TerminalTabsLaunchRegistry, worktree_path: str) -> Vec<str> {
+    let removed_tabs: Vec<TerminalTabsTab> = []
+    for tab in d.tabs {
+        if tab.worktree_path is .Some(w) && w == worktree_path { removed_tabs.push(tab.clone()) }
+    }
+    let result: Vec<str> = []
+    if removed_tabs.is_empty() { return move result }
+    for tab in removed_tabs.clone() {
+        terminal_tabs_launches_forget(mut launches, tab.id)
+        result.push(tab.id.clone())
+    }
+    for tab in removed_tabs.clone() {
+        if tab.split_id is .Some(split) {
+            terminal_tabs_launches_forget(mut launches, split)
+            result.push(split.clone())
+        }
+    }
+    tt_dev_take_tabs(mut d, removed_tabs)
+    move result
+}
+
+/// Attach a fresh split shell id to a tab and return it.
+pub fn terminal_tabs_dev_split_tab(mut d: TerminalTabsDevState, tab_id: str) -> str {
+    d.next_serial += 1
+    let serial = d.next_serial
+    let split_id = "shell:${d.id_prefix}-$serial"
+    for tab in mut d.tabs {
+        if tab.id == tab_id { tab.split_id = .Some(split_id.clone()) }
+    }
+    split_id
+}
+
+/// Detach a tab's split shell, forget its launch mark and return its id.
+pub fn terminal_tabs_dev_close_split(mut d: TerminalTabsDevState, mut launches: TerminalTabsLaunchRegistry, tab_id: str) -> Option<str> {
+    let found: Option<str> = .None
+    for tab in d.tabs {
+        if tab.id == tab_id {
+            if tab.split_id is .Some(split) { found = .Some(split.clone()) }
+            break
+        }
+    }
+    let .Some(split_id) = found else { return .None }
+    terminal_tabs_launches_forget(mut launches, split_id)
+    for tab in mut d.tabs {
+        if tab.id == tab_id { tab.split_id = .None }
+    }
+    tt_remove_id(mut d.tab_activity, split_id)
+    tt_remove_streaming(mut d.streaming_tabs, split_id)
+    tt_remove_id(mut d.running_tabs, split_id)
+    .Some(split_id)
+}
+
+pub fn terminal_tabs_dev_mark_main_shell_exited(mut d: TerminalTabsDevState, tab_id: str) {
+    for tab in mut d.tabs {
+        if tab.id == tab_id { tab.main_exited = true }
+    }
+}
+
+/// Flag a background tab as having unseen output unless it is already active
+/// or flagged.
+pub fn terminal_tabs_dev_mark_tab_active(mut d: TerminalTabsDevState, tab_id: str) -> bool {
+    if d.active_tab_id is .Some(active) && active == tab_id { return false }
+    if d.tab_activity.contains(tab_id) { return false }
+    d.tab_activity.push(tab_id.clone())
+    true
+}
+
+pub fn terminal_tabs_dev_clear_tab_activity(mut d: TerminalTabsDevState, tab_id: str) {
+    tt_remove_id(mut d.tab_activity, tab_id)
+}
+
+/// Mark shell output streaming until `now_ms + 700`. Repeated output extends
+/// the idle window; the caller owns the wall-clock timer and calls
+/// `expire_streaming` when `next_streaming_deadline` elapses.
+pub fn terminal_tabs_dev_note_shell_output(mut d: TerminalTabsDevState, shell_id: str, now_ms: u64) {
+    let deadline = now_ms + TERMINAL_TABS_STREAMING_IDLE_MS
+    for entry in mut d.streaming_tabs {
+        if entry.shell_id == shell_id {
+            entry.deadline_ms = deadline
+            return
+        }
+    }
+    d.streaming_tabs.push(TerminalTabsStreaming { shell_id: shell_id.clone(), deadline_ms: deadline })
+}
+
+/// Remove every streaming shell whose idle deadline has elapsed.
+pub fn terminal_tabs_dev_expire_streaming(mut d: TerminalTabsDevState, now_ms: u64) -> Vec<str> {
+    let expired: Vec<str> = []
+    let keep: Vec<TerminalTabsStreaming> = []
+    for entry in d.streaming_tabs {
+        if entry.deadline_ms <= now_ms { expired.push(entry.shell_id.clone()) }
+        else { keep.push(entry.clone()) }
+    }
+    d.streaming_tabs = move keep
+    expired
+}
+
+pub fn terminal_tabs_dev_next_streaming_deadline(d: TerminalTabsDevState) -> Option<u64> {
+    if d.streaming_tabs.is_empty() { return .None }
+    let next = d.streaming_tabs[0].deadline_ms
+    for entry in d.streaming_tabs {
+        if entry.deadline_ms < next { next = entry.deadline_ms }
+    }
+    .Some(next)
+}
+
+pub fn terminal_tabs_dev_is_streaming(d: TerminalTabsDevState, shell_id: str) -> bool {
+    for entry in d.streaming_tabs {
+        if entry.shell_id == shell_id { return true }
+    }
+    false
+}
+
+pub fn terminal_tabs_dev_mark_shell_running(mut d: TerminalTabsDevState, shell_id: str) -> bool {
+    if d.running_tabs.contains(shell_id) { return false }
+    d.running_tabs.push(shell_id.clone())
+    true
+}
+
+pub fn terminal_tabs_dev_mark_shell_exited(mut d: TerminalTabsDevState, shell_id: str) -> bool {
+    for i in 0..d.running_tabs.len() {
+        if d.running_tabs[i] == shell_id {
+            let _ = d.running_tabs.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+pub fn terminal_tabs_dev_is_running(d: TerminalTabsDevState, shell_id: str) -> bool {
+    d.running_tabs.contains(shell_id)
+}
+
+/// Apply a normalized shell title to a tab or its split shell. The generic
+/// `wsl` title is ignored so the meaningful initial label survives.
+pub fn terminal_tabs_dev_update_tab_title(mut d: TerminalTabsDevState, tab_id: str, raw_title: str) -> bool {
+    let .Some(title) = terminal_tabs_normalize_shell_title(raw_title) else { return false }
+    let changed = false
+    for tab in mut d.tabs {
+        if tab.id == tab_id {
+            if tab.title != title {
+                tab.title = title.clone()
+                changed = true
+            }
+            continue
+        }
+        if tab.split_id is .Some(split) && split == tab_id {
+            if tab.split_title is .None || tab.split_title != .Some(title.clone()) {
+                tab.split_title = .Some(title.clone())
+                changed = true
+            }
+        }
+    }
+    changed
+}
+
+/// Flattened visible tab rows for the bottom layout: each primary tab plus a
+/// split row unless the main shell has exited (then the main row is renamed
+/// after the split that now fills the tab).
+pub struct TerminalTabsRowEntry {
+    pub id: str = ""
+    pub tab_index: u64 = 0
+    pub is_split: bool = false
+}
+
+pub fn terminal_tabs_dev_row_entries(project_tabs: Vec<TerminalTabsTab>) -> Vec<TerminalTabsRowEntry> {
+    let rows: Vec<TerminalTabsRowEntry> = []
+    for i in 0..project_tabs.len() {
+        let tab = project_tabs[i]
+        rows.push(TerminalTabsRowEntry { id: tab.id.clone(), tab_index: i, is_split: false })
+        if tab.split_id is .Some(split) && !tab.main_exited {
+            rows.push(TerminalTabsRowEntry { id: split.clone(), tab_index: i, is_split: true })
+        }
+    }
+    move rows
+}

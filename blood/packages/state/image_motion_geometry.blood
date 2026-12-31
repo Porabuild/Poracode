@@ -1,0 +1,160 @@
+namespace state
+
+/// Scale applied by an anchored double click from the fitted view.
+pub const IMAGE_MOTION_DOUBLE_CLICK_SCALE: f64 = 2.0
+/// CSS pixels per line for line-mode wheel deltas.
+pub const IMAGE_MOTION_WHEEL_LINE_HEIGHT_PX: f64 = 16.0
+/// Exponential wheel zoom rate per pixel.
+pub const IMAGE_MOTION_WHEEL_ZOOM_RATE: f64 = 0.002
+/// Quiet period after the last wheel event before its layer settles.
+pub const IMAGE_MOTION_WHEEL_SETTLE_MS: f64 = 150.0
+/// Movement that suppresses the click following a gesture.
+pub const IMAGE_MOTION_CLICK_SUPPRESS_DISTANCE: f64 = 4.0
+/// Movement that decides a touch gesture's axis.
+pub const IMAGE_MOTION_SWIPE_LOCK_DISTANCE: f64 = 10.0
+/// Horizontal advantage required for a touch swipe.
+pub const IMAGE_MOTION_SWIPE_HORIZONTAL_RATIO: f64 = 1.2
+/// Slack when deciding a zoomed image rests against a horizontal pan bound.
+pub const IMAGE_MOTION_PAN_EDGE_EPSILON_PX: f64 = 1.0
+/// Fallback completion time for a transition that never ends.
+pub const IMAGE_MOTION_SETTLE_FALLBACK_MS: f64 = 400.0
+/// Below this travel a settle completes without animation.
+pub const IMAGE_MOTION_SETTLE_MIN_TRAVEL_PX: f64 = 1.0
+
+/// Stage box in client coordinates. `left` and `top` place its center;
+/// `width` and `height` are its layout dimensions.
+@derive(Copy, Eq)
+pub struct ImageMotionStageRect {
+    pub left: f64 = 0.0
+    pub top: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+}
+
+/// Horizontal pan bounds the zoomed image currently rests against.
+@derive(Copy, Eq)
+pub struct ImageMotionPanEdges {
+    /// The image's left edge is showing: pan sits at the positive bound.
+    pub left: bool = false,
+    /// The image's right edge is showing: pan sits at the negative bound.
+    pub right: bool = false,
+}
+
+/// How a transition value should be written to an element.
+@derive(Copy, Eq)
+pub enum ImageMotionTransitionMode { Cleared, Disabled, Animated }
+
+/// CSS transition timing curve, named so numeric state stays comparable.
+@derive(Copy, Eq)
+pub enum ImageMotionEasingMode { Linear, Commit, SnapBack }
+
+/// Transition style for a moving track or dismiss frame.
+@derive(Copy, Eq)
+pub struct ImageMotionTransition {
+    pub mode: ImageMotionTransitionMode = .Cleared,
+    pub duration_ms: f64 = 0.0,
+    pub easing: ImageMotionEasingMode = .Linear,
+}
+
+/// Result of dispatching a wheel event to the zoom stage.
+@derive(Copy, Eq)
+pub struct ImageMotionWheelOutcome {
+    /// The handler calls preventDefault and stops propagation.
+    pub prevented: bool = false,
+    /// The delta actually changed zoom or pan.
+    pub applied: bool = false,
+    /// Wheel ownership was armed for the layer release timer.
+    pub interacted: bool = false,
+}
+
+/// CSS easing text for a timing curve.
+pub fn image_motion_easing_text(easing: ImageMotionEasingMode) -> str {
+    match easing {
+        .Linear => "linear",
+        .Commit => "cubic-bezier(0.22, 0.61, 0.36, 1)",
+        .SnapBack => "cubic-bezier(0.25, 1, 0.5, 1)",
+    }
+}
+
+/// Transition text for `element.style.transition`: empty clears the inline
+/// style, `none` disables animation, and animated values name the transform.
+pub fn image_motion_transition_text(transition: ImageMotionTransition) -> str {
+    match transition.mode {
+        .Cleared => "",
+        .Disabled => "none",
+        .Animated =>
+            "transform ${protocol.number_label(transition.duration_ms)}ms ${image_motion_easing_text(transition.easing)}",
+    }
+}
+
+/// Image transform matching the lightbox stage: translate then scale.
+pub fn image_motion_image_transform(pan: CanvasPoint, scale: f64) -> str {
+    "translate3d(${protocol.number_label(pan.x)}px, ${protocol.number_label(pan.y)}px, 0) scale(${protocol.number_label(scale)})"
+}
+
+/// Track transform matching the pager track.
+pub fn image_motion_track_transform(x: f64) -> str {
+    "translate3d(${protocol.number_label(x)}px, 0, 0)"
+}
+
+/// Pointer position relative to the stage center.
+pub fn image_motion_stage_anchor(
+    stage: ImageMotionStageRect,
+    client_x: f64,
+    client_y: f64,
+) -> CanvasPoint {
+    CanvasPoint {
+        x: client_x - (stage.left + stage.width / 2.0),
+        y: client_y - (stage.top + stage.height / 2.0),
+    }
+}
+
+/// Whether a pointer move is horizontal enough to lock a touch swipe.
+pub fn image_motion_is_horizontal_swipe(dx: f64, dy: f64, min_distance: f64) -> bool {
+    std.f64.abs(dx) >= min_distance &&
+        std.f64.abs(dx) > std.f64.abs(dy) * IMAGE_MOTION_SWIPE_HORIZONTAL_RATIO
+}
+
+/// Wheel delta converted to CSS pixels. Line mode uses 16 px per line and page
+/// mode uses one stage height. Non-finite and zero deltas carry no zoom.
+pub fn image_motion_wheel_delta(
+    delta_y: f64,
+    delta_mode: u64,
+    stage_height: f64,
+) -> Option<f64> {
+    let delta = if delta_mode == 1 {
+        delta_y * IMAGE_MOTION_WHEEL_LINE_HEIGHT_PX
+    } else if delta_mode == 2 {
+        delta_y * stage_height
+    } else {
+        delta_y
+    }
+    if !delta.is_finite() || delta == 0.0 { .None } else { .Some(delta) }
+}
+
+/// Zoom multiplier for a normalized wheel delta.
+pub fn image_motion_wheel_factor(delta_pixels: f64) -> f64 {
+    std.f64.exp(-delta_pixels * IMAGE_MOTION_WHEEL_ZOOM_RATE)
+}
+
+/// Horizontal pan bounds the zoomed image rests against. At fit scale or
+/// without a measured image there are no edges.
+pub fn image_motion_pan_edges(
+    pan: CanvasPoint,
+    scale: f64,
+    stage_width: f64,
+    image: Option<CanvasImageMetrics>,
+) -> ImageMotionPanEdges {
+    if scale <= MIN_SCALE { return ImageMotionPanEdges {} }
+    let .Some(metrics) = image else { return ImageMotionPanEdges {} }
+    let max_x = std.f64.max(0.0, (metrics.layout_width * scale - stage_width) / 2.0)
+    ImageMotionPanEdges {
+        left: pan.x >= max_x - IMAGE_MOTION_PAN_EDGE_EPSILON_PX,
+        right: pan.x <= -max_x + IMAGE_MOTION_PAN_EDGE_EPSILON_PX,
+    }
+}
+
+/// A valid positive gesture scale, or none for an unreadable value.
+pub fn image_motion_gesture_scale(raw: f64) -> Option<f64> {
+    if raw.is_finite() && raw > 0.0 { .Some(raw) } else { .None }
+}

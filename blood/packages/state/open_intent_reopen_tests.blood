@@ -1,0 +1,240 @@
+namespace state
+
+priv fn oir_thread_full(
+    id: str,
+    project_id: str,
+    presentation: str,
+    status: str,
+    can_resume: bool,
+    remote_server: str,
+    remote_id: str,
+    session_ref: bool,
+) -> Thread {
+    let resume = if can_resume { "true" } else { "false" }
+    let remote = if remote_server.is_empty() { "" } else {
+        ",\"remoteServerId\":${std.json.encode(remote_server)},\"remoteId\":${std.json.encode(remote_id)}"
+    }
+    let session = if session_ref { ",\"sessionRef\":{\"providerSessionId\":\"session-1\",\"discoveredAt\":\"2026-03-22T00:00:00.000Z\"}" } else { "" }
+    let raw = "{\"id\":${std.json.encode(id)},\"projectId\":${std.json.encode(project_id)},\"title\":\"Persisted thread\",\"agentKind\":\"sample\",\"config\":{\"model\":\"fixture-model\"},\"status\":${std.json.encode(status)},\"attention\":\"none\",\"canResumeWithConfig\":$resume,\"presentationMode\":${std.json.encode(presentation)},\"archived\":false,\"done\":false,\"starred\":false,\"createdAt\":\"2026-03-22T00:00:00.000Z\",\"updatedAt\":\"2026-03-22T00:00:00.000Z\"$remote$session}"
+    Thread {
+        id: id.clone(),
+        project: project_id.clone(),
+        title: "Persisted thread",
+        provider: "sample",
+        presentation: presentation.clone(),
+        status: status.clone(),
+        attention: "none",
+        updated: "2026-03-22T00:00:00.000Z",
+        raw: raw,
+    }
+}
+
+priv fn oir_thread(
+    id: str,
+    presentation: str,
+    status: str,
+    can_resume: bool,
+    session_ref: bool,
+) -> Thread {
+    oir_thread_full(id, "project-1", presentation, status, can_resume, "", "", session_ref)
+}
+
+priv fn oir_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(source) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-a"
+    c.endpoint = "https://host.example.test/tunnels/a"
+    c.nonce = "client-a"
+    c.grant.access = "token-a"
+    c.scopes = protocol.ALL_SCOPES
+    move c
+}
+
+test "queues terminal reconnects as launching when reopening" {
+    let state = open_intent_state_new()
+    let thread = oir_thread("thread-1", "terminal", "inactive", false, true)
+    state.threads = [thread.clone()]
+    assert open_intent_reopen_thread(mut state, thread.id).is_some()
+    assert state.threads[0].status == "launching"
+    assert state.threads[0].attention == "none"
+    assert open_intent_connecting_token(state, thread.id).is_none()
+    assert open_intent_pending_launch(state, thread.id) is .Some(prompt) && prompt.is_empty()
+    assert state.continuations.len() == 1
+    assert state.continuations[0].status_after == "launching"
+    assert state.continuations[0].prompt.is_empty() && state.continuations[0].queue_launch
+    assert state.continuations[0].connecting_token.is_empty()
+}
+
+test "queues inactive GUI reconnects without marking them launching" {
+    let state = open_intent_state_new()
+    let thread = oir_thread("thread-1", "gui", "inactive", false, true)
+    state.threads = [thread.clone()]
+    assert open_intent_reopen_thread(mut state, thread.id).is_some()
+    assert state.threads[0].status == "idle"
+    assert state.threads[0].attention == "none"
+    assert open_intent_connecting_token(state, thread.id) is .Some(token) && !token.is_empty()
+    assert open_intent_pending_launch(state, thread.id) is .Some(prompt) && prompt.is_empty()
+    assert state.continuations.len() == 1
+    assert state.continuations[0].gui_reconnect && state.continuations[0].status_after == "idle"
+    assert !state.continuations[0].connecting_token.is_empty()
+}
+
+test "does not enqueue another reconnect after a stale inactive row arrives during launch" {
+    let state = open_intent_state_new()
+    let thread = oir_thread("thread-1", "gui", "inactive", true, false)
+    state.threads = [thread.clone()]
+    assert open_intent_reopen_thread(mut state, thread.id).is_some()
+    let token = open_intent_connecting_token(state, thread.id) ?? ""
+    assert !token.is_empty()
+    assert open_intent_consume_thread_launch(mut state, thread.id)
+    state.threads = [thread.clone()]
+    assert open_intent_reopen_thread(mut state, thread.id).is_none()
+    assert open_intent_pending_launch(state, thread.id).is_none()
+    assert open_intent_connecting_token(state, thread.id) is .Some(current) && current == token
+    assert state.threads[0].status == "inactive"
+    assert state.continuations.len() == 1
+}
+
+test "does not relaunch a non-resumable inactive GUI thread" {
+    let state = open_intent_state_new()
+    let thread = oir_thread("thread-1", "gui", "inactive", false, false)
+    state.threads = [thread.clone()]
+    assert open_intent_reopen_thread(mut state, thread.id).is_none()
+    assert open_intent_pending_launch(state, thread.id).is_none()
+    assert open_intent_connecting_token(state, thread.id).is_none()
+    assert state.threads[0].status == "inactive"
+    assert state.continuations.is_empty()
+}
+
+test "protects an interrupted pre-session GUI row while allowing an explicit fresh draft" {
+    let thread = oir_thread("thread-1", "gui", "launching", false, false)
+    let normalized = open_intent_normalize_stored_status(thread)
+    assert normalized.status == "inactive" && normalized.attention == "none"
+    assert thread.status == "launching"
+    let state = open_intent_state_new()
+    state.threads = [normalized.clone()]
+    assert open_intent_reopen_thread(mut state, thread.id).is_none()
+    assert open_intent_pending_launch(state, thread.id).is_none()
+    assert open_intent_connecting_token(state, thread.id).is_none()
+    assert state.threads[0].status == "inactive" && state.threads[0].attention == "none"
+    assert state.continuations.is_empty()
+    let ui = sidebar_rows_ui_state()
+    ui.view = .Thread { panes: [thread.id.clone()], focused: thread.id.clone() }
+    let opened = open_intent_new_thread_open(mut ui, "project-1", "panel", "draft:project-1#1")
+    assert opened
+    assert ui.view == SidebarRowsView.Thread {
+        panes: ["thread-1", "draft:project-1#1"],
+        focused: "thread-1",
+    }
+    assert state.threads[0].status == "inactive" && state.continuations.is_empty()
+    assert open_intent_pending_launch(state, thread.id).is_none()
+}
+
+test "queues the same empty-prompt reopen for inactive remote threads as local" {
+    let state = open_intent_state_new()
+    let thread = oir_thread_full("remote:d1:thread:one", "project-1", "gui", "inactive", false, "desktop-1", "rt-1", true)
+    state.threads = [thread.clone()]
+    assert open_intent_reopen_thread(mut state, thread.id).is_some()
+    assert state.threads[0].status == "idle"
+    assert state.threads[0].attention == "none"
+    assert open_intent_connecting_token(state, thread.id) is .Some(token) && !token.is_empty()
+    assert open_intent_pending_launch(state, thread.id) is .Some(prompt) && prompt.is_empty()
+    assert state.continuations.len() == 1
+    assert state.continuations[0].host_thread_id == "rt-1"
+    assert state.continuations[0].prompt.is_empty() && state.continuations[0].queue_launch
+}
+
+test "open intent reopen: authority-bound reopen fails closed on epoch host scope and phase changes" {
+    let c = provide { std.sys.Host } { oir_connection()? }
+    let state = open_intent_state_new()
+    assert open_intent_bind_connection(mut state, c)
+    let thread = oir_thread("thread-1", "gui", "inactive", true, false)
+    state.threads = [thread.clone()]
+    assert open_intent_authority_valid(state, c)
+    c.epoch += 1
+    assert !open_intent_authority_valid(state, c)
+    assert open_intent_reopen_thread_authorized(mut state, thread.id, c).is_none()
+    assert open_intent_pending_launch(state, thread.id).is_none()
+    assert open_intent_connecting_token(state, thread.id).is_none()
+    assert state.continuations.is_empty() && state.threads[0].status == "inactive"
+    let fresh = provide { std.sys.Host } { oir_connection()? }
+    let second = open_intent_state_new()
+    assert open_intent_bind_connection(mut second, fresh)
+    second.threads = [thread.clone()]
+    fresh.scopes = 0
+    assert !open_intent_authority_valid(second, fresh)
+    assert open_intent_reopen_thread_authorized(mut second, thread.id, fresh).is_none()
+    fresh.scopes = protocol.ALL_SCOPES
+    fresh.phase = .Synchronizing
+    assert !open_intent_authority_valid(second, fresh)
+    assert open_intent_reopen_thread_authorized(mut second, thread.id, fresh).is_none()
+    fresh.phase = .Live
+    assert open_intent_authority_valid(second, fresh)
+    assert open_intent_reopen_thread_authorized(mut second, thread.id, fresh).is_some()
+    fresh.nonce = "client-b"
+    assert !open_intent_authority_valid(second, fresh)
+    assert open_intent_reopen_thread_authorized(mut second, "thread-1", fresh).is_none()
+}
+
+test "open intent reopen: finish connecting ignores a stale token and keeps a newer marker" {
+    let state = open_intent_state_new()
+    let thread = oir_thread("thread-1", "gui", "inactive", true, false)
+    state.threads = [thread.clone()]
+    assert open_intent_reopen_thread(mut state, thread.id).is_some()
+    let first = open_intent_connecting_token(state, thread.id) ?? ""
+    assert open_intent_finish_connecting(mut state, thread.id, "wrong-token") == false
+    assert open_intent_connecting_token(state, thread.id) is .Some(current) && current == first
+    assert open_intent_finish_connecting(mut state, thread.id, first)
+    assert open_intent_connecting_token(state, thread.id).is_none()
+}
+
+test "open intent reopen: authorized pane reopen checks authority and unbind restores local mode" {
+    let c = provide { std.sys.Host } { oir_connection()? }
+    let thread = oir_thread("thread-1", "gui", "inactive", true, false)
+    let state = open_intent_state_new()
+    state.view = OpenIntentView {
+        kind: "thread",
+        panes: [thread.id.clone()],
+        focused_pane_id: thread.id.clone(),
+    }
+    state.threads = [thread.clone()]
+    assert open_intent_bind_connection(mut state, c)
+    assert open_intent_reopen_pane_threads_authorized(mut state, c) == 1
+    assert open_intent_pending_launch(state, thread.id) is .Some(prompt) && prompt.is_empty()
+    open_intent_unbind_connection(mut state)
+    assert !state.owner_bound && open_intent_authority_valid(state, c)
+    let second = open_intent_state_new()
+    second.view = OpenIntentView {
+        kind: "thread",
+        panes: [thread.id.clone()],
+        focused_pane_id: thread.id.clone(),
+    }
+    second.threads = [thread.clone()]
+    assert open_intent_bind_connection(mut second, c)
+    c.epoch += 1
+    assert open_intent_reopen_pane_threads_authorized(mut second, c) == 0
+    assert open_intent_pending_launch(second, thread.id).is_none()
+    assert second.continuations.is_empty()
+}
+
+
+test "open intent reopen: removing a thread clears markers and its resident pane" {
+    let state = open_intent_state_new()
+    let thread = oir_thread("thread-gui", "gui", "inactive", true, false)
+    state.threads = [thread.clone()]
+    state.view = OpenIntentView {
+        kind: "thread",
+        panes: ["thread-gui"],
+        focused_pane_id: "thread-gui",
+    }
+    assert open_intent_reopen_thread(mut state, thread.id).is_some()
+    assert state.pending_launch_threads.len() == 1 && state.connecting.len() == 1
+    assert open_intent_remove_thread(mut state, thread.id)
+    assert state.threads.is_empty()
+    assert state.pending_launch_threads.is_empty() && state.connecting.is_empty()
+    assert state.view.kind == "home" && state.view.panes.is_empty()
+}

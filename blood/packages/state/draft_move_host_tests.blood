@@ -1,0 +1,343 @@
+namespace state
+
+priv fn dmh_project(id: str, name: str, remote: str, last_draft: str) -> Project {
+    let location = "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+    let remote_fields = if remote.is_empty() { "" } else {
+        ",\"remoteServerId\":${std.json.encode(remote)},\"remoteId\":${std.json.encode("remote-$id")}"
+    }
+    let draft_field = if last_draft.is_empty() { "" } else { ",\"lastDraftConfig\":$last_draft" }
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location$remote_fields$draft_field,\"createdAt\":\"2026-11-01T00:00:00.000Z\"}"
+    Project {
+        id: id.clone(), name: name.clone(), path: "/repo", location: location.clone(),
+        last_draft: last_draft.clone(), raw: move raw
+    }
+}
+
+priv fn dmh_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(source) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-a"
+    c.grant.access = "token-a"
+    c.scopes = protocol.ALL_SCOPES
+    c.endpoint = "https://example.test"
+    c.nonce = "device"
+    c.descriptor = .Some(protocol.Environment {
+        id: "host-a", label: "Host A", mode: "paired", version: "17", platform: "linux",
+        scopes: [], terminal_input: false, terminal_sync: 0u64, tool_presentation: "",
+        catalog_mutations: true
+    })
+    c.workspace.projects = [
+        dmh_project("source", "Source", "", ""), dmh_project("target", "Target", "", "")
+    ]
+    c.workspace.index_threads()
+    c.project_seq = 5
+    move c
+}
+
+priv fn dmh_config() -> str {
+    r#"{"agentKind":"fixture","model":"member","effort":"high","worktreeMode":false}"#
+}
+
+priv fn dmh_updated(c: Connection, slot: u64, config_json: str) -> str {
+    let raw = c.workspace.projects[slot].raw.clone()
+    protocol.model_choice_json_set(raw, "lastDraftConfig", config_json)
+}
+
+test "draft move host sends scoped set-draft-config and applies only the fenced project row" {
+    let c = provide { std.sys.Host } { dmh_connection()? }
+    let store = DraftDeliveryDraftStore {}
+    let config = dmh_config()
+    assert store.save_project_selection(c, "target", config).changed
+    let h = DraftMoveHost {}
+    assert h.enqueue("target", config)
+    assert h.sync(mut c, store)
+    assert h.pending.is_some()
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "project-command" && req.path == "/api/projects/command"
+    assert req.command.starts_with("draft-move-")
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("kind")?.as_str()? == "set-draft-config"
+    assert body.field("projectId")?.as_str()? == "target"
+    assert protocol.draft_move_project_config_equal(protocol.field_json(body, "lastDraftConfig")?, config)
+    let .Some(pending_row) = h.pending else { assert false; return }
+    assert pending_row.token == req.serial && pending_row.seq == 5
+    assert h.applied == 0 && c.workspace.projects[1].last_draft.is_empty()
+    let updated = dmh_updated(c, 1, config)
+    assert c.accept(req, 200, "{\"ok\":true,\"project\":$updated}", "")
+    assert h.sync(mut c, store)
+    assert !h.failed_host && h.error.is_empty() && h.applied == 1
+    assert h.pending.is_none() && h.last_applied_project == "target"
+    assert h.last_config_json == config
+    assert protocol.draft_move_project_config_equal(c.workspace.projects[1].last_draft, config)
+    assert c.receipts_idle()
+    assert store.current("project", "target").is_some()
+    assert h.enqueue("target", config)
+    assert h.sync(mut c, store)
+    assert c.take().is_none() && h.queue.is_empty() && h.pending.is_none() && h.applied == 1
+}
+
+test "draft move host fails closed without project permission or catalog mutation support" {
+    let c = provide { std.sys.Host } { dmh_connection()? }
+    let store = DraftDeliveryDraftStore {}
+    let config = dmh_config()
+    assert store.save_project_selection(c, "target", config).changed
+    let h = DraftMoveHost {}
+    assert h.enqueue("target", config)
+    c.scopes = protocol.scope_bit("session:read")
+    h.sync(mut c, store)
+    assert c.take().is_none() && h.pending.is_none() && h.queue.len() == 1 && h.applied == 0
+    c.scopes = protocol.ALL_SCOPES
+    c.phase = .Synchronizing
+    assert !h.sync(mut c, store) && c.take().is_none() && h.queue.len() == 1
+    c.phase = .Live
+    let env_opt = std.mem.replace(mut c.descriptor, .None)
+    let .Some(env) = env_opt else { assert false; return }
+    env.catalog_mutations = false
+    c.descriptor = .Some(move env)
+    assert !h.sync(mut c, store) && c.take().is_none() && h.queue.len() == 1
+    let env_opt2 = std.mem.replace(mut c.descriptor, .None)
+    let .Some(env2) = env_opt2 else { assert false; return }
+    env2.catalog_mutations = true
+    c.descriptor = .Some(move env2)
+    assert h.sync(mut c, store)
+    let .Some(req) = c.take() else { assert false; return }
+    let updated = dmh_updated(c, 1, config)
+    assert c.accept(req, 200, "{\"ok\":true,\"project\":$updated}", "")
+    assert h.sync(mut c, store)
+    assert h.applied == 1 && !h.failed_host && h.queue.is_empty()
+    assert protocol.draft_move_project_config_equal(c.workspace.projects[1].last_draft, config)
+}
+
+test "draft move host keeps local draft on failed reply and retries the same write" {
+    let c = provide { std.sys.Host } { dmh_connection()? }
+    let store = DraftDeliveryDraftStore {}
+    let config = dmh_config()
+    assert store.save_project_selection(c, "target", config).changed
+    let h = DraftMoveHost {}
+    assert h.enqueue("target", config)
+    assert h.sync(mut c, store)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 403,
+        "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Denied\"}}", "")
+    assert h.sync(mut c, store)
+    assert h.failed_host && h.error == "Denied"
+    assert h.pending.is_none() && h.retry.is_some() && h.applied == 0
+    assert c.receipts_idle()
+    let target = store.current("project", "target")
+    let .Some(record) = target else { assert false; return }
+    assert record.selection_json == config && record.content.segments.is_empty()
+    assert c.workspace.projects[1].last_draft.is_empty()
+    assert h.retry(mut c, store)
+    let .Some(retry_req) = c.take() else { assert false; return }
+    assert retry_req.operation == "project-command" && retry_req.body == req.body
+    let updated = dmh_updated(c, 1, config)
+    assert c.accept(retry_req, 200, "{\"ok\":true,\"project\":$updated}", "")
+    assert h.sync(mut c, store)
+    assert !h.failed_host && h.error.is_empty() && h.applied == 1
+    assert h.retry.is_none() && h.pending.is_none()
+    assert protocol.draft_move_project_config_equal(c.workspace.projects[1].last_draft, config)
+    assert store.current("project", "target").is_some()
+}
+
+test "draft move host rejects malformed or mismatched replies without overwriting workspace" {
+    let c = provide { std.sys.Host } { dmh_connection()? }
+    let store = DraftDeliveryDraftStore {}
+    let config = dmh_config()
+    assert store.save_project_selection(c, "target", config).changed
+    let h = DraftMoveHost {}
+    assert h.enqueue("target", config)
+    assert h.sync(mut c, store)
+    let .Some(req) = c.take() else { assert false; return }
+    let rogue = dmh_project("other", "Other", "", config).raw.clone()
+    assert c.accept(req, 200, "{\"ok\":true,\"project\":$rogue}", "")
+    assert h.sync(mut c, store)
+    assert h.failed_host && h.error == "invalid_response" && h.applied == 0
+    assert h.retry.is_some() && h.pending.is_none()
+    assert c.workspace.projects[1].last_draft.is_empty()
+    assert c.workspace.projects[1].name == "Target"
+    assert store.current("project", "target").is_some()
+    assert h.retry(mut c, store)
+    let .Some(req2) = c.take() else { assert false; return }
+    assert c.accept(req2, 200, "{}", "")
+    assert h.sync(mut c, store)
+    assert h.failed_host && h.applied == 0 && h.retry.is_some()
+    assert c.workspace.projects[1].last_draft.is_empty()
+    let h2 = DraftMoveHost {}
+    assert h2.enqueue("gone", config)
+    assert h2.sync(mut c, store)
+    assert h2.failed_host && h2.error == "project_missing" && h2.queue.is_empty()
+    assert h2.pending.is_none() && c.take().is_none()
+}
+
+test "draft move host requests a bounded project refresh when acknowledgement omits the project row" {
+    let c = provide { std.sys.Host } { dmh_connection()? }
+    c.bounded = true
+    let store = DraftDeliveryDraftStore {}
+    let config = dmh_config()
+    assert store.save_project_selection(c, "target", config).changed
+    let h = DraftMoveHost {}
+    assert h.enqueue("target", config)
+    assert h.sync(mut c, store)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    assert h.sync(mut c, store)
+    assert h.failed_host && h.error == "missing-project" && h.applied == 0
+    assert h.retry.is_some() && h.pending.is_none()
+    let .Some(refresh) = c.take() else { assert false; return }
+    assert refresh.operation == "project-list"
+    assert c.workspace.projects[1].last_draft.is_empty()
+    assert store.current("project", "target").is_some()
+}
+
+test "draft move host rejects stale read and releases the late receipt" {
+    let c = provide { std.sys.Host } { dmh_connection()? }
+    let store = DraftDeliveryDraftStore {}
+    let config = dmh_config()
+    assert store.save_project_selection(c, "target", config).changed
+    let h = DraftMoveHost {}
+    assert h.enqueue("target", config)
+    assert h.sync(mut c, store)
+    let .Some(req) = c.take() else { assert false; return }
+    c.project_seq += 1
+    assert h.sync(mut c, store)
+    assert h.stale_rejected == 1 && h.error == "stale-read"
+    assert h.pending.is_none() && h.applied == 0 && h.released == 1
+    let updated = dmh_updated(c, 1, config)
+    assert c.accept(req, 200, "{\"ok\":true,\"project\":$updated}", "")
+    assert c.workspace.projects[1].last_draft.is_empty()
+    assert c.receipts_idle()
+    assert h.applied == 0 && store.current("project", "target").is_some()
+}
+
+test "draft move host preserves active launch and newer draft across stale receipt after changing back" {
+    let c = provide { std.sys.Host } { dmh_connection()? }
+    let store = DraftDeliveryDraftStore {}
+    let h = DraftMoveHost {}
+    let first = r#"{"agentKind":"fixture","model":"member","effort":"high","worktreeMode":false}"#
+    assert store.save_project_selection(c, "source", first).changed
+    store.save("project", "source", protocol.DraftDeliveryContent {
+        segments: [protocol.prompt_text("Inspect this")], attachments: []
+    })
+    let moved = store.move_project(c, "source", "target", .None, true, false)
+    assert moved.applied && moved.has_selection && moved.selection_changed
+    assert store.current("project", "source").is_none()
+    assert h.enqueue("target", moved.selection_json)
+    assert h.sync(mut c, store)
+    let .Some(target_req) = c.take() else { assert false; return }
+    let target_body = std.json.Cursor.new(target_req.body)
+    assert target_body.field("projectId")?.as_str()? == "target"
+    assert h.pending.is_some()
+    let back = store.move_project(c, "target", "source", .None, true, false)
+    assert back.applied && back.has_selection
+    assert store.current("project", "target").is_none()
+    assert h.enqueue("source", back.selection_json)
+    assert h.pending.is_some() && h.queue.len() == 1
+    store.save("project", "source", protocol.DraftDeliveryContent {
+        segments: [protocol.prompt_text("Newer draft")], attachments: []
+    })
+    let current = store.current("project", "source")
+    let .Some(newer) = current else { assert false; return }
+    assert newer.content.segments[0].content == "Newer draft"
+    c.sending = true
+    c.starting = true
+    c.sending_to = "thread-active"
+    c.pending_prompt = "Active launch"
+    let stale = dmh_project("target", "Mutated", "", moved.selection_json).raw.clone()
+    assert c.accept(target_req, 200, "{\"ok\":true,\"project\":$stale}", "")
+    assert h.sync(mut c, store)
+    assert h.stale_rejected == 1 && !h.failed_host
+    assert c.workspace.projects[1].name == "Target"
+    assert c.workspace.projects[1].last_draft.is_empty()
+    assert store.current("project", "target").is_none()
+    let kept = store.current("project", "source")
+    let .Some(kept_record) = kept else { assert false; return }
+    assert kept_record.draft_id == newer.draft_id && kept_record.revision == newer.revision
+    assert kept_record.content.segments[0].content == "Newer draft"
+    assert c.sending && c.starting && c.sending_to == "thread-active" &&
+        c.pending_prompt == "Active launch"
+    assert h.pending.is_some() && h.queue.is_empty()
+    let .Some(source_req) = c.take() else { assert false; return }
+    assert source_req.operation == "project-command"
+    let source_body = std.json.Cursor.new(source_req.body)
+    assert source_body.field("projectId")?.as_str()? == "source"
+    assert protocol.draft_move_project_config_equal(
+        protocol.field_json(source_body, "lastDraftConfig")?, back.selection_json)
+    let updated = dmh_updated(c, 0, back.selection_json)
+    assert c.accept(source_req, 200, "{\"ok\":true,\"project\":$updated}", "")
+    assert h.sync(mut c, store)
+    assert h.applied == 1 && h.last_applied_project == "source" && !h.failed_host
+    assert protocol.draft_move_project_config_equal(c.workspace.projects[0].last_draft, back.selection_json)
+    assert c.workspace.projects[1].name == "Target"
+    assert c.sending && c.starting && c.sending_to == "thread-active" &&
+        c.pending_prompt == "Active launch"
+    let final_record = store.current("project", "source")
+    let .Some(final_value) = final_record else { assert false; return }
+    assert final_value.content.segments[0].content == "Newer draft"
+    assert final_value.revision == newer.revision
+}
+
+test "draft move host fences owner changes and releases pending reads on cleanup" {
+    let c = provide { std.sys.Host } { dmh_connection()? }
+    let store = DraftDeliveryDraftStore {}
+    let config = dmh_config()
+    assert store.save_project_selection(c, "target", config).changed
+    let h = DraftMoveHost {}
+    assert h.enqueue("target", config)
+    assert h.sync(mut c, store)
+    let .Some(req) = c.take() else { assert false; return }
+    c.host_id = "host-b"
+    assert h.sync(mut c, store)
+    assert h.failed_host && h.error == "owner_changed"
+    assert h.pending.is_none() && h.queue.is_empty() && h.retry.is_none()
+    assert h.released == 1 && h.applied == 0
+    assert c.workspace.projects[1].last_draft.is_empty()
+    let stale = dmh_project("target", "Mutated", "", config).raw.clone()
+    assert c.accept(req, 200, "{\"ok\":true,\"project\":$stale}", "")
+    assert c.workspace.projects[1].last_draft.is_empty()
+    assert c.workspace.projects[1].name == "Target"
+    assert c.receipts_idle()
+    let c2 = provide { std.sys.Host } { dmh_connection()? }
+    let store2 = DraftDeliveryDraftStore {}
+    assert store2.save_project_selection(c2, "target", config).changed
+    let h2 = DraftMoveHost {}
+    assert h2.enqueue("target", config)
+    assert h2.sync(mut c2, store2)
+    let .Some(req2) = c2.take() else { assert false; return }
+    h2.reset(mut c2)
+    assert h2.pending.is_none() && h2.queue.is_empty() && h2.retry.is_none()
+    assert h2.released == 1 && !h2.failed_host && h2.error.is_empty()
+    let stale2 = dmh_project("target", "Mutated", "", config).raw.clone()
+    assert c2.accept(req2, 200, "{\"ok\":true,\"project\":$stale2}", "")
+    assert c2.workspace.projects[1].last_draft.is_empty()
+    assert c2.workspace.projects[1].name == "Target"
+    assert c2.receipts_idle()
+    let c3 = provide { std.sys.Host } { dmh_connection()? }
+    let store3 = DraftDeliveryDraftStore {}
+    assert store3.save_project_selection(c3, "target", config).changed
+    let h3 = DraftMoveHost {}
+    assert h3.enqueue("target", config)
+    assert h3.sync(mut c3, store3)
+    let .Some(req3) = c3.take() else { assert false; return }
+    let c4 = provide { std.sys.Host } { dmh_connection()? }
+    c4.epoch = 2
+    assert h3.sync(mut c4, store3)
+    assert h3.owner.epoch == 2 && h3.pending.is_some()
+    assert h3.released == 0 && h3.applied == 0
+    let .Some(req4) = c4.take() else { assert false; return }
+    assert req4.operation == "project-command"
+    let body4 = std.json.Cursor.new(req4.body)
+    assert body4.field("projectId")?.as_str()? == "target"
+    let updated4 = dmh_updated(c4, 1, config)
+    assert c4.accept(req4, 200, "{\"ok\":true,\"project\":$updated4}", "")
+    assert h3.sync(mut c4, store3)
+    assert h3.applied == 1 && !h3.failed_host
+    assert protocol.draft_move_project_config_equal(c4.workspace.projects[1].last_draft, config)
+    let stale3 = dmh_project("target", "Mutated", "", config).raw.clone()
+    assert c3.accept(req3, 200, "{\"ok\":true,\"project\":$stale3}", "")
+    assert c3.workspace.projects[1].last_draft.is_empty()
+    assert h3.applied == 1
+}

@@ -1,0 +1,70 @@
+namespace state
+
+priv fn rbt_truncated(thread: str, item: str) -> str {
+    "{\"type\":\"runtime.truncated\",\"threadId\":${std.json.encode(thread)},\"itemId\":${std.json.encode(item)},\"removedCompletedTurnAnchors\":[]}"
+}
+
+test "drops a replayed truncation the installed baseline already includes" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    for id in ["kept", "deleted"] {
+        assert rb.enqueue_runtime_batch(mut c, "thread-1",
+            rb_events([rb_item("thread-1", id)]), .Some(1u64), .Loopback) == .Queued
+        assert rb.flush_sync(mut c, "thread-1")
+    }
+    assert c.timeline.items.len() == 2
+    rb.note_history_incorporated("thread-1", 5u64)
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rbt_truncated("thread-1", "kept")]), .Some(5u64), .Loopback) == .Queued
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 2
+    assert c.timeline.items[0].id == "kept" && c.timeline.items[1].id == "deleted"
+    assert rb.thread_read_count("thread-1") == 0 && !rb.in_recovery("thread-1")
+    assert c.take().is_none()
+}
+
+test "trims a loaded checkpoint in place without a host read" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    for id in ["kept", "deleted"] {
+        assert rb.enqueue_runtime_batch(mut c, "thread-1",
+            rb_events([rb_item("thread-1", id)]), .Some(1u64), .Loopback) == .Queued
+        assert rb.flush_sync(mut c, "thread-1")
+    }
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rbt_truncated("thread-1", "kept")]), .Some(6u64), .Loopback) == .Queued
+    assert !rb.in_recovery("thread-1") && !rb.is_blocked("thread-1")
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "kept"
+    assert c.timeline.history_cursor == "null"
+    assert rb.thread_read_count("thread-1") == 0 && c.take().is_none()
+}
+
+test "re-baselines the thread from its host when the checkpoint is not loaded" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    for id in ["kept", "deleted"] {
+        assert rb.enqueue_runtime_batch(mut c, "thread-1",
+            rb_events([rb_item("thread-1", id)]), .Some(1u64), .Loopback) == .Queued
+        assert rb.flush_sync(mut c, "thread-1")
+    }
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rbt_truncated("thread-1", "paged-out")]), .Some(6u64), .Loopback) == .Queued
+    assert rb.in_recovery("thread-1") && rb.is_blocked("thread-1")
+    assert rb.thread_read_count("thread-1") == 1
+    let .Some(read) = rb_take_read(mut c) else { assert false; return }
+    assert read.operation == "thread-history"
+}
+
+test "drops a thread's held deltas from a restarted host without applying them" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    assert rb.recover_runtime_history(mut c, "thread-1")
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "old-instance")]), .Some(4990u64), .Loopback) == .Queued
+    let dropped = rb.discard_queued("thread-1")
+    assert dropped == 1 && rb.queued_events("thread-1") == 0
+    rb.note_authoritative_baselines(["thread-1"])
+    let _ = rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.is_empty()
+}

@@ -1,0 +1,264 @@
+namespace state
+
+// actions.test.ts (1-based ordinal): 43
+test "trial retire continues parallel cleanup when one candidate runtime cannot be stopped" {
+    let c = provide { std.sys.Host } { trial_retire_test_connection()? }
+    trial_retire_test_workspace(mut c, "/repo/one", "/repo/two")
+    let ex = trial_retire_test_experiments(c, trial_retire_test_record("/repo/one", "/repo/two"))
+    let t = TrialRetirement.new()
+    let op = t.discard(mut c, ex, "experiment-1", 1783900860000i64)
+    assert trial_retire_test_close(mut c, "thread-1", false)
+    assert trial_retire_test_close(mut c, "thread-2", true)
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_list(mut c, trial_retire_test_worktrees_both())
+    t.update(mut c, mut ex)
+    // Only the still-closed candidate is verified and removed.
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-2")
+    t.update(mut c, mut ex)
+    let prepare = trial_retire_test_take_prepare(mut t, mut c, true)
+    assert prepare.worktree_path == "/repo/two"
+    t.update(mut c, mut ex)
+    let remove = trial_retire_test_take_remove(mut t, mut c)
+    let payload = std.json.Cursor.new(remove.payload.clone())
+    let list = payload.field("candidates")?
+    let .Some(item) = list.next_elem()? else { assert false; return }
+    assert item.field("threadId")?.as_str()? == "thread-2"
+    assert list.next_elem()?.is_none()
+    let result = "{\"candidates\":[{\"threadId\":\"thread-2\",\"branch\":\"poracode/two\",\"path\":\"/repo/two\"}]}"
+    assert t.complete_intent(mut c, remove.id, true, result)
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_exchange(mut c, "experiment-command", 200, "{\"ok\":true,\"revision\":\"rev-2\"}")
+    t.update(mut c, mut ex)
+    let .Some(out) = t.outcome(op) else { assert false; return }
+    assert !out.success && !out.cleanup_complete && out.removal_confirmed
+    assert ex.record("experiment-1").is_none() && c.workspace.threads.is_empty()
+}
+
+// actions.test.ts (1-based ordinal): 44
+test "trial retire recovers candidate worktree paths from their branches after an interrupted launch" {
+    let c = provide { std.sys.Host } { trial_retire_test_connection()? }
+    trial_retire_test_workspace(mut c, "", "")
+    let record = trial_retire_test_record("", "")
+    let ex = trial_retire_test_experiments(c, record)
+    let t = TrialRetirement.new()
+    let op = t.discard(mut c, ex, "experiment-1", 1783900860000i64)
+    assert trial_retire_test_close(mut c, "thread-1", true)
+    assert trial_retire_test_close(mut c, "thread-2", true)
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_list(mut c, trial_retire_test_worktrees_both())
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-1")
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-2")
+    t.update(mut c, mut ex)
+    let p1 = trial_retire_test_take_prepare(mut t, mut c, true)
+    let p2 = trial_retire_test_take_prepare(mut t, mut c, true)
+    assert p1.worktree_path == "/repo/one" && p2.worktree_path == "/repo/two"
+    let p1_row = std.json.Cursor.new(p1.payload)
+    assert p1_row.field("worktreePath")?.as_str()? == "/repo/one"
+    let p2_row = std.json.Cursor.new(p2.payload)
+    assert p2_row.field("worktreePath")?.as_str()? == "/repo/two"
+    t.update(mut c, mut ex)
+    let remove = trial_retire_test_take_remove(mut t, mut c)
+    let payload = std.json.Cursor.new(remove.payload)
+    let list = payload.field("candidates")?
+    let .Some(first) = list.next_elem()? else { assert false; return }
+    assert first.field("threadId")?.as_str()? == "thread-1"
+    assert first.field("worktreePath")?.as_str()? == "/repo/one"
+    let .Some(second) = list.next_elem()? else { assert false; return }
+    assert second.field("threadId")?.as_str()? == "thread-2"
+    assert second.field("worktreePath")?.as_str()? == "/repo/two"
+    assert t.complete_intent(mut c, remove.id, true, trial_retire_test_removal_both(true, true))
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_exchange(mut c, "experiment-command", 200, "{\"ok\":true,\"revision\":\"rev-2\"}")
+    t.update(mut c, mut ex)
+    let .Some(out) = t.outcome(op) else { assert false; return }
+    assert out.success
+}
+
+// actions.test.ts (1-based ordinal): 45
+test "trial retire removes owner-marked branches left behind without worktrees" {
+    let c = provide { std.sys.Host } { trial_retire_test_connection()? }
+    trial_retire_test_workspace(mut c, "", "")
+    let ex = trial_retire_test_experiments(c, trial_retire_test_record("", ""))
+    let t = TrialRetirement.new()
+    let op = t.discard(mut c, ex, "experiment-1", 1783900860000i64)
+    assert trial_retire_test_close(mut c, "thread-1", true)
+    assert trial_retire_test_close(mut c, "thread-2", true)
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_list(mut c, "[]")
+    t.update(mut c, mut ex)
+    let remove = trial_retire_test_take_remove(mut t, mut c)
+    let payload = std.json.Cursor.new(remove.payload)
+    let list = payload.field("candidates")?
+    let count = 0u64
+    while list.next_elem()? is .Some(item) {
+        assert item.get_field("worktreePath")?.is_none()
+        assert item.field("branch")?.as_str()? == if count == 0 { "poracode/one" } else { "poracode/two" }
+        assert item.field("ownerToken")?.as_str()? == if count == 0 { "experiment-1:thread-1" } else { "experiment-1:thread-2" }
+        count += 1
+    }
+    assert count == 2
+    assert t.complete_intent(mut c, remove.id, true, trial_retire_test_removal_both(true, true))
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_exchange(mut c, "experiment-command", 200, "{\"ok\":true,\"revision\":\"rev-2\"}")
+    t.update(mut c, mut ex)
+    let .Some(out) = t.outcome(op) else { assert false; return }
+    assert out.success && out.cleanup_complete && out.removal_confirmed
+    assert ex.record("experiment-1").is_none() && c.workspace.threads.is_empty()
+}
+
+// actions.test.ts (1-based ordinal): 46
+test "trial retire cleans a pending worktree only when its owner marker matches" {
+    let c = provide { std.sys.Host } { trial_retire_test_connection()? }
+    trial_retire_test_workspace(mut c, "/repo/one", "/repo/two")
+    let record = trial_retire_test_pending(trial_retire_test_record("/repo/one", "/repo/two"))
+    let ex = trial_retire_test_experiments(c, record)
+    let t = TrialRetirement.new()
+    let op = t.discard(mut c, ex, "experiment-1", 1783900860000i64)
+    assert trial_retire_test_close(mut c, "thread-1", true)
+    assert trial_retire_test_close(mut c, "thread-2", true)
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_list(mut c, trial_retire_test_worktrees_both())
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-1")
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-2")
+    t.update(mut c, mut ex)
+    let p1 = trial_retire_test_take_prepare(mut t, mut c, true)
+    let p2 = trial_retire_test_take_prepare(mut t, mut c, true)
+    assert p1.worktree_path == "/repo/one" && p2.worktree_path == "/repo/two"
+    t.update(mut c, mut ex)
+    let remove = trial_retire_test_take_remove(mut t, mut c)
+    let payload = std.json.Cursor.new(remove.payload)
+    let list = payload.field("candidates")?
+    let count = 0u64
+    while list.next_elem()? is .Some(item) {
+        let expected = if count == 0 { "experiment-1:thread-1" } else { "experiment-1:thread-2" }
+        assert item.field("ownerToken")?.as_str()? == expected
+        count += 1
+    }
+    // Both pending candidates keep their owner markers in the host payload.
+    assert count == 2
+    assert t.complete_intent(mut c, remove.id, true, trial_retire_test_removal_both(true, true))
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_exchange(mut c, "experiment-command", 200, "{\"ok\":true,\"revision\":\"rev-2\"}")
+    t.update(mut c, mut ex)
+    let .Some(out) = t.outcome(op) else { assert false; return }
+    assert out.success && ex.record("experiment-1").is_none()
+}
+
+// actions.test.ts (1-based ordinal): 47
+test "trial retire recovers candidate worktrees by branch when their stored paths are stale" {
+    let c = provide { std.sys.Host } { trial_retire_test_connection()? }
+    trial_retire_test_workspace(mut c, "/repo/stale-one", "/repo/stale-two")
+    let ex = trial_retire_test_experiments(c, trial_retire_test_record("/repo/one", "/repo/two"))
+    let t = TrialRetirement.new()
+    let op = t.discard(mut c, ex, "experiment-1", 1783900860000i64)
+    assert trial_retire_test_close(mut c, "thread-1", true)
+    assert trial_retire_test_close(mut c, "thread-2", true)
+    t.update(mut c, mut ex)
+    let moved = "[{\"path\":\"/repo/moved-one\",\"branch\":\"poracode/one\",\"commit\":\"c1\",\"isMain\":false},{\"path\":\"/repo/moved-two\",\"branch\":\"poracode/two\",\"commit\":\"c2\",\"isMain\":false}]"
+    let _ = trial_retire_test_list(mut c, moved)
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-1")
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-2")
+    t.update(mut c, mut ex)
+    let p1 = trial_retire_test_take_prepare(mut t, mut c, true)
+    let p2 = trial_retire_test_take_prepare(mut t, mut c, true)
+    assert p1.worktree_path == "/repo/moved-one" && p2.worktree_path == "/repo/moved-two"
+    t.update(mut c, mut ex)
+    let remove = trial_retire_test_take_remove(mut t, mut c)
+    let payload = std.json.Cursor.new(remove.payload)
+    let list = payload.field("candidates")?
+    let .Some(first) = list.next_elem()? else { assert false; return }
+    assert first.field("worktreePath")?.as_str()? == "/repo/moved-one"
+    let .Some(second) = list.next_elem()? else { assert false; return }
+    assert second.field("worktreePath")?.as_str()? == "/repo/moved-two"
+    assert t.complete_intent(mut c, remove.id, true, trial_retire_test_removal_both(true, true))
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_exchange(mut c, "experiment-command", 200, "{\"ok\":true,\"revision\":\"rev-2\"}")
+    t.update(mut c, mut ex)
+    let .Some(out) = t.outcome(op) else { assert false; return }
+    assert out.success
+}
+
+// actions.test.ts (1-based ordinal): 48
+test "trial retire keeps the experiment removed when a recorded candidate worktree switched branches" {
+    let c = provide { std.sys.Host } { trial_retire_test_connection()? }
+    trial_retire_test_workspace(mut c, "/repo/one", "/repo/two")
+    let ex = trial_retire_test_experiments(c, trial_retire_test_record("/repo/one", "/repo/two"))
+    let t = TrialRetirement.new()
+    let op = t.discard(mut c, ex, "experiment-1", 1783900860000i64)
+    assert trial_retire_test_close(mut c, "thread-1", true)
+    assert trial_retire_test_close(mut c, "thread-2", true)
+    t.update(mut c, mut ex)
+    let switched = "[{\"path\":\"/repo/one\",\"branch\":\"feature/other\",\"commit\":\"c1\",\"isMain\":false},{\"path\":\"/repo/two\",\"branch\":\"poracode/two\",\"commit\":\"c2\",\"isMain\":false}]"
+    let _ = trial_retire_test_list(mut c, switched)
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-2")
+    t.update(mut c, mut ex)
+    let prepare = trial_retire_test_take_prepare(mut t, mut c, true)
+    assert prepare.worktree_path == "/repo/two"
+    t.update(mut c, mut ex)
+    let remove = trial_retire_test_take_remove(mut t, mut c)
+    let payload = std.json.Cursor.new(remove.payload)
+    let list = payload.field("candidates")?
+    let .Some(item) = list.next_elem()? else { assert false; return }
+    assert item.field("threadId")?.as_str()? == "thread-2"
+    assert list.next_elem()?.is_none()
+    assert t.complete_intent(mut c, remove.id, true,
+        "{\"candidates\":[{\"threadId\":\"thread-2\",\"branch\":\"poracode/two\",\"path\":\"/repo/two\"}]}")
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_exchange(mut c, "experiment-command", 200, "{\"ok\":true,\"revision\":\"rev-2\"}")
+    t.update(mut c, mut ex)
+    let .Some(out) = t.outcome(op) else { assert false; return }
+    assert !out.success && !out.cleanup_complete && out.removal_confirmed && out.dismissed
+    assert ex.record("experiment-1").is_none() && c.workspace.threads.is_empty()
+}
+
+// actions.test.ts (1-based ordinal): 49
+test "trial retire retries cleanup for a winner worktree after the winner was merged" {
+    let c = provide { std.sys.Host } { trial_retire_test_connection()? }
+    trial_retire_test_workspace(mut c, "/repo/one", "")
+    let record = trial_retire_test_decided(trial_retire_test_record("/repo/one", "/repo/two"))
+    record.candidates[1].worktree_path = ""
+    record.candidates[1].worktree_state = .Removed
+    let ex = trial_retire_test_experiments(c, record)
+    let t = TrialRetirement.new()
+    let op = t.retry_cleanup(mut c, ex, "experiment-1", 1783900860000i64)
+    assert trial_retire_test_close(mut c, "thread-1", true)
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_list(mut c, trial_retire_test_worktrees_both())
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-1")
+    t.update(mut c, mut ex)
+    let prepare = trial_retire_test_take_prepare(mut t, mut c, true)
+    assert prepare.worktree_path == "/repo/one"
+    t.update(mut c, mut ex)
+    let remove = trial_retire_test_take_remove(mut t, mut c)
+    let payload = std.json.Cursor.new(remove.payload)
+    let list = payload.field("candidates")?
+    let .Some(item) = list.next_elem()? else { assert false; return }
+    assert item.field("threadId")?.as_str()? == "thread-1"
+    assert item.field("worktreePath")?.as_str()? == "/repo/one"
+    assert item.field("ownerToken")?.as_str()? == "experiment-1:thread-1"
+    assert t.complete_intent(mut c, remove.id, true,
+        "{\"candidates\":[{\"threadId\":\"thread-1\",\"branch\":\"poracode/one\",\"path\":\"/repo/one\"}]}")
+    t.update(mut c, mut ex)
+    let (replace_body, _path, command) = trial_retire_test_exchange(mut c, "experiment-command", 200,
+        "{\"ok\":true,\"revision\":\"rev-2\"}")
+    assert !command.is_empty()
+    let command_row = std.json.Cursor.new(replace_body)
+    assert command_row.field("kind")?.as_str()? == "replace"
+    let rows = command_row.field("rows")?
+    let .Some(row) = rows.next_elem()? else { assert false; return }
+    assert row.field("threadId")?.as_str()? == "thread-1"
+    assert row.field("worktree")?.kind()? is .Null
+    assert row.field("retire")?.as_str()? == "done"
+    assert rows.next_elem()?.is_none()
+    t.update(mut c, mut ex)
+    let .Some(out) = t.outcome(op) else { assert false; return }
+    assert out.success && out.cleanup_complete && out.record_confirmed
+    let .Some(index) = ex.find_index("experiment-1") else { assert false; return }
+    assert ex.records[index].candidates.all { candidate => candidate.worktree_state == .Removed && candidate.worktree_path.is_empty() }
+    assert c.workspace.threads[0].worktree.is_empty()
+}

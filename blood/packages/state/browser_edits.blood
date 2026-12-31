@@ -1,0 +1,540 @@
+namespace state
+
+/// One bookmark in the browser panel's presentation state. The canonical host
+/// page data stays in `protocol.BrowserState`; bookmarks and the bar toggle are
+/// product presentation fields until the wire state carries them.
+pub struct BrowserBookmark {
+    pub url: str = ""
+    pub title: str = ""
+    pub created_at: f64 = 0.0
+}
+
+/// Raw host snapshot consumed from the canonical browser mirror. `page` is the
+/// exact `protocol.BrowserState` received from the host; no wire rules live
+/// here.
+pub struct BrowserHostState {
+    pub page: protocol.BrowserState = protocol.BrowserState {}
+    pub bookmarks: Vec<BrowserBookmark> = []
+    pub bookmark_bar_visible: bool = false
+}
+
+/// The three reversible presentation edits painted before the host answers.
+@derive(Copy, Eq)
+pub enum BrowserEditKind { Close, Bookmark, BookmarkBar }
+
+/// A reversible presentation edit. Only the fields named by `kind` are read:
+/// `tab_id` for a close, `url`/`bookmark` for a bookmark add or removal, and
+/// `visible` for the bookmark bar.
+pub struct BrowserPresentationEdit {
+    pub kind: BrowserEditKind = .Close
+    pub tab_id: str = ""
+    pub url: str = ""
+    pub bookmark: Option<BrowserBookmark> = .None
+    pub visible: bool = false
+}
+
+pub fn browser_edit_close(tab_id: str) -> BrowserPresentationEdit {
+    BrowserPresentationEdit { kind: .Close, tab_id: tab_id.clone() }
+}
+
+pub fn browser_edit_bookmark(url: str, bookmark: Option<BrowserBookmark>) -> BrowserPresentationEdit {
+    BrowserPresentationEdit { kind: .Bookmark, url: url.clone(), bookmark: bookmark.clone() }
+}
+
+pub fn browser_edit_bookmark_bar(visible: bool) -> BrowserPresentationEdit {
+    BrowserPresentationEdit { kind: .BookmarkBar, visible }
+}
+
+/// Opaque ticket for one presentation edit. The numeric id is anonymous and
+/// monotonic across owner replacement; it is never derived from a tab or URL.
+@derive(Copy, Eq)
+pub struct BrowserEditTicket {
+    pub id: u64 = 0
+    pub owner_revision: u64 = 0
+}
+
+/// Opaque ticket for one tab activation request.
+@derive(Copy, Eq)
+pub struct BrowserActivationTicket {
+    pub id: u64 = 0
+    pub owner_revision: u64 = 0
+}
+
+/// Typed effect the transport adapter sends to the host. The adapter reports
+/// the real outcome back through `settle_edit`.
+pub struct BrowserEditEffect {
+    pub ticket: BrowserEditTicket = BrowserEditTicket {}
+    pub edit: BrowserPresentationEdit = BrowserPresentationEdit {}
+    pub owner_revision: u64 = 0
+    pub authority: str = ""
+}
+
+/// Typed effect the transport adapter sends to activate a resident tab.
+/// Dispatch is serialized per owner; only the returned ticket may settle.
+pub struct BrowserActivationEffect {
+    pub ticket: BrowserActivationTicket = BrowserActivationTicket {}
+    pub tab_id: str = ""
+    pub owner_revision: u64 = 0
+    pub authority: str = ""
+}
+
+/// The optimistic selection intent. `previous` mirrors the store's original
+/// selection before the current activation chain began.
+pub struct BrowserActivationIntent {
+    pub tab_id: str = ""
+    pub previous: Option<str> = .None
+    pub dispatched: bool = false
+    priv token: u64 = 0
+}
+
+priv struct BrowserEditIntent {
+    id: u64 = 0
+    owner_revision: u64 = 0
+    edit: BrowserPresentationEdit = BrowserPresentationEdit {}
+    dispatched: bool = false
+    fallback: BrowserHostState = BrowserHostState {}
+    painted_selection: Option<str> = .None
+    selection_revision: u64 = 0
+}
+
+/// Product-side browser presentation state. Visible tabs, native custody
+/// (`resident_tabs`), raw host selection (`host_active_tab`), optimistic
+/// selection (`active_tab`), owner revision/authority, pending edits and
+/// queued activation effects all live in one reducer. The canonical browser
+/// mirror in `state.Connection` remains the only host receiver.
+pub struct BrowserEdits {
+    pub owner_revision: u64 = 0
+    pub authority: str = ""
+    pub tabs: Vec<protocol.BrowserTab> = []
+    pub resident_tabs: Vec<protocol.BrowserTab> = []
+    pub active_tab: Option<str> = .None
+    pub host_active_tab: Option<str> = .None
+    pub initialized: bool = false
+    pub selection_revision: u64 = 0
+    pub activation_intent: Option<BrowserActivationIntent> = .None
+    pub bookmarks: Vec<BrowserBookmark> = []
+    pub bookmark_bar_visible: bool = false
+    priv host_state: BrowserHostState = BrowserHostState {}
+    priv host_observed: bool = false
+    priv edits: Vec<BrowserEditIntent> = []
+    priv activation_queue: Vec<BrowserActivationTicket> = []
+    priv activation_in_flight: Option<BrowserActivationTicket> = .None
+    priv next_ticket: u64 = 0
+}
+
+pub fn BrowserEdits.new() -> BrowserEdits { BrowserEdits {} }
+
+/// Whether a caller still addresses the current owner revision and stable
+/// host authority. Empty authority fails closed.
+pub fn browser_edits_owner_current(e: BrowserEdits, owner_revision: u64, authority: str) -> bool {
+    !authority.is_empty() && e.owner_revision == owner_revision && e.authority == authority
+}
+
+/// Queue key prefix for owner-scoped transport work. Replacement owners never
+/// wait behind an earlier owner's held jobs.
+pub fn browser_edits_action_key(key: str, owner_revision: u64) -> str {
+    "${key}:owner:${owner_revision}"
+}
+
+/// Retire every intent, queued activation and host observation from the old
+/// owner. `selection_revision` and the ticket sequence stay monotonic so stale
+/// acknowledgments and tickets can never alias a replacement owner.
+pub fn BrowserEdits.reset_owner(mut e: BrowserEdits, authority: str) {
+    e.owner_revision += 1
+    e.authority = authority.clone()
+    e.tabs.clear()
+    e.resident_tabs.clear()
+    e.active_tab = .None
+    e.host_active_tab = .None
+    e.initialized = false
+    e.activation_intent = .None
+    e.bookmarks.clear()
+    e.bookmark_bar_visible = false
+    e.host_state = BrowserHostState {}
+    e.host_observed = false
+    e.edits.clear()
+    e.activation_queue.clear()
+    e.activation_in_flight = .None
+}
+
+priv fn browser_edits_option_is(value: Option<str>, expected: str) -> bool {
+    if value is .Some(current) { current == expected } else { false }
+}
+
+priv fn browser_edits_option_same(left: Option<str>, right: Option<str>) -> bool {
+    if left is .Some(a) {
+        if right is .Some(b) { return a == b }
+        return false
+    }
+    right.is_none()
+}
+
+priv fn browser_edits_painted_snapshot(e: BrowserEdits) -> BrowserHostState {
+    BrowserHostState {
+        page: protocol.BrowserState { tabs: e.tabs.clone(), active: e.active_tab.clone() }
+        bookmarks: e.bookmarks.clone()
+        bookmark_bar_visible: e.bookmark_bar_visible
+    }
+}
+
+priv fn browser_edits_same_key(left: BrowserPresentationEdit, right: BrowserPresentationEdit) -> bool {
+    if left.kind != right.kind { return false }
+    if left.kind == .Close { return left.tab_id == right.tab_id }
+    if left.kind == .Bookmark { return left.url == right.url }
+    true
+}
+
+priv fn browser_edits_edit_valid(e: BrowserEdits, edit: BrowserPresentationEdit) -> bool {
+    if edit.kind == .Close {
+        if edit.tab_id.is_empty() { return false }
+        return e.resident_tabs.any { tab => tab.id == edit.tab_id }
+    }
+    if edit.kind == .Bookmark {
+        if edit.url.is_empty() { return false }
+        if edit.bookmark is .Some(bookmark) {
+            return !bookmark.url.is_empty() && bookmark.url == edit.url
+        }
+        return true
+    }
+    true
+}
+
+/// A dispatched intent matches once the raw host snapshot publishes its target
+/// result. Undispatched intents are never released by a matching event.
+priv fn browser_edits_matches(snapshot: BrowserHostState, edit: BrowserPresentationEdit) -> bool {
+    if edit.kind == .Close {
+        return !snapshot.page.tabs.any { tab => tab.id == edit.tab_id }
+    }
+    if edit.kind == .BookmarkBar {
+        return snapshot.bookmark_bar_visible == edit.visible
+    }
+    let present = snapshot.bookmarks.any { entry => entry.url == edit.url }
+    if edit.bookmark is .Some(_) { present } else { !present }
+}
+
+/// Paint one edit over a snapshot. Tabs and active selection use the host tab
+/// ordering; bookmarks merge by URL so unrelated host additions stay live.
+priv fn browser_edits_apply(mut base: BrowserHostState, edit: BrowserPresentationEdit) {
+    if edit.kind == .Close {
+        let tab_id = edit.tab_id.clone()
+        let index = base.page.tabs.find_index { tab => tab.id == tab_id } ?? 0
+        let active_removed = browser_edits_option_is(base.page.active, tab_id)
+        let next_tabs: Vec<protocol.BrowserTab> = []
+        for i in 0..base.page.tabs.len() {
+            let tab = base.page.tabs[i].clone()
+            if tab.id != tab_id { next_tabs.push(tab) }
+        }
+        base.page.tabs = move next_tabs
+        if active_removed {
+            if base.page.tabs.is_empty() {
+                base.page.active = .None
+            } else {
+                let last = base.page.tabs.len() - 1
+                let chosen = if index > last { last } else { index }
+                base.page.active = .Some(base.page.tabs[chosen].id.clone())
+            }
+        }
+        return
+    }
+    if edit.kind == .BookmarkBar {
+        base.bookmark_bar_visible = edit.visible
+        return
+    }
+    let url = edit.url.clone()
+    let existing = base.bookmarks.find_index { entry => entry.url == url }
+    let remaining: Vec<BrowserBookmark> = []
+    for i in 0..base.bookmarks.len() {
+        let entry = base.bookmarks[i].clone()
+        if entry.url != url { remaining.push(entry) }
+    }
+    let insert_at = existing ?? remaining.len()
+    let updated: Vec<BrowserBookmark> = []
+    let inserted = false
+    let position = 0u64
+    for entry in remaining {
+        if !inserted && position == insert_at {
+            if edit.bookmark is .Some(value) { updated.push(value.clone()) }
+            inserted = true
+        }
+        updated.push(entry.clone())
+        position += 1
+    }
+    if !inserted {
+        if edit.bookmark is .Some(value) { updated.push(value.clone()) }
+    }
+    base.bookmarks = move updated
+}
+
+/// Observe a raw host snapshot from the canonical mirror. The latest raw data
+/// is retained as the base for later refusals, resident custody follows host
+/// membership, dispatched intents that the host now publishes are retired,
+/// and remaining intents are projected over the snapshot.
+priv fn browser_edits_observe_valid(mut e: BrowserEdits, snapshot: BrowserHostState) {
+    e.host_state = snapshot.clone()
+    e.host_observed = true
+    e.host_active_tab = snapshot.page.active.clone()
+    e.resident_tabs = snapshot.page.tabs.clone()
+    let kept: Vec<BrowserEditIntent> = []
+    for i in 0..e.edits.len() {
+        let intent = e.edits[i].clone()
+        if intent.dispatched && browser_edits_matches(snapshot, intent.edit) { continue }
+        kept.push(intent)
+    }
+    e.edits = move kept
+    let projected = snapshot.clone()
+    for i in 0..e.edits.len() {
+        let edit = e.edits[i].edit.clone()
+        browser_edits_apply(mut projected, edit)
+    }
+    let activation = e.activation_intent.clone()
+    let keep_activation = false
+    let kept_tab: Option<str> = .None
+    if activation is .Some(intent) {
+        let present = projected.page.tabs.any { tab => tab.id == intent.tab_id }
+        let confirmed = intent.dispatched && browser_edits_option_is(e.host_active_tab, intent.tab_id)
+        if present && !confirmed {
+            keep_activation = true
+            kept_tab = .Some(intent.tab_id.clone())
+        }
+    }
+    if keep_activation {
+        e.active_tab = move kept_tab
+    } else {
+        e.activation_intent = .None
+        e.active_tab = projected.page.active.clone()
+    }
+    e.tabs = projected.page.tabs.clone()
+    e.bookmarks = projected.bookmarks.clone()
+    e.bookmark_bar_visible = projected.bookmark_bar_visible
+    e.initialized = true
+}
+
+/// Apply one complete raw host snapshot. Stale owner revisions or authorities
+/// are ignored without touching state.
+pub fn BrowserEdits.observe_host(mut e: BrowserEdits, owner_revision: u64, authority: str,
+    snapshot: BrowserHostState) -> bool {
+    if !browser_edits_owner_current(e, owner_revision, authority) { return false }
+    browser_edits_observe_valid(mut e, snapshot)
+    true
+}
+
+/// Update one tab row and republish it through the same host-observation path.
+/// Pending intents still hide their painted targets while resident custody and
+/// the host base keep the newest row.
+pub fn BrowserEdits.upsert_tab(mut e: BrowserEdits, owner_revision: u64, authority: str,
+    tab: protocol.BrowserTab) -> bool {
+    if !browser_edits_owner_current(e, owner_revision, authority) || tab.id.is_empty() { return false }
+    let base = if e.host_observed {
+        e.host_state.clone()
+    } else {
+        BrowserHostState {
+            page: protocol.BrowserState { tabs: e.resident_tabs.clone(), active: e.active_tab.clone() }
+            bookmarks: e.bookmarks.clone()
+            bookmark_bar_visible: e.bookmark_bar_visible
+        }
+    }
+    base.page.tabs = e.resident_tabs.clone()
+    let index = base.page.tabs.find_index { item => item.id == tab.id }
+    if index is .Some(found) {
+        base.page.tabs[found] = tab.clone()
+    } else {
+        base.page.tabs.push(tab.clone())
+    }
+    browser_edits_observe_valid(mut e, base)
+    true
+}
+
+/// Begin a reversible presentation edit and paint it immediately. Replaces an
+/// earlier intent for the same tab, bookmark URL or bookmark bar and invalidates
+/// that earlier ticket. Malformed targets and stale owners return `None`.
+pub fn BrowserEdits.begin_edit(mut e: BrowserEdits, owner_revision: u64, authority: str,
+    edit: BrowserPresentationEdit) -> Option<BrowserEditTicket> {
+    if !browser_edits_owner_current(e, owner_revision, authority) { return .None }
+    if !browser_edits_edit_valid(e, edit) { return .None }
+    e.next_ticket += 1
+    let id = e.next_ticket
+    let ticket = BrowserEditTicket { id, owner_revision: e.owner_revision }
+    let fallback = browser_edits_painted_snapshot(e)
+    let index = e.edits.find_index { intent => browser_edits_same_key(intent.edit, edit) }
+    if index is .Some(current) {
+        e.edits[current] = BrowserEditIntent {
+            id, owner_revision: e.owner_revision, edit: edit.clone(), fallback: fallback.clone()
+        }
+    } else {
+        e.edits.push(BrowserEditIntent {
+            id, owner_revision: e.owner_revision, edit: edit.clone(), fallback: fallback.clone()
+        })
+    }
+    let projected = browser_edits_painted_snapshot(e)
+    for i in 0..e.edits.len() {
+        let intent_edit = e.edits[i].edit.clone()
+        browser_edits_apply(mut projected, intent_edit)
+    }
+    e.tabs = projected.page.tabs.clone()
+    e.active_tab = projected.page.active.clone()
+    e.bookmarks = projected.bookmarks.clone()
+    e.bookmark_bar_visible = projected.bookmark_bar_visible
+    let painted_selection = e.active_tab.clone()
+    for i in 0..e.edits.len() {
+        if e.edits[i].id == id {
+            e.edits[i].painted_selection = painted_selection.clone()
+            e.edits[i].selection_revision = e.selection_revision
+        }
+    }
+    .Some(ticket)
+}
+
+/// Take the typed effect for a current intent exactly once. Returns `None` when
+/// the ticket was superseded, already dispatched, or belongs to a stale owner.
+pub fn BrowserEdits.take_edit_effect(mut e: BrowserEdits, ticket: BrowserEditTicket) -> Option<BrowserEditEffect> {
+    if ticket.id == 0 || ticket.owner_revision != e.owner_revision || e.authority.is_empty() { return .None }
+    let .Some(index) = e.edits.find_index { intent => intent.id == ticket.id } else { return .None }
+    if e.edits[index].owner_revision != ticket.owner_revision || e.edits[index].dispatched { return .None }
+    e.edits[index].dispatched = true
+    let edit = e.edits[index].edit.clone()
+    .Some(BrowserEditEffect {
+        ticket, edit, owner_revision: e.owner_revision, authority: e.authority.clone()
+    })
+}
+
+/// Settle a dispatched edit. Acceptance leaves the intent until the host
+/// snapshot publishes its result; refusal removes it and repaints from the
+/// latest raw host base while preserving a newer selection or activation.
+/// Undispatched or stale tickets are ignored.
+pub fn BrowserEdits.settle_edit(mut e: BrowserEdits, ticket: BrowserEditTicket, accepted: bool) -> bool {
+    if ticket.id == 0 || ticket.owner_revision != e.owner_revision || e.authority.is_empty() { return false }
+    let .Some(index) = e.edits.find_index { intent => intent.id == ticket.id } else { return false }
+    if e.edits[index].owner_revision != ticket.owner_revision || !e.edits[index].dispatched { return false }
+    if accepted { return true }
+    let intent = e.edits[index].clone()
+    let _ = e.edits.try_remove(index)
+    let projected = if e.host_observed {
+        e.host_state.clone()
+    } else {
+        intent.fallback.clone()
+    }
+    for i in 0..e.edits.len() {
+        let edit = e.edits[i].edit.clone()
+        browser_edits_apply(mut projected, edit)
+    }
+    let next_active = projected.page.active.clone()
+    let kept_activation = false
+    let activation = e.activation_intent.clone()
+    if activation is .Some(current_activation) {
+        let activation_id = current_activation.tab_id.clone()
+        let activation_present = projected.page.tabs.any { tab => tab.id == activation_id }
+        if activation_present {
+            next_active = .Some(activation_id.clone())
+            kept_activation = true
+        }
+    }
+    if !kept_activation {
+        let same = browser_edits_option_same(e.active_tab, intent.painted_selection) &&
+            e.selection_revision == intent.selection_revision
+        if !same && e.active_tab is .Some(current) {
+            let current_id = current.clone()
+            let current_present = projected.page.tabs.any { tab => tab.id == current_id }
+            if current_present {
+                next_active = .Some(current_id)
+            }
+        }
+    }
+    e.tabs = projected.page.tabs.clone()
+    e.active_tab = move next_active
+    e.bookmarks = projected.bookmarks.clone()
+    e.bookmark_bar_visible = projected.bookmark_bar_visible
+    true
+}
+
+/// Begin a serialized tab activation. Switches the painted selection
+/// immediately, advances `selection_revision`, and queues one anonymous ticket
+/// for the current owner. Non-resident or malformed targets return `None`.
+pub fn BrowserEdits.activate(mut e: BrowserEdits, owner_revision: u64, authority: str,
+    tab_id: str) -> Option<BrowserActivationTicket> {
+    if !browser_edits_owner_current(e, owner_revision, authority) { return .None }
+    if tab_id.is_empty() { return .None }
+    let resident = e.resident_tabs.any { tab => tab.id == tab_id }
+    if !resident { return .None }
+    e.next_ticket += 1
+    let id = e.next_ticket
+    let activation = e.activation_intent.clone()
+    let previous = if activation is .Some(intent) && intent.previous.is_some() {
+        intent.previous.clone()
+    } else {
+        e.active_tab.clone()
+    }
+    let ticket = BrowserActivationTicket { id, owner_revision: e.owner_revision }
+    e.selection_revision += 1
+    e.active_tab = .Some(tab_id.clone())
+    e.activation_intent = .Some(BrowserActivationIntent {
+        tab_id: tab_id.clone(), previous: move previous, dispatched: false, token: id
+    })
+    e.activation_queue.push(ticket)
+    .Some(ticket)
+}
+
+/// Take the next activation effect in owner click order. Superseded queued
+/// tickets are skipped silently; a dispatched effect stays in flight until its
+/// real acknowledgment settles it.
+pub fn BrowserEdits.take_activation_effect(mut e: BrowserEdits) -> Option<BrowserActivationEffect> {
+    if e.authority.is_empty() || e.activation_in_flight.is_some() { return .None }
+    loop {
+        let .Some(ticket) = e.activation_queue.try_remove(0) else { return .None }
+        if ticket.owner_revision != e.owner_revision { continue }
+        let current = e.activation_intent.clone()
+        let .Some(intent) = current else { continue }
+        if intent.dispatched || intent.token != ticket.id { continue }
+        e.activation_intent = .Some(BrowserActivationIntent {
+            tab_id: intent.tab_id.clone(), previous: intent.previous.clone(),
+            dispatched: true, token: intent.token
+        })
+        e.activation_in_flight = .Some(ticket)
+        return .Some(BrowserActivationEffect {
+            ticket, tab_id: intent.tab_id.clone(), owner_revision: e.owner_revision,
+            authority: e.authority.clone()
+        })
+    }
+}
+
+/// Settle a dispatched activation effect. Acceptance waits for the matching raw
+/// host selection (unless it already arrived); refusal restores the painted
+/// selection from the latest raw host base and remaining pending edits.
+pub fn BrowserEdits.settle_activation(mut e: BrowserEdits, ticket: BrowserActivationTicket, accepted: bool) -> bool {
+    if ticket.id == 0 || ticket.owner_revision != e.owner_revision || e.authority.is_empty() { return false }
+    let pending = e.activation_in_flight
+    let matched = if pending is .Some(in_flight) {
+        in_flight.id == ticket.id && in_flight.owner_revision == ticket.owner_revision
+    } else {
+        false
+    }
+    if !matched { return false }
+    e.activation_in_flight = .None
+    let current = e.activation_intent.clone()
+    if current is .Some(intent) && intent.token == ticket.id {
+        if !accepted {
+            let projected = if e.host_observed {
+                e.host_state.clone()
+            } else {
+                let active_tab: Option<str> = if e.host_active_tab is .Some(host) {
+                    .Some(host.clone())
+                } else {
+                    intent.previous.clone()
+                }
+                BrowserHostState {
+                    page: protocol.BrowserState { tabs: e.resident_tabs.clone(), active: move active_tab }
+                    bookmarks: e.bookmarks.clone()
+                    bookmark_bar_visible: e.bookmark_bar_visible
+                }
+            }
+            for i in 0..e.edits.len() {
+                let edit = e.edits[i].edit.clone()
+                browser_edits_apply(mut projected, edit)
+            }
+            e.activation_intent = .None
+            e.active_tab = projected.page.active.clone()
+        } else if browser_edits_option_is(e.host_active_tab, intent.tab_id) {
+            e.activation_intent = .None
+        }
+    }
+    true
+}

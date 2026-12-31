@@ -1,0 +1,181 @@
+namespace protocol
+
+// Portable rules for thread detail docks, their persisted order and the
+// token/window projections they present. No host, UI or provider specifics.
+
+pub fn thread_dock_known(kind: str) -> bool {
+    match kind {
+        "vision" | "goal" | "plan" | "agents" | "crossagents" | "workflows" |
+        "backgroundTasks" | "changes" | "info" | "context" | "usage" |
+        "images" | "files" | "artifacts" => true
+        _ => false
+    }
+}
+
+pub fn thread_docks_default_order() -> Vec<str> {
+    let out: Vec<str> = []
+    for kind in [
+        "vision", "goal", "plan", "agents", "crossagents", "workflows",
+        "backgroundTasks", "changes", "info", "context", "usage",
+        "images", "files", "artifacts"
+    ] {
+        out.push(kind.clone())
+    }
+    move out
+}
+
+priv fn td_index(xs: Vec<str>, value: str) -> Option<u64> {
+    for i in 0..xs.len() {
+        if xs[i] == value { return .Some(i) }
+    }
+    .None
+}
+
+priv fn td_insert_at(mut xs: Vec<str>, at: u64, kind: str) {
+    let out: Vec<str> = []
+    let i = 0u64
+    while i <= xs.len() {
+        if i == at { out.push(kind.clone()) }
+        if i < xs.len() { out.push(xs[i].clone()) }
+        i += 1u64
+    }
+    xs = move out
+}
+
+/// Deduplicate and complete a saved order with the compatibility insertions
+/// used by existing preference files. Unknown or retired ids are dropped.
+pub fn thread_docks_normalize_order(order: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for kind in order {
+        if !thread_dock_known(kind) { continue }
+        if td_index(out, kind).is_none() { out.push(kind.clone()) }
+    }
+    // Older files stored the combined agent dock before the split.
+    if td_index(out, "crossagents").is_none() {
+        if td_index(out, "agents") is .Some(at) { td_insert_at(mut out, at + 1u64, "crossagents") }
+    }
+    if td_index(out, "workflows").is_none() {
+        if td_index(out, "agents") is .Some(at) {
+            if td_index(out, "crossagents") is .Some(cross_at) && cross_at == at + 1u64 {
+                td_insert_at(mut out, at + 2u64, "workflows")
+            } else { td_insert_at(mut out, at + 1u64, "workflows") }
+        } else if td_index(out, "crossagents") is .Some(at) {
+            td_insert_at(mut out, at + 1u64, "workflows")
+        }
+    }
+    if td_index(out, "artifacts").is_none() {
+        if td_index(out, "images") is .Some(at) { td_insert_at(mut out, at + 1u64, "artifacts") }
+    }
+    if td_index(out, "files").is_none() {
+        if td_index(out, "artifacts") is .Some(at) { td_insert_at(mut out, at, "files") }
+    }
+    if td_index(out, "info").is_none() {
+        if td_index(out, "context") is .Some(at) { td_insert_at(mut out, at, "info") }
+    }
+    if td_index(out, "changes").is_none() {
+        if td_index(out, "info") is .Some(at) { td_insert_at(mut out, at, "changes") }
+    }
+    for kind in thread_docks_default_order() {
+        if td_index(out, kind).is_none() { out.push(kind.clone()) }
+    }
+    move out
+}
+
+/// Reorder visible docks while every hidden slot in the persisted order keeps
+/// its position. Indices address the visible list; out-of-range is a no-op.
+pub fn thread_docks_reorder_visible(order: Vec<str>, visible: Vec<str>, from: u64, to: u64) -> Vec<str> {
+    if from == to || from >= visible.len() || to >= visible.len() { return order.clone() }
+    let reordered: Vec<str> = []
+    for i in 0..visible.len() {
+        if i != from { reordered.push(visible[i].clone()) }
+    }
+    let moved = visible[from].clone()
+    let result: Vec<str> = []
+    let i = 0u64
+    while i <= reordered.len() {
+        if i == to { result.push(moved.clone()) }
+        if i < reordered.len() { result.push(reordered[i].clone()) }
+        i += 1u64
+    }
+    let out: Vec<str> = []
+    let visible_index = 0u64
+    for kind in order {
+        if td_index(visible, kind) is .Some(_) {
+            if visible_index < result.len() {
+                out.push(result[visible_index].clone())
+                visible_index += 1u64
+            } else { out.push(kind.clone()) }
+        } else { out.push(kind.clone()) }
+    }
+    move out
+}
+
+pub fn thread_docks_parse_order(raw: str) -> Vec<str> {
+    if raw.trim_view().is_empty() { return [] }
+    let parsed: Option<Vec<str>> = try std.json.decode<Vec<str>>(raw)
+    let .Some(list) = parsed else { return [] }
+    thread_docks_normalize_order(list)
+}
+
+/// Window cadence for pace projection, derived from the window id.
+pub fn context_window_duration_ms(window_id: str) -> Option<u64> {
+    match window_id {
+        "session-5h" => .Some(18000000u64)
+        "daily" => .Some(86400000u64)
+        "weekly" => .Some(604800000u64)
+        _ => {
+            if window_id.starts_with("weekly-") { return .Some(604800000u64) }
+            let last = 0u64
+            for i in 0..window_id.len() {
+                if window_id.byte(i) == 58u8 { last = i }
+            }
+            let suffix = if last == 0u64 { window_id.clone() } else { window_id[last + 1u64..window_id.len()].clone() }
+            match suffix {
+                "session-5h" => .Some(18000000u64)
+                "daily" => .Some(86400000u64)
+                "weekly" => .Some(604800000u64)
+                _ => {
+                    let n = suffix.len()
+                    if n < 2u64 { return .None }
+                    let unit = suffix.byte(n - 1u64)
+                    let mult = if unit == 109u8 { 60000u64 }
+                        else if unit == 104u8 { 3600000u64 }
+                        else if unit == 100u8 { 86400000u64 }
+                        else if unit == 119u8 { 604800000u64 }
+                        else { return .None }
+                    let count = std.num.parse_u64(suffix[0..n - 1u64].clone()) ?? 0u64
+                    if count == 0u64 || count > 100000u64 { return .None }
+                    .Some(count * mult)
+                }
+            }
+        }
+    }
+}
+
+@derive(Copy)
+pub struct WindowProjection {
+    pub projected_percent: f64
+    pub lasts_to_reset: bool
+    pub runs_out_at: u64
+}
+
+/// Forward projection of a usage window at its current burn rate.
+pub fn context_window_projection(window_id: str, used_percent: f64, resets_at: u64, unit: str, now_ms: u64) -> Option<WindowProjection> {
+    if unit == "usd" || !used_percent.is_finite() || used_percent < 0.0 || used_percent > 100.0 { return .None }
+    let duration = context_window_duration_ms(window_id) ?? 0u64
+    if duration == 0u64 || resets_at <= duration { return .None }
+    let window_start = resets_at - duration
+    if now_ms < window_start { return .None }
+    let elapsed_ms = now_ms - window_start
+    let elapsed = elapsed_ms.to_f64() / duration.to_f64()
+    if !elapsed.is_finite() || elapsed < 0.05 || elapsed >= 1.0 { return .None }
+    let used = std.f64.max(0.0, std.f64.min(100.0, used_percent))
+    if used < 1.0 { return .None }
+    let projected = used / elapsed
+    let lasts = projected <= 100.0
+    let runs_out_at = if lasts { 0u64 } else {
+        let ms_to_full = (100.0 / used) * elapsed_ms.to_f64()
+        window_start + std.f64.floor(ms_to_full + 0.5).to_u64()
+    }
+    .Some(WindowProjection { projected_percent: projected, lasts_to_reset: lasts, runs_out_at })
+}

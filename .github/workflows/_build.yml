@@ -563,9 +563,17 @@ jobs:
           if [ "${{ matrix.platform }}" = win ]; then
             node scripts/prepare-blood-helpers.mjs --check release/win-unpacked/resources/blood-helpers
             node scripts/prepare-blood-helpers.mjs --check-host release/win-unpacked/resources
+            if [[ -f release/win-unpacked/resources/blood-frontend/manifest.json ]]; then
+              node scripts/prepare-blood-frontend.mjs --check release/win-unpacked/resources/blood-frontend --target win32-x64
+            fi
           else
             node scripts/prepare-blood-helpers.mjs --check release/linux*-unpacked/resources/blood-helpers
             node scripts/prepare-blood-helpers.mjs --check-host release/linux*-unpacked/resources
+            for frontend_dir in release/linux*-unpacked/resources/blood-frontend; do
+              if [[ -f "$frontend_dir/manifest.json" ]]; then
+                node scripts/prepare-blood-frontend.mjs --check "$frontend_dir" --target "linux-${{ matrix.arch }}"
+              fi
+            done
           fi
 
       - name: Launch packaged Windows desktop
@@ -1064,6 +1072,15 @@ jobs:
                 binary_arches="$(lipo -archs "$binary" 2>/dev/null || true)"
                 if [[ -n "$binary_arches" && "$binary_arches" != *arm64* ]]; then
                   echo "::error file=$binary::Apple-silicon app contains a Mach-O binary without an arm64 slice: $binary_arches"
+                  exit 1
+                fi
+              done < <(find "$app" -type f -print0)
+            fi
+            if [[ "$expected_arch" == *x86_64* ]]; then
+              while IFS= read -r -d '' binary; do
+                binary_arches="$(lipo -archs "$binary" 2>/dev/null || true)"
+                if [[ -n "$binary_arches" && "$binary_arches" != *x86_64* ]]; then
+                  echo "::error file=$binary::Intel/universal app contains a Mach-O binary without an x86_64 slice: $binary_arches"
                   exit 1
                 fi
               done < <(find "$app" -type f -print0)

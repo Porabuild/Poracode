@@ -1,0 +1,200 @@
+namespace state
+
+priv fn server_page_scope(scope: str) -> protocol.McpScope {
+    protocol.McpScope { project_id: scope.clone() }
+}
+
+priv fn server_page_clear_route_tokens(mut p: ServerPage) {
+    p.read_token = 0
+    p.read_epoch = 0
+    p.project_token = 0
+    p.project_epoch = 0
+    p.import.read_token = 0
+    p.import.read_epoch = 0
+    p.write = ServerWriteState {}
+    p.jobs.clear()
+    p.loading = false
+    p.project_loading = false
+}
+
+priv fn server_page_clear_transient(mut p: ServerPage) {
+    p.clear_document()
+    p.clear_tool_access()
+    p.editor = ServerEditorState {}
+    p.import = ServerImportState {}
+    p.write = ServerWriteState {}
+    p.write_error = ""
+    p.jobs.clear()
+    p.oauth_flow = ServerOauthFlow {}
+    p.oauth_busy = false
+    p.oauth_error = ""
+    p.builtin_modal = ""
+    p.crossagent_modal = false
+    p.tools_modal_server = ""
+    p.tools_modal_scope = ""
+    p.project_menu = false
+    p.query = ""
+    p.notice = ""
+    p.mcp_procs.reset()
+    p.plugin_procs.reset()
+}
+
+priv fn server_page_project_exists(c: Connection, id: str) -> bool {
+    if id.is_empty() || id == "__lightcode_home__" { return false }
+    for item in c.workspace.projects {
+        if item.id == id { return true }
+    }
+    false
+}
+
+priv fn server_page_existing_for(p: ServerPage, c: Connection, scope: str) -> Vec<protocol.McpServer> {
+    if scope.is_empty() { return p.global.clone() }
+    if scope == p.project_id { return p.project_servers.clone() }
+    for item in c.workspace.projects {
+        if item.id == scope {
+            let parsed: Option<Vec<protocol.McpServer>> = try protocol.mcp_project_servers(item.raw)
+            return parsed ?? []
+        }
+    }
+    []
+}
+
+pub fn ServerPage.servers_for(p: ServerPage, c: Connection, scope: str) -> Vec<protocol.McpServer> {
+    server_page_existing_for(p, c, scope)
+}
+
+pub fn ServerPage.server_by_id(p: ServerPage, c: Connection, scope: str, id: str) -> Option<protocol.McpServer> {
+    let list = server_page_existing_for(p, c, scope)
+    for item in list {
+        if item.id == id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+pub fn ServerPage.project_rows(c: Connection) -> Vec<Project> {
+    let rows: Vec<Project> = []
+    for item in c.workspace.projects {
+        if item.id == "__lightcode_home__" { continue }
+        rows.push(item.clone())
+    }
+    move rows
+}
+
+pub fn ServerPage.project_label(c: Connection, scope: str) -> str {
+    if scope.is_empty() { return "Global" }
+    for item in c.workspace.projects {
+        if item.id == scope { return item.name.clone() }
+    }
+    "Workspace"
+}
+
+pub fn ServerPage.load_error(p: ServerPage) -> str {
+    if p.failed { return p.error.clone() }
+    if p.project_failed { return p.project_error.clone() }
+    ""
+}
+
+pub fn ServerPage.retry(mut p: ServerPage, active: bool, project_id: str) {
+    if !active { return }
+    p.failed = false
+    p.error = ""
+    p.project_failed = false
+    p.project_error = ""
+    p.wants_read = true
+    if !project_id.is_empty() { p.project_wants_read = true }
+    p.write_error = ""
+}
+
+pub fn ServerPage.set_query(mut p: ServerPage, value: str) {
+    if value.len() > 256 { return }
+    p.query = value.clone()
+    p.notice = ""
+}
+
+pub fn ServerPage.activate(mut p: ServerPage, project_id: str, project_location: str) {
+    p.import = ServerImportState {}
+    p.builtin_modal = ""
+    p.crossagent_modal = false
+    p.tools_modal_server = ""
+    p.tools_modal_scope = ""
+    p.project_menu = false
+    p.oauth_error = ""
+    p.oauth_flow = ServerOauthFlow {}
+    p.oauth_busy = false
+    p.write_error = ""
+    p.notice = ""
+    if p.project_id != project_id {
+        p.project_id = project_id.clone()
+        p.project_location = project_location.clone()
+        if p.project_token != 0 { p.project_wants_read = true }
+        p.project_servers = []
+        p.project_loaded = false
+        p.project_failed = false
+        p.project_error = ""
+        p.project_revision += 1
+    } else {
+        p.project_location = project_location.clone()
+    }
+    p.failed = false
+    p.error = ""
+    p.project_failed = false
+    p.project_error = ""
+    p.wants_read = true
+    if !project_id.is_empty() { p.project_wants_read = true }
+}
+
+pub fn ServerPage.select_workspace_project(mut p: ServerPage, mut c: Connection, project_id: str) {
+    if p.write.active || p.import.busy { return }
+    if !project_id.is_empty() && !server_page_project_exists(c, project_id) { return }
+    if p.project_id == project_id { p.project_menu = false; return }
+    if p.project_token != 0 {
+        c.release_read(p.project_token)
+        p.project_token = 0
+        p.project_epoch = 0
+    }
+    p.project_id = project_id.clone()
+    p.project_location = ""
+    for item in c.workspace.projects {
+        if item.id == project_id { p.project_location = item.location.clone(); break }
+    }
+    p.project_servers = []
+    p.project_loaded = false
+    p.project_failed = false
+    p.project_error = ""
+    p.project_loading = false
+    p.project_revision += 1
+    p.project_wants_read = !project_id.is_empty()
+    p.project_menu = false
+    p.revision += 1
+    server_page_drop_scope_runtime(mut p, project_id)
+}
+
+priv fn server_page_drop_scope_runtime(mut p: ServerPage, scope: str) {
+    let probes: Vec<ServerProbeState> = []
+    for item in p.probes {
+        if item.scope != scope { probes.push(item.clone()) }
+    }
+    p.probes = move probes
+    let scopes: Vec<ServerOauthScopeState> = []
+    for item in p.oauth_scopes {
+        if item.scope != scope { scopes.push(item.clone()) }
+    }
+    p.oauth_scopes = move scopes
+}
+
+/// Project Settings has already read its authoritative overrides. Reuse
+/// that first response and refresh the same scope after each write.
+pub fn ServerPage.enter_project(mut p:ServerPage,c:Connection,project_id:str,location:str,raw:str) -> bool {
+    if !server_page_project_exists(c,project_id) || c.phase!=.Live {return false}
+    let parsed:Option<Vec<protocol.McpServer>>=try protocol.mcp_read_servers("{\"servers\":$raw}")
+    let .Some(servers)=parsed else {return false}
+    if !p.attached || p.host!=c.host_id || p.epoch!=c.epoch || p.client!=c.nonce {server_page_reset_authority(mut p,c)}
+    p.activate(project_id,location)
+    p.active=true
+    p.project_scope=true
+    p.project_wants_read=false
+    p.project_servers=move servers
+    p.project_loaded=true
+    p.project_revision+=1
+    true
+}

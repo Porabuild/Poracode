@@ -1,0 +1,180 @@
+namespace state
+
+/// Resolved compact-layout workspace filter, or none for all workspaces.
+pub fn sidebar_rows_compact_scope(
+    workspaces: Vec<SidebarRowsWorkspace>,
+    compact_filter: Option<str>,
+) -> Option<str> {
+    if workspaces.len() < 2 { return .None }
+    let .Some(stored_value) = compact_filter else { return .None }
+    let stored = stored_value.clone()
+    if stored.is_empty() { return .None }
+    for workspace in workspaces {
+        if workspace.id == stored { return .Some(stored.clone()) }
+    }
+    .None
+}
+
+/// Resolves the active workspace id, falling back to the first known workspace.
+pub fn sidebar_rows_active_workspace(
+    workspaces: Vec<SidebarRowsWorkspace>,
+    stored: str,
+) -> str {
+    if workspaces.is_empty() { return "" }
+    if !stored.is_empty() {
+        for workspace in workspaces {
+            if workspace.id == stored { return stored.clone() }
+        }
+    }
+    workspaces[0].id.clone()
+}
+
+/// Known workspace ids used for unfiled/dangling-tag visibility.
+pub fn sidebar_rows_known_workspaces(workspaces: Vec<SidebarRowsWorkspace>) -> Set<str> {
+    let known = Set.new<str>()
+    for workspace in workspaces { let _ = known.insert(workspace.id.clone()) }
+    move known
+}
+
+/// Whether an assigned workspace tag is visible under the active scope.
+pub fn sidebar_rows_assignment_visible(
+    assigned: str,
+    active: str,
+    known: Set<str>,
+) -> bool {
+    if assigned.is_empty() || !known.contains(assigned) { return true }
+    assigned == active
+}
+
+/// Whether a project belongs to the active workspace scope.
+pub fn sidebar_rows_project_in_scope(
+    project: SidebarRowsProject,
+    workspaces: Vec<SidebarRowsWorkspace>,
+    compact: bool,
+    compact_filter: Option<str>,
+    active: str,
+    known: Set<str>,
+) -> bool {
+    if sidebar_rows_is_home_project(project) { return true }
+    if compact {
+        match sidebar_rows_compact_scope(workspaces, compact_filter) {
+            .Some(scope) => sidebar_rows_assignment_visible(project.workspace_id, scope, known),
+            .None => true,
+        }
+    } else {
+        sidebar_rows_assignment_visible(project.workspace_id, active, known)
+    }
+}
+
+/// Whether a thread belongs to the active workspace scope (Home threads carry tags).
+pub fn sidebar_rows_thread_in_workspace(
+    project_id: str,
+    workspace_id: str,
+    workspaces: Vec<SidebarRowsWorkspace>,
+    compact: bool,
+    compact_filter: Option<str>,
+    active: str,
+    known: Set<str>,
+) -> bool {
+    if !sidebar_rows_is_home_id(project_id) { return true }
+    if compact {
+        match sidebar_rows_compact_scope(workspaces, compact_filter) {
+            .Some(scope) => sidebar_rows_assignment_visible(workspace_id, scope, known),
+            .None => true,
+        }
+    } else {
+        sidebar_rows_assignment_visible(workspace_id, active, known)
+    }
+}
+
+/// Whether a project's host is reachable for selectors and New-thread targets.
+pub fn sidebar_rows_project_reachable(
+    project: SidebarRowsProject,
+    runtime: std.OrderedMap<str, str>,
+) -> bool {
+    if project.remote_server.is_empty() { return true }
+    let status = runtime.get_cloned(project.remote_server) ?? ""
+    status == "online" || status == "error"
+}
+
+/// Whether a project can accept a new thread right now.
+pub fn sidebar_rows_project_actionable(
+    project: SidebarRowsProject,
+    runtime: std.OrderedMap<str, str>,
+) -> bool {
+    if project.remote_server.is_empty() { return true }
+    (runtime.get_cloned(project.remote_server) ?? "") == "online"
+}
+
+/// Picks the member this client used most recently, else the first member in
+/// group order.
+pub fn sidebar_rows_pick_group_member(
+    members: Vec<SidebarRowsProject>,
+    last_used: std.OrderedMap<str, u64>,
+) -> Option<SidebarRowsProject> {
+    let best: Option<SidebarRowsProject> = .None
+    let best_at: Option<u64> = .None
+    for member in members {
+        let at = last_used.get_cloned(member.id)
+        if best.is_none() {
+            best = .Some(member.clone())
+            best_at = at
+            continue
+        }
+        if at is .Some(value) {
+            match best_at {
+                .Some(current) => {
+                    if value > current {
+                        best = .Some(member.clone())
+                        best_at = .Some(value)
+                    }
+                }
+                .None => {
+                    best = .Some(member.clone())
+                    best_at = .Some(value)
+                }
+            }
+        }
+    }
+    move best
+}
+
+priv fn sidebar_rows_filter_allows(project_filter: Option<Vec<str>>, project_id: str) -> bool {
+    match project_filter {
+        .None => true,
+        .Some(ids) => sidebar_rows_id_list_contains(ids, project_id),
+    }
+}
+
+/// The project a flat list's New thread control targets: the preferred/last
+/// open draft project when actionable in the filter, else the most recently
+/// updated thread's project, else the first actionable project in the filter.
+pub fn sidebar_rows_pick_new_thread_project(
+    threads: Vec<SidebarRowsThread>,
+    actionable_projects: Vec<SidebarRowsProject>,
+    project_filter: Option<Vec<str>>,
+    preferred_project_id: Option<str>,
+) -> Option<str> {
+    let actionable_ids: Vec<str> = []
+    for project in actionable_projects { actionable_ids.push(project.id.clone()) }
+    if preferred_project_id is .Some(preferred) && !preferred.is_empty() &&
+        sidebar_rows_filter_allows(project_filter, preferred) && sidebar_rows_id_list_contains(actionable_ids, preferred) {
+        return .Some(preferred.clone())
+    }
+    let latest_project_id: Option<str> = .None
+    let latest_updated_at = ""
+    for thread in threads {
+        if !sidebar_rows_filter_allows(project_filter, thread.project_id) || !sidebar_rows_id_list_contains(actionable_ids, thread.project_id) {
+            continue
+        }
+        if thread.updated_at > latest_updated_at {
+            latest_updated_at = thread.updated_at.clone()
+            latest_project_id = .Some(thread.project_id.clone())
+        }
+    }
+    if latest_project_id is .Some(id) { return .Some(id) }
+    for project in actionable_projects {
+        if sidebar_rows_filter_allows(project_filter, project.id) { return .Some(project.id.clone()) }
+    }
+    .None
+}

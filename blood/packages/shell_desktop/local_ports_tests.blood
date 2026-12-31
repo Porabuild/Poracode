@@ -1,0 +1,52 @@
+namespace shell_desktop
+
+priv fn listener_row(pid:u32,birth:u64,address:str,process:str) -> Vec<u8> {
+    let packet=Vec.filled<u8>(LISTENER_BYTES,0)
+    std.bytes.store_u32_le_slice(mut packet,0,pid)
+    std.bytes.store_u32_le_slice(mut packet,4,45123)
+    std.bytes.store_u64_le_slice(mut packet,8,birth)
+    std.bytes.store_u32_le_slice(mut packet,16,1)
+    for i in 0..address.len() {packet[20+i]=address.byte(i)}
+    for i in 0..process.len() {packet[84+i]=process.byte(i)}
+    move packet
+}
+
+test "a desktop listener projects a numeric address, escaped name and stable process time, never an unknown close" {
+    for (address,url) in [("127.0.0.1","http://127.0.0.1:45123"),("*","http://127.0.0.1:45123"),
+        ("::","http://[::1]:45123"),("::1","http://[::1]:45123")] {
+        let bytes=listener_row(33,91827364501234,address,"Editor \"preview\"")
+        let .Some(item)=listener_item(bytes.view_of()) else {assert false;return}
+        let ports=protocol.port_panel_parse_local_ports("{\"ports\":[$item]}")?
+        assert ports.len()==1 && ports[0].address==address && ports[0].url==.Some(url.clone())
+        assert ports[0].pid==.Some(33) && ports[0].can_close && ports[0].process_name==.Some("Editor \"preview\"")
+        assert ports[0].process_started_at==.Some("91827364501234")
+    }
+    for (pid,time) in [(0u32,12u64),(4,100),(888,0)] {
+        let bytes=listener_row(pid,time,"127.0.0.1","Helper")
+        let .Some(item)=listener_item(bytes.view_of()) else {assert false;return}
+        let ports=protocol.port_panel_parse_local_ports("{\"ports\":[$item]}")?
+        assert !ports[0].can_close && state.port_panel_local_target(ports[0]).is_none()
+    }
+    assert listener_item([]).is_none()
+}
+
+test "a non-owner and a replaced desktop connection refuse late listener results" {
+    let m=ui_app.new(.Desktop,true)
+    m.connection.phase=.Live
+    m.connection.host_id="test"
+    m.connection.epoch=42
+    m.connection.nonce="session"
+    m.connection.endpoint="https://owner.example.test"
+    m.managed=true
+    m.page=.Draft
+    m.port_action(.Show(false))
+    let .Some(read)=m.ports.next_device(m.connection) else {assert false;return}
+    let result=Delivery {status:200,epoch:42,serial:read.id,data:r#"{"ports":[]}"#}
+    m.remote_session=true
+    assert !listener_reply(mut m,result,.List)
+    m.remote_session=false
+    m.connection.epoch=43
+    assert !listener_reply(mut m,result,.List)
+    m.reconcile_ports()
+    assert !m.ports.open && m.ports.next_device(m.connection).is_none()
+}

@@ -1,0 +1,221 @@
+/// Canonical cross-host thread reference codec and projected-id parsing.
+///
+/// A portable reference binds one mention to an exact source desktop and
+/// thread with a single-use grant; a bound reference additionally carries the
+/// host broker receipt and proof. Parsing is deliberately canonical: aliases,
+/// noncanonical JSON, malformed UTF-8, future versions and out-of-range ids
+/// are all refused.
+namespace protocol
+
+pub const MENTION_BRIDGE_PORTABLE_PREFIX: str = "xhost-thread-read:v1."
+pub const MENTION_BRIDGE_BOUND_PREFIX: str = "xhost-thread-read:v2."
+pub const MENTION_BRIDGE_REFERENCE_MAX_LENGTH: u64 = 2048
+pub const MENTION_BRIDGE_HOST_ID_MAX: u64 = 256
+pub const MENTION_BRIDGE_THREAD_ID_MAX: u64 = 512
+pub const MENTION_BRIDGE_READ_RELAY_MAX_TTL_MS: u64 = 3600000
+pub const MENTION_BRIDGE_READ_TIMEOUT_MS: u64 = 60000
+
+/// One decoded portable or bound cross-host thread reference.
+pub struct MentionBridgeThreadReference {
+    pub source_host_id: str = ""
+    pub source_thread_id: str = ""
+    pub grant_id: str = ""
+    pub bound: bool = false
+    pub broker_epoch: str = ""
+    pub owner: str = ""
+    pub responder: str = ""
+    pub proof: str = ""
+}
+
+/// Projected entity owner parsed from a `remote:<desktop>:thread:<id>` id.
+@derive(Eq)
+pub struct MentionBridgeRemoteOwner {
+    pub desktop_id: str = ""
+    pub remote_id: str = ""
+}
+
+/// Strict RFC 4122 version-4 UUID accepted for grants and broker epochs.
+pub fn mention_bridge_uuid_v4(value: str) -> bool {
+    if value.len() != 36 { return false }
+    for i in 0..36 {
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if value.byte(i) != 45 { return false }
+        } else if std.enc.hex_nibble(value.byte(i)).is_none() { return false }
+    }
+    if value.byte(14) != 52 { return false }
+    let variant = std.text.ascii_lower(value.byte(19))
+    variant == 56 || variant == 57 || variant == 97 || variant == 98
+}
+
+priv fn mbr_valid_identifier(value: str, maximum: u64) -> bool {
+    let units = utf16_len(value)
+    if units == 0 || units > maximum { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c < 32 || c == 127 { return false }
+    }
+    true
+}
+
+priv fn mbr_valid_proof_part(value: str) -> bool {
+    if value.len() != 43 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        let alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+            (c >= 48 && c <= 57) || c == 95 || c == 45
+        if !alpha { return false }
+    }
+    true
+}
+
+priv fn mbr_valid_responder(value: str) -> bool {
+    value == "relay" || value == "managed"
+}
+
+priv fn mbr_valid_portable_fields(r: MentionBridgeThreadReference) -> bool {
+    mbr_valid_identifier(r.source_host_id, MENTION_BRIDGE_HOST_ID_MAX) &&
+        mbr_valid_identifier(r.source_thread_id, MENTION_BRIDGE_THREAD_ID_MAX) &&
+        mention_bridge_uuid_v4(r.grant_id)
+}
+
+priv fn mbr_valid_bound_fields(r: MentionBridgeThreadReference) -> bool {
+    mbr_valid_portable_fields(r) && mention_bridge_uuid_v4(r.broker_epoch) &&
+        mbr_valid_proof_part(r.owner) && mbr_valid_responder(r.responder) &&
+        mbr_valid_proof_part(r.proof)
+}
+
+priv fn mbr_encode_portable_checked(r: MentionBridgeThreadReference) -> str fails { Rejection } {
+    if !mbr_valid_portable_fields(r) { fail .Invalid }
+    let json = "{\"sourceHostId\":${std.json.encode(r.source_host_id)},\"sourceThreadId\":${std.json.encode(r.source_thread_id)},\"grantId\":${std.json.encode(r.grant_id)}}"
+    let encoded = std.enc.base64_str(json, .UrlNoPad)
+    let result = "${MENTION_BRIDGE_PORTABLE_PREFIX}$encoded"
+    if result.len() > MENTION_BRIDGE_REFERENCE_MAX_LENGTH { fail .Limit }
+    move result
+}
+
+priv fn mbr_encode_bound_checked(r: MentionBridgeThreadReference) -> str fails { Rejection } {
+    if !mbr_valid_bound_fields(r) { fail .Invalid }
+    let json = "{\"sourceHostId\":${std.json.encode(r.source_host_id)},\"sourceThreadId\":${std.json.encode(r.source_thread_id)},\"grantId\":${std.json.encode(r.grant_id)},\"brokerEpoch\":${std.json.encode(r.broker_epoch)},\"owner\":${std.json.encode(r.owner)},\"responder\":${std.json.encode(r.responder)},\"proof\":${std.json.encode(r.proof)}}"
+    let encoded = std.enc.base64_str(json, .UrlNoPad)
+    let result = "${MENTION_BRIDGE_BOUND_PREFIX}$encoded"
+    if result.len() > MENTION_BRIDGE_REFERENCE_MAX_LENGTH { fail .Limit }
+    move result
+}
+
+/// Encode a credential-free portable reference with canonical JSON and URL-safe
+/// base64 without padding.
+pub fn mention_bridge_reference_encode_portable(r: MentionBridgeThreadReference) -> Option<str> {
+    let result: Option<str> = try mbr_encode_portable_checked(r)
+    result
+}
+
+/// Encode a host-issued bound reference. Broker identity, responder and proof
+/// are preserved exactly; malformed proof parts are refused.
+pub fn mention_bridge_reference_encode_bound(r: MentionBridgeThreadReference) -> Option<str> {
+    let result: Option<str> = try mbr_encode_bound_checked(r)
+    result
+}
+
+priv fn mbr_base64url_suffix(value: str, prefix: str) -> str fails { Rejection } {
+    if value.len() > MENTION_BRIDGE_REFERENCE_MAX_LENGTH || !value.starts_with(prefix) { fail .Invalid }
+    let suffix = value[prefix.len()..value.len()]
+    if suffix.is_empty() { fail .Invalid }
+    for i in 0..suffix.len() {
+        let c = suffix.byte(i)
+        let alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+            (c >= 48 && c <= 57) || c == 95 || c == 45
+        if !alpha { fail .Invalid }
+    }
+    suffix.clone()
+}
+
+priv fn mbr_decode_text(value: str, prefix: str) -> str fails { Rejection, std.Malformed } {
+    let suffix = mbr_base64url_suffix(value, prefix)?
+    let bytes = std.enc.base64_decode_vec(suffix, .UrlNoPad) catch { std.Malformed { .. } => fail .Invalid }
+    std.text.from_utf8(bytes)?
+}
+
+priv fn mbr_read_portable_fields(row: std.json.Cursor) -> MentionBridgeThreadReference
+    fails { std.json.Bad, Rejection } {
+    let ref = MentionBridgeThreadReference {
+        source_host_id: required(row, "sourceHostId")?,
+        source_thread_id: required(row, "sourceThreadId")?,
+        grant_id: required(row, "grantId")?
+    }
+    if !mbr_valid_portable_fields(ref) { fail .Invalid }
+    move ref
+}
+
+priv fn mbr_decode_value(value: str) -> MentionBridgeThreadReference
+    fails { std.json.Bad, Rejection, std.Malformed } {
+    let bound = value.starts_with(MENTION_BRIDGE_BOUND_PREFIX)
+    let prefix = if bound { MENTION_BRIDGE_BOUND_PREFIX.clone() } else { MENTION_BRIDGE_PORTABLE_PREFIX.clone() }
+    let text = mbr_decode_text(value, prefix)?
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let ref = mbr_read_portable_fields(row)?
+    if bound {
+        ref.bound = true
+        ref.broker_epoch = required(row, "brokerEpoch")?
+        ref.owner = required(row, "owner")?
+        ref.responder = required(row, "responder")?
+        ref.proof = required(row, "proof")?
+        if !mbr_valid_bound_fields(ref) { fail .Invalid }
+        let canonical = mbr_encode_bound_checked(ref)?
+        if canonical != value { fail .Invalid }
+    } else {
+        let canonical = mbr_encode_portable_checked(ref)?
+        if canonical != value { fail .Invalid }
+    }
+    move ref
+}
+
+/// Parse a canonical portable (v1) or bound (v2) reference. A v2 reference is
+/// returned with its broker fields; malformed or noncanonical input yields none.
+pub fn mention_bridge_reference_parse(value: str) -> Option<MentionBridgeThreadReference> {
+    if !value.starts_with(MENTION_BRIDGE_PORTABLE_PREFIX) &&
+        !value.starts_with(MENTION_BRIDGE_BOUND_PREFIX) { return .None }
+    let parsed: Option<MentionBridgeThreadReference> = try mbr_decode_value(value)
+    parsed
+}
+
+/// Parse only a host-issued bound (v2) reference.
+pub fn mention_bridge_reference_parse_bound(value: str) -> Option<MentionBridgeThreadReference> {
+    if !value.starts_with(MENTION_BRIDGE_BOUND_PREFIX) { return .None }
+    let parsed: Option<MentionBridgeThreadReference> = try mbr_decode_value(value)
+    match parsed {
+        .Some(ref) if ref.bound => .Some(move ref),
+        _ => .None
+    }
+}
+
+/// Projected store id for a thread owned by a remote desktop.
+pub fn mention_bridge_remote_thread_id(desktop_id: str, remote_id: str) -> str {
+    "remote:${desktop_id}:thread:${remote_id}"
+}
+
+/// Projected store id for a project owned by a remote desktop.
+pub fn mention_bridge_remote_project_id(desktop_id: str, remote_id: str) -> str {
+    "remote:${desktop_id}:project:${remote_id}"
+}
+
+priv fn mbr_parse_projected(value: str, marker: str) -> Option<MentionBridgeRemoteOwner> {
+    let marker_at = value.find_from(marker, 7) ?? value.len()
+    if !value.starts_with("remote:") || marker_at <= 7 ||
+        marker_at + marker.len() >= value.len() { return .None }
+    .Some(MentionBridgeRemoteOwner {
+        desktop_id: value[7..marker_at].clone(),
+        remote_id: value[marker_at + marker.len()..value.len()].clone()
+    })
+}
+
+/// Parse `remote:<desktopId>:thread:<remoteId>`; non-projected, empty owner or
+/// empty thread ids are ignored.
+pub fn mention_bridge_parse_projected_remote_thread_id(value: str) -> Option<MentionBridgeRemoteOwner> {
+    mbr_parse_projected(value, ":thread:")
+}
+
+/// Parse `remote:<desktopId>:project:<remoteId>` with the same rules.
+pub fn mention_bridge_parse_projected_remote_project_id(value: str) -> Option<MentionBridgeRemoteOwner> {
+    mbr_parse_projected(value, ":project:")
+}

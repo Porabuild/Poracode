@@ -1,0 +1,164 @@
+namespace protocol
+
+/// Host-declared usage provider login capabilities. The collector descriptor
+/// decides which credential paths exist; the usage box never offers the agent
+/// CLI's own login.
+pub struct LoginSessionUsageDescriptor {
+    pub id: str = ""
+    pub needs_login: bool = false
+    pub mechanism_api_key: bool = false
+    pub api_key_fallback: bool = false
+    pub browser_login: bool = false
+    pub browser_balance: bool = false
+    pub needs_browser_session: bool = false
+    pub browser_session_for_details: bool = false
+}
+
+/// Display-safe projection of one host usage snapshot. No account names,
+/// balances, or credential material are retained.
+pub struct LoginSessionUsageSnapshot {
+    pub provider_id: str = ""
+    pub status: str = ""
+    pub fetched_at: u64 = 0
+    pub window_count: u64 = 0
+    pub has_cost: bool = false
+    pub has_credits: bool = false
+    pub credits_captured_at: Option<u64> = .None
+}
+
+pub struct LoginSessionUsageResponse {
+    pub from_cache: bool = false
+    pub snapshots: Vec<LoginSessionUsageSnapshot> = []
+}
+
+/// Data-level login affordances for one usage provider. There is
+/// deliberately no agent-CLI sign-in field.
+@derive(Copy)
+pub struct LoginSessionUsageOffer {
+    pub supports_login: bool = false
+    pub refresh_browser_balance: bool = false
+    pub can_sign_in: bool = false
+    pub can_browser_sign_in: bool = false
+    pub can_api_key_sign_in: bool = false
+    pub can_sign_out: bool = false
+}
+
+pub fn login_session_usage_supports_api_key(desc: LoginSessionUsageDescriptor) -> bool {
+    desc.needs_login && (desc.mechanism_api_key || desc.api_key_fallback)
+}
+
+/// A client can offer local identity controls only for its own account.
+@derive(Copy)
+pub struct LoginAccess {
+    pub stored:bool
+    pub remote:bool
+}
+
+pub fn login_session_usage_offer(desc: LoginSessionUsageDescriptor, snapshot: Option<LoginSessionUsageSnapshot>, options:LoginAccess) -> LoginSessionUsageOffer {
+    let has_stored=options.stored
+    let is_remote=options.remote
+    let has_snapshot = snapshot.is_some()
+    let status = ""
+    let window_count = 0u64
+    let has_cost = false
+    let credits_captured = false
+    if snapshot is .Some(value) {
+        status = value.status.clone()
+        window_count = value.window_count
+        has_cost = value.has_cost
+        credits_captured = value.credits_captured_at.is_some()
+    }
+    let is_api_key_login = login_session_usage_supports_api_key(desc)
+    let is_balance = desc.browser_balance
+    let needs_balance = is_balance && (status == "auth-missing" || status == "unsupported")
+    let is_browser_login = desc.browser_login && (!is_balance || needs_balance || has_stored)
+    let supports_login = !is_remote && (is_browser_login || is_api_key_login)
+    let optional_browser_session = desc.browser_session_for_details
+    let session_rejected = status == "auth-missing" && !optional_browser_session
+    let needs_details_session = if is_balance {
+        needs_balance
+    } else {
+        optional_browser_session && !has_cost
+    }
+    let needs_usage_session = !has_stored && desc.needs_browser_session &&
+        status == "ok" && window_count == 0
+    let can_sign_in = supports_login &&
+        (!has_snapshot || status != "ok" || needs_usage_session || needs_details_session) &&
+        (!has_stored || session_rejected || needs_details_session)
+    let can_browser_sign_in = can_sign_in && is_browser_login
+    let can_api_key_sign_in = can_sign_in && is_api_key_login
+    let can_sign_out = supports_login && has_stored
+    let refresh_browser_balance = is_balance && !is_remote && has_stored && credits_captured
+    LoginSessionUsageOffer {
+        supports_login, refresh_browser_balance, can_sign_in, can_browser_sign_in
+        can_api_key_sign_in, can_sign_out
+    }
+}
+
+pub fn login_session_usage_snapshot(row: std.json.Cursor) -> LoginSessionUsageSnapshot fails { std.json.Bad, Rejection } {
+    let provider_id = row.str_or("providerId", "")?
+    if provider_id.is_empty() || provider_id.len() > 512 { fail .Invalid }
+    let status = row.str_or("status", "")?
+    if status != "ok" && status != "auth-missing" && status != "app-not-running" &&
+        status != "rate-limited" && status != "quota-hit" && status != "unsupported" &&
+        status != "error" {
+        fail .Invalid
+    }
+    if row.get_field("fetchedAt")?.is_none() { fail .Invalid }
+    let fetched_at = row.u64_or("fetchedAt", 0)?
+    let windows = row.field("windows")?
+    if !(windows.kind()? is .Array) { fail .Invalid }
+    let window_count = 0u64
+    let items = windows
+    while items.next_elem()? is .Some(_) {
+        window_count += 1
+        if window_count > 1024 { fail .Limit }
+    }
+    let has_cost = false
+    if row.get_field("cost")? is .Some(value) && value.kind()? is .Object {
+        has_cost = true
+    }
+    let has_credits = false
+    let captured: Option<u64> = .None
+    if row.get_field("credits")? is .Some(value) && value.kind()? is .Object {
+        has_credits = true
+        if value.get_field("capturedAt")? is .Some(at) && !(at.kind()? is .Null) {
+            captured = .Some(at.as_u64()?)
+        }
+    }
+    LoginSessionUsageSnapshot {
+        provider_id, status, fetched_at, window_count, has_cost, has_credits
+        credits_captured_at: captured
+    }
+}
+
+pub fn login_session_usage_read_response(text: str) -> LoginSessionUsageResponse fails { std.json.Bad, Rejection } {
+    if text.len() > 16777216 { fail .Limit }
+    let row = std.json.Cursor.new(text)
+    let from_cache = row.bool_or("fromCache", false)?
+    let snapshots: Vec<LoginSessionUsageSnapshot> = []
+    if row.get_field("snapshots")? is .Some(list) {
+        if !(list.kind()? is .Array) { fail .Invalid }
+        let items = list
+        while items.next_elem()? is .Some(item) {
+            if snapshots.len() >= 4096 { fail .Limit }
+            snapshots.push(login_session_usage_snapshot(item)?)
+        }
+    } else {
+        fail .Invalid
+    }
+    LoginSessionUsageResponse { from_cache, snapshots: move snapshots }
+}
+
+pub fn login_session_usage_response_find(response: LoginSessionUsageResponse, provider_id: str) -> Option<LoginSessionUsageSnapshot> {
+    for i in 0..response.snapshots.len() {
+        if response.snapshots[i].provider_id == provider_id {
+            return .Some(response.snapshots[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn login_session_usage_refresh_payload(provider_id: str) -> str {
+    "{\"providerIds\":[${std.json.encode(provider_id)}],\"force\":true}"
+}

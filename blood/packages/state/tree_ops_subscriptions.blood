@@ -1,0 +1,111 @@
+namespace state
+
+pub fn TreeOps.mount(mut ops: TreeOps, mut c: Connection, root: TreeOpsRoot, visible: bool, now_ms: u64) -> u64 {
+    ops.bind_client(mut c)
+    let id = ops.next_view_id
+    ops.next_view_id += 1
+    let root_key = tree_ops_parent_root(root.project_id, root.worktree_path)
+    let view = TreeOpsView {
+        id, active: true, root: root.clone(), root_key: root_key.clone(), state_root_key: root_key, visible
+    }
+    ops.views.push(move view)
+    let vi = ops.views.len() - 1
+    tree_ops_to_acquire_view(mut ops, mut c, vi, now_ms)
+    id
+}
+
+pub fn TreeOps.rerender(
+    mut ops: TreeOps, mut c: Connection, view_id: u64, root: TreeOpsRoot, visible: bool, now_ms: u64,
+) {
+    if !ops.current(c) {return}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return }
+    let root_key = tree_ops_parent_root(root.project_id, root.worktree_path)
+    if ops.views[vi].root_key == root_key && ops.views[vi].visible == visible {
+        let location_changed = ops.views[vi].root.location != root.location
+        ops.views[vi].root = root.clone()
+        if location_changed {
+            ops.views[vi].search_revision += 1
+            tree_ops_to_abandon_search_ticket(mut ops, mut c, vi)
+            let trimmed = std.text.trim(ops.views[vi].search_query)
+            if !trimmed.is_empty() { ops.views[vi].search_due = .Some(now_ms + TREE_OPS_SEARCH_DELAY_MS) }
+        }
+        return
+    }
+    if ops.views[vi].state_root_key != root_key {
+        ops.views[vi].state_root_key = root_key.clone()
+        ops.views[vi].draft = .None
+        tree_ops_to_clear_view_search(mut ops, mut c, vi)
+    }
+    if ops.views[vi].sub_owner != 0 {
+        let loader_id = ops.views[vi].sub_loader
+        let owner_id = ops.views[vi].sub_owner
+        ops.views[vi].sub_owner = 0
+        ops.views[vi].sub_loader = 0
+        tree_ops_to_loader_release(mut ops, mut c, loader_id, owner_id)
+    }
+    ops.views[vi].root = root.clone()
+    ops.views[vi].root_key = root_key.clone()
+    ops.views[vi].visible = visible
+    tree_ops_to_acquire_view(mut ops, mut c, vi, now_ms)
+}
+
+pub fn TreeOps.set_visible(mut ops: TreeOps, mut c: Connection, view_id: u64, visible: bool, now_ms: u64) {
+    if !ops.current(c) {return}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return }
+    let root = ops.views[vi].root.clone()
+    ops.rerender(mut c, view_id, root, visible, now_ms)
+}
+
+pub fn TreeOps.close(mut ops: TreeOps, mut c: Connection, view_id: u64) {
+    if !ops.current(c) {return}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return }
+    ops.views[vi].active = false
+    ops.views[vi].search_due = .None
+    ops.views[vi].search_revision += 1
+    tree_ops_to_abandon_search_ticket(mut ops, mut c, vi)
+    ops.views[vi].draft = .None
+    ops.views[vi].compact_search_open = false
+    ops.views[vi].compact_search_keyboard_seen = false
+    ops.views[vi].compact_search_blur_pending = false
+    if ops.views[vi].sub_owner != 0 {
+        let loader_id = ops.views[vi].sub_loader
+        let owner_id = ops.views[vi].sub_owner
+        ops.views[vi].sub_owner = 0
+        ops.views[vi].sub_loader = 0
+        tree_ops_to_loader_release(mut ops, mut c, loader_id, owner_id)
+    }
+}
+
+priv fn tree_ops_to_acquire_view(mut ops: TreeOps, mut c: Connection, vi: u64, now_ms: u64) {
+    let visible = ops.views[vi].visible
+    let root_key = ops.views[vi].root_key.clone()
+    if !visible && ops.tree.root_key != root_key {
+        ops.views[vi].sub_loader = 0
+        ops.views[vi].sub_owner = 0
+        return
+    }
+    ops.tree.reset_for_root(root_key)
+    let generation = ops.tree.generation
+    let current = ops.active_loader
+    let need_new = current == 0 || current > ops.loaders.len() ||
+        ops.loaders[current - 1].disposed || ops.loaders[current - 1].generation != generation
+    if need_new {
+        if current != 0 && current <= ops.loaders.len() { tree_ops_to_loader_invalidate(mut ops, mut c, current - 1) }
+        let id = ops.next_loader_id
+        ops.next_loader_id += 1
+        let loader = TreeOpsLoader {
+            id, generation, root_key: root_key.clone(), location: ops.views[vi].root.location.clone(),
+            epoch: c.epoch, host: c.host_id.clone(), refresh_token: ops.refresh_token,
+            pending_refresh: true
+        }
+        ops.loaders.push(move loader)
+        ops.active_loader = id
+    }
+    let loader_id = ops.active_loader
+    let owner_id = ops.next_owner_id
+    ops.next_owner_id += 1
+    ops.views[vi].sub_loader = loader_id
+    ops.views[vi].sub_owner = owner_id
+    let token = ops.refresh_token
+    tree_ops_to_loader_update(mut ops, mut c, loader_id, owner_id, token, visible, now_ms)
+}

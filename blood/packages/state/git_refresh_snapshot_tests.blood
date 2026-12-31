@@ -1,0 +1,342 @@
+namespace state
+
+test "fetch snapshots reuse watched checkouts, refresh WSL stats and poll metadata without double scans" {
+    // Fetch with a watched repo status reads metadata only; a queued watcher rerun reads summary status once.
+    let world = gt_world([gt_project("p1")])
+    let _ = world.statuses.insert("p1", gt_status())
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut g, world.projects[0], .Fetch, .Full, GitRefreshOptions { status_watched: true }, world, 0)
+    assert gt_count(out, .ProjectSnapshot) == 0 && gt_count(out, .GitStatus) == 0
+    let branches_call = gt_call1(out, .ListBranches)
+    let worktrees_call = gt_call1(out, .ListWorktrees)
+    let check_call = gt_call1(out, .CheckGh)
+    assert branches_call.include_gh_check && worktrees_call.project == "p1"
+    let queued = git_refresh_refresh_project(mut g, world.projects[0], .Watcher, .Status,
+        GitRefreshOptions { has_worktree_paths: true, worktree_paths: [], include_main_status: .Some(true) }, world, 10)
+    assert queued.calls.is_empty()
+    let branches = gt_branches("feature/pr-checks")
+    let _ = git_refresh_complete_call(mut g, branches_call.id, GitRefreshReply { ok: true, branches: .Some(branches) }, world, 20)
+    let _ = git_refresh_complete_call(mut g, worktrees_call.id, GitRefreshReply { ok: true, worktrees: .Some([gt_wt("/repo", "main", true)]) }, world, 20)
+    let done = git_refresh_complete_call(mut g, check_call.id, GitRefreshReply { ok: true, gh_available: .Some(false) }, world, 20)
+    git_refresh_apply(mut world, done)
+    let status_call = gt_call1(done, .GitStatus)
+    assert status_call.detail is .Some(detail) && detail == "summary"
+    assert gt_count(done, .ProjectSnapshot) == 0
+    let behind = gt_status()
+    behind.behind = 1
+    let out = git_refresh_complete_call(mut g, status_call.id, gt_status_reply(behind), world, 30)
+    git_refresh_apply(mut world, out)
+    if world.statuses.get_view("p1") is .Some(status) { assert status.behind == 1 } else { assert false }
+    // Non-WSL fetch preserves cached worktree stats; WSL fetch refreshes them full.
+    let world2 = gt_world([gt_project("p1")])
+    world2.threads = [gt_thread("t1", "p1", "/repo-wt", "feature/wt")]
+    let cached = gt_full_status("feature/wt", 3, 1, [], [gt_file("src/existing.ts", false, 3, 1)])
+    let _ = world2.worktree_statuses.insert("/repo-wt", cached)
+    let g2 = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut g2, world2.projects[0].clone(), .Fetch, .Full, GitRefreshOptions {}, world2, 0)
+    let snap = gt_call1(out, .ProjectSnapshot)
+    assert snap.include_gh_check
+    let done = git_refresh_complete_call(mut g2, snap.id, gt_snapshot_reply_main(.Some(gt_branches("feature/pr-checks")), [gt_wt("/repo", "feature/pr-checks", true)], false), world2, 0)
+    git_refresh_apply(mut world2, done)
+    assert gt_count(done, .WorktreeStatusBatch) == 0
+    if world2.worktree_statuses.get_view("/repo-wt") is .Some(stored) { assert stored.additions == 3 } else { assert false }
+    let wsl_world = gt_world([gt_wsl_project("p1")])
+    wsl_world.threads = [gt_thread("t1", "p1", "/repo-wt", "feature/wt")]
+    let _ = wsl_world.worktree_statuses.insert("/repo-wt", gt_full_status("feature/wt", 0, 0, [], []))
+    let wg = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut wg, wsl_world.projects[0], .Fetch, .Full, GitRefreshOptions {}, wsl_world, 0)
+    let snap = gt_call1(out, .ProjectSnapshot)
+    let done = git_refresh_complete_call(mut wg, snap.id, gt_snapshot_reply_main(.Some(gt_branches("feature/pr-checks")), [gt_wt("/repo", "feature/pr-checks", true)], false), wsl_world, 0)
+    git_refresh_apply(mut wsl_world, done)
+    let batch = gt_call1(done, .WorktreeStatusBatch)
+    assert batch.paths == ["/repo-wt"] && batch.detail is .Some(detail) && detail == "full"
+    let wt = gt_full_status("feature/wt", 3, 1, [], [gt_file("src/changed.ts", false, 3, 1)])
+    let done = git_refresh_complete_call(mut wg, batch.id, gt_wt_reply([gt_wt_entry("/repo-wt", wt)]), wsl_world, 0)
+    git_refresh_apply(mut wsl_world, done)
+    if wsl_world.worktree_statuses.get_view("/repo-wt") is .Some(stored) { assert stored.additions == 3 } else { assert false }
+    // WSL poll status uses full worktree detail.
+    let poll_world = gt_world([gt_wsl_project("p1")])
+    poll_world.threads = [gt_thread("t1", "p1", "/repo-wt", "feature/wt")]
+    let pg = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut pg, poll_world.projects[0], .Poll, .Status, GitRefreshOptions {}, poll_world, 0)
+    let status_call = gt_call1(out, .GitStatus)
+    let batch = gt_call1(out, .WorktreeStatusBatch)
+    assert batch.paths == ["/repo-wt"] && batch.detail is .Some(detail) && detail == "full"
+    let _ = git_refresh_complete_call(mut pg, status_call.id, gt_status_reply(gt_status()), poll_world, 0)
+    let done = git_refresh_complete_call(mut pg, batch.id, gt_wt_reply([gt_wt_entry("/repo-wt", gt_full_status("feature/wt", 2, 1, [], [gt_file("src/changed.ts", false, 2, 1)]))]), poll_world, 0)
+    git_refresh_apply(mut poll_world, done)
+    if poll_world.worktree_statuses.get_view("/repo-wt") is .Some(stored) { assert stored.additions == 2 } else { assert false }
+    // A project that becomes a repository refreshes metadata with summary status and no project snapshot.
+    let became = gt_world([gt_project("p1")])
+    let _ = became.statuses.insert("p1", gt_nonrepo_status())
+    let bg = git_refresh_new("host-a", 1)
+    let mode = git_refresh_watcher_mode("p1", became)
+    assert mode is .Full
+    let out = git_refresh_refresh_project(mut bg, became.projects[0].clone(), .Watcher, mode, GitRefreshOptions {}, became, 0)
+    let status_call = gt_call1(out, .GitStatus)
+    assert status_call.detail is .Some(detail) && detail == "summary"
+    let branches_call = gt_call1(out, .ListBranches)
+    let worktrees_call = gt_call1(out, .ListWorktrees)
+    let check_call = gt_call1(out, .CheckGh)
+    assert gt_count(out, .ProjectSnapshot) == 0 && branches_call.include_gh_check
+    let _ = git_refresh_complete_call(mut bg, branches_call.id, GitRefreshReply { ok: true, branches: .Some(gt_branches("feature/pr-checks")) }, became, 10)
+    let _ = git_refresh_complete_call(mut bg, worktrees_call.id, GitRefreshReply { ok: true, worktrees: .Some([gt_wt("/repo", "feature/pr-checks", true)]) }, became, 10)
+    let _ = git_refresh_complete_call(mut bg, check_call.id, GitRefreshReply { ok: true, gh_available: .Some(false) }, became, 10)
+    let done = git_refresh_complete_call(mut bg, status_call.id, gt_status_reply(gt_status()), became, 10)
+    git_refresh_apply(mut became, done)
+    if became.statuses.get_view("p1") is .Some(status) { assert status.repo && status.branch == "feature/pr-checks" } else { assert false }
+    if became.worktrees.get_view("p1") is .Some(trees) { assert trees[0].path == "/repo" && trees[0].is_main } else { assert false }
+}
+
+test "hidden thread worktrees stay watched while open in panes or the Git panel and stale snapshots do not drop them" {
+    let t1 = gt_thread("t1", "p1", "/repo-wt", "feature/wt")
+    let hidden = gt_thread("t-hidden", "p1", "/repo-hidden", "feature/hidden")
+    hidden.updated_at = "2026-04-03T00:00:00.000Z"
+    // Stale full snapshot still watches the active thread worktree.
+    let world = gt_world([gt_project("p1")])
+    world.threads = [t1.clone(), hidden.clone()]
+    let _ = world.sidebar.thread_list_limits.insert("p1", 1)
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut g, world.projects[0], .Initial, .Full, GitRefreshOptions {}, world, 0)
+    let snap = gt_call1(out, .ProjectSnapshot)
+    let done = git_refresh_complete_call(mut g, snap.id,
+        gt_snapshot_reply_main(.Some(gt_branches("main")), [gt_wt("/repo", "main", true), gt_wt("/repo-old", "feature/old", false)], false), world, 0)
+    git_refresh_apply(mut world, done)
+    let watch = gt_call1(done, .WatchWorktrees)
+    assert watch.project == "p1" && watch.paths == ["/repo-wt"]
+    let batch = gt_call1(done, .WorktreeStatusBatch)
+    assert batch.paths == ["/repo-wt"] && batch.detail is .Some(detail) && detail == "full"
+    let wt = gt_full_status("feature/wt", 3, 1, [], [gt_file("src/changed.ts", false, 3, 1)])
+    let done = git_refresh_complete_call(mut g, batch.id, gt_wt_reply([gt_wt_entry("/repo-wt", wt)]), world, 0)
+    git_refresh_apply(mut world, done)
+    if world.worktree_statuses.get_view("/repo-wt") is .Some(stored) { assert stored.additions == 3 } else { assert false }
+    // Open pane keeps hidden thread active.
+    let pane_world = gt_world([gt_project("p1")])
+    pane_world.threads = [t1.clone(), hidden.clone()]
+    let _ = pane_world.sidebar.thread_list_limits.insert("p1", 1)
+    pane_world.view = GitRefreshView { kind: "thread", panes: ["t-hidden"] }
+    let pg = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut pg, pane_world.projects[0], .Initial, .Full, GitRefreshOptions {}, pane_world, 0)
+    let snap = gt_call1(out, .ProjectSnapshot)
+    let done = git_refresh_complete_call(mut pg, snap.id, gt_snapshot_reply_main(.None, [], false), pane_world, 0)
+    let watch = gt_call1(done, .WatchWorktrees)
+    assert watch.paths == ["/repo-hidden", "/repo-wt"]
+    // Git panel keeps hidden thread active.
+    let panel_world = gt_world([gt_project("p1")])
+    panel_world.threads = [t1.clone(), hidden.clone()]
+    let _ = panel_world.sidebar.thread_list_limits.insert("p1", 1)
+    panel_world.panel = GitRefreshPanel { git_review_project: "p1", git_review_worktree: "/repo-hidden", git_review_as_panel: true, right_panel_tab: "git" }
+    let qg = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut qg, panel_world.projects[0], .Initial, .Full, GitRefreshOptions {}, panel_world, 0)
+    let snap = gt_call1(out, .ProjectSnapshot)
+    let done = git_refresh_complete_call(mut qg, snap.id, gt_snapshot_reply_main(.None, [], false), panel_world, 0)
+    let watch = gt_call1(done, .WatchWorktrees)
+    assert watch.paths == ["/repo-hidden", "/repo-wt"]
+}
+
+test "branch reads share one worktree lookup, stay bounded and reuse the bulk PR prefetch" {
+    // 800 threads on one worktree issue one lookup, one detail and one PR poll per branch.
+    let world = gt_world([gt_project("p1")])
+    let threads: Vec<GitRefreshThread> = []
+    for _i in 0..800u64 { threads.push(gt_thread("thread-$_i", "p1", "/repo-wt", "feature/wt")) }
+    world.threads = threads
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut g, world.projects[0], .Initial, .Full, GitRefreshOptions {}, world, 0)
+    let snap = gt_call1(out, .ProjectSnapshot)
+    let done = git_refresh_complete_call(mut g, snap.id,
+        gt_snapshot_reply_main(.Some(gt_branches("feature/pr-checks")), [gt_wt("/repo-wt", "feature/wt", false)], true), world, 0)
+    git_refresh_apply(mut world, done)
+    assert gt_count(done, .ProjectSnapshot) == 0
+    assert gt_count(done, .WorktreeStatusBatch) == 1 && gt_count(done, .WorktreeSource) == 1 && gt_count(done, .PollPrList) == 1
+    assert gt_count(done, .WatchWorktrees) == 1
+    let status_call = gt_call1(done, .WorktreeStatusBatch)
+    let source_call = gt_call1(done, .WorktreeSource)
+    let list_call = gt_call1(done, .PollPrList)
+    let status_done = git_refresh_complete_call(mut g, status_call.id, gt_wt_reply([]), world, 0)
+    git_refresh_apply(mut world, status_done)
+    let source_done = git_refresh_complete_call(mut g, source_call.id, GitRefreshReply { ok: true, source_info: [GitRefreshSourceEntry { branch: "feature/wt", info: gt_source_info("main", 1, 0) }] }, world, 0)
+    git_refresh_apply(mut world, source_done)
+    let out = git_refresh_complete_call(mut g, list_call.id, GitRefreshReply { ok: true }, world, 0)
+    let polls = gt_calls(out, .PollPr)
+    assert polls.len() == 2
+    let pr1 = gt_region_call(out, .PollPr, "feature/wt")
+    let pr2 = gt_region_call(out, .PollPr, "feature/pr-checks")
+    let _ = git_refresh_complete_call(mut g, pr1.id, GitRefreshReply { ok: true, pr: .Some(gt_pr(42)) }, world, 0)
+    let out = git_refresh_complete_call(mut g, pr2.id, GitRefreshReply { ok: true, pr: .Some(gt_pr(42)) }, world, 0)
+    git_refresh_apply(mut world, out)
+    if world.pr_data.get_view("/repo-wt") is .Some(slot) {
+        if gp_check_slot(slot, 42) { } else { assert false }
+    } else { assert false }
+    assert world.pr_data.contains("__branch:p1")
+    let every_pr = for thread in world.threads { if thread.pr_number != .Some(42) { break false } } else { true }
+    assert every_pr
+    if world.source_info.get_view("/repo-wt") is .Some(info) { assert info.source_branch == .Some("main") && info.commits_ahead == 1 } else { assert false }
+}
+
+priv fn gp_check_slot(slot: protocol.GitRefreshSlot, number: u64) -> bool {
+    match slot {
+        .Current { pr } => pr.data.number == number,
+        _ => false,
+    }
+}
+
+test "many distinct worktrees keep source and PR fan-out bounded and batch lookups replace per-branch reads" {
+    // Twelve worktrees without batch support: at most four source reads and 3+1 PR polls in flight.
+    let world = gt_world([gt_project("p1")])
+    let trees: Vec<GitRefreshWorktree> = []
+    for i in 0..12u64 {
+        trees.push(gt_wt("/repo-wt-$i", "feature/wt-$i", false))
+        world.threads.push(gt_thread("thread-$i", "p1", "/repo-wt-$i", "feature/wt-$i"))
+    }
+    world.source_batch_available = false
+    let _ = world.sidebar.thread_list_limits.insert("p1", 20)
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut g, world.projects[0], .Initial, .Full, GitRefreshOptions {}, world, 0)
+    let snap = gt_call1(out, .ProjectSnapshot)
+    let done = git_refresh_complete_call(mut g, snap.id, gt_snapshot_reply_main(.Some(gt_branches("feature/pr-checks")), trees, true), world, 0)
+    git_refresh_apply(mut world, done)
+    let status_call = gt_call1(done, .WorktreeStatusBatch)
+    let list_call = gt_call1(done, .PollPrList)
+    let source_calls = gt_calls(done, .WorktreeSource)
+    assert source_calls.len() == 4 && gt_count(done, .WorktreeSourceBatch) == 0
+    let _ = git_refresh_complete_call(mut g, status_call.id, gt_wt_reply([]), world, 0)
+    let emitted_sources = 4u64
+    let pending = source_calls.clone()
+    for i in 0..12u64 {
+        assert !pending.is_empty()
+        let call = pending[0].clone()
+        let _ = pending.try_remove(0)
+        let branch = call.branch.clone()
+        let out = git_refresh_complete_call(mut g, call.id, GitRefreshReply { ok: true, source_info: [GitRefreshSourceEntry { branch: branch, info: gt_source_info("main", 1, 0) }] }, world, 0)
+        for next in gt_calls(out, .WorktreeSource) {
+            pending.push(next.clone())
+            emitted_sources += 1
+        }
+    }
+    assert emitted_sources == 12 && pending.is_empty()
+    let out = git_refresh_complete_call(mut g, list_call.id, GitRefreshReply { ok: true }, world, 0)
+    let polls = gt_calls(out, .PollPr)
+    assert polls.len() == 4
+    let emitted_polls = 4u64
+    let completed = 0u64
+    while !polls.is_empty() {
+        let call = polls[0].clone()
+        let _ = polls.try_remove(0)
+        let out = git_refresh_complete_call(mut g, call.id, GitRefreshReply { ok: true, pr: .Some(gt_pr(42)) }, world, 0)
+        let more = gt_calls(out, .PollPr)
+        if more.len() > 1 { assert false }
+        for next in more {
+            polls.push(next.clone())
+            emitted_polls += 1
+        }
+        completed += 1
+        if completed > 20 { break }
+    }
+    assert emitted_polls == 13
+    // Six worktrees with batch support use one batched source read and reuse six bulk PRs.
+    let batch_world = gt_world([gt_project("p1")])
+    let batch_trees: Vec<GitRefreshWorktree> = []
+    for i in 0..6u64 {
+        batch_trees.push(gt_wt("/repo-wt-$i", "feature/wt-$i", false))
+        batch_world.threads.push(gt_thread("thread-$i", "p1", "/repo-wt-$i", "feature/wt-$i"))
+    }
+    let _ = batch_world.sidebar.thread_list_limits.insert("p1", 20)
+    let bg = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut bg, batch_world.projects[0], .Initial, .Full, GitRefreshOptions {}, batch_world, 0)
+    let snap = gt_call1(out, .ProjectSnapshot)
+    let done = git_refresh_complete_call(mut bg, snap.id, gt_snapshot_reply_main(.Some(gt_branches("feature/pr-checks")), batch_trees, true), batch_world, 0)
+    git_refresh_apply(mut batch_world, done)
+    let batch = gt_call1(done, .WorktreeSourceBatch)
+    assert batch.branches.len() == 6 && gt_count(done, .WorktreeSource) == 0 && gt_count(done, .WorktreeStatusBatch) == 1
+    let status_call = gt_call1(done, .WorktreeStatusBatch)
+    let list_call = gt_call1(done, .PollPrList)
+    let source_entries: Vec<GitRefreshSourceEntry> = []
+    for i in 0..6u64 {
+        source_entries.push(GitRefreshSourceEntry { branch: "feature/wt-$i", info: gt_source_info("main", 2, 1) })
+    }
+    let source_done = git_refresh_complete_call(mut bg, batch.id, GitRefreshReply { ok: true, source_info: source_entries }, batch_world, 0)
+    git_refresh_apply(mut batch_world, source_done)
+    let prs: Vec<GitRefreshPrEntry> = []
+    prs.push(GitRefreshPrEntry { branch: "feature/pr-checks", pr: gt_pr(100) })
+    for i in 0..6u64 { prs.push(GitRefreshPrEntry { branch: "feature/wt-$i", pr: gt_pr(200 + i) }) }
+    let status_done = git_refresh_complete_call(mut bg, status_call.id, gt_wt_reply([]), batch_world, 0)
+    git_refresh_apply(mut batch_world, status_done)
+    let out = git_refresh_complete_call(mut bg, list_call.id, GitRefreshReply { ok: true, prs: prs }, batch_world, 0)
+    git_refresh_apply(mut batch_world, out)
+    assert gt_count(out, .PollPr) == 0
+    for i in 0..6u64 {
+        assert gp_check_slot(gp_slot_or_missing(batch_world, "/repo-wt-$i"), 200 + i)
+        assert batch_world.threads[i].pr_number == .Some(200 + i)
+        if batch_world.source_info.get_view("/repo-wt-$i") is .Some(info) {
+            assert info.source_branch == .Some("main") && info.commits_ahead == 2 && info.source_ahead == 1
+        } else { assert false }
+    }
+    assert gp_check_slot(gp_slot_or_missing(batch_world, "__branch:p1"), 100)
+}
+
+priv fn gp_slot_or_missing(world: GitRefreshWorld, key: str) -> protocol.GitRefreshSlot {
+    if world.pr_data.get_view(key) is .Some(slot) { return slot.to_owned() }
+    protocol.GitRefreshSlot.Missing
+}
+
+test "merged PRs keep their association when a buffered full refresh finishes and source hosts use the same flow" {
+    let world = gt_world([gt_project("p1")])
+    world.threads = [gt_thread("t1", "p1", "/repo-wt", "feature/wt")]
+    world.threads[0].pr_number = .Some(42)
+    let _ = world.pr_data.insert("/repo-wt", .Current { pr: gt_pr(42) })
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut g, world.projects[0], .Manual, .Full, GitRefreshOptions {}, world, 0)
+    let snap = gt_call1(out, .ProjectSnapshot)
+    let done = git_refresh_complete_call(mut g, snap.id, gt_snapshot_reply_main(.Some(gt_branches("feature/pr-checks")), [gt_wt("/repo-wt", "feature/wt", false)], true), world, 0)
+    git_refresh_apply(mut world, done)
+    let status_call = gt_call1(done, .WorktreeStatusBatch)
+    let source_call = gt_call1(done, .WorktreeSource)
+    let list_call = gt_call1(done, .PollPrList)
+    let status_done = git_refresh_complete_call(mut g, status_call.id, gt_wt_reply([]), world, 0)
+    git_refresh_apply(mut world, status_done)
+    let source_done = git_refresh_complete_call(mut g, source_call.id, GitRefreshReply { ok: true, source_info: [GitRefreshSourceEntry { branch: "feature/wt", info: gt_source_info("main", 1, 0) }] }, world, 0)
+    git_refresh_apply(mut world, source_done)
+    let out = git_refresh_complete_call(mut g, list_call.id, GitRefreshReply { ok: true }, world, 0)
+    let wt_poll = gt_region_call(out, .PollPr, "feature/wt")
+    let main_poll = gt_region_call(out, .PollPr, "feature/pr-checks")
+    let _ = git_refresh_complete_call(mut g, main_poll.id, GitRefreshReply { ok: true }, world, 0)
+    let merged = gt_pr(42)
+    merged.data.state = "merged"
+    let kept_merged = merged.clone()
+    let _ = world.pr_data.insert("/repo-wt", .Current { pr: merged })
+    let out = git_refresh_complete_call(mut g, wt_poll.id, GitRefreshReply { ok: true }, world, 0)
+    git_refresh_apply(mut world, out)
+    assert gp_check_slot(gp_slot_or_missing(world, "/repo-wt"), 42) && world.threads[0].pr_number == .Some(42)
+    if world.pr_data.get_view("/repo-wt") is .Some(slot) {
+        match slot {
+            .Current { pr } => assert pr.data.state == "merged",
+            _ => assert false,
+        }
+    }
+    let _ = kept_merged
+    // Available source hosts (gitlab, bitbucket) refresh project and worktree reviews the same way.
+    for platform in ["gitlab", "bitbucket"] {
+        assert !platform.is_empty()
+        let host_world = gt_world([gt_project("p1")])
+        host_world.threads = [gt_thread("t1", "p1", "/repo-wt", "feature/wt")]
+        let hg = git_refresh_new("host-a", 1)
+        let out = git_refresh_refresh_project(mut hg, host_world.projects[0], .Manual, .Full, GitRefreshOptions {}, host_world, 0)
+        let snap = gt_call1(out, .ProjectSnapshot)
+        let done = git_refresh_complete_call(mut hg, snap.id, gt_snapshot_reply(gt_status(), .Some(gt_branches("feature/pr-checks")), .Some([]), .Some(true)), host_world, 0)
+        git_refresh_apply(mut host_world, done)
+        // Resolve the background status/source reads so the PR gate can finalize.
+        let status_call = gt_call1(done, .WorktreeStatusBatch)
+        let status_done = git_refresh_complete_call(mut hg, status_call.id, gt_wt_reply([]), host_world, 0)
+        git_refresh_apply(mut host_world, status_done)
+        let _ = status_done
+        let list_call = gt_call1(done, .PollPrList)
+        let out = git_refresh_complete_call(mut hg, list_call.id, GitRefreshReply { ok: true }, host_world, 0)
+        let main_pr = gt_region_call(out, .PollPr, "feature/pr-checks")
+        let wt_pr = gt_region_call(out, .PollPr, "feature/wt")
+        let _ = git_refresh_complete_call(mut hg, main_pr.id, GitRefreshReply { ok: true, pr: .Some(gt_pr(42)) }, host_world, 0)
+        let out = git_refresh_complete_call(mut hg, wt_pr.id, GitRefreshReply { ok: true, pr: .Some(gt_pr(42)) }, host_world, 0)
+        git_refresh_apply(mut host_world, out)
+        assert gp_check_slot(gp_slot_or_missing(host_world, "__branch:p1"), 42)
+        assert gp_check_slot(gp_slot_or_missing(host_world, "/repo-wt"), 42)
+    }
+}

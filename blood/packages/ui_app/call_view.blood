@@ -1,0 +1,183 @@
+namespace ui_app
+
+/// Size and colors shared by every call row in one transcript.
+@derive(Copy)
+priv struct CallLook {
+    size: f32
+    ink: poraui.core.RgbaColor
+    name: poraui.core.RgbaColor
+}
+
+/// Paths are shortened against the folder this thread works in.
+fn Model.call_place(s: Model) -> state.CallPlace {
+    for row in s.connection.workspace.threads {
+        if row.id != s.connection.timeline.thread { continue }
+        let .Some(project) = s.connection.workspace.projects.find { item => item.id == row.project } else { break }
+        if project.location.is_empty() { break }
+        let parsed: Option<protocol.ProjectOptionsLocation> =
+            try protocol.project_options_location(std.json.Cursor.new(project.location))
+        let .Some(root) = parsed else { break }
+        if !row.worktree.is_empty() {
+            if root.kind == "wsl" { root.linux_path = row.worktree.clone() } else { root.path = row.worktree.clone() }
+        }
+        return state.CallPlace { key: "${root.kind}|${root.path}|${root.linux_path}", location: .Some(move root) }
+    }
+    state.CallPlace {}
+}
+
+priv fn call_font(size: f32, face: u8 = ui.FACE_MONO) -> ui.Font {
+    ui.Font { size_pt: size, line_height: size * 1.25, face, explicit_face: true }
+}
+
+/// Clamped base GUI chat font size in CSS px.
+fn call_base_size(s: Model) -> f32 {
+    state.chat_window_gui_chat_base_font_px(s.chat_size.to_f64()).to_f32()
+}
+
+/// Commands and tools print one step below the chat text.
+fn call_size(s: Model) -> f32 {
+    state.chat_window_gui_chat_command_font_px(s.chat_size.to_f64()).to_f32()
+}
+
+/// Snapped collapsed-row pitch (height + gap) for the active chat font size and scale.
+fn call_row_pitch(s: Model) -> f32 {
+    state.chat_window_tool_call_row_pitch_px(s.chat_size.to_f64(), s.pixel_scale.to_f64()).to_f32()
+}
+
+fn call_mark(mark: state.CallMark) -> Lucide {
+    match mark {
+        .View => .Builtin(.Eye), .Picture => .Builtin(.Image), .Search => .Builtin(.SearchCode)
+        .Folder => .Builtin(.FolderSearch), .Git => .Builtin(.GitBranch), .Check => .Builtin(.Check)
+        .Package => .Builtin(.Package), .Command => .Builtin(.Terminal), .Edit => .Builtin(.Pencil)
+        .Delete => .Extra(.Trash), .Web => .Builtin(.Globe), .Server => .Builtin(.Plug)
+        .Skill => .Builtin(.Sparkles), .Agent => .Builtin(.Bot), .Clock => .Builtin(.Clock)
+        .Create => .Builtin(.FilePlus), .Plan => .Builtin(.ListChecks), .Download => .Builtin(.Download)
+        .File => .Builtin(.FileEdit), .Tool => .Builtin(.Wrench)
+    }
+}
+
+priv fn call_text(mut v: ui.View<Msg>, key: str, text: str, width: f32, look: CallLook, ink: poraui.core.RgbaColor,
+    face: u8 = ui.FACE_MONO) {
+    v.text_box(key, text, .Fixed(std.f32.max(1.0, width)), .Fixed(std.f32.ceil(look.size * 1.25)),
+        v.style(ui.Style { font: call_font(look.size, face), color: .Some(poraui.ink(ink)) }))
+}
+
+/// Keep the end of a long path. The cut is made in the text itself because the
+/// layout engine only shortens from the right.
+// UPSTREAM(blood/start-ellipsis): path_tail measures cells until text boxes can shorten from the start.
+fn path_tail(s: Model, mut v: ui.View<Msg>, path: str, room: f32, font: ui.Font) -> str {
+    if advance(s, mut v, path, font) <= room { return path.clone() }
+    let cells = (room / (font.size_pt * 0.6)).to_i64() - 1
+    if cells < 1 { return "…" }
+    let skip = (advance(s, mut v, path, font) / (font.size_pt * 0.6)).to_i64() - cells
+    let at = 0u64
+    while at < path.len() && skip > 0 {
+        let end = std.text.next_grapheme(path, at)
+        skip -= std.text.grapheme_width(path[at..end]).to_i64()
+        at = end
+    }
+    "…${path[at..path.len()]}"
+}
+
+priv fn call_dot(s: Model, mut v: ui.View<Msg>, look: CallLook) {
+    let font = call_font(look.size, ui.FACE_REGULAR)
+    call_text(mut v, "dot", "·", advance(s, mut v, "·", font), look, poraui.core.with_alpha(look.ink, 0.4), ui.FACE_REGULAR)
+}
+
+/// The title and trailing fact of one row, inside at most `room` points.
+priv fn call_words(s: Model, mut v: ui.View<Msg>, row: state.CallRow, look: CallLook, room: f32) {
+    let t = page_theme(s)
+    let mono = call_font(look.size)
+    let side = call_font(look.size, ui.FACE_MEDIUM)
+    let gap: f32 = 6.0
+    let dot = advance(s, mut v, "·", call_font(look.size, ui.FACE_REGULAR))
+    let meta = if row.failed && row.meta.is_empty() { 12.0 } else { advance(s, mut v, row.meta, side) }
+    let changes = if row.added.is_empty() { 0.0 } else {
+        advance(s, mut v, row.added, side) + advance(s, mut v, row.removed, side) + 4.0
+    }
+    let tail = if meta + changes > 0.0 { meta + changes + dot + gap * 2.0 } else { 0.0 }
+    let left = std.f32.max(24.0, room - tail)
+    if row.title.path.is_empty() {
+        call_text(mut v, "title", row.title.text, std.f32.min(left, advance(s, mut v, row.title.text, mono)), look, look.ink)
+    } else {
+        let lead = advance(s, mut v, row.title.prefix, mono)
+        v.row("target", ui.Box { align: .Center }) { mut v =>
+            call_text(mut v, "lead", row.title.prefix, lead, look, look.ink)
+            let space = std.f32.max(12.0, left - lead)
+            if row.name.is_empty() {
+                let shown = path_tail(s, mut v, row.title.path, space, mono)
+                call_text(mut v, "path", shown, advance(s, mut v, shown, mono), look, look.ink)
+                return
+            }
+            let name = std.f32.min(space, advance(s, mut v, row.name, mono))
+            call_text(mut v, "name", row.name, name, look, look.name)
+            let rest = space - name - 4.0
+            if row.folder.is_empty() || rest < look.size { return }
+            v.spacer("gap", .Fixed(4.0), .Fixed(1.0))
+            let shown = path_tail(s, mut v, row.folder, rest, mono)
+            call_text(mut v, "folder", shown, advance(s, mut v, shown, mono), look, look.ink)
+        }
+    }
+    if tail == 0.0 { return }
+    call_dot(s, mut v, look)
+    if row.failed && row.meta.is_empty() {
+        draw_lucide(mut v, "failed", .Builtin(.CircleAlert), 12.0, t.danger)
+    } else if !row.meta.is_empty() {
+        call_text(mut v, "meta", row.meta, meta, look, if row.failed { t.danger } else { look.ink }, ui.FACE_MEDIUM)
+    }
+    if !row.added.is_empty() {
+        v.row("changes", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            call_text(mut v, "added", row.added, advance(s, mut v, row.added, side), look, t.success, ui.FACE_MEDIUM)
+            call_text(mut v, "removed", row.removed, advance(s, mut v, row.removed, side), look, t.danger, ui.FACE_MEDIUM)
+        }
+    }
+}
+
+/// Where a row sits decides its spacing. Rows inside a group are denser.
+@derive(Copy, Eq)
+pub struct CallShape {
+    pub grouped: bool = false
+    pub open: bool = false
+    pub width: f32 = 0.0
+}
+
+// UPSTREAM(blood/text-shimmer): call_line shows a running call with still ink until text can sweep a highlight.
+/// One quiet line under the prose. It hugs its content, lights up under the
+/// pointer and shows its arrow only then, or always on a touch screen.
+fn call_line(s: Model, mut v: ui.View<Msg>, key: str, row: state.CallRow, shape: CallShape, move message: Option<Msg>) {
+    let t = page_theme(s)
+    let touch = s.surface == .Browser && !s.hover_capable
+    let small = compact(s.surface, v.width())
+    let size = call_size(s)
+    let line = std.f32.ceil(size * 1.25)
+    let pad: f32 = if shape.grouped { 0.0 } else { 8.0 }
+    let rise = if shape.grouped {
+        std.f32.max(18.0, call_row_pitch(s) - state.CHAT_WINDOW_ROW_GAP_PX.to_f32())
+    } else { line + 8.0 }
+    let height = if touch && small && message.is_some() { std.f32.max(32.0, rise) } else { rise }
+    let id = v.scope_id().child(key)
+    v.row(key, ui.Box { h: .Fixed(height), align: .Center }) { mut v =>
+        let trigger = v.scope_id().child("hug").child("show")
+        let lit = message.is_some() && (v.hover_within(id) || s.keys.focus == trigger)
+        let look = CallLook { size, ink: if lit { t.foreground } else { t.muted }, name: t.foreground }
+        let arrow: f32 = if message.is_some() { 20.0 } else { 0.0 }
+        v.stack("hug", ui.Box { h: .Fill, max_w: shape.width }) { mut v =>
+            if message is .Some(press) {
+                let clear = ui.Color.clear()
+                v.button_box("show", row.spoken, .Fill, .Fill, v.style(ui.Style {
+                    color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: if shape.grouped { 6.0 } else { 8.0 }
+                }), press.clone())
+                v.describe(if shape.open { ui.EXPANDED } else { 0u8 }, row.meta)
+            }
+            v.row("content", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(pad, 0.0) }) { mut v =>
+                if message.is_some() { v.decorative() }
+                draw_lucide(mut v, "icon", call_mark(row.title.mark), 12.0, look.ink)
+                call_words(s, mut v, row, look, shape.width - pad * 2.0 - 18.0 - arrow)
+                if message.is_none() { return }
+                if lit || touch {
+                    draw_icon(mut v, "arrow", .ChevronDown, 14.0, look.ink, "", 2.0, if shape.open { 180.0 } else { 0.0 })
+                } else { v.spacer("arrow-room", .Fixed(14.0), .Fixed(14.0)) }
+            }
+        }
+    }
+}

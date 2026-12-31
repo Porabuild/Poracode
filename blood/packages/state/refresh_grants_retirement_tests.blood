@@ -1,0 +1,118 @@
+namespace state
+
+test "retiring a pairing or migrated write withdraws secrets while retaining a dispatched queue fence" {
+    for taken in [false,true] {
+        let grants = refresh_grants_new()
+        let subject = protocol.connection_refresh_subject("test-id")
+        let flow = refresh_grants_pairing_begin(mut grants,"test-id","https://fixture.invalid/",
+            protocol.Tokens {access:"pending-access",refresh:"pending-refresh"})
+        let reads = take_refresh_grant_effects(mut grants)
+        assert reads.len()==1
+        assert refresh_grants_pairing_read_reply(mut grants,reads[0].id,.Ok,false,"")==.Committing
+        let job=refresh_pairing_pending(grants,flow)
+        if taken {
+            let commit=take_refresh_grant_effects(mut grants)
+            assert commit.len()==1 && commit[0].id==job
+        }
+        let owner=refresh_pairing_owner(grants,flow)
+        release_refresh_ownership(mut grants,subject,owner)
+        assert take_refresh_grant_effects(mut grants).is_empty()
+        assert refresh_pairing_status(grants,flow)==.Inert
+        assert refresh_grants_job_count(grants)==if taken {1} else {0}
+        assert refresh_grants_job_credentials_held(grants)==0 && refresh_pairing_credentials_held(grants,flow)==0
+        assert !refresh_grants_complete(mut grants,job,.Committed,"stale")
+        assert refresh_grants_job_count(grants)==0 && refresh_grants_result(grants,job)==.Some(.Conflict)
+        assert refresh_token_for(grants,subject).is_none() && refresh_bearer_for(grants,"test-id").is_none()
+        assert !refresh_pairing_published(grants,flow) && take_refresh_grant_effects(mut grants).is_empty()
+
+        let remote=protocol.remote_environment_refresh_subject("parent","env")
+        let h=refresh_grants_new()
+        let claim=acquire_refresh_ownership(mut h,remote)
+        let hydration=refresh_grants_hydrate_legacy(mut h,remote,[])
+        let current=take_refresh_grant_effects(mut h)
+        assert current.len()==1
+        assert refresh_grants_hydration_read_reply(mut h,current[0].id,.Missing,"")==.ReadingLegacy
+        let legacy=take_refresh_grant_effects(mut h)
+        assert legacy.len()==1
+        assert refresh_grants_hydration_read_reply(mut h,legacy[0].id,.Ok,"secret")==.WritingLegacy
+        let migration=if taken {
+            let dispatched=take_refresh_grant_effects(mut h)
+            assert dispatched.len()==1
+            dispatched[0].id
+        } else {0u64}
+        release_refresh_ownership(mut h,remote,claim)
+        assert refresh_hydration_phase(h,hydration)==.Inert && refresh_hydration_credentials_held(h,hydration)==0
+        assert refresh_grants_job_credentials_held(h)==0 && take_refresh_grant_effects(mut h).is_empty()
+        if taken {
+            assert !refresh_grants_complete(mut h,migration,.Committed,"unowned")
+            assert refresh_grants_result(h,migration)==.Some(.Conflict)
+        }
+        assert refresh_grants_job_count(h)==0 && !refresh_hydration_legacy_retired(h,hydration)
+        assert refresh_token_for(h,remote).is_none() && take_refresh_grant_effects(mut h).is_empty()
+    }
+}
+
+test "failed vault reads block writes and exchange until a current shared read verifies the slot" {
+    let h=refresh_grants_new()
+    let subject=protocol.remote_environment_refresh_subject("parent","env")
+    let owner=acquire_refresh_ownership(mut h,subject)
+    let flow=refresh_grants_hydrate_legacy(mut h,subject,[])
+    let current=take_refresh_grant_effects(mut h)
+    assert current.len()==1 && flow!=0
+    assert refresh_grants_hydration_read_reply(mut h,current[0].id,.Failed,"")==.Done
+    assert refresh_token_hydration_failed(h,subject)
+    assert refresh_grants_write(mut h,subject,"new",owner).is_none()
+    assert refresh_grants_begin_exchange(mut h,subject,owner,"").is_none()
+    let policy=SharedReadPolicy {require_owner:true,can_adopt:true}
+    let retry=refresh_grants_read_shared(mut h,subject,owner,"",policy)
+    assert refresh_grants_shared_read_reply(mut h,retry,.Ok,"current","",true,"confirmed")==.Adopted
+    assert !refresh_token_hydration_failed(h,subject) && refresh_token_for(h,subject)==.Some("current")
+    let .Some(save)=refresh_grants_write(mut h,subject,"next",owner) else {assert false;return}
+    assert refresh_grants_complete(mut h,save,.Committed,"committed")
+    assert take_refresh_grant_effects(mut h).is_empty()
+}
+
+test "malformed stored credentials are never adopted or emitted" {
+    let subject=protocol.connection_refresh_subject("slot")
+    let h=refresh_grants_new()
+    let owner=acquire_refresh_ownership(mut h,subject)
+    let invalid="invalid\r\nvalue"
+    let read=refresh_grants_read_grant(mut h,subject)
+    assert !refresh_grants_read_reply(mut h,read,.Ok,invalid)
+    assert refresh_token_hydration_failed(h,subject)
+    let policy=SharedReadPolicy {require_owner:true,can_adopt:true}
+    for bad_bearer in [true,false] {
+        let shared=refresh_grants_read_shared(mut h,subject,owner,"slot",policy)
+        let next=if bad_bearer {"grant"} else {invalid}
+        let bearer=if bad_bearer {invalid} else {"access"}
+        assert refresh_grants_shared_read_reply(mut h,shared,.Ok,next,bearer,true,"id")==.Refused
+        assert refresh_token_for(h,subject).is_none() && refresh_bearer_for(h,"slot").is_none()
+        assert refresh_token_hydration_failed(h,subject)
+    }
+    assert take_refresh_grant_effects(mut h).is_empty()
+}
+
+test "a rejected replacement endpoint cannot become a trusted slot on a second read" {
+    let subject=protocol.connection_refresh_subject("bound")
+    let grants=refresh_grants_new()
+    let owner=acquire_refresh_ownership(mut grants,subject)
+    remember_refresh_token(mut grants,subject,"own")
+    remember_refresh_bearer(mut grants,"bound","own-access")
+    observe_refresh_slot(mut grants,subject,true,"own-slot")
+    for _ in 0..2 {
+        let other=refresh_grants_read_shared(mut grants,subject,owner,"bound",
+            SharedReadPolicy {require_owner:true,can_adopt:false})
+        assert other!=0
+        assert refresh_grants_shared_read_reply(mut grants,other,.Ok,"other","different",true,"changed-slot")==.Refused
+        assert refresh_token_for(grants,subject)==.Some("own")
+        assert refresh_bearer_for(grants,"bound")==.Some("own-access")
+        assert refresh_slot_expected(grants,subject)=="p:own-slot"
+        assert refresh_grants_begin_exchange(mut grants,subject,owner,"bound").is_none()
+    }
+    let restored=refresh_grants_read_shared(mut grants,subject,owner,"bound",
+        SharedReadPolicy {require_owner:true,can_adopt:true})
+    assert refresh_grants_shared_read_reply(mut grants,restored,.Ok,"other","different",true,"changed-slot")==.Adopted
+    assert refresh_token_for(grants,subject)==.Some("other")
+    assert refresh_bearer_for(grants,"bound")==.Some("different")
+    assert refresh_slot_expected(grants,subject)=="p:changed-slot"
+}

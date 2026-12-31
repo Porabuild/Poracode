@@ -1,0 +1,361 @@
+namespace state
+
+priv fn usage_merge_partial_snapshots(existing: Vec<UsageSnapshotData>, incoming: Vec<UsageSnapshotData>) -> Vec<UsageSnapshotData> {
+    let out: Vec<UsageSnapshotData> = []
+    let replaced = Set.new<str>()
+    for item in existing {
+        let next = usage_snapshot_find(incoming, item.provider_id)
+        if next is .Some(value) {
+            out.push(value.clone())
+            let _ = replaced.insert(item.provider_id.clone())
+        } else { out.push(item.clone()) }
+    }
+    for item in incoming {
+        if !replaced.contains(item.provider_id) { out.push(item.clone()) }
+    }
+    move out
+}
+
+priv fn usage_apply_current_success(mut p: UsagePrefs, response: UsageResponseData, was_refresh: bool, partial: Vec<str>, request: u64) {
+    let data = p.current
+    let previous = std.mem.replace(mut data.snapshots,[])
+    data.pending = false
+    data.refreshing = false
+    data.initialized = true
+    data.failed = false
+    data.from_cache = response.from_cache
+    data.request_partial = []
+    if was_refresh {
+        data.update_required = false
+        data.snapshots = if partial.is_empty() { response.snapshots.clone() }
+            else { usage_merge_partial_snapshots(previous, response.snapshots) }
+        let _ = request
+    } else {
+        data.snapshots = response.snapshots.clone()
+        data.last_read_at = request
+        data.last_read_completed = true
+    }
+    if !was_refresh {
+        for row in mut data.snapshots {
+            if usage_snapshot_find(previous,row.provider_id) is .Some(prior) && prior.fetched_at>row.fetched_at {
+                row=prior
+            }
+        }
+    }
+    p.current = move data
+    p.current_fallback_read = false
+    p.generation += 1
+}
+
+pub fn UsagePrefs.start_current_read(mut p: UsagePrefs, mut c: Connection, now: u64) -> bool {
+    if p.token != 0 || p.legacy_token != 0 { return false }
+    p.next_request += 1
+    let request = p.next_request
+    let call: Option<u64> = try c.call("getProviderUsage", "{}")
+    let .Some(token) = call else {
+        let data = p.current
+        data.initialized = true
+        data.failed = true
+        data.pending = false
+        data.refreshing = false
+        data.request = request
+        data.request += 1
+        data.last_requested_at = now
+        p.current = move data
+        p.current_read_wanted = false
+        p.current_fallback_read = false
+        return false
+    }
+    p.token = token
+    p.request_kind = "read"
+    p.token_host = c.host_id.clone()
+    p.token_client = c.nonce.clone()
+    p.token_endpoint = c.endpoint.clone()
+    p.token_epoch = c.epoch
+    let data = p.current
+    data.request = request
+    data.pending = true
+    data.refreshing = false
+    data.last_requested_at = now
+    data.request_partial = []
+    p.current = move data
+    p.current_read_wanted = false
+    p.current_fallback_read = false
+    p.generation += 1
+    true
+}
+
+pub fn UsagePrefs.start_current_refresh(mut p: UsagePrefs, mut c: Connection, provider_ids: Vec<str>, now: u64) -> bool {
+    if p.current.refreshing { return false }
+    if !usage_connection_can_refresh(c) { return false }
+    if p.token != 0 || p.legacy_token != 0 {
+        usage_release_current(mut p, mut c)
+    }
+    let payload = if provider_ids.is_empty() {
+        "{\"force\":true}"
+    } else {
+        "{\"providerIds\":${std.json.encode(provider_ids.clone())},\"force\":true}"
+    }
+    p.next_request += 1
+    let request = p.next_request
+    let call: Option<u64> = try c.call("refreshProviderUsage", payload)
+    let .Some(token) = call else {
+        let data = p.current
+        data.initialized = true
+        data.failed = true
+        data.update_required = false
+        data.pending = false
+        data.refreshing = false
+        data.request = request
+        data.last_requested_at = now
+        p.current = move data
+        return false
+    }
+    p.token = token
+    p.request_kind = "refresh"
+    p.token_host = c.host_id.clone()
+    p.token_client = c.nonce.clone()
+    p.token_endpoint = c.endpoint.clone()
+    p.token_epoch = c.epoch
+    let data = p.current
+    data.request = request
+    data.pending = true
+    data.refreshing = true
+    data.failed = false
+    data.last_requested_at = now
+    data.request_partial = provider_ids.clone()
+    p.current = move data
+    p.current_fallback_read = false
+    p.generation += 1
+    true
+}
+
+pub fn UsagePrefs.refresh_provider(mut p: UsagePrefs, mut c: Connection, provider_id: str, now: u64) -> bool {
+    if provider_id.is_empty() { return false }
+    if !usage_connection_can_refresh(c) { return false }
+    let ids: Vec<str> = []
+    ids.push(provider_id.clone())
+    p.start_current_refresh(mut c, ids, now)
+}
+
+priv fn usage_unsupported_refresh(code: u64, error: str) -> bool {
+    if code == 403 && error == "git_procedure_not_allowed" { return true }
+    if code == 404 && error == "not_found" { return true }
+    false
+}
+
+priv fn usage_current_failure(mut p: UsagePrefs, mut c: Connection, code: u64, error: str, was_refresh: bool, now: u64) {
+    let unsupported = usage_unsupported_refresh(code, error)
+    if !was_refresh && unsupported && c.phase == .Live && c.permits("provider-usage") {
+        let token_opt: Option<u64> = try c.request_json("provider-usage", Command {})
+        let .Some(token) = token_opt else {
+            let data = p.current
+            data.initialized = true
+            data.failed = true
+            data.pending = false
+            data.refreshing = false
+            data.update_required = false
+            data.request_partial = []
+            p.current = move data
+            return
+        }
+        p.legacy_token = token
+        p.request_kind = "read"
+        p.token_host = c.host_id.clone()
+        p.token_client = c.nonce.clone()
+        p.token_endpoint = c.endpoint.clone()
+        p.token_epoch = c.epoch
+        let data = p.current
+        data.pending = true
+        data.refreshing = false
+        data.last_requested_at = now
+        p.current = move data
+        p.token = 0
+        return
+    }
+    let data = p.current
+    data.pending = false
+    data.refreshing = false
+    data.initialized = true
+    data.failed = true
+    data.request_partial = []
+    if was_refresh {
+        data.update_required = unsupported
+        if unsupported && !data.last_read_completed { p.current_fallback_read = true }
+    } else {
+        data.update_required = false
+    }
+    p.current = move data
+    p.generation += 1
+}
+
+priv fn usage_process_current_tokens(mut p: UsagePrefs, mut c: Connection, now: u64) {
+    if p.token != 0 {
+        let owned = p.token_host == c.host_id && p.token_client == c.nonce &&
+            p.token_endpoint == c.endpoint && p.token_epoch == c.epoch
+        if !owned {
+            usage_release_current(mut p,mut c)
+            return
+        } else if c.receipt(p.token) is .Some(reply) {
+            let token = std.mem.replace(mut p.token, 0)
+            let was_refresh = p.request_kind == "refresh"
+            let partial = p.current.request_partial.clone()
+            let request = p.current.request
+            p.request_kind = ""
+            p.token_host = ""
+            p.token_client = ""
+            p.token_endpoint = ""
+            p.token_epoch = 0
+            let _ = token
+            if reply.ok() {
+                let parsed: Option<UsageResponseData> = try usage_response(reply.data)
+                if parsed is .Some(response) {
+                    let kind:UsageReadKind=if !was_refresh {.Background} else if partial.is_empty() {.RefreshAll} else {.RefreshOne}
+                    c.accept_usage(response.rail.clone(), kind)
+                    usage_apply_current_success(mut p, response, was_refresh, partial, request)
+                } else {
+                    usage_current_failure(mut p, mut c, 0, "invalid-result", was_refresh, now)
+                }
+            } else {
+                usage_current_failure(mut p, mut c, reply.code, reply.error, was_refresh, now)
+            }
+        }
+    }
+    if p.legacy_token != 0 {
+        let owned = p.token_host == c.host_id && p.token_client == c.nonce &&
+            p.token_endpoint == c.endpoint && p.token_epoch == c.epoch
+        if !owned {
+            usage_release_current(mut p,mut c)
+            return
+        } else if c.receipt(p.legacy_token) is .Some(reply) {
+            let token = std.mem.replace(mut p.legacy_token, 0)
+            let _ = token
+            p.current.pending = false
+            p.current.refreshing = false
+            p.current.request_partial = []
+            p.request_kind = ""
+            p.token_host = ""
+            p.token_client = ""
+            p.token_endpoint = ""
+            p.token_epoch = 0
+            if reply.ok() {
+                let parsed: Option<UsageResponseData> = try usage_response(reply.data)
+                if parsed is .Some(response) {
+                    let request = p.current.request
+                    c.accept_usage(response.rail.clone(), .Background)
+                    usage_apply_current_success(mut p, response, false, [], request)
+                } else {
+                    p.current.initialized = true
+                    p.current.failed = true
+                    p.current.update_required = false
+                    p.generation += 1
+                }
+            } else {
+                p.current.initialized = true
+                p.current.failed = true
+                p.current.update_required = false
+                p.generation += 1
+            }
+        }
+    }
+}
+
+pub fn UsagePrefs.update(mut p: UsagePrefs, mut c: Connection, remote_client: bool, status: str, now: u64) {
+    if !p.active { return }
+    usage_bind(mut p, mut c)
+    let target = if remote_client { "" } else if p.scope is .Some(id) { id.clone() } else { "" }
+    if p.view_scope != target {
+        usage_release_current(mut p, mut c)
+        usage_cancel_host_request(mut p)
+        p.view_scope = target.clone()
+        p.view_generation += 1
+        p.generation += 1
+        if target.is_empty() {
+            p.current_read_wanted = true
+        } else if p.scope is .Some(id) && (p.hosts.find_index { host => host.id == id }) is .Some(index) {
+            p.hosts[index].read_wanted = true
+        }
+    }
+    let can_read = usage_connection_can_read(c)
+    let can_refresh = usage_connection_can_refresh(c)
+    let online = status == "online"
+    if target.is_empty() {
+        if c.phase == .Live && !can_read {
+            if p.token != 0 || p.legacy_token != 0 || p.current.initialized || !p.current.snapshots.is_empty() {
+                usage_release_current(mut p,mut c)
+                usage_reset_current(mut p)
+                p.view_generation += 1
+                p.generation += 1
+            }
+            p.seen_refresh_version=p.refresh_version
+            return
+        }
+        usage_process_current_tokens(mut p, mut c, now)
+        if p.refresh_version != p.seen_refresh_version {
+            p.seen_refresh_version = p.refresh_version
+            if p.refresh_version > 0 && can_refresh && !p.current.refreshing {
+                let _ = p.start_current_refresh(mut c, [], now)
+            }
+        }
+        if p.current_read_wanted && online && can_read && !p.current.pending && !p.current.refreshing &&
+            p.token == 0 && p.legacy_token == 0 {
+            let _ = p.start_current_read(mut c, now)
+        }
+        if p.current_fallback_read && online && can_read && !p.current.pending && !p.current.refreshing &&
+            p.token == 0 && p.legacy_token == 0 {
+            let _ = p.start_current_read(mut c, now)
+        }
+        if online && can_read && !p.current.pending && !p.current.refreshing &&
+            p.token == 0 && p.legacy_token == 0 && p.current.last_requested_at > 0 &&
+            now >= p.current.last_requested_at.saturating_add(USAGE_READ_INTERVAL_MS) {
+            let _ = p.start_current_read(mut c, now)
+        }
+        return
+    }
+    let .Some(index) = p.hosts.find_index { host => host.id == target } else { return }
+    let host = p.hosts[index].clone()
+    let data = host.data.clone()
+    if p.refresh_version != p.seen_refresh_version {
+        p.seen_refresh_version = p.refresh_version
+        if p.refresh_version > 0 && host.can_refresh && !data.refreshing {
+            let _ = p.request_host_refresh(host.id.clone(), [], true, now)
+            return
+        }
+    }
+    let wants = host.read_wanted
+    let timer = host.status == "online" && host.can_read && !data.pending && !data.refreshing &&
+        data.last_requested_at > 0 && now >= data.last_requested_at.saturating_add(USAGE_READ_INTERVAL_MS)
+    if wants || timer {
+        if host.status == "online" && host.can_read && !data.pending && !data.refreshing {
+            p.next_request += 1
+            let request = p.next_request
+            let next = host.data
+            next.request = request
+            next.pending = true
+            next.refreshing = false
+            next.last_requested_at = now
+            next.request_partial = []
+            p.hosts[index].data = move next
+            p.hosts[index].read_wanted = false
+            p.host_request = .Some(UsageHostRequest {
+                host: host.id.clone(), request, refresh: false, provider_ids: [], force: false
+            })
+            p.generation += 1
+        }
+    }
+}
+
+pub fn UsagePrefs.deadline(p: UsagePrefs, c: Connection, remote_client: bool) -> u64 {
+    if !p.active { return 0 }
+    let target = if remote_client { "" } else if p.scope is .Some(id) { id.clone() } else { "" }
+    if target.is_empty() {
+        let status = p.current_status(c)
+        if status != "online" || !usage_connection_can_read(c) || p.current.pending || p.current.refreshing ||
+            p.token != 0 || p.legacy_token != 0 || p.current.last_requested_at == 0 { return 0 }
+        return p.current.last_requested_at.saturating_add(USAGE_READ_INTERVAL_MS)
+    }
+    let .Some(host) = p.selected_host() else { return 0 }
+    if host.status != "online" || !host.can_read || host.data.pending || host.data.refreshing ||
+        host.data.last_requested_at == 0 { return 0 }
+    host.data.last_requested_at.saturating_add(USAGE_READ_INTERVAL_MS)
+}

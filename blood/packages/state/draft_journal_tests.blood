@@ -1,0 +1,993 @@
+namespace state
+
+priv struct DjtStorage {
+    entries: Vec<protocol.DraftJournalStorageEntry> = [],
+    writes: u64 = 0,
+    removes: u64 = 0,
+    fail_writes: bool = false,
+    quota_while_key: str = "",
+    relief_enabled: bool = false,
+    relief_remove_key: str = "",
+    relief_free_bytes: u64 = 0,
+    relief_calls: u64 = 0,
+    relief_min_bytes: Vec<u64> = [],
+    failed_events: u64 = 0,
+    error_messages: Vec<str> = [],
+    backups: Vec<str> = [],
+    protected_paths: Vec<str> = [],
+    reclaimed_paths: Vec<str> = [],
+    barrier_acquires: u64 = 0,
+    barrier_releases: u64 = 0,
+    schedule_events: u64 = 0,
+    cancel_events: u64 = 0,
+    log: Vec<str> = []
+}
+
+priv fn DjtStorage.get(storage: DjtStorage, key: str) -> Option<str> {
+    for entry in storage.entries {
+        if entry.key == key { return .Some(entry.value.clone()) }
+    }
+    .None
+}
+
+priv fn DjtStorage.has(storage: DjtStorage, key: str) -> bool {
+    storage.get(key).is_some()
+}
+
+priv fn DjtStorage.set(mut storage: DjtStorage, key: str, value: str) {
+    for i in 0..storage.entries.len() {
+        if storage.entries[i].key == key {
+            storage.entries[i].value = value.clone()
+            return
+        }
+    }
+    storage.entries.push(protocol.DraftJournalStorageEntry {
+        key: key.clone(), value: value.clone()
+    })
+}
+
+priv fn DjtStorage.remove(mut storage: DjtStorage, key: str) -> bool {
+    for i in 0..storage.entries.len() {
+        if storage.entries[i].key == key {
+            let _ = storage.entries.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+priv fn DjtStorage.snapshot(storage: DjtStorage) -> Vec<protocol.DraftJournalStorageEntry> {
+    storage.entries.clone()
+}
+
+priv fn DjtStorage.log_index(storage: DjtStorage, prefix: str) -> u64 {
+    for i in 0..storage.log.len() {
+        if storage.log[i].starts_with(prefix) { return i }
+    }
+    9999
+}
+
+priv fn djt_text(value: str) -> protocol.DraftDeliveryContent {
+    protocol.DraftDeliveryContent { segments: [protocol.prompt_text(value)], attachments: [] }
+}
+
+priv fn djt_image_content() -> protocol.DraftDeliveryContent {
+    protocol.DraftDeliveryContent {
+        segments: [protocol.prompt_text("Unsent 日本語\nsecond line")],
+        attachments: [
+            protocol.DraftDeliveryAttachment {
+                id: "image",
+                path: "/saved/image.png",
+                name: "image.png",
+                is_image: true
+            }
+        ]
+    }
+}
+
+priv fn djt_selection_json() -> str {
+    "{\"agentKind\":\"fixture-agent\",\"model\":\"fixture-model\",\"mode\":\"plan\"}"
+}
+
+priv fn djt_log(recovery: str) -> bool {
+    recovery.contains("\"target\":\"local-checkpoint\"") &&
+        recovery.contains("\"recoveryContent\"")
+}
+
+priv fn djt_write_fails(storage: DjtStorage) -> bool {
+    if storage.fail_writes { return true }
+    !storage.quota_while_key.is_empty() && storage.has(storage.quota_while_key)
+}
+
+priv fn djt_pump(mut journal: DraftJournal, mut storage: DjtStorage) -> u64 {
+    let steps = 0
+    loop {
+        let effects = draft_journal_take_effects(mut journal)
+        if effects.is_empty() { break }
+        steps += 1
+        for effect in effects {
+            let token = effect.token
+            let kind = effect.kind
+            if kind == .WriteValue {
+                storage.log.push("write:${effect.key}")
+                if djt_write_fails(storage) {
+                    let snap = storage.snapshot()
+                    let _ = draft_journal_complete_write(mut journal, token,
+                        .QuotaExceeded, "The quota has been exceeded.", snap)
+                } else {
+                    let key = effect.key.clone()
+                    let value = effect.value.clone()
+                    storage.set(key, value)
+                    storage.writes += 1
+                    let snap = storage.snapshot()
+                    let _ = draft_journal_complete_write(mut journal, token, .Ok, "", snap)
+                }
+            } else if kind == .RemoveValue {
+                storage.log.push("remove:${effect.key}")
+                let matched = false
+                if effect.has_expected {
+                    match storage.get(effect.key) {
+                        .Some(current) => {
+                            if current == effect.expected { matched = true }
+                        }
+                        .None => ()
+                    }
+                } else {
+                    matched = true
+                }
+                if matched {
+                    let key = effect.key.clone()
+                    let _ = storage.remove(key)
+                    storage.removes += 1
+                }
+                let snap = storage.snapshot()
+                let _ = draft_journal_complete_remove(mut journal, token, .Ok, "", snap)
+            } else if kind == .RelievePressure {
+                storage.relief_calls += 1
+                storage.relief_min_bytes.push(effect.min_bytes)
+                storage.log.push("relief:${effect.min_bytes}")
+                let freed = if storage.relief_enabled {
+                    if !storage.relief_remove_key.is_empty() {
+                        let key = storage.relief_remove_key.clone()
+                        let _ = storage.remove(key)
+                    }
+                    storage.relief_free_bytes
+                } else {
+                    0
+                }
+                let snap = storage.snapshot()
+                let _ = draft_journal_complete_relief(mut journal, token, freed, snap)
+            } else if kind == .AcquireMetadataWrite {
+                storage.barrier_acquires += 1
+                storage.log.push("barrier")
+                let snap = storage.snapshot()
+                let _ = draft_journal_complete_barrier(mut journal, token, true, snap)
+            } else if kind == .ReleaseMetadataWrite {
+                storage.barrier_releases += 1
+                storage.log.push("release")
+            } else if kind == .BackupRecovery {
+                storage.log.push("backup")
+                storage.backups.push(effect.value.clone())
+            } else if kind == .ReportFailure {
+                storage.log.push("report")
+                storage.error_messages.push(effect.message.clone())
+                if effect.notify { storage.failed_events += 1 }
+            } else if kind == .ScheduleFlush {
+                storage.schedule_events += 1
+                storage.log.push("schedule:${effect.delay_ms}")
+            } else if kind == .CancelFlush {
+                storage.cancel_events += 1
+                storage.log.push("cancel")
+            } else if kind == .ProtectReferences {
+                for i in 0..effect.paths.len() {
+                    storage.protected_paths.push(effect.paths[i].clone())
+                }
+                storage.log.push("protect")
+            } else if kind == .ReclaimAssets {
+                for i in 0..effect.paths.len() {
+                    storage.reclaimed_paths.push(effect.paths[i].clone())
+                }
+                storage.log.push("reclaim")
+            }
+        }
+        if steps >= 500 { break }
+    }
+    steps
+}
+
+priv fn djt_seed(mut storage: DjtStorage, key: str, value: str) {
+    storage.set(key, value)
+}
+
+priv fn djt_load_one(drafts: Vec<protocol.DraftJournalLoadedDraft>, id: str)
+    -> Option<protocol.DraftDeliveryContent> {
+    for draft in drafts {
+        if draft.id == id { return .Some(draft.content.clone()) }
+    }
+    .None
+}
+
+priv fn djt_ids(drafts: Vec<protocol.DraftJournalLoadedDraft>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for draft in drafts { ids.push(draft.id.clone()) }
+    move ids
+}
+
+priv fn djt_record(draft_id: str, revision: u64, content: protocol.DraftDeliveryContent)
+    -> protocol.DraftJournalRecord {
+    protocol.DraftJournalRecord {
+        draft_id: draft_id.clone(), revision: revision, content: content.clone()
+    }
+}
+
+test "draft journal recovers serialized text and durable attachments in a new client instance" {
+    let storage = DjtStorage {}
+    let first = draft_journal_new("window-a", false)
+    assert draft_journal_save(mut first, storage.snapshot(), "thread",
+        "remote:server-a:thread:1", djt_image_content())
+    let _ = djt_pump(mut first, mut storage)
+    assert storage.writes == 0
+    draft_journal_dispatch_timer(mut first, storage.snapshot())
+    let _ = djt_pump(mut first, mut storage)
+    assert storage.writes == 1
+    let name = protocol.draft_journal_key("thread", "remote:server-a:thread:1")
+    let raw = storage.get(name)
+    assert raw is .Some(value) && value.contains("\"formatVersion\":2")
+    let reloaded = draft_journal_new("window-b", false)
+    let loaded = draft_journal_load(mut reloaded, storage.snapshot(), "thread")
+    assert djt_ids(loaded) == ["remote:server-a:thread:1"]
+    let restored = djt_load_one(loaded, "remote:server-a:thread:1")
+    assert restored is .Some(content) &&
+        protocol.draft_delivery_content_json(content) ==
+            protocol.draft_delivery_content_json(djt_image_content())
+    let .Some(content) = restored else { assert false; return }
+    assert content.segments[0].content == "Unsent 日本語\nsecond line"
+    assert content.attachments[0].id == "image" && content.attachments[0].path == "/saved/image.png"
+    assert content.attachments[0].name == "image.png" && content.attachments[0].is_image
+}
+
+test "draft journal keeps old text drafts and selection metadata across reloads" {
+    let storage = DjtStorage {}
+    let legacy_name = "poracode-composer-draft-v1:[\"thread\",\"old\"]"
+    let legacy_value = "{\"segments\":[{\"kind\":\"text\",\"content\":\"old draft\"}],\"attachments\":[]}"
+    djt_seed(mut storage, legacy_name, legacy_value)
+    let store = draft_journal_new("window-a", false)
+    let loaded_old = draft_journal_load(mut store, storage.snapshot(), "thread")
+    assert loaded_old.len() == 1
+    let old = djt_load_one(loaded_old, "old")
+    assert old is .Some(content) &&
+        protocol.draft_delivery_content_json(content) ==
+            protocol.draft_delivery_content_json(djt_text("old draft"))
+    let _ = djt_pump(mut store, mut storage)
+    let segments: Vec<protocol.PromptSegment> = [
+        protocol.prompt_text("old draft"),
+        protocol.PromptSegment {
+            kind: "text", content: "selected\ntext", selection: true
+        }
+    ]
+    assert draft_journal_save(mut store, storage.snapshot(), "thread", "one",
+        protocol.DraftDeliveryContent { segments: segments.clone(), attachments: [] })
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    let restored = draft_journal_new("window-b", false)
+    let loaded = draft_journal_load(mut restored, storage.snapshot(), "thread")
+    let one = djt_load_one(loaded, "one")
+    assert one is .Some(content) && content.segments.len() == 2
+    let .Some(content) = one else { assert false; return }
+    assert content.segments[0].kind == "text" && content.segments[0].content == "old draft"
+    assert content.segments[1].kind == "text" && content.segments[1].content == "selected\ntext"
+    assert content.segments[1].selection
+    let segment_json = protocol.prompt_segment_json(content.segments[1].clone())
+    let checked = protocol.parse_prompt_segment(std.json.Cursor.new(segment_json))?
+    assert checked.kind == "text" && checked.content == "selected\ntext" && checked.selection
+}
+
+test "draft journal coalesces rapid typing and flushes the latest content on pagehide" {
+    let storage = DjtStorage {}
+    let store = draft_journal_new("window-a", false)
+    assert draft_journal_save(mut store, storage.snapshot(), "project", "one", djt_text("first"))
+    assert draft_journal_save(mut store, storage.snapshot(), "project", "one", djt_text("latest"))
+    let _ = djt_pump(mut store, mut storage)
+    assert storage.writes == 0 && storage.schedule_events == 1
+    draft_journal_dispatch_pagehide(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    assert storage.writes == 1
+    let loaded = draft_journal_load(mut store, storage.snapshot(), "project")
+    let current = djt_load_one(loaded, "one")
+    assert current is .Some(content) && content.segments[0].content == "latest"
+    draft_journal_dispatch_timer(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    assert storage.writes == 1
+    assert storage.cancel_events >= 1
+}
+
+test "draft journal does not resurrect a sent or discarded draft from a queued checkpoint" {
+    let storage = DjtStorage {}
+    let store = draft_journal_new("window-a", false)
+    assert draft_journal_save(mut store, storage.snapshot(), "thread", "one", djt_text("first"))
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    let name = protocol.draft_journal_key("thread", "one")
+    assert storage.has(name)
+    assert draft_journal_save(mut store, storage.snapshot(), "thread", "one",
+        djt_text("retyped before discard"))
+    assert draft_journal_remove(mut store, storage.snapshot(), "thread", "one", false)
+    draft_journal_dispatch_pagehide(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    let loaded = draft_journal_load(mut store, storage.snapshot(), "thread")
+    assert loaded.is_empty()
+    draft_journal_dispatch_timer(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    assert draft_journal_load(mut store, storage.snapshot(), "thread").is_empty()
+    assert !storage.has(name)
+}
+
+test "draft journal keeps different servers projects and windows from overwriting unrelated drafts" {
+    let storage = DjtStorage {}
+    let first = draft_journal_new("window-1", false)
+    let second = draft_journal_new("window-2", false)
+    assert draft_journal_save(mut first, storage.snapshot(), "thread", "remote:a:thread:1",
+        djt_text("a"))
+    let _ = djt_pump(mut first, mut storage)
+    assert draft_journal_save(mut second, storage.snapshot(), "thread", "remote:b:thread:1",
+        djt_text("b"))
+    assert draft_journal_save(mut second, storage.snapshot(), "project", "remote:a:thread:1",
+        djt_text("p"))
+    let _ = djt_pump(mut second, mut storage)
+    draft_journal_flush(mut first, storage.snapshot())
+    let _ = djt_pump(mut first, mut storage)
+    draft_journal_flush(mut second, storage.snapshot())
+    let _ = djt_pump(mut second, mut storage)
+    let threads = draft_journal_load(mut first, storage.snapshot(), "thread")
+    assert djt_ids(threads) == ["remote:a:thread:1", "remote:b:thread:1"]
+    let projects = draft_journal_load(mut first, storage.snapshot(), "project")
+    assert djt_ids(projects) == ["remote:a:thread:1"]
+}
+
+test "draft journal adopts a draft another window changed after this window cached it" {
+    let storage = DjtStorage {}
+    let main = draft_journal_new("main", false)
+    let thread_window = draft_journal_new("thread-window", false)
+    assert draft_journal_save(mut main, storage.snapshot(), "thread", "one",
+        djt_text("typed in main"))
+    let _ = djt_pump(mut main, mut storage)
+    draft_journal_flush(mut main, storage.snapshot())
+    let _ = djt_pump(mut main, mut storage)
+    let initial = draft_journal_load(mut thread_window, storage.snapshot(), "thread")
+    let initial_one = djt_load_one(initial, "one")
+    assert initial_one is .Some(content) && content.segments[0].content == "typed in main"
+    assert draft_journal_save(mut thread_window, storage.snapshot(), "thread", "one",
+        djt_text("edited in its own window"))
+    draft_journal_flush(mut thread_window, storage.snapshot())
+    let _ = djt_pump(mut thread_window, mut storage)
+    draft_journal_refresh(mut main, "thread", "one")
+    let adopted = draft_journal_load(mut main, storage.snapshot(), "thread")
+    let adopted_one = djt_load_one(adopted, "one")
+    assert adopted_one is .Some(content) &&
+        content.segments[0].content == "edited in its own window"
+    assert draft_journal_save(mut main, storage.snapshot(), "thread", "one",
+        djt_text("continued in main"))
+    draft_journal_flush(mut main, storage.snapshot())
+    let _ = djt_pump(mut main, mut storage)
+    let fresh = draft_journal_new("fresh", false)
+    let loaded = draft_journal_load(mut fresh, storage.snapshot(), "thread")
+    let final_one = djt_load_one(loaded, "one")
+    assert final_one is .Some(content) && content.segments[0].content == "continued in main"
+}
+
+test "draft journal drops a write this window still had queued when the draft comes back" {
+    let storage = DjtStorage {}
+    let main = draft_journal_new("main", false)
+    let thread_window = draft_journal_new("thread-window", false)
+    assert draft_journal_save(mut main, storage.snapshot(), "thread", "one",
+        djt_text("typed in main"))
+    let _ = djt_pump(mut main, mut storage)
+    draft_journal_flush(mut main, storage.snapshot())
+    let _ = djt_pump(mut main, mut storage)
+    let _ = draft_journal_load(mut thread_window, storage.snapshot(), "thread")
+    assert draft_journal_save(mut thread_window, storage.snapshot(), "thread", "one",
+        djt_text("edited in its own window"))
+    draft_journal_flush(mut thread_window, storage.snapshot())
+    let _ = djt_pump(mut thread_window, mut storage)
+    let before = storage.writes
+    assert draft_journal_save(mut main, storage.snapshot(), "thread", "one",
+        djt_text("stale write from main"))
+    let _ = djt_pump(mut main, mut storage)
+    draft_journal_refresh(mut main, "thread", "one")
+    draft_journal_flush(mut main, storage.snapshot())
+    let _ = djt_pump(mut main, mut storage)
+    assert storage.writes == before
+    let local = draft_journal_load(mut main, storage.snapshot(), "thread")
+    let local_one = djt_load_one(local, "one")
+    assert local_one is .Some(content) &&
+        content.segments[0].content == "edited in its own window"
+    let fresh = draft_journal_new("fresh", false)
+    let loaded = draft_journal_load(mut fresh, storage.snapshot(), "thread")
+    let fresh_one = djt_load_one(loaded, "one")
+    assert fresh_one is .Some(content) &&
+        content.segments[0].content == "edited in its own window"
+}
+
+test "draft journal starts without drafts for a previous-version profile and isolates corrupt records" {
+    let storage = DjtStorage {}
+    djt_seed(mut storage, "poracode-app-v2", "{\"version\":5,\"state\":{\"threads\":[]}}")
+    djt_seed(mut storage, "poracode-composer-draft-v1:[\"thread\",\"bad\"]", "{broken")
+    djt_seed(mut storage,
+        "poracode-composer-draft-v1:[\"thread\",\"invalid\"]",
+        "{\"segments\":[{}],\"attachments\":[]}")
+    let store = draft_journal_new("window-a", false)
+    assert draft_journal_load(mut store, storage.snapshot(), "thread").is_empty()
+    assert draft_journal_save(mut store, storage.snapshot(), "thread", "valid",
+        djt_text("unsent text"))
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    let loaded = draft_journal_load(mut store, storage.snapshot(), "thread")
+    assert djt_ids(loaded) == ["valid"]
+    assert storage.get("poracode-composer-draft-v1:[\"thread\",\"bad\"]") is .Some(raw) &&
+        raw == "{broken"
+    assert storage.get("poracode-composer-draft-v1:[\"thread\",\"invalid\"]") is .Some(raw) &&
+        raw == "{\"segments\":[{}],\"attachments\":[]}"
+}
+
+test "draft journal makes room from disposable caches and retries a draft rejected by the quota" {
+    let storage = DjtStorage {}
+    let disposable = "poracode-git-cache-v3:branches:old"
+    djt_seed(mut storage, disposable, "disposable-cache")
+    storage.quota_while_key = disposable.clone()
+    storage.relief_enabled = true
+    storage.relief_remove_key = disposable.clone()
+    storage.relief_free_bytes = 400000
+    let store = draft_journal_new("window-a", false)
+    assert draft_journal_save(mut store, storage.snapshot(), "thread", "one",
+        djt_text("unsent text"))
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    assert storage.relief_calls == 1 && storage.relief_min_bytes.len() == 1
+    assert storage.relief_min_bytes[0] >= 65536
+    assert storage.failed_events == 0 && storage.error_messages.is_empty()
+    let name = protocol.draft_journal_key("thread", "one")
+    let raw = storage.get(name)
+    let .Some(value)=raw else {assert false;return}
+    let .Some(raw_value) = raw else { assert false; return }
+    assert storage.relief_min_bytes[0] ==
+        protocol.draft_journal_relief_bytes(name, true, raw_value)
+    assert !storage.has(disposable)
+    let loaded = draft_journal_load(mut store, storage.snapshot(), "thread")
+    let one = djt_load_one(loaded, "one")
+    assert one is .Some(content) && content.segments[0].content == "unsent text"
+}
+
+test "draft journal still reports the failure when nothing disposable can be freed" {
+    let storage = DjtStorage {}
+    storage.fail_writes = true
+    let store = draft_journal_new("window-a", false)
+    assert draft_journal_save(mut store, storage.snapshot(), "thread", "one",
+        djt_text("unsent text"))
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    assert storage.failed_events == 1
+    assert storage.error_messages.len() == 1
+    assert storage.error_messages[0].contains("quota")
+    assert !storage.has(protocol.draft_journal_key("thread", "one"))
+    let current = draft_journal_current_draft(mut store, storage.snapshot(), "thread", "one")
+    assert current is .Some(content) &&
+        protocol.draft_delivery_content_json(content) ==
+            protocol.draft_delivery_content_json(djt_text("unsent text"))
+    assert draft_journal_pending_count(store) == 1
+}
+
+test "draft journal reports a cross-window conflict and keeps both windows' drafts" {
+    let storage = DjtStorage {}
+    let first = draft_journal_new("first", false)
+    let second = draft_journal_new("second", false)
+    assert draft_journal_save(mut first, storage.snapshot(), "thread", "one",
+        djt_text("typed in first"))
+    let _ = djt_pump(mut first, mut storage)
+    draft_journal_flush(mut first, storage.snapshot())
+    let _ = djt_pump(mut first, mut storage)
+    let seen = draft_journal_load(mut second, storage.snapshot(), "thread")
+    assert djt_ids(seen) == ["one"]
+    assert draft_journal_save(mut first, storage.snapshot(), "thread", "one",
+        djt_text("rewritten in first"))
+    draft_journal_flush(mut first, storage.snapshot())
+    let _ = djt_pump(mut first, mut storage)
+    assert draft_journal_save(mut second, storage.snapshot(), "thread", "one",
+        djt_text("typed in second"))
+    draft_journal_flush(mut second, storage.snapshot())
+    let _ = djt_pump(mut second, mut storage)
+    assert storage.failed_events == 1
+    assert storage.error_messages.len() == 1
+    assert storage.error_messages[0].contains("another window")
+    let fresh = draft_journal_new("fresh", false)
+    let durable = draft_journal_load(mut fresh, storage.snapshot(), "thread")
+    let winner = djt_load_one(durable, "one")
+    assert winner is .Some(content) && content.segments[0].content == "rewritten in first"
+    let local = draft_journal_current_draft(mut second, storage.snapshot(), "thread", "one")
+    assert local is .Some(content) && content.segments[0].content == "typed in second"
+}
+
+test "draft journal clears a draft's text but keeps its selection" {
+    let storage = DjtStorage {}
+    let store = draft_journal_new("window-a", false)
+    assert draft_journal_save(mut store, storage.snapshot(), "project", "one",
+        djt_text("draft text"))
+    assert draft_journal_save_selection(mut store, storage.snapshot(), "project", "one",
+        djt_selection_json())
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    assert draft_journal_remove(mut store, storage.snapshot(), "project", "one", false)
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    let loaded = draft_journal_load(mut store, storage.snapshot(), "project")
+    let one = djt_load_one(loaded, "one")
+    assert one is .Some(content) && content.segments.is_empty() &&
+        content.attachments.is_empty()
+    let chosen = draft_journal_selection(mut store, storage.snapshot(), "project", "one")
+    assert chosen is .Some(selection) && selection.contains("\"agentKind\":\"fixture-agent\"") &&
+        selection.contains("\"model\":\"fixture-model\"") && selection.contains("\"mode\":\"plan\"")
+    let raw = storage.get(protocol.draft_journal_key("project", "one"))
+    assert raw is .Some(value) && value.contains("\"selection\":") &&
+        value.contains("\"segments\":[]")
+    assert draft_journal_remove(mut store, storage.snapshot(), "project", "one", true)
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    assert draft_journal_load(mut store, storage.snapshot(), "project").is_empty()
+    assert draft_journal_selection(mut store, storage.snapshot(), "project", "one") is .None
+    assert storage.removes >= 1
+}
+
+test "draft journal cancels pending writes and disposes stores across teardown cleanup" {
+    let storage = DjtStorage {}
+    let store = draft_journal_new("window-a", false)
+    assert draft_journal_save(mut store, storage.snapshot(), "thread",
+        "teardown-reset-modules", djt_text("unflushed before teardown"))
+    let _ = djt_pump(mut store, mut storage)
+    assert store.scheduled && draft_journal_pending_count(store) == 1
+    let cleared = DjtStorage {}
+    draft_journal_cleanup(mut store)
+    assert store.disposed && draft_journal_pending_count(store) == 0 && !store.scheduled
+    let _ = djt_pump(mut store, mut cleared)
+    assert cleared.writes == 0 && cleared.cancel_events == 1
+    let fresh = draft_journal_new("fresh", false)
+    assert draft_journal_load(mut fresh, cleared.snapshot(), "thread").is_empty()
+    assert draft_journal_complete_write(mut store, 1, .Ok, "", cleared.snapshot()) == false
+}
+
+test "draft journal writes a close-time journal before an async metadata write and saves under quota pressure" {
+    let storage = DjtStorage {}
+    let disposable = "poracode-git-cache-v3:branches:old"
+    djt_seed(mut storage, disposable, "disposable-cache")
+    storage.quota_while_key = disposable.clone()
+    storage.relief_enabled = true
+    storage.relief_remove_key = disposable.clone()
+    storage.relief_free_bytes = 400000
+    let store = draft_journal_new("writer-a", true)
+    assert draft_journal_save(mut store, storage.snapshot(), "thread", "one",
+        djt_text("unsent text"))
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    assert storage.relief_calls == 1
+    assert storage.relief_min_bytes[0] >= 65536
+    assert storage.failed_events == 0 && storage.error_messages.is_empty()
+    assert storage.barrier_acquires == 1 && storage.barrier_releases == 1
+    let name = protocol.draft_journal_key("thread", "one")
+    let raw = storage.get(name)
+    let .Some(value)=raw else {assert false;return}
+    let .Some(raw_value) = raw else { assert false; return }
+    let parsed = protocol.draft_journal_record_parse(raw_value)?
+    assert protocol.draft_delivery_content_json(parsed.content) ==
+        protocol.draft_delivery_content_json(djt_text("unsent text"))
+    assert storage.log_index("write:poracode-composer-draft-journal-v1:writer-a:") <
+        storage.log_index("write:${name}")
+    assert storage.log_index("write:${name}") <
+        storage.log_index("remove:poracode-composer-draft-journal-v1:writer-a:")
+    assert storage.log_index("remove:poracode-composer-draft-journal-v1:writer-a:") <
+        storage.log_index("release")
+    assert storage.log_index("relief:") < storage.log_index("write:${name}")
+    let writes_after = storage.writes
+    let relief_after = storage.relief_calls
+    let count_journals = djt_count_prefix(storage, protocol.DRAFT_JOURNAL_ENTRY_PREFIX)
+    assert count_journals == 0
+    draft_journal_flush_required(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    assert storage.writes == writes_after && storage.relief_calls == relief_after
+}
+
+priv fn djt_count_prefix(storage: DjtStorage, prefix: str) -> u64 {
+    let count = 0
+    for entry in storage.entries {
+        if entry.key.starts_with(prefix) { count += 1 }
+    }
+    count
+}
+
+test "draft journal reports once when nothing disposable can be freed under an async journal" {
+    let storage = DjtStorage {}
+    storage.fail_writes = true
+    let store = draft_journal_new("writer-a", true)
+    assert draft_journal_save(mut store, storage.snapshot(), "thread", "one",
+        djt_text("unsent text"))
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    draft_journal_flush_required(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    assert storage.failed_events == 1
+    assert storage.error_messages.len() == 2
+    assert storage.error_messages[0].contains("quota")
+    assert storage.error_messages[1].contains("quota")
+    assert storage.backups.len() == 1 && djt_log(storage.backups[0])
+    assert storage.backups[0].contains("checkpoint-conflict:writer-a:")
+    assert !storage.has(protocol.draft_journal_key("thread", "one"))
+    let current = draft_journal_current_draft(mut store, storage.snapshot(), "thread", "one")
+    assert current is .Some(content) &&
+        protocol.draft_delivery_content_json(content) ==
+            protocol.draft_delivery_content_json(djt_text("unsent text"))
+    assert draft_journal_pending_count(store) == 1
+}
+
+test "draft journal serializes exact close-time journal JSON and removes it only after the durable record" {
+    let storage = DjtStorage {}
+    let store = draft_journal_new("writer-a", true)
+    assert draft_journal_save(mut store, storage.snapshot(), "thread", "one",
+        djt_text("unsent text"))
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    let effects = draft_journal_take_effects(mut store)
+    assert effects.len() == 1 && effects[0].kind == .WriteValue
+    let name = protocol.draft_journal_key("thread", "one")
+    let journal_key = protocol.draft_journal_entry_key("writer-a", name)
+    assert effects[0].key == journal_key
+    let journal_value = effects[0].value.clone()
+    storage.set(journal_key, journal_value)
+    assert journal_value.starts_with("{\"formatVersion\":1,\"name\":${std.json.encode(name)},\"base\":null,\"record\":{\"formatVersion\":2,")
+    let parsed_entries = protocol.draft_journal_read_entries([
+        protocol.DraftJournalStorageEntry { key: journal_key.clone(), value: journal_value.clone() }
+    ])
+    assert parsed_entries.len() == 1 && parsed_entries[0].record_valid
+    assert parsed_entries[0].name == name && !parsed_entries[0].has_base
+    assert parsed_entries[0].record.content.segments[0].content == "unsent text"
+    let token = effects[0].token
+    let with_journal: Vec<protocol.DraftJournalStorageEntry> = [
+        protocol.DraftJournalStorageEntry { key: journal_key.clone(), value: journal_value.clone() }
+    ]
+    assert draft_journal_complete_write(mut store, token, .Ok, "", with_journal)
+    let next = draft_journal_take_effects(mut store)
+    assert next.len() == 1 && next[0].kind == .AcquireMetadataWrite
+    assert storage.get(name).is_none()
+    assert draft_journal_complete_barrier(mut store, next[0].token, true, with_journal)
+    let write_effects = draft_journal_take_effects(mut store)
+    assert write_effects.len() == 2 && write_effects[0].kind == .CancelFlush
+    assert write_effects[1].kind == .WriteValue && write_effects[1].key == name
+    let record_value = write_effects[1].value.clone()
+    assert record_value.contains("\"segments\":[{\"kind\":\"text\",\"content\":\"unsent text\"}]")
+    storage.set(name, record_value)
+    assert draft_journal_complete_write(mut store, write_effects[1].token, .Ok, "",
+        storage.snapshot())
+    let cleanup = draft_journal_take_effects(mut store)
+    assert cleanup.len() == 1 && cleanup[0].kind == .RemoveValue
+    assert cleanup[0].key == journal_key && cleanup[0].has_expected &&
+        cleanup[0].expected == journal_value
+    assert storage.has(journal_key)
+    let _ = storage.remove(journal_key)
+    assert draft_journal_complete_remove(mut store, cleanup[0].token, .Ok, "",
+        storage.snapshot())
+    let end = draft_journal_take_effects(mut store)
+    assert end.len() == 1 && end[0].kind == .ReleaseMetadataWrite
+    assert !storage.has(journal_key) && storage.has(name)
+    assert draft_journal_pending_count(store) == 0
+}
+
+test "draft journal adopts exact-base close-time journals and preserves stale-base ones" {
+    let storage = DjtStorage {}
+    let name = protocol.draft_journal_key("thread", "one")
+    let record = djt_record("draft-close", 1, djt_text("close now"))
+    let journal_key = "poracode-composer-draft-journal-v1:closed-window:${name}"
+    let journal_value = protocol.draft_journal_entry_json(name, false, "", true, record)
+    djt_seed(mut storage, journal_key, journal_value)
+    let store = draft_journal_new("reader", true)
+    let loaded = draft_journal_load(mut store, storage.snapshot(), "thread")
+    let one = djt_load_one(loaded, "one")
+    assert one is .Some(content) && content.segments[0].content == "close now"
+    assert draft_journal_pending_count(store) == 1
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush_required(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    assert storage.has(name) && !storage.has(journal_key)
+    let durable = protocol.draft_journal_record_parse(storage.get(name) ?? "")?
+    assert durable.content.segments[0].content == "close now"
+    let stale = DjtStorage {}
+    let base_record = djt_record("draft-base", 1, djt_text("old durable"))
+    let base_raw = protocol.draft_journal_record_json(base_record)
+    djt_seed(mut stale, name, base_raw)
+    let new_record = djt_record("draft-new", 1, djt_text("concurrent new"))
+    let stale_journal_key = "poracode-composer-draft-journal-v1:other:${name}"
+    let stale_value = protocol.draft_journal_entry_json(name, true, "different-base", true,
+        new_record)
+    djt_seed(mut stale, stale_journal_key, stale_value)
+    let reader = draft_journal_new("reader", false)
+    let loaded_stale = draft_journal_load(mut reader, stale.snapshot(), "thread")
+    let one_stale = djt_load_one(loaded_stale, "one")
+    assert one_stale is .Some(content) && content.segments[0].content == "old durable"
+    assert stale.has(stale_journal_key)
+}
+
+test "draft journal recovery backs up stale writers and merges explicit recovery" {
+    let storage = DjtStorage {}
+    let name = protocol.draft_journal_key("project", "p")
+    let base = djt_record("draft-base", 1, djt_text("base"))
+    djt_seed(mut storage, name, protocol.draft_journal_record_json(base))
+    let first = draft_journal_new("first", false)
+    let second = draft_journal_new("second", false)
+    let _ = draft_journal_load(mut first, storage.snapshot(), "project")
+    let _ = draft_journal_load(mut second, storage.snapshot(), "project")
+    assert draft_journal_save(mut first, storage.snapshot(), "project", "p", djt_text("winner"))
+    draft_journal_flush(mut first, storage.snapshot())
+    let _ = djt_pump(mut first, mut storage)
+    assert draft_journal_save(mut second, storage.snapshot(), "project", "p", djt_text("loser"))
+    draft_journal_flush(mut second, storage.snapshot())
+    let _ = djt_pump(mut second, mut storage)
+    assert storage.failed_events == 1
+    draft_journal_recover(mut second, storage.snapshot(), "project", "p")
+    let _ = djt_pump(mut second, mut storage)
+    let recovered = draft_journal_take_recovered(mut second)
+    let .Some(content)=recovered else {assert false;return}
+    let .Some(content) = recovered else { assert false; return }
+    assert content.segments.len() == 3
+    assert content.segments[0].content == "loser"
+    assert content.segments[1].content == "\n\n"
+    assert content.segments[2].content == "winner"
+    let fresh = draft_journal_new("fresh", false)
+    let loaded = draft_journal_load(mut fresh, storage.snapshot(), "project")
+    let one = djt_load_one(loaded, "p")
+    assert one is .Some(stored) &&
+        protocol.draft_delivery_content_json(stored) ==
+            protocol.draft_delivery_content_json(content)
+    let identity = draft_journal_current_identity(mut fresh, storage.snapshot(), "project", "p")
+    assert identity is .Some(value) && value.draft_id != "draft-base" && value.revision == 3
+    let stale = DjtStorage {}
+    let stale_record = djt_record("draft-stale", 4, djt_text("stale writer"))
+    let stale_journal_key = "poracode-composer-draft-journal-v1:stale:${name}"
+    let stale_value = protocol.draft_journal_entry_json(name, true, "stale-base", true,
+        stale_record)
+    djt_seed(mut stale, stale_journal_key, stale_value)
+    let durable = djt_record("draft-durable", 2, djt_text("durable"))
+    djt_seed(mut stale, name, protocol.draft_journal_record_json(durable))
+    let recovery_store = draft_journal_new("recovery", true)
+    draft_journal_recover_journals(mut recovery_store, stale.snapshot())
+    let _ = djt_pump(mut recovery_store, mut stale)
+    let expected_backup = protocol.draft_journal_recovery_json(
+        "journal:${stale_journal_key}", name, stale_record)
+    assert stale.backups.len() == 1 && stale.backups[0] == expected_backup
+    assert djt_log(stale.backups[0])
+    assert !stale.has(stale_journal_key)
+    let durable_raw = protocol.draft_journal_record_parse(stale.get(name) ?? "")?
+    assert durable_raw.content.segments[0].content == "durable"
+}
+
+test "draft journal acknowledges only the exact captured revision and preserves newer typing" {
+    let storage = DjtStorage {}
+    let store = draft_journal_new("writer-a", true)
+    assert draft_journal_save(mut store, storage.snapshot(), "project", "p",
+        djt_text("submitted"))
+    let checkpoint_opt = draft_journal_checkpoint(mut store, storage.snapshot(), "project", "p",
+        djt_text("submitted"))
+    let _ = djt_pump(mut store, mut storage)
+    let .Some(captured)=checkpoint_opt else {assert false;return}
+    let .Some(captured) = checkpoint_opt else { assert false; return }
+    assert captured.draft_id != "" && captured.revision == 1 && captured.kind == "project" &&
+        captured.owner_id == "p"
+    let name = protocol.draft_journal_key("project", "p")
+    let record = protocol.draft_journal_record_parse(storage.get(name) ?? "")?
+    let other_record = djt_record("other-draft", 1, djt_text("other work"))
+    let same_key = "poracode-composer-draft-journal-v1:old-window:${name}"
+    let other_key = "poracode-composer-draft-journal-v1:other-window:${name}"
+    djt_seed(mut storage, same_key,
+        protocol.draft_journal_entry_json(name, false, "", true, record))
+    djt_seed(mut storage, other_key,
+        protocol.draft_journal_entry_json(name, false, "", true, other_record))
+    draft_journal_acknowledge(mut store, storage.snapshot(), captured)
+    let _ = djt_pump(mut store, mut storage)
+    assert store.acknowledged
+    assert !storage.has(name) && !storage.has(same_key) && storage.has(other_key)
+    let second = draft_journal_new("writer-b", false)
+    assert draft_journal_save(mut second, storage.snapshot(), "thread", "t",
+        djt_text("checkpointed"))
+    let checkpoint = draft_journal_checkpoint(mut second, storage.snapshot(), "thread", "t",
+        djt_text("checkpointed"))
+    let .Some(cp) = checkpoint else { assert false; return }
+    let _ = djt_pump(mut second, mut storage)
+    assert draft_journal_save(mut second, storage.snapshot(), "thread", "t",
+        djt_text("newer typing"))
+    draft_journal_acknowledge(mut second, storage.snapshot(), cp)
+    let _ = djt_pump(mut second, mut storage)
+    assert !second.acknowledged
+    let loaded = draft_journal_load(mut second, storage.snapshot(), "thread")
+    let saved = djt_load_one(loaded, "t")
+    assert saved is .Some(content) && content.segments[0].content == "newer typing"
+}
+
+test "draft journal migrates legacy records once and keeps later legacy edits" {
+    let storage = DjtStorage {}
+    let legacy_key = "poracode-composer-draft-v1:[\"thread\",\"p\"]"
+    let legacy_value = "{\"segments\":[{\"kind\":\"text\",\"content\":\"old tab\"}],\"attachments\":[]}"
+    djt_seed(mut storage, legacy_key, legacy_value)
+    let store = draft_journal_new("window-a", false)
+    let loaded = draft_journal_load(mut store, storage.snapshot(), "thread")
+    let old = djt_load_one(loaded, "p")
+    assert old is .Some(content) && content.segments[0].content == "old tab"
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush_required(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    let name = protocol.draft_journal_key("thread", "p")
+    let raw = storage.get(name)
+    assert raw is .Some(value) && value.contains("\"legacyFingerprint\":")
+    assert storage.get(legacy_key) is .Some(unchanged) && unchanged == legacy_value
+    let marker = protocol.draft_journal_migration_key(name)
+    let fingerprint = protocol.metadata_ops_legacy_fingerprint(legacy_value)
+    assert storage.get(marker) is .Some(value) && value == fingerprint
+    let current_checkpoint = draft_journal_checkpoint(mut store, storage.snapshot(), "thread",
+        "p", djt_text("old tab"))
+    let _ = djt_pump(mut store, mut storage)
+    let .Some(checkpoint) = current_checkpoint else { assert false; return }
+    draft_journal_acknowledge(mut store, storage.snapshot(), checkpoint)
+    let _ = djt_pump(mut store, mut storage)
+    assert store.acknowledged
+    assert !storage.has(name) && storage.get(legacy_key) is .Some(value) &&
+        value == legacy_value
+    let again = draft_journal_new("window-b", false)
+    let loaded_again = draft_journal_load(mut again, storage.snapshot(), "thread")
+    assert loaded_again.is_empty()
+    let edited = "{\"segments\":[{\"kind\":\"text\",\"content\":\"older tab edited again\"}],\"attachments\":[]}"
+    djt_seed(mut storage, legacy_key, edited)
+    let reloaded = draft_journal_new("window-c", false)
+    let loaded_edit = draft_journal_load(mut reloaded, storage.snapshot(), "thread")
+    let edited_draft = djt_load_one(loaded_edit, "p")
+    assert edited_draft is .Some(content) &&
+        content.segments[0].content == "older tab edited again"
+}
+
+test "draft journal handles malformed data and storage authority events" {
+    let name = protocol.draft_journal_key("thread", "one")
+    let valid = protocol.draft_journal_record_json(djt_record("draft-1", 1, djt_text("one")))
+    assert draft_journal_can_reclaim_assets([])
+    assert draft_journal_can_reclaim_assets([
+        protocol.DraftJournalStorageEntry { key: name.clone(), value: valid.clone() }
+    ])
+    assert !draft_journal_can_reclaim_assets([
+        protocol.DraftJournalStorageEntry { key: name.clone(), value: "{broken" }
+    ])
+    assert !draft_journal_can_reclaim_assets([
+        protocol.DraftJournalStorageEntry {
+            key: "poracode-composer-draft-journal-v1:corrupt", value: "{broken"
+        }
+    ])
+    let valid_journal = protocol.draft_journal_entry_json(name, false, "", true,
+        djt_record("draft-1", 1, djt_text("one")))
+    assert draft_journal_can_reclaim_assets([
+        protocol.DraftJournalStorageEntry { key: name.clone(), value: valid.clone() },
+        protocol.DraftJournalStorageEntry {
+            key: "poracode-composer-draft-journal-v1:writer", value: valid_journal
+        }
+    ])
+    let invalid_journal = "{\"formatVersion\":1,\"name\":${std.json.encode(name)},\"base\":null,\"record\":{\"formatVersion\":2}}"
+    assert !draft_journal_can_reclaim_assets([
+        protocol.DraftJournalStorageEntry {
+            key: "poracode-composer-draft-journal-v1:bad", value: invalid_journal
+        }
+    ])
+    let storage = DjtStorage {}
+    djt_seed(mut storage, name, valid)
+    let store = draft_journal_new("window-a", false)
+    let _ = draft_journal_load(mut store, storage.snapshot(), "thread")
+    assert draft_journal_current_draft(mut store, storage.snapshot(), "thread", "one") is .Some(_)
+    draft_journal_handle_storage_event(mut store, DraftJournalStorageEvent { key: name.clone(), has_old: true, old_value: valid.clone(), has_new: true, same_area: true })
+    assert draft_journal_current_draft(mut store, storage.snapshot(), "thread", "one") is .Some(_)
+    draft_journal_handle_storage_event(mut store, DraftJournalStorageEvent { key: name.clone(), has_old: true, old_value: "wrong-old", has_new: false, same_area: true })
+    assert draft_journal_current_draft(mut store, storage.snapshot(), "thread", "one") is .Some(_)
+    draft_journal_handle_storage_event(mut store, DraftJournalStorageEvent { key: name.clone(), has_old: false, old_value: "", has_new: false, same_area: true })
+    assert draft_journal_current_draft(mut store, storage.snapshot(), "thread", "one") is .Some(_)
+    draft_journal_handle_storage_event(mut store, DraftJournalStorageEvent { key: name.clone(), has_old: true, old_value: valid.clone(), has_new: false, same_area: false })
+    assert draft_journal_current_draft(mut store, storage.snapshot(), "thread", "one") is .Some(_)
+    let _ = storage.remove(name)
+    draft_journal_handle_storage_event(mut store, DraftJournalStorageEvent { key: name.clone(), has_old: true, old_value: valid.clone(), has_new: false, same_area: true })
+    assert draft_journal_current_draft(mut store, storage.snapshot(), "thread", "one") is .None
+}
+
+test "draft journal ignores late and duplicate effect completions" {
+    let storage = DjtStorage {}
+    let store = draft_journal_new("writer-a", true)
+    assert draft_journal_save(mut store, storage.snapshot(), "thread", "one", djt_text("first"))
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    let effects = draft_journal_take_effects(mut store)
+    assert effects.len() == 1 && effects[0].kind == .WriteValue
+    let token = effects[0].token
+    let journal_entry = protocol.DraftJournalStorageEntry {
+        key: effects[0].key.clone(), value: effects[0].value.clone()
+    }
+    let snap: Vec<protocol.DraftJournalStorageEntry> = [journal_entry]
+    assert draft_journal_complete_write(mut store, token, .Ok, "", snap)
+    assert draft_journal_complete_write(mut store, token, .Ok, "", snap) == false
+    assert draft_journal_complete_remove(mut store, token + 77, .Ok, "", snap) == false
+    assert draft_journal_complete_relief(mut store, token, 100, snap) == false
+    let next = draft_journal_take_effects(mut store)
+    assert next.len() == 1 && next[0].kind == .AcquireMetadataWrite
+    assert draft_journal_complete_barrier(mut store, next[0].token, true, snap)
+    let writes = draft_journal_take_effects(mut store)
+    assert writes.len() == 2 && writes[0].kind == .CancelFlush
+    assert writes[1].kind == .WriteValue
+    draft_journal_dispose(mut store)
+    assert draft_journal_complete_write(mut store, writes[1].token, .Ok, "", snap) == false
+    assert draft_journal_take_effects(mut store).is_empty()
+}
+
+test "draft journal transfers identity and retains attachment bar and segment asset references" {
+    let storage = DjtStorage {}
+    let store = draft_journal_new("writer-a", false)
+    let content = protocol.DraftDeliveryContent {
+        segments: [
+            protocol.prompt_text("x"),
+            protocol.side_chat_attachment("poracode-draft-asset:segment/a.png", "image/png")
+        ],
+        attachments: [
+            protocol.DraftDeliveryAttachment {
+                id: "bar",
+                path: "poracode-draft-asset:bar/b.png",
+                name: "b.png",
+                is_image: true
+            }
+        ]
+    }
+    assert draft_journal_save(mut store, storage.snapshot(), "project", "p", content)
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    let source_identity = draft_journal_current_identity(mut store, storage.snapshot(),
+        "project", "p")
+    assert source_identity is .Some(identity) && identity.revision == 1
+    draft_journal_transfer_identity(mut store, storage.snapshot(), "project", "p", "to")
+    assert draft_journal_save(mut store, storage.snapshot(), "project", "to", djt_text("moved"))
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    let moved_identity = draft_journal_current_identity(mut store, storage.snapshot(),
+        "project", "to")
+    assert moved_identity is .Some(identity) && identity.draft_id == "draft-writer-a-1" &&
+        identity.revision == 2
+    let assets = draft_journal_referenced_assets(mut store, storage.snapshot())
+    assert assets == [
+        "poracode-draft-asset:bar/b.png", "poracode-draft-asset:segment/a.png"
+    ]
+    assert storage.protected_paths.contains("poracode-draft-asset:bar/b.png")
+    assert storage.protected_paths.contains("poracode-draft-asset:segment/a.png")
+    let journal_record = djt_record("draft-other", 1, protocol.DraftDeliveryContent {
+        segments: [protocol.side_chat_attachment("poracode-draft-asset:journal/c.png",
+            "image/png")],
+        attachments: []
+    })
+    let extra_key = "poracode-composer-draft-journal-v1:other:${protocol.draft_journal_key("project", "q")}"
+    djt_seed(mut storage, extra_key,
+        protocol.draft_journal_entry_json(protocol.draft_journal_key("project", "q"),
+            false, "", true, journal_record))
+    let with_journal = draft_journal_referenced_assets(mut store, storage.snapshot())
+    assert with_journal == [
+        "poracode-draft-asset:bar/b.png",
+        "poracode-draft-asset:segment/a.png",
+        "poracode-draft-asset:journal/c.png"
+    ]
+    assert draft_journal_save(mut store, storage.snapshot(), "project", "p", djt_text("clean"))
+    let _ = djt_pump(mut store, mut storage)
+    draft_journal_flush(mut store, storage.snapshot())
+    let _ = djt_pump(mut store, mut storage)
+    assert storage.reclaimed_paths.contains("poracode-draft-asset:bar/b.png")
+    assert storage.reclaimed_paths.contains("poracode-draft-asset:segment/a.png")
+}

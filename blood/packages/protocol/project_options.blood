@@ -1,0 +1,224 @@
+namespace protocol
+
+/// Parsed project settings values shared by the project options view and its
+/// host mutations. Wire payloads are built here so tests can compare the exact
+/// JSON sent to the host.
+pub struct ProjectOptionsBoolField {
+    pub id: str
+    pub value: bool
+}
+
+pub struct ProjectOptionsLocation {
+    pub kind: str
+    pub path: str
+    pub linux_path: str
+    pub unc_path: str
+    pub distro: str
+    pub remote_server_id: str
+    pub raw: str
+}
+
+pub struct ProjectOptionsAction {
+    pub id: str
+    pub name: str
+    pub command: str
+    pub icon: str
+}
+
+pub struct ProjectOptionsData {
+    pub id: str
+    pub name: str
+    pub icon: str
+    pub has_icon: bool
+    pub icon_data_url: str
+    pub location: ProjectOptionsLocation
+    pub has_scripts: bool
+    pub setup_script: str
+    pub cleanup_script: str
+    pub copy_patterns: Vec<str>
+    pub actions: Vec<ProjectOptionsAction>
+    pub worktree_base_branch: str
+    pub worktree_mode: str
+    pub worktree_base_path: str
+    pub has_use_ignore: bool
+    pub use_ignore_files: bool
+    pub search_exclude: Vec<ProjectOptionsBoolField>
+    pub has_plugins: bool
+    pub plugins: Vec<ProjectOptionsBoolField>
+    pub mcp_servers: str
+    pub mcp_present: bool
+    pub disabled: bool
+    pub raw: str
+}
+
+pub fn ProjectOptionsLocation.display(loc: ProjectOptionsLocation) -> str {
+    if loc.kind == "wsl" { loc.linux_path.clone() } else { loc.path.clone() }
+}
+
+priv fn opt_string(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(child) = row.get_field(key)? else { return .None }
+    if child.kind()? is .Null { return .None }
+    .Some(child.as_str()?)
+}
+
+priv fn opt_object(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { std.json.Bad, Rejection } {
+    let .Some(child) = row.get_field(key)? else { return .None }
+    if child.kind()? is .Null { return .None }
+    if !(child.kind()? is .Object) { fail .Invalid }
+    .Some(child)
+}
+
+priv fn opt_bool(row: std.json.Cursor, key: str) -> Option<bool> fails { std.json.Bad } {
+    let .Some(child) = row.get_field(key)? else { return .None }
+    if child.kind()? is .Null { return .None }
+    .Some(child.as_bool()?)
+}
+
+priv fn optional_string(row: std.json.Cursor, key: str, fallback: str) -> str fails { std.json.Bad } {
+    let value = opt_string(row, key)?
+    value ?? fallback.clone()
+}
+
+priv fn optional_bool(row: std.json.Cursor, key: str, fallback: bool) -> bool fails { std.json.Bad } {
+    let value = opt_bool(row, key)?
+    value ?? fallback
+}
+
+priv fn location_row(row: std.json.Cursor) -> ProjectOptionsLocation fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let kind = required(row, "kind")?
+    if kind != "windows" && kind != "posix" && kind != "wsl" { fail .Invalid }
+    let path = if kind == "wsl" { "" } else { required(row, "path")? }
+    let linux_path = if kind == "wsl" { required(row, "linuxPath")? } else { "" }
+    let unc_path = if kind == "wsl" { required(row, "uncPath")? } else { "" }
+    let distro = if kind == "wsl" { required(row, "distro")? } else { "" }
+    let raw = std.text.from_utf8_slice(row.raw()?) catch { std.Malformed { .. } => fail .Invalid, _ => ? }
+    ProjectOptionsLocation {
+        kind: move kind, path: move path, linux_path: move linux_path, unc_path: move unc_path
+        distro: move distro, remote_server_id: row.str_or("remoteServerId", "")?
+        raw: move raw
+    }
+}
+
+pub fn project_options_location(row: std.json.Cursor) -> ProjectOptionsLocation fails { std.json.Bad, Rejection } {
+    location_row(row)?
+}
+
+priv fn bool_map(mut row: std.json.Cursor) -> Vec<ProjectOptionsBoolField> fails { std.json.Bad, Rejection } {
+    let result: Vec<ProjectOptionsBoolField> = []
+    while row.next_field()? is .Some(field) {
+        if result.len() >= 4096 { fail .Limit }
+        let value = field.value
+        if !(value.kind()? is .Bool) { fail .Invalid }
+        result.push(ProjectOptionsBoolField { id: field.key_str()?, value: value.as_bool()? })
+    }
+    move result
+}
+
+priv fn script_actions(row: std.json.Cursor) -> Vec<ProjectOptionsAction> fails { std.json.Bad, Rejection } {
+    let result: Vec<ProjectOptionsAction> = []
+    let entries = row
+    while entries.next_elem()? is .Some(entry) {
+        if result.len() >= 500 { fail .Limit }
+        let id = required(entry, "id")?
+        let name = required(entry, "name")?
+        let command = required(entry, "command")?
+        let icon = optional_string(entry, "icon", "")?
+        result.push(ProjectOptionsAction { id: move id, name: move name, command: move command, icon })
+    }
+    move result
+}
+
+priv fn string_list(row: std.json.Cursor) -> Vec<str> fails { std.json.Bad, Rejection } {
+    let result: Vec<str> = []
+    let entries = row
+    while entries.next_elem()? is .Some(entry) {
+        if result.len() >= 4096 { fail .Limit }
+        let item = entry.as_str()?
+        if item.is_empty() { fail .Invalid }
+        result.push(move item)
+    }
+    move result
+}
+
+pub fn project_options_data(raw: str) -> ProjectOptionsData fails { std.json.Bad, Rejection } {
+    if raw.len() > 4194304 { fail .Limit }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let id = required(row, "id")?
+    let name = required(row, "name")?
+    let .Some(location_child) = opt_object(row, "location")? else { fail .Invalid }
+    let location = location_row(location_child)?
+    let setup_script = ""
+    let cleanup_script = ""
+    let copy_patterns: Vec<str> = []
+    let actions: Vec<ProjectOptionsAction> = []
+    let has_scripts = opt_object(row, "scripts")?.is_some()
+    if row.get_field("scripts")? is .Some(scripts) {
+        if scripts.kind()? is .Object {
+            setup_script = optional_string(scripts, "setupScript", "")?
+            cleanup_script = optional_string(scripts, "cleanupScript", "")?
+            if scripts.get_field("worktreeCopyPatterns")? is .Some(copy) {
+                if !(copy.kind()? is .Null) {
+                    if !(copy.kind()? is .Array) { fail .Invalid }
+                    copy_patterns = string_list(copy)?
+                }
+            }
+            if scripts.get_field("actions")? is .Some(list) {
+                if !(list.kind()? is .Null) {
+                    if !(list.kind()? is .Array) { fail .Invalid }
+                    actions = script_actions(list)?
+                }
+            }
+        } else if !(scripts.kind()? is .Null) { fail .Invalid }
+    }
+    let worktree_mode = ""
+    let worktree_base_path = ""
+    if opt_object(row, "worktreeLocation")? is .Some(wt) {
+        worktree_mode = optional_string(wt, "mode", "")?
+        worktree_base_path = optional_string(wt, "basePath", "")?
+    }
+    let has_use_ignore = false
+    let use_ignore_files = false
+    let search_exclude: Vec<ProjectOptionsBoolField> = []
+    if opt_object(row, "searchSettings")? is .Some(settings) {
+        if opt_bool(settings, "useIgnoreFiles")? is .Some(value) {
+            has_use_ignore = true
+            use_ignore_files = value
+        }
+        if opt_object(settings, "exclude")? is .Some(found) {
+            let exclude = found
+            search_exclude = bool_map(mut exclude)?
+        }
+    }
+    let has_plugins = false
+    let plugins: Vec<ProjectOptionsBoolField> = []
+    if opt_object(row, "pluginOverrides")? is .Some(found) {
+        let overrides = found
+        has_plugins = true
+        plugins = bool_map(mut overrides)?
+    }
+    let mcp_servers = "[]"
+    let mcp_present = false
+    if row.get_field("mcpServers")? is .Some(servers) {
+        if !(servers.kind()? is .Null) {
+            if !(servers.kind()? is .Array) { fail .Invalid }
+            mcp_present = true
+            let decoded = std.text.from_utf8_slice(servers.raw()?) catch { std.Malformed { .. } => fail .Invalid, _ => ? }
+            mcp_servers = move decoded
+        }
+    }
+    let icon = optional_string(row, "icon", "")?
+    let has_icon = !icon.is_empty()
+    ProjectOptionsData {
+        id: move id, name: move name, has_icon, icon: move icon
+        icon_data_url: optional_string(row, "iconDataUrl", "")?
+        location: move location, has_scripts, setup_script: move setup_script
+        cleanup_script: move cleanup_script, copy_patterns: move copy_patterns, actions: move actions
+        worktree_base_branch: optional_string(row, "worktreeBaseBranch", "")?
+        worktree_mode: move worktree_mode, worktree_base_path: move worktree_base_path
+        has_use_ignore, use_ignore_files, search_exclude: move search_exclude
+        has_plugins, plugins: move plugins, mcp_servers: move mcp_servers, mcp_present
+        disabled: optional_bool(row, "disabled", false)?, raw: raw.clone()
+    }
+}

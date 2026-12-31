@@ -1,0 +1,140 @@
+/// Pure open/navigation/reopen state. The shell translates the recorded view,
+/// focus flag, reader effects and continuation intents onto the renderer store
+/// and its owned readers; this module owns no process, timer, storage or UI.
+namespace state
+
+/// Current view snapshot relevant to thread navigation. View identity is
+/// tracked by the controller's generation counter so explicit view changes are
+/// detectable without sharing renderer object identities.
+@derive(Eq)
+pub struct OpenIntentView {
+    pub kind: str = "home"
+    pub project_id: str = ""
+    pub panes: Vec<str> = []
+    pub focused_pane_id: str = ""
+    pub active_group_id: str = ""
+}
+
+pub fn open_intent_view_home() -> OpenIntentView { OpenIntentView {} }
+
+@derive(Copy, Eq)
+pub enum OpenIntentEffectKind {
+    PrepareHistoryOwner,
+    ReleaseHistoryOwner,
+    StartPromptOutline,
+    RequestComposerFocus,
+    RequestScrollToBottom,
+    SwitchWorkspace,
+}
+
+pub struct OpenIntentEffect {
+    pub kind: OpenIntentEffectKind = .PrepareHistoryOwner
+    pub thread_id: str = ""
+    pub request_generation: u64 = 0
+    pub reader_token: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum OpenIntentReaderPhase { None, Prepared, Adopted, Released }
+
+/// One paint-first navigation open and its prepared history reader.
+pub struct OpenIntentNavigation {
+    pub active: bool = false
+    pub generation: u64 = 0
+    pub thread_id: str = ""
+    pub scheduled_view_generation: u64 = 0
+    pub standalone: bool = false
+    pub focus_composer: bool = true
+    pub reopen_runtime: bool = true
+    pub reader_required: bool = false
+    pub reader_phase: OpenIntentReaderPhase = .None
+    pub reader_token: u64 = 0
+    pub ready: bool = false
+    pub succeeded: bool = false
+    pub opened: bool = false
+    pub adopted: bool = false
+    pub frame_elapsed: bool = false
+    pub remote_lookup_pending: bool = false
+    pub thread_presentation: str = ""
+    pub thread_status: str = ""
+    pub thread_remote_server: str = ""
+}
+
+/// Caller options for one thread open. `switch_workspace_target` is resolved
+/// through `open_intent_switch_workspace_target` before opening.
+pub struct OpenIntentOptions {
+    pub focus_composer: bool = true
+    pub standalone: bool = false
+    pub reopen_runtime: bool = true
+    pub switch_workspace: bool = false
+    pub switch_workspace_target: str = ""
+}
+
+pub struct OpenIntentPendingLaunch {
+    pub thread_id: str = ""
+    pub prompt: str = ""
+}
+
+pub struct OpenIntentConnecting {
+    pub thread_id: str = ""
+    pub token: str = ""
+}
+
+/// Authorized continuation handed to the launch worker. It only describes an
+/// empty-prompt reopen; sending, receipts and retries belong to the launch
+/// worker and are never duplicated here.
+pub struct OpenIntentContinuation {
+    pub thread_id: str = ""
+    pub host_thread_id: str = ""
+    pub project_id: str = ""
+    pub provider: str = ""
+    pub presentation: str = ""
+    pub status_before: str = ""
+    pub status_after: str = ""
+    pub attention_after: str = "none"
+    pub prompt: str = ""
+    pub queue_launch: bool = false
+    pub gui_reconnect: bool = false
+    pub connecting_token: str = ""
+    pub focus_composer: bool = false
+    pub generation: u64 = 0
+}
+
+pub struct OpenIntentState {
+    pub view: OpenIntentView = OpenIntentView {}
+    pub view_generation: u64 = 0
+    pub threads: Vec<Thread> = []
+    pub navigation_serial: u64 = 0
+    pub navigation: OpenIntentNavigation = OpenIntentNavigation {}
+    pub pending_active: Option<str> = .None
+    pub pending_focus: Option<str> = .None
+    pub reopen_enabled: bool = true
+    pub compact_layout: bool = false
+    pub active_workspace: str = ""
+    pub suppressed_reopens: Vec<str> = []
+    pub pending_launch_threads: Vec<OpenIntentPendingLaunch> = []
+    pub connecting: Vec<OpenIntentConnecting> = []
+    pub continuations: Vec<OpenIntentContinuation> = []
+    pub effects: Vec<OpenIntentEffect> = []
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub owner_bound: bool = false
+    priv next_reader_token: u64 = 0
+    priv next_connecting_token: u64 = 0
+}
+
+pub fn open_intent_state_new() -> OpenIntentState { OpenIntentState {} }
+
+/// Drain queued adapter effects. State fields (view, focus, pending active,
+/// launch markers and continuations) are already updated when effects appear.
+pub fn open_intent_take_effects(mut s: OpenIntentState) -> Vec<OpenIntentEffect> {
+    let out: Vec<OpenIntentEffect> = std.mem.replace(mut s.effects, [])
+    move out
+}
+
+pub fn open_intent_effect_count(s: OpenIntentState, kind: OpenIntentEffectKind, thread_id: str) -> u64 {
+    let count = 0u64
+    for effect in s.effects {
+        if effect.kind == kind && (thread_id.is_empty() || effect.thread_id == thread_id) { count += 1 }
+    }
+    count
+}

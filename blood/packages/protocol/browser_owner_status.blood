@@ -1,0 +1,152 @@
+/// Persisted agent-status document for the browser bridge. Lazily fetched
+/// slash-command catalogs are store-only metadata: they must never be written
+/// to device storage, while every other status field survives unchanged.
+namespace protocol
+
+pub const BROWSER_OWNER_STATUS_KEY: str = "poracode-agent-statuses-v1"
+pub const BROWSER_OWNER_STATUS_DOCUMENT_VERSION: u64 = 95
+
+@derive(Copy, Eq)
+pub struct BrowserOwnerStatusLoad {
+    pub windows_loaded: bool = false
+    pub wsl_loaded: bool = false
+    pub discovery_completed:bool = false
+}
+
+priv fn browser_owner_status_bool(value: bool) -> str {
+    if value { "true" } else { "false" }
+}
+
+priv fn browser_owner_status_raw(cursor: std.json.Cursor) -> Option<str> {
+    let bytes: Option<[u8]> = try cursor.raw()
+    let .Some(raw) = bytes else { return .None }
+    let text: Option<str> = try std.text.from_utf8_slice(raw)
+    text
+}
+
+priv fn browser_owner_status_append(mut out: str, mut first: bool, key: str, value: str) {
+    if !first { out.push(",") }
+    out.push(std.json.encode(key))
+    out.push(":")
+    out.push(value)
+    first = false
+}
+
+priv fn browser_owner_status_strip_capabilities(cursor: std.json.Cursor) -> Option<str> {
+    try {
+        if !(cursor.kind()? is .Object) { return browser_owner_status_raw(cursor) }
+        let out = "{"
+        let first = true
+        let fields = cursor
+        while fields.next_field()? is .Some(pair) {
+            let key = pair.key_str()?
+            if key == "slashCommands" { continue }
+            let raw = browser_owner_status_raw(pair.value)
+            let .Some(value) = raw else { return .None }
+            browser_owner_status_append(mut out, mut first, key, value)
+        }
+        out.push("}")
+        .Some(move out)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn browser_owner_status_strip_variant(cursor: std.json.Cursor) -> Option<str> {
+    try {
+        if !(cursor.kind()? is .Object) { return browser_owner_status_raw(cursor) }
+        let out = "{"
+        let first = true
+        let fields = cursor
+        while fields.next_field()? is .Some(pair) {
+            let key = pair.key_str()?
+            let raw = if key == "capabilities" {
+                browser_owner_status_strip_capabilities(pair.value)
+            } else {
+                browser_owner_status_raw(pair.value)
+            }
+            let .Some(value) = raw else { return .None }
+            browser_owner_status_append(mut out, mut first, key, value)
+        }
+        out.push("}")
+        .Some(move out)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn browser_owner_status_strip_variants(cursor: std.json.Cursor) -> Option<str> {
+    try {
+        if !(cursor.kind()? is .Object) { return browser_owner_status_raw(cursor) }
+        let out = "{"
+        let first = true
+        let fields = cursor
+        while fields.next_field()? is .Some(pair) {
+            let key = pair.key_str()?
+            let stripped = browser_owner_status_strip_variant(pair.value)
+            let .Some(value) = stripped else { return .None }
+            browser_owner_status_append(mut out, mut first, key, value)
+        }
+        out.push("}")
+        .Some(move out)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// Return a compact status object without `capabilities.slashCommands` or
+/// `runtimeVariants.<variant>.capabilities.slashCommands`. Every other field
+/// is copied verbatim; malformed input returns `None` instead of guessing.
+pub fn browser_owner_status_without_catalogs(raw: str) -> Option<str> {
+    try {
+        let check=std.json.Cursor.new(raw)
+        check.skip_value()?
+        if !check.at_end() {return .None}
+        let root = std.json.Cursor.new(raw)
+        if !(root.kind()? is .Object) { return .None }
+        let out = "{"
+        let first = true
+        let fields = root
+        while fields.next_field()? is .Some(pair) {
+            let key = pair.key_str()?
+            let value = if key == "capabilities" {
+                browser_owner_status_strip_capabilities(pair.value)
+            } else if key == "runtimeVariants" {
+                browser_owner_status_strip_variants(pair.value)
+            } else {
+                browser_owner_status_raw(pair.value)
+            }
+            let .Some(clean) = value else { return .None }
+            browser_owner_status_append(mut out, mut first, key, clean)
+        }
+        out.push("}")
+        .Some(move out)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn browser_owner_status_array(statuses: [str]) -> str {
+    let out = "["
+    let first = true
+    for status in statuses {
+        let clean = browser_owner_status_without_catalogs(status)
+        if clean is .Some(value) {
+            if !first { out.push(",") }
+            out.push(value)
+            first = false
+        }
+    }
+    out.push("]")
+    move out
+}
+
+/// The browser bridge and inventory share one storage projection. A
+/// completed empty scan remains distinguishable from a new profile.
+pub fn status_cache_state(windows: [str], wsl: [str], load: BrowserOwnerStatusLoad) -> str {
+    let win = browser_owner_status_array(windows)
+    let other = browser_owner_status_array(wsl)
+    let completed = browser_owner_status_bool(load.discovery_completed)
+    "{\"agentStatuses\":$win,\"wslAgentStatuses\":$other,\"windowsLoaded\":${browser_owner_status_bool(load.windows_loaded)},\"wslLoaded\":${browser_owner_status_bool(load.wsl_loaded)},\"hasCompletedDiscovery\":$completed}"
+}
+
+/// One versioned storage envelope. Raw catalogs remain in the runtime store.
+pub fn status_cache_envelope(payload:str,version:u64=BROWSER_OWNER_STATUS_DOCUMENT_VERSION) -> str {
+    "{\"state\":$payload,\"version\":$version}"
+}
+
+pub fn browser_owner_status_document(windows: [str], wsl: [str], load: BrowserOwnerStatusLoad) -> str {
+    status_cache_envelope(status_cache_state(windows,wsl,load))
+}

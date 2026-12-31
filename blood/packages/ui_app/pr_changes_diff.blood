@@ -1,0 +1,96 @@
+/// Live PR Changes-tab tree ordering, unified-patch snippet quoting, and cached
+/// whitespace-hidden diff projection (zero steady-state frame allocations).
+namespace ui_app
+
+pub struct PrChangesDiffUi {
+    pub hide_whitespace: bool = false
+    pub cached_key: str = ""
+    pub cached_patch: state.Patch = state.Patch {}
+    pub whitespace_only: bool = false
+    pub hidden_lines: u64 = 0
+}
+
+pub fn pr_changes_diff_ui_new() -> PrChangesDiffUi { PrChangesDiffUi {} }
+
+/// Orders PR detail files in the exact folder-tree display order
+/// (root files first, single-child folders folded, dir-then-name order).
+pub fn pr_changes_ordered_files(files: Vec<protocol.PrFile>) -> Vec<protocol.PrFile> {
+    if files.len() <= 1 { return files.clone() }
+    let paths: Vec<str> = []
+    for f in files { paths.push(f.path.clone()) }
+    let flat = protocol.flatten_pr_file_tree(protocol.build_pr_file_tree(paths))
+    let out: Vec<protocol.PrFile> = []
+    for p in flat {
+        for f in files {
+            if f.path == p { out.push(f.clone()); break }
+        }
+    }
+    if out.len() == files.len() { out } else { files.clone() }
+}
+
+/// Reconstructs unified-diff text from a `poradiff.FileDiff` (optionally scoped
+/// to a single file path when `filter_path` is non-empty).
+pub fn pr_diff_to_unified_text(doc: poradiff.FileDiff, filter_path: str) -> str {
+    if filter_path.is_empty() && !doc.source.is_empty() { return doc.source.clone() }
+    let out: Vec<str> = []
+    let current_file = ""
+    for i in 0..doc.lines.len() {
+        let line = doc.lines[i]
+        if line.kind == .Meta && line.text.starts_with("diff --git ") {
+            let found: Option<u64> = try line.text.rfind(" b/")
+            if found is .Some(at) {
+                current_file = line.text[(at + 3)..line.text.len()].trim_view().to_owned()
+            }
+            if filter_path.is_empty() || current_file == filter_path { out.push(line.text.clone()) }
+            continue
+        }
+        if line.kind == .Header && line.text.starts_with("+++ ") {
+            let raw = line.text[4..line.text.len()].trim_view()
+            if raw.starts_with("b/") { current_file = raw[2..raw.len()].clone() }
+        }
+        if !filter_path.is_empty() && !current_file.is_empty() && current_file != filter_path { continue }
+        if line.prefix > 0 {
+            out.push(line.text.clone())
+        } else {
+            match line.kind {
+                .Add => out.push("+${line.text}")
+                .Delete => out.push("-${line.text}")
+                .Context => out.push(" ${line.text}")
+                .NoNewline => out.push("\\ No newline at end of file")
+                _ => out.push(line.text.clone())
+            }
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+/// Toggles client-side whitespace hiding for the active PR diff and caches the
+/// filtered `state.Patch` so redraws perform zero allocations.
+pub fn Model.pr_changes_toggle_hide_whitespace(mut s: Model) {
+    let (active_doc, scope_key) = {
+        let p = s.pullreq.view()
+        let doc = if p.focus.active() { p.focus.patch.doc.clone() } else { p.patch.doc.clone() }
+        let key = "${p.selected_key}:${p.detail_generation}:${p.focus.active()}"
+        (move doc, move key)
+    }
+    let pf = s.pr_flow.view_of_mut()
+    let cd = pf[0].changes_diff.view_of_mut()
+    cd[0].hide_whitespace = !cd[0].hide_whitespace
+    if !cd[0].hide_whitespace {
+        cd[0].whitespace_only = false
+        cd[0].hidden_lines = 0
+        return
+    }
+    let raw = pr_diff_to_unified_text(active_doc, "")
+    let res = protocol.pr_hide_whitespace_changes(raw)
+    cd[0].cached_key = scope_key
+    cd[0].whitespace_only = res.whitespace_only
+    cd[0].hidden_lines = res.hidden_lines
+    if res.whitespace_only {
+        cd[0].cached_patch = state.Patch {}
+    } else if (try state.Patch.parse("", false, res.patch)) is .Ok(parsed) {
+        cd[0].cached_patch = move parsed
+    } else {
+        cd[0].cached_patch = state.Patch {}
+    }
+}

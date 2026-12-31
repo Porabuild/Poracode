@@ -1,0 +1,333 @@
+namespace state
+
+priv fn cp_test_helper() -> protocol.CrewPolicySelection {
+    protocol.CrewPolicySelection { agent_kind: "second", model: "m-2", effort: .Some("high") }
+}
+
+priv fn cp_test_templates() -> Vec<protocol.CrewPolicyRoleTemplate> {
+    [
+        protocol.CrewPolicyRoleTemplate { id:"builder", label:"Builder", brief:.Some("Build"), tone:.Builder },
+        protocol.CrewPolicyRoleTemplate { id:"reviewer", label:"Reviewer", brief:.Some("Review"), tone:.Reviewer },
+        protocol.CrewPolicyRoleTemplate { id:"scout", label:"Scout", brief:.Some("Explore"), no_edits:true, tone:.Scout },
+        protocol.CrewPolicyRoleTemplate { id:"helper", label:"Helper", tone:.Custom }
+    ]
+}
+
+priv fn cp_test_binding() -> protocol.CrewPolicyBinding {
+    let roles: Vec<protocol.CrewPolicyRole> = [
+        protocol.CrewPolicyRole { id:"builder", label:"Builder", brief:.Some("Build"), selection: cp_test_helper() }
+    ]
+    protocol.CrewPolicyBinding {
+        version: 1, name: .Some("Ship crew"), policy: "crew-only", roles: move roles
+    }
+}
+
+priv fn cp_test_saved() -> protocol.CrewPolicySaved {
+    protocol.CrewPolicySaved {
+        id: "ship", name: "Ship crew",
+        lead: protocol.CrewPolicySelection { agent_kind: "sample", model: "m-main", effort: .Some("high") },
+        roles: cp_test_binding().roles, policy: "crew-only", updated_at: .Some(1)
+    }
+}
+
+priv fn cp_test_binding_with_crew_id(id: str) -> protocol.CrewPolicyBinding {
+    let binding = cp_test_binding()
+    binding.crew_id = .Some(id.clone())
+    move binding
+}
+
+priv fn cp_test_binding_from_template(template_id: str, helper: protocol.CrewPolicySelection) -> protocol.CrewPolicyBinding {
+    let templates = protocol.crew_policy_templates()
+    let chosen = templates[0].clone()
+    for i in 0..templates.len() {
+        if templates[i].id == template_id { chosen = templates[i].clone(); break }
+    }
+    let roles = protocol.crew_policy_roles_from_template(chosen, crew_policy_ready_role_templates(Catalog.source()), helper)
+    protocol.CrewPolicyBinding { version: 1, policy: "crew-only", roles }
+}
+
+test "crew composition derives a lead selection and finds a saved crew by id" {
+    let lead = crew_policy_lead_selection("sample", r#"{"model":"m-main","effort":"","fast":false}"#)
+    assert lead.agent_kind == "sample" && lead.model == "m-main"
+    assert lead.effort is .Some(value) && value.is_empty()
+    assert lead.fast is .Some(false)
+    assert lead.runtime_variant is .None && lead.context_size is .None
+    let saved = cp_test_saved()
+    assert crew_policy_saved_index(.Some(cp_test_binding_with_crew_id("ship")), [saved.clone()]) == .Some(0u64)
+    let found = crew_policy_saved_for(.Some(cp_test_binding_with_crew_id("ship")), [saved.clone()])
+    assert found is .Some(value) && value.id == "ship"
+}
+
+test "crew composition refreshes a saved draft, retains an unsaved binding and drops unsupported crews" {
+    let saved = cp_test_saved()
+    let persisted = cp_test_binding_with_crew_id("ship")
+    let refreshed = crew_policy_draft_from_config(protocol.crew_policy_binding_json(persisted), [saved.clone()])
+    assert refreshed is .Some(value) && value.crew_id == .Some("ship")
+    if refreshed is .Some(value) { assert protocol.crew_policy_role_equal(value.roles[0], saved.roles[0]) }
+    let deleted = crew_policy_draft_from_config(protocol.crew_policy_binding_json(cp_test_binding_with_crew_id("deleted")), [saved.clone()])
+    assert deleted is .Some(value) && value.crew_id == .Some("deleted") && value.policy == "crew-only"
+    if deleted is .Some(value) {
+        assert value.version == 1 && value.name == .Some("Ship crew") && value.roles.len() == 1
+        assert value.roles[0].id == "builder"
+    }
+    assert crew_policy_draft_from_config(r#"{"version":99}"#, [saved.clone()]) is .None
+    assert crew_policy_draft_from_config("null", [saved]) is .None
+}
+
+test "crew composition marks saved members and policy edits without marking an unsaved crew" {
+    let saved = cp_test_saved()
+    let binding = cp_test_binding()
+    assert !crew_policy_role_edited(binding.roles[0], .Some(saved.clone()))
+    assert !crew_policy_lead_edited(saved.lead, .Some(saved.clone()))
+    assert !crew_policy_crew_edited(.Some(cp_test_binding_with_crew_id("ship")), saved.lead, .Some(saved.clone()))
+    let changed_role = binding.roles[0].clone()
+    changed_role.label = "Changed"
+    assert crew_policy_role_edited(changed_role, .Some(saved.clone()))
+    let changed_lead = saved.lead.clone()
+    changed_lead.effort = .None
+    assert crew_policy_lead_edited(changed_lead, .Some(saved.clone()))
+    assert crew_policy_crew_edited(.Some(crew_policy_set_policy(binding, "crew-first")), saved.lead, .Some(saved.clone()))
+    assert !crew_policy_crew_edited(.Some(binding.clone()), saved.lead, .None)
+    let fast_off = saved.lead.clone()
+    fast_off.fast = .Some(false)
+    assert !crew_policy_lead_edited(fast_off, .Some(saved.clone()))
+    let fast_on = saved.lead.clone()
+    fast_on.fast = .Some(true)
+    assert crew_policy_lead_edited(fast_on, .Some(saved.clone()))
+    let saved_fast_off = saved.clone()
+    saved_fast_off.lead.fast = .Some(false)
+    assert !crew_policy_lead_edited(saved.lead, .Some(saved_fast_off))
+    let role_fast_off = binding.roles[0].clone()
+    role_fast_off.selection.fast = .Some(false)
+    assert !crew_policy_role_edited(role_fast_off, .Some(saved.clone()))
+    let role_fast_on = binding.roles[0].clone()
+    role_fast_on.selection.fast = .Some(true)
+    assert crew_policy_role_edited(role_fast_on, .Some(saved.clone()))
+    let helped = cp_test_helper()
+    let saved_with_fallback = saved.clone()
+    saved_with_fallback.roles[0].fallbacks = [helped.clone()]
+    let fallback_off = binding.roles[0].clone()
+    let fallback_selection = helped.clone()
+    fallback_selection.fast = .Some(false)
+    fallback_off.fallbacks = [fallback_selection]
+    assert !crew_policy_role_edited(fallback_off, .Some(saved_with_fallback.clone()))
+    let fallback_on = binding.roles[0].clone()
+    let fallback_selection_on = helped.clone()
+    fallback_selection_on.fast = .Some(true)
+    fallback_on.fallbacks = [fallback_selection_on]
+    assert crew_policy_role_edited(fallback_on, .Some(saved_with_fallback))
+}
+
+test "crew composition creates adds edits and removes role bindings within limits" {
+    let templates = cp_test_templates()
+    let helper = cp_test_helper()
+    let fresh = crew_policy_new_binding(helper, templates[0])
+    assert fresh.policy == "crew-only" && fresh.roles.len() == 1 && fresh.roles[0].id == "builder"
+    let reviewer = crew_policy_add_role(fresh, templates, helper)
+    assert reviewer.role_id == .Some("reviewer")
+    let scout = crew_policy_add_role(reviewer.binding, templates, helper)
+    assert scout.role_id == .Some("scout")
+    let helper_role = crew_policy_add_role(scout.binding, templates, helper)
+    assert helper_role.role_id == .Some("helper")
+    let second_helper = crew_policy_add_role(helper_role.binding, templates, helper)
+    assert second_helper.role_id == .Some("helper-2")
+    let updated = crew_policy_update_role(scout.binding, "reviewer", CrewPolicyRolePatch { parallel: .Some(2) })
+    let found = false
+    for role in updated.roles {
+        if role.id == "reviewer" && role.parallel == .Some(2) { found = true }
+    }
+    assert found
+    let unchanged = crew_policy_remove_role(fresh, "builder")
+    assert unchanged.roles.len() == fresh.roles.len()
+    let removed = crew_policy_remove_role(updated, "builder")
+    assert removed.roles.len() == 2
+}
+
+test "crew composition starts a new crew with the given role template" {
+    let helper = cp_test_helper()
+    let binding = crew_policy_new_binding(helper, protocol.CrewPolicyRoleTemplate {
+        id:"sidekick", label:"Sidekick", brief:.Some("Explore and build"), tone:.Builder
+    })
+    assert binding.version == 1 && binding.policy == "crew-only" && binding.roles.len() == 1
+    let role = binding.roles[0]
+    assert role.id == "sidekick" && role.label == "Sidekick"
+    assert role.brief is .Some(value) && value == "Explore and build"
+    assert protocol.crew_policy_selection_equal(role.selection, helper)
+}
+
+test "crew composition builds a role from a template with its brief read-only flag and concurrency" {
+    let helper = cp_test_helper()
+    let scout = crew_policy_ready_role_template(protocol.CrewPolicyRoleTemplate {
+        id:"scout", label:"Scout", brief:.Some("Explore"), no_edits:true, tone:.Scout
+    }, Catalog.source())
+    let role = protocol.crew_policy_role_from_template(scout, helper, .Some(2))
+    assert role.id == "scout" && role.label == "Scout" && role.no_edits
+    assert role.brief is .Some(value) && value == "Explore"
+    assert role.parallel == .Some(2)
+    assert protocol.crew_policy_selection_equal(role.selection, helper)
+    let single = protocol.crew_policy_role_from_template(protocol.CrewPolicyRoleTemplate {
+        id:"builder", label:"Builder", tone:.Builder
+    }, helper, .Some(1))
+    assert single.id == "builder" && single.label == "Builder"
+    assert single.brief is .None && single.parallel is .None
+    assert protocol.crew_policy_selection_equal(single.selection, helper)
+    single.selection.model = "changed"
+    assert helper.model == "m-2"
+}
+
+test "crew composition treats implementing roles as one slot when suggesting the next role" {
+    let ready = crew_policy_ready_role_templates(Catalog.source())
+    let helper = cp_test_helper()
+    let sidekick = protocol.crew_policy_role_template_of("sidekick")
+    assert sidekick is .Some(value) && value.id == "sidekick"
+    if sidekick is .Some(value) {
+        let base = crew_policy_new_binding(helper, value)
+        let next = crew_policy_add_role(base, ready, helper)
+        assert next.role_id == .Some("reviewer")
+    }
+    let review_board = cp_test_binding_from_template("review", helper)
+    assert review_board.roles.len() == 2 && review_board.roles[0].id == "reviewer" && review_board.roles[1].id == "sidekick"
+    let review_next = crew_policy_add_role(review_board, ready, helper)
+    assert review_next.role_id == .Some("scout")
+    let test_fix = cp_test_binding_from_template("test-fix", helper)
+    assert test_fix.roles.len() == 2 && test_fix.roles[0].id == "tester" && test_fix.roles[1].id == "builder"
+    let reviewer = crew_policy_add_role(test_fix, ready, helper)
+    let scout = crew_policy_add_role(reviewer.binding, ready, helper)
+    let investigator = crew_policy_add_role(scout.binding, ready, helper)
+    let last = crew_policy_add_role(investigator.binding, ready, helper)
+    assert reviewer.role_id == .Some("reviewer") && scout.role_id == .Some("scout")
+    assert investigator.role_id == .Some("investigator") && last.role_id == .Some("helper")
+    let explore = cp_test_binding_from_template("explore", helper)
+    let builder = crew_policy_add_role(explore, ready, helper)
+    assert builder.role_id == .Some("builder")
+}
+
+test "crew composition keeps the implementing slot single so Designer never duplicates Builder" {
+    let ready = crew_policy_ready_role_templates(Catalog.source())
+    let helper = cp_test_helper()
+    let explore = cp_test_binding_from_template("explore", helper)
+    let builder = crew_policy_add_role(explore, ready, helper)
+    assert builder.role_id == .Some("builder")
+    let next = crew_policy_add_role(builder.binding, ready, helper)
+    assert next.role_id == .Some("reviewer")
+    let designer_template = protocol.crew_policy_role_template_of("designer")
+    if designer_template is .Some(template) {
+        let designer = crew_policy_new_binding(helper, template)
+        let after = crew_policy_add_role(designer, ready, helper)
+        assert after.role_id == .Some("reviewer")
+    } else { assert false }
+    for role_id in ["backend", "ui"] {
+        let template = protocol.crew_policy_role_template_of(role_id)
+        if template is .Some(value) {
+            let split = crew_policy_new_binding(helper, value)
+            let after = crew_policy_add_role(split, ready, helper)
+            assert after.role_id == .Some("reviewer")
+        } else { assert false }
+    }
+}
+
+test "crew composition resets and saves existing or new crews with trimmed names" {
+    let saved = cp_test_saved()
+    let binding = cp_test_binding()
+    let reset = crew_policy_reset_binding(saved)
+    assert reset is .Some(value) && value.crew_id == .Some("ship") && value.name == .Some("Ship crew")
+    let existing = crew_policy_save_to_crew(saved, crew_policy_set_policy(binding, "crew-first"), saved.lead, 2)
+    assert existing.id == "ship" && existing.policy == "crew-first" && existing.updated_at == .Some(2)
+    let named = crew_policy_save_as_new("  Night shift ", binding, saved.lead, "crew-0123456789", 3)
+    assert named.id == "crew-0123456789" && named.name == "Night shift"
+    let generated = crew_policy_save_as_new("Crew", binding, saved.lead, "", 4)
+    assert generated.id.starts_with("crew-") && generated.id.len() == 15
+    let hex_ok = true
+    for i in 5..15 {
+        let c = generated.id.byte(i)
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { hex_ok = false }
+    }
+    assert hex_ok
+    assert crew_policy_name_valid("  Night shift ")
+    assert crew_policy_name_valid("a")
+    assert crew_policy_name_valid(std.text.repeat("a", 40))
+    assert !crew_policy_name_valid(" ")
+    let long = std.text.repeat("a", 41)
+    assert !crew_policy_name_valid(long)
+}
+
+test "crew composition summarizes a single helper model or the role count" {
+    let saved = cp_test_saved()
+    let binding = cp_test_binding()
+    assert crew_policy_summary("Main 5.5", ["m-2"]) == "Main 5.5 + m-2"
+    let helper_labels: Vec<str> = ["m-2", "m-2"]
+    assert crew_policy_menu_meta(saved, "m-main", helper_labels) == "m-main + 2"
+    let _ = binding
+}
+
+test "crew composition keeps the two-model summary for one role at every concurrency" {
+    let saved = cp_test_saved()
+    let options: Vec<Option<u64>> = [.None, .Some(1u64), .Some(2), .Some(3), .Some(4)]
+    for parallel in options {
+        let role = saved.roles[0].clone()
+        role.parallel = parallel
+        assert crew_policy_summary("Main 5.5", [role.selection.model.clone()]) == "Main 5.5 + m-2"
+    }
+}
+
+test "crew composition keeps the lead icon separate lists helper providers once and details every member" {
+    let saved = cp_test_saved()
+    let helper = cp_test_helper()
+    let builder = saved.roles[0].clone()
+    builder.parallel = .Some(2)
+    builder.fallbacks = [protocol.CrewPolicySelection { agent_kind:"third", model:"m-3" }]
+    let reviewer_role = saved.roles[0].clone()
+    reviewer_role.id = "reviewer"
+    reviewer_role.label = "Reviewer"
+    let scout_role = saved.roles[0].clone()
+    scout_role.id = "scout"
+    scout_role.label = "Scout"
+    scout_role.no_edits = true
+    scout_role.selection = protocol.CrewPolicySelection { agent_kind:"sample", model:"m-main" }
+    let crew = saved.clone()
+    crew.roles = [builder, reviewer_role, scout_role]
+    let entry = crew_policy_picker_entry(crew, "m-main", ["m-2", "m-2", "m-main"], Catalog.source(), CrewPolicyPickerLabels { lead:"Lead", read_only:"Read-only" })
+    assert entry.crew_id == "ship" && entry.name == "Ship crew"
+    assert entry.lead_label == "m-main" && entry.lead_kind == "sample"
+    assert entry.helper_kinds == ["second", "sample"]
+    let expected = "Lead: m-main · High\nBuilder ×2: m-2 · High\nReviewer: m-2 · High\nScout: m-main · Read-only"
+    assert entry.details == expected
+    let _ = helper
+}
+
+test "crew composition pins runtime versions and enforces role limits" {
+    let helper = cp_test_helper()
+    let templates = cp_test_templates()
+    let roles = cp_test_binding().roles
+    let pinned = protocol.CrewPolicyBinding { version:3, policy:"crew-only", roles: roles.clone() }
+    assert protocol.crew_policy_pin_version(pinned).version == 1
+    let variant_helper = helper.clone()
+    variant_helper.runtime_variant = .Some("sdk")
+    let roles2: Vec<protocol.CrewPolicyRole> = [
+        protocol.CrewPolicyRole { id:"builder", label:"Builder", selection: variant_helper }
+    ]
+    let pinned2 = protocol.CrewPolicyBinding { version:1, policy:"crew-only", roles: roles2 }
+    assert protocol.crew_policy_pin_version(pinned2).version == 2
+    let many: Vec<protocol.CrewPolicyRole> = []
+    for i in 0..7u64 {
+        many.push(protocol.CrewPolicyRole {
+            id:"role-$i", label:"Role $i",
+            selection: protocol.CrewPolicySelection { agent_kind:"second", model:"m-2" }
+        })
+    }
+    let pinned3 = protocol.CrewPolicyBinding { version:1, policy:"crew-only", roles: many }
+    assert protocol.crew_policy_pin_version(pinned3).version == 3
+    let parallel = cp_test_binding()
+    parallel.roles[0].parallel = .Some(5)
+    parallel.version = 1
+    assert protocol.crew_policy_pin_version(parallel).version == 3
+    let full = protocol.CrewPolicyBinding { version:1, policy:"crew-only" }
+    for i in 0..protocol.CREW_POLICY_MAX_ROLES {
+        full.roles.push(protocol.CrewPolicyRole {
+            id:"role-$i", label:"Role $i",
+            selection: protocol.CrewPolicySelection { agent_kind:"second", model:"m-2" }
+        })
+    }
+    let blocked = crew_policy_add_role(full, templates, helper)
+    assert blocked.role_id is .None && blocked.binding.roles.len() == protocol.CREW_POLICY_MAX_ROLES
+}

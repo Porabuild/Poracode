@@ -1,0 +1,109 @@
+namespace state
+
+pub fn history_pages_status_active(status: str) -> bool {
+    status == "launching" || status == "working" ||
+        status == "needs_approval" || status == "needs_reply"
+}
+
+fn history_pages_rank(status: str) -> u64 {
+    if status == "started" { 0 } else if status == "updated" { 1 } else { 2 }
+}
+
+fn history_pages_stream_covers(before: str, after: str, committed: bool) -> bool {
+    if committed && !before.is_empty() { return !after.is_empty() }
+    after.starts_with(before)
+}
+
+fn history_pages_item_covers(existing: ChatWindowItem, incoming: ChatWindowItem,
+    committed: bool) -> bool {
+    if incoming.item_type != existing.item_type ||
+        incoming.parent_item_id != existing.parent_item_id { return false }
+    if history_pages_rank(incoming.state) < history_pages_rank(existing.state) { return false }
+    if !bounded_reads_json_covers(existing.payload_json, incoming.payload_json) { return false }
+    if !history_pages_stream_covers(existing.streams.assistant_text,
+        incoming.streams.assistant_text, committed) { return false }
+    if !history_pages_stream_covers(existing.streams.reasoning_text,
+        incoming.streams.reasoning_text, committed) { return false }
+    if !history_pages_stream_covers(existing.streams.plan_text,
+        incoming.streams.plan_text, committed) { return false }
+    if !history_pages_stream_covers(existing.streams.command_output,
+        incoming.streams.command_output, committed) { return false }
+    history_pages_stream_covers(existing.streams.file_change_output,
+        incoming.streams.file_change_output, committed)
+}
+
+pub fn history_pages_snapshot_covers_tail(thread: ChatWindowThreadRuntime,
+    incoming: Vec<ChatWindowItem>, committed: bool) -> bool {
+    let snapshot_start = incoming.find_index { item => history_pages_anchor(item) }
+    let start = snapshot_start ?? incoming.len()
+    let ordinary_len = incoming.len() - start
+    if ordinary_len == 0u64 || thread.item_ids.is_empty() { return false }
+    let first_id = incoming[start].id.clone()
+    let overlap_opt: Option<u64> = for i in 0..thread.item_ids.len() {
+        if thread.item_ids[i] == first_id { break Option.Some(i) }
+    } else { .None }
+    let .Some(overlap) = overlap_opt else { return false }
+    let existing_tail_len = thread.item_ids.len() - overlap
+    if existing_tail_len > ordinary_len { return false }
+    let positions = Map.new<str, u64>()
+    for i in 0..thread.item_ids.len() {
+        positions.insert(thread.item_ids[i].clone(), i)
+    }
+    for i in 0..ordinary_len {
+        let id = incoming[start + i].id.clone()
+        if positions.get_view(id) is .Some(position) {
+            if position != overlap + i { return false }
+        }
+    }
+    if start > 0u64 {
+        for i in 0..start {
+            let lead = incoming[i].clone()
+            if thread.items.get_view(lead.id.clone()) is .Some(prior) {
+                if !history_pages_item_covers(prior.clone(), lead, committed) { return false }
+            }
+        }
+    }
+    for i in 0..existing_tail_len {
+        let id = thread.item_ids[overlap + i].clone()
+        let .Some(prior) = thread.items.get_view(id) else { return false }
+        let next = incoming[start + i].clone()
+        if prior.id != next.id { return false }
+        if !history_pages_item_covers(prior.clone(), next, committed) { return false }
+    }
+    true
+}
+
+/// The resident transcript already holds every snapshot tail item at its
+/// aligned position as the same or a later version, and may run past the
+/// snapshot. Uses strict prefix stream coverage even when a committed proof
+/// authorized the replacement path.
+pub fn history_pages_existing_tail_covers_snapshot(thread: ChatWindowThreadRuntime,
+    incoming: Vec<ChatWindowItem>) -> bool {
+    let snapshot_start = incoming.find_index { item => history_pages_anchor(item) }
+    let start = snapshot_start ?? 0u64
+    if start >= incoming.len() { return false }
+    let first_id = incoming[start].id.clone()
+    let overlap_opt: Option<u64> = for i in 0..thread.item_ids.len() {
+        if thread.item_ids[i] == first_id { break Option.Some(i) }
+    } else { .None }
+    let .Some(overlap) = overlap_opt else { return false }
+    let ordinary_len = incoming.len() - start
+    if thread.item_ids.len() - overlap < ordinary_len { return false }
+    for i in 0..ordinary_len {
+        let next = incoming[start + i].clone()
+        if thread.item_ids[overlap + i] != next.id { return false }
+        let .Some(prior) = thread.items.get_view(next.id.clone()) else { return false }
+        if !history_pages_item_covers(next, prior.clone(), false) { return false }
+    }
+    true
+}
+
+priv fn history_pages_should_replace(existing_count: u64, existing_live: bool,
+    snapshot_count: u64, thread_active: bool, from_server: bool) -> bool {
+    if existing_count == 0u64 { return true }
+    if snapshot_count > existing_count { return true }
+    if snapshot_count == 0u64 && existing_live { return false }
+    if thread_active { return false }
+    if from_server { return true }
+    snapshot_count >= existing_count
+}

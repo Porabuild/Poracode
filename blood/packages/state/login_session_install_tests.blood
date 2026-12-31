@@ -1,0 +1,261 @@
+namespace state
+
+test "agent install: bash wrapper, pipefail and completion marker" {
+    let s = LoginSessionState.new()
+    let command = "if command -v curl >/dev/null 2>&1; then curl -fsSL https://install.example.test/setup | bash; elif command -v brew >/dev/null 2>&1; then brew install example/tap/agent; elif command -v npm >/dev/null 2>&1; then npm install -g example-agent; fi"
+    let _ = s.start_install(login_session_test_posix_project(), "Fixture", command, [], "install", 0)
+    let intents = s.take_intents()
+    let write = login_session_test_intent(intents, "shell-write")
+    assert write.is_some()
+    let script = if write is .Some(intent) { intent.command.clone() } else { "" }
+    assert script.starts_with("command bash -lc '")
+    let inner = login_session_test_unwrap_bash(script)
+    assert inner.contains("https://install.example.test/setup | bash")
+    assert inner.starts_with("set -o pipefail; ")
+    assert inner.contains("printf '\\033]777;poracode-login-complete=lc_")
+    assert inner.contains("\"$$__lc_exit\"")
+    let start = login_session_test_intent(intents, "shell-start")
+    assert start is .Some(intent) && intent.start_in_home
+}
+
+test "agent install: completion markers follow neutral POSIX and Windows failure branches" {
+    let posix_cmd = "if test -n \"$$fixture_install_status\"; then printf 'installed\\n'; else printf 'failed\\n'; false; fi"
+    let s = LoginSessionState.new()
+    let _ = s.start_install(login_session_test_posix_project(), "Fixture", posix_cmd, [], "install", 0)
+    let write = login_session_test_intent(s.take_intents(), "shell-write")
+    assert write.is_some()
+    let script = if write is .Some(intent) { intent.command.clone() } else { "" }
+    let inner = login_session_test_unwrap_bash(script)
+    assert inner.contains("poracode-login-complete=")
+    let marker_at = inner.find("poracode-login-complete=") ?? 0
+    let command_at = inner.find("else printf 'failed\\n'; false; fi") ?? inner.len()
+    assert marker_at > command_at
+    assert !inner.contains("; exit ")
+    let windows_cmd = "Write-Output run; cmd /c exit 1"
+    let s2 = LoginSessionState.new()
+    let _ = s2.start_install(login_session_test_windows_project(), "Fixture", windows_cmd, [], "install", 0)
+    let write2 = login_session_test_intent(s2.take_intents(), "shell-write")
+    assert write2.is_some()
+    let script2 = if write2 is .Some(intent) { intent.command.clone() } else { "" }
+    let marker2 = script2.find("poracode-login-complete=") ?? 0
+    assert marker2 > (script2.find(windows_cmd) ?? script2.len())
+    assert script2.contains("$$lcExit")
+    let portable_windows = "if (Test-Path missing) { Write-Output run; cmd /c exit 1 } else { cmd /c exit 1 }"
+    let s3 = LoginSessionState.new()
+    let _ = s3.start_install(login_session_test_windows_project(), "Fixture", portable_windows, [], "install", 0)
+    let write3 = login_session_test_intent(s3.take_intents(), "shell-write")
+    assert write3.is_some()
+    let script3 = if write3 is .Some(intent) { intent.command.clone() } else { "" }
+    assert (script3.find("poracode-login-complete=") ?? 0) > (script3.find(portable_windows) ?? script3.len())
+}
+
+test "agent update: background completion reports both exit codes without disturbing the active login" {
+    for code in [0i64, 1i64] {
+        let s = LoginSessionState.new()
+        let login = s.start_login(login_session_test_wsl_project(), "Agent", "agent login", [], .None, LoginSessionUrlPolicy {}, 0)
+        let _ = s.take_intents()
+        let update = s.start_install(login_session_test_posix_project(), "Update Fixture SDK", "npm install -g 'fixture-sdk@1.4.1'", [], "update", 0)
+        let intents = s.take_intents()
+        let write = login_session_test_intent(intents, "shell-write")
+        assert write.is_some()
+        let script = if write is .Some(intent) { intent.command.clone() } else { "" }
+        assert script.starts_with("command bash -lc '")
+        assert s.shell_result(update, true, "", 0)
+        let token = s.flows[1].completion_token.clone()
+        assert s.on_output(update, "\x1b]777;poracode-login-complete=${token}:${code}\x07", 0)
+        s.advance(1200)
+        let after = s.take_intents()
+        let done = login_session_test_intent_for(after, "command-complete", update)
+        assert done is .Some(intent) && intent.exit_code == code
+        assert login_session_test_count(after, "shell-close") == 1
+        let close = login_session_test_intent(after, "shell-close")
+        assert close is .Some(intent) && intent.shell_id == update
+        assert login_session_test_active_shell(s) == login
+        assert login_session_test_failed(s).is_none()
+        assert login_session_test_count(after, "toast-danger") == 0
+        let start = login_session_test_intent(intents, "shell-start")
+        assert start is .Some(intent) && intent.start_in_home && intent.windows_shell_runtime.is_empty()
+        assert start is .Some(intent) && intent.project_location.contains("\"kind\":\"posix\"")
+        assert s.flows[0].fired == false
+    }
+}
+
+test "agent update: missing marker on exit or timeout reports failure without disturbing login" {
+    for ending in 0..2u64 {
+        let s = LoginSessionState.new()
+        let login = s.start_login(login_session_test_wsl_project(), "Agent", "agent login", [], .None, LoginSessionUrlPolicy {}, 0)
+        let _ = s.take_intents()
+        let update = s.start_install(login_session_test_posix_project(), "Update Fixture SDK", "npm install -g 'fixture-sdk@1.4.1'", [], "update", 0)
+        let _ = s.take_intents()
+        assert s.shell_result(update, true, "", 0)
+        if ending == 0 {
+            assert s.on_exited(update, 0)
+        } else {
+            s.advance(600000)
+        }
+        let after = s.take_intents()
+        let done = login_session_test_intent_for(after, "command-complete", update)
+        assert done is .Some(intent) && intent.exit_code == -1
+        assert login_session_test_count(after, "command-complete") == 1
+        assert login_session_test_active_shell(s) == login
+        assert login_session_test_failed(s).is_none()
+        let close = login_session_test_intent_for(after, "shell-close", update)
+        assert close is .Some(intent) && intent.shell_id == update
+    }
+}
+
+test "agent update: failed shell start reports failure and leaves the active login alone" {
+    let s = LoginSessionState.new()
+    let login = s.start_login(login_session_test_wsl_project(), "Agent", "agent login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let _ = s.take_intents()
+    let update = s.start_install(login_session_test_posix_project(), "Update Fixture SDK", "npm install -g 'fixture-sdk@1.4.1'", [], "update", 0)
+    let _ = s.take_intents()
+    assert s.shell_result(update, false, "spawn failed", 0)
+    let after = s.take_intents()
+    let done = login_session_test_intent_for(after, "command-complete", update)
+    assert done is .Some(intent) && intent.exit_code == -1
+    assert login_session_test_active_shell(s) == login
+    assert s.active.is_some()
+    assert login_session_test_failed(s).is_none()
+    assert login_session_test_count(after, "shell-close") == 0
+    assert login_session_test_count(after, "toast-danger") == 0
+}
+
+test "agent install: missing marker on exit or timeout reports failure once" {
+    for ending in 0..2u64 {
+        let s = LoginSessionState.new()
+        let install = s.start_install(login_session_test_posix_project(), "SDK", "sdk install", [], "install", 0)
+        let _ = s.take_intents()
+        assert s.shell_result(install, true, "", 0)
+        if ending == 0 {
+            assert s.on_exited(install, 0)
+        } else {
+            s.advance(600000)
+        }
+        let after = s.take_intents()
+        let done = login_session_test_intent_for(after, "command-complete", install)
+        assert done is .Some(intent) && intent.exit_code == -1
+        assert login_session_test_count(after, "command-complete") == 1
+        assert login_session_test_active_shell(s) == install && login_session_test_failed(s) is .Some(-1)
+        assert s.force_close(install, true, 600001)
+        let later = s.take_intents()
+        assert login_session_test_count(later, "command-complete") == 0
+    }
+}
+
+test "agent login: remote baselines complete with own token and ignore foreign tokens" {
+    let s = LoginSessionState.new()
+    let shell = s.start_login(login_session_test_remote_project(), "Fixture", "fixture login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let _ = s.take_intents()
+    let route = s.overlay_route()
+    assert route.shell_id == shell && route.remote && route.remote_server_id == "desktop-1"
+    let token = s.flows[0].completion_token.clone()
+    let baseline = "Signing you in…\x1b]777;poracode-login-complete=${token}:0\x07"
+    assert s.on_snapshot(shell, baseline, 0)
+    assert login_session_test_failed(s).is_none()
+    assert login_session_test_active_shell(s) == shell
+    s.advance(1200)
+    assert s.active.is_none()
+    let done = login_session_test_intent(s.take_intents(), "command-complete")
+    assert done is .Some(intent) && intent.exit_code == 0
+    let s2 = LoginSessionState.new()
+    let shell2 = s2.start_login(login_session_test_remote_project(), "Fixture", "fixture login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let _ = s2.take_intents()
+    let token2 = s2.flows[0].completion_token.clone()
+    assert !s2.on_snapshot(shell2, "\x1b]777;poracode-login-complete=lc_other-action:0\x07", 0)
+    s2.advance(2000)
+    assert login_session_test_failed(s2).is_none() && login_session_test_active_shell(s2) == shell2
+    assert s2.take_intents().is_empty()
+    assert s2.on_snapshot(shell2, "\x1b]777;poracode-login-complete=${token2}:1\x07", 2000)
+    assert login_session_test_failed(s2) is .Some(1)
+    let done2 = login_session_test_intent(s2.take_intents(), "command-complete")
+    assert done2 is .Some(intent) && intent.exit_code == 1
+}
+
+test "agent login: split exit codes wait for the terminator" {
+    let s = LoginSessionState.new()
+    let shell = s.start_login(login_session_test_wsl_project(), "Fixture", "fixture login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let _ = s.take_intents()
+    let token = s.flows[0].completion_token.clone()
+    assert !s.on_output(shell, "\x1b]777;poracode-login-complete=${token}:1", 0)
+    s.advance(2000)
+    assert login_session_test_failed(s).is_none()
+    assert s.on_output(shell, "2\x07", 2000)
+    assert login_session_test_failed(s) is .Some(12)
+    let done = login_session_test_intent(s.take_intents(), "command-complete")
+    assert done is .Some(intent) && intent.exit_code == 12
+}
+
+test "agent login: oversized live chunks scan the whole chunk" {
+    let s = LoginSessionState.new()
+    let shell = s.start_login(login_session_test_wsl_project(), "Fixture", "fixture login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let _ = s.take_intents()
+    let token = s.flows[0].completion_token.clone()
+    let data = std.text.repeat("x", 2000)
+    data.push("\x1b]777;poracode-login-complete=${token}:0\x07")
+    assert s.on_output(shell, data, 0)
+    s.advance(1200)
+    assert s.active.is_none()
+    let done = login_session_test_intent(s.take_intents(), "command-complete")
+    assert done is .Some(intent) && intent.exit_code == 0
+}
+
+test "agent login: echoed command text and post-close output never complete" {
+    let s = LoginSessionState.new()
+    let shell = s.start_login(login_session_test_wsl_project(), "Fixture", "fixture login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let intents = s.take_intents()
+    let write = login_session_test_intent(intents, "shell-write")
+    assert write.is_some()
+    let script = if write is .Some(intent) { intent.command.clone() } else { "" }
+    assert script.contains("\\033")
+    assert !s.on_output(shell, script, 0)
+    s.advance(2000)
+    assert login_session_test_failed(s).is_none()
+    assert s.take_intents().is_empty()
+    assert s.force_close(shell, false, 2000)
+    let forced = s.take_intents()
+    assert login_session_test_count(forced, "command-complete") == 1
+    assert login_session_test_failed(s).is_none()
+    let token = s.flows[0].completion_token.clone()
+    let late = "before-close\x1b]777;poracode-login-complete=x:0\x07after-close\x1b]777;poracode-login-complete=${token}:0\x07"
+    assert !s.on_output(shell, late, 2000)
+    let later = s.take_intents()
+    assert login_session_test_count(later, "command-complete") == 0
+    assert login_session_test_failed(s).is_none()
+}
+
+test "terminal login scripts: parsing and quoting properties hold across splits" {
+    let token = "lc_split"
+    let data = "prefix-"
+    data.push(login_session_completion_marker(token))
+    data.push("12")
+    data.push("\x07")
+    data.push("tail")
+    for split in 0..data.len() {
+        let parser = login_session_completion_parser(token)
+        let first = parser.push(data[0..split].clone())
+        let second = parser.push(data[split..data.len()].clone())
+        if first is .Some(code) {
+            assert code == 12 && second.is_none()
+        } else {
+            assert second is .Some(code) && code == 12
+        }
+    }
+    let policy = LoginSessionUrlPolicy { intercept:true, clip_device_user_code:true, strip_device_path_digits:true }
+    let raw = "https://accounts.example.test/oauth2/device?user_code=E9YP-N7CQIf"
+    let once = login_session_url_normalize(raw, policy)
+    assert once == "https://accounts.example.test/oauth2/device?user_code=E9YP-N7CQ"
+    assert login_session_url_normalize(once, policy) == once
+    let path_raw = "https://auth.example.test/agent/device2"
+    let path_once = login_session_url_normalize(path_raw, policy)
+    assert path_once == "https://auth.example.test/agent/device"
+    assert login_session_url_normalize(path_once, policy) == path_once
+    let env: Vec<protocol.LoginSessionEnvVar> = [
+        protocol.LoginSessionEnvVar { key:"VALID_KEY", value:"a'b" },
+        protocol.LoginSessionEnvVar { key:"9BAD", value:"ignored" }
+    ]
+    let posix = login_session_terminal_command("run", env, "posix")
+    assert posix == "VALID_KEY='a'\\''b' run"
+    let windows = login_session_terminal_command("run", env, "windows")
+    assert windows == "$$env:VALID_KEY = 'a''b'; run"
+}

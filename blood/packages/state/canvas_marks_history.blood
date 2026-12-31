@@ -1,0 +1,102 @@
+namespace state
+
+/// Store the inverse of each edit. A freehand stroke is owned by either
+/// the image or the redo stack, never cloned into every history entry.
+@derive(Eq)
+pub enum CanvasEdit {
+    PopStroke { revision:u64 }
+    AddStroke { mark:CanvasMark, revision:u64 }
+    DropArea { index:u64, revision:u64 }
+    InsertArea { index:u64, area:CanvasArea, revision:u64 }
+    SwapArea { index:u64, area:CanvasArea, revision:u64 }
+}
+
+@derive(Eq)
+pub struct CanvasHistory {
+    pub marks:Vec<CanvasMark>=[]
+    pub areas:Vec<CanvasArea>=[]
+    pub past:Vec<CanvasEdit>=[]
+    pub future:Vec<CanvasEdit>=[]
+    pub marks_revision:u64=0
+    pub areas_revision:u64=0
+    priv serial:u64=0
+}
+
+pub fn empty_canvas_history() -> CanvasHistory { CanvasHistory {} }
+
+priv fn CanvasHistory.apply(mut h:CanvasHistory,move edit:CanvasEdit) -> Option<CanvasEdit> {
+    match move edit {
+        .PopStroke(revision)=>{
+            let .Some(mark)=h.marks.try_pop() else {return .None}
+            let prior=h.marks_revision
+            h.marks_revision=revision
+            .Some(.AddStroke {mark:move mark,revision:prior})
+        }
+        .AddStroke {mark,revision}=>{
+            let prior=h.marks_revision
+            h.marks.push(move mark)
+            h.marks_revision=revision
+            .Some(.PopStroke(prior))
+        }
+        .DropArea {index,revision}=>{
+            let .Some(area)=h.areas.try_remove(index) else {return .None}
+            let prior=h.areas_revision
+            h.areas_revision=revision
+            .Some(.InsertArea {index,area:move area,revision:prior})
+        }
+        .InsertArea {index,area,revision}=>{
+            h.areas.insert(index,move area) catch {std.NotFound {..}=>return .None}
+            let prior=h.areas_revision
+            h.areas_revision=revision
+            .Some(.DropArea {index,revision:prior})
+        }
+        .SwapArea {index,area,revision}=>{
+            if index>=h.areas.len() {return .None}
+            let old=std.mem.replace(mut h.areas[index],move area)
+            let prior=h.areas_revision
+            h.areas_revision=revision
+            .Some(.SwapArea {index,area:move old,revision:prior})
+        }
+    }
+}
+
+priv fn CanvasHistory.record(mut h:CanvasHistory,move edit:CanvasEdit) -> bool {
+    let .Some(inverse)=h.apply(move edit) else {return false}
+    h.past.push(move inverse)
+    h.serial+=1
+    h.future.clear()
+    true
+}
+
+pub fn canvas_history_add_mark(mut history:CanvasHistory,move mark:CanvasMark) -> bool {
+    history.record(.AddStroke {mark:move mark,revision:history.serial+1})
+}
+
+pub fn canvas_history_save_area(mut history:CanvasHistory,move area:CanvasArea) -> bool {
+    let revision=history.serial+1
+    let existing=history.areas.find_index {item=>item.id==area.id}
+    if existing is .Some(index) {
+        if history.areas[index].prompt==area.prompt {return false}
+        return history.record(.SwapArea {index,area:move area,revision})
+    }
+    history.record(.InsertArea {index:history.areas.len(),area:move area,revision})
+}
+
+pub fn canvas_history_remove_area(mut history:CanvasHistory,id:str) -> bool {
+    let .Some(index)=history.areas.find_index {item=>item.id==id} else {return false}
+    history.record(.DropArea {index,revision:history.serial+1})
+}
+
+pub fn canvas_history_undo(mut history:CanvasHistory) -> bool {
+    let .Some(edit)=history.past.try_pop() else {return false}
+    let .Some(inverse)=history.apply(move edit) else {return false}
+    history.future.push(move inverse)
+    true
+}
+
+pub fn canvas_history_redo(mut history:CanvasHistory) -> bool {
+    let .Some(edit)=history.future.try_pop() else {return false}
+    let .Some(inverse)=history.apply(move edit) else {return false}
+    history.past.push(move inverse)
+    true
+}

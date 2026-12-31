@@ -1,0 +1,84 @@
+namespace state
+
+/// Read labels and features from the current host. A descriptor can be new to
+/// this client. Its opaque identity is sent back verbatim on mutations.
+pub struct Agent {
+    pub kind: str
+    pub name: str
+    pub installed: bool
+    pub auth: str
+    pub environment: str
+    pub distro: str = ""
+    pub can_resume: bool = false
+    pub rank: Option<u64> = .None
+    pub one_shot: bool = false
+    pub direct_input: bool = true
+    pub presentation: str
+    pub surfaces: Vec<RuntimeSurface> = []
+    pub capabilities: str
+    pub raw: str
+}
+
+pub fn Agent.identity(a: Agent) -> str { "${a.kind}|${a.environment}|${a.distro}" }
+
+pub fn agent(row: std.json.Cursor) -> Agent fails { std.json.Bad, protocol.Rejection } {
+    let caps = row.field("capabilities")?
+    let kind = protocol.required(row, "kind")?
+    Agent {
+        kind: kind.clone(), name: protocol.required(row, "label")?
+        installed: row.field("installed")?.as_bool()?, auth: row.str_or("authState", "unknown")?
+        environment: row.str_or("envKind", "")?, presentation: caps.str_or("presentationMode", "terminal")?
+        distro: row.str_or("envDistro", "")?, can_resume: caps.bool_or("supportsResume", false)?
+        rank: caps.opt_u64("modelPickerRank")?
+        one_shot: caps.bool_or("supportsOneShot", false)?, direct_input: caps.bool_or("supportsDirectInput", true)?
+        surfaces: surfaces(row, caps, kind)?, capabilities: protocol.field_json(row, "capabilities")?
+        raw: std.text.from_utf8_slice(row.raw()?) ?? ""
+    }
+}
+
+pub fn agents(text: str) -> Vec<Agent> fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(text)
+    let result: Vec<Agent> = []
+    for env in ["windows", "wsl"] {
+        let list = row.field(env)?
+        while list.next_elem()? is .Some(item) {
+            if result.len() >= 2048 { fail .Limit }
+            result.push(agent(item)?)
+        }
+    }
+    move result
+}
+
+pub struct Command {
+    pub path: str = ""
+    pub body: str = ""
+    pub upload:Option<protocol.UploadRange> = .None
+    pub id: str = ""
+}
+
+pub fn route_matches(pattern: str, actual: str) -> bool {
+    let n = actual.find("?") ?? actual.len()
+    let parts = actual[0..n].clone().split("/")
+    let names = pattern.split("/")
+    if parts.len() != names.len() { return false }
+    for i in 0..parts.len() {
+        if names[i].starts_with("{") && names[i].ends_with("}") {
+            if parts[i].is_empty() { return false }
+        } else if parts[i] != names[i] { return false }
+    }
+    true
+}
+
+pub fn Connection.add_folder(mut s: Connection, path: str) -> bool {
+    if path.trim().is_empty() || s.phase != .Live || s.nonce.is_empty() || s.mutating { return false }
+    let body = "{\"kind\":\"add-existing\",\"path\":${std.json.encode(path)}}"
+    let command = Command { body: move body, id: "${s.nonce}-${s.epoch}-${s.next_id + 1}" }
+    let ok = (try s.enqueue("project-command", command)).is_ok()
+    s.mutating = ok
+    ok
+}
+
+pub fn Connection.hydrate(mut s: Connection) fails { protocol.Rejection } {
+    if s.permits("agent-statuses") { s.enqueue("agent-statuses", Command {})? }
+    if s.permits("settings-read") { s.enqueue("settings-read", Command {})? }
+}

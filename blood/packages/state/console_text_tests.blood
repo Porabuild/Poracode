@@ -1,0 +1,109 @@
+namespace state
+
+priv fn console_text_test_unwrap_bash(script: str) -> str {
+    let prefix = "command bash -c "
+    assert script.starts_with(prefix)
+    let quoted = script[prefix.len()..script.len()].clone()
+    let tail = " && exit"
+    assert quoted.ends_with(tail)
+    let argument = quoted[0..quoted.len() - tail.len()].clone()
+    assert argument.starts_with("'") && argument.ends_with("'")
+    argument[1..argument.len() - 1].clone().replace("'\\''", "'")
+}
+
+test "uses `&& exit` for posix shells (exit is a command)" {
+    assert console_text_append_exit_on_success("npm ci", "posix") == "npm ci && exit"
+}
+
+test "uses `&& exit` for wsl (runs bash even on a Windows host)" {
+    assert console_text_append_exit_on_success("npm ci", "wsl") == "npm ci && exit"
+}
+
+test "uses a conditional statement for native Windows (PowerShell `exit` is a keyword)" {
+    assert console_text_append_exit_on_success("npm ci", "windows") == "npm ci; if ($?) { exit }"
+}
+
+test "uses `&&` for multi-line posix scripts" {
+    assert console_text_build_script_with_exit_on_success("npm install\nnpm run setup", "posix") ==
+        "npm install && npm run setup && exit"
+}
+
+test "uses PowerShell-compatible success guards for multi-line Windows scripts" {
+    assert console_text_build_script_with_exit_on_success("npm install\nnpm run setup", "windows") ==
+        "npm install; if ($?) { npm run setup; if ($?) { exit } }"
+}
+
+test "returns an empty command for blank scripts" {
+    assert console_text_build_script_with_exit_on_success("# nope\n\n", "windows") == ""
+}
+
+test "strips comments and blank lines before joining" {
+    assert console_text_normalize_script("# bootstrap\n\nnpm ci\n") == "npm ci"
+    assert console_text_build_script_with_exit_on_success("# bootstrap\n\nnpm ci\n", "posix") ==
+        "npm ci && exit"
+}
+
+test "quotes setup scripts before handing completion tracking to bash" {
+    let script = console_text_build_script_with_completion(
+        "printf \"it's ready\"", "posix", "pc_fixture",
+    )
+    assert script.starts_with("command bash -c ")
+    assert script.ends_with(" && exit")
+    let inner = console_text_test_unwrap_bash(script)
+    assert inner.contains("printf \"it's ready\"")
+    assert inner.contains(
+        r#"trap '__poracode_setup_exit=$?; printf "\033]777;poracode-shell-complete=pc_fixture:%s\007" "$__poracode_setup_exit"' EXIT"#,
+    )
+}
+
+test "wraps Windows completion scripts in try/catch/finally so terminating errors still emit completion" {
+    let token = "pc_fixture"
+    let written = console_text_build_script_with_completion(
+        "$$ErrorActionPreference = 'Stop'\ndirenv allow\nbun install", "windows", token,
+    )
+    assert written.starts_with(
+        r"$poracodeSetupSucceeded = $false; $global:LASTEXITCODE = 0; try { ",
+    )
+    assert written.contains(r"$global:LASTEXITCODE = 0")
+    assert written.contains(
+        r#"try { $ErrorActionPreference = 'Stop'; if ($?) { direnv allow; if ($?) { bun install; if ($?) { $poracodeSetupSucceeded = $true } } } } catch { $_ | Out-String | Write-Host -NoNewline } finally {"#,
+    )
+    assert written.contains(
+        "Write-Host \"$$([char]27)]777;poracode-shell-complete=${token}:$$poracodeSetupExitCode$$([char]7)\" -NoNewline }",
+    )
+    assert written.ends_with(r"; if ($poracodeSetupSucceeded) { exit }")
+}
+
+test "is a no-op for blank / comments-only scripts" {
+    assert console_text_normalize_script("# only a comment\n\n") == ""
+    assert console_text_build_script_with_exit_on_success("# only a comment\n\n", "posix") == ""
+    assert console_text_build_script_with_completion("# only a comment\n\n", "posix", "pc_fixture") ==
+        ""
+    assert console_text_build_script_with_completion(
+        "# only a comment\n\n", "windows", "pc_fixture",
+    ) == ""
+}
+
+test "console text: normalizes blank, CRLF, whitespace and indented comments" {
+    let lines = console_text_normalize_script_lines("  # note\r\n\r\n  npm ci  \r\nnpm test\n")
+    assert lines.len() == 2
+    assert lines[0] == "npm ci" && lines[1] == "npm test"
+    assert console_text_normalize_script("") == ""
+    assert console_text_build_script_with_exit_on_success("", "posix") == ""
+    assert console_text_build_script_with_completion(" \n# note\n", "windows", "tok") == ""
+}
+
+test "console text: quotes every apostrophe in a wrapped posix chain" {
+    let script = console_text_build_script_with_completion(
+        "echo 'a' 'b'\nprintf \"x's\"", "posix", "pc_chain",
+    )
+    let inner = console_text_test_unwrap_bash(script)
+    assert inner.contains("poracode-shell-complete=pc_chain:%s")
+    assert inner.ends_with("' EXIT; echo 'a' 'b' && printf \"x's\"")
+}
+
+test "console text: leaves the given command verbatim when appending exit" {
+    assert console_text_append_exit_on_success("echo hi # note", "posix") ==
+        "echo hi # note && exit"
+    assert console_text_append_exit_on_success("npm ci", "other") == "npm ci && exit"
+}

@@ -1,0 +1,156 @@
+namespace protocol
+
+pub fn mcp_pair_json(pairs: Vec<McpPair>) -> str {
+    let out = "{"
+    for item in pairs { mcp_push_pair(mut out, item.key, std.json.encode(item.value)) }
+    out.push("}")
+    move out
+}
+
+pub fn mcp_transport_json(transport: McpTransport) -> str {
+    let out = "{"
+    mcp_push_pair(mut out, "type", std.json.encode(transport.kind))
+    if transport.kind == "stdio" {
+        mcp_push_pair(mut out, "command", std.json.encode(transport.command))
+        let args = "["
+        for i in 0..transport.args.len() {
+            if i > 0 { args.push(",") }
+            args.push(std.json.encode(transport.args[i]))
+        }
+        args.push("]")
+        mcp_push_pair(mut out, "args", args)
+        mcp_push_pair(mut out, "env", mcp_pair_json(transport.env))
+        if !transport.cwd.is_empty() { mcp_push_pair(mut out, "cwd", std.json.encode(transport.cwd)) }
+    } else {
+        mcp_push_pair(mut out, "url", std.json.encode(transport.url))
+        mcp_push_pair(mut out, "headers", mcp_pair_json(transport.headers))
+    }
+    out.push("}")
+    move out
+}
+
+pub fn mcp_server_json(server: McpServer) -> str {
+    let out = "{"
+    mcp_push_pair(mut out, "id", std.json.encode(server.id))
+    mcp_push_pair(mut out, "name", std.json.encode(server.name))
+    mcp_push_pair(mut out, "description", std.json.encode(server.description))
+    mcp_push_pair(mut out, "enabled", if server.enabled { "true" } else { "false" })
+    mcp_push_pair(mut out, "timeoutMs", "${server.timeout_ms}")
+    if !server.disabled_tools.is_empty() {
+        let tools = "["
+        for i in 0..server.disabled_tools.len() {
+            if i > 0 { tools.push(",") }
+            tools.push(std.json.encode(server.disabled_tools[i]))
+        }
+        tools.push("]")
+        mcp_push_pair(mut out, "disabledTools", tools)
+    }
+    mcp_push_pair(mut out, "transport", mcp_transport_json(server.transport))
+    out.push("}")
+    move out
+}
+
+pub fn mcp_scope_json(scope: McpScope) -> str {
+    if scope.project_id.is_empty() { return "{\"kind\":\"global\"}" }
+    let out = "{\"kind\":\"project\""
+    mcp_push_pair(mut out, "projectId", std.json.encode(scope.project_id))
+    out.push("}")
+    move out
+}
+
+pub fn mcp_command_upsert(scope: McpScope, server: McpServer) -> str {
+    let out = "{\"kind\":\"upsert\""
+    mcp_push_pair(mut out, "scope", mcp_scope_json(scope))
+    mcp_push_pair(mut out, "server", mcp_server_json(server))
+    out.push("}")
+    move out
+}
+
+pub fn mcp_command_remove(scope: McpScope, server_id: str) -> str {
+    let out = "{\"kind\":\"remove\""
+    mcp_push_pair(mut out, "scope", mcp_scope_json(scope))
+    mcp_push_pair(mut out, "serverId", std.json.encode(server_id))
+    out.push("}")
+    move out
+}
+
+pub fn mcp_command_move(source: McpScope, destination: McpScope, server_id: str) -> str {
+    let out = "{\"kind\":\"move\""
+    mcp_push_pair(mut out, "source", mcp_scope_json(source))
+    mcp_push_pair(mut out, "destination", mcp_scope_json(destination))
+    mcp_push_pair(mut out, "serverId", std.json.encode(server_id))
+    out.push("}")
+    move out
+}
+
+pub fn mcp_command_conditional(scope: McpScope, server_id: str, expected: Option<McpServer>, desired: Option<McpServer>) -> str {
+    let out = "{\"kind\":\"compare-and-set-project\""
+    mcp_push_pair(mut out, "scope", mcp_scope_json(scope))
+    mcp_push_pair(mut out, "serverId", std.json.encode(server_id))
+    if expected is .Some(value) { mcp_push_pair(mut out, "expected", mcp_server_json(value)) }
+    else { mcp_push_pair(mut out, "expected", "null") }
+    if desired is .Some(value) { mcp_push_pair(mut out, "desired", mcp_server_json(value)) }
+    else { mcp_push_pair(mut out, "desired", "null") }
+    out.push("}")
+    move out
+}
+
+pub fn mcp_operation_probe(scope: McpScope, server_id: str) -> str {
+    let out = "{\"kind\":\"probe\""
+    mcp_push_pair(mut out, "scope", mcp_scope_json(scope))
+    mcp_push_pair(mut out, "serverId", std.json.encode(server_id))
+    out.push("}")
+    move out
+}
+
+pub fn mcp_operation_oauth_status(scope: McpScope) -> str {
+    let out = "{\"kind\":\"oauth-status\""
+    mcp_push_pair(mut out, "scope", mcp_scope_json(scope))
+    out.push("}")
+    move out
+}
+
+pub fn mcp_operation_oauth_begin(scope: McpScope, server_id: str) -> str {
+    let out = "{\"kind\":\"oauth-begin\""
+    mcp_push_pair(mut out, "scope", mcp_scope_json(scope))
+    mcp_push_pair(mut out, "serverId", std.json.encode(server_id))
+    out.push("}")
+    move out
+}
+
+pub fn mcp_operation_oauth_wait(scope: McpScope, flow_id: str) -> str {
+    let out = "{\"kind\":\"oauth-wait\""
+    mcp_push_pair(mut out, "scope", mcp_scope_json(scope))
+    mcp_push_pair(mut out, "flowId", std.json.encode(flow_id))
+    out.push("}")
+    move out
+}
+
+pub fn mcp_operation_oauth_complete(scope: McpScope, server_id: str, flow_id: str, callback_url: str) -> str {
+    let out = "{\"kind\":\"oauth-complete\""
+    mcp_push_pair(mut out, "scope", mcp_scope_json(scope))
+    mcp_push_pair(mut out, "serverId", std.json.encode(server_id))
+    mcp_push_pair(mut out, "flowId", std.json.encode(flow_id))
+    mcp_push_pair(mut out, "callbackUrl", std.json.encode(callback_url))
+    out.push("}")
+    move out
+}
+
+pub fn mcp_operation_oauth_clear(scope: McpScope, server_id: str) -> str {
+    let out = "{\"kind\":\"oauth-clear\""
+    mcp_push_pair(mut out, "scope", mcp_scope_json(scope))
+    mcp_push_pair(mut out, "serverId", std.json.encode(server_id))
+    out.push("}")
+    move out
+}
+
+pub fn mcp_discovery_payload_user() -> str { "{\"sourceScope\":\"user\"}" }
+
+pub fn mcp_discovery_payload_wsl(distro: str) -> str {
+    "{\"sourceScope\":\"wsl-user\",\"distro\":${std.json.encode(distro)}}"
+}
+
+pub fn mcp_discovery_payload_workspace(location_json: str) -> str {
+    if location_json.is_empty() || location_json == "null" { return "" }
+    "{\"sourceScope\":\"workspace\",\"projectLocation\":$location_json}"
+}

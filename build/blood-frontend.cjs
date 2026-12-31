@@ -6,6 +6,7 @@ const { lstatSync, readFileSync, readdirSync, rmSync, writeFileSync } = require(
 const { join } = require("node:path");
 
 const FRONTEND_NAME = "poracode-blood-frontend";
+const ASSETS_DIRNAME = "assets";
 const MANIFEST_FORMAT_VERSION = 1;
 const PROTOCOL_VERSION = 1;
 const MAX_BINARY_BYTES = 256 * 1024 * 1024;
@@ -128,18 +129,22 @@ function assertSafeRelativePath(relativePath, target, filename) {
   );
 }
 
+function satisfiesArch(normalizedPlatform, uniqueTargets, arch) {
+  if (normalizedPlatform === "darwin") {
+    return arch === "universal"
+      ? uniqueTargets.has("darwin-universal") ||
+          (uniqueTargets.has("darwin-arm64") && uniqueTargets.has("darwin-x64"))
+      : uniqueTargets.has(`darwin-${arch}`) || uniqueTargets.has("darwin-universal");
+  }
+  if (normalizedPlatform === "win32") {
+    return arch === "x64" && uniqueTargets.has("win32-x64");
+  }
+  return uniqueTargets.has(`${normalizedPlatform}-${arch}`);
+}
+
 function satisfiesArches(normalizedPlatform, manifestTargets, arches) {
   const uniqueTargets = new Set(manifestTargets);
-  return arches.every((arch) =>
-    normalizedPlatform === "darwin"
-      ? arch === "universal"
-        ? uniqueTargets.has("darwin-universal") ||
-          (uniqueTargets.has("darwin-arm64") && uniqueTargets.has("darwin-x64"))
-        : uniqueTargets.has(`darwin-${arch}`) || uniqueTargets.has("darwin-universal")
-      : normalizedPlatform === "win32"
-        ? arch === "x64" && uniqueTargets.has("win32-x64")
-        : uniqueTargets.has(`${normalizedPlatform}-${arch}`),
-  );
+  return arches.every((arch) => satisfiesArch(normalizedPlatform, uniqueTargets, arch));
 }
 
 /**
@@ -190,7 +195,7 @@ function pruneForeignBloodFrontend(root, platform, archName) {
 
   const removed = [];
   for (const entry of readdirSync(root)) {
-    if (entry === "manifest.json" || keep.has(entry)) continue;
+    if (entry === "manifest.json" || entry === ASSETS_DIRNAME || keep.has(entry)) continue;
     if (!VALID_TARGET_SET.has(entry)) continue;
     const foreignPath = join(root, entry);
     const entryStat = lstatSync(foreignPath);
@@ -272,15 +277,8 @@ function verifyBloodFrontend(root, platform, arches, { refresh = false } = {}) {
     );
   }
   for (const arch of arches) {
-    const satisfied =
-      normalized === "darwin"
-        ? arch === "universal"
-          ? uniqueTargets.has("darwin-universal") ||
-            (uniqueTargets.has("darwin-arm64") && uniqueTargets.has("darwin-x64"))
-          : uniqueTargets.has(`darwin-${arch}`) || uniqueTargets.has("darwin-universal")
-        : uniqueTargets.has(`${normalized}-${arch}`);
     assert(
-      satisfied,
+      satisfiesArch(normalized, uniqueTargets, arch),
       `Missing Blood frontend target for ${normalized}-${arch} in [${manifest.targets.join(", ")}]`,
     );
   }
@@ -315,11 +313,42 @@ function verifyBloodFrontend(root, platform, arches, { refresh = false } = {}) {
     binaries.push(binPath);
   }
 
-  const actual = readdirSync(root, { recursive: true }).filter((name) => {
+  const assetsDir = join(root, ASSETS_DIRNAME);
+  const assetsDirStat = lstatSync(assetsDir, { throwIfNoEntry: false });
+  if (assetsDirStat) {
+    assert(
+      !assetsDirStat.isSymbolicLink() && assetsDirStat.isDirectory(),
+      `Invalid Blood frontend assets directory: ${assetsDir}`,
+    );
+  }
+
+  const actual = [];
+  for (const name of readdirSync(root, { recursive: true })) {
     const entry = lstatSync(join(root, name));
     assert(!entry.isSymbolicLink(), `Linked Blood frontend resource: ${name}`);
-    return !entry.isDirectory();
-  });
+    const normalizedName = name.replaceAll("\\", "/");
+    const [topEntry] = normalizedName.split("/");
+    if (
+      topEntry !== "manifest.json" &&
+      topEntry !== ASSETS_DIRNAME &&
+      !uniqueTargets.has(topEntry)
+    ) {
+      assert.fail(`Unexpected Blood frontend resources: ${name}`);
+    }
+    if (entry.isDirectory()) {
+      if (
+        normalizedName !== ASSETS_DIRNAME &&
+        !normalizedName.startsWith(`${ASSETS_DIRNAME}/`) &&
+        !uniqueTargets.has(normalizedName)
+      ) {
+        assert.fail(`Unexpected Blood frontend resources: ${name}`);
+      }
+      continue;
+    }
+    assert(entry.isFile(), `Invalid Blood frontend resource: ${name}`);
+    if (normalizedName.startsWith(`${ASSETS_DIRNAME}/`)) continue;
+    actual.push(name);
+  }
   assert.deepEqual(actual.sort(), expected.sort(), "Unexpected Blood frontend resources");
 
   if (refresh) {
@@ -330,9 +359,11 @@ function verifyBloodFrontend(root, platform, arches, { refresh = false } = {}) {
 
 module.exports = {
   FRONTEND_NAME,
+  ASSETS_DIRNAME,
   MANIFEST_FORMAT_VERSION,
   PROTOCOL_VERSION,
   MAX_BINARY_BYTES,
+  SEMVER_RE,
   VALID_TARGETS,
   normalizePlatform,
   binaryFilename,

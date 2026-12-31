@@ -1,0 +1,194 @@
+namespace state
+
+fn ds_poll_starting(mut w: DevicesSurfaceWorkspace, mut c: Connection, now_ms: u64) {
+    if !w.mounted || w.session.is_some() || w.paused || !w.visible {
+        w.starting_due_ms = 0
+        return
+    }
+    let .Some(inventory) = w.inventory else {
+        w.starting_due_ms = 0
+        return
+    }
+    let starting = for entry in inventory.devices {
+        if entry.state == "starting" { break true }
+    } else { false }
+    if !starting {
+        w.starting_due_ms = 0
+        return
+    }
+    if w.starting_due_ms == 0 {
+        w.starting_due_ms = now_ms + DEVICES_SURFACE_POLL_INTERVAL_MS
+        return
+    }
+    if now_ms >= w.starting_due_ms {
+        if w.inventory_pending.is_none() {
+            let authority = devices_surface_authority(c, w.host_thread)
+            let _ = ds_issue_inventory(mut w, mut c, authority, 0, false, false, "", "");
+        }
+        w.starting_due_ms = now_ms + DEVICES_SURFACE_POLL_INTERVAL_MS
+    }
+}
+
+fn ds_poll_adopt_schedule(mut w: DevicesSurfaceWorkspace, mut c: Connection, now_ms: u64) {
+    if !w.mounted || w.session.is_some() || w.paused || !w.visible || w.busy ||
+        w.adopt_token != 0 {
+        if !w.mounted || w.session.is_some() || w.paused || !w.visible { w.adopt_due_ms = 0 }
+        return
+    }
+    if w.adopt_due_ms == 0 { w.adopt_due_ms = now_ms }
+    if now_ms < w.adopt_due_ms { return }
+    let authority = devices_surface_authority(c, w.host_thread)
+    let _ = ds_issue_adopt(mut w, mut c, authority);
+    w.adopt_due_ms = now_ms + DEVICES_SURFACE_POLL_INTERVAL_MS
+}
+
+/// Whether live preview is requested by the current visibility/mode state.
+pub fn devices_surface_workspace_live_requested(w: DevicesSurfaceWorkspace) -> bool {
+    w.live_available && !w.snapshot_mode && !w.paused && w.visible
+}
+
+/// Live preview failure displayed for the current attempt.
+pub fn devices_surface_workspace_live_error(w: DevicesSurfaceWorkspace) -> Option<str> {
+    devices_surface_preview_error(w.preview)
+}
+
+/// Installed live preview state for the current attempt.
+pub fn devices_surface_workspace_live_state(w: DevicesSurfaceWorkspace) -> Option<DevicesSurfaceLivePreview> {
+    devices_surface_preview_state(w.preview)
+}
+
+/// Live preview request is active and has no current error.
+pub fn devices_surface_workspace_wants_live(w: DevicesSurfaceWorkspace) -> bool {
+    devices_surface_workspace_live_requested(w) &&
+        devices_surface_workspace_live_error(w).is_none()
+}
+
+/// Honest stream status kind matching the workspace header badge.
+pub fn devices_surface_workspace_stream_status(w: DevicesSurfaceWorkspace) -> str {
+    if w.session.is_none() { return "" }
+    let wants = devices_surface_workspace_wants_live(w)
+    let preview_state = devices_surface_workspace_live_state(w)
+    if !wants { return "snapshots" }
+    let live_error = devices_surface_workspace_live_error(w).is_some()
+    let status = if preview_state is .Some(_) { w.live_client_status.clone() } else { "idle" }
+    if live_error || status == "error" { return "unavailable" }
+    if preview_state is .Some(_) && status == "streaming" { return "live" }
+    if preview_state is .Some(_) && status == "reconnecting" { return "reconnecting" }
+    "connecting"
+}
+
+/// Input admission: visible, not rotated, control access and device input.
+pub fn devices_surface_workspace_can_input(w: DevicesSurfaceWorkspace) -> bool {
+    w.visible && !w.depth && !w.busy && match w.session {
+        .Some(session) => session.access == "control" && session.device.input
+        .None => false
+    }
+}
+
+/// Fold control admission for a visible control session.
+pub fn devices_surface_workspace_can_fold(w: DevicesSurfaceWorkspace) -> bool {
+    w.visible && !w.busy && match w.session {
+        .Some(session) => session.access == "control"
+        .None => false
+    }
+}
+
+/// Whether the session advertises a fold capability.
+pub fn devices_surface_workspace_fold_advertised(w: DevicesSurfaceWorkspace) -> bool {
+    match w.session {
+        .Some(session) => ds_session_has(session, "fold")
+        .None => false
+    }
+}
+
+/// Explain foldable hardware whose host advertises no fold controls.
+pub fn devices_surface_workspace_fold_unavailable(w: DevicesSurfaceWorkspace) -> bool {
+    match w.session {
+        .Some(session) => session.device.foldable is .Some(true) &&
+            !devices_surface_workspace_fold_advertised(w)
+        .None => false
+    }
+}
+
+/// Effective fold pose label from drag, folding and reported hinge state.
+pub fn devices_surface_workspace_fold_pose(w: DevicesSurfaceWorkspace) -> str {
+    let hinge: Option<u64> = match w.control_state {
+        .Some(state) => state.hinge_angle
+        .None => .None
+    }
+    let display: Option<str> = match w.control_state {
+        .Some(state) => state.active_display.clone()
+        .None => .None
+    }
+    let angle = protocol.devices_surface_effective_angle(w.drag_angle, w.folding_angle, hinge)
+    protocol.devices_surface_fold_pose(angle, display)
+}
+
+/// View-only screenshot capture stays available without granting input.
+pub fn devices_surface_workspace_can_capture(w: DevicesSurfaceWorkspace) -> bool {
+    w.session.is_some() && !w.busy
+}
+
+/// Accessibility inspection requires an advertised accessibility capability.
+pub fn devices_surface_workspace_can_inspect(w: DevicesSurfaceWorkspace) -> bool {
+    if w.busy { return false }
+    match w.session {
+        .Some(session) => session.device.accessibility
+        .None => false
+    }
+}
+
+/// Android live Recents is enabled only with control input and a streaming preview.
+pub fn devices_surface_workspace_can_live_recents(w: DevicesSurfaceWorkspace) -> bool {
+    if !devices_surface_workspace_can_input(w) { return false }
+    let .Some(session) = w.session else { return false }
+    if session.device.platform != "android" { return false }
+    if !devices_surface_workspace_wants_live(w) { return false }
+    if devices_surface_workspace_live_state(w) is .None { return false }
+    if w.live_client_status != "streaming" { return false }
+    w.live_press_button_available
+}
+
+/// Whether the host advertises creation of a foldable device runtime target.
+pub fn devices_surface_workspace_can_create_duo(w: DevicesSurfaceWorkspace) -> bool {
+    let .Some(inventory) = w.inventory else { return false }
+    for entry in inventory.platforms {
+        if entry.platform == "ios" && entry.foldable_runtime_available is .Some(true) &&
+            entry.foldable_device_exists is .Some(false) { return true }
+    }
+    false
+}
+
+/// Initial mount has neither inventory nor an error yet.
+pub fn devices_surface_workspace_loading(w: DevicesSurfaceWorkspace) -> bool {
+    w.mounted && w.inventory.is_none() && w.error.is_none()
+}
+
+/// Drain deferred detaches that belong to another captured host connection.
+pub fn devices_surface_workspace_take_deferred_releases(
+    mut w: DevicesSurfaceWorkspace,
+) -> Vec<DevicesSurfaceDeferredRelease> {
+    std.mem.replace(mut w.deferred_releases, [])
+}
+
+/// Earliest pending timer (frame, pose, adopt, start, live stall or renew)
+/// or zero when the workspace has no scheduled work. Pending receipts are
+/// consumed on reply, so they never hold a wake loop open.
+pub fn devices_surface_workspace_deadline(w: DevicesSurfaceWorkspace) -> u64 {
+    if !w.mounted || !w.visible || w.paused { return 0 }
+    let next = 0u64
+    if w.adopt_token == 0 && w.adopt_due_ms != 0 { next = w.adopt_due_ms }
+    if w.frame_token == 0 && w.frame_due_ms != 0 && (next == 0 || w.frame_due_ms < next) { next = w.frame_due_ms }
+    if w.pose_token == 0 && w.pose_due_ms != 0 && (next == 0 || w.pose_due_ms < next) { next = w.pose_due_ms }
+    if w.starting_due_ms != 0 && (next == 0 || w.starting_due_ms < next) { next = w.starting_due_ms }
+    if w.live_stall_ms != 0 && (next == 0 || w.live_stall_ms < next) { next = w.live_stall_ms }
+    let renew = devices_surface_preview_deadline(w.preview)
+    if renew != 0 && (next == 0 || renew < next) { next = renew }
+    next
+}
+
+/// Expose retired late attaches so the parent can keep polling cleanup.
+pub fn devices_surface_workspace_has_retirements(w: DevicesSurfaceWorkspace) -> bool {
+    !w.retired_attaches.is_empty() || !w.releases.is_empty() ||
+        w.preview.retire_open.is_some() || w.preview.retire_close.is_some()
+}

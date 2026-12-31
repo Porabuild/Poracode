@@ -1,0 +1,41 @@
+namespace state
+
+/// The script listener and the visual client share one watch. A legacy
+/// host can send live bytes immediately, without a replacement snapshot.
+test "terminal feed final unsubscribe resets scrollback and replies before a legacy watch" {
+    let feed=TerminalFeed.open("legacy")
+    let _=feed.attach_visual()
+    let open=terminal_feed_test_collect(feed.open_connection(1,terminal_feed_test_caps(0)))
+    assert open.watches.len()==1 && open.watches[0].version==0
+    assert feed.attach_script().is_empty()
+    feed.tape.resize(95,34)
+    let old="old-scrollback\r\n\x1b[6n"
+    let received=terminal_feed_test_collect(feed.handle_frame(protocol.TerminalFrame {
+        id:"legacy",data:old.clone(),end:protocol.utf16_len(old)
+    }))
+    assert received.outputs.len()==1 && feed.plain()=="old-scrollback"
+    assert !feed.tape.replies.is_empty()
+    assert feed.detach_visual().is_empty() && feed.watched() && feed.plain()=="old-scrollback"
+    let detach=terminal_feed_test_collect(feed.detach_script())
+    assert detach.unwatches==1 && !feed.watched() && !feed.cache_valid && feed.cache_data.is_empty()
+    assert feed.plain().is_empty() && feed.tape.replies.is_empty() && feed.tape.pending.is_empty()
+    assert feed.tape.size_cols==95 && feed.tape.size_rows==34
+    assert feed.handle_frame(protocol.TerminalFrame {id:"legacy",data:"late",end:4}).is_empty()
+    let reopened=terminal_feed_test_collect(feed.attach_visual())
+    assert reopened.watches.len()==1 && reopened.watches[0].version==0
+    let fresh=terminal_feed_test_collect(feed.handle_frame(protocol.TerminalFrame {id:"legacy",data:"new\r\n",end:5}))
+    assert fresh.outputs.len()==1 && feed.plain()=="new"
+    let final=terminal_feed_test_collect(feed.detach_visual())
+    assert final.unwatches==1 && feed.plain().is_empty()
+    assert feed.detach_visual().is_empty()
+}
+
+test "terminal feed prewarm and the measured surface quote the same CSS family" {
+    let family="A\"\\, B\n"
+    let stack=terminal_feed_prewarm_font_stack(family)
+    assert stack=="\"A\\22 \\5c , B\\a \", 'Geist Mono', 'JetBrains Mono', 'Cascadia Code', monospace"
+    assert stack==protocol.resolve_terminal_font_family(family)
+    let requests=terminal_feed_prewarm_font_queries(family)
+    assert requests==protocol.terminal_font_load_requests(family,12)
+    assert requests[0]=="12px \"A\\22 \\5c , B\\a \"" && requests[1]=="700 12px \"A\\22 \\5c , B\\a \""
+}

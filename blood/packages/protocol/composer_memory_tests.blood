@@ -1,0 +1,18 @@
+namespace protocol
+
+test "composer memory supports only status and per-thread learning with JSON-safe ids" {
+    assert learning_request(.Status,"")?==r#"{"action":"status"}"#
+    for action in [LearningAction.Learn,.Recall] {
+        assert (try learning_request(action,"")).is_err()
+        let id="x\"}\nΩ"
+        let request=std.json.Cursor.new(learning_request(action,id)?)
+        assert required(request,"threadId")?==id && required(request,"action")?=="thread-mode"
+        assert required(request,"mode")?==if action==.Learn {"learn"} else {"recall"}
+    }
+    for value in [r#"{}"#,r#"{"pendingCandidates":-1,"entryCount":0}"#,r#"{"pendingCandidates":0,"entryCount":0,"threadMode":"other"}"#] {
+        let rejected:Option<LearningSummary> = try learning_response(.Status,value)
+        assert rejected.is_none()
+    }
+    let status=learning_response(.Status,r#"{"pendingCandidates":0,"entryCount":0,"threadMode":"incognito","lastDreamCounts":{"promoted":1,"suggested":2,"retired":3}}"#)?
+    assert !status.learns && status.counts && status.promoted==1 && status.suggested==2 && status.retired==3
+}

@@ -1,0 +1,372 @@
+namespace ui_app
+
+pub fn choice_dialog(s:Model,mut v:ui.View<Msg>,index:u64) {
+    if index>=s.form.rows.len() {return}
+    let t=page_theme(s)
+    let field=s.form.rows[index]
+    let small=compact(s.surface,v.width())
+    let max_height=std.f32.max(64.0,v.height()-132.0)
+    modal(s,mut v,"settings-pick",s.catalog.text(field.label),t,poraui.Panel {width:380.0},.Options(.Cancel)) { mut v =>
+        v.scroll("choices",ui.Box {max_h:max_height,gap:4.0}) { mut v =>
+            for i in 0..field.items.len() {
+                let name=s.catalog.text(field.items[i].name)
+                v.col_ix(i,ui.Box {}) { mut v =>
+                    action(mut v,"pick",name,name,t,ActionStyle {
+                        active:field.selected==i,height:if small {48.0} else {34.0},size:14.0
+                        trailing:if field.selected==i {.Some(.Check)} else {.None}
+                    },.Options(.Commit {index,revision:s.form.revision,target:i}))
+                }
+            }
+        }
+    }
+}
+
+priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32,grouped:bool=false) {
+    let t=page_theme(s)
+    let phone=compact(s.surface,v.width())
+    let field=s.form.rows[index]
+    let label=s.catalog.text(field.label)
+    let disabled=s.prefs.pending || field.read_only
+    let revision=s.form.revision
+    let pad=if grouped {row_padding(s,phone)} else {
+        let row_x:f32=if s.appearance.density=="compact" {10.0} else if s.appearance.density=="spacious" {14.0} else {12.0}
+        let row_y:f32=if s.appearance.density=="compact" {9.0} else if s.appearance.density=="spacious" {15.0} else {12.0}
+        ui.Insets.xy(row_x,row_y)
+    }
+    let row_style=if grouped {ui.StyleId.none()} else {v.style(ui.Style {bg:.Some(poraui.ink(t.surface)),radius:8.0})}
+    v.row_at("setting",index,ui.Box {
+        gap:if grouped {if phone {12.0} else {16.0}} else {10.0},align:.Center,pad,style:row_style
+    }) { mut v =>
+        if !field.description.is_empty() {
+            v.col("text",ui.Box {gap:2.0,w:.Fill}) {mut v=>
+                row_title(s,mut v,"label",label,phone)
+                row_desc(s,mut v,"description",s.catalog.text(field.description),phone)
+            }
+        } else {
+            poraui.text(mut v,"label",label,t,poraui.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill,line_height:20.0})
+        }
+        match field.kind {
+            .Flag=>app_switch(s, mut v,"toggle",label,field.checked,t,poraui.Choice { compact:true,disabled },
+                .Options(.Commit { index,revision,target:0 }))
+            .Options=>{
+                action(mut v,"value",label,s.catalog.text(field.value),t,ActionStyle {
+                    width:std.f32.min(width*0.49,if grouped {180.0} else {210.0}),size:13.0,active:true,disabled,trailing:.Some(.ChevronDown)
+                },.Options(.Pick {index,revision}))
+            }
+            .Number=>{
+                app_button(s,mut v,"minus",s.catalog.text("Decrease"),t,
+                    poraui.Button { variant:.Tertiary,icon:.Some(.Minus),icon_only:true,size:.Sm,disabled:disabled || field.selected<=8 },
+                    .Options(.Commit {index,revision,target:field.selected-1}))
+                poraui.text(mut v,"value",field.value,t,poraui.Text { width:.Fixed(24.0),size:13.0,align:.Center })
+                app_button(s,mut v,"plus",s.catalog.text("Increase"),t,
+                    poraui.Button {variant:.Tertiary,icon:.Some(.Plus),icon_only:true,size:.Sm,disabled:disabled || field.selected>=20},
+                    .Options(.Commit {index,revision,target:field.selected+1}))
+            }
+        }
+    }
+}
+
+priv fn agent_options(s:Model,mut v:ui.View<Msg>,index:u64) {
+    if index>=s.connection.providers.len() {return}
+    let agent=s.connection.providers[index]
+    let t=page_theme(s)
+    let auth_variants: Vec<state.RuntimeVariantAuth> = []
+    for surface in agent.surfaces {
+        auth_variants.push(state.RuntimeVariantAuth {
+            id: surface.runtime.clone()
+            presentation_mode: surface.presentation.clone()
+            installed: surface.installed
+            auth_state: surface.auth.clone()
+        })
+    }
+    let auth_status = state.AgentAuthStatus {
+        env_kind: agent.environment.clone()
+        env_id: agent.distro.clone()
+        installed: agent.installed
+        auth_state: agent.auth.clone()
+        variants: move auth_variants
+    }
+    let local_rows: Vec<state.MachineAgentStatus> = []
+    for item in s.connection.providers {
+        local_rows.push(state.MachineAgentStatus {
+            kind: item.kind.clone(), label: item.name.clone()
+            env_kind: item.environment.clone(), env_distro: item.distro.clone()
+            installed: item.installed, auth_state: item.auth.clone()
+        })
+    }
+    let machine_view = state.machine_scoped_statuses(
+        agent.kind,
+        state.MachineScopeRef { wsl_distro: agent.distro.clone() },
+        local_rows,
+        [],
+    )
+    let needs_login = state.status_needs_interactive_login(auth_status) || !machine_view.others_needing_attention.is_empty()
+    let can_logout = state.status_has_authenticated_logout(auth_status, .None)
+    let default_unsigned = !state.unsigned_interactive_runtimes(auth_status).is_empty()
+    let row_key = state.auth_row_key(auth_status)
+    v.row("identity",ui.Box {gap:8.0,align:.Center}) {mut v=>
+        agent_mark(s,mut v,"icon",agent.kind,20.0,t.foreground)
+        poraui.text(mut v,"label",agent.name,t,poraui.Text {size:16.0,face:ui.FACE_SEMIBOLD})
+        if needs_login && !row_key.is_empty() {
+            poraui.text(mut v,"auth-needed",s.catalog.text("Sign in required"),t,poraui.Text {muted:true,size:12.0})
+        } else if can_logout {
+            poraui.text(mut v,"auth-ok",s.catalog.text("Signed in"),t,poraui.Text {muted:true,size:12.0})
+        }
+    }
+    for i in 0..agent.surfaces.len() {
+        let surface=agent.surfaces[i]
+        let variant_unsigned = if !surface.runtime.is_empty() {
+            !state.unsigned_interactive_runtimes(state.status_for_runtime_variant(auth_status, surface.runtime)).is_empty()
+        } else { default_unsigned }
+        let short_label = state.model_surface_short_label(state.SurfaceLabelInput {
+            agent_label: agent.name.clone()
+            provider_label: agent.name.clone()
+            presentation_mode: surface.presentation.clone()
+            runtime_variant: surface.runtime.clone()
+            variant_runtime_label: surface.label.clone()
+        }, .Some(s.catalog.clone()))
+        let group_items: Vec<state.VisibilityGroupItem> = [state.VisibilityGroupItem {
+            kind: "header-provider", id: "surface:$i", hidden_models_key: surface.key.clone()
+        }]
+        let hidden_pairs: Vec<(str, str)> = []
+        for h_id in surface.hidden { hidden_pairs.push((surface.key.clone(), h_id.clone())) }
+        for choice in surface.choices {
+            group_items.push(state.VisibilityGroupItem {
+                kind: "model", id: "model:${choice.id}", hidden_models_key: surface.key.clone()
+                model_id: choice.id.clone(), family_model_ids: choice.ids.clone()
+            })
+        }
+        let grouped = state.collect_header_model_groups(group_items)
+        let entries = grouped.get("surface:$i") catch { std.NotFound { .. } => [] }
+        let vis_state = state.header_group_state(entries, hidden_pairs)
+        v.col_at("runtime",i,ui.Box {gap:6.0}) {mut v=>
+            poraui.text(mut v,"mode",short_label,t,poraui.Text {muted:vis_state!=.None && !variant_unsigned,size:12.0})
+            for j in 0..surface.choices.len() {
+                v.col_ix(j,ui.Box {}) {mut v=>
+                    poraui.text(mut v,"model",surface.choices[j].label,t,poraui.Text {size:13.0,width:.Fill})
+                }
+            }
+        }
+    }
+}
+
+pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
+    let d=s.directory
+    let t=page_theme(s)
+    if s.prefs.failed {
+        poraui.field_error(mut v,"problem",s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."),t)
+    }
+    if d.active=="crews" {crew_page_content(s,mut v,width);return}
+    if d.active=="skills" {skill_page_content(s,mut v,width);return}
+    if d.active=="git" {git_prefs_content(s,mut v,width);return}
+    if d.active=="ai" {helper_models_content(s,mut v,width);return}
+    if d.active=="memory" {memory_page_content(s,mut v,width);return}
+    if d.active=="mcpServers" {server_page_content(s,mut v,width);return}
+    if d.active=="plugins" {plugins_settings_status(s,mut v,t);return}
+    if d.active=="privacy" {privacy_settings_content(s,mut v,t);return}
+    if d.active=="about" {about_settings_content(s,mut v,t);return}
+    if d.active=="profile" {profile_view(s,mut v,width);return}
+    if d.active=="appearance" {appearance_content(s,mut v,width);return}
+    if d.active=="threads" {thread_prefs_content(s,mut v,width);return}
+    if d.active=="search" {exclude_prefs_content(s,mut v,width);return}
+    if d.active=="terminal" {terminal_prefs_content(s,mut v,width);return}
+    if d.active=="worktrees" {tree_prefs_content(s,mut v,width);return}
+    if d.active=="usage" {usage_prefs_content(s,mut v,width);return}
+    if d.active=="notifications" {notification_prefs_content(s,mut v,width);return}
+    if d.active=="workspaces" {workspaces_content(s,mut v,width);return}
+    if d.active=="shortcuts" {shortcut_settings_content(s,mut v,width);return}
+    if d.active=="audio" {speech_setup_audio_content(s,mut v,width);return}
+    if d.active=="import" {session_import_content(s,mut v,width);return}
+    if d.active=="general" {
+        general_settings_sections(s,mut v,width)
+        return
+    }
+    for i in 0..s.form.rows.len() {
+        let field=s.form.rows[i].field
+        if field=="newsLineEnabled" || field=="newsLineActivity" {continue}
+        setting(s,mut v,i,width)
+    }
+    if d.active=="changelog" { release_history(s,mut v);return }
+    if d.active=="agentsGeneral" {
+        for i in 0..d.pages.len() {
+            let row=d.pages[i]
+            if row.agent.is_none() {continue}
+            v.col_ix(i,ui.Box {}) {mut v=>
+                action(mut v,"open",row.label,row.label,t,ActionStyle {icon:.Some(.Bot),trailing:.Some(.ChevronRight)},
+                    .Options(.Select {index:i,generation:d.generation}))
+            }
+        }
+    }
+    if d.index(d.active) is .Some(page) && d.pages[page].agent is .Some(i) { agent_options(s,mut v,i) }
+}
+
+priv fn general_settings_sections(s:Model,mut v:ui.View<Msg>,width:f32) {
+    v.col("language",ui.Box {gap:8.0,w:.Fill}) {mut v=>
+        section_heading(s,mut v,"heading","Language")
+        content_group(s,mut v,"rows",ui.Box {w:.Fill}) {mut v=>
+            for i in 0..s.form.rows.len() {
+                if s.form.rows[i].field=="locale" {setting(s,mut v,i,width,true)}
+            }
+        }
+    }
+    v.col("workspace-interface",ui.Box {gap:8.0,w:.Fill}) {mut v=>
+        section_heading(s,mut v,"heading","Workspace & interface")
+        content_group(s,mut v,"rows",ui.Box {w:.Fill}) {mut v=>
+            let count=0u64
+            for i in 0..s.form.rows.len() {
+                let field=s.form.rows[i].field
+                if field=="locale" || field=="newsLineEnabled" || field=="newsLineActivity" {continue}
+                if count>0 {content_divider(s,mut v,"divider")}
+                setting(s,mut v,i,width,true)
+                count+=1
+            }
+            if count>0 {content_divider(s,mut v,"pins-divider")}
+            pin_trigger(s,mut v,true)
+            content_divider(s,mut v,"news-divider")
+            news_preferences(s,mut v,true)
+        }
+    }
+}
+
+priv fn news_preferences(s:Model,mut v:ui.View<Msg>,grouped:bool=false) {
+    let phone=compact(s.surface,v.width())
+    let t=page_theme(s)
+    let revision=s.form.revision
+    let style=if grouped {ui.StyleId.none()} else {v.style(scoped_surface(s,t))}
+    v.col("news-preferences",ui.Box {gap:if grouped {0.0} else {1.0},style}) {mut v=>
+        let shown=0u64
+        for i in 0..s.form.rows.len() {
+            let field=s.form.rows[i]
+            let master=field.field=="newsLineEnabled"
+            if !master && (field.field!="newsLineActivity" || !news_setting(s,"newsLineEnabled")) {continue}
+            if grouped && shown>0 {content_divider(s,mut v,"activity-divider")}
+            let info=if !field.description.is_empty() {field.description.clone()}
+                else if master {"Show updates and tips below the new-thread composer."}
+                else {"Include your streaks, prompt counts, and usage limits in the news line."}
+            let locked=(!s.managed || s.remote_session) &&
+                !(std.json.Cursor.new(s.connection.settings).bool_or(field.field,true)??false)
+            let label=s.catalog.text(field.label)
+            scoped_setting_row(s,mut v,field.field,label,s.catalog.text(info),phone,false) {mut v=>
+                app_switch(s,mut v,"toggle",label,field.checked && !locked,t,
+                    poraui.Choice {compact:true,disabled:locked || s.prefs.pending || field.read_only},
+                    .Options(.Commit {index:i,revision,target:0}))
+            }
+            shown+=1
+        }
+    }
+}
+
+priv fn plugins_settings_status(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let pp=s.server_page.plugin_procs
+    let mp=s.server_page.mcp_procs
+    v.col("plugins-status",ui.Box {gap:8.0,w:.Fill}) {mut v=>
+        section_heading(s,mut v,"heading","Plugins")
+        if !pp.user_plugins_dir.is_empty() {
+            poraui.text(mut v,"dir",pp.user_plugins_dir,t,poraui.Text {size:12.0,muted:true,width:.Fill})
+        }
+        if !pp.last_error.is_empty() {
+            poraui.field_error(mut v,"error",s.catalog.text(pp.last_error),t)
+        }
+        if mp.native_setup is .Some(setup) && !setup.config_path.is_empty() {
+            poraui.text(mut v,"mcp-config",setup.config_path,t,poraui.Text {size:12.0,muted:true,width:.Fill})
+        }
+    }
+}
+
+priv fn privacy_row_msg(s:Model,field:str) -> Msg {
+    for i in 0..s.form.rows.len() {
+        if s.form.rows[i].field==field {
+            return .Options(.Commit {index:i,revision:s.form.revision,target:0})
+        }
+    }
+    .Options(.Cancel)
+}
+
+priv fn privacy_settings_content(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let local=std.json.Cursor.new(s.prefs.local)
+    let st=state.PrivacySettingsState {
+        product_analytics:local.bool_or("productAnalytics",false)??false
+        crash_reports:local.bool_or("crashReports",false)??false
+        native_crash_dumps:local.bool_or("nativeCrashDumps",false)??false
+        consent_decided:local.bool_or("consentDecided",false)??false
+        hard_disabled:false
+    }
+    let phone=compact(s.surface,v.width())
+    v.col("privacy",ui.Box {gap:8.0,w:.Fill}) {mut v=>
+        section_heading(s,mut v,"heading","Privacy")
+        poraui.text(mut v,"desc",state.PrivacySettingsState.page_description(s.catalog),t,poraui.Text {size:12.0,muted:true,width:.Fill})
+        if st.hard_disabled_notice(s.catalog) is .Some(notice) {
+            poraui.text(mut v,"hard-off",notice,t,poraui.Text {size:12.0,muted:true,width:.Fill})
+        }
+        scoped_setting_row(s,mut v,"analytics",s.catalog.text("Product analytics"),state.PrivacySettingsState.analytics_description(s.catalog),phone,false) {mut v=>
+            app_switch(s,mut v,"toggle",s.catalog.text("Product analytics"),st.product_analytics,t,poraui.Choice {compact:true,disabled:st.analytics_disabled()},privacy_row_msg(s,"productAnalytics"))
+        }
+        scoped_setting_row(s,mut v,"crash-reports",s.catalog.text("Crash reports"),s.catalog.text("Send error reports to Sentry."),phone,false) {mut v=>
+            app_switch(s,mut v,"toggle",s.catalog.text("Crash reports"),st.crash_reports,t,poraui.Choice {compact:true,disabled:st.crash_reports_disabled()},privacy_row_msg(s,"crashReports"))
+        }
+        scoped_setting_row(s,mut v,"native-dumps",s.catalog.text("Include native crash dumps"),st.native_dumps_description(s.catalog),phone,false) {mut v=>
+            app_switch(s,mut v,"toggle",s.catalog.text("Include native crash dumps"),st.native_crash_dumps,t,poraui.Choice {compact:true,disabled:st.native_dumps_disabled()},privacy_row_msg(s,"nativeCrashDumps"))
+        }
+    }
+}
+
+priv fn about_settings_content(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let view=state.AboutUpdateView {}
+    let actions=state.AboutUpdateView.visible_actions(s.catalog)
+    v.col("about",ui.Box {gap:8.0,w:.Fill}) {mut v=>
+        section_heading(s,mut v,"heading","About")
+        poraui.text(mut v,"version",view.app_version,t,poraui.Text {size:13.0,width:.Fill})
+        let progress=view.progress_label()
+        if !progress.is_empty() {
+            poraui.text(mut v,"progress",progress,t,poraui.Text {size:12.0,muted:true})
+        }
+        v.row("actions",ui.Box {gap:8.0,align:.Center}) {mut v=>
+            for i in 0..actions.len() {
+                let msg:Msg=if i==1 {.Options(.Support)} else {.Options(.Cancel)}
+                app_button(s,mut v,"act-$i",actions[i],t,poraui.Button {variant:.Secondary,size:.Sm},msg)
+            }
+        }
+    }
+}
+
+/// Live host-procedure dispatchers for MCP setup/OAuth/app control and plugin lifecycle.
+pub fn Model.run_native_mcp_setup(mut s:Model,agent_kind:str,env_distro:str,revision:str,install_ids:Vec<str>,remove_names:Vec<str>) -> bool {
+    if revision.is_empty() {
+        return s.server_page.mcp_procs.get_native_mcp_setup(mut s.connection,agent_kind,env_distro)
+    }
+    s.server_page.mcp_procs.apply_native_mcp_setup(mut s.connection,agent_kind,env_distro,revision,install_ids,remove_names)
+}
+
+pub fn Model.run_mcp_runtime_ops(mut s:Model,agent_kind:str,server:protocol.McpServer,project_location:str) -> bool {
+    if !agent_kind.is_empty() {
+        return s.server_page.mcp_procs.reload_agent_mcp_servers(mut s.connection,agent_kind)
+    }
+    s.server_page.mcp_procs.probe_mcp_server(mut s.connection,server,project_location)
+}
+
+pub fn Model.run_mcp_app_action(mut s:Model,thread_id:str,session_id:str,tool_name:str,resource_uri:str,request_id:str,action_json:str) -> bool {
+    s.server_page.mcp_procs.control_mcp_app(mut s.connection,thread_id,session_id,tool_name,resource_uri,request_id,action_json)
+}
+
+pub fn Model.run_mcp_oauth_procedure(mut s:Model,mode:str,server:protocol.McpServer,flow_id:str,url:str,project_location:str) -> bool {
+    match mode {
+        "status" => s.server_page.mcp_procs.get_mcp_oauth_status(mut s.connection,project_location)
+        "begin" => s.server_page.mcp_procs.begin_mcp_server_oauth(mut s.connection,server,project_location)
+        "wait" => s.server_page.mcp_procs.wait_mcp_server_oauth(mut s.connection,flow_id,"","",project_location)
+        "clear" => s.server_page.mcp_procs.clear_mcp_server_oauth(mut s.connection,url,project_location)
+        _ => false
+    }
+}
+
+pub fn Model.run_plugin_procedure(mut s:Model,mode:str,agent_kind:str,env_distro:str,payload:str,target:str) -> bool {
+    match mode {
+        "refresh" => s.server_page.plugin_procs.refresh_plugins(mut s.connection,payload)
+        "catalog" => s.server_page.plugin_procs.plugin_catalog(mut s.connection,payload)
+        "accounts" => s.server_page.plugin_procs.plugin_accounts(mut s.connection,payload)
+        "manage" => s.server_page.plugin_procs.manage_agent_plugins(mut s.connection,agent_kind,env_distro,payload,target)
+        "hook-statuses" => s.server_page.plugin_procs.get_agent_hook_plugin_statuses(mut s.connection,agent_kind,[env_distro.clone()])
+        "hook-install" => s.server_page.plugin_procs.install_agent_hook_plugin(mut s.connection,agent_kind,env_distro)
+        "hook-uninstall" => s.server_page.plugin_procs.uninstall_agent_hook_plugin(mut s.connection,agent_kind,env_distro)
+        _ => false
+    }
+}

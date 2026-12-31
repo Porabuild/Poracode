@@ -1,0 +1,72 @@
+namespace protocol
+
+priv const VALID_MEDIA_TICKET: str = "pc_media_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_"
+
+test "file-media-ticket encodes project/external requests, optional attachment, and parses ticket metadata" {
+    let .Some(r) = route("file-media-ticket") else { assert false; return }
+    assert r.method == "POST" && r.path == FILE_MEDIA_TICKET_PATH && r.auth == "bearer"
+
+    let .Some(inline_req) = file_media_ticket_request(FileMediaTicketRequestInput {
+        access: "project", location_kind: "posix", location_path: "/repo", path: "img/demo.png"
+    }) else { assert false; return }
+    assert inline_req.contains("\"access\":\"project\"") && !inline_req.contains("disposition")
+
+    let .Some(att_req) = file_media_ticket_request(FileMediaTicketRequestInput {
+        access: "external", location_kind: "windows", location_path: "C:/repo",
+        path: "docs/report.pdf", attachment: true
+    }) else { assert false; return }
+    assert att_req.contains("\"access\":\"external\"") && att_req.contains("\"disposition\":\"attachment\"")
+
+    assert file_media_ticket_request(FileMediaTicketRequestInput {
+        access: "invalid", location_kind: "posix", location_path: "/repo", path: "a.png"
+    }).is_none()
+    assert file_media_ticket_request(FileMediaTicketRequestInput {
+        access: "project", location_kind: "posix", location_path: "/repo", path: ""
+    }).is_none()
+
+    let body = "{\"ticket\":\"$VALID_MEDIA_TICKET\",\"expiresAt\":\"2026-12-30T16:00:00Z\",\"sizeBytes\":2048,\"modifiedAtMs\":1700000000000,\"contentType\":\"image/png\"}"
+    let .Some(parsed) = file_media_ticket_parse(body) else { assert false; return }
+    assert parsed.ticket == VALID_MEDIA_TICKET && parsed.size_bytes == 2048 && parsed.content_type == "image/png"
+    assert file_media_ticket_parse("{\"ticket\":\"bad\",\"expiresAt\":\"x\",\"sizeBytes\":1,\"modifiedAtMs\":1,\"contentType\":\"image/png\"}").is_none()
+}
+
+test "file-media builds owner-scoped GET URLs and rejects cross-origin or malformed tickets" {
+    let .Some(r) = route("file-media") else { assert false; return }
+    assert r.method == "GET" && r.path == FILE_MEDIA_PATH && r.wire == "binary"
+
+    let .Some(url) = file_media_url("https://host.test/", VALID_MEDIA_TICKET) else { assert false; return }
+    assert url == "https://host.test/api/files/media?ticket=$VALID_MEDIA_TICKET"
+    assert file_media_url_owned("https://host.test", url)
+    assert !file_media_url_owned("https://other.test", url)
+    assert file_media_url("https://host.test", "pc_media_short").is_none()
+    assert !file_media_url_owned("https://host.test", "https://host.test/api/files/other?ticket=$VALID_MEDIA_TICKET")
+}
+
+test "file-media-renew encodes ticket queries and rejects mismatched owner tickets" {
+    let .Some(r) = route("file-media-renew") else { assert false; return }
+    assert r.method == "POST" && r.path == FILE_MEDIA_RENEW_PATH && r.auth == "bearer"
+
+    let .Some(req) = file_media_renew_request(VALID_MEDIA_TICKET) else { assert false; return }
+    assert req.contains(VALID_MEDIA_TICKET)
+    assert file_media_renew_request("invalid").is_none()
+
+    let ok_raw = "{\"ticket\":\"$VALID_MEDIA_TICKET\",\"expiresAt\":\"2026-12-30T17:00:00Z\"}"
+    let .Some(renewed) = file_media_renew_parse(ok_raw, VALID_MEDIA_TICKET) else { assert false; return }
+    assert renewed.ticket == VALID_MEDIA_TICKET && renewed.expires_at == "2026-12-30T17:00:00Z"
+
+    let other_ticket = "pc_media_0000000000000000000000000000000000000000000"
+    let wrong_raw = "{\"ticket\":\"$other_ticket\",\"expiresAt\":\"2026-12-30T17:00:00Z\"}"
+    assert file_media_renew_parse(wrong_raw, VALID_MEDIA_TICKET).is_none()
+}
+
+test "file-media-release encodes ticket teardown and validates ok response" {
+    let .Some(r) = route("file-media-release") else { assert false; return }
+    assert r.method == "POST" && r.path == FILE_MEDIA_RELEASE_PATH && r.auth == "bearer"
+
+    let .Some(req) = file_media_release_request(VALID_MEDIA_TICKET) else { assert false; return }
+    assert req.contains(VALID_MEDIA_TICKET)
+    assert file_media_release_request("bad-ticket").is_none()
+    assert file_media_release_ok("{\"ok\":true}")
+    assert !file_media_release_ok("{\"ok\":false}")
+    assert !file_media_release_ok("{}")
+}

@@ -1,0 +1,264 @@
+namespace state
+
+priv fn call_media_current(s: CallMediaState) -> Option<CallMediaSession> {
+    if s.current is .Some(value) { return .Some(value.clone()) }
+    .None
+}
+
+priv fn call_media_next_id(mut s: CallMediaState, prefix: str) -> str {
+    s.serial = s.serial.wrapping_add(1)
+    let serial = s.serial
+    let id = "cm-$serial-$prefix"
+    move id
+}
+
+priv fn call_media_publish_idle(mut s: CallMediaState) {
+    s.thread_id = ""
+    s.scope_id = ""
+    s.phase = .Idle
+    s.muted = false
+    s.speaker_muted = false
+    s.revision += 1
+}
+
+priv fn call_media_abandon(mut s: CallMediaState, request_id: str, thread_id: str, connection_id: str) {
+    if request_id.is_empty() { return }
+    if s.abandoned.len() >= 64 { let _ = s.abandoned.try_remove(0) }
+    s.abandoned.push(CallMediaAbandoned {
+        request_id: request_id.clone(),
+        thread_id: thread_id.clone(),
+        connection_id: connection_id.clone()
+    })
+}
+
+/// Release only a receipt owned by the same authenticated channel. A replaced
+/// host/client/endpoint is never touched; an epoch change retires the old job.
+priv fn call_media_detach_token(mut c: Connection, token: u64, authority: CallMediaAuthority) {
+    if token == 0 || !call_media_authority_channel_matches(authority, c) { return }
+    if authority.epoch == c.epoch {
+        c.release_read(token)
+    } else {
+        c.retire_epoch(token, authority.epoch)
+    }
+}
+
+/// Synchronously release local resources, then issue at most one host
+/// disconnect when the attempt had already requested a host connection.
+priv fn call_media_release_session(mut s: CallMediaState, mut c: Connection, session: CallMediaSession) {
+    if session.ice.pending() && !session.peer_id.is_empty() {
+        s.intents.push(.AbortIce { peer_id: session.peer_id.clone() })
+    }
+    if session.media_handle.is_empty() {
+        if session.stage == .AwaitMicrophone && !session.media_request.is_empty() {
+            call_media_abandon(mut s, session.media_request, session.thread_id, session.connection_id)
+        }
+    } else {
+        s.intents.push(.ReleaseMicrophone {
+            thread_id: session.thread_id.clone(),
+            connection_id: session.connection_id.clone(),
+            handle: session.media_handle.clone()
+        })
+    }
+    if !session.peer_id.is_empty() {
+        s.intents.push(.ClosePeer { peer_id: session.peer_id.clone() })
+    }
+    if !session.playback_id.is_empty() {
+        s.intents.push(.ReleasePlayback { playback_id: session.playback_id.clone() })
+    }
+    if session.connect_token != 0 {
+        call_media_detach_token(mut c, session.connect_token, session.authority)
+    }
+    if session.requested && !session.disconnect_attempted {
+        if call_media_authority_matches(session.authority, c) && c.phase == .Live {
+            let payload_opt = protocol.call_media_disconnect_payload(session.thread_id, session.connection_id)
+            if payload_opt is .Some(payload) {
+                let issued: Option<u64> = try c.call(protocol.CALL_MEDIA_DISCONNECT, payload)
+                if issued is .Some(token) {
+                    s.releases.push(CallMediaRelease { token, authority: session.authority.clone() })
+                }
+            }
+        }
+    }
+}
+
+priv fn call_media_stop_now(mut s: CallMediaState, mut c: Connection) {
+    s.generation += 1
+    let previous = std.mem.replace(mut s.current, .None)
+    call_media_publish_idle(mut s)
+    let .Some(session) = previous else { return }
+    call_media_release_session(mut s, mut c, session)
+}
+
+priv fn call_media_fail(mut s: CallMediaState, mut c: Connection, failure: CallMediaFailure, tag: str) {
+    call_media_stop_now(mut s, mut c)
+    s.failure = failure
+    s.failure_tag = tag.clone()
+    s.failure_serial += 1
+    s.revision += 1
+}
+
+/// Network or authority teardown: drop local media silently and never retry
+/// host work against the replacement connection.
+priv fn call_media_guard(mut s: CallMediaState, mut c: Connection) -> bool {
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    if call_media_authority_matches(cur.authority, c) && c.phase == .Live { return false }
+    call_media_stop_now(mut s, mut c)
+    true
+}
+
+priv fn call_media_advance(mut s: CallMediaState, mut c: Connection) {
+    if !s.releases.is_empty() { return }
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return }
+    if cur.stage != .AwaitRelease { return }
+    if !call_media_authority_matches(cur.authority, c) || c.phase != .Live {
+        call_media_guard(mut s, mut c)
+        return
+    }
+    if !c.can_call(protocol.CALL_MEDIA_CONNECT) {
+        call_media_fail(mut s, mut c, .ConnectionFailed, "permission-denied")
+        return
+    }
+    let thread_id = cur.thread_id.clone()
+    let scope_id = cur.scope_id.clone()
+    let connection_id = cur.connection_id.clone()
+    let device_id = cur.microphone_device_id.clone()
+    let request_id = call_media_next_id(mut s, "mic")
+    let next = cur
+    next.stage = .AwaitMicrophone
+    next.media_request = request_id.clone()
+    s.current = .Some(move next)
+    s.intents.push(.RequestMicrophone {
+        request_id,
+        thread_id,
+        scope_id,
+        connection_id,
+        device_id,
+        echo_cancellation: true,
+        noise_suppression: true,
+        auto_gain_control: true
+    })
+}
+
+priv fn call_media_begin_peer(mut s: CallMediaState, mut c: Connection, cur: CallMediaSession) {
+    if !call_media_authority_matches(cur.authority, c) || c.phase != .Live {
+        call_media_guard(mut s, mut c)
+        return
+    }
+    if !cur.thread_exists {
+        call_media_fail(mut s, mut c, .Unavailable, "")
+        return
+    }
+    if cur.media_handle.is_empty() {
+        call_media_fail(mut s, mut c, .ConnectionFailed, "media-missing")
+        return
+    }
+    let thread_id = cur.thread_id.clone()
+    let connection_id = cur.connection_id.clone()
+    let data_channel = cur.data_channel.clone()
+    let media_handle = cur.media_handle.clone()
+    let speaker_muted = s.speaker_muted
+    let peer_id = call_media_next_id(mut s, "peer")
+    let playback_id = call_media_next_id(mut s, "playback")
+    let offer_request = call_media_next_id(mut s, "offer")
+    let next = cur.clone()
+    next.stage = .AwaitOffer
+    next.peer_id = peer_id.clone()
+    next.playback_id = playback_id.clone()
+    next.offer_request = offer_request.clone()
+    next.connect_deadline_ms = call_media_deadline(s.now_ms, CALL_MEDIA_CONNECT_TIMEOUT_MS)
+    s.current = .Some(move next)
+    s.intents.push(.CreatePeer { peer_id: peer_id.clone(), thread_id, connection_id })
+    s.intents.push(.CreatePlayback { playback_id: playback_id.clone(), autoplay: true, muted: speaker_muted })
+    s.intents.push(.AddMediaTrack { peer_id: peer_id.clone(), handle: media_handle })
+    s.intents.push(.CreateDataChannel { peer_id: peer_id.clone(), label: data_channel })
+    s.intents.push(.CreateOffer { request_id: offer_request, peer_id })
+}
+
+priv fn call_media_issue_connect(mut s: CallMediaState, mut c: Connection, cur: CallMediaSession) {
+    if !call_media_authority_matches(cur.authority, c) || c.phase != .Live {
+        call_media_guard(mut s, mut c)
+        return
+    }
+    if !c.can_call(protocol.CALL_MEDIA_CONNECT) {
+        call_media_fail(mut s, mut c, .ConnectionFailed, "permission-denied")
+        return
+    }
+    if cur.offer_sdp.is_empty() || cur.media_handle.is_empty() || !cur.thread_exists {
+        call_media_fail(mut s, mut c, .ConnectionFailed, "invalid-signal")
+        return
+    }
+    let payload_opt = protocol.call_media_connect_payload(cur.thread_id, cur.connection_id, cur.offer_sdp, cur.config)
+    let .Some(payload) = payload_opt else {
+        call_media_fail(mut s, mut c, .ConnectionFailed, "invalid-signal")
+        return
+    }
+    let issued: Option<u64> = try c.call(protocol.CALL_MEDIA_CONNECT, payload)
+    let .Some(token) = issued else {
+        call_media_fail(mut s, mut c, .ConnectionFailed, "request-failed")
+        return
+    }
+    let next = cur.clone()
+    next.connect_token = token
+    next.requested = true
+    next.stage = .AwaitAnswer
+    next.offer_sdp = ""
+    s.current = .Some(move next)
+}
+
+/// Consume completed disconnect barriers and retire superseded tokens without
+/// ever issuing cross-owner work.
+priv fn call_media_drain_releases(mut s: CallMediaState, mut c: Connection) -> bool {
+    if s.releases.is_empty() { return false }
+    let changed = true
+    let keep: Vec<CallMediaRelease> = []
+    let active = std.mem.replace(mut s.releases, [])
+    for item in active {
+        if !call_media_authority_channel_matches(item.authority, c) {
+            continue
+        }
+        if item.authority.epoch != c.epoch {
+            c.retire_epoch(item.token, item.authority.epoch)
+            continue
+        }
+        if c.receipt(item.token) is .Some(_) {
+            continue
+        }
+        keep.push(item.clone())
+    }
+    s.releases = move keep
+    changed
+}
+
+priv fn call_media_check_deadlines(mut s: CallMediaState, mut c: Connection) -> bool {
+    let current_opt = call_media_current(s)
+    let .Some(cur) = current_opt else { return false }
+    let now = s.now_ms
+    let stage = cur.stage
+    let connect_deadline = cur.connect_deadline_ms
+    let disconnected_deadline = cur.disconnected_deadline_ms
+    let ice_before = cur.ice
+    if stage == .AwaitIce {
+        let ice = cur.ice
+        let outcome = ice.tick(now)
+        if outcome == .Timeout {
+            call_media_fail(mut s, mut c, .ConnectionTimeout, "")
+            return true
+        }
+        if outcome != ice_before.outcome {
+            let next = cur
+            next.ice = ice
+            s.current = .Some(move next)
+        }
+    }
+    if connect_deadline != 0 && now >= connect_deadline {
+        call_media_fail(mut s, mut c, .ConnectionTimeout, "")
+        return true
+    }
+    if disconnected_deadline != 0 && now >= disconnected_deadline {
+        call_media_fail(mut s, mut c, .ConnectionFailed, "disconnected")
+        return true
+    }
+    false
+}

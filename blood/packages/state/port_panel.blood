@@ -1,0 +1,274 @@
+/// Shared panel chrome, capability metadata, header actions, toasts and
+/// ephemeral shell effects for the right-hand Ports panel. Local listener
+/// access stays in `PortPanelLocal` and paired forwarding in
+/// `PortPanelForward`; both consume these declarations.
+namespace state
+
+/// Session-only chrome shared by the Ports panel body and its header actions.
+@derive(Copy)
+pub struct PortPanelChrome {
+    pub refresh_version: u64 = 0
+    pub manual_forward_version: u64 = 0
+    pub loading: bool = false
+}
+
+/// Create zeroed panel chrome.
+pub fn PortPanelChrome.new() -> PortPanelChrome { PortPanelChrome {} }
+
+/// Increment the header refresh version; the panel reloads on the next update.
+pub fn PortPanelChrome.request_refresh(mut c: PortPanelChrome) {
+    c.refresh_version += 1
+}
+
+/// Increment the manual-forward request version; the panel opens its sheet.
+pub fn PortPanelChrome.request_manual_forward(mut c: PortPanelChrome) {
+    c.manual_forward_version += 1
+}
+
+/// Publish the panel's loading state to the shared chrome.
+pub fn PortPanelChrome.set_loading(mut c: PortPanelChrome, value: bool) {
+    if c.loading != value { c.loading = value }
+}
+
+/// One selected paired desktop record projected for port forwarding.
+pub struct PortPanelServer {
+    pub key: str = ""
+    pub label: str = ""
+    pub endpoint: str = ""
+    pub scopes: Vec<str> = []
+    pub host_mode: str = ""
+    pub browser_forward: Option<bool> = .None
+}
+
+/// True when the paired credential grants `ports:forward`.
+pub fn PortPanelServer.uses_ports(s: PortPanelServer) -> bool {
+    s.scopes.contains("ports:forward")
+}
+
+/// True only when the host explicitly advertised browser-forward support.
+pub fn PortPanelServer.browser_forward_available(s: PortPanelServer) -> bool {
+    s.browser_forward is .Some(true)
+}
+
+/// A user-facing message: either a catalog key or already-rendered host text.
+pub struct PortPanelMessage {
+    pub key: str = ""
+    pub text: str = ""
+}
+
+/// Resolve a panel message through the active catalog.
+pub fn port_panel_message_text(m: PortPanelMessage, catalog: Catalog) -> str {
+    if !m.key.is_empty() { return catalog.text(m.key).to_owned() }
+    m.text.clone()
+}
+
+/// Toast severity for a panel outcome.
+@derive(Copy, Eq)
+pub enum PortPanelToastLevel { Success, Warning, Danger }
+
+/// A toast request queued by the panel for the client shell to display.
+pub struct PortPanelToast {
+    pub level: PortPanelToastLevel = .Success
+    pub key: str = ""
+    pub text: str = ""
+}
+
+/// Resolve the toast text through the active catalog.
+pub fn PortPanelToast.render(t: PortPanelToast, catalog: Catalog) -> str {
+    if !t.key.is_empty() { return catalog.text(t.key).to_owned() }
+    t.text.clone()
+}
+
+/// Ephemeral shell operations. Link-bearing effects are consumed once and are
+/// never retained in panel fields, logs, or storage.
+pub enum PortPanelEffect {
+    OpenAppBrowser { id: u64, url: str }
+    OpenSystemBrowser { id: u64, url: str }
+    OpenExternalBrowser { id: u64, url: str }
+    CopyText { id: u64, text: str }
+}
+
+/// One header icon action rendered by the shared right-panel header.
+pub struct PortPanelHeaderAction {
+    pub id: str = ""
+    pub label_key: str = ""
+    pub label: str = ""
+    pub icon: str = ""
+    pub disabled: bool = false
+    pub loading: bool = false
+}
+
+/// Header action view for the local or paired Ports panel.
+pub struct PortPanelHeaderView {
+    pub forward: Option<PortPanelHeaderAction> = .None
+    pub refresh: PortPanelHeaderAction = PortPanelHeaderAction {}
+}
+
+/// One desktop context-menu or compact sheet action.
+pub struct PortPanelMenuItem {
+    pub id: str = ""
+    pub label_key: str = ""
+    pub label: str = ""
+    pub icon: str = ""
+    pub disabled: bool = false
+    pub danger: bool = false
+    pub separator_before: bool = false
+}
+
+/// One compact floating button anchored at the panel edge.
+pub struct PortPanelCompactButton {
+    pub id: str = ""
+    pub label: str = ""
+    pub placement: str = ""
+    pub disabled: bool = false
+}
+
+/// Root Ports panel state. Exactly one of `local` and `forward` is driven by
+/// the active presentation; `chrome` is shared by the header.
+pub struct PortPanel {
+    pub chrome: PortPanelChrome = PortPanelChrome {}
+    pub local: PortPanelLocal = PortPanelLocal {}
+    pub forward: PortPanelForward = PortPanelForward {}
+}
+
+/// Create an empty panel with zeroed chrome.
+pub fn PortPanel.new() -> PortPanel { PortPanel {} }
+
+/// Build the right-panel header actions for the local or paired shell.
+/// `local` is the native-shell presentation; paired read-only or missing
+/// credentials disable Refresh and hide Forward a port.
+pub fn port_panel_header_view(
+    chrome: PortPanelChrome,
+    local: bool,
+    server: Option<PortPanelServer>,
+    catalog: Catalog,
+) -> PortPanelHeaderView {
+    let has_scope = false
+    if server is .Some(s) { has_scope = s.uses_ports() }
+    let can_forward = !local && has_scope
+    let can_use = local || can_forward
+    let refresh = PortPanelHeaderAction {
+        id: "refresh"
+        label_key: "Refresh"
+        label: catalog.text("Refresh").to_owned()
+        icon: "refresh"
+        disabled: !can_use || chrome.loading
+        loading: chrome.loading
+    }
+    let forward: Option<PortPanelHeaderAction> = .None
+    if can_forward {
+        forward = .Some(PortPanelHeaderAction {
+            id: "forward"
+            label_key: "Forward a port"
+            label: catalog.text("Forward a port").to_owned()
+            icon: "plus"
+            disabled: false
+        })
+    }
+    PortPanelHeaderView { forward, refresh }
+}
+
+/// Header click dispatch. Returns true when the action was visible/enabled
+/// and updated the shared chrome version.
+pub fn PortPanel.header_click(
+    mut p: PortPanel,
+    action_id: str,
+    local: bool,
+    server: Option<PortPanelServer>,
+    catalog: Catalog,
+) -> bool {
+    let view = port_panel_header_view(p.chrome, local, server, catalog)
+    if action_id == "forward" {
+        if view.forward is .Some(action) && !action.disabled {
+            p.chrome.request_manual_forward()
+            return true
+        }
+        return false
+    }
+    if action_id == "refresh" {
+        if !view.refresh.disabled {
+            p.chrome.request_refresh()
+            return true
+        }
+        return false
+    }
+    false
+}
+
+priv fn port_panel_sync_chrome(mut p: PortPanel) {
+    let loading = p.local.loading || p.forward.loading
+    p.chrome.set_loading(loading)
+}
+
+/// Update the managed local panel and mirror its loading state to chrome.
+/// The root supplies the current chrome refresh version.
+pub fn PortPanel.update_local(
+    mut p: PortPanel,
+    owner: PortPanelLocalOwner,
+    update: PortPanelLocalUpdate,
+) {
+    let refresh = p.chrome.refresh_version
+    p.local.update(owner, PortPanelLocalUpdate {
+        active: update.active, can_open_in_app: update.can_open_in_app, refresh_version: refresh
+    })
+    port_panel_sync_chrome(mut p)
+}
+
+/// Update the paired panel against the selected connection and mirror its
+/// loading state to chrome. The root supplies the current chrome versions.
+pub fn PortPanel.update_forward(
+    mut p: PortPanel,
+    mut c: Connection,
+    server: Option<PortPanelServer>,
+    update: PortPanelForwardUpdate,
+) {
+    let refresh = p.chrome.refresh_version
+    let manual = p.chrome.manual_forward_version
+    p.forward.update(mut c, server, PortPanelForwardUpdate {
+        active: update.active, compact: update.compact, refresh_version: refresh,
+        manual_forward_version: manual, now: update.now
+    })
+    port_panel_sync_chrome(mut p)
+}
+
+/// Leave/unmount the local panel and clear shared chrome loading.
+pub fn PortPanel.leave_local(mut p: PortPanel) {
+    p.local.leave()
+    p.chrome.set_loading(false)
+}
+
+/// Leave/unmount the paired panel, release its receipts and clear chrome.
+pub fn PortPanel.leave_forward(mut p: PortPanel, mut c: Connection) {
+    p.forward.leave(mut c)
+    p.chrome.set_loading(false)
+}
+
+/// Mirror panel loading into chrome after a direct sub-state mutation.
+pub fn PortPanel.sync_chrome(mut p: PortPanel) {
+    port_panel_sync_chrome(mut p)
+}
+
+/// Render the header view from the root state.
+pub fn PortPanel.header_view(
+    p: PortPanel,
+    local: bool,
+    server: Option<PortPanelServer>,
+    catalog: Catalog,
+) -> PortPanelHeaderView {
+    port_panel_header_view(p.chrome, local, server, catalog)
+}
+
+/// Canonical identity for paired server change detection.
+pub fn port_panel_server_identity(server: Option<PortPanelServer>) -> str {
+    if server is .Some(s) {
+        let uses = if s.uses_ports() { "1" } else { "0" }
+        return "some|${s.key}|${s.endpoint}|$uses"
+    }
+    "none"
+}
+
+/// True when the paired server advertises `ports:forward`.
+pub fn port_panel_server_uses_ports(server: Option<PortPanelServer>) -> bool {
+    if server is .Some(s) { return s.uses_ports() }
+    false
+}

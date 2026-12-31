@@ -1,0 +1,553 @@
+namespace state
+
+/// Chronological replay width for one recorded span. `columns` is the PTY
+/// width when the bytes were emitted; 0 means unknown (use the viewport width
+/// captured at the barrier, even after a known span).
+pub struct TerminalFeedReplaySegment {
+    pub data: str = ""
+    pub columns: u64 = 0
+}
+
+/// Replay options shared by plain and segmented replays.
+@derive(Copy)
+pub struct TerminalFeedReplayOptions {
+    /// UTF-16 offset from which bytes were never streamed live and may answer
+    /// queries when the session is still current and not cancelled.
+    pub replies_from: Option<u64> = .None
+    /// Reset the grid inside the barrier, after queued live output drained and
+    /// before replay bytes parse.
+    pub before_reset: bool = false
+}
+
+/// What a cancelled queued replay runs once its already-queued bytes parsed.
+@derive(Copy, Eq)
+pub enum TerminalFeedReplayCleanup {
+    None,
+    /// Surface cleanup with no grid reset; reports the restored width.
+    Notify,
+    /// Wipe stale replay bytes from the grid after restoring the viewport.
+    Reset,
+}
+
+/// Result of advancing one queued replay operation.
+pub struct TerminalFeedReplayStep {
+    pub events: Vec<vt.Event> = []
+    pub dropped: Vec<str> = []
+    pub completed: bool = false
+    pub cleanup: bool = false
+    pub cleanup_cols: u64 = 0
+    pub suppressing: bool = false
+    pub recorded_columns: bool = false
+    pub idle: bool = false
+}
+
+priv struct TerminalFeedReplaySpan {
+    pub data: str = ""
+    pub columns: u64 = 0
+    pub live: bool = false
+}
+
+priv struct TerminalFeedReplaySession {
+    pub id: u64 = 0
+    pub cancelled: bool = false
+    pub replay_handled: bool = false
+    pub cleanup: TerminalFeedReplayCleanup = .None
+    pub is_segments: bool = false
+    pub bytes: str = ""
+    pub raw_segments: Vec<TerminalFeedReplaySegment> = []
+    pub spans: Vec<TerminalFeedReplaySpan> = []
+    pub replies_from: Option<u64> = .None
+    pub before_reset: bool = false
+    pub next_span: u64 = 0
+    pub initial_cols: u64 = 0
+}
+
+priv enum TerminalFeedReplayOp {
+    Barrier(u64)
+    Historical(u64, str, bool)
+    Suffix(u64, str)
+    Finish(u64)
+    Span(u64, u64)
+    Advance(u64)
+}
+
+/// Gate between historical replay writes and live terminal traffic over a
+/// caller-owned vt grid. Live writes drain before a replay barrier; historical
+/// bytes parse with reply scope suppressed; a live suffix answers queries only
+/// while the session is current and not cancelled. Superseded/cancelled
+/// sessions never complete, wipe pending geometry spans, restore viewport
+/// width before cleanup, and release suppression after their queued bytes parse.
+pub struct TerminalFeedReplay {
+    priv controls:TerminalControls=TerminalControls {}
+    priv ops: Vec<TerminalFeedReplayOp> = []
+    priv sessions: Vec<TerminalFeedReplaySession> = []
+    priv next_session: u64 = 0
+    priv current: u64 = 0
+    priv suppress_owner: u64 = 0
+    priv geometry: bool = false
+}
+
+pub fn TerminalFeedReplay.new() -> TerminalFeedReplay { TerminalFeedReplay {} }
+
+pub fn TerminalFeedReplay.suppressing(g: TerminalFeedReplay) -> bool {
+    g.suppress_owner != 0
+}
+
+pub fn TerminalFeedReplay.replaying_at_recorded_columns(g: TerminalFeedReplay) -> bool {
+    g.geometry
+}
+
+pub fn TerminalFeedReplay.idle(g: TerminalFeedReplay) -> bool {
+    g.ops.is_empty() && g.current == 0
+}
+
+priv fn terminal_feed_replay_session_index(g: TerminalFeedReplay, id: u64) -> Option<u64> {
+    for i in 0..g.sessions.len() {
+        if g.sessions[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn terminal_feed_replay_arm(mut g: TerminalFeedReplay) -> u64 {
+    g.next_session += 1
+    let id = g.next_session
+    if g.current != 0 {
+        if terminal_feed_replay_session_index(g, g.current) is .Some(i) {
+            g.sessions[i].cancelled = true
+        }
+    }
+    g.current = id
+    id
+}
+
+pub fn TerminalFeedReplay.begin(
+    mut g: TerminalFeedReplay,
+    bytes: str,
+    opts: TerminalFeedReplayOptions,
+) -> u64 {
+    let id = terminal_feed_replay_arm(mut g)
+    g.sessions.push(TerminalFeedReplaySession {
+        id
+        bytes: bytes.clone()
+        replies_from: opts.replies_from
+        before_reset: opts.before_reset
+    })
+    g.ops.push(.Barrier(id))
+    id
+}
+
+pub fn TerminalFeedReplay.begin_segments(
+    mut g: TerminalFeedReplay,
+    segments: Vec<TerminalFeedReplaySegment>,
+    opts: TerminalFeedReplayOptions,
+) -> u64 {
+    let id = terminal_feed_replay_arm(mut g)
+    g.sessions.push(TerminalFeedReplaySession {
+        id
+        is_segments: true
+        raw_segments: segments.clone()
+        replies_from: opts.replies_from
+        before_reset: opts.before_reset
+    })
+    g.ops.push(.Barrier(id))
+    id
+}
+
+pub fn TerminalFeedReplay.cancel(mut g: TerminalFeedReplay, cleanup: TerminalFeedReplayCleanup) -> bool {
+    if g.current == 0 { return false }
+    let id = g.current
+    g.current = 0
+    if terminal_feed_replay_session_index(g, id) is .Some(i) {
+        g.sessions[i].cancelled = true
+        if g.sessions[i].replay_handled {
+            g.suppress_owner = id
+            if cleanup != .None { g.sessions[i].cleanup = cleanup }
+        }
+    }
+    true
+}
+
+priv fn terminal_feed_replay_utf16_prefix(text: str, units: u64) -> u64 {
+    let limit = if units > protocol.utf16_len(text) { protocol.utf16_len(text) } else { units }
+    protocol.byte_offset(text, limit) ?? text.len()
+}
+
+/// User keyboard/paste bytes never consult reply suppression.
+pub fn terminal_feed_replay_user_input(g: TerminalFeedReplay, data: str) -> str {
+    let _ = g
+    data.clone()
+}
+
+/// True only for an asynchronous Kitty graphics response emitted while a
+/// replay session owns the parser; ordinary typing and live output pass.
+pub fn terminal_feed_is_kitty_reply(data: str) -> bool {
+    let prefix = "\x1b_Gi="
+    if !data.starts_with(prefix) || !data.ends_with("\x1b\\") { return false }
+    let end = data.len() - 2
+    if end <= prefix.len() { return false }
+    let i = prefix.len()
+    let digits = i
+    while i < end && data.byte(i) >= 48 && data.byte(i) <= 57 { i += 1 }
+    if i == digits { return false }
+    if i + 2 < end && data.byte(i) == 44 && data.byte(i + 1) == 112 && data.byte(i + 2) == 61 {
+        let start = i + 3
+        i = start
+        while i < end && data.byte(i) >= 48 && data.byte(i) <= 57 { i += 1 }
+        if i == start { return false }
+    }
+    if i >= end || data.byte(i) != 59 { return false }
+    i += 1
+    if i + 2 <= end && data.byte(i) == 79 && data.byte(i + 1) == 75 && i + 2 == end { return true }
+    if i + 3 <= end && data.byte(i) == 69 {
+        let k = i + 1
+        let letters = k
+        while k < end && data.byte(k) >= 65 && data.byte(k) <= 90 { k += 1 }
+        if k == letters || k >= end || data.byte(k) != 58 { return false }
+        k += 1
+        while k < end {
+            if data.byte(k) == 27 { return false }
+            k += 1
+        }
+        return true
+    }
+    false
+}
+
+pub fn terminal_feed_replay_should_drop_reply(g: TerminalFeedReplay, data: str) -> bool {
+    g.suppressing() && terminal_feed_is_kitty_reply(data)
+}
+
+/// Feed live output into the grid and return its drained events. Callers use
+/// this between replays or after completion; it never suppresses replies.
+pub fn terminal_feed_replay_live(mut grid: vt.Terminal, data: str) -> Vec<vt.Event> {
+    let controls=TerminalControls {}
+    controls.write(mut grid,data)
+    let events: Vec<vt.Event> = []
+    grid.drain_events(mut events)
+    move events
+}
+
+priv fn terminal_feed_replay_push_osc(
+    mut step: TerminalFeedReplayStep,
+    move ext: vt.OscExtEvent,
+    suppressed: bool,
+) {
+    match ext {
+        .Clipboard { selection, data, term } => {
+            if suppressed { step.dropped.push("clipboard") }
+            else { step.events.push(.OscExt(.Clipboard { selection, data, term })) }
+        }
+        .KittyClipboard { clipboard, term } => {
+            if suppressed { step.dropped.push("clipboard") }
+            else { step.events.push(.OscExt(.KittyClipboard { clipboard, term })) }
+        }
+        .ProgramStatus { status, term } => {
+            if suppressed { step.dropped.push("program-status") }
+            else { step.events.push(.OscExt(.ProgramStatus { status, term })) }
+        }
+        other => step.events.push(.OscExt(other)),
+    }
+}
+
+priv fn terminal_feed_replay_classify(
+    mut step: TerminalFeedReplayStep,
+    move ev: vt.Event,
+    suppressed: bool,
+) {
+    match ev {
+        .Reply(bytes) => {
+            if suppressed { step.dropped.push(bytes.to_str() ?? "reply") }
+            else { step.events.push(.Reply(bytes)) }
+        }
+        .OscExt(ext) => terminal_feed_replay_push_osc(mut step, move ext, suppressed),
+        other => step.events.push(other),
+    }
+}
+
+priv fn terminal_feed_replay_feed(
+    mut controls:TerminalControls,
+    mut grid: vt.Terminal,
+    data: str,
+    suppressed: bool,
+    mut step: TerminalFeedReplayStep,
+) {
+    if data.is_empty() { return }
+    controls.write(mut grid,data)
+    let events: Vec<vt.Event> = []
+    grid.drain_events(mut events)
+    for i in 0..events.len() {
+        let ev = events[i].clone()
+        terminal_feed_replay_classify(mut step, move ev, suppressed)
+    }
+}
+
+priv fn terminal_feed_replay_release_for_live(mut g: TerminalFeedReplay, id: u64) {
+    if g.suppress_owner != id { return }
+    if g.current != id { return }
+    if terminal_feed_replay_session_index(g, id) is .Some(i) {
+        if g.sessions[i].cancelled { return }
+    } else { return }
+    g.suppress_owner = 0
+}
+
+priv fn terminal_feed_replay_remove_session(mut g: TerminalFeedReplay, id: u64) {
+    if terminal_feed_replay_session_index(g, id) is .Some(i) {
+        let _ = g.sessions.try_remove(i)
+    }
+}
+
+@derive(Copy)
+priv struct TerminalFeedReplayDone {
+    pub completed: bool = false
+    pub cleanup: bool = false
+    pub cleanup_cols: u64 = 0
+}
+
+priv fn terminal_feed_replay_finish(
+    mut g: TerminalFeedReplay,
+    mut grid: vt.Terminal,
+    id: u64,
+) -> TerminalFeedReplayDone {
+    if g.suppress_owner == id { g.suppress_owner = 0 }
+    let idx = terminal_feed_replay_session_index(g, id)
+    if idx is .None { return TerminalFeedReplayDone {} }
+    let index = idx ?? 0u64
+    let cancelled = g.sessions[index].cancelled
+    let cleanup = g.sessions[index].cleanup
+    g.sessions.try_remove(index)
+    if cancelled {
+        if cleanup != .None {
+            let cols = grid.cols()
+            let reset = cleanup == .Reset
+            if reset { grid.reset() }
+            return TerminalFeedReplayDone { cleanup: true, cleanup_cols: cols }
+        }
+        return TerminalFeedReplayDone {}
+    }
+    if g.current == id {
+        g.current = 0
+        return TerminalFeedReplayDone { completed: true }
+    }
+    TerminalFeedReplayDone {}
+}
+
+priv fn terminal_feed_replay_split_segments(
+    segments: Vec<TerminalFeedReplaySegment>,
+    replies_from: Option<u64>,
+) -> Vec<TerminalFeedReplaySpan> {
+    let non_empty: Vec<TerminalFeedReplaySegment> = []
+    let total = 0u64
+    for i in 0..segments.len() {
+        if segments[i].data.is_empty() { continue }
+        total += protocol.utf16_len(segments[i].data)
+        non_empty.push(TerminalFeedReplaySegment {
+            data: segments[i].data.clone(), columns: segments[i].columns
+        })
+    }
+    let spans: Vec<TerminalFeedReplaySpan> = []
+    if replies_from is .None {
+        for i in 0..non_empty.len() {
+            spans.push(TerminalFeedReplaySpan {
+                data: non_empty[i].data.clone(), columns: non_empty[i].columns, live: false
+            })
+        }
+        return move spans
+    }
+    let raw = replies_from ?? 0u64
+    let boundary = if raw > total { total } else { raw }
+    if boundary == total {
+        for i in 0..non_empty.len() {
+            spans.push(TerminalFeedReplaySpan {
+                data: non_empty[i].data.clone(), columns: non_empty[i].columns, live: false
+            })
+        }
+        return move spans
+    }
+    let remaining = boundary
+    for i in 0..non_empty.len() {
+        let data = non_empty[i].data.clone()
+        let columns = non_empty[i].columns
+        let units = protocol.utf16_len(data)
+        if remaining >= units {
+            spans.push(TerminalFeedReplaySpan { data, columns, live: false })
+        } else if remaining > 0 {
+            let cut = terminal_feed_replay_utf16_prefix(data, remaining)
+            if cut > 0 {
+                spans.push(TerminalFeedReplaySpan {
+                    data: data[0..cut].clone(), columns, live: false
+                })
+            }
+            if cut < data.len() {
+                spans.push(TerminalFeedReplaySpan {
+                    data: data[cut..data.len()].clone(), columns, live: true
+                })
+            }
+        } else {
+            spans.push(TerminalFeedReplaySpan { data, columns, live: true })
+        }
+    }
+    move spans
+}
+
+priv fn terminal_feed_replay_restore(mut grid: vt.Terminal, cols: u64) {
+    if grid.cols() != cols { let rows = grid.rows(); grid.resize(rows, cols) }
+}
+
+priv fn terminal_feed_replay_apply_done(mut step: TerminalFeedReplayStep, done: TerminalFeedReplayDone) {
+    step.completed = done.completed
+    step.cleanup = done.cleanup
+    step.cleanup_cols = done.cleanup_cols
+}
+
+priv fn terminal_feed_replay_stamp(
+    g: TerminalFeedReplay,
+    move step: TerminalFeedReplayStep,
+) -> TerminalFeedReplayStep {
+    step.suppressing = g.suppressing()
+    step.recorded_columns = g.geometry
+    step.idle = g.idle()
+    move step
+}
+
+pub fn TerminalFeedReplay.step(
+    mut g: TerminalFeedReplay,
+    mut grid: vt.Terminal,
+) -> Option<TerminalFeedReplayStep> {
+    if g.ops.is_empty() { return .None }
+    let op = g.ops.try_remove(0) ?? TerminalFeedReplayOp.Barrier(0u64)
+    match op {
+        .Barrier(id) => {
+            let step = TerminalFeedReplayStep {}
+            let idx = terminal_feed_replay_session_index(g, id)
+            if g.current != id || idx is .None {
+                terminal_feed_replay_remove_session(mut g, id)
+                return .Some(terminal_feed_replay_stamp(g, move step))
+            }
+            let index = idx ?? 0u64
+            let is_segments = g.sessions[index].is_segments
+            let before_reset = g.sessions[index].before_reset
+            if before_reset { grid.reset() }
+            g.sessions[index].replay_handled = true
+            if !is_segments {
+                let bytes = g.sessions[index].bytes.clone()
+                let total = protocol.utf16_len(bytes)
+                let raw = g.sessions[index].replies_from
+                let offset = total
+                if raw is .Some(v) { offset = if v > total { total } else { v } }
+                if total == 0 {
+                    g.suppress_owner = id
+                    let done = terminal_feed_replay_finish(mut g, mut grid, id)
+                    terminal_feed_replay_apply_done(mut step, done)
+                    return .Some(terminal_feed_replay_stamp(g, move step))
+                }
+                if offset == 0 {
+                    g.ops.push(.Suffix(id, bytes))
+                    g.ops.push(.Finish(id))
+                } else if offset == total {
+                    g.suppress_owner = id
+                    g.ops.push(.Historical(id, bytes, false))
+                    g.ops.push(.Finish(id))
+                } else {
+                    g.suppress_owner = id
+                    let cut = terminal_feed_replay_utf16_prefix(bytes, offset)
+                    let prefix = bytes[0..cut].clone()
+                    let suffix = bytes[cut..bytes.len()].clone()
+                    let has_live = !suffix.is_empty()
+                    g.ops.push(.Historical(id, prefix, has_live))
+                    if has_live { g.ops.push(.Suffix(id, suffix)) }
+                    g.ops.push(.Finish(id))
+                }
+            } else {
+                let raw = g.sessions[index].raw_segments.clone()
+                let replies_from = g.sessions[index].replies_from
+                let spans = terminal_feed_replay_split_segments(raw, replies_from)
+                if spans.is_empty() {
+                    g.suppress_owner = id
+                    g.sessions[index].spans = spans
+                    let done = terminal_feed_replay_finish(mut g, mut grid, id)
+                    terminal_feed_replay_apply_done(mut step, done)
+                    return .Some(terminal_feed_replay_stamp(g, move step))
+                }
+                if !spans[0].live { g.suppress_owner = id }
+                let initial_cols = grid.cols()
+                let first_cols = if spans[0].columns > 0 { spans[0].columns } else { initial_cols }
+                g.sessions[index].spans = spans
+                g.sessions[index].initial_cols = initial_cols
+                g.sessions[index].next_span = 1
+                g.geometry = true
+                if grid.cols() != first_cols { let rows = grid.rows(); grid.resize(rows, first_cols) }
+                g.ops.push(.Span(id, 0))
+            }
+            return .Some(terminal_feed_replay_stamp(g, move step))
+        }
+        .Historical(id, data, has_live) => {
+            let step = TerminalFeedReplayStep {}
+            let idx = terminal_feed_replay_session_index(g, id)
+            let cancelled = if idx is .Some(i) { g.sessions[i].cancelled } else { true }
+            let suppressed = g.suppress_owner == id || cancelled
+            terminal_feed_replay_feed(mut g.controls,mut grid, data, suppressed, mut step)
+            if has_live { terminal_feed_replay_release_for_live(mut g, id) }
+            return .Some(terminal_feed_replay_stamp(g, move step))
+        }
+        .Suffix(id, data) => {
+            let step = TerminalFeedReplayStep {}
+            let idx = terminal_feed_replay_session_index(g, id)
+            let cancelled = if idx is .Some(i) { g.sessions[i].cancelled } else { true }
+            let suppressed = g.suppress_owner == id || cancelled
+            terminal_feed_replay_feed(mut g.controls,mut grid, data, suppressed, mut step)
+            return .Some(terminal_feed_replay_stamp(g, move step))
+        }
+        .Finish(id) => {
+            let step = TerminalFeedReplayStep {}
+            let done = terminal_feed_replay_finish(mut g, mut grid, id)
+            terminal_feed_replay_apply_done(mut step, done)
+            return .Some(terminal_feed_replay_stamp(g, move step))
+        }
+        .Span(id, index) => {
+            let step = TerminalFeedReplayStep {}
+            let idx = terminal_feed_replay_session_index(g, id)
+            if idx is .None { return .Some(terminal_feed_replay_stamp(g, move step)) }
+            let si = idx ?? 0u64
+            if index >= g.sessions[si].spans.len() { return .Some(terminal_feed_replay_stamp(g, move step)) }
+            let live = g.sessions[si].spans[index].live
+            let data = g.sessions[si].spans[index].data.clone()
+            if live { terminal_feed_replay_release_for_live(mut g, id) }
+            let cancelled = g.sessions[si].cancelled
+            let suppressed = g.suppress_owner == id || cancelled
+            g.sessions[si].next_span = index + 1
+            terminal_feed_replay_feed(mut g.controls,mut grid, data, suppressed, mut step)
+            if g.current == id && !cancelled {
+                g.ops.push(.Advance(id))
+            } else {
+                let initial = g.sessions[si].initial_cols
+                terminal_feed_replay_restore(mut grid, initial)
+                g.geometry = false
+                let done = terminal_feed_replay_finish(mut g, mut grid, id)
+                terminal_feed_replay_apply_done(mut step, done)
+            }
+            return .Some(terminal_feed_replay_stamp(g, move step))
+        }
+        .Advance(id) => {
+            let step = TerminalFeedReplayStep {}
+            let idx = terminal_feed_replay_session_index(g, id)
+            if idx is .None { return .Some(terminal_feed_replay_stamp(g, move step)) }
+            let si = idx ?? 0u64
+            let current_ok = g.current == id && !g.sessions[si].cancelled
+            let next = g.sessions[si].next_span
+            if current_ok && next < g.sessions[si].spans.len() {
+                let columns = g.sessions[si].spans[next].columns
+                let initial = g.sessions[si].initial_cols
+                let target = if columns > 0 { columns } else { initial }
+                if grid.cols() != target { let rows = grid.rows(); grid.resize(rows, target) }
+                g.ops.push(.Span(id, next))
+            } else {
+                let initial = g.sessions[si].initial_cols
+                terminal_feed_replay_restore(mut grid, initial)
+                g.geometry = false
+                let done = terminal_feed_replay_finish(mut g, mut grid, id)
+                terminal_feed_replay_apply_done(mut step, done)
+            }
+            return .Some(terminal_feed_replay_stamp(g, move step))
+        }
+    }
+}

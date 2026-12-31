@@ -1,0 +1,254 @@
+/// Pure authority snapshot and user-facing failure contract for client draft
+/// delivery. A captured target belongs to one host or bridge generation; a
+/// later step checks the captured generation, never a replacement owner.
+namespace state
+
+pub const DRAFT_DELIVERY_MSG_REMOTE_SERVER_NOT_FOUND: str = "Remote server not found."
+pub const DRAFT_DELIVERY_MSG_PERSISTENCE_FAILED: str =
+    "Couldn't save this draft on this device. Your content is still in the composer."
+pub const DRAFT_DELIVERY_MSG_ALREADY_PENDING: str =
+    "Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again."
+pub const DRAFT_DELIVERY_MSG_RETIREMENT_FAILED: str =
+    "The host accepted this message, but local recovery cleanup failed. Check the thread before retrying."
+pub const DRAFT_DELIVERY_MSG_LAUNCH_FAILED: str =
+    "The thread could not be started. Your draft is still saved on this device."
+pub const DRAFT_DELIVERY_MSG_REATTACH: str =
+    "Reattach this file on this device before sending it to another environment."
+
+pub const DRAFT_DELIVERY_CODE_RETIREMENT_FAILED: str = "client_draft_retirement_failed"
+pub const DRAFT_DELIVERY_CODE_OUTCOME_UNCERTAIN: str = "command_outcome_uncertain"
+pub const DRAFT_DELIVERY_CODE_PERSISTENCE_FAILED: str = "draft_persistence_failed"
+pub const DRAFT_DELIVERY_CODE_REMOTE_SERVER_NOT_FOUND: str = "remote_server_not_found"
+pub const DRAFT_DELIVERY_CODE_ALREADY_PENDING: str = "draft_submission_pending"
+pub const DRAFT_DELIVERY_CODE_REATTACH: str = "draft_attachment_reattach"
+pub const DRAFT_DELIVERY_CODE_UPLOAD_FAILED: str = "attachment_upload_failed"
+pub const DRAFT_DELIVERY_CODE_COMMAND_FAILED: str = "command_failed"
+
+/// Typed failure carried by pure delivery results. Consumers translate the
+/// code into their existing error/toast surface.
+pub struct DraftDeliveryFailure {
+    pub code: str = ""
+    pub message: str = ""
+    pub status: u64 = 0
+    pub request_may_have_committed: bool = false
+}
+
+pub fn draft_delivery_failure_remote_server_not_found() -> DraftDeliveryFailure {
+    DraftDeliveryFailure {
+        code: DRAFT_DELIVERY_CODE_REMOTE_SERVER_NOT_FOUND,
+        message: DRAFT_DELIVERY_MSG_REMOTE_SERVER_NOT_FOUND
+    }
+}
+
+pub fn draft_delivery_failure_persistence() -> DraftDeliveryFailure {
+    DraftDeliveryFailure {
+        code: DRAFT_DELIVERY_CODE_PERSISTENCE_FAILED,
+        message: DRAFT_DELIVERY_MSG_PERSISTENCE_FAILED
+    }
+}
+
+pub fn draft_delivery_failure_already_pending() -> DraftDeliveryFailure {
+    DraftDeliveryFailure {
+        code: DRAFT_DELIVERY_CODE_ALREADY_PENDING,
+        message: DRAFT_DELIVERY_MSG_ALREADY_PENDING
+    }
+}
+
+/// The host accepted the command, but local recovery cleanup failed. This is
+/// a 409 whose request may have committed, matching the released retirement
+/// error.
+pub fn draft_delivery_failure_retirement() -> DraftDeliveryFailure {
+    DraftDeliveryFailure {
+        code: DRAFT_DELIVERY_CODE_RETIREMENT_FAILED,
+        message: DRAFT_DELIVERY_MSG_RETIREMENT_FAILED,
+        status: 409,
+        request_may_have_committed: true
+    }
+}
+
+pub fn draft_delivery_failure_launch_failed() -> DraftDeliveryFailure {
+    DraftDeliveryFailure {
+        code: DRAFT_DELIVERY_CODE_COMMAND_FAILED,
+        message: DRAFT_DELIVERY_MSG_LAUNCH_FAILED
+    }
+}
+
+pub fn draft_delivery_failure_reattach() -> DraftDeliveryFailure {
+    DraftDeliveryFailure {
+        code: DRAFT_DELIVERY_CODE_REATTACH,
+        message: DRAFT_DELIVERY_MSG_REATTACH
+    }
+}
+
+pub fn draft_delivery_failure_uncertain() -> DraftDeliveryFailure {
+    DraftDeliveryFailure {
+        code: DRAFT_DELIVERY_CODE_OUTCOME_UNCERTAIN,
+        message: DRAFT_DELIVERY_MSG_ALREADY_PENDING,
+        status: 409,
+        request_may_have_committed: true
+    }
+}
+
+/// One host/bridge owner generation known to the pure client.
+pub struct DraftDeliveryOwner {
+    pub key: str = ""
+    pub kind: str = ""
+    pub connection_key: str = ""
+    pub host_id: str = ""
+    pub current: bool = true
+}
+
+/// Authority snapshot supplied by the client and kept in sync with its host
+/// registry and bound bridge client. `guard_live` mirrors a caller-supplied
+/// target-current guard (defaults to true).
+pub struct DraftDeliveryWorld {
+    pub owners: Vec<DraftDeliveryOwner> = []
+    pub bridge_key: str = ""
+    pub bridge_endpoint: str = ""
+    pub guard_live: bool = true
+}
+
+/// The target selected by a composer action. `owner_key` names the current
+/// owner handle resolved for this target; empty means no owner handle exists.
+pub struct DraftDeliveryTarget {
+    pub id: str = ""
+    pub remote_server_id: str = ""
+    pub owner_key: str = ""
+}
+
+/// Captured authority of one target. Preserved submissions retain this value
+/// so dispatch and materialization refuse a replacement owner.
+pub struct DraftDeliveryTargetRef {
+    pub id: str = ""
+    pub remote_server_id: str = ""
+    pub owner_key: str = ""
+    pub owner_kind: str = ""
+    pub connection_key: str = ""
+    pub host_id: str = ""
+    pub bridge_key: str = ""
+}
+
+pub fn draft_delivery_world_new() -> DraftDeliveryWorld {
+    DraftDeliveryWorld {}
+}
+
+pub fn DraftDeliveryWorld.owner_index(world: DraftDeliveryWorld, key: str) -> Option<u64> {
+    for i in 0..world.owners.len() {
+        if world.owners[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+pub fn DraftDeliveryWorld.owner(world: DraftDeliveryWorld, key: str) -> Option<DraftDeliveryOwner> {
+    match world.owner_index(key) {
+        .Some(index) => .Some(world.owners[index].clone()),
+        .None => .None
+    }
+}
+
+/// Register or replace one owner handle. Registering a new key never makes a
+/// previously captured owner current.
+pub fn DraftDeliveryWorld.set_owner(mut world: DraftDeliveryWorld, owner: DraftDeliveryOwner) {
+    match world.owner_index(owner.key) {
+        .Some(index) => world.owners[index] = owner.clone(),
+        .None => world.owners.push(owner.clone())
+    }
+}
+
+pub fn DraftDeliveryWorld.remove_owner(mut world: DraftDeliveryWorld, key: str) {
+    match world.owner_index(key) {
+        .Some(index) => { let _ = world.owners.try_remove(index) },
+        .None => ()
+    }
+}
+
+pub fn DraftDeliveryWorld.set_owner_current(mut world: DraftDeliveryWorld, key: str, current: bool) {
+    match world.owner_index(key) {
+        .Some(index) => world.owners[index].current = current,
+        .None => ()
+    }
+}
+
+pub fn DraftDeliveryWorld.set_bridge(mut world: DraftDeliveryWorld, key: str, endpoint: str) {
+    world.bridge_key = key.clone()
+    world.bridge_endpoint = if key.is_empty() { "" } else { endpoint.clone() }
+}
+
+pub fn DraftDeliveryWorld.set_guard_live(mut world: DraftDeliveryWorld, live: bool) {
+    world.guard_live = live
+}
+
+/// Resolve a paired source host handle by its key, connection key or host id.
+pub fn DraftDeliveryWorld.host_owner(world: DraftDeliveryWorld, remote_server_id: str) -> Option<DraftDeliveryOwner> {
+    if remote_server_id.is_empty() { return .None }
+    let fallback: Option<DraftDeliveryOwner> = .None
+    for owner in world.owners {
+        if owner.key == remote_server_id ||
+            (!owner.connection_key.is_empty() && owner.connection_key == remote_server_id) ||
+            (!owner.host_id.is_empty() && owner.host_id == remote_server_id) {
+            if owner.current { return .Some(owner.clone()) }
+            if fallback is .None { fallback = .Some(owner.clone()) }
+        }
+    }
+    fallback
+}
+
+/// Resolve the managed host handle used when a local source has no paired id.
+/// Prefers the current generation and falls back to a retained handle.
+pub fn DraftDeliveryWorld.managed_owner(world: DraftDeliveryWorld) -> Option<DraftDeliveryOwner> {
+    let fallback: Option<DraftDeliveryOwner> = .None
+    for owner in world.owners {
+        if owner.kind != "managed" { continue }
+        if owner.current { return .Some(owner.clone()) }
+        if fallback is .None { fallback = .Some(owner.clone()) }
+    }
+    fallback
+}
+
+/// Capture the current owner or bridge identity for a target.
+pub fn draft_delivery_target_ref(world: DraftDeliveryWorld, target: DraftDeliveryTarget) -> DraftDeliveryTargetRef {
+    let captured = DraftDeliveryTargetRef {
+        id: target.id.clone(),
+        remote_server_id: target.remote_server_id.clone()
+    }
+    if !target.owner_key.is_empty() {
+        captured.owner_key = target.owner_key.clone()
+        match world.owner(target.owner_key) {
+            .Some(owner) => {
+                captured.owner_kind = owner.kind.clone()
+                captured.connection_key = owner.connection_key.clone()
+                captured.host_id = owner.host_id.clone()
+            }
+            .None => ()
+        }
+    } else {
+        captured.bridge_key = world.bridge_key.clone()
+    }
+    move captured
+}
+
+/// Evaluate a captured target against the current authority snapshot. A
+/// captured owner requires its exact handle to still exist and be current; a
+/// captured bridge target requires an owner-less local target and the same
+/// bridge client. `guard_live` is the caller's current-guard result.
+pub fn draft_delivery_target_ref_current(world: DraftDeliveryWorld, captured: DraftDeliveryTargetRef,
+    guard_live: bool) -> bool {
+    if !guard_live || !world.guard_live { return false }
+    if !captured.owner_key.is_empty() {
+        match world.owner_index(captured.owner_key) {
+            .Some(index) => return world.owners[index].current,
+            .None => return false
+        }
+    }
+    if !captured.remote_server_id.is_empty() { return false }
+    world.bridge_key == captured.bridge_key
+}
+
+/// Whether a target's own resolved owner is still current. Empty key is false.
+pub fn draft_delivery_owner_current(world: DraftDeliveryWorld, owner_key: str) -> bool {
+    if owner_key.is_empty() { return false }
+    match world.owner_index(owner_key) {
+        .Some(index) => world.owners[index].current,
+        .None => false
+    }
+}

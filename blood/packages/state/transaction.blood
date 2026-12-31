@@ -1,0 +1,36 @@
+namespace state
+
+/// The host, not the client, computes opaque revisions. Compare the
+/// displayed base first, then let the host reject a race after this read.
+pub fn device_transaction(change:str,snapshot:str) -> str fails { std.json.Bad } {
+    let edit=std.json.Cursor.new(change)
+    let key=edit.field("key")?.as_str()?
+    if key==COMPOSER_EDIT {return composer_transaction(edit,std.json.Cursor.new(snapshot))?}
+    if !device_field(key) { return "" }
+    let patch=edit.field("patch")?
+    let value=protocol.field_json(patch,key)?
+    if value.is_empty() || value=="null" {return ""}
+    let source=std.json.Cursor.new(snapshot)
+    let settings=source.field("settings")?
+    if protocol.field_json(settings,key)?!=edit.field("base")?.as_str()? {return ""}
+    let authority=source.field("authorityId")?.as_str()?
+    if authority.is_empty() {return ""}
+    let actions=transaction_field(source,key,value)?
+    if edit.get_field("hiddenBase")? is .Some(previous) {
+        let hidden="sidebarHiddenShortcuts"
+        if key!="sidebarShortcutOrder" || protocol.field_json(settings,hidden)?!=previous.as_str()? {return ""}
+        let other=protocol.field_json(patch,hidden)?
+        if other.is_empty() || other=="null" {return ""}
+        actions.push(",")
+        actions.push(transaction_field(source,hidden,other)?)
+    }
+    "{\"version\":1,\"authorityId\":${std.json.encode(authority)},\"edits\":[$actions]}"
+}
+
+priv fn transaction_field(source:std.json.Cursor,key:str,value:str) -> str fails {std.json.Bad} {
+    let name=std.json.encode(key)
+    let id="[\"field\",$name]"
+    let revision=source.field("revisions")?.str_or(id,"missing")?
+    let subject="{\"kind\":\"field\",\"field\":$name}"
+    "{\"subject\":$subject,\"operation\":\"set\",\"expectedRevision\":${std.json.encode(revision)},\"value\":$value}"
+}

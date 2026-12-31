@@ -1,0 +1,95 @@
+namespace protocol
+
+pub fn side_chat_has_sendable(flat: str, segments: Vec<PromptSegment>) -> bool {
+    if !trim_js(flat).is_empty() { return true }
+    segments.any { seg => seg.kind == "attachment" }
+}
+
+pub struct SideChatRoute {
+    pub prompt: str = ""
+    pub question_segments: Vec<PromptSegment> = []
+}
+
+/// Applies the `/btw` local action over the first non-empty segment, keeping
+/// non-leading skill chips and attachments intact.
+pub fn side_chat_route_segments(segments: Vec<PromptSegment>, presentation: str, supports: bool) -> Option<SideChatRoute> {
+    if segments.is_empty() { return .None }
+    let leading = segments.len()
+    for i in 0..segments.len() {
+        let seg = segments[i]
+        if seg.kind != "text" || !trim_js(seg.content).is_empty() {
+            leading = i
+            break
+        }
+    }
+    if leading >= segments.len() || segments[leading].kind != "text" { return .None }
+    let flat = flatten_segments(segments)
+    let .Some(prompt) = side_chat_command_prompt(flat, presentation, supports) else { return .None }
+    let next: Vec<PromptSegment> = []
+    for i in 0..segments.len() {
+        let seg = segments[i].clone()
+        if i == leading {
+            let .Some(end) = side_chat_prefix_end(seg.content) else { return .None }
+            seg.content = seg.content[end..seg.content.len()].clone()
+        }
+        next.push(seg)
+    }
+    .Some(SideChatRoute { prompt: move prompt, question_segments: move next })
+}
+
+// ---- launch input snapshot ----
+
+pub struct SideChatLaunchInput {
+    pub prompt: str
+    pub segments: Vec<PromptSegment> = []
+    pub has_context: bool = false
+    pub client_context: str = ""
+}
+
+pub fn side_chat_client_context(transcript: str) -> str {
+    if transcript.is_empty() { return "" }
+    let marker_len = utf16_len(SIDE_CHAT_OMIT_MARKER)
+    let limit = SIDE_CHAT_SNAPSHOT_MAX
+    let text = if utf16_len(transcript) > limit {
+        let available = limit - marker_len
+        let head_units = available / 2
+        let tail_units = available - head_units
+        let head = side_chat_slice_units(transcript, 0, head_units)
+        let total = utf16_len(transcript)
+        let tail = side_chat_slice_units(transcript, total - tail_units, total)
+        "$head$SIDE_CHAT_OMIT_MARKER$tail"
+    } else { transcript.clone() }
+    "{\"conversationSnapshot\":{\"text\":${std.json.encode(text)}}}"
+}
+
+/// Keeps only the user's question on the painted message and carries bounded
+/// parent context privately for the provider.
+pub fn side_chat_launch_input(question: str, segments: Vec<PromptSegment>, transcript: str) -> SideChatLaunchInput {
+    let context = side_chat_client_context(transcript)
+    SideChatLaunchInput {
+        prompt: question.clone(), segments: segments.clone(), has_context: !context.is_empty(), client_context: move context
+    }
+}
+
+// ---- host capability ----
+
+pub fn side_chat_host_supports_checked(row: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !(row.kind()? is .Object) { return false }
+    let .Some(caps) = row.get_field("capabilities")? else { return false }
+    if !(caps.kind()? is .Object) { return false }
+    let .Some(snapshots) = caps.get_field("conversationSnapshots")? else { return false }
+    if !(snapshots.kind()? is .Object) { return false }
+    let .Some(versions) = snapshots.get_field("versions")? else { return false }
+    if !(versions.kind()? is .Array) { return false }
+    let list = versions
+    while list.next_elem()? is .Some(version) {
+        if version.kind()? is .Number && version.as_u64()? == 1 { return true }
+    }
+    false
+}
+
+pub fn side_chat_host_supports(text: str) -> bool {
+    if text.is_empty() { return false }
+    let supported: Option<bool> = try side_chat_host_supports_checked(std.json.Cursor.new(text))
+    supported ?? false
+}

@@ -1,0 +1,432 @@
+namespace state
+
+test "shows target branch, diff totals, and passed checks" {
+    let pr = prf_status_pr(42, "open", "PENDING", "", "MERGEABLE", "CLEAN")
+    let details = prf_details_with(42, "feature/pr-summary", [
+        prf_check_timed("Lint", "COMPLETED", "SUCCESS", "2026-07-13T12:00:00Z", "2026-07-13T12:00:46Z"),
+        prf_check("Typecheck", "SUCCESS", ""),
+        protocol.Check { name: "Test", state: "IN_PROGRESS", conclusion: "" }
+    ])
+    details.additions = 51
+    details.deletions = 7
+    details.changed_files = 4
+    let input = prf_panel_base(pr, .Some(details.clone()), .None, "squash")
+    input.has_refresh_pr = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    assert panel.target_branch == "main" && panel.target_branch_aria == "Target branch: main"
+    assert panel.additions == 51 && panel.deletions == 7
+    assert panel.checks_visible && panel.checks_trigger_label == "Checks: 2 of 3 passed"
+    assert !panel.checks_trigger_label.contains("2/3")
+    let now = protocol.timestamp_ms("2026-07-13T12:01:00Z")
+    assert pr_flow_check_row_text(details.checks[0].clone(), now) == "46s · Passed"
+    assert pr_flow_check_row_text(details.checks[2].clone(), now) == "Running"
+    assert panel.can_review && panel.can_refresh && input.opens_in_app
+    assert panel.watch_controls_visible && panel.watch_head_branch == "feature/pr-summary"
+}
+
+test "requests details once when the compact PR data has no details" {
+    let request = PrFlowPanelDetailsRequest {}
+    let missing = PrFlowPanelDetailsFlags { has_details: false, has_refresh: true, is_refreshing: false }
+    assert request.sync("p1#42", missing, "open")
+    assert request.requests == 1 && request.requested_key == "p1#42"
+    assert !request.sync("p1#42", missing, "open")
+    assert request.requests == 1
+    assert !request.sync("p1#43", PrFlowPanelDetailsFlags {
+        has_details: false, has_refresh: true, is_refreshing: true
+    }, "open")
+    assert !request.sync("p1#43", missing, "merged")
+    assert !request.sync("p1#43", missing, "closed")
+    assert !request.sync("p1#43", PrFlowPanelDetailsFlags {
+        has_details: true, has_refresh: true, is_refreshing: false
+    }, "open")
+    assert request.requests == 1
+}
+
+test "renders only the status dot on the PR title row without duplicating the blocked label" {
+    let pr = prf_status_pr(42, "open", "FAILURE", "", "MERGEABLE", "BLOCKED")
+    let input = prf_panel_base(pr, .None, .None, "squash")
+    input.footer_owns_next_step = true
+    input.has_on_bypass_change = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    assert panel.title_text == "#42 - Improve PR summary"
+    assert panel.blocked_banner_visible && panel.blocked_label == "Merging is blocked"
+    assert panel.blocked_tone == "danger" && !panel.blocked_reason.is_empty()
+    assert panel.bypass_toggle_visible && !panel.bypass_selected && !panel.bypass_toggle_disabled
+    let status = pr_flow_status_model_for(pr, .None, .None, "squash", "", "en")
+    assert status.trigger_label == "Merging is blocked" && !status.trigger_has_text
+    assert !status.shows_queue_icon && status.dot_tone == "danger"
+}
+
+test "falls back to Draft in the PR link when a draft PR has an empty title" {
+    let pr = prf_status_pr(42, "draft", "SUCCESS", "", "MERGEABLE", "CLEAN")
+    pr.is_draft = true
+    pr.title = ""
+    let panel = protocol.pr_flow_panel_actions(prf_panel_base(pr, .None, .None, "squash"))
+    assert panel.title_text == "#42 - Draft" && panel.fallback_title == "Draft"
+    assert protocol.pr_flow_panel_title_text("", "draft", 42) == "#42 - Draft"
+}
+
+test "shows a danger status when merge conflicts must be resolved" {
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "CONFLICTING", "DIRTY")
+    let panel = protocol.pr_flow_panel_actions(prf_panel_base(pr, .None, .None, "squash"))
+    let status = pr_flow_status_model_for(pr, .None, .None, "squash", "", "en")
+    assert panel.blocked_tone == "danger" && status.tone == "danger"
+    assert status.dot_tone == "danger" && status.dot_tone != "success"
+    assert panel.blocked_reason == "Merge conflicts must be resolved."
+    assert status.readiness_reason_text == "Merge conflicts must be resolved."
+}
+
+test "shows pending checks instead of a danger status when GitHub blocks a running check" {
+    let pr = prf_status_pr(42, "open", "PENDING", "", "MERGEABLE", "BLOCKED")
+    let details = prf_details_with(42, "feature/pr-summary", [
+        prf_check("Lint", "COMPLETED", "SUCCESS"), prf_check("Typecheck", "SUCCESS", ""),
+        protocol.Check { name: "Test", state: "IN_PROGRESS", conclusion: "" }
+    ])
+    let input = prf_panel_base(pr, .Some(details.clone()), .None, "squash")
+    input.footer_owns_next_step = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    assert panel.blocked_label == "Checks pending" && panel.blocked_tone == "warning"
+    assert panel.blocked_reason.is_empty()
+    let .Some(primary) = panel.primary else { assert false; return }
+    assert primary.id == "squash" && primary.disabled
+    let status = pr_flow_status_model_for(pr, .Some(details), .None, "squash", "", "en")
+    assert status.status_label == "Checks pending" && status.tone == "warning"
+    assert status.dot_tone == "warning" && status.is_soft_block
+    assert status.readiness_reason_text == "Waiting for checks to finish."
+    assert status.inline_block_label == "Checks pending" && status.inline_block_tone == "warning"
+}
+
+test "shows a danger status for requested changes when merge-state data is missing" {
+    let pr = prf_status_pr(42, "open", "SUCCESS", "CHANGES_REQUESTED", "", "")
+    let status = pr_flow_status_model_for(pr, .None, .None, "squash", "", "en")
+    assert status.tone == "danger" && status.dot_tone == "danger"
+    assert status.dot_tone != "success"
+    assert status.status_label == "Merging is blocked"
+}
+
+test "blocks merging when approval is required and merge-state data is missing" {
+    let pr = prf_status_pr(42, "open", "SUCCESS", "REVIEW_REQUIRED", "", "")
+    let input = prf_panel_base(pr, .None, .None, "squash")
+    input.footer_owns_next_step = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    let status = pr_flow_status_model_for(pr, .None, .None, "squash", "", "en")
+    assert status.status_label == "Awaiting review" && status.inline_block_label == "Awaiting review"
+    assert panel.blocked_label == "Awaiting review"
+    let .Some(primary) = panel.primary else { assert false; return }
+    assert primary.id == "squash" && primary.disabled
+}
+
+test "shows awaiting review instead of a danger status when only approval is missing" {
+    let pr = prf_status_pr(42, "open", "SUCCESS", "REVIEW_REQUIRED", "MERGEABLE", "BLOCKED")
+    let input = prf_panel_base(pr, .None, .None, "squash")
+    input.footer_owns_next_step = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    let status = pr_flow_status_model_for(pr, .None, .None, "squash", "", "en")
+    assert status.status_label == "Awaiting review" && status.tone == "warning"
+    assert status.dot_tone == "warning" && status.is_soft_block
+    assert status.inline_block_label == "Awaiting review" && status.inline_block_tone == "warning"
+    assert !status.inline_block_label.contains("Merging is blocked")
+    assert panel.blocked_label == "Awaiting review" && panel.blocked_tone == "warning"
+    assert panel.blocked_reason.is_empty()
+    let .Some(primary) = panel.primary else { assert false; return }
+    assert primary.id == "squash" && primary.disabled
+}
+
+test "keeps the branch-update reason when approval and a behind branch are both present" {
+    let pr = prf_status_pr(42, "open", "SUCCESS", "REVIEW_REQUIRED", "MERGEABLE", "BEHIND")
+    let input = prf_panel_base(pr, .None, .None, "squash")
+    let panel = protocol.pr_flow_panel_actions(input)
+    let status = pr_flow_status_model_for(pr, .None, .None, "squash", "", "en")
+    assert panel.blocked_label == "Merging is blocked" && panel.blocked_tone == "danger"
+    assert panel.blocked_reason == "Base branch is ahead — branch must be updated first."
+    assert status.inline_block_label == "Merging is blocked"
+    assert status.inline_block_reason == "Base branch is ahead — branch must be updated first."
+    assert status.readiness_reason_text == "Base branch is ahead — branch must be updated first."
+    assert status.status_label != "Awaiting review"
+}
+
+test "keeps checks pending when a review is also required while CI is running" {
+    let pr = prf_status_pr(42, "open", "PENDING", "REVIEW_REQUIRED", "MERGEABLE", "BLOCKED")
+    let input = prf_panel_base(pr, .None, .None, "squash")
+    let panel = protocol.pr_flow_panel_actions(input)
+    let status = pr_flow_status_model_for(pr, .None, .None, "squash", "", "en")
+    assert panel.blocked_label == "Checks pending" && panel.blocked_tone == "warning"
+    assert status.status_label == "Checks pending" && status.tone == "warning"
+    assert status.inline_block_label == "Checks pending" && status.inline_block_tone == "warning"
+    assert status.readiness_reason_text == "Waiting for checks to finish."
+    assert status.block_reason != status.readiness_reason_text
+    assert panel.blocked_label != "Awaiting review" && panel.blocked_label != "Merging is blocked"
+    assert status.readiness_reason_text != "Awaiting a required review."
+}
+
+test "uses the selected merge method for the primary merge action" {
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "CLEAN")
+    let input = prf_panel_base(pr, .None, .None, "merge")
+    input.footer_owns_next_step = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    let .Some(primary) = panel.primary else { assert false; return }
+    assert primary.id == "merge" && primary.label == "Merge PR: Commit"
+    assert primary.intent_kind == "merge" && primary.method == "merge"
+    assert !primary.disabled && !primary.admin
+    assert protocol.pr_flow_thread_menu_has([protocol.PrFlowThreadMenuItem {
+        id: "squash", label: "Squash and merge", action_kind: "merge"
+    }], "Squash and merge")
+}
+
+test "moves the next step into the row menu while the footer is busy with another step" {
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "CLEAN")
+    let input = prf_panel_base(pr, .None, .None, "squash")
+    input.footer_owns_next_step = false
+    let panel = protocol.pr_flow_panel_actions(input)
+    let in_menu = for item in panel.row_menu {
+        if item.label == "Merge PR: Squash" && item.intent_kind == "merge" { break true }
+    } else { false }
+    assert in_menu
+    let .Some(primary) = panel.primary else { assert false; return }
+    assert primary.label == "Merge PR: Squash"
+    let footer_input = prf_panel_base(prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "CLEAN"), .None, .None, "squash")
+    footer_input.footer_owns_next_step = true
+    let footer_panel = protocol.pr_flow_panel_actions(footer_input)
+    let still_in_menu = for item in footer_panel.row_menu {
+        if item.label == "Merge PR: Squash" { break true }
+    } else { false }
+    assert !still_in_menu
+}
+
+test "offers the branch update first when the base moved ahead" {
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "BEHIND")
+    let input = prf_panel_base(pr, .None, .Some(prf_stack_source()), "squash")
+    input.footer_owns_next_step = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    let .Some(primary) = panel.primary else { assert false; return }
+    assert primary.id == "update" && primary.label == "Update branch"
+    assert primary.intent_kind == "update" && !primary.rebase && !primary.disabled
+    let has_rebase = for item in panel.alternatives {
+        if item.id == "update-rebase" && item.label == "Update with rebase" && item.rebase { break true }
+    } else { false }
+    assert has_rebase
+}
+
+test "merges through the current layer and leaves the layers above it alone" {
+    let stack = prf_stack("main", [prf_layer(41, "main", "open"), prf_layer(42, "layer-41", "open"), prf_layer(43, "layer-42", "open")])
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "CLEAN")
+    pr.base_branch = "layer-41"
+    let input = prf_panel_base(pr, .None, .Some(prf_stack_source()), "squash")
+    input.stack = .Some(stack)
+    input.stack_actions = true
+    input.footer_owns_next_step = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    let .Some(primary) = panel.primary else { assert false; return }
+    assert primary.id == "merge-stack" && primary.label == "Merge 2 PRs"
+    assert primary.intent_kind == "merge-stack" && primary.method == "squash"
+    assert primary.pins.len() == 2
+    assert primary.pins[0].number == 41 && primary.pins[1].number == 42
+    assert !primary.disabled
+    let .Some(scope) = panel.merge_scope else { assert false; return }
+    assert scope.layers.len() == 2 && scope.layers[0].number == 41 && scope.layers[1].number == 42
+    assert panel.stack_toggle_visible && panel.stack_toggle_label == "Stack 2/3"
+}
+
+test "lists the layers newest first above the base branch" {
+    let stack = prf_stack("main", [prf_layer(41, "main", "open"), prf_layer(42, "layer-41", "open"), prf_layer(43, "layer-42", "open")])
+    let view = protocol.pr_flow_stack_layers_view(stack, 42)
+    assert view.len() == 4
+    assert view[0].number == 43 && view[0].label == "#43Layer 43" && !view[0].is_current
+    assert view[1].number == 42 && view[1].label == "#42Layer 42" && view[1].is_current
+    assert view[2].number == 41 && view[2].label == "#41Layer 41"
+    assert view[3].is_base && view[3].label == "main" && view[3].title == "main"
+    assert protocol.pr_flow_stack_toggle_label(stack, 42) == "Stack 2/3"
+}
+
+test "asks for a restack once the layer below has merged" {
+    let stack = prf_stack("main", [prf_layer(41, "main", "merged"), prf_layer(42, "layer-41", "open"), prf_layer(43, "layer-42", "open")])
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "CLEAN")
+    let input = prf_panel_base(pr, .None, .Some(prf_stack_source()), "squash")
+    input.stack = .Some(stack)
+    input.stack_actions = true
+    input.footer_owns_next_step = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    let .Some(primary) = panel.primary else { assert false; return }
+    assert primary.id == "restack" && primary.label == "Restack 2 PRs"
+    assert primary.intent_kind == "restack" && !primary.disabled
+    assert primary.pins.len() == 2 && primary.pins[0].number == 42 && primary.pins[1].number == 43
+}
+
+test "explains a stack blocked by a lower draft" {
+    let stack = prf_stack("main", [prf_layer(41, "main", "draft"), prf_layer(42, "layer-41", "open")])
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "CLEAN")
+    let input = prf_panel_base(pr, .None, .Some(prf_stack_source()), "squash")
+    input.stack = .Some(stack)
+    input.stack_actions = true
+    input.footer_owns_next_step = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    let .Some(primary) = panel.primary else { assert false; return }
+    assert primary.id == "merge-stack" && primary.label == "Merge 2 PRs" && primary.disabled
+    assert panel.stack_blocker_message == "Lower layers include a draft PR."
+    let .Some(scope) = panel.merge_scope else { assert false; return }
+    assert scope.blocker == "draft-layers"
+}
+
+test "shows no footer step while queued and keeps removal in the row menu" {
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "CLEAN")
+    pr.is_in_merge_queue = true
+    pr.is_merge_queue_enabled = true
+    let input = prf_panel_base(pr, .None, .Some(prf_stack_source()), "squash")
+    input.footer_owns_next_step = true
+    input.pending_action = "dequeue"
+    let panel = protocol.pr_flow_panel_actions(input)
+    assert panel.primary is .None
+    assert panel.menu_busy
+    let has_dequeue = for item in panel.row_menu {
+        if item.id == "dequeue" && item.label == "Remove from merge queue" && item.pending && !item.danger { break true }
+    } else { false }
+    assert has_dequeue
+    let has_merge = for item in panel.row_menu {
+        if item.label.contains("Merge PR") || item.label.contains("Merge 2 PRs") { break true }
+    } else { false }
+    assert !has_merge
+    let idle_input = prf_panel_base(pr, .None, .Some(prf_stack_source()), "squash")
+    idle_input.footer_owns_next_step = true
+    let idle = protocol.pr_flow_panel_actions(idle_input)
+    assert !idle.menu_busy
+    let .Some(dequeue) = find_action(idle.row_menu, "dequeue") else { assert false; return }
+    assert dequeue.pending == false && dequeue.danger == false
+}
+
+priv fn find_action(items: Vec<protocol.PrFlowPanelAction>, id: str) -> Option<protocol.PrFlowPanelAction> {
+    for item in items {
+        if item.id == id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+test "keeps marking a draft ready reachable while its stack needs a restack" {
+    let stack = prf_stack("main", [prf_layer(41, "main", "merged"), prf_layer(42, "layer-41", "draft")])
+    let pr = prf_status_pr(42, "draft", "SUCCESS", "", "MERGEABLE", "CLEAN")
+    pr.is_draft = true
+    let input = prf_panel_base(pr, .None, .Some(prf_stack_source()), "squash")
+    input.stack = .Some(stack)
+    input.stack_actions = true
+    input.footer_owns_next_step = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    let .Some(primary) = panel.primary else { assert false; return }
+    assert primary.id == "restack" && primary.label == "Restack" && !primary.disabled
+    assert primary.pins.len() == 1 && primary.pins[0].number == 42
+    let .Some(ready) = find_action(panel.alternatives, "ready") else { assert false; return }
+    assert ready.label == "Ready for Review" && ready.intent_kind == "ready" && !ready.disabled
+}
+
+test "merges one layer alone from the menu" {
+    let stack = prf_stack("main", [prf_layer(41, "main", "open"), prf_layer(42, "layer-41", "open")])
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "CLEAN")
+    let input = prf_panel_base(pr, .None, .Some(prf_stack_source()), "squash")
+    input.stack = .Some(stack)
+    input.stack_actions = true
+    input.footer_owns_next_step = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    let .Some(primary) = panel.primary else { assert false; return }
+    assert primary.id == "merge-stack" && primary.label == "Merge 2 PRs"
+    let .Some(single) = find_action(panel.alternatives, "squash") else { assert false; return }
+    assert single.label == "Merge PR: Squash" && single.method == "squash"
+    assert single.intent_kind == "merge" && !single.admin && !single.disabled
+}
+
+test "applies a branch protection bypass to the current layer only" {
+    let stack = prf_stack("main", [prf_layer(41, "main", "open"), prf_layer(42, "layer-41", "open")])
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "BLOCKED")
+    let input = prf_panel_base(pr, .None, .Some(prf_stack_source()), "squash")
+    input.stack = .Some(stack)
+    input.stack_actions = true
+    input.footer_owns_next_step = true
+    input.bypass = true
+    input.has_on_bypass_change = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    assert panel.effective_bypass && panel.bypass_selected && panel.bypass_toggle_visible
+    let .Some(primary) = panel.primary else { assert false; return }
+    assert primary.id == "squash" && primary.label == "Merge PR: Squash"
+    assert primary.admin && primary.intent_kind == "merge" && !primary.disabled
+    let .Some(stack_action) = find_action(panel.alternatives, "merge-stack") else { assert false; return }
+    assert stack_action.disabled && !stack_action.admin
+}
+
+test "drops the bypass once nothing blocks the merge" {
+    let stack = prf_stack("main", [prf_layer(41, "main", "open"), prf_layer(42, "layer-41", "open")])
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "CLEAN")
+    let input = prf_panel_base(pr, .None, .Some(prf_stack_source()), "squash")
+    input.stack = .Some(stack)
+    input.stack_actions = true
+    input.footer_owns_next_step = true
+    input.bypass = true
+    input.has_on_bypass_change = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    assert !panel.effective_bypass && !panel.bypass_selected && !panel.bypass_toggle_visible
+    let .Some(primary) = panel.primary else { assert false; return }
+    assert primary.id == "merge-stack" && primary.label == "Merge 2 PRs" && !primary.disabled
+    let .Some(single) = find_action(panel.alternatives, "squash") else { assert false; return }
+    assert single.label == "Merge PR: Squash" && !single.admin && !single.disabled
+}
+
+test "queues a stack whose checks are still running only when the branch has a queue" {
+    let layers: Vec<protocol.StackLayer> = [prf_layer(41, "main", "open"), prf_layer(42, "layer-41", "open")]
+    let stack = prf_stack("main", layers)
+    let queued = prf_status_pr(42, "open", "PENDING", "", "MERGEABLE", "BLOCKED")
+    queued.is_merge_queue_enabled = true
+    let queue_input = prf_panel_base(queued, .None, .Some(prf_stack_source()), "squash")
+    queue_input.stack = .Some(stack.clone())
+    queue_input.stack_actions = true
+    queue_input.footer_owns_next_step = true
+    let queue_panel = protocol.pr_flow_panel_actions(queue_input)
+    let .Some(primary) = queue_panel.primary else { assert false; return }
+    assert primary.id == "merge-stack" && primary.label == "Merge 2 PRs" && !primary.disabled
+    let .Some(enqueue) = find_action(queue_panel.alternatives, "enqueue") else { assert false; return }
+    assert enqueue.label == "Add to merge queue" && enqueue.intent_kind == "enqueue" && !enqueue.disabled
+
+    let unqueued = prf_status_pr(42, "open", "PENDING", "", "MERGEABLE", "BLOCKED")
+    let plain_input = prf_panel_base(unqueued, .None, .Some(prf_stack_source()), "squash")
+    plain_input.stack = .Some(stack)
+    plain_input.stack_actions = true
+    plain_input.footer_owns_next_step = true
+    let plain_panel = protocol.pr_flow_panel_actions(plain_input)
+    let .Some(plain_primary) = plain_panel.primary else { assert false; return }
+    assert plain_primary.id == "merge-stack" && plain_primary.label == "Merge 2 PRs" && plain_primary.disabled
+}
+
+test "treats a pull request into a shared branch as unstacked" {
+    let lower = prf_layer(41, "main", "merged")
+    lower.head_branch = "develop"
+    let upper = prf_layer(42, "develop", "open")
+    let stack = prf_stack("main", [lower, upper])
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "CLEAN")
+    let input = prf_panel_base(pr, .None, .Some(prf_stack_source()), "squash")
+    input.stack = .Some(stack)
+    input.stack_actions = true
+    input.footer_owns_next_step = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    assert panel.stack is .None && panel.merge_scope is .None
+    assert !panel.stack_toggle_visible && panel.stack_blocker_message.is_empty()
+    let .Some(primary) = panel.primary else { assert false; return }
+    assert primary.id == "squash" && primary.label == "Merge PR: Squash" && !primary.disabled
+    let has_stack_action = for item in panel.alternatives {
+        if item.id == "merge-stack" || item.id == "restack" { break true }
+    } else { false }
+    assert !has_stack_action
+    let has_restack_text = for item in panel.row_menu {
+        if item.label.contains("Restack") { break true }
+    } else { false }
+    assert !has_restack_text
+}
+
+test "reloads the stack together with the pull request" {
+    let stack = prf_stack("main", [prf_layer(41, "main", "open"), prf_layer(42, "layer-41", "open")])
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "CLEAN")
+    let input = prf_panel_base(pr, .None, .Some(prf_stack_source()), "squash")
+    input.stack = .Some(stack)
+    input.stack_actions = true
+    input.footer_owns_next_step = true
+    input.has_refresh_pr = true
+    input.has_refresh_stack = true
+    let panel = protocol.pr_flow_panel_actions(input)
+    assert panel.can_refresh
+    let .Some(refresh) = find_action(panel.row_menu, "refresh") else { assert false; return }
+    assert refresh.label == "Refresh" && refresh.calls_refresh_stack && !refresh.disabled
+}

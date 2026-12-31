@@ -1,0 +1,108 @@
+namespace state
+
+priv fn tree_ops_to_handle_loader_epochs(mut ops: TreeOps, mut c: Connection) {
+    let count = ops.loaders.len()
+    for li in 0..count {
+        if li >= ops.loaders.len() { break }
+        if ops.loaders[li].disposed { continue }
+        if ops.loaders[li].epoch == c.epoch && ops.loaders[li].host == c.host_id { continue }
+        tree_ops_to_loader_abandon_batch(mut ops, mut c, li)
+        ops.loaders[li].epoch = c.epoch
+        ops.loaders[li].host = c.host_id.clone()
+        ops.loaders[li].revision += 1
+        tree_ops_to_loader_clear_loading(mut ops, li)
+        ops.loaders[li].running = false
+        ops.loaders[li].pending_refresh = true
+        ops.loaders[li].timer_due = .None
+        ops.loaders[li].needs_retry = true
+        tree_ops_to_loader_prune_waiters(mut ops, mut c, li + 1)
+    }
+}
+
+priv fn tree_ops_to_process_loader_timers(mut ops: TreeOps, mut c: Connection, now_ms: u64) {
+    let count = ops.loaders.len()
+    for li in 0..count {
+        if li >= ops.loaders.len() { break }
+        if ops.loaders[li].timer_due is .Some(due) && due <= now_ms {
+            ops.loaders[li].timer_due = .None
+            if !ops.loaders[li].disposed && ops.loaders[li].generation == ops.tree.generation &&
+                ops.loaders[li].visible && !ops.loaders[li].running {
+                tree_ops_to_loader_start(mut ops, mut c, li + 1, now_ms)
+            }
+        }
+    }
+}
+
+priv fn tree_ops_to_run_ready_loaders(mut ops: TreeOps, mut c: Connection, now_ms: u64) {
+    let count = ops.loaders.len()
+    for li in 0..count {
+        if li >= ops.loaders.len() { break }
+        if ops.loaders[li].disposed { continue }
+        if ops.loaders[li].needs_retry {
+            if c.phase == .Live && tree_ops_to_loader_is_current(ops, li) && ops.loaders[li].visible {
+                tree_ops_to_loader_start(mut ops, mut c, li + 1, now_ms)
+            }
+            continue
+        }
+        if ops.loaders[li].batch is .Some(_) {
+            tree_ops_to_loader_step(mut ops, mut c, li + 1, now_ms)
+        }
+    }
+}
+
+pub fn TreeOps.update(mut ops: TreeOps, mut c: Connection, now_ms: u64) {
+    ops.bind_client(mut c)
+    tree_ops_to_flush_deferred(mut ops, mut c)
+    tree_ops_to_handle_loader_epochs(mut ops, mut c)
+    tree_ops_to_process_loader_timers(mut ops, mut c, now_ms)
+    tree_ops_to_process_search_timers(mut ops, mut c, now_ms)
+    tree_ops_to_poll_root_requests(mut ops, mut c)
+    tree_ops_to_poll_loader_batches(mut ops, mut c)
+    tree_ops_to_poll_mutations(mut ops, mut c, now_ms)
+    tree_ops_to_run_ready_loaders(mut ops, mut c, now_ms)
+    tree_ops_to_poll_search_receipts(mut ops, mut c)
+}
+
+pub fn TreeOps.next_deadline(ops: TreeOps) -> Option<u64> {
+    let found = false
+    let best = 0u64
+    for i in 0..ops.loaders.len() {
+        if ops.loaders[i].disposed { continue }
+        if ops.loaders[i].timer_due is .Some(due) {
+            if !found || due < best { found = true; best = due }
+        }
+    }
+    for i in 0..ops.views.len() {
+        if !ops.views[i].active { continue }
+        if ops.views[i].search_due is .Some(due) {
+            if !found || due < best { found = true; best = due }
+        }
+    }
+    if found { .Some(best) } else { .None }
+}
+
+priv fn tree_ops_to_sync_refresh_token(mut ops: TreeOps, mut c: Connection, now_ms: u64) {
+    let count = ops.views.len()
+    for i in 0..count {
+        if i >= ops.views.len() { break }
+        if !ops.views[i].active || ops.views[i].sub_owner == 0 { continue }
+        let loader_id = ops.views[i].sub_loader
+        let owner_id = ops.views[i].sub_owner
+        let visible = ops.views[i].visible
+        let token = ops.refresh_token
+        tree_ops_to_loader_update(mut ops, mut c, loader_id, owner_id, token, visible, now_ms)
+    }
+}
+
+pub fn TreeOps.bump_refresh_token(mut ops: TreeOps, mut c: Connection, now_ms: u64) {
+    if !ops.current(c) {return}
+    ops.refresh_token += 1
+    tree_ops_to_sync_refresh_token(mut ops, mut c, now_ms)
+}
+
+pub fn TreeOps.set_refresh_token(mut ops: TreeOps, mut c: Connection, token: u64, now_ms: u64) {
+    if !ops.current(c) {return}
+    if token == ops.refresh_token { return }
+    ops.refresh_token = token
+    tree_ops_to_sync_refresh_token(mut ops, mut c, now_ms)
+}

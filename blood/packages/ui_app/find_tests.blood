@@ -1,0 +1,189 @@
+namespace ui_app
+
+priv fn find_test_model(surface: Surface, platform: str) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = ready_model(surface)?
+    model.keys = ShortcutMap.defaults(platform)
+    model.platform = platform.clone()
+    model.page = .Conversation
+    model.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
+    model.connection.timeline.append(sent_prompt("u-1", prompt_plain("Check Alpha token in agent-a output"))?)?
+    let first_streams: Vec<state.Stream> = [state.Stream.hydrate("assistant_text", "alpha appears once and Alpha appears twice")]
+    model.connection.timeline.append(state.Item {
+        id: "a-1", kind: "assistant_message", status: "completed", streams: move first_streams
+    })?
+    for idx in 0..18u64 {
+        let filler: Vec<state.Stream> = [state.Stream.hydrate("assistant_text", "Filler paragraph $idx for scrolling verification\nLine two of $idx\nLine three of $idx")]
+        model.connection.timeline.append(state.Item {
+            id: "fill-$idx", kind: "assistant_message", status: "completed", streams: move filler
+        })?
+    }
+    let tail_streams: Vec<state.Stream> = [state.Stream.hydrate("assistant_text", "Final ALPHA match near the bottom")]
+    model.connection.timeline.append(state.Item {
+        id: "a-tail", kind: "assistant_message", status: "completed", streams: move tail_streams
+    })?
+    model.reconcile()
+    let _ = model.connection.take()
+    move model
+}
+
+test "Cmd/Ctrl+F opens chat Find, counts and highlights matches, navigates with scroll, toggles case, and Escape returns focus" {
+    let model = provide { std.sys.Host } { find_test_model(.Desktop, "darwin")? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let prompt = h.model.prompt_id()
+    h.input(.Focus(prompt))
+    h.redraw()
+    h.model.track_controls(h.scene)
+
+    assert h.find("surface/find-chat/place/bar").is_none()
+    h.input(.Key { key: .Char(102), mods: ui.Mods { cmd: true } })
+    h.redraw()
+    assert h.model.find_chat_open()
+    assert h.find("surface/find-chat/place/bar").is_some()
+    assert h.scene.focused() == find_input_id(.Chat)
+
+    h.input(.Commit { text: "alpha" })
+    // The current match scrolls into view, so its row is drawn again.
+    let _ = tv_rest(mut h)
+    assert h.model.find.chrome.chat.cursor.match_count == 4
+    assert h.model.find.chrome.chat.cursor.current_index == 0
+    assert h.speak("surface/find-chat/place/bar/counter").contains("1 of 4")
+    assert h.find("surface/workspace/body/timeline/transcript/item/#0/line/bubble/content/wrap/body/text/markdown/#0/paragraph/lines/#0/#0/marks/#1/find-current/#0").is_some()
+    assert h.find("surface/workspace/body/timeline/transcript/item/#1/line/message/markdown/#0/paragraph/lines/#0/#0/marks/#1/find-match/#0").is_some()
+
+    assert h.click("surface/find-chat/place/bar/next/action")
+    h.redraw()
+    assert h.model.find.chrome.chat.cursor.current_index == 1
+    assert h.speak("surface/find-chat/place/bar/counter").contains("2 of 4")
+
+    assert h.click("surface/find-chat/place/bar/next/action")
+    h.redraw()
+    assert h.click("surface/find-chat/place/bar/next/action")
+    h.redraw()
+    assert h.model.find.chrome.chat.cursor.current_index == 3
+    assert h.speak("surface/find-chat/place/bar/counter").contains("4 of 4")
+    prepare_frame(mut h.model, mut h.scene)
+    h.redraw()
+    let scroller = poraui.scene.id("surface/workspace/body/timeline")
+    assert h.scene.eph.scroll_of(scroller) > 0.0
+
+    assert h.click("surface/find-chat/place/bar/prev/action")
+    h.redraw()
+    assert h.model.find.chrome.chat.cursor.current_index == 2
+    assert h.speak("surface/find-chat/place/bar/counter").contains("3 of 4")
+
+    assert h.click("surface/find-chat/place/bar/case/action")
+    h.redraw()
+    assert h.model.find.chrome.chat.cursor.case_sensitive
+    assert h.model.find.chrome.chat.cursor.match_count == 1
+    assert h.speak("surface/find-chat/place/bar/counter").contains("1 of 1")
+
+    h.input(.Focus(find_input_id(.Chat)))
+    h.redraw()
+    h.input(.Commit { text: "zzzzz" })
+    h.redraw()
+    assert h.model.find.chrome.chat.cursor.match_count == 0
+    assert h.speak("surface/find-chat/place/bar/counter").contains("No results")
+
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert !h.model.find_chat_open()
+    assert h.find("surface/find-chat/place/bar").is_none()
+    assert h.scene.focused() == prompt
+    assert h.model.connection.take().is_none()
+}
+
+test "Chat Find works across Electron, desktop PWA, and compact mobile layouts within viewport bounds" {
+    let cases = [
+        (Surface.Desktop, 1280.0f32, 800.0f32),
+        (Surface.Browser, 1024.0f32, 768.0f32),
+        (Surface.Browser, 390.0f32, 844.0f32),
+    ]
+    for entry in cases {
+        let (surface, width, height) = entry
+        let model = provide { std.sys.Host } { find_test_model(surface, "linux")? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, width, height, true)
+        h.redraw()
+        h.model.track_controls(h.scene)
+        h.input(.Key { key: .Char(102), mods: ui.Mods { cmd: true } })
+        h.redraw()
+        let .Some(bar) = h.find("surface/find-chat/place/bar") else { assert false; return }
+        assert bar.x >= 0.0 && bar.x + bar.w <= width + 1.0 && bar.y >= 0.0 && bar.h > 0.0
+        h.input(.Commit { text: "Alpha" })
+        h.redraw()
+        assert h.model.find.chrome.chat.cursor.match_count == 4
+        assert h.click("surface/find-chat/place/bar/close/action")
+        h.redraw()
+        assert !h.model.find_chat_open()
+        assert h.find("surface/find-chat/place/bar").is_none()
+    }
+}
+
+test "Find routes to Git diff, Settings search, Files tree search, and Terminal surfaces" {
+    let model = provide { std.sys.Host } { patch_review(.Desktop)? }
+    model.keys = ShortcutMap.defaults("linux")
+    model.platform = "linux"
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    prepare_frame(mut h.model, mut h.scene)
+    h.model.track_controls(h.scene)
+
+    h.input(.Key { key: .Char(102), mods: ui.Mods { cmd: true } })
+    h.redraw()
+    assert h.model.find_git_open()
+    assert h.find("surface/find-git/place/bar").is_some()
+    assert h.scene.focused() == find_input_id(.Git)
+    h.input(.Commit { text: "name" })
+    h.redraw()
+    assert h.model.find.chrome.git.cursor.match_count == 2
+    assert h.speak("surface/find-git/place/bar/counter").contains("1 of 2")
+    h.input(.Key { key: .Enter, mods: ui.Mods {} })
+    h.redraw()
+    assert h.model.find.chrome.git.cursor.current_index == 1
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert !h.model.find_git_open()
+
+    h.model.git.files = true
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.input(.Key { key: .Char(102), mods: ui.Mods { cmd: true } })
+    h.redraw()
+    assert h.model.find.chrome.tree_focus_token == 1
+    assert h.scene.focused() == find_tree_search_id(h.model, false)
+
+    h.model.open_options("general", false)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.input(.Key { key: .Char(102), mods: ui.Mods { cmd: true } })
+    h.redraw()
+    assert h.model.find.chrome.settings_focus_token == 1
+    assert h.scene.focused() == find_settings_search_id()
+
+    let tmodel = provide { std.sys.Host } { find_test_model(.Desktop, "linux")? }
+    let feed = state.TerminalFeed.open("term-1")
+    let _ = feed.attach_visual()
+    let _ = feed.open_connection(1, protocol.TerminalFeedCapabilities { cursor_sync: 1, terminal_input: true })
+    let _ = feed.handle_frame(protocol.TerminalFrame {
+        id: "term-1", watch: feed.watch_id.clone(), generation: "g1", version: 1, baseline: true,
+        start: 0, end: 24, data: "echo needle\r\nneedle ok\r\n", running: true, cols: 80, rows: 24
+    })
+    tmodel.connection.terminals = [move feed]
+    tmodel.connection.active_terminal = "term-1"
+    tmodel.terminal_open = true
+    let th = poraui.scene.Harness.open<Model, Msg>(move tmodel, 1280.0, 800.0, true)
+    th.redraw()
+    th.model.track_controls(th.scene)
+    th.input(.Key { key: .Char(102), mods: ui.Mods { cmd: true } })
+    th.redraw()
+    assert th.model.find_terminal_open()
+    assert th.find("surface/find-terminal/place/bar").is_some()
+    th.input(.Commit { text: "needle" })
+    th.redraw()
+    assert th.model.find.terminal_cursor.match_count == 2
+    assert th.speak("surface/find-terminal/place/bar/counter").contains("1 of 2")
+    th.input(.Key { key: .Escape, mods: ui.Mods {} })
+    th.redraw()
+    assert !th.model.find_terminal_open()
+}

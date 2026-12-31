@@ -1,0 +1,498 @@
+namespace ui_app
+
+pub const QUICK_COMPOSER_COMMAND_ID: str = "quick-composer.toggle"
+
+pub enum ShortcutSettingsAction {
+    Search { edit: SearchChange }
+    JumpSection { section: str }
+    StartAdd { row_id: str }
+    StartReplace { row_id: str, binding_index: u64 }
+    CaptureKey { key: ui.KeyIn, mods: ui.Mods }
+    Commit
+    Cancel
+    Remove { row_id: str, binding_index: u64 }
+    ResetRow { row_id: str }
+    ResetAll
+    DismissError
+}
+
+pub struct ShortcutSaveRequest {
+    pub revision: u64 = 0
+    pub json: str = ""
+    pub entries: Vec<protocol.Shortcut> = []
+}
+
+pub struct ShortcutRecording {
+    pub row_id: str = ""
+    pub command_id: str = ""
+    pub when_template: str = ""
+    pub replace_index: Option<u64> = .None
+    pub captured: str = ""
+    pub conflict: str = ""
+    pub allow_override: bool = false
+}
+
+pub struct ShortcutSectionGroup {
+    pub id: str = ""
+    pub label: str = ""
+    pub rows: Vec<protocol.KeyCatalogRow> = []
+}
+
+pub struct ShortcutSettingsState {
+    pub query: str = ""
+    pub active_section: str = ""
+    pub recording: Option<ShortcutRecording> = .None
+    pub error: str = ""
+    pub sections: Vec<ShortcutSectionGroup> = []
+    pub all_rows: Vec<protocol.KeyCatalogRow> = []
+    pub has_custom_changes: bool = false
+    priv pending_token: Option<state.KeyCatalogSaveToken> = .None
+    priv outgoing_save: Option<ShortcutSaveRequest> = .None
+    priv suspend_change: Option<bool> = .None
+    priv active: bool = false
+}
+
+pub fn shortcut_recorder_id(section_id: str, row_id: str) -> ui.Id {
+    ui.Id.root().child("surface").child("settings").child("detail").child("page")
+        .child("shortcuts").child("body").child("list").child(section_id)
+        .child("group").child(row_id).child("recorder").child("capture").child(row_id)
+}
+
+priv fn shortcut_defaults() -> Vec<protocol.Shortcut> {
+    let parsed: Option<Vec<protocol.Shortcut>> = try protocol.shortcuts(protocol.DEFAULT_KEYBINDINGS)
+    parsed ?? []
+}
+
+priv fn shortcut_fingerprint(list: Vec<protocol.Shortcut>) -> str {
+    let parts: Vec<str> = []
+    for b in list {
+        parts.push("${b.command}|${b.key}|${b.mac}|${b.windows}|${b.linux}|${b.condition}")
+    }
+    parts.sort_by { a, b => std.text.cmp(a, b) }
+    std.text.join(parts, ";")
+}
+
+pub fn shortcut_row_differs(row: protocol.KeyCatalogRow) -> bool {
+    if row.default_bindings.is_empty() { return false }
+    shortcut_fingerprint(row.bindings) != shortcut_fingerprint(row.default_bindings)
+}
+
+fn shortcut_catalog_commands(s: Model) -> Vec<protocol.KeyCatalogCommand> {
+    let c = s.catalog
+    let out: Vec<protocol.KeyCatalogCommand> = [
+        protocol.KeyCatalogCommand { id: "palette.open", title: c.text("Search").to_owned(), description: "Poracode", group: "Poracode", show_in_palette: false },
+        protocol.KeyCatalogCommand { id: "settings.open", title: c.text("Open Settings").to_owned(), description: "Poracode", group: "Poracode" },
+        protocol.KeyCatalogCommand { id: "changelog.open", title: c.text("What's New").to_owned(), description: c.text("View the changelog").to_owned(), group: "Poracode", keywords: ["changelog", "release notes", "what's new", "updates"] },
+        protocol.KeyCatalogCommand { id: "find.open", title: c.text("Find").to_owned(), description: c.text("Search the current view").to_owned(), group: "Poracode", keywords: ["find", "search", "filter"] },
+        protocol.KeyCatalogCommand { id: "sidebar.toggle", title: c.text("Toggle sidebar").to_owned(), description: c.text("Show or hide the sidebar").to_owned(), group: "Poracode" },
+        protocol.KeyCatalogCommand { id: "project.add", title: c.text("Open folder").to_owned(), description: c.text("Add a local project").to_owned(), group: "Project", group_label: c.text("Project").to_owned() },
+        protocol.KeyCatalogCommand { id: "project.settings.open", title: c.text("Open Project Settings").to_owned(), description: c.text("Project").to_owned(), group: "Project", group_label: c.text("Project").to_owned(), when: "hasProject" },
+        protocol.KeyCatalogCommand { id: "thread.new", title: c.text("New Thread").to_owned(), description: c.text("Thread").to_owned(), group: "Thread", group_label: c.text("Thread").to_owned(), when: "hasProject" },
+        protocol.KeyCatalogCommand { id: "thread.new.panel", title: c.text("New quick thread").to_owned(), description: c.text("Start a new thread as panel instead of page").to_owned(), group: "Thread", group_label: c.text("Thread").to_owned(), when: "hasProject" },
+        protocol.KeyCatalogCommand { id: "thread.archive", title: c.text("Archive thread").to_owned(), description: c.text("Archive the current thread").to_owned(), group: "Thread", group_label: c.text("Thread").to_owned(), when: "hasThread && (sidebarFocus || panelFocus)" },
+        protocol.KeyCatalogCommand { id: "thread.star", title: c.text("Pin chat or favorite model").to_owned(), description: c.text("Toggle the pin on the current chat, or the favorite on the selected model").to_owned(), group: "Thread", group_label: c.text("Thread").to_owned(), when: "(hasThread && (sidebarFocus || panelFocus)) || draftView", keywords: ["star", "unstar", "favorite", "favourite", "pin", "unpin"] },
+        protocol.KeyCatalogCommand { id: "thread.rename", title: c.text("Rename chat").to_owned(), description: c.text("Rename the current chat").to_owned(), group: "Thread", group_label: c.text("Thread").to_owned(), when: "hasThread && (sidebarFocus || panelFocus)" },
+        protocol.KeyCatalogCommand { id: "thread.next", title: c.text("Next chat").to_owned(), description: c.text("Switch to the next chat").to_owned(), group: "Thread", group_label: c.text("Thread").to_owned(), when: "hasThread && !editorFocus && !terminalFocus && !browserFocus" },
+        protocol.KeyCatalogCommand { id: "thread.previous", title: c.text("Previous chat").to_owned(), description: c.text("Switch to the previous chat").to_owned(), group: "Thread", group_label: c.text("Thread").to_owned(), when: "hasThread && !editorFocus && !terminalFocus && !browserFocus" },
+        protocol.KeyCatalogCommand { id: "thread.nextInWorkspace", title: c.text("Next chat in workspace").to_owned(), description: c.text("Switch to the next chat in this workspace").to_owned(), group: "Thread", group_label: c.text("Thread").to_owned(), when: "hasThread && !editorFocus && !terminalFocus && !browserFocus" },
+        protocol.KeyCatalogCommand { id: "thread.previousInWorkspace", title: c.text("Previous chat in workspace").to_owned(), description: c.text("Switch to the previous chat in this workspace").to_owned(), group: "Thread", group_label: c.text("Thread").to_owned(), when: "hasThread && !editorFocus && !terminalFocus && !browserFocus" },
+        protocol.KeyCatalogCommand { id: "thread.recent.next", title: c.text("Next recently viewed chat").to_owned(), description: c.text("Cycle to the next recently viewed chat").to_owned(), group: "Thread", group_label: c.text("Thread").to_owned(), when: "hasThread && !editorFocus && !terminalFocus && !browserFocus" },
+        protocol.KeyCatalogCommand { id: "thread.recent.previous", title: c.text("Previous recently viewed chat").to_owned(), description: c.text("Cycle to the previous recently viewed chat").to_owned(), group: "Thread", group_label: c.text("Thread").to_owned(), when: "hasThread && !editorFocus && !terminalFocus && !browserFocus" },
+        protocol.KeyCatalogCommand { id: "terminal.toggle", title: c.text("Toggle Terminal").to_owned(), description: c.text("Terminal").to_owned(), group: "Terminal", group_label: c.text("Terminal").to_owned(), when: "hasProject" },
+        protocol.KeyCatalogCommand { id: "terminal.command.run", title: c.text("Run Terminal Command").to_owned(), description: c.text("Terminal").to_owned(), group: "Terminal", group_label: c.text("Terminal").to_owned(), when: "hasProject", show_in_palette: false },
+        protocol.KeyCatalogCommand { id: "files.open", title: c.text("Open Files").to_owned(), description: c.text("Project").to_owned(), group: "Project", group_label: c.text("Project").to_owned(), when: "hasProject" },
+        protocol.KeyCatalogCommand { id: "files.toggle", title: c.text("Toggle File Tree").to_owned(), description: c.text("Toggle the file tree panel").to_owned(), group: "Project", group_label: c.text("Project").to_owned(), when: "hasProject" },
+        protocol.KeyCatalogCommand { id: "git.open", title: c.text("Open Git Review").to_owned(), description: c.text("Project").to_owned(), group: "Project", group_label: c.text("Project").to_owned(), when: "hasProject" },
+        protocol.KeyCatalogCommand { id: "pane.close", title: c.text("Close Pane").to_owned(), description: c.text("Thread").to_owned(), group: "Thread", group_label: c.text("Thread").to_owned(), when: "threadView" },
+        protocol.KeyCatalogCommand { id: "editor.save", title: c.text("Save File").to_owned(), description: c.text("Editor").to_owned(), group: "Editor", group_label: c.text("Editor").to_owned(), when: "editorOpen" },
+        protocol.KeyCatalogCommand { id: "editor.toggle-markdown-preview", title: c.text("Toggle Markdown Preview").to_owned(), description: c.text("Switch the active Markdown file between source and preview").to_owned(), group: "Editor", group_label: c.text("Editor").to_owned(), when: "editorSurfaceOpen && markdownActive && !inputFocus && !terminalFocus && !browserFocus", keywords: ["markdown", "preview"] },
+        protocol.KeyCatalogCommand { id: "editor.close", title: c.text("Close Editor Tab").to_owned(), description: c.text("Editor").to_owned(), group: "Editor", group_label: c.text("Editor").to_owned(), when: "editorOpen", keys: ["Mod+W"] },
+        protocol.KeyCatalogCommand { id: "editor.open", title: c.text("Open File").to_owned(), description: c.text("Editor").to_owned(), group: "Editor", group_label: c.text("Editor").to_owned(), when: "hasProject" },
+        protocol.KeyCatalogCommand { id: "tab.next", title: c.text("Next tab").to_owned(), description: c.text("Switch to the next tab").to_owned(), group: "Poracode", when: "editorFocus || terminalFocus" },
+        protocol.KeyCatalogCommand { id: "tab.previous", title: c.text("Previous tab").to_owned(), description: c.text("Switch to the previous tab").to_owned(), group: "Poracode", when: "editorFocus || terminalFocus" },
+        protocol.KeyCatalogCommand { id: "browser.focus-address-bar", title: c.text("Focus browser address bar").to_owned(), description: c.text("Focus the in-app browser address bar").to_owned(), group: "Browser", group_label: c.text("Browser").to_owned(), when: "browserFocus" },
+        protocol.KeyCatalogCommand { id: "browser.toggle", title: c.text("Toggle browser panel").to_owned(), description: c.text("Show or hide the browser panel").to_owned(), group: "Browser", group_label: c.text("Browser").to_owned() },
+        protocol.KeyCatalogCommand { id: "browser.tab.new", title: c.text("Open browser tab").to_owned(), description: c.text("Open a new browser tab").to_owned(), group: "Browser", group_label: c.text("Browser").to_owned(), when: "browserFocus" }
+    ]
+    if s.project_index() is .Some(pi) && pi < s.connection.workspace.projects.len() {
+        let project = s.connection.workspace.projects[pi]
+        let projects = terminal_hub_projects(s)
+        if state.terminal_tabs_find_project(projects, project.id) is .Some(found) {
+            for act in found.actions {
+                out.push(protocol.KeyCatalogCommand {
+                    id: "script.${act.id}.run"
+                    title: act.name.clone()
+                    description: project.name.clone()
+                    group: "Scripts"
+                    group_label: c.text("Scripts").to_owned()
+                    when: "hasProject"
+                    keywords: [act.command.clone(), "project action", "script"]
+                })
+            }
+        }
+    }
+    move out
+}
+
+fn shortcut_composer_commands(c: state.Catalog) -> Vec<protocol.KeyCatalogFixedCommand> {
+    let controls = c.text("Composer controls").to_owned()
+    [
+        protocol.KeyCatalogFixedCommand { id: "composer.toggle-work-plan", title: c.text("Toggle Work or Plan").to_owned(), description: controls.clone() },
+        protocol.KeyCatalogFixedCommand { id: "composer.cycle-effort", title: c.text("Cycle reasoning effort").to_owned(), description: controls.clone() },
+        protocol.KeyCatalogFixedCommand { id: "composer.toggle-fast", title: c.text("Toggle Fast mode").to_owned(), description: controls.clone() },
+        protocol.KeyCatalogFixedCommand { id: "composer.cycle-permission", title: c.text("Cycle permission mode").to_owned(), description: controls.clone() },
+        protocol.KeyCatalogFixedCommand { id: "composer.open-model-picker", title: c.text("Open model picker").to_owned(), description: move controls },
+        protocol.KeyCatalogFixedCommand { id: "composer.start-dictation", title: c.text("Start dictation").to_owned(), description: c.text("Start dictation in the current composer").to_owned() }
+    ]
+}
+
+fn shortcut_system_commands(c: state.Catalog) -> Vec<protocol.KeyCatalogFixedCommand> {
+    [
+        protocol.KeyCatalogFixedCommand {
+            id: QUICK_COMPOSER_COMMAND_ID
+            title: c.text("Toggle Quick Composer").to_owned()
+            description: c.text("Global").to_owned()
+        }
+    ]
+}
+
+fn shortcut_local_items(c: state.Catalog) -> Vec<protocol.KeyCatalogLocalShortcut> {
+    [
+        protocol.KeyCatalogLocalShortcut { id: "composer.send", title: c.text("Send message").to_owned(), description: c.text("Composer").to_owned(), group: "Composer", when: "composerFocus", keys: ["Enter"] },
+        protocol.KeyCatalogLocalShortcut { id: "composer.new-line", title: c.text("New line").to_owned(), description: c.text("Composer").to_owned(), group: "Composer", when: "composerFocus", keys: ["Shift+Enter"] },
+        protocol.KeyCatalogLocalShortcut { id: "composer.previous-sent-message", title: c.text("Previous sent message").to_owned(), description: c.text("Composer").to_owned(), group: "Composer", when: "composerFocus", keys: ["ArrowUp"] },
+        protocol.KeyCatalogLocalShortcut { id: "composer.next-sent-message", title: c.text("Next sent message").to_owned(), description: c.text("Composer").to_owned(), group: "Composer", when: "composerFocus", keys: ["ArrowDown"] },
+        protocol.KeyCatalogLocalShortcut { id: "terminal.copy", title: c.text("Copy selection").to_owned(), description: c.text("Terminal").to_owned(), group: "Terminal", when: "terminalFocus", keys: ["Mod+C"] },
+        protocol.KeyCatalogLocalShortcut { id: "terminal.paste", title: c.text("Paste").to_owned(), description: c.text("Terminal").to_owned(), group: "Terminal", when: "terminalFocus", keys: ["Mod+V"] },
+        protocol.KeyCatalogLocalShortcut { id: "browser.reload", title: c.text("Reload browser page").to_owned(), description: c.text("Browser").to_owned(), group: "Browser", when: "browserFocus", keys: ["Mod+R", "F5"] },
+        protocol.KeyCatalogLocalShortcut { id: "browser.hard-reload", title: c.text("Force reload browser page").to_owned(), description: c.text("Browser").to_owned(), group: "Browser", when: "browserFocus", keys: ["Mod+Shift+R", "Shift+F5"] },
+        protocol.KeyCatalogLocalShortcut { id: "browser.back", title: c.text("Back").to_owned(), description: c.text("Go back in navigation history").to_owned(), group: "Browser", when: "browserFocus", keys: ["Mod+["] },
+        protocol.KeyCatalogLocalShortcut { id: "browser.forward", title: c.text("Forward").to_owned(), description: c.text("Go forward in navigation history").to_owned(), group: "Browser", when: "browserFocus", keys: ["Mod+]"] },
+        protocol.KeyCatalogLocalShortcut { id: "overlay.close", title: c.text("Close overlay").to_owned(), description: c.text("Panels and overlays").to_owned(), group: "Poracode", when: "panelFocus", keys: ["Escape"] },
+        protocol.KeyCatalogLocalShortcut { id: "git.submit-form", title: c.text("Submit Git form").to_owned(), description: c.text("Commit, PR, and review composers").to_owned(), group: "Git", when: "panelFocus", keys: ["Mod+Enter"] }
+    ]
+}
+
+priv fn shortcut_group_sections(rows: Vec<protocol.KeyCatalogRow>, labels: protocol.KeyCatalogLabels) -> Vec<ShortcutSectionGroup> {
+    let sections = protocol.key_catalog_sections()
+    let groups: Vec<ShortcutSectionGroup> = []
+    for sec in sections {
+        let bucket: Vec<protocol.KeyCatalogRow> = []
+        for row in rows {
+            if row.section == sec.id { bucket.push(row.clone()) }
+        }
+        if bucket.is_empty() { continue }
+        bucket.sort_by { a, b => std.text.cmp(std.text.lower(a.title), std.text.lower(b.title)) }
+        groups.push(ShortcutSectionGroup {
+            id: sec.id.clone()
+            label: protocol.key_catalog_section_display(labels, sec.id)
+            rows: move bucket
+        })
+    }
+    move groups
+}
+
+pub fn Model.shortcut_settings_rebuild(mut s: Model) {
+    let defaults = shortcut_defaults()
+    let labels = state.key_catalog_labels(s.catalog)
+    let all = protocol.key_catalog_rows(
+        shortcut_catalog_commands(s),
+        shortcut_composer_commands(s.catalog),
+        shortcut_system_commands(s.catalog),
+        shortcut_local_items(s.catalog),
+        s.key_store.bindings,
+        defaults,
+        s.keys.platform,
+        labels
+    )
+    let needle = std.text.lower(protocol.trim_js(s.shortcut_settings.query))
+    let filtered: Vec<protocol.KeyCatalogRow> = []
+    for row in all {
+        if needle.is_empty() || row.search_text.contains(needle) {
+            filtered.push(row.clone())
+        }
+    }
+    let sections = shortcut_group_sections(filtered, labels)
+    let active = s.shortcut_settings.active_section.clone()
+    let has_active = sections.any { item => item.id == active }
+    if !has_active {
+        active = if sections.is_empty() { "" } else { sections[0].id.clone() }
+    }
+    s.shortcut_settings.has_custom_changes = shortcut_fingerprint(s.key_store.bindings) != shortcut_fingerprint(defaults)
+    s.shortcut_settings.all_rows = move all
+    s.shortcut_settings.sections = move sections
+    s.shortcut_settings.active_section = move active
+}
+
+pub fn Model.shortcut_settings_enter(mut s: Model) {
+    if !s.key_store.loaded || s.shortcut_settings.pending_token.is_none() {
+        let path = s.key_store.path.clone()
+        s.key_store = state.key_catalog_store_loaded(path, s.keys.file)
+    }
+    s.shortcut_settings.active = true
+    s.shortcut_settings_rebuild()
+}
+
+pub fn Model.shortcut_settings_leave(mut s: Model) {
+    s.shortcut_settings_stop_recording()
+    s.shortcut_settings.active = false
+    s.shortcut_settings.query = ""
+    s.shortcut_settings.error = ""
+    s.shortcut_settings.sections.clear()
+    s.shortcut_settings.all_rows.clear()
+}
+
+priv fn Model.shortcut_settings_stop_recording(mut s: Model) {
+    if s.shortcut_settings.recording.is_some() {
+        s.shortcut_settings.recording = .None
+        s.keys.capturing = false
+        s.shortcut_settings.suspend_change = .Some(false)
+    }
+}
+
+priv fn shortcut_entry_eq(a: protocol.Shortcut, b: protocol.Shortcut) -> bool {
+    a.command == b.command && a.key == b.key && a.mac == b.mac &&
+        a.windows == b.windows && a.linux == b.linux && a.condition == b.condition &&
+        a.arguments == b.arguments
+}
+
+priv fn Model.shortcut_conflict_name(s: Model, canonical_key: str, exclude_command: str) -> str {
+    let platform = s.keys.platform
+    for binding in s.key_store.bindings {
+        if binding.command == exclude_command { continue }
+        let title = ""
+        for row in s.shortcut_settings.all_rows {
+            if row.command_id == .Some(binding.command.clone()) {
+                title = row.title.clone()
+                break
+            }
+        }
+        if protocol.key_catalog_is_project_script_command_id(binding.command) && title.is_empty() {
+            continue
+        }
+        let raw = binding.binding(platform).to_owned()
+        if !raw.is_empty() && protocol.canonical_shortcut(raw, platform) == canonical_key {
+            return if title.is_empty() { binding.command.clone() } else { move title }
+        }
+    }
+    ""
+}
+
+priv fn Model.shortcut_persist(mut s: Model, next: Vec<protocol.Shortcut>) {
+    s.shortcut_settings.error = ""
+    let token = s.key_store.begin_save(next)
+    let revision = token.revision
+    s.shortcut_settings.pending_token = .Some(move token)
+    s.keys.apply_bindings(next.clone())
+    s.shortcut_settings.outgoing_save = .Some(ShortcutSaveRequest {
+        revision
+        json: protocol.shortcut_file(next)
+        entries: next.clone()
+    })
+    if s.shortcut_settings.active { s.shortcut_settings_rebuild() }
+}
+
+pub fn Model.has_pending_keybindings_work(s: Model) -> bool {
+    s.shortcut_settings.outgoing_save.is_some() || s.shortcut_settings.suspend_change.is_some()
+}
+
+pub fn Model.peek_keybindings_save(s: Model) -> Option<ShortcutSaveRequest> {
+    s.shortcut_settings.outgoing_save.clone()
+}
+
+pub fn Model.take_keybindings_save(mut s: Model) -> Option<ShortcutSaveRequest> {
+    std.mem.replace(mut s.shortcut_settings.outgoing_save, .None)
+}
+
+pub fn Model.take_global_shortcuts_suspended(mut s: Model) -> Option<bool> {
+    std.mem.replace(mut s.shortcut_settings.suspend_change, .None)
+}
+
+pub fn Model.shortcut_capture_browser(mut s: Model, key: str, mods: protocol.Modifiers) -> bool {
+    let .Some(rec) = s.shortcut_settings.recording.clone() else { return false }
+    if !rec.captured.is_empty() { return false }
+    if (key == "Escape" || key == "Esc") && !mods.ctrl && !mods.meta && !mods.alt && !mods.shift {
+        s.shortcut_settings_stop_recording()
+        return true
+    }
+    let chord = protocol.key_event(key, mods, s.keys.platform)
+    if chord.is_empty() { return true }
+    rec.captured = chord.clone()
+    rec.conflict = s.shortcut_conflict_name(chord, rec.command_id)
+    s.shortcut_settings.recording = .Some(move rec)
+    true
+}
+
+pub struct KeybindingsSaveReply {
+    pub ok: bool = false
+    pub path: str = ""
+    pub bindings: Vec<protocol.Shortcut> = []
+    pub unavailable: bool = false
+}
+
+pub fn Model.keybindings_save_result(mut s: Model, revision: u64, reply: KeybindingsSaveReply) -> bool {
+    let .Some(token) = s.shortcut_settings.pending_token.clone() else { return false }
+    if token.revision != revision { return false }
+    s.shortcut_settings.pending_token = .None
+    if reply.ok {
+        let applied = s.key_store.resolve_save(token, reply.path, reply.bindings)
+        if applied {
+            s.keys.apply_bindings(s.key_store.bindings.clone())
+            s.shortcut_settings.error = ""
+            if s.shortcut_settings.active { s.shortcut_settings_rebuild() }
+        }
+        return applied
+    }
+    let reason = if reply.unavailable { "quick-composer-shortcut-unavailable" } else { "keybindings-save-failed" }
+    let rolled = s.key_store.rollback_save(token, reason)
+    if rolled {
+        s.keys.apply_bindings(s.key_store.bindings.clone())
+        s.shortcut_settings.error = if reply.unavailable {
+            s.catalog.text("This system-wide shortcut is unavailable. Choose another key combination.").to_owned()
+        } else {
+            s.catalog.text("Couldn't save the shortcut.").to_owned()
+        }
+        if s.shortcut_settings.active { s.shortcut_settings_rebuild() }
+    }
+    rolled
+}
+
+priv fn shortcut_key_name(key: ui.KeyIn) -> str {
+    match key {
+        .Tab => "tab", .Enter => "enter", .Escape => "esc"
+        .Backspace => "backspace", .Space => "space", .Insert => "insert"
+        .Delete => "delete", .Home => "home", .End => "end"
+        .PageUp => "pageup", .PageDown => "pagedown", .Left => "left"
+        .Right => "right", .Up => "up", .Down => "down"
+        .F { n } => "f$n"
+        .Char { ch } => {
+            if std.text.Char.check(ch) is .Some(c) {
+                let text = ""
+                text.push_char(c)
+                move text
+            } else { "" }
+        }
+        .Hotkey { .. } => ""
+    }
+}
+
+priv fn shortcut_find_row(rows: Vec<protocol.KeyCatalogRow>, id: str) -> Option<protocol.KeyCatalogRow> {
+    protocol.key_catalog_find(rows, id)
+}
+
+priv fn shortcut_remove_once(list: Vec<protocol.Shortcut>, target: protocol.Shortcut) -> Vec<protocol.Shortcut> {
+    let out: Vec<protocol.Shortcut> = []
+    let removed = false
+    for entry in list {
+        if !removed && shortcut_entry_eq(entry, target) {
+            removed = true
+            continue
+        }
+        out.push(entry.clone())
+    }
+    move out
+}
+
+pub fn Model.shortcut_settings_action(mut s: Model, action: ShortcutSettingsAction, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        .Search { edit } => {
+            edit.focus(mut cmds)
+            s.shortcut_settings.query = edit.value.clone()
+            s.shortcut_settings_rebuild()
+        }
+        .JumpSection { section } => {
+            if (s.shortcut_settings.sections.any { item => item.id == section }) {
+                s.shortcut_settings.active_section = section.clone()
+            }
+        }
+        .StartAdd { row_id } => {
+            let .Some(row) = shortcut_find_row(s.shortcut_settings.all_rows, row_id) else { return }
+            let .Some(command_id) = row.command_id else { return }
+            s.shortcut_settings.recording = .Some(ShortcutRecording {
+                row_id: row.id.clone()
+                command_id: command_id.clone()
+                when_template: row.when_template ?? ""
+                replace_index: .None
+                allow_override: command_id == QUICK_COMPOSER_COMMAND_ID
+            })
+            s.keys.capturing = true
+            s.shortcut_settings.suspend_change = .Some(true)
+            cmds.focus(shortcut_recorder_id(row.section, row.id))
+        }
+        .StartReplace { row_id, binding_index } => {
+            let .Some(row) = shortcut_find_row(s.shortcut_settings.all_rows, row_id) else { return }
+            let .Some(command_id) = row.command_id else { return }
+            if binding_index >= row.bindings.len() { return }
+            let entry = row.bindings[binding_index]
+            let when = if !entry.condition.is_empty() { entry.condition.clone() } else { row.when_template ?? "" }
+            s.shortcut_settings.recording = .Some(ShortcutRecording {
+                row_id: row.id.clone()
+                command_id: command_id.clone()
+                when_template: move when
+                replace_index: .Some(binding_index)
+                allow_override: command_id == QUICK_COMPOSER_COMMAND_ID
+            })
+            s.keys.capturing = true
+            s.shortcut_settings.suspend_change = .Some(true)
+            cmds.focus(shortcut_recorder_id(row.section, row.id))
+        }
+        .CaptureKey { key, mods } => {
+            let .Some(rec) = s.shortcut_settings.recording.clone() else { return }
+            if !rec.captured.is_empty() { return }
+            let logical = desktop_modifiers(s.keys.platform, mods)
+            if key == .Escape && !logical.ctrl && !logical.cmd && !logical.opt && !logical.shift {
+                s.shortcut_settings_stop_recording()
+                return
+            }
+            let name = shortcut_key_name(key)
+            if name.is_empty() { return }
+            let pmods = protocol.Modifiers {
+                ctrl: logical.ctrl, meta: logical.cmd, alt: logical.opt, shift: logical.shift
+            }
+            let chord = protocol.key_event(name, pmods, s.keys.platform)
+            if chord.is_empty() { return }
+            rec.captured = chord.clone()
+            rec.conflict = s.shortcut_conflict_name(chord, rec.command_id)
+            s.shortcut_settings.recording = .Some(move rec)
+        }
+        .Commit => {
+            let .Some(rec) = s.shortcut_settings.recording.clone() else { return }
+            if rec.captured.is_empty() { return }
+            let base = s.key_store.bindings.clone()
+            if rec.replace_index is .Some(idx) {
+                if shortcut_find_row(s.shortcut_settings.all_rows, rec.row_id) is .Some(row) && idx < row.bindings.len() {
+                    base = shortcut_remove_once(base, row.bindings[idx])
+                }
+            }
+            base.push(protocol.Shortcut {
+                command: rec.command_id.clone()
+                key: rec.captured.clone()
+                condition: rec.when_template.clone()
+            })
+            s.shortcut_settings_stop_recording()
+            s.shortcut_persist(base)
+        }
+        .Cancel => s.shortcut_settings_stop_recording()
+        .Remove { row_id, binding_index } => {
+            let .Some(row) = shortcut_find_row(s.shortcut_settings.all_rows, row_id) else { return }
+            if binding_index >= row.bindings.len() { return }
+            let next = shortcut_remove_once(s.key_store.bindings.clone(), row.bindings[binding_index])
+            s.shortcut_persist(next)
+        }
+        .ResetRow { row_id } => {
+            let .Some(row) = shortcut_find_row(s.shortcut_settings.all_rows, row_id) else { return }
+            let .Some(command_id) = row.command_id else { return }
+            let next: Vec<protocol.Shortcut> = []
+            for binding in s.key_store.bindings {
+                if binding.command != command_id { next.push(binding.clone()) }
+            }
+            for def in row.default_bindings { next.push(def.clone()) }
+            s.shortcut_persist(next)
+        }
+        .ResetAll => {
+            s.shortcut_settings_stop_recording()
+            s.shortcut_persist(shortcut_defaults())
+        }
+        .DismissError => s.shortcut_settings.error = ""
+    }
+}

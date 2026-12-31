@@ -1,0 +1,153 @@
+namespace state
+
+priv fn sample_git_diff_patch() -> str {
+    "--- a/file.ts\n+++ b/file.ts\n@@ -1,3 +1,3 @@\n context\n-old needle\n+new needle\n tail\n"
+}
+
+priv fn sample_git_diff_entry() -> GitDiffSearchEntry {
+    GitDiffSearchEntry {
+        file_path: "file.ts"
+        staged: false
+        raw_diff: sample_git_diff_patch()
+        too_large: false
+        old_name: "file.ts"
+        deletions: 1
+    }
+}
+
+test "git diff search stops an oversized patch lookup when its query is replaced" {
+    let aborted = find_oversized_diff_matches(
+        "@@ -100 +100 @@\n+possible result\n",
+        "possible",
+        false,
+        true
+    )
+    assert aborted.aborted
+    assert aborted.matches.is_empty()
+    assert !aborted.capped
+
+    let active = find_oversized_diff_matches(
+        "@@ -100 +100 @@\n+possible result\n",
+        "possible",
+        false,
+        false
+    )
+    assert !active.aborted
+    assert active.matches.len() == 1
+    assert active.matches[0].line == 100
+    assert active.matches[0].side == "new"
+}
+
+test "git diff search discloses the 250-match cap on an oversized patch" {
+    let lines = "@@ -1,0 +1,260 @@\n"
+    for i in 0..260u64 {
+        lines.push("+needle $i\n")
+    }
+    let result = find_oversized_diff_matches(lines, "needle", false, false)
+    assert !result.aborted
+    assert result.matches.len() == OVERSIZED_DIFF_MATCH_LIMIT
+    assert result.capped
+    assert result.matches[0].side == "new" && result.matches[0].line == 1
+    assert result.matches[249].line == 250
+
+    let small = find_oversized_diff_matches("@@ -1 +1 @@\n+needle\n", "needle", false, false)
+    assert !small.aborted
+    assert small.matches.len() == 1
+    assert !small.capped
+}
+
+test "git diff search resolves patch matches across split and unified diff modes" {
+    let entry = sample_git_diff_entry()
+    let split_lines = git_diff_search_lines(entry, 1)
+    assert split_lines[0].selector == "[data-diff-file-name]" && split_lines[0].text == "file.ts"
+    // Split mode emits both old and new entries for context lines plus -old and +new.
+    let split_needles = 0u64
+    let saw_old_split = false
+    let saw_new_split = false
+    for line in split_lines {
+        if line.text.contains("needle") { split_needles += 1 }
+        if line.selector.contains(".diff-line-old-num:has([data-line-num=\"2\"])") && line.text == "old needle" {
+            saw_old_split = true
+        }
+        if line.selector.contains(".diff-line-new-num:has([data-line-num=\"2\"])") && line.text == "new needle" {
+            saw_new_split = true
+        }
+    }
+    assert split_needles == 2 && saw_old_split && saw_new_split
+
+    let unified_lines = git_diff_search_lines(entry, 4)
+    assert unified_lines.len() == 5
+    let unified_needles = 0u64
+    let saw_old_uni = false
+    let saw_new_uni = false
+    for line in unified_lines {
+        if line.text.contains("needle") { unified_needles += 1 }
+        if line.selector.contains("data-line-old-num=\"2\"") && line.text == "old needle" { saw_old_uni = true }
+        if line.selector.contains("data-line-new-num=\"2\"") && line.text == "new needle" { saw_new_uni = true }
+    }
+    assert unified_needles == 2 && saw_old_uni && saw_new_uni
+}
+
+test "git diff search tracks both sides and multiple hunk offsets without indexing metadata" {
+    let multi = "${sample_git_diff_patch()}@@ -20 +30 @@ metadata needle\n-x\n+y\n\\ No newline at end of file\n"
+    let entry = GitDiffSearchEntry { raw_diff: move multi, ..sample_git_diff_entry() }
+    let lines = git_diff_search_lines(entry, 4)
+    assert !(lines.any { l => l.text.contains("metadata") })
+    assert !(lines.any { l => l.text.contains("No newline") })
+    assert lines.len() >= 2
+    let prev = lines[lines.len() - 2]
+    let last = lines[lines.len() - 1]
+    assert prev.selector.contains("data-line-old-num=\"20\"") && prev.text == "x"
+    assert last.selector.contains("data-line-new-num=\"30\"") && last.text == "y"
+}
+
+test "git diff search retains expanded text after unmount and invalidates for a new revision" {
+    let cache = GitDiffExpandedCache.new()
+    let mounted = [
+        GitDiffExpandedLine { side: "new", line: 20, split: true, text: "expanded context" }
+    ]
+    let .Some(lines) = cache.read_or_cached("u:file.ts", "file.ts", .Some(mounted), .Some("revision-1")) else {
+        assert false; return
+    }
+    assert lines.len() == 2
+    assert lines[1].text == "expanded context"
+    assert lines[1].selector.contains("data-line-num=\"20\"")
+
+    // After the diff body unmounts (mounted_rows = .None), revision-1 still returns the cached lines.
+    let .Some(retained) = cache.read_or_cached("u:file.ts", "file.ts", .None, .Some("revision-1")) else {
+        assert false; return
+    }
+    assert retained == lines
+
+    // A new revision invalidates the cached expanded snapshot.
+    assert cache.read_or_cached("u:file.ts", "file.ts", .None, .Some("revision-2")).is_none()
+}
+
+test "git diff search uses unified selectors for new files and only filename for oversized files" {
+    let added = GitDiffSearchEntry {
+        file_path: "file.ts"
+        staged: false
+        old_name: "/dev/null"
+        deletions: 0
+        raw_diff: "@@ -0,0 +1 @@\n+created\n"
+    }
+    let added_lines = git_diff_search_lines(added, 1)
+    assert added_lines.len() == 2
+    assert added_lines[1].selector.contains("data-line-new-num=\"1\"")
+    assert added_lines[1].text == "created"
+
+    let oversized = GitDiffSearchEntry { too_large: true, ..sample_git_diff_entry() }
+    let oversized_lines = git_diff_search_lines(oversized, 1)
+    assert oversized_lines == [GitDiffSearchLine { selector: "[data-diff-file-name]", text: "file.ts" }]
+}
+
+test "FindCursor tracks bounded match_count_capped flag cleanly across updates" {
+    let cursor = FindCursor {}
+    cursor.set_query("needle")
+    cursor.set_match_count_capped(250, true)
+    assert cursor.match_count == 250 && cursor.match_count_capped && cursor.current_index == 0
+    cursor.set_match_count_capped(250, false)
+    assert cursor.match_count == 250 && !cursor.match_count_capped
+    cursor.set_match_count_capped(0, true)
+    assert cursor.match_count == 0 && !cursor.match_count_capped && cursor.current_index == -1
+}

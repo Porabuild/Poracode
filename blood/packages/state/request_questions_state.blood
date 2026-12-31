@@ -1,0 +1,291 @@
+/// Portable request-question state and its binding to runtime request identity.
+/// State owns only form/option-row answers in memory; hosts receive the exact
+/// result JSON produced by the protocol layer. Replacing the request id or
+/// resolving it drops every answer, and stale resolved events are ignored.
+namespace state
+
+/// Which question surface currently owns the state.
+@derive(Copy, Eq)
+pub enum RequestQuestionsMode {
+    None
+    Form
+    Rows
+}
+
+/// Focus directive for the view adapter after a state transition.
+@derive(Copy, Eq)
+pub enum RequestQuestionsFocus {
+    None
+    /// Combined choice row index (options first, inline custom row last).
+    OptionRow(u64)
+    /// Focus the first enabled control of the newly active question step.
+    StepControl
+    /// Focus the step tab at this index without moving into the step body.
+    Tab(u64)
+}
+
+/// Outcome of a question click, key handling, advance or submission.
+@derive(Eq)
+pub struct RequestQuestionsActionResult {
+    pub changed: bool = false
+    pub handled: bool = false
+    pub prevent_default: bool = false
+    pub stop_propagation: bool = false
+    pub focus: RequestQuestionsFocus = .None
+    /// Exact host result JSON when this action submits or cancels a request.
+    pub response: Option<str> = .None
+}
+
+/// Form questions, active step index, answers and custom text.
+@derive(Eq)
+pub struct RequestQuestionsFormState {
+    pub shape: protocol.RequestQuestionsResponseShape = .AnswersMap
+    pub questions: Vec<protocol.RequestQuestionsQuestion> = []
+    pub active_index: u64 = 0
+    pub answers: Vec<protocol.RequestQuestionsAnswerEntry> = []
+    pub custom_answers: Vec<protocol.RequestQuestionsCustomEntry> = []
+}
+
+/// Option rows, multi-select flag and insertion-ordered selections.
+@derive(Eq)
+pub struct RequestQuestionsRowsState {
+    pub options: Vec<protocol.RequestQuestionsOption> = []
+    pub multi_select: bool = false
+    pub uses_default_options: bool = false
+    pub selected: Vec<str> = []
+}
+
+/// Active question request for one runtime request event.
+@derive(Eq)
+pub struct RequestQuestionsState {
+    pub mode: RequestQuestionsMode = .None
+    pub request_id: str = ""
+    pub thread_id: str = ""
+    pub request_type: str = ""
+    pub form: RequestQuestionsFormState = RequestQuestionsFormState {}
+    pub rows: RequestQuestionsRowsState = RequestQuestionsRowsState {}
+    pub generation: u64 = 0
+    pub revision: u64 = 0
+}
+
+/// New empty state with no active request.
+pub fn request_questions_state_new() -> RequestQuestionsState { RequestQuestionsState {} }
+
+/// Whether a form or option-row request currently owns the state.
+pub fn request_questions_is_active(s: RequestQuestionsState) -> bool {
+    s.mode != .None
+}
+
+priv fn rq_clear_state(mut s: RequestQuestionsState) {
+    s.mode = .None
+    s.request_id = ""
+    s.thread_id = ""
+    s.request_type = ""
+    s.form = RequestQuestionsFormState {}
+    s.rows = RequestQuestionsRowsState {}
+    s.generation += 1
+    s.revision += 1
+}
+
+/// Reset the surface and drop all answers. Call when the request panel closes.
+pub fn request_questions_clear(mut s: RequestQuestionsState) {
+    rq_clear_state(mut s)
+}
+
+priv fn rq_answer_index(entries: Vec<protocol.RequestQuestionsAnswerEntry>, question_id: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].question_id == question_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn rq_custom_index(entries: Vec<protocol.RequestQuestionsCustomEntry>, question_id: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].question_id == question_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn rq_set_answer(mut s: RequestQuestionsState, question_id: str, answer: protocol.RequestQuestionsAnswer) {
+    if rq_answer_index(s.form.answers, question_id) is .Some(index) {
+        s.form.answers[index].answer = answer.clone()
+    } else {
+        s.form.answers.push(protocol.RequestQuestionsAnswerEntry {
+            question_id: question_id.clone(),
+            answer: answer.clone(),
+        })
+    }
+}
+
+priv fn rq_set_custom(mut s: RequestQuestionsState, question_id: str, text: str) {
+    if rq_custom_index(s.form.custom_answers, question_id) is .Some(index) {
+        s.form.custom_answers[index].text = text.clone()
+    } else {
+        s.form.custom_answers.push(protocol.RequestQuestionsCustomEntry {
+            question_id: question_id.clone(),
+            text: text.clone(),
+        })
+    }
+}
+
+priv fn rq_clear_custom_if_truthy(mut s: RequestQuestionsState, question_id: str) {
+    if rq_custom_index(s.form.custom_answers, question_id) is .Some(index) {
+        if !s.form.custom_answers[index].text.is_empty() {
+            s.form.custom_answers[index].text = ""
+        }
+    }
+}
+
+priv fn rq_form_answer(s: RequestQuestionsState, question_id: str) -> Option<protocol.RequestQuestionsAnswer> {
+    if rq_answer_index(s.form.answers, question_id) is .Some(index) {
+        return .Some(s.form.answers[index].answer.clone())
+    }
+    .None
+}
+
+priv fn rq_form_custom(s: RequestQuestionsState, question_id: str) -> str {
+    if rq_custom_index(s.form.custom_answers, question_id) is .Some(index) {
+        return s.form.custom_answers[index].text.clone()
+    }
+    ""
+}
+
+priv fn rq_form_active_question(s: RequestQuestionsState) -> Option<protocol.RequestQuestionsQuestion> {
+    if s.mode != .Form || s.form.questions.is_empty() { return .None }
+    if s.form.active_index < s.form.questions.len() {
+        return .Some(s.form.questions[s.form.active_index].clone())
+    }
+    .Some(s.form.questions[0].clone())
+}
+
+priv fn rq_form_question_by_id(s: RequestQuestionsState, question_id: str) -> Option<protocol.RequestQuestionsQuestion> {
+    for i in 0..s.form.questions.len() {
+        if s.form.questions[i].id == question_id {
+            return .Some(s.form.questions[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn rq_question_answered(s: RequestQuestionsState, question: protocol.RequestQuestionsQuestion) -> bool {
+    if !protocol.trim_js(rq_form_custom(s, question.id)).is_empty() { return true }
+    if rq_form_answer(s, question.id) is .Some(answer) {
+        return protocol.request_questions_answer_has_value(answer)
+    }
+    false
+}
+
+/// True when every form question has a selected option or nonblank custom text.
+pub fn request_questions_form_all_answered(s: RequestQuestionsState) -> bool {
+    if s.mode != .Form || s.form.questions.is_empty() { return false }
+    for i in 0..s.form.questions.len() {
+        if !rq_question_answered(s, s.form.questions[i]) { return false }
+    }
+    true
+}
+
+/// True when the first question with this id is answered.
+pub fn request_questions_form_question_answered(s: RequestQuestionsState, question_id: str) -> bool {
+    if rq_form_question_by_id(s, question_id) is .Some(question) {
+        return rq_question_answered(s, question)
+    }
+    false
+}
+
+priv fn rq_init_form(mut s: RequestQuestionsState, request_id: str, thread_id: str, form: protocol.RequestQuestionsForm) {
+    s.mode = .Form
+    s.request_id = request_id.clone()
+    s.thread_id = thread_id.clone()
+    s.request_type = "tool_user_input"
+    s.form = RequestQuestionsFormState {
+        shape: form.shape,
+        questions: form.questions.clone(),
+        active_index: 0,
+        answers: [],
+        custom_answers: [],
+    }
+    s.rows = RequestQuestionsRowsState {}
+    let count = s.form.questions.len()
+    for i in 0..count {
+        let question_id = s.form.questions[i].id.clone()
+        let empty = if s.form.questions[i].multi_select {
+            protocol.RequestQuestionsAnswer { kind: .Multi }
+        } else {
+            protocol.RequestQuestionsAnswer { kind: .Text, text: "" }
+        }
+        if rq_answer_index(s.form.answers, question_id) is .Some(index) {
+            s.form.answers[index].answer = empty
+        } else {
+            s.form.answers.push(protocol.RequestQuestionsAnswerEntry {
+                question_id,
+                answer: empty,
+            })
+        }
+    }
+    s.generation += 1
+    s.revision += 1
+}
+
+priv fn rq_init_rows(mut s: RequestQuestionsState, request_id: str, thread_id: str, rows: protocol.RequestQuestionsRowsPayload) {
+    s.mode = .Rows
+    s.request_id = request_id.clone()
+    s.thread_id = thread_id.clone()
+    s.request_type = "tool_user_input"
+    s.form = RequestQuestionsFormState {}
+    s.rows = RequestQuestionsRowsState {
+        options: rows.options.clone(),
+        multi_select: rows.multi_select,
+        uses_default_options: rows.uses_default_options,
+        selected: [],
+    }
+    s.generation += 1
+    s.revision += 1
+}
+
+/// Apply one runtime event. `request.opened` initializes or refreshes a form or
+/// option-row request; replaying the same request with the same payload keeps
+/// in-progress answers, while a new request id, thread or payload resets them.
+/// A matching `request.resolved` clears the surface; stale resolved events for
+/// another owner are ignored.
+pub fn request_questions_apply_event(mut s: RequestQuestionsState, event: protocol.RuntimeEvent) -> bool {
+    if event.kind == "request.resolved" {
+        if s.mode != .None && !s.request_id.is_empty() && event.request == s.request_id &&
+            (s.thread_id.is_empty() || event.thread == s.thread_id) {
+            rq_clear_state(mut s)
+            return true
+        }
+        return false
+    }
+    if event.kind != "request.opened" || event.request.is_empty() { return false }
+    if protocol.request_questions_parse_event(event) is .Some(parsed) {
+        let request_id = parsed.request_id.clone()
+        let thread_id = parsed.thread_id.clone()
+        match parsed.kind {
+            .Form(form) => {
+                if s.mode == .Form && s.request_id == request_id && s.thread_id == thread_id &&
+                    s.form.shape == form.shape && s.form.questions == form.questions {
+                    s.request_type = "tool_user_input"
+                    return false
+                }
+                rq_init_form(mut s, request_id, thread_id, form)
+                return true
+            }
+            .Rows(rows) => {
+                if s.mode == .Rows && s.request_id == request_id && s.thread_id == thread_id &&
+                    s.rows.multi_select == rows.multi_select && s.rows.options == rows.options &&
+                    s.rows.uses_default_options == rows.uses_default_options {
+                    s.request_type = "tool_user_input"
+                    return false
+                }
+                rq_init_rows(mut s, request_id, thread_id, rows)
+                return true
+            }
+        }
+    }
+    if s.mode != .None && event.request == s.request_id &&
+        (s.thread_id.is_empty() || event.thread == s.thread_id) {
+        rq_clear_state(mut s)
+        return true
+    }
+    false
+}

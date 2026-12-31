@@ -1,0 +1,192 @@
+/// One PR-ask chat session per review. A review's thread is created on its
+/// first question, remembered in a 20-review LRU, kept out of the sidebar
+/// while that review is on screen, and released (never deleted) when the
+/// selection moves or the overlay closes. All host work goes through the
+/// injected Connection with host/epoch/nonce/endpoint-bound receipts.
+namespace state
+
+pub const PR_ASK_REMEMBERED_THREADS: u64 = 20
+
+pub struct PrAskScope {
+    pub project_id: str = ""
+    pub pr_key: str = ""
+    pub cache_key: str = ""
+    pub pr_number: u64 = 0
+    pub worktree_path: str = ""
+    pub source: Option<protocol.Source> = .None
+    pub head_sha: str = ""
+    pub read_only: bool = false
+}
+
+pub struct PrAskReviewData {
+    pub title: str = ""
+    pub description: str = ""
+    pub base_branch: str = ""
+    pub url: str = ""
+    pub files: Vec<protocol.PrFile> = []
+    pub is_cross_repository: bool = false
+    pub worktrees: Vec<protocol.PrAskWorktree> = []
+}
+
+pub struct PrAskFailure {
+    pub message: str = ""
+    pub code: str = ""
+    pub uncertain: bool = false
+}
+
+pub struct PrAskNotice {
+    pub kind: str = ""
+    pub code: str = ""
+    pub detail: str = ""
+}
+
+pub struct PrAskEffects {
+    pub open_thread: str = ""
+    pub focus_composer: bool = false
+    pub close_mobile_utility_page: bool = false
+    pub close_overlay: bool = false
+}
+
+pub struct PrAskRetain {
+    pub id: str = ""
+    pub count: u64 = 0
+}
+
+pub struct PrAskThreadEntry {
+    pub key: str = ""
+    pub thread_id: str = ""
+    pub launched: bool = false
+    pub host_seen: bool = false
+}
+
+pub struct PrAskDraftEntry {
+    pub key: str = ""
+    pub value: str = ""
+}
+
+pub struct PrAskDelivery {
+    pub key: str = ""
+    pub seq: u64 = 0
+    pub phase: str = "starting"
+    pub mode: str = "launch"
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub token: u64 = 0
+    pub thread_id: str = ""
+    pub prompt: str = ""
+    pub text: str = ""
+    pub message: str = ""
+    pub code: str = ""
+    pub uncertain: bool = false
+    pub temp_retain: str = ""
+    pub launch: PrAskLaunch = PrAskLaunch {}
+}
+
+pub struct PrAskOutcome {
+    pub seq: u64 = 0
+    pub key: str = ""
+    pub accepted: bool = false
+    pub uncertain: bool = false
+    pub message: str = ""
+    pub code: str = ""
+    pub thread_id: str = ""
+}
+
+pub struct PrAskAction {
+    pub started: bool = false
+    pub seq: u64 = 0
+    pub reason: str = ""
+}
+
+pub struct PrAskSession {
+    pub scope: Option<PrAskScope> = .None
+    pub selection: Option<protocol.PrAskAgentSelection> = .None
+    pub reachable: bool = false
+    pub review: PrAskReviewData = PrAskReviewData {}
+    pub key: str = ""
+    pub available: bool = false
+    pub open_key: str = ""
+    pub open: bool = false
+    pub thread_id: str = ""
+    pub starting: bool = false
+    pub busy: bool = false
+    pub error: Option<PrAskFailure> = .None
+    pub draft: str = ""
+    pub book: PrAskBook = PrAskBook {}
+    pub threads: Vec<PrAskThreadEntry> = []
+    pub drafts: Vec<PrAskDraftEntry> = []
+    pub deliveries: Vec<PrAskDelivery> = []
+    pub retained: Vec<PrAskRetain> = []
+    pub current_retain: str = ""
+    pub notices: Vec<PrAskNotice> = []
+    pub outcomes: Vec<PrAskOutcome> = []
+    pub effects: PrAskEffects = PrAskEffects {}
+    pub revision: u64 = 0
+    pub next_seq: u64 = 1
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub client: str = ""
+    pub endpoint: str = ""
+}
+
+pub fn PrAskSession.new() -> PrAskSession { PrAskSession {} }
+
+priv fn pr_ask_thread_entry_index(s: PrAskSession, key: str) -> Option<u64> {
+    for i in 0..s.threads.len() {
+        if s.threads[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn pr_ask_thread_lookup(s: PrAskSession, key: str) -> Option<PrAskThreadEntry> {
+    let index = pr_ask_thread_entry_index(s, key)
+    match index {
+        .Some(i) => .Some(s.threads[i].clone()),
+        .None => .None
+    }
+}
+
+priv fn pr_ask_thread_forget(mut s: PrAskSession, key: str) {
+    let index = pr_ask_thread_entry_index(s, key)
+    match index {
+        .Some(i) => { let _ = s.threads.try_remove(i) }
+        .None => ()
+    }
+}
+
+priv fn pr_ask_thread_remember(mut s: PrAskSession, key: str, thread_id: str) {
+    if key.is_empty() || thread_id.is_empty() { return }
+    pr_ask_thread_forget(mut s, key)
+    s.threads.push(PrAskThreadEntry { key: key.clone(), thread_id: thread_id.clone(), launched: false, host_seen: false })
+    while s.threads.len() > PR_ASK_REMEMBERED_THREADS {
+        let _ = s.threads.try_remove(0)
+    }
+}
+
+priv fn pr_ask_thread_mark_launched(mut s: PrAskSession, key: str) {
+    let index = pr_ask_thread_entry_index(s, key)
+    match index {
+        .Some(i) => { s.threads[i].launched = true }
+        .None => ()
+    }
+}
+
+priv fn pr_ask_draft_store(mut s: PrAskSession, key: str, value: str) {
+    if key.is_empty() { return }
+    let index: Option<u64> = .None
+    for i in 0..s.drafts.len() {
+        if s.drafts[i].key == key {
+            index = .Some(i)
+            break
+        }
+    }
+    if index is .Some(i) { let _ = s.drafts.try_remove(i) }
+    if !value.is_empty() {
+        s.drafts.push(PrAskDraftEntry { key: key.clone(), value: value.clone() })
+        while s.drafts.len() > PR_ASK_REMEMBERED_THREADS {
+            let _ = s.drafts.try_remove(0)
+        }
+    }
+}

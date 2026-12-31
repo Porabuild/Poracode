@@ -1,0 +1,361 @@
+/// The row of small pills above the composer: what the agent is doing on the
+/// left, side chat and changed files on the right.
+namespace ui_app
+
+/// One turn of the ring around the running clock.
+priv const RING_SECONDS: f32 = 1.6
+const BUBBLE_SIDE: f32 = 28.0
+/// Free space between the scroll button and its neighbours.
+const BUBBLE_GAP: f32 = 6.0
+
+@derive(Copy, Eq)
+priv enum BubbleStatus { None, Preparing, Starting, Waiting, Counting }
+
+pub struct ComposerBubbles {
+    /// Shown words, and what a screen reader hears for the short phone form.
+    pub status: str = ""
+    pub spoken: str = ""
+    pub elapsed: str = ""
+    pub clock: state.TurnClock = state.TurnClock.new()
+    pub git: state.RowGit = state.RowGit {}
+    pub pulls: state.RowPulls = state.RowPulls {}
+    pub info_chips: state.MobileComposerInfoChipsState = state.mobile_composer_info_chips_new()
+    kind: BubbleStatus = .None
+    seconds: u64 = 0
+    locale: str = ""
+    thread: str = ""
+    own: bool = false
+    added: str = ""
+    removed: str = ""
+    number: str = ""
+    extra: str = ""
+    name: str = ""
+    worktree: str = ""
+    noted: bool = false
+    opened: bool = false
+    tip: ui.Rect = ui.Rect.zero()
+    tip_on: bool = false
+}
+
+/// The branch's own pull request, unless it is over and the checkout is shared.
+priv fn ComposerBubbles.pull(b: ComposerBubbles) -> bool {
+    b.git.pr_number != 0 && (b.own || (b.git.pr_state != "merged" && b.git.pr_state != "closed"))
+}
+
+priv fn ComposerBubbles.linked(b: ComposerBubbles) -> bool { !b.pull() && b.pulls.count > 0 }
+
+pub fn ComposerBubbles.changes(b: ComposerBubbles) -> bool {
+    b.git.changed() || b.own || b.pull() || b.linked()
+}
+
+/// Something runs in the background while the turn itself has nothing open.
+fn Model.waits_for_background(s: Model, thread: state.Thread, has_background: bool) -> bool {
+    thread.status == "working" && s.connection.timeline.open_turn.is_empty() && has_background &&
+        thread.attention != "needs_approval" && thread.attention != "needs_reply" && thread.attention != "error"
+}
+
+fn Model.refresh_bubbles(mut s: Model) {
+    if s.page != .Conversation || s.connection.timeline.thread.is_empty() {
+        if s.bubbles.kind != .None || !s.bubbles.thread.is_empty() { s.bubbles = ComposerBubbles {} }
+        return
+    }
+    let .Some(thread) = s.dock_thread() else { return }
+    if s.bubbles.thread != thread.id {
+        let chips = std.mem.replace(mut s.bubbles.info_chips, state.mobile_composer_info_chips_new())
+        chips.sync_control_slot(thread.id, "control", false)
+        s.bubbles = ComposerBubbles { thread: thread.id.clone(), info_chips: move chips }
+    }
+    let fresh = s.bubbles.locale != s.catalog.locale
+    s.refresh_status_bubble(thread, fresh)
+    s.refresh_changes_bubble(thread, fresh)
+    if fresh { s.bubbles.locale = s.catalog.locale.clone() }
+}
+
+priv fn Model.refresh_status_bubble(mut s: Model, thread: state.Thread, fresh: bool) {
+    let has_background = state.thread_tasks_present(s.connection.timeline.tasks)
+    let paused = !s.connection.timeline.requests.is_empty()
+    let running = state.turn_active(thread.status) || (has_background && thread.status != "error" && thread.status != "inactive")
+    let kind: BubbleStatus = if s.dock_worktree_pending() { .Preparing }
+        else if thread.status == "launching" { .Starting }
+        else if !running { .None }
+        else if !paused && s.waits_for_background(thread, has_background) { .Waiting }
+        else { .Counting }
+    let shown = kind
+    // The count goes on behind the other words, so it is right when they end.
+    if !running { s.bubbles.clock.stop() }
+    else {
+        let now = s.connection.clock()
+        let wall = s.connection.wall_ms
+        if !s.bubbles.clock.observe(thread, paused, wall, now) && kind == .Counting { shown = .None }
+    }
+    let seconds = if shown == .Counting { s.bubbles.clock.seconds } else { 0 }
+    if !fresh && shown == s.bubbles.kind && seconds == s.bubbles.seconds { return }
+    s.bubbles.kind = shown
+    s.bubbles.seconds = seconds
+    s.bubbles.elapsed = ""
+    let words = match shown {
+        .None => ""
+        .Preparing => s.catalog.text("Creating worktree…").to_owned()
+        .Starting => state.thread_runtime_status_label(thread, state.ThreadStatusFlags { has_background }, s.catalog)
+        .Waiting => s.catalog.text("Waiting for background tasks").to_owned()
+        .Counting => {
+            s.bubbles.elapsed = protocol.format_elapsed(seconds)
+            if seconds < 1 { s.catalog.text("Working…").to_owned() }
+            else { s.catalog.text("Working for {elapsed}").to_owned().replace("{elapsed}", s.bubbles.elapsed) }
+        }
+    }
+    s.bubbles.spoken = words.clone()
+    s.bubbles.status = move words
+}
+
+priv fn Model.refresh_changes_bubble(mut s: Model, thread: state.Thread, fresh: bool) {
+    let git = state.row_git(s.connection.workspace, thread.id)
+    let repo = s.git.repo
+    if !git.known && !repo.project.is_empty() && repo.host == s.connection.host_id &&
+        repo.project == thread.project && repo.worktree == thread.worktree {
+        git.additions = std.num.max(0i64, repo.snapshot.status.additions).to_u64()
+        git.deletions = std.num.max(0i64, repo.snapshot.status.deletions).to_u64()
+    }
+    let pulls = state.row_pulls(thread)
+    let own = !thread.worktree.is_empty()
+    let opened = s.git.visible && !s.git.files
+    if !fresh && s.bubbles.noted && git == s.bubbles.git && pulls == s.bubbles.pulls && own == s.bubbles.own &&
+        opened == s.bubbles.opened { return }
+    s.bubbles.noted = true
+    s.bubbles.own = own
+    s.bubbles.opened = opened
+    s.bubbles.added = "+${git.additions}"
+    s.bubbles.removed = "-${git.deletions}"
+    s.bubbles.worktree = if own { s.dock_thread_branch(thread) } else { "" }
+    s.bubbles.git = move git
+    s.bubbles.pulls = move pulls
+    let b = s.bubbles
+    let shown = b.pull()
+    let number = if shown { b.git.pr_number } else { b.pulls.number }
+    let others = if !shown { b.pulls.count.saturating_sub(1) }
+        else { state.linked_pulls(thread).count { link => !(link.project_id == thread.project && link.number == number) } }
+    let phrase = if shown { b.git.pr_phrase } else { b.pulls.phrase }
+    let name = s.catalog.text(if opened { "Close changes" } else { "Review changes" }).to_owned()
+    if shown || b.linked() { name.push(", #$number ${s.catalog.text(protocol.pr_status_label(phrase))}") }
+    if b.git.changed() { name.push(", ${b.added} ${b.removed}") }
+    s.bubbles.number = "#$number"
+    s.bubbles.extra = if others > 0 { "+$others" } else { "" }
+    s.bubbles.name = move name
+}
+
+fn Model.bubbles_deadline(s: Model) -> u64 {
+    if s.bubbles.kind == .Counting { s.bubbles.clock.deadline() } else { 0 }
+}
+
+priv fn bubble_font(size: f32) -> ui.Font {
+    ui.Font { size_pt: size, face: ui.FACE_MEDIUM, explicit_face: true, tabular_digits: true }
+}
+
+/// The shared pill material: composer glass with a hairline and a soft shadow.
+priv fn bubble_style(s: Model, t: poraui.theme.Theme) -> ui.Style {
+    let fill = css_over(t.background, poraui.core.with_alpha(app_composer_color(s), 0.84))
+    elevation_style(s, ui.Style {
+        bg: .Some(poraui.ink(fill)), border: .Some(poraui.ink(css_over(fill, poraui.core.with_alpha(t.foreground, 0.02))))
+        border_w: 1.0, radius: BUBBLE_SIDE * 0.5, overlay: true
+    }, protocol.ThemeShadow { alpha: 0.14, blur: 10.0, dy: 3.0 })
+}
+
+/// Width of everything in the changes pill, without its padding.
+priv fn changes_extent(s: Model, mut v: ui.View<Msg>) -> f32 {
+    let b = s.bubbles
+    let font = bubble_font(12.0)
+    let w: f32 = 0.0
+    if b.pull() || b.linked() {
+        w += 14.0 + BUBBLE_GAP + advance(s, mut v, b.number, font)
+        if !b.extra.is_empty() { w += BUBBLE_GAP + 12.0 + advance(s, mut v, b.extra, bubble_font(10.0)) }
+    } else if b.own { w += 14.0 }
+    if b.git.changed() {
+        if w > 0.0 { w += BUBBLE_GAP + 2.0 }
+        w += advance(s, mut v, b.added, font) + 4.0 + advance(s, mut v, b.removed, font)
+    }
+    w
+}
+
+priv fn changes_width(s: Model, mut v: ui.View<Msg>) -> f32 {
+    let b = s.bubbles
+    if !b.changes() { return 0.0 }
+    if !b.git.changed() && !b.pull() && !b.linked() { return BUBBLE_SIDE }
+    std.f32.ceil(changes_extent(s, mut v)) + 26.0
+}
+
+priv fn status_width(s: Model, mut v: ui.View<Msg>, width: f32) -> f32 {
+    if s.bubbles.status.is_empty() { return 0.0 }
+    std.f32.min(width, std.f32.ceil(advance(s, mut v, s.bubbles.status, bubble_font(12.0))) + 26.0)
+}
+
+/// Whether the scroll button, centred on the row, would touch a pill.
+pub fn bubbles_reach_center(width: f32, leading: f32, trailing: f32) -> bool {
+    if width <= 0.0 { return false }
+    let half = BUBBLE_SIDE * 0.5 + BUBBLE_GAP
+    leading > width * 0.5 - half || (trailing > 0.0 && width - trailing < width * 0.5 + half)
+}
+
+/// True when the scroll button must move to its own line above the pills.
+fn bubbles_lift_control(s: Model, mut v: ui.View<Msg>, width: f32) -> bool {
+    let trailing = changes_width(s, mut v)
+    if side_chat_offered(s) { trailing += BUBBLE_SIDE + (if trailing > 0.0 { BUBBLE_GAP } else { 0.0 }) }
+    trailing += dock_bubbles_width(s, mut v)
+    if trailing > 0.0 { trailing += 12.0 }
+    bubbles_reach_center(width, status_width(s, mut v, width), trailing)
+}
+
+fn composer_bubbles(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = page_theme(s)
+    v.row("chips", ui.Box { w: .Fixed(width), h: .Fixed(0.0), align: .End, gap: BUBBLE_GAP, pad: ui.Insets { right: 12.0 } }) { mut v =>
+        let lead = status_width(s, mut v, width)
+        if lead > 0.0 {
+            v.row("status", ui.Box { w: .Fixed(lead), h: .Fixed(BUBBLE_SIDE), align: .Center, justify: .Center, style: v.style(bubble_style(s, t)) }) { mut v =>
+                v.text_box("text", s.bubbles.status, .Hug, .Hug, v.style(ui.Style { font: bubble_font(12.0), color: .Some(poraui.ink(t.muted)) }))
+            }
+            v.describe(ui.READ_ONLY, s.bubbles.spoken)
+        }
+        v.spacer("space", .Fill, .Hug)
+        side_chat_bubble(s, mut v)
+        dock_bubbles_row(s, mut v)
+        let w = changes_width(s, mut v)
+        if w > 0.0 { changes_bubble(s, mut v, w, t) }
+    }
+}
+
+priv fn changes_bubble(s: Model, mut v: ui.View<Msg>, width: f32, t: poraui.theme.Theme) {
+    let b = s.bubbles
+    v.stack("diff", ui.Box { w: .Fixed(width), h: .Fixed(BUBBLE_SIDE), style: v.style(bubble_style(s, t)) }) { mut v =>
+        let clear = ui.Color.clear()
+        v.button_box("target", b.name, .Fill, .Fill, v.style(ui.Style {
+            color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: BUBBLE_SIDE * 0.5
+        }), .Git(.Toggle))
+        v.describe(ui.SELECTABLE | (if b.opened { ui.SELECTED } else { 0u8 }), b.worktree)
+        if !b.worktree.is_empty() {
+            poraui.hover_target(mut v, b.tip_on) { event => match event {
+                .Enter(anchor) => .WorktreeTip { anchor, show: true }
+                .Leave => .WorktreeTip { anchor: ui.Rect.zero(), show: false }
+            } }
+        }
+        v.row("item", ui.Box { h: .Fill, gap: BUBBLE_GAP, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            changes_marks(s, mut v, t, 12.0, false)
+        }
+    }
+}
+
+/// Pull request or worktree mark, then the changed lines.
+fn changes_marks(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, size: f32, phone: bool) {
+    let b = s.bubbles
+    let words = poraui.Text { size, face: ui.FACE_MEDIUM }
+    let marked = b.pull() || b.linked()
+    if b.pull() {
+        if b.git.pr_queued && b.git.pr_state == "open" && !b.git.pr_draft {
+            pr_state_icon(s, mut v, "pull", t, "open", PrStateFlags { in_merge_queue: true }, b.git.pr_tone, 14.0)
+        } else {
+            draw_icon(mut v, "pull", .GitPullRequest, 14.0, pr_mark_tint(s, t, pr_neutral_tone(b.git.pr_tone, .Success)), "")
+        }
+    } else if b.linked() {
+        pr_state_icon(s, mut v, "pull", t, b.pulls.state, PrStateFlags { is_draft: b.pulls.draft, in_merge_queue: b.pulls.queued }, b.pulls.tone, 14.0)
+    } else if b.own { draw_lucide(mut v, "fork", .Builtin(.GitFork), 14.0, t.muted) }
+    else if phone { draw_icon(mut v, "branch", .GitBranch, 14.0, t.muted, "") }
+    if marked {
+        poraui.text(mut v, "number", b.number, t, words)
+        if !b.extra.is_empty() {
+            let fill = ui.Style { bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.08))), radius: 8.0 }
+            v.row("extra", ui.Box { h: .Fixed(16.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(fill) }) { mut v =>
+                poraui.text(mut v, "count", b.extra, t, poraui.Text { size: 10.0, face: ui.FACE_MEDIUM, muted: true })
+            }
+        }
+    }
+    if b.git.changed() {
+        v.row("count", ui.Box { align: .Center, gap: 4.0, pad: ui.Insets { left: if marked || b.own { 2.0 } else { 0.0 } } }) { mut v =>
+            poraui.text(mut v, "added", b.added, t, poraui.Text { size, face: ui.FACE_MEDIUM, color: .Some(t.success) })
+            poraui.text(mut v, "removed", b.removed, t, poraui.Text { size, face: ui.FACE_MEDIUM, color: .Some(t.danger) })
+        }
+    }
+}
+
+/// The branch name over the changes pill of a conversation in its own checkout.
+fn worktree_tip(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    if !s.bubbles.tip_on || s.bubbles.worktree.is_empty() || s.page != .Conversation || compact(s.surface, v.width()) { return }
+    poraui.tooltip(mut v, "worktree-tip", s.bubbles.worktree, popover_theme(s, t),
+        poraui.Popover { anchor: s.bubbles.tip, placement: .Top, dismiss_outside: false }, .WorktreeTip { anchor: ui.Rect.zero(), show: false })
+}
+
+fn Model.worktree_tip_event(mut s: Model, anchor: ui.Rect, show: bool) {
+    s.bubbles.tip_on = show
+    if show { s.bubbles.tip = anchor }
+}
+
+/// A clock with a light running around it while the agent works.
+priv fn turn_mark(mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    v.stack("mark", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
+        let turning = v.springs.pref == .Full
+        v.canvas("ring", ui.Size { w: 20.0, h: 20.0 }) { mut ctx, _ =>
+            let center = ui.canvas.Pt.new(10.0, 10.0)
+            // The CSS gradient rises to full ink by 60 degrees, holds to 90 and is gone by 140.
+            for step in 0..14u64 {
+                let from = step.to_f32() * 10.0
+                let mid = from + 5.0
+                let alpha = if mid < 60.0 { mid / 60.0 } else if mid < 90.0 { 1.0 } else { (140.0 - mid) / 50.0 }
+                ctx.arc(center, 9.25, (from - 90.0) * std.f32.TAU / 360.0, 0.1746, ui.canvas.StrokeStyle {
+                    width: 1.5, ink: poraui.ink(poraui.core.with_alpha(t.foreground, alpha))
+                    drift: if turning { .Spin { rad_per_s: std.f32.TAU / RING_SECONDS } } else { .Still }
+                })
+            }
+        }
+        v.row("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            draw_icon(mut v, "clock", .Clock, 14.0, t.foreground, "")
+        }
+    }
+}
+
+/// The phone's first chip: a running clock and the elapsed time, or the words.
+fn phone_status(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let b = s.bubbles
+    if b.kind == .None { return }
+    let style = ui.Style { bg: .Some(poraui.ink(t.default)), border: .Some(poraui.ink(t.border)), border_w: 1.0, radius: BUBBLE_SIDE * 0.5 }
+    v.row("status", ui.Box { h: .Fixed(BUBBLE_SIDE), align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(style) }) { mut v =>
+        v.row("item", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            v.decorative()
+            if b.kind == .Counting {
+                if b.clock.paused { draw_lucide(mut v, "pause", .Builtin(.CirclePause), 14.0, t.muted) } else { turn_mark(mut v, t) }
+                let ink = if b.clock.paused { t.muted } else { t.foreground }
+                v.text_box("elapsed", b.elapsed, .Hug, .Hug, v.style(ui.Style { font: bubble_font(11.0), color: .Some(poraui.ink(ink)) }))
+            } else {
+                v.text_box("text", b.status, .Hug, .Hug, v.style(ui.Style { font: bubble_font(11.0), color: .Some(poraui.ink(t.muted)) }))
+            }
+        }
+    }
+    v.describe(ui.READ_ONLY, b.spoken)
+}
+
+/// Resolve the active thread's compact composer summary model label.
+pub fn Model.compact_composer_model_label(
+    s: Model,
+    agent_json: str,
+    thread_config_json: str,
+    session_options_json: str,
+) -> str {
+    let _ = s.connection.epoch
+    state.mobile_composer_summary_model_label(agent_json, thread_config_json, session_options_json)
+}
+
+/// Toggle the compact background-tasks info chip sheet for the active thread.
+pub fn Model.compact_info_chips_toggle_tasks(
+    mut s: Model,
+    thread_id: str,
+    tasks: Vec<state.CompactTaskRow>,
+) -> bool {
+    if s.bubbles.info_chips.sheet_open {
+        s.bubbles.info_chips.close_tasks_sheet(thread_id, tasks)
+        return false
+    }
+    s.bubbles.info_chips.open_tasks_sheet(thread_id, tasks)
+}
+
+/// Format the active goal chip for the compact composer bar.
+pub fn Model.compact_goal_chip(s: Model, status: str, time_used_seconds: u64) -> state.CompactGoalChip {
+    let _ = s.connection.epoch
+    state.mobile_composer_goal_chip(status, time_used_seconds)
+}

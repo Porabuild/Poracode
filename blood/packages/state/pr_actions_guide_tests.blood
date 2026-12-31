@@ -1,0 +1,361 @@
+namespace state
+
+priv fn pr_actions_guide_t_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/pairing-token-response.json")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?, "")?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = s.take()
+    s.nonce = "device"
+    s.phase = .Live
+    s.host_id = "desktop-fixture-001"
+    s.epoch = 3
+    s.scopes = protocol.ALL_SCOPES
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    s.contract = .Some(protocol.Schema.load(source)?)
+    move s
+}
+
+priv fn pr_actions_guide_t_source() -> protocol.Source {
+    let decisions: Vec<str> = ["comment", "approve", "request-changes"]
+    protocol.Source {
+        forge: "github", host: "https://github.com", repository: "owner/repo", remote: "origin"
+        account: .Some(protocol.PrAccount {
+            forge: "github", host: "https://github.com", login: "viewer"
+        })
+        capabilities: protocol.Capabilities { review_decisions: decisions }
+    }
+}
+
+priv fn pr_actions_guide_t_input(number: u64) -> PrGuideInput {
+    PrGuideInput {
+        location: r#"{"kind":"posix","path":"/repo"}"#
+        source: .Some(pr_actions_guide_t_source()), number
+    }
+}
+
+priv fn pr_actions_guide_t_remote_input() -> PrGuideInput {
+    PrGuideInput {
+        location: r#"{"kind":"posix","path":"/repo","remoteServerId":"review-desktop"}"#
+        source: .Some(pr_actions_guide_t_source()), number: 7
+    }
+}
+
+priv fn pr_actions_guide_t_caps(qualified: bool) -> str {
+    let extra = if qualified { ",\"supportsReadOnlyOneShotWorkspace\":true" } else { "" }
+    "{\"supportsOneShot\":true$extra,\"models\":[{\"id\":\"writer-model\",\"label\":\"Writer model\"}],\"efforts\":[],\"modelEfforts\":{},\"modes\":[],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":false,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"presentationMode\":\"terminal\",\"settingDefs\":[]}"
+}
+
+priv fn pr_actions_guide_t_agent_wire(kind: str, label: str, qualified: bool) -> str {
+    "{\"kind\":\"$kind\",\"label\":\"$label\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":${pr_actions_guide_t_caps(qualified)}}"
+}
+
+priv fn pr_actions_guide_t_writer(kind: str) -> protocol.PrActionsGuideWriter fails { std.json.Bad, protocol.Rejection } {
+    let wire = pr_actions_guide_t_agent_wire(kind, "Writer", true)
+    let parsed = agent(std.json.Cursor.new(wire))?
+    let writer = pr_actions_guide_agent_writer(parsed)
+    let .Some(value) = writer else { fail .Invalid }
+    move value
+}
+
+priv fn pr_actions_guide_t_body(status: str, stale: bool, hash: str, with_guide: bool,
+    with_questions: bool) -> str {
+    let questions = if with_questions { "[\"Why does this change behavior?\"]" } else { "[]" }
+    let guide = if with_guide {
+        "{\"version\":1,\"fingerprint\":\"one\",\"createdAt\":\"2026-10-20T00:00:00Z\",\"model\":\"writer-model\",\"summary\":\"The complete change\",\"stops\":[{\"title\":\"First stop\",\"body\":\"Read behavior\",\"lookClosely\":true,\"files\":[\"a.ts\"],\"excerpts\":[{\"path\":\"a.ts\",\"side\":\"RIGHT\",\"startLine\":1,\"endLine\":1,\"text\":\"currentCode()\"}],\"questions\":$questions},{\"title\":\"Mechanical changes\",\"body\":\"Generated snapshots\",\"lookClosely\":false,\"files\":[\"snapshot.txt\"],\"excerpts\":[],\"questions\":[]}]}"
+    } else { "null" }
+    "{\"status\":\"$status\",\"stale\":${std.json.encode(stale)},\"diffHash\":\"$hash\",\"guide\":$guide}"
+}
+
+priv fn pr_actions_guide_t_reply(body: str) -> str {
+    "{\"result\":$body}"
+}
+
+priv fn pr_actions_guide_t_payload(req: protocol.Request) -> std.json.Cursor fails { std.json.Bad } {
+    std.json.Cursor.new(req.body).field("payload")?
+}
+
+priv fn pr_actions_guide_t_ready_state(mut c: Connection, body: str) -> PrGuide {
+    let input = pr_actions_guide_t_input(7)
+    let s = PrGuide.new(.Some(input.clone()))
+    s.configure(mut c, input, PrGuideSurface {})
+    assert s.refresh(mut c)
+    let .Some(req) = c.take() else { assert false; return s }
+    assert c.accept(req, 200, pr_actions_guide_t_reply(body), "")
+    assert s.update(mut c)
+    move s
+}
+
+test "review guide uses the review desktop writer and preserves the remote review input" {
+    let c = provide { std.sys.Host } { pr_actions_guide_t_connection()? }
+    let remote_wire = pr_actions_guide_t_agent_wire("fixture-writer", "Remote desktop writer", true)
+    let local_wire = pr_actions_guide_t_agent_wire("other-writer", "Other desktop writer", true)
+    let remote_agent = agent(std.json.Cursor.new(remote_wire))?
+    let local_agent = agent(std.json.Cursor.new(local_wire))?
+    let remote_writers = pr_actions_guide_agents_writers([remote_agent])
+    let local_writers = pr_actions_guide_agents_writers([local_agent])
+    assert remote_writers.len() == 1 && remote_writers[0].kind == "fixture-writer"
+    assert local_writers.len() == 1 && local_writers[0].kind == "other-writer"
+    let chosen = protocol.pr_actions_guide_choose_writer(remote_writers, "auto")
+    let .Some(writer) = chosen else { assert false; return }
+    assert writer.kind == "fixture-writer"
+    let input = pr_actions_guide_t_remote_input()
+    let s = PrGuide.new(.Some(input.clone()))
+    s.configure(mut c, input, PrGuideSurface {})
+    assert s.refresh(mut c)
+    let .Some(read_req) = c.take() else { assert false; return }
+    assert protocol.call_name(read_req.body)? == "forgeGetPrReviewGuide"
+    let read_payload = pr_actions_guide_t_payload(read_req)?
+    assert read_payload.field("projectLocation")?.field("remoteServerId")?.as_str()? == "review-desktop"
+    assert read_payload.field("prNumber")?.as_u64()? == 7
+    assert read_payload.field("forgeRepository")?.as_str()? == "owner/repo"
+    assert read_payload.field("forgeAccount")?.field("login")?.as_str()? == "viewer"
+    let hash = protocol.pr_actions_guide_sha256_hex("displayed diff")
+    assert c.accept(read_req, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("ready", false, hash, true, false)), "")
+    assert s.update(mut c)
+    assert s.result is .Some(result) && result.status == .Ready
+    assert s.write(mut c, .Some(writer))
+    let .Some(write_req) = c.take() else { assert false; return }
+    assert protocol.call_name(write_req.body)? == "forgeWritePrReviewGuide"
+    let write_payload = pr_actions_guide_t_payload(write_req)?
+    assert write_payload.field("projectLocation")?.field("remoteServerId")?.as_str()? == "review-desktop"
+    assert write_payload.field("agentKind")?.as_str()? == "fixture-writer"
+    assert c.accept(write_req, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("generating", false, hash, false, false)), "")
+    assert s.update(mut c)
+    assert s.result is .Some(result) && result.status == .Generating && !s.loading
+}
+
+test "review guide navigates stops, opens files and offers finish on the last stop" {
+    let c = provide { std.sys.Host } { pr_actions_guide_t_connection()? }
+    let hash = protocol.pr_actions_guide_sha256_hex("displayed diff")
+    let s = pr_actions_guide_t_ready_state(mut c, pr_actions_guide_t_body("ready", false, hash, true, false))
+    assert s.stop_count() == 2 && s.current_index() == 0
+    let .Some(first) = s.current_stop() else { assert false; return }
+    assert first.title == "First stop" && first.files.len() == 1 && first.files[0] == "a.ts"
+    assert !s.can_back() && s.can_next() && !s.on_last_stop()
+    assert s.next_stop()
+    assert s.current_index() == 1 && s.on_last_stop() && !s.can_next()
+    let .Some(second) = s.current_stop() else { assert false; return }
+    assert second.title == "Mechanical changes"
+    assert s.set_stop(99)
+    assert s.current_index() == 1
+    assert s.back_stop() && s.current_index() == 0
+    assert !s.back_stop()
+}
+
+test "review guide asks about the current stop, a suggested question and the exact excerpt" {
+    let c = provide { std.sys.Host } { pr_actions_guide_t_connection()? }
+    let hash = protocol.pr_actions_guide_sha256_hex("displayed diff")
+    let s = pr_actions_guide_t_ready_state(mut c, pr_actions_guide_t_body("ready", false, hash, true, true))
+    assert s.ask_enabled(.Some("displayed diff"), true)
+    assert !s.ask_enabled(.Some("displayed diff"), false)
+    let .Some(stop) = s.current_stop() else { assert false; return }
+    assert stop.questions.len() == 1 && stop.questions[0] == "Why does this change behavior?"
+    let stop_json = protocol.pr_actions_guide_ask_stop(stop)
+    let stop_root = std.json.Cursor.new(stop_json)
+    assert stop_root.field("title")?.as_str()? == "First stop"
+    assert stop_root.field("body")?.as_str()? == "Read behavior"
+    let files = stop_root.field("files")?
+    let .Some(item) = files.next_elem()? else { assert false; return }
+    assert item.as_str()? == "a.ts"
+    let question_json = protocol.pr_actions_guide_ask_question(stop, stop.questions[0])
+    assert std.json.Cursor.new(question_json).field("question")?.as_str()? == "Why does this change behavior?"
+    let excerpt_json = protocol.pr_actions_guide_ask_excerpt(stop, stop.excerpts[0])
+    let excerpt = std.json.Cursor.new(excerpt_json).field("excerpt")?
+    assert excerpt.field("path")?.as_str()? == "a.ts"
+    assert excerpt.field("text")?.as_str()? == "currentCode()"
+    assert !s.ask_enabled(.Some("newer diff"), true)
+    assert s.excerpts_visible(.Some("displayed diff"))
+    assert !s.excerpts_visible(.Some("newer diff"))
+}
+
+test "review guide hides stale and newer guide excerpts while retaining text and rewrite" {
+    let c = provide { std.sys.Host } { pr_actions_guide_t_connection()? }
+    let hash = protocol.pr_actions_guide_sha256_hex("displayed diff")
+    assert hash == "2f44ad320c0aff7c8796efc0877e1ead38e4fb4486c6f5254db2d460412b69fa"
+    let stale_state = PrGuide.new(.Some(pr_actions_guide_t_input(7)))
+    stale_state.configure(mut c, pr_actions_guide_t_input(7), PrGuideSurface {})
+    assert stale_state.refresh(mut c)
+    let .Some(stale_req) = c.take() else { assert false; return }
+    assert c.accept(stale_req, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("ready", true, hash, true, false)), "")
+    assert stale_state.update(mut c)
+    assert stale_state.stale(.Some("displayed diff"))
+    assert stale_state.excerpts_visible(.Some("displayed diff")) == false
+    assert !stale_state.ask_enabled(.Some("displayed diff"), true)
+    assert stale_state.rewrite_enabled(true)
+    let .Some(stop) = stale_state.current_stop() else { assert false; return }
+    assert stop.title == "First stop"
+    // Newer guide hash is hidden until the displayed diff matches it.
+    let newer_hash = protocol.pr_actions_guide_sha256_hex("newer diff")
+    let newer_state = PrGuide.new(.Some(pr_actions_guide_t_input(7)))
+    newer_state.configure(mut c, pr_actions_guide_t_input(7), PrGuideSurface {})
+    assert newer_state.refresh(mut c)
+    let .Some(newer_req) = c.take() else { assert false; return }
+    assert c.accept(newer_req, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("ready", false, newer_hash, true, false)), "")
+    assert newer_state.update(mut c)
+    assert newer_state.stale(.Some("displayed diff"))
+    assert !newer_state.excerpts_visible(.Some("displayed diff"))
+    assert newer_state.excerpts_visible(.Some("newer diff"))
+    assert !newer_state.stale(.Some("newer diff"))
+    // A matching guide renders without any WebCrypto layer.
+    let match_state = PrGuide.new(.Some(pr_actions_guide_t_input(7)))
+    match_state.configure(mut c, pr_actions_guide_t_input(7), PrGuideSurface {})
+    assert match_state.refresh(mut c)
+    let .Some(match_req) = c.take() else { assert false; return }
+    assert c.accept(match_req, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("ready", false, hash, true, false)), "")
+    assert match_state.update(mut c)
+    assert match_state.excerpts_visible(.Some("displayed diff"))
+    assert match_state.rewrite_enabled(true)
+}
+
+test "review guide starts one scoped writer with the selected model and preserves the request after leaving" {
+    let c = provide { std.sys.Host } { pr_actions_guide_t_connection()? }
+    let hash = protocol.pr_actions_guide_sha256_hex("displayed diff")
+    let input = pr_actions_guide_t_input(7)
+    let s = PrGuide.new(.Some(input.clone()))
+    s.configure(mut c, input, PrGuideSurface {})
+    assert s.refresh(mut c)
+    let .Some(empty_req) = c.take() else { assert false; return }
+    assert c.accept(empty_req, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("empty", false, hash, false, false)), "")
+    assert s.update(mut c)
+    assert !s.loading
+    s.set_instructions("Show risks first")
+    let writer = pr_actions_guide_t_writer("fixture-writer")?
+    assert s.write(mut c, .Some(writer))
+    let .Some(write_req) = c.take() else { assert false; return }
+    assert protocol.call_name(write_req.body)? == "forgeWritePrReviewGuide"
+    let payload = pr_actions_guide_t_payload(write_req)?
+    assert payload.field("agentKind")?.as_str()? == "fixture-writer"
+    let selection = payload.field("selection")?
+    assert selection.field("model")?.as_str()? == "writer-model"
+    assert selection.field("effort")?.as_str()? == ""
+    assert !selection.field("fast")?.as_bool()?
+    assert payload.field("instructions")?.as_str()? == "Show risks first"
+    assert payload.get_field("language")?.is_none()
+    // Leaving releases the consumer but the host write still completes.
+    s.dispose(mut c)
+    assert c.accept(write_req, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("generating", false, hash, false, false)), "")
+    assert !s.update(mut c)
+    let next = PrGuide.new(.Some(input.clone()))
+    next.configure(mut c, input, PrGuideSurface {})
+    assert next.refresh(mut c)
+    let .Some(refresh_req) = c.take() else { assert false; return }
+    assert protocol.call_name(refresh_req.body)? == "forgeGetPrReviewGuide"
+    assert c.accept(refresh_req, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("generating", false, hash, false, false)), "")
+    assert next.update(mut c)
+    assert next.result is .Some(value) && value.status == .Generating
+    assert next.loading == false
+}
+
+test "review guide waits until the selected review is ready and never offers an unqualified writer" {
+    let c = provide { std.sys.Host } { pr_actions_guide_t_connection()? }
+    let input = pr_actions_guide_t_input(7)
+    let s = PrGuide.new(.Some(input.clone()))
+    s.configure(mut c, input, PrGuideSurface { disabled: true })
+    assert !s.refresh(mut c)
+    assert c.take().is_none()
+    s.configure(mut c, input, PrGuideSurface {})
+    assert s.refresh(mut c)
+    let hash = protocol.pr_actions_guide_sha256_hex("displayed diff")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("ready", false, hash, true, false)), "")
+    assert s.update(mut c)
+    assert s.result is .Some(value) && value.status == .Ready
+    let wire = pr_actions_guide_t_agent_wire("fixture-writer", "Unqualified writer", false)
+    let parsed = agent(std.json.Cursor.new(wire))?
+    assert pr_actions_guide_agent_writer(parsed).is_none()
+    let writers = pr_actions_guide_agents_writers([parsed])
+    assert writers.is_empty()
+    assert !s.rewrite_enabled(false)
+    assert !s.write(mut c, .None)
+    assert c.take().is_none()
+}
+
+test "review guide keeps cached navigation read-only without permitting a rewrite" {
+    let c = provide { std.sys.Host } { pr_actions_guide_t_connection()? }
+    let hash = protocol.pr_actions_guide_sha256_hex("displayed diff")
+    let input = pr_actions_guide_t_input(7)
+    let s = PrGuide.new(.Some(input.clone()))
+    s.configure(mut c, input, PrGuideSurface { read_only: true })
+    assert s.refresh(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("ready", false, hash, true, false)), "")
+    assert s.update(mut c)
+    assert s.result is .Some(value) && value.status == .Ready
+    assert !s.rewrite_enabled(true)
+    assert !s.loading
+    assert s.next_stop()
+    let .Some(second) = s.current_stop() else { assert false; return }
+    assert second.title == "Mechanical changes"
+    let writer = pr_actions_guide_t_writer("fixture-writer")?
+    assert !s.write(mut c, .Some(writer))
+    assert c.take().is_none()
+    s.result = .Some(protocol.PrActionsGuideResult { status: .Generating })
+    assert !s.poll_active()
+    assert !s.poll(mut c)
+    assert c.take().is_none()
+}
+
+test "review guide polls only while generating and not disabled or read-only" {
+    let c = provide { std.sys.Host } { pr_actions_guide_t_connection()? }
+    let hash = protocol.pr_actions_guide_sha256_hex("displayed diff")
+    let input = pr_actions_guide_t_input(7)
+    let s = PrGuide.new(.Some(input.clone()))
+    s.configure(mut c, input, PrGuideSurface {})
+    assert s.refresh(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("generating", false, hash, false, false)), "")
+    assert s.update(mut c)
+    assert s.poll_active()
+    assert s.poll(mut c)
+    let .Some(poll_req) = c.take() else { assert false; return }
+    assert protocol.call_name(poll_req.body)? == "forgeGetPrReviewGuide"
+    assert c.accept(poll_req, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("ready", false, hash, true, false)), "")
+    assert s.update(mut c)
+    assert !s.poll_active() && !s.poll(mut c) && c.take().is_none()
+    s.disabled = true
+    s.result = .Some(protocol.PrActionsGuideResult { status: .Generating })
+    assert !s.poll_active() && !s.poll(mut c)
+    s.disabled = false
+    s.read_only = true
+    assert !s.poll_active() && !s.poll(mut c)
+    assert c.take().is_none()
+}
+
+test "review guide fences late replies across epochs and clears host results on switch" {
+    let c = provide { std.sys.Host } { pr_actions_guide_t_connection()? }
+    let hash = protocol.pr_actions_guide_sha256_hex("displayed diff")
+    let input = pr_actions_guide_t_input(7)
+    let s = PrGuide.new(.Some(input.clone()))
+    s.configure(mut c, input, PrGuideSurface {})
+    assert s.refresh(mut c)
+    let .Some(held) = c.take() else { assert false; return }
+    c.epoch += 1
+    let _ = s.update(mut c)
+    assert s.result.is_none() && !s.loading
+    assert !c.accept(held, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("ready", false, hash, true, false)), "")
+    c.active = .None
+    assert s.refresh(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("ready", false, hash, true, false)), "")
+    assert s.update(mut c)
+    assert s.result is .Some(value) && value.status == .Ready
+    c.host_id = "other-host"
+    let _ = s.update(mut c)
+    assert s.result.is_none() && s.loading && s.host == "other-host"
+    let s2 = PrGuide.new(.Some(input.clone()))
+    s2.configure(mut c, input, PrGuideSurface {})
+    assert s2.refresh(mut c)
+    let .Some(dispose_req) = c.take() else { assert false; return }
+    s2.dispose(mut c)
+    assert c.accept(dispose_req, 200, pr_actions_guide_t_reply(pr_actions_guide_t_body("ready", false, hash, true, false)), "")
+    assert !s2.update(mut c)
+    assert s2.result.is_none()
+}

@@ -1,0 +1,145 @@
+namespace protocol
+
+priv fn cs_test_command(id: str) -> SlashCommand {
+    SlashCommand { id: id.clone(), label: id.clone() }
+}
+
+priv fn cs_test_skill(id: str, skill_name: str) -> SlashCommand {
+    SlashCommand {
+        id: id.clone(), label: id.clone(), section: "skills", skill_name: .Some(skill_name.clone())
+    }
+}
+
+priv fn cs_test_match(tier: SlashCommandMatchTier, start: u64, end: u64) -> Option<SlashCommandMatch> {
+    .Some(SlashCommandMatch {
+        tier: tier,
+        highlight: .Some(SlashCommandHighlight { start: start, end: end })
+    })
+}
+
+test "matches a name that starts with the query" {
+    assert slash_command_match(cs_test_command("auto-mode-setup"), "auto") ==
+        cs_test_match(.Prefix, 0, 4)
+}
+
+test "matches a query at the start of a later word" {
+    assert slash_command_match(cs_test_command("auto-mode-setup"), "s") ==
+        cs_test_match(.WordStart, 10, 11)
+}
+
+test "treats each separator in a command name as a word boundary" {
+    for id in ["run_tests", "run:tests", "run.tests", "run/tests"] {
+        assert slash_command_match(cs_test_command(id), "te") ==
+            cs_test_match(.WordStart, 4, 6)
+    }
+}
+
+test "lets a word-start match run across separators" {
+    assert slash_command_match(cs_test_command("auto-mode-setup"), "mode-s") ==
+        cs_test_match(.WordStart, 5, 11)
+}
+
+test "falls back to a match inside a word" {
+    assert slash_command_match(cs_test_command("auto-mode-setup"), "tup") ==
+        cs_test_match(.Substring, 12, 15)
+}
+
+test "matches every name with an empty query" {
+    assert slash_command_match(cs_test_command("auto-mode-setup"), "") ==
+        cs_test_match(.Prefix, 0, 0)
+}
+
+test "returns null when the query does not appear in the name" {
+    assert slash_command_match(cs_test_command("auto-mode-setup"), "ams").is_none()
+}
+
+test "restricts dollar queries to skills and highlights the name without the prefix" {
+    let skill = cs_test_skill("skill:simplify", "simplify")
+    assert slash_command_match(cs_test_command("simplify"), "$$sim").is_none()
+    assert slash_command_match(cs_test_command("help"), "$").is_none()
+    assert slash_command_match(skill, "$$sim") == cs_test_match(.Prefix, 0, 3)
+    assert slash_command_match(skill, "$") == cs_test_match(.Prefix, 0, 0)
+}
+
+test "matches and highlights the displayed skill name" {
+    let skill = cs_test_skill("skill:simplify", "simplify")
+    assert slash_command_match(skill, "sim") == cs_test_match(.Prefix, 0, 3)
+}
+
+test "matches the wire id without highlighting the displayed name" {
+    let skill = cs_test_skill("skill:simplify", "simplify")
+    assert slash_command_match(skill, "skill:s") == .Some(SlashCommandMatch {
+        tier: .Prefix, highlight: .None
+    })
+}
+
+test "highlights the match at its position in the original name" {
+    assert slash_command_match(cs_test_command("İ-setup"), "set") ==
+        cs_test_match(.WordStart, 2, 5)
+}
+
+test "highlights a match that covers the expanded character" {
+    assert slash_command_match(cs_test_command("İsetup"), "İs") ==
+        cs_test_match(.Prefix, 0, 2)
+}
+
+test "ignores case" {
+    assert slash_command_match(cs_test_command("Auto-Mode-Setup"), "SET") ==
+        cs_test_match(.WordStart, 10, 13)
+}
+
+test "slash command matching matches per-character names and contextual query lowercase" {
+    assert slash_command_match(cs_test_command("ΟΣ"), "οσ") == cs_test_match(.Prefix, 0, 2)
+    assert slash_command_match(cs_test_command("ος"), "ΟΣ") == cs_test_match(.Prefix, 0, 2)
+}
+
+test "slash command catalogue decodes generic command and skill descriptors" {
+    let raw = r#"[{"id":"status","label":"status","description":"Show config","argumentHint":"[item]","extra":true},{"id":"skill:review","label":"Review","section":"skills","skillName":"review","skillPath":"/skills/review/SKILL.md","skillInvocation":"/review","skillProvider":"shared","skillScope":"global","pluginId":"plugin-a","pluginName":"Plugin A"}]"#
+    let .Some(commands) = slash_commands(raw) else { assert false; return }
+    assert commands.len() == 2
+    assert commands[0].id == "status" && commands[0].label == "status"
+    assert commands[0].description == "Show config" && commands[0].argument_hint == "[item]"
+    assert commands[0].section.is_empty() && commands[0].skill_name.is_none()
+    assert !is_skill_command(commands[0]) && slash_command_display_id(commands[0]) == "status"
+    assert commands[1].id == "skill:review" && commands[1].label == "Review"
+    assert commands[1].section == "skills" && commands[1].skill_name == .Some("review")
+    assert commands[1].skill_path == .Some("/skills/review/SKILL.md")
+    assert commands[1].skill_invocation == .Some("/review")
+    assert commands[1].skill_provider == .Some("shared")
+    assert commands[1].skill_scope == "global" && commands[1].plugin_id == .Some("plugin-a")
+    assert commands[1].plugin_name == .Some("Plugin A")
+    assert is_skill_command(commands[1]) && slash_command_display_id(commands[1]) == "review"
+    assert slash_command_match(commands[1], "$$review") == cs_test_match(.Prefix, 0, 6)
+}
+
+test "slash command catalogue rejects malformed entries and trailing data" {
+    assert slash_commands("").is_none()
+    assert slash_commands("[] trailing").is_none()
+    assert slash_commands("{\"commands\":[]}").is_none()
+    assert slash_commands("[{\"id\":\"\",\"label\":\"x\"}]").is_none()
+    assert slash_commands("[{\"id\":\"x\"}]").is_none()
+    assert slash_commands("[{\"id\":\"x\",\"label\":\"x\",\"section\":\"other\"}]").is_none()
+    assert slash_commands("[{\"id\":\"x\",\"label\":\"x\",\"skillName\":\"\"}]").is_none()
+    assert slash_commands("[{\"id\":\"x\",\"label\":\"x\",\"skillScope\":\"other\"}]").is_none()
+    assert slash_commands("[{\"id\":\"x\",\"label\":\"x\",\"description\":3}]").is_none()
+    assert slash_commands("[{\"id\":\"x\",\"label\":\"x\"},{\"id\":\"\",\"label\":\"y\"}]").is_none()
+    let .Some(found)=slash_commands(r#"[{"id":"x","label":"x","future":{"ok":true}}]"#) else {assert false;return}
+    assert found.len()==1 && found[0].id=="x"
+}
+
+test "slash command capabilities parser returns commands or fails closed" {
+    let present = r#"{"presentationMode":"gui","slashCommands":[{"id":"status","label":"status"}]}"#
+    let .Some(commands) = slash_commands_from_capabilities(present) else { assert false; return }
+    assert commands.len() == 1 && commands[0].id == "status"
+    let .Some(empty) = slash_commands_from_capabilities(r#"{"presentationMode":"gui"}"#) else {
+        assert false
+        return
+    }
+    assert empty.is_empty()
+    assert slash_commands_from_capabilities("{broken").is_none()
+    assert slash_commands_from_capabilities("{\"slashCommands\":\"nope\"}").is_none()
+    assert slash_commands_from_capabilities("{\"slashCommands\":[]} trailing").is_none()
+    assert slash_commands_from_capabilities(
+        "{\"slashCommands\":[{\"id\":\"status\",\"label\":\"status\",\"section\":\"other\"}]}"
+    ).is_none()
+}

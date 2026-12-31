@@ -1,0 +1,135 @@
+namespace shell_desktop
+
+/// Only these four fixed, public model files are accepted. The speech
+/// worker cannot receive an endpoint, access token or executable path
+/// from the active host or the local settings document.
+priv struct SpeechAsset {
+    name:str
+    bytes:u64
+    digest:str
+}
+
+priv fn speech_asset(settings:state.AudioSettings) -> Option<SpeechAsset> {
+    let english=settings.transcriptionLanguage=="en"
+    if settings.transcriptionBackend!="transformers" || !settings.showVoiceInputButton {return .None}
+    let language=settings.transcriptionLanguage
+    if language!="auto" {
+        if language.len()<2 || language.len()>3 {return .None}
+        for i in 0..language.len() {
+            if language.byte(i)<97 || language.byte(i)>122 {return .None}
+        }
+    }
+    if settings.transcriptionModel=="tiny" {
+        if english {return .Some(SpeechAsset {name:"tiny.en",bytes:77704715,
+            digest:"921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f"})}
+        return .Some(SpeechAsset {name:"tiny",bytes:77691713,
+            digest:"be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21"})
+    }
+    if settings.transcriptionModel=="base" {
+        if english {return .Some(SpeechAsset {name:"base.en",bytes:147964211,
+            digest:"a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"})}
+        return .Some(SpeechAsset {name:"base",bytes:147951465,
+            digest:"60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"})
+    }
+    .None
+}
+
+/// Child commands are never interpreted by a shell. Microphone data is
+/// written through the recognizer's private stdin, never to a user file.
+priv fn speech_io(mut child:std.sys.IoChild,input:[u8],mut result:std.bytes.Bytes,limit:u64,
+    request:u64,control:std.sync.Mutex<SpeechControl>) -> bool needs {std.sys.Clock,std.sys.Process} {
+    let started=std.sys.Clock.now()
+    let offset=0u64
+    while offset<input.len() {
+        if !speech_current(control,request) || std.sys.Clock.now()-started>30000000000 {return false}
+        let count=child.write_some(input[offset..input.len()]) catch {
+            std.sys.IoError {kind,..}=>{
+                if kind is .WouldBlock {std.sys.Clock.sleep(std.time.millis(4));continue}
+                return false
+            }
+        }
+        if count==0 {return false}
+        offset+=count
+    }
+    child.close_stdin()
+    while speech_current(control,request) && std.sys.Clock.now()-started<240000000000 {
+        let n=child.read_stdout_within(mut result,80000000) catch {
+            std.sys.IoError {kind,..}=>{
+                if kind is .TimedOut {continue}
+                return false
+            }
+        }
+        if result.len()>limit {return false}
+        if n==0 {
+            let code=child.wait_within(2000000000)??.None
+            return code is .Some(.Code(0))
+        }
+    }
+    false
+}
+
+priv fn speech_command(executable:str,move args:Vec<str>,input:[u8],limit:u64,job:SpeechRequest,
+    control:std.sync.Mutex<SpeechControl>) -> Option<std.bytes.Bytes> needs {std.sys.Clock,std.sys.Process} {
+    if !speech_current(control,job.id) || executable.is_empty() {return .None}
+    let cmd=std.sys.command(executable)
+    cmd.args=move args
+    cmd.cwd=job.base.clone()
+    cmd.env=.Some(job.environment.clone())
+    cmd.timeout_ns=245000000000
+    let opts=std.sys.SpawnOptions.piped()
+    opts.stderr=.Null
+    let .Ok(child)=try std.sys.spawn_io(cmd,opts) else {return .None}
+    let output=std.bytes.Bytes.new()
+    if !speech_io(mut child,input,mut output,limit,job.id,control) {
+        std.sys.IoChild.abort(move child)
+        return .None
+    }
+    let .Ok(.Code(0))=try std.sys.IoChild.wait(move child) else {return .None}
+    .Some(move output)
+}
+
+priv fn valid_speech_file(path:str,spec:SpeechAsset) -> bool needs {std.sys.Fs,transport_native.Network} {
+    let .Ok(stat)=try std.sys.Fs.lstat(path) else {return false}
+    if stat.kind!=.File || stat.nlink!=1 || stat.len!=spec.bytes {return false}
+    let .Ok(bytes)=try std.sys.Fs.read_regular_bounded_nofollow(path,spec.bytes) else {return false}
+    bytes.len()==spec.bytes && (transport_native.sha256(bytes.view_of())??"")==spec.digest
+}
+
+priv fn speech_model(job:SpeechRequest,control:std.sync.Mutex<SpeechControl>) -> Option<str>
+    needs {std.sys.Clock,std.sys.Process,std.sys.Fs,transport_native.Network} {
+    let .Some(spec)=speech_asset(job.options) else {return .None}
+    if job.base.is_empty() {return .None}
+    let folder=local_path(job.base,"models")
+    if (try std.sys.Fs.make_dir_all(folder)).is_err() {return .None}
+    let .Ok(root)=try std.sys.Fs.lstat(folder) else {return .None}
+    if root.kind!=.Dir {return .None}
+    let file=local_path(folder,"ggml-${spec.name}.bin")
+    if valid_speech_file(file,spec) {return .Some(move file)}
+    if job.downloader.is_empty() || (std.sys.Fs.exists(file)??true) {return .None}
+    let url="https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-${spec.name}.bin"
+    let command:Vec<str>=["--disable","--silent","--fail","--location","--proto","=https",
+        "--proto-redir","=https","--max-redirs","5","--connect-timeout","15","--max-time","220",
+        "--max-filesize","${spec.bytes}",url]
+    let .Some(data)=speech_command(job.downloader,move command,[],spec.bytes,job,control) else {return .None}
+    if data.len()!=spec.bytes || (transport_native.sha256(data.view_of())??"")!=spec.digest ||
+        !speech_current(control,job.id) {return .None}
+    if (try std.sys.Fs.write_atomic(file,data.view_of())).is_err() {return .None}
+    .Some(move file)
+}
+
+priv fn recognize(job:SpeechRequest,voice:[u8],control:std.sync.Mutex<SpeechControl>) -> Option<str>
+    needs {std.sys.Clock,std.sys.Process,std.sys.Fs,transport_native.Network} {
+    let .Some(model)=speech_model(job,control) else {return .None}
+    let .Ok(wav)=try protocol.local_voice_wav(voice) else {return .None}
+    let args:Vec<str>=["--no-prints","--no-timestamps","--threads","2","--output-txt","--output-file","-"]
+    if !job.options.useWebGpu {args.push("--no-gpu")}
+    args.push("--model")
+    args.push(move model)
+    args.push("--language")
+    args.push(job.options.transcriptionLanguage.clone())
+    args.push("--file")
+    args.push("-")
+    let .Some(response)=speech_command(job.engine,move args,wav.view_of(),1048576,job,control) else {return .None}
+    let .Ok(text)=try response.to_str() else {return .None}
+    .Some(protocol.trim_js(text))
+}

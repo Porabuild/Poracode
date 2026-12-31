@@ -1,0 +1,942 @@
+namespace state
+
+priv fn se_read_case(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn se_snapshot(seq: u64, epoch: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let base = se_read_case("shell-snapshot")?
+    let out = base.replace("\"snapshotSeq\": 42,", "\"snapshotSeq\": $seq,")
+    if epoch.is_empty() { return move out }
+    out.replace("\"snapshotSeq\": $seq,", "\"snapshotSeq\": $seq, \"snapshotEpoch\": ${std.json.encode(epoch)},")
+}
+
+priv fn se_ticket_initial() -> str { "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}" }
+priv fn se_ticket_next() -> str { "{\"ticket\":\"next\",\"expiresAt\":\"soon\"}" }
+
+priv fn se_advertised_environment(versions: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let base = se_read_case("environment")?
+    base.replace("\"endpoints\":", "\"capabilities\":{\"boundedCatalogChanges\":{\"versions\":$versions}},\"endpoints\":")
+}
+
+priv fn se_paired_before_ticket(seq: u64, epoch: str) -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, se_read_case("environment")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, se_read_case("pairing-token-response")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, se_snapshot(seq, epoch)?, "")?
+    move s
+}
+
+priv fn se_paired(seq: u64, epoch: str) -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = se_paired_before_ticket(seq, epoch)?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, se_ticket_initial(), "")?
+    move s
+}
+
+priv fn se_socket_request(mut s: Connection) -> Option<protocol.Request> {
+    let .Some(req) = s.take() else { return .None }
+    if req.operation != "socket" { return .None }
+    .Some(move req)
+}
+
+priv fn se_queued(s: Connection, operation: str) -> bool {
+    for req in s.queue {
+        if req.operation == operation { return true }
+    }
+    false
+}
+
+priv fn se_ready(seq: u64, epoch: str) -> str {
+    if epoch.is_empty() { return "{\"type\":\"ready\",\"seq\":$seq}" }
+    "{\"type\":\"ready\",\"seq\":$seq,\"epoch\":${std.json.encode(epoch)}}"
+}
+
+priv fn se_resync(seq: u64) -> str {
+    "{\"type\":\"resync-required\",\"seq\":$seq,\"reason\":\"Resume cursor is not verified.\"}"
+}
+
+priv fn se_runtime_event(seq: u64) -> str {
+    "{\"type\":\"event\",\"seq\":$seq,\"event\":{\"type\":\"thread-runtime-event\",\"threadId\":\"thread-fixture-001\",\"event\":{\"type\":\"content.delta\",\"threadId\":\"thread-fixture-001\",\"itemId\":\"item-fixture-assistant\",\"stream\":\"assistant_text\",\"delta\":\" live\"}}}"
+}
+
+priv fn se_thread_state(seq: u64) -> str {
+    "{\"type\":\"event\",\"seq\":$seq,\"event\":{\"type\":\"thread-state\",\"threadId\":\"thread-fixture-001\",\"status\":\"working\",\"attention\":\"none\"}}"
+}
+
+// ── lifecycle resume signals ─────────────────────────────────────────
+
+test "coalesces a bfcache restore with other resume signals into one strongest-signal pass" {
+    let l = SocketResumeLifecycle.new()
+    l.page_show(true)
+    l.online()
+    l.visibility(true)
+    assert l.is_scheduled()
+    let pass = l.take()
+    let .Some(signal) = pass else { assert false; return }
+    assert signal.reason == .Bfcache && signal.force_transport_reconnect
+    assert l.take().is_none()
+    l.dispose()
+    l.online()
+    assert !l.is_scheduled() && l.take().is_none()
+}
+
+test "coalesces a network change with a visibility return into an online pass" {
+    let l = SocketResumeLifecycle.new()
+    l.online()
+    l.visibility(true)
+    let pass = l.take()
+    let .Some(signal) = pass else { assert false; return }
+    assert signal.reason == .Online && !signal.force_transport_reconnect
+    assert l.take().is_none()
+}
+
+test "only probes live transports after being hidden, however long" {
+    let l = SocketResumeLifecycle.new()
+    l.visibility(false)
+    l.take()
+    assert !l.is_scheduled()
+    l.visibility(true)
+    let first = l.take()
+    let .Some(first_signal) = first else { assert false; return }
+    assert first_signal.reason == .Visible && !first_signal.force_transport_reconnect
+    l.visibility(false)
+    assert !l.is_scheduled()
+    l.visibility(true)
+    let second = l.take()
+    let .Some(second_signal) = second else { assert false; return }
+    assert second_signal.reason == .Visible && !second_signal.force_transport_reconnect
+    assert l.take().is_none()
+}
+
+test "probes on a network change and replaces transports only on a bfcache restore" {
+    let l = SocketResumeLifecycle.new()
+    l.online()
+    let first = l.take()
+    let .Some(probe) = first else { assert false; return }
+    assert probe.reason == .Online && !probe.force_transport_reconnect
+    l.page_show(true)
+    let second = l.take()
+    let .Some(restore) = second else { assert false; return }
+    assert restore.reason == .Bfcache && restore.force_transport_reconnect
+    l.page_show(false)
+    assert l.take().is_none()
+}
+
+test "ignores the pageshow of a fresh load, which the initial mount already connects" {
+    let l = SocketResumeLifecycle.new()
+    l.page_show(false)
+    assert !l.is_scheduled() && l.take().is_none()
+}
+
+test "waits for a visible transition and removes all listeners" {
+    let l = SocketResumeLifecycle.new()
+    l.visibility(false)
+    l.online()
+    assert !l.is_scheduled() && l.take().is_none()
+    l.visibility(true)
+    let pass = l.take()
+    let .Some(signal) = pass else { assert false; return }
+    assert signal.reason == .Online && !signal.force_transport_reconnect
+    l.dispose()
+    l.online()
+    l.visibility(true)
+    assert !l.is_scheduled() && l.take().is_none()
+}
+
+// ── relay receipt retention ──────────────────────────────────────────
+
+test "replays the original receipt after automatic and forced socket replacement" {
+    let r = SocketRelayReceipts.new(7, "https://host.test")
+    assert r.remember("target", "ref-original")
+    assert r.rebind(7, "https://host.test")
+    let automatic = r.restore()
+    assert automatic.len() == 1 && automatic[0].target == "target" && automatic[0].reference == "ref-original"
+    assert r.complete_replay("target", "ref-original", "ref-original")
+    let forced = r.restore()
+    assert forced.len() == 1 && forced[0].reference == "ref-original"
+    assert r.complete_replay("target", "ref-original", "ref-original")
+    assert r.contains("target", "ref-original")
+}
+
+test "fails closed after a broker epoch change without minting a substitute" {
+    let r = SocketRelayReceipts.new(7, "https://host.test")
+    assert r.remember("target", "ref-original")
+    assert !r.complete_replay("target", "ref-original", "")
+    assert !r.contains("target", "ref-original") && r.restore().is_empty()
+    assert !r.complete_replay("target", "ref-original", "ref-substitute")
+    assert r.restore().is_empty()
+    let r2 = SocketRelayReceipts.new(7, "https://host.test")
+    assert r2.remember("target", "ref-original")
+    assert !r2.complete_replay("target", "ref-original", "ref-substitute")
+    assert !r2.contains("target", "ref-original") && r2.restore().is_empty()
+}
+
+test "does not replay a previous pairing's receipt after its generation changes" {
+    let r = SocketRelayReceipts.new(1, "https://host.test")
+    assert r.remember("target", "ref-original")
+    assert r.restore().len() == 1
+    assert !r.rebind(2, "https://host.test")
+    assert r.restore().is_empty() && !r.contains("target", "ref-original")
+    assert r.remember("target", "ref-new")
+    let current = r.restore()
+    assert current.len() == 1 && current[0].reference == "ref-new"
+    assert !r.rebind(3, "https://host.test") && r.restore().is_empty()
+}
+
+test "relay receipt retention rejects malformed references and keeps duplicates collapsed" {
+    let r = SocketRelayReceipts.new(1, "https://host.test")
+    assert !r.remember("", "ref")
+    assert !r.remember("target", "")
+    assert r.remember("target", "ref")
+    assert r.remember("target", "ref")
+    assert r.restore().len() == 1
+}
+
+// ── socket session policy ────────────────────────────────────────────
+
+test "keeps reconnect backoff across upgrades until the host proves readiness" {
+    let s = provide { std.sys.Host } { se_paired(42, "")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    assert s.reconnect_retry.next_ceiling_ms() == 1000
+    assert s.reconnect_retry.next_ceiling_ms() == 2000
+    assert s.reconnect_retry.attempts == 2 && s.reconnect_retry.ceiling_ms() == 4000
+    // Opening the upgraded socket leaves the ladder intact.
+    assert s.reconnect_retry.attempts == 2
+    // A malformed ready frame through the real receive path does not reset.
+    assert !s.receive(ws.epoch, ws.serial, true, 101, "{\"type\":\"ready\"}", "")
+    assert s.reconnect_retry.attempts == 2 && s.reconnect_retry.ceiling_ms() == 4000 && s.origin.is_empty()
+    let ready = provide { std.sys.Host } { se_read_case("ws-ready")? }
+    assert s.receive(ws.epoch, ws.serial, true, 101, ready, "")
+    assert s.reconnect_retry.attempts == 0 && s.reconnect_retry.ceiling_ms() == 1000 && s.phase == .Live
+}
+
+test "retires the session instead of looping when a refused connect has no grant" {
+    let p = SocketFailurePolicy.new()
+    let out = p.unauthorized(false)
+    assert out.action == .Retire && out.status == .Error && !out.slow_down
+    let again = p.unauthorized(false)
+    assert again.action == .Retire && p.unauthorized_attempts == 0
+    let mismatch = socket_epochs_version_mismatch()
+    assert mismatch.action == .Retire && mismatch.status == .Error
+}
+
+test "keeps the session when a refused connect still holds a grant" {
+    let p = SocketFailurePolicy.new()
+    let first = p.unauthorized(true)
+    assert first.action == .Retry && first.status == .Offline && !first.slow_down
+    assert p.unauthorized_attempts == 1
+    let second = p.unauthorized(true)
+    assert second.action == .Retry && !second.slow_down
+    let third = p.unauthorized(true)
+    assert third.action == .Retry && third.slow_down
+    assert p.unauthorized_delay_ms() == 60000
+    p.on_ready()
+    assert p.unauthorized_attempts == 0 && p.failed_attempts == 0 && p.unauthorized_delay_ms() == 0
+    assert !p.unauthorized(true).slow_down
+}
+
+test "keeps transport failures retryable without consuming the unauthorized ladder" {
+    let p = SocketFailurePolicy.new()
+    let offline = p.transport_failure(true)
+    assert offline.action == .Retry && offline.status == .Offline
+    let error = p.transport_failure(false)
+    assert error.action == .Retry && error.status == .Error
+    assert p.failed_attempts == 2 && p.unauthorized_attempts == 0
+    p.on_ready()
+    assert p.failed_attempts == 0
+}
+
+test "refreshes the catalog on offline or error recovery and only statuses during detection" {
+    assert socket_epochs_activation_refresh("offline", false) == .CatalogAndStatuses
+    assert socket_epochs_activation_refresh("error", false) == .CatalogAndStatuses
+    assert socket_epochs_activation_refresh("offline", true) == .CatalogAndStatuses
+    assert socket_epochs_activation_refresh("online", true) == .StatusesOnly
+    assert socket_epochs_activation_refresh("online", false) == .Idle
+}
+
+// ── bounded catalog changes upgrade declaration ──────────────────────
+
+test "declares the signal form on the first upgrade when the descriptor advertised it" {
+    let raw = provide { std.sys.Host } { se_advertised_environment("[1]")? }
+    let d = SocketCatalogDeclaration.new()
+    assert !d.declares(false)
+    assert d.record_descriptor(raw)
+    assert !d.declares(false)
+    let s = provide { std.sys.Host } { se_paired_before_ticket(42, "")? }
+    // Without an attached bounded reader the opt-in stays off.
+    s.apply_socket_catalog_declaration(d, false)?
+    assert s.catalog_changes == false
+    d.attach_consumer()
+    assert d.declares(false)
+    s.apply_socket_catalog_declaration(d, false)?
+    assert s.catalog_changes
+    let .Some(ticket) = s.take() else { assert false; return }
+    assert ticket.operation == "websocket-ticket"
+    s.answer(ticket.epoch, ticket.serial, 200, se_ticket_initial(), "")?
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    assert ws.path == "/ws?ticket=once&lastSeenSeq=42&eventEpoch=v1&catalogChanges=bounded-v1"
+    // open_socket consumes the one-shot opt-in.
+    assert !s.catalog_changes
+}
+
+test "never declares without the advertised capability" {
+    let raw = provide { std.sys.Host } { se_read_case("environment")? }
+    let d = SocketCatalogDeclaration.new()
+    d.attach_consumer()
+    assert d.record_descriptor(raw)
+    assert !d.declares(false)
+    let s = provide { std.sys.Host } { se_paired_before_ticket(42, "")? }
+    s.apply_socket_catalog_declaration(d, false)?
+    let .Some(ticket) = s.take() else { assert false; return }
+    s.answer(ticket.epoch, ticket.serial, 200, se_ticket_initial(), "")?
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    assert ws.path == "/ws?ticket=once&lastSeenSeq=42&eventEpoch=v1"
+    assert !ws.path.contains("catalogChanges")
+}
+
+test "keeps catalog changes off by default and without an attached bounded reader" {
+    let raw = provide { std.sys.Host } { se_advertised_environment("[1]")? }
+    let d = SocketCatalogDeclaration.new()
+    assert d.record_descriptor(raw)
+    assert !d.declares(false)
+    let s = provide { std.sys.Host } { se_paired_before_ticket(42, "")? }
+    s.apply_socket_catalog_declaration(d, false)?
+    let .Some(ticket) = s.take() else { assert false; return }
+    s.answer(ticket.epoch, ticket.serial, 200, se_ticket_initial(), "")?
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    assert ws.path == "/ws?ticket=once&lastSeenSeq=42&eventEpoch=v1"
+    let plain = provide { std.sys.Host } { se_paired_before_ticket(42, "")? }
+    let .Some(default_ticket) = plain.take() else { assert false; return }
+    plain.answer(default_ticket.epoch, default_ticket.serial, 200, se_ticket_initial(), "")?
+    let .Some(default_ws) = se_socket_request(mut plain) else { assert false; return }
+    assert default_ws.path == "/ws?ticket=once&lastSeenSeq=42&eventEpoch=v1"
+}
+
+test "never declares for a connection known as a legacy catalog reader" {
+    let raw = provide { std.sys.Host } { se_advertised_environment("[1]")? }
+    let d = SocketCatalogDeclaration.new()
+    d.attach_consumer()
+    assert d.record_descriptor(raw)
+    assert d.declares(false)
+    assert !d.declares(true)
+    let s = provide { std.sys.Host } { se_paired_before_ticket(42, "")? }
+    s.apply_socket_catalog_declaration(d, true)?
+    let .Some(ticket) = s.take() else { assert false; return }
+    s.answer(ticket.epoch, ticket.serial, 200, se_ticket_initial(), "")?
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    assert ws.path == "/ws?ticket=once&lastSeenSeq=42&eventEpoch=v1"
+    assert !ws.path.contains("catalogChanges")
+}
+
+test "re-proves the capability on reconnect and drops a declaration the new descriptor no longer authorizes" {
+    let advertised = provide { std.sys.Host } { se_advertised_environment("[1]")? }
+    let plain = provide { std.sys.Host } { se_read_case("environment")? }
+    let d = SocketCatalogDeclaration.new()
+    d.attach_consumer()
+    assert d.record_descriptor(advertised)
+    assert d.declares(false)
+    let s = provide { std.sys.Host } { se_paired_before_ticket(42, "")? }
+    s.apply_socket_catalog_declaration(d, false)?
+    let .Some(ticket) = s.take() else { assert false; return }
+    s.answer(ticket.epoch, ticket.serial, 200, se_ticket_initial(), "")?
+    let .Some(ws1) = se_socket_request(mut s) else { assert false; return }
+    assert ws1.path == "/ws?ticket=once&lastSeenSeq=42&eventEpoch=v1&catalogChanges=bounded-v1"
+    assert s.accept(ws1, 0, "", "")
+    // Fresh descriptor verdict arrives before the next upgrade ticket is minted.
+    assert d.record_descriptor(plain)
+    assert !d.declares(false)
+    s.apply_socket_catalog_declaration(d, false)?
+    let .Some(ticket2) = s.take() else { assert false; return }
+    assert ticket2.operation == "websocket-ticket"
+    s.answer(ticket2.epoch, ticket2.serial, 200, se_ticket_next(), "")?
+    let .Some(ws2) = se_socket_request(mut s) else { assert false; return }
+    assert ws2.path == "/ws?ticket=next&lastSeenSeq=42&eventEpoch=v1"
+    assert !ws2.path.contains("catalogChanges")
+}
+
+test "lets the current descriptor verdict override a stale recorded capability" {
+    let advertised = provide { std.sys.Host } { se_advertised_environment("[1]")? }
+    let plain = provide { std.sys.Host } { se_read_case("environment")? }
+    let d = SocketCatalogDeclaration.new()
+    d.attach_consumer()
+    assert d.record_descriptor(advertised)
+    assert d.declares(false)
+    assert d.record_descriptor(plain)
+    assert !d.declares(false)
+    let malformed = plain.replace("\"protocolVersion\": 17", "\"protocolVersion\": 1")
+    assert !d.record_descriptor(malformed)
+    assert !d.declares(false)
+    let s = provide { std.sys.Host } { se_paired_before_ticket(42, "")? }
+    s.apply_socket_catalog_declaration(d, false)?
+    let .Some(ticket) = s.take() else { assert false; return }
+    s.answer(ticket.epoch, ticket.serial, 200, se_ticket_initial(), "")?
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    assert !ws.path.contains("catalogChanges")
+}
+
+// ── frame application, resync, and epochs ────────────────────────────
+
+test "resets the paired terminal feed on a scrollback resync" {
+    let s = provide { std.sys.Host } { se_paired(42, "")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    s.watch_terminal("t1", true)?
+    let .Some(first_frame) = s.take() else { assert false; return }
+    assert first_frame.operation == "send" && first_frame.body.contains("\"id\":\"t1\"")
+    assert s.terminals.len() == 1
+    s.terminals[0].tape.watch = "old-watch"
+    s.terminals[0].tape.generation = "old-generation"
+    s.terminals[0].tape.cursor = 7
+    s.terminals[0].tape.ready = true
+    s.terminals[0].tape.next_chunk = 2
+    s.terminals[0].tape.chunk_count = 3
+    let epoch = s.epoch
+    let event = "{\"type\":\"event\",\"seq\":43,\"event\":{\"type\":\"thread-scrollback-resync\",\"threadId\":\"t1\"}}"
+    assert s.accept(ws, 101, event, "")
+    assert s.epoch == epoch && s.cursor == 43
+    assert s.terminals[0].tape.watch != "old-watch" && !s.terminals[0].tape.ready
+    assert s.terminals[0].tape.next_chunk == 0 && s.terminals[0].tape.chunk_count == 0 && s.terminals[0].tape.error.is_empty()
+    assert s.frames.len() == 1
+    let .Some(watch_frame) = s.take() else { assert false; return }
+    assert watch_frame.operation == "send" && watch_frame.body.contains("\"type\":\"terminal-watch\"") && watch_frame.body.contains("\"id\":\"t1\"")
+}
+
+test "advances the resume cursor only after frames are applied" {
+    let s = provide { std.sys.Host } { se_paired(0, "")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    assert s.accept(ws, 101, se_ready(10, ""), "")
+    let before = s.revision
+    assert s.accept(ws, 101, se_runtime_event(1), "")
+    assert s.cursor == 1 && s.revision > before
+    let after_one = s.revision
+    assert s.accept(ws, 101, se_runtime_event(2), "")
+    assert s.cursor == 2 && s.revision > after_one
+    let after_two = s.revision
+    assert s.accept(ws, 101, se_runtime_event(2), "")
+    assert s.cursor == 2 && s.revision == after_two
+}
+
+test "does not resync or advance the cursor on a malformed frame" {
+    let s = provide { std.sys.Host } { se_paired(10, "")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    assert s.accept(ws, 101, se_ready(10, ""), "")
+    assert s.phase == .Live
+    let cursor = s.cursor
+    let revision = s.revision
+    let epoch = s.epoch
+    let queued = s.queue.len()
+    let controls = s.controls.len()
+    let thread_seq = s.thread_seq
+    let demand_dirty = s.demand.dirty
+    let timeline_seq = s.timeline.seq
+    let timeline_items = s.timeline.items.len()
+    let thread_status = s.workspace.threads[0].status.clone()
+    assert !s.receive(ws.epoch, ws.serial, true, 101, "{", "")
+    assert !s.accept(ws, 101, "{\"type\":\"not-in-the-protocol\",\"seq\":99}", "")
+    assert !s.accept(ws, 101, "{\"type\":\"event\",\"seq\":11}", "")
+    assert !s.accept(ws, 101, "{\"type\":\"event\",\"seq\":11,\"event\":{\"type\":\"thread-state\",\"threadId\":\"thread-fixture-001\",\"status\":\"working\"}}", "")
+    assert !s.accept(ws, 101, "{\"type\":\"event\",\"seq\":11,\"event\":{\"type\":\"thread-runtime-events\",\"threadId\":\"thread-fixture-001\"}}", "")
+    assert !s.accept(ws, 101, "{\"type\":\"event\",\"seq\":11,\"event\":{\"type\":\"thread-runtime-event\",\"threadId\":\"thread-fixture-001\"}}", "")
+    assert s.cursor == cursor && s.revision == revision && s.epoch == epoch
+    assert s.phase == .Live && s.socket == ws.serial && s.scopes == 31
+    assert !s.grant.access.is_empty() && s.host_id == "desktop-fixture-001"
+    assert s.permits("thread-history") && s.permits("thread-command")
+    assert s.queue.len() == queued && s.controls.len() == controls
+    assert s.thread_seq == thread_seq && s.demand.dirty == demand_dirty
+    assert s.timeline.seq == timeline_seq && s.timeline.items.len() == timeline_items
+    assert s.workspace.threads[0].status == thread_status
+    assert !se_queued(s, "shell-snapshot")
+    assert s.accept(ws, 101, se_thread_state(11), "")
+    assert s.cursor == 11 && s.controls.len() == controls + 1
+    assert s.workspace.threads[0].status == "working"
+}
+
+test "detects a sequence gap and resyncs from the last applied seq" {
+    let s = provide { std.sys.Host } { se_paired(5, "e1")? }
+    let .Some(ws1) = se_socket_request(mut s) else { assert false; return }
+    assert s.accept(ws1, 101, se_ready(10, "e1"), "")
+    assert s.accept(ws1, 101, se_runtime_event(6), "")
+    let applied_revision = s.revision
+    assert s.cursor == 6
+    assert s.accept(ws1, 101, se_runtime_event(8), "")
+    assert s.cursor == 6 && s.revision == applied_revision && s.phase == .Recovering
+    assert !s.accept(ws1, 101, se_runtime_event(8), "")
+    let .Some(snapshot_req) = s.take() else { assert false; return }
+    assert snapshot_req.operation == "shell-snapshot"
+    let snapshot = provide { std.sys.Host } { se_snapshot(6, "e1")? }
+    s.answer(snapshot_req.epoch, snapshot_req.serial, 200, snapshot, "")?
+    assert s.cursor == 6 && s.origin == "e1"
+    let .Some(ticket) = s.take() else { assert false; return }
+    assert ticket.operation == "websocket-ticket"
+    s.answer(ticket.epoch, ticket.serial, 200, se_ticket_next(), "")?
+    let .Some(ws2) = se_socket_request(mut s) else { assert false; return }
+    assert ws2.path == "/ws?ticket=next&lastSeenSeq=6&eventEpoch=v1&lastSeenEpoch=e1"
+    assert s.accept(ws2, 101, se_ready(6, "e1"), "")
+    assert s.accept(ws2, 101, se_runtime_event(7), "")
+    assert s.accept(ws2, 101, se_runtime_event(8), "")
+    assert s.cursor == 8
+}
+
+test "accepts a server resync-required restart without a false gap" {
+    let s = provide { std.sys.Host } { se_paired(5, "e1")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    s.phase = .Live
+    assert s.accept(ws, 101, se_ready(10, "e1"), "")
+    s.timeline = Timeline.new("thread-fixture-001", s.nonce)
+    s.timeline.seq = 10
+    s.timeline.cut = 10
+    assert s.accept(ws, 101, se_thread_state(6), "")
+    assert s.cursor == 6 && s.controls.len() == 1
+    let epoch = s.epoch
+    assert s.accept(ws, 101, se_resync(0), "")
+    assert s.origin == "e1" && s.cursor == 0 && s.phase == .Live
+    assert s.controls.is_empty() && s.timeline.seq == 0 && s.timeline.items.is_empty()
+    assert s.socket == ws.serial && s.epoch == epoch
+    assert !se_queued(s, "shell-snapshot")
+    assert s.accept(ws, 101, se_runtime_event(1), "")
+    assert s.accept(ws, 101, se_runtime_event(2), "")
+    assert s.cursor == 2 && s.epoch == epoch
+}
+
+test "keeps a fresh snapshot fallback for an unconfirmed resync-required restart" {
+    let s = provide { std.sys.Host } { se_paired(42, "")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    assert s.accept(ws, 101, se_resync(7), "")
+    assert s.phase == .Recovering && s.epoch > ws.epoch && s.cursor == 42
+    assert !s.accept(ws, 101, se_ready(7, ""), "")
+    let .Some(next) = s.take() else { assert false; return }
+    assert next.operation == "shell-snapshot" && next.path == "/api/snapshot"
+    assert s.cursor == 42
+}
+
+test "waits for an in-flight write receipt before fencing the abandoned stream on resync" {
+    let s = provide { std.sys.Host } { se_paired(42, "")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    s.phase = .Live
+    s.nonce = "per-client"
+    s.scopes = protocol.ALL_SCOPES
+    assert s.add_folder("/tmp/project")
+    let .Some(write) = s.take() else { assert false; return }
+    assert s.accept(ws, 101, se_resync(99), "")
+    assert s.phase == .Recovering && s.socket == 0 && s.cursor == 42
+    assert s.take().is_none()
+    assert !s.accept(ws, 101, se_ready(0, ""), "")
+    assert s.accept(write, 200, "{\"projects\":[]}", "")
+    let .Some(snapshot) = s.take() else { assert false; return }
+    assert snapshot.operation == "shell-snapshot" && snapshot.epoch > write.epoch
+    assert !s.mutating
+}
+
+test "keeps live projections when an HTTP snapshot is ahead of a non-restart resync" {
+    let s = provide { std.sys.Host } { se_paired(30, "")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    s.phase = .Live
+    assert s.accept(ws, 101, se_ready(30, ""), "")
+    assert s.accept(ws, 101, se_thread_state(31), "")
+    assert s.controls.len() == 1 && s.workspace.threads[0].status == "working"
+    for seq in 32..40 { assert s.accept(ws, 101, se_thread_state(seq), "") }
+    assert s.cursor == 39
+    // The HTTP snapshot watermark has already advanced beyond the socket floor.
+    s.cursor = 50
+    assert s.accept(ws, 101, se_resync(40), "")
+    assert s.cursor == 40 && s.origin.is_empty()
+    assert s.controls.len() == 1 && s.workspace.threads[0].status == "working"
+    assert s.socket == ws.serial && s.phase == .Live
+    assert !se_queued(s, "shell-snapshot")
+    assert s.accept(ws, 101, se_thread_state(41), "")
+    assert s.cursor == 41 && s.controls.len() == 1
+}
+
+test "falls back to a fresh snapshot while active history could become resync authority" {
+    let s = provide { std.sys.Host } { se_paired(30, "")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    s.phase = .Live
+    assert s.accept(ws, 101, se_ready(30, ""), "")
+    assert s.accept(ws, 101, se_thread_state(31), "")
+    for seq in 32..40 { assert s.accept(ws, 101, se_thread_state(seq), "") }
+    s.cursor = 50
+    s.timeline.loading = true
+    s.history_read = 77
+    assert s.accept(ws, 101, se_resync(40), "")
+    assert s.phase == .Recovering && s.epoch > ws.epoch && s.socket == 0
+    assert s.cursor == 50 && s.history_read == 0 && !s.timeline.loading
+    assert !s.accept(ws, 101, se_thread_state(41), "")
+    let .Some(snapshot) = s.take() else { assert false; return }
+    assert snapshot.operation == "shell-snapshot"
+    let snap = provide { std.sys.Host } { se_snapshot(40, "")? }
+    s.answer(snapshot.epoch, snapshot.serial, 200, snap, "")?
+    assert s.cursor == 40 && s.history_read == 0 && s.timeline.seq == 0
+    assert s.controls.is_empty()
+}
+
+test "uses the connect cursor to detect a restart before any event frame" {
+    let s = provide { std.sys.Host } { se_paired(30, "")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    s.phase = .Live
+    assert s.accept(ws, 101, se_ready(30, ""), "")
+    let _ = s.control("thread-fixture-001")?
+    assert s.controls.len() == 1
+    assert s.accept(ws, 101, se_resync(0), "")
+    assert s.cursor == 0 && s.controls.is_empty() && s.timeline.items.is_empty()
+    assert s.accept(ws, 101, se_runtime_event(1), "")
+    assert s.cursor == 1
+}
+
+test "declares the epoch and binds it on a zero-cursor join" {
+    let s = provide { std.sys.Host } { se_paired(0, "")? }
+    let .Some(ws1) = se_socket_request(mut s) else { assert false; return }
+    assert ws1.path == "/ws?ticket=once&lastSeenSeq=0&eventEpoch=v1"
+    assert !ws1.path.contains("lastSeenEpoch")
+    s.phase = .Live
+    assert s.accept(ws1, 101, se_ready(0, "e1"), "")
+    assert s.origin == "e1" && s.cursor == 0 && s.phase == .Live
+    assert s.accept(ws1, 101, se_runtime_event(1), "")
+    assert s.cursor == 1
+    assert s.accept(ws1, 0, "", "")
+    let .Some(ticket) = s.take() else { assert false; return }
+    assert ticket.operation == "websocket-ticket"
+    s.answer(ticket.epoch, ticket.serial, 200, se_ticket_next(), "")?
+    let .Some(ws2) = se_socket_request(mut s) else { assert false; return }
+    assert ws2.path == "/ws?ticket=next&lastSeenSeq=1&eventEpoch=v1&lastSeenEpoch=e1"
+}
+
+test "replays within one instance without restart recovery" {
+    let s = provide { std.sys.Host } { se_paired(5, "e1")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    assert ws.path == "/ws?ticket=once&lastSeenSeq=5&eventEpoch=v1&lastSeenEpoch=e1"
+    let epoch = ws.epoch
+    assert s.accept(ws, 101, se_ready(7, "e1"), "")
+    assert s.accept(ws, 101, se_runtime_event(6), "")
+    assert s.accept(ws, 101, se_runtime_event(7), "")
+    assert s.cursor == 7 && s.origin == "e1" && s.epoch == epoch && s.phase == .Live
+    assert !se_queued(s, "shell-snapshot")
+}
+
+test "runs restart recovery when a new epoch refuses the cursor (new head 8 or 5, cursor 5)" {
+    let heads: Vec<u64> = [8, 5]
+    for head in heads {
+        let s = provide { std.sys.Host } { se_paired(5, "e1")? }
+        let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+        s.phase = .Live
+        s.timeline = Timeline.new("thread-fixture-001", s.nonce)
+        s.timeline.seq = 5
+        assert s.accept(ws, 101, se_ready(head, "e2"), "")
+        assert s.origin == "e1" && s.cursor == 5 && s.epoch == ws.epoch
+        assert s.socket == ws.serial && s.phase == .Live
+        assert !se_queued(s, "shell-snapshot") && !se_queued(s, "websocket-ticket")
+        let _ = s.control("thread-fixture-001")?
+        assert s.controls.len() == 1
+        let rev = s.revision
+        assert !s.accept(ws, 101, se_runtime_event(6), "")
+        assert !s.accept(ws, 101, se_thread_state(6), "")
+        assert s.origin == "e1" && s.cursor == 5 && s.revision == rev && s.controls.len() == 1
+        assert s.accept(ws, 101, se_resync(head), "")
+        assert s.origin == "e2" && s.cursor == head && s.controls.is_empty()
+        assert s.timeline.seq == 0 && s.timeline.items.is_empty()
+        assert s.socket == ws.serial && s.epoch == ws.epoch && s.phase == .Live
+        assert s.accept(ws, 101, se_runtime_event(head + 1), "")
+        assert s.cursor == head + 1
+    }
+}
+
+test "keeps the old binding when the resync frame is lost, so the reconnect is refused again" {
+    let s = provide { std.sys.Host } { se_paired(5, "e1")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    s.phase = .Live
+    assert s.accept(ws, 101, se_ready(8, "e2"), "")
+    assert s.origin == "e1" && s.cursor == 5
+    assert s.accept(ws, 0, "", "")
+    let .Some(ticket) = s.take() else { assert false; return }
+    assert ticket.operation == "websocket-ticket"
+    s.answer(ticket.epoch, ticket.serial, 200, se_ticket_next(), "")?
+    let .Some(ws2) = se_socket_request(mut s) else { assert false; return }
+    assert ws2.path == "/ws?ticket=next&lastSeenSeq=5&eventEpoch=v1&lastSeenEpoch=e1"
+    assert s.accept(ws2, 101, se_ready(8, "e2"), "")
+    assert s.origin == "e1" && s.cursor == 5
+    assert !s.accept(ws2, 101, se_runtime_event(6), "") && s.cursor == 5
+    assert s.accept(ws2, 101, se_resync(8), "")
+    assert s.origin == "e2" && s.cursor == 8
+    assert s.accept(ws2, 101, se_runtime_event(9), "")
+    assert s.cursor == 9
+}
+
+test "keeps a positive unbound cursor unbound until resync confirms the epoch" {
+    let s = provide { std.sys.Host } { se_paired(5, "")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    s.phase = .Live
+    assert s.accept(ws, 101, se_ready(8, "e1"), "")
+    assert s.origin.is_empty() && s.cursor == 5
+    assert !s.accept(ws, 101, se_runtime_event(6), "") && s.cursor == 5
+    assert s.accept(ws, 0, "", "")
+    let .Some(ticket) = s.take() else { assert false; return }
+    s.answer(ticket.epoch, ticket.serial, 200, se_ticket_next(), "")?
+    let .Some(ws2) = se_socket_request(mut s) else { assert false; return }
+    assert ws2.path == "/ws?ticket=next&lastSeenSeq=5&eventEpoch=v1"
+    assert !ws2.path.contains("lastSeenEpoch")
+    assert s.accept(ws2, 101, se_ready(8, "e1"), "")
+    assert s.origin.is_empty() && s.cursor == 5
+    assert s.accept(ws2, 101, se_resync(8), "")
+    assert s.origin == "e1" && s.cursor == 8
+    assert s.accept(ws2, 101, se_runtime_event(9), "")
+    assert s.cursor == 9
+}
+
+test "degrades to seq-only resume against a host that reports no epoch" {
+    let s = provide { std.sys.Host } { se_paired(0, "")? }
+    let .Some(ws1) = se_socket_request(mut s) else { assert false; return }
+    assert s.accept(ws1, 101, se_ready(4, ""), "")
+    assert s.accept(ws1, 101, se_runtime_event(1), "")
+    assert s.origin.is_empty() && s.cursor == 1
+    assert s.accept(ws1, 0, "", "")
+    let .Some(ticket) = s.take() else { assert false; return }
+    assert ticket.operation == "websocket-ticket"
+    s.answer(ticket.epoch, ticket.serial, 200, se_ticket_next(), "")?
+    let .Some(ws2) = se_socket_request(mut s) else { assert false; return }
+    assert ws2.path == "/ws?ticket=next&lastSeenSeq=1&eventEpoch=v1"
+    assert !ws2.path.contains("lastSeenEpoch")
+    assert s.accept(ws2, 101, se_ready(4, ""), "")
+    assert s.origin.is_empty() && s.cursor == 1 && s.epoch == ws2.epoch
+    assert !se_queued(s, "shell-snapshot") && !se_queued(s, "websocket-ticket")
+}
+
+test "re-baselines once when an epoch-reporting host is replaced by one without epochs" {
+    let s = provide { std.sys.Host } { se_paired(5, "e1")? }
+    let .Some(ws1) = se_socket_request(mut s) else { assert false; return }
+    s.phase = .Live
+    s.timeline = Timeline.new("thread-fixture-001", s.nonce)
+    s.timeline.seq = 5
+    let _ = s.control("thread-fixture-001")?
+    assert s.accept(ws1, 101, se_ready(9, ""), "")
+    assert s.origin.is_empty() && s.cursor == 9
+    assert s.controls.is_empty() && s.timeline.seq == 0 && s.timeline.items.is_empty()
+    assert s.socket == ws1.serial && s.epoch == ws1.epoch && s.phase == .Live
+    assert !se_queued(s, "shell-snapshot")
+    let _ = s.control("thread-fixture-001")?
+    assert s.controls.len() == 1
+    assert s.accept(ws1, 0, "", "")
+    let .Some(ticket) = s.take() else { assert false; return }
+    assert ticket.operation == "websocket-ticket"
+    s.answer(ticket.epoch, ticket.serial, 200, se_ticket_next(), "")?
+    let .Some(ws2) = se_socket_request(mut s) else { assert false; return }
+    assert ws2.path == "/ws?ticket=next&lastSeenSeq=9&eventEpoch=v1"
+    assert !ws2.path.contains("lastSeenEpoch")
+    assert s.accept(ws2, 101, se_ready(9, ""), "")
+    assert s.origin.is_empty() && s.cursor == 9 && s.controls.len() == 1
+    assert s.epoch == ws2.epoch && !se_queued(s, "shell-snapshot") && !se_queued(s, "websocket-ticket")
+}
+
+test "an idle replay refusal schedules an owner snapshot before ordinary reads and rejoins active history" {
+    let c=provide {std.sys.Host} {se_paired(5,"e1")?}
+    let .Some(ws)=se_socket_request(mut c) else {assert false;return}
+    c.phase=.Live
+    c.timeline=Timeline.new("thread-fixture-001",c.nonce)
+    assert c.accept(ws,101,se_ready(5,"e1"),"")
+    assert c.accept(ws,101,se_resync(5),"")
+    assert c.refresh_due && c.phase==.Live && c.socket==ws.serial
+    let .Some(fresh)=c.take() else {assert false;return}
+    assert fresh.operation=="shell-snapshot" && c.refresh_serial==fresh.serial
+    let source=provide {std.sys.Host} {se_snapshot(6,"e1")?}
+    assert c.accept(fresh,200,source,"")
+    assert c.cursor==6 && c.origin=="e1" && c.refresh_serial==0
+    assert c.socket==ws.serial && c.phase==.Live
+    assert c.timeline.loading && se_queued(c,"thread-history") && !se_queued(c,"websocket-ticket")
+    let .Some(interest)=c.take() else {assert false;return}
+    assert interest.method=="SEND" && interest.body.contains("thread-item-interests")
+    let .Some(hist)=c.take() else {assert false;return}
+    assert hist.operation=="thread-history"
+    let base_hist=provide {std.sys.Host} {se_read_case("thread-history")?}
+    let updated=base_hist.replace("\"snapshotSeq\": 42","\"snapshotSeq\": 9").replace("\"title\": \"Fixture thread\"","\"title\": \"Remote thread resynced\"").replace("Fixture response","Resynced response")
+    assert c.accept(hist,200,updated,"")
+    assert !c.timeline.loading && c.timeline.seq==9 && c.timeline.cut==9
+    assert c.timeline.items.len()==1 && c.timeline.items[0].body()=="Resynced response"
+    assert c.workspace.threads[0].title=="Remote thread resynced"
+}
+
+test "a raced in-place catalog response never rolls back the socket or silently replaces its origin" {
+    for stale in [true,false] {
+        let c=provide {std.sys.Host} {se_paired(5,"e1")?}
+        let .Some(ws)=se_socket_request(mut c) else {assert false;return}
+        c.phase=.Live
+        assert c.accept(ws,101,se_ready(5,"e1"),"")
+        assert c.accept(ws,101,se_resync(5),"")
+        let .Some(fresh)=c.take() else {assert false;return}
+        assert fresh.operation=="shell-snapshot"
+        assert c.accept(ws,101,se_thread_state(6),"")
+        let source=provide {std.sys.Host} {se_snapshot(if stale {5} else {7},if stale {"e1"} else {"other"})?}
+        assert c.accept(fresh,200,source,"")
+        assert c.cursor==6 && c.origin=="e1"
+        assert c.socket==0 && c.phase==.Recovering
+        let .Some(restart)=c.take() else {assert false;return}
+        assert restart.operation=="shell-snapshot" && restart.epoch>ws.epoch
+    }
+}
+
+test "resync fences commands and keeps the owner snapshot ahead of new work through a bearer rotation" {
+    let c=provide {std.sys.Host} {se_paired(5,"e1")?}
+    let .Some(ws)=se_socket_request(mut c) else {assert false;return}
+    c.phase=.Live
+    c.nonce="fixture"
+    c.scopes=protocol.ALL_SCOPES
+    c.grant.refresh="refresh-0"
+    assert c.accept(ws,101,se_ready(5,"e1"),"")
+    assert !c.awaiting_baseline()
+    assert c.accept(ws,101,se_resync(5),"")
+    assert c.awaiting_baseline()
+    assert !c.add_folder("/tmp/project") && !c.can_call("gitStage")
+    assert (try c.send_frame(r#"{"type":"browser-watch"}"#)).is_err()
+    let .Some(snapshot)=c.take() else {assert false;return}
+    assert snapshot.operation=="shell-snapshot" && c.awaiting_baseline()
+    assert !c.add_folder("/tmp/new") && c.take().is_none()
+    assert c.accept(snapshot,401,"{}","")
+    let .Some(rotate)=c.take() else {assert false;return}
+    assert rotate.operation=="token-exchange"
+    let grant=r#"{"tokenType":"Bearer","accessToken":"new","expiresAt":"soon","refreshToken":"refresh-1","scopes":["session:read","projects:manage"]}"#
+    assert c.accept(rotate,200,grant,"")
+    let .Some(retry)=c.take() else {assert false;return}
+    assert retry.operation=="shell-snapshot" && retry.serial!=snapshot.serial && c.refresh_serial==retry.serial
+    assert retry.bearer=="new" && !c.add_folder("/tmp/again")
+    let raw=provide {std.sys.Host} {se_snapshot(5,"e1")?}
+    assert c.accept(retry,200,raw,"")
+    assert !c.awaiting_baseline() && c.phase==.Live && c.socket==ws.serial
+    assert !se_queued(c,"websocket-ticket") && c.add_folder("/tmp/accepted")
+}
+
+test "an epoch change gates the old catalog even when the stream reopens before the app observes retirement" {
+    let c=provide {std.sys.Host} {se_paired(5,"e1")?}
+    let .Some(ws)=se_socket_request(mut c) else {assert false;return}
+    c.phase=.Recovering
+    c.nonce="fixture"
+    c.scopes=protocol.ALL_SCOPES
+    c.timeline=Timeline.new("thread-fixture-001",c.nonce)
+    assert c.accept(ws,101,se_ready(8,"e2"),"")
+    assert c.awaiting_baseline() && c.take().is_none()
+    assert c.accept(ws,101,se_resync(8),"")
+    assert c.phase==.Live && c.awaiting_baseline()
+    assert !c.add_folder("/tmp/unconfirmed")
+    let .Some(read)=c.take() else {assert false;return}
+    assert read.operation=="shell-snapshot" && !se_queued(c,"thread-history")
+    let raw=provide {std.sys.Host} {se_snapshot(8,"e2")?}
+    assert c.accept(read,200,raw,"")
+    assert !c.awaiting_baseline() && c.timeline.loading && se_queued(c,"thread-history")
+}
+
+test "socket sends the fixture credit window and ignores redelivered chunks without resetting the watch" {
+    let s = provide { std.sys.Host } { se_paired(42, "")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    let env = provide { std.sys.Host } { se_read_case("environment-terminal-cursor-sync")? }
+    s.descriptor = .Some(protocol.environment(env.replace("[1]", "[2,1]"))?)
+    let source = provide { std.sys.Host } { se_read_case("ws-terminal-cursor-sync-v2")? }
+    let root = std.json.Cursor.new(source)
+    let id = root.field("watchV2")?.field("id")?.as_str()?
+    s.watch_terminal(id, true)?
+    let .Some(start) = s.take() else { assert false; return }
+    let first = protocol.watch_request(start.body)?
+    assert first.version == 2 && first.id == id && first.chunk == 4096 && first.window == 8192
+    assert first.generation.is_empty() && !first.watch.is_empty()
+    let parts = root.field("chunks")?
+    let count = 0u64
+    while parts.next_elem()? is .Some(row) {
+        let wire = std.text.from_utf8_slice(row.raw()?)?.replace("watch-fixture-002",first.watch)
+        assert s.accept(ws,101,wire,"")
+        let .Some(ack) = s.take() else { assert false; return }
+        assert protocol.ack_cursor(ack.body,id,first.watch)? == row.field("cursorSync")?.field("toCursor")?.as_u64()?
+        assert s.accept(ws,101,wire,"")
+        assert s.frames.is_empty() && s.terminals[0].tape.watch==first.watch
+        count+=1
+    }
+    assert count==3 && s.terminals[0].tape.ready && s.terminals[0].tape.plain()=="abcdefgh"
+    assert s.terminals[0].tape.cursor==108 && s.terminals[0].tape.generation=="instance-fixture-aaa"
+    s.watch_terminal(id,false)?
+    let .Some(restart) = s.take() else { assert false; return }
+    let second = protocol.watch_request(restart.body)?
+    assert second.watch != first.watch && second.chunk==4096 && second.window==8192
+    assert second.generation=="instance-fixture-aaa" && second.cursor==108
+    let current = protocol.field_json(root,"resumeUpToDateChunk")?.replace("watch-fixture-003",second.watch)
+    assert s.accept(ws,101,current,"")
+    assert s.terminals[0].tape.ready && s.terminals[0].tape.cursor==108 && s.terminals[0].tape.plain()=="abcdefgh"
+    let .Some(done)=s.take() else {assert false;return}
+    assert protocol.ack_cursor(done.body,id,second.watch)?==108
+    let before=s.next_id
+    s.socket=0
+    assert (try s.watch_terminal(id,false)).is_err()
+    assert s.terminals[0].tape.ready && s.terminals[0].tape.watch==second.watch && s.next_id==before
+    assert (try s.watch_terminal("another",true)).is_err() && s.terminals.len()==1
+}
+
+test "a stalled v2 baseline retries once on its deadline and stale replies cannot disarm the replacement" {
+    let c=provide {std.sys.Host} {se_paired(42,"")?}
+    let .Some(ws)=se_socket_request(mut c) else {assert false;return}
+    let env=provide {std.sys.Host} {se_read_case("environment-terminal-cursor-sync")?}
+    c.descriptor=.Some(protocol.environment(env.replace("[1]","[2,1]"))?)
+    c.phase=.Live
+    c.advance(500)
+    c.watch_terminal("t",true)?
+    let .Some(first)=c.take() else {assert false;return}
+    let w=protocol.watch_request(first.body)?
+    assert w.version==2 && c.terminal_deadline()==10500
+    c.advance(10499)
+    c.tick_terminals()?
+    assert c.frames.is_empty()
+    c.advance(10500)
+    c.tick_terminals()?
+    let due=c.terminal_deadline()
+    assert due>=11000 && due<11500 && c.frames.is_empty() && c.terminals[0].retrying
+    c.advance(due)
+    c.tick_terminals()?
+    let .Some(second)=c.take() else {assert false;return}
+    let fresh=protocol.watch_request(second.body)?
+    assert fresh.version==2 && fresh.watch!=w.watch && c.terminal_deadline()==due+10000
+    let response="{\"type\":\"terminal-watch-result\",\"id\":\"t\",\"cursorSync\":{\"version\":1,\"watchId\":${std.json.encode(w.watch)},\"result\":{\"status\":\"error\",\"code\":\"unavailable\",\"retryable\":false,\"reason\":\"unsupported-version\"}}}"
+    assert c.accept(ws,101,response,"")
+    assert !c.terminals[0].downgraded_to_v1 && c.frames.is_empty()
+    assert c.accept(ws,101,response.replace(w.watch,fresh.watch),"")
+    assert c.terminals[0].downgraded_to_v1 && c.terminals[0].tape.error.is_empty()
+    let .Some(third)=c.take() else {assert false;return}
+    let v1=protocol.watch_request(third.body)?
+    assert v1.version==1 && v1.chunk==0 && v1.window==0 && v1.generation.is_empty()
+    assert !third.body.contains("maxChunkBytes") && !third.body.contains("resume")
+    let live="{\"type\":\"terminal-watch-result\",\"id\":\"t\",\"cursorSync\":{\"version\":1,\"watchId\":${std.json.encode(v1.watch)},\"result\":{\"status\":\"ready\",\"generation\":\"g\",\"fromCursor\":0,\"toCursor\":3,\"data\":\"abc\",\"processState\":\"running\",\"terminalSize\":null}}}"
+    assert c.accept(ws,101,live,"") && c.terminals[0].plain()=="abc"
+    assert c.terminal_deadline()==0
+    c.advance(due+100000)
+    c.tick_terminals()?
+    assert c.frames.is_empty() && c.terminals[0].tape.ready
+}
+
+test "v2 duplicate chunks refresh the idle deadline without crediting or replaying twice" {
+    let c=provide {std.sys.Host} {se_paired(42,"")?}
+    let .Some(ws)=se_socket_request(mut c) else {assert false;return}
+    let env=provide {std.sys.Host} {se_read_case("environment-terminal-cursor-sync")?}
+    c.descriptor=.Some(protocol.environment(env.replace("[1]","[2,1]"))?)
+    c.phase=.Live
+    c.advance(100)
+    let fixture=provide {std.sys.Host} {se_read_case("ws-terminal-cursor-sync-v2")?}
+    let root=std.json.Cursor.new(fixture)
+    let id=root.field("watchV2")?.field("id")?.as_str()?
+    c.watch_terminal(id,true)?
+    let .Some(first)=c.take() else {assert false;return}
+    let watch=protocol.watch_request(first.body)?
+    let chunk=std.text.from_utf8_slice(root.field("chunks")?.index(0)?.raw()?)?.replace("watch-fixture-002",watch.watch)
+    c.advance(9000)
+    assert c.accept(ws,101,chunk,"")
+    let .Some(ack)=c.take() else {assert false;return}
+    assert protocol.ack_cursor(ack.body,id,watch.watch)?==103
+    assert c.terminal_deadline()==19000 && c.terminals[0].tape.cursor==0
+    c.advance(16000)
+    assert c.accept(ws,101,chunk,"")
+    assert c.frames.is_empty() && c.terminal_deadline()==26000 && !c.terminals[0].tape.ready
+    c.advance(19000)
+    c.tick_terminals()?
+    assert c.frames.is_empty()
+    c.reconnect(false)?
+    assert c.terminal_deadline()==0 && c.terminals[0].due_ms==0
+    c.advance(26000)
+    c.tick_terminals()?
+    assert c.frames.is_empty()
+}

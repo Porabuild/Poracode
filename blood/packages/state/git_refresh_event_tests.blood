@@ -1,0 +1,366 @@
+namespace state
+
+test "never unwatches projects on a paired host it can no longer reach and still unwatches reachable hosts on teardown" {
+    let world = ghr_world([ghr_local_project(), ghr_remote()])
+    ghr_online(mut world, "desktop-1", "online")
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    ghr_drive(mut g, mut world, out, 0)
+    ghr_online(mut world, "desktop-1", "connecting")
+    let out = git_refresh_reachability_sync(mut g, world, 100)
+    assert ghr_unwatch_projects(out).is_empty()
+    let unmount = git_refresh_effect_unmount(mut g, world, 200)
+    assert ghr_unwatch_projects(unmount) == ["local-project"]
+    // A reachable error host is still unwatched on teardown.
+    let err_world = ghr_world([ghr_local_project(), ghr_remote()])
+    ghr_online(mut err_world, "desktop-1", "error")
+    let g2 = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g2, err_world, 0)
+    ghr_drive(mut g2, mut err_world, out, 0)
+    let unmount = git_refresh_effect_unmount(mut g2, err_world, 200)
+    let unwatched = ghr_unwatch_projects(unmount)
+    assert unwatched.len() == 2 && unwatched.contains("local-project") && unwatched.contains("remote-project")
+}
+
+test "bounds initial Git batches per host while another host remains usable" {
+    let projects: Vec<GitRefreshProject> = []
+    for i in 0..8u64 { projects.push(ghr_local("local-$i")) }
+    projects.push(ghr_remote())
+    let world = ghr_world(projects)
+    ghr_online(mut world, "desktop-1", "online")
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    let watches = ghr_projects_of(out, .WatchProject)
+    assert watches == ["local-0", "remote-project"]
+    let first_local_watch = ghr_call1(out, .WatchProject)
+    // Completing local-0's watch starts its snapshot; local-1 stays queued.
+    let watch_done = git_refresh_complete_call(mut g, first_local_watch.id, GitRefreshReply { ok: true }, world, 0)
+    assert ghr_count(watch_done, .WatchProject) == 0 && ghr_count(watch_done, .ProjectSnapshot) == 1
+    let local_snapshot = ghr_call1(watch_done, .ProjectSnapshot)
+    let done = git_refresh_complete_call(mut g, local_snapshot.id, ghr_reply(local_snapshot), world, 0)
+    let next_watch = ghr_call1(done, .WatchProject)
+    assert next_watch.project == "local-1"
+    // Drive all remaining work; every project across both hosts gets one initial refresh.
+    let queued = done.calls.clone()
+    for call in out.calls.clone() { if call.id != first_local_watch.id { queued.push(call.clone()) } }
+    let started: Vec<str> = []
+    for start in watch_done.started { if start.reason == "initial" && !started.contains(start.project) { started.push(start.project.clone()) } }
+    for start in done.started { if start.reason == "initial" && !started.contains(start.project) { started.push(start.project.clone()) } }
+    let guard = 0u64
+    while !queued.is_empty() && guard < 200 {
+        let guard_next = guard + 1
+        let _ = guard
+        guard = guard_next
+        let call = queued.try_remove(0) ?? GitRefreshCall {}
+        if call.id == 0 { break }
+        let more = git_refresh_complete_call(mut g, call.id, ghr_reply(call), world, 0)
+        git_refresh_apply(mut world, more)
+        for start in more.started { if start.reason == "initial" && !started.contains(start.project) { started.push(start.project.clone()) } }
+        for next in more.calls.clone() { queued.push(next.clone()) }
+    }
+    assert started.len() == 9 && started.contains("remote-project")
+    for i in 0..8u64 { assert started.contains("local-$i") }
+}
+
+test "does not re-prefetch for streamed thread updates that leave PR inputs unchanged" {
+    let world = ghr_world([ghr_local_project()])
+    world.threads = [ghr_thread("thread-1", "local-project", "/local/wt", "poracode/one")]
+    let _ = world.gh_available.insert("local-project", true)
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    ghr_drive(mut g, mut world, out, 0)
+    let previous = world.threads.clone()
+    let renamed = previous[0].clone()
+    renamed.title = "Renamed"
+    renamed.updated_at = "2026-04-04T00:00:05.000Z"
+    world.threads = [renamed]
+    let out = git_refresh_threads_changed(mut g, previous, world, 20000)
+    assert out.prefetch_requests.is_empty() && ghr_count(out, .PollPrList) == 0
+    let previous2 = world.threads.clone()
+    let attention = previous2[0].clone()
+    attention.attention = "needs_approval"
+    world.threads = [attention]
+    let out = git_refresh_threads_changed(mut g, previous2, world, 20000)
+    assert out.prefetch_requests.is_empty() && ghr_count(out, .PollPrList) == 0
+}
+
+test "does not re-sync watched worktrees on volatile thread runtime ticks" {
+    let world = ghr_world([ghr_local_project()])
+    world.threads = [ghr_thread("thread-1", "local-project", "/local/wt", "poracode/one")]
+    let _ = world.gh_available.insert("local-project", true)
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    ghr_drive(mut g, mut world, out, 0)
+    let previous = world.threads.clone()
+    let ticked = previous[0].clone()
+    ticked.attention = "needs_approval"
+    world.threads = [ticked]
+    let out = git_refresh_threads_changed(mut g, previous, world, 20000)
+    assert out.worktree_syncs.is_empty() && out.prefetch_requests.is_empty() && out.calls.is_empty()
+}
+
+test "re-prefetches when a worktree branch appears or a thread finishes its turn for only that project" {
+    let other_project = ghr_local("other-project")
+    let world = ghr_world([ghr_local_project(), other_project])
+    let thread = ghr_thread("thread-1", "local-project", "/local/wt", "poracode/one")
+    let other_thread = ghr_thread("thread-other", "other-project", "/other/wt", "poracode/other")
+    world.threads = [thread.clone(), other_thread.clone()]
+    let _ = world.gh_available.insert("local-project", true)
+    let _ = world.gh_available.insert("other-project", true)
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    ghr_drive(mut g, mut world, out, 0)
+    let previous = world.threads.clone()
+    let added = ghr_thread("thread-2", "local-project", "/local/wt-two", "poracode/two")
+    world.threads = [thread.clone(), other_thread.clone(), added]
+    let out = git_refresh_threads_changed(mut g, previous, world, 20000)
+    assert out.prefetch_requests == ["local-project"]
+    let list = ghr_call1(out, .PollPrList)
+    assert list.project == "local-project"
+    ghr_drive(mut g, mut world, out, 20000)
+    let previous2 = world.threads.clone()
+    let finished = thread.clone()
+    finished.status = "inactive"
+    finished.attention = "none"
+    world.threads = [finished, other_thread.clone(), world.threads[2].clone()]
+    let out = git_refresh_threads_changed(mut g, previous2, world, 20000)
+    assert out.prefetch_requests == ["local-project"]
+    ghr_drive(mut g, mut world, out, 20000)
+    // Only the project whose thread changed is prefetched.
+    let previous3 = world.threads.clone()
+    other_thread.status = "inactive"
+    other_thread.attention = "none"
+    world.threads = [world.threads[0].clone(), other_thread, world.threads[2].clone()]
+    let out = git_refresh_threads_changed(mut g, previous3, world, 40000)
+    assert out.prefetch_requests == ["other-project"]
+    let list = ghr_call1(out, .PollPrList)
+    assert list.project == "other-project"
+}
+
+test "re-syncs worktree watches for Git review visibility changes" {
+    let patches = ["overlay", "split", "bottom", "mobile-settings"]
+    for patch in patches {
+        let world = ghr_world([ghr_local_project()])
+        world.threads = [ghr_thread("thread-1", "local-project", "/local/wt", "poracode/one")]
+        world.panel = GitRefreshPanel {
+            git_review_project: "local-project", git_review_worktree: "/local/wt"
+            git_review_as_panel: false, right_panel_tab: "files"
+        }
+        let g = git_refresh_new("host-a", 1)
+        let out = git_refresh_effect_sync(mut g, world, 0)
+        ghr_drive(mut g, mut world, out, 0)
+        if patch == "overlay" {
+            world.panel.git_overlay_open = true
+        } else if patch == "split" {
+            world.panel.right_panel_split_git = true
+        } else if patch == "bottom" {
+            world.terminal.position = "bottom"
+            world.panel.bottom_left_git = true
+        } else {
+            world.panel.mobile_utility_page = "settings"
+        }
+        let out = git_refresh_sync_worktree_watches(mut g, world, 100)
+        assert out.worktree_syncs == ["local-project"]
+    }
+}
+
+test "refreshes Files and open buffers without scheduling Git for ignored-file events" {
+    let world = ghr_world([ghr_local_project()])
+    world.threads = [ghr_thread("thread-1", "local-project", "/local/wt", "poracode/one")]
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    ghr_drive(mut g, mut world, out, 0)
+    let before = git_refresh_project_run(g, "local-project")
+    let event = git_refresh_supervisor_event(mut g, GitRefreshEvent {
+        kind: "project-tree-changed", project: "local-project", worktree_path: "", git_changed: .Some(false)
+    }, world, 100)
+    assert event.refresh_files.len() == 1 && event.refresh_files[0].project == "local-project"
+    assert event.calls.is_empty() && event.started.is_empty()
+    let ticked = git_refresh_tick(mut g, world, 2100)
+    assert ghr_starts_reason(ticked, "watcher").is_empty() && ghr_starts_reason(ticked, "watcher-details").is_empty()
+    assert git_refresh_project_run(g, "local-project") == before
+}
+
+test "keeps main edits local, unions changed worktrees and widens for shared Git metadata" {
+    let world = ghr_world([ghr_local_project()])
+    ghr_world_status(mut world, "local-project")
+    world.threads = [ghr_thread("thread-1", "local-project", "/local/wt", "poracode/one")]
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    ghr_drive(mut g, mut world, out, 0)
+    let main = GitRefreshEvent { kind: "project-tree-changed", project: "local-project" }
+    let first = git_refresh_supervisor_event(mut g, main, world, 1000)
+    assert first.started.is_empty()
+    let out = git_refresh_tick(mut g, world, 1250)
+    let starts = ghr_starts_reason(out, "watcher")
+    assert starts.len() == 1 && starts[0].mode == "status" && starts[0].has_worktree_paths && starts[0].worktree_paths.is_empty() && starts[0].has_include_main && starts[0].include_main
+    ghr_drive(mut g, mut world, out, 1250)
+    let second = git_refresh_supervisor_event(mut g, main, world, 1300)
+    let third = git_refresh_supervisor_event(mut g, GitRefreshEvent { kind: "project-tree-changed", project: "local-project", worktree_path: "/changed" }, world, 1300)
+    assert second.started.is_empty() && third.started.is_empty()
+    let out = git_refresh_tick(mut g, world, 1550)
+    let starts = ghr_starts_reason(out, "watcher")
+    assert starts.len() == 1 && starts[0].has_worktree_paths && starts[0].worktree_paths == ["/changed"] && starts[0].include_main
+    ghr_drive(mut g, mut world, out, 1550)
+    let out = git_refresh_tick(mut g, world, 3300)
+    let details = ghr_starts_reason(out, "watcher-details")
+    assert details.len() == 1 && details[0].has_worktree_paths && details[0].worktree_paths == ["/changed"] && details[0].include_main
+    ghr_drive(mut g, mut world, out, 3300)
+    let fourth = git_refresh_supervisor_event(mut g, main, world, 3400)
+    let fifth = git_refresh_supervisor_event(mut g, GitRefreshEvent { kind: "git-changed", project: "local-project" }, world, 3400)
+    assert fourth.started.is_empty() && fifth.started.is_empty()
+    let out = git_refresh_tick(mut g, world, 3650)
+    let starts = ghr_starts_reason(out, "watcher")
+    assert starts.len() == 1 && !starts[0].has_worktree_paths && !starts[0].has_include_main && starts[0].include_main
+}
+
+test "coalesces six scoped watcher events without refreshing the main checkout" {
+    for kind in ["git-changed", "project-tree-changed"] {
+        let world = ghr_world([ghr_local_project()])
+        ghr_world_status(mut world, "local-project")
+        let g = git_refresh_new("host-a", 1)
+        let out = git_refresh_effect_sync(mut g, world, 0)
+        ghr_drive(mut g, mut world, out, 0)
+        let now = 10000u64
+        for i in 0..6u64 {
+            let event = git_refresh_supervisor_event(mut g, GitRefreshEvent {
+                kind: kind.clone(), project: "local-project", worktree_path: "/wt/$i"
+            }, world, now)
+            assert event.started.is_empty()
+        }
+        let early = git_refresh_tick(mut g, world, now + 249)
+        assert ghr_starts_reason(early, "watcher").is_empty()
+        let out = git_refresh_tick(mut g, world, now + 250)
+        let starts = ghr_starts_reason(out, "watcher")
+        assert starts.len() == 1 && starts[0].reason == "watcher" && starts[0].mode == "status"
+        assert starts[0].has_worktree_paths && !starts[0].include_main && starts[0].worktree_paths == ["/wt/0", "/wt/1", "/wt/2", "/wt/3", "/wt/4", "/wt/5"]
+        ghr_drive(mut g, mut world, out, now + 250)
+        let details = git_refresh_tick(mut g, world, now + 2000)
+        let details_start = ghr_starts_reason(details, "watcher-details")
+        assert details_start.len() == 1 && details_start[0].mode == "status"
+        assert details_start[0].has_worktree_paths && !details_start[0].include_main && details_start[0].worktree_paths == ["/wt/0", "/wt/1", "/wt/2", "/wt/3", "/wt/4", "/wt/5"]
+    }
+}
+
+test "uses the watch after successful fetches and retains recovery for watch or fetch failures" {
+    let projects: Vec<GitRefreshProject> = []
+    for i in 0..8u64 { projects.push(ghr_local("project-$i")) }
+    let world = ghr_world(projects)
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    let watch = ghr_call1(out, .WatchProject)
+    let done = git_refresh_complete_call(mut g, watch.id, GitRefreshReply { ok: false, error: "unavailable" }, world, 0)
+    ghr_drive(mut g, mut world, done, 0)
+    let ticked = git_refresh_tick(mut g, world, 5000)
+    let result = ghr_drive_full(mut g, mut world, ticked, 5000, "project-1")
+    let flags = result.fetch_flags
+    assert result.fetch_calls == 8 && flags.len() == 8
+    assert !flags[0] && !flags[1]
+    for i in 2..8u64 { assert flags[i] }
+}
+
+test "does not fetch on focus, connectivity, navigation, watcher activity or idle time" {
+    let projects: Vec<GitRefreshProject> = []
+    for i in 0..8u64 { projects.push(ghr_local("project-$i")) }
+    let world = ghr_world(projects)
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    let initial = ghr_drive_full(mut g, mut world, out, 0, "")
+    assert initial.fetch_calls == 0
+    let ticked = git_refresh_tick(mut g, world, 5000)
+    let batch = ghr_drive_full(mut g, mut world, ticked, 5000, "")
+    assert batch.fetch_calls == 8
+    // Idle time, watcher activity, navigation and panel changes schedule no fetches.
+    let idle = git_refresh_tick(mut g, world, 5000 + 3600000)
+    assert ghr_count(idle, .Fetch) == 0
+    ghr_drive(mut g, mut world, idle, 5000 + 3600000)
+    let watcher = git_refresh_supervisor_event(mut g, GitRefreshEvent { kind: "git-changed", project: "project-0" }, world, 5000 + 3600010)
+    assert ghr_count(watcher, .Fetch) == 0
+    ghr_drive(mut g, mut world, watcher, 5000 + 3600010)
+    world.view = GitRefreshView { kind: "draft", project: "project-2" }
+    let nav = git_refresh_sync_and_prefetch(mut g, world, 5000 + 3600020)
+    assert ghr_count(nav, .Fetch) == 0
+    ghr_drive(mut g, mut world, nav, 5000 + 3600020)
+    world.panel = GitRefreshPanel { git_overlay_open: true, git_review_project: "project-3" }
+    let panel = git_refresh_sync_worktree_watches(mut g, world, 5000 + 3600030)
+    assert ghr_count(panel, .Fetch) == 0
+    ghr_drive(mut g, mut world, panel, 5000 + 3600030)
+    let later = git_refresh_tick(mut g, world, 5000 + 3600040)
+    assert ghr_count(later, .Fetch) == 0
+}
+test "limits long fetches and avoids duplicating waiting projects on repeated events" {
+    let projects: Vec<GitRefreshProject> = []
+    for i in 0..8u64 { projects.push(ghr_local("project-$i")) }
+    let world = ghr_world(projects)
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    ghr_drive(mut g, mut world, out, 0)
+    let ticked = git_refresh_tick(mut g, world, 5000)
+    let fetch = ghr_call1(ticked, .Fetch)
+    assert fetch.project == "project-0" && ghr_count(ticked, .Fetch) == 1
+    // Long pending fetch: focus/online/idle events emit no extra fetch while waiting.
+    let idle = git_refresh_tick(mut g, world, 5000 + 600000)
+    assert ghr_count(idle, .Fetch) == 0
+    let synced = git_refresh_sync_and_prefetch(mut g, world, 5000 + 600010)
+    assert ghr_count(synced, .Fetch) == 0
+    let failed = git_refresh_complete_call(mut g, fetch.id, GitRefreshReply { ok: false, error: "origin_unreachable" }, world, 5000 + 600020)
+    git_refresh_apply(mut world, failed)
+    let rest = ghr_drive_full(mut g, mut world, failed, 5000 + 600020, "")
+    assert rest.fetch_calls + 1 == 8
+}
+test "syncs only local origin and leaves paired host updates to its subscription" {
+    let world = ghr_world([ghr_remote(), ghr_local_project()])
+    ghr_online(mut world, "desktop-1", "online")
+    world.view = GitRefreshView { kind: "draft", project: "local-project" }
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    ghr_drive(mut g, mut world, out, 0)
+    let ticked = git_refresh_tick(mut g, world, 5000)
+    let fetches = ghr_calls(ticked, .Fetch)
+    assert fetches.len() == 1 && fetches[0].project == "local-project"
+    assert fetches[0].location.path == "/local/local-project"
+    assert fetches[0].payload().contains("\"remote\":\"origin\"") && fetches[0].payload().contains("\"prune\":true")
+    ghr_drive(mut g, mut world, ticked, 5000)
+    for status in ["offline", "online"] {
+        ghr_online(mut world, "desktop-1", status)
+        let out = git_refresh_reachability_sync(mut g, world, 5100)
+        assert ghr_count(out, .Fetch) == 0
+        ghr_drive(mut g, mut world, out, 5100)
+    }
+    assert ghr_count(GitRefreshOutput {}, .Fetch) == 0
+}
+
+test "shares capacity across effect replacements and skips obsolete queued projects" {
+    let projects: Vec<GitRefreshProject> = []
+    for i in 0..8u64 { projects.push(ghr_local("project-$i")) }
+    let world = ghr_world(projects)
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    ghr_drive(mut g, mut world, out, 0)
+    let first = git_refresh_tick(mut g, world, 5000)
+    let old_fetch = ghr_call1(first, .Fetch)
+    assert old_fetch.project == "project-0"
+    // Replace the effect with only the local project; old queued jobs must skip later.
+    let world2 = ghr_world([ghr_local_project()])
+    let replaced = git_refresh_effect_sync(mut g, world2, 5100)
+    ghr_drive(mut g, mut world2, replaced, 5100)
+    let new_tick = git_refresh_tick(mut g, world2, 10100)
+    assert ghr_count(new_tick, .Fetch) == 0
+    let done = git_refresh_complete_call(mut g, old_fetch.id, GitRefreshReply { ok: true }, world2, 10200)
+    git_refresh_apply(mut world2, done)
+    assert ghr_starts_reason(done, "fetch").is_empty()
+    let new_fetches = ghr_calls(done, .Fetch)
+    assert new_fetches.len() == 1 && new_fetches[0].project == "local-project"
+    let queued = done.calls.clone()
+    let guard = 0u64
+    while !queued.is_empty() && guard < 200 {
+        let guard_next = guard + 1
+        let _ = guard
+        guard = guard_next
+        let call = queued.try_remove(0) ?? GitRefreshCall {}
+        if call.id == 0 { break }
+        let more = git_refresh_complete_call(mut g, call.id, ghr_reply(call.clone()), world2, 10200)
+        git_refresh_apply(mut world2, more)
+        for next in more.calls.clone() { queued.push(next.clone()) }
+    }
+}

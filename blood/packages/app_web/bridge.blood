@@ -1,0 +1,380 @@
+/// The bridge contains only input/output. Authorization, request order,
+/// snapshot publication and replay live in the same model as the desktop.
+namespace app_web
+
+@export("poracode_configure")
+pub fn configure(handle: u64, flags: u32, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() != 32 || s.model.connection.epoch != 0 { return false }
+    let seed = std.text.from_utf8_slice(bytes) ?? ""
+    if seed.len() != 32 || !std.enc.is_lower_hex(seed) { return false }
+    let dark = (flags & 1u32) != 0
+    let sidebar = (flags & 2u32) != 0
+    let platform = if (flags & 4u32) != 0 { "darwin" } else if (flags & 8u32) != 0 { "win32" } else { "linux" }
+    let phone=s.model.mobile_compact
+    s.model = ui_app.for_platform(if sidebar { .ChatSidebar } else { .Browser }, dark, platform)
+    s.model.mount_browser()
+    s.model.mobile_history_activate(phone)
+    if (flags & 16u32)!=0 {
+        s.model.voice_unavailable="Microphone access requires HTTPS or localhost. Open Poracode over a secure connection."
+    } else if (flags & 32u32)!=0 {s.model.voice_unavailable="Voice input is not available in this environment."}
+    s.model.media.available=true
+    s.model.connection.nonce = move seed
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_device_zone")
+pub fn device_zone(handle:u64,bytes:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if bytes.len()>128 {return false}
+    let id=std.text.from_utf8_slice(bytes)??""
+    if protocol.CalendarZone.parse(id).is_none() {return false}
+    s.model.device_zone=move id
+    true
+}
+
+@export("poracode_visibility")
+pub fn visibility(handle: u64, visible: bool, clock:u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let before=s.model.news.revision
+    s.model.news.advance(clock)
+    s.model.news.visibility(visible)
+    if before!=s.model.news.revision {invalidate_frame(mut s)}
+    s.model.set_gh_actions_hidden(!visible)
+    let changed=if s.model.browser.attached {
+        s.model.browser.panel.visibility(mut s.model.connection,visible)
+    } else {s.model.connection.browser_visibility(visible)}
+    if changed {s.model.reconcile();invalidate_frame(mut s)}
+    changed || before!=s.model.news.revision
+}
+
+@export("poracode_display_scale")
+pub fn display_scale(handle:u64,scale:f32) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if !s.model.set_display_scale(scale) {return false}
+    s.surface.win.set_pixel_scale(scale)
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_artwork")
+pub fn load_artwork(handle:u64, bytes:[u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > 1048576 { return false }
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    let installed:Option<ui_app.Artwork> = try ui_app.Artwork.load(text)
+    let .Some(pack) = installed else { return false }
+    s.model.artwork = move pack
+    true
+}
+
+@export("poracode_provider_commands")
+pub fn load_provider_commands(handle: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > 262144 { return false }
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    let parsed: Option<state.CommandRegistrations> = try state.CommandRegistrations.parse(text)
+    let .Some(regs) = parsed else { return false }
+    s.model.set_command_registrations(move regs)
+    true
+}
+
+@export("poracode_file_marks")
+pub fn load_file_marks(handle:u64,bytes:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if !s.model.install_file_marks(bytes) {return false}
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_contract")
+pub fn load_contract(handle: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > 4194304 { return false }
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    s.model.connection.install_contract(text)
+}
+
+@export("poracode_pair")
+pub fn pair(handle: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > 16384 || s.model.connection.phase != .Disconnected { return false }
+    let value = std.text.from_utf8_slice(bytes) ?? ""
+    let link = protocol.parse_pairing(value) catch { protocol.InvalidLink { .. } => return false }
+    let result = try s.model.connection.start(move link, "browser")
+    invalidate_frame(mut s)
+    result.is_ok()
+}
+
+/// One cancellable deadline for the active view. A settled view schedules
+/// neither animation frames nor periodic wakeups.
+@export("poracode_deadline")
+pub fn deadline(handle:u64) -> u64 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put<State>(handle,move s) }
+    s.model.deadline()
+}
+
+@export("poracode_tick_reads")
+pub fn tick_reads(handle:u64,now_ms:u64) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle,move s) }
+    let revision=s.model.pullreq.view().revision
+    let news=s.model.news.revision
+    let notices=s.model.notices.revision
+    let fb_active=s.model.feedback.config_pending || s.model.feedback.busy
+    s.model.tick_reads(now_ms)
+    if notices!=s.model.notices.revision || s.model.unsent.store.wanted {invalidate_frame(mut s)}
+    if news!=s.model.news.revision || revision!=s.model.pullreq.view().revision || fb_active!=(s.model.feedback.config_pending || s.model.feedback.busy) {invalidate_frame(mut s)}
+}
+
+@export("poracode_next")
+pub fn next(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.outgoing.is_empty() {
+        let .Some(req) = s.model.connection.take() else { return 0u32 }
+        s.outgoing = std.json.encode(req)
+    }
+    let n = s.outgoing.len()
+    if out.len() >= n {
+        for i in 0..n { out[i] = s.outgoing.byte(i) }
+        s.outgoing = ""
+    }
+    n.to_u32()
+}
+
+@export("poracode_receive")
+pub fn receive(handle: u64, epoch: u64, serial: u64, socket: bool, code: u32, now_ms: u64, wall_ms:i64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if epoch != s.model.connection.epoch || bytes.len() > 67108864 { return false }
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    s.model.connection.advance(now_ms)
+    s.model.connection.wall_ms = wall_ms
+    let ok = s.model.connection.receive(epoch, serial, socket, code.to_u64(), text, "")
+    s.model.reconcile()
+    if s.model.surface==.Browser {s.model.push.update(mut s.model.connection)}
+    invalidate_frame(mut s)
+    ok
+}
+
+@export("poracode_preferred")
+pub fn preferred(bytes: [u8], mut result: [u8]) -> u32 {
+    if bytes.len() > 4096 { return 0 }
+    let input = std.text.from_utf8_slice(bytes) ?? "[]"
+    let languages = std.json.decode<Vec<str>>(input) ?? []
+    let value = state.resolve_locale("system", languages)
+    if value.len() > result.len() { return 0 }
+    for i in 0..value.len() { result[i] = value.byte(i) }
+    value.len().to_u32()
+}
+
+@export("poracode_catalog")
+pub fn catalog(handle: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > 4194304 { return false }
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    let lang = std.json.Cursor.new(text).str_or("locale", "") ?? ""
+    let parsed: Option<state.Catalog> = try state.Catalog.parse(text, lang)
+    let .Some(value) = parsed else { return false }
+    s.model.catalog = move value
+    if s.model.page==.Settings {s.model.directory.refresh(s.model.connection,s.model.catalog,false)}
+    if s.model.page==.Settings && s.model.directory.active=="appearance" {s.model.appearance_sync_pickers()}
+    invalidate_frame(mut s)
+    true
+}
+
+/// Only consume shortcuts belonging to live controls or a focused terminal.
+/// The browser's DOM fields own ordinary edits and IME composition.
+@export("poracode_key")
+pub fn key(handle: u64, code: u32, mods: u32, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if code==63245 && mods==2 && ui_app.project_context_trigger(s.surface.win.focused()) {
+        s.surface.win.input(mut s.model,.Key {key:.F {n:10},mods:ui.Mods {shift:true}})
+        invalidate_frame(mut s)
+        return true
+    }
+    if s.model.project_options.icon_open && mods==0 {
+        let options=s.model.project_options
+        let focused=s.surface.win.focused()
+        let search=focused==ui_app.project_glyph_owner(options,.None)
+        let arrow=code>=63232 && code<=63235
+        let cell=arrow && !search && (for i in 0..options.icon_matches.len() {
+            if focused==ui_app.project_glyph_owner(options,.Some(i)) {break true}
+        } else {false})
+        if cell || (search && (code==13 || code==63233 || code==27)) {
+            s.surface.win.input(mut s.model,.Key {key:ui.engine.mac_key(code.to_i32()),mods:ui.Mods {}})
+            invalidate_frame(mut s)
+            return true
+        }
+    }
+    if mods==0 && (code==63232 || code==63233 || code==63273 || code==63275) &&
+        s.model.crew_template_focused(s.surface.win.focused()) {
+        s.surface.win.input(mut s.model,.Key {key:ui.engine.mac_key(code.to_i32()),mods:ui.Mods {}})
+        invalidate_frame(mut s)
+        return true
+    }
+    if s.model.requests.panel.visible() && mods==0 && !s.model.requests.panel.plan.open {
+        let focused=s.surface.win.focused()
+        let role=s.model.request_role(focused)
+        let digit=code==0 && bytes.len()==1 && bytes[0]>=49 && bytes[0]<=57
+        let arrow=code>=63232 && code<=63235
+        let navigation=arrow || code==63273 || code==63275
+        let option=role==.Choice || role==.Approval || role==.Footer
+        if (option && (navigation || digit || code==13)) || (role==.Tab && navigation) ||
+            (focused==s.model.request_answer_id() && s.model.requests.panel.view.custom_entry &&
+                (code==63232 || code==63233)) {
+            let key=if digit {ui.KeyIn.Char(bytes[0].to_u32())} else {ui.engine.mac_key(code.to_i32())}
+            s.surface.win.input(mut s.model,.Key {key,mods:ui.Mods {}})
+            invalidate_frame(mut s)
+            return true
+        }
+    }
+    if code==13 && (mods==1 || mods==8) {
+        let focused=s.surface.win.focused()
+        if s.surface.win.field_route(focused).is_some() {
+            let commit=ui_app.is_commit_field(focused.bits)
+            let memory=focused==ui_app.memory_editor_id() && s.model.memory_page.state.editor.is_some() &&
+                !s.model.memory_page.state.saving_editor
+            let review=s.model.requests.panel.plan.open && s.model.request_edit_id(focused)==.Some(.Comment)
+            if commit || memory || review || s.model.git.is_note_field(focused) {
+                if !commit || ui_app.can_commit(s.model) {
+                    s.surface.win.input(mut s.model,.Key {key:.Enter,mods:ui.engine.mac_mods(mods)})
+                    invalidate_frame(mut s)
+                }
+                return true
+            }
+        }
+    }
+    if s.model.page==.Settings && (s.model.directory.active=="appearance" || s.model.directory.active=="git" || s.model.directory.active=="ai") && mods==0 &&
+        (code==13 || code==27 || code>=63232 && code<=63235 || code==63273 || code==63275 || code==63276 || code==63277) {
+        let id=s.surface.win.focused().bits
+        let picks=s.model.appearance_ui
+        let picker=s.model.directory.active=="appearance" &&
+            (picks.font_size.overlay.open || picks.font_ui.overlay.open || picks.font_code.overlay.open || picks.palette_mode.overlay.open)
+        if ui_app.appearance_group(id)!=0 || ui_app.helper_group(id)!=0 || ui_app.settings_slider(id)!=0 || picker {
+            s.surface.win.input(mut s.model,.Key {key:ui.engine.mac_key(code.to_i32()),mods:ui.Mods {}})
+            return true
+        }
+    }
+    if s.model.pin_selector.open && (code==63232 || code==63233) && mods==4 {
+        let focus=s.surface.win.focused()
+        for row in s.model.links.all {
+            let item=ui_app.pin_id(row.key)
+            if focus==item.child("select") || focus==item.child("grip").child("drag") {
+                s.surface.win.input(mut s.model,.Key {key:ui.engine.mac_key(code.to_i32()),mods:ui.engine.mac_mods(mods)})
+                return true
+            }
+        }
+    }
+    let grid=s.surface.win.focused()
+    if !s.model.terminal_focus(grid) || s.surface.win.rect_of(grid).is_none() {return false}
+    if code == 0 {
+        if bytes.is_empty() || bytes.len() > 262144 { return false }
+        let text = std.text.from_utf8_slice(bytes) ?? ""
+        s.surface.win.input(mut s.model, .Commit { text: move text })
+    } else {
+        if code > 1114111 { return false }
+        s.surface.win.input(mut s.model, .Key { key: ui.engine.mac_key(code.to_i32()), mods: ui.engine.mac_mods(mods) })
+    }
+    true
+}
+
+/// CSS font advances are measured by the browser after the bundled faces
+/// have loaded. The portable layout consumes normalized em units.
+@export("poracode_advances")
+pub fn advances(handle: u64, widths: [f32]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !s.model.metrics.install(widths) {return false}
+    invalidate_frame(mut s)
+    true
+}
+
+/// Replace digit advances only for the active face generation.
+@export("poracode_tabular")
+pub fn tabular(handle:u64,values:[f32]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if !s.model.metrics.install_tabular(values) {return false}
+    invalidate_frame(mut s)
+    true
+}
+
+/// Pair corrections are normalized em deltas, scoped to this window and
+/// validated independently. Updating the base face table discards them.
+@export("poracode_pairs")
+pub fn pairs(handle:u64,values:[f32]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if !s.model.metrics.install_pairs(values) {return false}
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_appearance")
+pub fn appearance(handle: u64, bits: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let dark = (bits & 1u32) != 0
+    let wrap = (bits & 2u32) != 0
+    let coarse = (bits & 4u32) != 0
+    let hover = (bits & 8u32) != 0
+    let size = (bits >> 8u32).to_f32()
+    if size < 8.0 || size > 20.0 { return false }
+    let had_wrap = s.model.code_wrap
+    let had_coarse = s.model.coarse_pointer
+    let had_size = s.model.chat_size
+    s.model.appearance_ui.system_dark = dark
+    s.model.coarse_pointer = coarse
+    let changed_hover=s.model.hover_capable!=hover
+    s.model.hover_capable=hover
+    if changed_hover {s.model.hovered_answer=ui.Id.none()}
+    s.model.chat_size = size
+    s.model.code_wrap = wrap
+    let before_bg = s.model.theme.background.packed()
+    let before_accent = s.model.theme.accent.packed()
+    let before_dark = s.model.theme.is_dark()
+    s.model.apply_theme()
+    let next=s.model.theme
+    let changed = before_dark != next.is_dark() || before_bg != next.background.packed() ||
+        before_accent != next.accent.packed() || had_wrap != wrap || had_coarse != coarse || changed_hover ||
+        had_size != size
+    if had_wrap != wrap {
+        for item in mut s.model.connection.timeline.items {
+            item.rich = .None
+            item.typeset_at = .None
+            item.typeset(wrap)
+        }
+    }
+    if changed { invalidate_frame(mut s) }
+    changed
+}
+
+@export("poracode_preferences")
+pub fn local_preferences(handle: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > 4194304 { return false }
+    let source = std.text.from_utf8_slice(bytes) ?? ""
+    let prefs: Option<str> = try protocol.composer_preferences(source)
+    let .Some(data) = prefs else { return false }
+    if !s.model.prefs.accept_local(source) {return false}
+    s.model.device_values()
+    s.model.preferences = move data
+    invalidate_frame(mut s)
+    true
+}

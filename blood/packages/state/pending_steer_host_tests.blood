@@ -1,0 +1,280 @@
+namespace state
+
+priv fn psh_connection() -> Connection needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let c = Connection.new()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    assert c.install_contract(source)
+    c.phase = .Live
+    c.grant.access = "test-access"
+    c.scopes = protocol.ALL_SCOPES
+    c.host_id = "host-fixture"
+    c.endpoint = "https://host.example.test"
+    c.nonce = "client-fixture"
+    move c
+}
+
+priv fn psh_error(message: str) -> str {
+    "{\"error\":{\"code\":\"host_unavailable\",\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn psh_apply_steer(mut c: Connection, pending: str, seq: u64) -> bool {
+    let event = "{\"type\":\"thread-pending-steer\",\"threadId\":\"thread-1\",\"pending\":${pending}}"
+    c.apply(std.json.Cursor.new(event), seq) catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => return false
+    }
+}
+
+priv fn psh_seed_staged() -> Connection needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let c = psh_connection()?
+    c.timeline = Timeline.new("thread-1", "")
+    assert psh_apply_steer(mut c, r#"{"id":"host-1","prompt":"Steer me","stagedAt":1}"#, 1)
+    move c
+}
+
+test "pending steer clear hides the strip before the host answers and releases the receipt" {
+    let c = provide { std.sys.Host } { psh_seed_staged()? }
+    let ps = pending_steer_controller_new()
+    assert pending_steer_controller_clear(mut ps, mut c, "thread-1")
+    assert pending_steer_controller_effective(ps, c, "thread-1") is .None
+    assert ps.error.is_empty() && !pending_steer_controller_retry_available(ps, "thread-1")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-steer-clear"
+    assert req.path == "/api/threads/thread-1/steer/clear"
+    assert req.body == "{}"
+    assert req.bearer == "test-access" && !req.body.contains("test-access")
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    pending_steer_controller_update(mut ps, mut c)
+    assert pending_steer_controller_effective(ps, c, "thread-1") is .None
+    assert ps.error.is_empty() && c.receipts_idle()
+    assert psh_apply_steer(mut c, "null", 2)
+    pending_steer_controller_sync(mut ps, c)
+    assert pending_steer_controller_effective(ps, c, "thread-1") is .None
+}
+
+test "pending steer clear restores the message and reports the host error on failure" {
+    let c = provide { std.sys.Host } { psh_seed_staged()? }
+    let ps = pending_steer_controller_new()
+    assert pending_steer_controller_clear(mut ps, mut c, "thread-1")
+    assert pending_steer_controller_effective(ps, c, "thread-1") is .None
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 502, psh_error("Connection lost"), "")
+    pending_steer_controller_update(mut ps, mut c)
+    let .Some(restored) = pending_steer_controller_effective(ps, c, "thread-1") else { assert false; return }
+    assert restored.id == "host-1" && restored.prompt == "Steer me"
+    assert ps.error == "Connection lost" && ps.error_serial == 1
+    assert pending_steer_controller_retry_available(ps, "thread-1")
+    assert pending_steer_controller_retry(mut ps, mut c, "thread-1")
+    let .Some(retry) = c.take() else { assert false; return }
+    assert retry.operation == "thread-steer-clear" && retry.body == "{}"
+    assert c.accept(retry, 200, "{\"ok\":true}", "")
+    pending_steer_controller_update(mut ps, mut c)
+    assert pending_steer_controller_effective(ps, c, "thread-1") is .None
+    assert ps.error.is_empty() && c.receipts_idle()
+}
+
+test "pending steer clear never overwrites a newer message staged while the request is in flight" {
+    let c = provide { std.sys.Host } { psh_seed_staged()? }
+    let ps = pending_steer_controller_new()
+    assert pending_steer_controller_clear(mut ps, mut c, "thread-1")
+    let .Some(req) = c.take() else { assert false; return }
+    assert psh_apply_steer(mut c, r#"{"id":"host-2","prompt":"Newer steer","stagedAt":2}"#, 2)
+    let .Some(newer) = pending_steer_controller_effective(ps, c, "thread-1") else { assert false; return }
+    assert newer.id == "host-2" && newer.prompt == "Newer steer"
+    assert c.accept(req, 502, psh_error("Connection lost"), "")
+    pending_steer_controller_update(mut ps, mut c)
+    pending_steer_controller_sync(mut ps, c)
+    let .Some(still) = pending_steer_controller_effective(ps, c, "thread-1") else { assert false; return }
+    assert still.id == "host-2" && ps.error == "Connection lost" && ps.error_serial == 1
+    assert !pending_steer_controller_retry_available(ps, "thread-1")
+}
+
+test "pending steer clear restores after a host null event during the call and forgets it on the next event" {
+    let c = provide { std.sys.Host } { psh_seed_staged()? }
+    let ps = pending_steer_controller_new()
+    assert pending_steer_controller_clear(mut ps, mut c, "thread-1")
+    let .Some(req) = c.take() else { assert false; return }
+    assert psh_apply_steer(mut c, "null", 2)
+    assert pending_steer_controller_effective(ps, c, "thread-1") is .None
+    assert c.accept(req, 502, psh_error("Connection lost"), "")
+    pending_steer_controller_update(mut ps, mut c)
+    pending_steer_controller_sync(mut ps, c)
+    let .Some(restored) = pending_steer_controller_effective(ps, c, "thread-1") else { assert false; return }
+    assert restored.id == "host-1"
+    assert psh_apply_steer(mut c, "null", 3)
+    pending_steer_controller_sync(mut ps, c)
+    assert pending_steer_controller_effective(ps, c, "thread-1") is .None
+}
+
+test "pending steer set forwards without a provisional strip and preserves an authoritative event" {
+    let c = provide { std.sys.Host } { psh_connection()? }
+    c.timeline = Timeline.new("thread-1", "")
+    let ps = pending_steer_controller_new()
+    let segments = r#"[{"kind":"attachment","path":"/tmp/shot.png","mimeType":"image/png"},{"kind":"text","content":"Steer me"}]"#
+    assert pending_steer_controller_set(mut ps, mut c, "thread-1", "{\"model\":\"shared-pro\",\"mode\":\"plan\"}",
+        "Steer me", .Some(segments.clone()))
+    assert pending_steer_controller_effective(ps, c, "thread-1") is .None
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-steer-set"
+    assert req.path == "/api/threads/thread-1/steer/set"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("prompt")?.as_str()? == "Steer me"
+    assert body.field("config")?.field("model")?.as_str()? == "shared-pro"
+    assert body.field("config")?.field("mode")?.as_str()? == "plan"
+    assert std.json.Value.parse(protocol.field_json(body, "segments")?)?.encode() == std.json.Value.parse(segments)?.encode()
+    assert !req.body.contains("test-access")
+    assert psh_apply_steer(mut c, r#"{"id":"host-staged","prompt":"Steer me","stagedAt":12,"segments":[{"kind":"attachment","path":"/tmp/shot.png","mimeType":"image/png"},{"kind":"text","content":"Steer me"}]}"#, 2)
+    let .Some(staged) = pending_steer_controller_effective(ps, c, "thread-1") else { assert false; return }
+    assert staged.id == "host-staged" && staged.parts.len() == 2
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    pending_steer_controller_update(mut ps, mut c)
+    let .Some(after) = pending_steer_controller_effective(ps, c, "thread-1") else { assert false; return }
+    assert after.id == "host-staged" && ps.error.is_empty() && c.receipts_idle()
+
+    // Resolution without a host thread-pending-steer event leaves effective empty immediately and after 6s.
+    let c2 = provide { std.sys.Host } { psh_connection()? }
+    c2.timeline = Timeline.new("thread-1", "")
+    let ps2 = pending_steer_controller_new()
+    assert pending_steer_controller_set(mut ps2, mut c2, "thread-1", "{\"model\":\"m\"}", "Steer me", .None)
+    assert pending_steer_controller_effective(ps2, c2, "thread-1") is .None
+    let .Some(req2) = c2.take() else { assert false; return }
+    assert req2.operation == "thread-steer-set"
+    let body2 = std.json.Cursor.new(req2.body)
+    assert body2.field("prompt")?.as_str()? == "Steer me"
+    assert body2.field("config")?.field("model")?.as_str()? == "m"
+    assert c2.accept(req2, 200, "{\"ok\":true}", "")
+    pending_steer_controller_update(mut ps2, mut c2)
+    assert pending_steer_controller_effective(ps2, c2, "thread-1") is .None
+    assert ps2.error.is_empty() && c2.receipts_idle()
+    c2.advance(6000)
+    pending_steer_controller_update(mut ps2, mut c2)
+    pending_steer_controller_sync(mut ps2, c2)
+    assert pending_steer_controller_effective(ps2, c2, "thread-1") is .None
+}
+
+test "pending steer set keeps a preexisting host steer intact when the request fails" {
+    let c = provide { std.sys.Host } { psh_seed_staged()? }
+    let ps = pending_steer_controller_new()
+    assert pending_steer_controller_set(mut ps, mut c, "thread-1", "{\"model\":\"shared-pro\"}", "Replace", .None)
+    let .Some(before) = pending_steer_controller_effective(ps, c, "thread-1") else { assert false; return }
+    assert before.id == "host-1" && before.prompt == "Steer me"
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 502, psh_error("Connection lost"), "")
+    pending_steer_controller_update(mut ps, mut c)
+    let .Some(after) = pending_steer_controller_effective(ps, c, "thread-1") else { assert false; return }
+    assert after.id == "host-1" && after.prompt == "Steer me"
+    assert ps.error == "Connection lost" && ps.error_serial == 1
+    assert pending_steer_controller_retry_available(ps, "thread-1")
+    assert pending_steer_controller_retry(mut ps, mut c, "thread-1")
+    let .Some(retry) = c.take() else { assert false; return }
+    assert retry.operation == "thread-steer-set" && retry.body == req.body
+    assert c.accept(retry, 200, "{\"ok\":true}", "")
+    pending_steer_controller_update(mut ps, mut c)
+    assert ps.error.is_empty() && c.receipts_idle()
+    let .Some(still) = pending_steer_controller_effective(ps, c, "thread-1") else { assert false; return }
+    assert still.id == "host-1"
+}
+
+test "pending steer commands enforce scopes and ignore late epoch replies without consuming a new token" {
+    let old = provide { std.sys.Host } { psh_seed_staged()? }
+    old.scopes = protocol.scope_bit("session:read")
+    let ps = pending_steer_controller_new()
+    assert !pending_steer_controller_set(mut ps, mut old, "thread-1", "{\"model\":\"shared-pro\"}", "Steer", .None)
+    assert ps.error == "permission_denied" && old.take().is_none()
+    assert !pending_steer_controller_clear(mut ps, mut old, "thread-1")
+    assert ps.error == "permission_denied" && old.take().is_none()
+    old.scopes = protocol.ALL_SCOPES
+    assert pending_steer_controller_clear(mut ps, mut old, "thread-1")
+    let .Some(old_req) = old.take() else { assert false; return }
+    let fresh = provide { std.sys.Host } { psh_connection()? }
+    fresh.epoch = 1
+    fresh.timeline = Timeline.new("thread-1", "")
+    let get_payload = protocol.followup_queue_get_payload("thread-1") ?? ""
+    let new_token = fresh.call("getThreadFollowUpQueue", get_payload)?
+    assert new_token == 1
+    pending_steer_controller_update(mut ps, mut fresh)
+    assert ps.revision > 0
+    let .Some(new_req) = fresh.take() else { assert false; return }
+    assert fresh.accept(new_req, 200, "{\"result\":null}", "")
+    let .Some(reply) = fresh.receipt(new_token) else { assert false; return }
+    assert reply.ok()
+    assert old.accept(old_req, 200, "{\"ok\":true}", "")
+}
+
+test "pending steer reset releases receipts and clears optimistic overlays" {
+    let c = provide { std.sys.Host } { psh_seed_staged()? }
+    let ps = pending_steer_controller_new()
+    assert pending_steer_controller_clear(mut ps, mut c, "thread-1")
+    assert pending_steer_controller_effective(ps, c, "thread-1") is .None
+    let .Some(req) = c.take() else { assert false; return }
+    pending_steer_controller_reset(mut ps, mut c)
+    let .Some(restored) = pending_steer_controller_effective(ps, c, "thread-1") else { assert false; return }
+    assert restored.id == "host-1" && ps.error.is_empty() && ps.revision > 0
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    pending_steer_controller_update(mut ps, mut c)
+    assert pending_steer_controller_effective(ps, c, "thread-1") is .Some
+    assert c.receipts_idle()
+}
+
+test "pending follow-up issue forwards queue and steer payloads with rich segments and no credentials" {
+    let c = provide { std.sys.Host } { psh_connection()? }
+    c.timeline = Timeline.new("thread-1", "")
+    let segments = r#"[{"kind":"attachment","path":"/tmp/shot.png","mimeType":"image/png"},{"kind":"text","content":"Next"}]"#
+    let queued = pending_follow_up_issue(mut c, "thread-1", "{\"model\":\"shared-pro\"}", "Next", .Some(segments.clone()), "queue") ?? 0u64
+    assert queued != 0
+    let .Some(queue_req) = c.take() else { assert false; return }
+    assert queue_req.operation == "procedure-call"
+    assert protocol.call_name(queue_req.body)? == "queueThreadFollowUp"
+    let queue_payload = std.json.Cursor.new(queue_req.body).field("payload")?
+    assert queue_payload.field("prompt")?.as_str()? == "Next"
+    assert protocol.field_json(queue_payload, "segments")? == segments
+    assert queue_req.bearer == "test-access" && !queue_req.body.contains("test-access")
+    assert c.accept(queue_req, 200, "{}", "")
+    let .Some(queue_reply) = c.receipt(queued) else { assert false; return }
+    assert queue_reply.ok()
+
+    let steered = pending_follow_up_issue(mut c, "thread-1", "{\"model\":\"shared-pro\"}", "Next", .Some(segments.clone()), "steer") ?? 0u64
+    assert steered != 0
+    let .Some(steer_req) = c.take() else { assert false; return }
+    assert steer_req.operation == "thread-steer-set"
+    let steer_body = std.json.Cursor.new(steer_req.body)
+    assert steer_body.field("prompt")?.as_str()? == "Next"
+    assert std.json.Value.parse(protocol.field_json(steer_body, "segments")?)?.encode() == std.json.Value.parse(segments)?.encode()
+    assert !steer_req.body.contains("test-access")
+    assert pending_follow_up_issue(mut c, "thread-1", "{}", "Next", .None, "queue").is_none()
+    assert pending_follow_up_issue(mut c, "thread-1", "{\"model\":\"shared-pro\"}", "Next", .None, "send").is_none()
+    assert c.accept(steer_req, 200, "{\"ok\":true}", "")
+    let .Some(steer_reply) = c.receipt(steered) else { assert false; return }
+    assert steer_reply.ok()
+    assert c.receipts_idle()
+}
+
+test "follow-up queue controller exposes a retry for failed writes and a fallback deadline" {
+    let c = provide { std.sys.Host } { psh_connection()? }
+    c.timeline = Timeline.new("thread-1", "")
+    let ctl = followup_queue_controller_new()
+    let queue = protocol.queue_state(std.json.Cursor.new(
+        r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1},{"id":"second","prompt":"Second task","stagedAt":2}]}"#))?
+    followup_queue_controller_set_host_queue(mut ctl, "thread-1", .Some(queue))
+    assert followup_queue_controller_remove(mut ctl, mut c, "thread-1", "first")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 502, psh_error("Connection lost"), "")
+    followup_queue_controller_update(mut ctl, mut c)
+    assert ctl.error == "Connection lost" && ctl.error_serial == 1
+    assert followup_queue_controller_retry_available(ctl, "thread-1")
+    let before = ctl.error_serial
+    assert followup_queue_controller_retry(mut ctl, mut c, "thread-1")
+    assert ctl.error.is_empty() && ctl.error_serial == before
+    let .Some(retry) = c.take() else { assert false; return }
+    assert protocol.call_name(retry.body)? == "removeQueuedThreadFollowUp"
+    assert c.accept(retry, 200, "{}", "")
+    followup_queue_controller_advance(mut ctl, 1000)
+    followup_queue_controller_update(mut ctl, mut c)
+    assert followup_queue_controller_deadline(ctl) == 4000
+    followup_queue_controller_advance(mut ctl, 3999)
+    assert followup_queue_controller_deadline(ctl) == 4000
+    followup_queue_controller_advance(mut ctl, 4000)
+    assert followup_queue_controller_deadline(ctl) == 0
+    assert c.receipts_idle()
+}

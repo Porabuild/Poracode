@@ -1,0 +1,202 @@
+namespace protocol
+
+priv fn jr_check_candidates(row: std.json.Cursor) -> Vec<str> fails { std.json.Bad, Rejection } {
+    let list = row.field("candidates")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let ids: Vec<str> = []
+    while list.next_elem()? is .Some(item) {
+        if ids.len() >= MAX_EXPERIMENT_CANDIDATES { fail .Invalid }
+        if !(item.kind()? is .Object) { fail .Invalid }
+        let thread_id = jr_required_string(item, "threadId")?
+        let _ = jr_required_string(item, "branch")?
+        let owner = jr_required_string(item, "ownerToken")?
+        if utf16_len(owner) > 128 { fail .Invalid }
+        let path = jr_optional_string(item, "worktreePath")?
+        if path is .Some(value) && value.is_empty() { fail .Invalid }
+        for i in 0..ids.len() {
+            if ids[i] == thread_id { fail .Invalid }
+        }
+        ids.push(thread_id)
+    }
+    if ids.len() < 2 { fail .Invalid }
+    move ids
+}
+
+priv fn jr_check_snapshot_common(row: std.json.Cursor) -> Vec<str> fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let _ = jr_required_string(row, "experimentId")?
+    let location = row.field("projectLocation")?
+    let location_raw = std.text.from_utf8_slice(location.raw()?) ?? ""
+    let location_opt = jr_project_location_value(location_raw)?
+    let .Some(_) = location_opt else { fail .Invalid }
+    let base = jr_required_string(row, "baseCommit")?
+    if !jr_full_commit(base) { fail .Invalid }
+    let ids = jr_check_candidates(row)?
+    move ids
+}
+
+priv fn jr_check_capture(text: str) -> () fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(text)
+    let _ = jr_check_snapshot_common(root)?
+}
+
+pub fn judge_review_capture_payload_valid(text: str) -> bool {
+    if text.is_empty() || text.len() > 8388608 { return false }
+    let checked: Option<()> = try jr_check_capture(text)
+    checked.is_some()
+}
+
+priv fn jr_check_owner(binding: std.json.Cursor) -> () fails { std.json.Bad, Rejection } {
+    if !(binding.kind()? is .Object) { fail .Invalid }
+    jr_no_unknown(binding, ["agentKind", "agentInstanceId", "presentationMode"])?
+    let _ = jr_required_string(binding, "agentKind")?
+    if jr_optional_string(binding, "agentInstanceId")? is .Some(value) {
+        let units = utf16_len(value)
+        if units < 1 || units > 120 || value.is_empty() { fail .Invalid }
+        let first = value.byte(0)
+        let alpha = (first >= 48 && first <= 57) || (first >= 65 && first <= 90) || (first >= 97 && first <= 122)
+        if !alpha { fail .Invalid }
+        for i in 0..value.len() {
+            let c = value.byte(i)
+            let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+                c == 95 || c == 45 || c == 58 || c == 46
+            if !ok { fail .Invalid }
+        }
+    }
+    let presentation = jr_required_string(binding, "presentationMode")?
+    if presentation != "terminal" && presentation != "gui" { fail .Invalid }
+}
+
+priv fn jr_check_binding(binding: std.json.Cursor) -> () fails { std.json.Bad, Rejection } {
+    if !(binding.kind()? is .Object) { fail .Invalid }
+    jr_no_unknown(binding, ["version", "kind", "owner", "model", "inertValues"])?
+    let version = jr_u64_field(binding, "version")?
+    if version != 1 { fail .Invalid }
+    let kind = jr_required_string(binding, "kind")?
+    if kind != "family-member" { fail .Invalid }
+    let owner = binding.field("owner")?
+    jr_check_owner(owner)?
+    let _ = jr_required_string(binding, "model")?
+    let inert = binding.field("inertValues")?
+    if !(inert.kind()? is .Object) { fail .Invalid }
+    jr_no_unknown(inert, ["effort", "fast", "thinking", "contextSize"])?
+    let recorded = false
+    if jr_optional_string(inert, "effort")? is .Some(_) { recorded = true }
+    if inert.get_field("fast")? is .Some(value) {
+        if !(value.kind()? is .Bool) { fail .Invalid }
+        let _ = value.as_bool()?
+        recorded = true
+    }
+    if inert.get_field("thinking")? is .Some(value) {
+        if !(value.kind()? is .Bool) { fail .Invalid }
+        let _ = value.as_bool()?
+        recorded = true
+    }
+    if jr_optional_string(inert, "contextSize")? is .Some(_) { recorded = true }
+    if !recorded { fail .Invalid }
+}
+
+priv fn jr_check_selection(selection: std.json.Cursor) -> () fails { std.json.Bad, Rejection } {
+    if !(selection.kind()? is .Object) { fail .Invalid }
+    jr_no_unknown(selection, ["model", "effort", "fast", "thinking", "contextSize", "selectionBinding"])?
+    let _ = jr_string_field(selection, "model")?
+    let _ = jr_optional_string(selection, "effort")?
+    let _ = jr_optional_string(selection, "contextSize")?
+    if selection.get_field("fast")? is .Some(value) {
+        if !(value.kind()? is .Bool) { fail .Invalid }
+        let _ = value.as_bool()?
+    }
+    if selection.get_field("thinking")? is .Some(value) {
+        if !(value.kind()? is .Bool) { fail .Invalid }
+        let _ = value.as_bool()?
+    }
+    if selection.get_field("selectionBinding")? is .Some(binding) {
+        jr_check_binding(binding)?
+    }
+}
+
+priv fn jr_check_judge(text: str) -> () fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(text)
+    let candidate_ids = jr_check_snapshot_common(root)?
+    let _ = jr_required_string(root, "agentKind")?
+    if root.get_field("selection")? is .Some(selection) {
+        jr_check_selection(selection)?
+    }
+    let mode = "changes"
+    if root.get_field("mode")? is .Some(value) {
+        let parsed = jr_required_string_from_cursor(value)?
+        if parsed != "changes" && parsed != "responses" { fail .Invalid }
+        mode = parsed
+    }
+    let response_ids: Vec<str> = []
+    let has_responses = false
+    if root.get_field("responses")? is .Some(response_field) {
+        has_responses = true
+        let list = response_field
+        if !(list.kind()? is .Array) { fail .Invalid }
+        while list.next_elem()? is .Some(entry) {
+            if !(entry.kind()? is .Object) { fail .Invalid }
+            let thread_id = jr_required_string(entry, "threadId")?
+            let response = jr_string_field(entry, "response")?
+            if utf16_len(response) > MAX_EXPERIMENT_RESPONSE_LENGTH { fail .Invalid }
+            response_ids.push(thread_id)
+        }
+    }
+    let prompt = jr_string_field(root, "prompt")?
+    if trim_js(prompt).is_empty() || utf16_len(prompt) > MAX_EXPERIMENT_PROMPT_LENGTH { fail .Invalid }
+    if mode == "responses" {
+        if !has_responses || response_ids.len() != candidate_ids.len() { fail .Invalid }
+        for i in 0..response_ids.len() {
+            for j in 0..i {
+                if response_ids[i] == response_ids[j] { fail .Invalid }
+            }
+            if !candidate_ids.contains(response_ids[i].clone()) { fail .Invalid }
+        }
+        for i in 0..candidate_ids.len() {
+            if !response_ids.contains(candidate_ids[i].clone()) { fail .Invalid }
+        }
+    }
+}
+
+priv fn jr_required_string_from_cursor(value: std.json.Cursor) -> str fails { std.json.Bad, Rejection } {
+    if !(value.kind()? is .Str) { fail .Invalid }
+    let text = value.as_str()?
+    if text.is_empty() { fail .Invalid }
+    move text
+}
+
+pub fn judge_review_judge_payload_valid(text: str) -> bool {
+    if text.is_empty() || text.len() > 8388608 { return false }
+    let checked: Option<()> = try jr_check_judge(text)
+    checked.is_some()
+}
+
+pub fn judge_review_cancel_payload_valid(text: str) -> bool {
+    if text.is_empty() || text.len() > 65536 { return false }
+    let checked: Option<bool> = try jr_check_cancel(text)
+    checked ?? false
+}
+
+priv fn jr_check_cancel(text: str) -> bool fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let _ = jr_required_string(root, "experimentId")?
+    true
+}
+
+/// Rebuild the closed call-supervisor envelope for one of the three local
+/// desktop blueprint operations (captureSnapshot / judgeSnapshot / cancel).
+pub fn judge_review_supervisor_body(name: str, payload: str) -> Option<str> {
+    let valid = if name == JUDGE_REVIEW_CAPTURE_PROCEDURE {
+        judge_review_capture_payload_valid(payload)
+    } else if name == JUDGE_REVIEW_JUDGE_PROCEDURE {
+        judge_review_judge_payload_valid(payload)
+    } else if name == JUDGE_REVIEW_CANCEL_PROCEDURE {
+        judge_review_cancel_payload_valid(payload)
+    } else {
+        false
+    }
+    if !valid { return .None }
+    let value = std.json.Value.parse(payload) catch { std.json.Bad { .. } => return .None }
+    .Some("{\"name\":${std.json.encode(name)},\"payload\":${value.encode()}}")
+}

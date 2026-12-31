@@ -1,0 +1,107 @@
+namespace ui_app
+
+priv fn compact_detail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, width: f32) {
+    let p = s.pullreq.view()
+    compact_header(s, mut v, t, true)
+    notice_area(s, mut v, t)
+    v.scroll("content", ui.Box {
+        h: .Fill, gap: 8.0
+        pad: ui.Insets { left: 11.2, right: 11.2, top: 10.0, bottom: 24.0 }
+    }) { mut v =>
+        detail_content(s, mut v, t, true)
+    }
+    v.row("compact-bar",ui.Box {h:.Fixed(56.0),align:.Center,justify:.Center,gap:10.0,
+        pad:ui.Insets {left:11.2,right:11.2,bottom:12.0}}) {mut v=>
+        pr_ask_compact_trigger(s,mut v,t)
+        detail_tabs(s,mut v,t,true)
+        let glass=utility_glass(t)
+        if p.tab==.Changes {
+            if can_review(s) {
+                utility_circle(mut v,"review",s.catalog.text("Review changes"),.MessageSquare,t,glass,false,
+                    .PullRequests(.ToggleReview),p.read_only() || p.busy(),16.0)
+            } else {v.spacer("trailing",.Fixed(44.0),.Hug)}
+        } else if p.pr is .Some(pr) && pr.state=="open" {
+            let ready=p.readiness()
+            if ready.is_in_merge_queue && ready.supports_merge_queue {
+                utility_circle(mut v,"dequeue",s.catalog.text("Remove from merge queue"),.CircleDot,t,glass,false,
+                    .PullRequests(.Dequeue),p.busy() || p.read_only(),16.0)
+            } else if ready.uses_queue {
+                utility_circle(mut v,"enqueue",s.catalog.text("Add to merge queue"),.CircleDot,t,glass,false,
+                    .PullRequests(.AskEnqueue),p.enqueue_disabled() && p.merge_trigger_disabled(),16.0)
+            } else {
+                utility_circle(mut v,"merge",s.catalog.text("Merge"),.GitMerge,t,glass,false,
+                    .PullRequests(.Merge(ready.preferred.clone())),p.merge_trigger_disabled(),16.0)
+            }
+        } else {v.spacer("trailing",.Fixed(44.0),.Hug)}
+    }
+    let _ = width
+}
+
+priv fn can_review(s: Model) -> bool {
+    let p = s.pullreq.view()
+    if p.read_only() || p.details is .None { return false }
+    let ready = p.readiness()
+    if p.pr is .Some(pr) {
+        if pr.viewer_did_author { return false }
+    }
+    ready.can_approve || ready.can_request_changes || ready.can_comment_review
+}
+
+priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let p = s.pullreq.view()
+    if p.details is .None && p.load_error.is_empty() {
+        utility_loader(s, mut v,"loading",s.catalog.text("Loading"),t,false)
+        return
+    }
+    if !p.load_error.is_empty() && p.details is .None {
+        v.col("load-error", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            poraui.text(mut v, "message", p.load_error, t, poraui.Text { size: 12.0, color: .Some(t.danger), align: .Center })
+            app_button(s,mut v, "retry", s.catalog.text("Retry"), t, poraui.Button { size: .Sm, variant: .Tertiary }, .PullRequests(.RefreshDetail))
+        }
+        return
+    }
+    if p.details is .Some(details) {
+        // Title block with inline edit entry.
+        v.col("title-block", ui.Box { gap: 3.0 }) { mut v =>
+            if !small {
+                v.row("title-row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    poraui.text(mut v, "title", detail_title(s), t, poraui.Text { size: 20.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                    poraui.text(mut v, "number", "#${p.detail_number}", t, poraui.Text { size: 14.0, muted: true, face: ui.FACE_MONO })
+                    pr_guide_toggle_button(s, mut v, t)
+                    if p.can_edit_pr() {
+                        let edit = s.catalog.text("Edit title")
+                        action(mut v, "edit-title", edit, "", t, ActionStyle {
+                            icon: .Some(.Pencil), width: 28.0, height: 28.0, label: false, center: true, muted: false
+                        }, .PullRequests(.BeginEditTitle))
+                    }
+                }
+            }
+            review_metadata(s,mut v,details,t,small)
+            if p.read_only() {
+                poraui.text(mut v, "readonly", s.catalog.text(if p.loading_detail { "Loading…" } else { "Showing the last loaded version. Read-only until it refreshes." }), t,
+                    poraui.Text { size: 11.0, muted: true, width: .Fill })
+            }
+            if p.pr is .Some(pr) && pr.state == "open" && pr.merge_state_status == "BEHIND" && !(pr.is_in_merge_queue) {
+                let ready = p.readiness()
+                v.row("behind", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    poraui.text(mut v, "text", s.catalog.text("This branch is behind {baseBranch}.").to_owned().replace("{baseBranch}", details.base_branch.clone()), t,
+                        poraui.Text { size: 11.5, color: .Some(t.warning) })
+                    if ready.can_update_branch || ready.can_rebase_branch {
+                        let label = s.catalog.text("Update branch")
+                        action(mut v, "update-branch", label, label, t, ActionStyle {
+                            height: 28.0, size: 11.5, muted: false, active: !small, disabled: p.busy() || p.read_only()
+                        }, .PullRequests(.UpdateBranch))
+                    }
+                }
+            }
+        }
+        if !small {detail_tabs(s,mut v,t,false)}
+        else {pr_guide_toggle_button(s,mut v,t)}
+        if s.pr_flow.view().guide_open {pr_guide_panel(s,mut v,t)}
+        match p.tab {
+            .Summary => summary_tab(s, mut v, t, small)
+            .Timeline => timeline_tab(s, mut v, t, small)
+            .Changes => changes_tab(s, mut v, t, small)
+        }
+    }
+}

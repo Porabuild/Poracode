@@ -1,0 +1,484 @@
+namespace state
+
+test "metadata cache: legacy fingerprint matches renderer UTF-16 vectors" {
+    assert protocol.metadata_ops_legacy_fingerprint("legacy") == "6:bccda55e:557953d0"
+    assert protocol.metadata_ops_legacy_fingerprint("a🧭b") == "4:c63c48b9:7d9b6355"
+    assert protocol.metadata_ops_legacy_fingerprint(mops_snapshot_json("thread-0")) == "149:625ebd99:5e771a91"
+}
+
+test "metadata cache: scopes host and storage key independently" {
+    let scope_a = MetadataOpsScope { host: "host-a", name: "poracode-app-v2" }
+    let scope_b = MetadataOpsScope { host: "host-b", name: "poracode-app-v2" }
+    let store = MopsStore {}
+    let h = mops_test_harness()
+    let a_value = mops_snapshot("host-a-value")
+    let b_value = mops_snapshot("host-b-value")
+    let req_a = mops_h_write(mut h, scope_a, a_value, 1)
+    mops_h_flush(mut h, mut store, scope_a)
+    let req_b = mops_h_write(mut h, scope_b, b_value, 1)
+    mops_h_flush(mut h, mut store, scope_b)
+    assert mops_h_write_status(h, req_a) == .Some(.Committed)
+    assert mops_h_write_status(h, req_b) == .Some(.Committed)
+    let record_a = mops_test_record(store, scope_a)
+    let record_b = mops_test_record(store, scope_b)
+    assert record_a is .Some(_) && record_b is .Some(_)
+    let .Some(saved_a) = record_a else { assert false; return }
+    let .Some(saved_b) = record_b else { assert false; return }
+    assert saved_a.revision == 1 && saved_b.revision == 1
+    assert mops_json_same(saved_a.value, a_value)
+    assert mops_json_same(saved_b.value, b_value)
+    assert store.records.len() == 2
+    let read_a = mops_h_read(mut h, scope_a)
+    let read_b = mops_h_read(mut h, scope_b)
+    let .Some(result_a) = mops_h_read_result(h, read_a) else { assert false; return }
+    let .Some(result_b) = mops_h_read_result(h, read_b) else { assert false; return }
+    assert result_a.has_value && mops_json_same(result_a.value, a_value)
+    assert result_b.has_value && mops_json_same(result_b.value, b_value)
+}
+
+test "metadata cache: scopes legacy migration and cleanup by host" {
+    let scope_a = MetadataOpsScope { host: "host-a", name: "poracode-app-v2" }
+    let scope_b = MetadataOpsScope { host: "host-b", name: "poracode-app-v2" }
+    let store = MopsStore {}
+    let legacy_a = mops_snapshot_json("legacy-a")
+    let legacy_b = mops_snapshot_json("legacy-b")
+    mops_test_seed_legacy(mut store, scope_a, legacy_a)
+    mops_test_seed_legacy(mut store, scope_b, legacy_b)
+    let h = mops_test_harness()
+    let read_a = mops_h_read(mut h, scope_a)
+    mops_h_flush(mut h, mut store, scope_a)
+    let .Some(result_a) = mops_h_read_result(h, read_a) else { assert false; return }
+    assert result_a.has_value && result_a.value.encode() == legacy_a
+    assert mops_test_legacy_raw(store, scope_a) is .None
+    assert mops_test_legacy_raw(store, scope_b) == .Some(legacy_b.clone())
+    let removal_a = mops_h_remove(mut h, scope_a)
+    mops_h_flush(mut h, mut store, scope_a)
+    assert mops_h_write_status(h, removal_a) == .Some(.Removed)
+    assert mops_test_legacy_raw(store, scope_b) == .Some(legacy_b.clone())
+    let read_b = mops_h_read(mut h, scope_b)
+    mops_h_flush(mut h, mut store, scope_b)
+    let .Some(result_b) = mops_h_read_result(h, read_b) else { assert false; return }
+    assert result_b.has_value && result_b.value.encode() == legacy_b
+}
+
+test "metadata cache: ignores stale or duplicate effect completions and wrong-kind replies" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let h = mops_test_harness()
+    let value = mops_snapshot("committed")
+    let write_req = mops_h_write(mut h, scope, value, 1)
+    mops_h_pump(mut h, scope)
+    let effect = mops_h_take_pending(mut h, .WriteRecord, scope)
+    assert effect is .Some(_)
+    let .Some(saved_effect) = effect else { assert false; return }
+    mops_h_run_effect(mut h, mut store, saved_effect)
+    assert mops_h_write_status(h, write_req) == .Some(.Committed)
+    let record_before = mops_test_record(store, scope)
+
+    let duplicate = metadata_ops_cache_complete_record_write(mut h.cache, saved_effect.id,
+        protocol.MetadataOpsWriteReply { kind: .Committed, revision: 99 }, false, "")
+    assert duplicate.effects.is_empty() && duplicate.write_settlements.is_empty() &&
+        duplicate.read_settlements.is_empty() && duplicate.reports.is_empty()
+    let wrong_read = metadata_ops_cache_complete_record_read(mut h.cache, saved_effect.id, .None, false, "")
+    assert wrong_read.effects.is_empty() && wrong_read.write_settlements.is_empty() &&
+        wrong_read.read_settlements.is_empty() && wrong_read.reports.is_empty()
+    let wrong_delete = metadata_ops_cache_complete_record_delete(mut h.cache, saved_effect.id,
+        protocol.MetadataOpsDeleteReply { kind: .Deleted }, false, "")
+    assert wrong_delete.effects.is_empty() && wrong_delete.write_settlements.is_empty() &&
+        wrong_delete.read_settlements.is_empty() && wrong_delete.reports.is_empty()
+    let wrong_legacy = metadata_ops_cache_complete_legacy_read(mut h.cache, saved_effect.id,
+        MetadataOpsLegacyReadReply {})
+    assert wrong_legacy.effects.is_empty() && wrong_legacy.read_settlements.is_empty() &&
+        wrong_legacy.write_settlements.is_empty() && wrong_legacy.reports.is_empty()
+    let wrong_legacy_remove = metadata_ops_cache_complete_legacy_remove(mut h.cache, saved_effect.id)
+    assert wrong_legacy_remove.effects.is_empty() && wrong_legacy_remove.read_settlements.is_empty() &&
+        wrong_legacy_remove.write_settlements.is_empty() && wrong_legacy_remove.reports.is_empty()
+    let record_after = mops_test_record(store, scope)
+    assert record_before is .Some(_) && record_after is .Some(_)
+    let .Some(before) = record_before else { assert false; return }
+    let .Some(after) = record_after else { assert false; return }
+    assert before.revision == after.revision && before.revision == 1
+    assert mops_json_same(before.value, after.value)
+    assert mops_h_reports(h) == 0
+
+    // Duplicate completion of a legacy removal effect is ignored after success.
+    let scope_two = mops_test_scope("second-store")
+    mops_test_seed_legacy(mut store, scope_two, mops_snapshot_json("legacy"))
+    let removal = mops_h_remove(mut h, scope_two)
+    mops_h_pump(mut h, scope_two)
+    assert mops_h_step_kind(mut h, mut store, .DeleteRecord, scope_two)
+    let legacy_effect = mops_h_take_pending(mut h, .ReadLegacy, scope_two)
+    assert legacy_effect is .Some(_)
+    let .Some(read_effect) = legacy_effect else { assert false; return }
+    mops_h_run_effect(mut h, mut store, read_effect)
+    let remove_effect = mops_h_take_pending(mut h, .RemoveLegacyIfMatch, scope_two)
+    assert remove_effect is .Some(_)
+    let .Some(cleanup_effect) = remove_effect else { assert false; return }
+    mops_h_run_effect(mut h, mut store, cleanup_effect)
+    assert mops_h_write_status(h, removal) == .Some(.Removed)
+    let duplicate_remove = metadata_ops_cache_complete_legacy_remove(mut h.cache, cleanup_effect.id)
+    assert duplicate_remove.effects.is_empty() && duplicate_remove.read_settlements.is_empty() &&
+        duplicate_remove.write_settlements.is_empty() && duplicate_remove.reports.is_empty()
+}
+
+test "metadata cache property: seeded bursts coalesce to newest memory and one record revision" (seed: u64) {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let h = mops_test_harness()
+    let count = 1 + (seed % 20)
+    let reqs: Vec<u64> = []
+    for i in 0..count {
+        reqs.push(mops_h_write(mut h, scope, mops_snapshot("thread-${seed}-${i}"), 100 + i))
+    }
+    assert h.pending.is_empty()
+    mops_h_flush(mut h, mut store, scope)
+    let record = mops_test_record(store, scope)
+    assert record is .Some(_)
+    let .Some(saved) = record else { assert false; return }
+    assert saved.revision == 1
+    assert mops_json_same(saved.value, mops_snapshot("thread-${seed}-${count - 1}"))
+    for i in 0..(count - 1) {
+        assert mops_h_write_status(h, reqs[i]) == .Some(.Superseded)
+    }
+    assert mops_h_write_status(h, reqs[count - 1]) == .Some(.Committed)
+    assert mops_h_reports(h) == 0
+    let read_req = mops_h_read(mut h, scope)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(result) = read else { assert false; return }
+    assert result.has_value && mops_json_same(result.value, mops_snapshot("thread-${seed}-${count - 1}"))
+    let removal = mops_h_remove(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, removal) == .Some(.Removed)
+    assert mops_test_record(store, scope) is .None
+    let fresh = mops_h_write(mut h, scope, mops_snapshot("fresh-${seed}"), 1000 + seed)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, fresh) == .Some(.Committed)
+    let next_record = mops_test_record(store, scope)
+    assert next_record is .Some(_)
+    let .Some(saved_next) = next_record else { assert false; return }
+    assert saved_next.revision == 1
+    assert mops_json_same(saved_next.value, mops_snapshot("fresh-${seed}"))
+}
+
+test "metadata cache: hydration cleanup settles newer memory after concurrent write" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let legacy_text = mops_snapshot_json("legacy")
+    mops_test_seed_record(mut store, scope, protocol.MetadataOpsRecord {
+        key: scope.name.clone(),
+        format_version: 1,
+        revision: 1,
+        updated_at: 5,
+        bytes: 128,
+        value: mops_snapshot("committed-before-crash"),
+        migrated_from: .Some(scope.name.clone()),
+        migrated_fingerprint: .Some(protocol.metadata_ops_legacy_fingerprint(legacy_text))
+    })
+    mops_test_seed_legacy(mut store, scope, legacy_text)
+    let h = mops_test_harness()
+    let read_req = mops_h_read(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .ReadRecord, scope)
+    assert mops_h_pending_count(h, .RemoveLegacyIfMatch, scope) == 1
+    let fresh = mops_snapshot("newer")
+    let write_req = mops_h_write(mut h, scope, fresh, 22)
+    assert mops_h_step_kind(mut h, mut store, .RemoveLegacyIfMatch, scope)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && value.identity == 22
+    assert mops_json_same(value.value, fresh)
+    assert mops_h_write_status(h, write_req) is .None
+}
+
+test "metadata cache: hydration cleanup settles null after concurrent removal" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let legacy_text = mops_snapshot_json("legacy")
+    mops_test_seed_record(mut store, scope, protocol.MetadataOpsRecord {
+        key: scope.name.clone(),
+        format_version: 1,
+        revision: 1,
+        updated_at: 5,
+        bytes: 128,
+        value: mops_snapshot("committed-before-crash"),
+        migrated_from: .Some(scope.name.clone()),
+        migrated_fingerprint: .Some(protocol.metadata_ops_legacy_fingerprint(legacy_text))
+    })
+    mops_test_seed_legacy(mut store, scope, legacy_text)
+    let h = mops_test_harness()
+    let read_req = mops_h_read(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .ReadRecord, scope)
+    assert mops_h_pending_count(h, .RemoveLegacyIfMatch, scope) == 1
+    let removal = mops_h_remove(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .RemoveLegacyIfMatch, scope)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert !value.has_value
+    assert mops_h_write_status(h, removal) is .None
+}
+
+test "metadata cache: migration cleanup settles newer memory after concurrent write" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    mops_test_seed_legacy(mut store, scope, mops_snapshot_json("draft"))
+    let h = mops_test_harness()
+    let read_req = mops_h_read(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .ReadRecord, scope)
+    assert mops_h_step_kind(mut h, mut store, .ReadLegacy, scope)
+    assert mops_h_pump(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .WriteRecord, scope)
+    assert mops_h_pending_count(h, .RemoveLegacyIfMatch, scope) == 1
+    let fresh = mops_snapshot("newer")
+    let write_req = mops_h_write(mut h, scope, fresh, 33)
+    assert mops_h_step_kind(mut h, mut store, .RemoveLegacyIfMatch, scope)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && value.identity == 33
+    assert mops_json_same(value.value, fresh)
+    assert mops_h_write_status(h, write_req) is .None
+}
+
+test "metadata cache: migration cleanup settles null after concurrent removal" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    mops_test_seed_legacy(mut store, scope, mops_snapshot_json("draft"))
+    let h = mops_test_harness()
+    let read_req = mops_h_read(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .ReadRecord, scope)
+    assert mops_h_step_kind(mut h, mut store, .ReadLegacy, scope)
+    assert mops_h_pump(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .WriteRecord, scope)
+    assert mops_h_pending_count(h, .RemoveLegacyIfMatch, scope) == 1
+    let removal = mops_h_remove(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .RemoveLegacyIfMatch, scope)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert !value.has_value
+    assert mops_h_write_status(h, removal) is .None
+}
+
+test "metadata cache: degraded read completion keeps newer memory across missing or invalid legacy replies" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let h = mops_test_harness_options(MetadataOpsCacheOptions { storage_available: false })
+    let read_req = mops_h_read(mut h, scope)
+    assert mops_h_pending_count(h, .ReadLegacy, scope) == 1
+    let fresh = mops_snapshot("fresh")
+    let write_req = mops_h_write(mut h, scope, fresh, 44)
+    assert mops_h_write_status(h, write_req) == .Some(.Skipped)
+    let effect = mops_h_take_pending(mut h, .ReadLegacy, scope)
+    assert effect is .Some(_)
+    let .Some(read_effect) = effect else { assert false; return }
+    let out = metadata_ops_cache_complete_legacy_read(mut h.cache, read_effect.id,
+        MetadataOpsLegacyReadReply {})
+    mops_test_ingest(mut h, out)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && value.identity == 44
+    assert mops_json_same(value.value, fresh)
+
+    let scope_two = mops_test_scope("poracode-app-v2-invalid")
+    let read_two = mops_h_read(mut h, scope_two)
+    assert mops_h_pending_count(h, .ReadLegacy, scope_two) == 1
+    let fresh_two = mops_snapshot("fresh-two")
+    let write_two = mops_h_write(mut h, scope_two, fresh_two, 45)
+    assert mops_h_write_status(h, write_two) == .Some(.Skipped)
+    let effect_two = mops_h_take_pending(mut h, .ReadLegacy, scope_two)
+    assert effect_two is .Some(_)
+    let .Some(read_effect_two) = effect_two else { assert false; return }
+    let out_two = metadata_ops_cache_complete_legacy_read(mut h.cache, read_effect_two.id,
+        MetadataOpsLegacyReadReply { has_raw: true, raw: "{not json", parsed: .None })
+    mops_test_ingest(mut h, out_two)
+    let two = mops_h_read_result(h, read_two)
+    assert two is .Some(_)
+    let .Some(value_two) = two else { assert false; return }
+    assert value_two.has_value && value_two.identity == 45
+    assert mops_json_same(value_two.value, fresh_two)
+}
+
+test "metadata cache: migration read completion keeps newer memory when legacy is absent or invalid" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let h = mops_test_harness()
+    let read_req = mops_h_read(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .ReadRecord, scope)
+    let fresh = mops_snapshot("fresh")
+    let write_req = mops_h_write(mut h, scope, fresh, 55)
+    assert mops_h_write_status(h, write_req) is .None
+    let effect = mops_h_take_pending(mut h, .ReadLegacy, scope)
+    assert effect is .Some(_)
+    let .Some(read_effect) = effect else { assert false; return }
+    let out = metadata_ops_cache_complete_legacy_read(mut h.cache, read_effect.id,
+        MetadataOpsLegacyReadReply {})
+    mops_test_ingest(mut h, out)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && value.identity == 55
+    assert mops_json_same(value.value, fresh)
+    assert metadata_ops_cache_stats(h.cache).queued_operations == 1
+
+    let scope_two = mops_test_scope("poracode-app-v2-invalid")
+    let read_two = mops_h_read(mut h, scope_two)
+    assert mops_h_step_kind(mut h, mut store, .ReadRecord, scope_two)
+    let fresh_two = mops_snapshot("fresh-two")
+    let write_two = mops_h_write(mut h, scope_two, fresh_two, 56)
+    assert mops_h_write_status(h, write_two) is .None
+    let effect_two = mops_h_take_pending(mut h, .ReadLegacy, scope_two)
+    assert effect_two is .Some(_)
+    let .Some(read_effect_two) = effect_two else { assert false; return }
+    let out_two = metadata_ops_cache_complete_legacy_read(mut h.cache, read_effect_two.id,
+        MetadataOpsLegacyReadReply { has_raw: true, raw: "{not json", parsed: .None })
+    mops_test_ingest(mut h, out_two)
+    let two = mops_h_read_result(h, read_two)
+    assert two is .Some(_)
+    let .Some(value_two) = two else { assert false; return }
+    assert value_two.has_value && value_two.identity == 56
+    assert mops_json_same(value_two.value, fresh_two)
+    assert metadata_ops_cache_stats(h.cache).queued_operations == 2
+}
+
+test "metadata cache: purge host clears memory, queues, pending effects and reports pending callers" {
+    let scope_a = mops_test_scope("poracode-app-v2")
+    let scope_b = MetadataOpsScope { host: "host-b", name: "poracode-app-v2" }
+    let store = MopsStore {}
+    let h = mops_test_harness()
+    let a_req = mops_h_write(mut h, scope_a, mops_snapshot("a"), 1)
+    mops_h_flush(mut h, mut store, scope_a)
+    assert mops_h_write_status(h, a_req) == .Some(.Committed)
+    let b_req = mops_h_write(mut h, scope_b, mops_snapshot("b"), 2)
+    mops_h_flush(mut h, mut store, scope_b)
+    assert mops_h_write_status(h, b_req) == .Some(.Committed)
+
+    let read_scope = MetadataOpsScope { host: "host-a", name: "pending-read" }
+    let pending_read = mops_h_read(mut h, read_scope)
+    assert mops_h_pending_count(h, .ReadRecord, read_scope) == 1
+    let write_scope = MetadataOpsScope { host: "host-a", name: "pending-write" }
+    let pending_write = mops_h_write(mut h, write_scope, mops_snapshot("pending-write"), 3)
+    mops_h_pump(mut h, write_scope)
+    assert mops_h_pending_count(h, .WriteRecord, write_scope) == 1
+    let read_pending = mops_h_pending_index(h, .ReadRecord, read_scope)
+    assert read_pending is .Some(_)
+    let .Some(read_index) = read_pending else { assert false; return }
+    let late_read_id = h.pending[read_index].id
+    let write_pending = mops_h_pending_index(h, .WriteRecord, write_scope)
+    assert write_pending is .Some(_)
+    let .Some(write_index) = write_pending else { assert false; return }
+    let late_write_id = h.pending[write_index].id
+
+    let purge_out = metadata_ops_cache_purge_host(mut h.cache, "host-a")
+    mops_test_ingest(mut h, purge_out)
+    let kept_effects: Vec<MetadataOpsEffect> = []
+    for i in 0..h.pending.len() {
+        if h.pending[i].scope.host != "host-a" { kept_effects.push(h.pending[i].clone()) }
+    }
+    h.pending = move kept_effects
+    assert mops_h_pending_count(h, .ReadRecord, read_scope) == 0
+    assert mops_h_pending_count(h, .WriteRecord, write_scope) == 0
+    assert metadata_ops_cache_stats(h.cache).memory_entries == 1
+    let read = mops_h_read_result(h, pending_read)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert !value.has_value
+    assert mops_h_write_status(h, pending_write) == .Some(.Superseded)
+
+    let late_read = metadata_ops_cache_complete_record_read(mut h.cache, late_read_id, .None, false, "")
+    assert late_read.effects.is_empty() && late_read.read_settlements.is_empty() &&
+        late_read.write_settlements.is_empty() && late_read.reports.is_empty()
+    let late_write = metadata_ops_cache_complete_record_write(mut h.cache, late_write_id,
+        protocol.MetadataOpsWriteReply { kind: .Committed, revision: 9 }, false, "")
+    assert late_write.effects.is_empty() && late_write.write_settlements.is_empty() &&
+        late_write.read_settlements.is_empty() && late_write.reports.is_empty()
+
+    let b_read = mops_h_read(mut h, scope_b)
+    let b_result = mops_h_read_result(h, b_read)
+    assert b_result is .Some(_)
+    let .Some(b_value) = b_result else { assert false; return }
+    assert b_value.has_value && mops_json_same(b_value.value, mops_snapshot("b"))
+    let a_read = mops_h_read(mut h, scope_a)
+    assert !mops_h_read_settled(h, a_read)
+    assert mops_h_pending_count(h, .ReadRecord, scope_a) == 1
+}
+
+test "metadata cache: purge host clears legacy fingerprint binding" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    let migrated_text = mops_snapshot_json("legacy")
+    let rewritten_text = mops_snapshot_json("rewritten")
+    mops_test_seed_legacy(mut store, scope, migrated_text)
+    let h = mops_test_harness()
+    let read_req = mops_h_read(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert value.has_value && mops_json_same(value.value, mops_snapshot("legacy"))
+    assert mops_test_legacy_raw(store, scope) is .None
+    mops_test_seed_legacy(mut store, scope, rewritten_text)
+    let purge_out = metadata_ops_cache_purge_host(mut h.cache, "host-a")
+    mops_test_ingest(mut h, purge_out)
+    let removal = mops_h_remove(mut h, scope)
+    mops_h_flush(mut h, mut store, scope)
+    assert mops_h_write_status(h, removal) == .Some(.Removed)
+    assert mops_test_legacy_raw(store, scope) is .None
+}
+
+test "metadata cache: purge host cancels pending migration cleanup and late reply" {
+    let scope = mops_test_scope("poracode-app-v2")
+    let store = MopsStore {}
+    mops_test_seed_legacy(mut store, scope, mops_snapshot_json("draft"))
+    let h = mops_test_harness()
+    let read_req = mops_h_read(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .ReadRecord, scope)
+    assert mops_h_step_kind(mut h, mut store, .ReadLegacy, scope)
+    assert mops_h_pump(mut h, scope)
+    assert mops_h_step_kind(mut h, mut store, .WriteRecord, scope)
+    assert mops_h_pending_count(h, .RemoveLegacyIfMatch, scope) == 1
+    let cleanup_id = h.pending[0].id
+    let purge_out = metadata_ops_cache_purge_host(mut h.cache, "host-a")
+    mops_test_ingest(mut h, purge_out)
+    let kept_effects: Vec<MetadataOpsEffect> = []
+    for i in 0..h.pending.len() {
+        if h.pending[i].scope.host != "host-a" { kept_effects.push(h.pending[i].clone()) }
+    }
+    h.pending = move kept_effects
+    let read = mops_h_read_result(h, read_req)
+    assert read is .Some(_)
+    let .Some(value) = read else { assert false; return }
+    assert !value.has_value
+    let late = metadata_ops_cache_complete_legacy_remove(mut h.cache, cleanup_id)
+    assert late.effects.is_empty() && late.read_settlements.is_empty() &&
+        late.write_settlements.is_empty() && late.reports.is_empty()
+}
+
+test "metadata cache: host failure flags and degradation reports stay per host" {
+    let scope_a = MetadataOpsScope { host: "host-a", name: "store" }
+    let scope_b = MetadataOpsScope { host: "host-b", name: "store" }
+    let store = MopsStore {}
+    let h = mops_test_harness()
+    let a_first = mops_h_write(mut h, scope_a, mops_snapshot("a"), 1)
+    mops_h_pump(mut h, scope_a)
+    let failed_a = mops_h_fail_pending_write(mut h, scope_a, "quota")
+    assert failed_a is .Some(_)
+    assert mops_h_write_status(h, a_first) == .Some(.MemoryOnly)
+    assert mops_h_reports(h) == 1
+    let a_second = mops_h_write(mut h, scope_a, mops_snapshot("a2"), 2)
+    assert mops_h_write_status(h, a_second) == .Some(.Skipped)
+    assert mops_h_reports(h) == 1
+    assert mops_test_record(store, scope_a) is .None
+
+    let b_first = mops_h_write(mut h, scope_b, mops_snapshot("b"), 3)
+    mops_h_flush(mut h, mut store, scope_b)
+    assert mops_h_write_status(h, b_first) == .Some(.Committed)
+    assert mops_test_record(store, scope_b) is .Some(_)
+    let b_second = mops_h_write(mut h, scope_b, mops_snapshot("b2"), 4)
+    mops_h_pump(mut h, scope_b)
+    let failed_b = mops_h_fail_pending_write(mut h, scope_b, "quota")
+    assert failed_b is .Some(_)
+    assert mops_h_write_status(h, b_second) == .Some(.MemoryOnly)
+    assert mops_h_reports(h) == 2
+}

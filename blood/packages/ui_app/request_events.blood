@@ -1,0 +1,226 @@
+namespace ui_app
+
+pub enum RequestEvent {
+    Action {generation:u64,action:state.PromptAction,index:u64}
+    Focus {generation:u64,index:u64,tab:bool}
+    Edit {generation:u64,field:RequestField,change:ui.FieldChange}
+    Link {generation:u64,index:u64}
+    File {generation:u64}
+    Range {generation:u64,from:u64,to:u64,begin:bool,finish:bool}
+    RevealNote {generation:u64,line:u64}
+    LineKey {generation:u64,line:u64,key:str,shift:bool}
+    Notice {generation:u64}
+    Hint {generation:u64,index:u64,enter:bool,box:ui.Rect,overflow:bool}
+    HintOpen {generation:u64,serial:u64}
+}
+
+pub struct RequestUi {
+    pub generation:u64=0
+    pub phone:bool=false
+    pub comment_id:u64=0
+    pub answer:poraui.TextAreaState=poraui.TextAreaState.new("")
+    pub overall:poraui.TextAreaState=poraui.TextAreaState.new("")
+    pub comment:poraui.TextAreaState=poraui.TextAreaState.new("")
+    pub source:Option<state.Markdown> = .None
+    pub copy_owner:str=""
+    pub lines:Vec<protocol.RequestPlanLineView>=[]
+    pub notes:Vec<protocol.RequestPlanLineNote>=[]
+    pub label:str=""
+    pub repository_title:str=""
+    pub option_names:Vec<str>=[]
+    pub constraints:str=""
+    pub line_labels:Vec<str>=[]
+    pub line_numbers:Vec<str>=[]
+    pub bounds:Vec<ui.Rect>=[]
+    pub tab_row:u64=0
+    pub group_start:Vec<u64>=[]
+    pub note_count:str=""
+    pub count:str=""
+    pub can_revise:bool=false
+    pub link:str=""
+    pub tip:RequestHint=RequestHint {}
+}
+
+fn Model.can_answer(s:Model,generation:u64) -> bool {
+    !s.quick_drawing && s.page==.Conversation && !s.terminal_open && !s.explorer.session.active() &&
+        s.requests.allowed(s.connection,generation)
+}
+
+fn Model.sync_requests(mut s:Model) {
+    let show=s.show_runtime_prompt()
+    s.requests.sync(mut s.connection,mut s.composer.inbox,show)
+    s.finish_decline()
+    if s.request_ui.generation==s.requests.generation {return}
+    let p=s.requests.panel
+    s.request_ui=RequestUi {
+        generation:s.requests.generation,phone:s.request_ui.phone,comment_id:s.request_ui.comment_id+1
+        answer:request_document(p.view)
+    }
+    // The marker is decorative. Screen readers announce the same two
+    // lines as the visible question row, with the shortcut kept separate.
+    for i in 0..p.view.choices.len() {
+        let choice=p.view.choices[i]
+        let label=question_label(s,i).to_owned()
+        if !choice.description.is_empty() {label.push(" ");label.push(choice.description)}
+        s.request_ui.option_names.push(move label)
+    }
+    if p.kind==.Elicitation {s.request_ui.constraints=request_constraints(p,s.catalog)}
+    if p.kind==.Rows {
+        let name=if p.lead.is_empty() {s.catalog.text("The agent").to_owned()} else {p.lead.clone()}
+        s.request_ui.label=s.catalog.text("{agentLead} needs your input to continue.").to_owned().replace("{agentLead}",name)
+    }
+    if p.kind==.Approval && !p.approval.repository.is_empty() {
+        s.request_ui.label=s.catalog.text("Add {name}").to_owned().replace("{name}",p.approval.repository)
+        s.request_ui.repository_title=s.catalog.text("Add {name} to this thread?").to_owned().replace("{name}",p.approval.repository)
+    }
+    if p.kind!=.Plan {return}
+    if !p.plan.plan.is_empty() {
+        s.request_ui.copy_owner="request:${s.requests.generation}"
+        s.request_ui.source=.Some(state.Markdown.parse(p.plan.plan))
+    }
+    if p.plan.open {
+        s.request_ui.overall=poraui.TextAreaState.new(p.plan.request_plan_overall())
+        s.request_ui.comment=poraui.TextAreaState.new(p.plan.body.clone())
+        s.request_ui.lines=p.plan.request_plan_views()
+        for i in 0..s.request_ui.lines.len() {
+            let n="${i+1}"
+            s.request_ui.line_labels.push(s.catalog.text("Plan line {lineNumber}").to_owned().replace("{lineNumber}",n))
+            s.request_ui.line_numbers.push(move n)
+        }
+    }
+    s.review_details()
+}
+
+fn Model.review_details(mut s:Model) {
+    let plan=s.requests.panel.plan
+    s.request_ui.notes=plan.request_plan_ordered_notes()
+    s.request_ui.can_revise=plan.request_plan_can_request_revision()
+    let count=s.request_ui.notes.len()
+    s.request_ui.count=if count==0 {""} else {"$count"}
+    s.request_ui.note_count=plan.request_plan_status_label()
+    s.request_ui.label=plan.request_plan_range_label()
+}
+
+fn Model.request_option_id(s:Model,index:u64) -> ui.Id {
+    let root=s.request_root()
+    root.child("questions").child("option").index(index).child("row").child("select")
+}
+
+priv fn Model.focus_answer(s:Model,mut cmds:ui.Cmds<Msg>) {
+    let v=s.requests.panel.view
+    if (v.choices.find_index {row=>row.tab_stop}) is .Some(i) {
+        cmds.focus(s.request_option_id(i))
+    } else if v.input {cmds.focus(s.request_answer_id())}
+}
+
+priv fn Model.review_focus(mut s:Model,mut cmds:ui.Cmds<Msg>) {
+    for effect in s.requests.panel.plan.request_plan_take_review_effects() {
+        if effect.kind==.FocusLine {
+            cmds.focus(plan_review_root().child("body").child("lines").child("row").index(effect.line).child("line").child("select"))
+        } else if effect.kind==.FocusCommentInput {
+            s.request_ui.comment_id+=1
+            s.request_ui.comment=poraui.TextAreaState.new(s.requests.panel.plan.body.clone())
+            cmds.focus(plan_review_root().child("comment").index(s.request_ui.comment_id).child("input"))
+        }
+    }
+}
+
+priv fn Model.open_request_file(mut s:Model) {
+    if s.requests.panel.kind!=.Plan || s.requests.panel.plan.open {return}
+    let repo=s.git.repo
+    if repo.host!=s.connection.host_id || repo.project!=s.selected_project || repo.project.is_empty() {return}
+    let source=s.requests.panel.approval.plan_path.replace("\\","/")
+    let base=repo.worktree.replace("\\","/")
+    let path=if !base.is_empty() && source.starts_with("$base/") {source[base.len()+1..source.len()].clone()} else {source.clone()}
+    if !protocol.relative_path(path) {return}
+    s.open_editor_tab(path,.Modal,false)
+    if s.explorer.session.tabs.active is .Some(current) && current==path &&
+        s.explorer.session.tabs.markdown_preview!=.Some(path.clone()) && protocol.file_tabs_is_markdown(path) {
+        s.explorer.session.tabs.toggle_markdown_preview()
+        s.update_editor()
+    }
+}
+
+fn Model.take_request_link(mut s:Model) -> str {
+    let url=std.mem.replace(mut s.request_ui.link,"")
+    if !s.can_answer(s.request_ui.generation) || !protocol.external_link(url) {return ""}
+    let .Some(f)=s.requests.panel.elicitation else {return ""}
+    if f.request.url==url || (f.request.links.any {link=>link.url==url}) {return move url}
+    ""
+}
+
+fn Model.request_event(mut s:Model,event:RequestEvent,mut cmds:ui.Cmds<Msg>) {
+    match event {
+        .Hint {generation,index,enter,box,overflow}=>{
+            if s.can_answer(generation) {s.request_hint(index,RequestHover {enter,box,overflow},mut cmds)}
+        }
+        .HintOpen {generation,serial}=>{
+            if s.can_answer(generation) && serial==s.request_ui.tip.serial && s.request_ui.tip.item.is_some() {
+                s.request_ui.tip.visible=true
+            }
+        }
+        .Edit {generation,field,change}=>{
+            let _=s.edit_request(generation,field,change)
+        }
+        .Action {generation,action,index}=>{
+            if !s.can_answer(generation) {return}
+            let sent=s.requests.action(mut s.connection,mut s.composer.current.selection,generation,action,index)
+            s.sync_requests()
+            if sent {return}
+            if action==.Choose && generation==s.requests.generation && index<s.requests.panel.view.choices.len() {
+                cmds.focus(s.request_option_id(index))
+            }
+            if s.requests.panel.plan.open {
+                s.review_focus(mut cmds)
+                s.review_details()
+            } else if action==.Step {
+                cmds.focus(s.request_tab_id(s.requests.panel.view.index))
+            } else if generation!=s.requests.generation {s.focus_answer(mut cmds)}
+            else if action==.Add || action==.Choose || action==.EnterOption || action==.Remove {
+                s.request_ui.answer=request_document(s.requests.panel.view)
+            }
+        }
+        .Focus {generation,index,tab}=>{
+            if !s.can_answer(generation) {return}
+            let v=s.requests.panel.view
+            if s.requests.panel.kind==.Approval || s.requests.panel.kind==.Plan {
+                if index<s.requests.panel.approval.options.len() {cmds.focus(s.approval_id(index))}
+                return
+            }
+            if !tab && index==v.choices.len() && v.input {cmds.focus(s.request_answer_id());return}
+            if (tab && index<v.steps.len()) || (!tab && index<v.choices.len()) {
+                cmds.focus(if tab {s.request_tab_id(index)} else {s.request_option_id(index)})
+            }
+        }
+        .RevealNote {generation,line}=>{
+            if s.can_answer(generation) && s.requests.panel.plan.open &&
+                (s.request_ui.notes.any {note=>note.end_line==line}) {
+                let _=s.requests.panel.plan.request_plan_line_focused(line)
+                cmds.focus(plan_review_root().child("body").child("lines").child("row").index(line).child("line").child("select"))
+            }
+        }
+        .Range {generation,from,to,begin,finish}=>{
+            if !s.can_answer(generation) || !s.requests.panel.plan.open {return}
+            if begin {let _=s.requests.panel.plan.request_plan_line_mouse_down(state.RequestPlanLinePress {line:from})}
+            let _=s.requests.panel.plan.request_plan_line_mouse_enter(to)
+            if finish {let _=s.requests.panel.plan.request_plan_mouse_up()}
+            s.review_focus(mut cmds)
+            s.review_details()
+        }
+        .LineKey {generation,line,key,shift}=>{
+            if !s.can_answer(generation) {return}
+            if s.requests.panel.plan.request_plan_line_key(line,key,shift) {
+                s.review_focus(mut cmds)
+                s.review_details()
+            }
+        }
+        .File(generation)=>if s.can_answer(generation) {s.open_request_file()}
+        .Link {generation,index}=>{
+            if !s.can_answer(generation) {return}
+            let .Some(f)=s.requests.panel.elicitation else {return}
+            if f.request.mode==.Url && index==0 {s.request_ui.link=f.request.url.clone()}
+            else if index<f.request.links.len() {s.request_ui.link=f.request.links[index].url.clone()}
+        }
+        .Notice(generation)=>if generation==s.requests.generation {s.requests.notice=.None}
+    }
+}

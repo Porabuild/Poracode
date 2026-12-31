@@ -1,0 +1,8 @@
+namespace shell_desktop
+
+test "a native stream release only closes the exact socket on its original host generation" {
+    let stop=LinkTask.Release {epoch:7,serial:13}
+    assert releases_stream(stop,7,13)
+    assert !releases_stream(stop,8,13)
+    assert !releases_stream(stop,7,14)
+}

@@ -1,0 +1,197 @@
+namespace state
+
+/// Tab strip metadata with disambiguated parent labels and preview/dirty flags.
+pub fn FileTabs.tab_strip(tabs: FileTabs) -> Vec<FileTabsTabInfo> {
+    let labels = protocol.file_tabs_parent_labels(tabs.tabs)
+    let out: Vec<FileTabsTabInfo> = []
+    for i in 0..tabs.tabs.len() {
+        let path = tabs.tabs[i].clone()
+        let basename = protocol.file_tabs_basename(path)
+        let parent_label: Option<str> = if labels.get_view(path) is .Some(label) {
+            .Some(label.to_owned())
+        } else { .None }
+        let preview = tabs.preview is .Some(value) && value == path
+        let active = tabs.active is .Some(value) && value == path
+        let dirty = if tabs.buffer(path) is .Some(buffer) {
+            buffer.status == "ready" && buffer.dirty
+        } else { false }
+        let loading = if tabs.buffer(path) is .Some(buffer) { buffer.loading } else { false }
+        out.push(FileTabsTabInfo {
+            index: i, path: path.clone(), basename: basename.clone(), parent_label: move parent_label
+            preview, active, dirty, loading
+            tab_index: if active { 0i64 } else { -1i64 }
+            close_label: "Close $basename"
+            aria_description: if dirty { "Unsaved changes" } else { "" }
+        })
+    }
+    move out
+}
+
+/// Paths closed by the "close others" tab action.
+pub fn FileTabs.close_others(tabs: FileTabs, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for tab in tabs.tabs {
+        if tab != path { out.push(tab.clone()) }
+    }
+    move out
+}
+
+/// Paths closed by the "close to the right" tab action.
+pub fn FileTabs.close_right(tabs: FileTabs, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(index) = tabs.tab_index(path) else { return move out }
+    let start = index + 1
+    if start < tabs.tabs.len() {
+        for i in start..tabs.tabs.len() { out.push(tabs.tabs[i].clone()) }
+    }
+    move out
+}
+
+/// Confirmation prompt for closing paths with dirty ready buffers; empty when
+/// no unsaved changes need discarding.
+pub fn FileTabs.close_prompt(tabs: FileTabs, paths: Vec<str>) -> str {
+    let dirty: Vec<str> = []
+    for path in paths {
+        if !tabs.tabs.contains(path) { continue }
+        if tabs.buffer(path) is .Some(buffer) {
+            if buffer.status == "ready" && buffer.dirty { dirty.push(path.clone()) }
+        }
+    }
+    if dirty.is_empty() { return "" }
+    if dirty.len() == 1 { return "Discard unsaved changes in ${dirty[0]}?" }
+    "Discard unsaved changes in ${dirty.len()} files?"
+}
+
+/// UI close path: honor the dirty confirmation, discard confirmed edits and
+/// close the existing targets atomically.
+pub fn FileTabs.confirm_close(mut tabs: FileTabs, paths: Vec<str>, confirmed: bool) -> bool {
+    let targets: Vec<str> = []
+    for path in paths {
+        if tabs.tabs.contains(path) { targets.push(path.clone()) }
+    }
+    if targets.is_empty() { return false }
+    let prompt = tabs.close_prompt(targets)
+    if !prompt.is_empty() && !confirmed { return false }
+    if !prompt.is_empty() {
+        for path in targets {
+            if tabs.buffer(path) is .Some(buffer) && buffer.status == "ready" && buffer.dirty {
+                tabs.discard_file_changes(path)
+            }
+        }
+    }
+    tabs.close_many(targets)
+}
+
+/// Roving tablist keyboard target for the current active path.
+pub fn FileTabs.tab_key(tabs: FileTabs, current: str, key: str) -> Option<protocol.FileTabsTabStep> {
+    protocol.file_tabs_tab_navigation(tabs.tabs, current, key)
+}
+
+/// Buffers eligible for a watcher refresh, in insertion order.
+pub fn FileTabs.refresh_paths(tabs: FileTabs, only_path: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for buffer in tabs.buffers {
+        if only_path is .Some(limit) && buffer.path != limit { continue }
+        if !(buffer.status == "ready" || protocol.file_tabs_is_media_path(buffer.path)) { continue }
+        if buffer.dirty || buffer.loading { continue }
+        out.push(buffer.path.clone())
+    }
+    move out
+}
+
+/// Compute read targets after checking host revisions for one text batch.
+/// Paths whose mtime and saved-text digest both match remain unread.
+pub fn FileTabs.changed_paths(tabs: FileTabs, paths: Vec<str>, revisions: Vec<Option<protocol.FileTabsRevision>>) -> Vec<str> {
+    if revisions.len() != paths.len() { return paths.clone() }
+    let out: Vec<str> = []
+    for i in 0..paths.len() {
+        let path = paths[i]
+        let unchanged = false
+        if revisions[i] is .Some(revision) && revision.path == path {
+            if file_tabs_buffer_index(tabs, path) is .Some(index) {
+                let buffer = tabs.buffers[index]
+                if buffer.modified_at == revision.modified_at &&
+                    protocol.file_tabs_saved_digest(buffer.saved) == revision.sha256 {
+                    unchanged = true
+                }
+            }
+        }
+        if !unchanged { out.push(path.clone()) }
+    }
+    move out
+}
+
+priv fn file_tabs_buffer_index(tabs: FileTabs, path: str) -> Option<u64> {
+    for i in 0..tabs.buffers.len() {
+        if tabs.buffers[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+priv fn file_tabs_next_instance(mut tabs: FileTabs) -> u64 {
+    tabs.next_instance += 1
+    tabs.next_instance
+}
+
+priv fn file_tabs_next_id(mut tabs: FileTabs) -> u64 {
+    tabs.next_id += 1
+    tabs.next_id
+}
+
+priv fn file_tabs_next_reveal(mut tabs: FileTabs) -> u64 {
+    tabs.next_reveal += 1
+    tabs.next_reveal
+}
+
+priv fn file_tabs_next_load(mut tabs: FileTabs) -> u64 {
+    tabs.next_load += 1
+    tabs.next_load
+}
+
+priv fn file_tabs_next_save(mut tabs: FileTabs) -> u64 {
+    tabs.next_save += 1
+    tabs.next_save
+}
+
+priv fn file_tabs_path_in(paths: Vec<str>, path: str) -> bool {
+    for item in paths {
+        if item == path { return true }
+    }
+    false
+}
+
+priv fn file_tabs_apply_close(mut tabs: FileTabs, paths: Vec<str>) -> bool {
+    let changed = for tab in tabs.tabs {
+        if file_tabs_path_in(paths, tab) { break true }
+    } else { false }
+    if !changed { return false }
+    let active_removed = if tabs.active is .Some(path) { file_tabs_path_in(paths, path) } else { false }
+    let preview_removed = if tabs.preview is .Some(path) { file_tabs_path_in(paths, path) } else { false }
+    let markdown_removed = if tabs.markdown_preview is .Some(path) { file_tabs_path_in(paths, path) } else { false }
+    let reveal_removed = if tabs.reveal is .Some(reveal) { file_tabs_path_in(paths, reveal.path) } else { false }
+    tabs.tabs.retain { tab => !file_tabs_path_in(paths, tab) }
+    tabs.buffers.retain { buffer => !file_tabs_path_in(paths, buffer.path) }
+    if active_removed {
+        tabs.active = if tabs.tabs.is_empty() { .None } else { .Some(tabs.tabs[tabs.tabs.len() - 1].clone()) }
+    }
+    if preview_removed { tabs.preview = .None }
+    if markdown_removed { tabs.markdown_preview = .None }
+    if reveal_removed { tabs.reveal = .None }
+    if tabs.tabs.is_empty() && tabs.overlay != .Fullscreen { tabs.overlay = .None }
+    tabs.revision += 1
+    true
+}
+
+priv fn file_tabs_remap_path(path: str, old_path: str, next_path: str) -> str {
+    if path == old_path { return next_path.clone() }
+    let prefix = "${old_path}/"
+    if path.starts_with(prefix) {
+        return "${next_path}/${path[prefix.len()..path.len()]}"
+    }
+    path.clone()
+}
+
+priv fn file_tabs_remap_option(value: Option<str>, old_path: str, next_path: str) -> Option<str> {
+    if value is .Some(path) { return .Some(file_tabs_remap_path(path, old_path, next_path)) }
+    .None
+}

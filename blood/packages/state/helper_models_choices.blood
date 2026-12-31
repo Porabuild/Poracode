@@ -1,0 +1,273 @@
+namespace state
+
+pub fn helper_models_has_wsl(providers: Vec<Agent>) -> bool {
+    for provider in providers {
+        if provider.environment == "wsl" { return true }
+    }
+    false
+}
+
+pub fn helper_models_env_providers(providers: Vec<Agent>, wsl: bool) -> Vec<Agent> {
+    let result: Vec<Agent> = []
+    for provider in providers {
+        let is_wsl = provider.environment == "wsl"
+        if is_wsl == wsl { result.push(provider.clone()) }
+    }
+    move result
+}
+
+pub fn helper_models_installed(providers: Vec<Agent>, wsl: bool) -> Vec<Agent> {
+    let result: Vec<Agent> = []
+    for provider in providers {
+        if (provider.environment == "wsl") != wsl { continue }
+        if provider.installed { result.push(provider.clone()) }
+    }
+    move result
+}
+
+priv fn helper_models_eligible(providers: Vec<Agent>, wsl: bool, require_one_shot: bool) -> Vec<Agent> {
+    let result: Vec<Agent> = []
+    for provider in providers {
+        if (provider.environment == "wsl") != wsl { continue }
+        if !provider.installed { continue }
+        if require_one_shot && !provider.one_shot { continue }
+        result.push(provider.clone())
+    }
+    move result
+}
+
+priv fn hm_agent_rank(agent: Agent) -> u64 {
+    let caps = if agent.capabilities.is_empty() { "{}" } else { agent.capabilities }
+    let row = std.json.Cursor.new(caps)
+    let present = row.opt_field("utilityRank") catch { std.json.Bad { .. } => return agent.rank ?? 9007199254740991u64 }
+    if present is .Some(value) {
+        let parsed: Option<u64> = try value.as_u64()
+        if parsed is .Some(rank) { return rank }
+    }
+    agent.rank ?? 9007199254740991u64
+}
+
+priv fn hm_sort_rank(items: Vec<Agent>) -> Vec<Agent> {
+    let result = items.clone()
+    let n = result.len()
+    for i in 1..n {
+        let current = result[i].clone()
+        let current_rank = hm_agent_rank(current)
+        let j = i
+        while j > 0 && hm_agent_rank(result[j - 1]) > current_rank {
+            result[j] = result[j - 1].clone()
+            j -= 1
+        }
+        result[j] = current
+    }
+    move result
+}
+
+priv fn hm_model_count(agent: Agent) -> u64 {
+    let caps = if agent.capabilities.is_empty() { "{}" } else { agent.capabilities }
+    let parsed: Option<Vec<protocol.CrewPolicyModelChoice>> = try protocol.crew_policy_capability_models(caps)
+    match parsed {
+        .Some(models) => models.len(),
+        .None => 0
+    }
+}
+
+/// Candidate order for Auto: installed, authenticated, non-empty model
+/// catalog, one-shot eligible where required, sorted by declared utility rank.
+priv fn helper_models_candidates(providers: Vec<Agent>, wsl: bool, require_one_shot: bool) -> Vec<Agent> {
+    let available: Vec<Agent> = []
+    for provider in providers {
+        if (provider.environment == "wsl") != wsl { continue }
+        if !provider.installed || provider.auth == "missing" { continue }
+        if require_one_shot && !provider.one_shot { continue }
+        if hm_model_count(provider) == 0 { continue }
+        available.push(provider.clone())
+    }
+    hm_sort_rank(available)
+}
+
+pub fn helper_models_models(caps_json: str) -> Vec<protocol.CrewPolicyModelChoice> {
+    let parsed: Option<Vec<protocol.CrewPolicyModelChoice>> = try protocol.crew_policy_capability_models(caps_json)
+    match parsed {
+        .Some(models) => models,
+        .None => []
+    }
+}
+
+pub fn helper_models_has_model(caps_json: str, model: str) -> bool {
+    for item in helper_models_models(caps_json) {
+        if item.id == model { return true }
+    }
+    false
+}
+
+priv fn hm_model_default(caps_json: str, model: str) -> str {
+    let caps = std.json.Cursor.new(caps_json)
+    let entries = caps.opt_field("modelDefaultEfforts") catch { std.json.Bad { .. } => .None }
+    if entries is .Some(map) {
+        let declared = map.opt_str(model) catch { std.json.Bad { .. } => .None }
+        if declared is .Some(value) {
+            if !value.is_empty() { return value }
+        }
+    }
+    ""
+}
+
+pub fn helper_models_efforts(caps_json: str, model: str) -> Vec<str> {
+    let parsed: Option<Vec<str>> = try protocol.crew_policy_capability_efforts(caps_json, model)
+    match parsed {
+        .Some(values) => values,
+        .None => []
+    }
+}
+
+pub struct HelperResolvedConfig {
+    pub model: str = ""
+    pub effort: str = ""
+    pub available_efforts: Vec<str> = []
+}
+
+@derive(Copy,Eq)
+pub enum HelperTask {Unspecified,Title,Commit,Conflict}
+
+priv fn helper_task(domain:str)->HelperTask {
+    match domain {
+        "titleGen"=>.Title
+        "commitGen"=>.Commit
+        "conflictResolver"=>.Conflict
+        _=>.Unspecified
+    }
+}
+
+/// Choose only among models and effort levels the host actually offers.
+/// Preserve canonical selections at the caller. A task-level fallback
+/// cannot override an explicit scalar value or a model-specific default.
+pub fn helper_models_resolve_config(caps_json:str,model:str,effort:str,task:HelperTask=.Unspecified)->HelperResolvedConfig {
+    let models = helper_models_models(caps_json)
+    let next_model = if helper_models_has_model(caps_json, model) {
+        model.clone()
+    } else if (task is .Title | .Commit) &&
+        (models.find_index {entry=>protocol.utility_mini_label(entry.id) || protocol.utility_mini_label(entry.label)}) is .Some(i) {
+        models[i].id.clone()
+    } else if !models.is_empty() {
+        models[0].id.clone()
+    } else {""}
+    let available = helper_models_efforts(caps_json, next_model)
+    if available.is_empty() {
+        return HelperResolvedConfig { model: next_model, effort: "", available_efforts: available }
+    }
+    if available.contains(effort) {
+        return HelperResolvedConfig { model: next_model, effort: effort.clone(), available_efforts: available }
+    }
+    let declared=hm_model_default(caps_json,next_model)
+    let preferred=match task {
+        .Title | .Commit=>"low"
+        .Conflict=>"medium"
+        _=>""
+    }
+    let fallback=protocol.model_choice_capability_string(caps_json,"defaultEffort")??""
+    for level in [declared,preferred,fallback] {
+        if !level.is_empty() && available.contains(level) {
+            return HelperResolvedConfig {model:next_model,effort:level.clone(),available_efforts:available}
+        }
+    }
+    let fallback_effort = available[0].clone()
+    HelperResolvedConfig { model: next_model, effort: fallback_effort, available_efforts: available }
+}
+
+pub fn helper_models_usable_fast(caps_json: str, model: str) -> bool {
+    protocol.model_choice_usable_fast(caps_json, model)
+}
+
+pub fn helper_models_resolve_fast(caps_json: str, model: str, preferred: bool) -> bool {
+    if !helper_models_usable_fast(caps_json, model) { return false }
+    preferred
+}
+
+pub fn helper_models_presented_caps(caps_json: str, presentation_mode: str) -> str {
+    if presentation_mode.is_empty() { return caps_json.clone() }
+    let presented: Option<str> = try protocol.crew_policy_capability_presented(caps_json, presentation_mode)
+    match presented {
+        .Some(value) => value,
+        .None => caps_json.clone()
+    }
+}
+
+priv fn hm_context_options(caps_json: str, model: str) -> Vec<HelperEffortOption> {
+    let caps = std.json.Cursor.new(caps_json)
+    let ids: Vec<str> = []
+    let present = caps.opt_field("modelContextSizes") catch { std.json.Bad { .. } => return [] }
+    if present is .Some(map) {
+        let entry = map.opt_field(model.clone()) catch { std.json.Bad { .. } => .None }
+        if entry is .Some(list) {
+            let decoded: Option<Vec<str>> = try list.decode<Vec<str>>()
+            if decoded is .Some(values) {
+                for value in values { ids.push(value.clone()) }
+            }
+        }
+    }
+    if ids.len() <= 1u64 { return [] }
+    let result: Vec<HelperEffortOption> = []
+    let configured = caps.opt_field("contextSizes") catch { std.json.Bad { .. } => .None }
+    if configured is .Some(list) {
+        let it = list
+        loop {
+            let next = it.next_elem() catch { std.json.Bad { .. } => break }
+            let .Some(item) = next else { break }
+            let id_opt: Option<str> = try item.str_or("id", "")
+            let .Some(id) = id_opt else { continue }
+            if id.is_empty() || !ids.contains(id) { continue }
+            let label_opt: Option<str> = try item.str_or("label", id)
+            let label = label_opt ?? id
+            let name = if label.is_empty() { id.clone() } else { label }
+            result.push(HelperEffortOption { id: id.clone(), label: name })
+        }
+    }
+    if result.is_empty() {
+        for id in ids { result.push(HelperEffortOption { id: id.clone(), label: id.clone() }) }
+    }
+    move result
+}
+
+priv fn hm_humanize_id(id: str) -> str {
+    let normalized = id.replace("-", "_")
+    let parts: Vec<str> = []
+    for part in normalized.split("_") {
+        if part.is_empty() { continue }
+        let head = part[0..1].clone()
+        let tail = part[1..part.len()].clone()
+        parts.push("${std.text.upper(head)}$tail")
+    }
+    std.text.join(parts, " ")
+}
+
+priv fn hm_declared_subprovider(caps_json: str, model: str) -> Option<str> {
+    let caps = std.json.Cursor.new(caps_json)
+    let entries = caps.opt_field("modelSubProvider") catch { std.json.Bad { .. } => .None }
+    if entries is .Some(map) {
+        let mapped = map.opt_str(model) catch { std.json.Bad { .. } => .None }
+        if mapped is .Some(id) {
+            if !id.is_empty() { return .Some(id) }
+        }
+    }
+    .None
+}
+
+priv fn hm_subprovider_label(caps_json: str, id: str) -> str {
+    let caps = std.json.Cursor.new(caps_json)
+    let list = caps.opt_field("subProviders") catch { std.json.Bad { .. } => .None }
+    if list is .Some(rows) {
+        let cursor = rows
+        loop {
+            let next = cursor.next_elem() catch { std.json.Bad { .. } => break }
+            let .Some(item) = next else { break }
+            let id_opt: Option<str> = try item.str_or("id", "")
+            let .Some(option_id) = id_opt else { continue }
+            if option_id != id { continue }
+            let label_opt: Option<str> = try item.str_or("label", "")
+            let .Some(label) = label_opt else { continue }
+            if !label.is_empty() { return label }
+        }
+    }
+    hm_humanize_id(id)
+}

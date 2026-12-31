@@ -1,0 +1,138 @@
+/// Schema-validated round-trip tests for all 9 live thread HTTP & procedure
+/// routes mounted on `TranscriptRuntimeUi.ops_routes`:
+/// `http:conversation-search`, `http:thread-runtime-truncate`,
+/// `procedure:extractContext`, `procedure:cancelExtractContext`,
+/// `procedure:listThreadSessionActions`, `procedure:readThreadBackgroundTasks`,
+/// `procedure:resolveLinkMetadata`, `procedure:rollbackThreadConversation`,
+/// and `procedure:stageThreadInput`.
+namespace ui_app
+
+test "conversation search and runtime truncate validate v3 schema and parse replies" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.scopes = protocol.ALL_SCOPES
+    while m.connection.take().is_some() {}
+
+    // Empty query fails closed without queueing a request.
+    assert m.transcript_search_conversations("", "", false, 10, "") == 0
+    assert m.connection.take().is_none()
+
+    // Valid conversation-search queues GET /api/search/conversations and parses results.
+    let search_tok = m.transcript_search_conversations("deploy fix", "proj-1", true, 20, "cur-1")
+    assert search_tok > 0
+    let .Some(sreq) = m.connection.take() else { assert false; return }
+    assert sreq.operation == "conversation-search"
+    assert sreq.path.contains("/api/search/conversations?version=1")
+    assert sreq.path.contains("projectId=proj-1")
+    assert sreq.path.contains("includeArchived=true")
+    let search_body = "{\"version\":1,\"entries\":[{\"threadId\":\"t-1\",\"itemId\":\"it-9\",\"projectId\":\"proj-1\",\"projectName\":\"App\",\"title\":\"Release\",\"excerpt\":\"deploy fix ready\",\"role\":\"assistant\",\"archived\":false}],\"indexing\":false,\"nextCursor\":\"cur-2\"}"
+    assert m.connection.accept(sreq, 200, search_body, "")
+    m.transcript_poll_ops_routes()
+    {
+        let o = m.transcript.bounded.view().runtime.view().ops_routes.view()
+        assert o.search_token == 0
+        assert o.search_entries.len() == 1
+        assert o.search_entries[0].thread_id == "t-1"
+        assert o.search_entries[0].excerpt == "deploy fix ready"
+        assert o.search_next_cursor == .Some("cur-2")
+    }
+
+    // thread-runtime-truncate fails closed on empty ids and parses ok: true.
+    assert m.transcript_truncate_runtime("", "it-1") == 0
+    let trunc_tok = m.transcript_truncate_runtime("t-1", "it-9")
+    assert trunc_tok > 0
+    let .Some(treq) = m.connection.take() else { assert false; return }
+    assert treq.operation == "thread-runtime-truncate"
+    assert treq.path == "/api/threads/t-1/runtime/truncate"
+    assert m.connection.accept(treq, 200, "{\"ok\":true}", "")
+    m.transcript_poll_ops_routes()
+    assert m.transcript.bounded.view().runtime.view().ops_routes.view().last_truncate_ok
+}
+
+test "extractContext, cancelExtractContext, sessionActions, backgroundTasks, linkMetadata, rollback, and stageThreadInput round-trip v3 schema" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.scopes = protocol.ALL_SCOPES
+    while m.connection.take().is_some() {}
+
+    // extractContext
+    let ex_tok = m.transcript_extract_context(ExtractContextInput {
+        thread_id: "t-1"
+        agent_kind: "sample"
+        project_path: "/repo/app"
+        provider_session_id: "sess-42"
+        discovered_at: "2026-12-30T10:00:00.000Z"
+    })
+    assert ex_tok > 0
+    let .Some(ex_req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(ex_req.body)? == "extractContext"
+    let ex_reply = "{\"result\":{\"summary\":\"Built parser\",\"sourceProvider\":\"sample\",\"sourceSessionId\":\"sess-42\",\"extractedAt\":\"2026-12-30T10:01:00.000Z\",\"contentKind\":\"summary\"}}"
+    assert m.connection.accept(ex_req, 200, ex_reply, "")
+    m.transcript_poll_ops_routes()
+    {
+        let ex = m.transcript.bounded.view().runtime.view().ops_routes.view().extracted_context.clone()
+        assert ex is .Some(v) && v.summary == "Built parser" && v.content_kind == "summary"
+    }
+
+    // cancelExtractContext
+    let cx_tok = m.transcript_cancel_extract_context("t-1")
+    assert cx_tok > 0
+    let .Some(cx_req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(cx_req.body)? == "cancelExtractContext"
+    assert m.connection.accept(cx_req, 200, "{}", "")
+    m.transcript_poll_ops_routes()
+    assert m.transcript.bounded.view().runtime.view().ops_routes.view().cancel_extract_token == 0
+
+    // listThreadSessionActions
+    let sa_tok = m.transcript_list_session_actions("t-1")
+    assert sa_tok > 0
+    let .Some(sa_req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(sa_req.body)? == "listThreadSessionActions"
+    assert m.connection.accept(sa_req, 200, "{\"result\":{\"actions\":[{\"id\":\"compact\"},{\"id\":\"fork\"}]}}", "")
+    m.transcript_poll_ops_routes()
+    assert m.transcript.bounded.view().runtime.view().ops_routes.view().session_action_ids.len() == 2
+
+    // readThreadBackgroundTasks
+    let bg_tok = m.transcript_read_background_tasks("t-1")
+    assert bg_tok > 0
+    let .Some(bg_req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(bg_req.body)? == "readThreadBackgroundTasks"
+    assert m.connection.accept(bg_req, 200, "{\"result\":[{\"taskId\":\"bg-1\",\"kind\":\"command\",\"description\":\"bun test\"}]}", "")
+    m.transcript_poll_ops_routes()
+    assert m.transcript.bounded.view().runtime.view().ops_routes.view().background_task_ids == ["bg-1"]
+
+    // resolveLinkMetadata
+    let lm_tok = m.transcript_resolve_link_metadata("https://example.test/docs")
+    assert lm_tok > 0
+    let .Some(lm_req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(lm_req.body)? == "resolveLinkMetadata"
+    assert m.connection.accept(lm_req, 200, "{\"result\":{\"title\":\"Docs\",\"description\":\"API guide\"}}", "")
+    m.transcript_poll_ops_routes()
+    {
+        let meta = m.transcript.bounded.view().runtime.view().ops_routes.view().resolved_link.clone()
+        assert meta is .Some(v) && v.title == "Docs" && v.description == "API guide"
+    }
+
+    // rollbackThreadConversation (0 turns fails closed)
+    assert m.transcript_rollback_conversation("t-1", 0) == 0
+    let rb_tok = m.transcript_rollback_conversation("t-1", 2)
+    assert rb_tok > 0
+    let .Some(rb_req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(rb_req.body)? == "rollbackThreadConversation"
+    assert m.connection.accept(rb_req, 200, "{}", "")
+    m.transcript_poll_ops_routes()
+    assert m.transcript.bounded.view().runtime.view().ops_routes.view().last_rollback_ok
+
+    // stageThreadInput
+    let st_tok = m.transcript_stage_thread_input("t-1", "Continue verification")
+    assert st_tok > 0
+    let .Some(st_req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(st_req.body)? == "stageThreadInput"
+    assert m.connection.accept(st_req, 200, "{}", "")
+    m.transcript_poll_ops_routes()
+    assert m.transcript.bounded.view().runtime.view().ops_routes.view().last_stage_input_ok
+
+    // Dispose retracts any pending request cleanly.
+    let pending_tok = m.transcript_stage_thread_input("t-1", "Pending")
+    assert pending_tok > 0
+    m.transcript_dispose_bounded()
+    assert m.transcript.bounded.view().runtime.view().ops_routes.view().stage_input_token == 0
+}

@@ -1,0 +1,18 @@
+namespace state
+
+/// Commit suggestions must be possible on the selected owner. An installed
+/// descriptor without authentication, one-shot support or any model cannot
+/// produce a message. Revalidate on dispatch as well as on reconciliation.
+pub fn Connection.commit_agent(c:Connection) -> Option<u64> {
+    if !c.can_call("generateCommitMessage") {return .None}
+    let pref=std.json.Cursor.new(c.settings).str_or("commitGenProvider","auto")??"auto"
+    for i in 0..c.providers.len() {
+        let agent=c.providers[i]
+        if !agent.installed || !agent.one_shot || agent.auth=="missing" ||
+            (pref!="auto" && pref!=agent.kind) {continue}
+        let valid:Option<std.json.Cursor>=try std.json.Cursor.new(agent.capabilities).field("models")
+        let .Some(models)=valid else {continue}
+        if (models.next_elem()??.None).is_some() {return .Some(i)}
+    }
+    .None
+}

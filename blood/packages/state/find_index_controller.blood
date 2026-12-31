@@ -1,0 +1,157 @@
+/// Pure Find command routing and declarative open effects. The router prefers
+/// the focused element's surface over open panels, then the topmost open
+/// overlay, then the active chat; blocking modal inputs win over panel
+/// fallbacks. Session state is updated by the same pure call.
+namespace state
+
+@derive(Copy, Eq, Show)
+pub enum FindTarget { Browser, Editor, Terminal, Settings, Git, Tree, Chat }
+
+/// Declarative effect emitted by opening Find. Target ids and focus tokens
+/// live in the updated chrome and session state owned by the caller.
+@derive(Copy, Eq, Show)
+pub enum FindOpenEffect {
+    OpenBrowser
+    OpenEditor
+    OpenTerminal
+    OpenGit
+    RequestSettingsFocus
+    RequestTreeFocus
+    OpenChat
+}
+
+/// What kind of surface owns DOM focus, derived from the focused element.
+/// `scope` corresponds to `data-poracode-find-scope`, limited to the four
+/// scoped surfaces.
+@derive(Copy, Eq, Show)
+pub struct FindFocusElement {
+    pub editor: bool = false
+    pub terminal: bool = false
+    pub scope: Option<FindTarget> = .None
+    pub browser: bool = false
+}
+
+pub struct FindBrowserTab {
+    pub tab_id: str
+    pub internal_page: bool = false
+}
+
+/// Snapshot of the app chrome needed to resolve a Find command.
+pub struct FindRouting {
+    pub focus: FindFocusElement = FindFocusElement {}
+    pub app_thread: bool = false
+    pub panes: Vec<str> = []
+    pub focused_pane: Option<str> = .None
+    pub command_palette_open: bool = false
+    pub create_project_modal_open: bool = false
+    pub clone_project_modal_open: bool = false
+    pub remote_folder_picker_open: bool = false
+    pub settings_open: bool = false
+    pub project_settings_open: bool = false
+    pub git_overlay_open: bool = false
+    pub pr_overlay_open: bool = false
+    pub file_editor_overlay_open: bool = false
+    pub native_browser: bool = false
+    pub browser_tabs: Vec<FindBrowserTab> = []
+    pub active_tab: Option<str> = .None
+}
+
+/// Resolve focus precedence on one element: editor, terminal, scoped surface,
+/// then browser. Returns null when the element belongs to no Find surface.
+pub fn resolve_focus_target(focus: FindFocusElement) -> Option<FindTarget> {
+    if focus.editor { return .Some(.Editor) }
+    if focus.terminal { return .Some(.Terminal) }
+    if focus.scope is .Some(scope) {
+        match scope {
+            .Git | .Settings | .Tree | .Chat => return .Some(scope),
+            _ => {}
+        }
+    }
+    if focus.browser { return .Some(.Browser) }
+    .None
+}
+
+/// Decide which surface a Find press should target. Focus wins first; a
+/// provided origin element is used instead of the current focus (the command
+/// palette can own focus while the command routes from its originating
+/// element). Otherwise open overlays choose the surface and a thread view
+/// falls back to chat.
+pub fn resolve_find_target(routing: FindRouting, origin: Option<FindFocusElement>) -> Option<FindTarget> {
+    let element = if origin is .Some(origin_focus) { origin_focus } else { routing.focus }
+    if resolve_focus_target(element) is .Some(target) { return .Some(target) }
+    if routing.command_palette_open || routing.create_project_modal_open ||
+        routing.clone_project_modal_open || routing.remote_folder_picker_open {
+        return .None
+    }
+    if routing.settings_open || routing.project_settings_open { return .Some(.Settings) }
+    if routing.git_overlay_open || routing.pr_overlay_open { return .Some(.Git) }
+    if routing.file_editor_overlay_open { return .Some(.Tree) }
+    if routing.app_thread { return .Some(.Chat) }
+    .None
+}
+
+/// The thread id Find opens on the active chat: the focused pane when it is a
+/// member of `panes`, otherwise the first pane. Returns null without a thread.
+pub fn resolve_focused_thread_id(routing: FindRouting) -> Option<str> {
+    if !routing.app_thread { return .None }
+    if routing.focused_pane is .Some(focused) && !focused.is_empty() && routing.panes.contains(focused) {
+        return .Some(focused.clone())
+    }
+    if routing.panes.is_empty() { return .None }
+    .Some(routing.panes[0].clone())
+}
+
+/// Persistent Find chrome across surfaces: focus request tokens plus the
+/// chat/git/browser session state that open mutates.
+pub struct FindChrome {
+    pub settings_focus_token: u64 = 0
+    pub tree_focus_token: u64 = 0
+    pub browser: FindBrowserSession = FindBrowserSession {}
+    pub chat: FindChatSession = FindChatSession {}
+    pub git: FindGitSession = FindGitSession {}
+}
+
+/// Entry point for the Find command: resolve the target and apply its pure
+/// state change, returning declarative effects for the view adapter. A null
+/// target or an unavailable browser capability produces no effects.
+pub fn open_find_for_active_surface(routing: FindRouting, mut chrome: FindChrome, origin: Option<FindFocusElement>) -> Vec<FindOpenEffect> {
+    let effects: Vec<FindOpenEffect> = []
+    let .Some(target) = resolve_find_target(routing, origin) else { return effects }
+    match target {
+        .Browser => {
+            if !routing.native_browser { return effects }
+            let active = routing.active_tab.clone()
+            let .Some(active_id) = active else { return effects }
+            for i in 0..routing.browser_tabs.len() {
+                if routing.browser_tabs[i].tab_id != active_id { continue }
+                if routing.browser_tabs[i].internal_page { return effects }
+                chrome.browser.open(routing.browser_tabs[i].tab_id)
+                effects.push(FindOpenEffect.OpenBrowser)
+                return effects
+            }
+            return effects
+        }
+        .Editor => effects.push(FindOpenEffect.OpenEditor),
+        .Terminal => effects.push(FindOpenEffect.OpenTerminal),
+        .Git => {
+            chrome.git.open()
+            effects.push(FindOpenEffect.OpenGit)
+        }
+        .Settings => {
+            chrome.settings_focus_token += 1
+            effects.push(FindOpenEffect.RequestSettingsFocus)
+        }
+        .Tree => {
+            chrome.tree_focus_token += 1
+            effects.push(FindOpenEffect.RequestTreeFocus)
+        }
+        .Chat => {
+            let thread = resolve_focused_thread_id(routing)
+            if thread is .Some(thread_id) && !thread_id.is_empty() {
+                chrome.chat.open(thread_id)
+                effects.push(FindOpenEffect.OpenChat)
+            }
+        }
+    }
+    move effects
+}

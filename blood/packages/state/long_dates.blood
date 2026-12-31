@@ -1,0 +1,28 @@
+namespace state
+
+/// Locale-derived weekday, month and year phrases for a civil date.
+@derive(std.Json)
+pub struct CalendarDate {
+    pattern:str
+    weekdays:Vec<str>
+    months:Vec<str>
+}
+
+pub fn calendar_date(locale:str)->CalendarDate {
+    let source=std.json.Cursor.new(protocol.CALENDAR_DATES)
+    let values=source.get_field(locale)??.None
+    if values is .Some(row) && (try row.decode<CalendarDate>()) is .Ok(labels) &&
+        labels.weekdays.len()==7 && labels.months.len()==12 {return move labels}
+    CalendarDate {
+        pattern:"{weekday}, {month} {day}, {year}"
+        weekdays:["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]
+        months:["January","February","March","April","May","June","July","August","September","October","November","December"]
+    }
+}
+
+pub fn CalendarDate.long(f:CalendarDate,d:std.time.Date)->str {
+    let month=d.month.to_u64()
+    if month==0 || month>f.months.len() || f.weekdays.len()!=7 {return ""}
+    f.pattern.replace("{year}","${d.year}").replace("{month}",f.months[month-1])
+        .replace("{day}","${d.day.to_u64()}").replace("{weekday}",f.weekdays[day_index(d)])
+}

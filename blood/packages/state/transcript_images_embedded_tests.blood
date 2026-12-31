@@ -1,0 +1,425 @@
+namespace state
+
+priv const transcript_images_embedded_test_png: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+priv fn transcript_images_embedded_test_read_payload(path: str) -> str {
+    "{\"name\":\"Read\",\"args\":{\"file_path\":${std.json.encode(path)}},\"status\":\"success\",\"result\":\"\",\"images\":[\"${transcript_images_embedded_test_png}\"]}"
+}
+
+priv fn transcript_images_embedded_test_read(id: str, path: str) -> Item {
+    Item {
+        id: id.clone(), kind: "dynamic_tool_call", status: "completed",
+        payload: transcript_images_embedded_test_read_payload(path),
+    }
+}
+
+priv fn transcript_images_embedded_test_read_with(id: str, payload: str) -> Item {
+    Item { id: id.clone(), kind: "dynamic_tool_call", status: "completed", payload: payload.clone() }
+}
+
+priv fn transcript_images_embedded_test_answer(id: str, text: str, status: str) -> Item {
+    let streams: Vec<Stream> = []
+    streams.push(Stream.hydrate("assistant_text", text))
+    Item {
+        id: id.clone(), kind: "assistant_message", status: status.clone(),
+        streams: move streams,
+    }
+}
+
+priv fn transcript_images_embedded_test_prompt(id: str) -> Item {
+    Item {
+        id: id.clone(), kind: "user_message", status: "completed",
+        payload: "{\"content\":[{\"kind\":\"text\",\"text\":\"go\"}]}",
+    }
+}
+
+priv fn transcript_images_embedded_test_command(id: str, text: str) -> Item {
+    Item {
+        id: id.clone(), kind: "command_execution", status: "completed",
+        payload: "{\"command\":${std.json.encode(text)},\"status\":\"success\"}",
+    }
+}
+
+priv fn transcript_images_embedded_test_local_empty(
+    url: str,
+) -> Result<str, GalleryItemsResolveError> {
+    .Ok("")
+}
+
+priv fn transcript_images_embedded_test_ids(
+    items: [Item],
+    project_root: str,
+    extra_roots: [str],
+) -> Vec<str> fails { GalleryItemsResolveError } {
+    let reads = transcript_images_collect_embedded_reads(items, project_root, extra_roots)?
+    let ids: Vec<str> = []
+    for read in reads { ids.push(read.read_id.clone()) }
+    move ids
+}
+
+priv fn transcript_images_embedded_test_state(
+    thread_id: str,
+    move items: Vec<Item>,
+    version: u64,
+) -> TranscriptImagesThreadState {
+    TranscriptImagesThreadState {
+        thread_id: thread_id.clone(), items, structural_version: version,
+    }
+}
+
+test "matches a read whose file the answer embeds" {
+    let items: Vec<Item> = []
+    items.push(transcript_images_embedded_test_prompt("u"))
+    items.push(transcript_images_embedded_test_read("r", "/w/a.png"))
+    items.push(transcript_images_embedded_test_answer("a", "Done\n\n![A](/w/a.png)", "completed"))
+    let ids = transcript_images_embedded_test_ids(items, "", [])?
+    assert ids == ["r"]
+}
+
+test "matches relative, file:// and Windows spellings of the same file" {
+    let rel_items: Vec<Item> = []
+    rel_items.push(transcript_images_embedded_test_read("r", "/w/tmp/a.png"))
+    rel_items.push(transcript_images_embedded_test_answer("a", "![A](tmp/a.png)", "completed"))
+    assert transcript_images_embedded_test_ids(rel_items, "/w", [])? == ["r"]
+    let file_items: Vec<Item> = []
+    file_items.push(transcript_images_embedded_test_read("r", "/w/a b.png"))
+    file_items.push(transcript_images_embedded_test_answer(
+        "a", "![A](file:///w/a%20b.png)", "completed",
+    ))
+    assert transcript_images_embedded_test_ids(file_items, "", [])? == ["r"]
+    let win_items: Vec<Item> = []
+    win_items.push(transcript_images_embedded_test_read("r", "C:\\w\\a.png"))
+    win_items.push(transcript_images_embedded_test_answer("a", "![A](C:/w/a.png)", "completed"))
+    assert transcript_images_embedded_test_ids(win_items, "", [])? == ["r"]
+}
+
+test "keeps earlier reads of a file the agent rewrote" {
+    let items: Vec<Item> = []
+    items.push(transcript_images_embedded_test_read("old", "/w/a.png"))
+    items.push(transcript_images_embedded_test_command("c", "capture"))
+    items.push(transcript_images_embedded_test_read("new", "/w/a.png"))
+    items.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "completed"))
+    assert transcript_images_embedded_test_ids(items, "", [])? == ["new"]
+}
+
+test "keeps a read when something may have rewritten the file before the answer" {
+    let command_items: Vec<Item> = []
+    command_items.push(transcript_images_embedded_test_read("r", "/w/a.png"))
+    command_items.push(transcript_images_embedded_test_command("c", "sips -Z 800 a.png"))
+    command_items.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "completed"))
+    assert transcript_images_embedded_test_ids(command_items, "", [])?.is_empty()
+    let changed_items: Vec<Item> = []
+    changed_items.push(transcript_images_embedded_test_read("r", "/w/a.png"))
+    changed_items.push(Item {
+        id: "f", kind: "file_change", status: "completed",
+        payload: "{\"path\":\"/w/a.png\",\"changeKind\":\"edit\"}",
+    })
+    changed_items.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "completed"))
+    assert transcript_images_embedded_test_ids(changed_items, "", [])?.is_empty()
+    let status_items: Vec<Item> = []
+    status_items.push(transcript_images_embedded_test_read("r", "/w/a.png"))
+    status_items.push(transcript_images_embedded_test_command("c", "git status"))
+    status_items.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "completed"))
+    assert transcript_images_embedded_test_ids(status_items, "", [])? == ["r"]
+}
+
+test "keeps reads of other files, other turns and unfinished answers" {
+    let other_file: Vec<Item> = []
+    other_file.push(transcript_images_embedded_test_read("r", "/w/b.png"))
+    other_file.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "completed"))
+    assert transcript_images_embedded_test_ids(other_file, "", [])?.is_empty()
+    let other_turn: Vec<Item> = []
+    other_turn.push(transcript_images_embedded_test_read("r", "/w/a.png"))
+    other_turn.push(transcript_images_embedded_test_prompt("u"))
+    other_turn.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "completed"))
+    assert transcript_images_embedded_test_ids(other_turn, "", [])?.is_empty()
+    let unfinished: Vec<Item> = []
+    unfinished.push(transcript_images_embedded_test_read("r", "/w/a.png"))
+    unfinished.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "updated"))
+    assert transcript_images_embedded_test_ids(unfinished, "", [])?.is_empty()
+    let code_span: Vec<Item> = []
+    code_span.push(transcript_images_embedded_test_read("r", "/w/a.png"))
+    code_span.push(transcript_images_embedded_test_answer("a", "`![A](/w/a.png)`", "completed"))
+    assert transcript_images_embedded_test_ids(code_span, "", [])?.is_empty()
+}
+
+test "keeps generated images and calls that read several files" {
+    let png = transcript_images_embedded_test_png
+    let generated_payload = "{\"name\":\"generate_image\",\"args\":{\"path\":\"/w/a.png\"},\"images\":[\"$png\"]}"
+    let several_payload = "{\"name\":\"Read\",\"args\":{\"paths\":[\"/w/a.png\",\"/w/b.png\"]},\"status\":\"success\",\"images\":[\"$png\",\"$png\"]}"
+    let items: Vec<Item> = []
+    items.push(transcript_images_embedded_test_read_with("g", generated_payload))
+    items.push(transcript_images_embedded_test_read_with("s", several_payload))
+    items.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "completed"))
+    assert transcript_images_embedded_test_ids(items, "", [])?.is_empty()
+}
+
+test "scopes sub-agent transcripts separately" {
+    let child = Item {
+        id: "child", parent: "p", kind: "dynamic_tool_call", status: "completed",
+        payload: transcript_images_embedded_test_read_payload("/w/a.png"),
+    }
+    let items: Vec<Item> = []
+    items.push(child)
+    items.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "completed"))
+    assert transcript_images_embedded_test_ids(items, "", [])?.is_empty()
+}
+
+test "folds the read into the tool group once the answer completes" {
+    let before: Vec<Item> = []
+    before.push(transcript_images_embedded_test_prompt("u"))
+    before.push(transcript_images_embedded_test_command("c", "capture"))
+    before.push(transcript_images_embedded_test_read("r", "/w/a.png"))
+    before.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "updated"))
+    let before_state = transcript_images_embedded_test_state(
+        "embedded-read-completes", move before, 1,
+    )
+    let before_entries = transcript_images_select_visible_timeline_entries(before_state)?
+    let found = false
+    for entry in before_entries {
+        if entry.kind == .ImageGroup && entry.id == "image-group:r" &&
+            entry.item_ids == ["r"] {
+            found = true
+        }
+    }
+    assert found
+    let after: Vec<Item> = []
+    after.push(transcript_images_embedded_test_prompt("u"))
+    after.push(transcript_images_embedded_test_command("c", "capture"))
+    after.push(transcript_images_embedded_test_read("r", "/w/a.png"))
+    after.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "completed"))
+    let after_state = transcript_images_embedded_test_state(
+        "embedded-read-completes", move after, 2,
+    )
+    let entries = transcript_images_select_visible_timeline_entries(after_state)?
+    assert entries.len() == 3
+    assert entries[0].kind == .Item && entries[0].id == "u" && entries[0].item_ids.is_empty()
+    assert entries[1].kind == .ToolCallGroup && entries[1].id == "tool-call-group:c"
+    assert entries[1].item_ids.len() == 2 && entries[1].item_ids[0] == "c" &&
+        entries[1].item_ids[1] == "r"
+    assert entries[2].kind == .Item && entries[2].id == "a" && entries[2].item_ids.is_empty()
+    let selected = transcript_images_select_embedded_read_item(
+        after_state, "a", "/w/a.png",
+    )?
+    let .Some(item) = selected else {
+        assert false
+        return
+    }
+    assert item.id == "r"
+}
+
+test "keeps the set reference-stable when a later message adds nothing" {
+    let items: Vec<Item> = []
+    items.push(transcript_images_embedded_test_read("r", "/w/a.png"))
+    items.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "completed"))
+    let first_state = transcript_images_embedded_test_state(
+        "embedded-read-stable", move items, 1,
+    )
+    let cache = TranscriptImagesReadsCache {}
+    let first = transcript_images_select_thread_embedded_reads(first_state, mut cache)?
+    let next_items: Vec<Item> = []
+    next_items.push(transcript_images_embedded_test_read("r", "/w/a.png"))
+    next_items.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "completed"))
+    next_items.push(transcript_images_embedded_test_answer("b", "More", "completed"))
+    let next_state = transcript_images_embedded_test_state(
+        "embedded-read-stable", move next_items, 2,
+    )
+    let next = transcript_images_select_thread_embedded_reads(next_state, mut cache)?
+    assert next.token == first.token
+    assert next.reads.len() == first.reads.len() && next.reads.len() == 1
+    assert next.reads[0].read_id == "r" && next.reads[0].path == "/w/a.png"
+    assert next.reads[0].message_ids == ["a"]
+    let changed_items: Vec<Item> = []
+    changed_items.push(transcript_images_embedded_test_read("r", "/w/a.png"))
+    changed_items.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "completed"))
+    changed_items.push(transcript_images_embedded_test_read("r2", "/w/b.png"))
+    changed_items.push(transcript_images_embedded_test_answer("c", "![B](/w/b.png)", "completed"))
+    let changed_state = transcript_images_embedded_test_state(
+        "embedded-read-stable", move changed_items, 3,
+    )
+    let changed = transcript_images_select_thread_embedded_reads(changed_state, mut cache)?
+    assert changed.token != first.token && changed.reads.len() == 2
+}
+
+test "falls back to the version each answer showed when turns reuse a path" {
+    let items: Vec<Item> = []
+    items.push(transcript_images_embedded_test_read("r1", "/w/a.png"))
+    items.push(transcript_images_embedded_test_answer("a1", "![A](/w/a.png)", "completed"))
+    items.push(transcript_images_embedded_test_prompt("u"))
+    items.push(transcript_images_embedded_test_read("r2", "/w/a.png"))
+    items.push(transcript_images_embedded_test_answer("a2", "![A](/w/a.png)", "completed"))
+    let state = transcript_images_embedded_test_state(
+        "embedded-read-two-turns", move items, 1,
+    )
+    let first = transcript_images_select_embedded_read_item(state, "a1", "/w/a.png")?
+    let .Some(first_item) = first else {
+        assert false
+        return
+    }
+    assert first_item.id == "r1"
+    let second = transcript_images_select_embedded_read_item(state, "a2", "/w/a.png")?
+    let .Some(second_item) = second else {
+        assert false
+        return
+    }
+    assert second_item.id == "r2"
+}
+
+test "keeps the stored picture in the gallery when the embedded file cannot show" {
+    let items: Vec<Item> = []
+    items.push(transcript_images_embedded_test_read("gone", "/w/a.png"))
+    items.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "completed"))
+    let pending = transcript_images_collect_thread_gallery(items, GalleryItemsResolvers {
+        remote_local_image_url: .Some(transcript_images_embedded_test_local_empty),
+    })?
+    assert pending.images.len() == 1 &&
+        pending.images[0].src == transcript_images_embedded_test_png
+    let unloadable = TranscriptImagesUnloadable {}
+    let marked = transcript_images_mark_embedded_file_unloadable(mut unloadable, "gone")
+    assert marked
+    let repeated = transcript_images_mark_embedded_file_unloadable(mut unloadable, "gone")
+    assert !repeated && unloadable.ids == ["gone"]
+    let kept = transcript_images_collect_thread_gallery(items, GalleryItemsResolvers {
+        unloadable_read_ids: unloadable.ids.clone(),
+    })?
+    assert kept.images.len() == 1 &&
+        kept.images[0].src == transcript_images_embedded_test_png
+}
+
+test "lists the picture once in the gallery" {
+    let items: Vec<Item> = []
+    items.push(transcript_images_embedded_test_read("r", "/w/a.png"))
+    items.push(transcript_images_embedded_test_answer("a", "![A](/w/a.png)", "completed"))
+    let collection = transcript_images_collect_thread_gallery(items, GalleryItemsResolvers {})?
+    assert collection.images.len() == 1
+    assert collection.images[0].src == "poracode-local://local/w/a.png?rev=a"
+}
+
+test "reuses chat window visibility for question and successful child-spawn rows" {
+    let items: Vec<Item> = []
+    items.push(transcript_images_embedded_test_answer("a1", "Ready", "completed"))
+    items.push(Item {
+        id: "question", kind: "tool_call", status: "completed",
+        payload: "{\"name\":\"AskUserQuestion\",\"status\":\"success\"}",
+    })
+    items.push(Item {
+        id: "spawn", kind: "tool_call", status: "completed",
+        payload: "{\"name\":\"spawn_agent\",\"serverId\":\"crossagents\",\"status\":\"success\"}",
+    })
+    items.push(Item {
+        id: "spawn-failed", kind: "tool_call", status: "completed",
+        payload: "{\"name\":\"spawn_agent\",\"serverId\":\"crossagents\",\"status\":\"error\"}",
+    })
+    items.push(Item {
+        id: "qa", kind: "question_answer", status: "completed", payload: "{}",
+    })
+    items.push(Item {
+        id: "auto", kind: "user_message", status: "completed",
+        payload: "{\"content\":[{\"kind\":\"text\",\"text\":\"handoff\"}],\"automatic\":true}",
+    })
+    items.push(transcript_images_embedded_test_answer("empty", "", "completed"))
+    let child_streams: Vec<Stream> = []
+    child_streams.push(Stream.hydrate("assistant_text", "Hidden child"))
+    items.push(Item {
+        id: "child", parent: "a1", kind: "assistant_message", status: "completed",
+        streams: move child_streams,
+    })
+    let state = transcript_images_embedded_test_state(
+        "chat-window-visibility", move items, 1,
+    )
+    let entries = transcript_images_select_visible_timeline_entries(state)?
+    assert entries.len() == 3
+    assert entries[0].kind == .Item && entries[0].id == "a1" && entries[0].item_ids.is_empty()
+    assert entries[1].kind == .Item && entries[1].id == "spawn-failed" &&
+        entries[1].item_ids.is_empty()
+    assert entries[2].kind == .Item && entries[2].id == "qa" && entries[2].item_ids.is_empty()
+}
+
+test "reuses chat window visibility for reply-form fallback answers" {
+    let items: Vec<Item> = []
+    items.push(Item {
+        id: "hidden-options", kind: "assistant_message", status: "completed",
+        payload: "{\"content\":[{\"kind\":\"text\",\"text\":\"Pick\\n- Alpha\\n- Beta\"}],\"replyForm\":{\"questions\":[{\"id\":\"q\",\"question\":\"Pick\",\"options\":[{\"optionId\":\"a\",\"label\":\"Alpha\"},{\"optionId\":\"b\",\"label\":\"Beta\"}]}]}}",
+    })
+    items.push(Item {
+        id: "hidden-null-options", kind: "assistant_message", status: "completed",
+        payload: "{\"content\":[{\"kind\":\"text\",\"text\":\"Q\"}],\"replyForm\":{\"questions\":[{\"id\":\"q\",\"question\":\"Q\",\"options\":null}]}}",
+    })
+    items.push(Item {
+        id: "hidden-empty", kind: "assistant_message", status: "completed",
+        payload: "{\"replyForm\":{\"questions\":[{\"id\":\"q\",\"question\":\"Q\",\"options\":null}]}}",
+    })
+    items.push(Item {
+        id: "answer", kind: "assistant_message", status: "completed",
+        payload: "{\"content\":[{\"kind\":\"text\",\"text\":\"Alpha chosen\"}],\"replyForm\":{\"questions\":[{\"id\":\"q\",\"question\":\"Pick\",\"options\":[{\"optionId\":\"a\",\"label\":\"Alpha\"}]}]}}",
+    })
+    items.push(transcript_images_embedded_test_answer("plain", "Done", "completed"))
+    let state = transcript_images_embedded_test_state(
+        "chat-window-reply-form", move items, 1,
+    )
+    let entries = transcript_images_select_visible_timeline_entries(state)?
+    assert entries.len() == 2
+    assert entries[0].kind == .Item && entries[0].id == "answer" &&
+        entries[0].item_ids.is_empty()
+    assert entries[1].kind == .Item && entries[1].id == "plain" &&
+        entries[1].item_ids.is_empty()
+}
+
+test "keeps compaction, plan-proposal and delegated tools out of tool groups" {
+    let items: Vec<Item> = []
+    items.push(transcript_images_embedded_test_command("t1", "one"))
+    items.push(Item {
+        id: "agent", kind: "tool_call", status: "completed",
+        payload: "{\"name\":\"Task\",\"status\":\"success\",\"args\":{\"subagent_type\":\"Explore\"}}",
+    })
+    items.push(Item {
+        id: "compact", kind: "tool_call", status: "completed",
+        payload: "{\"name\":\"context_compaction\",\"status\":\"success\",\"args\":{\"trigger\":\"auto\"}}",
+    })
+    items.push(transcript_images_embedded_test_command("t2", "two"))
+    items.push(Item {
+        id: "plan", kind: "tool_call", status: "completed",
+        payload: "{\"name\":\"ExitPlanMode\",\"status\":\"success\"}",
+    })
+    items.push(transcript_images_embedded_test_command("t3", "three"))
+    items.push(transcript_images_embedded_test_command("t4", "four"))
+    let state = transcript_images_embedded_test_state(
+        "chat-window-compaction-plan", move items, 1,
+    )
+    let entries = transcript_images_select_visible_timeline_entries(state)?
+    assert entries.len() == 6
+    assert entries[0].kind == .Item && entries[0].id == "t1"
+    assert entries[1].kind == .Item && entries[1].id == "agent"
+    assert entries[2].kind == .Item && entries[2].id == "compact"
+    assert entries[3].kind == .Item && entries[3].id == "t2"
+    assert entries[4].kind == .Item && entries[4].id == "plan"
+    assert entries[5].kind == .ToolCallGroup && entries[5].id == "tool-call-group:t3"
+    assert entries[5].item_ids.len() == 2 && entries[5].item_ids[0] == "t3" &&
+        entries[5].item_ids[1] == "t4"
+}
+
+test "reuses chat window MIME-video media exclusion" {
+    let png = transcript_images_embedded_test_png
+    let video_payload = "{\"name\":\"Read\",\"status\":\"success\",\"images\":[\"$png\"],\"result\":{\"content\":[{\"type\":\"resource\",\"resource\":{\"uri\":\"https://host.test/recording\",\"mimeType\":\"video/mp4\"}}]}}"
+    let invalid_video_payload = "{\"name\":\"Read\",\"status\":\"success\",\"images\":[\"$png\"],\"result\":{\"content\":[{\"type\":\"resource\",\"resource\":{\"uri\":\"javascript:alert(1)\",\"mimeType\":\"video/mp4\"}}]}}"
+    let items: Vec<Item> = []
+    items.push(Item {
+        id: "video-ok", kind: "tool_call", status: "completed", payload: video_payload,
+    })
+    items.push(Item {
+        id: "video-invalid", kind: "tool_call", status: "completed",
+        payload: invalid_video_payload,
+    })
+    items.push(transcript_images_embedded_test_command("neighbor", "ls"))
+    let state = transcript_images_embedded_test_state(
+        "chat-window-video", move items, 1,
+    )
+    let entries = transcript_images_select_visible_timeline_entries(state)?
+    assert entries.len() == 3
+    assert entries[0].kind == .Item && entries[0].id == "video-ok" &&
+        entries[0].item_ids.is_empty()
+    assert entries[1].kind == .ImageGroup && entries[1].id == "image-group:video-invalid"
+    assert entries[1].item_ids.len() == 1 && entries[1].item_ids[0] == "video-invalid"
+    assert entries[2].kind == .Item && entries[2].id == "neighbor" &&
+        entries[2].item_ids.is_empty()
+}

@@ -1,0 +1,24 @@
+namespace protocol
+
+test "serialized comments retain path side staging and whitespace without repeating text or displacing annotated images" {
+    let .Some(a)=review_note("src/a.ts",42,"new",false," \tHandle the empty state. \n") else {assert false;return}
+    let .Some(b)=review_note("lib/雪.ts",15,"old",true,"  please rename ") else {assert false;return}
+    let notes:Vec<PromptSegment>=[a.clone(),b.clone()]
+    let files:Vec<AttachedFile>=[AttachedFile {path:"sheet.csv"},AttachedFile {path:"image.png",prompt:"Inspect here"}]
+    let output=prompt_segments("Question",files,notes)?
+    let expected=r#"[{"kind":"attachment","path":"sheet.csv"},{"kind":"text","content":"Question\n\n"},{"kind":"diff_comment","path":"src/a.ts","lineNumber":42,"side":"new","staged":false,"body":"Handle the empty state."},{"kind":"text","content":"\n\n"},{"kind":"diff_comment","path":"lib/雪.ts","lineNumber":15,"side":"old","staged":true,"body":"please rename"},{"kind":"attachment","path":"image.png"},{"kind":"text","content":"\n\nCanvas area 1 of 1 (the last attached image):\nInspect here\n"}]"#
+    assert same_json(std.json.Cursor.new(output),std.json.Cursor.new(expected))?
+    assert review_prompt("Question",notes)=="Question\n\nReview comment on src/a.ts:+42 (unstaged):\nHandle the empty state.\n\nReview comment on lib/雪.ts:-15 (staged):\nplease rename"
+    let empty=prompt_segments("",[],[b.clone()])?
+    let parsed=parse_prompt_segments(empty)?
+    assert parsed.len()==1 && parsed[0].kind=="diff_comment"
+    assert parsed[0].body=="please rename" && parsed[0].side=="old" && parsed[0].staged
+    assert flatten_segments(parsed)==review_prompt("",[b.clone()])
+    assert review_note("",1,"new",true,"ok").is_none()
+    assert review_note("f",0,"old",true,"ok").is_none()
+    assert review_note("f",1,"unknown",false,"ok").is_none()
+    assert review_note("f",1,"old",false,"  \t").is_none()
+    assert (try prompt_segments("ok",[],[prompt_text("invalid")])).is_err()
+    let invalid:Option<Vec<PromptSegment>>=try parse_prompt_segments(r#"[{"kind":"diff_comment","path":"a","lineNumber":0,"side":"old","body":"x","staged":true}]"#)
+    assert invalid.is_none()
+}

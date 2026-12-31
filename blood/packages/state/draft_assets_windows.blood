@@ -1,0 +1,402 @@
+/// Browser-managed window lifetime custody for client draft assets.
+///
+/// Each window publishes a lease marker in local storage before any async lock
+/// request or asset write can yield, then upgrades the marker once its exclusive
+/// browser lock is granted. A crashed window is reaped only while holding its
+/// abandoned lifetime lock (`ifAvailable`). `owns_only_active` is the guard
+/// every reclamation path must pass. Storage, lock and pagehide close handlers
+/// cross the boundary as ordered typed effects; the adapter applies them and
+/// feeds lock outcomes back in.
+namespace state
+
+const DA_WINDOW_PURPOSE_REGISTER: str = "register"
+const DA_WINDOW_PURPOSE_REAP: str = "reap"
+
+@derive(Copy, Eq)
+pub enum DraftAssetsWindowEffectKind {
+    StorageSet
+    StorageRemove
+    RequestLock
+    ReleaseLock
+    RunCloseFlusher
+    NotifyReady
+}
+
+/// One ordered device effect for the window custody adapter.
+pub struct DraftAssetsWindowEffect {
+    pub kind: DraftAssetsWindowEffectKind = .StorageSet
+    pub token: u64 = 0
+    pub key: str = ""
+    pub value: str = ""
+    pub lock_name: str = ""
+    pub purpose: str = ""
+    pub if_available: bool = false
+    pub flusher_token: u64 = 0
+    pub flusher_id: u64 = 0
+}
+
+/// Snapshot of one local storage key/value pair.
+pub struct DraftAssetsStorageEntry {
+    pub key: str = ""
+    pub value: str = ""
+}
+
+@derive(Copy)
+pub struct DraftAssetsCloseFlusher {
+    pub token: u64 = 0
+    pub flusher_id: u64 = 0
+    pub active: bool = true
+}
+
+pub struct DraftAssetsReapRequest {
+    pub token: u64 = 0
+    pub key: str = ""
+    pub raw: str = ""
+    pub lock_name: str = ""
+}
+
+pub struct DraftAssetsReconcileOp {
+    pub token: u64 = 0
+    pub storage: Vec<DraftAssetsStorageEntry> = []
+    pub phase: str = "waiting_registration"
+    pub pending: Vec<DraftAssetsReapRequest> = []
+    pub done: bool = false
+    pub removed: bool = false
+}
+
+@derive(Copy)
+pub struct DraftAssetsReconcileResult {
+    pub token: u64 = 0
+    pub removed: bool = false
+}
+
+/// Outcome of one `ifAvailable` crash-lock probe supplied by the adapter.
+/// The marker is removed only when the lock was acquired, the key is still
+/// present, and its raw value equals the probed snapshot.
+pub struct DraftAssetsReapProbe {
+    pub lock_available: bool = false
+    pub current_present: bool = false
+    pub current_raw: str = ""
+}
+
+/// One window's lifetime custody state. `window_enabled` mirrors the browser
+/// `window` global; `storage_available` and `locks_available` mirror whether
+/// local storage and navigator locks can be used.
+pub struct DraftAssetsWindow {
+    pub window_id: str = ""
+    pub key: str = ""
+    pub lock_name: str = ""
+    pub window_enabled: bool = true
+    pub storage_available: bool = true
+    pub locks_available: bool = true
+    pub registered: bool = false
+    pub generation: u64 = 0
+    pub registration_pending: bool = false
+    pub registration_ready: bool = false
+    pub lock_request: u64 = 0
+    pub lock_held: bool = false
+    pub held_lock_token: u64 = 0
+    pub next_token: u64 = 0
+    pub next_flusher: u64 = 0
+    pub ready_notifications: u64 = 0
+    pub effects: Vec<DraftAssetsWindowEffect> = []
+    pub flushers: Vec<DraftAssetsCloseFlusher> = []
+    pub reconciles: Vec<DraftAssetsReconcileOp> = []
+}
+
+pub fn draft_assets_window_new(window_id: str) -> DraftAssetsWindow {
+    DraftAssetsWindow {
+        window_id: window_id.clone(),
+        key: protocol.draft_assets_window_lease_key(window_id),
+        lock_name: protocol.draft_assets_window_lock_name(window_id)
+    }
+}
+
+pub fn draft_assets_window_take_effects(mut window: DraftAssetsWindow)
+    -> Vec<DraftAssetsWindowEffect> {
+    let out: Vec<DraftAssetsWindowEffect> = std.mem.replace(mut window.effects, [])
+    move out
+}
+
+priv fn da_window_next_token(mut window: DraftAssetsWindow) -> u64 {
+    window.next_token += 1
+    window.next_token
+}
+
+/// Publish one marker value. A storage failure leaves custody unregistered so
+/// reclamation stays conservative.
+priv fn da_window_mark(mut window: DraftAssetsWindow, value: str) {
+    if !window.storage_available { return }
+    window.effects.push(DraftAssetsWindowEffect {
+        kind: .StorageSet,
+        key: window.key.clone(),
+        value: value.clone()
+    })
+    window.registered = true
+    window.ready_notifications += 1
+    window.effects.push(DraftAssetsWindowEffect { kind: .NotifyReady })
+}
+
+/// Publish custody before any async request. The marker starts as `active`;
+/// with Web Locks available, an exclusive lock request later upgrades it to
+/// the versioned marker JSON.
+pub fn draft_assets_window_register(mut window: DraftAssetsWindow) {
+    if window.registered || window.registration_pending || !window.window_enabled { return }
+    da_window_mark(mut window, protocol.DRAFT_ASSETS_WINDOW_ACTIVE_MARKER)
+    if !window.registered { return }
+    if !window.locks_available { return }
+    let token = da_window_next_token(mut window)
+    window.lock_request = token
+    window.registration_pending = true
+    window.registration_ready = false
+    window.effects.push(DraftAssetsWindowEffect {
+        kind: .RequestLock,
+        token: token,
+        lock_name: window.lock_name.clone(),
+        purpose: DA_WINDOW_PURPOSE_REGISTER,
+        if_available: false
+    })
+}
+
+/// Whether this window is the only lease marker present. Any marker key from
+/// another window blocks reclamation until that window retires or is reaped.
+pub fn draft_assets_window_owns_only_active(mut window: DraftAssetsWindow,
+    storage: Vec<DraftAssetsStorageEntry>) -> bool {
+    draft_assets_window_register(mut window)
+    if !window.registered { return false }
+    for entry in storage {
+        if entry.key.starts_with(protocol.DRAFT_ASSETS_WINDOW_LEASE_PREFIX) &&
+            entry.key != window.key {
+            return false
+        }
+    }
+    true
+}
+
+priv fn da_window_find_reconcile(window: DraftAssetsWindow, token: u64) -> Option<u64> {
+    for i in 0..window.reconciles.len() {
+        if window.reconciles[i].token == token { return .Some(i) }
+    }
+    .None
+}
+
+/// Queue exclusive `ifAvailable` lock probes for each valid foreign marker once
+/// this window's registration has settled.
+priv fn da_window_reconcile_advance(mut window: DraftAssetsWindow) {
+    for index in 0..window.reconciles.len() {
+        if window.reconciles[index].done { continue }
+        if window.reconciles[index].phase != "waiting_registration" { continue }
+        if !window.locks_available || !window.window_enabled {
+            window.reconciles[index].done = true
+            window.reconciles[index].phase = "done"
+            continue
+        }
+        if window.registration_pending { continue }
+        window.reconciles[index].phase = "waiting_locks"
+        let snapshot = window.reconciles[index].storage.clone()
+        for entry in snapshot {
+            if !entry.key.starts_with(protocol.DRAFT_ASSETS_WINDOW_LEASE_PREFIX) { continue }
+            if entry.key == window.key || entry.value.is_empty() { continue }
+            let found = protocol.draft_assets_window_marker_lock_name(entry.key, entry.value)
+            let lock_name = match found {
+                .Some(name) => name,
+                .None => continue
+            }
+            let token = da_window_next_token(mut window)
+            window.reconciles[index].pending.push(DraftAssetsReapRequest {
+                token: token,
+                key: entry.key.clone(),
+                raw: entry.value.clone(),
+                lock_name: lock_name.clone()
+            })
+            window.effects.push(DraftAssetsWindowEffect {
+                kind: .RequestLock,
+                token: token,
+                key: entry.key.clone(),
+                lock_name: move lock_name,
+                purpose: DA_WINDOW_PURPOSE_REAP,
+                if_available: true
+            })
+        }
+        if window.reconciles[index].pending.is_empty() {
+            window.reconciles[index].done = true
+            window.reconciles[index].phase = "done"
+        }
+    }
+}
+
+/// Begin reaping abandoned window markers. Returns an operation token whose
+/// completion is reported by `reconcile_result`; no marker is removed unless
+/// its lifetime lock is available and its raw value is unchanged.
+pub fn draft_assets_window_reconcile_begin(mut window: DraftAssetsWindow,
+    storage: Vec<DraftAssetsStorageEntry>) -> u64 {
+    draft_assets_window_register(mut window)
+    let token = da_window_next_token(mut window)
+    window.reconciles.push(DraftAssetsReconcileOp {
+        token: token,
+        storage: storage.clone()
+    })
+    da_window_reconcile_advance(mut window)
+    token
+}
+
+/// Result of one reconcile operation once all lock probes settle, or none.
+pub fn draft_assets_window_reconcile_result(window: DraftAssetsWindow, token: u64)
+    -> Option<DraftAssetsReconcileResult> {
+    match da_window_find_reconcile(window, token) {
+        .Some(index) => {
+            if !window.reconciles[index].done { return .None }
+            .Some(DraftAssetsReconcileResult {
+                token: token,
+                removed: window.reconciles[index].removed
+            })
+        }
+        .None => .None
+    }
+}
+
+pub fn draft_assets_window_reconcile_pending(window: DraftAssetsWindow, token: u64) -> bool {
+    match da_window_find_reconcile(window, token) {
+        .Some(index) => !window.reconciles[index].done,
+        .None => false
+    }
+}
+
+/// Complete the registration lock request. A denial or lock-manager error
+/// republishes the `active` marker so the window remains conservative, not
+/// reaping-capable. A late completion after retirement or reset is ignored.
+pub fn draft_assets_window_complete_register_lock(mut window: DraftAssetsWindow, token: u64,
+    granted: bool) -> bool {
+    if !window.registration_pending || window.lock_request != token { return false }
+    window.lock_request = 0
+    window.registration_pending = false
+    window.registration_ready = true
+    if granted {
+        let marker = protocol.draft_assets_window_marker_json(window.window_id)
+        da_window_mark(mut window, marker)
+        window.lock_held = true
+        window.held_lock_token = token
+    } else {
+        da_window_mark(mut window, protocol.DRAFT_ASSETS_WINDOW_ACTIVE_MARKER)
+        window.lock_held = false
+        window.held_lock_token = 0
+    }
+    da_window_reconcile_advance(mut window)
+    true
+}
+
+/// Complete one `ifAvailable` crash-lock probe. The adapter passes whether the
+/// lock was acquired and the current raw value at the key; a marker is removed
+/// only when the lock was held and the value still equals the probed snapshot.
+pub fn draft_assets_window_complete_reap_lock(mut window: DraftAssetsWindow, token: u64,
+    probe: DraftAssetsReapProbe) -> bool {
+    for i in 0..window.reconciles.len() {
+        if window.reconciles[i].done { continue }
+        for j in 0..window.reconciles[i].pending.len() {
+            if window.reconciles[i].pending[j].token != token { continue }
+            let key = window.reconciles[i].pending[j].key.clone()
+            let raw = window.reconciles[i].pending[j].raw.clone()
+            let _ = window.reconciles[i].pending.try_remove(j)
+            if probe.lock_available && probe.current_present && probe.current_raw == raw {
+                window.effects.push(DraftAssetsWindowEffect {
+                    kind: .StorageRemove,
+                    key: move key
+                })
+                window.reconciles[i].removed = true
+            }
+            if window.reconciles[i].pending.is_empty() {
+                window.reconciles[i].done = true
+                window.reconciles[i].phase = "done"
+            }
+            return true
+        }
+    }
+    false
+}
+
+/// Register a synchronous close-time flusher. The returned token unregisters it.
+pub fn draft_assets_window_register_close_flusher(mut window: DraftAssetsWindow,
+    flusher_id: u64) -> u64 {
+    window.next_flusher += 1
+    let token = window.next_flusher
+    window.flushers.push(DraftAssetsCloseFlusher {
+        token: token,
+        flusher_id: flusher_id,
+        active: true
+    })
+    token
+}
+
+pub fn draft_assets_window_unregister_close_flusher(mut window: DraftAssetsWindow, token: u64) -> bool {
+    for i in 0..window.flushers.len() {
+        if window.flushers[i].token == token {
+            let _ = window.flushers.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+priv fn da_window_retire(mut window: DraftAssetsWindow) {
+    window.generation += 1
+    if window.registered {
+        window.effects.push(DraftAssetsWindowEffect {
+            kind: .StorageRemove,
+            key: window.key.clone()
+        })
+    }
+    window.registered = false
+    if window.lock_held {
+        window.effects.push(DraftAssetsWindowEffect {
+            kind: .ReleaseLock,
+            token: window.held_lock_token,
+            lock_name: window.lock_name.clone()
+        })
+    }
+    window.lock_held = false
+    window.held_lock_token = 0
+    window.lock_request = 0
+    window.registration_pending = false
+    window.registration_ready = false
+    for i in 0..window.reconciles.len() {
+        if !window.reconciles[i].done {
+            window.reconciles[i].pending = []
+            window.reconciles[i].done = true
+            window.reconciles[i].phase = "done"
+        }
+    }
+}
+
+/// Handle one browser `pagehide` dispatch. Close flushers run first in
+/// registration order while custody is still protected; a non-persisted page
+/// then removes the marker and releases the lifetime lock in the same callback.
+/// Late lock grants after retirement are ignored.
+pub fn draft_assets_window_dispatch_pagehide(mut window: DraftAssetsWindow, persisted: bool) {
+    let flushers = window.flushers.clone()
+    for flusher in flushers {
+        if !flusher.active { continue }
+        window.effects.push(DraftAssetsWindowEffect {
+            kind: .RunCloseFlusher,
+            flusher_token: flusher.token,
+            flusher_id: flusher.flusher_id
+        })
+    }
+    if !persisted { da_window_retire(mut window) }
+}
+
+/// Retire this window outside a pagehide (test reset or explicit disposal).
+pub fn draft_assets_window_retire(mut window: DraftAssetsWindow) {
+    da_window_retire(mut window)
+}
+
+pub fn draft_assets_window_is_registered(window: DraftAssetsWindow) -> bool {
+    window.registered
+}
+
+pub fn draft_assets_window_lock_held(window: DraftAssetsWindow) -> bool {
+    window.lock_held
+}
+
+pub fn draft_assets_window_registration_pending(window: DraftAssetsWindow) -> bool {
+    window.registration_pending
+}

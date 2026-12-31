@@ -1,0 +1,97 @@
+namespace state
+
+pub fn ProjectOptions.set_use_ignore(mut s: ProjectOptions, mut c: Connection, value: bool) -> bool {
+    if s.search_pending() { return false }
+    let data = if s.data is .Some(data) { data.clone() } else { return false }
+    let .Ok(patch)=try protocol.project_options_search_patch(false, .Some(value), data.search_exclude) else {return false}
+    po_send_edit(mut s, mut c, patch, .Search)
+}
+
+pub fn ProjectOptions.reset_use_ignore(mut s: ProjectOptions, mut c: Connection) -> bool {
+    if s.search_pending() { return false }
+    let data = if s.data is .Some(data) { data.clone() } else { return false }
+    if !data.has_use_ignore { return false }
+    let clear = data.search_exclude.is_empty()
+    let .Ok(patch)=try protocol.project_options_search_patch(clear, .None, data.search_exclude) else {return false}
+    po_send_edit(mut s, mut c, patch, .Search)
+}
+
+pub fn ProjectOptions.edit_search_pattern(mut s: ProjectOptions, value: str) {
+    s.search_pattern_draft = value.clone()
+}
+
+/// One project command replaces the whole search override document. Wait
+/// for the host to publish that result before composing another change.
+pub fn ProjectOptions.search_pending(s: ProjectOptions) -> bool {
+    s.pending_ops.any { op => op.kind == .Update && op.field == .Search }
+}
+
+priv fn po_save_patterns(mut s: ProjectOptions, mut c: Connection, update: protocol.ExcludeUpdate) -> bool {
+    let .Some(data) = s.data else { return false }
+    if !update.changed || s.search_pending() { return false }
+    let fields = protocol.project_search_fields(update.value)
+    let ignore: Option<bool> = if data.has_use_ignore { .Some(data.use_ignore_files) } else { .None }
+    let .Ok(patch) = try protocol.project_options_search_patch(!data.has_use_ignore && fields.is_empty(), ignore, fields)
+        else { return false }
+    po_send_edit(mut s, mut c, patch, .Search)
+}
+
+pub fn ProjectOptions.add_search_pattern(mut s: ProjectOptions, mut c: Connection) -> bool {
+    let .Some(data) = s.data else { return false }
+    let pattern = protocol.trim_js(s.search_pattern_draft)
+    if pattern.is_empty() || s.search_pending() { return false }
+    let update = protocol.search_exclude_add(protocol.project_search_entries(data.search_exclude), pattern)
+    if !update.changed { s.search_pattern_draft = ""; return false }
+    if !po_save_patterns(mut s, mut c, update) { return false }
+    s.search_pattern_draft = ""
+    true
+}
+
+pub fn ProjectOptions.remove_search_pattern(mut s: ProjectOptions, mut c: Connection, pattern: str) -> bool {
+    let .Some(data) = s.data else { return false }
+    let global = protocol.search_project(c.settings, false)
+    let update = protocol.search_exclude_remove(protocol.project_search_entries(data.search_exclude),
+        protocol.search_baseline(global.exclude), pattern)
+    po_save_patterns(mut s, mut c, update)
+}
+
+pub fn ProjectOptions.set_plugin(mut s: ProjectOptions, mut c: Connection, name: str, choice: str) -> bool {
+    let data = if s.data is .Some(data) { data.clone() } else { return false }
+    let next: Vec<protocol.ProjectOptionsBoolField> = []
+    for entry in data.plugins.clone() {
+        if entry.id == name { continue }
+        next.push(entry.clone())
+    }
+    if choice == "on" { next.push(protocol.ProjectOptionsBoolField { id: name.clone(), value: true }) }
+    else if choice == "off" { next.push(protocol.ProjectOptionsBoolField { id: name.clone(), value: false }) }
+    else if choice != "inherit" { return false }
+    let .Ok(patch)=try protocol.project_options_plugins_patch(next.is_empty(), next) else {return false}
+    po_send_patch(mut s, mut c, patch)
+}
+
+pub fn ProjectOptions.edit_plugin_name(mut s: ProjectOptions, value: str) {
+    s.plugin_name_draft = value.clone()
+}
+
+pub fn ProjectOptions.add_plugin_override(mut s: ProjectOptions, mut c: Connection, enabled: bool) -> bool {
+    let name = s.plugin_name_draft.trim()
+    if name.is_empty() { return false }
+    let data = if s.data is .Some(data) { data.clone() } else { return false }
+    let next: Vec<protocol.ProjectOptionsBoolField> = []
+    let replaced = false
+    for entry in data.plugins.clone() {
+        if entry.id == name { next.push(protocol.ProjectOptionsBoolField { id: entry.id.clone(), value: enabled }); replaced = true }
+        else { next.push(entry.clone()) }
+    }
+    if !replaced { next.push(protocol.ProjectOptionsBoolField { id: name.clone(), value: enabled }) }
+    let .Ok(patch)=try protocol.project_options_plugins_patch(false, next) else {return false}
+    s.plugin_name_draft = ""
+    po_send_patch(mut s, mut c, patch)
+}
+
+pub fn ProjectOptions.load_branches(mut s: ProjectOptions, mut c: Connection) {
+    if s.branches_requested || c.phase != .Live || !c.can_call("gitListBranches") { return }
+    let data = if s.data is .Some(data) { data.clone() } else { return }
+    let payload = protocol.project_options_git_branch_payload(data.location.raw) catch { std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => return }
+    if po_send_repository_call(mut s, mut c, .Branches, "gitListBranches", payload, "") { s.branches_requested = true }
+}

@@ -1,0 +1,45 @@
+namespace protocol
+
+/// Wire procedure names for ephemeral live-voice signaling.
+pub const CALL_MEDIA_CONNECT: str = "connectThreadVoice"
+pub const CALL_MEDIA_DISCONNECT: str = "disconnectThreadVoice"
+/// One complete offer or answer SDP; signaling never trickles candidates.
+pub const CALL_MEDIA_OFFER_LIMIT: u64 = 64000
+
+/// Returns the config JSON when it is a complete object, otherwise empty.
+/// Configs are host-defined thread settings; callers never synthesize defaults.
+pub fn call_media_config_object(config: str) -> str {
+    if trim_js(config).is_empty() { return "" }
+    let parsed = std.json.Value.parse(config) catch { std.json.Bad { .. } => return "" }
+    if parsed.is_object() { return config.clone() }
+    ""
+}
+
+/// Build the exact connectThreadVoice payload. Returns None for an empty
+/// thread, invalid connection UUID, empty/oversized SDP, or non-object config.
+pub fn call_media_connect_payload(thread_id: str, connection_id: str, offer_sdp: str, config: str) -> Option<str> {
+    if thread_id.is_empty() || !uuid(connection_id) || offer_sdp.is_empty() ||
+        offer_sdp.len() > CALL_MEDIA_OFFER_LIMIT { return .None }
+    let clean = call_media_config_object(config)
+    if clean.is_empty() { return .None }
+    let payload = "{\"threadId\":${std.json.encode(thread_id)},\"connectionId\":${std.json.encode(connection_id)},\"offerSdp\":${std.json.encode(offer_sdp)},\"config\":${clean}}"
+    .Some(move payload)
+}
+
+/// Build the exact disconnectThreadVoice payload; identity rules match connect.
+pub fn call_media_disconnect_payload(thread_id: str, connection_id: str) -> Option<str> {
+    if thread_id.is_empty() || !uuid(connection_id) { return .None }
+    let payload = "{\"threadId\":${std.json.encode(thread_id)},\"connectionId\":${std.json.encode(connection_id)}}"
+    .Some(move payload)
+}
+
+/// Extract the non-empty answer SDP from a connectThreadVoice result object.
+/// Malformed, missing, non-string, and empty values are rejected.
+pub fn call_media_answer(data: str) -> Option<str> {
+    let parsed = std.json.Value.parse(data) catch { std.json.Bad { .. } => return .None }
+    if !parsed.is_object() { return .None }
+    let .Some(value) = parsed.get_view("answerSdp") else { return .None }
+    let .Some(text) = value.as_str() else { return .None }
+    if text.is_empty() { return .None }
+    .Some(text.clone())
+}

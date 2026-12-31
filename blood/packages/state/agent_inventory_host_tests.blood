@@ -1,0 +1,203 @@
+namespace state
+
+priv fn aiht_caps() -> str {
+    "{\"models\":[],\"efforts\":[],\"modelEfforts\":{},\"modes\":[],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"presentationMode\":\"gui\",\"settingDefs\":[]}"
+}
+
+priv fn aiht_raw(kind: str, installed: bool, env_kind: str, distro: str) -> str {
+    let installed_text = if installed { "true" } else { "false" }
+    let env = if env_kind.is_empty() { "" } else { ",\"envKind\":${std.json.encode(env_kind)}" }
+    let distro_field = if distro.is_empty() { "" } else { ",\"envDistro\":${std.json.encode(distro)}" }
+    "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(kind)},\"installed\":$installed_text,\"authState\":\"authenticated\"$env$distro_field,\"capabilities\":${aiht_caps()}}"
+}
+
+priv fn aiht_status(kind: str, installed: bool, env_kind: str, distro: str) -> protocol.AgentInventoryStatus {
+    let parsed = protocol.agent_inventory_status_parse(aiht_raw(kind, installed, env_kind, distro))
+    let .Some(value) = parsed else { assert false; return protocol.AgentInventoryStatus {} }
+    value
+}
+
+priv fn aiht_native_location() -> PaneFocusProjectLocation {
+    pane_focus_location_windows("C:\\repo")
+}
+
+priv fn aiht_ubuntu_location() -> PaneFocusProjectLocation {
+    pane_focus_location_wsl("Ubuntu", "/repo", "\\\\wsl.localhost\\Ubuntu\\repo")
+}
+
+priv fn aiht_managed() -> AgentInventoryState {
+    let state = AgentInventoryState.new()
+    state.agent_statuses = [aiht_status("managed-native", true, "windows", ""),
+        aiht_status("managed-missing", false, "windows", "")]
+    state.wsl_agent_statuses = [aiht_status("managed-ubuntu", true, "wsl", "Ubuntu"),
+        aiht_status("managed-debian", true, "wsl", "Debian")]
+    state.windows_loaded = true
+    state.wsl_loaded = true
+    move state
+}
+
+priv fn aiht_paired_runtime() -> AgentInventoryHostRuntime {
+    AgentInventoryHostRuntime {
+        status: "online",
+        has_statuses: true,
+        windows: [aiht_status("paired-native", true, "windows", ""),
+            aiht_status("paired-missing", false, "windows", "")],
+        wsl: [aiht_status("paired-ubuntu", true, "wsl", "Ubuntu"),
+            aiht_status("paired-debian", true, "wsl", "Debian")],
+        detecting: false,
+        updated_at: "2026-11-04T00:00:00.000Z",
+        revision: 1
+    }
+}
+
+priv fn aiht_kinds(statuses: Vec<protocol.AgentInventoryStatus>) -> Vec<str> {
+    let out: Vec<str> = []
+    for status in statuses { out.push(status.kind.clone()) }
+    move out
+}
+
+test "agent inventory host selector returns no statuses without a location" {
+    let pools = AgentInventoryHostPools {
+        windows: [aiht_status("alpha", true, "windows", ""), aiht_status("beta", false, "windows", "")],
+        wsl: []
+    }
+    assert agent_inventory_select_location_statuses(pools, .None, false).is_empty()
+}
+
+test "agent inventory host selector narrows to installed agents on request" {
+    let pools = AgentInventoryHostPools {
+        windows: [aiht_status("alpha", true, "windows", ""), aiht_status("beta", false, "windows", "")],
+        wsl: []
+    }
+    assert aiht_kinds(agent_inventory_select_location_statuses(pools, .Some(aiht_native_location()), false)) == ["alpha", "beta"]
+    assert aiht_kinds(agent_inventory_select_location_statuses(pools, .Some(aiht_native_location()), true)) == ["alpha"]
+}
+
+test "agent inventory host reads managed pools from the local status store" {
+    let managed = aiht_managed()
+    let pools = agent_inventory_read_host_pools(.None, managed, .None)
+    assert aiht_kinds(pools.windows) == ["managed-native", "managed-missing"]
+    assert aiht_kinds(pools.wsl) == ["managed-ubuntu", "managed-debian"]
+}
+
+test "agent inventory host reads paired pools from the connection runtime" {
+    let managed = aiht_managed()
+    let paired = aiht_paired_runtime()
+    let pools = agent_inventory_read_host_pools(.Some("studio"), managed, .Some(paired))
+    assert aiht_kinds(pools.windows) == ["paired-native", "paired-missing"]
+    assert aiht_kinds(pools.wsl) == ["paired-ubuntu", "paired-debian"]
+}
+
+test "agent inventory host returns empty pools for a paired host without statuses or an unknown connection" {
+    let managed = aiht_managed()
+    let empty_runtime = AgentInventoryHostRuntime { status: "online", has_statuses: false }
+    let empty = agent_inventory_read_host_pools(.Some("studio"), managed, .Some(empty_runtime))
+    assert empty.windows.is_empty() && empty.wsl.is_empty()
+    let gone = agent_inventory_read_host_pools(.Some("gone"), managed, .None)
+    assert gone.windows.is_empty() && gone.wsl.is_empty()
+    let empty_direct = agent_inventory_paired_pools(.None)
+    assert empty_direct.windows.is_empty() && empty_direct.wsl.is_empty()
+}
+
+test "agent inventory host scopes the managed host to the project's environment" {
+    let managed = aiht_managed()
+    let native = agent_inventory_select_host_statuses(.None, .None, managed, .None,
+        .Some(aiht_native_location()), false)
+    assert aiht_kinds(native.selection.statuses) == ["managed-native", "managed-missing"]
+    let wsl = agent_inventory_select_host_statuses(.None, .None, managed, .None,
+        .Some(aiht_ubuntu_location()), false)
+    assert aiht_kinds(wsl.selection.statuses) == ["managed-ubuntu"]
+}
+
+test "agent inventory host scopes a paired host the same way to its own pools" {
+    let managed = aiht_managed()
+    let paired = aiht_paired_runtime()
+    let native = agent_inventory_select_host_statuses(.None, .Some("studio"), managed, .Some(paired.clone()),
+        .Some(aiht_native_location()), false)
+    assert aiht_kinds(native.selection.statuses) == ["paired-native", "paired-missing"]
+    let wsl = agent_inventory_select_host_statuses(.None, .Some("studio"), managed, .Some(paired),
+        .Some(aiht_ubuntu_location()), false)
+    assert aiht_kinds(wsl.selection.statuses) == ["paired-ubuntu"]
+}
+
+test "agent inventory host filters to installed agents on either host" {
+    let managed = aiht_managed()
+    let paired = aiht_paired_runtime()
+    let managed_installed = agent_inventory_select_host_statuses(.None, .None, managed, .None,
+        .Some(aiht_native_location()), true)
+    assert aiht_kinds(managed_installed.selection.statuses) == ["managed-native"]
+    let paired_installed = agent_inventory_select_host_statuses(.None, .Some("studio"), managed, .Some(paired),
+        .Some(aiht_native_location()), true)
+    assert aiht_kinds(paired_installed.selection.statuses) == ["paired-native"]
+}
+
+test "agent inventory host offers nothing without location and keeps a stable selection across renders" {
+    let managed = aiht_managed()
+    let paired = aiht_paired_runtime()
+    let none = agent_inventory_select_host_statuses(.None, .None, managed, .None, .None, false)
+    assert none.selection.statuses.is_empty()
+    let first = agent_inventory_select_host_statuses(.None, .Some("studio"), managed, .Some(paired.clone()),
+        .Some(aiht_native_location()), false)
+    assert !first.reused
+    let second = agent_inventory_select_host_statuses(.Some(first.selection.clone()), .Some("studio"),
+        managed, .Some(paired), .Some(aiht_native_location()), false)
+    assert second.reused && second.selection.key == first.selection.key
+    assert protocol.agent_inventory_statuses_equal(second.selection.statuses, first.selection.statuses)
+    let changed = agent_inventory_select_host_statuses(.Some(first.selection), .Some("studio"),
+        aiht_managed(), .Some(aiht_paired_runtime()), .Some(aiht_ubuntu_location()), false)
+    assert !changed.reused && aiht_kinds(changed.selection.statuses) == ["paired-ubuntu"]
+}
+
+test "agent inventory host follows the managed host scan for the location's environment" {
+    let state = aiht_managed()
+    state.windows_loaded = true
+    state.wsl_loaded = false
+    assert !agent_inventory_host_agents_detecting(.None, state, .Some(aiht_native_location()), .None)
+    assert agent_inventory_host_agents_detecting(.None, state, .Some(aiht_ubuntu_location()), .None)
+    assert !agent_inventory_host_agents_detecting(.None, state, .None, .None)
+}
+
+test "agent inventory host follows a paired host connection while establishing or warming detection" {
+    let managed = aiht_managed()
+    let connecting = AgentInventoryHostRuntime { status: "connecting", has_statuses: false }
+    assert agent_inventory_host_agents_detecting(.Some("studio"), managed, .Some(aiht_native_location()), .Some(connecting))
+    let online = AgentInventoryHostRuntime { status: "online", has_statuses: false }
+    assert !agent_inventory_host_agents_detecting(.Some("studio"), managed, .Some(aiht_native_location()), .Some(online))
+    let detecting = AgentInventoryHostRuntime {
+        status: "online", has_statuses: true, windows: [], wsl: [], detecting: true
+    }
+    assert agent_inventory_host_agents_detecting(.Some("studio"), managed, .Some(aiht_native_location()), .Some(detecting))
+}
+
+test "agent inventory host scopes WSL fallback rows and does not fall back when exact distro rows exist" {
+    let pools = AgentInventoryHostPools {
+        windows: [],
+        wsl: [
+            aiht_status("legacy-wsl", true, "wsl", ""),
+            aiht_status("ubuntu-only", false, "wsl", "Ubuntu")
+        ]
+    }
+    let ubuntu = aiht_ubuntu_location()
+    assert aiht_kinds(agent_inventory_select_location_statuses(pools, .Some(ubuntu), true)).is_empty()
+    let debian = pane_focus_location_wsl("Debian", "/repo", "\\\\wsl.localhost\\Debian\\repo")
+    assert aiht_kinds(agent_inventory_select_location_statuses(pools, .Some(debian), false)) == ["legacy-wsl"]
+}
+
+test "agent inventory host converts connection provider projections into host pools" {
+    let conn = Connection.new()
+    conn.phase = .Live
+    conn.revision = 4
+    conn.providers.push(agent(std.json.Cursor.new(aiht_raw("native-one", true, "windows", "")))?)
+    conn.providers.push(agent(std.json.Cursor.new(aiht_raw("wsl-one", true, "wsl", "Ubuntu")))?)
+    conn.native_loaded = true
+    conn.wsl_loaded = true
+    let pools = agent_inventory_connection_pools(conn)
+    assert aiht_kinds(pools.windows) == ["native-one"]
+    assert aiht_kinds(pools.wsl) == ["wsl-one"] && pools.wsl[0].env_kind is .Some("wsl")
+    let runtime = agent_inventory_paired_runtime_from_connection(conn, false, "2026-11-04T00:00:00.000Z")
+    assert runtime.status == "online" && runtime.has_statuses && runtime.revision == 4
+    assert aiht_kinds(runtime.windows) == ["native-one"] && aiht_kinds(runtime.wsl) == ["wsl-one"]
+    let selected = agent_inventory_select_host_statuses(.None, .Some("studio"), aiht_managed(),
+        .Some(runtime), .Some(aiht_ubuntu_location()), false)
+    assert aiht_kinds(selected.selection.statuses) == ["wsl-one"]
+}

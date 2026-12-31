@@ -1,0 +1,538 @@
+namespace state
+
+/// The single visible login/install overlay session, mirroring the host-side
+/// command that owns one shell at a time.
+pub struct LoginSessionActive {
+    pub shell_id: str = ""
+    pub label: str = ""
+    pub project_location: str = ""
+    pub purpose: str = "login"
+    pub failed_exit_code: Option<i64> = .None
+    pub remote_server_id: str = ""
+}
+
+/// Terminal feed routing target for the visible overlay session. A non-empty
+/// remote server id routes the subscription to that paired host's feed.
+pub struct LoginSessionRoute {
+    pub shell_id: str = ""
+    pub remote_server_id: str = ""
+    pub remote: bool = false
+}
+
+pub struct LoginSessionFlow {
+    pub id: u64 = 0
+    pub shell_id: str = ""
+    pub label: str = ""
+    pub purpose: str = "login"
+    pub background: bool = false
+    pub project_location: str = ""
+    pub remote_server_id: str = ""
+    pub completion_token: str = ""
+    pub parser: LoginSessionCompletionParser = LoginSessionCompletionParser {}
+    pub auth_completion_kind: str = ""
+    pub auth_watch_requested: bool = false
+    pub auth_watch_active: bool = false
+    pub auth_stop_sent: bool = false
+    pub started: bool = false
+    pub start_reported: bool = false
+    pub shell_ok: bool = false
+    pub fired: bool = false
+    pub watch_done: bool = false
+    pub report_missing_completion: bool = false
+    pub close_at: u64 = 0
+    pub timeout_at: u64 = 0
+    pub url_policy: LoginSessionUrlPolicy = LoginSessionUrlPolicy {}
+    pub url: LoginSessionUrlCapture = LoginSessionUrlCapture {}
+    pub route_disposed: bool = false
+    pub shell_closed: bool = false
+    pub close_when_started: bool = false
+}
+
+/// Portable reducer for host-declared terminal login, install and background
+/// update flows. It owns no process: shell and browser work is exposed as
+/// named `LoginSessionIntent` values, while completion markers, URL handoff,
+/// timers and overlay state are reduced deterministically.
+pub struct LoginSessionState {
+    /// Keeps shell ids and completion tokens unique across clients of a host.
+    pub id_prefix: str = ""
+    pub sequence: u64 = 0
+    pub next_flow_id: u64 = 1
+    pub flows: Vec<LoginSessionFlow> = []
+    pub active: Option<LoginSessionActive> = .None
+    pub intents: Vec<LoginSessionIntent> = []
+    pub auth_completion_kinds: Vec<str> = []
+    pub revision: u64 = 0
+}
+
+pub fn LoginSessionState.new() -> LoginSessionState { LoginSessionState {} }
+
+priv fn login_session_key(s: LoginSessionState, seq: u64) -> str {
+    if s.id_prefix.is_empty() { "$seq" } else { "${s.id_prefix}-$seq" }
+}
+
+pub fn login_session_location_remote_id(location_json: str) -> str {
+    let parsed: Option<str> = try {
+        let row = std.json.Cursor.new(location_json)
+        .Some(row.str_or("remoteServerId", "")?)
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? ""
+}
+
+priv fn login_session_location_with_remote(location_json: str, remote_id: str) -> str {
+    if remote_id.is_empty() || location_json.is_empty() || !login_session_location_remote_id(location_json).is_empty() {
+        return location_json.clone()
+    }
+    let end = location_json.len()
+    while end > 0 && location_json.byte(end - 1) != 125 { end -= 1 }
+    if end == 0 { return location_json.clone() }
+    let out = location_json[0..end - 1].clone()
+    out.push(",\"remoteServerId\":${std.json.encode(remote_id)}}")
+    move out
+}
+
+pub fn login_session_overlay_route(active: LoginSessionActive) -> LoginSessionRoute {
+    let remote_id = login_session_location_remote_id(active.project_location)
+    let chosen = if !remote_id.is_empty() { remote_id } else { active.remote_server_id.clone() }
+    LoginSessionRoute { shell_id: active.shell_id.clone(), remote_server_id: chosen.clone(), remote: !chosen.is_empty() }
+}
+
+pub fn LoginSessionState.overlay_route(s: LoginSessionState) -> LoginSessionRoute {
+    if s.active is .Some(active) { return login_session_overlay_route(active) }
+    LoginSessionRoute {}
+}
+
+pub fn LoginSessionState.register_auth_completion(mut s: LoginSessionState, kind: str) {
+    if kind.is_empty() || s.auth_completion_kinds.contains(kind) { return }
+    s.auth_completion_kinds.push(kind.clone())
+}
+
+pub fn LoginSessionState.push_intent(mut s: LoginSessionState, intent: LoginSessionIntent) {
+    s.intents.push(intent.clone())
+}
+
+pub fn LoginSessionState.take_intent(mut s: LoginSessionState) -> Option<LoginSessionIntent> {
+    if s.intents.is_empty() { return .None }
+    .Some(s.intents.try_remove(0) ?? LoginSessionIntent {})
+}
+
+pub fn LoginSessionState.take_intents(mut s: LoginSessionState) -> Vec<LoginSessionIntent> {
+    std.mem.replace(mut s.intents, [])
+}
+
+pub fn LoginSessionState.active_is(s: LoginSessionState, shell_id: str) -> bool {
+    if s.active is .Some(active) { return active.shell_id == shell_id }
+    false
+}
+
+priv fn login_session_flow_index(s: LoginSessionState, shell_id: str) -> Option<u64> {
+    for i in 0..s.flows.len() {
+        if s.flows[i].shell_id == shell_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn login_session_stop_auth(mut s: LoginSessionState, idx: u64) {
+    if !s.flows[idx].auth_watch_active || s.flows[idx].auth_stop_sent { return }
+    let shell_id = s.flows[idx].shell_id.clone()
+    let label = s.flows[idx].label.clone()
+    let flow_id = s.flows[idx].id
+    let target = s.flows[idx].auth_completion_kind.clone()
+    s.flows[idx].auth_watch_active = false
+    s.flows[idx].auth_stop_sent = true
+    s.push_intent(LoginSessionIntent { kind: "auth-watch-stop", shell_id, flow_id, label, target })
+}
+
+priv fn login_session_cleanup(mut s: LoginSessionState, idx: u64) {
+    let shell_id = s.flows[idx].shell_id.clone()
+    let label = s.flows[idx].label.clone()
+    let flow_id = s.flows[idx].id
+    let purpose = s.flows[idx].purpose.clone()
+    if !s.flows[idx].route_disposed {
+        s.flows[idx].route_disposed = true
+        s.push_intent(LoginSessionIntent { kind: "route-dispose", shell_id: shell_id.clone(), flow_id, label: label.clone(), purpose: purpose.clone() })
+    }
+    if !s.flows[idx].shell_closed {
+        s.flows[idx].shell_closed = true
+        s.push_intent(LoginSessionIntent { kind: "shell-close", shell_id, flow_id, label, purpose })
+    }
+}
+
+priv fn login_session_fire_once(mut s: LoginSessionState, idx: u64, exit_code: i64) {
+    if s.flows[idx].fired { return }
+    login_session_stop_auth(mut s, idx)
+    s.flows[idx].fired = true
+    s.flows[idx].watch_done = true
+    let shell_id = s.flows[idx].shell_id.clone()
+    let label = s.flows[idx].label.clone()
+    let flow_id = s.flows[idx].id
+    let purpose = s.flows[idx].purpose.clone()
+    s.push_intent(LoginSessionIntent { kind: "command-complete", shell_id, flow_id, label, purpose, exit_code })
+}
+
+priv fn login_session_background_cleanup(mut s: LoginSessionState, idx: u64) {
+    let shell_id = s.flows[idx].shell_id.clone()
+    let label = s.flows[idx].label.clone()
+    let flow_id = s.flows[idx].id
+    let purpose = s.flows[idx].purpose.clone()
+    if !s.flows[idx].route_disposed {
+        s.flows[idx].route_disposed = true
+        s.push_intent(LoginSessionIntent { kind: "route-dispose", shell_id: shell_id.clone(), flow_id, label: label.clone(), purpose: purpose.clone() })
+    }
+    if s.flows[idx].start_reported && s.flows[idx].shell_ok {
+        if !s.flows[idx].shell_closed {
+            s.flows[idx].shell_closed = true
+            s.push_intent(LoginSessionIntent { kind: "shell-close", shell_id, flow_id, label, purpose })
+        }
+    } else if !s.flows[idx].start_reported {
+        s.flows[idx].close_when_started = true
+    }
+}
+
+priv fn login_session_mark_failed(mut s: LoginSessionState, shell_id: str, exit_code: i64) {
+    if !s.active_is(shell_id) { return }
+    if s.active is .Some(active) {
+        let updated = LoginSessionActive {
+            shell_id: active.shell_id.clone(), label: active.label.clone(), project_location: active.project_location.clone()
+            purpose: active.purpose.clone(), failed_exit_code: .Some(exit_code), remote_server_id: active.remote_server_id.clone()
+        }
+        s.active = .Some(move updated)
+    }
+}
+
+priv fn login_session_finish_completion(mut s: LoginSessionState, idx: u64, exit_code: i64, now_ms: u64) {
+    login_session_fire_once(mut s, idx, exit_code)
+    if s.flows[idx].background {
+        login_session_background_cleanup(mut s, idx)
+        return
+    }
+    if exit_code == 0 {
+        s.flows[idx].close_at = now_ms + 1200
+    } else {
+        let shell_id = s.flows[idx].shell_id.clone()
+        login_session_mark_failed(mut s, shell_id, exit_code)
+    }
+}
+
+pub fn LoginSessionState.start_login(mut s: LoginSessionState, project: LoginSessionProject, label: str, command: str, env: Vec<protocol.LoginSessionEnvVar>, status: Option<protocol.LoginSessionAgentStatus>, policy: LoginSessionUrlPolicy, now_ms: u64) -> str {
+    if project.id.is_empty() || project.location.is_empty() {
+        s.push_intent(LoginSessionIntent { kind: "toast-warning", value: "Add a project before signing in." })
+        return ""
+    }
+    if s.active is .Some(previous) {
+        let previous_shell = previous.shell_id.clone()
+        let _ = s.force_close(previous_shell, false, now_ms)
+    }
+    s.sequence += 1
+    let seq = s.sequence
+    let flow_id = s.next_flow_id
+    s.next_flow_id += 1
+    let shell_id = "login:${login_session_key(s, seq)}"
+    let token = "lc_${login_session_key(s, seq)}"
+    let kind = project.kind.clone()
+    if kind != "windows" && kind != "wsl" && kind != "posix" { kind = "posix" }
+    let remote_server_id = if !project.location_remote_server_id.is_empty() {
+        project.location_remote_server_id.clone()
+    } else {
+        project.remote_server_id.clone()
+    }
+    let auth_kind = ""
+    if status is .Some(agent) && s.auth_completion_kinds.contains(agent.kind.clone()) {
+        auth_kind = agent.kind.clone()
+    }
+    let script = login_session_login_script(command, env, kind, token)
+    let parser = login_session_completion_parser(token)
+    let effective_policy = if kind == "wsl" { policy } else { LoginSessionUrlPolicy { intercept: false } }
+    let url = login_session_url_start(effective_policy, now_ms)
+    let auth_requested = !auth_kind.is_empty()
+    let flow = LoginSessionFlow {
+        id: flow_id, shell_id: shell_id.clone(), label: label.clone(), purpose: "login"
+        project_location: project.location.clone(), remote_server_id: remote_server_id.clone()
+        completion_token: token, parser, auth_completion_kind: auth_kind
+        auth_watch_requested: auth_requested, timeout_at: now_ms + 600000
+        url_policy: effective_policy, url
+    }
+    s.flows.push(move flow)
+    s.active = .Some(LoginSessionActive {
+        shell_id: shell_id.clone(), label: label.clone(), project_location: project.location.clone()
+        purpose: "login", remote_server_id: remote_server_id.clone()
+    })
+    s.push_intent(LoginSessionIntent {
+        kind: "shell-start", shell_id: shell_id.clone(), flow_id, label: label.clone(), purpose: "login"
+        project_location: project.location.clone(), remote_server_id: remote_server_id.clone(), start_in_home: true
+        windows_shell_runtime: if kind == "windows" { "powershell" } else { "" }
+    })
+    s.push_intent(LoginSessionIntent {
+        kind: "shell-write", shell_id: shell_id.clone(), flow_id, label: label.clone(), purpose: "login"
+        command: script, remote_server_id
+    })
+    s.revision += 1
+    move shell_id
+}
+
+pub fn LoginSessionState.start_install(mut s: LoginSessionState, project: LoginSessionProject, label: str, command: str, env: Vec<protocol.LoginSessionEnvVar>, purpose: str, now_ms: u64) -> str {
+    let background = purpose == "update"
+    if project.id.is_empty() || project.location.is_empty() {
+        let message = if background { "Add a project before updating an agent." } else { "Add a project before installing an agent." }
+        s.push_intent(LoginSessionIntent { kind: "toast-warning", value: message })
+        return ""
+    }
+    if !background {
+        if s.active is .Some(previous) {
+            let previous_shell = previous.shell_id.clone()
+            let _ = s.force_close(previous_shell, false, now_ms)
+        }
+    }
+    s.sequence += 1
+    let seq = s.sequence
+    let flow_id = s.next_flow_id
+    s.next_flow_id += 1
+    let base_purpose = if background { "update" } else { "install" }
+    let shell_id = "${base_purpose}:${login_session_key(s, seq)}"
+    let token = "lc_${login_session_key(s, seq)}"
+    let kind = project.kind.clone()
+    if kind != "windows" && kind != "wsl" && kind != "posix" { kind = "posix" }
+    let remote_server_id = if !project.location_remote_server_id.is_empty() {
+        project.location_remote_server_id.clone()
+    } else {
+        project.remote_server_id.clone()
+    }
+    let location = login_session_location_with_remote(project.location, remote_server_id)
+    let script = login_session_install_script(command, env, kind, token)
+    let policy = LoginSessionUrlPolicy { intercept: false }
+    let url = login_session_url_start(policy, now_ms)
+    let parser = login_session_completion_parser(token)
+    let flow = LoginSessionFlow {
+        id: flow_id, shell_id: shell_id.clone(), label: label.clone(), purpose: base_purpose.clone()
+        background, project_location: location.clone(), remote_server_id: remote_server_id.clone()
+        completion_token: token, parser, report_missing_completion: true, timeout_at: now_ms + 600000
+        url_policy: policy, url
+    }
+    s.flows.push(move flow)
+    if !background {
+        s.active = .Some(LoginSessionActive {
+            shell_id: shell_id.clone(), label: label.clone(), project_location: location.clone()
+            purpose: "install", remote_server_id: remote_server_id.clone()
+        })
+    }
+    s.push_intent(LoginSessionIntent {
+        kind: "shell-write", shell_id: shell_id.clone(), flow_id, label: label.clone(), purpose: base_purpose.clone()
+        command: script, remote_server_id: remote_server_id.clone()
+    })
+    s.push_intent(LoginSessionIntent {
+        kind: "shell-start", shell_id: shell_id.clone(), flow_id, label: label.clone(), purpose: base_purpose
+        project_location: location, remote_server_id, start_in_home: true
+        windows_shell_runtime: if kind == "windows" { "powershell" } else { "" }
+    })
+    s.revision += 1
+    move shell_id
+}
+
+pub fn LoginSessionState.shell_result(mut s: LoginSessionState, shell_id: str, ok: bool, error: str, now_ms: u64) -> bool {
+    let idx_opt = login_session_flow_index(s, shell_id)
+    let .Some(idx) = idx_opt else { return false }
+    if s.flows[idx].start_reported { return false }
+    s.flows[idx].start_reported = true
+    s.flows[idx].shell_ok = ok
+    s.flows[idx].started = ok
+    if ok {
+        if s.flows[idx].fired {
+            if !s.flows[idx].shell_closed {
+                let shell = s.flows[idx].shell_id.clone()
+                let label = s.flows[idx].label.clone()
+                let flow_id = s.flows[idx].id
+                let purpose = s.flows[idx].purpose.clone()
+                s.flows[idx].shell_closed = true
+                s.push_intent(LoginSessionIntent { kind: "shell-close", shell_id: shell, flow_id, label, purpose })
+            }
+            return true
+        }
+        if s.flows[idx].purpose == "login" && s.flows[idx].auth_watch_requested {
+            let target = s.flows[idx].auth_completion_kind.clone()
+            let shell = s.flows[idx].shell_id.clone()
+            let label = s.flows[idx].label.clone()
+            let flow_id = s.flows[idx].id
+            s.flows[idx].auth_watch_active = true
+            s.push_intent(LoginSessionIntent { kind: "auth-watch", shell_id: shell, flow_id, label, target })
+        }
+        return true
+    }
+    let url = s.flows[idx].url.clone()
+    let policy = s.flows[idx].url_policy
+    let _ = login_session_url_stop(mut url, policy, false)
+    s.flows[idx].url = url
+    s.flows[idx].watch_done = true
+    let purpose = s.flows[idx].purpose.clone()
+    let background = s.flows[idx].background
+    let label = s.flows[idx].label.clone()
+    let shell = s.flows[idx].shell_id.clone()
+    let flow_id = s.flows[idx].id
+    login_session_fire_once(mut s, idx, -1)
+    if background {
+        login_session_background_cleanup(mut s, idx)
+        return true
+    }
+    if purpose == "login" {
+        let message = if error.is_empty() { "Unable to open ${label} login." } else { error.clone() }
+        s.push_intent(LoginSessionIntent { kind: "toast-danger", value: message, shell_id: shell, label })
+        s.active = .None
+        s.revision += 1
+        return true
+    }
+    if !s.flows[idx].route_disposed {
+        s.flows[idx].route_disposed = true
+        s.push_intent(LoginSessionIntent { kind: "route-dispose", shell_id: shell.clone(), flow_id, label: label.clone(), purpose })
+    }
+    if !s.active_is(shell) { return true }
+    let message = if error.is_empty() { "Unable to install ${label}." } else { error.clone() }
+    s.push_intent(LoginSessionIntent { kind: "toast-danger", value: message, shell_id: shell, label })
+    s.active = .None
+    s.revision += 1
+    true
+}
+
+pub fn LoginSessionState.authenticated(mut s: LoginSessionState, shell_id: str, now_ms: u64) -> bool {
+    let idx_opt = login_session_flow_index(s, shell_id)
+    let .Some(idx) = idx_opt else { return false }
+    if s.flows[idx].fired { return false }
+    let url = s.flows[idx].url.clone()
+    let policy = s.flows[idx].url_policy
+    let _ = login_session_url_stop(mut url, policy, false)
+    s.flows[idx].url = url
+    login_session_fire_once(mut s, idx, 0)
+    if s.active_is(shell_id) {
+        s.active = .None
+        login_session_cleanup(mut s, idx)
+    }
+    s.revision += 1
+    true
+}
+
+pub fn LoginSessionState.force_close(mut s: LoginSessionState, shell_id: str, close_overlay: bool, now_ms: u64) -> bool {
+    let idx_opt = login_session_flow_index(s, shell_id)
+    let handled = idx_opt.is_some()
+    if idx_opt is .Some(idx) {
+        let url = s.flows[idx].url.clone()
+        let policy = s.flows[idx].url_policy
+        let _ = login_session_url_stop(mut url, policy, false)
+        s.flows[idx].url = url
+        if !s.flows[idx].fired {
+            login_session_fire_once(mut s, idx, -1)
+        }
+        login_session_cleanup(mut s, idx)
+    }
+    if close_overlay && s.active_is(shell_id) {
+        s.active = .None
+    }
+    s.revision += 1
+    let _ = now_ms
+    handled || close_overlay
+}
+
+pub fn LoginSessionState.on_output(mut s: LoginSessionState, shell_id: str, data: str, now_ms: u64) -> bool {
+    let idx_opt = login_session_flow_index(s, shell_id)
+    let .Some(idx) = idx_opt else { return false }
+    if s.flows[idx].fired || s.flows[idx].watch_done { return false }
+    let url = s.flows[idx].url.clone()
+    login_session_url_consume(mut url, data, now_ms)
+    s.flows[idx].url = url
+    let parser = s.flows[idx].parser.clone()
+    let code = parser.push(data)
+    s.flows[idx].parser = parser
+    if code is .Some(exit_code) {
+        let shell = s.flows[idx].shell_id.clone()
+        let flow_id = s.flows[idx].id
+        let stopped_url = s.flows[idx].url.clone()
+        let policy = s.flows[idx].url_policy
+        let urls = login_session_url_stop(mut stopped_url, policy, true)
+        s.flows[idx].url = stopped_url
+        for i in 0..urls.len() {
+            s.push_intent(LoginSessionIntent {
+                kind: "browser-open", shell_id: shell.clone(), flow_id, target: urls[i].clone()
+            })
+        }
+        login_session_finish_completion(mut s, idx, exit_code, now_ms)
+        s.revision += 1
+        return true
+    }
+    false
+}
+
+pub fn LoginSessionState.on_snapshot(mut s: LoginSessionState, shell_id: str, data: str, now_ms: u64) -> bool {
+    let idx_opt = login_session_flow_index(s, shell_id)
+    let .Some(idx) = idx_opt else { return false }
+    if s.flows[idx].fired || s.flows[idx].watch_done { return false }
+    let url = s.flows[idx].url.clone()
+    login_session_url_consume(mut url, data, now_ms)
+    s.flows[idx].url = url
+    let parser = s.flows[idx].parser.clone()
+    let code = parser.replace(data)
+    s.flows[idx].parser = parser
+    if code is .Some(exit_code) {
+        let shell = s.flows[idx].shell_id.clone()
+        let flow_id = s.flows[idx].id
+        let stopped_url = s.flows[idx].url.clone()
+        let policy = s.flows[idx].url_policy
+        let urls = login_session_url_stop(mut stopped_url, policy, true)
+        s.flows[idx].url = stopped_url
+        for i in 0..urls.len() {
+            s.push_intent(LoginSessionIntent {
+                kind: "browser-open", shell_id: shell.clone(), flow_id, target: urls[i].clone()
+            })
+        }
+        login_session_finish_completion(mut s, idx, exit_code, now_ms)
+        s.revision += 1
+        return true
+    }
+    false
+}
+
+pub fn LoginSessionState.on_exited(mut s: LoginSessionState, shell_id: str, now_ms: u64) -> bool {
+    let idx_opt = login_session_flow_index(s, shell_id)
+    let .Some(idx) = idx_opt else { return false }
+    if s.flows[idx].fired || s.flows[idx].watch_done { return false }
+    s.flows[idx].watch_done = true
+    if s.flows[idx].report_missing_completion {
+        login_session_finish_completion(mut s, idx, -1, now_ms)
+        s.revision += 1
+        return true
+    }
+    true
+}
+
+/// Advance debounce, command-timeout and auto-close timers deterministically.
+pub fn LoginSessionState.advance(mut s: LoginSessionState, now_ms: u64) {
+    let count = s.flows.len()
+    for idx in 0..count {
+        if !s.flows[idx].url.done {
+            let url = s.flows[idx].url.clone()
+            let policy = s.flows[idx].url_policy
+            let due = login_session_url_due(mut url, policy, now_ms)
+            s.flows[idx].url = url
+            if !due.is_empty() {
+                let shell = s.flows[idx].shell_id.clone()
+                let flow_id = s.flows[idx].id
+                for j in 0..due.len() {
+                    s.push_intent(LoginSessionIntent {
+                        kind: "browser-open", shell_id: shell.clone(), flow_id, target: due[j].clone()
+                    })
+                }
+            }
+        }
+        if !s.flows[idx].fired && !s.flows[idx].watch_done && now_ms >= s.flows[idx].timeout_at {
+            s.flows[idx].watch_done = true
+            if s.flows[idx].report_missing_completion {
+                login_session_finish_completion(mut s, idx, -1, now_ms)
+            }
+        }
+        let close_at = s.flows[idx].close_at
+        if close_at != 0 && now_ms >= close_at {
+            s.flows[idx].close_at = 0
+            let shell_id = s.flows[idx].shell_id.clone()
+            if s.active_is(shell_id) {
+                s.active = .None
+                login_session_cleanup(mut s, idx)
+            }
+        }
+    }
+    s.revision += 1
+}

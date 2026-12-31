@@ -1,0 +1,261 @@
+namespace state
+
+@derive(Copy, Eq)
+pub struct EditStats {
+    pub added: u64
+    pub removed: u64
+}
+
+pub struct ActivityInfo {
+    pub path: str = ""
+    pub comparable: str = ""
+    pub stats: Option<EditStats> = .None
+    pub groupable: bool = true
+    pub image: bool = false
+}
+
+pub struct ActivityCount {
+    pub category: protocol.Activity
+    pub count: u64 = 0
+    pub image: bool = false
+    pub running: bool = false
+    pub label: str = ""
+    pub number: str = ""
+}
+
+pub struct ToolSegment {
+    pub first: u64
+    pub end: u64
+    pub edits: u64 = 0
+    pub path: str = ""
+    pub stats: Option<EditStats> = .None
+    pub label: str = ""
+    pub expanded: bool = false
+    /// Several edits of one file read as a single row.
+    pub row: Option<CallRow> = .None
+}
+
+pub struct ToolGroup {
+    pub first: u64
+    pub end: u64
+    pub id: str
+    pub counts: Vec<ActivityCount> = []
+    pub segments: Vec<ToolSegment> = []
+    pub total: Option<EditStats> = .None
+    pub diff: str = ""
+    pub edit_only: bool = false
+    pub shared: str = ""
+    pub live: bool = false
+    pub open: bool = false
+    pub manual: bool = false
+    pub all: bool = false
+    pub descriptive: str = ""
+    pub label: str = ""
+}
+
+pub fn compare_path(path: str) -> str {
+    let source = protocol.trim_js(path).replace("\\","/")
+    let start = if source.starts_with("./") { 2u64 } else { 0u64 }
+    let bytes = std.bytes.Bytes.new()
+    let slash = false
+    for i in start..source.len() {
+        let c = source.byte(i)
+        if c != 47 || !slash { bytes.push_byte(c) }
+        slash = c == 47
+    }
+    std.bytes.Bytes.into_str(move bytes) ?? ""
+}
+
+priv fn count_stats(data: std.json.Cursor) -> Option<EditStats> fails { std.json.Bad } {
+    if data.opt_field("diffSummary")? is .Some(stats) {
+        return .Some(EditStats { added: stats.field("added")?.as_u64()?, removed: stats.field("removed")?.as_u64()? })
+    }
+    let .Some(result) = data.opt_field("result")? else { return .None }
+    if !(result.kind()? is .Object) { return .None }
+    if result.opt_str("diffString")? is .Some(patch) {
+        let rows = diff.patch_rows(patch)
+        let added = 0u64
+        let removed = 0u64
+        while rows.next() is .Some(row) {
+            if row is .Add { added += 1 }
+            else if row is .Delete { removed += 1 }
+        }
+        if added + removed > 0 { return .Some(EditStats { added, removed }) }
+    }
+    let added = result.opt_u64("linesAdded")?
+    let removed = result.opt_u64("linesRemoved")?
+    if added.is_none() && removed.is_none() { return .None }
+    .Some(EditStats { added: added ?? 0u64, removed: removed ?? 0u64 })
+}
+
+pub fn activity_info(kind: str, data: std.json.Cursor, category: protocol.Activity) -> ActivityInfo {
+    let info = ActivityInfo { image: kind == "image_view", groupable: kind != "image_view" }
+    if !((data.kind() ?? .Null) is .Object) { return move info }
+    let args = data.opt_field("args") ?? .None
+    if kind == "tool_call" && category == .Command {
+        if (data.bool_or("isSubAgent", false) ?? false) || (data.bool_or("isCrossagent",false) ?? false) ||
+            (data.str_or("name","") ?? "") == "Workflow" { info.groupable = false }
+        if args is .Some(obj) {
+            for field in ["subagent_type","agent_type","agentType"] {
+                if !(obj.str_or(field,"") ?? "").is_empty() { info.groupable = false }
+            }
+        }
+    }
+    if category == .Edit || (category == .View && !info.image) {
+        info.path = data.str_or("path", "") ?? ""
+        if info.path.is_empty() && args is .Some(obj) {
+            for key in ["path", "filePath", "file_path"] {
+                let name = obj.str_or(key, "") ?? ""
+                if !name.is_empty() { info.path = move name; break }
+            }
+        }
+        if info.path.is_empty() && (data.opt_field("locations") ?? .None) is .Some(list) {
+            let places = list
+            while (places.next_elem() ?? .None) is .Some(entry) {
+                let name = entry.str_or("path", "") ?? ""
+                if !name.is_empty() { info.path = move name; break }
+            }
+        }
+        info.comparable = compare_path(info.path)
+        if category == .Edit { info.stats = count_stats(data) ?? .None }
+        else {
+            let lower = std.text.lower(info.comparable)
+            info.image = lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") ||
+                lower.ends_with(".webp") || lower.ends_with(".gif") || lower.ends_with(".avif") || lower.ends_with(".svg")
+        }
+    }
+    move info
+}
+
+priv fn grouped(item: Item) -> bool {
+    if item.kind == "reasoning" { return true }
+    item.tool is .Some(tool) && tool.info.groupable
+}
+
+pub fn Item.category(item: Item) -> protocol.Activity {
+    if item.kind == "reasoning" { return .Thought }
+    let .Some(tool) = item.tool else { return .Tool }
+    if tool.advice(1) is .Some(tag) {
+        return match tag.category { "view" | "list" => .View, "search" => .Search, _ => .Command }
+    }
+    tool.category
+}
+
+priv fn sum(a: Option<EditStats>, b: Option<EditStats>) -> Option<EditStats> {
+    let .Some(x) = a else { return .None }
+    let .Some(y) = b else { return .None }
+    .Some(EditStats { added: x.added.saturating_add(y.added), removed: x.removed.saturating_add(y.removed) })
+}
+
+priv fn diff_label(stats: Option<EditStats>) -> str {
+    let .Some(count) = stats else { return "" }
+    protocol.change_count(std.num.min(count.added,9007199254740991u64).to_i64(),
+        std.num.min(count.removed,9007199254740991u64).to_i64())
+}
+
+priv fn edit_run(items: Vec<Item>, first: u64, limit: u64) -> ToolSegment {
+    let single = ToolSegment { first, end: first + 1 }
+    let .Some(start) = items[first].tool else { return move single }
+    if start.category != .Edit || start.info.comparable.is_empty() { return move single }
+    let stats = start.info.stats
+    let finish = first + 1
+    let edits = 1u64
+    for i in first + 1..limit {
+        if items[i].kind == "reasoning" { continue }
+        let .Some(row) = items[i].tool else { break }
+        if row.category != .Edit || row.info.comparable != start.info.comparable { break }
+        finish = i + 1
+        edits += 1
+        stats = sum(stats,row.info.stats)
+    }
+    if edits == 1 { return move single }
+    let path = start.info.path.clone()
+    let caption = "$edits edits: $path"
+    ToolSegment { first, end: finish, edits, path: move path, stats, label: move caption }
+}
+
+pub fn collect_group(items: Vec<Item>, first: u64, end: u64) -> ToolGroup {
+    let group = ToolGroup { first, end, id: if first < items.len() { items[first].id.clone() } else { "" } }
+    if end > items.len() || first >= end { return move group }
+    let edits = 0u64
+    let only = true
+    let same = true
+    let normalized = ""
+    let path = ""
+    let first_image = true
+    let stats: Option<EditStats> = .Some(EditStats { added: 0, removed: 0 })
+    for i in first..end {
+        let item = items[i]
+        let category = item.category()
+        let slot = group.counts.find_index { e => e.category == category } ?? group.counts.len()
+        if slot == group.counts.len() { group.counts.push(ActivityCount { category }) }
+        group.counts[slot].count += 1
+        if item.status != "completed" { group.live = true; group.counts[slot].running = true }
+        if category == .Thought { continue }
+        if category == .View {
+            if !(item.tool is .Some(tool) && tool.info.image) { first_image = false }
+            group.counts[slot].image = first_image
+        }
+        if category != .Edit { only = false; continue }
+        let .Some(tool) = item.tool else { only = false; continue }
+        if edits == 0 { normalized = tool.info.comparable.clone(); path = tool.info.path.clone() }
+        if normalized.is_empty() || tool.info.comparable != normalized { same = false }
+        stats = sum(stats,tool.info.stats)
+        edits += 1
+    }
+    if edits > 0 { group.total = stats; group.diff = diff_label(stats) }
+    group.edit_only = only && edits > 0
+    if group.edit_only && same && edits > 1 { group.shared = move path }
+    group.counts.sort_by_key { c => (end - first - c.count) * 8 + c.category.priority() }
+    for entry in mut group.counts {
+        entry.number = "${entry.count}"
+        entry.label = "${entry.number} ${entry.category.noun(entry.count)}"
+        if !group.label.is_empty() { group.label.push(" · ") }
+        group.label.push(entry.label)
+        if !group.descriptive.is_empty() { group.descriptive.push(" · ") }
+        group.descriptive.push(entry.label)
+        if entry.category == .Edit && !group.diff.is_empty() {
+            group.descriptive.push(" ")
+            group.descriptive.push(group.diff)
+        }
+    }
+    group.open = group.live && !group.edit_only
+    let i = first
+    while i < end {
+        let piece = edit_run(items,i,end)
+        i = piece.end
+        group.segments.push(move piece)
+    }
+    move group
+}
+
+pub fn Timeline.refresh_groups(mut t: Timeline) {
+    let groups: Vec<ToolGroup> = []
+    let i = 0u64
+    let old = 0u64
+    while i < t.items.len() {
+        if !grouped(t.items[i]) { i += 1; continue }
+        let start = i
+        i += 1
+        while i < t.items.len() && grouped(t.items[i]) && t.items[i].parent == t.items[start].parent { i += 1 }
+        if i - start < 2 { continue }
+        let group = collect_group(t.items, start, i)
+        while old < t.groups.len() && t.groups[old].first < start { old += 1 }
+        if old < t.groups.len() && t.groups[old].id == group.id {
+            let previous = t.groups[old]
+            if !(previous.live && !group.live) {
+                group.manual = previous.manual
+                if previous.manual { group.open = previous.open }
+                group.all = previous.all && group.segments.len() > 8
+                for j in 0..std.num.min(group.segments.len(),previous.segments.len()) {
+                    if previous.segments[j].first == group.segments[j].first && previous.segments[j].path == group.segments[j].path {
+                        group.segments[j].expanded = previous.segments[j].expanded
+                    }
+                }
+            }
+        }
+        groups.push(move group)
+    }
+    t.groups = move groups
+    t.groups_dirty = false
+}

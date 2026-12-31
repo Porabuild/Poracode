@@ -1,0 +1,158 @@
+namespace ui_app
+
+priv fn patch_review(surface:Surface) -> Model needs {std.sys.Fs}
+    fails {protocol.Rejection,protocol.InvalidLink,std.json.Bad,std.sys.IoError,std.Malformed} {
+    let model=review_fixture(surface)?
+    let slot=FileSlot {revision:model.git.repo.revision,staged:false,index:0}
+    model.repository_action(.Review(slot))
+    let .Some(request)=model.connection.take() else {fail .Invalid}
+    assert protocol.call_name(request.body)?=="getGitDiff"
+    let text="diff --git a/lib/example.ts b/lib/example.ts\nindex 0001000..0002000 100644\n--- a/lib/example.ts\n+++ b/lib/example.ts\n@@ -5,3 +5,3 @@\n a\n-const name = old\n+const name = next\n b\n"
+    assert model.connection.accept(request,200,"{\"result\":{\"diff\":${std.json.encode(text)}}}","")
+    model.reconcile()
+    assert model.git.repo.patch.doc.hunks.len()==1
+    assert model.git.repo.patch.doc.lines[7].highlights.len()==1
+    assert model.git.repo.patch.has_hidden_context()
+    move model
+}
+
+test "Git and PR layout controls switch cached projections and leave original patch coordinates intact" {
+    let model=provide {std.sys.Host} {patch_review(.Desktop)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    h.redraw()
+    let prefix="surface/workspace/git/review"
+    let path="$prefix/files/changes/#0/patch"
+    assert h.find("$path/#7/line/source").is_some()
+    assert h.speak("$path/#7/line/source/label").contains("+const name = next")
+    assert h.click("$prefix/bar/split/action")
+    h.redraw()
+    assert h.model.git.repo.patch.mode==.Some(poradiff.Layout.Split)
+    assert h.find("$path/#6/line/source/left/row").is_some() && h.find("$path/#6/line/source/right/row").is_some()
+    assert h.model.git.repo.patch.doc.lines[6].old_line==6 && h.model.git.repo.patch.doc.lines[7].new_line==6
+    assert h.model.connection.take().is_none()
+    h.redraw()
+    let count=std.perf.heap_allocs()
+    redraw_diff(mut h)
+    assert std.perf.heap_allocs()==count
+    assert h.click("$prefix/bar/unified/action")
+    h.redraw()
+    assert h.model.git.repo.patch.mode==.Some(poradiff.Layout.Unified)
+    let stale=h.model.git.repo.revision+1
+    h.model.repository_action(.Layout {revision:stale,value:.Split})
+    assert h.model.git.repo.patch.mode==.Some(poradiff.Layout.Unified)
+    let review=provide {std.sys.Host} {review_with_checks()?}
+    review.pullreq_action(.Tab {tab:.Changes})
+    {
+        let pr = review.pullreq.view_of_mut()
+        pr[0].patch=state.Patch.parse("",false,h.model.git.repo.patch.doc.source.clone())?
+    }
+    let r=poraui.scene.Harness.open<Model,Msg>(move review,1280.0,900.0,true)
+    r.redraw()
+    let root="surface/pullreq/desktop/detail/detail-pane/content/changes"
+    assert r.find("$root/diff-lines/#6/line/source/right/row").is_some()
+    let generation=r.model.pullreq.view().detail_generation
+    r.model.pullreq_action(.PatchLayout {generation:generation+1,layout:.Unified})
+    assert r.model.pullreq.view().patch.mode.is_none()
+    assert r.click("$root/toolbar/unified/action")
+    r.redraw()
+    assert r.model.pullreq.view().patch.mode==.Some(poradiff.Layout.Unified)
+    assert r.find("$root/diff-lines/#7/line/source").is_some()
+    assert r.model.connection.take().is_none()
+}
+
+test "context is fetched on demand for the selected side and stale source bytes cannot replace the original patch" {
+    let model=provide {std.sys.Host} {patch_review(.Desktop)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    h.redraw()
+    let hit="surface/workspace/git/review/bar/expand-context/action"
+    assert h.find(hit).is_some() && h.model.connection.take().is_none()
+    let revision=h.model.git.repo.revision
+    let original=h.model.git.repo.patch.doc.source.clone()
+    h.model.repository_action(.ExpandPatch {revision:revision+1})
+    assert h.model.connection.take().is_none()
+    assert h.click(hit)
+    let .Some(first)=h.model.connection.take() else {assert false;return}
+    assert protocol.call_name(first.body)?=="getGitFileContent"
+    assert first.body.contains("\"filePath\":\"lib/example.ts\"") && first.body.contains("\"staged\":false")
+    assert h.model.connection.accept(first,200,r#"{"result":{"oldContent":"mismatch","newContent":"new"}}"#,"")
+    h.model.reconcile()
+    assert h.model.git.repo.failure=="invalid-result" && h.model.git.repo.patch.doc.source==original
+    assert h.model.git.repo.patch.doc.partial && h.model.connection.take().is_none()
+    h.redraw()
+    assert h.click(hit)
+    let .Some(reply)=h.model.connection.take() else {assert false;return}
+    let old="one\ntwo\nthree\nfour\na\nconst name = old\nb\nc\nd\ne\n"
+    let fresh=old.replace("old","next")
+    let body="{\"result\":{\"oldContent\":${std.json.encode(old)},\"newContent\":${std.json.encode(fresh)}}}"
+    assert h.model.connection.accept(reply,200,body,"")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.git.repo.patch.doc.partial && h.model.git.repo.patch.doc.source==original
+    assert h.model.git.repo.patch.doc.lines[0].code()=="one" && h.model.git.repo.patch.doc.lines[10].code()=="e"
+    assert !h.model.git.repo.patch.has_hidden_context() && h.find(hit).is_none()
+    assert h.model.connection.take().is_none()
+}
+
+test "reconnecting to the same host forgets the old Git projection and leaves a reused receipt for its new owner" {
+    let model=provide {std.sys.Host} {patch_review(.Browser)?}
+    let revision=model.git.repo.revision
+    assert model.git.repo.expand(mut model.connection,revision)
+    let .Some(old)=model.connection.take() else {assert false;return}
+    let token=model.git.repo.active
+    let next=provide {std.sys.Host} {patch_review(.Browser)?}
+    next.connection.epoch=model.connection.epoch+1
+    let payload="{\"projectLocation\":${next.git.repo.location}}"
+    let ticket=next.connection.call("getGitStatus",payload)?
+    assert ticket==token
+    let .Some(new_request)=next.connection.take() else {assert false;return}
+    assert next.connection.accept(new_request,200,r#"{"result":{"isRepo":false}}"#,"")
+    model.git.repo.update(mut next.connection)
+    assert model.git.repo.patch.doc.lines.is_empty() && model.git.repo.snapshot.status.unstaged.is_empty()
+    assert next.connection.receipt(ticket) is .Some(kept) && kept.name=="getGitStatus" && kept.ok() && kept.data.contains("isRepo")
+    let .Some(check)=next.connection.take() else {assert false;return}
+    assert protocol.call_name(check.body)?=="gitProjectSnapshot"
+    assert !next.connection.accept(old,200,r#"{"result":{"oldContent":"","newContent":""}}"#,"")
+}
+
+test "large inline changes use a bounded dual-layout viewport and expose the last line without mounting the file" {
+    let model=provide {std.sys.Host} {review_fixture(.Desktop)?}
+    let patch="--- a/lib/example.ts\n+++ b/lib/example.ts\n@@ -0,0 +1,5000 @@\n"
+    for i in 0..5000u64 {patch.push("+row $i\n")}
+    model.git.repo.patch=state.Patch.parse("lib/example.ts",false,move patch)?
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    let path="surface/workspace/git/review/files/changes/#0/patch/window"
+    h.redraw()
+    let .Some(window)=h.find(path) else {assert false;return}
+    assert window.h==520.0 && window.w==446.0
+    assert h.find("$path/#0/line/source").is_some() && h.find("$path/#50").is_none()
+    h.input(.Wheel {x:window.x+90.0,y:window.y+60.0,dy:200000.0})
+    h.redraw()
+    assert h.model.git.repo.patch.top==99480.0
+    assert h.find("$path/#0").is_none() && h.speak("$path/#4999/line/source/label").contains("+row 4999")
+    assert h.click("surface/workspace/git/review/bar/split/action")
+    h.redraw()
+    assert h.find("$path/#4999/line/source/right/row").is_some()
+    h.redraw()
+    let warm=std.perf.heap_allocs()
+    redraw_diff(mut h)
+    assert std.perf.heap_allocs()==warm
+    assert h.model.connection.take().is_none()
+}
+
+test "opening a phone diff keeps the branch and file rows in place across unified layout" {
+    let model=provide {std.sys.Host} {patch_review(.Browser)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    let root="surface/workspace-page/changes/review-tools"
+    let .Some(bar)=h.find(root) else {assert false;return}
+    let .Some(branch)=h.find("$root/branch/action") else {assert false;return}
+    // Phone diff mirrors React GitStackedDiff unifiedOnly: true (no split/expand-context toggle).
+    assert h.find("$root/expand-context/action").is_none()
+    assert h.find("$root/split/action").is_none()
+    let .Some(content)=h.find("surface/workspace-page/changes/content") else {assert false;return}
+    assert bar.h==28.0 && branch.x+branch.w<=390.0
+    h.model.git.repo.patch=state.Patch {}
+    h.redraw()
+    let .Some(closed)=h.find("surface/workspace-page/changes/content") else {assert false;return}
+    assert closed.y==content.y && closed.h==content.h
+}

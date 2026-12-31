@@ -1,0 +1,95 @@
+namespace state
+
+/// Local, renderer-only plan-review draft for one request. Notes are anchored
+/// to the reviewed plan's 1-based source lines; nothing here is persisted or
+/// re-anchored when the plan changes.
+pub struct RequestPlanDraft {
+    pub request_id: str = ""
+    pub notes: Vec<protocol.RequestPlanLineNote> = []
+    pub overall: str = ""
+}
+
+/// One slot per thread. A different request id reads as an empty draft and the
+/// next edit replaces the slot, matching the reference local draft store.
+pub struct RequestPlanDraftSlot {
+    pub thread_id: str = ""
+    pub draft: RequestPlanDraft = RequestPlanDraft {}
+}
+
+pub struct RequestPlanDrafts {
+    pub slots: Vec<RequestPlanDraftSlot> = []
+}
+
+pub fn RequestPlanDrafts.request_plan_new() -> RequestPlanDrafts {
+    RequestPlanDrafts {}
+}
+
+/// Draft for this thread and request; another request id reads as empty.
+pub fn RequestPlanDrafts.request_plan_draft_for(s: RequestPlanDrafts, thread_id: str, request_id: str) -> RequestPlanDraft {
+    for slot in s.slots {
+        if slot.thread_id == thread_id && slot.draft.request_id == request_id {
+            return slot.draft.clone()
+        }
+    }
+    RequestPlanDraft { request_id: request_id.clone() }
+}
+
+/// Whether a stored slot belongs to this exact thread and request.
+pub fn RequestPlanDrafts.request_plan_has_draft(s: RequestPlanDrafts, thread_id: str, request_id: str) -> bool {
+    for slot in s.slots {
+        if slot.thread_id == thread_id && slot.draft.request_id == request_id { return true }
+    }
+    false
+}
+
+/// Replace the notes for this request. Editing another request in the same
+/// thread replaces the slot and drops the previous request's overall text.
+pub fn RequestPlanDrafts.request_plan_set_notes(mut s: RequestPlanDrafts, thread_id: str, request_id: str, notes: Vec<protocol.RequestPlanLineNote>) -> bool {
+    if thread_id.is_empty() || request_id.is_empty() { return false }
+    for i in 0..s.slots.len() {
+        if s.slots[i].thread_id == thread_id {
+            if s.slots[i].draft.request_id == request_id {
+                s.slots[i].draft.notes = notes.clone()
+            } else {
+                s.slots[i].draft = RequestPlanDraft { request_id: request_id.clone(), notes: notes.clone() }
+            }
+            return true
+        }
+    }
+    s.slots.push(RequestPlanDraftSlot {
+        thread_id: thread_id.clone()
+        draft: RequestPlanDraft { request_id: request_id.clone(), notes: notes.clone() }
+    })
+    true
+}
+
+/// Update the overall feedback draft, creating the request's slot on demand.
+pub fn RequestPlanDrafts.request_plan_set_overall(mut s: RequestPlanDrafts, thread_id: str, request_id: str, overall: str) -> bool {
+    if thread_id.is_empty() || request_id.is_empty() { return false }
+    for i in 0..s.slots.len() {
+        if s.slots[i].thread_id == thread_id {
+            if s.slots[i].draft.request_id == request_id {
+                s.slots[i].draft.overall = overall.clone()
+            } else {
+                s.slots[i].draft = RequestPlanDraft { request_id: request_id.clone(), overall: overall.clone() }
+            }
+            return true
+        }
+    }
+    s.slots.push(RequestPlanDraftSlot {
+        thread_id: thread_id.clone()
+        draft: RequestPlanDraft { request_id: request_id.clone(), overall: overall.clone() }
+    })
+    true
+}
+
+/// Drop the draft once its request is answered. A no-op for another request.
+pub fn RequestPlanDrafts.request_plan_clear(mut s: RequestPlanDrafts, thread_id: str, request_id: str) -> bool {
+    for i in 0..s.slots.len() {
+        if s.slots[i].thread_id == thread_id && s.slots[i].draft.request_id == request_id {
+            let _ = s.slots.try_remove(i)
+            return true
+        }
+    }
+    false
+}

@@ -1,0 +1,411 @@
+namespace state
+
+priv fn drs_content(text: str) -> protocol.DraftDeliveryContent {
+    protocol.DraftDeliveryContent { segments: [protocol.prompt_text(text)] }
+}
+
+priv fn drs_same_content(a: protocol.DraftDeliveryContent,
+    b: protocol.DraftDeliveryContent) -> bool {
+    protocol.draft_delivery_content_json(a) == protocol.draft_delivery_content_json(b)
+}
+
+priv fn drs_bytes(text: str) -> Vec<u8> {
+    std.bytes.of_str(text)
+}
+
+priv fn drs_asset_effect(effects: Vec<DraftAssetsEffect>, kind: DraftAssetsEffectKind)
+    -> Option<DraftAssetsEffect> {
+    for effect in effects {
+        if effect.kind == kind { return .Some(effect.clone()) }
+    }
+    .None
+}
+
+priv fn drs_stage_asset(asset_id: str, name: str, mime_type: str, data: Vec<u8>)
+    -> (str, protocol.DraftAssetsRecord, protocol.DraftAssetsAsset) {
+    let assets = draft_assets_new("window-assets")
+    let file = DraftAssetsFile {
+        asset_id: asset_id.clone(),
+        name: name.clone(),
+        blob: DraftAssetsInputBlob {
+            size: data.len(),
+            mime_type: mime_type.clone(),
+            data: data.clone()
+        }
+    }
+    let staged = draft_assets_stage(mut assets, file)
+    assert staged.ok
+    let effects = draft_assets_take_effects(mut assets)
+    let .Some(inline) = drs_asset_effect(effects, .ReadInlineBytes) else {
+        assert false
+        return ("", protocol.DraftAssetsRecord {}, protocol.DraftAssetsAsset {})
+    }
+    assert draft_assets_complete_inline_bytes(mut assets, inline.token, true, data, "")
+    let flow = draft_assets_take_effects(mut assets)
+    let .Some(write) = drs_asset_effect(flow, .WriteRecord) else {
+        assert false
+        return ("", protocol.DraftAssetsRecord {}, protocol.DraftAssetsAsset {})
+    }
+    let record = write.record.clone()
+    assert draft_assets_complete_write(mut assets, write.token, true, "")
+    let restored = protocol.draft_assets_restore_record(record)
+    let .Ok(asset) = restored else {
+        assert false
+        return ("", protocol.DraftAssetsRecord {}, protocol.DraftAssetsAsset {})
+    }
+    (staged.path.clone(), record, asset)
+}
+
+priv fn drs_pump_preserve(mut d: DraftDelivery, asset: Option<protocol.DraftAssetsAsset>) {
+    let guard = 0u64
+    loop {
+        guard += 1
+        if guard > 64 { assert false; return }
+        let intents = draft_delivery_take_intents(mut d)
+        if intents.is_empty() { break }
+        for intent in intents {
+            match intent.kind {
+                .ProbeAsset => {
+                    let exists = asset.is_some()
+                    let _ = draft_delivery_complete_probe(mut d, intent.token, exists)
+                }
+                .ReadAsset => {
+                    if asset is .Some(saved) {
+                        let _ = draft_delivery_complete_read(mut d, intent.token, true,
+                            saved.name, saved.mime_type, saved.data)
+                    } else {
+                        let empty: Vec<u8> = []
+                        let _ = draft_delivery_complete_read(mut d, intent.token, false, "", "", empty)
+                    }
+                }
+                .CreatePreviewUrl => {
+                    let _ = draft_delivery_complete_preview(mut d, intent.token, true,
+                        "blob:draft-preview")
+                }
+                _ => ()
+            }
+        }
+    }
+}
+
+priv fn drs_preserve(mut d: DraftDelivery, kind: str, owner_id: str, target_id: str,
+    content: protocol.DraftDeliveryContent, segments: Vec<protocol.PromptSegment>, intent: str,
+    configuration_json: str, asset: Option<protocol.DraftAssetsAsset>)
+    -> DraftDeliverySubmission {
+    let op = draft_delivery_preserve_begin(mut d, DraftDeliveryPreserveInput {
+        kind: kind.clone(),
+        owner_id: owner_id.clone(),
+        target: DraftDeliveryTarget { id: target_id.clone() },
+        content: content.clone(),
+        segments: segments.clone(),
+        intent: intent.clone(),
+        configuration_json: configuration_json.clone()
+    })
+    drs_pump_preserve(mut d, asset)
+    let result = draft_delivery_preserve_result(d, op)
+    let .Some(done) = result else { assert false; return DraftDeliverySubmission {} }
+    assert done.ok
+    let .Some(submission) = done.submission else { assert false; return DraftDeliverySubmission {} }
+    submission
+}
+
+priv fn drs_preserve_staged(mut d: DraftDelivery, kind: str, owner_id: str, target_id: str,
+    content: protocol.DraftDeliveryContent, segments: Vec<protocol.PromptSegment>, intent: str,
+    asset: Option<protocol.DraftAssetsAsset>) -> DraftDeliverySubmission {
+    let submission = drs_preserve(mut d, kind, owner_id, target_id, content, segments, intent,
+        "{\"config\":{}}", asset)
+    let _ = draft_delivery_claim_submission(mut d, submission.id)
+    let _ = draft_delivery_update_submission_state(mut d, submission.id, "staged")
+    let _ = d.drafts.remove(kind, owner_id)
+    submission
+}
+
+test "retires queue and steer receipts that an earlier build kept as staged copies" {
+    let d = draft_delivery_new()
+    let bytes = drs_bytes("image")
+    let (asset_path, _asset_record, asset) =
+        drs_stage_asset("asset-queued", "shot.png", "image/png", bytes)
+    let attachment = protocol.DraftDeliveryAttachment {
+        id: "img",
+        path: asset_path.clone(),
+        name: "shot.png",
+        is_image: true,
+        mime_type: "image/png",
+        has_mime: true
+    }
+    let queued_content = protocol.DraftDeliveryContent {
+        segments: [protocol.prompt_text("queued")],
+        attachments: [attachment]
+    }
+    let queued_segments: Vec<protocol.PromptSegment> = []
+    queued_segments.push(protocol.draft_delivery_staged_segment(asset_path, "image/png"))
+    queued_segments.push(protocol.prompt_text("queued"))
+    let staged = drs_preserve_staged(mut d, "thread", "t", "t", queued_content,
+        queued_segments, "queue", .Some(asset.clone()))
+    assert draft_delivery_read_submission(d, staged.id) is .Some(record) &&
+        record.state == "staged"
+    let rejected_content = drs_content("rejected")
+    let rejected = drs_preserve(mut d, "thread", "t", "t", rejected_content,
+        rejected_content.segments, "send", "{\"config\":{}}", .None)
+    assert draft_delivery_update_submission_state(mut d, rejected.id, "failed")
+    let failed_record = draft_delivery_read_submission(d, rejected.id)
+    let failed = failed_record.clone() ?? DraftDeliveryRecord {}
+    let _ = draft_delivery_save_draft(mut d, "thread", "t", drs_content("newer typing"))
+    let accepted = draft_reconcile_startup_accept(mut d)
+    assert accepted.accepted_staged == 1 && accepted.discarded == 1
+    assert accepted.pending.is_empty() && !accepted.save_failed
+    let known: Vec<DraftReconcileKnownDraft> = []
+    known.push(DraftReconcileKnownDraft {
+        kind: "thread",
+        owner_id: "t",
+        content: drs_content("newer typing")
+    })
+    let scan = draft_reconcile_startup_scan(mut d, known)
+    assert scan.kept.len() == 1 && scan.kept[0] == failed.id && scan.retired.is_empty()
+    let submissions = draft_delivery_list_submissions(d)
+    assert submissions.len() == 1 && submissions[0].id == failed.id &&
+        submissions[0].state == "failed"
+    assert submissions[0].draft_id == failed.draft_id &&
+        submissions[0].revision == failed.revision
+    assert drs_same_content(draft_delivery_recovery_content(submissions[0].clone()),
+        rejected_content)
+    let draft = draft_delivery_load_draft(d, "thread", "t")
+    assert draft is .Some(value) && drs_same_content(value, drs_content("newer typing"))
+    let reclaimed = draft_delivery_take_reclamation(mut d)
+    assert reclaimed.len() == 1 && reclaimed[0] == asset_path
+}
+
+test "settles legacy receipts without a storage error when two windows start together" {
+    let d = draft_delivery_new()
+    let first_content = drs_content("first")
+    let _first = drs_preserve_staged(mut d, "thread", "t", "t", first_content,
+        first_content.segments, "queue", .None)
+    let second_content = drs_content("second")
+    let _second = drs_preserve_staged(mut d, "thread", "t", "t", second_content,
+        second_content.segments, "steer", .None)
+    let first_start = draft_reconcile_startup_accept(mut d)
+    assert first_start.accepted_staged == 2 && first_start.discarded == 2
+    assert first_start.pending.is_empty() && !first_start.save_failed
+    let second_start = draft_reconcile_startup_accept(mut d)
+    assert second_start.accepted_staged == 0 && second_start.discarded == 0
+    assert second_start.pending.is_empty() && !second_start.save_failed
+    assert draft_delivery_list_submissions(d).is_empty()
+    assert draft_delivery_take_intents(mut d).is_empty()
+    assert draft_delivery_take_reclamation(mut d).is_empty()
+}
+
+test "keeps uncertain project launch submissions and their drafts across startup" {
+    let d = draft_delivery_new()
+    let bytes = drs_bytes("image")
+    let (asset_path, asset_record, asset) =
+        drs_stage_asset("asset-project", "Image 1.png", "image/png", bytes)
+    let attachment = protocol.DraftDeliveryAttachment {
+        id: "img",
+        path: asset_path.clone(),
+        name: "Image 1.png",
+        is_image: true,
+        mime_type: "image/png",
+        has_mime: true
+    }
+    let content = protocol.DraftDeliveryContent {
+        segments: [protocol.prompt_text("Visible models")],
+        attachments: [attachment]
+    }
+    let segments: Vec<protocol.PromptSegment> = []
+    segments.push(protocol.draft_delivery_staged_segment(asset_path, "image/png"))
+    segments.push(protocol.prompt_text("Visible models"))
+    let submission = drs_preserve(mut d, "project", "p", "p", content, segments, "launch",
+        "{\"model\":\"fixture\"}", .Some(asset))
+    assert draft_delivery_update_submission_state(mut d, submission.id, "uncertain")
+    let known: Vec<DraftReconcileKnownDraft> = []
+    known.push(DraftReconcileKnownDraft {
+        kind: "project",
+        owner_id: "p",
+        content: content.clone()
+    })
+    let scan = draft_reconcile_startup_scan(mut d, known)
+    assert scan.kept.len() == 1 && scan.kept[0] == submission.id && scan.retired.is_empty()
+    let submissions = draft_delivery_list_submissions(d)
+    assert submissions.len() == 1 && submissions[0].id == submission.id &&
+        submissions[0].state == "uncertain"
+    let draft = draft_delivery_load_draft(d, "project", "p")
+    assert draft is .Some(value) && drs_same_content(value, content)
+    assert draft_delivery_take_reclamation(mut d).is_empty()
+    let reader = draft_assets_new("reader-assets")
+    let read_token = draft_assets_read_request(mut reader, asset_path)
+    let read_effects = draft_assets_take_effects(mut reader)
+    assert drs_asset_effect(read_effects, .ReadRecord) is .Some(request) &&
+        request.token == read_token
+    assert draft_assets_complete_read(mut reader, read_token, true, asset_record, "")
+    let outcome = draft_assets_read_outcome(reader, read_token)
+    assert outcome is .Some(read) && read.ok && read.asset.name == "Image 1.png"
+}
+
+test "preserves uncertain thread submissions across startup even when the saved thread draft matches" {
+    let d = draft_delivery_new()
+    let content = drs_content("in-flight prompt")
+    let submission = drs_preserve(mut d, "thread", "t", "t", content,
+        content.segments, "send", "{\"config\":{}}", .None)
+    assert draft_delivery_update_submission_state(mut d, submission.id, "uncertain")
+    let known: Vec<DraftReconcileKnownDraft> = []
+    known.push(DraftReconcileKnownDraft {
+        kind: "thread",
+        owner_id: "t",
+        content: content.clone()
+    })
+    let scan = draft_reconcile_startup_scan(mut d, known)
+    assert scan.kept.len() == 1 && scan.kept[0] == submission.id && scan.retired.is_empty()
+    let submissions = draft_delivery_list_submissions(d)
+    assert submissions.len() == 1 && submissions[0].id == submission.id &&
+        submissions[0].state == "uncertain"
+    let draft = draft_delivery_load_draft(d, "thread", "t")
+    assert draft is .Some(value) && drs_same_content(value, content)
+}
+
+test "settles an accepted receipt without clearing newer typing saved after its checkpoint" {
+    let d = draft_delivery_new()
+    let sent_content = drs_content("sent")
+    let submission = drs_preserve(mut d, "thread", "t", "t", sent_content,
+        sent_content.segments, "send", "{\"config\":{}}", .None)
+    assert draft_delivery_update_submission_state(mut d, submission.id, "accepted")
+    let _ = draft_delivery_save_draft(mut d, "thread", "t", drs_content("new typing"))
+    let accepted = draft_reconcile_startup_accept(mut d)
+    assert accepted.accepted_staged == 0 && accepted.discarded == 1
+    assert accepted.pending.is_empty() && !accepted.save_failed
+    assert draft_delivery_list_submissions(d).is_empty()
+    let draft = draft_delivery_load_draft(d, "thread", "t")
+    assert draft is .Some(value) && drs_same_content(value, drs_content("new typing"))
+}
+
+test "keeps an accepted receipt when draft removal fails and retires it on retry" {
+    let d = draft_delivery_new()
+    let content = drs_content("accepted")
+    let submission = drs_preserve(mut d, "project", "p", "p", content,
+        content.segments, "launch", "{\"config\":{}}", .None)
+    assert draft_delivery_update_submission_state(mut d, submission.id, "accepted")
+    let first = draft_reconcile_startup_accept(mut d)
+    assert first.pending.len() == 1 && first.discarded == 0 && !first.save_failed
+    let pending = first.pending[0].clone()
+    assert pending.id == submission.id && pending.token != 0
+    let intents = draft_delivery_take_intents(mut d)
+    assert intents.len() == 1 && intents[0].kind == .RemoveDraftStorage &&
+        intents[0].token == pending.token
+    assert intents[0].draft_kind == "project" && intents[0].draft_owner_id == "p"
+    let failed = draft_reconcile_startup_complete_remove(mut d, pending.token, false)
+    assert failed.save_failed && failed.failure_code == DRAFT_DELIVERY_CODE_RETIREMENT_FAILED
+    assert failed.failure_message == DRAFT_DELIVERY_MSG_RETIREMENT_FAILED
+    let still = draft_delivery_read_submission(d, submission.id)
+    assert still is .Some(record) && record.state == "accepted"
+    assert draft_delivery_load_draft(d, "project", "p").is_some()
+    assert draft_delivery_take_reclamation(mut d).is_empty()
+    let retry = draft_reconcile_startup_accept(mut d)
+    assert retry.pending.len() == 1 && retry.pending[0].token != pending.token
+    let removed = draft_reconcile_startup_complete_remove(mut d, retry.pending[0].token, true)
+    assert removed.discarded == 1 && !removed.save_failed
+    assert draft_delivery_list_submissions(d).is_empty()
+    assert draft_delivery_load_draft(d, "project", "p").is_none()
+}
+
+test "startup scan retires definite failures, keeps uncertain launches and preserves malformed scopes" {
+    let d = draft_delivery_new()
+    let failed_content = drs_content("failed launch")
+    let failed = drs_preserve(mut d, "project", "p", "p", failed_content,
+        failed_content.segments, "launch", "{\"config\":{}}", .None)
+    assert draft_delivery_update_submission_state(mut d, failed.id, "failed")
+    let running_content = drs_content("running launch")
+    let running = drs_preserve(mut d, "project", "p2", "p2", running_content,
+        running_content.segments, "launch", "{\"config\":{}}", .None)
+    assert draft_delivery_claim_submission(mut d, running.id)
+    let match_content = drs_content("match")
+    let matching = drs_preserve(mut d, "thread", "t", "t", match_content,
+        match_content.segments, "send", "{\"config\":{}}", .None)
+    assert draft_delivery_update_submission_state(mut d, matching.id, "failed")
+    let mismatch_content = drs_content("mismatch")
+    let mismatched = drs_preserve(mut d, "thread", "u", "u", mismatch_content,
+        mismatch_content.segments, "send", "{\"config\":{}}", .None)
+    assert draft_delivery_update_submission_state(mut d, mismatched.id, "failed")
+    let _ = draft_delivery_save_draft(mut d, "thread", "u", drs_content("user edited"))
+    let malformed_record = DraftDeliveryRecord {
+        id: "malformed",
+        draft_id: "draft-malformed",
+        scope: "not-json",
+        revision: 1,
+        target: "[\"managed\",\"p4\"]",
+        fingerprint: "{}",
+        state: "failed",
+        content: DraftDeliveryEnvelope {
+            checkpoint: DraftDeliveryCheckpoint {
+                draft_id: "draft-malformed",
+                revision: 1,
+                content: drs_content("malformed"),
+                kind: "project",
+                owner_id: "p4"
+            },
+            recovery_content: drs_content("malformed")
+        }
+    }
+    assert draft_reconcile_apply_backup(mut d, malformed_record)
+    let local_record = DraftDeliveryRecord {
+        id: "local-copy",
+        draft_id: "draft-local",
+        scope: "[\"project\",\"p3\"]",
+        revision: 1,
+        target: protocol.DRAFT_RECONCILE_LOCAL_CHECKPOINT_TARGET.clone(),
+        fingerprint: "{}",
+        state: "failed",
+        content: DraftDeliveryEnvelope {
+            checkpoint: DraftDeliveryCheckpoint {
+                draft_id: "draft-local",
+                revision: 1,
+                content: drs_content("local recovery"),
+                kind: "project",
+                owner_id: "p3"
+            },
+            recovery_content: drs_content("local recovery")
+        }
+    }
+    assert draft_reconcile_apply_backup(mut d, local_record)
+    let tracked: Vec<DraftReconcileKnownDraft> = []
+    tracked.push(DraftReconcileKnownDraft {
+        kind: "project",
+        owner_id: "p",
+        content: move failed_content
+    })
+    tracked.push(DraftReconcileKnownDraft {
+        kind: "project",
+        owner_id: "p2",
+        content: move running_content
+    })
+    tracked.push(DraftReconcileKnownDraft {
+        kind: "thread",
+        owner_id: "t",
+        content: move match_content
+    })
+    tracked.push(DraftReconcileKnownDraft {
+        kind: "thread",
+        owner_id: "u",
+        content: drs_content("user edited")
+    })
+    tracked.push(DraftReconcileKnownDraft {
+        kind: "project",
+        owner_id: "p3",
+        content: drs_content("local recovery")
+    })
+    let scan = draft_reconcile_startup_scan(mut d, tracked)
+    assert scan.retired.len() == 3
+    assert scan.retired.contains(failed.id.clone())
+    assert scan.retired.contains(matching.id.clone())
+    assert scan.retired.contains("local-copy")
+    assert scan.kept.contains(running.id.clone())
+    assert scan.kept.contains(mismatched.id.clone())
+    assert scan.kept.contains("malformed")
+    assert draft_delivery_read_submission(d, running.id) is .Some(record) &&
+        record.state == "dispatching"
+    assert draft_delivery_read_submission(d, mismatched.id) is .Some(record) &&
+        record.state == "failed"
+    assert draft_delivery_read_submission(d, "malformed") is .Some(record) &&
+        record.state == "failed"
+    assert draft_delivery_read_submission(d, failed.id).is_none()
+    assert draft_delivery_read_submission(d, matching.id).is_none()
+    assert draft_delivery_read_submission(d, "local-copy").is_none()
+}

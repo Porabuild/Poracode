@@ -1,0 +1,275 @@
+namespace state
+
+pub struct ModelChoiceLeadOverrides {
+    pub crew: str = "null"
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub context_size: Option<str> = .None
+}
+
+pub struct ModelChoiceEditOutcome {
+    pub patch: protocol.ModelChoiceConfigPatch = protocol.ModelChoiceConfigPatch {}
+    pub has_patch: bool = false
+    pub origin: str = ""
+    pub rejected: bool = false
+    pub toast: str = ""
+}
+
+pub struct ModelChoiceOutcome {
+    pub changed: bool = false
+    pub rejected: bool = false
+    pub toast: str = ""
+    pub config: str = ""
+    pub patch: protocol.ModelChoiceConfigPatch = protocol.ModelChoiceConfigPatch {}
+    pub has_patch: bool = false
+    pub origin: str = ""
+    pub has_restore_preference: bool = false
+    pub restore_model: str = ""
+    pub restore_effort: Option<str> = .None
+    pub restore_fast: Option<bool> = .None
+    pub has_preference: bool = false
+    pub preference_model: str = ""
+    pub preference_effort: Option<str> = .None
+    pub preference_fast: Option<bool> = .None
+}
+
+priv fn mce_rejection() -> str {
+    "That combination isn’t available"
+}
+
+/// Resolve an Effort/Fast edit from a standalone picker control. With a family
+/// relation the shared resolver runs and preserves the `family-resolved`
+/// origin; without one the edit is written directly.
+pub fn model_choice_picker_edit(input: ModelChoicePickerInput, edit: protocol.CrewPolicyFamilyEdit) -> ModelChoiceEditOutcome {
+    let has_relation = protocol.model_choice_has_family_relation(input.capabilities)
+    if !has_relation {
+        match edit {
+            .Effort { value } => {
+                return ModelChoiceEditOutcome {
+                    patch: protocol.ModelChoiceConfigPatch { effort: .Some(value.clone()) },
+                    has_patch: true, origin: ""
+                }
+            }
+            .Fast { value } => {
+                return ModelChoiceEditOutcome {
+                    patch: protocol.ModelChoiceConfigPatch { fast: .Some(value) },
+                    has_patch: true, origin: ""
+                }
+            }
+            _ => return ModelChoiceEditOutcome {}
+        }
+    }
+    let config = protocol.ModelChoiceConfig {
+        model: input.model.clone(), effort: input.effort.clone(),
+        context_size: input.context_size.clone(), fast: input.fast,
+        thinking: input.thinking, workflows: input.workflows
+    }
+    let resolved = protocol.model_choice_resolve_selection_edit(input.capabilities, config, edit)
+    let .Some(patch) = resolved else {
+        return ModelChoiceEditOutcome { rejected: true, toast: mce_rejection() }
+    }
+    ModelChoiceEditOutcome { patch, has_patch: true, origin: "family-resolved" }
+}
+
+/// Direct workflow toggle edit (not a relation-resolved carrier).
+pub fn model_choice_picker_workflow_edit(value: bool) -> ModelChoiceEditOutcome {
+    ModelChoiceEditOutcome {
+        patch: protocol.ModelChoiceConfigPatch { workflows: .Some(value) },
+        has_patch: true, origin: ""
+    }
+}
+
+priv fn mce_owner(state: ModelChoiceThreadState) -> protocol.ModelChoiceBindingOwner {
+    protocol.ModelChoiceBindingOwner {
+        agent_kind: state.owner_kind.clone(), presentation_mode: state.owner_presentation.clone(),
+        agent_instance_id: state.owner_instance.clone()
+    }
+}
+
+priv fn mce_apply_patch(state: ModelChoiceThreadState, patch: protocol.ModelChoiceConfigPatch, origin: str, crew_mode: str, crew_json: str) -> ModelChoiceOutcome {
+    let outcome = ModelChoiceOutcome { patch: patch.clone(), has_patch: true, origin: origin.clone() }
+    let mutation = protocol.model_choice_apply_composer_mutation(state.config, state.effective, patch, origin, state.capabilities, mce_owner(state))
+    if mutation.refused {
+        outcome.rejected = true
+        outcome.toast = mce_rejection()
+        return outcome
+    }
+    let resolved = mutation.config.clone()
+    if crew_mode == "set" {
+        resolved = protocol.model_choice_config_set_crew(resolved, crew_json)
+    } else if crew_mode == "clear" {
+        let crew_raw = protocol.model_choice_config_parse(state.config).crew
+        let has_binding = false
+        if crew_raw is .Some(raw) {
+            if protocol.crew_policy_binding_from_config(raw) is .Some(_) { has_binding = true }
+        }
+        if has_binding { resolved = protocol.model_choice_config_set_crew(resolved, "null") }
+    }
+    outcome.config = resolved.clone()
+    if protocol.model_choice_config_equal(resolved, state.config) {
+        return outcome
+    }
+    outcome.changed = true
+    let final_config = protocol.model_choice_config_parse(resolved)
+    outcome.has_preference = true
+    outcome.preference_model = final_config.model.clone()
+    let preference = protocol.model_choice_preference_from_config(final_config)
+    outcome.preference_effort = preference.effort
+    outcome.preference_fast = preference.fast
+    outcome
+}
+
+priv fn mce_pick(state: ModelChoiceThreadState, selected_model: str, intent: str, overrides: Option<ModelChoiceLeadOverrides>) -> ModelChoiceOutcome {
+    if !state.available {
+        return ModelChoiceOutcome { rejected: true, toast: mce_rejection() }
+    }
+    let current_raw = protocol.model_choice_normalize_provider_config(state.config, state.agent_kind, state.presentation_capabilities, state.provider_spec)
+    let current = protocol.model_choice_config_parse(current_raw)
+    let picked_input = protocol.ModelChoicePicked { model: selected_model.clone() }
+    let picked = protocol.model_choice_normalize_picked(picked_input, state.agent_kind, state.capabilities, state.provider_spec)
+    let has_relation = protocol.model_choice_has_family_relation(state.capabilities)
+    let family_current = protocol.crew_policy_family_for_model(state.capabilities, current.model)
+    let family_picked = protocol.crew_policy_family_for_model(state.capabilities, picked.model)
+    if has_relation && (family_current is .Some(_) || family_picked is .Some(_)) {
+        let family_edit: protocol.CrewPolicyFamilyEdit = if intent == "family" {
+            protocol.CrewPolicyFamilyEdit.Family { model: picked.model.clone() }
+        } else {
+            protocol.CrewPolicyFamilyEdit.Model { model: picked.model.clone() }
+        }
+        let config = protocol.model_choice_config_parse(state.config)
+        let resolved = protocol.model_choice_resolve_selection_edit(state.capabilities, config, family_edit)
+        let .Some(base_patch) = resolved else {
+            return ModelChoiceOutcome { rejected: true, toast: mce_rejection() }
+        }
+        let patch = base_patch
+        let crew_mode = if overrides is .Some(_) { "set" } else { "clear" }
+        let crew_json = if overrides is .Some(o) { o.crew.clone() } else { "null" }
+        if overrides is .Some(o) {
+            if o.effort is .Some(value) { patch.effort = .Some(value.clone()) }
+            if o.fast is .Some(value) { patch.fast = .Some(value) }
+            if o.context_size is .Some(value) && !value.is_empty() { patch.context_size = .Some(value.clone()) }
+        }
+        let origin = if intent == "family" { "family-resolved" } else { "raw-pick" }
+        return mce_apply_patch(state, patch, origin, crew_mode, crew_json)
+    }
+    let outcome = ModelChoiceOutcome {}
+    let raw_config = protocol.model_choice_config_parse(state.config)
+    if !current.model.is_empty() && current.model != picked.model && current.fast is .Some(true) && raw_config.fast != .Some(true) {
+        outcome.has_restore_preference = true
+        outcome.restore_model = current.model.clone()
+        if raw_config.effort is .Some(value) && !value.is_empty() { outcome.restore_effort = .Some(value.clone()) }
+        outcome.restore_fast = .Some(true)
+    }
+    let preference = protocol.model_choice_preference_read(state.model_preferences, picked.model)
+    let effective = protocol.model_choice_config_parse(state.effective)
+    let fallback_fast: Option<bool> = .None
+    if current.model == picked.model { fallback_fast = current.fast }
+    let current_approval: Option<str> = .None
+    if effective.approval_policy is .Some(value) { current_approval = .Some(value.clone()) }
+    else {
+        let default_policy = protocol.model_choice_capability_string(state.capabilities, "defaultApprovalPolicy")
+        match default_policy {
+            .Some(value) => current_approval = .Some(value),
+            .None => ()
+        }
+    }
+    let fallback = protocol.ModelChoiceFallback {
+        context_size: if effective.context_size is .Some(value) && !value.is_empty() { .Some(value.clone()) } else { .None },
+        fast: fallback_fast,
+        workflows: effective.workflows,
+        approval_policy: current_approval,
+        normalized_approval_policy: .None
+    }
+    let overrides_opt: Option<protocol.ModelChoiceOverrides> = .None
+    if overrides is .Some(o) {
+        overrides_opt = .Some(protocol.ModelChoiceOverrides {
+            effort: o.effort.clone(), context_size: o.context_size.clone(), fast: o.fast
+        })
+    }
+    let patch = protocol.model_choice_patch_config_for_picked(state.capabilities, picked, preference, fallback, overrides_opt, state.provider_spec)
+    let crew_mode = if overrides is .Some(_) { "set" } else { "clear" }
+    let crew_json = if overrides is .Some(o) { o.crew.clone() } else { "null" }
+    let applied = mce_apply_patch(state, patch, "raw-pick", crew_mode, crew_json)
+    if outcome.has_restore_preference {
+        applied.has_restore_preference = true
+        applied.restore_model = outcome.restore_model.clone()
+        applied.restore_effort = outcome.restore_effort.clone()
+        applied.restore_fast = outcome.restore_fast
+    }
+    applied
+}
+
+/// Apply one ordinary provider-model picker choice for the active thread.
+pub fn model_choice_thread_pick(state: ModelChoiceThreadState, model: str, intent: str) -> ModelChoiceOutcome {
+    mce_pick(state, model, intent, .None)
+}
+
+/// Apply one Crew lead model change through the same toolbar normalization,
+/// preserving the crew binding in the same config write.
+pub fn model_choice_thread_change_lead(state: ModelChoiceThreadState, model: str, intent: str, overrides: ModelChoiceLeadOverrides) -> ModelChoiceOutcome {
+    mce_pick(state, model, intent, .Some(overrides.clone()))
+}
+
+priv fn mce_resolve_thread_edit(state: ModelChoiceThreadState, edit: protocol.CrewPolicyFamilyEdit) -> ModelChoiceOutcome {
+    if !state.available { return ModelChoiceOutcome { rejected: true, toast: mce_rejection() } }
+    let has_relation = protocol.model_choice_has_family_relation(state.capabilities)
+    if !has_relation {
+        let patch = protocol.ModelChoiceConfigPatch {}
+        match edit {
+            .Effort { value } => patch.effort = .Some(value.clone()),
+            .Fast { value } => patch.fast = .Some(value),
+            _ => return ModelChoiceOutcome { rejected: true, toast: mce_rejection() }
+        }
+        return mce_apply_patch(state, patch, "", "", "")
+    }
+    let config = protocol.model_choice_config_parse(state.effective)
+    let resolved = protocol.model_choice_resolve_selection_edit(state.capabilities, config, edit)
+    let .Some(patch) = resolved else {
+        return ModelChoiceOutcome { rejected: true, toast: mce_rejection() }
+    }
+    mce_apply_patch(state, patch, "family-resolved", "", "")
+}
+
+/// Effort edit from the toolbar; model-bound relations resolve to the exact
+/// sibling member, otherwise the carrier is written directly.
+pub fn model_choice_thread_effort(state: ModelChoiceThreadState, value: str) -> ModelChoiceOutcome {
+    mce_resolve_thread_edit(state, protocol.CrewPolicyFamilyEdit.Effort { value: value.clone() })
+}
+
+/// Fast toggle edit from the toolbar; model-bound relations resolve to the
+/// exact sibling member and a hole rejects visibly without saving.
+pub fn model_choice_thread_fast(state: ModelChoiceThreadState, value: bool) -> ModelChoiceOutcome {
+    mce_resolve_thread_edit(state, protocol.CrewPolicyFamilyEdit.Fast { value })
+}
+
+/// Context-size edit writes the carrier directly; selection-binding evidence
+/// revokes only that touched axis.
+pub fn model_choice_thread_context(state: ModelChoiceThreadState, value: str) -> ModelChoiceOutcome {
+    let patch = protocol.ModelChoiceConfigPatch { context_size: .Some(value.clone()) }
+    mce_apply_patch(state, patch, "", "", "")
+}
+
+/// Thinking toggle edit writes the carrier directly.
+pub fn model_choice_thread_thinking(state: ModelChoiceThreadState, value: bool) -> ModelChoiceOutcome {
+    let patch = protocol.ModelChoiceConfigPatch { thinking: .Some(value) }
+    mce_apply_patch(state, patch, "", "", "")
+}
+
+/// Workflow toggle edit writes the carrier directly.
+pub fn model_choice_thread_workflows(state: ModelChoiceThreadState, value: bool) -> ModelChoiceOutcome {
+    let patch = protocol.ModelChoiceConfigPatch { workflows: .Some(value) }
+    mce_apply_patch(state, patch, "", "", "")
+}
+
+/// Family selector column edit uses the stored thread config as its family
+/// context, matching the registered provider-control seam.
+pub fn model_choice_thread_selector(state: ModelChoiceThreadState, selector_id: str, value: str) -> ModelChoiceOutcome {
+    if !state.available { return ModelChoiceOutcome { rejected: true, toast: mce_rejection() } }
+    let config = protocol.model_choice_config_parse(state.config)
+    let edit = protocol.CrewPolicyFamilyEdit.Selector { selector_id: selector_id.clone(), value: value.clone() }
+    let resolved = protocol.model_choice_resolve_selection_edit(state.capabilities, config, edit)
+    let .Some(patch) = resolved else {
+        return ModelChoiceOutcome { rejected: true, toast: mce_rejection() }
+    }
+    mce_apply_patch(state, patch, "family-resolved", "", "")
+}

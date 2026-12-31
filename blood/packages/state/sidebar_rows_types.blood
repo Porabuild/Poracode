@@ -1,0 +1,300 @@
+namespace state
+
+/// Stable page sizes and list identifiers shared by the grouped project
+/// sidebar and the cross-project flat list.
+pub const SIDEBAR_ROWS_PAGE_SIZE: u64 = 10
+/// Page size for the flat list and its pinned Done section.
+pub const SIDEBAR_ROWS_FLAT_PAGE_SIZE: u64 = 20
+/// Synthetic list id of the cross-project flat list.
+pub const SIDEBAR_ROWS_FLAT_ID: str = "__flat__"
+/// Drag-and-drop sort group of the flat list.
+pub const SIDEBAR_ROWS_FLAT_SORT_GROUP: str = "project-entries:__flat__"
+/// Pagination scope key of the flat list's pinned Done section.
+pub const SIDEBAR_ROWS_FLAT_DONE_SCOPE: str = "__flat__:done"
+/// JavaScript Number.MAX_SAFE_INTEGER as an unsigned limit.
+pub const SIDEBAR_ROWS_MAX_SAFE_INTEGER: u64 = 9007199254740991
+/// Legacy Home scope project id shared with the host catalog.
+pub const SIDEBAR_ROWS_HOME_ID: str = "__lightcode_home__"
+/// Display name of the Home project.
+pub const SIDEBAR_ROWS_HOME_NAME: str = "Home"
+/// Catalog msgid of the Done section header.
+pub const SIDEBAR_ROWS_DONE_MSGID: str = "Done ({doneCount})"
+/// Compiled message id of the Done section header.
+pub const SIDEBAR_ROWS_DONE_LABEL_ID: str = "kRANTb"
+/// Maximum share of the sidebar column used by the pinned Done section.
+pub const SIDEBAR_ROWS_DONE_MAX_HEIGHT_PERCENT: u64 = 50
+/// Duration of the Done section viewport reveal easing.
+pub const SIDEBAR_ROWS_DONE_REVEAL_MS: u64 = 200
+/// Easing curve shared by the Done viewport reveal and row clip.
+pub const SIDEBAR_ROWS_DONE_REVEAL_EASING: str = "cubic-bezier(0.2,0.8,0.2,1)"
+/// Catalog msgid for the pager row.
+pub const SIDEBAR_ROWS_MESSAGE_SEE_MORE: str = "See more"
+/// Catalog msgid for the Done filter label.
+pub const SIDEBAR_ROWS_MESSAGE_DONE: str = "Done"
+/// Catalog msgid for the New-thread control.
+pub const SIDEBAR_ROWS_MESSAGE_NEW_THREAD: str = "New thread"
+/// Catalog msgid for the project filter button.
+pub const SIDEBAR_ROWS_MESSAGE_FILTER_PROJECT: str = "Filter by project"
+/// Catalog msgid for the unfiltered project state.
+pub const SIDEBAR_ROWS_MESSAGE_ALL_PROJECTS: str = "All projects"
+/// Catalog msgid for last-updated sorting.
+pub const SIDEBAR_ROWS_MESSAGE_ORDER_UPDATED: str = "Sort by last updated"
+/// Catalog msgid for created-date sorting.
+pub const SIDEBAR_ROWS_MESSAGE_ORDER_CREATED: str = "Sort by created"
+/// Catalog msgid for manual sorting.
+pub const SIDEBAR_ROWS_MESSAGE_ORDER_MANUAL: str = "Manual order"
+/// Catalog msgid for grouped layout.
+pub const SIDEBAR_ROWS_MESSAGE_GROUPED: str = "Grouped by project"
+/// Catalog msgid for flat layout.
+pub const SIDEBAR_ROWS_MESSAGE_FLAT: str = "Flat list"
+/// Catalog msgid for refusing a cross-host drag/drop.
+pub const SIDEBAR_ROWS_MESSAGE_CROSS_HOST: str = "Rows on different machines can't be reordered together."
+/// Catalog msgid for an empty thread list.
+pub const SIDEBAR_ROWS_MESSAGE_EMPTY: str = "No threads yet."
+/// Catalog msgid for an empty search result list.
+pub const SIDEBAR_ROWS_MESSAGE_NO_RESULTS: str = "No results"
+
+@derive(Copy, Eq)
+pub enum SidebarRowsSortMode { Updated, Created, Manual }
+
+/// Reads the persisted sort id; an unknown value falls back to last-updated.
+pub fn sidebar_rows_sort_mode(value: str) -> SidebarRowsSortMode {
+    match value {
+        "created" => .Created
+        "manual" => .Manual
+        _ => .Updated
+    }
+}
+
+/// List-relevant thread fields. Additive fields on the host row are kept in
+/// `raw` for other consumers, but only these values decide list order,
+/// grouping, protection, visibility, and title rendering.
+@derive(Eq)
+pub struct SidebarRowsThread {
+    pub id: str
+    pub project_id: str
+    pub workspace_id: str = ""
+    pub title: str = ""
+    pub provider: str = ""
+    pub presentation: str = "terminal"
+    pub status: str = "idle"
+    pub attention: str = "none"
+    pub archived: bool = false
+    pub done: bool = false
+    pub starred: bool = false
+    pub group_id: str = ""
+    pub group_name: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub created_at: str = ""
+    pub updated_at: str = ""
+    pub remote_server: str = ""
+    pub remote_id: str = ""
+    pub raw: str = ""
+}
+
+/// Project row fields consumed by flat-list selection, tagging, and switching.
+@derive(Eq)
+pub struct SidebarRowsProject {
+    pub id: str
+    pub name: str
+    pub remote_server: str = ""
+    pub remote_id: str = ""
+    pub workspace_id: str = ""
+    pub disabled: bool = false
+    pub icon: str = ""
+    pub location_kind: str = "posix"
+    pub distro: str = ""
+    pub raw: str = ""
+}
+
+@derive(Eq)
+pub struct SidebarRowsWorkspace {
+    pub id: str
+    pub name: str = ""
+}
+
+/// Adapts a parsed host workspace row, reading optional host fields from the
+/// row's retained JSON without redefining the package's workspace parser.
+pub fn sidebar_rows_thread_from_state(row: Thread) -> SidebarRowsThread {
+    let source = std.json.Cursor.new(row.raw)
+    let created = source.str_or("createdAt", "") ?? ""
+    let updated = source.str_or("updatedAt", "") ?? ""
+    let group_id = source.str_or("groupId", "") ?? ""
+    let group_name = source.str_or("groupName", "") ?? ""
+    let branch = source.str_or("worktreeBranch", "") ?? ""
+    let workspace_id = source.str_or("workspaceId", "") ?? ""
+    let remote_server = source.str_or("remoteServerId", "") ?? ""
+    let remote_id = source.str_or("remoteId", "") ?? ""
+    SidebarRowsThread {
+        id: row.id.clone(),
+        project_id: row.project.clone(),
+        workspace_id,
+        title: row.title.clone(),
+        provider: row.provider.clone(),
+        presentation: row.presentation.clone(),
+        status: row.status.clone(),
+        attention: row.attention.clone(),
+        archived: row.archived,
+        done: row.done,
+        starred: row.starred,
+        group_id,
+        group_name,
+        worktree_path: row.worktree.clone(),
+        worktree_branch: branch,
+        created_at: created,
+        updated_at: if updated.is_empty() { row.updated.clone() } else { updated },
+        remote_server,
+        remote_id,
+        raw: row.raw.clone(),
+    }
+}
+
+/// The same row without its host document. The list keeps one of these per
+/// conversation, so comparing a new snapshot reads no JSON and copies no document.
+pub fn sidebar_rows_thread_facts(row: Thread) -> SidebarRowsThread {
+    SidebarRowsThread {
+        id: row.id.clone(), project_id: row.project.clone(), workspace_id: row.workspace_id.clone()
+        title: row.title.clone(), provider: row.provider.clone(), presentation: row.presentation.clone()
+        status: row.status.clone(), attention: row.attention.clone()
+        archived: row.archived, done: row.done, starred: row.starred
+        group_id: row.group_id.clone(), group_name: row.group_name.clone()
+        worktree_path: row.worktree.clone(), worktree_branch: row.worktree_branch.clone()
+        created_at: row.created.clone(), updated_at: row.updated.clone(), remote_server: row.remote_server.clone()
+    }
+}
+
+/// Whether the facts still describe the row. Runs for every row, so it only compares.
+@budget(max_heap_allocs: 0)
+pub fn sidebar_rows_facts_match(a: SidebarRowsThread, row: Thread) -> bool {
+    a.id == row.id && a.status == row.status && a.updated_at == row.updated && a.title == row.title &&
+        a.done == row.done && a.starred == row.starred && a.archived == row.archived &&
+        a.attention == row.attention && a.project_id == row.project && a.workspace_id == row.workspace_id &&
+        a.group_id == row.group_id && a.group_name == row.group_name && a.worktree_path == row.worktree &&
+        a.worktree_branch == row.worktree_branch && a.presentation == row.presentation
+}
+
+/// Adapts a parsed host project row, reading optional fields from its retained JSON.
+pub fn sidebar_rows_project_from_state(row: Project) -> SidebarRowsProject {
+    let source = std.json.Cursor.new(row.raw)
+    let workspace_id = source.str_or("workspaceId", "") ?? ""
+    let raw_remote = source.str_or("remoteServerId", "") ?? ""
+    let remote_id = source.str_or("remoteId", "") ?? ""
+    let icon = source.str_or("icon", "") ?? ""
+    let location = std.json.Cursor.new(row.location)
+    let location_kind = location.str_or("kind", "posix") ?? "posix"
+    let distro = location.str_or("distro", "") ?? ""
+    let location_remote = protocol.parse_location_remote(row.location)
+    let remote_server = if raw_remote.is_empty() { location_remote } else { raw_remote }
+    SidebarRowsProject {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        remote_server,
+        remote_id,
+        workspace_id,
+        disabled: protocol.parse_project_disabled(row.raw),
+        icon,
+        location_kind,
+        distro,
+        raw: row.raw.clone(),
+    }
+}
+
+@derive(Eq)
+pub struct SidebarRowsWorktreeGroup {
+    pub kind: str = "worktree"
+    pub threads: Vec<SidebarRowsThread> = []
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+}
+
+@derive(Eq)
+pub struct SidebarRowsDefaultGroup {
+    pub kind: str = "default"
+    pub group_id: str = ""
+    pub group_name: str = ""
+    pub threads: Vec<SidebarRowsThread> = []
+}
+
+@derive(Eq)
+pub enum SidebarRowsEntry {
+    Thread { thread: SidebarRowsThread }
+    WorktreeGroup { group: SidebarRowsWorktreeGroup }
+    ThreadGroup { group: SidebarRowsDefaultGroup }
+}
+
+@derive(Eq)
+pub struct SidebarRowsThreadGroupEntry {
+    pub kind: str = "thread-group"
+    pub group: SidebarRowsDefaultGroup = SidebarRowsDefaultGroup {}
+}
+
+@derive(Eq)
+pub struct SidebarRowsLabel {
+    pub id: str = SIDEBAR_ROWS_DONE_LABEL_ID
+    pub message: str = SIDEBAR_ROWS_DONE_MSGID
+    pub done_count: u64 = 0
+}
+
+/// One rendered row of a project section or the flat list. Optional fields use
+/// `Option` where the reference row omits a property rather than setting false.
+@derive(Eq)
+pub enum SidebarRowsRow {
+    Thread {
+        key: str
+        thread: SidebarRowsThread
+        thread_index: u64 = 0
+        group: str = ""
+        show_worktree_badge: bool = true
+        show_worktree_files_button: bool = false
+        sort_disabled: Option<bool> = .None
+        in_group: bool = false
+        first_in_group: bool = false
+        last_in_group: bool = false
+    }
+    WorktreeGroup {
+        key: str
+        group: SidebarRowsWorktreeGroup
+        entry_index: u64 = 0
+        sortable_group: str = ""
+        sort_disabled: bool = false
+        live_background_thread_ids: Vec<str> = []
+    }
+    ThreadGroup {
+        key: str
+        entry: SidebarRowsThreadGroupEntry
+    }
+    SectionLabel {
+        key: str
+        label: SidebarRowsLabel
+        done_threads: Vec<SidebarRowsThread> = []
+        has_protected_done_threads: bool = false
+        collapse_key: str = ""
+        collapsed: bool = true
+        done_count: u64 = 0
+    }
+    SeeMore {
+        key: str
+        hidden_count: u64 = 0
+        section: str = ""
+    }
+}
+
+/// Selected visibility flags plus the hidden item count for one page.
+pub struct SidebarRowsVisibleSelection {
+    pub visible: Vec<bool> = []
+    pub hidden_count: u64 = 0
+}
+
+@derive(Eq)
+pub struct SidebarRowsProjectTag {
+    pub project_id: str
+    pub name: str
+    pub icon: str = ""
+    pub machine: str = ""
+    pub remote: bool = false
+    pub is_wsl: bool = false
+    pub marker: str = ""
+    pub text_size: u64 = 10
+    pub icon_size: u64 = 10
+}

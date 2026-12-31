@@ -1,0 +1,620 @@
+namespace state
+
+priv const RS_INTERRUPTED_MSGID: str = "Interrupted: agent session ended before completion."
+
+priv fn rs_event_json(thread_id: str, from: str, to: str, model: str) -> str {
+    "{\"type\":\"thread-provider-switch\",\"schemaVersion\":1,\"threadId\":${std.json.encode(thread_id)},\"agentKind\":${std.json.encode(to)},\"config\":{\"model\":${std.json.encode(model)}},\"presentationMode\":\"gui\",\"providerSwitch\":{\"fromAgentKind\":${std.json.encode(from)}}}"
+}
+
+priv fn rs_event(
+    thread_id: str, from: str, to: str, model: str,
+) -> protocol.RuntimeSwitchEvent fails { std.json.Bad, protocol.Rejection } {
+    protocol.runtime_switch_event_parse(rs_event_json(thread_id, from, to, model))?
+}
+
+priv fn rs_thread(id: str, provider: str, model: str) -> InputStatusThread {
+    let config = "{\"model\":${std.json.encode(model)}}"
+    let session = "{\"providerSessionId\":\"sample-session-1\",\"discoveredAt\":\"2026-01-01T00:00:01.000Z\"}"
+    let slash = "[{\"id\":\"compact\",\"label\":\"compact\",\"description\":\"Compact context\"}]"
+    let raw = "{\"id\":${std.json.encode(id)},\"projectId\":\"project-1\",\"title\":\"Task thread\",\"agentKind\":${std.json.encode(provider)},\"config\":$config,\"status\":\"idle\",\"attention\":\"none\",\"presentationMode\":\"gui\",\"canResumeWithConfig\":true,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\",\"sessionRef\":$session,\"slashCommands\":$slash,\"sessionConfigOptions\":[{\"id\":\"option-1\"}]}"
+    InputStatusThread {
+        id: id.clone(), project: "project-1", title: "Task thread",
+        provider: provider.clone(), config, presentation: "gui",
+        status: "idle", attention: "none", updated_at: "2026-01-01T00:00:00.000Z",
+        can_resume_with_config: true,
+        session_ref: .Some(InputStatusSessionRef {
+            provider_session_id: "sample-session-1",
+            discovered_at: "2026-01-01T00:00:01.000Z"
+        }),
+        has_session_config_options: true, raw
+    }
+}
+
+
+priv fn rs_row(status: InputStatusState, id: str) -> InputStatusThread {
+    let .Some(row) = input_status_get_thread(status, id) else {
+        assert false
+        return InputStatusThread {}
+    }
+    row
+}
+
+priv fn rs_store() -> InputStatusState {
+    let status = InputStatusState.new()
+    let thread = rs_thread("thread-1", "sample-a", "model-a")
+    let _ = input_status_apply_catalog_rows(mut status, [thread], [])
+    input_status_open_thread(mut status, "thread-1")
+    status
+}
+
+priv fn rs_connection() -> Connection fails { protocol.Rejection } {
+    let c = Connection.new()
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.endpoint = "https://host.example.test"
+    c.nonce = "client-1"
+    c.scopes = protocol.ALL_SCOPES
+    c.socket = 7
+    c.wall_ms = 1000
+    let seed = rs_thread("thread-1", "sample-a", "model-a")
+    c.workspace.threads.push(Thread {
+        id: seed.id.clone(), project: seed.project.clone(), title: seed.title.clone(),
+        provider: seed.provider.clone(), config: seed.config.clone(),
+        presentation: seed.presentation.clone(), status: seed.status.clone(),
+        attention: seed.attention.clone(), updated: seed.updated_at.clone(), raw: seed.raw.clone()
+    })
+    c.workspace.index_threads()
+    c.timeline = Timeline.new("thread-1", "")
+    c.timeline.append(Item {
+        id: "assistant-1", kind: "assistant_message", status: "completed",
+        payload: "{\"content\":[{\"kind\":\"text\",\"text\":\"Earlier answer\"}]}"
+    })?
+    c.timeline.open_turn = "turn-1"
+    c.timeline.turn_state = "working"
+    c.timeline.requests.push(protocol.RuntimeEvent {
+        kind: "request.opened", thread: "thread-1", request: "req-1"
+    })
+    c.timeline.pending_steer = .Some(protocol.Staged {
+        id: "steer-1", prompt: "next", at: 0.0, parts: []
+    })
+    c.timeline.context = "{\"usedTokens\":10,\"maxTokens\":100}"
+    c.timeline.tasks = "[\"bg-switch\"]"
+    c.requests.push(protocol.RuntimeEvent {
+        kind: "request.opened", thread: "thread-1", request: "req-1"
+    })
+    c.controls.push(ThreadControl {
+        thread: "thread-1",
+        steer: .Some(protocol.Staged { id: "steer-1", prompt: "next", at: 0.0, parts: [] }),
+        steer_seq: 1u64, turn: "turn-1", outcome: "working", turn_seq: 1u64
+    })
+    c.progress.active.push(TaskProgressActive {
+        thread: "thread-1",
+        tasks: [protocol.Task {
+            task_id: "bg-switch", kind: "command", description: "pnpm dev",
+            started_at: .Some(500.0)
+        }]
+    })
+    c
+}
+
+test "retargets the thread to the new provider without changing its identity" {
+    let status = rs_store()
+    let before = rs_row(status, "thread-1")
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    let pane = PaneFocusPanelState.new()
+    let outcome = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    assert outcome.applied && outcome.row_changed
+    let .Some(after) = input_status_get_thread(status, "thread-1") else { assert false; return }
+    assert after.id == before.id && after.title == before.title
+    assert after.provider == "sample-b" && after.status == "launching"
+    assert protocol.model_choice_json_same(after.config, "{\"model\":\"model-b\"}")
+    assert std.json.Cursor.new(after.raw).field("createdAt")?.as_str()? == "2026-01-01T00:00:00.000Z"
+}
+
+test "clears the previous provider's session ref and slash commands" {
+    let status = rs_store()
+    let before = rs_row(status, "thread-1")
+    assert before.session_ref is .Some(_) && before.raw.contains("slashCommands")
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    let pane = PaneFocusPanelState.new()
+    let _ = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    let .Some(after) = input_status_get_thread(status, "thread-1") else { assert false; return }
+    assert after.session_ref.is_none() && !after.can_resume_with_config
+    assert !after.has_session_config_options && after.agent_instance_id.is_empty()
+    assert !after.raw.contains("slashCommands") && !after.raw.contains("sessionRef") &&
+        !after.raw.contains("sessionConfigOptions")
+}
+
+test "ignores the torn-down session's final state entirely" {
+    let status = rs_store()
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    let pane = PaneFocusPanelState.new()
+    let _ = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    let before = rs_row(status, "thread-1")
+    let stale = "{\"type\":\"thread-state\",\"threadId\":\"thread-1\",\"status\":\"inactive\",\"attention\":\"none\",\"agentKind\":\"sample-a\",\"canResumeWithConfig\":true,\"config\":{\"model\":\"model-a\"},\"launchConfig\":{\"model\":\"model-a\"},\"slashCommands\":[{\"id\":\"compact\",\"label\":\"compact\",\"description\":\"Compact context\"}],\"forceCloseActiveTurn\":true,\"sessionRef\":{\"providerSessionId\":\"sample-session-1\",\"discoveredAt\":\"2026-01-01T00:00:01.000Z\"}}"
+    let _ = input_status_apply_supervisor_event_json(
+        mut status, stale, "2026-01-01T00:00:03.000Z"
+    )?
+    let .Some(after) = input_status_get_thread(status, "thread-1") else { assert false; return }
+    assert after.provider == "sample-b" && after.session_ref.is_none()
+    assert protocol.model_choice_json_same(after.config, "{\"model\":\"model-b\"}")
+    assert !after.raw.contains("slashCommands") && !after.can_resume_with_config
+    assert after.status == "launching" && input_status_thread_equal(after, before)
+    let .Some(last) = input_status_last_runtime_config(status, "thread-1") else { assert false; return }
+    assert protocol.model_choice_json_same(last, "{\"model\":\"model-b\"}")
+    assert runtime_switch_launch_config(extra, "thread-1").is_none()
+}
+
+test "accepts the ref once the new provider's own session reports in" {
+    let status = rs_store()
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    let pane = PaneFocusPanelState.new()
+    let _ = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    let fresh = "{\"type\":\"thread-state\",\"threadId\":\"thread-1\",\"status\":\"working\",\"attention\":\"working\",\"agentKind\":\"sample-b\",\"canResumeWithConfig\":true,\"sessionRef\":{\"providerSessionId\":\"sample-session-2\",\"discoveredAt\":\"2026-01-01T00:00:02.000Z\"}}"
+    let _ = input_status_apply_supervisor_event_json(
+        mut status, fresh, "2026-01-01T00:00:04.000Z"
+    )?
+    let .Some(after) = input_status_get_thread(status, "thread-1") else { assert false; return }
+    let .Some(reference) = after.session_ref else { assert false; return }
+    assert reference.provider_session_id == "sample-session-2"
+}
+
+test "leaves updates that name no provider unfiltered" {
+    let status = rs_store()
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    let pane = PaneFocusPanelState.new()
+    let _ = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    let untagged = "{\"type\":\"thread-state\",\"threadId\":\"thread-1\",\"status\":\"working\",\"attention\":\"working\",\"canResumeWithConfig\":false,\"sessionRef\":{\"providerSessionId\":\"sample-session-3\",\"discoveredAt\":\"2026-01-01T00:00:03.000Z\"}}"
+    let _ = input_status_apply_supervisor_event_json(
+        mut status, untagged, "2026-01-01T00:00:05.000Z"
+    )?
+    let .Some(after) = input_status_get_thread(status, "thread-1") else { assert false; return }
+    let .Some(reference) = after.session_ref else { assert false; return }
+    assert reference.provider_session_id == "sample-session-3"
+}
+
+test "drops the old provider's authoritative launch snapshot" {
+    let status = rs_store()
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    runtime_switch_set_launch_config(mut extra, "thread-1", "{\"model\":\"model-a\"}")
+    assert runtime_switch_launch_config(extra, "thread-1") is .Some(_)
+    let pane = PaneFocusPanelState.new()
+    let _ = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    assert runtime_switch_launch_config(extra, "thread-1").is_none()
+    let .Some(last) = input_status_last_runtime_config(status, "thread-1") else { assert false; return }
+    assert protocol.model_choice_json_same(last, "{\"model\":\"model-b\"}")
+}
+
+test "drops an approval left open by the abandoned session" {
+    let status = rs_store()
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    let pane = PaneFocusPanelState.new()
+    let opened = "{\"type\":\"request.opened\",\"threadId\":\"thread-1\",\"requestId\":\"req-1\",\"requestType\":\"command_execution_approval\",\"payload\":{\"summary\":\"Run rm -rf build\"}}"
+    let _ = input_status_apply_runtime_event_json(mut status, "thread-1", opened)?
+    assert input_status_runtime_requests(status, "thread-1").len() == 1
+    let _ = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    assert input_status_runtime_requests(status, "thread-1").is_empty()
+}
+
+test "closes the sub-agent overlay, which pointed into the abandoned session" {
+    let status = rs_store()
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    let pane = PaneFocusPanelState.new()
+    let _ = pane_focus_set_sub_agent_panel_context(mut pane, .Some(PaneFocusSubAgentPanelContext {
+        thread_id: "thread-1", parent_item_id: "tool-1"
+    }))
+    assert pane.sub_agent_panel_open && pane.sub_agent_panel_context is .Some(ctx) &&
+        ctx.parent_item_id == "tool-1"
+    let _ = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    assert pane.sub_agent_panel_context.is_none() && !pane.sub_agent_panel_open
+}
+
+test "closes the old provider's open turn, which nothing will ever settle" {
+    let status = rs_store()
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    let pane = PaneFocusPanelState.new()
+    let turn = "{\"type\":\"turn.started\",\"threadId\":\"thread-1\",\"turnId\":\"turn-1\"}"
+    let _ = input_status_apply_runtime_event_json(mut status, "thread-1", turn)?
+    assert input_status_runtime_open_turn(status, "thread-1") is .Some(true)
+    let _ = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    assert input_status_runtime_open_turn(status, "thread-1") is .None
+}
+
+test "drops the custom MCP server names recorded for the abandoned launch" {
+    let status = rs_store()
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    runtime_switch_set_mcp_server_names(mut extra, "thread-1", ["docs-mcp"])
+    assert runtime_switch_mcp_server_names(extra, "thread-1") is .Some(_)
+    let pane = PaneFocusPanelState.new()
+    let _ = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    assert runtime_switch_mcp_server_names(extra, "thread-1").is_none()
+}
+
+test "keeps the transcript the new provider is continuing from" {
+    let status = rs_store()
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    let pane = PaneFocusPanelState.new()
+    let start = "{\"type\":\"item.started\",\"threadId\":\"thread-1\",\"itemId\":\"assistant-1\",\"itemType\":\"assistant_message\",\"payload\":{\"content\":[{\"kind\":\"text\",\"text\":\"Earlier answer\"}]}}"
+    let _ = input_status_apply_runtime_event_json(mut status, "thread-1", start)?
+    let complete = "{\"type\":\"item.completed\",\"threadId\":\"thread-1\",\"itemId\":\"assistant-1\"}"
+    let _ = input_status_apply_runtime_event_json(mut status, "thread-1", complete)?
+    let _ = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    let ids = input_status_runtime_item_ids(status, "thread-1")
+    assert ids.contains("assistant-1")
+    let items = input_status_runtime_items(status, "thread-1")
+    assert items.len() == 1 && items[0].state == "completed" &&
+        items[0].payload.contains("Earlier answer")
+}
+
+test "is a no-op for an unknown thread" {
+    let status = rs_store()
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    let pane = PaneFocusPanelState.new()
+    let original = rs_row(status, "thread-1")
+    let before_revision = status.revision
+    let before_effects = status.effects.len()
+    let outcome = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("missing-thread", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    assert outcome.unknown_thread && !outcome.applied
+    assert status.revision == before_revision && status.effects.len() == before_effects
+    let current = rs_row(status, "thread-1")
+    assert input_status_thread_equal(current, original) && current.raw == original.raw
+    assert runtime_switch_structural_version(extra, "missing-thread") == 0
+}
+
+test "carries the switch marker and clears it once consumed" {
+    let status = InputStatusState.new()
+    let extra = RuntimeSwitchState.new()
+    runtime_switch_queue_launch(
+        mut status, mut extra, "thread-1", "continue", "",
+        .Some(InputStatusProviderSwitch {
+            from_agent_kind: "sample-a", handoff_item_id: "handoff-1"
+        }), false
+    )
+    let .Some(switch_marker) = runtime_switch_pending_launch_switch(status, "thread-1") else {
+        assert false; return
+    }
+    assert switch_marker.from_agent_kind == "sample-a" &&
+        switch_marker.handoff_item_id == "handoff-1"
+    runtime_switch_consume_launch(mut status, mut extra, "thread-1")
+    assert runtime_switch_pending_launch_switch(status, "thread-1").is_none()
+    assert status.queued_launches.is_empty() &&
+        !runtime_switch_pending_launch_automatic(extra, "thread-1")
+}
+
+test "leaves an ordinary launch unmarked" {
+    let status = InputStatusState.new()
+    let extra = RuntimeSwitchState.new()
+    runtime_switch_queue_launch(
+        mut status, mut extra, "thread-2", "hello", "", .None, false
+    )
+    assert runtime_switch_pending_launch_switch(status, "thread-2").is_none()
+    assert !runtime_switch_pending_launch_automatic(extra, "thread-2")
+    assert status.queued_launches.len() == 1
+}
+
+test "carries the automatic-prompt marker until consumed or requeued unmarked" {
+    let status = InputStatusState.new()
+    let extra = RuntimeSwitchState.new()
+    runtime_switch_queue_launch(
+        mut status, mut extra, "thread-3", "Continue the task.", "", .None, true
+    )
+    assert runtime_switch_pending_launch_automatic(extra, "thread-3")
+    runtime_switch_queue_launch(
+        mut status, mut extra, "thread-3", "typed note", "", .None, false
+    )
+    assert !runtime_switch_pending_launch_automatic(extra, "thread-3")
+    runtime_switch_queue_launch(
+        mut status, mut extra, "thread-3", "Continue the task.", "", .None, true
+    )
+    assert runtime_switch_pending_launch_automatic(extra, "thread-3")
+    runtime_switch_consume_launch(mut status, mut extra, "thread-3")
+    assert !runtime_switch_pending_launch_automatic(extra, "thread-3")
+}
+
+test "finalizes running sub-agent and Crossagents rows left by the previous provider" {
+    let status = rs_store()
+    status.runtime.push(InputStatusThreadRuntime {
+        thread_id: "thread-1",
+        items: [
+            InputStatusRuntimeItem {
+                id: "sub", kind: "tool_call", state: "started",
+                payload: "{\"name\":\"Task\",\"status\":\"running\",\"isSubAgent\":true}"
+            },
+            InputStatusRuntimeItem {
+                id: "cross", kind: "tool_call", state: "started",
+                payload: "{\"name\":\"spawn_agent\",\"status\":\"running\",\"isCrossagent\":true,\"crossagentStatus\":\"running\"}"
+            },
+            InputStatusRuntimeItem {
+                id: "done", kind: "tool_call", state: "completed",
+                payload: "{\"name\":\"Task\",\"status\":\"completed\",\"isSubAgent\":true,\"result\":{\"ok\":true}}"
+            }
+        ]
+    })
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    runtime_switch_set_structural_version(mut extra, "thread-1", 3u64)
+    let pane = PaneFocusPanelState.new()
+    let catalog = Catalog.source()
+    let outcome = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        catalog, "2026-01-01T00:00:02.000Z"
+    )
+    assert outcome.terminated_items && outcome.structural_version_bumped
+    assert runtime_switch_structural_version(extra, "thread-1") == 4u64
+    let expected = catalog.text(RS_INTERRUPTED_MSGID).to_owned()
+    let items = input_status_runtime_items(status, "thread-1")
+    assert items.len() == 3
+    for item in items {
+        if item.id == "sub" {
+            assert item.state == "completed"
+            let payload = std.json.Cursor.new(item.payload)
+            assert payload.field("status")?.as_str()? == "error"
+            assert payload.field("result")?.field("error")?.as_str()? == expected
+        } else if item.id == "cross" {
+            assert item.state == "completed"
+            let payload = std.json.Cursor.new(item.payload)
+            assert payload.field("status")?.as_str()? == "error"
+            assert payload.field("crossagentStatus")?.as_str()? == "failed"
+            assert payload.field("result")?.as_str()? == expected
+        } else {
+            assert item.id == "done" && item.state == "completed"
+            let payload = std.json.Cursor.new(item.payload)
+            assert payload.field("status")?.as_str()? == "completed"
+            assert payload.field("result")?.field("ok")?.as_bool()?
+        }
+    }
+}
+
+test "finalizes a live-observed Crossagent row on the provider switch force path" {
+    let status = rs_store()
+    let started = "{\"type\":\"item.started\",\"threadId\":\"thread-1\",\"itemId\":\"cross-live\",\"itemType\":\"tool_call\",\"payload\":{\"name\":\"spawn_agent\",\"status\":\"running\",\"isCrossagent\":true,\"crossagentStatus\":\"running\"}}"
+    let _ = input_status_apply_runtime_event_json(mut status, "thread-1", started)?
+    let before = input_status_runtime_items(status, "thread-1")
+    assert before.len() == 1 && before[0].observed_live
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    let pane = PaneFocusPanelState.new()
+    let outcome = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    let items = input_status_runtime_items(status, "thread-1")
+    assert items.len() == 1 && items[0].id == "cross-live" && items[0].state == "completed"
+    let payload = std.json.Cursor.new(items[0].payload)
+    assert payload.field("status")?.as_str()? == "error"
+    assert payload.field("crossagentStatus")?.as_str()? == "failed"
+    assert outcome.terminated_items &&
+        runtime_switch_structural_version(extra, "thread-1") == 1u64
+}
+
+test "records running background tasks as stopped on provider switch without duplicating on markThreadExited" {
+    let status = rs_store()
+    let tasks = TaskProgress {}
+    let task_payload = "[{\"taskId\":\"bg-switch\",\"kind\":\"command\",\"description\":\"pnpm dev\",\"startedAt\":500}]"
+    let seeded: Option<()> = try task_progress_apply_snapshot_payload(
+        mut tasks, "thread-1", task_payload, 0u64
+    )
+    assert seeded.is_some()
+    input_status_set_background_tasks(mut status, "thread-1", ["bg-switch"])
+    let extra = RuntimeSwitchState.new()
+    let pane = PaneFocusPanelState.new()
+    let outcome = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    assert outcome.cleared_background_tasks
+    assert input_status_runtime_background_tasks(status, "thread-1").is_none()
+    let finished = task_progress_finished_for_thread(tasks, "thread-1")
+    assert finished.len() == 1 && finished[0].task_id == "bg-switch" &&
+        finished[0].status == "stopped"
+    task_progress_exit_thread(mut tasks, "thread-1", 2000.0)
+    assert task_progress_finished_for_thread(tasks, "thread-1").len() == 1
+}
+
+test "runtime switch rejects a stale switch from another provider" {
+    let status = rs_store()
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    let pane = PaneFocusPanelState.new()
+    let before = rs_row(status, "thread-1")
+    let outcome = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-b", "sample-c", "model-c")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    assert outcome.rejected_identity && !outcome.applied
+    let after = rs_row(status, "thread-1")
+    assert input_status_thread_equal(after, before) && after.provider == "sample-a"
+    assert runtime_switch_launch_config(extra, "thread-1").is_none()
+}
+
+test "runtime switch clears only the switched thread's sidecar and overlay" {
+    let status = rs_store()
+    let other = rs_thread("thread-2", "sample-a", "model-a")
+    let _ = input_status_apply_catalog_rows(mut status, [other], [])
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    runtime_switch_set_launch_config(mut extra, "thread-1", "{\"model\":\"model-a\"}")
+    runtime_switch_set_launch_config(mut extra, "thread-2", "{\"model\":\"model-a\"}")
+    runtime_switch_set_mcp_server_names(mut extra, "thread-1", ["docs-mcp"])
+    runtime_switch_set_mcp_server_names(mut extra, "thread-2", ["docs-mcp"])
+    let pane = PaneFocusPanelState.new()
+    let _ = pane_focus_set_sub_agent_panel_context(mut pane, .Some(PaneFocusSubAgentPanelContext {
+        thread_id: "thread-2", parent_item_id: "tool-1"
+    }))
+    let _ = runtime_switch_apply_event(
+        mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    assert runtime_switch_launch_config(extra, "thread-1").is_none()
+    assert runtime_switch_launch_config(extra, "thread-2") is .Some(_)
+    assert runtime_switch_mcp_server_names(extra, "thread-1").is_none()
+    assert runtime_switch_mcp_server_names(extra, "thread-2") is .Some(_)
+    assert pane.sub_agent_panel_open && pane.sub_agent_panel_context is .Some(ctx) &&
+        ctx.thread_id == "thread-2"
+}
+
+test "runtime switch rejects unauthorized connections and stale owners" {
+    let baseline = rs_connection()?
+    assert runtime_switch_authorized(handoff_outcome_owner_capture(baseline), baseline)
+
+    let disconnected = rs_connection()?
+    disconnected.phase = .Disconnected
+    assert !runtime_switch_authorized(handoff_outcome_owner_capture(disconnected), disconnected)
+
+    let view_only = rs_connection()?
+    view_only.scopes = protocol.scope_bit("session:read")
+    assert !runtime_switch_authorized(handoff_outcome_owner_capture(view_only), view_only)
+
+    let missing_host = rs_connection()?
+    missing_host.host_id = ""
+    assert !runtime_switch_connection_allowed(missing_host)
+
+    let missing_endpoint = rs_connection()?
+    missing_endpoint.endpoint = ""
+    assert !runtime_switch_connection_allowed(missing_endpoint)
+
+    let missing_client = rs_connection()?
+    missing_client.nonce = ""
+    assert !runtime_switch_connection_allowed(missing_client)
+
+    let stale = rs_connection()?
+    let owner = handoff_outcome_owner_capture(stale)
+    stale.epoch += 1
+    assert !runtime_switch_authorized(owner, stale)
+    let status = rs_store()
+    let tasks = TaskProgress {}
+    let extra = RuntimeSwitchState.new()
+    let pane = PaneFocusPanelState.new()
+    let before_revision = status.revision
+    let outcome = runtime_switch_apply_authorized(
+        owner, stale, mut status, mut tasks, mut extra, mut pane,
+        rs_event("thread-1", "sample-a", "sample-b", "model-b")?,
+        Catalog.source(), "2026-01-01T00:00:02.000Z"
+    )
+    assert outcome.rejected_authority && !outcome.applied
+    assert status.revision == before_revision &&
+        rs_row(status, "thread-1").provider == "sample-a"
+}
+
+test "runtime switch connection event retargets the row, clears runtime state and filters stale completions" {
+    let c = rs_connection()?
+    let event = std.json.Cursor.new(rs_event_json(
+        "thread-1", "sample-a", "sample-b", "model-b"
+    ))
+    assert c.runtime_switch_event(event, 5u64)?
+    let row = c.workspace.threads[0].clone()
+    assert row.id == "thread-1" && row.provider == "sample-b" && row.status == "launching"
+    assert protocol.model_choice_json_same(row.config, "{\"model\":\"model-b\"}")
+    assert !row.raw.contains("slashCommands") && !row.raw.contains("sessionRef")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "assistant-1"
+    assert c.timeline.requests.is_empty() && c.timeline.open_turn == "" &&
+        c.timeline.turn_state == "" && c.timeline.pending_steer is .None &&
+        c.timeline.context == "" && c.timeline.tasks == ""
+    assert c.requests.is_empty()
+    assert c.controls.len() == 1 && c.controls[0].steer is .None &&
+        c.controls[0].turn == "" && c.controls[0].outcome == ""
+    assert task_progress_active_tasks(c.progress, "thread-1").is_empty()
+    let finished = task_progress_finished_for_thread(c.progress, "thread-1")
+    assert finished.len() == 1 && finished[0].task_id == "bg-switch" &&
+        finished[0].status == "stopped"
+
+    let stale = std.json.Cursor.new("{\"type\":\"thread-state\",\"threadId\":\"thread-1\",\"status\":\"inactive\",\"attention\":\"none\",\"agentKind\":\"sample-a\"}")
+    assert !c.runtime_switch_thread_state_current(stale)?
+    let fresh = std.json.Cursor.new("{\"type\":\"thread-state\",\"threadId\":\"thread-1\",\"status\":\"working\",\"attention\":\"working\",\"agentKind\":\"sample-b\"}")
+    assert c.runtime_switch_thread_state_current(fresh)?
+    let untagged = std.json.Cursor.new("{\"type\":\"thread-state\",\"threadId\":\"thread-1\",\"status\":\"working\",\"attention\":\"working\"}")
+    assert c.runtime_switch_thread_state_current(untagged)?
+}
+
+test "runtime switch connection event ignores unauthorized hosts and stale switches" {
+    let c = rs_connection()?
+    c.scopes = protocol.scope_bit("session:read")
+    let before = c.workspace.threads[0].clone()
+    assert c.runtime_switch_event(std.json.Cursor.new(rs_event_json(
+        "thread-1", "sample-a", "sample-b", "model-b"
+    )), 6u64)?
+    let after = c.workspace.threads[0].clone()
+    assert after.provider == "sample-a" && after.status == "idle" &&
+        after.raw == before.raw && c.requests.len() == 1
+
+    let stale_scope = rs_connection()?
+    stale_scope.epoch = 2
+    stale_scope.workspace.threads[0].provider = "sample-c"
+    assert stale_scope.runtime_switch_event(std.json.Cursor.new(rs_event_json(
+        "thread-1", "sample-a", "sample-b", "model-b"
+    )), 7u64)?
+    assert stale_scope.workspace.threads[0].provider == "sample-c"
+
+    let bad_scope = rs_connection()?
+    let rejected: Option<bool> = try bad_scope.runtime_switch_event(std.json.Cursor.new(
+        rs_event_json("thread-1", "sample-a", "sample-b", "model-b").replace(
+            "\"schemaVersion\":1", "\"schemaVersion\":2"
+        )
+    ), 8u64)
+    assert rejected.is_none()
+}

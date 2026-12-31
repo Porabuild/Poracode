@@ -1,0 +1,254 @@
+namespace state
+
+@derive(Copy, Eq)
+priv struct ChildRunTerminalEntry {
+    kind: ChildRunKind = .Subagent
+    failed: bool = false
+}
+
+priv fn child_run_terminal_entry(item: ChildRunItem) -> Option<ChildRunTerminalEntry> {
+    if !item.parent_item_id.is_empty() { return .None }
+    if item.item_type != "tool_call" || item.state != "completed" { return .None }
+    if !child_run_is_delegated_payload(item.payload) { return .None }
+    if child_run_is_workflow_payload(item.payload) { return .None }
+    if item.payload.status == "running" { return .None }
+    let kind: ChildRunKind = if child_run_is_crossagent_payload(item.payload) { .Crossagent } else { .Subagent }
+    .Some(ChildRunTerminalEntry {
+        kind: kind,
+        failed: child_run_failed_payload(item.payload)
+    })
+}
+
+/// Active root runs in the provided chronological order.
+pub fn child_run_select_active(items: [ChildRunItem]) -> ChildRunActiveSelection {
+    let result = ChildRunActiveSelection {}
+    for item in items {
+        let .Some(kind) = child_run_active_kind(item) else { continue }
+        result.item_ids.push(item.id.clone())
+        result.kinds.push(kind)
+        if kind != .Workflow { result.has_active_native = true }
+    }
+    move result
+}
+
+/// Settled root delegated rows in a runtime window, scanned newest-first by
+/// the window's id order. Ids missing from the hydrated map are skipped.
+pub fn child_run_select_terminal_window(
+    item_ids: [str],
+    items: [ChildRunItem],
+) -> ChildRunTerminalSelection {
+    let positions = Map.new<str, u64>()
+    for i in 0..items.len() { let _ = positions.insert(items[i].id.clone(), i) }
+    let result = ChildRunTerminalSelection {}
+    let count = item_ids.len()
+    let index = count
+    while index > 0 {
+        index -= 1
+        let id = item_ids[index].clone()
+        let .Some(position) = positions.get_view(id) else { continue }
+        let item = items[position].clone()
+        let .Some(entry) = child_run_terminal_entry(item) else { continue }
+        result.item_ids.push(id)
+        result.kinds.push(entry.kind)
+        result.failed.push(entry.failed)
+    }
+    move result
+}
+
+/// Settled rows over chronological index items, newest-first.
+pub fn child_run_select_terminal_index(items: [ChildRunItem]) -> ChildRunTerminalSelection {
+    let result = ChildRunTerminalSelection {}
+    let index = items.len()
+    while index > 0 {
+        index -= 1
+        let item = items[index].clone()
+        let .Some(entry) = child_run_terminal_entry(item) else { continue }
+        result.item_ids.push(item.id.clone())
+        result.kinds.push(entry.kind)
+        result.failed.push(entry.failed)
+    }
+    move result
+}
+
+/// Window rows first, then index-only rows. Any id present in the live
+/// window shadows its index copy regardless of the window row's state.
+pub fn child_run_merge_terminal(
+    window: ChildRunTerminalSelection,
+    window_ids: [str],
+    index: ChildRunTerminalSelection,
+) -> ChildRunTerminalSelection {
+    if index.item_ids.is_empty() { return window.clone() }
+    let window_set = Set.new<str>()
+    for id in window_ids { let _ = window_set.insert(id.clone()) }
+    let kept = ChildRunTerminalSelection {}
+    for i in 0..index.item_ids.len() {
+        if window_set.contains(index.item_ids[i]) { continue }
+        kept.item_ids.push(index.item_ids[i].clone())
+        kept.kinds.push(index.kinds[i])
+        kept.failed.push(index.failed[i])
+    }
+    if kept.item_ids.is_empty() { return window.clone() }
+    if window.item_ids.is_empty() && kept.item_ids.len() == index.item_ids.len() { return kept }
+    let merged = ChildRunTerminalSelection {}
+    for i in 0..window.item_ids.len() {
+        merged.item_ids.push(window.item_ids[i].clone())
+        merged.kinds.push(window.kinds[i])
+        merged.failed.push(window.failed[i])
+    }
+    for i in 0..kept.item_ids.len() {
+        merged.item_ids.push(kept.item_ids[i].clone())
+        merged.kinds.push(kept.kinds[i])
+        merged.failed.push(kept.failed[i])
+    }
+    move merged
+}
+
+/// Uncached selection over the merged runtime view. A stale history-index
+/// boundary contributes no rows and falls back to the window only.
+pub fn child_run_select_terminal_view(
+    query: ChildRunTerminalViewQuery,
+) -> ChildRunTerminalSelection {
+    let window_selection = child_run_select_terminal_window(query.window_ids.view_of(), query.window_items.view_of())
+    let index_selection = if query.index_current && !query.index_items.is_empty() {
+        child_run_select_terminal_index(query.index_items.view_of())
+    } else { ChildRunTerminalSelection {} }
+    child_run_merge_terminal(window_selection, query.window_ids.view_of(), index_selection)
+}
+
+pub fn child_run_terminal_view_cache() -> ChildRunTerminalViewCache {
+    ChildRunTerminalViewCache {}
+}
+
+pub fn ChildRunTerminalViewCache.new() -> ChildRunTerminalViewCache {
+    ChildRunTerminalViewCache {}
+}
+
+/// Select with the reference cache behavior: window selection is keyed by
+/// `(window_revision, structural_version)`, text deltas do not rescan the
+/// history index, and the most recent 8 threads are retained in LRU order.
+pub fn ChildRunTerminalViewCache.select(
+    mut cache: ChildRunTerminalViewCache,
+    query: ChildRunTerminalViewQuery,
+) -> ChildRunTerminalViewResult {
+    let thread_id = query.thread_id.clone()
+    let found: Option<u64> = .None
+    for i in 0..cache.entries.len() {
+        if cache.entries[i].thread_id == thread_id { found = .Some(i); break }
+    }
+    let entry = ChildRunTerminalCacheEntry { thread_id: thread_id.clone() }
+    if found is .Some(position) {
+        let .Some(existing) = cache.entries.try_remove(position) else {
+            return ChildRunTerminalViewResult {}
+        }
+        entry = move existing
+    }
+
+    let result = ChildRunTerminalViewResult {}
+    if entry.has_window && entry.window_revision == query.window_revision &&
+        entry.structural_version == query.structural_version {
+        result.window_cache_hit = true
+        result.selection = entry.window_selection.clone()
+    } else {
+        entry.window_selection = child_run_select_terminal_window(query.window_ids.view_of(), query.window_items.view_of())
+        entry.window_revision = query.window_revision
+        entry.structural_version = query.structural_version
+        entry.has_window = true
+        result.selection = entry.window_selection.clone()
+    }
+    let window_selection = entry.window_selection.clone()
+
+    let index_active = query.index_current && !query.index_items.is_empty()
+    let index_selection = ChildRunTerminalSelection {}
+    if !index_active {
+        index_selection = ChildRunTerminalSelection {}
+    } else if entry.has_index && entry.index_revision == query.index_revision {
+        result.index_cache_hit = true
+        index_selection = entry.index_selection.clone()
+    } else {
+        let scanned = child_run_select_terminal_index(query.index_items.view_of())
+        entry.index_selection = scanned.clone()
+        entry.index_revision = query.index_revision
+        entry.has_index = true
+        cache.index_scan_count += 1
+        result.index_scanned = true
+        index_selection = move scanned
+    }
+
+    let merged_hit = entry.has_merged &&
+        entry.merged_window_revision == query.window_revision &&
+        entry.merged_structural_version == query.structural_version &&
+        entry.merged_index_revision == query.index_revision &&
+        entry.merged_index_current == index_active
+    if merged_hit {
+        result.selection = entry.merged.clone()
+    } else {
+        entry.merged = child_run_merge_terminal(window_selection, query.window_ids.view_of(), index_selection)
+        entry.merged_window_revision = query.window_revision
+        entry.merged_structural_version = query.structural_version
+        entry.merged_index_revision = query.index_revision
+        entry.merged_index_current = index_active
+        entry.has_merged = true
+        result.selection = entry.merged.clone()
+    }
+
+    cache.entries.push(move entry)
+    let limit = std.num.max(1u64, cache.limit)
+    while cache.entries.len() > limit {
+        let _ = cache.entries.try_remove(0)
+    }
+    move result
+}
+
+/// Partition settled rows newest-first: active sections fold all settled
+/// rows under "Older"; idle sections show the newest four inline and fold
+/// the rest under "More". Failure counts cover only the hidden slice.
+pub fn child_run_partition_older(
+    has_active: bool,
+    older_ids: [str],
+    older_failed: [bool],
+) -> ChildRunDockPartition {
+    let result = ChildRunDockPartition {
+        variant: if has_active { .Older } else { .More }
+    }
+    let split = if has_active { 0u64 } else { CHILD_RUN_MAX_IDLE_VISIBLE_OLDER_ROWS }
+    for i in 0..older_ids.len() {
+        let failed = if i < older_failed.len() { older_failed[i] } else { false }
+        if i < split {
+            result.inline_item_ids.push(older_ids[i].clone())
+            result.inline_failed.push(failed)
+        } else {
+            result.hidden_item_ids.push(older_ids[i].clone())
+            result.hidden_failed.push(failed)
+            if failed { result.hidden_failed_count += 1 }
+        }
+    }
+    move result
+}
+
+pub fn child_run_filter_active_kind(
+    selection: ChildRunActiveSelection,
+    kind: ChildRunKind,
+) -> ChildRunActiveSelection {
+    let result = ChildRunActiveSelection {}
+    for i in 0..selection.item_ids.len() {
+        if selection.kinds[i] != kind { continue }
+        result.item_ids.push(selection.item_ids[i].clone())
+        result.kinds.push(selection.kinds[i])
+    }
+    if kind != .Workflow && !result.item_ids.is_empty() { result.has_active_native = true }
+    move result
+}
+
+pub fn child_run_filter_terminal_kind(
+    selection: ChildRunTerminalSelection,
+    kind: ChildRunKind,
+) -> ChildRunTerminalSelection {
+    let result = ChildRunTerminalSelection {}
+    for i in 0..selection.item_ids.len() {
+        if selection.kinds[i] != kind { continue }
+        result.item_ids.push(selection.item_ids[i].clone())
+        result.kinds.push(selection.kinds[i])
+        result.failed.push(selection.failed[i])
+    }
+    move result
+}

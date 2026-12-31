@@ -1,0 +1,54 @@
+namespace state
+
+priv fn cs_slash_descriptor(caps: str) -> Agent {
+    Agent {
+        kind: "sample",
+        name: "Sample",
+        installed: true,
+        auth: "authenticated",
+        environment: "",
+        presentation: "gui",
+        capabilities: caps.clone(),
+        raw: "{}"
+    }
+}
+
+test "agent slash commands reuse the host descriptor capability catalogue" {
+    let caps = r#"{"presentationMode":"gui","models":[],"modes":[],"efforts":[],"slashCommands":[{"id":"status","label":"status"},{"id":"skill:review","label":"Review","section":"skills","skillName":"review"}]}"#
+    let raw = "{\"kind\":\"sample\",\"label\":\"Sample\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":$caps}"
+    let descriptor = agent(std.json.Cursor.new(raw))?
+    let commands = agent_slash_commands(descriptor)
+    assert commands.len() == 2
+    assert commands[0].id == "status" && commands[1].id == "skill:review"
+    assert protocol.slash_command_display_id(commands[1]) == "review"
+    let .Some(found) = protocol.slash_command_match(commands[0], "sta") else {
+        assert false
+        return
+    }
+    assert found.tier == .Prefix
+    assert found.highlight is .Some(range) && range.start == 0 && range.end == 3
+    let .Some(skill_match) = protocol.slash_command_match(commands[1], "$$review") else {
+        assert false
+        return
+    }
+    assert skill_match.tier == .Prefix
+    assert skill_match.highlight is .Some(span) && span.start == 0 && span.end == 6
+}
+
+test "agent slash commands fail closed on missing or malformed capabilities" {
+    assert agent_slash_commands(cs_slash_descriptor(r#"{"presentationMode":"gui"}"#)).is_empty()
+    assert agent_slash_commands(cs_slash_descriptor(
+        r#"{"presentationMode":"gui","slashCommands":"nope"}"#
+    )).is_empty()
+    assert agent_slash_commands(cs_slash_descriptor("{broken")).is_empty()
+    assert agent_slash_commands(cs_slash_descriptor(
+        r#"{"slashCommands":[{"id":"x","label":"x","section":"other"}]}"#
+    )).is_empty()
+    assert agent_slash_commands(cs_slash_descriptor(
+        r#"{"slashCommands":[{"id":"","label":"x"}]}"#
+    )).is_empty()
+    let commands = agent_slash_commands(cs_slash_descriptor(
+        r#"{"slashCommands":[{"id":"status","label":"status","unknown":1}]}"#
+    ))
+    assert commands.len() == 1 && commands[0].id == "status"
+}

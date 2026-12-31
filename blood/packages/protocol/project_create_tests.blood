@@ -1,0 +1,296 @@
+namespace protocol
+
+priv fn pcp_test_same_json_text(a: str, b: str) -> bool fails { std.json.Bad } {
+    std.json.Value.parse(a)?.encode() == std.json.Value.parse(b)?.encode()
+}
+
+priv fn pcp_test_same_json_cursor(a: std.json.Cursor, b: str) -> bool fails { std.json.Bad } {
+    a.decode<std.json.Value>()?.encode() == std.json.Value.parse(b)?.encode()
+}
+
+test "project create names: validation messages and UTF-16 length boundary" {
+    assert project_create_validate_name("") == .Some("Enter a project name.")
+    assert project_create_validate_name("  \t ") == .Some("Enter a project name.")
+    assert project_create_validate_name(".") == .Some("That name isn't allowed.")
+    assert project_create_validate_name(" .. ") == .Some("That name isn't allowed.")
+    for invalid in ["a/b", "a\\b", "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b"] {
+        assert project_create_validate_name(invalid) == .Some("A name can't contain / \\ : * ? \" < > or |.")
+    }
+    let max = ""
+    for _ in 0..255u64 { max.push("a") }
+    assert project_create_validate_name(max) == .None
+    assert project_create_validate_name("${max}b") == .Some("That name is too long.")
+    let emoji = ""
+    for _ in 0..127u64 { emoji.push("😀") }
+    assert utf16_len(emoji) == 254u64 && project_create_validate_name(emoji) == .None
+    emoji.push("a")
+    assert utf16_len(emoji) == 255u64 && project_create_validate_name(emoji) == .None
+    emoji.push("b")
+    assert project_create_validate_name(emoji) == .Some("That name is too long.")
+    assert project_create_validate_name("项目 name") == .None
+}
+
+test "project create paths: parent, scratch target, split and runtime keys" {
+    assert project_create_parent_dir("/Users/me/code/app", "posix") == "/Users/me/code"
+    assert project_create_parent_dir("/Users/me/code/app/", "posix") == "/Users/me/code"
+    assert project_create_parent_dir("/Users", "posix") == "/"
+    assert project_create_parent_dir("/", "posix") == ""
+    assert project_create_parent_dir("relative", "posix") == "relative"
+    assert project_create_parent_dir("C:\\Users", "windows") == "C:\\"
+    assert project_create_parent_dir("C:\\Users\\me", "windows") == "C:\\Users"
+    assert project_create_parent_dir("D:\\code\\app", "windows") == "D:\\code"
+    assert project_create_parent_dir("\\\\wsl.localhost\\Ubuntu\\home\\me\\app", "wsl") == "\\\\wsl.localhost\\Ubuntu\\home\\me"
+
+    assert project_create_build_scratch_target_path("/Users/me/code/", "new", "posix") == "/Users/me/code/new"
+    assert project_create_build_scratch_target_path("C:\\code\\", "new", "windows") == "C:\\code\\new"
+    assert project_create_build_scratch_target_path("\\\\wsl.localhost\\Ubuntu\\home", "new", "wsl") == "\\\\wsl.localhost\\Ubuntu\\home\\new"
+
+    let leaf = project_create_split_path_leaf("/Users/me/code/app")
+    assert leaf.head == "/Users/me/code" && leaf.tail == "/app"
+    let win_leaf = project_create_split_path_leaf("C:\\code\\app")
+    assert win_leaf.head == "C:\\code" && win_leaf.tail == "\\app"
+    let bare = project_create_split_path_leaf("repo")
+    assert bare.head.is_empty() && bare.tail == "repo"
+    let root = project_create_split_path_leaf("/")
+    assert root.head.is_empty() && root.tail == "/"
+
+    let native = project_create_choice_native()
+    let wsl = project_create_choice_wsl("Ubuntu")
+    assert project_create_choice_valid(native) && project_create_choice_valid(wsl)
+    assert !project_create_choice_valid(ProjectCreateChoice { kind: "wsl", distro: " " })
+    assert !project_create_choice_valid(ProjectCreateChoice { kind: "other" })
+    assert project_create_runtime_key_choice(native) == "native"
+    assert project_create_runtime_key_choice(wsl) == "Ubuntu"
+    assert project_create_scratch_kind(native, "win32") == "windows"
+    assert project_create_scratch_kind(native, "darwin") == "posix"
+    assert project_create_scratch_kind(wsl, "win32") == "wsl"
+    let location = project_create_location_make(ProjectCreateLocationParts {
+        kind: "wsl", distro: "Ubuntu", linux_path: "/home/me", unc_path: "\\\\wsl.localhost\\Ubuntu\\home\\me"
+    })
+    let .Some(loc) = location else { assert false; return }
+    assert project_create_runtime_key_location(loc) == "Ubuntu"
+    assert project_create_validate_scratch_parent("", native) == .Some("Choose a parent folder.")
+    assert project_create_validate_scratch_parent("/work", wsl) ==
+        .Some("Choose a folder inside Ubuntu (a \\\\wsl.localhost path).")
+    assert project_create_validate_scratch_parent("\\\\wsl.localhost\\Ubuntu\\home", native) ==
+        .Some("That folder is inside WSL. Switch the runtime to that distro, or pick a native folder.")
+    assert project_create_validate_scratch_parent("/work", native) == .None
+    assert project_create_validate_scratch_parent("\\\\wsl.localhost\\Ubuntu\\home", wsl) == .None
+}
+
+test "project create folders: clone name extraction and WSL home defaults" {
+    assert project_create_clone_folder_name_repo("owner/repo") == "repo"
+    assert project_create_clone_folder_name_repo("repo") == "repo"
+    assert project_create_clone_folder_name_repo("owner/repo.GIT") == "repo"
+    assert project_create_clone_folder_name_repo("owner/repo.git") == "repo"
+    assert project_create_clone_folder_name_url("https://github.com/owner/repo.git") == "repo"
+    assert project_create_clone_folder_name_url("https://github.com/owner/repo") == "repo"
+    assert project_create_clone_folder_name_url("https://github.com/owner/repo.git?x=1#frag") == "repo"
+    assert project_create_clone_folder_name_url("git@github.com:owner/repo.git") == "repo"
+    assert project_create_clone_folder_name_url("  https://github.com/owner/repo.GIT/  ") == "repo.GIT"
+    assert project_create_clone_folder_name_url("https://github.com/") == "github.com"
+    assert project_create_clone_folder_name_url("") == ""
+    assert project_create_wsl_home_dir("Ubuntu") == "\\\\wsl.localhost\\Ubuntu\\home"
+}
+
+test "project create properties: valid names round-trip into scratch targets and clone leaves" {
+    for i in 0..64u64 {
+        let name = "project-${i}"
+        assert project_create_validate_name(name) is .None
+        let posix_parent = "/work/${i}"
+        let posix_target = project_create_build_scratch_target_path(posix_parent, name, "posix")
+        assert project_create_parent_dir(posix_target, "posix") == posix_parent
+        let windows_parent = "C:\\work\\${i}"
+        let windows_target = project_create_build_scratch_target_path(windows_parent, name, "windows")
+        assert project_create_parent_dir(windows_target, "windows") == windows_parent
+        let wsl_parent = "\\\\wsl.localhost\\Ubuntu\\home\\u${i}"
+        let wsl_target = project_create_build_scratch_target_path(wsl_parent, name, "wsl")
+        assert project_create_parent_dir(wsl_target, "wsl") == wsl_parent
+        assert project_create_clone_folder_name_url("https://host/owner/${name}.git") == name
+        assert project_create_clone_folder_name_url("git@host:owner/${name}.git") == name
+        assert project_create_clone_folder_name_repo("owner/${name}") == name
+        let .Some(loc) = project_create_derive_location(wsl_target, "win32") else { assert false; return }
+        assert loc.kind == "wsl" && loc.linux_path == "/home/u${i}/${name}" && loc.distro == "Ubuntu"
+    }
+}
+
+test "project create locations: derive, parse round-trip and DrvFs host paths" {
+    let .Some(posix) = project_create_derive_location("/Users/me/code/app", "darwin") else { assert false; return }
+    assert posix.kind == "posix" && posix.path == "/Users/me/code/app" && posix.remote_server_id.is_empty()
+    assert pcp_test_same_json_cursor(std.json.Cursor.new(posix.raw), r#"{"kind":"posix","path":"/Users/me/code/app"}"#)?
+    let .Some(windows) = project_create_derive_location("D:\\code", "win32") else { assert false; return }
+    assert windows.kind == "windows" && windows.path == "D:\\code"
+    assert pcp_test_same_json_cursor(std.json.Cursor.new(windows.raw), r#"{"kind":"windows","path":"D:\\code"}"#)?
+    let .Some(wsl) = project_create_derive_location("\\\\wsl.localhost\\Ubuntu-24.04\\home\\me\\app", "win32") else { assert false; return }
+    assert wsl.kind == "wsl" && wsl.distro == "Ubuntu-24.04" && wsl.linux_path == "/home/me/app" && wsl.path.is_empty()
+    assert wsl.unc_path == "\\\\wsl.localhost\\Ubuntu-24.04\\home\\me\\app"
+    let .Some(bare) = project_create_derive_location("\\\\wsl.localhost\\Ubuntu-24.04", "win32") else { assert false; return }
+    assert bare.kind == "wsl" && bare.linux_path == "/" && bare.distro == "Ubuntu-24.04"
+    assert project_create_derive_location("", "darwin").is_none()
+    let parsed = project_options_location(std.json.Cursor.new(wsl.raw))?
+    assert parsed.kind == "wsl" && parsed.distro == wsl.distro && parsed.linux_path == wsl.linux_path && parsed.unc_path == wsl.unc_path
+    assert parsed.raw == wsl.raw
+    let malformed: Option<ProjectOptionsLocation> = try project_options_location(std.json.Cursor.new("{}"))
+    assert malformed.is_none()
+
+    assert project_create_fs_path(posix) == "/Users/me/code/app"
+    let .Some(drive_mount) = project_create_location_make(ProjectCreateLocationParts {
+        kind: "wsl", distro: "Ubuntu", linux_path: "/mnt/c/Users/me/repo", unc_path: "\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\me\\repo"
+    }) else { assert false; return }
+    assert project_create_fs_path(drive_mount) == "C:\\Users\\me\\repo"
+    let .Some(drive_root) = project_create_location_make(ProjectCreateLocationParts {
+        kind: "wsl", distro: "Ubuntu", linux_path: "/mnt/d", unc_path: "\\\\wsl.localhost\\Ubuntu\\mnt\\d"
+    }) else { assert false; return }
+    assert project_create_fs_path(drive_root) == "D:\\"
+    let .Some(upper_mount) = project_create_location_make(ProjectCreateLocationParts {
+        kind: "wsl", distro: "Ubuntu", linux_path: "/mnt/C/repo", unc_path: "\\\\wsl.localhost\\Ubuntu\\mnt\\C\\repo"
+    }) else { assert false; return }
+    assert project_create_fs_path(upper_mount) == "\\\\wsl.localhost\\Ubuntu\\mnt\\C\\repo"
+    assert project_create_fs_path(wsl) == "\\\\wsl.localhost\\Ubuntu-24.04\\home\\me\\app"
+
+    let .Some(remote) = project_create_machine_location("mac", "/srv/app", .Some("linux")) else { assert false; return }
+    assert remote.kind == "posix" && remote.path == "/srv/app" && remote.remote_server_id == "mac"
+    assert pcp_test_same_json_cursor(std.json.Cursor.new(remote.raw), r#"{"kind":"posix","path":"/srv/app","remoteServerId":"mac"}"#)?
+    let .Some(remote_wsl) = project_create_machine_location("pc", "\\\\wsl.localhost\\Ubuntu\\home\\me", .None) else { assert false; return }
+    assert remote_wsl.kind == "wsl" && remote_wsl.distro == "Ubuntu" && remote_wsl.remote_server_id == "pc"
+    let .Some(remote_drive) = project_create_machine_location("pc", "C:\\work", .None) else { assert false; return }
+    assert remote_drive.kind == "windows" && remote_drive.remote_server_id == "pc"
+}
+
+test "project create payloads: exact project-command and procedure bodies with invalid input rejected" {
+    let add_opt: Option<str> = try project_create_add_existing_body("/srv/app", "  App  ", "ws-1")
+    let .Some(add) = add_opt else { assert false; return }
+    assert add == r#"{"kind":"add-existing","path":"/srv/app","name":"App","workspaceId":"ws-1"}"#
+    let plain_opt: Option<str> = try project_create_add_existing_body("/srv/app", "", "")
+    let .Some(add_plain) = plain_opt else { assert false; return }
+    assert add_plain == r#"{"kind":"add-existing","path":"/srv/app"}"#
+    let bad_add: Option<str> = try project_create_add_existing_body("", "", "")
+    assert bad_add.is_none()
+    let create_opt: Option<str> = try project_create_create_body("/Users/me/code", " new ")
+    let .Some(create) = create_opt else { assert false; return }
+    assert create == r#"{"kind":"create","parentPath":"/Users/me/code","name":"new"}"#
+    let bad_name: Option<str> = try project_create_create_body("/Users/me/code", "  ")
+    assert bad_name.is_none()
+    let bad_parent: Option<str> = try project_create_create_body("", "new")
+    assert bad_parent.is_none()
+    let url_source = project_create_clone_source_url("https://github.com/owner/repo.git")
+    let clone_url_opt: Option<str> = try project_create_clone_body("/srv/code", " repo ", url_source)
+    let .Some(clone_url) = clone_url_opt else { assert false; return }
+    assert clone_url == r#"{"kind":"clone","parentPath":"/srv/code","name":"repo","source":{"kind":"url","url":"https://github.com/owner/repo.git"}}"#
+    let gh_source = project_create_clone_source_github("owner/private", "github.com", "octocat")
+    let clone_gh_opt: Option<str> = try project_create_clone_body("\\\\wsl.localhost\\Ubuntu\\home\\dev", "private", gh_source)
+    let .Some(clone_gh) = clone_gh_opt else { assert false; return }
+    assert clone_gh == r#"{"kind":"clone","parentPath":"\\\\wsl.localhost\\Ubuntu\\home\\dev","name":"private","source":{"kind":"github","nameWithOwner":"owner/private","account":{"host":"github.com","login":"octocat"}}}"#
+    let bad_clone: Option<str> = try project_create_clone_body("/srv", "repo", project_create_clone_source_url(" "))
+    assert bad_clone.is_none()
+    let bad_source: Option<str> = try project_create_clone_source_json(project_create_clone_source_github("", "host", "login"))
+    assert bad_source.is_none()
+    let paths: Vec<str> = ["/work/api", "/work/web-app"]
+    let folders_opt: Option<str> = try project_create_from_folders_payload(" Libraries ", paths, "ws-1")
+    let .Some(folders) = folders_opt else { assert false; return }
+    assert folders == r#"{"name":"Libraries","paths":["/work/api","/work/web-app"],"workspaceId":"ws-1"}"#
+    let folders_remote_opt: Option<str> = try project_create_from_folders_payload("Libraries", paths, "")
+    let .Some(folders_remote) = folders_remote_opt else { assert false; return }
+    assert folders_remote == r#"{"name":"Libraries","paths":["/work/api","/work/web-app"]}"#
+    let empty_paths: Vec<str> = []
+    let bad_folders: Option<str> = try project_create_from_folders_payload("Libraries", empty_paths, "")
+    assert bad_folders.is_none()
+    let .Some(parent) = project_create_derive_location("/Users/me/code", "darwin") else { assert false; return }
+    let clone_payload_opt: Option<str> = try project_create_clone_repo_payload(parent, "repo", url_source)
+    let .Some(clone_payload) = clone_payload_opt else { assert false; return }
+    assert clone_payload == r#"{"parentLocation":{"kind":"posix","path":"/Users/me/code"},"name":"repo","source":{"kind":"url","url":"https://github.com/owner/repo.git"}}"#
+    assert project_create_browse_payload("") == r#"{"path":""}"#
+    assert project_create_browse_payload("\\\\wsl.localhost\\Ubuntu\\home") == r#"{"path":"\\\\wsl.localhost\\Ubuntu\\home"}"#
+}
+
+test "project create responses: full and bounded command results, clone path and failure text" {
+    let full = project_create_command_result(r#"{"projects":[{"id":"p1"}],"project":{"id":"p1","name":"App","location":{"kind":"posix","path":"/srv/app"},"createdAt":"t"},"created":true}"#)?
+    assert full.projects_present && full.has_project && !full.bounded
+    assert full.created is .Some(value) && value
+    assert pcp_test_same_json_text(full.project_raw, r#"{"id":"p1","name":"App","location":{"kind":"posix","path":"/srv/app"},"createdAt":"t"}"#)?
+    let bounded = project_create_command_result(r#"{"ok":true,"project":{"id":"p2","name":"B","location":{"kind":"posix","path":"/b"},"createdAt":"t"},"created":false}"#)?
+    assert bounded.bounded && !bounded.projects_present && bounded.has_project
+    assert bounded.created is .Some(value) && !value
+    let bare = project_create_command_result(r#"{"projects":[],"created":false}"#)?
+    assert bare.projects_present && !bare.has_project && bare.project_raw.is_empty()
+    let no_marker = project_create_command_result(r#"{"projects":[]}"#)?
+    assert no_marker.created.is_none()
+    let invalid_union: Option<ProjectCreateCommandResult> = try project_create_command_result(r#"{"project":{"id":"p1"}}"#)
+    assert invalid_union.is_none()
+    let bad_created: Option<ProjectCreateCommandResult> = try project_create_command_result(r#"{"projects":[],"created":"yes"}"#)
+    assert bad_created.is_none()
+    let bad_ok: Option<ProjectCreateCommandResult> = try project_create_command_result(r#"{"ok":false}"#)
+    assert bad_ok.is_none()
+    assert project_create_clone_result(r#"{"path":"/Users/me/code/repo"}"#)? == "/Users/me/code/repo"
+    let missing_path: Option<str> = try project_create_clone_result(r#"{}"#)
+    assert missing_path.is_none()
+    assert project_create_failure_text("permission_denied") == "Permission denied"
+    assert project_create_failure_text("scopes") == "Permission denied"
+    assert project_create_failure_text("unavailable") == "Host unreachable"
+    assert project_create_failure_text("network") == "Host unreachable"
+    assert project_create_failure_text("invalid-response") == "Invalid response"
+    assert project_create_failure_text("") == "Request failed"
+    assert project_create_failure_text("host_error") == "host_error"
+}
+
+test "project create contract: generated bodies project onto the v3 contract and match fixture requests" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    let schema = Schema.load(source)?
+    let fixture = provide { std.sys.Host } { std.sys.Fs.read_text("../protocol/remote/v3/fixtures/project-command-requests.json")? }
+    let cases = std.json.Cursor.new(fixture).field("cases")?
+    let seen: Vec<str> = []
+    while cases.next_elem()? is .Some(entry) {
+        let id = required(entry, "id")?
+        if id == "update" || id == "relocate" || id == "remove" { continue }
+        let request = entry.field("request")?
+        let body: str = match id {
+            "add-existing" => {
+                let name = request.str_or("name", "")?
+                project_create_add_existing_body(request.field("path")?.as_str()?, name, "")?
+            }
+            "create" => project_create_create_body(
+                request.field("parentPath")?.as_str()?, request.field("name")?.as_str()?)?
+            "clone-url" => project_create_clone_body(
+                request.field("parentPath")?.as_str()?, request.field("name")?.as_str()?,
+                project_create_clone_source_url(request.field("source")?.field("url")?.as_str()?))?
+            "clone-github" => {
+                let origin = request.field("source")?
+                project_create_clone_body(
+                    request.field("parentPath")?.as_str()?, request.field("name")?.as_str()?,
+                    project_create_clone_source_github(
+                        origin.field("nameWithOwner")?.as_str()?,
+                        origin.field("account")?.field("host")?.as_str()?,
+                        origin.field("account")?.field("login")?.as_str()?))?
+            }
+            _ => ""
+        }
+        assert !body.is_empty()
+        assert pcp_test_same_json_cursor(request, body)?
+        let projected = schema.project("route.project-command.request", body)?
+        assert pcp_test_same_json_text(projected, body)?
+        seen.push(id.clone())
+    }
+    assert seen == ["add-existing", "create", "clone-url", "clone-github"]
+
+    let .Some(parent) = project_create_derive_location("/Users/me/code", "darwin") else { assert false; return }
+    let clone_payload = project_create_clone_repo_payload(parent,
+        "repo", project_create_clone_source_url("https://github.com/owner/repo.git"))?
+    let import_body = call_body("cloneRepo", clone_payload)?
+    let checked_clone = schema.procedure_body(import_body)?
+    assert call_name(checked_clone)? == "cloneRepo"
+    let paths: Vec<str> = ["/work/api", "/work/web-app"]
+    let folders_body = call_body("createProjectFromFolders",
+        project_create_from_folders_payload("Libraries", paths, "ws-1")?)?
+    let checked_folders = schema.procedure_body(folders_body)?
+    assert call_name(checked_folders)? == "createProjectFromFolders"
+    let browse_body = call_body("browseHostDirectory", project_create_browse_payload(""))?
+    let checked_browse = schema.procedure_body(browse_body)?
+    assert call_name(checked_browse)? == "browseHostDirectory"
+}
+
+test "clone names keep Unicode scalar boundaries while stripping a case-insensitive extension" {
+    for name in ["広場","a🌿b","бір","éclair"] {
+        assert project_create_clone_folder_name_url("https://example.test/team/$name")==name
+        assert project_create_clone_folder_name_url("https://example.test/team/$name.GiT")==name
+    }
+}

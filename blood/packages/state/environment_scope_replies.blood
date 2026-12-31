@@ -1,0 +1,515 @@
+namespace state
+
+pub fn environment_scope_consume(
+    mut sessions: EnvironmentScopeSessions, mut management: EnvironmentScopeManagement,
+    mut c: Connection,
+) {
+    let count = management.actions.len()
+    let i = 0u64
+    while i < count {
+        let action = management.actions[i].clone()
+        if !action.active || action.done {
+            i += 1
+            continue
+        }
+        if action.token == 0 {
+            if action.kind == "pair" && action.phase == "pair_exchange" {
+                let authority = action.authority.clone()
+                let authority_live = if authority is .Some(owner_auth) {
+                    owner_auth.matches(c) && c.phase == .Live
+                } else { false }
+                if !authority_live {
+                    let _ = environment_scope_dispose_pair_client(
+                        mut sessions, mut management, action.pair_client_index,
+                        action.pair_parent_kind.clone(), action.pair_parent_id.clone(),
+                        action.environment_id.clone(), action.pair_grant_owner)
+                    action.pair_has_client = false
+                    action.pair_credential = ""
+                    action.active = false
+                    action.done = true
+                    action.ok = false
+                    action.error = "Connection changed. Retry the action."
+                    action.retryable = true
+                    management.actions[i] = action
+                }
+            }
+            i += 1
+            continue
+        }
+        let owner_opt = action.authority.clone()
+        let .Some(owner) = owner_opt else {
+            action.token = 0
+            action.active = false
+            action.done = true
+            action.ok = false
+            action.error = "Connection changed. Retry the action."
+            action.retryable = true
+            if action.kind == "refresh" {
+                environment_scope_bucket_set_status(
+                    mut management, action.parent_key.clone(), "error",
+                    "Connection changed. Retry the action.")
+            }
+            management.actions[i] = action
+            i += 1
+            continue
+        }
+        if !owner.matches(c) || c.phase != .Live {
+            environment_scope_release_receipt(mut c, action.token, owner)
+            action.token = 0
+            action.active = false
+            action.done = true
+            action.ok = false
+            action.error = "Connection changed. Retry the action."
+            action.retryable = true
+            if action.kind == "refresh" {
+                environment_scope_bucket_set_status(
+                    mut management, action.parent_key.clone(), "error",
+                    "Connection changed. Retry the action.")
+            }
+            management.actions[i] = action
+            i += 1
+            continue
+        }
+        let receipt = c.receipt(action.token)
+        let .Some(reply) = receipt else {
+            i += 1
+            continue
+        }
+        action.token = 0
+        let phase = action.phase.clone()
+        if phase == "list" {
+            if reply.ok() {
+                let rows_opt = environment_scope_parse_list_data(reply.data)
+                if rows_opt is .Some(rows) {
+                    environment_scope_refresh_apply(
+                        mut management, action.parent_key.clone(), rows)
+                    action.ok = true
+                    action.error = ""
+                    action.retryable = false
+                    action.active = false
+                    action.done = true
+                } else {
+                    let text = environment_scope_host_rejected_error()
+                    environment_scope_bucket_set_status(
+                        mut management, action.parent_key.clone(), "error", text)
+                    action.ok = false
+                    action.error = text.clone()
+                    action.retryable = true
+                    action.active = false
+                    action.done = true
+                }
+            } else {
+                let text = environment_scope_reply_error(reply)
+                environment_scope_bucket_set_status(
+                    mut management, action.parent_key.clone(), "error", text)
+                action.ok = false
+                action.error = text.clone()
+                action.retryable = true
+                action.active = false
+                action.done = true
+            }
+        } else if phase == "get_update" || phase == "get_delete" {
+            if reply.ok() {
+                let parsed = environment_scope_parse_result_data(reply.data)
+                let .Some(projection) = parsed else {
+                    let text = environment_scope_host_rejected_error()
+                    action.ok = false
+                    action.error = text.clone()
+                    action.retryable = true
+                    action.active = false
+                    action.done = true
+                    management.actions[i] = action
+                    i += 1
+                    continue
+                }
+                if projection.environment_id != action.environment_id {
+                    let text = environment_scope_host_rejected_error()
+                    action.ok = false
+                    action.error = text.clone()
+                    action.retryable = true
+                    action.active = false
+                    action.done = true
+                    management.actions[i] = action
+                    i += 1
+                    continue
+                }
+                let revision = projection.revision
+                environment_scope_remember_projection(
+                    mut management, action.parent_key.clone(), projection)
+                if phase == "get_update" {
+                    let body_opt = protocol.environment_scope_update_body(revision, action.patch)
+                    let path_opt = protocol.environment_scope_item_path(action.environment_id, "")
+                    if body_opt is .None || path_opt is .None {
+                        let text = environment_scope_host_rejected_error()
+                        action.ok = false
+                        action.error = text.clone()
+                        action.retryable = false
+                        action.active = false
+                        action.done = true
+                    } else {
+                        let body = body_opt ?? ""
+                        let path = path_opt ?? ""
+                        let sent: Option<u64> = try c.request_json(
+                            "environment-update", Command { path: path.clone(), body: body.clone() })
+                        if sent is .Some(token) {
+                            action.phase = "update"
+                            action.operation = "environment-update"
+                            action.path = path
+                            action.body = body
+                            action.expected_revision = revision
+                            action.token = token
+                            action.authority = .Some(CatalogAuthority.capture(c))
+                            action.active = true
+                            action.done = false
+                        } else {
+                            let text = environment_scope_host_rejected_error()
+                            action.ok = false
+                            action.error = text.clone()
+                            action.retryable = true
+                            action.active = false
+                            action.done = true
+                        }
+                    }
+                } else {
+                    let body_opt = protocol.environment_scope_revision_body(revision)
+                    let path_opt = protocol.environment_scope_item_path(action.environment_id, "delete")
+                    if body_opt is .None || path_opt is .None {
+                        let text = environment_scope_host_rejected_error()
+                        action.ok = false
+                        action.error = text.clone()
+                        action.retryable = false
+                        action.active = false
+                        action.done = true
+                    } else {
+                        let body = body_opt ?? ""
+                        let path = path_opt ?? ""
+                        let sent: Option<u64> = try c.request_json(
+                            "environment-delete", Command { path: path.clone(), body: body.clone() })
+                        if sent is .Some(token) {
+                            action.phase = "delete"
+                            action.operation = "environment-delete"
+                            action.path = path
+                            action.body = body
+                            action.expected_revision = revision
+                            action.token = token
+                            action.authority = .Some(CatalogAuthority.capture(c))
+                            action.active = true
+                            action.done = false
+                        } else {
+                            let text = environment_scope_host_rejected_error()
+                            action.ok = false
+                            action.error = text.clone()
+                            action.retryable = true
+                            action.active = false
+                            action.done = true
+                        }
+                    }
+                }
+            } else {
+                let text = environment_scope_reply_error(reply)
+                action.ok = false
+                action.error = text.clone()
+                action.retryable = true
+                action.active = false
+                action.done = true
+            }
+        } else if phase == "update" || phase == "connect" {
+            if reply.ok() {
+                let parsed = environment_scope_parse_result_data(reply.data)
+                let .Some(projection) = parsed else {
+                    let text = environment_scope_host_rejected_error()
+                    action.ok = false
+                    action.error = text.clone()
+                    action.retryable = true
+                    action.active = false
+                    action.done = true
+                    management.actions[i] = action
+                    i += 1
+                    continue
+                }
+                if projection.environment_id == action.environment_id {
+                    environment_scope_remember_projection(
+                        mut management, action.parent_key.clone(), projection)
+                    action.ok = true
+                    action.error = ""
+                    action.retryable = false
+                    action.active = false
+                    action.done = true
+                } else {
+                    let text = environment_scope_host_rejected_error()
+                    action.ok = false
+                    action.error = text.clone()
+                    action.retryable = true
+                    action.active = false
+                    action.done = true
+                }
+            } else {
+                let text = environment_scope_reply_error(reply)
+                action.ok = false
+                action.error = text.clone()
+                action.retryable = true
+                action.active = false
+                action.done = true
+            }
+        } else if phase == "delete" {
+            if reply.ok() {
+                environment_scope_forget_projection(
+                    mut management, action.parent_key.clone(), action.environment_id.clone())
+                action.ok = true
+                action.error = ""
+                action.retryable = false
+                action.active = false
+                action.done = true
+            } else {
+                let text = environment_scope_reply_error(reply)
+                action.ok = false
+                action.error = text.clone()
+                action.retryable = true
+                action.active = false
+                action.done = true
+            }
+        } else if phase == "pair_request" {
+            let parsed = environment_scope_parse_pairing_data(reply.data)
+            if !reply.ok() {
+                let text = environment_scope_reply_error(reply)
+                action.ok = false
+                action.error = text.clone()
+                action.retryable = true
+                action.active = false
+                action.done = true
+            } else if parsed is .Some(parsed_value) {
+                let (pair_env, pair_endpoint, pair_credential, child_id) = parsed_value
+                if pair_env != action.environment_id || pair_credential.is_empty() || child_id.is_empty() {
+                    let text = environment_scope_invalid_pairing_error()
+                    action.ok = false
+                    action.error = text.clone()
+                    action.retryable = false
+                    action.active = false
+                    action.done = true
+                } else {
+                    let parent_ref = if action.pair_parent_kind == "connection" {
+                        protocol.environment_scope_connection_ref(action.pair_parent_id.clone())
+                    } else {
+                        protocol.environment_scope_managed_ref(action.pair_parent_id.clone())
+                    }
+                    let existing_opt = environment_scope_find_environment_record(
+                        sessions, parent_ref, action.environment_id.clone())
+                    let existing_key = ""
+                    let existing_child = ""
+                    if existing_opt is .Some(existing) {
+                        existing_key = environment_scope_server_key(existing)
+                        existing_child = existing.child_desktop_id.clone()
+                    }
+                    if !existing_child.is_empty() && existing_child != child_id {
+                        let text = environment_scope_identity_changed_error()
+                        action.ok = false
+                        action.error = text.clone()
+                        action.retryable = false
+                        action.active = false
+                        action.done = true
+                    } else {
+                        let parent_endpoint = environment_scope_management_parent_endpoint(
+                            sessions, parent_ref, c)
+                        let endpoint = ""
+                        let endpoint_ok = false
+                        if parent_endpoint is .Some(p_endpoint) {
+                            let resolved = protocol.environment_scope_pairing_endpoint(
+                                p_endpoint, pair_endpoint, action.environment_id)
+                            if resolved is .Some(value) {
+                                endpoint = value.clone()
+                                endpoint_ok = true
+                            }
+                        }
+                        let subject_opt = protocol.environment_scope_grant_subject(
+                            parent_ref, action.environment_id)
+                        if !endpoint_ok {
+                            let text = environment_scope_invalid_pairing_error()
+                            action.ok = false
+                            action.error = text.clone()
+                            action.retryable = false
+                            action.active = false
+                            action.done = true
+                        } else if subject_opt is .Some(subject) {
+                            let owner = acquire_refresh_ownership(mut sessions.grants, subject)
+                            let pin = environment_scope_approved_parent_pin(sessions, parent_ref)
+                            let client_id = environment_scope_next_management_id(mut management)
+                            management.pairing_clients.push(EnvironmentScopePairingClient {
+                                id: client_id, disposed: false, dispose_count: 0, pin: pin
+                            })
+                            action.pair_existing_connection_id = existing_key
+                            action.pair_endpoint = endpoint
+                            action.pair_credential = pair_credential
+                            action.pair_child_desktop_id = child_id
+                            action.pair_has_client = true
+                            action.pair_client_index = management.pairing_clients.len() - 1
+                            action.pair_grant_owner = owner
+                            action.phase = "pair_exchange"
+                            action.active = true
+                            action.done = false
+                            action.ok = false
+                            action.error = ""
+                            action.token = 0
+                        } else {
+                            let text = environment_scope_invalid_pairing_error()
+                            action.ok = false
+                            action.error = text.clone()
+                            action.retryable = false
+                            action.active = false
+                            action.done = true
+                        }
+                    }
+                }
+            } else {
+                let text = environment_scope_invalid_pairing_error()
+                action.ok = false
+                action.error = text.clone()
+                action.retryable = false
+                action.active = false
+                action.done = true
+            }
+        }
+        management.actions[i] = action
+        i += 1
+    }
+}
+
+pub fn environment_scope_pairing_exchange_reply(
+    mut sessions: EnvironmentScopeSessions, mut management: EnvironmentScopeManagement,
+    mut c: Connection, action_id: u64, ok: bool, access_token: str,
+    refresh_token: str, scopes: Vec<str>, descriptor_label: str, error_message: str,
+    new_connection_id: str,
+) -> bool {
+    let .Some(index) = environment_scope_action_index(management, action_id) else { return false }
+    let action = management.actions[index].clone()
+    if !action.active || action.done || action.phase != "pair_exchange" { return false }
+    let client_index = action.pair_client_index
+    let owner = action.pair_grant_owner
+    let parent_kind = action.pair_parent_kind.clone()
+    let parent_id = action.pair_parent_id.clone()
+    let environment_id = action.environment_id.clone()
+    let authority = action.authority.clone()
+    let authority_ok = if authority is .Some(owner_auth) {
+        owner_auth.matches(c) && c.phase == .Live
+    } else { false }
+    let access_ok = !access_token.is_empty() && protocol.header_value(access_token)
+    let refresh_ok = refresh_token.is_empty() || protocol.header_value(refresh_token)
+    let connection_id = if !action.pair_existing_connection_id.is_empty() {
+        action.pair_existing_connection_id.clone()
+    } else {
+        new_connection_id.clone()
+    }
+    let parent_ref = if action.pair_parent_kind == "connection" {
+        protocol.environment_scope_connection_ref(action.pair_parent_id.clone())
+    } else {
+        protocol.environment_scope_managed_ref(action.pair_parent_id.clone())
+    }
+    let subject_opt = protocol.environment_scope_grant_subject(parent_ref, environment_id)
+    let parent_endpoint_opt = environment_scope_management_parent_endpoint(sessions, parent_ref, c)
+    let parent_live = parent_endpoint_opt.is_some()
+    let grant_ok = true
+    if authority_ok && ok && access_ok && !connection_id.is_empty() &&
+        parent_live && refresh_ok && !refresh_token.is_empty() {
+        if subject_opt is .Some(subject) {
+            let rotated = refresh_grants_rotate_owned(
+                mut sessions.grants, subject, refresh_token, owner)
+            if rotated is .None { grant_ok = false }
+        } else {
+            grant_ok = false
+        }
+    }
+    let _ = environment_scope_dispose_pair_client(
+        mut sessions, mut management, client_index, parent_kind, parent_id,
+        environment_id, owner)
+    action.pair_has_client = false
+    action.pair_credential = ""
+    if !authority_ok {
+        action.active = false
+        action.done = true
+        action.ok = false
+        action.error = "Connection changed. Retry the action."
+        action.retryable = true
+        management.actions[index] = action
+        return false
+    }
+    if !ok {
+        let text = if error_message.is_empty() {
+            environment_scope_host_rejected_error()
+        } else {
+            error_message.clone()
+        }
+        action.active = false
+        action.done = true
+        action.ok = false
+        action.error = text.clone()
+        action.retryable = true
+        management.actions[index] = action
+        return false
+    }
+    if !access_ok {
+        let text = environment_scope_host_rejected_error()
+        action.active = false
+        action.done = true
+        action.ok = false
+        action.error = text.clone()
+        action.retryable = false
+        management.actions[index] = action
+        return false
+    }
+    if connection_id.is_empty() {
+        let text = environment_scope_host_rejected_error()
+        action.active = false
+        action.done = true
+        action.ok = false
+        action.error = text.clone()
+        action.retryable = false
+        management.actions[index] = action
+        return false
+    }
+    if !refresh_ok || !grant_ok || !parent_live {
+        let text = environment_scope_host_rejected_error()
+        action.active = false
+        action.done = true
+        action.ok = false
+        action.error = text.clone()
+        action.retryable = true
+        management.actions[index] = action
+        return false
+    }
+    let existing_opt = environment_scope_find_server(sessions, connection_id)
+    let label = if !descriptor_label.is_empty() {
+        descriptor_label.clone()
+    } else if existing_opt is .Some(existing) && !existing.label.is_empty() {
+        existing.label.clone()
+    } else {
+        action.pair_child_desktop_id.clone()
+    }
+    let known = protocol.known_scopes(scopes)
+    let record = EnvironmentScopeServer {
+        connection_id: connection_id.clone(),
+        desktop_id: action.pair_child_desktop_id.clone(),
+        label: label,
+        endpoint: action.pair_endpoint.clone(),
+        access_token: access_token.clone(),
+        scopes: known,
+        transport_kind: "environment",
+        environment_id: environment_id.clone(),
+        child_desktop_id: action.pair_child_desktop_id.clone(),
+        parent_connection_id: if parent_ref.kind == .Connection { .Some(parent_ref.id.clone()) } else { .None },
+        managed_host_desktop_id: if parent_ref.kind == .Managed { .Some(parent_ref.id.clone()) } else { .None }
+    }
+    environment_scope_put_server(mut sessions, record)
+    let generation = environment_scope_bump_generation(mut management, connection_id)
+    management.intents.push(EnvironmentScopeIntent {
+        kind: "reconnect", connection_id: connection_id.clone(), generation: generation
+    })
+    action.result_connection_id = connection_id.clone()
+    action.result_generation = generation
+    action.pair_connection_id = connection_id
+    action.ok = true
+    action.error = ""
+    action.retryable = false
+    action.active = false
+    action.done = true
+    management.actions[index] = action
+    true
+}

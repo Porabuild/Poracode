@@ -1,0 +1,229 @@
+namespace protocol
+
+priv fn tt_proto_agent_json(
+    kind: str, label: str, installed: bool, auth: str, gui_auth: str, mode: str,
+    models: str, override_models: str,
+) -> str {
+    let gui = if gui_auth.is_empty() { "" } else { ",\"presentationAuthStates\":{\"gui\":${std.json.encode(gui_auth)}}" }
+    let override = if override_models.is_empty() {
+        ""
+    } else {
+        ",\"presentationCapabilities\":{\"gui\":{\"models\":$override_models}}"
+    }
+    let caps = "{\"presentationMode\":${std.json.encode(mode)},\"presentationModes\":[${std.json.encode(mode)}],\"models\":$models$override}"
+    "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(label)},\"installed\":$installed,\"authState\":${std.json.encode(auth)}$gui,\"capabilities\":$caps}"
+}
+
+priv fn tt_proto_models(id: str) -> str {
+    "[{\"id\":${std.json.encode(id)},\"label\":${std.json.encode(id)}}]"
+}
+
+test "thread transfer ids digests and ranges use closed wire formats" {
+    assert thread_transfer_valid_id("fixture-transfer")
+    assert thread_transfer_valid_id("A1234567")
+    assert !thread_transfer_valid_id("short")
+    assert !thread_transfer_valid_id("-leading-hyphen")
+    assert !thread_transfer_valid_id("has_underscore")
+    assert !thread_transfer_valid_id("has space here")
+    let long = std.text.repeat("a", 65)
+    assert !thread_transfer_valid_id(long)
+    let longest = std.text.repeat("a", 64)
+    assert thread_transfer_valid_id(longest)
+    assert thread_transfer_valid_sha256(std.text.repeat("f", 64))
+    assert !thread_transfer_valid_sha256(std.text.repeat("F", 64))
+    assert !thread_transfer_valid_sha256(std.text.repeat("f", 63))
+    assert thread_transfer_valid_commit(std.text.repeat("a", 40))
+    assert thread_transfer_valid_commit(std.text.repeat("b", 64))
+    assert !thread_transfer_valid_commit(std.text.repeat("a", 41))
+    assert !thread_transfer_valid_commit(std.text.repeat("g", 40))
+    let decoded = thread_transfer_decode_chunk("YWJjZA==")
+    assert decoded is .Some(bytes) && bytes.len() == 4 && bytes[0] == 97 && bytes[1] == 98
+    assert thread_transfer_decode_chunk("not base64!").is_none()
+    let path = thread_transfer_upload_path("fixture-transfer", 4, 6, std.text.repeat("f", 64)) ?? ""
+    assert path == "/api/thread-transfers/fixture-transfer/package?offset=4&total=6&sha256=${std.text.repeat("f", 64)}"
+    assert thread_transfer_upload_path("fixture-transfer", 6, 6, std.text.repeat("f", 64)).is_none()
+    assert thread_transfer_upload_path("short", 0, 6, std.text.repeat("f", 64)).is_none()
+    assert (thread_transfer_history_path("thread one") ?? "") == "/api/threads/thread%20one/history?runtimePage=1&targetTimelineEntryCount=1&omitScrollback=1&notices=v1"
+    assert (thread_transfer_interrupt_path("thread-1") ?? "") == "/api/threads/thread-1/interrupt"
+    assert thread_transfer_agents_path() == "/api/agent-statuses?slashCommands=0"
+    let describe = thread_transfer_command_describe("thread-1") ?? ""
+    assert describe == "{\"kind\":\"describe\",\"threadId\":\"thread-1\"}"
+    let plan = thread_transfer_command_plan("project-b", ["git.example.test/team/repo"]) ?? ""
+    assert plan == "{\"kind\":\"plan\",\"projectId\":\"project-b\",\"repoIdentities\":[\"git.example.test/team/repo\"]}"
+    let exported = thread_transfer_command_export("fixture-transfer", "thread-1", [std.text.repeat("b", 40)]) ?? ""
+    assert exported.contains("\"kind\":\"export\"") && exported.contains("\"threadId\":\"thread-1\"")
+    assert thread_transfer_command_export("fixture-transfer", "thread-1", ["short"]).is_none()
+    let read = thread_transfer_command_read("fixture-transfer", 0, THREAD_TRANSFER_CHUNK_MAX_BYTES) ?? ""
+    assert read == "{\"kind\":\"read\",\"transferId\":\"fixture-transfer\",\"offset\":0,\"length\":4194304}"
+    assert thread_transfer_command_read("fixture-transfer", 0, 0).is_none()
+    assert (thread_transfer_command_release("fixture-transfer") ?? "") == "{\"kind\":\"release\",\"transferId\":\"fixture-transfer\"}"
+    assert (thread_transfer_command_abort("fixture-transfer") ?? "") == "{\"kind\":\"abort\",\"transferId\":\"fixture-transfer\"}"
+}
+
+test "thread transfer capability comes from environment and caps declarations" {
+    let current = thread_transfer_capability_from_capabilities(
+        "{\"threadTransfer\":{\"versions\":[1],\"carriesCrew\":true}}")
+    assert thread_transfer_capability_supports(current)
+    assert current.carries_crew
+    let older = thread_transfer_capability_from_capabilities(
+        "{\"threadTransfer\":{\"versions\":[]}}")
+    assert !thread_transfer_capability_supports(older) && !older.carries_crew
+    let absent = thread_transfer_capability_from_capabilities("{}")
+    assert absent.versions.is_empty() && !absent.carries_crew
+    let malformed = thread_transfer_capability_from_capabilities("{oops")
+    assert !thread_transfer_capability_supports(malformed)
+    let wrong_field = thread_transfer_capability_from_capabilities(
+        "{\"threadTransfer\":{\"versions\":[1],\"carriesCrew\":\"true\"}}")
+    assert !wrong_field.carries_crew
+    let environment = "{\"desktopId\":\"host-a\",\"label\":\"Fixture\",\"capabilities\":{\"threadTransfer\":{\"versions\":[1],\"carriesCrew\":false}}}"
+    let parsed = thread_transfer_capability_from_environment(environment)
+    assert thread_transfer_capability_supports(parsed) && !parsed.carries_crew
+    let missing = thread_transfer_capability_from_environment("{\"desktopId\":\"host-a\"}")
+    assert !thread_transfer_capability_supports(missing)
+}
+
+test "thread transfer result parsers validate source plan export read commit and acks" {
+    let git_head = std.text.repeat("a", 40)
+    let describe = "{\"kind\":\"describe\",\"source\":{\"threadId\":\"thread-1\",\"title\":\"Fixture\",\"agentKind\":\"fixture-source\",\"presentationMode\":\"gui\",\"blocker\":\"busy\",\"git\":{\"branch\":\"feature\",\"head\":\"$git_head\",\"changedFiles\":2,\"repoIdentities\":[\"git.example.test/team/repo\"]}}}"
+    let source = thread_transfer_source_from_describe(describe)?
+    assert source.thread_id == "thread-1" && source.blocker == "busy" && source.has_git
+    assert source.git.branch == "feature" && source.git.changed_files == 2
+    assert source.git.repo_identities == ["git.example.test/team/repo"]
+    let plain = "{\"kind\":\"describe\",\"source\":{\"threadId\":\"thread-1\",\"title\":\"Fixture\",\"agentKind\":\"fixture-source\",\"presentationMode\":\"gui\",\"git\":null}}"
+    let plain_source = thread_transfer_source_from_describe(plain)?
+    assert !plain_source.has_git && plain_source.blocker.is_empty()
+    let wrong: Option<ThreadTransferSource> = try thread_transfer_source_from_describe("{\"kind\":\"plan\"}")
+    assert wrong.is_none()
+    let plan = thread_transfer_plan_from_result("{\"kind\":\"plan\",\"projects\":[{\"projectId\":\"project-b\",\"name\":\"Bee\",\"matched\":true,\"git\":true}],\"haves\":[\"$git_head\"]}")?
+    assert plan.projects.len() == 1 && plan.projects[0].name == "Bee" && plan.haves.len() == 1
+    let export = thread_transfer_export_from_result("{\"kind\":\"export\",\"transferId\":\"fixture-transfer\",\"byteLength\":6,\"sha256\":\"${std.text.repeat("f", 64)}\",\"summary\":{\"itemCount\":2,\"turnCount\":1,\"attachmentCount\":0,\"git\":{\"head\":\"$git_head\",\"changedFiles\":1,\"basisCount\":1,\"bundleBytes\":10}}}")?
+    assert export.byte_length == 6 && export.has_git && export.git.basis_count == 1
+    let read = thread_transfer_read_from_result("{\"kind\":\"read\",\"offset\":4,\"data\":\"ZWY=\"}")?
+    assert read.offset == 4 && read.data == "ZWY="
+    let thread_json = "{\"id\":\"moved-1\",\"projectId\":\"project-b\",\"title\":\"Fixture\",\"agentKind\":\"fixture-source\",\"config\":{\"model\":\"model-a\"},\"status\":\"inactive\",\"attention\":\"none\",\"canResumeWithConfig\":false,\"archived\":false,\"done\":false,\"starred\":false,\"presentationMode\":\"gui\",\"createdAt\":\"2026-11-01T10:00:00.000Z\",\"updatedAt\":\"2026-11-01T10:00:00.000Z\"}"
+    let commit = thread_transfer_commit_from_result("{\"kind\":\"commit\",\"thread\":$thread_json,\"branch\":\"feature\",\"branchRenamed\":false,\"replayed\":true}")?
+    assert commit.thread_id == "moved-1" && commit.project_id == "project-b"
+    assert commit.branch == "feature" && !commit.branch_renamed && commit.replayed
+    assert commit.thread_raw.contains("\"agentKind\":\"fixture-source\"")
+    assert thread_transfer_ack_from_result("{\"kind\":\"release\",\"ok\":true}", "release")
+    assert !thread_transfer_ack_from_result("{\"kind\":\"abort\",\"ok\":true}", "release")
+    assert thread_transfer_upload_received_from_result("{\"received\":4}") == .Some(4)
+    assert thread_transfer_upload_received_from_result("{\"received\":-1}").is_none()
+}
+
+test "thread transfer agent readiness honors gui auth presentation override and source first ordering" {
+    let source = tt_proto_agent_json("fixture-source", "Fixture Source", true, "authenticated", "", "gui", tt_proto_models("model-source"), "")
+    let other = tt_proto_agent_json("fixture-other", "Fixture Other", true, "authenticated", "", "gui", tt_proto_models("model-other"), "")
+    let terminal_only = tt_proto_agent_json("fixture-helper", "Fixture Helper", true, "authenticated", "", "terminal", tt_proto_models("model-fast"), "")
+    let missing_gui = tt_proto_agent_json("fixture-missing", "Fixture Missing", true, "authenticated", "missing", "gui", tt_proto_models("model-missing"), "")
+    let not_installed = tt_proto_agent_json("fixture-off", "Fixture Off", false, "authenticated", "", "gui", tt_proto_models("model-off"), "")
+    let no_models = tt_proto_agent_json("fixture-empty", "Fixture Empty", true, "authenticated", "", "gui", "[]", "")
+    let override_empty = tt_proto_agent_json("fixture-override", "Fixture Override", true, "authenticated", "", "gui", tt_proto_models("model-top"), "[]")
+    let override_ready = tt_proto_agent_json("fixture-override-ok", "Fixture Override Ok", true, "authenticated", "", "gui", "[]", tt_proto_models("model-override"))
+    let wire = "{\"windows\":[$source,$other,$terminal_only,$missing_gui,$not_installed,$no_models,$override_empty,$override_ready],\"wsl\":[],\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}"
+    let roster = thread_transfer_roster_agents(wire)?
+    assert roster.len() == 8
+    assert roster[0].kind == "fixture-source" && roster[0].gui_auth_state == "authenticated"
+    assert roster[3].gui_auth_state == "missing"
+    let ready = thread_transfer_ready_agents(roster, "fixture-source", "model-source")
+    assert ready.len() == 3
+    assert ready[0].kind == "fixture-source" && ready[0].label == "Fixture Source"
+    assert ready[1].kind == "fixture-other" && ready[2].kind == "fixture-override-ok"
+    assert thread_transfer_source_agent_ready(ready, true, "fixture-source")
+    assert !thread_transfer_source_agent_ready(ready, true, "fixture-absent")
+    assert thread_transfer_source_agent_ready([], false, "fixture-absent")
+    let slim = thread_transfer_agent_slim_list(ready)
+    assert slim.len() == 3 && slim[0].capabilities.contains("\"models\"")
+    assert thread_transfer_agent_supports_gui(roster[1].capabilities)
+    assert !thread_transfer_agent_supports_gui(roster[2].capabilities)
+}
+
+test "thread transfer capabilities resolve model effort and fast under gui override" {
+    assert thread_transfer_resolve_model(["model-a", "model-b"], "model-b") == "model-b"
+    assert thread_transfer_resolve_model(["model-a", "model-b"], "missing") == "model-a"
+    assert thread_transfer_resolve_model([], "missing") == ""
+    let caps = "{\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"models\":[{\"id\":\"model-a\",\"label\":\"Model A\"}],\"efforts\":[\"low\",\"high\"],\"modelEfforts\":{\"model-a\":[\"high\"]},\"fastModels\":[\"model-a\"],\"fastDisabledReason\":\"Fast is disabled for this account\"}"
+    assert thread_transfer_gui_models_from_capabilities(caps) == ["model-a"]
+    assert thread_transfer_gui_model_efforts(caps, "model-a") == ["high"]
+    assert thread_transfer_gui_model_efforts(caps, "model-b") == ["low", "high"]
+    let fast = thread_transfer_gui_fast(caps, "model-a")
+    assert fast.supported && !fast.available && fast.reason == "Fast is disabled for this account"
+    let override = "{\"presentationMode\":\"terminal\",\"presentationModes\":[\"terminal\",\"gui\"],\"models\":[{\"id\":\"model-top\",\"label\":\"Top\"}],\"efforts\":[\"low\"],\"modelEfforts\":{},\"presentationCapabilities\":{\"gui\":{\"models\":[{\"id\":\"model-override\",\"label\":\"Override\"}],\"efforts\":[\"medium\"],\"modelEfforts\":{\"model-override\":[\"medium\"]},\"fastModels\":[\"model-override\"]}}}"
+    assert thread_transfer_gui_models_from_capabilities(override) == ["model-override"]
+    assert thread_transfer_gui_model_efforts(override, "model-override") == ["medium"]
+    assert thread_transfer_gui_fast(override, "model-override").available
+    assert !thread_transfer_gui_fast(override, "model-top").supported
+}
+
+test "thread transfer config redaction strips host bindings and repo identity strips credentials" {
+    let config = "{\"model\":\"model-a\",\"executionEnvironment\":{\"kind\":\"wsl\",\"distro\":\"fixture\"},\"importedFrom\":{\"path\":\"/secret\"},\"selectionBinding\":{\"owner\":{\"secret\":true}},\"crew\":{\"version\":1},\"mcpServerOverrides\":{\"docs\":false}}"
+    let portable = thread_transfer_portable_config(config) ?? ""
+    assert portable.contains("\"model\":\"model-a\"")
+    assert portable.contains("\"crew\":{\"version\":1}") && portable.contains("\"mcpServerOverrides\":{\"docs\":false}")
+    assert !portable.contains("executionEnvironment") && !portable.contains("importedFrom")
+    assert !portable.contains("selectionBinding") && !portable.contains("secret")
+    assert thread_transfer_portable_config("[]").is_none()
+    let command = thread_transfer_command_commit("fixture-transfer", "moved-1", "project-b", 6,
+        std.text.repeat("f", 64), "fixture-agent", config) ?? ""
+    assert command.contains("\"agent\":{\"kind\":\"fixture-agent\"")
+    assert !command.contains("executionEnvironment") && !command.contains("selectionBinding")
+    assert thread_transfer_command_commit("fixture-transfer", "moved-1", "project-b", 6,
+        std.text.repeat("f", 64), "fixture-agent", "{\"effort\":\"high\"}").is_none()
+    assert thread_transfer_command_commit("fixture-transfer", "moved-1", "project-b", 6,
+        std.text.repeat("f", 64), "fixture-agent", "").is_none()
+    assert thread_transfer_command_commit("fixture-transfer", "moved-1", "project-b", 6,
+        std.text.repeat("f", 64), "", "")
+        .is_some()
+    assert thread_transfer_repo_identity("https://user:secret@Git.Example.Test/Team/Repo.git?x=1#frag") == .Some("git.example.test/team/repo")
+    assert thread_transfer_repo_identity("git@Git.Example.Test:Team/Repo.git") == .Some("git.example.test/team/repo")
+    assert thread_transfer_repo_identity("ssh://git@git.example.test/Team/Repo.git") == .Some("git.example.test/team/repo")
+    assert thread_transfer_repo_identity("https://git.example.test/Team/Repo.git") == .Some("git.example.test/team/repo")
+    assert thread_transfer_repo_identity("https://git.example.test/../secret/repo").is_none()
+    assert thread_transfer_repo_identity("file:///tmp/repo").is_none()
+    assert thread_transfer_repo_identity("owner/repo").is_none()
+    let safe = thread_transfer_safe_reason("failed", "line one\nline two\tsecret")
+    assert !safe.contains("\n") && !safe.contains("\t")
+    assert thread_transfer_safe_reason("", "") == "The transfer failed."
+}
+
+test "thread transfer history parser confirms lineage and rejects mismatches" {
+    let thread_json = "{\"id\":\"moved-1\",\"projectId\":\"project-b\",\"title\":\"Fixture\",\"agentKind\":\"fixture-source\",\"config\":{\"model\":\"model-a\"},\"status\":\"inactive\",\"attention\":\"none\",\"canResumeWithConfig\":false,\"archived\":false,\"done\":false,\"starred\":false,\"presentationMode\":\"gui\",\"worktreeBranch\":\"feature\",\"createdAt\":\"2026-11-01T10:00:00.000Z\",\"updatedAt\":\"2026-11-01T10:00:00.000Z\",\"forkedFrom\":{\"version\":1,\"threadId\":\"thread-1\",\"title\":\"Fixture\",\"throughItemId\":\"item-1\",\"inheritedTurnCount\":1,\"contextStrategy\":\"transcript\",\"transfer\":{\"version\":1,\"transferId\":\"fixture-transfer\",\"sourceHostId\":\"source-host\",\"sourceHostLabel\":\"Source\",\"transferredAt\":\"2026-11-01T10:00:00.000Z\"}}}"
+    let history = "{\"snapshotSeq\":1,\"thread\":$thread_json,\"runtimeItems\":[],\"completedTurns\":[],\"contextUsage\":null,\"updatedAt\":\"2026-11-01T10:00:00.000Z\"}"
+    let lineage = thread_transfer_history_from_result(history)?
+    assert lineage.thread_id == "moved-1" && lineage.project_id == "project-b"
+    assert lineage.worktree_branch == "feature" && lineage.has_fork && lineage.has_transfer
+    assert lineage.fork_thread_id == "thread-1" && lineage.transfer_id == "fixture-transfer"
+    assert lineage.source_host_id == "source-host" && lineage.thread_raw.contains("\"id\":\"moved-1\"")
+    assert thread_transfer_history_confirms(
+        lineage,
+        ExpectedTransfer {thread_id:"moved-1", project_id:"project-b", source_thread_id:"thread-1", transfer_id:"fixture-transfer", source_host_id:"source-host"}
+    )
+    assert !thread_transfer_history_confirms(
+        lineage,
+        ExpectedTransfer {thread_id:"moved-2", project_id:"project-b", source_thread_id:"thread-1", transfer_id:"fixture-transfer", source_host_id:"source-host"}
+    )
+    assert !thread_transfer_history_confirms(
+        lineage,
+        ExpectedTransfer {thread_id:"moved-1", project_id:"project-c", source_thread_id:"thread-1", transfer_id:"fixture-transfer", source_host_id:"source-host"}
+    )
+    assert !thread_transfer_history_confirms(
+        lineage,
+        ExpectedTransfer {thread_id:"moved-1", project_id:"project-b", source_thread_id:"thread-2", transfer_id:"fixture-transfer", source_host_id:"source-host"}
+    )
+    assert !thread_transfer_history_confirms(
+        lineage,
+        ExpectedTransfer {thread_id:"moved-1", project_id:"project-b", source_thread_id:"thread-1", transfer_id:"other-transfer", source_host_id:"source-host"}
+    )
+    assert !thread_transfer_history_confirms(
+        lineage,
+        ExpectedTransfer {thread_id:"moved-1", project_id:"project-b", source_thread_id:"thread-1", transfer_id:"fixture-transfer", source_host_id:"other-host"}
+    )
+    let missing = "{\"snapshotSeq\":1,\"thread\":$thread_json,\"runtimeItems\":[],\"completedTurns\":[],\"contextUsage\":null,\"updatedAt\":\"2026-11-01T10:00:00.000Z\"}"
+    let plain = missing.replace("\"forkedFrom\":{\"version\":1,\"threadId\":\"thread-1\",\"title\":\"Fixture\",\"throughItemId\":\"item-1\",\"inheritedTurnCount\":1,\"contextStrategy\":\"transcript\",\"transfer\":{\"version\":1,\"transferId\":\"fixture-transfer\",\"sourceHostId\":\"source-host\",\"sourceHostLabel\":\"Source\",\"transferredAt\":\"2026-11-01T10:00:00.000Z\"}}", "\"worktreePath\":\"/repo\"")
+    let plain_lineage = thread_transfer_history_from_result(plain)?
+    assert !plain_lineage.has_fork && !plain_lineage.has_transfer
+    assert !thread_transfer_history_confirms(
+        plain_lineage,
+        ExpectedTransfer {thread_id:"moved-1", project_id:"project-b", source_thread_id:"thread-1", transfer_id:"fixture-transfer", source_host_id:"source-host"}
+    )
+}

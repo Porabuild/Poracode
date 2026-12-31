@@ -1,0 +1,160 @@
+namespace state
+
+@derive(Copy,Eq)
+pub enum NewsIntent { Previous,Next,Pause,Hide,Activate,CloseNote,NextNote,AllNotes,Feature }
+
+/// Subscription and cache identity for the active host and visit. Device
+/// history can outlive a visit. Controller snapshots never cross hosts.
+pub struct News {
+    pub state:DiscoveryNewsState=DiscoveryNewsState {}
+    pub view:DiscoveryNewsView=DiscoveryNewsView {}
+    pub caption:NewsCaption=NewsCaption {}
+    pub inputs:std.Box<NewsInputs>=std.Box.new(NewsInputs {})
+    pub device:NewsDevice=NewsDevice {}
+    pub visit:u64=1
+    pub sequence:u64=0
+    pub revision:u64=0
+    pub hidden:bool=false
+    pub dirty:bool=true
+    pub announced:u64=0
+    pub entrance:bool=false
+    pub wall:u64=0
+    pub monotonic:u64=0
+    pub now:u64=0
+    pub connection_revision:u64=0
+    pub settings_revision:u64=0
+    pub releases_revision:u64=0
+    pub usage_revision:u64=0
+    pub models_revision:u64=0
+    pub inputs_revision:u64=0
+    pub locale:str=""
+    pub scope:TreeAuthority=TreeAuthority {}
+    pub open:Option<DiscoveryNewsEffect>=.None
+    pub focus_trigger:bool=false
+}
+
+pub fn News.load(mut n:News,data:str,cache:str,now:u64,seed:u32) {
+    n.device.load(mut n.state,data,cache,now,seed)
+    n.dirty=true
+}
+
+pub fn News.advance(mut n:News,clock:u64) {
+    n.now=n.wall.saturating_add(clock.saturating_sub(n.monotonic))
+}
+
+pub fn News.deadline(n:News) -> u64 {
+    if !n.state.mounted || n.hidden {return 0}
+    let .Some(due)=n.view.deadline_ms else {return 0}
+    n.monotonic.saturating_add(due.saturating_sub(n.wall))
+}
+
+pub fn News.fresh_visit(mut n:News) {
+    if n.state.mounted {discovery_news_unmount(mut n.state)}
+    n.visit+=1
+    n.dirty=true
+    n.sequence+=1
+    n.view=DiscoveryNewsView {}
+    n.caption=NewsCaption {}
+    n.revision+=1
+}
+
+pub fn News.suspend(mut n:News) {
+    if !n.state.mounted {return}
+    discovery_news_unmount(mut n.state)
+    n.view=DiscoveryNewsView {}
+    n.caption=NewsCaption {}
+    n.sequence+=1
+    n.revision+=1
+}
+
+/// Publish copy and controls as one immutable projection. Use the slot
+/// identity for gesture fencing; hover and focus never invalidate a click.
+priv fn News.publish(mut n:News,move next:DiscoveryNewsView) {
+    if n.view.slot_key!=next.slot_key || n.view.has_item!=next.has_item {n.sequence+=1;n.entrance=false}
+    n.caption=news_caption(next,n.state.labels.view())
+    n.view=move next
+    n.revision+=1
+    let events=discovery_news_take_effects(mut n.state)
+    for event in events {
+        match event {
+            .PersistDiscovery {..} | .PersistHidden {..} | .PersistHighlights {..}=>n.device.dirty=true
+            .RefreshNewsFeed=>n.device.refresh_if_stale(n.now)
+            .OpenExternal {url,..}=>if protocol.allowed_news_url(url) {n.device.external=url.clone()}
+            .DismissPromotion {promotion_id}=>{
+                if !n.device.pending_promotions.contains(promotion_id) {n.device.pending_promotions.push(promotion_id.clone())}
+            }
+            .FocusActionTrigger=>n.focus_trigger=true
+            .Entrance {..}=>n.entrance=true
+            .RunAppCommand {..} | .OpenSettings {..} | .OpenUsage {..} |
+                .OpenSchedules | .OpenPullRequests | .OpenWhatsNew=>n.open=.Some(event.clone())
+            _=>()
+        }
+    }
+}
+
+pub fn News.present(mut n:News,world:DiscoveryNewsWorld,labels:Catalog) {
+    let next=if n.state.mounted {
+        discovery_news_set_world(mut n.state,world,labels,n.now)
+    } else {
+        let seed=n.device.seed^(n.visit.to_u32().wrapping_mul(0x9e3779b9))
+        discovery_news_mount(mut n.state,.Some(n.visit),seed,world,labels,n.now)
+    }
+    n.dirty=false
+    n.publish(move next)
+}
+
+pub fn News.act(mut n:News,action:NewsIntent,sequence:u64) -> bool {
+    if !n.state.mounted || n.hidden || !n.view.has_item || sequence!=n.sequence {return false}
+    let next=match action {
+        .Next=>discovery_news_step(mut n.state,1,n.now)
+        .Previous=>discovery_news_step(mut n.state,-1,n.now)
+        .Pause=>discovery_news_toggle_pause(mut n.state,n.now)
+        .Hide=>discovery_news_dismiss(mut n.state,n.now)
+        .Activate=>discovery_news_action(mut n.state,n.now)
+        .NextNote=>discovery_news_highlight_next(mut n.state,n.now)
+        .CloseNote=>discovery_news_highlight_close(mut n.state,n.now)
+        .AllNotes | .Feature=>{
+            let .Some(card_box)=n.view.card else {return false}
+            let card=card_box.view()
+            n.open=if action==.AllNotes {.Some(.OpenWhatsNew)} else {discovery_feature_effect(card.feature_id)}
+            discovery_news_highlight_close(mut n.state,n.now)
+        }
+    }
+    n.publish(move next)
+    true
+}
+
+pub fn News.pointer(mut n:News,over:bool) {
+    if !n.state.mounted || n.state.pointer_inside==over {return}
+    let next=discovery_news_pointer(mut n.state,over,n.now)
+    n.publish(move next)
+}
+
+pub fn News.focus(mut n:News,inside:bool) {
+    if !n.state.mounted || n.state.focus_inside==inside {return}
+    let next=if inside {discovery_news_focus_in(mut n.state,n.now)}
+        else {discovery_news_focus_out(mut n.state,false,n.now)}
+    n.publish(move next)
+}
+
+pub fn News.typing(mut n:News) {
+    if !n.state.mounted {return}
+    let next=discovery_news_composer_activity(mut n.state,n.now)
+    n.publish(move next)
+}
+
+pub fn News.visibility(mut n:News,visible:bool) {
+    if n.hidden==!visible {return}
+    n.hidden=!visible
+    if !n.state.mounted {return}
+    let next=discovery_news_page_visibility(mut n.state,n.hidden,n.now)
+    n.publish(move next)
+}
+
+pub fn News.tick(mut n:News,clock:u64) {
+    let due=n.deadline()
+    if due==0 || clock<due {return}
+    n.advance(clock)
+    let next=discovery_news_tick(mut n.state,n.now)
+    n.publish(move next)
+}

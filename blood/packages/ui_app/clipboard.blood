@@ -1,0 +1,109 @@
+namespace ui_app
+
+@derive(Copy)
+pub enum TranscriptAction {
+    Pan { item: u64, revision: u64, block: u64, limit: u64, amount: i64, mode: state.Pan }
+    Wrap { item: u64, revision: u64, block: u64 }
+    CopyCode { item: u64, revision: u64, block: u64 }
+    CopyMessage { item: u64, revision: u64 }
+    CopyLink { item: u64, revision: u64, block: u64, line: u64, part: u64 }
+    Clear { serial: u64 }
+}
+
+pub struct TranscriptSelection {
+    pub serial: u64 = 0
+    pub source: str = ""
+    pub owner: str = ""
+    pub block: Option<u64> = .None
+    pub copied: bool = false
+    pub failed: bool = false
+}
+
+pub fn TranscriptSelection.offer(mut c: TranscriptSelection, owner: str, block: Option<u64>, move text: str) {
+    if text.is_empty() || text.len() > protocol.DECODE_LIMIT { return }
+    c = TranscriptSelection { serial: c.serial + 1, source: move text, owner:owner.clone(), block }
+}
+
+pub fn TranscriptSelection.finish(mut selection: TranscriptSelection, serial: u64, ok: bool) {
+    if selection.serial != serial || selection.owner.is_empty() { return }
+    selection.copied = ok
+    selection.failed = !ok
+}
+
+pub fn Model.transcript_action(mut s: Model, action: TranscriptAction, mut cmds: ui.Cmds<Msg>) {
+    if s.requests.panel.kind==.Plan && !s.requests.panel.plan.open && !s.explorer.session.active() &&
+        s.can_answer(s.request_ui.generation) && action.for_markdown(REQUEST_MARKDOWN) {
+        let .Some(doc)=std.mem.replace(mut s.request_ui.source,.None) else {return}
+        let copied=markdown_action(mut doc,mut s.selection,s.request_ui.copy_owner,REQUEST_MARKDOWN,s.requests.generation,action)
+        s.request_ui.source=.Some(move doc)
+        if copied {cmds.after(std.time.Duration {ns:1800000000},.Transcript(.Clear(s.selection.serial)))}
+        return
+    }
+    if s.explorer.session.active() && action.for_markdown(EDITOR_MARKDOWN) {
+        if s.preview_action(action) {
+            cmds.after(std.time.Duration {ns:1800000000},.Transcript(.Clear(s.selection.serial)))
+        }
+        return
+    }
+    match action {
+        .Pan { item, revision, block, limit, amount, mode } => {
+            s.feed_pan_code(item,revision,block,limit,amount,mode)
+            return
+        }
+        .Wrap { item, revision, block } => {
+            s.feed_wrap_code(item,revision,block)
+            return
+        }
+        .CopyCode { .. } | .CopyMessage { .. } | .CopyLink { .. } => {
+            s.feed_copy_action(action)
+        }
+        .Clear(serial) => {
+            if serial == s.selection.serial { s.selection = TranscriptSelection { serial } }
+            return
+        }
+    }
+    if !s.selection.source.is_empty() {
+        cmds.after(std.time.Duration { ns: 1800000000 }, .Transcript(.Clear(s.selection.serial)))
+    }
+}
+
+priv fn Model.preview_action(mut s:Model,action:TranscriptAction) -> bool {
+    if !s.explorer.session.current(s.connection) || !s.explorer.session.preview() {return false}
+    let .Some(doc)=std.mem.replace(mut s.explorer.ui.preview,.None) else {return false}
+    defer {s.explorer.ui.preview=.Some(move doc)}
+    markdown_action(mut doc,mut s.selection,s.explorer.ui.preview_owner,EDITOR_MARKDOWN,s.explorer.generation,action)
+}
+
+priv fn TranscriptAction.for_markdown(action:TranscriptAction,which:u64)->bool {
+    match action {
+        .Pan {item,..}=>item==which
+        .Wrap {item,..}=>item==which
+        .CopyCode {item,..}=>item==which
+        .CopyLink {item,..}=>item==which
+        _=>false
+    }
+}
+
+priv fn markdown_action(mut doc:state.Markdown,mut selection:TranscriptSelection,owner:str,
+    which:u64,generation:u64,action:TranscriptAction)->bool {
+    match action {
+        .Pan {item,revision,block,limit,amount,mode} if item==which && revision==generation => {
+            doc.pan_code(block,limit,amount,mode)
+        }
+        .Wrap {item,revision,block} if item==which && revision==generation => doc.wrap_code(block)
+        .CopyCode {item,revision,block} if item==which && revision==generation => {
+            if block>=doc.blocks.len() || doc.blocks[block].kind!=.Code {return false}
+            selection.offer(owner,.Some(block),doc.blocks[block].source.clone())
+            return true
+        }
+        .CopyLink {item,revision,block,line,part} if item==which && revision==generation => {
+            if block>=doc.blocks.len() || line>=doc.blocks[block].lines.len() {return false}
+            let row=doc.blocks[block].lines[line]
+            if part>=row.parts.len() || row.parts[part].link.is_empty() {return false}
+            selection.offer(owner,.None,row.parts[part].link.clone())
+            return true
+        }
+        _=>()
+    }
+    false
+}

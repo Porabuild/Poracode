@@ -1,0 +1,140 @@
+namespace state
+
+pub struct ReleaseHighlight {
+    pub id:str
+    pub version:str
+    pub change:protocol.ReleaseChange
+    pub position:u64
+    pub total:u64
+    pub rank:u64
+}
+
+pub struct HighlightHistory {
+    pub shown:Map<str,f64> = Map.new()
+    pub retired:Vec<str> = []
+}
+
+priv fn news_index(n:u32) -> str {
+    let digits="0123456789abcdefghijklmnopqrstuvwxyz"
+    let bytes=[0u8;7]
+    let value=n.to_u64()
+    let i=7u64
+    loop {
+        i-=1
+        bytes[i]=digits.byte(value%36)
+        value/=36
+        if value==0 {break}
+    }
+    std.text.from_utf8_slice(bytes[i..7])??""
+}
+
+/// FNV-1a is used only as a stable UI identity. JS charCodeAt visits a
+/// supplementary character twice, once for each UTF-16 surrogate.
+priv fn highlight_text(start:u32,value:str) -> u32 {
+    let result=start
+    for cp in value.chars() {
+        if cp>65535 {
+            let code=cp-65536
+            result=(result^(0xd800+(code>>10))).wrapping_mul(0x01000193)
+            result=(result^(0xdc00+(code&1023))).wrapping_mul(0x01000193)
+        } else {result=(result^cp).wrapping_mul(0x01000193)}
+    }
+    result
+}
+
+pub fn highlight_id(version:str,change:protocol.ReleaseChange) -> str {
+    let head=highlight_text(0x811c9dc5,change.label).wrapping_mul(0x01000193)
+    "$version:${news_index(highlight_text(head,change.text))}"
+}
+
+pub fn highlight_pool(rows:Vec<protocol.Release>,version:str) -> Vec<ReleaseHighlight> {
+    let picks:Vec<u64> = []
+    for i in 0..rows.len() {
+        if protocol.compare_versions(rows[i].version,version)<=0 {picks.push(i)}
+    }
+    picks.sort_by {a,b=>
+        let delta=protocol.compare_versions(rows[a].version,rows[b].version)
+        if delta>0 || (delta==0 && a<b) {.Less}
+        else if delta<0 || (delta==0 && a>b) {.Greater} else {.Equal}
+    }
+    let pool:Vec<ReleaseHighlight> = []
+    let ranks=Map.new<str,u64>()
+    for i in 0..std.num.min(picks.len(),3u64) {
+        let row=rows[picks[i]]
+        let rank=ranks.get(row.version)??i
+        ranks.insert(row.version.clone(),rank)
+        for j in 0..row.changes.len() {
+            let change=row.changes[j]
+            pool.push(ReleaseHighlight {id:highlight_id(row.version,change),version:row.version.clone(),
+                change:change.clone(),rank,position:j+1,total:row.changes.len()})
+        }
+    }
+    move pool
+}
+
+pub fn HighlightHistory.read(raw:str) -> HighlightHistory {
+    let history=HighlightHistory {}
+    let document=std.json.Cursor.new(raw)
+    if (try document.skip_value()).is_err() || !document.at_end() {return move history}
+    let row=std.json.Cursor.new(raw)
+    if (row.get_field("shown")??.None) is .Some(map) {
+        let fields=map
+        while (fields.next_field()??.None) is .Some(field) {
+            let amount=field.value.as_f64()??0.0
+            if amount>0.0 && amount.is_finite() { history.shown.insert(field.key_str()??"",amount) }
+        }
+    }
+    if (row.get_field("retired")??.None) is .Some(ids) {
+        let entries=ids
+        while (entries.next_elem()??.None) is .Some(id) {
+            if (try id.as_str()) is .Ok(key) { history.retired.push(key.clone()) }
+        }
+    }
+    move history
+}
+
+pub fn HighlightHistory.json(history:HighlightHistory) -> str {
+    "{\"shown\":${std.json.encode(history.shown)},\"retired\":${std.json.encode(history.retired)}}"
+}
+
+pub fn HighlightHistory.record(mut history:HighlightHistory,id:str,pool:Vec<ReleaseHighlight>) {
+    let retained=Map.new<str,f64>()
+    let keep=Set.new<str>()
+    for row in pool {
+        if !keep.insert(row.id.clone()) {continue}
+        if (try history.shown.get(row.id)) is .Ok(n) {retained.insert(row.id.clone(),n)}
+    }
+    let next=(retained.get(id)??0.0)+1.0
+    retained.insert(id.clone(),next)
+    history.shown=move retained
+    history.retired.retain {key=>keep.contains(key)}
+}
+
+pub fn HighlightHistory.retire(mut history:HighlightHistory,id:str) {
+    if !history.retired.contains(id) {history.retired.push(id.clone())}
+}
+
+@derive(Copy)
+priv struct HighlightRank { at:u64,shown:f64,version:u64,kind:u64,tie:f64 }
+
+pub fn pick_highlights(pool:Vec<ReleaseHighlight>,history:HighlightHistory,limit:u64,mut rng:NewsRandom) -> Vec<u64> {
+    let sorted:Vec<HighlightRank> = []
+    for i in 0..pool.len() {
+        let entry=pool[i]
+        let shown=history.shown.get(entry.id)??0.0
+        if history.retired.contains(entry.id) || shown>=2.0 { continue }
+        let kind=match entry.change.kind {"added"=>0u64,"improved"=>1u64,_=>2u64}
+        sorted.push(HighlightRank {at:i,shown,version:entry.rank,kind,tie:rng.next()})
+    }
+    sorted.sort_by {a,b=>
+        if a.shown!=b.shown {if a.shown<b.shown {.Less} else {.Greater}}
+        else if a.version!=b.version {if a.version<b.version {.Less} else {.Greater}}
+        else if a.kind!=b.kind {if a.kind<b.kind {.Less} else {.Greater}}
+        else if a.tie<b.tie || (a.tie==b.tie && a.at<b.at) {.Less}
+        else if a.tie>b.tie || (a.tie==b.tie && a.at>b.at) {.Greater}
+        else {.Equal}
+    }
+    let result:Vec<u64> = []
+    for i in 0..std.num.min(limit,sorted.len()) {result.push(sorted[i].at)}
+    move result
+}

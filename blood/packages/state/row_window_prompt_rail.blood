@@ -1,0 +1,253 @@
+namespace state
+
+/// Vertical distance between neighbouring prompt rail ticks.
+pub const ROW_WINDOW_RAIL_TICK_PITCH_PX: u64 = 12
+/// Most ticks the rail shows at once; longer threads slide a window.
+pub const ROW_WINDOW_MAX_RAIL_TICKS: u64 = 24
+/// Ticks mounted beyond each window edge so a slide never reveals a gap.
+pub const ROW_WINDOW_RAIL_TICK_OVERSCAN: u64 = 4
+
+priv const ROW_WINDOW_PREVIEW_MAX_LENGTH: u64 = 400
+priv const ROW_WINDOW_REST_SCALE: f64 = 0.333
+priv const ROW_WINDOW_IN_VIEW_SCALE: f64 = 0.5
+priv const ROW_WINDOW_ACTIVE_SCALE: f64 = 0.667
+
+pub struct RowWindowTimelineEntry {
+    pub kind: str = "item"
+    pub id: str
+}
+
+pub struct RowWindowPromptRuntimeItem {
+    pub kind: str
+    pub has_parent: bool = false
+    pub automatic: bool = false
+}
+
+pub fn row_window_prompt_item_visible(item: RowWindowPromptRuntimeItem) -> bool {
+    item.kind == "user_message" && !item.has_parent && !item.automatic
+}
+
+pub struct RowWindowPromptIndexPrompt {
+    pub item_id: str
+    pub position: u64
+    pub text: str
+}
+
+pub struct RowWindowPromptIndex {
+    pub prompts: Vec<RowWindowPromptIndexPrompt> = []
+    pub truncated: bool = false
+}
+
+pub struct RowWindowRailPrompt {
+    pub id: str
+    pub loaded_index: Option<u64> = .None
+    pub text: str = ""
+}
+
+/// One-slot memo of loaded user prompt indexes keyed by a stable timeline
+/// version. A result is remembered only after every entry's item has arrived.
+pub struct RowWindowPromptIndexCache {
+    timeline_version: Option<u64> = .None
+    indexes: Vec<u64> = []
+}
+
+pub struct RowWindowPromptIndexSelection {
+    pub cache_hit: bool
+    pub indexes: Vec<u64>
+}
+
+pub fn RowWindowPromptIndexCache.new() -> RowWindowPromptIndexCache {
+    RowWindowPromptIndexCache {}
+}
+
+pub fn RowWindowPromptIndexCache.select(
+    mut cache: RowWindowPromptIndexCache,
+    timeline_version: u64,
+    entries: [RowWindowTimelineEntry],
+    items: Map<str, RowWindowPromptRuntimeItem>,
+) -> RowWindowPromptIndexSelection {
+    if cache.timeline_version is .Some(cached) && cached == timeline_version {
+        return RowWindowPromptIndexSelection { cache_hit: true, indexes: cache.indexes.clone() }
+    }
+    let indexes = Vec.new<u64>()
+    let every_item_resolved = true
+    for entry_index in 0..entries.len() {
+        if entries[entry_index].kind != "item" { continue }
+        let id = entries[entry_index].id.clone()
+        match items.get_view_str(id) {
+            .Some(item) => {
+                if row_window_prompt_item_visible(RowWindowPromptRuntimeItem {
+                    kind: item.kind.clone(),
+                    has_parent: item.has_parent,
+                    automatic: item.automatic,
+                }) {
+                    indexes.push(entry_index)
+                }
+            }
+            .None => { every_item_resolved = false }
+        }
+    }
+    if every_item_resolved {
+        cache.timeline_version = .Some(timeline_version)
+        cache.indexes = indexes.clone()
+    }
+    RowWindowPromptIndexSelection { cache_hit: false, indexes }
+}
+
+/// Rail prompts oldest first: host-indexed prompts older than the loaded
+/// window, then every loaded prompt in transcript order. Loaded rows are
+/// authoritative; an absent host index leaves only the loaded prompts.
+pub fn row_window_build_rail_prompts(
+    index: Option<RowWindowPromptIndex>,
+    entries: [RowWindowTimelineEntry],
+    loaded_prompt_indexes: [u64],
+) -> Vec<RowWindowRailPrompt> {
+    let loaded_ids = Set.new<str>()
+    for i in 0..loaded_prompt_indexes.len() {
+        let entry_index = loaded_prompt_indexes[i]
+        if entry_index < entries.len() {
+            let _ = loaded_ids.insert(entries[entry_index].id.clone())
+        }
+    }
+    let indexed_text = Map.new<str, str>()
+    let unloaded = Vec.new<RowWindowRailPrompt>()
+    if index is .Some(table) {
+        let oldest_loaded: Option<u64> = .None
+        for prompt in table.prompts {
+            if loaded_ids.contains(prompt.item_id) {
+                oldest_loaded = .Some(prompt.position)
+                break
+            }
+        }
+        for prompt in table.prompts {
+            let _ = indexed_text.insert(prompt.item_id.clone(), prompt.text.clone())
+            if loaded_ids.contains(prompt.item_id) { continue }
+            let older = match oldest_loaded {
+                .Some(position) => prompt.position < position,
+                .None => true,
+            }
+            if older {
+                unloaded.push(RowWindowRailPrompt {
+                    id: prompt.item_id.clone(),
+                    loaded_index: .None,
+                    text: prompt.text.clone(),
+                })
+            }
+        }
+    }
+    let out = Vec.new<RowWindowRailPrompt>()
+    for prompt in move unloaded { out.push(move prompt) }
+    for i in 0..loaded_prompt_indexes.len() {
+        let entry_index = loaded_prompt_indexes[i]
+        if entry_index >= entries.len() { continue }
+        let id = entries[entry_index].id.clone()
+        let text = match indexed_text.lookup_str(id) {
+            .Some(found) => found,
+            .None => "",
+        }
+        out.push(RowWindowRailPrompt { id, loaded_index: .Some(entry_index), text })
+    }
+    move out
+}
+
+/// Position of the prompt the last visible row belongs to: the nearest loaded
+/// prompt at or above it, else the nearest indexed predecessor, else the last.
+/// Returns -1 only when there are no prompts at all.
+pub fn row_window_find_active_prompt_position(
+    loaded_indexes: [Option<u64>],
+    last_visible_index: Option<u64>,
+) -> i64 {
+    let length = loaded_indexes.len()
+    let .Some(last_visible) = last_visible_index else { return length.to_i64() - 1 }
+    let active = -1i64
+    let first_loaded = -1i64
+    for position in 0..length {
+        let .Some(loaded) = loaded_indexes[position] else { continue }
+        if first_loaded < 0 { first_loaded = position.to_i64() }
+        if loaded > last_visible { break }
+        active = position.to_i64()
+    }
+    if active >= 0 { return active }
+    if first_loaded < 0 { return length.to_i64() - 1 }
+    let fallback = first_loaded - 1
+    if fallback < 0 { 0 } else { fallback }
+}
+
+/// Next loaded prompt's timeline index after `position`, or null past the last
+/// loaded prompt. Used as the exclusive end of the turn at `position`.
+pub fn row_window_next_loaded_index_after(
+    loaded_indexes: [Option<u64>],
+    position: u64,
+) -> Option<u64> {
+    let next = position + 1
+    while next < loaded_indexes.len() {
+        if loaded_indexes[next] is .Some(loaded) { return .Some(loaded) }
+        next += 1
+    }
+    .None
+}
+
+/// Whether the turn starting at `loaded_indexes[position]` and ending before
+/// the next loaded prompt overlaps the visible row range. Unloaded prompts
+/// have no rows and never report in view.
+pub fn row_window_is_prompt_turn_in_view(
+    loaded_indexes: [Option<u64>],
+    position: u64,
+    range: Option<RowWindowVisibleRange>,
+    entry_count: u64,
+) -> bool {
+    let .Some(visible) = range else { return false }
+    if position >= loaded_indexes.len() { return false }
+    let .Some(start) = loaded_indexes[position] else { return false }
+    let next = row_window_next_loaded_index_after(loaded_indexes, position) ?? entry_count
+    let turn_end = next.to_i64() - 1
+    start.to_i64() <= visible.last.to_i64() && turn_end >= visible.first.to_i64()
+}
+
+@derive(Copy)
+pub struct RowWindowTickInput {
+    pub position: u64
+    pub hovered_position: Option<u64> = .None
+    pub is_active: bool = false
+    pub is_in_view: bool = false
+}
+
+/// Horizontal scale of a rail tick: magnifies around the hovered tick and
+/// falls back to rest beyond it; otherwise reflects active/in-view state.
+pub fn row_window_tick_scale(input: RowWindowTickInput) -> f64 {
+    if input.hovered_position is .Some(hovered) {
+        let distance = if input.position >= hovered {
+            input.position - hovered
+        } else {
+            hovered - input.position
+        }
+        if distance == 0 { return 1.0 }
+        if distance == 1 { return 0.667 }
+        if distance == 2 { return 0.417 }
+        return ROW_WINDOW_REST_SCALE
+    }
+    if input.is_active { return ROW_WINDOW_ACTIVE_SCALE }
+    if input.is_in_view { return ROW_WINDOW_IN_VIEW_SCALE }
+    ROW_WINDOW_REST_SCALE
+}
+
+@derive(Copy)
+pub struct RowWindowRailWindow {
+    pub start: u64
+    pub end: u64
+}
+
+/// The `max`-wide run of positions keeping `active_position` centered where
+/// possible and clamped at both ends. Shorter lists show every position.
+pub fn row_window_window_rail_positions(
+    count: u64,
+    active_position: u64,
+    max: u64,
+) -> RowWindowRailWindow {
+    if count <= max { return RowWindowRailWindow { start: 0, end: count } }
+    let half = max / 2
+    let raw_start = if active_position > half { active_position - half } else { 0u64 }
+    let limit = count - max
+    let start = if raw_start > limit { limit } else { raw_start }
+    RowWindowRailWindow { start, end: start + max }
+}

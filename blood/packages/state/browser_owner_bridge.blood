@@ -1,0 +1,215 @@
+/// Portable browser bridge sync: selects the active remote owner, applies only
+/// that owner's negotiated host capabilities, copies runtime agent statuses
+/// into memory, and plans storage writes for the sanitized status cache and
+/// public v1 owner preference. Storage results are committed without throwing
+/// so a quota failure never escapes a socket-close sync path.
+namespace state
+
+pub struct BrowserOwnerStorageOp {
+    pub key: str = ""
+    pub value: str = ""
+}
+
+pub struct BrowserOwnerStorageResult {
+    pub key: str = ""
+    pub ok: bool = true
+    pub error: str = ""
+}
+
+pub struct BrowserOwnerWarning {
+    pub kind: str = ""
+    pub key: str = ""
+    pub error: str = ""
+}
+
+pub struct BrowserOwnerSyncPlan {
+    pub selected_connection_key: str = ""
+    pub selected_desktop_id: str = ""
+    pub selected_endpoint: str = ""
+    pub negotiated: protocol.BrowserOwnerCapabilities = protocol.BrowserOwnerCapabilities {}
+    pub client_changed: bool = false
+    pub client_bound: bool = false
+    pub environment_missing: bool = false
+    pub reset_settings: bool = false
+    pub refresh_settings: bool = false
+    pub mirror_reset: bool = false
+    pub owner_key: str = ""
+    pub agent_copied: bool = false
+    pub ops: Vec<BrowserOwnerStorageOp> = []
+}
+
+// Do not concatenate opaque values into a public identity. Bearer,
+// attachment and shell version changes can require a rebind even while
+// the host's public key and endpoint stay unchanged.
+@derive(Eq)
+priv struct BrowserBridgeBinding {
+    owner: str = ""
+    bearer: str = ""
+    platform: str = ""
+    version: str = ""
+    environment: bool = false
+    attached: bool = false
+}
+
+pub struct BrowserOwnerBridge {
+    pub selection: BrowserOwnerSelection = BrowserOwnerSelection {}
+    pub negotiated: protocol.BrowserOwnerCapabilities = protocol.BrowserOwnerCapabilities {}
+    pub agent_store: BrowserOwnerAgentStatuses = BrowserOwnerAgentStatuses {}
+    pub windows_loaded: bool = false
+    pub wsl_loaded: bool = false
+    pub discovery_completed: bool = false
+    pub warnings: Vec<BrowserOwnerWarning> = []
+    pub has_client: bool = false
+    pub revision: u64 = 0
+    priv binding: BrowserBridgeBinding = BrowserBridgeBinding {}
+    priv clear_status_cache: bool = false
+}
+
+pub fn browser_owner_bridge_new() -> BrowserOwnerBridge { BrowserOwnerBridge {} }
+
+/// Explicit host selection through the settings host picker. Clears the cached
+/// client identity so the next sync rebinds even to the same connection.
+pub fn BrowserOwnerBridge.choose(mut b: BrowserOwnerBridge, connection_key: str) {
+    if b.selection.selected_id != connection_key {
+        browser_owner_forget_status(mut b)
+    }
+    b.selection = browser_owner_choose(b.selection, connection_key)
+    b.negotiated = protocol.browser_owner_capabilities_unknown()
+    b.binding = BrowserBridgeBinding {}
+    b.has_client = false
+    b.warnings.clear()
+    b.revision += 1
+}
+
+priv fn browser_owner_forget_status(mut b: BrowserOwnerBridge) {
+    if b.windows_loaded || b.wsl_loaded ||
+       !b.agent_store.windows.is_empty() || !b.agent_store.wsl.is_empty() {
+        b.clear_status_cache = true
+    }
+    b.windows_loaded = false
+    b.wsl_loaded = false
+    b.agent_store = BrowserOwnerAgentStatuses {}
+}
+
+priv fn browser_owner_status_op(mut b: BrowserOwnerBridge, mut plan: BrowserOwnerSyncPlan) {
+    if !plan.agent_copied && !b.clear_status_cache { return }
+    let doc = protocol.browser_owner_status_document(
+        b.agent_store.windows, b.agent_store.wsl,
+        protocol.BrowserOwnerStatusLoad { windows_loaded: b.windows_loaded, wsl_loaded: b.wsl_loaded,
+            discovery_completed: b.discovery_completed },
+    )
+    plan.ops.push(BrowserOwnerStorageOp { key: protocol.BROWSER_OWNER_STATUS_KEY.clone(), value: move doc })
+    b.clear_status_cache = false
+}
+
+pub fn BrowserOwnerBridge.sync(
+    mut b: BrowserOwnerBridge,
+    servers: [BrowserOwnerServer],
+    shell: BrowserOwnerShell,
+    pref_present: bool,
+    pref_raw: str,
+) -> BrowserOwnerSyncPlan {
+    let plan = BrowserOwnerSyncPlan {}
+    if !shell.bridged || shell.transport != "remote-http-websocket" { return move plan }
+    let selected = browser_owner_select_client_server(b.selection, servers, pref_present, pref_raw)
+    if selected is .None {
+        let had_client = b.has_client || !b.binding.owner.is_empty() || !b.selection.selected_id.is_empty()
+        b.selection = browser_owner_selection_new()
+        b.binding = BrowserBridgeBinding {}
+        b.warnings.clear()
+        b.has_client = false
+        b.negotiated = protocol.browser_owner_capabilities_unknown()
+        browser_owner_forget_status(mut b)
+        b.revision += 1
+        plan.client_changed = had_client
+        plan.reset_settings = true
+        plan.mirror_reset = true
+        browser_owner_status_op(mut b, mut plan)
+        return move plan
+    }
+    let .Some(server) = selected else { return move plan }
+    let server_online = server.status == "online"
+    plan.selected_connection_key = server.connection_key.clone()
+    plan.selected_desktop_id = server.desktop_id.clone()
+    plan.selected_endpoint = server.endpoint.clone()
+    let missing = server.environment_transport && !server.environment_session
+    let current = BrowserBridgeBinding {
+        owner: protocol.browser_owner_identity_json(server.connection_key, server.desktop_id, server.endpoint),
+        bearer: server.access_token.clone(), platform: server.platform.clone(), version: server.app_version.clone(),
+        environment: server.environment_transport, attached: server.environment_session,
+    }
+    if missing || b.binding.owner != current.owner || b.binding.environment != current.environment {
+        browser_owner_forget_status(mut b)
+        b.warnings.clear()
+    }
+    b.negotiated = if missing { protocol.browser_owner_capabilities_unknown() } else { server.host_capabilities }
+    plan.negotiated = b.negotiated
+    plan.environment_missing = missing
+    if b.selection.selected_id == server.connection_key && server_online {
+        b.selection.confirmed_online = true
+    }
+    if !missing && server.agent_statuses is .Some(statuses) {
+        b.agent_store = BrowserOwnerAgentStatuses { windows: statuses.windows.clone(), wsl: statuses.wsl.clone() }
+        b.windows_loaded = true
+        b.discovery_completed = true
+        b.wsl_loaded = true
+        plan.agent_copied = true
+    }
+    browser_owner_status_op(mut b, mut plan)
+    if b.binding == current { return move plan }
+    if b.selection.selected_id != server.connection_key {
+        b.selection.confirmed_online = server_online
+    } else if server_online {
+        b.selection.confirmed_online = true
+    }
+    b.selection.selected_id = server.connection_key.clone()
+    let pref = protocol.BrowserOwnerPreference {
+        connection_key: server.connection_key.clone(),
+        desktop_id: server.desktop_id.clone(),
+        endpoint: server.endpoint.clone(),
+    }
+    let next_pref = protocol.browser_owner_preference_next(pref_present, pref_raw, pref)
+    if next_pref is .Some(value) {
+        plan.ops.push(BrowserOwnerStorageOp { key: protocol.BROWSER_OWNER_PREFERENCE_KEY.clone(), value: move value })
+    }
+    b.binding = move current
+    plan.client_changed = true
+    plan.owner_key = b.binding.owner.clone()
+    if missing {
+        b.has_client = false
+        b.revision += 1
+        plan.reset_settings = true
+        plan.mirror_reset = true
+        return move plan
+    }
+    b.has_client = true
+    b.revision += 1
+    plan.client_bound = true
+    plan.reset_settings = true
+    plan.refresh_settings = true
+    plan.mirror_reset = true
+    move plan
+}
+
+/// Exact console-warning format line for a failed status-cache persist.
+pub fn browser_owner_warning_line(w: BrowserOwnerWarning) -> str {
+    "[localStorage] failed to persist ${w.key}"
+}
+
+/// Commit storage write outcomes. A failed status-cache write records a
+/// warning while leaving the in-memory statuses and selection intact; a failed
+/// optional owner-preference write is ignored silently.
+pub fn BrowserOwnerBridge.commit(mut b: BrowserOwnerBridge, plan: BrowserOwnerSyncPlan, results: [BrowserOwnerStorageResult]) {
+    let _ = plan
+    b.warnings.clear()
+    for result in results {
+        if result.ok { continue }
+        if result.key == protocol.BROWSER_OWNER_STATUS_KEY {
+            b.warnings.push(BrowserOwnerWarning {
+                kind: "storage-write-failed",
+                key: result.key.clone(),
+                error: result.error.clone(),
+            })
+        }
+    }
+}

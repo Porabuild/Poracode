@@ -1,0 +1,882 @@
+namespace state
+
+priv fn gcc_file(path: str, staged: bool, status: str, additions: i64, deletions: i64) -> protocol.FileChange {
+    protocol.FileChange {
+        path: path.clone(), old_path: "", status: status.clone(), staged,
+        additions, deletions, counts: protocol.change_count(additions, deletions)
+    }
+}
+
+priv fn gcc_status(move branch: str) -> GitCacheStatus {
+    GitCacheStatus {
+        status: protocol.GitStatus {
+            repo: true, full: true, branch, tracking: "origin/main", has_remote: true, remote: "owner/repo",
+            remote_problem: ""
+        }
+        remote_info: .Some(protocol.RemoteInfo {
+            url: "https://github.com/owner/repo.git", platform: "github", owner: "owner", repo: "repo"
+        })
+    }
+}
+
+priv fn gcc_status_remote(move branch: str, move remote: protocol.RemoteInfo) -> GitCacheStatus {
+    GitCacheStatus {
+        status: protocol.GitStatus {
+            repo: true, full: true, branch, tracking: "origin/main", has_remote: true, remote: "owner/repo"
+        }
+        remote_info: .Some(remote)
+    }
+}
+
+priv fn gcc_summary(move branch: str, additions: i64, deletions: i64,
+    move staged: Vec<protocol.FileChange>, move unstaged: Vec<protocol.FileChange>) -> GitCacheStatus {
+    GitCacheStatus {
+        status: protocol.GitStatus {
+            repo: true, full: false, branch, tracking: "origin/main", has_remote: true, remote: "owner/repo",
+            additions, deletions, staged, unstaged
+        }
+        remote_info: .None
+    }
+}
+
+priv fn gcc_branch(move name: str, current: bool, move commit: str, is_remote: bool) -> GitRefreshBranch {
+    GitRefreshBranch { name, current, commit, is_remote, remote: "" }
+}
+
+priv fn gcc_worktree(move path: str, move branch: str, move commit: str, is_main: bool) -> GitRefreshWorktree {
+    GitRefreshWorktree { path, branch, commit, is_main }
+}
+
+priv fn gcc_pr(number: u64, move state: str, move title: str, move updated: str) -> protocol.GitRefreshPr {
+    git_cache_pr_from_data(protocol.PrData {
+        number, state, title, url: "https://github.com/owner/repo/pull/$number", base_branch: "main",
+        is_draft: false, review_decision: "approved", checks_status: "success", updated_at: updated
+    })
+}
+
+priv fn gcc_base_pr() -> protocol.GitRefreshPr {
+    gcc_pr(42, "open", "Improve git polling", "2026-04-04T00:00:00.000Z")
+}
+
+priv fn gcc_source(login: str, auto_fix: bool, auto_merge: bool) -> protocol.Source {
+    protocol.Source {
+        forge: "github", host: "https://github.com", repository: "owner/repo", remote: "origin"
+        account: .Some(protocol.PrAccount {
+            forge: "github", host: "https://github.com", login: login.clone()
+        })
+        capabilities: protocol.Capabilities {
+            merge_methods: ["merge", "squash", "rebase"],
+            review_decisions: ["approve", "request-changes", "comment"],
+            admin_merge: true, draft: true, reopen: true, update_branch: true, rebase_branch: true,
+            edit: true, checks: true, review_threads: true, expected_head_merge: true,
+            auto_merge, auto_fix
+        }
+    }
+}
+
+priv fn gcc_check(move state: str, move conclusion: str) -> protocol.Check {
+    protocol.Check { name: "CI", state, conclusion, workflow_name: "CI" }
+}
+
+priv fn gcc_details(move checks: Vec<protocol.Check>) -> protocol.Details {
+    let commits: Vec<protocol.Commit> = [protocol.Commit {
+        oid: "abc123", abbreviated_oid: "abc123", headline: "Improve git polling",
+        authored_date: "2026-04-04T00:00:00.000Z",
+        author: .Some(protocol.Author { login: "author", avatar_url: "" })
+    }]
+    let comments: Vec<protocol.Comment> = [protocol.Comment {
+        id: "comment-1", author: protocol.Author { login: "reviewer", avatar_url: "" },
+        body: "Looks good", created_at: "2026-04-04T00:05:00.000Z"
+    }]
+    let reviews: Vec<protocol.Review> = [protocol.Review {
+        id: "review-1", author: protocol.Author { login: "reviewer", avatar_url: "" },
+        state: "APPROVED", body: "", submitted_at: "2026-04-04T00:10:00.000Z"
+    }]
+    protocol.Details {
+        number: 42, title: "Improve git polling", body: "Body",
+        author: .Some(protocol.Author { login: "author", avatar_url: "" }),
+        base_branch: "main", head_branch: "feature/git-polling", additions: 1, deletions: 2,
+        changed_files: 1, created_at: "2026-04-04T00:00:00.000Z",
+        commits, comments, reviews, checks
+    }
+}
+
+priv fn gcc_detail(move details: protocol.Details) -> GitCacheDetail {
+    GitCacheDetail { details, extras: protocol.PrActivityDetailExtras {} }
+}
+
+priv fn gcc_pr_at(store: GitCacheStore, key: str) -> Option<protocol.GitRefreshPr> {
+    if store.state.pr_data.get_view(key) is .Some(slot) {
+        match slot.to_owned() {
+            .Current { pr } => return .Some(pr.clone())
+            _ => return .None
+        }
+    }
+    .None
+}
+
+priv fn gcc_status_at(store: GitCacheStore, key: str) -> Option<GitCacheStatus> {
+    if store.state.statuses.get_view(key) is .Some(value) { return .Some(value.to_owned()) }
+    .None
+}
+
+priv fn gcc_worktree_status_at(store: GitCacheStore, key: str) -> Option<GitCacheStatus> {
+    if store.state.worktree_statuses.get_view(key) is .Some(value) { return .Some(value.to_owned()) }
+    .None
+}
+
+priv fn gcc_detail_at(store: GitCacheStore, key: str) -> Option<GitCacheDetail> {
+    if store.pr_details.get_view(key) is .Some(value) { return .Some(value.to_owned()) }
+    .None
+}
+
+priv fn gcc_find(list: Vec<protocol.FileChange>, path: str) -> Option<protocol.FileChange> {
+    for file in list { if file.path == path { return .Some(file.clone()) } }
+    .None
+}
+
+priv fn gcc_repo_key(status: GitCacheStatus) -> str {
+    if status.remote_info is .Some(info) {
+        return protocol.project_repo_key("p", "", .Some(info.clone()))
+    }
+    ""
+}
+
+test "clears in-memory and persisted cache state immediately" {
+    let store = git_cache_store_new()
+    let _ = git_cache_store_set_status(mut store, "p1", gcc_status("main"))
+    let clear = git_cache_clear_plan(GitCache {}, .Some("stale-desktop-cache"))
+    git_cache_store_reset(mut store)
+    assert store.state.statuses.is_empty()
+    assert clear.removals.contains(GIT_CACHE_LEGACY_KEY) &&
+        clear.removals.contains(GIT_CACHE_UPDATED_KEY)
+}
+
+test "clears worktree status without discarding PR or source data" {
+    let store = git_cache_store_new()
+    let _ = git_cache_store_set_worktree_status(mut store, "/wt/removed", gcc_status("main"))
+    let _ = git_cache_store_set_pr_data(mut store, "/wt/removed", .Current { pr: gcc_base_pr() })
+    let _ = git_cache_store_set_pr_data(mut store, "/wt/kept", .Current { pr: gcc_base_pr() })
+    let _ = git_cache_store_set_worktree_source_info(mut store, "/wt/removed", GitRefreshSourceInfo {
+        source_branch: .Some("main"), commits_ahead: 1, source_ahead: 0
+    })
+    git_cache_store_clear_worktree_status(mut store, "/wt/removed")
+    assert gcc_worktree_status_at(store, "/wt/removed") is .None
+    if gcc_pr_at(store, "/wt/removed") is .Some(found) {
+        assert git_cache_pr_equal(found, gcc_base_pr())
+    } else { assert false }
+    if gcc_pr_at(store, "/wt/kept") is .Some(found) {
+        assert git_cache_pr_equal(found, gcc_base_pr())
+    } else { assert false }
+    if store.state.worktree_source_info.get_view("/wt/removed") is .Some(info) {
+        assert info.source_branch == .Some("main") && info.commits_ahead == 1 && info.source_ahead == 0
+    } else { assert false }
+}
+
+priv fn gcc_catalog_fixture(mut store: GitCacheStore, removed: GitRefreshWorktree, kept: GitRefreshWorktree) {
+    let _ = git_cache_store_set_worktrees(mut store, "p1", [removed.clone(), kept.clone()])
+    let _ = git_cache_store_set_worktree_status(mut store, removed.path, gcc_status("main"))
+    let _ = git_cache_store_set_worktree_status(mut store, kept.path, gcc_status("main"))
+    let _ = git_cache_store_set_pr_data(mut store, removed.path, .Current { pr: gcc_base_pr() })
+    let _ = git_cache_store_set_pr_data(mut store, kept.path, .Current { pr: gcc_base_pr() })
+    let _ = git_cache_store_set_worktree_source_info(mut store, removed.path, GitRefreshSourceInfo {
+        source_branch: .Some("main"), commits_ahead: 1, source_ahead: 0
+    })
+    let _ = git_cache_store_set_pr_data(mut store, "__branchname:p1:feature", .Current { pr: gcc_base_pr() })
+    let _ = git_cache_store_set_remote_worktree_summary(mut store, "/remote/awaiting-catalog", gcc_status("main"))
+}
+
+priv fn gcc_catalog_assert(store: GitCacheStore, removed: GitRefreshWorktree, kept: GitRefreshWorktree) {
+    assert gcc_pr_at(store, removed.path) is .None
+    assert gcc_worktree_status_at(store, removed.path) is .None
+    assert !store.state.worktree_source_info.contains(removed.path)
+    assert gcc_pr_at(store, kept.path) is .Some(_)
+    assert gcc_worktree_status_at(store, kept.path) is .Some(_)
+    assert gcc_pr_at(store, "__branchname:p1:feature") is .Some(_)
+    assert gcc_worktree_status_at(store, "/remote/awaiting-catalog") is .Some(_)
+}
+
+test "%s removes only worktrees previously owned by that catalog" {
+    for method in ["setWorktrees", "setProjectSnapshot"] {
+        let removed = gcc_worktree("/wt/removed", "feature/removed", "abc123", false)
+        let kept = gcc_worktree("/wt/kept", "feature/kept", "abc123", false)
+        let store = git_cache_store_new()
+        gcc_catalog_fixture(mut store, removed, kept)
+        if method == "setWorktrees" {
+            let _ = git_cache_store_set_worktrees(mut store, "p1", [kept.clone()])
+        } else {
+            let _ = git_cache_store_set_project_snapshot(mut store, "p1", GitCacheProjectSnapshot {
+                worktrees: .Some([kept.clone()])
+            })
+        }
+        gcc_catalog_assert(store, removed, kept)
+    }
+}
+
+test "recomputes released v1 GitHub availability and repository caches without rewriting them" {
+    let now = 1_800_000_000_000u64
+    let raw = "{\"v\":1,\"ts\":$now,\"statuses\":{\"p1\":{\"isRepo\":true}},\"ghAvailable\":{\"p1\":true},\"prData\":{}}"
+    let load = git_cache_load([GitCacheItem { key: "poracode-git-cache-v1", raw: raw.clone() }], now)
+    assert load.state.statuses.is_empty() && load.state.gh_available.is_empty() && load.state.pr_data.is_empty()
+    assert !load.removals.contains("poracode-git-cache-v1")
+    assert load.migration is .None
+}
+
+test "migrates released v2 raw SSH statuses unconfirmed until a canonical refresh" {
+    let now = 1_800_000_000_000u64
+    let alias = gcc_status_remote("main", protocol.RemoteInfo {
+        url: "git@github.com-personal:owner/repo.git", platform: "unknown", owner: "owner", repo: "repo"
+    })
+    let resolved_ssh = gcc_status_remote("main", protocol.RemoteInfo {
+        url: "ssh://git@github.com/owner/repo.git", platform: "unknown", owner: "owner", repo: "repo"
+    })
+    let alias_json = git_cache_encode_value(.Status { value: alias.clone() }, true)
+    let ssh_json = git_cache_encode_value(.Status { value: resolved_ssh.clone() }, true)
+    let raw = "{\"v\":2,\"ts\":$now,\"statuses\":{\"p1\":$alias_json,\"p2\":$ssh_json}}"
+    let load = git_cache_load([GitCacheItem { key: GIT_CACHE_LEGACY_KEY, raw }], now)
+    if load.state.statuses.get_view("p1") is .Some(found) {
+        assert git_cache_status_equal(found.to_owned(), alias)
+    } else { assert false }
+    if load.state.statuses.get_view("p2") is .Some(found) {
+        assert git_cache_status_equal(found.to_owned(), resolved_ssh)
+    } else { assert false }
+    assert gcc_repo_key(alias) == "" && gcc_repo_key(resolved_ssh) == ""
+    if load.migration is .Some(plan) {
+        assert plan.writes.len() == 2
+    } else { assert false }
+    let store = git_cache_store_new()
+    for key in load.state.statuses.keys() {
+        if load.state.statuses.get_view(key) is .Some(value) {
+            let _ = git_cache_store_set_status(mut store, key, value.to_owned())
+        }
+    }
+    let canonical = gcc_status_remote("main", protocol.RemoteInfo {
+        url: "https://github.com/owner/repo.git", platform: "github", owner: "owner", repo: "repo"
+    })
+    let _ = git_cache_store_set_project_snapshot(mut store, "p1", GitCacheProjectSnapshot { status: .Some(canonical.clone()) })
+    if gcc_status_at(store, "p1") is .Some(found) {
+        assert git_cache_status_equal(found, canonical)
+    } else { assert false }
+    assert gcc_repo_key(canonical) == "https://github.com/owner/repo"
+    if gcc_status_at(store, "p2") is .Some(found) {
+        assert gcc_repo_key(found) == ""
+    } else { assert false }
+}
+
+test "skips replacing project records when snapshot data is unchanged" {
+    let branches = GitRefreshBranches {
+        current: "main", default_branch: "",
+        branches: [gcc_branch("main", true, "abc123", false)]
+    }
+    let worktrees: Vec<GitRefreshWorktree> = [gcc_worktree("C:\\repo", "main", "abc123", true)]
+    let store = git_cache_store_new()
+    let _ = git_cache_store_set_project_snapshot(mut store, "p1", GitCacheProjectSnapshot {
+        status: .Some(gcc_status("main")), branches: .Some(branches.clone()),
+        worktrees: .Some(worktrees.clone()), gh_available: .Some(true)
+    })
+    let second = git_cache_store_set_project_snapshot(mut store, "p1", GitCacheProjectSnapshot {
+        status: .Some(gcc_status("main")), branches: .Some(branches.clone()),
+        worktrees: .Some(worktrees.clone()), gh_available: .Some(true)
+    })
+    assert !second
+    if gcc_status_at(store, "p1") is .Some(status) {
+        assert git_cache_status_equal(status, gcc_status("main"))
+    } else { assert false }
+    if store.state.branches.get_view("p1") is .Some(found) {
+        assert git_cache_branches_equal(found.to_owned(), branches)
+    } else { assert false }
+    if store.state.worktrees.get_view("p1") is .Some(found) {
+        assert git_cache_worktrees_equal(found.to_owned(), worktrees)
+    } else { assert false }
+    assert store.state.gh_available.get_view("p1") is .Some(true)
+}
+
+test "batches worktree status writes and preserves untouched entries" {
+    let store = git_cache_store_new()
+    let _ = git_cache_store_set_worktree_status(mut store, "/wt/a", gcc_status("main"))
+    let _ = git_cache_store_set_worktree_status(mut store, "/wt/b", gcc_status("feature/b"))
+    let preserved = gcc_worktree_status_at(store, "/wt/a")
+    let batch: std.OrderedMap<str, GitCacheStatus> = std.OrderedMap.new<str, GitCacheStatus>()
+    let _ = batch.insert("/wt/a", gcc_status("main"))
+    let mut_b = gcc_status("feature/b")
+    mut_b.status.ahead = 1
+    let _ = batch.insert("/wt/b", mut_b)
+    assert git_cache_store_set_worktree_statuses(mut store, batch)
+    if preserved is .Some(old) && gcc_worktree_status_at(store, "/wt/a") is .Some(found) {
+        assert git_cache_status_equal(found, old)
+    } else { assert false }
+    if gcc_worktree_status_at(store, "/wt/b") is .Some(found) {
+        assert found.status.ahead == 1
+    } else { assert false }
+}
+
+test "preserves matching full diff stats when a summary %s status lands" {
+    for root in ["main", "worktree"] {
+        let store = git_cache_store_new()
+        let full = gcc_status("main")
+        full.status.staged = []
+        full.status.unstaged = [gcc_file("src/changed.ts", false, "M", 8, 2)]
+        full.status.additions = 8
+        full.status.deletions = 2
+        let summary = gcc_summary("main", 0, 0, [], [gcc_file("src/changed.ts", false, "M", 0, 0)])
+        if root == "main" {
+            let _ = git_cache_store_set_status(mut store, "p1", full.clone())
+            let _ = git_cache_store_set_status(mut store, "p1", summary.clone())
+            if gcc_status_at(store, "p1") is .Some(found) {
+                assert !found.status.full && found.remote_info is .Some(_)
+                assert found.status.unstaged.len() == 1 && found.status.unstaged[0].additions == 8 &&
+                    found.status.unstaged[0].deletions == 2
+                assert found.status.additions == 8 && found.status.deletions == 2
+            } else { assert false }
+        } else {
+            let _ = git_cache_store_set_worktree_status(mut store, "/wt/a", full.clone())
+            let batch: std.OrderedMap<str, GitCacheStatus> = std.OrderedMap.new<str, GitCacheStatus>()
+            let _ = batch.insert("/wt/a", summary)
+            let _ = git_cache_store_set_worktree_statuses(mut store, batch)
+            if gcc_worktree_status_at(store, "/wt/a") is .Some(found) {
+                assert !found.status.full && found.remote_info is .Some(_)
+                assert found.status.unstaged[0].additions == 8 && found.status.deletions == 2
+                assert found.status.additions == 8 && found.status.deletions == 2
+            } else { assert false }
+        }
+    }
+}
+
+test "preserves non-zero totals when a dirty summary status misses backfill" {
+    let store = git_cache_store_new()
+    let _ = git_cache_store_set_status(mut store, "p1", gcc_summary("main", 12, 4, [], []))
+    let _ = git_cache_store_set_status(mut store, "p1",
+        gcc_summary("main", 0, 0, [], [gcc_file("src/changed.ts", false, "M", 0, 0)]))
+    if gcc_status_at(store, "p1") is .Some(found) {
+        assert found.status.additions == 12 && found.status.deletions == 4
+    } else { assert false }
+}
+
+test "preserves non-zero totals when a summary row moves sections and cannot backfill" {
+    let store = git_cache_store_new()
+    let previous = gcc_status("main")
+    previous.status.unstaged = [gcc_file("src/changed.ts", false, "M", 5, 3)]
+    previous.status.additions = 5
+    previous.status.deletions = 3
+    let _ = git_cache_store_set_status(mut store, "p1", previous)
+    let _ = git_cache_store_set_status(mut store, "p1",
+        gcc_summary("main", 0, 0, [gcc_file("src/changed.ts", true, "M", 0, 0)], []))
+    if gcc_status_at(store, "p1") is .Some(found) {
+        assert found.status.staged.len() == 1 && found.status.additions == 5 && found.status.deletions == 3
+    } else { assert false }
+}
+
+test "clears totals when a summary status reports a genuinely clean tree" {
+    let store = git_cache_store_new()
+    let previous = gcc_status("main")
+    previous.status.unstaged = [gcc_file("src/changed.ts", false, "M", 5, 3)]
+    previous.status.additions = 5
+    previous.status.deletions = 3
+    let _ = git_cache_store_set_status(mut store, "p1", previous)
+    let _ = git_cache_store_set_status(mut store, "p1", gcc_summary("main", 0, 0, [], []))
+    if gcc_status_at(store, "p1") is .Some(found) {
+        assert found.status.additions == 0 && found.status.deletions == 0
+    } else { assert false }
+}
+
+test "stores a remote summary's aggregate totals directly across repeated updates" {
+    let store = git_cache_store_new()
+    let cached = gcc_status("main")
+    cached.status.unstaged = [gcc_file("src/cached.ts", false, "M", 3, 1)]
+    cached.status.additions = 3
+    cached.status.deletions = 1
+    let _ = git_cache_store_set_status(mut store, "p1", cached)
+    let summary = gcc_summary("main", 12, 4, [], [])
+    summary.status.ahead = 1
+    let _ = git_cache_store_set_remote_status_summary(mut store, "p1", summary.clone())
+    if gcc_status_at(store, "p1") is .Some(found) {
+        assert !found.status.full && found.status.staged.is_empty() && found.status.unstaged.is_empty() &&
+            found.status.additions == 12 && found.status.deletions == 4
+    } else { assert false }
+    let next = summary.clone()
+    next.status.ahead = 2
+    let _ = git_cache_store_set_remote_status_summary(mut store, "p1", next)
+    if gcc_status_at(store, "p1") is .Some(found) {
+        assert found.status.ahead == 2 && found.status.additions == 12 && found.status.deletions == 4
+    } else { assert false }
+}
+
+test "sums stats when staging a file that already has a staged entry (MM)" {
+    let store = git_cache_store_new()
+    let base = gcc_status("main")
+    base.status.staged = [gcc_file("src/foo.ts", true, "M", 10, 2)]
+    base.status.unstaged = [gcc_file("src/foo.ts", false, "M", 3, 1)]
+    let _ = git_cache_store_set_status(mut store, "p1", base)
+    assert git_cache_store_stage_file(mut store, "p1", "src/foo.ts", false)
+    if gcc_status_at(store, "p1") is .Some(found) {
+        assert found.status.staged.len() == 1 && found.status.unstaged.is_empty()
+        assert found.status.staged[0].path == "src/foo.ts" && found.status.staged[0].staged &&
+            found.status.staged[0].additions == 13 && found.status.staged[0].deletions == 3
+    } else { assert false }
+}
+
+test "sums stats when unstaging a file that already has an unstaged entry" {
+    let store = git_cache_store_new()
+    let base = gcc_status("main")
+    base.status.staged = [gcc_file("src/foo.ts", true, "M", 4, 1)]
+    base.status.unstaged = [gcc_file("src/foo.ts", false, "M", 3, 2)]
+    let _ = git_cache_store_set_status(mut store, "p1", base)
+    assert git_cache_store_unstage_file(mut store, "p1", "src/foo.ts", false)
+    if gcc_status_at(store, "p1") is .Some(found) {
+        assert found.status.staged.is_empty() && found.status.unstaged.len() == 1
+        assert found.status.unstaged[0].path == "src/foo.ts" && !found.status.unstaged[0].staged &&
+            found.status.unstaged[0].additions == 7 && found.status.unstaged[0].deletions == 3
+    } else { assert false }
+}
+
+test "moves staged conflict files out of the conflict list" {
+    let store = git_cache_store_new()
+    let base = gcc_status("main")
+    base.status.merging = true
+    base.status.conflicts = [gcc_file("src/conflict.ts", false, "U", 4, 2)]
+    let _ = git_cache_store_set_status(mut store, "p1", base)
+    assert git_cache_store_stage_file(mut store, "p1", "src/conflict.ts", false)
+    if gcc_status_at(store, "p1") is .Some(found) {
+        assert found.status.conflicts.is_empty() && found.status.merging
+        assert found.status.staged.len() == 1 && found.status.staged[0].path == "src/conflict.ts" &&
+            found.status.staged[0].status == "M" && found.status.staged[0].staged &&
+            found.status.staged[0].additions == 4 && found.status.staged[0].deletions == 2
+    } else { assert false }
+}
+
+test "sums stats when stage-all merges unstaged into already-staged entries" {
+    let store = git_cache_store_new()
+    let base = gcc_status("main")
+    base.status.staged = [
+        gcc_file("a.ts", true, "M", 5, 0),
+        gcc_file("b.ts", true, "A", 50, 0)
+    ]
+    base.status.unstaged = [
+        gcc_file("a.ts", false, "M", 2, 1),
+        gcc_file("c.ts", false, "?", 7, 0)
+    ]
+    let _ = git_cache_store_set_status(mut store, "p1", base)
+    assert git_cache_store_stage_all(mut store, "p1", false)
+    if gcc_status_at(store, "p1") is .Some(found) {
+        assert found.status.staged.len() == 3 && found.status.unstaged.is_empty()
+        assert found.status.staged[0].path == "a.ts" && found.status.staged[1].path == "b.ts" &&
+            found.status.staged[2].path == "c.ts"
+        if gcc_find(found.status.staged, "a.ts") is .Some(file) {
+            assert file.additions == 7 && file.deletions == 1 && file.staged
+        } else { assert false }
+        if gcc_find(found.status.staged, "b.ts") is .Some(file) {
+            assert file.additions == 50 && file.deletions == 0 && file.staged
+        } else { assert false }
+        if gcc_find(found.status.staged, "c.ts") is .Some(file) {
+            assert file.additions == 7 && file.status == "A" && file.staged
+        } else { assert false }
+    } else { assert false }
+}
+
+test "sums stats when unstage-all merges staged into already-unstaged entries" {
+    let store = git_cache_store_new()
+    let base = gcc_status("main")
+    base.status.staged = [
+        gcc_file("a.ts", true, "M", 5, 1),
+        gcc_file("b.ts", true, "M", 8, 0)
+    ]
+    base.status.unstaged = [gcc_file("a.ts", false, "M", 2, 3)]
+    let _ = git_cache_store_set_status(mut store, "p1", base)
+    assert git_cache_store_unstage_all(mut store, "p1", false)
+    if gcc_status_at(store, "p1") is .Some(found) {
+        assert found.status.staged.is_empty() && found.status.unstaged.len() == 2
+        assert found.status.unstaged[0].path == "a.ts" && found.status.unstaged[1].path == "b.ts"
+        if gcc_find(found.status.unstaged, "a.ts") is .Some(file) {
+            assert file.additions == 7 && file.deletions == 4 && !file.staged
+        } else { assert false }
+        if gcc_find(found.status.unstaged, "b.ts") is .Some(file) {
+            assert file.additions == 8 && file.deletions == 0 && !file.staged
+        } else { assert false }
+    } else { assert false }
+}
+
+test "reverting a file drops only its unstaged row and keeps the staged one" {
+    let store = git_cache_store_new()
+    let base = gcc_status("main")
+    base.status.staged = [gcc_file("a.ts", true, "M", 5, 1)]
+    base.status.unstaged = [
+        gcc_file("a.ts", false, "M", 2, 3),
+        gcc_file("b.ts", false, "?", 4, 0)
+    ]
+    let _ = git_cache_store_set_status(mut store, "p1", base)
+    assert git_cache_store_revert_file(mut store, "p1", "a.ts", false)
+    if gcc_status_at(store, "p1") is .Some(found) {
+        assert found.status.staged.len() == 1 && found.status.staged[0].path == "a.ts" &&
+            found.status.staged[0].additions == 5 && found.status.staged[0].deletions == 1
+        assert found.status.unstaged.len() == 1 && found.status.unstaged[0].path == "b.ts"
+    } else { assert false }
+}
+
+test "reverting all clears unstaged rows in the worktree bucket and keeps staged ones" {
+    let store = git_cache_store_new()
+    let main = gcc_status("main")
+    let _ = git_cache_store_set_status(mut store, "p1", main.clone())
+    let base = gcc_status("main")
+    base.status.staged = [gcc_file("a.ts", true, "A", 5, 0)]
+    base.status.unstaged = [
+        gcc_file("b.ts", false, "M", 1, 1),
+        gcc_file("c.ts", false, "?", 9, 0)
+    ]
+    let _ = git_cache_store_set_worktree_status(mut store, "/wt/a", base)
+    assert git_cache_store_revert_all(mut store, "/wt/a", true)
+    if gcc_worktree_status_at(store, "/wt/a") is .Some(found) {
+        assert found.status.unstaged.is_empty() && found.status.staged.len() == 1
+    } else { assert false }
+    if gcc_status_at(store, "p1") is .Some(found) {
+        assert git_cache_status_equal(found, main)
+    } else { assert false }
+}
+
+test "reverting a file with no unstaged row leaves state untouched" {
+    let store = git_cache_store_new()
+    let base = gcc_status("main")
+    base.status.staged = [gcc_file("a.ts", true, "M", 1, 0)]
+    let _ = git_cache_store_set_status(mut store, "p1", base.clone())
+    assert !git_cache_store_revert_file(mut store, "p1", "a.ts", false)
+    if gcc_status_at(store, "p1") is .Some(found) {
+        assert git_cache_status_equal(found, base)
+    } else { assert false }
+}
+
+test "batches PR updates without rewriting equal entries" {
+    let store = git_cache_store_new()
+    let a = gcc_base_pr()
+    let mut_b = gcc_pr(43, "open", "Improve git polling", "2026-04-04T01:00:00.000Z")
+    let _ = git_cache_store_set_pr_data(mut store, "/wt/a", .Current { pr: a.clone() })
+    let _ = git_cache_store_set_pr_data(mut store, "/wt/b", .Current { pr: mut_b.clone() })
+    let entries: std.OrderedMap<str, protocol.GitRefreshSlot> = std.OrderedMap.new<str, protocol.GitRefreshSlot>()
+    let _ = entries.insert("/wt/a", .Current { pr: a.clone() })
+    let next_b = gcc_pr(43, "open", "Improve git polling", "2026-04-04T02:00:00.000Z")
+    let _ = entries.insert("/wt/b", .Current { pr: next_b.clone() })
+    assert git_cache_store_set_pr_data_batch(mut store, entries)
+    if gcc_pr_at(store, "/wt/a") is .Some(found) {
+        assert git_cache_pr_equal(found, a)
+    } else { assert false }
+    if gcc_pr_at(store, "/wt/b") is .Some(found) {
+        assert found.data.updated_at == "2026-04-04T02:00:00.000Z"
+    } else { assert false }
+    assert !git_cache_store_set_pr_data(mut store, "/wt/a", .Current { pr: a })
+}
+
+test "preserves a merged PR after a late %s refresh" {
+    for mode in ["single", "batch"] {
+        let store = git_cache_store_new()
+        let merged = gcc_pr(42, "merged", "Improve git polling", "2026-04-04T00:00:00.000Z")
+        let _ = git_cache_store_set_pr_data(mut store, "/wt/a", .Current { pr: merged.clone() })
+        let open = gcc_base_pr()
+        let rejected = if mode == "single" {
+            git_cache_store_set_pr_data(mut store, "/wt/a", .Current { pr: open.clone() })
+        } else {
+            let entries: std.OrderedMap<str, protocol.GitRefreshSlot> = std.OrderedMap.new<str, protocol.GitRefreshSlot>()
+            let _ = entries.insert("/wt/a", .Current { pr: open.clone() })
+            git_cache_store_set_pr_data_batch(mut store, entries)
+        }
+        assert !rejected
+        if gcc_pr_at(store, "/wt/a") is .Some(found) {
+            assert found.data.state == "merged"
+        } else { assert false }
+        let next = gcc_pr(43, "open", "Next PR", "2026-04-04T01:00:00.000Z")
+        let applied = if mode == "single" {
+            git_cache_store_set_pr_data(mut store, "/wt/a", .Current { pr: next.clone() })
+        } else {
+            let entries: std.OrderedMap<str, protocol.GitRefreshSlot> = std.OrderedMap.new<str, protocol.GitRefreshSlot>()
+            let _ = entries.insert("/wt/a", .Current { pr: next.clone() })
+            git_cache_store_set_pr_data_batch(mut store, entries)
+        }
+        assert applied
+        if gcc_pr_at(store, "/wt/a") is .Some(found) {
+            assert found.data.number == 43
+        } else { assert false }
+    }
+}
+
+priv fn gcc_apply_pr(mut store: GitCacheStore, mode: str, key: str, move pr: protocol.GitRefreshPr) -> bool {
+    if mode == "single" {
+        return git_cache_store_set_pr_data(mut store, key, .Current { pr })
+    }
+    let entries: std.OrderedMap<str, protocol.GitRefreshSlot> = std.OrderedMap.new<str, protocol.GitRefreshSlot>()
+    let _ = entries.insert(key.clone(), .Current { pr })
+    git_cache_store_set_pr_data_batch(mut store, entries)
+}
+
+test "upgrades a pre-forge cache and refreshes identity and safeguards via %s writes" {
+    for mode in ["single", "batch"] {
+        let store = git_cache_store_new()
+        let base = gcc_base_pr()
+        let _ = git_cache_store_set_pr_data(mut store, "/wt/a", .Current { pr: base.clone() })
+        let upgraded = gcc_base_pr()
+        upgraded.data.source = .Some(gcc_source("alice", true, true))
+        upgraded.data.is_cross_repository = false
+        assert gcc_apply_pr(mut store, mode, "/wt/a", upgraded.clone())
+        if gcc_pr_at(store, "/wt/a") is .Some(found) {
+            assert git_cache_pr_equal(found, upgraded)
+            if found.data.source is .Some(source) {
+                assert source.capabilities.auto_fix && source.capabilities.auto_merge
+            } else { assert false }
+        } else { assert false }
+        assert !gcc_apply_pr(mut store, mode, "/wt/a", upgraded.clone())
+        let changed = upgraded.clone()
+        changed.data.is_cross_repository = true
+        changed.data.source = .Some(gcc_source("alice", false, true))
+        assert gcc_apply_pr(mut store, mode, "/wt/a", changed.clone())
+        if gcc_pr_at(store, "/wt/a") is .Some(found) {
+            assert git_cache_pr_equal(found, changed)
+            if found.data.source is .Some(changed_source) {
+                assert !changed_source.capabilities.auto_fix && changed_source.capabilities.auto_merge
+            } else { assert false }
+        } else { assert false }
+        let switched = changed.clone()
+        switched.data.source = .Some(gcc_source("bob", false, true))
+        assert gcc_apply_pr(mut store, mode, "/wt/a", switched.clone())
+        if gcc_pr_at(store, "/wt/a") is .Some(found) {
+            assert git_cache_pr_equal(found, switched)
+            if found.data.source is .Some(switched_source) {
+                if switched_source.account is .Some(account) {
+                    assert account.login == "bob"
+                } else { assert false }
+            } else { assert false }
+        } else { assert false }
+        let capability_only = switched.clone()
+        capability_only.data.source = .Some(gcc_source("bob", true, true))
+        assert gcc_apply_pr(mut store, mode, "/wt/a", capability_only.clone())
+        if gcc_pr_at(store, "/wt/a") is .Some(found) {
+            assert git_cache_pr_equal(found, capability_only)
+            if found.data.source is .Some(restored_source) {
+                assert restored_source.capabilities.auto_fix && restored_source.capabilities.auto_merge
+            } else { assert false }
+        } else { assert false }
+    }
+}
+
+test "refreshes detail metadata even when the review content is unchanged" {
+    let store = git_cache_store_new()
+    let base = gcc_detail(gcc_details([gcc_check("IN_PROGRESS", "")]))
+    let _ = git_cache_store_set_pr_details(mut store, "p1#42", base.clone())
+    let upgraded = base.clone()
+    upgraded.details.source = .Some(gcc_source("alice", true, true))
+    assert git_cache_store_set_pr_details(mut store, "p1#42", upgraded.clone())
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert git_cache_detail_equal(found, upgraded)
+    } else { assert false }
+    let changed = upgraded.clone()
+    changed.details.source = .Some(gcc_source("alice", true, false))
+    assert git_cache_store_set_pr_details(mut store, "p1#42", changed.clone())
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert git_cache_detail_equal(found, changed)
+        if found.details.source is .Some(changed_source) {
+            assert !changed_source.capabilities.auto_merge && changed_source.capabilities.auto_fix
+        } else { assert false }
+    } else { assert false }
+}
+
+test "preserves merged PR details after a late refresh" {
+    let store = git_cache_store_new()
+    let merged = gcc_detail(gcc_details([gcc_check("IN_PROGRESS", "")]))
+    merged.details.merged_at = "2026-04-04T00:10:00.000Z"
+    let _ = git_cache_store_set_pr_details(mut store, "p1#42", merged.clone())
+    let late = gcc_detail(gcc_details([gcc_check("IN_PROGRESS", "")]))
+    assert !git_cache_store_set_pr_details(mut store, "p1#42", late)
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert git_cache_detail_equal(found, merged)
+    } else { assert false }
+    let updated = merged.clone()
+    updated.details.body = "Updated after merge"
+    assert git_cache_store_set_pr_details(mut store, "p1#42", updated.clone())
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert found.details.body == "Updated after merge" &&
+            found.details.merged_at == "2026-04-04T00:10:00.000Z"
+    } else { assert false }
+}
+
+test "skips replacing unchanged PR details" {
+    let store = git_cache_store_new()
+    let base = gcc_detail(gcc_details([gcc_check("IN_PROGRESS", "")]))
+    let _ = git_cache_store_set_pr_details(mut store, "p1#42", base.clone())
+    let same = base.clone()
+    assert !git_cache_store_set_pr_details(mut store, "p1#42", same)
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert git_cache_detail_equal(found, base)
+    } else { assert false }
+}
+
+test "replaces PR details when check status changes" {
+    let store = git_cache_store_new()
+    let base = gcc_detail(gcc_details([gcc_check("IN_PROGRESS", "")]))
+    let _ = git_cache_store_set_pr_details(mut store, "p1#42", base)
+    let next = gcc_detail(gcc_details([gcc_check("COMPLETED", "SUCCESS")]))
+    assert git_cache_store_set_pr_details(mut store, "p1#42", next)
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert found.details.checks[0].conclusion == "SUCCESS"
+    } else { assert false }
+}
+
+test "replaces PR details when only labels, reviewers, reactions or the timeline change" {
+    let store = git_cache_store_new()
+    let details = gcc_details([gcc_check("IN_PROGRESS", "")])
+    let comment = protocol.Comment {
+        id: "c1", author: protocol.Author { login: "ann", avatar_url: "" }, body: "hi",
+        created_at: "2026-04-04T00:00:00.000Z"
+    }
+    details.comments = [comment]
+    let current = gcc_detail(details)
+    let _ = git_cache_store_set_pr_details(mut store, "p1#42", current.clone())
+    let labels = current.clone()
+    labels.details.labels = [protocol.Label { name: "bug" }]
+    assert git_cache_store_set_pr_details(mut store, "p1#42", labels.clone())
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert found.details.labels.len() == 1 && found.details.labels[0].name == "bug"
+    } else { assert false }
+    let reviewers = labels.clone()
+    reviewers.details.requested_reviewers = [protocol.Reviewer { id: "u1", login: "ann" }]
+    assert git_cache_store_set_pr_details(mut store, "p1#42", reviewers.clone())
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert found.details.requested_reviewers.len() == 1 && found.details.requested_reviewers[0].login == "ann"
+    } else { assert false }
+    let reactions = reviewers.clone()
+    reactions.extras.reactions = [protocol.PrActivityReaction { content: "+1", count: 1, viewer_reacted: true }]
+    reactions.extras.reactions_present = true
+    assert git_cache_store_set_pr_details(mut store, "p1#42", reactions.clone())
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert found.extras.reactions.len() == 1 && found.extras.reactions[0].content == "+1"
+    } else { assert false }
+    let timeline = reactions.clone()
+    timeline.details.events = [protocol.TimelineEvent {
+        id: "e1", kind: "closed", created_at: "2026-04-04T00:00:00.000Z"
+    }]
+    assert git_cache_store_set_pr_details(mut store, "p1#42", timeline.clone())
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert found.details.events.len() == 1 && found.details.events[0].id == "e1"
+    } else { assert false }
+    let comment_reactions = timeline.clone()
+    comment_reactions.extras.comment_reactions = [protocol.PrActivityCommentReactions {
+        id: "c1", present: true,
+        reactions: [protocol.PrActivityReaction { content: "heart", count: 1, viewer_reacted: true }]
+    }]
+    assert git_cache_store_set_pr_details(mut store, "p1#42", comment_reactions.clone())
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert found.extras.comment_reactions.len() == 1 &&
+            found.extras.comment_reactions[0].reactions[0].content == "heart"
+    } else { assert false }
+}
+
+test "git cache: compares detail extras metadata and ignores presence-only changes" {
+    let store = git_cache_store_new()
+    let base = gcc_detail(gcc_details([gcc_check("IN_PROGRESS", "")]))
+    let _ = git_cache_store_set_pr_details(mut store, "p1#42", base.clone())
+    let presence = base.clone()
+    presence.extras.reactions_present = true
+    presence.extras.labels_present = true
+    presence.extras.requested_reviewers_present = true
+    presence.extras.timeline_present = true
+    assert !git_cache_store_set_pr_details(mut store, "p1#42", presence)
+    let merged = base.clone()
+    merged.extras.merged_by = .Some(protocol.Author { login: "merge-bot", avatar_url: "" })
+    assert git_cache_store_set_pr_details(mut store, "p1#42", merged.clone())
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert found.extras.merged_by is .Some(actor) && actor.login == "merge-bot"
+    } else { assert false }
+    let timeline = merged.clone()
+    timeline.extras.timeline = [protocol.PrActivityTimelineEvent {
+        id: "t1", kind: "review_requested", created_at: "2026-04-04T00:00:00.000Z",
+        text: "ann"
+    }]
+    assert git_cache_store_set_pr_details(mut store, "p1#42", timeline.clone())
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert found.extras.timeline.len() == 1 && found.extras.timeline[0].id == "t1"
+    } else { assert false }
+    let editing = timeline.clone()
+    editing.extras.comment_editing = ["conversation", "inline"]
+    assert git_cache_store_set_pr_details(mut store, "p1#42", editing.clone())
+    let reviewers = editing.clone()
+    reviewers.extras.requested_reviewers = [protocol.PrActivityReviewer {
+        id: "u1", login: "ann", avatar_url: "https://avatar"
+    }]
+    assert git_cache_store_set_pr_details(mut store, "p1#42", reviewers.clone())
+    let removal = reviewers.clone()
+    removal.extras.merge_queue_removal = .Some(protocol.PrActivityQueueRemoval {
+        id: "rem-1", reason: "checks-failed", removed_at: "2026-10-01T00:00:00Z"
+    })
+    removal.extras.merge_queue_removed = true
+    removal.extras.merge_queue_removal_reason = "checks-failed"
+    assert git_cache_store_set_pr_details(mut store, "p1#42", removal.clone())
+    let queue = removal.clone()
+    queue.extras.queue = .Some(protocol.MergeQueue {
+        state: "awaiting-checks", position: .Some(1), eta: .Some(240)
+    })
+    queue.extras.queue_enabled = .Some(true)
+    queue.extras.in_merge_queue = .Some(true)
+    assert git_cache_store_set_pr_details(mut store, "p1#42", queue.clone())
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert git_cache_detail_equal(found, queue) && found.extras.queue is .Some(active_queue) &&
+            active_queue.state == "awaiting-checks"
+    } else { assert false }
+}
+
+test "replaces PR details when check timing changes" {
+    let store = git_cache_store_new()
+    let base = gcc_detail(gcc_details([gcc_check("IN_PROGRESS", "")]))
+    let _ = git_cache_store_set_pr_details(mut store, "p1#42", base)
+    let next_check = gcc_check("IN_PROGRESS", "")
+    next_check.started_at = "2026-07-13T11:25:03Z"
+    next_check.completed_at = "2026-07-13T11:25:49Z"
+    let next = gcc_detail(gcc_details([next_check]))
+    assert git_cache_store_set_pr_details(mut store, "p1#42", next)
+    if gcc_detail_at(store, "p1#42") is .Some(found) {
+        assert found.details.checks[0].completed_at == "2026-07-13T11:25:49Z"
+    } else { assert false }
+}
+
+test "returns false for a non-summary incoming status" {
+    let incoming = gcc_status("main")
+    incoming.status.unstaged = [gcc_file("a.ts", false, "M", 0, 0)]
+    assert !git_cache_summary_backfill_missed(.None, incoming)
+}
+
+test "returns false when every summary row matches a previous entry" {
+    let previous = gcc_status("main")
+    previous.status.staged = [gcc_file("a.ts", true, "M", 5, 1)]
+    previous.status.unstaged = [gcc_file("b.ts", false, "M", 2, 0)]
+    let incoming = gcc_summary("main", 0, 0,
+        [gcc_file("a.ts", true, "M", 0, 0)], [gcc_file("b.ts", false, "M", 0, 0)])
+    assert !git_cache_summary_backfill_missed(.Some(previous), incoming)
+}
+
+test "returns true when a file moved sections (external git add) — key no longer matches" {
+    let previous = gcc_status("main")
+    previous.status.unstaged = [gcc_file("a.ts", false, "M", 5, 1)]
+    let incoming = gcc_summary("main", 0, 0, [gcc_file("a.ts", true, "M", 0, 0)], [])
+    assert git_cache_summary_backfill_missed(.Some(previous), incoming)
+}
+
+test "returns true when the previous snapshot is missing entirely" {
+    let incoming = gcc_summary("main", 0, 0, [], [gcc_file("a.ts", false, "M", 0, 0)])
+    assert git_cache_summary_backfill_missed(.None, incoming)
+}
+
+test "treats a brand-new untracked row as a miss (full refresh fills its counts)" {
+    let previous = gcc_status("main")
+    let incoming = gcc_summary("main", 0, 0, [], [gcc_file("new.ts", false, "?", 0, 0)])
+    assert git_cache_summary_backfill_missed(.Some(previous), incoming)
+}
+
+test "publishes a branch list whose only change is the remote default branch" {
+    let store = git_cache_store_new()
+    let list = GitRefreshBranches {
+        current: "main", default_branch: "",
+        branches: [gcc_branch("main", true, "abc", false)]
+    }
+    let _ = git_cache_store_set_branches(mut store, "p1", list.clone())
+    let next = GitRefreshBranches {
+        current: "main", default_branch: "origin/main",
+        branches: [gcc_branch("main", true, "abc", false)]
+    }
+    assert git_cache_store_set_branches(mut store, "p1", next)
+    if store.state.branches.get_view("p1") is .Some(found) {
+        assert found.default_branch == "origin/main"
+    } else { assert false }
+}

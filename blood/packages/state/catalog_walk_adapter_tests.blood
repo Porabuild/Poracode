@@ -1,0 +1,357 @@
+namespace state
+
+priv fn cwa_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    let rules = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(rules) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-a"
+    c.grant.access = "token-a"
+    c.scopes = protocol.ALL_SCOPES
+    c.endpoint = "http://host.test"
+    c.nonce = "device"
+    move c
+}
+
+priv fn cwa_adapter(c:Connection) -> CatalogWalkAdapter {
+    let a = CatalogWalkAdapter.new(c,"key")
+    a.walk.configure_consumer("paired", ["key"], false)
+    move a
+}
+
+test "adapter sends scoped v3 bounded requests and consumes projected receipts" {
+    let c = provide { std.sys.Host } { cwa_connection()? }
+    let a = cwa_adapter(c)
+    let shell_id = a.request_shell("key") ?? 0
+    assert shell_id != 0
+    a.poll(mut c)
+    assert a.jobs.len() == 1
+    let .Some(shell) = c.take() else { assert false; return }
+    assert shell.operation == "shell-snapshot" && shell.method == "GET"
+    assert shell.path == protocol.catalog_walk_shell_path(CATALOG_WALK_PAGE_LIMIT, protocol.CATALOG_WALK_PROJECT_LIMIT)?
+    assert shell.bearer == "token-a" && shell.command.is_empty()
+    assert c.accept(shell, 200, cwt_shell(1, ["t-0"], [], "", "", true), "")
+    a.poll(mut c)
+    assert a.jobs.is_empty() && c.jobs.is_empty() && c.retained == 0
+    assert a.walk.runtime_thread_ids("key") == ["t-0"]
+    // The initial shell installed page 1; tick starts the inventory walks.
+    a.tick(mut c, 0)
+    let .Some(thread_inv) = c.take() else { assert false; return }
+    assert thread_inv.operation == "thread-list" && thread_inv.method == "GET"
+    assert thread_inv.path == protocol.catalog_walk_thread_path("inventory", false, CATALOG_WALK_INVENTORY_LIMIT, "")?
+    assert c.accept(thread_inv, 200, cwt_page_threads(["t-0"], "", "t-0"), "")
+    let .Some(project_inv) = c.take() else { assert false; return }
+    assert project_inv.operation == "project-list"
+    assert project_inv.path == protocol.catalog_walk_project_path("inventory", CATALOG_WALK_INVENTORY_LIMIT, "")?
+    assert c.accept(project_inv, 200, cwt_page_projects([], "", ""), "")
+    a.poll(mut c)
+    assert a.jobs.is_empty() && c.jobs.is_empty() && c.retained == 0
+    assert a.walk.errors.is_empty() && a.walk.runtime_thread_ids("key") == ["t-0"]
+}
+
+test "adapter maps a malformed contract response to the localized protocol error" {
+    let c = provide { std.sys.Host } { cwa_connection()? }
+    let a = cwa_adapter(c)
+    let _ = a.request_shell("key")
+    a.poll(mut c)
+    let .Some(shell) = c.take() else { assert false; return }
+    assert c.accept(shell, 200, "{\"snapshotSeq\":1,\"reads\":\"future\",\"threads\":[],\"projects\":[],\"runtimeSummariesByThread\":{},\"updatedAt\":\"now\"}", "")
+    a.poll(mut c)
+    assert a.walk.connection_status("key") == "error"
+    assert a.walk.connection_message("key") == CATALOG_WALK_ERROR_MESSAGE
+    assert a.walk.errors.len() == 1 && a.walk.errors[0].message == CATALOG_WALK_ERROR_MESSAGE
+    assert !a.walk.errors[0].background && c.retained == 0
+}
+
+test "adapter keeps a receipt across bearer rotation during a bounded continuation" {
+    let c = provide { std.sys.Host } { cwa_connection()? }
+    let a = cwa_adapter(c)
+    c.grant.refresh = "refresh-1"
+    let paint_cursor = cwt_paint_cursor(1, "t-0")
+    assert a.install_shell(mut c, "key", cwt_shell(1, ["t-0"], [], paint_cursor, "", true), 0)
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.operation == "thread-list" && first.path.contains("mode=page")
+    assert first.path.contains("cursor=${protocol.encode_param(paint_cursor)}")
+    assert c.accept(first, 401, "{}", "")
+    let .Some(rotate) = c.take() else { assert false; return }
+    assert rotate.operation == "token-exchange" && rotate.body.contains("refresh-1")
+    assert c.accept(rotate, 200, "{\"tokenType\":\"Bearer\",\"accessToken\":\"token-b\",\"expiresAt\":\"2099-01-01T00:00:00.000Z\",\"refreshToken\":\"refresh-2\",\"scopes\":[\"session:read\",\"projects:manage\"]}", "")
+    let .Some(retry) = c.take() else { assert false; return }
+    assert retry.operation == "thread-list" && retry.bearer == "token-b" && retry.body == first.body
+    assert retry.path == first.path && retry.serial != first.serial
+    assert c.accept(retry, 200, cwt_page_threads(["t-1"], "", ""), "")
+    a.poll(mut c)
+    assert a.jobs.is_empty() && c.jobs.is_empty() && c.retained == 0
+    assert a.walk.runtime_thread_ids("key") == ["t-0", "t-1"]
+}
+
+test "adapter releases cancelled receipts and refuses stale epoch reads" {
+    let c = provide { std.sys.Host } { cwa_connection()? }
+    let a = cwa_adapter(c)
+    let _ = a.request_shell("key")
+    a.poll(mut c)
+    let .Some(shell) = c.take() else { assert false; return }
+    assert a.jobs.len() == 1
+    a.remove_connection(mut c, "key")
+    assert a.jobs.is_empty() && !a.walk.connection_exists("key")
+    assert c.accept(shell, 200, cwt_shell(1, ["ghost"], [], "", "", true), "")
+    assert c.jobs.is_empty() && c.retained == 0
+    assert !a.walk.connection_exists("key")
+
+    let d = provide { std.sys.Host } { cwa_connection()? }
+    let b = cwa_adapter(d)
+    let _ = b.request_shell("key")
+    b.poll(mut d)
+    let .Some(old) = d.take() else { assert false; return }
+    let old_token = b.jobs[0].token
+    d.disconnect()
+    b.poll(mut d)
+    assert b.jobs.is_empty() && d.retained == 0
+    assert !d.accept(old, 200, cwt_shell(1, ["stale"], [], "", "", true), "")
+    assert b.walk.errors.is_empty() && b.walk.runtime_thread_ids("key").is_empty()
+    assert !b.walk.has_job(old_token)
+}
+
+test "adapter drives the v3 membership gate through POST receipt and removes confirmed rows" {
+    let c = provide { std.sys.Host } { cwa_connection()? }
+    let a = cwa_adapter(c)
+    assert a.install_shell(mut c, "key", cwt_shell(1, ["gone", "keep"], [], "", "", true), 0)
+    a.tick(mut c, 0)
+    let .Some(thread_inv) = c.take() else { assert false; return }
+    assert c.accept(thread_inv, 200, cwt_page_threads(["keep"], "", "keep"), "")
+    let .Some(project_inv) = c.take() else { assert false; return }
+    assert c.accept(project_inv, 200, cwt_page_projects([], "", ""), "")
+    a.poll(mut c)
+    let .Some(membership) = c.take() else { assert false; return }
+    assert membership.operation == "catalog-membership" && membership.method == "POST"
+    assert membership.path == "/api/catalog/membership" && membership.command.is_empty()
+    assert membership.body == "{\"threadIds\":[\"gone\"]}"
+    assert c.accept(membership, 200, "{\"existingThreadIds\":[],\"existingProjectIds\":[]}", "")
+    a.poll(mut c)
+    assert a.walk.runtime_thread_ids("key") == ["keep"] && a.walk.app_thread_ids("key") == ["keep"]
+    assert a.walk.removals.len() == 1 && a.walk.removals[0].ids == ["gone"]
+    assert a.jobs.is_empty() && c.jobs.is_empty() && c.retained == 0
+}
+
+test "adapter enforces connection scopes before sending catalog commands" {
+    let c = provide { std.sys.Host } { cwa_connection()? }
+    let q = CatalogWalkCommands.new(c.nonce)
+    let options = CatalogWalkDispatchOptions {owner:.Some(CatalogAuthority.capture(c))}
+    let id = q.dispatch("http://host.test", .Thread, "delete", "done-0",
+        catalog_walk_thread_delete_body(), .Some("removal-0"), options)
+    assert id != 0
+    let .Some(dispatch) = q.next_dispatch() else { assert false; return }
+    c.scopes = protocol.scope_bit("session:read")
+    assert catalog_walk_send_command(mut c, dispatch).is_none()
+    assert c.take().is_none()
+    c.scopes = protocol.scope_bit("session:read") | protocol.scope_bit("session:operate")
+    let token = catalog_walk_send_command(mut c, dispatch) ?? 0
+    assert token != 0
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "thread-command" && request.method == "POST"
+    assert request.path == "/api/threads/done-0/command" && request.command == "removal-0"
+    assert request.body == "{\"kind\":\"delete\"}" && request.bearer == "token-a"
+    assert c.accept(request, 200, "{\"ok\":true}", "")
+    let .Some(receipt) = c.receipt(token) else { assert false; return }
+    assert receipt.ok() && receipt.data == "{\"ok\":true}"
+
+    let q2 = CatalogWalkCommands.new(c.nonce)
+    let project = q2.dispatch_project_reorder(CatalogWalkReorderRequest {
+        endpoint: "http://host.test", project_id: "p-a", target_id: "p-b",
+        placement: "before", thread_ids: []
+    }, .None, CatalogWalkDispatchOptions {owner:.Some(CatalogAuthority.capture(c)),catalog_mutations:true})
+    assert project != 0
+    let .Some(pdispatch) = q2.next_dispatch() else { assert false; return }
+    assert !pdispatch.command_id.is_empty()
+    c.scopes = protocol.scope_bit("session:read")
+    assert catalog_walk_send_command(mut c, pdispatch).is_none()
+    c.scopes = protocol.scope_bit("session:read") | protocol.scope_bit("projects:manage")
+    assert catalog_walk_send_command(mut c,pdispatch).is_none()
+    let owner=provide {std.sys.Host} {std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?}
+    let env=protocol.environment(owner)?
+    env.catalog_mutations=true
+    c.descriptor=.Some(move env)
+    let ptoken = catalog_walk_send_command(mut c, pdispatch) ?? 0
+    assert ptoken != 0
+    let .Some(project_request) = c.take() else { assert false; return }
+    assert project_request.operation == "project-command" && project_request.path == "/api/projects/command"
+    assert project_request.command == pdispatch.command_id
+    assert c.accept(project_request, 200, "{\"ok\":true}", "")
+    assert c.receipt(ptoken) is .Some
+}
+
+
+test "adapter applies a v3 project paint continuation through the contract" {
+    let c = provide { std.sys.Host } { cwa_connection()? }
+    let a = CatalogWalkAdapter.new(c,"key")
+    a.walk.configure_consumer("paired", ["key"], true)
+    let cursor = cwt_project_cursor(2, "p1")
+    assert a.install_shell(mut c, "key", cwt_shell(1, [], ["p2", "p1"], "", cursor, true), 0)
+    let .Some(project_page) = c.take() else { assert false; return }
+    assert project_page.operation == "project-list"
+    assert project_page.path == protocol.catalog_walk_project_path("page", CATALOG_WALK_PAGE_LIMIT, cursor)?
+    assert c.accept(project_page, 200, cwt_page_projects(["p0"], "", ""), "")
+    a.poll(mut c)
+    assert a.jobs.is_empty() && c.jobs.is_empty() && c.retained == 0
+    assert a.walk.applied_orders.len() == 1
+    assert a.walk.applied_orders[0].kind == .Projects
+    assert a.walk.applied_orders[0].ids == ["p2", "p1", "p0"]
+    assert a.walk.app_project_ids("key") == ["p2", "p1", "p0"]
+}
+
+test "polling the wrong catalog owner cannot leak a shell request or consume a collision in its receipt table" {
+    let c=provide {std.sys.Host} {cwa_connection()?}
+    let other=provide {std.sys.Host} {cwa_connection()?}
+    other.host_id="another-host"
+    other.endpoint="http://other.test"
+    other.nonce="second-installation"
+    let a=cwa_adapter(c)
+    let _=a.request_shell("key")
+    a.poll(mut other)
+    assert other.take().is_none() && other.jobs.is_empty()
+    a.poll(mut c)
+    let .Some(shell)=c.take() else {assert false;return}
+    let sibling=other.request_json("shell-snapshot",Command {path:shell.path.clone()})?
+    let .Some(second)=other.take() else {assert false;return}
+    assert sibling==a.jobs[0].token && shell.epoch==second.epoch
+    assert other.accept(second,200,cwt_shell(1,["private"],[],"","",true),"")
+    a.poll(mut other)
+    assert a.jobs.len()==1
+    let .Some(receipt)=other.receipt(sibling) else {assert false;return}
+    assert receipt.data.contains("private")
+    assert !a.install_shell(mut other,"key",receipt.data,0)
+    assert c.accept(shell,200,cwt_shell(1,["local"],[],"","",true),"")
+    a.poll(mut c)
+    assert a.walk.runtime_thread_ids("key")==["local"]
+    assert c.jobs.is_empty() && c.retained==0
+}
+
+test "mutations queued on a peer cannot be issued against a different environment on the same origin" {
+    let c=provide {std.sys.Host} {cwa_connection()?}
+    let queue=CatalogWalkCommands.new(c.nonce)
+    let id=queue.dispatch(c.endpoint,.Thread,"delete","same-id",catalog_walk_thread_delete_body(),.None,CatalogWalkDispatchOptions {owner:.Some(CatalogAuthority.capture(c))})
+    assert id!=0
+    let .Some(dispatch)=queue.next_dispatch() else {assert false;return}
+    c.endpoint="http://host.test/api/environments/other"
+    assert catalog_walk_send_command(mut c,dispatch).is_none() && c.take().is_none()
+}
+
+test "catalog command identities differ by client and expired grants cannot reuse queued mutations" {
+    let c=provide {std.sys.Host} {cwa_connection()?}
+    let peer=c.clone()
+    peer.nonce="second-client"
+    let owner=CatalogAuthority.capture(c)
+    let id=CatalogWalkReorderRequest {endpoint:c.endpoint.clone(),project_id:"from",target_id:"to",placement:"after"}
+    let local=CatalogWalkCommands.new(c.nonce)
+    let other=CatalogWalkCommands.new(peer.nonce)
+    let option=CatalogWalkDispatchOptions {owner:.Some(owner),catalog_mutations:true}
+    assert local.dispatch_project_reorder(id,.None,option)!=0
+    assert other.dispatch_project_reorder(id,.None,option)==0
+    assert other.dispatch_project_reorder(id,.None,CatalogWalkDispatchOptions {
+        owner:.Some(CatalogAuthority.capture(peer)),catalog_mutations:true
+    })!=0
+    let .Some(first)=local.next_dispatch() else {assert false;return}
+    let .Some(second)=other.next_dispatch() else {assert false;return}
+    assert first.command_id!=second.command_id
+    assert catalog_walk_send_command(mut c,second).is_none()
+    c.epoch+=1
+    assert catalog_walk_send_command(mut c,first).is_none()
+    assert c.queue.is_empty() && c.jobs.is_empty()
+}
+
+test "flat ordering needs its own host declaration before a command or optimistic paint" {
+    let c=provide {std.sys.Host} {cwa_connection()?}
+    let queue=CatalogWalkCommands.new(c.nonce)
+    let input=provide {std.sys.Host} {std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?}
+    let env=protocol.environment(input)?
+    env.catalog_mutations=true
+    env.flat_thread_reorder=false
+    c.descriptor=.Some(env.clone())
+    let body=catalog_walk_thread_reorder_body("p",["t1"],"t2","before").replace("reorder","reorder-flat")
+    assert queue.dispatch(c.endpoint,.Thread,"reorder-flat","t1",body,.None,CatalogWalkDispatchOptions.for_connection(c))==0
+    assert queue.next_dispatch().is_none()
+    env.flat_thread_reorder=true
+    c.descriptor=.Some(env.clone())
+    assert queue.dispatch(c.endpoint,.Thread,"reorder-flat","t1",body,.None,CatalogWalkDispatchOptions.for_connection(c))!=0
+    let .Some(dispatch)=queue.next_dispatch() else {assert false;return}
+    env.flat_thread_reorder=false
+    c.descriptor=.Some(move env)
+    assert catalog_walk_send_command(mut c,dispatch).is_none()
+    assert c.queue.is_empty()
+}
+
+test "adapter keeps hidden pending project rows out of the app mirror while paging membership" {
+    let c = provide { std.sys.Host } { cwa_connection()? }
+    let a = cwa_adapter(c)
+    a.walk.set_hidden_project_rows("key", [catalog_walk_test_project("p-hidden")])
+    assert a.install_shell(mut c, "key", cwt_shell(1, [], ["p-keep"], "", "", true), 0)
+    assert a.walk.app_project_ids("key") == ["p-keep"]
+    assert a.walk.runtime_project_ids("key").contains("p-hidden")
+    a.tick(mut c, 0)
+    let .Some(thread_inv) = c.take() else { assert false; return }
+    assert thread_inv.operation == "thread-list"
+    assert c.accept(thread_inv, 200, cwt_page_threads([], "", ""), "")
+    let .Some(project_inv) = c.take() else { assert false; return }
+    assert project_inv.operation == "project-list" && project_inv.path.contains("mode=inventory")
+    let next = cwt_inventory_cursor(false, "p-keep", "p-keep")
+    assert c.accept(project_inv, 200, cwt_page_projects(["p-keep"], next, "p-keep"), "")
+    a.poll(mut c)
+    let .Some(project_page2) = c.take() else { assert false; return }
+    assert project_page2.operation == "project-list" && project_page2.path.contains("cursor=")
+    assert c.accept(project_page2, 200, cwt_page_projects([], "", ""), "")
+    a.poll(mut c)
+    let .Some(membership) = c.take() else { assert false; return }
+    assert membership.operation == "catalog-membership" && membership.method == "POST"
+    assert membership.body == "{\"projectIds\":[\"p-hidden\"]}"
+    assert c.accept(membership, 200, "{\"existingThreadIds\":[],\"existingProjectIds\":[]}", "")
+    a.poll(mut c)
+    assert a.walk.runtime_project_ids("key") == ["p-keep"]
+    assert a.walk.app_project_ids("key") == ["p-keep"]
+    assert a.walk.removals.len() == 1 && a.walk.removals[0].kind == .Projects
+    assert a.walk.removals[0].ids == ["p-hidden"]
+    assert a.walk.hidden_project_rows("key").is_empty()
+    assert a.jobs.is_empty() && c.jobs.is_empty() && c.retained == 0
+}
+
+test "releasing a connection cancels its walk jobs before releasing receipts" {
+    let c = provide { std.sys.Host } { cwa_connection()? }
+    let a = cwa_adapter(c)
+    let shell_id = a.request_shell("key") ?? 0
+    assert shell_id != 0
+    a.poll(mut c)
+    let .Some(shell) = c.take() else { assert false; return }
+    assert a.jobs.len() == 1 && a.walk.has_job(shell_id)
+    a.release_connection(mut c, "key")
+    assert a.jobs.is_empty() && !a.walk.has_job(shell_id)
+    assert c.accept(shell, 200, cwt_shell(1, ["ghost"], [], "", "", true), "")
+    a.poll(mut c)
+    assert a.walk.runtime_thread_ids("key").is_empty() && c.receipts_idle()
+}
+
+test "adapter resync clears applied guards and releases stale thread receipts" {
+    let c = provide { std.sys.Host } { cwa_connection()? }
+    let a = CatalogWalkAdapter.new(c, "key")
+    a.walk.configure_consumer("paired", ["key"], true)
+    assert a.install_shell(mut c, "key", cwt_shell(10, ["t-0"], [], cwt_paint_cursor(1, "t-0"), "", true), 0)
+    let .Some(stale_req) = c.take() else { assert false; return }
+    assert a.jobs.len() == 1
+    a.walk.note_thread_live("key", cwt_thread_value("t-0", "working", "2026-02-01T00:00:00.000Z"), 20, true)
+    a.reset_resync(mut c, "key")
+    // The old receipt is released; accepting its late reply paints nothing and reports no error.
+    let _ = c.accept(stale_req, 200, cwt_page_threads(["ghost"], "", ""), "")
+    let .Some(fresh_req) = c.take() else { assert false; return }
+    assert fresh_req.operation == "thread-list" && fresh_req.path.contains("mode=page")
+    assert c.accept(fresh_req, 200, cwt_page_threads(["t-0"], "", ""), "")
+    let .Some(project_req) = c.take() else { assert false; return }
+    assert project_req.operation == "project-list" && project_req.path.contains("mode=page")
+    assert c.accept(project_req, 200, cwt_page_projects([], "", ""), "")
+    a.poll(mut c)
+    let .Some(ci) = a.walk.connection_index("key") else { assert false; return }
+    assert a.walk.runtime_thread_ids("key") == ["t-0"]
+    assert a.walk.connections[ci].runtime_threads[0].status == "idle"
+    assert a.walk.connections[ci].app_threads[0].status == "idle"
+    assert a.walk.errors.is_empty()
+    assert a.jobs.is_empty() && c.jobs.is_empty() && c.retained == 0
+}

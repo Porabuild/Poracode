@@ -1,0 +1,48 @@
+namespace state
+
+priv fn mc_sample_text() -> str {
+    std.text.join([
+        "alpha",
+        "<<<<<<< HEAD",
+        "current line 1",
+        "current line 2",
+        "=======",
+        "incoming line 1",
+        ">>>>>>> branch",
+        "omega",
+    ], "\n")
+}
+
+test "mergeConflict buildReplacement: returns current content for current" {
+    let text = mc_sample_text()
+    let blocks = parse_merge_conflicts(text)
+    assert blocks.len() == 1
+    assert build_merge_conflict_replacement(text, blocks[0], .Current) == "current line 1\ncurrent line 2\n"
+    let .Some(applied) = apply_merge_conflict_choice(text, 0, .Current) else { assert false; return }
+    assert applied == "alpha\ncurrent line 1\ncurrent line 2\nomega"
+}
+
+test "mergeConflict buildReplacement: returns incoming content for incoming" {
+    let text = mc_sample_text()
+    let blocks = parse_merge_conflicts(text)
+    assert blocks.len() == 1
+    assert build_merge_conflict_replacement(text, blocks[0], .Incoming) == "incoming line 1\n"
+    let .Some(applied) = apply_merge_conflict_choice(text, 0, .Incoming) else { assert false; return }
+    assert applied == "alpha\nincoming line 1\nomega"
+}
+
+test "mergeConflict buildReplacement: returns concatenated current + incoming for both" {
+    let text = mc_sample_text()
+    let blocks = parse_merge_conflicts(text)
+    assert blocks.len() == 1
+    assert build_merge_conflict_replacement(text, blocks[0], .Both) == "current line 1\ncurrent line 2\nincoming line 1\n"
+}
+
+test "mergeConflict buildReplacement: handles empty current side" {
+    let empty = std.text.join(["<<<<<<< HEAD", "=======", "x", ">>>>>>> b"], "\n")
+    let blocks = parse_merge_conflicts(empty)
+    assert blocks.len() == 1
+    assert build_merge_conflict_replacement(empty, blocks[0], .Current) == ""
+    assert build_merge_conflict_replacement(empty, blocks[0], .Incoming) == "x\n"
+    assert build_merge_conflict_replacement(empty, blocks[0], .Both) == "x\n"
+}

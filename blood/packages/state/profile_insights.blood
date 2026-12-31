@@ -1,0 +1,178 @@
+namespace state
+
+// Per-environment summary used by cross-device profile insights.
+pub struct ProfileEnvSummary {
+    pub id:str = ""
+    pub label:str = ""
+    pub platform:str = ""
+    pub is_current:bool = false
+    pub core:protocol.ProfileCoreStats
+    pub tokens:Option<protocol.ProfileTokenStats> = .None
+}
+
+pub struct ProfileInsightCard {
+    pub id:str = ""
+    pub kind:str = ""
+    pub category:str = ""
+    pub priority:u64 = 0
+    pub icon:str = ""
+    pub tone:str = ""
+    pub badge:str = ""
+    pub text:str = ""
+    pub order:u64 = 0
+}
+
+priv fn pi_round(value:f64) -> u64 {
+    std.f64.floor(value + 0.5).to_u64()
+}
+
+priv fn pi_round1(value:f64) -> f64 {
+    std.f64.floor(value * 10.0 + 0.5) / 10.0
+}
+
+priv fn pi_pct(current:f64, previous:f64) -> Option<f64> {
+    if previous <= 0.0 { return .None }
+    .Some((current - previous) / previous * 100.0)
+}
+
+priv fn pi_pct_u64(current:u64, previous:u64) -> Option<f64> {
+    if previous == 0u64 { return .None }
+    let diff = current.to_f64() - previous.to_f64()
+    .Some(diff / previous.to_f64() * 100.0)
+}
+
+priv fn pi_r2(labels:Catalog, key:str, a1:str, v1:str) -> str {
+    let args:Vec<(str,str)> = [(a1.clone(), v1.clone())]
+    profile_render(labels, key, args)
+}
+
+priv fn pi_r3(labels:Catalog, key:str, a1:str, v1:str, _context:Catalog, a2:str, v2:str) -> str {
+    let args:Vec<(str,str)> = [(a1.clone(), v1.clone()), (a2.clone(), v2.clone())]
+    profile_render(labels, key, args)
+}
+
+priv fn pi_r4(labels:Catalog, key:str, a1:str, v1:str, _context:Catalog, a2:str, v2:str,
+    _context2:Catalog, a3:str, v3:str) -> str {
+    let args:Vec<(str,str)> = [(a1.clone(), v1.clone()), (a2.clone(), v2.clone()), (a3.clone(), v3.clone())]
+    profile_render(labels, key, args)
+}
+
+priv fn pi_r5(labels:Catalog, key:str, a1:str, v1:str, _context:Catalog, a2:str, v2:str,
+    _context2:Catalog, a3:str, v3:str, _context3:Catalog, a4:str, v4:str) -> str {
+    let args:Vec<(str,str)> = [(a1.clone(), v1.clone()), (a2.clone(), v2.clone()),
+        (a3.clone(), v3.clone()), (a4.clone(), v4.clone())]
+    profile_render(labels, key, args)
+}
+
+priv fn pi_push(mut cards:Vec<ProfileInsightCard>, id:str, kind:str, category:str, priority:u64,
+    icon:str, tone:str, badge:str, _context:Catalog, text:str) {
+    cards.push(ProfileInsightCard {
+        id:id.clone(), kind:kind.clone(), category:category.clone(), priority, icon:icon.clone(),
+        tone:tone.clone(), badge:badge.clone(), text:text.clone(), order:cards.len()
+    })
+}
+
+priv fn pi_raw_model(entry:protocol.ProfileBreakdownEntry) -> str {
+    let sep = entry.key.find("\x1f") ?? entry.key.len()
+    if sep < entry.key.len() { return entry.key[sep + 1u64..entry.key.len()].clone() }
+    entry.label.clone()
+}
+
+priv fn pi_model_name(entry:protocol.ProfileBreakdownEntry, all:[protocol.ProfileBreakdownEntry]) -> str {
+    let bare = pi_raw_model(entry)
+    if bare.is_empty() || bare == entry.label { return entry.label.clone() }
+    // Distinct keys sharing the bare model id keep the host's qualified label.
+    let seen:Vec<str> = []
+    for other in all {
+        if pi_raw_model(other) == bare {
+            let key = other.key.clone()
+            if !seen.contains(key) { seen.push(key) }
+        }
+    }
+    if seen.len() > 1u64 { return entry.label.clone() }
+    bare
+}
+
+priv fn pi_ai_count(actions:[protocol.ProfileAiAction], kind:str) -> u64 {
+    for action in actions { if action.action_type == kind { return action.count } }
+    0u64
+}
+
+priv fn pi_peak_hour(hours:[protocol.ProfileHourBucket]) -> Option<protocol.ProfileHourBucket> {
+    let best:Option<u64> = .None
+    for i in 0u64..hours.len() {
+        if hours[i].count == 0u64 { continue }
+        if best is .None || hours[i].count > hours[best ?? 0u64].count { best = .Some(i) }
+    }
+    let .Some(index) = best else { return .None }
+    .Some(hours[index])
+}
+
+@derive(Copy)
+priv struct PiHoursShare {
+    percent:u64
+}
+
+priv fn pi_hours_share(hours:[protocol.ProfileHourBucket], night:bool, early:bool, evening:bool) -> PiHoursShare {
+    let total = 0u64
+    let count = 0u64
+    for bucket in hours {
+        total += bucket.count
+        let h = bucket.hour
+        let match_night = h == 22u64 || h == 23u64 || h <= 4u64
+        let match_early = h >= 5u64 && h <= 9u64
+        let match_evening = h >= 18u64 && h <= 21u64
+        if (night && match_night) || (early && match_early) || (evening && match_evening) { count += bucket.count }
+    }
+    PiHoursShare { percent:if total > 0u64 { pi_round(count.to_f64() / total.to_f64() * 100.0) } else { 0u64 } }
+}
+
+priv fn pi_last_week_cells(core:protocol.ProfileCoreStats) -> Vec<protocol.ProfileHeatmapCell> {
+    let cells:Vec<protocol.ProfileHeatmapCell> = []
+    if core.prompt_heatmap.metric != "prompts" { return move cells }
+    let n = core.prompt_heatmap.cells.len()
+    let first = if n > 7u64 { n - 7u64 } else { 0u64 }
+    for i in first..n { cells.push(core.prompt_heatmap.cells[i].clone()) }
+    move cells
+}
+
+priv fn pi_sum_heatmap_days(core:protocol.ProfileCoreStats, days:u64) -> u64 {
+    if core.prompt_heatmap.metric != "prompts" { return 0u64 }
+    let n = core.prompt_heatmap.cells.len()
+    let first = if n > days { n - days } else { 0u64 }
+    let total = 0u64
+    for i in first..n { total += core.prompt_heatmap.cells[i].count }
+    total
+}
+
+priv fn pi_hour_distance(a:u64, b:u64) -> u64 {
+    let diff = if a > b { a - b } else { b - a }
+    let wrapped = 24u64 - diff
+    if diff < wrapped { diff } else { wrapped }
+}
+
+priv fn pi_minutes_duration(minutes:u64) -> str {
+    if minutes < 120u64 { return "$minutes min" }
+    let hours = pi_round1(minutes.to_f64() / 60.0)
+    let tenths = pi_round(hours * 10.0)
+    let whole = tenths / 10u64
+    let part = tenths % 10u64
+    if part == 0u64 { "${whole} hr" } else { "${whole}.${part} hr" }
+}
+
+priv fn pi_seconds_duration(seconds:u64) -> str {
+    if seconds < 60u64 { return "$seconds sec" }
+    let minutes = pi_round(seconds.to_f64() / 60.0)
+    if minutes < 120u64 { return "$minutes min" }
+    pi_minutes_duration(minutes)
+}
+
+priv fn pi_is_weekday_weekend_fact(labels:Catalog, percent:u64, weekend:bool) -> ProfileInsightCard {
+    let key = if weekend { "Weekend builder: {percent}% of your recent prompts ran on weekends" }
+        else { "Weekday steady: {percent}% of your recent prompts ran Mon–Fri" }
+    ProfileInsightCard {
+        id:if weekend { "insight:weekend-rhythm" } else { "insight:weekend-rhythm" }
+        kind:"weekend-rhythm", category:"behavior", icon:"calendar", tone:"neutral",
+        badge:"$percent%", text:pi_r2(labels, key, "percent", "$percent")
+    }
+}

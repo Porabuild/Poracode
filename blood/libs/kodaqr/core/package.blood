@@ -1,0 +1,6 @@
+Package {
+    name: "kodaqr"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi { symbols: ["kodaqr_abi_version","kodaqr_encode","kodaqr_decode","kodaqr_scan"] }
+}

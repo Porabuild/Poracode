@@ -1,0 +1,196 @@
+namespace protocol
+
+pub fn aggregate_checks_status(checks: Vec<Check>) -> str {
+    if checks.is_empty() { return "" }
+    let pending = false
+    for item in checks {
+        let conclusion = std.text.upper(item.conclusion)
+        let state = std.text.upper(item.state)
+        if is_failure_conclusion(conclusion) || state == "ERROR" || state == "FAILURE" { return "FAILURE" }
+        if !state.is_empty() && state != "COMPLETED" && state != "SUCCESS" { pending = true }
+    }
+    if pending { "PENDING" } else { "SUCCESS" }
+}
+
+pub fn combine_checks_status(details_status: str, pr_status: str) -> str {
+    let a = normalize_checks_status(details_status)
+    let b = normalize_checks_status(pr_status)
+    if a == "PENDING" || b == "PENDING" { return "PENDING" }
+    if a == "FAILURE" || b == "FAILURE" { return "FAILURE" }
+    if a == "SUCCESS" || b == "SUCCESS" { return "SUCCESS" }
+    ""
+}
+
+pub struct MergeFacts {
+    pub state: str = "open"
+    pub checks_status: str = ""
+    pub review_decision: str = ""
+    pub mergeable: str = ""
+    pub merge_state: str = ""
+}
+
+pub fn merge_facts(pr: PrData) -> MergeFacts {
+    MergeFacts {
+        state: pr.state.clone(), checks_status: pr.checks_status.clone()
+        review_decision: pr.review_decision.clone(), mergeable: pr.mergeable.clone()
+        merge_state: pr.merge_state_status.clone()
+    }
+}
+
+priv fn has_hard_merge_blocker(facts: MergeFacts) -> bool {
+    std.text.upper(facts.review_decision) == "CHANGES_REQUESTED" || facts.mergeable == "CONFLICTING" ||
+        facts.merge_state == "DIRTY" || facts.merge_state == "HAS_HOOKS" ||
+        normalize_checks_status(facts.checks_status) == "FAILURE"
+}
+
+pub fn is_blocked_only_by_pending_checks(facts: MergeFacts) -> bool {
+    normalize_checks_status(facts.checks_status) == "PENDING" && facts.merge_state == "BLOCKED" &&
+        !has_hard_merge_blocker(facts)
+}
+
+pub fn is_blocked_only_by_pending_review(facts: MergeFacts) -> bool {
+    std.text.upper(facts.review_decision) == "REVIEW_REQUIRED" && facts.merge_state != "BEHIND" &&
+        facts.merge_state != "UNSTABLE" && !has_hard_merge_blocker(facts)
+}
+
+pub fn is_merge_blocked(facts: MergeFacts) -> bool {
+    let upper_decision = std.text.upper(facts.review_decision)
+    let hard_only = MergeFacts {
+        state: "", checks_status: "", review_decision: facts.review_decision.clone()
+        mergeable: facts.mergeable.clone(), merge_state: facts.merge_state.clone()
+    }
+    has_hard_merge_blocker(hard_only) || upper_decision == "REVIEW_REQUIRED" || facts.merge_state == "BLOCKED"
+}
+
+pub fn pr_status_tone(facts: MergeFacts, in_queue: bool) -> str {
+    if facts.state == "merged" { return "merged" }
+    if facts.state == "draft" { return "draft" }
+    if facts.state == "closed" { return "danger" }
+    if in_queue && facts.state == "open" { return "warning" }
+    if is_blocked_only_by_pending_checks(facts) { return "warning" }
+    if is_blocked_only_by_pending_review(facts) { return "warning" }
+    if is_merge_blocked(facts) { return "danger" }
+    if facts.merge_state == "BEHIND" { return "warning" }
+    let normalized = normalize_checks_status(facts.checks_status)
+    if normalized == "FAILURE" { return "danger" }
+    if normalized == "PENDING" { return "warning" }
+    if normalized == "SUCCESS" { return "success" }
+    "success"
+}
+
+pub fn pr_status_phrase(facts: MergeFacts, in_queue: bool) -> str {
+    if facts.state == "draft" { return "draft" }
+    if facts.state == "merged" { return "merged" }
+    if facts.state == "closed" { return "closed" }
+    if in_queue && facts.state == "open" { return "queued" }
+    if is_blocked_only_by_pending_checks(facts) { return "checks-pending" }
+    if is_blocked_only_by_pending_review(facts) { return "awaiting-review" }
+    if is_merge_blocked(facts) { return "blocked" }
+    if facts.merge_state == "BEHIND" { return "behind" }
+    let tone = pr_status_tone(facts, in_queue)
+    if tone == "danger" { return "checks-failed" }
+    if facts.merge_state == "UNSTABLE" || tone == "warning" { return "checks-pending" }
+    if !normalize_checks_status(facts.checks_status).is_empty() { return "checks-passed" }
+    "open"
+}
+
+pub fn pr_status_label(phrase: str) -> str {
+    match phrase {
+        "draft" => "Draft"
+        "queued" => "Queued"
+        "merged" => "Merged"
+        "closed" => "Closed"
+        "checks-pending" => "Checks pending"
+        "awaiting-review" => "Awaiting review"
+        "behind" => "Behind base"
+        "blocked" => "Merging is blocked"
+        "checks-failed" => "Checks failed"
+        "checks-passed" => "Checks passed"
+        _ => "Open"
+    }
+}
+
+priv fn block_reason_for(reason_key: str) -> str {
+    match reason_key {
+        "BLOCKED" => "Required reviews, conversations, or status checks not met."
+        "BEHIND" => "Base branch is ahead — branch must be updated first."
+        "DIRTY" => "Merge conflicts must be resolved."
+        "UNSTABLE" => "Some checks are failing or pending."
+        "HAS_HOOKS" => "Repository pre-receive hook is blocking the merge."
+        _ => ""
+    }
+}
+
+pub fn readiness(pr: PrData, checks: Vec<Check>, queue_enabled: Option<bool>, in_queue: Option<bool>,
+    details_source: Option<Source>, preferred_setting: str) -> PrReadiness {
+    let source: Option<Source> = if details_source is .Some(value) { .Some(value.clone()) } else { pr.source.clone() }
+    let caps: Option<Capabilities> = if source is .Some(value) { .Some(value.capabilities.clone()) } else { .None }
+    let methods: Vec<str> = if caps is .Some(value) { value.merge_methods.clone() } else {
+        let defaults: Vec<str> = ["merge", "squash", "rebase"]
+        move defaults
+    }
+    let preferred = if methods.contains(preferred_setting) {
+        preferred_setting.clone()
+    } else if !methods.is_empty() { methods[0].clone() } else { preferred_setting.clone() }
+    let details_checks = aggregate_checks_status(checks)
+    let combined = combine_checks_status(details_checks, pr.checks_status)
+    let queue_on = if queue_enabled is .Some(value) { value } else { pr.is_merge_queue_enabled }
+    let queued = if in_queue is .Some(value) { value } else { pr.is_in_merge_queue }
+    let supports_queue = if caps is .Some(value) { value.merge_queue } else { false }
+    let uses_queue = queue_on && supports_queue
+    let hard_checks = if caps is .Some(value) { value.checks } else { true }
+    let facts = MergeFacts {
+        state: pr.state.clone()
+        checks_status: if hard_checks { combined.clone() } else { "" }
+        review_decision: pr.review_decision.clone(), mergeable: pr.mergeable.clone()
+        merge_state: pr.merge_state_status.clone()
+    }
+    let is_checks_block = is_blocked_only_by_pending_checks(facts)
+    let is_review_block = is_blocked_only_by_pending_review(facts)
+    let is_soft = is_checks_block || is_review_block
+    let reason_key = if pr.mergeable == "CONFLICTING" { "DIRTY" } else { pr.merge_state_status }
+    let is_blocked = is_review_block || (!reason_key.is_empty() && reason_key != "CLEAN" &&
+        reason_key != "DRAFT" && reason_key != "UNKNOWN")
+    let admin_merge = if caps is .Some(value) { value.admin_merge } else { true }
+    let can_bypass = admin_merge && is_blocked && reason_key != "DIRTY" && reason_key != "HAS_HOOKS"
+    let block_reason = block_reason_for(reason_key)
+    let queued_open = queued && pr.state == "open"
+    let phase = pr_status_phrase(facts, queued_open)
+    let tone = pr_status_tone(facts, queued_open)
+    let decisions: Vec<str> = if caps is .Some(value) { value.review_decisions.clone() } else {
+        let defaults: Vec<str> = ["comment", "approve", "request-changes"]
+        move defaults
+    }
+    PrReadiness {
+        merge_methods: move methods, preferred, combined_checks: combined
+        merge_state: pr.merge_state_status.clone(), mergeable: pr.mergeable.clone()
+        review_decision: pr.review_decision.clone(), is_merge_queue_enabled: queue_on
+        is_in_merge_queue: queued, supports_merge_queue: supports_queue, uses_queue
+        is_blocked, is_soft_block: is_soft, block_reason, can_bypass
+        is_enqueue_blocked: reason_key == "DIRTY" || std.text.upper(pr.review_decision) == "CHANGES_REQUESTED"
+        tone, status_label: pr_status_label(phase)
+        can_update_branch: if caps is .Some(value) { value.update_branch } else { true }
+        can_rebase_branch: if caps is .Some(value) { value.rebase_branch } else { true }
+        can_edit: if caps is .Some(value) { value.edit } else { false }
+        can_convert_to_draft: caps is .Some(value) && value.convert_to_draft && caps_account(source)
+        can_approve: decisions.contains("approve")
+        can_request_changes: decisions.contains("request-changes")
+        can_comment_review: decisions.contains("comment")
+        admin_merge
+    }
+}
+
+priv fn caps_account(source: Option<Source>) -> bool {
+    if source is .Some(value) { return value.account.is_some() }
+    false
+}
+
+priv fn shared_branch(name: str) -> bool {
+    let lower = std.text.lower(name)
+    match lower {
+        "main" | "master" | "trunk" | "dev" | "develop" | "development" | "next" |
+        "staging" | "production" => true
+        _ => lower.starts_with("release/") || lower.starts_with("release-") ||
+            lower == "release" || lower == "releases"
+    }
+}

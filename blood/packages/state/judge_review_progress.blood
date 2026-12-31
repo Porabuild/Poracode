@@ -1,0 +1,191 @@
+namespace state
+
+/// Poll bounded response pages and the confirmed crown command receipt.
+/// Returns true when state changed.
+pub fn judge_review_update(mut j: JudgeReview, mut c: Connection, mut experiments: Experiments) -> bool {
+    if j.active {
+        let owner_ok = CatalogAuthority.matches(j.owner, c) && c.phase == .Live && c.experiment_authority()
+        if !owner_ok {
+            jrj_release_readers(mut j, mut c)
+            if j.crown_pending is .Some(pending) && pending.token != 0 && CatalogAuthority.matches(j.owner, c) {
+                c.release_read(pending.token)
+            }
+            jrd_drop_generation_effects(mut j, j.generation)
+            if j.cancelled {
+                jrj_finish_cancelled(mut j)
+            } else {
+                jrj_fail(mut j, .Stale, "Connection changed during experiment judging.")
+            }
+            return true
+        }
+    }
+    if j.active && j.phase == .ReadingResponses {
+        let changed = false
+        for i in 0..j.responses.len() {
+            let reader = j.responses[i].clone()
+            let updated = judge_review_read_update(mut reader, mut c)
+            j.responses[i] = reader
+            if updated { changed = true }
+        }
+        let failed_index: Option<u64> = .None
+        for i in 0..j.responses.len() {
+            if j.responses[i].failed {
+                failed_index = .Some(i)
+                break
+            }
+        }
+        if failed_index is .Some(index) {
+            let failed = j.responses[index].clone()
+            let kind = if failed.too_large {
+                JudgeReviewErrorKind.TooLarge
+            } else if failed.error_kind == .Permission {
+                JudgeReviewErrorKind.Permission
+            } else if failed.error_kind == .Invalid {
+                JudgeReviewErrorKind.Invalid
+            } else if failed.error_kind == .Connection {
+                JudgeReviewErrorKind.Stale
+            } else {
+                JudgeReviewErrorKind.Host
+            }
+            let message = if failed.error.is_empty() { "The candidate response read failed." } else { failed.error.clone() }
+            for i in 0..j.responses.len() {
+                if i == index { continue }
+                let other = j.responses[i].clone()
+                judge_review_read_cancel(mut other, mut c)
+                j.responses[i] = other
+            }
+            jrj_fail(mut j, kind, message)
+            j.error_thread_id = failed.thread_id.clone()
+            return true
+        }
+        if changed {
+            let all_done = j.responses.len() > 0
+            for i in 0..j.responses.len() {
+                if !j.responses[i].done || !j.responses[i].has_transcript {
+                    all_done = false
+                    break
+                }
+            }
+            if all_done {
+                let responses: Vec<protocol.JudgeReviewResponseValue> = []
+                for i in 0..j.responses.len() {
+                    responses.push(protocol.JudgeReviewResponseValue {
+                        thread_id: j.responses[i].thread_id.clone(),
+                        response: j.responses[i].transcript.clone()
+                    })
+                }
+                let .Some(experiment) = j.experiment.clone() else {
+                    jrj_fail(mut j, .Invalid, "The judge request could not be prepared.")
+                    return true
+                }
+                let wire = jrj_selection_wire(j.judge_model, j.judge_effort, j.judge_fast)
+                let built = protocol.judge_review_judge_payload(experiment, j.project_location,
+                    j.judge_agent_kind, wire, j.mode, .Some(responses))
+                let .Some(payload) = built else {
+                    jrj_fail(mut j, .Invalid, "The judge request could not be prepared.")
+                    return true
+                }
+                let generation = j.generation
+                if !jrj_queue_effect(mut j, c, .JudgeSnapshot, j.experiment_id.clone(), payload.clone(), generation) {
+                    jrj_fail(mut j, .Invalid, "The judge request could not be prepared.")
+                    return true
+                }
+                j.judge_payload = payload
+                j.phase = .WaitingDesktop
+                return true
+            }
+            return true
+        }
+    }
+    if j.active && j.phase == .CommittingCrown {
+        if jrd_poll_crown(mut j, mut c, mut experiments) { return true }
+    }
+    if j.snapshot.active {
+        if jrd_check_snapshot_authority(mut j, mut c) { return true }
+    }
+    false
+}
+
+/// Feed one supervisor event JSON (`experiment-judge-progress`). Captured
+/// candidate progress is buffered per candidate and flushed in experiment
+/// order even when parallel capture events arrive out of order.
+pub fn judge_review_on_supervisor_event(mut j: JudgeReview, text: str) -> bool {
+    let .Some(event) = protocol.judge_review_progress_event(text) else { return false }
+    if !j.active || j.cancelled || event.experiment_id != j.experiment_id { return false }
+    if j.phase != .ReadingResponses && j.phase != .WaitingDesktop { return false }
+    if event.kind == .Judging {
+        j.progress.push(JudgeReviewProgress { kind: .Judging, mode: j.mode })
+        return true
+    }
+    if event.kind == .Captured || event.kind == .CapturedResponse {
+        let slot: Option<u64> = .None
+        for i in 0..j.candidate_order.len() {
+            if j.candidate_order[i] == event.thread_id {
+                slot = .Some(i)
+                break
+            }
+        }
+        let .Some(index) = slot else { return false }
+        if event.kind == .Captured {
+            if index >= j.captured_slots.len() { return false }
+            j.captured_slots[index] = .Some(JudgeReviewProgress {
+                kind: .Captured, thread_id: event.thread_id.clone(), mode: j.mode,
+                files: event.files, insertions: event.insertions, deletions: event.deletions,
+                omitted_files: event.omitted_files
+            })
+            while j.captured_next < j.captured_slots.len() {
+                let .Some(ready) = j.captured_slots[j.captured_next].clone() else { break }
+                j.progress.push(ready)
+                j.captured_slots[j.captured_next] = .None
+                j.captured_next += 1
+            }
+            return true
+        }
+        if index >= j.response_slots.len() { return false }
+        j.response_slots[index] = .Some(JudgeReviewProgress {
+            kind: .CapturedResponse, thread_id: event.thread_id.clone(), mode: j.mode,
+            characters: event.characters
+        })
+        while j.response_next < j.response_slots.len() {
+            let .Some(ready) = j.response_slots[j.response_next].clone() else { break }
+            j.progress.push(ready)
+            j.response_slots[j.response_next] = .None
+            j.response_next += 1
+        }
+        return true
+    }
+    false
+}
+
+/// Ask the host to cancel the judge for one experiment and locally retire an
+/// in-flight judge or response walk immediately. A late Judge completion is
+/// ignored because its generation request is no longer tracked. The cancel
+/// local-desktop effect is still emitted through the shell allowlist.
+pub fn judge_review_cancel(mut j: JudgeReview, mut c: Connection, experiment_id: str) -> bool {
+    if experiment_id.is_empty() { return false }
+    if jrj_authority_error(c) != .None { return false }
+    let .Some(payload) = protocol.judge_review_cancel_payload(experiment_id) else { return false }
+    let matches = j.active && j.experiment_id == experiment_id
+    let generation = 0u64
+    if matches {
+        generation = j.generation
+        if j.phase == .ReadingResponses || j.phase == .WaitingDesktop {
+            jrj_release_readers(mut j, mut c)
+            jrd_drop_generation_effects(mut j, j.generation)
+            jrj_finish_cancelled(mut j)
+        }
+    }
+    jrj_queue_effect(mut j, c, .CancelJudge, experiment_id, payload, generation)
+}
+
+/// Release any retained response-read receipts and forget all local judging
+/// state. Late desktop completions no longer match an in-flight request.
+pub fn judge_review_reset(mut j: JudgeReview, mut c: Connection) {
+    jrj_release_readers(mut j, mut c)
+    if j.crown_pending is .Some(pending) && pending.token != 0 && CatalogAuthority.matches(j.owner, c) {
+        c.release_read(pending.token)
+    }
+    let next_id = j.next_request_id
+    let generation = j.generation + 1
+    j = JudgeReview { generation, next_request_id: next_id }
+}

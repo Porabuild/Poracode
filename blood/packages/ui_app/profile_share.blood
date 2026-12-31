@@ -1,0 +1,96 @@
+namespace ui_app
+
+pub fn Model.can_share_profile(s:Model) -> bool {
+    if !s.profile.open || s.page!=.Settings || s.surface!=.Desktop || s.remote_session ||
+        s.connection.phase!=.Live || s.profile.tab!=0 || s.connection.host_id!=s.profile.data.host ||
+        s.connection.epoch!=s.profile.data.epoch {return false}
+    let .Some(core)=s.profile.data.core else {return false}
+    if s.profile.data.tokens is .Some(tokens) && tokens.incomplete_peak {return false}
+    !core.incomplete_streaks
+}
+
+pub fn Model.dismiss_profile_share(mut s:Model) {
+    s.profile.share_open=false
+    s.profile.copy_pending=false
+    s.profile.copied_until=0
+}
+
+pub fn Model.profile_copy_result(mut s:Model,ok:bool,now:u64) {
+    if !s.profile.copy_pending {return}
+    s.profile.copy_pending=false
+    s.profile.copied_until=if ok && s.can_share_profile() && s.profile.share_open {now.saturating_add(2000)} else {0}
+}
+
+fn profile_share_button(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    if s.surface!=.Desktop || s.remote_session {return}
+    let label=s.catalog.text("Share")
+    let width=std.f32.max(77.0,advance(s,mut v,label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+44.0)
+    action(mut v,"share",label,label,t,ActionStyle {
+        width,height:if v.width()<768.0 {36.0} else {32.0},active:true,icon:.Some(.Share2),
+        center:true,inset:9.0,gap:6.0,glyph:14.0,radius:5.0,size:12.0,disabled:!s.can_share_profile()
+    },.Profile(.OpenShare))
+}
+
+priv fn share_stat(mut v:ui.View<Msg>,key:str,t:poraui.theme.Theme,label:str,value:str) {
+    v.col(key,ui.Box {align:.Center,gap:2.0}) {mut v=>
+        poraui.text(mut v,"value",value,t,poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,line_height:28.0})
+        poraui.text(mut v,"label",label,t,poraui.Text {size:11.0,muted:true,line_height:16.0})
+    }
+}
+
+/// Render only the selected metrics and public identity. The desktop
+/// clipboard uses this same view in its own opaque offscreen surface.
+pub fn profile_share_card(s:Model,mut v:ui.View<Msg>,width:f32) {
+    let .Some(core)=s.profile.data.core else {return}
+    let tokens=s.profile.data.tokens
+    let t=page_theme(s)
+    let who=core.identity
+    let narrow=width<500.0
+    let pad:f32=if narrow {12.0} else {24.0}
+    let bounds=width-pad*2.0
+    let all=s.profile.data.selection.window=="all"
+    let lifetime=if tokens is .Some(tk) && tk.available {state.profile_compact(tk.lifetime_tokens.to_f64())} else {"-"}
+    let peak=if tokens is .Some(tk) && tk.available {state.profile_compact(tk.peak_day_tokens.to_f64())} else {"-"}
+    v.col("card",ui.Box {w:.Fixed(width),gap:20.0,pad:ui.Insets.all(pad),style:v.style(pv_surface(t,8.0))}) {mut v=>
+        v.row("identity",ui.Box {align:.Center,gap:12.0}) {mut v=>
+            pv_avatar_badge(mut v,"avatar",t,who.name,who.avatar_color,48.0)
+            v.col("name",ui.Box {}) {mut v=>
+                poraui.text(mut v,"name",who.name,t,poraui.Text {width:.Fill,size:18.0,face:ui.FACE_SEMIBOLD})
+                poraui.text(mut v,"handle","@${who.handle}",t,poraui.Text {width:.Fill,size:14.0,muted:true})
+            }
+            if core.insights.top_provider is .Some(entry) {
+                agent_mark(s,mut v,"icon",entry.key,20.0,t.foreground)
+                poraui.text(mut v,"agent",entry.label,t,poraui.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fixed(std.f32.min(bounds*0.3,146.0))})
+            }
+        }
+        if s.profile.picked_metric!="prompts" && tokens is .Some(tk) && tk.available {
+            pv_heatmap(s,mut v,"activity",t,tk.token_heatmap,bounds)
+        } else {pv_heatmap(s,mut v,"activity",t,core.prompt_heatmap,bounds)}
+        let section=if narrow {v.open_col("totals",ui.Box {gap:8.0})} else {
+            v.open_row("totals",ui.Box {gap:8.0,pad:ui.Insets {top:16.0}})
+        }
+        v.row("tokens",ui.Box {gap:8.0}) {mut v=>
+            share_stat(mut v,"total",t,s.catalog.text(if all {"lifetime tokens"} else {"total tokens"}),lifetime)
+            share_stat(mut v,"peak",t,s.catalog.text("peak day"),peak)
+        }
+        v.row("streaks",ui.Box {gap:8.0}) {mut v=>
+            share_stat(mut v,"now",t,s.catalog.text("current streak"),state.profile_days_text(s.catalog,core.totals.current_streak_days))
+            share_stat(mut v,"longest",t,s.catalog.text("longest streak"),state.profile_days_text(s.catalog,core.totals.longest_streak_days))
+        }
+        v.end(section)
+        poraui.text(mut v,"wordmark","PORACODE",t,poraui.Text {width:.Fill,align:.Center,size:11.0,face:ui.FACE_MEDIUM,muted:true})
+    }
+}
+
+fn profile_share_modal(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let width=std.f32.min(600.0,std.f32.max(200.0,v.width()-88.0))
+    let copied=s.profile.copied_until!=0
+    modal(s,mut v,"profile-share",s.catalog.text("Share your activity"),t,
+        poraui.Panel {width:width+48.0,padding:24.0,gap:16.0},.Profile(.CloseShare)) {mut v=>
+        profile_share_card(s,mut v,width)
+        v.row("footer",ui.Box {justify:.Center}) {mut v=>
+            app_button(s,mut v,"copy",s.catalog.text(if copied {"Copied to clipboard"} else {"Copy image"}),t,
+                poraui.Button {variant:.Secondary, radius:.Sm,icon:.Some(if copied {.Check} else {.Copy}),disabled:!s.can_share_profile(),pending:s.profile.copy_pending},.Profile(.CopyShare))
+        }
+    }
+}

@@ -1,0 +1,353 @@
+/// Guarded live UI parity tests for Lane D Batch 2:
+/// - component:machineScope (MachineSelect.test.tsx 1-2)
+/// - component:startup (StartupRecoveryScreen.test.tsx 1-4)
+/// - view:WelcomeOverlay (WelcomeOverlay.test.tsx 1-6)
+/// - component:pdf (openPdfPreview.test.ts 1-7)
+/// - component:privacy (TelemetryConsentPrompt.test.tsx 1-12)
+/// - view:HomeView (HomeView.test.tsx 2, 7, 9, 10, 11, 12, 13)
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn lane_d_b2_idle_checks(m: Model) -> bool {
+    m.startup_recovery_visible() || m.welcome_overlay_visible() || m.privacy_consent_open()
+}
+
+// MachineSelect.test.tsx#1, #2
+test "machine select uses elevated bubble on desktop and standard field treatment on compact" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.page = .Home
+    m.machine_scope_visible = true
+    m.machine_scope_selected = "local"
+    let machines: Vec<MachineSelectItem> = [
+        MachineSelectItem { id: "local", label: "Local", status: "online", remote: false },
+        MachineSelectItem { id: "remote:mac", label: "MacBook", status: "connecting", remote: true },
+        MachineSelectItem { id: "remote:off", label: "Offline", status: "offline", remote: true }
+    ]
+    assert machine_select_treatment(false) == .ElevatedBubble
+    assert machine_select_treatment(true) == .StandardField
+    assert machine_select_accessible_label(m.catalog, machines, "local") == "Select machine: Local"
+    assert machine_select_option_detail(m.catalog, machines[1]) == "Connecting…"
+    assert machine_select_option_disabled(machines[2]) && !machine_select_option_disabled(machines[0])
+
+    let hd = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    hd.redraw()
+    let desktop_pill = "surface/workspace/body/overview/machine-scope"
+    let .Some(dn) = hd.scene.slab.v.decl.find(poraui.scene.id(desktop_pill)) else { assert false; return }
+    let ds = hd.scene.slab.v.decl.styles[hd.scene.slab.v.decl.style[dn.to_u64()].to_u64()]
+    assert ds.radius == 999.0 && ds.shadow_alpha > 0.0
+    assert hd.speak("$desktop_pill/trigger").contains("Select machine: Local")
+
+    let mb = provide { std.sys.Host } { ready_model(.Browser)? }
+    mb.page = .Home
+    mb.machine_scope_visible = true
+    let hm = poraui.scene.Harness.open<Model, Msg>(move mb, 390.0, 844.0, true)
+    hm.redraw()
+    let mobile_pill = "surface/workspace/body/machine-scope"
+    let .Some(mn) = hm.scene.slab.v.decl.find(poraui.scene.id(mobile_pill)) else { assert false; return }
+    let ms = hm.scene.slab.v.decl.styles[hm.scene.slab.v.decl.style[mn.to_u64()].to_u64()]
+    assert ms.radius < 999.0 && ms.shadow_alpha == 0.0
+}
+
+// StartupRecoveryScreen.test.tsx#1, #2, #3, #4
+test "startup recovery offers actions, installs downloaded update, and guards determinate vs 0% progress" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.startup_recovery_action(.Show)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    let card = "surface/startup-recovery/center/card"
+    assert h.click("$card/actions/check/action")
+    assert h.click("$card/actions/restart/action")
+    assert h.click("$card/actions/keep-waiting/action")
+    assert h.model.startup_recovery.view().check_requests == 1
+    assert h.model.startup_recovery.view().restart_requests == 1
+    assert h.model.startup_recovery.view().keep_waiting_count == 1
+    assert !h.model.startup_recovery_visible()
+
+    // Downloaded update shows Install v1.5.5 and hides Check for updates.
+    h.model.startup_recovery_action(.Show)
+    h.model.startup_recovery_action(.SetUpdate {
+        phase: .Downloaded, version: "1.5.5", percent: 100.0, transferred: .None, total: .None, error: ""
+    })
+    h.redraw()
+    assert h.find("$card/actions/check/action").is_none()
+    assert h.speak("$card/actions/install/action").contains("Install v1.5.5")
+    assert h.click("$card/actions/install/action")
+    assert h.model.startup_recovery.view().install_requests == 1
+
+    // Determinate downloading progress shows 42% and disables Check for updates.
+    h.model.startup_recovery_action(.SetUpdate {
+        phase: .Downloading, version: "1.5.5", percent: 42.4
+        transferred: .Some(424u64), total: .Some(1000u64), error: ""
+    })
+    h.redraw()
+    assert h.speak("$card/progress/meta/percent").contains("42%")
+    assert ((h.flags("$card/actions/check/action") ?? 0u8) & ui.DISABLED) != 0u8
+
+    // Indeterminate 0% before first progress event omits percent text.
+    h.model.startup_recovery_action(.SetUpdate {
+        phase: .Downloading, version: "1.5.5", percent: 0.0
+        transferred: .None, total: .None, error: ""
+    })
+    h.redraw()
+    assert h.find("$card/progress").is_some()
+    assert h.find("$card/progress/meta/percent").is_none()
+}
+
+// WelcomeOverlay.test.tsx#1, #2, #3, #4, #5, #6
+test "welcome overlay skips browser, dismisses cleanly without telemetry switches, and prefers canonical Home" {
+    // #1: Browser does not cover connection welcome and releases background work.
+    let mb = provide { std.sys.Host } { ready_model(.Browser)? }
+    mb.welcome_gate_action(.StartFirstLaunch { local_backend: false })
+    assert !mb.welcome_overlay_visible()
+    assert mb.welcome_gate.view().background_work_released
+
+    // #2, #3, #4: Desktop shows overlay with no telemetry switches, unmounts on Ask Question, leaves privacy undecided.
+    let md = provide { std.sys.Host } { ready_model(.Desktop)? }
+    md.connection.workspace.projects = [
+        state.project(std.json.Cursor.new(r#"{"id":"remote:studio:project:__lightcode_home__","name":"Studio Home","remoteServerId":"studio","remoteId":"__lightcode_home__","disabled":true,"location":{"kind":"windows","path":"C:\\Users\\studio"}}"#))?,
+        state.project(std.json.Cursor.new(r#"{"id":"__lightcode_home__","name":"Home","disabled":true,"location":{"kind":"posix","path":"/tmp/home"}}"#))?
+    ]
+    md.welcome_gate_action(.StartFirstLaunch { local_backend: true })
+    let h = poraui.scene.Harness.open<Model, Msg>(move md, 1280.0, 800.0, true)
+    h.redraw()
+    let stage = "surface/welcome-overlay/stage"
+    assert h.speak("$stage/header/subtitle").contains("Where do you want to begin?")
+    assert h.find("$stage/choices").is_none()
+    assert h.click("$stage/actions/ask/action")
+    h.model.welcome_gate_action(.FinishTransition)
+    h.redraw()
+    assert h.find("surface/welcome-overlay").is_none()
+    assert h.model.welcome_gate.view().welcome_seen
+    assert h.model.welcome_gate.view().background_work_released
+    // #5: Prefers canonical local Home even when mirrored Home is listed first.
+    assert h.model.welcome_gate.view().opened_draft_project == "__lightcode_home__"
+    assert !h.model.privacy_consent.view().settings.consent_decided
+
+    // #6: Uses mirrored Home when no canonical local Home exists.
+    let m_remote = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m_remote.connection.workspace.projects = [
+        state.project(std.json.Cursor.new(r#"{"id":"remote:studio:project:__lightcode_home__","name":"Studio Home","remoteServerId":"studio","remoteId":"__lightcode_home__","disabled":true,"location":{"kind":"windows","path":"C:\\Users\\studio"}}"#))?
+    ]
+    m_remote.welcome_gate_action(.StartFirstLaunch { local_backend: true })
+    m_remote.welcome_gate_action(.AskQuestion)
+    assert m_remote.welcome_gate.view().opened_draft_project == "remote:studio:project:__lightcode_home__"
+}
+
+// openPdfPreview.test.ts#1-#7 (portable planner + live ui_app wiring)
+test "pdf preview resolves file URLs, relative paths, and client draft browser vs desktop plans" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.open_pdf_preview(PdfPreviewRequest {
+        asset: state.PdfDraftAssetRef { path: "C:\\Users\\me\\Biometric Reuse.pdf" }
+    })
+    assert m.pdf_preview.view().last_plan is .Some(.BrowserTab { url, activate, reveal }) &&
+        url == "file:///C:/Users/me/Biometric%20Reuse.pdf" && activate && reveal
+
+    m.open_pdf_preview(PdfPreviewRequest {
+        asset: state.PdfDraftAssetRef { path: "docs/a.pdf" }
+        project_kind: "windows"
+        project_path: "C:\\repo"
+    })
+    assert m.pdf_preview.view().last_plan is .Some(.BrowserTab { url, activate, reveal }) &&
+        url == "file:///C:/repo/docs/a.pdf" && activate && reveal
+
+    m.open_pdf_preview(PdfPreviewRequest {
+        asset: state.PdfDraftAssetRef {
+            path: "poracode-draft-asset:pdf/document.pdf"
+            name: "document.pdf"
+            mime_type: "application/pdf"
+            source_path: "/native/document.pdf"
+        }
+    })
+    assert m.pdf_preview.view().last_plan is .Some(.ClientDraftDesktop { asset }) &&
+        asset.source_path == "/native/document.pdf" && asset.name == "document.pdf"
+
+    let mb = provide { std.sys.Host } { ready_model(.Browser)? }
+    mb.open_pdf_preview(PdfPreviewRequest {
+        asset: state.PdfDraftAssetRef { path: "poracode-draft-asset:pdf/document.pdf" }
+    })
+    assert mb.pdf_preview.view().last_plan is .Some(.ClientDraftBrowser { asset }) &&
+        asset.name == "document.pdf" && asset.mime_type == "application/pdf"
+}
+
+// TelemetryConsentPrompt.test.tsx#1-#12
+test "privacy consent prompt preserves opt-in boundaries, welcome/dev/surface gating, and non-blocking card" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    // #10: Waits until welcome_seen (not just background_work_released).
+    m.welcome_gate_action(.StartFirstLaunch { local_backend: true })
+    m.privacy_consent_action(.EnableSurface { enabled: true })
+    m.privacy_consent_action(.Configure { hydrated: true, is_dev: false, hard_disabled: false })
+    assert !m.privacy_consent_open()
+    m.welcome_gate_action(.ReleaseBackgroundWork)
+    assert !m.privacy_consent_open()
+    m.welcome_gate_action(.MarkSeen)
+    m.welcome_gate_action(.FinishTransition)
+    assert m.privacy_consent_open()
+
+    // #1: Non-blocking, does not steal focus, renders 3 switches + PostHog/Sentry copy.
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    let card = "surface/privacy-consent-prompt/place/card"
+    assert h.find(card).is_some()
+    assert h.speak("$card/header/copy/heading").contains("Help improve Poracode?")
+    assert h.speak("$card/choices/analytics/text/desc").contains("PostHog")
+    assert h.speak("$card/choices/crash/text/desc").contains("Sentry")
+    assert h.speak("$card/choices/native-dumps/text/desc").contains("Turn on crash reports")
+    let .Some(root_n) = h.scene.slab.v.decl.find(poraui.scene.id("surface/privacy-consent-prompt")) else { assert false; return }
+    assert !h.scene.slab.v.decl.styles[h.scene.slab.v.decl.style[root_n.to_u64()].to_u64()].blocks_input
+    assert h.model.keys.focus.is_none()
+
+    // #2, #3: Escape & Close postpone without recording consent; remount reopens.
+    h.model.privacy_consent_action(.Escape)
+    assert !h.model.privacy_consent_open() && !h.model.privacy_consent.view().settings.consent_decided
+    h.model.privacy_consent_action(.Remount)
+    assert h.model.privacy_consent_open()
+    assert h.click("$card/header/close/action")
+    assert !h.model.privacy_consent_open() && !h.model.privacy_consent.view().settings.consent_decided
+    h.model.privacy_consent_action(.Remount)
+    h.redraw()
+
+    // #9: Doc link opens PORACODE_TELEMETRY_DOC_URL.
+    assert h.click("$card/doc-link/action")
+    assert h.model.privacy_consent.view().external_url == state.PORACODE_TELEMETRY_DOC_URL
+
+    // #7: Native dumps requires crash reports and resets when crash reports turns off.
+    h.model.privacy_consent_action(.ToggleNativeDumps { value: true })
+    assert !h.model.privacy_consent.view().draft_native_dumps
+    h.model.privacy_consent_action(.ToggleCrash { value: true })
+    h.redraw()
+    assert h.speak("$card/choices/native-dumps/text/desc").contains("memory snapshots")
+    h.model.privacy_consent_action(.ToggleNativeDumps { value: true })
+    assert h.model.privacy_consent.view().draft_native_dumps
+    h.model.privacy_consent_action(.ToggleCrash { value: false })
+    assert !h.model.privacy_consent.view().draft_native_dumps
+    h.model.privacy_consent_action(.ToggleCrash { value: true })
+    assert !h.model.privacy_consent.view().draft_native_dumps
+    h.model.privacy_consent_action(.ToggleNativeDumps { value: true })
+    h.model.privacy_consent_action(.SaveChoices)
+    assert h.model.privacy_consent.view().settings == state.PrivacySettings {
+        product_analytics: false, crash_reports: true, native_crash_dumps: true, consent_decided: true
+    }
+
+    // #4, #5: Bulk accept excludes native crash dumps even if selected.
+    h.model.privacy_consent_action(.SeedStored { settings: state.PrivacySettings {} })
+    h.model.privacy_consent_action(.Remount)
+    h.model.privacy_consent_action(.ToggleCrash { value: true })
+    h.model.privacy_consent_action(.ToggleNativeDumps { value: true })
+    h.model.privacy_consent_action(.AcceptStandard)
+    assert h.model.privacy_consent.view().settings == state.PrivacySettings {
+        product_analytics: true, crash_reports: true, native_crash_dumps: false, consent_decided: true
+    }
+
+    // #6: Save choices keeps custom switch states.
+    h.model.privacy_consent_action(.SeedStored { settings: state.PrivacySettings {} })
+    h.model.privacy_consent_action(.Remount)
+    h.model.privacy_consent_action(.ToggleAnalytics { value: true })
+    h.model.privacy_consent_action(.SaveChoices)
+    assert h.model.privacy_consent.view().settings == state.PrivacySettings {
+        product_analytics: true, crash_reports: false, native_crash_dumps: false, consent_decided: true
+    }
+
+    // #8, #11: Seeded stored choices stay hidden in dev without deciding, then No thanks turns all off.
+    h.model.privacy_consent_action(.Configure { hydrated: true, is_dev: true, hard_disabled: false })
+    h.model.privacy_consent_action(.SeedStored { settings: state.PrivacySettings {
+        product_analytics: false, crash_reports: true, native_crash_dumps: true, consent_decided: false
+    } })
+    h.model.privacy_consent_action(.Remount)
+    assert !h.model.privacy_consent_open()
+    h.model.privacy_consent_action(.Configure { hydrated: true, is_dev: false, hard_disabled: false })
+    h.model.privacy_consent_action(.Remount)
+    assert h.model.privacy_consent_open()
+    assert h.model.privacy_consent.view().draft_crash && h.model.privacy_consent.view().draft_native_dumps
+    h.model.privacy_consent_action(.DeclineAll)
+    assert h.model.privacy_consent.view().settings == state.PrivacySettings {
+        product_analytics: false, crash_reports: false, native_crash_dumps: false, consent_decided: true
+    }
+
+    // #12: Hidden when decided, browser, remote, or hard-disabled; idle checks allocate zero bytes.
+    assert !h.model.privacy_consent_open()
+    h.model.privacy_consent_action(.SeedStored { settings: state.PrivacySettings {} })
+    h.model.privacy_consent_action(.Remount)
+    h.model.remote_session = true
+    assert !h.model.privacy_consent_open()
+    h.model.remote_session = false
+    h.model.privacy_consent_action(.Configure { hydrated: true, is_dev: false, hard_disabled: true })
+    assert !h.model.privacy_consent_open()
+    let before = std.perf.heap_allocs()
+    assert !lane_d_b2_idle_checks(h.model)
+    assert std.perf.heap_allocs() == before
+}
+
+// HomeView.test.tsx#2, #7, #9, #10, #11, #12, #13
+test "home overview renders ACP external icon, paired dedup, WSL/remote/Home tags, and connection details without leaking paths" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.page = .Home
+    m.connection.providers = [
+        state.agent(std.json.Cursor.new(r#"{"kind":"acp-generic:factory-droid","label":"Factory Droid","installed":true,"icon":"https://example.com/factory-droid.svg","capabilities":{"models":[]}}"#))?
+    ]
+    m.workspaces.server_labels.insert("mac", "Poracode on MacBook 16")
+    m.workspaces.server_labels.insert("studio", "Poracode on Studio PC")
+    m.workspaces.server_runtime.insert("mac", "online")
+    m.workspaces.server_runtime.insert("studio", "online")
+    m.connection.workspace.projects = [
+        state.project(std.json.Cursor.new(r#"{"id":"remote:mac:project:__lightcode_home__","name":"Home","remoteServerId":"mac","remoteId":"__lightcode_home__","disabled":true,"location":{"kind":"posix","path":"/Users/mac","remoteServerId":"mac"}}"#))?,
+        state.project(std.json.Cursor.new(r#"{"id":"remote:studio:project:__lightcode_home__","name":"Home","remoteServerId":"studio","remoteId":"__lightcode_home__","disabled":true,"location":{"kind":"windows","path":"C:\\Users\\studio","remoteServerId":"studio"}}"#))?,
+        state.project(std.json.Cursor.new(r#"{"id":"local-demo","name":"demo","location":{"kind":"windows","path":"C:\\repo"}}"#))?,
+        state.project(std.json.Cursor.new(r#"{"id":"remote-demo","name":"demo","remoteServerId":"mac","remoteId":"p1","location":{"kind":"posix","path":"/Users/me/demo","remoteServerId":"mac"}}"#))?,
+        state.project(std.json.Cursor.new(r#"{"id":"wsl-1","name":"Ubuntu Repo","location":{"kind":"wsl","distro":"Ubuntu","linuxPath":"/home/me/repo","uncPath":"\\\\wsl.localhost\\Ubuntu\\home\\me\\repo"}}"#))?,
+        state.project(std.json.Cursor.new(r#"{"id":"remote-only","name":"Mac Repo","remoteServerId":"mac","remoteId":"p2","location":{"kind":"posix","path":"/repo","remoteServerId":"mac"}}"#))?
+    ]
+    m.connection.workspace.threads = [
+        state.thread(std.json.Cursor.new(r#"{"id":"t-acp","projectId":"local-demo","title":"ACP thread","agentKind":"acp-generic:factory-droid","updatedAt":"2026-02-05"}"#))?,
+        state.thread(std.json.Cursor.new(r#"{"id":"t-demo-mac","projectId":"remote-demo","title":"On MacBook","agentKind":"sample","updatedAt":"2026-02-04"}"#))?,
+        state.thread(std.json.Cursor.new(r#"{"id":"t-wsl","projectId":"wsl-1","title":"WSL thread","agentKind":"sample","updatedAt":"2026-02-03"}"#))?,
+        state.thread(std.json.Cursor.new(r#"{"id":"t-home-mac","projectId":"remote:mac:project:__lightcode_home__","title":"Mac chat","agentKind":"sample","updatedAt":"2026-02-02"}"#))?,
+        state.thread(std.json.Cursor.new(r#"{"id":"t-home-studio","projectId":"remote:studio:project:__lightcode_home__","title":"Studio chat","agentKind":"sample","updatedAt":"2026-02-01"}"#))?
+    ]
+    m.connection.workspace.index_threads()
+    m.connection.revision += 1
+    m.update_workspaces()
+
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    let cols = "surface/workspace/body/overview/columns"
+
+    // #2: Installed ACP external icon rendered in recent thread row.
+    assert h.find("$cols/recent/items/#0/thread/content/external-icon").is_some()
+    // #9, #10: WSL & remote & Home thread tags.
+    assert h.speak("$cols/recent/items/#2/env-tag").contains("WSL")
+    assert h.speak("$cols/recent/items/#3/env-tag").contains("MacBook 16")
+    assert h.speak("$cols/recent/items/#4/env-tag").contains("Studio PC")
+
+    // #10: Single Home row listing both paired Homes.
+    let home_entry = h.model.overview.sections[0].entries[0]
+    assert home_entry.home && home_entry.machines == "MacBook 16, Studio PC"
+
+    // #7, #11, #13: Paired demo project listed once with Local, MacBook 16 marker, no path in accessible name.
+    let demo_entry = h.model.overview.sections[1].entries[0]
+    assert demo_entry.name == "demo" && demo_entry.machines == "Local, MacBook 16"
+    let demo_row = "$cols/projects/items/section/#1/entry/#0"
+    assert h.speak("$demo_row/project/action").contains("demo")
+    assert !h.speak("$demo_row/project/action").contains("/Users/me/demo")
+    assert h.speak("$demo_row/machines/marker").contains("Local, MacBook 16")
+
+    // #9: Single-machine WSL and remote workspace tags.
+    assert h.speak("$cols/projects/items/section/#1/entry/#1/env-tag").contains("WSL")
+    assert h.speak("$cols/projects/items/section/#1/entry/#2/env-tag").contains("MacBook 16")
+
+    // #12: Connection details open for paired project row and close on Escape.
+    h.model.overview.set_detail(demo_entry.id.clone())
+    h.redraw()
+    let tip = "$cols/projects/items/section/#1/detail-tooltip/#0"
+    assert h.speak("$tip/item/#0/machine").contains("Local")
+    assert h.speak("$tip/item/#0/path").contains("C:\\repo")
+    assert h.speak("$tip/item/#1/machine").contains("MacBook 16")
+    assert h.speak("$tip/item/#1/path").contains("/Users/me/demo")
+    h.model.overview.set_detail("")
+    h.redraw()
+    assert h.find(tip).is_none()
+
+    // #7: Filtering by paired demo project shows threads from both machines.
+    assert h.click("$demo_row/project/action")
+    h.redraw()
+    assert h.model.overview.recent.len() == 2
+}

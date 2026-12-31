@@ -1,0 +1,32 @@
+namespace state
+
+test "select_existing picks from visible filtered items instead of unfiltered list_items" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let link_state = PrFlowLinkState {}
+    link_state.open(mut c, PrFlowLinkOpenRequest {
+        thread_id: "thread-1", project_id: "p1", location: prf_loc(),
+        repository: "owner/repo", linked_numbers: [101]
+    })
+    let .Some(list_req) = c.take() else { assert false; return }
+    assert c.accept(list_req, 200, prf_result(prf_list_reply("")), "")
+    link_state.update(mut c)
+    link_state.list_items = [
+        prf_summary("owner/repo", 101, "Already linked", "feat/linked"),
+        prf_summary("owner/repo", 102, "Alpha feature", "feat/alpha"),
+        prf_summary("owner/repo", 103, "Beta target", "feat/beta")
+    ]
+    link_state.set_query("beta")
+    let visible = link_state.visible_items()
+    assert visible.len() == 1 && visible[0].pr.number == 103
+    assert !link_state.select_existing(mut c, 1, "2026-10-01T00:00:00.000Z")
+    assert link_state.select_existing(mut c, 0, "2026-10-01T00:00:00.000Z")
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    let link_obj = body.field("link")?
+    assert link_obj.field("number")?.as_u64()? == 103
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    link_state.update(mut c)
+    assert !link_state.open
+    let .Some(linked) = link_state.last_linked else { assert false; return }
+    assert linked.number == 103
+}

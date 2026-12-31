@@ -1,0 +1,291 @@
+/// Pull-request wire payloads and pure review-list/readiness policy. No host
+/// calls happen here: state owns receipts, this module only parses validated
+/// projections and derives display/action policy from them.
+namespace protocol
+
+@derive(Copy, Eq)
+pub enum PrListState { Open, Closed, Merged, All }
+
+pub fn PrListState.wire(s: PrListState) -> str {
+    match s {
+        .Open => "open"
+        .Closed => "closed"
+        .Merged => "merged"
+        .All => "all"
+    }
+}
+
+pub fn PrListState.label(s: PrListState) -> str {
+    match s {
+        .Open => "Open pull requests"
+        .Closed => "Closed"
+        .Merged => "Merged pull requests"
+        .All => "All pull requests"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PrSort { Updated, Readiness, Largest, Smallest }
+
+@derive(Copy, Eq)
+pub enum PrDraftFilter { All, Only, Hide }
+
+@derive(Copy, Eq)
+pub enum PrReviewFilter { All, Approved, Changes, Required, NoReviews }
+
+@derive(Copy, Eq)
+pub enum PrChecksFilter { All, Passing, Failing, Pending }
+
+@derive(Copy, Eq)
+pub enum PrTab { Summary, Timeline, Changes }
+
+@derive(Copy, Eq)
+pub enum PrMergeMethod { Squash, Merge, Rebase }
+
+pub fn PrMergeMethod.wire(m: PrMergeMethod) -> str {
+    match m {
+        .Squash => "squash"
+        .Merge => "merge"
+        .Rebase => "rebase"
+    }
+}
+
+pub fn PrMergeMethod.label(m: PrMergeMethod) -> str {
+    match m {
+        .Squash => "Squash and merge"
+        .Merge => "Merge commit"
+        .Rebase => "Rebase and merge"
+    }
+}
+
+pub fn merge_methods() -> Vec<str> {
+    let methods: Vec<str> = ["squash", "merge", "rebase"]
+    move methods
+}
+
+pub struct Label {
+    pub name: str
+    pub color: str = ""
+    pub description: str = ""
+}
+
+pub struct PrAccount {
+    pub forge: str
+    pub host: str
+    pub login: str
+}
+
+pub struct Capabilities {
+    pub merge_methods: Vec<str> = []
+    pub review_decisions: Vec<str> = []
+    pub admin_merge: bool = true
+    pub draft: bool = false
+    pub reopen: bool = false
+    pub update_branch: bool = false
+    pub rebase_branch: bool = false
+    pub edit: bool = false
+    pub checks: bool = false
+    pub review_threads: bool = false
+    pub convert_to_draft: bool = false
+    pub merge_queue: bool = false
+    pub expected_head_merge: bool = false
+    pub auto_merge: bool = false
+    pub auto_fix: bool = false
+    pub stacks: bool = false
+    pub stack_actions: bool = false
+    pub review_guides: bool = false
+    pub labels: bool = false
+    pub review_requests: bool = false
+    pub commit_diffs: bool = false
+    pub viewed_files: str = ""
+    pub comment_editing: Vec<str> = []
+    pub reactions: Vec<str> = []
+    pub review_drafts: bool = false
+}
+
+pub struct Source {
+    pub forge: str
+    pub host: str
+    pub repository: str
+    pub remote: str
+    pub account: Option<PrAccount> = .None
+    pub capabilities: Capabilities = Capabilities {}
+}
+
+pub struct MergeQueue {
+    pub eta:Option<u64> = .None
+    pub state: str
+    pub position: Option<u64> = .None
+}
+
+pub struct StackMembership {
+    pub kind: str
+    pub position: u64
+    pub size: u64
+    pub base: str
+    pub number: u64 = 0
+}
+
+pub struct PrData {
+    pub number: u64 = 0
+    pub state: str = "open"
+    pub title: str = ""
+    pub url: str = ""
+    pub base_branch: str = ""
+    pub is_draft: bool = false
+    pub head_sha: str = ""
+    pub is_cross_repository: bool = false
+    pub review_decision: str = ""
+    pub checks_status: str = ""
+    pub mergeable: str = ""
+    pub merge_state_status: str = ""
+    pub viewer_did_author: bool = false
+    pub is_merge_queue_enabled: bool = false
+    pub is_in_merge_queue: bool = false
+    pub merge_queue: Option<MergeQueue> = .None
+    pub stack: Option<StackMembership> = .None
+    pub updated_at: str = ""
+    pub source: Option<Source> = .None
+}
+
+pub struct Author {
+    pub login: str
+    pub avatar_url: str = ""
+}
+
+pub struct PrSummary {
+    pub pr: PrData
+    pub head_branch: str = ""
+    pub author: Option<Author> = .None
+    pub additions: i64 = 0
+    pub deletions: i64 = 0
+    pub repository: str = ""
+    pub review_requested: bool = false
+    pub labels: Vec<Label> = []
+}
+
+pub struct ListResult {
+    pub entries: Vec<PrSummary> = []
+    pub viewer_login: str = ""
+}
+
+pub struct PrFile {
+    pub path: str
+    pub additions: i64 = 0
+    pub deletions: i64 = 0
+}
+
+@derive(Eq)
+pub struct Check {
+    pub name: str
+    pub state: str
+    pub conclusion: str
+    pub started_at:str=""
+    pub completed_at:str=""
+    pub workflow_name:str=""
+    pub url: str = ""
+}
+
+pub struct Comment {
+    pub id: str
+    pub author: Author
+    pub body: str
+    pub created_at: str
+    pub url: str = ""
+}
+
+pub struct Review {
+    pub id: str
+    pub author: Author
+    pub state: str
+    pub body: str
+    pub submitted_at: str = ""
+    pub url: str = ""
+}
+
+pub struct Commit {
+    pub oid: str
+    pub abbreviated_oid: str
+    pub headline: str
+    pub message_body: str = ""
+    pub authored_date: str = ""
+    pub author: Option<Author> = .None
+}
+
+pub struct Reviewer {
+    pub id: str
+    pub login: str
+    pub name: str = ""
+    pub team: bool = false
+}
+
+pub struct ReviewThread {
+    pub id: str
+    pub resolved: bool = false
+    pub outdated: bool = false
+    pub path: str = ""
+    pub line: Option<u64> = .None
+    pub side: str = ""
+    pub comments: Vec<Comment> = []
+}
+
+pub struct TimelineEvent {
+    pub id: str
+    pub kind: str
+    pub created_at: str
+    pub actor: Option<Author> = .None
+    pub label: Option<Label> = .None
+    pub text: str = ""
+    pub from_ref: str = ""
+    pub to_ref: str = ""
+}
+
+pub struct StackLayer {
+    pub number: u64
+    pub head_branch: str
+    pub base_branch: str = ""
+    pub head_sha: str = ""
+    pub title: str = ""
+    pub state: str = "open"
+    pub is_draft: bool = false
+    pub is_in_merge_queue: bool = false
+    pub url: str = ""
+}
+
+pub struct StackInfo {
+    pub kind: str = ""
+    pub number: u64 = 0
+    pub id: str = ""
+    pub url: str = ""
+    pub base: str = ""
+    pub layers: Vec<StackLayer> = []
+}
+
+pub struct Details {
+    pub number: u64 = 0
+    pub title: str = ""
+    pub body: str = ""
+    pub author: Option<Author> = .None
+    pub base_branch: str = ""
+    pub head_branch: str = ""
+    pub additions: i64 = 0
+    pub deletions: i64 = 0
+    pub changed_files: i64 = 0
+    pub created_at: str = ""
+    pub merged_at: str = ""
+    pub commits: Vec<Commit> = []
+    pub comments: Vec<Comment> = []
+    pub reviews: Vec<Review> = []
+    pub checks: Vec<Check> = []
+    pub labels: Vec<Label> = []
+    pub requested_reviewers: Vec<Reviewer> = []
+    pub threads: Vec<ReviewThread> = []
+    pub events: Vec<TimelineEvent> = []
+    pub source: Option<Source> = .None
+    pub is_merge_queue_enabled: Option<bool> = .None
+    pub is_in_merge_queue: Option<bool> = .None
+    pub merge_queue: Option<MergeQueue> = .None
+    pub merge_queue_removed: bool = false
+    pub merge_queue_removal_reason: str = ""
+    pub stack: Option<StackInfo> = .None
+}

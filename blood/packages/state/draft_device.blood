@@ -1,0 +1,106 @@
+namespace state
+
+/// A provider's config and its per-model preference are device entries.
+/// They are intentionally absent from device_field and host settings patches.
+pub const COMPOSER_EDIT:str="composer-selection"
+struct ComposerPreference {
+    kind:str
+    mode:str=""
+    config:str=""
+    home:bool=false
+}
+
+priv fn safe_agent_entry(kind:str) -> bool {
+    !kind.is_empty() && kind.len()<=1024 && kind!="prototype" && kind!="__proto__" && kind!="constructor"
+}
+
+priv fn composer_entry(source:std.json.Cursor,name:str,kind:str) -> str fails {std.json.Bad} {
+    let .Some(map)=source.opt_field(name)? else {return ""}
+    protocol.field_json(map,kind)?
+}
+
+priv fn composer_preference_patch(source:std.json.Cursor,edit:ComposerPreference) -> str fails {std.json.Bad} {
+    if !edit.mode.is_empty() {
+        return "{\"lastPresentationModeByAgent\":${std.json.encode(edit.mode)}}"
+    }
+    let previous=composer_entry(source,"providerModelPreferences",edit.kind)?
+    let config=protocol.model_choice_config_parse(edit.config)
+    if config.model.is_empty() {return ""}
+    let preference=protocol.model_choice_preference_from_config(config)
+    let by_model=protocol.model_choice_json_set(previous,config.model,protocol.model_choice_preference_json(preference))
+    let changed="{\"providerModelPreferences\":$by_model"
+    if !edit.home {changed.push(",\"providerConfigs\":${edit.config}")}
+    changed.push("}")
+    move changed
+}
+
+fn Preferences.save_composer(mut p:Preferences,c:Connection,settings:str,edit:ComposerPreference) -> bool {
+    if p.pending || !safe_agent_entry(edit.kind) {return false}
+    let source=std.json.Cursor.new(if settings.is_empty() {"{}"} else {settings})
+    let .Ok(patch)=try composer_preference_patch(source,edit) else {return false}
+    if patch.is_empty() || patch.len()>1048576 {return false}
+    let keys=std.json.Cursor.new(patch)
+    let changed=false
+    let base="{"
+    while (keys.next_field()??.None) is .Some(field) {
+        let name=field.key_str()??""
+        let .Ok(actual)=try composer_entry(source,name,edit.kind) else {return false}
+        let value=protocol.field_json(std.json.Cursor.new(patch),name)??""
+        if actual.is_empty() || !protocol.model_choice_json_same(actual,value) {changed=true}
+        if base.len()>1 {base.push(",")}
+        base.push("${std.json.encode(name)}:${std.json.encode(actual)}")
+    }
+    if !changed {return true}
+    base.push("}")
+    if base.len()+patch.len()>4194304 {return false}
+    p=Preferences {
+        local:p.local.clone(),revision:p.revision+1,host:c.host_id.clone(),pending:true,
+        key:COMPOSER_EDIT,base:move base,value:edit.kind.clone(),outgoing:move patch
+    }
+    true
+}
+
+pub fn Preferences.composer_reply(mut p:Preferences,mut settings:str,revision:u64,ok:bool,raw:str) -> bool {
+    if !p.pending || revision!=p.revision || p.ticket!=0 || p.key!=COMPOSER_EDIT {return false}
+    p.pending=false
+    p.outgoing=""
+    p.failed=true
+    p.revision+=1
+    let result:Option<str>=try protocol.composer_preferences(raw)
+    let .Some(fresh)=result else {return true}
+    settings=move fresh
+    p.failed=!ok
+    true
+}
+
+/// Compare only the affected map entries and supply the owner's opaque
+/// revisions. Another agent's concurrent update cannot be lost.
+fn composer_transaction(edit:std.json.Cursor,source:std.json.Cursor) -> str fails {std.json.Bad} {
+    let kind=edit.field("entry")?.as_str()?
+    let authority=source.field("authorityId")?.as_str()?
+    if authority.is_empty() || !safe_agent_entry(kind) {return ""}
+    let patch=edit.field("patch")?
+    let previous=edit.field("base")?
+    let settings=source.field("settings")?
+    let revisions=source.field("revisions")?
+    let edits=""
+    let names=patch
+    while names.next_field()? is .Some(field) {
+        let name=field.key_str()?
+        let value=protocol.field_json(patch,name)?
+        if name=="lastPresentationModeByAgent" {
+            if value!="\"gui\"" && value!="\"terminal\"" {return ""}
+        } else if (name!="providerConfigs" && name!="providerModelPreferences") || !(field.value.kind()? is .Object) {return ""}
+        let actual=composer_entry(settings,name,kind)?
+        let expected=previous.field(name)?.as_str()?
+        if expected!=actual && (expected.is_empty() || actual.is_empty() || !protocol.model_choice_json_same(expected,actual)) {return ""}
+        let id=std.json.encode(kind)
+        let key="[\"entry\",\"$name\",$id]"
+        let revision=revisions.str_or(key,"missing")?
+        let subject="{\"kind\":\"entry\",\"field\":\"$name\",\"key\":$id}"
+        if !edits.is_empty() {edits.push(",")}
+        edits.push("{\"subject\":$subject,\"operation\":\"set\",\"expectedRevision\":${std.json.encode(revision)},\"value\":$value}")
+    }
+    if edits.is_empty() {return ""}
+    "{\"version\":1,\"authorityId\":${std.json.encode(authority)},\"edits\":[$edits]}"
+}

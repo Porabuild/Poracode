@@ -1,0 +1,213 @@
+namespace ui_app
+
+fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, max_width: f32, context: TurnContext) {
+    let t = page_theme(s)
+    if item.kind == "image_view" && item.pictured {
+        transcript_item_images(s, mut v, item, max_width)
+        return
+    }
+    if item.is_note() {
+        note_row(s, mut v, position, item, max_width)
+        return
+    }
+    if item.tool is .Some(tool) && tool.row.is_some() {
+        tool_row(s, mut v, position, item, tool, max_width, false)
+        transcript_item_images(s, mut v, item, max_width)
+        return
+    }
+    if item.kind == "reasoning" {
+        thought_row(s, mut v, position, item, max_width, false)
+        return
+    }
+    if item.kind == "user_message" {
+        user_message(s,mut v,position,item,max_width)
+        return
+    }
+    let answer = item.kind == "assistant_message"
+    let inset: f32 = if answer { 0.0 } else { 6.0 }
+    let left: f32 = if item.parent.is_empty() { inset } else { inset + 22.0 }
+    let paint = if !answer {
+        v.style(ui.Style {
+            bg: .Some(poraui.ink(t.surface)), radius: 8.0
+        })
+    } else { v.style(ui.Style {}) }
+    let width: ui.Sizing = .Fill
+    let pad = if answer { ui.Insets { left:12.0, right:12.0, top:8.0 } }
+        else { ui.Insets.xy(13.0,8.0) }
+    v.row("line", ui.Box {
+        pad: ui.Insets { left, top: 2.0, bottom: if answer { 0.0 } else { 2.0 } }
+        justify: .Start
+    }) { mut v =>
+        v.col("message", ui.Box {
+            w: width, max_w: max_width - left
+            gap: if item.rich.is_some() { 0.0 } else { 6.0 }, pad, style: paint
+        }) { mut v =>
+            if !answer {
+                let name = item_name(s, item)
+                v.row("summary", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    draw_icon(mut v, "kind", .Terminal, 14.0, t.muted, "")
+                    poraui.text(mut v, "name", name, t, poraui.Text { face: ui.FACE_SEMIBOLD, muted: true, width: .Fill, size: 12.0 })
+                }
+            }
+            if item.rich is .Some(doc) && !doc.blocks.is_empty() {
+                let _=render_markdown(s,mut v,doc,position,std.f32.max(1.0,max_width - left - (if answer { 24.0 } else { 26.0 })))
+            } else if answer && !item.body().is_empty() && feed_of(position) == FEED_MAIN && s.find_chat_item_has_match(item.id) {
+                // Plain text has no lines to mark, so lay it out like Markdown while Find is open.
+                let source=item.body().to_owned()
+                let doc=transcript_parse_prose_markdown(source)
+                let _=render_markdown(s,mut v,doc,position,std.f32.max(1.0,max_width - left - 24.0))
+            } else if !item.body().is_empty() {
+                poraui.text(mut v, "text", item.body(), t, poraui.Text {
+                    size: if answer { s.chat_size } else { std.f32.max(8.0,s.chat_size - 1.0) }, width, line_height: s.chat_size * 1.375
+                    face: if item.kind == "command_execution" { ui.FACE_MONO } else { ui.FACE_REGULAR }
+                })
+            }
+            for i in 0..item.blocks.len() {
+                let part = item.blocks[i]
+                if part.kind == "text" || (part.kind == "image" && item.pictured) { continue }
+                v.row_at("part", i, ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                    draw_icon(mut v, "icon", .Paperclip, 14.0, t.muted, "")
+                    poraui.text(mut v, "name", if part.text.is_empty() { part.kind } else { part.text }, t,
+                        poraui.Text { size: 12.0, width: .Fill, muted: true })
+                }
+            }
+            transcript_item_images(s, mut v, item, std.f32.max(1.0, max_width - left - 24.0))
+        }
+    }
+    turn_actions(s,mut v,position,item,context)
+}
+
+/// One row with its hover target. `position` addresses it for every action.
+priv fn transcript_row(s: Model, mut v: ui.View<Msg>, t: state.Timeline, i: u64, feed: u64, width: f32, context: TurnContext) {
+    let id = v.id_at("item", i)
+    let item = t.items[i]
+    v.col_at("item", i, ui.Box {}) { mut v => block(s, mut v, feed + i, item, width, context) }
+    if (item.kind == "assistant_message" || item.kind == "user_message") && (s.surface == .Desktop || s.hover_capable) {
+        poraui.hover_target(mut v, s.hovered_answer == id) { event => match event {
+            .Enter { .. } => .AnswerHover { target: id, enter: true }
+            .Leave => .AnswerHover { target: id, enter: false }
+        }}
+    }
+}
+
+/// The rows near the view. One space stands in for each run of the others.
+fn transcript_rows(s: Model, mut v: ui.View<Msg>, t: state.Timeline, grouped: bool, feed: u64,
+    plan: TranscriptPlan, width: f32, context: TurnContext) {
+    let y = 0.0f32
+    let i = 0u64
+    let gi = 0u64
+    let skipped = 0.0f32
+    let first = 0u64
+    while transcript_unit(t, grouped, mut i, mut gi) is .Some(unit) {
+        let h = unit_height(t, unit, width)
+        let draw = plan.role(y, h, unit_known(t, unit)) == .Draw
+        y += h + TRANSCRIPT_GAP
+        if !draw {
+            if skipped == 0.0 { first = unit.first }
+            skipped += h + TRANSCRIPT_GAP
+            continue
+        }
+        if skipped > 0.0 { v.col_at("skip", first, ui.Box { h: .Fixed(skipped - TRANSCRIPT_GAP) }) { mut _v => () } }
+        skipped = 0.0
+        if unit.group is .Some(g) {
+            let group = t.groups[g]
+            summary_row(s, mut v, g, group, width)
+            if group.open { group_rows(s, mut v, g, group, width) }
+        } else { transcript_row(s, mut v, t, unit.first, feed, width, context) }
+    }
+    if skipped > 0.0 { v.col_at("skip", first, ui.Box { h: .Fixed(skipped - TRANSCRIPT_GAP) }) { mut _v => () } }
+}
+
+/// Rows about to come into view for the first time, laid out without showing.
+fn transcript_measure(s: Model, mut v: ui.View<Msg>, t: state.Timeline, grouped: bool, feed: u64,
+    plan: TranscriptPlan, width: f32, context: TurnContext) {
+    let y = 0.0f32
+    let i = 0u64
+    let gi = 0u64
+    let hidden = v.style(ui.Style { clip_children: true, opacity: 0.0 })
+    v.col("measure", ui.Box { w: .Fixed(width), h: .Fixed(0.0), style: hidden }) { mut v =>
+        v.decorative()
+        while transcript_unit(t, grouped, mut i, mut gi) is .Some(unit) {
+            let h = unit_height(t, unit, width)
+            if unit.group.is_none() && plan.role(y, h, unit_known(t, unit)) == .Measure {
+                v.col_at("item", unit.first, ui.Box {}) { mut v => block(s, mut v, feed + unit.first, t.items[unit.first], width, context) }
+            }
+            y += h + TRANSCRIPT_GAP
+        }
+    }
+}
+
+pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
+    let data = s.connection.timeline
+    let t = page_theme(s)
+    let context = TurnContext { active:s.working(), can_fork:s.connection.forkable() && s.connection.permits("thread-command") }
+    let small = compact(s.surface, v.width())
+    let foot = transcript_foot(small)
+    let plan = s.transcript.plan(data, true, width, v.height(), foot)
+    v.scroll("timeline", ui.Box { h: .Fill, pad: ui.Insets { left: inset, top: if small { 4.0 } else { 6.0 }, bottom: foot }, style: v.style(ui.Style { opacity: s.prompt_rail_transcript_opacity() }) }) { mut v =>
+        v.col("transcript", ui.Box { w: .Fixed(width), gap: 2.0 }) { mut v =>
+            if data.loading && data.items.is_empty() {
+                poraui.text(mut v, "loading", s.catalog.text("Loading…"), t, poraui.Text { muted: true })
+            }
+            transcript_rows(s, mut v, data, true, FEED_MAIN, plan, width, context)
+            if s.connection.sending && s.connection.sending_to == data.thread {
+                poraui.text(mut v, "pending", s.connection.pending_prompt, t,
+                    poraui.Text { muted: true, width: .Fill, align: .Right, size: 14.0 })
+            }
+            let queued = s.checkout_prompt(data.thread)
+            if !queued.is_empty() {
+                poraui.text(mut v, "pending", queued, t, poraui.Text { muted: true, width: .Fill, align: .Right, size: 14.0 })
+            }
+            if plan.reserve > 0.0 { v.spacer("reserve", .Fill, .Fixed(plan.reserve)) }
+            if data.last_error == "history" {
+                poraui.field_error(mut v, "error", failure_label(s), t)
+                app_button(s,mut v, "retry", s.catalog.text("Retry"), t, poraui.Button { variant: .Tertiary }, .Retry)
+            }
+        }
+        transcript_measure(s, mut v, data, true, FEED_MAIN, plan, width, context)
+    }
+}
+
+pub fn chat_stage(s: Model, mut v: ui.View<Msg>, sidebar: f32, draft: bool) {
+    let small = compact(s.surface, v.width())
+    let gutter: f32 = if small { 22.4 } else if draft && v.width()>=660.0 && !(s.git.visible && sidebar>350.0) {48.0} else {24.0}
+    let available = v.width() - sidebar - gutter
+    let width = std.f32.max(1.0, std.f32.min(if draft { 720.0 } else { s.appearance.column(available) }, available))
+    let inset = (v.width() - sidebar - width) * 0.5
+    let hub_open = s.trials_ops.view().hub.open
+    if !draft && !hub_open {
+        timeline(s, mut v, width, inset)
+        transcript_controls(s, mut v, width)
+    }
+    v.col("stage", ui.Box {
+        h: if draft || hub_open { .Fill } else { .Hug }, align: .Center, justify: .Center
+        gap: 6.0, pad: ui.Insets { bottom: if small { 12.0 } else if !draft { 8.0 } else { 0.0 } }
+    }) { mut v =>
+        if hub_open { experiment_view_hub(s, mut v, width); return }
+        if !draft {
+            if small { phone_chat(s, mut v, width); return }
+            composer_bubbles(s, mut v, width)
+            dock_composer_sections(s, mut v, width)
+        }
+        let full=draft && !small && !s.quick_drawing
+        if full {v.spacer("upper",.Fixed(width),.Fill)}
+        if !draft { pending_queue_view(s, mut v, width) }
+        if draft && s.trials_ops.view().draft_active { trials_draft_dock(s, mut v, width) }
+        composer(s, mut v, width, draft)
+        // The asynchronous Git snapshot must not move either the launch
+        // controls or the news line while a pointer is already in flight.
+        if full && !s.git.repo.snapshot.status.repo {v.spacer("branch-room",.Fixed(width),.Fixed(26.0))}
+        else if draft { branch_strip(s, mut v, width) }
+        if full {news_line(s,mut v,width)}
+    }
+}
+
+priv fn item_name(s: Model, item: state.Item) -> view str from { s, item } {
+    if item.caption.is_empty() { return item.kind }
+    item.caption
+}
+
+priv fn failure_label(s: Model) -> view str from { s } {
+    if s.connection.timeline.last_error == "history" { return s.catalog.text("Could not open this thread. Try again.") }
+    s.connection.timeline.last_error
+}

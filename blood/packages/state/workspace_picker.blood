@@ -1,0 +1,311 @@
+namespace state
+
+/// One paired server record projected for machine labels and reachability.
+pub struct WorkspacePickerServer {
+    pub desktop_id: str
+    pub connection_id: str = ""
+    pub label: str
+    pub status: str = ""
+}
+
+pub struct WorkspacePickerThreadCount {
+    pub project_id: str
+    pub count: u64
+}
+
+pub struct WorkspacePickerRunningAction {
+    pub project_id: str
+    pub action_id: str
+}
+
+pub struct WorkspacePickerLayer {
+    pub kind: str
+    pub project_id: str = ""
+    pub project_name: str = ""
+    pub submenu_id: str = ""
+}
+
+/// A picked project action. Mutations (`ToggleDisabled`, `RemoveProject`) are
+/// executed by `WorkspacePickerActions`; the remaining intents are emitted to
+/// the client (panel, terminal, workspace or group store).
+pub enum WorkspacePickerIntent {
+    ProjectSettings { project_id: str }
+    OpenTerminal { project_id: str }
+    GitReview { project_id: str }
+    GitHubActions { project_id: str }
+    GitSync { project_id: str }
+    RunAction { project_id: str, action_id: str }
+    StopAction { project_id: str, action_id: str }
+    ToggleDisabled { project_id: str, disabled: bool }
+    StopSyncing { server_id: str, remote_id: str }
+    RemoveProject { project_id: str }
+    SetWorkspace { project_id: str, workspace_id: str }
+    SeparateEnvironment { project_id: str }
+    CombineEnvironment { project_id: str, other_project_id: str }
+}
+
+@derive(Copy)
+pub struct WorkspacePickerOverflowPress {
+    pub opened: bool = false
+    pub swallow: bool = false
+    pub toggled: bool = false
+    pub focus_taken: bool = false
+}
+
+/// Portable state machine for the sidebar project filter: controlled
+/// selection, compact sheet sections, stacked overflow menus, connection
+/// details and filter lifecycle. The host mutation controller is separate.
+pub struct WorkspacePicker {
+    pub projects: Vec<state.Project> = []
+    pub repo_keys: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub group_index: Option<WorkspacePickerGroupIndex> = .None
+    pub filterable_ids: Set<str> = Set.new<str>()
+    pub thread_counts: Vec<WorkspacePickerThreadCount> = []
+    pub servers: Vec<WorkspacePickerServer> = []
+    pub mobile: bool = false
+    pub mobile_icon_trigger: bool = false
+    pub remote_client: bool = false
+    pub has_status_view: bool = false
+    pub show_done: bool = false
+    pub done_count: u64 = 0
+    pub workspace: state.WorkspaceFilter = state.WorkspaceFilter {}
+    pub workspaces_raw: str = ""
+    pub several_repositories: Set<str> = Set.new<str>()
+    pub running_actions: Vec<WorkspacePickerRunningAction> = []
+    pub selection: Option<Vec<str>> = .None
+    pub layers: Vec<WorkspacePickerLayer> = []
+    pub filter_closing: bool = false
+    pub details_row: str = ""
+    pub keyboard_row: str = ""
+    pub swallow_trigger: bool = false
+    pub anchor_x: f64 = 0.0
+    pub anchor_y: f64 = 0.0
+    pub selection_change_seq: u64 = 0
+    pub workspace_change_seq: u64 = 0
+    pub view_change_seq: u64 = 0
+    pub intent_seq: u64 = 0
+    pub intent: Option<WorkspacePickerIntent> = .None
+}
+
+/// An empty filter state: all projects, closed, no server records.
+pub fn WorkspacePicker.new() -> WorkspacePicker {
+    WorkspacePicker {}
+}
+
+priv fn wp_picker_filter_rows(s: WorkspacePicker) -> WorkspacePickerFilterRows {
+    workspace_picker_project_filter_rows(s.projects, s.repo_keys, s.group_index, s.filterable_ids)
+}
+
+/// Public row snapshot for clients that mirror available/unavailable rows.
+pub fn WorkspacePicker.filter_rows(s: WorkspacePicker) -> WorkspacePickerFilterRows {
+    wp_picker_filter_rows(s)
+}
+
+/// Whether the root filter popover/sheet layer is open.
+pub fn WorkspacePicker.filter_open(s: WorkspacePicker) -> bool {
+    s.layers.len() > 0 && s.layers[0].kind == "filter"
+}
+
+/// Resolved compact workspace id, or empty string for All workspaces.
+pub fn WorkspacePicker.workspace_value(s: WorkspacePicker) -> str {
+    s.workspace.current(true).to_owned()
+}
+
+/// Install the authoritative workspace list using the shared filter's icon
+/// normalization and id set. Returns true when the list changed.
+pub fn WorkspacePicker.sync_workspaces(mut s: WorkspacePicker, raw: str) -> bool {
+    if raw == s.workspaces_raw { return false }
+    let installed = try {
+        s.workspace.install(raw)?
+        true
+    } catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+            protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+            protocol.Rejection.Limit | protocol.Rejection.Transport => false
+    }
+    if !installed { return false }
+    s.workspaces_raw = raw.clone()
+    true
+}
+
+/// Sync a controlled compact workspace value (None = All workspaces). Stale
+/// ids and unknown workspaces resolve to All workspaces without clearing the
+/// desktop active workspace.
+pub fn WorkspacePicker.sync_workspace_value(mut s: WorkspacePicker, value: Option<str>) -> bool {
+    let requested = if value is .Some(id) { id.clone() } else { "" }
+    let resolved = if s.workspace.names.len() < 2 || (requested != "" && !s.workspace.ids.contains(requested)) {
+        ""
+    } else {
+        requested
+    }
+    let current = s.workspace.current(true).to_owned()
+    if current == resolved { return false }
+    s.workspace.select(resolved, true)
+}
+
+/// Select a compact workspace row (None = All workspaces) through the shared
+/// workspace filter and record the change event.
+pub fn WorkspacePicker.select_workspace(mut s: WorkspacePicker, value: Option<str>) -> bool {
+    if s.workspace.names.len() < 2 { return false }
+    let target = if value is .Some(id) { id.clone() } else { "" }
+    if target != "" && !s.workspace.ids.contains(target) { return false }
+    if !s.workspace.select(target, true) { return false }
+    s.workspace_change_seq += 1
+    true
+}
+
+/// Open the root filter layer, cancelling any pending mobile sheet exit.
+pub fn WorkspacePicker.open_filter(mut s: WorkspacePicker) {
+    if s.layers.is_empty() {
+        s.layers.push(WorkspacePickerLayer { kind: "filter" })
+    }
+    s.filter_closing = false
+}
+
+priv fn wp_picker_close(mut s: WorkspacePicker) {
+    let had_filter = s.filter_open()
+    s.layers.clear()
+    s.details_row = ""
+    s.keyboard_row = ""
+    s.filter_closing = s.mobile && had_filter
+}
+
+/// Complete the mobile sheet exit animation and unmount it.
+pub fn WorkspacePicker.finish_sheet_exit(mut s: WorkspacePicker) {
+    s.filter_closing = false
+}
+
+/// Trigger press behavior: desktop closes an open popover and swallows the
+/// following click; mobile opens the sheet and never toggles closed.
+pub fn WorkspacePicker.trigger_press(mut s: WorkspacePicker) {
+    if s.mobile {
+        s.open_filter()
+        s.swallow_trigger = false
+        return
+    }
+    if s.filter_open() {
+        wp_picker_close(mut s)
+        s.swallow_trigger = true
+    } else {
+        s.open_filter()
+        s.swallow_trigger = false
+    }
+}
+
+/// Trigger click; swallows the click that followed a closing pointer press.
+pub fn WorkspacePicker.trigger_click(mut s: WorkspacePicker) {
+    if s.swallow_trigger {
+        s.swallow_trigger = false
+        return
+    }
+    if s.mobile {
+        s.open_filter()
+        return
+    }
+    if s.filter_open() { wp_picker_close(mut s) } else { s.open_filter() }
+}
+
+/// Synchronize a controlled open state (for example a popover onOpenChange).
+pub fn WorkspacePicker.set_filter_open(mut s: WorkspacePicker, open: bool) {
+    if open { s.open_filter() } else if s.filter_open() || s.filter_closing { wp_picker_close(mut s) }
+}
+
+priv fn wp_picker_clear_overflow(mut s: WorkspacePicker) {
+    if s.layers.len() > 1 { s.layers.truncate(1) }
+}
+
+priv fn wp_picker_record_selection(mut s: WorkspacePicker, next: Option<Vec<str>>) {
+    s.selection = next.clone()
+    s.selection_change_seq += 1
+}
+
+/// Adopt a controlled selection without emitting a change event.
+pub fn WorkspacePicker.set_selection(mut s: WorkspacePicker, value: Option<Vec<str>>) {
+    s.selection = value.clone()
+}
+
+/// Toggle one logical project row. The filter stays open and any stacked
+/// overflow menu dismisses.
+pub fn WorkspacePicker.choose_row(mut s: WorkspacePicker, row_id: str) -> bool {
+    let rows = wp_picker_filter_rows(s)
+    let change = workspace_picker_toggle_selection(rows, s.selection, row_id)
+    if !change.applied { return false }
+    wp_picker_clear_overflow(mut s)
+    wp_picker_record_selection(mut s, change.next)
+    true
+}
+
+/// Reset to All projects. A checkbox interaction dismisses only the stacked
+/// overflow menu; the filter stays open.
+pub fn WorkspacePicker.select_all(mut s: WorkspacePicker) -> bool {
+    wp_picker_clear_overflow(mut s)
+    wp_picker_record_selection(mut s, .None)
+    true
+}
+
+/// Apply a desktop menu selection change: diff the new key set against the
+/// rendered keys to find the pressed item. An all-selection collapses to All
+/// projects. Returns true when a selection change was emitted.
+pub fn WorkspacePicker.apply_selection_keys(mut s: WorkspacePicker, keys: Vec<str>, all_selected: bool) -> bool {
+    wp_picker_clear_overflow(mut s)
+    if all_selected {
+        wp_picker_record_selection(mut s, .None)
+        return true
+    }
+    let rows = wp_picker_filter_rows(s)
+    let current_keys = workspace_picker_selected_keys(rows, s.selection)
+    let current_set = Set.new<str>()
+    for i in 0..current_keys.len() { let _ = current_set.insert(current_keys[i].clone()) }
+    let next_set = Set.new<str>()
+    for i in 0..keys.len() { let _ = next_set.insert(keys[i].clone()) }
+    let mut_pressed = ""
+    for i in 0..keys.len() {
+        if !current_set.contains(keys[i]) { mut_pressed = keys[i].clone(); break }
+    }
+    if mut_pressed.is_empty() {
+        for i in 0..current_keys.len() {
+            if !next_set.contains(current_keys[i]) { mut_pressed = current_keys[i].clone(); break }
+        }
+    }
+    if mut_pressed.is_empty() { return false }
+    if mut_pressed == WORKSPACE_PICKER_ALL_PROJECTS_KEY {
+        wp_picker_record_selection(mut s, .None)
+        return true
+    }
+    let change = workspace_picker_toggle_selection(rows, s.selection, mut_pressed)
+    if !change.applied { return false }
+    wp_picker_record_selection(mut s, change.next)
+    true
+}
+
+/// Controlled menu keys: `__all__` in the all state plus selected row ids.
+pub fn WorkspacePicker.selected_keys(s: WorkspacePicker) -> Vec<str> {
+    let rows = wp_picker_filter_rows(s)
+    workspace_picker_selected_keys(rows, s.selection)
+}
+
+/// Compact status view selection (Active = false, Done = true).
+pub fn WorkspacePicker.select_status(mut s: WorkspacePicker, show_done: bool) -> bool {
+    if !s.has_status_view { return false }
+    s.show_done = show_done
+    s.view_change_seq += 1
+    true
+}
+
+priv fn wp_picker_shows_details(row: WorkspacePickerFilterRow) -> bool {
+    if row.environments.is_empty() { return false }
+    if row.environments.len() > 1 { return true }
+    let first = row.environments[0]
+    let local = first.host_server().is_empty() && first.meta.location_kind != "wsl"
+    !local
+}
+
+priv fn wp_picker_find_row(rows: WorkspacePickerFilterRows, row_id: str) -> Option<WorkspacePickerFilterRow> {
+    for i in 0..rows.available.len() {
+        if rows.available[i].id == row_id { return .Some(rows.available[i].clone()) }
+    }
+    for i in 0..rows.unavailable.len() {
+        if rows.unavailable[i].id == row_id { return .Some(rows.unavailable[i].clone()) }
+    }
+    .None
+}

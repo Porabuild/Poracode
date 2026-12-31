@@ -1,0 +1,21 @@
+/// Live `ui_app.Model` wiring checks for the mobile floating composer dock
+/// and guarded keyboard controller mounted on `mobile_pages.workspace.composer_dock`.
+namespace ui_app
+
+test "mobile workspace live-wires floating composer dock, keyboard probe, and theme elevation" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    {
+        let dock = m.mobile_pages.workspace.composer_dock.view_of_mut()
+        dock[0].keyboard.has_visual_viewport = true
+        dock[0].keyboard.remembered_height = 332
+    }
+    assert m.mobile_dock_tap_launcher("touch", 100)
+    assert m.mobile_dock_keyboard_offset(320) == 332
+    m.mobile_dock_complete_probe()
+    assert m.mobile_dock_keyboard_offset(320) == 320
+    assert m.mobile_dock_outside_press()
+
+    let presets = protocol.theme_presets()?
+    let dark = m.mobile_dock_theme_metrics(presets[0].dark, true)
+    assert dark.wrapper_lum > dark.page_lum && dark.inner_lum > dark.wrapper_lum && dark.wrapper_border_alpha == 0
+}

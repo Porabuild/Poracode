@@ -1,0 +1,248 @@
+/// Detail/thread receipt capture and reaction-state application. The shared
+/// `PullRequests` projection drops reactions, full timeline reviewer payloads,
+/// comment-editing capability and merge-queue removal metadata; this module
+/// observes the same completed receipts before the owner consumes them and
+/// applies the extras to the activity controller. The owner remains the single
+/// reader/consumer of receipts and the authoritative review projection.
+namespace state
+
+priv fn pr_activity_capture_pending(mut a: PrActivityState, p: PullRequests, c: Connection) {
+    a.captures.clear()
+    if !p.open || !p.selected || !a.bound || !pr_current_owner(p,c) { return }
+    for item in p.detail_pending {
+        if item.kind != "details" && item.kind != "threads" { continue }
+        if !detail_pending_identity(p, item) { continue }
+        let .Some(index)=c.jobs.find_index {job=>job.token==item.token && job.epoch==c.epoch} else {continue}
+        let job=c.jobs[index]
+        if !job.completed || job.discarded || job.code != 200 || !job.error.is_empty() { continue }
+        if item.kind == "details" {
+            let parsed: Option<protocol.PrActivityDetailExtras> = try protocol.pr_activity_decode_extras(job.data)
+            if parsed is .Some(extras) {
+                a.captures.push(PrActivityCapture {
+                    kind: "details", token: item.token, generation: item.generation
+                    cache_key: p.detail_cache_key.clone()
+                    source_identity: protocol.source_identity(p.detail_source)
+                    extras: .Some(extras)
+                })
+            }
+        } else {
+            let parsed: Option<Vec<protocol.PrActivityCommentReactions>> = try protocol.pr_activity_decode_thread_reactions(job.data)
+            if parsed is .Some(reactions) {
+                a.captures.push(PrActivityCapture {
+                    kind: "threads", token: item.token, generation: item.generation
+                    cache_key: p.detail_cache_key.clone()
+                    source_identity: protocol.source_identity(p.detail_source)
+                    thread_reactions: reactions
+                })
+            }
+        }
+    }
+}
+
+priv fn pa_state_find_reaction_state(a: PrActivityState, subject_id: str) -> i64 {
+    for i in 0..a.reaction_states.len() {
+        if a.reaction_states[i].subject_id == subject_id { return i.to_i64() }
+    }
+    -1i64
+}
+
+priv fn pa_state_remove_reaction_state(mut a: PrActivityState, subject_id: str) {
+    let found = pa_state_find_reaction_state(a, subject_id)
+    if found >= 0 { let _ = a.reaction_states.try_remove(found.to_u64()) }
+}
+
+priv fn pa_state_put_reaction_state(mut a: PrActivityState, subject_id: str,
+    reactions: Vec<protocol.PrActivityReaction>, present: bool) {
+    let found = pa_state_find_reaction_state(a, subject_id)
+    if found >= 0 {
+        let index = found.to_u64()
+        a.reaction_states[index].reactions = reactions.clone()
+        a.reaction_states[index].present = present
+    } else {
+        a.reaction_states.push(PrActivityReactionState {
+            subject_id: subject_id.clone(), reactions: reactions.clone(), present
+        })
+    }
+}
+
+priv fn pa_state_reaction_subject_exists(p: PullRequests, subject_id: str) -> bool {
+    let .Some(details) = p.details else { return false }
+    if subject_id.is_empty() { return true }
+    for comment in details.comments {
+        if comment.id == subject_id { return true }
+    }
+    for thread in details.threads {
+        for comment in thread.comments {
+            if comment.id == subject_id { return true }
+        }
+    }
+    false
+}
+
+priv fn pa_state_reapply_reaction_holds(mut a: PrActivityState, p: PullRequests) {
+    if !pa_state_reaction_subject_exists(p, "") {
+        // No loaded details yet: nothing to rewrite.
+        return
+    }
+    let holds: Vec<PrActivityReactionHold> = []
+    for hold in a.reaction_holds {
+        holds.push(PrActivityReactionHold {
+            subject_id: hold.subject_id.clone(), content: hold.content.clone()
+            reacted: hold.reacted, settled: hold.settled
+        })
+    }
+    for hold in holds {
+        if !pa_state_reaction_subject_exists(p, hold.subject_id) { continue }
+        let current: Vec<protocol.PrActivityReaction> = []
+        let found = pa_state_find_reaction_state(a, hold.subject_id)
+        if found >= 0 {
+            let index = found.to_u64()
+            for item in a.reaction_states[index].reactions { current.push(item.clone()) }
+        }
+        let reacted = current.any { item => item.content == hold.content && item.viewer_reacted }
+        if reacted != hold.reacted {
+            let next = protocol.pr_activity_with_reaction(current, hold.content, hold.reacted)
+            pa_state_put_reaction_state(mut a, hold.subject_id, next, true)
+        }
+    }
+}
+
+priv fn pa_state_hold_index(a: PrActivityState, subject_id: str, content: str) -> i64 {
+    for i in 0..a.reaction_holds.len() {
+        if a.reaction_holds[i].subject_id == subject_id && a.reaction_holds[i].content == content {
+            return i.to_i64()
+        }
+    }
+    -1i64
+}
+
+priv fn pa_state_set_reaction_hold(mut a: PrActivityState, subject_id: str, content: str,
+    reacted: bool, settled: bool) {
+    let found = pa_state_hold_index(a, subject_id, content)
+    if found >= 0 {
+        let index = found.to_u64()
+        a.reaction_holds[index].reacted = reacted
+        a.reaction_holds[index].settled = settled
+    } else {
+        a.reaction_holds.push(PrActivityReactionHold {
+            subject_id: subject_id.clone(), content: content.clone(), reacted, settled
+        })
+    }
+}
+
+priv fn pa_state_remove_reaction_hold(mut a: PrActivityState, subject_id: str, content: str) {
+    let found = pa_state_hold_index(a, subject_id, content)
+    if found >= 0 { let _ = a.reaction_holds.try_remove(found.to_u64()) }
+}
+
+/// Remove settled holds once no detail load is in flight. Unsettled holds stay
+/// until their own write resolves, so an older reload cannot hide a toggle.
+pub fn pr_activity_clear_settled_holds(mut a: PrActivityState, loading: bool) {
+    if loading { return }
+    let kept: Vec<PrActivityReactionHold> = []
+    for hold in a.reaction_holds {
+        if !hold.settled {
+            kept.push(PrActivityReactionHold {
+                subject_id: hold.subject_id.clone(), content: hold.content.clone()
+                reacted: hold.reacted, settled: hold.settled
+            })
+        }
+    }
+    a.reaction_holds = move kept
+}
+
+priv fn pa_state_rebuild_reaction_states(mut a: PrActivityState, extras: protocol.PrActivityDetailExtras) {
+    a.reaction_states.clear()
+    pa_state_put_reaction_state(mut a, "", extras.reactions, extras.reactions_present)
+    for entry in extras.comment_reactions {
+        if entry.present {
+            pa_state_put_reaction_state(mut a, entry.id, entry.reactions, true)
+        }
+    }
+}
+
+/// Apply a host details extras payload, replacing host-derived reaction state
+/// and then reapplying pending/settled viewer holds. Exposed for reducers that
+/// feed an offline/cached snapshot outside the live receipt path.
+pub fn PrActivityState.apply_extras(mut a: PrActivityState, p: PullRequests,
+    extras: protocol.PrActivityDetailExtras) {
+    a.extras = extras.clone()
+    a.extras_generation = p.detail_generation
+    a.extras_cache_key = p.detail_cache_key.clone()
+    pa_state_rebuild_reaction_states(mut a, extras)
+    pa_state_reapply_reaction_holds(mut a, p)
+    a.revision += 1
+}
+
+priv fn pa_state_merge_comment_reactions(mut extras: protocol.PrActivityDetailExtras,
+    entry: protocol.PrActivityCommentReactions) {
+    let found = -1i64
+    for i in 0..extras.comment_reactions.len() {
+        if extras.comment_reactions[i].id == entry.id { found = i.to_i64(); break }
+    }
+    if entry.present {
+        if found >= 0 {
+            let index = found.to_u64()
+            extras.comment_reactions[index] = protocol.PrActivityCommentReactions {
+                id: entry.id.clone(), reactions: entry.reactions.clone(), present: true
+            }
+        } else {
+            extras.comment_reactions.push(protocol.PrActivityCommentReactions {
+                id: entry.id.clone(), reactions: entry.reactions.clone(), present: true
+            })
+        }
+    } else if found >= 0 {
+        let _ = extras.comment_reactions.try_remove(found.to_u64())
+    }
+}
+
+priv fn pa_state_apply_thread_reactions(mut a: PrActivityState, p: PullRequests,
+    reactions: Vec<protocol.PrActivityCommentReactions>) {
+    let extras = a.extras.clone()
+    for entry in reactions {
+        pa_state_merge_comment_reactions(mut extras, entry)
+        pa_state_remove_reaction_state(mut a, entry.id)
+        if entry.present {
+            pa_state_put_reaction_state(mut a, entry.id, entry.reactions, true)
+        }
+    }
+    a.extras = move extras
+    pa_state_reapply_reaction_holds(mut a, p)
+    a.revision += 1
+}
+
+priv fn pr_activity_apply_captures(mut a: PrActivityState, mut p: PullRequests, mut c: Connection) {
+    if a.captures.is_empty() { return }
+    let captures = std.mem.take(mut a.captures)
+    for capture in captures {
+        if !p.open || !p.selected { continue }
+        if p.detail_generation != capture.generation || p.detail_cache_key != capture.cache_key ||
+            protocol.source_identity(p.detail_source) != capture.source_identity { continue }
+        let .Some(_) = p.details else { continue }
+        if capture.kind == "details" {
+            if capture.extras is .Some(extras) {
+                a.apply_extras(p, extras)
+            }
+        } else if capture.kind == "threads" {
+            pa_state_apply_thread_reactions(mut a, p, capture.thread_reactions)
+        }
+    }
+    let _ = c
+}
+
+/// Process controller-owned receipts: reactions, label candidates/mutations,
+/// reviewer candidates/mutations, description save phases and comment edits.
+priv fn pr_activity_process_receipts(mut a: PrActivityState, mut p: PullRequests, mut c: Connection) {
+    pr_activity_process_reaction_receipts(mut a, mut p, mut c)
+    pr_activity_process_label_receipts(mut a, mut p, mut c)
+    pr_activity_process_reviewer_receipts(mut a, mut p, mut c)
+    pr_activity_process_description_receipts(mut a, mut p, mut c)
+    pr_activity_process_comment_receipts(mut a, mut p, mut c)
+}
+
+/// A helper for modules in this package: read one receipt for the current
+/// context if it is ready, leaving it untouched otherwise.
+priv fn pa_state_take_receipt(mut c: Connection, token: u64) -> Option<Receipt> {
+    if token == 0 { return .None }
+    c.receipt(token)
+}

@@ -1,0 +1,114 @@
+namespace protocol
+
+test "standard local actions expose the shared gui command set" {
+    let actions = command_palette_standard_local_actions()
+    assert actions.len() == 6
+    assert actions[0].id == "model" && actions[0].kind == .OpenControl && actions[0].target == "model"
+    assert actions[1].id == "crew" && actions[1].kind == .OpenControl && actions[1].target == "crew"
+    assert actions[2].id == "plan" && actions[2].kind == .SetMode && actions[2].mode == "plan"
+    assert actions[3].id == "agent" && actions[3].kind == .SetMode && actions[3].mode == "agent"
+    assert actions[4].id == "effort" && actions[4].kind == .OpenControl && actions[4].target == "effort"
+    assert actions[5].id == "fast" && actions[5].kind == .ToggleFast
+}
+
+test "local actions resolve by normalized command name and honor disabled registration" {
+    let registration = CommandPaletteRegistration {
+        actions: command_palette_standard_local_actions()
+    }
+    let .Some(model) = command_palette_resolve_local_action(" /MODEL ", "gui", false,
+        .Some(registration.clone())) else { assert false; return }
+    assert model.kind == .OpenControl && model.target == "model"
+    assert model.prompt.is_empty() && model.mode.is_empty()
+    let .Some(fast) = command_palette_resolve_local_action("/fast", "gui", false,
+        .Some(registration.clone())) else { assert false; return }
+    assert fast.kind == .ToggleFast
+    let .Some(plan) = command_palette_resolve_local_action("/plan", "gui", false,
+        .Some(registration.clone())) else { assert false; return }
+    assert plan.kind == .SetMode && plan.mode == "plan"
+    assert command_palette_resolve_local_action("/goal", "gui", false,
+        .Some(registration.clone())).is_none()
+    assert command_palette_resolve_local_action("/model", "terminal", false,
+        .Some(registration.clone())).is_none()
+    let disabled = CommandPaletteRegistration {
+        enabled: false,
+        actions: command_palette_standard_local_actions()
+    }
+    assert command_palette_resolve_local_action("/model", "gui", false,
+        .Some(disabled)).is_none()
+    assert command_palette_resolve_local_action("/model", "gui", false, .None).is_none()
+}
+
+test "side chat local action wins on gui and never intercepts terminal input" {
+    let registration = CommandPaletteRegistration {
+        actions: [CommandPaletteActionDescriptor {
+            id: "model",
+            kind: .OpenControl,
+            target: "model"
+        }]
+    }
+    let .Some(chat) = command_palette_resolve_local_action("/btw why this design?", "gui",
+        true, .Some(registration.clone())) else { assert false; return }
+    assert chat.kind == .OpenSideChat && chat.prompt == "why this design?"
+    assert chat.target.is_empty() && chat.mode.is_empty()
+    let .Some(leading) = command_palette_resolve_local_action(" /BTW\nwhat changed?", "gui",
+        true, .Some(registration.clone())) else { assert false; return }
+    assert leading.kind == .OpenSideChat && leading.prompt == "what changed?"
+    let .Some(empty) = command_palette_resolve_local_action("/btw", "gui", true,
+        .Some(registration.clone())) else { assert false; return }
+    assert empty.kind == .OpenSideChat && empty.prompt.is_empty()
+    assert command_palette_resolve_local_action("/btw hello", "gui", true, .None)
+        is .Some(chat_without_registration) && chat_without_registration.kind == .OpenSideChat
+    assert command_palette_resolve_local_action("/btwhatever", "gui", true,
+        .Some(registration.clone())).is_none()
+    assert command_palette_resolve_local_action("explain /btw please", "gui", true,
+        .Some(registration.clone())).is_none()
+    assert command_palette_resolve_local_action("/btw hello", "terminal", true,
+        .Some(registration)).is_none()
+    assert command_palette_resolve_local_action("/btw hello", "gui", false, .None).is_none()
+}
+
+test "skill binding yields to local actions and local actions yield to bound skill chips" {
+    let skill_command = SlashCommand {
+        id: "skill:model",
+        label: "model",
+        section: "skills",
+        skill_name: .Some("model"),
+        skill_path: .Some("/skills/model/SKILL.md"),
+        skill_invocation: .Some("/model"),
+        skill_provider: .Some("Shared"),
+        skill_scope: "global"
+    }
+    let registration = CommandPaletteRegistration {
+        actions: [CommandPaletteActionDescriptor {
+            id: "model",
+            kind: .OpenControl,
+            target: "model"
+        }]
+    }
+    let text_segments: Vec<PromptSegment> = [
+        PromptSegment { kind: "text", content: "/model" }
+    ]
+    let kept = command_palette_bind_leading_skill_unless_local_action(text_segments,
+        [skill_command.clone()], "gui", false, .Some(registration.clone()))
+    assert encode_prompt_segments(kept) == encode_prompt_segments(text_segments)
+    let bound = command_palette_bind_leading_skill_unless_local_action(text_segments,
+        [skill_command], "gui", false, .None)
+    assert bound.len() == 1 && bound[0].kind == "skill" && bound[0].name == "model"
+
+    let bound_chip: Vec<PromptSegment> = [
+        PromptSegment {
+            kind: "skill",
+            name: "model",
+            invocation: "/model",
+            provider: "Shared",
+            scope: "global"
+        },
+        PromptSegment { kind: "text", content: " hello" }
+    ]
+    assert command_palette_local_action_unless_skill(bound_chip, "/model", "gui", false,
+        .Some(registration.clone())).is_none()
+    let plain: Vec<PromptSegment> = [PromptSegment { kind: "text", content: "/model" }]
+    let .Some(action) = command_palette_local_action_unless_skill(plain, "/model", "gui",
+        false, .Some(registration)) else { assert false; return }
+    assert action.kind == .OpenControl && action.target == "model"
+}

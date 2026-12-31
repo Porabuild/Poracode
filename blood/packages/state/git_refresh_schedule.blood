@@ -1,0 +1,260 @@
+namespace state
+
+pub fn git_refresh_refresh_project(
+    mut g: GitRefresh
+    project: GitRefreshProject
+    reason: GitRefreshReason
+    mode: GitRefreshMode
+    options: GitRefreshOptions
+    world: GitRefreshWorld
+    now_ms: u64
+) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    gr_refresh_start(mut g, project, reason, mode, options, world, now_ms, mut out, 0)
+    move out
+}
+
+priv fn gr_detail_is_summary(detail: Option<str>) -> bool {
+    if detail is .Some(value) { value == "summary" } else { false }
+}
+
+priv fn gr_watcher_status_detail(world: GitRefreshWorld, project_id: str, worktree_path: str) -> str {
+    if git_refresh_review_root_visible(world, project_id, worktree_path) { "full" } else { "summary" }
+}
+
+priv fn gr_worktree_detail(reason: str, location_kind: str) -> str {
+    if reason == "watcher" { return "full" }
+    if location_kind == "wsl" && (reason == "fetch" || reason == "poll") { return "full" }
+    if reason == "fetch" || reason == "poll" { return "summary" }
+    "full"
+}
+
+priv fn gr_record_pending_scope(mut g: GitRefresh, project_id: str, options: GitRefreshOptions, details: bool) {
+    let scope: GrWatcherScope = if g.pending_scopes.get_view(project_id) is .Some(existing) {
+        existing.to_owned()
+    } else {
+        GrWatcherScope {}
+    }
+    if details { scope.details = true }
+    let include_main = if options.include_main_status is .Some(value) {
+        value
+    } else { !options.has_worktree_paths }
+    if include_main { scope.include_main = true }
+    if !options.has_worktree_paths {
+        scope.all_worktrees = true
+    } else if !scope.all_worktrees {
+        for path in options.worktree_paths {
+            if !scope.paths.contains(path) { scope.paths.push(path.clone()) }
+        }
+    }
+    let _ = g.pending_scopes.insert(project_id.clone(), move scope)
+}
+
+/// Start (or coalesce into) a project refresh. When another refresh for the
+/// project is in flight, watcher reasons merge their scope into a single
+/// follow-up; other callers simply skip as before.
+priv fn gr_refresh_start(
+    mut g: GitRefresh
+    project: GitRefreshProject
+    reason: GitRefreshReason
+    mode: GitRefreshMode
+    options: GitRefreshOptions
+    world: GitRefreshWorld
+    now_ms: u64
+    mut out: GitRefreshOutput
+    job: u64
+) {
+    if !gr_run_allowed(g, project.id, options.run) {
+        if job != 0 { gr_job_initial_refresh_done(mut g, job, world, now_ms, mut out) }
+        return
+    }
+    if git_refresh_has_known_repositories(project) && project.repo_layout.is_empty() {
+        // Repositories are read before Git is asked anything, including after a
+        // restart; the result decides whether this project has a root repo.
+        let token = g.next_token
+        g.next_token += 1
+        let run = GrRefreshRun {
+            token, project: project.id.clone(), reason: reason.wire(), mode: mode.wire()
+            status_watched: options.status_watched, fetch_remote: options.fetch_remote, run: options.run
+            include_main: options.include_main_status ?? !options.has_worktree_paths
+            has_include_main: options.include_main_status is .Some(_)
+            has_worktree_paths: options.has_worktree_paths, worktree_paths: options.worktree_paths.clone()
+            timeout_due: now_ms + GIT_REFRESH_TIMEOUT_MS, job, started_at: now_ms, stage: "repo_wait"
+        }
+        let _ = g.refreshing.insert(project.id.clone(), token)
+        let _ = g.refresh_runs.insert(token, run)
+        let run_ref = gr_run_get(g, token)
+        gr_announce_start(mut out, run_ref, g)
+        let _ = gr_issue(mut g, mut out, GitRefreshCall { kind: .ListRepositories, project: project.id.clone() }, "refresh", token, "repo_load", job)
+        return
+    }
+    if git_refresh_has_no_repository_at_root(project) {
+        if job != 0 { gr_job_initial_refresh_done(mut g, job, world, now_ms, mut out) }
+        return
+    }
+    if g.refreshing.get_view(project.id) is .Some(_) {
+        if reason is .Watcher || reason is .WatcherDetails {
+            gr_record_pending_scope(mut g, project.id, options, reason is .WatcherDetails)
+        }
+        if job != 0 { gr_job_initial_refresh_done(mut g, job, world, now_ms, mut out) }
+        return
+    }
+    let token = g.next_token
+    g.next_token += 1
+    let run = GrRefreshRun {
+        token, project: project.id.clone(), reason: reason.wire(), mode: mode.wire()
+        status_watched: options.status_watched, fetch_remote: options.fetch_remote, run: options.run
+        include_main: options.include_main_status ?? !options.has_worktree_paths
+        has_include_main: options.include_main_status is .Some(_)
+        has_worktree_paths: options.has_worktree_paths, worktree_paths: options.worktree_paths.clone()
+        timeout_due: now_ms + GIT_REFRESH_TIMEOUT_MS, job, started_at: now_ms, stage: "start"
+    }
+    let _ = g.refreshing.insert(project.id.clone(), token)
+    let _ = g.refresh_runs.insert(token, run)
+    let run_ref = gr_run_get(g, token)
+    gr_announce_start(mut out, run_ref, g)
+    gr_refresh_begin_after_repo(mut g, token, world, now_ms, mut out)
+}
+
+priv fn gr_announce_start(mut out: GitRefreshOutput, move run: GrRefreshRun, g: GitRefresh) {
+    out.started.push(GitRefreshStart {
+        project: run.project, host: g.host.clone(), epoch: g.epoch, token: run.token
+        reason: run.reason, mode: run.mode, status_watched: run.status_watched
+        fetch_remote: run.fetch_remote, has_include_main: run.has_include_main, include_main: run.include_main
+        has_worktree_paths: run.has_worktree_paths, worktree_paths: run.worktree_paths, run: run.run
+    })
+}
+
+priv fn gr_refresh_begin_after_repo(mut g: GitRefresh, token: u64, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let run = gr_run_get(g, token)
+    if run.token == 0 || run.finalized { return }
+    let .Some(project) = git_refresh_world_project(run.project, world) else {
+        gr_finish_refresh(mut g, token, world, now_ms, mut out)
+        return
+    }
+    if run.fetch_remote {
+        let next = run.clone()
+        next.stage = "fetch_wait"
+        gr_run_put(mut g, next)
+        let _ = gr_issue(mut g, mut out
+            GitRefreshCall { kind: .Fetch, project: project.id.clone(), location: project.location.clone() }
+            "refresh", token, "fetch", 0)
+        return
+    }
+    gr_refresh_begin_mode(mut g, token, project, world, now_ms, mut out)
+}
+
+priv fn gr_refresh_begin_mode(mut g: GitRefresh, token: u64, project: GitRefreshProject, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let run = gr_run_get(g, token)
+    let next = run.clone()
+    if next.mode == "status" {
+        next.stage = "status"
+        gr_run_put(mut g, next)
+        gr_status_mode_start(mut g, token, project, world, mut out)
+        return
+    }
+    next.stage = "full"
+    let cached_gh = world.gh_available.get_view(project.id) is .Some(true)
+    next.cached_gh = cached_gh
+    let main_detail = if next.reason == "watcher" {
+        gr_watcher_status_detail(world, project.id, "")
+    } else { "full" }
+    next.main_detail = main_detail.clone()
+    let metadata_only = next.reason == "fetch" && next.status_watched &&
+        (world.statuses.get_view(project.id) is .Some(cached) && cached.repo && cached.remote_problem.is_empty())
+    next.metadata_only = metadata_only
+    if next.reason == "watcher" || metadata_only {
+        next.snapshot_stage = "metadata"
+        let pending = 0u64
+        // Sub-reads are independent and start together.
+        if !metadata_only {
+            let detail: Option<str> = if main_detail.is_empty() { .None } else { .Some(main_detail.clone()) }
+            let _ = gr_issue(mut g, mut out
+                GitRefreshCall { kind: .GitStatus, project: project.id.clone(), location: project.location.clone(), detail }
+                "refresh", token, "meta_status", 0)
+            pending += 1
+        }
+        let _ = gr_issue(mut g, mut out
+            GitRefreshCall { kind: .ListBranches, project: project.id.clone(), location: project.location.clone(), include_gh_check: true }
+            "refresh", token, "meta_branches", 0)
+        pending += 1
+        let _ = gr_issue(mut g, mut out
+            GitRefreshCall { kind: .ListWorktrees, project: project.id.clone(), location: project.location.clone() }
+            "refresh", token, "meta_worktrees", 0)
+        pending += 1
+        if cached_gh {
+            next.meta_gh = .Some(true)
+        } else {
+            let _ = gr_issue(mut g, mut out
+                GitRefreshCall { kind: .CheckGh, project: project.id.clone(), location: project.location.clone() }
+                "refresh", token, "meta_gh", 0)
+            pending += 1
+        }
+        next.meta_pending = pending
+        gr_run_put(mut g, next)
+        return
+    }
+    next.snapshot_stage = "plain"
+    gr_run_put(mut g, next)
+    let _ = gr_issue(mut g, mut out
+        GitRefreshCall { kind: .ProjectSnapshot, project: project.id.clone(), location: project.location.clone(), include_gh_check: !cached_gh }
+        "refresh", token, "snapshot", 0)
+}
+
+priv fn gr_status_mode_start(mut g: GitRefresh, token: u64, project: GitRefreshProject, world: GitRefreshWorld, mut out: GitRefreshOutput) {
+    let run = gr_run_get(g, token)
+    let next = run.clone()
+    if next.include_main {
+        let detail: Option<str> = if next.reason == "watcher" {
+            .Some(gr_watcher_status_detail(world, project.id, ""))
+        } else { .None }
+        next.main_done = false
+        let _ = gr_issue(mut g, mut out
+            GitRefreshCall { kind: .GitStatus, project: project.id.clone(), location: project.location.clone(), detail }
+            "refresh", token, "status_main", 0)
+    } else {
+        next.main_done = true
+    }
+    let active = git_refresh_active_worktree_paths(project.id, world)
+    let selected: Vec<str> = if next.has_worktree_paths {
+        let filtered: Vec<str> = []
+        for path in active {
+            if next.worktree_paths.contains(path.clone()) { filtered.push(path.clone()) }
+        }
+        move filtered
+    } else { active }
+    let pending = 0u64
+    if !selected.is_empty() {
+        let groups = std.OrderedMap.new<str, Vec<str>>()
+        for path in selected {
+            let detail = if next.reason == "watcher" {
+                gr_watcher_status_detail(world, project.id, path)
+            } else { gr_worktree_detail(next.reason, project.location.kind) }
+            gr_groups_push(mut groups, detail, path)
+        }
+        for detail in groups.keys() {
+            let .Some(paths) = groups.get_view(detail) else { continue }
+            let _ = gr_issue(mut g, mut out
+                GitRefreshCall { kind: .WorktreeStatusBatch, project: project.id.clone(), location: project.location.clone(), paths: paths.to_owned(), detail: .Some(detail.clone()) }
+                "refresh", token, "wt_status", 0)
+            pending += 1
+        }
+    }
+    next.wt_status_pending = pending
+    let main_done = next.main_done
+    gr_run_put(mut g, next)
+    if main_done && pending == 0 {
+        gr_refresh_check_status_done(mut g, token, world, 0, mut out)
+    }
+}
+
+priv fn gr_refresh_check_status_done(mut g: GitRefresh, token: u64, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let run = gr_run_get(g, token)
+    if run.token == 0 || run.finalized { return }
+    if run.mode != "status" { return }
+    if run.main_done && run.wt_status_pending == 0 {
+        gr_finish_refresh(mut g, token, world, now_ms, mut out)
+    }
+}
+
+// ---- refresh call replies -----------------------------------------------------

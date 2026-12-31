@@ -1,0 +1,272 @@
+namespace state
+
+priv fn qdp_location(kind: str, path: str) -> str {
+    "{\"kind\":${std.json.encode(kind)},\"path\":${std.json.encode(path)}}"
+}
+
+priv fn qdp_wsl_location(distro: str, path: str) -> str {
+    "{\"kind\":\"wsl\",\"distro\":${std.json.encode(distro)},\"path\":${std.json.encode(path)}}"
+}
+
+priv fn qdp_project_raw(id: str, name: str, location_json: str, extra: str) -> str {
+    let tail = if extra.is_empty() { "" } else { ",$extra" }
+    "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location_json$tail}"
+}
+
+priv fn qdp_project(id: str, name: str, location_json: str, extra: str) -> Project {
+    Project {
+        id: id.clone(), name: name.clone(), path: "/repo", location: location_json.clone(),
+        raw: qdp_project_raw(id, name, location_json, extra)
+    }
+}
+
+priv fn qdp_remote_project(id: str, name: str, server: str, remote_id: str, disabled: bool) -> Project {
+    let disabled_field = if disabled { ",\"disabled\":true" } else { "" }
+    let extra = "\"remoteServerId\":${std.json.encode(server)},\"remoteId\":${std.json.encode(remote_id)}$disabled_field"
+    qdp_project(id, name, qdp_location("windows", "C:\\Users\\studio"), extra)
+}
+
+priv fn qdp_thread(id: str, project: str, archived: bool) -> Thread {
+    Thread {
+        id: id.clone(), project: project.clone(), title: id.clone(), provider: "sample",
+        presentation: "gui", status: "idle", attention: "none",
+        updated: "2026-11-04T00:00:00Z", archived, raw: "{}"
+    }
+}
+
+priv fn qdp_agent(kind: str, installed: bool) -> Agent {
+    let raw = "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(kind)},\"installed\":$installed,\"authState\":\"authenticated\",\"capabilities\":{}}"
+    Agent {
+        kind: kind.clone(), name: kind.clone(), installed, auth: "authenticated",
+        environment: "", presentation: "gui", capabilities: "{}", raw: raw
+    }
+}
+
+priv fn qdp_wsl_agent(kind: str, installed: bool, distro: str) -> Agent {
+    let raw = "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(kind)},\"installed\":$installed,\"authState\":\"authenticated\",\"envKind\":\"wsl\",\"envDistro\":${std.json.encode(distro)},\"capabilities\":{}}"
+    Agent {
+        kind: kind.clone(), name: kind.clone(), installed, auth: "authenticated",
+        environment: "wsl", distro: distro.clone(), presentation: "gui", capabilities: "{}", raw: raw
+    }
+}
+
+priv fn qdp_agent_json(kind: str, installed: bool) -> str {
+    let flag = if installed { "true" } else { "false" }
+    "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(kind)},\"installed\":$flag,\"authState\":\"authenticated\",\"envKind\":\"windows\",\"capabilities\":{\"models\":[{\"id\":\"fixture-model\",\"label\":\"Fixture\"}],\"efforts\":[],\"modelEfforts\":{\"fixture-model\":[]},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"settingDefs\":[]}}"
+}
+
+test "quick draft project resolution prefers active pane then explicit selection and hides disabled Home scopes" {
+    let p1 = qdp_project("project-1", "Repo", qdp_location("windows", "C:\\repo"), "")
+    let p2 = qdp_project("project-2", "Other", qdp_location("windows", "C:\\other"), "")
+    let remote_home = qdp_remote_project("remote:studio:project:__lightcode_home__", "Studio Home",
+        "studio", "__lightcode_home__", true)
+    let canonical_home = qdp_project("__lightcode_home__", "Home",
+        qdp_location("windows", "C:\\Users\\local"), "\"disabled\":true")
+    let threads: Vec<Thread> = [qdp_thread("thread-2", "project-2", false)]
+    let two_projects: Vec<Project> = [p1.clone(), p2.clone()]
+    // Active pane's thread wins over the draft target.
+    let active_view = QuickDraftView { kind: "thread", panes: ["thread-2"] }
+    let active = quick_draft_resolve_project(two_projects, threads,
+        active_view, false, .None)
+    assert active is .Some(project) && project.id == "project-2"
+    // A focused pane wins over the first pane, and a draft pane resolves its project id.
+    let focused_view = QuickDraftView { kind: "thread", panes: ["thread-2", "draft:project-1#a"], focused_pane_id: "draft:project-1#a" }
+    let focused = quick_draft_resolve_project(two_projects, threads,
+        focused_view, false, .None)
+    assert focused is .Some(project) && project.id == "project-1"
+    let draft_pane_view = QuickDraftView { kind: "thread", panes: ["draft:project-2#suffix"] }
+    let from_pane = quick_draft_resolve_project(two_projects, [],
+        draft_pane_view, false, .None)
+    assert from_pane is .Some(project) && project.id == "project-2"
+    // Explicit selection wins over the view.
+    let draft_view = QuickDraftView { kind: "draft", project_id: "project-1" }
+    let selected = quick_draft_resolve_project(two_projects, threads,
+        draft_view, false, .Some("project-2"))
+    assert selected is .Some(project) && project.id == "project-2"
+    // Selected disabled mirrored Home resolves while Home is enabled.
+    let home_and_other: Vec<Project> = [remote_home.clone(), p2.clone()]
+    let mirrored = quick_draft_resolve_project(home_and_other, [],
+        draft_view, true, .Some(remote_home.id.clone()))
+    assert mirrored is .Some(project) && project.id == remote_home.id
+    // Both canonical and mirrored Home are rejected while Home scope is disabled.
+    let homes: Vec<Project> = [remote_home.clone(), canonical_home.clone()]
+    let none = quick_draft_resolve_project(homes, [],
+        QuickDraftView { kind: "draft", project_id: remote_home.id.clone() }, false, .None)
+    assert none is .None
+    // Canonical Home fallback wins when a mirrored Home is listed first.
+    let home_fallback = quick_draft_resolve_project(homes, [],
+        QuickDraftView { kind: "draft", project_id: "missing" }, true, .None)
+    assert home_fallback is .Some(project) && project.id == "__lightcode_home__"
+    // Recent non-archived thread project is used when no view project exists.
+    let archived = qdp_thread("old", "project-2", true)
+    let recent_threads: Vec<Thread> = [archived, qdp_thread("recent", "project-2", false)]
+    let recent = quick_draft_resolve_project(two_projects,
+        recent_threads,
+        QuickDraftView { kind: "settings" }, false, .None)
+    assert recent is .Some(project) && project.id == "project-2"
+    // First usable project is the final fallback.
+    let disabled_p2 = qdp_project("project-2", "Other", qdp_location("windows", "C:\\other"), "\"disabled\":true")
+    let candidates: Vec<Project> = [remote_home, canonical_home, disabled_p2.clone(), p1.clone()]
+    let fallback = quick_draft_resolve_project(candidates, [],
+        QuickDraftView { kind: "settings" }, false, .None)
+    assert fallback is .Some(project) && project.id == "project-1"
+    // Explicitly selected unusable project falls through to the view.
+    let disabled_pair: Vec<Project> = [p1.clone(), disabled_p2]
+    let selected_disabled = quick_draft_resolve_project(disabled_pair, [],
+        draft_view, false, .Some("project-2"))
+    assert selected_disabled is .Some(project) && project.id == "project-1"
+}
+
+test "quick draft environment uses host location pools, installed-only paired rows and file access" {
+    let local_project = qdp_project("project-1", "Repo", qdp_location("windows", "C:\\repo"), "")
+    let remote_home = qdp_remote_project("remote:studio:project:__lightcode_home__", "Studio Home",
+        "studio", "__lightcode_home__", true)
+    let wsl_project = qdp_project("wsl-1", "WSL", qdp_wsl_location("Ubuntu", "/work"), "")
+    let local_windows: Vec<Agent> = [qdp_agent("local-installed", true), qdp_agent("local-missing", false)]
+    let local_wsl: Vec<Agent> = [qdp_wsl_agent("wsl-installed", true, "Ubuntu"), qdp_wsl_agent("wsl-other", true, "Debian")]
+    let local = QuickDraftHostAgents { windows: local_windows, wsl: local_wsl }
+    let env = quick_draft_environment(local_project, local, QuickDraftHostRuntime {}, false)
+    assert env.agent_statuses.len() == 2 && env.agent_statuses[0].kind == "local-installed"
+    assert env.is_detecting_agents && env.file_access is .NativeBridge
+    assert env.remote_status.is_empty() && env.remote_message.is_empty()
+    assert quick_draft_file_access_for(local_project, false) is .NativeBridge
+    assert quick_draft_file_access_for(local_project, true) is .ClientDraft
+    // Paired host connecting has no published statuses yet: detection waits on connection.
+    let connecting = quick_draft_environment(remote_home, local,
+        QuickDraftHostRuntime { status: "connecting", windows: [], wsl: [] }, false)
+    assert connecting.agent_statuses.is_empty() && connecting.is_detecting_agents
+    assert connecting.file_access is .ClientDraft && connecting.remote_status == "connecting"
+    // Online paired host lists installed agents only and uses its own status/message.
+    let remote_agent = qdp_agent("remote-sample", true)
+    let remote_missing = qdp_agent("remote-missing", false)
+    let remote_pool: Vec<Agent> = [remote_agent.clone(), remote_missing]
+    let online = quick_draft_environment(remote_home, local,
+        QuickDraftHostRuntime {
+            status: "online", message: "ready", windows: remote_pool, wsl: []
+        }, false)
+    assert !online.is_detecting_agents && online.agent_statuses.len() == 1
+    assert online.agent_statuses[0].kind == "remote-sample"
+    assert online.remote_status == "online" && online.remote_message == "ready"
+    assert online.file_access is .ClientDraft
+    assert quick_draft_file_access_for(remote_home, false) is .ClientDraft
+    // Explicit remote detection flag also keeps the loader.
+    let detecting = quick_draft_environment(qdp_project("remote:studio:project:rp", "Remote",
+        qdp_location("windows", "C:\\r"), "\"remoteServerId\":\"studio\",\"remoteId\":\"rp\""),
+        local, QuickDraftHostRuntime { status: "online", detecting: true, windows: [], wsl: [] }, false)
+    assert detecting.is_detecting_agents
+    // WSL location selects its exact distro rather than the native pool.
+    local.wsl_loaded = true
+    let wsl_env = quick_draft_environment(wsl_project, local, QuickDraftHostRuntime {}, false)
+    assert wsl_env.agent_statuses.len() == 1 && wsl_env.agent_statuses[0].kind == "wsl-installed"
+    assert !wsl_env.is_detecting_agents
+    // WSL without an exact distro falls back to legacy rows with no distro.
+    let native_only: Vec<Agent> = [qdp_agent("native", true)]
+    let legacy_wsl: Vec<Agent> = [qdp_wsl_agent("legacy", true, ""), qdp_wsl_agent("other", true, "Debian")]
+    let legacy = quick_draft_select_location_agents("wsl", "Unknown", native_only, legacy_wsl, false)
+    assert legacy.len() == 1 && legacy[0].kind == "legacy"
+    let mixed_native: Vec<Agent> = [qdp_agent("native", true), qdp_agent("missing", false)]
+    assert quick_draft_select_location_agents("windows", "", mixed_native, [], true).len() == 1
+}
+
+test "quick draft supervisor events reveal an enabled agent before discovery finishes and apply bulk inventories" {
+    let agents = QuickDraftHostAgents {}
+    assert quick_draft_agents_apply_supervisor_json(mut agents,
+        "{\"type\":\"agent-detected\",\"status\":${qdp_agent_json("sample", true)}}")
+    assert agents.windows.len() == 1 && agents.windows[0].kind == "sample"
+    assert !agents.windows_loaded && agents.native_revision == 0
+    let disabled_sample: Vec<str> = ["sample"]
+    assert quick_draft_has_installed_agent(agents.windows, [], false)
+    assert !quick_draft_has_installed_agent(agents.windows, disabled_sample, false)
+    // An empty partial refresh does not mark the scope loaded or drop the streamed row.
+    let before = agents.clone()
+    quick_draft_agents_apply_partial(mut agents, before, [], [])
+    assert agents.windows.len() == 1 && !agents.windows_loaded
+    // Terminal bulk inventory replaces the pool and marks it loaded.
+    let other = qdp_agent_json("sample-two", true)
+    assert quick_draft_agents_apply_supervisor_json(mut agents,
+        "{\"type\":\"windows-agent-statuses\",\"statuses\":[$other]}")
+    assert agents.windows.len() == 1 && agents.windows[0].kind == "sample-two"
+    assert agents.windows_loaded && agents.native_revision == 1
+    // WSL bulk event leaves native rows alone and marks only WSL loaded.
+    let wsl_json = "{\"type\":\"wsl-agent-statuses\",\"statuses\":[{\"kind\":\"wsl-sample\",\"label\":\"WSL\",\"installed\":true,\"authState\":\"authenticated\",\"envDistro\":\"Ubuntu\",\"capabilities\":{\"presentationMode\":\"terminal\",\"presentationModes\":[\"terminal\"],\"models\":[],\"efforts\":[],\"modelEfforts\":{},\"modes\":[],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":false,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"settingDefs\":[]}}]}"
+    assert quick_draft_agents_apply_supervisor_json(mut agents, wsl_json)
+    assert agents.wsl.len() == 1 && agents.wsl[0].kind == "wsl-sample" && agents.wsl[0].distro == "Ubuntu"
+    assert agents.wsl[0].environment == "wsl"
+    assert agents.wsl_loaded && agents.wsl_revision == 1 && agents.windows[0].kind == "sample-two"
+    // Progressive update upserts by exact identity and malformed/unknown events are ignored.
+    let updated = "{\"type\":\"agent-status-updated\",\"status\":${qdp_agent_json("sample-two", false)}}"
+    assert quick_draft_agents_apply_supervisor_json(mut agents, updated)
+    assert agents.windows.len() == 1 && !agents.windows[0].installed
+    let snapshot = agents.windows.clone()
+    assert !quick_draft_agents_apply_supervisor_json(mut agents, "{\"type\":\"unrelated\"}")
+    assert !quick_draft_agents_apply_supervisor_json(mut agents, "{\"type\":\"windows-agent-statuses\"}")
+    assert agents.windows.len() == snapshot.len() && agents.windows[0].kind == snapshot[0].kind
+    // Disabled-only inventory keeps loading and does not expose an enabled agent.
+    let disabled_only: Vec<Agent> = [qdp_agent("disabled-only", true)]
+    let disabled_kind: Vec<str> = ["disabled-only"]
+    assert !quick_draft_has_installed_agent(disabled_only, disabled_kind, false)
+}
+
+test "quick draft partial agent refresh preserves rows changed during the read and cache hydrate replaces" {
+    let a = qdp_agent("a", true)
+    let changed_a = qdp_agent("a", false)
+    changed_a.raw = "{\"changed\":true}"
+    let b = qdp_agent("b", true)
+    let initial_windows: Vec<Agent> = [a.clone()]
+    let pools = QuickDraftHostAgents { windows: initial_windows.clone(), windows_loaded: false }
+    let before = pools.clone()
+    // Progressive update changed the existing row without marking the scope loaded.
+    quick_draft_agents_apply_supervisor(mut pools, .AgentUpdated, .Some(changed_a.clone()), [])
+    assert !pools.windows[0].installed && pools.windows_loaded
+    let response_windows: Vec<Agent> = [a.clone(), b.clone()]
+    quick_draft_agents_apply_partial(mut pools, before, response_windows, [])
+    assert pools.windows.len() == 2 && !pools.windows[0].installed && pools.windows[1].kind == "b"
+    assert pools.windows_loaded
+    // A bulk replacement during the read advances the revision and blocks the stale partial row.
+    let replaced = QuickDraftHostAgents { windows: initial_windows.clone(), windows_loaded: false }
+    let earlier = replaced.clone()
+    let c = qdp_agent("c", true)
+    let c_only: Vec<Agent> = [c.clone()]
+    quick_draft_agents_apply_supervisor(mut replaced, .WindowsStatuses, .None, c_only)
+    assert replaced.native_revision == 1 && replaced.windows_loaded
+    let old_only: Vec<Agent> = [a.clone()]
+    quick_draft_agents_apply_partial(mut replaced, earlier, old_only, [])
+    assert replaced.windows.len() == 1 && replaced.windows[0].kind == "c"
+    // Cache hydrate replaces both pools, marks both loaded and advances revisions.
+    let hydrated_windows: Vec<Agent> = [a.clone()]
+    let hydrated_wsl: Vec<Agent> = [qdp_wsl_agent("w", true, "")]
+    quick_draft_agents_hydrate_cache(mut replaced, hydrated_windows, hydrated_wsl)
+    assert replaced.windows.len() == 1 && replaced.windows[0].kind == "a"
+    assert replaced.wsl.len() == 1 && replaced.windows_loaded && replaced.wsl_loaded
+    assert replaced.native_revision == 2 && replaced.wsl_revision == 1
+}
+
+test "quick draft offline reason keeps host text or exact default and Git skips both Home rows" {
+    let local_project = qdp_project("project-1", "Repo", qdp_location("windows", "C:\\repo"), "")
+    let remote_home = qdp_remote_project("remote:studio:project:__lightcode_home__", "Studio Home",
+        "studio", "__lightcode_home__", true)
+    let canonical_home = qdp_project("__lightcode_home__", "Home",
+        qdp_location("windows", "C:\\Users\\local"), "\"disabled\":true")
+    let offline_host = quick_draft_environment(remote_home, QuickDraftHostAgents {},
+        QuickDraftHostRuntime { status: "offline", message: "Host is restarting" }, false)
+    assert quick_draft_remote_unavailable(offline_host, false)
+    assert quick_draft_offline_message(offline_host) == "Host is restarting"
+    assert !quick_draft_offline_is_default(offline_host)
+    let offline_default = quick_draft_environment(remote_home, QuickDraftHostAgents {},
+        QuickDraftHostRuntime { status: "offline" }, false)
+    assert quick_draft_remote_unavailable(offline_default, false)
+    assert quick_draft_offline_message(offline_default) ==
+        "This project's remote server is offline. Reconnect it to start a thread."
+    assert quick_draft_offline_is_default(offline_default)
+    assert !quick_draft_remote_unavailable(offline_default, true)
+    let error_env = quick_draft_environment(remote_home, QuickDraftHostAgents {},
+        QuickDraftHostRuntime { status: "error", message: "Refused" }, false)
+    assert quick_draft_remote_unavailable(error_env, false)
+    let online = quick_draft_environment(local_project, QuickDraftHostAgents {},
+        QuickDraftHostRuntime { status: "online" }, false)
+    assert !quick_draft_remote_unavailable(online, false)
+    assert quick_draft_should_refresh_git(local_project) && !quick_draft_should_refresh_git(canonical_home)
+    let mirrored = qdp_remote_project("remote:studio:project:__lightcode_home__", "Studio Home",
+        "studio", "__lightcode_home__", true)
+    assert !quick_draft_should_refresh_git(mirrored)
+}

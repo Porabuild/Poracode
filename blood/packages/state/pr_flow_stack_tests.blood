@@ -1,0 +1,96 @@
+namespace state
+
+test "asks only hosts that report stacks" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let stack_state = PrFlowPanelStack {}
+    let no_stacks = prf_source(protocol.Capabilities { merge_methods: ["squash"] }, false)
+    let chosen = prf_source(protocol.Capabilities { merge_methods: ["squash"], stacks: true }, false)
+    let base = PrFlowStackInput {
+        enabled: true, cache_key: "p1#2", pr_number: .Some(2), head_sha: .Some("sha-1"),
+        base_branch: .Some("a"), source: .Some(no_stacks), location: prf_loc(), refresh_key: "0"
+    }
+    assert !stack_state.sync(mut c, base)
+    assert stack_state.requests == 0 && c.take() is .None
+    let disabled = PrFlowStackInput {
+        enabled: false, cache_key: "p1#2", pr_number: .Some(2), head_sha: .Some("sha-1"),
+        base_branch: .Some("a"), source: .Some(chosen), location: prf_loc(), refresh_key: "0"
+    }
+    assert !stack_state.sync(mut c, disabled)
+    assert stack_state.requests == 0 && c.take() is .None
+}
+
+test "reads once per state and again after a refresh, a push or a retarget" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let stack_state = PrFlowPanelStack {}
+    let input = PrFlowStackInput {
+        enabled: true, cache_key: "p1#2", pr_number: .Some(2), head_sha: .Some("sha-1"),
+        base_branch: .Some("a"), source: .Some(prf_stack_source()), location: prf_loc(), refresh_key: "0"
+    }
+    assert stack_state.sync(mut c, input)
+    let .Some(first) = c.take() else { assert false; return }
+    assert protocol.call_name(first.body)? == "forgeGetPrStack"
+    let payload = std.json.Cursor.new(first.body).field("payload")?
+    assert payload.field("prNumber")?.as_u64()? == 2
+    let stack_json = "{\"kind\":\"derived\",\"base\":\"main\",\"layers\":[{\"number\":1,\"headBranch\":\"a\",\"baseBranch\":\"main\",\"state\":\"open\"},{\"number\":2,\"headBranch\":\"b\",\"baseBranch\":\"a\",\"state\":\"open\"}]}"
+    assert c.accept(first, 200, prf_result("{\"stack\":$stack_json}"), "")
+    stack_state.update(mut c)
+    assert stack_state.current_stack() is .Some(_)
+    assert !stack_state.sync(mut c, input) && stack_state.requests == 1 && c.take() is .None
+
+    let refreshed = PrFlowStackInput {
+        enabled: true, cache_key: "p1#2", pr_number: .Some(2), head_sha: .Some("sha-1"),
+        base_branch: .Some("a"), source: .Some(prf_stack_source()), location: prf_loc(), refresh_key: "1"
+    }
+    assert stack_state.sync(mut c, refreshed)
+    let .Some(second) = c.take() else { assert false; return }
+    assert c.accept(second, 200, prf_result("{\"stack\":$stack_json}"), "")
+    stack_state.update(mut c)
+    assert stack_state.requests == 2
+
+    let pushed = PrFlowStackInput {
+        enabled: true, cache_key: "p1#2", pr_number: .Some(2), head_sha: .Some("sha-2"),
+        base_branch: .Some("a"), source: .Some(prf_stack_source()), location: prf_loc(), refresh_key: "1"
+    }
+    assert stack_state.sync(mut c, pushed)
+    let .Some(third) = c.take() else { assert false; return }
+    assert c.accept(third, 200, prf_result("{\"stack\":$stack_json}"), "")
+    stack_state.update(mut c)
+    assert stack_state.requests == 3
+
+    let retargeted = PrFlowStackInput {
+        enabled: true, cache_key: "p1#2", pr_number: .Some(2), head_sha: .Some("sha-2"),
+        base_branch: .Some("main"), source: .Some(prf_stack_source()), location: prf_loc(), refresh_key: "1"
+    }
+    assert stack_state.sync(mut c, retargeted)
+    let .Some(fourth) = c.take() else { assert false; return }
+    assert c.accept(fourth, 200, prf_result("{\"stack\":$stack_json}"), "")
+    stack_state.update(mut c)
+    assert stack_state.requests == 4
+}
+
+test "keeps the last stack when a later read fails" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let stack_state = PrFlowPanelStack {}
+    let stack_json = "{\"kind\":\"derived\",\"base\":\"main\",\"layers\":[{\"number\":1,\"headBranch\":\"a\",\"baseBranch\":\"main\",\"state\":\"open\"},{\"number\":2,\"headBranch\":\"b\",\"baseBranch\":\"a\",\"state\":\"open\"}]}"
+    let input = PrFlowStackInput {
+        enabled: true, cache_key: "p1#2", pr_number: .Some(2), head_sha: .Some("sha-1"),
+        base_branch: .Some("a"), source: .Some(prf_stack_source()), location: prf_loc(), refresh_key: "0"
+    }
+    assert stack_state.sync(mut c, input)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 200, prf_result("{\"stack\":$stack_json}"), "")
+    stack_state.update(mut c)
+    assert stack_state.current_stack() is .Some(_)
+
+    let refreshed = PrFlowStackInput {
+        enabled: true, cache_key: "p1#2", pr_number: .Some(2), head_sha: .Some("sha-1"),
+        base_branch: .Some("a"), source: .Some(prf_stack_source()), location: prf_loc(), refresh_key: "1"
+    }
+    assert stack_state.sync(mut c, refreshed)
+    let .Some(second) = c.take() else { assert false; return }
+    assert c.accept(second, 503, "{\"error\":{\"code\":\"unavailable\",\"message\":\"offline\"}}", "")
+    stack_state.update(mut c)
+    assert stack_state.failures == 1 && stack_state.last_error == "offline"
+    let .Some(kept) = stack_state.stored_stack("p1#2") else { assert false; return }
+    assert kept.layers.len() == 2 && kept.base == "main"
+}

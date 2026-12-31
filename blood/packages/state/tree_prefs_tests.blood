@@ -1,0 +1,485 @@
+namespace state
+
+priv fn tptw_file(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn tptw_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = Connection.new()
+    c.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = c.take() else { fail .Invalid }
+        c.answer(req.epoch, req.serial, 200, tptw_file(name)?, "")?
+    }
+    let .Some(ticket) = c.take() else { fail .Invalid }
+    c.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = c.take()
+    c.nonce = "tree-state"
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    c.wall_ms = 2000000000000i64
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    move c
+}
+
+priv fn tptw_settings(mode: str, base: str, wsl: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = tptw_file("native-settings")?
+    let response = protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")?
+    let changed = response.replace("\"worktreeStorageMode\": \"global\"", "\"worktreeStorageMode\": ${std.json.encode(mode)}")
+    let changed = changed.replace("\"worktreeBasePath\": \"\"", "\"worktreeBasePath\": ${std.json.encode(base)}")
+    let changed = changed.replace("\"wslWorktreeBasePath\": \"\"", "\"wslWorktreeBasePath\": ${std.json.encode(wsl)}")
+    move changed
+}
+
+priv fn tptw_settings_doc(mode: str, base: str, wsl: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let response = tptw_settings(mode, base, wsl)?
+    protocol.field_json(std.json.Cursor.new(response), "settings")?
+}
+
+priv fn tptw_dir_result(index: u64) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = tptw_file("project-browse-host-directory")?
+    let cases = std.json.Cursor.new(raw).field("cases")?
+    let found = 0u64
+    while cases.next_elem()? is .Some(entry) {
+        if found == index { return protocol.field_json(entry, "result")? }
+        found += 1
+    }
+    ""
+}
+
+priv fn tptw_browser_path(b: HostBrowser) -> str {
+    if b.listing is .Some(current) { return current.path.clone() }
+    ""
+}
+
+priv fn tptw_listing_page(path: str, parent: str, home: str, name: str, child: str) -> str {
+    "{\"path\":${std.json.encode(path)},\"parentPath\":${if parent.is_empty() {"null"} else {std.json.encode(parent)}},\"homePath\":${std.json.encode(home)},\"entries\":[{\"name\":${std.json.encode(name)},\"path\":${std.json.encode(child)},\"type\":\"directory\"}],\"truncated\":false}"
+}
+
+test "worktree projection separates local defaults from unavailable remote host documents" {
+    let local_default = tree_prefs_project("", false, false, false)
+    assert local_default.available && !local_default.unavailable && !local_default.remote
+    assert local_default.storage_mode == "global" && local_default.base_path.is_empty() && local_default.wsl_base_path.is_empty()
+    let local_stored = tree_prefs_project(
+        "{\"worktreeStorageMode\":\"project-relative\",\"worktreeBasePath\":\" D:\\\\wt \",\"wslWorktreeBasePath\":\"/mnt/wt\",\"privacy\":true}",
+        false, false, false)
+    assert local_stored.storage_mode == "project-relative"
+    assert local_stored.base_path == " D:\\wt " && local_stored.wsl_base_path == "/mnt/wt"
+    let local_invalid = tree_prefs_project(
+        "{\"worktreeStorageMode\":\"elsewhere\",\"worktreeBasePath\":7,\"wslWorktreeBasePath\":false}", false, false, false)
+    assert local_invalid.storage_mode == "global" && local_invalid.base_path.is_empty() && local_invalid.wsl_base_path.is_empty()
+    let local_malformed = tree_prefs_project("{oops", false, false, false)
+    assert local_malformed.storage_mode == "global" && local_malformed.available
+    let remote_missing = tree_prefs_project("", true, false, false)
+    assert remote_missing.unavailable && !remote_missing.available && remote_missing.remote
+    let remote_empty = tree_prefs_project("{}", true, false, false)
+    assert remote_empty.unavailable
+    let remote_legacy = tree_prefs_project("{\"worktreeBasePath\":\"/srv/wt\"}", true, false, false)
+    assert remote_legacy.unavailable
+    let remote_full = tree_prefs_project(
+        "{\"worktreeStorageMode\":\"global\",\"worktreeBasePath\":\"/srv/wt\",\"wslWorktreeBasePath\":\"/mnt/wt\"}",
+        true, false, false)
+    assert remote_full.available && !remote_full.unavailable && remote_full.remote
+    assert remote_full.storage_mode == "global" && remote_full.base_path == "/srv/wt" && remote_full.wsl_base_path == "/mnt/wt"
+    let remote_partial = tree_prefs_project("{\"worktreeStorageMode\":\"project-relative\"}", true, false, false)
+    assert remote_partial.available && remote_partial.storage_mode == "project-relative" && remote_partial.base_path.is_empty()
+    let remote_invalid = tree_prefs_project("{\"worktreeStorageMode\":\"bad\"}", true, false, false)
+    assert remote_invalid.unavailable
+    assert tree_prefs_project("{\"worktreeStorageMode\":\"global\"}", true, true, false).unavailable
+    assert tree_prefs_project("{\"worktreeStorageMode\":\"global\"}", true, false, true).unavailable
+    assert tree_prefs_field("worktreeStorageMode") && tree_prefs_field("worktreeBasePath") && tree_prefs_field("wslWorktreeBasePath")
+    assert !tree_prefs_field("themeMode") && !tree_prefs_field("privacy")
+    assert host_field("worktreeStorageMode") && host_field("worktreeBasePath") && host_field("wslWorktreeBasePath")
+    assert !device_field("worktreeBasePath") && !device_field("worktreeStorageMode")
+    assert tree_prefs_can_browse(true, "") && tree_prefs_can_browse(false, "pc") && !tree_prefs_can_browse(false, "")
+    let empty = TreePrefs {}
+    let empty_view = empty.view()
+    assert empty_view.available && empty_view.storage_mode == "global" && !empty_view.remote
+    let c = provide { std.sys.Host } { tptw_connection()? }
+    assert !tree_prefs_has_wsl_project(c)
+    c.workspace.projects.push(Project {
+        id: "p-wsl", name: "WSL", path: "/home/me/repo",
+        location: "{\"kind\":\"wsl\",\"distro\":\"Ubuntu\",\"linuxPath\":\"/home/me/repo\",\"uncPath\":\"\\\\\\\\wsl.localhost\\\\Ubuntu\\\\home\\\\me\\\\repo\"}",
+        raw: "{\"id\":\"p-wsl\",\"disabled\":false}"
+    })
+    assert tree_prefs_has_wsl_project(c)
+    c.workspace.projects[1].raw = "{\"id\":\"p-wsl\",\"disabled\":true}"
+    assert !tree_prefs_has_wsl_project(c)
+}
+
+test "worktree saves are host-field transactions bound to the selected host and receipt" {
+    let c = provide { std.sys.Host } { tptw_connection()? }
+    let p = Preferences {}
+    assert tree_prefs_save(mut p, mut c, "worktreeStorageMode", "global")
+    assert p.pending && p.key == "worktreeStorageMode" && p.value == "\"global\"" && p.ticket != 0
+    let .Some(write) = c.take() else { assert false; return }
+    assert write.operation == "settings-write" && write.method == "POST" && write.path == "/api/settings"
+    let sent = std.json.Cursor.new(write.body)
+    assert (sent.str_or("worktreeStorageMode", "") ?? "") == "global"
+    assert sent.get_field("worktreeBasePath")?.is_none() && sent.get_field("wslWorktreeBasePath")?.is_none()
+    assert !tree_prefs_save(mut p, mut c, "worktreeStorageMode", "project-relative") && p.pending && c.take().is_none()
+    let response = provide { std.sys.Host } { tptw_settings("global", "", "")? }
+    assert c.accept(write, 200, response, "")
+    p.complete(mut c)
+    assert !p.pending && !p.failed && c.settings.contains("\"worktreeStorageMode\":\"global\"")
+    assert tree_prefs_write_matches(c.settings, "worktreeStorageMode", "\"global\"")
+    assert !tree_prefs_write_matches(c.settings, "worktreeBasePath", "\"x\"")
+    assert tree_prefs_save(mut p, mut c, "worktreeBasePath", "/Users/zoë/worktrees")
+    let .Some(base_req) = c.take() else { assert false; return }
+    assert (std.json.Cursor.new(base_req.body).str_or("worktreeBasePath", "") ?? "") == "/Users/zoë/worktrees"
+    let base_reply = provide { std.sys.Host } { tptw_settings("global", "/Users/zoë/worktrees", "")? }
+    assert c.accept(base_req, 200, base_reply, "")
+    p.complete(mut c)
+    assert !p.failed && tree_prefs_write_matches(c.settings, "worktreeBasePath", std.json.encode("/Users/zoë/worktrees"))
+    assert tree_prefs_save(mut p, mut c, "wslWorktreeBasePath", "/mnt/wt")
+    let .Some(wsl_req) = c.take() else { assert false; return }
+    assert c.accept(wsl_req, 403, "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Permission denied\"}}", "")
+    p.complete(mut c)
+    assert !p.pending && p.failed && !tree_prefs_write_matches(c.settings, "wslWorktreeBasePath", "\"/mnt/wt\"")
+    assert tree_prefs_save(mut p, mut c, "wslWorktreeBasePath", "/mnt/wt")
+    assert p.pending && !p.failed
+    let .Some(retry) = c.take() else { assert false; return }
+    let wsl_reply = provide { std.sys.Host } { tptw_settings("global", "/Users/zoë/worktrees", "/mnt/wt")? }
+    assert c.accept(retry, 200, wsl_reply, "")
+    p.complete(mut c)
+    assert !p.failed && tree_prefs_write_matches(c.settings, "wslWorktreeBasePath", "\"/mnt/wt\"")
+    assert !tree_prefs_save(mut p, mut c, "worktreeStorageMode", "elsewhere")
+    assert !tree_prefs_save(mut p, mut c, "worktreeBasePath", "bad\npath")
+    assert !tree_prefs_save(mut p, mut c, "unknown", "x")
+    assert c.take().is_none() && !p.failed
+    assert tree_prefs_save(mut p, mut c, "worktreeBasePath", "/next")
+    let old_token = p.ticket
+    c.epoch += 1
+    p.complete(mut c)
+    assert !p.pending && p.failed && p.take().is_empty() && c.receipt(old_token).is_none()
+    c.scopes = protocol.scope_bit("session:read")
+    assert !tree_prefs_save(mut p, mut c, "worktreeBasePath", "/next") && !p.pending && c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    assert tree_prefs_save(mut p, mut c, "worktreeStorageMode", "project-relative")
+    c.host_id = "host-b"
+    c.nonce = "tree-other"
+    p.bind(c)
+    assert !p.pending && p.ticket == 0 && p.host == "host-b" && p.key.is_empty() && p.take().is_empty()
+    assert p.local == "{}"
+}
+
+test "worktree folder browsing uses scoped procedure receipts and releases stale reads" {
+    let c = provide { std.sys.Host } { tptw_connection()? }
+    let s = TreePrefs {}
+    s.update(mut c, TreePageContext { remote: false, active: true })
+    assert s.active && !s.remote && s.owns(c)
+    assert !s.open_browser(mut c, "invalid", "") && !s.browser.open
+    assert s.open_browser(mut c, "base", "")
+    assert s.browser.open && s.browser.loading && s.browser.token != 0
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call" && req.path == "/api/git/call"
+    assert req.required == protocol.scope_bit("projects:manage")
+    assert protocol.call_name(req.body)? == "browseHostDirectory"
+    assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == "{\"path\":\"\"}"
+    let result = provide { std.sys.Host } { tptw_dir_result(0)? }
+    assert c.accept(req, 200, "{\"result\":$result}", "")
+    s.update(mut c, TreePageContext { remote: false, active: true })
+    assert !s.browser.loading && !s.browser.failed && s.browser.token == 0
+    assert tptw_browser_path(s.browser) == "/Users/zoë"
+    assert s.browser.selectable() == .Some("/Users/zoë")
+    assert s.browser.browse(mut c, "/Users/zoë/项目")
+    assert s.browser.loading && s.browser.query.is_empty()
+    assert s.browser.selectable() is .None
+    assert tptw_browser_path(s.browser) == "/Users/zoë"
+    let .Some(next_req) = c.take() else { assert false; return }
+    assert (std.json.Cursor.new(next_req.body).field("payload")?.str_or("path", "") ?? "") == "/Users/zoë/项目"
+    assert c.accept(next_req, 200, "{\"result\":{\"path\":\"/Users/zoë/项目\",\"parentPath\":\"/Users/zoë\",\"homePath\":\"/Users/zoë\",\"entries\":[{\"name\":\"bad\",\"path\":\"/x\",\"type\":\"link\"}],\"truncated\":false}}", "")
+    s.update(mut c, TreePageContext { remote: false, active: true })
+    assert s.browser.failed && !s.browser.loading
+    assert tptw_browser_path(s.browser) == "/Users/zoë"
+    assert s.browser.selectable() is .None
+    assert s.browser.retry(mut c)
+    let .Some(retry_req) = c.take() else { assert false; return }
+    assert (std.json.Cursor.new(retry_req.body).field("payload")?.str_or("path", "") ?? "") == "/Users/zoë/项目"
+    let root_result = provide { std.sys.Host } { tptw_dir_result(1)? }
+    assert c.accept(retry_req, 200, "{\"result\":$root_result}", "")
+    s.update(mut c, TreePageContext { remote: false, active: true })
+    assert !s.browser.failed && tptw_browser_path(s.browser) == "/"
+    assert s.browser.selectable() == .Some("/")
+    assert !s.browser.up(mut c) && c.take().is_none()
+    assert s.browser.home(mut c)
+    let .Some(home_req) = c.take() else { assert false; return }
+    assert (std.json.Cursor.new(home_req.body).field("payload")?.str_or("path", "") ?? "") == "/home/dev"
+    let home_result = tptw_listing_page("/home/dev", "/home", "/home/dev", "dev", "/home/dev/dev")
+    assert c.accept(home_req, 200, "{\"result\":$home_result}", "")
+    s.update(mut c, TreePageContext { remote: false, active: true })
+    assert tptw_browser_path(s.browser) == "/home/dev"
+    assert s.browser.up(mut c)
+    let .Some(up_req) = c.take() else { assert false; return }
+    assert (std.json.Cursor.new(up_req.body).field("payload")?.str_or("path", "") ?? "") == "/home"
+    let root_page = tptw_listing_page("/home", "", "/home/dev", "dev", "/home/dev")
+    assert c.accept(up_req, 200, "{\"result\":$root_page}", "")
+    s.update(mut c, TreePageContext { remote: false, active: true })
+    assert tptw_browser_path(s.browser) == "/home"
+    // Closing releases an in-flight request; a late reply is consumed and discarded.
+    assert s.browser.browse(mut c, "/tmp")
+    let token = s.browser.token
+    s.close_browser(mut c)
+    assert !s.browser.open && s.browser.token == 0 && s.browser.listing is .None
+    let .Some(late) = c.take() else { assert false; return }
+    assert c.accept(late, 200, "{\"result\":$home_result}", "")
+    assert c.receipts_idle() && c.receipt(token).is_none()
+    // Missing projects:manage scope fails before any network request.
+    c.scopes = protocol.scope_bit("session:read")
+    assert s.open_browser(mut c, "base", "")
+    assert s.browser.failed && !s.browser.loading && c.take().is_none()
+    assert !s.browser.retry(mut c)
+    c.scopes = protocol.ALL_SCOPES
+    assert s.browser.retry(mut c)
+    let .Some(scoped_req) = c.take() else { assert false; return }
+    assert c.accept(scoped_req, 500, "{\"error\":{\"code\":\"folder_not_found\",\"message\":\"Folder not found\"}}", "")
+    s.update(mut c, TreePageContext { remote: false, active: true })
+    assert s.browser.failed && s.browser.error == "Folder not found" && s.browser.selectable() is .None
+    s.close_browser(mut c)
+}
+
+test "worktree folder browsing refuses stale owner replies after host and epoch changes" {
+    let c = provide { std.sys.Host } { tptw_connection()? }
+    let s = TreePrefs {}
+    s.update(mut c, TreePageContext { remote: false, active: true })
+    assert s.open_browser(mut c, "base", "")
+    let old_token = s.browser.token
+    c.host_id = "other-host"
+    c.nonce = "other-client"
+    c.epoch += 1
+    s.update(mut c, TreePageContext { remote: false, active: true })
+    assert !s.browser.open && s.browser.token == 0 && s.browser.listing is .None
+    assert c.take().is_none() && c.receipts_idle() && c.receipt(old_token).is_none()
+    // Two independent authorities that reuse the same request token must not
+    // let an old page release the new owner's request.
+    let first = provide { std.sys.Host } { tptw_connection()? }
+    let second = provide { std.sys.Host } { tptw_connection()? }
+    second.epoch += 1
+    let previous = TreePrefs {}
+    let current = TreePrefs {}
+    previous.update(mut first, TreePageContext { remote: false, active: true })
+    current.update(mut second, TreePageContext { remote: false, active: true })
+    assert previous.open_browser(mut first, "base", "")
+    assert current.open_browser(mut second, "base", "")
+    assert previous.browser.token == current.browser.token
+    previous.release(mut second)
+    assert current.browser.token != 0 && current.browser.loading
+    assert previous.browser.listing is .None
+    let .Some(req) = second.take() else { assert false; return }
+    let fresh = tptw_listing_page("/srv", "", "/home/dev", "app", "/srv/app")
+    assert second.accept(req, 200, "{\"result\":$fresh}", "")
+    current.update(mut second, TreePageContext { remote: false, active: true })
+    assert tptw_browser_path(current.browser) == "/srv"
+    // Epoch-only change on the same host refreshes the open folder under the
+    // new authority instead of accepting the old epoch's late reply.
+    current.browser.browse(mut second, "/next")
+    let stale_token = current.browser.token
+    second.epoch += 1
+    current.update(mut second, TreePageContext { remote: false, active: true })
+    assert current.owns(second) && current.browser.open && current.browser.token != 0
+    assert current.browser.token != stale_token
+    assert second.receipt(stale_token).is_none()
+    let .Some(refresh_req) = second.take() else { assert false; return }
+    assert refresh_req.epoch == second.epoch
+    assert (std.json.Cursor.new(refresh_req.body).field("payload")?.str_or("path", "") ?? "") == "/next"
+    let next_page = tptw_listing_page("/next", "", "/home/dev", "next", "/next/next")
+    assert second.accept(refresh_req, 200, "{\"result\":$next_page}", "")
+    current.update(mut second, TreePageContext { remote: false, active: true })
+    assert tptw_browser_path(current.browser) == "/next" && !current.browser.failed
+}
+
+test "worktree remote settings refresh uses receipts, epoch authority and host isolation" {
+    let c = provide { std.sys.Host } { tptw_connection()? }
+    let initial = provide { std.sys.Host } { tptw_settings("project-relative", "/srv/wt", "/mnt/wt")? }
+    c.publish_settings("settings-read", initial)?
+    let s = TreePrefs {}
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    assert s.owns(c) && s.remote && s.read_active && s.read_token != 0
+    let before = s.view()
+    assert before.available && before.storage_mode == "project-relative" && before.base_path == "/srv/wt"
+    let .Some(read) = c.take() else { assert false; return }
+    assert read.operation == "settings-read" && read.method == "GET" && read.path == "/api/settings"
+    let refreshed = provide { std.sys.Host } { tptw_settings("global", "/next", "/next-wsl")? }
+    assert c.accept(read, 200, refreshed, "")
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    assert !s.read_active && s.read_token == 0 && !s.read_failed
+    let after = s.view()
+    assert after.available && after.storage_mode == "global" && after.base_path == "/next" && after.wsl_base_path == "/next-wsl"
+    // A failed refresh exposes the unavailable state; re-entry refreshes and recovers.
+    s.update(mut c, TreePageContext { remote: true, active: false })
+    assert !s.active
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    assert s.read_active
+    let .Some(failed_read) = c.take() else { assert false; return }
+    assert c.accept(failed_read, 500, "{\"error\":{\"code\":\"settings_conflict\",\"message\":\"Conflict\"}}", "")
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    assert !s.read_active && s.read_failed && s.view().unavailable
+    s.update(mut c, TreePageContext { remote: true, active: false })
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    assert s.read_active && !s.read_failed
+    let .Some(recovered) = c.take() else { assert false; return }
+    assert c.accept(recovered, 200, refreshed, "")
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    assert !s.read_failed && s.view().available && s.view().storage_mode == "global"
+    // Leaving releases an in-flight read; the late reply cannot publish state.
+    s.update(mut c, TreePageContext { remote: true, active: false })
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    assert s.read_active
+    let .Some(stale_read) = c.take() else { assert false; return }
+    let stale_token = s.read_token
+    s.release(mut c)
+    assert s.read_token == 0 && !s.read_active
+    assert c.accept(stale_read, 200, refreshed, "")
+    assert c.receipts_idle() && c.receipt(stale_token).is_none()
+    // Epoch change retires the old read and immediately refreshes with the new epoch.
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    assert s.read_active
+    let old_token = s.read_token
+    c.epoch += 1
+    let third = provide { std.sys.Host } { tptw_settings("global", "/epoch", "/epoch-wsl")? }
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    assert s.read_active && s.read_token != old_token
+    assert c.receipt(old_token).is_none()
+    let .Some(epoch_read) = c.take() else { assert false; return }
+    assert epoch_read.epoch == c.epoch && epoch_read.operation == "settings-read"
+    assert c.accept(epoch_read, 200, third, "")
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    assert s.view().base_path == "/epoch" && !s.read_failed
+    // Browser refresh failures are rejected and never surface as available settings.
+    let legacy = provide { std.sys.Host } { tptw_connection()? }
+    legacy.settings = "{}"
+    let local = TreePrefs {}
+    local.update(mut legacy, TreePageContext { remote: true, active: true })
+    let .Some(legacy_read) = legacy.take() else { assert false; return }
+    assert legacy.accept(legacy_read, 200, "{\"settings\":null}", "")
+    local.update(mut legacy, TreePageContext { remote: true, active: true })
+    assert local.read_failed && local.view().unavailable
+    // Local sessions never request a host settings read.
+    let local_c = provide { std.sys.Host } { tptw_connection()? }
+    let local_state = TreePrefs {}
+    local_state.update(mut local_c, TreePageContext { remote: false, active: true })
+    assert !local_state.read_active && local_state.read_token == 0 && local_c.take().is_none()
+    assert local_state.view().available && local_state.view().storage_mode == "global"
+    // Host switch clears cached host settings and rejects old replies.
+    let other = provide { std.sys.Host } { tptw_settings("project-relative", "/other", "")? }
+    s.update(mut c, TreePageContext { remote: true, active: false })
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    let inflight_token = s.read_token
+    assert inflight_token != 0 && s.read_active
+    c.host_id = "host-two"
+    c.nonce = "tree-state-two"
+    c.epoch += 1
+    c.settings = ""
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    assert s.host == "host-two" && s.view().unavailable
+    assert c.receipt(inflight_token).is_none()
+    let .Some(new_read) = c.take() else { assert false; return }
+    assert new_read.epoch == c.epoch && new_read.operation == "settings-read"
+    assert c.accept(new_read, 200, other, "")
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    assert s.view().available && s.view().base_path == "/other"
+    assert c.receipts_idle()
+}
+
+test "worktree base drafts validate, trim and stay with their host" {
+    let c = provide { std.sys.Host } { tptw_connection()? }
+    let response = provide { std.sys.Host } { tptw_settings("global", "/srv/wt", "/mnt/wt")? }
+    let p = Preferences {}
+    assert p.accept_local("{}")
+    let s = TreePrefs {}
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, response, "")
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    let view = s.view()
+    s.sync_drafts(view)
+    assert s.wsl_draft == "/mnt/wt" && !s.wsl_dirty
+    s.set_wsl_draft("  /home/me/wt  ")
+    assert s.wsl_dirty && s.wsl_draft == "  /home/me/wt  "
+    assert s.commit_wsl(mut p, mut c)
+    assert p.pending && p.key == "wslWorktreeBasePath" && p.value == "\"/home/me/wt\""
+    assert s.wsl_draft == "/home/me/wt" && s.wsl_dirty
+    let .Some(write) = c.take() else { assert false; return }
+    let updated = provide { std.sys.Host } { tptw_settings("global", "/srv/wt", "/home/me/wt")? }
+    assert c.accept(write, 200, updated, "")
+    p.complete(mut c)
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    s.sync_drafts(s.view())
+    assert !s.wsl_dirty && s.wsl_draft == "/home/me/wt"
+    // Invalid control characters are not sent; unchanged text clears dirtiness.
+    s.set_wsl_draft("bad\npath")
+    assert !s.commit_wsl(mut p, mut c) && !p.pending && c.take().is_none()
+    s.set_wsl_draft(" /home/me/wt ")
+    assert s.commit_wsl(mut p, mut c) && !p.pending && !s.wsl_dirty
+    // Reset clears the draft and writes the empty default.
+    assert s.reset_wsl(mut p, mut c) && p.pending && p.value == "\"\""
+    let .Some(reset) = c.take() else { assert false; return }
+    let cleared = provide { std.sys.Host } { tptw_settings("global", "/srv/wt", "")? }
+    assert c.accept(reset, 200, cleared, "")
+    p.complete(mut c)
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    s.sync_drafts(s.view())
+    assert !p.failed && s.view().wsl_base_path.is_empty() && s.wsl_draft.is_empty() && !s.wsl_dirty
+    assert s.view().base_path == "/srv/wt"
+    assert s.reset_base(mut p, mut c) && p.pending && p.value == "\"\""
+    let .Some(base_reset) = c.take() else { assert false; return }
+    assert c.accept(base_reset, 200, provide { std.sys.Host } { tptw_settings("global", "", "")? }, "")
+    p.complete(mut c)
+    s.update(mut c, TreePageContext { remote: true, active: true })
+    assert s.view().base_path.is_empty()
+    s.update(mut c, TreePageContext { remote: true, active: false })
+}
+
+test "worktree state drafts skip duplicate writes and reset on host change" {
+    let c = provide { std.sys.Host } { tptw_connection()? }
+    let p = Preferences {}
+    let s = TreePrefs {}
+    s.update(mut c, TreePageContext { remote: false, active: true })
+    s.sync_drafts(s.view())
+    s.set_wsl_draft("  ")
+    assert s.commit_wsl(mut p, mut c) && !p.pending && s.wsl_draft == "" && !s.wsl_dirty && c.take().is_none()
+    assert !s.reset_base(mut p, mut c) && !p.pending && c.take().is_none()
+    assert s.select_base(mut p, mut c, "/srv/wt") && p.pending && p.key == "worktreeBasePath"
+    let .Some(base_req) = c.take() else { assert false; return }
+    let base_reply = provide { std.sys.Host } { tptw_settings("global", "/srv/wt", "")? }
+    assert c.accept(base_req, 200, base_reply, "")
+    p.complete(mut c)
+    s.update(mut c, TreePageContext { remote: false, active: true })
+    assert s.view().base_path == "/srv/wt"
+    assert s.select_base(mut p, mut c, "/srv/wt") && !p.pending && c.take().is_none()
+    assert s.select_mode(mut p, mut c, "project-relative")
+    assert p.pending && p.key == "worktreeStorageMode" && p.value == "\"project-relative\""
+    let .Some(mode_req) = c.take() else { assert false; return }
+    assert c.accept(mode_req, 200, provide { std.sys.Host } { tptw_settings("project-relative", "/srv/wt", "")? }, "")
+    p.complete(mut c)
+    s.update(mut c, TreePageContext { remote: false, active: true })
+    assert s.view().storage_mode == "project-relative"
+    assert !s.select_mode(mut p, mut c, "bogus") && !p.pending && c.take().is_none()
+    assert !s.select_base(mut p, mut c, "/bad\npath") && !p.pending
+    assert s.reset_base(mut p, mut c) && p.pending && p.value == "\"\""
+    let .Some(reset_req) = c.take() else { assert false; return }
+    assert c.accept(reset_req, 200, provide { std.sys.Host } { tptw_settings("project-relative", "", "")? }, "")
+    p.complete(mut c)
+    s.update(mut c, TreePageContext { remote: false, active: true })
+    assert s.view().base_path.is_empty()
+    // A host switch drops the draft and adopts the new host value.
+    s.set_wsl_draft("draft-for-host-a")
+    c.host_id = "host-b"
+    c.nonce = "tree-state-b"
+    c.epoch += 1
+    c.settings = provide { std.sys.Host } { tptw_settings_doc("global", "", "/host-b/wt")? }
+    assert tree_host_fields(c.settings).wsl_base_path == "/host-b/wt"
+    s.update(mut c, TreePageContext { remote: false, active: true })
+    assert tree_host_fields(s.settings_raw).wsl_base_path == "/host-b/wt"
+    assert s.view().wsl_base_path == "/host-b/wt"
+    s.sync_drafts(s.view())
+    assert s.wsl_draft == "/host-b/wt"
+    assert !s.wsl_dirty
+    assert s.view().base_path.is_empty() && s.view().wsl_base_path == "/host-b/wt"
+}

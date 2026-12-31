@@ -1,0 +1,51 @@
+namespace state
+
+test "switching memory clients cannot discard another client's coincident request token" {
+    let a=provide {std.sys.Host} {mpt_connection()?}
+    let b=provide {std.sys.Host} {mpt_connection()?}
+    assert a.host_id==b.host_id && a.epoch==b.epoch
+    b.nonce="second-client"
+    let page=MemoryPageState.new()
+    page.enter(mut a,false,"")
+    assert page.pending.len()==1
+    let token=b.request_json("memory-catalog",Command {body:"{\"action\":\"status\"}"})?
+    assert page.pending[0].token==token
+    let .Some(read)=b.take() else {assert false;return}
+    page.bind(mut b,false,"")
+    assert page.pending.is_empty() && page.owns(b) && !page.owns(a)
+    assert b.accept(read,200,mpt_status(2,0,0,"",""),"")
+    let .Some(reply)=b.receipt(token) else {assert false;return}
+    assert reply.ok() && page.status.is_none()
+}
+
+test "a stale memory command cannot finish a later run after closing and reopening the same page" {
+    let c=provide {std.sys.Host} {mpt_connection()?}
+    provide {std.sys.Host} {mpt_set_memory(mut c,mpt_memory(true))?}
+    let page=MemoryPageState.new()
+    page.enter(mut c,true,"")
+    assert page.start_dream(mut c,10)
+    let .Some(old)=page.take_device_request() else {assert false;return}
+    page.leave(mut c)
+    assert !page.active && !page.device_pending()
+    page.enter(mut c,true,"")
+    assert page.start_dream(mut c,20)
+    let .Some(current)=page.take_device_request() else {assert false;return}
+    assert current.id>old.id
+    assert !page.device_complete(mut c,old.id,true,"{\"report\":\"prior page\"}",40)
+    assert page.dreaming && page.device_pending() && page.notice.is_none()
+    assert page.device_complete(mut c,current.id,true,"{\"report\":\"current page\"}",50)
+    assert !page.device_pending() && !page.dreaming
+    let .Some(notice)=page.notice else {assert false;return}
+    assert notice.arg=="current page"
+}
+
+test "project memory cannot issue machine operations even if the surface is local" {
+    let c=provide {std.sys.Host} {mpt_connection()?}
+    provide {std.sys.Host} {mpt_set_memory(mut c,mpt_memory(true))?}
+    let page=MemoryPageState.new()
+    page.enter(mut c,true,"project")
+    assert page.active && page.local
+    assert !page.start_dream(mut c,20) && !page.start_undo(mut c)
+    assert !page.sync_now(mut c) && !page.start_sync_export(mut c,"{}")
+    assert page.take_device_request().is_none()
+}

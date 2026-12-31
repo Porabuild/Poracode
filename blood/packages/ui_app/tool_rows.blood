@@ -1,0 +1,197 @@
+namespace ui_app
+
+priv fn tool_title(s: Model, item: state.Item, tool: state.ToolView) -> view str from { s, item, tool } {
+    if tool.advice(1) is .Some(header) && !header.heading.is_empty() { return header.heading }
+    if tool.advice(2) is .Some(header) && !header.heading.is_empty() { return header.heading }
+    if !tool.display.title.is_empty() { return tool.display.title }
+    if !item.caption.is_empty() { return item.caption }
+    s.catalog.text("Tool")
+}
+
+/// Section names stay the short words agents use for them.
+priv fn section_name(kind: str, key: str) -> str {
+    if kind == "web_search" { return if key == "args" { "QUERY" } else { "RESULTS" } }
+    std.text.upper(key)
+}
+
+priv fn full_text(mut v: ui.View<Msg>, key: str, text: str, code: bool, t: poraui.theme.Theme) {
+    if text.is_empty() { return }
+    let spec = poraui.Text {
+        width: .Fill, size: if code { 12.0 } else { 14.0 }, line_height: if code { 18.0 } else { 21.0 }
+        face: if code { ui.FACE_MONO } else { ui.FACE_REGULAR }
+    }
+    poraui.text(mut v, key, text, t, spec)
+}
+
+priv fn more(s: Model, mut v: ui.View<Msg>, index: u64) {
+    app_button(s,mut v, "more", s.catalog.text("Show more"), s.theme, poraui.Button { variant: .Ghost, full_width: true },
+        Msg.ToolRows { position: index, revision: s.feed_revision(index), row: .None })
+}
+
+priv fn display_blocks(s: Model, mut v: ui.View<Msg>, index: u64, tool: state.ToolView, body: protocol.DisplayBody) {
+    let t = page_theme(s)
+    for i in 0..body.blocks.len() {
+        let block = body.blocks[i]
+        v.col_at("result", i, ui.Box { gap: 5.0 }) { mut v =>
+            if block.kind != "disclosure-list" {
+                full_text(mut v, "content", block.text, block.kind == "code", t)
+                return
+            }
+            poraui.text(mut v, "count", block.count_label, t,
+                poraui.Text { muted: true, face: ui.FACE_MEDIUM, size: 12.0, width: .Fill })
+            for j in 0..std.num.min(tool.shown,block.rows.len()) {
+                let row = block.rows[j]
+                let id = i * 4096 + j
+                let selected = tool.selected == .Some(id)
+                let title = if row.title.is_empty() { row.summary } else { row.title }
+                v.col_at("entry", j, ui.Box { gap: 5.0 }) { mut v =>
+                    action(mut v, "toggle", title, title, t, ActionStyle {
+                        trailing: .Some(if selected { .ChevronUp } else { .ChevronDown }), active: selected
+                    }, .ToolRows { position: index, revision: s.feed_revision(index), row: .Some(id) })
+                    if selected {
+                        if !row.detail.is_empty() { full_text(mut v,"detail",row.detail,false,t) }
+                        else if !row.title.is_empty() { full_text(mut v,"summary",row.summary,false,t) }
+                        for k in 0..row.fields.len() {
+                            let field = row.fields[k]
+                            v.col_at("field", k, ui.Box { gap: 2.0 }) { mut v =>
+                                poraui.text(mut v, "key", field.label, t, poraui.Text { size: 11.0, muted: true })
+                                full_text(mut v, "value", field.text, field.kind == "code",t)
+                            }
+                        }
+                    } else if !row.title.is_empty() && row.title != row.summary {
+                        poraui.text(mut v, "preview", row.summary, t, poraui.Text { size: 12.0, muted: true, width: .Fill })
+                    }
+                }
+            }
+            if tool.shown < block.rows.len() { more(s,mut v,index) }
+        }
+    }
+}
+
+/// Output reads like a terminal: quiet, wrapped, and bounded by its viewport.
+priv fn output_text(s: Model, mut v: ui.View<Msg>, key: str, text: str) {
+    if text.is_empty() { return }
+    let t = page_theme(s)
+    let size = call_size(s)
+    poraui.text(mut v, key, text, t, poraui.Text {
+        width: .Fill, size, line_height: size * 1.375, face: ui.FACE_MONO, muted: true
+    })
+}
+
+priv fn command_contents(s: Model, mut v: ui.View<Msg>, tool: state.ToolView, line: str, grouped: bool) {
+    // A row inside a group already shows its command as the title.
+    if !grouped { output_text(s, mut v, "command", if line.is_empty() { "$$ (command)" } else { "$$ $line" }) }
+    for section in tool.display.sections {
+        if section.label == "command" { continue }
+        output_text(s, mut v, if section.label == "error" { "error" } else { "output" }, section.part.text)
+    }
+}
+
+priv fn tool_contents(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, tool: state.ToolView) {
+    let t = page_theme(s)
+    let shown = 0u64
+    if tool.plan is .Some(plan) {
+        full_text(mut v, "plan", plan.markdown, false, t)
+        output_text(s, mut v, "other", plan.extra)
+        shown += 1
+    }
+    for section in tool.display.sections {
+        if section.label == "args" && tool.plan.is_some() { continue }
+        if shown > 0 {
+            v.row_at("rule", section.index, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(poraui.ink(t.separator)) }) }) { mut v => v.decorative() }
+        }
+        shown += 1
+        v.col_at("section", section.index, ui.Box { gap: 4.0 }) { mut v =>
+            if section.label == "result" && tool.advice(5) is .Some(result) && result.body is .Some(body) {
+                display_blocks(s, mut v, index, tool, body)
+                return
+            }
+            if section.part.language == "diff" && tool.patch is .Some(patch) && patch.doc.source == section.part.text {
+                let width = s.appearance.column(v.width())
+                let count = patch.doc.view.count(.Unified)
+                let metrics = poradiff.ui.Metrics { compact: width < 640.0 }
+                for i in 0..std.num.min(tool.shown, count) {
+                    v.row_ix(i, ui.Box {}) { mut v => poradiff.ui.diff_row(mut v, patch.doc, .Unified, i, width, t, metrics) }
+                }
+                if tool.shown < count { more(s, mut v, index) }
+                return
+            }
+            if !section.label.is_empty() && section.label != "changes" {
+                poraui.text(mut v, "label", section_name(item.kind, section.label), t, poraui.Text {
+                    size: 10.0, face: ui.FACE_MONO, color: .Some(poraui.core.with_alpha(t.muted, 0.8)), width: .Fill
+                })
+            }
+            if section.kind == "markdown" { full_text(mut v, "text", section.part.text, false, t) }
+            else { output_text(s, mut v, "text", section.part.text) }
+        }
+    }
+    if shown == 0 { output_text(s, mut v, "fallback", item.body()) }
+}
+
+/// The open part of a call, under a hairline on its own or indented in a group.
+priv fn call_body(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, tool: state.ToolView, row: state.CallRow, grouped: bool) {
+    let t = page_theme(s)
+    let pad = if grouped { ui.Insets { left: 16.0, top: 4.0, bottom: 4.0 } } else { ui.Insets { left: 8.0, right: 8.0, top: 10.0 } }
+    if !grouped {
+        v.spacer("air", .Fill, .Fixed(4.0))
+        v.rect("hairline", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(poraui.ink(t.separator)) }) })
+    }
+    v.scroll("body", ui.Box { max_h: std.f32.min(384.0, v.height() * 0.5) + pad.top + pad.bottom, gap: 8.0, pad }) { mut v =>
+        if item.kind == "command_execution" { command_contents(s, mut v, tool, row.command, grouped) }
+        else { tool_contents(s, mut v, index, item, tool) }
+    }
+}
+
+pub fn tool_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, tool: state.ToolView, width: f32, grouped: bool) {
+    let .Some(row) = tool.row else { return }
+    let revision = s.feed_revision(index)
+    let nested: f32 = if item.parent.is_empty() || grouped { 0.0 } else { 22.0 }
+    let left: f32 = if grouped { 0.0 } else { 16.0 + nested }
+    let shape = CallShape { grouped, open: tool.expanded, width: std.f32.max(1.0, width - left) }
+    v.col("tool", ui.Box { pad: ui.Insets { left } }) { mut v =>
+        if tool.workflow().is_some() && feed_of(index) == FEED_MAIN {
+            call_line(s, mut v, "header", row, shape, .Some(.Workflow(.Show { index, revision })))
+            if !row.running {
+                if tool.advice(5) is .Some(res) && res.body is .Some(body) {
+                    display_blocks(s, mut v, index, tool, body)
+                } else {
+                    full_text(mut v, "result", item.body(), false, page_theme(s))
+                }
+            }
+            return
+        }
+        call_line(s, mut v, "header", row, shape, if row.body { .Some(.ExpandTool { position: index, revision }) } else { .None })
+        if tool.expanded { call_body(s, mut v, index, item, tool, row, grouped) }
+    }
+}
+
+/// Create a fresh collapsed tool-call window shift rig for one group viewport.
+pub fn tool_row_shift_rig() -> state.ChatWindowToolShiftRig {
+    state.ChatWindowToolShiftRig.new()
+}
+
+/// Advance a collapsed tool-call shift rig and return the snapped row pitch.
+pub fn tool_row_shift_sync(
+    mut rig: state.ChatWindowToolShiftRig,
+    keys: [str],
+    font_size: f64,
+    dpr: f64,
+    enabled: bool,
+    first_node: Option<u64>,
+    previous_connected: bool,
+) -> f64 {
+    let copied: Vec<str> = []
+    for key in keys { copied.push(key.clone()) }
+    rig.sync(state.ChatWindowShiftSyncInput {
+        wrap: .Some(1u64),
+        viewport: .Some(2u64),
+        keys: move copied,
+        gui_chat_font_size: font_size,
+        enabled,
+        current_first_node: first_node,
+        previous_first_node_connected: previous_connected,
+        device_pixel_ratio: dpr,
+        viewport_supports_animate: true
+    })
+    state.chat_window_tool_call_row_pitch_px(font_size, dpr)
+}

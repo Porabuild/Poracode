@@ -1,0 +1,295 @@
+namespace state
+
+pub fn command_lifecycle_archive_thread(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_id: str,
+    now: str,
+) -> bool {
+    let .Some(row) = cl_lookup(c, thread_id) else { return false }
+    if cl_is_remote(s,row) {
+        let reason = cl_host_command_reason(c, s, row)
+        if !reason.is_empty() {
+            cl_error_effect(mut s, thread_id, reason)
+            return false
+        }
+        let old_view = s.view.clone()
+        let old_layout = s.pane_layout.clone()
+        let base_raw = row.raw.clone()
+        let fields: Vec<str> = ["archived", "archivedAt", "updatedAt"]
+        let revision = cl_register_fields(mut s, thread_id, base_raw, fields)
+        cl_apply_archive_row(mut c, thread_id, now)
+        cl_view_remove_thread(mut s, thread_id)
+        let job = CommandLifecycleJob {
+            id: s.next_id,
+            kind: "archive",
+            thread_id: thread_id.clone(),
+            host_thread_id: handoff_outcome_thread_host_id(row),
+            revision,
+            fields: fields.clone(),
+            old_view,
+            painted_view: s.view.clone(),
+            old_pane_layout: old_layout,
+            restore_view: true,
+            close_window: s.own_windows.contains(thread_id.clone()),
+            now: now.clone(),
+        }
+        let token = cl_request_thread_command(
+            mut c, job.host_thread_id.clone(), catalog_walk_thread_archive_body(),
+        )
+        let .Some(value) = token else {
+            s.next_id += 1
+            cl_fail_job(mut c, mut s, job, "request-rejected")
+            return false
+        }
+        s.next_id += 1
+        let accepted = job
+        accepted.token = value
+        accepted.owner = .Some(CatalogAuthority.capture(c))
+        s.jobs.push(accepted)
+        s.revision += 1
+        return true
+    }
+    cl_apply_archive_row(mut c, thread_id, now)
+    cl_view_remove_thread(mut s, thread_id)
+    if s.own_windows.contains(thread_id.clone()) {
+        cl_push_effect(mut s, CommandLifecycleEffect {
+            kind: "close-thread-window",
+            thread: thread_id.clone(),
+            return_to_main: false,
+        })
+    }
+    let _ = cl_unload_stored_internal(mut c, mut s, thread_id, false, false)
+    s.revision += 1
+    true
+}
+
+pub fn command_lifecycle_toggle_mark_done(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_id: str,
+    now: str,
+) -> bool {
+    let .Some(row) = cl_lookup(c, thread_id) else { return false }
+    let target_done = !row.done
+    if cl_is_remote(s,row) {
+        let reason = cl_host_command_reason(c, s, row)
+        if !reason.is_empty() {
+            cl_error_effect(mut s, thread_id, reason)
+            return false
+        }
+        let base_raw = row.raw.clone()
+        let fields: Vec<str> = if target_done && row.starred {
+            ["done", "doneAt", "starred"]
+        } else {
+            ["done", "doneAt"]
+        }
+        let revision = cl_register_fields(mut s, thread_id, base_raw, fields)
+        let old_view = s.view.clone()
+        let old_layout = s.pane_layout.clone()
+        if target_done {
+            cl_apply_mark_done_row(mut c, thread_id, now, row.starred)
+            cl_view_remove_thread(mut s, thread_id)
+        } else {
+            cl_apply_unmark_done_row(mut c, thread_id)
+        }
+        let job = CommandLifecycleJob {
+            id: s.next_id,
+            kind: "set-done",
+            thread_id: thread_id.clone(),
+            host_thread_id: handoff_outcome_thread_host_id(row),
+            revision,
+            fields: fields.clone(),
+            old_view,
+            painted_view: s.view.clone(),
+            old_pane_layout: old_layout,
+            restore_view: target_done,
+            done_value: target_done,
+            cleanup_done: target_done,
+            now: now.clone(),
+        }
+        let body = protocol.command_lifecycle_set_done_body(target_done)
+        let token = cl_request_thread_command(mut c, job.host_thread_id.clone(), body)
+        let .Some(value) = token else {
+            s.next_id += 1
+            cl_fail_job(mut c, mut s, job, "request-rejected")
+            return false
+        }
+        s.next_id += 1
+        let accepted = job
+        accepted.token = value
+        accepted.owner = .Some(CatalogAuthority.capture(c))
+        s.jobs.push(accepted)
+        s.revision += 1
+        return true
+    }
+    if target_done {
+        cl_apply_mark_done_row(mut c, thread_id, now, row.starred)
+        cl_view_remove_thread(mut s, thread_id)
+        let _ = cl_cleanup_done_thread(mut c, mut s, thread_id)
+    } else {
+        cl_apply_unmark_done_row(mut c, thread_id)
+        s.revision += 1
+    }
+    true
+}
+
+pub fn command_lifecycle_toggle_star(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_id: str,
+) -> bool {
+    let .Some(row) = cl_lookup(c, thread_id) else { return false }
+    let starred = !row.starred
+    if cl_is_remote(s,row) {
+        let reason = cl_host_command_reason(c, s, row)
+        if !reason.is_empty() {
+            cl_error_effect(mut s, thread_id, reason)
+            return false
+        }
+        let revision = cl_register_fields(
+            mut s, thread_id, row.raw, ["starred"],
+        )
+        cl_patch_row(mut c, thread_id, "starred", .Some(cl_json_bool(starred)))
+        let job = CommandLifecycleJob {
+            id: s.next_id,
+            kind: "set-starred",
+            thread_id: thread_id.clone(),
+            host_thread_id: handoff_outcome_thread_host_id(row),
+            revision,
+            fields: ["starred"],
+        }
+        let body = protocol.command_lifecycle_set_starred_body(starred)
+        let token = cl_request_thread_command(mut c, job.host_thread_id.clone(), body)
+        let .Some(value) = token else {
+            s.next_id += 1
+            cl_fail_job(mut c, mut s, job, "request-rejected")
+            return false
+        }
+        s.next_id += 1
+        let accepted = job
+        accepted.token = value
+        accepted.owner = .Some(CatalogAuthority.capture(c))
+        s.jobs.push(accepted)
+        s.revision += 1
+        return true
+    }
+    cl_patch_row(mut c, thread_id, "starred", .Some(cl_json_bool(starred)))
+    s.revision += 1
+    true
+}
+
+pub fn command_lifecycle_acknowledge(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_id: str,
+) -> bool {
+    let .Some(row) = cl_lookup(c, thread_id) else { return false }
+    let old_status = row.status.clone()
+    if cl_is_remote(s,row) {
+        let reason = cl_host_command_reason(c, s, row)
+        if !reason.is_empty() {
+            cl_error_effect(mut s, thread_id, reason)
+            return false
+        }
+        let revision = cl_register_fields(mut s, thread_id, row.raw, [])
+        if old_status == "finished" {
+            cl_patch_row(mut c, thread_id, "status", .Some(std.json.encode("idle")))
+        }
+        let painted_status = if old_status == "finished" { "idle" } else { old_status.clone() }
+        let job = CommandLifecycleJob {
+            id: s.next_id,
+            kind: "acknowledge",
+            thread_id: thread_id.clone(),
+            host_thread_id: handoff_outcome_thread_host_id(row),
+            revision,
+            old_status: old_status.clone(),
+            painted_status: painted_status.clone(),
+        }
+        let token = cl_request_thread_command(
+            mut c, job.host_thread_id, protocol.command_lifecycle_acknowledge_body(),
+        )
+        let .Some(value) = token else {
+            s.next_id += 1
+            cl_drop_edit(mut s, thread_id)
+            if old_status == "finished" {
+                cl_patch_row(mut c, thread_id, "status", .Some(std.json.encode(old_status)))
+            }
+            cl_error_effect(mut s, thread_id, "request-rejected")
+            return false
+        }
+        s.next_id += 1
+        let accepted = job
+        accepted.token = value
+        accepted.owner = .Some(CatalogAuthority.capture(c))
+        s.jobs.push(accepted)
+        s.revision += 1
+        return true
+    }
+    if old_status == "finished" {
+        cl_patch_row(mut c, thread_id, "status", .Some(std.json.encode("idle")))
+        s.revision += 1
+    }
+    true
+}
+
+pub fn command_lifecycle_set_thread_worktree(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_id: str,
+    worktree_path: str,
+    worktree_branch: str,
+    is_new_worktree: bool,
+    preserve_provisioning: bool,
+    now: str,
+) -> bool {
+    let .Some(row) = cl_lookup(c, thread_id) else { return false }
+    if cl_is_remote(s,row) {
+        let reason = cl_host_command_reason(c, s, row)
+        if !reason.is_empty() {
+            cl_error_effect(mut s, thread_id, reason)
+            return false
+        }
+        let body: Option<str> = try protocol.command_lifecycle_set_worktree_body(
+            worktree_path, worktree_branch, is_new_worktree,
+        )
+        let .Some(wire) = body else {
+            cl_error_effect(mut s, thread_id, "invalid-worktree")
+            return false
+        }
+        let job = CommandLifecycleJob {
+            id: s.next_id,
+            kind: "set-worktree",
+            thread_id: thread_id.clone(),
+            host_thread_id: handoff_outcome_thread_host_id(row),
+            worktree_path: worktree_path.clone(),
+            worktree_branch: worktree_branch.clone(),
+            worktree_is_new: is_new_worktree,
+            preserve_provisioning,
+            now: now.clone(),
+            body: wire.clone(),
+        }
+        let token = cl_request_thread_command(mut c, job.host_thread_id, wire)
+        let .Some(value) = token else {
+            s.next_id += 1
+            cl_error_effect(mut s, thread_id, "request-rejected")
+            return false
+        }
+        s.next_id += 1
+        let accepted = job
+        accepted.token = value
+        accepted.owner = .Some(CatalogAuthority.capture(c))
+        s.jobs.push(accepted)
+        s.revision += 1
+        return true
+    }
+    cl_apply_worktree_row(
+        mut c, ClWorktreePatch {
+            thread_id: thread_id.clone(), worktree_path: worktree_path.clone(),
+            worktree_branch: worktree_branch.clone(), now: now.clone()
+        },
+    )
+    if !preserve_provisioning { s.provisioning.retain { id => id != thread_id } }
+    s.revision += 1
+    true
+}

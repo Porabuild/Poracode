@@ -1,0 +1,143 @@
+namespace protocol
+
+test "appearance presets expose all thirteen authored themes and pure resolution rules" {
+    let presets=theme_presets()?
+    assert presets.len()==13 && presets[0].id=="default" && presets[0].name=="Poracode"
+    let ids=Set.new<str>()
+    let empty:Vec<ThemeFile>=[]
+    for preset in presets {
+        assert ids.insert(preset.id.clone()) && !preset.name.is_empty()
+        assert palette_valid(preset.light) && palette_valid(preset.dark)
+        assert resolve_theme_file(presets,empty,preset.id).id==preset.id
+    }
+    assert resolve_theme_file(presets,empty,"does-not-exist").id=="default"
+    assert resolve_theme_file(presets,empty,"lightcode-legacy").id=="poracode-legacy"
+    let custom=ThemeFile {
+        id:"custom:mine",name:"Mine"
+        light:presets[0].light.clone(),dark:presets[0].dark.clone()
+    }
+    assert resolve_theme_file(presets,empty,"custom:missing").id=="default"
+    let list:Vec<ThemeFile>=[custom]
+    assert resolve_theme_file(presets,list,"custom:mine").name=="Mine"
+    assert resolve_theme_dark("light",true)==false
+    assert resolve_theme_dark("dark",false)==true
+    assert resolve_theme_dark("system",true)==true && resolve_theme_dark("system",false)==false
+}
+
+test "theme authoring validation, export and bounded custom theme list preserve compatibility" {
+    let presets=theme_presets()?
+    let base=presets[0].clone()
+    let valid=theme_draft_valid("custom:author",base.name,base.light,base.dark)
+    assert valid
+    assert !theme_draft_valid("default",base.name,base.light,base.dark)
+    assert !theme_draft_valid("custom:author","   ",base.light,base.dark)
+    let long=base.name.clone()
+    while bounded_length(long,1,80) {long.push("a")}
+    assert !theme_draft_valid("custom:author",long,base.light,base.dark)
+    let required_empty=base.light.clone()
+    required_empty.bg=""
+    assert !theme_draft_valid("custom:author",base.name,required_empty,base.dark)
+    let bad_optional=base.dark.clone()
+    bad_optional.composer="#xyz"
+    assert !theme_draft_valid("custom:author",base.name,base.light,bad_optional)
+    let optional_empty=base.dark.clone()
+    optional_empty.composer=""
+    assert theme_draft_valid("custom:author",base.name,base.light,optional_empty)
+    optional_empty.bg="#xyz"
+    assert !theme_draft_valid("custom:author",base.name,base.light,optional_empty)
+    let exported=export_theme("custom:author","  Personal  ",base.light,base.dark)
+    let .Some(json)=exported else {assert false;return}
+    assert !json.contains("\"id\"") && !json.contains("custom:author")
+    let parsed=theme_document(json)?
+    assert parsed.name=="Personal" && parsed.id.is_empty()
+    assert parsed.json(false)==json
+    let padded:Option<ThemeFile> = try theme_document(json.replace("\"Personal\"","\"${long}\""))
+    assert padded.is_none()
+    let huge=json.clone()
+    while huge.len()<=THEME_BYTES {huge.push(" ")}
+    let over:Option<ThemeFile> = try theme_document(huge)
+    assert over.is_none()
+    let candidate=base.clone()
+    candidate.id="custom:author"
+    let updated=updated_custom_themes([],candidate)
+    let .Some(list)=updated else {assert false;return}
+    assert list.len()==1 && list[0].id=="custom:author"
+    let duplicate=updated_custom_themes(list,candidate)
+    let .Some(updated_list)=duplicate else {assert false;return}
+    assert updated_list.len()==1
+        let many:Vec<ThemeFile>=[]
+    for i in 0..THEME_LIMIT {
+        let item=base.clone()
+        item.id="custom:theme-$i"
+        many.push(move item)
+    }
+    let overflow=base.clone()
+    overflow.id="custom:overflow"
+    assert updated_custom_themes(many,overflow).is_none()
+    let existing:Vec<ThemeFile>=[]
+    for id in ["custom:theme-1","custom:theme-3"] {
+        let item=base.clone()
+        item.id=id.clone()
+        existing.push(move item)
+    }
+    let fresh=fresh_theme_id(existing,1)
+    assert custom_id(fresh) && fresh=="custom:theme-2"
+    let emptied=remove_custom_theme(list,"custom:author")
+    assert emptied.is_empty()
+}
+
+test "appearance font stacks, contrast math and token derivation match the renderer rules" {
+    assert resolve_ui_font_stack("") == ""
+    assert resolve_code_font_stack("   ") == ""
+    assert resolve_ui_font_stack("system")==SYSTEM_SANS_STACK
+    assert resolve_ui_font_stack("Inter")=="\"Inter\", \"Geist\", \"Inter\", \"Segoe UI Variable\", \"Segoe UI\", system-ui, sans-serif"
+    assert resolve_code_font_stack("JetBrains Mono")=="\"JetBrains Mono\", \"Geist Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+    let escaped=resolve_code_font_stack("Fira \"Code\"")
+    assert escaped.contains("\"Fira \\22 Code\\22 \"")
+    let newline=resolve_code_font_stack("Bad\nFont")
+    assert newline.contains("Bad")
+    assert newline.contains("\\a")
+    assert newline.contains("\"Bad\\a Font\"")
+    assert valid_font_family("Inter")
+    assert valid_font_family("")
+    assert !valid_font_family("Inter\nBad")
+    assert !valid_font_family("Inter\u{0085}")
+    let long="x"
+    while valid_font_family(long) {long.push("x")}
+    assert utf16_len(long)==257
+    assert chat_column_width("standard")==.Some(920)
+    assert chat_column_width("wide")==.Some(1160)
+    assert chat_column_width("full").is_none()
+    assert normalize_contrast(40)==80 && normalize_contrast(140)==140 && normalize_contrast(127)==127
+    let (soft,base,strong)=contrast_percentages(100)
+    assert soft==3.0 && base==9.0 && strong==15.0
+    let (low_soft,low_base,low_strong)=contrast_percentages(80)
+    assert low_soft==1.0 && low_base==5.0 && low_strong==9.0
+    let (high_soft,high_base,high_strong)=contrast_percentages(140)
+    assert high_soft==7.0 && high_base==17.0 && high_strong==27.0
+    let presets=theme_presets()?
+    let spec=presets[0]
+    let dark=tokens_from(spec.dark,true)
+    assert dark.background==rgb(spec.dark.bg)
+    assert dark.foreground==rgb(spec.dark.fg)
+    assert dark.surface==rgb(spec.dark.surface)
+    assert dark.accent==rgb(spec.dark.accent)
+    let explicit=spec.dark.clone()
+    explicit.composer="#141414"
+    explicit.sidebar="#000000"
+    explicit.fill=.Some(true)
+    explicit.active="#1a1a1a"
+    let controls=tokens_from(explicit,true)
+    assert controls.composer==rgb("#141414")
+    assert controls.sidebar_base==rgb("#000000")
+    assert controls.active==rgb("#1a1a1a")
+    let border=contrast_border(dark.border,dark.foreground,dark.background,100)
+    assert border==dark.border
+    let stronger=contrast_border(dark.border,dark.foreground,dark.background,140)
+    let weaker=contrast_border(dark.border,dark.foreground,dark.background,80)
+    assert stronger!=dark.border && weaker!=dark.border && stronger!=weaker
+}
+
+priv fn tokens_from(p:Palette,dark:bool) -> ThemeTokens {
+    theme_tokens(p,dark)
+}

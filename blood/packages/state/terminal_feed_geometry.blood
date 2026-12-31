@@ -1,0 +1,154 @@
+namespace state
+
+fn terminal_feed_parse_columns(raw: str) -> Vec<TerminalFeedColumnChange> {
+    let out: Vec<TerminalFeedColumnChange> = []
+    if raw.is_empty() || raw == "null" { return move out }
+    let parsed: Option<Vec<TerminalFeedColumnChange>> = try {
+        let row = std.json.Cursor.new(raw)
+        let items: Vec<TerminalFeedColumnChange> = []
+        while row.next_elem()? is .Some(item) {
+            let from = item.field("fromCursor")?.as_u64()?
+            let columns = item.field("columns")?
+            let col: Option<u64> = .None
+            if !(columns.kind()? is .Null) { col = .Some(columns.as_u64()?) }
+            items.push(TerminalFeedColumnChange { from_cursor: from, columns: col })
+        }
+        .Some(items)
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? out
+}
+
+fn terminal_feed_parse_boundaries(raw: str) -> Vec<TerminalFeedGenerationBoundary> {
+    let out: Vec<TerminalFeedGenerationBoundary> = []
+    if raw.is_empty() || raw == "null" { return move out }
+    let parsed: Option<Vec<TerminalFeedGenerationBoundary>> = try {
+        let row = std.json.Cursor.new(raw)
+        let items: Vec<TerminalFeedGenerationBoundary> = []
+        while row.next_elem()? is .Some(item) {
+            let from = item.field("fromCursor")?.as_u64()?
+            let generation = item.field("generation")?.as_str()?
+            items.push(TerminalFeedGenerationBoundary { from_cursor: from, generation })
+        }
+        .Some(items)
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? out
+}
+
+fn terminal_feed_columns_record(mut spans: Vec<TerminalFeedColumnSpan>, from: u64, to: u64, columns: u64) {
+    if to <= from || columns < 20 || columns > 400 { return }
+    if !spans.is_empty() {
+        let last = spans.len() - 1
+        if from < spans[last].to_cursor { return }
+        if spans[last].to_cursor == from && spans[last].columns == columns {
+            spans[last].to_cursor = to
+            return
+        }
+    }
+    spans.push(TerminalFeedColumnSpan { from_cursor: from, to_cursor: to, columns })
+    if spans.len() > 1024 { let _ = spans.try_remove(0) }
+}
+
+fn terminal_feed_columns_install(mut spans: Vec<TerminalFeedColumnSpan>, from: u64, to: u64, changes: Vec<TerminalFeedColumnChange>) {
+    spans.clear()
+    if to <= from || changes.is_empty() { return }
+    let ordered = true
+    let previous = 0u64
+    let first = true
+    for i in 0..changes.len() {
+        let change = changes[i]
+        if !first && change.from_cursor < previous { ordered = false; break }
+        first = false
+        previous = change.from_cursor
+        if change.columns is .Some(c) {
+            if c < 20 || c > 400 { ordered = false; break }
+        }
+    }
+    if !ordered { return }
+    let columns: Option<u64> = .None
+    let index = 0u64
+    while index < changes.len() && changes[index].from_cursor <= from {
+        columns = changes[index].columns
+        index += 1
+    }
+    let span_start = from
+    while index < changes.len() {
+        let marker = changes[index]
+        if marker.from_cursor >= to { break }
+        if columns is .Some(width) {
+            if marker.from_cursor > span_start {
+                terminal_feed_columns_record(mut spans, span_start, marker.from_cursor, width)
+            }
+        }
+        span_start = marker.from_cursor
+        columns = marker.columns
+        index += 1
+    }
+    if columns is .Some(width) {
+        if to > span_start { terminal_feed_columns_record(mut spans, span_start, to, width) }
+    }
+}
+
+priv fn terminal_feed_columns_push(mut changes: Vec<TerminalFeedColumnChange>, cursor: u64, columns: Option<u64>) {
+    if !changes.is_empty() && changes[changes.len() - 1].columns == columns { return }
+    changes.push(TerminalFeedColumnChange { from_cursor: cursor, columns })
+}
+
+fn terminal_feed_columns_snapshot(spans: Vec<TerminalFeedColumnSpan>, from: u64, to: u64) -> Vec<TerminalFeedColumnChange> {
+    let changes: Vec<TerminalFeedColumnChange> = []
+    if to <= from { return move changes }
+    let covered = from
+    for i in 0..spans.len() {
+        let span = spans[i]
+        if span.to_cursor <= from { continue }
+        if span.from_cursor >= to { break }
+        let start = if span.from_cursor < from { from } else { span.from_cursor }
+        if start > covered {
+            terminal_feed_columns_push(mut changes, covered, .None)
+        }
+        let end = if span.to_cursor > to { to } else { span.to_cursor }
+        terminal_feed_columns_push(mut changes, start, .Some(span.columns))
+        covered = end
+    }
+    if covered < to { terminal_feed_columns_push(mut changes, covered, .None) }
+    move changes
+}
+
+fn terminal_feed_columns_known(changes: Vec<TerminalFeedColumnChange>) -> bool {
+    for change in changes {
+        if change.columns.is_some() { return true }
+    }
+    false
+}
+
+fn terminal_feed_boundaries_append(mut list: Vec<TerminalFeedGenerationBoundary>, items: Vec<TerminalFeedGenerationBoundary>) {
+    for item in items {
+        let duplicate = list.any { existing =>
+            existing.from_cursor == item.from_cursor && existing.generation == item.generation
+        }
+        if !duplicate {
+            list.push(item.clone())
+            if list.len() > 256 { let _ = list.try_remove(0) }
+        }
+    }
+}
+
+priv fn terminal_feed_boundaries_filter(list: Vec<TerminalFeedGenerationBoundary>, from: u64, to: u64) -> Vec<TerminalFeedGenerationBoundary> {
+    let out: Vec<TerminalFeedGenerationBoundary> = []
+    for item in list {
+        if item.from_cursor >= from && item.from_cursor <= to { out.push(item.clone()) }
+    }
+    move out
+}
+
+fn terminal_feed_make_snapshot(f: TerminalFeed, authority: bool, replies_from: Option<u64>) -> TerminalFeedSnapshot {
+    let changes = terminal_feed_columns_snapshot(f.cache_columns, f.cache_from, f.cache_cursor)
+    let keep_changes = terminal_feed_columns_known(changes)
+    if !keep_changes { changes.clear() }
+    let boundaries = terminal_feed_boundaries_filter(f.cache_boundaries, f.cache_from, f.cache_cursor)
+    TerminalFeedSnapshot {
+        authority, generation: f.cache_generation.clone(), from_cursor: f.cache_from,
+        to_cursor: f.cache_cursor, data: f.cache_data.clone(), running: f.cache_running,
+        replies_from, cols: f.cache_cols, rows: f.cache_rows,
+        column_changes: move changes, generation_boundaries: move boundaries
+    }
+}

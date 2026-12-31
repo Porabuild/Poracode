@@ -1,0 +1,265 @@
+namespace state
+
+/// Project and thread changes have both a full form and a bounded signal.
+/// Signals and gaps require a new authoritative read. Replayed events carry
+/// the same semantics as live events and must never reset an in-flight write.
+pub fn project_list(list: std.json.Cursor) -> Vec<Project> fails { std.json.Bad, protocol.Rejection } {
+    let rows = list
+    let result: Vec<Project> = []
+    while rows.next_elem()? is .Some(row) {
+        if result.len() >= 100000 { fail .Limit }
+        result.push(project(row)?)
+    }
+    move result
+}
+
+pub fn thread_list(list: std.json.Cursor) -> Vec<Thread> fails { std.json.Bad, protocol.Rejection } {
+    let rows = list
+    let result: Vec<Thread> = []
+    while rows.next_elem()? is .Some(row) {
+        if result.len() >= 250000 { fail .Limit }
+        result.push(thread(row)?)
+    }
+    move result
+}
+
+priv fn replace_agents(mut s: Connection, move updates: Vec<Agent>, wsl: bool) {
+    let original = std.mem.replace(mut s.providers, [])
+    let detached: Vec<Agent> = []
+    for item in original {
+        if (item.environment == "wsl") != wsl { detached.push(item.clone()) }
+    }
+    if wsl {
+        detached.append_cloned(updates)
+        s.providers = move detached
+    } else {
+        updates.append_cloned(detached)
+        s.providers = move updates
+    }
+}
+
+pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> bool
+    fails { std.json.Bad, protocol.Rejection } {
+    let kind = protocol.required(event, "type")?
+    match kind {
+        "thread-runtime-event" => {
+            let id = protocol.required(event, "threadId")?
+            if event.get_field("event")?.is_none() { fail .Invalid }
+            let item = protocol.field_json(event, "event")?
+            let events = "[$item]"
+            s.runtime_batch(id, seq, events)?
+        }
+        "thread-runtime-events" => {
+            let id = protocol.required(event, "threadId")?
+            let events = protocol.field_json(event, "events")?
+            s.runtime_batch(id, seq, events)?
+        }
+        "thread-runtime-events-multi" => {
+            let batches = event.field("batches")?
+            let packet=RuntimeEnvelope {}
+            while batches.next_elem()? is .Some(batch) {
+                let id = protocol.required(batch, "threadId")?
+                let events = protocol.field_json(batch, "events")?
+                packet.read(s,id,seq,events)?
+            }
+            s.publish_envelope(seq,move packet)?
+        }
+        "thread-pending-steer" | "thread-follow-up-queue" => {
+            let id = protocol.required(event, "threadId")?
+            if kind == "thread-pending-steer" {
+                let raw = event.field("pending")?
+                let next: Option<protocol.Staged> = if raw.kind()? is .Null { .None } else { .Some(protocol.staged(raw, false)?) }
+                let i = s.control(id)?
+                s.controls[i].steer = move next
+                s.controls[i].steer_seq = seq
+            } else {
+                let raw = event.field("queue")?
+                let next: Option<protocol.QueueState> = if raw.kind()? is .Null { .None } else { .Some(protocol.queue_state(raw)?) }
+                let i = s.control(id)?
+                s.controls[i].queue.record(id, seq, move next)
+            }
+            if id == s.timeline.thread { s.refresh_control() }
+        }
+        "thread-state" => {
+            let id = protocol.required(event, "threadId")?
+            let status = protocol.required(event, "status")?
+            let attention = protocol.required(event, "attention")?
+            let has_ended=event.get_field("lastTurnEndedAt")?.is_some()
+            let ended=event.str_or("lastTurnEndedAt","")?
+            let has_error = event.opt_field("errorMessage")?.is_some()
+            let error = if has_error { event.field("errorMessage")?.as_str()? } else { "" }
+            let has_config = event.opt_field("config")?.is_some()
+            let config = if has_config { protocol.field_json(event, "config")? } else { "" }
+            let slot=s.control(id)?
+            s.demand.dirty = true
+            s.thread_seq = seq
+            s.controls[slot].request_seq=seq
+            let wall = s.wall_ms
+            for thread in mut s.workspace.threads {
+                if thread.id == id {
+                    thread.enter_status(status, wall)
+                    if has_ended {thread.last_ended=ended.clone()}
+                    thread.status = status.clone()
+                    thread.attention = attention.clone()
+                    if has_error { thread.error = error.clone() }
+                    else if status != "error" { thread.error = "" }
+                    if has_config { thread.config = config.clone() }
+                    break
+                }
+            }
+        }
+        "schedule-upserted" | "schedule-deleted" | "schedule-run-updated" => {
+            // The event may be a redacted notification. The selected owner
+            // supplies the full snapshot, run history and filtered inbox.
+            let id=event.str_or("scheduleId","")??""
+            if s.schedule_notice is .Some(previous) && previous!=id {
+                // A replay can deliver changes to several tasks before projection.
+                s.schedule_notice=.Some("")
+            } else {s.schedule_notice=.Some(id)}
+            s.schedules_seq=seq
+        }
+        "remote-projects-changed" => {
+            if event.str_or("mode", "")? == "signal" { return s.refresh_projects(seq)? }
+            s.workspace.projects = project_list(event.field("projects")?)?
+            s.project_generation += 1
+            s.workspace.index_threads()
+            s.demand.dirty = true
+            s.project_seq = seq
+        }
+        "remote-threads-changed" => {
+            let ids = event.field("threadIds")?.decode<Vec<str>>()?
+            if (ids.any { id => id.is_empty() }) { fail .Invalid }
+            if event.bool_or("deleted", false)? {
+                s.workspace.threads.retain { thread => !ids.contains(thread.id) }
+                s.requests.retain { e => !ids.contains(e.thread) }
+                s.controls.retain { entry => !ids.contains(entry.thread) }
+                s.aux_threads.retain { tid => !ids.contains(tid) }
+                s.aux_events.retain { batch => !ids.contains(batch.thread) }
+                s.aux_overflow.retain { tid => !ids.contains(tid) }
+                if ids.contains(s.timeline.thread) { s.select_thread("")? }
+            }
+            return s.refresh_threads(seq)?
+        }
+        "windows-agent-statuses" | "wsl-agent-statuses" => {
+            let statuses = event.field("statuses")?
+            let updates: Vec<Agent> = []
+            while statuses.next_elem()? is .Some(item) {
+                if updates.len() >= 2048 { fail .Limit }
+                updates.push(agent(item)?)
+            }
+            replace_agents(mut s, move updates, kind == "wsl-agent-statuses")
+            if kind == "wsl-agent-statuses" { s.wsl_loaded = true; s.wsl_agents_seq=seq }
+            else { s.native_loaded = true; s.windows_agents_seq=seq }
+            s.agent_seq = seq
+            s.refresh_picker()?
+        }
+        "agent-status-updated" => {
+            let update = agent(event.field("status")?)?
+            let found: Option<u64> = for i in 0..s.providers.len() {
+                let current = s.providers[i]
+                if current.kind == update.kind && current.environment == update.environment && current.distro == update.distro { break Option.Some(i) }
+            } else { .None }
+            if found is .Some(i) { s.providers[i] = move update }
+            else {
+                if s.providers.len() >= 2048 { fail .Limit }
+                s.providers.push(move update)
+            }
+            s.agent_seq = seq
+            s.refresh_picker()?
+        }
+        // Safe-parse these optional broadcasts independently. As in the
+        // renderer, a malformed hint is ignored without losing the cursor.
+        "remote-forge-activity"=>s.forge_event(event)
+        "remote-user-notification"=>s.notice_event(event,seq)
+        "remote-git-summaries" => {
+            s.workspace.summaries = protocol.summaries(event.field("summaries")?)?
+            s.workspace.git_summaries = protocol.field_json(event, "summaries")?
+            s.thread_seq = seq
+        }
+        "remote-git-state" => {
+            if s.workspace.git.patch(event.field("patch")?)? { s.demand.tree_signal(s.workspace.git)? }
+        }
+        "thread-scrollback-resync" | "thread-stream-generation" => {
+            let id = protocol.required(event, "threadId")?
+            if kind == "thread-stream-generation" {
+                let generation=protocol.required(event, "generation")?
+                let from=event.field("fromCursor")?.as_u64()?
+                if (s.terminals.find_index {pane=>pane.id==id}) is .Some(i) {
+                    let effects=s.terminals[i].generation_boundary(from,generation)
+                    s.present_terminal(i,effects)?
+                }
+            } else if (s.terminals.any { pane => pane.id == id }) { s.watch_terminal(id, true)? }
+        }
+        "thread-exited" | "thread-reset" => {
+            s.demand.dirty = true
+            let id = protocol.required(event, "threadId")?
+            if kind == "thread-exited" {
+                let _ = protocol.exit_code(event)?
+                let wall=std.num.max(0i64,s.wall_ms).to_f64()
+                task_progress_exit_thread(mut s.progress,id,wall)
+            } else {
+                task_progress_drop_live_thread(mut s.progress,id)
+            }
+            if id==s.timeline.thread {s.task_sequence=std.num.max(s.task_sequence,seq)}
+            else {s.progress.park(id,seq)}
+            s.thread_seq = seq
+            s.requests.retain { prior => prior.thread != id }
+            s.controls.retain { prior => prior.thread != id }
+            if id == s.timeline.thread {
+                s.history_prompt_changed=true
+                s.timeline.open_turn = ""
+                s.timeline.requests.clear()
+                s.timeline.pending_steer = .None
+                s.timeline.pending_steer_seq = seq
+                if kind == "thread-reset" {
+                    s.timeline = Timeline.new(id, s.nonce)
+                    s.read_thread(id)?
+                }
+            }
+            for i in 0..s.terminals.len() {
+                if s.terminals[i].id != id { continue }
+                if kind == "thread-reset" {
+                    s.watch_terminal(id, true)?
+                } else {
+                    let code=protocol.exit_code(event)?
+                    let effects=s.terminals[i].mark_exited(code)
+                    for effect in effects {s.terminals[i].route_effect(effect)}
+                    s.terminals[i].due_ms=0
+                }
+                break
+            }
+            for thread in mut s.workspace.threads {
+                if thread.id == id { thread.status = if kind == "thread-reset" { "idle" } else { "exited" } }
+            }
+        }
+        _ => return false
+    }
+    true
+}
+
+pub fn Connection.caught_up(mut s: Connection) fails { protocol.Rejection } {
+    if s.cursor < s.replay_through { return }
+    if s.phase == .Recovering || s.phase == .Synchronizing {
+        s.phase = .Live
+        s.demand.dirty = true
+        if s.awaiting_baseline() {
+            // The socket has caught up. The follow-up snapshot owns the
+            // catalog and reopens the selected history after validation.
+            s.recovering=false
+            return
+        }
+        if !s.recovering { s.hydrate()? } else {
+            s.restore_terminals()?
+            if s.mirror.requested && !s.mirror.paused && s.permits("browser-state") { s.watch_browser(true)? }
+            if !s.timeline.thread.is_empty() {
+                let id = s.timeline.thread.clone()
+                s.select_thread(id)?
+            } else if !s.aux_threads.is_empty() {
+                s.follow("")?
+            }
+        }
+        s.restore_vision()
+        s.continue_pages()?
+        s.recovering = false
+    }
+}

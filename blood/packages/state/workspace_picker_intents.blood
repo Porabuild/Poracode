@@ -1,0 +1,198 @@
+namespace state
+
+/// Choose a rendered menu key. Submenu triggers push a nested layer; action
+/// items emit one intent and close the filter/overflow stack.
+pub fn WorkspacePicker.choose_action(mut s: WorkspacePicker, key: str) -> bool {
+    if s.layers.len() < 2 { return false }
+    let top = s.layers[s.layers.len() - 1]
+    let rows = wp_picker_filter_rows(s)
+    let .Some(entry) = wp_picker_find_entry(rows, s.layers[1].project_id) else { return false }
+    let items = if top.kind == "project" {
+        wp_view_project_items(s, entry, Catalog.source(), s.mobile)
+    } else if top.kind == "submenu" {
+        wp_view_submenu_items(s, entry, top.submenu_id, Catalog.source(), if s.mobile { "button" } else { "menuitem" })
+    } else {
+        return false
+    }
+    let mut_index: Option<u64> = .None
+    let mut_end_action = false
+    for i in 0..items.len() {
+        let item = items[i]
+        if item.id == key && !key.is_empty() {
+            if item.disabled { return false }
+            mut_index = .Some(i)
+            break
+        }
+        if !item.end_action_id.is_empty() && item.end_action_id == key {
+            if item.end_action_disabled { return false }
+            mut_index = .Some(i)
+            mut_end_action = true
+            break
+        }
+    }
+    let .Some(item_index) = mut_index else { return false }
+    let item = items[item_index]
+    if item.has_submenu {
+        return s.open_submenu(item.submenu_id)
+    }
+    let project_id = entry.meta.id.clone()
+    let intent: Option<WorkspacePickerIntent> = if mut_end_action || key.starts_with("stop-action:") {
+        if key.len() <= 12 { return false }
+        .Some(.StopAction { project_id: project_id.clone(), action_id: key[12..key.len()].clone() })
+    } else if key == "project-settings" {
+        .Some(.ProjectSettings { project_id: project_id.clone() })
+    } else if key == "open-terminal" {
+        .Some(.OpenTerminal { project_id: project_id.clone() })
+    } else if key == "git-review" {
+        .Some(.GitReview { project_id: project_id.clone() })
+    } else if key == "github-actions" {
+        .Some(.GitHubActions { project_id: project_id.clone() })
+    } else if key == "git-sync" {
+        .Some(.GitSync { project_id: project_id.clone() })
+    } else if key == "toggle-disabled" {
+        .Some(.ToggleDisabled { project_id: project_id.clone(), disabled: !entry.meta.disabled })
+    } else if key == "stop-syncing" {
+        .Some(.StopSyncing { server_id: entry.meta.remote_server.clone(), remote_id: entry.meta.remote_id.clone() })
+    } else if key == "remove-project" {
+        .Some(.RemoveProject { project_id: project_id.clone() })
+    } else if key.starts_with("action:") {
+        if key.len() <= 7 { return false }
+        .Some(.RunAction { project_id: project_id.clone(), action_id: key[7..key.len()].clone() })
+    } else if key == "workspace:unfiled" {
+        .Some(.SetWorkspace { project_id: project_id.clone(), workspace_id: "" })
+    } else if key.starts_with("workspace:") {
+        if key.len() <= 10 { return false }
+        .Some(.SetWorkspace { project_id: project_id.clone(), workspace_id: key[10..key.len()].clone() })
+    } else if key.starts_with("environment-separate:") {
+        if key.len() <= 21 { return false }
+        .Some(.SeparateEnvironment { project_id: key[21..key.len()].clone() })
+    } else if key.starts_with("environment-combine:") {
+        if key.len() <= 20 { return false }
+        .Some(.CombineEnvironment { project_id: project_id.clone(), other_project_id: key[20..key.len()].clone() })
+    } else {
+        .None
+    }
+    let .Some(value) = intent else { return false }
+    s.intent = .Some(value)
+    s.intent_seq += 1
+    wp_picker_close(mut s)
+    true
+}
+
+/// Semantic key of the last picked action (`project-settings`, `open-terminal`,
+/// `toggle-disabled`, `stop-syncing`, `remove-project`, `set-workspace`, ...).
+pub fn WorkspacePicker.last_intent_kind(s: WorkspacePicker) -> str {
+    if s.intent is .Some(intent) {
+        match intent {
+            .ProjectSettings { .. } => return "project-settings"
+            .OpenTerminal { .. } => return "open-terminal"
+            .GitReview { .. } => return "git-review"
+            .GitHubActions { .. } => return "github-actions"
+            .GitSync { .. } => return "git-sync"
+            .RunAction { .. } => return "run-action"
+            .StopAction { .. } => return "stop-action"
+            .ToggleDisabled { .. } => return "toggle-disabled"
+            .StopSyncing { .. } => return "stop-syncing"
+            .RemoveProject { .. } => return "remove-project"
+            .SetWorkspace { .. } => return "set-workspace"
+            .SeparateEnvironment { .. } => return "separate-environment"
+            .CombineEnvironment { .. } => return "combine-environment"
+        }
+    }
+    ""
+}
+
+/// Target project id of the last picked action, when it has one.
+pub fn WorkspacePicker.last_intent_project(s: WorkspacePicker) -> str {
+    if s.intent is .Some(intent) {
+        match intent {
+            .ProjectSettings { project_id } => return project_id.clone()
+            .OpenTerminal { project_id } => return project_id.clone()
+            .GitReview { project_id } => return project_id.clone()
+            .GitHubActions { project_id } => return project_id.clone()
+            .GitSync { project_id } => return project_id.clone()
+            .RunAction { project_id, .. } => return project_id.clone()
+            .StopAction { project_id, .. } => return project_id.clone()
+            .ToggleDisabled { project_id, .. } => return project_id.clone()
+            .RemoveProject { project_id } => return project_id.clone()
+            .SetWorkspace { project_id, .. } => return project_id.clone()
+            .SeparateEnvironment { project_id } => return project_id.clone()
+            .CombineEnvironment { project_id, .. } => return project_id.clone()
+            _ => return ""
+        }
+    }
+    ""
+}
+
+/// Run action id of the last Run/Stop action intent.
+pub fn WorkspacePicker.last_intent_action(s: WorkspacePicker) -> str {
+    if s.intent is .Some(intent) {
+        match intent {
+            .RunAction { action_id, .. } => return action_id.clone()
+            .StopAction { action_id, .. } => return action_id.clone()
+            _ => return ""
+        }
+    }
+    ""
+}
+
+/// Requested disabled flag of the last ToggleDisabled intent.
+pub fn WorkspacePicker.last_intent_disabled(s: WorkspacePicker) -> bool {
+    if s.intent is .Some(intent) {
+        match intent {
+            .ToggleDisabled { disabled, .. } => return disabled
+            _ => return false
+        }
+    }
+    false
+}
+
+/// Paired server id of the last StopSyncing intent.
+pub fn WorkspacePicker.last_intent_server(s: WorkspacePicker) -> str {
+    if s.intent is .Some(intent) {
+        match intent {
+            .StopSyncing { server_id, .. } => return server_id.clone()
+            _ => return ""
+        }
+    }
+    ""
+}
+
+/// Host-local project id of the last StopSyncing intent.
+pub fn WorkspacePicker.last_intent_remote(s: WorkspacePicker) -> str {
+    if s.intent is .Some(intent) {
+        match intent {
+            .StopSyncing { remote_id, .. } => return remote_id.clone()
+            _ => return ""
+        }
+    }
+    ""
+}
+
+/// Target workspace id (empty means unfiled) of the last SetWorkspace intent.
+pub fn WorkspacePicker.last_intent_workspace(s: WorkspacePicker) -> str {
+    if s.intent is .Some(intent) {
+        match intent {
+            .SetWorkspace { workspace_id, .. } => return workspace_id.clone()
+            _ => return ""
+        }
+    }
+    ""
+}
+
+/// Other logical project/group id of the last CombineEnvironment intent.
+pub fn WorkspacePicker.last_intent_other(s: WorkspacePicker) -> str {
+    if s.intent is .Some(intent) {
+        match intent {
+            .CombineEnvironment { other_project_id, .. } => return other_project_id.clone()
+            _ => return ""
+        }
+    }
+    ""
+}
+
+/// Project the current state to a render-ready view using the catalog's
+/// exact message ids.
+pub fn WorkspacePicker.view(s: WorkspacePicker, catalog: Catalog) -> WorkspacePickerView {
+    workspace_picker_view(s, catalog)
+}

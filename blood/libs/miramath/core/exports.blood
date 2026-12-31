@@ -1,14 +1,18 @@
 namespace miramath
 
+/// Return the stable miramath C/Wasm ABI version.
 @export("miramath_abi_version")
 pub fn abi_version() -> u32 { 1 }
 
+/// Return the process heap allocation counter for FFI budget checks.
 @export("miramath_allocs")
 pub fn allocations() -> u64 { std.perf.heap_allocs() }
 
+/// Return the byte size of one parsed math Node record.
 @export("miramath_node_bytes")
 pub fn node_bytes() -> u32 { std.mem.size_of<Node>().to_u32() }
 
+/// Return the byte size of one layout Command record.
 @export("miramath_command_bytes")
 pub fn command_bytes() -> u32 { std.mem.size_of<Command>().to_u32() }
 

@@ -1,0 +1,355 @@
+namespace state
+
+pub const MAX_REPO_STATUS_CONCURRENCY: u64 = 4
+
+pub struct ProjectRepoEntry {
+    pub id: str
+    pub name: str
+    pub path: str
+    pub is_root: bool = false
+    pub branch: str = ""
+    pub base_branch: str = ""
+    pub base_branch_missing: bool = false
+    pub state: str = "ready"
+    pub hidden: bool = false
+    pub in_use: bool = false
+    pub additions: u64 = 0
+    pub deletions: u64 = 0
+    pub uncommitted: u64 = 0
+    pub unpushed: u64 = 0
+    pub kept: bool = false
+}
+
+pub struct ProjectReposEntry {
+    pub project_id: str
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub repos: Vec<ProjectRepoEntry> = []
+    pub loading: bool = false
+    pub loaded: bool = false
+    pub error: str = ""
+    pub unsupported_host: bool = false
+    pub reread_needed: bool = false
+    pub saved_generation: u64 = 0
+    pub read_generation: u64 = 0
+    pub active_token: u64 = 0
+}
+
+pub struct ProjectReposStore {
+    pub entries: Vec<ProjectReposEntry> = []
+    pub seen_multi_projects: Vec<str> = []
+}
+
+pub fn ProjectReposStore.new() -> ProjectReposStore { ProjectReposStore {} }
+
+priv fn prs_find_index(entries: [ProjectReposEntry], project_id: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].project_id == project_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn ProjectReposStore.entry_of(s: ProjectReposStore, project_id: str) -> Option<ProjectReposEntry> {
+    let .Some(i) = prs_find_index(s.entries.view_of(), project_id) else { return .None }
+    .Some(s.entries[i].clone())
+}
+
+pub fn ProjectReposStore.seen_multi(s: ProjectReposStore, project_id: str) -> bool {
+    s.seen_multi_projects.contains(project_id)
+}
+
+/// Coalesces simultaneous reads for one project, skips older hosts that lack
+/// multi-repo listing until their host/epoch changes, and refuses offline hosts.
+pub fn ProjectReposStore.begin_list(
+    mut s: ProjectReposStore,
+    mut c: Connection,
+    project_id: str,
+) -> u64 {
+    if project_id.is_empty() || c.phase != .Live { return 0 }
+    let idx = prs_find_index(s.entries.view_of(), project_id)
+    let pos = if idx is .Some(i) { i } else {
+        s.entries.push(ProjectReposEntry { project_id: project_id.clone(), host_id: c.host_id.clone(), epoch: c.epoch })
+        s.entries.len() - 1
+    }
+    if s.entries[pos].host_id != c.host_id || s.entries[pos].epoch != c.epoch {
+        s.entries[pos].host_id = c.host_id.clone()
+        s.entries[pos].epoch = c.epoch
+        s.entries[pos].unsupported_host = false
+        s.entries[pos].active_token = 0
+        s.entries[pos].loading = false
+    }
+    if s.entries[pos].unsupported_host { return 0 }
+    if s.entries[pos].loading { return s.entries[pos].active_token }
+    if !c.can_call("listProjectRepositories") {
+        s.entries[pos].error = "Permission denied"
+        return 0
+    }
+    let payload: Option<str> = try protocol.project_options_repo_list_payload(project_id, false)
+    let .Some(body) = payload else {
+        s.entries[pos].error = "Couldn't load repositories."
+        return 0
+    }
+    let issued: Option<u64> = try c.call("listProjectRepositories", body)
+    let token = issued ?? 0
+    if token == 0 {
+        s.entries[pos].error = "Couldn't load repositories."
+        return 0
+    }
+    s.entries[pos].loading = true
+    s.entries[pos].active_token = token
+    s.entries[pos].read_generation = s.entries[pos].saved_generation
+    s.entries[pos].reread_needed = false
+    token
+}
+
+pub fn ProjectReposStore.finish_list(
+    mut s: ProjectReposStore,
+    project_id: str,
+    token: u64,
+    ok: bool,
+    error: str,
+    unsupported: bool,
+    missing_scope: bool,
+    rows: Vec<ProjectRepoEntry>,
+) -> bool {
+    let .Some(pos) = prs_find_index(s.entries.view_of(), project_id) else { return false }
+    if s.entries[pos].active_token != token && token != 0 { return false }
+    s.entries[pos].loading = false
+    s.entries[pos].active_token = 0
+    if unsupported && !missing_scope {
+        s.entries[pos].unsupported_host = true
+        s.entries[pos].loaded = true
+        s.entries[pos].error = ""
+        return false
+    }
+    if !ok {
+        s.entries[pos].error = if error.is_empty() { "Couldn't load repositories." } else { error.clone() }
+        return s.entries[pos].reread_needed
+    }
+    // Never let a slow read overwrite a newer saved setting.
+    if s.entries[pos].read_generation < s.entries[pos].saved_generation {
+        return true
+    }
+    s.entries[pos].repos = rows.clone()
+    s.entries[pos].loaded = true
+    s.entries[pos].error = ""
+    if rows.len() > 1 && !s.seen_multi_projects.contains(project_id) {
+        s.seen_multi_projects.push(project_id.clone())
+    }
+    s.entries[pos].reread_needed
+}
+
+pub fn ProjectReposStore.mark_saved(mut s: ProjectReposStore, project_id: str) {
+    let .Some(pos) = prs_find_index(s.entries.view_of(), project_id) else { return }
+    s.entries[pos].saved_generation += 1
+}
+
+pub fn ProjectReposStore.invalidate_host(mut s: ProjectReposStore, host_id: str) -> Vec<str> {
+    let due: Vec<str> = []
+    for i in 0..s.entries.len() {
+        if s.entries[i].host_id != host_id { continue }
+        if s.entries[i].loading { s.entries[i].reread_needed = true }
+        else if !s.entries[i].unsupported_host { due.push(s.entries[i].project_id.clone()) }
+    }
+    due
+}
+
+pub struct RepositoryScope {
+    pub project_root: str
+    pub repo_path: str
+    pub is_root: bool = false
+    pub worktree_root: str = ""
+}
+
+pub fn normalize_repo_path(path: str, windows: bool) -> str {
+    let clean = path.replace("\\", "/")
+    let end = clean.len()
+    while end > 1 && clean.byte(end - 1) == 47 { end -= 1 }
+    let trimmed = if end < clean.len() { clean[0..end].clone() } else { clean }
+    if windows { std.text.ascii_lower_str(trimmed) } else { trimmed }
+}
+
+pub fn resolve_repository_scope(
+    project_root: str,
+    repo_path: str,
+    worktree_root: str,
+    windows: bool,
+) -> RepositoryScope {
+    let norm_project = normalize_repo_path(project_root, windows)
+    let norm_repo = normalize_repo_path(repo_path, windows)
+    let is_root = norm_repo.is_empty() || norm_repo == norm_project
+    RepositoryScope {
+        project_root: project_root.clone(),
+        repo_path: if is_root { project_root.clone() } else { repo_path.clone() },
+        is_root,
+        worktree_root: worktree_root.clone(),
+    }
+}
+
+pub struct RepoStatusRow {
+    pub repo_id: str
+    pub path: str
+    pub branch: str = ""
+    pub additions: u64 = 0
+    pub deletions: u64 = 0
+    pub error: str = ""
+}
+
+pub struct RepoStatusBatch {
+    pub surface_open: bool = false
+    pub caller_repo_id: str = ""
+    pub pending: Vec<str> = []
+    pub inflight: Vec<str> = []
+    pub rows: Vec<RepoStatusRow> = []
+}
+
+pub fn RepoStatusBatch.new() -> RepoStatusBatch { RepoStatusBatch {} }
+
+pub fn RepoStatusBatch.schedule(mut b: RepoStatusBatch, repo_ids: Vec<str>, caller_repo_id: str) -> Vec<str> {
+    b.surface_open = true
+    b.caller_repo_id = caller_repo_id.clone()
+    let started: Vec<str> = []
+    for id in repo_ids {
+        if id == caller_repo_id || b.inflight.contains(id) || b.pending.contains(id) { continue }
+        if b.inflight.len() < MAX_REPO_STATUS_CONCURRENCY {
+            b.inflight.push(id.clone())
+            started.push(id.clone())
+        } else {
+            b.pending.push(id.clone())
+        }
+    }
+    started
+}
+
+pub fn RepoStatusBatch.complete(mut b: RepoStatusBatch, repo_id: str, path: str, ok: bool, is_repo: bool, branch: str, adds: u64, dels: u64, err: str) -> Option<str> {
+    b.inflight.retain { id => id != repo_id }
+    let msg = if !ok { if err.is_empty() { "Failed to read repository status." } else { err.clone() } }
+        else if !is_repo { "Folder is not a Git repository." }
+        else { "" }
+    let row = RepoStatusRow { repo_id: repo_id.clone(), path: path.clone(), branch: branch.clone(), additions: adds, deletions: dels, error: msg }
+    let updated = for i in 0..b.rows.len() {
+        if b.rows[i].repo_id == repo_id { b.rows[i] = row.clone(); break true }
+    } else { false }
+    if !updated { b.rows.push(row) }
+    if b.surface_open && !b.pending.is_empty() && b.inflight.len() < MAX_REPO_STATUS_CONCURRENCY {
+        let next = b.pending[0].clone()
+        let _ = b.pending.try_remove(0)
+        b.inflight.push(next.clone())
+        return .Some(next)
+    }
+    .None
+}
+
+pub fn RepoStatusBatch.close(mut b: RepoStatusBatch) {
+    b.surface_open = false
+    b.pending.clear()
+    b.inflight.clear()
+}
+
+pub struct CheckpointTurnFile {
+    pub turn: u64
+    pub repo_id: str
+    pub repo_name: str
+    pub path: str
+}
+
+pub struct CheckpointRepoGroup {
+    pub repo_id: str
+    pub repo_name: str
+    pub files: Vec<str> = []
+}
+
+/// Groups rewind files per repository in project order and keeps removed repos named.
+pub fn checkpoint_repositories_for_rewind(
+    project_repo_order: Vec<str>,
+    files: Vec<CheckpointTurnFile>,
+    rewind_from_turn: u64,
+) -> Vec<CheckpointRepoGroup> {
+    let groups: Vec<CheckpointRepoGroup> = []
+    for f in files {
+        if f.turn < rewind_from_turn { continue }
+        let found = for i in 0..groups.len() {
+            if groups[i].repo_id == f.repo_id {
+                if !groups[i].files.contains(f.path) { groups[i].files.push(f.path.clone()) }
+                break true
+            }
+        } else { false }
+        if !found {
+            groups.push(CheckpointRepoGroup { repo_id: f.repo_id.clone(), repo_name: f.repo_name.clone(), files: [f.path.clone()] })
+        }
+    }
+    let ordered: Vec<CheckpointRepoGroup> = []
+    for id in project_repo_order {
+        for g in groups {
+            if g.repo_id == id { ordered.push(g.clone()) }
+        }
+    }
+    for g in groups {
+        if !project_repo_order.contains(g.repo_id) { ordered.push(g.clone()) }
+    }
+    ordered
+}
+
+pub struct GitCapabilities {
+    pub is_repo: bool = false
+    pub has_branch: bool = false
+    pub has_remote: bool = false
+    pub is_github: bool = false
+    pub github_owner: str = ""
+    pub github_repo: str = ""
+    pub is_pushed: bool = false
+}
+
+pub fn derive_git_capabilities(
+    project_known: bool,
+    is_repo: bool,
+    branch: str,
+    tracking: str,
+    ahead: u64,
+    remote_url: str,
+    worktree_override: Option<GitCapabilities>,
+) -> GitCapabilities {
+    if worktree_override is .Some(wt) { return wt.clone() }
+    if !project_known { return GitCapabilities {} }
+    let has_remote = !remote_url.is_empty()
+    let lower = std.text.ascii_lower_str(remote_url)
+    let is_github = lower.contains("github.com")
+    let owner = ""
+    let repo = ""
+    if is_github {
+        let stripped = remote_url.replace("git@github.com:", "").replace("https://github.com/", "").replace("http://github.com/", "").replace(".git", "")
+        let parts: Vec<str> = []
+        for p in stripped.split("/") { if !p.is_empty() { parts.push(p.clone()) } }
+        if parts.len() >= 2 { owner = parts[0].clone(); repo = parts[1].clone() }
+    }
+    GitCapabilities {
+        is_repo,
+        has_branch: !branch.is_empty() && branch != "HEAD",
+        has_remote,
+        is_github,
+        github_owner: owner,
+        github_repo: repo,
+        is_pushed: !tracking.is_empty() && ahead == 0,
+    }
+}
+
+pub fn pr_merge_should_auto_done(pr_state: str, thread_done: bool, branch_matches: bool) -> bool {
+    pr_state == "merged" && !thread_done && branch_matches
+}
+
+pub fn pr_merge_should_sync_base(merged_base: str, active_branch: str, has_uncommitted: bool) -> bool {
+    !merged_base.is_empty() && merged_base == active_branch && !has_uncommitted
+}
+
+/// Dispatches read-only forge/gh/diff procedures and pr-watch-check route on the active host.
+pub fn call_forge_or_diff_read(mut c: Connection, op: str, body: str) -> u64 {
+    if !c.can_call(op) { return 0 }
+    let issued: Option<u64> = try c.call(op, body)
+    issued ?? 0
+}
+
+pub fn call_pr_watch_check(mut c: Connection, body: str) -> u64 {
+    if c.phase != .Live || protocol.route("pr-watch-check").is_none() { return 0 }
+    let issued: Option<u64> = try c.call("forgeGetPrChecks", body)
+    issued ?? 0
+}

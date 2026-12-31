@@ -1,0 +1,403 @@
+namespace state
+
+/// DOM element that owns a registered pointer's capture.
+@derive(Copy, Eq)
+pub enum ImageMotionCaptureTarget { Stage, Image }
+
+/// Pointer event delivered to the stage. Coordinates and timestamps are the
+/// browser event's client values and `timeStamp`; `track_x` is the computed
+/// current track translation when a finger lands on a running settle.
+pub struct ImageMotionPointerEvent {
+    pub pointer_id: u64 = 0
+    pub pointer_type: str = ""
+    pub button: i64 = 0
+    pub client_x: f64 = 0.0
+    pub client_y: f64 = 0.0
+    pub time_stamp: f64 = 0.0
+    pub target_is_image: bool = false
+    pub track_x: f64 = 0.0
+}
+
+/// Wheel event delivered to the stage.
+@derive(Copy, Eq)
+pub struct ImageMotionWheelEvent {
+    pub ctrl_key: bool = false
+    pub delta_y: f64 = 0.0
+    pub delta_mode: u64 = 0
+    pub client_x: f64 = 0.0
+    pub client_y: f64 = 0.0
+    pub time_stamp: f64 = 0.0
+}
+
+/// Native WebKit gesture event. Non-finite client coordinates fall back to the
+/// stage origin, mirroring a gesture with no reported anchor.
+@derive(Copy, Eq)
+pub struct ImageMotionGestureEvent {
+    pub scale: f64 = 1.0
+    pub client_x: f64 = 0.0
+    pub client_y: f64 = 0.0
+}
+
+/// What the caller must do after a pointer event: prevent the default action,
+/// take or release DOM pointer capture, and run close/confirm/navigation hooks.
+@derive(Copy, Eq)
+pub struct ImageMotionPointerOutcome {
+    pub prevented: bool = false,
+    pub registered: bool = false,
+    pub captured: Option<ImageMotionCaptureTarget> = .None,
+    pub released: Option<ImageMotionCaptureTarget> = .None,
+    pub close_now: bool = false,
+    pub close_deferred: bool = false,
+    pub confirm_close: bool = false,
+    pub navigates: bool = false,
+    pub navigated_now: bool = false
+}
+
+/// Native gesture handling result.
+@derive(Copy, Eq)
+pub struct ImageMotionGestureOutcome {
+    pub prevented: bool = false,
+    pub applied: bool = false,
+    pub suppress_click: bool = false
+}
+
+/// One registered pointer. Recent horizontal and vertical samples stay with
+/// the pointer and are shared across moves, so release velocity is measured
+/// over the last 100 ms without copying collections on every move.
+pub struct ImageMotionPointer {
+    pub pointer_id: u64 = 0
+    pub pointer_type: str = ""
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub start_x: f64 = 0.0
+    pub start_y: f64 = 0.0
+    pub image_key: str = ""
+    pub reset_revision: u64 = 0
+    pub capture: ImageMotionCaptureTarget = .Stage
+    pub samples: Vec<VelocitySample> = []
+    pub vertical_samples: Vec<VelocitySample> = []
+}
+
+/// Complete image lightbox gesture state: zoom/pan, swipe pager, swipe-down
+/// dismiss, captured pointers and WebKit gesture ownership. Composite events
+/// combine the pure sub-state machines exactly as the renderer hooks do.
+pub struct ImageMotion {
+    pub zoom: ImageMotionZoom = ImageMotionZoom {}
+    pub pager: ImageMotionPager = ImageMotionPager {}
+    pub dismiss: ImageMotionDismiss = ImageMotionDismiss {}
+    pub stage: ImageMotionStageRect = ImageMotionStageRect {}
+    pub image_metrics: Option<CanvasImageMetrics> = .None
+    /// Dialog viewport height used by a dismissal drag.
+    pub dismiss_height: f64 = 0.0
+    pub reduced_motion: bool = false
+    pub has_confirm_close: bool = false
+    /// False on a video stage, where the view attaches no stage gestures.
+    pub gestures_enabled: bool = true
+    /// False where the view passes no dismiss controller (canvas editing).
+    pub dismiss_enabled: bool = true
+    /// False where the view passes no swipe controller (canvas editing).
+    pub swipe_enabled: bool = true
+    pub has_image: bool = true
+    pub image_key: str = ""
+    /// Effective current image key used for pointer generation ownership.
+    pub generation_key: str = ""
+    /// Monotonic zoom reset generation; navigation bumps it.
+    pub reset_revision: u64 = 0
+    pub pointers: Vec<ImageMotionPointer> = []
+    pub suppress_click: bool = false,
+    pub preserve_click_suppression: bool = false,
+    pub had_multi_touch: bool = false,
+    pub swipe_locked: bool = false,
+    pub dismiss_decided: bool = false,
+    pub dismiss_locked: bool = false,
+    pub zoom_gesture_decided: bool = false,
+    pub edges_at_start: ImageMotionPanEdges = ImageMotionPanEdges {}
+}
+
+/// Initial gesture state for a lightbox page showing `image_key`.
+pub fn image_motion_new(
+    page_key: str,
+    index: u64,
+    count: u64,
+    image_key: str,
+) -> ImageMotion {
+    ImageMotion {
+        pager: image_motion_pager_initial(page_key, index, count),
+        dismiss: image_motion_dismiss_initial(page_key),
+        image_key: image_key.clone(),
+        generation_key: image_key.clone(),
+    }
+}
+
+/// Updates the measured stage box and dismissal dialog height. Events read
+/// these values at event time, matching live DOM measurements.
+pub fn image_motion_set_stage(
+    mut motion: ImageMotion,
+    stage: ImageMotionStageRect,
+    dismiss_height: f64,
+) {
+    motion.stage = stage
+    motion.dismiss_height = dismiss_height
+}
+
+/// Updates the current image's rendered metrics. A separate load, complete or
+/// resize call applies the measurement.
+pub fn image_motion_set_image_metrics(
+    mut motion: ImageMotion,
+    image: Option<CanvasImageMetrics>,
+) {
+    motion.image_metrics = image
+}
+
+/// Total render revision across zoom, pager and dismiss state. Pointer drag
+/// samples that only write numeric transforms leave it unchanged.
+pub fn image_motion_render_revision(motion: ImageMotion) -> u64 {
+    motion.zoom.render_revision + motion.pager.render_revision + motion.dismiss.render_revision
+}
+
+/// True while any pointer, native gesture or wheel input owns the stage layer.
+pub fn image_motion_is_interacting(motion: ImageMotion) -> bool {
+    image_motion_zoom_interacting(motion.zoom)
+}
+
+/// Rounded zoom percentage for the toolbar readout.
+pub fn image_motion_percent(motion: ImageMotion) -> u64 {
+    image_motion_zoom_percent(motion.zoom)
+}
+
+/// Whether the toolbar zoom-in control can still increase scale.
+pub fn image_motion_can_zoom_in(motion: ImageMotion) -> bool {
+    image_motion_zoom_in_available(motion.zoom)
+}
+
+/// Whether the toolbar zoom-out control can still decrease scale.
+pub fn image_motion_can_zoom_out(motion: ImageMotion) -> bool {
+    image_motion_zoom_out_available(motion.zoom)
+}
+
+/// Ownership target of a registered pointer, or none when it is not tracked.
+pub fn image_motion_pointer_capture(
+    motion: ImageMotion,
+    pointer_id: u64,
+) -> Option<ImageMotionCaptureTarget> {
+    for pointer in motion.pointers {
+        if pointer.pointer_id == pointer_id { return .Some(pointer.capture) }
+    }
+    .None
+}
+
+/// Number of tracked pointers.
+pub fn image_motion_pointer_count(motion: ImageMotion) -> u64 {
+    motion.pointers.len()
+}
+
+priv fn image_motion_swipe_available(motion: ImageMotion) -> bool {
+    motion.swipe_enabled && motion.pager.count > 1
+}
+
+priv fn image_motion_pointer_index(motion: ImageMotion, pointer_id: u64) -> Option<u64> {
+    for i in 0..motion.pointers.len() {
+        if motion.pointers[i].pointer_id == pointer_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn image_motion_pointer_put(
+    mut motion: ImageMotion,
+    move entry: ImageMotionPointer,
+) {
+    for i in 0..motion.pointers.len() {
+        if motion.pointers[i].pointer_id == entry.pointer_id {
+            motion.pointers[i] = move entry
+            return
+        }
+    }
+    motion.pointers.push(move entry)
+}
+
+priv fn image_motion_reset_pointer_flags(mut motion: ImageMotion) {
+    motion.swipe_locked = false
+    motion.dismiss_decided = false
+    motion.dismiss_locked = false
+    motion.zoom_gesture_decided = false
+    motion.had_multi_touch = false
+}
+
+priv fn image_motion_effect_setup(mut motion: ImageMotion) {
+    // New generation setup: no native gesture or wheel timer survives.
+    motion.zoom.native_scale = .None
+    motion.zoom.wheel_token += 1
+    motion.zoom.wheel_deadline_ms = 0.0
+    motion.zoom.wheel_active = false
+    motion.zoom.gesture_active = false
+    image_motion_reset_pointer_flags(mut motion)
+    if motion.preserve_click_suppression {
+        motion.preserve_click_suppression = false
+    } else {
+        motion.suppress_click = false
+    }
+}
+
+priv fn image_motion_drop_pointers_for(
+    mut motion: ImageMotion,
+    key: str,
+    revision: u64,
+) -> u64 {
+    let removed = 0u64
+    let i = 0u64
+    while i < motion.pointers.len() {
+        if motion.pointers[i].image_key == key &&
+            motion.pointers[i].reset_revision == revision {
+            let _ = motion.pointers.try_remove(i)
+            removed += 1
+        } else {
+            i += 1
+        }
+    }
+    if removed > 0 && motion.pointers.len() == 0 && motion.zoom.pointer_active {
+        motion.zoom.pointer_active = false
+        motion.zoom.render_revision += 1
+    }
+    removed
+}
+
+/// Updates the open image identity. When the effective key changes, gesture
+/// pointers started under the previous generation are released, native gesture
+/// and wheel state end, and click suppression follows the shared effect setup;
+/// zoom state itself persists as on the reference hook.
+pub fn image_motion_set_image(
+    mut motion: ImageMotion,
+    image_key: str,
+    has_image: bool,
+) {
+    let new_key = if has_image { image_key.clone() } else { "" }
+    if new_key != motion.generation_key {
+        let old_key = motion.generation_key.clone()
+        let old_revision = motion.reset_revision
+        let interaction_changed = false
+        if motion.zoom.gesture_active {
+            motion.zoom.gesture_active = false
+            interaction_changed = true
+        }
+        if motion.zoom.wheel_active {
+            motion.zoom.wheel_active = false
+            interaction_changed = true
+        }
+        if interaction_changed { motion.zoom.render_revision += 1 }
+        let _ = image_motion_drop_pointers_for(mut motion, old_key, old_revision)
+        image_motion_effect_setup(mut motion)
+        motion.generation_key = new_key
+    }
+    motion.image_key = image_key.clone()
+    motion.has_image = has_image
+}
+
+/// Resets zoom to fit and starts a new generation, releasing the pointers
+/// owned by the previous generation. The measured ceiling is kept and a
+/// pending committed dismiss close is untouched.
+pub fn image_motion_reset_zoom(mut motion: ImageMotion) {
+    let old_key = motion.generation_key.clone()
+    let old_revision = motion.reset_revision
+    image_motion_zoom_apply_reset(mut motion.zoom)
+    motion.reset_revision += 1
+    let _ = image_motion_drop_pointers_for(mut motion, old_key, old_revision)
+    image_motion_effect_setup(mut motion)
+}
+
+/// Live gallery relocation: keeps zoom and active pointers when the image key
+/// is unchanged, while a changed page key ends pager motion and an uncommitted
+/// dismissal. This matches the view's relocation path that suppresses reset.
+pub fn image_motion_page_live(
+    mut motion: ImageMotion,
+    page_key: str,
+    index: u64,
+    count: u64,
+    image_key: str,
+    has_image: bool,
+) {
+    image_motion_pager_set_page(mut motion.pager, page_key, index, count)
+    image_motion_dismiss_page_changed(mut motion.dismiss, page_key)
+    image_motion_set_image(mut motion, image_key, has_image)
+}
+
+/// Explicit navigation (arrow keys, buttons, thumbnails or a settled pager
+/// commit): updates the page, resets zoom to fit and releases the previous
+/// generation's captures. A committed dismiss close survives the page change.
+pub fn image_motion_navigate(
+    mut motion: ImageMotion,
+    page_key: str,
+    index: u64,
+    count: u64,
+    image_key: str,
+    has_image: bool,
+) {
+    image_motion_pager_set_page(mut motion.pager, page_key, index, count)
+    image_motion_dismiss_page_changed(mut motion.dismiss, page_key)
+    let old_key = motion.generation_key.clone()
+    let old_revision = motion.reset_revision
+    image_motion_zoom_apply_reset(mut motion.zoom)
+    motion.reset_revision += 1
+    let _ = image_motion_drop_pointers_for(mut motion, old_key, old_revision)
+    let new_key = if has_image { image_key.clone() } else { "" }
+    motion.image_key = image_key.clone()
+    motion.has_image = has_image
+    motion.generation_key = new_key
+    image_motion_effect_setup(mut motion)
+}
+
+/// Applies a measurement from the current metrics and stage. `preserve_pixels`
+/// keeps the chosen pixel scale across a resize; an unchanged measurement
+/// leaves state untouched.
+pub fn image_motion_measure_image(
+    mut motion: ImageMotion,
+    preserve_pixels: bool,
+) -> bool {
+    let width = motion.stage.width
+    let height = motion.stage.height
+    let image = motion.image_metrics
+    image_motion_zoom_measure(mut motion.zoom, width, height, image, preserve_pixels)
+}
+
+/// Measures on the original image's `load` event.
+pub fn image_motion_image_loaded(mut motion: ImageMotion) -> bool {
+    image_motion_measure_image(mut motion, false)
+}
+
+/// Measures an already-decoded image that mounted complete.
+pub fn image_motion_image_complete(mut motion: ImageMotion) -> bool {
+    image_motion_measure_image(mut motion, true)
+}
+
+/// Re-measures on a window resize, preserving the user's pixel scale.
+pub fn image_motion_resize(mut motion: ImageMotion) -> bool {
+    image_motion_measure_image(mut motion, true)
+}
+
+/// Steps the toolbar zoom-in ladder.
+pub fn image_motion_zoom_in(mut motion: ImageMotion) {
+    let width = motion.stage.width
+    let height = motion.stage.height
+    let image = motion.image_metrics
+    image_motion_zoom_apply_in(mut motion.zoom, width, height, image)
+}
+
+/// Steps the toolbar zoom-out ladder.
+pub fn image_motion_zoom_out(mut motion: ImageMotion) {
+    let width = motion.stage.width
+    let height = motion.stage.height
+    let image = motion.image_metrics
+    image_motion_zoom_apply_out(mut motion.zoom, width, height, image)
+}
+
+/// Anchored double click on the current image. Returns true so the caller can
+/// prevent the default action and stop propagation.
+pub fn image_motion_double_click(
+    mut motion: ImageMotion,
+    client_x: f64,
+    client_y: f64,
+) -> bool {
+    let stage = motion.stage
+    let image = motion.image_metrics
+    image_motion_zoom_apply_double_click(mut motion.zoom, client_x, client_y, stage, image)
+    true
+}

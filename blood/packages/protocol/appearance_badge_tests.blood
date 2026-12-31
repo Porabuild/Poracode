@@ -1,0 +1,9 @@
+namespace protocol
+
+test "automatic project colors use the renderer's normalized UTF-16 seed and eight tinted variants" {
+    assert badge_slot("Project")==6 && badge_slot("  project ")==6
+    assert badge_slot("Bär")==3 && badge_slot("🪺 tree")==7
+    assert badge_slot("  ")==8
+    let (blue,outline)=badge_colors(badge_slot("Project"))
+    assert blue==0x2563ebffu32 && outline==0x93c5fd73u32
+}

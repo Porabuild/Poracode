@@ -1,0 +1,85 @@
+namespace ui_app
+
+test "snapshot activation opens the selected identity once after replay even when the sidebar reorders" {
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    model.connection.phase=.Synchronizing
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.model.reconcile()
+    h.redraw()
+    assert h.click("surface/workspace/sidebar/list/threads/thread:thread-fixture-001/row/open")
+    assert h.model.deferred_thread.is_some() && h.model.connection.timeline.thread.is_empty()
+    h.model.reconcile()
+    assert h.model.page==.Start && h.model.deferred_thread.is_some()
+    let fresh=state.Thread {id:"new",..h.model.connection.workspace.threads[0].clone()}
+    h.model.connection.workspace.threads[0].title="Replay title"
+    h.model.connection.workspace.threads.push(move fresh)
+    h.model.connection.workspace.threads.swap(0,1)
+    h.model.connection.phase=.Live
+    h.model.reconcile()
+    assert h.model.deferred_thread.is_none() && h.model.page==.Conversation
+    assert h.model.connection.timeline.thread=="thread-fixture-001"
+    assert h.model.title=="Replay title"
+    h.model.page=.Home
+    h.model.reconcile()
+    assert h.model.page==.Home
+}
+
+test "snapshot activation is single choice and Home cancels it while waiting" {
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    let other=state.Thread {id:"other",..model.connection.workspace.threads[0].clone()}
+    model.connection.workspace.threads.push(move other)
+    model.connection.phase=.Recovering
+    model.conversation(0)
+    model.conversation(1)
+    let .Some(choice)=model.deferred_thread else {assert false;return}
+    assert choice.resolve(model.connection).is_none()
+    model.connection.phase=.Live
+    assert choice.resolve(model.connection)==.Some(1u64)
+    model.connection.phase=.Recovering
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    assert h.click("surface/workspace/sidebar/actions/brand/home")
+    assert h.model.deferred_thread.is_none()
+    h.model.connection.phase=.Live
+    h.model.reconcile()
+    assert h.model.page==.Home && h.model.connection.timeline.thread.is_empty()
+}
+
+test "snapshot activation cannot cross host, grant, epoch, stream or catalog changes" {
+    let m=provide {std.sys.Host} {ready_model(.Desktop)?}
+    m.connection.phase=.Synchronizing
+    m.connection.origin="stream"
+    let .Some(a)=state.ThreadActivation.defer_open(m.connection,0) else {assert false;return}
+    assert state.ThreadActivation.defer_open(m.connection,1).is_none()
+    m.connection.phase=.Live
+    assert a.resolve(m.connection)==.Some(0u64)
+    let socket=std.mem.replace(mut m.connection.socket,0)
+    assert a.resolve(m.connection).is_none()
+    m.connection.socket=socket
+    let grants=std.mem.replace(mut m.connection.scopes,0)
+    assert !a.valid(m.connection)
+    m.connection.scopes=grants
+    let device=std.mem.replace(mut m.connection.nonce,"repaired")
+    assert !a.valid(m.connection)
+    m.connection.nonce=move device
+    let host=std.mem.replace(mut m.connection.host_id,"other")
+    assert !a.valid(m.connection)
+    m.connection.host_id=move host
+    let endpoint=std.mem.replace(mut m.connection.endpoint,"https://other.invalid")
+    assert !a.valid(m.connection)
+    m.connection.endpoint=move endpoint
+    m.connection.origin="new-stream"
+    assert !a.valid(m.connection)
+    m.connection.origin="stream"
+    m.connection.epoch+=1
+    assert !a.valid(m.connection)
+    m.connection.epoch-=1
+    assert a.resolve(m.connection)==.Some(0u64)
+    m.connection.workspace.threads[0].archived=true
+    assert a.resolve(m.connection).is_none()
+    m.connection.workspace.threads[0].archived=false
+    m.connection.workspace.threads[0].project="different"
+    assert a.resolve(m.connection).is_none()
+    m.connection.workspace.threads.clear()
+    assert a.resolve(m.connection).is_none()
+}

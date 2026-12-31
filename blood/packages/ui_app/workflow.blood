@@ -1,0 +1,365 @@
+namespace ui_app
+
+@derive(Copy)
+pub enum WorkflowAction {
+    Show { index:u64,revision:u64 }
+    Phase { index:u64,revision:u64 }
+    Agent { phase:Option<u64>,index:u64,revision:u64 }
+    Retry
+    Files
+    Git
+    Usage
+    Close
+}
+
+pub struct WorkflowTabs {
+    pub revision:u64 = 0
+    pub index:u64 = 0
+    pub title:str = ""
+    pub items:Vec<poraui.Item> = []
+    pub watch:std.Box<WorkflowWatchUi> = std.Box.new(workflow_watch_ui_new())
+}
+
+pub fn Model.flow_tabs(mut s:Model) {
+    let f = s.workflow
+    if f.revision==s.phases.revision { return }
+    let entries:Vec<poraui.Item> = []
+    for i in 0..f.labels.len() {
+        entries.push(poraui.Item { key:"p-$i",label:f.labels[i].clone() })
+    }
+    let index = if f.run is .Some(run) { run.phases.find_index { item => item.title==f.phase } ?? 0u64 }
+        else if f.plan is .Some(plan) { plan.phases.find_index { item => item.title==f.phase } ?? 0u64 }
+        else { 0u64 }
+    let title = if f.title.is_empty() { s.catalog.text("Workflow").to_owned() }
+        else { s.catalog.text("Workflow: {description}").to_owned().replace("{description}",f.title) }
+    s.phases.revision = f.revision
+    s.phases.index = index
+    s.phases.items = move entries
+    s.phases.title = move title
+    s.workflow_watch_update()
+}
+
+pub fn Model.workflow_action(mut s:Model, event:WorkflowAction) {
+    match event {
+        .Show { index,revision } => {
+            if s.page==.Conversation && feed_of(index)==FEED_MAIN { let _ = s.workflow.show(mut s.connection,index,revision) }
+        }
+        .Phase { index,revision } => s.workflow.change_phase(mut s.connection,index,revision)
+        .Agent { phase,index,revision } => s.workflow.select_agent(mut s.connection,phase,index,revision)
+        .Files | .Git => {
+            s.workflow.close(mut s.connection)
+            if !s.git.visible { s.repository_action(.Toggle) }
+            s.repository_action(.ChangeTab(event is .Files))
+        }
+        .Usage => {
+            s.workflow.close(mut s.connection)
+            s.meter_action(.Open)
+        }
+        .Close => s.workflow.close(mut s.connection)
+        .Retry => s.workflow.retry(mut s.connection)
+    }
+    s.flow_tabs()
+}
+
+/// Saving a draft needs no host, so its deadline also counts while offline.
+pub fn Model.deadline(s:Model) -> u64 {
+    let save=s.unsent.store.deadline()
+    let live=s.live_deadline()
+    if save==0 || (live!=0 && live<save) {live} else {save}
+}
+
+priv fn Model.live_deadline(s:Model) -> u64 {
+    if s.connection.phase != .Live { return 0 }
+    let run=s.workflow.deadline()
+    for due in [s.notes_deadline(),devices_deadline(s),s.vision_deadline(),s.connection.vision_deadline(),s.dock_items_deadline(),s.workflow_watch_deadline()] {
+        if due!=0 && (run==0 || due<run) {run=due}
+    }
+    let terminal=s.connection.terminal_deadline()
+    if terminal!=0 && (run==0 || terminal<run) {run=terminal}
+    let release=s.connection.interest_release_deadline()
+    if release!=0 && (run==0 || release<run) {run=release}
+    let notification=s.notices.deadline()
+    if notification!=0 && (run==0 || notification<run) {run=notification}
+    let clock=s.terminal_hub.next_wakeup()
+    if clock!=0 && (run==0 || clock<run) {run=clock}
+    let sign_in=s.login_terminal.next_wakeup()
+    if sign_in!=0 && (run==0 || sign_in<run) {run=sign_in}
+    let news=s.news.deadline()
+    if news!=0 && (run==0 || news<run) {run=news}
+    let ports=s.ports.deadline()
+    if ports!=0 && (run==0 || ports<run) {run=ports}
+    if s.explorer.session.files.next_deadline() is .Some(tree) && (run==0 || tree<run) {run=tree}
+    let search=s.mentions.deadline()
+    if search!=0 && (run==0 || search<run) {run=search}
+    let turn=s.bubbles_deadline()
+    if turn!=0 && (run==0 || turn<run) {run=turn}
+    let hold=s.hold_deadline()
+    if hold!=0 && (run==0 || hold<run) {run=hold}
+    let copied=s.profile.copied_until
+    if copied!=0 && (run==0 || copied<run) {run=copied}
+    let actions=s.gh_actions_deadline()
+    if actions!=0 && (run==0 || actions<run) {run=actions}
+    let checks=s.pullreq.view().check_due
+    if checks!=0 && (run==0 || checks<run) {run=checks}
+    let schedule=s.automations.data.view().deadline()
+    if schedule!=0 && (run==0 || schedule<run) {run=schedule}
+    let upload=s.media.transfer.deadline()
+    if upload!=0 && (run==0 || upload<run) {run=upload}
+    let recording=s.voice.timer()
+    if recording!=0 && (run==0 || recording<run) {run=recording}
+    let speech=s.voice_job.deadline()
+    let usage=usage_prefs_deadline(s)
+    if usage!=0 && (run==0 || usage<run) {run=usage}
+    let pending=pending_queue_deadline(s)
+    if pending!=0 && (run==0 || pending<run) {run=pending}
+    let fb=s.feedback_deadline()
+    if fb!=0 && (run==0 || fb<run) {run=fb}
+    let viewer=s.image_viewer_deadline()
+    if viewer!=0 && (run==0 || viewer<run) {run=viewer}
+    let ss=s.speech_setup_deadline()
+    if ss!=0 && (run==0 || ss<run) {run=ss}
+    let rail=s.prompt_rail_deadline()
+    if rail!=0 && (run==0 || rail<run) {run=rail}
+    if run==0 {return speech}
+    if speech==0 {return run}
+    std.num.min(run,speech)
+}
+
+pub fn Model.tick_reads(mut s:Model, now:u64) {
+    let due = s.deadline()
+    if due==0 || due>now { return }
+    s.connection.advance(now)
+    s.unsent.store.tick(now)
+    if s.connection.phase!=.Live {return}
+    if (try s.connection.tick_terminals()).is_err() {s.invalid=true}
+    if (try s.connection.tick_interest_release()).is_err() {s.invalid=true}
+    s.login_terminal_refresh()
+    s.terminal_hub.advance(mut s.connection,now)
+    s.notices.tick(now)
+    s.news.tick(now)
+    s.reconcile_ports()
+    s.update_usage_prefs()
+    if s.profile.copied_until>0 && s.profile.copied_until<=now {s.profile.copied_until=0}
+    s.workflow.tick(mut s.connection)
+    s.update_editor()
+    s.update_project_notes()
+    s.reconcile_devices()
+    s.reconcile_vision()
+    s.dock_items_tick(now)
+    s.sync_pictures()
+    s.reconcile_gh_actions()
+    s.update_automations()
+    let pr = s.pullreq.view_of_mut()
+    pr[0].update_checks(s.connection)
+    if s.mentions.listening() {s.update_palette()}
+    s.voice_tick()
+    s.feedback_tick(now)
+    s.image_viewer_tick(now)
+    s.speech_setup_reconcile()
+    s.transfer_tick()
+    s.tick_pending_queue(now)
+    s.prompt_rail_tick(now)
+}
+
+priv fn agent_icon(status:str) -> poraui.theme.IconName {
+    match status {
+        "done" => .Check
+        "failed" => .CircleX
+        "running" => .Activity
+        "cancelled" => .CircleMinus
+        _ => .Clock
+    }
+}
+
+priv fn flow_agents(s:Model,mut v:ui.View<Msg>,items:Vec<protocol.WorkflowAgent>,phase:Option<u64>,small:bool) {
+    for i in 0..items.len() {
+        let agent=items[i]
+        let active = agent.id==s.workflow.agent
+        v.col_ix(i,ui.Box {}) { mut v =>
+            let t=page_theme(s)
+            let side:f32=if small { 40.0 } else { 28.0 }
+            v.stack("agent",ui.Box {h:.Fixed(side)}) { mut v =>
+                let style = ui.Style {
+                    radius:6.0,bg:.Some(if active {poraui.ink(t.default)} else {ui.Color.clear()})
+                    color:.Some(ui.Color.clear()),hover_bg:.Some(poraui.ink(t.surface)),pad:ui.Insets.zero()
+                }
+                v.button_box("target",agent.label,.Fill,.Fill,v.style(style),
+                    Msg.Workflow(.Agent { phase,index:i,revision:s.workflow.revision }))
+                v.row("content",ui.Box {h:.Fill,pad:ui.Insets.xy(12.0,0.0),gap:4.0,align:.Center,
+                    style:v.style(ui.Style { opacity: if agent.finished() { 0.6 } else { 1.0 } })}) { mut v =>
+                    v.decorative()
+                    draw_icon(mut v,"state",agent_icon(agent.state),12.0,t.muted,"")
+                    poraui.text(mut v,"name",agent.label,t,poraui.Text { width:.Fill,size:11.0,face:ui.FACE_MONO })
+                    if agent.model is .Some(model) {
+                        poraui.text(mut v,"model",model,t,poraui.Text { size:11.0,muted:true })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn flow_detail(s:Model,mut v:ui.View<Msg>,small:bool) {
+    let f = s.workflow
+    let t = page_theme(s)
+    let .Some(agent) = f.selected() else {
+        if !small {
+            poraui.text(mut v,"empty",s.catalog.text("Select an agent to see its prompt and outcome."),t,
+                poraui.Text { width:.Fill,muted:true,size:12.0 })
+        }
+        return
+    }
+    v.row("identity",ui.Box { align:.Center,gap:8.0 }) { mut v =>
+        draw_icon(mut v,"mark",.Bot,14.0,t.muted,"")
+        poraui.text(mut v,"agent",agent.label,t,poraui.Text { width:.Fill,size:13.0,face:ui.FACE_MEDIUM })
+        if agent.model is .Some(model) { poraui.text(mut v,"model",model,t,poraui.Text { size:11.0,muted:true }) }
+    }
+    if !agent.phase.is_empty() { poraui.text(mut v,"phase",agent.phase,t,poraui.Text { size:11.0,muted:true }) }
+    if !f.settled {
+        poraui.text(mut v,"loading",s.catalog.text("Loading…"),t,poraui.Text { size:12.0,muted:true })
+        return
+    }
+    if f.detail is .Some(chat) && !chat.items.is_empty() {
+        for i in 0..chat.items.len() {
+            let item = chat.items[i]
+            v.col_at("entry",i,ui.Box { gap:4.0 }) { mut v =>
+                if item.tool is .Some(tool) {
+                    poraui.text(mut v,"tool",tool_title(s,item,tool),t,poraui.Text {width:.Fill,muted:true,size:12.0})
+                }
+                if !item.body().is_empty() { full_text(mut v,"text",item.body(),false,t) }
+            }
+        }
+    } else if !agent.chat.is_empty() {
+        for i in 0..agent.chat.len() {
+            let row = agent.chat[i]
+            v.col_at("fallback",i,ui.Box { gap:4.0 }) { mut v =>
+                if !row.title.is_empty() { poraui.text(mut v,"title",row.title,t,poraui.Text { muted:true,size:12.0 }) }
+                full_text(mut v,"message",row.text,false,t)
+            }
+        }
+    } else {
+        if !agent.prompt.is_empty() {
+            poraui.text(mut v,"source",s.catalog.text("Prompt"),t,poraui.Text { size:12.0,muted:true })
+            full_text(mut v,"prompt",agent.prompt,false,t)
+        }
+        if !agent.result.is_empty() {
+            poraui.text(mut v,"output",s.catalog.text("Output"),t,poraui.Text { size:12.0,muted:true })
+            full_text(mut v,"result",agent.result,false,t)
+        }
+    }
+}
+
+priv fn agent_list(s:Model,mut v:ui.View<Msg>,small:bool) {
+    let t = page_theme(s)
+    let index = s.phases.index
+    if s.workflow.run is .Some(run) {
+        if index < run.phases.len() {
+            let item=run.phases[index]
+            if !item.detail.is_empty() { full_text(mut v,"detail",item.detail,false,t) }
+            flow_agents(s,mut v,item.agents,.Some(index),small)
+            if item.agents.is_empty() {
+                poraui.text(mut v,"empty",s.catalog.text("No agents in this phase."),t,poraui.Text {width:.Fill,muted:true,size:12.0})
+            }
+        } else if run.unphased.is_empty() {
+            poraui.text(mut v,"empty",s.catalog.text("No phases yet."),t,poraui.Text {width:.Fill,muted:true,size:12.0})
+        }
+        if !run.unphased.is_empty() {
+            v.col("unphased",ui.Box { gap:4.0 }) { mut v =>
+                if !run.phases.is_empty() { poraui.text(mut v,"label",s.catalog.text("Unphased:"),t,poraui.Text { muted:true,size:12.0 }) }
+                flow_agents(s,mut v,run.unphased,.None,small)
+            }
+        }
+    } else {
+        poraui.text(mut v,"waiting",s.catalog.text("Waiting for workflow to spawn agents…"),t,
+            poraui.Text {width:.Fill,muted:true,size:12.0})
+    }
+}
+
+pub fn workflow_view(s: Model, mut v: ui.View<Msg>, width:f32) {
+    let f=s.workflow
+    let small=compact(s.surface,v.width())
+    let t=if small { phone_theme(s) } else { right_panel_theme(s) }
+    let two=v.width()>=640.0
+    let tabs=s.phases
+    let revision=f.revision
+    let narrow=width<420.0
+    let pad=if small { ui.Insets.zero() } else { ui.Insets { left:10.0,right:8.0,bottom:8.0 } }
+    let bg = v.style(ui.Style { bg:.Some(poraui.ink(t.background)),clip_children:true })
+    v.col("workflow",ui.Box {w:.Fixed(width),h:.Fill,pad,style:bg}) { mut v =>
+        v.key(.Escape,ui.Mods {},.Workflow(.Close))
+        if !small {
+            v.row("tools",ui.Box {
+                h:.Fixed(44.0),gap:2.0,align:.Center,pad:ui.Insets.xy(2.0,0.0)
+            }) { mut v =>
+                panel_pill(s,mut v,"group",t) { mut v,theme =>
+                    draw_icon(mut v,"active",.Bot,16.0,theme.foreground,"")
+                    compact_action(mut v,"files",s.catalog.text("Files"),.Files,theme,22.0,.Workflow(.Files))
+                    compact_action(mut v,"git",s.catalog.text("Git"),.GitBranch,theme,22.0,.Workflow(.Git))
+                    compact_action(mut v,"usage",s.catalog.text("Usage"),.Activity,theme,22.0,.Workflow(.Usage))
+                }
+                v.spacer("air",.Fill,.Hug)
+                panel_pill(s,mut v,"end",t) { mut v,theme =>
+                    rail_glyph(s,mut v,"hide",s.catalog.text("Hide panel"),.PanelRightClose,theme,22.0,.Workflow(.Close))
+                }
+            }
+        }
+        let fill=if small { t.background } else { t.overlay }
+        v.col("view",ui.Box {h:.Fill,style:v.style(ui.Style {bg:.Some(poraui.ink(fill)),radius:if small {0.0} else {8.0}})}) { mut v =>
+            v.row("title",ui.Box { h:.Fixed(if small {48.0} else {40.0}),align:.Center,
+                gap:if small {0.0} else {8.0},pad:ui.Insets.xy(if small {3.2} else {12.0},0.0) }) { mut v =>
+                let side:f32=if small {44.0} else {22.0}
+                let back=if small { "Return to app" } else { "Back to Thread Info" }
+                action(mut v,"back",s.catalog.text(back),"",t,ActionStyle {
+                    width:side,height:side,glyph:if small {20.0} else {14.0},label:false,inset:0.0
+                    center:true,muted:!small,icon:.Some(if small {.ChevronLeft} else {.ArrowLeft})
+                },.Workflow(.Close))
+                poraui.text(mut v,"name",tabs.title,t,poraui.Text { width:.Fill,size:if small {14.0} else {11.0},face:ui.FACE_MEDIUM })
+            }
+            v.row("toolbar",ui.Box { h:.Fixed(36.0),align:.Center,gap:6.0,pad:ui.Insets.xy(12.0,0.0) }) { mut v =>
+                if !tabs.items.is_empty() {
+                    let tab_width=std.f32.max(1.0,width - (if narrow {92.0} else {162.0}))
+                    let item_width=std.f32.min(80.0,tab_width/tabs.items.len().to_f32())
+                    if item_width>=54.0 {
+                        let tab_t=poraui.theme.Theme {
+                            fill:fill,background:fill
+                            segment:css_over(fill,poraui.core.with_alpha(t.foreground,0.08))
+                            muted:css_over(fill,poraui.core.with_alpha(t.muted,0.6)),..t
+                        }
+                        poraui.tabs(mut v,"tabs",tabs.items.view_of(),tabs.index,tab_t,poraui.Tabs { size:.Sm,item_width }) { choice =>
+                            .Workflow(.Phase { index:choice.index,revision })
+                        }
+                    } else {
+                        let prev=if tabs.index==0 {tabs.items.len()-1} else {tabs.index-1}
+                        let next=(tabs.index+1)%tabs.items.len()
+                        compact_action(mut v,"previous",tabs.items[prev].label,.ChevronLeft,t,26.0,.Workflow(.Phase {index:prev,revision}))
+                        poraui.text(mut v,"current",tabs.items[tabs.index].label,t,poraui.Text { width:.Fill,size:12.0 })
+                        compact_action(mut v,"next",tabs.items[next].label,.ChevronRight,t,26.0,.Workflow(.Phase {index:next,revision}))
+                    }
+                }
+                v.spacer("air",.Fill,.Hug)
+                if !f.counters.is_empty() { poraui.text(mut v,"counts",f.counters,t,poraui.Text { size:11.0 }) }
+                if !narrow && f.run is .Some(run) {
+                    let key=match run.status { "completed"=>"done","running"=>"Running","cancelled"=>"Cancelled","failed"=>"Failed",_=>"" }
+                    if !key.is_empty() { poraui.text(mut v,"status",s.catalog.text(key),t,poraui.Text { size:11.0,muted:true }) }
+                }
+                if f.error {
+                    app_button(s,mut v,"retry",s.catalog.text("Retry"),t,poraui.Button { variant:.Tertiary,size:.Sm },.Workflow(.Retry))
+                }
+            }
+            if two {
+                v.row("panes",ui.Box { h:.Fill,gap:1.0 }) { mut v =>
+                    let extent = std.f32.max(1.0,(width-pad.left-pad.right)/2.4)
+                    v.scroll("agents",ui.Box { w:.Fixed(extent),h:.Fill }) { mut v =>
+                        agent_list(s,mut v,small)
+                    }
+                    v.scroll("detail",ui.Box { h:.Fill,gap:8.0,pad:ui.Insets.all(12.0) }) { mut v => flow_detail(s,mut v,small) }
+                }
+            } else {
+                v.scroll("panes",ui.Box { h:.Fill,gap:8.0 }) { mut v =>
+                    v.col("agents",ui.Box {}) { mut v => agent_list(s,mut v,small) }
+                    v.col("detail",ui.Box { gap:8.0,pad:ui.Insets.xy(12.0,0.0) }) { mut v => flow_detail(s,mut v,small) }
+                }
+            }
+        }
+    }
+}

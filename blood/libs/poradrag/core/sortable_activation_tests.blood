@@ -1,0 +1,111 @@
+namespace poradrag
+
+priv fn act_state_pointer(
+    constraint: PointerConstraint,
+    kind: PointerKind,
+    button: i64,
+    is_primary: bool,
+    enabled: bool,
+    dx: f64,
+    dy: f64,
+    elapsed_ms: u64,
+) -> ActivationState {
+    pointer_activation(constraint, PointerGesture {
+        kind,
+        button,
+        primary: is_primary,
+        enabled,
+        start: Point.new(10.0, 10.0),
+        current: Point.new(10.0 + dx, 10.0 + dy),
+        elapsed_ms,
+    })
+}
+
+test "mouse and pen activate only after distance strictly exceeds threshold" {
+    let constraint = PointerConstraint {}
+    assert constraint.distance == DRAG_DISTANCE_PX
+    assert act_state_pointer(constraint, .Mouse, 0, true, true, 3.0, 4.0, 0) == .Pending
+    assert act_state_pointer(constraint, .Mouse, 0, true, true, 5.0, 0.0, 0) == .Pending
+    assert act_state_pointer(constraint, .Mouse, 0, true, true, 5.001, 0.0, 0) == .Active
+    assert act_state_pointer(constraint, .Mouse, 0, true, true, 3.0, 4.01, 0) == .Active
+    assert act_state_pointer(constraint, .Pen, 0, true, true, 0.0, -6.0, 0) == .Active
+    assert act_state_pointer(constraint, .Pen, 0, true, true, 4.0, 3.0, 0) == .Pending
+    assert act_state_pointer(constraint, .Mouse, 2, true, true, 30.0, 0.0, 0) == .Rejected
+    assert act_state_pointer(constraint, .Mouse, -1, true, true, 30.0, 0.0, 0) == .Rejected
+    assert act_state_pointer(constraint, .Mouse, 0, false, true, 30.0, 0.0, 0) == .Rejected
+    assert act_state_pointer(constraint, .Mouse, 0, true, false, 30.0, 0.0, 0) == .Rejected
+    assert act_state_pointer(constraint, .Other, 0, true, true, 30.0, 0.0, 0) == .Rejected
+    let zero = PointerConstraint.distance_only(0.0)
+    assert act_state_pointer(zero, .Mouse, 0, true, true, 0.0, 0.0, 0) == .Pending
+    assert act_state_pointer(zero, .Mouse, 0, true, true, 0.01, 0.0, 0) == .Active
+}
+
+test "touch hold delay activates within tolerance and cancels on excess movement" {
+    let hold = PointerConstraint.touch_hold(5.0, 250, 5.0)
+    assert hold.touch_delay_ms == TOUCH_HOLD_DELAY_MS
+    assert hold.touch_tolerance == TOUCH_HOLD_TOLERANCE_PX
+    assert act_state_pointer(hold, .Touch, 0, true, true, 3.0, 4.0, 0) == .Pending
+    assert act_state_pointer(hold, .Touch, 0, true, true, 3.0, 4.0, 249) == .Pending
+    assert act_state_pointer(hold, .Touch, 0, true, true, 3.0, 4.0, 250) == .Active
+    assert act_state_pointer(hold, .Touch, 0, true, true, 5.0, 0.0, 250) == .Active
+    assert act_state_pointer(hold, .Touch, 0, true, true, 5.001, 0.0, 100) == .Canceled
+    assert act_state_pointer(hold, .Touch, 0, true, true, 0.0, -5.001, 300) == .Canceled
+    assert act_state_pointer(hold, .Touch, 1, true, true, 0.0, 0.0, 300) == .Rejected
+    assert act_state_pointer(hold, .Touch, 0, false, true, 0.0, 0.0, 300) == .Rejected
+    assert act_state_pointer(hold, .Touch, 0, true, false, 0.0, 0.0, 300) == .Rejected
+    let distance = PointerConstraint.distance_only(5.0)
+    assert act_state_pointer(distance, .Touch, 0, true, true, 5.0, 0.0, 0) == .Pending
+    assert act_state_pointer(distance, .Touch, 0, true, true, 5.5, 0.0, 0) == .Active
+}
+
+test "keyboard activation enforces target editable menu and modifier rules" {
+    let space = KeyboardActivation { key: .Space }
+    assert keyboard_activation_allowed(space)
+    let enter = KeyboardActivation { key: .Enter }
+    assert keyboard_activation_allowed(enter)
+    assert !keyboard_activation_allowed(KeyboardActivation { key: .Escape })
+    assert !keyboard_activation_allowed(KeyboardActivation { key: .Other })
+    assert !keyboard_activation_allowed(KeyboardActivation { enabled: false, key: .Space })
+    assert !keyboard_activation_allowed(KeyboardActivation { editable: true, key: .Space })
+    assert !keyboard_activation_allowed(KeyboardActivation { on_handle: false, key: .Enter })
+    assert !keyboard_activation_allowed(KeyboardActivation { menu_trigger: true, key: .Enter })
+    assert keyboard_activation_allowed(KeyboardActivation { menu_trigger: true, key: .Space })
+    assert keyboard_activation_allowed(KeyboardActivation {
+        button_like: true,
+        require_alt_on_button: false,
+        alt: false,
+        key: .Enter,
+    })
+    assert !keyboard_activation_allowed(KeyboardActivation {
+        button_like: true,
+        require_alt_on_button: true,
+        alt: false,
+        key: .Enter,
+    })
+    assert keyboard_activation_allowed(KeyboardActivation {
+        button_like: true,
+        require_alt_on_button: true,
+        alt: true,
+        key: .Enter,
+    })
+    assert !keyboard_activation_allowed(KeyboardActivation {
+        button_like: true,
+        require_alt_on_button: true,
+        alt: true,
+        editable: true,
+        key: .Enter,
+    })
+}
+
+test "distance activation is monotonic across deterministic offsets" {
+    let constraint = PointerConstraint.distance_only(5.0)
+    for i in 0..12 {
+        let dx = i.to_f64()
+        let state = act_state_pointer(constraint, .Mouse, 0, true, true, dx, 0.0, 0)
+        if dx <= 5.0 {
+            assert state == .Pending
+        } else {
+            assert state == .Active
+        }
+    }
+}

@@ -1,0 +1,127 @@
+namespace ui_app
+
+priv fn permission_label(t:state.Catalog,policy:state.LabeledOption,kind:protocol.PermissionKind) -> view str from {t,policy} {
+    match kind {
+        .Trusted=>t.text("Trusted")
+        .Auto=>t.text("Auto")
+        .Native=>policy.label
+    }
+}
+
+fn permission_picker(s:Model,mut v:ui.View<Msg>,slot:state.RuntimeKey,t:poraui.theme.Theme,small:bool) {
+    let c=s.connection
+    let current=s.composer.current.selection.approval
+    let surface=c.providers[slot.provider].surfaces[slot.surface]
+    let pair=surface.permission_pair(s.composer.current.selection,c.show_all_permissions)
+    if pair!=.Separate {
+        if pair==.Trusted {return}
+        let defaults=pair==.Default
+        let label=s.catalog.text(if defaults {"Default permissions"} else {"Custom"})
+        let name:view str=if defaults {s.catalog.default_permission_label} else {label}
+        let detail:view str=if defaults {s.catalog.text("Use config")} else {""}
+        let row=menu_row_style(s,small)
+        hinted_action(mut v,"current",name,t,label,detail,ActionStyle {
+            trailing:.Some(.Check),trailing_size:if small {16.0} else {14.0},face:ui.FACE_MEDIUM,
+            active:small,radius:8.0,toggle:.Some(true),..row
+        },true,.Dismiss)
+        hinted_action(mut v,"trusted",s.catalog.trusted_label,t,s.catalog.text("Trusted"),s.catalog.text("No prompts"),
+            ActionStyle {radius:8.0,toggle:.Some(false),..row},!small,.PermissionPair {slot,expected:pair})
+        return
+    }
+    for i in 0..surface.policies.len() {
+        let option=surface.policies[i]
+        if !surface.permissions.offered(option.id,current,c.show_all_permissions) {continue}
+        let selected=current==option.id
+        let label=permission_label(s.catalog,option,surface.permissions.kind(option.id))
+        v.row_ix(i,ui.Box {}) {mut v=>
+            action(mut v,"pick",label,label,t,ActionStyle {
+                trailing:if selected {.Some(.Check)} else {.None},trailing_size:if small {16.0} else {14.0}
+                active:small && selected,radius:8.0,toggle:.Some(selected),..menu_row_style(s,small)
+            },.Permission {slot,index:i})
+        }
+    }
+    if surface.permissions.kind(current)!=.Native {return}
+    for i in 0..surface.sandboxes.len() {
+        let option=surface.sandboxes[i]
+        let active=if s.composer.current.selection.sandbox.is_empty() {
+            surface.permissions.defaults.sandbox==option.id
+        } else {s.composer.current.selection.sandbox==option.id}
+        v.row_at("sandbox",i,ui.Box {}) {mut v=>
+            action(mut v,"pick",option.label,option.label,t,ActionStyle {
+                trailing:if active {.Some(.Check)} else {.None},trailing_size:if small {16.0} else {14.0}
+                active:small && active,radius:8.0,toggle:.Some(active),icon:.Some(.Folder),..menu_row_style(s,small)
+            },.Sandbox {slot,index:i})
+        }
+    }
+}
+
+fn permission_rows(s:Model,slot:state.RuntimeKey) -> u64 {
+    let surface=s.connection.providers[slot.provider].surfaces[slot.surface]
+    if surface.permission_pair(s.composer.current.selection,s.connection.show_all_permissions)!=.Separate {return 2}
+    let active=s.composer.current.selection.approval
+    let extra=if surface.permissions.kind(active)==.Native {surface.sandboxes.len()} else {0u64}
+    surface.permissions.control(surface.approvals,active,s.connection.show_all_permissions).visible+extra
+}
+
+/// Permission labels are host data except for the shared Auto and Trusted
+/// modes. Mode switching (including Plan) remains a separate command.
+fn permission_button(s:Model,mut v:ui.View<Msg>,slot:state.RuntimeKey,room:f32) {
+    let surface=s.connection.providers[slot.provider].surfaces[slot.surface]
+    let current=s.composer.current.selection.approval
+    let control=surface.permissions.control(surface.approvals,current,s.connection.show_all_permissions)
+    let kind=surface.permissions.kind(current)
+    let pair=surface.permission_pair(s.composer.current.selection,s.connection.show_all_permissions)
+    let toggle=if pair==.Separate {control.toggle} else {pair==.Trusted}
+    let full=if pair==.Separate {kind==.Trusted} else {pair==.Trusted}
+    let text:view str=if pair==.Trusted {s.catalog.text("Trusted")}
+    else if pair==.Custom {s.catalog.text("Custom")}
+    else if pair==.Default {s.catalog.text("Default permissions")}
+    else if control.current is .Some(i) {
+        permission_label(s.catalog,surface.policies[i],kind)
+    } else {s.catalog.text("Custom")}
+    let action_name:view str=if toggle {text} else {s.catalog.text("Select")}
+    let command:Msg=if pair==.Trusted {.PermissionPair {slot,expected:pair}}
+    else if pair==.Separate && toggle && control.next is .Some(to) {
+        .Permission {slot,index:to}
+    } else {.Show(.Permissions)}
+    let label_font=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true}
+    let desired=std.f32.ceil(advance(s,mut v,text,label_font))+
+        (if toggle {34.0f32} else {54.0f32})
+    let show=room>=desired
+    let visible:view str=if show {text} else {""}
+    action_with_leading(mut v,"permissions",action_name,visible,s.theme,ActionStyle {
+        height:if compact(s.surface,v.width()) {32.0} else {36.0},width:if show {desired} else if compact(s.surface,v.width()) {32.0} else {36.0},center:true,inset:4.0,label:show,
+        active:s.composer.menu==.Permissions,expanded:s.composer.menu==.Permissions,
+        toggle:if toggle {.Some(full)} else {.None},
+        trailing:if show && !toggle {.Some(.ChevronDown)} else {.None}
+    },move command) {mut v=>
+        let active:view str=if current.is_empty() {surface.default_approval} else {current}
+        let level=if pair==.Separate {protection(surface.approvals,active)} else if full {1u64} else {4u64}
+        permission_glyph(mut v,"permission",level,16.0,s.theme)
+    }
+}
+
+fn permission_glyph(mut v:ui.View<Msg>,key:str,level:u64,side:f32,t:poraui.theme.Theme) {
+    match level {
+        4=>glyph(mut v,key,.ShieldPlus,side,t.foreground)
+        3=>draw_icon(mut v,key,.ShieldCheck,side,t.foreground,"")
+        2=>draw_icon(mut v,key,.Shield,side,t.foreground,"")
+        _=>draw_icon(mut v,key,.ShieldOff,side,t.foreground)
+    }
+}
+
+fn permission_width(s:Model,mut v:ui.View<Msg>,slot:state.RuntimeKey) -> f32 {
+    let surface=s.connection.providers[slot.provider].surfaces[slot.surface]
+    let pair=surface.permission_pair(s.composer.current.selection,s.connection.show_all_permissions)
+    if pair==.Separate {return 224.0}
+    let label=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM}
+    let hint=ui.Font {size_pt:12.0,face:ui.FACE_REGULAR}
+    let width=advance(s,mut v,s.catalog.text("Trusted"),label)+advance(s,mut v,s.catalog.text("No prompts"),hint)
+    if pair==.Default {
+        width=std.f32.max(width,advance(s,mut v,s.catalog.text("Default permissions"),label)+
+            advance(s,mut v,s.catalog.text("Use config"),hint))
+    } else {
+        width=std.f32.max(width,advance(s,mut v,s.catalog.text("Custom"),label))
+    }
+    std.f32.clamp(width+52.0,144.0,std.f32.max(144.0,v.width()-24.0))
+}

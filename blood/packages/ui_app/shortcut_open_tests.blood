@@ -1,0 +1,26 @@
+/// Live shortcut dispatch tests for `shortcut:settings.open` and `shortcut:changelog.open`.
+namespace ui_app
+
+test "settings.open shortcut dispatches and opens the settings page on live Model" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.keys = ShortcutMap.compile("darwin", [
+        protocol.Shortcut { command: "settings.open", mac: "Meta+,", key: "Ctrl+," }
+    ])
+    let .Some(msg) = m.key_action("meta+,", ui.Id.none(), false) else { assert false; return }
+    assert msg is .Settings
+    let cmds = ui.Cmds.new<Msg>()
+    m.on(msg, mut cmds)
+    assert m.page == .Settings
+}
+
+test "changelog.open shortcut dispatches and opens the release changelog history on live Model" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.keys = ShortcutMap.compile("darwin", [
+        protocol.Shortcut { command: "changelog.open", mac: "Meta+Shift+U", key: "Ctrl+Shift+U" }
+    ])
+    let .Some(msg) = m.key_action("meta+shift+u", ui.Id.none(), false) else { assert false; return }
+    assert msg is .Releases(.History)
+    let cmds = ui.Cmds.new<Msg>()
+    m.on(msg, mut cmds)
+    assert m.page == .Settings && m.directory.active == "changelog"
+}

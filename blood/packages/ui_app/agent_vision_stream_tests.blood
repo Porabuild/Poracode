@@ -1,0 +1,44 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn vision_stream_idle_tick(mut m: Model) {
+    m.vision_stream_sync(false, "", 1000u64)
+}
+
+test "vision stream idle sync allocates zero heap bytes" {
+    let m = new(.Desktop, true)
+    let before = std.perf.heap_allocs()
+    vision_stream_idle_tick(mut m)
+    assert std.perf.heap_allocs() == before
+}
+
+test "agent vision picture in picture keeps managed live subscription and releases capture on native close" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.phase = .Live
+    m.connection.host_id = "host-vision"
+    m.connection.scopes = protocol.ALL_SCOPES
+    while m.connection.take() is .Some(_) {}
+
+    // First read starts initial capture; rapid second read activates managed live subscription.
+    let r1 = m.vision_pip_open("thread-vis-1", 1000u64)
+    assert m.vision.stream_feed.view().pip_open
+    assert state.vision_stream_view_active(m.vision.stream_feed.view().view)
+    assert r1.pending && r1.capture_id != 0
+    let _ = m.vision_pip_complete_capture(r1.capture_id, .Some("data:image/jpeg;base64,AA=="))
+
+    let r2 = m.vision_pip_open("thread-vis-1", 1200u64)
+    assert r2.subscribe_id != 0
+    m.vision_pip_push_frame(r2.subscribe_id, "BB==", 1250u64)
+
+    // While PiP is open, panel visibility turning false keeps the managed live subscription alive.
+    m.vision_stream_sync(false, "", 1300u64)
+    assert m.vision.stream_feed.view().pip_open
+    assert state.vision_stream_view_active(m.vision.stream_feed.view().view)
+
+    // Native PiP close releases both the capture subscription and the vision stream view.
+    let released = m.vision_pip_native_close()
+    assert released == r2.subscribe_id
+    assert !m.vision.stream_feed.view().pip_open
+    assert !state.vision_stream_view_active(m.vision.stream_feed.view().view)
+    assert m.vision.stream_feed.view().last_released_sub == r2.subscribe_id
+}

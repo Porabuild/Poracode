@@ -1,0 +1,314 @@
+namespace state
+
+priv fn input_status_switch_group_index(s: InputStatusState, thread_id: str) -> Option<u64> {
+    for i in 0..s.pending_switches.len() {
+        if s.pending_switches[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn input_status_retain_pending_provider_switch(
+    mut s: InputStatusState, thread_id: str, from_agent_kind: str,
+) -> InputStatusPendingSwitchToken {
+    let .Some(index) = input_status_switch_group_index(s, thread_id) else {
+        let group_id = s.next_id
+        s.next_id += 1
+        let token_id = s.next_id
+        s.next_id += 1
+        s.pending_switches.push(InputStatusPendingSwitchGroup {
+            thread_id: thread_id.clone(), group_id: group_id,
+            entries: [InputStatusPendingSwitchEntry { token_id, from_agent_kind: from_agent_kind.clone() }]
+        })
+        return InputStatusPendingSwitchToken { thread_id: thread_id.clone(), group_id: group_id, token_id: token_id }
+    }
+    let group_id = s.pending_switches[index].group_id
+    let token_id = s.next_id
+    s.next_id += 1
+    s.pending_switches[index].entries.push(InputStatusPendingSwitchEntry {
+        token_id, from_agent_kind: from_agent_kind.clone()
+    })
+    InputStatusPendingSwitchToken { thread_id: thread_id.clone(), group_id: group_id, token_id: token_id }
+}
+
+pub fn input_status_release_pending_provider_switch(
+    mut s: InputStatusState, token: InputStatusPendingSwitchToken,
+) {
+    let .Some(index) = input_status_switch_group_index(s, token.thread_id) else { return }
+    if s.pending_switches[index].group_id != token.group_id { return }
+    let position: Option<u64> = .None
+    for i in 0..s.pending_switches[index].entries.len() {
+        if s.pending_switches[index].entries[i].token_id == token.token_id { position = .Some(i); break }
+    }
+    let .Some(position) = position else { return }
+    let _ = s.pending_switches[index].entries.try_remove(position)
+    if s.pending_switches[index].entries.is_empty() {
+        let _ = s.pending_switches.try_remove(index)
+    }
+}
+
+pub fn input_status_retire_pending_provider_switch(mut s: InputStatusState, thread_id: str) {
+    let .Some(index) = input_status_switch_group_index(s, thread_id) else { return }
+    let _ = s.pending_switches.try_remove(index)
+}
+
+pub fn input_status_pending_switch_count(s: InputStatusState, thread_id: str) -> u64 {
+    let .Some(index) = input_status_switch_group_index(s, thread_id) else { return 0u64 }
+    s.pending_switches[index].entries.len()
+}
+
+pub fn input_status_queue_thread_launch(
+    mut s: InputStatusState, thread_id: str, prompt: str, user_message_item_id: str,
+    provider_switch: Option<InputStatusProviderSwitch>,
+) {
+    let next = InputStatusQueuedLaunch {
+        thread_id: thread_id.clone(), prompt: prompt.clone(),
+        user_message_item_id: user_message_item_id.clone(), provider_switch: provider_switch.clone()
+    }
+    for i in 0..s.queued_launches.len() {
+        if s.queued_launches[i].thread_id == thread_id {
+            s.queued_launches[i] = next
+            return
+        }
+    }
+    s.queued_launches.push(next)
+}
+
+pub fn input_status_consume_thread_launch(mut s: InputStatusState, thread_id: str) {
+    for i in 0..s.queued_launches.len() {
+        if s.queued_launches[i].thread_id == thread_id {
+            let _ = s.queued_launches.try_remove(i)
+            return
+        }
+    }
+}
+
+fn input_status_queued_switch_from(s: InputStatusState, thread_id: str) -> Option<str> {
+    for launch in s.queued_launches {
+        if launch.thread_id == thread_id {
+            if launch.provider_switch is .Some(provider) {
+                return .Some(provider.from_agent_kind.clone())
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+pub fn input_status_note_pending_thread_launch(
+    mut s: InputStatusState, thread_id: str, is_new_worktree: bool,
+) {
+    let command_id = "launch-${s.next_id}"
+    s.next_id += 1
+    let next = InputStatusPendingLaunchMark {
+        thread_id: thread_id.clone(), is_new_worktree, command_id: move command_id
+    }
+    for i in 0..s.pending_launches.len() {
+        if s.pending_launches[i].thread_id == thread_id {
+            s.pending_launches[i] = next
+            return
+        }
+    }
+    s.pending_launches.push(next)
+}
+
+pub fn input_status_drop_pending_thread_launch(mut s: InputStatusState, thread_id: str) {
+    for i in 0..s.pending_launches.len() {
+        if s.pending_launches[i].thread_id == thread_id {
+            let _ = s.pending_launches.try_remove(i)
+            return
+        }
+    }
+}
+
+pub fn input_status_has_pending_thread_launch(s: InputStatusState, thread_id: str) -> bool {
+    for row in s.pending_launches {
+        if row.thread_id == thread_id { return true }
+    }
+    false
+}
+
+pub fn input_status_interrupted_turn_statements(s: InputStatusState, thread_id: str) -> u64 {
+    for row in s.interrupted_statements {
+        if row.thread_id == thread_id { return row.count }
+    }
+    0u64
+}
+
+fn input_status_note_interrupted_turn_stated(mut s: InputStatusState, thread_id: str) {
+    for i in 0..s.interrupted_statements.len() {
+        if s.interrupted_statements[i].thread_id == thread_id {
+            s.interrupted_statements[i].count += 1
+            return
+        }
+    }
+    s.interrupted_statements.push(InputStatusInterruptedStatements {
+        thread_id: thread_id.clone(), count: 1u64
+    })
+}
+
+/// Keep a local draft launch runtime while a host read still shows only the
+/// freshly created inactive metadata row.
+pub fn input_status_carry_launch_runtime(
+    mut s: InputStatusState, existing: InputStatusThread, incoming: InputStatusThread,
+) -> InputStatusCarryResult {
+    let result = InputStatusCarryResult { row: incoming.clone(), passed_incoming: true }
+    if !input_status_has_pending_thread_launch(s, existing.id) ||
+        incoming.status != "inactive" || incoming.archived ||
+        incoming.session_ref.is_some() || incoming.can_resume_with_config {
+        return result
+    }
+    let carried = incoming.clone()
+    carried.status = existing.status.clone()
+    carried.attention = existing.attention.clone()
+    if existing.error_message is .Some(message) {
+        if !message.is_empty() { carried.error_message = .Some(message.clone()) }
+    }
+    if existing.active_turn_started_at is .Some(started) {
+        carried.active_turn_started_at = .Some(started.clone())
+    }
+    let reused = input_status_thread_equal(existing, carried)
+    InputStatusCarryResult {
+        row: if reused { existing } else { carried.clone() },
+        changed: !reused,
+        row_reused: reused,
+        passed_incoming: input_status_thread_equal(carried, incoming)
+    }
+}
+
+priv fn input_status_item_position(meta: protocol.InputStatusHistoryMeta, id: str) -> Option<u64> {
+    for i in 0..meta.item_ids.len() {
+        if meta.item_ids[i] == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Reconcile a resident row against a host catalog, snapshot or runtime read.
+/// Pending input keeps a working row through pre-admission terminal reads;
+/// pending launch keeps a draft launch visible until host runtime is current.
+pub fn input_status_carry_thread_input(
+    mut s: InputStatusState, resident: Option<InputStatusThread>, incoming: InputStatusThread,
+    history: Option<protocol.InputStatusHistoryMeta>,
+) -> InputStatusCarryResult {
+    let .Some(resident_row) = resident.clone() else {
+        return InputStatusCarryResult { row: incoming.clone(), changed: true, passed_incoming: true }
+    }
+    if resident_row.id != incoming.id || resident_row.provider != incoming.provider ||
+        resident_row.presentation != incoming.presentation ||
+        resident_row.remote_server_id != incoming.remote_server_id {
+        return InputStatusCarryResult { row: incoming.clone(), passed_incoming: true }
+    }
+    if resident_row.presentation != "gui" {
+        return InputStatusCarryResult { row: incoming.clone(), passed_incoming: true }
+    }
+    let has_inputs = input_status_pending_group_index(s, resident_row.id) is .Some
+    let host_confirmed = protocol.input_status_host_confirmed(incoming.status, incoming.archived)
+    if has_inputs && host_confirmed {
+        input_status_confirm_pending_thread_input(mut s, resident_row.id)
+        return InputStatusCarryResult {
+            row: incoming.clone(), changed: !input_status_thread_equal(resident_row, incoming),
+            passed_incoming: true, confirmed_pending: true
+        }
+    }
+    if !has_inputs || resident_row.status != "working" {
+        let current_history = match history {
+            .Some(value) => value.runtime_state_current
+            .None => false
+        }
+        let prepared = if current_history {
+            incoming.clone()
+        } else {
+            input_status_carry_launch_runtime(mut s, resident_row, incoming).row
+        }
+        let reused = input_status_thread_equal(resident_row, prepared)
+        return InputStatusCarryResult {
+            row: if reused { resident_row.clone() } else { prepared.clone() },
+            changed: !reused,
+            row_reused: reused,
+            passed_incoming: input_status_thread_equal(prepared, incoming)
+        }
+    }
+    if history is .Some(meta) {
+        if meta.runtime_state_current || !meta.completed_turns.is_empty() {
+            let .Some(group_index) = input_status_pending_group_index(s, resident_row.id) else {
+                return InputStatusCarryResult { row: incoming.clone(), passed_incoming: true }
+            }
+            let kept: Vec<InputStatusPendingInput> = []
+            for input in s.pending_inputs[group_index].inputs.clone() {
+                let position: Option<u64> = if input.user_message_item_id.is_empty() {
+                    Option.None
+                } else {
+                    input_status_item_position(meta, input.user_message_item_id)
+                }
+                let confirmed_runtime = meta.runtime_state_current &&
+                    (position is .Some || input.canonical_message_seen)
+                if position is .None && !confirmed_runtime {
+                    kept.push(input.clone())
+                    continue
+                }
+                let confirmed = confirmed_runtime
+                if !confirmed {
+                    if position is .Some(position_value) {
+                        for turn_index in 0..meta.completed_turns.len() {
+                            if meta.completed_turns[turn_index].anchor_item_id is .Some(anchor) {
+                                if input_status_item_position(meta, anchor) is .Some(anchor_position) {
+                                    if anchor_position >= position_value { confirmed = true; break }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !confirmed { kept.push(input.clone()) }
+            }
+            s.pending_inputs[group_index].inputs = kept.clone()
+            if kept.is_empty() {
+                let _ = s.pending_inputs.try_remove(group_index)
+                return InputStatusCarryResult {
+                    row: incoming.clone(), changed: !input_status_thread_equal(resident_row, incoming),
+                    passed_incoming: true, confirmed_pending: true
+                }
+            }
+        }
+    }
+    if !protocol.input_status_carryable_status(incoming.status) {
+        return InputStatusCarryResult { row: incoming.clone(), passed_incoming: true }
+    }
+    let carried = InputStatusThread {
+        status: resident_row.status.clone(),
+        attention: resident_row.attention.clone(),
+        updated_at: if std.text.cmp(resident_row.updated_at, incoming.updated_at) == .Greater {
+            resident_row.updated_at.clone()
+        } else { incoming.updated_at.clone() },
+        active_turn_started_at: resident_row.active_turn_started_at.clone(),
+        last_turn_started_at: resident_row.last_turn_started_at.clone(),
+        last_turn_ended_at: resident_row.last_turn_ended_at.clone(),
+        ..incoming.clone()
+    }
+    let reused = input_status_thread_equal(resident_row, carried)
+    InputStatusCarryResult {
+        row: if reused { resident_row.clone() } else { carried.clone() },
+        changed: !reused,
+        row_reused: reused,
+        passed_incoming: input_status_thread_equal(carried, incoming)
+    }
+}
+
+pub fn input_status_is_pending_provider_switch_stale_row(
+    s: InputStatusState, resident: Option<InputStatusThread>, incoming: InputStatusThread,
+    queued_from: Option<str>,
+) -> bool {
+    let .Some(resident_row) = resident else { return false }
+    if resident_row.id != incoming.id || resident_row.presentation != "gui" ||
+        incoming.presentation != "gui" ||
+        resident_row.remote_server_id != incoming.remote_server_id ||
+        resident_row.provider == incoming.provider || incoming.archived {
+        return false
+    }
+    if queued_from is .Some(from) {
+        if from == incoming.provider { return true }
+    }
+    let .Some(index) = input_status_switch_group_index(s, resident_row.id) else { return false }
+    for entry in s.pending_switches[index].entries {
+        if entry.from_agent_kind == incoming.provider { return true }
+    }
+    false
+}

@@ -1,0 +1,334 @@
+namespace state
+
+test "ownership: drops an unmounted tree response and clears its loading state" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("unmounted-reply")
+    let view = ops.mount(mut c, root, true, 0)
+    let .Some(req) = c.take() else { assert false; return }
+    to_check_list(req, "")?
+    assert ops.tree.loading_at("")
+    ops.close(mut c, view)
+    ops.update(mut c, 0)
+    assert ops.tree.loading.is_empty()
+    assert c.accept(req, 200, to_listing("", [to_entry_json("departed.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    assert ops.tree.entries.is_empty()
+    assert ops.tree.loading.is_empty()
+}
+
+test "ownership: starts a fresh request after the last owner leaves and another mounts later" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("independent-remount")
+    let first = ops.mount(mut c, root, true, 0)
+    let .Some(departed) = c.take() else { assert false; return }
+    to_check_list(departed, "")?
+    let chat = ops.names_open(mut c, .Some(root.location.clone()))
+    ops.close(mut c, first)
+    ops.update(mut c, 0)
+    assert ops.tree.entries.is_empty()
+    ops.mount(mut c, root, true, 0)
+    ops.names_open(mut c, .Some(root.location.clone()))
+    assert c.accept(departed, 200, to_listing("", [to_entry_json("departed.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    assert ops.tree.entries.is_empty()
+    assert ops.names_for(.Some(root.location.clone())).is_empty()
+    let .Some(current) = c.take() else { assert false; return }
+    to_check_list(current, "")?
+    assert c.accept(current, 200, to_listing("", [to_entry_json("current.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    assert to_paths(ops, "") == ["current.txt"]
+    assert ops.names_for(.Some(root.location.clone())) == ["current.txt"]
+    ops.names_close(mut c, chat)
+}
+
+test "ownership: defers a queued refresh when hidden during the initial request" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("hide-initial")
+    let view = ops.mount(mut c, root, true, 0)
+    let .Some(initial) = c.take() else { assert false; return }
+    to_check_list(initial, "")?
+    ops.bump_refresh_token(mut c, 0)
+    ops.rerender(mut c, view, root, false, 0)
+    assert c.accept(initial, 200, to_listing("", [to_entry_json("stale.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    assert to_paths(ops, "") == ["stale.txt"]
+    assert ops.tree.loading.is_empty()
+    ops.update(mut c, 300)
+    assert c.take().is_none()
+    ops.rerender(mut c, view, root, true, 300)
+    let .Some(latest) = c.take() else { assert false; return }
+    to_check_list(latest, "")?
+    assert c.accept(latest, 200, to_listing("", [to_entry_json("latest.txt", false, false)]), "")
+    ops.update(mut c, 300)
+    assert to_paths(ops, "") == ["latest.txt"]
+}
+
+test "ownership: reloads cached directories after create rename and move" {
+    for mutation in ["create", "rename", "move"] {
+        let c = to_conn()
+        let ops = TreeOps.new()
+        let root = to_root_id("mutation-$mutation")
+        let view = ops.mount(mut c, root, true, 0)
+        let .Some(root_req) = c.take() else { assert false; continue }
+        to_check_list(root_req, "")?
+        assert c.accept(root_req, 200, to_listing("", []), "")
+        ops.update(mut c, 0)
+        ops.toggle_directory(mut c, view, "src", 0)
+        let .Some(src_req) = c.take() else { assert false; continue }
+        to_check_list(src_req, "src")?
+        assert c.accept(src_req, 200, to_listing("src", []), "")
+        ops.update(mut c, 0)
+        let mutation_token = if mutation == "create" {
+            ops.create_entry(mut c, view, "src", "file", "new.txt", 0)
+        } else if mutation == "rename" {
+            ops.rename_entry(mut c, view, "src/old.txt", "new.txt", 0)
+        } else {
+            ops.move_path(mut c, view, "old.txt", "src", 0)
+        }
+        assert mutation_token != 0
+        let .Some(mutation_req) = c.take() else { assert false; continue }
+        let expected_name = if mutation == "create" { "createProjectEntry" } else if mutation == "rename" { "renameProjectEntry" } else { "moveProjectEntry" }
+        let payload = to_procedure(mutation_req, expected_name)?
+        assert !payload.is_empty()
+        assert to_accept_ok(mut c, mutation_req)
+        ops.update(mut c, 0)
+        assert c.take().is_none()
+        ops.update(mut c, 275)
+        let .Some(refresh_root) = c.take() else { assert false; continue }
+        to_check_list(refresh_root, "")?
+        assert c.accept(refresh_root, 200, to_listing("", []), "")
+        let .Some(refresh_src) = c.take() else { assert false; continue }
+        to_check_list(refresh_src, "src")?
+        assert c.accept(refresh_src, 200, to_listing("src", []), "")
+        ops.update(mut c, 275)
+        assert ops.tree.has_directory("") && ops.tree.has_directory("src")
+        assert ops.tree.loading.is_empty()
+        let _ = ops.take_effects()
+        let _ = ops.take_notices()
+    }
+}
+
+test "ownership: refreshes a deleted entry's parent without listing its grandparent" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("deletion")
+    let view = ops.mount(mut c, root, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", [to_entry_json("src", true, true)]), "")
+    ops.update(mut c, 0)
+    let token = ops.handle_entry_action(mut c, view, to_entry("src/nested/old.txt"), "delete", true, 0)
+    assert token != 0
+    let .Some(delete_req) = c.take() else { assert false; return }
+    let _ = to_procedure(delete_req, "deleteProjectEntry")?
+    assert to_accept_ok(mut c, delete_req)
+    ops.update(mut c, 0)
+    let .Some(parent_req) = c.take() else { assert false; return }
+    to_check_list(parent_req, "src/nested")?
+    assert c.accept(parent_req, 200, to_listing("src/nested", []), "")
+    assert c.take().is_none()
+}
+
+test "ownership: bounds a watcher burst delay and keeps explicit refresh immediate" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("debounce")
+    let view = ops.mount(mut c, root, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", [to_entry_json("initial.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    let now = 0u64
+    for index in 0..5 {
+        ops.bump_refresh_token(mut c, now)
+        now += 50
+        ops.update(mut c, now)
+        assert c.take().is_none()
+    }
+    assert to_paths(ops, "") == ["initial.txt"]
+    ops.update(mut c, 274)
+    assert c.take().is_none()
+    ops.update(mut c, 275)
+    let .Some(reload) = c.take() else { assert false; return }
+    to_check_list(reload, "")?
+    assert c.accept(reload, 200, to_listing("", [to_entry_json("initial.txt", false, false)]), "")
+    ops.update(mut c, 275)
+    assert to_paths(ops, "") == ["initial.txt"]
+    ops.bump_refresh_token(mut c, 275)
+    ops.handle_root_action(mut c, view, "refresh", 275)
+    let .Some(explicit) = c.take() else { assert false; return }
+    to_check_list(explicit, "")?
+    let effects = ops.take_effects()
+    assert effects.len() == 1 && effects[0].kind == .RefreshOpenBuffers
+    assert c.accept(explicit, 200, to_listing("", [to_entry_json("initial.txt", false, false)]), "")
+    ops.update(mut c, 275)
+    ops.update(mut c, 575)
+    assert c.take().is_none()
+    assert to_paths(ops, "") == ["initial.txt"]
+}
+
+test "ownership: coalesces overlapping watcher events into one trailing load" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("trailing")
+    ops.mount(mut c, root, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", [to_entry_json("initial.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    ops.bump_refresh_token(mut c, 0)
+    ops.update(mut c, 275)
+    let .Some(stale_req) = c.take() else { assert false; return }
+    to_check_list(stale_req, "")?
+    let now = 275u64
+    for index in 0..5 {
+        ops.bump_refresh_token(mut c, now)
+        now += 300
+        ops.update(mut c, now)
+    }
+    assert c.accept(stale_req, 200, to_listing("", [to_entry_json("stale.txt", false, false)]), "")
+    ops.update(mut c, now)
+    assert to_paths(ops, "") == ["stale.txt"]
+    let .Some(latest_req) = c.take() else { assert false; return }
+    to_check_list(latest_req, "")?
+    assert ops.tree.loading_at("")
+    assert c.accept(latest_req, 200, to_listing("", [to_entry_json("latest.txt", false, false)]), "")
+    ops.update(mut c, now)
+    assert to_paths(ops, "") == ["latest.txt"]
+    assert ops.tree.loading.is_empty()
+    assert c.take().is_none()
+}
+
+test "ownership: drops a refresh invalidated during the initial request from tree and names" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("initial-explicit-refresh")
+    let view = ops.mount(mut c, root, true, 0)
+    let chat = ops.names_open(mut c, .Some(root.location.clone()))
+    let .Some(initial) = c.take() else { assert false; return }
+    to_check_list(initial, "")?
+    ops.handle_root_action(mut c, view, "refresh", 0)
+    assert c.accept(initial, 200, to_listing("", [to_entry_json("stale.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    assert to_paths(ops, "").is_empty()
+    assert ops.names_for(.Some(root.location.clone())).is_empty()
+    let .Some(latest) = c.take() else { assert false; return }
+    to_check_list(latest, "")?
+    assert c.accept(latest, 200, to_listing("", [to_entry_json("latest.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    assert to_paths(ops, "") == ["latest.txt"]
+    assert ops.names_for(.Some(root.location.clone())) == ["latest.txt"]
+    assert ops.tree.loading.is_empty()
+    ops.names_close(mut c, chat)
+}
+
+test "ownership: does not install a pre-delete directory reply over the mutation reload" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("delete-in-flight")
+    let view = ops.mount(mut c, root, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", [to_entry_json("root.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    ops.toggle_directory(mut c, view, "src", 0)
+    let .Some(stale) = c.take() else { assert false; return }
+    to_check_list(stale, "src")?
+    let token = ops.handle_entry_action(mut c, view, to_entry("src/old.txt"), "delete", true, 0)
+    assert token != 0
+    assert c.accept(stale, 200, to_listing("src", [to_entry_json("src/old.txt", false, false)]), "")
+    let .Some(delete_req) = c.take() else { assert false; return }
+    let _ = to_procedure(delete_req, "deleteProjectEntry")?
+    assert to_accept_ok(mut c, delete_req)
+    ops.update(mut c, 0)
+    assert !ops.tree.has_directory("src")
+    let .Some(trailing) = c.take() else { assert false; return }
+    to_check_list(trailing, "src")?
+    assert c.accept(trailing, 200, to_listing("src", []), "")
+    ops.update(mut c, 0)
+    assert ops.tree.has_directory("src")
+    assert to_paths(ops, "src").is_empty()
+}
+
+test "ownership: does not restore a deleted directory's children from a pending expansion" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("delete-directory-in-flight")
+    let view = ops.mount(mut c, root, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", [to_entry_json("src", true, true)]), "")
+    ops.update(mut c, 0)
+    ops.toggle_directory(mut c, view, "src", 0)
+    let .Some(old) = c.take() else { assert false; return }
+    to_check_list(old, "src")?
+    let token = ops.handle_entry_action(mut c, view, to_folder("src"), "delete", true, 0)
+    assert token != 0
+    assert c.accept(old, 200, to_listing("src", [to_entry_json("src/deleted-child.txt", false, false)]), "")
+    let .Some(delete_req) = c.take() else { assert false; return }
+    let _ = to_procedure(delete_req, "deleteProjectEntry")?
+    assert to_accept_ok(mut c, delete_req)
+    ops.update(mut c, 0)
+    assert ops.tree.has_directory("src") && to_paths(ops, "src").is_empty()
+    let .Some(root_reload) = c.take() else { assert false; return }
+    to_check_list(root_reload, "")?
+    assert c.accept(root_reload, 200, to_listing("", []), "")
+    ops.update(mut c, 0)
+    assert to_paths(ops, "src").is_empty()
+    ops.update(mut c, 275)
+    let .Some(watch_root) = c.take() else { assert false; return }
+    to_check_list(watch_root, "")?
+    assert c.accept(watch_root, 200, to_listing("", []), "")
+    let .Some(watch_src) = c.take() else { assert false; return }
+    to_check_list(watch_src, "src")?
+    assert c.accept(watch_src, 200, to_listing("src", []), "")
+    ops.update(mut c, 275)
+    assert ops.tree.has_directory("src") && to_paths(ops, "src").is_empty()
+    assert ops.tree.loading.is_empty()
+}
+
+test "ownership: invalidates a remounted same-root loader when a departed delete completes" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("delete-after-remount")
+    let first = ops.mount(mut c, root, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", [to_entry_json("src", true, true)]), "")
+    ops.update(mut c, 0)
+    let token = ops.handle_entry_action(mut c, first, to_folder("src"), "delete", true, 0)
+    assert token != 0
+    let .Some(delete_req) = c.take() else { assert false; return }
+    let _ = to_procedure(delete_req, "deleteProjectEntry")?
+    ops.close(mut c, first)
+    ops.update(mut c, 0)
+    let second = ops.mount(mut c, root, true, 0)
+    assert c.accept(delete_req, 200, "{}", "")
+    let .Some(remount_req) = c.take() else { assert false; return }
+    to_check_list(remount_req, "")?
+    assert c.accept(remount_req, 200, to_listing("", [to_entry_json("src", true, true)]), "")
+    ops.toggle_directory(mut c, second, "src", 0)
+    let loader_index = ops.active_loader - 1
+    let revision_before = ops.loaders[loader_index].revision
+    ops.update(mut c, 0)
+    assert ops.loaders[loader_index].revision > revision_before
+    assert ops.tree.has_directory("src") && to_paths(ops, "src").is_empty()
+    let .Some(src_req) = c.take() else { assert false; return }
+    to_check_list(src_req, "src")?
+    assert c.accept(src_req, 200, to_listing("src", []), "")
+    ops.update(mut c, 0)
+    ops.update(mut c, 275)
+    let .Some(watch_root) = c.take() else { assert false; return }
+    to_check_list(watch_root, "")?
+    assert c.accept(watch_root, 200, to_listing("", []), "")
+    let .Some(watch_src) = c.take() else { assert false; return }
+    to_check_list(watch_src, "src")?
+    assert c.accept(watch_src, 200, to_listing("src", []), "")
+    ops.update(mut c, 275)
+    assert ops.tree.has_directory("") && ops.tree.has_directory("src")
+    assert to_paths(ops, "").is_empty() && to_paths(ops, "src").is_empty()
+    assert ops.tree.loading.is_empty()
+}

@@ -1,0 +1,209 @@
+// MCP Servers settings projection, mutation ownership and late-reply fences.
+// All authority comes from the active Connection; cached lists are refreshed.
+namespace state
+
+@derive(Copy, Eq)
+pub enum ServerPageSurface { Desktop, Browser }
+
+pub struct ServerProbeState {
+    pub scope: str = ""
+    pub server_id: str = ""
+    pub fingerprint: str = ""
+    pub status: str = "idle"
+    pub tool_count: u64 = 0
+    pub tools: Vec<str> = []
+    pub error_code: str = ""
+    pub serial: u64 = 0
+}
+
+pub struct ServerOauthScopeState {
+    pub scope: str = ""
+    pub authenticated: Vec<str> = []
+    pub fingerprint: str = ""
+    pub loaded: bool = false
+    pub generation: u64 = 0
+}
+
+pub struct ServerOauthFlow {
+    pub active: bool = false
+    pub scope: str = ""
+    pub server_id: str = ""
+    pub server_name: str = ""
+    pub flow_id: str = ""
+    pub authorization_url: str = ""
+    pub launch:bool=false
+    pub callback: str = ""
+    pub pending: bool = false
+    pub error: str = ""
+    pub generation: u64 = 0
+}
+
+pub struct ServerOpJob {
+    pub active: bool = true
+    pub token: u64 = 0
+    pub epoch: u64 = 0
+    pub kind: str = ""
+    pub scope: str = ""
+    pub server_id: str = ""
+    pub server_name: str = ""
+    pub flow_id: str = ""
+    pub probe_serial: u64 = 0
+    pub fingerprint: str = ""
+    pub scope_generation: u64 = 0
+    pub oauth_generation: u64 = 0
+}
+
+pub struct ServerWriteState {
+    pub checking:bool=false
+    pub tool:str=""
+    pub enable_tool:bool=false
+    pub edit_body:str=""
+    pub active: bool = false
+    pub token: u64 = 0
+    pub epoch: u64 = 0
+    pub host: str = ""
+    pub kind: str = ""
+    pub scope: str = ""
+    pub source_scope: str = ""
+    pub server_id: str = ""
+    pub editor_key: str = ""
+    pub is_editor: bool = false
+    pub is_import: bool = false
+    pub has_toggle: bool = false
+    pub requested_enabled: bool = false
+    pub has_tools: bool = false
+    pub requested_tools: Vec<str> = []
+}
+
+priv struct ServerWriteIntent {
+    tool:str=""
+    enable_tool:bool=false
+    kind: str = ""
+    scope: str = ""
+    source_scope: str = ""
+    server_id: str = ""
+    editor_key: str = ""
+}
+
+pub struct ServerEditorState {
+    pub open: bool = false
+    pub key: str = ""
+    pub mode: str = "form"
+    pub form: protocol.McpForm = protocol.McpForm {}
+    pub json_text: str = ""
+    pub json_dirty: bool = false
+    pub show_errors: bool = false
+    pub source_scope: str = ""
+    pub target_scope: str = ""
+    pub original: Option<protocol.McpServer> = .None
+    pub existing_names: Vec<str> = []
+    pub previous_name: str = ""
+    pub error: str = ""
+    pub json_error: str = ""
+    pub env_open: bool = false
+    pub errors: protocol.McpFormErrors = protocol.McpFormErrors {}
+    pub scope_open: bool = false
+}
+
+pub struct ServerImportState {
+    pub distro:str=""
+    pub menu:ImportMenu=.Closed
+    pub open: bool = false
+    pub mode: str = "discover"
+    pub source: str = ""
+    pub destination: str = ""
+    pub status: str = "idle"
+    pub error: str = ""
+    pub groups: Vec<protocol.McpGroup> = []
+    pub picks: Vec<protocol.McpCandidatePick> = []
+    pub expanded: Vec<str> = []
+    pub token: u64 = 0
+    pub epoch: u64 = 0
+    pub json_text: str = ""
+    pub json_error: str = ""
+    pub import_error: str = ""
+    pub read_token: u64 = 0
+    pub read_epoch: u64 = 0
+    pub read_scope: str = ""
+    pub busy: bool = false
+    pub pending_servers: Vec<protocol.McpServer> = []
+    pub pending_enabled: bool = true
+}
+
+@derive(Eq)
+pub struct ServerBuiltinTools {
+    pub id: str = ""
+    pub tools: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct ServerRow {
+    pub scope: str = ""
+    pub server: protocol.McpServer = protocol.McpServer {}
+}
+
+pub struct ServerPage {
+    pub project_scope:bool=false
+    pub document:ServerDocument=ServerDocument {}
+    pub client:str=""
+    pub owners:Vec<protocol.McpPair>=[]
+    pub plugin_read:u64=0
+    pub plugin_requested:bool=false
+    pub attached: bool = false
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub active: bool = false
+    pub wants_read: bool = false
+    pub loading: bool = false
+    pub loaded: bool = false
+    pub failed: bool = false
+    pub error: str = ""
+    pub missing_route_message:str=""
+    pub read_token: u64 = 0
+    pub read_epoch: u64 = 0
+    pub global: Vec<protocol.McpServer> = []
+    pub project_id: str = ""
+    pub project_location: str = ""
+    pub project_servers: Vec<protocol.McpServer> = []
+    pub project_wants_read: bool = false
+    pub project_loading: bool = false
+    pub project_loaded: bool = false
+    pub project_failed: bool = false
+    pub project_error: str = ""
+    pub project_token: u64 = 0
+    pub project_epoch: u64 = 0
+    pub revision: u64 = 0
+    pub project_revision: u64 = 0
+    pub query: str = ""
+    pub editor: ServerEditorState = ServerEditorState {}
+    pub import: ServerImportState = ServerImportState {}
+    pub write: ServerWriteState = ServerWriteState {}
+    pub write_error: str = ""
+    pub jobs: Vec<ServerOpJob> = []
+    pub probes: Vec<ServerProbeState> = []
+    pub probe_serial: u64 = 0
+    pub oauth_scopes: Vec<ServerOauthScopeState> = []
+    pub oauth_flow: ServerOauthFlow = ServerOauthFlow {}
+    pub oauth_busy: bool = false
+    pub oauth_error: str = ""
+    pub oauth_serial: u64 = 0
+    pub builtins: Vec<protocol.McpBuiltIn> = []
+    pub builtin_disabled: Vec<protocol.McpPair> = []
+    pub builtin_tools_host: Vec<ServerBuiltinTools> = []
+    pub access:ToolAccess=ToolAccess {}
+    pub builtin_modal: str = ""
+    pub crossagent_modal: bool = false
+    pub tools_modal_server: str = ""
+    pub tools_modal_scope: str = ""
+    pub project_menu: bool = false
+    pub settings_source: str = ""
+    pub settings_model: u64 = 0
+    pub next_id: u64 = 0
+    pub synced_global: u64 = 0
+    pub synced_project: u64 = 0
+    pub synced_project_id: str = ""
+    pub synced_auto: bool = false
+    pub notice: str = ""
+    pub mcp_procs: McpProceduresState = McpProceduresState {}
+    pub plugin_procs: PluginProceduresState = PluginProceduresState {}
+}

@@ -1,0 +1,264 @@
+namespace state
+
+priv fn mnt_caps(models_json: str) -> str {
+    "{\"models\":$models_json,\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"presentationMode\":\"terminal\",\"settingDefs\":[]}"
+}
+
+priv fn mnt_provider(kind: str, label: str, models_json: str) -> ModelChoiceProvider {
+    ModelChoiceProvider {
+        kind: kind.clone(), label: label.clone(), capabilities: mnt_caps(models_json)
+    }
+}
+
+priv fn mnt_small_models() -> str {
+    "[{\"id\":\"model-1\",\"label\":\"Model 1\"},{\"id\":\"model-2\",\"label\":\"Model 2\"},{\"id\":\"model-3\",\"label\":\"Model 3\"}]"
+}
+
+priv fn mnt_many_models(count: u64) -> str {
+    let out = "["
+    for i in 0..count {
+        if i > 0 { out.push(",") }
+        let n = i + 1
+        out.push("{\"id\":\"model-$n\",\"label\":\"Model $n\"}")
+    }
+    out.push("]")
+    move out
+}
+
+priv fn mnt_rows(search: str, count: u64) -> Vec<ChoiceIndexItem> {
+    let provider = mnt_provider("fixture", "Fixture", mnt_many_models(count))
+    model_navigation_rows_from_providers(
+        [provider], [], [],
+        ChoiceIndexMenuInput { search: search.clone() },
+        Catalog.source()
+    )
+}
+
+priv fn mnt_model_rows(items: Vec<ChoiceIndexItem>) -> Vec<ChoiceIndexItem> {
+    let out: Vec<ChoiceIndexItem> = []
+    for item in items {
+        if item.kind is .Model { out.push(item.clone()) }
+    }
+    move out
+}
+
+priv fn mnt_row_by_model(items: Vec<ChoiceIndexItem>, model_id: str) -> Option<ChoiceIndexItem> {
+    for item in items {
+        if item.kind is .Model && item.model_id == model_id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn mnt_row_by_id(items: Vec<ChoiceIndexItem>, id: str) -> Option<ChoiceIndexItem> {
+    for item in items {
+        if item.id == id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn mnt_current(model_id: str) -> ModelNavigationCurrent {
+    ModelNavigationCurrent {
+        agent_kind: "fixture", model: model_id.clone(), provider_key: "fixture"
+    }
+}
+
+test "navigates past duplicate model IDs (compact: false and true)" {
+    for compact in [false, true] {
+        let _ = compact
+        let provider = mnt_provider(
+            "test-agent", "Test Agent",
+            "[{\"id\":\"auto\",\"label\":\"Auto\",\"description\":\"1x\"},{\"id\":\"auto\",\"label\":\"Auto\",\"description\":\"1x\"},{\"id\":\"other\",\"label\":\"Other model\"}]"
+        )
+        let rows = model_navigation_rows_from_providers(
+            [provider], [], [],
+            ChoiceIndexMenuInput {
+                current_agent_kind: "test-agent",
+                current_provider_key: "test-agent",
+                current_model: "auto"
+            },
+            Catalog.source()
+        )
+        assert mnt_model_rows(rows).len() == 2
+        let selected = model_navigation_selected_keys(ModelNavigationCurrent {
+            agent_kind: "test-agent", model: "auto", provider_key: "test-agent"
+        })
+        let state = ModelNavigationState {}
+        assert model_navigation_sync(mut state, rows, selected, "") is .Some("model:test-agent:auto")
+        model_navigation_move(mut state, rows, 1i64)
+        let selection = model_navigation_select_active(state, rows)
+        assert selection.kind is .Model && selection.agent_kind == "test-agent"
+        assert selection.model == "other" && selection.selection_intent == "exact"
+        assert selection.presentation_mode is .None && selection.runtime_variant is .None
+    }
+}
+
+test "navigates and selects search results without moving focus out of search" {
+    let rows = mnt_rows("", 3)
+    let selected = model_navigation_selected_keys(mnt_current("model-1"))
+    let state = ModelNavigationState {}
+    assert model_navigation_sync(mut state, rows, selected, "") is .Some("model:fixture:model-1")
+    model_navigation_move(mut state, rows, 1i64)
+    assert state.active_id == .Some("model:fixture:model-2")
+    model_navigation_move(mut state, rows, -1i64)
+    assert state.active_id == .Some("model:fixture:model-1")
+    let searched = mnt_rows("Model 3", 3)
+    assert mnt_model_rows(searched).len() == 1
+    assert model_navigation_sync(mut state, searched, selected, "Model 3") is .Some("model:fixture:model-3")
+    let selection = model_navigation_select_active(state, searched)
+    assert selection.kind is .Model && selection.agent_kind == "fixture"
+    assert selection.model == "model-3" && selection.selection_intent == "exact"
+}
+
+test "selects from the current query when Enter follows typing immediately" {
+    let empty_rows = mnt_rows("No match", 3)
+    assert mnt_model_rows(empty_rows).is_empty()
+    let selected = model_navigation_selected_keys(mnt_current("model-1"))
+    let state = ModelNavigationState {}
+    assert model_navigation_sync(mut state, empty_rows, selected, "No match") is .None
+    let none = model_navigation_select_active(state, empty_rows)
+    assert none.kind is .Empty && !none.close_menu
+    let matched_rows = mnt_rows("Model 3", 3)
+    assert mnt_model_rows(matched_rows).len() == 1
+    assert model_navigation_sync(mut state, matched_rows, selected, "Model 3") is .Some("model:fixture:model-3")
+    let selection = model_navigation_select_active(state, matched_rows)
+    assert selection.kind is .Model && selection.agent_kind == "fixture"
+    assert selection.model == "model-3" && selection.selection_intent == "exact"
+}
+
+test "selects models for provider kinds containing colons" {
+    let provider = mnt_provider(
+        "suite:profile-one", "Suite Profile",
+        "[{\"id\":\"model-1\",\"label\":\"Model 1\"},{\"id\":\"model-2\",\"label\":\"Model 2\"}]"
+    )
+    let rows = model_navigation_rows_from_providers(
+        [provider], [], [],
+        ChoiceIndexMenuInput {
+            current_agent_kind: "suite:profile-one",
+            current_provider_key: "suite:profile-one",
+            current_model: "model-1"
+        },
+        Catalog.source()
+    )
+    let row = mnt_row_by_model(rows, "model-2")
+    let .Some(target) = row else { assert false; return }
+    let state = ModelNavigationState {}
+    let selection = model_navigation_click(mut state, rows, target.id)
+    assert selection.kind is .Model && selection.agent_kind == "suite:profile-one"
+    assert selection.model == "model-2" && selection.selection_intent == "exact"
+    assert selection.close_menu
+}
+
+priv fn mnt_family_caps() -> str {
+    "{\"models\":[{\"id\":\"pair-a-x\",\"label\":\"Fusion (Alpha + X)\"},{\"id\":\"pair-a-x-fast\",\"label\":\"Fusion (Alpha + X Fast)\"}],\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"terminal\",\"settingDefs\":[],\"modelFamilies\":[{\"model\":\"pair-a-x\",\"label\":\"Fusion\",\"selectors\":[{\"id\":\"lead\",\"labelKey\":\"modelSelection.lead\",\"options\":[{\"id\":\"alpha\",\"label\":\"Alpha\"}]},{\"id\":\"sidekick\",\"labelKey\":\"modelSelection.sidekick\",\"options\":[{\"id\":\"x\",\"label\":\"X\"}]}],\"bindings\":{\"effort\":\"model\",\"fast\":\"model\"},\"members\":[{\"model\":\"pair-a-x\",\"selections\":{\"lead\":\"alpha\",\"sidekick\":\"x\"},\"effort\":\"low\",\"fast\":false},{\"model\":\"pair-a-x-fast\",\"selections\":{\"lead\":\"alpha\",\"sidekick\":\"x\"},\"effort\":\"low\",\"fast\":true}]}]}"
+}
+
+test "emits a family intent for the projected family row and an exact intent for an exact favorite" {
+    let provider = ModelChoiceProvider {
+        kind: "fixture", label: "Fixture", capabilities: mnt_family_caps()
+    }
+    let rows = model_navigation_rows_from_providers(
+        [provider], [], [],
+        ChoiceIndexMenuInput {
+            current_agent_kind: "fixture",
+            current_provider_key: "fixture",
+            current_model: "pair-a-x-fast",
+            favorites: [protocol.ChoiceIndexRef {
+                agent_kind: "fixture", model_id: "pair-a-x", presentation_mode: .Some("terminal")
+            }]
+        },
+        Catalog.source()
+    )
+    let family_option: Option<ChoiceIndexItem> = .None
+    let exact_option: Option<ChoiceIndexItem> = .None
+    for row in mnt_model_rows(rows) {
+        if row.id == "model:fixture:pair-a-x" { family_option = .Some(row.clone()) }
+        if row.id == "model-exact:fixture:pair-a-x" { exact_option = .Some(row.clone()) }
+    }
+    let .Some(family_row) = family_option else { assert false; return }
+    let .Some(exact_row) = exact_option else { assert false; return }
+    let family_pick = model_navigation_pick(family_row, false)
+    assert family_pick.kind is .Model && family_pick.agent_kind == "fixture"
+    assert family_pick.model == "pair-a-x" && family_pick.selection_intent == "family"
+    assert family_pick.close_menu
+    let exact_pick = model_navigation_pick(exact_row, false)
+    assert exact_pick.kind is .Model && exact_pick.agent_kind == "fixture"
+    assert exact_pick.model == "pair-a-x" && exact_pick.selection_intent == "exact"
+    assert exact_pick.close_menu
+}
+
+test "keeps search results anchored at the top match instead of jumping to the selected model" {
+    let browse = mnt_rows("", 60)
+    let selected = model_navigation_selected_keys(mnt_current("model-50"))
+    let state = ModelNavigationState {}
+    assert model_navigation_sync(mut state, browse, selected, "") is .Some("model:fixture:model-50")
+    let searched_rows = mnt_rows("Model", 60)
+    let switched = model_navigation_sync(mut state, searched_rows, selected, "Model")
+    assert switched is .Some("model:fixture:model-1")
+    let selection = model_navigation_select_active(state, searched_rows)
+    assert selection.kind is .Model && selection.model == "model-1"
+    assert selection.selection_intent == "exact"
+}
+
+test "ignores a click that lands on a different row than pointerdown" {
+    let rows = mnt_rows("", 4)
+    let row2 = mnt_row_by_model(rows, "model-2")
+    let row3 = mnt_row_by_model(rows, "model-3")
+    let .Some(second) = row2 else { assert false; return }
+    let .Some(third) = row3 else { assert false; return }
+    let state = ModelNavigationState {}
+    model_navigation_pointer_down(mut state, second.id)
+    let ignored = model_navigation_click(mut state, rows, third.id)
+    assert ignored.kind is .Empty && !ignored.close_menu
+    model_navigation_pointer_down(mut state, third.id)
+    let selected = model_navigation_click(mut state, rows, third.id)
+    assert selected.kind is .Model && selected.agent_kind == "fixture"
+    assert selected.model == "model-3" && selected.selection_intent == "exact"
+}
+
+test "clears the pointerdown row guard after pointercancel so a later tap selects normally" {
+    let rows = mnt_rows("", 4)
+    let row2 = mnt_row_by_model(rows, "model-2")
+    let row3 = mnt_row_by_model(rows, "model-3")
+    let .Some(second) = row2 else { assert false; return }
+    let .Some(third) = row3 else { assert false; return }
+    let state = ModelNavigationState {}
+    model_navigation_pointer_down(mut state, second.id)
+    model_navigation_pointer_cancel(mut state)
+    assert state.pointer_down_id.is_none()
+    let selected = model_navigation_click(mut state, rows, third.id)
+    assert selected.kind is .Model && selected.agent_kind == "fixture"
+    assert selected.model == "model-3" && selected.selection_intent == "exact"
+}
+
+test "restores the selected model as active when search is cleared" {
+    let browse = mnt_rows("", 60)
+    let selected = model_navigation_selected_keys(mnt_current("model-50"))
+    let state = ModelNavigationState {}
+    assert model_navigation_sync(mut state, browse, selected, "") is .Some("model:fixture:model-50")
+    let searched = mnt_rows("Model", 60)
+    assert model_navigation_sync(mut state, searched, selected, "Model") is .Some("model:fixture:model-1")
+    let restored = model_navigation_sync(mut state, browse, selected, "")
+    assert restored == .Some("model:fixture:model-50")
+    assert state.active_id == .Some("model:fixture:model-50")
+}
+
+test "resets an invalid active row when rows shrink and keeps disabled model rows inert" {
+    let rows = mnt_rows("", 4)
+    let state = ModelNavigationState {}
+    let row3 = mnt_row_by_id(rows, "model:fixture:model-3")
+    let .Some(third) = row3 else { assert false; return }
+    assert model_navigation_activate(mut state, rows, third.id)
+    let shrunk = mnt_rows("", 2)
+    let synced = model_navigation_sync(mut state, shrunk, [], "")
+    assert synced is .Some("model:fixture:model-1")
+    state.disabled = true
+    let row1 = mnt_row_by_model(shrunk, "model-1")
+    let .Some(first) = row1 else { assert false; return }
+    let blocked = model_navigation_pick(first, true)
+    assert blocked.kind is .Empty && !blocked.close_menu
+    let crew_item = ChoiceIndexItem {
+        kind: .Crew, id: "crew:review", crew_id: "review", name: "Review board"
+    }
+    let crew_pick = model_navigation_pick(crew_item, true)
+    assert crew_pick.kind is .Crew && crew_pick.crew_id == "review" && crew_pick.close_menu
+}

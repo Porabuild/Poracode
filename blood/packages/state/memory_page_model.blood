@@ -1,0 +1,219 @@
+namespace state
+
+// Provider-neutral memory model choice. Mirrors the shared memory model
+// helpers: eligibility, hidden-model filtering, tier defaults and the
+// model-family effort relation used by the settings picker.
+
+pub struct MemoryModelOption {
+    pub id: str
+    pub label: str
+}
+
+pub struct MemoryModelEfforts {
+    pub model: str
+    pub efforts: Vec<str>
+}
+
+pub struct MemoryFamilyMember {
+    pub model: str
+    pub effort: str = ""
+    pub fast: bool = false
+}
+
+pub struct MemoryFamily {
+    pub model: str
+    pub label: str
+    pub effort_model: bool = false
+    pub fast_model: bool = false
+    pub members: Vec<MemoryFamilyMember> = []
+}
+
+pub struct MemoryAgentModels {
+    pub kind: str
+    pub name: str
+    pub rank: u64 = 9007199254740991
+    pub models: Vec<MemoryModelOption> = []
+    pub efforts: Vec<str> = []
+    pub model_efforts: Vec<MemoryModelEfforts> = []
+    pub default_effort: str = ""
+    pub default_hidden: Vec<str> = []
+    pub families: Vec<MemoryFamily> = []
+}
+
+pub struct MemoryHiddenModels {
+    pub kind: str
+    pub ids: Vec<str>
+}
+
+pub struct MemoryCandidate {
+    pub agent_kind: str
+    pub model: str
+    pub label: str
+    pub rank: u64
+}
+
+@derive(Copy, Eq)
+pub enum MemoryPickerPurpose { Capture, Dream }
+
+pub struct MemoryPickerModel {
+    pub kind: str
+    pub model: str
+    pub label: str
+    pub search: str
+    pub family: bool
+}
+
+pub struct MemoryEffortOption {
+    pub id: str
+    pub label: str
+}
+
+pub struct MemoryModelPickerView {
+    pub agent_kind: str
+    pub model: str
+    pub label: str
+    pub effort: str
+    pub fast: bool
+    pub shown_effort: str
+    pub effort_bound: bool
+    pub efforts: Vec<str>
+    pub show_effort: bool
+    pub customized: bool
+}
+
+pub struct MemoryModelSelection {
+    pub provider: str
+    pub model: str
+    pub effort: str
+    pub fast: bool
+}
+
+priv fn mpm_strings(row: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
+    if row.opt_field(key)? is .Some(list) { return list.decode<Vec<str>>()? }
+    []
+}
+
+priv fn mpm_rank(row: std.json.Cursor, fallback: Option<u64>) -> u64 fails { std.json.Bad } {
+    if row.opt_field("utilityRank")? is .Some(value) { return value.as_u64()? }
+    fallback ?? 9007199254740991u64
+}
+
+priv fn mpm_models(row: std.json.Cursor) -> Vec<MemoryModelOption> fails { std.json.Bad } {
+    let out: Vec<MemoryModelOption> = []
+    let .Some(models) = row.opt_field("models")? else { return move out }
+    while models.next_elem()? is .Some(item) {
+        if out.len() >= 8192 { return move out }
+        if item.kind()? is .Str {
+            let id = item.as_str()?
+            out.push(MemoryModelOption { id: id.clone(), label: id.clone() })
+        } else {
+            let id = item.str_or("id", "")?
+            if id.is_empty() { continue }
+            let label = item.str_or("label", id)?
+            let label = if label.is_empty() { id.clone() } else { label }
+            out.push(MemoryModelOption { id: move id, label: move label })
+        }
+    }
+    move out
+}
+
+priv fn mpm_model_efforts(row: std.json.Cursor) -> Vec<MemoryModelEfforts> fails { std.json.Bad } {
+    let out: Vec<MemoryModelEfforts> = []
+    let .Some(map) = row.opt_field("modelEfforts")? else { return move out }
+    while map.next_field()? is .Some(pair) {
+        let model = pair.key_str()?
+        let efforts = pair.value.decode<Vec<str>>()?
+        out.push(MemoryModelEfforts { model: move model, efforts: move efforts })
+    }
+    move out
+}
+
+priv fn mpm_families(row: std.json.Cursor) -> Vec<MemoryFamily> fails { std.json.Bad } {
+    let out: Vec<MemoryFamily> = []
+    let .Some(list) = row.opt_field("modelFamilies")? else { return move out }
+    while list.next_elem()? is .Some(entry) {
+        if out.len() >= 256 { break }
+        let model = entry.str_or("model", "")?
+        let label = entry.str_or("label", "")?
+        if model.is_empty() || label.is_empty() { continue }
+        let .Some(bindings) = entry.opt_field("bindings")? else { continue }
+        let effort_binding = bindings.str_or("effort", "")?
+        let fast_binding = bindings.str_or("fast", "")?
+        if (effort_binding != "model" && effort_binding != "config") ||
+            (fast_binding != "model" && fast_binding != "config") { continue }
+        let family = MemoryFamily {
+            model: model.clone(), label: label.clone(), effort_model: effort_binding == "model"
+            fast_model: fast_binding == "model"
+        }
+        let unique = true
+        let .Some(members) = entry.opt_field("members")? else { continue }
+        while members.next_elem()? is .Some(member) {
+            let id = member.str_or("model", "")?
+            if id.is_empty() { unique = false; break }
+            for i in 0..family.members.len() {
+                if family.members[i].model == id { unique = false; break }
+            }
+            if !unique { break }
+            let effort = member.str_or("effort", "")?
+            let fast = member.bool_or("fast", false)?
+            if family.effort_model && effort.is_empty() { unique = false; break }
+            family.members.push(MemoryFamilyMember { model: move id, effort: move effort, fast })
+        }
+        if !unique || family.members.is_empty() { continue }
+        let root_member = family.members.any { item => item.model == family.model }
+        if !root_member { continue }
+        out.push(move family)
+    }
+    move out
+}
+
+priv fn mpm_parse_agent(agent: Agent) -> MemoryAgentModels fails { std.json.Bad } {
+    let caps = std.json.Cursor.new(if agent.capabilities.is_empty() { "{}" } else { agent.capabilities })
+    let models = mpm_models(caps)?
+    let efforts = mpm_strings(caps, "efforts")?
+    let model_efforts = mpm_model_efforts(caps)?
+    let default_effort = caps.str_or("defaultEffort", "")?
+    let default_hidden = mpm_strings(caps, "defaultHiddenModels")?
+    let families = mpm_families(caps)?
+    let rank = mpm_rank(caps, agent.rank)?
+    MemoryAgentModels {
+        kind: agent.kind.clone(), name: agent.name.clone(), rank, models: move models
+        efforts: move efforts, model_efforts: move model_efforts, default_effort: move default_effort
+        default_hidden: move default_hidden, families: move families
+    }
+}
+
+priv fn mpm_agent(agent: Agent) -> Option<MemoryAgentModels> {
+    if !agent.installed || agent.auth == "missing" || !agent.one_shot { return .None }
+    let .Ok(parsed) = try mpm_parse_agent(agent) else { return .None }
+    .Some(parsed)
+}
+
+pub fn memory_disabled_agents(settings_raw: str) -> Vec<str> {
+    if settings_raw.is_empty() { return [] }
+    let .Ok(parsed) = try mpm_disabled_agents(settings_raw) else { return [] }
+    parsed
+}
+
+priv fn mpm_disabled_agents(settings_raw: str) -> Vec<str> fails { std.json.Bad } {
+    let row = std.json.Cursor.new(settings_raw)
+    mpm_strings(row, "disabledAgents")?
+}
+
+pub fn memory_hidden_models(settings_raw: str) -> Vec<MemoryHiddenModels> {
+    if settings_raw.is_empty() { return [] }
+    let .Ok(parsed) = try mpm_hidden_models(settings_raw) else { return [] }
+    parsed
+}
+
+priv fn mpm_hidden_models(settings_raw: str) -> Vec<MemoryHiddenModels> fails { std.json.Bad } {
+    let out: Vec<MemoryHiddenModels> = []
+    let row = std.json.Cursor.new(settings_raw)
+    let .Some(map) = row.opt_field("hiddenModels")? else { return move out }
+    while map.next_field()? is .Some(pair) {
+        let kind = pair.key_str()?
+        let ids = pair.value.decode<Vec<str>>()?
+        out.push(MemoryHiddenModels { kind: move kind, ids: move ids })
+    }
+    move out
+}

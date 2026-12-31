@@ -1,0 +1,227 @@
+namespace state
+
+// --- connectionWatchdog.test.ts (5/5) ---
+
+test "watchdog reports a host unreachable when it stays connecting with nothing in flight" {
+    let w = remote_connection_watchdog_new()
+    w.hosts.push(WatchdogHostEntry { connection_id: "idle", status: .Connecting })
+    w.hosts.push(WatchdogHostEntry { connection_id: "live", status: .Online })
+    w.tick(0u64)
+    w.tick(CONNECTING_IDLE_LIMIT_MS - 1u64)
+    assert w.hosts[0].status == .Connecting
+    w.tick(CONNECTING_IDLE_LIMIT_MS + CONNECTION_WATCHDOG_INTERVAL_MS)
+    assert w.hosts[0].status == .Offline && !w.hosts[0].message.is_empty()
+    assert w.hosts[1].status == .Online
+    w.dispose()
+}
+
+test "watchdog waits for an attempt in flight up to the hard limit and nudges the socket" {
+    let w = remote_connection_watchdog_new()
+    w.hosts.push(WatchdogHostEntry { connection_id: "busy", status: .Connecting, in_flight: true })
+    w.tick(0u64)
+    w.tick(CONNECTING_IDLE_LIMIT_MS + 2u64 * CONNECTION_WATCHDOG_INTERVAL_MS)
+    assert w.hosts[0].status == .Connecting && w.hosts[0].nudges == 0u64
+    w.tick(CONNECTING_HARD_LIMIT_MS)
+    assert w.hosts[0].status == .Offline && w.hosts[0].nudges == 1u64
+    w.dispose()
+}
+
+test "watchdog forgets a host that settled and stops checking once uninstalled" {
+    let w = remote_connection_watchdog_new()
+    w.hosts.push(WatchdogHostEntry { connection_id: "flaky", status: .Connecting })
+    w.tick(0u64)
+    w.tick(CONNECTION_WATCHDOG_INTERVAL_MS * 2u64)
+    w.hosts[0].status = .Online
+    w.tick(CONNECTION_WATCHDOG_INTERVAL_MS * 3u64)
+    w.hosts[0].status = .Connecting
+    w.tick(CONNECTION_WATCHDOG_INTERVAL_MS * 4u64)
+    // Clock restarted at 20s; 10s later is still under idle limit.
+    w.tick(CONNECTION_WATCHDOG_INTERVAL_MS * 4u64 + CONNECTING_IDLE_LIMIT_MS - CONNECTION_WATCHDOG_INTERVAL_MS)
+    assert w.hosts[0].status == .Connecting
+    w.dispose()
+    w.tick(CONNECTING_HARD_LIMIT_MS * 3u64)
+    assert w.hosts[0].status == .Connecting
+}
+
+test "watchdog leaves a host restarting for an update to its own bounded wait" {
+    let w = remote_connection_watchdog_new()
+    w.hosts.push(WatchdogHostEntry { connection_id: "updating", status: .Connecting, update_restarting: true })
+    w.tick(0u64)
+    w.tick(CONNECTING_HARD_LIMIT_MS * 2u64)
+    assert w.hosts[0].status == .Connecting
+    w.dispose()
+}
+
+test "watchdog treats a scheduled retry as an attempt in flight until the hard limit" {
+    let w = remote_connection_watchdog_new()
+    w.hosts.push(WatchdogHostEntry { connection_id: "waiting", status: .Connecting, retry_scheduled: true })
+    w.tick(0u64)
+    w.tick(CONNECTING_IDLE_LIMIT_MS + 2u64 * CONNECTION_WATCHDOG_INTERVAL_MS)
+    assert w.hosts[0].status == .Connecting
+    w.tick(CONNECTING_HARD_LIMIT_MS)
+    assert w.hosts[0].status == .Offline
+    w.dispose()
+}
+
+// --- connectionRefresh.test.ts (2/2) ---
+
+test "connection refresh dispatches debounced refresh for an environment connection key" {
+    let s = connection_refresh_scheduler_new()
+    s.known_connection_keys = ["conn-parent", "conn-child"]
+    assert s.schedule("conn-child", true, 0u64)
+    s.tick(700u64)
+    assert s.dispatched.len() == 1u64
+    assert s.dispatched[0].connection_key == "conn-child" && s.dispatched[0].include_agent_statuses
+}
+
+test "connection refresh does not schedule when only the child host identity matches" {
+    let s = connection_refresh_scheduler_new()
+    s.known_connection_keys = ["conn-parent", "conn-child"]
+    assert !s.schedule("child-desktop", false, 0u64)
+    s.tick(700u64)
+    assert s.dispatched.is_empty()
+}
+
+// --- eventRouting.test.ts (3/3) ---
+
+test "event routing accepts an indexed matcher without requiring a copied set" {
+    assert filter_remote_thread_event("thread-state", "keep", ["keep"])
+    assert !filter_remote_thread_event("thread-state", "drop", ["keep"])
+}
+
+test "event routing passes out-of-band forge activity through untouched and drops unknown events" {
+    assert filter_remote_thread_event("remote-forge-activity", "t", [])
+    assert !filter_remote_thread_event("unknown-event", "t", [])
+}
+
+test "event routing passes out-of-band remote-user-notification events through untouched" {
+    assert filter_remote_thread_event("remote-user-notification", "t", [])
+}
+
+// --- eventSocketUpgrade.test.ts (3/3) ---
+
+test "event socket upgrade declares notices on every upgrade and catalogChanges only when advertised" {
+    let plain = build_event_socket_upgrade_url(EventSocketUpgradeOpts {
+        endpoint: "http://127.0.0.1:1/", ticket: "t", bounded_catalog_changes: false,
+    })
+    assert plain.contains("notices=v1") && !plain.contains("catalogChanges=")
+    let bounded = build_event_socket_upgrade_url(EventSocketUpgradeOpts {
+        endpoint: "http://127.0.0.1:1/", ticket: "t", bounded_catalog_changes: true,
+    })
+    assert bounded.contains("notices=v1") && bounded.contains("catalogChanges=bounded-v1")
+}
+
+test "event socket upgrade binds the resume cursor to its event epoch only for a resuming connection" {
+    let resumed = build_event_socket_upgrade_url(EventSocketUpgradeOpts {
+        endpoint: "https://host.test/api/x/", ticket: "t",
+        last_seen_seq: .Some(7u64), last_seen_epoch: .Some("epoch-1"),
+        thread_item_interests: ["a"],
+    })
+    assert resumed.contains("lastSeenSeq=7") && resumed.contains("lastSeenEpoch=epoch-1")
+    assert resumed.contains("eventEpoch=v1") && resumed.contains("threadItemInterests=")
+    let live_only = build_event_socket_upgrade_url(EventSocketUpgradeOpts {
+        endpoint: "http://127.0.0.1:1/", ticket: "t",
+    })
+    assert !live_only.contains("eventEpoch=") && !live_only.contains("lastSeenSeq=")
+}
+
+test "event socket upgrade keeps an endpoint path prefix and uses wss for https" {
+    let url = build_event_socket_upgrade_url(EventSocketUpgradeOpts {
+        endpoint: "https://host.test/api/environments/x/proxy", ticket: "t",
+        last_seen_seq: .Some(0u64),
+    })
+    assert url.starts_with("wss://host.test/api/environments/x/proxy/ws?")
+    assert url.contains("lastSeenSeq=0")
+}
+
+// --- hostUpdateChecks.test.ts (2/2) ---
+
+test "host update check keeps waiting while host works then records a failed download" {
+    let s1 = reduce_host_update_check(.Some("pending"), "checking")
+    let s2 = reduce_host_update_check(s1, "update-available")
+    assert s2 == .Some("pending")
+    let s3 = reduce_host_update_check(s2, "error")
+    assert s3 == .Some("error")
+}
+
+test "host update check does not report the host own failures as the user check" {
+    assert reduce_host_update_check(.None, "error").is_none()
+    let s1 = reduce_host_update_check(.Some("pending"), "update-not-available")
+    let s2 = reduce_host_update_check(s1, "error")
+    assert s2 == .Some("update-not-available")
+}
+
+// --- reachabilityStatus.test.ts (6/6) ---
+
+test "reachability status treats online status as reachable" {
+    assert !is_remote_project_status_unreachable(.Some("desktop-1"), .Some(.Online))
+}
+
+test "reachability status treats error status as reachable" {
+    assert !is_remote_project_status_unreachable(.Some("desktop-1"), .Some(.Error))
+}
+
+test "reachability status treats connecting status as unreachable" {
+    assert is_remote_project_status_unreachable(.Some("desktop-1"), .Some(.Connecting))
+}
+
+test "reachability status treats offline status as unreachable" {
+    assert is_remote_project_status_unreachable(.Some("desktop-1"), .Some(.Offline))
+}
+
+test "reachability status treats undefined status as unreachable" {
+    assert is_remote_project_status_unreachable(.Some("desktop-1"), .None)
+}
+
+test "reachability status treats local project as reachable even when offline" {
+    assert !is_remote_project_status_unreachable(.None, .Some(.Offline))
+}
+
+// --- lastConnected.test.ts (2/2) ---
+
+test "last connected stamps a connection when it comes up then when its host was last heard from" {
+    let t = last_connected_tracker_new()
+    t.rows.push(LastConnectedRow { connection_id: "a" })
+    t.rows.push(LastConnectedRow { connection_id: "b" })
+    t.on_status("a", .Connecting, 1_000u64, true)
+    assert t.rows[0].last_connected_at.is_none() && t.rows[1].last_connected_at.is_none()
+    t.on_status("a", .Online, 1_000u64, true)
+    assert t.rows[0].last_connected_at == .Some(1_000u64)
+    t.note_heard("a", 9_000u64)
+    t.on_status("a", .Connecting, 90_000u64, true)
+    assert t.rows[0].last_connected_at == .Some(9_000u64)
+    t.on_status("a", .Offline, 95_000u64, true)
+    assert t.rows[0].last_connected_at == .Some(9_000u64)
+}
+
+test "last connected does not bring back a connection removed in the same turn" {
+    let t = last_connected_tracker_new()
+    t.rows.push(LastConnectedRow { connection_id: "a" })
+    t.rows.push(LastConnectedRow { connection_id: "b" })
+    t.on_status("a", .Online, 1_000u64, true)
+    t.on_status("a", .Offline, 2_000u64, false)
+    assert t.rows.len() == 1u64 && t.rows[0].connection_id == "b"
+}
+
+// --- useReachableProjectFilter.test.ts (1/1) ---
+
+test "reachable project filter keeps local and reachable projects and follows reconnects" {
+    assert is_remote_project_reachable(.None, .None)
+    assert is_remote_project_reachable(.Some("online"), .Some(.Online))
+    assert is_remote_project_reachable(.Some("errored"), .Some(.Error))
+    assert !is_remote_project_reachable(.Some("offline"), .Some(.Offline))
+    assert !is_remote_project_reachable(.Some("connecting"), .Some(.Connecting))
+    assert !is_remote_project_reachable(.Some("unknown"), .None)
+    assert is_remote_project_reachable(.Some("offline"), .Some(.Online))
+}
+
+// --- certFingerprintProbe.test.ts (2/2) ---
+
+test "electron cert fingerprint probe returns none when no electron host bridge is present" {
+    assert electron_cert_fingerprint_probe(false, "https://host.example/", .Some("aaaa")).is_none()
+}
+
+test "electron cert fingerprint probe asks main for leaf fingerprint when electron bridge is present" {
+    let fp = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert electron_cert_fingerprint_probe(true, "https://192.168.1.20:49152/", .Some(fp.clone())) == .Some(fp)
+}

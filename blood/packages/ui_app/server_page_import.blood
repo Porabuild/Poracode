@@ -1,0 +1,130 @@
+namespace ui_app
+
+priv fn server_page_import_modal(s: Model, mut v: ui.View<Msg>) {
+    let p = s.server_page
+    let imp = p.import
+    let t = page_theme(s)
+    let width=std.f32.min(680.0,std.f32.max(1.0,v.width()-40.0))
+    let chrome:f32=if width<544.0 {288.0} else {222.0}
+    let body_height=std.f32.max(56.0,std.f32.min(288.0,v.height()-chrome))
+    modal(s, mut v, "server-page-import", s.catalog.text("Import external agent MCP servers"), t,
+        poraui.Panel {width,padding:20.0,gap:12.0,close_button:true}, .ServerPage(.ImportCancel)) { mut v =>
+        server_import_scope(s,mut v,t)
+        if imp.status == "loading" || imp.status == "idle" {
+            poraui.text(mut v, "scanning", s.catalog.text("Scanning provider configurations…"), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        } else if imp.status == "error" {
+            poraui.field_error(mut v, "scan-error", p.error_message(s.catalog, "discover-error"), t)
+            app_button(s,mut v, "retry", s.catalog.text("Retry"), t, poraui.Button { variant: .Tertiary, size: .Sm }, .ServerPage(.ImportRefresh))
+        } else {
+            let rows = p.import_candidate_rows(s.connection)
+            if rows.is_empty() {
+                poraui.text(mut v, "empty", s.catalog.text("No MCP servers found in this scope."), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            } else {
+                v.scroll("groups",ui.Box {h:.Fixed(body_height),gap:8.0,pad:ui.Insets.all(12.0),style:v.style(server_page_surface(t))}) { mut v =>
+                    for i in 0..imp.groups.len() {
+                        let group = imp.groups[i]
+                        let group_rows = rows.filter { row => row.provider_id == group.provider_id }
+                        if group_rows.is_empty() { continue }
+                        let expanded = p.import.expanded.contains(group.provider_id.clone())
+                        let importable_rows = group_rows.filter { row => row.reason.is_empty() }
+                        let selected_count = 0u64
+                        for row in importable_rows {
+                            for pick in imp.picks {
+                                if pick.provider_id == group.provider_id && pick.candidate_id == row.candidate.id { selected_count += 1; break }
+                            }
+                        }
+                        let group_selected = importable_rows.len() > 0 && selected_count == importable_rows.len()
+                        v.col_ix(i, ui.Box { gap: 2.0 }) { mut v =>
+                            v.row("group", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                                app_checkbox(s,mut v, "pick-all", s.catalog.text("Select all MCP servers from {providerLabel}").to_owned().replace("{providerLabel}", group.provider_label.clone()),
+                                    group_selected, t, poraui.Choice { compact:true, mixed:selected_count>0 && !group_selected, disabled:imp.busy || importable_rows.is_empty() },
+                                    .ServerPage(.ImportProvider { provider_id: group.provider_id.clone(), select: !group_selected }))
+                                poraui.text(mut v,"label",group.provider_label,t,poraui.Text {size:14.0,line_height:20.0,face:ui.FACE_MEDIUM})
+                                // A source path can contain many directories. It must not
+                                // grow the row or push the disclosure outside the panel.
+                                v.text_box("path",group.source_path,.Fill,.Fixed(16.0),v.style(ui.Style {
+                                    font:ui.Font {size_pt:12.0,face:ui.FACE_MONO,explicit_face:true},
+                                    color:.Some(poraui.ink(t.muted)),clip_children:true
+                                }))
+                                poraui.text(mut v, "count", state.profile_render(s.catalog,"{0, plural, one {# MCP server} other {# MCP servers}}",[("0","${group_rows.len()}")]), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true })
+                                let show_label = if expanded { s.catalog.text("Hide MCP servers from {providerLabel}").to_owned().replace("{providerLabel}", group.provider_label.clone()) }
+                                    else { s.catalog.text("Show MCP servers from {providerLabel}").to_owned().replace("{providerLabel}", group.provider_label.clone()) }
+                                server_page_ghost_icon(mut v, "expand", show_label, if expanded { .ChevronDown } else { .ChevronRight }, t, t.muted, false,
+                                    .ServerPage(.ImportToggleGroup { provider_id: group.provider_id.clone() }))
+                            }
+                            if expanded {
+                                for j in 0..group_rows.len() {
+                                    let row = group_rows[j]
+                                    let reason = row.reason.clone()
+                                    let selected = for pick in p.import.picks {
+                                        if pick.provider_id == row.provider_id && pick.candidate_id == row.candidate.id { break true }
+                                    } else { false }
+                                    let reason_text = server_page_import_reason(s, reason)
+                                    let name = row.candidate.name.clone()
+                                    let template=if reason_text.is_empty() {"Select {serverName} from {providerLabel}"}
+                                            else {"{serverName} from {providerLabel}: {disabledLabel}"}
+                                        let label=state.profile_render(s.catalog,template,[("serverName",name.clone()),
+                                            ("providerLabel",row.provider_label.clone()),("disabledLabel",reason_text.clone())])
+                                        v.row_ix(j, ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 20.0, top: 2.0, bottom: 2.0 } }) { mut v =>
+                                        app_checkbox(s,mut v, "pick", label, selected, t, poraui.Choice { compact: true, disabled: imp.busy || !reason.is_empty() },
+                                            .ServerPage(.ImportPick { provider_id: row.provider_id.clone(), candidate_id: row.candidate.id.clone() }))
+                                        poraui.text(mut v, "name", name, t, poraui.Text { size: 13.0, line_height: 18.0, width: .Fill })
+                                        if !reason_text.is_empty() {
+                                            poraui.text(mut v, "reason", reason_text, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !imp.import_error.is_empty() {
+            poraui.field_error(mut v, "import-error", p.error_message(s.catalog, imp.import_error), t)
+        }
+        server_import_footer(s,mut v,t)
+    }
+}
+
+priv fn server_page_import_reason(s: Model, reason: str) -> str {
+    match reason {
+        "reserved" => s.catalog.text("Managed by Poracode").to_owned()
+        "existing" => s.catalog.text("Already configured").to_owned()
+        "duplicate" => s.catalog.text("Duplicate server name in scan").to_owned()
+        "authentication" => s.catalog.text("Authentication setup cannot be imported").to_owned()
+        "tool-restrictions" => s.catalog.text("Tool restrictions cannot be imported").to_owned()
+        "sensitive-values" => s.catalog.text("Contains sensitive values; add manually").to_owned()
+        _ => ""
+    }
+}
+
+pub fn server_callback_field(id:u64) -> bool {
+    id==ui.Id.root().child("surface").child("server-page-oauth").child("place").child("panel")
+        .child("callback-field").child("callback").child("edit").bits
+}
+
+priv fn server_page_oauth_modal(s: Model, mut v: ui.View<Msg>) {
+    let p = s.server_page
+    let t = page_theme(s)
+    let flow = p.oauth_flow
+    let title = s.catalog.text("Sign in to {0}").to_owned().replace("{0}", flow.server_name)
+    modal(s, mut v, "server-page-oauth", title, t, poraui.Panel { width: 448.0, padding: 20.0, gap: 12.0, close_button:!flow.pending, dismiss_outside:!flow.pending }, .ServerPage(.OAuthClose)) { mut v =>
+        poraui.text(mut v, "instructions", s.catalog.text("After authorizing, copy the full URL from the browser address bar and paste it here, even if the page fails to load."), t,
+            poraui.Text { size: 13.0, line_height: 20.0, muted: true, width: .Fill })
+        app_button(s,mut v,"open",s.catalog.text("Open in browser"),t,
+            poraui.Button {variant:if s.surface==.Browser {.Ghost} else {.Tertiary},size:.Sm,disabled:flow.pending},.ServerPage(.OAuthOpen))
+        poraui.field(mut v, "callback-field", s.catalog.text("Callback URL"), false, t) { mut v =>
+            app_input(s,mut v, "callback", s.catalog.text("Callback URL"), flow.callback, t,
+                poraui.Input { disabled: flow.pending }) { move value => .ServerPage(.OAuthCallback { value: move value }) }
+        }
+        if !flow.error.is_empty() {
+            poraui.field_error(mut v, "error", if flow.error=="save-failed" {p.error_message(s.catalog,flow.error)} else {flow.error.clone()}, t)
+        }
+        v.row("actions", ui.Box { gap: 8.0, justify: .End, align: .Center }) { mut v =>
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost, size: .Sm, disabled: flow.pending }, .ServerPage(.OAuthClose))
+            app_button(s,mut v, "continue", s.catalog.text("Continue"), t,
+                poraui.Button { size: .Sm, disabled: flow.callback.trim_view().is_empty(), pending: flow.pending }, .ServerPage(.OAuthComplete))
+        }
+    }
+}

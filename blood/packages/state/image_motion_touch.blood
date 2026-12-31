@@ -1,0 +1,248 @@
+namespace state
+
+/// Stage pointer down: resets per-gesture locks on the first pointer, catches a
+/// running pager settle for a finger, classifies captures and starts zoom/pan.
+pub fn image_motion_pointer_down(
+    mut motion: ImageMotion,
+    event: ImageMotionPointerEvent,
+) -> ImageMotionPointerOutcome {
+    let outcome = ImageMotionPointerOutcome {}
+    if !motion.gestures_enabled { return outcome }
+    let first = motion.pointers.len() == 0
+    if first {
+        motion.suppress_click = false
+        motion.had_multi_touch = false
+        motion.swipe_locked = false
+        motion.dismiss_decided = false
+        motion.dismiss_locked = false
+        motion.zoom_gesture_decided = false
+    }
+    // A locked swipe owns the gesture until every finger lifts.
+    if !first && motion.swipe_locked {
+        motion.suppress_click = true
+        return outcome
+    }
+    let is_touch = event.pointer_type == "touch"
+    if is_touch && first && image_motion_swipe_available(motion) {
+        if image_motion_pager_begin(mut motion.pager, event.track_x) {
+            motion.swipe_locked = true
+        }
+    }
+    let has_image = motion.image_metrics.is_some()
+    let pen_dismisses = motion.dismiss_enabled && is_dismiss_pointer_type(event.pointer_type)
+    if !is_touch &&
+        (!has_image || event.button != 0 ||
+            (motion.zoom.canvas.scale <= MIN_SCALE && !pen_dismisses)) {
+        return outcome
+    }
+    if is_touch && first {
+        let pan = motion.zoom.canvas.pan
+        let scale = motion.zoom.canvas.scale
+        let width = motion.stage.width
+        let image = motion.image_metrics
+        motion.edges_at_start = image_motion_pan_edges(pan, scale, width, image)
+    }
+    let capture: ImageMotionCaptureTarget = if event.target_is_image { .Image } else { .Stage }
+    let key = motion.generation_key.clone()
+    let revision = motion.reset_revision
+    let entry = ImageMotionPointer {
+        pointer_id: event.pointer_id,
+        pointer_type: event.pointer_type.clone(),
+        x: event.client_x,
+        y: event.client_y,
+        start_x: event.client_x,
+        start_y: event.client_y,
+        image_key: key,
+        reset_revision: revision,
+        capture,
+        samples: [VelocitySample { t: event.time_stamp, x: event.client_x }],
+        vertical_samples: [VelocitySample { t: event.time_stamp, x: event.client_y }],
+    }
+    image_motion_pointer_put(mut motion, move entry)
+    if motion.pointers.len() >= 2 {
+        motion.suppress_click = true
+        motion.had_multi_touch = true
+        // A second finger ends a dismissal drag; the pinch takes over.
+        if motion.dismiss_locked {
+            motion.dismiss_locked = false
+            if motion.dismiss_enabled {
+                let now = event.time_stamp
+                let reduced = motion.reduced_motion
+                image_motion_dismiss_cancel(mut motion.dismiss, now, reduced)
+            }
+        }
+    }
+    if !motion.zoom.pointer_active {
+        motion.zoom.pointer_active = true
+        motion.zoom.render_revision += 1
+    }
+    if motion.zoom.canvas.animate {
+        motion.zoom.canvas.animate = false
+        motion.zoom.render_revision += 1
+    }
+    let prevented = !is_touch && motion.zoom.canvas.scale > MIN_SCALE
+    ImageMotionPointerOutcome {
+        prevented,
+        registered: true,
+        captured: .Some(capture),
+    }
+}
+
+/// Stage pointer move. Continuous pinch and pan update zoom; a fit-scale
+/// finger locks once to either dismissal or the pager at the swipe slop.
+pub fn image_motion_pointer_move(
+    mut motion: ImageMotion,
+    event: ImageMotionPointerEvent,
+) {
+    let .Some(index) = image_motion_pointer_index(motion, event.pointer_id) else { return }
+    if motion.pointers[index].image_key != motion.generation_key ||
+        motion.pointers[index].reset_revision != motion.reset_revision { return }
+    let count = motion.pointers.len()
+    let before_first_x = motion.pointers[0].x
+    let before_first_y = motion.pointers[0].y
+    let before_second_x = 0.0
+    let before_second_y = 0.0
+    if count >= 2 {
+        before_second_x = motion.pointers[1].x
+        before_second_y = motion.pointers[1].y
+    }
+    let previous_x = motion.pointers[index].x
+    let previous_y = motion.pointers[index].y
+    let start_x = motion.pointers[index].start_x
+    let start_y = motion.pointers[index].start_y
+    let is_touch = motion.pointers[index].pointer_type == "touch"
+    let dismiss_pointer = is_dismiss_pointer_type(motion.pointers[index].pointer_type)
+    motion.pointers[index].x = event.client_x
+    motion.pointers[index].y = event.client_y
+    let moved = event.client_x != previous_x || event.client_y != previous_y
+    if moved &&
+        (count >= 2 ||
+            std.f64.hypot(event.client_x - start_x, event.client_y - start_y) >=
+                IMAGE_MOTION_CLICK_SUPPRESS_DISTANCE) {
+        motion.suppress_click = true
+    }
+    if count >= 2 {
+        if !moved { return }
+        // Pinch zoom needs a measured image; without one there is nothing to scale.
+        if motion.image_metrics.is_none() { return }
+        let old_distance = std.f64.hypot(
+            before_second_x - before_first_x,
+            before_second_y - before_first_y,
+        )
+        let new_first_x = motion.pointers[0].x
+        let new_first_y = motion.pointers[0].y
+        let new_second_x = motion.pointers[1].x
+        let new_second_y = motion.pointers[1].y
+        let new_distance = std.f64.hypot(
+            new_second_x - new_first_x,
+            new_second_y - new_first_y,
+        )
+        if old_distance <= 0.0 || new_distance <= 0.0 { return }
+        let old_mid_x = (before_first_x + before_second_x) / 2.0
+        let old_mid_y = (before_first_y + before_second_y) / 2.0
+        let new_mid_x = (new_first_x + new_second_x) / 2.0
+        let new_mid_y = (new_first_y + new_second_y) / 2.0
+        let stage = motion.stage
+        let old_anchor = image_motion_stage_anchor(stage, old_mid_x, old_mid_y)
+        let new_anchor = image_motion_stage_anchor(stage, new_mid_x, new_mid_y)
+        let requested = motion.zoom.canvas.scale * (new_distance / old_distance)
+        let image = motion.image_metrics
+        let _ = image_motion_zoom_apply_zoomed(
+            mut motion.zoom,
+            requested,
+            old_anchor,
+            new_anchor,
+            false,
+            stage.width,
+            stage.height,
+            image,
+        )
+        return
+    }
+    if !moved { return }
+    if motion.dismiss_enabled &&
+        motion.zoom.canvas.scale <= MIN_SCALE &&
+        !motion.had_multi_touch &&
+        !motion.swipe_locked &&
+        dismiss_pointer {
+        let total_x = event.client_x - start_x
+        let total_y = event.client_y - start_y
+        if !motion.dismiss_decided &&
+            std.f64.hypot(total_x, total_y) >= IMAGE_MOTION_SWIPE_LOCK_DISTANCE {
+            motion.dismiss_decided = true
+            if is_vertical_drag(total_x, total_y) {
+                motion.dismiss_locked = true
+            } else if is_touch && image_motion_swipe_available(motion) {
+                // The axis decision is final both ways: anything not vertical
+                // belongs to the pager from this movement on.
+                motion.swipe_locked = true
+            }
+        }
+        if motion.dismiss_locked {
+            record_velocity_sample(
+                mut motion.pointers[index].vertical_samples,
+                event.time_stamp,
+                event.client_y,
+            )
+            let height = motion.dismiss_height
+            image_motion_dismiss_drag(mut motion.dismiss, total_y, height)
+            return
+        }
+    }
+    let swipe_available = image_motion_swipe_available(motion)
+    if is_touch && !motion.had_multi_touch && swipe_available {
+        record_velocity_sample(
+            mut motion.pointers[index].samples,
+            event.time_stamp,
+            event.client_x,
+        )
+        let total_x = event.client_x - start_x
+        let total_y = event.client_y - start_y
+        if motion.zoom.canvas.scale <= MIN_SCALE || motion.swipe_locked {
+            if motion.swipe_locked ||
+                image_motion_is_horizontal_swipe(
+                    total_x,
+                    total_y,
+                    IMAGE_MOTION_SWIPE_LOCK_DISTANCE,
+                ) {
+                motion.swipe_locked = true
+                let width = motion.stage.width
+                image_motion_pager_drag(mut motion.pager, total_x, width)
+            }
+            return
+        }
+        // Zoomed: the first locked movement decides the whole gesture.
+        if !motion.zoom_gesture_decided &&
+            std.f64.hypot(total_x, total_y) >= IMAGE_MOTION_SWIPE_LOCK_DISTANCE {
+            motion.zoom_gesture_decided = true
+            let edges = motion.edges_at_start
+            let outward = if total_x < 0.0 { edges.right } else { edges.left }
+            if outward &&
+                image_motion_is_horizontal_swipe(
+                    total_x,
+                    total_y,
+                    IMAGE_MOTION_SWIPE_LOCK_DISTANCE,
+                ) {
+                motion.swipe_locked = true
+            }
+        }
+        if motion.swipe_locked {
+            let width = motion.stage.width
+            image_motion_pager_drag(mut motion.pager, total_x, width)
+            return
+        }
+    }
+    if motion.zoom.canvas.scale <= MIN_SCALE { return }
+    let delta_x = event.client_x - previous_x
+    let delta_y = event.client_y - previous_y
+    let stage = motion.stage
+    let image = motion.image_metrics
+    let _ = image_motion_zoom_apply_pan(
+        mut motion.zoom,
+        delta_x,
+        delta_y,
+        stage.width,
+        stage.height,
+        image,
+    )
+}

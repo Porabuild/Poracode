@@ -1,0 +1,131 @@
+namespace state
+
+test "renders a single status trigger with only the dot and places details in the popover" {
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "BLOCKED")
+    let model = pr_flow_status_model_for(pr, .None, .None, "squash", "", "en")
+    assert model.status_label == "Merging is blocked" && model.tone == "danger"
+    assert model.trigger_label == "Merging is blocked" && !model.trigger_has_text
+    assert !model.shows_queue_icon && model.dot_tone == "danger"
+    assert model.is_blocked && !model.is_soft_block && model.can_bypass
+    assert model.has_details && model.details.len() == 1
+    let detail = model.details[0].clone()
+    assert detail.kind == "reason" && detail.text == "Required reviews, conversations, or status checks not met."
+    assert model.readiness_reason_text == detail.text
+}
+
+test "opens as a non-focus-stealing region on hover and closes after pointer leave" {
+    let hover = PrFlowHover {}
+    assert !hover.is_open()
+    hover.enter_trigger(0)
+    assert !hover.is_open()
+    hover.tick(150)
+    assert hover.is_open() && hover.is_hover_region() && !hover.is_dialog() && hover.mode() == "region"
+    hover.leave_trigger(150)
+    hover.enter_content(150)
+    hover.tick(350)
+    assert hover.is_open() && hover.mode() == "region"
+    hover.leave_trigger(350)
+    hover.tick(500)
+    assert !hover.is_open() && hover.mode() == "closed"
+}
+
+test "keeps a click-opened dialog open when the pointer leaves the trigger" {
+    let hover = PrFlowHover {}
+    hover.toggle_by_click(0)
+    assert hover.is_open() && hover.is_dialog() && !hover.is_hover_region() && hover.mode() == "dialog"
+    hover.leave_trigger(0)
+    hover.tick(300)
+    assert hover.is_open() && hover.is_dialog()
+    hover.set_open(false, 300)
+    assert !hover.is_open() && hover.mode() == "closed"
+}
+
+test "shows merge queue position, state, and ETA inside the popover" {
+    let pr = prf_status_pr(42, "open", "SUCCESS", "", "MERGEABLE", "CLEAN")
+    pr.is_in_merge_queue = true
+    let details = prf_details_with(42, "feature/pr-summary", [])
+    details.is_in_merge_queue = .Some(true)
+    details.is_merge_queue_enabled = .Some(true)
+    details.merge_queue = .Some(protocol.MergeQueue {
+        state: "awaiting-checks", position: .Some(2), eta: .Some(180)
+    })
+    let model = pr_flow_status_model_for(pr, .Some(details), .None, "squash", "", "en")
+    assert model.status_label == "Queued" && model.tone == "warning"
+    assert model.trigger_label == "Queued #2" && !model.trigger_has_text
+    assert model.shows_queue_icon && model.dot_tone == "warning"
+    assert model.is_in_merge_queue && !model.is_blocked
+    assert model.queue_position is .Some(2) && model.queue_position_text == "#2"
+    assert model.queue_state_text == "Waiting for merge queue checks."
+    assert model.queue_eta_text == "ETA 3m"
+    assert model.has_details && model.details.len() == 2
+    assert model.details[0].kind == "queue-state" && model.details[0].text == "Waiting for merge queue checks."
+    assert model.details[1].kind == "eta" && model.details[1].text == "ETA 3m"
+}
+
+test "shows soft-block guidance for pending checks and awaiting review instead of the generic reason" {
+    let pending = prf_status_pr(42, "open", "PENDING", "", "MERGEABLE", "BLOCKED")
+    let model = pr_flow_status_model_for(pending, .None, .None, "squash", "", "en")
+    assert model.status_label == "Checks pending" && model.tone == "warning"
+    assert model.is_pending_checks_block && model.is_soft_block && model.is_blocked
+    assert model.readiness_reason_text == "Waiting for checks to finish."
+    assert model.inline_block_label == "Checks pending" && model.inline_block_tone == "warning"
+    assert model.inline_block_reason.is_empty()
+    assert !model.readiness_reason_text.contains("Required reviews")
+    assert model.details.len() == 1 && model.details[0].text == "Waiting for checks to finish."
+
+    let review = prf_status_pr(42, "open", "SUCCESS", "REVIEW_REQUIRED", "MERGEABLE", "BLOCKED")
+    let review_model = pr_flow_status_model_for(review, .None, .None, "squash", "", "en")
+    assert review_model.status_label == "Awaiting review" && review_model.tone == "warning"
+    assert review_model.is_awaiting_review && review_model.is_soft_block
+    assert review_model.readiness_reason_text == "Awaiting a required review."
+    assert review_model.inline_block_label == "Awaiting review" && review_model.inline_block_tone == "warning"
+    assert !review_model.readiness_reason_text.contains("Required reviews")
+}
+
+test "omits the details section and divider when no extra detail applies" {
+    let draft = prf_status_pr(42, "draft", "SUCCESS", "", "MERGEABLE", "CLEAN")
+    draft.is_draft = true
+    let model = pr_flow_status_model_for(draft, .None, .None, "squash", "", "en")
+    assert model.state == "draft" && model.status_label == "Draft" && model.tone == "draft"
+    assert !model.is_blocked && !model.is_open
+    assert !model.has_details && model.details.is_empty()
+    assert model.readiness_reason_text.is_empty() && model.review_note_text.is_empty()
+    assert model.queue_removal_text.is_empty() && model.stack_blocker_text.is_empty()
+}
+
+test "shows merge queue removal reasons, review decisions, and stack blockers in the popover" {
+    let pr = prf_status_pr(42, "open", "SUCCESS", "CHANGES_REQUESTED", "MERGEABLE", "BLOCKED")
+    let details = prf_details_with(42, "feature/pr-summary", [])
+    details.merge_queue_removed = true
+    details.merge_queue_removal_reason = "checks-failed"
+    let model = pr_flow_status_model_for(pr, .Some(details.clone()), .None, "squash", "Lower layers include a draft PR.", "en")
+    assert model.queue_removal_text == "Removed from merge queue: checks failed."
+    assert model.review_note_text == "Changes requested" && model.review_note_tone == "danger"
+    assert model.stack_blocker_text == "Lower layers include a draft PR."
+    assert model.has_details
+    let has_removal = for detail in model.details {
+        if detail.kind == "removal" && detail.text == "Removed from merge queue: checks failed." { break true }
+    } else { false }
+    let has_review = for detail in model.details {
+        if detail.kind == "review" && detail.text == "Changes requested" { break true }
+    } else { false }
+    let has_stack = for detail in model.details {
+        if detail.kind == "stack-blocker" && detail.text == "Lower layers include a draft PR." { break true }
+    } else { false }
+    assert has_removal && has_review && has_stack
+
+    let approved_pr = prf_status_pr(42, "open", "SUCCESS", "APPROVED", "MERGEABLE", "CLEAN")
+    let approved_details = prf_details_with(42, "feature/pr-summary", [])
+    approved_details.merge_queue_removed = true
+    approved_details.merge_queue_removal_reason = "merge-conflict"
+    let approved = pr_flow_status_model_for(approved_pr, .Some(approved_details.clone()), .None, "squash", "", "en")
+    assert approved.status_label == "Checks passed" && approved.tone == "success"
+    assert approved.queue_removal_text == "Removed from merge queue: merge conflict."
+    assert approved.review_note_text == "Approved" && approved.review_note_tone == "success"
+
+    let blocked_approved = prf_status_pr(42, "open", "SUCCESS", "APPROVED", "MERGEABLE", "BLOCKED")
+    let blocked = pr_flow_status_model_for(blocked_approved, .Some(approved_details), .None, "squash", "", "en")
+    assert blocked.is_blocked && blocked.review_note_text.is_empty()
+    let has_review = for detail in blocked.details { if detail.kind == "review" { break true } } else { false }
+    assert !has_review
+}

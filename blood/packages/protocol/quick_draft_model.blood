@@ -1,0 +1,404 @@
+/// Pure Quick Composer domain data and rules shared by every client.
+///
+/// The composer submits one `QuickDraftInput` for a resolved project owner.
+/// This module normalizes the submission wire shape and resolves presentation
+/// and permission choices from host-declared capabilities only.
+namespace protocol
+
+/// Canonical project id of the OS-level Home scope.
+pub const QUICK_DRAFT_HOME_ID: str = "__lightcode_home__"
+/// Suffix shared by every paired host's mirrored Home row.
+pub const QUICK_DRAFT_HOME_SUFFIX: str = ":project:__lightcode_home__"
+
+/// True for the canonical Home id or a mirrored `remote:<server>:project:<id>`
+/// Home id.
+pub fn quick_draft_is_home_id(id: str) -> bool {
+    if id == QUICK_DRAFT_HOME_ID { return true }
+    id.starts_with("remote:") && id.ends_with(QUICK_DRAFT_HOME_SUFFIX)
+}
+
+/// True when either the row id or its host-side remote id names Home.
+pub fn quick_draft_is_home(project_id: str, remote_id: str) -> bool {
+    quick_draft_is_home_id(project_id) || quick_draft_is_home_id(remote_id)
+}
+
+/// One composer submission. `config` is the exact host-declared ThreadConfig
+/// JSON object (model, effort, fast/thinking carriers, approval policy,
+/// sandbox mode, mode, crew, MCP overrides). It is carried verbatim so a
+/// pending or restored form never drops or silently rewrites a user choice.
+pub struct QuickDraftInput {
+    pub agent_kind: str = ""
+    pub config: str = "{}"
+    pub prompt: str = ""
+    pub segments: Vec<PromptSegment> = []
+    pub attachments: Vec<PromptSegment> = []
+    /// Empty means the caller omitted the optional presentation field.
+    pub presentation_mode: str = ""
+    pub thread_id: str = ""
+    pub client_submission_id: str = ""
+    pub worktree_branch: str = ""
+    pub existing_worktree_path: str = ""
+    pub worktree_base_branch: str = ""
+    pub worktree_is_new_branch: bool = false
+    pub worktree_transfer_uncommitted: bool = false
+}
+
+priv fn qd_raw_object(raw: str) -> str {
+    let trimmed = trim_js(raw)
+    if trimmed.is_empty() { return "{}" }
+    let cursor = std.json.Cursor.new(raw)
+    let kind: Option<std.json.Kind> = try cursor.kind()
+    if kind is .Some(.Object) { raw.clone() } else { "{}" }
+}
+
+/// The model recorded in a config JSON document. Invalid/empty configs yield
+/// an empty model; callers must refuse them, never substitute a default.
+pub fn quick_draft_config_model(config_json: str) -> str {
+    if quick_draft_config_object(config_json).is_empty() { return "" }
+    model_choice_config_parse(config_json).model
+}
+
+/// Whether a config JSON document is an object. An empty string is not.
+pub fn quick_draft_config_object(config_json: str) -> str {
+    if trim_js(config_json).is_empty() { return "" }
+    let cursor = std.json.Cursor.new(config_json)
+    let kind: Option<std.json.Kind> = try cursor.kind()
+    if kind is .Some(.Object) { config_json.clone() } else { "" }
+}
+
+/// Reject an empty or whitespace-only model instead of silently substituting
+/// another model. This mirrors the launch schema's `minLength(1)` model rule.
+pub fn quick_draft_input_has_model(input: QuickDraftInput) -> bool {
+    !quick_draft_config_model(input.config).is_empty()
+}
+
+/// Whether the composer has something sendable: non-empty prompt text or at
+/// least one attachment segment (including the draft attachment list).
+pub fn quick_draft_input_sendable(input: QuickDraftInput) -> bool {
+    if input.prompt.len() > 0 { return true }
+    if (input.segments.any { segment => segment.kind == "attachment" }) { return true }
+    input.attachments.any { item => item.kind == "attachment" }
+}
+
+/// Effective presentation mode; omitted presentation falls back to "gui".
+pub fn quick_draft_input_presentation(input: QuickDraftInput) -> str {
+    if input.presentation_mode.is_empty() { "gui" } else { input.presentation_mode.clone() }
+}
+
+/// Validate the complete submit intent before any launch/clear side effect.
+pub fn quick_draft_input_valid(input: QuickDraftInput) -> bool {
+    if input.agent_kind.is_empty() || !quick_draft_input_has_model(input) { return false }
+    if quick_draft_config_object(input.config).is_empty() { return false }
+    if !input.presentation_mode.is_empty() &&
+        input.presentation_mode != "gui" && input.presentation_mode != "terminal" { return false }
+    if !input.segments.is_empty() {
+        // Validate the exact segment wire shape through the shared parser.
+        let raw = encode_prompt_segments(input.segments)
+        let parsed: Option<Vec<PromptSegment>> = try parse_prompt_segments(raw)
+        if parsed.is_none() { return false }
+    }
+    quick_draft_input_sendable(input)
+}
+
+/// Validate one project-bound submission; project ids must be non-empty.
+pub fn quick_draft_submission_valid(project_id: str, input: QuickDraftInput) -> bool {
+    !project_id.is_empty() && quick_draft_input_valid(input)
+}
+
+/// Whether the submission carries a local client receipt id. Those wait for
+/// its settlement and let the client-draft layer report refusals; legacy
+/// submissions surface their refusal on the overlay itself.
+pub fn quick_draft_input_has_client_receipt(input: QuickDraftInput) -> bool {
+    !input.client_submission_id.is_empty()
+}
+
+/// Whether a submission must wait for the accepted receipt before clearing
+/// the original project's saved draft.
+pub fn quick_draft_input_clears_draft(input: QuickDraftInput) -> bool {
+    quick_draft_input_has_client_receipt(input)
+}
+
+/// New-worktree launches get the longer worktree + thread receipt timeout.
+pub fn quick_draft_input_needs_worktree_receipt(input: QuickDraftInput) -> bool {
+    !input.worktree_branch.is_empty() && input.existing_worktree_path.is_empty()
+}
+
+priv fn qd_append(mut out: str, key: str, value_json: str) {
+    if out.len() > 1 { out.push(",") }
+    out.push(std.json.encode(key))
+    out.push(":")
+    out.push(value_json)
+}
+
+/// Canonical internal snapshot of the composer form, including attachment
+/// metadata. Equal snapshots prove the pending form retained every choice.
+pub fn quick_draft_input_snapshot_json(input: QuickDraftInput) -> str {
+    let out = "{"
+    qd_append(mut out, "agentKind", std.json.encode(input.agent_kind))
+    qd_append(mut out, "config", quick_draft_config_object(input.config))
+    qd_append(mut out, "prompt", std.json.encode(input.prompt))
+    qd_append(mut out, "segments", encode_prompt_segments(input.segments))
+    qd_append(mut out, "attachments", encode_prompt_segments(input.attachments))
+    qd_append(mut out, "presentationMode", std.json.encode(input.presentation_mode))
+    qd_append(mut out, "threadId", std.json.encode(input.thread_id))
+    qd_append(mut out, "clientSubmissionId", std.json.encode(input.client_submission_id))
+    qd_append(mut out, "worktreeBranch", std.json.encode(input.worktree_branch))
+    qd_append(mut out, "existingWorktreePath", std.json.encode(input.existing_worktree_path))
+    qd_append(mut out, "worktreeBaseBranch", std.json.encode(input.worktree_base_branch))
+    qd_append(mut out, "worktreeIsNewBranch", if input.worktree_is_new_branch { "true" } else { "false" })
+    qd_append(mut out, "worktreeTransferUncommitted", if input.worktree_transfer_uncommitted { "true" } else { "false" })
+    out.push("}")
+    move out
+}
+
+/// The exact `QuickComposerSubmission` wire object (`projectId` + `input`)
+/// handed to the desktop shell. Optional fields are emitted only when set,
+/// and the config is embedded as the original JSON object.
+pub fn quick_draft_submission_json(project_id: str, input: QuickDraftInput) -> str {
+    let inner = "{"
+    qd_append(mut inner, "agentKind", std.json.encode(input.agent_kind))
+    qd_append(mut inner, "config", quick_draft_config_object(input.config))
+    qd_append(mut inner, "prompt", std.json.encode(input.prompt))
+    if !input.segments.is_empty() {
+        qd_append(mut inner, "segments", encode_prompt_segments(input.segments))
+    }
+    if !input.presentation_mode.is_empty() {
+        qd_append(mut inner, "presentationMode", std.json.encode(input.presentation_mode))
+    }
+    if !input.thread_id.is_empty() {
+        qd_append(mut inner, "threadId", std.json.encode(input.thread_id))
+    }
+    if !input.client_submission_id.is_empty() {
+        qd_append(mut inner, "clientSubmissionId", std.json.encode(input.client_submission_id))
+    }
+    if !input.worktree_branch.is_empty() {
+        qd_append(mut inner, "worktreeBranch", std.json.encode(input.worktree_branch))
+    }
+    if !input.existing_worktree_path.is_empty() {
+        qd_append(mut inner, "existingWorktreePath", std.json.encode(input.existing_worktree_path))
+    }
+    if !input.worktree_base_branch.is_empty() {
+        qd_append(mut inner, "worktreeBaseBranch", std.json.encode(input.worktree_base_branch))
+    }
+    if input.worktree_is_new_branch {
+        qd_append(mut inner, "worktreeIsNewBranch", "true")
+    }
+    if input.worktree_transfer_uncommitted {
+        qd_append(mut inner, "worktreeTransferUncommitted", "true")
+    }
+    inner.push("}")
+    let out = "{"
+    qd_append(mut out, "projectId", std.json.encode(project_id))
+    qd_append(mut out, "input", inner)
+    out.push("}")
+    move out
+}
+
+/// Host-advertised presentation modes in declared order. An absent
+/// `presentationModes` list falls back to the single `presentationMode`
+/// (schema default "terminal"); an explicit empty list stays empty.
+pub fn quick_draft_presentation_modes(caps_json: str) -> Vec<str> {
+    let caps = std.json.Cursor.new(caps_json)
+    let modes: Vec<str> = []
+    let found = caps.opt_field("presentationModes") catch { std.json.Bad { .. } => return move modes }
+    let .Some(list) = found else {
+        let primary: Option<str> = try caps.str_or("presentationMode", "terminal")
+        if primary is .Some(value) && !value.is_empty() { modes.push(value.clone()) }
+        return move modes
+    }
+    let kind: Option<std.json.Kind> = try list.kind()
+    if !(kind is .Some(.Array)) { return move modes }
+    let it = list
+    loop {
+        let next = it.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(item) = next else { break }
+        let text: Option<str> = try item.as_str()
+        if text is .Some(value) { modes.push(value.clone()) }
+    }
+    move modes
+}
+
+/// Whether the agent declares support for a presentation mode.
+pub fn quick_draft_presentation_supported(caps_json: str, mode: str) -> bool {
+    quick_draft_presentation_modes(caps_json).contains(mode)
+}
+
+/// Resolve the composer's presentation mode: the remembered mode when still
+/// supported, else "gui" when offered, else the first declared mode, else the
+/// capabilities' primary mode, else "gui".
+pub fn quick_draft_resolve_presentation_mode(caps_json: str, last_mode: Option<str>) -> str {
+    let supported = quick_draft_presentation_modes(caps_json)
+    if last_mode is .Some(value) && !value.is_empty() && supported.contains(value) {
+        return value.clone()
+    }
+    if supported.contains("gui") { return "gui" }
+    if !supported.is_empty() { return supported[0].clone() }
+    let caps = std.json.Cursor.new(caps_json)
+    let primary: Option<str> = try caps.str_or("presentationMode", "")
+    if primary is .Some(value) && !value.is_empty() { return value.clone() }
+    "gui"
+}
+
+/// Capabilities projected for one presentation mode through the shared
+/// capability projector (override catalog replaces root catalog).
+pub fn quick_draft_presented_capabilities(caps_json: str, presentation_mode: str) -> str {
+    let projected: Option<str> = try crew_policy_capability_presented(caps_json, presentation_mode)
+    projected ?? caps_json.clone()
+}
+
+priv fn qd_labeled_ids(caps_json: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let caps = std.json.Cursor.new(caps_json)
+    let found = caps.opt_field(key) catch { std.json.Bad { .. } => return move out }
+    if found is .None { return move out }
+    let .Some(list) = found else { return move out }
+    let kind: Option<std.json.Kind> = try list.kind()
+    if !(kind is .Some(.Array)) { return move out }
+    let it = list
+    loop {
+        let next = it.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(item) = next else { break }
+        let item_kind: Option<std.json.Kind> = try item.kind()
+        if item_kind is .Some(.Str) {
+            let text: Option<str> = try item.as_str()
+            if text is .Some(value) && !value.is_empty() { out.push(value.clone()) }
+        } else if item_kind is .Some(.Object) {
+            let id: Option<str> = item.opt_str("id") catch { std.json.Bad { .. } => .None }
+            if id is .Some(value) && !value.is_empty() { out.push(value.clone()) }
+        }
+    }
+    move out
+}
+
+priv fn qd_caps_string(caps_json: str, key: str) -> str {
+    let caps = std.json.Cursor.new(caps_json)
+    let value: Option<str> = caps.opt_str(key) catch { std.json.Bad { .. } => .None }
+    if value is .Some(text) { text.clone() } else { "" }
+}
+
+priv fn qd_bypass_field(caps_json: str, key: str) -> str {
+    let caps = std.json.Cursor.new(caps_json)
+    let bypass = caps.opt_field("bypassPermissions") catch { std.json.Bad { .. } => return "" }
+    if bypass is .None { return "" }
+    let .Some(bypass_row) = bypass else { return "" }
+    let kind: Option<std.json.Kind> = try bypass_row.kind()
+    if !(kind is .Some(.Object)) { return "" }
+    let value: Option<str> = bypass_row.opt_str(key) catch { std.json.Bad { .. } => .None }
+    if value is .Some(text) { text.clone() } else { "" }
+}
+
+priv fn qd_bypass_prefers_declared(caps_json: str) -> bool {
+    let caps = std.json.Cursor.new(caps_json)
+    let bypass = caps.opt_field("bypassPermissions") catch { std.json.Bad { .. } => return false }
+    if bypass is .None { return false }
+    let .Some(bypass_row) = bypass else { return false }
+    let kind: Option<std.json.Kind> = try bypass_row.kind()
+    if !(kind is .Some(.Object)) { return false }
+    let value: Option<bool> = try bypass_row.bool_or("preferDeclaredApprovalPolicy", false)
+    value ?? false
+}
+
+priv fn qd_unrestricted_approval(caps_json: str, options: Vec<str>) -> str {
+    let declared = qd_bypass_field(caps_json, "approvalPolicy")
+    if qd_bypass_prefers_declared(caps_json) {
+        if !declared.is_empty() && (options.is_empty() || options.contains(declared)) {
+            return declared.clone()
+        }
+        return ""
+    }
+    for id in ["bypassPermissions", "yolo", "never", "dontAsk"] {
+        if options.contains(id) { return id.clone() }
+    }
+    if !declared.is_empty() && (options.is_empty() || options.contains(declared)) {
+        return declared.clone()
+    }
+    ""
+}
+
+priv fn qd_auto_approval(caps_json: str) -> str {
+    let caps = std.json.Cursor.new(caps_json)
+    let auto = caps.opt_field("autoApproval") catch { std.json.Bad { .. } => return "" }
+    if auto is .None { return "" }
+    let .Some(row) = auto else { return "" }
+    let kind: Option<std.json.Kind> = try row.kind()
+    if !(kind is .Some(.Object)) { return "" }
+    let policy: Option<str> = row.opt_str("approvalPolicy") catch { std.json.Bad { .. } => .None }
+    if policy is .Some(value) && !value.is_empty() { value.clone() } else { "" }
+}
+
+priv fn qd_approval_kind(caps_json: str, options: Vec<str>, policy: str) -> str {
+    let trusted = qd_unrestricted_approval(caps_json, options)
+    if !trusted.is_empty() && policy == trusted { return "trusted" }
+    let auto = qd_auto_approval(caps_json)
+    if !auto.is_empty() && options.contains(auto) && auto != trusted && policy == auto { return "auto" }
+    "restricted"
+}
+
+priv fn qd_default_approval(caps_json: str, options: Vec<str>, show_all: bool) -> str {
+    let declared = qd_caps_string(caps_json, "defaultApprovalPolicy")
+    if show_all { return declared }
+    if options.is_empty() { return declared }
+    if !declared.is_empty() && qd_approval_kind(caps_json, options, declared) != "restricted" {
+        return declared
+    }
+    let trusted = qd_unrestricted_approval(caps_json, options)
+    if !trusted.is_empty() && options.contains(trusted) { return trusted }
+    let auto = qd_auto_approval(caps_json)
+    if !auto.is_empty() && options.contains(auto) && auto != qd_unrestricted_approval(caps_json, options) {
+        return auto
+    }
+    declared
+}
+
+/// Resolved permission-posture choices for one presentation surface.
+pub struct QuickDraftPermissionChoice {
+    pub approval_policy: str = ""
+    pub approvals_reviewer: str = ""
+    pub sandbox_mode: str = ""
+}
+
+/// Resolve the approval/sandbox posture from the presented capabilities.
+/// A deliberate "read-only" choice fails closed even if the catalog drops it.
+/// An advertised catalog only accepts its own ids and declares the default
+/// through the same Trusted/Auto classification the composer picker uses.
+pub fn quick_draft_resolve_permission_choice(caps_json: str, presentation_mode: str,
+    preferred_approval: Option<str>, preferred_sandbox: Option<str>, show_all: bool) -> QuickDraftPermissionChoice {
+    let caps = quick_draft_presented_capabilities(caps_json, presentation_mode)
+    let policies = qd_labeled_ids(caps, "approvalPolicies")
+    let default_policy = qd_caps_string(caps, "defaultApprovalPolicy")
+    let bypass_policy = qd_bypass_field(caps, "approvalPolicy")
+    let approval = if preferred_approval is .Some(value) && value == "read-only" {
+        "read-only"
+    } else if policies.is_empty() {
+        if preferred_approval is .Some(value) && !value.is_empty() &&
+            (value == default_policy || value == bypass_policy) { value.clone() } else { "" }
+    } else if preferred_approval is .Some(value) && policies.contains(value) {
+        value.clone()
+    } else {
+        let explicit = qd_default_approval(caps, policies, show_all)
+        if !explicit.is_empty() && policies.contains(explicit) {
+            explicit.clone()
+        } else if !policies.is_empty() {
+            policies[0].clone()
+        } else { "" }
+    }
+    let sandboxes = qd_labeled_ids(caps, "sandboxModes")
+    let default_sandbox = qd_caps_string(caps, "defaultSandboxMode")
+    let bypass_sandbox = qd_bypass_field(caps, "sandboxMode")
+    let sandbox = if sandboxes.is_empty() {
+        if preferred_sandbox is .Some(value) && !value.is_empty() &&
+            (value == default_sandbox || value == bypass_sandbox) { value.clone() } else { "" }
+    } else if preferred_sandbox is .Some(value) {
+        if sandboxes.contains(value) { value.clone() } else { "" }
+    } else if !default_sandbox.is_empty() && sandboxes.contains(default_sandbox) {
+        default_sandbox.clone()
+    } else if !sandboxes.is_empty() {
+        sandboxes[0].clone()
+    } else { "" }
+    let reviewer = qd_caps_string(caps, "defaultApprovalsReviewer")
+    QuickDraftPermissionChoice {
+        approval_policy: move approval,
+        approvals_reviewer: move reviewer,
+        sandbox_mode: move sandbox
+    }
+}

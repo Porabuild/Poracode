@@ -1,0 +1,102 @@
+namespace state
+
+// --- ThreadWindowApp.test.tsx (6/6) ---
+
+test "keeps the displayed thread's Git state refreshed" {
+    let s = ThreadWindowSession {}
+    s.mount(ThreadWindowMountInput { thread_id: "detached", project_id: "project-1" })
+    assert (s.git_refresh_ready && s.git_refresh_project == "project-1")
+}
+
+test "waits for an attachment before a native close hands its draft back" {
+    let s = ThreadWindowSession {}
+    s.mount(ThreadWindowMountInput { thread_id: "detached", project_id: "project-1" })
+    s.begin_attachment_import()
+    assert (s.on_before_unload())
+    assert (s.native_close_count == 0)
+    s.finish_attachment_import()
+    assert (s.native_close_count == 1)
+}
+
+test "keeps Send usable through consecutive replies when the main window was on Home" {
+    let s = ThreadWindowSession {}
+    s.mount(ThreadWindowMountInput { thread_id: "detached", project_id: "project-1" })
+    for prompt in ["First prompt", "Second prompt"] {
+        assert (s.can_send(prompt))
+        assert (s.submit(prompt))
+        assert (s.last_submitted_prompt == prompt)
+        s.apply_thread_state("detached", "working")
+        assert (!s.can_send("Next"))
+        s.apply_thread_state("detached", "idle")
+        assert (s.thread_status == "idle")
+    }
+    assert (s.can_send("Third prompt") && s.submit_count == 2)
+}
+
+test "keeps Send usable after a link moves this window's view to another thread" {
+    let s = ThreadWindowSession {}
+    s.mount(ThreadWindowMountInput { thread_id: "detached", project_id: "project-1" })
+    s.open_linked_thread("linked-thread")
+    assert (s.view_thread_id == "linked-thread")
+    s.apply_thread_state("detached", "working")
+    s.apply_thread_state("detached", "idle")
+    assert (s.thread_status == "idle" && s.can_send("Still sendable"))
+}
+
+test "does not restart a thread that was archived or marked done" {
+    let s = ThreadWindowSession {}
+    s.mount(ThreadWindowMountInput {
+        thread_id: "detached", project_id: "project-1", status: "inactive", done: true
+    })
+    assert (s.reopen_count == 0)
+}
+
+test "clears an unseen completion when the thread row arrives after hydration" {
+    let s = ThreadWindowSession {}
+    s.mount(ThreadWindowMountInput {
+        thread_id: "detached", project_id: "project-1", initial_loading: true
+    })
+    assert (!s.hydrated && !s.can_send("Waiting"))
+    s.on_hydration_complete(true, "finished")
+    assert (s.hydrated && s.unseen_completion_cleared && s.reopen_count == 0)
+    assert (s.can_send("Continue after opening"))
+}
+
+// --- useCloseWhenThreadLeaves.test.ts (4/4) ---
+
+test "closes the window once its thread is archived or marked done" {
+    let g1 = CloseWhenThreadLeavesState.new("thread-1")
+    assert (!g1.observe(ThreadLeaveSnapshot { present: true }))
+    assert (g1.observe(ThreadLeaveSnapshot { present: true, archived: true }))
+    assert (g1.dismiss_count == 1 && g1.dismissed_thread_id == "thread-1")
+
+    let g2 = CloseWhenThreadLeavesState.new("thread-1")
+    assert (!g2.observe(ThreadLeaveSnapshot { present: true }))
+    assert (g2.observe(ThreadLeaveSnapshot { present: true, done: true }))
+    assert (g2.dismiss_count == 1 && g2.dismissed_thread_id == "thread-1")
+}
+
+test "waits for a failed restore before closing for a missing thread" {
+    let g = CloseWhenThreadLeavesState.new("thread-1")
+    assert (!g.observe(ThreadLeaveSnapshot { present: true }))
+    assert (!g.observe(ThreadLeaveSnapshot { present: false, restore_failed: false }))
+    assert (g.dismiss_count == 0)
+    assert (g.observe(ThreadLeaveSnapshot { present: false, restore_failed: true }))
+    assert (g.dismiss_count == 1)
+}
+
+test "keeps a window that opened on a done thread until the thread is deleted" {
+    let g = CloseWhenThreadLeavesState.new("thread-1")
+    assert (!g.observe(ThreadLeaveSnapshot { present: true, done: true }))
+    assert (!g.observe(ThreadLeaveSnapshot { present: true, done: true }))
+    assert (g.dismiss_count == 0)
+    assert (g.observe(ThreadLeaveSnapshot { present: false, restore_failed: true }))
+    assert (g.dismiss_count == 1)
+}
+
+test "leaves the retry screen up when the thread never loaded" {
+    let g = CloseWhenThreadLeavesState.new("thread-1")
+    assert (!g.observe(ThreadLeaveSnapshot { present: false, restore_failed: false }))
+    assert (!g.observe(ThreadLeaveSnapshot { present: false, restore_failed: true }))
+    assert (g.dismiss_count == 0)
+}

@@ -1,0 +1,386 @@
+namespace state
+
+priv fn tpv_task(id: str, kind: str, description: str) -> protocol.Task {
+    protocol.Task { task_id: id.clone(), kind: kind.clone(), description: description.clone() }
+}
+
+priv fn tpv_task_started(id: str, kind: str, description: str, started: f64) -> protocol.Task {
+    let task = tpv_task(id, kind, description)
+    task.started_at = .Some(started)
+    move task
+}
+
+priv fn tpv_finish(mut s: TaskProgress, thread: str, task: protocol.Task, finished_at: f64) {
+    task_progress_record_finished(mut s, thread, [TaskProgressEndedEntry {
+        task: task.clone(), ended_by: "completed"
+    }], finished_at)
+}
+
+priv fn tpv_seed_finished_reverse(mut s: TaskProgress, thread: str, count: u64) {
+    let i = count
+    while i > 0 {
+        let task = tpv_task_started("fin-${i}", "command", "Finished task ${i}", 1000.0)
+        tpv_finish(mut s, thread, task, 2000.0 + i.to_f64())
+        i -= 1
+    }
+}
+
+priv fn tpv_ids(items: [protocol.FinishedTask]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items { out.push(item.task_id.clone()) }
+    move out
+}
+
+priv fn tpv_has_desc(items: [protocol.FinishedTask], description: str) -> bool {
+    for item in items {
+        if item.description == description { return true }
+    }
+    false
+}
+
+test "derives the purpose and genuine progress once without a progress placeholder" {
+    let task = tpv_task_started("server", "command", "Start admin UI", 1000.0)
+    task.command = .Some("pnpm dev")
+    task.progress = .Some("Server ready")
+    task.last_progress_at = .Some(2000.0)
+    let labels = task_progress_label_view(task)
+    assert labels.label == "Start admin UI" && !labels.command_is_label && !labels.label_is_command
+    let .Some(command) = labels.command.clone() else { assert false; return }
+    assert command == "pnpm dev"
+    let .Some(progress) = labels.genuine_progress.clone() else { assert false; return }
+    assert progress == "Server ready"
+    let panel = task_progress_row_semantics(task, false, true, false, .None)
+    assert panel.title == "Start admin UI" && panel.show_summary_progress && !panel.show_details_progress
+    assert panel.command_in_metadata == false
+    let composer = task_progress_row_semantics(task, true, false, false, .None)
+    assert composer.show_details_progress && !composer.show_summary_progress
+    assert composer.show_details_command && !composer.show_details_description
+
+    let placeholder = tpv_task("server", "command", "Start admin UI")
+    placeholder.progress = .Some("Start admin UI")
+    assert task_progress_label_view(placeholder).genuine_progress.is_none()
+    placeholder.progress = .Some("pnpm dev")
+    placeholder.command = .Some("pnpm dev")
+    assert task_progress_label_view(placeholder).genuine_progress.is_none()
+    placeholder.progress = .Some("   ")
+    assert task_progress_label_view(placeholder).genuine_progress.is_none()
+}
+
+test "shows a command equal to the purpose once and clamps it to two lines when expanded" {
+    let task = tpv_task("server", "command", "pnpm dev")
+    task.command = .Some("pnpm dev")
+    let labels = task_progress_label_view(task)
+    assert labels.label == "pnpm dev" && labels.command_is_label && labels.label_is_command
+    let composer = task_progress_row_semantics(task, true, false, false, .None)
+    assert composer.title == "pnpm dev" && composer.clamp_two_lines && composer.disclosure_auto_height
+    assert !composer.show_details_command && !composer.command_in_metadata
+    let collapsed = task_progress_row_semantics(task, false, false, false, .None)
+    assert !collapsed.clamp_two_lines && !collapsed.disclosure_auto_height
+    let panel = task_progress_row_semantics(task, false, true, false, .None)
+    assert panel.command_in_metadata && panel.title == "Command"
+    assert panel.show_details_command && !panel.clamp_two_lines
+}
+
+test "keeps a multiline command to one muted line in the panel and two lines when expanded in the composer" {
+    let command = "echo first\necho second\necho third"
+    let task = tpv_task("server", "command", command)
+    task.command = .Some(command.clone())
+    let labels = task_progress_label_view(task)
+    assert labels.label == command && labels.command_is_label
+    let collapsed = task_progress_row_semantics(task, false, false, false, .None)
+    assert !collapsed.clamp_two_lines && !collapsed.disclosure_auto_height &&
+        !collapsed.show_details_command
+    let expanded = task_progress_row_semantics(task, true, false, false, .None)
+    assert expanded.clamp_two_lines && expanded.disclosure_auto_height && !expanded.show_details_command
+    let panel = task_progress_row_semantics(task, true, true, false, .None)
+    assert !panel.clamp_two_lines && panel.disclosure_auto_height && panel.command_in_metadata
+    assert panel.show_details_command && panel.title == "Command"
+}
+
+test "keeps a described task's title on one line in the panel" {
+    let description = "Run the checks\nand wait for the result"
+    let task = tpv_task("server", "command", description)
+    task.command = .Some("pnpm dev")
+    let labels = task_progress_label_view(task)
+    assert labels.label == description && !labels.command_is_label
+    let panel = task_progress_row_semantics(task, true, true, false, .None)
+    assert panel.title == description && !panel.clamp_two_lines
+    assert panel.show_details_command && !panel.command_in_metadata
+}
+
+test "renders full details when expanded on non-hover touch/compact devices without duplicating on desktop" {
+    let command = "line 1\nline 2\nline 3"
+    let task = tpv_task("server", "command", command)
+    task.command = .Some(command.clone())
+    let touch = task_progress_row_semantics(task, true, false, true, .None)
+    assert touch.show_details_command && !touch.show_details_description
+    let desktop = task_progress_row_semantics(task, true, false, false, .None)
+    assert !desktop.show_details_command && !desktop.show_details_description
+    let described = tpv_task("server", "command", "Purpose only")
+    described.command = .Some("pnpm dev")
+    let touch_described = task_progress_row_semantics(described, true, false, true, .None)
+    assert touch_described.show_details_command && touch_described.show_details_description
+}
+
+test "renders distinct provider-neutral category labels and legacy fallback" {
+    let rows = [
+        ("command", "command", "Command"),
+        ("other", "monitor", "Monitor"),
+        ("other", "tool", "Tool"),
+        ("other", "agent", "Agent"),
+        ("other", "workflow", "Workflow"),
+        ("other", "other", "Other")
+    ]
+    for (kind, category, label) in rows {
+        let task = tpv_task("task", kind, "task")
+        task.category = .Some(category.clone())
+        assert task_progress_category(task) == category
+        assert task_progress_category_label(task_progress_category(task)) == label
+    }
+    let legacy_command = tpv_task("lc", "command", "legacy command")
+    let legacy_other = tpv_task("lo", "other", "legacy other")
+    assert task_progress_category(legacy_command) == "command"
+    assert task_progress_category_label(task_progress_category(legacy_command)) == "Command"
+    assert task_progress_category(legacy_other) == "other"
+    assert task_progress_category_label(task_progress_category(legacy_other)) == "Other"
+}
+
+test "treats a genuine empty response as no output yet" {
+    let empty = protocol.TaskOutput { output: "", total_bytes: 0, truncated: false }
+    let body = task_progress_live_output_body(empty)
+    assert body.state == "body" && body.empty && body.empty_label_kind == "no-output-yet"
+}
+
+test "marks a truncated reply as the end of the output" {
+    let output = protocol.TaskOutput {
+        output: "latest tail", total_bytes: 9000, truncated: true
+    }
+    let body = task_progress_live_output_body(output)
+    assert body.state == "body" && body.truncated && body.total_bytes == 9000 &&
+        body.output == "latest tail" && !body.empty
+    let finished = task_progress_finished_output_body(.Some(output))
+    assert finished.state == "body" && finished.truncated && finished.total_bytes == 9000
+}
+
+test "preserves whitespace-only output and still renders the truncation hint" {
+    let output = protocol.TaskOutput {
+        output: "  \n\t", total_bytes: 4, truncated: true
+    }
+    let body = task_progress_live_output_body(output)
+    assert body.output == "  \n\t" && !body.empty && body.truncated && body.total_bytes == 4
+}
+
+test "renders old payloads without inventing timing, progress, Stop or output reads" {
+    let legacy = tpv_task("old", "other", "Legacy task")
+    let labels = task_progress_label_view(legacy)
+    assert labels.label == "Legacy task" && labels.genuine_progress.is_none()
+    let row = task_progress_row_semantics(legacy, true, false, false, .None)
+    assert !row.has_timing && !row.can_stop && !row.can_read_output && !row.progress_age_visible
+    assert !row.show_summary_progress && !row.show_details_progress &&
+        !row.show_details_command && !row.show_details_description
+    assert task_progress_finished_output_body(.None).state == "unavailable"
+}
+
+test "renders a completed finished task with settled tokens, frozen duration, cached output, and remove button without polling" {
+    let task = tpv_task_started("server", "command", "Start admin UI", 1000.0)
+    let row = task_progress_row_semantics(task, false, true, false, .Some("completed"))
+    assert !row.can_stop && !row.can_read_output && row.has_timing
+    assert task_progress_frozen_elapsed_text(1000.0, 13_000.0) == "12s"
+    assert task_progress_elapsed_text(1000.0, 11999.0) == "10s"
+    assert task_progress_frozen_elapsed_text(1000.0, 12_000.0) == "11s"
+    assert task_progress_elapsed_text(1000.0, 500.0) == "0s"
+    let body = task_progress_finished_output_body(.Some(protocol.TaskOutput {
+        output: "cached line\n", total_bytes: 12, truncated: false
+    }))
+    assert body.state == "body" && body.output == "cached line\n" && body.empty_label_kind == "no-output"
+    assert task_progress_live_elapsed_text(1000.0, 3692_000.0) == "1h 1m"
+    assert task_progress_live_elapsed_text(1000.0, 3_601_000.0) == "1h"
+    assert task_progress_live_elapsed_text(1000.0, 66_000.0) == "1m 05s"
+}
+
+test "renders a stopped finished task with empty cached output or unavailable message" {
+    let task = tpv_task_started("watch", "command", "Watch server", 1000.0)
+    let row = task_progress_row_semantics(task, true, true, false, .Some("stopped"))
+    assert !row.can_stop && !row.can_read_output && row.has_timing
+    let cached = task_progress_finished_output_body(.Some(protocol.TaskOutput {
+        output: "", total_bytes: 0, truncated: false
+    }))
+    assert cached.state == "body" && cached.empty && cached.empty_label_kind == "no-output"
+    let unavailable = task_progress_finished_output_body(.None)
+    assert unavailable.state == "unavailable"
+}
+
+test "lists every task up to the limit" {
+    let tasks: Vec<protocol.Task> = []
+    for i in 0..8u64 {
+        tasks.push(tpv_task("task-${i}", "command", "Task ${i + 1}"))
+    }
+    let preview = task_progress_preview(tasks)
+    assert preview.total == 8 && preview.items.len() == 8 && preview.hidden == 0
+    assert preview.items[0].label == "Task 1" && preview.items[7].label == "Task 8"
+    assert preview.items[0].category == "command" && preview.items[0].category_label == "Command"
+}
+
+test "summarizes the tasks past the limit" {
+    let tasks: Vec<protocol.Task> = []
+    for i in 0..10u64 {
+        tasks.push(tpv_task("task-${i}", "command", "Task ${i + 1}"))
+    }
+    let preview = task_progress_preview(tasks)
+    assert preview.total == 10 && preview.items.len() == 8 && preview.hidden == 2
+    assert preview.items[0].task_id == "task-0" && preview.items[7].task_id == "task-7"
+}
+
+test "starts collapsed for finished tasks in right placement, reveals 4 inline + More on expand, supports row removal/collapse/clear, and omits them in composer" {
+    let p = TaskProgress {}
+    tpv_seed_finished_reverse(mut p, "thread-idle", 6)
+    let view = TaskDockViewState {}
+    let composer = task_progress_dock_projection(p, view, "thread-idle", "composer")
+    assert !composer.visible
+    task_progress_dock_sync(mut p, mut view, "thread-idle", "right")
+    let initial = task_progress_dock_projection(p, view, "thread-idle", "right")
+    assert initial.visible && initial.collapsed && initial.header_count == 6
+    task_progress_dock_toggle(mut p, mut view, "thread-idle", "right")
+    let expanded = task_progress_dock_projection(p, view, "thread-idle", "right")
+    assert !expanded.collapsed && expanded.variant == "more" && !p.collapsed
+    assert tpv_ids(expanded.inline_finished) == ["fin-1", "fin-2", "fin-3", "fin-4"]
+    assert tpv_ids(expanded.hidden_finished) == ["fin-5", "fin-6"]
+    task_progress_remove_finished(mut p, "thread-idle", "fin-2:1000")
+    let removed = task_progress_dock_projection(p, view, "thread-idle", "right")
+    assert removed.visible && removed.header_count == 5 && removed.hidden_finished.len() == 1
+    assert tpv_ids(removed.inline_finished) == ["fin-1", "fin-3", "fin-4", "fin-5"]
+    task_progress_dock_toggle(mut p, mut view, "thread-idle", "right")
+    let collapsed = task_progress_dock_projection(p, view, "thread-idle", "right")
+    assert collapsed.collapsed && !p.collapsed
+    task_progress_dock_toggle(mut p, mut view, "thread-idle", "right")
+    assert !task_progress_dock_projection(p, view, "thread-idle", "right").collapsed
+    task_progress_dock_close(mut p, mut view, "thread-idle", "right")
+    assert task_progress_finished_for_thread(p, "thread-idle").is_empty()
+    assert !task_progress_dock_projection(p, view, "thread-idle", "right").visible
+}
+
+test "folds finished tasks behind Older while active tasks run, auto-expands on new active task, and auto-collapses once all tasks finish" {
+    let p = TaskProgress {}
+    tpv_seed_finished_reverse(mut p, "thread-mixed", 5)
+    task_progress_set_collapsed(mut p, true)
+    let pending_task = tpv_task_started("server", "command", "Pending task", 1000.0)
+    let second_task = tpv_task_started("worker-2", "command", "Second active task", 1000.0)
+    let view = TaskDockViewState {}
+    task_progress_dock_sync(mut p, mut view, "thread-mixed", "right")
+    let idle = task_progress_dock_projection(p, view, "thread-mixed", "right")
+    // The derived list is retained, but a collapsed card hides it.
+    assert idle.visible && idle.collapsed && !idle.show_last_active_only && idle.header_count == 5
+    assert idle.inline_finished.len()==4 && idle.hidden_finished.len()==1
+
+    task_progress_apply_snapshot(mut p, "thread-mixed", [pending_task.clone(), second_task.clone()], 100)
+    task_progress_dock_sync(mut p, mut view, "thread-mixed", "right")
+    assert !p.collapsed
+    let active = task_progress_dock_projection(p, view, "thread-mixed", "right")
+    assert active.visible && !active.collapsed && active.has_active
+    assert active.variant == "older" && active.inline_finished.is_empty()
+    assert active.hidden_finished.len() == 5 && active.header_count == 2
+    assert active.active.len() == 2 && active.active[0].description == "Pending task"
+    assert active.active[1].description == "Second active task"
+
+    task_progress_apply_snapshot(mut p, "thread-mixed", [pending_task.clone()], 200)
+    let one_left = task_progress_dock_projection(p, view, "thread-mixed", "right")
+    assert !one_left.collapsed && one_left.has_active && one_left.header_count == 1
+    assert one_left.hidden_finished.len() == 6
+
+    task_progress_apply_snapshot(mut p, "thread-mixed", [], 300)
+    task_progress_dock_sync(mut p, mut view, "thread-mixed", "right")
+    assert !p.collapsed
+    let settled = task_progress_dock_projection(p, view, "thread-mixed", "right")
+    assert settled.visible && settled.collapsed && !settled.has_active && settled.header_count == 7
+    assert settled.variant == "more" && settled.inline_finished.len() == 4 &&
+        settled.hidden_finished.len() == 3
+    assert tpv_has_desc(settled.inline_finished, "Pending task")
+    assert tpv_has_desc(settled.inline_finished, "Second active task")
+    assert tpv_has_desc(settled.inline_finished, "Finished task 2")
+    assert !tpv_has_desc(settled.inline_finished, "Finished task 3")
+    task_progress_dock_toggle(mut p, mut view, "thread-mixed", "right")
+    let expanded = task_progress_dock_projection(p, view, "thread-mixed", "right")
+    assert !expanded.collapsed && expanded.inline_finished.len() == 4 && expanded.hidden_finished.len() == 3
+}
+
+test "restores Older finished rows when a new active task arrives after dismissing an active right-panel dock" {
+    let p = TaskProgress {}
+    let finished = tpv_task_started("fin-1", "command", "Finished task 1", 1000.0)
+    tpv_finish(mut p, "thread-dismiss-mixed", finished, 2000.0)
+    let pending_task = tpv_task_started("server", "command", "Pending task", 1000.0)
+    let second_task = tpv_task_started("worker-2", "command", "Second active task", 1000.0)
+    task_progress_apply_snapshot(mut p, "thread-dismiss-mixed", [pending_task.clone()], 100)
+    let view = TaskDockViewState {}
+    task_progress_dock_sync(mut p, mut view, "thread-dismiss-mixed", "right")
+    let before_close = task_progress_dock_projection(p, view, "thread-dismiss-mixed", "right")
+    assert before_close.visible && before_close.variant == "older" && before_close.hidden_finished.len() == 1
+    task_progress_dock_close(mut p, mut view, "thread-dismiss-mixed", "right")
+    assert !task_progress_dock_projection(p, view, "thread-dismiss-mixed", "right").visible
+    task_progress_apply_snapshot(mut p, "thread-dismiss-mixed",
+        [pending_task.clone(), second_task.clone()], 200)
+    let restored = task_progress_dock_projection(p, view, "thread-dismiss-mixed", "right")
+    assert restored.visible && restored.active.len() == 2
+    assert restored.variant == "older" && restored.hidden_finished.len() == 1
+    assert restored.hidden_finished[0].task_id == "fin-1"
+}
+
+test "preserves collapsed across thread switches and keeps finished row state isolated per thread" {
+    let p = TaskProgress {}
+    task_progress_set_collapsed(mut p, true)
+    let shared = tpv_task_started("fin-1", "command", "Finished task 1", 1000.0)
+    tpv_finish(mut p, "thread-b", shared, 2000.0)
+    let c_finished = tpv_task_started("fin-1", "command", "Thread C finished", 1000.0)
+    tpv_finish(mut p, "thread-c", c_finished, 2000.0)
+    let pending_task = tpv_task_started("server", "command", "Pending task", 1000.0)
+    task_progress_apply_snapshot(mut p, "thread-a", [pending_task.clone()], 100)
+    let view = TaskDockViewState {}
+    task_progress_dock_sync(mut p, mut view, "thread-a", "right")
+    // The preference survives a switch. A single active row cannot collapse.
+    assert p.collapsed && !task_progress_dock_projection(p, view, "thread-a", "right").can_collapse
+    task_progress_dock_sync(mut p, mut view, "thread-b", "right")
+    assert p.collapsed && task_progress_dock_projection(p, view, "thread-b", "right").collapsed
+    task_progress_dock_sync(mut p, mut view, "thread-a", "right")
+    // The preference survives a switch. A single active row cannot collapse.
+    assert p.collapsed && !task_progress_dock_projection(p, view, "thread-a", "right").can_collapse
+    task_progress_set_collapsed(mut p, false)
+    task_progress_dock_sync(mut p, mut view, "thread-b", "right")
+    let b_idle = task_progress_dock_projection(p, view, "thread-b", "right")
+    assert b_idle.visible && b_idle.collapsed
+    task_progress_dock_toggle(mut p, mut view, "thread-b", "right")
+    let b_expanded = task_progress_dock_projection(p, view, "thread-b", "right")
+    assert !b_expanded.collapsed && b_expanded.inline_finished.len() == 1
+    task_progress_dock_toggle_finished_row(mut view, "thread-b", "fin-1:1000")
+    assert task_progress_dock_finished_expanded(view, "thread-b", "fin-1:1000")
+    task_progress_dock_sync(mut p, mut view, "thread-c", "right")
+    let c_idle = task_progress_dock_projection(p, view, "thread-c", "right")
+    assert c_idle.visible && c_idle.collapsed
+    task_progress_dock_toggle(mut p, mut view, "thread-c", "right")
+    let c_expanded = task_progress_dock_projection(p, view, "thread-c", "right")
+    assert !c_expanded.collapsed && c_expanded.inline_finished.len() == 1
+    assert !task_progress_dock_finished_expanded(view, "thread-c", "fin-1:1000")
+    task_progress_dock_sync(mut p, mut view, "thread-a", "right")
+    assert !task_progress_dock_projection(p, view, "thread-a", "right").collapsed
+    task_progress_dock_sync(mut p, mut view, "thread-c", "right")
+    task_progress_set_collapsed(mut p, true)
+    task_progress_apply_snapshot(mut p, "thread-c", [pending_task], 200)
+    task_progress_dock_sync(mut p, mut view, "thread-c", "right")
+    assert !p.collapsed
+    assert !task_progress_dock_projection(p, view, "thread-c", "right").collapsed
+}
+
+test "excludes finished tasks and Older disclosure when placement is composer even alongside active tasks" {
+    let p = TaskProgress {}
+    let first = tpv_task_started("fin-1", "command", "Finished task 1", 1000.0)
+    let second = tpv_task_started("fin-2", "command", "Finished task 2", 1000.0)
+    tpv_finish(mut p, "thread-comp-mixed", first, 2000.0)
+    tpv_finish(mut p, "thread-comp-mixed", second, 2001.0)
+    let pending_task = tpv_task_started("server", "command", "Pending task", 1000.0)
+    task_progress_apply_snapshot(mut p, "thread-comp-mixed", [pending_task], 100)
+    let view = TaskDockViewState {}
+    task_progress_dock_sync(mut p, mut view, "thread-comp-mixed", "composer")
+    let projection = task_progress_dock_projection(p, view, "thread-comp-mixed", "composer")
+    assert projection.visible && projection.has_active && projection.active.len() == 1
+    assert projection.finished.is_empty() && projection.inline_finished.is_empty() &&
+        projection.hidden_finished.is_empty()
+    assert projection.hidden_finished.len() == 0
+}

@@ -1,0 +1,202 @@
+/// Pull-request merge readiness and status-dot/popover projection for the
+/// review sidebar. Reuses the shared readiness policy and localized queue/time
+/// formatting without any host I/O.
+namespace state
+
+pub struct PrFlowStatusDetail {
+    pub kind: str = ""
+    pub text: str = ""
+    pub tone: str = "muted"
+}
+
+pub struct PrFlowStatusModel {
+    pub state: str = "open"
+    pub tone: str = "success"
+    pub status_label: str = "Open"
+    pub trigger_label: str = "Merge status"
+    pub trigger_has_text: bool = false
+    pub shows_queue_icon: bool = false
+    pub dot_tone: str = "success"
+    pub is_open: bool = false
+    pub is_in_merge_queue: bool = false
+    pub is_pending_checks_block: bool = false
+    pub is_awaiting_review: bool = false
+    pub is_blocked: bool = false
+    pub is_soft_block: bool = false
+    pub can_bypass: bool = false
+    pub queue_position: Option<u64> = .None
+    pub queue_position_text: str = ""
+    pub queue_state_text: str = ""
+    pub queue_eta_text: str = ""
+    pub queue_removal_text: str = ""
+    pub readiness_reason_text: str = ""
+    pub review_note_text: str = ""
+    pub review_note_tone: str = ""
+    pub stack_blocker_text: str = ""
+    pub details: Vec<PrFlowStatusDetail> = []
+    pub has_details: bool = false
+    pub block_reason: str = ""
+    pub inline_block_visible: bool = false
+    pub inline_block_label: str = ""
+    pub inline_block_tone: str = ""
+    pub inline_block_reason: str = ""
+}
+
+pub fn pr_flow_readiness(pr: protocol.PrData, details: Option<protocol.Details>,
+    source: Option<protocol.Source>, preferred_setting: str) -> protocol.PrReadiness {
+    let checks: Vec<protocol.Check> = if details is .Some(value) { value.checks.clone() } else { [] }
+    let queue_enabled: Option<bool> = if details is .Some(value) { value.is_merge_queue_enabled } else { .None }
+    let in_queue: Option<bool> = if details is .Some(value) { value.is_in_merge_queue } else { .None }
+    let effective_source: Option<protocol.Source> = if details is .Some(value) {
+        if value.source is .Some(inner) { .Some(inner.clone()) } else { source.clone() }
+    } else { source.clone() }
+    protocol.readiness(pr, checks, queue_enabled, in_queue, effective_source, preferred_setting)
+}
+
+pub fn pr_flow_resolved_queue(pr: protocol.PrData, details: Option<protocol.Details>) -> Option<protocol.MergeQueue> {
+    if details is .Some(value) {
+        if value.merge_queue is .Some(queue) { return .Some(queue.clone()) }
+    }
+    pr.merge_queue.clone()
+}
+
+pub fn pr_flow_queue_removed(details: Option<protocol.Details>) -> bool {
+    if details is .Some(value) { return value.merge_queue_removed }
+    false
+}
+
+pub fn pr_flow_removal_reason(details: Option<protocol.Details>) -> str {
+    if details is .Some(value) { return value.merge_queue_removal_reason.clone() }
+    ""
+}
+
+pub fn pr_flow_clock_time(ms: i64, locale: str) -> str {
+    let stamp = std.time.Timestamp { ns: ms.saturating_mul(1000000) }
+    let actual = std.time.utc(stamp)
+    let format = time_format(locale)
+    format.display(actual, actual.date)
+}
+
+pub fn pr_flow_check_row_text(check: protocol.Check, now_ms: i64) -> str {
+    let duration = check.duration(now_ms)
+    let label = check.display().label()
+    if duration.is_empty() { return label.clone() }
+    "$duration · $label"
+}
+
+pub fn pr_flow_status_model(pr: protocol.PrData, ready: protocol.PrReadiness,
+    queue: Option<protocol.MergeQueue>, queue_removed: bool, removal_reason: str,
+    stack_blocker_message: str, locale: str) -> PrFlowStatusModel {
+    let state = if pr.state.is_empty() { "open" } else { pr.state.clone() }
+    let is_open = state == "open"
+    let is_queued_open = is_open && ready.is_in_merge_queue
+    let is_unqueued_open = is_open && !ready.is_in_merge_queue
+    let facts = protocol.MergeFacts {
+        state: state.clone(),
+        checks_status: ready.combined_checks.clone(),
+        review_decision: pr.review_decision.clone(),
+        mergeable: pr.mergeable.clone(),
+        merge_state: pr.merge_state_status.clone()
+    }
+    let pending_checks = protocol.is_blocked_only_by_pending_checks(facts)
+    let awaiting_review = protocol.is_blocked_only_by_pending_review(facts)
+    let mut_queue_pos: Option<u64> = .None
+    if is_queued_open && queue is .Some(entry) {
+        if entry.position is .Some(pos) {
+            if pos > 0 { mut_queue_pos = .Some(pos) }
+        }
+    }
+    let queue_position = mut_queue_pos
+    let mut_queue_state = ""
+    let mut_queue_eta = ""
+    if is_queued_open && queue is .Some(entry) {
+        if !entry.state.is_empty() {
+            mut_queue_state = protocol.queue_state_message(entry.state)
+        }
+        if entry.eta is .Some(seconds) {
+            if seconds > 0 { mut_queue_eta = "ETA ${queue_eta(seconds.to_f64(), locale)}" }
+        }
+    }
+    let mut_removal = ""
+    if is_unqueued_open && queue_removed {
+        mut_removal = protocol.queue_removed_message(removal_reason, true)
+    }
+    let mut_reason = ""
+    if is_unqueued_open {
+        if pending_checks { mut_reason = "Waiting for checks to finish." }
+        else if awaiting_review { mut_reason = "Awaiting a required review." }
+        else { mut_reason = ready.block_reason.clone() }
+    }
+    let mut_review_text = ""
+    let mut_review_tone = ""
+    if is_unqueued_open {
+        let decision = std.text.upper(pr.review_decision)
+        if decision == "CHANGES_REQUESTED" {
+            mut_review_text = "Changes requested"
+            mut_review_tone = "danger"
+        } else if decision == "APPROVED" && !ready.is_blocked {
+            mut_review_text = "Approved"
+            mut_review_tone = "success"
+        }
+    }
+    let details: Vec<PrFlowStatusDetail> = []
+    if !mut_queue_state.is_empty() {
+        details.push(PrFlowStatusDetail { kind: "queue-state", text: mut_queue_state.clone(), tone: "muted" })
+    }
+    if !mut_queue_eta.is_empty() {
+        details.push(PrFlowStatusDetail { kind: "eta", text: mut_queue_eta.clone(), tone: "muted" })
+    }
+    if !mut_removal.is_empty() {
+        details.push(PrFlowStatusDetail { kind: "removal", text: mut_removal.clone(), tone: "warning" })
+    }
+    if !mut_reason.is_empty() {
+        details.push(PrFlowStatusDetail { kind: "reason", text: mut_reason.clone(), tone: "muted" })
+    }
+    if !mut_review_text.is_empty() {
+        details.push(PrFlowStatusDetail { kind: "review", text: mut_review_text.clone(), tone: mut_review_tone.clone() })
+    }
+    if !stack_blocker_message.is_empty() {
+        details.push(PrFlowStatusDetail { kind: "stack-blocker", text: stack_blocker_message.clone(), tone: "warning" })
+    }
+    let mut_trigger = if !ready.status_label.is_empty() {
+        if queue_position is .Some(pos) { "${ready.status_label} #$pos" } else { ready.status_label.clone() }
+    } else { "Merge status" }
+    let queue_position_text = if queue_position is .Some(pos) { "#$pos" } else { "" }
+    let blocked_visible = state == "open" && ready.is_blocked && !ready.is_in_merge_queue
+    let mut_inline_label = ""
+    if blocked_visible {
+        if pending_checks { mut_inline_label = "Checks pending" }
+        else if awaiting_review { mut_inline_label = "Awaiting review" }
+        else { mut_inline_label = "Merging is blocked" }
+    }
+    let inline_tone = if ready.is_soft_block { "warning" } else { "danger" }
+    let inline_reason = if blocked_visible && !ready.is_soft_block { ready.block_reason.clone() } else { "" }
+    PrFlowStatusModel {
+        state, tone: ready.tone.clone(), status_label: ready.status_label.clone(),
+        trigger_label: mut_trigger, trigger_has_text: false,
+        shows_queue_icon: is_queued_open, dot_tone: ready.tone.clone(),
+        is_open, is_in_merge_queue: ready.is_in_merge_queue,
+        is_pending_checks_block: pending_checks, is_awaiting_review: awaiting_review,
+        is_blocked: ready.is_blocked, is_soft_block: ready.is_soft_block,
+        can_bypass: ready.can_bypass,
+        queue_position, queue_position_text,
+        queue_state_text: mut_queue_state, queue_eta_text: mut_queue_eta,
+        queue_removal_text: mut_removal, readiness_reason_text: mut_reason,
+        review_note_text: mut_review_text, review_note_tone: mut_review_tone,
+        stack_blocker_text: stack_blocker_message.clone(),
+        has_details: !details.is_empty(), details: details.clone(),
+        block_reason: ready.block_reason.clone(),
+        inline_block_visible: blocked_visible, inline_block_label: mut_inline_label,
+        inline_block_tone: inline_tone, inline_block_reason: inline_reason
+    }
+}
+
+pub fn pr_flow_status_model_for(pr: protocol.PrData, details: Option<protocol.Details>,
+    source: Option<protocol.Source>, preferred_setting: str, stack_blocker_message: str,
+    locale: str) -> PrFlowStatusModel {
+    let ready = pr_flow_readiness(pr, details, source, preferred_setting)
+    let queue = pr_flow_resolved_queue(pr, details)
+    let removed = pr_flow_queue_removed(details)
+    let reason = pr_flow_removal_reason(details)
+    pr_flow_status_model(pr, ready, queue, removed, reason, stack_blocker_message, locale)
+}

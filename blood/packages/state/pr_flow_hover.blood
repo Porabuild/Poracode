@@ -1,0 +1,89 @@
+/// Hover-intent open/close state machine shared by non-modal popovers that
+/// also support click/keyboard toggling. Timers are driven by explicit ticks.
+namespace state
+
+@derive(Copy)
+pub struct PrFlowHover {
+    pub open: bool = false
+    pub opened_by_hover: bool = false
+    pub open_delay_ms: u64 = 150
+    pub close_delay_ms: u64 = 150
+    priv hover_owned: bool = false
+    priv open_due: u64 = 0
+    priv close_due: u64 = 0
+    pub now_ms: u64 = 0
+}
+
+pub fn PrFlowHover.new() -> PrFlowHover { PrFlowHover {} }
+
+pub fn PrFlowHover.tick(mut h: PrFlowHover, now_ms: u64) {
+    if now_ms > h.now_ms { h.now_ms = now_ms }
+    let now = h.now_ms
+    if h.open_due != 0 && now >= h.open_due {
+        h.open_due = 0
+        h.hover_owned = true
+        h.opened_by_hover = true
+        h.open = true
+    }
+    if h.close_due != 0 && now >= h.close_due {
+        h.close_due = 0
+        if h.hover_owned {
+            h.hover_owned = false
+            h.opened_by_hover = false
+            h.open = false
+        }
+    }
+}
+
+pub fn PrFlowHover.enter_trigger(mut h: PrFlowHover, now_ms: u64) {
+    h.tick(now_ms)
+    h.close_due = 0
+    if h.open || h.open_due != 0 { return }
+    h.open_due = now_ms + h.open_delay_ms
+}
+
+pub fn PrFlowHover.leave_trigger(mut h: PrFlowHover, now_ms: u64) {
+    h.tick(now_ms)
+    h.open_due = 0
+    h.close_due = 0
+    if !h.hover_owned { return }
+    h.close_due = now_ms + h.close_delay_ms
+}
+
+pub fn PrFlowHover.enter_content(mut h: PrFlowHover, now_ms: u64) {
+    h.tick(now_ms)
+    h.close_due = 0
+}
+
+pub fn PrFlowHover.set_open(mut h: PrFlowHover, next: bool, now_ms: u64) {
+    h.tick(now_ms)
+    h.open_due = 0
+    h.close_due = 0
+    h.hover_owned = false
+    h.opened_by_hover = false
+    h.open = next
+}
+
+pub fn PrFlowHover.toggle_by_click(mut h: PrFlowHover, now_ms: u64) {
+    h.set_open(!h.open, now_ms)
+}
+
+pub fn PrFlowHover.is_open(h: PrFlowHover) -> bool { h.open }
+
+pub fn PrFlowHover.is_hover_region(h: PrFlowHover) -> bool {
+    h.open && h.opened_by_hover
+}
+
+pub fn PrFlowHover.is_dialog(h: PrFlowHover) -> bool {
+    h.open && !h.opened_by_hover
+}
+
+pub fn PrFlowHover.mode(h: PrFlowHover) -> str {
+    if !h.open { return "closed" }
+    if h.opened_by_hover { "region" } else { "dialog" }
+}
+
+pub fn PrFlowHover.cleanup(mut h: PrFlowHover) {
+    h.open_due = 0
+    h.close_due = 0
+}

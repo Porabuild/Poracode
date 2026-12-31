@@ -1,0 +1,98 @@
+/// 1:1 behavioral parity tests for:
+/// - `src/renderer/analytics/posthog.test.ts` (5/5)
+/// - `src/renderer/analytics/productViewTracker.test.ts` (4/4)
+namespace state
+
+// posthog.test.ts (1-5)
+test "does not send without consent and drops the buffer when consent is revoked" {
+    let q = AnalyticsBatchQueue { enabled: true, consented: false }
+    assert !analytics_enqueue(mut q, "app_opened")
+    assert analytics_flush_start(mut q).is_empty()
+    analytics_set_consent(mut q, true)
+    assert analytics_enqueue(mut q, "thread_opened")
+    analytics_set_consent(mut q, false)
+    assert q.pending.is_empty() && analytics_flush_start(mut q).is_empty()
+}
+
+test "does not send when PostHog is disabled" {
+    let q = AnalyticsBatchQueue { enabled: false, consented: true }
+    assert !analytics_enqueue(mut q, "app_opened")
+    assert analytics_flush_start(mut q).is_empty()
+}
+
+test "uses a single in-flight flush" {
+    let q = AnalyticsBatchQueue { enabled: true, consented: true }
+    assert analytics_enqueue(mut q, "ev1")
+    let b1 = analytics_flush_start(mut q)
+    assert b1 == ["ev1"] && q.in_flight
+    assert analytics_enqueue(mut q, "ev2")
+    assert analytics_flush_start(mut q).is_empty()
+    assert analytics_flush_complete(mut q, b1, true)
+}
+
+test "drains every queued batch in one flush" {
+    let q = AnalyticsBatchQueue { enabled: true, consented: true }
+    assert analytics_enqueue(mut q, "ev1")
+    let b1 = analytics_flush_start(mut q)
+    assert analytics_enqueue(mut q, "ev2")
+    let more = analytics_flush_complete(mut q, b1, true)
+    assert more
+    let b2 = analytics_flush_start(mut q)
+    assert !analytics_flush_complete(mut q, b2, true)
+    assert q.sent == ["ev1", "ev2"] && q.pending.is_empty()
+}
+
+test "retries failed batches before newer events" {
+    let q = AnalyticsBatchQueue { enabled: true, consented: true }
+    assert analytics_enqueue(mut q, "ev1")
+    let b1 = analytics_flush_start(mut q)
+    assert analytics_enqueue(mut q, "ev2")
+    let _ = analytics_flush_complete(mut q, b1, false)
+    assert q.pending == ["ev1", "ev2"]
+    let retry = analytics_flush_start(mut q)
+    let _ = analytics_flush_complete(mut q, retry, true)
+    assert q.sent == ["ev1", "ev2"]
+}
+
+// productViewTracker.test.ts (1-4)
+test "captures a seen event only after one continuous visible second" {
+    let tr = ProductViewTrackerState {}
+    view_tracker_set_visible(mut tr, true, 100)
+    view_tracker_set_view(mut tr, "thread:1", 100)
+    view_tracker_tick(mut tr, 1099)
+    assert !tr.seen && tr.captured_seen.is_empty()
+    view_tracker_tick(mut tr, 1100)
+    assert tr.seen && tr.captured_seen == ["thread:1"]
+}
+
+test "drops views replaced before the threshold" {
+    let tr = ProductViewTrackerState {}
+    view_tracker_set_visible(mut tr, true, 0)
+    view_tracker_set_view(mut tr, "view:a", 0)
+    view_tracker_tick(mut tr, 500)
+    view_tracker_set_view(mut tr, "view:b", 500)
+    assert tr.captured_seen.is_empty() && tr.captured_durations_ms.is_empty()
+}
+
+test "restarts the threshold when an unseen view is hidden" {
+    let tr = ProductViewTrackerState {}
+    view_tracker_set_visible(mut tr, true, 0)
+    view_tracker_set_view(mut tr, "view:a", 0)
+    view_tracker_set_visible(mut tr, false, 700)
+    view_tracker_set_visible(mut tr, true, 1000)
+    view_tracker_tick(mut tr, 1500)
+    assert !tr.seen
+    view_tracker_tick(mut tr, 2000)
+    assert tr.seen && tr.captured_seen == ["view:a"]
+}
+
+test "excludes hidden time from a seen view's duration" {
+    let tr = ProductViewTrackerState {}
+    view_tracker_set_visible(mut tr, true, 0)
+    view_tracker_set_view(mut tr, "view:a", 0)
+    view_tracker_tick(mut tr, 1000)
+    view_tracker_set_visible(mut tr, false, 2000)
+    view_tracker_set_visible(mut tr, true, 7000)
+    view_tracker_finish(mut tr, 8000)
+    assert tr.captured_durations_ms == [3000u64]
+}

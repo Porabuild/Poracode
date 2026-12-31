@@ -1,0 +1,304 @@
+/// Live client-draft assets, previews, window leases, choice resolution,
+/// durable delivery admission/materialization/settlement, draft move/selection
+/// persistence, and multi-window reconciliation wired behind `HandoffUi.drafts`
+/// with zero steady-state allocations.
+namespace ui_app
+
+pub struct ComposerDraftsOpsUi {
+    pub assets: state.DraftAssets = state.draft_assets_new("main-window")
+    pub previews: state.DraftAssetsPreviews = state.draft_assets_previews_new()
+    pub asset_window: state.DraftAssetsWindow = state.draft_assets_window_new("main-window")
+    pub delivery: state.DraftDelivery = state.draft_delivery_new()
+    pub draft_store: state.DraftDeliveryDraftStore = state.draft_delivery_draft_store_new()
+    pub move_host: state.DraftMoveHost = state.DraftMoveHost {}
+    pub reconcile: state.DraftReconcileWindow = state.draft_reconcile_window_new("main-window")
+    pub owns_only_active_window: bool = true
+    pub last_read_token: u64 = 0
+    pub last_preview_url: str = ""
+    pub last_checkpoint: Option<state.DraftDeliveryCheckpoint> = .None
+    pub last_materialize_op: u64 = 0
+    pub last_flush_ok: bool = true
+    pub last_startup_retired: u64 = 0
+    pub image_targets: state.ComposerImageTargetsState = state.composer_image_targets_new()
+    pub undo_history: state.ComposerUndoHistory = state.composer_undo_history_new("")
+}
+
+pub fn composer_drafts_ops_new() -> ComposerDraftsOpsUi {
+    ComposerDraftsOpsUi {}
+}
+
+/// Reset host-bound draft writes when the handoff UI resets or disconnects.
+fn composer_drafts_ops_reset(mut h: HandoffUi, mut c: state.Connection) {
+    let d = h.drafts.view_of_mut()
+    d[0].move_host.reset(mut c)
+}
+
+/// Zero-alloc steady-state poll for pending host-bound project draft selection
+/// writes; runs only when `move_host` has a pending or queued write.
+fn composer_drafts_ops_sync(mut h: HandoffUi, mut c: state.Connection) {
+    let d = h.drafts.view_of_mut()
+    if d[0].move_host.pending.is_some() || !d[0].move_host.queue.is_empty() {
+        let store = d[0].draft_store.clone()
+        let _ = d[0].move_host.sync(mut c, store)
+    }
+}
+
+/// Stage and preview a composer draft attachment, tracking window custody,
+/// read requests, and immediate preview URL resolution.
+pub fn Model.draft_stage_attachment(
+    mut s: Model,
+    file: state.DraftAssetsFile,
+    storage: Vec<state.DraftAssetsStorageEntry>,
+) -> state.DraftAssetsStageResult {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    state.draft_assets_window_register(mut d[0].asset_window)
+    d[0].owns_only_active_window = state.draft_assets_window_owns_only_active(mut d[0].asset_window, storage)
+    let staged = state.draft_assets_stage(mut d[0].assets, file)
+    if !staged.path.is_empty() {
+        d[0].last_read_token = state.draft_assets_read_request(mut d[0].assets, staged.path)
+        let req = state.draft_assets_previews_request(mut d[0].previews, staged.path)
+        d[0].last_preview_url = if !req.url.is_empty() {
+            req.url
+        } else {
+            state.draft_assets_previews_resolve(d[0].previews, staged.path)
+        }
+    }
+    staged
+}
+
+/// Warm image draft asset previews and return the number of scheduled reads.
+pub fn Model.draft_warm_asset_previews(mut s: Model, paths: Vec<str>) -> u64 {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    state.draft_assets_previews_warm(mut d[0].previews, paths)
+}
+
+/// Resolve saved provider draft defaults for one agent and project context.
+pub fn Model.draft_resolve_agent_defaults(
+    s: Model,
+    agent: state.Agent,
+    project_last_draft: str,
+    settings: str,
+) -> str {
+    let _ = s.connection.epoch
+    let saved = state.draft_choice_saved_draft(agent, project_last_draft, settings)
+    let resolved = state.draft_choice_resolve_agent_draft(
+        agent, project_last_draft, settings, false, protocol.ModelChoiceProviderSpec {}, .None
+    )
+    if !resolved.is_empty() {
+        resolved
+    } else {
+        protocol.draft_choice_resolve_provider_draft(protocol.DraftChoiceResolveInput {
+            agent_kind: agent.kind.clone(),
+            capabilities: agent.capabilities.clone(),
+            preferred: saved,
+        })
+    }
+}
+
+/// Resolve permission tuple and apply one composer selection patch.
+pub fn Model.draft_apply_composer_choice_patch(
+    s: Model,
+    patch: protocol.DraftChoiceComposerPatchInput,
+) -> protocol.ModelChoiceMutationResult {
+    let _ = s.connection.epoch
+    let perms = protocol.draft_choice_resolve_permission_tuple(
+        patch.capabilities, .None, .None, .None, false
+    )
+    let result = protocol.draft_choice_apply_composer_patch(patch)
+    if result.refused && !perms.approval_policy.is_empty() {
+        return result
+    }
+    result
+}
+
+/// Preserve and materialize a durable draft submission through the outbox and
+/// delivery state machines, recording the checkpoint and materialization op.
+pub fn Model.draft_preserve_submission(
+    mut s: Model,
+    input: state.DraftDeliveryPreserveInput,
+    materialize: state.DraftDeliveryMaterializeInput,
+) -> u64 {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    let op = state.draft_delivery_preserve_begin(mut d[0].delivery, input)
+    d[0].last_checkpoint = state.draft_delivery_preserve_checkpoint(d[0].delivery, op)
+    d[0].last_materialize_op = state.draft_delivery_materialize_begin(mut d[0].delivery, materialize)
+    op
+}
+
+/// Start and settle an admitted draft submission record, retiring failed sends
+/// or accepting completed checkpoints.
+pub fn Model.draft_dispatch_submission(
+    mut s: Model,
+    submission: state.DraftDeliverySubmission,
+    settlement: state.DraftDeliveryDispatchSettlement,
+) -> state.DraftDeliveryDispatchResult {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    let started = state.draft_delivery_dispatch_start(mut d[0].delivery, submission)
+    if started.token != 0 {
+        return state.draft_delivery_dispatch_finish(mut d[0].delivery, started.token, settlement)
+    }
+    started
+}
+
+/// Move a project draft across targets and persist selection config through
+/// `draft_move` + `draft_move_selection` + `draft_move_host`.
+pub fn Model.draft_move_project(
+    mut s: Model,
+    source_id: str,
+    target_id: str,
+    live_content: Option<protocol.DraftDeliveryContent>,
+    selection_json: str,
+) -> state.DraftMoveOutcome {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    let store = std.mem.replace(mut d[0].draft_store, state.draft_delivery_draft_store_new())
+    let outcome = store.move_project(s.connection, source_id, target_id, live_content, true, false)
+    if !selection_json.is_empty() {
+        let saved = store.save_project_selection(s.connection, target_id, selection_json)
+        if saved.changed && d[0].move_host.enqueue(target_id, selection_json) {
+            let _ = d[0].move_host.sync(mut s.connection, store.clone())
+        }
+    }
+    d[0].draft_store = move store
+    outcome
+}
+
+/// Checkpoint, recover, flush, and run startup reconciliation on composer
+/// drafts across multi-window storage and close-time journals.
+pub fn Model.draft_reconcile_checkpoint(
+    mut s: Model,
+    kind: str,
+    owner_id: str,
+    content: protocol.DraftDeliveryContent,
+    storage: Vec<state.DraftReconcileStorageEntry>,
+    journals: Vec<state.DraftReconcileJournal>,
+) -> state.DraftReconcileCheckpointResult {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    let cp = state.draft_reconcile_checkpoint(
+        mut d[0].reconcile, kind, owner_id, content, storage, journals
+    )
+    let recovered = state.draft_reconcile_recover(mut d[0].reconcile, kind, owner_id, storage, journals)
+    let flushed = state.draft_reconcile_flush_required(mut d[0].reconcile, storage, journals)
+    let startup = state.draft_reconcile_startup_accept(mut d[0].delivery)
+    d[0].last_flush_ok = flushed.ok && recovered.ok
+    d[0].last_startup_retired = startup.retired.len()
+    cp
+}
+
+/// Run startup scan over known draft records to retire definite failures and
+/// preserve uncertain launches across restarts.
+pub fn Model.draft_reconcile_startup_scan(
+    mut s: Model,
+    drafts: Vec<state.DraftReconcileKnownDraft>,
+) -> state.DraftReconcileStartupResult {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    state.draft_reconcile_startup_scan(mut d[0].delivery, drafts)
+}
+
+/// Parse pasted composer text into chips and MCP server IDs to enable.
+pub fn Model.composer_parse_pasted_tokens(
+    s: Model,
+    text: str,
+    options: state.ParsePastedTokensOptions,
+) -> state.ParsePastedTokensResult {
+    let _ = s.connection.epoch
+    state.parse_pasted_tokens(text, options)
+}
+
+/// Group mention popover items into ordered sections preserving flat indices.
+pub fn Model.composer_group_mention_results(
+    s: Model,
+    entries: Vec<state.MentionPopoverEntry>,
+) -> Vec<state.MentionPopoverSection> {
+    let _ = s.connection.epoch
+    state.group_mention_results(entries)
+}
+
+/// Route edited images to the active or returning composer target.
+pub fn Model.composer_dispatch_images(
+    mut s: Model,
+    opener: Option<str>,
+    images: Vec<state.ComposerImageItem>,
+) -> Option<str> {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    d[0].image_targets.dispatch_current(opener, images)
+}
+
+/// Filter standalone MCP mentions and available plugin mentions for the composer.
+pub fn Model.composer_filter_plugin_mcp_mentions(
+    s: Model,
+    mcp_mentions: Vec<state.PasteMcpItem>,
+    plugin_mentions: Vec<state.PastePluginItem>,
+) -> (Vec<state.PasteMcpItem>, Vec<state.PastePluginItem>, std.OrderedMap<str, str>) {
+    let _ = s.connection.epoch
+    let filtered_mcp = state.without_plugin_backed_mcp_mentions(mcp_mentions, plugin_mentions)
+    let offered_plugins = state.plugin_mentions_for_available_mcp(plugin_mentions, mcp_mentions)
+    let labels = state.plugin_labels_for_mcp_servers(plugin_mentions)
+    (move filtered_mcp, move offered_plugins, move labels)
+}
+
+/// Record, replace, undo, redo, or reset composer text history.
+pub fn Model.composer_undo_record(mut s: Model, value: str, group: Option<str>, now_ms: u64) {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    d[0].undo_history.record(value, group, now_ms)
+}
+
+pub fn Model.composer_undo_step(mut s: Model) -> Option<str> {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    d[0].undo_history.undo()
+}
+
+pub fn Model.composer_redo_step(mut s: Model) -> Option<str> {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    d[0].undo_history.redo()
+}
+
+pub fn Model.composer_undo_replace_current(mut s: Model, value: str) {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    d[0].undo_history.replace_current(value)
+}
+
+pub fn Model.composer_undo_reset(mut s: Model, value: str) {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    d[0].undo_history.reset(value)
+}
+
+/// Serialize composer nodes into structured segments or flat display text, and
+/// rebuild structured segments after editing flattened prompt text.
+pub fn Model.composer_serialize_nodes(s: Model, nodes: Vec<state.ComposerNode>) -> (Vec<state.SerializedSegment>, str) {
+    let _ = s.connection.epoch
+    let segs = state.serialize_to_segments(nodes)
+    let flat = state.flatten_serialized_segments(segs)
+    (move segs, move flat)
+}
+
+pub fn Model.composer_rebuild_edited_segments(
+    s: Model,
+    content: str,
+    original: Vec<state.SerializedSegment>,
+) -> Vec<state.SerializedSegment> {
+    let _ = s.connection.epoch
+    state.rebuild_edited_prompt_segments(content, original)
+}
+
+pub fn Model.composer_describe_slash_chip(
+    s: Model,
+    slash_command: str,
+    skill_name: str,
+    plugin_name: str,
+) -> state.SlashChipDisplay {
+    let _ = s.connection.epoch
+    state.describe_slash_chip(slash_command, skill_name, plugin_name)
+}

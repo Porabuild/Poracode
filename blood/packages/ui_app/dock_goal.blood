@@ -1,0 +1,211 @@
+namespace ui_app
+
+// Thread goal dock (`ThreadGoalDock.tsx`, `ThreadGoalControls.tsx`,
+// `ThreadGoalStatusIcon.tsx`). Reads precomputed strings from `s.docks_ui`.
+
+priv fn dock_goal_status_icon(mut v: ui.View<Msg>, key: str, status: str, t: poraui.theme.Theme) {
+    if status == "active" {
+        v.stack(key, ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v =>
+            v.canvas_static("ring", ui.Size { w: 16.0, h: 16.0 }) { mut ctx =>
+                ctx.arc(ui.canvas.Pt.new(8.0, 8.0), 7.2, 0.0, std.f32.TAU,
+                    ui.canvas.StrokeStyle { width: 1.2, ink: poraui.ink(poraui.core.with_alpha(t.accent, 0.45)) })
+            }
+            v.row("glyph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                draw_lucide(mut v, "mark", .Builtin(.Target), 12.0, t.foreground)
+            }
+        }
+        return
+    }
+    let mark: Lucide = match status {
+        "complete" => .Builtin(.CircleCheckBig)
+        "failed" => .Builtin(.CircleX)
+        "cancelled" => .Builtin(.CircleStop)
+        _ => .Builtin(.Target)
+    }
+    let color = match status {
+        "complete" => t.success
+        "failed" => t.danger
+        _ => t.muted
+    }
+    draw_lucide(mut v, key, mark, 14.0, color)
+}
+
+priv fn dock_goal_controls(s: Model, mut v: ui.View<Msg>, g: state.GoalDockState, t: poraui.theme.Theme) {
+    let busy = s.docks_ui.goal_cmd.pending
+    if state.goal_dock_allows_action(g, "edit") {
+        dock_icon_button(mut v, "edit", s.catalog.text("Edit goal").to_owned(), .Builtin(.Pencil),
+            t, false, busy, false, .None, .DockItem(.GoalOpenEdit))
+    }
+    if state.goal_dock_allows_action(g, "pause") {
+        dock_icon_button(mut v, "pause", s.catalog.text("Pause goal").to_owned(), .Builtin(.Pause),
+            t, false, busy, false, .None, .DockItem(.GoalCommand { action: "pause" }))
+    }
+    if state.goal_dock_allows_action(g, "resume") {
+        dock_icon_button(mut v, "resume", s.catalog.text("Resume goal").to_owned(), .Builtin(.Play),
+            t, false, busy, false, .None, .DockItem(.GoalCommand { action: "resume" }))
+    }
+    if state.goal_dock_allows_action(g, "clear") {
+        dock_icon_button(mut v, "clear", s.catalog.text("Clear goal").to_owned(), .Builtin(.X),
+            t, true, busy, false, .None, .DockItem(.GoalCommand { action: "clear" }))
+    } else {
+        dock_icon_button(mut v, "close", s.catalog.text("Close goal").to_owned(), .Builtin(.X),
+            t, false, false, false, .None, .DockItem(.GoalDismiss))
+    }
+}
+
+priv fn dock_goal_clamped_text(
+    s: Model,
+    mut v: ui.View<Msg>,
+    key: str,
+    text: str,
+    expanded: bool,
+    muted: bool,
+    t: poraui.theme.Theme,
+    move toggle: Msg,
+) {
+    let overflow = protocol.utf16_len(text) > 220u64 || text.contains("\n")
+    let shown: str = if !overflow || expanded { text.clone() } else { protocol.task_progress_truncate_utf16(text, 220u64) }
+    v.col(key, ui.Box { gap: 2.0 }) { mut v =>
+        poraui.text(mut v, "text", shown, t, poraui.Text {
+            size: if muted { 11.0 } else { 12.0 },
+            line_height: if muted { 16.0 } else { 18.0 },
+            muted, width: .Fill,
+        })
+        if overflow {
+            let label = s.catalog.text(if expanded { "Show less" } else { "Show more" }).to_owned()
+            let style = ui.Style {
+                color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()),
+                pad: ui.Insets.zero(), hover_bg: .Some(poraui.ink(t.default)), radius: 4.0
+            }
+            v.row("toggle-row", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center }) { mut v =>
+                v.stack("toggle", ui.Box { w: .Hug, h: .Fill }) { mut v =>
+                    v.button_box("action", label.clone(), .Hug, .Fill, v.style(style), move toggle)
+                    v.describe(if expanded { ui.EXPANDED } else { 0u8 }, "")
+                    v.row("inner", ui.Box { h: .Fill, align: .Center, gap: 2.0 }) { mut v =>
+                        v.decorative()
+                        poraui.text(mut v, "label", label, t, poraui.Text { size: 11.0, line_height: 16.0, face: ui.FACE_MEDIUM, muted: true })
+                        draw_lucide(mut v, "chev", if expanded { .Builtin(.ChevronUp) } else { .Builtin(.ChevronDown) }, 12.0, t.muted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn dock_goal_section(s: Model, mut v: ui.View<Msg>, from: u64) {
+    let .Some(g) = s.docks_ui.goal.clone() else { return }
+    let t = right_panel_theme(s)
+    let expanded = !s.docks_ui.goal_collapsed
+    let title = s.catalog.text("Goal").to_owned()
+    let collapse_label = s.catalog.text(if expanded { "Collapse {label}" } else { "Expand {label}" }).to_owned().replace("{label}", title)
+    let elapsed_label = s.docks_ui.goal_elapsed_label.clone()
+    let meta_line = s.docks_ui.goal_meta_line.clone()
+    let checks_label = s.docks_ui.goal_checks_label.clone()
+    let reason_line = s.docks_ui.goal_reason_line.clone()
+    let err = s.docks_ui.goal_feedback.clone()
+    let region_label = s.catalog.text("Thread goal dock").to_owned()
+    v.col("goal", ui.Box { gap: 0.0, style: v.style(dock_card_style(s, t)) }) { mut v =>
+        v.describe(if expanded { ui.EXPANDED } else { 0u8 }, region_label)
+        dock_header(s, mut v, t, DockCardHeaderSpec {
+            kind: "goal", title, collapse_label, expanded, can_collapse: true, from,
+            description: if expanded { "" } else { g.objective.clone() },
+            use_custom_toggle: true, toggle_msg: .DockItem(.GoalToggleCollapse),
+            use_custom_icon: true, right_card: true,
+        }, { mut v =>
+            dock_goal_status_icon(mut v, "status", g.status, t)
+        }, { mut v =>
+            if !elapsed_label.is_empty() {
+                poraui.text(mut v, "elapsed", elapsed_label.clone(), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Hug })
+            }
+            if !expanded {
+                let preview = if protocol.utf16_len(g.objective) > 40u64 {
+                    "${protocol.task_progress_truncate_utf16(g.objective, 40u64)}…"
+                } else { g.objective.clone() }
+                poraui.text(mut v, "preview", preview, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Hug })
+            }
+        }, { mut v =>
+            dock_goal_controls(s, mut v, g.clone(), t)
+        })
+        if expanded {
+            dock_divider(s, mut v, "rule", t)
+            v.col("body", ui.Box { gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 8.0, bottom: 10.0 } }) { mut v =>
+                dock_goal_clamped_text(s, mut v, "objective", g.objective, s.docks_ui.goal_obj_expanded, false, t, .DockItem(.GoalToggleObjective))
+                if !meta_line.is_empty() || !checks_label.is_empty() {
+                    let combined = if !meta_line.is_empty() && !checks_label.is_empty() { "$meta_line · $checks_label" }
+                        else if !meta_line.is_empty() { meta_line }
+                        else { checks_label }
+                    poraui.text(mut v, "meta", combined, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+                }
+                if !reason_line.is_empty() {
+                    dock_divider(s, mut v, "reason-rule", t)
+                    dock_goal_clamped_text(s, mut v, "reason", reason_line, s.docks_ui.goal_reason_expanded, true, t, .DockItem(.GoalToggleReason))
+                }
+                if !err.is_empty() {
+                    poraui.text(mut v, "error", err, t, poraui.Text { size: 11.0, line_height: 16.0, color: .Some(t.danger), width: .Fill })
+                }
+            }
+        }
+    }
+}
+
+pub fn dock_goal_composer(s: Model, mut v: ui.View<Msg>, show_placement: bool) {
+    let .Some(g) = s.docks_ui.goal.clone() else { return }
+    let t = page_theme(s)
+    let elapsed_label = s.docks_ui.goal_elapsed_label.clone()
+    let meta_line = s.docks_ui.goal_meta_line.clone()
+    let checks_label = s.docks_ui.goal_checks_label.clone()
+    let err = s.docks_ui.goal_feedback.clone()
+    v.col("goal-composer", ui.Box { gap: 4.0, pad: ui.Insets.xy(8.0, 4.0), style: v.style(dock_composer_strip_style(s, t)) }) { mut v =>
+        v.describe(0u8, s.catalog.text("Thread goal dock").to_owned())
+        v.row("line", ui.Box { h: .Fixed(24.0), align: .Center, gap: 8.0 }) { mut v =>
+            dock_goal_status_icon(mut v, "status", g.status, t)
+            poraui.text(mut v, "title", s.catalog.text("Goal"), t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, width: .Hug })
+            if !meta_line.is_empty() {
+                poraui.text(mut v, "meta", meta_line, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Hug })
+            }
+            if !checks_label.is_empty() {
+                poraui.text(mut v, "checks", checks_label, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Hug })
+            }
+            if !elapsed_label.is_empty() {
+                poraui.text(mut v, "elapsed", elapsed_label, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Hug })
+            }
+            v.rect("sep", ui.Box { w: .Fixed(1.0), h: .Fixed(12.0), style: v.style(ui.Style { bg: .Some(poraui.ink(t.border)) }) })
+            poraui.text(mut v, "objective", g.objective, t, poraui.Text { size: 12.0, line_height: 16.0, width: .Fill })
+            if show_placement { dock_placement_toggle(s, mut v, true, t) }
+            dock_goal_controls(s, mut v, g, t)
+        }
+        if !err.is_empty() {
+            poraui.text(mut v, "error", err, t, poraui.Text { size: 11.0, line_height: 16.0, color: .Some(t.danger), width: .Fill })
+        }
+    }
+}
+
+pub fn dock_goal_edit_modal(s: Model, mut v: ui.View<Msg>) {
+    if !s.docks_ui.goal_edit_open { return }
+    let .Some(g) = s.docks_ui.goal.clone() else { return }
+    let t = page_theme(s)
+    let draft = protocol.trim_js(s.docks_ui.goal_edit_draft.value())
+    let unchanged = draft == g.objective
+    let can_save = !draft.is_empty() && !unchanged && !s.docks_ui.goal_cmd.pending &&
+        protocol.utf16_len(draft) <= state.GOAL_MAX_OBJECTIVE_LENGTH
+    modal(s, mut v, "goal-edit", s.catalog.text("Edit goal"), t, poraui.Panel {
+        width: 420.0, gap: 12.0, padding: 20.0
+    }, .DockItem(.GoalCloseEdit)) { mut v =>
+        poraui.text(mut v, "label", s.catalog.text("Goal objective"), t, poraui.Text { size: 12.0, face: ui.FACE_MEDIUM, width: .Fill })
+        app_area(s, mut v, "objective", s.catalog.text("Goal objective"), s.docks_ui.goal_edit_draft, t, AreaOptions {
+            rows: 5u64, input: poraui.Input { width: .Fill, disabled: s.docks_ui.goal_cmd.pending }
+        }) { move change => .DockItem(.GoalEditChange { change: move change }) }
+        if !s.docks_ui.goal_feedback.is_empty() {
+            poraui.text(mut v, "error", s.docks_ui.goal_feedback, t, poraui.Text { size: 11.0, color: .Some(t.danger), width: .Fill })
+        }
+        v.row("footer", ui.Box { w: .Fill, justify: .End, gap: 8.0 }) { mut v =>
+            app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button {
+                variant: .Ghost, size: .Sm
+            }, .DockItem(.GoalCloseEdit))
+            app_button(s, mut v, "save", s.catalog.text("Save"), t, poraui.Button {
+                variant: .Tertiary, size: .Sm, disabled: !can_save, pending: s.docks_ui.goal_cmd.pending
+            }, .DockItem(.GoalSaveEdit))
+        }
+    }
+}

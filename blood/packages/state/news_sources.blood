@@ -1,0 +1,111 @@
+namespace state
+
+/// Memoize a read for one host generation. Single-session metadata and
+/// profile data expire independently. Results never cross host boundaries.
+pub struct NewsInputs {
+    owner:TreeAuthority=TreeAuthority {}
+    schedules:DiscoveryScheduleCache=DiscoveryScheduleCache {}
+    pending:u64=0
+    core_ticket:u64=0
+    tokens_ticket:u64=0
+    started:u64=0
+    pub core:Option<protocol.ProfileCoreStats>=.None
+    pub tokens:Option<protocol.ProfileTokenStats>=.None
+    pub revision:u64=0
+}
+
+pub fn NewsInputs.reset(mut inputs:NewsInputs,mut c:Connection) {
+    for id in [inputs.pending,inputs.core_ticket,inputs.tokens_ticket] {
+        if id!=0 {retire_project_read(mut c,inputs.owner,id)}
+    }
+    inputs=NewsInputs {owner:tree_authority_capture(c),revision:inputs.revision+1}
+}
+
+pub fn NewsInputs.request(mut inputs:NewsInputs,mut c:Connection,offset:i64) {
+    if !tree_authority_matches(inputs.owner,c) {inputs.reset(mut c)}
+    if c.phase!=.Live || c.contract.is_none() {return}
+    let mount=discovery_schedule_mount(mut inputs.schedules)
+    if mount.request {
+        inputs.pending=c.request_json("schedules-read",Command {})??0u64
+        if inputs.pending==0 {let _=discovery_schedule_settle(mut inputs.schedules,mount.token,false,0)}
+    }
+    let now=c.clock()
+    if inputs.core_ticket!=0 || inputs.tokens_ticket!=0 ||
+        (inputs.started!=0 && now.saturating_sub(inputs.started)<600000) {return}
+    let body=protocol.profile_stats_body(protocol.ProfileStatsQuery {scope:"device",window:"all",offset_minutes:offset})
+    inputs.started=std.num.max(1u64,now)
+    inputs.core_ticket=c.request_json("profile-core-stats",Command {body:body.clone()})??0u64
+    inputs.tokens_ticket=c.request_json("profile-token-stats",Command {body:move body})??0u64
+}
+
+pub fn NewsInputs.receive(mut inputs:NewsInputs,mut c:Connection) {
+    if !tree_authority_matches(inputs.owner,c) {inputs.reset(mut c);return}
+    if inputs.pending!=0 && c.receipt(inputs.pending) is .Some(reply) {
+        inputs.pending=0
+        let parsed:Option<Vec<protocol.ScheduledTask>>=if reply.ok() {try protocol.parse_schedules(reply.data)} else {.None}
+        let token=inputs.schedules.request_token
+        let count=if parsed is .Some(rows) {rows.len()} else {0u64}
+        let _=discovery_schedule_settle(mut inputs.schedules,token,parsed.is_some(),count)
+        inputs.revision+=1
+    }
+    if inputs.core_ticket!=0 && c.receipt(inputs.core_ticket) is .Some(reply) {
+        inputs.core_ticket=0
+        if reply.ok() && protocol.profile_core_stats(reply.data) is .Some(value) {
+            inputs.core=.Some(move value)
+            inputs.revision+=1
+        }
+    }
+    if inputs.tokens_ticket!=0 && c.receipt(inputs.tokens_ticket) is .Some(reply) {
+        inputs.tokens_ticket=0
+        if reply.ok() && protocol.profile_token_stats(reply.data) is .Some(value) {
+            inputs.tokens=.Some(move value)
+            inputs.revision+=1
+        }
+    }
+}
+
+priv fn news_count(source:std.json.Cursor,key:str) -> u64 {
+    let .Some(rows)=source.opt_field(key)??.None else {return 0}
+    let count=0u64
+    if (rows.kind()??.Null)==.Object {
+        while (rows.next_field()??.None).is_some() {count+=1}
+    } else {
+        while (rows.next_elem()??.None).is_some() {count+=1}
+    }
+    count
+}
+
+/// Derive feature eligibility from declared capabilities and actual use.
+pub fn NewsInputs.context(inputs:NewsInputs,c:Connection,device:NewsDevice,local:str,desktop:bool) -> DiscoveryContext {
+    let settings=std.json.Cursor.new(c.settings)
+    let prefs=std.json.Cursor.new(local)
+    let data=DiscoveryContext {
+        stats:inputs.core.clone(),signals:device.hints.clone(),schedules:inputs.schedules.settled,
+        saved_crews:news_count(settings,"crews"),mcp_servers:news_count(settings,"mcpServers"),
+        installed_plugins:news_count(settings,"installedPlugins"),custom_themes:news_count(prefs,"customThemes"),
+        workspaces:news_count(prefs,"workspaces"),desktop_host:desktop,
+        remote_access_enabled:prefs.bool_or("remoteAccessEnabled",false)??false
+    }
+    for agent in c.providers {if agent.installed {data.ready_agents+=1}}
+    for thread in c.workspace.threads {
+        if !thread.worktree.is_empty() {data.threads_in_worktree=true}
+        if (std.json.Cursor.new(thread.config).opt_field("crew")??.None).is_some() {data.threads_with_crew=true}
+        if (std.json.Cursor.new(thread.raw).opt_field("pullRequest")??.None).is_some() {data.threads_with_pull_request=true}
+        if data.threads_with_crew && data.threads_in_worktree && data.threads_with_pull_request {break}
+    }
+    move data
+}
+
+pub fn news_usage(data:Usage) -> Vec<UsageSnapshotData> {
+    let out:Vec<UsageSnapshotData>=[]
+    for row in data.accounts {
+        let windows:Vec<UsageWindowData>=[]
+        for window in row.windows {
+            windows.push(UsageWindowData {id:window.id.clone(),label:window.name.clone(),used_percent:window.used.to_f64(),
+                resets_at:window.reset_at})
+        }
+        out.push(UsageSnapshotData {provider_id:row.account.clone(),status:row.status.clone(),
+            fetched_at:row.at,windows:move windows})
+    }
+    move out
+}

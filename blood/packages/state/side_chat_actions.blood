@@ -1,0 +1,318 @@
+/// Side chat availability, launch-window actions and host capability gating.
+/// Bridge/window effects are recorded as typed payloads for the client shell.
+namespace state
+
+pub struct SideChatOpenOptions {
+    pub auto_start: Option<bool> = .None
+    pub client_submission_id: str = ""
+    /// Optional localized window/panel title. Defaults to "Side chat: <title>".
+    pub title: str = ""
+}
+
+pub struct SideChatCapabilityProbe {
+    pub source: str
+    pub host: str
+    pub epoch: u64
+    pub client: str
+    pub supported: bool
+}
+
+pub struct SideChatPendingOpen {
+    pub id: u64
+    pub source: str
+    pub host: str
+    pub epoch: u64
+    pub client: str
+    pub payload: str
+    pub prompt: str
+    pub stage: str
+}
+
+pub struct SideChatActionEffects {
+    pub open_panel: Vec<str> = []
+    pub open_window: Vec<str> = []
+    pub bind_thread: Vec<str> = []
+    pub reopen_tabs: Vec<str> = []
+}
+
+pub struct SideChatActions {
+    pub host:str=""
+    pub epoch:u64=0
+    pub client:str=""
+    pub panels: SideChatState = SideChatState {}
+    pub opening: Vec<SideChatPendingOpen> = []
+    pub probes: Vec<SideChatCapabilityProbe> = []
+    pub capability_checks: u64 = 0
+    pub effects: SideChatActionEffects = SideChatActionEffects {}
+    pub last_error: str = ""
+    pub panel_available: bool = true
+    pub next_pending: u64 = 1
+}
+
+/// Only unsent drafts for the same owner survive a connection refresh.
+/// A replacement client cannot reuse panel state, probes or pending opens.
+pub fn side_chat_bind(mut a:SideChatActions,c:Connection) -> bool {
+    if !a.host.is_empty() && (a.host!=c.host_id || a.client!=c.nonce) {
+        a=SideChatActions {panel_available:a.panel_available,next_pending:a.next_pending}
+    }
+    if a.epoch!=c.epoch || c.phase!=.Live {
+        a.probes.clear()
+        a.opening.clear()
+        side_chat_clear_effects(mut a)
+    }
+    a.host=c.host_id.clone()
+    a.epoch=c.epoch
+    a.client=c.nonce.clone()
+    !a.host.is_empty() && c.phase==.Live
+}
+
+pub fn side_chat_clear_effects(mut a: SideChatActions) {
+    a.effects = SideChatActionEffects {}
+}
+
+pub fn side_chat_can_open(s: SideChatActions, source_id: str) -> bool {
+    s.panel_available && !side_chat_auxiliary_has(s.panels, source_id)
+}
+
+pub fn side_chat_available(s: SideChatActions, source_id: str, presentation_mode: str) -> bool {
+    presentation_mode == "gui" && side_chat_can_open(s, source_id)
+}
+
+priv fn side_chat_source_from_row(row: Thread) -> protocol.SideChatSource {
+    let cfg = if row.config.is_empty() { "{}" } else { row.config.clone() }
+    let raw = ""
+    if !row.raw.is_empty() {
+        let merged: Option<str> = try side_chat_merge_source_raw(row.raw, row, cfg)
+        if merged is .Some(text) { raw = move text }
+    }
+    protocol.SideChatSource {
+        id: row.id.clone(), title: row.title.clone(), provider: row.provider.clone()
+        presentation: row.presentation.clone(), config: move cfg
+        project_id: row.project.clone(), workspace_id: row.workspace_id.clone()
+        worktree_path: row.worktree.clone(), worktree_branch: row.worktree_branch.clone()
+        remote_server_id: row.remote_server.clone(), raw: move raw
+    }
+}
+
+priv fn side_chat_merge_source_raw(raw: str, row: Thread, cfg: str) -> str fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(raw)
+    if !(cursor.kind()? is .Object) { return "" }
+    if cursor.str_or("id", "")? != row.id { return "" }
+    let out = "{\"id\":${std.json.encode(row.id)}"
+    if !row.title.is_empty() { out.push(",\"title\":${std.json.encode(row.title)}") }
+    if !row.provider.is_empty() { out.push(",\"agentKind\":${std.json.encode(row.provider)}") }
+    if !row.presentation.is_empty() { out.push(",\"presentationMode\":${std.json.encode(row.presentation)}") }
+    out.push(",\"config\":$cfg")
+    if !row.project.is_empty() { out.push(",\"projectId\":${std.json.encode(row.project)}") }
+    if !row.workspace_id.is_empty() { out.push(",\"workspaceId\":${std.json.encode(row.workspace_id)}") }
+    if !row.worktree.is_empty() { out.push(",\"worktreePath\":${std.json.encode(row.worktree)}") }
+    if !row.worktree_branch.is_empty() { out.push(",\"worktreeBranch\":${std.json.encode(row.worktree_branch)}") }
+    if !row.remote_server.is_empty() { out.push(",\"remoteServerId\":${std.json.encode(row.remote_server)}") }
+    let walk = std.json.Cursor.new(raw)
+    while walk.next_field()? is .Some(pair) {
+        let key = pair.key_str()?
+        if key == "id" || key == "title" || key == "agentKind" || key == "presentationMode" ||
+            key == "config" || key == "projectId" || key == "workspaceId" ||
+            key == "worktreePath" || key == "worktreeBranch" || key == "remoteServerId" { continue }
+        let value = std.text.from_utf8_slice(pair.value.raw()?) ?? ""
+        if !value.is_empty() { out.push(",${std.json.encode(key)}:$value") }
+    }
+    out.push("}")
+    move out
+}
+
+priv fn side_chat_workspace_thread(c: Connection, source_id: str) -> Option<Thread> {
+    for row in c.workspace.threads {
+        if row.id == source_id { return .Some(row.clone()) }
+    }
+    .None
+}
+
+priv fn side_chat_probe_cached(a: SideChatActions, host: str, epoch: u64, client: str) -> bool {
+    for probe in a.probes {
+        if probe.host == host && probe.epoch == epoch && probe.client == client && probe.supported {
+            return true
+        }
+    }
+    false
+}
+
+priv fn side_chat_probe_record(mut a: SideChatActions, source: str, host: str, epoch: u64, client: str, supported: bool) {
+    for i in 0..a.probes.len() {
+        let probe = a.probes[i]
+        if probe.host == host && probe.epoch == epoch && probe.client == client && probe.source == source {
+            a.probes[i].supported = supported
+            return
+        }
+    }
+    a.probes.push(SideChatCapabilityProbe {
+        source: source.clone(), host: host.clone(), epoch, client: client.clone(), supported
+    })
+}
+
+priv fn side_chat_pending_index(a: SideChatActions, source_id: str) -> Option<u64> {
+    for i in 0..a.opening.len() {
+        if a.opening[i].source == source_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn side_chat_open_payload(row: Thread, prompt: str, segments: Vec<protocol.PromptSegment>,
+    has_segments: bool, auto_start: bool, submission_id: str, title_override: str) -> str {
+    let source = side_chat_source_from_row(row)
+    let title = if title_override.is_empty() { "Side chat: ${row.title}" } else { title_override.clone() }
+    let entry = protocol.SideChatBootstrap {
+        id: submission_id.clone(), source: move source, context: "null", prompt: prompt.clone(),
+        segments: segments.clone(), has_segments, title: move title,
+        auto_start: .Some(auto_start)
+    }
+    protocol.side_chat_bootstrap_json(entry)
+}
+
+/// Starts opening a fresh side-chat panel/window for the source thread. The
+/// caller resolves host capability with side_chat_open_capability when the
+/// returned pending entry is in the capability stage, then settles the surface.
+pub fn side_chat_open_begin(mut a: SideChatActions, c: Connection, source_thread_id: str,
+    prompt: str, segments: Vec<protocol.PromptSegment>, has_segments: bool,
+    options: SideChatOpenOptions) -> bool {
+    if !side_chat_bind(mut a,c) {return false}
+    a.last_error = ""
+    if side_chat_pending_index(a, source_thread_id) is .Some(_) { return false }
+    if !side_chat_can_open(a, source_thread_id) { return false }
+    let .Some(row) = side_chat_workspace_thread(c, source_thread_id) else { return false }
+    if row.presentation != "gui" { return false }
+    let auto_start = match options.auto_start {
+        .Some(value) => value
+        .None => !protocol.trim_js(prompt).is_empty()
+    }
+    let payload = side_chat_open_payload(row, prompt, segments, has_segments, auto_start, options.client_submission_id, options.title)
+    let id = a.next_pending
+    a.next_pending += 1
+    let host = c.host_id.clone()
+    let client = c.nonce.clone()
+    let cached = side_chat_probe_cached(a, host, c.epoch, client)
+    let stage = if cached { "surface" } else { "capability" }
+    a.opening.push(SideChatPendingOpen {
+        id, source: source_thread_id.clone(), host: host.clone(), epoch: c.epoch, client,
+        payload: payload.clone(), prompt: prompt.clone(), stage: stage.clone()
+    })
+    if cached { a.effects.open_panel.push(payload) }
+    true
+}
+
+/// Verifies conversation-snapshot capability on the source thread's owning
+/// connection before any context read or window open is allowed.
+pub fn side_chat_open_capability(mut a: SideChatActions, c: Connection, source_thread_id: str,
+    raw_environment: str) -> bool {
+    let .Some(index) = side_chat_pending_index(a, source_thread_id) else { return false }
+    let pending = a.opening[index].clone()
+    if pending.stage != "capability" { return false }
+    if pending.host!=c.host_id || pending.epoch!=c.epoch || pending.client!=c.nonce || c.phase!=.Live {
+        let _ = a.opening.try_remove(index)
+        a.last_error = "Connection changed while opening side chat."
+        return false
+    }
+    let supported = protocol.side_chat_host_supports(raw_environment)
+    a.capability_checks += 1
+    side_chat_probe_record(mut a, source_thread_id, pending.host, pending.epoch, pending.client, supported)
+    if !supported {
+        let _ = a.opening.try_remove(index)
+        a.last_error = "Update the remote host to use side chat with hidden context."
+        return false
+    }
+    a.opening[index].stage = "surface"
+    a.effects.open_panel.push(pending.payload.clone())
+    true
+}
+
+pub fn side_chat_open_pending_stage(a: SideChatActions, source_thread_id: str) -> str {
+    let .Some(index) = side_chat_pending_index(a, source_thread_id) else { return "" }
+    a.opening[index].stage.clone()
+}
+
+pub fn side_chat_open_ticket(a:SideChatActions,source_thread_id:str) -> u64 {
+    let .Some(i)=side_chat_pending_index(a,source_thread_id) else {return 0}
+    a.opening[i].id
+}
+
+pub fn side_chat_open_settle(mut a:SideChatActions,c:Connection,ticket:u64,opened:bool) -> bool {
+    let .Some(index)=a.opening.find_index {entry=>entry.id==ticket} else {return false}
+    let .Some(pending)=a.opening.try_remove(index) else {return false}
+    opened && pending.stage=="surface" && pending.host==c.host_id && pending.client==c.nonce &&
+        pending.epoch==c.epoch && c.phase==.Live
+}
+
+pub fn side_chat_open(mut a: SideChatActions, mut c: Connection, source_thread_id: str,
+    prompt: str, segments: Vec<protocol.PromptSegment>, has_segments: bool,
+    options: SideChatOpenOptions, capability_json: str) -> bool {
+    if !side_chat_open_begin(mut a, c, source_thread_id, prompt, segments, has_segments, options) { return false }
+    if side_chat_open_pending_stage(a, source_thread_id) == "capability" {
+        if !side_chat_open_capability(mut a, c, source_thread_id, capability_json) { return false }
+    }
+    side_chat_open_settle(mut a,c,side_chat_open_ticket(a,source_thread_id),true)
+}
+
+/// The + menu reopens a retained conversation; `/btw` starts a fresh one.
+pub fn side_chat_show(mut a: SideChatActions, mut c: Connection, source_thread_id: str,
+    capability_json: str) -> bool {
+    if !side_chat_bind(mut a,c) {return false}
+    a.last_error = ""
+    if side_chat_can_open(a, source_thread_id) {
+        if side_chat_find_entry(a.panels, source_thread_id) is .Some(existing) {
+            if !existing.id.is_empty() && a.panels.detached_ids.contains(existing.id) {
+                let next = existing.clone()
+                next.auto_start = .Some(false)
+                next.has_append = false
+                a.effects.open_window.push(protocol.side_chat_bootstrap_json(next))
+                return true
+            }
+            let same_current = a.panels.entry is .Some(current) && current.id == existing.id
+            if !same_current {
+                let next = existing.clone()
+                next.auto_start = .Some(false)
+                next.has_append = false
+                a.effects.open_panel.push(protocol.side_chat_bootstrap_json(next))
+            }
+            side_chat_set_right_panel_tab(mut a.panels, "sideChat")
+            a.effects.reopen_tabs.push("sideChat")
+            return true
+        }
+    }
+    let empty: Vec<protocol.PromptSegment> = []
+    side_chat_open(mut a, mut c, source_thread_id, "", empty, false, SideChatOpenOptions {}, capability_json)
+}
+
+/// Puts the transcript selection into the side chat draft without sending it.
+pub fn side_chat_add_selection(mut a: SideChatActions, mut c: Connection, source_thread_id: str,
+    text: str, capability_json: str) -> bool {
+    if !side_chat_bind(mut a,c) {return false}
+    a.last_error = ""
+    let quote = protocol.trim_js(text)
+    if quote.is_empty() || !side_chat_can_open(a, source_thread_id) { return false }
+    if side_chat_find_entry(a.panels, source_thread_id) is .None {
+        let segments: Vec<protocol.PromptSegment> = []
+        segments.push(protocol.side_chat_selection(quote))
+        let options = SideChatOpenOptions { auto_start: .Some(false) }
+        return side_chat_open(mut a, mut c, source_thread_id, quote, segments, true, options, capability_json)
+    }
+    let .Some(existing) = side_chat_find_entry(a.panels, source_thread_id) else { return false }
+    if !existing.id.is_empty() && a.panels.detached_ids.contains(existing.id) {
+        let next = existing.clone()
+        next.auto_start = .Some(false)
+        next.append_text = quote.clone()
+        next.has_append = true
+        a.effects.open_window.push(protocol.side_chat_bootstrap_json(next))
+        return true
+    }
+    if existing.existing_thread_id.is_empty() {
+        a.effects.bind_thread.push(protocol.side_chat_binding_json(existing))
+    }
+    let next = existing.clone()
+    next.auto_start = .Some(false)
+    next.append_text = quote.clone()
+    next.has_append = true
+    a.effects.open_panel.push(protocol.side_chat_bootstrap_json(next))
+    side_chat_set_right_panel_tab(mut a.panels, "sideChat")
+    a.effects.reopen_tabs.push("sideChat")
+    true
+}

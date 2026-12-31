@@ -1,0 +1,487 @@
+/// Run-action terminal lifecycle: project action tabs, prompt-gated command
+/// writes, OSC completion parsing, retained output and stop/restart races.
+/// The controller emits shell-only effects (`StartShell`, `WriteShell`,
+/// `CloseShell`, `ToastDanger`) and never executes a command itself.
+namespace state
+
+pub const TERMINAL_TABS_ACTION_OUTPUT_TAIL_LIMIT: u64 = 100000
+
+pub struct TerminalTabsOutputEntry {
+    pub shell_id: str = ""
+    pub log: TerminalTabsOutput = TerminalTabsOutput {}
+}
+
+pub struct TerminalTabsScriptSession {
+    pub script_id: u64 = 0
+    pub completion_token: str = ""
+    pub prompt: TerminalTabsPromptGate = TerminalTabsPromptGate {}
+    pub completion: TerminalTabsCompletionParser = TerminalTabsCompletionParser {}
+    pub armed: bool = true
+    pub scheduled: bool = false
+    pub due_ms: u64 = 0
+    pub disposed: bool = false
+    pub completed: bool = false
+    pub observed_spawn_reset: bool = false
+    pub write_data: str = ""
+}
+
+pub struct TerminalTabsActionRun {
+    pub shell_id: str = ""
+    pub run_token: u64 = 0
+    pub label: str = ""
+    pub command: str = ""
+    pub location_kind: str = ""
+    pub remote_server_id: str = ""
+    pub start_request: u64 = 0
+    pub eager_token: u64 = 0
+    pub start_pending: bool = true
+    pub script: Option<TerminalTabsScriptSession> = .None
+}
+
+pub struct TerminalTabsPendingShow {
+    pub project_id: str = ""
+    pub worktree_path: Option<str> = .None
+}
+
+pub struct TerminalTabsActionState {
+    pub runs: Vec<TerminalTabsActionRun> = []
+    pub outputs: Vec<TerminalTabsOutputEntry> = []
+    pub pending_shows: Vec<TerminalTabsPendingShow> = []
+    pub next_run_token: u64 = 0
+    pub next_script_id: u64 = 0
+    pub next_request: u64 = 0
+    pub completion_seed: str = "local"
+}
+
+@derive(Copy)
+pub struct TerminalTabsActionSettings {
+    pub auto_show_terminal_panel: bool = false
+    pub settings_hydrated: bool = true
+}
+
+pub struct TerminalTabsRunStartResult {
+    pub started: bool = false
+    pub created_tab: bool = false
+    pub tab_id: str = ""
+    pub run_token: u64 = 0
+    pub start_request: u64 = 0
+}
+
+pub struct TerminalTabsActionStartResult {
+    pub settled: bool = false
+    pub success: bool = false
+    pub current: bool = false
+    pub shell_id: str = ""
+    pub tab_id: str = ""
+}
+
+pub fn terminal_tabs_actions_new() -> TerminalTabsActionState { TerminalTabsActionState {} }
+
+/// Combined client-owned terminal tab controller for callers that want one
+/// state value; store-level functions remain usable on each field alone.
+pub struct TerminalTabsController {
+    pub dev: TerminalTabsDevState = TerminalTabsDevState {}
+    pub global: TerminalTabsGlobalState = TerminalTabsGlobalState {}
+    pub launches: TerminalTabsLaunchRegistry = TerminalTabsLaunchRegistry {}
+    pub actions: TerminalTabsActionState = TerminalTabsActionState {}
+}
+
+pub fn terminal_tabs_controller_new() -> TerminalTabsController { TerminalTabsController {} }
+
+fn tt_run_index(runs: Vec<TerminalTabsActionRun>, shell_id: str) -> Option<u64> {
+    for i in 0..runs.len() {
+        if runs[i].shell_id == shell_id { return .Some(i) }
+    }
+    .None
+}
+
+fn tt_run_request_index(runs: Vec<TerminalTabsActionRun>, request: u64) -> Option<u64> {
+    for i in 0..runs.len() {
+        if runs[i].start_request == request && runs[i].start_pending { return .Some(i) }
+    }
+    .None
+}
+
+fn tt_output_index(outputs: Vec<TerminalTabsOutputEntry>, shell_id: str) -> Option<u64> {
+    for i in 0..outputs.len() {
+        if outputs[i].shell_id == shell_id { return .Some(i) }
+    }
+    .None
+}
+
+/// Append raw PTY bytes to a shell's retained action output.
+pub fn terminal_tabs_actions_append_output(mut actions: TerminalTabsActionState, shell_id: str, data: str) {
+    if data.is_empty() { return }
+    if tt_output_index(actions.outputs, shell_id) is .Some(index) {
+        terminal_tabs_output_append(mut actions.outputs[index].log, data)
+        return
+    }
+    let log = TerminalTabsOutput {}
+    terminal_tabs_output_append(mut log, data)
+    actions.outputs.push(TerminalTabsOutputEntry { shell_id: shell_id.clone(), log: move log })
+}
+
+/// Clear one shell's retained output (rerun/stop/reset).
+pub fn terminal_tabs_actions_clear_output(mut actions: TerminalTabsActionState, shell_id: str) {
+    if tt_output_index(actions.outputs, shell_id) is .Some(index) {
+        let _ = actions.outputs.try_remove(index)
+    }
+}
+
+/// Read the newest `limit_units` UTF-16 units of retained output.
+pub fn terminal_tabs_actions_output_tail(actions: TerminalTabsActionState, shell_id: str, limit_units: u64) -> str {
+    let .Some(index) = tt_output_index(actions.outputs, shell_id) else { return "" }
+    terminal_tabs_output_read_tail(actions.outputs[index].log, limit_units)
+}
+
+/// Dispose the routed action session for a shell without removing the tab or
+/// its retained output (clearEagerShellStart / tab close / exit).
+pub fn terminal_tabs_actions_dispose_shell(mut actions: TerminalTabsActionState, shell_id: str) -> bool {
+    let .Some(index) = tt_run_index(actions.runs, shell_id) else { return false }
+    let _ = actions.runs.try_remove(index)
+    true
+}
+
+// ---- run-action controller ----
+
+fn tt_action_panel_scope(d: TerminalTabsDevState) -> PaneFocusTerminalScope {
+    PaneFocusTerminalScope {
+        is_open: d.is_open,
+        source: if d.source == .Global { .Global } else { .Project },
+        explicitly_opened: d.explicitly_opened,
+        active_project_id: d.active_project_id.clone(),
+        active_worktree_path: d.active_worktree_path.clone()
+    }
+}
+
+fn tt_action_show_panel(mut dev: TerminalTabsDevState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, project_id: str, worktree_path: Option<str>) {
+    if worktree_path is .Some(path) && !path.is_empty() {
+        terminal_tabs_dev_open_worktree_panel(mut dev, project_id, path)
+    } else {
+        terminal_tabs_dev_open_panel(mut dev, project_id)
+    }
+    let _ = pane_focus_reveal_right_panel_tab(mut panel, env.focus, .Terminal, tt_action_panel_scope(dev), env.side_chat_thread_id, env.terminal_position)
+    if panel.compact_layout {
+        let _ = pane_focus_open_mobile_utility_page(mut panel, .Terminal)
+    }
+}
+
+/// Start or restart a project action in its tracked tab. Reuses the action's
+/// tab within the project/worktree scope, replaces any older run token and
+/// shell session, clears retained output and emits the eager start request.
+pub fn terminal_tabs_run_project_action(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, projects: Vec<TerminalTabsProject>, project_id: str, action_id: str, worktree_path: Option<str>, settings: TerminalTabsActionSettings, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsRunStartResult {
+    let .Some(project) = terminal_tabs_find_project(projects, project_id) else { return TerminalTabsRunStartResult {} }
+    let .Some(action) = terminal_tabs_find_project_action(project, action_id) else { return TerminalTabsRunStartResult {} }
+    tt_run_action(mut dev, mut actions, mut launches, mut panel, env, project, action, worktree_path, settings, mut effects)
+}
+
+/// Run a project's setup script in a new worktree. A script that succeeds
+pub struct TerminalTabsSetupSpec {
+    pub project_id: str
+    pub worktree_path: str
+    pub title: str
+    pub script: str
+}
+
+/// closes its shell; one that fails stays open for inspection. Comments alone
+/// start nothing.
+pub fn terminal_tabs_run_setup(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, projects: Vec<TerminalTabsProject>, setup: TerminalTabsSetupSpec, settings: TerminalTabsActionSettings, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsRunStartResult {
+    let .Some(project) = terminal_tabs_find_project(projects, setup.project_id) else { return TerminalTabsRunStartResult {} }
+    if setup.worktree_path.is_empty() || tt_script_lines(setup.script).is_empty() { return TerminalTabsRunStartResult {} }
+    let action = TerminalTabsAction { id: TERMINAL_TABS_SETUP_ID.clone(), name: setup.title.clone(), command: setup.script.clone() }
+    tt_run_action(mut dev, mut actions, mut launches, mut panel, env, project, action, .Some(setup.worktree_path.clone()), settings, mut effects)
+}
+
+/// Marks the shell of a setup script. No project action can have this id.
+pub const TERMINAL_TABS_SETUP_ID: str = "poracode:worktree-setup"
+
+priv fn tt_run_action(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, project: TerminalTabsProject, action: TerminalTabsAction, worktree_path: Option<str>, settings: TerminalTabsActionSettings, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsRunStartResult {
+    let project_id = project.id.clone()
+    let action_id = action.id.clone()
+    let wt = tt_norm_worktree(worktree_path)
+    let location = if wt is .Some(path) {
+        protocol.side_chat_build_worktree_location(project.location_json, path)
+    } else { project.location_json.clone() }
+    let kind = tt_json_str(project.location_json, "kind")
+    let result = TerminalTabsRunStartResult {}
+    let existing: Option<u64> = .None
+    for i in 0..dev.tabs.len() {
+        let tab = dev.tabs[i]
+        if terminal_tabs_tab_in_scope(tab, .Some(project_id.clone()), wt) && tab.run_action_id is .Some(run_id) && run_id == action_id {
+            existing = .Some(i)
+            break
+        }
+    }
+    let tab = if existing is .Some(index) {
+        dev.tabs[index].clone()
+    } else {
+        let created = terminal_tabs_dev_add_tab(mut dev, project_id, action.name, wt, .Some(action_id.clone()))
+        result.created_tab = true
+        created
+    }
+    terminal_tabs_dev_set_active_tab(mut dev, tab.id)
+    let _ = terminal_tabs_dev_mark_shell_running(mut dev, tab.id)
+    terminal_tabs_actions_clear_output(mut actions, tab.id)
+    // Replace any prior action run for this shell (old callbacks become stale).
+    if tt_run_index(actions.runs, tab.id) is .Some(index) {
+        let _ = actions.runs.try_remove(index)
+    }
+    actions.next_run_token += 1
+    let run_token = actions.next_run_token
+    actions.next_request += 1
+    let start_request = actions.next_request
+    let eager_token = terminal_tabs_launches_begin_eager(mut launches, tab.id)
+    let script_lines = tt_script_lines(action.command)
+    let script_opt: Option<TerminalTabsScriptSession> = if script_lines.is_empty() {
+        .None
+    } else {
+        actions.next_script_id += 1
+        let script_id = actions.next_script_id
+        let token = "pc_${actions.completion_seed}_$run_token"
+        let command = terminal_tabs_build_completion_script(action.command, kind, token)
+        command.push("\r")
+        .Some(TerminalTabsScriptSession {
+            script_id, completion_token: token, write_data: command,
+            prompt: TerminalTabsPromptGate {},
+            completion: terminal_tabs_completion_new(token)
+        })
+    }
+    actions.runs.push(TerminalTabsActionRun {
+        shell_id: tab.id.clone(), run_token, label: action.name.clone(), command: action.command.clone(),
+        location_kind: move kind, remote_server_id: project.remote_server_id.clone(),
+        start_request, eager_token, script: script_opt
+    })
+    let effect_worktree: Option<str> = if wt is .Some(path) { .Some(path.clone()) } else { .None }
+    effects.push(TerminalTabsEffect.StartShell(TerminalTabsStartShell {
+        shell_id: tab.id.clone(), request: start_request, token: eager_token,
+        project_location: location, worktree_path: effect_worktree, start_in_home: false,
+        label: action.name.clone(), mode: .Eager
+    }))
+    if settings.settings_hydrated {
+        if settings.auto_show_terminal_panel {
+            tt_action_show_panel(mut dev, mut panel, env, project_id, wt)
+        }
+    } else {
+        actions.pending_shows.push(TerminalTabsPendingShow { project_id: project_id.clone(), worktree_path: wt })
+    }
+    result.started = true
+    result.tab_id = tab.id.clone()
+    result.run_token = run_token
+    result.start_request = start_request
+    result
+}
+
+/// Apply the deferred auto-show decision once shared settings hydrate. When
+/// the user keeps the panel hidden, pending shows are simply dropped.
+pub fn terminal_tabs_action_complete_hydration(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, auto_show_terminal_panel: bool) -> bool {
+    let pending = std.mem.replace(mut actions.pending_shows, [])
+    if pending.is_empty() { return false }
+    if !auto_show_terminal_panel { return false }
+    for item in pending {
+        tt_action_show_panel(mut dev, mut panel, env, item.project_id, item.worktree_path)
+    }
+    true
+}
+
+/// Settle the start-shell attempt of a run action. Failure of the current
+/// eager attempt clears marks, reports the error and clears the running
+/// marker through the action-token fence; a stale older attempt is ignored.
+pub fn terminal_tabs_action_start_result(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, request: u64, outcome: TerminalTabsStartOutcome, labels: TerminalTabsLabels, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsActionStartResult {
+    let result = TerminalTabsActionStartResult {}
+    let .Some(index) = tt_run_request_index(actions.runs, request) else { return TerminalTabsActionStartResult {} }
+    let run = actions.runs[index].clone()
+    actions.runs[index].start_pending = false
+    result.settled = true
+    result.current = true
+    result.success = outcome.success
+    result.shell_id = run.shell_id.clone()
+    result.tab_id = run.shell_id.clone()
+    if outcome.success {
+        terminal_tabs_launches_finish_eager(mut launches, run.shell_id, run.eager_token)
+        return result
+    }
+    let eager_current = terminal_tabs_launches_fail_eager(mut launches, run.shell_id, run.eager_token)
+    if eager_current {
+        let message = if outcome.error.is_empty() {
+            labels.unable_start.replace("{label}", run.label)
+        } else { outcome.error.clone() }
+        effects.push(TerminalTabsEffect.ToastDanger(message))
+    }
+    // The action run callback clears the running marker when start failed for
+    // the current run token; the tab and its (cleared) output remain.
+    let _ = actions.runs.try_remove(index)
+    let _ = terminal_tabs_dev_mark_shell_exited(mut dev, run.shell_id)
+    result.success = false
+    result
+}
+
+fn tt_action_finish_run(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, shell_id: str, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    let .Some(index) = tt_run_index(actions.runs, shell_id) else { return false }
+    let _ = actions.runs.try_remove(index)
+    let _ = terminal_tabs_dev_mark_shell_exited(mut dev, shell_id)
+    terminal_tabs_launches_clear_eager(mut launches, shell_id)
+    effects.push(TerminalTabsEffect.CloseShell(shell_id.clone()))
+    true
+}
+
+/// Feed live output to an action script. Output before the first prompt is
+/// held by the prompt gate; after the command is written, bytes are appended
+/// to retained output and scanned for the completion marker, which completes
+/// the run and closes the shell exactly once.
+pub fn terminal_tabs_action_shell_output(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, shell_id: str, data: str, now_ms: u64, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    let .Some(index) = tt_run_index(actions.runs, shell_id) else { return false }
+    let run = actions.runs[index].clone()
+    let .Some(script) = run.script.clone() else { return false }
+    if script.disposed || script.completed { return false }
+    if script.armed {
+        let pushed = terminal_tabs_prompt_push(mut script.prompt, data)
+        if pushed == .Ready {
+            script.armed = false
+            script.scheduled = false
+            script.due_ms = 0
+            let write_data = script.write_data.clone()
+            actions.runs[index].script = .Some(script)
+            effects.push(TerminalTabsEffect.WriteShell(TerminalTabsWriteShell {
+                shell_id: shell_id.clone(), data: write_data, request: run.run_token
+            }))
+            return true
+        }
+        script.scheduled = true
+        script.due_ms = now_ms + script.prompt.delay_ms
+        actions.runs[index].script = .Some(script)
+        return false
+    }
+    terminal_tabs_actions_append_output(mut actions, shell_id, data)
+    let exit_code = terminal_tabs_completion_push(mut script.completion, data)
+    if exit_code is .Some(_) {
+        script.completed = true
+        actions.runs[index].script = .Some(script)
+        let _ = tt_action_finish_run(mut dev, mut actions, mut launches, shell_id, mut effects)
+        return true
+    }
+    actions.runs[index].script = .Some(script)
+    false
+}
+
+/// Recover completion and prompt readiness from an authoritative feed snapshot.
+/// The current token is scanned with replace semantics (never appending snapshot
+/// history to retained output); a prompt wholly covered by a baseline after an
+/// observed spawn reset re-arms the script, and a ready prompt writes the
+/// command immediately or schedules the quiet/query fallback deadline.
+pub fn terminal_tabs_action_shell_snapshot(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, shell_id: str, data: str, running: bool, now_ms: u64, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    let .Some(index) = tt_run_index(actions.runs, shell_id) else { return false }
+    let run = actions.runs[index].clone()
+    let .Some(script) = run.script.clone() else { return false }
+    if script.disposed || script.completed { return false }
+    let exit_code = terminal_tabs_completion_replace(mut script.completion, data)
+    if exit_code is .Some(_) {
+        script.completed = true
+        actions.runs[index].script = .Some(script)
+        let _ = tt_action_finish_run(mut dev, mut actions, mut launches, shell_id, mut effects)
+        return true
+    }
+    if script.armed && script.observed_spawn_reset && running && !data.is_empty() {
+        terminal_tabs_prompt_reset(mut script.prompt)
+        let pushed = terminal_tabs_prompt_push(mut script.prompt, data)
+        if pushed == .Ready {
+            script.armed = false
+            script.scheduled = false
+            script.due_ms = 0
+            let write_data = script.write_data.clone()
+            actions.runs[index].script = .Some(script)
+            effects.push(TerminalTabsEffect.WriteShell(TerminalTabsWriteShell {
+                shell_id: shell_id.clone(), data: write_data, request: run.run_token
+            }))
+            return true
+        }
+        script.scheduled = true
+        script.due_ms = now_ms + script.prompt.delay_ms
+        actions.runs[index].script = .Some(script)
+        return false
+    }
+    actions.runs[index].script = .Some(script)
+    false
+}
+
+/// Fire any scheduled prompt-gate write whose quiet/fallback deadline elapsed.
+pub fn terminal_tabs_action_tick(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, now_ms: u64, mut effects: Vec<TerminalTabsEffect>) -> u64 {
+    let fired = 0u64
+    for i in 0..actions.runs.len() {
+        let run = actions.runs[i].clone()
+        let .Some(script) = run.script.clone() else { continue }
+        if script.disposed || script.completed || !script.armed || !script.scheduled || script.due_ms > now_ms { continue }
+        script.armed = false
+        script.scheduled = false
+        script.due_ms = 0
+        let write_data = script.write_data.clone()
+        actions.runs[i].script = .Some(script)
+        effects.push(TerminalTabsEffect.WriteShell(TerminalTabsWriteShell {
+            shell_id: run.shell_id.clone(), data: write_data, request: run.run_token
+        }))
+        fired += 1
+    }
+    fired
+}
+
+/// Next pending prompt-gate write deadline for the parent's timer.
+pub fn terminal_tabs_action_next_deadline(actions: TerminalTabsActionState) -> Option<u64> {
+    let next: Option<u64> = .None
+    for run in actions.runs {
+        if run.script is .Some(script) && script.armed && script.scheduled && !script.disposed {
+            if next is .None || script.due_ms < (next ?? script.due_ms) { next = .Some(script.due_ms) }
+        }
+    }
+    next
+}
+
+/// A PTY respawn/thread-reset re-arms the script and re-sends it on the next
+/// prompt; retained output and the completion scanner reset.
+pub fn terminal_tabs_action_shell_reset(mut actions: TerminalTabsActionState, shell_id: str) -> bool {
+    let .Some(index) = tt_run_index(actions.runs, shell_id) else { return false }
+    let .Some(script) = actions.runs[index].script.clone() else { return false }
+    terminal_tabs_completion_reset(mut script.completion)
+    terminal_tabs_prompt_reset(mut script.prompt)
+    script.armed = true
+    script.scheduled = false
+    script.due_ms = 0
+    script.observed_spawn_reset = true
+    script.completed = false
+    actions.runs[index].script = .Some(script)
+    terminal_tabs_actions_clear_output(mut actions, shell_id)
+    true
+}
+
+/// Shell exit completes the run (marker or exit both call the same completion
+/// callback) and closes the shell once; a run without a completion callback
+/// simply marks exited.
+pub fn terminal_tabs_action_shell_exit(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, shell_id: str, exit_code: Option<i64>, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    let _ = exit_code
+    tt_action_finish_run(mut dev, mut actions, mut launches, shell_id, mut effects)
+}
+
+/// A failed terminal write completes the run (the shell may receive nothing
+/// more) and closes it; bytes already written stay ambiguous.
+pub fn terminal_tabs_action_write_failed(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, shell_id: str, error: str, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    let _ = error
+    tt_action_finish_run(mut dev, mut actions, mut launches, shell_id, mut effects)
+}
+
+/// Stop a project action: remove its tracked tab, clear retained output and
+/// cancel the run token before closing the shell.
+pub fn terminal_tabs_action_stop_project_action(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, project_id: str, action_id: str, worktree_path: Option<str>, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    let wt = tt_norm_worktree(worktree_path)
+    let target: Option<str> = .None
+    for tab in dev.tabs {
+        if terminal_tabs_tab_in_scope(tab, .Some(project_id.clone()), wt) && tab.run_action_id is .Some(run_id) && run_id == action_id {
+            target = .Some(tab.id.clone())
+            break
+        }
+    }
+    let .Some(tab_id) = target else { return false }
+    let _ = terminal_tabs_actions_dispose_shell(mut actions, tab_id)
+    let _ = terminal_tabs_dev_remove_tab(mut dev, mut launches, tab_id)
+    terminal_tabs_actions_clear_output(mut actions, tab_id)
+    terminal_tabs_launches_clear_eager(mut launches, tab_id)
+    effects.push(TerminalTabsEffect.CloseShell(tab_id))
+    true
+}

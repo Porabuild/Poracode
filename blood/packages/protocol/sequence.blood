@@ -1,0 +1,42 @@
+namespace protocol
+
+@derive(Copy, Eq)
+pub enum Disposition { Ready, Applied, Duplicate, Gap, Authoritative, OutOfBand }
+
+@derive(Copy)
+pub struct Decision {
+    pub disposition: Disposition
+    pub next: u64
+}
+
+/// A resync marker describes a proposed cut only. Connection installs its
+/// authoritative cursor from the successful snapshot read.
+pub fn sequence(row: std.json.Cursor, current: u64) -> Decision fails { std.json.Bad, Rejection } {
+    let name = required(row, "type")?
+    if !server_message(name) { fail .Invalid }
+    let next = current
+    let disposition: Disposition = match name {
+        "ready" => { let _ = row.field("seq")?.as_u64()?; .Ready }
+        "event" => {
+            let seq = row.field("seq")?.as_u64()?
+            if seq <= current { .Duplicate }
+            else if seq - current == 1 { next = seq; .Applied }
+            else { .Gap }
+        }
+        "resync-required" => {
+            next = row.field("seq")?.as_u64()?
+            let _ = required(row, "reason")?
+            .Authoritative
+        }
+        _ => .OutOfBand
+    }
+    Decision { disposition, next }
+}
+
+pub fn exit_code(event: std.json.Cursor) -> Option<i64> fails { std.json.Bad, Rejection } {
+    if required(event, "type")? != "thread-exited" { fail .Invalid }
+    let _ = required(event, "threadId")?
+    let code = event.field("exitCode")?
+    if code.kind()? is .Null { return .None }
+    .Some(code.as_i64()?)
+}

@@ -1,0 +1,101 @@
+namespace protocol
+
+pub fn ExperimentCandidate.encode(c: ExperimentCandidate) -> str {
+    let out = "{\"threadId\":${std.json.encode(c.thread_id)},\"agentKind\":${std.json.encode(c.agent_kind)}"
+    if !c.agent_label.is_empty() { out.push(",\"agentLabel\":${std.json.encode(c.agent_label)}") }
+    if !c.model.is_empty() { out.push(",\"model\":${std.json.encode(c.model)}") }
+    if !c.effort.is_empty() { out.push(",\"effort\":${std.json.encode(c.effort)}") }
+    if c.fast is .Some(value) { out.push(",\"fast\":${std.json.encode(value)}") }
+    if !c.worktree_path.is_empty() { out.push(",\"worktreePath\":${std.json.encode(c.worktree_path)}") }
+    out.push(",\"worktreeBranch\":${std.json.encode(c.worktree_branch)},\"worktreeOwnerToken\":${std.json.encode(c.worktree_owner_token)},\"worktreeState\":")
+    match c.worktree_state {
+        .Pending => out.push("\"pending\"")
+        .Owned => out.push("\"owned\"")
+        .Removed => out.push("\"removed\"")
+    }
+    out.push("}")
+    move out
+}
+
+pub fn ExperimentCrown.encode(c: ExperimentCrown) -> str {
+    let out = "{\"source\":"
+    match c.source {
+        .Ai => {
+            out.push("\"ai\"")
+            out.push(",\"threadId\":${std.json.encode(c.thread_id)},\"createdAt\":${std.json.encode(c.created_at)},\"rationale\":${std.json.encode(c.rationale)}")
+            if c.comparison_mode is .Some(mode) {
+                out.push(",\"comparisonMode\":")
+                match mode {
+                    .Changes => out.push("\"changes\"")
+                    .Responses => out.push("\"responses\"")
+                }
+            }
+            if !c.model_label.is_empty() { out.push(",\"modelLabel\":${std.json.encode(c.model_label)}") }
+            if !c.snapshot_hash.is_empty() { out.push(",\"snapshotHash\":${std.json.encode(c.snapshot_hash)}") }
+            if !c.assessments.is_empty() {
+                out.push(",\"assessments\":[")
+                for i in 0..c.assessments.len() {
+                    if i > 0 { out.push(",") }
+                    let item = c.assessments[i]
+                    out.push("{\"threadId\":${std.json.encode(item.thread_id)},\"rationale\":${std.json.encode(item.rationale)}}")
+                }
+                out.push("]")
+            }
+            out.push("}")
+        }
+        .User => {
+            out.push("\"user\"")
+            out.push(",\"threadId\":${std.json.encode(c.thread_id)},\"createdAt\":${std.json.encode(c.created_at)}")
+            if !c.snapshot_hash.is_empty() { out.push(",\"snapshotHash\":${std.json.encode(c.snapshot_hash)}") }
+            out.push("}")
+        }
+    }
+    move out
+}
+
+pub fn Experiment.encode(e: Experiment) -> str {
+    let out = "{\"id\":${std.json.encode(e.id)},\"projectId\":${std.json.encode(e.project_id)},\"title\":${std.json.encode(e.title)},\"prompt\":${std.json.encode(e.prompt)}"
+    if !e.segments.is_empty() {
+        out.push(",\"segments\":[")
+        for i in 0..e.segments.len() {
+            if i > 0 { out.push(",") }
+            out.push(e.segments[i].raw)
+        }
+        out.push("]")
+    }
+    out.push(",\"baseBranch\":${std.json.encode(e.base_branch)},\"baseCommit\":${std.json.encode(e.base_commit)},\"candidates\":[")
+    for i in 0..e.candidates.len() {
+        if i > 0 { out.push(",") }
+        out.push(e.candidates[i].encode())
+    }
+    out.push("]")
+    if !e.winner_thread_id.is_empty() { out.push(",\"winnerThreadId\":${std.json.encode(e.winner_thread_id)}") }
+    if e.crown is .Some(crown) { out.push(",\"crown\":${crown.encode()}") }
+    out.push(",\"status\":")
+    match e.status {
+        .Running => out.push("\"running\"")
+        .Decided => out.push("\"decided\"")
+    }
+    out.push(",\"createdAt\":${std.json.encode(e.created_at)},\"updatedAt\":${std.json.encode(e.updated_at)}}")
+    move out
+}
+
+pub fn candidate_row(thread_id: str, field: str, value: str) -> str {
+    "{\"threadId\":${std.json.encode(thread_id)},\"$field\":${std.json.encode(value)}}"
+}
+
+pub fn replace_body(revision: str, record_json: str, rows: str) -> str {
+    let out = "{\"kind\":\"replace\",\"revision\":${std.json.encode(revision)},\"record\":$record_json"
+    if !rows.is_empty() && rows != "[]" { out.push(",\"rows\":$rows") }
+    out.push("}")
+    move out
+}
+
+pub fn remove_body(revision: str, disposition: str) -> str fails { Rejection } {
+    if disposition != "delete" && disposition != "release" { fail .Invalid }
+    "{\"kind\":\"remove\",\"revision\":${std.json.encode(revision)},\"candidateDisposition\":${std.json.encode(disposition)}}"
+}
+
+pub fn experiment_create_body(record_json: str, threads_json: str) -> str {
+    "{\"kind\":\"create\",\"record\":$record_json,\"threads\":$threads_json}"
+}

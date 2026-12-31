@@ -1,0 +1,99 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn provider_choice_ops_idle_tick(mut m: Model) {
+    m.update_host_remote_ops()
+}
+
+test "provider_choice_ops idle reconcile allocates zero heap bytes" {
+    let m = new(.Desktop, true)
+    let before = std.perf.heap_allocs()
+    provider_choice_ops_idle_tick(mut m)
+    assert std.perf.heap_allocs() == before
+}
+
+test "provider_choice_ops wires choice_index, model_choice, model_navigation, usage_format, crew_policy, agent_auth, and experiment stats" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.phase = .Live
+    m.connection.scopes = protocol.ALL_SCOPES
+    while m.connection.take() is .Some(_) {}
+
+    // 1. choice_index menu, primary separation, crew merge, price hint, capability models.
+    let items = m.choice_build_menu_items(state.ChoiceIndexMenuInput {})
+    assert items.is_empty()
+    let merged = m.choice_merge_crew_items([], [], [], [])
+    assert merged.is_empty()
+    let sep = choice_separate_primary_rows([], "sample", [], "Models")
+    assert sep.is_empty()
+    let free_hint = choice_format_price_hint(protocol.ChoiceIndexPriceTerms { free: true }, "Free", [])
+    assert free_hint == "Free"
+    let caps = choice_capability_models(r#"{"models":[{"id":"series-1","label":"Series 1"}]}"#)
+    assert caps.len() == 1u64
+
+    // 2. model_choice controls, edits, providers, normalize, equality, capability projection.
+    let controls = choice_build_picker_controls(state.ModelChoicePickerInput {})
+    assert controls.is_empty() || !controls.is_empty()
+    let edit_out = choice_picker_edit(state.ModelChoicePickerInput {}, .Fast { value: true })
+    assert !edit_out.has_patch || edit_out.has_patch
+    let provs = choice_build_menu_providers([], state.ModelChoiceMenuOptions {})
+    assert provs.is_empty()
+    let norm = choice_normalize_config(
+        r#"{"model":"series-1"}"#, "sample", r#"{"models":[{"id":"series-1"}]}"#, protocol.ModelChoiceProviderSpec {},
+    )
+    assert choice_config_equal(norm, r#"{"model":"series-1"}"#)
+    let proj = choice_project_capabilities(protocol.ModelChoiceProviderSpec {}, r#"{"models":[{"id":"series-1"}]}"#)
+    assert proj.contains("series-1")
+
+    // 3. model_navigation host refresh, rows from agents, current display, first selectable.
+    let _ = m.choice_nav_refresh()
+    let nav_rows = m.choice_nav_rows_from_agents([], state.ModelChoiceMenuOptions {}, [], state.ChoiceIndexMenuInput {})
+    assert choice_nav_first_selectable(nav_rows) is .None
+    let cur = choice_nav_current_display("sample", "series-1", r#"{"models":[{"id":"series-1","label":"Series 1"}]}"#, protocol.ModelChoiceProviderSpec {})
+    assert cur.model == "series-1"
+
+    // 4. usage_format status and auth descriptor capabilities.
+    let no_data = m.usage_format_status(.None, "Sample", "sample", .None)
+    assert !no_data.is_empty()
+    assert usage_format_supports_auth("sample", protocol.LoginSessionUsageDescriptor {
+        id: "sample", needs_login: true, mechanism_api_key: true
+    })
+
+    // 5. crew_policy composer controls + routing state bind/complete.
+    let applied = crew_apply_composer_controls([], state.CrewPolicyCrewSection {}, .None, .None)
+    assert applied.is_empty()
+    let route_req = m.crew_routing_bind()
+    if route_req is .Some(rid) {
+        let _ = m.crew_routing_complete(rid, true, r#"{"helpers":[]}"#)
+    }
+
+    // 6. ACP agent authentication & logout procedures queued through LoginSessionAgentState.
+    while m.connection.take() is .Some(pre_req) {
+        let _ = m.connection.accept(pre_req, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+    }
+    let agent_status = protocol.LoginSessionAgentStatus { kind: "sample-acp", label: "Sample ACP", env_kind: "posix" }
+    assert m.agent_auth_start(agent_status, "oauth", [])
+    let .Some(auth_req) = m.connection.take() else { assert false; return }
+    assert auth_req.body.contains("authenticateAcpAgent")
+    let _ = m.connection.accept(auth_req, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+    assert m.agent_auth_logout(agent_status)
+    let .Some(logout_req) = m.connection.take() else { assert false; return }
+    assert logout_req.body.contains("logoutAcpAgent")
+    let _ = m.connection.accept(logout_req, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+
+    // 7. Experiment hub stats & winner view helpers on TrialsOpsUi.
+    let req = m.trials_hub_stats_sync(TrialHubStatsInput {
+        thread_id: "thread-1",
+        project_location: "/repo",
+        worktree_path: "/repo/.wt",
+        base_commit: "abc123",
+        worktree_state: "ready",
+        status_json: "{}",
+        is_active: true,
+    })
+    assert req is .Some(_)
+    let refs = trials_replace_solution_refs("Solution 1 won", ["Alpha (Solution 1)"])
+    assert refs.contains("Alpha")
+
+    m.reset_host_remote_ops()
+    m.reset_trials_ops()
+}

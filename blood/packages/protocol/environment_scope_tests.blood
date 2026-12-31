@@ -1,0 +1,125 @@
+namespace protocol
+
+priv fn es_env_id() -> str { "11111111-1111-4111-8111-111111111111" }
+
+test "environment parent discrimination fails closed and cache keys round trip" {
+    let connection = environment_scope_parent_from_json(r#"{"parentConnectionId":"conn-parent"}"#)
+    assert connection is .Some(connection_ref) && connection_ref.kind == .Connection &&
+        connection_ref.id == "conn-parent"
+    let managed = environment_scope_parent_from_json(r#"{"managedHostDesktopId":"host-desktop"}"#)
+    assert managed is .Some(managed_ref) && managed_ref.kind == .Managed &&
+        managed_ref.id == "host-desktop"
+    for raw in ["", "{}", r#"{"parentConnectionId":""}"#, r#"{"managedHostDesktopId":""}"#,
+        r#"{"parentConnectionId":"p","managedHostDesktopId":"m"}"#,
+        r#"{"parentConnectionId":null}"#, r#"{"parentConnectionId":7}"#,
+        r#"{"parentConnectionId":"p","managedHostDesktopId":null}"#,
+        r#"{"managedHostDesktopId":false}"#, "[]", "{" ] {
+        assert environment_scope_parent_from_json(raw).is_none()
+    }
+    assert environment_scope_parent_ref_from_options(.None, .None).is_none()
+    assert environment_scope_parent_ref_from_options(.Some("p"), .Some("m")).is_none()
+    assert environment_scope_parent_ref_from_options(.Some(""), .None).is_none()
+    assert environment_scope_parent_ref_from_options(.None, .Some("")).is_none()
+    let remote = environment_scope_parent_ref_from_options(.Some("p"), .None)
+    let .Some(remote_ref) = remote else { assert false; return }
+    assert environment_scope_parent_ref_valid(remote_ref)
+    assert environment_scope_parent_cache_key(remote_ref) == "connection\x00p"
+    let round_trip = environment_scope_parent_ref_from_cache_key("connection\x00p")
+    let .Some(round_ref) = round_trip else { assert false; return }
+    assert environment_scope_parent_ref_equal(remote_ref, round_ref)
+    let managed_key_ref = environment_scope_managed_ref("host-d")
+    assert environment_scope_parent_cache_key(managed_key_ref) == "managed\x00host-d"
+    let managed_round = environment_scope_parent_ref_from_cache_key("managed\x00host-d")
+    let .Some(managed_parent_ref) = managed_round else { assert false; return }
+    assert environment_scope_parent_ref_equal(managed_key_ref, managed_parent_ref)
+    assert !environment_scope_parent_ref_equal(remote_ref, managed_key_ref)
+    assert environment_scope_parent_ref_from_cache_key("bad").is_none()
+    assert environment_scope_parent_ref_from_cache_key("\x00p").is_none()
+    assert environment_scope_parent_ref_from_cache_key("connection\x00").is_none()
+    assert !environment_scope_parent_ref_valid(environment_scope_connection_ref(""))
+}
+
+test "environment proxy endpoint validates parent URI and environment id segment" {
+    let id = es_env_id()
+    let root = environment_scope_proxy_endpoint("http://127.0.0.1:49153/", id)
+    let .Some(root_value) = root else { assert false; return }
+    assert root_value == "http://127.0.0.1:49153/api/environments/${id}/proxy/"
+    let base = environment_scope_proxy_endpoint("https://host.example/base/", id)
+    let .Some(base_value) = base else { assert false; return }
+    assert base_value == "https://host.example/base/api/environments/${id}/proxy/"
+    assert environment_scope_endpoint_valid("http://127.0.0.1:49153/")
+    assert environment_scope_endpoint_valid("https://host.example")
+    for bad in ["not a url", "ftp://127.0.0.1/", "http://192.168.1.20:49153/",
+        "http://user:pass@127.0.0.1:49153/", "http://127.0.0.1:49153/?x=1",
+        "http://127.0.0.1:49153/#frag", "http://127.0.0.1:49153/\\bad", ""] {
+        assert !environment_scope_endpoint_valid(bad)
+        assert environment_scope_proxy_endpoint(bad, id).is_none()
+    }
+    for bad_id in ["", "../x", "env/id", "env id", "a?b", "a#b", "-leading"] {
+        assert !environment_scope_environment_id_valid(bad_id)
+        assert environment_scope_proxy_endpoint("http://127.0.0.1:49153/", bad_id).is_none()
+    }
+}
+
+test "environment pairing endpoint resolves only the canonical parent proxy target" {
+    let id = es_env_id()
+    let parent = "http://127.0.0.1:49153/"
+    let canonical = "http://127.0.0.1:49153/api/environments/${id}/proxy/"
+    let relative = "/api/environments/${id}/proxy/"
+    let bare = "api/environments/${id}/proxy/"
+    let resolved_relative = environment_scope_pairing_endpoint(parent, relative, id)
+    let .Some(relative_value) = resolved_relative else { assert false; return }
+    assert relative_value == canonical
+    let resolved_bare = environment_scope_pairing_endpoint(parent, bare, id)
+    let .Some(bare_value) = resolved_bare else { assert false; return }
+    assert bare_value == canonical
+    let resolved_canonical = environment_scope_pairing_endpoint(parent, canonical, id)
+    let .Some(canonical_value) = resolved_canonical else { assert false; return }
+    assert canonical_value == canonical
+    let other = "80608060-8060-4806-8806-806080608060"
+    for bad in ["/api/environments/${other}/proxy/", "https://evil.example/api/environments/${id}/proxy/",
+        "/api/environments/${id}/proxy/../x", "/api/environments/${id}/../../x",
+        "/api/environments/${id}/proxy/?x=1", "/api/environments/${id}/proxy/#f",
+        "//evil.example/api/environments/${id}/proxy/", "", "/api/environments/${id}"] {
+        assert environment_scope_pairing_endpoint(parent, bad, id).is_none()
+    }
+    assert environment_scope_pairing_endpoint(parent, relative, other).is_none()
+    assert environment_scope_pairing_endpoint(parent, "/api/environments/${id}/proxy/", "../x").is_none()
+}
+
+test "environment route paths CAS bodies and image keys keep exact shapes" {
+    let id = es_env_id()
+    let item = environment_scope_item_path(id, "connect")
+    assert item == .Some("/api/environments/${id}/connect")
+    let root = environment_scope_item_path(id, "")
+    assert root == .Some("/api/environments/${id}")
+    assert environment_scope_item_path(id, "../x").is_none()
+    assert environment_scope_item_path(id, "connect/delete").is_none()
+    assert environment_scope_item_path("env/id", "connect").is_none()
+    let patch = "{\"label\":\"Renamed\"}"
+    let updated = environment_scope_update_body(7u64, patch)
+    let .Some(updated_body) = updated else { assert false; return }
+    assert updated_body == "{\"expectedRevision\":7,\"patch\":{\"label\":\"Renamed\"}}"
+    assert environment_scope_update_body(0u64, patch).is_none()
+    assert environment_scope_update_body(1u64, "[]").is_none()
+    assert environment_scope_update_body(1u64, "{").is_none()
+    assert environment_scope_update_body(1u64, "{} {}").is_none()
+    assert environment_scope_revision_body(5u64) == .Some("{\"expectedRevision\":5}")
+    assert environment_scope_revision_body(0u64).is_none()
+    let remote_ref = environment_scope_connection_ref("parent-connection")
+    let remote_key = environment_scope_grant_key(remote_ref, id)
+    let .Some(remote_value) = remote_key else { assert false; return }
+    assert remote_value == "environmentRefresh.parent-connection.${id}"
+    let managed_ref = environment_scope_managed_ref("host-desktop")
+    let managed_key = environment_scope_grant_key(managed_ref, id)
+    let .Some(managed_value) = managed_key else { assert false; return }
+    assert managed_value == "managedEnvironment.host-desktop.${id}"
+    assert environment_scope_grant_key(remote_ref, "bad/id").is_none()
+    assert environment_scope_grant_subject(environment_scope_connection_ref(""), id).is_none()
+    let ref_key = environment_scope_image_ref_key("t", "i", r#"["images",0]"#, "")
+    assert ref_key == "ref:t/i/[\"images\",0]"
+    let ref_variant = environment_scope_image_ref_key("t", "i", r#"["images",0]"#, "card")
+    assert ref_variant == "ref:t/i/[\"images\",0]#card"
+    assert environment_scope_image_local_key("/tmp/a.png", "") == "path:/tmp/a.png"
+    assert environment_scope_image_local_key("/tmp/a.png", "card") == "path-variant:card:/tmp/a.png"
+}

@@ -1,0 +1,65 @@
+/// State-side adapter over the host provider list. It forwards the host's
+/// declared AgentStatus documents and the user's disabled/provider maps to the
+/// protocol resolver without adding provider-specific policy here.
+namespace state
+
+priv fn pr_ask_agent_raw(agent: Agent) -> str {
+    if !agent.raw.is_empty() { return agent.raw.clone() }
+    let caps = if agent.capabilities.is_empty() { "{}" } else { agent.capabilities.clone() }
+    "{\"kind\":${std.json.encode(agent.kind)},\"label\":${std.json.encode(agent.name)},\"installed\":${agent.installed},\"authState\":${std.json.encode(agent.auth)},\"capabilities\":$caps}"
+}
+
+priv fn pr_ask_agent_settings_object(settings: str, key: str) -> str {
+    if protocol.trim_js(settings).is_empty() { return "{}" }
+    let raw: Option<str> = try protocol.field_json(std.json.Cursor.new(settings), key)
+    match raw {
+        .Some(value) => if protocol.trim_js(value).starts_with("{") { value } else { "{}" }
+        .None => "{}"
+    }
+}
+
+priv fn pr_ask_agent_settings_disabled(settings: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if protocol.trim_js(settings).is_empty() { return move out }
+    let row = std.json.Cursor.new(settings)
+    let values: Option<Vec<str>> = try pr_ask_agent_disabled_checked(row)
+    match values {
+        .Some(list) => {
+            for item in list { out.push(item.clone()) }
+        }
+        .None => ()
+    }
+    move out
+}
+
+priv fn pr_ask_agent_disabled_checked(row: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let .Some(list) = row.opt_field("disabledAgents")? else { return move out }
+    if !(list.kind()? is .Array) { return move out }
+    while list.next_elem()? is .Some(item) {
+        if item.kind()? is .Str { out.push(item.as_str()?) }
+    }
+    move out
+}
+
+/// Resolve the review-chat agent from parsed host agents and explicit settings.
+/// The selection contains only launch fields; permission posture is not carried.
+pub fn pr_ask_resolve_agent(agents: Vec<Agent>, disabled_agents: Vec<str>,
+    last_draft_config: str, provider_configs: str, provider_model_preferences: str) -> Option<protocol.PrAskAgentSelection> {
+    let raw: Vec<str> = []
+    for agent in agents { raw.push(pr_ask_agent_raw(agent)) }
+    protocol.pr_ask_agent_resolve(protocol.PrAskAgentInput {
+        agents: move raw, disabled_agents: disabled_agents.clone(),
+        last_draft_config: last_draft_config.clone(),
+        provider_configs: provider_configs.clone(),
+        provider_model_preferences: provider_model_preferences.clone()
+    })
+}
+
+/// Resolve from one full settings JSON document and a workspace project.
+pub fn pr_ask_resolve_agent_for_project(agents: Vec<Agent>, settings: str, project: Project) -> Option<protocol.PrAskAgentSelection> {
+    let disabled = pr_ask_agent_settings_disabled(settings)
+    let provider_configs = pr_ask_agent_settings_object(settings, "providerConfigs")
+    let preferences = pr_ask_agent_settings_object(settings, "providerModelPreferences")
+    pr_ask_resolve_agent(agents, disabled, project.last_draft, provider_configs, preferences)
+}

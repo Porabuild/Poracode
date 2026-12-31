@@ -1,0 +1,224 @@
+namespace state
+
+priv fn vft_text(value: Option<str>) -> str { value.clone() ?? "" }
+
+test "takes screenshots for a slow reader without starting a screencast" {
+    let feed = VisionFeed.new()
+    let captures = 0u64
+    let subscribes = 0u64
+    let now = 0u64
+    for _i in 0..3 {
+        let read = vision_feed_read(mut feed, false, true, now)
+        if read.subscribe_id != 0 { subscribes += 1 }
+        assert read.pending && read.capture_id != 0 && !read.viewport_only
+        captures += 1
+        let result = vision_feed_capture_complete(mut feed, read.capture_id, .Some("shot ${captures}"), false)
+        assert vft_text(result) == "shot ${captures}"
+        now += 1000
+    }
+    assert captures == 3 && subscribes == 0
+}
+
+test "serves pushed frames, confirms the page once it is still, and releases" {
+    let feed = VisionFeed.new()
+    let shot_calls = 0u64
+    let captures = 0u64
+    let now = 0u64
+    let sub_id = 0u64
+    for _i in 0..4 {
+        now += 50
+        let read = vision_feed_read(mut feed, false, true, now)
+        if read.subscribe_id != 0 { sub_id = read.subscribe_id }
+        assert read.pending && !read.viewport_only
+        shot_calls += 1
+        captures += 1
+        let result = vision_feed_capture_complete(mut feed, read.capture_id, .Some("shot ${shot_calls}"), false)
+        assert vft_text(result) == "shot ${shot_calls}"
+    }
+    assert sub_id != 0 && captures == 4
+    shot_calls = 0
+    vision_feed_push_frame(mut feed, sub_id, false, "one", now)
+    for _i in 0..2 {
+        now += 50
+        let read = vision_feed_read(mut feed, false, true, now)
+        assert !read.pending && vft_text(read.image) == "data:image/jpeg;base64,one"
+    }
+    let settled = 0u64
+    let last = ""
+    for _i in 0..4 {
+        now += 50
+        let read = vision_feed_read(mut feed, false, true, now)
+        if read.pending {
+            assert read.viewport_only
+            settled += 1
+            shot_calls += 1
+            let result = vision_feed_capture_complete(mut feed, read.capture_id, .Some("shot ${shot_calls}"), false)
+            last = vft_text(result)
+        } else {
+            last = vft_text(read.image)
+        }
+    }
+    assert settled == 1 && shot_calls == 1 && captures == 4
+    assert last == "shot 1"
+    for _i in 0..30 {
+        now += 50
+        let read = vision_feed_read(mut feed, false, true, now)
+        assert !read.pending && vft_text(read.image) == "shot 1"
+    }
+    assert shot_calls == 1
+    vision_feed_push_frame(mut feed, sub_id, false, "two", now)
+    now += 50
+    let read_two = vision_feed_read(mut feed, false, true, now)
+    assert !read_two.pending && vft_text(read_two.image) == "data:image/jpeg;base64,two"
+    let released = vision_feed_advance(mut feed, now + VISION_FEED_IDLE_RELEASE_MS)
+    assert released == sub_id && shot_calls == 1
+}
+
+test "keeps taking screenshots when the screencast cannot start" {
+    let feed = VisionFeed.new()
+    let now = 0u64
+    let captures = 0u64
+    let subscribes = 0u64
+    let sub_id = 0u64
+    for _i in 0..10 {
+        now += 50
+        let read = vision_feed_read(mut feed, false, true, now)
+        if read.subscribe_id != 0 {
+            subscribes += 1
+            sub_id = read.subscribe_id
+        }
+        assert read.pending && !read.viewport_only && read.capture_id != 0
+        captures += 1
+        let result = vision_feed_capture_complete(mut feed, read.capture_id, .Some("shot ${captures}"), false)
+        assert vft_text(result) == "shot ${captures}"
+    }
+    assert captures >= 10 && subscribes == 1 && sub_id != 0
+}
+
+test "skips frames without the cursor and confirms afterwards" {
+    let feed = VisionFeed.new()
+    let now = 0u64
+    let shot_calls = 0u64
+    let sub_id = 0u64
+    for _i in 0..4 {
+        now += 50
+        let read = vision_feed_read(mut feed, false, true, now)
+        if read.subscribe_id != 0 { sub_id = read.subscribe_id }
+        assert read.pending && !read.viewport_only
+        shot_calls += 1
+        let result = vision_feed_capture_complete(mut feed, read.capture_id, .Some("shot ${shot_calls}"), false)
+        assert vft_text(result) == "shot ${shot_calls}"
+    }
+    assert sub_id != 0
+    vision_feed_push_frame(mut feed, sub_id, false, "with cursor", now)
+    let captures_during = 0u64
+    let capture_time = 0u64
+    for _i in 0..8 {
+        now += 50
+        let read = vision_feed_read(mut feed, false, true, now)
+        if read.pending {
+            assert read.viewport_only
+            captures_during += 1
+            capture_time = now
+            shot_calls += 1
+            let result = vision_feed_capture_complete(mut feed, read.capture_id, .Some("shot ${shot_calls}"), false)
+            assert vft_text(result) == "shot ${shot_calls}"
+        }
+    }
+    assert captures_during == 1 && capture_time == 450
+    shot_calls = 0
+    vision_feed_push_frame(mut feed, sub_id, true, "without cursor", now)
+    let hidden_read = vision_feed_read(mut feed, true, true, now)
+    assert !hidden_read.pending && hidden_read.image.is_none() && hidden_read.subscribe_id == 0
+    now += 50
+    let visible_read = vision_feed_read(mut feed, false, true, now)
+    assert visible_read.pending && visible_read.viewport_only
+    shot_calls += 1
+    let result = vision_feed_capture_complete(mut feed, visible_read.capture_id, .Some("shot ${shot_calls}"), false)
+    assert vft_text(result) == "shot 1" && shot_calls == 1
+}
+
+test "resumes the screencast after the debugger detached between reads" {
+    let feed = VisionFeed.new()
+    let now = 0u64
+    let shot_calls = 0u64
+    let sub_count = 0u64
+    let active_sub = 0u64
+    for _i in 0..4 {
+        now += 50
+        let read = vision_feed_read(mut feed, false, true, now)
+        if read.subscribe_id != 0 {
+            sub_count += 1
+            active_sub = read.subscribe_id
+        }
+        assert read.pending && !read.viewport_only
+        shot_calls += 1
+        let result = vision_feed_capture_complete(mut feed, read.capture_id, .Some("shot ${shot_calls}"), false)
+        assert vft_text(result) == "shot ${shot_calls}"
+    }
+    assert sub_count == 1 && active_sub != 0
+    vision_feed_push_frame(mut feed, active_sub, false, "one", now)
+    now += 50
+    let read_one = vision_feed_read(mut feed, false, true, now)
+    assert !read_one.pending && vft_text(read_one.image) == "data:image/jpeg;base64,one"
+    vision_feed_ended(mut feed, active_sub)
+    for _i in 0..2 {
+        now += 50
+        let read = vision_feed_read(mut feed, false, true, now)
+        if read.subscribe_id != 0 {
+            sub_count += 1
+            active_sub = read.subscribe_id
+        }
+        assert read.pending && !read.viewport_only
+        shot_calls += 1
+        let result = vision_feed_capture_complete(mut feed, read.capture_id, .Some("shot ${shot_calls}"), false)
+        assert vft_text(result) == "shot ${shot_calls}"
+    }
+    assert sub_count == 2 && active_sub != 0
+    vision_feed_push_frame(mut feed, active_sub, false, "two", now)
+    now += 50
+    let read_two = vision_feed_read(mut feed, false, true, now)
+    assert !read_two.pending && vft_text(read_two.image) == "data:image/jpeg;base64,two"
+}
+
+test "never answers a failed capture with a picture from an earlier activity" {
+    let feed = VisionFeed.new()
+    let now = 0u64
+    let read0 = vision_feed_read(mut feed, false, true, now)
+    assert read0.pending && !read0.viewport_only
+    let first = vision_feed_capture_complete(mut feed, read0.capture_id, .Some("shot 1"), false)
+    assert vft_text(first) == "shot 1"
+    now = 60000
+    let read1 = vision_feed_read(mut feed, false, true, now)
+    assert read1.pending && !read1.viewport_only
+    let failed = vision_feed_capture_complete(mut feed, read1.capture_id, .None, false)
+    assert failed.is_none()
+    let sub_id = 0u64
+    let shot = 1u64
+    for _i in 0..4 {
+        now += 50
+        let read = vision_feed_read(mut feed, false, true, now)
+        if read.subscribe_id != 0 { sub_id = read.subscribe_id }
+        assert read.pending && !read.viewport_only
+        shot += 1
+        let result = vision_feed_capture_complete(mut feed, read.capture_id, .Some("shot ${shot}"), false)
+        assert vft_text(result) == "shot ${shot}"
+    }
+    assert sub_id != 0
+    vision_feed_push_frame(mut feed, sub_id, false, "one", now)
+    now += 50
+    let read_one = vision_feed_read(mut feed, false, true, now)
+    assert !read_one.pending && vft_text(read_one.image) == "data:image/jpeg;base64,one"
+    now += 400
+    let slow = vision_feed_read(mut feed, false, true, now)
+    assert slow.pending && slow.viewport_only && slow.capture_id != 0
+    now += 60000
+    let released = vision_feed_advance(mut feed, now)
+    assert released == sub_id
+    let late = vision_feed_capture_complete(mut feed, slow.capture_id, .Some("late"), false)
+    assert vft_text(late) == "late"
+    let read_after = vision_feed_read(mut feed, false, true, now)
+    assert read_after.pending && !read_after.viewport_only
+    let gone = vision_feed_capture_complete(mut feed, read_after.capture_id, .None, false)
+    assert gone.is_none()
+}

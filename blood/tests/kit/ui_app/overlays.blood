@@ -1,0 +1,192 @@
+namespace ui_app
+
+@derive(Copy)
+priv enum OverlayFixture { Main, Confirm, Menu, Hover }
+
+priv fn overlay_fixture(name:str) -> OverlayFixture {
+    match name {
+        "confirm" => .Confirm
+        "menu" => .Menu
+        "hover" => .Hover
+        _ => .Main
+    }
+}
+
+priv fn overlay_menu_row(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Theme,phone:bool) {
+    let theme=menu_choice_theme(s,t,phone)
+    action(mut v,key,label,label,theme,ActionStyle {
+        disabled:s.kit.spec.disabled,option:!phone
+        toggle:if !phone {.Some(false)} else {.None},..menu_row_style(s,phone)
+    },.Kit(.Dismiss))
+}
+
+priv fn overlay_main(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let phone=compact(s.surface,v.width())
+    let m=control_metrics(s,v.width())
+    let disabled=s.kit.spec.disabled
+    let d=dialog_theme(s,t)
+    let spec=poraui.Panel {
+        width:m.modal_max_px,padding:m.modal_px,gap:m.modal_body_gap,header_icon:.Some(.Sparkles),close_button:true,dismiss_outside:false
+    }
+    modal_tone_desc(s,mut v,"overlay","Create project","Pick a folder and name.",t,spec,.Default,disabled,.Kit(.Dismiss)) {mut v=>
+        v.col("body",ui.Box {h:if phone {.Fill} else {.Hug},pad:ui.Insets.xy(0.0,m.modal_body_inset)}) {mut v=>
+            poraui.text(mut v,"body","New projects start with an empty thread.",d,
+                poraui.Text {size:m.modal_body.size,line_height:m.modal_body.line_height,width:.Fill,muted:true})
+        }
+        v.row("footer",ui.Box {justify:.End,gap:m.modal_button_gap,pad:ui.Insets {top:m.modal_footer_gap-m.modal_body_gap}}) {mut v=>
+            dialog_button(s,mut v,"cancel","Cancel",d,poraui.Button {disabled,variant:.Ghost},.Kit(.Dismiss))
+            dialog_button(s,mut v,"create","Create",d,poraui.Button {disabled,variant:.Tertiary},.Kit(.Dismiss))
+        }
+    }
+}
+
+priv fn overlay_confirm(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let phone=compact(s.surface,v.width())
+    let m=control_metrics(s,v.width())
+    let disabled=s.kit.spec.disabled
+    let d=dialog_theme(s,t)
+    let spec=poraui.Panel {
+        width:m.confirm_max_px,padding:m.modal_px,gap:m.modal_body_gap,header_icon:.Some(.CircleAlert),close_button:false,dismiss_outside:false
+    }
+    modal_tone_desc(s,mut v,"confirm","Remove project?","",t,spec,.Danger,disabled,.Kit(.Dismiss)) {mut v=>
+        v.col("body",ui.Box {h:if phone {.Fill} else {.Hug},pad:ui.Insets.xy(0.0,m.modal_body_inset)}) {mut v=>
+            poraui.text(mut v,"body","This deletes local threads.",d,
+                poraui.Text {size:m.modal_body.size,line_height:m.modal_body.line_height,width:.Fill,muted:true})
+        }
+        v.row("footer",ui.Box {justify:.End,gap:m.modal_button_gap,pad:ui.Insets {top:m.modal_footer_gap-m.modal_body_gap}}) {mut v=>
+            dialog_button(s,mut v,"cancel","Cancel",d,poraui.Button {disabled,variant:.Ghost},.Kit(.Dismiss))
+            dialog_button(s,mut v,"confirm","Remove",d,poraui.Button {disabled,pending:disabled,variant:.Danger},.Kit(.Dismiss))
+        }
+    }
+}
+
+priv fn overlay_menu(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let phone=compact(s.surface,v.width())
+    let m=control_metrics(s,v.width())
+    if phone {
+        let rows=(m.sheet_row_h+m.sheet_row_gap)*3.0+m.sheet_list_after
+        let height=compact_sheet_insets(m)+rows
+        let spec=poraui.Panel {
+            width:v.width(),height,padding:m.sheet_px,gap:0.0,dismiss_outside:false
+        }
+        compact_layer(s,mut v,"menu","Options",t,spec,true,.Kit(.Dismiss)) {mut v=>
+            v.col("list",ui.Box {w:.Fill,gap:m.sheet_row_gap}) {mut v=>
+                overlay_menu_row(s,mut v,"alpha","Alpha",t,true)
+                overlay_menu_row(s,mut v,"beta","Beta",t,true)
+                overlay_menu_row(s,mut v,"gamma","Gamma",t,true)
+                v.spacer("after",.Hug,.Fixed(m.sheet_list_after))
+            }
+        }
+        return
+    }
+    let anchor=ui.Rect.new(300.0,240.0,128.0,32.0)
+    app_popover(s,mut v,"menu",popover_theme(s,t),poraui.Popover {
+        anchor,placement:.TopStart,width:224.0,height:m.menu_height*3.0+m.unit*2.0+m.menu_inset*2.0,offset:m.unit*2.0,padding:m.menu_inset,
+        dismiss_outside:false
+    },.Kit(.Dismiss)) {mut v=>
+        v.col("items",ui.Box {w:.Fill,gap:m.unit}) {mut v=>
+            overlay_menu_row(s,mut v,"alpha","Alpha",t,false)
+            overlay_menu_row(s,mut v,"beta","Beta",t,false)
+            overlay_menu_row(s,mut v,"gamma","Gamma",t,false)
+        }
+    }
+}
+
+priv fn overlay_hover(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let width=256.0
+    let height=60.0
+    let x=(v.width()-width)*0.5
+    let y=(v.height()-height)*0.5
+    let anchor=ui.Rect.new(x-1.0,y,1.0,1.0)
+    app_hover_card(s,mut v,"hover",popover_theme(s,t),poraui.Popover {
+        anchor,placement:.RightTop,width,height,offset:0.0,padding:12.0
+    },.Kit(.Dismiss)) {mut v=>
+        v.col("content",ui.Box {w:.Fill,gap:4.0}) {mut v=>
+            poraui.text(mut v,"title","Thread info",t,
+                poraui.Text {size:12.0,line_height:16.0,face:ui.FACE_MEDIUM,width:.Fill})
+            poraui.text(mut v,"body","Workspace is ready.",t,
+                poraui.Text {size:12.0,line_height:16.0,muted:true,width:.Fill})
+        }
+    }
+}
+
+fn kit_overlays(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    if s.kit.dismissed {
+        v.row("closed",ui.Box {w:.Fill,h:.Fill,justify:.Center,align:.Center}) {mut v=>
+            app_button(s,mut v,"reopen","Reopen",t,poraui.Button {},.Kit(.Reopen))
+        }
+        return
+    }
+    match overlay_fixture(s.kit.spec.variant) {
+        .Main=>overlay_main(s,mut v,t)
+        .Confirm=>overlay_confirm(s,mut v,t)
+        .Menu=>overlay_menu(s,mut v,t)
+        .Hover=>overlay_hover(s,mut v,t)
+    }
+}
+
+test "isolated kit overlays dismiss through shared dialog and popover helpers" {
+    let model=new(.Desktop,true)
+    assert model.kit_open(KitSpec {scene:"kit-overlays",variant:"main"},1280.0)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    assert h.find("kit/overlay/place/panel").is_some()
+    assert h.speak("kit/overlay/place/panel/title/close/action").contains("Close")
+    h.key(.Escape)
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    assert h.model.kit.dismissed && h.find("kit/overlay/place/panel").is_none()
+}
+
+test "isolated kit overlays keep compact dialogs full viewport and menu actions reachable" {
+    let model=new(.Browser,false)
+    assert model.kit_open(KitSpec {scene:"kit-overlays",variant:"confirm"},390.0)
+    assert model.appearance_ui.phone
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,false)
+    h.redraw()
+    let .Some(panel)=h.find("kit/confirm/place/panel") else {assert false;return}
+    assert panel.w==390.0 && panel.h==844.0
+    assert h.find("kit/confirm/place/panel/footer/cancel/action").is_some()
+    assert h.click("kit/confirm/place/panel/footer/cancel/action")
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    assert h.model.kit.dismissed && h.find("kit/confirm/place/panel").is_none()
+}
+
+test "isolated kit overlays render the menu popover and hover card from the shared helpers" {
+    let model=new(.Browser,true)
+    assert model.kit_open(KitSpec {scene:"kit-overlays",variant:"menu"},1280.0)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    assert h.find("kit/menu/place/panel/items/alpha/option").is_some()
+    h.key(.Escape)
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    assert h.model.kit.dismissed && h.find("kit/menu/place/panel").is_none()
+    let hover=new(.Desktop,true)
+    assert hover.kit_open(KitSpec {scene:"kit-overlays",variant:"hover"},1280.0)
+    let h2=poraui.scene.Harness.open<Model,Msg>(move hover,1280.0,800.0,true)
+    h2.redraw()
+    assert h2.find("kit/hover/place/panel/content/title").is_some()
+}
+
+test "isolated kit locked dialogs retain the active barrier through escape and close" {
+    for desktop in [true,false] {
+        let model=new(if desktop {.Desktop} else {.Browser},true)
+        let width=if desktop {1280.0f32} else {390.0f32}
+        assert model.kit_open(KitSpec {scene:"kit-overlays",variant:"main",disabled:true},width)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        h.redraw()
+        h.key(.Escape)
+        h.redraw()
+        let _=h.settle(120)
+        assert !h.model.kit.dismissed
+        assert h.find("kit/overlay/place/panel/title/close/action").is_some()
+        let _=h.click("kit/overlay/place/panel/title/close/action")
+        h.redraw()
+        assert !h.model.kit.dismissed
+    }
+}

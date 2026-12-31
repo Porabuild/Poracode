@@ -1,0 +1,224 @@
+namespace ui_app
+
+/// Slot reserved for the device's terminal family. It must not replace
+/// the user's code font in editors, patches or fenced Markdown.
+pub const TERMINAL_FACE:u8=ui.FACE_USER+7u8
+
+@derive(Copy)
+priv struct TerminalCell {
+    advance:f32
+    height:f32
+    size:f32
+    face:u8
+}
+
+/// Reject malformed host metrics. A face can finish loading after the
+/// terminal has already mounted. Remeasurement never emits PTY input.
+pub fn Model.terminal_metrics(mut s:Model,agent:f32,panel:f32) -> bool {
+    if !agent.is_finite() || !panel.is_finite() || agent<1.0 || panel<1.0 || agent>64.0 || panel>64.0 {return false}
+    if agent==s.terminal_ui.agent_advance && panel==s.terminal_ui.panel_advance {return false}
+    s.terminal_ui.agent_advance=agent
+    s.terminal_ui.panel_advance=panel
+    true
+}
+
+priv fn view_terminal_id(s:Model,id:str)->view str from {s,id} {
+    if id.is_empty() {s.connection.active_terminal} else {id}
+}
+
+/// Painting, caret projection and host resize share the same cell metrics.
+priv fn terminal_cell(s:Model,terminal_id:str="") -> TerminalCell {
+    let prefs=s.terminal_prefs.values
+    let current=view_terminal_id(s,terminal_id)
+    let agent=!current.is_empty() && current==s.connection.timeline.thread
+    let size=(if agent {prefs.agent_font_size} else {prefs.panel_font_size}).to_f32()
+    let registered=s.surface!=.Desktop || s.terminal_ui.device_face
+    let pitch=if agent {s.terminal_ui.agent_advance} else {s.terminal_ui.panel_advance}
+    TerminalCell {
+        advance:if registered && pitch>=1.0 {pitch} else {size*0.6},height:std.f32.ceil(size*1.3),size
+        face:if registered {TERMINAL_FACE} else {ui.FACE_MONO}
+    }
+}
+
+pub fn screen_id() -> ui.Id {
+    ui.Id.root().child("surface").child("workspace").child("body").child("terminal").child("grid")
+}
+
+priv fn color(value: vt.Color, palette: vt.Palette, fallback: ui.Color) -> ui.Color {
+    match value {
+        .Default => fallback
+        .Rgb { r, g, b } => ui.Color.srgb(r, g, b, 1.0)
+        .Indexed(index) => {
+            let rgb = palette.get(.Palette(index))
+            ui.Color.srgb(rgb.r, rgb.g, rgb.b, 1.0)
+        }
+    }
+}
+
+priv fn paint_row(mut v: ui.View<Msg>, theme: poraui.theme.Theme, pane: state.Tape, i: u64, cell:TerminalCell) {
+    let line = pane.display.rows[i]
+    v.row_ix(i, ui.Box { h: .Fixed(cell.height), align: .Center }) { mut v =>
+        let col = 0u64
+        for j in 0..line.runs.len() {
+            let run = line.runs[j]
+            let style = run.style
+            let fg = color(vt.Color.from_packed(style.fg), pane.grid.palette, poraui.ink(theme.foreground))
+            let bg = color(vt.Color.from_packed(style.bg), pane.grid.palette, poraui.ink(theme.background))
+            if (style.attrs & vt.ATTR_REVERSE) != 0 {
+                let old = fg
+                fg = bg
+                bg = old
+            }
+            if (style.attrs & vt.ATTR_HIDDEN) != 0 { fg = bg }
+            let width = (run.end_col - run.start_col).to_f32() * cell.advance
+            let gap = run.start_col.saturating_sub(col).to_f32() * cell.advance
+            let face = ui.Font { face: cell.face, explicit_face: true, size_pt: cell.size, line_height: cell.height }
+            let token = v.style(ui.Style { bg: .Some(bg), color: .Some(fg), font: face, clip_children: true })
+            v.row_ix(j, ui.Box { w: .Fixed(width + gap), h: .Fixed(cell.height), pad: ui.Insets { left: gap } }) { mut v =>
+                v.text_box("span", run.text, .Fixed(width), .Fixed(cell.height), token)
+            }
+            col = run.end_col
+        }
+    }
+}
+
+priv fn terminal_key(key: ui.KeyIn) -> Option<vt.Key> {
+    match key {
+        .Tab => .Some(.Tab)
+        .Enter => .Some(.Enter)
+        .Escape => .Some(.Escape)
+        .Backspace => .Some(.Backspace)
+        .Space => .Some(.Char(32))
+        .Insert => .Some(.Insert)
+        .Delete => .Some(.Delete)
+        .Home => .Some(.Home)
+        .End => .Some(.End)
+        .PageUp => .Some(.PageUp)
+        .PageDown => .Some(.PageDown)
+        .Left => .Some(.Left)
+        .Right => .Some(.Right)
+        .Up => .Some(.Up)
+        .Down => .Some(.Down)
+        .F { n } => .Some(.F(n))
+        .Char { ch } => .Some(.Char(ch))
+        .Hotkey { .. } => .None
+    }
+}
+
+priv fn input(pane: state.Tape, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { .. } => .Take
+        .Key { key, repeat } => {
+            if e.mods.cmd || (e.mods.ctrl && key == .Char(96)) { return .Pass }
+            let .Some(k) = terminal_key(key) else { return .Pass }
+            let event = vt.KeyEvent {
+                key: k, action: if repeat { .Repeat } else { .Press }
+                mods: vt.KeyMods { shift: e.mods.shift, alt: e.mods.opt, ctrl: e.mods.ctrl }
+            }
+            let data = pane.grid.encode_key(event, .Both).to_str() ?? ""
+            if data.is_empty() { .Pass } else { .Send(.TerminalInput(move data)) }
+        }
+        .Text { text } => .Send(.TerminalInput(text.clone()))
+        _ => .Pass
+    }
+}
+
+pub fn terminal(s: Model, mut v: ui.View<Msg>, pane: state.Tape) {
+    let t = s.theme
+    let cell=terminal_cell(s)
+    let speed=s.terminal_prefs.values.scroll_speed.to_i64()
+    v.col("terminal", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 12.0 }, gap: 8.0 }) { mut v =>
+        v.row("tabs", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            draw_icon(mut v, "icon", .Terminal, 16.0, t.muted, "")
+            poraui.text(mut v, "label", s.catalog.text("Terminal"), t, poraui.Text { face: ui.FACE_MEDIUM, size: 13.0 })
+            v.spacer("space", .Fill, .Hug)
+            icon_button(s,mut v, "new", s.catalog.text("New terminal"), .Plus, t, .NewTerminal)
+            icon_button(s,mut v, "close", s.catalog.text("Close terminal"), .X, t, .CloseTerminal)
+        }
+        v.stack("grid", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.col("rows", ui.Box { h: .Fill }) { mut v =>
+                for row in 0..pane.display.rows.len() { paint_row(mut v, t, pane, row, cell) }
+            }
+            if pane.display.cursor is .Visible { row, col, .. } {
+                let style = v.style(ui.Style { bg: .Some(poraui.ink(t.accent)), blocks_input: false })
+                v.col("caret", ui.Box { pad: ui.Insets { top: row.to_f32() * cell.height, left: col.to_f32() * cell.advance } }) { mut v =>
+                    v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fixed(cell.height), style })
+                }
+            }
+            if pane.input.failed {
+                poraui.field_error(mut v, "input-error", s.catalog.text("Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."), t)
+            } else if !pane.error.is_empty() {
+                poraui.field_error(mut v, "error", pane.error, t)
+            }
+        }
+        v.on_input { move event =>
+            if event.kind is .Wheel {dy,..} {
+                if dy==0.0 {return .Pass}
+                return .Send(.ScrollTerminal(if dy>0.0 {-speed} else {speed}))
+            }
+            input(pane, move event)
+        }
+        v.describe(0, s.catalog.text("Terminal input"))
+    }
+}
+
+pub fn Model.fit_terminal(mut s: Model, scene: ui.Scene<Msg>) {
+    if !s.terminal_open || s.connection.active_terminal.is_empty() { return }
+    let .Some(bounds) = scene.rect_of(screen_id()) else { return }
+    if bounds.w <= 0.0 || bounds.h <= 0.0 { return }
+    let cell=terminal_cell(s)
+    let cols = std.f32.clamp(bounds.w / cell.advance, 20.0, 400.0).to_u64()
+    let rows = std.f32.clamp(bounds.h / cell.height, 5.0, 200.0).to_u64()
+    let changed = for pane in s.connection.terminals {
+        if pane.id == s.connection.active_terminal { break pane.tape.ready && (pane.tape.size_cols != cols || pane.tape.size_rows != rows) }
+    } else { false }
+    if changed {
+        let id = s.connection.active_terminal.clone()
+        s.invalid = (try s.connection.terminal_resize(id, cols, rows)).is_err()
+    }
+}
+
+pub fn Model.open_terminal(mut s: Model) {
+    let project = if !s.selected_project.is_empty() { s.selected_project.clone() }
+        else if !s.connection.workspace.projects.is_empty() { s.connection.workspace.projects[0].id.clone() }
+        else { return }
+    if s.connection.request_terminal(project) { s.terminal_open = true }
+}
+
+pub fn Model.type_terminal(mut s: Model, data: str) -> bool {
+    if !s.terminal_open || s.connection.active_terminal.is_empty() { return false }
+    let id = s.connection.active_terminal.clone()
+    (try s.connection.terminal_input(id, data)).is_ok()
+}
+
+pub fn Model.terminal_read_scrollback(mut s: Model, thread_id: str) -> bool {
+    let target = if !thread_id.is_empty() { thread_id.clone() } else { s.connection.active_terminal.clone() }
+    let reads = s.terminal_ui.reads.view_of_mut()
+    reads[0].read_scrollback(mut s.connection, target)
+}
+
+pub fn Model.terminal_read_size(mut s: Model, thread_id: str) -> bool {
+    let target = if !thread_id.is_empty() { thread_id.clone() } else { s.connection.active_terminal.clone() }
+    let reads = s.terminal_ui.reads.view_of_mut()
+    reads[0].read_size(mut s.connection, target)
+}
+
+pub fn Model.terminal_read_snapshot(mut s: Model, thread_id: str) -> bool {
+    let target = if !thread_id.is_empty() { thread_id.clone() } else { s.connection.active_terminal.clone() }
+    let reads = s.terminal_ui.reads.view_of_mut()
+    reads[0].read_snapshot(mut s.connection, target)
+}
+
+pub fn Model.terminal_sync_hosted(mut s: Model, keep_alive: [str], home: bool, panes: [str],
+    threads: [state.TerminalFeedThread]) -> state.TerminalFeedHostDelta {
+    let reads = s.terminal_ui.reads.view_of_mut()
+    reads[0].hosts.sync(keep_alive, home, panes, threads)
+}
+
+pub fn Model.terminal_stash_if_persisted(mut s: Model, thread_id: str, instance: state.CachedTerminalInstance,
+    keep_alive: [str], threads: [state.TerminalFeedThread]) -> bool {
+    if !state.should_persist_terminal_instance(thread_id, keep_alive, threads) { return false }
+    let reads = s.terminal_ui.reads.view_of_mut()
+    reads[0].cache.stash(thread_id, instance)
+    true
+}

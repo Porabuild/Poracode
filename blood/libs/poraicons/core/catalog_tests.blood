@@ -1,0 +1,113 @@
+namespace poraicons
+
+priv const CATALOG_SAMPLE: str = r#"[defaults]
+file	file
+folder	folder
+[file_names]
+package.json	nodejs
+readme.md	readme
+[file_extensions]
+test.ts	test-ts
+ts	typescript
+[folder_names]
+src	folder-src
+[language_ids]
+typescript	typescript
+typescriptreact	react_ts
+[ext_languages]
+ts	typescript
+tsx	typescriptreact
+"#
+
+test "names resolve across case, compound extensions, language aliases and fallbacks" {
+    let catalog = Catalog.parse(CATALOG_SAMPLE)?
+    let (fn_count, fe_count, folder_count, lang_count, ext_lang_count) = catalog.counts()
+    assert fn_count == 2u64 && fe_count == 2u64 && folder_count == 1u64 &&
+        lang_count == 2u64 && ext_lang_count == 2u64
+    assert catalog.default_file() == "file" && catalog.default_folder() == "folder"
+    assert catalog.file_icon("package.json") == "nodejs"
+    assert catalog.file_icon("PACKAGE.JSON") == "nodejs"
+    assert catalog.file_icon("README.md") == "readme"
+    assert catalog.file_icon("Guide.MD") == "file"
+    assert catalog.file_icon("component.tsx") == "react_ts"
+    assert catalog.file_icon("COMPONENT.TSX") == "react_ts"
+    assert catalog.file_icon("widget.test.ts") == "test-ts"
+    assert catalog.file_icon("WIDGET.TEST.TS") == "test-ts"
+    assert catalog.file_icon("widget.other.ts") == "typescript"
+    assert catalog.file_icon("widget.tsx") == "react_ts"
+    assert catalog.file_icon("README.unknown-extension") == "file"
+    assert catalog.folder_icon("src") == "folder-src"
+    assert catalog.folder_icon("SRC") == "folder-src"
+    assert catalog.folder_icon("unrecognized-folder") == "folder"
+    assert catalog.entry_icon("package.json", false) == "nodejs"
+    assert catalog.entry_icon("unknown", true) == "folder"
+}
+
+test "compound extension wins over a simple extension and simple wins over language ids" {
+    let catalog = Catalog.parse(CATALOG_SAMPLE)?
+    assert catalog.file_icon("a.test.ts") == "test-ts"
+    let simple = r#"[defaults]
+file	file
+folder	folder
+[file_names]
+[file_extensions]
+ts	typescript
+[folder_names]
+[language_ids]
+typescript	wrong
+[ext_languages]
+ts	typescript
+"#
+    let c2 = Catalog.parse(simple)?
+    assert c2.file_icon("a.ts") == "typescript"
+}
+
+test "resolve is allocation-free for short and long names" {
+    let catalog = Catalog.parse(CATALOG_SAMPLE)?
+    assert catalog.file_icon("widget.test.ts") == "test-ts"
+    assert catalog.folder_icon("src") == "folder-src"
+    let before = std.perf.heap_allocs()
+    let long_name = "a-very-long-file-name-that-exceeds-inline-string-storage.test.ts"
+    for i in 0..64u64 {
+        assert catalog.file_icon("PACKAGE.JSON") == "nodejs"
+        assert catalog.file_icon("widget.test.ts") == "test-ts"
+        assert catalog.file_icon(long_name) == "test-ts"
+        assert catalog.file_icon("README.unknown-extension") == "file"
+        assert catalog.folder_icon("Unrecognized") == "folder"
+        assert catalog.folder_icon("SRC") == "folder-src"
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+test "malformed and duplicate catalogs fail explicitly" {
+    assert (try Catalog.parse("[defaults]\nfile\tfile\nfolder\tfolder\n")).is_err()
+    let duplicate = r#"[defaults]
+file	file
+folder	folder
+[file_names]
+a	one
+a	two
+[file_extensions]
+[folder_names]
+[language_ids]
+[ext_languages]
+"#
+    assert (try Catalog.parse(duplicate)).is_err()
+    assert (try Catalog.parse("[defaults]\nfile\tfile\nfolder\tfolder\n[file_names]\nbadline\n[file_extensions]\n[folder_names]\n[language_ids]\n[ext_languages]\n")).is_err()
+    assert (try Catalog.parse("[defaults]\nfile\tfile\nfolder\tfolder\n[file_names]\n[file_extensions]\n[folder_names]\n[language_ids]\n[ext_languages]\n[unknown]\n")).is_err()
+}
+
+test "case-folding governs both ordering and duplicate rejection" {
+    let upper=CATALOG_SAMPLE.replace("readme.md","README.md").replace("test.ts","TEST.ts")
+    let mixed=Catalog.parse(upper.replace("[file_extensions]","[file_extensions]\nц\tletter\n🔥\tflame"))?
+    assert mixed.file_icon("source.Ц")=="letter" && mixed.file_icon("source.ц")=="letter"
+    assert mixed.file_icon("source.🔥")=="flame"
+    assert mixed.file_icon("readme.MD")=="readme" && mixed.file_icon("package.json")=="nodejs"
+    assert mixed.file_icon("app.test.ts")=="test-ts"
+    for bad in [
+        upper.replace("package.json","readme.md"),upper.replace("[defaults]","[defaults]\n[defaults]"),
+        upper.replace("file\tfile","file\tfile\nfile\tagain"),
+        upper.replace("folder\tfolder","folder\tfolder\nfolder\tagain"),
+        upper.replace("ts\ttypescript","ts\ttype\tscript"),upper.replace("nodejs","node\0js")
+    ] {assert (try Catalog.parse(bad)).is_err()}
+}

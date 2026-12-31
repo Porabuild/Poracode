@@ -1,0 +1,152 @@
+namespace protocol
+
+priv fn drm_content(text: str) -> DraftDeliveryContent {
+    DraftDeliveryContent { segments: [prompt_text(text)] }
+}
+
+test "draft reconcile record codec preserves versioned fields and fails closed on malformed or future records" {
+    let selection = "{\"agentKind\":\"fixture\",\"model\":\"model-1\",\"mode\":\"plan\"}"
+    let content = DraftDeliveryContent {
+        segments: [prompt_text("hello")],
+        attachments: [DraftDeliveryAttachment {
+            id: "img",
+            path: "poracode-draft-asset:asset-1/a.png",
+            name: "a.png",
+            is_image: true,
+            mime_type: "image/png",
+            has_mime: true
+        }]
+    }
+    let record = DraftReconcileRecord {
+        draft_id: "d1",
+        revision: 3,
+        content: content.clone(),
+        has_selection: true,
+        selection_json: selection.clone(),
+        has_legacy_fingerprint: true,
+        legacy_fingerprint: "10:abc:def"
+    }
+    let encoded = draft_reconcile_record_json(record)
+    assert encoded.starts_with("{\"formatVersion\":2,\"draftId\":\"d1\",\"revision\":3,\"content\":")
+    assert encoded.contains("\"selection\":{\"agentKind\":\"fixture\",\"model\":\"model-1\",\"mode\":\"plan\"}")
+    assert encoded.ends_with(",\"legacyFingerprint\":\"10:abc:def\"}")
+    let parsed = draft_reconcile_record_parse(encoded)
+    assert parsed.kind == .Ok && parsed.format_version == 2
+    assert parsed.record.draft_id == "d1" && parsed.record.revision == 3
+    assert parsed.record.has_selection && parsed.record.selection_json == selection
+    assert parsed.record.has_legacy_fingerprint && parsed.record.legacy_fingerprint == "10:abc:def"
+    assert draft_delivery_content_json(parsed.record.content) ==
+        draft_delivery_content_json(content)
+    assert draft_reconcile_record_equal(parsed.record, record)
+    assert draft_reconcile_record_json(parsed.record) == encoded
+    let plain = draft_reconcile_record_json(DraftReconcileRecord {
+        draft_id: "d2",
+        revision: 1,
+        content: drm_content("plain")
+    })
+    assert !plain.contains("\"selection\"") && !plain.contains("\"legacyFingerprint\"")
+    let future = draft_reconcile_record_parse("{\"formatVersion\":99,\"text\":\"future draft\"}")
+    assert future.kind == .Future && future.format_version == 99 && future.record.draft_id.is_empty()
+    let malformed = draft_reconcile_record_parse(
+        "{\"formatVersion\":2,\"draftId\":\"d\",\"revision\":1,\"content\":{\"segments\":[]}}")
+    assert malformed.kind == .Invalid
+    assert draft_reconcile_record_parse("not json").kind == .Invalid
+    assert draft_reconcile_record_parse("{\"formatVersion\":2,\"draftId\":\"d\",\"revision\":1,\"content\":{\"segments\":[],\"attachments\":[]},\"selection\":\"x\"}").kind == .Invalid
+}
+
+test "draft reconcile scope and selection accept only valid persisted shapes" {
+    let scope = draft_reconcile_scope_parse("[\"project\",\"p\"]")
+    assert scope.valid && scope.kind == "project" && scope.owner_id == "p"
+    let thread_scope = draft_reconcile_scope_parse("[\"thread\",\"t\"]")
+    assert thread_scope.valid && thread_scope.kind == "thread" && thread_scope.owner_id == "t"
+    assert !draft_reconcile_scope_parse("[\"project\"]").valid
+    assert !draft_reconcile_scope_parse("[\"project\",\"p\",\"extra\"]").valid
+    assert !draft_reconcile_scope_parse("[1,\"p\"]").valid
+    assert !draft_reconcile_scope_parse("garbage").valid
+    let selection = "{\"agentKind\":\"fixture\",\"model\":\"model-1\",\"mode\":\"plan\"}"
+    assert draft_reconcile_selection_valid(selection)
+    assert draft_reconcile_selection_valid("{\"agentKind\":\"fixture\",\"model\":\"model-1\",\"fast\":false}")
+    assert !draft_reconcile_selection_valid("{}")
+    assert !draft_reconcile_selection_valid("{\"agentKind\":\"fixture\",\"model\":1}")
+    assert !draft_reconcile_selection_valid("{\"agentKind\":\"fixture\",\"model\":\"model-1\",\"mode\":1}")
+    assert !draft_reconcile_selection_valid("[]")
+    assert !draft_reconcile_selection_valid("")
+}
+
+test "draft reconcile legacy content parse and fingerprint preserve legacy bytes" {
+    let content = drm_content("old tab")
+    let raw = draft_delivery_content_json(content)
+    let fingerprint = draft_reconcile_legacy_fingerprint(raw)
+    assert fingerprint == metadata_ops_legacy_fingerprint(raw)
+    let parsed = draft_reconcile_parse_legacy_content(raw)
+    assert parsed.ok
+    assert draft_delivery_content_json(parsed.content) == draft_delivery_content_json(content)
+    assert !draft_reconcile_parse_legacy_content("{").ok
+    let edited = draft_delivery_content_json(drm_content("older tab edited again"))
+    assert draft_reconcile_legacy_fingerprint(edited) != fingerprint
+}
+
+test "draft reconcile explicit recovery merge keeps both branches and attachment overrides" {
+    let canonical = DraftDeliveryContent {
+        segments: [prompt_text("loser")],
+        attachments: [
+            DraftDeliveryAttachment {
+                id: "a",
+                path: "poracode-draft-asset:asset-a/a.png",
+                name: "a.png",
+                is_image: true
+            },
+            DraftDeliveryAttachment { id: "c", path: "/host/c.txt", name: "c.txt" }
+        ]
+    }
+    let duplicate = DraftDeliveryContent {
+        segments: [prompt_text("winner")],
+        attachments: [
+            DraftDeliveryAttachment {
+                id: "a",
+                path: "poracode-draft-asset:asset-a/a-new.png",
+                name: "a-new.png",
+                is_image: true
+            },
+            DraftDeliveryAttachment {
+                id: "b",
+                path: "poracode-draft-asset:asset-b/b.png",
+                name: "b.png",
+                is_image: true
+            }
+        ]
+    }
+    let merged = draft_reconcile_merge_content(canonical.clone(), duplicate.clone())
+    assert merged.segments.len() == 3
+    assert merged.segments[0].kind == "text" && merged.segments[0].content == "loser"
+    assert merged.segments[1].kind == "text" && merged.segments[1].content == "\n\n"
+    assert merged.segments[2].kind == "text" && merged.segments[2].content == "winner"
+    assert merged.attachments.len() == 3
+    assert merged.attachments[0].id == "a" &&
+        merged.attachments[0].path == "poracode-draft-asset:asset-a/a-new.png"
+    assert merged.attachments[1].id == "c" && merged.attachments[2].id == "b"
+    let merged_empty = draft_reconcile_merge_content(DraftDeliveryContent {}, duplicate.clone())
+    assert draft_delivery_content_json(merged_empty) == draft_delivery_content_json(duplicate)
+    assert draft_delivery_content_json(draft_reconcile_merge_content(
+        DraftDeliveryContent {}, DraftDeliveryContent {})) ==
+        draft_delivery_content_json(DraftDeliveryContent {})
+}
+
+test "draft reconcile referenced assets include attachment bars and segments and ignore host paths" {
+    let segment = "poracode-draft-asset:segment/a.png"
+    let bar = "poracode-draft-asset:bar/b.png"
+    let content = DraftDeliveryContent {
+        segments: [
+            PromptSegment { kind: "attachment", path: segment.clone() },
+            PromptSegment { kind: "text", content: "between" },
+            PromptSegment { kind: "attachment", path: segment.clone() },
+            PromptSegment { kind: "attachment", path: "/host/c.png" }
+        ],
+        attachments: [
+            DraftDeliveryAttachment { id: "bar", path: bar.clone(), name: "b.png", is_image: true },
+            DraftDeliveryAttachment { id: "host", path: "/host/d.png", name: "d.png" }
+        ]
+    }
+    let paths = draft_reconcile_content_asset_paths(content)
+    assert paths.len() == 2 && paths[0] == bar && paths[1] == segment
+}

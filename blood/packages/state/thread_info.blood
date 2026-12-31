@@ -1,0 +1,99 @@
+namespace state
+
+// ---------------------------------------------------------------------------
+// Workspace facts
+
+pub struct ThreadInfoRow {
+    pub label: str
+    pub value: str
+    pub mono: bool = false
+    pub stacked: bool = false
+    pub copyable: bool = false
+}
+
+pub fn thread_info_rows(thread: Thread, project: Option<Project>, branch_hint: str, catalog: Catalog) -> Vec<ThreadInfoRow> {
+    let rows: Vec<ThreadInfoRow> = []
+    if project is .Some(p) {
+        if !p.name.is_empty() {
+            rows.push(ThreadInfoRow { label: catalog.text("Workspace").to_owned(), value: p.name.clone(), mono: false, stacked: false, copyable: false })
+        }
+    }
+    let branch = if branch_hint.is_empty() { thread.worktree_branch.clone() } else { branch_hint.clone() }
+    if !branch.is_empty() {
+        rows.push(ThreadInfoRow { label: catalog.text("Branch").to_owned(), value: branch.clone(), mono: true, stacked: false, copyable: true })
+    }
+    if !thread.session_id.is_empty() {
+        rows.push(ThreadInfoRow { label: catalog.text("Session ID").to_owned(), value: thread.session_id.clone(), mono: true, stacked: false, copyable: true })
+    }
+    if project is .Some(p) {
+        if !p.path.is_empty() {
+            rows.push(ThreadInfoRow { label: catalog.text("Path").to_owned(), value: p.path.clone(), mono: true, stacked: true, copyable: true })
+        }
+    }
+    if !thread.worktree.is_empty() {
+        rows.push(ThreadInfoRow { label: catalog.text("Worktree").to_owned(), value: thread.worktree.clone(), mono: true, stacked: true, copyable: true })
+    }
+    move rows
+}
+
+pub fn thread_info_summary(thread: Thread, project: Option<Project>, branch_hint: str) -> str {
+    if !branch_hint.is_empty() { return branch_hint.clone() }
+    if !thread.worktree_branch.is_empty() { return thread.worktree_branch.clone() }
+    if project is .Some(p) { return p.name.clone() }
+    ""
+}
+
+pub fn project_remote_server(project: Project) -> Option<str> {
+    if project.location.trim_view().is_empty() { return .None }
+    let root = std.json.Cursor.new(project.location)
+    let remote: Option<str> = try root.str_or("remoteServerId", "")
+    remote
+}
+
+// ---------------------------------------------------------------------------
+// Context window summary
+
+pub struct ContextSummary {
+    pub reported: bool = false
+    pub has_used: bool = false
+    pub used: u64 = 0
+    pub has_limit: bool = false
+    pub limit: u64 = 0
+    pub percent: Option<u64> = .None
+    pub tone: str = "unknown"
+    pub detail_tone: str = "default"
+    pub used_label: str = ""
+    pub limit_label: str = ""
+    pub percent_label: str = ""
+    pub headline: str = ""
+    pub detail: str = ""
+    pub breakdown: Vec<ContextBreakdownEntry> = []
+}
+
+/// Project the canonical context summary into the two dock color roles.
+/// The same runtime selection and locale resolver feeds the composer.
+pub fn dock_context_projection(thread:Thread,agent:Option<Agent>,payload:str,catalog:Catalog)->ContextSummary {
+    let descriptor=if agent is .Some(a) {
+        if a.raw.is_empty() || a.raw=="{}" {"{\"capabilities\":${a.capabilities}}"} else {a.raw.clone()}
+    } else {""}
+    let summary=thread_context_summary(thread.raw,descriptor,payload,catalog)
+    let used=summary.used_tokens??0u64
+    let percent=summary.percent??0u64
+    let detail_tone=if percent>=90 {"danger"} else if percent>=60 || used>=300000 {"warning"} else {"default"}
+    ContextSummary {
+        reported:has_context_data(payload) || summary.max_tokens.is_some()
+        has_used:summary.used_tokens.is_some(),used
+        has_limit:summary.max_tokens.is_some(),limit:summary.max_tokens??0u64
+        percent:summary.percent,tone:context_tone_for_percent(summary.percent),detail_tone
+        used_label:move summary.used_label,limit_label:move summary.max_label,percent_label:move summary.percent_label
+        headline:move summary.headline,detail:move summary.detail,breakdown:move summary.breakdown
+    }
+}
+
+pub fn context_tone_for_percent(percent: Option<u64>) -> str {
+    if percent is .None { return "unknown" }
+    let value = percent ?? 0u64
+    if value >= 90u64 { return "danger" }
+    if value >= 70u64 { return "warning" }
+    "normal"
+}

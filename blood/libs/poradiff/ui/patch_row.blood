@@ -1,0 +1,35 @@
+namespace poradiff.ui
+
+/// Draw a row inside an existing scrolling container. Code in a unified
+/// view uses a single source run, with the old and new gutters alongside
+/// it. In split mode missing sides stay blank and hunk labels span both.
+pub fn diff_row<Msg>(mut v:ui.View<Msg>,file:poradiff.FileDiff,layout:poradiff.Layout,
+    index:u64,width:f32,t:poraui.theme.Theme,defaults:Metrics=Metrics {}) {
+    let metrics=defaults.for_file(file)
+    let .Some(row)=file.view.row(layout,index) else {return}
+    let index_of_line=if row.right.is_some() {row.right} else {row.left}
+    let .Some(i)=index_of_line else {return}
+    let kind=file.lines[i].kind
+    let changed=kind==.Add || kind==.Delete
+    if layout==.Unified || (!changed && kind!=.Context) {
+        let options=if changed || kind==.Context {metrics} else {Metrics {numbers:false,indicators:false,..metrics}}
+        code_line(mut v,"line",file.lines[i],t,options,width)
+        return
+    }
+    let half=std.f32.max(1.0,width*0.5)
+    let side=Metrics {compact:true,..metrics}
+    v.row("line",ui.Box {h:.Fixed(metrics.height)}) {mut v=>
+        v.row("source",ui.Box {h:.Fill}) {mut v=>
+            v.row("left",ui.Box {w:.Fixed(half),h:.Fill,style:v.style(ui.Style {clip_children:true})}) {mut v=>
+                if row.left is .Some(pos) {
+                    code_line(mut v,"row",file.lines[pos],t,side,half,.Some(.Deletions))
+                }
+            }
+            v.row("right",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {clip_children:true})}) {mut v=>
+                if row.right is .Some(pos) {
+                    code_line(mut v,"row",file.lines[pos],t,side,half,.Some(.Additions))
+                }
+            }
+        }
+    }
+}

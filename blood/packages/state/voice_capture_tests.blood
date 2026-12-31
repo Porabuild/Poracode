@@ -1,0 +1,51 @@
+namespace state
+
+priv fn voice_level(n:u64,level:u16) -> Vec<u8> {
+    let source=std.bytes.Bytes.with_capacity(n*2)
+    for _i in 0..n {source.push_u16_le(level)}
+    std.bytes.Bytes.into_vec(move source)
+}
+
+test "microphone signal preparation rejects silence, insufficient duration, low peaks and malformed input" {
+    for (count,level) in [(4000u64,0u16),(3999,16384),(16000,327),(16000,64)] {
+        let take=VoiceCapture.new(false)
+        let _=take.append(voice_level(count,level).view_of())
+        assert take.samples()==count && take.valid() && VoiceCapture.prepare(move take).is_empty()
+    }
+    let bad=VoiceCapture.new(true)
+    assert bad.append([4u8,0,1]) && !bad.valid()
+    assert VoiceCapture.prepare(move bad).is_empty()
+}
+
+test "microphone clips keep the same twenty millisecond windows and both 150 millisecond margins as the web client" {
+    let take=VoiceCapture.new(true)
+    assert !take.append(voice_level(6400,0).view_of())
+    assert !take.append(voice_level(4800,16384).view_of())
+    assert !take.append(voice_level(6400,0).view_of())
+    let out=VoiceCapture.prepare(move take)
+    assert out.len()==9600*4
+    for i in 0..9600u64 {
+        let expected=if i>=2400 && i<7200 {0.5f32} else {0.0f32}
+        assert std.f32.from_bits(std.bytes.load_u32_le(out.view_of(),4*i))==expected
+    }
+    let wav=protocol.voice_wav(out.view_of())?
+    assert wav.len()==19244 && std.bytes.load_u16_le(wav.view_of(),44+2400*2)==16384
+}
+
+test "microphone automatic stop requires previous speech, counts exact trailing samples and respects both recording caps" {
+    let take=VoiceCapture.new(false)
+    assert !take.append(voice_level(28000,0).view_of())
+    assert !take.append(voice_level(4096,49152).view_of())
+    assert !take.append(voice_level(22399,0).view_of())
+    assert take.append([0u8,0])
+    let out=VoiceCapture.prepare(move take)
+    assert !out.is_empty() && std.f32.from_bits(std.bytes.load_u32_le(out.view_of(),3000*4))== -0.5
+    for host in [true,false] {
+        let capture=VoiceCapture.new(host)
+        assert capture.maximum==(if host {4800000u64} else {28800000u64})
+        capture.maximum=4800
+        assert capture.append(voice_level(8000,32767).view_of())
+        assert capture.samples()==4800 && capture.valid()
+        assert VoiceCapture.prepare(move capture).len()==4800*4
+    }
+}

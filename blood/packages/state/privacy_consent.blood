@@ -1,0 +1,161 @@
+/// Non-modal telemetry consent prompt state and opt-in rules.
+/// Mirrors `TelemetryConsentPrompt.tsx`: opt-in only, excludes native crash
+/// dumps from bulk acceptance, requires crash reports for native dumps, waits
+/// for welcome dismissal, and stays hidden in browser/remote/dev/hard-off modes.
+namespace state
+
+pub const PORACODE_TELEMETRY_DOC_URL: str = "https://github.com/Porabuild/Poracode/blob/master/docs/TELEMETRY.md"
+
+@derive(Copy, Eq)
+pub struct PrivacySettings {
+    pub product_analytics: bool = false
+    pub crash_reports: bool = false
+    pub native_crash_dumps: bool = false
+    pub consent_decided: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct PrivacyPromptContext {
+    pub welcome_seen: bool = false
+    pub browser_client: bool = false
+    pub remote_session: bool = false
+}
+
+pub struct PrivacyConsentState {
+    pub enabled_surface: bool = false
+    pub settings: PrivacySettings = PrivacySettings {}
+    pub draft_analytics: bool = false
+    pub draft_crash: bool = false
+    pub draft_native_dumps: bool = false
+    pub seeded: bool = false
+    pub dismissed: bool = false
+    pub hydrated: bool = false
+    pub is_dev: bool = false
+    pub hard_disabled: bool = false
+    pub external_url: str = ""
+    pub analytics: AnalyticsBatchQueue = AnalyticsBatchQueue {}
+    pub view_tracker: ProductViewTrackerState = ProductViewTrackerState {}
+}
+
+pub fn privacy_consent_new() -> PrivacyConsentState {
+    PrivacyConsentState {}
+}
+
+pub fn PrivacyConsentState.is_open(p: PrivacyConsentState, ctx: PrivacyPromptContext) -> bool {
+    p.enabled_surface &&
+        ctx.welcome_seen &&
+        !ctx.browser_client &&
+        !ctx.remote_session &&
+        !p.is_dev &&
+        !p.hard_disabled &&
+        p.hydrated &&
+        !p.settings.consent_decided &&
+        !p.dismissed
+}
+
+/// Seed toggle switches from stored settings on first open so an already
+/// enabled stream never renders as off.
+pub fn PrivacyConsentState.sync_seed(mut p: PrivacyConsentState, ctx: PrivacyPromptContext) {
+    if !p.is_open(ctx) || p.seeded { return }
+    p.seeded = true
+    p.draft_analytics = p.settings.product_analytics
+    p.draft_crash = p.settings.crash_reports
+    p.draft_native_dumps = p.settings.crash_reports && p.settings.native_crash_dumps
+}
+
+pub fn PrivacyConsentState.set_product_analytics(mut p: PrivacyConsentState, value: bool) {
+    p.draft_analytics = value
+}
+
+/// Disabling crash reports automatically turns off native crash dumps.
+pub fn PrivacyConsentState.set_crash_reports(mut p: PrivacyConsentState, value: bool) {
+    p.draft_crash = value
+    if !value {
+        p.draft_native_dumps = false
+    }
+}
+
+/// Native crash dumps require crash reports to be enabled.
+pub fn PrivacyConsentState.set_native_crash_dumps(mut p: PrivacyConsentState, value: bool) {
+    if !p.draft_crash {
+        p.draft_native_dumps = false
+        return
+    }
+    p.draft_native_dumps = value
+}
+
+/// Postpones the prompt without recording a consent decision.
+pub fn PrivacyConsentState.postpone(mut p: PrivacyConsentState) {
+    p.dismissed = true
+}
+
+/// Bulk opt-in accepts product analytics and scrubbed crash reports only;
+/// native crash dumps always require explicit opt-in via Save choices.
+pub fn PrivacyConsentState.accept_standard(mut p: PrivacyConsentState) {
+    p.settings = PrivacySettings {
+        product_analytics: true
+        crash_reports: true
+        native_crash_dumps: false
+        consent_decided: true
+    }
+    let eff = p.effective_consent()
+    analytics_set_consent(mut p.analytics, eff.product_analytics)
+}
+
+pub fn PrivacyConsentState.save_choices(mut p: PrivacyConsentState) {
+    p.settings = PrivacySettings {
+        product_analytics: p.draft_analytics
+        crash_reports: p.draft_crash
+        native_crash_dumps: p.draft_crash && p.draft_native_dumps
+        consent_decided: true
+    }
+    let eff = p.effective_consent()
+    analytics_set_consent(mut p.analytics, eff.product_analytics)
+}
+
+pub fn PrivacyConsentState.decline_all(mut p: PrivacyConsentState) {
+    p.settings = PrivacySettings {
+        product_analytics: false
+        crash_reports: false
+        native_crash_dumps: false
+        consent_decided: true
+    }
+    analytics_set_consent(mut p.analytics, false)
+}
+
+pub fn PrivacyConsentState.open_telemetry_doc(mut p: PrivacyConsentState) {
+    p.external_url = PORACODE_TELEMETRY_DOC_URL.clone()
+}
+
+pub fn PrivacyConsentState.remount(mut p: PrivacyConsentState) {
+    p.dismissed = false
+    p.seeded = false
+}
+
+/// Fail-closed renderer view of stored telemetry consent (`telemetryConsentState.ts`):
+/// returns all-off before shared settings hydrate or when env hard-off is active,
+/// and gates raw crash dumps on `crash_reports`.
+@derive(Copy, Eq)
+pub struct EffectiveTelemetryConsent {
+    pub product_analytics: bool = false
+    pub crash_reports: bool = false
+    pub native_crash_dumps: bool = false
+}
+
+pub fn PrivacyConsentState.effective_consent(p: PrivacyConsentState) -> EffectiveTelemetryConsent {
+    if !p.hydrated || p.hard_disabled { return EffectiveTelemetryConsent {} }
+    EffectiveTelemetryConsent {
+        product_analytics: p.settings.product_analytics
+        crash_reports: p.settings.crash_reports
+        native_crash_dumps: p.settings.crash_reports && p.settings.native_crash_dumps
+    }
+}
+
+pub fn PrivacyConsentState.analytics_target(
+    p: PrivacyConsentState, cfg: ProductAnalyticsRuntimeConfig,
+) -> ProductAnalyticsBatchTarget {
+    let eff = p.effective_consent()
+    analytics_configure_target(ProductAnalyticsRuntimeConfig {
+        consented: eff.product_analytics, ..cfg.clone()
+    })
+}

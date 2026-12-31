@@ -1,0 +1,34 @@
+namespace protocol
+
+test "pr_flow_control_action_kind maps menu actions to wire control actions" {
+    assert pr_flow_control_action_kind("mark-ready") == "ready"
+    assert pr_flow_control_action_kind("convert-to-draft") == "draft"
+    assert pr_flow_control_action_kind("enqueue") == "enqueue"
+    assert pr_flow_control_action_kind("dequeue") == "dequeue"
+    assert pr_flow_control_action_kind("merge") == "merge"
+    assert pr_flow_control_action_kind("close") == "close"
+    assert pr_flow_control_action_kind("reopen") == "reopen"
+    assert pr_flow_control_action_kind("update-branch") == "update-branch"
+}
+
+test "pr_flow_thread_row_menu sets disabled_reason when CHANGES_REQUESTED blocks enqueue" {
+    let link = PrFlowThreadLink {
+        project_id: "p1", repository: "owner/repo", number: 7,
+        url: "https://example.test/owner/repo/pull/7",
+        state: "open", review_decision: "CHANGES_REQUESTED"
+    }
+    let ctx = PrFlowThreadMenuContext {
+        project_id: "p1", current_repository: "owner/repo",
+        supports_merge_queue: true, has_on_enqueue: true
+    }
+    let items = pr_flow_thread_row_menu(link, ctx)
+    let found = false
+    for item in items {
+        if item.id == "enqueue" {
+            found = true
+            assert item.disabled
+            assert item.disabled_reason == "Requested changes must be addressed."
+        }
+    }
+    assert found
+}

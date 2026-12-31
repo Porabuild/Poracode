@@ -1,0 +1,160 @@
+namespace state
+
+test "discovery sign-in: capability resolution and local project isolation" {
+    let desktop_wsl: Vec<LoginSessionProject> = [login_session_project(
+        LoginProjectSource {id:"wsl-project", name:"Ubuntu", location:r#"{"kind":"wsl","distro":"Ubuntu","linuxPath":"~","uncPath":"\\\\wsl.localhost\\Ubuntu"}"#, remote_server_id:""}
+    )]
+    let no_projects: Vec<LoginSessionProject> = []
+    let paired_windows = login_session_project(
+        LoginProjectSource {id:"paired-windows", name:"Paired Windows", location:r#"{"kind":"windows","path":".","remoteServerId":"desktop-2"}"#, remote_server_id:"desktop-2"}
+    )
+    let paired_wsl = login_session_project(
+        LoginProjectSource {id:"paired-wsl", name:"Paired Ubuntu", location:r#"{"kind":"wsl","distro":"Ubuntu","linuxPath":"~","uncPath":"\\\\wsl.localhost\\Ubuntu","remoteServerId":"desktop-2"}"#, remote_server_id:"desktop-2"}
+    )
+    let only_paired_windows: Vec<LoginSessionProject> = [paired_windows.clone()]
+    let only_paired_wsl: Vec<LoginSessionProject> = [paired_wsl.clone()]
+    let signed_in = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"authenticated" }
+    let unknown = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"unknown" }
+    assert login_session_resolve_discovery(signed_in, LoginClient {browser:false, windows:false}, desktop_wsl).kind == "notNeeded"
+    assert login_session_resolve_discovery(unknown, LoginClient {browser:false, windows:false}, desktop_wsl).kind == "notNeeded"
+    let login_only = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", login_command:"fixture login" }
+    assert login_session_resolve_discovery(login_only, LoginClient {browser:true, windows:false}, desktop_wsl).kind == "browserFallback"
+    let login_method = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", auth_methods:[protocol.LoginSessionAuthMethod { id:"oauth", name:"OAuth", kind:"agent" }] }
+    assert login_session_resolve_discovery(login_method, LoginClient {browser:true, windows:false}, desktop_wsl).kind == "browserFallback"
+    let wsl_terminal = protocol.LoginSessionAgentStatus {
+        kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", env_kind:"wsl", env_distro:"Ubuntu"
+        login_command:"fixture login"
+        auth_methods:[protocol.LoginSessionAuthMethod { id:"cli", name:"CLI", kind:"terminal", env:[protocol.LoginSessionEnvVar { key:"BROWSER", value:"/bin/true" }] }]
+    }
+    let resolved = login_session_resolve_discovery(wsl_terminal, LoginClient {browser:false, windows:false}, desktop_wsl)
+    assert resolved.kind == "terminal" && resolved.command == "fixture login" && resolved.env.len() == 1
+    assert resolved.env[0].key == "BROWSER" && resolved.env[0].value == "/bin/true"
+    assert resolved.status is .Some(st) && st.kind == "fixture" && st.login_command == "fixture login"
+    let .Some(resolved_project) = resolved.project else { assert false; return }
+    assert resolved_project.id == "wsl-project" && resolved_project.location_remote_server_id.is_empty()
+    let wsl_agent = protocol.LoginSessionAgentStatus {
+        kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", env_kind:"wsl", env_distro:"Ubuntu"
+        auth_methods:[protocol.LoginSessionAuthMethod { id:"oauth", name:"Fixture OAuth", kind:"agent" }]
+    }
+    let agent_resolved = login_session_resolve_discovery(wsl_agent, LoginClient {browser:false, windows:false}, desktop_wsl)
+    assert agent_resolved.kind == "agentAuth" && agent_resolved.method_id == "oauth"
+    assert agent_resolved.target_env_kind == "wsl" && agent_resolved.target_wsl_distro == "Ubuntu"
+    assert agent_resolved.status is .Some(st2) && st2.kind == "fixture"
+    let both = protocol.LoginSessionAgentStatus {
+        kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", login_command:"fixture login"
+        auth_methods:[protocol.LoginSessionAuthMethod { id:"oauth", name:"OAuth", kind:"agent" }]
+    }
+    assert login_session_resolve_discovery(both, LoginClient {browser:false, windows:false}, desktop_wsl).kind == "agentAuth"
+    let prefer = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", login_command:"fixture login", prefer_terminal_login:true, auth_methods:[protocol.LoginSessionAuthMethod { id:"oauth", name:"OAuth", kind:"agent" }] }
+    let preferred = login_session_resolve_discovery(prefer, LoginClient {browser:false, windows:false}, desktop_wsl)
+    let .Some(preferred_project) = preferred.project else { assert false; return }
+    assert preferred.kind == "terminal" && preferred_project.id == "__machine__:posix"
+    let native = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing" }
+    assert login_session_resolve_discovery(native, LoginClient {browser:false, windows:false}, desktop_wsl).kind == "settings"
+    // Scope isolation: each row carries its own status and environment.
+    let native_terminal = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", env_kind:"windows", login_command:"fixture login" }
+    let account_agent = protocol.LoginSessionAgentStatus { kind:"fixture:work", label:"Fixture Work", installed:true, auth_state:"missing", env_kind:"wsl", env_distro:"Ubuntu", auth_methods:[protocol.LoginSessionAuthMethod { id:"work-oauth", name:"Work OAuth", kind:"agent" }] }
+    let a = login_session_resolve_discovery(native_terminal, LoginClient {browser:false, windows:false}, desktop_wsl)
+    let b = login_session_resolve_discovery(account_agent, LoginClient {browser:false, windows:false}, desktop_wsl)
+    let .Some(a_project) = a.project else { assert false; return }
+    assert a.kind == "terminal" && a_project.id == "__machine__:posix"
+    assert a.status is .Some(a_status) && a_status.kind == "fixture" && a_status.env_kind == "windows"
+    assert b.kind == "agentAuth" && b.status is .Some(b_status) && b_status.kind == "fixture:work"
+    assert b.method_id == "work-oauth" && b.target_env_kind == "wsl" && b.target_wsl_distro == "Ubuntu"
+    // Concrete local projects never borrow paired desktops or unrelated distros.
+    let posix_status = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", env_kind:"posix", login_command:"fixture login" }
+    let posix_only = login_session_resolve_discovery(posix_status, LoginClient {browser:false, windows:false}, no_projects)
+    let .Some(posix_project) = posix_only.project else { assert false; return }
+    assert posix_only.kind == "terminal" && posix_project.id == "__machine__:posix" && posix_project.path == "~" && posix_project.kind == "posix"
+    let win_status = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", env_kind:"windows", login_command:"fixture login" }
+    let paired_win = login_session_resolve_discovery(win_status, LoginClient {browser:false, windows:true}, only_paired_windows)
+    let .Some(win_project) = paired_win.project else { assert false; return }
+    assert paired_win.kind == "terminal" && win_project.id == "__machine__:windows" && win_project.kind == "windows"
+    assert win_project.id != paired_windows.id
+    let wsl_status = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", env_kind:"wsl", env_distro:"Ubuntu", login_command:"fixture login" }
+    let paired_wsl_result = login_session_resolve_discovery(wsl_status, LoginClient {browser:false, windows:true}, only_paired_wsl)
+    let .Some(paired_wsl_project) = paired_wsl_result.project else { assert false; return }
+    assert paired_wsl_result.kind == "terminal" && paired_wsl_project.id == "__machine__:wsl:Ubuntu"
+    let unregistered_status = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", env_kind:"wsl", env_distro:"Ubuntu-22.04", login_command:"fixture login" }
+    let unregistered = login_session_resolve_discovery(unregistered_status, LoginClient {browser:false, windows:false}, desktop_wsl)
+    let .Some(unregistered_project) = unregistered.project else { assert false; return }
+    assert unregistered.kind == "terminal" && unregistered_project.id == "__machine__:wsl:Ubuntu-22.04"
+    assert unregistered_project.kind == "wsl" && unregistered_project.distro == "Ubuntu-22.04" && unregistered_project.linux_path == "~"
+    let parsed_loc = std.json.Cursor.new(unregistered_project.location)
+    assert parsed_loc.field("kind")?.as_str()? == "wsl" && parsed_loc.field("distro")?.as_str()? == "Ubuntu-22.04"
+    assert parsed_loc.field("uncPath")?.as_str()? == "\\\\wsl.localhost\\Ubuntu-22.04"
+    let paired_browser = login_session_resolve_discovery(wsl_status, LoginClient {browser:true, windows:true}, only_paired_wsl)
+    assert paired_browser.kind == "browserFallback"
+}
+
+
+test "discovery rows: actionable status, browser hint, settings wording and signed-in refresh" {
+    let signed_out = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", login_command:"fixture login" }
+    let resolved = login_session_resolve_discovery(signed_out, LoginClient {browser:false, windows:false}, [])
+    let row = login_session_discovery_row(resolved, signed_out)
+    assert row.kind == "terminal" && row.element == "button"
+    assert row.accessible_label == "Sign in to Fixture" && row.text == "Sign in"
+    assert row.show_dot && !row.show_icon && !row.show_badge_text
+    assert row.refresh_label == "Refresh Fixture" && row.hint.is_empty()
+    let browser = login_session_resolve_discovery(signed_out, LoginClient {browser:true, windows:false}, [])
+    let browser_row = login_session_discovery_row(browser, signed_out)
+    assert browser_row.kind == "browserFallback" && browser_row.element == "span"
+    assert browser_row.hint == "Sign in on the paired desktop, then refresh."
+    assert browser_row.show_badge_text && browser_row.badge == "Sign in needed"
+    assert browser_row.accessible_label.is_empty()
+    assert browser_row.refresh_label == "Refresh Fixture"
+    let settings_status = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing" }
+    let settings = login_session_resolve_discovery(settings_status, LoginClient {browser:false, windows:false}, [])
+    let settings_row = login_session_discovery_row(settings, settings_status)
+    assert settings_row.kind == "settings" && settings_row.element == "button"
+    assert settings_row.accessible_label == "Add credentials for Fixture in Settings"
+    assert settings_row.text == "Settings" && settings_row.show_dot && !settings_row.show_icon && !settings_row.show_badge_text
+    let signed_in = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"authenticated" }
+    let none = login_session_resolve_discovery(signed_in, LoginClient {browser:false, windows:false}, [])
+    let none_row = login_session_discovery_row(none, signed_in)
+    assert none_row.kind == "notNeeded" && none_row.element == "span"
+    assert none_row.show_badge_text && none_row.refresh_label == "Refresh Fixture"
+    assert none_row.accessible_label.is_empty()
+    let s = LoginSessionState.new()
+    let activated = s.activate_discovery(settings, 0)
+    assert activated.kind == "settings" && activated.hide_immediately && activated.open_settings && activated.opened
+    let intents = s.take_intents()
+    assert login_session_test_intent(intents, "discovery-hide").is_some()
+    assert login_session_test_intent(intents, "settings-open").is_some()
+    assert s.active.is_none() && s.flows.is_empty()
+}
+
+test "discovery handoff: terminal login targets the exact row project and hides only after opening" {
+    let signed_out = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", login_command:"fixture login" }
+    let resolved = login_session_resolve_discovery(signed_out, LoginClient {browser:false, windows:false}, [])
+    let handoff = login_session_discovery_handoff(resolved, "Fixture")
+    assert handoff.kind == "terminal" && handoff.command == "fixture login"
+    assert handoff.hide_on_open && !handoff.hide_immediately && handoff.refresh_on_complete && !handoff.open_settings
+    let .Some(project) = handoff.project else { assert false; return }
+    assert project.id == "__machine__:posix" && project.remote_server_id.is_empty() && project.location_remote_server_id.is_empty()
+    assert resolved.status is .Some(status) && status.login_command == "fixture login" && status.kind == "fixture"
+    let s = LoginSessionState.new()
+    let activated = s.activate_discovery(resolved, 0)
+    assert activated.kind == "terminal" && activated.opened
+    let intents = s.take_intents()
+    assert login_session_test_count(intents, "discovery-hide") == 1
+    assert login_session_test_count(intents, "shell-start") == 1
+    let start = login_session_test_intent(intents, "shell-start")
+    assert start is .Some(intent) && !intent.project_location.contains("remoteServerId")
+    let shell = login_session_test_active_shell(s)
+    assert !shell.is_empty() && s.flows[0].shell_id == shell
+}
+
+test "terminal overlay: remote session routes its feed to the paired desktop and local does not" {
+    let remote_location = r#"{"kind":"posix","path":"/srv/project","remoteServerId":"desktop-1"}"#
+    let active = LoginSessionActive { shell_id:"login:remote", label:"Remote agent", project_location:remote_location, purpose:"login", remote_server_id:"desktop-1" }
+    let route = login_session_overlay_route(active)
+    assert route.shell_id == "login:remote" && route.remote && route.remote_server_id == "desktop-1"
+    let s = LoginSessionState.new()
+    let shell = s.start_login(login_session_test_remote_project(), "Remote agent", "fixture login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let state_route = s.overlay_route()
+    assert state_route.shell_id == shell && state_route.remote && state_route.remote_server_id == "desktop-1"
+    let local = LoginSessionActive { shell_id:"login:local", label:"Local", project_location:r#"{"kind":"posix","path":"/srv/project"}"#, purpose:"login" }
+    let local_route = login_session_overlay_route(local)
+    assert local_route.shell_id == "login:local" && !local_route.remote && local_route.remote_server_id.is_empty()
+}

@@ -1,0 +1,499 @@
+// Pure target, chooser, permission and agent-selection rules shared by the
+// portable transfer preview, transfer move and App action controllers.
+namespace state
+
+pub const THREAD_TRANSFER_MSG_UNAVAILABLE: str = "That machine is not available."
+pub const THREAD_TRANSFER_MSG_DID_NOT_STOP: str = "The agent did not stop in time. Try the move again."
+pub const THREAD_TRANSFER_MSG_ENDED_EARLY: str = "The transfer ended early. Try again."
+pub const THREAD_TRANSFER_MSG_DESTINATION_MISMATCH: str = "The destination confirmed a different thread or project."
+pub const THREAD_TRANSFER_MSG_CHOOSE_ONLINE: str = "Choose an online destination from the thread's paired projects."
+pub const THREAD_TRANSFER_MSG_PROJECT_GONE: str = "The paired project is no longer available."
+pub const THREAD_TRANSFER_MSG_CHOOSE_CHAT: str = "Choose a Chat provider from the destination preview."
+pub const THREAD_TRANSFER_MSG_PREVIEW_PAIRING_CHANGED: str = "A paired connection changed during the transfer preview."
+pub const THREAD_TRANSFER_MSG_MOVE_PAIRING_CHANGED: str = "A paired connection changed before the transfer began."
+pub const THREAD_TRANSFER_MSG_INVALID_RECOVERY: str = "Invalid transfer recovery request."
+pub const THREAD_TRANSFER_MSG_THREAD_NOT_OWNED: str = "The thread is not available on this desktop's owning host."
+pub const THREAD_TRANSFER_MSG_DESTINATION_UNAVAILABLE: str = "The original paired destination is unavailable."
+pub const THREAD_TRANSFER_MSG_DESTINATION_CHANGED: str = "The destination pairing changed."
+pub const THREAD_TRANSFER_MSG_DESTINATION_UNCONFIRMED: str = "The destination did not confirm the saved transfer."
+pub const THREAD_TRANSFER_MSG_PERMISSION_DENIED: str = "Permission denied."
+pub const THREAD_TRANSFER_MSG_INVALID_AGENT_CONFIG: str = "Invalid agent configuration."
+pub const THREAD_TRANSFER_MSG_TRANSFER_LIMIT: str = "That thread is already being moved."
+pub const THREAD_TRANSFER_CONTINUE_DEFAULT: str = "Continue where you left off."
+
+pub fn thread_transfer_update_host_message(label: str) -> str {
+    "Update $label to move threads between machines."
+}
+
+pub fn thread_transfer_already_on_message(label: str) -> str {
+    "This thread is already on $label."
+}
+
+pub fn thread_transfer_unrelated_history_message(label: str) -> str {
+    "The selected project on $label doesn't share history with this repository."
+}
+
+pub fn thread_transfer_stopped_failure_message(reason: str) -> str {
+    "The agent was stopped here, but the move didn't finish: $reason"
+}
+
+pub fn thread_transfer_source_blocker_message(blocker: str) -> str {
+    "The source cannot be moved right now ($blocker)."
+}
+
+/// Selected host authority for one connection. Every command dispatch and
+/// every reply consumption compares all four fields before touching a receipt.
+pub struct ThreadTransferAuthority {
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+}
+
+pub fn thread_transfer_authority_capture(c: Connection) -> ThreadTransferAuthority {
+    ThreadTransferAuthority {
+        host: c.host_id.clone(), client: c.nonce.clone(),
+        endpoint: c.endpoint.clone(), epoch: c.epoch
+    }
+}
+
+/// A connection is bound to one authenticated host, client nonce, endpoint and
+/// epoch. An empty identity can never authorize a request.
+pub fn thread_transfer_authority_ready(c: Connection) -> bool {
+    !c.host_id.is_empty() && !c.nonce.is_empty() && !c.endpoint.is_empty() && c.epoch != 0
+}
+
+pub fn thread_transfer_authority_matches(authority: ThreadTransferAuthority, c: Connection) -> bool {
+    !authority.host.is_empty() && !authority.client.is_empty() && !authority.endpoint.is_empty() &&
+        authority.host == c.host_id && authority.client == c.nonce &&
+        authority.endpoint == c.endpoint && authority.epoch == c.epoch
+}
+
+/// Full liveness check for a selected host before consuming a reply or
+/// releasing any receipt token.
+pub fn thread_transfer_authority_live(authority: ThreadTransferAuthority, c: Connection) -> bool {
+    thread_transfer_authority_matches(authority, c) && c.phase == .Live
+}
+
+/// A host descriptor supplied by the caller from its live environment record.
+pub struct ThreadTransferHostView {
+    pub key: str = ""
+    pub kind: str = ""
+    pub host_id: str = ""
+    pub desktop_id: str = ""
+    pub label: str = ""
+    pub online: bool = true
+    pub capability: protocol.ThreadTransferCapability = protocol.ThreadTransferCapability {}
+}
+
+/// The source thread identity as addressed on its owning host.
+pub struct ThreadTransferThreadRef {
+    pub host_id: str = ""
+    pub store_id: str = ""
+    pub agent_kind: str = ""
+    pub model: str = ""
+}
+
+/// One project member row of the thread's logical project, resolved to its
+/// owning host. The caller derives these fields from its project group and
+/// paired-server registry; no host names or paths are inferred here.
+pub struct ThreadTransferMemberView {
+    pub id: str = ""
+    pub name: str = ""
+    pub remote_server_id: str = ""
+    pub location_kind: str = ""
+    pub distro: str = ""
+    pub disabled: bool = false
+    pub host_kind: str = ""
+    pub host_key: str = ""
+    pub host_id: str = ""
+    pub host_connected: bool = false
+    pub host_online: bool = false
+    pub server_label: str = ""
+    pub environment_label: str = ""
+    pub via_this_computer: bool = false
+}
+
+pub struct ThreadTransferTargetView {
+    pub key: str = ""
+    pub label: str = ""
+    pub online: bool = false
+    pub via_this_computer: bool = false
+    pub host_project_id: str = ""
+}
+
+pub struct ThreadTransferRuntimeStatus {
+    pub key: str = ""
+    pub status: str = ""
+}
+
+pub struct ThreadTransferResolvedTarget {
+    pub member: ThreadTransferMemberView = ThreadTransferMemberView {}
+    pub target: ThreadTransferTargetView = ThreadTransferTargetView {}
+}
+
+pub struct ThreadTransferDestination {
+    pub destination_project_id: str = ""
+    pub project_name: str = ""
+    pub host_label: str = ""
+    pub online: bool = false
+}
+
+/// Strip the product prefix from a paired host label used inside the app.
+pub fn thread_transfer_desktop_title(label: str) -> str {
+    let lower = std.text.ascii_lower_str(label)
+    if lower.starts_with("poracode on ") && label.len() > 12 {
+        let stripped = label[12..label.len()].clone()
+        if !stripped.is_empty() { return move stripped }
+    }
+    if lower.starts_with("lightcode on ") && label.len() > 13 {
+        let stripped = label[13..label.len()].clone()
+        if !stripped.is_empty() { return move stripped }
+    }
+    label.clone()
+}
+
+pub fn thread_transfer_member_label(member: ThreadTransferMemberView) -> str {
+    if !member.environment_label.is_empty() { return member.environment_label.clone() }
+    let remote = !member.host_key.is_empty() || !member.remote_server_id.is_empty() ||
+        member.host_kind == "paired"
+    if remote {
+        let desktop_id = if !member.remote_server_id.is_empty() {
+            member.remote_server_id.clone()
+        } else { member.host_key.clone() }
+        let base = if !member.server_label.is_empty() {
+            thread_transfer_desktop_title(member.server_label)
+        } else { desktop_id }
+        if member.location_kind == "wsl" && !member.distro.is_empty() {
+            return "$base · WSL ${member.distro}"
+        }
+        if base.is_empty() { return member.host_id.clone() }
+        return move base
+    }
+    if member.location_kind == "wsl" && !member.distro.is_empty() {
+        return "WSL · ${member.distro}"
+    }
+    "Local"
+}
+
+/// Members of the thread's logical project that can receive the move: on a
+/// different host than the thread's, not WSL and not disabled, in input order.
+pub fn thread_transfer_candidate_members(
+    source_host_known: bool,
+    source_host_key: str,
+    members: Vec<ThreadTransferMemberView>,
+) -> Vec<ThreadTransferMemberView> {
+    let out: Vec<ThreadTransferMemberView> = []
+    if !source_host_known { return move out }
+    for i in 0..members.len() {
+        let member = members[i]
+        if member.location_kind == "wsl" || member.disabled { continue }
+        if member.host_kind.is_empty() { continue }
+        if member.host_key == source_host_key { continue }
+        out.push(member.clone())
+    }
+    move out
+}
+
+/// Resolve one member row to its transfer target and host-side project id.
+pub fn thread_transfer_target_for_member(member: ThreadTransferMemberView) -> Option<ThreadTransferTargetView> {
+    if member.host_kind.is_empty() { return .None }
+    let label = thread_transfer_member_label(member)
+    let host_project_id = if member.host_id.is_empty() { member.id.clone() } else { member.host_id.clone() }
+    if host_project_id.is_empty() { return .None }
+    .Some(ThreadTransferTargetView {
+        key: member.host_key.clone(), label: move label, online: member.host_connected,
+        via_this_computer: member.via_this_computer, host_project_id: move host_project_id
+    })
+}
+
+/// Whether a transfer target is reachable now. Paired hosts read the live
+/// runtime status; the desktop's own host keeps the snapshot in the target.
+pub fn thread_transfer_target_online(
+    target: ThreadTransferTargetView,
+    runtime: Vec<ThreadTransferRuntimeStatus>,
+) -> bool {
+    if target.key.is_empty() { return target.online }
+    for i in 0..runtime.len() {
+        if runtime[i].key == target.key { return runtime[i].status == "online" }
+    }
+    false
+}
+
+/// Resolve the candidate members of one logical project into targets.
+pub fn thread_transfer_resolved_targets(
+    source_host_known: bool,
+    source_host_key: str,
+    members: Vec<ThreadTransferMemberView>,
+) -> Vec<ThreadTransferResolvedTarget> {
+    let candidates = thread_transfer_candidate_members(source_host_known, source_host_key, members)
+    let out: Vec<ThreadTransferResolvedTarget> = []
+    for i in 0..candidates.len() {
+        let member = candidates[i].clone()
+        let .Some(target) = thread_transfer_target_for_member(member) else { continue }
+        out.push(ThreadTransferResolvedTarget { member, target })
+    }
+    move out
+}
+
+/// The chooser's target: an explicit pick wins even while offline, otherwise
+/// the first online candidate, otherwise the first candidate. Restores the
+/// previous selection when it is still present.
+pub fn thread_transfer_select_target(
+    resolved: Vec<ThreadTransferResolvedTarget>,
+    runtime: Vec<ThreadTransferRuntimeStatus>,
+    picked_member_id: str,
+) -> Option<ThreadTransferResolvedTarget> {
+    if !picked_member_id.is_empty() {
+        for i in 0..resolved.len() {
+            if resolved[i].member.id == picked_member_id { return .Some(resolved[i].clone()) }
+        }
+    }
+    for i in 0..resolved.len() {
+        if thread_transfer_target_online(resolved[i].target, runtime) {
+            return .Some(resolved[i].clone())
+        }
+    }
+    if resolved.is_empty() { return .None }
+    .Some(resolved[0].clone())
+}
+
+/// Preview result carried by the preview controller and chooser.
+pub struct ThreadTransferPreviewResult {
+    pub source: protocol.ThreadTransferSource = protocol.ThreadTransferSource {}
+    pub project: Option<protocol.ThreadTransferPlanProject> = .None
+    pub agents: Vec<protocol.ThreadTransferAgent> = []
+    pub roster_agents: Option<Vec<protocol.ThreadTransferAgent>> = .None
+    pub source_agent_ready: bool = true
+    pub target_carries_crew: bool = false
+}
+
+/// UI chooser state: previous target selection, preview attempts and late
+/// replies from an earlier member or attempt never overwrite the current view.
+pub struct ThreadTransferChooser {
+    pub picked_member_id: str = ""
+    pub preview_member_id: str = ""
+    pub preview_attempt: u64 = 0
+    pub preview_loading: bool = false
+    pub preview: Option<ThreadTransferPreviewResult> = .None
+    pub preview_error: str = ""
+    pub revision: u64 = 0
+}
+
+pub fn ThreadTransferChooser.pick(mut chooser: ThreadTransferChooser, member_id: str) {
+    if chooser.picked_member_id != member_id {
+        chooser.picked_member_id = member_id.clone()
+        chooser.revision += 1
+    }
+}
+
+/// Restore the previous selection after the group changed: keep a still
+/// present pick, otherwise adopt the deterministic fallback and clear the
+/// preview that belonged to the member that disappeared.
+pub fn ThreadTransferChooser.restore(
+    mut chooser: ThreadTransferChooser,
+    resolved: Vec<ThreadTransferResolvedTarget>,
+    runtime: Vec<ThreadTransferRuntimeStatus>,
+) -> Option<ThreadTransferResolvedTarget> {
+    let selected = thread_transfer_select_target(resolved, runtime, chooser.picked_member_id)
+    let .Some(target) = selected else {
+        if !chooser.picked_member_id.is_empty() || chooser.preview_member_id != "" {
+            chooser.picked_member_id = ""
+            chooser.preview_member_id = ""
+            chooser.preview = .None
+            chooser.preview_loading = false
+            chooser.preview_error = ""
+            chooser.revision += 1
+        }
+        return .None
+    }
+    if target.member.id != chooser.picked_member_id {
+        chooser.picked_member_id = target.member.id.clone()
+        chooser.revision += 1
+    }
+    if chooser.preview_member_id != target.member.id {
+        chooser.preview = .None
+        chooser.preview_loading = false
+        chooser.preview_error = ""
+    }
+    .Some(target)
+}
+
+pub fn ThreadTransferChooser.preview_begin(mut chooser: ThreadTransferChooser, member_id: str) -> u64 {
+    chooser.preview_member_id = member_id.clone()
+    chooser.preview_attempt += 1
+    chooser.preview_loading = true
+    chooser.preview = .None
+    chooser.preview_error = ""
+    chooser.revision += 1
+    chooser.preview_attempt
+}
+
+pub fn ThreadTransferChooser.preview_retry(mut chooser: ThreadTransferChooser) -> u64 {
+    if chooser.preview_member_id.is_empty() { return 0 }
+    chooser.preview_attempt += 1
+    chooser.preview_loading = true
+    chooser.preview = .None
+    chooser.preview_error = ""
+    chooser.revision += 1
+    chooser.preview_attempt
+}
+
+pub fn ThreadTransferChooser.preview_complete(
+    mut chooser: ThreadTransferChooser,
+    member_id: str,
+    attempt: u64,
+    result: ThreadTransferPreviewResult,
+) -> bool {
+    if member_id != chooser.preview_member_id || attempt != chooser.preview_attempt ||
+        !chooser.preview_loading { return false }
+    chooser.preview = .Some(result.clone())
+    chooser.preview_loading = false
+    chooser.preview_error = ""
+    chooser.revision += 1
+    true
+}
+
+pub fn ThreadTransferChooser.preview_fail(
+    mut chooser: ThreadTransferChooser,
+    member_id: str,
+    attempt: u64,
+    error: str,
+) -> bool {
+    if member_id != chooser.preview_member_id || attempt != chooser.preview_attempt ||
+        !chooser.preview_loading { return false }
+    chooser.preview = .None
+    chooser.preview_loading = false
+    chooser.preview_error = error.clone()
+    chooser.revision += 1
+    true
+}
+
+pub fn ThreadTransferChooser.loaded(chooser: ThreadTransferChooser, member_id: str, online: bool) -> bool {
+    online && chooser.preview_member_id == member_id && !chooser.preview_loading &&
+        chooser.preview_error.is_empty() && chooser.preview.is_some()
+}
+
+/// One per-thread move lock; a second move of the same thread is refused
+/// before any host command is sent.
+pub struct ThreadTransferLocks {
+    priv moving: Vec<str> = []
+}
+
+pub fn ThreadTransferLocks.new() -> ThreadTransferLocks { ThreadTransferLocks {} }
+
+pub fn ThreadTransferLocks.try_begin(mut locks: ThreadTransferLocks, thread_id: str) -> bool {
+    if thread_id.is_empty() || locks.moving.contains(thread_id) { return false }
+    locks.moving.push(thread_id.clone())
+    true
+}
+
+pub fn ThreadTransferLocks.finish(mut locks: ThreadTransferLocks, thread_id: str) {
+    locks.moving.retain { id => id != thread_id }
+}
+
+pub fn ThreadTransferLocks.contains(locks: ThreadTransferLocks, thread_id: str) -> bool {
+    locks.moving.contains(thread_id)
+}
+
+pub struct ThreadTransferContinueChoice {
+    pub prompt: str = ""
+    pub automatic: bool = false
+}
+
+/// The follow-up sent on the target: a typed prompt stays visible and wins;
+/// otherwise a run stopped here resumes automatically without a chat bubble.
+pub fn thread_transfer_continue_choice(typed_prompt: str, interrupted: bool) -> ThreadTransferContinueChoice {
+    let trimmed = protocol.trim_js(typed_prompt)
+    if !trimmed.is_empty() {
+        return ThreadTransferContinueChoice { prompt: trimmed.clone(), automatic: false }
+    }
+    if interrupted {
+        return ThreadTransferContinueChoice {
+            prompt: THREAD_TRANSFER_CONTINUE_DEFAULT.clone(), automatic: true
+        }
+    }
+    ThreadTransferContinueChoice {}
+}
+
+/// A working source is only stopped when the caller explicitly consented to
+/// stopping it first; every other blocker refuses the move.
+pub fn thread_transfer_source_blocker_permits(blocker: str, stop_first: bool) -> bool {
+    if blocker.is_empty() { return true }
+    blocker == "busy" && stop_first
+}
+
+/// The source is archived only after an authoritative describe confirmed it
+/// is not busy. A failed describe leaves the source open.
+pub fn thread_transfer_should_archive(describe_ok: bool, blocker: str) -> bool {
+    describe_ok && blocker != "busy"
+}
+
+/// Validate the destination agent selection against the preview's slim agent
+/// capabilities. An empty result means the selection is accepted.
+pub fn thread_transfer_validate_agent_selection(
+    agents: Vec<protocol.ThreadTransferAgentSlim>,
+    kind: str,
+    config_json: str,
+) -> str {
+    let found = false
+    let capabilities = ""
+    for i in 0..agents.len() {
+        if agents[i].kind == kind {
+            found = true
+            capabilities = agents[i].capabilities.clone()
+            break
+        }
+    }
+    if !found { return THREAD_TRANSFER_MSG_CHOOSE_CHAT.clone() }
+    let root = std.json.Cursor.new(config_json)
+    if !((root.kind() ?? .Null) is .Object) { return THREAD_TRANSFER_MSG_INVALID_AGENT_CONFIG.clone() }
+    let model = root.str_or("model", "") ?? ""
+    let models = protocol.thread_transfer_gui_models_from_capabilities(capabilities)
+    if !models.contains(model) { return "Unknown model: $model" }
+    let effort = root.str_or("effort", "") ?? ""
+    if !effort.is_empty() {
+        let efforts = protocol.thread_transfer_gui_model_efforts(capabilities, model)
+        if !efforts.contains(effort) { return "Unsupported reasoning for $model: $effort" }
+    }
+    let fast = root.bool_or("fast", false) ?? false
+    if fast {
+        let selection = protocol.thread_transfer_gui_fast(capabilities, model)
+        if !selection.supported { return "Fast is not supported by $model" }
+        if !selection.available {
+            if !selection.reason.is_empty() { return selection.reason.clone() }
+            return "Fast is unavailable for $model"
+        }
+    }
+    ""
+}
+
+/// Portable owners list for the App action `destinations` result.
+pub fn thread_transfer_app_destinations(
+    source_host_known: bool,
+    source_host_key: str,
+    members: Vec<ThreadTransferMemberView>,
+) -> Vec<ThreadTransferDestination> {
+    let candidates = thread_transfer_candidate_members(source_host_known, source_host_key, members)
+    let out: Vec<ThreadTransferDestination> = []
+    for i in 0..candidates.len() {
+        let member = candidates[i]
+        let .Some(target) = thread_transfer_target_for_member(member) else { continue }
+        out.push(ThreadTransferDestination {
+            destination_project_id: member.id.clone(), project_name: member.name.clone(),
+            host_label: target.label.clone(), online: target.online
+        })
+    }
+    move out
+}
+
+/// Whether a destination member is selectable for preview/move.
+pub fn thread_transfer_app_find_destination(
+    resolved: Vec<ThreadTransferResolvedTarget>,
+    destination_project_id: str,
+) -> Option<ThreadTransferResolvedTarget> {
+    for i in 0..resolved.len() {
+        if resolved[i].member.id == destination_project_id { return .Some(resolved[i].clone()) }
+    }
+    .None
+}

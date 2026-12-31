@@ -1,0 +1,446 @@
+namespace state
+
+priv fn ss_test_title(full: str) -> str {
+    protocol.shell_summary_command_display(full).title
+}
+
+priv fn ss_test_display(full: str) -> protocol.ShellSummaryDisplay {
+    protocol.shell_summary_command_display(full)
+}
+
+priv fn ss_test_read(path: str, name: Option<str>) -> protocol.ShellSummaryAction {
+    protocol.ShellSummaryAction { kind: "read", path: .Some(path.clone()), name: name.clone() }
+}
+
+priv fn ss_test_list(path: Option<str>) -> protocol.ShellSummaryAction {
+    protocol.ShellSummaryAction { kind: "list", path: path.clone() }
+}
+
+priv fn ss_test_search(query: Option<str>, path: Option<str>) -> protocol.ShellSummaryAction {
+    protocol.ShellSummaryAction { kind: "search", query: query.clone(), path: path.clone() }
+}
+
+test "shell summary: describes Get-Content as a file view" {
+    let full = r"cd C:\proj && pwsh -Command 'Get-Content src/shared/contracts/agentInstance.ts'"
+    assert ss_test_title(full) == "View: agentInstance.ts"
+    let display = ss_test_display(full)
+    let .Some(parts) = display.parts else { assert false; return }
+    assert parts.prefix == "View: " && parts.path == "src/shared/contracts/agentInstance.ts" &&
+        parts.file_path == .Some(true)
+}
+
+test "shell summary: preserves Windows paths in PowerShell Get-Content -LiteralPath" {
+    let full = r"pwsh -Command 'Get-Content -LiteralPath C:\Users\sdsle\work\poracode\src\foo.ts'"
+    let display = ss_test_display(full)
+    assert display.title == "View: foo.ts"
+    let .Some(parts) = display.parts else { assert false; return }
+    assert parts.prefix == "View: "
+    assert parts.path == r"C:\Users\sdsle\work\poracode\src\foo.ts"
+    assert parts.file_path == .Some(true)
+}
+
+test "shell summary: uses Check: for lint/typecheck scripts" {
+    assert ss_test_title("cd /x && pnpm run lint") == "Check: pnpm run lint"
+    assert ss_test_title("npm run typecheck") == "Check: npm run typecheck"
+    assert ss_test_display("pnpm run test").kind == .Check
+}
+
+test "shell summary: labels oxfmt via pnpm exec" {
+    assert ss_test_title("cd /p && pnpm exec oxfmt a.ts b.ts") == "Format files"
+}
+
+test "shell summary: strips PowerShell cd …; before intent" {
+    let full = r#"cd "c:\Users\me\work\poracode"; pnpm exec oxfmt src/a.ts"#
+    assert ss_test_title(full) == "Format files"
+}
+
+test "shell summary: describes sed -n ranges as viewed lines" {
+    let full = r#"/bin/zsh -lc "sed -n '1,260p' src/supervisor/runtime.ts""#
+    let display = ss_test_display(full)
+    assert ss_test_title(full) == "View 1:260: src/supervisor/runtime.ts"
+    assert display.kind == .View
+    let .Some(parts) = display.parts else { assert false; return }
+    assert parts.prefix == "View 1:260: " && parts.path == "src/supervisor/runtime.ts"
+    assert parts.file_path.is_none()
+}
+
+test "shell summary: does not include a statement separator in a batched sed view path" {
+    let full = r#"/bin/zsh -lc "sed -n '1,80p' src/shared/settings.ts; sed -n '570,630p' src/shared/settings.ts""#
+    let display = ss_test_display(full)
+    assert display.title == "View 1:80: src/shared/settings.ts"
+    let .Some(parts) = display.parts else { assert false; return }
+    assert parts.prefix == "View 1:80: " && parts.path == "src/shared/settings.ts"
+}
+
+test "shell summary: describes ripgrep commands as searches" {
+    let full = r#"/bin/zsh -lc 'rg -n "agent status|AgentStatus" src/main src/supervisor src/shared -S'"#
+    assert ss_test_title(full) == "Search: \"agent status|AgentStatus\""
+    let display = ss_test_display(full)
+    assert display.kind == .Search
+    assert display.parts.is_none()
+}
+
+test "shell summary: describes plain grep commands as searches" {
+    let full = r#"grep -n "toastId" src/renderer/notifications.ts"#
+    assert ss_test_title(full) == "Search: \"toastId\" in src/renderer/notifications.ts"
+    assert ss_test_display(full).kind == .Search
+}
+
+test "shell summary: describes recursive grep with multiple paths as a search" {
+    let full = r#"grep -rn "filteredCommands" src/renderer src/shared"#
+    let display = ss_test_display(full)
+    assert display.title == "Search: \"filteredCommands\""
+    assert display.kind == .Search
+    assert display.parts.is_none()
+}
+
+test "shell summary: describes egrep/fgrep as searches" {
+    assert ss_test_display(r#"egrep -i "foo|bar" src/x.ts"#).kind == .Search
+    assert ss_test_display(r#"fgrep "literal" src/x.ts"#).kind == .Search
+}
+
+test "shell summary: handles grep -e PATTERN form" {
+    let full = r#"grep -rn -e "needle" src"#
+    assert ss_test_title(full) == "Search: \"needle\" in src"
+}
+
+test "shell summary: describes cat piped through sed as viewed lines" {
+    let full = r"cat node_modules/.modules.yaml 2>/dev/null | sed -n '1,180p'"
+    assert ss_test_title(full) == "View 1:180: node_modules/.modules.yaml"
+    assert ss_test_display(full).kind == .View
+}
+
+test "shell summary: describes cat piped through head as viewed lines" {
+    let full = "cat package.json 2>/dev/null | head -100"
+    assert ss_test_title(full) == "View 1:100: package.json"
+    let display = ss_test_display(full)
+    assert display.kind == .View
+    let .Some(parts) = display.parts else { assert false; return }
+    assert parts.prefix == "View 1:100: " && parts.path == "package.json"
+    assert parts.file_path.is_none()
+}
+
+test "shell summary: describes cat piped through head inside an && chain" {
+    let full = "cd /home/me/proj && echo \"=== ROOT ===\" && ls -la && echo \"=== package.json ===\" && cat package.json 2>/dev/null | head -100"
+    let display = ss_test_display(full)
+    assert display.title == "View 1:100: package.json"
+    assert display.kind == .View
+}
+
+test "shell summary: describes head -n N file as viewed lines" {
+    assert ss_test_title("head -n 40 src/supervisor/runtime.ts") == "View 1:40: src/supervisor/runtime.ts"
+    assert ss_test_display("head -40 src/supervisor/runtime.ts").kind == .View
+}
+
+test "shell summary: defaults a bare head to its 10-line window" {
+    assert ss_test_title("cat src/foo.ts | head") == "View 1:10: src/foo.ts"
+}
+
+test "shell summary: path-like string (21 chars)" {
+    assert ss_test_title("head src/foo.ts -n 40") == "View 1:40: src/foo.ts"
+}
+
+test "shell summary: path-like string (19 chars)" {
+    assert ss_test_title("head src/foo.ts -40") == "View 1:40: src/foo.ts"
+}
+
+test "shell summary: skips shell redirections when locating the head file operand" {
+    assert ss_test_title("head 2>/dev/null -100 package.json") == "View 1:100: package.json"
+}
+
+test "shell summary: keeps grep piped through head as a search, not a view" {
+    assert ss_test_display(r#"grep -n "foo" src/foo.ts | head -20"#).kind == .Search
+}
+
+test "shell summary: does not treat a filtered pipeline before head as a file view" {
+    assert ss_test_display("cat foo | grep x | head -20").kind != .View
+    assert ss_test_display("cat a | nl | grep x | head -20").kind != .View
+}
+
+test "shell summary: labels blank and pipe-only commands without crashing" {
+    assert ss_test_display("").kind == .Command
+    assert ss_test_display("   ").kind == .Command
+    assert ss_test_display("|").kind == .Command
+    assert ss_test_display(" | | ").kind == .Command
+    assert ss_test_display("bash -c ''").kind == .Command
+    assert ss_test_display("cd /tmp && ").kind == .Command
+}
+
+test "shell summary: does not treat head byte windows as line views" {
+    assert ss_test_display("cat src/foo.ts | head -c 200").kind == .Command
+    assert ss_test_display("head -c-200 src/foo.ts").kind == .Command
+}
+
+test "shell summary: describes find commands as searches" {
+    let full = "find node_modules/.pnpm -maxdepth 4 -type f -name 'vitest.mjs' | sed -n '1,80p'"
+    assert ss_test_title(full) == "Search: \"vitest.mjs\""
+    let display = ss_test_display(full)
+    assert display.kind == .Search
+    assert display.parts.is_none()
+}
+
+test "shell summary: describes directory listings and package manager commands" {
+    assert ss_test_title("ls -la node_modules/.pnpm/vitest@4.1.5") == "List: node_modules/.pnpm/vitest@4.1.5"
+    assert ss_test_display("ls -la node_modules").kind == .List
+
+    assert ss_test_title("pnpm install --force --offline") == "Install packages: pnpm install"
+    assert ss_test_display("pnpm install --prod=false").kind == .Install
+    assert ss_test_title("pnpm config list") == "Package config: pnpm config list"
+    assert ss_test_display("pnpm list --depth 0").kind == .List
+    assert ss_test_display("pnpm --version").kind == .Package
+}
+
+test "shell summary: marks git commands with git intent" {
+    assert ss_test_display("git diff -- src/foo.ts").kind == .Git
+}
+
+test "shell summary: undefined" {
+    let display = protocol.shell_summary_actions_display(.None)
+    assert display.is_none()
+}
+
+test "shell summary: empty array" {
+    let actions: Option<Vec<protocol.ShellSummaryAction>> = .Some([])
+    assert protocol.shell_summary_actions_display(actions).is_none()
+}
+
+test "shell summary: array with 1 element" {
+    let display = protocol.shell_summary_actions_display(.Some([
+        protocol.ShellSummaryAction { kind: "write", path: .Some("/a") }
+    ]))
+    assert display.is_none()
+}
+
+test "shell summary: array with 2 elements" {
+    let display = protocol.shell_summary_actions_display(.Some([
+        ss_test_read("/a", .None),
+        protocol.ShellSummaryAction { kind: "other" }
+    ]))
+    assert display.is_none()
+}
+
+test "shell summary: describes a single read action as a view with file parts" {
+    let display = protocol.shell_summary_actions_display(.Some([
+        ss_test_read(r"E:\repo\notes.txt", .Some("notes.txt"))
+    ]))
+    let .Some(found) = display else { assert false; return }
+    assert found.kind == .View && found.title == "View: notes.txt"
+    let .Some(parts) = found.parts else { assert false; return }
+    assert parts.prefix == "View: " && parts.path == r"E:\repo\notes.txt" &&
+        parts.file_path == .Some(true)
+}
+
+test "shell summary: marks read paths containing variables as non-file paths" {
+    let display = protocol.shell_summary_actions_display(.Some([
+        ss_test_read(r"$env:X\notes.txt", .None)
+    ]))
+    let .Some(found) = display else { assert false; return }
+    let .Some(parts) = found.parts else { assert false; return }
+    assert parts.file_path == .Some(false)
+}
+
+test "shell summary: list with explicit path" {
+    let display = protocol.shell_summary_actions_display(.Some([ss_test_list(.Some("/repo/src"))]))
+    let .Some(found) = display else { assert false; return }
+    assert found.title == "List: /repo/src" && found.kind == .List && found.parts.is_none()
+}
+
+test "shell summary: list with default path" {
+    let display = protocol.shell_summary_actions_display(.Some([ss_test_list(.None)]))
+    let .Some(found) = display else { assert false; return }
+    assert found.title == "List: ." && found.kind == .List && found.parts.is_none()
+}
+
+test "shell summary: absolute path uses basename scope" {
+    let display = protocol.shell_summary_actions_display(.Some([
+        ss_test_search(.Some("foo"), .Some(r"E:\repo\src"))
+    ]))
+    let .Some(found) = display else { assert false; return }
+    assert found.title == "Search: \"foo\" in src" && found.kind == .Search &&
+        found.parts.is_none()
+}
+
+test "shell summary: query without a path" {
+    let display = protocol.shell_summary_actions_display(.Some([
+        ss_test_search(.Some("foo"), .None)
+    ]))
+    let .Some(found) = display else { assert false; return }
+    assert found.title == "Search: \"foo\"" && found.kind == .Search
+}
+
+test "shell summary: path without a query" {
+    let display = protocol.shell_summary_actions_display(.Some([
+        ss_test_search(.None, .Some("src"))
+    ]))
+    let .Some(found) = display else { assert false; return }
+    assert found.title == "Search: src" && found.kind == .Search
+}
+
+test "shell summary: joins multiple read actions into one view title" {
+    let display = protocol.shell_summary_actions_display(.Some([
+        ss_test_read("/repo/a.ts", .Some("a.ts")),
+        ss_test_read("/repo/b.ts", .Some("b.ts"))
+    ]))
+    let .Some(found) = display else { assert false; return }
+    assert found.title == "View: a.ts, b.ts" && found.kind == .View && found.parts.is_none()
+}
+
+test "shell summary: summarizes mixed actions as first title plus a count" {
+    let display = protocol.shell_summary_actions_display(.Some([
+        ss_test_read("/repo/a.ts", .Some("a.ts")),
+        ss_test_search(.Some("foo"), .None)
+    ]))
+    let .Some(found) = display else { assert false; return }
+    assert found.title == "View: a.ts +1"
+    assert found.kind == .Search
+    assert found.parts.is_none()
+}
+
+test "shell summary: prefers provider actions over command-line heuristics" {
+    let command = r#"pwsh -Command "rg -n -i -C 2 'alpha|beta' MEMORY.md""#
+    let path = r"E:\repo\notes.txt"
+    let payload = "{\"command\":${std.json.encode(command)},\"actions\":[{\"kind\":\"read\",\"path\":${std.json.encode(path)},\"name\":\"notes.txt\"}]}"
+    let display = protocol.shell_summary_payload_display(std.json.Cursor.new(payload), command)
+    assert display.kind == .View
+    assert display.title == "View: notes.txt"
+    let .Some(parts) = display.parts else { assert false; return }
+    assert parts.path == r"E:\repo\notes.txt"
+}
+
+test "shell summary: falls back to heuristics without actions" {
+    let display = protocol.shell_summary_payload_display(
+        std.json.Cursor.new("{\"command\":\"git status\"}"),
+        "git status"
+    )
+    assert display.kind == .Git
+}
+
+test "shell summary: does not treat ripgrep context-count options as the pattern" {
+    let full = r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "rg -n -i -C 2 'alpha|beta' MEMORY.md""#
+    let display = ss_test_display(full)
+    assert display.title == "Search: \"alpha|beta\" in MEMORY.md"
+    assert display.kind == .Search
+}
+
+test "shell summary: collects repeated -e patterns into a +n suffix" {
+    let full = r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "rg -n -e 'answer' -e 'hello' -e 'guide' .""#
+    assert ss_test_display(full).title == "Search: \"answer\" +2"
+}
+
+test "shell summary: uses the full scoped message plus count for repeated patterns with one scope" {
+    let full = r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "rg -n -e 'answer' -e 'hello' -e 'guide' MEMORY.md""#
+    assert ss_test_display(full).title == "Search: \"answer\" in MEMORY.md +2"
+}
+
+test "shell summary: keeps grep option values out of the pattern" {
+    assert ss_test_display("grep -C 3 -e foo src/").title == "Search: \"foo\" in src/"
+    assert ss_test_display("rg --max-count 5 --glob '*.ts' needle src").title ==
+        "Search: \"needle\" in src"
+}
+
+test "shell summary: unescapes double-quoted -Command without mangling backslash paths" {
+    let full = r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "Get-Content -LiteralPath 'docs\\guide.md'""#
+    let display = ss_test_display(full)
+    assert display.kind == .View
+    let .Some(parts) = display.parts else { assert false; return }
+    assert parts.path == r"docs\guide.md"
+    assert display.title == "View: guide.md"
+}
+
+test "shell summary: preserves Windows paths containing a backslash followed by n inside double-quoted -Command" {
+    let full = r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "Get-Content -LiteralPath 'C:\\Users\\me\\node\\notes.md'""#
+    let display = ss_test_display(full)
+    let .Some(parts) = display.parts else { assert false; return }
+    assert parts.path == r"C:\Users\me\node\notes.md"
+}
+
+test "shell summary: resolves Join-Path variable assignments into a ranged view" {
+    let full = r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command '$repo = Join-Path (Get-Location) '"'src'; Get-Content -LiteralPath (Join-Path "'$repo '"'app.ts') | Select-Object -First 5""#
+    let display = ss_test_display(full)
+    assert display.kind == .View
+    assert display.title == "View 1:5: src/app.ts"
+    let .Some(parts) = display.parts else { assert false; return }
+    assert parts.path == "src/app.ts"
+    assert !parts.path.contains("(") && !parts.path.contains("$")
+}
+
+test "shell summary: rejects scripts containing non-view cmdlets" {
+    let full = r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command '$p = Join-Path (Get-Location) '"'notes.txt'; Get-Content -LiteralPath "'$p; Get-ChildItem -Force src | Select-Object Name'"#
+    let display = ss_test_display(full)
+    assert display.kind == .Command
+    assert display.title.starts_with("Run:")
+}
+
+test "shell summary: aggregates multiple Get-Content statements into one view" {
+    let full = r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "Get-Content -LiteralPath 'notes.txt'; Get-Content -LiteralPath 'docs\\guide.md'""#
+    let display = ss_test_display(full)
+    assert display.kind == .View
+    assert display.title == "View: notes.txt, guide.md"
+    assert display.parts.is_none()
+}
+
+test "shell summary: resolves environment variable paths literally with filePath disabled" {
+    let full = r#"pwsh -Command "$repo=Join-Path $env:LOCALAPPDATA 'X'; Get-Content -LiteralPath (Join-Path $repo 'cli.cpp') | Select-Object -Skip 410 -First 160""#
+    let display = ss_test_display(full)
+    assert display.kind == .View
+    assert display.title.contains("411:570")
+    let .Some(parts) = display.parts else { assert false; return }
+    assert parts.path.contains("cli.cpp")
+    assert parts.file_path == .Some(false)
+}
+
+test "shell summary: does not invent a view path from named-parameter Join-Path" {
+    let full = r#"pwsh -Command "$p = Join-Path -Path (Get-Location) -ChildPath 'notes.txt'; Get-Content -LiteralPath $p""#
+    let display = ss_test_display(full)
+    assert display.kind == .Command
+    assert display.title.starts_with("Run:")
+}
+
+priv fn ss_test_catalog() -> Catalog {
+    let messages = Map.new<str, str>()
+    messages.insert("Run", "Lancer")
+    messages.insert("View", "Voir")
+    messages.insert("Search", "Chercher")
+    messages.insert("List", "Lister")
+    messages.insert("Check", "Verifier")
+    messages.insert("Git", "Git-local")
+    messages.insert("Format files", "Formater")
+    messages.insert("Package manager", "Gestionnaire")
+    messages.insert("Install packages", "Installer")
+    messages.insert("List packages", "Paquets")
+    messages.insert("Package config", "Config paquets")
+    messages.insert("Search: \"{query}\" in {scope}", "Chercher «{query}» dans {scope}")
+    Catalog { locale: "xx", messages: move messages }
+}
+
+test "shell summary: state catalog labels resolve every exact msgid and search template" {
+    let catalog = ss_test_catalog()
+    assert shell_summary_catalog_title(catalog, "sed -n '2,9p' src/東京.ts") ==
+        "Voir 2:9: src/東京.ts"
+    let view = shell_summary_catalog_command_display(catalog, "sed -n '2,9p' src/東京.ts")
+    let .Some(parts) = view.parts else { assert false; return }
+    assert parts.prefix == "Voir 2:9: " && parts.path == "src/東京.ts"
+    assert shell_summary_catalog_title(catalog, "git status") == "Git-local: git status"
+    assert shell_summary_catalog_title(catalog, "pnpm exec oxfmt a.ts") == "Formater"
+    assert shell_summary_catalog_title(catalog, "pnpm --version") == "Gestionnaire: pnpm --version"
+    assert shell_summary_catalog_title(catalog, "pnpm install") == "Installer: pnpm install"
+    assert shell_summary_catalog_title(catalog, "pnpm list") == "Paquets: pnpm list"
+    assert shell_summary_catalog_title(catalog, "pnpm config list") == "Config paquets: pnpm config list"
+    assert shell_summary_catalog_title(catalog, "ls src") == "Lister: src"
+    assert shell_summary_catalog_title(catalog, "npm run lint") == "Verifier: npm run lint"
+    assert shell_summary_catalog_title(catalog, "echo hi") == "Lancer: echo hi"
+    assert shell_summary_catalog_title(catalog, "rg needle src") ==
+        "Chercher «needle» dans src"
+    assert shell_summary_catalog_view_prefix(catalog, .Some("1-5")) == "Voir 1:5: "
+    assert shell_summary_catalog_view_prefix(catalog, .Some("")) == "Voir: "
+    assert shell_summary_catalog_view_prefix(catalog, .None) == "Voir: "
+    let actions: Option<Vec<protocol.ShellSummaryAction>> = .Some([
+        ss_test_read("/repo/a.ts", .Some("a.ts"))
+    ])
+    let localized = shell_summary_catalog_actions_display(catalog, actions)
+    let .Some(found) = localized else { assert false; return }
+    assert found.title == "Voir: a.ts"
+    let payload = std.json.Cursor.new("{\"actions\":[{\"kind\":\"search\",\"query\":\"needle\",\"path\":\"/repo/src\"}]}")
+    let localized_payload = shell_summary_catalog_payload_display(catalog, payload, "")
+    assert localized_payload.title == "Chercher «needle» dans src"
+}

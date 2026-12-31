@@ -1,0 +1,146 @@
+namespace state
+
+priv fn activity_item(id: str, kind: str, payload: str) -> Item {
+    let item = Item { id: id.clone(), kind: kind.clone(), payload: payload.clone(), status: "completed" }
+    if kind != "reasoning" { let _ = replace_display(mut item, protocol.ToolCatalog {}, false) }
+    move item
+}
+
+priv fn edit_item(id: str, path: str, added: u64, removed: u64) -> Item {
+    let counts = if added + removed == 0 { "" } else { ",\"diffSummary\":{\"added\":$added,\"removed\":$removed}" }
+    activity_item(id,"file_change","{\"path\":${std.json.encode(path)},\"changeKind\":\"edit\"$counts}")
+}
+
+test "grouped commands honor canonical actions, refresh on a new payload and cache only a completed projection" {
+    let item = activity_item("cmd","command_execution","{\"command\":\"rg history src\"}")
+    assert item.category() == .Search
+    let list: Vec<Item> = [item.clone()]
+    let once = collect_group(list,0,list.len())
+    assert !once.edit_only && once.segments.len() == 1 && once.segments[0].edits == 0 && once.counts[0].category == .Search
+    let allocs = std.perf.heap_allocs()
+    for _i in 0..64 { assert item.category() == .Search }
+    assert std.perf.heap_allocs() == allocs
+    let t = Timeline.new("thread","")
+    item.status = "started"
+    t.append(move item)?
+    t.project_tools(protocol.ToolCatalog {})
+    assert t.items[0].category() == .Search
+    t.apply(protocol.RuntimeEvent { kind:"item.completed", thread:"thread", item:"cmd", payload:"{\"command\":\"pnpm run test\"}" })?
+    t.project_tools(protocol.ToolCatalog {})
+    assert t.items[0].category() == .Command && t.items[0].revision == 1
+    for (actions,category) in [
+        ("[{\"kind\":\"read\",\"path\":\"/repo/a.ts\"}]",protocol.Activity.View)
+        ("[{\"kind\":\"list\",\"path\":\"/repo\"}]",protocol.Activity.View)
+        ("[{\"kind\":\"search\",\"query\":\"foo\"}]",protocol.Activity.Search)
+        ("[{\"kind\":\"read\",\"path\":\"/repo/a.ts\"},{\"kind\":\"search\",\"query\":\"foo\"}]",protocol.Activity.Search)
+    ] {
+        let row = activity_item("actions","command_execution","{\"command\":\"pwsh -Command ...\",\"actions\":$actions}")
+        assert row.category() == category
+    }
+    let reasoning = activity_item("rt","reasoning","{}")
+    assert reasoning.category() == .Thought && grouped(reasoning)
+    for payload in ["{\"name\":\"mcp__crossagents__wait_for_agent\"}", "{\"name\":\"wait_for_agent\",\"serverId\":\"crossagents\"}"] {
+        assert activity_item("m","tool_call",payload).category() == .Mcp
+    }
+}
+
+test "segment consecutive same-file edits, absorb interleaved thoughts and never combine across an intervening call" {
+    let path = "src/foo.ts"
+    let one = edit_item("a",path,4,1)
+    let two = edit_item("b",path,2,3)
+    let thought = activity_item("r","reasoning","{}")
+    let read = activity_item("read","tool_call","{\"name\":\"Read\"}")
+    let together = collect_group([one.clone(),two.clone()],0,2)
+    assert together.edit_only && together.shared == path && together.segments.len() == 1
+    assert together.total == .Some(EditStats { added: 6, removed: 4 }) && together.segments[0].edits == 2
+    let mixed = collect_group([one.clone(),thought.clone(),two.clone(),thought.clone()],0,4)
+    assert mixed.segments.len() == 2 && mixed.segments[0].end == 3 && mixed.segments[1].first == 3
+    assert mixed.segments[0].edits == 2 && mixed.segments[0].stats == together.total
+    assert mixed.shared == path && mixed.total == together.total && mixed.edit_only
+    let separated = collect_group([one.clone(),read.clone(),two.clone()],0,3)
+    assert separated.segments.len() == 3 && separated.shared.is_empty() && !separated.edit_only
+    for segment in separated.segments { assert segment.edits == 0 && segment.end == segment.first + 1 }
+    let diff = collect_group([edit_item("a",path,1,0),edit_item("b",path,1,0),
+        edit_item("c","src/bar.ts",1,0),edit_item("d","src/bar.ts",2,0)],0,4)
+    assert diff.segments.len() == 2 && diff.edit_only && diff.shared.is_empty()
+    assert diff.segments[0].stats == .Some(EditStats { added:2,removed:0 }) && diff.segments[0].path == path
+    assert diff.segments[1].stats == .Some(EditStats { added:3,removed:0 }) && diff.segments[1].path == "src/bar.ts"
+    let partial = collect_group([edit_item("u",path,0,0),two.clone()],0,2)
+    assert partial.edit_only && partial.shared == path && partial.total.is_none() && partial.segments[0].stats.is_none()
+    let missing = collect_group([edit_item("a",path,0,0),edit_item("b",path,0,0)],0,2)
+    assert missing.edit_only && missing.total.is_none() && missing.shared == path && missing.segments[0].edits == 2
+    let single = collect_group([one.clone(),thought.clone()],0,2)
+    assert single.edit_only && single.shared.is_empty()
+    let normalized = collect_group([edit_item("a","src\\foo.ts",1,0),edit_item("b","./src//foo.ts",1,0)],0,2)
+    assert normalized.shared == "src\\foo.ts" && normalized.total == .Some(EditStats { added:2,removed:0 })
+    assert collect_group([one,edit_item("b","src/bar.ts",1,0)],0,2).shared.is_empty()
+    assert !collect_group([read,thought.clone()],0,2).edit_only
+    assert !collect_group([thought],0,1).edit_only && !collect_group([],0,0).edit_only
+}
+
+test "legacy line counts and hunk-only results contribute to the edit group and same-file run" {
+    let path = "src/shared/settings.ts"
+    let a = activity_item("a","file_change","{\"path\":\"$path\",\"changeKind\":\"edit\",\"result\":{\"linesAdded\":10,\"linesRemoved\":4}}")
+    let b = activity_item("b","file_change","{\"path\":\"$path\",\"changeKind\":\"edit\",\"result\":{\"diffString\":\"@@ -1 +1,2 @@\\n-a\\n+b\\n+c\\n\"}}")
+    let group = collect_group([edit_item("other","src/shared/memory.ts",13,6),a,b],0,3)
+    assert group.total == .Some(EditStats { added:25, removed:11 })
+    assert group.counts.len() == 1 && group.counts[0].category == .Edit && group.counts[0].count == 3
+    assert group.segments.len() == 2 && group.segments[1].edits == 2 && group.segments[1].path == path
+    assert group.segments[1].stats == .Some(EditStats { added:12,removed:5 })
+}
+
+test "label aliases, singular and plural categories, command verbs and unknown labels" {
+    for (name,expected) in [
+        ("Read","view"),("NotebookRead","view"),("Grep","search"),("Glob","search"),("WebSearch","search"),("ToolSearch","search")
+        ("Edit","edit"),("Write","edit"),("MultiEdit","edit"),("ApplyPatch","edit"),("apply_patch","edit")
+        ("Bash","command"),("KillShell","command"),("UnknownTool","tool"),("","tool")
+        ("Reading src/foo.ts","view"),("viewing image","view"),("Read /etc/hosts","view")
+        ("Editing src/foo.ts","edit"),("writing config","edit"),("Creating snapshot","edit")
+        ("Running tests","command"),("shell command","command"),("not classified","tool")
+    ] { assert protocol.tool_label_category(name).name() == expected }
+    for (word,category) in [
+        ("view","view"),("views","view"),("search","search"),("searches","search"),("edit","edit")
+        ("edits","edit"),("command","command"),("commands","command"),("MCP","mcp"),("MCPs","mcp")
+        ("tool","tool"),("tools","tool"),("Edits","edit"),("COMMAND","command"),("plan","plan"),("plans","plan")
+    ] {
+        let .Some(actual) = protocol.summary_category(word) else { assert false; return }
+        assert actual.name() == category
+    }
+    assert protocol.summary_category("").is_none() && protocol.summary_category("unknown").is_none()
+    assert protocol.persisted_category("3 edits, 4 views, 2 edits") == .Some(.Edit)
+    assert protocol.persisted_category("1 plan, 1 MCP") == .Some(.Mcp)
+    assert protocol.persisted_category("5 bogus") == .None
+}
+
+test "plan counts, ties and delegate precedence preserve the original activity distinction" {
+    let thought = activity_item("r","reasoning","{}")
+    let other = activity_item("a","tool_call","{\"name\":\"manage_task\"}")
+    let mcp = activity_item("b","tool_call","{\"name\":\"mcp__fixture__lookup\"}")
+    let first = activity_item("c","tool_call","{\"name\":\"plan_handoff\",\"kind\":\"other\"}")
+    let second = activity_item("d","tool_call","{\"name\":\"plan_review\",\"kind\":\"other\"}")
+    let many = collect_group([thought.clone(),other.clone(),mcp.clone(),first.clone(),second],0,5)
+    assert many.counts.len() == 4 && many.counts[0].label == "2 plans" && many.counts[0].category == .Plan
+    assert many.counts[1].category == .Mcp && many.counts[2].category == .Tool && many.counts[3].category == .Thought
+    let tied = collect_group([thought,other,mcp,first],0,4)
+    assert tied.counts[0].category == .Mcp && tied.counts[1].category == .Plan && tied.counts[1].label == "1 plan"
+    assert tied.counts[2].category == .Tool && tied.counts[3].category == .Thought
+    for name in ["plan_handoff","plan_review","EnterPlanMode","enter_plan_mode","ExitPlanMode","exit_plan_mode"] {
+        assert protocol.tool_label_category(name) == .Plan
+    }
+    for (kind, data, expected) in [
+        ("tool_call","{\"name\":\"plan_review\",\"serverId\":\"srv\"}",protocol.Activity.Mcp)
+        ("mcp_tool_call","{\"name\":\"plan_review\"}",protocol.Activity.Mcp)
+        ("tool_call","{\"name\":\"plan_review\",\"isSubAgent\":true}",protocol.Activity.Command)
+        ("tool_call","{\"name\":\"plan_handoff\",\"isCrossagent\":true}",protocol.Activity.Command)
+    ] { assert activity_item("item",kind,data).category() == expected }
+}
+
+test "group image indicator is used only if every view is an image" {
+    for (suffix, images) in [("jpg",true),("ts",false)] {
+        let a = activity_item("a","dynamic_tool_call","{\"name\":\"Read\",\"args\":{\"file_path\":\"/w/a.png\"}}")
+        let b = activity_item("b","dynamic_tool_call","{\"name\":\"Read\",\"args\":{\"file_path\":\"/w/b.$suffix\"}}")
+        let group = collect_group([a,b],0,2)
+        assert group.counts.len() == 1 && group.counts[0].category == .View
+        assert group.counts[0].count == 2 && group.counts[0].label == "2 views" && group.counts[0].image == images
+    }
+}

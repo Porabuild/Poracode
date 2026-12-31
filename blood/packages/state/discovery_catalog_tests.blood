@@ -1,0 +1,364 @@
+namespace state
+
+priv fn disc_cat_open_section(effect: DiscoveryNewsEffect) -> str {
+    match effect {
+        .OpenSettings { section } => section.clone(),
+        _ => ""
+    }
+}
+
+priv fn disc_cat_open_command(effect: DiscoveryNewsEffect) -> str {
+    match effect {
+        .RunAppCommand { command_id } => command_id.clone(),
+        _ => ""
+    }
+}
+
+priv fn disc_cat_feature(id: str) -> DiscoveryFeature {
+    for feature in discovery_catalog() { if feature.id == id { return feature.clone() } }
+    DiscoveryFeature { id: "", covers: [], icon: "", pitch_key: "", action_key: "", open: .Schedules }
+}
+
+priv fn disc_cat_context() -> DiscoveryContext {
+    DiscoveryContext { ready_agents: 3u64, desktop_host: true }
+}
+
+priv fn disc_cat_subset() -> Vec<DiscoveryFeature> {
+    let out: Vec<DiscoveryFeature> = []
+    for id in ["crews", "schedules", "chrome-extension"] {
+        if discovery_find_feature(id) is .Some(feature) { out.push(feature) }
+    }
+    move out
+}
+
+priv fn disc_cat_pick_ids(picks: Vec<DiscoveryPick>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for pick in picks { ids.push(pick.feature.id.clone()) }
+    move ids
+}
+
+priv fn disc_cat_releases() -> Vec<protocol.Release> {
+    [
+        protocol.Release {
+            version: "1.9.0", date: "2026-11-01", title: "T", summary: "S"
+            changes: [
+                protocol.ReleaseChange {
+                    kind: "added", label: "Schedules", text: "Run agents on a schedule."
+                    headline: "Run agents on a schedule", feature: "schedules"
+                },
+                protocol.ReleaseChange { kind: "added", text: "Unknown feature.", feature: "teleport" }
+            ]
+        },
+        protocol.Release {
+            version: "1.7.0", date: "2026-08-01", title: "Old", summary: "S"
+            changes: [protocol.ReleaseChange { kind: "added", text: "Old crews.", feature: "crews" }]
+        }
+    ]
+}
+
+test "feature catalog: decides whether to promote every surface exactly once" {
+    let surfaces = discovery_surfaces()
+    assert surfaces.len() == 39u64
+    assert discovery_coverage_complete()
+    for surface in surfaces {
+        let row = discovery_surface_coverage(surface)
+        assert row.promoted != row.skipped
+        if row.promoted {
+            assert !row.feature.is_empty() && discovery_find_feature(row.feature).is_some()
+        } else {
+            assert !row.reason.is_empty()
+        }
+    }
+    let unknown = discovery_surface_coverage("settings:removed")
+    assert !unknown.promoted && !unknown.skipped
+}
+
+test "feature catalog: has exactly one catalog entry per shared feature id" {
+    let ids = discovery_catalog_ids()
+    ids.sort()
+    let shared = discovery_shared_feature_ids()
+    shared.sort()
+    assert ids == shared
+    assert ids.len() == 17u64
+    let unique = Set.new<str>()
+    for id in ids { assert unique.insert(id.clone()) }
+    assert unique.len() == 17u64
+}
+
+test "feature catalog: does not list removed surfaces" {
+    assert discovery_removed_surfaces().is_empty()
+    for feature in discovery_catalog() {
+        for key in feature.covers { assert discovery_surface_known(key) }
+    }
+    for row in discovery_not_promoted() {
+        assert discovery_surface_known(row.key) && !row.reason.is_empty()
+    }
+}
+
+test "feature catalog: skips features already used or opened" {
+    let signals = DiscoverySignals {}
+    let _ = discovery_signal_record(mut signals, "view:schedules", 10u64)
+    let context = DiscoveryContext { saved_crews: 1u64, ready_agents: 3u64, signals }
+    let rng = NewsRandom { value: 42u32 }
+    let picks = discovery_pick(disc_cat_subset(), context, DiscoveryPickOptions { count: 3u64 }, mut rng)
+    assert disc_cat_pick_ids(picks) == ["chrome-extension"]
+}
+
+test "feature catalog: only suggests what fits the setup" {
+    let context = DiscoveryContext { ready_agents: 1u64, desktop_host: false }
+    let rng = NewsRandom { value: 42u32 }
+    let picks = discovery_pick(disc_cat_subset(), context, DiscoveryPickOptions { count: 3u64 }, mut rng)
+    assert disc_cat_pick_ids(picks) == ["schedules"]
+}
+
+test "feature catalog: respects closing, the showing cap, and the weekly cooldown" {
+    let now = 1_800_000_000_000u64
+    let history = DiscoveryHistory {}
+    history.entries.insert("schedules", DiscoveryHistoryEntry { count: 3.0, last_shown_at: 0.0 })
+    history.entries.insert("chrome-extension", DiscoveryHistoryEntry {
+        count: 1.0, last_shown_at: (now - DISCOVERY_COOLDOWN_MS / 2u64).to_f64()
+    })
+    let hidden: Vec<str> = ["discover:crews"]
+    let rng = NewsRandom { value: 42u32 }
+    let picks = discovery_pick(disc_cat_subset(), disc_cat_context(), DiscoveryPickOptions {
+        history, hidden, now_ms: now, count: 3u64
+    }, mut rng)
+    assert picks.is_empty()
+    let boundary = DiscoveryHistory {}
+    boundary.entries.insert("schedules", DiscoveryHistoryEntry {
+        count: DISCOVERY_MAX_SHOWINGS.to_f64() - 1.0, last_shown_at: (now - DISCOVERY_COOLDOWN_MS).to_f64()
+    })
+    boundary.entries.insert("chrome-extension", DiscoveryHistoryEntry {
+        count: 1.0, last_shown_at: (now - DISCOVERY_COOLDOWN_MS + 1u64).to_f64()
+    })
+    let rng2 = NewsRandom { value: 42u32 }
+    let hidden_boundary: Vec<str> = ["discover:crews"]
+    let allowed = discovery_pick(disc_cat_subset(), disc_cat_context(), DiscoveryPickOptions {
+        history: boundary, hidden: hidden_boundary, now_ms: now, count: 3u64
+    }, mut rng2)
+    assert disc_cat_pick_ids(allowed) == ["schedules"]
+}
+
+test "feature catalog: leads with a feature a recent release introduced" {
+    let releases = disc_cat_releases()
+    let parsed_now = std.time.parse_rfc3339("2026-11-10T12:00:00Z") catch { std.Malformed { .. } => return }
+    let now = (parsed_now.ns / 1000000).to_u64()
+    let notes = discovery_new_features(releases, "1.9.0", now)
+    assert notes.len() == 1u64 && notes[0].feature_id == "schedules" && notes[0].version == "1.9.0"
+    let rng3 = NewsRandom { value: 42u32 }
+    let picks = discovery_pick(disc_cat_subset(), disc_cat_context(), DiscoveryPickOptions {
+        new_features: notes.clone(), now_ms: now, count: 2u64
+    }, mut rng3)
+    assert picks.len() == 2u64 && picks[0].feature.id == "schedules"
+    let .Some(note) = picks[0].new_in else { assert false; return }
+    assert note.version == "1.9.0" && note.change.headline == "Run agents on a schedule"
+    assert discovery_new_features(releases, "1.8.0", now).is_empty()
+    let future: Vec<protocol.Release> = [protocol.Release {
+        version: "1.9.1", date: "2026-11-11", title: "F", summary: "S"
+        changes: [protocol.ReleaseChange { kind: "added", text: "Future.", feature: "schedules" }]
+    }]
+    assert discovery_new_features(future, "1.9.1", now).is_empty()
+    let older: Vec<protocol.Release> = [protocol.Release {
+        version: "1.9.0", date: "2026-10-01", title: "O", summary: "S"
+        changes: [protocol.ReleaseChange { kind: "added", text: "Old.", feature: "schedules" }]
+    }]
+    assert discovery_new_features(older, "1.9.0", now).is_empty()
+    let competing: Vec<protocol.Release> = [
+        protocol.Release {
+            version: "1.8.5", date: "2026-11-02", title: "B", summary: "S"
+            changes: [
+                protocol.ReleaseChange { kind: "added", text: "Older notes.", feature: "schedules" },
+                protocol.ReleaseChange { kind: "added", text: "Oldest wins no.", feature: "schedules" }
+            ]
+        },
+        protocol.Release {
+            version: "1.9.0", date: "2026-11-01", title: "A", summary: "S"
+            changes: [
+                protocol.ReleaseChange { kind: "added", text: "Newest first.", feature: "schedules" },
+                protocol.ReleaseChange { kind: "added", text: "Second change skipped.", feature: "schedules" }
+            ]
+        }
+    ]
+    let ranked = discovery_new_features(competing, "1.9.0", now)
+    assert ranked.len() == 1u64 && ranked[0].version == "1.9.0" && ranked[0].change.text == "Newest first."
+}
+
+test "feature catalog: open declarations and catalog msgids stay explicit" {
+    let .Some(crews) = discovery_find_feature("crews") else { assert false; return }
+    assert crews.pitch_key == "Let several agents split one task with a crew"
+    assert crews.action_key == "Try a crew"
+    assert disc_cat_open_section(discovery_open_effect(crews.open)) == "crews"
+    let .Some(browser) = discovery_find_feature("browser") else { assert false; return }
+    assert disc_cat_open_command(discovery_open_effect(browser.open)) == "browser.toggle"
+    let .Some(schedules) = discovery_find_feature("schedules") else { assert false; return }
+    let schedule_open = false
+    match discovery_open_effect(schedules.open) {
+        .OpenSchedules => schedule_open = true
+        _ => ()
+    }
+    assert schedule_open
+    let .Some(pulls) = discovery_find_feature("pull-requests") else { assert false; return }
+    let pull_open = false
+    match discovery_open_effect(pulls.open) {
+        .OpenPullRequests => pull_open = true
+        _ => ()
+    }
+    assert pull_open
+    assert discovery_feature_effect("teleport").is_none()
+    for feature in discovery_catalog() {
+        assert !feature.pitch_key.is_empty() && !feature.action_key.is_empty() && !feature.icon.is_empty()
+    }
+}
+
+test "useFeatureContext: starts a remount from the settled schedule count" {
+    let cache = DiscoveryScheduleCache {}
+    let first = discovery_schedule_mount(mut cache)
+    assert first.count.is_none() && first.request
+    assert discovery_schedule_settle(mut cache, first.token, true, 2u64)
+    let second = discovery_schedule_mount(mut cache)
+    assert second.count == .Some(2u64) && !second.request && second.token == first.token
+    assert !cache.in_flight && cache.settled == .Some(2u64)
+    let failing = DiscoveryScheduleCache {}
+    let failed = discovery_schedule_mount(mut failing)
+    assert discovery_schedule_settle(mut failing, failed.token + 1u64, true, 9u64) == false
+    assert failing.in_flight && failing.settled.is_none()
+    assert discovery_schedule_settle(mut failing, failed.token, false, 0u64)
+    let retry = discovery_schedule_mount(mut failing)
+    assert retry.count.is_none() && !retry.request && !failing.in_flight
+}
+
+test "feature discovery signals: allowlist, dedupe, cap and store parsing" {
+    assert discovery_signal_tracked("settings:crews") && discovery_signal_tracked("view:schedules")
+    assert discovery_signal_tracked("panel:browser") && discovery_signal_tracked("command:browser.toggle")
+    assert discovery_signal_tracked("command:git.open") && discovery_signal_tracked("command:composer.start-dictation")
+    assert !discovery_signal_tracked("command:script.build.run")
+    assert !discovery_signal_tracked("command:chat.command.compact")
+    let signals = discovery_signals_read("not json")
+    assert signals.timestamps.is_empty()
+    let malformed = discovery_signals_read(r#"{"a":1,"bad":"x","b":null}"#)
+    assert malformed.timestamps.len() == 1u64 && malformed.timestamps.get("a")? == 1.0
+    let tracked = discovery_signals_read("{}")
+    assert discovery_signal_record(mut tracked, "command:browser.toggle", 50u64)
+    assert !discovery_signal_record(mut tracked, "command:browser.toggle", 99u64)
+    assert !discovery_signal_record(mut tracked, "command:script.build.run", 99u64)
+    assert tracked.timestamps.get("command:browser.toggle")? == 50.0
+    let applied_signals = discovery_signals_read("{}")
+    assert discovery_signals_apply(mut applied_signals, ["settings:audio", "settings:audio"], 70u64)
+    assert discovery_signals_has(applied_signals, "settings:audio")
+    let roundtrip = discovery_signals_read(applied_signals.json())
+    assert roundtrip.timestamps.len() == 1u64 && roundtrip.timestamps.get("settings:audio")? == 70.0
+    let capped = discovery_signals_read("{}")
+    for i in 0..300u64 {
+        let _ = discovery_signal_record(mut capped, "view:view-$i", i + 1u64)
+    }
+    assert capped.timestamps.len() == DISCOVERY_MAX_SIGNALS
+    assert !capped.timestamps.contains("view:view-0") && capped.timestamps.contains("view:view-299")
+}
+
+test "feature discovery signals: panel and app transitions recognize surfaces" {
+    let base = DiscoveryPanelView {}
+    let open = DiscoveryPanelView { settings_open: true, active_settings_section: "crews" }
+    assert discovery_panel_signals(base, open) == ["settings:crews"]
+    let still = DiscoveryPanelView { settings_open: true, active_settings_section: "crews" }
+    assert discovery_panel_signals(open, still).is_empty()
+    let closed = DiscoveryPanelView { settings_open: false, active_settings_section: "crews" }
+    assert discovery_panel_signals(still, closed).is_empty()
+    let moved = DiscoveryPanelView { settings_open: true, active_settings_section: "plugins" }
+    assert discovery_panel_signals(closed, moved) == ["settings:plugins"]
+    let active = DiscoveryPanelView {
+        settings_open: false, active_settings_section: "skills"
+        automations_overlay_open: true, right_panel_tab: "browser"
+        browser_panel_open: true, usage_panel_open: true
+    }
+    assert discovery_panel_signals(base, active) == ["view:schedules", "panel:browser", "panel:browser", "panel:usage"]
+    assert discovery_panel_signals(active, active).is_empty()
+    let app_a = DiscoveryAppView {}
+    let app_b = DiscoveryAppView { view_kind: "schedules" }
+    assert discovery_app_signals(app_a, app_b) == ["view:schedules"]
+    assert discovery_app_signals(app_b, app_b).is_empty()
+}
+
+test "feature discovery context: mcp matching, stats and feature usage rules" {
+    let raw = r##"{"scope":"device","device":{"id":"dev","label":"Host","platform":"darwin"},"generatedAt":1,"timezoneOffsetMinutes":0,"identity":{"name":"F","handle":"f","avatarColor":"#663399"},"totals":{"totalThreads":0,"totalPrompts":0,"messagesSent":0,"goalsSet":0,"longestTaskMs":0,"currentStreakDays":0,"longestStreakDays":0,"activeDays":0},"promptHeatmap":{"metric":"prompts","windowDays":7,"max":0,"cells":[]},"insights":{"fastModePercent":0,"skillsExplored":2,"totalSkillsUsed":2,"workflowRuns":0,"subagentRuns":1,"mcpToolCalls":3},"mcps":[{"name":"Browser","displayName":"Browser","kind":"mcp","runCount":1},{"name":"mcp__computer_use__tools","displayName":"CU","kind":"mcp","runCount":2},{"name":"chrome","displayName":"Chrome","kind":"mcp","runCount":0}],"aiActions":[{"type":"commit","label":"AI commits","count":1}]}"##
+    let .Some(stats) = protocol.profile_core_stats(raw) else { assert false; return }
+    let context = DiscoveryContext { stats: .Some(stats) }
+    assert discovery_mcp_row_matches(" browser ", "browser")
+    assert discovery_mcp_row_matches("browser__tools", "browser")
+    assert discovery_mcp_row_matches("browser.extra", "browser")
+    assert discovery_mcp_row_matches("MCP__computer_use__x", "computer_use")
+    assert !discovery_mcp_row_matches("browser-other", "browser")
+    assert discovery_used_mcp(context, "browser") && discovery_used_mcp(context, "computer_use")
+    assert !discovery_used_mcp(context, "chrome")
+    assert discovery_ai_git_used(context) && discovery_subagent_used(context) && discovery_skills_explored(context)
+    assert discovery_feature_used(disc_cat_feature("skills"), context)
+    assert discovery_feature_used(disc_cat_feature("ai-git"), context)
+    assert discovery_feature_used(disc_cat_feature("crossagents"), context)
+    assert !discovery_feature_used(disc_cat_feature("chrome-extension"), context)
+    let full = DiscoveryContext {
+        saved_crews: 1u64, threads_in_worktree: true, threads_with_pull_request: true
+        schedules: .Some(1u64), mcp_servers: 1u64, installed_plugins: 1u64, custom_themes: 1u64
+        workspaces: 1u64, remote_access_enabled: true, remote_servers: 1u64
+        ready_agents: 2u64, desktop_host: true
+    }
+    for id in ["crews", "worktrees", "pull-requests", "schedules", "mcp-servers", "plugins",
+        "custom-themes", "remote-access", "workspaces"] {
+        assert discovery_feature_used(disc_cat_feature(id), full)
+    }
+    let signals = DiscoverySignals {}
+    let _ = discovery_signal_record(mut signals, "settings:import", 1u64)
+    let _ = discovery_signal_record(mut signals, "settings:audio", 1u64)
+    let _ = discovery_signal_record(mut signals, "panel:browser", 1u64)
+    let signal_context = DiscoveryContext { signals }
+    for id in ["session-import", "voice-input", "browser"] {
+        assert discovery_feature_used(disc_cat_feature(id), signal_context)
+    }
+    assert discovery_feature_used(disc_cat_feature("schedules"), DiscoveryContext { schedules: .Some(1u64) })
+    assert !discovery_feature_relevant(disc_cat_feature("crews"), DiscoveryContext { ready_agents: 1u64 })
+    assert !discovery_feature_relevant(disc_cat_feature("chrome-extension"), DiscoveryContext { desktop_host: false })
+}
+
+test "feature catalog property: seeded picks stay eligible, unique and fresh first" (seed: u64) {
+    let hidden: Vec<str> = []
+    if seed % 5u64 == 0u64 { hidden.push("discover:crews") }
+    if seed % 7u64 == 0u64 { hidden.push("discover:plugins") }
+    let history = DiscoveryHistory {}
+    if seed % 3u64 == 0u64 {
+        history.entries.insert("schedules", DiscoveryHistoryEntry {
+            count: 1.0 + (seed % 3u64).to_f64(), last_shown_at: 100.0
+        })
+    }
+    if seed % 4u64 == 0u64 {
+        history.entries.insert("mcp-servers", DiscoveryHistoryEntry {
+            count: DISCOVERY_MAX_SHOWINGS.to_f64(), last_shown_at: 0.0
+        })
+    }
+    let signals = DiscoverySignals {}
+    if seed % 6u64 == 0u64 { let _ = discovery_signal_record(mut signals, "view:schedules", 1u64) }
+    let context = DiscoveryContext {
+        signals, saved_crews: if seed % 11u64 == 0u64 { 1u64 } else { 0u64 }
+        ready_agents: seed % 4u64, desktop_host: seed % 9u64 != 0u64
+        workspaces: seed % 13u64, custom_themes: seed % 17u64
+        schedules: if seed % 19u64 == 0u64 { .Some(1u64) } else { .None }
+    }
+    let releases = disc_cat_releases()
+    let parsed_now = std.time.parse_rfc3339("2026-11-10T12:00:00Z") catch { std.Malformed { .. } => return }
+    let now = (parsed_now.ns / 1000000).to_u64()
+    let notes = discovery_new_features(releases, "1.9.0", now)
+    let count = seed % 19u64
+    let rng = NewsRandom { value: seed.to_u32() }
+    let picks = discovery_pick(discovery_catalog(), context, DiscoveryPickOptions {
+        history, hidden, new_features: notes, now_ms: now, count
+    }, mut rng)
+    assert picks.len() <= count
+    let ids = Set.new<str>()
+    let saw_rest = false
+    for pick in picks {
+        assert ids.insert(pick.feature.id.clone())
+        assert discovery_feature_relevant(pick.feature, context)
+        assert !discovery_feature_used(pick.feature, context)
+        assert pick.feature.id != "crews" || seed % 5u64 != 0u64
+        assert pick.feature.id != "plugins" || seed % 7u64 != 0u64
+        if pick.new_in is .None { saw_rest = true }
+        if pick.new_in is .Some(_) { assert !saw_rest }
+    }
+}

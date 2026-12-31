@@ -1,0 +1,312 @@
+namespace ui_app
+
+pub fn project_options_section_label(s: Model, section: state.ProjectOptionsSection) -> str {
+    match section {
+        .General => s.catalog.text("General"), .Repositories => s.catalog.text("Repositories")
+        .Worktrees => s.catalog.text("Worktrees"), .Actions => s.catalog.text("Actions")
+        .Skills => s.catalog.text("Skills"), .Memory => s.catalog.text("Memory")
+        .Mcp => s.catalog.text("MCP Servers"), .Plugins => s.catalog.text("Plugins")
+        .Search => s.catalog.text("Search")
+    }
+}
+
+pub fn po_section_icon(mut v: ui.View<Msg>, key: str, section: state.ProjectOptionsSection, side: f32, tint: poraui.core.RgbaColor) {
+    match section {
+        .General => draw_icon(mut v, key, .Settings2, side, tint, "")
+        .Repositories => draw_icon(mut v,key,.FolderGit2, side, tint)
+        .Worktrees => draw_icon(mut v,key,.GitFork, side, tint)
+        .Actions => draw_icon(mut v, key, .Play, side, tint, "")
+        .Skills => draw_icon(mut v, key, .Box, side, tint, "")
+        .Memory => draw_icon(mut v,key,.Brain, side, tint)
+        .Mcp => draw_icon(mut v,key,.Cable, side, tint)
+        .Plugins => draw_icon(mut v, key, .Puzzle, side, tint, "")
+        .Search => draw_icon(mut v, key, .Search, side, tint, "")
+    }
+}
+
+pub fn po_section_list(s: Model) -> Vec<state.ProjectOptionsSection> {
+    let items: Vec<state.ProjectOptionsSection> = [.General]
+    if s.project_options.has_repositories() { items.push(.Repositories) }
+    items.push(.Worktrees)
+    items.push(.Actions)
+    items.push(.Skills)
+    items.push(.Memory)
+    items.push(.Mcp)
+    items.push(.Plugins)
+    items.push(.Search)
+    move items
+}
+
+pub fn po_page_bg(t: poraui.theme.Theme) -> poraui.core.RgbaColor {
+    t.background
+}
+
+pub fn po_compact_bg(t: poraui.theme.Theme) -> poraui.core.RgbaColor {
+    t.background
+}
+
+pub fn po_border(t: poraui.theme.Theme) -> poraui.core.RgbaColor {
+    t.border
+}
+
+priv fn po_sidebar_row_bg(s: Model) -> poraui.core.RgbaColor {
+    sidebar_row_active_color(s)
+}
+
+priv fn po_sidebar_hover(t: poraui.theme.Theme) -> poraui.core.RgbaColor {
+    poraui.core.with_alpha(t.foreground, 0.06)
+}
+
+priv fn po_sidebar_nav(s: Model, mut v: ui.View<Msg>, index: u64, section: state.ProjectOptionsSection, active: bool, t: poraui.theme.Theme, height: f32, icon_side: f32) {
+    let label = project_options_section_label(s, section)
+    let bg = if active { po_sidebar_row_bg(s) } else { poraui.core.with_alpha(t.foreground,0.0) }
+    let ink = if active { t.foreground } else { t.muted }
+    v.stack_at("row", index, ui.Box { w: .Fill, h: .Fixed(height) }) { mut v =>
+        let style = ui.Style {
+            bg: .Some(poraui.ink(bg)), hover_bg: .Some(poraui.ink(po_sidebar_hover(t)))
+            pressed_bg: .Some(poraui.ink(po_sidebar_hover(t))), color: .Some(ui.Color.clear())
+            pad: ui.Insets.zero(), radius:6.0
+        }
+        v.button_box("action", label, .Fill, .Fill, v.style(style),
+            .ProjectOptions(.Section { section }))
+        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.decorative()
+            po_section_icon(mut v, "icon", section, icon_side, ink)
+            v.text_box("label", label, .Fill, .Fixed(20.0), v.style(ui.Style {
+                font: ui.Font { size_pt: 14.0, face: ui.FACE_REGULAR, explicit_face: true, line_height: 20.0 }
+                color: .Some(poraui.ink(ink)), text_trim: .Cap
+            }))
+        }
+    }
+}
+
+priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, collapsed: bool) {
+    let p = s.project_options
+    let items = po_section_list(s)
+    if collapsed {
+        v.col("rail", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, right: 0.0, top: 0.0, bottom: 0.0 }, gap: 12.0 }) { mut v =>
+            if s.surface == .Desktop {
+                v.spacer("titlebar", .Hug, .Fixed(32.0))
+            } else {
+                v.spacer("titlebar", .Hug, .Fixed(8.0))
+            }
+            v.scroll("sections", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+                for idx in 0..items.len() {
+                    let section = items[idx]
+                    let active = p.section == section
+                    let label = project_options_section_label(s, section)
+                    v.stack_at("item", idx, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
+                        let bg = if active { po_sidebar_row_bg(s) } else { poraui.core.with_alpha(t.foreground,0.0) }
+                        let style = ui.Style {
+                            bg: .Some(poraui.ink(bg)), hover_bg: .Some(poraui.ink(po_sidebar_hover(t)))
+                            pressed_bg: .Some(poraui.ink(po_sidebar_hover(t))), color: .Some(ui.Color.clear())
+                            pad: ui.Insets.zero(), radius: 6.0
+                        }
+                        v.button_box("action", label, .Fill, .Fill, v.style(style),
+                            .ProjectOptions(.Section { section }))
+                        v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.decorative()
+                            po_section_icon(mut v, "icon", section, 16.0, if active { t.foreground } else { t.muted })
+                        }
+                    }
+                }
+            }
+            v.col("footer", ui.Box { gap: 0.0, pad: ui.Insets { top: 0.0, bottom: 8.0 } }) { mut v =>
+                v.spacer("gap", .Hug, .Fixed(8.0))
+                let back_label = s.catalog.text("Return to app")
+                v.col("back", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
+                    compact_action(mut v, "action", back_label, .ArrowLeft, t, 32.0, .ProjectOptions(.Close))
+                }
+                v.spacer("gap", .Hug, .Fixed(4.0))
+                let show_label = s.catalog.text("Show sidebar")
+                v.col("expand", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
+                    rail_glyph(s,mut v, "action", show_label, .PanelLeftOpen, t, 32.0, .ProjectOptions(.ToggleSidebar))
+                }
+            }
+        }
+        return
+    }
+    v.col("column", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+        v.row("header", ui.Box { h: .Fixed(32.0), align: .Center, pad: ui.Insets { left: if s.surface == .Desktop { 86.0 } else { 8.0 }, right: 8.0 } }) { mut v =>
+            let pname = s.project_options.name()
+            let raw_title = "${pname} Settings"
+            let title = std.text.ascii_upper_str(raw_title)
+            v.text_box("title", title, .Fill, .Fixed(16.0), v.style(ui.Style {
+                font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD, explicit_face: true }
+                color: .Some(poraui.ink(t.muted))
+            }))
+        }
+        v.scroll("sections", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
+            for idx in 0..items.len() {
+                let section = items[idx]
+                let active = p.section == section
+                po_sidebar_nav(s, mut v, idx, section, active, t, 32.0, 16.0)
+            }
+        }
+        v.col("footer", ui.Box { gap: 0.0, pad: ui.Insets { left: 8.0, right: 8.0, top: 0.0, bottom: 8.0 } }) { mut v =>
+            sidebar_footer_edge(s, mut v, t)
+            po_sidebar_footer_nav(s, mut v, t)
+        }
+    }
+}
+
+pub fn po_hairline(t: poraui.theme.Theme) -> poraui.core.RgbaColor {
+    poraui.core.with_alpha(t.foreground,poraui.core.rgba32(css_swatch(t).hairline_soft).a)
+}
+
+priv fn po_sidebar_footer_nav(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let label = s.catalog.text("Return to app")
+    v.stack("back", ui.Box { w: .Fill, h: .Fixed(32.0) }) { mut v =>
+        let style = ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), hover_bg: .Some(poraui.ink(po_sidebar_hover(t))), pad: ui.Insets.zero(), radius: 6.0 }
+        v.button_box("action", label, .Fill, .Fill, v.style(style), .ProjectOptions(.Close))
+        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, "icon", .ArrowLeft, 16.0, t.muted, "")
+            poraui.text(mut v, "label", label, t, poraui.Text { size: 14.0, color: .Some(t.muted), width: .Fill })
+        }
+    }
+    v.spacer("gap", .Hug, .Fixed(4.0))
+    let hide = s.catalog.text("Hide sidebar")
+    v.stack("hide", ui.Box { w: .Fill, h: .Fixed(32.0) }) { mut v =>
+        let style = ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), hover_bg: .Some(poraui.ink(po_sidebar_hover(t))), pad: ui.Insets.zero(), radius: 6.0 }
+        v.button_box("action", hide, .Fill, .Fill, v.style(style), .ProjectOptions(.ToggleSidebar))
+        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.stack("icon", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v =>
+                draw_icon(mut v,"vector",.PanelLeftClose, 16.0, t.muted)
+            }
+            poraui.text(mut v, "label", hide, t, poraui.Text { size: 14.0, color: .Some(t.muted), width: .Fill })
+        }
+    }
+}
+
+priv fn po_compact_header(_s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, title: str, back_label: str, back: Msg) {
+    v.row("compact-header", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets { left: 3.2, right: 11.2 } }) { mut v =>
+        v.stack("back", ui.Box { w: .Hug, h: .Fixed(44.0) }) { mut v =>
+            let style = ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), hover_bg: .Some(poraui.ink(po_sidebar_hover(t))), pad: ui.Insets.zero(), radius: 22.0 }
+            v.button_box("action", back_label, .Fill, .Fill, v.style(style), back.clone())
+            v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, right: 10.0 } }) { mut v =>
+                v.decorative()
+                draw_icon(mut v, "chevron", .ChevronLeft, 20.0, t.foreground, "")
+                poraui.text(mut v, "title", title, t, poraui.Text { size: 14.0, face: ui.FACE_SEMIBOLD, line_height: 20.0 })
+            }
+        }
+    }
+}
+
+priv fn po_compact_index(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let pname = s.project_options.name()
+    let title=s.catalog.text("{projectName} Settings").to_owned().replace("{projectName}",pname)
+    v.col("compact", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(po_compact_bg(t))) }) }) { mut v =>
+        po_compact_header(s, mut v, t, title, s.catalog.text("Return to app"), .ProjectOptions(.Close))
+        let items = po_section_list(s)
+        v.scroll("index", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets { left: 11.2, right: 11.2, top: 8.0, bottom: 12.0 } }) { mut v =>
+            for idx in 0..items.len() {
+                let section = items[idx]
+                let label = project_options_section_label(s, section)
+                v.stack_at("row", idx, ui.Box { w: .Fill, h: .Fixed(44.0) }) { mut v =>
+                    let bg = t.surface
+                    let style = ui.Style { bg: .Some(poraui.ink(bg)), hover_bg: .Some(poraui.ink(bg)), pressed_bg: .Some(poraui.ink(po_sidebar_hover(t))), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 8.0 }
+                    v.button_box("action", label, .Fill, .Fill, v.style(style), .ProjectOptions(.Section { section }))
+                    v.row("content", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+                        v.decorative()
+                        v.col("tile", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: v.style(ui.Style {
+                            border_w: 1.0, border: .Some(poraui.ink(po_hairline(t))), radius: 8.0
+                        }) }) { mut v =>
+                            v.decorative()
+                            po_section_icon(mut v, "icon", section, 16.0, t.muted)
+                        }
+                        v.text_box("label", label, .Fill, .Fixed(18.0), v.style(ui.Style {
+                            font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM, explicit_face: true }
+                            color: .Some(poraui.ink(t.foreground)), text_trim: .Cap
+                        }))
+                        draw_icon(mut v, "chevron", .ChevronRight, 16.0, t.muted, "")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Sections backed by the common project scroll container cap at 920px
+// centered (matching SETTINGS_PAGE_MAX_WIDTH_CLASS). General, worktree
+// scripts, actions and search center narrower 720px forms.
+fn project_full_column(section:state.ProjectOptionsSection) -> bool {
+    match section {
+        .Mcp | .Memory | .Skills | .Plugins | .Repositories => true
+        _=>false
+    }
+}
+
+// Compact settings body adds 10px top padding and the shared project scroll
+// container adds px-6 pt-4 inside it. Actions uses its own mobile layout.
+fn project_compact_scroll_padding(section:state.ProjectOptionsSection) -> ui.Insets {
+    let custom = section == .Actions
+    let inset: f32 = if custom { 11.2 } else { 35.2 }
+    ui.Insets { left: inset, right: inset, top: if custom { 0.0 } else { 26.0 }, bottom: 40.0 }
+}
+
+fn project_section_width(s:Model,viewport:f32) -> f32 {
+    let full=project_full_column(s.project_options.section)
+    if compact(s.surface,viewport) {
+        let pad=project_compact_scroll_padding(s.project_options.section)
+        return std.f32.max(1.0,viewport-pad.left-pad.right)
+    }
+    let narrow=!s.project_options.sidebar || (s.surface==.Desktop && viewport<890.0)
+    let available=std.f32.max(1.0,viewport-(if narrow {48.0} else {350.0})-48.0)
+    if full {std.f32.min(920.0,available)} else {std.f32.min(720.0,available)}
+}
+
+priv fn po_compact_section(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let section = s.project_options.section
+    let title = project_options_section_label(s, section)
+    v.col("compact", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(po_compact_bg(t))) }) }) { mut v =>
+        po_compact_header(s, mut v, t, title, s.catalog.text("Back"), .ProjectOptions(.Back))
+        v.scroll("body", ui.Box { h: .Fill, pad: project_compact_scroll_padding(section) }) { mut v =>
+            project_options_sections(s, mut v, t, true)
+        }
+    }
+}
+
+pub fn project_options_view(s: Model, mut v: ui.View<Msg>) {
+    if !s.project_options.open { return }
+    if s.project_options.data.is_none() { return }
+    let small = compact(s.surface, v.width())
+    let options=s.project_options
+    if !server_overlay(s) && options.picker.is_empty() && !options.icon_open && !options.action_icon_open && !options.add_repo_open &&
+        !options.relocate_open && !(options.repos.any {row=>row.confirm_remove}) {
+        v.key(.Escape,ui.Mods {},if small && options.compact_section {Msg.ProjectOptions(.Back)} else {Msg.ProjectOptions(.Close)})
+    }
+    let base = page_theme(s)
+    if small {
+        let t = phone_theme(s)
+        v.col("project-options", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(po_compact_bg(t))) }) }) { mut v =>
+            if s.project_options.compact_section { po_compact_section(s, mut v, t) }
+            else { po_compact_index(s, mut v, t) }
+        }
+        project_options_dialogs(s, mut v, t)
+        return
+    }
+    let t = base
+    let p = s.project_options
+    let collapsed = !p.sidebar || (s.surface == .Desktop && v.width() < 890.0)
+    let sidebar_w: f32 = if collapsed { 48.0 } else { 350.0 }
+    v.col("project-options", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(po_page_bg(t))) }) }) { mut v =>
+        v.row("shell", ui.Box { h: .Fill }) { mut v =>
+            v.col("sidebar", ui.Box { w: .Fixed(sidebar_w), h: .Fill, style: v.style(sidebar_style(s)) }) { mut v =>
+                po_sidebar(s, mut v, t, collapsed)
+            }
+            v.col("content", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(po_page_bg(t))) }) }) { mut v =>
+                v.scroll("scroll", ui.Box { h: .Fill, pad: ui.Insets { left: 24.0, right: 24.0, top: 16.0, bottom: 32.0 } }) { mut v =>
+                    let inner=project_section_width(s,v.width())
+                    v.row("center", ui.Box { h: .Hug, justify: .Center }) { mut v =>
+                        v.col("inner", ui.Box { w: .Fixed(inner), h: .Hug }) { mut v =>
+                            project_options_sections(s, mut v, settings_controls(s), false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    project_options_dialogs(s, mut v, t)
+}

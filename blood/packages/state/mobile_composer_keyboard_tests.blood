@@ -1,0 +1,200 @@
+/// Exact 1:1 behavioral parity tests for `useComposerKeyboard.test.tsx` (16/16).
+namespace state
+
+test "refocuses a stale-focused editor when the keyboard is hidden" {
+    let kb = mobile_composer_keyboard_new()
+    kb.on_focus_in()
+    assert kb.active_target == .Editor
+
+    let prevented = kb.on_pointer_down(true, "touch", 100)
+    assert prevented
+    assert kb.unlock_calls == 0
+    assert kb.focus_without_scroll_log.len() == 2
+    assert kb.focus_without_scroll_log[0] == .Sentinel
+    assert kb.focus_without_scroll_log[1] == .Editor
+    assert kb.active_target == .Editor
+}
+
+test "runs the guarded focus preparation before moving focus through the sentinel" {
+    let kb = mobile_composer_keyboard_new()
+    kb.scroll_height = 120
+    kb.scroll_top = 0
+
+    let prevented = kb.on_pointer_down(true, "touch", 100)
+    assert prevented
+    assert kb.focus_log.len() >= 3
+    assert kb.focus_log[0] == "expand"
+    assert kb.focus_log[1] == "sentinel"
+    assert kb.focus_log[2] == "input"
+    assert kb.caret_at_end && kb.scroll_top == 120
+}
+
+test "reports guarded-focus completion only after the real editor receives focus" {
+    let kb = mobile_composer_keyboard_new()
+    assert kb.on_pointer_down(true, "touch", 100)
+    assert kb.focus_log.len() == 4
+    assert kb.focus_log[0] == "expand"
+    assert kb.focus_log[1] == "sentinel"
+    assert kb.focus_log[2] == "input"
+    assert kb.focus_log[3] == "after-focus"
+}
+
+test "uses the guarded focus path when the unfocused input shield is tapped" {
+    let kb = mobile_composer_keyboard_new()
+    let prevented = kb.on_pointer_down(true, "touch", 100)
+    assert prevented
+    assert kb.lock_calls > 0
+    assert kb.focus_without_scroll_log.len() == 2
+    assert kb.focus_without_scroll_log[0] == .Sentinel
+    assert kb.focus_without_scroll_log[1] == .Editor
+}
+
+test "keeps the stale active editor focused when the keyboard offset disappears" {
+    let kb = mobile_composer_keyboard_new()
+    kb.on_keyboard_offset(320)
+    kb.on_focus_in()
+    kb.unlock_calls = 0
+
+    kb.on_keyboard_offset(0)
+    assert kb.unlock_calls == 1
+    assert kb.active_target == .Editor
+}
+
+test "recovers transient blur during the guarded touch-focus settle window" {
+    let kb = mobile_composer_keyboard_new()
+    assert kb.on_pointer_down(true, "touch", 100)
+    kb.unlock_calls = 0
+    kb.focus_without_scroll_log.clear()
+
+    kb.on_focus_out(.Outside)
+    assert kb.unlock_calls == 0
+    assert kb.focus_without_scroll_log.len() == 2
+    assert kb.focus_without_scroll_log[0] == .Sentinel
+    assert kb.focus_without_scroll_log[1] == .Editor
+    assert kb.active_target == .Editor
+}
+
+test "focuses only the keyboard primer until cold first focus has a measured keyboard height" {
+    let kb = mobile_composer_keyboard_new()
+    kb.has_visual_viewport = true
+    assert kb.lift_offset() == 0 && !kb.measuring_keyboard()
+
+    assert kb.on_pointer_down(true, "touch", 100)
+    assert kb.lift_offset() == 0 && kb.measuring_keyboard()
+    assert kb.active_target == .Primer
+
+    kb.on_keyboard_offset(320)
+    assert kb.active_target == .Primer && kb.measuring_keyboard()
+
+    kb.complete_cold_probe()
+    assert kb.lift_offset() == 320 && !kb.measuring_keyboard()
+    assert kb.active_target == .Editor
+    let n = kb.focus_without_scroll_log.len()
+    assert n >= 2
+    assert kb.focus_without_scroll_log[n - 2] == .Sentinel
+    assert kb.focus_without_scroll_log[n - 1] == .Editor
+}
+
+test "focuses directly on Android and ignores legacy shared remembered height" {
+    let kb = mobile_composer_keyboard_new()
+    kb.has_visual_viewport = true
+    kb.is_android = true
+    kb.remembered_height = 480
+    kb.android_remembered_height = 336
+
+    assert kb.on_pointer_down(true, "touch", 100)
+    assert kb.active_target == .Editor
+    assert kb.lift_offset() == 0 && !kb.measuring_keyboard()
+    assert kb.remembered_height == 480 && kb.android_remembered_height == 336
+}
+
+test "pins the lift to the remembered height while the primer probes on first focus" {
+    let kb = mobile_composer_keyboard_new()
+    kb.has_visual_viewport = true
+    kb.remembered_height = 347
+
+    assert kb.on_pointer_down(true, "touch", 100)
+    assert kb.active_target == .Primer && kb.measuring_keyboard() && kb.lift_offset() == 347
+
+    kb.on_keyboard_offset(209)
+    assert kb.lift_offset() == 347
+    kb.on_keyboard_offset(320)
+    assert kb.lift_offset() == 347
+
+    kb.complete_cold_probe()
+    assert kb.active_target == .Editor && !kb.measuring_keyboard() && kb.lift_offset() == 320
+}
+
+test "probes through the primer again when refocusing after the keyboard was dismissed" {
+    let kb = mobile_composer_keyboard_new()
+    kb.has_visual_viewport = true
+    kb.remembered_height = 347
+    kb.on_keyboard_offset(347)
+    kb.on_focus_in()
+
+    kb.on_keyboard_offset(0)
+    assert kb.on_pointer_down(true, "touch", 200)
+    assert kb.active_target == .Primer && kb.measuring_keyboard() && kb.lift_offset() == 347
+}
+
+test "completes the guarded focus on the real editor when a cold probe times out keyboard-less" {
+    let kb = mobile_composer_keyboard_new()
+    kb.has_visual_viewport = true
+    assert kb.on_pointer_down(true, "touch", 100)
+    assert kb.active_target == .Primer
+
+    kb.complete_cold_probe()
+    assert kb.active_target == .Editor && kb.lift_offset() == 0 && !kb.measuring_keyboard()
+}
+
+test "drops the remembered-height lift once a probe proves the keyboard absent" {
+    let kb = mobile_composer_keyboard_new()
+    kb.has_visual_viewport = true
+    kb.remembered_height = 337
+
+    assert kb.on_pointer_down(true, "touch", 100)
+    assert kb.lift_offset() == 337
+
+    kb.complete_cold_probe()
+    assert kb.active_target == .Editor && kb.lift_offset() == 0 && kb.keyboard_absent
+}
+
+test "ignores mouse pointerdown on a mouse-only device (native focus path)" {
+    let kb = mobile_composer_keyboard_new()
+    kb.touch_capable = false
+
+    let prevented = kb.on_pointer_down(true, "mouse", 100)
+    assert !prevented
+    assert kb.focus_without_scroll_log.is_empty() && kb.lock_calls == 0
+
+    kb.on_focus_in()
+    assert kb.lock_calls == 0
+}
+
+test "focuses directly without primer or scroll lock for mouse pointerdown on a hybrid device" {
+    let kb = mobile_composer_keyboard_new()
+    kb.touch_capable = true
+
+    let prevented = kb.on_pointer_down(true, "mouse", 100)
+    assert prevented
+    assert kb.active_target == .Editor && kb.before_guarded_calls == 1
+    assert kb.focus_without_scroll_log.is_empty() && kb.lock_calls == 0
+}
+
+test "allows native caret placement while the keyboard is visible" {
+    let kb = mobile_composer_keyboard_new()
+    kb.on_keyboard_offset(320)
+    kb.on_focus_in()
+
+    assert !kb.on_pointer_down(true, "touch", 100)
+}
+
+test "does not cancel the pointer event paired with a native caret touch" {
+    let kb = mobile_composer_keyboard_new()
+    kb.on_keyboard_offset(320)
+    kb.on_focus_in()
+
+    let touch_prevented = kb.on_touch_start(true, 100)
+    let ptr_prevented = kb.on_pointer_down(true, "touch", 105)
+    assert !touch_prevented && !ptr_prevented
+}

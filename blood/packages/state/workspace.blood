@@ -1,0 +1,136 @@
+namespace state
+
+pub struct Project {
+    pub id: str
+    pub name: str
+    pub initial: str = "?"
+    pub mark:ResolvedProjectIcon=.None
+    pub home:bool=false
+    pub mark_slot:u64=8
+    pub path: str
+    pub last_draft: str = ""
+    pub location: str
+    pub raw: str
+}
+
+pub struct Thread {
+    pub id: str
+    pub project: str
+    pub workspace_id:str=""
+    pub title: str
+    pub provider: str
+    pub directories: protocol.WorkspaceRead = protocol.WorkspaceRead {}
+    pub worktree: str = ""
+    pub worktree_branch: str = ""
+    pub session_id: str = ""
+    pub remote_server: str = ""
+    pub agent_instance: str = ""
+    pub status_source: str = ""
+    pub config: str = ""
+    pub error: str = ""
+    pub last_ended:str=""
+    /// Start of the running turn, and of the last one that ended.
+    pub turn_started: str = ""
+    pub last_started: str = ""
+    pub group_id: str = ""
+    pub group_name: str = ""
+    pub created: str = ""
+    pub done: bool = false
+    pub archived: bool = false
+    pub starred: bool = false
+    pub age: str = ""
+    pub search: str = ""
+    pub project_name: str = ""
+    // Rebuilt with project_name. Consumers check the id before using it.
+    pub project_slot:Option<u64> = .None
+    pub presentation: str
+    pub status: str
+    pub attention: str
+    pub updated: str
+    pub raw: str
+}
+
+pub struct Workspace {
+    pub projects: Vec<Project> = []
+    pub threads: Vec<Thread> = []
+    pub runtime_summaries: str = ""
+    pub git: GitState = GitState {}
+    pub summaries: std.OrderedMap<str, protocol.Summary> = std.OrderedMap.new<str, protocol.Summary>()
+    pub git_summaries: str = ""
+    pub workspaces: str = ""
+    pub updated: str = ""
+    pub seq: u64 = 0
+    pub origin: str = ""
+}
+
+pub fn monogram(name: str) -> str {
+    let label = protocol.trim_js(name)
+    if label.is_empty() { return "?" }
+    let first = label[0..std.text.next_grapheme(label,0)].clone()
+    protocol.capitalize(first)
+}
+
+pub fn project(row: std.json.Cursor) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let path = if row.opt_field("location")? is .Some(loc) { loc.str_or("path", "")? } else { "" }
+    let name = row.str_or("name", "")?
+    let initial = monogram(name)
+    let id=protocol.required(row,"id")?
+    let remote_id=row.str_or("remoteId","")?
+    let icon:Option<str> = if row.opt_field("icon")? is .Some(_) {.Some(row.str_or("icon","")?)} else {.None}
+    let location_remote=if row.opt_field("location")? is .Some(loc) {loc.str_or("remoteServerId","")?} else {""}
+    let mark=project_icon_resolve(ProjectIconSource {
+        id:id.clone(),icon:move icon,icon_data_url:row.str_or("iconDataUrl","")?,
+        remote_id:remote_id.clone(),remote_server_id:row.str_or("remoteServerId","")?,
+        location_remote_server_id:move location_remote,location_path:path.clone()
+    })
+    let home=project_icon_is_home(id,remote_id)
+    let mark_slot=protocol.badge_slot(id)
+    Project {
+        id:move id,home,mark_slot,mark:move mark,name: move name, initial:move initial, path: move path
+        last_draft: protocol.field_json(row,"lastDraftConfig")?
+        location: protocol.field_json(row, "location")?, raw: std.text.from_utf8_slice(row.raw()?) ?? ""
+    }
+}
+
+pub fn thread(row: std.json.Cursor) -> Thread fails { std.json.Bad, protocol.Rejection } {
+    let session_id = ""
+    if row.opt_field("sessionRef")? is .Some(session) {
+        let cached_session = session.str_or("providerSessionId", "")?
+        session_id = cached_session
+    }
+    Thread {
+        id: protocol.required(row, "id")?, project: row.str_or("projectId", "")?,workspace_id:row.opt_str("workspaceId")? ?? ""
+        title: row.str_or("title", "")?, provider: row.str_or("agentKind", "")?
+        directories: protocol.workspace_read(row)?
+        done: row.bool_or("done", false)?, archived: row.bool_or("archived", false)?, starred: row.bool_or("starred", false)?
+        worktree: row.str_or("worktreePath", "")?, worktree_branch: row.str_or("worktreeBranch", "")?
+        session_id: move session_id, remote_server: row.str_or("remoteServerId", "")?
+        agent_instance: row.str_or("agentInstanceId", "")?, status_source: row.str_or("threadStatusSource", "")?
+        config: protocol.field_json(row, "config")?, error: row.str_or("errorMessage", "")?
+        presentation: row.str_or("presentationMode", "")?, status: row.str_or("status", "")?
+        attention: row.str_or("attention", "")?, updated: row.str_or("updatedAt", "")?
+        last_ended:row.str_or("lastTurnEndedAt","")?
+        turn_started: row.opt_str("activeTurnStartedAt")? ?? "", last_started: row.opt_str("lastTurnStartedAt")? ?? ""
+        group_id: row.opt_str("groupId")? ?? "", group_name: row.opt_str("groupName")? ?? "", created: row.opt_str("createdAt")? ?? ""
+        raw: std.text.from_utf8_slice(row.raw()?) ?? ""
+    }
+}
+
+/// Parse completely into a candidate. Only the caller holding the active
+/// endpoint generation can publish it. A rejected snapshot leaves no partial rows.
+pub fn snapshot(data: str) -> Workspace fails { std.json.Bad, protocol.Rejection } {
+    if data.len() > 67108864 { fail .Limit }
+    let row = std.json.Cursor.new(data)
+    let candidate = Workspace {
+        projects: project_list(row.field("projects")?)?, threads: thread_list(row.field("threads")?)?
+        seq: row.field("snapshotSeq")?.as_u64()?, origin: row.str_or("snapshotEpoch", "")?
+        updated: protocol.required(row, "updatedAt")?
+        runtime_summaries: protocol.field_json(row, "runtimeSummariesByThread")?
+        git_summaries: protocol.field_json(row, "gitSummariesByThread")?
+        workspaces: protocol.field_json(row, "workspaces")?
+    }
+    if row.opt_field("gitState")? is .Some(state) { candidate.git = git_snapshot(state)? }
+    if row.opt_field("gitSummariesByThread")? is .Some(summaries) { candidate.summaries = protocol.summaries(summaries)? }
+    candidate.index_threads()
+    move candidate
+}

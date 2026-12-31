@@ -1,0 +1,235 @@
+namespace protocol
+
+/// Shared appearance defaults and pure derivations for the settings page,
+/// theme authoring and the hero theme token bridge.
+pub const INTERFACE_CONTRAST_DEFAULT:u64=100
+pub const INTERFACE_CONTRAST_MIN:u64=80
+pub const INTERFACE_CONTRAST_MAX:u64=140
+pub const GUI_FONT_MIN:u64=8
+pub const GUI_FONT_MAX:u64=20
+pub const SYSTEM_UI_FONT:str="system"
+pub const THEME_EXPORT_NAME:str="poracode-theme.json"
+pub const DEFAULT_SANS_FALLBACK:str=r#""Geist", "Inter", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif"#
+pub const SYSTEM_SANS_STACK:str=r#"system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", sans-serif"#
+pub const DEFAULT_MONO_FALLBACK:str=r#""Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"#
+
+pub fn resolve_theme_dark(mode:str,system_dark:bool) -> bool {
+    if mode=="light" {return false}
+    if mode=="system" {return system_dark}
+    true
+}
+
+pub fn valid_font_family(value:str) -> bool {
+    if utf16_len(value)>256 {return false}
+    for cp in value.chars() {
+        if cp<=31 || (cp>=127 && cp<=159) {return false}
+    }
+    true
+}
+
+priv fn push_hex_cp(mut out:str,cp:u32) {
+    let started=false
+    let index=8u64
+    while index>0 {
+        index-=1
+        let digit=((cp >> (index.to_u32()*4u32)) & 15u32).to_u8()
+        if digit!=0 || started || index==0 {
+            started=true
+            let code=if digit<10 {48u8+digit} else {87u8+digit}
+            std.text.push_scalar(mut out,code.to_u32())
+        }
+    }
+}
+
+priv fn css_font_string(family:str) -> str {
+    let trimmed=trim_js(family)
+    if trimmed.is_empty() {return ""}
+    let out="\""
+    for cp in trimmed.chars() {
+        if cp==92 || cp==34 || cp<=31 || (cp>=127 && cp<=159) {
+            out.push("\\")
+            push_hex_cp(mut out,cp)
+            out.push(" ")
+        } else {out.push_char(cp)}
+    }
+    out.push("\"")
+    move out
+}
+
+pub fn resolve_ui_font_stack(family:str) -> str {
+    let trimmed=trim_js(family)
+    if trimmed.is_empty() {return ""}
+    if trimmed==SYSTEM_UI_FONT {return SYSTEM_SANS_STACK}
+    "${css_font_string(trimmed)}, $DEFAULT_SANS_FALLBACK"
+}
+
+pub fn resolve_code_font_stack(family:str) -> str {
+    let trimmed=trim_js(family)
+    if trimmed.is_empty() {return ""}
+    "${css_font_string(trimmed)}, $DEFAULT_MONO_FALLBACK"
+}
+
+pub fn chat_column_width(width:str) -> Option<u64> {
+    match width {
+        "wide"=>.Some(1160), "full"=>.None, _=>.Some(920)
+    }
+}
+
+pub fn normalize_contrast(value:i64) -> u64 {
+    std.num.clamp(value,80i64,140i64).to_u64()
+}
+
+pub fn contrast_percentages(contrast:u64) -> (f64,f64,f64) {
+    css_hairlines(contrast)
+}
+
+pub fn palette_valid(p:Palette) -> bool {
+    if !hex_color(p.bg) || !hex_color(p.surface) || !hex_color(p.fg) ||
+        !hex_color(p.accent) || !hex_color(p.accent_fg) || !hex_color(p.border) {return false}
+    if !p.sidebar.is_empty() && !hex_color(p.sidebar) {return false}
+    if !p.content.is_empty() && !hex_color(p.content) {return false}
+    if !p.composer.is_empty() && !hex_color(p.composer) {return false}
+    if !p.active.is_empty() && !hex_color(p.active) {return false}
+    true
+}
+
+pub fn theme_draft_valid(id:str,name:str,light:Palette,dark:Palette) -> bool {
+    custom_id(id) && bounded_length(trim_js(name),1,80) && palette_valid(light) && palette_valid(dark)
+}
+
+pub fn export_theme(id:str,name:str,light:Palette,dark:Palette) -> Option<str> {
+    if !theme_draft_valid(id,name,light,dark) {return .None}
+    let file=ThemeFile { id:"",name:trim_js(name),light:light.clone(),dark:dark.clone() }
+    .Some(file.json(false))
+}
+
+pub fn fresh_theme_id(existing:Vec<ThemeFile>, start:u64) -> str {
+    let n=std.num.max(1u64,start)
+    loop {
+        let candidate="custom:theme-$n"
+        let taken = for item in existing { if item.id==candidate { break true } } else { false }
+        if !taken {return move candidate}
+        n+=1
+    }
+}
+
+pub fn find_theme(themes:Vec<ThemeFile>, id:str) -> Option<u64> {
+    for i in 0..themes.len() {
+        if themes[i].id==id {return .Some(i)}
+    }
+    .None
+}
+
+pub fn resolve_theme_file(presets:Vec<ThemeFile>, custom:Vec<ThemeFile>, id:str) -> ThemeFile {
+    if find_theme(custom,id) is .Some(i) {return custom[i].clone()}
+    let mapped=if id=="lightcode-legacy" {"poracode-legacy"} else {id}
+    if find_theme(presets,mapped) is .Some(i) {return presets[i].clone()}
+    if id=="lightcode-legacy" {
+        if find_theme(presets,"poracode-legacy") is .Some(i) {return presets[i].clone()}
+    }
+    if find_theme(presets,DEFAULT_THEME_ID) is .Some(i) {return presets[i].clone()}
+    if !presets.is_empty() {return presets[0].clone()}
+    ThemeFile {
+        id:DEFAULT_THEME_ID, name:"Poracode"
+        light:generated_anchors(false),dark:generated_anchors(true)
+    }
+}
+
+pub fn updated_custom_themes(current:Vec<ThemeFile>, candidate:ThemeFile) -> Option<Vec<ThemeFile>> {
+    if !theme_draft_valid(candidate.id,candidate.name,candidate.light,candidate.dark) {return .None}
+    let clean=ThemeFile { id:candidate.id.clone(),name:trim_js(candidate.name),light:candidate.light.clone(),dark:candidate.dark.clone() }
+    let next:Vec<ThemeFile> = []
+    let found=false
+    for item in current {
+        if item.id==clean.id {
+            next.push(clean.clone())
+            found=true
+        } else {next.push(item.clone())}
+    }
+    if found {return .Some(move next)}
+    if next.len()>=THEME_LIMIT {return .None}
+    next.push(move clean)
+    .Some(move next)
+}
+
+pub fn remove_custom_theme(current:Vec<ThemeFile>, id:str) -> Vec<ThemeFile> {
+    let next:Vec<ThemeFile> = []
+    for item in current {
+        if item.id!=id {next.push(item.clone())}
+    }
+    move next
+}
+
+@derive(Copy)
+pub struct ThemeTokens {
+    pub background:Rgb
+    pub foreground:Rgb
+    pub muted:Rgb
+    pub surface:Rgb
+    pub accent:Rgb
+    pub accent_foreground:Rgb
+    pub border:Rgb
+    pub field_placeholder:Rgb
+    pub panel:Rgb
+    pub sidebar:Rgb
+    pub sidebar_base:Rgb
+    pub active:Rgb
+    pub content:Rgb
+    pub composer:Rgb
+}
+
+priv fn derive_placeholder(fg:Rgb,surface:Rgb,content:Rgb,panel:Rgb,composer:Rgb,dark:bool) -> Rgb {
+    let tint=if dark {0.065} else {0.075}
+    let overlay_approx=mix_rgb(fg,surface,if dark {0.02} else {0.07})
+    let field_content=mix_rgb(fg,content,tint)
+    let field_panel=mix_rgb(fg,panel,tint)
+    let field_overlay=mix_rgb(fg,overlay_approx,tint)
+    let step=0.3f64
+    while step<=1.0+1e-9 {
+        let color=mix_rgb(fg,field_content,step)
+        if contrast(color,field_content)>=5.0 && contrast(color,field_panel)>=5.0 &&
+            contrast(color,field_overlay)>=5.0 && contrast(color,composer)>=5.0 {return color}
+        step+=0.01
+    }
+    fg
+}
+
+pub fn theme_tokens(p:Palette,dark:bool) -> ThemeTokens {
+    let ink=inks(p,dark)
+    let placeholder=derive_placeholder(ink.foreground,ink.surface,ink.content,ink.panel,ink.composer,dark)
+    ThemeTokens {
+        background:ink.background,foreground:ink.foreground,muted:ink.muted
+        surface:ink.surface
+        accent:ink.accent,accent_foreground:ink.accent_fg,border:ink.border
+        field_placeholder:placeholder,panel:ink.panel,sidebar:ink.sidebar,sidebar_base:ink.sidebar_base
+        active:ink.active,content:ink.content,composer:ink.composer
+    }
+}
+
+pub fn contrast_border(base:Rgb,foreground:Rgb,background:Rgb,contrast:u64) -> Rgb {
+    let value=std.num.clamp(contrast.to_i64(),80i64,140i64)
+    if value==100 {return base}
+    if value>100 {
+        let weight=(value-100).to_f64()/40.0*0.5
+        return mix_rgb(base,foreground,weight)
+    }
+    let weight=(100-value).to_f64()/20.0*0.4
+    mix_rgb(base,background,weight)
+}
+
+/// Renderer project badges hash UTF-16 code units, including surrogate pairs.
+pub fn badge_slot(seed:str) -> u64 {
+    let name=std.text.lower(trim_js(seed))
+    if name.is_empty() {return 8}
+    let hash=0x811c9dc5u32
+    for cp in name.chars() {
+        let digit:u32=cp
+        if cp>=0x10000 {
+            let pair=cp-0x10000
+            hash=(hash ^ (0xd800u32+(pair>>10u32))).wrapping_mul(0x01000193u32)
+            digit=0xdc00u32+(pair&0x3ffu32)
+        }
+        hash=(hash^digit).wrapping_mul(0x01000193u32)
+    }
+    hash.to_u64()%8
+}

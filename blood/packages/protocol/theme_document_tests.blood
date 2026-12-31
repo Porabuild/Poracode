@@ -1,0 +1,95 @@
+namespace protocol
+
+test "client-custom-themes: released documents, strict color, record, contrast and secondary text vectors" {
+    let source=provide {std.sys.Host} {fixture("client-custom-themes")?}
+    let root=std.json.Cursor.new(source)
+    assert root.field("formatVersion")?.as_u64()?==THEME_VERSION
+    assert root.field("maximumThemes")?.as_u64()?==THEME_LIMIT
+    assert root.field("maximumBytes")?.as_u64()?==THEME_BYTES
+    let docs=root.field("documents")?
+    let count=0u64
+    while docs.next_elem()? is .Some(row) {
+        let document:Option<ThemeFile> = try theme_document(row.field("json")?.as_str()?)
+        let expected=row.field("expected")?
+        if document is .Some(theme) {
+            assert same_json(std.json.Cursor.new(theme.json(false)),expected)?
+            assert theme_document(theme.json(false))?.json(false)==theme.json(false)
+        } else { assert expected.kind()? == .Null }
+        count+=1
+    }
+    assert count==23
+    let colors=root.field("hex")?
+    count=0
+    while colors.next_elem()? is .Some(row) {
+        let value=row.field("value")?.as_str()?
+        assert hex_color(value)==row.field("valid")?.as_bool()?
+        count+=1
+    }
+    assert count==7
+    let themes=custom_themes(field_json(root,"records")?)
+    assert themes.len()==2
+    assert same_json(std.json.Cursor.new(serialize_themes(themes)),root.field("expectedKnownRecords")?)?
+    let samples=root.field("palettes")?
+    count=0
+    while samples.next_elem()? is .Some(row) {
+        let palette=row.field("palette")?
+        let dark=row.str_or("mode","light")?=="dark"
+        let ratios=row.field("ratios")?
+        let values=text_contrast(palette,dark)
+        assert values.len()==7
+        for (key,value) in values {
+            let expected=ratios.field(key)?
+            if value is .Some(result) {assert result==expected.as_f64()?}
+            else {assert expected.kind()? == .Null}
+        }
+        let muted=row.field("muted")?
+        if muted.kind()? != .Null {
+            assert inks(Palette.parse(palette)?,dark).muted.hex()==muted.as_str()?
+        }
+        count+=1
+    }
+    assert count==5
+}
+
+test "theme parser bounds input bytes and Unicode scalar names and counts invalid slots before deduplication" {
+    let source=provide {std.sys.Host} {fixture("client-custom-themes")?}
+    let rows=custom_themes(field_json(std.json.Cursor.new(source),"records")?)
+    let doc=rows[0].clone()
+    doc.name=""
+    for _i in 0..80 {doc.name.push("😄")}
+    let valid=doc.json(false)
+    assert theme_document(" $valid\n")?.name==doc.name
+    doc.name.push("a")
+    let too_long:Option<ThemeFile> = try theme_document(doc.json(false))
+    assert too_long.is_none()
+    let huge=valid.clone()
+    while huge.len()<THEME_BYTES {huge.push(" ")}
+    assert theme_document(huge)?.json(false)==valid
+    let over:Option<ThemeFile> = try theme_document("$huge ")
+    let suffix:Option<ThemeFile> = try theme_document("$valid{}")
+    assert over.is_none() && suffix.is_none()
+    let batch="["
+    for _i in 0..99 {batch.push("null,")}
+    batch.push(rows[1].json(true))
+    batch.push(",")
+    batch.push(rows[0].json(true))
+    batch.push("]")
+    let kept=custom_themes(batch)
+    assert kept.len()==1 && kept[0].id==rows[1].id
+    assert !custom_id("custom:") && !custom_id("custom:abc_2") && !custom_id("custom:UPPER")
+    assert custom_id("custom:abc-9")
+}
+
+test "all short hex colors expand and round-trip exactly" {
+    for r in 0..16 {
+        for g in 0..16 {
+            for b in 0..16 {
+                let digits=[35u8,std.enc.hex_digit_lower(r),std.enc.hex_digit_lower(g),std.enc.hex_digit_lower(b)]
+                let c=rgb(std.text.from_utf8_slice(digits)?)
+                assert c.r==r.to_u8()*17 && c.g==g.to_u8()*17 && c.b==b.to_u8()*17
+                assert rgb(c.hex())==c && contrast(c,c)==1.0
+                assert mix_rgb(c,c,0.5)==c
+            }
+        }
+    }
+}

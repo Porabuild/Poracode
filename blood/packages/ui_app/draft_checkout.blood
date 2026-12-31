@@ -1,0 +1,265 @@
+namespace ui_app
+
+/// Where new conversations work, one choice per project, and the launch that
+/// is still making its worktree.
+pub struct DraftCheckout {
+    pub choices: std.OrderedMap<str, state.CheckoutChoice> = std.OrderedMap.new<str, state.CheckoutChoice>()
+    pub launch: std.Box<state.WorktreeLaunch> = std.Box.new(state.WorktreeLaunch.new())
+    pub menu: bool = false
+    pub anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    /// The composer content of the launch, kept until the agent has it.
+    priv held: Option<std.Box<Editor>> = .None
+    priv refs: state.CheckoutRefs = state.CheckoutRefs.new()
+    priv shown: CheckoutView = CheckoutView {}
+}
+
+/// What the row shows. Worked out once per change, not once per frame.
+priv struct CheckoutView {
+    project: str = ""
+    repo: u64 = 0
+    revision: u64 = 0
+    quick: bool = false
+    mode: state.CheckoutMode = .Branch
+    /// Uncommitted changes can come along, so the switch becomes a menu.
+    many: bool = false
+    existing: bool = false
+    target: str = ""
+}
+
+pub enum CheckoutMsg { Toggle, Menu(bool), Mode(state.CheckoutMode), Base(str) }
+
+priv fn checkout_mode_label(mode: state.CheckoutMode) -> view str {
+    match mode {
+        .Branch => "Branch"
+        .Worktree => "Worktree"
+        .WorktreeWithChanges => "Worktree + changes"
+    }
+}
+
+fn Model.refresh_checkout(mut s: Model) {
+    if s.page != .Draft && s.page != .Start { return }
+    let old = s.checkout.shown
+    if old.project == s.selected_project && old.repo == s.git.repo.revision && old.revision == s.connection.revision &&
+        old.quick == s.quick_drawing { return }
+    s.show_checkout()
+}
+
+priv fn Model.show_checkout(mut s: Model) {
+    if s.project_index() is .Some(index) {
+        s.checkout.refs = state.checkout_refs(s.connection.workspace.projects[index], s.git.repo.snapshot)
+    }
+    let refs = s.checkout.refs
+    let choice = s.checkout_choice()
+    let mode = if s.quick_drawing { state.CheckoutMode.Branch } else { choice.mode(refs) }
+    let target = if mode == .Branch { refs.current.clone() } else if choice.path.is_empty() { choice.start(refs) } else { choice.branch.clone() }
+    s.checkout.shown = CheckoutView {
+        project: s.selected_project.clone(), repo: s.git.repo.revision, revision: s.connection.revision, quick: s.quick_drawing
+        mode, many: !s.quick_drawing && choice.can_bring(refs), existing: !choice.path.is_empty(), target: move target
+    }
+}
+
+/// The choice of the selected project. An untouched one follows its last draft.
+fn Model.checkout_choice(s: Model) -> state.CheckoutChoice {
+    if s.checkout.choices.get_view(s.selected_project) is .Some(choice) { return choice.to_owned() }
+    let .Some(index) = s.project_index() else { return state.CheckoutChoice {} }
+    state.CheckoutChoice { worktree: state.checkout_saved(s.connection.workspace.projects[index]) }
+}
+
+fn Model.checkout_mode(s: Model) -> state.CheckoutMode {
+    s.checkout.shown.mode
+}
+
+fn Model.checkout_event(mut s: Model, event: CheckoutMsg) {
+    if s.quick_drawing { return }
+    let choice = s.checkout_choice()
+    match event {
+        .Menu(open) => { s.checkout.menu = open; return }
+        .Toggle => choice.set_mode(s.checkout.refs, if choice.worktree { .Branch } else { .Worktree })
+        .Mode(mode) => choice.set_mode(s.checkout.refs, mode)
+        .Base(name) => { choice.set_base(s.checkout.refs, name); s.git.dialog = .Closed }
+    }
+    s.checkout.menu = false
+    s.checkout.choices.insert(s.selected_project.clone(), move choice)
+    s.show_checkout()
+}
+
+/// Open a new conversation that works in an existing worktree. The choice
+/// lasts for this one draft.
+fn Model.draft_in_worktree(mut s: Model, project: str, path: str, branch: str) {
+    s.draft(project)
+    let choice = state.CheckoutChoice {}
+    choice.use_existing(path, branch)
+    s.checkout.choices.insert(project.clone(), move choice)
+    s.show_checkout()
+}
+
+/// Start the draft in its own checkout. The composer moves aside, so a launch
+/// that fails gives the prompt back instead of losing it.
+fn Model.start_in_checkout(mut s: Model, launch: state.Draft) -> bool {
+    let .Some(index) = s.project_index() else { return false }
+    let request = state.WorktreeStart {
+        project: s.connection.workspace.projects[index].clone(), draft: launch.clone()
+        choice: s.checkout_choice(), refs: s.checkout.refs.clone()
+    }
+    let launch_slot = s.checkout.launch.view_of_mut()
+    if !launch_slot[0].begin(mut s.connection, request) { return false }
+    let owner = s.composer.current.key.clone()
+    s.composer.history.remember_checkout(s.connection, s.selected_project, s.composer.current.selection, request.choice.path.is_empty())
+    s.composer.history.remember_mode(s.connection, s.composer.current.selection)
+    s.sync_draft_history()
+    // The next draft keeps the mode and starts from the default base again.
+    if request.choice.path.is_empty() {
+        s.checkout.choices.insert(s.selected_project.clone(), state.CheckoutChoice { worktree: true })
+    } else { let _ = s.checkout.choices.remove(s.selected_project) }
+    let selection = s.composer.current.selection.clone()
+    s.checkout.held = .Some(std.Box.new(std.mem.replace(mut s.composer.current, Editor { key: move owner, selection: move selection })))
+    s.composer.generation += 1
+    let thread = s.checkout.launch.view().thread.clone()
+    if s.connection.workspace.threads.find_index({ row => row.id == thread }) is .Some(row) { s.conversation(row) }
+    true
+}
+
+fn Model.update_checkout(mut s: Model) {
+    s.refresh_checkout()
+    if !s.checkout.launch.view().active() { return }
+    let thread = s.checkout.launch.view().thread.clone()
+    let launch_slot = s.checkout.launch.view_of_mut()
+    let step = launch_slot[0].update(mut s.connection)
+    if step.left_changes {
+        s.command_feedback = s.catalog.text("Couldn't copy your uncommitted changes into the new worktree — they remain on the current branch.").to_owned()
+    }
+    if step.setup is .Some(job) { s.terminal_hub_run_setup(job.project.id, job.path, job.script) }
+    if step.outcome == .Pending { return }
+    let .Some(kept) = std.mem.replace(mut s.checkout.held, .None) else { return }
+    let editor = kept.take()
+    if step.outcome == .Accepted || step.outcome == .Cancelled {
+        s.unsent_delivered(editor.key)
+        s.palette.sent(editor.key)
+        s.mentions.sent(editor.key)
+        s.media.forget(mut editor.files)
+        // The first turn may have started before this client followed it.
+        if s.connection.timeline.thread == thread {
+            s.connection.read_thread(thread) catch { protocol.Rejection.Version | protocol.Rejection.Invalid | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => { s.command_feedback = s.catalog.text("Failed to load").to_owned() } }
+        }
+        return
+    }
+    s.command_feedback = if step.message.is_empty() { s.catalog.text("Device operation failed.").to_owned() } else { step.message.clone() }
+    s.restore_held(move editor)
+}
+
+/// Give a prompt back to its draft unless the user has written another one.
+priv fn Model.restore_held(mut s: Model, move editor: Editor) {
+    let key = editor.key.clone()
+    if s.composer.current.key == key {
+        if s.composer.current.doc.value().is_empty() && s.composer.current.files.empty() {
+            s.composer.current = move editor
+            s.composer.generation += 1
+        }
+        return
+    }
+    if s.composer.drafts.get_view(key) is .Some(other) && (!other.doc.value().is_empty() || !other.files.empty()) { return }
+    s.composer.drafts.insert(move key, move editor)
+}
+
+/// The prompt of a conversation whose agent has not started yet.
+fn Model.checkout_prompt(s: Model, thread: str) -> view str from { s } {
+    let launch = s.checkout.launch.view()
+    if launch.thread == thread { launch.prompt } else { "" }
+}
+
+fn checkout_row(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = page_theme(s)
+    let shown = s.checkout.shown
+    let small = compact(s.surface, v.width())
+    let height: f32 = if small { 44.0 } else { 26.0 }
+    let font = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+    let label = s.catalog.text(checkout_mode_label(shown.mode))
+    // 8px padding, the icon and its gap, then the arrow of a real menu.
+    let mode_width = std.f32.min(224.0, std.f32.ceil(v.measure_text(label, font)) + 32.0 + (if shown.many { 16.0 } else { 0.0 }))
+    let worktree = shown.mode != .Branch
+    let from = s.catalog.text("from")
+    let from_width = if worktree { std.f32.ceil(v.measure_text(from, ui.Font { size_pt: 12.0 })) + 4.0 } else { 0.0f32 }
+    let arrow: f32 = if shown.existing { 0.0 } else { 16.0 }
+    let natural = std.f32.ceil(v.measure_text(shown.target, font)) + 16.0 + arrow
+    let status = s.git.repo.snapshot.status
+    let dirty = !status.staged.is_empty() || !status.unstaged.is_empty() ||
+        status.additions != 0 || status.deletions != 0
+    let show_diff = !s.quick_drawing && dirty && width >= 216.0
+    let diff_room: f32 = if show_diff { 28.0 } else { 0.0 }
+    v.row("branch", ui.Box { w: .Fixed(width), h: .Fixed(height), align: .Center, gap: 4.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        let entry = ActionStyle { height, center: true, glyph: 12.0, gap: 4.0, inset: 8.0, muted_icon: true }
+        let where_icon: poraui.theme.IconName = if worktree { .GitFork } else { .GitBranch }
+        action(mut v, "where", s.catalog.text("Worktree mode"), label, t, ActionStyle {
+            width: mode_width, icon: .Some(where_icon)
+            trailing: if shown.many { .Some(.ChevronDown) } else { .None }
+            toggle: if shown.many { .None } else { .Some(worktree) }, expanded: shown.many && s.checkout.menu, ..entry
+        }, .Checkout(if shown.many { .Menu(!s.checkout.menu) } else { .Toggle }))
+        if worktree && !shown.existing { poraui.text(mut v, "from", from, t, poraui.Text { size: 12.0, muted: true }) }
+        let trailing: Option<poraui.theme.IconName> = if shown.existing { .None } else { .Some(.ChevronDown) }
+        action(mut v, "select", s.catalog.text("Select branch"), shown.target, t, ActionStyle {
+            width: std.f32.clamp(natural, 48.0, std.f32.max(48.0, std.f32.min(192.0, width - mode_width - from_width - diff_room - 20.0)))
+            trailing, disabled: shown.existing, ..entry
+        }, .Git(.Show(.Branch)))
+        if show_diff {
+            v.spacer("gap", .Fill, .Hug)
+            compact_action(mut v, "diff", s.catalog.text("Review changes"), .GitCommitHorizontal, t, 24.0, .Git(.OpenReview))
+        }
+    }
+}
+
+/// One mode with its short description, and a check on the current one.
+priv fn checkout_option(mut v: ui.View<Msg>, item: state.CheckoutMode, label: str, note: str, t: poraui.theme.Theme, small: bool, chosen: bool) {
+    let clear = ui.Color.clear()
+    v.stack("pick", ui.Box { h: .Fixed(if small { 52.0 } else { 44.0 }) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, v.style(ui.Style {
+            color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: 8.0
+            hover_bg: .Some(poraui.ink(t.default_hover ?? t.default)), pressed_bg: .Some(poraui.ink(t.surface_secondary))
+        }), .Checkout(.Mode(item)))
+        v.describe(ui.SELECTABLE | (if chosen { ui.SELECTED } else { 0u8 }), note)
+        v.row("content", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.xy(if small { 12.0 } else { 8.0 }, 0.0), align: .Center }) { mut v =>
+            v.decorative()
+            if item == .Branch { draw_icon(mut v, "icon", .GitBranch, 14.0, t.muted, "") }
+            else { draw_lucide(mut v, "icon", .Builtin(.GitFork), 14.0, t.muted) }
+            v.col("text", ui.Box { gap: 1.0 }) { mut v =>
+                poraui.text(mut v, "label", label, t, poraui.Text { size: if small { 14.0 } else { 12.0 }, face: ui.FACE_MEDIUM, width: .Fill })
+                poraui.text(mut v, "note", note, t, poraui.Text { size: 12.0, muted: true, width: .Fill })
+            }
+            if chosen { draw_icon(mut v, "check", .Check, 14.0, t.foreground, "") }
+        }
+    }
+}
+
+priv fn checkout_modes(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let mode = s.checkout_mode()
+    let rows = [
+        (state.CheckoutMode.Branch, "Work in the current checkout"),
+        (state.CheckoutMode.Worktree, "Run in a separate worktree"),
+        (state.CheckoutMode.WorktreeWithChanges, "Copy uncommitted changes here (keeps them on this branch)")
+    ]
+    v.col("modes", ui.Box { gap: 2.0 }) { mut v =>
+        for i in 0..rows.len() {
+            let (item, note) = rows[i]
+            v.row_ix(i, ui.Box {}) { mut v =>
+                let label = s.catalog.text(checkout_mode_label(item))
+                checkout_option(mut v, item, label, s.catalog.text(note), t, small, item == mode)
+            }
+        }
+    }
+}
+
+pub fn checkout_mode_menu(s: Model, mut v: ui.View<Msg>) {
+    if !s.checkout.menu { return }
+    let small = compact(s.surface, v.width())
+    let t = popover_theme(s, page_theme(s))
+    if small {
+        let css = s.appearance_ui.css.view()
+        let panel = poraui.Panel { height: compact_sheet_insets(css.metrics) + 3.0 * 52.0 + 4.0, padding: css.metrics.sheet_px, gap: 8.0, dismiss_outside: true }
+        compact_layer(s, mut v, "checkout-menu", s.catalog.text("Worktree mode"), page_theme(s), panel, true, .Checkout(.Menu(false))) { mut v =>
+            checkout_modes(s, mut v, page_theme(s), true)
+        }
+        return
+    }
+    app_popover(s, mut v, "checkout-menu", t, poraui.Popover {
+        anchor: s.checkout.anchor, height: 3.0 * 44.0 + 4.0 + 12.0, padding: 6.0, offset: 8.0, placement: .TopStart, width: 384.0
+    }, .Checkout(.Menu(false))) { mut v => checkout_modes(s, mut v, t, false) }
+}

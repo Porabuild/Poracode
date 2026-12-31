@@ -1,0 +1,165 @@
+namespace protocol
+
+/// Maximum JSON bytes accepted for one request payload, details object or schema.
+pub const REQUEST_ELICITATION_MAX_PAYLOAD: u64 = 1048576
+/// Maximum schema properties accepted in one structured request.
+pub const REQUEST_ELICITATION_MAX_FIELDS: u64 = 256
+/// Maximum choices accepted for one field.
+pub const REQUEST_ELICITATION_MAX_CHOICES: u64 = 256
+/// Maximum safe links accepted in one form request.
+pub const REQUEST_ELICITATION_MAX_LINKS: u64 = 64
+/// Maximum UTF-16 code units kept for one message, label or free text value.
+pub const REQUEST_ELICITATION_MAX_TEXT: u64 = 65536
+/// Maximum visibility conditions accepted for one field.
+pub const REQUEST_ELICITATION_MAX_CONDITIONS: u64 = 32
+/// Maximum entries accepted in an array default value.
+pub const REQUEST_ELICITATION_MAX_DEFAULT_ITEMS: u64 = 1024
+/// Outcome reported when a structured request is answered.
+pub const REQUEST_ELICITATION_OUTCOME_ANSWERED: str = "answered"
+/// Outcome reported when a structured request is declined.
+pub const REQUEST_ELICITATION_OUTCOME_DECLINED: str = "declined"
+
+/// Reasons a structured elicitation payload, schema or event cannot be used.
+@derive(Copy, Eq)
+pub enum RequestElicitationError {
+    TooLarge
+    Malformed
+    WrongEventKind
+    MissingRequestId
+    InvalidRequestType
+    MissingDetails
+    MissingMessage
+    MissingSource
+    InvalidMode
+    InvalidUrl
+    MissingElicitationId
+    InvalidSchema
+    InvalidField
+    UnsupportedFieldType
+    InvalidChoice
+    InvalidDefault
+    InvalidCondition
+}
+
+/// Stable, human-readable explanation for a rejected structured elicitation.
+pub fn request_elicitation_error_message(error: RequestElicitationError) -> str {
+    match error {
+        .TooLarge => "structured request exceeds its size limit"
+        .Malformed => "structured request is not valid JSON"
+        .WrongEventKind => "event is not an open request"
+        .MissingRequestId => "request id is missing"
+        .InvalidRequestType => "request type is not a canonical request type"
+        .MissingDetails => "request details are missing"
+        .MissingMessage => "request message is missing"
+        .MissingSource => "request source label is missing"
+        .InvalidMode => "request mode is unsupported"
+        .InvalidUrl => "request URL is missing or not http(s)"
+        .MissingElicitationId => "request elicitation id is missing"
+        .InvalidSchema => "requested schema is invalid"
+        .InvalidField => "field definition is invalid"
+        .UnsupportedFieldType => "field type is unsupported"
+        .InvalidChoice => "choice definition is invalid"
+        .InvalidDefault => "default value is invalid"
+        .InvalidCondition => "visibility condition is invalid"
+    }
+}
+
+/// Presentation mode of a structured elicitation request.
+@derive(Copy, Eq)
+pub enum RequestElicitationMode { Form, Url }
+
+/// Scalar field kinds interpreted by the request form.
+@derive(Copy, Eq)
+pub enum RequestElicitationFieldType { Text, Integer, Number, Boolean, Array }
+
+/// Current or submitted value of one structured field.
+pub enum RequestElicitationValue {
+    Text(str)
+    Number(f64)
+    Flag(bool)
+    List(Vec<str>)
+    InvalidNumber(str)
+}
+
+/// One selectable answer with its wire id and visible label.
+pub struct RequestElicitationChoice {
+    pub id: str
+    pub label: str
+}
+
+/// One safe external link shown above a form.
+pub struct RequestElicitationLink {
+    pub url: str
+    pub title: str
+    pub description: str = ""
+}
+
+/// A visibility comparison scalar. Unmatchable keeps malformed non-scalar
+/// comparisons from matching any answer, matching strict equality.
+pub enum RequestElicitationScalar {
+    Text(str)
+    Number(f64)
+    Flag(bool)
+    Unmatchable
+}
+
+/// One condition in a field's `visibleWhen` list. Every condition must match.
+pub struct RequestElicitationCondition {
+    pub field: str
+    pub has_equals: bool = false
+    pub equals: RequestElicitationScalar = .Unmatchable
+    pub has_not_equals: bool = false
+    pub not_equals: RequestElicitationScalar = .Unmatchable
+}
+
+/// Parsed schema field with normalized choices, defaults and constraints.
+pub struct RequestElicitationField {
+    pub id: str
+    pub field_type: RequestElicitationFieldType
+    pub title: str = ""
+    pub has_title: bool = false
+    pub description: str = ""
+    pub has_default: bool = false
+    pub default_value: Option<RequestElicitationValue> = .None
+    pub options: Vec<RequestElicitationChoice> = []
+    pub allow_custom: bool = false
+    pub minimum: Option<f64> = .None
+    pub maximum: Option<f64> = .None
+    pub min_length: Option<u64> = .None
+    pub max_length: Option<u64> = .None
+    pub min_items: Option<u64> = .None
+    pub max_items: Option<u64> = .None
+    pub pattern: str = ""
+    pub format: str = ""
+    pub placeholder: str = ""
+    pub has_placeholder: bool = false
+    pub visible_when: Vec<RequestElicitationCondition> = []
+    pub secret: bool = false
+}
+
+/// Parsed structured elicitation request independent of UI and storage.
+pub struct RequestElicitationRequest {
+    pub mode: RequestElicitationMode
+    pub message: str
+    pub source_text: str
+    pub request_id: str = ""
+    pub request_type: str = ""
+    pub meta_json: Option<str> = .None
+    pub url: str = ""
+    pub elicitation_id: str = ""
+    pub links: Vec<RequestElicitationLink> = []
+    pub fields: Vec<RequestElicitationField> = []
+    pub required: Vec<str> = []
+}
+
+/// One accepted field entry, kept in schema order.
+pub struct RequestElicitationPair {
+    pub key: str
+    pub value: RequestElicitationValue
+}
+
+/// Exact resolve response JSON and the outcome label the host expects.
+pub struct RequestElicitationResult {
+    pub response_json: str
+    pub outcome: str
+}

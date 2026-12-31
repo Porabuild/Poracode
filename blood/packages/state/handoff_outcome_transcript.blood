@@ -1,0 +1,284 @@
+/// Stored handoff transcript: message rows first, command/file activity after
+/// noise is dropped, bounded by the destination character budget. Message
+/// display truth reuses `find_assistant_display_text`; budget policy reuses
+/// the protocol handoff share.
+namespace state
+
+pub const HANDOFF_OUTCOME_ROW_SEPARATOR: str = "\n\n"
+pub const HANDOFF_OUTCOME_LEADING_GAP_MARKER: str = "[earlier turns omitted]"
+pub const HANDOFF_OUTCOME_INNER_GAP_MARKER: str = "[turns omitted]"
+
+pub struct HandoffOutcomeRow {
+    pub tier: str
+    pub text: str
+    pub is_user: bool
+}
+
+priv fn ho_row(tier: str, text: str, is_user: bool) -> HandoffOutcomeRow {
+    HandoffOutcomeRow { tier:tier.clone(), text:text.clone(), is_user }
+}
+
+priv fn ho_format_row_checked(item: Item, max_chars: u64) -> Option<HandoffOutcomeRow>
+    fails { std.json.Bad } {
+    let kind = item.kind.clone()
+    if kind == "user_message" {
+        let text = protocol.handoff_outcome_content_text(item.payload, true)
+        if text.is_empty() { return .None }
+        return .Some(ho_row("conversation",
+            "User:\n${protocol.handoff_outcome_truncate_head(text, max_chars)}", true))
+    }
+    if kind == "assistant_message" {
+        // Display truth only: a suppressed stream is never exported.
+        let display = find_assistant_display_text(item)
+        let references = protocol.handoff_outcome_content_text(item.payload, false)
+        let combined = display
+        if !references.is_empty() {
+            if !combined.is_empty() { combined.push("\n") }
+            combined.push(references)
+        }
+        if combined.is_empty() { return .None }
+        return .Some(ho_row("conversation",
+            "Assistant:\n${protocol.handoff_outcome_truncate_tail(combined, max_chars)}", false))
+    }
+    if item.payload.is_empty() { return .None }
+    let root = std.json.Cursor.new(item.payload.clone())
+    if !(root.kind()? is .Object) { return .None }
+    if kind == "plan" {
+        let .Some(steps) = root.get_field("steps")? else { return .None }
+        if !(steps.kind()? is .Array) { return .None }
+        let lines = ""
+        let walk = steps
+        while walk.next_elem()? is .Some(step) {
+            if !(step.kind()? is .Object) { continue }
+            let .Some(step_value) = step.get_field("step")? else { continue }
+            if !(step_value.kind()? is .Str) { continue }
+            let status = if step.get_field("status")? is .Some(value) && value.kind()? is .Str {
+                value.as_str()?
+            } else {
+                "pending"
+            }
+            if !lines.is_empty() { lines.push("\n") }
+            lines.push("- [$status] ${step_value.as_str()?}")
+        }
+        if lines.is_empty() { return .None }
+        return .Some(ho_row("conversation",
+            "Plan:\n${protocol.handoff_outcome_truncate_tail(lines, max_chars)}", false))
+    }
+    if kind == "goal" {
+        let objective = if root.get_field("objective")? is .Some(value) && value.kind()? is .Str {
+            value.as_str()?
+        } else {
+            ""
+        }
+        if objective.is_empty() { return .None }
+        let status = if root.get_field("status")? is .Some(value) && value.kind()? is .Str {
+            " (${value.as_str()?})"
+        } else {
+            ""
+        }
+        return .Some(ho_row("conversation",
+            "Goal$status:\n${protocol.handoff_outcome_truncate_head(objective, max_chars)}", false))
+    }
+    if kind == "error" {
+        let message = if root.get_field("message")? is .Some(value) && value.kind()? is .Str {
+            value.as_str()?
+        } else {
+            ""
+        }
+        if message.is_empty() { return .None }
+        return .Some(ho_row("conversation",
+            "Error:\n${protocol.handoff_outcome_truncate_head(message, max_chars)}", false))
+    }
+    if kind == "provider_handoff" {
+        let from = if root.get_field("fromAgentKind")? is .Some(value) && value.kind()? is .Str {
+            value.as_str()?
+        } else {
+            ""
+        }
+        let to = if root.get_field("toAgentKind")? is .Some(value) && value.kind()? is .Str {
+            value.as_str()?
+        } else {
+            ""
+        }
+        if from.is_empty() || to.is_empty() { return .None }
+        return .Some(ho_row("conversation", "[Thread switched provider: $from → $to]", false))
+    }
+    if kind == "model_switch" {
+        let from = if root.get_field("fromModel")? is .Some(value) && value.kind()? is .Str {
+            value.as_str()?
+        } else {
+            ""
+        }
+        let to = if root.get_field("toModel")? is .Some(value) && value.kind()? is .Str {
+            value.as_str()?
+        } else {
+            ""
+        }
+        if from.is_empty() || to.is_empty() { return .None }
+        return .Some(ho_row("conversation", "[Thread switched model: $from → $to]", false))
+    }
+    if kind == "command_execution" {
+        // The command line only; its output stream is never copied.
+        let command = if root.get_field("command")? is .Some(value) && value.kind()? is .Str {
+            value.as_str()?
+        } else {
+            ""
+        }
+        if command.is_empty() { return .None }
+        return .Some(ho_row("activity", protocol.handoff_outcome_truncate_head(
+            "Command: $command", protocol.HANDOFF_OUTCOME_MAX_ACTIVITY_CHARS), false))
+    }
+    if kind == "file_change" {
+        let path = if root.get_field("path")? is .Some(value) && value.kind()? is .Str {
+            value.as_str()?
+        } else {
+            ""
+        }
+        if path.is_empty() { return .None }
+        let change = if root.get_field("changeKind")? is .Some(value) && value.kind()? is .Str {
+            value.as_str()?
+        } else {
+            "change"
+        }
+        return .Some(ho_row("activity", protocol.handoff_outcome_truncate_head(
+            "File $change: $path", protocol.HANDOFF_OUTCOME_MAX_ACTIVITY_CHARS), false))
+    }
+    .None
+}
+
+/// Render one top-level thread item for the handoff file, or none to drop it.
+pub fn handoff_outcome_format_row(item: Item, max_chars: u64) -> Option<HandoffOutcomeRow> {
+    ho_format_row_checked(item, max_chars) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn ho_select_rows(rows: [HandoffOutcomeRow], max_chars: u64) -> Vec<bool> {
+    let kept = Vec.filled<bool>(rows.len(), false)
+    let used = 0u64
+    // Cost includes one row separator and GAP_MARKER_ALLOWANCE, which already
+    // contains a separator plus the longest gap marker (2 + 23 = 25).
+    let separator = protocol.utf16_len(HANDOFF_OUTCOME_ROW_SEPARATOR)
+    let gap_allowance = protocol.utf16_len(HANDOFF_OUTCOME_ROW_SEPARATOR) +
+        protocol.utf16_len(HANDOFF_OUTCOME_LEADING_GAP_MARKER)
+    let first_user: Option<u64> = .None
+    for index in 0..rows.len() {
+        if rows[index].is_user {
+            first_user = .Some(index)
+            break
+        }
+    }
+    if first_user is .Some(index) {
+        let cost = protocol.utf16_len(rows[index].text) + separator + gap_allowance
+        if used + cost <= max_chars {
+            kept[index] = true
+            used += cost
+        }
+    }
+    for tier in ["conversation", "activity"] {
+        let position = rows.len()
+        while position > 0 {
+            position -= 1
+            if rows[position].tier != tier || kept[position] { continue }
+            let cost = protocol.utf16_len(rows[position].text) + separator + gap_allowance
+            if used + cost > max_chars { break }
+            kept[position] = true
+            used += cost
+        }
+    }
+    move kept
+}
+
+priv fn ho_join_rows(rows: [HandoffOutcomeRow], kept: [bool]) -> str {
+    let parts: Vec<str> = []
+    let previous: Option<u64> = .None
+    for index in 0..rows.len() {
+        if !kept[index] { continue }
+        if previous is .Some(position) {
+            if index > position + 1u64 { parts.push(HANDOFF_OUTCOME_INNER_GAP_MARKER.clone()) }
+        } else if index > 0u64 {
+            parts.push(HANDOFF_OUTCOME_LEADING_GAP_MARKER.clone())
+        }
+        parts.push(rows[index].text.clone())
+        previous = .Some(index)
+    }
+    std.text.join(parts, HANDOFF_OUTCOME_ROW_SEPARATOR.clone())
+}
+
+/// Format top-level items into a budget-bounded plain-text transcript.
+pub fn handoff_outcome_format_items(items: [Item], max_chars: u64) -> Option<str> {
+    let top = for item in items {
+        if item.parent.is_empty() {break true}
+    } else {false}
+    if !top { return .None }
+    // Leave room for the row label, truncation marker, separators and gap.
+    let margin = if max_chars > 100u64 { max_chars - 100u64 } else { 0u64 }
+    let message_budget = std.num.min(protocol.HANDOFF_OUTCOME_MAX_MESSAGE_CHARS, margin)
+    let rows: Vec<HandoffOutcomeRow> = []
+    for index in 0..items.len() {
+        if !items[index].parent.is_empty() { continue }
+        let formatted = handoff_outcome_format_row(items[index].clone(), message_budget)
+        let .Some(row) = formatted else { continue }
+        if protocol.trim_js(row.text).is_empty() { continue }
+        rows.push(row)
+    }
+    if rows.is_empty() { return .None }
+    let kept = ho_select_rows(rows, max_chars)
+    let transcript = ho_join_rows(rows, kept)
+    if protocol.trim_js(transcript).is_empty() { return .None }
+    .Some(transcript)
+}
+
+/// Stored display order: follow the stored id list, skip missing rows and
+/// child rows whose parent owns them.
+pub fn handoff_outcome_stored_rows(order: Vec<str>, items: [Item]) -> Vec<Item> {
+    let rows: Vec<Item> = []
+    for id in order {
+        for index in 0..items.len() {
+            if items[index].id != id { continue }
+            if items[index].parent.is_empty() { rows.push(items[index].clone()) }
+            break
+        }
+    }
+    move rows
+}
+
+pub fn handoff_outcome_timeline_rows(timeline: Timeline) -> Vec<Item> {
+    let rows: Vec<Item> = []
+    for index in 0..timeline.items.len() {
+        if !timeline.items[index].parent.is_empty() { continue }
+        rows.push(timeline.items[index].clone())
+    }
+    move rows
+}
+
+/// Copy a thread's stored chat history into handoff context. Null when the
+/// thread has no stored rows that contribute transcript text.
+pub fn handoff_outcome_build_context(thread: Thread, source_label: str, items: [Item],
+    max_chars: u64, extracted_at: str) -> Option<CrewPolicyHandoffExtracted> {
+    let header = protocol.handoff_outcome_header(source_label)
+    let header_len = protocol.utf16_len(header)
+    if max_chars <= header_len { return .None }
+    let transcript = handoff_outcome_format_items(items, max_chars - header_len)
+    let .Some(body) = transcript else { return .None }
+    let session_id = handoff_outcome_thread_session_id(thread)
+    .Some(CrewPolicyHandoffExtracted {
+        summary: "${header}${body}",
+        source_provider: thread.provider.clone(),
+        source_session_id: if session_id.is_empty() { thread.id.clone() } else { session_id },
+        worktree_path: thread.worktree.clone(),
+        extracted_at: extracted_at.clone(),
+        content_kind: "transcript"
+    })
+}
+
+/// Adapter over the connection's selected stored timeline.
+pub fn Connection.handoff_outcome_transcript(c: Connection, source_label: str,
+    max_chars: u64, extracted_at: str) -> Option<CrewPolicyHandoffExtracted> {
+    if c.timeline.thread.is_empty() || c.timeline.items.is_empty() { return .None }
+    let .Some(row) = handoff_outcome_thread_lookup(c, c.timeline.thread) else { return .None }
+    let rows: Vec<Item> = []
+    for index in 0..c.timeline.items.len() {
+        if !c.timeline.items[index].parent.is_empty() { continue }
+        rows.push(c.timeline.items[index].clone())
+    }
+    handoff_outcome_build_context(row, source_label, rows, max_chars, extracted_at)
+}

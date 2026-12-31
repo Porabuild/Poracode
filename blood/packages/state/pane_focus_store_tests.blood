@@ -1,0 +1,490 @@
+namespace state
+
+priv fn pfs_state() -> PaneFocusPanelState { PaneFocusPanelState.new() }
+
+priv fn pfs_key_set_ok(json: str) -> bool {
+    let parsed = std.json.Value.parse(json) catch { std.json.Bad { .. } => return false }
+    if !parsed.is_object() || parsed.len() != 7 { return false }
+    for key in protocol.pane_focus_persisted_keys() {
+        if parsed.get_view(key).is_none() { return false }
+    }
+    true
+}
+
+// suite 842 panelStore
+
+test "panelStore: defaults the thread list to the flat layout" {
+    let s = pfs_state()
+    assert s.thread_list_layout == .Flat
+}
+
+test "panelStore: defaults the right panel to follow the focused thread" {
+    let s = pfs_state()
+    assert s.right_panel_follows_thread == true
+}
+
+test "panelStore: carries a machine hint and clears it with the consumed request" {
+    let s = pfs_state()
+    pane_focus_open_settings_section(mut s, "crews", .Some("crews.crew-1"), .Some("remote:mac"))
+    assert s.settings_section == .Some("crews")
+    assert s.settings_anchor == .Some("crews.crew-1")
+    assert s.settings_machine_id == .Some("remote:mac")
+    assert s.settings_open == true && s.active_settings_section == .Some("crews")
+    pane_focus_clear_settings_section(mut s)
+    assert s.settings_section.is_none() && s.settings_anchor.is_none() && s.settings_machine_id.is_none()
+}
+
+test "panelStore: reopens the same section when only the machine hint changes" {
+    let s = pfs_state()
+    pane_focus_open_settings_section(mut s, "crews", .Some("crews.crew-1"), .Some("local"))
+    pane_focus_open_settings_section(mut s, "crews", .Some("crews.crew-1"), .Some("remote:mac"))
+    assert s.settings_open == true && s.settings_section == .Some("crews")
+    assert s.settings_machine_id == .Some("remote:mac") && s.settings_anchor == .Some("crews.crew-1")
+}
+
+test "panelStore: keeps a detached preview independent of panel closing and docks the same exact context" {
+    let s = pfs_state()
+    pane_focus_set_device_workspace_thread_id(mut s, .Some("first"))
+    pane_focus_set_device_workspace_detached(mut s, true)
+    pane_focus_close_all_panels(mut s)
+    assert s.device_workspace_thread_id == .Some("first") && s.device_workspace_detached == true
+    pane_focus_set_device_workspace_detached(mut s, false)
+    assert s.device_workspace_thread_id == .Some("first") && !s.device_workspace_detached
+    assert s.right_panel_tab == .Devices
+    pane_focus_set_device_workspace_detached(mut s, true)
+    pane_focus_set_device_workspace_thread_id(mut s, .Some("second"))
+    assert s.device_workspace_thread_id == .Some("second") && !s.device_workspace_detached
+    pane_focus_set_device_workspace_thread_id(mut s, .None)
+    pane_focus_set_device_workspace_detached(mut s, true)
+    assert s.device_workspace_detached == false
+}
+
+test "panelStore: retains one context across tab switches and clears it when the panel closes" {
+    let s = pfs_state()
+    pane_focus_set_device_workspace_thread_id(mut s, .Some("first"))
+    assert s.right_panel_tab == .Devices
+    pane_focus_set_device_workspace_thread_id(mut s, .Some("first"))
+    assert s.device_workspace_thread_id == .Some("first") && s.right_panel_tab == .Devices
+    pane_focus_set_right_panel_tab(mut s, .Notes)
+    assert s.device_workspace_thread_id == .Some("first")
+    pane_focus_set_device_workspace_thread_id(mut s, .Some("second"))
+    assert s.device_workspace_thread_id == .Some("second") && s.right_panel_tab == .Devices
+    assert !PaneFocusTab.Devices.dockable()
+    pane_focus_close_all_panels(mut s)
+    assert s.device_workspace_thread_id.is_none()
+}
+
+test "panelStore: keeps the exact pre-upgrade v1 persisted whitelist and never writes device context or tab" {
+    let s = pfs_state()
+    pane_focus_set_thread_sort_mode(mut s, .Created)
+    pane_focus_set_thread_sort_mode(mut s, .Updated)
+    let before = pane_focus_persisted_json(s)
+    assert pfs_key_set_ok(before)
+    let parsed = std.json.Value.parse(before) catch { std.json.Bad { .. } => return }
+    let .Some(version) = parsed.get_view("version") else { assert false; return }
+    assert version.as_u64() == .Some(1)
+    assert protocol.PANE_FOCUS_PERSIST_VERSION == 1
+    let .Some(follows_before) = parsed.get_view("rightPanelFollowsThread") else { assert false; return }
+    pane_focus_set_device_workspace_thread_id(mut s, .Some("thread-with-no-credentials"))
+    pane_focus_set_device_workspace_detached(mut s, true)
+    pane_focus_set_right_panel_tab(mut s, .Notes)
+    pane_focus_close_all_panels(mut s)
+    let after = pane_focus_persisted_json(s)
+    assert after == before
+    let round = protocol.pane_focus_persisted_parse(before)
+    assert protocol.pane_focus_resolve_follows_thread(round) == (follows_before.as_bool() ?? false)
+}
+
+test "panelStore: hides a side chat when it is the only open right panel and reopens its tab" {
+    let s = pfs_state()
+    s.side_chat_panel_open = true
+    s.right_panel_tab = .SideChat
+    pane_focus_close_all_panels(mut s)
+    assert !s.side_chat_panel_open
+    pane_focus_set_right_panel_tab(mut s, .SideChat)
+    assert s.side_chat_panel_open == true
+}
+
+test "panelStore: opens project settings as a top-level mobile page" {
+    let s = pfs_state()
+    s.compact_layout = true
+    pane_focus_open_project_settings(mut s, "proj-1", .None)
+    assert s.mobile_utility_page == .Some(.ProjectSettings)
+    assert s.project_settings_id == .Some("proj-1")
+}
+
+test "panelStore: clears both the page and project identity when navigating back" {
+    let s = pfs_state()
+    s.compact_layout = true
+    pane_focus_open_project_settings(mut s, "proj-1", .None)
+    pane_focus_close_project_settings(mut s)
+    assert s.mobile_utility_page.is_none() && s.project_settings_id.is_none()
+}
+
+test "panelStore: deep-links project settings to a section and forgets it on close" {
+    let s = pfs_state()
+    s.compact_layout = true
+    pane_focus_open_project_settings(mut s, "proj-1", .Some(.Mcp))
+    assert s.project_settings_id == .Some("proj-1") && s.project_settings_section == .Some(.Mcp)
+    pane_focus_open_project_settings(mut s, "proj-1", .Some(.Plugins))
+    assert s.project_settings_section == .Some(.Plugins)
+    pane_focus_close_project_settings(mut s)
+    assert s.project_settings_id.is_none() && s.project_settings_section.is_none()
+}
+
+test "panelStore: keeps the desktop project settings overlay route unchanged" {
+    let s = pfs_state()
+    s.compact_layout = false
+    pane_focus_open_project_settings(mut s, "proj-1", .None)
+    assert s.mobile_utility_page.is_none() && s.project_settings_id == .Some("proj-1")
+}
+
+test "panelStore: returns false when no overlays are open" {
+    let s = pfs_state()
+    assert !pane_focus_any_obstructing_overlay_open(s, false, .None)
+}
+
+test "panelStore: returns true when the settings overlay is open" {
+    let s = pfs_state()
+    s.settings_open = true
+    assert pane_focus_any_obstructing_overlay_open(s, false, .None)
+}
+
+test "panelStore: returns true when a project settings overlay is open" {
+    let s = pfs_state()
+    s.project_settings_id = .Some("proj-1")
+    assert pane_focus_any_obstructing_overlay_open(s, false, .None)
+}
+
+test "panelStore: returns true when the git review overlay is open" {
+    let s = pfs_state()
+    s.git_overlay_open = true
+    assert pane_focus_any_obstructing_overlay_open(s, false, .None)
+}
+
+test "panelStore: returns true when a PR review context is set" {
+    let s = pfs_state()
+    s.pr_review_context = .Some(PaneFocusPrReviewContext { project_id: "p", pr_number: 1 })
+    assert pane_focus_any_obstructing_overlay_open(s, false, .None)
+}
+
+test "panelStore: returns true when GitHub Actions is open" {
+    let s = pfs_state()
+    s.github_actions_context = .Some(PaneFocusGithubActionsContext { project_id: .Some("p") })
+    assert pane_focus_any_obstructing_overlay_open(s, false, .None)
+}
+
+test "panelStore: returns true when the search palette is open" {
+    let s = pfs_state()
+    assert pane_focus_any_obstructing_overlay_open(s, true, .None)
+}
+
+test "panelStore: returns true when the file editor overlay is fullscreen" {
+    let s = pfs_state()
+    assert pane_focus_any_obstructing_overlay_open(s, false, .Some(.Fullscreen))
+}
+
+test "panelStore: returns true when the file editor overlay is modal" {
+    let s = pfs_state()
+    assert pane_focus_any_obstructing_overlay_open(s, false, .Some(.Modal))
+}
+
+test "panelStore: does not treat gitReviewAsPanel as obstructing on its own" {
+    let s = pfs_state()
+    s.git_review_as_panel = true
+    assert !pane_focus_any_obstructing_overlay_open(s, false, .None)
+}
+
+test "panelStore: does not treat the browser overlay itself as obstructing" {
+    let s = pfs_state()
+    s.browser_overlay_open = true
+    s.browser_panel_open = true
+    assert !pane_focus_any_obstructing_overlay_open(s, false, .None)
+}
+
+test "panelStore: updates local sync safety when reopening the same pull request" {
+    let s = pfs_state()
+    let context = PaneFocusPrReviewContext { project_id: "p", pr_number: 42, pr_key: .Some("p:42") }
+    let skipped = PaneFocusPrReviewContext { skip_local_sync: true, ..context.clone() }
+    assert pane_focus_set_pr_review_context(mut s, .Some(skipped))
+    assert s.pr_review_context is .Some(stored) && stored.skip_local_sync
+    assert pane_focus_set_pr_review_context(mut s, .Some(context.clone()))
+    assert s.pr_review_context is .Some(stored) && pane_focus_pr_review_context_equal(stored, context)
+    assert !(pane_focus_set_pr_review_context(mut s, .Some(context)))
+}
+
+test "panelStore: is visible for the list alone, a selected review alone, or both" {
+    let s = pfs_state()
+    assert !pane_focus_select_pull_requests_overlay_visible(s)
+    pane_focus_open_pull_requests_overlay(mut s)
+    assert pane_focus_select_pull_requests_overlay_visible(s)
+    assert pane_focus_any_obstructing_overlay_open(s, false, .None)
+    pane_focus_close_pull_requests_overlay(mut s)
+    pane_focus_set_pr_review_context(mut s, .Some(PaneFocusPrReviewContext { project_id: "p", pr_number: 7 }))
+    assert pane_focus_select_pull_requests_overlay_visible(s)
+}
+
+test "panelStore: closing clears the list and the selected review together" {
+    let s = pfs_state()
+    pane_focus_open_pull_requests_overlay(mut s)
+    pane_focus_set_pr_review_context(mut s, .Some(PaneFocusPrReviewContext { project_id: "p", pr_number: 7 }))
+    pane_focus_close_pull_requests_overlay(mut s)
+    assert !s.pull_requests_overlay_open && s.pr_review_context.is_none()
+    assert !pane_focus_any_obstructing_overlay_open(s, false, .None)
+}
+
+test "panelStore: selecting a review keeps the list open" {
+    let s = pfs_state()
+    pane_focus_open_pull_requests_overlay(mut s)
+    assert !pane_focus_open_pull_requests_overlay(mut s)
+    pane_focus_set_pr_review_context(mut s, .Some(PaneFocusPrReviewContext { project_id: "p", pr_number: 7 }))
+    assert s.pull_requests_overlay_open == true
+}
+
+test "panelStore: hides the temporary target without forgetting it, then closes it explicitly" {
+    let s = pfs_state()
+    let ctx = PaneFocusSubAgentPanelContext {
+        thread_id: "thread-1", parent_item_id: "parent-1",
+        project_location: .Some(pane_focus_location_posix("/repo"))
+    }
+    pane_focus_set_sub_agent_panel_context(mut s, .Some(ctx))
+    pane_focus_set_right_panel_tab(mut s, .Subagent)
+    assert s.right_panel_tab == .Subagent && s.sub_agent_panel_open
+    assert s.sub_agent_panel_context is .Some(stored) && stored.thread_id == "thread-1" && stored.parent_item_id == "parent-1"
+    pane_focus_close_all_panels(mut s)
+    assert !s.sub_agent_panel_open
+    assert s.sub_agent_panel_context is .Some(stored) && stored.thread_id == "thread-1" && stored.parent_item_id == "parent-1"
+    pane_focus_set_right_panel_tab(mut s, .Subagent)
+    assert s.sub_agent_panel_open == true
+    pane_focus_set_sub_agent_panel_context(mut s, .None)
+    assert !s.sub_agent_panel_open && s.sub_agent_panel_context.is_none()
+}
+
+test "panelStore: stores and clears the right-panel split" {
+    let s = pfs_state()
+    assert pane_focus_set_right_panel_split(mut s, .Some(PaneFocusRightPanelSplit { tab: .Usage, placement: .Bottom }))
+    assert s.right_panel_split is .Some(split) && split.tab == .Usage && split.placement == .Bottom
+    assert pane_focus_set_right_panel_split(mut s, .None)
+    assert s.right_panel_split.is_none()
+}
+
+test "panelStore: bails out when setting an identical split" {
+    let s = pfs_state()
+    assert pane_focus_set_right_panel_split(mut s, .Some(PaneFocusRightPanelSplit { tab: .Usage, placement: .Top }))
+    let before = s.right_panel_split
+    assert !pane_focus_set_right_panel_split(mut s, .Some(PaneFocusRightPanelSplit { tab: .Usage, placement: .Top }))
+    assert pane_focus_revealed_equal(.None, .None)
+    let .Some(current) = s.right_panel_split else { assert false; return }
+    let .Some(previous) = before else { assert false; return }
+    assert pane_focus_right_panel_split_equal(current, previous)
+}
+
+test "panelStore: fills and clears the two bottom slots independently" {
+    let s = pfs_state()
+    assert pane_focus_set_bottom_panel_dock(mut s, .Left, .Some(.Usage))
+    assert pane_focus_set_bottom_panel_dock(mut s, .Right, .Some(.Git))
+    assert s.bottom_panel_docks.left == .Some(.Usage) && s.bottom_panel_docks.right == .Some(.Git)
+    assert pane_focus_set_bottom_panel_dock(mut s, .Left, .None)
+    assert s.bottom_panel_docks.left.is_none() && s.bottom_panel_docks.right == .Some(.Git)
+}
+
+test "panelStore: moves a tab rather than rendering it in both slots" {
+    let s = pfs_state()
+    pane_focus_set_bottom_panel_dock(mut s, .Left, .Some(.Usage))
+    pane_focus_set_bottom_panel_dock(mut s, .Right, .Some(.Usage))
+    assert s.bottom_panel_docks.left.is_none() && s.bottom_panel_docks.right == .Some(.Usage)
+}
+
+test "panelStore: clears a docked tab from whichever slot holds it" {
+    let s = pfs_state()
+    pane_focus_set_bottom_panel_dock(mut s, .Right, .Some(.Notes))
+    assert pane_focus_clear_bottom_panel_dock_tab(mut s, .Notes)
+    assert s.bottom_panel_docks.left.is_none() && s.bottom_panel_docks.right.is_none()
+}
+
+test "panelStore: releases a dock slot when the docked panel closes its own content" {
+    let s = pfs_state()
+    pane_focus_set_usage_panel_open(mut s, true)
+    pane_focus_set_bottom_panel_dock(mut s, .Right, .Some(.Usage))
+    pane_focus_set_usage_panel_open(mut s, false)
+    assert s.bottom_panel_docks.left.is_none() && s.bottom_panel_docks.right.is_none()
+}
+
+test "panelStore: releases the right-panel split when its content closes" {
+    let s = pfs_state()
+    pane_focus_set_git_review_context(mut s, .Some(PaneFocusGitReviewContext { project_id: "p1" }))
+    pane_focus_set_right_panel_split(mut s, .Some(PaneFocusRightPanelSplit { tab: .Git, placement: .Bottom }))
+    pane_focus_set_git_review_context(mut s, .None)
+    assert s.right_panel_split.is_none()
+}
+
+test "panelStore: keeps a docked tab's content open when the right panel is hidden" {
+    let s = pfs_state()
+    pane_focus_set_usage_panel_open(mut s, true)
+    pane_focus_set_notes_panel_open(mut s, true)
+    pane_focus_set_bottom_panel_dock(mut s, .Right, .Some(.Usage))
+    pane_focus_set_right_panel_split(mut s, .Some(PaneFocusRightPanelSplit { tab: .Notes, placement: .Bottom }))
+    pane_focus_close_all_panels(mut s)
+    assert s.usage_panel_open == true
+    assert s.notes_panel_open == false
+    assert s.right_panel_split.is_none()
+    assert s.bottom_panel_docks.right == .Some(.Usage)
+}
+
+test "panelStore: create project modal is closed by default" {
+    let s = pfs_state()
+    assert !s.create_project_modal_open
+}
+
+test "panelStore: create project modal opens and closes the scratch modal" {
+    let s = pfs_state()
+    assert pane_focus_open_create_project_modal(mut s)
+    assert s.create_project_modal_open == true
+    assert pane_focus_close_create_project_modal(mut s)
+    assert s.create_project_modal_open == false
+}
+
+test "panelStore: opens the remote folder picker for one paired machine at a time" {
+    let s = pfs_state()
+    assert s.remote_folder_picker_connection_key.is_none()
+    pane_focus_open_remote_folder_picker(mut s, "mac")
+    assert s.remote_folder_picker_connection_key == .Some("mac")
+    pane_focus_open_remote_folder_picker(mut s, "linux-box")
+    assert s.remote_folder_picker_connection_key == .Some("linux-box")
+    pane_focus_close_remote_folder_picker(mut s)
+    assert s.remote_folder_picker_connection_key.is_none()
+}
+
+test "panelStore: browser overlay defaults to false so the overlay opens in drawer mode" {
+    let s = pfs_state()
+    assert s.browser_overlay_maximized == false
+}
+
+test "panelStore: browser overlay is reset to false when the overlay is closed" {
+    let s = pfs_state()
+    pane_focus_set_browser_overlay_open(mut s, true)
+    pane_focus_set_browser_overlay_maximized(mut s, true)
+    assert s.browser_overlay_maximized == true
+    pane_focus_set_browser_overlay_open(mut s, false)
+    assert s.browser_overlay_maximized == false
+}
+
+test "panelStore: browser overlay survives hiding the right-panel browser" {
+    let s = pfs_state()
+    pane_focus_set_browser_panel_open(mut s, true)
+    pane_focus_set_browser_overlay_open(mut s, true)
+    pane_focus_set_browser_overlay_maximized(mut s, true)
+    pane_focus_set_browser_panel_open(mut s, false)
+    assert !s.browser_panel_open && s.browser_overlay_maximized && s.browser_overlay_open
+}
+
+test "panelStore: browser overlay survives closeAllPanels for narrow right-panel auto-hide" {
+    let s = pfs_state()
+    pane_focus_set_browser_panel_open(mut s, true)
+    pane_focus_set_browser_overlay_open(mut s, true)
+    pane_focus_set_browser_overlay_maximized(mut s, true)
+    pane_focus_close_all_panels(mut s)
+    assert !s.browser_panel_open && s.browser_overlay_open && s.browser_overlay_maximized
+}
+
+// extra store hydration, sanitize and history behavior
+
+test "panelStore extra: clean hydration seeds defaults and legacy keys while persisted slice wins" {
+    let clean = pane_focus_hydrate(.None, .None, .None)
+    assert clean.thread_sort_mode == .Updated && clean.thread_list_layout == .Flat
+    assert clean.right_panel_follows_thread == true && clean.thread_tool_rail_offset == 56
+    assert clean.browser_overlay_drawer_width == 640 && clean.git_review_context.is_none()
+    let legacy_git = "{\"projectId\":\"p1\",\"worktreePath\":\"/w\",\"originComposerId\":\"c1\"}"
+    let legacy = pane_focus_hydrate(.None, .Some(legacy_git.clone()), .Some(" 900px"))
+    assert legacy.git_review_context is .Some(ctx) && ctx.project_id == "p1" && ctx.worktree_path == .Some("/w") && ctx.origin_composer_id == .Some("c1")
+    assert legacy.browser_overlay_drawer_width == 900 && legacy.thread_tool_rail_offset == 56
+    let persisted = protocol.PaneFocusPersistedSlice {
+        version: .Some(1), browser_overlay_drawer_width: .Some(5000.0),
+        right_panel_follows_thread: .Some(false), thread_tool_rail_offset: .Some(80.4),
+        thread_sort_mode: .Some("bogus"), thread_list_layout: .Some("bogus")
+    }
+    let seeded = pane_focus_hydrate(.Some(persisted), .Some(legacy_git), .Some("300"))
+    assert seeded.browser_overlay_drawer_width == 1400 && seeded.thread_tool_rail_offset == 80
+    assert seeded.right_panel_follows_thread == false && seeded.thread_sort_mode == .Updated && seeded.thread_list_layout == .Flat
+    assert seeded.git_review_context.is_none()
+}
+
+test "panelStore extra: sanitizers clamp drawer width and round rail offset" {
+    assert pane_focus_clamp_drawer_width(200.0) == 420
+    assert pane_focus_clamp_drawer_width(2000.0) == 1400
+    assert pane_focus_clamp_drawer_width(640.4) == 640
+    assert pane_focus_clamp_drawer_width(0.0) == 420
+    assert pane_focus_clamp_drawer_width(0.0 / 0.0) == 640
+    assert pane_focus_sanitize_rail_offset(-5.0) == 0
+    assert pane_focus_sanitize_rail_offset(56.4) == 56
+    assert pane_focus_sanitize_rail_offset(56.5) == 57
+    assert pane_focus_sanitize_rail_offset(0.0 / 0.0) == 56
+}
+
+test "panelStore extra: settings, mobile utility pages, modals and browser width clamp" {
+    let s = pfs_state()
+    pane_focus_open_settings(mut s)
+    assert s.settings_open && s.active_settings_section == .Some("general")
+    assert !pane_focus_open_settings(mut s)
+    pane_focus_set_active_settings_section(mut s, "usage")
+    assert s.active_settings_section == .Some("usage")
+    pane_focus_close_settings(mut s)
+    assert !s.settings_open
+    s.compact_layout = true
+    pane_focus_open_settings(mut s)
+    assert !s.settings_open && s.mobile_utility_page == .Some(.Settings)
+    pane_focus_close_settings(mut s)
+    assert s.mobile_utility_page.is_none()
+    pane_focus_open_settings_section(mut s, "crews", .None, .None)
+    assert !s.settings_open && s.mobile_utility_page == .Some(.Settings)
+    pane_focus_open_clone_project_modal(mut s)
+    assert s.clone_project_modal_open && !pane_focus_open_clone_project_modal(mut s)
+    pane_focus_close_clone_project_modal(mut s)
+    assert !s.clone_project_modal_open
+    pane_focus_set_browser_overlay_drawer_width(mut s, 100.0)
+    assert s.browser_overlay_drawer_width == 420
+    pane_focus_set_browser_overlay_drawer_width(mut s, 9999.0)
+    assert s.browser_overlay_drawer_width == 1400
+    assert !pane_focus_set_browser_overlay_drawer_width(mut s, 1400.0)
+}
+
+test "panelStore extra: compact utility page mutations clear project and subagent history rules" {
+    let s = pfs_state()
+    s.compact_layout = true
+    pane_focus_open_project_settings(mut s, "proj-1", .Some(.Mcp))
+    pane_focus_set_sub_agent_panel_context(mut s, .Some(PaneFocusSubAgentPanelContext { thread_id: "t1", parent_item_id: "a0" }))
+    pane_focus_open_mobile_utility_page(mut s, .Subagent)
+    pane_focus_open_mobile_utility_page(mut s, .Usage)
+    assert s.project_settings_id.is_none() && s.project_settings_section.is_none()
+    assert s.mobile_utility_page == .Some(.Usage)
+    let context = PaneFocusSubAgentPanelContext { thread_id: "t1", parent_item_id: "a1" }
+    pane_focus_set_sub_agent_panel_context(mut s, .Some(context))
+    pane_focus_push_sub_agent_panel_context(mut s, PaneFocusSubAgentPanelContext { thread_id: "t1", parent_item_id: "a2" })
+    assert s.sub_agent_history_stack.len() == 1
+    assert pane_focus_pop_sub_agent_panel_context(mut s)
+    assert s.sub_agent_panel_context is .Some(restored) && restored.parent_item_id == "a1"
+    pane_focus_push_sub_agent_panel_context(mut s, PaneFocusSubAgentPanelContext { thread_id: "t1", parent_item_id: "a2" })
+    pane_focus_open_mobile_utility_page(mut s, .Subagent)
+    assert s.sub_agent_history_stack.len() == 1
+    pane_focus_close_mobile_utility_page(mut s)
+    assert s.mobile_utility_page.is_none() && s.sub_agent_panel_context.is_none()
+    assert s.sub_agent_history_stack.is_empty() && !s.sub_agent_panel_open
+}
+
+test "panelStore extra: thread docks focus, return and adopted device session ownership" {
+    let s = pfs_state()
+    pane_focus_open_thread_docks_panel(mut s, .Some(.Agents), .Some("t1"))
+    assert s.thread_docks_panel_open && s.right_panel_tab == .Docks && s.thread_docks_focus == .Some(.Agents)
+    assert s.thread_docks_focus_thread_id == .Some("t1")
+    assert pane_focus_clear_thread_docks_focus(mut s)
+    assert s.thread_docks_focus.is_none() && s.thread_docks_focus_thread_id.is_none()
+    assert pane_focus_return_to_thread_docks_panel(mut s, "t2")
+    assert s.thread_docks_return_thread_id == .Some("t2") && s.sub_agent_panel_context.is_none()
+    pane_focus_set_thread_docks_panel_open(mut s, false)
+    assert !s.thread_docks_panel_open && s.thread_docks_return_thread_id.is_none()
+    pane_focus_open_adopted_device_workspace(mut s, "t3", PaneFocusDeviceSession { raw: "opaque" })
+    assert s.device_workspace_thread_id == .Some("t3") && s.right_panel_tab == .Devices
+    assert pane_focus_consume_pending_adopted_device_session(mut s, "other").is_none()
+    let .Some(session) = pane_focus_consume_pending_adopted_device_session(mut s, "t3") else { assert false; return }
+    assert session.raw == "opaque" && s.pending_adopted_device_session.is_none()
+}

@@ -1,0 +1,92 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn redraw_list(mut h: poraui.scene.Harness<Model, Msg>) { h.redraw() }
+
+@budget(max_heap_allocs: 0)
+priv fn redraw_sidebar(mut h: poraui.scene.Harness<Model, Msg>) { h.redraw() }
+
+@budget(max_heap_allocs: 0)
+priv fn redraw_timeline(mut h: poraui.scene.Harness<Model, Msg>) { h.redraw() }
+
+test "draft, sidebar and open model picker remain allocation free on repeated invalidation" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    h.redraw()
+    assert h.find("surface/workspace/sidebar").is_some()
+    let before = std.perf.heap_allocs()
+    redraw_sidebar(mut h)
+    assert std.perf.heap_allocs() == before
+    h.model.track_controls(h.scene)
+    assert h.click("surface/workspace/body/stage/compose/card/tools/model/action")
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    h.redraw()
+    assert h.find("surface/picker/place/panel/choices").is_some()
+    assert h.model.composer.menu == .Models
+    let picker = std.perf.heap_allocs()
+    redraw_list(mut h)
+    assert std.perf.heap_allocs() == picker
+}
+
+test "timeline projects rich conversation rows and preserves a zero allocation warm redraw" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.conversation(0)
+    let _ = model.connection.take()
+    let .Some(read) = model.connection.take() else { assert false; return }
+    let base = provide { std.sys.Host } { std.sys.Fs.read_text("../protocol/remote/v3/fixtures/thread-history.json")? }
+    let rows = provide { std.sys.Host } { std.sys.Fs.read_text("../protocol/remote/v3/fixtures/rich-persisted-transcript.json")? }
+    assert model.connection.accept(read, 200, state.merge(base, rows)?, "")
+    model.reconcile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    h.redraw()
+    assert h.find("surface/workspace/body/timeline").is_some()
+    assert h.model.connection.timeline.items.len() == 11
+    let before = std.perf.heap_allocs()
+    redraw_timeline(mut h)
+    assert std.perf.heap_allocs() == before
+}
+
+test "detached menus share the dialog overlay and retain visible selection contrast over each scheme" {
+    for dark in [true,false] {
+        let m=new(.Desktop,dark)
+        let popup=popover_theme(m,m.theme)
+        let chosen=selected_model_theme(choice_theme(m,false),false)
+        let compact=choice_theme(m,true)
+        assert popup.overlay.packed()==dialog_theme(m,m.theme).overlay.packed()
+        assert popup.overlay_hairline.packed()==popup.overlay.packed()
+        assert chosen.overlay.packed()==popup.overlay.packed()
+        assert chosen.default.packed()==control_tint(popup.overlay,m.theme.foreground,if dark {0.20} else {0.11}).packed()
+        assert chosen.default.packed()!=choice_theme(m,false).default.packed()
+        assert compact.overlay.packed()==m.theme.overlay.packed()
+        assert selected_model_theme(compact,true).default.packed()==compact.default.packed()
+        m.appearance.preset="custom"
+        m.theme.overlay=poraui.core.rgba32(0x263344FF)
+        assert popover_theme(m,m.theme).overlay.packed()==0x263344FF
+        assert choice_theme(m,false).overlay.packed()==0x263344FF
+    }
+}
+
+test "detached paint applies the measured opacity once and dialog ghost actions keep muted ink" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        for dark in [true,false] {
+            let model=new(surface,dark)
+            let t=page_theme(model)
+            let css=model.appearance_ui.css.view()
+            let popup=floating_theme(model,t)
+            assert popup.overlay.packed()==css_over(t.background,poraui.core.rgba32(css.paint.popover_surface)).packed()
+            assert popup.overlay_hairline==popup.overlay
+            let modal=dialog_theme(model,t)
+            let action=poraui.Button {variant:.Ghost}
+            let cancel=button_paint(model,modal,modal.overlay,action,.Dialog)
+            assert cancel.ink.packed()==css.paint.modal_muted
+            assert button_paint(model,t,t.background,action,.Standard).ink.packed()==css.paint.ghost_button_fg
+            model.theme.overlay=t.accent
+            let alpha=poraui.core.rgba32(css.paint.popover_surface).a
+            assert floating_theme(model,t).overlay.packed()==css_over(t.background,poraui.core.with_alpha(t.accent,alpha)).packed()
+        }
+    }
+}

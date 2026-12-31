@@ -1,0 +1,73 @@
+/// Portable Everything Search active scope resolution and category section
+/// ranking (`src/renderer/commands/searchScope.ts`, `everythingSearchSections.ts`).
+namespace state
+
+pub struct SearchScopeInput {
+    pub view_project_id: str = ""
+    pub thread_worktree_path: str = ""
+    pub thread_worktree_branch: str = ""
+    pub editor_visible: bool = false
+    pub editor_project_id: str = ""
+    pub editor_worktree_path: str = ""
+    pub focused_tree: bool = false
+    pub files_project_id: str = ""
+    pub files_worktree_path: str = ""
+}
+
+pub struct ResolvedSearchScope {
+    pub project_id: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+}
+
+/// The visible editor/tree takes precedence over the thread behind an overlay.
+pub fn resolve_search_scope(input: SearchScopeInput) -> ResolvedSearchScope {
+    let use_editor = input.editor_visible && !input.editor_project_id.is_empty()
+    let use_tree = !use_editor && input.focused_tree && !input.files_project_id.is_empty()
+    let project_id = if use_editor { input.editor_project_id.clone() }
+        else if use_tree { input.files_project_id.clone() }
+        else if !input.view_project_id.is_empty() { input.view_project_id.clone() }
+        else { input.files_project_id.clone() }
+    let worktree_path = if use_editor { input.editor_worktree_path.clone() }
+        else if use_tree { input.files_worktree_path.clone() }
+        else if !input.view_project_id.is_empty() { input.thread_worktree_path.clone() }
+        else { input.files_worktree_path.clone() }
+    let branch = if !worktree_path.is_empty() && worktree_path == input.thread_worktree_path {
+        input.thread_worktree_branch.clone()
+    } else { "" }
+    ResolvedSearchScope { project_id, worktree_path, worktree_branch: branch }
+}
+
+pub struct SearchSectionSummary {
+    pub category: str = ""
+    pub total_count: u64 = 0
+    pub visible_count: u64 = 0
+    pub top_score: i64 = 0
+    pub has_expansion: bool = false
+}
+
+/// Orders non-empty result groups by top relevance score and marks truncated
+/// sections with a selectable expansion entry without dropping total counts.
+pub fn rank_search_sections(sections: Vec<SearchSectionSummary>, preview_limit: u64) -> Vec<SearchSectionSummary> {
+    let out: Vec<SearchSectionSummary> = []
+    for sec in sections {
+        if sec.total_count == 0 { continue }
+        let vis = if sec.total_count > preview_limit { preview_limit } else { sec.total_count }
+        out.push(SearchSectionSummary {
+            category: sec.category.clone(), total_count: sec.total_count,
+            visible_count: vis, top_score: sec.top_score, has_expansion: sec.total_count > preview_limit
+        })
+    }
+    let i = 1u64
+    while i < out.len() {
+        let cur = out[i].clone()
+        let j = i
+        while j > 0 && cur.top_score > out[j - 1].top_score {
+            out[j] = out[j - 1].clone()
+            j -= 1
+        }
+        out[j] = cur
+        i += 1
+    }
+    out
+}

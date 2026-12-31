@@ -1,0 +1,211 @@
+namespace state
+
+fn pc_receipt_error(reply: Receipt) -> str {
+    if !reply.message.is_empty() { return reply.message.clone() }
+    if !reply.error.is_empty() { return protocol.project_create_failure_text(reply.error) }
+    "Request failed"
+}
+
+fn pc_effect(kind: ProjectCreateEffectKind) -> ProjectCreateEffect {
+    ProjectCreateEffect { kind }
+}
+
+fn pc_failure(mut s: ProjectCreateState, request: ProjectCreateRequest, text: str) {
+    match request.error_mode {
+        .Modal => {
+            s.error = text.clone()
+            s.retry = .Some(request.clone())
+        }
+        .Toast => {
+            s.effects.push(ProjectCreateEffect { kind: .ToastDanger, message: text.clone() })
+        }
+        .Silent => {
+            if request.flow == .HomeForPicker {
+                s.picker_open = true
+                s.picker_default_dir = ""
+                s.effects.push(ProjectCreateEffect { kind: .PickFolder, default_dir: "" })
+                return
+            }
+            s.error = text.clone()
+        }
+    }
+}
+
+priv fn pc_preflight(mut s: ProjectCreateState, c: Connection, request: ProjectCreateRequest) -> bool {
+    if request.operation == "project-command" {
+        let live = c.phase == .Live
+        if live && c.permits("project-command") && c.contract.is_some() && !c.grant.access.is_empty() {
+            return true
+        }
+        let code = if !live { "unavailable" } else { "permission_denied" }
+        pc_failure(mut s, request, protocol.project_create_failure_text(code))
+        return false
+    }
+    if c.can_call(request.operation) { return true }
+    let code = if c.phase != .Live { "unavailable" } else { "permission_denied" }
+    pc_failure(mut s, request, protocol.project_create_failure_text(code))
+    false
+}
+
+fn pc_snapshot_matches(pending: ProjectCreatePending, c: Connection) -> bool {
+    pending.host_id == c.host_id && pending.epoch == c.epoch &&
+        pending.nonce == c.nonce && pending.endpoint == c.endpoint
+}
+
+/// Retire this controller's own receipt when the authority changed. A queued
+/// request of the same epoch is retracted before dispatch; an old epoch is
+/// retired only when this connection still holds that job, so a fresh client
+/// with a coincident token is never touched.
+fn pc_retire_pending(pending: ProjectCreatePending, mut c: Connection) {
+    if pending.token == 0 { return }
+    if pending.host_id == c.host_id && pending.endpoint == c.endpoint && pending.nonce == c.nonce {
+        if pending.epoch == c.epoch { let _ = c.retract(pending.token) }
+        else { c.retire_epoch(pending.token, pending.epoch) }
+    }
+}
+
+fn pc_bind(mut s: ProjectCreateState, mut c: Connection) -> bool {
+    if !s.bound {
+        s.bound = true
+        s.host_id = c.host_id.clone()
+        s.epoch = c.epoch
+        s.nonce = c.nonce.clone()
+        s.endpoint = c.endpoint.clone()
+        return true
+    }
+    if s.host_id == c.host_id && s.epoch == c.epoch &&
+        s.nonce == c.nonce && s.endpoint == c.endpoint {
+        return false
+    }
+    // A reused desktop identifier does not transfer queued changes or
+    // pending picker gestures to a new pairing or a new relay endpoint.
+    let same_host = s.host_id == c.host_id && s.nonce==c.nonce && s.endpoint==c.endpoint
+    s.effects.clear()
+    let home_fallback = false
+    let pending_opt = s.pending.clone()
+    if pending_opt is .Some(pending) {
+        let request = pending.request.clone()
+        if same_host {
+            match request.error_mode {
+                .Modal => {
+                    s.error = "Connection changed"
+                    s.retry = .Some(request.clone())
+                }
+                .Toast => {
+                    if request.flow != .HomeForPicker && request.flow != .ResolveHome {
+                        s.effects.push(ProjectCreateEffect { kind: .ToastDanger, message: "Connection changed" })
+                    }
+                }
+                .Silent => {
+                    if request.flow == .HomeForPicker { home_fallback = true }
+                }
+            }
+        }
+        pc_retire_pending(pending, mut c)
+        s.pending = .None
+        s.stale_rejected += 1
+    }
+    if !same_host {
+        s.retry = .None
+        s.error = ""
+        s.mirrored_ids.clear()
+        s.mirror_watches.clear()
+        s.machine_home = .None
+        s.picker_open = false
+        s.picker_default_dir = ""
+    } else {
+        s.machine_home = .None
+        if s.picker_open {
+            s.picker_open = false
+            s.picker_default_dir = ""
+        }
+        if home_fallback {
+            s.picker_open = true
+            s.picker_default_dir = ""
+            s.effects.push(ProjectCreateEffect { kind: .PickFolder, default_dir: "" })
+        }
+    }
+    s.host_id = c.host_id.clone()
+    s.epoch = c.epoch
+    s.nonce = c.nonce.clone()
+    s.endpoint = c.endpoint.clone()
+    s.generation += 1
+    true
+}
+
+fn pc_can_start(s: ProjectCreateState) -> bool {
+    s.pending.is_none() && !s.picker_open
+}
+
+fn pc_dispatch(
+    mut s: ProjectCreateState, mut c: Connection, request: ProjectCreateRequest,
+) -> bool {
+    let _ = pc_bind(mut s, mut c)
+    if !pc_can_start(s) { return false }
+    if !pc_preflight(mut s, c, request) { return false }
+    if request.operation == "project-command" {
+        let sent: Option<u64> = try c.request_json("project-command", Command { body: request.body.clone() })
+        let .Some(token) = sent else {
+            pc_failure(mut s, request, "Request failed")
+            return false
+        }
+        s.pending = .Some(ProjectCreatePending {
+            token, host_id: c.host_id.clone(), epoch: c.epoch, nonce: c.nonce.clone(),
+            endpoint: c.endpoint.clone(), generation: s.generation, seq: c.project_seq, request: request.clone()
+        })
+        s.error = ""
+        s.retry = .None
+        return true
+    }
+    let sent: Option<u64> = try c.call(request.operation, request.body)
+    let .Some(token) = sent else {
+        pc_failure(mut s, request, "Request failed")
+        return false
+    }
+    s.pending = .Some(ProjectCreatePending {
+        token, host_id: c.host_id.clone(), epoch: c.epoch, nonce: c.nonce.clone(),
+        endpoint: c.endpoint.clone(), generation: s.generation, seq: c.project_seq, request: request.clone()
+    })
+    s.error = ""
+    s.retry = .None
+    true
+}
+
+fn pc_open_picker(mut s: ProjectCreateState, choice: protocol.ProjectCreateChoice, default_dir: str) {
+    s.picker_open = true
+    s.picker_choice = choice.clone()
+    s.picker_default_dir = default_dir.clone()
+    s.effects.push(ProjectCreateEffect { kind: .PickFolder, default_dir: default_dir.clone() })
+}
+
+fn pc_request_existing(
+    mut s: ProjectCreateState, mut c: Connection, dir: str, name: str,
+    workspace_id: str, error_mode: ProjectCreateErrorMode,
+) -> bool {
+    let location_opt = protocol.project_create_derive_location(dir, s.platform)
+    let .Some(location) = location_opt else {
+        s.error = "Choose a folder."
+        return false
+    }
+    let fs_path = protocol.project_create_fs_path(location)
+    let body_opt: Option<str> = try protocol.project_create_add_existing_body(fs_path, name, workspace_id)
+    let .Some(body) = body_opt else {
+        s.error = "Invalid request"
+        return false
+    }
+    let request = ProjectCreateRequest {
+        flow: .Register
+        operation: "project-command"
+        body
+        error_mode
+        source: "existing"
+        connection_key: ""
+        name: protocol.trim_js(name)
+        workspace_id: workspace_id.clone()
+        last_used_key: protocol.project_create_runtime_key_location(location)
+        last_used_dir: protocol.project_create_parent_dir(dir, location.kind)
+        location_kind: location.kind
+        platform: s.platform.clone()
+    }
+    pc_dispatch(mut s, mut c, request)
+}

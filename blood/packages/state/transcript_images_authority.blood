@@ -1,0 +1,293 @@
+/// Thread image authority: choose exactly one host owner (bound bridge, paired
+/// connection, managed loopback or unavailable) and expose its resolver
+/// binding. Absent or malformed owners fail closed and never fall through to a
+/// different host or this machine's local files. Pure policy: network, bytes
+/// and session lifecycle belong to the existing host client / readiness layer.
+namespace state
+
+/// Keyed image readiness identity exposed by the selected owner.
+@derive(Eq)
+pub struct TranscriptImagesReadiness {
+    pub id: str = ""
+    pub token: u64 = 0
+}
+
+/// Bound remote bridge host identity.
+@derive(Eq)
+pub struct TranscriptImagesBridgeClient {
+    pub endpoint: str = ""
+}
+
+/// Managed loopback session and its reference resolver callback. The callback
+/// is a top-level host adapter function; it never reads another host's cache.
+pub struct TranscriptImagesManagedSession {
+    pub id: str = ""
+    pub readiness: Option<TranscriptImagesReadiness> = .None
+    pub resolve_ref: Option<fn(protocol.ImageRef) -> Result<str, GalleryItemsResolveError>> = .None
+}
+
+/// Thread fields the image owner depends on.
+@derive(Eq)
+pub struct TranscriptImagesThreadSubject {
+    pub id: str = ""
+    pub remote_server_id: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+pub enum TranscriptImagesOwnerKind { Unavailable, Bridge, Paired, Managed }
+
+@derive(Copy, Eq)
+pub enum TranscriptImagesCustodyKind { BrowserReadiness, BridgeClient, Server, ManagedSession }
+
+/// Volatile owner identity for image URL cache invalidation.
+@derive(Eq)
+pub struct TranscriptImagesCustody {
+    pub kind: TranscriptImagesCustodyKind = .BrowserReadiness
+    pub id: str = ""
+}
+
+/// Live runtime/store inputs. Callback slots are injected by the composition
+/// root (bridge client/store adapters); absent callbacks stay fail closed.
+pub struct TranscriptImagesAuthorityRuntime {
+    pub remote_session: bool = false,
+    pub managed_root: bool = false,
+    pub bridge_client: Option<TranscriptImagesBridgeClient> = .None,
+    pub browser_readiness: Option<TranscriptImagesReadiness> = .None,
+    /// Hook-held readiness override; takes precedence over the live value.
+    pub hook_browser_readiness: Option<TranscriptImagesReadiness> = .None,
+    pub managed_session: Option<TranscriptImagesManagedSession> = .None,
+    pub servers: Vec<GalleryItemsRemoteConnection> = [],
+    pub environment_image_readiness_for: Option<fn(str) -> Option<TranscriptImagesReadiness>> = .None,
+    pub image_readiness_for: Option<fn(str) -> Option<TranscriptImagesReadiness>> = .None,
+    pub bridge_ref_url: Option<fn(str, protocol.ImageRef) -> Result<str, GalleryItemsResolveError>> = .None,
+    pub bridge_local_image_url: Option<fn(str, str) -> Result<str, GalleryItemsResolveError>> = .None,
+    pub paired_ref_url: Option<fn(str, protocol.ImageRef) -> Result<str, GalleryItemsResolveError>> = .None,
+    pub paired_local_image_url: Option<fn(str, str) -> Result<str, GalleryItemsResolveError>> = .None,
+}
+
+/// Selected owner and the resolver shims bound to it.
+pub struct TranscriptImagesAuthority {
+    pub kind: TranscriptImagesOwnerKind = .Unavailable,
+    pub available: bool = false,
+    pub owner_key: str = "",
+    pub readiness: Option<TranscriptImagesReadiness> = .None,
+    pub custody: Option<TranscriptImagesCustody> = .None,
+    pub server: Option<GalleryItemsRemoteConnection> = .None,
+    pub ref_callback: Option<fn(str, protocol.ImageRef) -> Result<str, GalleryItemsResolveError>> = .None,
+    pub local_callback: Option<fn(str, str) -> Result<str, GalleryItemsResolveError>> = .None,
+    pub managed_resolve_ref: Option<fn(protocol.ImageRef) -> Result<str, GalleryItemsResolveError>> = .None,
+}
+
+/// Connection key used by the store and thread records; delegates to the
+/// gallery's existing authority projection.
+pub fn transcript_images_connection_key(record: GalleryItemsRemoteConnection) -> str {
+    gallery_items_remote_connection_key(record)
+}
+
+/// Find a connection by its connection key; malformed/empty keys find nothing.
+/// Uses the existing gallery host-choice lookup and connection-key projection.
+pub fn transcript_images_find_remote_image_server(
+    servers: [GalleryItemsRemoteConnection],
+    remote_server_id: Option<str>,
+) -> Option<GalleryItemsRemoteConnection> {
+    let .Some(key) = remote_server_id else { return .None }
+    if key.is_empty() { return .None }
+    let runtime: Vec<GalleryItemsRemoteRuntime> = []
+    let choice = gallery_items_select_remote_host(servers, runtime, key)
+    if !choice.found { return .None }
+    for server in servers {
+        if gallery_items_remote_connection_key(server) == choice.connection_key {
+            return .Some(server.clone())
+        }
+    }
+    .None
+}
+
+/// Whether this client routes the row's images through the bound bridge host.
+/// A remote row owned by another paired host keeps that connection's session.
+pub fn transcript_images_uses_bridge(
+    runtime: TranscriptImagesAuthorityRuntime,
+    remote_server_id: Option<str>,
+) -> bool {
+    if !runtime.remote_session { return false }
+    let .Some(id) = remote_server_id else { return true }
+    let owner = transcript_images_find_remote_image_server(runtime.servers, .Some(id.clone()))
+    let .Some(record) = owner else { return true }
+    let .Some(client) = runtime.bridge_client else { return false }
+    client.endpoint == record.endpoint
+}
+
+/// Select the keyed readiness of the owner; definitive lookup never borrows
+/// another host's subscriber.
+pub fn transcript_images_thread_image_readiness(
+    thread: Option<TranscriptImagesThreadSubject>,
+    runtime: TranscriptImagesAuthorityRuntime,
+) -> Option<TranscriptImagesReadiness> {
+    let .Some(subject) = thread else { return .None }
+    let remote = subject.remote_server_id.clone()
+    if remote is .Some(id) && id.is_empty() { return .None }
+    if transcript_images_uses_bridge(runtime, remote) {
+        if remote is .Some(id) {
+            if runtime.environment_image_readiness_for is .Some(resolve) {
+                if resolve(id.clone()) is .Some(readiness) { return .Some(readiness.clone()) }
+            }
+        }
+        if runtime.hook_browser_readiness is .Some(readiness) {
+            return .Some(readiness.clone())
+        }
+        return runtime.browser_readiness.clone()
+    }
+    if remote is .Some(id) {
+        let owner = transcript_images_find_remote_image_server(runtime.servers, .Some(id.clone()))
+        if owner.is_none() { return .None }
+        if runtime.image_readiness_for is .Some(resolve) { return resolve(id.clone()).clone() }
+        return .None
+    }
+    if runtime.managed_root {
+        if runtime.managed_session is .Some(session) { return session.readiness.clone() }
+    }
+    .None
+}
+
+/// The single owner decision for a thread's images. Malformed connection ids
+/// and unknown connections fail closed with no resolver and no custody.
+pub fn transcript_images_resolve_thread_image_authority(
+    thread: Option<TranscriptImagesThreadSubject>,
+    runtime: TranscriptImagesAuthorityRuntime,
+) -> TranscriptImagesAuthority {
+    let readiness = transcript_images_thread_image_readiness(thread, runtime)
+    let .Some(subject) = thread else { return TranscriptImagesAuthority {} }
+    let remote = subject.remote_server_id.clone()
+    if remote is .Some(id) && id.is_empty() { return TranscriptImagesAuthority {} }
+    if transcript_images_uses_bridge(runtime, remote) {
+        let owner_key = match remote {
+            .Some(id) => id.clone(),
+            .None => "",
+        }
+        let custody:Option<TranscriptImagesCustody> = if runtime.hook_browser_readiness is .Some(ready) {
+            .Some(TranscriptImagesCustody { kind: .BrowserReadiness, id: ready.id.clone() })
+        } else if runtime.browser_readiness is .Some(ready) {
+            .Some(TranscriptImagesCustody { kind: .BrowserReadiness, id: ready.id.clone() })
+        } else if runtime.bridge_client is .Some(client) {
+            .Some(TranscriptImagesCustody { kind: .BridgeClient, id: client.endpoint.clone() })
+        } else {
+            Option<TranscriptImagesCustody>.None
+        }
+        return TranscriptImagesAuthority {
+            kind: .Bridge,
+            available: true,
+            owner_key,
+            readiness,
+            custody,
+            ref_callback: runtime.bridge_ref_url,
+            local_callback: runtime.bridge_local_image_url,
+        }
+    }
+    if remote is .Some(id) {
+        let server = transcript_images_find_remote_image_server(runtime.servers, .Some(id.clone()))
+        let .Some(record) = server else { return TranscriptImagesAuthority {} }
+        let custody:Option<TranscriptImagesCustody> = .Some(TranscriptImagesCustody {
+            kind: .Server,
+            id: gallery_items_remote_connection_key(record),
+        })
+        return TranscriptImagesAuthority {
+            kind: .Paired,
+            available: true,
+            owner_key: id.clone(),
+            readiness,
+            custody,
+            server: .Some(record),
+            ref_callback: runtime.paired_ref_url,
+            local_callback: runtime.paired_local_image_url,
+        }
+    }
+    if runtime.managed_root {
+        let custody:Option<TranscriptImagesCustody> = if runtime.managed_session is .Some(session) {
+            .Some(TranscriptImagesCustody { kind: .ManagedSession, id: session.id.clone() })
+        } else {
+            Option<TranscriptImagesCustody>.None
+        }
+        let resolve = if runtime.managed_session is .Some(session) {
+            session.resolve_ref
+        } else {
+            Option<fn(protocol.ImageRef) -> Result<str, GalleryItemsResolveError>>.None
+        }
+        return TranscriptImagesAuthority {
+            kind: .Managed,
+            available: true,
+            owner_key: "managed",
+            readiness,
+            custody,
+            managed_resolve_ref: resolve,
+        }
+    }
+    TranscriptImagesAuthority {}
+}
+
+/// Resolve a host-held image reference through the selected owner; `""` means
+/// the row must stay on its inert fallback.
+pub fn TranscriptImagesAuthority.ref_url(
+    authority: TranscriptImagesAuthority,
+    ref: protocol.ImageRef,
+) -> str {
+    if authority.kind == .Unavailable { return "" }
+    if authority.kind == .Managed {
+        if authority.managed_resolve_ref is .Some(resolve) {
+            match resolve(ref) {
+                .Ok(value) => return value.clone(),
+                .Err(_) => return "",
+            }
+        }
+        return ""
+    }
+    if authority.ref_callback is .Some(resolve) {
+        match resolve(authority.owner_key.clone(), ref) {
+            .Ok(value) => return value.clone(),
+            .Err(_) => return "",
+        }
+    }
+    ""
+}
+
+/// Resolve a host filesystem path to a renderable URL for the selected owner.
+pub fn TranscriptImagesAuthority.local_image_url(
+    authority: TranscriptImagesAuthority,
+    path: str,
+) -> str {
+    if authority.kind == .Unavailable { return "" }
+    if authority.kind == .Managed { return gallery_items_to_local_file_url(path) }
+    if authority.local_callback is .Some(resolve) {
+        match resolve(authority.owner_key.clone(), path) {
+            .Ok(value) => return value.clone(),
+            .Err(_) => return "",
+        }
+    }
+    ""
+}
+
+/// Attachment preview URL for a connection key. Undefined for this desktop's
+/// own attachments; a remote or paired row resolves through its owner only.
+pub fn transcript_images_attachment_image_url_for(
+    runtime: TranscriptImagesAuthorityRuntime,
+    remote_server_id: Option<str>,
+    path: str,
+) -> Option<str> {
+    let .Some(id) = remote_server_id else { return .None }
+    if id.is_empty() { return .None }
+    if transcript_images_uses_bridge(runtime, .Some(id.clone())) {
+        if runtime.bridge_local_image_url is .Some(resolve) {
+            match resolve("", path) {
+                .Ok(value) => return .Some(value.clone()),
+                .Err(_) => return .Some(""),
+            }
+        }
+        return .Some("")
+    }
+    if runtime.paired_local_image_url is .Some(resolve) {
+        match resolve(id, path) {
+            .Ok(value) => return .Some(value.clone()),
+            .Err(_) => return .Some(""),
+        }
+    }
+    .Some("")
+}

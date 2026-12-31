@@ -1,0 +1,1188 @@
+namespace state
+
+// ---- Host payload fixtures (validated against contracts/v3.schema) ----
+
+priv fn caps_json(admin: bool, queue: bool, draft: bool) -> str {
+    let extra = ""
+    if queue { extra.push(",\"mergeQueue\":true") }
+    if draft { extra.push(",\"convertToDraft\":true") }
+    "{\"adminMerge\":${std.json.encode(admin)},\"autoFix\":true,\"autoMerge\":true,\"checks\":true,\"draft\":true,\"edit\":true,\"expectedHeadMerge\":true,\"mergeMethods\":[\"merge\",\"squash\",\"rebase\"],\"rebaseBranch\":true,\"reopen\":true,\"reviewDecisions\":[\"comment\",\"approve\",\"request-changes\"],\"reviewThreads\":true,\"updateBranch\":true$extra}"
+}
+
+priv fn source_json(repo: str, account: bool, admin: bool, queue: bool, draft: bool) -> str {
+    let value = "{\"forge\":\"github\",\"host\":\"https://github.com\",\"remote\":\"origin\",\"repository\":\"$repo\",\"capabilities\":${caps_json(admin, queue, draft)}"
+    if account {
+        value.push(",\"account\":{\"forge\":\"github\",\"host\":\"https://github.com\",\"login\":\"viewer\"}")
+    }
+    value.push("}")
+    move value
+}
+
+priv fn pr_json(number: u64, state: str, title: str, head: str, source: str, draft: bool,
+    review: str, checks: str, mergeable: str, merge_state: str, queue_enabled: bool,
+    in_queue: bool, queue_position: u64) -> str {
+    let value = "{\"number\":$number,\"state\":\"$state\",\"title\":${std.json.encode(title)},\"url\":\"https://github.com/example/app/pull/$number\",\"baseBranch\":\"main\",\"isDraft\":${std.json.encode(draft)},\"headSha\":\"$head\",\"updatedAt\":\"2026-07-13T11:00:00.000Z\",\"isMergeQueueEnabled\":${std.json.encode(queue_enabled)},\"isInMergeQueue\":${std.json.encode(in_queue)}"
+    if !review.is_empty() { value.push(",\"reviewDecision\":\"$review\"") }
+    if !checks.is_empty() { value.push(",\"checksStatus\":\"$checks\"") }
+    if !mergeable.is_empty() { value.push(",\"mergeable\":\"$mergeable\"") }
+    if !merge_state.is_empty() { value.push(",\"mergeStateStatus\":\"$merge_state\"") }
+    if queue_position > 0 { value.push(",\"mergeQueue\":{\"state\":\"queued\",\"position\":$queue_position}") }
+    if !source.is_empty() { value.push(",\"source\":$source") }
+    value.push("}")
+    move value
+}
+
+priv fn summary_json(number: u64, title: str, head_branch: str, source: str, draft: bool,
+    review: str, checks: str, mergeable: str, merge_state: str, queue_enabled: bool,
+    in_queue: bool, queue_position: u64, author: str, additions: u64, deletions: u64,
+    labels: str) -> str {
+    let labels_part = if labels.is_empty() { "" } else { ",\"labels\":$labels" }
+    let author_part = if author.is_empty() { "" } else { ",\"author\":{\"login\":\"$author\"}" }
+    let pr = pr_json(number, if draft { "draft" } else { "open" }, title, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", source, draft,
+        review, checks, mergeable, merge_state, queue_enabled, in_queue, queue_position)
+    "{\"pr\":$pr,\"headBranch\":\"$head_branch\",\"additions\":$additions,\"deletions\":$deletions,\"repository\":\"example/app\",\"reviewRequested\":true$labels_part$author_part}"
+}
+
+priv fn join_strings(values: Vec<str>) -> str { std.text.join(values, ",") }
+
+priv fn numbers_of(entries: Vec<protocol.PrEntry>, query: str, sort: protocol.PrSort, filters: protocol.PrListFilters) -> Vec<u64> {
+    let result: Vec<u64> = []
+    for item in protocol.filter_sort_entries(entries, query, filters, sort) { result.push(item.summary.pr.number) }
+    move result
+}
+
+priv fn dedupe_entry(number: u64, project: protocol.Project) -> protocol.PrEntry {
+    protocol.PrEntry {
+        project: project.clone()
+        summary: protocol.PrSummary {
+            pr: protocol.PrData {
+                number, title: "t$number", url: "https://github.com/owner/repo/pull/$number", updated_at: "t"
+                source: .Some(protocol.Source { forge: "github", host: "https://github.com", repository: "owner/repo", remote: "origin" })
+            }
+            head_branch: "fix/x", repository: "owner/repo"
+        }
+        account: ""
+    }
+}
+
+priv fn project_fixture(id: str, path: str, remote: str) -> Project {
+    let location = if remote.is_empty() { "{\"kind\":\"posix\",\"path\":\"$path\"}" }
+        else { "{\"kind\":\"posix\",\"path\":\"$path\",\"remoteServerId\":\"$remote\"}" }
+    Project { id: id.clone(), name: id.clone(), path: path.clone(), location: location.clone(), raw: location.clone() }
+}
+
+priv fn list_reply(entries: Vec<str>) -> str {
+    "{\"result\":{\"pullRequests\":[${join_strings(entries)}],\"viewerLogin\":\"viewer\"}}"
+}
+
+priv fn checks_array(conclusion: str) -> str {
+    if conclusion.is_empty() { return "[]" }
+    let state = if conclusion == "PENDING" || conclusion == "IN_PROGRESS" { "in_progress" } else { "completed" }
+    "[{\"name\":\"CI\",\"state\":\"$state\",\"conclusion\":\"$conclusion\"}]"
+}
+
+priv fn details_reply(number: u64, title: str, body: str, head_branch: str, head_sha: str,
+    source: str, checks: str, labels: str, reviewers: str, comments: str, reviews: str,
+    commits: str, queue_enabled: bool, in_queue: bool) -> str {
+    let checks_part = if checks.is_empty() { "[]" } else { checks }
+    let labels_part = if labels.is_empty() { "" } else { ",\"labels\":$labels" }
+    let reviewers_part = if reviewers.is_empty() { "" } else { ",\"requestedReviewers\":$reviewers" }
+    let source_part = if source.is_empty() { "" } else { ",\"source\":$source" }
+    let pr_part = if source.is_empty() { "" } else {
+        let pr_value = pr_json(number, "open", title, head_sha, source, false, "", "", "", "", queue_enabled, in_queue, 0)
+        ",\"pr\":$pr_value"
+    }
+    "{\"result\":{\"details\":{\"number\":$number,\"title\":${std.json.encode(title)},\"body\":${std.json.encode(body)},\"baseBranch\":\"main\",\"headBranch\":\"$head_branch\",\"additions\":12,\"deletions\":3,\"changedFiles\":2,\"commits\":$commits,\"comments\":$comments,\"reviews\":$reviews,\"checks\":$checks_part$labels_part$reviewers_part$source_part},\"isMergeQueueEnabled\":${std.json.encode(queue_enabled)},\"isInMergeQueue\":${std.json.encode(in_queue)}$pr_part}}"
+}
+
+priv fn files_reply() -> str {
+    "{\"result\":{\"files\":[{\"path\":\"src/a.ts\",\"additions\":5,\"deletions\":2},{\"path\":\"src/b.ts\",\"additions\":1,\"deletions\":0}]}}"
+}
+
+priv fn diff_reply() -> str {
+    "{\"result\":{\"diff\":\"diff --git a/src/a.ts b/src/a.ts\\n@@ -1 +1 @@\\n-old\\n+new\\n\"}}"
+}
+
+priv fn threads_reply() -> str {
+    "{\"result\":{\"comments\":[],\"threads\":[{\"id\":\"t1\",\"isResolved\":false,\"isOutdated\":false,\"path\":\"src/a.ts\",\"line\":1,\"comments\":[{\"id\":\"c1\",\"author\":{\"login\":\"reviewer\"},\"body\":\"Looks good\",\"createdAt\":\"2026-07-13T12:00:00.000Z\"}]},{\"id\":\"t2\",\"isResolved\":false,\"isOutdated\":false,\"comments\":[{\"id\":\"c2\",\"author\":{\"login\":\"reviewer\"},\"body\":\"General note\",\"createdAt\":\"2026-07-13T12:01:00.000Z\"}]}]}}"
+}
+
+priv fn stack_reply_none() -> str { "{\"result\":{\"stack\":null}}" }
+
+priv fn vlist<T: std.Clone>(items: [T]) -> Vec<T> {
+    let out: Vec<T> = []
+    for item in items { out.push(item.clone()) }
+    move out
+}
+
+priv fn pullreq_conn() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    selection_connection()?
+}
+
+priv fn payload_of(request: protocol.Request) -> std.json.Cursor fails { std.json.Bad } {
+    let row = std.json.Cursor.new(request.body)
+    row.field("payload")?
+}
+
+priv fn accepted(mut c: Connection, request: protocol.Request, code: u64, body: str) -> bool {
+    c.accept(request, code, body, "")
+}
+
+priv fn open_default(mut c: Connection) -> PullRequests {
+    let p = PullRequests.new()
+    assert p.open_on(mut c, "project-fixture-001")
+    p
+}
+
+priv fn drain_detail(mut c: Connection, mut p: PullRequests, number: u64, title: str, body: str,
+    head_branch: str, head_sha: str, source: str, checks: str, queue_enabled: bool, in_queue: bool) -> bool {
+    let .Some(details_req) = c.take() else { return false }
+    if details_req.operation != "dispatch" && details_req.operation != "procedure-call" { return false }
+    let details_body = details_reply(number, title, body, head_branch, head_sha, source, checks, "", "",
+        "[]", "[]", "[]", queue_enabled, in_queue)
+    if !accepted(mut c, details_req, 200, details_body) { return false }
+    p.update(mut c)
+    let .Some(files_req) = c.take() else { return false }
+    if !accepted(mut c, files_req, 200, files_reply()) { return false }
+    let .Some(diff_req) = c.take() else { return false }
+    if !accepted(mut c, diff_req, 200, diff_reply()) { return false }
+    p.update(mut c)
+    let .Some(stack_req) = c.take() else { return false }
+    if !accepted(mut c, stack_req, 200, stack_reply_none()) { return false }
+    let .Some(threads_req) = c.take() else { return false }
+    if !accepted(mut c, threads_req, 200, threads_reply()) { return false }
+    p.update(mut c)
+    true
+}
+
+priv fn loaded_review(mut c: Connection, mut p: PullRequests, admin: bool, queue: bool, draft_cap: bool,
+    row_draft: bool, review: str, checks_status: str, merge_state: str, mergeable: str,
+    queue_enabled: bool, in_queue: bool) -> bool {
+    let src = source_json("example/app", true, admin, queue, draft_cap)
+    let row = summary_json(42, "Fix the pixel renderer", "fix/pixels", src, row_draft, review, checks_status,
+        mergeable, merge_state, queue_enabled, in_queue, 3, "reviewer", 12, 3, "")
+    assert p.open_on(mut c, "project-fixture-001")
+    let .Some(list_req) = c.take() else { return false }
+    if !accepted(mut c, list_req, 200, list_reply(vlist([row]))) { return false }
+    p.update(mut c)
+    assert p.entries.len() == 1
+    let key = protocol.entry_key(p.entries[0].clone())
+    assert p.select_key(mut c, key, "")
+    let checks = if checks_status.is_empty() { "" } else { checks_array(if checks_status == "FAILURE" { "FAILURE" } else { checks_status }) }
+    // Keep the row's review/merge/draft state authoritative; the details reply
+    // still carries checks and fills details/files/diff/threads/stack.
+    drain_detail(mut c, mut p, 42, "Fix the pixel renderer", "Renders pixels correctly.", "fix/pixels",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", checks, queue_enabled, in_queue)
+}
+
+priv fn synthetic_entry(number: u64, title: str, author: str, project_id: str, labels: Vec<str>,
+    draft: bool, updated: str, review: str, checks: str, requested: bool, authored: bool,
+    head_branch: str, base_branch: str) -> protocol.PrEntry {
+    let label_list: Vec<protocol.Label> = []
+    for name in labels { label_list.push(protocol.Label { name: name.clone() }) }
+    let reviewer: Option<protocol.Author> = if author.is_empty() { .None } else { .Some(protocol.Author { login: author.clone() }) }
+    let pr = protocol.PrData {
+        number, state: if draft { "draft" } else { "open" }, title: title.clone(), url: "https://github.com/example/app/pull/$number"
+        base_branch: base_branch.clone(), is_draft: draft, updated_at: updated.clone(), viewer_did_author: authored
+        review_decision: review.clone(), checks_status: checks.clone(), mergeable: "MERGEABLE", merge_state_status: "CLEAN"
+    }
+    protocol.PrEntry {
+        project: protocol.Project { id: project_id.clone(), name: project_id.clone(), location: "{\"kind\":\"posix\",\"path\":\"/repo\"}" }
+        summary: protocol.PrSummary {
+            pr, head_branch: head_branch.clone(), author: reviewer, additions: (number * 10).to_i64(), deletions: number.to_i64(), repository: "example/app"
+            review_requested: requested, labels: label_list
+        }
+        account: "acct"
+    }
+}
+
+// ---- Pure model and policy ----
+
+test "pullreq query qualifiers, structured filters and sorts match the list model" {
+    assert protocol.PrListState.wire(.Open) == "open" && protocol.PrListState.wire(.Closed) == "closed"
+    assert protocol.PrListState.wire(.Merged) == "merged" && protocol.PrListState.wire(.All) == "all"
+    assert protocol.PrListState.label(.Open) == "Open pull requests"
+    assert protocol.PrListState.label(.Merged) == "Merged pull requests"
+    let sample=protocol.parse_query("fix label:\"needs review\" author:@Leon is:draft label:bug")
+    assert sample.draft && sample.labels==vlist(["needs review","bug"]) && sample.authors==vlist(["leon"]) && sample.text==vlist(["fix"])
+    assert protocol.parse_query("repo:poracode").text==vlist(["repo:poracode"])
+    let parsed = protocol.parse_query("fix label:\"needs review\" author:@Leon is:draft label:bug repo:poracode")
+    assert parsed.draft && parsed.labels == vlist(["needs review", "bug"]) && parsed.authors == vlist(["leon"])
+    assert parsed.text == vlist(["fix", "repo:poracode"])
+    let entries: Vec<protocol.PrEntry> = vlist([
+        synthetic_entry(1, "Change one", "ada", "p1", vlist(["bug"]), false, "2026-07-11T10:00:00.000Z", "", "SUCCESS", false, false, "change-1", "main"),
+        synthetic_entry(2, "Change two", "reviewer", "p1", ["feature"], true, "2026-07-12T10:00:00.000Z", "", "", false, false, "change-2", "main"),
+        synthetic_entry(3, "Change three", "reviewer", "p1", vlist<str>([]), false, "2026-07-13T10:00:00.000Z", "APPROVED", "SUCCESS", false, false, "change-3", "main")
+    ])
+    let defaults = protocol.PrListFilters {}
+    assert numbers_of(entries, "", .Updated, defaults) == vlist([3, 2, 1])
+    assert numbers_of(entries, "", .Readiness, defaults) == vlist([3, 1, 2])
+    assert numbers_of(entries, "ada", .Updated, defaults) == vlist([1])
+    assert numbers_of(entries, "change-2", .Updated, defaults) == vlist([2])
+    assert numbers_of(entries, "#3", .Updated, defaults) == vlist([3])
+    assert numbers_of(entries, "feature", .Updated, defaults) == vlist([2])
+    assert numbers_of(entries, "label:bug", .Updated, defaults) == vlist([1])
+    assert numbers_of(entries, "author:ada", .Updated, defaults) == vlist([1])
+    assert numbers_of(entries, "is:draft", .Updated, defaults) == vlist([2])
+    let approved = protocol.PrListFilters { review: .Approved }
+    assert numbers_of(entries, "", .Updated, approved) == vlist([3])
+    let no_project = protocol.PrListFilters { hidden_projects: ["p1"] }
+    assert numbers_of(entries, "", .Updated, no_project).is_empty()
+    let only_drafts = protocol.PrListFilters { draft: .Only }
+    assert numbers_of(entries, "", .Updated, only_drafts) == vlist([2])
+    let passing = protocol.PrListFilters { checks: .Passing }
+    assert numbers_of(entries, "", .Updated, passing) == vlist([3, 1])
+    let by_bug = protocol.PrListFilters { labels: ["bug"] }
+    assert numbers_of(entries, "", .Updated, by_bug) == vlist([1])
+    let largest: Vec<u64> = []
+    for item in protocol.filter_sort_entries(entries, "", defaults, .Largest) { largest.push(item.summary.pr.number) }
+    assert largest == vlist([3, 2, 1])
+    let smallest: Vec<u64> = []
+    for item in protocol.filter_sort_entries(entries, "", defaults, .Smallest) { smallest.push(item.summary.pr.number) }
+    assert smallest == vlist([1, 2, 3])
+    // Readiness ranking: mergeable first, then pending, blocked, draft, finished.
+    assert protocol.merge_readiness_rank(entries[2].summary.pr) == 0
+    let pending = synthetic_entry(4, "Pending", "", "p1", vlist<str>([]), false, "2026-07-10T10:00:00.000Z", "", "PENDING", false, false, "p", "main")
+    pending.summary.pr.merge_state_status = "BLOCKED"
+    let failing = synthetic_entry(5, "Failing", "", "p1", vlist<str>([]), false, "2026-07-10T10:00:00.000Z", "", "FAILURE", false, false, "f", "main")
+    let conflict = synthetic_entry(6, "Conflict", "", "p1", vlist<str>([]), false, "2026-07-10T10:00:00.000Z", "", "", false, false, "c", "main")
+    conflict.summary.pr.mergeable = "CONFLICTING"
+    let draft_rank = synthetic_entry(7, "Draft", "", "p1", vlist<str>([]), true, "2026-07-10T10:00:00.000Z", "", "", false, false, "d", "main")
+    let merged = synthetic_entry(8, "Merged", "", "p1", vlist<str>([]), false, "2026-07-10T10:00:00.000Z", "", "", false, false, "m", "main")
+    merged.summary.pr.state = "merged"
+    assert protocol.merge_readiness_rank(pending.summary.pr) == 1
+    assert protocol.merge_readiness_rank(failing.summary.pr) == 3
+    assert protocol.merge_readiness_rank(conflict.summary.pr) == 4
+    assert protocol.merge_readiness_rank(draft_rank.summary.pr) == 5
+    assert protocol.merge_readiness_rank(merged.summary.pr) == 6
+}
+
+test "pullreq groups, label usage, reference links and stack positions" {
+    let authored = synthetic_entry(1, "Authored", "me", "p1", vlist(["bug", "ui"]), false, "2026-07-11T10:00:00.000Z", "", "", false, true, "a", "main")
+    let reviewing = synthetic_entry(2, "Reviewing", "other", "p1", vlist(["ui"]), false, "2026-07-12T10:00:00.000Z", "", "", true, false, "b", "main")
+    let other = synthetic_entry(3, "Other", "other", "p1", vlist<str>([]), false, "2026-07-13T10:00:00.000Z", "", "", false, false, "c", "main")
+    authored.summary.labels[0].color="ff0000"
+    let groups = protocol.group_entries(vlist([authored.clone(), reviewing.clone(), other.clone()]))
+    assert groups.authored.len() == 1 && groups.reviewing.len() == 1 && groups.others.len() == 1
+    assert groups.authored[0].summary.pr.number == 1
+    assert groups.reviewing[0].summary.pr.number == 2 && groups.others[0].summary.pr.number==3
+    let usage = protocol.label_usage(vlist([authored.clone(), reviewing.clone()]))
+    assert usage[0].color.is_empty() && usage[1].color=="ff0000"
+    assert usage.len() == 2 && usage[0].name == "ui" && usage[0].count == 2 && usage[1].name == "bug" && usage[1].count == 1
+    let entries: Vec<protocol.PrEntry> = vlist([authored.clone(), reviewing.clone(), other.clone()])
+    assert protocol.find_referenced("#2", entries) is .One { key: "project:p1#2" }
+    assert protocol.find_referenced("https://GitHub.com/example/app/pull/1",entries) is .One {key:"project:p1#1"}
+    assert protocol.find_referenced("https://github.com/example/app/pull/1/",entries) is .One {key:"project:p1#1"}
+    assert protocol.find_referenced("https://GitHub.com/example/app/pull/1/", entries) is .One { key: "project:p1#1" }
+    assert protocol.find_referenced("#9", entries) is .Missing
+    assert protocol.find_referenced("fix the bug", entries) is .Missing
+    assert protocol.find_referenced("file:///etc/passwd", entries) is .Missing
+    let duplicate = synthetic_entry(2, "Duplicate", "", "p2", vlist<str>([]), false, "2026-07-12T10:00:00.000Z", "", "", false, false, "b", "main")
+    assert protocol.find_referenced("#2", vlist([reviewing.clone(), duplicate.clone()])) is .Ambiguous
+    // Derived stack: a PR based on a shared branch does not become a stack layer.
+    let layer1 = synthetic_entry(1, "Layer 1", "", "p1", vlist<str>([]), false, "2026-07-11T10:00:00.000Z", "", "", false, false, "develop", "main")
+    let layer2 = synthetic_entry(2, "Layer 2", "", "p1", vlist<str>([]), false, "2026-07-11T10:00:00.000Z", "", "", false, false, "a", "develop")
+    let layer3 = synthetic_entry(3, "Layer 3", "", "p1", vlist<str>([]), false, "2026-07-11T10:00:00.000Z", "", "", false, false, "b", "a")
+    let stack_entries: Vec<protocol.PrEntry> = vlist([layer1.clone(), layer2.clone(), layer3.clone()])
+    let positions = protocol.stack_positions(stack_entries)
+    assert protocol.stack_position(positions, "project:p1#1").is_none()
+    let .Some(second) = protocol.stack_position(positions, "project:p1#2") else { assert false; return }
+    let .Some(third) = protocol.stack_position(positions, "project:p1#3") else { assert false; return }
+    assert second.position == 1 && second.size == 2 && third.position == 2 && third.size == 2
+    // Native stack memberships win over branch derivation.
+    let native_a = synthetic_entry(10, "Native A", "", "p1", vlist<str>([]), false, "2026-07-11T10:00:00.000Z", "", "", false, false, "na", "main")
+    let native_b = synthetic_entry(11, "Native B", "", "p1", vlist<str>([]), false, "2026-07-11T10:00:00.000Z", "", "", false, false, "nb", "na")
+    native_a.summary.pr.stack = .Some(protocol.StackMembership { kind: "native", number: 7, position: 1, size: 2, base: "main" })
+    native_b.summary.pr.stack = .Some(protocol.StackMembership { kind: "native", number: 7, position: 2, size: 2, base: "main" })
+    let native_positions = protocol.stack_positions(vlist([native_a, native_b]))
+    let .Some(first_native) = protocol.stack_position(native_positions, "project:p1#10") else { assert false; return }
+    let .Some(second_native) = protocol.stack_position(native_positions, "project:p1#11") else { assert false; return }
+    assert first_native.position == 1 && first_native.size == 2 && second_native.position == 2
+}
+
+test "pullreq keys, identities and dedupe prefer local checkouts" {
+    let source = protocol.Source {
+        forge: "github", host: "https://github.com", repository: "owner/repo", remote: "origin"
+        account: .Some(protocol.PrAccount { forge: "github", host: "https://github.com", login: "viewer" })
+    }
+    let identity = protocol.source_identity_of(source.clone())
+    assert identity == "[\"github\",\"https://github.com\",\"owner/repo\",\"github\",\"https://github.com\",\"viewer\"]"
+    assert protocol.pull_request_key(.Some(source.clone()), "p1", 5) == "$identity#5"
+    assert protocol.pull_request_key(.None, "p1", 5) == "project:p1#5"
+    assert protocol.branch_pr_key("p1", "fix/x") == "__branchname:p1:fix/x"
+    assert protocol.resolve_pr_key("p1", "") == "__branch:p1"
+    assert protocol.resolve_pr_key("p1", "/wt/x") == "/wt/x"
+    assert protocol.account_key(protocol.PrSummary {
+        pr: protocol.PrData { number: 1, source: .Some(source.clone()) }
+    }, "viewer") == "[\"github\",\"https://github.com\",\"viewer\"]"
+    assert protocol.account_key(protocol.PrSummary { pr: protocol.PrData { number: 1 } }, "viewer") == "viewer"
+    // Repo identity keeps the authority and namespace, and ignores SSH aliases.
+    let https = protocol.RemoteInfo { url: "https://github.com/SDSLeon/lightcode.git", platform: "github", owner: "SDSLeon", repo: "lightcode" }
+    let ssh = protocol.RemoteInfo { url: "gh-personal:sdsleon/Lightcode.git", platform: "unknown", owner: "sdsleon", repo: "Lightcode" }
+    assert protocol.project_repo_key("p", "", .Some(https)) == "https://github.com/sdsleon/lightcode"
+    assert protocol.project_repo_key("p", "", .Some(ssh)) == ""
+    let azure_a = protocol.RemoteInfo { url: "https://dev.azure.com/first/project/_git/app", platform: "azure", owner: "first", repo: "app" }
+    let azure_b = protocol.RemoteInfo { url: "https://dev.azure.com/second/project/_git/app", platform: "azure", owner: "second", repo: "app" }
+    assert protocol.project_repo_key("p", "", .Some(azure_a)) != protocol.project_repo_key("p", "", .Some(azure_b))
+    let local = protocol.Project { id: "local", name: "Local", location: "{}", repo_key: "https://github.com/o/r" }
+    let mirrored = protocol.Project { id: "mirror", name: "Mirror", location: "{}", remote_server: "mac", repo_key: "https://github.com/o/r" }
+    let unknown_a = protocol.Project { id: "ua", name: "UA", location: "{}" }
+    let unknown_b = protocol.Project { id: "ub", name: "UB", location: "{}" }
+    let kept = protocol.dedupe_projects(vlist([mirrored.clone(), local.clone(), unknown_a, unknown_b]))
+    assert kept.len() == 3 && kept[0].id == "local" && kept[1].id == "ua" && kept[2].id == "ub"
+    let both_mirrored = protocol.dedupe_projects(vlist([mirrored.clone(), protocol.Project { id: "m2", name: "M2", location: "{}", remote_server: "mac", repo_key: "https://github.com/o/r" }]))
+    assert both_mirrored.len() == 1 && both_mirrored[0].id == "mirror"
+    // Entries dedupe by source identity, preferring the local project.
+    let deduped = protocol.dedupe_entries(vlist([
+        dedupe_entry(1, mirrored), dedupe_entry(2, mirrored), dedupe_entry(1, local)
+    ]), vlist([local.clone(), mirrored.clone()]))
+    assert deduped.len() == 2 && deduped[0].summary.pr.number == 2 && deduped[0].project.id == "mirror"
+    assert deduped[1].summary.pr.number == 1 && deduped[1].project.id == "local"
+}
+
+test "pullreq checks policy, merge readiness and bypass rules" {
+    assert protocol.combine_checks_status("PENDING", "FAILURE") == "PENDING"
+    assert protocol.combine_checks_status("", "FAILURE") == "FAILURE"
+    assert protocol.combine_checks_status("", "") == ""
+    let pass_checks: Vec<protocol.Check> = vlist([protocol.Check { name: "CI", state: "completed", conclusion: "SUCCESS" }])
+    let fail_checks: Vec<protocol.Check> = vlist([protocol.Check { name: "CI", state: "completed", conclusion: "TIMED_OUT" }])
+    let pending_checks: Vec<protocol.Check> = vlist([protocol.Check { name: "CI", state: "in_progress", conclusion: "" }])
+    let skipped_checks: Vec<protocol.Check> = vlist([protocol.Check { name: "CI", state: "completed", conclusion: "SKIPPED" }])
+    assert protocol.aggregate_checks_status(pass_checks) == "SUCCESS"
+    assert protocol.aggregate_checks_status(fail_checks) == "FAILURE"
+    assert protocol.aggregate_checks_status(pending_checks) == "PENDING"
+    assert protocol.aggregate_checks_status(vlist<protocol.Check>([])) == ""
+    // Pending checks alone are a warning soft block, not a failed merge.
+    let pending_pr = protocol.PrData {
+        number: 1, state: "open", mergeable: "MERGEABLE", merge_state_status: "BLOCKED"
+        checks_status: "PENDING", title: "Pending", url: "u", updated_at: "t"
+    }
+    let src = source_json("example/app", true, true, false, false)
+    let decoded_src = protocol.decode_list("{\"pullRequests\":[{\"pr\":{\"number\":1,\"state\":\"open\",\"title\":\"t\",\"url\":\"u\",\"baseBranch\":\"main\",\"isDraft\":false,\"updatedAt\":\"t\",\"source\":$src},\"headBranch\":\"b\",\"additions\":0,\"deletions\":0,\"repository\":\"example/app\",\"reviewRequested\":false}],\"viewerLogin\":\"v\"}")?
+    let source = decoded_src.entries[0].pr.source
+    let ready = protocol.readiness(pending_pr, pending_checks, .None, .None, source, "squash")
+    assert ready.is_soft_block && ready.is_blocked && ready.tone == "warning" && ready.status_label == "Checks pending"
+    assert ready.block_reason == "Required reviews, conversations, or status checks not met."
+    assert ready.preferred == "squash" && ready.can_bypass
+    let review_pr = protocol.PrData {
+        number: 1, state: "open", mergeable: "MERGEABLE", merge_state_status: "BLOCKED"
+        review_decision: "REVIEW_REQUIRED", title: "Review", url: "u", updated_at: "t", source: source.clone()
+    }
+    let awaiting = protocol.readiness(review_pr, pass_checks, .None, .None, source, "rebase")
+    assert awaiting.is_soft_block && awaiting.tone == "warning" && awaiting.status_label == "Awaiting review"
+    assert awaiting.preferred == "rebase"
+    let hard_pr = protocol.PrData {
+        number: 1, state: "open", mergeable: "CONFLICTING", merge_state_status: "DIRTY"
+        title: "Conflict", url: "u", updated_at: "t", source: source.clone()
+    }
+    let hard = protocol.readiness(hard_pr, vlist<protocol.Check>([]), .None, .None, source, "squash")
+    assert hard.is_blocked && !hard.is_soft_block && hard.tone == "danger" && hard.status_label == "Merging is blocked"
+    assert !hard.can_bypass && hard.is_enqueue_blocked && hard.block_reason == "Merge conflicts must be resolved."
+    let hooks_pr = protocol.PrData { number: 1, state: "open", merge_state_status: "HAS_HOOKS", title: "Hooks", url: "u", updated_at: "t" }
+    let hooks = protocol.readiness(hooks_pr, vlist<protocol.Check>([]), .None, .None, source, "squash")
+    assert hooks.is_blocked && !hooks.can_bypass && hooks.block_reason == "Repository pre-receive hook is blocking the merge."
+    let changes_pr = protocol.PrData {
+        number: 1, state: "open", merge_state_status: "BLOCKED", review_decision: "CHANGES_REQUESTED"
+        title: "Changes", url: "u", updated_at: "t", source: source.clone()
+    }
+    let changes = protocol.readiness(changes_pr, pass_checks, .None, .None, source, "squash")
+    assert changes.is_blocked && changes.tone == "danger" && changes.status_label == "Merging is blocked"
+    assert changes.can_bypass && changes.is_enqueue_blocked
+    let no_admin_src = source_json("example/app", true, false, false, false)
+    let no_admin = protocol.decode_list("{\"pullRequests\":[{\"pr\":{\"number\":1,\"state\":\"open\",\"title\":\"t\",\"url\":\"u\",\"baseBranch\":\"main\",\"isDraft\":false,\"updatedAt\":\"t\",\"source\":$no_admin_src},\"headBranch\":\"b\",\"additions\":0,\"deletions\":0,\"repository\":\"example/app\",\"reviewRequested\":false}],\"viewerLogin\":\"v\"}")?
+    let denied = protocol.readiness(changes_pr, pass_checks, .None, .None, no_admin.entries[0].pr.source.clone(), "squash")
+    assert !denied.can_bypass && !denied.admin_merge
+    // Merge queue and status presentation.
+    let queue_src = source_json("example/app", true, true, true, false)
+    let queue_list = protocol.decode_list("{\"pullRequests\":[{\"pr\":{\"number\":1,\"state\":\"open\",\"title\":\"t\",\"url\":\"u\",\"baseBranch\":\"main\",\"isDraft\":false,\"updatedAt\":\"t\",\"source\":$queue_src},\"headBranch\":\"b\",\"additions\":0,\"deletions\":0,\"repository\":\"example/app\",\"reviewRequested\":false}],\"viewerLogin\":\"v\"}")?
+    let queued_pr = protocol.PrData {
+        number: 1, state: "open", merge_state_status: "CLEAN", title: "Q", url: "u", updated_at: "t"
+        is_merge_queue_enabled: true, is_in_merge_queue: true, source: queue_list.entries[0].pr.source.clone()
+    }
+    let queued_ready = protocol.readiness(queued_pr, pass_checks, .None, .None, queue_list.entries[0].pr.source.clone(), "squash")
+    assert queued_ready.supports_merge_queue && queued_ready.uses_queue && queued_ready.is_in_merge_queue
+    assert queued_ready.tone == "warning" && queued_ready.status_label == "Queued"
+    let draft_pr = protocol.PrData { number: 1, state: "draft", is_draft: true, title: "D", url: "u", updated_at: "t" }
+    assert protocol.readiness(draft_pr, vlist<protocol.Check>([]), .None, .None, .None, "squash").status_label == "Draft"
+    let merged_pr = protocol.PrData { number: 1, state: "merged", title: "M", url: "u", updated_at: "t" }
+    assert protocol.readiness(merged_pr, vlist<protocol.Check>([]), .None, .None, .None, "squash").tone == "merged"
+    let closed_pr = protocol.PrData { number: 1, state: "closed", title: "C", url: "u", updated_at: "t" }
+    assert protocol.readiness(closed_pr, vlist<protocol.Check>([]), .None, .None, .None, "squash").tone == "danger"
+    let no_source = protocol.PrData { number: 1, state: "open", merge_state_status: "CLEAN", title: "Open", url: "u", updated_at: "t" }
+    let default_ready = protocol.readiness(no_source, vlist<protocol.Check>([]), .None, .None, .None, "squash")
+    assert default_ready.merge_methods == vlist(["merge", "squash", "rebase"]) && default_ready.status_label == "Open"
+    let _ = skipped_checks
+}
+
+test "pullreq checkout availability matrix and worktree presence" {
+    let trees: Vec<protocol.Worktree> = vlist([protocol.Worktree { path: "/repo", name: "main", commit: "a", main: true }, protocol.Worktree { path: "/wt/fix", name: "fix/pixels", commit: "b", main: false }])
+    let clean = protocol.GitStatus { repo: true, branch: "main" }
+    let dirty = protocol.GitStatus { repo: true, branch: "main", staged: vlist([protocol.FileChange { path: "a", old_path: "", status: "M", staged: true, additions: 1, deletions: 0, counts: "+1" }]) }
+    let cross = protocol.checkout_availability("fix/pixels", protocol.CheckoutFlags { cross_repository: true, read_only: false, unreachable: false }, trees, .Some(clean.clone()))
+    assert !cross.in_repository.enabled && cross.in_repository.reason == "cross-repository"
+    assert !cross.new_worktree.enabled && !cross.open_existing.enabled
+    let read_only = protocol.checkout_availability("fix/pixels", protocol.CheckoutFlags { cross_repository: false, read_only: true, unreachable: false }, trees, .Some(clean.clone()))
+    assert read_only.new_worktree.reason == "read-only"
+    let unreachable = protocol.checkout_availability("fix/pixels", protocol.CheckoutFlags { cross_repository: false, read_only: false, unreachable: true }, trees, .Some(clean.clone()))
+    assert unreachable.new_worktree.reason == "unreachable"
+    let no_head = protocol.checkout_availability("", protocol.CheckoutFlags { cross_repository: false, read_only: false, unreachable: false }, trees, .Some(clean.clone()))
+    assert no_head.in_repository.reason == "no-head-branch"
+    let dashed = protocol.checkout_availability("-bad", protocol.CheckoutFlags { cross_repository: false, read_only: false, unreachable: false }, trees, .Some(clean.clone()))
+    assert dashed.in_repository.reason == "no-head-branch"
+    let existing = protocol.checkout_availability("fix/pixels", protocol.CheckoutFlags { cross_repository: false, read_only: false, unreachable: false }, trees, .Some(clean.clone()))
+    assert existing.existing == .Some(1) && existing.open_existing.enabled
+    assert !existing.new_worktree.enabled && existing.new_worktree.reason == "worktree-exists"
+    assert !existing.in_repository.enabled && existing.in_repository.reason == "checked-out-in-worktree"
+    let current = protocol.checkout_availability("main", protocol.CheckoutFlags { cross_repository: false, read_only: false, unreachable: false }, trees, .Some(clean.clone()))
+    assert current.existing.is_none() && current.in_repository.reason == "already-current"
+    assert current.new_worktree.enabled
+    let dirty_result = protocol.checkout_availability("feature/new", protocol.CheckoutFlags { cross_repository: false, read_only: false, unreachable: false }, trees, .Some(dirty))
+    assert dirty_result.in_repository.reason == "dirty"
+    assert dirty_result.new_worktree.enabled
+    let unknown = protocol.checkout_availability("feature/new", protocol.CheckoutFlags { cross_repository: false, read_only: false, unreachable: false }, trees, .None)
+    assert unknown.in_repository.reason == "status-unknown"
+    let enabled = protocol.checkout_availability("feature/new", protocol.CheckoutFlags { cross_repository: false, read_only: false, unreachable: false }, trees, .Some(clean))
+    assert enabled.new_worktree.enabled && enabled.in_repository.enabled
+    assert !protocol.worktree_missing("",trees)
+    assert protocol.worktree_missing("/wt/fix/", trees) == false
+    assert !protocol.worktree_missing("C:\\Work\\Poracode-Fix\\", vlist([protocol.Worktree {path:"c:/work/poracode-fix",name:"fix/pixels",commit:"b",main:false}]))
+    assert !protocol.worktree_missing("/wt/fix",protocol.RepoSnapshot {}.worktrees)
+    assert protocol.worktree_missing("C:\\wt\\fix", vlist([protocol.Worktree { path: "c:/wt/fix", name: "x", commit: "c", main: false }])) == false
+    assert protocol.worktree_missing("/wt/gone", trees) == true
+    assert protocol.worktree_missing("/wt/gone", vlist<protocol.Worktree>([])) == false
+}
+
+// ---- Host-bound list, refresh and concurrency ----
+
+test "pullreq list is host-bound, fans out, filters state and discards stale replies" {
+    let c = provide { std.sys.Host } { pullreq_conn()? }
+    let p = PullRequests.new()
+    assert p.open_on(mut c, "project-fixture-001")
+    assert p.open && p.host == c.host_id && p.epoch == c.epoch && p.project == "project-fixture-001"
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.operation == "procedure-call" && first.method == "POST" && first.path == "/api/git/call"
+    assert protocol.call_name(first.body)? == "ghListPullRequests"
+    let payload = payload_of(first)?
+    assert payload.field("projectLocation")?.field("path")?.as_str()? == "/Users/fixture/project"
+    assert payload.get_field("state")?.is_none()
+    // A state switch releases the old waiter and requests the state-aware procedure.
+    assert p.set_list_state(mut c, .Closed)
+    let row42 = summary_json(42, "Fix the pixel renderer", "fix/pixels", "", false, "", "SUCCESS", "", "", false, false, 0, "reviewer", 12, 3, "[{\"name\":\"bug\",\"color\":\"d73a4a\"}]")
+    let row43 = summary_json(43, "Closed review", "old/branch", "", false, "", "", "", "", false, false, 0, "reviewer", 1, 1, "").replace("\"state\":\"open\"", "\"state\":\"closed\"")
+    assert accepted(mut c, first, 200, list_reply(vlist([row42.clone()])))
+    p.update(mut c)
+    assert p.entries.is_empty() && p.loading && p.failures.is_empty()
+    let .Some(closed_req) = c.take() else { assert false; return }
+    assert protocol.call_name(closed_req.body)? == "forgeListPullRequestsInState"
+    let closed_payload = payload_of(closed_req)?
+    assert closed_payload.field("state")?.as_str()? == "closed"
+    assert accepted(mut c, closed_req, 200, list_reply(vlist([row43.clone()])))
+    p.update(mut c)
+    assert p.entries.len() == 1 && p.entries[0].summary.pr.number == 43
+    assert p.entries[0].account == "viewer" && !p.loading && !p.loading_rows
+    // Merely updating query does not issue another host call; clear + sort stay local.
+    p.set_query("closed")
+    p.set_sort(.Largest)
+    assert c.take().is_none()
+    // Closing releases live state but keeps the bounded list cache for reopen.
+    p.close(mut c)
+    assert !p.open && p.entries.is_empty() && c.take().is_none()
+}
+
+test "pullreq list isolates failures per project, dedupes checkouts and refreshes" {
+    let c = provide { std.sys.Host } { pullreq_conn()? }
+    // Add a second mirrored project, and mark both projects as the same confirmed repo.
+    let second = Project {
+        id: "mirror-project", name: "Mirror app", path: "/Users/fixture/mirror"
+        location: "{\"kind\":\"posix\",\"path\":\"/Users/fixture/mirror\",\"remoteServerId\":\"mac\"}"
+        raw: "{\"id\":\"mirror-project\",\"name\":\"Mirror app\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/mirror\",\"remoteServerId\":\"mac\"}}"
+    }
+    c.workspace.projects.push(second)
+    let ref1 = protocol.ProjectRef { host: c.host_id.clone(), project: "project-fixture-001" }
+    let ref2 = protocol.ProjectRef { host: c.host_id.clone(), project: "mirror-project" }
+    let raw = "{\"remoteInfo\":{\"url\":\"https://github.com/owner/repo.git\",\"platform\":\"github\",\"owner\":\"owner\",\"repo\":\"repo\"}}"
+    c.workspace.git.projects.rows.insert(ref1.key("project", ""), raw.clone())
+    c.workspace.git.projects.rows.insert(ref2.key("project", ""), raw)
+    let p = PullRequests.new()
+    assert p.open_on(mut c, "project-fixture-001")
+    // Only the local checkout is queried once for the shared origin.
+    let .Some(req) = c.take() else { assert false; return }
+    assert payload_of(req)?.field("projectLocation")?.field("path")?.as_str()? == "/Users/fixture/project"
+    assert c.take().is_none()
+    let local_row = summary_json(42, "Local row", "fix/a", "", false, "", "", "", "", false, false, 0, "reviewer", 2, 1, "")
+    assert accepted(mut c, req, 200, list_reply(vlist([local_row.clone()])))
+    p.update(mut c)
+    assert p.entries.len() == 1 && p.entries[0].project.id == "project-fixture-001"
+    // Refresh keeps rows visible while loading and replaces them when answered.
+    assert p.refresh_list(mut c)
+    assert p.loading && !p.loading_rows && p.entries.len() == 1
+    let .Some(refreshed) = c.take() else { assert false; return }
+    let row43 = summary_json(43, "Refreshed row", "fix/b", "", false, "", "", "", "", false, false, 0, "reviewer", 4, 2, "")
+    assert accepted(mut c, refreshed, 200, list_reply(vlist([row43.clone()])))
+    p.update(mut c)
+    assert !p.loading && p.entries.len() == 1 && p.entries[0].summary.pr.number == 43
+    // Content dedupe: two checkouts with unknown origins both answer; rows collapse to one.
+    c.workspace.git.projects.rows.clear()
+    c.workspace.projects = []
+    c.workspace.projects.push(project_fixture("checkout-a", "/Users/fixture/a", ""))
+    c.workspace.projects.push(project_fixture("checkout-b", "/Users/fixture/b", ""))
+    let p2 = PullRequests.new()
+    assert p2.open_on(mut c, "checkout-a")
+    let shared_src = source_json("example/app", false, true, false, false)
+    let shared = summary_json(9, "Shared review", "fix/x", shared_src, false, "", "", "", "", false, false, 0, "reviewer", 1, 0, "")
+    let .Some(req_a) = c.take() else { assert false; return }
+    assert payload_of(req_a)?.field("projectLocation")?.field("path")?.as_str()? == "/Users/fixture/a"
+    assert accepted(mut c, req_a, 200, list_reply(vlist([shared.clone()])))
+    p2.update(mut c)
+    assert p2.loading && p2.entries.len() == 1
+    let .Some(req_b) = c.take() else { assert false; return }
+    assert payload_of(req_b)?.field("projectLocation")?.field("path")?.as_str()? == "/Users/fixture/b"
+    assert accepted(mut c, req_b, 200, list_reply(vlist([shared.clone()])))
+    p2.update(mut c)
+    assert !p2.loading && p2.entries.len() == 1 && p2.entries[0].project.id == "checkout-a"
+    // Per-project failure keeps the successful rows and reports the failing project.
+    assert p2.refresh_list(mut c)
+    let .Some(ok_req) = c.take() else { assert false; return }
+    assert accepted(mut c, ok_req, 200, list_reply(vlist([shared.clone()])))
+    p2.update(mut c)
+    let .Some(bad_req) = c.take() else { assert false; return }
+    assert payload_of(bad_req)?.field("projectLocation")?.field("path")?.as_str()? == "/Users/fixture/b"
+    assert accepted(mut c, bad_req, 503, "{\"code\":\"unavailable\"}")
+    p2.update(mut c)
+    assert !p2.loading && p2.entries.len() == 1 && p2.failures.len() == 1
+    assert p2.failures[0].project_id == "checkout-b" && p2.failures[0].message == "Host unreachable"
+}
+
+// ---- Detail loading, stale replies and host/epoch authority ----
+
+test "pullreq selection loads details/files/diff/threads/stack and discards stale generations" {
+    let c = provide { std.sys.Host } { pullreq_conn()? }
+    let p = PullRequests.new()
+    let src = source_json("example/app", true, true, false, false)
+    let row42 = summary_json(42, "Fix the pixel renderer", "fix/pixels", src, false, "", "SUCCESS", "MERGEABLE", "CLEAN", false, false, 0, "reviewer", 12, 3, "[{\"name\":\"bug\"}]")
+    let row43 = summary_json(43, "Second review", "fix/other", src, false, "", "", "MERGEABLE", "CLEAN", false, false, 0, "reviewer", 2, 1, "")
+    assert p.open_on(mut c, "project-fixture-001")
+    let .Some(list_req) = c.take() else { assert false; return }
+    assert accepted(mut c, list_req, 200, list_reply(vlist([row42, row43])))
+    p.update(mut c)
+    assert p.entries.len() == 2
+    let first_key = protocol.entry_key(p.entries[0].clone())
+    let second_key = protocol.entry_key(p.entries[1].clone())
+    assert first_key != second_key
+    assert p.select_key(mut c, first_key, "/wt/fix")
+    assert p.selected && p.loading_detail && p.read_only()
+    assert p.detail_worktree == "/wt/fix" && p.detail_cache_key == "project-fixture-001#42"
+    assert p.pr is .Some(pr0) && pr0.number == 42 && p.details is .None
+    let .Some(details42) = c.take() else { assert false; return }
+    assert protocol.call_name(details42.body)? == "forgeGetPrDetails"
+    let payload42 = payload_of(details42)?
+    assert payload42.field("prNumber")?.as_u64()? == 42
+    assert payload42.field("forgeRepository")?.as_str()? == "example/app"
+    assert payload42.field("forgeAccount")?.field("login")?.as_str()? == "viewer"
+    assert payload42.field("projectLocation")?.field("path")?.as_str()? == "/Users/fixture/project"
+    // Selecting another review releases the previous generation before its reply lands.
+    assert p.select_key(mut c, second_key, "")
+    assert p.detail_number == 43 && p.loading_detail && p.details is .None
+    assert accepted(mut c, details42, 200, details_reply(42, "Stale", "Stale body", "fix/pixels", "dddddddddddddddddddddddddddddddddddddddd", src, "", "", "", "[]", "[]", "[]", false, false))
+    p.update(mut c)
+    assert p.detail_number == 43 && p.details is .None && p.loading_detail
+    let .Some(details43) = c.take() else { assert false; return }
+    assert protocol.call_name(details43.body)? == "forgeGetPrDetails"
+    assert payload_of(details43)?.field("prNumber")?.as_u64()? == 43
+    let comments = "[{\"id\":\"c1\",\"author\":{\"login\":\"reviewer\"},\"body\":\"Inline fix\",\"createdAt\":\"2026-07-13T12:00:00.000Z\"}]"
+    let reviews = "[{\"id\":\"rev1\",\"author\":{\"login\":\"alice\"},\"state\":\"APPROVED\",\"body\":\"\"}]"
+    let commits = "[{\"oid\":\"o1\",\"abbreviatedOid\":\"o1\",\"messageHeadline\":\"First\",\"authoredDate\":\"2026-07-13T10:00:00.000Z\"}]"
+    let reply43 = details_reply(43, "Second review", "Body 43", "fix/other", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", src, checks_array("SUCCESS"),
+        "[{\"name\":\"ui\"}]", "[{\"id\":\"r1\",\"login\":\"alice\"}]", comments, reviews, commits, false, false)
+    assert accepted(mut c, details43, 200, reply43)
+    p.update(mut c)
+    assert p.loading_detail && p.details is .Some(det43) && det43.title == "Second review" && det43.body == "Body 43"
+    assert p.details is .Some(d43_commits) && d43_commits.commits.len() == 1 && d43_commits.commits[0].headline == "First"
+    assert p.details is .Some(d43_checks) && d43_checks.checks.len() == 1 && d43_checks.checks[0].conclusion == "SUCCESS"
+    assert p.details is .Some(d43_labels) && d43_labels.labels.len() == 1 && d43_labels.labels[0].name == "ui"
+    assert p.details is .Some(d43_reviewers) && d43_reviewers.requested_reviewers.len() == 1 && d43_reviewers.requested_reviewers[0].login == "alice"
+    assert p.details is .Some(d43_reviews) && d43_reviews.reviews.len() == 1 && d43_reviews.reviews[0].state == "APPROVED"
+    let .Some(files43) = c.take() else { assert false; return }
+    assert protocol.call_name(files43.body)? == "forgeGetPrFiles"
+    assert accepted(mut c, files43, 200, files_reply())
+    let .Some(diff43) = c.take() else { assert false; return }
+    assert protocol.call_name(diff43.body)? == "forgeGetPrDiff"
+    assert accepted(mut c, diff43, 200, diff_reply())
+    p.update(mut c)
+    assert p.detail_files.len() == 2 && p.detail_files[0].path == "src/a.ts"
+    assert p.patch.doc.source.contains("+new") && !p.patch.doc.lines.is_empty() && p.content_ready == false
+    let .Some(stack43) = c.take() else { assert false; return }
+    assert protocol.call_name(stack43.body)? == "forgeGetPrStack"
+    assert accepted(mut c, stack43, 200, stack_reply_none())
+    let .Some(threads43) = c.take() else { assert false; return }
+    assert protocol.call_name(threads43.body)? == "forgeGetPrReviewComments"
+    assert accepted(mut c, threads43, 200, threads_reply())
+    p.update(mut c)
+    assert !p.loading_detail && p.content_ready && !p.read_only()
+    assert p.details is .Some(det) && det.threads.len() == 1 && det.threads[0].id == "t1" && det.comments.is_empty()
+    assert p.pr is .Some(pr) && pr.number == 43 && pr.title == "Second review" && pr.head_sha == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    // A refresh starts a new generation; a late reply from the previous generation is dropped.
+    assert p.reload_detail(mut c)
+    let .Some(stale_details) = c.take() else { assert false; return }
+    assert accepted(mut c, stale_details, 200, details_reply(43, "Old refresh", "Old refresh body", "fix/other", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", src, "", "", "", "[]", "[]", "[]", false, false))
+    assert p.reload_detail(mut c)
+    p.update(mut c)
+    assert p.detail_generation >= 3 && p.details is .Some(old_det) && old_det.title == "Second review"
+    let .Some(fresh_details) = c.take() else { assert false; return }
+    assert protocol.call_name(fresh_details.body)? == "forgeGetPrDetails"
+    assert accepted(mut c, fresh_details, 200, details_reply(43, "Fresh review", "Fresh body", "fix/other", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", src, "", "", "", "[]", "[]", "[]", false, false))
+    p.update(mut c)
+    let .Some(fresher) = c.take() else { assert false; return }
+    assert accepted(mut c, fresher, 200, files_reply())
+    let .Some(fresh_diff) = c.take() else { assert false; return }
+    assert accepted(mut c, fresh_diff, 200, diff_reply())
+    p.update(mut c)
+    let .Some(fresh_stack) = c.take() else { assert false; return }
+    assert accepted(mut c, fresh_stack, 200, stack_reply_none())
+    let .Some(fresh_threads) = c.take() else { assert false; return }
+    assert accepted(mut c, fresh_threads, 200, threads_reply())
+    p.update(mut c)
+    assert p.details is .Some(fresh_det) && fresh_det.title == "Fresh review"
+    p.close(mut c)
+    assert !p.open && c.take().is_none()
+}
+
+test "pullreq detail errors retry and host/epoch changes fence stale replies" {
+    let c = provide { std.sys.Host } { pullreq_conn()? }
+    let p = PullRequests.new()
+    let src = source_json("example/app", true, true, false, false)
+    let row = summary_json(42, "Fix the pixel renderer", "fix/pixels", src, false, "", "SUCCESS", "MERGEABLE", "CLEAN", false, false, 0, "reviewer", 12, 3, "")
+    assert p.open_on(mut c, "project-fixture-001")
+    let .Some(list_req) = c.take() else { assert false; return }
+    assert accepted(mut c, list_req, 200, list_reply(vlist([row.clone()])))
+    p.update(mut c)
+    let key = protocol.entry_key(p.entries[0].clone())
+    assert p.select_key(mut c, key, "")
+    let .Some(details) = c.take() else { assert false; return }
+    assert accepted(mut c, details, 500, "{\"code\":\"unavailable\"}")
+    p.update(mut c)
+    assert p.load_error == "Host unreachable" && !p.loading_detail && !p.content_ready && p.read_only()
+    assert c.take().is_none()
+    // Retry queues a fresh generation.
+    assert p.reload_detail(mut c)
+    let .Some(retry_details) = c.take() else { assert false; return }
+    assert accepted(mut c, retry_details, 200, details_reply(42, "Fix the pixel renderer", "Body", "fix/pixels", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", src, "", "", "", "[]", "[]", "[]", false, false))
+    p.update(mut c)
+    let .Some(files) = c.take() else { assert false; return }
+    assert accepted(mut c, files, 200, files_reply())
+    let .Some(diff) = c.take() else { assert false; return }
+    assert accepted(mut c, diff, 200, diff_reply())
+    p.update(mut c)
+    let .Some(stack) = c.take() else { assert false; return }
+    assert accepted(mut c, stack, 200, stack_reply_none())
+    let .Some(threads) = c.take() else { assert false; return }
+    assert accepted(mut c, threads, 200, threads_reply())
+    p.update(mut c)
+    assert p.load_error.is_empty() && p.content_ready && !p.read_only()
+    // Same host reconnect (epoch changes) drops live state and reloads the list.
+    assert p.reload_detail(mut c)
+    let .Some(old_detail) = c.take() else { assert false; return }
+    c.active = .None
+    c.epoch += 1
+    c.phase = .Live
+    p.update(mut c)
+    assert p.open && p.epoch == c.epoch && !p.selected && p.entries.is_empty() && p.loading
+    assert !accepted(mut c, old_detail, 200, details_reply(42, "Stale epoch", "Stale", "fix/pixels", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", src, "", "", "", "[]", "[]", "[]", false, false))
+    p.update(mut c)
+    assert !p.selected && p.entries.is_empty()
+    let .Some(epoch_list) = c.take() else { assert false; return }
+    assert protocol.call_name(epoch_list.body)? == "ghListPullRequests"
+    assert accepted(mut c, epoch_list, 200, list_reply(vlist([row.clone()])))
+    p.update(mut c)
+    assert p.entries.len() == 1 && !p.loading
+    // A different host closes the surface and clears host-bound rows.
+    c.host_id = "another-host"
+    c.epoch += 1
+    p.update(mut c)
+    assert !p.open && p.entries.is_empty() && p.selected == false && p.host.is_empty()
+    // A non-live connection cannot open the surface.
+    let off = provide { std.sys.Host } { pullreq_conn()? }
+    off.phase = .Disconnected
+    let blocked = PullRequests.new()
+    assert !blocked.open_on(mut off, "project-fixture-001")
+}
+
+// ---- Merge flow, queueing and confirmations ----
+
+test "pullreq merge split flow confirms with method menu, head pin and admin retry" {
+    let c = provide { std.sys.Host } { pullreq_conn()? }
+    let p = PullRequests.new()
+    assert loaded_review(mut c, mut p, true, false, false, false, "", "", "CLEAN", "MERGEABLE", false, false)
+    assert !p.merge_trigger_disabled() && !p.confirm_disabled()
+    // Preferred method is squash; no merge call is queued before confirmation.
+    assert p.ask_merge("squash")
+    assert p.active_merge_method() == "squash" && p.merge_bypass == false
+    assert c.take().is_none()
+    assert !p.confirm_disabled()
+    assert p.confirm_merge(mut c)
+    assert p.active_merge_method().is_empty() && p.busy() && p.action_kind == "merge"
+    let .Some(merge_req) = c.take() else { assert false; return }
+    assert protocol.call_name(merge_req.body)? == "forgeMergePrAtHead"
+    let merge_payload = payload_of(merge_req)?
+    assert merge_payload.field("method")?.as_str()? == "squash"
+    assert merge_payload.field("admin")?.as_bool()? == false
+    assert merge_payload.field("expectedHeadSha")?.as_str()? == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert merge_payload.field("prNumber")?.as_u64()? == 42
+    assert merge_payload.field("forgeRepository")?.as_str()? == "example/app"
+    assert merge_payload.field("forgeAccount")?.field("login")?.as_str()? == "viewer"
+    // One write at a time: another action cannot start while the merge is pending.
+    assert !p.request_close(mut c)
+    assert c.take().is_none()
+    assert accepted(mut c, merge_req, 200, "{}")
+    p.update(mut c)
+    assert !p.busy() && p.action_kind.is_empty() && p.action_notice == "Merge requested. Refresh to check its progress."
+    assert p.preferred_merge == "squash" && p.pr is .Some(waiting) && waiting.state=="open" && p.read_only()
+    // Success refreshes the list and reloads the detail.
+    let .Some(reload) = c.take() else { assert false; return }
+    assert protocol.call_name(reload.body)? == "forgeGetPrDetails"
+    let confirmed=details_reply(42,"Fix the pixel renderer","Renders pixels correctly.","fix/pixels",
+        std.text.repeat("a",40),source_json("example/app",true,true,false,false),"","","","[]","[]","[]",false,false)
+        .replace(r#""state":"open""#,r#""state":"merged""#)
+    assert accepted(mut c,reload,200,confirmed)
+    p.update(mut c)
+    assert p.preferred_merge == "squash" && p.pr is .Some(merged) && merged.state == "merged"
+    p.close(mut c)
+    // A head move while the confirmation is open closes it instead of merging what was seen.
+    let p2 = PullRequests.new()
+    assert loaded_review(mut c, mut p2, true, false, false, false, "", "", "CLEAN", "MERGEABLE", false, false)
+    assert p2.ask_merge("rebase")
+    assert p2.active_merge_method() == "rebase"
+    assert p2.refresh_list(mut c)
+    let .Some(list_req) = c.take() else { assert false; return }
+    let moved_src = source_json("example/app", true, true, false, false)
+    let moved_row = summary_json(42, "Fix the pixel renderer", "fix/pixels", moved_src, false, "", "SUCCESS", "MERGEABLE", "CLEAN", false, false, 0, "reviewer", 12, 3, "").replace("\"headSha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"", "\"headSha\":\"cccccccccccccccccccccccccccccccccccccccc\"")
+    assert accepted(mut c, list_req, 200, list_reply(vlist([moved_row])))
+    p2.update(mut c)
+    assert p2.active_merge_method().is_empty() && p2.merge_method.is_empty()
+    assert !p2.confirm_merge(mut c)
+    assert p2.current_head() == "cccccccccccccccccccccccccccccccccccccccc"
+    let .Some(reload_after_move) = c.take() else { assert false; return }
+    assert protocol.call_name(reload_after_move.body)? == "forgeGetPrDetails"
+    p2.close(mut c)
+    assert accepted(mut c, reload_after_move, 200, "{}")
+    // Blocked review: confirmation opens only with eligible admin bypass and sends admin=true.
+    let p3 = PullRequests.new()
+    assert loaded_review(mut c, mut p3, true, false, false, false, "CHANGES_REQUESTED", "", "BLOCKED", "MERGEABLE", false, false)
+    let ready3 = p3.readiness()
+    assert ready3.is_blocked && ready3.can_bypass && !p3.merge_trigger_disabled()
+    assert p3.ask_merge("squash")
+    assert p3.confirm_disabled() && p3.merge_bypass == false
+    assert !p3.request_merge(mut c, "squash", false)
+    assert !p3.action_error.is_empty() && c.take().is_none()
+    p3.toggle_merge_bypass()
+    assert p3.merge_bypass && !p3.confirm_disabled()
+    assert p3.confirm_merge(mut c)
+    let .Some(admin_merge) = c.take() else { assert false; return }
+    assert protocol.call_name(admin_merge.body)? == "forgeMergePrAtHead"
+    let admin_payload = payload_of(admin_merge)?
+    assert admin_payload.field("admin")?.as_bool()? == true
+    assert accepted(mut c, admin_merge, 400, "{\"code\":\"branch_protection\"}")
+    p3.update(mut c)
+    assert p3.action_error == "branch_protection" && !p3.retry_admin
+    p3.close(mut c)
+    // Failed non-admin merge against branch protection offers a one-shot admin retry.
+    let p4 = PullRequests.new()
+    assert loaded_review(mut c, mut p4, true, false, false, false, "", "", "CLEAN", "MERGEABLE", false, false)
+    assert p4.ask_merge("merge") && p4.confirm_merge(mut c)
+    let .Some(first_try) = c.take() else { assert false; return }
+    assert accepted(mut c, first_try, 400, "{\"code\":\"branch_protection\"}")
+    p4.update(mut c)
+    assert p4.retry_admin && p4.retry_method == "merge" && p4.action_error == "branch_protection"
+    assert p4.retry_with_admin(mut c)
+    let .Some(admin_try) = c.take() else { assert false; return }
+    let retry_payload = payload_of(admin_try)?
+    assert retry_payload.field("admin")?.as_bool()? == true && retry_payload.field("method")?.as_str()? == "merge"
+    assert accepted(mut c, admin_try, 400, "{\"code\":\"head_changed\"}")
+    p4.update(mut c)
+    assert !p4.retry_admin && p4.action_error.contains("head changed")
+    p4.close(mut c)
+    // Hard blocks and hosts without admin merge cannot bypass.
+    let p5 = PullRequests.new()
+    assert loaded_review(mut c, mut p5, true, false, false, false, "", "", "DIRTY", "CONFLICTING", false, false)
+    assert p5.merge_trigger_disabled() && !p5.ask_merge("squash")
+    assert !p5.request_merge(mut c, "squash", true) && c.take().is_none()
+    p5.close(mut c)
+    let p6 = PullRequests.new()
+    assert loaded_review(mut c, mut p6, false, false, false, false, "CHANGES_REQUESTED", "", "BLOCKED", "MERGEABLE", false, false)
+    assert p6.merge_trigger_disabled() && !p6.ask_merge("squash")
+    p6.close(mut c)
+}
+
+test "pullreq merge queue enqueue, dequeue, bypass and policy refusals" {
+    let c = provide { std.sys.Host } { pullreq_conn()? }
+    // Queue-enabled repository without admin bypass confirms through enqueue.
+    let p = PullRequests.new()
+    assert loaded_review(mut c, mut p, true, true, false, false, "", "", "CLEAN", "MERGEABLE", true, false)
+    let ready = p.readiness()
+    assert ready.supports_merge_queue && ready.uses_queue && !ready.is_in_merge_queue
+    assert p.ask_enqueue()
+    assert p.will_enqueue() && p.active_merge_method() == "squash" && p.merge_enqueue
+    assert p.confirm_merge(mut c)
+    let .Some(enqueue_req) = c.take() else { assert false; return }
+    assert protocol.call_name(enqueue_req.body)? == "forgeEnqueuePr"
+    let enqueue_payload = payload_of(enqueue_req)?
+    assert enqueue_payload.field("expectedHeadSha")?.as_str()? == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert enqueue_payload.field("prNumber")?.as_u64()? == 42
+    assert accepted(mut c, enqueue_req, 200, "{}")
+    p.update(mut c)
+    assert p.action_notice == "Added pull request #42 to the merge queue."
+    assert p.pr is .Some(queued) && queued.is_in_merge_queue && queued.is_merge_queue_enabled
+    p.close(mut c)
+    // Queued review exposes dequeue and clears queue metadata on success.
+    let p2 = PullRequests.new()
+    assert loaded_review(mut c, mut p2, true, true, false, false, "", "", "CLEAN", "MERGEABLE", true, true)
+    assert p2.pr is .Some(pr) && pr.is_in_merge_queue
+    assert p2.dequeue(mut c)
+    let .Some(dequeue_req) = c.take() else { assert false; return }
+    assert protocol.call_name(dequeue_req.body)? == "forgeDequeuePr"
+    assert accepted(mut c, dequeue_req, 200, "{}")
+    p2.update(mut c)
+    assert p2.action_notice == "Removed pull request #42 from the merge queue."
+    assert p2.pr is .Some(pr2) && !pr2.is_in_merge_queue && pr2.merge_queue is .None
+    p2.close(mut c)
+    // Blocked queue review: enqueue is refused, naming a method bypasses the queue as admin.
+    let p3 = PullRequests.new()
+    assert loaded_review(mut c, mut p3, true, true, false, false, "CHANGES_REQUESTED", "", "BLOCKED", "MERGEABLE", true, false)
+    let ready3 = p3.readiness()
+    assert ready3.uses_queue && ready3.can_bypass && ready3.is_enqueue_blocked
+    assert !p3.ask_enqueue() && p3.enqueue_disabled()
+    assert p3.ask_merge("squash")
+    assert p3.merge_bypass && !p3.will_enqueue() && !p3.confirm_disabled()
+    assert p3.confirm_merge(mut c)
+    let .Some(bypass_req) = c.take() else { assert false; return }
+    assert protocol.call_name(bypass_req.body)? == "forgeMergePrAtHead"
+    let bypass_payload = payload_of(bypass_req)?
+    assert bypass_payload.field("admin")?.as_bool()? == true
+    assert accepted(mut c, bypass_req, 200, "{}")
+    p3.update(mut c)
+    p3.close(mut c)
+    // Conflicting reviews cannot enqueue or bypass.
+    let p4 = PullRequests.new()
+    assert loaded_review(mut c, mut p4, true, true, false, false, "", "", "DIRTY", "CONFLICTING", true, false)
+    assert p4.enqueue_disabled() && !p4.ask_enqueue() && !p4.request_enqueue(mut c)
+    assert c.take().is_none()
+    p4.close(mut c)
+    // Enqueue failure surfaces the error and keeps the row out of the queue.
+    let p5 = PullRequests.new()
+    assert loaded_review(mut c, mut p5, true, true, false, false, "", "", "CLEAN", "MERGEABLE", true, false)
+    assert p5.ask_enqueue() && p5.confirm_merge(mut c)
+    let .Some(failed_enqueue) = c.take() else { assert false; return }
+    assert accepted(mut c, failed_enqueue, 403, "{\"code\":\"forbidden\"}")
+    p5.update(mut c)
+    assert p5.action_error == "Permission denied" && p5.pr is .Some(pr5) && !pr5.is_in_merge_queue
+    p5.close(mut c)
+}
+
+// ---- Lifecycle mutations, editing, comments and reviews ----
+
+test "pullreq close, reopen, draft and ready mutations roll back cleanly" {
+    let c = provide { std.sys.Host } { pullreq_conn()? }
+    let p = PullRequests.new()
+    assert loaded_review(mut c, mut p, true, false, true, false, "", "", "CLEAN", "MERGEABLE", false, false)
+    assert p.request_close(mut c)
+    assert p.pr is .Some(closed_opt) && closed_opt.state == "closed" && p.action_kind == "close"
+    let .Some(close_req) = c.take() else { assert false; return }
+    assert protocol.call_name(close_req.body)? == "forgeClosePr"
+    assert !p.request_reopen(mut c)
+    assert accepted(mut c, close_req, 500, "{\"code\":\"unavailable\"}")
+    p.update(mut c)
+    assert p.action_error == "Host unreachable" && p.pr is .Some(restored) && restored.state == "open"
+    // Close succeeds, then reopen fails and rolls back to closed.
+    assert p.request_close(mut c)
+    let .Some(close_ok) = c.take() else { assert false; return }
+    assert accepted(mut c, close_ok, 200, "{}")
+    p.update(mut c)
+    assert p.action_kind.is_empty() && p.pr is .Some(is_closed) && is_closed.state == "closed"
+    let .Some(refresh_req) = c.take() else { assert false; return }
+    assert protocol.call_name(refresh_req.body)? == "ghListPullRequests"
+    assert accepted(mut c, refresh_req, 200, list_reply(vlist<str>([])))
+    p.update(mut c)
+    assert p.entries.is_empty()
+    assert p.request_reopen(mut c)
+    assert p.pr is .Some(reopened) && reopened.state == "open"
+    let .Some(reopen_req) = c.take() else { assert false; return }
+    assert protocol.call_name(reopen_req.body)? == "forgeReopenPr"
+    assert accepted(mut c, reopen_req, 409, "{\"code\":\"not_found\"}")
+    p.update(mut c)
+    assert p.action_error == "Not found" && p.pr is .Some(still_closed) && still_closed.state == "closed"
+    assert p.request_reopen(mut c)
+    let .Some(reopen_ok) = c.take() else { assert false; return }
+    assert accepted(mut c, reopen_ok, 200, "{}")
+    p.update(mut c)
+    assert p.pr is .Some(back_open) && back_open.state == "open"
+    p.close(mut c)
+    // Convert to draft requires the account-scoped capability, optimistically patches and rolls back.
+    let p2 = PullRequests.new()
+    assert loaded_review(mut c, mut p2, true, false, true, false, "", "", "CLEAN", "MERGEABLE", false, false)
+    assert p2.request_draft(mut c)
+    assert p2.pr is .Some(drafted) && drafted.state == "draft" && drafted.is_draft
+    let .Some(draft_req) = c.take() else { assert false; return }
+    assert protocol.call_name(draft_req.body)? == "forgeConvertPrToDraft"
+    let draft_payload = payload_of(draft_req)?
+    assert draft_payload.field("forgeAccount")?.field("login")?.as_str()? == "viewer"
+    assert draft_payload.field("forgeRepository")?.as_str()? == "example/app"
+    assert accepted(mut c, draft_req, 403, "{\"code\":\"forbidden\"}")
+    p2.update(mut c)
+    assert p2.action_error == "Permission denied" && p2.pr is .Some(undone) && undone.state == "open" && !undone.is_draft
+    assert p2.request_draft(mut c)
+    let .Some(draft_ok) = c.take() else { assert false; return }
+    assert accepted(mut c, draft_ok, 200, "{}")
+    p2.update(mut c)
+    assert p2.pr is .Some(is_draft_state) && is_draft_state.state == "draft"
+    p2.close(mut c)
+    // Mark ready only transitions drafts and applies after host confirmation.
+    let p3 = PullRequests.new()
+    assert loaded_review(mut c, mut p3, true, false, false, true, "", "", "CLEAN", "MERGEABLE", false, false)
+    assert p3.pr is .Some(draft_pr) && draft_pr.state == "draft"
+    assert p3.request_ready(mut c)
+    assert p3.action_kind == "ready" && p3.pr is .Some(still_draft) && still_draft.state == "draft"
+    let .Some(ready_req) = c.take() else { assert false; return }
+    assert protocol.call_name(ready_req.body)? == "forgeMarkPrReady"
+    assert accepted(mut c, ready_req, 500, "{\"code\":\"unavailable\"}")
+    p3.update(mut c)
+    assert p3.action_error == "Host unreachable" && p3.pr is .Some(still_draft) && still_draft.state == "draft"
+    assert p3.request_ready(mut c)
+    let .Some(ready_ok) = c.take() else { assert false; return }
+    assert accepted(mut c, ready_ok, 200, "{}")
+    p3.update(mut c)
+    assert p3.pr is .Some(open_pr) && open_pr.state == "open" && !open_pr.is_draft
+    p3.close(mut c)
+    // A host without convertToDraft refuses the draft mutation.
+    let p4 = PullRequests.new()
+    assert loaded_review(mut c, mut p4, true, false, false, false, "", "", "CLEAN", "MERGEABLE", false, false)
+    assert !p4.request_draft(mut c) && c.take().is_none()
+    p4.close(mut c)
+}
+
+test "pullreq update branch, edit with live body guard, comment and review mutations" {
+    let c = provide { std.sys.Host } { pullreq_conn()? }
+    let p = PullRequests.new()
+    assert loaded_review(mut c, mut p, true, false, false, false, "", "", "BEHIND", "MERGEABLE", false, false)
+    assert p.request_update_branch(mut c)
+    let .Some(update_req) = c.take() else { assert false; return }
+    assert protocol.call_name(update_req.body)? == "forgeUpdatePrBranch"
+    assert payload_of(update_req)?.field("rebase")?.as_bool()? == false
+    assert accepted(mut c, update_req, 200, "{}")
+    p.update(mut c)
+    assert p.action_notice == "Branch update requested." && p.action_kind.is_empty()
+    assert p.pr is .Some(pr_still) && pr_still.state == "open"
+    p.close(mut c)
+    // Title edit re-reads live details and preserves the live body.
+    let p2 = PullRequests.new()
+    assert loaded_review(mut c, mut p2, true, false, false, false, "", "", "CLEAN", "MERGEABLE", false, false)
+    assert p2.can_edit_pr()
+    p2.begin_edit_title()
+    assert p2.edit_title == "Fix the pixel renderer"
+    p2.edit_title = "New title"
+    assert p2.save_edit(mut c)
+    let .Some(read_live) = c.take() else { assert false; return }
+    assert protocol.call_name(read_live.body)? == "forgeGetPrDetails"
+    assert accepted(mut c, read_live, 200, details_reply(42, "Fix the pixel renderer", "Live body from host", "fix/pixels", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", source_json("example/app", true, true, false, false), "", "", "", "[]", "[]", "[]", false, false))
+    p2.update(mut c)
+    let .Some(edit_req) = c.take() else { assert false; return }
+    assert protocol.call_name(edit_req.body)? == "forgeEditPr"
+    let edit_payload = payload_of(edit_req)?
+    assert edit_payload.field("title")?.as_str()? == "New title"
+    assert edit_payload.field("body")?.as_str()? == "Live body from host"
+    assert edit_payload.field("forgeAccount")?.field("login")?.as_str()? == "viewer"
+    assert accepted(mut c, edit_req, 200, "{}")
+    p2.update(mut c)
+    assert p2.action_notice == "Pull request updated." && !p2.editing_title
+    assert p2.pr is .Some(pr_new_title) && pr_new_title.title == "New title"
+    assert p2.details is .Some(det_new) && det_new.title == "New title" && det_new.body == "Live body from host"
+    p2.close(mut c)
+    // Body edit aborts if the live description changed since the editor opened.
+    let p3 = PullRequests.new()
+    assert loaded_review(mut c, mut p3, true, false, false, false, "", "", "CLEAN", "MERGEABLE", false, false)
+    p3.begin_edit_body()
+    p3.edit_body = "Edited body"
+    assert p3.save_edit(mut c)
+    let .Some(read_body) = c.take() else { assert false; return }
+    assert accepted(mut c, read_body, 200, details_reply(42, "Fix the pixel renderer", "Someone else changed it", "fix/pixels", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", source_json("example/app", true, true, false, false), "", "", "", "[]", "[]", "[]", false, false))
+    p3.update(mut c)
+    assert p3.action_error.contains("changed since you started editing") && p3.editing_body && c.take().is_none()
+    assert p3.details is .Some(det_unmodified) && det_unmodified.body == "Renders pixels correctly."
+    p3.cancel_edit()
+    assert !p3.editing_body && p3.edit_body.is_empty()
+    p3.begin_edit_title()
+    p3.edit_title = "   "
+    assert !p3.save_edit(mut c) && p3.action_error == "Title is required"
+    p3.cancel_edit()
+    p3.close(mut c)
+    // Comment posting appends the host's returned comment and clears its draft.
+    let p4 = PullRequests.new()
+    assert loaded_review(mut c, mut p4, true, false, false, false, "", "", "CLEAN", "MERGEABLE", false, false)
+    assert !p4.request_comment(mut c)
+    p4.set_comment_draft("Looks good to me")
+    assert p4.request_comment(mut c)
+    let .Some(comment_req) = c.take() else { assert false; return }
+    assert protocol.call_name(comment_req.body)? == "forgePostPrComment"
+    assert payload_of(comment_req)?.field("body")?.as_str()? == "Looks good to me"
+    let comment_reply = "{\"result\":{\"id\":\"c9\",\"author\":{\"login\":\"viewer\"},\"body\":\"Looks good to me\",\"createdAt\":\"2026-07-13T13:00:00.000Z\"}}"
+    assert accepted(mut c, comment_req, 200, comment_reply)
+    p4.update(mut c)
+    assert p4.comment_draft.is_empty() && p4.action_notice == "Comment posted."
+    assert p4.details is .Some(det4) && det4.comments.len() == 1 && det4.comments[0].id == "c9" && det4.comments[0].body == "Looks good to me"
+    p4.set_comment_draft("second")
+    assert p4.request_comment(mut c)
+    let .Some(comment_fail) = c.take() else { assert false; return }
+    assert accepted(mut c, comment_fail, 403, "{\"code\":\"forbidden\"}")
+    p4.update(mut c)
+    assert p4.action_error == "Permission denied" && p4.comment_draft == "second"
+    p4.close(mut c)
+    // Review submission validates decisions and body, then refreshes on success.
+    let p5 = PullRequests.new()
+    assert loaded_review(mut c, mut p5, true, false, false, false, "", "", "CLEAN", "MERGEABLE", false, false)
+    p5.open_review()
+    assert p5.review_open && p5.review_decision == "comment"
+    assert !p5.request_review(mut c) && c.take().is_none()
+    p5.set_review_body("Please fix the edge case")
+    assert p5.request_review(mut c)
+    let .Some(review_req) = c.take() else { assert false; return }
+    assert protocol.call_name(review_req.body)? == "forgeSubmitPrReview"
+    let review_payload = payload_of(review_req)?
+    assert review_payload.field("decision")?.as_str()? == "comment"
+    assert review_payload.field("body")?.as_str()? == "Please fix the edge case"
+    assert accepted(mut c, review_req, 200, "{}")
+    p5.update(mut c)
+    assert !p5.review_open && p5.review_body.is_empty() && p5.action_notice == "Comment posted."
+    p5.close(mut c)
+    // Approval failure keeps the review dialog open with the decision selected.
+    let p6 = PullRequests.new()
+    assert loaded_review(mut c, mut p6, true, false, false, false, "", "", "CLEAN", "MERGEABLE", false, false)
+    p6.open_review()
+    p6.set_review_decision("approve")
+    assert p6.request_review(mut c)
+    let .Some(approve_req) = c.take() else { assert false; return }
+    assert payload_of(approve_req)?.field("decision")?.as_str()? == "approve"
+    assert accepted(mut c, approve_req, 400, "{\"code\":\"not_found\"}")
+    p6.update(mut c)
+    assert p6.review_open && p6.action_error == "Not found" && p6.review_decision == "approve"
+    p6.close(mut c)
+}
+
+// ---- Refresh, cache cleanup and host isolation ----
+
+test "pullreq refresh keeps cached rows, isolates queued reads and clears on close and host change" {
+    let c = provide { std.sys.Host } { pullreq_conn()? }
+    let p = PullRequests.new()
+    let src = source_json("example/app", true, true, false, false)
+    let row42 = summary_json(42, "Cached row", "fix/a", src, false, "", "", "MERGEABLE", "CLEAN", false, false, 0, "reviewer", 1, 0, "")
+    let row43 = summary_json(43, "Fresh row", "fix/b", src, false, "", "", "MERGEABLE", "CLEAN", false, false, 0, "reviewer", 2, 1, "")
+    assert p.open_on(mut c, "project-fixture-001")
+    let .Some(req1) = c.take() else { assert false; return }
+    assert accepted(mut c, req1, 200, list_reply(vlist([row42.clone()])))
+    p.update(mut c)
+    assert p.entries.len() == 1 && p.entries[0].summary.pr.number == 42
+    // Close releases the active waiter; accepting its late reply cannot publish anything.
+    assert p.refresh_list(mut c)
+    let .Some(refresh_req) = c.take() else { assert false; return }
+    p.close(mut c)
+    assert !p.open && p.entries.is_empty()
+    assert accepted(mut c, refresh_req, 200, list_reply(vlist([row43.clone()])))
+    p.update(mut c)
+    assert !p.open && p.entries.is_empty() && c.jobs.is_empty()
+    // Reopen paints the cached row immediately, then replaces it when the refetch lands.
+    assert p.open_on(mut c, "project-fixture-001")
+    assert p.open && p.entries.len() == 1 && p.entries[0].summary.pr.number == 42 && p.loading
+    let .Some(reopen_req) = c.take() else { assert false; return }
+    assert accepted(mut c, reopen_req, 200, list_reply(vlist([row43.clone()])))
+    p.update(mut c)
+    assert !p.loading && p.entries.len() == 1 && p.entries[0].summary.pr.number == 43
+    // Host change closes the surface and drops host-bound cache.
+    c.host_id = "other-host"
+    c.epoch += 1
+    p.update(mut c)
+    assert !p.open && p.entries.is_empty() && p.cache.is_empty()
+    // Search reference resolves a unique row key and reports misses without selecting.
+    let c2 = provide { std.sys.Host } { pullreq_conn()? }
+    let p2 = PullRequests.new()
+    assert p2.open_on(mut c2, "project-fixture-001")
+    let .Some(list_req) = c2.take() else { assert false; return }
+    assert accepted(mut c2, list_req, 200, list_reply(vlist([row42.clone(), row43.clone()])))
+    p2.update(mut c2)
+    let key42 = ""
+    let key43 = ""
+    for item in p2.entries {
+        if item.summary.pr.number == 42 { key42 = protocol.entry_key(item) }
+        if item.summary.pr.number == 43 { key43 = protocol.entry_key(item) }
+    }
+    assert !key42.is_empty() && !key43.is_empty() && key42 != key43
+    p2.set_query("https://github.com/example/app/pull/43")
+    assert p2.search_reference() == key43
+    assert p2.query.is_empty() && !p2.reference_miss
+    p2.set_query("#99")
+    assert p2.search_reference().is_empty() && p2.reference_miss
+    p2.set_query("not a reference")
+    assert p2.search_reference().is_empty() && !p2.reference_miss
+    p2.set_query("#42")
+    assert p2.search_reference() == key42
+    p2.close(mut c2)
+}
+
+test "pullreq guarded merges and queue entries require a valid pinned head even without account metadata" {
+    let c=provide {std.sys.Host} {pullreq_conn()?}
+    let p=PullRequests.new()
+    assert loaded_review(mut c,mut p,true,false,false,false,"","","CLEAN","MERGEABLE",false,false)
+    let .Some(original)=p.pr.clone() else {assert false;return}
+    for invalid in ["","abc",std.text.repeat("A",39),std.text.repeat("x",40),std.text.repeat("f",65)] {
+        let changed=original.clone()
+        changed.head_sha=invalid.clone()
+        p.pr=.Some(changed)
+        assert !p.ask_merge("squash") && p.merge_trigger_disabled()
+        assert !p.request_merge(mut c,"squash",false) && !p.request_enqueue(mut c)
+        assert c.take().is_none()
+    }
+    for n in [40u64,64u64] {
+        let pinned=std.text.repeat("b",n)
+        let legacy=original.clone()
+        legacy.source=.None
+        legacy.head_sha=pinned.clone()
+        p.pr=.Some(legacy)
+        p.detail_head=pinned.clone()
+        p.detail_source=.None
+        assert p.ask_merge("squash") && p.confirm_merge(mut c)
+        let .Some(sent)=c.take() else {assert false;return}
+        assert protocol.call_name(sent.body)?=="forgeMergePrAtHead"
+        let payload=payload_of(sent)?
+        assert payload.field("expectedHeadSha")?.as_str()?==pinned
+        assert payload.opt_field("forgeAccount")?.is_none() && payload.opt_field("forgeRepository")?.is_none()
+        assert accepted(mut c,sent,400,r#"{"code":"head_changed"}"#)
+        p.update(mut c)
+        assert !p.busy() && c.take().is_none()
+    }
+}
+
+test "pullreq a changed head invalidates a one-shot policy retry" {
+    let c=provide {std.sys.Host} {pullreq_conn()?}
+    let p=PullRequests.new()
+    assert loaded_review(mut c,mut p,true,false,false,false,"","","CLEAN","MERGEABLE",false,false)
+    assert p.ask_merge("merge") && p.confirm_merge(mut c)
+    let .Some(first)=c.take() else {assert false;return}
+    assert accepted(mut c,first,400,r#"{"code":"branch_protection"}"#)
+    p.update(mut c)
+    assert p.retry_admin && p.retry_method=="merge"
+    let .Some(moved)=p.pr.clone() else {assert false;return}
+    moved.head_sha=std.text.repeat("b",40)
+    p.pr=.Some(moved)
+    assert !p.retry_with_admin(mut c) && c.take().is_none()
+}
+
+test "pullreq source-scoped acknowledgments wait for authoritative merge confirmation" {
+    let c=provide {std.sys.Host} {pullreq_conn()?}
+    let p=PullRequests.new()
+    assert loaded_review(mut c,mut p,true,false,false,false,"","","CLEAN","MERGEABLE",false,false)
+    assert p.ask_merge("merge") && p.confirm_merge(mut c)
+    let .Some(request)=c.take() else {assert false;return}
+    assert accepted(mut c,request,200,"{}")
+    p.update(mut c)
+    assert p.pr is .Some(observed) && observed.state=="open" && p.read_only()
+    let .Some(fresh)=c.take() else {assert false;return}
+    assert protocol.call_name(fresh.body)?=="forgeGetPrDetails"
+}

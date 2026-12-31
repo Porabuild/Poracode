@@ -1,0 +1,378 @@
+namespace protocol
+
+/// One row of a project-tree directory listing, reusing the shared
+/// `protocol.FileEntry` wire shape (`folder` maps to `type == "directory"`).
+pub struct TreeOpsExcludeEntry {
+    pub pattern: str
+    pub enabled: bool
+}
+
+/// Effective search configuration sent to `searchProjectTree`.
+pub struct TreeOpsSearchConfig {
+    pub use_ignore_files: bool
+    pub exclude_patterns: Vec<str> = []
+}
+
+/// Parsed `projectLocation` JSON used for identity, paths and payloads.
+pub struct TreeOpsProjectLocation {
+    pub kind: str
+    pub path: str = ""
+    pub linux_path: str = ""
+    pub unc_path: str = ""
+    pub distro: str = ""
+    pub remote_server_id: str = ""
+}
+
+/// Project-scoped search overrides parsed from the project row's raw JSON.
+pub struct TreeOpsProjectSearch {
+    pub has_use_ignore: bool = false
+    pub use_ignore_files: bool = false
+    pub exclude: Vec<TreeOpsExcludeEntry> = []
+}
+
+/// The ordered default `search.exclude` patterns shipped by the client.
+pub fn tree_ops_default_excludes() -> Vec<str> {
+    ["**/node_modules", "**/dist", "**/build", "**/.next", "**/.turbo", "**/.venv", "**/__pycache__", "**/coverage", "**/.DS_Store"]
+}
+
+/// Patterns excluded from search regardless of user settings.
+pub fn tree_ops_locked_exclude() -> str { "**/.git" }
+
+priv fn tree_ops_to_collapse_slashes(text: str) -> str {
+    let out = ""
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) == '/' {
+            out.push("/")
+            i += 1
+            while i < text.len() && text.byte(i) == '/' { i += 1 }
+        } else {
+            let start = i
+            while i < text.len() && text.byte(i) != '/' { i += 1 }
+            out.push(text[start..i])
+        }
+    }
+    move out
+}
+
+priv fn tree_ops_to_normalize_path(path: str, case_insensitive: bool, windows: bool) -> str {
+    let normalized = path.clone()
+    if windows { normalized = path.replace("\\", "/") }
+    let unc = windows && normalized.starts_with("//") && !normalized.starts_with("///")
+    normalized = tree_ops_to_collapse_slashes(normalized)
+    if unc { normalized = "/${normalized}" }
+    let drive_root = windows && normalized.len() == 3 && normalized.byte(1) == ':' && normalized.byte(2) == '/'
+    if normalized.len() > 1 && !drive_root {
+        let end = normalized.len()
+        while end > 1 && normalized.byte(end - 1) == '/' { end -= 1 }
+        normalized = normalized[0..end].clone()
+    }
+    if case_insensitive { normalized = std.text.lower(normalized) }
+    move normalized
+}
+
+/// Parse and validate a `ProjectLocation` JSON value.
+pub fn tree_ops_location(location: str) -> TreeOpsProjectLocation fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(location)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let kind = required(row, "kind")?
+    let remote = row.str_or("remoteServerId", "")?
+    if remote.is_empty() && row.get_field("remoteServerId")?.is_some() && !(row.field("remoteServerId")?.kind()? is .Null) {
+        fail .Invalid
+    }
+    if kind == "wsl" {
+        let distro = required(row, "distro")?
+        let linux = required(row, "linuxPath")?
+        let unc = required(row, "uncPath")?
+        return TreeOpsProjectLocation {
+            kind, linux_path: move linux, unc_path: move unc, distro: move distro, remote_server_id: move remote
+        }
+    }
+    if kind != "windows" && kind != "posix" { fail .Invalid }
+    let path = required(row, "path")?
+    TreeOpsProjectLocation { kind, path: move path, remote_server_id: move remote }
+}
+
+/// Stable project identity matching the client's location identity: owning
+/// desktop prefix plus normalized path (WSL includes the distro).
+pub fn tree_ops_project_key(location: str) -> str fails { std.json.Bad, Rejection } {
+    let loc = tree_ops_location(location)?
+    let owner = if loc.remote_server_id.is_empty() { "local" } else { loc.remote_server_id.clone() }
+    if loc.kind == "wsl" {
+        let distro = std.text.lower(std.text.trim(loc.distro))
+        let path = tree_ops_to_normalize_path(loc.linux_path, false, false)
+        return "${owner}:wsl:${distro}:${path}"
+    }
+    if loc.kind == "windows" {
+        let path = tree_ops_to_normalize_path(loc.path, true, true)
+        return "${owner}:windows:${path}"
+    }
+    let path = tree_ops_to_normalize_path(loc.path, false, false)
+    "${owner}:posix:${path}"
+}
+
+/// Resolve a repo-relative path against the project location, matching the
+/// Windows/POSIX/WSL path shapes used by copy-path actions.
+pub fn tree_ops_absolute_path(location: str, relative_path: str) -> str fails { std.json.Bad, Rejection } {
+    let loc = tree_ops_location(location)?
+    if loc.kind == "wsl" {
+        let joined = if relative_path.is_empty() { loc.linux_path.clone() } else { "${loc.linux_path}/$relative_path" }
+        return tree_ops_to_collapse_slashes(joined)
+    }
+    if loc.kind == "windows" {
+        if relative_path.is_empty() { return loc.path.clone() }
+        let sep = if loc.path.ends_with("\\") || loc.path.ends_with("/") { "" } else { "\\" }
+        let converted = relative_path.replace("/", "\\")
+        return "${loc.path}${sep}$converted"
+    }
+    if relative_path.is_empty() { return loc.path.clone() }
+    let sep = if loc.path.ends_with("/") { "" } else { "/" }
+    "${loc.path}${sep}$relative_path"
+}
+
+/// Parent directory path, or `""` for top-level entries.
+pub fn tree_ops_parent_path(path: str) -> str {
+    if !path.contains("/") { return "" }
+    let at = path.rfind("/") ?? 0u64
+    path[0..at].clone()
+}
+
+/// Last path segment across `/` and `\` separators.
+pub fn tree_ops_basename(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        let b = path.byte(i)
+        if b == '/' || b == '\\' { return path[i + 1..path.len()].clone() }
+    }
+    path.clone()
+}
+
+/// Join a parent directory and a child name; empty parent means root.
+pub fn tree_ops_child_path(parent: str, name: str) -> str {
+    if parent.is_empty() { name.clone() } else { "${parent}/$name" }
+}
+
+/// Wire/UI entry kind string for a parsed tree entry.
+pub fn tree_ops_entry_type(entry: FileEntry) -> str {
+    if entry.folder { "directory" } else { "file" }
+}
+
+/// Whether a failure code/message denotes a missing filesystem path (ENOENT).
+pub fn tree_ops_missing_path(code: str, message: str) -> bool {
+    if code == "ENOENT" { return true }
+    let at = 0u64
+    while at < message.len() {
+        let found = message.find_from("ENOENT", at) ?? message.len()
+        if found >= message.len() { return false }
+        let before_ok = if found == 0 { true } else {
+            let b = message.byte(found - 1)
+            !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_')
+        }
+        let after_index = found + 6
+        let after_ok = if after_index >= message.len() { true } else {
+            let b = message.byte(after_index)
+            !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_')
+        }
+        if before_ok && after_ok { return true }
+        at = found + 1
+    }
+    false
+}
+
+/// Parse a JSON object of boolean exclude overrides in source order.
+pub fn tree_ops_exclude_entries(mut row: std.json.Cursor) -> Vec<TreeOpsExcludeEntry> fails { std.json.Bad } {
+    let entries: Vec<TreeOpsExcludeEntry> = []
+    while row.next_field()? is .Some(field) {
+        if entries.len() >= 4096 { break }
+        entries.push(TreeOpsExcludeEntry { pattern: field.key_str()?, enabled: field.value.as_bool()? })
+    }
+    move entries
+}
+
+/// Parse a standalone JSON map (`{"**/dist":false}`) into exclude overrides.
+pub fn tree_ops_parse_exclude_map(text: str) -> Vec<TreeOpsExcludeEntry> {
+    let result: Vec<TreeOpsExcludeEntry> = []
+    if text.is_empty() { return result }
+    let parsed = tree_ops_to_parse_exclude_map(text) catch { std.json.Bad { .. } => return result }
+    match parsed { .Some(value) => move value, .None => result }
+}
+
+priv fn tree_ops_to_parse_exclude_map(text: str) -> Option<Vec<TreeOpsExcludeEntry>> fails { std.json.Bad } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { return .None }
+    let mut_row = row
+    .Some(tree_ops_exclude_entries(mut mut_row)?)
+}
+
+priv fn tree_ops_to_settings_bool(text: str, key: str) -> Option<bool> fails { std.json.Bad } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { return .None }
+    row.opt_bool(key)?
+}
+
+/// Read a boolean host setting from the connection settings JSON.
+pub fn tree_ops_settings_bool(settings: str, key: str, fallback: bool) -> bool {
+    if settings.is_empty() { return fallback }
+    let value = tree_ops_to_settings_bool(settings, key) catch { std.json.Bad { .. } => return fallback }
+    value ?? fallback
+}
+
+priv fn tree_ops_to_settings_excludes(text: str) -> Option<Vec<TreeOpsExcludeEntry>> fails { std.json.Bad } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { return .None }
+    let .Some(field) = row.opt_field("searchExclude")? else { return .None }
+    if field.kind()? is .Null || !(field.kind()? is .Object) { return .None }
+    let mut_field = field
+    .Some(tree_ops_exclude_entries(mut mut_field)?)
+}
+
+/// Read the global `searchExclude` map from host settings JSON.
+pub fn tree_ops_settings_excludes(settings: str) -> Vec<TreeOpsExcludeEntry> {
+    let empty: Vec<TreeOpsExcludeEntry> = []
+    if settings.is_empty() { return empty }
+    let parsed = tree_ops_to_settings_excludes(settings) catch { std.json.Bad { .. } => return empty }
+    match parsed { .Some(value) => move value, .None => empty }
+}
+
+priv fn tree_ops_to_project_search(raw: str) -> Option<TreeOpsProjectSearch> fails { std.json.Bad } {
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    let .Some(settings) = row.opt_field("searchSettings")? else { return .None }
+    if settings.kind()? is .Null || !(settings.kind()? is .Object) { return .None }
+    let mut_value: Vec<TreeOpsExcludeEntry> = []
+    let has = false
+    let use = false
+    if settings.opt_bool("useIgnoreFiles")? is .Some(value) {
+        has = true
+        use = value
+    }
+    if settings.opt_field("exclude")? is .Some(exclude) {
+        if exclude.kind()? is .Object {
+            let mut_exclude = exclude
+            mut_value = tree_ops_exclude_entries(mut mut_exclude)?
+        }
+    }
+    .Some(TreeOpsProjectSearch { has_use_ignore: has, use_ignore_files: use, exclude: move mut_value })
+}
+
+/// Read per-project search overrides from the project row's raw JSON.
+pub fn tree_ops_project_search(project_raw: str) -> TreeOpsProjectSearch {
+    let empty = TreeOpsProjectSearch {}
+    if project_raw.is_empty() { return empty }
+    let parsed = tree_ops_to_project_search(project_raw) catch { std.json.Bad { .. } => return empty }
+    match parsed { .Some(value) => move value, .None => empty }
+}
+
+/// Merge defaults, global and project excludes exactly like the client:
+/// later layers override earlier values in place, false disables a pattern,
+/// and the locked `**/.git` pattern is always enabled first.
+pub fn tree_ops_resolve_search_config(
+    global_use_ignore_files: bool,
+    move global_exclude: Vec<TreeOpsExcludeEntry>,
+    move project: TreeOpsProjectSearch,
+) -> TreeOpsSearchConfig {
+    let has_project = project.has_use_ignore
+    let project_use = project.use_ignore_files
+    let project_exclude = project.exclude
+    let merged: Vec<TreeOpsExcludeEntry> = []
+    let defaults = tree_ops_default_excludes()
+    for pattern in move defaults {
+        merged.push(TreeOpsExcludeEntry { pattern: move pattern, enabled: true })
+    }
+    for entry in move global_exclude {
+        let replaced = for i in 0..merged.len() {
+            if merged[i].pattern == entry.pattern {
+                merged[i].enabled = entry.enabled
+                break true
+            }
+        } else { false }
+        if !replaced { merged.push(move entry) }
+    }
+    for entry in move project_exclude {
+        let replaced = for i in 0..merged.len() {
+            if merged[i].pattern == entry.pattern {
+                merged[i].enabled = entry.enabled
+                break true
+            }
+        } else { false }
+        if !replaced { merged.push(move entry) }
+    }
+    let patterns: Vec<str> = []
+    let locked = tree_ops_locked_exclude()
+    patterns.push(move locked)
+    let locked_text = tree_ops_locked_exclude()
+    for entry in move merged {
+        if !entry.enabled || entry.pattern == locked_text || patterns.contains(entry.pattern) { continue }
+        patterns.push(move entry.pattern)
+    }
+    TreeOpsSearchConfig {
+        use_ignore_files: if has_project { project_use } else { global_use_ignore_files }
+        exclude_patterns: move patterns
+    }
+}
+
+/// Build the exact `listProjectTree` request payload.
+pub fn tree_ops_list_payload(location: str, directory_path: str) -> str fails { std.json.Bad, Rejection } {
+    let _ = tree_ops_location(location)?
+    if !directory_path.is_empty() && !relative_path(directory_path) { fail .Invalid }
+    "{\"projectLocation\":$location,\"directoryPath\":${std.json.encode(directory_path)}}"
+}
+
+/// Build the exact `searchProjectTree` request payload.
+pub fn tree_ops_search_payload(
+    location: str, query: str, limit: u64, config: TreeOpsSearchConfig,
+) -> str fails { std.json.Bad, Rejection } {
+    let _ = tree_ops_location(location)?
+    if limit < 1 || limit > 200 { fail .Invalid }
+    let out = "{\"projectLocation\":$location,\"query\":${std.json.encode(query)},\"limit\":$limit,\"searchConfig\":{\"useIgnoreFiles\":${if config.use_ignore_files { "true" } else { "false" }},\"excludePatterns\":["
+    for i in 0..config.exclude_patterns.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(config.exclude_patterns[i]))
+    }
+    out.push("]}}")
+    move out
+}
+
+/// Build the exact `createProjectEntry` request payload.
+pub fn tree_ops_create_payload(location: str, path: str, entry_type: str) -> str fails { std.json.Bad, Rejection } {
+    let _ = tree_ops_location(location)?
+    if !relative_path(path) || (entry_type != "file" && entry_type != "directory") { fail .Invalid }
+    "{\"projectLocation\":$location,\"path\":${std.json.encode(path)},\"type\":\"$entry_type\"}"
+}
+
+/// Build the exact `renameProjectEntry` request payload.
+pub fn tree_ops_rename_payload(location: str, path: str, next_name: str) -> str fails { std.json.Bad, Rejection } {
+    let _ = tree_ops_location(location)?
+    if !relative_path(path) || next_name.is_empty() { fail .Invalid }
+    "{\"projectLocation\":$location,\"path\":${std.json.encode(path)},\"nextName\":${std.json.encode(next_name)}}"
+}
+
+/// Build the exact `moveProjectEntry` request payload.
+pub fn tree_ops_move_payload(location: str, path: str, next_parent_path: str) -> str fails { std.json.Bad, Rejection } {
+    let _ = tree_ops_location(location)?
+    if !relative_path(path) || (!next_parent_path.is_empty() && !relative_path(next_parent_path)) { fail .Invalid }
+    "{\"projectLocation\":$location,\"path\":${std.json.encode(path)},\"nextParentPath\":${std.json.encode(next_parent_path)}}"
+}
+
+/// Build the exact `deleteProjectEntry` request payload.
+pub fn tree_ops_delete_payload(location: str, path: str) -> str fails { std.json.Bad, Rejection } {
+    let _ = tree_ops_location(location)?
+    if !relative_path(path) { fail .Invalid }
+    "{\"projectLocation\":$location,\"path\":${std.json.encode(path)}}"
+}
+
+/// Parse a `listProjectTree` result, rejecting a reply for another directory.
+pub fn tree_ops_parse_list(data: str, expected_directory: str) -> Vec<FileEntry> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    if row.field("directoryPath")?.as_str()? != expected_directory { fail .Stale }
+    file_entries(row.field("entries")? )?
+}
+
+/// Parse a `searchProjectTree` result.
+pub fn tree_ops_parse_search(data: str) -> Vec<FileEntry> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    file_entries(row.field("entries")? )?
+}

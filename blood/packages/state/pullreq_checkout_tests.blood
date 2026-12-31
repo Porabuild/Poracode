@@ -1,0 +1,167 @@
+namespace state
+
+priv fn review_git_status(branch:str,dirty:bool) -> str {
+    let unstaged=if dirty {r#"[{"path":"local.md","status":"M","staged":false,"insertions":1,"deletions":0}]"#} else {"[]"}
+    "{\"isRepo\":true,\"branch\":${std.json.encode(branch)},\"tracking\":\"\",\"hasRemote\":true,\"remoteInfo\":null,\"ahead\":0,\"behind\":0,\"totalInsertions\":0,\"totalDeletions\":0,\"staged\":[],\"unstaged\":$unstaged}"
+}
+
+priv fn review_snapshot(branch:str,worktree:bool,dirty:bool) -> str {
+    let trees=if worktree {r#"[{"path":"/tmp/checked","branch":"fix/pixels","commit":"aaaaaaa","isMain":false}]"#} else {r#"[{"path":"/tmp/project","branch":"main","commit":"bbbbbbb","isMain":true}]"#}
+    "{\"result\":{\"status\":${review_git_status(branch,dirty)},\"branches\":null,\"worktrees\":$trees,\"ghAvailable\":null}}"
+}
+
+priv fn review_branches(local:bool,wrong:bool) -> str {
+    let name=if local {"fix/pixels"} else {"origin/fix/pixels"}
+    let sha=if wrong {"bbbbbbb"} else {"AAAAAAA"}
+    "{\"result\":{\"current\":\"main\",\"branches\":[{\"name\":\"$name\",\"isRemote\":${!local},\"commit\":\"$sha\",\"current\":false}]}}"
+}
+
+priv fn review_checkout_fixture(mut c:Connection,mut p:PullRequests,worktree:bool,dirty:bool) fails {std.json.Bad,protocol.Rejection} {
+    assert loaded_review(mut c,mut p,true,false,false,false,"","","CLEAN","MERGEABLE",false,false)
+    assert p.inspect_checkout(mut c)
+    let .Some(snapshot)=c.take() else {assert false;return}
+    assert protocol.call_name(snapshot.body)?=="gitProjectSnapshot"
+    assert accepted(mut c,snapshot,200,review_snapshot("main",worktree,dirty))
+    p.update(mut c)
+    assert p.action_error.is_empty() && !p.busy() && c.take().is_none()
+}
+
+priv fn review_checkout_fetch(mut c:Connection,mut p:PullRequests,tree:bool) fails {std.json.Bad,protocol.Rejection} {
+    assert p.begin_checkout(mut c,tree)
+    assert p.busy() && !p.begin_checkout(mut c,tree)
+    let .Some(request)=c.take() else {assert false;return}
+    assert protocol.call_name(request.body)?=="gitFetch"
+    let payload=payload_of(request)?
+    assert !payload.field("prune")?.as_bool()? && payload.field("remote")?.as_str()?=="origin"
+    assert protocol.field_json(payload,"projectLocation")?==std.json.Value.parse(p.detail_location)?.encode()
+    assert accepted(mut c,request,200,"{}")
+    p.update(mut c)
+}
+
+test "pullreq checkout fetches branches, refuses mismatched tips and reads live status before switching" {
+    let c=provide {std.sys.Host} {pullreq_conn()?}
+    let p=PullRequests.new()
+    review_checkout_fixture(mut c,mut p,false,false)?
+    let available=p.checkout_availability(c)
+    assert available.in_repository.enabled && available.new_worktree.enabled && available.existing.is_none()
+    for (local,tree) in [(true,true),(false,true),(true,false),(false,false)] {
+        review_checkout_fetch(mut c,mut p,tree)?
+        let .Some(branches)=c.take() else {assert false;return}
+        assert protocol.call_name(branches.body)?=="gitListBranches" && payload_of(branches)?.field("includeRemote")?.as_bool()?
+        assert c.accept(branches,200,review_branches(local,true),"")
+        p.update(mut c)
+        assert !p.busy() && c.take().is_none() && p.detail_worktree.is_empty()
+        assert p.action_error.contains(if local {"Your local branch"} else {"branch on"})
+    }
+    for (status,dirty) in [(403u64,false),(200u64,true)] {
+        review_checkout_fetch(mut c,mut p,false)?
+        let .Some(branches)=c.take() else {assert false;return}
+        assert c.accept(branches,200,review_branches(false,false),"")
+        p.update(mut c)
+        let .Some(read)=c.take() else {assert false;return}
+        assert protocol.call_name(read.body)?=="getGitStatus"
+        let body=if dirty {"{\"result\":${review_git_status("main",true)}}"} else {r#"{"code":"offline"}"#}
+        assert c.accept(read,status,body,"")
+        p.update(mut c)
+        assert !p.action_error.is_empty() && p.action_notice.is_empty() && p.detail_worktree.is_empty()
+        assert c.take().is_none() && !p.busy()
+    }
+    assert !p.begin_checkout(mut c,false) && c.take().is_none()
+    assert p.checkout_availability(c).new_worktree.enabled
+}
+
+test "pullreq checkout only publishes a switch after the authoritative branch matches" {
+    for fail_switch in [true,false] {
+        let c=provide {std.sys.Host} {pullreq_conn()?}
+        let p=PullRequests.new()
+        review_checkout_fixture(mut c,mut p,false,false)?
+        review_checkout_fetch(mut c,mut p,false)?
+        let .Some(branches)=c.take() else {assert false;return}
+        assert c.accept(branches,200,review_branches(true,false),"")
+        p.update(mut c)
+        let .Some(status)=c.take() else {assert false;return}
+        assert protocol.call_name(status.body)?=="getGitStatus"
+        assert c.accept(status,200,"{\"result\":${review_git_status("main",false)}}","")
+        p.update(mut c)
+        let .Some(switch)=c.take() else {assert false;return}
+        assert protocol.call_name(switch.body)?=="gitSwitchBranch"
+        let input=payload_of(switch)?
+        assert input.field("branch")?.as_str()?=="fix/pixels" && !input.field("createNew")?.as_bool()?
+        assert protocol.field_json(input,"projectLocation")?==std.json.Value.parse(p.detail_location)?.encode()
+        assert p.action_notice.is_empty() && p.checkout.repo.status.branch=="main"
+        if fail_switch {
+            assert c.accept(switch,403,r#"{"code":"dirty"}"#,"")
+            p.update(mut c)
+            assert p.action_error=="dirty" && p.action_notice.is_empty() && p.checkout.repo.status.branch=="main"
+        } else {
+            assert c.accept(switch,200,r#"{"result":{"branch":"fix/pixels","created":false,"tracking":"origin/fix/pixels","ahead":0,"behind":0}}"#,"")
+            p.update(mut c)
+            let .Some(confirm)=c.take() else {assert false;return}
+            assert protocol.call_name(confirm.body)?=="gitProjectSnapshot" && p.action_notice.is_empty()
+            assert c.accept(confirm,200,review_snapshot("fix/pixels",false,false),"")
+            p.update(mut c)
+            assert p.checkout.repo.status.branch=="fix/pixels" && p.action_notice=="Switched to {headBranch}"
+        }
+        assert c.take().is_none() && !p.busy()
+    }
+}
+
+test "pullreq new worktrees reuse local branches and select only the created path on the same review" {
+    for (local,leave,failed) in [(false,false,false),(true,false,false),(false,true,false),(true,false,true)] {
+        let c=provide {std.sys.Host} {pullreq_conn()?}
+        let p=PullRequests.new()
+        review_checkout_fixture(mut c,mut p,false,true)?
+        assert !p.checkout_availability(c).in_repository.enabled
+        review_checkout_fetch(mut c,mut p,true)?
+        let .Some(branches)=c.take() else {assert false;return}
+        assert protocol.call_name(branches.body)?=="gitListBranches"
+        assert c.accept(branches,200,review_branches(local,false),"")
+        p.update(mut c)
+        let .Some(add)=c.take() else {assert false;return}
+        assert protocol.call_name(add.body)?=="gitAddWorktree"
+        let payload=payload_of(add)?
+        assert payload.field("branch")?.as_str()?=="fix/pixels" && payload.field("createBranch")?.as_bool()? == !local
+        assert !payload.field("transferUncommitted")?.as_bool()? && !payload.field("keepChangesInSource")?.as_bool()?
+        if local {assert payload.opt_field("startPoint")?.is_none()}
+        else {assert payload.field("startPoint")?.as_str()?=="origin/fix/pixels"}
+        assert p.detail_worktree.is_empty()
+        if leave {p.deselect(mut c)}
+        if failed {assert c.accept(add,403,r#"{"code":"denied"}"#,"")}
+        else {assert c.accept(add,200,r#"{"result":{"path":"/tmp/checked"}}"#,"")}
+        p.update(mut c)
+        if leave || failed {
+            assert p.detail_worktree.is_empty() && p.action_notice.is_empty() && !p.busy()
+        } else {
+            let .Some(confirm)=c.take() else {assert false;return}
+            assert protocol.call_name(confirm.body)?=="gitProjectSnapshot"
+            assert protocol.field_json(payload_of(confirm)?,"projectLocation")?==std.json.Value.parse(p.detail_location)?.encode()
+            assert p.detail_worktree.is_empty()
+            assert c.accept(confirm,200,review_snapshot("main",true,true),"")
+            p.update(mut c)
+            assert p.detail_worktree=="/tmp/checked" && p.detail_skip_sync && !p.busy()
+            assert p.action_notice=="Checked out {headBranch} in a new worktree"
+        }
+        assert c.take().is_none()
+    }
+}
+
+test "pullreq checkout binds an existing worktree and refuses a superseded project or a failed fetch" {
+    let c=provide {std.sys.Host} {pullreq_conn()?}
+    let p=PullRequests.new()
+    review_checkout_fixture(mut c,mut p,true,false)?
+    let selected=p.detail_pr_key.clone()
+    assert p.checkout_existing(c) && p.detail_worktree=="/tmp/checked" && p.detail_pr_key==selected
+    assert !p.begin_checkout(mut c,true) && !p.begin_checkout(mut c,false) && c.take().is_none()
+    assert p.inspect_checkout(mut c)
+    let .Some(read)=c.take() else {assert false;return}
+    assert c.accept(read,200,review_snapshot("main",false,false),"")
+    p.update(mut c)
+    assert p.detail_worktree.is_empty()
+    assert p.begin_checkout(mut c,true)
+    let .Some(fetch)=c.take() else {assert false;return}
+    assert c.accept(fetch,403,r#"{"code":"offline"}"#,"")
+    p.update(mut c)
+    assert !p.busy() && p.action_error=="offline" && c.take().is_none()
+    p.detail_location=r#"{"kind":"posix","path":"/other"}"#
+    assert !p.begin_checkout(mut c,true) && !p.inspect_checkout(mut c) && c.take().is_none()
+}

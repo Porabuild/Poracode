@@ -1,0 +1,288 @@
+/// Pure, deterministic, host+key scoped browser metadata cache state machine.
+///
+/// Mirrors the renderer's asynchronous browser metadata cache without
+/// IndexedDB, localStorage, timers, or FFI. Storage work is described by
+/// `MetadataOpsEffect` values; the host adapter executes each effect and feeds
+/// its result back through the matching `metadata_ops_cache_complete_*`
+/// function. Every effect carries a unique id and slot scope, so a late,
+/// duplicate, or wrong-kind reply is ignored. No stale disk value or cache
+/// projection can replace a newer in-memory snapshot or host authority.
+namespace state
+
+/// Scope of one metadata cache entry: paired host identity plus storage key.
+pub struct MetadataOpsScope {
+    pub host: str = ""
+    pub name: str = ""
+}
+
+/// Construction options. Defaults match the renderer cache limits.
+@derive(Copy)
+pub struct MetadataOpsCacheOptions {
+    pub max_record_bytes: u64 = protocol.METADATA_OPS_MAX_RECORD_BYTES
+    pub max_total_bytes: u64 = protocol.METADATA_OPS_MAX_TOTAL_BYTES
+    pub identity_dedupe: bool = true
+    pub storage_available: bool = true
+}
+
+@derive(Copy, Eq)
+pub enum MetadataOpsWriteStatus {
+    Committed
+    Preserved
+    Superseded
+    Stale
+    MemoryOnly
+    Removed
+    Skipped
+}
+
+@derive(Copy, Eq)
+pub enum MetadataOpsEffectKind {
+    ReadRecord
+    WriteRecord
+    DeleteRecord
+    ReadLegacy
+    RemoveLegacyIfMatch
+}
+
+/// Declarative storage effect for the host adapter.
+pub struct MetadataOpsEffect {
+    pub id: u64 = 0
+    pub kind: MetadataOpsEffectKind = .ReadRecord
+    pub scope: MetadataOpsScope = MetadataOpsScope {}
+    pub write_input: protocol.MetadataOpsRecordWriteInput = protocol.MetadataOpsRecordWriteInput {}
+    pub fingerprint: str = ""
+}
+
+@derive(Copy, Eq)
+pub struct MetadataOpsWriteSettlement {
+    pub request_id: u64 = 0
+    pub status: MetadataOpsWriteStatus = .Skipped
+}
+
+/// Read result; `has_value: false` is the renderer's null result.
+pub struct MetadataOpsReadSettlement {
+    pub request_id: u64 = 0
+    pub has_value: bool = false
+    pub value: std.json.Value = .Null
+    pub identity: u64 = 0
+}
+
+pub struct MetadataOpsReport {
+    pub operation: str = ""
+    pub message: str = ""
+}
+
+/// One call's output: the request id allocated for it, new effects to run,
+/// already-settled waiters, degradation reports, and scopes whose scheduled
+/// drain the host must pump (mirrors the renderer's microtask drain).
+pub struct MetadataOpsCacheOutput {
+    pub request_id: u64 = 0
+    pub effects: Vec<MetadataOpsEffect> = []
+    pub write_settlements: Vec<MetadataOpsWriteSettlement> = []
+    pub read_settlements: Vec<MetadataOpsReadSettlement> = []
+    pub reports: Vec<MetadataOpsReport> = []
+    pub scheduled: Vec<MetadataOpsScope> = []
+}
+
+/// Reply to a `ReadLegacy` effect. `raw` is the current legacy key bytes (if
+/// any); `parsed` is the adapter/hook parse result, shape-gated by the core.
+pub struct MetadataOpsLegacyReadReply {
+    pub has_raw: bool = false
+    pub raw: str = ""
+    pub parsed: Option<std.json.Value> = .None
+}
+
+/// Bounded state introspection for diagnostics and ownership tests.
+@derive(Copy, Eq)
+pub struct MetadataOpsCacheStats {
+    pub memory_entries: u64 = 0
+    pub pending_effects: u64 = 0
+    pub queued_operations: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum MetadataOpsOpKind { Write, Remove }
+
+priv struct MetadataOpsOp {
+    id: u64 = 0
+    kind: MetadataOpsOpKind = .Write
+    value: std.json.Value = .Null
+    state_id: u64 = 0
+    migrated_from: Option<str> = .None
+    migrated_fingerprint: Option<str> = .None
+    waiters: Vec<u64> = []
+}
+
+priv struct MetadataOpsSlot {
+    scope: MetadataOpsScope = MetadataOpsScope {}
+    has_memory: bool = false
+    memory: std.json.Value = .Null
+    memory_identity: u64 = 0
+    committed_revision: u64 = 0
+    committed_has_state: bool = false
+    committed_state_id: u64 = 0
+    queue: Vec<MetadataOpsOp> = []
+    active: Option<MetadataOpsOp> = .None
+    draining: bool = false
+    busy: bool = false
+    frozen: bool = false
+    legacy_has_fingerprint: bool = false
+    legacy_fingerprint: str = ""
+    generation: u64 = 0
+    removal_generation: u64 = 0
+    reported_oversized: bool = false
+    reported_over_budget: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum MetadataOpsPendingKind {
+    WriteCommit
+    DeleteCommit
+    ReadRecord
+    DegradedRead
+    MigrateRead
+    RemoveLegacyRead
+    LegacyRemoveAfterRead
+    LegacyRemoveAfterMigration
+    LegacyRemoveAfterRemove
+}
+
+priv struct MetadataOpsPending {
+    id: u64 = 0
+    scope: MetadataOpsScope = MetadataOpsScope {}
+    kind: MetadataOpsPendingKind = .ReadRecord
+    op_id: u64 = 0
+    request_id: u64 = 0
+    generation_at_start: u64 = 0
+    removal_at_start: u64 = 0
+    state_id: u64 = 0
+    final_status: MetadataOpsWriteStatus = .Removed
+    fingerprint: str = ""
+    has_value: bool = false
+    value: std.json.Value = .Null
+    identity: u64 = 0
+}
+
+priv struct MetadataOpsInternalWait {
+    id: u64 = 0
+    scope: MetadataOpsScope = MetadataOpsScope {}
+    request_id: u64 = 0
+    generation_at_start: u64 = 0
+}
+
+/// Per-host write degradation and report-once flags. A shared cache keeps
+/// separate failure state for each paired host/session; purge clears it.
+priv struct MetadataOpsHostState {
+    host: str = ""
+    writes_disabled: bool = false
+    degradation_reported: bool = false
+}
+
+/// Per-host, per-key cache state. Generated hydration identity tokens use the
+/// high bit so they never collide with caller-supplied state identities.
+pub struct MetadataOpsCache {
+    priv slots: Vec<MetadataOpsSlot> = []
+    priv pending: Vec<MetadataOpsPending> = []
+    priv internal_waits: Vec<MetadataOpsInternalWait> = []
+    priv hosts: Vec<MetadataOpsHostState> = []
+    priv outbox: Vec<MetadataOpsEffect> = []
+    priv purged_hosts: Vec<str> = []
+    priv max_record_bytes: u64 = protocol.METADATA_OPS_MAX_RECORD_BYTES
+    priv max_total_bytes: u64 = protocol.METADATA_OPS_MAX_TOTAL_BYTES
+    priv identity_dedupe: bool = true
+    priv storage_available: bool = true
+    priv next_request: u64 = 1
+    priv next_effect: u64 = 1
+    priv next_op: u64 = 1
+    priv next_identity: u64 = 0x8000000000000000
+}
+
+/// Stable composite scope id ("host\0key") used for logs/diagnostics only.
+pub fn metadata_ops_scope_id(scope: MetadataOpsScope) -> str {
+    "${scope.host}\x00${scope.name}"
+}
+
+/// Create a cache with default limits and identity deduplication enabled.
+pub fn metadata_ops_cache_new() -> MetadataOpsCache { MetadataOpsCache {} }
+
+/// Create a cache with explicit options.
+pub fn metadata_ops_cache_with_options(options: MetadataOpsCacheOptions) -> MetadataOpsCache {
+    MetadataOpsCache {
+        max_record_bytes: options.max_record_bytes,
+        max_total_bytes: options.max_total_bytes,
+        identity_dedupe: options.identity_dedupe,
+        storage_available: options.storage_available
+    }
+}
+
+/// Update durable-storage availability (feature detection / adapter state).
+pub fn metadata_ops_cache_set_available(mut cache: MetadataOpsCache, available: bool) {
+    cache.storage_available = available
+}
+
+/// True when emitted effects, host purges, or ready scheduled drains await
+/// the host adapter. Zero allocations on idle frames.
+pub fn metadata_ops_cache_has_outbox(cache: MetadataOpsCache) -> bool {
+    if !cache.outbox.is_empty() || !cache.purged_hosts.is_empty() { return true }
+    for i in 0..cache.slots.len() {
+        if cache.slots[i].draining && cache.slots[i].active.is_none() { return true }
+    }
+    false
+}
+
+/// Pump every scheduled slot that is currently idle so queued write/remove
+/// operations emit their next adapter effect into `outbox`.
+pub fn metadata_ops_cache_pump_ready(mut cache: MetadataOpsCache) {
+    let out = MetadataOpsCacheOutput {}
+    for i in 0..cache.slots.len() {
+        if cache.slots[i].draining && cache.slots[i].active.is_none() {
+            mops_drain_continue(mut cache, i, mut out)
+        }
+    }
+}
+
+/// Copy buffered outbox effects without clearing them (for two-pass Wasm sizing).
+pub fn metadata_ops_cache_outbox(cache: MetadataOpsCache) -> Vec<MetadataOpsEffect> {
+    cache.outbox.clone()
+}
+
+/// Copy buffered host purges without clearing them (for two-pass Wasm sizing).
+pub fn metadata_ops_cache_purged_hosts(cache: MetadataOpsCache) -> Vec<str> {
+    cache.purged_hosts.clone()
+}
+
+/// Clear buffered outbox effects and host purges after the adapter accepts them.
+pub fn metadata_ops_cache_clear_outbox(mut cache: MetadataOpsCache) {
+    cache.outbox.clear()
+    cache.purged_hosts.clear()
+}
+
+/// Clear buffered host purges after the adapter accepts them.
+pub fn metadata_ops_cache_clear_purged_hosts(mut cache: MetadataOpsCache) {
+    cache.purged_hosts.clear()
+}
+
+/// Drop the first `count` buffered outbox effects without touching `purged_hosts`.
+pub fn metadata_ops_cache_drop_outbox_prefix(mut cache: MetadataOpsCache, count: u64) {
+    if count >= cache.outbox.len() {
+        cache.outbox.clear()
+        return
+    }
+    for _i in 0..count {
+        let _ = cache.outbox.try_remove(0)
+    }
+}
+
+pub fn metadata_ops_cache_stats(cache: MetadataOpsCache) -> MetadataOpsCacheStats {
+    let memory = 0u64
+    let queued = 0u64
+    for i in 0..cache.slots.len() {
+        if cache.slots[i].has_memory { memory += 1 }
+        queued += cache.slots[i].queue.len()
+    }
+    MetadataOpsCacheStats {
+        memory_entries: memory,
+        pending_effects: cache.pending.len(),
+        queued_operations: queued
+    }
+}

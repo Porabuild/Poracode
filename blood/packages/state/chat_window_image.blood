@@ -1,0 +1,415 @@
+namespace state
+
+/// Normalize a filesystem path or local file URI for attachment matching by
+/// delegating to the committed gallery projection.
+pub fn chat_window_normalize_attachment_path(raw: str) -> Option<str> {
+    gallery_items_normalize_attachment_image_path(raw)
+}
+
+/// True when a path contains a managed attachment folder segment.
+pub fn chat_window_is_managed_attachment_path(path: str) -> bool {
+    gallery_items_is_poracode_attachment_path(path)
+}
+
+priv fn chat_window_json_add(mut out: str, field: str) {
+    if out.len() > 1 { out.push(",") }
+    out.push(field)
+}
+
+priv fn chat_window_structured_result_json(item: ChatWindowItem) -> str {
+    let has_resource = !item.result_resource_uri.is_empty() ||
+        !item.result_resource_mime.is_empty() || !item.result_resource_text.is_empty()
+    if item.result_is_error || has_resource {
+        let result = "{"
+        if item.result_is_error {
+            chat_window_json_add(mut result, "\"isError\":true")
+        } else {
+            chat_window_json_add(mut result, "\"isError\":false")
+        }
+        let content = ""
+        if has_resource {
+            let resource = "{"
+            if !item.result_resource_uri.is_empty() {
+                chat_window_json_add(mut resource, "\"uri\":${std.json.encode(item.result_resource_uri)}")
+            }
+            if !item.result_resource_mime.is_empty() {
+                chat_window_json_add(mut resource, "\"mimeType\":${std.json.encode(item.result_resource_mime)}")
+            }
+            if !item.result_resource_text.is_empty() {
+                chat_window_json_add(mut resource, "\"text\":${std.json.encode(item.result_resource_text)}")
+            }
+            resource.push("}")
+            content = "[{\"type\":\"resource\",\"resource\":$resource}]"
+        } else {
+            content = "[]"
+        }
+        chat_window_json_add(mut result, "\"content\":$content")
+        result.push("}")
+        return move result
+    }
+    if !item.result_image_text.is_empty() { return std.json.encode(item.result_image_text) }
+    ""
+}
+
+/// Canonical host-shaped payload JSON for the structured item projection, or
+/// the raw payload captured by the adapter when supplied.
+pub fn chat_window_item_payload_json(item: ChatWindowItem) -> str {
+    if !item.payload_json.is_empty() { return item.payload_json.clone() }
+    let out = "{"
+    if !item.name.is_empty() { chat_window_json_add(mut out, "\"name\":${std.json.encode(item.name)}") }
+    if !item.title.is_empty() { chat_window_json_add(mut out, "\"title\":${std.json.encode(item.title)}") }
+    if !item.status.is_empty() { chat_window_json_add(mut out, "\"status\":${std.json.encode(item.status)}") }
+    if !item.payload_kind.is_empty() {
+        chat_window_json_add(mut out, "\"kind\":${std.json.encode(item.payload_kind)}")
+    }
+    if !item.payload_path.is_empty() {
+        chat_window_json_add(mut out, "\"path\":${std.json.encode(item.payload_path)}")
+    }
+    if !item.server_id.is_empty() {
+        chat_window_json_add(mut out, "\"serverId\":${std.json.encode(item.server_id)}")
+    }
+    if item.is_subagent { chat_window_json_add(mut out, "\"isSubAgent\":true") }
+    if item.is_crossagent { chat_window_json_add(mut out, "\"isCrossagent\":true") }
+    if !item.args_path.is_empty() || !item.args_file_path.is_empty() {
+        let args = "{"
+        if !item.args_path.is_empty() {
+            chat_window_json_add(mut args, "\"path\":${std.json.encode(item.args_path)}")
+        }
+        if !item.args_file_path.is_empty() {
+            chat_window_json_add(mut args, "\"file_path\":${std.json.encode(item.args_file_path)}")
+        }
+        args.push("}")
+        chat_window_json_add(mut out, "\"args\":$args")
+    }
+    if !item.location_paths.is_empty() {
+        let locations = "["
+        for i in 0..item.location_paths.len() {
+            if i > 0 { locations.push(",") }
+            locations.push("{\"path\":${std.json.encode(item.location_paths[i])}}")
+        }
+        locations.push("]")
+        chat_window_json_add(mut out, "\"locations\":$locations")
+    }
+    if !item.images.is_empty() || item.result_has_image {
+        let entries = ""
+        for value in item.images {
+            if !entries.is_empty() { entries.push(",") }
+            entries.push(std.json.encode(value))
+        }
+        if item.result_has_image {
+            if !entries.is_empty() { entries.push(",") }
+            entries.push("{\"__poracodeImageRef\":{\"threadId\":\"window\",\"itemId\":\"item\",\"path\":[\"0\"],\"mime\":\"image/png\",\"bytes\":0}}")
+        }
+        chat_window_json_add(mut out, "\"images\":[$entries]")
+    }
+    let result_json = chat_window_structured_result_json(item)
+    if !result_json.is_empty() { chat_window_json_add(mut out, "\"result\":$result_json") }
+    out.push("}")
+    move out
+}
+
+/// Canonical result JSON for the item, preferring the adapter's raw payload.
+pub fn chat_window_item_result_json(item: ChatWindowItem) -> str {
+    if !item.payload_json.is_empty() {
+        let extracted: Option<str> = try {
+            let row = std.json.Cursor.new(item.payload_json)
+            .Some(protocol.field_json(row, "result")?)
+        } catch { std.json.Bad { .. } => .None }
+        match extracted {
+            .Some(raw) => { if !raw.is_empty() { return raw } }
+            .None => {}
+        }
+    }
+    chat_window_structured_result_json(item)
+}
+
+/// True when a tool payload reads or views an existing image file.
+pub fn chat_window_is_read_or_view_image_tool(item: ChatWindowItem) -> bool {
+    let payload_json = chat_window_item_payload_json(item)
+    let parsed: Option<bool> = try {
+        let row = std.json.Cursor.new(payload_json)
+        .Some(gallery_items_is_read_or_view_image_tool_payload(row)?)
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? false
+}
+
+/// Trimmed, deduplicated paths a tool payload targets, in gallery order.
+pub fn chat_window_item_target_paths(item: ChatWindowItem) -> Vec<str> {
+    let payload_json = chat_window_item_payload_json(item)
+    let parsed: Option<Vec<str>> = try {
+        let row = std.json.Cursor.new(payload_json)
+        .Some(gallery_items_extract_tool_call_target_paths(row)?)
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? []
+}
+
+/// Normalized image target paths using the committed gallery parser.
+pub fn chat_window_read_image_target_paths(item: ChatWindowItem) -> Vec<str> {
+    let payload_json = chat_window_item_payload_json(item)
+    let parsed: Option<Option<Vec<str>>> = try {
+        let row = std.json.Cursor.new(payload_json)
+        .Some(gallery_items_read_image_target_paths(row)?)
+    } catch { std.json.Bad { .. } => .None }
+    let targets = parsed ?? .None
+    targets ?? []
+}
+
+/// True when every target of an image read points at a user attachment path.
+pub fn chat_window_is_user_attachment_image_read(
+    item: ChatWindowItem,
+    attachment_paths: [str],
+) -> bool {
+    gallery_items_payload_reads_user_attachment(chat_window_item_payload_json(item), attachment_paths)
+}
+
+/// True when a string value is a renderable inline image candidate.
+pub fn chat_window_image_candidate_renders(value: str) -> bool {
+    gallery_items_classify_inline_image_candidate(value) is .Some(_)
+}
+
+/// Whether the payload carries a displayable inline image or host reference.
+pub fn chat_window_payload_has_inline_image(item: ChatWindowItem) -> bool {
+    chat_window_image_view_renders_inline(item, [])
+}
+
+/// O(1)-style render decision delegated to the committed gallery projection.
+pub fn chat_window_image_view_renders_inline(
+    item: ChatWindowItem,
+    attachment_paths: [str],
+) -> bool {
+    gallery_items_image_view_renders_inline(chat_window_item_payload_json(item), attachment_paths)
+}
+
+/// True when a completed tool result carries an embedded MCP App resource,
+/// using the shared protocol resource parser for caps and binary validation.
+pub fn chat_window_has_mcp_app_resource(item: ChatWindowItem) -> bool {
+    let result_json = chat_window_item_result_json(item)
+    if result_json.is_empty() { return false }
+    let parsed: Option<bool> = try {
+        let row = std.json.Cursor.new(result_json)
+        if !(row.kind()? is .Object) { .Some(false) }
+        else {
+            let resource = protocol.mcp_resource(row)?
+            .Some(protocol.utf16_len(resource.source) <= protocol.MAX_VISUAL_BYTES)
+        }
+    } catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+            protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+            protocol.Rejection.Limit | protocol.Rejection.Transport => .None
+    }
+    parsed ?? false
+}
+
+priv fn chat_window_cursor_opt_str(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(child) = row.opt_field(key)? else { return .None }
+    if child.kind()? is .Str { return .Some(child.as_str()?) }
+    .None
+}
+
+/// Video source validation shared by transcript rows and result resources:
+/// rejects control characters and unsupported URL schemes, then defers MIME
+/// and extension checks to the committed gallery path helpers.
+pub fn chat_window_is_chat_video_source(src: str, mime_type: str) -> bool {
+    if src.is_empty() { return false }
+    for i in 0..src.len() {
+        if src.byte(i) < 32 { return false }
+    }
+    if gallery_items_has_scheme_prefix(src) && !gallery_items_is_drive_letter_path(src) {
+        if !gallery_items_starts_with_ci(src, "http://") &&
+            !gallery_items_starts_with_ci(src, "https://") &&
+            !gallery_items_starts_with_ci(src, "file://") &&
+            !gallery_items_starts_with_ci(src, "poracode-local://local/") {
+            return false
+        }
+    }
+    gallery_items_is_video_path(src, mime_type)
+}
+
+priv fn chat_window_scan_video_content(content: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let entries = content
+    while entries.next_elem()? is .Some(entry) {
+        if !(entry.kind()? is .Object) { continue }
+        let resource_opt: Option<std.json.Cursor> = match entry.str_or("type","")? {
+            "resource" => entry.opt_field("resource")?
+            "resource_link" => .Some(entry)
+            _ => .None
+        }
+        let .Some(resource) = resource_opt else { continue }
+        let .Some(src) = chat_window_cursor_opt_str(resource, "uri")? else { continue }
+        let mime = chat_window_cursor_opt_str(resource, "mimeType")? ?? ""
+        if chat_window_is_chat_video_source(src, mime) { return true }
+    }
+    false
+}
+
+priv fn chat_window_result_video_source(result_json: str) -> bool {
+    if result_json.is_empty() { return false }
+    let parsed: Option<bool> = try {
+        let row = std.json.Cursor.new(result_json)
+        let kind = row.kind()?
+        if kind is .Array {
+            .Some(chat_window_scan_video_content(row)?)
+        } else if kind is .Object {
+            if row.bool_or("isError", false)? { .Some(false) }
+            else {
+                let content_opt = row.opt_field("content")?
+                match content_opt {
+                    .Some(content) => if content.kind()? is .Array {
+                        .Some(chat_window_scan_video_content(content)?)
+                    } else { .Some(false) },
+                    .None => .Some(false)
+                }
+            }
+        } else { .Some(false) }
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? false
+}
+
+priv fn chat_window_scan_video_locations(content: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let entries = content
+    while entries.next_elem()? is .Some(entry) {
+        if !(entry.kind()? is .Object) { continue }
+        let .Some(path) = chat_window_cursor_opt_str(entry, "path")? else { continue }
+        let trimmed = protocol.trim_js(path)
+        if trimmed.is_empty() { continue }
+        let mime = gallery_items_mime_for_path(trimmed)
+        if chat_window_is_chat_video_source(trimmed, mime) { return true }
+    }
+    false
+}
+
+priv fn chat_window_locations_video_source(payload_json: str) -> bool {
+    let parsed: Option<bool> = try {
+        let row = std.json.Cursor.new(payload_json)
+        if !(row.kind()? is .Object) { .Some(false) }
+        else {
+            let locations_opt = row.opt_field("locations")?
+            let found = match locations_opt {
+                .Some(list) => if list.kind()? is .Array {
+                    chat_window_scan_video_locations(list)?
+                } else { false },
+                .None => false
+            }
+            .Some(found)
+        }
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? false
+}
+
+priv fn chat_window_item_type_has_video(item_type: str) -> bool {
+    item_type == "tool_call" || item_type == "mcp_tool_call" ||
+        item_type == "dynamic_tool_call" || item_type == "image_view" ||
+        item_type == "command_execution" || item_type == "file_change" ||
+        item_type == "web_search"
+}
+
+/// True when a completed tool result or read target carries a validated video
+/// source, matching the reference scheme/control and extension rules.
+pub fn chat_window_has_completed_video_source(item: ChatWindowItem) -> bool {
+    if item.state != "completed" || item.status != "success" { return false }
+    if !chat_window_item_type_has_video(item.item_type) { return false }
+    let kind = std.text.lower(protocol.trim_js(item.payload_kind))
+    if kind == "search" { return false }
+    if chat_window_result_video_source(chat_window_item_result_json(item)) { return true }
+    if item.item_type == "tool_call" && kind == "read" {
+        return chat_window_locations_video_source(chat_window_item_payload_json(item))
+    }
+    false
+}
+
+/// True when the path names a file with an image extension or MIME type.
+pub fn chat_window_is_image_path(path: str, mime_type: str) -> bool {
+    gallery_items_is_image_path(path, mime_type)
+}
+
+/// Normalized user-attached image paths contributed by one non-parent user
+/// message item.
+pub fn chat_window_item_attachment_paths(item: ChatWindowItem) -> Vec<str> {
+    let out: Vec<str> = []
+    if !item.parent_item_id.is_empty() || item.item_type != "user_message" { return out }
+    for block in item.content {
+        let raw = if block.kind == "image" && !block.path.is_empty() {
+            block.path.clone()
+        } else if block.kind == "file" && block.source == "attachment" &&
+            !block.path.is_empty() && gallery_items_is_image_path(block.path, block.mime_type) {
+            block.path.clone()
+        } else { "" }
+        if raw.is_empty() { continue }
+        let .Some(normalized) = gallery_items_normalize_attachment_image_path(raw) else { continue }
+        if !out.contains(normalized) { out.push(move normalized) }
+    }
+    move out
+}
+
+/// Whether an item renders as a standalone inline image card.
+pub fn chat_window_is_standalone_image_item(
+    item: ChatWindowItem,
+    attachment_paths: [str],
+) -> bool {
+    if !chat_window_is_tool_like_item(item) { return false }
+    if item.item_type == "tool_call" && chat_window_item_is_delegated_agent(item) { return false }
+    if chat_window_has_completed_video_source(item) { return false }
+    if item.state == "completed" && item.status == "success" &&
+        chat_window_has_mcp_app_resource(item) { return false }
+    chat_window_image_view_renders_inline(item, attachment_paths)
+}
+
+/// Whether a non-completed image_view call can join a preceding image group.
+pub fn chat_window_is_pending_image_group_follower(
+    item: ChatWindowItem,
+    attachment_paths: [str],
+) -> bool {
+    if item.item_type != "image_view" || item.state == "completed" { return false }
+    if item.status == "error" { return false }
+    if chat_window_is_user_attachment_image_read(item, attachment_paths) { return false }
+    true
+}
+
+// The host supplies these tool-call names across several adapters.
+// Match the renderer's case and JS space rules without building another
+// normalized string on every grouping pass.
+@budget(max_heap_allocs:0)
+priv fn chat_window_compaction_name(name:str,key:str) -> bool {
+    let n=0u64
+    for cp in name.chars() {
+        if cp=='_' || cp=='-' || protocol.js_space(cp) {continue}
+        let lower:u32=if cp>=65 && cp<=90 {cp+32u32} else {cp}
+        if n>=key.len() || lower!=key.byte(n).to_u32() {return false}
+        n+=1
+    }
+    n==key.len()
+}
+
+@budget(max_heap_allocs:0)
+fn chat_window_standalone_tool(item:ChatWindowItem) -> bool {
+    if item.item_type!="tool_call" {return false}
+    if chat_window_item_is_delegated_agent(item) {return true}
+    let name=item.name
+    if name=="ExitPlanMode" || name=="exit_plan_mode" {return true}
+    chat_window_compaction_tool(name)
+}
+
+@budget(max_heap_allocs:0)
+fn chat_window_compaction_tool(name:str) -> bool {
+    if name.len()<14 {return false}
+    chat_window_compaction_name(name,"contextcompaction") ||
+        chat_window_compaction_name(name,"compactcontext") ||
+        chat_window_compaction_name(name,"conversationcompaction") ||
+        chat_window_compaction_name(name,"compactconversation")
+}
+
+/// Whether a timeline item joins a collapsed tool-call group.
+pub fn chat_window_is_tool_group_item(
+    item: ChatWindowItem,
+    attachment_paths: [str],
+) -> bool {
+    if chat_window_standalone_tool(item) { return false }
+    if chat_window_has_completed_video_source(item) { return false }
+    if chat_window_is_tool_like_item(item) && (
+        chat_window_image_view_renders_inline(item, attachment_paths) ||
+        (item.state == "completed" && item.status == "success" &&
+            chat_window_has_mcp_app_resource(item))) { return false }
+    chat_window_is_tool_like_item(item) || item.item_type == "reasoning" ||
+        item.item_type == "command_execution" || item.item_type == "file_change" ||
+        item.item_type == "web_search"
+}

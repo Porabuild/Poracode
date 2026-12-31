@@ -1,0 +1,406 @@
+namespace state
+
+priv fn pse_test_json_equal(a: std.json.Cursor, b: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let kind = a.kind()?
+    if b.kind()? != kind { return false }
+    match kind {
+        .Null => true
+        .Bool => a.as_bool()? == b.as_bool()?
+        .Number => a.as_f64()? == b.as_f64()?
+        .Str => a.as_str()? == b.as_str()?
+        .Array => {
+            let source = a
+            let to = b
+            while source.next_elem()? is .Some(item) {
+                let .Some(other) = to.next_elem()? else { return false }
+                if !pse_test_json_equal(item, other)? { return false }
+            }
+            to.next_elem()?.is_none()
+        }
+        .Object => {
+            let source = a
+            let to = b
+            let keys = Set.new<str>()
+            while source.next_field()? is .Some(entry) {
+                let key = entry.key_str()?
+                let .Some(other) = b.get_field(key)? else { return false }
+                if !keys.insert(key.clone()) || !pse_test_json_equal(entry.value, other)? { return false }
+            }
+            while to.next_field()? is .Some(entry) {
+                if !keys.remove(entry.key_str()?) { return false }
+            }
+            keys.is_empty()
+        }
+    }
+}
+
+priv fn pse_test_same_json(a: str, b: str) -> bool {
+    let equal: Option<bool> = try pse_test_json_equal(std.json.Cursor.new(a), std.json.Cursor.new(b))
+    equal ?? false
+}
+
+priv fn pse_test_project_raw(id: str, name: str, patch: str) -> str {
+    let remote_id = if id == "remote-project-view" { "remote-project" } else { id.clone() }
+    let base = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"remoteServerId\":\"desktop-1\",\"remoteId\":${std.json.encode(remote_id)},\"location\":{\"kind\":\"posix\",\"path\":\"/repo\",\"remoteServerId\":\"desktop-1\"},\"createdAt\":\"2026-08-02T00:00:00.000Z\"}"
+    protocol.project_sync_apply_local_patch(base, if patch.is_empty() { "{}" } else { patch })
+}
+
+priv fn pse_test_project(id: str, name: str, patch: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let raw = pse_test_project_raw(id, name, patch)
+    project_sync_row_from_raw(raw)?
+}
+
+priv fn pse_test_wsl_raw(id: str, name: str, remote_server: str, remote_id: str, disabled: bool) -> str {
+    let remote_fields = if remote_server.is_empty() { "" } else { ",\"remoteServerId\":${std.json.encode(remote_server)},\"remoteId\":${std.json.encode(remote_id)}" }
+    let remote_loc = if remote_server.is_empty() { "" } else { ",\"remoteServerId\":${std.json.encode(remote_server)}" }
+    let unc = "\\\\wsl.localhost\\Ubuntu\\repo"
+    let disabled_field = if disabled { ",\"disabled\":true" } else { "" }
+    "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)}${remote_fields},\"location\":{\"kind\":\"wsl\",\"distro\":\"Ubuntu\",\"linuxPath\":\"/repo\",\"uncPath\":${std.json.encode(unc)}${remote_loc}},\"createdAt\":\"2026-08-02T00:00:00.000Z\"${disabled_field}}"
+}
+
+priv fn pse_test_connection(projects: Vec<Project>) -> Connection needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let contract = std.sys.Fs.read_text("contracts/v3.schema")?
+    let source = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?
+    let c = Connection.new()
+    assert c.install_contract(contract)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.epoch = 7
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    c.workspace = snapshot(source)?
+    c.workspace.projects = projects.clone()
+    c.workspace.threads = []
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn pse_test_servers(status: str) -> Vec<WorkspacePickerServer> {
+    [WorkspacePickerServer { desktop_id: "desktop-1", connection_id: "", label: "Poracode on MacBook", status: status.clone() }]
+}
+
+priv fn pse_test_thread(id: str, project_id: str, status: str) -> Thread {
+    Thread {
+        id: id.clone(), project: project_id.clone(), title: "Thread", provider: "test", presentation: "chat"
+        status: status.clone(), attention: "none", updated: "2026-08-02T00:00:00.000Z", raw: "{\"id\":\"thread\"}"
+    }
+}
+
+priv fn pse_test_error(code: str, message: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn pse_test_take_request(mut c: Connection) -> protocol.Request {
+    let request = c.take() ?? protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    assert request.serial != 0
+    move request
+}
+
+test "project-sync: paints project settings while the remote host accepts them" {
+    let source = provide { std.sys.Host } { pse_test_project("remote-project-view", "Remote project", r#"{"scripts":{"actions":[]}}"#)? }
+    let c = provide { std.sys.Host } { pse_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let scripts = protocol.ProjectSyncScripts { present: true, setup: .Some("pnpm install"), actions: [] }
+    assert s.set_scripts(mut c, "remote-project-view", scripts)
+    assert s.pending_count() == 1
+    let painted = protocol.project_sync_parse_scripts(c.workspace.projects[0].raw)
+    assert painted.setup == .Some("pnpm install") && painted.actions.is_empty()
+    let request = pse_test_take_request(mut c)
+    assert request.operation == "project-command" && request.path == "/api/projects/command"
+    assert pse_test_same_json(request.body, r#"{"kind":"update","projectId":"remote-project","patch":{"scripts":{"actions":[],"setupScript":"pnpm install"}}}"#)
+    assert c.take().is_none()
+    let row = pse_test_project_raw("remote-project-view", "Remote project", r#"{"scripts":{"actions":[],"setupScript":"pnpm install"}}"#)
+    assert c.accept(request, 200, "{\"projects\":[${row}]}", "")
+    let view = ProjectSyncView { kind: "home" }
+    let next_view = s.reconcile(mut c, pse_test_servers("online"), mut view)
+    assert next_view.kind == "home" && protocol.project_sync_parse_scripts(c.workspace.projects[0].raw).setup == .Some("pnpm install")
+    assert c.take().is_none() && !s.take_effects().any { effect => effect.kind == .ToastDanger }
+}
+
+test "project-sync: writes a project's whole plugin override map in one host command" {
+    let source = provide { std.sys.Host } { pse_test_project("remote-project-view", "Remote project", r#"{"pluginOverrides":{"browser":true,"memory":false}}"#)? }
+    let c = provide { std.sys.Host } { pse_test_connection([source])? }
+    let s = ProjectSync.paired("desktop-1")
+    let overrides: Vec<protocol.ProjectOptionsBoolField> = [
+        protocol.ProjectOptionsBoolField { id: "browser", value: false }
+        protocol.ProjectOptionsBoolField { id: "github", value: true }
+    ]
+    assert s.set_plugin_overrides(mut c, "remote-project-view", overrides)
+    let row = project_sync_row(c.workspace.projects[0].clone())
+    assert row.plugin_overrides.len() == 2 && row.plugin_overrides[0].id == "browser" && !row.plugin_overrides[0].value
+    assert row.plugin_overrides[1].id == "github" && row.plugin_overrides[1].value
+    let request = pse_test_take_request(mut c)
+    assert pse_test_same_json(request.body, r#"{"kind":"update","projectId":"remote-project","patch":{"pluginOverrides":{"browser":false,"github":true}}}"#)
+    assert c.take().is_none()
+    let echo = pse_test_project_raw("remote-project-view", "Remote project", r#"{"pluginOverrides":{"browser":false,"github":true}}"#)
+    assert c.accept(request, 200, "{\"projects\":[${echo}]}", "")
+    let view = ProjectSyncView { kind: "home" }
+    let next_view = s.reconcile(mut c, pse_test_servers("online"), mut view)
+    assert next_view.kind == "home" && c.take().is_none()
+    assert project_sync_row(c.workspace.projects[0].clone()).plugin_overrides.len() == 2
+}
+
+test "project-sync: relocates a project through its host and surfaces the host's refusal" {
+    let source = provide { std.sys.Host } { pse_test_project("remote-project-view", "Remote project", "")? }
+    let c = provide { std.sys.Host } { pse_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    assert s.relocate_project(mut c, "remote-project-view", "/moved/repo")
+    let moved = pse_test_take_request(mut c)
+    assert pse_test_same_json(moved.body, r#"{"kind":"relocate","projectId":"remote-project","path":"/moved/repo"}"#)
+    assert c.accept(moved, 200, "{\"projects\":[${source.raw}]}", "")
+    let view = ProjectSyncView { kind: "home" }
+    let after_move = s.reconcile(mut c, pse_test_servers("online"), mut view)
+    assert after_move.kind == "home"
+    let success_effects = s.take_effects()
+    assert success_effects.any { effect => effect.kind == .ToastSuccess && effect.message == PROJECT_SYNC_RELOCATED_SUCCESS }
+    assert !success_effects.any { effect => effect.kind == .ToastDanger }
+
+    assert s.relocate_project(mut c, "remote-project-view", "/other/repo")
+    let refused = pse_test_take_request(mut c)
+    let error = pse_test_error("project_exists", "This folder is already registered as a project.")
+    assert c.accept(refused, 409, error, "")
+    let view2 = ProjectSyncView { kind: "home" }
+    let final_view = s.reconcile(mut c, pse_test_servers("online"), mut view2)
+    assert final_view.kind == "home"
+    let refusal_effects = s.take_effects()
+    assert refusal_effects.any { effect => effect.kind == .ToastDanger && effect.message == "This folder is already registered as a project." }
+    assert !refusal_effects.any { effect => effect.kind == .ToastSuccess }
+}
+
+test "project-sync: refuses a folder change while one of the project's threads is running, before and after choosing" {
+    let source = provide { std.sys.Host } { pse_test_project("remote-project-view", "Remote project", "")? }
+    let c = provide { std.sys.Host } { pse_test_connection([source])? }
+    c.workspace.threads.push(pse_test_thread("running", "remote-project-view", "working"))
+    let s = ProjectSync.paired("desktop-1")
+    assert s.is_folder_change_blocked_by_running_thread(c, "remote-project-view")
+    let first = s.take_effects()
+    assert first.any { effect => effect.kind == .ToastDanger && effect.message == PROJECT_SYNC_FOLDER_BLOCKED }
+    assert !s.relocate_project(mut c, "remote-project-view", "/moved/repo")
+    assert c.take().is_none()
+    let second = s.take_effects()
+    assert second.any { effect => effect.kind == .ToastDanger && effect.message == PROJECT_SYNC_FOLDER_BLOCKED }
+
+    c.workspace.threads = []
+    assert !s.is_folder_change_blocked_by_running_thread(c, "remote-project-view")
+    assert s.take_effects().is_empty()
+}
+
+test "project-sync: keeps project settings unchanged when the remote host is offline" {
+    let source = provide { std.sys.Host } { pse_test_project("remote-project-view", "Remote project", r#"{"scripts":{"actions":[]}}"#)? }
+    let c = provide { std.sys.Host } { pse_test_connection([source])? }
+    let s = ProjectSync.paired("desktop-1")
+    let scripts = protocol.ProjectSyncScripts { present: true, cleanup: .Some("cleanup"), actions: [] }
+    assert s.set_scripts(mut c, "remote-project-view", scripts)
+    assert protocol.project_sync_parse_scripts(c.workspace.projects[0].raw).cleanup == .Some("cleanup")
+    let request = pse_test_take_request(mut c)
+    assert c.accept(request, 503, pse_test_error("offline", "remote server offline"), "")
+    let view = ProjectSyncView { kind: "home" }
+    let next_view = s.reconcile(mut c, pse_test_servers("online"), mut view)
+    assert next_view.kind == "home"
+    let effects = s.take_effects()
+    assert effects.any { effect => effect.kind == .ToastDanger && effect.message == "remote server offline" }
+    let restored = protocol.project_sync_parse_scripts(c.workspace.projects[0].raw)
+    assert restored.present && restored.setup.is_none() && restored.cleanup.is_none() && restored.actions.is_empty()
+    assert c.workspace.projects[0].name == "Remote project"
+    assert c.take().is_none()
+}
+
+test "project-sync: persists the GitHub account on the remote host before applying it locally" {
+    let source = provide { std.sys.Host } { pse_test_project("remote-project-view", "Remote project", "")? }
+    let c = provide { std.sys.Host } { pse_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let account = protocol.AccountRef { host: "github.com", login: "octocat" }
+    let job = s.set_gh_account(mut c, "remote-project-view", .Some(account))
+    assert job != 0 && project_sync_row(c.workspace.projects[0].clone()).gh_account.is_none()
+    let request = pse_test_take_request(mut c)
+    assert pse_test_same_json(request.body, r#"{"kind":"update","projectId":"remote-project","patch":{"ghAccount":{"host":"github.com","login":"octocat"}}}"#)
+    assert c.accept(request, 200, "{\"projects\":[${source.raw}]}", "")
+    let view = ProjectSyncView { kind: "home" }
+    let next_view = s.reconcile(mut c, pse_test_servers("online"), mut view)
+    assert next_view.kind == "home"
+    let stored = project_sync_row(c.workspace.projects[0].clone()).gh_account
+    assert stored is .Some(found) && found.host == "github.com" && found.login == "octocat"
+    let results = s.take_gh_results()
+    assert results.len() == 1 && results[0].job_id == job && results[0].ok
+}
+
+test "project-sync: serializes rapid GitHub account changes for a remote project" {
+    let source = provide { std.sys.Host } { pse_test_project("remote-project-view", "Remote project", "")? }
+    let c = provide { std.sys.Host } { pse_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let first = protocol.AccountRef { host: "github.com", login: "first" }
+    let second = protocol.AccountRef { host: "github.com", login: "second" }
+    let first_job = s.set_gh_account(mut c, "remote-project-view", .Some(first))
+    let second_job = s.set_gh_account(mut c, "remote-project-view", .Some(second))
+    assert first_job != 0 && second_job != first_job
+    let first_request = pse_test_take_request(mut c)
+    assert c.take().is_none()
+    assert pse_test_same_json(first_request.body, r#"{"kind":"update","projectId":"remote-project","patch":{"ghAccount":{"host":"github.com","login":"first"}}}"#)
+    assert c.accept(first_request, 200, "{\"projects\":[${source.raw}]}", "")
+    let view = ProjectSyncView { kind: "home" }
+    let view_after_first = s.reconcile(mut c, pse_test_servers("online"), mut view)
+    assert view_after_first.kind == "home"
+    let first_results = s.take_gh_results()
+    assert first_results.len() == 1 && first_results[0].job_id == first_job && first_results[0].ok
+    assert project_sync_row(c.workspace.projects[0].clone()).gh_account is .Some(after_first) && after_first.login == "first"
+    let second_request = pse_test_take_request(mut c)
+    assert pse_test_same_json(second_request.body, r#"{"kind":"update","projectId":"remote-project","patch":{"ghAccount":{"host":"github.com","login":"second"}}}"#)
+    assert c.accept(second_request, 200, "{\"projects\":[${source.raw}]}", "")
+    let view2 = ProjectSyncView { kind: "home" }
+    let view_after_second = s.reconcile(mut c, pse_test_servers("online"), mut view2)
+    assert view_after_second.kind == "home"
+    let second_results = s.take_gh_results()
+    assert second_results.len() == 1 && second_results[0].job_id == second_job && second_results[0].ok
+    assert project_sync_row(c.workspace.projects[0].clone()).gh_account is .Some(after_second) && after_second.login == "second"
+}
+
+test "project-sync: does not disable a remote project until the host accepts the command" {
+    let source = provide { std.sys.Host } { pse_test_project("remote-project-view", "Remote project", "")? }
+    let c = provide { std.sys.Host } { pse_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let view = ProjectSyncView { kind: "home" }
+    let painted = s.set_disabled(mut c, "remote-project-view", true, view)
+    assert painted.kind == "home"
+    let request = pse_test_take_request(mut c)
+    assert c.accept(request, 503, pse_test_error("offline", "remote server offline"), "")
+    let next_view = s.reconcile(mut c, pse_test_servers("online"), mut painted)
+    assert next_view.kind == "home"
+    assert !project_sync_row(c.workspace.projects[0].clone()).disabled
+    let effects = s.take_effects()
+    assert effects.any { effect => effect.kind == .ToastDanger && effect.message == "remote server offline" }
+    assert !effects.any { effect => effect.kind == .GitUnwatchProject }
+}
+
+test "project-sync: stops the owning host's git watch once it accepts disabling a paired project" {
+    let source = provide { std.sys.Host } { pse_test_project("remote-project-view", "Remote project", "")? }
+    let c = provide { std.sys.Host } { pse_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let view = ProjectSyncView { kind: "home" }
+    let painted = s.set_disabled(mut c, "remote-project-view", true, view)
+    let request = pse_test_take_request(mut c)
+    let disabled_raw = protocol.project_sync_apply_local_patch(source.raw, r#"{"disabled":true}"#)
+    assert c.accept(request, 200, "{\"projects\":[${disabled_raw}]}", "")
+    let next_view = s.reconcile(mut c, pse_test_servers("online"), mut painted)
+    assert next_view.kind == "home" && project_sync_row(c.workspace.projects[0].clone()).disabled
+    let effects = s.take_effects()
+    let unwatch = effects.find_index { effect => effect.kind == .GitUnwatchProject }
+    let .Some(index) = unwatch else { assert false; return }
+    assert effects.len() > 0
+    let matched = effects.filter { effect => effect.kind == .GitUnwatchProject }
+    assert matched.len() == 1 && matched[0].project_id == "remote-project-view" && matched[0].release_wsl_distro.is_empty()
+}
+
+test "project-sync: does not ask an unreachable paired host to stop its git watch" {
+    let source = provide { std.sys.Host } { pse_test_project("remote-project-view", "Remote project", "")? }
+    let c = provide { std.sys.Host } { pse_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let view = ProjectSyncView { kind: "home" }
+    let painted = s.set_disabled(mut c, "remote-project-view", true, view)
+    let request = pse_test_take_request(mut c)
+    let disabled_raw = protocol.project_sync_apply_local_patch(source.raw, r#"{"disabled":true}"#)
+    assert c.accept(request, 200, "{\"projects\":[${disabled_raw}]}", "")
+    let next_view = s.reconcile(mut c, pse_test_servers("offline"), mut painted)
+    assert next_view.kind == "home" && project_sync_row(c.workspace.projects[0].clone()).disabled
+    let effects = s.take_effects()
+    assert !effects.any { effect => effect.kind == .GitUnwatchProject }
+}
+
+test "project-sync: releases a WSL distro only when no other project on the same host still uses it" {
+    let paired_raw = pse_test_wsl_raw("paired-wsl", "Paired WSL", "desktop-1", "paired-wsl", false)
+    let managed_raw = pse_test_wsl_raw("managed-wsl", "Managed WSL", "", "", false)
+    let paired = provide { std.sys.Host } { project_sync_row_from_raw(paired_raw)? }
+    let managed = provide { std.sys.Host } { project_sync_row_from_raw(managed_raw)? }
+    let c = provide { std.sys.Host } { pse_test_connection([paired, managed])? }
+    let s = ProjectSync.paired("desktop-1")
+    let view = ProjectSyncView { kind: "home" }
+    let painted = s.set_disabled(mut c, "paired-wsl", true, view)
+    let request = pse_test_take_request(mut c)
+    assert pse_test_same_json(request.body, r#"{"kind":"update","projectId":"paired-wsl","patch":{"disabled":true}}"#)
+    let paired_disabled = pse_test_wsl_raw("paired-wsl", "Paired WSL", "desktop-1", "paired-wsl", true)
+    assert c.accept(request, 200, "{\"projects\":[${paired_disabled},${managed_raw}]}", "")
+    let next_view = s.reconcile(mut c, pse_test_servers("online"), mut painted)
+    assert next_view.kind == "home"
+    let effects = s.take_effects()
+    let matched = effects.filter { effect => effect.kind == .GitUnwatchProject }
+    assert matched.len() == 1 && matched[0].project_id == "paired-wsl" && matched[0].release_wsl_distro == "Ubuntu"
+}
+
+test "project-sync: preserves dirty editor contents and restores navigation when disabling is refused" {
+    let source = provide { std.sys.Host } { pse_test_project("remote-project-view", "Remote project", "")? }
+    let c = provide { std.sys.Host } { pse_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    let view = ProjectSyncView { kind: "draft", project_id: "remote-project-view" }
+    let editor = FileTabs {
+        root: .Some(FileTabsRoot { host: "host-1", project: "remote-project-view", project_name: "Remote project", location: source.location.clone() })
+        buffers: [FileTabsBuffer { path: "a.txt", status: "ready", text: "unsaved", saved: "saved", dirty: true }]
+        tabs: ["a.txt"], active: .Some("a.txt")
+    }
+    let panel = PaneFocusPanelState {}
+    panel.files_panel_context = .Some(PaneFocusFilesPanelContext {
+        project_id: "remote-project-view", project_name: "Remote project", root_label: "Remote project"
+    })
+    let painted = s.set_disabled(mut c, "remote-project-view", true, view)
+    assert painted.kind == "home"
+    let request = pse_test_take_request(mut c)
+    assert c.accept(request, 503, pse_test_error("refused", "refused"), "")
+    let restored_view = s.reconcile(mut c, pse_test_servers("online"), mut painted)
+    assert restored_view == view
+    let effects = s.take_effects()
+    assert effects.any { effect => effect.kind == .ToastDanger && effect.message == "refused" }
+    assert !effects.any { effect => effect.kind == .ClearFilesPanel || effect.kind == .CloseProjectTerminal }
+    let terminal = PaneFocusTerminalScope {}
+    let _ = project_sync_apply_surface_effects(effects, mut terminal, mut panel, mut editor)
+    let buffer = editor.buffer("a.txt")
+    assert buffer is .Some(found) && found.dirty && found.text == "unsaved" && found.saved == "saved"
+    assert editor.root is .Some(root) && root.project == "remote-project-view"
+    let context = panel.files_panel_context
+    assert context is .Some(saved) && saved.project_id == "remote-project-view"
+    assert !project_sync_row(c.workspace.projects[0].clone()).disabled
+}
+
+test "project-sync: paints a project icon while the remote host accepts it" {
+    let source = provide { std.sys.Host } { pse_test_project("remote-project-view", "Remote project", "")? }
+    let c = provide { std.sys.Host } { pse_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    assert s.set_icon(mut c, "remote-project-view", .Some("lucide:rocket"))
+    assert project_sync_row(c.workspace.projects[0].clone()).icon == "lucide:rocket"
+    let request = pse_test_take_request(mut c)
+    assert pse_test_same_json(request.body, r#"{"kind":"update","projectId":"remote-project","patch":{"icon":"lucide:rocket"}}"#)
+    let echo = pse_test_project_raw("remote-project-view", "Remote project", r#"{"icon":"lucide:rocket"}"#)
+    assert c.accept(request, 200, "{\"projects\":[${echo}]}", "")
+    let view = ProjectSyncView { kind: "home" }
+    let next_view = s.reconcile(mut c, pse_test_servers("online"), mut view)
+    assert next_view.kind == "home" && project_sync_row(c.workspace.projects[0].clone()).icon == "lucide:rocket"
+}
+
+test "project-sync: clears a remote project icon by patching null" {
+    let source = provide { std.sys.Host } { pse_test_project("remote-project-view", "Remote project", r#"{"icon":"auto"}"#)? }
+    let c = provide { std.sys.Host } { pse_test_connection([source.clone()])? }
+    let s = ProjectSync.paired("desktop-1")
+    assert s.set_icon(mut c, "remote-project-view", .None)
+    assert project_sync_row(c.workspace.projects[0].clone()).icon.is_empty()
+    let request = pse_test_take_request(mut c)
+    assert pse_test_same_json(request.body, r#"{"kind":"update","projectId":"remote-project","patch":{"icon":null}}"#)
+    let cleared = pse_test_project_raw("remote-project-view", "Remote project", "")
+    assert c.accept(request, 200, "{\"projects\":[${cleared}]}", "")
+    let view = ProjectSyncView { kind: "home" }
+    let next_view = s.reconcile(mut c, pse_test_servers("online"), mut view)
+    assert next_view.kind == "home" && project_sync_row(c.workspace.projects[0].clone()).icon.is_empty()
+    assert !protocol.project_sync_row_has(c.workspace.projects[0].raw, "icon")
+}
+
+test "project-sync: sets and clears the icon immediately without any remote call" {
+    let raw = r#"{"id":"local-project","name":"Local project","location":{"kind":"windows","path":"E:/work/app"},"createdAt":"2026-08-02T00:00:00.000Z"}"#
+    let local = provide { std.sys.Host } { project_sync_row_from_raw(raw)? }
+    let c = provide { std.sys.Host } { pse_test_connection([local])? }
+    let s = ProjectSync.forwarded_command()
+    assert s.set_icon(mut c, "local-project", .Some("lucide:folder-git"))
+    assert project_sync_row(c.workspace.projects[0].clone()).icon == "lucide:folder-git"
+    assert s.set_icon(mut c, "local-project", .Some("auto"))
+    assert project_sync_row(c.workspace.projects[0].clone()).icon == "auto"
+    assert s.set_icon(mut c, "local-project", .None)
+    assert project_sync_row(c.workspace.projects[0].clone()).icon.is_empty()
+    assert !protocol.project_sync_row_has(c.workspace.projects[0].raw, "icon")
+    assert c.take().is_none() && s.pending_count() == 0
+}

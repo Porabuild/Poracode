@@ -1,0 +1,447 @@
+/// Client draft delivery wire and attachment metadata shared by every client.
+///
+/// A draft attachment may still point at a device-local
+/// `poracode-draft-asset:` path until submission uploads its bytes. These
+/// helpers keep the original snapshot, attachment file names and MIME rules
+/// identical to the released client-draft delivery contract.
+namespace protocol
+
+pub const DRAFT_DELIVERY_ASSET_PREFIX: str = "poracode-draft-asset:"
+pub const DRAFT_DELIVERY_FORMAT_VERSION: u64 = 1
+pub const DRAFT_DELIVERY_CHECKPOINT_FORMAT_VERSION: u64 = 2
+pub const DRAFT_DELIVERY_UPLOAD_CONCURRENCY: u64 = 3
+pub const DRAFT_DELIVERY_SINGLE_REQUEST_ATTACHMENT_BYTES: u64 = 20971520
+pub const DRAFT_DELIVERY_MAX_ATTACHMENT_BYTES: u64 = 2147483648
+
+/// Optional original source of a persisted draft attachment (for example a
+/// file imported from another host).
+pub struct DraftDeliverySource {
+    pub has_source: bool = false
+    pub remote_server_id: str = ""
+    pub has_remote_server_id: bool = false
+    pub path: str = ""
+    pub has_path: bool = false
+}
+
+/// Whether an attachment carries an explicit source object (even an empty one).
+pub fn draft_delivery_source_present(source: DraftDeliverySource) -> bool {
+    source.has_source || source.has_remote_server_id || source.has_path ||
+        !source.remote_server_id.is_empty() || !source.path.is_empty()
+}
+
+/// Metadata for one attachment saved in a composer draft checkpoint.
+pub struct DraftDeliveryAttachment {
+    pub id: str = ""
+    pub path: str = ""
+    pub name: str = ""
+    pub is_image: bool = false
+    pub mime_type: str = ""
+    pub has_mime: bool = false
+    pub selector: str = ""
+    pub has_selector: bool = false
+    pub source_url: str = ""
+    pub has_source_url: bool = false
+    pub prompt: str = ""
+    pub has_prompt: bool = false
+    pub source: DraftDeliverySource = DraftDeliverySource {}
+}
+
+/// Normalized composer draft content: prompt segments plus attachment
+/// metadata. `json` matches the persisted checkpoint content shape.
+pub struct DraftDeliveryContent {
+    pub segments: Vec<PromptSegment> = []
+    pub attachments: Vec<DraftDeliveryAttachment> = []
+}
+
+priv fn ddm_attachment_json(attachment: DraftDeliveryAttachment) -> str {
+    let out = "{\"id\":${std.json.encode(attachment.id)},\"path\":${std.json.encode(attachment.path)},\"name\":${std.json.encode(attachment.name)},\"isImage\":"
+    out.push(if attachment.is_image { "true" } else { "false" })
+    if attachment.has_mime || !attachment.mime_type.is_empty() {
+        out.push(",\"mimeType\":${std.json.encode(attachment.mime_type)}")
+    }
+    if attachment.has_selector || !attachment.selector.is_empty() {
+        out.push(",\"selector\":${std.json.encode(attachment.selector)}")
+    }
+    if attachment.has_source_url || !attachment.source_url.is_empty() {
+        out.push(",\"sourceUrl\":${std.json.encode(attachment.source_url)}")
+    }
+    if attachment.has_prompt || !attachment.prompt.is_empty() {
+        out.push(",\"prompt\":${std.json.encode(attachment.prompt)}")
+    }
+    if draft_delivery_source_present(attachment.source) {
+        out.push(",\"source\":{")
+        let first = true
+        if attachment.source.has_remote_server_id || !attachment.source.remote_server_id.is_empty() {
+            out.push("\"remoteServerId\":${std.json.encode(attachment.source.remote_server_id)}")
+            first = false
+        }
+        if attachment.source.has_path || !attachment.source.path.is_empty() {
+            if !first { out.push(",") }
+            out.push("\"path\":${std.json.encode(attachment.source.path)}")
+        }
+        out.push("}")
+    }
+    out.push("}")
+    move out
+}
+
+/// Canonical persisted JSON for one draft attachment. Optional fields are
+/// emitted only when present, matching the checkpoint schema output.
+pub fn draft_delivery_attachment_json(attachment: DraftDeliveryAttachment) -> str {
+    ddm_attachment_json(attachment)
+}
+
+/// Canonical persisted JSON for draft content (segments, then attachments).
+pub fn draft_delivery_content_json(content: DraftDeliveryContent) -> str {
+    let out = "{\"segments\":"
+    out.push(encode_prompt_segments(content.segments))
+    out.push(",\"attachments\":[")
+    let first = true
+    for attachment in content.attachments {
+        if !first { out.push(",") }
+        first = false
+        out.push(ddm_attachment_json(attachment))
+    }
+    out.push("]}")
+    move out
+}
+
+priv fn ddm_parse_source(row: std.json.Cursor) -> DraftDeliverySource fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let source = DraftDeliverySource { has_source: true }
+    if row.get_field("remoteServerId")? is .Some(value) {
+        source.has_remote_server_id = true
+        source.remote_server_id = value.as_str()?
+    }
+    if row.get_field("path")? is .Some(value) {
+        source.has_path = true
+        source.path = value.as_str()?
+    }
+    move source
+}
+
+priv fn ddm_parse_attachment(row: std.json.Cursor) -> DraftDeliveryAttachment
+    fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let attachment = DraftDeliveryAttachment {
+        id: required(row, "id")?,
+        path: required(row, "path")?,
+        name: required(row, "name")?,
+        is_image: row.field("isImage")?.as_bool()?
+    }
+    if row.get_field("mimeType")? is .Some(value) {
+        attachment.has_mime = true
+        attachment.mime_type = value.as_str()?
+    }
+    if row.get_field("selector")? is .Some(value) {
+        attachment.has_selector = true
+        attachment.selector = value.as_str()?
+    }
+    if row.get_field("sourceUrl")? is .Some(value) {
+        attachment.has_source_url = true
+        attachment.source_url = value.as_str()?
+    }
+    if row.get_field("prompt")? is .Some(value) {
+        attachment.has_prompt = true
+        attachment.prompt = value.as_str()?
+    }
+    if row.get_field("source")? is .Some(value) {
+        attachment.source = ddm_parse_source(value)?
+    }
+    move attachment
+}
+
+/// Parse persisted draft content JSON into normalized segment and attachment
+/// metadata. Invalid shapes fail with `Rejection`.
+pub fn draft_delivery_content_parse(text: str) -> DraftDeliveryContent
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let segments_raw = field_json(root, "segments")?
+    if segments_raw.is_empty() { fail .Invalid }
+    let segments = parse_prompt_segments(segments_raw)?
+    let list = root.field("attachments")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let attachments: Vec<DraftDeliveryAttachment> = []
+    while list.next_elem()? is .Some(item) {
+        attachments.push(ddm_parse_attachment(item)?)
+    }
+    DraftDeliveryContent { segments: move segments, attachments: move attachments }
+}
+
+/// True for a device-local draft asset URI.
+pub fn draft_delivery_is_client_asset(path: str) -> bool {
+    path.starts_with(DRAFT_DELIVERY_ASSET_PREFIX)
+}
+
+/// File name after the last POSIX or Windows separator, without decoding.
+pub fn draft_delivery_file_name_from_path(path: str) -> str {
+    let last: Option<u64> = .None
+    for i in 0..path.len() {
+        let byte = path.byte(i)
+        if byte == '/' || byte == '\\' { last = .Some(i) }
+    }
+    match last {
+        .Some(index) => path[index + 1..].clone(),
+        .None => path.clone()
+    }
+}
+
+priv fn ddm_hex(byte: u8) -> Option<u8> {
+    if byte >= '0' && byte <= '9' { return .Some(byte - '0') }
+    if byte >= 'a' && byte <= 'f' { return .Some(byte - 'a' + 10) }
+    if byte >= 'A' && byte <= 'F' { return .Some(byte - 'A' + 10) }
+    .None
+}
+
+/// Display file name for an attachment path. Client asset paths percent-encode
+/// the original name; malformed escapes keep the raw segment.
+pub fn draft_delivery_attachment_file_name(path: str) -> str {
+    let raw = draft_delivery_file_name_from_path(path)
+    if !draft_delivery_is_client_asset(path) { return raw }
+    let bytes = std.bytes.Bytes.new()
+    let i = 0
+    while i < raw.len() {
+        let byte = raw.byte(i)
+        if byte == '%' {
+            if i + 2 >= raw.len() { return raw.clone() }
+            let .Some(high) = ddm_hex(raw.byte(i + 1)) else { return raw.clone() }
+            let .Some(low) = ddm_hex(raw.byte(i + 2)) else { return raw.clone() }
+            bytes.push_byte(high * 16 + low)
+            i += 3
+            continue
+        }
+        bytes.push_byte(byte)
+        i += 1
+    }
+    std.text.from_utf8_slice(bytes.view_of()) ?? raw.clone()
+}
+
+/// Lowercase extension for clipboard upload names: `[a-z0-9]{1,16}` after the
+/// final dot, otherwise `bin`.
+pub fn draft_delivery_upload_extension(file_name: str) -> str {
+    let name = draft_delivery_file_name_from_path(file_name)
+    let last: Option<u64> = .None
+    for i in 0..name.len() {
+        if name.byte(i) == '.' { last = .Some(i) }
+    }
+    let .Some(dot) = last else { return "bin" }
+    let length = name.len() - dot - 1
+    if length == 0 || length > 16 { return "bin" }
+    for i in (dot + 1)..name.len() {
+        let byte = name.byte(i)
+        let alpha = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+            (byte >= '0' && byte <= '9')
+        if !alpha { return "bin" }
+    }
+    ddm_lower_ascii(name[dot + 1..].clone())
+}
+
+priv fn ddm_lower_ascii(value: str) -> str {
+    std.text.ascii_lower_str(value)
+}
+
+priv fn ddm_extension_from_path(path: str) -> str {
+    let name = draft_delivery_file_name_from_path(path)
+    let last: Option<u64> = .None
+    for i in 0..name.len() {
+        if name.byte(i) == '.' { last = .Some(i) }
+    }
+    let .Some(dot) = last else { return "" }
+    if dot + 1 >= name.len() { return "" }
+    ddm_lower_ascii(name[dot + 1..].clone())
+}
+
+priv fn ddm_text_extension(extension: str) -> bool {
+    if extension == "bash" || extension == "c" || extension == "cc" || extension == "conf" ||
+        extension == "cpp" || extension == "cs" || extension == "css" || extension == "csv" ||
+        extension == "cxx" || extension == "diff" || extension == "env" || extension == "go" ||
+        extension == "graphql" || extension == "h" || extension == "hpp" || extension == "html" ||
+        extension == "java" || extension == "js" || extension == "jsx" || extension == "kt" ||
+        extension == "log" || extension == "lua" || extension == "markdown" ||
+        extension == "mjs" || extension == "patch" || extension == "php" ||
+        extension == "ps1" || extension == "py" || extension == "rb" || extension == "rs" ||
+        extension == "scss" || extension == "sh" || extension == "sql" ||
+        extension == "svelte" || extension == "swift" || extension == "toml" ||
+        extension == "ts" || extension == "tsx" || extension == "txt" ||
+        extension == "vue" || extension == "xml" || extension == "yaml" || extension == "yml" ||
+        extension == "zsh" { return true }
+    false
+}
+
+/// MIME type inferred from a file extension, matching the shared composer
+/// attachment mapping. Unknown extensions return an empty string.
+pub fn draft_delivery_mime_for_path(path: str) -> str {
+    let extension = ddm_extension_from_path(path)
+    match extension {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "ogg" | "oga" => "audio/ogg",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "opus" => "audio/opus",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "ogv" => "video/ogg",
+        "mkv" => "video/x-matroska",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "json" => "application/json",
+        "md" => "text/markdown",
+        _ => if ddm_text_extension(extension) { "text/plain" } else { "" }
+    }
+}
+
+/// Whether a path is an image by MIME prefix or extension.
+pub fn draft_delivery_is_image_path(path: str, mime_type: str) -> bool {
+    if mime_type.starts_with("image/") { return true }
+    let extension = ddm_extension_from_path(path)
+    extension == "png" || extension == "jpg" || extension == "jpeg" ||
+        extension == "gif" || extension == "webp" || extension == "svg" ||
+        extension == "bmp" || extension == "ico" || extension == "avif"
+}
+
+/// The stored asset MIME used when staging a blob without a type.
+pub fn draft_delivery_asset_mime(blob_type: str) -> str {
+    if blob_type.is_empty() { "application/octet-stream" } else { blob_type.clone() }
+}
+
+/// Specific MIME type: a non-empty type other than the generic octet-stream.
+pub fn draft_delivery_specific_mime(mime_type: str) -> str {
+    if mime_type.is_empty() || mime_type == "application/octet-stream" { "" } else { mime_type.clone() }
+}
+
+/// Content type admitted into an image cache for an uploaded image asset.
+pub fn draft_delivery_admission_content_type(mime_type: str, blob_type: str, file_name: str) -> str {
+    let specific = draft_delivery_specific_mime(mime_type)
+    if !specific.is_empty() { return specific }
+    let blob_specific = draft_delivery_specific_mime(blob_type)
+    if !blob_specific.is_empty() { return blob_specific }
+    let inferred = draft_delivery_mime_for_path(file_name)
+    if !inferred.is_empty() { return inferred }
+    "image/png"
+}
+
+/// Build the imported attachment segment for a draft attachment. An empty or
+/// absent MIME is omitted.
+pub fn draft_delivery_staged_segment(path: str, mime_type: str) -> PromptSegment {
+    PromptSegment {
+        kind: "attachment",
+        path: path.clone(),
+        mime_type: if mime_type.is_empty() { "" } else { mime_type.clone() },
+        has_mime: !mime_type.is_empty()
+    }
+}
+
+/// Replace an attachment segment with the uploaded host path and the asset's
+/// stored MIME type, preserving every other segment field.
+pub fn draft_delivery_uploaded_segment(segment: PromptSegment, path: str, mime_type: str) -> PromptSegment {
+    PromptSegment {
+        kind: segment.kind.clone(),
+        content: segment.content.clone(),
+        path: path.clone(),
+        mime_type: mime_type.clone(),
+        has_mime: true,
+        selection: segment.selection,
+        name: segment.name.clone(),
+        invocation: segment.invocation.clone(),
+        provider: segment.provider.clone(),
+        scope: segment.scope.clone(),
+        skill_path: segment.skill_path.clone(),
+        plugin_id: segment.plugin_id.clone(),
+        plugin_name: segment.plugin_name.clone(),
+        id: segment.id.clone(),
+        thread_id: segment.thread_id.clone(),
+        title: segment.title.clone(),
+        line_number: segment.line_number,
+        side: segment.side.clone(),
+        staged: segment.staged,
+        body: segment.body.clone()
+    }
+}
+
+/// True when any attachment segment still references a client draft asset.
+pub fn draft_delivery_has_staged_asset(segments: Vec<PromptSegment>) -> bool {
+    for segment in segments {
+        if segment.kind == "attachment" && draft_delivery_is_client_asset(segment.path) {
+            return true
+        }
+    }
+    false
+}
+
+/// Distinct client asset paths referenced by attachment segments, in order.
+pub fn draft_delivery_segment_asset_paths(segments: Vec<PromptSegment>) -> Vec<str> {
+    let out: Vec<str> = []
+    for segment in segments {
+        if segment.kind != "attachment" || !draft_delivery_is_client_asset(segment.path) { continue }
+        if !out.contains(segment.path) { out.push(segment.path.clone()) }
+    }
+    move out
+}
+
+/// `["<remote or managed>","<id>"]` target key used by submission dedupe.
+pub fn draft_delivery_target_json(remote_server_id: str, target_id: str) -> str {
+    let owner = if remote_server_id.is_empty() { "managed" } else { remote_server_id.clone() }
+    "[${std.json.encode(owner)},${std.json.encode(target_id)}]"
+}
+
+/// `["<kind>","<ownerId>"]` draft scope key.
+pub fn draft_delivery_scope_json(kind: str, owner_id: str) -> str {
+    "[${std.json.encode(kind)},${std.json.encode(owner_id)}]"
+}
+
+/// Inputs for the canonical submission fingerprint.
+pub struct DraftDeliveryFingerprintInput {
+    pub content_json: str = ""
+    pub target_json: str = ""
+    pub owner_id: str = ""
+    pub intent: str = ""
+    pub configuration_json: str = ""
+}
+
+/// Exact submission fingerprint JSON in the released field order.
+pub fn draft_delivery_fingerprint(input: DraftDeliveryFingerprintInput) -> str {
+    let configuration = if input.configuration_json.is_empty() { "{}" } else { input.configuration_json.clone() }
+    let out = "{\"content\":"
+    out.push(input.content_json)
+    out.push(",\"target\":")
+    out.push(std.json.encode(input.target_json))
+    out.push(",\"ownerId\":")
+    out.push(std.json.encode(input.owner_id))
+    out.push(",\"intent\":")
+    out.push(std.json.encode(input.intent))
+    out.push(",\"configuration\":")
+    out.push(configuration)
+    out.push("}")
+    move out
+}
+
+/// Stable JSON encoding of an asset list for failed-record replacement.
+pub fn draft_delivery_assets_json(assets: Vec<str>) -> str {
+    let out = "["
+    let first = true
+    for asset in assets {
+        if !first { out.push(",") }
+        first = false
+        out.push(std.json.encode(asset))
+    }
+    out.push("]")
+    move out
+}
+
+/// Whether a segment is an image attachment whose client preview may be warmed.
+pub fn draft_delivery_is_image_segment(segment: PromptSegment) -> bool {
+    if segment.kind != "attachment" || !draft_delivery_is_client_asset(segment.path) { return false }
+    draft_delivery_is_image_path(draft_delivery_attachment_file_name(segment.path), segment.mime_type)
+}

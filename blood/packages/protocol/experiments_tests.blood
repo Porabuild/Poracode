@@ -1,0 +1,143 @@
+namespace protocol
+
+priv fn running_experiment() -> str {
+    r#"{"id":"experiment-1","projectId":"project-1","title":"Compare implementations","prompt":"Implement the feature","segments":[{"kind":"text","content":"Implement the feature"},{"kind":"attachment","path":"C:\\tmp\\design.png","mimeType":"image/png"}],"baseBranch":"main","baseCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","candidates":[{"threadId":"thread-1","agentKind":"alpine","agentLabel":"Alpine","model":"fast-one","effort":"high","fast":true,"worktreePath":"C:\\repo\\thread-1","worktreeBranch":"experiment/thread-1","worktreeOwnerToken":"experiment-1:thread-1","worktreeState":"owned"},{"threadId":"thread-2","agentKind":"boreal","agentLabel":"Boreal","model":"forest","effort":"low","fast":false,"worktreePath":"C:\\repo\\thread-2","worktreeBranch":"experiment/thread-2","worktreeOwnerToken":"experiment-1:thread-2","worktreeState":"owned"}],"status":"running","createdAt":"2026-07-13T00:00:00.000Z","updatedAt":"2026-07-13T00:00:00.000Z"}"#
+}
+
+priv fn rejected_experiment(source: str) -> bool {
+    let parsed: Option<Experiment> = try experiment_record(std.json.Cursor.new(source))
+    parsed.is_none()
+}
+
+test "experiment payloads accept running and decided experiments with valid candidate references" {
+    let first: Option<Experiment> = try experiment_record(std.json.Cursor.new(running_experiment()))
+    assert first.is_some()
+    let running = experiment_record(std.json.Cursor.new(running_experiment()))?
+    assert running.id == "experiment-1" && running.status == .Running
+    assert running.candidates.len() == 2 && running.candidates[0].fast == .Some(true)
+    assert running.candidates[1].fast == .Some(false)
+    assert running.winner_thread_id.is_empty() && running.crown.is_none()
+    let decided_source = running_experiment().replace("\"status\":\"running\"",
+        "\"status\":\"decided\",\"winnerThreadId\":\"thread-2\",\"crown\":{\"threadId\":\"thread-2\",\"rationale\":\"Most complete solution.\",\"source\":\"ai\",\"modelLabel\":\"Alpine · fast-one\",\"snapshotHash\":\"candidate-patch-hash\",\"createdAt\":\"2026-07-13T00:01:00.000Z\"}")
+    let second: Option<Experiment> = try experiment_record(std.json.Cursor.new(decided_source))
+    assert second.is_some()
+    let decided = experiment_record(std.json.Cursor.new(decided_source))?
+    assert decided.status == .Decided && decided.winner_thread_id == "thread-2"
+    let .Some(crown) = decided.crown else { assert false; return }
+    assert crown.source == .Ai && crown.thread_id == "thread-2"
+    assert crown.rationale == "Most complete solution." && crown.snapshot_hash == "candidate-patch-hash"
+    let user_source = running_experiment().replace("\"status\":\"running\"",
+        "\"status\":\"running\",\"crown\":{\"threadId\":\"thread-1\",\"source\":\"user\",\"createdAt\":\"2026-07-13T00:01:00.000Z\"}")
+    let third: Option<Experiment> = try experiment_record(std.json.Cursor.new(user_source))
+    assert third.is_some()
+    let with_user = experiment_record(std.json.Cursor.new(user_source))?
+    let .Some(user_crown) = with_user.crown else { assert false; return }
+    assert user_crown.source == .User && user_crown.rationale.is_empty()
+}
+
+test "experiment payloads reject blank prompts and fewer than two candidates" {
+    assert rejected_experiment(running_experiment().replace("Implement the feature\"", "   \""))
+    let missing = running_experiment().replace("{\"threadId\":\"thread-2\",\"agentKind\":\"boreal\",\"agentLabel\":\"Boreal\",\"model\":\"forest\",\"effort\":\"low\",\"fast\":false,\"worktreePath\":\"C:\\\\repo\\\\thread-2\",\"worktreeBranch\":\"experiment/thread-2\",\"worktreeOwnerToken\":\"experiment-1:thread-2\",\"worktreeState\":\"owned\"}", "null")
+    assert rejected_experiment(missing)
+    let missing_token = running_experiment().replace(",\"worktreeOwnerToken\":\"experiment-1:thread-2\"", "")
+    assert rejected_experiment(missing_token)
+}
+
+test "experiment payloads reject prompts above the experiment prompt limit" {
+    let long = ""
+    for _ in 0..100001u64 { long.push("x") }
+    let source = running_experiment().replace("Implement the feature", long)
+    assert rejected_experiment(source)
+}
+
+test "experiment payloads reject duplicate candidates and references outside the candidate set" {
+    let duplicate = running_experiment().replace("\"threadId\":\"thread-2\"", "\"threadId\":\"thread-1\"")
+    assert rejected_experiment(duplicate)
+    let bad_crown = running_experiment().replace("\"status\":\"running\"",
+        "\"crown\":{\"threadId\":\"missing\",\"source\":\"user\",\"createdAt\":\"2026-07-13T00:01:00.000Z\"}")
+    assert rejected_experiment(bad_crown)
+}
+
+test "experiment payloads require AI rationale and disallow persisted rationale for a user crown" {
+    let blank_ai = running_experiment().replace("\"status\":\"running\"",
+        "\"crown\":{\"threadId\":\"thread-1\",\"source\":\"ai\",\"rationale\":\"   \",\"createdAt\":\"2026-07-13T00:01:00.000Z\"}")
+    assert rejected_experiment(blank_ai)
+    let user_rationale = running_experiment().replace("\"status\":\"running\"",
+        "\"crown\":{\"threadId\":\"thread-1\",\"source\":\"user\",\"rationale\":\"Your pick\",\"createdAt\":\"2026-07-13T00:01:00.000Z\"}")
+    assert rejected_experiment(user_rationale)
+    let ai_short_assessments = running_experiment().replace("\"status\":\"running\"",
+        "\"crown\":{\"threadId\":\"thread-1\",\"source\":\"ai\",\"rationale\":\"Good\",\"assessments\":[{\"threadId\":\"thread-1\",\"rationale\":\"Only\"}],\"createdAt\":\"2026-07-13T00:01:00.000Z\"}")
+    assert rejected_experiment(ai_short_assessments)
+}
+
+test "experiment payloads keep status and winner state consistent" {
+    let running_winner = running_experiment().replace("\"status\":\"running\"", "\"status\":\"running\",\"winnerThreadId\":\"thread-1\"")
+    assert rejected_experiment(running_winner)
+    let decided_missing = running_experiment().replace("\"status\":\"running\"", "\"status\":\"decided\"")
+    assert rejected_experiment(decided_missing)
+    let decided_bad_winner = running_experiment().replace("\"status\":\"running\"", "\"status\":\"decided\",\"winnerThreadId\":\"missing\"")
+    assert rejected_experiment(decided_bad_winner)
+    let mismatched_crown = running_experiment().replace("\"status\":\"running\"",
+        "\"status\":\"decided\",\"winnerThreadId\":\"thread-2\",\"crown\":{\"threadId\":\"thread-1\",\"source\":\"user\",\"createdAt\":\"2026-07-13T00:01:00.000Z\"}")
+    assert rejected_experiment(mismatched_crown)
+    let bad_commit = running_experiment().replace("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "main~1")
+    assert rejected_experiment(bad_commit)
+}
+
+test "experiment state parses the host map, preserves attachments and rejects malformed records" {
+    let state_text = "{\"revision\":\"rev-1\",\"experiments\":{\"experiment-1\":${running_experiment()},\"experiment-2\":${running_experiment().replace("\"experiment-1\"", "\"experiment-2\"")}}}"
+    let parsed = experiment_state(state_text)?
+    assert parsed.revision == "rev-1" && parsed.experiments.len() == 2
+    assert parsed.find_index("experiment-2") == .Some(1)
+    let record = parsed.find("experiment-1") ?? parsed.experiments[0]
+    let attachments = record.attachments()
+    assert attachments.len() == 1 && attachments[0].path == "C:\\tmp\\design.png" && attachments[0].mime_type == "image/png"
+    assert image_path("C:\\tmp\\design.png", "") && image_path("photo.bin", "image/webp") && !image_path("notes.txt", "text/plain")
+    assert file_name("C:\\tmp\\design.png") == "design.png" && file_name("/a/b/file.ts") == "file.ts"
+    let bad_revision: Option<ExperimentState> = try experiment_state("{\"revision\":\"\",\"experiments\":{}}")
+    assert bad_revision.is_none()
+    let bad_map: Option<ExperimentState> = try experiment_state("{\"revision\":\"rev\",\"experiments\":[]}")
+    assert bad_map.is_none()
+    let bad_record: Option<ExperimentState> = try experiment_state(state_text.replace("Most complete solution.", "x").replace("aaa", "main"))
+    assert bad_record.is_none()
+}
+
+test "experiment command bodies and records cross the checked-in v3 contract" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    let graph = Schema.load(source)?
+    let record = experiment_record(std.json.Cursor.new(running_experiment()))?
+    let encoded = record.encode()
+    let reparsed = experiment_record(std.json.Cursor.new(encoded))?
+    assert reparsed.encode() == encoded
+    let replace = replace_body("rev-1", encoded, "[{\"threadId\":\"thread-1\",\"groupName\":\"Renamed\"}]")
+    let projected: Option<str> = try graph.project("route.experiment-command.request", replace)
+    let .Some(body) = projected else { assert false; return }
+    assert body.contains("\"kind\":\"replace\"") && body.contains("Renamed")
+    let remove = remove_body("rev-1", "delete")?
+    let projected_remove: Option<str> = try graph.project("route.experiment-command.request", remove)
+    assert projected_remove.is_some()
+    let release = remove_body("rev-1", "release")?
+    let projected_release: Option<str> = try graph.project("route.experiment-command.request", release)
+    assert projected_release.is_some()
+    let create = experiment_create_body(encoded, "[{\"threadId\":\"thread-1\"}]")
+    let projected_create: Option<str> = try graph.project("route.experiment-command.request", create)
+    assert projected_create.is_none()
+    let invalid_remove: Option<str> = try remove_body("rev-1", "keep")
+    assert invalid_remove.is_none()
+    let invalid_body: Option<str> = try graph.project("route.experiment-command.request", "{\"kind\":\"replace\"}")
+    assert invalid_body.is_none()
+    let result = experiment_command_result("{\"ok\":true,\"revision\":\"rev-2\"}")?
+    assert result == "rev-2"
+    let bad_result: Option<str> = try experiment_command_result("{\"ok\":false,\"revision\":\"rev-2\"}")
+    assert bad_result.is_none()
+}
+
+test "experiment capability requires experiments version 1" {
+    assert supports_experiments("{\"capabilities\":{\"experiments\":{\"versions\":[1]}}}")? == true
+    assert supports_experiments("{\"capabilities\":{\"experiments\":{\"versions\":[2,1]}}}")? == true
+    assert supports_experiments("{\"capabilities\":{\"experiments\":{\"versions\":[2]}}}")? == false
+    assert supports_experiments("{\"capabilities\":{}}")? == false
+    assert supports_experiments("{}")? == false
+    let broken: Option<bool> = try supports_experiments("{\"capabilities\":{\"experiments\":{\"versions\":\"one\"}}}")
+    assert broken.is_none()
+}

@@ -1,0 +1,197 @@
+namespace shell_desktop
+
+test "feedback HTTP validation restricts origins, omits credentials, refuses redirects and bounds sizes" {
+    let valid_cfg = state.FeedbackEffect {
+        kind: .FetchConfig, request_id: 1, url: protocol.FEEDBACK_URL,
+        method: "GET", credentials: "omit", timeout_ms: 10000
+    }
+    assert feedback_api_request_valid(valid_cfg)
+    assert !feedback_api_request_valid(state.FeedbackEffect { url: "https://evil.example/api/feedback", ..valid_cfg.clone() })
+    assert !feedback_api_request_valid(state.FeedbackEffect { credentials: "include", ..valid_cfg.clone() })
+    assert !feedback_api_request_valid(state.FeedbackEffect { timeout_ms: 0, ..valid_cfg.clone() })
+    assert !feedback_api_request_valid(state.FeedbackEffect { timeout_ms: 10001, ..valid_cfg.clone() })
+
+    let valid_post = state.FeedbackEffect {
+        kind: .Request, request_id: 2, url: protocol.FEEDBACK_URL, method: "POST",
+        credentials: "omit", content_type: "application/json", body: "{\"version\":1}", timeout_ms: 150000
+    }
+    assert feedback_api_request_valid(valid_post)
+    assert !feedback_api_request_valid(state.FeedbackEffect { body: "", ..valid_post.clone() })
+    assert !feedback_api_request_valid(state.FeedbackEffect { timeout_ms: 150001, ..valid_post.clone() })
+
+    let get_head = feedback_api_head("GET", 0)
+    assert get_head.starts_with("GET /api/feedback HTTP/1.1\r\nHost: poracode.com\r\n")
+    assert !get_head.contains("Authorization:") && !get_head.contains("Cookie:") &&
+        !get_head.contains("Referer:") && !get_head.contains("x-poracode-protocol-version")
+
+    let good_grant = protocol.FeedbackGrant {
+        path: "feedback:v1:550e8400-e29b-41d4-a716-446655440000/0",
+        content_type: "image/png",
+        token: "vercel_blob_client_store123_abcDEF123"
+    }
+    let .Some(target) = feedback_upload_target(good_grant) else { assert false; return }
+    assert target.store_id == "store123"
+    assert target.path_query == "/api/blob/?pathname=feedback%3Av1%3A550e8400-e29b-41d4-a716-446655440000%2F0"
+    let up_head = feedback_upload_head(target, good_grant, 42, "store123:1:abcd")
+    assert up_head.starts_with("PUT /api/blob/?pathname=") && up_head.contains("Host: vercel.com\r\n")
+    assert up_head.contains("x-vercel-blob-access: private\r\n") && up_head.contains("x-content-type: image/png\r\n")
+    assert !up_head.contains("Cookie:") && !up_head.contains("x-poracode-protocol-version")
+
+    assert feedback_upload_target(protocol.FeedbackGrant { token: "not_a_client_token", ..good_grant.clone() }).is_none()
+    assert feedback_upload_target(protocol.FeedbackGrant { path: "a//b", ..good_grant.clone() }).is_none()
+    assert feedback_upload_target(protocol.FeedbackGrant { content_type: "text/plain", ..good_grant.clone() }).is_none()
+
+    assert feedback_external_url_allowed(ui_app.FEEDBACK_ISSUES_URL)
+    assert feedback_external_url_allowed("https://github.com/Porabuild/Poracode/issues/42")
+    assert !feedback_external_url_allowed("https://evil.example/issues/42")
+    assert feedback_blob_error_message("{\"error\":{\"message\":\"Token expired\"}}") == "Token expired"
+}
+
+test "feedback files only read descriptor-backed picked files and release unused handles" {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let parent = std.path.resolve("../tmp/blood")?
+        let area = std.test.TempDir.new_in(parent, "feedback-files-")?
+        defer { std.test.TempDir.close_quiet(move area) }
+        let store = feedback_file_store()
+        defer { close_feedback_files(move store) }
+
+        let png = area.join("shot.png")?
+        std.sys.Fs.write_atomic(png, "PNGDATA!")?
+        let bad = area.join("notes.txt")?
+        std.sys.Fs.write_atomic(bad, "hello")?
+
+        let model = ui_app.for_platform(.Desktop, true, "darwin")
+        model.feedback_action(.Open)
+        let _ = model.take_feedback_effects()
+        assert model.feedback_config_reply(1, 200, "{\"enabled\":true}")
+
+        // Batch containing an unsupported file is rejected and opens no lasting lease.
+        assert feedback_pick_paths(mut model, store, [png.clone(), bad.clone()])
+        assert model.feedback.files.is_empty()
+        assert model.feedback.message.contains("5 supported files")
+        assert store.with { mut files => files.leases.is_empty() }
+
+        // Valid picked file is admitted and readable only with its exact handle and size.
+        assert feedback_pick_paths(mut model, store, [png])
+        assert model.feedback.files.len() == 1
+        let f = model.feedback.files[0].clone()
+        assert f.handle != 0 && f.name == "shot.png" && f.size == 8
+        let .Some(bytes) = read_feedback_file(store, f.handle, 8) else { assert false; return }
+        assert std.text.from_utf8(bytes)? == "PNGDATA!"
+        assert read_feedback_file(store, f.handle, 7).is_none()
+        assert read_feedback_file(store, 999, 8).is_none()
+
+        // Removing the file from the draft releases its file descriptor.
+        model.feedback_action(.RemoveFile { index: 0 })
+        retain_feedback_handles(store, model.feedback.files)
+        assert read_feedback_file(store, f.handle, 8).is_none()
+        assert store.with { mut files => files.leases.is_empty() }
+    }
+}
+
+test "feedback desktop effect dispatch drives config, prepare, upload and complete with fakes" {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let parent = std.path.resolve("../tmp/blood")?
+        let area = std.test.TempDir.new_in(parent, "feedback-flow-")?
+        defer { std.test.TempDir.close_quiet(move area) }
+        let store = feedback_file_store()
+        defer { close_feedback_files(move store) }
+
+        let png = area.join("clip.png")?
+        std.sys.Fs.write_atomic(png, "12345678")?
+
+        let model = ui_app.for_platform(.Desktop, true, "linux")
+        model.feedback_ui.app_version = APP_VERSION
+        let tracked = 0u64
+
+        // Opening queues FetchConfig.
+        model.feedback_action(.Open)
+        let dispatched: Vec<str> = []
+        let cfg_id = 0u64
+        let _ = feedback_dispatch_effects(mut model) { move job =>
+            match job {
+                .Config { request_id, timeout_ms } => {
+                    cfg_id = request_id
+                    assert timeout_ms == protocol.FEEDBACK_CONFIG_TIMEOUT_MS
+                    dispatched.push("config")
+                    true
+                }
+                _ => { assert false; false }
+            }
+        }
+        assert dispatched.len() == 1 && cfg_id != 0
+        assert feedback_apply_reply(mut model, store, Delivery {
+            epoch: 0, serial: cfg_id, status: 200, feedback_kind: 1, data: "{\"enabled\":true}"
+        }, mut tracked)
+        assert model.feedback.enabled
+
+        // Pick file and submit.
+        assert feedback_pick_paths(mut model, store, [png])
+        tracked = model.feedback.files.len()
+        let picked_handle = model.feedback.files[0].handle
+        model.feedback_action(.Title { value: "Shortcut save issue" })
+        model.feedback_action(.Details { change: ui.FieldChange { operation: .Type, text: "Saving a shortcut failed in the test fixture details.", selection: ui.doc.Selection { anchor: 0, caret: 0 } } })
+        model.feedback_action(.Send)
+
+        let prep_id = 0u64
+        let _ = feedback_dispatch_effects(mut model) { move job =>
+            match job {
+                .Api { request_id, body, .. } => {
+                    prep_id = request_id
+                    assert body.contains("\"version\":1") && body.contains("clip.png")
+                    dispatched.push("prepare")
+                    true
+                }
+                _ => { assert false; false }
+            }
+        }
+        assert prep_id != 0
+
+        let receipt = "550e8400-e29b-41d4-a716-446655440000"
+        let prep_reply = "{\"receipt\":\"$receipt\",\"grants\":[{\"path\":\"feedback:v1:$receipt/0\",\"type\":\"image/png\",\"token\":\"vercel_blob_client_store9_payload\"}]}"
+        assert feedback_apply_reply(mut model, store, Delivery {
+            epoch: 0, serial: prep_id, status: 200, feedback_kind: 2, data: prep_reply
+        }, mut tracked)
+
+        let up_id = 0u64
+        let _ = feedback_dispatch_effects(mut model) { move job =>
+            match job {
+                .Upload { request_id, grant, handle, expected_size, .. } => {
+                    up_id = request_id
+                    assert handle == picked_handle && expected_size == 8
+                    assert grant.token == "vercel_blob_client_store9_payload"
+                    dispatched.push("upload")
+                    true
+                }
+                _ => { assert false; false }
+            }
+        }
+        assert up_id != 0
+        assert feedback_apply_reply(mut model, store, Delivery {
+            epoch: 0, serial: up_id, status: 200, feedback_kind: 3
+        }, mut tracked)
+
+        let done_id = 0u64
+        let _ = feedback_dispatch_effects(mut model) { move job =>
+            match job {
+                .Api { request_id, body, .. } => {
+                    done_id = request_id
+                    assert body.contains("\"action\":\"complete\"") && body.contains(receipt)
+                    dispatched.push("complete")
+                    true
+                }
+                _ => { assert false; false }
+            }
+        }
+        assert done_id != 0
+        assert feedback_apply_reply(mut model, store, Delivery {
+            epoch: 0, serial: done_id, status: 200, feedback_kind: 2,
+            data: "{\"url\":\"https://github.com/Porabuild/Poracode/issues/123\"}"
+        }, mut tracked)
+        assert model.feedback.url == "https://github.com/Porabuild/Poracode/issues/123"
+        assert store.with { mut files => files.leases.is_empty() }
+        assert dispatched.len() == 4
+    }
+}

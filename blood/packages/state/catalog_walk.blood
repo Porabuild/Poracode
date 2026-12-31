@@ -1,0 +1,177 @@
+namespace state
+
+/// Portable bounded-catalog controller. Pure state transitions: outbound
+/// requests are queued in `requests`, responses are delivered by request id,
+/// and time is driven by `tick(now_ms)`. `catalog_walk_adapter.blood` binds
+/// this machine to `Connection` receipts and epoch/host authority; tests may
+/// drive it directly with out-of-order completions and exact v3 envelopes.
+@derive(Copy, Eq)
+pub enum CatalogWalkPurpose { Shell, Paint, Inventory, Membership }
+
+pub struct CatalogWalkLive {
+    pub key: str
+    pub generation: u64 = 0
+    pub identity: str = ""
+}
+
+pub struct CatalogWalkLegacy {
+    pub key: str
+    pub generation: u64 = 0
+}
+
+/// Pending project removals hidden from the app mirror but retained as
+/// membership candidates until the host confirms absence or releases them.
+pub struct CatalogWalkHiddenProjects {
+    pub key: str = ""
+    pub rows: Vec<Project> = []
+}
+
+/// One generation-fenced recovery pass for a failed manual-order intent.
+@derive(Copy, Eq)
+pub struct CatalogWalkOrderRecovery {
+    pub generation: u64 = 0
+    pub fallback: bool = false
+}
+
+pub struct CatalogWalkRemoval {
+    pub connection: str = ""
+    pub kind: CatalogWalkKind = .Threads
+    pub ids: Vec<str> = []
+}
+
+pub struct CatalogWalkError {
+    pub connection: str = ""
+    pub kind: CatalogWalkKind = .Threads
+    pub code: str = ""
+    pub message: str = ""
+    pub background: bool = false
+}
+
+pub struct CatalogWalkRequest {
+    pub id: u64 = 0
+    pub connection: str = ""
+    pub kind: CatalogWalkKind = .Threads
+    pub purpose: CatalogWalkPurpose = .Shell
+    pub operation: str = ""
+    pub path: str = ""
+    pub body: str = ""
+    pub attempt: u64 = 0
+    pub generation: u64 = 0
+    pub mode: str = ""
+    pub cursor: str = ""
+    pub inventory_ids: bool = false
+    pub legacy: bool = false
+}
+
+pub struct CatalogWalkJob {
+    pub id: u64 = 0
+    pub connection: str = ""
+    pub kind: CatalogWalkKind = .Threads
+    pub purpose: CatalogWalkPurpose = .Shell
+    pub attempt: u64 = 0
+    pub generation: u64 = 0
+    pub guard_seq: u64 = 0
+    pub removal_mark: u64 = 0
+    pub mode: str = ""
+    pub cursor: str = ""
+    pub inventory_ids: bool = false
+    pub requested_ids: Vec<str> = []
+    pub legacy_known: bool = false
+    pub started_at: u64 = 0
+}
+
+pub struct CatalogWalkPaint {
+    pub cursor: str = ""
+    pub proof: bool = false
+    pub attempt: u64 = 0
+    pub generation: u64 = 0
+    pub ordered_ids: Vec<str> = []
+}
+
+pub struct CatalogWalkSlot {
+    pub walk: CatalogInventoryWalk = CatalogInventoryWalk {}
+    pub proof: bool = false
+    pub inventory_ids: bool = false
+}
+
+pub struct CatalogWalkGate {
+    pub kind: CatalogWalkKind = .Threads
+    pub attempt: u64 = 0
+    pub walk: CatalogInventoryWalk = CatalogInventoryWalk {}
+    pub batches: Vec<Vec<str>> = []
+    pub index: u64 = 0
+    pub requested_ids: Vec<str> = []
+}
+
+pub struct CatalogWalkConnection {
+    pub key: str = ""
+    pub owner_id: str = ""
+    pub generation: u64 = 0
+    pub identity: str = ""
+    pub attempt: u64 = 0
+    pub passes_started: bool = false
+    pub runtime_threads: Vec<Thread> = []
+    pub runtime_projects: Vec<Project> = []
+    pub app_threads: Vec<Thread> = []
+    pub app_projects: Vec<Project> = []
+    pub threads_paint: Option<CatalogWalkPaint> = .None
+    pub projects_paint: Option<CatalogWalkPaint> = .None
+    pub threads_paint_running: u64 = 0
+    pub projects_paint_running: u64 = 0
+    pub refresh_threads_paint: bool = false
+    pub refresh_projects_paint: bool = false
+    pub threads_slot: Option<CatalogWalkSlot> = .None
+    pub projects_slot: Option<CatalogWalkSlot> = .None
+    pub threads_running: u64 = 0
+    pub projects_running: u64 = 0
+    pub threads_scheduled_at: Option<u64> = .None
+    pub projects_scheduled_at: Option<u64> = .None
+    pub pending_threads: bool = true
+    pub pending_projects: bool = true
+    pub inventory_with_paint: bool = false
+    pub pending_paint_ids: Vec<str> = []
+    pub has_pending_paint_ids: bool = false
+    pub last_reconcile_at: u64 = 0
+    pub reconcile_kind: CatalogWalkKind = .Threads
+    pub last_removal_at: u64 = 0
+    pub online: bool = true
+    pub connection_seq: u64 = 0
+    pub applied_thread_seq: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    pub protected_thread_ids: Set<str> = Set.new<str>()
+    pub hidden_project_ids: Set<str> = Set.new<str>()
+    pub threads_recovery: Option<CatalogWalkOrderRecovery> = .None
+    pub projects_recovery: Option<CatalogWalkOrderRecovery> = .None
+    pub last_preserve_ids: Vec<str> = []
+    pub last_served_ids: Vec<str> = []
+    pub last_commit_kind: CatalogWalkKind = .Threads
+    pub status: str = "online"
+    pub message: str = ""
+    pub status_history: Vec<str> = []
+    pub agent_status_error: str = ""
+    pub threads_gate: Option<CatalogWalkGate> = .None
+    pub projects_gate: Option<CatalogWalkGate> = .None
+    pub shell_job: u64 = 0
+    pub legacy: bool = false
+}
+
+pub struct CatalogWalk {
+    pub consumers: Vec<CatalogWalkConsumer> = []
+    pub connections: Vec<CatalogWalkConnection> = []
+    pub fences: Vec<CatalogWalkFenceEntry> = []
+    pub applied_orders: Vec<CatalogWalkAppliedOrder> = []
+    pub removals: Vec<CatalogWalkRemoval> = []
+    pub errors: Vec<CatalogWalkError> = []
+    pub live: Vec<CatalogWalkLive> = []
+    pub retired: Set<str> = Set.new<str>()
+    pub legacy_keys: Vec<CatalogWalkLegacy> = []
+    pub hidden_projects: Vec<CatalogWalkHiddenProjects> = []
+    pub requests: Vec<CatalogWalkRequest> = []
+    pub jobs: Vec<CatalogWalkJob> = []
+    pub removal_clock: u64 = 0
+    pub next_id: u64 = 0
+    pub clock: u64 = 0
+    pub foreground: bool = true
+}
+
+pub const CATALOG_WALK_EVENT_DELAY_MS: u64 = 600
+pub const CATALOG_WALK_ERROR_MESSAGE: str = "The remote catalog read failed."

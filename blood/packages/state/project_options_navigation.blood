@@ -1,0 +1,123 @@
+namespace state
+
+pub fn ProjectOptions.open(mut s: ProjectOptions, mut c: Connection, project_id: str) {
+    if c.phase!=.Live || project_id.is_empty() || !(c.workspace.projects.any { p => p.id == project_id }) { return }
+    if s.open {s.close(mut c)}
+    let generation = s.generation + 1
+    s = ProjectOptions { open: true, project_id: project_id.clone(), host_id: c.host_id.clone(), epoch: c.epoch, generation }
+    if !po_sync_from_connection(mut s, c) {s.close(mut c);return}
+    po_rebuild_environments(mut s, c)
+    s.env_revision = c.revision
+    s.repos_requested = false
+    let _ = s.load_repositories(mut c, false)
+}
+
+pub fn ProjectOptions.close(mut s: ProjectOptions, mut c: Connection) {
+    s.release_pending(mut c)
+    let generation = s.generation + 1
+    s = ProjectOptions { generation }
+}
+
+priv fn ProjectOptions.release_pending(mut s: ProjectOptions, mut c: Connection) {
+    let ops = std.mem.replace(mut s.pending_ops, [])
+    for op in ops {
+        if op.host_id!=c.host_id || op.epoch!=c.epoch {continue}
+        // A blur may enqueue a save behind another request just before
+        // navigation. Release the old consumer, preserving the submitted
+        // edit only for the same project, host and connection generation.
+        let scripts=op.kind==.Update && (op.field is .Setup | .Cleanup | .CopyFiles)
+        let repository=op.kind==.Repository && op.operation=="updateProjectRepository"
+        if (scripts || repository) && op.project_id==s.project_id && op.generation==s.generation {
+            c.detach_project_write(op.token)
+        } else {let _=c.retract(op.token)}
+    }
+}
+
+/// Scoped settings are private to the visible project and current pairing.
+/// A later visit must not reuse a list captured before an edit or reconnect.
+pub fn ProjectOptions.forget_mcp(mut s:ProjectOptions,mut c:Connection) {
+    let i=0u64
+    while i<s.pending_ops.len() {
+        if s.pending_ops[i].kind!=.Settings {i+=1;continue}
+        let .Some(op)=s.pending_ops.try_remove(i) else {break}
+        if op.host_id==c.host_id && op.epoch==c.epoch {c.release_read(op.token)}
+    }
+    s.mcp_loaded=false
+    s.mcp_loading=false
+    s.mcp_requested=false
+    s.mcp_present=false
+    s.mcp_servers="[]"
+    s.mcp_error=""
+}
+
+pub fn ProjectOptions.open_section(mut s: ProjectOptions, mut c: Connection, section: ProjectOptionsSection) {
+    if !s.open { return }
+    if s.section==.Mcp && section!=.Mcp {s.forget_mcp(mut c)}
+    s.section = section
+    s.compact_section = true
+    s.close_icons()
+    s.action_icon_open = false
+    s.add_repo_open = false
+    s.relocate_open = false
+    s.picker = ""
+    if section == .Repositories || section == .Worktrees { s.load_branches(mut c) }
+    if section == .Mcp { s.load_mcp(mut c) }
+}
+
+pub fn ProjectOptions.back(mut s: ProjectOptions) {
+    s.compact_section = false
+    s.close_icons()
+    s.action_icon_open = false
+    s.add_repo_open = false
+    s.relocate_open = false
+    s.picker = ""
+}
+
+pub fn ProjectOptions.toggle_sidebar(mut s: ProjectOptions) {
+    s.sidebar = !s.sidebar
+}
+
+pub fn ProjectOptions.open_picker(mut s: ProjectOptions, target: str, index: u64, name: str) {
+    s.picker = target.clone()
+    s.picker_index = index
+    s.picker_name = name.clone()
+    s.close_icons()
+    s.action_icon_open = false
+}
+
+pub fn ProjectOptions.close_picker(mut s: ProjectOptions) {
+    s.picker = ""
+}
+
+pub fn ProjectOptions.pick_picker_value(mut s: ProjectOptions, mut c: Connection, value: str) -> bool {
+    let target = s.picker.clone()
+    let index = s.picker_index
+    let name = s.picker_name.clone()
+    s.picker = ""
+    match target {
+        "worktree-base" => s.pick_worktree_branch(mut c, value),
+        "worktree-mode" => s.pick_worktree_mode(mut c, value),
+        "repo-base" => s.pick_repo_branch(mut c, index, value),
+        "plugin" => s.set_plugin(mut c, name, value),
+        _ => false
+    }
+}
+
+pub fn ProjectOptions.switch_project(mut s: ProjectOptions, mut c: Connection, project_id: str) {
+    if project_id == s.project_id || !po_owns(s, c) { return }
+    if !(c.workspace.projects.any { p => p.id == project_id }) { return }
+    s.release_pending(mut c)
+    let section = s.section
+    let sidebar = s.sidebar
+    let generation = s.generation + 1
+    s = ProjectOptions {
+        open: true, project_id: project_id.clone(), host_id: c.host_id.clone(), epoch: c.epoch, generation
+        section, compact_section: true, sidebar
+    }
+    if !po_sync_from_connection(mut s, c) {s.close(mut c);return}
+    po_rebuild_environments(mut s, c)
+    s.env_revision = c.revision
+    s.load_repositories(mut c, false)
+    if section == .Repositories || section == .Worktrees { s.load_branches(mut c) }
+    if section == .Mcp { s.load_mcp(mut c) }
+}

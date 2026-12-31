@@ -1,0 +1,309 @@
+namespace ui_app
+
+// Workspaces settings, switcher and live project membership. Workspace
+// definitions are device-local shared settings (one serialized `workspaces`
+// preference write); project filing is host-owned through the retryable
+// `project-command` set-workspace path.
+
+pub enum WorkspacesAction {
+    OpenCreate
+    OpenRename { id: str }
+    OpenDelete { id: str }
+    CloseDialog
+    NameInput { value: str }
+    NameSubmit
+    ConfirmDelete
+    OpenProjectPicker { id: str }
+    CloseProjectPicker
+    PickProjectWorkspace { project_id: str, workspace_id: str }
+    RetryAssignments
+    DismissError
+    RetrySave
+    DismissToast
+    ToggleSwitcher
+    ToggleFooter
+    CloseSwitcher
+    SwitchNext
+    PickSwitcher { id: str }
+}
+
+pub struct WorkspaceProjectAnchor {
+    pub id: str = ""
+    pub rect: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+}
+
+pub struct WorkspacesUi {
+    pub create_open: bool = false
+    pub rename_id: str = ""
+    pub delete_id: str = ""
+    pub name_draft: str = ""
+    pub project_picker: str = ""
+    pub project_anchors: Vec<WorkspaceProjectAnchor> = []
+    pub switcher_open: bool = false
+    pub footer_compact:bool=false
+    pub switcher_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn WorkspacesUi.project_anchor(ui: WorkspacesUi, project_id: str) -> Option<ui.Rect> {
+    for item in ui.project_anchors {
+        if item.id == project_id { return .Some(item.rect) }
+    }
+    .None
+}
+
+pub fn workspaces_page_overlay_open(s: Model) -> bool {
+    s.workspaces_ui.create_open || !s.workspaces_ui.rename_id.is_empty() ||
+        !s.workspaces_ui.delete_id.is_empty() || !s.workspaces_ui.project_picker.is_empty()
+}
+
+pub fn Model.workspaces_enter(mut s: Model) {
+    s.workspaces_ui.create_open = false
+    s.workspaces_ui.rename_id = ""
+    s.workspaces_ui.delete_id = ""
+    s.workspaces_ui.name_draft = ""
+    s.workspaces_ui.project_picker = ""
+    s.workspaces_ui.project_anchors.clear()
+    s.workspaces_ui.switcher_open = false
+    s.workspaces.toast = ""
+    s.workspaces.toast_tone = ""
+    s.update_workspaces()
+}
+
+pub fn Model.workspaces_leave(mut s: Model) {
+    s.workspaces_ui.create_open = false
+    s.workspaces_ui.rename_id = ""
+    s.workspaces_ui.delete_id = ""
+    s.workspaces_ui.name_draft = ""
+    s.workspaces_ui.project_picker = ""
+    s.workspaces_ui.project_anchors.clear()
+    s.workspaces.toast = ""
+    s.workspaces.toast_tone = ""
+}
+
+pub fn Model.update_workspaces(mut s: Model) {
+    let pending_workspace = s.prefs.pending && s.prefs.key == "workspaces"
+    if s.workspaces.save_inflight && !pending_workspace {
+        s.workspaces.save_inflight = false
+        if s.prefs.failed {
+            // An overlapping window may have seeded the definitions first.
+            // A failed bootstrap must never replace that window's list.
+            s.workspaces.save_failed = s.workspaces.save_user
+            if s.workspaces.save_user { s.workspaces.save_error = true }
+            s.prefs.failed = false
+        } else {
+            s.workspaces.save_failed = false
+        }
+    }
+    let active_page = s.page == .Settings && s.directory.active == "workspaces" && !s.directory.suspended
+    let _ = s.workspaces.reconcile(mut s.connection, active_page)
+    let _ = s.workspaces.sync_preferences(s.prefs.local, pending_workspace)
+    if !s.workspaces.initialized && s.connection.phase == .Live && (!s.workspaces.window.loaded || s.prefs.revision>0) {
+        let _ = s.workspaces.seed_defaults(s.connection, s.connection.nonce.clone(), s.connection.wall_ms)
+    }
+    if s.workspaces.save_wanted && !s.workspaces.save_inflight && !s.prefs.pending &&
+        (s.workspaces.save_user || active_page || s.workspaces.window.loaded) && !s.workspaces.desired_raw.is_empty() {
+        let value = s.workspaces.desired_raw.clone()
+        if s.prefs.start(mut s.connection, "workspaces", value) {
+            s.workspaces.save_inflight = true
+            s.workspaces.save_wanted = false
+            s.workspaces.save_failed = false
+            s.workspaces.save_error = false
+        } else {
+            s.workspaces.save_failed = true
+            s.workspaces.save_wanted = false
+            if s.workspaces.save_user { s.workspaces.save_error = true }
+        }
+    }
+    if active_page || s.workspaces.rows_stale {
+        let _ = s.workspaces.sync_rows(s.connection)
+    }
+    if s.page == .Settings && s.workspaces_ui.switcher_open { s.workspaces_ui.switcher_open = false }
+    if s.page==.Home || (s.surface==.Browser && s.page==.Start) {
+        s.overview.sync(s.connection,s.workspaces,s.prefs,s.catalog)
+    }
+}
+
+pub fn Model.follow_workspace_for_project(mut s: Model, project_id: str) {
+    if s.workspaces.rows_stale || s.workspaces.rows_connection_revision != s.connection.revision {
+        let _ = s.workspaces.sync_rows(s.connection)
+    }
+    let _ = s.workspaces.follow_project(project_id)
+}
+
+priv fn ws_switch_next(mut s: Model) {
+    let names = s.workspaces.filter.names
+    if names.len() != 2 {
+        s.workspaces_ui.switcher_open = false
+        return
+    }
+    let active = s.workspaces.filter.current(false).to_owned()
+    let next = if names[0].id == active { names[1].id.clone() } else { names[0].id.clone() }
+    let _ = s.workspaces.filter.select(next, false)
+    s.workspaces_ui.switcher_open = false
+}
+
+priv fn ws_close_dialogs(mut s: Model) {
+    s.workspaces_ui.create_open = false
+    s.workspaces_ui.rename_id = ""
+    s.workspaces_ui.delete_id = ""
+    s.workspaces_ui.name_draft = ""
+}
+
+pub fn Model.workspaces_action(mut s: Model, action: WorkspacesAction) {
+    let page_active = s.page == .Settings && s.directory.active == "workspaces" && !s.directory.suspended
+    match action {
+        .OpenCreate => {
+            if !page_active { return }
+            ws_close_dialogs(mut s)
+            s.workspaces_ui.project_picker = ""
+            s.workspaces_ui.create_open = true
+        }
+        .OpenRename { id } => {
+            if !page_active { return }
+            let name: Option<str> = .None
+            for item in s.workspaces.filter.names { if item.id == id { name = .Some(item.name.clone()); break } }
+            let .Some(value) = name else { return }
+            ws_close_dialogs(mut s)
+            s.workspaces_ui.rename_id = id.clone()
+            s.workspaces_ui.name_draft = value.clone()
+        }
+        .OpenDelete { id } => {
+            if !page_active { return }
+            if s.workspaces.filter.names.len() <= 1 {
+                s.workspaces.set_toast(s.catalog.text("Keep at least one workspace.").to_owned(), "warning")
+                return
+            }
+            if !s.workspaces.filter.ids.contains(id.clone()) { return }
+            ws_close_dialogs(mut s)
+            s.workspaces_ui.delete_id = id.clone()
+        }
+        .CloseDialog => {
+            ws_close_dialogs(mut s)
+        }
+        .NameInput { value } => {
+            if s.workspaces_ui.create_open || !s.workspaces_ui.rename_id.is_empty() {
+                s.workspaces_ui.name_draft = value.clone()
+            }
+        }
+        .NameSubmit => {
+            if !s.workspaces_ui.create_open && s.workspaces_ui.rename_id.is_empty() { return }
+            let trimmed = protocol.trim_js(s.workspaces_ui.name_draft)
+            if trimmed.is_empty() { return }
+            if s.workspaces_ui.create_open {
+                let prefix = if s.connection.nonce.is_empty() { "local" } else { s.connection.nonce.clone() }
+                let number = s.workspaces.next_id + 1
+                let id = "ws-${prefix}-$number"
+                while s.workspaces.filter.ids.contains(id) {
+                    number += 1
+                    id = "ws-${prefix}-$number"
+                }
+                s.workspaces.next_id = number
+                let now = if s.connection.wall_ms > 0 { s.connection.wall_ms } else { 0i64 }
+                let created = protocol.iso_from_ms(now)
+                if s.workspaces.create(trimmed, id, created) {
+                    s.workspaces_ui.create_open = false
+                    s.workspaces_ui.name_draft = ""
+                }
+            } else {
+                let id = s.workspaces_ui.rename_id.clone()
+                s.workspaces.rename(id, trimmed)
+                s.workspaces_ui.rename_id = ""
+                s.workspaces_ui.name_draft = ""
+            }
+        }
+        .ConfirmDelete => {
+            let id = s.workspaces_ui.delete_id.clone()
+            if id.is_empty() { return }
+            s.workspaces_ui.delete_id = ""
+            let outcome = s.workspaces.delete(mut s.connection, id)
+            if outcome is .Some(result) {
+                if result.moved.len() > 0 {
+                    let count = result.moved.len()
+                    let message = state.profile_render(s.catalog,
+                        "{movedCount, plural, one {Moved # project to {target}.} other {Moved # projects to {target}.}}",
+                        [("movedCount", "$count"), ("target", result.fallback_name.clone())])
+                    s.workspaces.set_toast(message, "info")
+                }
+            }
+            s.update_workspaces()
+        }
+        .OpenProjectPicker { id } => {
+            if !page_active { return }
+            if s.workspaces.assignments.pending_project(id) { return }
+            s.workspaces_ui.project_picker = id.clone()
+        }
+        .CloseProjectPicker => {
+            s.workspaces_ui.project_picker = ""
+        }
+        .PickProjectWorkspace { project_id, workspace_id } => {
+            if !page_active { return }
+            s.workspaces_ui.project_picker = ""
+            let _ = s.workspaces.assign_project(mut s.connection, project_id, workspace_id)
+            s.update_workspaces()
+        }
+        .RetryAssignments => {
+            if !page_active { return }
+            let _ = s.workspaces.assignments.retry(mut s.connection)
+            s.workspaces.rows_stale = true
+            s.update_workspaces()
+        }
+        .DismissError => {
+            s.workspaces.assignments.dismiss_error()
+            if s.workspaces.save_failed || s.workspaces.save_error {
+                s.workspaces.save_failed = false
+                s.workspaces.save_error = false
+                s.workspaces.save_wanted = false
+            }
+            s.update_workspaces()
+        }
+        .RetrySave => {
+            if !page_active { return }
+            if s.workspaces.save_failed || s.workspaces.save_error {
+                s.workspaces.save_failed = false
+                s.workspaces.save_error = false
+                s.workspaces.save_wanted = true
+                s.workspaces.save_user = true
+                s.update_workspaces()
+            }
+        }
+        .DismissToast => {
+            s.workspaces.toast = ""
+            s.workspaces.toast_tone = ""
+        }
+        .ToggleFooter=>{
+            s.workspaces_ui.switcher_open=false
+            s.workspaces_ui.footer_compact=!s.workspaces_ui.footer_compact
+            s.side_changed()
+        }
+        .ToggleSwitcher => {
+            if s.workspaces.filter.names.len() < 2 { return }
+            if s.workspaces.filter.names.len() == 2 {
+                ws_switch_next(mut s)
+                return
+            }
+            s.workspaces_ui.switcher_open = !s.workspaces_ui.switcher_open
+        }
+        .CloseSwitcher => {
+            s.workspaces_ui.switcher_open = false
+        }
+        .SwitchNext => {
+            ws_switch_next(mut s)
+        }
+        .PickSwitcher { id } => {
+            if s.workspaces_ui.switcher_open {
+                if s.workspaces.filter.select(id, false) {
+                    s.workspaces_ui.switcher_open = false
+                }
+            }
+        }
+    }
+    s.update_workspaces()
+}
+
+fn Model.pick_workspace_draft(mut s:Model,project:str) {
+    if !s.quick_drawing && !project.is_empty() {
+        s.follow_workspace_for_project(project)
+        s.workspaces.filter.remember(project)
+    }
+    s.draft(project)
+}

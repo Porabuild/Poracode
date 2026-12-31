@@ -1,0 +1,109 @@
+namespace poradrag.ui
+
+priv struct Page {
+    size:poradrag.Split
+    disabled:bool=false
+    commits:u64=0
+}
+
+impl ui.App<poradrag.SplitEvent> for Page {
+    fn draw(p:Page,mut v:ui.View<poradrag.SplitEvent>) {
+        let vertical=p.size.policy.axis==.Vertical
+        let span=if vertical {v.height()} else {v.width()}
+        let first=span*p.size.percent.to_f32()/100.0
+        let spec=Grip {disabled:p.disabled}
+        if vertical {
+            v.col("row",ui.Box {w:.Fill,h:.Fill}) {mut v=>
+                v.spacer("first",.Fill,.Fixed(first))
+                splitter(mut v,"grip","Resize split","",p.size,span,poraui.theme.Theme.dark(),spec) {event=>event}
+                v.spacer("second",.Fill,.Fill)
+            }
+        } else {
+            v.row("column",ui.Box {w:.Fill,h:.Fill}) {mut v=>
+                v.spacer("first",.Fixed(first),.Fill)
+                splitter(mut v,"grip","Resize split","",p.size,span,poraui.theme.Theme.dark(),spec) {event=>event}
+                v.spacer("second",.Fill,.Fill)
+            }
+        }
+    }
+
+    fn on(mut p:Page,event:poradrag.SplitEvent,mut _cmds:ui.Cmds<poradrag.SplitEvent>) {
+        if p.size.apply(event).is_some() {p.commits+=1}
+    }
+}
+
+@budget(max_heap_allocs:0)
+priv fn redraw(mut h:poraui.scene.Harness<Page,poradrag.SplitEvent>) {h.redraw()}
+
+test "splitter keeps its range owner, previews on drag and commits once when released outside" {
+    let h=poraui.scene.Harness.open<Page,poradrag.SplitEvent>(Page {size:poradrag.Split.new(poradrag.SplitPolicy {minimum:20.0})},480.0,400.0,true)
+    h.redraw()
+    let owner="row/grip/split-vertical"
+    let id=poraui.scene.id(owner)
+    assert h.speak(owner).contains("Resize split")
+    assert handle_axis(h.scene.slab.v.decl,id)==.Some(poradrag.Axis.Vertical)
+    let .Some(box)=h.find(owner) else {assert false;return}
+    assert box.h==10.0 && box.w==480.0 && box.y==200.0
+    assert h.find("row/grip/content/mark").is_none()
+    h.input(.Move {x:240.0,y:205.0})
+    h.redraw()
+    let .Some(hover)=h.find("row/grip/content/mark") else {assert false;return}
+    assert hover.w==36.0 && hover.h==3.0
+    h.input(.Down {x:240.0,y:205.0})
+    h.redraw()
+    assert h.model.size.dragging && h.model.commits==0
+    let .Some(drag)=h.find("row/grip/content/mark") else {assert false;return}
+    assert drag.w==52.0 && drag.h==3.0
+    h.input(.Move {x:240.0,y:265.0})
+    h.redraw()
+    assert h.model.size.percent==65.0 && h.model.size.committed==50.0
+    h.input(.Move {x:600.0,y:500.0})
+    h.input(.Up {x:600.0,y:500.0})
+    h.redraw()
+    assert !h.model.size.dragging && h.model.size.percent==80.0
+    assert !h.scene.focus_visible()
+    assert h.model.size.committed==80.0 && h.model.commits==1
+    for _i in 0..4 {h.redraw()}
+    let before=std.perf.heap_allocs()
+    redraw(mut h)
+    assert std.perf.heap_allocs()==before
+}
+
+test "splitter accepts axis keys and bounds but stays inert when disabled" {
+    let h=poraui.scene.Harness.open<Page,poradrag.SplitEvent>(Page {
+        size:poradrag.Split.new(poradrag.SplitPolicy {axis:.Horizontal,inverted:true})
+    },500.0,300.0,true)
+    h.redraw()
+    let name="column/grip/split-horizontal"
+    let id=poraui.scene.id(name)
+    assert handle_axis(h.scene.slab.v.decl,id)==.Some(poradrag.Axis.Horizontal)
+    let .Some(box)=h.find(name) else {assert false;return}
+    assert box.w==10.0 && box.h==300.0 && box.x==250.0
+    h.input(.Key {key:.Tab,mods:ui.Mods {}})
+    h.redraw()
+    assert h.scene.focused()==id && h.scene.focus_visible()
+    let .Some(target)=h.scene.slab.v.decl.find(id) else {assert false;return}
+    assert h.scene.slab.shown.focus_anchor==target
+    h.input(.Key {key:.Right,mods:ui.Mods {}})
+    h.redraw()
+    assert h.model.size.percent==48.0 && h.model.commits==1
+    h.input(.Key {key:.Up,mods:ui.Mods {}})
+    h.redraw()
+    assert h.model.size.percent==48.0 && h.model.commits==1
+    h.input(.Key {key:.Home,mods:ui.Mods {}})
+    h.redraw()
+    assert h.model.size.percent==15.0 && h.model.commits==2
+    h.input(.Key {key:.End,mods:ui.Mods {}})
+    h.redraw()
+    assert h.model.size.percent==85.0 && h.model.commits==3
+    h.model.disabled=true
+    h.redraw()
+    h.input(.Move {x:430.0,y:70.0})
+    h.input(.Down {x:430.0,y:70.0})
+    h.input(.Move {x:440.0,y:70.0})
+    h.input(.Up {x:440.0,y:70.0})
+    h.input(.Key {key:.Home,mods:ui.Mods {}})
+    h.redraw()
+    assert !h.model.size.dragging && h.model.commits==3
+    assert h.model.size.percent==85.0
+}

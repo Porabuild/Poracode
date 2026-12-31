@@ -1,0 +1,91 @@
+/// Structured references inside a plain-text prompt. The editor holds the
+/// same token that the reference flattens a chip to; sending splits the text
+/// at each token so the host still receives the typed segment.
+namespace protocol
+
+pub const PROMPT_LINK_LIMIT: u64 = 256u64
+
+/// Kinds a composer can insert inline. Review notes are appended separately.
+pub fn PromptSegment.inline_link(s: PromptSegment) -> bool {
+    match s.kind {
+        "skill" => !s.name.is_empty() && !s.invocation.is_empty() && !s.provider.is_empty() &&
+            (s.scope == "global" || s.scope == "project")
+        "file" => !s.path.is_empty()
+        "mcp" => !s.id.is_empty() && !s.name.is_empty()
+        "thread" => !s.thread_id.is_empty()
+        _ => false
+    }
+}
+
+/// A token ends at whitespace or closing punctuation, so `@src/a` never
+/// matches the front of `@src/app.ts` or of `@src/a-b`.
+priv fn link_ends(text: str, at: u64) -> bool {
+    if at >= text.len() { return true }
+    let next = std.text.decode_char(text, at)
+    if js_space(next.c) { return true }
+    // A sentence may close right after the token: "use @a." but not "@a.ts".
+    let closing = next.c == 44u32 || next.c == 46u32 || next.c == 59u32 || next.c == 58u32 || next.c == 33u32 ||
+        next.c == 63u32 || next.c == 41u32 || next.c == 93u32 || next.c == 125u32 || next.c == 34u32 || next.c == 39u32
+    if !closing { return false }
+    link_ends(text, at + next.len)
+}
+
+priv fn link_starts(before: std.text.Char) -> bool {
+    js_space(before) || before == 40u32 || before == 91u32 || before == 123u32 || before == 34u32 || before == 39u32
+}
+
+/// Longest link whose token starts at `at`, or none.
+priv fn link_at(text: str, at: u64, tokens: [str]) -> Option<u64> {
+    let best: Option<u64> = .None
+    let size = 0u64
+    for i in 0..tokens.len() {
+        let token = tokens[i]
+        if token.len() <= size || at + token.len() > text.len() { continue }
+        if !std.text.matches_at(text, at, token) || !link_ends(text, at + token.len()) { continue }
+        best = .Some(i)
+        size = token.len()
+    }
+    best
+}
+
+/// Split the prompt at every inserted reference. Text without a matching
+/// token returns as one verbatim text segment.
+pub fn link_prompt_segments(text: str, links: [PromptSegment]) -> Vec<PromptSegment> {
+    if text.is_empty() { return [] }
+    let tokens: Vec<str> = []
+    let kept: Vec<u64> = []
+    for i in 0..links.len() {
+        if !links[i].inline_link() || kept.len() >= PROMPT_LINK_LIMIT { continue }
+        let token = inline_prompt_text(links[i])
+        if trim_js(token).is_empty() { continue }
+        tokens.push(move token)
+        kept.push(i)
+    }
+    let out: Vec<PromptSegment> = []
+    let from = 0u64
+    let at = 0u64
+    let boundary = true
+    while kept.len() > 0 && at < text.len() {
+        if boundary && link_at(text, at, tokens) is .Some(found) {
+            if at > from { out.push(prompt_text(text[from..at].clone())) }
+            out.push(links[kept[found]].clone())
+            at += tokens[found].len()
+            from = at
+            boundary = false
+            continue
+        }
+        let decoded = std.text.decode_char(text, at)
+        boundary = link_starts(decoded.c)
+        at += decoded.len
+    }
+    if from < text.len() { out.push(prompt_text(text[from..text.len()].clone())) }
+    move out
+}
+
+/// Review notes and inline references travel in one list. Only the notes add
+/// their own text to the prompt; a reference is already part of it.
+pub fn appended_notes(items: [PromptSegment]) -> Vec<PromptSegment> {
+    let out: Vec<PromptSegment> = []
+    for item in items { if !item.inline_link() { out.push(item.clone()) } }
+    move out
+}

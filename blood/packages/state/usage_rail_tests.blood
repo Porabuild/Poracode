@@ -1,0 +1,93 @@
+namespace state
+
+test "usage rail includes pending and recoverable states and retains prior readings on authentication loss" {
+    for (status,participates) in [("ok",true),("app-not-running",true),("rate-limited",true),("quota-hit",true),
+        ("error",true),("auth-missing",false),("unsupported",false)] {
+        let q=Usage.read("{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"sample\",\"status\":\"$status\",\"windows\":[],\"fetchedAt\":0}]}")?
+        assert rail_usage_visible(q.find("sample"))==participates
+        assert rail_usage_visible(q.find("absent"))
+    }
+    let previous=Usage.read(r#"{"fromCache":true,"snapshots":[{"providerId":"sample","status":"auth-missing","fetchedAt":10,"windows":[{"id":"weekly","label":"Weekly","usedPercent":56}]}]}"#)?
+    assert rail_usage_visible(previous.find("sample"))
+    for source in ["cost","tokens","credits"] {
+        let old=Usage.read("{\"fromCache\":true,\"snapshots\":[{\"providerId\":\"sample\",\"status\":\"auth-missing\",\"fetchedAt\":1,\"windows\":[],\"$source\":{}}]}")?
+        assert rail_usage_visible(old.find("sample"))
+    }
+}
+
+priv fn rail_session() -> Connection {
+    let c=Connection.new()
+    c.host_id="owner"
+    c.phase=.Live
+    c.scopes=protocol.ALL_SCOPES
+    c.nonce="session"
+    c.epoch=1
+    move c
+}
+
+test "the remote rail stays scoped to its paired owner, read permissions and current connection" {
+    let c=rail_session()
+    let labels=Catalog.source()
+    let rail=UsageRail {inventory:[UsageIdentity {id:"local",label:"Desktop"}]}
+    rail.refresh(c,labels,false)
+    assert rail.visible && rail.indices.is_empty() && rail.remote
+    c.usage=Usage.read(quota_fixture())?
+    c.usage.revision=1
+    c.usage.epoch=c.epoch
+    rail.refresh(c,labels,false)
+    assert rail.all.len()==1 && rail.indices==[0u64]
+    assert rail.all[0].id=="agent:work" && rail.all[0].label=="agent:work"
+    assert !rail.all[0].open_label.contains("private")
+    let generation=rail.generation
+    rail.open=true
+    rail.selected="agent:work"
+    assert rail.matches(c,generation)
+    c.scopes=0
+    assert !rail.matches(c,generation)
+    rail.refresh(c,labels,false)
+    assert rail.all.is_empty() && rail.indices.is_empty() && rail.selected.is_empty() && !rail.open
+    assert rail.visible
+    c.scopes=protocol.ALL_SCOPES
+    c.host_id="second"
+    c.epoch+=1
+    c.usage=Usage {}
+    rail.refresh(c,labels,false)
+    assert !rail.matches(c,generation) && rail.all.is_empty()
+    assert rail.visible
+    rail.refresh(c,labels,true)
+    assert rail.all.len()==1 && rail.all[0].label=="Desktop"
+    assert !rail.remote
+    c.phase=.Recovering
+    rail.refresh(c,labels,true)
+    assert !rail.visible && rail.all.is_empty()
+}
+
+test "usage reorder splices visible ids around hidden and overflowed accounts and ignores disabled providers" {
+    let c=rail_session()
+    let labels=Catalog.source()
+    let rail=UsageRail {}
+    for i in 0..18u64 {
+        rail.inventory.push(UsageIdentity {id:"id-$i",label:"Agent $i"})
+    }
+    c.settings=r#"{"usage":{"disabledProviders":["id-1"],"providerOrder":["id-3","id-2","id-2","old","id-0"],"sidebarHiddenProviders":["id-2"]}}"#
+    rail.refresh(c,labels,true)
+    assert rail.all.len()==17 && rail.indices.len()==16 && rail.visible
+    assert rail.row_overflow=="+9" && rail.column_overflow[4]=="+12" && rail.column_overflow[0]=="+16"
+    assert rail.all[rail.indices[0]].id=="id-3"
+    assert rail.all[rail.indices[1]].id=="id-0"
+    assert rail.all[rail.indices[2]].id=="id-4"
+    let .Some(order)=rail.reordered(3,0,2) else {assert false;return}
+    assert order.len()==17 && order[0]=="id-0" && order[1]=="id-2" && order[2]=="id-4" && order[3]=="id-3"
+    assert order[4]=="id-5" && !order.contains("id-1")
+    assert rail.reordered(3,1,3).is_none() && rail.reordered(4,4,0).is_none()
+    assert rail.reordered(17,0,2).is_none() && rail.reordered(3,2,2).is_none()
+    let .Some(back)=rail.reordered(3,2,0) else {assert false;return}
+    assert back[0]=="id-4" && back[1]=="id-2" && back[2]=="id-3" && back[3]=="id-0"
+    let generation=rail.generation
+    rail.refresh(c,labels,true)
+    assert generation==rail.generation
+    c.settings=r#"{"usage":{"showInSidebar":false}}"#
+    c.refresh_picker()?
+    rail.refresh(c,labels,true)
+    assert !rail.visible && rail.indices.is_empty()
+}

@@ -1,0 +1,324 @@
+/// Experiment authority projection and lifecycle over the host's canonical
+/// `/api/experiments` routes. Every durable change is one explicit command
+/// with a stable id; optimistic paint is display-only and rolled back on a
+/// definite refusal. State is never written through a whole-map fallback.
+namespace state
+
+@derive(Copy, Eq)
+pub enum ExperimentAuthorityStatus { Idle, Ready, Unsupported, Offline, Failed }
+
+@derive(Copy, Eq)
+pub enum ExperimentIntentKind { Create, Crown, Rename, Remove, Cleanup }
+
+pub struct ExperimentIntent {
+    pub kind: ExperimentIntentKind
+    pub experiment_id: str = ""
+    pub thread_id: str = ""
+    pub title: str = ""
+    pub at: str = ""
+    pub disposition: str = "delete"
+    pub record: Option<protocol.Experiment> = .None
+    pub threads: str = ""
+    pub removed: Vec<str> = []
+    pub rebases: u64 = 0
+}
+
+priv struct ExperimentPending {
+    pub token: u64 = 0
+    pub command_id: str = ""
+    pub body: str = ""
+    pub intent: ExperimentIntent
+    pub record: Option<protocol.Experiment> = .None
+    pub baseline: Option<protocol.Experiment> = .None
+    pub starting_revision: str = ""
+    pub optimistic_seq: u64 = 0
+    pub uncertain_retries: u64 = 0
+    pub rebases: u64 = 0
+    pub uncertain_seen: bool = false
+}
+
+pub struct Experiments {
+    pub host: str = ""
+    pub epoch: u64 = 0
+    priv activation:Option<CatalogAuthority> = .None
+    pub revision: str = ""
+    pub records: Vec<protocol.Experiment> = []
+    pub local: u64 = 0
+    pub status: ExperimentAuthorityStatus = .Idle
+    pub error: str = ""
+    pub code: str = ""
+    pub loading: bool = false
+    pub read_token: u64 = 0
+    pub pending_create: str = ""
+    pub notice_code: str = ""
+    pub optimistic: u64 = 0
+    pub revision_seq: u64 = 0
+    priv pending_rebases: u64 = 0
+    priv read_seq: u64 = 0
+    priv pending: Option<ExperimentPending> = .None
+    priv queued: Option<ExperimentIntent> = .None
+}
+
+pub fn Experiments.new() -> Experiments { Experiments {} }
+
+fn Experiments.for_owner(s:Connection)->Experiments {
+    if !s.experiment_authority() {return Experiments {}}
+    Experiments {host:s.host_id.clone(),epoch:s.epoch,activation:.Some(CatalogAuthority.capture(s))}
+}
+
+pub fn Connection.experiment_authority(s: Connection) -> bool {
+    if s.phase != .Live || s.host_id.is_empty() || !s.permits("experiment-state") ||
+        !s.permits("experiment-command") { return false }
+    if !(s.descriptor is .Some(host) && host.experiments && (host.mode=="desktop" || host.mode=="cli")) { return false }
+    let .Some(graph) = s.contract else { return false }
+    graph.has("route.experiment-state.response") && graph.has("route.experiment-command.request")
+}
+
+pub fn Experiments.ready(x: Experiments, s: Connection) -> bool {
+    x.status==.Ready && x.activation is .Some(owner) && owner.matches(s) &&
+        !x.revision.is_empty() && s.experiment_authority()
+}
+
+pub fn Experiments.busy(x: Experiments) -> bool { x.pending.is_some() }
+
+pub fn Experiments.operation(x: Experiments) -> str {
+    let .Some(pending) = x.pending else { return "" }
+    match pending.intent.kind {
+        .Create => "create"
+        .Crown => "crown"
+        .Rename => "rename"
+        .Remove => "remove"
+        .Cleanup => "cleanup"
+    }
+}
+
+pub fn Experiments.queued(x: Experiments) -> bool { x.queued.is_some() }
+
+pub fn Experiments.find_index(x: Experiments, id: str) -> Option<u64> {
+    for i in 0..x.records.len() {
+        if x.records[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Experiments.record(x: Experiments, id: str) -> Option<view protocol.Experiment> from { x } {
+    for i in 0..x.records.len() {
+        if x.records[i].id == id { return .Some(x.records[i]) }
+    }
+    .None
+}
+
+pub fn Experiments.for_project(x: Experiments, project: str) -> Vec<u64> {
+    let result: Vec<u64> = []
+    for i in 0..x.records.len() {
+        if project.is_empty() || x.records[i].project_id == project { result.push(i) }
+    }
+    move result
+}
+
+pub fn Experiments.first_for_project(x: Experiments, project: str) -> str {
+    for item in x.records {
+        if project.is_empty() || item.project_id == project { return item.id.clone() }
+    }
+    ""
+}
+
+pub fn Experiments.find_thread(x: Experiments, thread_id: str) -> Option<view protocol.Experiment> from { x } {
+    for item in x.records {
+        if (item.candidates.any { candidate => candidate.thread_id == thread_id }) { return .Some(item) }
+    }
+    .None
+}
+
+pub fn Experiments.find_worktree(x: Experiments, project: str, path: str) -> Option<view protocol.Experiment> from { x } {
+    if path.is_empty() { return .None }
+    for item in x.records {
+        if item.project_id != project { continue }
+        if (item.candidates.any { candidate => candidate.worktree_state != .Removed && candidate.worktree_path == path }) {
+            return .Some(item)
+        }
+    }
+    .None
+}
+
+pub fn Experiments.candidate_order(x: Experiments, project: str) -> std.OrderedMap<str, u64> {
+    let order = std.OrderedMap.new<str, u64>()
+    for item in x.records {
+        if !project.is_empty() && item.project_id != project { continue }
+        for i in 0..item.candidates.len() {
+            order.insert(item.candidates[i].thread_id.clone(), i)
+        }
+    }
+    move order
+}
+
+pub fn Experiments.install(mut x: Experiments, record: protocol.Experiment) {
+    if x.find_index(record.id) is .Some(i) { x.records[i] = record.clone() }
+    else { x.records.push(record.clone()) }
+    x.revision_seq += 1
+}
+
+pub fn Experiments.replace_all(mut x: Experiments, records: Vec<protocol.Experiment>) {
+    x.records = records.clone()
+    x.revision_seq += 1
+}
+
+pub fn Experiments.remove_confirmed(mut x: Experiments, id: str) {
+    if x.find_index(id) is .Some(i) { let _ = x.records.try_remove(i); x.revision_seq += 1 }
+}
+
+pub fn Experiments.remove_project(mut x: Experiments, project: str) {
+    let before = x.records.len()
+    x.records.retain { item => item.project_id != project }
+    if x.records.len() != before { x.revision_seq += 1 }
+}
+
+pub fn Experiments.remap_project(mut x: Experiments, from: str, to: str) {
+    let changed = false
+    for i in 0..x.records.len() {
+        if x.records[i].project_id == from {
+            x.records[i].project_id = to.clone()
+            changed = true
+        }
+    }
+    if changed { x.revision_seq += 1 }
+}
+
+pub fn Experiments.reconcile(mut x: Experiments, projects: Set<str>) {
+    let before = x.records.len()
+    x.records.retain { item => projects.contains(item.project_id) }
+    if x.records.len() != before { x.revision_seq += 1 }
+}
+
+priv fn exp_path(id: str) -> str {
+    "/api/experiments/${protocol.encode_param(id)}/command"
+}
+
+/// Retire every pending transport callback when the selected host generation
+/// changes. A reply from the retired activation is never consumed or retried.
+pub fn Experiments.bind(mut x: Experiments, mut s: Connection) {
+    let same=x.activation is .Some(owner) && owner.matches(s)
+    if same && s.experiment_authority() {return}
+    if x.activation.is_none() && x.host.is_empty() && !s.experiment_authority() {return}
+    if same {
+        s.release_read(x.read_token)
+        if x.pending is .Some(old) {s.release_read(old.token)}
+    } else if x.epoch!=s.epoch {
+        s.retire_epoch(x.read_token,x.epoch)
+        if x.pending is .Some(old) {s.retire_epoch(old.token,x.epoch)}
+    }
+    let previous=x.local
+    let rev=x.revision_seq
+    x=Experiments {local:previous+1,revision_seq:rev+1,..Experiments.for_owner(s)}
+}
+
+pub fn Experiments.open(mut x: Experiments, mut s: Connection) {
+    x.bind(mut s)
+    x.refresh(mut s)
+}
+
+pub fn Experiments.close(mut x: Experiments, mut s: Connection) {
+    if x.read_token != 0 {
+        s.release_read(x.read_token)
+        x.read_token = 0
+        x.loading = false
+        x.read_seq = 0
+    }
+}
+
+pub fn Experiments.refresh(mut x: Experiments, mut s: Connection) {
+    x.bind(mut s)
+    if x.loading || x.read_token != 0 { return }
+    if !s.experiment_authority() {
+        if s.phase != .Live || s.descriptor is .None {
+            x.status = .Offline
+            x.code = "offline"
+            x.error = "The desktop's own server is not connected. The experiment change was not saved."
+        } else {
+            x.status = .Unsupported
+            x.code = "unsupported"
+            x.error = "Experiments are unavailable on this host. The change was not saved."
+        }
+        return
+    }
+    let .Ok(token) = try s.request_json("experiment-state", Command {}) else {
+        x.status = .Failed
+        x.code = "request"
+        x.error = "The experiment state could not be verified."
+        return
+    }
+    x.read_token = token
+    x.loading = true
+    x.read_seq = x.local
+}
+
+priv fn exp_contains_record(records: Vec<protocol.Experiment>, id: str) -> bool {
+    records.any { item => item.id == id }
+}
+
+pub fn Experiments.install_host_state(mut x: Experiments, incoming: protocol.ExperimentState) {
+    let kept: Vec<protocol.Experiment> = []
+    for i in 0..incoming.experiments.len() {
+        let item = incoming.experiments[i].clone()
+        if item.id == x.pending_create { x.pending_create = "" }
+        kept.push(move item)
+    }
+    if !x.pending_create.is_empty() && !exp_contains_record(kept, x.pending_create) {
+        if x.find_index(x.pending_create) is .Some(i) { kept.push(x.records[i].clone()) }
+    }
+    x.records = move kept
+    x.revision = incoming.revision.clone()
+    x.local += 1
+    x.revision_seq += 1
+    x.status = .Ready
+    x.error = ""
+    x.code = ""
+}
+
+pub fn Experiments.update(mut x: Experiments, mut s: Connection) {
+    x.bind(mut s)
+    if x.read_token != 0 {
+        let token = x.read_token
+        if s.receipt(token) is .Some(reply) {
+            x.read_token = 0
+            x.loading = false
+            let seq = x.read_seq
+            if reply.ok() {
+                let parsed: Option<protocol.ExperimentState> = try protocol.experiment_state(reply.data)
+                if parsed is .Some(next) {
+                    if seq != x.local {
+                        x.refresh(mut s)
+                    } else {
+                        x.install_host_state(next)
+                    }
+                } else {
+                    x.status = .Failed
+                    x.code = "invalid-response"
+                    x.error = "The experiment state could not be verified."
+                }
+            } else {
+                let code = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+                x.code = code.clone()
+                if (reply.code == 503 || reply.code == 404 || reply.code == 501) &&
+                    (code == "experiments_unavailable" || reply.code == 404 || reply.code == 501) {
+                    x.status = .Unsupported
+                    x.error = "Experiments are unavailable on this host. The change was not saved."
+                } else if reply.code == 413 || code == "experiments_too_large" {
+                    x.status = .Failed
+                    x.error = "The experiment state is too large to load or change safely."
+                } else {
+                    x.status = .Failed
+                    x.error = "The experiment state could not be verified."
+                }
+            }
+        }
+    }
+    if x.pending.is_some() {
+        let token = if x.pending is .Some(p) { p.token } else { 0u64 }
+        if token != 0 && s.receipt(token) is .Some(reply) {
+            let .Some(pending) = std.mem.replace(mut x.pending, .None) else { return }
+            x.on_command_reply(mut s, move pending, reply)
+        }
+    }
+    x.drain(mut s)
+}

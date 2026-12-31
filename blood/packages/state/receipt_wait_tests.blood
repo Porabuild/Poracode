@@ -1,0 +1,448 @@
+namespace state
+
+priv fn receipt_wait_test_record(id: str, next_state: str) -> DraftDeliveryRecord {
+    DraftDeliveryRecord {
+        id: id.clone(),
+        draft_id: "draft",
+        scope: "project",
+        revision: 1,
+        target: "host",
+        fingerprint: "draft",
+        state: next_state.clone()
+    }
+}
+
+priv fn receipt_wait_test_outbox(id: str, next_state: str) -> DraftDeliveryOutbox {
+    let outbox = draft_delivery_outbox_new()
+    let _ = outbox.admit(receipt_wait_test_record(id, next_state))
+    move outbox
+}
+
+test "receipt wait reads on receipt changes instead of polling every 100ms" {
+    let outbox = receipt_wait_test_outbox("receipt", "prepared")
+    let wait = receipt_wait_begin("receipt", protocol.RECEIPT_WAIT_DEFAULT_TIMEOUT_MS, 0, outbox)
+    let initial = receipt_wait_take_effects(mut wait)
+    assert initial.len() == 2 && initial[0].kind == .Subscribe && initial[1].kind == .ReadSubmission
+    assert initial[0].submission_id == "receipt" && initial[1].submission_id == "receipt"
+    let subscription_token = initial[0].subscription_token
+    assert subscription_token > 0 && initial[1].read_token > 0
+    assert initial[1].read_token != subscription_token
+    assert wait.subscription_token == subscription_token && wait.reads_started == 1
+    assert receipt_wait_next_deadline_ms(wait) == .Some(1000)
+    assert receipt_wait_complete_read(mut wait, initial[1].read_token, outbox.read("receipt"))
+    // Advancing 500ms does not trigger a 100ms poll or a fallback read.
+    assert !receipt_wait_tick(mut wait, 500)
+    assert wait.reads_started == 1
+    assert receipt_wait_take_effects(mut wait).is_empty()
+    assert receipt_wait_next_deadline_ms(wait) == .Some(1000)
+    // The outbox notification counter changes when the accepted receipt lands.
+    assert outbox.update("receipt", "accepted")
+    assert receipt_wait_observe(mut wait, outbox)
+    let changed = receipt_wait_take_effects(mut wait)
+    assert changed.len() == 1 && changed[0].kind == .ReadSubmission
+    assert changed[0].submission_id == "receipt"
+    assert changed[0].subscription_token == subscription_token
+    assert wait.reads_started == 2
+    assert !receipt_wait_observe(mut wait, outbox)
+    assert receipt_wait_take_effects(mut wait).is_empty()
+    assert receipt_wait_complete_outbox_read(mut wait, changed[0].read_token, outbox)
+    assert wait.status == .Accepted
+    let settled = receipt_wait_result(wait)
+    let .Some(result) = settled else { assert false; return }
+    assert result.status == .Accepted && result.failure.code.is_empty() && result.cause.is_empty()
+    assert receipt_wait_next_deadline_ms(wait).is_none()
+    assert wait.deadline_ms == 0 && wait.next_fallback_ms == 0 && !wait.subscribed
+    let released = receipt_wait_take_effects(mut wait)
+    assert released.len() == 1 && released[0].kind == .Unsubscribe
+    assert released[0].submission_id == "receipt"
+    assert released[0].subscription_token == subscription_token
+    // Retiring the accepted record afterwards must not disturb the settled wait.
+    assert outbox.discard_by_id("receipt")
+    assert !receipt_wait_observe(mut wait, outbox)
+    assert !receipt_wait_notify(mut wait, subscription_token)
+    assert !receipt_wait_tick(mut wait, 1000)
+    assert receipt_wait_take_effects(mut wait).is_empty()
+    assert wait.status == .Accepted
+}
+
+test "receipt wait rechecks a notification racing with the initial read" {
+    let outbox = receipt_wait_test_outbox("receipt", "prepared")
+    let wait = receipt_wait_begin("receipt", protocol.RECEIPT_WAIT_DEFAULT_TIMEOUT_MS, 0, outbox)
+    let initial = receipt_wait_take_effects(mut wait)
+    let subscription_token = initial[0].subscription_token
+    let first_token = initial[1].read_token
+    assert receipt_wait_notify(mut wait, subscription_token)
+    assert wait.refresh_pending && wait.reads_started == 1
+    assert receipt_wait_take_effects(mut wait).is_empty()
+    // A second notification while the queued recheck is already pending coalesces.
+    assert receipt_wait_notify(mut wait, subscription_token)
+    assert wait.reads_started == 1
+    assert receipt_wait_take_effects(mut wait).is_empty()
+    assert receipt_wait_complete_read(mut wait, first_token, outbox.read("receipt"))
+    let recheck = receipt_wait_take_effects(mut wait)
+    assert recheck.len() == 1 && recheck[0].kind == .ReadSubmission
+    let second_token = recheck[0].read_token
+    assert second_token != first_token && wait.reads_started == 2
+    assert wait.reading && !wait.refresh_pending
+    assert outbox.update("receipt", "accepted")
+    assert receipt_wait_complete_outbox_read(mut wait, second_token, outbox)
+    assert wait.status == .Accepted
+    let released = receipt_wait_take_effects(mut wait)
+    assert released.len() == 1 && released[0].kind == .Unsubscribe
+    assert released[0].subscription_token == subscription_token
+    assert receipt_wait_next_deadline_ms(wait).is_none()
+    assert !receipt_wait_notify(mut wait, subscription_token)
+    assert !receipt_wait_tick(mut wait, 1000)
+    assert receipt_wait_take_effects(mut wait).is_empty()
+    assert wait.reads_started == 2
+}
+
+test "receipt wait settles a failed or uncertain receipt and releases the subscription" {
+    for next_state in ["failed", "uncertain"] {
+        let outbox = receipt_wait_test_outbox("receipt", next_state)
+        let wait = receipt_wait_begin("receipt", protocol.RECEIPT_WAIT_DEFAULT_TIMEOUT_MS, 0, outbox)
+        let initial = receipt_wait_take_effects(mut wait)
+        let subscription_token = initial[0].subscription_token
+        assert receipt_wait_complete_outbox_read(mut wait, initial[1].read_token, outbox)
+        assert receipt_wait_next_deadline_ms(wait).is_none()
+        assert wait.deadline_ms == 0 && wait.next_fallback_ms == 0 && !wait.subscribed
+        let settled = receipt_wait_result(wait)
+        let .Some(result) = settled else { assert false; return }
+        assert result.cause.is_empty()
+        if next_state == "failed" {
+            assert wait.status == .Failed && result.status == .Failed
+            assert result.failure.message == DRAFT_DELIVERY_MSG_LAUNCH_FAILED
+            assert result.failure.code.is_empty() && result.failure.status == 0
+            assert !result.failure.request_may_have_committed
+        } else {
+            assert wait.status == .Uncertain && result.status == .Uncertain
+            assert result.failure.message.contains("Couldn't confirm")
+            assert result.failure.code == DRAFT_DELIVERY_CODE_OUTCOME_UNCERTAIN
+            assert result.failure.status == 409 && result.failure.request_may_have_committed
+        }
+        let released = receipt_wait_take_effects(mut wait)
+        assert released.len() == 1 && released[0].kind == .Unsubscribe
+        assert released[0].subscription_token == subscription_token
+        assert !receipt_wait_tick(mut wait, 1000)
+        assert !receipt_wait_notify(mut wait, subscription_token)
+        assert receipt_wait_take_effects(mut wait).is_empty()
+    }
+}
+
+test "receipt wait treats a missing receipt or read failure as unknown delivery" {
+    let empty_outbox = draft_delivery_outbox_new()
+    let missing = receipt_wait_begin("receipt", protocol.RECEIPT_WAIT_DEFAULT_TIMEOUT_MS, 0,
+        empty_outbox)
+    let missing_initial = receipt_wait_take_effects(mut missing)
+    assert receipt_wait_complete_read(mut missing, missing_initial[1].read_token, .None)
+    assert missing.status == .Uncertain
+    let missing_result = receipt_wait_result(missing)
+    let .Some(absent) = missing_result else { assert false; return }
+    assert absent.failure.code == DRAFT_DELIVERY_CODE_OUTCOME_UNCERTAIN
+    assert absent.failure.message.contains("Couldn't confirm")
+    assert absent.failure.status == 409 && absent.failure.request_may_have_committed
+    assert absent.cause.is_empty()
+    let missing_released = receipt_wait_take_effects(mut missing)
+    assert missing_released.len() == 1 && missing_released[0].kind == .Unsubscribe
+    assert receipt_wait_next_deadline_ms(missing).is_none()
+    assert missing.deadline_ms == 0 && missing.next_fallback_ms == 0
+    let outbox = receipt_wait_test_outbox("receipt", "prepared")
+    let failed_read = receipt_wait_begin("receipt", protocol.RECEIPT_WAIT_DEFAULT_TIMEOUT_MS, 0,
+        outbox)
+    let failed_initial = receipt_wait_take_effects(mut failed_read)
+    assert receipt_wait_fail_read(mut failed_read, failed_initial[1].read_token,
+        "storage unavailable")
+    assert failed_read.status == .Uncertain
+    let failed_result = receipt_wait_result(failed_read)
+    let .Some(unavailable) = failed_result else { assert false; return }
+    assert unavailable.status == .Uncertain
+    assert unavailable.failure.code == DRAFT_DELIVERY_CODE_OUTCOME_UNCERTAIN
+    assert unavailable.failure.message.contains("Couldn't confirm")
+    assert unavailable.failure.status == 409 && unavailable.failure.request_may_have_committed
+    assert unavailable.cause == "storage unavailable"
+    let failed_released = receipt_wait_take_effects(mut failed_read)
+    assert failed_released.len() == 1 && failed_released[0].kind == .Unsubscribe
+    assert missing_released.len() + failed_released.len() == 2
+    assert receipt_wait_next_deadline_ms(failed_read).is_none()
+}
+
+test "receipt wait retains conservative polling when no notification arrives" {
+    let outbox = receipt_wait_test_outbox("receipt", "prepared")
+    let wait = receipt_wait_begin("receipt", protocol.RECEIPT_WAIT_DEFAULT_TIMEOUT_MS, 0, outbox)
+    let initial = receipt_wait_take_effects(mut wait)
+    assert receipt_wait_complete_read(mut wait, initial[1].read_token, outbox.read("receipt"))
+    assert receipt_wait_next_deadline_ms(wait) == .Some(1000)
+    assert !receipt_wait_tick(mut wait, 10)
+    assert wait.reads_started == 1
+    // The receipt changes silently, without a notification or outbox observation.
+    assert outbox.update("receipt", "accepted")
+    assert wait.reads_started == 1
+    assert receipt_wait_next_deadline_ms(wait) == .Some(1000)
+    assert receipt_wait_tick(mut wait, 1000)
+    let polled = receipt_wait_take_effects(mut wait)
+    assert polled.len() == 1 && polled[0].kind == .ReadSubmission
+    assert wait.reads_started == 2
+    assert receipt_wait_complete_outbox_read(mut wait, polled[0].read_token, outbox)
+    assert wait.status == .Accepted
+    let released = receipt_wait_take_effects(mut wait)
+    assert released.len() == 1 && released[0].kind == .Unsubscribe
+    assert receipt_wait_next_deadline_ms(wait).is_none()
+    assert wait.deadline_ms == 0 && wait.next_fallback_ms == 0 && !wait.subscribed
+}
+
+test "receipt wait keeps the ten-minute unknown-outcome deadline and clears every timer" {
+    let outbox = receipt_wait_test_outbox("receipt", "prepared")
+    let wait = receipt_wait_begin("receipt", protocol.RECEIPT_WAIT_DEFAULT_TIMEOUT_MS, 0, outbox)
+    let initial = receipt_wait_take_effects(mut wait)
+    let subscription_token = initial[0].subscription_token
+    assert receipt_wait_complete_outbox_read(mut wait, initial[1].read_token, outbox)
+    for _ in 0..599 {
+        let deadline = receipt_wait_next_deadline_ms(wait)
+        let .Some(due) = deadline else { assert false; return }
+        assert receipt_wait_tick(mut wait, due)
+        let reads = receipt_wait_take_effects(mut wait)
+        assert reads.len() == 1 && reads[0].kind == .ReadSubmission
+        assert receipt_wait_complete_outbox_read(mut wait, reads[0].read_token, outbox)
+        assert wait.status == .Waiting
+    }
+    assert wait.reads_started == 600
+    assert receipt_wait_next_deadline_ms(wait) == .Some(600000)
+    // The deadline was registered before the interval, so it wins at 600000ms
+    // without issuing another fallback read.
+    assert receipt_wait_tick(mut wait, 600000)
+    assert wait.status == .Uncertain
+    let settled = receipt_wait_result(wait)
+    let .Some(result) = settled else { assert false; return }
+    assert result.status == .Uncertain
+    assert result.failure.code == DRAFT_DELIVERY_CODE_OUTCOME_UNCERTAIN
+    assert result.failure.message.contains("Couldn't confirm")
+    assert result.failure.status == 409 && result.failure.request_may_have_committed
+    assert wait.reads_started == 600
+    assert wait.deadline_ms == 0 && wait.next_fallback_ms == 0 && !wait.subscribed
+    assert receipt_wait_next_deadline_ms(wait).is_none()
+    let released = receipt_wait_take_effects(mut wait)
+    assert released.len() == 1 && released[0].kind == .Unsubscribe
+    assert released[0].subscription_token == subscription_token
+    // Late accepted receipts and timers cannot revive the settled wait.
+    assert outbox.update("receipt", "accepted")
+    assert !receipt_wait_observe(mut wait, outbox)
+    assert !receipt_wait_complete_outbox_read(mut wait, initial[1].read_token, outbox)
+    assert !receipt_wait_notify(mut wait, subscription_token)
+    assert !receipt_wait_tick(mut wait, 600001)
+    assert receipt_wait_take_effects(mut wait).is_empty()
+    assert wait.status == .Uncertain
+}
+
+test "receipt wait allows worktree provisioning and provider startup to finish before the receipt deadline" {
+    let outbox = receipt_wait_test_outbox("receipt", "prepared")
+    let wait = receipt_wait_begin("receipt", protocol.RECEIPT_WAIT_WORKTREE_LAUNCH_TIMEOUT_MS, 0,
+        outbox)
+    let initial = receipt_wait_take_effects(mut wait)
+    assert receipt_wait_complete_outbox_read(mut wait, initial[1].read_token, outbox)
+    for _ in 0..660 {
+        let deadline = receipt_wait_next_deadline_ms(wait)
+        let .Some(due) = deadline else { assert false; return }
+        assert receipt_wait_tick(mut wait, due)
+        let reads = receipt_wait_take_effects(mut wait)
+        assert reads.len() == 1 && reads[0].kind == .ReadSubmission
+        assert receipt_wait_complete_outbox_read(mut wait, reads[0].read_token, outbox)
+        assert wait.status == .Waiting
+        if due == 600000 {
+            // Past the ten-minute default deadline the worktree launch still waits.
+            assert receipt_wait_result(wait).is_none()
+            assert wait.deadline_ms == protocol.RECEIPT_WAIT_WORKTREE_LAUNCH_TIMEOUT_MS
+        }
+    }
+    assert wait.status == .Waiting && receipt_wait_result(wait).is_none()
+    assert receipt_wait_next_deadline_ms(wait) == .Some(661000)
+    assert outbox.update("receipt", "accepted")
+    assert receipt_wait_tick(mut wait, 661000)
+    let polled = receipt_wait_take_effects(mut wait)
+    assert polled.len() == 1 && polled[0].kind == .ReadSubmission
+    assert receipt_wait_complete_outbox_read(mut wait, polled[0].read_token, outbox)
+    assert wait.status == .Accepted
+    let released = receipt_wait_take_effects(mut wait)
+    assert released.len() == 1 && released[0].kind == .Unsubscribe
+    assert receipt_wait_next_deadline_ms(wait).is_none()
+    assert wait.deadline_ms == 0 && wait.next_fallback_ms == 0 && !wait.subscribed
+}
+
+test "receipt wait preserves identities and ignores stale reads mismatched receipts and late replies" {
+    let outbox = receipt_wait_test_outbox("receipt", "prepared")
+    let wait = receipt_wait_begin("receipt", protocol.RECEIPT_WAIT_DEFAULT_TIMEOUT_MS, 0, outbox)
+    let initial = receipt_wait_take_effects(mut wait)
+    let subscription_token = initial[0].subscription_token
+    let first_token = initial[1].read_token
+    assert !receipt_wait_complete_read(mut wait, first_token + 9,
+        .Some(receipt_wait_test_record("receipt", "accepted")))
+    assert wait.status == .Waiting && wait.reading
+    assert receipt_wait_take_effects(mut wait).is_empty()
+    assert !receipt_wait_notify(mut wait, subscription_token + 5)
+    assert !wait.refresh_pending
+    assert receipt_wait_notify(mut wait, subscription_token)
+    assert receipt_wait_complete_read(mut wait, first_token, outbox.read("receipt"))
+    let recheck = receipt_wait_take_effects(mut wait)
+    assert recheck.len() == 1 && recheck[0].kind == .ReadSubmission
+    let second_token = recheck[0].read_token
+    assert second_token != first_token
+    // The older token cannot complete the newer in-flight read.
+    assert !receipt_wait_complete_read(mut wait, first_token,
+        .Some(receipt_wait_test_record("receipt", "accepted")))
+    assert wait.status == .Waiting && wait.reading
+    assert receipt_wait_take_effects(mut wait).is_empty()
+    // A receipt bound to another submission identity is not accepted.
+    assert receipt_wait_complete_read(mut wait, second_token,
+        .Some(receipt_wait_test_record("other", "accepted")))
+    assert wait.status == .Uncertain
+    let settled = receipt_wait_result(wait)
+    let .Some(result) = settled else { assert false; return }
+    assert result.status == .Uncertain
+    assert result.failure.code == DRAFT_DELIVERY_CODE_OUTCOME_UNCERTAIN
+    let released = receipt_wait_take_effects(mut wait)
+    assert released.len() == 1 && released[0].kind == .Unsubscribe
+    assert released[0].subscription_token == subscription_token
+    assert !receipt_wait_complete_read(mut wait, second_token,
+        .Some(receipt_wait_test_record("receipt", "accepted")))
+    assert !receipt_wait_fail_read(mut wait, second_token, "late failure")
+    assert wait.status == .Uncertain && receipt_wait_take_effects(mut wait).is_empty()
+    // A malformed format version is unknown delivery, never accepted.
+    let invalid = DraftDeliveryRecord {
+        format_version: protocol.DRAFT_DELIVERY_FORMAT_VERSION + 1,
+        id: "receipt",
+        state: "accepted"
+    }
+    let empty = draft_delivery_outbox_new()
+    let format_wait = receipt_wait_begin("receipt", protocol.RECEIPT_WAIT_DEFAULT_TIMEOUT_MS, 0,
+        empty)
+    let format_initial = receipt_wait_take_effects(mut format_wait)
+    assert receipt_wait_complete_read(mut format_wait, format_initial[1].read_token,
+        .Some(invalid))
+    assert format_wait.status == .Uncertain
+    let format_released = receipt_wait_take_effects(mut format_wait)
+    assert format_released.len() == 1 && format_released[0].kind == .Unsubscribe
+}
+
+test "receipt wait settles accepted reads racing notifications without a late recheck" {
+    let outbox = receipt_wait_test_outbox("receipt", "prepared")
+    let wait = receipt_wait_begin("receipt", protocol.RECEIPT_WAIT_DEFAULT_TIMEOUT_MS, 0, outbox)
+    let initial = receipt_wait_take_effects(mut wait)
+    let subscription_token = initial[0].subscription_token
+    assert receipt_wait_notify(mut wait, subscription_token)
+    assert receipt_wait_notify(mut wait, subscription_token)
+    assert wait.refresh_pending && wait.reads_started == 1
+    assert outbox.update("receipt", "accepted")
+    assert receipt_wait_complete_outbox_read(mut wait, initial[1].read_token, outbox)
+    assert wait.status == .Accepted && wait.reads_started == 1
+    assert !wait.refresh_pending && !wait.reading
+    let released = receipt_wait_take_effects(mut wait)
+    assert released.len() == 1 && released[0].kind == .Unsubscribe
+    assert receipt_wait_next_deadline_ms(wait).is_none()
+    assert !receipt_wait_tick(mut wait, 1000)
+    assert receipt_wait_take_effects(mut wait).is_empty()
+}
+
+test "receipt wait treats retirement from the outbox as unknown delivery and ignores later outbox changes" {
+    let outbox = receipt_wait_test_outbox("receipt", "prepared")
+    let wait = receipt_wait_begin("receipt", protocol.RECEIPT_WAIT_DEFAULT_TIMEOUT_MS, 0, outbox)
+    let initial = receipt_wait_take_effects(mut wait)
+    assert receipt_wait_complete_outbox_read(mut wait, initial[1].read_token, outbox)
+    assert outbox.discard_by_id("receipt")
+    assert receipt_wait_observe(mut wait, outbox)
+    let recheck = receipt_wait_take_effects(mut wait)
+    assert recheck.len() == 1 && recheck[0].kind == .ReadSubmission
+    assert receipt_wait_complete_outbox_read(mut wait, recheck[0].read_token, outbox)
+    assert wait.status == .Uncertain
+    let settled = receipt_wait_result(wait)
+    let .Some(result) = settled else { assert false; return }
+    assert result.failure.code == DRAFT_DELIVERY_CODE_OUTCOME_UNCERTAIN
+    assert result.failure.message.contains("Couldn't confirm")
+    let released = receipt_wait_take_effects(mut wait)
+    assert released.len() == 1 && released[0].kind == .Unsubscribe
+    assert receipt_wait_next_deadline_ms(wait).is_none()
+    let unrelated = receipt_wait_test_outbox("other", "accepted")
+    assert !receipt_wait_observe(mut wait, unrelated)
+    assert receipt_wait_result(wait).is_some()
+    assert !receipt_wait_tick(mut wait, 1000)
+    assert receipt_wait_take_effects(mut wait).is_empty()
+}
+
+test "receipt wait cancels releases the subscription and timers and ignores late receipts" {
+    let outbox = receipt_wait_test_outbox("receipt", "prepared")
+    let wait = receipt_wait_begin("receipt", protocol.RECEIPT_WAIT_DEFAULT_TIMEOUT_MS, 0, outbox)
+    let initial = receipt_wait_take_effects(mut wait)
+    let subscription_token = initial[0].subscription_token
+    let first_token = initial[1].read_token
+    assert receipt_wait_notify(mut wait, subscription_token)
+    assert receipt_wait_cancel(mut wait)
+    assert wait.status == .Cancelled && !wait.subscribed && !wait.reading
+    assert !wait.refresh_pending && wait.read_token == 0
+    assert wait.deadline_ms == 0 && wait.next_fallback_ms == 0
+    assert receipt_wait_next_deadline_ms(wait).is_none()
+    let settled = receipt_wait_result(wait)
+    let .Some(result) = settled else { assert false; return }
+    assert result.status == .Cancelled && result.failure.code.is_empty() && result.cause.is_empty()
+    let released = receipt_wait_take_effects(mut wait)
+    assert released.len() == 1 && released[0].kind == .Unsubscribe
+    assert released[0].subscription_token == subscription_token
+    assert !receipt_wait_cancel(mut wait)
+    assert !receipt_wait_notify(mut wait, subscription_token)
+    assert !receipt_wait_complete_outbox_read(mut wait, first_token, outbox)
+    assert !receipt_wait_fail_read(mut wait, first_token, "late failure")
+    assert !receipt_wait_tick(mut wait, 1000)
+    assert !receipt_wait_observe(mut wait, outbox)
+    assert receipt_wait_take_effects(mut wait).is_empty()
+    assert wait.status == .Cancelled
+}
+
+test "receipt wait schedules the precise next deadline across fallback ticks and deadline expiry" {
+    let outbox = receipt_wait_test_outbox("receipt", "prepared")
+    let wait = receipt_wait_begin("receipt", 2500, 5000, outbox)
+    let initial = receipt_wait_take_effects(mut wait)
+    assert wait.deadline_ms == 7500 && wait.next_fallback_ms == 6000
+    assert receipt_wait_next_deadline_ms(wait) == .Some(6000)
+    assert receipt_wait_complete_outbox_read(mut wait, initial[1].read_token, outbox)
+    assert !receipt_wait_tick(mut wait, 5999)
+    assert receipt_wait_tick(mut wait, 6000)
+    let first_poll = receipt_wait_take_effects(mut wait)
+    assert first_poll.len() == 1 && first_poll[0].kind == .ReadSubmission
+    assert receipt_wait_next_deadline_ms(wait) == .Some(7000)
+    assert receipt_wait_complete_outbox_read(mut wait, first_poll[0].read_token, outbox)
+    // A late timer keeps the periodic fallback cadence rather than drifting.
+    assert receipt_wait_tick(mut wait, 7500)
+    assert wait.status == .Uncertain && wait.reads_started == 2
+    assert receipt_wait_next_deadline_ms(wait).is_none()
+    let released = receipt_wait_take_effects(mut wait)
+    assert released.len() == 1 && released[0].kind == .Unsubscribe
+    let late = receipt_wait_test_outbox("receipt", "prepared")
+    let drifting = receipt_wait_begin("receipt", 10000, 0, late)
+    let drift_initial = receipt_wait_take_effects(mut drifting)
+    assert receipt_wait_complete_outbox_read(mut drifting, drift_initial[1].read_token, late)
+    assert receipt_wait_next_deadline_ms(drifting) == .Some(1000)
+    assert receipt_wait_tick(mut drifting, 1500)
+    let drift_poll = receipt_wait_take_effects(mut drifting)
+    assert drift_poll.len() == 1 && drift_poll[0].kind == .ReadSubmission
+    assert drifting.next_fallback_ms == 2000
+    assert receipt_wait_next_deadline_ms(drifting) == .Some(2000)
+}
+
+test "receipt wait expires a worktree launch at the full worktree and startup deadline" {
+    let outbox = receipt_wait_test_outbox("receipt", "prepared")
+    let wait = receipt_wait_begin("receipt", protocol.RECEIPT_WAIT_WORKTREE_LAUNCH_TIMEOUT_MS, 0,
+        outbox)
+    let initial = receipt_wait_take_effects(mut wait)
+    assert receipt_wait_complete_outbox_read(mut wait, initial[1].read_token, outbox)
+    assert wait.deadline_ms == 1320000
+    assert receipt_wait_tick(mut wait, 1319999)
+    let final_poll = receipt_wait_take_effects(mut wait)
+    assert final_poll.len() == 1 && final_poll[0].kind == .ReadSubmission
+    assert receipt_wait_next_deadline_ms(wait) == .Some(1320000)
+    assert receipt_wait_complete_outbox_read(mut wait, final_poll[0].read_token, outbox)
+    assert receipt_wait_tick(mut wait, 1320000)
+    assert wait.status == .Uncertain && wait.reads_started == 2
+    let settled = receipt_wait_result(wait)
+    let .Some(result) = settled else { assert false; return }
+    assert result.failure.code == DRAFT_DELIVERY_CODE_OUTCOME_UNCERTAIN
+    assert receipt_wait_next_deadline_ms(wait).is_none()
+    let released = receipt_wait_take_effects(mut wait)
+    assert released.len() == 1 && released[0].kind == .Unsubscribe
+}

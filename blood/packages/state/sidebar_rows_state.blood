@@ -1,0 +1,283 @@
+namespace state
+
+/// The flat list's view selection, drafted project, persisted filter, shared
+/// collapse state, pagination limits, and recent project choices.
+@derive(Eq)
+pub enum SidebarRowsView {
+    Home
+    Draft { project_id: str }
+    Thread { panes: Vec<str> = [], focused: str = "" }
+    Other
+}
+
+/// Portable flat-sidebar UI state: view/drafts, filter, collapse state, limits, and recency.
+pub struct SidebarRowsUiState {
+    pub active_workspace: str = ""
+    pub collapsed_worktrees: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    pub thread_list_limits: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    pub flat_filter: Option<Vec<str>> = .None
+    pub flat_list_show_done: bool = false
+    pub last_used: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    pub last_project_by_workspace: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub view: SidebarRowsView = .Home
+    pub last_draft_project: str = ""
+    pub drafts: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub draft_discard_requests: Vec<str> = []
+}
+
+/// Default empty flat-sidebar UI state.
+pub fn sidebar_rows_ui_state() -> SidebarRowsUiState { SidebarRowsUiState {} }
+
+/// Parses a draft pane id (`draft:<projectId>#<suffix>`).
+pub fn sidebar_rows_parse_draft_project_id(id: str) -> Option<str> {
+    if !id.starts_with("draft:") { return .None }
+    let rest: view str = id[6..]
+    let separator = rest.find("#") ?? rest.len()
+    .Some(rest[0..separator].clone())
+}
+
+/// Reads one collapse flag using the shared defaults.
+pub fn sidebar_rows_ui_is_collapsed(ui: SidebarRowsUiState, key: str) -> bool {
+    sidebar_rows_is_group_collapsed(ui.collapsed_worktrees, key)
+}
+
+/// Sets one collapse flag in the shared map.
+pub fn sidebar_rows_ui_set_collapsed(mut ui: SidebarRowsUiState, key: str, collapsed: bool) {
+    if sidebar_rows_ui_is_collapsed(ui, key) == collapsed &&
+        ui.collapsed_worktrees.contains(key) {
+        return
+    }
+    ui.collapsed_worktrees.insert(key.clone(), collapsed)
+}
+
+/// Toggles one collapse flag and returns its new state.
+pub fn sidebar_rows_ui_toggle_collapsed(mut ui: SidebarRowsUiState, key: str) -> bool {
+    let collapsed = !sidebar_rows_ui_is_collapsed(ui, key)
+    ui.collapsed_worktrees.insert(key.clone(), collapsed)
+    collapsed
+}
+
+/// Current page size for a project section or the flat list's Done section.
+pub fn sidebar_rows_ui_limit(ui: SidebarRowsUiState, scope: str, page_size: u64) -> u64 {
+    ui.thread_list_limits.get_cloned(scope) ?? page_size
+}
+
+/// Reveals one more page for `scope` (defaulting the first reveal to one page)
+/// and returns the new limit. Unset limits start at `page_size + page_size`,
+/// matching the existing sidebar store (flat Done: 20 -> 40).
+pub fn sidebar_rows_ui_reveal_more(
+    mut ui: SidebarRowsUiState,
+    scope: str,
+    page_size: u64,
+) -> u64 {
+    let current = ui.thread_list_limits.get_cloned(scope) ?? page_size
+    let next = current.saturating_add(page_size)
+    ui.thread_list_limits.insert(scope.clone(), next)
+    next
+}
+
+/// Normalizes a persisted project selection: empty selections mean all (None)
+/// and duplicate ids collapse in first-seen order. Returns whether it changed.
+pub fn sidebar_rows_ui_set_filter(mut ui: SidebarRowsUiState, ids: Option<Vec<str>>) -> bool {
+    let next: Option<Vec<str>> = match ids {
+        .None => .None,
+        .Some(list) => {
+            if list.is_empty() {
+                .None
+            } else {
+                let unique: Vec<str> = []
+                for id in list {
+                    if !sidebar_rows_id_list_contains(unique, id) { unique.push(id.clone()) }
+                }
+                .Some(unique)
+            }
+        }
+    }
+    if ui.flat_filter == next { return false }
+    ui.flat_filter = move next
+    true
+}
+
+/// Records the most recent environment chosen for a logical project, capped at
+/// 200 remembered ids like the project-group store.
+pub fn sidebar_rows_ui_mark_project_used(
+    mut ui: SidebarRowsUiState,
+    project_id: str,
+    at: u64,
+) {
+    ui.last_used.insert(project_id.clone(), at)
+    if ui.last_used.len() <= 200 { return }
+    let entries: Vec<(str, u64)> = []
+    for key in ui.last_used.keys() {
+        entries.push((key.clone(), ui.last_used.get_cloned(key) ?? 0))
+    }
+    entries.sort_by { a, b =>
+        if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { .Equal }
+    }
+    let kept: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    let limit = std.num.min(entries.len(), 200)
+    for i in 0..limit { kept.insert(entries[i].0.clone(), entries[i].1) }
+    ui.last_used = move kept
+}
+
+/// Remembers the active workspace's deliberate project choice.
+pub fn sidebar_rows_ui_remember_project(mut ui: SidebarRowsUiState, project_id: str) {
+    ui.last_project_by_workspace.insert(ui.active_workspace.clone(), project_id.clone())
+}
+
+/// The project a draft should re-open: focused draft pane, any draft pane, or
+/// the last opened unsubmitted draft.
+pub fn sidebar_rows_view_open_draft_project(ui: SidebarRowsUiState) -> Option<str> {
+    match ui.view {
+        .Draft { project_id } => .Some(project_id.clone()),
+        .Thread { panes, focused } => {
+            let active = if !focused.is_empty() && panes.contains(focused) {
+                focused.clone()
+            } else if panes.is_empty() {
+                ""
+            } else {
+                panes[0].clone()
+            }
+            if sidebar_rows_parse_draft_project_id(active) is .Some(id) { return .Some(id) }
+            for pane in panes {
+                if sidebar_rows_parse_draft_project_id(pane) is .Some(id) { return .Some(id) }
+            }
+            if ui.last_draft_project.is_empty() { .None } else { .Some(ui.last_draft_project.clone()) }
+        }
+        _ => if ui.last_draft_project.is_empty() { .None } else { .Some(ui.last_draft_project.clone()) }
+    }
+}
+
+/// Opens a draft view and records it as the last open draft project.
+pub fn sidebar_rows_ui_open_draft(mut ui: SidebarRowsUiState, project_id: str) {
+    ui.view = .Draft { project_id: project_id.clone() }
+    ui.last_draft_project = project_id.clone()
+}
+
+/// Opens a thread, replacing the active pane while preserving a remembered draft.
+pub fn sidebar_rows_ui_open_thread(mut ui: SidebarRowsUiState, thread_id: str) {
+    let current = ui.view.clone()
+    match current {
+        .Thread { panes, .. } => {
+            if panes.contains(thread_id) {
+                ui.view = .Thread { panes: panes.clone(), focused: thread_id.clone() }
+                return
+            }
+            if !panes.is_empty() {
+                let next: Vec<str> = []
+                next.push(thread_id.clone())
+                for i in 1..panes.len() { next.push(panes[i].clone()) }
+                ui.view = .Thread { panes: move next, focused: thread_id.clone() }
+                return
+            }
+        }
+        _ => {}
+    }
+    let panes: Vec<str> = [thread_id.clone()]
+    ui.view = .Thread { panes, focused: thread_id.clone() }
+}
+
+priv fn sidebar_rows_ui_discard_draft(mut ui: SidebarRowsUiState, project_id: str) {
+    let _ = ui.drafts.remove(project_id)
+    if !sidebar_rows_id_list_contains(ui.draft_discard_requests, project_id) {
+        ui.draft_discard_requests.push(project_id.clone())
+    }
+}
+
+/// Opening a new draft drops unsent content from a draft pane it replaces.
+pub fn sidebar_rows_ui_discard_replaced_drafts(mut ui: SidebarRowsUiState, target_project_id: str) {
+    let current = ui.view.clone()
+    match current {
+        .Draft { project_id } => {
+            if project_id != target_project_id {
+                sidebar_rows_ui_discard_draft(mut ui, project_id)
+            }
+        }
+        .Thread { panes, .. } => {
+            for pane in panes {
+                if sidebar_rows_parse_draft_project_id(pane) is .Some(project_id) &&
+                    project_id != target_project_id {
+                    sidebar_rows_ui_discard_draft(mut ui, project_id)
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// "New thread" press for a resolved target: replaces an open draft only when
+/// its project differs, then opens the target draft (or Home with no target).
+pub fn sidebar_rows_ui_open_new_thread(mut ui: SidebarRowsUiState, target_project_id: str) {
+    if target_project_id.is_empty() {
+        ui.view = .Home
+        return
+    }
+    sidebar_rows_ui_discard_replaced_drafts(mut ui, target_project_id)
+    ui.view = .Draft { project_id: target_project_id.clone() }
+    ui.last_draft_project = target_project_id.clone()
+}
+
+/// Selecting a project in the New thread dropdown remembers both its
+/// environment recency and the workspace's project choice before opening it.
+pub fn sidebar_rows_ui_choose_new_thread(
+    mut ui: SidebarRowsUiState,
+    project_id: str,
+    at: u64,
+) {
+    sidebar_rows_ui_mark_project_used(mut ui, project_id, at)
+    sidebar_rows_ui_remember_project(mut ui, project_id)
+    sidebar_rows_ui_open_new_thread(mut ui, project_id)
+}
+
+/// Saves non-empty or edited draft content for a project.
+pub fn sidebar_rows_ui_save_draft(
+    mut ui: SidebarRowsUiState,
+    project_id: str,
+    content: str,
+) {
+    ui.drafts.insert(project_id.clone(), content.clone())
+}
+
+/// Clears saved draft content for a project.
+pub fn sidebar_rows_ui_clear_draft(mut ui: SidebarRowsUiState, project_id: str) {
+    let _ = ui.drafts.remove(project_id)
+}
+
+/// Consumes one pending draft-discard request, returning whether it was present.
+pub fn sidebar_rows_ui_consume_discard(
+    mut ui: SidebarRowsUiState,
+    project_id: str,
+) -> bool {
+    for i in 0..ui.draft_discard_requests.len() {
+        if ui.draft_discard_requests[i] == project_id {
+            let _ = ui.draft_discard_requests.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a project has saved draft content.
+pub fn sidebar_rows_ui_has_draft(ui: SidebarRowsUiState, project_id: str) -> bool {
+    ui.drafts.contains(project_id)
+}
+
+/// Whether the current view is that project's draft.
+pub fn sidebar_rows_ui_is_draft_active(ui: SidebarRowsUiState, project_id: str) -> bool {
+    match ui.view {
+        .Draft { project_id: active } => active == project_id,
+        _ => false
+    }
+}
+
+/// A launched thread replaces the view and clears the remembered draft target
+/// for that project so New thread follows live recency again.
+pub fn sidebar_rows_ui_create_thread(
+    mut ui: SidebarRowsUiState,
+    project_id: str,
+    thread_id: str,
+) {
+    let panes: Vec<str> = [thread_id.clone()]
+    ui.view = .Thread { panes, focused: thread_id.clone() }
+    if ui.last_draft_project == project_id { ui.last_draft_project = "" }
+}

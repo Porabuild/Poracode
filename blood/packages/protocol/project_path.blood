@@ -1,0 +1,239 @@
+/// Chat/prose project path recognition shared by renderers and the portable
+/// state layer. This module is data-only: it recognizes file or folder
+/// references and line/range suffixes, without opening files or resolving
+/// project roots.
+namespace protocol
+
+@derive(Copy, Eq)
+pub enum ProjectPathKind { File, Folder }
+
+@derive(Eq)
+pub struct ProjectPathRef {
+    pub kind: ProjectPathKind = .File
+    pub path: str
+    pub line: Option<u64> = .None
+    pub end_line: Option<u64> = .None
+}
+
+priv fn project_path_has_known_extension(candidate: str) -> bool {
+    let found = false
+    let dot = 0u64
+    let mut_at = candidate.len()
+    while mut_at > 0 {
+        mut_at -= 1
+        if candidate.byte(mut_at) == 46 {
+            found = true
+            dot = mut_at
+            break
+        }
+    }
+    if !found || dot + 1 >= candidate.len() { return false }
+    let ext = std.text.ascii_lower_str(candidate[dot + 1..candidate.len()].clone())
+    ext == "ts" || ext == "tsx" || ext == "js" || ext == "jsx" || ext == "mjs" ||
+        ext == "cjs" || ext == "json" || ext == "md" || ext == "mdx" || ext == "css" ||
+        ext == "scss" || ext == "rs" || ext == "go" || ext == "py" || ext == "toml" ||
+        ext == "yaml" || ext == "yml" || ext == "vue" || ext == "svelte" || ext == "htm" ||
+        ext == "html" || ext == "txt" || ext == "pdf" || ext == "ppt" || ext == "pptx" ||
+        ext == "doc" || ext == "docx" || ext == "xls" || ext == "xlsx" || ext == "csv" ||
+        ext == "tsv" || ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" ||
+        ext == "webp" || ext == "svg" || ext == "mp4" || ext == "webm" || ext == "mov" ||
+        ext == "ogv" || ext == "mkv"
+}
+
+priv fn project_path_abbreviated_ellipsis(seg: str) -> bool {
+    let count = 0u64
+    for cp in seg.chars() {
+        if cp != 8230 { return false }
+        count += 1
+    }
+    count > 0
+}
+
+priv fn project_path_abbreviated_dots(seg: str) -> bool {
+    if seg.len() < 3 { return false }
+    for i in 0..seg.len() {
+        if seg.byte(i) != 46 { return false }
+    }
+    true
+}
+
+priv fn project_path_abbreviated_segment(seg: str) -> bool {
+    if seg.is_empty() { return false }
+    if project_path_abbreviated_dots(seg) { return true }
+    project_path_abbreviated_ellipsis(seg)
+}
+
+priv fn project_path_all_dots(seg: str) -> bool {
+    if seg.is_empty() { return false }
+    for i in 0..seg.len() {
+        if seg.byte(i) != 46 { return false }
+    }
+    true
+}
+
+priv fn project_path_is_windows_drive(candidate: str) -> bool {
+    if candidate.len() < 3 { return false }
+    let first = candidate.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) { return false }
+    if candidate.byte(1) != 58 { return false }
+    candidate.byte(2) == 47 || candidate.byte(2) == 92
+}
+
+priv fn project_path_has_url_scheme(candidate: str) -> bool {
+    if candidate.is_empty() { return false }
+    let first = candidate.byte(0)
+    let lower = if first >= 65 && first <= 90 { first + 32 } else { first }
+    if lower < 97 || lower > 122 { return false }
+    let i = 1u64
+    while i < candidate.len() {
+        let b = candidate.byte(i)
+        if b == 58 { return true }
+        let folded = if b >= 65 && b <= 90 { b + 32 } else { b }
+        if (folded >= 97 && folded <= 122) || (b >= 48 && b <= 57) || b == 43 || b == 46 || b == 45 {
+            i += 1
+            continue
+        }
+        return false
+    }
+    false
+}
+
+priv fn project_path_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return false }
+    }
+    true
+}
+
+priv fn project_path_decimal(s: str) -> Option<u64> {
+    if !project_path_digits(s) { return .None }
+    let value: Option<u64> = try std.num.parse_u64(s)
+    value
+}
+
+/// Split an optional trailing `:<line>` or `:<start>-<end>` suffix. The
+/// returned candidate is the path with the suffix removed; when no valid
+/// numeric suffix follows the last colon, the original text is the candidate.
+priv fn project_path_split_line_suffix(t: str) -> (str, Option<u64>, Option<u64>) {
+    let mut_colon = t.len()
+    let found_colon = false
+    while mut_colon > 0 {
+        mut_colon -= 1
+        if t.byte(mut_colon) == 58 {
+            found_colon = true
+            break
+        }
+    }
+    if !found_colon || mut_colon == 0 || mut_colon + 1 >= t.len() {
+        return (t.clone(), .None, .None)
+    }
+    let suffix = t[mut_colon + 1..t.len()]
+    let dash = suffix.find("-") ?? suffix.len()
+    if dash == suffix.len() {
+        let parsed = project_path_decimal(suffix)
+        if parsed is .None { return (t.clone(), .None, .None) }
+        let line = parsed ?? 0u64
+        return (t[0..mut_colon].clone(), .Some(line), .None)
+    }
+    if dash == 0 || dash + 1 >= suffix.len() { return (t.clone(), .None, .None) }
+    let left = suffix[0..dash]
+    let right = suffix[dash + 1..suffix.len()]
+    if right.contains("-") { return (t.clone(), .None, .None) }
+    let parsed_line = project_path_decimal(left)
+    let parsed_end = project_path_decimal(right)
+    if parsed_line is .None || parsed_end is .None { return (t.clone(), .None, .None) }
+    (t[0..mut_colon].clone(), parsed_line, parsed_end)
+}
+
+priv fn project_path_roots_contain(roots: Option<Vec<str>>, segment: str) -> bool {
+    if roots is .Some(values) {
+        for value in values {
+            if value == segment { return true }
+        }
+    }
+    false
+}
+
+/// Recognize a project path with an optional `:<line>` or `:<start>-<end>`
+/// suffix. Files are distinguished by an extension or `:line` suffix; folders
+/// require a separator, while abbreviated paths (`...`/`…`) and URLs are
+/// rejected. When `root_names` is supplied, relative paths with a separator
+/// and absolute folder candidates must begin with a known top-level entry.
+pub fn parse_project_path_ref(s: str, root_names: Option<Vec<str>>) -> Option<ProjectPathRef> {
+    let t = trim_js(s)
+    if utf16_len(t) < 2 { return .None }
+    for cp in t.chars() {
+        if js_space(cp) { return .None }
+    }
+    let (candidate, parsed_line, parsed_end) = project_path_split_line_suffix(t)
+    if project_path_has_url_scheme(candidate) && !project_path_is_windows_drive(candidate) {
+        return .None
+    }
+    let has_separator = candidate.contains("/") || candidate.contains("\\")
+    let has_extension = project_path_has_known_extension(candidate)
+    let first_segment = ""
+    let last_segment = ""
+    let mut_first = ""
+    let mut_last = ""
+    let mut_abbreviated = false
+    let start = 0u64
+    let i = 0u64
+    while i <= candidate.len() {
+        if i == candidate.len() || candidate.byte(i) == 47 || candidate.byte(i) == 92 {
+            if i > start {
+                let segment = candidate[start..i]
+                if mut_first.is_empty() { mut_first = segment.clone() }
+                mut_last = segment.clone()
+                if project_path_abbreviated_segment(segment) { mut_abbreviated = true }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    first_segment = mut_first
+    last_segment = mut_last
+    if mut_abbreviated { return .None }
+    let trailing_separator = candidate.len() > 0 &&
+        (candidate.byte(candidate.len() - 1) == 47 || candidate.byte(candidate.len() - 1) == 92)
+    let is_dotfile = last_segment.starts_with(".") && !project_path_all_dots(last_segment)
+    if !has_separator && !has_extension { return .None }
+    let is_absolute_posix = candidate.starts_with("/")
+    if root_names.is_some() && has_separator && !is_absolute_posix {
+        if first_segment.is_empty() || !project_path_roots_contain(root_names, first_segment) { return .None }
+    }
+    if parsed_line is .Some(line) && line > 0 {
+        if parsed_end is .Some(end) && end > line {
+            return .Some(ProjectPathRef {
+                kind: .File, path: candidate.clone(), line: .Some(line), end_line: .Some(end)
+            })
+        }
+        return .Some(ProjectPathRef { kind: .File, path: candidate.clone(), line: .Some(line) })
+    }
+    if trailing_separator {
+        let mut_end = candidate.len()
+        while mut_end > 0 && (candidate.byte(mut_end - 1) == 47 || candidate.byte(mut_end - 1) == 92) {
+            mut_end -= 1
+        }
+        if mut_end == 0 { return .None }
+        return .Some(ProjectPathRef { kind: .Folder, path: candidate[0..mut_end].clone() })
+    }
+    if has_extension || is_dotfile {
+        return .Some(ProjectPathRef { kind: .File, path: candidate })
+    }
+    if is_absolute_posix && root_names.is_some() && !project_path_roots_contain(root_names, first_segment) {
+        return .None
+    }
+    .Some(ProjectPathRef { kind: .Folder, path: candidate })
+}
+
+/// Chat variant for prose tokens. Without project root names, folders are
+/// left as prose because nothing can verify that the slash token is a real
+/// project entry; files keep their chip because an extension or `:line`
+/// suffix is evidence on its own.
+pub fn parse_chat_path_ref(token: str, root_names: Option<Vec<str>>) -> Option<ProjectPathRef> {
+    let parsed = parse_project_path_ref(token, root_names)?
+    if parsed.kind == .Folder && root_names.is_none() { return .None }
+    .Some(parsed)
+}

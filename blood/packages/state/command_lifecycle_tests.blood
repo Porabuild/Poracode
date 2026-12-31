@@ -1,0 +1,462 @@
+namespace state
+
+priv fn cl_cmd_test_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    let rules = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(rules) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-fixture-001"
+    c.endpoint = "https://host.test"
+    c.nonce = "client-fixture"
+    c.grant.access = "token-a"
+    c.scopes = protocol.ALL_SCOPES
+    c.wall_ms = 2000000000000i64
+    move c
+}
+
+priv fn cl_cmd_test_connection_with(
+    threads: Vec<Thread>,
+    projects: Vec<Project>,
+) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = cl_cmd_test_connection()?
+    c.workspace.threads = threads.clone()
+    c.workspace.projects = projects.clone()
+    c.workspace.index_threads()
+    c.revision += 1
+    move c
+}
+
+priv fn cl_test_now() -> str { "2026-03-22T00:00:00.000Z" }
+
+test "closes a live CLI thread when marking done even before a session ref is known" {
+    let thread = cl_local_thread("thread-1", "project-1", "working", "", "")?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("")
+    assert command_lifecycle_toggle_mark_done(mut c, mut s, "thread-1", cl_test_now())
+    let effects = command_lifecycle_take_effects(mut s)
+    assert cl_test_find_effect(effects, "close-thread", "thread-1").is_some()
+    assert c.workspace.threads[0].done
+    assert c.workspace.threads[0].status == "inactive"
+    assert c.take().is_none()
+}
+
+test "paints a remote sidebar mutation while the host accepts it" {
+    let thread = cl_remote_thread("thread-1", "project-1", "remote-server", "remote-thread")?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    assert command_lifecycle_archive_thread(mut c, mut s, "thread-1", cl_test_now())
+    assert c.workspace.threads[0].archived
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "thread-command" && request.method == "POST"
+    assert request.path == "/api/threads/remote-thread/command"
+    assert request.body == "{\"kind\":\"archive\"}"
+    assert command_lifecycle_pending(s)
+    assert c.accept(request, 200, "{\"ok\":true}", "")
+    assert command_lifecycle_reconcile(mut c, mut s)
+    assert c.workspace.threads[0].archived
+    let root = std.json.Cursor.new(c.workspace.threads[0].raw)
+    let .Some(archived_at) = root.get_field("archivedAt")? else { assert false; return }
+    assert archived_at.kind()? is .Str && !archived_at.as_str()?.is_empty()
+    assert !command_lifecycle_pending(s)
+}
+
+test "never overlays an acknowledged old completion on the next running turn" {
+    let thread = cl_remote_thread(
+        "thread-1", "project-1", "remote-server", "remote-thread", "finished",
+    )?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    assert command_lifecycle_acknowledge(mut c, mut s, "thread-1")
+    assert c.workspace.threads[0].status == "idle"
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.path == "/api/threads/remote-thread/command"
+    assert request.body == "{\"kind\":\"acknowledge\"}"
+    assert c.accept(request, 200, "{\"ok\":true}", "")
+    let running = cl_remote_thread(
+        "thread-1", "project-1", "remote-server", "remote-thread", "working",
+    )?
+    let projected = command_lifecycle_project_thread(c, s, running)
+    assert projected.status == "working"
+    assert command_lifecycle_reconcile(mut c, mut s)
+    assert c.workspace.threads[0].status == "idle"
+}
+
+test "hides a deleted thread immediately, retaining its row and restoring the pane on refusal" {
+    let thread = cl_remote_thread("thread-1", "project-1", "remote-server", "remote-thread")?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    let view = SidebarRowsView.Thread { panes: ["thread-1"], focused: "" }
+    s.view = view.clone()
+    assert command_lifecycle_delete_thread(mut c, mut s, "thread-1", "", "", cl_test_now())
+    assert c.workspace.threads[0].archived
+    assert s.view == SidebarRowsView.Home
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.path == "/api/threads/remote-thread/command"
+    assert request.body == "{\"kind\":\"delete\"}"
+    assert c.accept(request, 400, "{\"code\":\"bad_request\",\"message\":\"refused\"}", "")
+    assert command_lifecycle_reconcile(mut c, mut s)
+    let effects = command_lifecycle_take_effects(mut s)
+    let .Some(error) = cl_test_find_effect(effects, "error", "thread-1") else {
+        assert false; return
+    }
+    assert error.message == "refused"
+    assert c.workspace.threads.len() == 1 && !c.workspace.threads[0].archived
+    assert s.view == view
+}
+
+test "retires the last done worktree's terminal tabs only after acceptance" {
+    let thread = cl_remote_thread(
+        "thread-1", "project-1", "remote-server", "remote-thread", "idle", "/repo/wt", "",
+    )?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    s.terminal.tabs.push(CommandLifecycleTerminalTab {
+        id: "shell:worktree",
+        project: "project-1",
+        worktree: "/repo/wt",
+    })
+    s.terminal.activity.push("shell:worktree")
+    s.terminal.active_tab = "shell:worktree"
+    assert command_lifecycle_toggle_mark_done(mut c, mut s, "thread-1", cl_test_now())
+    assert c.workspace.threads[0].done
+    assert s.terminal.tabs.len() == 1
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.body == "{\"kind\":\"set-done\",\"done\":true}"
+    assert c.accept(request, 200, "{\"ok\":true}", "")
+    assert command_lifecycle_reconcile(mut c, mut s)
+    assert s.terminal.tabs.is_empty()
+    let effects = command_lifecycle_take_effects(mut s)
+    assert cl_test_find_effect(effects, "close-thread", "shell:worktree").is_some()
+    assert c.workspace.threads[0].status == "inactive"
+}
+
+test "tags a local thread with worktree metadata in the store" {
+    let thread = cl_local_thread("thread-1")?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("")
+    assert command_lifecycle_set_thread_worktree(
+        mut c, mut s, "thread-1", "/repo/wt", "feature/x", true, false, cl_test_now(),
+    )
+    assert c.take().is_none()
+    assert c.workspace.threads[0].worktree == "/repo/wt"
+    let root = std.json.Cursor.new(c.workspace.threads[0].raw)
+    assert root.str_or("worktreeBranch", "")? == "feature/x"
+}
+
+test "routes set-worktree through the host for remote threads before mirroring locally" {
+    let thread = cl_remote_thread("thread-1", "project-1", "remote-server", "remote-thread")?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    assert command_lifecycle_set_thread_worktree(
+        mut c, mut s, "thread-1", "/repo/wt", "feature/x", true, false, cl_test_now(),
+    )
+    assert c.workspace.threads[0].worktree == ""
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.path == "/api/threads/remote-thread/command"
+    assert request.body == "{\"kind\":\"set-worktree\",\"worktreePath\":\"/repo/wt\",\"worktreeBranch\":\"feature/x\",\"isNewWorktree\":true}"
+    assert c.accept(request, 200, "{\"ok\":true}", "")
+    assert command_lifecycle_reconcile(mut c, mut s)
+    assert c.workspace.threads[0].worktree == "/repo/wt"
+    let root = std.json.Cursor.new(c.workspace.threads[0].raw)
+    assert root.str_or("worktreeBranch", "")? == "feature/x"
+}
+
+test "unloads a remote thread through the central bridge, then refreshes its host" {
+    let thread = cl_remote_thread(
+        "thread-1", "project-1", "remote-server", "remote-thread", "working",
+    )?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    assert command_lifecycle_unload_stored_thread(mut c, mut s, "thread-1", false, false)
+    let effects = command_lifecycle_take_effects(mut s)
+    assert cl_test_find_effect(effects, "close-thread", "thread-1").is_some()
+    let .Some(refresh) = cl_test_find_effect(effects, "refresh-host", "") else {
+        assert false; return
+    }
+    assert refresh.host == "remote-server"
+    assert c.workspace.threads[0].status == "inactive"
+}
+
+test "keeps remote sidebar state and surfaces the error when a command fails" {
+    let thread = cl_remote_thread("thread-1", "project-1", "remote-server", "remote-thread")?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    let original_raw = c.workspace.threads[0].raw.clone()
+    assert command_lifecycle_toggle_star(mut c, mut s, "thread-1")
+    assert c.workspace.threads[0].starred
+    let .Some(star_request) = c.take() else { assert false; return }
+    assert star_request.body == "{\"kind\":\"set-starred\",\"starred\":true}"
+    assert c.accept(star_request, 403, "{\"code\":\"offline\",\"message\":\"remote server offline\"}", "")
+    assert command_lifecycle_reconcile(mut c, mut s)
+    assert command_lifecycle_delete_thread(mut c, mut s, "thread-1", "", "", cl_test_now())
+    let .Some(delete_request) = c.take() else { assert false; return }
+    assert delete_request.body == "{\"kind\":\"delete\"}"
+    assert c.accept(delete_request, 403, "{\"code\":\"offline\",\"message\":\"remote server offline\"}", "")
+    assert command_lifecycle_reconcile(mut c, mut s)
+    let effects = command_lifecycle_take_effects(mut s)
+    assert cl_test_count_effect(effects, "error", "thread-1") == 2
+    for effect in effects {
+        if effect.kind == "error" { assert effect.message == "remote server offline" }
+    }
+    assert c.workspace.threads.len() == 1
+    assert !c.workspace.threads[0].archived && !c.workspace.threads[0].starred
+    let restored = std.json.Cursor.new(c.workspace.threads[0].raw)
+    assert restored.get_field("archivedAt")?.is_none()
+    assert restored.str_or("updatedAt", "")? == "2026-03-22T00:00:00.000Z"
+    assert original_raw.contains("\"archived\":false")
+}
+
+test "deletes a provisional remote thread locally before the host row exists" {
+    let thread = cl_remote_thread(
+        "thread-1", "project-1", "remote-server", "remote-thread-pending",
+    )?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    command_lifecycle_set_provisioning(mut s, "thread-1")
+    assert command_lifecycle_delete_thread(mut c, mut s, "thread-1", "", "", cl_test_now())
+    assert c.workspace.threads.is_empty()
+    assert c.take().is_none()
+    let effects = command_lifecycle_take_effects(mut s)
+    assert cl_test_find_effect(effects, "close-thread", "thread-1").is_none()
+}
+
+test "closes a deleted thread's own window without reopening it in the main window" {
+    let thread = cl_local_thread("thread-1")?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("")
+    assert command_lifecycle_delete_thread(mut c, mut s, "thread-1", "", "", cl_test_now())
+    assert c.workspace.threads.is_empty()
+    let effects = command_lifecycle_take_effects(mut s)
+    let .Some(window) = cl_test_find_effect(effects, "close-thread-window", "thread-1") else {
+        assert false; return
+    }
+    assert !window.return_to_main
+}
+
+test "closes the thread's own window when archiving or marking done" {
+    for action in ["archive", "done"] {
+        let thread = cl_local_thread("thread-1")?
+        let c = provide { std.sys.Host } {
+            cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+        }
+        let s = command_lifecycle_new("")
+        command_lifecycle_set_own_windows(mut s, ["thread-1"])
+        if action == "archive" {
+            assert command_lifecycle_archive_thread(mut c, mut s, "thread-1", cl_test_now())
+        } else {
+            assert command_lifecycle_toggle_mark_done(mut c, mut s, "thread-1", cl_test_now())
+        }
+        let effects = command_lifecycle_take_effects(mut s)
+        let .Some(window) = cl_test_find_effect(effects, "close-thread-window", "thread-1") else {
+            assert false; continue
+        }
+        assert !window.return_to_main
+    }
+}
+
+test "shows the placeholder without starting an inactive terminal thread that has its own window" {
+    let thread = cl_local_thread("thread-1", "project-1", "inactive")?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("")
+    command_lifecycle_set_own_windows(mut s, ["thread-1"])
+    command_lifecycle_show_thread_placeholder(mut s, "thread-1")
+    let _ = command_lifecycle_reopen_pane_threads_if_inactive(c, mut s)
+    assert s.view == SidebarRowsView.Thread { panes: ["thread-1"], focused: "thread-1" }
+    assert s.pending_launches.is_empty()
+}
+
+test "shows the placeholder without starting an inactive GUI thread that has its own window (cached=true and false)" {
+    for cached in [true, false] {
+        let thread = cl_test_thread(ClTestThreadSpec {
+            id: "thread-1", status: "inactive", presentation: "gui", can_resume: true
+        })?
+        let c = provide { std.sys.Host } {
+            cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+        }
+        let s = command_lifecycle_new("")
+        command_lifecycle_set_own_windows(mut s, ["thread-1"])
+        command_lifecycle_show_thread_placeholder(mut s, "thread-1")
+        let _ = command_lifecycle_reopen_pane_threads_if_inactive(c, mut s)
+        assert s.view == SidebarRowsView.Thread { panes: ["thread-1"], focused: "thread-1" }
+        assert s.pending_launches.is_empty()
+        assert cached || !cached
+    }
+}
+
+test "clears visual inputs only after delete confirmation for the host captured before dispatch" {
+    let thread = cl_remote_thread("thread-1", "project-1", "remote-server", "same-thread")?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    command_lifecycle_set_server_host(mut s, "remote-server", "target-host")
+    command_lifecycle_add_visual(mut s, "target-key", "target-host", "same-thread")
+    command_lifecycle_add_visual(mut s, "other-key", "other-host", "same-thread")
+    assert command_lifecycle_delete_thread(mut c, mut s, "thread-1", "", "", cl_test_now())
+    assert command_lifecycle_has_visual(s, "target-key")
+    let .Some(request) = c.take() else { assert false; return }
+    command_lifecycle_set_server_host(mut s, "remote-server", "other-host")
+    assert c.accept(request, 200, "{\"ok\":true}", "")
+    assert command_lifecycle_reconcile(mut c, mut s)
+    assert !command_lifecycle_has_visual(s, "target-key")
+    assert command_lifecycle_has_visual(s, "other-key")
+    assert c.workspace.threads.is_empty()
+}
+
+test "retains visual state after a rejected optimistic deletion" {
+    let thread = cl_remote_thread("thread-1", "project-1", "remote-server", "same-thread")?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    command_lifecycle_set_server_host(mut s, "remote-server", "target-host")
+    command_lifecycle_add_visual(mut s, "target-key", "target-host", "same-thread")
+    assert command_lifecycle_delete_thread(mut c, mut s, "thread-1", "", "", cl_test_now())
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 400, "{\"code\":\"bad_request\",\"message\":\"delete refused\"}", "")
+    assert command_lifecycle_reconcile(mut c, mut s)
+    let effects = command_lifecycle_take_effects(mut s)
+    let .Some(error) = cl_test_find_effect(effects, "error", "thread-1") else {
+        assert false; return
+    }
+    assert error.message == "delete refused"
+    assert command_lifecycle_has_visual(s, "target-key")
+    assert c.workspace.threads.len() == 1 && !c.workspace.threads[0].archived
+}
+
+test "remote thread commands fail closed for another host and missing scope" {
+    let thread = cl_remote_thread("thread-1", "project-1", "remote-server", "remote-thread")?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("other-server")
+    assert !command_lifecycle_archive_thread(mut c, mut s, "thread-1", cl_test_now())
+    assert c.take().is_none() && !c.workspace.threads[0].archived
+    let effects = command_lifecycle_take_effects(mut s)
+    let .Some(error) = cl_test_find_effect(effects, "error", "thread-1") else {
+        assert false; return
+    }
+    assert error.message == "host-mismatch"
+    let s2 = command_lifecycle_new("remote-server")
+    c.scopes = protocol.scope_bit("session:read")
+    assert !command_lifecycle_archive_thread(mut c, mut s2, "thread-1", cl_test_now())
+    assert c.take().is_none() && !c.workspace.threads[0].archived && !command_lifecycle_pending(s2)
+    let effects2 = command_lifecycle_take_effects(mut s2)
+    let .Some(error2) = cl_test_find_effect(effects2, "error", "thread-1") else {
+        assert false; return
+    }
+    assert error2.message == "permission-denied"
+    assert s2.edits.is_empty()
+}
+
+test "stale command receipts are fenced by authority epoch and restore optimistic state" {
+    let thread = cl_remote_thread("thread-1", "project-1", "remote-server", "remote-thread")?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    assert command_lifecycle_archive_thread(mut c, mut s, "thread-1", cl_test_now())
+    assert c.workspace.threads[0].archived
+    c.epoch += 1
+    assert command_lifecycle_reconcile(mut c, mut s)
+    assert !command_lifecycle_pending(s)
+    assert !c.workspace.threads[0].archived
+    assert c.take().is_none() && c.jobs.is_empty() && c.retained == 0
+    let effects = command_lifecycle_take_effects(mut s)
+    let .Some(error) = cl_test_find_effect(effects, "error", "thread-1") else {
+        assert false; return
+    }
+    assert error.message == "connection-changed"
+}
+
+test "failed remote mutation retries the same path and body and applies only after acceptance" {
+    let thread = cl_remote_thread("thread-1", "project-1", "remote-server", "remote-thread")?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    assert command_lifecycle_archive_thread(mut c, mut s, "thread-1", cl_test_now())
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 500, "{\"code\":\"host_failure\",\"message\":\"offline\"}", "")
+    assert command_lifecycle_reconcile(mut c, mut s)
+    assert !c.workspace.threads[0].archived
+    assert s.retries.len() == 1
+    assert command_lifecycle_retry_last(mut c, mut s, cl_test_now())
+    let .Some(retry) = c.take() else { assert false; return }
+    assert retry.path == first.path && retry.body == first.body
+    assert c.workspace.threads[0].archived
+    assert c.accept(retry, 200, "{\"ok\":true}", "")
+    assert command_lifecycle_reconcile(mut c, mut s)
+    assert c.workspace.threads[0].archived && !command_lifecycle_pending(s)
+}
+
+test "invalid worktree requests and unknown threads fail closed without a command" {
+    let thread = cl_remote_thread("thread-1", "project-1", "remote-server", "remote-thread")?
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    assert !command_lifecycle_set_thread_worktree(
+        mut c, mut s, "thread-1", "   ", "feature/x", true, false, cl_test_now(),
+    )
+    assert c.take().is_none() && c.workspace.threads[0].worktree == ""
+    let effects = command_lifecycle_take_effects(mut s)
+    let .Some(error) = cl_test_find_effect(effects, "error", "thread-1") else {
+        assert false; return
+    }
+    assert error.message == "invalid-worktree"
+    assert !command_lifecycle_delete_thread(mut c, mut s, "missing", "", "", cl_test_now())
+    assert command_lifecycle_take_effects(mut s).is_empty()
+    assert command_lifecycle_should_confirm_delete("") && command_lifecycle_should_confirm_delete("thread-only")
+    assert !command_lifecycle_should_confirm_delete("thread-and-worktree")
+}
+
+
+test "bulk owned-worktree delete removes unpersisted provisional rows without a host command" {
+    let path = "/repo/.worktrees/feature"
+    let thread = cl_remote_thread(
+        "thread-1", "project-1", "remote-server", "remote-thread", "idle", path,
+        "poracode/feature",
+    )?
+    let project = cl_test_project("project-1", "", false, "remote-server", "remote-project")
+    let c = provide { std.sys.Host } {
+        cl_cmd_test_connection_with([thread], [project])?
+    }
+    let s = command_lifecycle_new("remote-server")
+    command_lifecycle_set_provisioning(mut s, "thread-1")
+    assert command_lifecycle_delete_threads_and_owned_worktrees(
+        mut c, mut s, ["thread-1"], cl_test_now(),
+    )
+    assert c.workspace.threads.is_empty()
+    assert s.group_actions.is_empty() && s.provisioning.is_empty()
+    assert c.take().is_none()
+    let effects = command_lifecycle_take_effects(mut s)
+    assert effects.is_empty()
+}

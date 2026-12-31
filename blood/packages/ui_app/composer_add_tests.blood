@@ -1,0 +1,230 @@
+namespace ui_app
+
+priv fn add_model(surface:Surface) -> Model needs {std.sys.Fs}
+    fails {protocol.InvalidLink, protocol.Rejection,std.sys.IoError,std.Malformed,std.json.Bad} {
+    let model=attachment_editor(surface)?
+    let raw=r#"{"kind":"sample","installed":true,"label":"Fixture","capabilities":{"presentationMode":"gui","modes":["agent","plan"],"models":[{"id":"basic"}]}}"#
+    model.connection.providers=[state.agent(std.json.Cursor.new(raw))?]
+    model.connection.settings=r#"{"memory":{"enabled":false,"learning":true},"enabledMcpServers":{"browser":true}}"#
+    model.connection.refresh_picker()?
+    model.composer.current.selection=state.Selection {provider:"sample",model:"basic",mode:"agent"}
+    model.connection.workspace.threads[0].config=r#"{"model":"basic","mode":"agent"}"#
+    model.media_action(.Show)
+    move model
+}
+
+test "Plan toggles in either direction and closes the add menu on compact and desktop layouts" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        let model=provide {std.sys.Host} {add_model(surface)?}
+        let width=if surface==.Desktop {1280.0f32} else {390.0f32}
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        let root="surface/add-menu/place/panel/list"
+        let path="$root/plan/action"
+        h.redraw()
+        for (i,key) in [(0u64,"file/item"),(1u64,"plan"),(2u64,"memory/item"),(3u64,"plugins/item"),(4u64,"servers/item")] {
+            let .Some(box)=h.find("$root/$key/action") else {assert false;return}
+            assert box.x>=0.0 && box.x+box.w<=width
+            if surface==.Browser {assert box.x==12.0 && box.y==608.0+i.to_f32()*46.0 && box.w==366.0 && box.h==44.0}
+            else {assert box.h==28.0 && box.w==212.0}
+        }
+        assert h.speak("$root/file/item/action").contains("File Attach")
+        assert h.speak("$root/memory/item/action").contains("Memory Off")
+        for on in [false,true] {
+            h.model.media_action(.Show)
+            h.redraw()
+            let .Some(flags)=h.flags(path) else {assert false;return}
+            assert (flags & ui.SELECTABLE)!=0 && ((flags & ui.SELECTED)!=0)==on
+            assert h.click(path)
+            h.redraw()
+            assert !h.model.media.menu && h.model.composer.current.selection.mode==if on {"agent"} else {"plan"}
+            assert h.model.connection.take().is_none()
+        }
+        h.model.connection.providers[0].surfaces[0].modes=["agent"]
+        h.model.media_action(.Show)
+        h.redraw()
+        assert h.find(path).is_none()
+    }
+}
+
+test "disabling the Plan control prevents a stale activation regardless of the previous mode" {
+    let m=provide {std.sys.Host} {add_model(.Desktop)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    let path="surface/add-menu/place/panel/list/plan/action"
+    for mode in ["agent","plan"] {
+        h.model.composer.current.selection.mode=mode.clone()
+        h.model.composer.current.blocked=true
+        h.redraw()
+        let .Some(flags)=h.flags(path) else {assert false;return}
+        assert (flags & ui.DISABLED)!=0
+        assert h.click(path)
+        h.redraw()
+        assert h.model.media.menu && h.model.composer.current.selection.mode==mode
+        assert h.model.connection.take().is_none()
+    }
+}
+
+test "compact submenus show the running session's empty bindings and return to the same draft" {
+    let m=provide {std.sys.Host} {add_model(.Browser)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
+    let root="surface/add-menu/place/panel/list"
+    for (name,pane) in [("plugins",state.AddPane.Plugins),("servers",state.AddPane.Servers),("memory",state.AddPane.Memory)] {
+        h.redraw()
+        assert h.click("$root/$name/item/action")
+        h.redraw()
+        assert h.model.media.menu && h.model.additions.pane==pane
+        if pane==.Memory {
+            assert h.find("$root/thread").is_none()
+            assert h.model.additions.learning.label=="Managed on this host"
+            let .Some(box)=h.find("$root/enabled/flag/action") else {assert false;return}
+            assert box.w==366.0 && box.h==44.0 && box.x==12.0
+            assert h.flags("$root/enabled/content/switch/action").is_none()
+            let .Some(flags)=h.flags("$root/training/flag/action") else {assert false;return}
+            assert (flags & ui.DISABLED)!=0
+        } else {
+            assert h.find("$root/empty").is_some() && h.find("$root/caption").is_some()
+            assert h.find("$root/manage/action").is_some()==(pane==.Servers)
+        }
+        assert h.click("$root/back/action")
+        h.redraw()
+        assert h.model.additions.pane==.Root && h.model.media.menu
+        assert h.model.connection.take().is_none()
+    }
+    assert h.click("$root/memory/item/action")
+    h.redraw()
+    assert h.click("$root/manage/action")
+    assert h.model.page==.Settings && h.model.directory.active=="memory" && !h.model.media.menu
+}
+
+test "file access may be missing while the user can still inspect the memory and tool menus" {
+    let m=provide {std.sys.Host} {add_model(.Browser)?}
+    m.media_action(.Close)
+    m.connection.scopes=1
+    m.connection.providers[0].surfaces[0].modes=[]
+    m.media_action(.Show)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
+    h.redraw()
+    let root="surface/add-menu/place/panel/list"
+    assert h.find("$root/memory/item/action").is_some() && h.find("$root/file").is_none()
+    assert h.find("$root/plan/action").is_none() && h.model.request_files(true)==0
+    h.model.media_action(.Pane(.Memory))
+    h.model.media_action(.EnableMemory)
+    assert h.model.connection.take().is_none()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn redraw_add_menu(mut h:poraui.scene.Harness<Model,Msg>) {h.redraw()}
+
+test "composer menus on phone and desktop are allocation-free after the current view settles" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        let model=provide {std.sys.Host} {add_model(surface)?}
+        let width=if surface==.Desktop {1280.0f32} else {390.0f32}
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        for menu in [state.AddPane.Root,.Memory,.Plugins,.Servers] {
+            h.model.media_action(.Pane(menu))
+            h.redraw()
+            let _=h.settle(120)
+            h.redraw()
+            h.redraw()
+            assert h.model.media.menu && h.model.additions.pane==menu
+            assert h.find("surface/add-menu/place/panel/list").is_some()
+            let before=std.perf.heap_allocs()
+            redraw_add_menu(mut h)
+            assert std.perf.heap_allocs()==before
+        }
+    }
+}
+
+test "the compact sheet grip dismisses by swiping without exposing an empty button or hiding its heading" {
+    let m=provide {std.sys.Host} {add_model(.Browser)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
+    h.redraw()
+    let root="surface/add-menu/place/panel/title/header"
+    let .Some(box)=h.find("$root/grip") else {assert false;return}
+    // The rendered grabber is 20px and the title occupies 2 + 22.5 + 10px.
+    assert box.h==54.5 && h.flags("$root/grip").is_none()
+    assert h.find("$root/caption/handle") is .Some(handle) && handle.w==32.0
+    assert h.find("$root/caption/text") is .Some(title) && title.y==box.y+22.0
+    assert h.speak("$root/caption/text").contains("Add to composer")
+    let x=box.x+box.w/2.0
+    let y=box.y+13.0
+    h.input(.Move {x,y})
+    h.input(.Down {x,y})
+    h.input(.Move {x,y:y+30.0})
+    h.input(.Move {x,y:y+105.0})
+    h.input(.Up {x,y:y+105.0})
+    h.redraw()
+    assert !h.model.media.menu && h.model.connection.take().is_none()
+}
+
+test "the entire custom-server row is a single pressed button on phones and a click reloads that scope" {
+    let m=provide {std.sys.Host} {add_model(.Browser)?}
+    m.media_action(.Close)
+    m.page=.Draft
+    m.selected_project=m.connection.workspace.projects[0].id.clone()
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.media_action(.Show)
+    let .Some(global)=m.connection.take() else {assert false;return}
+    let list=r#"{"servers":[{"id":"one","name":"Documents","enabled":true,"description":"","timeoutMs":30000,"transport":{"type":"stdio","command":"example","args":[],"env":{}}}]}"#
+    assert m.connection.accept(global,200,list,"")
+    m.servers.update(mut m.connection)
+    let .Some(project)=m.connection.take() else {assert false;return}
+    assert project.operation=="project-settings" && m.connection.accept(project,200,r#"{"mcpServers":[]}"#,"")
+    m.servers.update(mut m.connection)
+    m.refresh_additions()
+    assert m.additions.servers.len()==1
+    m.media_action(.Pane(.Servers))
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
+    h.redraw()
+    let path="surface/add-menu/place/panel/list/#0/toggle/flag/action"
+    let .Some(box)=h.find(path) else {assert false;return}
+    assert box.x==12.0 && box.w==366.0 && box.h==44.0 && h.speak(path).contains("Documents")
+    let .Some(flags)=h.flags(path) else {assert false;return}
+    assert flags & ui.SELECTABLE!=0 && flags & ui.SELECTED!=0 && flags & ui.DISABLED==0
+    h.redraw()
+    let before=std.perf.heap_allocs()
+    redraw_add_menu(mut h)
+    assert std.perf.heap_allocs()==before
+    let x=box.x+5.0
+    let y=box.y+box.h/2.0
+    h.input(.Move {x,y})
+    h.input(.Down {x,y})
+    h.input(.Up {x,y})
+    h.redraw()
+    let .Some(read)=h.model.connection.take() else {assert false;return}
+    assert read.operation=="mcp-settings-read" && h.model.media.menu
+    assert h.model.connection.take().is_none()
+}
+
+test "a desktop submenu stays next to its parent, with a contained fallback on narrow native windows" {
+    for width in [390.0f32,1280.0f32] {
+        let model=provide {std.sys.Host} {add_model(.Desktop)?}
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,800.0,true)
+        h.redraw()
+        h.model.track_controls(h.scene)
+        h.redraw()
+        let _=h.settle(120)
+        let root="surface/add-menu/place/panel"
+        assert h.click("$root/list/servers/item/action")
+        h.redraw()
+        let _=h.settle(120)
+        h.redraw()
+        assert h.model.additions.pane==.Servers
+        let .Some(child)=h.find(root) else {assert false;return}
+        assert child.x>=0.0 && child.x+child.w<=width
+        let .Some(caption)=h.find("$root/list/caption/value") else {assert false;return}
+        assert caption.y>=child.y && caption.y+caption.h<=child.y+child.h
+        assert h.find("$root/list/manage/action").is_some()
+        if width>700.0 {
+            let .Some(parent)=h.find("surface/add-parent/place/panel") else {assert false;return}
+            assert child.x+child.w<=parent.x || parent.x+parent.w<=child.x
+            assert h.find("$root/list/back/action").is_none()
+            h.input(.Key {key:.Escape,mods:ui.Mods {}})
+        } else {
+            assert h.find("surface/add-parent/place/panel").is_none()
+            assert h.click("$root/list/back/action")
+        }
+        h.redraw()
+        assert h.model.media.menu && h.model.additions.pane==.Root
+        assert h.find("$root/list/servers/item/action").is_some()
+    }
+}

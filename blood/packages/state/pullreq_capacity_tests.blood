@@ -1,0 +1,41 @@
+namespace state
+
+test "a large review list reads all projects without monopolizing the host queue" {
+    let c=provide {std.sys.Host} {pullreq_conn()?}
+    c.workspace.projects.clear()
+    for i in 0..73u64 {c.workspace.projects.push(project_fixture("review-$i","/work/$i",""))}
+    let p=PullRequests.new()
+    assert p.open_on(mut c,"review-0")
+    assert p.projects.len()==73 && p.list_pending.len()==6 && p.loading
+    for i in 0..73u64 {
+        assert p.list_pending.len()<=6 && c.jobs.len()<=6
+        let .Some(req)=c.take() else {assert false;return}
+        assert protocol.call_name(req.body)?=="ghListPullRequests"
+        let target=payload_of(req)?.field("projectLocation")?
+        assert target.field("path")?.as_str()?=="/work/$i"
+        assert c.accept(req,200,r#"{"result":{"pullRequests":[]}}"#,"")
+        p.update(mut c)
+    }
+    assert !p.loading && p.list_pending.is_empty() && c.take().is_none()
+    assert p.results.len()==73 && p.failures.is_empty() && p.cache.len()==64
+    p.close(mut c)
+    assert c.jobs.is_empty()
+}
+
+test "review reconnect suspends writes until fresh metadata and rejects stale project locations" {
+    let c=provide {std.sys.Host} {pullreq_conn()?}
+    let p=PullRequests.new()
+    assert loaded_review(mut c,mut p,true,false,false,false,"","","CLEAN","MERGEABLE",false,false)
+    c.workspace.projects[0].location=r#"{"kind":"posix","path":"/replacement"}"#
+    assert !p.request_merge(mut c,"squash",false) && !p.request_close(mut c)
+    assert !p.inspect_checkout(mut c) && c.take().is_none()
+    c.phase=.Recovering
+    c.epoch+=1
+    p.update(mut c)
+    assert p.open && c.take().is_none() && !p.request_close(mut c)
+    c.phase=.Live
+    p.update(mut c)
+    assert p.open && p.loading && !p.selected && p.entries.is_empty() && p.read_only()
+    let .Some(fresh)=c.take() else {assert false;return}
+    assert payload_of(fresh)?.field("projectLocation")?.field("path")?.as_str()?=="/replacement"
+}

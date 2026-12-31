@@ -1,0 +1,159 @@
+namespace state
+
+priv fn hp_c_item(id: str, kind: str, payload: str) -> Item {
+    Item { id: id.clone(), kind: kind.clone(), status: "completed", payload: payload.clone() }
+}
+
+priv fn hp_c_ids(items: Vec<Item>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for item in items { ids.push(item.id.clone()) }
+    move ids
+}
+
+priv fn hp_c_find(items: Vec<Item>, id: str) -> Option<Item> {
+    for item in items.view_of() {
+        if item.id == id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+test "history pages: compacts completed tool-call runs" {
+    let items: Vec<Item> = []
+    items.push(hp_c_item("assistant-1", "assistant_message", ""))
+    items.push(hp_c_item("tool-1", "tool_call",
+        "{\"name\":\"Viewing src/a.ts\",\"status\":\"success\"}"))
+    items.push(hp_c_item("search-1", "web_search", ""))
+    items.push(hp_c_item("command-1", "command_execution",
+        "{\"command\":\"pnpm run test\",\"exitCode\":0}"))
+    items.push(hp_c_item("assistant-2", "assistant_message", ""))
+    let result = history_pages_compact_items(items)
+    assert hp_c_ids(result.items) == ["assistant-1", "tool-call-summary:tool-1:command-1:3", "assistant-2"]
+    let .Some(summary) = hp_c_find(result.items, "tool-call-summary:tool-1:command-1:3") else {
+        assert false
+        return
+    }
+    assert history_pages_json_str(summary.payload, "name") == "1 view, 1 search, 1 command"
+    assert history_pages_json_str(summary.payload, "status") == "success"
+    assert result.summary_sources.get_view("tool-call-summary:tool-1:command-1:3") is .Some(source) && source.to_owned() == "tool-1"
+}
+
+test "history pages: compacts edits together with the rest of the tool-call run" {
+    let items: Vec<Item> = []
+    items.push(hp_c_item("assistant-1", "assistant_message", ""))
+    items.push(hp_c_item("edit-1", "file_change",
+        "{\"path\":\"src/foo.ts\",\"changeKind\":\"edit\"}"))
+    items.push(hp_c_item("edit-2", "file_change",
+        "{\"path\":\"src/foo.ts\",\"changeKind\":\"edit\"}"))
+    items.push(hp_c_item("command-1", "command_execution",
+        "{\"command\":\"pnpm run typecheck\",\"exitCode\":0}"))
+    items.push(hp_c_item("command-2", "command_execution",
+        "{\"command\":\"pnpm run lint\",\"exitCode\":0}"))
+    items.push(hp_c_item("edit-3", "file_change",
+        "{\"path\":\"src/bar.ts\",\"changeKind\":\"edit\"}"))
+    let result = history_pages_compact_items(items)
+    assert hp_c_ids(result.items) == ["assistant-1", "tool-call-summary:edit-1:edit-3:5"]
+    let .Some(summary) = hp_c_find(result.items, "tool-call-summary:edit-1:edit-3:5") else {
+        assert false
+        return
+    }
+    assert history_pages_json_str(summary.payload, "name") == "3 edits, 2 commands"
+}
+
+test "history pages: keeps an image-bearing tool call discrete so the image survives reload" {
+    let image_payload = "{\"name\":\"imageGeneration\",\"status\":\"success\",\"result\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwAD\"}"
+    let items: Vec<Item> = []
+    items.push(hp_c_item("command-1", "command_execution",
+        "{\"command\":\"ls\",\"exitCode\":0}"))
+    items.push(hp_c_item("image-1", "image_view", image_payload))
+    let result = history_pages_compact_items(items)
+    assert hp_c_ids(result.items) == ["command-1", "image-1"]
+    let .Some(image) = hp_c_find(result.items, "image-1") else {
+        assert false
+        return
+    }
+    assert image.payload == image_payload
+    for id in hp_c_ids(result.items) {
+        assert !id.starts_with("tool-call-summary:")
+    }
+}
+
+test "history pages: drops error items so stale errors do not resurface on reopen" {
+    let items: Vec<Item> = []
+    items.push(hp_c_item("user-1", "user_message", ""))
+    items.push(hp_c_item("assistant-1", "assistant_message", ""))
+    items.push(hp_c_item("err-1", "error", "{\"message\":\"boom\"}"))
+    let result = history_pages_compact_items(items)
+    assert hp_c_ids(result.items) == ["user-1", "assistant-1"]
+}
+
+test "history pages: drops empty completed reasoning items" {
+    let items: Vec<Item> = []
+    items.push(hp_c_item("assistant-1", "assistant_message", ""))
+    let streams: Vec<Stream> = []
+    streams.push(Stream.hydrate("reasoning_text", "   "))
+    items.push(Item {
+        id: "reason-1",
+        kind: "reasoning",
+        status: "completed",
+        streams: move streams
+    })
+    items.push(hp_c_item("assistant-2", "assistant_message", ""))
+    let result = history_pages_compact_items(items)
+    assert hp_c_ids(result.items) == ["assistant-1", "assistant-2"]
+}
+
+test "history pages: keeps failed, child, delegated and non-completed tool rows discrete" {
+    let items: Vec<Item> = []
+    items.push(Item {
+        id: "failed",
+        kind: "command_execution",
+        status: "completed",
+        payload: "{\"command\":\"false\",\"exitCode\":1}"
+    })
+    items.push(Item {
+        id: "child",
+        kind: "tool_call",
+        status: "completed",
+        parent: "parent",
+        payload: "{\"name\":\"Read\",\"status\":\"success\"}"
+    })
+    items.push(Item {
+        id: "delegated",
+        kind: "tool_call",
+        status: "completed",
+        payload: "{\"name\":\"Agent\",\"status\":\"success\",\"isSubAgent\":true}"
+    })
+    items.push(Item {
+        id: "running",
+        kind: "command_execution",
+        status: "started",
+        payload: "{\"command\":\"sleep 1\"}"
+    })
+    let result = history_pages_compact_items(items)
+    assert hp_c_ids(result.items) == ["failed", "child", "delegated", "running"]
+    assert result.summary_sources.len() == 0u64
+}
+
+test "history pages: ignores malformed payloads without failing compaction" {
+    let items: Vec<Item> = []
+    items.push(hp_c_item("broken", "tool_call", "{not json"))
+    items.push(hp_c_item("after", "assistant_message", ""))
+    let result = history_pages_compact_items(items)
+    assert hp_c_ids(result.items) == ["broken", "after"]
+}
+
+test "history pages: keeps details-deferred tool rows discrete" {
+    let items: Vec<Item> = []
+    let deferred_tool = hp_c_item("deferred-tool", "tool_call",
+        "{\"name\":\"Read\",\"status\":\"success\"}")
+    deferred_tool.details_deferred = true
+    items.push(move deferred_tool)
+    let deferred_command = hp_c_item("deferred-command", "command_execution",
+        "{\"command\":\"ls\",\"exitCode\":0}")
+    deferred_command.details_deferred = true
+    items.push(move deferred_command)
+    let result = history_pages_compact_items(items)
+    assert hp_c_ids(result.items) == ["deferred-tool", "deferred-command"]
+    assert result.summary_sources.len() == 0u64
+    for item in result.items.view_of() { assert item.details_deferred }
+}

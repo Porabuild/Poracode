@@ -1,0 +1,142 @@
+/// Schema-validated `procedure:generateTitle` round-trip tests plus live
+/// `ui_app.Model` wiring tests for `input_status_{catalog,remote}` and
+/// `mirror_inputs_{sync,text}`.
+namespace ui_app
+
+test "generateTitle validates v3 schema, parses generated title, and fails closed on empty inputs" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.scopes = protocol.ALL_SCOPES
+    while m.connection.take().is_some() {}
+
+    // Empty agentKind, projectPath, or prompt fails closed without queueing a call.
+    assert m.transcript_generate_title(GenerateTitleInput { project_path: "/repo/app", prompt: "Fix flaky test" }) == 0
+    assert m.transcript_generate_title(GenerateTitleInput { agent_kind: "sample", prompt: "Fix flaky test" }) == 0
+    assert m.transcript_generate_title(GenerateTitleInput { agent_kind: "sample", project_path: "/repo/app" }) == 0
+    assert m.connection.take().is_none()
+
+    // Valid call emits schema-valid generateTitle RPC and stores generated title.
+    let tok = m.transcript_generate_title(GenerateTitleInput {
+        agent_kind: "sample",
+        project_path: "/repo/app",
+        project_kind: "posix",
+        prompt: "Fix flaky stream retention test",
+        language: "en",
+    })
+    assert tok > 0
+    let .Some(req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "generateTitle"
+    assert req.body.contains("\"language\":\"en\"")
+    assert m.connection.accept(req, 200, "{\"result\":{\"title\":\"Fix flaky stream test\"}}", "")
+    m.transcript_poll_ops_routes()
+    {
+        let o = m.transcript.bounded.view().runtime.view().ops_routes.view()
+        assert o.generate_title_token == 0
+        assert o.generated_title == "Fix flaky stream test"
+        assert o.last_error.is_empty()
+    }
+
+    // Error response clears pending token and records last_error.
+    let err_tok = m.transcript_generate_title(GenerateTitleInput {
+        agent_kind: "sample",
+        project_path: "/repo/app",
+        prompt: "Retry title",
+    })
+    assert err_tok > 0
+    let .Some(ereq) = m.connection.take() else { assert false; return }
+    assert m.connection.accept(ereq, 500, "{\"error\":\"boom\"}", "upstream_failed")
+    m.transcript_poll_ops_routes()
+    {
+        let o = m.transcript.bounded.view().runtime.view().ops_routes.view()
+        assert o.generate_title_token == 0
+        assert !o.last_error.is_empty()
+    }
+}
+
+test "handoff live-wires input_status_catalog merge and input_status_remote authority lifecycle" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.connection.host_id = "host-1"
+    m.connection.endpoint = "http://127.0.0.1:4400"
+    m.connection.nonce = "nonce-1"
+    m.connection.epoch = 1
+    while m.connection.take().is_some() {}
+
+    m.connection.workspace.threads.push(state.Thread {
+        id: "t-cat-1",
+        project: "p-1",
+        title: "Catalog thread",
+        provider: "sample",
+        presentation: "gui",
+        status: "idle",
+        attention: "none",
+        updated: "2026-12-30T10:00:00.000Z",
+        raw: "{}",
+    })
+    let cat_res = m.handoff_sync_catalog_rows([])
+    assert cat_res.row_changed
+
+    let rem_res = m.handoff_sync_remote_rows([state.InputStatusThread {
+        id: "t-cat-1",
+        project: "p-1",
+        title: "Catalog thread",
+        provider: "sample",
+        presentation: "gui",
+        status: "working",
+        attention: "none",
+    }])
+    assert rem_res.row_changed
+    assert m.handoff_thread_input_active("t-cat-1")
+
+    // Issue connection-bound authoritative thread-history read and retract it cleanly.
+    assert m.handoff_refresh_status_authority("pane-a", "t-cat-1")
+    assert m.handoff_retract_status_authority("pane-a")
+
+    // Re-issue and cancel cleanly, then re-issue and reset_handoff disposes lease.
+    assert m.handoff_refresh_status_authority("pane-a", "t-cat-1")
+    assert m.handoff_cancel_status_authority("pane-a")
+    assert m.handoff_refresh_status_authority("pane-a", "t-cat-1")
+    assert !m.handoff_poll_status_authority("pane-a")
+    m.reset_handoff()
+    assert !m.handoff_ui.view().status_authority_read.pending
+}
+
+test "transcript runtime live-wires mirror_inputs_sync bridge and mirror_inputs_text IME proxy" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let .Some(ticket) = m.mirror_sync_start(true) else { assert false; return }
+
+    let startup = protocol.BrowserState {
+        tabs: [protocol.BrowserTab { id: "tab-1", title: "Docs", url: "https://example.com", loading: false, back: false, forward: false }],
+        active: .Some("tab-1"),
+    }
+    assert m.mirror_sync_accept_startup(ticket, move startup, false)
+
+    let open_actions = m.mirror_sync_open_panel(state.MirrorInputsSyncOpenPanelRequest {
+        mode: .Panel,
+        window: .Main,
+    })
+    assert open_actions.len() == 2
+
+    // Last-tab close emits overlay + panel dismissal actions.
+    let close_ev = state.MirrorInputsSyncStateEvent {
+        state: protocol.BrowserState { tabs: [], active: .None },
+        extracted: false,
+        window: .Main,
+    }
+    let outcome = m.mirror_sync_state_event(ticket, move close_ev)
+    assert outcome.accepted && outcome.dismissed_last_tab
+    m.mirror_sync_stop(ticket)
+
+    // Keydown/beforeinput control deduplication + IME composition echo suppression.
+    let kd = m.mirror_text_key_down(state.MirrorInputsKeyEvent { key: "Backspace", target_is_proxy: true })
+    assert kd.prevent_default && kd.input is .Some(_)
+    let bi = m.mirror_text_before_input("deleteContentBackward")
+    assert bi.prevent_default && bi.input is .None
+    m.mirror_text_flush()
+
+    m.mirror_text_composition_start()
+    let comp_end = m.mirror_text_composition_end("日本語", "日本語")
+    assert comp_end.clear_proxy && comp_end.input is .Some(_)
+    let echo = m.mirror_text_input(state.MirrorInputsTextEvent { input_type: "insertText", value: "日本語" })
+    assert echo.clear_proxy && echo.input is .None
+    m.mirror_text_flush()
+}

@@ -1,0 +1,29 @@
+namespace protocol
+
+test "receipt wait timeout policy preserves default and worktree launch budgets" {
+    assert RECEIPT_WAIT_DEFAULT_TIMEOUT_MS == 600000
+    assert RECEIPT_WAIT_FALLBACK_INTERVAL_MS == 1000
+    assert RECEIPT_WAIT_WORKTREE_ADD_TIMEOUT_MS == 660000
+    assert RECEIPT_WAIT_THREAD_START_TIMEOUT_MS == 600000
+    assert RECEIPT_WAIT_WORKTREE_LAUNCH_TIMEOUT_MS == 1320000
+    assert RECEIPT_WAIT_WORKTREE_LAUNCH_TIMEOUT_MS ==
+        RECEIPT_WAIT_WORKTREE_ADD_TIMEOUT_MS + RECEIPT_WAIT_THREAD_START_TIMEOUT_MS + 60000
+    assert receipt_wait_timeout_ms(false) == RECEIPT_WAIT_DEFAULT_TIMEOUT_MS
+    assert receipt_wait_timeout_ms(true) == RECEIPT_WAIT_WORKTREE_LAUNCH_TIMEOUT_MS
+    let plain = QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"fixture-model\"}", prompt: "hello"
+    }
+    assert receipt_wait_timeout_for_input(plain) == RECEIPT_WAIT_DEFAULT_TIMEOUT_MS
+    let new_worktree = QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"fixture-model\"}", prompt: "hello",
+        worktree_branch: "feature/receipt"
+    }
+    assert quick_draft_input_needs_worktree_receipt(new_worktree)
+    assert receipt_wait_timeout_for_input(new_worktree) == RECEIPT_WAIT_WORKTREE_LAUNCH_TIMEOUT_MS
+    let existing_worktree = QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"fixture-model\"}", prompt: "hello",
+        worktree_branch: "feature/receipt", existing_worktree_path: "/repo/worktrees/receipt"
+    }
+    assert !quick_draft_input_needs_worktree_receipt(existing_worktree)
+    assert receipt_wait_timeout_for_input(existing_worktree) == RECEIPT_WAIT_DEFAULT_TIMEOUT_MS
+}

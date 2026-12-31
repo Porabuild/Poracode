@@ -1,0 +1,183 @@
+namespace state
+
+priv fn sidebar_rows_ascii_space(byte: u8) -> bool {
+    byte == 32 || byte == 9 || byte == 10 || byte == 13 || byte == 11 || byte == 12
+}
+
+/// Strips the product prefix from a paired machine's display label, matching
+/// `Poracode on MacBook 16` / `Lightcode on MacBook 16` case-insensitively.
+pub fn sidebar_rows_machine_label(label: str) -> str {
+    let lower = std.text.ascii_lower_str(label)
+    let word_len: u64 = if lower.starts_with("poracode") { 8 }
+        else if lower.starts_with("lightcode") { 9 } else { 0 }
+    if word_len > 0 && word_len < lower.len() && sidebar_rows_ascii_space(lower.byte(word_len)) {
+        let at = word_len
+        while at < lower.len() && sidebar_rows_ascii_space(lower.byte(at)) { at += 1 }
+        if at + 2 < lower.len() && lower[at..at + 2] == "on" && sidebar_rows_ascii_space(lower.byte(at + 2)) {
+            at += 2
+            while at < lower.len() && sidebar_rows_ascii_space(lower.byte(at)) { at += 1 }
+            if at < label.len() {
+                let stripped = label[at..].clone()
+                if !stripped.is_empty() { return stripped }
+            }
+        }
+    }
+    label.clone()
+}
+
+/// Builds the flat-list project tag including machine, icon, WSL marker, and 10px scale.
+pub fn sidebar_rows_tag(
+    project: SidebarRowsProject,
+    server_labels: std.OrderedMap<str, str>,
+) -> SidebarRowsProjectTag {
+    let remote = !project.remote_server.is_empty()
+    let machine = if remote {
+        match server_labels.get_cloned(project.remote_server) {
+            .Some(label) => sidebar_rows_machine_label(label),
+            .None => "",
+        }
+    } else { "" }
+    let is_wsl = project.location_kind == "wsl"
+    SidebarRowsProjectTag {
+        project_id: project.id.clone(),
+        name: project.name.clone(),
+        icon: project.icon.clone(),
+        machine,
+        remote,
+        is_wsl,
+        marker: if is_wsl { "WSL" } else { "" },
+        text_size: 10,
+        icon_size: 10,
+    }
+}
+
+priv fn sidebar_rows_project_visible(
+    project: SidebarRowsProject,
+    runtime: std.OrderedMap<str, str>,
+    compact: bool,
+) -> bool {
+    if sidebar_rows_is_home_project(project) { return true }
+    if project.disabled { return false }
+    if project.remote_server.is_empty() { return true }
+    if compact { return true }
+    let status = runtime.get_cloned(project.remote_server) ?? ""
+    status == "online" || status == "connecting"
+}
+
+/// Derives workspace/visible/actionable projects, normalized filter, and New-thread options.
+pub fn sidebar_rows_project_model(
+    input: SidebarRowsFlatInput,
+    ui: SidebarRowsUiState,
+) -> SidebarRowsProjectModel {
+    let active = sidebar_rows_active_workspace(input.workspaces, ui.active_workspace)
+    let known = sidebar_rows_known_workspaces(input.workspaces)
+    let model = SidebarRowsProjectModel {}
+    for project in input.projects {
+        if sidebar_rows_is_home_project(project) {
+            if input.home_scope_enabled { model.workspace_projects.push(project.clone()) }
+            continue
+        }
+        if sidebar_rows_project_in_scope(project, input.workspaces, input.compact, input.compact_workspace_filter, active, known) {
+            model.workspace_projects.push(project.clone())
+        }
+    }
+    for project in model.workspace_projects {
+        if sidebar_rows_project_visible(project, input.runtime, input.compact) {
+            model.visible_projects.push(project.clone())
+        }
+    }
+    for project in model.visible_projects {
+        model.filterable_project_ids.push(project.id.clone())
+        if sidebar_rows_project_actionable(project, input.runtime) {
+            model.actionable_projects.push(project.clone())
+        }
+    }
+
+    let index = sidebar_rows_project_groups(input.projects, input.manual_groups, input.repo_keys)
+    let filtered: Vec<str> = []
+    if ui.flat_filter is .Some(stored) {
+        for id in stored {
+            if !sidebar_rows_project_visible_id(model.visible_projects, id) { continue }
+            let group_members: Vec<str> = if index.memberships.get_cloned(id) is .Some(gi) {
+                let ids: Vec<str> = []
+                for member in index.groups[gi].members { ids.push(member.id.clone()) }
+                move ids
+            } else {
+                [id.clone()]
+            }
+            for member_id in group_members {
+                if sidebar_rows_project_visible_id(model.visible_projects, member_id) &&
+                    !sidebar_rows_id_list_contains(filtered, member_id) {
+                    filtered.push(member_id.clone())
+                }
+            }
+        }
+    }
+    if !filtered.is_empty() && filtered.len() < model.visible_projects.len() {
+        model.active_project_filter = .Some(filtered)
+    }
+    model.show_filter_head = model.visible_projects.len() > 1 ||
+        model.workspace_projects.len() > model.visible_projects.len()
+
+    let reachable: Vec<SidebarRowsProject> = []
+    for project in input.projects {
+        if sidebar_rows_is_home_project(project) {
+            if input.home_scope_enabled { reachable.push(project.clone()) }
+            continue
+        }
+        if project.disabled { continue }
+        if !sidebar_rows_project_in_scope(project, input.workspaces, input.compact, input.compact_workspace_filter, active, known) {
+            continue
+        }
+        if sidebar_rows_project_reachable(project, input.runtime) { reachable.push(project.clone()) }
+    }
+    let reachable_order: Vec<u64> = []
+    for i in 0..reachable.len() { reachable_order.push(i) }
+    reachable_order.sort_by { a, b =>
+        let ra = sidebar_rows_selector_rank(reachable[a])
+        let rb = sidebar_rows_selector_rank(reachable[b])
+        if ra != rb { if ra < rb { .Less } else { .Greater } }
+        else if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let sorted_reachable: Vec<SidebarRowsProject> = []
+    for i in reachable_order { sorted_reachable.push(reachable[i].clone()) }
+    let option_rows = sidebar_rows_group_rows(sorted_reachable, index)
+    for row in option_rows {
+        if row.members.is_empty() { continue }
+        let anchor = row.members[0]
+        let target = sidebar_rows_pick_group_member(row.members, ui.last_used) ?? anchor.clone()
+        let environments: Vec<SidebarRowsProject> = []
+        let source_members: Vec<SidebarRowsProject> = if index.memberships.get_cloned(anchor.id) is .Some(gi) {
+            index.groups[gi].members.clone()
+        } else {
+            row.members.clone()
+        }
+        for member in source_members {
+            if sidebar_rows_is_home_project(member) ||
+                sidebar_rows_project_in_scope(member, input.workspaces, input.compact, input.compact_workspace_filter, active, known) {
+                environments.push(member.clone())
+            }
+        }
+        let remote = !target.remote_server.is_empty()
+        let machine = if remote {
+            match input.server_labels.get_cloned(target.remote_server) {
+                .Some(label) => sidebar_rows_machine_label(label),
+                .None => "",
+            }
+        } else { "" }
+        model.new_thread_options.push(SidebarRowsNewThreadOption {
+            id: target.id.clone(),
+            name: anchor.name.clone(),
+            icon: anchor.icon.clone(),
+            remote,
+            machine,
+            environments,
+        })
+    }
+    move model
+}
+
+priv fn sidebar_rows_project_visible_id(projects: Vec<SidebarRowsProject>, id: str) -> bool {
+    for project in projects { if project.id == id { return true } }
+    false
+}

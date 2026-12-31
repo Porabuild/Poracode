@@ -1,0 +1,1088 @@
+namespace state
+
+priv fn gfx_conn() -> Connection {
+    let c = Connection.new()
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-fixture"
+    c.endpoint = "https://host.test"
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.nonce = "device"
+    move c
+}
+
+priv fn gfx_loc() -> str {
+    "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+}
+
+priv fn gfx_wsl_loc() -> str {
+    "{\"kind\":\"wsl\",\"distro\":\"Ubuntu\",\"linuxPath\":\"/repo\",\"uncPath\":\"/unc/repo\"}"
+}
+
+priv fn gfx_wt_loc() -> str {
+    "{\"kind\":\"posix\",\"path\":\"/repo-wt\"}"
+}
+
+priv fn gfx_settings(provider: str, selection: str) -> str {
+    let body = "{\"commitGenProvider\":${std.json.encode(provider)},\"commitGenModel\":\"stale\",\"commitGenEffort\":\"stale\",\"commitGenFast\":true,\"wslCommitGenProvider\":\"auto\",\"wslCommitGenModel\":\"stale-wsl\",\"wslCommitGenEffort\":\"stale\",\"wslCommitGenFast\":true"
+    if !selection.is_empty() { body.push(",\"commitGenSelection\":$selection") }
+    body.push("}")
+    move body
+}
+
+priv fn gfx_wsl_settings(native_selection: str, wsl_selection: str) -> str {
+    let body = "{\"commitGenProvider\":\"auto\",\"commitGenModel\":\"stale\",\"commitGenEffort\":\"stale\",\"commitGenFast\":true"
+    if !native_selection.is_empty() { body.push(",\"commitGenSelection\":$native_selection") }
+    body.push(",\"wslCommitGenProvider\":\"auto\",\"wslCommitGenModel\":\"stale-wsl\",\"wslCommitGenEffort\":\"stale\",\"wslCommitGenFast\":true")
+    if !wsl_selection.is_empty() { body.push(",\"wslCommitGenSelection\":$wsl_selection") }
+    body.push("}")
+    move body
+}
+
+priv fn gfx_ctx(key: str) -> GitFlowActionContext {
+    GitFlowActionContext {
+        key: key.clone(), project_id: "project-1", location: gfx_loc(), worktree_location: ""
+        worktree_path: "", worktree_branch: "", source_branch: "master"
+        effective_branch: "feature/pipeline", effective_pr_key: "project-1:feature/pipeline"
+        default_pr_target_branch: .Some("master"), has_remote: true, has_tracking: true
+        is_worktree_status: false, is_wsl: false, settings_json: gfx_settings("auto", "")
+        language: ""
+    }
+}
+
+priv fn gfx_wt_ctx(key: str) -> GitFlowActionContext {
+    let ctx = gfx_ctx(key)
+    ctx.location = gfx_loc()
+    ctx.worktree_location = gfx_wt_loc()
+    ctx.worktree_path = "/repo-wt"
+    ctx.worktree_branch = "feature/wt"
+    ctx.source_branch = "master"
+    ctx.effective_branch = "feature/wt"
+    ctx.is_worktree_status = true
+    move ctx
+}
+
+priv fn gfx_agent(kind: str, model_id: str) -> Agent fails { std.json.Bad, protocol.Rejection } {
+    let caps = "{\"models\":[{\"id\":${std.json.encode(model_id)},\"label\":\"Model\"}],\"efforts\":[\"high\"],\"modelEfforts\":{},\"defaultEffort\":\"high\",\"supportsOneShot\":true,\"presentationMode\":\"terminal\"}"
+    let raw = "{\"kind\":${std.json.encode(kind)},\"label\":\"Fixture\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":$caps}"
+    agent(std.json.Cursor.new(raw))?
+}
+
+priv fn gfx_binding(model: str, owner: str) -> str {
+    "{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":${std.json.encode(owner)},\"presentationMode\":\"terminal\"},\"model\":${std.json.encode(model)},\"inertValues\":{\"fast\":false}}"
+}
+
+priv fn gfx_with_binding(actual: str, model: str, with_binding: bool, owner: str) -> str {
+    if !with_binding { return actual.clone() }
+    let base = actual[0..actual.len() - 1].clone()
+    "$base,\"selectionBinding\":${gfx_binding(model, owner)}}"
+}
+
+priv fn gfx_take(mut c: Connection) -> protocol.Request {
+    let .Some(req) = c.take() else {
+        assert false
+        return protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    }
+    move req
+}
+
+priv fn gfx_call_name(req: protocol.Request) -> str {
+    let name: Option<str> = try protocol.call_name(req.body)
+    name ?? ""
+}
+
+priv fn gfx_payload(req: protocol.Request) -> std.json.Cursor {
+    let parsed: Option<std.json.Cursor> = try { .Some(std.json.Cursor.new(req.body).field("payload")?) } catch { std.json.Bad { .. } => .None }
+    parsed ?? std.json.Cursor.new("{}")
+}
+
+priv fn gfx_error(code: str, message: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn gfx_trace(r: GitFlowReview, key: str, seen_in: Vec<str>) -> Vec<str> {
+    let seen = seen_in.clone()
+    let panel = r.panel(key)
+    let label = if panel.action_phase is .Some(phase) { phase.id() } else { "" }
+    if seen.is_empty() || seen[seen.len() - 1] != label { seen.push(label) }
+    move seen
+}
+
+priv fn gfx_count_events(r: GitFlowReview, kind: str) -> u64 {
+    let count = 0u64
+    for event in r.events { if event.kind == kind { count += 1 } }
+    count
+}
+
+priv fn gfx_first_event(r: GitFlowReview, kind: str) -> Option<GitFlowEvent> {
+    for event in r.events { if event.kind == kind { return .Some(event.clone()) } }
+    .None
+}
+
+priv fn gfx_last_event(r: GitFlowReview, kind: str) -> Option<GitFlowEvent> {
+    let found: Option<GitFlowEvent> = .None
+    for event in r.events { if event.kind == kind { found = .Some(event.clone()) } }
+    found
+}
+
+priv fn gfx_selection_from_req(req: protocol.Request) -> str {
+    let parsed: Option<str> = try {
+        let row = std.json.Cursor.new(req.body)
+        let payload = row.field("payload")?
+        let selection = payload.field("selection")?
+        .Some(std.text.from_utf8_slice(selection.raw()?) ?? "")
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? ""
+}
+
+priv fn gfx_status_reply(branch: str) -> str {
+    "{\"result\":{\"isRepo\":true,\"branch\":${std.json.encode(branch)},\"tracking\":\"origin/feature/wt\",\"hasRemote\":true,\"remoteInfo\":null,\"ahead\":0,\"behind\":0,\"staged\":[],\"unstaged\":[],\"totalInsertions\":0,\"totalDeletions\":0}}"
+}
+
+test "git-flow actions: commit push PR keeps one continuous phase and emits one PR handoff" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_ctx("pipeline-panel")
+    assert git_flow_store_patch(mut r.store, "pipeline-panel", GitFlowPanelPatch { commit_message: .Some("feat: pipeline") })
+    let seen: Vec<str> = []
+    assert r.commit_and_create_pr(mut c, ctx, false)
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["committing"] && r.panel("pipeline-panel").is_committing
+    let commit = gfx_take(mut c)
+    assert gfx_call_name(commit) == "gitCommit"
+    let commit_payload = gfx_payload(commit)
+    assert commit_payload.field("message")?.as_str()? == "feat: pipeline"
+    assert !commit_payload.field("addAll")?.as_bool()?
+    assert commit_payload.get_field("reapplyStashCommit")?.is_none()
+    assert c.accept(commit, 200, "{\"result\":{\"hash\":\"1111111111111111111111111111111111111111\",\"message\":\"feat: pipeline\"}}", "")
+    r.update(mut c)
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["committing", "pushing"]
+    let push = gfx_take(mut c)
+    assert gfx_call_name(push) == "gitPush"
+    assert !gfx_payload(push).field("setUpstream")?.as_bool()?
+    assert c.accept(push, 200, "{}", "")
+    r.update(mut c)
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["committing", "pushing", "creating-pr"]
+    assert r.handoffs.len() == 1 && gfx_count_events(r, "pr-handoff") == 1
+    assert gfx_count_events(r, "pr-created") == 0 && c.take().is_none()
+    let handoff = r.handoffs[0].clone()
+    assert handoff.branch == "feature/pipeline" && handoff.base_branch == "master"
+    assert handoff.title == "feature/pipeline" && !handoff.is_draft
+    let payload = std.json.Cursor.new(handoff.payload_json())
+    assert payload.field("branch")?.as_str()? == "feature/pipeline"
+    assert payload.field("baseBranch")?.as_str()? == "master"
+    assert payload.field("title")?.as_str()? == "feature/pipeline"
+    assert !payload.field("isDraft")?.as_bool()?
+    assert r.complete_pr_handoff("pipeline-panel", handoff.id, true, 7, "")
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["committing", "pushing", "creating-pr", ""]
+    let panel = r.panel("pipeline-panel")
+    assert panel.action_phase is .None && !panel.is_creating_pr && !panel.is_committing && !panel.is_syncing
+    assert gfx_count_events(r, "pr-created") == 1
+    let .Some(done) = gfx_first_event(r, "action-complete") else { assert false; return }
+    assert done.ok && done.action == "commit-push-pr"
+    assert r.actions.is_empty() && c.queue.is_empty() && c.jobs.is_empty() && c.retained == 0
+}
+
+test "git-flow actions: commit failure clears the phase and never emits a PR handoff" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_ctx("pipeline-panel")
+    assert git_flow_store_patch(mut r.store, "pipeline-panel", GitFlowPanelPatch { commit_message: .Some("feat: pipeline") })
+    let seen: Vec<str> = []
+    assert r.commit_and_create_pr(mut c, ctx, false)
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    let commit = gfx_take(mut c)
+    assert c.accept(commit, 500, gfx_error("commit_failed", "commit failed"), "")
+    r.update(mut c)
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["committing", ""]
+    assert r.panel("pipeline-panel").action_phase is .None && !r.panel("pipeline-panel").is_committing
+    assert r.handoffs.is_empty() && gfx_count_events(r, "pr-handoff") == 0
+    assert gfx_count_events(r, "error") == 1 && c.take().is_none()
+    assert c.jobs.is_empty() && c.retained == 0
+}
+
+test "git-flow actions: push and create PR keeps one continuous phase and emits one PR handoff" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_ctx("pipeline-panel")
+    let seen: Vec<str> = []
+    assert r.push_and_create_pr(mut c, ctx, false)
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["pushing"] && r.panel("pipeline-panel").is_syncing
+    let push = gfx_take(mut c)
+    assert gfx_call_name(push) == "gitPush" && c.accept(push, 200, "{}", "")
+    r.update(mut c)
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["pushing", "creating-pr"]
+    assert r.handoffs.len() == 1 && gfx_count_events(r, "pr-handoff") == 1
+    assert r.panel("pipeline-panel").is_syncing && r.panel("pipeline-panel").is_creating_pr
+    let handoff = r.handoffs[0].clone()
+    assert r.complete_pr_handoff("pipeline-panel", handoff.id, true, 7, "")
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["pushing", "creating-pr", ""]
+    assert !r.panel("pipeline-panel").is_syncing && !r.panel("pipeline-panel").is_creating_pr
+    assert gfx_count_events(r, "pr-created") == 1 && r.actions.is_empty()
+}
+
+test "git-flow actions: push failure clears the phase and never emits a PR handoff" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_ctx("pipeline-panel")
+    let seen: Vec<str> = []
+    assert r.push_and_create_pr(mut c, ctx, false)
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    let push = gfx_take(mut c)
+    assert c.accept(push, 500, gfx_error("push_failed", "push failed"), "")
+    r.update(mut c)
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["pushing", ""]
+    assert r.handoffs.is_empty() && gfx_count_events(r, "pr-handoff") == 0
+    assert gfx_count_events(r, "error") == 1
+    assert r.panel("pipeline-panel").action_phase is .None && !r.panel("pipeline-panel").is_syncing
+}
+
+test "git-flow actions: every sync command reports its phase and clears back to idle" {
+    let commands: Vec<protocol.GitFlowSyncCommand> = [.Pull, .PullRebase, .Push, .Sync, .SyncRebase]
+    let phases: Vec<str> = ["pulling", "pulling", "pushing", "syncing", "syncing"]
+    for i in 0..commands.len() {
+        let r = git_flow_review_new()
+        let c = gfx_conn()
+        let ctx = gfx_ctx("pipeline-panel")
+        let seen: Vec<str> = []
+        assert r.sync_action(mut c, ctx, commands[i])
+        seen = gfx_trace(r, "pipeline-panel", seen)
+        assert seen.len() == 1 && seen[0] == phases[i]
+        assert r.panel("pipeline-panel").is_syncing
+        let req = gfx_take(mut c)
+        assert gfx_call_name(req) == commands[i].procedure()
+        let payload = gfx_payload(req)
+        assert payload.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+        assert payload.get_field("preserveLocalChanges")?.is_none()
+        if commands[i] == .Push {
+            assert !payload.field("setUpstream")?.as_bool()?
+        }
+        let body = if commands[i] == .Sync || commands[i] == .SyncRebase {
+            "{\"result\":{\"pulled\":true,\"pushed\":true}}"
+        } else { "{}" }
+        assert c.accept(req, 200, body, "")
+        r.update(mut c)
+        seen = gfx_trace(r, "pipeline-panel", seen)
+        assert seen.len() == 2 && seen[0] == phases[i] && seen[1] == ""
+        assert r.panel("pipeline-panel").action_phase is .None && !r.panel("pipeline-panel").is_syncing
+        assert gfx_count_events(r, "refresh") >= 1 && r.actions.is_empty()
+        assert c.jobs.is_empty() && c.retained == 0
+        if commands[i] == .Push {
+            assert gfx_count_events(r, "pr-refresh") == 1
+        }
+    }
+}
+
+test "git-flow actions: failed sync and pull-rebase offer stash-pull retry with preserveLocalChanges" {
+    let commands: Vec<protocol.GitFlowSyncCommand> = [.Sync, .PullRebase]
+    let retry_names = ["pull", "pullRebase"]
+    let retry_procs = ["gitPull", "gitPullRebase"]
+    for i in 0..commands.len() {
+        let r = git_flow_review_new()
+        let c = gfx_conn()
+        let ctx = gfx_ctx("pipeline-panel")
+        let seen: Vec<str> = []
+        assert r.sync_action(mut c, ctx, commands[i])
+        seen = gfx_trace(r, "pipeline-panel", seen)
+        let req = gfx_take(mut c)
+        assert c.accept(req, 500, gfx_error("pull_dirty", "local changes would be overwritten"), "")
+        r.update(mut c)
+        seen = gfx_trace(r, "pipeline-panel", seen)
+        assert seen.len() == 2 && seen[1] == ""
+        let .Some(error) = gfx_first_event(r, "error") else { assert false; return }
+        assert error.message == "local changes would be overwritten"
+        assert error.command == commands[i].id() && error.retry_command == retry_names[i]
+        assert !r.panel("pipeline-panel").is_syncing && r.actions.is_empty()
+        assert r.stash_pull_retry(mut c, ctx, commands[i])
+        let retry = gfx_take(mut c)
+        assert gfx_call_name(retry) == retry_procs[i]
+        let payload = gfx_payload(retry)
+        assert payload.field("preserveLocalChanges")?.as_bool()?
+        assert payload.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+        assert c.accept(retry, 200, "{}", "")
+        r.update(mut c)
+        assert gfx_count_events(r, "action-complete") == 2
+        assert gfx_count_events(r, "refresh") >= 1 && r.aux_jobs.is_empty()
+        assert c.jobs.is_empty() && c.retained == 0
+    }
+}
+
+test "git-flow actions: commit concluding a conflicted pull reapplies stash commit and clears it" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_ctx("pipeline-panel")
+    let stash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert git_flow_store_patch(mut r.store, "pipeline-panel", GitFlowPanelPatch {
+        commit_message: .Some("Merge main"), pull_stash_commit: .Some(.Some(stash.clone()))
+    })
+    assert r.commit(mut c, ctx, false)
+    let commit = gfx_take(mut c)
+    assert gfx_call_name(commit) == "gitCommit"
+    assert gfx_payload(commit).field("reapplyStashCommit")?.as_str()? == stash
+    assert c.accept(commit, 200, "{\"result\":{\"hash\":\"2222222222222222222222222222222222222222\",\"message\":\"Merge main\",\"stashReapplied\":true}}", "")
+    r.update(mut c)
+    let panel = r.panel("pipeline-panel")
+    assert panel.pull_stash_commit is .None && panel.commit_message.is_empty()
+    assert panel.action_phase is .None && !panel.is_committing
+    let .Some(stash_event) = gfx_first_event(r, "stash-result") else { assert false; return }
+    assert stash_event.code == "reapplied" && stash_event.msgid == "Your stashed local changes were re-applied."
+    assert gfx_count_events(r, "error") == 0
+    // The no-push commit path runs a background fetch and refreshes on completion.
+    let fetch = gfx_take(mut c)
+    assert gfx_call_name(fetch) == "gitFetch"
+    let fetch_payload = gfx_payload(fetch)
+    assert fetch_payload.field("remote")?.as_str()? == "origin" && fetch_payload.field("prune")?.as_bool()?
+    assert c.accept(fetch, 200, "{}", "")
+    r.update(mut c)
+    assert gfx_count_events(r, "refresh") >= 2 && r.aux_jobs.is_empty() && c.jobs.is_empty() && c.retained == 0
+}
+
+test "git-flow actions: branch switch drops the PR draft only when the checkout moves" {
+    let r = git_flow_review_new()
+    let key = "pipeline-panel"
+    assert git_flow_store_patch(mut r.store, key, GitFlowPanelPatch {
+        pr_title: .Some("Title"), pr_body: .Some("Body"), pr_target_branch: .Some(.Some("release"))
+    })
+    assert r.sync_branch(key, .Some("feature/one"))
+    assert r.panel(key).pr_title == "Title" && r.panel(key).pr_draft_branch == .Some("feature/one")
+    r.sync_branch(key, .Some("feature/one"))
+    assert r.panel(key).pr_title == "Title"
+    assert r.sync_branch(key, .Some("feature/two"))
+    let moved = r.panel(key)
+    assert moved.pr_draft_branch == .Some("feature/two")
+    assert moved.pr_title.is_empty() && moved.pr_body.is_empty() && moved.pr_target_branch is .None
+}
+
+test "git-flow actions: a second tracked action is refused while the phase slot is held" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_ctx("pipeline-panel")
+    assert r.sync_action(mut c, ctx, .Push)
+    assert r.panel("pipeline-panel").action_phase == .Some(.Pushing)
+    let push_req = gfx_take(mut c)
+    assert gfx_call_name(push_req) == "gitPush"
+    assert !r.sync_action(mut c, ctx, .Pull)
+    assert c.queue.is_empty() && c.active is .Some(_)
+    assert r.panel("pipeline-panel").action_phase == .Some(.Pushing)
+    assert c.accept(push_req, 200, "{}", "")
+    r.update(mut c)
+    assert r.panel("pipeline-panel").action_phase is .None && r.actions.is_empty()
+    assert c.jobs.is_empty() && c.retained == 0
+}
+
+test "git-flow actions: panels and in-flight operations stay isolated across worktrees" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx_a = gfx_ctx("main-panel")
+    let ctx_b = gfx_wt_ctx("worktree-panel")
+    assert git_flow_store_patch(mut r.store, "main-panel", GitFlowPanelPatch { commit_message: .Some("main draft") })
+    assert git_flow_store_patch(mut r.store, "worktree-panel", GitFlowPanelPatch { commit_message: .Some("wt draft") })
+    assert r.sync_action(mut c, ctx_a, .Push)
+    assert r.sync_action(mut c, ctx_b, .Pull)
+    assert r.panel("main-panel").action_phase == .Some(.Pushing)
+    assert r.panel("worktree-panel").action_phase == .Some(.Pulling)
+    assert c.queue.len() == 2
+    let first = gfx_take(mut c)
+    assert gfx_call_name(first) == "gitPush"
+    assert c.accept(first, 200, "{}", "")
+    let second = gfx_take(mut c)
+    assert gfx_call_name(second) == "gitPull"
+    let payload = gfx_payload(second)
+    assert payload.field("projectLocation")?.field("path")?.as_str()? == "/repo-wt"
+    assert c.accept(second, 200, "{}", "")
+    r.update(mut c)
+    assert r.panel("main-panel").action_phase is .None && r.panel("worktree-panel").action_phase is .None
+    assert r.panel("main-panel").commit_message == "main draft" && r.panel("worktree-panel").commit_message == "wt draft"
+    assert r.actions.is_empty() && c.jobs.is_empty() && c.retained == 0
+}
+
+test "git-flow actions: worktree checkout mutations, generation and handoff use the linked location" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_wt_ctx("worktree-panel")
+    assert git_flow_store_patch(mut r.store, "worktree-panel", GitFlowPanelPatch { commit_message: .Some("fix: wt") })
+    assert r.commit(mut c, ctx, false)
+    let commit = gfx_take(mut c)
+    assert gfx_call_name(commit) == "gitCommit"
+    assert gfx_payload(commit).field("projectLocation")?.field("path")?.as_str()? == "/repo-wt"
+    assert c.accept(commit, 200, "{\"result\":{\"hash\":\"6666666666666666666666666666666666666666\",\"message\":\"fix: wt\"}}", "")
+    r.update(mut c)
+    let fetch = gfx_take(mut c)
+    assert gfx_call_name(fetch) == "gitFetch"
+    assert gfx_payload(fetch).field("projectLocation")?.field("path")?.as_str()? == "/repo-wt"
+    let .Some(refresh) = gfx_first_event(r, "refresh") else { assert false; return }
+    assert refresh.is_worktree && refresh.worktree_path == "/repo-wt"
+    assert c.accept(fetch, 200, "{}", "")
+    r.update(mut c)
+
+    assert r.sync_action(mut c, ctx, .Pull)
+    let pull = gfx_take(mut c)
+    assert gfx_call_name(pull) == "gitPull"
+    assert gfx_payload(pull).field("projectLocation")?.field("path")?.as_str()? == "/repo-wt"
+    assert c.accept(pull, 500, gfx_error("dirty", "local changes would be overwritten"), "")
+    r.update(mut c)
+    assert r.stash_pull_retry(mut c, ctx, .Sync)
+    let retry = gfx_take(mut c)
+    assert gfx_call_name(retry) == "gitPull"
+    assert gfx_payload(retry).field("projectLocation")?.field("path")?.as_str()? == "/repo-wt"
+    assert gfx_payload(retry).field("preserveLocalChanges")?.as_bool()?
+    assert c.accept(retry, 200, "{}", "")
+    r.update(mut c)
+
+    let gen_ctx = gfx_wt_ctx("worktree-generation")
+    let agents: Vec<Agent> = []
+    agents.push(gfx_agent("fixture-a", "default-a")?)
+    gen_ctx.agents = agents
+    gen_ctx.settings_json = gfx_settings("auto", "")
+    assert r.generate_pr_summary(mut c, gen_ctx)
+    let gen = gfx_take(mut c)
+    assert gfx_call_name(gen) == "generatePrSummary"
+    assert gfx_payload(gen).field("projectLocation")?.field("path")?.as_str()? == "/repo-wt"
+    assert c.accept(gen, 200, "{\"result\":{\"title\":\"WT\",\"description\":\"Body\"}}", "")
+    r.update(mut c)
+
+    assert git_flow_store_patch(mut r.store, "worktree-panel", GitFlowPanelPatch { pr_title: .Some("WT PR"), pr_body: .Some("Body") })
+    assert r.create_pr(mut c, ctx, false)
+    let .Some(handoff) = r.handoff(r.handoffs[0].id) else { assert false; return }
+    assert std.json.Cursor.new(handoff.payload_json()).field("projectLocation")?.field("path")?.as_str()? == "/repo-wt"
+    assert r.complete_pr_handoff("worktree-panel", handoff.id, true, 9, "")
+}
+
+test "git-flow actions: PR summary generation uses descriptors from the project's selected desktop host" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_ctx("pipeline-panel")
+    let agents: Vec<Agent> = []
+    agents.push(gfx_agent("desktop-b-agent", "desktop-b-model")?)
+    ctx.agents = agents
+    ctx.location = "{\"kind\":\"posix\",\"path\":\"/shared/checkout\",\"remoteServerId\":\"desktop-b\"}"
+    ctx.settings_json = gfx_settings("auto", "")
+    assert git_flow_can_generate_message(ctx.agents, ctx.settings_json, false, ctx.task_defaults)
+    assert git_flow_commit_candidates(ctx.agents, "auto", ctx.task_defaults).len() == 1
+    let seen: Vec<str> = []
+    assert r.generate_pr_summary(mut c, ctx)
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["generating-pr-summary"] && r.panel("pipeline-panel").is_generating_pr
+    let req = gfx_take(mut c)
+    assert gfx_call_name(req) == "generatePrSummary"
+    let payload = gfx_payload(req)
+    assert payload.field("agentKind")?.as_str()? == "desktop-b-agent"
+    assert payload.field("projectLocation")?.field("remoteServerId")?.as_str()? == "desktop-b"
+    assert payload.field("projectLocation")?.field("path")?.as_str()? == "/shared/checkout"
+    assert payload.field("branch")?.as_str()? == "feature/pipeline"
+    assert payload.field("baseBranch")?.as_str()? == "master"
+    assert payload.field("selection")?.field("model")?.as_str()? == "desktop-b-model"
+    assert c.accept(req, 200, "{\"result\":{\"title\":\"Pipeline\",\"description\":\"Body\"}}", "")
+    r.update(mut c)
+    let panel = r.panel("pipeline-panel")
+    assert panel.pr_title == "Pipeline" && panel.pr_body == "Body"
+    let .Some(meta) = panel.pr_gen else { assert false; return }
+    assert meta.text == "Pipeline" && meta.agent_kind == "desktop-b-agent" && meta.model == "desktop-b-model"
+    assert panel.action_phase is .None && !panel.is_generating_pr && r.actions.is_empty()
+    assert c.jobs.is_empty() && c.retained == 0
+}
+
+test "git-flow actions: canonical utility selection travels verbatim through both generation events" {
+    let locals = [
+        "{\"model\":\"uncatalogued\"}",
+        "{\"model\":\"uncatalogued\",\"effort\":\"\",\"fast\":false,\"thinking\":false,\"contextSize\":\"\"}",
+        "{\"model\":\"uncatalogued\",\"effort\":\"custom\",\"fast\":true,\"thinking\":true,\"contextSize\":\"large\"}",
+        "{\"model\":\"\"}"
+    ]
+    for i in 0..locals.len() {
+        let actual = locals[i]
+        let has_binding = actual != "{\"model\":\"\"}"
+        let canonical = gfx_with_binding(actual, "uncatalogued", has_binding, "fixture-a")
+        let expected = if has_binding { canonical.clone() } else { "{\"model\":\"default-a\"}" }
+        let expected_model = if has_binding { "uncatalogued" } else { "default-a" }
+        let r = git_flow_review_new()
+        let c = gfx_conn()
+        let ctx = gfx_ctx("pipeline-panel")
+        let agents: Vec<Agent> = []
+        agents.push(gfx_agent("fixture-a", "default-a")?)
+        ctx.agents = agents
+        ctx.settings_json = gfx_settings("auto", canonical)
+
+        assert r.generate_commit_message(mut c, ctx)
+        let commit_req = gfx_take(mut c)
+        assert gfx_call_name(commit_req) == "generateCommitMessage"
+        let commit_payload = gfx_payload(commit_req)
+        assert commit_payload.field("agentKind")?.as_str()? == "fixture-a"
+        assert gfx_selection_from_req(commit_req) == expected
+        assert c.accept(commit_req, 200, "{\"result\":{\"message\":\"generated\"}}", "")
+        r.update(mut c)
+        assert r.panel("pipeline-panel").commit_message == "generated"
+        let .Some(commit_gen) = r.panel("pipeline-panel").commit_gen else { assert false; return }
+        assert commit_gen.text == "generated" && commit_gen.agent_kind == "fixture-a" && commit_gen.model == expected_model
+
+        assert r.generate_pr_summary(mut c, ctx)
+        let summary_req = gfx_take(mut c)
+        assert gfx_call_name(summary_req) == "generatePrSummary"
+        let summary_payload = gfx_payload(summary_req)
+        assert summary_payload.field("agentKind")?.as_str()? == "fixture-a"
+        assert gfx_selection_from_req(summary_req) == expected
+        assert c.accept(summary_req, 200, "{\"result\":{\"title\":\"generated\",\"description\":\"body\"}}", "")
+        r.update(mut c)
+        let final_panel = r.panel("pipeline-panel")
+        assert final_panel.pr_title == "generated" && final_panel.pr_body == "body"
+        let .Some(pr_gen) = final_panel.pr_gen else { assert false; return }
+        assert pr_gen.agent_kind == "fixture-a" && pr_gen.model == expected_model
+        assert final_panel.action_phase is .None && r.actions.is_empty()
+        assert c.jobs.is_empty() && c.retained == 0
+    }
+}
+
+test "git-flow actions: WSL generation settings use canonical tuple when present and scalar fallback otherwise" {
+    let actual = "{\"model\":\"wsl-exact\",\"effort\":\"\",\"fast\":false,\"thinking\":false,\"contextSize\":\"large\"}"
+    for modern in [true, false] {
+        let r = git_flow_review_new()
+        let c = gfx_conn()
+        let ctx = gfx_ctx("pipeline-panel")
+        let agents: Vec<Agent> = []
+        agents.push(gfx_agent("fixture-wsl", "default-wsl")?)
+        ctx.agents = agents
+        ctx.is_wsl = true
+        ctx.location = gfx_wsl_loc()
+        ctx.settings_json = gfx_wsl_settings("{\"model\":\"wrong-native\"}", if modern { actual } else { "" })
+        let expected = if modern { actual }
+            else { "{\"model\":\"default-wsl\",\"effort\":\"high\",\"fast\":false}" }
+        assert r.generate_commit_message(mut c, ctx)
+        let commit_req = gfx_take(mut c)
+        assert gfx_call_name(commit_req) == "generateCommitMessage"
+        let commit_payload = gfx_payload(commit_req)
+        assert commit_payload.field("agentKind")?.as_str()? == "fixture-wsl"
+        assert gfx_selection_from_req(commit_req) == expected
+        assert c.accept(commit_req, 200, "{\"result\":{\"message\":\"wsl message\"}}", "")
+        r.update(mut c)
+        assert r.panel("pipeline-panel").commit_message == "wsl message"
+        assert r.generate_pr_summary(mut c, ctx)
+        let summary_req = gfx_take(mut c)
+        assert gfx_call_name(summary_req) == "generatePrSummary"
+        let summary_payload = gfx_payload(summary_req)
+        assert summary_payload.field("agentKind")?.as_str()? == "fixture-wsl"
+        assert gfx_selection_from_req(summary_req) == expected
+        assert c.accept(summary_req, 200, "{\"result\":{\"title\":\"wsl title\",\"description\":\"body\"}}", "")
+        r.update(mut c)
+        assert r.panel("pipeline-panel").pr_title == "wsl title"
+        assert r.panel("pipeline-panel").action_phase is .None && c.jobs.is_empty() && c.retained == 0
+    }
+}
+
+test "git-flow actions: PR summary retries each auto candidate with its own resolved selection" {
+    let selections = ["", "{\"model\":\"\"}", "{\"model\":\"exact\",\"fast\":false}"]
+    let expected_a = [
+        "{\"model\":\"default-a\",\"effort\":\"high\",\"fast\":false}",
+        "{\"model\":\"default-a\"}",
+        "{\"model\":\"exact\",\"fast\":false}"
+    ]
+    let expected_b = [
+        "{\"model\":\"default-b\",\"effort\":\"high\",\"fast\":false}",
+        "{\"model\":\"default-b\"}",
+        "{\"model\":\"exact\",\"fast\":false}"
+    ]
+    for i in 0..selections.len() {
+        let r = git_flow_review_new()
+        let c = gfx_conn()
+        let ctx = gfx_ctx("pipeline-panel")
+        let agents: Vec<Agent> = []
+        agents.push(gfx_agent("fixture-a", "default-a")?)
+        agents.push(gfx_agent("fixture-b", "default-b")?)
+        ctx.agents = agents
+        ctx.settings_json = gfx_settings("auto", selections[i])
+        assert r.generate_pr_summary(mut c, ctx)
+        let first = gfx_take(mut c)
+        assert gfx_call_name(first) == "generatePrSummary"
+        let first_payload = gfx_payload(first)
+        assert first_payload.field("agentKind")?.as_str()? == "fixture-a"
+        assert gfx_selection_from_req(first) == expected_a[i]
+        assert c.accept(first, 500, gfx_error("unavailable", "unavailable"), "")
+        r.update(mut c)
+        let second = gfx_take(mut c)
+        assert gfx_call_name(second) == "generatePrSummary"
+        let second_payload = gfx_payload(second)
+        assert second_payload.field("agentKind")?.as_str()? == "fixture-b"
+        assert gfx_selection_from_req(second) == expected_b[i]
+        assert c.accept(second, 200, "{\"result\":{\"title\":\"Pipeline\",\"description\":\"Body\"}}", "")
+        r.update(mut c)
+        let panel = r.panel("pipeline-panel")
+        assert panel.pr_title == "Pipeline" && panel.pr_body == "Body"
+        assert panel.action_phase is .None && !panel.is_generating_pr
+        assert gfx_count_events(r, "error") == 0 && r.actions.is_empty()
+        assert c.jobs.is_empty() && c.retained == 0 && c.take().is_none()
+    }
+}
+
+test "git-flow actions: merge to source reports success, conflicts and merge-and-remove" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_wt_ctx("worktree-panel")
+    assert r.merge_to_source(mut c, ctx, false)
+    assert r.panel("worktree-panel").is_merging
+    let req = gfx_take(mut c)
+    assert gfx_call_name(req) == "gitMergeToSource"
+    let payload = gfx_payload(req)
+    assert payload.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert payload.field("worktreeLocation")?.field("path")?.as_str()? == "/repo-wt"
+    assert payload.field("worktreeBranch")?.as_str()? == "feature/wt"
+    assert payload.field("sourceBranch")?.as_str()? == "master"
+    assert c.accept(req, 200, "{\"result\":{\"merged\":true,\"fastForward\":true,\"newSourceCommit\":\"abc\"}}", "")
+    r.update(mut c)
+    assert !r.panel("worktree-panel").is_merging && r.merge_jobs.is_empty()
+    assert gfx_count_events(r, "refresh") == 1
+    let .Some(merged_refresh) = gfx_first_event(r, "refresh") else { assert false; return }
+    assert merged_refresh.is_worktree && merged_refresh.worktree_path == "/repo-wt"
+    let .Some(done) = gfx_first_event(r, "action-complete") else { assert false; return }
+    assert done.action == "merge" && done.ok
+
+    // Conflict failure reports the conflict list and does not refresh.
+    let before_refresh = gfx_count_events(r, "refresh")
+    assert r.merge_and_remove(mut c, ctx)
+    let req = gfx_take(mut c)
+    assert c.accept(req, 200, "{\"result\":{\"merged\":false,\"fastForward\":false,\"newSourceCommit\":\"\",\"error\":\"Merge has conflicts\",\"conflictFiles\":[\"a.ts\",\"b.ts\"]}}", "")
+    r.update(mut c)
+    assert gfx_count_events(r, "refresh") == before_refresh
+    let .Some(error) = gfx_first_event(r, "error") else { assert false; return }
+    assert error.message == "Merge has conflicts\nConflicts:\na.ts\nb.ts"
+    assert !r.panel("worktree-panel").is_merging
+
+    // Successful merge-and-remove hands removal to the consumer instead of refreshing.
+    assert r.merge_and_remove(mut c, ctx)
+    let req = gfx_take(mut c)
+    assert c.accept(req, 200, "{\"result\":{\"merged\":true,\"fastForward\":true,\"newSourceCommit\":\"def\"}}", "")
+    r.update(mut c)
+    assert gfx_count_events(r, "refresh") == before_refresh
+    let .Some(last) = gfx_last_event(r, "action-complete") else { assert false; return }
+    assert last.action == "merge-and-remove" && last.ok
+
+    let missing_branch = gfx_wt_ctx("worktree-panel")
+    missing_branch.source_branch = ""
+    assert !r.merge_to_source(mut c, missing_branch, false) && c.queue.is_empty()
+}
+
+test "git-flow actions: pull from source merges, conflicts, requests stash dialog and refreshes worktree status" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_wt_ctx("worktree-panel")
+    assert r.pull_from_source(mut c, ctx)
+    assert r.panel("worktree-panel").action_phase == .Some(.Pulling) && r.panel("worktree-panel").is_pulling_from_source
+    let req = gfx_take(mut c)
+    assert gfx_call_name(req) == "gitPullFromSource"
+    let payload = gfx_payload(req)
+    assert payload.field("worktreeLocation")?.field("path")?.as_str()? == "/repo-wt"
+    assert payload.field("sourceBranch")?.as_str()? == "master"
+    assert !payload.field("preserveLocalChanges")?.as_bool()?
+    assert c.accept(req, 200, "{\"result\":{\"merged\":true,\"fastForward\":true}}", "")
+    r.update(mut c)
+    // A worktree pull refreshes that worktree's status through getGitStatus.
+    let refresh_req = gfx_take(mut c)
+    assert gfx_call_name(refresh_req) == "getGitStatus"
+    assert gfx_payload(refresh_req).field("projectLocation")?.field("path")?.as_str()? == "/repo-wt"
+    assert c.accept(refresh_req, 200, gfx_status_reply("feature/wt"), "")
+    r.update(mut c)
+    let .Some(cached) = git_flow_status_cache_get(r.status, "/repo-wt", true) else { assert false; return }
+    assert cached.branch == "feature/wt"
+    assert r.panel("worktree-panel").action_phase is .None && !r.panel("worktree-panel").is_pulling_from_source
+    assert gfx_count_events(r, "refresh") == 1 && r.actions.is_empty()
+
+    // Conflicting pull refreshes without a failure toast.
+    assert r.pull_from_source(mut c, ctx)
+    let req = gfx_take(mut c)
+    assert c.accept(req, 200, "{\"result\":{\"merged\":false,\"fastForward\":false,\"conflicting\":true}}", "")
+    r.update(mut c)
+    let refresh_req = gfx_take(mut c)
+    assert gfx_call_name(refresh_req) == "getGitStatus"
+    assert c.accept(refresh_req, 200, gfx_status_reply("feature/wt"), "")
+    r.update(mut c)
+    assert gfx_count_events(r, "error") == 0 && gfx_count_events(r, "refresh") == 2
+
+    // Unmerged non-conflicting pull surfaces its host error.
+    assert r.pull_from_source(mut c, ctx)
+    let req = gfx_take(mut c)
+    assert c.accept(req, 200, "{\"result\":{\"merged\":false,\"fastForward\":false,\"error\":\"Cannot merge\"}}", "")
+    r.update(mut c)
+    let refresh_req = gfx_take(mut c)
+    assert c.accept(refresh_req, 200, gfx_status_reply("feature/wt"), "")
+    r.update(mut c)
+    let .Some(error) = gfx_last_event(r, "error") else { assert false; return }
+    assert error.action == "pull-from-source" && error.message == "Cannot merge"
+
+    // Needs-stash opens the pull-from-source dialog and stops without a status fetch.
+    let before_refresh = gfx_count_events(r, "refresh")
+    assert r.pull_from_source(mut c, ctx)
+    let req = gfx_take(mut c)
+    assert c.accept(req, 200, "{\"result\":{\"merged\":false,\"fastForward\":false,\"needsStash\":true}}", "")
+    r.update(mut c)
+    let .Some(dialog) = gfx_first_event(r, "pull-from-source-dialog") else { assert false; return }
+    assert dialog.worktree_path == "/repo-wt" && dialog.source_branch == "master"
+    assert gfx_count_events(r, "refresh") == before_refresh && c.take().is_none()
+    assert r.panel("worktree-panel").action_phase is .None && r.actions.is_empty()
+}
+
+test "git-flow actions: abort and finish merge reapply or preserve stashed changes and surface failures" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_wt_ctx("worktree-panel")
+    let stash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    assert git_flow_store_patch(mut r.store, "worktree-panel", GitFlowPanelPatch { pull_stash_commit: .Some(.Some(stash.clone())) })
+    assert r.abort_merge(mut c, ctx)
+    assert r.panel("worktree-panel").is_aborting_merge
+    let abort = gfx_take(mut c)
+    assert gfx_call_name(abort) == "gitAbortMerge"
+    let abort_payload = gfx_payload(abort)
+    assert abort_payload.field("worktreeLocation")?.field("path")?.as_str()? == "/repo-wt"
+    assert abort_payload.field("reapplyStashCommit")?.as_str()? == stash
+    assert c.accept(abort, 200, "{\"result\":{\"stashReapplied\":true}}", "")
+    r.update(mut c)
+    assert r.panel("worktree-panel").pull_stash_commit is .None && !r.panel("worktree-panel").is_aborting_merge
+    let .Some(stash_event) = gfx_first_event(r, "stash-result") else { assert false; return }
+    assert stash_event.code == "reapplied" && gfx_count_events(r, "refresh") == 1
+    let .Some(abort_refresh) = gfx_last_event(r, "refresh") else { assert false; return }
+    assert abort_refresh.is_worktree && abort_refresh.worktree_path == "/repo-wt"
+
+    // Abort preserving the stash reports the warning notice.
+    assert git_flow_store_patch(mut r.store, "worktree-panel", GitFlowPanelPatch { pull_stash_commit: .Some(.Some(stash.clone())) })
+    assert r.abort_merge(mut c, ctx)
+    let abort = gfx_take(mut c)
+    assert c.accept(abort, 200, "{\"result\":{\"stashPreserved\":true}}", "")
+    r.update(mut c)
+    assert r.panel("worktree-panel").pull_stash_commit is .None
+    let .Some(preserved) = gfx_last_event(r, "stash-result") else { assert false; return }
+    assert preserved.code == "preserved" && preserved.msgid == "Pull did not complete. Your local changes remain in a Poracode stash."
+
+    // Abort failure keeps the stash and clears only the in-flight flag.
+    assert git_flow_store_patch(mut r.store, "worktree-panel", GitFlowPanelPatch { pull_stash_commit: .Some(.Some(stash.clone())) })
+    assert r.abort_merge(mut c, ctx)
+    let abort = gfx_take(mut c)
+    assert c.accept(abort, 500, gfx_error("abort_failed", "abort failed"), "")
+    r.update(mut c)
+    assert r.panel("worktree-panel").pull_stash_commit == .Some(stash.clone())
+    assert !r.panel("worktree-panel").is_aborting_merge && gfx_count_events(r, "error") == 1
+
+    // Finish merge success clears the stash and refreshes.
+    assert r.finish_merge(mut c, ctx)
+    assert r.panel("worktree-panel").is_finishing_merge
+    let finish = gfx_take(mut c)
+    assert gfx_call_name(finish) == "gitFinishMerge"
+    assert gfx_payload(finish).field("reapplyStashCommit")?.as_str()? == stash
+    assert c.accept(finish, 200, "{\"result\":{\"success\":true,\"stashPreserved\":true}}", "")
+    r.update(mut c)
+    assert r.panel("worktree-panel").pull_stash_commit is .None && !r.panel("worktree-panel").is_finishing_merge
+    assert gfx_count_events(r, "refresh") == 3
+    let .Some(finish_refresh) = gfx_last_event(r, "refresh") else { assert false; return }
+    assert finish_refresh.is_worktree && finish_refresh.worktree_path == "/repo-wt"
+
+    // Finish merge logical failure leaves the stash and does not refresh.
+    assert git_flow_store_patch(mut r.store, "worktree-panel", GitFlowPanelPatch { pull_stash_commit: .Some(.Some(stash.clone())) })
+    assert r.finish_merge(mut c, ctx)
+    let finish = gfx_take(mut c)
+    assert c.accept(finish, 200, "{\"result\":{\"success\":false,\"error\":\"Could not complete the merge\"}}", "")
+    r.update(mut c)
+    assert r.panel("worktree-panel").pull_stash_commit == .Some(stash.clone())
+    assert gfx_count_events(r, "refresh") == 3
+    let .Some(error) = gfx_last_event(r, "error") else { assert false; return }
+    assert error.action == "finish-merge" && error.message == "Could not complete the merge"
+
+    // Transport failure also preserves the stash.
+    assert r.finish_merge(mut c, ctx)
+    let finish = gfx_take(mut c)
+    assert c.accept(finish, 500, gfx_error("finish_failed", "finish failed"), "")
+    r.update(mut c)
+    assert r.panel("worktree-panel").pull_stash_commit == .Some(stash.clone()) && !r.panel("worktree-panel").is_finishing_merge
+    assert c.jobs.is_empty() && c.retained == 0
+}
+
+test "git-flow actions: permissions and epoch or host changes fence calls and clear busy state" {
+    // Missing write scope refuses before any request is queued.
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    c.scopes = protocol.scope_bit("session:read")
+    let ctx = gfx_ctx("pipeline-panel")
+    assert git_flow_store_patch(mut r.store, "pipeline-panel", GitFlowPanelPatch { commit_message: .Some("feat: pipeline") })
+    assert !r.commit(mut c, ctx, false)
+    assert r.panel("pipeline-panel").action_phase is .None && !r.panel("pipeline-panel").is_committing
+    let .Some(error) = gfx_first_event(r, "error") else { assert false; return }
+    assert error.message == "Permission denied"
+    assert c.queue.is_empty() && r.actions.is_empty()
+
+    // An epoch change retracts the in-flight call and clears the panel ownership.
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    assert git_flow_store_patch(mut r.store, "pipeline-panel", GitFlowPanelPatch { commit_message: .Some("feat: pipeline") })
+    assert r.commit(mut c, ctx, false)
+    let old_commit = gfx_take(mut c)
+    assert r.panel("pipeline-panel").action_phase == .Some(.Committing)
+    let next = gfx_conn()
+    next.epoch = 2
+    r.update(mut next)
+    assert r.panel("pipeline-panel").action_phase is .None && !r.panel("pipeline-panel").is_committing
+    assert r.actions.is_empty() && gfx_count_events(r, "error") == 1
+    // The late reply on the old epoch cannot mutate the panel or cache.
+    assert c.accept(old_commit, 200, "{\"result\":{\"hash\":\"3333333333333333333333333333333333333333\",\"message\":\"old\"}}", "")
+    r.update(mut next)
+    assert r.panel("pipeline-panel").commit_message == "feat: pipeline"
+    assert gfx_count_events(r, "commit-created") == 0 && r.panel("pipeline-panel").action_phase is .None
+
+    // A host change drops host-bound drafts, caches and handoffs.
+    assert git_flow_status_cache_set(mut r.status, "pipeline-panel", gfx_dummy_status(), false)
+    let other = gfx_conn()
+    other.host_id = "host-second"
+    r.update(mut other)
+    assert r.host_id == "host-second" && r.panel("pipeline-panel").commit_message.is_empty()
+    assert git_flow_status_cache_get(r.status, "pipeline-panel", false) is .None
+    assert r.handoffs.is_empty() && r.events.is_empty() && r.actions.is_empty()
+}
+
+priv fn gfx_dummy_status() -> protocol.GitStatus {
+    protocol.GitStatus { repo: true, full: true, branch: "main", tracking: "origin/main", has_remote: true }
+}
+
+test "git-flow actions: inline generation before commit patches the draft, commits and attributes the generated message" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_ctx("pipeline-panel")
+    let agents: Vec<Agent> = []
+    agents.push(gfx_agent("fixture-a", "default-a")?)
+    ctx.agents = agents
+    ctx.settings_json = gfx_settings("auto", "")
+    let seen: Vec<str> = []
+    assert r.commit(mut c, ctx, false)
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["generating-message"] && r.panel("pipeline-panel").is_generating && r.panel("pipeline-panel").is_committing
+    let gen = gfx_take(mut c)
+    assert gfx_call_name(gen) == "generateCommitMessage"
+    assert gfx_selection_from_req(gen) == "{\"model\":\"default-a\",\"effort\":\"high\",\"fast\":false}"
+    assert c.accept(gen, 200, "{\"result\":{\"message\":\"feat: generated\"}}", "")
+    r.update(mut c)
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["generating-message", "committing"]
+    let panel = r.panel("pipeline-panel")
+    assert panel.commit_message == "feat: generated" && !panel.is_generating && panel.is_committing
+    let commit = gfx_take(mut c)
+    assert gfx_call_name(commit) == "gitCommit"
+    assert gfx_payload(commit).field("message")?.as_str()? == "feat: generated"
+    assert c.accept(commit, 200, "{\"result\":{\"hash\":\"4444444444444444444444444444444444444444\",\"message\":\"feat: generated\"}}", "")
+    r.update(mut c)
+    assert r.panel("pipeline-panel").commit_message.is_empty() && r.panel("pipeline-panel").action_phase is .None
+    let .Some(created) = gfx_first_event(r, "commit-created") else { assert false; return }
+    assert created.auto_generated && created.agent_kind == "fixture-a" && created.model == "default-a"
+    let fetch = gfx_take(mut c)
+    assert gfx_call_name(fetch) == "gitFetch" && c.accept(fetch, 200, "{}", "")
+    r.update(mut c)
+
+    // An empty message with no available agent fails immediately without a host call.
+    let r2 = git_flow_review_new()
+    let c2 = gfx_conn()
+    let ctx2 = gfx_ctx("pipeline-panel")
+    ctx2.agents = []
+    assert !r2.commit(mut c2, ctx2, false)
+    let .Some(error) = gfx_first_event(r2, "error") else { assert false; return }
+    assert error.message == "Commit message is required"
+    assert r2.panel("pipeline-panel").action_phase is .None && !r2.panel("pipeline-panel").is_committing
+    assert c2.queue.is_empty() && r2.actions.is_empty()
+}
+
+test "git-flow actions: background post-commit fetch failure still requests refresh" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_ctx("pipeline-panel")
+    assert git_flow_store_patch(mut r.store, "pipeline-panel", GitFlowPanelPatch { commit_message: .Some("fix: offline") })
+    assert r.commit(mut c, ctx, false)
+    let commit = gfx_take(mut c)
+    assert c.accept(commit, 200, "{\"result\":{\"hash\":\"5555555555555555555555555555555555555555\",\"message\":\"fix: offline\"}}", "")
+    r.update(mut c)
+    let before = gfx_count_events(r, "refresh")
+    let fetch = gfx_take(mut c)
+    assert gfx_call_name(fetch) == "gitFetch"
+    assert c.accept(fetch, 500, gfx_error("network", "fetch failed"), "")
+    r.update(mut c)
+    assert gfx_count_events(r, "refresh") == before + 1 && gfx_count_events(r, "error") == 0
+    assert r.aux_jobs.is_empty() && c.jobs.is_empty() && c.retained == 0
+}
+
+test "git-flow actions: PR handoff prepares generated summary, trims drafts, honours draft flag and keeps drafts on failure" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_ctx("pipeline-panel")
+    let agents: Vec<Agent> = []
+    agents.push(gfx_agent("fixture-a", "default-a")?)
+    ctx.agents = agents
+    ctx.settings_json = gfx_settings("auto", "{\"model\":\"custom-model\",\"fast\":true}")
+    let seen: Vec<str> = []
+    assert r.create_pr(mut c, ctx, true)
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["generating-pr-summary"]
+    assert r.panel("pipeline-panel").is_creating_pr && r.panel("pipeline-panel").is_generating_pr
+    let gen = gfx_take(mut c)
+    assert gfx_call_name(gen) == "generatePrSummary"
+    let gen_payload = gfx_payload(gen)
+    assert gen_payload.field("branch")?.as_str()? == "feature/pipeline"
+    assert gen_payload.field("baseBranch")?.as_str()? == "master"
+    assert gfx_selection_from_req(gen) == "{\"model\":\"custom-model\",\"fast\":true}"
+    assert c.accept(gen, 200, "{\"result\":{\"title\":\"  Pipeline Title  \",\"description\":\"  Body text  \"}}", "")
+    r.update(mut c)
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["generating-pr-summary", "creating-pr"]
+    let panel = r.panel("pipeline-panel")
+    assert panel.pr_title == "Pipeline Title" && panel.pr_body == "Body text" && !panel.is_generating_pr
+    assert r.handoffs.len() == 1
+    let handoff = r.handoffs[0].clone()
+    assert handoff.title == "Pipeline Title" && handoff.body == "Body text"
+    assert handoff.is_draft && handoff.auto_generated && handoff.agent_kind == "fixture-a"
+    assert handoff.model == "custom-model" && handoff.attribution == "summary"
+    let handoff_payload = std.json.Cursor.new(handoff.payload_json())
+    assert handoff_payload.field("isDraft")?.as_bool()? && handoff_payload.field("body")?.as_str()? == "Body text"
+    // Failure keeps the drafts and releases the phase for a retry.
+    assert r.complete_pr_handoff("pipeline-panel", handoff.id, false, 0, "create failed")
+    seen = gfx_trace(r, "pipeline-panel", seen)
+    assert seen == ["generating-pr-summary", "creating-pr", ""]
+    let failed_panel = r.panel("pipeline-panel")
+    assert failed_panel.pr_title == "Pipeline Title" && failed_panel.pr_body == "Body text"
+    assert !failed_panel.is_creating_pr && failed_panel.action_phase is .None && r.handoffs.is_empty()
+    let .Some(error) = gfx_first_event(r, "error") else { assert false; return }
+    assert error.message == "create failed"
+
+    // A title-less handoff with no candidates falls back to the branch name.
+    let r2 = git_flow_review_new()
+    let c2 = gfx_conn()
+    let ctx2 = gfx_ctx("pipeline-panel")
+    assert r2.create_pr(mut c2, ctx2, false)
+    let handoff2 = r2.handoffs[0].clone()
+    assert handoff2.title == "feature/pipeline" && handoff2.body.is_empty() && !handoff2.is_draft
+    assert r2.panel("pipeline-panel").action_phase == .Some(.CreatingPr)
+    // A missing target branch refuses before claiming any phase.
+    let missing_target = gfx_ctx("other-panel")
+    missing_target.default_pr_target_branch = .None
+    assert !r2.create_pr(mut c2, missing_target, false)
+    assert r2.panel("other-panel").action_phase is .None
+    // Fixed-provider summary failure aborts the handoff without calling the PR boundary.
+    let r3 = git_flow_review_new()
+    let c3 = gfx_conn()
+    let ctx3 = gfx_ctx("pipeline-panel")
+    let agents3: Vec<Agent> = []
+    agents3.push(gfx_agent("fixture-a", "default-a")?)
+    ctx3.agents = agents3
+    ctx3.settings_json = gfx_settings("fixture-a", "")
+    assert r3.create_pr(mut c3, ctx3, false)
+    let gen3 = gfx_take(mut c3)
+    assert c3.accept(gen3, 500, gfx_error("unavailable", "fixed provider unavailable"), "")
+    r3.update(mut c3)
+    assert r3.handoffs.is_empty() && r3.panel("pipeline-panel").action_phase is .None
+    assert gfx_count_events(r3, "error") == 1 && c3.jobs.is_empty() && c3.retained == 0
+}
+
+test "git-flow actions: explicit generation retries auto candidates and reports exhaustion" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_ctx("pipeline-panel")
+    let agents: Vec<Agent> = []
+    agents.push(gfx_agent("fixture-a", "default-a")?)
+    agents.push(gfx_agent("fixture-b", "default-b")?)
+    ctx.agents = agents
+    ctx.settings_json = gfx_settings("auto", "")
+    assert r.generate_commit_message(mut c, ctx)
+    let first = gfx_take(mut c)
+    assert gfx_call_name(first) == "generateCommitMessage"
+    assert gfx_payload(first).field("agentKind")?.as_str()? == "fixture-a"
+    assert c.accept(first, 500, gfx_error("unavailable", "unavailable"), "")
+    r.update(mut c)
+    assert r.panel("pipeline-panel").is_generating && r.panel("pipeline-panel").action_phase == .Some(.GeneratingMessage)
+    let second = gfx_take(mut c)
+    assert gfx_call_name(second) == "generateCommitMessage"
+    assert gfx_payload(second).field("agentKind")?.as_str()? == "fixture-b"
+    assert gfx_selection_from_req(second) == "{\"model\":\"default-b\",\"effort\":\"high\",\"fast\":false}"
+    assert c.accept(second, 200, "{\"result\":{\"message\":\"retried message\"}}", "")
+    r.update(mut c)
+    assert r.panel("pipeline-panel").commit_message == "retried message"
+    assert r.panel("pipeline-panel").action_phase is .None && !r.panel("pipeline-panel").is_generating
+    assert gfx_count_events(r, "error") == 0 && c.jobs.is_empty() && c.retained == 0
+
+    // Explicit summary auto candidates exhaust quietly; explicit commit message exhaustion reports an error.
+    let r2 = git_flow_review_new()
+    let c2 = gfx_conn()
+    let ctx2 = gfx_ctx("pipeline-panel")
+    let agents2: Vec<Agent> = []
+    agents2.push(gfx_agent("fixture-a", "default-a")?)
+    agents2.push(gfx_agent("fixture-b", "default-b")?)
+    ctx2.agents = agents2
+    ctx2.settings_json = gfx_settings("auto", "")
+    assert r2.generate_pr_summary(mut c2, ctx2)
+    let s1 = gfx_take(mut c2)
+    assert gfx_payload(s1).field("agentKind")?.as_str()? == "fixture-a"
+    assert c2.accept(s1, 500, gfx_error("unavailable", "unavailable"), "")
+    r2.update(mut c2)
+    let s2 = gfx_take(mut c2)
+    assert gfx_payload(s2).field("agentKind")?.as_str()? == "fixture-b"
+    assert c2.accept(s2, 500, gfx_error("unavailable", "unavailable"), "")
+    r2.update(mut c2)
+    assert r2.panel("pipeline-panel").action_phase is .None && !r2.panel("pipeline-panel").is_generating_pr
+    assert gfx_count_events(r2, "error") == 0 && r2.actions.is_empty()
+    assert c2.jobs.is_empty() && c2.retained == 0 && c2.take().is_none()
+
+    let r3 = git_flow_review_new()
+    let c3 = gfx_conn()
+    let ctx3 = gfx_ctx("pipeline-panel")
+    let agents3: Vec<Agent> = []
+    agents3.push(gfx_agent("fixture-a", "default-a")?)
+    agents3.push(gfx_agent("fixture-b", "default-b")?)
+    ctx3.agents = agents3
+    ctx3.settings_json = gfx_settings("auto", "")
+    assert r3.generate_commit_message(mut c3, ctx3)
+    let g1 = gfx_take(mut c3)
+    assert c3.accept(g1, 500, gfx_error("unavailable", "unavailable"), "")
+    r3.update(mut c3)
+    let g2 = gfx_take(mut c3)
+    assert c3.accept(g2, 500, gfx_error("unavailable", "unavailable"), "")
+    r3.update(mut c3)
+    assert gfx_count_events(r3, "error") == 1 && gfx_count_events(r3, "action-complete") == 1
+    assert !r3.panel("pipeline-panel").is_generating && r3.panel("pipeline-panel").action_phase is .None
+    assert c3.jobs.is_empty() && c3.retained == 0 && c3.take().is_none()
+}
+
+test "git-flow authority change keeps a new session job that reuses an old token" {
+    let r = git_flow_review_new()
+    let c = gfx_conn()
+    let ctx = gfx_ctx("pipeline-panel")
+    assert git_flow_store_patch(mut r.store, "pipeline-panel", GitFlowPanelPatch { commit_message: .Some("feat: pipeline") })
+    assert r.commit(mut c, ctx, false)
+    let old = gfx_take(mut c)
+    assert old.serial == 1
+    let next = gfx_conn()
+    next.epoch = 2
+    let token = next.call("gitFetch", "{\"projectLocation\":${gfx_loc()},\"remote\":\"origin\"}")?
+    assert token == old.serial
+    r.update(mut next)
+    let survived = next.take()
+    assert survived is .Some(_)
+}
+
+test "shared project ids and receipt numbers do not move pending git actions across client or endpoint changes" {
+    for new_client in [true,false] {
+        let review=git_flow_review_new()
+        let old=gfx_conn()
+        let ctx=gfx_ctx("project-panel")
+        assert git_flow_store_patch(mut review.store,"project-panel",GitFlowPanelPatch {commit_message:.Some("private draft")})
+        assert review.commit(mut old,ctx,false)
+        let active=gfx_take(mut old)
+        let next=gfx_conn()
+        if new_client {next.nonce="client-b"} else {next.endpoint="https://host.test/peer"}
+        let reused=next.call("gitFetch","{\"projectLocation\":${gfx_loc()},\"remote\":\"origin\"}")?
+        assert active.serial==reused && old.epoch==next.epoch
+        assert review.update(mut next)
+        assert review.actions.is_empty() && review.events.is_empty()
+        assert review.panel("project-panel").commit_message.is_empty()
+        let request=gfx_take(mut next)
+        assert request.serial==reused && protocol.call_name(request.body)?=="gitFetch"
+        assert next.accept(request,500,gfx_error("gone","gone"),"")
+        assert next.receipt(reused) is .Some(reply) && !reply.ok()
+        assert next.receipts_idle()
+    }
+}

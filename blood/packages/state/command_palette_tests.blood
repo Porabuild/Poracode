@@ -1,0 +1,221 @@
+namespace state
+
+priv fn pal_state_t_agent(caps: str) -> Agent {
+    Agent {
+        kind: "sample",
+        name: "Sample",
+        installed: true,
+        auth: "authenticated",
+        environment: "",
+        presentation: "gui",
+        capabilities: caps.clone(),
+        raw: "{}"
+    }
+}
+
+priv fn pal_state_t_skill(id: str, name: str, description: str, path: str,
+    provider: str, scope: str) -> protocol.SkillEntry {
+    protocol.SkillEntry {
+        id: id.clone(),
+        name: name.clone(),
+        description: description.clone(),
+        folder_name: name.clone(),
+        absolute_path: "/skills/$name",
+        skill_file_path: path.clone(),
+        root_path: "/skills",
+        provider_id: "agents",
+        provider_label: provider.clone(),
+        scope: scope.clone(),
+        scope_label: if scope == "project" { "Project" } else { "Global" },
+        origin: "managed",
+        enabled: true,
+        mutable: true,
+        valid: true,
+        linked: false
+    }
+}
+
+priv fn pal_state_t_scan(skills: Vec<protocol.SkillEntry>, effective: Vec<str>,
+    invocation: str) -> protocol.SkillScan {
+    protocol.SkillScan {
+        skills: skills.clone(),
+        effective: effective.clone(),
+        invocation: invocation.clone()
+    }
+}
+
+priv fn pal_state_t_command(id: str) -> protocol.SlashCommand {
+    protocol.SlashCommand { id: id.clone(), label: id.clone() }
+}
+
+test "slash skill commands expose effective skills with formatted invocations and omit plugin labels" {
+    let review = pal_state_t_skill("global:agents:review-code:on", "review-code",
+        "Review a patch", "/skills/review-code/SKILL.md", "Shared", "project")
+    review.plugin_id = "plugin-a"
+    let ignored = pal_state_t_skill("global:agents:ignored:on", "ignored",
+        "Ignored skill", "/skills/ignored/SKILL.md", "Shared", "global")
+    let scan = pal_state_t_scan([review, ignored],
+        ["global:agents:review-code:on"], "dollar")
+    let commands = command_palette_skill_commands(.Some(scan))
+    assert commands.len() == 1
+    let command = commands[0].clone()
+    assert command.id == "review-code"
+    assert command.label == "review-code — Review a patch"
+    assert command.description == "Review a patch"
+    assert command.section == "skills"
+    assert command.skill_name == .Some("review-code")
+    assert command.skill_path == .Some("/skills/review-code/SKILL.md")
+    assert command.skill_invocation == .Some("$$review-code")
+    assert command.skill_provider == .Some("Shared")
+    assert command.skill_scope == "project"
+    assert command.plugin_id == .Some("plugin-a")
+    assert command.plugin_name is .None
+
+    let override_skill = pal_state_t_skill("global:agents:hidden:on", "hidden", "Hidden skill",
+        "/skills/hidden/SKILL.md", "Shared", "global")
+    override_skill.invocation = "prompt"
+    let override_scan = pal_state_t_scan([override_skill], ["global:agents:hidden:on"], "slash")
+    let overridden = command_palette_skill_commands(.Some(override_scan))
+    assert overridden.len() == 1
+    assert overridden[0].skill_invocation == .Some("Use the hidden skill.")
+    assert overridden[0].label == "hidden — Hidden skill"
+
+    let forms: Vec<str> = ["skill", "slash", "prompt"]
+    let expected: Vec<str> = ["/skill:review-code", "/review-code", "Use the review-code skill."]
+    for i in 0..forms.len() {
+        let skill = pal_state_t_skill("s", "review-code", "", "/skills/review-code/SKILL.md",
+            "Shared", "global")
+        let scan_form = pal_state_t_scan([skill], ["s"], forms[i].clone())
+        let built = command_palette_skill_commands(.Some(scan_form))
+        assert built.len() == 1
+        assert built[0].skill_invocation == .Some(expected[i].clone())
+        assert built[0].label == "review-code"
+    }
+}
+
+test "slash skill commands localize plugin display metadata without changing invocation identity" {
+    let browser = pal_state_t_skill("project:plugin:browser-tools:browser-control", "browser-control",
+        "Navigate, inspect, and test pages with the in-app Browser MCP.",
+        "/plugins/browser-tools/skills/browser-control/SKILL.md", "Browser", "project")
+    browser.plugin_id = "browser-tools"
+    browser.folder_name = "browser-control"
+    let scan = pal_state_t_scan([browser], ["project:plugin:browser-tools:browser-control"], "dollar")
+    let msgs = Map.new<str, str>()
+    msgs.insert("Browser Control", "Control del navegador")
+    msgs.insert("Browser", "Navegador")
+    msgs.insert(
+        "Navigate, inspect, and test pages with the in-app Browser MCP.",
+        "Navega, inspecciona y prueba páginas con el MCP del navegador integrado.",
+    )
+    let es = Catalog { locale: "es", messages: move msgs }
+    let commands = command_palette_skill_commands(.Some(scan), .Some(es))
+    assert commands.len() == 1
+    assert commands[0].id == "browser-control"
+    assert commands[0].skill_name == .Some("browser-control")
+    assert commands[0].skill_invocation == .Some("$$browser-control")
+    assert commands[0].skill_provider == .Some("Navegador")
+    assert commands[0].description == "Navega, inspecciona y prueba páginas con el MCP del navegador integrado."
+    assert commands[0].label == "Control del navegador — Navega, inspecciona y prueba páginas con el MCP del navegador integrado."
+}
+
+test "slash skill commands fail closed on missing malformed and ineffective scans" {
+    assert command_palette_skill_commands(.None).is_empty()
+    let skill = pal_state_t_skill("s1", "review", "Review files",
+        "/skills/review/SKILL.md", "Shared", "global")
+    let empty_invocation = pal_state_t_scan([skill.clone()], ["s1"], "")
+    assert command_palette_skill_commands(.Some(empty_invocation)).is_empty()
+    let ineffective = pal_state_t_scan([skill.clone()], [], "dollar")
+    assert command_palette_skill_commands(.Some(ineffective)).is_empty()
+    let malformed_skill = pal_state_t_skill("s2", "broken", "Broken skill",
+        "/skills/broken/SKILL.md", "Shared", "global")
+    malformed_skill.invocation = "bogus"
+    let malformed = pal_state_t_scan([malformed_skill], ["s2"], "dollar")
+    assert command_palette_skill_commands(.Some(malformed)).is_empty()
+}
+
+test "thread selection uses descriptor capabilities disabled skills and catalog authority" {
+    let caps = r#"{"presentationMode":"gui","slashCommands":[{"id":"help","label":"help"},{"id":"skill:blocked","label":"Blocked","section":"skills","skillName":"blocked","skillInvocation":"/blocked","skillProvider":"Sample","skillScope":"global"}],"disabledSkillNames":["review-code"],"reportsSkillCatalog":true}"#
+    let agent = pal_state_t_agent(caps)
+    let review = pal_state_t_skill("s1", "review-code", "Review", "/skills/review-code/SKILL.md",
+        "Shared", "global")
+    let kept = pal_state_t_skill("s2", "kept", "Kept", "/skills/kept/SKILL.md",
+        "Shared", "global")
+    let scan = pal_state_t_scan([review, kept.clone()], ["s1", "s2"], "dollar")
+    let available = command_palette_thread_available_commands(agent, .None, "gui",
+        false, .Some(scan.clone()), .None)
+    assert available.len() == 3
+    assert available[0].id == "help"
+    assert available[1].id == "skill:blocked" && available[1].section == "skills"
+    assert available[2].id == "kept" && available[2].section == "skills"
+    assert command_palette_disabled_skills(agent) == ["review-code"]
+    assert command_palette_capabilities_report_skill_catalog(caps)
+    assert command_palette_thread_skill_catalog_authoritative(agent, "gui", true)
+    assert !command_palette_thread_skill_catalog_authoritative(agent, "terminal", true)
+    assert !command_palette_thread_skill_catalog_authoritative(agent, "gui", false)
+
+    let empty_thread: Vec<protocol.SlashCommand> = []
+    assert command_palette_thread_available_commands(agent, .Some(empty_thread.clone()),
+        "gui", false, .Some(scan.clone()), .None).is_empty()
+    let thread_commands: Vec<protocol.SlashCommand> = [pal_state_t_command("thread-only")]
+    let authoritative = command_palette_thread_available_commands(agent,
+        .Some(thread_commands.clone()), "gui", false, .Some(scan.clone()), .None)
+    assert authoritative.len() == 1 && authoritative[0].id == "thread-only"
+    let terminal = command_palette_thread_available_commands(agent, .Some(empty_thread),
+        "terminal", false, .Some(scan), .None)
+    assert terminal.len() == 1 && terminal[0].id == "kept"
+
+    let broken = pal_state_t_agent("{broken")
+    let fallback = command_palette_thread_available_commands(broken,
+        .Some(thread_commands), "gui", false, .None, .None)
+    assert fallback.len() == 1 && fallback[0].id == "thread-only"
+    assert command_palette_disabled_skills(broken).is_empty()
+}
+
+test "thread and draft selection pass generic registration and side chat through" {
+    let agent = pal_state_t_agent(
+        r#"{"presentationMode":"gui","slashCommands":[{"id":"help","label":"help"}]}"#)
+    let model = pal_state_t_command("model")
+    let registration = protocol.CommandPaletteRegistration {
+        commands: [model.clone()],
+        include_session_commands: true
+    }
+    let thread_commands: Vec<protocol.SlashCommand> = [pal_state_t_command("session")]
+    let slip = pal_state_t_skill("s1", "review", "Review", "/skills/review/SKILL.md",
+        "Shared", "global")
+    let scan = pal_state_t_scan([slip], ["s1"], "dollar")
+    let thread = command_palette_thread_available_commands(agent,
+        .Some(thread_commands), "gui", true, .Some(scan.clone()), .Some(registration))
+    assert thread.len() == 4
+    assert thread[0].id == "btw"
+    assert thread[1].id == "model"
+    assert thread[2].id == "session"
+    assert thread[3].id == "review" && thread[3].section == "skills"
+
+    let draft_registration = protocol.CommandPaletteRegistration { commands: [model] }
+    let draft = command_palette_draft_available_commands(agent, "gui", false,
+        .Some(scan.clone()), .Some(draft_registration))
+    assert draft.len() == 2
+    assert draft[0].id == "model"
+    assert draft[1].id == "review" && draft[1].section == "skills"
+    let plain_draft = command_palette_draft_available_commands(agent, "gui", false,
+        .Some(scan), .None)
+    assert plain_draft.len() == 2
+    assert plain_draft[0].id == "help"
+    assert plain_draft[1].id == "review"
+}
+
+test "capability adapters mirror reasoning fast and runtime label rules" {
+    let caps = r#"{"models":[{"id":"m-a","label":"A"}],"efforts":["low"],"modelEfforts":{"m-a":["low","high"]},"fastModels":["m-a"],"runtimeLabel":"Runtime A","presentationMode":"gui"}"#
+    assert command_palette_has_selectable_reasoning(caps, "m-a")
+    assert !command_palette_has_selectable_reasoning(caps, "m-b")
+    assert command_palette_usable_fast(caps, "m-a")
+    let gated = r#"{"models":[{"id":"m-a"}],"efforts":["low"],"fastModels":["m-a"],"fastDisabledReason":"gated"}"#
+    assert !command_palette_usable_fast(gated, "m-a")
+    assert command_palette_capability_runtime_label(caps) == "Runtime A"
+    let agent = pal_state_t_agent(r#"{"presentationMode":"gui","runtimeLabel":"Runtime B"}"#)
+    assert command_palette_agent_runtime_label(agent) == "Runtime B"
+    assert !command_palette_has_selectable_reasoning("{broken", "m-a")
+    assert command_palette_capabilities_disabled_skills("{broken").is_empty()
+    assert !command_palette_capabilities_report_skill_catalog("{broken")
+    assert !command_palette_capabilities_report_skill_catalog("[]")
+}

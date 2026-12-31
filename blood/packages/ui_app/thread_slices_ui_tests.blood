@@ -1,0 +1,46 @@
+/// Live UI-boundary integration tests for thread slices (`LaunchQueueState`,
+/// `InterruptedTurnPatch`, `ThreadMeasurementStore`, `PaneKeepAliveCache`)
+/// wired into `TranscriptRuntimeUi` and `TranscriptView.measurements`.
+namespace ui_app
+
+test "transcript runtime wires launch queue and interrupted turn marker updates" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.transcript_queue_launch("t-1", "first", .None, .Some("row-1"), true)
+    m.transcript_queue_launch("t-1", "requeued", .None, .None, false)
+    let consumed = m.transcript_consume_launch("t-1")
+    assert consumed is .Some(q) && q.prompt == "requeued" && q.user_message_item_id.is_none()
+
+    assert m.transcript_update_interrupted_turn("t-1", "error", .Set("error"))
+    assert m.transcript_update_interrupted_turn("t-1", "working", .Omit)
+    let b = m.transcript.bounded.view()
+    let rt = b.runtime.view()
+    let sl = rt.slices.view()
+    assert sl.interrupted_turns.get("t-1")?.interrupted_turn.is_none()
+}
+
+test "transcript runtime retires live measurement cache and tracks terminal keep-alive panes" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    {
+        let cache = m.transcript.measurements.view_of_mut()
+        cache[0].write("t-1", .Some("500:14px"), [
+            state.RowWindowTimelineMeasurement { key: "row-0", index: 0, size: 120.0 }
+        ])
+    }
+    m.transcript_retire_thread_measurements("t-1")
+    {
+        let cache = m.transcript.measurements.view_of_mut()
+        assert cache[0].read("t-1", .Some("500:14px")).is_empty()
+    }
+
+    let kept = m.transcript_touch_keep_alive(
+        "thread",
+        ["term-1"],
+        [
+            state.KeepAliveThreadInfo { id: "term-1", presentation_mode: "terminal" },
+            state.KeepAliveThreadInfo { id: "term-2", presentation_mode: "terminal" },
+            state.KeepAliveThreadInfo { id: "gui-1", presentation_mode: "gui" },
+        ],
+        ["term-2", "gui-1"],
+    )
+    assert kept == ["term-1", "term-2"]
+}

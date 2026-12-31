@@ -1,0 +1,276 @@
+namespace protocol
+
+/// Base provider kind before any profile suffix (`kind:profile` -> `kind`).
+pub fn choice_index_base_kind(kind: str) -> str {
+    let at = kind.find(":") ?? kind.len()
+    if at == 0 { return kind.clone() }
+    kind[0..at].clone()
+}
+
+/// Remove every bracketed parameter group from a model id.
+pub fn choice_index_strip_bracket_params(model_id: str) -> str {
+    let out = ""
+    let rest = model_id.clone()
+    loop {
+        let start = rest.find("[") ?? rest.len()
+        if start >= rest.len() {
+            out.push(rest)
+            break
+        }
+        out.push(rest[0..start].clone())
+        let after = rest[start + 1..rest.len()].clone()
+        let close = after.find("]") ?? after.len()
+        if close >= after.len() {
+            out.push(rest[start..rest.len()].clone())
+            break
+        }
+        rest = after[close + 1..after.len()].clone()
+    }
+    move out
+}
+
+priv fn cix_context_token(part: str) -> bool {
+    if part.len() < 2 { return false }
+    let last = part.byte(part.len() - 1)
+    if last != 107 && last != 109 && last != 75 && last != 77 { return false }
+    let body = part[0..part.len() - 1].clone()
+    if body.is_empty() { return false }
+    let index = 0u64
+    let digits = 0u64
+    while index < body.len() && body.byte(index) >= 48 && body.byte(index) <= 57 {
+        index += 1
+        digits += 1
+    }
+    if digits == 0 { return false }
+    if index < body.len() {
+        if body.byte(index) != 46 { return false }
+        index += 1
+        let fraction = 0u64
+        while index < body.len() && body.byte(index) >= 48 && body.byte(index) <= 57 {
+            index += 1
+            fraction += 1
+        }
+        if fraction == 0 { return false }
+    }
+    index == body.len()
+}
+
+/// Context-window hint from the first bracket group, uppercase (`272K`).
+pub fn choice_index_bracket_context_hint(model_id: str) -> Option<str> {
+    let open = model_id.find("[") ?? model_id.len()
+    if open >= model_id.len() { return .None }
+    let after = model_id[open + 1..model_id.len()].clone()
+    let close = after.find("]") ?? after.len()
+    if close >= after.len() { return .None }
+    let raw = trim_js(after[0..close].clone())
+    if raw.is_empty() { return .None }
+    let context: Option<str> = .None
+    for part in raw.split(",") {
+        let trimmed = trim_js(part)
+        if trimmed.is_empty() { continue }
+        let eq = trimmed.find("=") ?? trimmed.len()
+        if eq >= trimmed.len() {
+            if context is .None && cix_context_token(trimmed) {
+                context = .Some(trimmed.clone())
+            }
+            continue
+        }
+        let key = trim_js(trimmed[0..eq].clone())
+        let value = trim_js(trimmed[eq + 1..trimmed.len()].clone())
+        if key.is_empty() || value.is_empty() { continue }
+        if key == "context" { context = .Some(value.clone()) }
+    }
+    let .Some(value) = context else { return .None }
+    if value.is_empty() { return .None }
+    .Some(std.text.upper(value))
+}
+
+priv fn cix_split_model_segments(value: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == 45 || b == 95 || b == 47 {
+            if i > start { out.push(value[start..i].clone()) }
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < value.len() { out.push(value[start..value.len()].clone()) }
+    move out
+}
+
+priv fn cix_split_sub_provider_segments(value: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == 45 || b == 95 {
+            if i > start { out.push(value[start..i].clone()) }
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < value.len() { out.push(value[start..value.len()].clone()) }
+    move out
+}
+
+/// JavaScript `slice`: a one-character segment is preserved verbatim.
+pub fn choice_index_capitalize_segment(segment: str) -> str {
+    if utf16_len(segment) <= 1 { return segment.clone() }
+    capitalize(segment)
+}
+
+/// Always-capitalize-first segment humanization used by default labels.
+pub fn choice_index_upper_first(segment: str) -> str {
+    if segment.is_empty() { return "" }
+    capitalize(segment)
+}
+
+/// Humanized sub-provider id fallback (`adaptive-group` -> `Adaptive Group`).
+pub fn choice_index_humanize_sub_provider(id: str) -> str {
+    let parts: Vec<str> = []
+    for segment in cix_split_sub_provider_segments(id) {
+        parts.push(choice_index_upper_first(segment))
+    }
+    std.text.join(parts, " ")
+}
+
+/// Apply the first host-declared base-id alias, or return the id unchanged.
+pub fn choice_index_apply_label_alias(model_id: str, rules: ChoiceIndexLabelRules) -> str {
+    for alias in rules.aliases {
+        if alias.from == model_id { return alias.to.clone() }
+    }
+    model_id.clone()
+}
+
+/// Host-declared canonical base label lookup, if the host named this base id.
+pub fn choice_index_canonical_model_label(model_id: str, rules: ChoiceIndexLabelRules) -> Option<str> {
+    for entry in rules.canonical_labels {
+        if entry.id == model_id { return .Some(entry.label.clone()) }
+    }
+    .None
+}
+
+/// Resolve a model base id (brackets already stripped) through host-declared
+/// canonical labels, a supplied fallback label, or neutral segment casing.
+pub fn choice_index_format_base_model_label(
+    base_id: str,
+    fallback_label: Option<str>,
+    rules: ChoiceIndexLabelRules,
+) -> str {
+    if choice_index_canonical_model_label(base_id, rules) is .Some(label) {
+        return label
+    }
+    let source = if fallback_label is .Some(value) && !value.is_empty() {
+        value
+    } else {
+        base_id.clone()
+    }
+    let stripped = choice_index_strip_bracket_params(source)
+    let parts: Vec<str> = []
+    for segment in cix_split_model_segments(stripped) {
+        parts.push(choice_index_capitalize_segment(segment))
+    }
+    std.text.join(parts, " ")
+}
+
+/// Resolve host-declared rules for a provider kind or its profile base kind.
+pub fn choice_index_rules_for_kind(kind: str, table: Vec<ChoiceIndexKindLabelRules>) -> ChoiceIndexLabelRules {
+    let base = choice_index_base_kind(kind)
+    for entry in table {
+        if entry.kind == base { return entry.rules.clone() }
+    }
+    ChoiceIndexLabelRules {}
+}
+
+/// Fallback display label for a model with no usable native label.
+pub fn choice_index_format_shortcut_fallback_label_for_rules(model_id: str, rules: ChoiceIndexLabelRules) -> str {
+    let base_id = choice_index_strip_bracket_params(model_id)
+    let migrated = choice_index_apply_label_alias(base_id, rules)
+    let base_label = choice_index_format_base_model_label(migrated, .None, rules)
+    if model_id.contains("[") {
+        if choice_index_bracket_context_hint(model_id) is .Some(hints) {
+            return "${base_label} · ${hints}"
+        }
+    }
+    base_label
+}
+
+/// Fallback shortcut label using a host label-rule table keyed by base kind.
+pub fn choice_index_format_shortcut_fallback_label(
+    kind: str,
+    model_id: str,
+    table: Vec<ChoiceIndexKindLabelRules>,
+) -> str {
+    let rules = choice_index_rules_for_kind(kind, table)
+    choice_index_format_shortcut_fallback_label_for_rules(model_id, rules)
+}
+
+/// Normalize shortcut-section labels for cross-provider favorites/recents.
+pub fn choice_index_format_shortcut_model_label_for_rules(
+    model_id: str,
+    label: str,
+    rules: ChoiceIndexLabelRules,
+) -> str {
+    if model_id.contains("[") && (label.contains("[") || label == model_id) {
+        return choice_index_format_shortcut_fallback_label_for_rules(model_id, rules)
+    }
+    let next = label.clone()
+    if rules.shortcut_bracket_hints && model_id.contains("[") {
+        if choice_index_bracket_context_hint(model_id) is .Some(hints) {
+            if !next.contains(hints) {
+                return "${next} · ${hints}"
+            }
+        }
+    }
+    next
+}
+
+/// Normalize one shortcut label through host rules selected by base kind.
+pub fn choice_index_format_shortcut_model_label(
+    kind: str,
+    model_id: str,
+    label: str,
+    table: Vec<ChoiceIndexKindLabelRules>,
+) -> str {
+    let rules = choice_index_rules_for_kind(kind, table)
+    choice_index_format_shortcut_model_label_for_rules(model_id, label, rules)
+}
+
+/// Exact, bracket-stripped and alias-migrated forms in stable lookup order.
+pub fn choice_index_model_lookup_aliases(model_id: str, rules: ChoiceIndexLabelRules) -> Vec<str> {
+    let aliases: Vec<str> = [model_id.clone()]
+    let base_id = choice_index_strip_bracket_params(model_id)
+    if base_id != model_id && !aliases.contains(base_id.clone()) {
+        aliases.push(base_id.clone())
+    }
+    let migrated = choice_index_apply_label_alias(base_id, rules)
+    if !aliases.contains(migrated.clone()) { aliases.push(migrated) }
+    move aliases
+}
+
+priv fn cix_control_hint(part: str) -> bool {
+    let key = std.text.ascii_lower_str(part)
+    key == "none" || key == "low" || key == "medium" || key == "high" ||
+        key == "extra high" || key == "max" || key == "fast" || key == "xhigh" ||
+        key == "x-high"
+}
+
+/// Keep context sizes in row hints and drop Effort/Fast chips and duplicates.
+pub fn choice_index_join_model_row_hints(hints: Vec<str>) -> Option<str> {
+    let parts: Vec<str> = []
+    for hint in hints {
+        if hint.is_empty() { continue }
+        for part in hint.split(" · ") {
+            let trimmed = trim_js(part)
+            if trimmed.is_empty() || cix_control_hint(trimmed) { continue }
+            if parts.contains(trimmed.clone()) { continue }
+            parts.push(trimmed.clone())
+        }
+    }
+    if parts.is_empty() { return .None }
+    .Some(std.text.join(parts, " · "))
+}

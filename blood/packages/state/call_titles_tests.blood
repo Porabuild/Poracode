@@ -1,0 +1,136 @@
+namespace state
+
+priv fn ctt_title(kind: str, payload: str) -> CallTitle { call_title(Catalog.source(), kind, std.json.Cursor.new(payload)) }
+
+/// Expected values follow `toolDisplay.test.ts`.
+test "raw tool names are titled from their arguments" {
+    let cases: Vec<(str, CallMark, str)> = [
+        (r#"{"name":"Read","args":{"file_path":"src/foo.ts"}}"#, .View, "View: src/foo.ts")
+        (r#"{"name":"Read","args":{"file_path":"src/foo.ts","offset":10,"limit":5}}"#, .View, "View 10:14: src/foo.ts")
+        (r#"{"name":"Read","args":{"file_path":"art/icon.png"}}"#, .Picture, "View: art/icon.png")
+        (r#"{"name":"Grep","args":{"pattern":"foo"}}"#, .Search, "Grep: \"foo\"")
+        (r#"{"name":"Grep","args":{"pattern":"foo","path":"src"}}"#, .Search, "Grep: \"foo\" in src")
+        (r#"{"name":"Glob","args":{"pattern":"**/*.ts"}}"#, .Folder, "Glob: **/*.ts")
+        (r#"{"name":"WebFetch","args":{"url":"https://example.com"}}"#, .Web, "Fetch: https://example.com")
+        (r#"{"name":"KillShell","args":{"shell_id":"b1"}}"#, .Command, "Kill bash: b1")
+        (r#"{"name":"ScheduleWakeup","args":{"delaySeconds":5400,"reason":"watch CI"}}"#, .Clock, "Wake up in 1h30m: watch CI")
+        (r#"{"name":"Task","args":{"description":"Review","subagent_type":"Explore"}}"#, .Agent, "Agent (Explore): Review")
+        (r#"{"name":"Skill","args":{"skill":"verify"}}"#, .Skill, "Skill: verify")
+        (r#"{"name":"Read","args":{"file_path":"/x/skills/verify/SKILL.md"}}"#, .Skill, "Skill: verify")
+        (r#"{"name":"mcp__docs__search"}"#, .Server, "docs: search")
+        (r#"{"name":"3 commands, 1 edit"}"#, .Command, "3 commands, 1 edit")
+        (r#"{"name":"plan_review","title":"Check the rollout"}"#, .Plan, "Check the rollout")
+        (r#"{"name":"ExitPlanMode"}"#, .Plan, "Exit plan mode")
+    ]
+    for (payload, mark, text) in cases {
+        let title = ctt_title("tool_call", payload)
+        assert title.spoken() == text
+        assert title.mark == mark
+    }
+}
+
+test "open protocol calls use their kind, locations and sentence" {
+    let cases: Vec<(str, CallMark, str)> = [
+        (r#"{"name":"read_file","kind":"read","title":"Reading notes","locations":[{"path":"/r/a.ts"}]}"#, .View, "View: /r/a.ts")
+        (r#"{"name":"read_file","kind":"read","title":"Read file: the notes"}"#, .View, "View: the notes")
+        (r#"{"name":"edit","kind":"edit","title":"Edit things"}"#, .Edit, "Edit things")
+        (r#"{"name":"edit","kind":"edit","title":"src/a.ts: change"}"#, .Edit, "Edit: src/a.ts")
+        (r#"{"name":"rm","kind":"delete","args":{"path":"old.ts"}}"#, .Delete, "Delete: old.ts")
+        (r#"{"name":"mv","kind":"move","locations":[{"path":"a"},{"path":"b"}]}"#, .Edit, "Move: a -> b")
+        (r#"{"name":"find","kind":"search","args":{"query":"todo"}}"#, .Search, "Search: \"todo\"")
+        (r#"{"name":"find","kind":"search","args":{"paths":["src"]}}"#, .Search, "Search: src")
+        (r#"{"name":"sh","kind":"execute","args":{"command":"ls -la"}}"#, .Command, "Run: ls -la")
+        (r#"{"name":"mode","kind":"switch_mode","title":"plan"}"#, .Tool, "Switch mode: plan")
+        (r#"{"name":"x","kind":"other","title":"Downloading archive"}"#, .Download, "Downloading archive")
+        (r#"{"name":"apply_patch","args":"*** Update File: src/a.ts\n@@"}"#, .Edit, "Edit: src/a.ts")
+        (r#"{"name":"odd_tool"}"#, .Tool, "odd_tool")
+    ]
+    for (payload, mark, text) in cases {
+        let title = ctt_title("tool_call", payload)
+        assert title.spoken() == text
+        assert title.mark == mark
+    }
+    assert ctt_title("mcp_tool_call", r#"{"name":"lookup","title":"Look up"}"#).spoken() == "Look up"
+}
+
+test "a delegated run says whose it is and whether it continues" {
+    let c = Catalog.source()
+    assert agent_title(c, AgentCall { task: "Fix", role: "sidekick", crossagent: true, crew: true }) == "Crew (sidekick): Fix"
+    assert agent_title(c, AgentCall { task: "Fix", role: "sidekick", crossagent: true, crew: true, resumed: true }) == "Crew Follow-up (sidekick): Fix"
+    assert agent_title(c, AgentCall { task: "Fix", crossagent: true, resumed: true }) == "Crossagent Follow-up: Fix"
+    assert agent_title(c, AgentCall { role: "Explore", resumed: true }) == "Agent Resume: Explore"
+    assert agent_title(c, AgentCall {}) == "Agent"
+}
+
+test "web calls separate the action from what was asked" {
+    let cases = [(r#"{"name":"WebSearch","query":"blood lang"}"#, "Web search: blood lang")
+        (r#"{"name":"Web search","query":"web_search"}"#, "Web search"), (r#"{"query":"blood lang"}"#, "blood lang")
+        (r#"{"action":"open_page","url":"https://a.b"}"#, "Open page: https://a.b")
+        (r#"{"action":"find_in_page","url":"https://a.b","pattern":"x"}"#, "Find \"x\" in https://a.b")
+        (r#"{"action":"search","queries":["a","b"]}"#, "Web search: a · b")]
+    for (payload, text) in cases { assert web_title(Catalog.source(), std.json.Cursor.new(payload)).spoken() == text }
+    assert web_results(std.json.Cursor.new(r#"{"result":{"contents":[1,2,3]}}"#)) == .Some(3u64)
+    assert web_results(std.json.Cursor.new(r#"{"resultCount":0}"#)) == .Some(0u64)
+    assert web_results(std.json.Cursor.new("{}")).is_none()
+}
+
+priv fn ctt_row(kind: str, status: str, payload: str, root: str) -> CallRow {
+    let t = Timeline.new("t", "")
+    let item = Item { id: "a", kind: kind.clone(), status: status.clone(), payload: payload.clone(), tool: .Some(ToolView {}) }
+    t.items.push(move item)
+    let place = CallPlace { key: root.clone() }
+    if !root.is_empty() {
+        let source = "{\"kind\":\"posix\",\"path\":${std.json.encode(root)}}"
+        let found: Option<protocol.ProjectOptionsLocation> = try protocol.project_options_location(std.json.Cursor.new(source))
+        place.location = move found
+    }
+    t.title_calls(Catalog.source(), place)
+    if t.items[0].tool is .Some(tool) && tool.row is .Some(row) { return row.clone() }
+    CallRow {}
+}
+
+test "a command row reports its reading, its time and its failure" {
+    let done = ctt_row("command_execution", "completed", r#"{"command":"bash -lc 'sed -n 1,20p src/app.ts'","exitCode":0,"durationMs":1250}"#, "")
+    assert done.title.mark == .View
+    assert done.title.prefix == "View 1:20 · "
+    assert done.title.path == "src/app.ts"
+    assert done.command == "sed -n 1,20p src/app.ts"
+    assert !done.failed && !done.running && done.body
+    assert ctt_row("command_execution", "completed", r#"{"command":"make","exitCode":2}"#, "").failed
+    let live = ctt_row("command_execution", "started", r#"{"command":"make","durationMs":10}"#, "")
+    assert live.running && live.meta.is_empty()
+    assert ctt_row("command_execution", "completed", "{}", "").title.text == "Run command"
+}
+
+test "a file row is relative to the checkout it ran in" {
+    let inside = ctt_row("file_change", "completed", r#"{"path":"/repo/src/lib/a.ts","changeKind":"create"}"#, "/repo")
+    assert inside.title.prefix == "Create · "
+    assert inside.name == "a.ts"
+    assert inside.folder == "src/lib"
+    let outside = ctt_row("file_change", "completed", r#"{"path":"/etc/hosts","changeKind":"edit"}"#, "/repo")
+    assert outside.name == "hosts"
+    assert outside.folder == "/etc"
+    assert ctt_row("file_change", "completed", r#"{"path":"","changeKind":"delete"}"#, "").title.text == "Delete file"
+}
+
+test "rows are titled again only for a new language or checkout" {
+    let t = Timeline.new("t", "")
+    t.items.push(Item { id: "a", kind: "file_change", status: "completed", payload: r#"{"path":"/repo/a.ts"}"#, tool: .Some(ToolView {}) })
+    t.items.push(Item { id: "b", kind: "reasoning", status: "completed", text: "# One\ntwo" })
+    t.title_calls(Catalog.source(), CallPlace {})
+    assert t.items[1].preview == "One two"
+    assert t.items[1].preview_dotted == "One · two"
+    if t.items[0].tool is .Some(tool) && tool.row is .Some(row) { assert row.folder == "/repo" } else { assert false }
+    let mark = t.items[0].tool
+    if mark is .Some(tool) && tool.row is .Some(row) {
+        let changed = row.clone()
+        changed.meta = "kept"
+        let next = tool.clone()
+        next.row = .Some(move changed)
+        t.items[0].tool = .Some(move next)
+    }
+    t.title_calls(Catalog.source(), CallPlace {})
+    if t.items[0].tool is .Some(tool) && tool.row is .Some(row) { assert row.meta == "kept" } else { assert false }
+    t.title_calls(Catalog.source(), CallPlace { key: "other" })
+    if t.items[0].tool is .Some(tool) && tool.row is .Some(row) { assert row.meta == "" } else { assert false }
+}

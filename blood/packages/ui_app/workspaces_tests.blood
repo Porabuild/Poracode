@@ -1,0 +1,628 @@
+namespace ui_app
+
+priv const WS_UI_TWO: str = r#"[{"id":"work","name":"Work","createdAt":"2026-01-01T00:00:00.000Z","icon":"briefcase"},{"id":"side","name":"Side Hustle","createdAt":"2026-01-01T00:00:00.000Z","icon":"rocket"}]"#
+priv const WS_UI_THREE: str = r#"[{"id":"work","name":"Work","createdAt":"2026-01-01T00:00:00.000Z","icon":"briefcase"},{"id":"side","name":"Side Hustle","createdAt":"2026-01-01T00:00:00.000Z","icon":"rocket"},{"id":"client","name":"Client","createdAt":"2026-01-01T00:00:00.000Z","icon":"palette"}]"#
+priv const WS_UI_ONE: str = r#"[{"id":"work","name":"Work","createdAt":"2026-01-01T00:00:00.000Z","icon":"briefcase"}]"#
+
+priv fn ws_ui_project(id: str, name: str, workspace: str, remote: str) -> state.Project
+    fails { std.json.Bad, protocol.Rejection } {
+    let ws_field = if workspace.is_empty() { "" } else { ",\"workspaceId\":${std.json.encode(workspace)}" }
+    let remote_field = if remote.is_empty() { "" } else {
+        ",\"remoteServerId\":${std.json.encode(remote)},\"remoteId\":${std.json.encode("remote-$id")}"
+    }
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":{\"kind\":\"posix\",\"path\":\"/work/$id\"},\"createdAt\":\"2026-01-01T00:00:00.000Z\"$ws_field$remote_field}"
+    state.project(std.json.Cursor.new(raw))?
+}
+
+priv fn ws_ui_projects() -> Vec<state.Project> fails { std.json.Bad, protocol.Rejection } {
+    let values: Vec<state.Project> = [
+        ws_ui_project("alpha", "Alpha", "work", "")?,
+        ws_ui_project("beta", "Beta", "side", "")?,
+        ws_ui_project("__lightcode_home__", "Home", "", "")?
+    ]
+    move values
+}
+
+priv fn ws_ui_model(surface: Surface, projects: Vec<state.Project>, workspaces: str) -> Model
+    needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.connection.workspace.projects = projects.clone()
+    m.connection.workspace.index_threads()
+    m.connection.revision += 1
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.workspaces = state.Workspaces.new()
+    m.workspaces_ui = WorkspacesUi {}
+    m.workspaces.host = m.connection.host_id.clone()
+    if !workspaces.is_empty() {
+        assert m.prefs.accept_local("{\"workspaces\":$workspaces}")
+        m.update_workspaces()
+    }
+    move m
+}
+
+priv fn ws_ui_open(move m: Model, width: f32, height: f32) -> poraui.scene.Harness<Model, Msg> {
+    if m.page != .Settings || m.directory.active != "workspaces" { m.open_options("workspaces", true) }
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, width, height, true)
+    h.redraw()
+    let _ = h.settle(60)
+    h.redraw()
+    move h
+}
+
+priv fn ws_ui_track(mut h: poraui.scene.Harness<Model, Msg>) {
+    h.model.track_controls(h.scene)
+}
+
+priv fn ws_ui_redraw(mut h: poraui.scene.Harness<Model, Msg>) {
+    h.redraw()
+    let _ = h.settle(60)
+    h.redraw()
+}
+
+priv fn ws_ui_finish_save(mut h: poraui.scene.Harness<Model, Msg>, ok: bool) fails { std.json.Bad } {
+    assert h.model.prefs.pending && h.model.prefs.key == "workspaces"
+    let change = h.model.prefs.take()
+    assert !change.is_empty()
+    let edit = std.json.Cursor.new(change)
+    let revision = edit.field("revision")?.as_u64()?
+    let patch = protocol.field_json(edit, "patch")?
+    let raw = if ok { patch } else { "{}" }
+    h.model.device_result(revision, ok, raw)
+    assert !h.model.prefs.pending
+    ws_ui_redraw(mut h)
+}
+
+priv fn ws_ui_projects_json(rows: Vec<state.Project>) -> str {
+    let value = "{\"projects\":["
+    for i in 0..rows.len() {
+        if i > 0 { value.push(",") }
+        value.push(rows[i].raw.clone())
+    }
+    value.push("]}")
+    move value
+}
+
+priv fn ws_ui_accept_projects(mut h: poraui.scene.Harness<Model, Msg>, rows: Vec<state.Project>) {
+    let .Some(request) = h.model.connection.take() else { assert false; return }
+    let response = ws_ui_projects_json(rows)
+    assert h.model.connection.accept(request, 200, response, "")
+    h.model.reconcile()
+    ws_ui_redraw(mut h)
+}
+
+test "workspaces switcher: stays hidden when there is only one workspace" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_ONE)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    assert h.find("surface/workspace/sidebar/workspace/visible-caption").is_none()
+    let m2 = provide { std.sys.Host } {
+        let model = ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_ONE)?
+        model.sidebar = false
+        move model
+    }
+    let h2 = poraui.scene.Harness.open<Model, Msg>(move m2, 1280.0, 800.0, true)
+    h2.redraw()
+    assert h2.find("surface/workspace/sidebar/workspace/action").is_none()
+}
+
+test "workspaces switcher: switches directly to the other workspace when there are exactly two" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    let trigger = "surface/workspace/sidebar/workspace/visible-caption"
+    assert h.find(trigger).is_some()
+    assert h.speak(trigger).contains("Switch workspace")
+    assert h.model.workspaces.filter.current(false) == "work"
+    assert h.click(trigger)
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.filter.current(false) == "side"
+    assert h.speak(trigger).contains("Side Hustle")
+    assert h.find("surface/workspace-switcher").is_none()
+    assert h.click(trigger)
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.filter.current(false) == "work"
+    assert h.speak(trigger).contains("Work")
+    assert h.find("surface/workspace-switcher").is_none()
+}
+
+test "workspaces switcher: opens a workspace-only picker when there are more than two" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_THREE)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    let trigger = "surface/workspace/sidebar/workspace/visible-caption"
+    ws_ui_track(mut h)
+    assert h.click(trigger)
+    ws_ui_redraw(mut h)
+    let panel = "surface/workspace-switcher/place/panel"
+    assert h.find(panel).is_some()
+    assert h.speak("$panel/list/#0/option/action").contains("Work")
+    assert h.speak("$panel/list/#1/option/action").contains("Side Hustle")
+    assert h.speak("$panel/list/#2/option/action").contains("Client")
+    assert !h.speak(panel).contains("Add workspace") && !h.speak(panel).contains("Manage workspaces")
+    assert h.click("$panel/list/#2/option/action")
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.filter.current(false) == "client"
+    assert h.find(panel).is_none()
+    assert h.speak(trigger).contains("Client")
+}
+
+test "workspaces switcher: icon only switches directly to the other workspace when there are exactly two" {
+    let m = provide { std.sys.Host } {
+        let model = ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)?
+        move model
+    }
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/sidebar/bottom/collapse/action")
+    ws_ui_redraw(mut h)
+    let trigger = "surface/workspace/sidebar/footer/workspace/action"
+    assert h.find(trigger).is_some()
+    assert !h.speak(trigger).contains("Work")
+    assert h.click(trigger)
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.filter.current(false) == "side"
+    assert h.click(trigger)
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.filter.current(false) == "work"
+}
+
+test "workspaces switcher: icon only opens the workspace picker when there are more than two" {
+    let m = provide { std.sys.Host } {
+        let model = ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_THREE)?
+        move model
+    }
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/sidebar/bottom/collapse/action")
+    ws_ui_redraw(mut h)
+    let trigger = "surface/workspace/sidebar/footer/workspace/action"
+    ws_ui_track(mut h)
+    assert h.click(trigger)
+    ws_ui_redraw(mut h)
+    let panel = "surface/workspace-switcher/place/panel"
+    assert h.find(panel).is_some()
+    assert h.click("$panel/list/#2/option/action")
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.filter.current(false) == "client"
+    assert h.find(panel).is_none()
+}
+
+test "workspaces settings: adds a workspace from the name dialog and switches to it" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    let root = "surface/settings/detail/page/workspaces"
+    assert h.speak("$root/header/add-workspace/action").contains("Add workspace")
+    assert h.click("$root/header/add-workspace/action")
+    ws_ui_redraw(mut h)
+    let modal = "surface/workspace-name/place/panel"
+    assert h.find(modal).is_some()
+    assert h.speak("$modal/title/text").contains("New workspace")
+    let edit = "$modal/body/field/name/edit"
+    assert h.find(edit).is_some()
+    h.input(.Focus(poraui.scene.id(edit)))
+    h.input(.Commit { text: "  Client  " })
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces_ui.name_draft == "  Client  "
+    assert h.click("$modal/body/actions/submit/action")
+    ws_ui_redraw(mut h)
+    assert h.find(modal).is_none()
+    assert h.model.workspaces.filter.names.len() == 3
+    let added = h.model.workspaces.filter.names[2]
+    assert added.name == "Client" && added.icon == "palette"
+    assert h.model.workspaces.filter.current(false) == added.id.clone()
+    assert h.model.workspaces.save_wanted == false && h.model.prefs.pending
+    assert h.model.prefs.key == "workspaces"
+    ws_ui_finish_save(mut h, true)?
+    assert h.model.workspaces.filter.names.len() == 3 && !h.model.prefs.pending
+    assert h.speak("$root/list/#2/text/name-line/name").contains("Client")
+    assert h.speak("$root/list/#2/text/name-line/active").contains("Active")
+}
+
+test "workspaces settings: refuses a blank workspace name and resets cancelled drafts" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    let root = "surface/settings/detail/page/workspaces"
+    assert h.click("$root/header/add-workspace/action")
+    ws_ui_redraw(mut h)
+    let modal = "surface/workspace-name/place/panel"
+    let submit = "$modal/body/actions/submit/action"
+    assert (h.flags(submit) ?? 0u8) & ui.DISABLED != 0
+    let edit = "$modal/body/field/name/edit"
+    h.input(.Focus(poraui.scene.id(edit)))
+    h.input(.Commit { text: "   " })
+    ws_ui_redraw(mut h)
+    assert (h.flags(submit) ?? 0u8) & ui.DISABLED != 0
+    assert h.model.workspaces.filter.names.len() == 2
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    ws_ui_redraw(mut h)
+    assert h.find(modal).is_none()
+    assert h.speak("$root/list/#0/text/name-line/name").contains("Work")
+    assert h.click("$root/list/#0/actions/rename/action")
+    ws_ui_redraw(mut h)
+    assert h.find(modal).is_some() && h.model.workspaces_ui.name_draft == "Work"
+    h.input(.Focus(poraui.scene.id(edit)))
+    h.input(.Commit { text: "Temporary" })
+    assert h.click("$modal/body/actions/cancel/action")
+    ws_ui_redraw(mut h)
+    assert h.find(modal).is_none() && h.model.workspaces.filter.names[0].name == "Work"
+    assert h.click("$root/list/#0/actions/rename/action")
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces_ui.name_draft == "Work" && h.find(modal).is_some()
+}
+
+test "workspaces settings: renames a workspace with trimmed input" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    let root = "surface/settings/detail/page/workspaces"
+    assert h.click("$root/list/#0/actions/rename/action")
+    ws_ui_redraw(mut h)
+    let modal = "surface/workspace-name/place/panel"
+    assert h.speak("$modal/title/text").contains("Rename workspace")
+    let edit = "$modal/body/field/name/edit"
+    h.input(.Focus(poraui.scene.id(edit)))
+    h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
+    h.input(.Commit { text: "  Client  " })
+    ws_ui_redraw(mut h)
+    assert h.click("$modal/body/actions/submit/action")
+    ws_ui_redraw(mut h)
+    assert h.find(modal).is_none()
+    assert h.model.workspaces.filter.names[0].name == "Client"
+    assert h.model.prefs.pending && h.model.prefs.key == "workspaces"
+    assert h.speak("$root/list/#0/text/name-line/name").contains("Client")
+    assert h.find("surface/workspace/sidebar/workspace/visible-caption").is_none()
+    ws_ui_finish_save(mut h, true)?
+    assert h.model.workspaces.filter.names[0].name == "Client"
+}
+
+test "workspaces settings: deletes a workspace after confirming the fallback move" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    let root = "surface/settings/detail/page/workspaces"
+    assert h.click("$root/list/#0/actions/delete/action")
+    ws_ui_redraw(mut h)
+    let modal = "surface/workspace-delete/place/panel"
+    assert h.find(modal).is_some()
+    assert h.speak("$modal/title/text").contains("Delete workspace?")
+    assert h.speak("$modal/body/message").contains("Projects in Work move to Side Hustle. No project is deleted.")
+    assert h.click("$modal/body/actions/cancel/action")
+    ws_ui_redraw(mut h)
+    assert h.find(modal).is_none() && h.model.workspaces.filter.names.len() == 2
+    assert h.click("$root/list/#0/actions/delete/action")
+    ws_ui_redraw(mut h)
+    assert h.click("$modal/body/actions/delete/action")
+    ws_ui_redraw(mut h)
+    assert h.find(modal).is_none()
+    assert h.model.workspaces.filter.names.len() == 1 && h.model.workspaces.filter.names[0].id == "side"
+    assert h.model.workspaces.filter.current(false) == "side"
+    assert h.model.workspaces.rows.len() == 2
+    assert h.model.workspaces.rows[0].workspace_id == "side"
+    assert h.model.workspaces.toast.contains("Moved 1 project to Side Hustle.")
+    let .Some(request) = h.model.connection.take() else { assert false; return }
+    assert request.body == "{\"kind\":\"set-workspace\",\"projectId\":\"alpha\",\"workspaceId\":\"side\"}"
+    let moved_alpha = ws_ui_project("alpha", "Alpha", "side", "")?
+    let moved_beta = ws_ui_project("beta", "Beta", "side", "")?
+    let response = ws_ui_projects_json([moved_alpha, moved_beta])
+    assert h.model.connection.accept(request, 200, response, "")
+    h.model.reconcile()
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.rows[0].authoritative == "side"
+    assert h.model.workspaces.assignments.error.is_empty()
+    assert h.model.prefs.pending && h.model.prefs.key == "workspaces"
+    ws_ui_finish_save(mut h, true)?
+    assert h.speak("$root/list/#0/text/name-line/name").contains("Side Hustle")
+}
+
+test "workspaces settings: refuses deleting the last workspace and disables its control" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, [ws_ui_project("alpha", "Alpha", "work", "")?], WS_UI_ONE)? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    let root = "surface/settings/detail/page/workspaces"
+    let delete = "$root/list/#0/actions/delete/action"
+    assert (h.flags(delete) ?? 0u8) & ui.DISABLED != 0
+    let _ = h.click(delete)
+    ws_ui_redraw(mut h)
+    assert h.find("surface/workspace-delete/place/panel").is_none()
+    h.model.workspaces_action(.OpenDelete { id: "work" })
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.filter.names.len() == 1
+    assert h.model.workspaces.toast.contains("Keep at least one workspace.")
+    assert h.model.workspaces.filter.names[0].id == "work"
+}
+
+test "workspaces settings: selector sends set-workspace for host projects and updates counts after confirmation" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    let root = "surface/settings/detail/page/workspaces"
+    assert h.speak("$root/list/#0/text/count").contains("1 project")
+    assert h.speak("$root/list/#1/text/count").contains("1 project")
+    assert h.speak("$root/projects/group/#0/workspace-option/action").contains("Workspace")
+    assert h.speak("$root/projects/group/#0/workspace-option/action").contains("Work")
+    ws_ui_track(mut h)
+    assert h.click("$root/projects/group/#0/workspace-option/action")
+    ws_ui_redraw(mut h)
+    let popover = "surface/workspace-project-picker/place/panel"
+    assert h.find(popover).is_some()
+    assert h.speak("$popover/options/#0/option/action").contains("Work")
+    assert h.speak("$popover/options/#1/option/action").contains("Side Hustle")
+    assert h.speak("$popover/options/#2/option/action").contains("All workspaces")
+    assert h.click("$popover/options/#1/option/action")
+    ws_ui_redraw(mut h)
+    assert h.find(popover).is_none()
+    let .Some(pending) = h.model.workspaces.assignments.pending else { assert false; return }
+    assert pending.request.project_id == "alpha" && pending.request.workspace_id == "side"
+    assert h.speak("$root/projects/group/#0/workspace-option/action").contains("Side Hustle")
+    let .Some(request) = h.model.connection.take() else { assert false; return }
+    assert request.operation == "project-command" && request.path == "/api/projects/command"
+    assert request.body == "{\"kind\":\"set-workspace\",\"projectId\":\"alpha\",\"workspaceId\":\"side\"}"
+    let alpha = ws_ui_project("alpha", "Alpha", "side", "")?
+    let beta = ws_ui_project("beta", "Beta", "side", "")?
+    let response = ws_ui_projects_json([alpha, beta])
+    assert h.model.connection.accept(request, 200, response, "")
+    h.model.reconcile()
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.assignments.applied_count == 1
+    assert h.model.workspaces.rows[0].workspace_id == "side" && h.model.workspaces.rows[0].authoritative == "side"
+    assert h.speak("$root/list/#0/text/count").contains("0 projects")
+    assert h.speak("$root/list/#1/text/count").contains("2 projects")
+    assert h.speak("$root/projects/group/#0/workspace-option/action").contains("Side Hustle")
+    assert h.find("$root/action-error").is_none()
+}
+
+test "workspaces settings: failed membership reverts and retries the same command" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    let root = "surface/settings/detail/page/workspaces"
+    ws_ui_track(mut h)
+    assert h.click("$root/projects/group/#0/workspace-option/action")
+    ws_ui_redraw(mut h)
+    assert h.click("surface/workspace-project-picker/place/panel/options/#1/option/action")
+    ws_ui_redraw(mut h)
+    let .Some(fail_request) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(fail_request, 500, "{\"code\":\"host_error\",\"message\":\"Host refused\"}", "")
+    h.model.reconcile()
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.assignments.error == "Host refused"
+    assert h.model.workspaces.assignments.last_applied == false
+    assert h.model.workspaces.rows[0].workspace_id == "work"
+    assert h.speak("$root/projects/group/#0/workspace-option/action").contains("Work")
+    assert h.find("$root/action-error/message").is_some()
+    assert h.speak("$root/action-error/message").contains("Couldn't save this change on the host")
+    let retry = "$root/action-error/actions/retry/action"
+    assert h.find(retry).is_some()
+    assert h.click(retry)
+    ws_ui_redraw(mut h)
+    let .Some(retry_request) = h.model.connection.take() else { assert false; return }
+    assert retry_request.body == "{\"kind\":\"set-workspace\",\"projectId\":\"alpha\",\"workspaceId\":\"side\"}"
+    assert h.model.workspaces.rows[0].workspace_id == "side"
+    let alpha = ws_ui_project("alpha", "Alpha", "side", "")?
+    let beta = ws_ui_project("beta", "Beta", "side", "")?
+    assert h.model.connection.accept(retry_request, 200, ws_ui_projects_json([alpha, beta]), "")
+    h.model.reconcile()
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.assignments.error.is_empty() && h.model.workspaces.assignments.retry.is_none()
+    assert h.model.workspaces.rows[0].authoritative == "side"
+    assert h.find("$root/action-error").is_none()
+}
+
+test "workspaces settings: permission refusal keeps the previous membership and retries after permission returns" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    h.model.connection.scopes = protocol.scope_bit("session:read")
+    let root = "surface/settings/detail/page/workspaces"
+    ws_ui_track(mut h)
+    assert h.click("$root/projects/group/#0/workspace-option/action")
+    ws_ui_redraw(mut h)
+    assert h.click("surface/workspace-project-picker/place/panel/options/#1/option/action")
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.assignments.error_kind == "permission_denied"
+    assert h.model.workspaces.assignments.pending is .None
+    assert h.model.connection.take().is_none()
+    assert h.model.workspaces.rows[0].workspace_id == "work"
+    assert h.find("$root/action-error/actions/retry/action").is_some()
+    h.model.connection.scopes = protocol.ALL_SCOPES
+    assert h.click("$root/action-error/actions/retry/action")
+    ws_ui_redraw(mut h)
+    let .Some(pending) = h.model.workspaces.assignments.pending else { assert false; return }
+    assert pending.request.workspace_id == "side"
+    assert h.model.workspaces.rows[0].workspace_id == "side"
+    let alpha = ws_ui_project("alpha", "Alpha", "side", "")?
+    let beta = ws_ui_project("beta", "Beta", "side", "")?
+    ws_ui_accept_projects(mut h, [alpha, beta])
+    assert h.model.workspaces.rows[0].authoritative == "side"
+}
+
+test "workspaces settings: mirrored projects file locally without a host command" {
+    let projects: Vec<state.Project> = [
+        ws_ui_project("mirror", "Mirror", "", "desktop-1")?,
+        ws_ui_project("alpha", "Alpha", "work", "")?
+    ]
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, projects, WS_UI_TWO)? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    let root = "surface/settings/detail/page/workspaces"
+    ws_ui_track(mut h)
+    assert h.click("$root/projects/group/#0/workspace-option/action")
+    ws_ui_redraw(mut h)
+    assert h.click("surface/workspace-project-picker/place/panel/options/#1/option/action")
+    ws_ui_redraw(mut h)
+    assert h.model.connection.take().is_none()
+    assert h.model.workspaces.assignments.pending is .None
+    assert h.model.workspaces.rows[0].workspace_id == "side"
+    assert h.speak("$root/projects/group/#0/workspace-option/action").contains("Side Hustle")
+}
+
+test "workspaces settings: host change drops pending membership and ignores stale replies" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    let root = "surface/settings/detail/page/workspaces"
+    ws_ui_track(mut h)
+    assert h.click("$root/projects/group/#0/workspace-option/action")
+    ws_ui_redraw(mut h)
+    assert h.click("surface/workspace-project-picker/place/panel/options/#1/option/action")
+    ws_ui_redraw(mut h)
+    let .Some(old_request) = h.model.connection.take() else { assert false; return }
+    h.model.connection.host_id = "host-2"
+    h.model.connection.epoch += 1
+    h.model.reconcile()
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.assignments.pending is .None
+    assert h.model.workspaces.assignments.retry is .None
+    assert h.model.workspaces.assignments.error.is_empty()
+    let alpha = ws_ui_project("alpha", "Alpha", "side", "")?
+    assert !h.model.connection.accept(old_request, 200, "{\"projects\":[${alpha.raw}]}", "")
+    h.model.reconcile()
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.rows[0].workspace_id == "work"
+    assert h.model.workspaces.assignments.applied_count == 0
+}
+
+test "workspaces settings: rejected preference write keeps the list and offers retry" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    let root = "surface/settings/detail/page/workspaces"
+    assert h.click("$root/header/add-workspace/action")
+    ws_ui_redraw(mut h)
+    let modal = "surface/workspace-name/place/panel"
+    let edit = "$modal/body/field/name/edit"
+    h.input(.Focus(poraui.scene.id(edit)))
+    h.input(.Commit { text: "Client" })
+    ws_ui_redraw(mut h)
+    assert h.click("$modal/body/actions/submit/action")
+    ws_ui_redraw(mut h)
+    assert h.model.prefs.pending && h.model.prefs.key == "workspaces"
+    ws_ui_finish_save(mut h, false)?
+    assert h.model.workspaces.filter.names.len() == 3
+    assert h.model.workspaces.filter.names[2].name == "Client"
+    assert h.model.workspaces.save_failed && h.model.workspaces.save_error
+    assert !h.model.prefs.failed
+    assert h.speak("$root/action-error/message").contains("Couldn't save this change on the host")
+    let retry = "$root/action-error/actions/retry-save/action"
+    assert h.find(retry).is_some()
+    assert h.click(retry)
+    ws_ui_redraw(mut h)
+    assert h.model.prefs.pending && h.model.prefs.key == "workspaces"
+    ws_ui_finish_save(mut h, true)?
+    assert !h.model.workspaces.save_error && !h.model.workspaces.save_failed
+    assert h.model.workspaces.filter.names.len() == 3
+    assert h.find("$root/action-error").is_none()
+}
+
+test "workspaces settings: first run seeds defaults in one preference write" {
+    let projects: Vec<state.Project> = [ws_ui_project("alpha", "Alpha", "", "")?]
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, projects, "")? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    let root = "surface/settings/detail/page/workspaces"
+    assert h.model.workspaces.filter.names.len() == 2
+    assert h.model.workspaces.filter.names[0].name == "Work"
+    assert h.model.workspaces.filter.names[1].name == "Side Hustle"
+    assert h.model.workspaces.rows[0].workspace_id == h.model.workspaces.filter.names[0].id.clone()
+    assert h.model.prefs.pending && h.model.prefs.key == "workspaces"
+    let change = h.model.prefs.take()
+    assert change.contains("\"workspaces\":[")
+    assert change.contains("\"name\":\"Work\"") && change.contains("\"name\":\"Side Hustle\"")
+    let edit = std.json.Cursor.new(change)
+    let revision = edit.field("revision")?.as_u64()?
+    let patch = protocol.field_json(edit, "patch")?
+    h.model.device_result(revision, true, patch)
+    assert !h.model.prefs.pending && !h.model.prefs.failed
+    ws_ui_redraw(mut h)
+    assert !h.model.prefs.pending
+    assert h.model.workspaces.filter.names.len() == 2
+    assert h.model.workspaces.save_failed == false
+    assert h.speak("$root/list/#0/text/count").contains("1 project")
+    assert h.speak("$root/list/#1/text/count").contains("0 projects")
+    assert h.speak("$root/projects/group/#0/workspace-option/action").contains("Work")
+}
+
+test "workspaces settings: live rename and add update the switcher label and picker" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_THREE)? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    let root = "surface/settings/detail/page/workspaces"
+    assert h.click("$root/list/#0/actions/rename/action")
+    ws_ui_redraw(mut h)
+    let modal = "surface/workspace-name/place/panel"
+    let edit = "$modal/body/field/name/edit"
+    h.input(.Focus(poraui.scene.id(edit)))
+    h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
+    h.input(.Commit { text: "Studio" })
+    assert h.click("$modal/body/actions/submit/action")
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces.filter.names[0].name == "Studio"
+    assert h.model.prefs.pending && h.model.prefs.key == "workspaces"
+    assert h.speak("$root/projects/group/#0/workspace-option/action").contains("Studio")
+    ws_ui_finish_save(mut h, true)?
+    // The switcher renders the renamed active workspace after returning to the app.
+    h.model.page = .Start
+    h.model.reconcile()
+    ws_ui_redraw(mut h)
+    assert h.speak("surface/workspace/sidebar/workspace/visible-caption").contains("Studio")
+}
+
+test "workspaces settings: dialog and picker dismiss with Escape and outside press" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    let root = "surface/settings/detail/page/workspaces"
+    assert h.click("$root/header/add-workspace/action")
+    ws_ui_redraw(mut h)
+    let modal = "surface/workspace-name/place/panel"
+    assert h.find(modal).is_some()
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    ws_ui_redraw(mut h)
+    assert h.find(modal).is_none() && h.model.page == .Settings
+    assert h.model.directory.active == "workspaces"
+    ws_ui_track(mut h)
+    assert h.click("$root/projects/group/#0/workspace-option/action")
+    ws_ui_redraw(mut h)
+    let popover = "surface/workspace-project-picker/place/panel"
+    assert h.find(popover).is_some()
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    ws_ui_redraw(mut h)
+    assert h.find(popover).is_none() && h.model.page == .Settings
+    assert h.model.directory.active == "workspaces"
+}
+
+test "workspaces settings: delete dialog keeps focus states and moving across narrow desktop stays reachable" {
+    let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_THREE)? }
+    let h = ws_ui_open(move m, 1280.0, 800.0)
+    let root = "surface/settings/detail/page/workspaces"
+    assert h.click("$root/list/#2/actions/delete/action")
+    ws_ui_redraw(mut h)
+    let modal = "surface/workspace-delete/place/panel"
+    assert h.find(modal).is_some()
+    assert h.speak("$modal/body/message").contains("Projects in Client move to Work. No project is deleted.")
+    let delete = "$modal/body/actions/delete/action"
+    let .Some(box) = h.find(delete) else { assert false; return }
+    assert box.x >= 0.0 && box.x + box.w <= 1280.0
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    ws_ui_redraw(mut h)
+    assert h.find(modal).is_none() && h.model.page == .Settings
+    assert h.model.workspaces.filter.names.len() == 3
+    let narrow = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_THREE)? }
+    narrow.sidebar = false
+    let nh = ws_ui_open(move narrow, 880.0, 700.0)
+    assert nh.find("$root/header/add-workspace/action").is_some()
+    assert nh.find("$root/projects/group/#0/workspace-option/action").is_some()
+}
+
+test "only a short expanded sidebar forces the icon footer without changing the saved choice" {
+    let m=provide {std.sys.Host} {ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,499.0,true)
+    h.redraw()
+    let sidebar="surface/workspace/sidebar"
+    assert h.find("$sidebar/footer/workspace/action").is_some()
+    assert h.find("$sidebar/footer/expand/action").is_none()
+    assert !h.model.workspaces_ui.footer_compact
+    h.input(.Resize {width:1280.0,height:500.0})
+    ws_ui_redraw(mut h)
+    assert h.find("$sidebar/workspace/visible-caption").is_some()
+    assert h.click("$sidebar/bottom/collapse/action")
+    ws_ui_redraw(mut h)
+    assert h.model.workspaces_ui.footer_compact && h.find("$sidebar/footer/expand/action").is_some()
+    assert h.click("$sidebar/footer/expand/action")
+    ws_ui_redraw(mut h)
+    assert h.click("$sidebar/bottom/hide/action")
+    ws_ui_redraw(mut h)
+    assert h.find("$sidebar/footer/workspace/action").is_none()
+    assert h.find("$sidebar/workspace/action").is_none()
+    assert h.find("$sidebar/settings/action").is_some()
+    assert h.find("$sidebar/expand/action").is_some()
+}

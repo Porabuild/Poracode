@@ -1,0 +1,319 @@
+namespace ui_app
+
+fn notes_todo_text(s: Model, todo_id: str) -> str {
+    let .Some(entry) = s.notes.store.entry(s.notes.project_id) else { return "" }
+    for todo in entry.todos {
+        if todo.id == todo_id { return todo.text.clone() }
+    }
+    ""
+}
+
+fn notes_todo_index(s: Model, todo_id: str) -> Option<u64> {
+    let .Some(entry) = s.notes.store.entry(s.notes.project_id) else { return .None }
+    for i in 0..entry.todos.len() {
+        if entry.todos[i].id == todo_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn notes_begin_todo_edit(mut s: Model, todo_id: str, mut cmds: ui.Cmds<Msg>) {
+    let text = notes_todo_text(s, todo_id)
+    let .Some(index) = notes_todo_index(s, todo_id) else { return }
+    let end = text.len()
+    s.notes.todo_edit = ProjectNotesTodoEdit { todo_id: todo_id.clone(), doc: poraui.TextAreaState.new(text) }
+    let _ = s.notes.todo_edit.doc.apply(ui.FieldChange {
+        operation: .Select, selection: ui.doc.Selection { anchor: 0u64, caret: end }
+    })
+    s.notes.todo_menu = .None
+    s.notes.todo_press = .None
+    cmds.focus(project_notes_todo_edit_id(s, index))
+}
+
+priv fn notes_apply_markdown_rule(mut s: Model, index: u64, previous: str, next: str,
+    mut cmds: ui.Cmds<Msg>) -> bool {
+    if index >= s.notes.blocks.len() { return false }
+    let block = s.notes.blocks[index].clone()
+    if block.depth != 0 || block.style != "paragraph" || block.path.len() != 1 || !block.editable {
+        return false
+    }
+    let rest = ""
+    let action = ""
+    if !previous.starts_with("### ") && next.starts_with("### ") {
+        action = "heading"; rest = next[4..].clone()
+    } else if !previous.starts_with("## ") && next.starts_with("## ") {
+        action = "heading"; rest = next[3..].clone()
+    } else if !previous.starts_with("# ") && next.starts_with("# ") {
+        action = "heading"; rest = next[2..].clone()
+    } else if !previous.starts_with("> ") && next.starts_with("> ") {
+        action = "quote"; rest = next[2..].clone()
+    } else if !previous.starts_with("- ") && !previous.starts_with("* ") &&
+        (next.starts_with("- ") || next.starts_with("* ")) {
+        action = "bullet"; rest = next[2..].clone()
+    } else if !previous.starts_with("1. ") && next.starts_with("1. ") {
+        action = "ordered"; rest = next[3..].clone()
+    } else if !previous.starts_with("```") && next.starts_with("```") {
+        action = "code"; rest = next[3..].clone()
+    } else if !previous.starts_with("---") && next == "---" {
+        action = "rule"; rest = ""
+    }
+    if action.is_empty() { return false }
+    let path = block.path.clone()
+    let top = path[0]
+    let applied = if action == "heading" {
+        let level = if next.starts_with("### ") { 3u64 }
+            else if next.starts_with("## ") { 2u64 } else { 1u64 }
+        let attrs = "{\"level\":$level}"
+        protocol.project_notes_doc_convert_block(mut s.notes.doc_root, path, "heading", attrs, rest)
+    } else if action == "code" {
+        protocol.project_notes_doc_convert_block(mut s.notes.doc_root, path, "codeBlock", "{\"language\":null}", rest)
+    } else if action == "rule" {
+        protocol.project_notes_doc_convert_block(mut s.notes.doc_root, path, "horizontalRule", "", "")
+    } else {
+        let text_ok = protocol.project_notes_doc_set_path_text(mut s.notes.doc_root, path, rest)
+        if !text_ok { false }
+        else if action == "quote" { protocol.project_notes_doc_wrap_in(mut s.notes.doc_root, top, "blockquote") }
+        else if action == "bullet" { protocol.project_notes_doc_wrap_in(mut s.notes.doc_root, top, "bulletList") }
+        else { protocol.project_notes_doc_wrap_in(mut s.notes.doc_root, top, "orderedList") }
+    }
+    if !applied { return false }
+    s.commit_project_notes_doc()
+    s.rebuild_project_notes_blocks()
+    s.notes.active_block = index
+    s.notes.has_active = true
+    if index < s.notes.blocks.len() && s.notes.blocks[index].editable {
+        cmds.focus(project_notes_block_field_id(s, index))
+    }
+    true
+}
+
+priv fn notes_field_edit(mut s: Model, index: u64, generation: u64, change: ui.FieldChange,
+    mut cmds: ui.Cmds<Msg>) {
+    if generation != s.notes.generation || index >= s.notes.blocks.len() || s.notes.parse_failed { return }
+    if s.notes.store.status(s.notes.project_id) != .Ready { return }
+    s.notes.active_block = index
+    s.notes.has_active = true
+    let applied = s.notes.blocks[index].field.apply(change)
+    if !applied { return }
+    let previous = s.notes.blocks[index].text.clone()
+    let next = s.notes.blocks[index].field.value().to_owned()
+    if previous == next { return }
+    if notes_apply_markdown_rule(mut s, index, previous, next, mut cmds) { return }
+    let path = s.notes.blocks[index].path.clone()
+    if !protocol.project_notes_doc_set_path_text(mut s.notes.doc_root, path, next) {
+        s.notes.blocks[index].field = poraui.TextAreaState.new(previous)
+        return
+    }
+    s.notes.blocks[index].text = next
+    s.commit_project_notes_doc()
+}
+
+priv fn notes_toggle_mark(mut s: Model, kind: str) {
+    if !s.notes.has_active || s.notes.active_block >= s.notes.blocks.len() { return }
+    if s.notes.store.status(s.notes.project_id) != .Ready { return }
+    let index = s.notes.active_block
+    let block = s.notes.blocks[index].clone()
+    if !block.editable { return }
+    let range = block.field.range()
+    let start = std.num.min(range.anchor, range.caret)
+    let end = std.num.max(range.anchor, range.caret)
+    if start >= end { return }
+    if protocol.project_notes_doc_toggle_mark(mut s.notes.doc_root, block.path, start, end, kind) {
+        s.commit_project_notes_doc()
+    }
+}
+
+priv fn notes_seed_selection(mut s: Model) {
+    if !s.notes.has_active || s.notes.active_block >= s.notes.blocks.len() { return }
+    if s.notes.store.status(s.notes.project_id) != .Ready { return }
+    let index = s.notes.active_block
+    let block = s.notes.blocks[index].clone()
+    let range = block.field.range()
+    let start = std.num.min(range.anchor, range.caret)
+    let end = std.num.max(range.anchor, range.caret)
+    if start >= end || end > block.text.len() { return }
+    let text = block.text[start..end].clone()
+    let project = s.notes.project_id.clone()
+    let _ = s.new_thread_from_notes(project, text)
+}
+
+priv fn notes_commit_todo_edit(mut s: Model) {
+    if s.notes.todo_edit.todo_id.is_empty() { return }
+    let todo_id = s.notes.todo_edit.todo_id.clone()
+    let value = s.notes.todo_edit.doc.value().to_owned()
+    let trimmed = protocol.trim_js(value)
+    let original = notes_todo_text(s, todo_id)
+    s.notes.todo_edit = ProjectNotesTodoEdit {}
+    if trimmed.is_empty() || trimmed == original { return }
+    if notes_todo_index(s, todo_id) is .None { return }
+    let project = s.notes.project_id.clone()
+    if !project.is_empty() {
+        let _ = s.notes.store.update_todo_text(project, todo_id, trimmed, s.connection.clock())
+    }
+}
+
+pub fn Model.project_notes_action(mut s: Model, action: ProjectNotesAction, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        .Noop => ()
+        .Open => s.open_project_notes()
+        .OpenMobile => s.open_project_notes_mobile()
+        .Close | .Back => s.close_project_notes()
+        .DismissToast { key } => {
+            for i in 0..s.notes.toasts.len() {
+                if s.notes.toasts[i].key == key {
+                    let _ = s.notes.toasts.try_remove(i)
+                    break
+                }
+            }
+        }
+        .ReloadSaved => {
+            let project = s.notes.project_id.clone()
+            if project.is_empty() { return }
+            s.notes.todo_edit = ProjectNotesTodoEdit {}
+            s.notes.todo_menu = .None
+            s.notes.todo_press = .None
+            s.notes.synced_doc = ""
+            let _ = s.notes.store.refresh(mut s.connection, project,
+                state.ProjectNotesRefreshOptions { discard_draft: true })
+        }
+        .FieldEdit { index, generation, change } => notes_field_edit(mut s, index, generation, change, mut cmds)
+        .BlockFocus { index } => {
+            if index < s.notes.blocks.len() {
+                s.notes.active_block = index
+                s.notes.has_active = true
+            }
+        }
+        .ToggleMark { kind } => notes_toggle_mark(mut s, kind)
+        .SeedSelection => notes_seed_selection(mut s)
+        .TodoInput { change } => {
+            if s.notes.store.status(s.notes.project_id) != .Ready { return }
+            let _ = s.notes.todo_input.apply(change)
+        }
+        .AddTodo => {
+            let project = s.notes.project_id.clone()
+            let text = protocol.trim_js(s.notes.todo_input.value().to_owned())
+            if project.is_empty() || text.is_empty() { return }
+            if s.notes.store.add_todo(project, text, s.connection.clock()) {
+                s.notes.todo_input = poraui.TextAreaState.new("")
+                cmds.focus(project_notes_todo_add_id(s))
+            }
+        }
+        .ToggleTodo { id } => {
+            if notes_todo_index(s, id) is .None { return }
+            let project = s.notes.project_id.clone()
+            if !project.is_empty() { let _ = s.notes.store.toggle_todo(project, id, s.connection.clock()) }
+        }
+        .BeginEditTodo { id } => notes_begin_todo_edit(mut s, id, mut cmds)
+        .TodoEdit { change } => {
+            if s.notes.todo_edit.todo_id.is_empty() { return }
+            let _ = s.notes.todo_edit.doc.apply(change)
+        }
+        .CommitTodoEdit => notes_commit_todo_edit(mut s)
+        .CancelTodoEdit => s.notes.todo_edit = ProjectNotesTodoEdit {}
+        .RemoveTodo { id } => {
+            s.notes.todo_menu = .None
+            if notes_todo_index(s, id) is .None { return }
+            let project = s.notes.project_id.clone()
+            if !project.is_empty() { let _ = s.notes.store.remove_todo(project, id, s.connection.clock()) }
+        }
+        .MoveTodo { from, to } => {
+            let project = s.notes.project_id.clone()
+            if !project.is_empty() {
+                let _ = s.notes.store.move_todo(project, from.to_i64(), to.to_i64(), s.connection.clock())
+            }
+        }
+        .SeedTodo { id } => {
+            let text = notes_todo_text(s, id)
+            if text.is_empty() { return }
+            let project = s.notes.project_id.clone()
+            let _ = s.new_thread_from_notes(project, text)
+        }
+        .TodoPress { id, index, clicks, x, y, step } => {
+            if clicks >= 2u32 {
+                s.notes.todo_press = .None
+                notes_begin_todo_edit(mut s, id, mut cmds)
+                return
+            }
+            s.notes.press_serial += 1
+            let serial = s.notes.press_serial
+            s.notes.todo_press = .Some(ProjectNotesTodoPress {
+                todo_id: id.clone(), index, serial, start_y: y, step: if step > 1.0 { step } else { 28.0 }, x, y
+            })
+            if project_notes_remote(s) {
+                cmds.after(std.time.Duration { ns: 450000000 }, Msg.Notes { action: .TodoHold { serial } })
+            }
+        }
+        .TodoMove { y } => {
+            let .Some(press) = s.notes.todo_press else { return }
+            let updated = press.clone()
+            if std.f32.abs(y - updated.start_y) > 5.0 { updated.moved = true }
+            s.notes.todo_press = .Some(move updated)
+        }
+        .TodoRelease { y } => {
+            let .Some(found) = s.notes.todo_press else { return }
+            let press = found.clone()
+            s.notes.todo_press = .None
+            if !press.moved || press.long_fired { return }
+            let project = s.notes.project_id.clone()
+            if project.is_empty() { return }
+            let .Some(entry) = s.notes.store.entry(project) else { return }
+            let count = entry.todos.len()
+            if count <= 1u64 { return }
+            let delta = std.f32.round((y - press.start_y) / press.step).to_i64()
+            let from = press.index.to_i64()
+            let target = std.num.clamp(from + delta, 0i64, (count - 1u64).to_i64())
+            if target != from {
+                let _ = s.notes.store.move_todo(project, from, target, s.connection.clock())
+            }
+        }
+        .TodoCancel => s.notes.todo_press = .None
+        .TodoHold { serial } => {
+            let .Some(press) = s.notes.todo_press else { return }
+            if press.serial != serial || press.moved || press.long_fired { return }
+            let updated = press.clone()
+            updated.long_fired = true
+            let id = updated.todo_id.clone()
+            let x = updated.x
+            let y = updated.y
+            s.notes.todo_press = .Some(move updated)
+            s.notes.todo_menu = .Some(ProjectNotesTodoMenu { todo_id: id, long_press: true, x, y })
+        }
+        .OpenTodoMenu { id, long_press, x, y } => {
+            s.notes.todo_menu = .Some(ProjectNotesTodoMenu { todo_id: id.clone(), long_press, x, y })
+        }
+        .CloseTodoMenu => s.notes.todo_menu = .None
+        .MenuRename { id } => notes_begin_todo_edit(mut s, id, mut cmds)
+        .MenuThread { id } => {
+            s.notes.todo_menu = .None
+            let text = notes_todo_text(s, id)
+            if text.is_empty() { return }
+            let project = s.notes.project_id.clone()
+            let _ = s.new_thread_from_notes(project, text)
+        }
+        .MenuDelete { id } => {
+            s.notes.todo_menu = .None
+            if notes_todo_index(s, id) is .None { return }
+            let project = s.notes.project_id.clone()
+            if !project.is_empty() { let _ = s.notes.store.remove_todo(project, id, s.connection.clock()) }
+        }
+        .SplitDown { y, height } => {
+            s.notes.split_active = true
+            s.notes.split_origin_y = y
+            s.notes.split_height = std.f32.max(1.0, height)
+            s.notes.split_start_ratio = project_notes_ratio(s, s.notes.mobile || compact(s.surface, s.notes.viewport_width))
+        }
+        .SplitMove { y } => {
+            if !s.notes.split_active { return }
+            let ratio = s.notes.split_start_ratio + (y - s.notes.split_origin_y) / s.notes.split_height
+            s.notes.top_ratio = project_notes_clamp_ratio(ratio)
+        }
+        .SplitUp => s.notes.split_active = false
+        .ResizeRatio { value } => s.notes.top_ratio = project_notes_clamp_ratio(value)
+        .SwapOrder { ratio } => {
+            s.notes.top_ratio = project_notes_clamp_ratio(1.0 - ratio)
+            s.notes.notes_first = !s.notes.notes_first
+        }
+        .PickerOpen => s.notes.project_picker = true
+        .PickerClose => s.notes.project_picker = false
+        .PickProject { id } => s.notes_switch_project(id)
+    }
+}

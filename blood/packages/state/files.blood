@@ -1,0 +1,211 @@
+namespace state
+
+/// Project files are always read from the paired host. Keep edits bound to a
+/// precise location and base timestamp. A late read cannot overwrite typing.
+pub struct Files {
+    pub host: str = ""
+    pub project: str = ""
+    pub location: str = ""
+    pub worktree: str = ""
+    pub directory: str = ""
+    pub query: str = ""
+    pub rows: Vec<protocol.FileEntry> = []
+    pub file: Option<protocol.FileContent> = .None
+    pub pending_copy: Option<protocol.FileContent> = .None
+    pub written: str = ""
+    pub invalid: str = ""
+    pub revision: u64 = 0
+    pub active: u64 = 0
+    pub op: str = ""
+    pub changed_at: u64 = 0
+    pub need_listing: bool = false
+    pub need_read: bool = false
+    pub saved: u64 = 0
+    pub created_path:str = ""
+    priv opening: str = ""
+    priv created: str = ""
+    priv requested: str = ""
+    priv obsolete: bool = false
+}
+
+pub fn Files.new() -> Files { Files {} }
+
+pub fn Files.bind(mut files: Files, repo: Repository) {
+    if files.host == repo.host && files.project == repo.project && files.location == repo.location { return }
+    let active = if files.host == repo.host { files.active } else { 0u64 }
+    files = Files {
+        location: repo.location.clone(), project: repo.project.clone(), host: repo.host.clone()
+        worktree: repo.worktree.clone(), active, obsolete: active != 0, need_listing: true, revision: files.revision + 1
+    }
+}
+
+priv fn request_file(mut tree: Files, mut s: Connection, operation: str, fields: str) -> bool {
+    if tree.location.is_empty() || tree.host != s.host_id || tree.active != 0 { return false }
+    let input = "{\"projectLocation\":${tree.location}$fields}"
+    let ticket: Option<u64> = try s.call(operation, input)
+    let .Some(id) = ticket else { return false }
+    tree.active = id
+    tree.invalid = ""
+    tree.op = operation.clone()
+    true
+}
+
+pub fn Files.list(mut files: Files, mut s: Connection) -> bool {
+    let searching = !files.query.trim_view().is_empty()
+    let fields = if searching { ",\"query\":${std.json.encode(files.query)},\"limit\":50" }
+        else { ",\"directoryPath\":${std.json.encode(files.directory)}" }
+    let operation = if searching { "searchProjectTree" } else { "listProjectTree" }
+    if !request_file(mut files, mut s, operation, fields) { return false }
+    files.requested = if searching { files.query.clone() } else { files.directory.clone() }
+    files.need_listing = false
+    true
+}
+
+pub fn Files.browse(mut files: Files, path: str) -> bool {
+    if !path.is_empty() && !protocol.relative_path(path) { return false }
+    files.directory = path.clone()
+    files.query = ""
+    files.need_listing = true
+    files.rows.clear()
+    files.revision += 1
+    true
+}
+
+pub fn Files.up(mut files: Files) {
+    let limit = files.directory.rfind("/") ?? 0u64
+    let parent = files.directory[0..limit].clone()
+    let _ = files.browse(parent)
+}
+
+pub fn Files.open(mut files: Files, mut s: Connection, path: str) -> bool {
+    if !protocol.relative_path(path) || files.op == "writeProjectFile" { return false }
+    files.opening = path.clone()
+    files.need_read = true
+    files.invalid = ""
+    files.pending_copy = .None
+    if files.file is .Some(existing) && existing.path != path { files.file = .None }
+    files.update(mut s)
+    true
+}
+
+pub fn Files.close(mut files: Files) {
+    files.opening = ""
+    files.file = .None
+    files.pending_copy = .None
+    files.need_read = false
+    files.invalid = ""
+    files.revision += 1
+}
+
+pub fn Files.save(mut files: Files, mut s: Connection, text: str) -> bool {
+    let .Some(current) = files.file else { return false }
+    if current.status != "ready" || files.pending_copy.is_some() || files.active != 0 || current.text == text { return false }
+    let body = ",\"path\":${std.json.encode(current.path)},\"content\":${std.json.encode(text)},\"baseModifiedAtMs\":${current.mtime}"
+    if !request_file(mut files, mut s, "writeProjectFile", body) { return false }
+    files.requested = current.path.clone()
+    files.written = text.clone()
+    true
+}
+
+priv fn publish_files(mut files: Files, response: Receipt) fails { std.json.Bad, protocol.Rejection } {
+    let data = std.json.Cursor.new(response.data)
+    match response.name {
+        "listProjectTree" | "searchProjectTree" => {
+            if files.need_listing { return }
+            if response.name == "listProjectTree" && data.field("directoryPath")?.as_str()? != files.directory { fail .Stale }
+            let entries = protocol.file_entries(data.field("entries")?)?
+            // A watcher refresh can arrive during a long press. Retain the
+            // gesture only while the whole rendered listing is unchanged.
+            if files.rows == entries { return }
+            files.rows = move entries
+        }
+        "readProjectFile" => {
+            if files.opening != files.requested || files.need_read { return }
+            let candidate = protocol.file_content(data, files.requested)?
+            if files.file is .Some(old) {
+                if old.mtime != candidate.mtime || old.text != candidate.text {
+                    files.pending_copy = .Some(move candidate)
+                }
+            } else { files.file = .Some(move candidate) }
+        }
+        "writeProjectFile" => {
+            let time = protocol.modified(data)?
+            if files.file is .Some(old) && old.path == files.requested {
+                let current = old.clone()
+                current.mtime = move time
+                current.text = std.mem.replace(mut files.written, "")
+                files.file = .Some(move current)
+                files.saved += 1
+            }
+        }
+        "createProjectEntry" => {
+            files.need_listing = true
+            files.created_path=std.mem.replace(mut files.created,"")
+        }
+        "deleteProjectEntry" | "renameProjectEntry" | "moveProjectEntry" => files.need_listing = true
+        _ => fail .Invalid
+    }
+    files.revision += 1
+}
+
+pub fn Files.update(mut files: Files, mut s: Connection) {
+    if files.host != s.host_id || files.location.is_empty() { return }
+    if files.active != 0 {
+        let .Some(reply) = s.receipt(files.active) else { return }
+        files.active = 0
+        files.op = ""
+        if files.obsolete { files.obsolete = false }
+        else if reply.ok() {
+            let ok: Option<()> = try publish_files(mut files, reply)
+            if ok.is_none() { files.invalid = "invalid-result" }
+        } else {
+            files.invalid = reply.error.clone()
+            if reply.name == "writeProjectFile" {
+                files.written = ""
+                files.need_read = true
+            } else if reply.possibly_applied() && (reply.name=="createProjectEntry" || reply.name=="renameProjectEntry" ||
+                reply.name=="moveProjectEntry" || reply.name=="deleteProjectEntry") {
+                // A failed response can follow a committed file operation.
+                // Re-read the directory without repeating the mutation.
+                files.created=""
+                files.need_listing=true
+            }
+        }
+    }
+    if s.phase != .Live { return }
+    if s.demand.tree_revision > files.changed_at {
+        files.changed_at = s.demand.tree_revision
+        files.need_listing = true
+        if !files.opening.is_empty() { files.need_read = true }
+    }
+    if files.need_read && !files.opening.is_empty() {
+        let fields = ",\"path\":${std.json.encode(files.opening)}"
+        if request_file(mut files, mut s, "readProjectFile", fields) {
+            files.requested = files.opening.clone()
+            files.need_read = false
+        } else { files.invalid = "unavailable" }
+    } else if files.need_listing && !files.list(mut s) { files.invalid = "unavailable" }
+}
+
+priv fn filename(text: str) -> bool {
+    !text.trim_view().is_empty() && protocol.relative_path(text) && !text.contains("/") && !text.contains("\\")
+}
+
+pub fn Files.create(mut f: Files, mut s: Connection, name: str, folder: bool) -> bool {
+    if !filename(name) { return false }
+    let path = if f.directory.is_empty() { name.clone() } else { "${f.directory}/$name" }
+    let kind = if folder { "directory" } else { "file" }
+    if !request_file(mut f, mut s, "createProjectEntry", ",\"path\":${std.json.encode(path)},\"type\":\"$kind\"") { return false }
+    f.created = if folder { "" } else { move path }
+    true
+}
+
+pub fn Files.remove(mut f: Files, mut s: Connection, path: str) -> bool {
+    if !protocol.relative_path(path) || !(f.rows.any { entry => entry.path == path }) { return false }
+    request_file(mut f, mut s, "deleteProjectEntry", ",\"path\":${std.json.encode(path)}")
+}
+
+pub fn Files.rename(mut f: Files, mut s: Connection, path: str, name: str) -> bool {
+    if !filename(name) || !protocol.relative_path(path) || !(f.rows.any { entry => entry.path == path }) { return false }
+    request_file(mut f, mut s, "renameProjectEntry", ",\"path\":${std.json.encode(path)},\"nextName\":${std.json.encode(name)}")
+}

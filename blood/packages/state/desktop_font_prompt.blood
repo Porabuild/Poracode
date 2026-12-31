@@ -1,0 +1,162 @@
+/// Non-modal desktop-browser font-access prompt state and v1 dismissal policy.
+/// Mirrors `localFontAccess.ts` and `DesktopFontAccessPrompt.tsx`: asks once in
+/// non-compact browser sessions after shared settings hydrate when no terminal
+/// font is chosen, permission is undecided/prompt, and no startup prompt defers it.
+namespace state
+
+pub const DESKTOP_FONT_ACCESS_PROMPT_DISMISSAL_KEY: str = "poracode.desktop-font-access-prompt.v1"
+pub const DESKTOP_FONT_ACCESS_PROMPT_DISMISSED: str = "dismissed"
+
+@derive(Copy, Eq)
+pub enum DesktopFontPermission {
+    Unknown
+    Undecided
+    Prompt
+    Granted
+    Denied
+}
+
+pub struct DesktopFontPromptState {
+    pub supported: bool = false
+    pub hydrated: bool = false
+    pub deferred: bool = false
+    pub permission: DesktopFontPermission = .Unknown
+    pub permanently_declined: bool = false
+    pub dismissed: bool = false
+    pub requesting: bool = false
+    pub request_serial: u64 = 0
+    pub permission_queries: u64 = 0
+    pub decline_dirty: bool = false
+    pub open_settings_anchor: str = ""
+}
+
+pub fn desktop_font_prompt_new() -> DesktopFontPromptState {
+    DesktopFontPromptState {}
+}
+
+/// Version 1 stores only exact `"dismissed"`; absent or unknown future shapes
+/// keep the prompt eligible.
+pub fn desktop_font_prompt_declined_value(stored: Option<str>) -> bool {
+    if stored is .Some(value) {
+        return value == DESKTOP_FONT_ACCESS_PROMPT_DISMISSED
+    }
+    false
+}
+
+pub fn DesktopFontPromptState.configure(
+    mut f: DesktopFontPromptState,
+    supported: bool,
+    declined_stored: Option<str>,
+) {
+    f.supported = supported
+    f.permanently_declined = desktop_font_prompt_declined_value(declined_stored)
+}
+
+pub fn DesktopFontPromptState.set_hydrated(mut f: DesktopFontPromptState, hydrated: bool) {
+    f.hydrated = hydrated
+}
+
+pub fn DesktopFontPromptState.set_deferred(mut f: DesktopFontPromptState, deferred: bool) {
+    f.deferred = deferred
+}
+
+pub fn DesktopFontPromptState.set_permission(
+    mut f: DesktopFontPromptState,
+    permission: DesktopFontPermission,
+) {
+    f.permission = permission
+}
+
+pub fn DesktopFontPromptState.should_check(
+    f: DesktopFontPromptState,
+    compact: bool,
+    terminal_font_family: str,
+    external_deferred: bool,
+) -> bool {
+    !compact &&
+        f.supported &&
+        f.hydrated &&
+        terminal_font_family.is_empty() &&
+        !f.permanently_declined &&
+        !f.deferred &&
+        !external_deferred
+}
+
+pub fn DesktopFontPromptState.needs_permission_query(
+    f: DesktopFontPromptState,
+    compact: bool,
+    terminal_font_family: str,
+    external_deferred: bool,
+) -> bool {
+    f.should_check(compact, terminal_font_family, external_deferred) &&
+        f.permission == .Unknown &&
+        !f.dismissed
+}
+
+pub fn DesktopFontPromptState.is_open(
+    f: DesktopFontPromptState,
+    compact: bool,
+    terminal_font_family: str,
+    external_deferred: bool,
+) -> bool {
+    f.should_check(compact, terminal_font_family, external_deferred) &&
+        f.permission != .Unknown &&
+        f.permission != .Granted &&
+        f.permission != .Denied &&
+        !f.dismissed
+}
+
+/// Closing via X or Escape postpones for the current mount without persisting a
+/// refusal; remounting becomes eligible again.
+pub fn DesktopFontPromptState.close(mut f: DesktopFontPromptState) {
+    f.dismissed = true
+}
+
+/// Declining via "No thanks" persists the exact v1 dismissal marker.
+pub fn DesktopFontPromptState.decline(mut f: DesktopFontPromptState) {
+    f.permanently_declined = true
+    f.dismissed = true
+    f.decline_dirty = true
+}
+
+pub fn DesktopFontPromptState.take_decline_persist(mut f: DesktopFontPromptState) -> bool {
+    if !f.decline_dirty { return false }
+    f.decline_dirty = false
+    true
+}
+
+pub fn DesktopFontPromptState.begin_request(mut f: DesktopFontPromptState) -> u64 {
+    if !f.supported || f.requesting { return 0 }
+    f.requesting = true
+    f.request_serial += 1
+    f.open_settings_anchor = ""
+    f.request_serial
+}
+
+/// Completes a user-initiated font access request. Always closes the prompt;
+/// navigates to Terminal settings only when at least one family was returned.
+pub fn DesktopFontPromptState.finish_request(
+    mut f: DesktopFontPromptState,
+    serial: u64,
+    ok: bool,
+    family_count: u64,
+) -> bool {
+    if !f.requesting || serial == 0 || serial != f.request_serial { return false }
+    f.requesting = false
+    f.dismissed = true
+    if ok && family_count > 0 {
+        f.permission = .Granted
+        f.open_settings_anchor = "terminal.terminalFontFamily"
+        return true
+    }
+    false
+}
+
+/// Simulates a fresh mount: keeps persisted decline and browser support, clears
+/// session-only dismissal and pending query state.
+pub fn DesktopFontPromptState.remount(mut f: DesktopFontPromptState) {
+    f.dismissed = false
+    f.requesting = false
+    f.permission = .Unknown
+    f.open_settings_anchor = ""
+}

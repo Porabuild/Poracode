@@ -1,0 +1,250 @@
+namespace state
+
+// Host-owned profile state. Reads are scoped to the selected connection
+// epoch/host and selection generation; stale receipts are consumed without
+// touching the active view. Identity edits are optimistic but fenced by a
+// revision and the target attempt they started on.
+
+pub struct ProfileSelection {
+    pub scope:str = "all"
+    pub device:str = ""
+    pub provider:str = ""
+    pub window:str = "all"
+}
+
+pub struct Profile {
+    pub host:str = ""
+    pub epoch:u64 = 0
+    pub offset_minutes:i64 = 0
+    pub selection:ProfileSelection = ProfileSelection {}
+    pub devices:Vec<protocol.ProfileDevice> = []
+    pub current_device:str = ""
+    pub devices_loading:bool = false
+    pub identity:Option<protocol.ProfileIdentity> = .None
+    pub core:Option<protocol.ProfileCoreStats> = .None
+    pub tokens:Option<protocol.ProfileTokenStats> = .None
+    pub envs:Vec<ProfileEnvSummary> = []
+    pub cards:Vec<ProfileInsightCard> = []
+    pub core_loading:bool = false
+    pub tokens_loading:bool = false
+    pub error:str = ""
+    pub token_error:str = ""
+    pub saving:bool = false
+    pub save_error:str = ""
+    pub revision:u64 = 0
+    priv attempt:str = ""
+    priv core_token:u64 = 0
+    priv tokens_token:u64 = 0
+    priv devices_token:u64 = 0
+    priv identity_token:u64 = 0
+    priv core_started:str = ""
+    priv tokens_started:str = ""
+    priv core_loaded:str = ""
+    priv tokens_loaded:str = ""
+    priv core_ticket_attempt:str = ""
+    priv tokens_ticket_attempt:str = ""
+    priv identity_revision:u64 = 0
+    priv identity_save_revision:u64 = 0
+    priv identity_save_attempt:str = ""
+    priv identity_pending:Option<protocol.ProfileIdentity> = .None
+    priv identity_previous:Option<protocol.ProfileIdentity> = .None
+    priv devices_done:bool = false
+}
+
+pub fn Profile.new() -> Profile { Profile {} }
+
+pub fn Profile.request_key(p:Profile) -> str {
+    "${p.selection.scope}|${p.selection.device}|${p.selection.provider}|${p.selection.window}|${p.offset_minutes}"
+}
+
+pub fn Profile.selected_device(p:Profile) -> str {
+    if p.selection.scope != "device" { return "" }
+    if !p.selection.device.is_empty() { return p.selection.device.clone() }
+    p.current_device.clone()
+}
+
+pub fn Profile.can_edit_identity(p:Profile) -> bool {
+    p.identity.is_some() && (p.selection.scope == "all" || p.selection.device.is_empty() ||
+        p.selection.device == p.current_device)
+}
+
+pub fn Profile.device_selected(p:Profile, id:str) -> bool {
+    if id == "all" { return p.selection.scope == "all" }
+    p.selection.scope == "device" && p.selection.device == id
+}
+
+pub fn Profile.filtered_core(p:Profile) -> Option<protocol.ProfileCoreStats> { p.core.clone() }
+pub fn Profile.filtered_tokens(p:Profile) -> Option<protocol.ProfileTokenStats> { p.tokens.clone() }
+
+priv fn Profile.release_selection(mut p:Profile, mut c:Connection) {
+    if p.core_token != 0u64 { c.release_read(p.core_token); p.core_token = 0u64 }
+    if p.tokens_token != 0u64 { c.release_read(p.tokens_token); p.tokens_token = 0u64 }
+    p.core_ticket_attempt = ""
+    p.tokens_ticket_attempt = ""
+}
+
+priv fn Profile.release_all(mut p:Profile, mut c:Connection) {
+    p.release_selection(mut c)
+    if p.devices_token != 0u64 { c.release_read(p.devices_token); p.devices_token = 0u64 }
+    if p.identity_token != 0u64 { c.release_read(p.identity_token); p.identity_token = 0u64 }
+    p.devices_done = false
+    p.saving = false
+    p.identity_pending = .None
+    p.identity_previous = .None
+}
+
+pub fn Profile.bind(mut p:Profile, mut c:Connection) {
+    if p.host != c.host_id {
+        p.release_all(mut c)
+        let offset = p.offset_minutes
+        let revision = p.revision + 1u64
+        p = Profile { host:c.host_id.clone(), epoch:c.epoch, offset_minutes:offset, revision }
+        return
+    }
+    if p.epoch != c.epoch {
+        p.release_selection(mut c)
+        if p.devices_token != 0u64 { c.release_read(p.devices_token); p.devices_token = 0u64 }
+        if p.identity_token != 0u64 { c.release_read(p.identity_token); p.identity_token = 0u64 }
+        // An identity write that crossed an epoch cannot be confirmed; restore the prior view.
+        if p.identity_pending is .Some(_) && p.saving {
+            if p.identity_previous is .Some(previous) {
+                p.identity = .Some(previous.clone())
+                p.identity_pending = .Some(previous.clone())
+                if p.core is .Some(core) { let updated = core.clone(); updated.identity = previous.clone(); p.core = .Some(move updated) }
+            }
+        }
+        p.identity_revision += 1u64
+        p.saving = false
+        p.save_error = ""
+        p.identity_pending = .None
+        p.identity_previous = .None
+        p.identity_token = 0u64
+        p.epoch = c.epoch
+        p.core_started = ""
+        p.tokens_started = ""
+        p.core_loading = p.core.is_none()
+        p.tokens_loading = p.tokens.is_none()
+        p.devices_done = false
+        p.devices_loading = false
+        p.revision += 1u64
+    }
+}
+
+priv fn profile_reset_for_attempt(mut p:Profile, mut c:Connection, key:str) {
+    p.release_selection(mut c)
+    if p.identity_token != 0u64 {
+        c.release_read(p.identity_token)
+        p.identity_token = 0u64
+    }
+    p.attempt = key.clone()
+    p.core = .None
+    p.tokens = .None
+    p.identity = .None
+    p.envs = []
+    p.cards = []
+    p.error = ""
+    p.token_error = ""
+    p.core_started = ""
+    p.tokens_started = ""
+    p.core_loaded = ""
+    p.tokens_loaded = ""
+    p.core_loading = true
+    p.tokens_loading = true
+    p.identity_revision += 1u64
+    p.identity_pending = .None
+    p.identity_previous = .None
+    p.saving = false
+    p.save_error = ""
+    p.revision += 1u64
+}
+
+pub fn Profile.select(mut p:Profile, mut c:Connection, scope:str, device:str) {
+    if scope != "all" && scope != "device" { return }
+    let next_device = if scope == "device" {
+        if device.is_empty() { p.current_device.clone() } else { device.clone() }
+    } else { "" }
+    if scope == "device" && next_device.is_empty() { return }
+    if p.selection.scope == scope && p.selection.device == next_device { return }
+    p.selection.scope = scope.clone()
+    p.selection.device = move next_device
+    p.revision += 1u64
+    let key = p.request_key()
+    if key != p.attempt { profile_reset_for_attempt(mut p, mut c, key) }
+}
+
+pub fn Profile.set_window(mut p:Profile, mut c:Connection, window:str) {
+    if window != "7d" && window != "30d" && window != "all" { return }
+    if p.selection.window == window { return }
+    p.selection.window = window.clone()
+    p.revision += 1u64
+    let key = p.request_key()
+    if key != p.attempt { profile_reset_for_attempt(mut p, mut c, key) }
+}
+
+pub fn Profile.set_provider(mut p:Profile, mut c:Connection, provider:str) {
+    if !provider.is_empty() {
+        let known = false
+        if p.core is .Some(core) {
+            for ref in core.available_accounts { if ref.key == provider { known = true; break } }
+        }
+        if !known { return }
+    }
+    if p.selection.provider == provider { return }
+    p.selection.provider = provider.clone()
+    p.revision += 1u64
+    let key = p.request_key()
+    if key != p.attempt { profile_reset_for_attempt(mut p, mut c, key) }
+}
+
+pub fn Profile.retry(mut p:Profile, mut c:Connection) {
+    p.refresh(mut c, true)
+}
+
+pub fn Profile.refresh(mut p:Profile, mut c:Connection, force:bool) {
+    p.bind(mut c)
+    let key = p.request_key()
+    if p.attempt != key { profile_reset_for_attempt(mut p, mut c, key) }
+    if force {
+        if p.core_token != 0u64 { c.release_read(p.core_token); p.core_token = 0u64 }
+        if p.tokens_token != 0u64 { c.release_read(p.tokens_token); p.tokens_token = 0u64 }
+        if p.devices_token != 0u64 { c.release_read(p.devices_token); p.devices_token = 0u64 }
+        p.core_started = ""
+        p.tokens_started = ""
+        p.core_ticket_attempt = ""
+        p.tokens_ticket_attempt = ""
+        p.error = ""
+        p.token_error = ""
+        p.core_loading = p.core.is_none()
+        p.tokens_loading = p.tokens.is_none()
+        p.save_error = ""
+        p.revision += 1u64
+    }
+    profile_ensure(mut p, mut c)
+}
+
+pub fn Profile.open(mut p:Profile, mut c:Connection, labels:Catalog) {
+    p.bind(mut c)
+    let key = p.request_key()
+    if p.attempt != key { profile_reset_for_attempt(mut p, mut c, key) }
+    // Revalidate on mount while keeping cached data visible.
+    if p.core_token == 0u64 { p.core_started = "" }
+    if p.tokens_token == 0u64 { p.tokens_started = "" }
+    if p.devices_token == 0u64 { p.devices_done = false }
+    p.error = ""
+    p.token_error = ""
+    p.save_error = ""
+    p.core_loading = p.core.is_none()
+    p.tokens_loading = p.tokens.is_none()
+    p.revision += 1u64
+    profile_ensure(mut p, mut c)
+    p.consume(mut c, labels)
+}
+
+pub fn Profile.close(mut p:Profile, mut c:Connection) {
+    p.release_selection(mut c)
+    if p.devices_token != 0u64 { c.release_read(p.devices_token); p.devices_token = 0u64 }
+    p.devices_loading = false
+    p.core_loading = false
+    p.tokens_loading = false
+    p.revision += 1u64
+}

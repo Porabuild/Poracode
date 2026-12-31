@@ -1,0 +1,100 @@
+namespace protocol
+
+priv fn cp_tpl_role_ids() -> Vec<str> {
+    let ids: Vec<str> = []
+    for role in crew_policy_role_templates() { ids.push(role.id.clone()) }
+    move ids
+}
+
+test "crew templates only reference ready roles that fit the saved crew schema" {
+    let roles = crew_policy_role_templates()
+    for template in crew_policy_templates() {
+        assert template.roles.len() > 0 && template.roles.len() <= CREW_POLICY_MAX_ROLES
+        assert crew_policy_template_roles_valid(template, roles)
+        let ids: Vec<str> = []
+        for role in template.roles { ids.push(role.role_id.clone()) }
+        let unique = Set.new<str>()
+        for id in ids { assert unique.insert(id.clone()) }
+    }
+}
+
+test "crew templates keep every ready role within the role id label and brief limits" {
+    let roles = crew_policy_role_templates()
+    assert crew_policy_role_templates_valid(roles)
+    for role in crew_policy_role_templates() {
+        assert crew_policy_role_id_valid(role.id)
+        assert utf16_len(role.label) >= 1 && utf16_len(role.label) <= CREW_POLICY_ROLE_LABEL_MAX
+        assert role.brief is .Some(brief) && !brief.is_empty() && utf16_len(brief) <= CREW_POLICY_ROLE_BRIEF_MAX
+    }
+}
+
+test "crew templates offer Designer right after Builder as an implementing role" {
+    let ids = cp_tpl_role_ids()
+    let builder = ids.find_index { id => id == "builder" } ?? 0u64
+    let designer = ids.find_index { id => id == "designer" } ?? 0u64
+    assert designer == builder + 1
+    let template = crew_policy_role_template_of("designer")
+    assert template is .Some(value) && value.label == "Designer" && value.tone is .Builder
+    assert crew_policy_role_tone("designer", false) == "builder"
+}
+
+test "crew templates offer Backend and UI after Designer as implementing roles" {
+    let ids = cp_tpl_role_ids()
+    let designer = ids.find_index { id => id == "designer" } ?? 0u64
+    let backend = ids.find_index { id => id == "backend" } ?? 0u64
+    let ui = ids.find_index { id => id == "ui" } ?? 0u64
+    assert backend == designer + 1 && ui == designer + 2
+    assert crew_policy_role_template_of("backend") is .Some(value) && value.label == "Backend" && value.tone is .Builder
+    assert crew_policy_role_template_of("ui") is .Some(value) && value.label == "UI" && value.tone is .Builder
+    assert crew_policy_role_tone("backend", false) == "builder"
+    assert crew_policy_role_tone("ui", false) == "builder"
+}
+
+test "crew templates give every ready role a brief and pair the read-only review board with a sidekick" {
+    for role in crew_policy_role_templates() { assert role.brief is .Some(_) }
+    let review = crew_policy_templates()[6]
+    assert review.id == "review" && review.roles.len() == 2
+    assert review.roles[0].role_id == "reviewer" && review.roles[0].parallel == .Some(2)
+    assert review.roles[1].role_id == CREW_POLICY_DEFAULT_ROLE_ID && review.roles[1].parallel is .None
+}
+
+test "crew templates offer Swarm as a many-way parallel crew of low-cost workers" {
+    let templates = crew_policy_templates()
+    let swarm = templates[5]
+    assert swarm.id == "swarm" && swarm.name == "Swarm" && swarm.policy == "crew-only"
+    assert swarm.roles.len() == 1 && swarm.roles[0].role_id == "swarm" && swarm.roles[0].parallel == .Some(24)
+    let role = crew_policy_role_template_of("swarm")
+    assert role is .Some(value) && value.label == "Swarm" && value.tone is .Builder && !value.no_edits
+}
+
+test "crew templates start Lead + Sidekick with the role a New crew uses" {
+    let templates = crew_policy_templates()
+    let pair = templates[0]
+    assert pair.id == "pair" && pair.name == "Lead + Sidekick" && pair.policy == "crew-only"
+    assert pair.roles.len() == 1 && pair.roles[0].role_id == CREW_POLICY_DEFAULT_ROLE_ID
+    assert pair.roles[0].parallel == .Some(2)
+    let role = crew_policy_role_template_of(CREW_POLICY_DEFAULT_ROLE_ID)
+    assert role is .Some(value) && value.label == "Sidekick" && value.tone is .Builder
+}
+
+test "crew role tone colors implementer roles as builder" {
+    assert crew_policy_role_tone("fixer", false) == "builder"
+    assert crew_policy_role_tone("sidekick", false) == "builder"
+    assert crew_policy_role_tone("swarm", false) == "builder"
+}
+
+test "crew role tone colors investigator as scout" {
+    assert crew_policy_role_tone("investigator", false) == "scout"
+}
+
+test "crew role tone colors tester as reviewer" {
+    assert crew_policy_role_tone("tester", false) == "reviewer"
+}
+
+test "crew role tone keeps unknown roles custom" {
+    assert crew_policy_role_tone("my-role", false) == "custom"
+}
+
+test "crew role tone gives a builder lead the lead tone" {
+    assert crew_policy_role_tone("builder", true) == "lead"
+}

@@ -1,0 +1,110 @@
+namespace state
+
+pub fn bounded_reads_completed_turn(turn: protocol.CompletedTurn) -> Option<CompletedTurnRecord> {
+    let .Some(started) = protocol.parse_ms(turn.started_at) else { return .None }
+    let .Some(ended) = protocol.parse_ms(turn.ended_at) else { return .None }
+    .Some(CompletedTurnRecord { started_at: started, ended_at: ended, anchor: turn.anchor.clone() })
+}
+
+pub fn bounded_reads_to_turn_records(turns: Vec<protocol.CompletedTurn>) -> Vec<CompletedTurnRecord> {
+    let records: Vec<CompletedTurnRecord> = []
+    for i in 0..turns.len() {
+        if bounded_reads_completed_turn(turns[i].clone()) is .Some(record) { records.push(record) }
+    }
+    move records
+}
+
+pub fn bounded_reads_from_timeline_turns(turns: Vec<Turn>) -> Vec<CompletedTurnRecord> {
+    let records: Vec<CompletedTurnRecord> = []
+    for i in 0..turns.len() {
+        let turn = turns[i].clone()
+        let .Some(started) = protocol.parse_ms(turn.start) else { continue }
+        let .Some(ended) = protocol.parse_ms(turn.end) else { continue }
+        let anchor: Option<str> = if turn.anchor.is_empty() { .None } else { .Some(turn.anchor.clone()) }
+        records.push(CompletedTurnRecord { started_at: started, ended_at: ended, anchor })
+    }
+    move records
+}
+
+pub fn bounded_reads_turn_merge(existing: Vec<CompletedTurnRecord>, incoming: Vec<CompletedTurnRecord>) -> TurnMerge {
+    if incoming.is_empty() { return TurnMerge { turns: existing.clone(), changed: false } }
+    let turns: Vec<CompletedTurnRecord> = []
+    let index = std.OrderedMap.new<str, u64>()
+    let changed = false
+    for i in 0..existing.len() {
+        let record = existing[i].clone()
+        let key = "${record.started_at}:${record.ended_at}"
+        if index.get_view(key) is .Some(slot) {
+            changed = true
+            let at = slot
+            if turns[at].anchor.is_none() && record.anchor.is_some() { turns[at] = record }
+        } else {
+            index.insert(key, turns.len())
+            turns.push(record)
+        }
+    }
+    for i in 0..incoming.len() {
+        let record = incoming[i].clone()
+        let key = "${record.started_at}:${record.ended_at}"
+        if index.get_view(key) is .Some(slot) {
+            let at = slot
+            if turns[at].anchor.is_none() && record.anchor.is_some() {
+                turns[at] = record
+                changed = true
+            }
+        } else {
+            index.insert(key, turns.len())
+            turns.push(record)
+            changed = true
+        }
+    }
+    if !changed { return TurnMerge { turns, changed: false } }
+    turns.sort_by { left, right =>
+        let order = left.started_at.cmp(right.started_at)
+        if order == .Equal { left.ended_at.cmp(right.ended_at) } else { order }
+    }
+    TurnMerge { turns, changed: true }
+}
+
+pub fn bounded_reads_tail_merge(existing: Vec<Turn>, snapshot_turns: Vec<Turn>,
+    cursor: Option<str>) -> BoundedTailMerge {
+    if cursor is .None { return BoundedTailMerge {} }
+    let existing_records = bounded_reads_from_timeline_turns(existing)
+    if existing_records.is_empty() { return BoundedTailMerge {} }
+    let incoming_records = bounded_reads_from_timeline_turns(snapshot_turns)
+    let merged = bounded_reads_turn_merge(existing_records, incoming_records)
+    if !merged.changed || merged.turns.len() == incoming_records.len() { return BoundedTailMerge {} }
+    BoundedTailMerge { records: .Some(merged.turns) }
+}
+
+fn bounded_reads_set_timeline_items(mut t: Timeline, items: Vec<Item>) {
+    for i in 0..t.items.len() { let _ = t.positions.remove(t.items[i].id.clone()) }
+    t.items = items.clone()
+    for i in 0..t.items.len() { t.positions.insert(t.items[i].id.clone(), i) }
+    // Rows read for the first time still need their calls laid out.
+    t.changed_items.clear()
+    for i in 0..t.items.len() {
+        if t.items[i].tool.is_none() && tool_candidate(t.items[i].kind) { t.changed_items.push(t.items[i].id.clone()) }
+    }
+    t.groups_dirty = true
+    t.reindex_answers()
+    t.revision += 1
+}
+
+/// Prepend unique older rows in canonical page order, preserving resident
+/// rows and their identity when a page overlaps them.
+pub fn bounded_reads_prepend_items(mut t: Timeline, items: Vec<Item>) -> bool {
+    t.prepend(items)
+}
+
+pub fn bounded_reads_timeline_turns(records: Vec<CompletedTurnRecord>) -> Vec<Turn> {
+    let turns: Vec<Turn> = []
+    for i in 0..records.len() {
+        let record = records[i].clone()
+        let start = protocol.iso_from_ms(record.started_at)
+        let end = protocol.iso_from_ms(record.ended_at)
+        let anchor = record.anchor ?? ""
+        turns.push(Turn { start, end, anchor, raw: "" })
+    }
+    move turns
+}

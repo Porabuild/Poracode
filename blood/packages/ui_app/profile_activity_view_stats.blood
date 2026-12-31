@@ -1,0 +1,102 @@
+namespace ui_app
+
+priv fn pv_stat_strip(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+    tokens:Option<protocol.ProfileTokenStats>, core_pending:bool, tokens_pending:bool, width:f32, narrow:bool) {
+    let labels = s.catalog
+    let tiles_w = (width - 12.0) / 2.0
+    v.col("stats", ui.Box { w:.Fixed(width), gap:12.0 }) { mut v =>
+        if narrow || width < 560.0 {
+            for row in 0u64..2u64 {
+                v.row_at("row",row,ui.Box {gap:12.0}) {mut v=>
+                    for col in 0u64..2u64 {
+                        let i = row * 2u64 + col
+                        v.col_at("tile", i, ui.Box { w:.Fixed(tiles_w),gap:4.0,pad:ui.Insets.xy(13.0,11.0),min_h:70.0, style:v.style(pv_surface(t,8.0)) }) { mut v =>
+                            pv_stat_tile(s, mut v, t, i, core,tokens, core_pending, tokens_pending)
+                        }
+                    }
+                }
+            }
+        } else {
+            let tile_w = (width - 36.0) / 4.0
+            v.row("row", ui.Box { gap:12.0 }) { mut v =>
+                for i in 0u64..4u64 {
+                    v.col_at("tile", i, ui.Box { w:.Fixed(tile_w), gap:4.0, pad:ui.Insets.all(13.0),min_h:74.0, style:v.style(pv_surface(t,8.0)) }) { mut v =>
+                        pv_stat_tile(s, mut v, t, i, core,tokens, core_pending, tokens_pending)
+                    }
+                }
+            }
+        }
+        if tokens is .Some(tk) && !tk.unavailable_providers.is_empty() {
+            let mut_names = ""
+            for key in tk.unavailable_providers {
+                let mut_label = key.clone()
+                for prov in tk.providers { if prov.provider == key { mut_label = prov.label.clone(); break } }
+                if !mut_names.is_empty() { mut_names.push(", ") }
+                mut_names.push(mut_label)
+            }
+            let text = labels.text("Token usage unavailable for: {unavailableLabels}").to_owned()
+                .replace("{unavailableLabels}", mut_names)
+            poraui.text(mut v, "unavailable", text, t, poraui.Text { size:11.0, muted:true, width:.Fill })
+        }
+    }
+}
+
+priv fn pv_stat_tile(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, index:u64, core:Option<protocol.ProfileCoreStats>,
+    tokens:Option<protocol.ProfileTokenStats>, core_pending:bool, tokens_pending:bool) {
+    let labels = s.catalog
+    let label_key = match index { 0u64 => "Peak day", 1u64 => "Longest task", 2u64 => "Current streak", _ => "Longest streak" }
+    poraui.text(mut v, "label", labels.text(label_key), t, poraui.Text { size:11.0, muted:true, width:.Fill })
+    if index == 0u64 {
+        if tokens is .None && tokens_pending {
+            poraui.skeleton(mut v, "value", t, 72.0, 22.0)
+        } else if tokens is .Some(tk) && tk.available && !tk.incomplete_peak {
+            poraui.text(mut v, "value", state.profile_compact(tk.peak_day_tokens.to_f64()), t,
+                poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,line_height:28.0})
+            if !tk.peak_day.is_empty() {
+                poraui.text(mut v, "sub", state.profile_day_label(tk.peak_day), t, poraui.Text { size:10.0, muted:true })
+            }
+        } else {
+            poraui.text(mut v, "value", "-", t, poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,line_height:28.0})
+        }
+        return
+    }
+    if core_pending || core.is_none() {
+        poraui.skeleton(mut v, "value", t, 72.0, 22.0)
+        return
+    }
+    let .Some(c) = core else { return }
+    if index == 1u64 {
+        poraui.text(mut v, "value", state.profile_duration(c.totals.longest_task_ms.to_f64()), t,
+            poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,line_height:28.0})
+    } else if index == 2u64 {
+        let text = if c.incomplete_streaks { "-" } else { state.profile_days_text(labels, c.totals.current_streak_days) }
+        poraui.text(mut v, "value", text, t, poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,line_height:28.0})
+    } else {
+        let text = if c.incomplete_streaks { "-" } else { state.profile_days_text(labels, c.totals.longest_streak_days) }
+        poraui.text(mut v, "value", text, t, poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,line_height:28.0})
+    }
+}
+
+priv fn pv_badge(mut v: ui.View<Msg>, key:str, label:str, t:poraui.theme.Theme, tone:str) {
+    let ink_color = pv_tone_ink(tone, t)
+    v.row(key, ui.Box { w:.Hug, h:.Fixed(20.0), align:.Center, pad:ui.Insets.xy(6.0, 0.0), style:v.style(ui.Style {
+        bg:.Some(poraui.ink(poraui.core.with_alpha(ink_color, 0.14))), radius:6.0
+    }) }) { mut v =>
+        poraui.text(mut v, "label", label, t, poraui.Text { size:10.0, face:ui.FACE_MEDIUM, color:.Some(ink_color) })
+    }
+}
+
+priv fn pv_insight_card(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme, card:state.ProfileInsightCard,index:u64,width:f32) {
+    let ink_color = pv_tone_ink(card.tone, t)
+    v.col_at("card",index,ui.Box {
+        w:.Fixed(width), gap:4.0, pad:ui.Insets.xy(10.0, 9.0), style:v.style(pv_surface(t,8.0))
+    }) { mut v =>
+        v.row("line", ui.Box { align:.Start, gap:8.0 }) { mut v =>
+            draw_icon(mut v, "icon", pv_insight_icon(card.kind.clone()), 14.0, ink_color, "")
+            poraui.text(mut v, "text", card.text.clone(), t, poraui.Text { size:12.0, muted:true, width:.Fill, line_height:18.0 })
+            if !card.badge.is_empty() {
+                pv_badge(mut v, "badge", card.badge.clone(), t, card.tone.clone())
+            }
+        }
+    }
+}

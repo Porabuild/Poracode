@@ -1,0 +1,265 @@
+namespace protocol
+
+priv fn side_chat_text_blocks(payload: str, include_text: bool) -> str fails { std.json.Bad } {
+    let .Some(root) = side_chat_payload_row(payload) else { return "" }
+    let .Some(content) = root.get_field("content")? else { return "" }
+    if !(content.kind()? is .Array) { return "" }
+    let out = ""
+    let walk = content
+    while walk.next_elem()? is .Some(block) {
+        if !(block.kind()? is .Object) { continue }
+        let .Some(kind_row) = block.get_field("kind")? else { continue }
+        if !(kind_row.kind()? is .Str) { continue }
+        let kind = kind_row.as_str()?
+        let text = match kind {
+            "text" => {
+                if !include_text { "" } else if block.get_field("text")? is .Some(t) {
+                    if t.kind()? is .Str { t.as_str()? } else { "" }
+                } else { "" }
+            }
+            "file" => {
+                if block.get_field("path")? is .Some(p) && p.kind()? is .Str { "@${p.as_str()?}" } else { "" }
+            }
+            "mcp" => {
+                if block.get_field("name")? is .Some(p) && p.kind()? is .Str { "@${p.as_str()?}" } else { "" }
+            }
+            "thread" => {
+                let title = if block.get_field("title")? is .Some(t) && t.kind()? is .Str { t.as_str()? } else { "" }
+                let id = if block.get_field("threadId")? is .Some(t) && t.kind()? is .Str { t.as_str()? } else { "" }
+                let label = if title.is_empty() { id } else { title }
+                "@$label"
+            }
+            "image" => {
+                if block.get_field("path")? is .Some(p) && p.kind()? is .Str { "@${p.as_str()?}" }
+                else if block.get_field("name")? is .Some(n) && n.kind()? is .Str { "[image: ${n.as_str()?}]" }
+                else { "[image]" }
+            }
+            _ => ""
+        }
+        if text.is_empty() { continue }
+        if !out.is_empty() { out.push("\n") }
+        out.push(text)
+    }
+    move out
+}
+
+priv fn side_chat_joined_payload_text(texts: Vec<str>, authoritative: bool) -> str {
+    let joined = ""
+    for text in texts {
+        if text.is_empty() { continue }
+        if !joined.is_empty() { joined.push("\n") }
+        joined.push(text)
+    }
+    if authoritative && !side_chat_has_nonwhite(joined) { return "" }
+    move joined
+}
+
+priv fn side_chat_assistant_display(item: SideChatHistoryItem) -> str fails { std.json.Bad } {
+    let stream = side_chat_stream_text(item.streams, "assistant_text")?
+    let payload = item.payload
+    let has_payload = false
+    let authoritative = false
+    let texts: Vec<str> = []
+    if side_chat_payload_row(payload) is .Some(root) {
+        if root.get_field("content")? is .Some(content) && content.kind()? is .Array {
+            let found: Vec<str> = []
+            let walk = content
+            while walk.next_elem()? is .Some(block) {
+                if !(block.kind()? is .Object) { continue }
+                let .Some(kind_row) = block.get_field("kind")? else { continue }
+                if !(kind_row.kind()? is .Str) || kind_row.as_str()? != "text" { continue }
+                if block.get_field("text")? is .Some(text) && text.kind()? is .Str {
+                    found.push(text.as_str()?)
+                }
+            }
+            if !found.is_empty() {
+                has_payload = true
+                texts.append_move(found)
+                if root.get_field("displayAuthoritative")? is .Some(flag) && flag.kind()? is .Bool {
+                    authoritative = flag.as_bool()?
+                }
+            }
+        }
+    }
+    if item.state == "completed" && has_payload && authoritative {
+        return side_chat_joined_payload_text(texts, true)
+    }
+    if !stream.is_empty() { return stream }
+    if has_payload { return side_chat_joined_payload_text(texts, false) }
+    ""
+}
+
+priv fn side_chat_truncate_head(text: str, max: u64) -> str {
+    if utf16_len(text) <= max { return text.clone() }
+    "${side_chat_slice_head(text, max)}\n[message truncated]"
+}
+
+priv fn side_chat_truncate_tail(text: str, max: u64) -> str {
+    if utf16_len(text) <= max { return text.clone() }
+    "[message truncated]\n${side_chat_slice_tail(text, max)}"
+}
+
+priv fn side_chat_handoff_row(item: SideChatHistoryItem, max_chars: u64) -> Option<str> fails { std.json.Bad } {
+    let payload = side_chat_payload_row(item.payload)
+    match item.kind {
+        "user_message" => {
+            let text = side_chat_text_blocks(item.payload, true)?
+            if text.is_empty() { return .None }
+            .Some("User:\n${side_chat_truncate_head(text, max_chars)}")
+        }
+        "assistant_message" => {
+            let display = side_chat_assistant_display(item)?
+            let refs = side_chat_text_blocks(item.payload, false)?
+            let combined = display
+            if !refs.is_empty() {
+                if !combined.is_empty() { combined.push("\n") }
+                combined.push(refs)
+            }
+            if combined.is_empty() { return .None }
+            .Some("Assistant:\n${side_chat_truncate_tail(combined, max_chars)}")
+        }
+        "plan" => {
+            let .Some(root) = payload else { return .None }
+            let .Some(steps_row) = root.get_field("steps")? else { return .None }
+            if !(steps_row.kind()? is .Array) { return .None }
+            let lines = ""
+            let walk = steps_row
+            while walk.next_elem()? is .Some(step) {
+                if !(step.kind()? is .Object) { continue }
+                let .Some(raw_step) = step.get_field("step")? else { continue }
+                if !(raw_step.kind()? is .Str) { continue }
+                let status = if step.get_field("status")? is .Some(value) && value.kind()? is .Str { value.as_str()? } else { "pending" }
+                if !lines.is_empty() { lines.push("\n") }
+                lines.push("- [$status] ${raw_step.as_str()?}")
+            }
+            if lines.is_empty() { return .None }
+            .Some("Plan:\n${side_chat_truncate_tail(lines, max_chars)}")
+        }
+        "goal" => {
+            let .Some(root) = payload else { return .None }
+            let objective = if root.get_field("objective")? is .Some(value) && value.kind()? is .Str { value.as_str()? } else { "" }
+            if objective.is_empty() { return .None }
+            let status = if root.get_field("status")? is .Some(value) && value.kind()? is .Str { " (${value.as_str()?})" } else { "" }
+            .Some("Goal$status:\n${side_chat_truncate_head(objective, max_chars)}")
+        }
+        "error" => {
+            let .Some(root) = payload else { return .None }
+            let message = if root.get_field("message")? is .Some(value) && value.kind()? is .Str { value.as_str()? } else { "" }
+            if message.is_empty() { return .None }
+            .Some("Error:\n${side_chat_truncate_head(message, max_chars)}")
+        }
+        "provider_handoff" => {
+            let .Some(root) = payload else { return .None }
+            let from = if root.get_field("fromAgentKind")? is .Some(value) && value.kind()? is .Str { value.as_str()? } else { "" }
+            let to = if root.get_field("toAgentKind")? is .Some(value) && value.kind()? is .Str { value.as_str()? } else { "" }
+            if from.is_empty() || to.is_empty() { return .None }
+            .Some("[Thread switched provider: $from → $to]")
+        }
+        "model_switch" => {
+            let .Some(root) = payload else { return .None }
+            let from = if root.get_field("fromModel")? is .Some(value) && value.kind()? is .Str { value.as_str()? } else { "" }
+            let to = if root.get_field("toModel")? is .Some(value) && value.kind()? is .Str { value.as_str()? } else { "" }
+            if from.is_empty() || to.is_empty() { return .None }
+            .Some("[Thread switched model: $from → $to]")
+        }
+        "file_change" => {
+            let .Some(root) = payload else { return .None }
+            let path = if root.get_field("path")? is .Some(value) && value.kind()? is .Str { value.as_str()? } else { "" }
+            if path.is_empty() { return .None }
+            let kind = if root.get_field("changeKind")? is .Some(value) && value.kind()? is .Str { value.as_str()? } else { "change" }
+            .Some(side_chat_truncate_head("File $kind: $path", 500))
+        }
+        _ => .None
+    }
+}
+
+priv fn side_chat_question_answer_text(payload: str) -> Option<str> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(payload)
+    if !(root.kind()? is .Object) { return .None }
+    if root.get_field("sourceItemId")? is .Some(source) {
+        if !(source.kind()? is .Str) || source.as_str()?.is_empty() { return .None }
+    }
+    let .Some(questions) = root.get_field("questions")? else { return .None }
+    if !(questions.kind()? is .Array) { return .None }
+    let out = ""
+    let walk = questions
+    while walk.next_elem()? is .Some(entry) {
+        if !(entry.kind()? is .Object) { return .None }
+        let .Some(header) = entry.get_field("header")? else { return .None }
+        if !(header.kind()? is .Str) { return .None }
+        let .Some(question) = entry.get_field("question")? else { return .None }
+        if !(question.kind()? is .Str) { return .None }
+        let .Some(selected) = entry.get_field("selected")? else { return .None }
+        if !(selected.kind()? is .Array) { return .None }
+        let chosen = ""
+        let picks = selected
+        while picks.next_elem()? is .Some(pick) {
+            if !(pick.kind()? is .Object) { return .None }
+            let .Some(label) = pick.get_field("label")? else { return .None }
+            if !(label.kind()? is .Str) { return .None }
+            let description = ""
+            if pick.get_field("description")? is .Some(value) {
+                if !(value.kind()? is .Str) { return .None }
+                description = value.as_str()?
+            }
+            if !chosen.is_empty() { chosen.push(", ") }
+            chosen.push(label.as_str()?)
+            if !description.is_empty() { chosen.push(" ($description)") }
+        }
+        let custom = ""
+        if entry.get_field("customAnswer")? is .Some(value) {
+            if !(value.kind()? is .Str) { return .None }
+            custom = value.as_str()?
+        }
+        if !out.is_empty() { out.push("\n\n") }
+        out.push("Question: ${question.as_str()?}\nUser answer: $chosen")
+        if !custom.is_empty() { out.push("\n$custom") }
+    }
+    .Some(side_chat_bounded_tail(out))
+}
+
+/// Normalize one persisted runtime item for the side chat snapshot. Returns
+/// none for rows that cannot contribute context.
+pub fn side_chat_format_context_item(item: SideChatHistoryItem) -> Option<str> {
+    let result = side_chat_format_context_item_checked(item) catch { std.json.Bad { .. } => return .None }
+    result
+}
+
+priv fn side_chat_format_context_item_checked(item: SideChatHistoryItem) -> Option<str> fails { std.json.Bad } {
+    if item.kind == "question_answer" {
+        return side_chat_question_answer_text(item.payload)?
+    }
+    if item.kind == "command_execution" {
+        let command = side_chat_payload_string(item.payload, "command")? ?? ""
+        let status = side_chat_payload_string(item.payload, "status")? ?? item.state.clone()
+        let exit = ""
+        if side_chat_payload_row(item.payload) is .Some(root) {
+            if root.get_field("exitCode")? is .Some(code) && code.kind()? is .Number {
+                exit = ", exit ${side_chat_number_text(code)?}"
+            }
+        }
+        let error_message = side_chat_payload_string(item.payload, "errorMessage")? ?? ""
+        let stream = side_chat_stream_text(item.streams, "command_output")?
+        let output = if stream.is_empty() { side_chat_tool_result_text(item.payload)? } else { stream }
+        let tail = side_chat_bounded_tail("$error_message\n$output")
+        let cmd = side_chat_slice_head(command, 500)
+        return .Some("Command: $cmd\nStatus: $status$exit\n$tail")
+    }
+    if item.kind == "tool_call" || item.kind == "mcp_tool_call" || item.kind == "dynamic_tool_call" {
+        let name = side_chat_payload_string(item.payload, "name")?
+        let title = side_chat_payload_string(item.payload, "title")?
+        let label = match name {
+            .Some(value) => value
+            .None => match title {
+                .Some(value) => value
+                .None => item.kind.clone()
+            }
+        }
+        let status = side_chat_payload_string(item.payload, "status")? ?? item.state.clone()
+        let args = side_chat_slice_head(side_chat_tool_args_text(item.payload)?, 500)
+        let result = side_chat_bounded_tail(side_chat_tool_result_text(item.payload)?)
+        let label = side_chat_slice_head(label, 500)
+        return .Some("Tool: $label\nStatus: $status\n$args\n$result")
+    }
+    side_chat_handoff_row(item, SIDE_CHAT_ROW_MAX)?
+}

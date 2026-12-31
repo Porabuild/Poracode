@@ -1,0 +1,396 @@
+namespace state
+
+priv struct CwShiftWindow {
+    wrap: u64 = 1
+    viewport: u64 = 2
+    node_ids: Vec<u64> = []
+    keys: Vec<str> = []
+    next_node: u64 = 10
+}
+
+priv fn cw_shift_test_window(rows: u64) -> CwShiftWindow {
+    let w = CwShiftWindow { wrap: 1, viewport: 2 }
+    for i in 0..rows {
+        w.node_ids.push(10 + i)
+        w.keys.push("row-${i}")
+    }
+    w.next_node = 10 + rows
+    move w
+}
+
+priv fn cw_shift_test_append_shift(mut w: CwShiftWindow, key: str) {
+    let _ = w.node_ids.try_remove(0)
+    let _ = w.keys.try_remove(0)
+    w.node_ids.push(w.next_node)
+    w.next_node += 1
+    w.keys.push(key.clone())
+}
+
+priv fn cw_shift_test_append_grow(mut w: CwShiftWindow, key: str) {
+    w.node_ids.push(w.next_node)
+    w.next_node += 1
+    w.keys.push(key.clone())
+}
+
+priv fn cw_shift_test_append_jump(mut w: CwShiftWindow, keys: [str]) {
+    for _i in 0..keys.len() {
+        let _ = w.node_ids.try_remove(0)
+        let _ = w.keys.try_remove(0)
+    }
+    for key in keys {
+        w.node_ids.push(w.next_node)
+        w.next_node += 1
+        w.keys.push(key.clone())
+    }
+}
+
+priv fn cw_shift_test_replace_all(mut w: CwShiftWindow, keys: [str]) {
+    w.node_ids.clear()
+    w.keys.clear()
+    for key in keys {
+        w.node_ids.push(w.next_node)
+        w.next_node += 1
+        w.keys.push(key.clone())
+    }
+}
+
+priv fn cw_shift_test_input(
+    w: CwShiftWindow,
+    font: f64,
+    enabled: bool,
+    previous_connected: bool,
+) -> ChatWindowShiftSyncInput {
+    let first: Option<u64> = if w.node_ids.is_empty() { .None } else { .Some(w.node_ids[0]) }
+    ChatWindowShiftSyncInput {
+        wrap: .Some(w.wrap),
+        viewport: .Some(w.viewport),
+        keys: w.keys.clone(),
+        gui_chat_font_size: font,
+        enabled: enabled,
+        current_first_node: first,
+        previous_first_node_connected: previous_connected,
+        device_pixel_ratio: 1.0,
+        viewport_supports_animate: true
+    }
+}
+
+priv fn cw_shift_test_translate_y(keyframe: ChatWindowKeyframe) -> f64 {
+    assert keyframe.has_transform
+    assert keyframe.transform.starts_with("translateY(")
+    assert keyframe.transform.ends_with("px)")
+    let body = keyframe.transform[11..keyframe.transform.len() - 3].clone()
+    std.num.parse_f64(body) ?? std.f64.NAN
+}
+
+priv fn cw_shift_test_effect_parent(rig: ChatWindowToolShiftRig, kind: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..rig.effects.len() {
+        if rig.effects[i].kind == kind { found = rig.effects[i].parent }
+    }
+    found
+}
+
+priv fn cw_shift_test_effect_node(rig: ChatWindowToolShiftRig, kind: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..rig.effects.len() {
+        if rig.effects[i].kind == kind { found = rig.effects[i].node_id }
+    }
+    found
+}
+
+priv fn cw_shift_test_has_effect(rig: ChatWindowToolShiftRig, kind: str) -> bool {
+    for i in 0..rig.effects.len() {
+        if rig.effects[i].kind == kind { return true }
+    }
+    false
+}
+
+priv fn cw_shift_test_assert_no_effect_parent(rig: ChatWindowToolShiftRig, parent: u64) {
+    for i in 0..rig.effects.len() {
+        assert rig.effects[i].parent != .Some(parent)
+    }
+}
+
+priv fn cw_shift_test_drive_shift(mut rig: ChatWindowToolShiftRig, rows: u64) -> CwShiftWindow {
+    let w = cw_shift_test_window(rows)
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    cw_shift_test_append_shift(mut w, "row-${rows}")
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    move w
+}
+
+test "chat window shift: 13, 1" {
+    assert chat_window_tool_call_row_pitch_px(13.0, 1.0) == 21.0
+}
+
+test "chat window shift: 8, 1" {
+    assert chat_window_tool_call_row_pitch_px(8.0, 1.0) == 20.0
+}
+
+test "chat window shift: 10, 1" {
+    assert chat_window_tool_call_row_pitch_px(10.0, 1.0) == 20.0
+}
+
+test "chat window shift: 20, 1" {
+    assert chat_window_tool_call_row_pitch_px(20.0, 1.0) == 30.0
+}
+
+test "chat window shift: clamps out-of-range font sizes the same way the CSS vars do" {
+    assert chat_window_tool_call_row_pitch_px(2.0, 1.0) == chat_window_tool_call_row_pitch_px(8.0, 1.0)
+    assert chat_window_tool_call_row_pitch_px(99.0, 1.0) == chat_window_tool_call_row_pitch_px(20.0, 1.0)
+}
+
+test "chat window shift: snaps to whole device pixels so composited text is not resampled" {
+    let ratios: [f64] = [1.0, 1.25, 1.5, 2.0]
+    for dpr in ratios {
+        for base in 8..=20 {
+            let pitch = chat_window_tool_call_row_pitch_px(base.to_f64(), dpr)
+            let scaled = pitch * dpr
+            assert scaled == std.f64.trunc(scaled)
+        }
+    }
+}
+
+test "chat window shift: caps the slide at 40fps-equivalent held samples instead of one per refresh" {
+    let rig = ChatWindowToolShiftRig.new()
+    let window = cw_shift_test_drive_shift(mut rig, 8)
+    assert window.keys.len() == 8
+    assert CHAT_WINDOW_TOOL_SHIFT_STEPS == 8
+    assert rig.created.len() == 2
+    let slide = rig.created[0].clone()
+    let fade = rig.created[1].clone()
+    assert slide.keyframes.len() == CHAT_WINDOW_TOOL_SHIFT_STEPS + 1
+    assert fade.keyframes.len() == CHAT_WINDOW_TOOL_SHIFT_STEPS + 1
+    for i in 0..slide.keyframes.len() {
+        assert slide.keyframes[i].easing == "steps(1, end)"
+        let expected = i.to_f64() / CHAT_WINDOW_TOOL_SHIFT_STEPS.to_f64()
+        assert slide.keyframes[i].offset == expected
+    }
+    assert slide.options.easing == "linear"
+    assert fade.options.easing == "linear"
+}
+
+test "chat window shift: bakes eased, device-pixel-aligned samples that settle at zero" {
+    let rig = ChatWindowToolShiftRig.new()
+    cw_shift_test_drive_shift(mut rig, 8)
+    let slide = rig.created[0].clone()
+    let offsets: Vec<f64> = []
+    for i in 0..slide.keyframes.len() {
+        offsets.push(cw_shift_test_translate_y(slide.keyframes[i]))
+    }
+    assert offsets[0] == 21.0
+    assert offsets[offsets.len() - 1] == 0.0
+    for i in 1..offsets.len() {
+        assert offsets[i] <= offsets[i - 1]
+        assert offsets[i] == std.f64.trunc(offsets[i])
+    }
+    let middle = offsets[offsets.len() / 2]
+    assert middle > 21.0 * 0.4
+    assert middle < 21.0 * 0.6
+    let drawn: Vec<f64> = []
+    for i in 0..offsets.len() {
+        if i == 0 || offsets[i] != offsets[i - 1] { drawn.push(offsets[i]) }
+    }
+    let max_jump = 0.0f64
+    for i in 1..drawn.len() {
+        let jump = drawn[i - 1] - drawn[i]
+        if jump > max_jump { max_jump = jump }
+    }
+    assert max_jump <= 6.0
+}
+
+test "chat window shift: slides the viewport by one baked pitch and fades the dropped row" {
+    let rig = ChatWindowToolShiftRig.new()
+    let w = cw_shift_test_window(8)
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    let outgoing = w.node_ids[0]
+    cw_shift_test_append_shift(mut w, "row-8")
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    let ghost_opt = rig.ghost
+    let .Some(ghost) = ghost_opt else { assert false; return }
+    assert ghost.aria_hidden
+    assert ghost.inert
+    assert ghost.child_node_id == .Some(outgoing)
+    assert ghost.child_enter_class_removed
+    assert ghost.wrap_id == w.wrap
+    assert rig.wrap_clipped
+    assert rig.is_animating()
+    let slide = rig.created[0].clone()
+    let fade = rig.created[1].clone()
+    assert slide.keyframes[0].transform == "translateY(21px)"
+    assert slide.keyframes[slide.keyframes.len() - 1].transform == "translateY(0px)"
+    assert slide.options.duration_ms == CHAT_WINDOW_TOOL_SHIFT_DURATION_MS
+    assert slide.options.fill == "none"
+    assert fade.keyframes[0].opacity == 1.0
+    assert fade.keyframes[fade.keyframes.len() - 1].opacity == 0.0
+}
+
+test "chat window shift: keeps the in-flow row count constant so the group height cannot change" {
+    let rig = ChatWindowToolShiftRig.new()
+    let w = cw_shift_test_window(8)
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    let outgoing = w.node_ids[0]
+    cw_shift_test_append_shift(mut w, "row-8")
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    assert w.node_ids.len() == 8
+    assert w.keys.len() == 8
+    let ghost_opt = rig.ghost
+    let .Some(ghost) = ghost_opt else { assert false; return }
+    assert ghost.wrap_id == w.wrap
+    assert w.viewport != w.wrap
+    assert cw_shift_test_effect_parent(rig, "mount_ghost") == .Some(w.wrap)
+    assert cw_shift_test_effect_parent(rig, "reparent_row") == .Some(w.wrap)
+    assert cw_shift_test_effect_node(rig, "reparent_row") == .Some(outgoing)
+    cw_shift_test_assert_no_effect_parent(rig, w.viewport)
+    assert !cw_shift_test_has_effect(rig, "remove_viewport_row")
+    assert !cw_shift_test_has_effect(rig, "append_viewport_row")
+}
+
+test "chat window shift: emits ghost mount and reparent effects while leaving viewport rows untouched" {
+    let rig = ChatWindowToolShiftRig.new()
+    let w = cw_shift_test_window(8)
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    let outgoing = w.node_ids[0]
+    cw_shift_test_append_shift(mut w, "row-8")
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    assert cw_shift_test_effect_parent(rig, "mount_ghost") == .Some(w.wrap)
+    assert cw_shift_test_effect_parent(rig, "reparent_row") == .Some(w.wrap)
+    assert cw_shift_test_effect_node(rig, "reparent_row") == .Some(outgoing)
+    assert cw_shift_test_effect_node(rig, "remove_enter_class") == .Some(outgoing)
+    assert cw_shift_test_effect_parent(rig, "clip_wrap") == .Some(w.wrap)
+    cw_shift_test_assert_no_effect_parent(rig, w.viewport)
+    assert !cw_shift_test_has_effect(rig, "remove_viewport_row")
+    assert !cw_shift_test_has_effect(rig, "append_viewport_row")
+    rig.advance_time(2000)
+    assert cw_shift_test_effect_parent(rig, "clear_ghost_children") == .Some(w.wrap)
+    assert cw_shift_test_effect_parent(rig, "unclip_wrap") == .Some(w.wrap)
+    assert cw_shift_test_effect_parent(rig, "remove_ghost") == .Some(w.wrap)
+    cw_shift_test_assert_no_effect_parent(rig, w.viewport)
+}
+
+test "chat window shift: finish releases ghost children and clip through effects" {
+    let rig = ChatWindowToolShiftRig.new()
+    let w = cw_shift_test_drive_shift(mut rig, 8)
+    rig.finish_animation(0)
+    assert cw_shift_test_effect_parent(rig, "clear_ghost_children") == .Some(w.wrap)
+    assert cw_shift_test_effect_parent(rig, "unclip_wrap") == .Some(w.wrap)
+    assert !cw_shift_test_has_effect(rig, "remove_ghost")
+    assert !rig.is_animating()
+}
+
+test "chat window shift: rewinds one preallocated animation pair across a burst instead of allocating" {
+    let rig = ChatWindowToolShiftRig.new()
+    let w = cw_shift_test_window(8)
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    for i in 8..14 {
+        cw_shift_test_append_shift(mut w, "row-${i}")
+        rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    }
+    assert rig.created.len() == 2
+    let slide = rig.created[0].clone()
+    let fade = rig.created[1].clone()
+    assert slide.cancels == 0
+    assert slide.current_time_ms == 0
+    assert fade.current_time_ms == 0
+    assert slide.plays == 7
+    assert rig.ghost is .Some(_)
+}
+
+test "chat window shift: releases the ghost and the clip when the slide finishes" {
+    let rig = ChatWindowToolShiftRig.new()
+    cw_shift_test_drive_shift(mut rig, 8)
+    rig.finish_animation(0)
+    let ghost = rig.ghost
+    assert ghost is .Some(_)
+    if ghost is .Some(value) { assert value.child_node_id is .None }
+    assert !rig.wrap_clipped
+    assert !rig.is_animating()
+}
+
+test "chat window shift: snaps when disabled, and tears the rig down so no layer is held" {
+    let rig = ChatWindowToolShiftRig.new()
+    let w = cw_shift_test_window(8)
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    cw_shift_test_append_shift(mut w, "row-8")
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    assert rig.ghost is .Some(_)
+    cw_shift_test_append_shift(mut w, "row-9")
+    rig.sync(cw_shift_test_input(w, 13.0, false, false))
+    assert rig.ghost is .None
+    assert rig.created[0].cancels == 1
+    assert !rig.is_animating()
+}
+
+test "chat window shift: resumes cleanly after a disabled stretch" {
+    let rig = ChatWindowToolShiftRig.new()
+    let w = cw_shift_test_window(8)
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    cw_shift_test_append_shift(mut w, "row-8")
+    rig.sync(cw_shift_test_input(w, 13.0, false, false))
+    assert rig.created.len() == 0
+    cw_shift_test_append_shift(mut w, "row-9")
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    assert rig.created.len() == 2
+    assert rig.is_animating()
+}
+
+test "chat window shift: does not animate a growing window" {
+    let rig = ChatWindowToolShiftRig.new()
+    let w = cw_shift_test_window(4)
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    cw_shift_test_append_grow(mut w, "row-4")
+    rig.sync(cw_shift_test_input(w, 13.0, true, true))
+    assert rig.created.len() == 0
+    assert rig.ghost is .None
+}
+
+test "chat window shift: does not animate a multi-row jump collapsed into one commit" {
+    let rig = ChatWindowToolShiftRig.new()
+    let w = cw_shift_test_window(8)
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    cw_shift_test_append_jump(mut w, ["row-8", "row-9"])
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    assert rig.created.len() == 0
+}
+
+test "chat window shift: does not animate when the window content is replaced wholesale" {
+    let rig = ChatWindowToolShiftRig.new()
+    let w = cw_shift_test_window(8)
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    cw_shift_test_replace_all(mut w, ["other-0", "other-1", "other-2", "other-3", "other-4", "other-5", "other-6", "other-7"])
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    assert rig.created.len() == 0
+}
+
+test "chat window shift: rebuilds the rig when the baked pitch changes with the font size" {
+    let rig = ChatWindowToolShiftRig.new()
+    let w = cw_shift_test_window(8)
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    cw_shift_test_append_shift(mut w, "row-8")
+    rig.sync(cw_shift_test_input(w, 13.0, true, false))
+    assert rig.created[0].keyframes[0].transform == "translateY(21px)"
+    cw_shift_test_append_shift(mut w, "row-9")
+    rig.sync(cw_shift_test_input(w, 16.0, true, false))
+    assert rig.created.len() == 4
+    assert rig.created[0].cancels == 1
+    assert rig.created[2].keyframes[0].transform ==
+        "translateY(${row_window_number_text(chat_window_tool_call_row_pitch_px(16.0, 1.0))}px)"
+}
+
+test "chat window shift: drops the ghost and cancels animations on dispose" {
+    let rig = ChatWindowToolShiftRig.new()
+    cw_shift_test_drive_shift(mut rig, 8)
+    rig.dispose()
+    assert rig.ghost is .None
+    assert rig.created[0].cancels == 1
+    assert rig.created[1].cancels == 1
+}
+
+test "chat window shift: tears the rig down once the group goes idle" {
+    let rig = ChatWindowToolShiftRig.new()
+    cw_shift_test_drive_shift(mut rig, 8)
+    assert rig.ghost is .Some(_)
+    rig.advance_time(2000)
+    assert rig.ghost is .None
+    assert rig.created[0].cancels == 1
+}

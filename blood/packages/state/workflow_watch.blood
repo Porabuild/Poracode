@@ -1,0 +1,368 @@
+/// Per-thread live background workflow tracking bound to one validated
+/// connection authority. Entries share one self-rescheduling poll batch.
+namespace state
+
+pub const WORKFLOW_WATCH_POLL_MS: u64 = 4000
+pub const WORKFLOW_WATCH_LAUNCH_DEADLINE_MS: i64 = 600000
+pub const WORKFLOW_WATCH_MAX_AGE_MS: i64 = protocol.WORKFLOW_STALE_PROGRESS_MS
+priv const WORKFLOW_WATCH_MAX_CONCURRENT: u64 = 4
+
+pub struct WorkflowWatchInput {
+    pub thread: str
+    pub item: str
+    pub manifest: str
+    pub location: str
+    pub transcript: Option<str> = .None
+}
+
+pub struct WorkflowWatchEntry {
+    pub thread: str
+    pub item: str
+    pub manifest: str
+    pub transcript: Option<str> = .None
+    pub location: str = ""
+    pub registered_ms: i64 = 0
+    pub seen: bool = false
+    priv owner: Option<CatalogAuthority> = .None
+    priv generation: u64 = 0
+}
+
+priv struct WorkflowWatchKey {
+    thread: str
+    item: str
+}
+
+priv struct WorkflowWatchJob {
+    thread: str
+    item: str
+    generation: u64
+    token: u64
+    owner: CatalogAuthority
+}
+
+priv struct WorkflowWatchEvent {
+    thread: str
+    item: str
+    generation: u64
+    ok: bool
+    data: str
+}
+
+pub struct WorkflowWatch {
+    pub entries: Vec<WorkflowWatchEntry> = []
+    pub live: Vec<str> = []
+    pub revision: u64 = 0
+    priv next_generation: u64 = 0
+    priv ticking: bool = false
+    priv batch: Vec<WorkflowWatchKey> = []
+    priv jobs: Vec<WorkflowWatchJob> = []
+    priv has_due: bool = false
+    priv due: u64 = 0
+}
+
+pub fn WorkflowWatch.new() -> WorkflowWatch { WorkflowWatch {} }
+
+pub fn WorkflowWatch.deadline(w: WorkflowWatch) -> u64 {
+    if w.has_due { w.due } else { 0u64 }
+}
+
+pub fn WorkflowWatch.is_live(w: WorkflowWatch, thread: str) -> bool {
+    w.live.any { id => id == thread }
+}
+
+priv fn watch_has_authority(s: Connection) -> bool {
+    !s.host_id.is_empty() && !s.nonce.is_empty() && !s.endpoint.is_empty()
+}
+
+priv fn watch_ready(s: Connection) -> bool {
+    watch_has_authority(s) && s.phase == .Live && s.can_call("workflowGetRun")
+}
+
+/// Authority identity is independent of the current transport phase and scope
+/// readiness. A same-authority recovery or baseline gap retains entries and
+/// jobs; a changed host/client/endpoint/epoch fences and clears them.
+priv fn watch_authority_ok(w: WorkflowWatch, s: Connection) -> bool {
+    if !watch_has_authority(s) { return false }
+    for entry in w.entries {
+        let owner_opt = entry.owner.clone()
+        let .Some(owner) = owner_opt else { return false }
+        if !CatalogAuthority.matches(owner, s) { return false }
+    }
+    for job in w.jobs {
+        if !CatalogAuthority.matches(job.owner, s) { return false }
+    }
+    true
+}
+
+priv fn watch_entry_index(w: WorkflowWatch, thread: str, item: str) -> Option<u64> {
+    w.entries.find_index { entry => entry.thread == thread && entry.item == item }
+}
+
+priv fn watch_event_index(w: WorkflowWatch, thread: str, item: str, generation: u64) -> Option<u64> {
+    w.entries.find_index {
+        entry => entry.thread == thread && entry.item == item && entry.generation == generation
+    }
+}
+
+priv fn watch_recompute_live(mut w: WorkflowWatch) {
+    let next: Vec<str> = []
+    for entry in w.entries {
+        if !next.contains(entry.thread.clone()) { next.push(entry.thread.clone()) }
+    }
+    if next == w.live { return }
+    w.live = move next
+    w.revision += 1
+}
+
+priv fn watch_clear_all(mut w: WorkflowWatch, mut s: Connection) {
+    for job in w.jobs {
+        if CatalogAuthority.matches(job.owner, s) {
+            let reply_opt = s.receipt(job.token)
+            if reply_opt is .None { s.release_read(job.token) }
+        }
+    }
+    w.jobs.clear()
+    w.batch.clear()
+    w.entries.clear()
+    w.ticking = false
+    w.has_due = false
+    w.due = 0
+    if !w.live.is_empty() {
+        w.live.clear()
+        w.revision += 1
+    }
+}
+
+pub fn WorkflowWatch.clear(mut w: WorkflowWatch, mut s: Connection) {
+    watch_clear_all(mut w, mut s)
+}
+
+priv fn watch_expired(entry: WorkflowWatchEntry, s: Connection) -> bool {
+    let max_age = if entry.seen { WORKFLOW_WATCH_MAX_AGE_MS } else { WORKFLOW_WATCH_LAUNCH_DEADLINE_MS }
+    s.wall_ms.saturating_sub(entry.registered_ms) > max_age
+}
+
+priv fn watch_body(manifest: str, location: str, transcript: Option<str>) -> str {
+    let body = "{\"manifestPath\":${std.json.encode(manifest)},\"location\":${location}"
+    if transcript is .Some(dir) && !dir.is_empty() {
+        body.push(",\"transcriptDir\":${std.json.encode(dir)}")
+    }
+    body.push("}")
+    move body
+}
+
+pub fn WorkflowWatch.register(mut w: WorkflowWatch, mut s: Connection, input: WorkflowWatchInput) -> bool {
+    let authority_ok = watch_authority_ok(w, s)
+    if !authority_ok {
+        watch_clear_all(mut w, mut s)
+    }
+    let ready = watch_ready(s)
+    if !authority_ok && !ready { return false }
+    if input.thread.is_empty() || input.item.is_empty() || input.manifest.trim_view().is_empty() {
+        return false
+    }
+    let location_opt = protocol.workflow_watch_location_json(input.location)
+    let .Some(location) = location_opt else { return false }
+    let index_opt = watch_entry_index(w, input.thread, input.item)
+    if index_opt is .Some(index) {
+        let same = w.entries[index].manifest == input.manifest &&
+            w.entries[index].transcript == input.transcript &&
+            w.entries[index].location == location
+        if same { return true }
+        w.entries[index].manifest = input.manifest.clone()
+        w.entries[index].transcript = input.transcript.clone()
+        w.entries[index].location = move location
+        w.next_generation += 1
+        w.entries[index].generation = w.next_generation
+        return true
+    }
+    if !ready { return false }
+    let owner = CatalogAuthority.capture(s)
+    w.next_generation += 1
+    w.entries.push(WorkflowWatchEntry {
+        thread: input.thread.clone(),
+        item: input.item.clone(),
+        manifest: input.manifest.clone(),
+        transcript: input.transcript.clone(),
+        location: move location,
+        registered_ms: s.wall_ms,
+        seen: false,
+        owner: .Some(owner),
+        generation: w.next_generation
+    })
+    watch_recompute_live(mut w)
+    if !w.ticking && !w.has_due && !w.entries.is_empty() {
+        w.due = s.clock().saturating_add(WORKFLOW_WATCH_POLL_MS)
+        w.has_due = true
+    }
+    true
+}
+
+pub fn WorkflowWatch.mark_terminal(mut w: WorkflowWatch, thread: str, item: str) -> bool {
+    let index_opt = watch_entry_index(w, thread, item)
+    let .Some(index) = index_opt else { return false }
+    let _ = w.entries.try_remove(index)
+    watch_recompute_live(mut w)
+    if w.entries.is_empty() && !w.ticking {
+        w.has_due = false
+        w.due = 0
+    }
+    true
+}
+
+priv fn watch_finish_batch_if_done(mut w: WorkflowWatch, mut s: Connection) {
+    if !w.ticking || !w.batch.is_empty() || !w.jobs.is_empty() { return }
+    w.ticking = false
+    if !w.entries.is_empty() {
+        w.due = s.clock().saturating_add(WORKFLOW_WATCH_POLL_MS)
+        w.has_due = true
+    } else {
+        w.has_due = false
+        w.due = 0
+    }
+}
+
+priv fn watch_failed_entry(mut w: WorkflowWatch, mut s: Connection,
+    thread: str, item: str, generation: u64) {
+    let index_opt = watch_event_index(w, thread, item, generation)
+    let .Some(index) = index_opt else { return }
+    if watch_expired(w.entries[index], s) {
+        let _ = w.entries.try_remove(index)
+        watch_recompute_live(mut w)
+        if w.entries.is_empty() && !w.ticking {
+            w.has_due = false
+            w.due = 0
+        }
+    }
+}
+
+priv fn watch_launch(mut w: WorkflowWatch, mut s: Connection) {
+    while !w.batch.is_empty() && w.jobs.len() < WORKFLOW_WATCH_MAX_CONCURRENT {
+        let key_opt = w.batch.try_remove(0)
+        let .Some(key) = key_opt else { break }
+        let index_opt = watch_entry_index(w, key.thread, key.item)
+        let .Some(index) = index_opt else { continue }
+        let manifest = w.entries[index].manifest.clone()
+        let location = w.entries[index].location.clone()
+        let transcript = w.entries[index].transcript.clone()
+        let generation = w.entries[index].generation
+        let owner_opt = w.entries[index].owner.clone()
+        let .Some(owner) = owner_opt else { continue }
+        let body = watch_body(manifest, location, transcript)
+        let ticket: Option<u64> = try s.call("workflowGetRun", body)
+        let .Some(token) = ticket else {
+            watch_failed_entry(mut w, mut s, key.thread, key.item, generation)
+            continue
+        }
+        w.jobs.push(WorkflowWatchJob {
+            thread: key.thread.clone(),
+            item: key.item.clone(),
+            generation,
+            token,
+            owner
+        })
+    }
+    watch_finish_batch_if_done(mut w, mut s)
+}
+
+pub fn WorkflowWatch.tick(mut w: WorkflowWatch, mut s: Connection) {
+    if !watch_authority_ok(w, s) {
+        watch_clear_all(mut w, mut s)
+        return
+    }
+    if w.ticking || !w.has_due || s.clock() < w.due { return }
+    if !watch_ready(s) {
+        if w.entries.is_empty() {
+            w.has_due = false
+            w.due = 0
+        } else {
+            w.has_due = true
+            w.due = s.clock().saturating_add(WORKFLOW_WATCH_POLL_MS)
+        }
+        return
+    }
+    w.has_due = false
+    w.due = 0
+    w.ticking = true
+    let keys: Vec<WorkflowWatchKey> = []
+    for entry in w.entries {
+        keys.push(WorkflowWatchKey { thread: entry.thread.clone(), item: entry.item.clone() })
+    }
+    w.batch = move keys
+    watch_launch(mut w, mut s)
+}
+
+priv fn watch_apply_event(mut entry: WorkflowWatchEntry,
+    ok: bool, data: str, s: Connection) -> bool {
+    if !ok { return watch_expired(entry, s) }
+    let parsed = protocol.workflow_watch_reply(data)
+    if !parsed.valid || parsed.missing { return watch_expired(entry, s) }
+    let .Some(run) = parsed.run else { return watch_expired(entry, s) }
+    entry.seen = true
+    if !run.live(s.wall_ms) { return true }
+    if !run.has_activity_timestamp() && watch_expired(entry, s) { return true }
+    false
+}
+
+pub fn WorkflowWatch.update(mut w: WorkflowWatch, mut s: Connection) {
+    if !watch_authority_ok(w, s) {
+        watch_clear_all(mut w, mut s)
+        return
+    }
+    let events: Vec<WorkflowWatchEvent> = []
+    let i = 0u64
+    while i < w.jobs.len() {
+        let token = w.jobs[i].token
+        let reply_opt = s.receipt(token)
+        let .Some(reply) = reply_opt else {
+            i += 1
+            continue
+        }
+        let taken = w.jobs.try_remove(i)
+        let .Some(job) = taken else { break }
+        events.push(WorkflowWatchEvent {
+            thread: job.thread.clone(),
+            item: job.item.clone(),
+            generation: job.generation,
+            ok: reply.ok() && !reply.discarded,
+            data: reply.data.clone()
+        })
+    }
+    let removals: Vec<u64> = []
+    for ev in events {
+        let index_opt = watch_event_index(w, ev.thread, ev.item, ev.generation)
+        let .Some(index) = index_opt else { continue }
+        let remove = watch_apply_event(mut w.entries[index], ev.ok, ev.data, s)
+        if remove { removals.push(index) }
+    }
+    while !removals.is_empty() {
+        let max_index = removals[0]
+        let max_pos = 0u64
+        for j in 1..removals.len() {
+            if removals[j] > max_index {
+                max_index = removals[j]
+                max_pos = j
+            }
+        }
+        let _ = removals.try_remove(max_pos)
+        if max_index < w.entries.len() {
+            let _ = w.entries.try_remove(max_index)
+            watch_recompute_live(mut w)
+        }
+    }
+    if w.ticking {
+        if watch_ready(s) {
+            watch_launch(mut w, mut s)
+        } else if w.jobs.is_empty() {
+            w.batch.clear()
+            w.ticking = false
+            if !w.entries.is_empty() {
+                w.has_due = true
+                w.due = s.clock().saturating_add(WORKFLOW_WATCH_POLL_MS)
+            } else {
+                w.has_due = false
+                w.due = 0
+            }
+        }
+    }
+}

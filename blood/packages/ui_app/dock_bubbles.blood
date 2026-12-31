@@ -1,0 +1,543 @@
+namespace ui_app
+
+// Composer dock pills (`ThreadDockBubbles.tsx`, `ThreadArtifactsBubble.tsx`,
+// `ThreadImagesBubble.tsx`), composer-placement renderer
+// (`ThreadComposerDocks.tsx`), and phone chips (`ComposerInfoChips.tsx`).
+// Reuses `bubble_style`, `bubble_font`, `BUBBLE_SIDE`, and `BUBBLE_GAP` from
+// `composer_bubbles.blood`.
+
+@derive(Copy)
+priv struct DockBubbleSpec {
+    active: bool
+    width: f32
+}
+
+priv fn dock_bubble_item(
+    s: Model,
+    mut v: ui.View<Msg>,
+    key: str,
+    t: poraui.theme.Theme,
+    name: str,
+    spec: DockBubbleSpec,
+    text: str,
+    move message: Msg,
+    draw_mark: (mut ui.View<Msg>) -> (),
+) {
+    v.stack(key, ui.Box { w: .Fixed(spec.width), h: .Fixed(BUBBLE_SIDE), style: v.style(bubble_style(s, t)) }) { mut v =>
+        let clear = ui.Color.clear()
+        v.button_box("target", name, .Fill, .Fill, v.style(ui.Style {
+            color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: BUBBLE_SIDE * 0.5
+        }), move message)
+        v.describe(ui.SELECTABLE | (if spec.active { ui.SELECTED } else { 0u8 }), text)
+        v.row("item", ui.Box { h: .Fill, gap: BUBBLE_GAP, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_mark(mut v)
+            if !text.is_empty() {
+                v.text_box("value", text, .Hug, .Hug, v.style(ui.Style { font: bubble_font(12.0), color: .Some(poraui.ink(t.foreground)) }))
+            }
+        }
+    }
+}
+
+priv fn dock_single_bubble_width(s: Model, mut v: ui.View<Msg>, text: str) -> f32 {
+    if text.is_empty() { return BUBBLE_SIDE }
+    std.f32.ceil(14.0 + BUBBLE_GAP + advance(s, mut v, text, bubble_font(12.0))) + 20.0
+}
+
+pub fn dock_bubbles_width(s: Model, mut v: ui.View<Msg>) -> f32 {
+    let w: f32 = 0.0
+    let d = s.docks_ui
+    if d.goal.is_some() {
+        w += dock_single_bubble_width(s, mut v, d.goal_elapsed_label) + BUBBLE_GAP
+    }
+    if d.plan_dock.is_some() {
+        w += dock_single_bubble_width(s, mut v, d.plan_count_label) + BUBBLE_GAP
+    }
+    let cr = s.child_runs.view()
+    if d.placement != "composer" {
+        if cr.subagent_active_count > 0u64 {
+            w += dock_single_bubble_width(s, mut v, cr.subagent_count_label) + BUBBLE_GAP
+        }
+        if cr.crossagent_active_count > 0u64 {
+            w += dock_single_bubble_width(s, mut v, cr.crossagent_count_label) + BUBBLE_GAP
+        }
+        if cr.workflow_active_count > 0u64 {
+            w += dock_single_bubble_width(s, mut v, cr.workflow_count_label) + BUBBLE_GAP
+        }
+    }
+    if d.tasks_live_count > 0u64 && (d.placement != "composer" || d.tasks_hidden) {
+        w += dock_single_bubble_width(s, mut v, d.tasks_live_count_label) + BUBBLE_GAP
+    }
+    if d.media_proj.total > 0u64 {
+        w += dock_single_bubble_width(s, mut v, d.media_count_label) + BUBBLE_GAP
+    }
+    if d.artifacts_total > 0u64 {
+        w += dock_single_bubble_width(s, mut v, d.artifacts_count_label) + BUBBLE_GAP
+    }
+    w
+}
+
+/// Renders dock pills in cached persisted order between the side chat pill and changes pill.
+pub fn dock_bubbles_row(s: Model, mut v: ui.View<Msg>) {
+    let d = s.docks_ui
+    let cr = s.child_runs.view()
+    if d.goal.is_none() && d.plan_dock.is_none() && d.tasks_live_count == 0u64 &&
+        d.media_proj.total == 0u64 && d.artifacts_total == 0u64 &&
+        cr.subagent_active_count == 0u64 && cr.crossagent_active_count == 0u64 &&
+        cr.workflow_active_count == 0u64 { return }
+    let t = page_theme(s)
+    let panel_active = s.thread_docks.panel == "thread-info"
+    let tasks_hidden = d.tasks_hidden
+    let in_composer = d.placement == "composer"
+    for i in 0..d.bubble_order.len() {
+        match d.bubble_order[i] {
+            "goal" => if d.goal.is_some() {
+                let w = dock_single_bubble_width(s, mut v, d.goal_elapsed_label)
+                let name = if panel_active { d.goal_hide_label } else { d.goal_show_label }
+                dock_bubble_item(s, mut v, "goal", t, name, DockBubbleSpec { active: panel_active, width: w },
+                    d.goal_elapsed_label, .DockItem(.BubblePress { kind: "goal" })) { mut v =>
+                    dock_goal_status_icon(mut v, "icon", d.goal_status, t)
+                }
+            }
+            "plan" => if d.plan_dock.is_some() {
+                let w = dock_single_bubble_width(s, mut v, d.plan_count_label)
+                let name = if panel_active { d.plan_hide_label } else { d.plan_show_label }
+                dock_bubble_item(s, mut v, "plan", t, name, DockBubbleSpec { active: panel_active, width: w },
+                    d.plan_count_label, .DockItem(.BubblePress { kind: "plan" })) { mut v =>
+                    draw_lucide(mut v, "icon", .Builtin(.ListChecks), 14.0, t.muted)
+                }
+            }
+            "agents" => if cr.subagent_active_count > 0u64 && !in_composer {
+                let w = dock_single_bubble_width(s, mut v, cr.subagent_count_label)
+                let name = if panel_active { cr.subagent_hide_label } else { cr.subagent_show_label }
+                dock_bubble_item(s, mut v, "agents", t, name, DockBubbleSpec { active: panel_active, width: w },
+                    cr.subagent_count_label, .DockItem(.BubblePress { kind: "agents" })) { mut v =>
+                    draw_lucide(mut v, "icon", .Builtin(.Bot), 14.0, t.muted)
+                }
+            }
+            "crossagents" => if cr.crossagent_active_count > 0u64 && !in_composer {
+                let w = dock_single_bubble_width(s, mut v, cr.crossagent_count_label)
+                let name = if panel_active { cr.crossagent_hide_label } else { cr.crossagent_show_label }
+                dock_bubble_item(s, mut v, "crossagents", t, name, DockBubbleSpec { active: panel_active, width: w },
+                    cr.crossagent_count_label, .DockItem(.BubblePress { kind: "crossagents" })) { mut v =>
+                    draw_lucide(mut v, "icon", .Builtin(.Users), 14.0, t.muted)
+                }
+            }
+            "workflows" => if cr.workflow_active_count > 0u64 && !in_composer {
+                let w = dock_single_bubble_width(s, mut v, cr.workflow_count_label)
+                let name = if panel_active { cr.workflow_hide_label } else { cr.workflow_show_label }
+                dock_bubble_item(s, mut v, "workflows", t, name, DockBubbleSpec { active: panel_active, width: w },
+                    cr.workflow_count_label, .DockItem(.BubblePress { kind: "workflows" })) { mut v =>
+                    draw_lucide(mut v, "icon", .Builtin(.Workflow), 14.0, t.muted)
+                }
+            }
+            "backgroundTasks" => if d.tasks_live_count > 0u64 && (!in_composer || tasks_hidden) {
+                let w = dock_single_bubble_width(s, mut v, d.tasks_live_count_label)
+                let active = !tasks_hidden && !in_composer && panel_active
+                let name = if active { d.tasks_hide_label } else { d.tasks_show_label }
+                dock_bubble_item(s, mut v, "backgroundTasks", t, name, DockBubbleSpec { active, width: w },
+                    d.tasks_live_count_label, .DockItem(.BubblePress { kind: "backgroundTasks" })) { mut v =>
+                    draw_lucide(mut v, "icon", .Builtin(.Activity), 14.0, t.muted)
+                }
+            }
+            "images" => if d.media_proj.total > 0u64 {
+                let w = dock_single_bubble_width(s, mut v, d.media_count_label)
+                let name = if panel_active { d.media_hide_label } else { d.media_show_label }
+                dock_bubble_item(s, mut v, "images", t, name, DockBubbleSpec { active: panel_active, width: w },
+                    d.media_count_label, .DockItem(.BubblePress { kind: "images" })) { mut v =>
+                    draw_lucide(mut v, "icon", .Builtin(.Images), 14.0, t.muted)
+                }
+            }
+            "artifacts" => if d.artifacts_total > 0u64 {
+                let target_kind = if d.artifacts_target_kind == "files" { "files" } else { "artifacts" }
+                let press_kind = if d.artifacts_target_kind == "files" { "files" } else { "artifacts" }
+                let w = dock_single_bubble_width(s, mut v, d.artifacts_count_label)
+                let name = if panel_active { d.artifacts_hide_label } else { d.artifacts_show_label }
+                dock_bubble_item(s, mut v, target_kind, t, name, DockBubbleSpec { active: panel_active, width: w },
+                    d.artifacts_count_label, .DockItem(.BubblePress { kind: press_kind })) { mut v =>
+                    draw_lucide(mut v, "icon", .Builtin(.FileText), 14.0, t.muted)
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+pub fn dock_composer_sections(s: Model, mut v: ui.View<Msg>, width: f32) {
+    if s.docks_ui.placement != "composer" { return }
+    let cr = s.child_runs.view()
+    let has_tasks = s.docks_ui.tasks_proj.visible
+    let has_agents = cr.subagent_active_count > 0u64
+    let has_crossagents = cr.crossagent_active_count > 0u64
+    let has_workflows = cr.workflow_active_count > 0u64
+    let has_goal = s.docks_ui.goal.is_some()
+    let has_plan = s.docks_ui.plan_dock.is_some()
+    if !has_tasks && !has_agents && !has_crossagents && !has_workflows && !has_goal && !has_plan { return }
+    let first = if has_tasks { "backgroundTasks" }
+        else if has_agents { "agents" }
+        else if has_crossagents { "crossagents" }
+        else if has_workflows { "workflows" }
+        else if has_goal { "goal" }
+        else { "plan" }
+    v.col("composer-docks", ui.Box { w: .Fixed(width), gap: 0.0 }) { mut v =>
+        if has_tasks { dock_tasks_composer(s, mut v, first == "backgroundTasks") }
+        if has_agents { child_run_composer_section(s, mut v, .Subagent, first == "agents", false) }
+        if has_crossagents { child_run_composer_section(s, mut v, .Crossagent, first == "crossagents", false) }
+        if has_workflows { child_run_composer_section(s, mut v, .Workflow, first == "workflows", false) }
+        if has_goal { dock_goal_composer(s, mut v, first == "goal") }
+        if has_plan { dock_plan_composer(s, mut v, first == "plan", false) }
+    }
+}
+
+priv fn dock_phone_chip(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    label: str,
+    t: poraui.theme.Theme,
+    text: str,
+    move message: Msg,
+    draw_mark: (mut ui.View<Msg>) -> (),
+) {
+    let style = ui.Style {
+        bg: .Some(poraui.ink(if open { t.surface } else { t.default }))
+        border: .Some(poraui.ink(t.border)), border_w: 1.0, radius: BUBBLE_SIDE * 0.5
+    }
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed(BUBBLE_SIDE), style: v.style(style) }) { mut v =>
+        let clear = ui.Color.clear()
+        v.button_box("target", label, .Fill, .Fill, v.style(ui.Style { color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero() }),
+            move message)
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, text)
+        v.row("item", ui.Box { h: .Fill, gap: 4.0, align: .Center, justify: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            v.decorative()
+            draw_mark(mut v)
+            if !text.is_empty() {
+                v.text_box("count", text, .Hug, .Hug, v.style(ui.Style { font: bubble_font(11.0), color: .Some(poraui.ink(t.foreground)) }))
+            }
+        }
+    }
+}
+
+pub fn dock_phone_chips(s: Model, mut v: ui.View<Msg>) {
+    let d = s.docks_ui
+    let cr = s.child_runs.view()
+    let t = phone_theme(s)
+    if cr.subagent_active_count > 0u64 {
+        dock_phone_chip(mut v, "subagent", d.phone_chip == "subagent",
+            cr.subagent_phone_label, t, cr.subagent_count_label,
+            .DockItem(.PhoneChipPress { kind: "subagent" })) { mut v =>
+            draw_lucide(mut v, "icon", .Builtin(.Bot), 14.0, t.foreground)
+        }
+    }
+    if cr.crossagent_active_count > 0u64 {
+        dock_phone_chip(mut v, "crossagent", d.phone_chip == "crossagent",
+            cr.crossagent_phone_label, t, cr.crossagent_count_label,
+            .DockItem(.PhoneChipPress { kind: "crossagent" })) { mut v =>
+            draw_lucide(mut v, "icon", .Builtin(.Users), 14.0, t.foreground)
+        }
+    }
+    if cr.workflow_active_count > 0u64 {
+        dock_phone_chip(mut v, "workflow", d.phone_chip == "workflow",
+            cr.workflow_phone_label, t, cr.workflow_count_label,
+            .DockItem(.PhoneChipPress { kind: "workflow" })) { mut v =>
+            draw_lucide(mut v, "icon", .Builtin(.Workflow), 14.0, t.foreground)
+        }
+    }
+    if d.tasks_live_count > 0u64 {
+        dock_phone_chip(mut v, "backgroundTasks", d.phone_chip == "backgroundTasks",
+            d.tasks_phone_label, t, d.tasks_live_count_label,
+            .DockItem(.PhoneChipPress { kind: "backgroundTasks" })) { mut v =>
+            draw_lucide(mut v, "icon", .Builtin(.Activity), 14.0, t.foreground)
+        }
+    }
+    if d.plan_dock.is_some() {
+        dock_phone_chip(mut v, "plan", d.phone_chip == "plan",
+            d.plan_phone_label, t, d.plan_count_label,
+            .DockItem(.PhoneChipPress { kind: "plan" })) { mut v =>
+            draw_lucide(mut v, "icon", .Builtin(.ListChecks), 14.0, t.foreground)
+        }
+    }
+    if d.goal.is_some() {
+        dock_phone_chip(mut v, "goal", d.phone_chip == "goal",
+            d.goal_phone_label, t, d.goal_elapsed_label,
+            .DockItem(.PhoneChipPress { kind: "goal" })) { mut v =>
+            dock_goal_status_icon(mut v, "icon", d.goal_status, t)
+        }
+    }
+}
+
+pub fn dock_phone_sheet(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let chip = s.docks_ui.phone_chip
+    if chip.is_empty() { return }
+    let t = phone_theme(s)
+    let style = ui.Style {
+        bg: .Some(poraui.ink(t.surface)), border: .Some(poraui.ink(t.border))
+        border_w: 1.0, radius: 12.0, clip_children: true
+    }
+    v.col("chip-panel", ui.Box { w: .Fixed(width), gap: 0.0, style: v.style(style) }) { mut v =>
+        match chip {
+            "goal" => dock_goal_composer(s, mut v, false)
+            "plan" => dock_plan_composer(s, mut v, false, true)
+            "backgroundTasks" => dock_tasks_composer(s, mut v, false)
+            "subagent" | "crossagent" | "workflow" => {
+                if child_run_kind_from_singular(chip) is .Some(kind) {
+                    child_run_composer_section(s, mut v, kind, false, true)
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+pub fn child_run_item_timing_label(item: state.ChildRunItem, now_ms: u64) -> str {
+    let .Some(timing) = state.child_run_resolve_turn_timing(item) else { return "" }
+    protocol.format_elapsed(state.child_run_timing_elapsed_ms(timing, now_ms) / 1000u64)
+}
+
+pub fn child_run_outcome_label(cat: state.Catalog, outcome: state.ChildRunOutcome) -> str {
+    match outcome {
+        .Completed => cat.text("Completed").to_owned(),
+        .Failed => cat.text("Failed").to_owned(),
+        .Cancelled => cat.text("Cancelled").to_owned(),
+        .Paused => cat.text("Paused").to_owned(),
+    }
+}
+
+priv fn cr_kind_title(cat: state.Catalog, kind: state.ChildRunKind) -> str {
+    match kind {
+        .Subagent => cat.text("Agents").to_owned(),
+        .Crossagent => cat.text("Crossagents").to_owned(),
+        .Workflow => cat.text("Workflows").to_owned(),
+    }
+}
+
+priv fn cr_kind_icon(kind: state.ChildRunKind) -> Lucide {
+    match kind {
+        .Subagent => .Builtin(.Bot),
+        .Crossagent => .Builtin(.Users),
+        .Workflow => .Builtin(.Workflow),
+    }
+}
+
+priv fn cr_item_title(item: state.ChildRunItem, cat: state.Catalog) -> str {
+    if !item.payload.progress_description.is_empty() { return item.payload.progress_description.clone() }
+    if !item.payload.title.is_empty() { return item.payload.title.clone() }
+    if !item.payload.subagent_type.is_empty() { return item.payload.subagent_type.clone() }
+    if !item.payload.name.is_empty() { return item.payload.name.clone() }
+    cat.text("Subagent").to_owned()
+}
+
+priv fn cr_outcome_color(t: poraui.theme.Theme, outcome: state.ChildRunOutcome) -> poraui.core.RgbaColor {
+    match outcome {
+        .Completed => t.success,
+        .Failed => t.danger,
+        .Cancelled => t.muted,
+        .Paused => t.warning,
+    }
+}
+
+priv fn child_run_row_view(
+    s: Model,
+    mut v: ui.View<Msg>,
+    item_id: str,
+    index: u64,
+    placement: state.ChildRunPlacement,
+    is_older: bool,
+    t: poraui.theme.Theme,
+) {
+    let cr = s.child_runs.view()
+    let item_idx = cr_find_item_index(cr.items.view_of(), item_id)
+    let title = if item_idx is .Some(idx) { cr_item_title(cr.items[idx], s.catalog) } else { item_id.clone() }
+    let now_ms = cr_now_ms(s)
+    let active = if item_idx is .Some(idx) { state.child_run_item_active(cr.items[idx]) } else { !is_older }
+    let timing_label = if item_idx is .Some(idx) {
+        if state.child_run_turn_timing(cr.items[idx], active) is .Some(tm) {
+            protocol.format_elapsed(state.child_run_timing_elapsed_ms(tm, now_ms) / 1000u64)
+        } else { child_run_item_timing_label(cr.items[idx], now_ms) }
+    } else { "" }
+    let outcome = if item_idx is .Some(idx) { state.child_run_crossagent_outcome(cr.items[idx]) } else { Option<state.ChildRunOutcome>.None }
+    let status_key = if item_idx is .Some(idx) { state.child_run_status_key(cr.items[idx]) } else { if active { "running" } else { "completed" } }
+    let status_label = if outcome is .Some(out) { child_run_outcome_label(s.catalog, out) }
+        else { s.catalog.text(status_key).to_owned() }
+    let meta = if timing_label.is_empty() { status_label } else { "$status_label · $timing_label" }
+    let status_color = if outcome is .Some(out) { cr_outcome_color(t, out) }
+        else if status_key == "failed" { t.danger } else if status_key == "paused" { t.warning } else { t.muted }
+    v.row_at(if is_older { "older" } else { "active" }, index, ui.Box {
+        min_h: 28.0, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 2.0),
+    }) { mut v =>
+        if active {
+            pixel_loader(s, mut v, "icon", 12.0, t.foreground)
+        } else {
+            let mark: Lucide = match status_key {
+                "failed" => .Builtin(.CircleX),
+                "cancelled" => .Builtin(.CircleStop),
+                "paused" => .Builtin(.CirclePause),
+                _ => .Builtin(.Check),
+            }
+            draw_lucide(mut v, "icon", mark, 14.0, status_color)
+        }
+        v.stack("open", ui.Box { w: .Fill, min_h: 24.0 }) { mut v =>
+            v.button_box("action", title.clone(), .Fill, .Fill, v.style(dock_plain_button()),
+                .ChildRuns(.OpenRow { item_id: item_id.clone(), placement }))
+            v.describe(0u8, meta.clone())
+            v.col("labels", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                v.decorative()
+                poraui.text(mut v, "title", title, t, poraui.Text { size: 12.0, line_height: 16.0, muted: is_older, width: .Fill })
+                poraui.text(mut v, "meta", meta, t, poraui.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
+            }
+        }
+        dock_icon_button(mut v, "dismiss", s.catalog.text("Dismiss").to_owned(), .Builtin(.X),
+            t, false, false, true, .None, .ChildRuns(.Dismiss { item_id: item_id.clone() }))
+    }
+}
+
+priv fn child_run_dock_section_rows(
+    s: Model,
+    mut v: ui.View<Msg>,
+    kind: state.ChildRunKind,
+    rows: state.ChildRunDockSectionRows,
+    placement: state.ChildRunPlacement,
+    from: u64,
+) {
+    if rows.active_item_ids.is_empty() && rows.older_item_ids.is_empty() { return }
+    let t = right_panel_theme(s)
+    let dock_key = child_run_dock_key(kind)
+    let title = cr_kind_title(s.catalog, kind)
+    let expanded = !rows.collapsed
+    let collapse_label = s.catalog.text(if rows.collapsed { "Expand {label}" } else { "Collapse {label}" }).to_owned().replace("{label}", title)
+    let total = rows.active_item_ids.len() + rows.older_item_ids.len()
+    let count_text = "$total"
+    let card_style = v.style(dock_card_style(s, t))
+    v.col(dock_key.clone(), ui.Box { gap: 0.0, style: card_style }) { mut v =>
+        v.describe(if expanded { ui.EXPANDED } else { 0u8 }, title.clone())
+        dock_header(s, mut v, t, DockCardHeaderSpec {
+            kind: dock_key, title, collapse_label, icon: cr_kind_icon(kind),
+            expanded, can_collapse: true, from, use_custom_toggle: true,
+            toggle_msg: .ChildRuns(.ToggleSection { kind }), right_card: true,
+        }, { mut _v => () }, { mut v =>
+            v.row("summary", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, gap: 4.0 }) { mut v =>
+                if rows.show_header_failure_whisper {
+                    poraui.text(mut v, "failed", "${rows.older_failed_count}", t, poraui.Text { size: 11.0, color: .Some(t.danger), width: .Hug })
+                }
+                dock_count_badge(mut v, "count", count_text, t)
+            }
+        }, { mut _v => () })
+        if expanded {
+            dock_divider(s, mut v, "rule", t)
+            v.col("body", ui.Box { gap: 2.0, pad: ui.Insets.xy(4.0, 6.0) }) { mut v =>
+                for i in 0..rows.active_item_ids.len() {
+                    child_run_row_view(s, mut v, rows.active_item_ids[i], i, placement, false, t)
+                }
+                for i in 0..rows.visible_older_item_ids.len() {
+                    child_run_row_view(s, mut v, rows.visible_older_item_ids[i], i, placement, true, t)
+                }
+                if !rows.partition.hidden_item_ids.is_empty() {
+                    let disc_label = s.catalog.text(if rows.partition.variant == .More { "More" } else { "Older" }).to_owned()
+                    app_button(s, mut v, "disclosure", disc_label, t, poraui.Button { variant: .Ghost, size: .Sm },
+                        .ChildRuns(.ToggleDisclosure { kind }))
+                }
+            }
+        }
+    }
+}
+
+pub fn child_run_dock_section(s: Model, mut v: ui.View<Msg>, kind: state.ChildRunKind, placement: state.ChildRunPlacement, from: u64) {
+    let cr = s.child_runs.view()
+    match kind {
+        .Subagent => child_run_dock_section_rows(s, mut v, kind, cr.subagent_rows, placement, from),
+        .Crossagent => child_run_dock_section_rows(s, mut v, kind, cr.crossagent_rows, placement, from),
+        .Workflow => child_run_dock_section_rows(s, mut v, kind, cr.workflow_rows, placement, from),
+    }
+}
+
+priv fn child_run_composer_section_rows(
+    s: Model,
+    mut v: ui.View<Msg>,
+    kind: state.ChildRunKind,
+    rows: state.ChildRunDockSectionRows,
+    show_placement: bool,
+    phone_sheet: bool,
+) {
+    if rows.active_item_ids.is_empty() { return }
+    let t = if phone_sheet { phone_theme(s) } else { page_theme(s) }
+    let key = "${state.child_run_kind_key(kind)}-composer"
+    let title = cr_kind_title(s.catalog, kind)
+    let count_text = "${rows.active_item_ids.len()}"
+    v.col(key, ui.Box { gap: 0.0, style: v.style(dock_composer_strip_style(s, t)) }) { mut v =>
+        dock_header(s, mut v, t, DockCardHeaderSpec {
+            kind: child_run_dock_key(kind), title, icon: cr_kind_icon(kind),
+            expanded: true, can_collapse: false, right_card: false,
+        }, { mut _v => () }, { mut v =>
+            dock_count_badge(mut v, "count", count_text, t)
+        }, { mut v =>
+            if show_placement { dock_placement_toggle(s, mut v, true, t) }
+        })
+        v.col("rows", ui.Box { gap: 2.0, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
+            for i in 0..rows.active_item_ids.len() {
+                child_run_row_view(s, mut v, rows.active_item_ids[i], i, .Composer, false, t)
+            }
+        }
+    }
+}
+
+priv fn child_run_composer_section(s: Model, mut v: ui.View<Msg>, kind: state.ChildRunKind, show_placement: bool, phone_sheet: bool) {
+    let cr = s.child_runs.view()
+    match kind {
+        .Subagent => child_run_composer_section_rows(s, mut v, kind, cr.subagent_rows, show_placement, phone_sheet),
+        .Crossagent => child_run_composer_section_rows(s, mut v, kind, cr.crossagent_rows, show_placement, phone_sheet),
+        .Workflow => child_run_composer_section_rows(s, mut v, kind, cr.workflow_rows, show_placement, phone_sheet),
+    }
+}
+
+pub fn child_run_viewer_footer(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let cr = s.child_runs.view()
+    if cr.viewer_timing_label.is_empty() && cr.viewer_outcome.is_none() && !cr.viewer_group_live { return }
+    v.row("footer", ui.Box { align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+        if cr.viewer_group_live { pixel_loader(s, mut v, "live", 12.0, t.muted) }
+        if cr.viewer_outcome is .Some(out) {
+            poraui.text(mut v, "outcome", child_run_outcome_label(s.catalog, out), t, poraui.Text {
+                size: 11.0, face: ui.FACE_MEDIUM, color: .Some(cr_outcome_color(t, out)), width: .Hug,
+            })
+        }
+        if !cr.viewer_timing_label.is_empty() {
+            poraui.text(mut v, "timing", cr.viewer_timing_label, t, poraui.Text { size: 11.0, muted: true, width: .Hug })
+        }
+    }
+}
+
+pub fn child_run_mobile_body(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let status = s.mobile_pages.subagent.status
+    let target = if s.mobile_pages.subagent.context is .Some(ctx) {
+        s.child_runs_target_state(ctx)
+    } else { state.ChildRunTargetState.Missing }
+    if status == .MissingContext || status == .Unavailable || status == .Exhausted ||
+        !s.mobile_pages.subagent.active || target == .Missing {
+        poraui.text(mut v, "message", s.catalog.text("Subagent not found."), t, poraui.Text {
+            size: 13.0, muted: true, width: .Fill, align: .Center,
+        })
+        if s.mobile_pages.subagent.retryable {
+            app_button(s, mut v, "retry", s.catalog.text("Retry"), t, poraui.Button {
+                size: .Sm, variant: .Tertiary,
+            }, .Mobile(.SubagentRetry))
+        }
+        return
+    }
+    let cr = s.child_runs.view()
+    if status == .WaitingHydration || status == .Loading || target == .Loading || !cr.viewer_decision.render_transcript {
+        v.describe_live_polite()
+        pixel_loader(s, mut v, "spinner", 16.0, t.muted, s.catalog.text("Loading"))
+        if s.mobile_pages.subagent.context is .Some(context) { v.describe(0u8, context.parent_item_id.clone()) }
+        child_run_viewer_footer(s, mut v, t)
+        return
+    }
+    if s.mobile_pages.subagent.context is .Some(context) {
+        v.describe(0u8, context.parent_item_id.clone())
+        poraui.text(mut v, "parent", context.parent_item_id, t, poraui.Text { size: 13.0, width: .Fill, align: .Center })
+        if !cr.last_report_error.is_empty() {
+            poraui.text(mut v, "error", cr.last_report_error, t, poraui.Text {
+                size: 12.0, color: .Some(t.danger), width: .Fill, align: .Center,
+            })
+        }
+        child_run_viewer_footer(s, mut v, t)
+    }
+}

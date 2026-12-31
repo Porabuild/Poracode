@@ -1,0 +1,982 @@
+namespace state
+
+priv fn mpt_fixture(name: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn mpt_contract() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("contracts/v3.schema")?
+}
+
+priv fn mpt_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = Connection.new()
+    c.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = c.take() else { fail .Invalid }
+        c.answer(req.epoch, req.serial, 200, mpt_fixture(name)?, "")?
+    }
+    let .Some(ticket) = c.take() else { fail .Invalid }
+    c.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = c.take()
+    c.nonce = "memory-test"
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    c.wall_ms = 2000000000000i64
+    c.contract = .Some(protocol.Schema.load(mpt_contract()?)?)
+    move c
+}
+
+priv fn mpt_settings_response(memory: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = mpt_fixture("native-settings")?
+    let response = protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")?
+    response.replace("\"settings\": {", "\"settings\": {\"memory\":$memory,")
+}
+
+priv fn mpt_set_memory(mut c: Connection, memory: str) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let response = mpt_settings_response(memory)?
+    c.publish_settings("settings-read", response)?
+    c.model_revision += 1
+}
+
+priv fn mpt_memory(enabled: bool) -> str {
+    let value = if enabled { "true" } else { "false" }
+    "{\"enabled\":$value,\"learning\":true,\"syncEnabled\":true,\"captureTiming\":\"settle-2m\",\"captureCustomMinutes\":10,\"deletePolicy\":\"spool\",\"dreamCadence\":\"daily\",\"suggestSkills\":true,\"skillThreshold\":3,\"sessionTokenBudget\":2000,\"archiveUnusedDays\":60,\"suppressNative\":false,\"captureProvider\":\"auto\",\"captureModel\":\"\",\"captureEffort\":\"\",\"captureFast\":false,\"dreamProvider\":\"auto\",\"dreamModel\":\"\",\"dreamEffort\":\"\",\"dreamFast\":false}"
+}
+
+priv fn mpt_status(entries: u64, pending: u64, suggestions: u64, run_id: str, summary: str) -> str {
+    let run = if run_id.is_empty() { "null" } else { std.json.encode(run_id) }
+    let note = if summary.is_empty() { "null" } else { std.json.encode(summary) }
+    "{\"action\":\"status\",\"result\":{\"enabled\":true,\"learning\":true,\"syncEnabled\":true,\"captureTiming\":\"settle-2m\",\"pendingCandidates\":$pending,\"entryCount\":$entries,\"suggestionCount\":$suggestions,\"lastDreamAt\":null,\"lastDreamSummary\":$note,\"lastDreamRunId\":$run,\"lastDreamCounts\":null,\"threadMode\":null}}"
+}
+
+priv fn mpt_entry(id: str, scope: str, project: str, repo: str, category: str,
+    summary: str, body: str, pinned: bool, locked: bool, updated: str) -> str {
+    let project_text = if project.is_empty() { "null" } else { std.json.encode(project) }
+    let repo_field = if repo.is_empty() { "" } else { ",\"repoKey\":${std.json.encode(repo)}" }
+    let pin = if pinned { "true" } else { "false" }
+    let lock = if locked { "true" } else { "false" }
+    "{\"id\":${std.json.encode(id)},\"scope\":${std.json.encode(scope)},\"projectId\":$project_text$repo_field,\"category\":${std.json.encode(category)},\"summary\":${std.json.encode(summary)},\"body\":${std.json.encode(body)},\"confidence\":1,\"polarity\":\"positive\",\"quote\":null,\"lockedByUser\":$lock,\"pinned\":$pin,\"archived\":false,\"usageCount\":0,\"lastUsedAt\":null,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":${std.json.encode(updated)},\"source\":\"user\"}"
+}
+
+priv fn mpt_list_json(entries: [str]) -> str {
+    let out = "{\"action\":\"list\",\"result\":["
+    for i in 0..entries.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(entries[i].clone())
+    }
+    out.push("]}")
+    move out
+}
+
+priv fn mpt_save_json(entry: str) -> str {
+    "{\"action\":\"save\",\"result\":$entry}"
+}
+
+priv fn mpt_delete_json() -> str {
+    "{\"action\":\"delete\",\"result\":{\"ok\":true}}"
+}
+
+priv fn mpt_agent(kind: str, models: str, efforts: str, model_efforts: str,
+    families: str, hidden: str) -> Option<Agent> {
+    let wire = "{\"kind\":\"$kind\",\"label\":\"$kind\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":{\"presentationMode\":\"gui\",\"supportsOneShot\":true,\"models\":$models,\"efforts\":$efforts,\"modelEfforts\":$model_efforts,\"defaultHiddenModels\":$hidden,\"modelFamilies\":$families}}"
+    let parsed: Option<Agent> = try agent(std.json.Cursor.new(wire))
+    parsed
+}
+
+priv fn mpt_test_agent() -> Option<Agent> {
+    mpt_agent("test-agent",
+        "[{\"id\":\"flash\",\"label\":\"Flash\"},{\"id\":\"pro\",\"label\":\"Pro\"},{\"id\":\"plain\",\"label\":\"Plain\"}]",
+        "[]",
+        "{\"flash\":[\"low\",\"medium\"],\"pro\":[\"medium\",\"high\"],\"plain\":[]}",
+        "[]", "[]")
+}
+
+priv fn mpt_rng_next(mut state: u64) -> u64 {
+    state = state.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+    (state >> 16u64) & 0xFFFFFFFFu64
+}
+
+test "memory settings parse defaults, invalid fields and round-trip every field" {
+    let empty = protocol.memory_settings_parse("")
+    assert !empty.enabled && empty.learning && empty.sync_enabled
+    assert empty.capture_timing == "settle-2m" && empty.capture_custom_minutes == 10
+    assert empty.delete_policy == "spool" && empty.dream_cadence == "daily"
+    assert empty.suggest_skills && empty.skill_threshold == 3 && empty.session_token_budget == 2000
+    assert empty.archive_unused_days == 60 && !empty.suppress_native
+    assert empty.capture_provider == "auto" && empty.capture_model == "" && empty.capture_effort == ""
+    assert !empty.capture_fast && empty.dream_provider == "auto" && empty.dream_model == ""
+    let raw = "{\"memory\":{\"enabled\":true,\"learning\":false,\"syncEnabled\":false,\"captureTiming\":\"custom\",\"captureCustomMinutes\":45,\"deletePolicy\":\"never\",\"dreamCadence\":\"weekly\",\"suggestSkills\":false,\"skillThreshold\":7,\"sessionTokenBudget\":1200,\"archiveUnusedDays\":15,\"suppressNative\":true,\"captureProvider\":\"agent\",\"captureModel\":\"flash\",\"captureEffort\":\"low\",\"captureFast\":true,\"dreamProvider\":\"agent\",\"dreamModel\":\"pro\",\"dreamEffort\":\"high\",\"dreamFast\":false}}"
+    let settings = protocol.memory_settings_parse(raw)
+    assert settings.enabled && !settings.learning && !settings.sync_enabled
+    assert settings.capture_timing == "custom" && settings.capture_custom_minutes == 45
+    assert settings.delete_policy == "never" && settings.dream_cadence == "weekly"
+    assert !settings.suggest_skills && settings.skill_threshold == 7
+    assert settings.session_token_budget == 1200 && settings.archive_unused_days == 15
+    assert settings.suppress_native && settings.capture_provider == "agent"
+    assert settings.capture_model == "flash" && settings.capture_effort == "low" && settings.capture_fast
+    assert settings.dream_provider == "agent" && settings.dream_model == "pro"
+    assert settings.dream_effort == "high" && !settings.dream_fast
+    let encoded = protocol.memory_settings_json(settings)
+    assert encoded == protocol.memory_settings_json(settings)
+    let reparsed = protocol.memory_settings_parse("{\"memory\":$encoded}")
+    assert protocol.memory_settings_json(reparsed) == encoded
+    let bad = protocol.memory_settings_parse("{\"memory\":{\"enabled\":false,\"captureTiming\":\"hourly\",\"captureCustomMinutes\":0,\"deletePolicy\":\"x\",\"dreamCadence\":\"x\",\"skillThreshold\":1,\"sessionTokenBudget\":5,\"archiveUnusedDays\":9999}}")
+    assert bad.capture_timing == "settle-2m" && bad.capture_custom_minutes == 10
+    assert bad.delete_policy == "spool" && bad.dream_cadence == "daily"
+    assert bad.skill_threshold == 3 && bad.session_token_budget == 2000 && bad.archive_unused_days == 60
+}
+
+test "memory settings changes preserve unrelated fields and validate host values" {
+    let base = protocol.MemorySettings {}
+    let enabled = memory_apply_change(base, .Enabled(true))
+    assert enabled.enabled && enabled.learning && enabled.capture_timing == "settle-2m"
+    let timing = memory_apply_change(enabled, .CaptureTiming("hourly"))
+    assert timing.capture_timing == "settle-2m"
+    let timing2 = memory_apply_change(enabled, .CaptureTiming("custom"))
+    assert timing2.capture_timing == "custom" && timing2.enabled
+    let minutes = memory_apply_change(timing2, .CaptureMinutes(241))
+    assert minutes.capture_custom_minutes == 10
+    let minutes2 = memory_apply_change(enabled, .CaptureMinutes(45))
+    assert minutes2.capture_custom_minutes == 45
+    let policy = memory_apply_change(enabled, .DeletePolicy("never"))
+    assert policy.delete_policy == "never"
+    let cadence = memory_apply_change(policy, .DreamCadence("manual"))
+    assert cadence.dream_cadence == "manual"
+    let capture = memory_apply_change(cadence, .CaptureModel {
+        provider: "agent", model: "flash", effort: "low", fast: true
+    })
+    assert capture.capture_provider == "agent" && capture.capture_model == "flash"
+    assert capture.capture_effort == "low" && capture.capture_fast && capture.enabled
+    let dream = memory_apply_change(capture, .DreamModel {
+        provider: "agent", model: "pro", effort: "high", fast: false
+    })
+    assert dream.dream_provider == "agent" && dream.dream_model == "pro" && dream.dream_effort == "high"
+    assert memory_apply_change(dream, .SuggestSkills(false)).suggest_skills == false
+    assert memory_apply_change(dream, .SuppressNative(true)).suppress_native == true
+    assert memory_apply_change(dream, .SyncEnabled(false)).sync_enabled == false
+    assert memory_apply_change(dream, .Learning(false)).learning == false
+}
+
+test "memory model choice mirrors tiers, catalog order and fallback provider selection" {
+    let tier_agent = mpt_agent("alpha",
+        "[{\"id\":\"alpha-mini\",\"label\":\"Mini\"},{\"id\":\"alpha-opus\",\"label\":\"Opus\"}]",
+        "[]", "{}", "[]", "[]")
+    let beta = mpt_agent("beta",
+        "[{\"id\":\"beta-flash\",\"label\":\"Flash\"},{\"id\":\"beta-pro\",\"label\":\"Pro\"}]",
+        "[]", "{}", "[]", "[]")
+    let .Some(tier_value) = tier_agent else { assert false; return }
+    let .Some(beta_value) = beta else { assert false; return }
+    tier_value.rank = .Some(10u64)
+    beta_value.rank = .Some(5u64)
+    let agents: Vec<Agent> = [tier_value, beta_value]
+    let parsed = memory_model_agents(agents, "{}")
+    assert parsed.len() == 2
+    let candidates = memory_candidates(parsed, [], "", "")
+    let capture = memory_pick_model(candidates, .Capture)
+    let .Some(best_capture) = capture else { assert false; return }
+    assert best_capture.agent_kind == "beta" && best_capture.model == "beta-flash"
+    let dream = memory_pick_model(candidates, .Dream)
+    let .Some(best_dream) = dream else { assert false; return }
+    assert best_dream.agent_kind == "beta" && best_dream.model == "beta-pro"
+    let cheap_only = "{\"kind\":\"alpha\",\"label\":\"Alpha\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":{\"supportsOneShot\":true,\"models\":[{\"id\":\"alpha-mini\",\"label\":\"Mini\"},{\"id\":\"alpha-opus\",\"label\":\"Opus\"}],\"modelEfforts\":{},\"modelFamilies\":[]}}"
+    let alpha: Option<Agent> = try agent(std.json.Cursor.new(cheap_only))
+    let .Some(alpha_agent) = alpha else { assert false; return }
+    let only: Vec<Agent> = [alpha_agent]
+    let only_agents = memory_model_agents(only, "{}")
+    let only_candidates = memory_candidates(only_agents, [], "", "")
+    let fallback = memory_pick_model(only_candidates, .Dream)
+    let .Some(fallback_pick) = fallback else { assert false; return }
+    assert fallback_pick.model == "alpha-opus"
+    let ordered_ids = "[{\"id\":\"atlas-terra-5-2\",\"label\":\"Terra 5.2\"},{\"id\":\"atlas-terra-5-1\",\"label\":\"Terra 5.1\"},{\"id\":\"atlas-mini-4-5-20251001\",\"label\":\"Mini 4.5\"},{\"id\":\"mini\",\"label\":\"Mini\"}]"
+    let ordered = mpt_agent("atlas", ordered_ids, "[]", "{}", "[]", "[]")
+    let .Some(ordered_agent) = ordered else { assert false; return }
+    let one: Vec<Agent> = [ordered_agent]
+    let list = memory_model_agents(one, "{}")
+    let pool = memory_candidates(list, [], "", "")
+    let dream_order = memory_pick_model(pool, .Dream)
+    let .Some(first) = dream_order else { assert false; return }
+    assert first.model == "atlas-terra-5-2"
+    let capture_order = memory_pick_model(pool, .Capture)
+    let .Some(second) = capture_order else { assert false; return }
+    assert second.model == "atlas-mini-4-5-20251001"
+    let disabled_agents = memory_model_agents([], "{\"disabledAgents\":[\"beta\"]}")
+    assert disabled_agents.is_empty()
+}
+
+test "memory model picker saves per-model effort independently and restores default" {
+    let agent_value = mpt_test_agent()
+    let .Some(found) = agent_value else { assert false; return }
+    let found_list: Vec<Agent> = [found]
+    let list = memory_model_agents(found_list, "{\"hiddenModels\":{},\"disabledAgents\":[]}")
+    let capture = memory_model_picker(list, [], "auto", "", "", false, .Capture)
+    let .Some(capture_view) = capture else { assert false; return }
+    assert capture_view.label == "Flash" && capture_view.effort_bound == false
+    assert capture_view.show_effort && capture_view.efforts == ["low", "medium"]
+    assert capture_view.shown_effort == "" && !capture_view.customized
+    let capture_options = memory_effort_options(capture_view)
+    assert capture_options.len() == 3u64
+    assert capture_options[0].id == "" && capture_options[0].label == "Default"
+    assert capture_options[1].id == "low" && capture_options[2].id == "medium"
+    let dream = memory_model_picker(list, [], "auto", "", "", false, .Dream)
+    let .Some(dream_view) = dream else { assert false; return }
+    assert dream_view.label == "Pro" && dream_view.efforts == ["medium", "high"]
+    let capture_low = memory_apply_effort_pick(list, [], "auto", "", "", false, .Capture, "low")
+    let .Some(capture_pick) = capture_low else { assert false; return }
+    assert capture_pick.provider == "test-agent" && capture_pick.model == "flash"
+    assert capture_pick.effort == "low" && !capture_pick.fast
+    let dream_high = memory_apply_effort_pick(list, [], "auto", "", "", false, .Dream, "high")
+    let .Some(dream_pick) = dream_high else { assert false; return }
+    assert dream_pick.provider == "test-agent" && dream_pick.model == "pro" && dream_pick.effort == "high"
+    let capture_after = memory_model_picker(list, [],
+        capture_pick.provider, capture_pick.model, capture_pick.effort,
+        capture_pick.fast, .Capture)
+    let .Some(captured) = capture_after else { assert false; return }
+    assert captured.shown_effort == "low" && captured.customized
+    let default_pick = memory_apply_effort_pick(list, [],
+        capture_pick.provider, capture_pick.model, capture_pick.effort,
+        capture_pick.fast, .Capture, "")
+    let .Some(restored) = default_pick else { assert false; return }
+    assert restored.provider == "test-agent" && restored.model == "flash" && restored.effort == ""
+    let same = memory_apply_effort_pick(list, [],
+        capture_pick.provider, capture_pick.model, capture_pick.effort,
+        capture_pick.fast, .Capture, "low")
+    assert same is .None
+    let none_options = memory_model_picker(list, [], "auto", "plain", "", false, .Capture)
+    let .Some(plain_view) = none_options else { assert false; return }
+    assert !plain_view.show_effort && plain_view.efforts.is_empty()
+    let .Some(reset) = memory_apply_model_pick(list, [], "auto", "", "", false, .Capture,
+        "test-agent", "plain", .Exact) else { assert false; return }
+    assert reset.model == "plain" && reset.effort == "" && reset.provider == "test-agent"
+}
+
+test "memory model picker follows model-bound family effort and preserves member on family re-pick" {
+    let families = "[{\"model\":\"pro\",\"label\":\"Pro family\",\"selectors\":[],\"bindings\":{\"effort\":\"model\",\"fast\":\"config\"},\"members\":[{\"model\":\"pro\",\"selections\":{},\"effort\":\"high\"},{\"model\":\"plain\",\"selections\":{},\"effort\":\"low\"}]}]"
+    let agent_value = mpt_agent("test-agent",
+        "[{\"id\":\"flash\",\"label\":\"Flash\"},{\"id\":\"pro\",\"label\":\"Pro\"},{\"id\":\"plain\",\"label\":\"Plain\"}]",
+        "[]", "{\"flash\":[\"low\",\"medium\"],\"pro\":[\"medium\",\"high\"],\"plain\":[]}",
+        families, "[]")
+    let .Some(found) = agent_value else { assert false; return }
+    let found_list: Vec<Agent> = [found]
+    let list = memory_model_agents(found_list, "{\"hiddenModels\":{},\"disabledAgents\":[]}")
+    let view = memory_model_picker(list, [], "auto", "", "", false, .Dream)
+    let .Some(dream) = view else { assert false; return }
+    assert dream.label == "Pro" && dream.effort_bound && dream.shown_effort == "high"
+    assert dream.efforts == ["low", "high"]
+    let options = memory_effort_options(dream)
+    assert options.len() == 2u64 && options[0].id == "low" && options[1].id == "high"
+    let picked = memory_apply_effort_pick(list, [], "auto", "", "", false, .Dream, "low")
+    let .Some(low) = picked else { assert false; return }
+    assert low.provider == "test-agent" && low.model == "plain" && low.effort == "" && !low.fast
+    let after = memory_model_picker(list, [], low.provider, low.model,
+        low.effort, low.fast, .Dream)
+    let .Some(plain) = after else { assert false; return }
+    assert plain.model == "plain" && plain.shown_effort == "low" && plain.label == "Plain"
+    let re_pick = memory_apply_model_pick(list, [], low.provider, low.model,
+        low.effort, low.fast, .Dream, "test-agent", "pro", .Family)
+    let .Some(kept) = re_pick else { assert false; return }
+    assert kept.provider == "test-agent" && kept.model == "plain" && kept.effort == ""
+    let entries = memory_model_picker_entries(list, [], "test-agent", "plain")
+    let family_rows = entries.filter { item => item.family }
+    assert family_rows.len() == 1u64 && family_rows[0].label == "Pro family"
+    assert family_rows[0].kind == "test-agent" && family_rows[0].model == "pro"
+    assert !(entries.any { item => item.model == "plain" && !item.family })
+    let exact = memory_apply_model_pick(list, [], low.provider, low.model,
+        low.effort, low.fast, .Dream, "test-agent", "pro", .Exact)
+    let .Some(pro) = exact else { assert false; return }
+    assert pro.model == "pro" && pro.effort == "" && !pro.fast
+}
+
+test "memory model picker labels hidden and default-hidden selected models instead of raw ids" {
+    let hidden_agent = mpt_agent("test-agent",
+        "[{\"id\":\"flash\",\"label\":\"Flash\"},{\"id\":\"pro\",\"label\":\"Pro\"},{\"id\":\"plain\",\"label\":\"Plain\"}]",
+        "[]", "{\"flash\":[\"low\",\"medium\"],\"pro\":[\"medium\",\"high\"],\"plain\":[]}",
+        "[]", "[\"pro\"]")
+    let .Some(found) = hidden_agent else { assert false; return }
+    let settings = "{\"hiddenModels\":{\"test-agent\":[\"flash\"]},\"disabledAgents\":[]}"
+    let found_list: Vec<Agent> = [found]
+    let list = memory_model_agents(found_list, settings)
+    let hidden = memory_hidden_models(settings)
+    let capture = memory_model_picker(list, hidden, "test-agent", "flash", "", false, .Capture)
+    let .Some(capture_view) = capture else { assert false; return }
+    assert capture_view.label == "Flash" && capture_view.model == "flash"
+    let dream = memory_model_picker(list, hidden, "test-agent", "pro", "", false, .Dream)
+    let .Some(dream_view) = dream else { assert false; return }
+    assert dream_view.label == "Pro" && dream_view.model == "pro"
+    let entries = memory_model_picker_entries(list, hidden, "test-agent", "flash")
+    assert entries.any { item => item.model == "flash" }
+    let plain_entries = memory_model_picker_entries(list, hidden, "", "")
+    assert plain_entries.any { item => item.model == "pro" }
+    let default_entries = memory_model_picker_entries(list, [], "", "")
+    assert !(default_entries.any { item => item.model == "pro" })
+    let disabled_settings = "{\"hiddenModels\":{},\"disabledAgents\":[\"test-agent\"]}"
+    let .Some(plain_agent) = mpt_test_agent() else { assert false; return }
+    let plain_list: Vec<Agent> = [plain_agent]
+    let none = memory_model_agents(plain_list, disabled_settings)
+    assert none.is_empty()
+}
+
+test "memory catalog payloads match strict v3 request schema and preserve edit fields" {
+    let schema = provide { std.sys.Host } { protocol.Schema.load(mpt_contract()?)? }
+    let status = protocol.memory_catalog_status_body("")
+    assert status == "{\"action\":\"status\"}"
+    assert protocol.memory_catalog_status_body("project-fixture-001") == "{\"action\":\"status\",\"projectId\":\"project-fixture-001\"}"
+    assert protocol.memory_catalog_list_body("p") == "{\"action\":\"list\",\"projectId\":\"p\"}"
+    let delete = protocol.memory_catalog_delete_body("m-1", "")
+    assert delete is .Some("{\"action\":\"delete\",\"id\":\"m-1\"}")
+    let delete_project = protocol.memory_catalog_delete_body("m-1", "p")
+    assert delete_project is .Some("{\"action\":\"delete\",\"id\":\"m-1\",\"projectId\":\"p\"}")
+    assert protocol.memory_catalog_delete_body("", "").is_none()
+    let create = protocol.memory_catalog_save_create_body("global", .None, "user", "Use bun", true)
+    let .Some(create_body) = create else { assert false; return }
+    assert create_body == "{\"action\":\"save\",\"entry\":{\"scope\":\"global\",\"category\":\"user\",\"summary\":\"Use bun\",\"body\":\"Use bun\",\"polarity\":\"positive\",\"pinned\":true}}"
+    let create_project = protocol.memory_catalog_save_create_body("project", .Some("p"), "project", "Rule", false)
+    let .Some(project_body) = create_project else { assert false; return }
+    assert project_body.contains("\"projectId\":\"p\"") && project_body.contains("\"category\":\"project\"")
+    assert protocol.memory_catalog_save_create_body("bad", .None, "user", "x", false).is_none()
+    assert protocol.memory_catalog_save_create_body("global", .None, "bad", "x", false).is_none()
+    assert protocol.memory_catalog_save_create_body("global", .None, "user", "   ", false).is_none()
+    let existing = protocol.MemoryEntry {
+        id: "m-1", scope: "project", project_id: .Some("p"), category: "project",
+        summary: "Old summary", body: "Captured quote", polarity: "fact", quote: .Some("keep me"),
+        pinned: false
+    }
+    let edit = protocol.memory_catalog_save_edit_body(existing, "project", .Some("p"), "project", "New summary", true)
+    let .Some(edit_body) = edit else { assert false; return }
+    assert edit_body.contains("\"id\":\"m-1\"") && edit_body.contains("\"summary\":\"New summary\"")
+    assert edit_body.contains("\"body\":\"Captured quote\"") && edit_body.contains("\"polarity\":\"fact\"")
+    assert edit_body.contains("\"quote\":\"keep me\"") && edit_body.contains("\"pinned\":true")
+    assert edit_body.contains("\"projectId\":\"p\"")
+    let same_body = protocol.MemoryEntry {
+        id: "m-2", scope: "global", project_id: .None, category: "user",
+        summary: "Old", body: "Old", polarity: "positive", quote: .None
+    }
+    let edit2 = protocol.memory_catalog_save_edit_body(same_body, "global", .None, "user", "New", false)
+    let .Some(edit2_body) = edit2 else { assert false; return }
+    assert edit2_body.contains("\"summary\":\"New\"") && edit2_body.contains("\"body\":\"New\"")
+    assert edit2_body.contains("\"projectId\":null") && edit2_body.contains("\"quote\":null")
+    let pin = protocol.memory_catalog_save_pin_body(existing, true)
+    let .Some(pin_body) = pin else { assert false; return }
+    assert pin_body.contains("\"pinned\":true") && pin_body.contains("\"summary\":\"Old summary\"")
+    assert pin_body.contains("\"body\":\"Captured quote\"")
+    for body in [create_body, project_body, edit_body, edit2_body, pin_body,
+        protocol.memory_catalog_delete_body("m-1", "p") ?? ""] {
+        let projected = protocol.Schema.project(schema, "route.memory-catalog.request", body)?
+        assert !projected.is_empty()
+    }
+    let bad = "{\"action\":\"status\",\"repoKey\":\"x\"}"
+    let rejected: Option<str> = try protocol.Schema.project(schema, "route.memory-catalog.request", bad)
+    assert rejected.is_none()
+}
+
+test "memory catalog body keeps repoKey out of strict entry saves and validates edit category" {
+    let existing = protocol.MemoryEntry {
+        id: "m-repo", scope: "project", project_id: .None, repo_key: .Some("github.com/acme/app"),
+        category: "user", summary: "Keep ledger", body: "Keep ledger", polarity: "positive", quote: .None
+    }
+    assert memory_resolve_category(.None, "global") == "user"
+    assert memory_resolve_category(.None, "project") == "project"
+    assert memory_resolve_category(.Some(existing.clone()), "global") == "user"
+    assert memory_resolve_category(.Some(existing.clone()), "project") == "user"
+    let project_entry = protocol.MemoryEntry {
+        id: "m-p", scope: "project", project_id: .Some("p"), category: "project",
+        summary: "Rule", body: "Rule", polarity: "positive", quote: .None
+    }
+    assert memory_resolve_category(.Some(project_entry.clone()), "global") == "user"
+    assert memory_resolve_category(.Some(project_entry.clone()), "project") == "project"
+    let edit = protocol.memory_catalog_save_edit_body(existing, "project", .None, "project", "Updated", false)
+    let .Some(body) = edit else { assert false; return }
+    assert !body.contains("repoKey") && body.contains("\"projectId\":null")
+    assert body.contains("\"category\":\"project\"")
+    let pin = protocol.memory_catalog_save_pin_body(project_entry, true)
+    let .Some(pin_body) = pin else { assert false; return }
+    assert !pin_body.contains("repoKey") && pin_body.contains("\"pinned\":true")
+}
+
+test "memory catalog status scopes reads by host epoch and retires stale replies" {
+    let c = provide { std.sys.Host } { mpt_connection()? }
+    provide { std.sys.Host } { mpt_set_memory(mut c, mpt_memory(true))? }
+    let page = MemoryPageState.new()
+    page.enter(mut c, true, "")
+    assert page.active && page.can_manage && page.status_started
+    let .Some(status_req) = c.take() else { assert false; return }
+    assert status_req.operation == "memory-catalog"
+    assert std.json.Cursor.new(status_req.body).field("action")?.as_str()? == "status"
+    assert std.json.Cursor.new(status_req.body).get_field("projectId")?.is_none()
+    assert c.accept(status_req, 200, mpt_status(12, 2, 1, "dream-1", "Promoted 2. Suggested 1 skill."), "")
+    let now = c.wall_ms.to_u64()
+    page.update(mut c, Preferences {}, true, "", now)
+    let .Some(found) = page.status.clone() else { assert false; return }
+    assert found.entry_count == 12u64 && found.pending_candidates == 2u64
+    assert found.suggestion_count == 1u64 && found.last_dream_run_id == "dream-1"
+    assert found.last_dream_summary == "Promoted 2. Suggested 1 skill."
+    assert !page.status_error && !page.status_loading
+    // Stale reply from a replaced generation is consumed without publishing.
+    page.start_status(mut c)
+    let .Some(first) = c.take() else { assert false; return }
+    page.start_status(mut c)
+    assert c.accept(first, 200, mpt_status(99, 0, 0, "", ""), "")
+    let .Some(second) = c.take() else { assert false; return }
+    page.update(mut c, Preferences {}, true, "", now)
+    let .Some(kept) = page.status.clone() else { assert false; return }
+    assert kept.entry_count == 12u64
+    assert c.accept(second, 500, "{\"code\":\"database_error\"}", "")
+    page.update(mut c, Preferences {}, true, "", now)
+    let .Some(kept2) = page.status.clone() else { assert false; return }
+    assert page.status_error && kept2.entry_count == 12u64
+    // Leaving the page releases outstanding reads; the late reply never returns.
+    page.start_status(mut c)
+    let .Some(pending) = c.take() else { assert false; return }
+    page.leave(mut c)
+    assert !page.active && page.pending.is_empty()
+    assert c.accept(pending, 200, mpt_status(500, 0, 0, "", ""), "")
+    page.enter(mut c, true, "")
+    let .Some(fresh) = c.take() else { assert false; return }
+    assert c.accept(fresh, 200, mpt_status(3, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", now)
+    let .Some(value) = page.status.clone() else { assert false; return }
+    assert value.entry_count == 3u64
+    // A host/epoch switch resets the page.
+    c.disconnect()
+    let next = provide { std.sys.Host } { mpt_connection()? }
+    page.update(mut next, Preferences {}, false, "project-fixture-001", now)
+    assert page.host == next.host_id && page.epoch == next.epoch && !page.local
+    assert page.project_id == "project-fixture-001" && page.status is .None
+}
+
+test "memory catalog unavailable without operate scope and settings writes require live permission" {
+    let c = provide { std.sys.Host } { mpt_connection()? }
+    provide { std.sys.Host } { mpt_set_memory(mut c, mpt_memory(true))? }
+    c.scopes = 1u64
+    c.refresh_picker()?
+    let page = MemoryPageState.new()
+    page.enter(mut c, true, "")
+    assert !page.can_manage && c.take().is_none()
+    assert !page.open_catalog(mut c)
+    assert page.status is .None
+    let prefs = Preferences {}
+    assert !page.change_settings(mut c, mut prefs, .Enabled(true))
+    assert !prefs.pending && prefs.failed
+    // Restoring operate scope enables commands.
+    c.scopes = protocol.ALL_SCOPES
+    c.refresh_picker()?
+    page.update(mut c, prefs, true, "", 0)
+    assert page.can_manage && page.status_started
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "memory-catalog"
+}
+
+test "memory settings write sends full normalized patch only after host success" {
+    let c = provide { std.sys.Host } { mpt_connection()? }
+    provide { std.sys.Host } { mpt_set_memory(mut c, mpt_memory(false))? }
+    let page = MemoryPageState.new()
+    page.enter(mut c, true, "")
+    let .Some(status_req) = c.take() else { assert false; return }
+    assert c.accept(status_req, 200, mpt_status(0, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    let prefs = Preferences {}
+    assert page.child_disabled()
+    assert page.change_settings(mut c, mut prefs, .CaptureTiming("custom"))
+    assert prefs.pending && prefs.key == "memory"
+    // Optimistic projection is untouched: the host has not answered yet.
+    assert page.settings.enabled == false && page.settings.capture_timing == "settle-2m"
+    let .Some(write) = c.take() else { assert false; return }
+    assert write.operation == "settings-write"
+    let body = std.json.Cursor.new(write.body)
+    assert body.get_field("memory")?.is_some()
+    let memory = body.field("memory")?
+    assert memory.field("enabled")?.as_bool()? == false
+    assert memory.field("captureTiming")?.as_str()? == "custom"
+    assert memory.field("captureCustomMinutes")?.as_u64()? == 10
+    assert memory.field("learning")?.as_bool()? == true
+    let updated = "{\"enabled\":true,\"learning\":false,\"syncEnabled\":true,\"captureTiming\":\"custom\",\"captureCustomMinutes\":45,\"deletePolicy\":\"spool\",\"dreamCadence\":\"daily\",\"suggestSkills\":true,\"skillThreshold\":3,\"sessionTokenBudget\":2000,\"archiveUnusedDays\":60,\"suppressNative\":false,\"captureProvider\":\"auto\",\"captureModel\":\"\",\"captureEffort\":\"\",\"captureFast\":false,\"dreamProvider\":\"auto\",\"dreamModel\":\"\",\"dreamEffort\":\"\",\"dreamFast\":false}"
+    let response = provide { std.sys.Host } { mpt_settings_response(updated)? }
+    assert c.accept(write, 200, response, "")
+    prefs.complete(mut c)
+    assert !prefs.pending && !prefs.failed && prefs.ticket == 0u64
+    page.update(mut c, prefs, true, "", 0)
+    assert page.settings_ready && page.settings.enabled && !page.settings.learning
+    assert page.settings.capture_timing == "custom" && page.settings.capture_custom_minutes == 45
+    assert !page.child_disabled()
+    // Failure keeps the prior projection and reports failed without closing.
+    let failed_prefs = Preferences {}
+    assert page.change_settings(mut c, mut failed_prefs, .Enabled(false))
+    let .Some(failed_write) = c.take() else { assert false; return }
+    assert c.accept(failed_write, 500, "{\"code\":\"settings_conflict\"}", "")
+    failed_prefs.complete(mut c)
+    assert !failed_prefs.pending && failed_prefs.failed
+    page.update(mut c, failed_prefs, true, "", 0)
+    assert page.settings.enabled
+    // Non-memory keys are rejected by the preferences boundary.
+    let other = Preferences {}
+    assert !other.start(mut c, "privacy", "true")
+}
+
+test "memory catalog filters, resolves project labels and pages 100 rows with Show more" {
+    let c = provide { std.sys.Host } { mpt_connection()? }
+    c.workspace.projects.clear()
+    c.workspace.projects.push(Project { id: "__lightcode_home__", name: "Home", path: "", location: "{}", raw: "{}" })
+    c.workspace.projects.push(Project { id: "proj-poracode", name: "Poracode", path: "/w", location: "{}", raw: "{}" })
+    c.workspace.projects.push(Project { id: "proj-empty", name: "EmptyApp", path: "/e", location: "{}", raw: "{}" })
+    provide { std.sys.Host } { mpt_set_memory(mut c, mpt_memory(true))? }
+    let page = MemoryPageState.new()
+    page.enter(mut c, true, "")
+    let .Some(status_req) = c.take() else { assert false; return }
+    assert c.accept(status_req, 200, mpt_status(3, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert page.open_catalog(mut c)
+    let .Some(list_req) = c.take() else { assert false; return }
+    assert list_req.operation == "memory-catalog"
+    assert std.json.Cursor.new(list_req.body).field("action")?.as_str()? == "list"
+    let entries = [mpt_entry("m-project", "project", "proj-poracode", "", "project",
+            "Memory settings are available on Electron, desktop web, and compact mobile web.",
+            "Memory settings are available on Electron, desktop web, and compact mobile web.",
+            false, false, "2026-01-01T00:00:00.000Z"),
+        mpt_entry("m-repo-fallback", "project", "missing-project", "github.com/acme/alpha-service",
+            "feedback", "Prefer explicit SQL migrations for schema changes.",
+            "Prefer explicit SQL migrations for schema changes.", true, true, "2026-01-01T00:00:00.000Z"),
+        mpt_entry("m-global", "global", "", "", "user", "Works in CET timezone.",
+            "Works in CET timezone.", false, false, "2026-01-01T00:00:00.000Z")]
+    assert c.accept(list_req, 200, mpt_list_json(entries), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    let .Some(list) = page.entries.clone() else { assert false; return }
+    assert list.len() == 3u64
+    assert page.total_count == 3u64 && page.visible_count == 3u64
+    assert page.labels.len() == 3u64
+    let .Some(label0) = page.labels[0] else { assert false; return }
+    let .Some(label1) = page.labels[1] else { assert false; return }
+    assert label0 == "Poracode" && label1 == "acme/alpha-service"
+    assert page.labels[2] is .None
+    assert memory_format_repo_key("/github.com/acme/app/") == "acme/app"
+    assert memory_format_repo_key("local/repo") == "local/repo"
+    assert memory_entry_scope_key(protocol.memory_entry_parse(entries[0]) ?? protocol.MemoryEntry { id:"",scope:"global",category:"user",summary:"",body:"" }) == "project:proj-poracode"
+    let options = memory_scope_options(page, c)
+    assert options.len() == 5u64
+    assert options[0].id == "__all__" && options[1].id == "__global__"
+    assert options[2].id == "project:proj-poracode" && options[2].label == "Poracode"
+    assert options[3].id == "project:proj-empty" && options[4].id == "project:missing-project"
+    assert options[4].label == "acme/alpha-service"
+    // Search matches summary, body and resolved project label case-insensitively.
+    page.set_query(c, "PORACODE")
+    assert page.visible_count == 1u64 && page.filtered_active
+    assert page.visible_indices[0] == 0u64
+    page.set_query(c, "sql migrations")
+    assert page.visible_count == 1u64 && page.visible_indices[0] == 1u64
+    page.set_query(c, "something else")
+    assert page.visible_count == 0u64
+    page.clear_search(c)
+    assert page.visible_count == 3u64 && !page.filtered_active
+    // Scope filter narrows to a project, then EmptyApp yields no results; Clear filters resets.
+    page.set_scope_filter(c, "project:proj-empty")
+    assert page.visible_count == 0u64 && page.active_scope == "project:proj-empty"
+    page.clear_filters(c)
+    assert page.visible_count == 3u64 && page.active_scope == "__all__" && page.query.is_empty()
+    page.set_scope_filter(c, "project:proj-poracode")
+    assert page.visible_count == 1u64 && page.visible_indices[0] == 0u64
+    page.set_scope_filter(c, "project:gone")
+    assert page.active_scope == "__all__" && page.visible_count == 3u64
+    // 130 rows chunk at 100; search spans all rows; Show more reveals the remainder and keeps the page after refresh.
+    let many: Vec<str> = []
+    for i in 0..130u64 {
+        let summary = "Catalog memory entry #${i + 1}"
+        many.push(mpt_entry("m-$i", "global", "", "", "user", summary, summary, false, false, "2026-01-01T00:00:00.000Z"))
+    }
+    page.start_status(mut c)
+    let .Some(intro) = c.take() else { assert false; return }
+    assert c.accept(intro, 200, mpt_status(130, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    page.query = ""
+    page.close_catalog(mut c)
+    assert page.open_catalog(mut c)
+    let .Some(req2) = c.take() else { assert false; return }
+    assert c.accept(req2, 200, mpt_list_json(many), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert page.total_count == 130u64 && page.visible_len() == 100u64 && page.chunked()
+    assert !(page.visible_indices.slice(0, page.visible_len()).contains(124u64))
+    page.set_query(c, "#125")
+    assert page.visible_count == 1u64 && page.visible_indices[0] == 124u64 && !page.chunked()
+    page.clear_search(c)
+    assert page.visible_len() == 100u64 && !(page.visible_indices.slice(0, page.visible_len()).contains(124u64))
+    page.show_more(c)
+    assert page.visible_len() == 130u64 && !page.chunked() && page.page_key == page.filter_key
+    assert page.page_limit == 200u64
+    // A pin refresh keeps the expanded page.
+    page.start_status(mut c)
+    let .Some(pin_status) = c.take() else { assert false; return }
+    assert c.accept(pin_status, 200, mpt_status(130, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert page.visible_len() == 130u64
+}
+
+test "memory catalog editor add edit pin and delete send exact payloads and handle failures" {
+    let c = provide { std.sys.Host } { mpt_connection()? }
+    provide { std.sys.Host } { mpt_set_memory(mut c, mpt_memory(true))? }
+    let page = MemoryPageState.new()
+    page.enter(mut c, true, "")
+    let .Some(status_req) = c.take() else { assert false; return }
+    assert c.accept(status_req, 200, mpt_status(0, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert page.open_catalog(mut c)
+    let .Some(list_req) = c.take() else { assert false; return }
+    assert c.accept(list_req, 200, mpt_list_json([]), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    let .Some(empty) = page.entries.clone() else { assert false; return }
+    assert empty.is_empty()
+    assert page.open_editor_add(c)
+    let .Some(editor) = page.editor.clone() else { assert false; return }
+    assert editor.scope_value == "__global__"
+    page.set_editor_pinned(true)
+    assert page.submit_editor(mut c, "  Use strict TypeScript checks  ")
+    assert page.saving_editor && page.editor_error == false && page.editor is .Some(_)
+    let .Some(save_req) = c.take() else { assert false; return }
+    assert save_req.operation == "memory-catalog"
+    let save_body = std.json.Cursor.new(save_req.body)
+    assert save_body.field("action")?.as_str()? == "save"
+    let entry = save_body.field("entry")?
+    assert entry.field("scope")?.as_str()? == "global"
+    assert entry.field("category")?.as_str()? == "user"
+    assert entry.field("summary")?.as_str()? == "Use strict TypeScript checks"
+    assert entry.field("body")?.as_str()? == "Use strict TypeScript checks"
+    assert entry.field("polarity")?.as_str()? == "positive"
+    assert entry.field("pinned")?.as_bool()?
+    assert entry.get_field("projectId")?.is_none() && entry.get_field("id")?.is_none()
+    let created = mpt_entry("m-new", "global", "", "", "user",
+        "Use strict TypeScript checks", "Use strict TypeScript checks", true, false, "2026-01-01T00:00:00.000Z")
+    // Before the host answers the editor stays open and the catalog has not refreshed.
+    assert c.take().is_none()
+    assert c.accept(save_req, 200, mpt_save_json(created), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert !page.saving_editor && page.editor is .None && !page.editor_error
+    assert page.query == ""
+    let .Some(refresh_list) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(refresh_list.body).field("action")?.as_str()? == "list"
+    assert c.accept(refresh_list, 200, mpt_list_json([created.clone()]), "")
+    let .Some(refresh_status) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(refresh_status.body).field("action")?.as_str()? == "status"
+    assert c.accept(refresh_status, 200, mpt_status(1, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    let .Some(one) = page.entries.clone() else { assert false; return }
+    assert one.len() == 1u64
+    // Edit preserves distinct body and quote; failure leaves editor open with error.
+    let original = mpt_entry("m-edit", "project", "project-fixture-001", "", "project",
+        "Old summary", "Original captured user quote", false, false, "2026-01-01T00:00:00.000Z")
+    assert page.open_editor_edit(c, "m-new")
+    let .Some(edit_ed) = page.editor.clone() else { assert false; return }
+    assert edit_ed.mode == "edit" && edit_ed.scope_value == "__global__"
+    assert page.submit_editor(mut c, "Updated summary")
+    let .Some(edit_req) = c.take() else { assert false; return }
+    let edit_entry = std.json.Cursor.new(edit_req.body).field("entry")?
+    assert edit_entry.field("id")?.as_str()? == "m-new"
+    assert edit_entry.field("summary")?.as_str()? == "Updated summary"
+    assert edit_entry.field("pinned")?.as_bool()?
+    assert c.accept(edit_req, 500, "{\"code\":\"conflict\"}", "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert !page.saving_editor && page.editor_error && page.editor is .Some(_)
+    assert page.close_editor()
+    assert page.focus_target == "edit:m-new" && page.editor is .None
+    assert page.take_focus_target() == "edit:m-new"
+    // Pin toggle sends full entry payload and refreshes both views.
+    assert page.toggle_pin(mut c, "m-new")
+    let .Some(pin_req) = c.take() else { assert false; return }
+    let pin_entry = std.json.Cursor.new(pin_req.body).field("entry")?
+    assert pin_entry.field("id")?.as_str()? == "m-new" && !pin_entry.field("pinned")?.as_bool()?
+    assert !page.toggle_pin(mut c, "missing")
+    assert c.accept(pin_req, 200, mpt_save_json(mpt_entry("m-new", "global", "", "", "user",
+        "Updated summary", "Updated summary", false, false, "2026-01-01T00:00:00.000Z")), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    let .Some(list2) = c.take() else { assert false; return }
+    assert c.accept(list2, 200, mpt_list_json([created.clone(), original.clone()]), "")
+    let .Some(status2) = c.take() else { assert false; return }
+    assert c.accept(status2, 200, mpt_status(2, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    // Delete requires confirmation, sends id and refreshes; failure raises catalog error.
+    page.ask_delete("m-edit")
+    assert page.delete_confirm_id == "m-edit"
+    assert page.confirm_delete(mut c)
+    let .Some(delete_req) = c.take() else { assert false; return }
+    assert delete_req.body == "{\"action\":\"delete\",\"id\":\"m-edit\"}"
+    assert page.delete_confirm_id == ""
+    assert c.accept(delete_req, 200, mpt_delete_json(), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    let .Some(list3) = c.take() else { assert false; return }
+    assert c.accept(list3, 200, mpt_list_json([created]), "")
+    let .Some(status3) = c.take() else { assert false; return }
+    assert c.accept(status3, 200, mpt_status(1, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    let .Some(out) = page.entries.clone() else { assert false; return }
+    assert out.len() == 1u64
+    assert page.toggle_pin(mut c, "m-new")
+    let .Some(bad_pin) = c.take() else { assert false; return }
+    assert c.accept(bad_pin, 500, "{\"code\":\"refused\"}", "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert page.catalog_error
+    // Close is ignored while the editor is open; explicit close restores focus.
+    page.open_editor_add(c)
+    assert !page.close_catalog(mut c)
+    assert page.close_editor()
+    assert page.focus_target == "add"
+    assert page.close_catalog(mut c) && !page.catalog_open && page.entries is .None
+}
+
+test "memory catalog project scope save defaults and unresolved edit keep creator scope" {
+    let c = provide { std.sys.Host } { mpt_connection()? }
+    provide { std.sys.Host } { mpt_set_memory(mut c, mpt_memory(true))? }
+    let page = MemoryPageState.new()
+    page.enter(mut c, true, "")
+    let .Some(status_req) = c.take() else { assert false; return }
+    assert c.accept(status_req, 200, mpt_status(0, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert page.open_catalog(mut c)
+    let .Some(list_req) = c.take() else { assert false; return }
+    let repo_entry = mpt_entry("m-repo", "project", "gone", "github.com/acme/alpha", "project",
+        "Repo rule", "Repo rule", false, false, "2026-01-01T00:00:00.000Z")
+    assert c.accept(list_req, 200, mpt_list_json([repo_entry.clone()]), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    // Filtering by project keeps a newly created project-scoped memory visible.
+    page.set_scope_filter(c, "project:project-fixture-001")
+    assert page.open_editor_add(c)
+    let .Some(ed) = page.editor.clone() else { assert false; return }
+    assert ed.scope_value == "project-fixture-001"
+    assert page.submit_editor(mut c, "Project rule")
+    let .Some(save) = c.take() else { assert false; return }
+    let entry = std.json.Cursor.new(save.body).field("entry")?
+    assert entry.field("scope")?.as_str()? == "project"
+    assert entry.field("projectId")?.as_str()? == "project-fixture-001"
+    assert entry.field("category")?.as_str()? == "project"
+    let created = mpt_entry("m-proj", "project", "project-fixture-001", "", "project",
+        "Project rule", "Project rule", false, false, "2026-01-01T00:00:00.000Z")
+    assert c.accept(save, 200, mpt_save_json(created), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert page.active_scope == "project:project-fixture-001"
+    let .Some(list2) = c.take() else { assert false; return }
+    assert c.accept(list2, 200, mpt_list_json([repo_entry.clone(), mpt_entry("m-proj", "project", "project-fixture-001", "", "project", "Project rule", "Project rule", false, false, "2026-01-01T00:00:00.000Z")]), "")
+    let .Some(status2) = c.take() else { assert false; return }
+    assert c.accept(status2, 200, mpt_status(2, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    // Save into another scope resets an incompatible active filter.
+    page.set_scope_filter(c, "project:project-fixture-001")
+    page.open_editor_add(c)
+    page.set_editor_scope("__global__")
+    assert page.submit_editor(mut c, "Global rule")
+    let .Some(save2) = c.take() else { assert false; return }
+    assert c.accept(save2, 200, mpt_save_json(mpt_entry("m-global2", "global", "", "", "user",
+        "Global rule", "Global rule", false, false, "2026-01-01T00:00:00.000Z")), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert page.active_scope == "__all__" && page.scope_filter == "__all__"
+    let .Some(list3) = c.take() else { assert false; return }
+    assert c.accept(list3, 200, mpt_list_json([]), "")
+    let .Some(status3) = c.take() else { assert false; return }
+    assert c.accept(status3, 200, mpt_status(0, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    // Unresolved project edit keeps its unresolved scope option and original projectId.
+    page.close_catalog(mut c)
+    assert page.open_catalog(mut c)
+    let .Some(list4) = c.take() else { assert false; return }
+    assert c.accept(list4, 200, mpt_list_json([repo_entry]), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert page.open_editor_edit(c, "m-repo")
+    let .Some(unresolved) = page.editor.clone() else { assert false; return }
+    assert unresolved.scope_value == "__unresolved_project__"
+    let editor_options = memory_editor_scope_options(page, c)
+    assert editor_options.len() == 3u64 && editor_options[1].id == "__unresolved_project__"
+    assert editor_options[1].label == "acme/alpha"
+    assert page.submit_editor(mut c, "Repo rule updated")
+    let .Some(save3) = c.take() else { assert false; return }
+    let edit_entry = std.json.Cursor.new(save3.body).field("entry")?
+    assert edit_entry.field("projectId")?.as_str()? == "gone"
+    assert edit_entry.field("category")?.as_str()? == "project"
+}
+
+test "memory local actions emit typed device requests and apply results only for the current scope" {
+    let c = provide { std.sys.Host } { mpt_connection()? }
+    provide { std.sys.Host } { mpt_set_memory(mut c, mpt_memory(true))? }
+    let page = MemoryPageState.new()
+    page.enter(mut c, true, "")
+    let .Some(status_req) = c.take() else { assert false; return }
+    assert c.accept(status_req, 200, mpt_status(2, 1, 0, "dream-1", "Promoted 1."), "")
+    let now = c.wall_ms.to_u64()
+    page.update(mut c, Preferences {}, true, "", now)
+    assert page.start_dream(mut c, now)
+    assert page.dreaming && page.dream_elapsed_sec(now) == 0u64
+    let .Some(dream_req) = page.take_device_request() else { assert false; return }
+    assert dream_req.kind == state.MemoryDeviceKind.Dream && dream_req.host == page.host
+    assert dream_req.payload == "{\"action\":\"dream\"}"
+    assert page.device_pending()
+    // Dreaming blocks undo; progress text reports elapsed seconds.
+    assert !page.start_undo(mut c)
+    page.update(mut c, Preferences {}, true, "", now + 3000u64)
+    assert page.dream_elapsed_sec(now + 3000u64) == 3u64
+    assert page.device_complete(mut c, dream_req.id, true, "{\"report\":\"Promoted 2. Suggested 0 skills.\"}", now + 3000u64)
+    assert !page.dreaming
+    let .Some(notice) = page.notice.clone() else { assert false; return }
+    assert notice.code == "dream-ok" && notice.arg == "Promoted 2. Suggested 0 skills."
+    assert notice.text == "Dream finished: Promoted 2. Suggested 0 skills."
+    let .Some(after_dream_status) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(after_dream_status.body).field("action")?.as_str()? == "status"
+    assert c.accept(after_dream_status, 200, mpt_status(2, 1, 0, "dream-2", "Promoted 2."), "")
+    page.update(mut c, Preferences {}, true, "", now + 4000u64)
+    // Undo uses the refreshed run id and reports failure without claiming success.
+    assert page.start_undo(mut c)
+    assert page.undoing
+    let .Some(undo_req) = page.take_device_request() else { assert false; return }
+    assert undo_req.kind == state.MemoryDeviceKind.Undo && undo_req.run_id == "dream-2"
+    assert undo_req.payload == "{\"action\":\"undo\",\"runId\":\"dream-2\"}"
+    assert page.device_complete(mut c, undo_req.id, false, "{\"code\":\"busy\"}", now + 5000u64)
+    assert !page.undoing
+    let .Some(undo_failed) = page.notice.clone() else { assert false; return }
+    assert undo_failed.code == "undo-fail" && undo_failed.arg == "busy"
+    assert undo_failed.text == "Couldn't undo the last Dream run: busy"
+    // A stale epoch result is ignored and cannot publish success.
+    assert page.start_dream(mut c, now + 6000u64)
+    let .Some(stale) = page.take_device_request() else { assert false; return }
+    page.bind(mut c, true, "")
+    c.epoch += 1
+    page.update(mut c, Preferences {}, true, "", now + 7000u64)
+    assert page.device_inflight.is_empty()
+    assert !page.device_complete(mut c, stale.id, true, "{\"report\":\"late\"}", now + 8000u64)
+    // Browser/remote scope never exposes local device actions.
+    let web = MemoryPageState.new()
+    web.enter(mut c, false, "")
+    assert !web.local && !web.start_dream(mut c, 0) && !web.start_sync_export(mut c, "{}")
+    assert !web.sync_now(mut c)
+    // Typed sync device bodies validate exported state and merge results.
+    let state_json = "{\"entries\":[],\"tombstones\":[]}"
+    let export = protocol.memory_device_sync_export_body("{}")
+    assert export is .Some("{\"action\":\"sync-export\",\"projectRepoKeys\":{}}")
+    let merge = protocol.memory_device_sync_merge_body(state_json, "{\"p\":\"repo\"}")
+    assert merge is .Some("{\"action\":\"sync-merge\",\"state\":{\"entries\":[],\"tombstones\":[]},\"projectRepoKeys\":{\"p\":\"repo\"}}")
+    let merged = protocol.memory_device_sync_merge_parse("{\"synced\":true,\"changed\":true,\"state\":{\"entries\":[],\"tombstones\":[]}}")
+    let .Some(result) = merged else { assert false; return }
+    assert result.synced && result.changed && result.state == state_json
+    assert protocol.memory_device_sync_merge_parse("{\"synced\":false,\"changed\":false,\"state\":{\"entries\":[],\"tombstones\":[]}}") is .None
+    assert protocol.memory_device_dream_report("{\"report\":\"Done\",\"runId\":\"r\"}") is .Some("Done")
+    assert protocol.memory_device_dream_report("{}") is .Some("")
+    assert protocol.memory_error_text("{\"message\":\"Wait for dream\",\"code\":\"busy\"}") == "Wait for dream"
+    assert protocol.memory_error_text("{\"code\":\"busy\"}") == "busy"
+    assert protocol.memory_error_text("offline") == "offline"
+    assert protocol.memory_error_text("") == "host-error"
+}
+
+test "memory sync and notice rules report skipped, updated and failure outcomes" {
+    let empty = memory_sync_notice(0, 0, false, [], [])
+    assert empty.kind == "info" && empty.code == "sync-empty"
+    assert empty.text == "No online paired hosts to sync with."
+    let skipped = memory_sync_notice(1, 0, false, ["Mac Studio"], [])
+    assert skipped.kind == "warning" && skipped.code == "sync-skip"
+    assert skipped.text == "Skipped Mac Studio — memory or sync is turned off there."
+    let updated = memory_sync_notice(1, 1, true, [], [])
+    assert updated.kind == "success" && updated.code == "sync-updated" && updated.count == 1u64
+    assert updated.text == "Synced with 1 host; memories updated."
+    let multi = memory_sync_notice(3, 2, true, ["Off"], ["Node"])
+    assert multi.kind == "warning" && multi.count == 2u64
+    assert multi.text == "Synced with 2 hosts; memories updated. Skipped Off (memory or sync off). Failed: Node."
+    let current = memory_sync_notice(2, 2, false, [], [])
+    assert current.kind == "success" && current.code == "sync-current"
+    assert current.text == "Up to date across 2 hosts."
+    let single = memory_sync_notice(1, 1, false, [], [])
+    assert single.text == "Up to date with 1 host."
+    // Production sync_now reports no paired hosts and refreshes status without device actions.
+    let c = provide { std.sys.Host } { mpt_connection()? }
+    provide { std.sys.Host } { mpt_set_memory(mut c, mpt_memory(true))? }
+    let page = MemoryPageState.new()
+    page.enter(mut c, true, "")
+    let .Some(status_req) = c.take() else { assert false; return }
+    assert c.accept(status_req, 200, mpt_status(0, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert page.sync_now(mut c)
+    let .Some(no_peers) = page.notice.clone() else { assert false; return }
+    assert no_peers.code == "sync-empty"
+    assert page.take_device_request() is .None
+    let .Some(refresh) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(refresh.body).field("action")?.as_str()? == "status"
+    // Sync export result narrows and reports no paired hosts; failure reports error.
+    assert c.accept(refresh, 200, mpt_status(0, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert page.start_sync_export(mut c, "{}")
+    let .Some(export_req) = page.take_device_request() else { assert false; return }
+    assert page.device_complete(mut c, export_req.id, true, "{\"entries\":[],\"tombstones\":[]}", 0)
+    assert !page.syncing
+    let .Some(exported) = page.notice.clone() else { assert false; return }
+    assert exported.code == "sync-empty"
+    let .Some(status2) = c.take() else { assert false; return }
+    assert c.accept(status2, 200, mpt_status(0, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert page.start_sync_export(mut c, "{}")
+    let .Some(export_fail) = page.take_device_request() else { assert false; return }
+    assert page.device_complete(mut c, export_fail.id, false, "offline", 0)
+    assert !page.syncing
+    let .Some(failed) = page.notice.clone() else { assert false; return }
+    assert failed.code == "sync-fail"
+    assert failed.text == "Couldn't sync memories: offline"
+    page.set_sync_progress("syncing", 1, 2, "Studio")
+    assert page.sync_phase == "syncing" && page.sync_current == 1u64 && page.sync_host == "Studio"
+}
+
+test "memory catalog filters and paging obey invariants under generated entry sets" {
+    let c = provide { std.sys.Host } { mpt_connection()? }
+    c.workspace.projects.clear()
+    c.workspace.projects.push(Project { id: "pa", name: "Alpha App", path: "/a", location: "{}", raw: "{}" })
+    c.workspace.projects.push(Project { id: "pb", name: "Beta Kit", path: "/b", location: "{}", raw: "{}" })
+    provide { std.sys.Host } { mpt_set_memory(mut c, mpt_memory(true))? }
+    let page = MemoryPageState.new()
+    page.enter(mut c, true, "")
+    let .Some(status_req) = c.take() else { assert false; return }
+    assert c.accept(status_req, 200, mpt_status(0, 0, 0, "", ""), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert page.open_catalog(mut c)
+    let .Some(list_req) = c.take() else { assert false; return }
+    let many: Vec<str> = []
+    let seed = 0x123456789ABCDEFu64
+    for i in 0..160u64 {
+        let r = mpt_rng_next(mut seed)
+        let scope = if r % 3u64 == 0u64 { "global" } else { "project" }
+        let project = if scope == "project" { if r % 2u64 == 0u64 { "pa" } else { "pb" } } else { "" }
+        let category = if r % 5u64 == 0u64 { "feedback" } else if r % 7u64 == 0u64 { "reference" } else { "user" }
+        let summary = "Entry $i token${r % 17u64}"
+        let body = "Body $i detail${r % 13u64}"
+        let updated = if r % 2u64 == 0u64 { "2026-01-01T00:00:00.000Z" } else { "2025-12-01T00:00:00.000Z" }
+        many.push(mpt_entry("gen-$i", scope, project, "", category, summary, body,
+            r % 11u64 == 0u64, r % 9u64 == 0u64, updated))
+    }
+    assert c.accept(list_req, 200, mpt_list_json(many.clone()), "")
+    page.update(mut c, Preferences {}, true, "", 0)
+    assert page.total_count == 160u64 && page.visible_len() == 100u64
+    for trial in 0..24u64 {
+        let r = mpt_rng_next(mut seed)
+        let queries = ["", "token", "TOKEN5", "detail", "alpha", "beta", "entry 1", "zzzz", "9"]
+        let query = queries[r % queries.len()]
+        page.set_query(c, query)
+        let scopes = ["__all__", "__global__", "project:pa", "project:pb", "project:missing"]
+        let scope = scopes[(r / 8u64) % scopes.len()]
+        page.set_scope_filter(c, scope)
+        let term = std.text.lower(protocol.trim_js(query))
+        let active = page.active_scope.clone()
+        assert page.filtered_active == (!term.is_empty() || active != "__all__")
+        assert page.visible_count == page.visible_indices.len()
+        assert page.total_count == 160u64
+        let last = -1i64
+        for pos in 0..page.visible_indices.len() {
+            let idx = page.visible_indices[pos]
+            assert idx.to_i64() > last
+            last = idx.to_i64()
+        }
+        if page.visible_indices.len() > 100u64 {
+            assert page.visible_len() == 100u64 && page.chunked()
+            page.show_more(c)
+            assert page.visible_len() == page.visible_indices.len() && !page.chunked()
+            assert page.visible_limit() >= page.visible_indices.len()
+        } else {
+            assert page.visible_len() == page.visible_indices.len() && !page.chunked()
+        }
+        if trial % 6u64 == 5u64 { page.clear_filters(c) }
+    }
+    page.clear_filters(c)
+    assert page.visible_count == 160u64 && page.visible_len() == 100u64
+    let options = memory_scope_options(page, c)
+    assert options.len() >= 4u64 && options[0].id == "__all__"
+    assert page.close_catalog(mut c)
+}

@@ -1,0 +1,151 @@
+namespace ui_app
+
+test "file opening always uses the center and preserves Git, Files, Usage or a hidden right panel" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        for last in ["git","files","usage","hidden"] {
+            let model=provide {std.sys.Host} {ready_model(surface)?}
+            model.connection.scopes=protocol.ALL_SCOPES
+            model.git.visible=last=="git" || last=="files"
+            model.git.files=last=="files"
+            model.usage_rail.open=last=="usage"
+            let git=model.git.visible
+            let files=model.git.files
+            let usage=model.usage_rail.open
+            model.open_editor("README.md",.Modal)
+            assert model.explorer.session.active()
+            let .Some(read)=model.connection.take() else {assert false;return}
+            assert protocol.call_name(read.body)?=="readProjectFile"
+            assert model.connection.accept(read,200,r#"{"result":{"path":"README.md","status":"ready","content":"Readme","modifiedAtMs":12}}"#,"")
+            model.update_editor()
+            assert model.explorer.session.ready()
+            let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+            h.redraw()
+            let _=h.settle(90)
+            let .Some(center)=h.find("surface/workspace/body/source") else {assert false;return}
+            assert center.x==350.0 && center.w>=540.0
+            let right=if usage {360.0f32} else if git {480.0f32} else {0.0f32}
+            assert center.w==1440.0-350.0-right
+            assert h.find("surface/workspace/sidebar").is_some()
+            assert h.find("surface/workspace/files-panel").is_some()==files
+            assert h.find("surface/workspace/git").is_some()==(git && !files)
+            assert h.find("surface/workspace/usage-panel").is_some()==usage
+            assert h.find("surface/workspace-page").is_none()
+            assert h.model.git.visible==git && h.model.git.files==files && h.model.usage_rail.open==usage
+            h.model.open_editor("other.txt",.Modal)
+            editor_reply(mut h,"other.txt","Second")?
+            assert h.model.explorer.editor.value()=="Second"
+            assert h.model.git.visible==git && h.model.git.files==files && h.model.usage_rail.open==usage
+            assert h.click("surface/workspace/body/source/toolbar/close/action")
+            h.redraw()
+            assert !h.model.explorer.session.active()
+            assert h.model.git.visible==git && h.model.git.files==files && h.model.usage_rail.open==usage
+        }
+    }
+}
+
+test "opening from a Git review retains the selected review, and hiding its panel never closes the center file" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.git.visible=true
+    model.connection.scopes=protocol.ALL_SCOPES
+    let status=r#"{"isRepo":true,"branch":"main","tracking":"","hasRemote":false,"remoteInfo":null,"ahead":0,"behind":0,"totalInsertions":1,"totalDeletions":1,"staged":[],"unstaged":[{"path":"lib/example.ts","status":"M","staged":false,"insertions":1,"deletions":1}]}"#
+    model.git.repo.snapshot.status=protocol.git_status(std.json.Cursor.new(status))?
+    model.git.subject=.Some(FileSlot {revision:model.git.repo.revision,staged:false,index:0})
+    model.repository_action(.EditFile(false))
+    assert model.explorer.session.tabs.preview.is_none()
+    assert model.git.visible && !model.git.files && model.explorer.session.active()
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    editor_reply(mut h,"lib/example.ts","const value = 2")?
+    let _=h.settle(90)
+    assert h.find("surface/review-panel/place/panel/git/review/files/changes/#0").is_some()
+    assert h.find("surface/workspace/body/source").is_some()
+    h.input(.Resize {width:1370.0,height:800.0})
+    h.redraw()
+    let _=h.settle(90)
+    assert h.find("surface/workspace/git/review/files/changes/#0").is_some()
+    assert h.click("surface/workspace/git/tabs/close/action")
+    h.input(.Resize {width:1280.0,height:800.0})
+    h.redraw()
+    assert !h.model.git.visible && h.model.explorer.session.ready()
+    let .Some(center)=h.find("surface/workspace/body/source") else {assert false;return}
+    assert center.x==350.0 && center.w==930.0
+    assert h.model.explorer.editor.value()=="const value = 2"
+    assert h.click("surface/workspace/body/source/toolbar/git/action")
+    h.redraw()
+    assert h.model.git.visible && !h.model.git.files && h.model.explorer.session.ready()
+    let _=h.settle(90)
+    assert h.find("surface/review-panel/place/panel/git/review/files/changes/#0").is_some()
+    h.input(.Resize {width:390.0,height:844.0})
+    h.redraw()
+    assert h.find("surface/workspace/body/source").is_some()
+    assert h.find("surface/workspace-page").is_none()
+    h.input(.Resize {width:1440.0,height:900.0})
+    h.redraw()
+    assert h.find("surface/workspace/git").is_some() && h.model.explorer.editor.value()=="const value = 2"
+}
+
+test "the preview button, shortcut, tab navigation and close commands share the same active document" {
+    let h=provide {std.sys.Host} {editor_demo(.Desktop,1280.0)?}
+    h.model.keys=ShortcutMap.defaults("linux")
+    let tree="surface/workspace-page/columns/tree"
+    let source="surface/workspace-page/columns/source"
+    assert h.click("$tree/rows/#0/select/action")
+    editor_reply(mut h,"README.md","# Hello")?
+    let first=editor_id(h.model.explorer.generation)
+    h.input(.Focus(first))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.model.keys.focus==first
+    assert h.model.key_action("ctrl+shift+v",first,true) is .Some(.Files(.Editor(.TogglePreview)))
+    assert h.model.key_action("meta+shift+v",first,true).is_none()
+    h.input(.Key {key:.Char(118),mods:ui.engine.mac_mods(8u32|2u32)})
+    h.redraw()
+    assert !h.model.explorer.session.preview()
+    h.input(.Key {key:.Char(118),mods:ui.engine.mac_mods(1u32|2u32)})
+    h.redraw()
+    assert h.model.explorer.session.preview()
+    assert h.speak("$source/toolbar/preview/action").contains("Show source")
+    h.input(.Resize {width:1060.0,height:824.0})
+    h.redraw()
+    assert h.model.explorer.session.tabs.markdown_preview==.Some("README.md")
+    assert h.click("$source/toolbar/preview/action")
+    h.redraw()
+    assert !h.model.explorer.session.preview()
+    let edit=ui.FieldChange {operation:.Type,text:"Line ",selection:ui.doc.Selection {anchor:0,caret:0}}
+    assert h.model.edit_document(first,edit)
+    h.redraw()
+    assert h.click("$tree/rows/#1/select/action")
+    editor_reply(mut h,"note.txt","Other")?
+    let second=editor_id(h.model.explorer.generation)
+    h.input(.Focus(second))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.model.keys.focus==second
+    assert h.model.key_action("ctrl+pageup",second,true) is .Some(.Files(.Editor(.Cycle {next:false})))
+    h.input(.Key {key:.PageUp,mods:ui.engine.mac_mods(8)})
+    h.redraw()
+    assert h.model.explorer.active=="note.txt"
+    h.input(.Key {key:.PageUp,mods:ui.engine.mac_mods(1)})
+    h.redraw()
+    assert h.model.explorer.active=="README.md" && h.model.explorer.editor.value()=="Line # Hello"
+    h.input(.Focus(editor_id(h.model.explorer.generation)))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.model.key_action("ctrl+pagedown",h.model.keys.focus,true) is .Some(.Files(.Editor(.Cycle {next:true})))
+    h.input(.Key {key:.PageDown,mods:ui.engine.mac_mods(8)})
+    h.redraw()
+    assert h.model.explorer.active=="README.md"
+    h.input(.Key {key:.PageDown,mods:ui.engine.mac_mods(1)})
+    h.redraw()
+    assert h.model.explorer.active=="note.txt"
+    h.input(.Key {key:.Char(119),mods:ui.Mods {ctrl:true}})
+    h.redraw()
+    assert h.model.explorer.session.tabs.tabs==["README.md"] && h.model.explorer.active=="README.md"
+    h.input(.Key {key:.Char(119),mods:ui.Mods {cmd:true}})
+    h.redraw()
+    assert h.model.explorer.session.pending_close==["README.md"]
+    assert h.model.explorer.session.tabs.buffers[0].dirty && h.model.explorer.editor.value()=="Line # Hello"
+    assert h.model.key_action("ctrl+w",ui.Id.none(),false).is_none()
+    assert h.click("surface/editor-discard/place/panel/buttons/cancel/action")
+    h.redraw()
+    assert h.model.explorer.editor.value()=="Line # Hello"
+}

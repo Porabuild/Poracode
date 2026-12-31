@@ -1,0 +1,166 @@
+namespace state
+
+/// Fixed destinations in the compact home More sheet. The shortcut links
+/// remain the shared persisted sidebar projection between Terminal and
+/// Settings; these are the entries owned by the mobile sheet itself.
+@derive(Copy)
+pub struct MobileMoreInput {
+    pub browser_runtime: bool = false
+    pub has_server: bool = false
+    pub has_project: bool = false
+    pub browser_available: bool = false
+    pub profile_pinned: bool = false
+    pub connections_pinned: bool = false
+}
+
+/// Visibility and enabled state of the compact More sheet rows. A paired
+/// server keeps destinations tappable even while its runtime is offline; the
+/// destination pages own their reconnect state. Only a browser without any
+/// paired server has remote-backed rows disabled.
+@derive(Copy)
+pub struct MobileMoreModel {
+    pub profile: bool = true
+    pub usage: bool = false
+    pub connections: bool = true
+    pub projects: bool = false
+    pub browser: bool = false
+    pub ports: bool = false
+    pub notes: bool = true
+    pub terminal: bool = false
+    pub settings: bool = true
+    pub profile_enabled: bool = true
+    pub usage_enabled: bool = true
+    pub connections_enabled: bool = true
+    pub projects_enabled: bool = true
+    pub browser_enabled: bool = true
+    pub ports_enabled: bool = true
+    pub notes_enabled: bool = true
+    pub terminal_enabled: bool = true
+    pub settings_enabled: bool = true
+    pub remote_tools_available: bool = false
+    pub remote_tools_disabled: bool = false
+}
+
+pub fn mobile_more_model(input: MobileMoreInput) -> MobileMoreModel {
+    let model = MobileMoreModel {}
+    model.remote_tools_available = input.browser_runtime
+    model.remote_tools_disabled = input.browser_runtime && !input.has_server
+    model.profile = !input.profile_pinned
+    model.usage = input.browser_runtime
+    model.connections = !input.connections_pinned
+    model.projects = input.browser_runtime && input.has_server
+    model.browser = input.browser_runtime && input.has_server && input.browser_available
+    model.ports = input.browser_runtime && input.has_server
+    model.notes = true
+    model.terminal = input.has_project
+    model.settings = true
+    model.profile_enabled = !model.remote_tools_disabled
+    model.usage_enabled = !model.remote_tools_disabled
+    model.connections_enabled = true
+    model.projects_enabled = !model.remote_tools_disabled
+    model.browser_enabled = !model.remote_tools_disabled
+    model.ports_enabled = !model.remote_tools_disabled
+    model.notes_enabled = !model.remote_tools_disabled
+    model.terminal_enabled = !model.remote_tools_disabled
+    model.settings_enabled = true
+    move model
+}
+
+/// Whether a persisted sidebar shortcut is currently shown (not hidden).
+pub fn mobile_link_pinned(links: SidebarLinks, id: str) -> bool {
+    for index in links.visible {
+        if index < links.all.len() {
+            let entry = links.all[index]
+            if entry.shown && entry.id == id { return true }
+        }
+    }
+    false
+}
+
+/// Projects accept a New-thread target from the first non-disabled local
+/// project or any paired project currently listed in the workspace.
+pub fn mobile_terminal_project(projects: Vec<Project>, current: str) -> Option<str> {
+    if !current.is_empty() {
+        for project in projects {
+            if project.id == current && project.id != SIDEBAR_ROWS_HOME_ID {
+                return .Some(project.id.clone())
+            }
+        }
+    }
+    for project in projects {
+        if project.id != SIDEBAR_ROWS_HOME_ID { return .Some(project.id.clone()) }
+    }
+    .None
+}
+
+/// One active project row in the shared New-thread context menu.
+pub struct MobileNewThreadProject {
+    pub id: str = ""
+    pub name: str = ""
+    pub icon: str = ""
+    pub trailing: str = ""
+    pub environments: Vec<SidebarRowsProject> = []
+}
+
+/// Data model of the shared New-thread button used by the desktop flat list
+/// head row and the compact home draft entry. `label_count` is one for the
+/// default labelled row and two for the inline (labelled plus icon-only)
+/// variant. `Open as Panel` is always present and follows the flat project
+/// items in the context menu.
+pub struct MobileNewThreadModel {
+    pub inline: bool = false
+    pub label_count: u64 = 1
+    pub open_as_panel: bool = true
+    pub open_as_panel_enabled: bool = true
+    pub show_select_project_heading: bool = false
+    pub projects: Vec<MobileNewThreadProject> = []
+    pub drag_kind: str = "new-thread"
+}
+
+pub struct MobileNewThreadInput {
+    pub inline: bool = false
+    pub can_open_as_panel: bool = true
+    pub active_projects: Vec<SidebarRowsProject> = []
+}
+
+pub fn mobile_new_thread_model(input: MobileNewThreadInput) -> MobileNewThreadModel {
+    let model = MobileNewThreadModel {}
+    model.inline = input.inline
+    model.label_count = if input.inline { 2 } else { 1 }
+    model.open_as_panel = true
+    model.open_as_panel_enabled = input.can_open_as_panel
+    model.show_select_project_heading = false
+    for project in input.active_projects {
+        if sidebar_rows_is_home_project(project) { continue }
+        model.projects.push(MobileNewThreadProject {
+            id: project.id.clone(),
+            name: project.name.clone(),
+            icon: project.icon.clone(),
+            trailing: if project.remote_server.is_empty() { "" } else { project.remote_server.clone() },
+        })
+    }
+    move model
+}
+
+pub struct MobileNewThreadDrag {
+    pub id: str = ""
+    pub kind: str = "new-thread"
+    pub project_id: str = ""
+}
+
+/// Drag payload of the button (`menu = false`) or one context-menu project
+/// row (`menu = true`). Dropping either on a pane target opens that project's
+/// draft there.
+pub fn mobile_new_thread_drag(menu: bool, project_id: str) -> MobileNewThreadDrag {
+    MobileNewThreadDrag {
+        id: if menu { "new-thread-menu:$project_id" } else { "new-thread:$project_id" },
+        kind: "new-thread",
+        project_id: project_id.clone(),
+    }
+}
+
+/// Choosing a project from the New-thread context menu targets that project.
+pub fn mobile_new_thread_selected_project(model: MobileNewThreadModel, index: u64) -> Option<str> {
+    if index >= model.projects.len() { return .None }
+    .Some(model.projects[index].id.clone())
+}

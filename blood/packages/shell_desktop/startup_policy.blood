@@ -1,0 +1,146 @@
+namespace shell_desktop
+
+pub const WINDOWS_STARTUP_ARGUMENT: str = "--startup"
+
+priv fn is_windows_startup_launch(argv: Vec<str>, platform: str) -> bool {
+    platform == "win32" && argv.contains(WINDOWS_STARTUP_ARGUMENT)
+}
+
+priv fn should_start_minimized(
+    launch_at_startup: bool,
+    start_minimized: bool,
+    argv: Vec<str>,
+    platform: str,
+) -> bool {
+    launch_at_startup && start_minimized && is_windows_startup_launch(argv, platform)
+}
+
+@derive(Eq, Show)
+pub struct LoginItemPlan {
+    pub open_at_login: bool
+    pub args: Vec<str>
+}
+
+priv fn windows_startup_registration_plan(
+    launch_at_startup: bool,
+    platform: str,
+    is_dev: bool,
+) -> Option<LoginItemPlan> {
+    if platform != "win32" || is_dev { return .None }
+    .Some(LoginItemPlan {
+        open_at_login: launch_at_startup
+        args: [WINDOWS_STARTUP_ARGUMENT]
+    })
+}
+
+pub struct UserDataPathOptions {
+    pub is_packaged: bool
+    pub is_dev: bool
+    pub base_dir_override: Option<str> = .None
+    pub current_user_data_dir: str = ""
+    pub cdp_user_data_dir: Option<str> = .None
+    pub cli_user_data_dir: Option<str> = .None
+}
+
+/// Resolve the userData override before single-instance lock acquisition.
+/// Unpackaged smoke/CDP launches keep explicit CLI/CDP dirs outside
+/// PORACODE_BASE_DIR; packaged builds ignore both overrides.
+priv fn resolve_user_data_path(options: UserDataPathOptions) -> Option<str> {
+    if !options.is_packaged {
+        let cli = match options.cli_user_data_dir {
+            .Some(v) => v.trim()
+            .None => ""
+        }
+        if !cli.is_empty() { return .Some(move cli) }
+        let cdp = match options.cdp_user_data_dir {
+            .Some(v) => v.trim()
+            .None => ""
+        }
+        if !cdp.is_empty() { return .Some(move cdp) }
+    }
+    if options.base_dir_override is .Some(base) && !base.is_empty() {
+        return .Some(local_path(base, "userData"))
+    }
+    if options.is_dev {
+        return .Some(local_path(options.current_user_data_dir, "Dev"))
+    }
+    .None
+}
+
+@derive(Eq, Show)
+pub struct SingletonLockHolder {
+    pub hostname: str
+    pub pid: u64
+}
+
+priv fn parse_positive_u64(raw: str) -> Option<u64> {
+    if raw.is_empty() { return .None }
+    let value = 0u64
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b < 48 || b > 57 { return .None }
+        value = value.saturating_mul(10).saturating_add((b - 48).to_u64())
+    }
+    if value == 0 { .None } else { .Some(value) }
+}
+
+priv fn has_whitespace(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 { return true }
+    }
+    false
+}
+
+/// Parse Chromium's `<hostname>-<pid>` lock target (taking the LAST `-<digits>`
+/// run so AWS-style hostnames like `ip-10-0-0-1-12345` resolve to PID 12345),
+/// falling back to `<hostname>-<pid>-<token>` only when strict parse fails.
+priv fn parse_singleton_lock_target(target: str) -> Option<SingletonLockHolder> {
+    let trimmed = target.trim()
+    if trimmed.is_empty() || has_whitespace(trimmed) { return .None }
+    let last_dash = trimmed.rfind("-") catch { std.NotFound { .. } => return .None }
+    if last_dash == 0 { return .None }
+    let tail = trimmed[last_dash + 1..trimmed.len()]
+    if parse_positive_u64(tail) is .Some(pid) {
+        return .Some(SingletonLockHolder {
+            hostname: trimmed[0..last_dash].clone()
+            pid
+        })
+    }
+    // Tolerant fallback: `<hostname>-<pid>-<token>` (non-empty token).
+    if tail.is_empty() { return .None }
+    let prefix = trimmed[0..last_dash]
+    let prev_dash = prefix.rfind("-") catch { std.NotFound { .. } => return .None }
+    if prev_dash == 0 { return .None }
+    let mid = prefix[prev_dash + 1..prefix.len()]
+    let .Some(pid) = parse_positive_u64(mid) else { return .None }
+    .Some(SingletonLockHolder {
+        hostname: prefix[0..prev_dash].clone()
+        pid
+    })
+}
+
+/// Build the never-silent one-line refusal disclosure for a profile directory.
+priv fn describe_single_instance_refusal(
+    user_data_dir: str,
+    target: Option<str>,
+    holder_alive: bool,
+) -> str {
+    let holder: Option<SingletonLockHolder> = match target {
+        .Some(t) => parse_singleton_lock_target(t)
+        .None => .None
+    }
+    if holder is .Some(h) {
+        let state = if holder_alive {
+            "PID ${h.pid} on ${h.hostname}"
+        } else {
+            "PID ${h.pid} on ${h.hostname} (that process is no longer running — the lock is stale)"
+        }
+        return "[poracode] Another Poracode instance is already running and holds this profile's single-instance lock ($state), so this launch is quitting. Profile: $user_data_dir"
+    }
+    let detail = match target {
+        .Some(raw) => " as hostname-PID: $raw"
+        .None => ""
+    }
+    "[poracode] Another Poracode instance appears to hold this profile's single-instance lock (lock could not be read$detail), so this launch is quitting. Profile: $user_data_dir"
+}

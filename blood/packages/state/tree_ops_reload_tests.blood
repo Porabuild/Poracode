@@ -1,0 +1,435 @@
+namespace state
+
+test "ownership: revalidates once across owners after a pause without a watcher token and keeps cached rows" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("resume-without-token")
+    let first = ops.mount(mut c, root, true, 0)
+    let second = ops.mount(mut c, root, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", [to_entry_json("old-root.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    ops.toggle_directory(mut c, first, "src", 0)
+    let .Some(src_req) = c.take() else { assert false; return }
+    to_check_list(src_req, "src")?
+    assert c.accept(src_req, 200, to_listing("src", [to_entry_json("src/old-child.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    assert to_paths(ops, "") == ["old-root.txt"] && to_paths(ops, "src") == ["src/old-child.txt"]
+    ops.rerender(mut c, first, root, false, 0)
+    ops.rerender(mut c, second, root, false, 0)
+    ops.update(mut c, 0)
+    assert c.take().is_none()
+    ops.update(mut c, 1000)
+    assert c.take().is_none()
+    assert ops.refresh_token == 0
+    ops.rerender(mut c, first, root, true, 1000)
+    ops.rerender(mut c, second, root, true, 1000)
+    let .Some(fresh_root) = c.take() else { assert false; return }
+    to_check_list(fresh_root, "")?
+    assert c.accept(fresh_root, 200, to_listing("", [to_entry_json("new-root.txt", false, false)]), "")
+    let .Some(fresh_src) = c.take() else { assert false; return }
+    to_check_list(fresh_src, "src")?
+    assert c.accept(fresh_src, 200, to_listing("src", [to_entry_json("src/new-child.txt", false, false)]), "")
+    assert to_paths(ops, "") == ["old-root.txt"] && to_paths(ops, "src") == ["src/old-child.txt"]
+    ops.update(mut c, 1000)
+    assert to_paths(ops, "") == ["new-root.txt"] && to_paths(ops, "src") == ["src/new-child.txt"]
+    assert ops.tree.loading.is_empty()
+    ops.update(mut c, 2000)
+    assert c.take().is_none()
+}
+
+test "ownership: does not turn a same-commit owner handoff into a resume refresh" {
+    for settled in [false, true] {
+        let c = to_conn()
+        let ops = TreeOps.new()
+        let root = to_root_id("handoff-${settled}")
+        let first = ops.mount(mut c, root, true, 0)
+        let .Some(initial) = c.take() else { assert false; continue }
+        to_check_list(initial, "")?
+        if settled {
+            assert c.accept(initial, 200, to_listing("", [to_entry_json("current.txt", false, false)]), "")
+            ops.update(mut c, 0)
+            assert c.take().is_none()
+        }
+        ops.close(mut c, first)
+        ops.mount(mut c, root, true, 0)
+        if settled {
+            ops.update(mut c, 0)
+            assert c.take().is_none()
+            assert to_paths(ops, "") == ["current.txt"]
+            assert ops.tree.loading.is_empty()
+        } else {
+            assert c.accept(initial, 200, to_listing("", [to_entry_json("current.txt", false, false)]), "")
+            ops.update(mut c, 0)
+            assert to_paths(ops, "") == ["current.txt"]
+            assert ops.tree.loading.is_empty()
+            assert c.take().is_none()
+        }
+    }
+}
+
+test "ownership: does not pause or refresh a visible owner when an independent hidden owner changes" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("independent-hidden-owner")
+    ops.mount(mut c, root, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", [to_entry_json("current.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    let hidden = ops.mount(mut c, root, false, 0)
+    assert c.take().is_none()
+    ops.rerender(mut c, hidden, root, true, 0)
+    ops.rerender(mut c, hidden, root, false, 0)
+    ops.update(mut c, 1000)
+    assert c.take().is_none()
+    ops.close(mut c, hidden)
+    ops.update(mut c, 1000)
+    assert c.take().is_none()
+    assert to_paths(ops, "") == ["current.txt"]
+    assert ops.tree.loading.is_empty()
+}
+
+test "ownership: drops a scheduled refresh when the root switches or unmounts" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root_a = to_root_id("scheduled-A")
+    let root_b = to_root_id("scheduled-B")
+    let view = ops.mount(mut c, root_a, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", [to_entry_json("current.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    ops.bump_refresh_token(mut c, 0)
+    ops.rerender(mut c, view, root_b, true, 0)
+    let .Some(switched) = c.take() else { assert false; return }
+    to_check_list(switched, "")?
+    assert c.accept(switched, 200, to_listing("", [to_entry_json("current.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    ops.update(mut c, 300)
+    assert c.take().is_none()
+    assert to_paths(ops, "") == ["current.txt"]
+    ops.bump_refresh_token(mut c, 300)
+    ops.close(mut c, view)
+    ops.update(mut c, 300)
+    ops.update(mut c, 600)
+    assert c.take().is_none()
+    assert ops.tree.loading.is_empty()
+    assert to_paths(ops, "") == ["current.txt"]
+}
+
+test "ownership: rejects departed root responses including return to the same root" {
+    for return_to_first in [false, true] {
+        let c = to_conn()
+        let ops = TreeOps.new()
+        let root_a = to_root_id("A")
+        let root_b = to_root_id("B")
+        let view = ops.mount(mut c, root_a, true, 0)
+        let .Some(old_req) = c.take() else { assert false; continue }
+        to_check_list(old_req, "")?
+        ops.rerender(mut c, view, root_b, true, 0)
+        assert c.accept(old_req, 200, to_listing("", [to_entry_json("departed.txt", false, false)]), "")
+        let .Some(b_req) = c.take() else { assert false; continue }
+        to_check_list(b_req, "")?
+        assert std.json.Cursor.new(to_procedure(b_req, "listProjectTree")?).field("projectLocation")?.field("path")?.as_str()? == "/fixture/B"
+        assert c.accept(b_req, 200, to_listing("", [to_entry_json("current.txt", false, false)]), "")
+        ops.update(mut c, 0)
+        assert ops.tree.root_key == "B:" && to_paths(ops, "") == ["current.txt"]
+        if return_to_first {
+            ops.rerender(mut c, view, root_a, true, 0)
+            let .Some(a_req) = c.take() else { assert false; continue }
+            to_check_list(a_req, "")?
+            assert c.accept(a_req, 200, to_listing("", [to_entry_json("current.txt", false, false)]), "")
+            ops.update(mut c, 0)
+        }
+        ops.update(mut c, 100)
+        assert ops.tree.root_key == (if return_to_first { "A:" } else { "B:" })
+        assert to_paths(ops, "") == ["current.txt"]
+        assert c.take().is_none()
+    }
+}
+
+test "ownership: does not let a retained previous root refresh the active root" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root_a = to_root_id("A")
+    let root_b = to_root_id("B")
+    let old = ops.mount(mut c, root_a, true, 0)
+    let .Some(a_req) = c.take() else { assert false; return }
+    to_check_list(a_req, "")?
+    assert c.accept(a_req, 200, to_listing("", [to_entry_json("A.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    ops.mount(mut c, root_b, true, 0)
+    let .Some(b_req) = c.take() else { assert false; return }
+    to_check_list(b_req, "")?
+    assert c.accept(b_req, 200, to_listing("", [to_entry_json("B.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    assert to_paths(ops, "") == ["B.txt"]
+    ops.handle_root_action(mut c, old, "refresh", 0)
+    assert c.take().is_none()
+    ops.update(mut c, 300)
+    assert c.take().is_none()
+    assert ops.tree.root_key == "B:" && to_paths(ops, "") == ["B.txt"]
+}
+
+test "ownership: does not let a hidden different root replace the visible tree and loads it when shown" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root_visible = to_root_id("visible-owner")
+    let root_hidden = to_root_id("hidden-owner")
+    ops.mount(mut c, root_visible, true, 0)
+    let .Some(visible_req) = c.take() else { assert false; return }
+    to_check_list(visible_req, "")?
+    assert c.accept(visible_req, 200, to_listing("", [to_entry_json("visible.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    let hidden = ops.mount(mut c, root_hidden, false, 0)
+    assert c.take().is_none()
+    assert ops.tree.root_key == "visible-owner:" && to_paths(ops, "") == ["visible.txt"]
+    ops.rerender(mut c, hidden, to_root_id("hidden-owner"), true, 0)
+    let .Some(shown_req) = c.take() else { assert false; return }
+    to_check_list(shown_req, "")?
+    assert c.accept(shown_req, 200, to_listing("", [to_entry_json("shown.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    assert ops.tree.root_key == "hidden-owner:" && to_paths(ops, "") == ["shown.txt"]
+}
+
+test "actions: reveal and copy emit locality-aware effects" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = TreeOpsRoot {
+        project_id: "local", worktree_path: "", remote_server_id: "",
+        location: "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+    }
+    let view = ops.mount(mut c, root, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", [to_entry_json("src", true, true)]), "")
+    ops.update(mut c, 0)
+    let folder = to_folder("src")
+    let file = to_entry("src/a.txt")
+    ops.handle_entry_action(mut c, view, folder, "reveal", false, 0)
+    let reveal = ops.take_effects()
+    assert reveal.len() == 1 && reveal[0].kind == .RevealPath && reveal[0].path == "src"
+    ops.handle_entry_action(mut c, view, file, "copy-path", false, 0)
+    let copy = ops.take_effects()
+    assert copy.len() == 1 && copy[0].kind == .CopyText && copy[0].path == "src/a.txt"
+    assert copy[0].text == "/repo/src/a.txt"
+    ops.handle_entry_action(mut c, view, file, "copy-relative-path", false, 0)
+    let copy_rel = ops.take_effects()
+    assert copy_rel.len() == 1 && copy_rel[0].text == "src/a.txt"
+    ops.handle_entry_action(mut c, view, file, "rename", false, 0)
+    let vi = to_view(ops, view)
+    let .Some(draft) = ops.views[vi].draft.clone() else { assert false; return }
+    assert draft.mode == "rename" && draft.entry_type == "file" && draft.parent_path == "src"
+    assert draft.path == .Some("src/a.txt") && draft.value == "a.txt"
+    ops.handle_entry_action(mut c, view, folder, "new-file", false, 0)
+    let .Some(create) = ops.views[vi].draft.clone() else { assert false; return }
+    assert create.mode == "create" && create.entry_type == "file" && create.parent_path == "src"
+    let .Some(src_req) = c.take() else { assert false; return }
+    to_check_list(src_req, "src")?
+    assert c.accept(src_req, 200, to_listing("src", []), "")
+    ops.update(mut c, 0)
+    let remote = to_root_id("remote-reveal")
+    let remote_view = ops.mount(mut c, remote, false, 0)
+    ops.handle_entry_action(mut c, remote_view, file, "reveal", false, 0)
+    assert ops.take_effects().is_empty()
+}
+
+test "actions: root drafts and collapse-all clear cached rows and reload root" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("root-actions")
+    let view = ops.mount(mut c, root, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", [to_entry_json("src", true, true)]), "")
+    ops.update(mut c, 0)
+    ops.handle_root_action(mut c, view, "new-file", 0)
+    let vi = to_view(ops, view)
+    let .Some(draft) = ops.views[vi].draft.clone() else { assert false; return }
+    assert draft.mode == "create" && draft.entry_type == "file" && draft.parent_path == ""
+    ops.handle_root_action(mut c, view, "new-folder", 0)
+    let .Some(folder_draft) = ops.views[vi].draft.clone() else { assert false; return }
+    assert folder_draft.entry_type == "directory"
+    ops.set_draft(view, .None)
+    ops.tree.put_entries("src", [to_entry("src/a.txt")])
+    ops.tree.set_expanded("src", true)
+    ops.handle_root_action(mut c, view, "collapse-all", 0)
+    assert !ops.tree.expanded_at("src") && ops.tree.expanded_at("")
+    assert !ops.tree.has_directory("src") && !ops.tree.has_directory("")
+    let .Some(reload) = c.take() else { assert false; return }
+    to_check_list(reload, "")?
+    assert c.accept(reload, 200, to_listing("", []), "")
+    ops.update(mut c, 0)
+    assert ops.tree.has_directory("") && to_paths(ops, "").is_empty()
+}
+
+test "permissions: missing scopes keep tree unchanged and report refusals" {
+    let c = to_conn()
+    c.scopes = 0
+    let ops = TreeOps.new()
+    let root = to_root_id("no-scopes")
+    let view = ops.mount(mut c, root, true, 0)
+    ops.update(mut c, 0)
+    assert ops.tree.entries.is_empty() && ops.tree.loading.is_empty()
+    assert c.take().is_none()
+    let notices = ops.take_notices()
+    assert notices.len() == 1 && notices[0].message == "permission-denied"
+    let token = ops.create_entry(mut c, view, "", "file", "x.txt", 0)
+    assert token == 0
+    assert ops.tree.entries.is_empty()
+    let after_create = ops.take_notices()
+    let denied = after_create.any { notice => notice.message == "permission-denied" }
+    assert denied
+    let vi = to_view(ops, view)
+    let .Some(draft) = ops.views[vi].draft.clone() else { assert false; return }
+    assert draft.mode == "create" && draft.entry_type == "file" && draft.value == "x.txt"
+    ops.set_search_query(mut c, view, "query", 0)
+    ops.update(mut c, 120)
+    assert ops.views[vi].search_results.is_empty() && !ops.views[vi].search_loading
+    assert c.take().is_none()
+}
+
+test "search: debounces and resolves the effective search config from connection settings and project" {
+    let c = to_conn()
+    c.settings = "{\"searchUseIgnoreFiles\":true,\"searchExclude\":{\"**/gen\":true}}"
+    let location = "{\"kind\":\"posix\",\"path\":\"/fixture/p-search\"}"
+    let project_raw = "{\"id\":\"p-search\",\"name\":\"Search\",\"location\":${location},\"searchSettings\":{\"useIgnoreFiles\":false,\"exclude\":{\"**/dist\":false,\"**/extra\":true}}}"
+    c.workspace.projects.push(Project {
+        id: "p-search", name: "Search", path: "/fixture/p-search", location: location.clone(),
+        raw: project_raw
+    })
+    let ops = TreeOps.new()
+    let root = TreeOpsRoot {
+        project_id: "p-search", worktree_path: "", remote_server_id: "",
+        location: location
+    }
+    let view = ops.mount(mut c, root, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", []), "")
+    ops.update(mut c, 0)
+    ops.set_search_query(mut c, view, "  hello world  ", 0)
+    assert ops.tree.committed_search == ""
+    ops.update(mut c, 119)
+    assert c.take().is_none()
+    ops.update(mut c, 120)
+    let .Some(search_req) = c.take() else { assert false; return }
+    let payload = to_procedure(search_req, "searchProjectTree")?
+    let row = std.json.Cursor.new(payload)
+    assert row.field("query")?.as_str()? == "  hello world  "
+    assert row.field("limit")?.as_u64()? == 50
+    assert ops.tree.committed_search == "hello world"
+    let config = row.field("searchConfig")?
+    assert !config.field("useIgnoreFiles")?.as_bool()?
+    let excludes = config.field("excludePatterns")?
+    let expected: Vec<str> = ["**/.git", "**/node_modules", "**/build", "**/.next", "**/.turbo", "**/.venv", "**/__pycache__", "**/coverage", "**/.DS_Store", "**/gen", "**/extra"]
+    let count = 0u64
+    while excludes.next_elem()? is .Some(item) {
+        assert item.as_str()? == expected[count]
+        count += 1
+    }
+    assert count == expected.len()
+    assert c.accept(search_req, 200, to_search_listing([to_entry_json("found.txt", false, false)]), "")
+    ops.update(mut c, 120)
+    let vi = to_view(ops, view)
+    let results = to_search_results(ops, view); assert results.len() == 1 && results[0].path == "found.txt"
+    assert !ops.views[vi].search_loading
+}
+
+test "search: stale query and root-switch replies never replace the visible results" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root_a = to_root_id("search-stale-A")
+    let root_b = to_root_id("search-stale-B")
+    let view = ops.mount(mut c, root_a, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", []), "")
+    ops.update(mut c, 0)
+    ops.set_search_query(mut c, view, "first", 0)
+    ops.update(mut c, 120)
+    let .Some(first_req) = c.take() else { assert false; return }
+    let _ = to_procedure(first_req, "searchProjectTree")?
+    ops.set_search_query(mut c, view, "second", 120)
+    ops.update(mut c, 240)
+    assert c.accept(first_req, 200, to_search_listing([to_entry_json("old.txt", false, false)]), "")
+    ops.update(mut c, 240)
+    let .Some(second_req) = c.take() else { assert false; return }
+    let payload = to_procedure(second_req, "searchProjectTree")?
+    assert std.json.Cursor.new(payload).field("query")?.as_str()? == "second"
+    assert c.accept(second_req, 200, to_search_listing([to_entry_json("new.txt", false, false)]), "")
+    ops.update(mut c, 240)
+    let vi = to_view(ops, view)
+    let results = to_search_results(ops, view); assert results.len() == 1 && results[0].path == "new.txt"
+    assert !ops.views[vi].search_loading
+    ops.set_search_query(mut c, view, "departing", 240)
+    ops.update(mut c, 360)
+    let .Some(departing_req) = c.take() else { assert false; return }
+    let _ = to_procedure(departing_req, "searchProjectTree")?
+    ops.rerender(mut c, view, root_b, true, 360)
+    assert c.accept(departing_req, 200, to_search_listing([to_entry_json("stale.txt", false, false)]), "")
+    ops.update(mut c, 480)
+    let vi_b = to_view(ops, view)
+    assert ops.views[vi_b].search_query == "" && ops.views[vi_b].search_results.is_empty()
+    assert !ops.views[vi_b].search_loading && ops.tree.committed_search == ""
+    let .Some(b_root) = c.take() else { assert false; return }
+    to_check_list(b_root, "")?
+    assert c.accept(b_root, 200, to_listing("", []), "")
+    ops.update(mut c, 480)
+    assert c.take().is_none()
+}
+
+test "epoch: host epoch change rolls back a pending mutation and retries the loader" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("epoch-rollback")
+    let view = ops.mount(mut c, root, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", [to_entry_json("old.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    let token = ops.create_entry(mut c, view, "", "file", "new.txt", 0)
+    assert token != 0
+    assert to_paths(ops, "") == ["new.txt", "old.txt"]
+    let .Some(old_mutation) = c.take() else { assert false; return }
+    let _ = to_procedure(old_mutation, "createProjectEntry")?
+    let c2 = to_conn()
+    c2.epoch = 8
+    ops.update(mut c2, 0)
+    assert to_paths(ops, "") == ["old.txt"]
+    let vi = to_view(ops, view)
+    let .Some(draft) = ops.views[vi].draft.clone() else { assert false; return }
+    assert draft.mode == "create" && draft.value == "new.txt"
+    let notices = ops.take_notices()
+    assert notices.any { notice => notice.message == "connection changed" }
+    let .Some(retry) = c2.take() else { assert false; return }
+    to_check_list(retry, "")?
+    assert c2.accept(retry, 200, to_listing("", [to_entry_json("old.txt", false, false)]), "")
+    ops.update(mut c2, 0)
+    assert to_paths(ops, "") == ["old.txt"]
+    assert ops.tree.loading.is_empty()
+}
+
+test "epoch: pending loader batch is dropped and re-requested on the new connection" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("epoch-loader")
+    ops.mount(mut c, root, true, 0)
+    let .Some(old_req) = c.take() else { assert false; return }
+    to_check_list(old_req, "")?
+    let c2 = to_conn()
+    c2.epoch = 8
+    ops.update(mut c2, 0)
+    assert to_paths(ops, "").is_empty()
+    // The superseded load is gone. The replacement is already in flight
+    // and retains its own loading marker until the new batch settles.
+    assert ops.tree.loading.len()==1 && ops.tree.loading_at("")
+    let .Some(retry) = c2.take() else { assert false; return }
+    to_check_list(retry, "")?
+    assert c2.accept(retry, 200, to_listing("", [to_entry_json("fresh.txt", false, false)]), "")
+    ops.update(mut c2, 0)
+    assert to_paths(ops, "") == ["fresh.txt"]
+    assert ops.tree.loading.is_empty()
+}

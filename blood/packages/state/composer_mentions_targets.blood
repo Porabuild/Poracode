@@ -1,0 +1,183 @@
+/// Mention popover section grouping (`groupMentionResults`) and composer image
+/// target routing/ownership (`composerImageTargets`) wired live into composer
+/// mentions and draft ops.
+namespace state
+
+/// One mention popover entry before section grouping.
+pub struct MentionPopoverEntry {
+    pub entry_type: str = ""
+    pub path: str = ""
+    pub name: str = ""
+    pub detail: str = ""
+}
+
+/// One grouped entry carrying its original flat index so keyboard navigation
+/// stays aligned across sections.
+pub struct MentionPopoverIndexedItem {
+    pub index: u64 = 0
+    pub entry: MentionPopoverEntry = MentionPopoverEntry {}
+}
+
+/// One non-empty section rendered by `MentionPopover`.
+pub struct MentionPopoverSection {
+    pub key: str = ""
+    pub items: Vec<MentionPopoverIndexedItem> = []
+}
+
+priv fn mps_section_key(entry_type: str) -> str {
+    if entry_type == "directory" || entry_type == "file" { return "file" }
+    entry_type.clone()
+}
+
+/// Group mention entries into ordered sections (`plugin`, `mcp`, `crew`,
+/// `thread`, `file`) while preserving each item's flat index and folding
+/// `directory` entries into the `file` section.
+pub fn group_mention_results(entries: Vec<MentionPopoverEntry>) -> Vec<MentionPopoverSection> {
+    if entries.is_empty() { return [] }
+    let order: Vec<str> = ["plugin", "mcp", "crew", "thread", "file"]
+    let sections: Vec<MentionPopoverSection> = []
+    for key in order {
+        let items: Vec<MentionPopoverIndexedItem> = []
+        for i in 0..entries.len() {
+            if mps_section_key(entries[i].entry_type) == key {
+                items.push(MentionPopoverIndexedItem { index: i, entry: entries[i].clone() })
+            }
+        }
+        if !items.is_empty() {
+            sections.push(MentionPopoverSection { key: key.clone(), items: move items })
+        }
+    }
+    move sections
+}
+
+/// One edited image attachment routed from the canvas/lightbox back to a composer.
+pub struct ComposerImageItem {
+    pub name: str = ""
+    pub prompt: str = ""
+}
+
+/// Registered mounted composer instance carrying a unique mount token so an
+/// older unmount cannot evict a newer remounted composer for the same id.
+pub struct ComposerImageRegistration {
+    pub id: str = ""
+    pub token: u64 = 0
+    pub enabled: bool = true
+    pub received: Vec<ComposerImageItem> = []
+    pub attach_calls: u64 = 0
+}
+
+/// Off-screen queued images waiting for a composer to remount and become free.
+pub struct ComposerReturningQueue {
+    pub target_id: str = ""
+    pub images: Vec<ComposerImageItem> = []
+}
+
+/// Live composer image target registry (`composerImageTargets`).
+pub struct ComposerImageTargetsState {
+    pub view_kind: str = "home"
+    pub view_project_id: str = ""
+    pub focused_pane_id: str = ""
+    pub next_token: u64 = 0
+    pub targets: Vec<ComposerImageRegistration> = []
+    pub returning: Vec<ComposerReturningQueue> = []
+}
+
+pub fn composer_image_targets_new() -> ComposerImageTargetsState {
+    ComposerImageTargetsState {}
+}
+
+priv fn cit_focused_composer_id(s: ComposerImageTargetsState) -> Option<str> {
+    if s.view_kind == "draft" && !s.view_project_id.is_empty() {
+        return .Some("draft:${s.view_project_id}")
+    }
+    if s.view_kind == "thread" && !s.focused_pane_id.is_empty() {
+        return .Some(s.focused_pane_id.clone())
+    }
+    .None
+}
+
+priv fn cit_flush_returning(mut s: ComposerImageTargetsState, id: str, token: u64) {
+    let .Some(q_idx) = s.returning.find_index { q => q.target_id == id } else { return }
+    let .Some(t_idx) = s.targets.find_index { r => r.id == id && r.token == token && r.enabled } else { return }
+    let .Some(queue) = s.returning.try_remove(q_idx) else { return }
+    if queue.images.is_empty() { return }
+    for img in queue.images { s.targets[t_idx].received.push(img.clone()) }
+    s.targets[t_idx].attach_calls += 1
+}
+
+/// Mount or replace a composer image target, returning its unique mount token.
+/// If queued returning images exist and `enabled` is true, flushes them once.
+pub fn ComposerImageTargetsState.mount(mut s: ComposerImageTargetsState, id: str, enabled: bool) -> u64 {
+    s.next_token += 1
+    let token = s.next_token
+    s.targets.retain { r => r.id != id }
+    s.targets.push(ComposerImageRegistration { id: id.clone(), token, enabled })
+    if enabled { cit_flush_returning(mut s, id, token) }
+    token
+}
+
+/// Update `enabled` for a specific mounted composer token; flushes any held
+/// returning images when transitioning to enabled.
+pub fn ComposerImageTargetsState.set_enabled(mut s: ComposerImageTargetsState, id: str, token: u64, enabled: bool) {
+    for r in mut s.targets {
+        if r.id == id && r.token == token {
+            r.enabled = enabled
+            break
+        }
+    }
+    if enabled { cit_flush_returning(mut s, id, token) }
+}
+
+/// Unmount a composer instance by its exact mount token; a stale token from a
+/// previous mount never removes a newer replacement registration.
+pub fn ComposerImageTargetsState.unmount(mut s: ComposerImageTargetsState, id: str, token: u64) {
+    s.targets.retain { r => !(r.id == id && r.token == token) }
+}
+
+/// Resolve the active enabled target id (for `useCurrentComposerImageTarget`).
+/// When `opener` is supplied, only that composer qualifies; otherwise the
+/// focused composer qualifies (never falling back while busy), else the sole
+/// mounted composer.
+pub fn ComposerImageTargetsState.resolve_current(s: ComposerImageTargetsState, opener: Option<str>) -> Option<str> {
+    if opener is .Some(wanted) {
+        if (s.targets.any { r => r.id == wanted && r.enabled }) { return .Some(wanted.clone()) }
+        return .None
+    }
+    if cit_focused_composer_id(s) is .Some(focused) {
+        if (s.targets.any { r => r.id == focused && r.enabled }) { return .Some(move focused) }
+        return .None
+    }
+    if s.targets.len() == 1 && s.targets[0].enabled {
+        return .Some(s.targets[0].id.clone())
+    }
+    .None
+}
+
+/// Dispatch images immediately to the resolved current target, returning the
+/// target id if accepted.
+pub fn ComposerImageTargetsState.dispatch_current(
+    mut s: ComposerImageTargetsState,
+    opener: Option<str>,
+    images: Vec<ComposerImageItem>,
+) -> Option<str> {
+    let .Some(target_id) = s.resolve_current(opener) else { return .None }
+    let .Some(idx) = s.targets.find_index { r => r.id == target_id && r.enabled } else { return .None }
+    for img in images { s.targets[idx].received.push(img.clone()) }
+    s.targets[idx].attach_calls += 1
+    .Some(move target_id)
+}
+
+/// Queue images for the focused composer when it is off screen (or busy), to
+/// be flushed once it mounts and becomes enabled (`useReturningComposerImageTarget`).
+pub fn ComposerImageTargetsState.queue_returning(
+    mut s: ComposerImageTargetsState,
+    images: Vec<ComposerImageItem>,
+) -> Option<str> {
+    let .Some(target_id) = cit_focused_composer_id(s) else { return .None }
+    if (s.returning.find_index { q => q.target_id == target_id }) is .Some(idx) {
+        for img in images { s.returning[idx].images.push(img.clone()) }
+    } else {
+        s.returning.push(ComposerReturningQueue { target_id: target_id.clone(), images: images.clone() })
+    }
+    .Some(move target_id)
+}

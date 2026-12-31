@@ -1,0 +1,556 @@
+/// Session snapshots and cursors have one owner: the selected host generation.
+/// All transports feed the same state machine, including the managed loopback.
+namespace state
+
+@derive(Copy, Eq)
+pub enum Phase { Disconnected, Discovering, Pairing, Synchronizing, Live, Recovering, Refused }
+
+pub struct AuxEventBatch {
+    pub thread: str
+    pub seq: u64
+    pub events: Vec<protocol.RuntimeEvent>
+}
+
+pub struct Connection {
+    priv contract: Option<protocol.Schema> = .None
+    pub phase: Phase = .Disconnected
+    pub epoch: u64 = 0
+    pub wall_ms: i64 = 0
+    pub endpoint: str = ""
+    pub scopes: u64 = 0
+    pub cursor: u64 = 0
+    pub origin: str = ""
+    pub host_id: str = ""
+    pub label: str = ""
+    pub descriptor: Option<protocol.Environment> = .None
+    pub bounded: bool = false
+    pub demand: GitDemand = GitDemand {}
+    priv thread_pages: Pages = Pages {}
+    priv project_pages: Pages = Pages {}
+    pub workspace: Workspace = Workspace {}
+    pub revision: u64 = 0
+    pub socket: u64 = 0
+    pub nonce: str = ""
+    pub supports_input: bool = false
+    pub tools: protocol.ToolCatalog = protocol.ToolCatalog {}
+    priv advice: Option<PresentationRead> = .None
+    pub mirror: Mirror = Mirror {}
+    pub vision:VisionStreamHub=VisionStreamHub {}
+    pub progress:TaskProgress=TaskProgress {}
+    priv task_sequence:u64=0
+    pub terminals: Vec<TerminalFeed> = []
+    pub active_terminal: str = ""
+    priv frames: Vec<protocol.Request> = []
+    priv frame_bytes: u64 = 0
+    pub native_loaded: bool = false
+    pub wsl_loaded: bool = false
+    pub providers: Vec<Agent> = []
+    pub picker: Vec<Slot> = []
+    pub usage: Usage = Usage {}
+    pub model_revision: u64 = 0
+    pub show_all_permissions:bool=false
+    pub timeline: Timeline = Timeline.new("", "")
+    priv aux_threads: Vec<str> = []
+    priv aux_events: Vec<AuxEventBatch> = []
+    priv aux_overflow: Vec<str> = []
+    priv aux_interests_dirty: bool = false
+    priv interest_release_due: u64 = 0
+    priv interest_held_thread: str = ""
+    pub requests: Vec<protocol.RuntimeEvent> = []
+    pub opened_requests:u64=0
+    pub controls: Vec<ThreadControl> = []
+    pub sending_to: str = ""
+    pub starting: bool = false
+    pub pending_prompt: str = ""
+    pub sending: bool = false
+    pub send_failed: bool = false
+    priv history_read: u64 = 0
+    priv history_opened:u64=0
+    priv history_prompt_changed:bool=false
+    priv backlog: Recovery = Recovery {}
+    pub settings: str = ""
+    pub mutating: bool = false
+    pub last_status: u64 = 0
+    priv resuming:Option<protocol.SessionGrant> = .None
+    priv credential: str = ""
+    priv pin: str = ""
+    priv metadata: str = ""
+    priv credential_revision:u64=0
+    priv grant: protocol.Tokens = protocol.Tokens {}
+    priv next_id: u64 = 0
+    priv jobs: Vec<Receipt> = []
+    priv retained: u64 = 0
+    priv queue: Vec<protocol.Request> = []
+    priv active: Option<protocol.Request> = .None
+    priv retried:Vec<u64> = []
+    priv upload_expiry:u64=0
+    priv parts:Vec<protocol.Request> = []
+    priv retry:Vec<protocol.Request> = []
+    priv renewing_live:bool=false
+    priv active_seq: u64 = 0
+    priv agent_seq: u64 = 0
+    priv windows_agents_seq:u64=0
+    priv wsl_agents_seq:u64=0
+    priv project_seq: u64 = 0
+    // A snapshot, its final catalog page and a bounded acknowledgement can
+    // all update projects at the same stream cursor.
+    priv project_generation: u64 = 0
+    priv signals:HostSignals=HostSignals {}
+    priv schedules_seq:u64=0
+    priv schedule_notice:Option<str> = .None
+    priv thread_seq: u64 = 0
+    priv deferred_recovery: Option<bool> = .None
+    priv replay_through: u64 = 0
+    priv recovering: bool = false
+    priv refresh_due:bool=false
+    priv refresh_serial:u64=0
+    priv socket_origin: str = ""
+    priv socket_origin_changed: bool = false
+    priv socket_floor: u64 = 0
+    priv socket_ready: bool = false
+    priv socket_gated: bool = false
+    priv catalog_changes: bool = false
+    pub reconnect_retry: SocketReconnectRetry = SocketReconnectRetry {}
+}
+
+pub fn Connection.clock(s:Connection) -> u64 { s.backlog.clock }
+
+pub fn Connection.advance(mut s: Connection, now_ms: u64) {
+    s.backlog.advance(now_ms)
+    vision_stream_advance(mut s.vision,now_ms)
+}
+
+pub fn Connection.start(mut s: Connection, move link: protocol.Pairing, device: str)
+    fails { protocol.Rejection } {
+    if protocol.cleartext_lan(link.endpoint) || !protocol.header_value(device) ||
+        (device != "desktop" && device != "browser" && device != "mobile") { fail .Invalid }
+    let protocol.Pairing {endpoint,token,pin,..}=move link
+    if token.trim_view().is_empty() {fail .Grant}
+    s.begin_contact(move endpoint,device)
+    s.credential=move token
+    s.pin=pin??""
+    s.enqueue("environment", Command {})?
+}
+
+fn Connection.begin_contact(mut s:Connection,move endpoint:str,device:str) {
+    let epoch = s.epoch + 1
+    let nonce = s.nonce.clone()
+    let contract = std.mem.replace(mut s.contract, .None)
+    s = Connection {
+        contract: move contract, epoch, nonce: move nonce, endpoint: move endpoint
+        phase: .Discovering, metadata: "{\"label\":\"Poracode\",\"deviceType\":\"$device\"}"
+    }
+}
+
+pub fn Connection.disconnect(mut s: Connection) {
+    let epoch = s.epoch + 1
+    let nonce = s.nonce.clone()
+    let contract = std.mem.replace(mut s.contract, .None)
+    s = Connection { contract: move contract, epoch, nonce: move nonce }
+}
+
+pub fn Connection.permits(s: Connection, name: str) -> bool {
+    let .Some(route) = protocol.route(name) else { return false }
+    if route.dynamic { return false }
+    (s.scopes & route.scopes) == route.scopes
+}
+
+/// A confirmed in-place resync can leave the stream live before the shell
+/// baseline arrives. Keep the last presentation available while denying
+/// work that would rely on its old identities, scopes or approval handles.
+@budget(max_heap_allocs:0)
+pub fn Connection.awaiting_baseline(s:Connection) -> bool {
+    s.socket_gated || s.refresh_due || s.refresh_serial!=0
+}
+
+pub fn Connection.enqueue(mut s: Connection, operation: str, args: Command)
+    fails { protocol.Rejection } {
+    if s.awaiting_baseline() && operation!="shell-snapshot" && operation!="websocket-ticket" &&
+        operation!="token-exchange" && operation!="attachment-upload-cancel" {fail .Stale}
+    let .Some(route) = protocol.route(operation) else { fail .Invalid }
+    let Command { path: subpath, body: source, id: command,upload } = args
+    if route.body=="raw-upload" {
+        let .Some(part)=upload else {fail .Invalid}
+        if !part.valid(operation) || !source.is_empty() || !command.is_empty() || s.contract.is_none() {fail .Invalid}
+        if part.transfer && !protocol.transfer_part_matches(part,subpath) {fail .Invalid}
+    } else if upload.is_some() {fail .Invalid}
+    if s.queue.len() >= 64 || source.len() > 16777216 { fail .Limit }
+    let body = s.project_command(operation, source)?
+    if body.len() > 16777216 { fail .Limit }
+    let bytes = body.len()
+    for queued in s.queue { bytes += queued.body.len() }
+    if bytes > 33554432 { fail .Limit }
+    let path = if subpath.is_empty() { route.path.clone() } else { subpath.clone() }
+    if !route_matches(route.path, path) || !protocol.valid_path(path) || path.contains("{") || path.contains("}") { fail .Invalid }
+    let required = route.scopes
+    if route.dynamic {
+        let parsed: Option<str> = try protocol.call_name(body)
+        let .Some(name) = parsed else { fail .Invalid }
+        let .Some(proc) = protocol.procedure(name) else { fail .Invalid }
+        required = proc.scope
+    }
+    if (s.scopes & required) != required { fail .Scopes }
+    if route.auth == "bearer" && s.grant.access.is_empty() { fail .Grant }
+    let project_command_result = if operation == "project-command" &&
+        command.starts_with("session-import-project:") &&
+        s.descriptor is .Some(env) && env.project_command_results {
+        protocol.SESSION_IMPORT_PROJECT_RESULT_BOUNDED.clone()
+    } else { "" }
+    s.next_id += 1
+    s.queue.push(protocol.Request {
+        epoch: s.epoch, serial: s.next_id, operation: operation.clone(), path: move path
+        endpoint: s.endpoint.clone(), method: route.method.clone(), body: body.clone()
+        pin: s.pin.clone(), command: command.clone(), project_command_result, required, upload
+    })
+}
+
+pub fn Connection.take(mut s: Connection) -> Option<protocol.Request> {
+    // Refusal of the replay cursor is authoritative only for sequence
+    // and epoch. Refresh product data from the same owner after the
+    // current dispatch, before scheduling speculative work.
+    if s.refresh_due && s.phase==.Live && s.socket!=0 && !s.socket_gated &&
+        s.active.is_none() && s.parts.is_empty() && s.queue.is_empty() && s.frames.is_empty() &&
+        s.deferred_recovery.is_none() {
+        if (try s.shell_read()).is_err() {s.phase=.Refused;return .None}
+        s.refresh_due=false
+        s.refresh_serial=s.next_id
+    }
+    if s.demand.dirty && s.phase == .Live && s.frames.is_empty() && s.queue.is_empty() && s.active.is_none() {
+        if (try s.sync_git()).is_err() { s.demand.dirty = true }
+    }
+    if s.aux_interests_dirty && s.phase == .Live && s.socket != 0 && s.permits("thread-history") && !s.awaiting_baseline() && s.frames.is_empty() {
+        let primary = s.timeline.thread.clone()
+        s.aux_interests_dirty = false
+        if (try s.follow(primary)).is_err() { s.aux_interests_dirty = true }
+    }
+    if s.frames.try_remove(0) is .Some(frame) {
+        s.frame_bytes -= frame.body.len()
+        return .Some(move frame)
+    }
+    if s.active.is_some() { return .None }
+    // Only the independent attachment chunks in a negotiated batch can
+    // overtake one another. Keep control requests and auth rotation serial.
+    if !s.parts.is_empty() && (s.parts.len()>=protocol.MAX_PARALLEL || s.queue.is_empty() ||
+        s.queue[0].operation!="attachment-upload-chunk" || s.phase!=.Live) {return .None}
+    if s.deferred_recovery is .Some(fresh) && s.queue.is_empty() {
+        s.deferred_recovery = .None
+        if (try s.reconnect(fresh)).is_err() { s.phase = .Refused; return .None }
+    }
+    if s.phase == .Live && s.queue.is_empty() && s.advice.is_none() && s.timeline.needs_advice {
+        s.schedule_advice()
+    }
+    // A peer may resolve (or replace) a prompt while its response waits
+    // behind another write or bearer refresh. Fence at dispatch, even if
+    // the UI has not yet reconciled the latest socket event.
+    while !s.queue.is_empty() && s.queue[0].operation=="request-resolve" {
+        let serial=s.queue[0].serial
+        let .Some(slot)=s.jobs.find_index {job=>job.serial==serial && job.prompt_opened!=0} else {break}
+        let opened=s.jobs[slot].prompt_opened
+        if s.phase==.Live && (s.requests.any {event=>event.opened==opened}) {break}
+        let _=s.queue.try_remove(0)
+        s.jobs[slot].completed=true
+        s.jobs[slot].error="stale-request"
+        s.jobs[slot].code=409
+    }
+    let .Some(req) = s.queue.try_remove(0) else { return .None }
+    if req.operation == "socket" {
+        s.socket = req.serial
+    } else {
+        // Resolve credentials at dispatch, after any in-flight rotation.
+        let .Some(route) = protocol.route(req.operation) else { return .None }
+        if route.auth == "bearer" {
+            if (req.required & s.scopes) != req.required || s.grant.access.is_empty() {
+                s.phase = .Refused
+                return .None
+            }
+            req.bearer = s.grant.access.clone()
+        }
+        s.active_seq = s.cursor
+        if req.operation=="attachment-upload-chunk" { s.parts.push(req.clone()) }
+        else {s.active = .Some(req.clone())}
+    }
+    .Some(move req)
+}
+
+priv fn open_socket(mut s: Connection, body: str) fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(body)
+    let ticket = protocol.required(row, "ticket")?
+    let _ = protocol.required(row, "expiresAt")?
+    let base_path = "/ws?ticket=${protocol.encode_param(ticket)}&lastSeenSeq=${s.cursor}&eventEpoch=v1"
+    if !s.origin.is_empty() { base_path.push("&lastSeenEpoch=${protocol.encode_param(s.origin)}") }
+    let declare = s.catalog_changes
+    s.catalog_changes = false
+    let path = protocol.socket_epochs_catalog_changes_path(base_path, declare)?
+    s.socket_origin = ""
+    s.socket_origin_changed = false
+    s.socket_floor = s.cursor
+    s.socket_ready = false
+    s.socket_gated = false
+    s.next_id += 1
+    s.queue.push(protocol.Request {
+        epoch: s.epoch, serial: s.next_id, operation: "socket", method: "WS"
+        endpoint: s.endpoint.clone(), pin: s.pin.clone(), path: move path
+    })
+}
+
+priv fn prioritize(mut queue: Vec<protocol.Request>) {
+    let n = queue.len()
+    while n > 1 {
+        queue.swap(n - 1, n - 2)
+        n -= 1
+    }
+}
+
+fn Connection.install_grant(mut s:Connection,move grant:protocol.Tokens) fails {protocol.Rejection} {
+    s.scopes = s.scopes & protocol.known_scopes(grant.scopes)
+    if s.scopes == 0 { fail .Scopes }
+    let rotating = !s.grant.access.is_empty()
+    s.grant = move grant
+    s.renewing_live=false
+    s.credential_revision=s.credential_revision.wrapping_add(1)
+    s.phase = if s.socket != 0 { .Live } else { .Synchronizing }
+    if !rotating {s.shell_read()?}
+    while s.retry.try_pop() is .Some(resend) {
+        s.enqueue(resend.operation, Command { path: resend.path.clone(), body: resend.body.clone(), id: resend.command.clone(),upload:resend.upload })?
+        if s.refresh_serial==resend.serial {s.refresh_serial=s.next_id}
+        if s.history_read == resend.serial { s.history_read = s.next_id }
+        if s.refresh_serial==resend.serial {s.refresh_serial=s.next_id}
+        for job in mut s.jobs {
+            if job.serial == resend.serial { job.serial = s.next_id; break }
+        }
+        prioritize(mut s.queue)
+        s.retried.push(s.next_id)
+    }
+}
+
+pub fn Connection.renew(mut s: Connection) fails { protocol.Rejection } {
+    if s.grant.refresh.is_empty() || s.phase == .Pairing { fail .Grant }
+    s.enqueue("token-exchange", Command { body: protocol.rotate_request(s.grant.refresh)? })?
+    s.renewing_live=s.phase==.Live && s.socket!=0
+    prioritize(mut s.queue)
+    s.phase = .Pairing
+}
+
+pub fn Connection.reconnect(mut s: Connection, fresh: bool) fails { protocol.Rejection } {
+    if s.grant.access.is_empty() { fail .Grant }
+    for pane in mut s.terminals {
+        let _=pane.close_connection()
+        pane.tape.input.stop(false)
+        if pane.tape.input.writing != 0 {
+            let serial = pane.tape.input.writing
+            pane.tape.input.finish(serial, false)
+        }
+    }
+    s.signals=HostSignals {}
+    s.frames.clear()
+    s.frame_bytes = 0
+    s.aux_events.clear()
+    s.mirror.suspend()
+    s.suspend_vision()
+    if s.active.is_some() || !s.parts.is_empty() || !s.queue.is_empty() {
+        s.deferred_recovery = .Some(fresh || (s.deferred_recovery ?? false))
+        s.socket = 0
+        s.phase = .Recovering
+        return
+    }
+    s.epoch += 1
+    s.active = .None
+    s.socket = 0
+    s.queue.clear()
+    s.retry.clear()
+    s.retried.clear()
+    s.phase = .Recovering
+    s.recovering = true
+    if fresh { s.shell_read()? }
+    else { s.enqueue("websocket-ticket", Command {})? }
+}
+
+priv fn Connection.reset_restart_state(mut s: Connection) {
+    s.signals=HostSignals {}
+    s.drop_active_tasks()
+    let thread = s.timeline.thread.clone()
+    let nonce = s.nonce.clone()
+    s.timeline = Timeline.new(thread, nonce)
+    s.requests.clear()
+    s.controls.clear()
+    s.opened_requests = 0
+    s.advice = .None
+    s.history_read = 0
+    s.history_opened = 0
+    s.history_prompt_changed = false
+    s.backlog.clear()
+    s.aux_events.clear()
+    for tid in s.aux_threads {
+        if !s.aux_overflow.contains(tid) { s.aux_overflow.push(tid.clone()) }
+    }
+    s.workspace.git = GitState {}
+    s.workspace.git_summaries = ""
+    s.workspace.summaries = std.OrderedMap.new<str, protocol.Summary>()
+    s.demand.dirty = true
+    s.thread_seq = 0
+}
+
+priv fn Connection.reset_history_pending(mut s: Connection) {
+    s.signals=HostSignals {}
+    s.history_read = 0
+    s.history_opened = 0
+    s.history_prompt_changed = false
+    s.backlog.clear()
+    s.timeline.loading = false
+    s.advice = .None
+}
+
+priv fn Connection.apply_resync_cut(mut s: Connection, seq: u64, restart: bool) fails { protocol.Rejection } {
+    let epoch = if s.socket_ready { s.socket_origin.clone() } else { s.origin.clone() }
+    if restart { s.reset_restart_state() } else {
+        s.reset_history_pending()
+        // A missed reply can have resolved an old approval.
+        s.requests.clear()
+        s.timeline.requests.clear()
+    }
+    s.origin = epoch
+    s.cursor = seq
+    s.socket_floor = seq
+    s.socket_origin_changed = false
+    s.socket_gated = false
+    s.refresh_due=true
+    s.replay_through = seq
+    s.demand.dirty = true
+    s.revision += 1
+    s.caught_up()?
+}
+
+priv fn Connection.apply_ready_reset(mut s: Connection, seq: u64, epoch: str) fails { protocol.Rejection } {
+    s.reset_restart_state()
+    s.origin = epoch.clone()
+    s.cursor = seq
+    s.socket_floor = seq
+    s.socket_origin_changed = false
+    s.socket_gated = false
+    s.refresh_due=true
+    s.replay_through = seq
+    s.demand.dirty = true
+    s.revision += 1
+    s.caught_up()?
+}
+
+pub fn Connection.message(mut s: Connection, epoch: u64, serial: u64, data: str)
+    fails { std.json.Bad, protocol.Rejection } {
+    if epoch != s.epoch || serial == 0 || serial != s.socket { fail .Stale }
+    let row = std.json.Cursor.new(data)
+    let kind = protocol.required(row, "type")?
+    let decision = protocol.sequence(row, s.cursor)?
+    if s.socket_gated && kind != "ready" && kind != "resync-required" && kind != "pong" { fail .Stale }
+    match kind {
+        "ready" => {
+            let head = row.field("seq")?.as_u64()?
+            let origin = row.str_or("epoch", "")?
+            s.socket_ready = true
+            s.socket_origin = origin.clone()
+            s.reconnect_retry.ready()
+            let bound = s.origin.clone()
+            if !bound.is_empty() && origin.is_empty() {
+                s.apply_ready_reset(head, "")?
+                return
+            }
+            if origin == bound {
+                s.socket_origin_changed = false
+                s.socket_gated = false
+                s.replay_through = head
+                s.caught_up()?
+                return
+            }
+            s.socket_origin_changed = !bound.is_empty()
+            if s.cursor > 0 {
+                // A positive cursor from another or no epoch is verified only by
+                // the server's authoritative resync; keep the prior binding and
+                // reject data frames until then.
+                s.socket_gated = true
+                s.replay_through = head
+                return
+            }
+            if s.socket_origin_changed {
+                s.apply_ready_reset(head, origin)?
+                return
+            }
+            // A zero cursor verifies nothing: replay starts at this epoch's
+            // first event, so bind the unbound epoch without advancing seq.
+            s.origin = move origin
+            s.socket_floor = 0
+            s.socket_gated = false
+            s.replay_through = head
+            s.caught_up()?
+        }
+        "resync-required" => {
+            let seq = row.field("seq")?.as_u64()?
+            let _ = protocol.required(row, "reason")?
+            let restart = s.socket_origin_changed || seq < s.socket_floor
+            let idle = s.active.is_none() && s.parts.is_empty() && s.queue.is_empty() &&
+                !s.mutating && !s.sending && !s.starting && s.deferred_recovery.is_none() &&
+                !s.timeline.loading && s.history_read == 0
+            let direct=idle && s.socket_ready && s.terminals.is_empty() && !s.mirror.requested
+            if direct {
+                s.apply_resync_cut(seq, restart)?
+            } else {
+                // Never let an in-flight history read become resync authority
+                // while the fresh authoritative snapshot is pending.
+                s.reset_history_pending()
+                s.reconnect(true)?
+            }
+        }
+        "event" => {
+            if decision.disposition == .Duplicate { return }
+            let seq = decision.next
+            if decision.disposition == .Gap {
+                s.reconnect(true)?
+                return
+            }
+            let event = row.field("event")?
+            if !protocol.replayable_event(protocol.required(event, "type")?) {
+                s.reconnect(true)?
+                return
+            }
+            if !s.apply(event,seq)? {s.reconnect(true)?;return}
+            s.cursor = seq
+            s.socket_floor = std.num.max(s.socket_floor, seq)
+            s.revision += 1
+            s.caught_up()?
+        }
+        "terminal-output" | "terminal-watch-result" | "terminal-watch-baseline-chunk" => s.terminal_message(data)?
+        "browser-state" | "browser-frame" | "browser-mirror-status" => s.browser_message(data)?
+        "agent-vision-frame" => if !s.accept_vision(data) {fail .Invalid}
+        "pong" => { let _ = protocol.pong(row)? }
+        _ => ()
+    }
+}
+
+pub fn Connection.new() -> Connection { Connection {} }
+
+pub fn Connection.accept(mut s: Connection, req: protocol.Request, code: u64, body: str, pin: str) -> bool {
+    s.receive(req.epoch, req.serial, req.method == "WS", code, body, pin)
+}
+
+pub fn Connection.receive(mut s: Connection, epoch: u64, serial: u64, ws: bool, code: u64, body: str, pin: str) -> bool {
+    if epoch != s.epoch || (ws && serial != s.socket) { return false }
+    if !ws && (code == 202 || code == 599) && s.input_result(serial, code == 202) { return true }
+    if !ws {
+        if s.active.is_none() && !s.parts.is_empty() {
+            let .Some(index)=s.parts.find_index {req=>req.serial==serial} else {return false}
+            s.active=s.parts.try_remove(index)
+        }
+        let .Some(active) = s.active else { return false }
+        if active.serial != serial { return false }
+        let outcome: Option<()> = try s.answer(epoch, serial, code, body, pin)
+        if outcome.is_some() { return !s.can_resume_session() }
+        let status = s.last_status
+        s.disconnect()
+        s.last_status = status
+        s.phase = .Refused
+        return false
+    }
+    if code == 0 { return (try s.reconnect(false)).is_ok() }
+    // Malformed or fenced WebSocket frames are ignored without touching the
+    // active owner, authorization, cursor or projections.
+    let outcome: Option<()> = try s.message(epoch, serial, body)
+    outcome.is_some()
+}

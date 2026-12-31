@@ -1,0 +1,25 @@
+namespace app_web
+
+/// Restore the current tab once. Storage events from sibling windows may
+/// update the shared list but cannot change the active view.
+@export("poracode_workspace_restore")
+pub fn workspace_restore(handle:u64,bytes:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if bytes.len()>4194304 {return false}
+    let .Ok(value)=try std.text.from_utf8_slice(bytes) else {return false}
+    let accepted=s.model.workspaces.restore_window(value)
+    if accepted {invalidate_frame(mut s)}
+    accepted
+}
+
+@export("poracode_workspace_save")
+pub fn workspace_save(handle:u64,mut out:[u8]) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if !s.model.workspaces.window_changed() {return 0}
+    if out.len()<4194304 {return 4194304}
+    let value=s.model.workspaces.window_snapshot()
+    for i in 0..value.len() {out[i]=value.byte(i)}
+    value.len().to_u32()
+}

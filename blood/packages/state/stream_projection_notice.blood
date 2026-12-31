@@ -1,0 +1,40 @@
+namespace state
+
+/// Apply validated sub-batches on the selected timeline as one structural
+/// publication. A shared socket sequence can carry events for other threads.
+fn Timeline.apply_selected(mut t:Timeline,events:[protocol.RuntimeEvent])
+    fails {std.json.Bad,protocol.Rejection} {
+    let before=t.structural_version
+    for event in events {
+        if event.thread==t.thread { t.apply(event)? }
+    }
+    if t.structural_version!=before { t.structural_version=before+1 }
+}
+
+/// Notices are completed error records with an advisory severity. Their
+/// identities are local to the installed history and never enter a command.
+fn Timeline.append_notice(mut t:Timeline,e:protocol.RuntimeEvent) fails {protocol.Rejection} {
+    let notice=e.kind=="warning"
+    if notice && e.category!="notice" {return}
+    let id=""
+    loop {
+        t.next_notice+=1
+        id="err-${t.seq}-${t.next_notice}"
+        if t.index(id).is_none() {break}
+    }
+    let payload="{\"message\":${std.json.encode(e.message)}"
+    if notice {
+        payload.push(",\"severity\":\"warning\"")
+    } else if !e.reason.is_empty() {
+        payload.push(",\"reason\":")
+        payload.push(std.json.encode(e.reason))
+    }
+    payload.push("}")
+    t.append(Item {id:move id,kind:"error",status:"completed",observed_live:true,payload:move payload})?
+    if notice {
+        t.warning=e.message.clone()
+        t.warning_presentation="notice"
+    } else {
+        t.last_error=e.message.clone()
+    }
+}

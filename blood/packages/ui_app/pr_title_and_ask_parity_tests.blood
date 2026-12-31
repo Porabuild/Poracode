@@ -1,0 +1,315 @@
+namespace ui_app
+
+priv fn pr_b10_open_detail(mut h: poraui.scene.Harness<Model, Msg>, small: bool) {
+    h.redraw()
+    ui_pr_accept_list(mut h, ui_pr_vlist([
+        ui_pr_summary(42, "Improve the overlay", "feature/test", "2026-07-13T11:00:00.000Z", ""),
+    ]))
+    let row_path = if small {
+        "surface/pullreq/compact/list/entries-scroll/entries/section/#0/row/#0/open"
+    } else {
+        "surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open"
+    }
+    assert h.click(row_path)
+    h.redraw()
+    ui_pr_finish_detail(mut h, 42, "Improve the overlay", "Existing description", "feature/test", std.text.repeat("a", 40))
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        if pr[0].details is .Some(det) {
+            let next = det.clone()
+            next.author = .Some(protocol.Author { login: "author" })
+            next.additions = 7
+            next.deletions = 2
+            next.changed_files = 3
+            pr[0].details = .Some(next)
+            pr[0].revision += 1
+        }
+    }
+    h.redraw()
+}
+
+// ---- PrTitleBlock.test.tsx (6/6) ----
+
+test "PrTitleBlock: shows the title, number, author and branches" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_b10_open_detail(mut h, false)
+    let tb = "surface/pullreq/desktop/detail/detail-pane/content/title-block"
+    assert h.speak("$tb/title-row/title").contains("Improve the overlay")
+    assert h.speak("$tb/title-row/number").contains("#42")
+    assert h.speak("$tb/meta/name").contains("author")
+    assert h.speak("$tb/meta/head").contains("feature/test")
+    assert h.speak("$tb/meta/base").contains("main")
+    assert h.speak("$tb/meta/size/added").contains("+7")
+    assert h.speak("$tb/meta/size/removed").contains("2")
+}
+
+priv fn pr_b10_set_caps(mut h: poraui.scene.Harness<Model, Msg>, edit: bool, update_branch: bool, rebase_branch: bool) {
+    let pr = h.model.pullreq.view_of_mut()
+    if pr[0].detail_source is .Some(src) {
+        let next = src.clone()
+        next.capabilities.edit = edit
+        next.capabilities.update_branch = update_branch
+        next.capabilities.rebase_branch = rebase_branch
+        pr[0].detail_source = .Some(next)
+    }
+    if pr[0].details is .Some(det) {
+        let next_d = det.clone()
+        if next_d.source is .Some(src) {
+            let next_s = src.clone()
+            next_s.capabilities.edit = edit
+            next_s.capabilities.update_branch = update_branch
+            next_s.capabilities.rebase_branch = rebase_branch
+            next_d.source = .Some(next_s)
+        }
+        pr[0].details = .Some(next_d)
+    }
+    pr[0].revision += 1
+}
+
+test "PrTitleBlock: edits only the title and leaves the description to the host live copy" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_b10_open_detail(mut h, false)
+    let tb = "surface/pullreq/desktop/detail/detail-pane/content/title-block"
+    assert h.click("$tb/title-row/edit-title/action")
+    ui_pr_settle(mut h)
+    let dlg = "surface/pullreq-edit/place/panel"
+    assert h.find("$dlg/title/edit").is_some()
+    h.model.pullreq_action(.EditTitle { value: "A better title" })
+    h.redraw()
+    assert h.click("$dlg/actions/save/action")
+    h.redraw()
+    let .Some(read_req) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(read_req, "forgeGetPrDetails")
+    let live = ui_pr_details(42, "Improve the overlay", "Host live description", "feature/test", std.text.repeat("a", 40))
+    assert h.model.connection.accept(read_req, 200, live, "")
+    h.model.reconcile()
+    let .Some(edit_req) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(edit_req, "forgeEditPr")
+    assert edit_req.body.contains("\"title\":\"A better title\"")
+    assert edit_req.body.contains("\"body\":\"Host live description\"")
+    assert h.model.connection.accept(edit_req, 200, "{}", "")
+    h.model.reconcile()
+    ui_pr_settle(mut h)
+    assert h.find("$dlg/title/edit").is_none()
+}
+
+test "PrTitleBlock: does not offer editing without the capability or while read-only" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_b10_open_detail(mut h, false)
+    let tb = "surface/pullreq/desktop/detail/detail-pane/content/title-block"
+    assert h.find("$tb/title-row/edit-title/action").is_some()
+    pr_b10_set_caps(mut h, false, true, true)
+    h.redraw()
+    assert h.find("$tb/title-row/edit-title/action").is_none()
+    pr_b10_set_caps(mut h, true, true, true)
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].loading_detail = true
+        pr[0].revision += 1
+    }
+    h.redraw()
+    assert h.find("$tb/title-row/edit-title/action").is_none()
+}
+
+test "PrTitleBlock: warns when the branch is behind and updates it where the host allows" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_b10_open_detail(mut h, false)
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        if pr[0].pr is .Some(item) {
+            let next = item.clone()
+            next.merge_state_status = "BEHIND"
+            pr[0].pr = .Some(next)
+            pr[0].revision += 1
+        }
+    }
+    h.redraw()
+    let tb = "surface/pullreq/desktop/detail/detail-pane/content/title-block"
+    assert h.speak("$tb/behind/text").contains("This branch is behind main.")
+    assert h.click("$tb/behind/update-branch/action")
+    h.redraw()
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(req, "forgeUpdatePrBranch")
+}
+
+test "PrTitleBlock: offers no update button when the host cannot update branches" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_b10_open_detail(mut h, false)
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        if pr[0].pr is .Some(item) {
+            let next = item.clone()
+            next.merge_state_status = "BEHIND"
+            pr[0].pr = .Some(next)
+        }
+    }
+    pr_b10_set_caps(mut h, true, false, false)
+    h.redraw()
+    let tb = "surface/pullreq/desktop/detail/detail-pane/content/title-block"
+    assert h.speak("$tb/behind/text").contains("This branch is behind main.")
+    assert h.find("$tb/behind/update-branch/action").is_none()
+}
+
+test "PrTitleBlock: hides the behind-base warning while the pull request is in a merge queue" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_b10_open_detail(mut h, false)
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        if pr[0].pr is .Some(item) {
+            let next = item.clone()
+            next.merge_state_status = "BEHIND"
+            next.is_in_merge_queue = true
+            pr[0].pr = .Some(next)
+            pr[0].revision += 1
+        }
+    }
+    h.redraw()
+    let tb = "surface/pullreq/desktop/detail/detail-pane/content/title-block"
+    assert h.find("$tb/behind").is_none()
+    assert h.find("$tb/behind/update-branch/action").is_none()
+}
+
+// ---- PrTitleBlock.compact.test.tsx (3/3) ----
+
+test "PrTitleBlock.compact: keeps title out of content and edits in bottom sheet opened from menu" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    pr_b10_open_detail(mut h, true)
+    let tb = "surface/pullreq/compact/content/title-block"
+    assert h.find("$tb/title-row").is_none()
+    assert h.find("$tb/title-row/edit-title/action").is_none()
+    assert h.click("surface/pullreq/compact/compact-header/more/action")
+    ui_pr_settle(mut h)
+    assert h.click("surface/pullreq-more-menu/place/panel/menu-scroll/edit-title/action")
+    ui_pr_settle(mut h)
+    let sheet = "surface/pullreq-edit/place/panel"
+    assert h.find("$sheet/title/edit").is_some()
+    assert h.model.pullreq.view().edit_title == "Improve the overlay"
+    h.model.pullreq_action(.EditTitle { value: "A better title" })
+    h.redraw()
+    assert h.click("$sheet/actions/save/action")
+    h.redraw()
+    let .Some(read_req) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(read_req, "forgeGetPrDetails")
+    let live = ui_pr_details(42, "Improve the overlay", "Existing description", "feature/test", std.text.repeat("a", 40))
+    assert h.model.connection.accept(read_req, 200, live, "")
+    h.model.reconcile()
+    let .Some(edit_req) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(edit_req, "forgeEditPr")
+    assert edit_req.body.contains("\"title\":\"A better title\"")
+    assert h.model.connection.accept(edit_req, 200, "{}", "")
+    h.model.reconcile()
+    ui_pr_settle(mut h)
+    assert h.find("$sheet/title/edit").is_none()
+}
+
+test "PrTitleBlock.compact: offers Update branch as compact text action" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    pr_b10_open_detail(mut h, true)
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        if pr[0].pr is .Some(item) {
+            let next = item.clone()
+            next.merge_state_status = "BEHIND"
+            pr[0].pr = .Some(next)
+            pr[0].revision += 1
+        }
+    }
+    h.redraw()
+    let tb = "surface/pullreq/compact/content/title-block"
+    assert h.click("$tb/behind/update-branch/action")
+    h.redraw()
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert ui_pr_is_call(req, "forgeUpdatePrBranch")
+}
+
+test "PrTitleBlock.compact: folds the read-only note into a quiet line under authorship" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    pr_b10_open_detail(mut h, true)
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].loading_detail = true
+        pr[0].revision += 1
+    }
+    h.redraw()
+    let tb = "surface/pullreq/compact/content/title-block"
+    assert h.speak("$tb/readonly").contains("Loading")
+}
+
+// ---- PrAskFloatingButton.test.tsx ([2, 3] -> 3/3) ----
+
+test "PrAskFloatingButton: is hidden while the chat is open" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_b10_open_detail(mut h, false)
+    h.model.pr_ask.session.available = true
+    h.model.pr_ask.session.open = false
+    h.redraw()
+    assert h.find("surface/pullreq/desktop/detail/pr-ask-fab/trigger/action").is_some()
+    h.model.pr_ask.session.open = true
+    h.redraw()
+    assert h.find("surface/pullreq/desktop/detail/pr-ask-fab/trigger/action").is_none()
+}
+
+test "PrAskFloatingButton: is hidden when no agent can start a chat" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    pr_b10_open_detail(mut h, false)
+    h.model.pr_ask.session.available = false
+    h.model.pr_ask.session.open = false
+    h.redraw()
+    assert h.find("surface/pullreq/desktop/detail/pr-ask-fab/trigger/action").is_none()
+}
+
+// ---- PrAskPageHeaderActions.test.tsx (3/3) ----
+
+test "PrAskPageHeaderActions: offers Open as thread in the page header once the thread exists" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    pr_b10_open_detail(mut h, true)
+    h.model.pr_ask.session.available = true
+    h.model.pr_ask.session.open = true
+    h.model.pr_ask.session.thread_id = "thread-1"
+    h.model.pr_ask.session.starting = false
+    h.redraw()
+    let btn = "surface/pullreq/compact/pr-ask-page/compact-header/open-thread/action"
+    assert h.find(btn).is_some()
+    assert ((h.flags(btn) ?? 0u8) & ui.DISABLED) == 0u8
+    assert h.speak(btn).contains("Open as thread")
+}
+
+test "PrAskPageHeaderActions: is disabled before the first message created a thread" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    pr_b10_open_detail(mut h, true)
+    h.model.pr_ask.session.available = true
+    h.model.pr_ask.session.open = true
+    h.model.pr_ask.session.thread_id = ""
+    h.model.pr_ask.session.starting = false
+    h.redraw()
+    let btn = "surface/pullreq/compact/pr-ask-page/compact-header/open-thread/action"
+    assert h.find(btn).is_some()
+    assert ((h.flags(btn) ?? 0u8) & ui.DISABLED) != 0u8
+}
+
+test "PrAskPageHeaderActions: is disabled while the first message is starting" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    pr_b10_open_detail(mut h, true)
+    h.model.pr_ask.session.available = true
+    h.model.pr_ask.session.open = true
+    h.model.pr_ask.session.thread_id = "thread-1"
+    h.model.pr_ask.session.starting = true
+    h.redraw()
+    let btn = "surface/pullreq/compact/pr-ask-page/compact-header/open-thread/action"
+    assert h.find(btn).is_some()
+    assert ((h.flags(btn) ?? 0u8) & ui.DISABLED) != 0u8
+}

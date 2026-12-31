@@ -1,0 +1,317 @@
+namespace state
+
+// ── shared test fixtures ────────────────────────────────────────────────
+
+priv fn pi_t_authority(host: str, epoch: u64) -> CatalogAuthority {
+    CatalogAuthority {
+        client: "client-a",
+        endpoint: "https://host.example.test/tunnels/a",
+        host: host.clone(),
+        epoch
+    }
+}
+
+priv fn pi_t_owner() -> CatalogAuthority { pi_t_authority("host-a", 1) }
+priv fn pi_t_other_owner() -> CatalogAuthority { pi_t_authority("host-b", 1) }
+
+priv fn pi_t_prompt(id: str, position: u64, text: str) -> RowWindowPromptIndexPrompt {
+    RowWindowPromptIndexPrompt { item_id: id.clone(), position, text: text.clone() }
+}
+
+priv fn pi_t_index(count: u64) -> RowWindowPromptIndex {
+    let prompts = Vec.new<RowWindowPromptIndexPrompt>()
+    for position in 0..count {
+        prompts.push(pi_t_prompt("prompt-$position", position, "Question $position"))
+    }
+    RowWindowPromptIndex { prompts: move prompts, truncated: false }
+}
+
+priv fn pi_t_index_equal(actual: RowWindowPromptIndex, expected: RowWindowPromptIndex) -> bool {
+    if actual.truncated != expected.truncated || actual.prompts.len() != expected.prompts.len() {
+        return false
+    }
+    for i in 0..actual.prompts.len() {
+        let a = actual.prompts[i]
+        let b = expected.prompts[i]
+        if a.item_id != b.item_id || a.position != b.position || a.text != b.text { return false }
+    }
+    true
+}
+
+priv fn pi_t_response(index: RowWindowPromptIndex) -> str {
+    let out = "{\"prompts\":["
+    for i in 0..index.prompts.len() {
+        if i > 0 { out.push(",") }
+        let p = index.prompts[i]
+        out.push("{\"itemId\":${std.json.encode(p.item_id)},\"position\":${p.position},\"text\":${std.json.encode(p.text)}}")
+    }
+    let flag = if index.truncated { "true" } else { "false" }
+    out.push("],\"truncated\":$flag}")
+    move out
+}
+
+priv fn pi_t_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(source) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-a"
+    c.endpoint = "https://host.example.test/tunnels/a"
+    c.nonce = "client-a"
+    c.grant.access = "token-a"
+    c.scopes = protocol.ALL_SCOPES
+    move c
+}
+
+priv fn pi_t_local_source() -> PromptIndexReadSource { PromptIndexReadSource {} }
+
+priv fn pi_t_host_source(account: str) -> PromptIndexReadSource {
+    PromptIndexReadSource { host_owned: true, account: account.clone(), host_thread_id: "" }
+}
+
+priv fn pi_t_seed_cache(mut cache: PromptIndexCache, thread: str, owner: CatalogAuthority,
+    index: RowWindowPromptIndex) {
+    let load = prompt_index_cache_begin(mut cache, thread, owner)
+    assert load.state == .Start
+    let resolved = prompt_index_cache_complete(mut cache, load.token, load.entry_id, true, .Some(index.clone()))
+    assert resolved.is_some()
+}
+
+priv fn pi_t_load_sync(mut cache: PromptIndexCache, thread: str, owner: CatalogAuthority,
+    outcome: Option<RowWindowPromptIndex>) -> Option<RowWindowPromptIndex> {
+    let load = prompt_index_cache_begin(mut cache, thread, owner)
+    if load.state == .Ready { return load.index.clone() }
+    if load.state == .Pending { return .None }
+    prompt_index_cache_complete(mut cache, load.token, load.entry_id, true, outcome)
+}
+
+priv fn pi_t_load_fails(mut cache: PromptIndexCache, thread: str, owner: CatalogAuthority) -> Option<RowWindowPromptIndex> {
+    pi_t_load_sync(mut cache, thread, owner, .None)
+}
+
+priv fn pi_t_item(id: str, payload: str) -> Item {
+    Item { id: id.clone(), kind: "user_message", status: "completed", payload: payload.clone() }
+}
+
+priv fn pi_t_view_ready(view: PromptIndexView, expected: RowWindowPromptIndex) -> bool {
+    view.kind == .Ready && pi_t_index_equal(view.index, expected)
+}
+
+// ── reference suite 994: threadPromptIndex.test.ts ──────────────────────
+
+test "reads a host-owned thread through its owning host's client, by the host's id" {
+    let engine = prompt_index_engine_new()
+    let c = provide { std.sys.Host } { pi_t_connection()? }
+    let owner = prompt_index_authority(c)
+    let view_thread = "remote:host-a:thread:host-thread-1"
+    assert prompt_index_host_owned(c, "host-a", view_thread)
+    assert prompt_index_host_thread_id("host-a", view_thread) == .Some("host-thread-1")
+    assert prompt_index_host_thread_id("host-a", "local-thread") == .Some("local-thread")
+    let source = pi_t_host_source("host-a")
+    let call_id = prompt_index_reader_start(mut engine.reader, mut engine.cache, mut c,
+        view_thread, owner, source, false) ?? 0
+    assert call_id != 0 && !prompt_index_reader_needs_local(engine.reader, call_id)
+    let .Some(req) = c.take() else { assert false
+ return }
+    assert req.operation == "thread-history-prompts" && req.method == "GET"
+    assert req.path == "/api/threads/host-thread-1/history/prompts"
+    assert req.bearer == "token-a"
+    let index = pi_t_index(1)
+    assert c.accept(req, 200, pi_t_response(index), "")
+    prompt_index_reader_poll(mut engine.reader, mut engine.cache, mut c)
+    let .Some(done) = prompt_index_reader_take_call(mut engine.reader, call_id) else { assert false
+ return }
+    assert done.done && done.index is .Some(found) && pi_t_index_equal(found, index)
+    let cached = prompt_index_cache_cached(mut engine.cache, view_thread, owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(cached, index)
+}
+
+test "reads a thread no host owns through the bridge procedure" {
+    let engine = prompt_index_engine_new()
+    let c = provide { std.sys.Host } { pi_t_connection()? }
+    let owner = prompt_index_local_authority("bridge-a")
+    assert !prompt_index_host_owned(c, "host-a", "local-thread")
+    let call_id = prompt_index_reader_start(mut engine.reader, mut engine.cache, mut c,
+        "local-thread", owner, pi_t_local_source(), false) ?? 0
+    assert call_id != 0 && prompt_index_reader_needs_local(engine.reader, call_id)
+    assert prompt_index_reader_next_local(engine.reader) == .Some(call_id)
+    assert c.take().is_none()
+    let index = pi_t_index(1)
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, call_id,
+        owner, .Loaded(pi_t_response(index)))
+    let .Some(done) = prompt_index_reader_take_call(mut engine.reader, call_id) else { assert false
+ return }
+    assert done.done && done.index is .Some(found) && pi_t_index_equal(found, index)
+    let cached = prompt_index_cache_cached(mut engine.cache, "local-thread", owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(cached, index)
+    assert c.take().is_none()
+}
+
+test "treats an older host that answers 404 as having no index" {
+    let engine = prompt_index_engine_new()
+    let c = provide { std.sys.Host } { pi_t_connection()? }
+    let owner = prompt_index_authority(c)
+    let call_id = prompt_index_reader_start_host(mut engine.reader, mut engine.cache, mut c,
+        "thread-1", "host-thread-1", owner, false) ?? 0
+    assert call_id != 0
+    let .Some(req) = c.take() else { assert false
+ return }
+    assert c.accept(req, 404, r#"{"error":{"code":"not_found","message":"Not found"}}"#, "")
+    prompt_index_reader_poll(mut engine.reader, mut engine.cache, mut c)
+    let .Some(done) = prompt_index_reader_take_call(mut engine.reader, call_id) else { assert false
+ return }
+    assert done.done && done.index.is_none()
+    assert prompt_index_cache_cached(mut engine.cache, "thread-1", owner).is_none()
+    let read = prompt_index_cache_read(mut engine.cache, "thread-1", owner)
+    assert !read.found && c.retained == 0 && c.jobs.is_empty()
+}
+
+test "treats a main that rejects the unknown procedure name as having no index" {
+    let engine = prompt_index_engine_new()
+    let owner = prompt_index_local_authority("bridge-a")
+    let call_id = prompt_index_reader_start_local(mut engine.reader, mut engine.cache,
+        "local-thread", owner, false) ?? 0
+    assert call_id != 0
+    // An unknown local procedure rejection maps to Unavailable, never a cached outline.
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, call_id,
+        owner, .Unavailable)
+    let .Some(done) = prompt_index_reader_take_call(mut engine.reader, call_id) else { assert false
+ return }
+    assert done.done && done.index.is_none()
+    assert prompt_index_cache_cached(mut engine.cache, "local-thread", owner).is_none()
+    let read = prompt_index_cache_read(mut engine.cache, "local-thread", owner)
+    assert !read.found
+}
+
+test "discards a result that arrives after the caller aborted" {
+    let engine = prompt_index_engine_new()
+    let c = provide { std.sys.Host } { pi_t_connection()? }
+    let owner = prompt_index_authority(c)
+    let call_id = prompt_index_reader_start_host(mut engine.reader, mut engine.cache, mut c,
+        "thread-1", "host-thread-1", owner, false) ?? 0
+    let .Some(req) = c.take() else { assert false
+ return }
+    assert prompt_index_reader_cancel(mut engine.reader, call_id)
+    let index = pi_t_index(1)
+    assert c.accept(req, 200, pi_t_response(index), "")
+    prompt_index_reader_poll(mut engine.reader, mut engine.cache, mut c)
+    let .Some(done) = prompt_index_reader_take_call(mut engine.reader, call_id) else { assert false
+ return }
+    assert done.done && done.index.is_none()
+    // The shared cache read still completes for any other observer.
+    let cached = prompt_index_cache_cached(mut engine.cache, "thread-1", owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(cached, index)
+}
+
+test "reuses the complete index across pane remounts without another host read" {
+    let engine = prompt_index_engine_new()
+    let c = provide { std.sys.Host } { pi_t_connection()? }
+    let owner = prompt_index_authority(c)
+    let first = prompt_index_reader_start_host(mut engine.reader, mut engine.cache, mut c,
+        "thread-1", "host-thread-1", owner, false) ?? 0
+    let .Some(req) = c.take() else { assert false
+ return }
+    let index = pi_t_index(1)
+    assert c.accept(req, 200, pi_t_response(index), "")
+    prompt_index_reader_poll(mut engine.reader, mut engine.cache, mut c)
+    let .Some(done) = prompt_index_reader_take_call(mut engine.reader, first) else { assert false
+ return }
+    assert done.index.is_some() && c.take().is_none()
+    let second = prompt_index_reader_start_host(mut engine.reader, mut engine.cache, mut c,
+        "thread-1", "host-thread-1", owner, false) ?? 0
+    let .Some(again) = prompt_index_reader_take_call(mut engine.reader, second) else { assert false
+ return }
+    assert again.done && again.index is .Some(found) && pi_t_index_equal(found, index)
+    assert c.take().is_none()
+    let cached = prompt_index_cache_cached(mut engine.cache, "thread-1", owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(cached, index)
+}
+
+test "shares an in-flight read and retains it when the first pane leaves" {
+    let engine = prompt_index_engine_new()
+    let c = provide { std.sys.Host } { pi_t_connection()? }
+    let owner = prompt_index_authority(c)
+    let first = prompt_index_reader_start_host(mut engine.reader, mut engine.cache, mut c,
+        "thread-1", "host-thread-1", owner, false) ?? 0
+    let second = prompt_index_reader_start_host(mut engine.reader, mut engine.cache, mut c,
+        "thread-1", "host-thread-1", owner, false) ?? 0
+    assert first != 0 && second != 0
+    let .Some(first_call) = prompt_index_reader_call(engine.reader, first) else { assert false
+ return }
+    let .Some(second_call) = prompt_index_reader_call(engine.reader, second) else { assert false
+ return }
+    assert first_call.cache_token == second_call.cache_token && first_call.entry_id == second_call.entry_id
+    let .Some(req) = c.take() else { assert false
+ return }
+    assert c.take().is_none()
+    assert prompt_index_reader_cancel(mut engine.reader, first)
+    let index = pi_t_index(1)
+    assert c.accept(req, 200, pi_t_response(index), "")
+    prompt_index_reader_poll(mut engine.reader, mut engine.cache, mut c)
+    let .Some(leaving) = prompt_index_reader_take_call(mut engine.reader, first) else { assert false
+ return }
+    let .Some(staying) = prompt_index_reader_take_call(mut engine.reader, second) else { assert false
+ return }
+    assert leaving.done && leaving.index.is_none()
+    assert staying.done && staying.index is .Some(found) && pi_t_index_equal(found, index)
+    let cached = prompt_index_cache_cached(mut engine.cache, "thread-1", owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(cached, index)
+    assert c.take().is_none()
+}
+
+test "discards an old connection's response and reads from the new owner" {
+    let engine = prompt_index_engine_new()
+    let c = provide { std.sys.Host } { pi_t_connection()? }
+    let old_owner = prompt_index_authority(c)
+    let first = prompt_index_reader_start_host(mut engine.reader, mut engine.cache, mut c,
+        "thread-1", "host-thread-1", old_owner, false) ?? 0
+    let .Some(old_req) = c.take() else { assert false
+ return }
+    let index = pi_t_index(1)
+    assert c.accept(old_req, 200, pi_t_response(index), "")
+    c.epoch += 1
+    let new_owner = prompt_index_authority(c)
+    assert !prompt_index_owner_equal(old_owner, new_owner)
+    prompt_index_reader_poll(mut engine.reader, mut engine.cache, mut c)
+    let .Some(old_done) = prompt_index_reader_take_call(mut engine.reader, first) else { assert false
+ return }
+    assert old_done.done && old_done.index.is_none()
+    // The old epoch's completed reply was not consumed or released.
+    assert c.jobs.len() == 1 && c.retained > 0
+    assert prompt_index_cache_cached(mut engine.cache, "thread-1", old_owner).is_none()
+    assert prompt_index_cache_cached(mut engine.cache, "thread-1", new_owner).is_none()
+    let second = prompt_index_reader_start_host(mut engine.reader, mut engine.cache, mut c,
+        "thread-1", "host-thread-1", new_owner, false) ?? 0
+    let .Some(req2) = c.take() else { assert false
+ return }
+    assert req2.epoch == c.epoch && req2.operation == "thread-history-prompts"
+    let refreshed = pi_t_index(2)
+    assert c.accept(req2, 200, pi_t_response(refreshed), "")
+    prompt_index_reader_poll(mut engine.reader, mut engine.cache, mut c)
+    let .Some(new_done) = prompt_index_reader_take_call(mut engine.reader, second) else { assert false
+ return }
+    assert new_done.done && new_done.index is .Some(found) && pi_t_index_equal(found, refreshed)
+    let cached = prompt_index_cache_cached(mut engine.cache, "thread-1", new_owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(cached, refreshed)
+}
+
+test "does not admit a response invalidated by rollback" {
+    let engine = prompt_index_engine_new()
+    let c = provide { std.sys.Host } { pi_t_connection()? }
+    let owner = prompt_index_authority(c)
+    let call_id = prompt_index_reader_start_host(mut engine.reader, mut engine.cache, mut c,
+        "thread-1", "host-thread-1", owner, false) ?? 0
+    let .Some(req) = c.take() else { assert false
+ return }
+    prompt_index_cache_forget(mut engine.cache, "thread-1")
+    let index = pi_t_index(1)
+    assert c.accept(req, 200, pi_t_response(index), "")
+    prompt_index_reader_poll(mut engine.reader, mut engine.cache, mut c)
+    assert c.retained == 0 && c.jobs.is_empty()
+    let .Some(done) = prompt_index_reader_take_call(mut engine.reader, call_id) else { assert false
+ return }
+    assert done.done && done.index.is_none()
+    assert prompt_index_cache_cached(mut engine.cache, "thread-1", owner).is_none()
+}

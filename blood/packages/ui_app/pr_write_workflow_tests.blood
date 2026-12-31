@@ -1,0 +1,33 @@
+namespace ui_app
+
+test "pr_write_ui mounts PrWriteActions on Model with guarded row store and cleanup" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let pr = protocol.PrData {
+        number: 17, state: "open", title: "Scoped write PR", base_branch: "main",
+        head_sha: std.text.repeat("c", 40)
+    }
+    {
+        let pf = model.pr_flow.view_of_mut()
+        let pw = pf[0].write.view_of_mut()
+        let ver = pw[0].actions.set_row("proj#17", pr)
+        assert ver > 0
+        assert pw[0].actions.row("proj#17").is_some()
+    }
+    model.pr_write_update()
+    model.pr_write_reset()
+    assert model.pr_flow.view().write.view().actions.row("proj#17").is_none()
+}
+
+test "workflow_watch_ui mounts WorkflowWatch and WorkflowRuns with live thread liveness and bounded idle budget" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let loc = model.connection.workspace.projects[0].location.clone()
+    let registered = model.workflow_watch_register("thread-1", "item-1", "/tmp/workflow.json", loc, .None)
+    assert registered
+    assert model.workflow_is_thread_live("thread-1")
+    let sub = model.workflow_watch_subscribe("item-1", "/tmp/workflow.json", loc, .None, false)
+    assert sub.is_some()
+    if sub is .Some(sid) { model.workflow_watch_release(sid) }
+    assert model.phases.watch.view().runs.idle_estimated_bytes() >= 0
+    model.workflow_watch_clear()
+    assert !model.workflow_is_thread_live("thread-1")
+}

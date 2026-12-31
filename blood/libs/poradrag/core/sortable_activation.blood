@@ -1,0 +1,167 @@
+namespace poradrag
+
+/// Default pointer movement distance in CSS pixels before a mouse or pen drag
+/// activates.
+pub const DRAG_DISTANCE_PX: f64 = 5.0
+
+/// Default touch hold duration in milliseconds before a touch drag activates.
+pub const TOUCH_HOLD_DELAY_MS: u64 = 250
+
+/// Default touch movement tolerance in CSS pixels during the hold delay.
+pub const TOUCH_HOLD_TOLERANCE_PX: f64 = 5.0
+
+/// Semantic pointer device reported by a pointer event.
+@derive(Copy, Eq)
+pub enum PointerKind {
+    /// Mouse or trackpad pointer.
+    Mouse,
+    /// Stylus or pen pointer.
+    Pen,
+    /// Touch contact.
+    Touch,
+    /// Any other pointer device; never activates a drag.
+    Other
+}
+
+/// Result of evaluating a pointer gesture against activation constraints.
+@derive(Copy, Eq)
+pub enum ActivationState {
+    /// Activation has not happened yet and remains possible.
+    Pending,
+    /// The gesture crossed its activation constraint.
+    Active,
+    /// The gesture cannot activate, such as a disabled row or non-primary button.
+    Rejected,
+    /// A touch hold moved beyond its tolerance before the delay elapsed.
+    Canceled
+}
+
+/// Constraint configuration for activating a drag from a pointer.
+///
+/// Mouse and pen drags activate once movement from the start point strictly
+/// exceeds `distance`. Touch drags use `distance` when `touch_delay_ms` is 0,
+/// otherwise they activate after `touch_delay_ms` while staying within
+/// `touch_tolerance`.
+@derive(Copy, Eq)
+pub struct PointerConstraint {
+    /// Movement threshold in CSS pixels.
+    pub distance: f64 = 5.0
+    /// Touch hold delay in milliseconds; 0 uses the distance constraint for
+    /// touch as well.
+    pub touch_delay_ms: u64 = 0
+    /// Maximum touch movement in CSS pixels tolerated while holding.
+    pub touch_tolerance: f64 = 5.0
+}
+
+/// Creates a distance-only constraint for every pointer kind.
+pub fn PointerConstraint.distance_only(distance: f64) -> PointerConstraint {
+    PointerConstraint { distance, touch_delay_ms: 0, touch_tolerance: 0.0 }
+}
+
+/// Creates a constraint using `distance` for mouse and pen and a hold delay
+/// with movement tolerance for touch.
+pub fn PointerConstraint.touch_hold(
+    distance: f64,
+    delay_ms: u64,
+    tolerance: f64,
+) -> PointerConstraint {
+    PointerConstraint { distance, touch_delay_ms: delay_ms, touch_tolerance: tolerance }
+}
+
+/// Pointer gesture state sampled before drag activation.
+@derive(Copy, Eq)
+pub struct PointerGesture {
+    /// Pointer device that produced the gesture.
+    pub kind: PointerKind = .Mouse
+    /// DOM button index; only 0 can activate.
+    pub button: i64 = 0
+    /// Whether this is the primary pointer of its type.
+    pub primary: bool = true
+    /// Whether the owning row or handle permits a drag to start.
+    pub enabled: bool = true
+    /// Start point where the pointer gesture began.
+    pub start: Point = Point {}
+    /// Current point of the pointer gesture.
+    pub current: Point = Point {}
+    /// Milliseconds elapsed since the gesture began.
+    pub elapsed_ms: u64 = 0
+}
+
+/// Evaluates one pointer sample before drag activation.
+///
+/// Disabled gestures, non-primary pointers, non-zero buttons, and `Other`
+/// pointer kinds are `Rejected`. For mouse and pen, movement strictly greater
+/// than `constraint.distance` is `Active` and movement at or below it stays
+/// `Pending`. For touch with a non-zero `touch_delay_ms`, movement strictly
+/// greater than `touch_tolerance` is `Canceled`; otherwise `elapsed_ms` at or
+/// beyond the delay is `Active` and earlier samples stay `Pending`.
+pub fn pointer_activation(
+    constraint: PointerConstraint,
+    gesture: PointerGesture,
+) -> ActivationState {
+    if !gesture.enabled { return .Rejected }
+    if !gesture.primary { return .Rejected }
+    if gesture.button != 0 { return .Rejected }
+    let movement = Point.distance_sq(gesture.start, gesture.current)
+    if gesture.kind == .Touch && constraint.touch_delay_ms > 0 {
+        let tolerance = constraint.touch_tolerance
+        if movement > tolerance * tolerance { return .Canceled }
+        if gesture.elapsed_ms >= constraint.touch_delay_ms { return .Active }
+        return .Pending
+    }
+    if gesture.kind == .Other { return .Rejected }
+    if movement > constraint.distance * constraint.distance { return .Active }
+    .Pending
+}
+
+/// Keyboard key considered for drag activation.
+@derive(Copy, Eq)
+pub enum ActivationKey {
+    /// Space bar.
+    Space,
+    /// Enter / Return.
+    Enter,
+    /// Escape; never starts a drag.
+    Escape,
+    /// Any other key; never starts a drag.
+    Other
+}
+
+/// Focus and modifier context for deciding whether a key event may begin a drag.
+@derive(Copy, Eq)
+pub struct KeyboardActivation {
+    /// Whether the row or handle is allowed to start a drag at all.
+    pub enabled: bool = true
+    /// Whether the key event target is the drag activator itself.
+    pub on_handle: bool = true
+    /// Whether the key event target is an editable control such as a rename input.
+    pub editable: bool = false
+    /// Whether the activator opens a menu when Enter is pressed.
+    pub menu_trigger: bool = false
+    /// Whether the activator is a button whose plain key presses perform an action.
+    pub button_like: bool = false
+    /// Whether Alt is held for the key event.
+    pub alt: bool = false
+    /// Whether button-like activators require Alt to start a drag.
+    pub require_alt_on_button: bool = false
+    /// Key that was pressed.
+    pub key: ActivationKey = .Other
+}
+
+/// Decides whether a keyboard event may begin a drag.
+///
+/// Only Space and Enter can activate, and only when drag start is enabled on
+/// the activator itself, the event is not in an editable control, and the
+/// activator is not a menu trigger using Enter. When `require_alt_on_button`
+/// is set, a `button_like` activator also requires Alt.
+pub fn keyboard_activation_allowed(input: KeyboardActivation) -> bool {
+    if !input.enabled || input.editable || !input.on_handle { return false }
+    let primary_key = match input.key {
+        .Space | .Enter => true,
+        _ => false,
+    }
+    if !primary_key { return false }
+    if input.menu_trigger && input.key == .Enter { return false }
+    if input.button_like && input.require_alt_on_button && !input.alt { return false }
+    true
+}

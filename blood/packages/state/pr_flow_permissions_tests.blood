@@ -1,0 +1,258 @@
+namespace state
+
+test "guards native create payloads, permission failures, auto-summary chaining, and late replies" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let created = "{\"number\":42,\"state\":\"open\",\"title\":\"Ship native\",\"url\":\"https://example.test/example/poracode/pull/42\",\"baseBranch\":\"main\",\"isDraft\":true,\"updatedAt\":\"2026-10-01T00:00:00.000Z\"}"
+    let native_state = PrFlowCreateState {}
+    native_state.open(mut c, "p1", prf_loc(), .Some(prf_watch_source()), "feature/x", "main", "main", false)
+    native_state.set_title("Ship native")
+    assert native_state.submit(mut c, true, "", "", "")
+    let .Some(native_req) = c.take() else { assert false; return }
+    assert protocol.call_name(native_req.body)? == "forgeCreatePr"
+    let native_payload = std.json.Cursor.new(native_req.body).field("payload")?
+    assert native_payload.field("branch")?.as_str()? == "feature/x"
+    assert native_payload.field("baseBranch")?.as_str()? == "main"
+    assert native_payload.field("isDraft")?.as_bool()?
+    assert native_payload.field("forgeRepository")?.as_str()? == "example/poracode"
+    assert native_payload.field("forgeAccount")?.field("login")?.as_str()? == "alice"
+    assert c.accept(native_req, 200, prf_result(created), "")
+    native_state.update(mut c)
+    assert native_state.created is .Some(_) && native_state.close_requested && !native_state.open
+    let .Some(created_pr) = native_state.created else { assert false; return }
+    assert created_pr.number == 42 && created_pr.is_draft && created_pr.title == "Ship native"
+
+    let denied_c = provide { std.sys.Host } { prf_test_conn()? }
+    let denied = PrFlowCreateState {}
+    denied.open(mut denied_c, "p1", prf_loc(), .None, "feature/x", "main", "main", true)
+    denied_c.scopes = 0
+    assert !denied.submit(mut denied_c, false, "helper-a", "", "")
+    assert denied.error == "Permission denied" && denied_c.take() is .None
+    assert !denied.generate_summary(mut denied_c, "helper-a", "", "")
+    assert denied.error == "Permission denied"
+
+    let chain_c = provide { std.sys.Host } { prf_test_conn()? }
+    let chain = PrFlowCreateState {}
+    chain.open(mut chain_c, "p1", prf_loc(), .None, "feature/x", "main", "main", true)
+    assert chain.submit(mut chain_c, false, "helper-a", "{\"model\":\"model-a\"}", "en")
+    assert chain.pr_loading && chain.is_generating_pr && chain.action_phase == "generating-pr-summary"
+    let .Some(summary_req) = chain_c.take() else { assert false; return }
+    assert protocol.call_name(summary_req.body)? == "generatePrSummary"
+    let summary_payload = std.json.Cursor.new(summary_req.body).field("payload")?
+    assert summary_payload.field("branch")?.as_str()? == "feature/x"
+    assert summary_payload.field("baseBranch")?.as_str()? == "main"
+    assert summary_payload.field("agentKind")?.as_str()? == "helper-a"
+    assert summary_payload.field("language")?.as_str()? == "en"
+    assert summary_payload.field("selection")?.field("model")?.as_str()? == "model-a"
+    assert chain_c.accept(summary_req, 200, prf_result("{\"title\":\"Generated title\",\"description\":\"Generated body\"}"), "")
+    chain.update(mut chain_c)
+    assert chain.title == "Generated title" && chain.body == "Generated body"
+    assert chain.pr_loading && !chain.is_generating_pr && chain.action_phase == "creating-pr"
+    let .Some(create_req) = chain_c.take() else { assert false; return }
+    assert protocol.call_name(create_req.body)? == "ghCreatePr"
+    let create_payload = std.json.Cursor.new(create_req.body).field("payload")?
+    assert create_payload.field("title")?.as_str()? == "Generated title"
+    assert create_payload.field("body")?.as_str()? == "Generated body"
+    assert !create_payload.field("isDraft")?.as_bool()?
+    assert chain_c.accept(create_req, 200, prf_result(created), "")
+    chain.update(mut chain_c)
+    assert chain.created is .Some(_) && chain.close_requested && !chain.open
+
+    let cleanup_c = provide { std.sys.Host } { prf_test_conn()? }
+    let cleanup = PrFlowCreateState {}
+    cleanup.open(mut cleanup_c, "p1", prf_loc(), .None, "feature/x", "main", "main", false)
+    cleanup.set_title("Cleanup")
+    assert cleanup.submit(mut cleanup_c, false, "", "", "")
+    cleanup.close(mut cleanup_c)
+    assert !cleanup.open && !cleanup.pr_loading && cleanup_c.take() is .None && cleanup_c.receipts_idle()
+
+    let stale_c = provide { std.sys.Host } { prf_test_conn()? }
+    let stale = PrFlowCreateState {}
+    stale.open(mut stale_c, "p1", prf_loc(), .None, "feature/x", "main", "main", false)
+    stale.set_title("Late reply")
+    assert stale.submit(mut stale_c, false, "", "", "")
+    let .Some(late_req) = stale_c.take() else { assert false; return }
+    stale_c.epoch += 1
+    stale.update(mut stale_c)
+    assert stale.error == "Connection changed" && !stale.pr_loading && stale.created is .None
+    assert !stale_c.accept(late_req, 200, prf_result(created), "")
+    stale.update(mut stale_c)
+    assert stale.created is .None
+}
+
+test "guards link dialog failures, permission checks, cleanup, and owner changes" {
+    let denied_c = provide { std.sys.Host } { prf_test_conn()? }
+    let denied = PrFlowLinkState {}
+    denied_c.scopes = 0
+    denied.open(mut denied_c, PrFlowLinkOpenRequest {
+        thread_id: "thread-1", project_id: "p1", location: prf_loc(),
+        repository: "owner/repo", linked_numbers: []
+    })
+    assert denied.list_error == "Permission denied" && !denied.list_loading
+    assert denied_c.take() is .None
+
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let link_state = PrFlowLinkState {}
+    link_state.open(mut c, PrFlowLinkOpenRequest {
+        thread_id: "thread-1", project_id: "p1", location: prf_loc(),
+        repository: "owner/repo", linked_numbers: []
+    })
+    let .Some(list_req) = c.take() else { assert false; return }
+    assert protocol.call_name(list_req.body)? == "forgeListPullRequestsInState"
+    assert c.accept(list_req, 200, prf_result(prf_list_reply("")), "")
+    link_state.update(mut c)
+    assert !link_state.list_loading && link_state.list_error.is_empty()
+    link_state.set_manual_value("not-a-pr")
+    assert !link_state.submit_manual(mut c, "2026-10-01T00:00:00.000Z")
+    assert link_state.open && link_state.error == "Enter a pull request number or URL."
+    assert c.take() is .None
+    link_state.set_manual_value("#77")
+    assert link_state.submit_manual(mut c, "2026-10-01T00:00:00.000Z")
+    let .Some(failed_req) = c.take() else { assert false; return }
+    assert c.accept(failed_req, 503, "{\"error\":{\"code\":\"unavailable\",\"message\":\"Try again\"}}", "")
+    link_state.update(mut c)
+    assert link_state.open && !link_state.submitting && link_state.error == "Try again"
+    assert link_state.failed_link is .Some(_) && link_state.pending_link is .None
+    assert link_state.manual_value == "#77"
+    assert link_state.submit_manual(mut c, "2026-10-01T00:00:00.000Z")
+    let .Some(retry_req) = c.take() else { assert false; return }
+    assert retry_req.operation == "thread-command" && retry_req.path == "/api/threads/thread-1/command"
+    assert c.accept(retry_req, 200, "{\"ok\":true}", "")
+    link_state.update(mut c)
+    assert !link_state.open && link_state.submitting == false && link_state.error.is_empty()
+    assert link_state.last_linked is .Some(_) && link_state.failed_link is .None
+
+    let cleanup_c = provide { std.sys.Host } { prf_test_conn()? }
+    let cleanup = PrFlowLinkState {}
+    cleanup.open(mut cleanup_c, PrFlowLinkOpenRequest {
+        thread_id: "thread-1", project_id: "p1", location: prf_loc(),
+        repository: "owner/repo", linked_numbers: []
+    })
+    let .Some(open_list) = cleanup_c.take() else { assert false; return }
+    assert cleanup_c.accept(open_list, 200, prf_result(prf_list_reply("")), "")
+    cleanup.update(mut cleanup_c)
+    cleanup.set_manual_value("#88")
+    assert cleanup.submit_manual(mut cleanup_c, "2026-10-01T00:00:00.000Z")
+    cleanup.close(mut cleanup_c)
+    assert !cleanup.open && !cleanup.submitting && cleanup.last_linked is .None
+    assert cleanup_c.take() is .None && cleanup_c.receipts_idle()
+
+    let stale_c = provide { std.sys.Host } { prf_test_conn()? }
+    let stale = PrFlowLinkState {}
+    stale.open(mut stale_c, PrFlowLinkOpenRequest {
+        thread_id: "thread-1", project_id: "p1", location: prf_loc(),
+        repository: "owner/repo", linked_numbers: []
+    })
+    let .Some(stale_list) = stale_c.take() else { assert false; return }
+    stale_c.epoch += 1
+    stale.update(mut stale_c)
+    assert !stale.list_loading && stale.list_items.is_empty()
+    assert !stale_c.accept(stale_list, 200, prf_result(prf_list_reply("")), "")
+    stale.update(mut stale_c)
+    assert stale.list_items.is_empty()
+}
+
+test "guards watch and stack authority cleanup and permission failures" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let state = PrFlowWatchState {}
+    state.open(mut c, "project-1", 42, "feature/pr-watch", .Some(prf_watch_source()), "", .None, .None, .None, 0)
+    state.close(mut c)
+    assert state.poll_due == 0 && !state.busy && c.take() is .None && c.receipts_idle()
+
+    let write_c = provide { std.sys.Host } { prf_test_conn()? }
+    let write_state = PrFlowWatchState {}
+    write_state.open(mut write_c, "project-1", 42, "feature/pr-watch", .Some(prf_watch_source()), "", .None, .None, .None, 0)
+    let disabled = prf_watch_obj("project-1", 42, "feature/pr-watch", false, false, "", "", prf_scope_source_json(), "")
+    assert prf_watch_accept_read(mut write_c, disabled)
+    write_state.update(mut write_c)
+    let ctx = prf_default_watch_ctx()
+    assert write_state.set_mode(mut write_c, "merge", ctx)
+    let .Some(write_req) = write_c.take() else { assert false; return }
+    write_c.epoch += 1
+    write_state.update(mut write_c)
+    assert !write_state.busy && write_state.poll_due == 0
+    assert !write_c.accept(write_req, 200, "{\"watch\":null}", "")
+    write_state.update(mut write_c)
+    assert write_state.current_watch() is .Some(cached) && !cached.watch_enabled
+    assert !write_state.watch_loaded && !write_state.set_mode(mut write_c, "merge", ctx)
+    assert write_c.take().is_none()
+
+    let denied_c = provide { std.sys.Host } { prf_test_conn()? }
+    let denied = PrFlowWatchState {}
+    denied_c.scopes = 0
+    denied.open(mut denied_c, "project-1", 42, "feature/pr-watch", .None, "", .None, .None, .None, 0)
+    assert !denied.watch_loaded && denied_c.take() is .None
+    assert !denied.set_mode(mut denied_c, "fix", ctx)
+    assert denied.toast_error == "Permission denied"
+
+    let action_c = provide { std.sys.Host } { prf_test_conn()? }
+    let actions = PrFlowStackActions {}
+    let pins: Vec<protocol.PrFlowStackPin> = [
+        protocol.PrFlowStackPin { number: 41, head_branch: "layer-41", head_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+        protocol.PrFlowStackPin { number: 42, head_branch: "layer-42", head_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+    ]
+    assert actions.request_merge_stack(mut action_c, .Some(prf_stack_source()), prf_loc(), 42, pins, "squash", .None)
+    let .Some(action_req) = action_c.take() else { assert false; return }
+    assert protocol.call_name(action_req.body)? == "forgeMergePrStack"
+    let action_payload = std.json.Cursor.new(action_req.body).field("payload")?
+    assert action_payload.field("prNumber")?.as_u64()? == 42
+    assert action_payload.field("method")?.as_str()? == "squash"
+    assert action_payload.field("expectedLayers")?.kind()? is .Array
+    assert action_c.accept(action_req, 200, prf_result("{\"status\":\"merged\",\"completedNumbers\":[41,42]}"), "")
+    actions.update(mut action_c)
+    assert !actions.busy && actions.error.is_empty()
+    let .Some(merged) = actions.merge_result else { assert false; return }
+    assert merged.status == "merged" && merged.completed_numbers == [41,42]
+
+    let cleanup_c = provide { std.sys.Host } { prf_test_conn()? }
+    let cleanup = PrFlowStackActions {}
+    assert cleanup.request_restack(mut cleanup_c, .Some(prf_stack_source()), prf_loc(), 42, pins, "main")
+    cleanup.close(mut cleanup_c)
+    assert !cleanup.busy && cleanup_c.take() is .None && cleanup_c.receipts_idle()
+
+    let denied_action_c = provide { std.sys.Host } { prf_test_conn()? }
+    let denied_action = PrFlowStackActions {}
+    denied_action_c.scopes = 0
+    assert !denied_action.request_link_stack(mut denied_action_c, .Some(prf_stack_source()), prf_loc(), 42)
+    assert denied_action.error == "Permission denied" && denied_action_c.take() is .None
+}
+
+test "a fresh watch read accepts a host with no automation" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let watch = PrFlowWatchState {}
+    watch.open(mut c, "project-1", 42, "feature/pr-watch", .None, "", .None, .None, .None, 0)
+    assert prf_watch_accept_read(mut c, "")
+    watch.update(mut c)
+    assert watch.watch_loaded && watch.current_watch().is_none()
+    assert watch.toast_error.is_empty() && watch.refresh_requests == 0
+    assert watch.trigger().label == "PR automation"
+}
+
+test "watch cancellation after reconnect cannot consume a new owner's recycled token or send an action to another host" {
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let watch = PrFlowWatchState {}
+    watch.open(mut c, "project-1", 42, "feature/pr-watch", .None, "", .None, .None, .None, 0)
+    let .Some(read) = c.take() else { assert false; return }
+    let next = provide { std.sys.Host } { prf_test_conn()? }
+    next.epoch = c.epoch + 1
+    let token = next.call("getGitStatus", "{\"projectLocation\":${prf_loc()}}")?
+    assert token == read.serial
+    watch.update(mut next)
+    let .Some(active) = next.take() else { assert false; return }
+    let body = r#"{"result":{"isRepo":true,"branch":"main","tracking":"","hasRemote":false,"remoteInfo":null,"ahead":0,"behind":0,"staged":[],"unstaged":[],"totalInsertions":0,"totalDeletions":0}}"#
+    assert next.accept(active, 200, body, "")
+    let .Some(kept) = next.receipt(token) else { assert false; return }
+    assert kept.name == "getGitStatus" && kept.ok()
+    assert std.json.Cursor.new(kept.data).field("branch")?.as_str()? == "main"
+    assert !watch.watch_loaded && watch.poll_due == 0
+    watch.tick(mut next, 200)
+    assert prf_watch_accept_read(mut next, "")
+    watch.update(mut next)
+    assert watch.watch_loaded
+    next.host_id = "another-host"
+    assert !watch.set_mode(mut next, "merge", prf_default_watch_ctx())
+    watch.tick(mut next, 40000)
+    assert next.take().is_none() && watch.project_id.is_empty()
+    watch.close(mut next)
+    watch.tick(mut next, 90000)
+    assert next.take().is_none()
+}

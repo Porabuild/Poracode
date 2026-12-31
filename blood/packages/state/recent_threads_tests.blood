@@ -1,0 +1,50 @@
+namespace state
+
+priv fn rt_threads(ids: Vec<str>, archived: str) -> Vec<Thread> fails { std.json.Bad, protocol.Rejection } {
+    let rows: Vec<Thread> = []
+    for id in ids {
+        rows.push(thread(std.json.Cursor.new("{\"id\":\"$id\",\"title\":\"$id\",\"projectId\":\"p\",\"presentationMode\":\"gui\",\"status\":\"idle\",\"archived\":${id == archived}}"))?)
+    }
+    move rows
+}
+
+test "a run of presses walks the whole history although every stop is viewed again" {
+    let threads = rt_threads(["a", "b", "c", "never"], "")?
+    let r = RecentThreads.new()
+    for id in ["a", "b", "c"] { r.view(id) }
+    assert r.viewed == ["c", "b", "a"]
+    assert r.step(threads, "c", true) == .Some("b")
+    r.view("b")
+    assert r.step(threads, "b", true) == .Some("a")
+    r.view("a")
+    assert r.step(threads, "a", true) == .Some("c")
+    r.view("c")
+    assert r.step(threads, "c", false) == .Some("a")
+}
+
+test "going elsewhere starts again from what was viewed last" {
+    let threads = rt_threads(["a", "b", "c"], "")?
+    let r = RecentThreads.new()
+    for id in ["a", "b", "c"] { r.view(id) }
+    assert r.step(threads, "c", true) == .Some("b")
+    r.view("b")
+    r.view("a")
+    assert r.step(threads, "a", true) == .Some("b")
+}
+
+test "archived chats are skipped, one chat has nowhere to go, and home enters at either end" {
+    let r = RecentThreads.new()
+    for id in ["a", "b", "c"] { r.view(id) }
+    let threads = rt_threads(["a", "b", "c"], "b")?
+    assert r.step(threads, "c", true) == .Some("a")
+    let none = RecentThreads.new()
+    assert none.step(threads, "", true).is_none()
+    let only = RecentThreads.new()
+    only.view("a")
+    assert only.step(threads, "a", true).is_none()
+    r.view("c")
+    assert r.step(threads, "", true) == .Some("c")
+    let back = RecentThreads.new()
+    for id in ["a", "c"] { back.view(id) }
+    assert back.step(threads, "", false) == .Some("a")
+}

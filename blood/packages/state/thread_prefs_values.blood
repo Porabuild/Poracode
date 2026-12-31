@@ -1,0 +1,145 @@
+namespace state
+
+pub const THREAD_PREFS_MAX_SAFE: u64 = 9007199254740991
+pub const THREAD_PREFS_ARCHIVE_MAX: u64 = 3650
+
+pub fn thread_prefs_follow_up(local: str) -> str {
+    let value = std.json.Cursor.new(local).str_or("followUpBehavior", "") ?? ""
+    if value == "queue" { "queue" } else { "steer" }
+}
+
+pub fn thread_prefs_remove_action(local: str) -> str {
+    let value = std.json.Cursor.new(local).str_or("threadRemoveAction", "") ?? ""
+    if value == "delete" { "delete" } else { "archive" }
+}
+
+pub fn thread_prefs_open_chat_prs(local: str) -> bool {
+    std.json.Cursor.new(local).bool_or("openChatPullRequests", true) ?? true
+}
+
+pub fn thread_prefs_confirm_delete(local: str) -> bool {
+    std.json.Cursor.new(local).bool_or("confirmThreadDelete", true) ?? true
+}
+
+pub fn thread_prefs_number_max(field: str) -> u64 {
+    if field == "autoArchiveDoneAfterDays" { THREAD_PREFS_ARCHIVE_MAX } else { THREAD_PREFS_MAX_SAFE }
+}
+
+pub fn thread_prefs_number_step(field: str) -> u64 {
+    if field == "staleThreadUnloadMinutes" { 10u64 } else { 1u64 }
+}
+
+priv fn tp_opt_bool(source: std.json.Cursor, key: str) -> Option<bool> {
+    let .Some(child) = source.get_field(key) catch { std.json.Bad { .. } => .None } else { return .None }
+    match child.kind() catch { std.json.Bad { .. } => return .None } {
+        .Bool => {
+            let value = child.as_bool() catch { std.json.Bad { .. } => return .None }
+            .Some(value)
+        }
+        _ => .None
+    }
+}
+
+priv fn tp_cursor_u64(child: std.json.Cursor) -> Option<u64> {
+    match child.kind() catch { std.json.Bad { .. } => return .None } {
+        .Number => {
+            let value = child.as_f64() catch { std.json.Bad { .. } => return .None }
+            if !value.is_finite() || value.trunc() != value || value < 0.0 ||
+                value > 9007199254740991.0 { return .None }
+            .Some(value.to_u64())
+        }
+        _ => .None
+    }
+}
+
+priv fn tp_opt_u64(source: std.json.Cursor, key: str) -> Option<u64> {
+    let .Some(child) = source.get_field(key) catch { std.json.Bad { .. } => .None } else { return .None }
+    tp_cursor_u64(child)
+}
+
+priv fn tp_limit_field(source: std.json.Cursor, key: str) -> Option<u64> {
+    let .Some(child) = source.get_field(key) catch { std.json.Bad { .. } => .None } else { return .Some(0u64) }
+    tp_cursor_u64(child)
+}
+
+priv fn tp_limits(source: std.json.Cursor) -> Option<ThreadLimits> {
+    let .Some(child) = source.get_field("hostResourceAdmission") catch { std.json.Bad { .. } => .None } else {
+        return .None
+    }
+    match child.kind() catch { std.json.Bad { .. } => return .None } {
+        .Object => {
+            let agents = tp_limit_field(child, "maxActiveAgentSessions")
+            let shells = tp_limit_field(child, "maxActiveTerminalShells")
+            let helpers = tp_limit_field(child, "maxActiveGenerationHelpers")
+            let .Some(a) = agents else { return .None }
+            let .Some(sh) = shells else { return .None }
+            let .Some(h) = helpers else { return .None }
+            .Some(ThreadLimits {
+                max_active_agent_sessions: a,
+                max_active_terminal_shells: sh,
+                max_active_generation_helpers: h
+            })
+        }
+        _ => .None
+    }
+}
+
+pub fn thread_prefs_host_settings(raw: str) -> ThreadHostSettings {
+    if raw.trim_view().is_empty() { return ThreadHostSettings {} }
+    let source = std.json.Cursor.new(raw)
+    match source.kind() catch { std.json.Bad { .. } => return ThreadHostSettings {} } {
+        .Object => ()
+        _ => return ThreadHostSettings {}
+    }
+    ThreadHostSettings {
+        loaded: true,
+        show_all_permission_modes: tp_opt_bool(source, "showAllPermissionModes"),
+        auto_mark_done_on_pr_merge: tp_opt_bool(source, "autoMarkDoneOnPrMerge"),
+        stale_thread_unload_minutes: tp_opt_u64(source, "staleThreadUnloadMinutes"),
+        auto_archive_done_after_days: tp_opt_u64(source, "autoArchiveDoneAfterDays"),
+        host_resource_admission: tp_limits(source)
+    }
+}
+
+priv fn thread_prefs_projection(host: ThreadHostSettings, remote: bool, unavailable: bool) -> ThreadPrefsView {
+    if !remote {
+        return ThreadPrefsView {
+            remote: false, host_available: true, host_unavailable: false,
+            show_all_permission_modes: .Some(host.show_all_permission_modes ?? false),
+            mark_done_on_pr_merge: .Some(host.auto_mark_done_on_pr_merge ?? true),
+            stale_minutes: .Some(host.stale_thread_unload_minutes ?? 60u64),
+            archive_days: .Some(host.auto_archive_done_after_days ?? 3u64),
+            limits: .Some(host.host_resource_admission ?? ThreadLimits {})
+        }
+    }
+    let present = host.show_all_permission_modes.is_some() ||
+        host.auto_mark_done_on_pr_merge.is_some() ||
+        host.stale_thread_unload_minutes.is_some() ||
+        host.auto_archive_done_after_days.is_some() ||
+        host.host_resource_admission.is_some()
+    if unavailable || !host.loaded || !present {
+        return ThreadPrefsView { remote: true, host_available: false, host_unavailable: true }
+    }
+    ThreadPrefsView {
+        remote: true, host_available: true, host_unavailable: false,
+        show_all_permission_modes: host.show_all_permission_modes,
+        mark_done_on_pr_merge: host.auto_mark_done_on_pr_merge,
+        stale_minutes: host.stale_thread_unload_minutes,
+        archive_days: host.auto_archive_done_after_days,
+        limits: host.host_resource_admission
+    }
+}
+
+pub fn ThreadPrefs.projection(s: ThreadPrefs) -> ThreadPrefsView {
+    thread_prefs_projection(s.host_settings, s.remote, s.unavailable || (s.remote && s.read_failed))
+}
+
+pub fn thread_prefs_view_number(view: ThreadPrefsView, field: str) -> Option<u64> {
+    if field == "staleThreadUnloadMinutes" { return view.stale_minutes }
+    if field == "autoArchiveDoneAfterDays" { return view.archive_days }
+    let .Some(limits) = view.limits else { return .None }
+    if field == "maxActiveAgentSessions" { return .Some(limits.max_active_agent_sessions) }
+    if field == "maxActiveTerminalShells" { return .Some(limits.max_active_terminal_shells) }
+    if field == "maxActiveGenerationHelpers" { return .Some(limits.max_active_generation_helpers) }
+    .None
+}

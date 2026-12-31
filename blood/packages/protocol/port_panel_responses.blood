@@ -1,0 +1,151 @@
+namespace protocol
+
+priv fn port_panel_root(data: str) -> std.json.Cursor fails { std.json.Bad, Rejection } {
+    if data.len() > 4194304 { fail .Limit }
+    let check = std.json.Cursor.new(data)
+    check.skip_value()?
+    if !check.at_end() { fail .Invalid }
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    root
+}
+
+priv fn port_panel_number(row: std.json.Cursor, key: str, lo: u64, hi: u64) -> u64 fails { std.json.Bad, Rejection } {
+    let value = row.field(key)?
+    if !(value.kind()? is .Number) { fail .Invalid }
+    let number = value.as_u64()?
+    if number < lo || number > hi { fail .Invalid }
+    number
+}
+
+priv fn port_panel_text(row: std.json.Cursor, key: str) -> str fails { std.json.Bad, Rejection } {
+    let value = row.field(key)?
+    if !(value.kind()? is .Str) { fail .Invalid }
+    let text = value.as_str()?
+    if text.is_empty() { fail .Invalid }
+    move text
+}
+
+priv fn port_panel_optional_text(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad, Rejection } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    if value.kind()? is .Null { return .None }
+    if !(value.kind()? is .Str) { fail .Invalid }
+    let text = value.as_str()?
+    if text.is_empty() { fail .Invalid }
+    .Some(move text)
+}
+
+priv fn port_panel_required_optional_text(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad, Rejection } {
+    let value = row.field(key)?
+    if value.kind()? is .Null { return .None }
+    if !(value.kind()? is .Str) { fail .Invalid }
+    let text = value.as_str()?
+    if text.is_empty() { fail .Invalid }
+    .Some(move text)
+}
+
+priv fn port_panel_nullable_number(row: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad, Rejection } {
+    let value = row.field(key)?
+    if value.kind()? is .Null { return .None }
+    if !(value.kind()? is .Number) { fail .Invalid }
+    let number = value.as_u64()?
+    if number < 1 { fail .Invalid }
+    .Some(number)
+}
+
+priv fn port_panel_detected(row: std.json.Cursor) -> PortPanelDetected fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let port = port_panel_number(row, "port", 1, 65535)?
+    let protocol_name = port_panel_text(row, "protocol")?
+    if protocol_name != "http" && protocol_name != "unknown" { fail .Invalid }
+    let label = port_panel_optional_text(row, "label")?
+    PortPanelDetected { port, protocol: protocol_name, label }
+}
+
+priv fn port_panel_forward_info(row: std.json.Cursor) -> PortPanelForwardInfo fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    PortPanelForwardInfo {
+        id: port_panel_text(row, "id")?
+        target_port: port_panel_number(row, "targetPort", 1, 65535)?
+        listen_port: port_panel_number(row, "listenPort", 1, 65535)?
+        created_at: port_panel_number(row, "createdAt", 0, 9007199254740991)?
+    }
+}
+
+/// Decode `GET /api/ports` (`{detected, forwards}`) with strict bounds.
+pub fn port_panel_parse_snapshot(data: str) -> PortPanelSnapshot fails { std.json.Bad, Rejection } {
+    let root = port_panel_root(data)?
+    let detected: Vec<PortPanelDetected> = []
+    let list = root.field("detected")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    while list.next_elem()? is .Some(item) {
+        if detected.len() >= 4096 { fail .Limit }
+        detected.push(port_panel_detected(item)?)
+    }
+    let forwards: Vec<PortPanelForwardInfo> = []
+    let rows = root.field("forwards")?
+    if !(rows.kind()? is .Array) { fail .Invalid }
+    while rows.next_elem()? is .Some(item) {
+        if forwards.len() >= 4096 { fail .Limit }
+        forwards.push(port_panel_forward_info(item)?)
+    }
+    PortPanelSnapshot { detected, forwards }
+}
+
+/// Decode `POST /api/ports/forward` (`{forward, enterPath?, connectTicket}`).
+pub fn port_panel_parse_forward(data: str) -> PortPanelForwardReply fails { std.json.Bad, Rejection } {
+    let root = port_panel_root(data)?
+    let forward = port_panel_forward_info(root.field("forward")?)?
+    let enter_path = port_panel_optional_text(root, "enterPath")?
+    let connect_ticket = port_panel_text(root, "connectTicket")?
+    PortPanelForwardReply { forward, enter_path, connect_ticket }
+}
+
+/// Decode `POST /api/ports/enter` and return its relative `enterPath`.
+pub fn port_panel_parse_enter(data: str) -> str fails { std.json.Bad, Rejection } {
+    let root = port_panel_root(data)?
+    port_panel_text(root, "enterPath")?
+}
+
+/// Decode `POST /api/ports/unforward` and require `{ok: true}`.
+pub fn port_panel_parse_unforward(data: str) -> bool fails { std.json.Bad, Rejection } {
+    let root = port_panel_root(data)?
+    let value = root.field("ok")?
+    if !(value.kind()? is .Bool) || !value.as_bool()? { fail .Invalid }
+    true
+}
+
+priv fn port_panel_local_url(row: std.json.Cursor) -> Option<str> fails { std.json.Bad, Rejection } {
+    let value = row.field("url")?
+    if value.kind()? is .Null { return .None }
+    if !(value.kind()? is .Str) { fail .Invalid }
+    let url = value.as_str()?
+    if url.is_empty() || url.len() > 4096 { fail .Invalid }
+    let _ = port_panel_parse_url(url) catch { InvalidLink { .. } => fail .Invalid }
+    .Some(url)
+}
+
+/// Decode the managed local-listener response `{ports: LocalPortInfo[]}`.
+pub fn port_panel_parse_local_ports(data: str) -> Vec<PortPanelLocalPort> fails { std.json.Bad, Rejection } {
+    let root = port_panel_root(data)?
+    let rows = root.field("ports")?
+    if !(rows.kind()? is .Array) { fail .Invalid }
+    let result: Vec<PortPanelLocalPort> = []
+    while rows.next_elem()? is .Some(row) {
+        if result.len() >= 4096 { fail .Limit }
+        if !(row.kind()? is .Object) { fail .Invalid }
+        let port = port_panel_number(row, "port", 1, 65535)?
+        let address = port_panel_text(row, "address")?
+        let url = port_panel_local_url(row)?
+        let pid = port_panel_nullable_number(row, "pid")?
+        let process_name = port_panel_required_optional_text(row, "processName")?
+        let process_started_at = port_panel_required_optional_text(row, "processStartedAt")?
+        let close_value = row.field("canClose")?
+        if !(close_value.kind()? is .Bool) { fail .Invalid }
+        result.push(PortPanelLocalPort {
+            port, address, url, pid, process_name, process_started_at,
+            can_close: close_value.as_bool()?
+        })
+    }
+    result
+}

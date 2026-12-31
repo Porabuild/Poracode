@@ -1,0 +1,313 @@
+namespace ui_app
+
+/// Open a conversation the reader picked from a list or with a shortcut.
+fn Model.open_chat(mut s: Model, at: u64) {
+    let reveal = state.SearchOverlayReveal {
+        settings_open: s.page == .Settings
+        project_settings_open: s.project_options.open
+        git_overlay_open: s.git.dialog != .Closed || s.git.maximized
+        browser_overlay_open: false
+        editor_overlay_visible: s.explorer.session.active()
+    }
+    state.reveal_search_destination(mut reveal, .Thread)
+    if !reveal.project_settings_open && s.project_options.open { s.project_options.open = false }
+    if !reveal.editor_overlay_visible && s.explorer.session.active() {
+        s.editor_action(.Back { small: false })
+    }
+    s.close_navigation()
+    let _ = state.mobile_pages_close(mut s.mobile_pages)
+    s.conversation(at)
+    s.navigation.search_jump.on_view_changed(s.connection.timeline.thread)
+    s.navigation.window_session.open_linked_thread(s.connection.timeline.thread)
+    let diag_threads: Vec<state.RuntimeDiagThread> = []
+    for row in s.connection.workspace.threads {
+        if row.id == s.connection.timeline.thread {
+            diag_threads.push(state.RuntimeDiagThread {
+                id: row.id.clone(), provider: row.provider.clone(), presentation: row.presentation.clone()
+            })
+            break
+        }
+    }
+    let diag_ctx = state.resolve_runtime_diagnostic_context(state.RuntimeDiagContextInput {
+        view_kind: "thread", panes: [s.connection.timeline.thread.clone()],
+        focused_pane_id: s.connection.timeline.thread.clone(), threads: diag_threads
+    })
+    s.navigation.diagnostics.set_runtime_context(diag_ctx)
+    s.navigation.perf_diag.set_phase("thread")
+    if s.surface == .ChatSidebar {
+        let title = ""
+        for row in s.connection.workspace.threads {
+            if row.id == s.connection.timeline.thread { title = row.title.clone(); break }
+        }
+        s.navigation.browser_focus.set_open_thread(s.connection.timeline.thread, title, 1)
+    }
+    s.terminal_hub_sync_scope()
+}
+
+pub fn Model.open_search_palette(mut s: Model, origin: str) {
+    s.navigation.palette.open(origin)
+    s.navigation.menu = .Search
+    let scope = s.navigation_search_scope(.View)
+    s.navigation.file_search.set_input(state.FileSearchInput {
+        enabled: true
+        query: s.navigation.query.clone()
+        scope: state.FileSearchScope {
+            project_id: scope.project_id
+            worktree_path: scope.worktree_path
+            worktree_branch: scope.worktree_branch
+        }
+    })
+    s.navigation.conversation_search.set_input(state.ConversationSearchInput {
+        query: s.navigation.query.clone(), enabled: true
+    })
+}
+
+@derive(Copy, Eq)
+pub enum SearchScopeFocus { View, Editor, FileTree }
+
+pub fn Model.navigation_search_scope(s: Model, focus: SearchScopeFocus) -> state.ResolvedSearchScope {
+    let view_project = if s.selected_project == "__lightcode_home__" { "" } else { s.selected_project.clone() }
+    let wt_path = ""
+    let wt_branch = ""
+    for row in s.connection.workspace.threads {
+        if row.id == s.connection.timeline.thread {
+            wt_path = row.worktree.clone()
+            wt_branch = row.worktree_branch.clone()
+            break
+        }
+    }
+    let editor_visible = focus == .Editor
+    state.resolve_search_scope(state.SearchScopeInput {
+        view_project_id: view_project.clone()
+        thread_worktree_path: wt_path
+        thread_worktree_branch: wt_branch
+        editor_visible
+        editor_project_id: if editor_visible { view_project.clone() } else { "" }
+        focused_tree: focus == .FileTree
+        files_project_id: view_project
+    })
+}
+
+pub fn Model.close_navigation(mut s: Model) {
+    s.navigation.palette.close()
+    s.navigation.file_search.reset()
+    s.navigation.conversation_search.reset()
+    s.navigation.chat_header.close_menu()
+    s.navigation.menu = .Closed
+    s.navigation.expanded_overlay = false
+    s.navigation.query = ""
+}
+
+priv fn mobile_more_row(mut v: ui.View<Msg>, t: poraui.theme.Theme, key: str, label: str,
+    icon: Option<poraui.theme.IconName>, extra: Option<Glyph>, enabled: bool, move message: Msg) {
+    action(mut v, key, label, label, t, ActionStyle {
+        icon: icon, extra: extra, height: 44.0, size: 14.0, glyph: 16.0,
+        disabled: !enabled, muted: !enabled,
+    }, move message)
+}
+
+priv fn mobile_more_body(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let more = s.mobile_more
+    v.col("more-fixed", ui.Box { gap: 2.0 }) { mut v =>
+        if more.profile {
+            mobile_more_row(mut v, t, "profile", s.catalog.text("Profile"), .Some(.CircleUser), .None,
+                more.profile_enabled, .Mobile(.Open { page: .Profile }))
+        }
+        if more.usage {
+            mobile_more_row(mut v, t, "usage", s.catalog.text("Usage"), .Some(.ChartColumn), .None,
+                more.usage_enabled, .Mobile(.Open { page: .Usage }))
+        }
+        if more.connections {
+            mobile_more_row(mut v, t, "connections", s.catalog.text("Connections"), .Some(.Server), .None,
+                more.connections_enabled, .Mobile(.OpenConnections))
+        }
+        if more.projects {
+            mobile_more_row(mut v, t, "projects", s.catalog.text("Projects"), .Some(.FolderOpen), .None,
+                more.projects_enabled, .Mobile(.Open { page: .Projects }))
+        }
+        if more.browser {
+            mobile_more_row(mut v, t, "browser", s.catalog.text("Browser"), .Some(.Globe), .None,
+                more.browser_enabled, .Mobile(.Open { page: .Browser }))
+        }
+        if more.ports {
+            mobile_more_row(mut v, t, "ports", s.catalog.text("Ports"), .Some(.Waypoints), .None,
+                more.ports_enabled, .Ports(.Show(true)))
+        }
+        if more.notes {
+            mobile_more_row(mut v, t, "notes", s.catalog.text("Notes"), .Some(.FileText), .None,
+                more.notes_enabled, .Mobile(.Open { page: .Notes }))
+        }
+        if more.terminal {
+            mobile_more_row(mut v, t, "terminal", s.catalog.text("Terminal"), .Some(.Terminal), .None,
+                more.terminal_enabled, .Mobile(.Open { page: .Terminal }))
+        }
+    }
+    v.col("links", ui.Box {}) { mut v =>
+        sidebar_actions(s, mut v, .Phone, 0, std.u64.MAX)
+    }
+    v.col("more-tail", ui.Box { gap: 2.0 }) { mut v =>
+        release_link(s, mut v, false)
+        action(mut v, "project", s.catalog.text("Add Project"), s.catalog.text("Add Project"), t,
+            ActionStyle { icon: .Some(.FolderPlus), height: 44.0, size: 14.0 }, .AddProject)
+        action(mut v, "git", s.catalog.text("Git"), s.catalog.text("Git"), t,
+            ActionStyle { icon: .Some(.GitBranch), height: 44.0, size: 14.0 }, .Git(.Toggle))
+        action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t,
+            ActionStyle { icon: .Some(.Settings), height: 44.0, size: 14.0 }, .Settings)
+        action(mut v, "feedback", s.catalog.text("Send feedback"), s.catalog.text("Send feedback"), t,
+            ActionStyle { icon: .Some(.Bug), height: 44.0, size: 14.0 }, .Feedback(.Open))
+    }
+}
+
+pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
+    let t = page_theme(s)
+    if s.navigation.expanded_overlay {
+        let width=std.f32.min(350.0,std.f32.max(1.0,v.width()-32.0))
+        app_drawer(s,mut v,"rail",.Left,
+            poraui.Panel {width,close_button:false,padding:0.0,gap:0.0},Msg.Dismiss) {mut v=>
+            expanded_sidebar(s, mut v, width, true)
+        }
+        return
+    }
+    let menu = s.navigation.menu
+    let (label, icon) = match menu {
+        .Search => ("Search", poraui.theme.IconName.Search)
+        .More | .Overflow => ("More", poraui.theme.IconName.Ellipsis)
+        .Closed => return
+    }
+    let size = std.f32.min(v.height() * 0.54, 460.0)
+    if menu == .More && compact(s.surface, v.width()) {
+        let sheet = std.f32.min(v.height() - 12.0, 700.0)
+        compact_layer(s, mut v, "navigate", s.catalog.text("More"), t,
+            poraui.Panel { header_icon: .Some(.Ellipsis), height: sheet, gap: 6.0, padding: 10.0, dismiss_outside: true },
+            true, Msg.Dismiss) { mut v =>
+            // The rows can outgrow a short phone, so the whole list scrolls.
+            v.scroll("more", ui.Box { h: .Fill, gap: 6.0 }) { mut v => mobile_more_body(s, mut v, t) }
+        }
+        return
+    }
+    modal(s, mut v, "navigate", s.catalog.text(label), t, poraui.Panel { header_icon: .Some(icon) }, Msg.Dismiss) { mut v =>
+        if menu == .Search {
+            app_input(s,mut v, "query", s.catalog.text("Search"), s.navigation.query, t,
+                poraui.Input { clearable: true }) { move text => .FindThread(move text) }
+            v.scroll("results", ui.Box { h: .Fixed(size), gap: 2.0 }) { mut v =>
+                if s.navigation.project_settings && s.project_index().is_some() && s.selected_project!="__lightcode_home__" {
+                    let label=s.catalog.text("Open Project Settings")
+                    action(mut v,"project-settings",label,label,t,ActionStyle {
+                        icon:.Some(.Settings2),height:if compact(s.surface,v.width()) {44.0} else {32.0}
+                    },.ProjectOptions(.Open))
+                }
+                thread_rows(s,mut v,false)
+                let msg_banner = state.conversation_search_results_banner(state.SearchResultsBannerInput {
+                    hit_count: s.navigation.conversation_search.visible_count()
+                    messages_failed: s.navigation.conversation_search.any_failed()
+                    messages_have_more: s.navigation.conversation_search.has_more()
+                })
+                if !msg_banner.truncation_notice.is_empty() {
+                    v.text("search-truncation", msg_banner.truncation_notice, v.style(ui.Style {
+                        font: ui.Font { size_pt: 12.0 }, color: .Some(poraui.ink(t.muted))
+                    }))
+                }
+            }
+        }
+        else if menu == .Overflow {
+            v.scroll("links",ui.Box {max_h:size}) {mut v=>
+                sidebar_actions(s,mut v,.Sidebar,s.navigation.skip,std.u64.MAX)
+            }
+        }
+        else {
+            v.scroll("links",ui.Box {max_h:size}) {mut v=>
+                sidebar_actions(s,mut v,.Phone,0,std.u64.MAX)
+            }
+            action(mut v, "project", s.catalog.text("Add Project"), s.catalog.text("Add Project"), t, ActionStyle { icon: .Some(.FolderPlus) }, .AddProject)
+            action(mut v, "git", s.catalog.text("Git"), s.catalog.text("Git"), t, ActionStyle { icon: .Some(.GitBranch) }, .Git(.Toggle))
+            if s.ports_available() {
+                let name=s.catalog.text("Ports")
+                action(mut v,"ports",name,name,t,ActionStyle {height:44.0,icon:.Some(.Plug)},.Ports(.Show(true)))
+            }
+            action(mut v, "terminal", s.catalog.text("Open terminal"), s.catalog.text("Open terminal"), t, ActionStyle {icon:.Some(.SquareTerminal)},.ToggleTerminal)
+            release_link(s,mut v,false)
+            action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t, ActionStyle {icon:.Some(.Settings2)},.Settings)
+        }
+    }
+}
+
+pub fn circle(mut v: ui.View<Msg>, key: str, name: str, icon: poraui.theme.IconName, t: poraui.theme.Theme, move event: Msg) {
+    utility_circle(mut v,key,name,icon,t,utility_glass(t),false,move event)
+}
+
+pub fn mobile_home(s: Model, mut v: ui.View<Msg>) {
+    let t = phone_theme(s)
+    let m=control_metrics(s,v.width())
+    let header_spec = state.mobile_page_header_spec(state.MobilePageHeaderInput { variant: .Home })
+    v.row("heading", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(m.page_inset, 0.0) }) { mut v =>
+        if header_spec.centered_home_title {
+            v.spacer("balance", .Fixed(44.0), .Hug)
+            v.spacer("start", .Fill, .Hug)
+        }
+        brand_control(s,mut v,t,false,.Home)
+        v.spacer("end", .Fill, .Hug)
+        if header_spec.trailing_actions_slot {
+            utility_circle(mut v, "filter", s.catalog.text("Filter threads"), .ListFilter, poraui.theme.Theme { foreground: t.muted, ..t.clone() }, utility_glass(t), s.filtering(), .Side(.Filter { button: filter_button(true) }))
+        }
+    }
+    if s.machine_scope_visible {
+        let items: Vec<MachineSelectItem> = [
+            MachineSelectItem { id: "local", label: s.catalog.text("Local").to_owned(), status: "online", remote: false }
+        ]
+        machine_select_trigger(s, mut v, "machine-scope", items, s.machine_scope_selected, true, .OverviewDetail { id: "" })
+    }
+    v.scroll("threads", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.xy(m.page_inset, 12.0) }) { mut v =>
+        let page=s.mobile_home
+        if page.empty {
+            mobile_empty(s,mut v,page,t)
+        } else {
+            for i in 0..page.rows.len() {
+                let row=page.rows[i]
+                if row.source_index>=s.connection.workspace.threads.len() ||
+                    s.connection.workspace.threads[row.source_index].id!=row.thread_id {continue}
+                if row.gap_before {v.spacer("gap",.Fill,.Fixed(m.unit*2.0))}
+                thread_link(s,mut v,row.source_index,true,.Some(i))
+            }
+            if page.hidden_count>0 {
+                app_button(s,mut v,"more",s.catalog.text("See more"),t,
+                    poraui.Button {variant:.Ghost,full_width:true},.MoreThreads)
+            }
+        }
+        // Keep the first project directly reachable on a fresh install.
+        if s.connection.workspace.threads.is_empty() && !page.filtered {
+            for i in 0..s.connection.workspace.projects.len() {
+                let project=s.connection.workspace.projects[i]
+                if state.sidebar_rows_is_home_id(project.id) {continue}
+                v.col_at("project",i,ui.Box {}) {mut v=>
+                    action(mut v,"open",project.name,project.name,t,ActionStyle {
+                        icon:.Some(.Folder),height:m.floating_side
+                    },.Project(i))
+                }
+            }
+        }
+    }
+    if s.page == .Draft {
+        let w=std.f32.max(1.0,v.width()-2.0*(m.page_inset+6.0*m.unit+m.composer_outer_edge))
+        let p=s.appearance_ui.css.view().paint
+        let fill=css_over(t.background,poraui.core.rgba32(p.composer_outer_fill))
+        let border=css_over(fill,poraui.core.rgba32(p.composer_outer_edge))
+        let style=ui.Style {bg:.Some(poraui.ink(fill)),radius:m.composer_outer_radius,border:.Some(poraui.ink(border)),border_w:m.composer_outer_edge,
+            shadow_dy:4.0,shadow_blur:14.0,shadow_alpha:if t.is_dark() {0.0} else {0.10}}
+        v.col("stage", ui.Box { pad: ui.Insets {left:m.page_inset,right:m.page_inset,bottom:3.0*m.unit} }) { mut v =>
+            v.col("sheet", ui.Box { style: v.style(style), pad: ui.Insets { top: 21.0, bottom: 21.0 }, gap: 6.0, align: .Center }) { mut v =>
+                composer(s, mut v, w, true)
+                branch_strip(s, mut v, w)
+            }
+        }
+    } else {
+        v.row("dock", ui.Box { h: .Fixed(54.0), pad: ui.Insets.xy(11.0, 0.0), align: .Center, gap: 10.0 }) { mut v =>
+            circle(mut v, "search", s.catalog.text("Search"), .Search, t, .Navigate(.Search))
+            let style = ui.Style { bg: .Some(poraui.ink(t.surface)), radius: 22.0 }
+            v.row("compose", ui.Box { h: .Fixed(44.0), align: .Center, style: v.style(style), pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                new_thread_button(s,mut v,false,s.catalog.text("Plan, ask, build…"))
+                if s.voice.enabled {mic_control(s,mut v,t)}
+            }
+            circle(mut v, "more", s.catalog.text("More"), .Ellipsis, t, .Navigate(.More))
+        }
+    }
+}

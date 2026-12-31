@@ -1,0 +1,128 @@
+namespace state
+
+test "fallback link labels format known URLs and path segments" {
+    for (href, expected) in [
+        ("https://yieldmo.atlassian.net/browse/SIT-2296", "SIT-2296"),
+        ("https://github.com/Porabuild/Poracode", "Porabuild/Poracode"),
+        ("https://github.com/Porabuild/Poracode/pull/42", "#42 · Porabuild/Poracode"),
+        ("https://github.com/Porabuild/Poracode/issues/42", "#42 · Porabuild/Poracode"),
+        ("https://github.com/Porabuild/Poracode/commit/0123456789abcdef0123456789abcdef01234567", "Porabuild/Poracode@0123456"),
+        ("https://gitlab.com/group/project/-/merge_requests/42", "!42 · group/project"),
+        ("https://linear.app/team/issue/ENG-123/a-ticket-title", "ENG-123"),
+        ("https://example.test/docs/getting-started", "Getting started"),
+        ("https://example.test/", "example.test")
+    ] {
+        assert prose_policy_fallback_link_label(href) == expected
+    }
+    assert prose_policy_fallback_link_label("not a url") == "not a url"
+}
+
+test "fallback link labels ignore malformed GitHub and GitLab identifiers" {
+    assert prose_policy_fallback_link_label("https://github.com/owner/repo/pull/draft") == "owner/repo"
+    assert prose_policy_fallback_link_label("https://github.com/owner/repo/commit/xyz") == "owner/repo"
+    assert prose_policy_fallback_link_label("https://gitlab.com/group/repo/-/merge_requests/draft") == "Draft"
+}
+
+test "resolved link labels put GitHub item numbers before cleaned page titles" {
+    assert prose_policy_resolved_link_label(
+        .Some("Add beautiful link previews by dev · Pull Request #42 · Porabuild/Poracode"),
+        "https://github.com/Porabuild/Poracode/pull/42"
+    ) == "#42 · Add beautiful link previews"
+    assert prose_policy_resolved_link_label(
+        .Some("Improve chat links · Issue #43 · Porabuild/Poracode"),
+        "https://github.com/Porabuild/Poracode/issues/43"
+    ) == "#43 · Improve chat links"
+    for (title, href, expected) in [
+        (
+            "fix: sort threads by date by dev · Pull Request #44 · Porabuild/Poracode",
+            "https://github.com/Porabuild/Poracode/pull/44",
+            "#44 · fix: sort threads by date"
+        ),
+        (
+            "Crash when sorting by date · Issue #45 · Porabuild/Poracode",
+            "https://github.com/Porabuild/Poracode/issues/45",
+            "#45 · Crash when sorting by date"
+        ),
+        (
+            "Assess client coverage by dev · Pull Request #46 · Porabuild/Poracode",
+            "https://github.com/Porabuild/Poracode/issues/46",
+            "#46 · Assess client coverage"
+        ),
+        (
+            "Reduce release staging time by dev · Pull Request #47 · Porabuild/Poracode",
+            "https://github.com/porabuild/poracode/pull/47",
+            "#47 · Reduce release staging time"
+        ),
+        (
+            "Plan custom element attributes · Issue #48 · react/react",
+            "https://github.com/facebook/react/issues/48",
+            "#48 · Plan custom element attributes"
+        ),
+        (
+            "Improve chat links · Issue #49 · Porabuild/Poracode · GitHub",
+            "https://github.com/Porabuild/Poracode/issues/49",
+            "#49 · Improve chat links"
+        )
+    ] {
+        assert prose_policy_resolved_link_label(.Some(title.clone()), href) == expected
+    }
+}
+
+test "a short title on a GitHub repository link falls back to the repository" {
+    assert prose_policy_resolved_link_label(.Some("x"), "https://github.com/owner/repo") == "owner/repo"
+}
+
+test "other informative page titles stay unchanged" {
+    assert prose_policy_resolved_link_label(
+        .Some("Poracode documentation"), "https://example.test/docs"
+    ) == "Poracode documentation"
+    assert prose_policy_resolved_link_label(
+        .Some("  Poracode \n documentation\t"), "https://example.test/docs"
+    ) == "Poracode documentation"
+}
+
+test "missing and too generic page titles fall back to the link label" {
+    assert prose_policy_resolved_link_label(
+        .None, "https://yieldmo.atlassian.net/browse/SIT-2296"
+    ) == "SIT-2296"
+    assert prose_policy_resolved_link_label(
+        .Some("Jira"), "https://yieldmo.atlassian.net/browse/SIT-2296"
+    ) == "SIT-2296"
+    assert prose_policy_resolved_link_label(
+        .Some("   "), "https://example.test/docs/getting-started"
+    ) == "Getting started"
+}
+
+test "shouldResolveChatLinkTitle resolves bare GitHub references" {
+    let pr = "https://github.com/Porabuild/Poracode/pull/42"
+    assert prose_policy_should_resolve_link_title(" $pr ", pr)
+    for (label, href) in [
+        ("#42", "https://github.com/Porabuild/Poracode/pull/42"),
+        ("PR #42", "https://github.com/Porabuild/Poracode/pull/42"),
+        ("pr#42", "https://github.com/Porabuild/Poracode/pull/42"),
+        ("Pull request #42", "https://github.com/Porabuild/Poracode/pull/42"),
+        ("Issue #42", "https://github.com/Porabuild/Poracode/issues/42"),
+        ("Poracode#42", "https://github.com/Porabuild/Poracode/pull/42"),
+        ("porabuild/poracode#42", "https://github.com/Porabuild/Poracode/pull/42"),
+        ("prettier#42", "https://github.com/prettier/prettier/pull/42"),
+        ("prisma/prisma#42", "https://github.com/prisma/prisma/issues/42"),
+        ("PR prisma/prisma#42", "https://github.com/prisma/prisma/pull/42")
+    ] {
+        assert prose_policy_should_resolve_link_title(label, href)
+    }
+}
+
+test "shouldResolveChatLinkTitle keeps the author's label" {
+    let pr = "https://github.com/Porabuild/Poracode/pull/42"
+    for (label, href) in [
+        ("Documentation", "https://github.com/Porabuild/Poracode/pull/42"),
+        ("#43", "https://github.com/Porabuild/Poracode/pull/42"),
+        ("the fix in #42", "https://github.com/Porabuild/Poracode/pull/42"),
+        ("other/repo#42", "https://github.com/Porabuild/Poracode/pull/42"),
+        ("#42", "https://example.test/pull/42"),
+        ("SIT-2296", "https://yieldmo.atlassian.net/browse/SIT-2296")
+    ] {
+        assert !prose_policy_should_resolve_link_title(label, href)
+    }
+    assert !prose_policy_should_resolve_link_title("Documentation", pr)
+}

@@ -1,0 +1,359 @@
+namespace state
+
+/// Descriptor-supplied URL handoff policy for one terminal login flow.
+/// `clip_device_user_code` constrains a copied device `user_code` query value
+/// to its leading XXXX-XXXX token; `strip_device_path_digits` rewrites a
+/// trailing `/device<digits>` path segment to `/device`.
+@derive(Copy)
+pub struct LoginSessionUrlPolicy {
+    pub intercept: bool = true
+    pub clip_device_user_code: bool = false
+    pub strip_device_path_digits: bool = false
+}
+
+/// Bounded login-output URL buffer. Output is scanned only after a 250ms
+/// debounce or on a final flush; the watcher expires after ten minutes.
+pub struct LoginSessionUrlCapture {
+    pub buffer: str = ""
+    pub opened: Vec<str> = []
+    pub flush_at: u64 = 0
+    pub deadline: u64 = 0
+    pub done: bool = false
+}
+
+priv struct LoginSessionParsedUrl {
+    pub valid: bool = false
+    pub prefix: str = ""
+    pub host: str = ""
+    pub path: str = "/"
+    pub query: str = ""
+    pub fragment: str = ""
+    pub has_query: bool = false
+    pub has_fragment: bool = false
+}
+
+pub fn login_session_url_start(policy: LoginSessionUrlPolicy, now_ms: u64) -> LoginSessionUrlCapture {
+    LoginSessionUrlCapture { done: !policy.intercept, deadline: now_ms.saturating_add(600000) }
+}
+
+priv fn login_session_ws_byte(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+priv fn login_session_lower_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+priv fn login_session_scheme_at(text: str, at: u64) -> u64 {
+    if at + 7 > text.len() { return 0 }
+    let h = login_session_lower_byte(text.byte(at)) == 104
+    let t1 = login_session_lower_byte(text.byte(at + 1)) == 116
+    let t2 = login_session_lower_byte(text.byte(at + 2)) == 116
+    let p = login_session_lower_byte(text.byte(at + 3)) == 112
+    if !(h && t1 && t2 && p) { return 0 }
+    if at + 8 <= text.len() && login_session_lower_byte(text.byte(at + 4)) == 115 &&
+        text.byte(at + 5) == 58 && text.byte(at + 6) == 47 && text.byte(at + 7) == 47 {
+        return 8
+    }
+    if text.byte(at + 4) == 58 && text.byte(at + 5) == 47 && text.byte(at + 6) == 47 {
+        return 7
+    }
+    0
+}
+
+priv fn login_session_url_parse(raw: str) -> LoginSessionParsedUrl {
+    let empty = LoginSessionParsedUrl {}
+    if raw.is_empty() || raw.len() > 16384 { return empty }
+    let sep = raw.find("://") ?? raw.len()
+    if sep == 0 || sep >= raw.len() { return empty }
+    let scheme = std.text.ascii_lower_str(raw[0..sep].clone())
+    if scheme != "http" && scheme != "https" { return empty }
+    let rest_start = sep + 3
+    let rest = raw[rest_start..raw.len()]
+    let hash_at = rest.find("#") ?? rest.len()
+    let has_fragment = hash_at < rest.len()
+    let base = rest[0..hash_at].clone()
+    let fragment = if has_fragment { rest[hash_at + 1..rest.len()].clone() } else { "" }
+    let q_at = base.find("?") ?? base.len()
+    let has_query = q_at < base.len()
+    let address = base[0..q_at].clone()
+    let query = if has_query { base[q_at + 1..base.len()].clone() } else { "" }
+    let slash = address.find("/") ?? address.len()
+    let authority = address[0..slash].clone()
+    let path = if slash < address.len() { address[slash..address.len()].clone() } else { "/" }
+    if authority.is_empty() || authority.contains("@") { return empty }
+    let hostport = std.text.ascii_lower_str(authority)
+    let host = ""
+    if hostport.starts_with("[") {
+        let close = hostport.find("]") ?? hostport.len()
+        if close < 3 || close >= hostport.len() { return empty }
+        host = hostport[0..close + 1].clone()
+    } else {
+        let colon = hostport.find(":") ?? hostport.len()
+        host = hostport[0..colon].clone()
+    }
+    if host.is_empty() { return empty }
+    let prefix = raw[0..rest_start + slash].clone()
+    LoginSessionParsedUrl {
+        valid: true, prefix, host, path, query, fragment, has_query, has_fragment
+    }
+}
+
+pub fn login_session_url_loopback(raw: str) -> bool {
+    let parsed = login_session_url_parse(raw)
+    if !parsed.valid { return false }
+    parsed.host == "localhost" || parsed.host == "127.0.0.1" ||
+        parsed.host == "::1" || parsed.host == "[::1]"
+}
+
+priv fn login_session_query_has(query: str, name: str) -> bool {
+    if query.is_empty() { return false }
+    for pair in query.split("&") {
+        let at = pair.find("=") ?? pair.len()
+        if pair[0..at] == name { return true }
+    }
+    false
+}
+
+priv fn login_session_query_get(query: str, name: str) -> Option<str> {
+    if query.is_empty() { return .None }
+    for pair in query.split("&") {
+        let at = pair.find("=") ?? pair.len()
+        if pair[0..at] == name {
+            if at < pair.len() { return .Some(pair[at + 1..pair.len()].clone()) }
+            return .Some("")
+        }
+    }
+    .None
+}
+
+priv fn login_session_query_set(query: str, name: str, value: str) -> str {
+    let out = ""
+    let found = false
+    if query.is_empty() {
+        out.push(name)
+        out.push("=")
+        out.push(value)
+        return move out
+    }
+    for pair in query.split("&") {
+        if out.len() > 0 { out.push("&") }
+        let at = pair.find("=") ?? pair.len()
+        if pair[0..at] == name {
+            out.push(name)
+            out.push("=")
+            out.push(value)
+            found = true
+        } else {
+            out.push(pair)
+        }
+    }
+    if !found {
+        if out.len() > 0 { out.push("&") }
+        out.push(name)
+        out.push("=")
+        out.push(value)
+    }
+    move out
+}
+
+priv fn login_session_upper_alnum(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 48 && b <= 57)
+}
+
+priv fn login_session_clip_user_code(value: str) -> Option<str> {
+    if value.len() < 9 { return .None }
+    if !login_session_upper_alnum(value.byte(0)) || !login_session_upper_alnum(value.byte(1)) ||
+        !login_session_upper_alnum(value.byte(2)) || !login_session_upper_alnum(value.byte(3)) ||
+        value.byte(4) != 45 ||
+        !login_session_upper_alnum(value.byte(5)) || !login_session_upper_alnum(value.byte(6)) ||
+        !login_session_upper_alnum(value.byte(7)) || !login_session_upper_alnum(value.byte(8)) {
+        return .None
+    }
+    .Some(value[0..9].clone())
+}
+
+/// Normalize a candidate login URL using only descriptor policy.
+pub fn login_session_url_normalize(raw: str, policy: LoginSessionUrlPolicy) -> str {
+    let parsed = login_session_url_parse(raw)
+    if !parsed.valid { return raw.clone() }
+    let new_path = parsed.path.clone()
+    let new_query = parsed.query.clone()
+    let changed = false
+    if policy.strip_device_path_digits {
+        let last_slash = 0u64
+        for i in 0..parsed.path.len() {
+            if parsed.path.byte(i) == 47 { last_slash = i }
+        }
+        let seg_start = last_slash + 1
+        if seg_start < parsed.path.len() {
+            let seg = parsed.path[seg_start..parsed.path.len()].clone()
+            if seg.starts_with("device") && seg.len() > 6 {
+                let digits_ok=for i in 6..seg.len() {
+                    if !std.text.is_ascii_digit(seg.byte(i)) {break false}
+                } else {true}
+                if digits_ok {
+                    new_path = parsed.path[0..seg_start].clone()
+                    new_path.push("device")
+                    changed = true
+                }
+            }
+        }
+    }
+    if policy.clip_device_user_code && parsed.path == "/oauth2/device" {
+        if login_session_query_get(parsed.query, "user_code") is .Some(code) {
+            if login_session_clip_user_code(code) is .Some(clipped) && clipped != code {
+                new_query = login_session_query_set(parsed.query, "user_code", clipped)
+                changed = true
+            }
+        }
+    }
+    if !changed { return raw.clone() }
+    let out = parsed.prefix.clone()
+    out.push(new_path)
+    if parsed.has_query {
+        if !new_query.is_empty() {
+            out.push("?")
+            out.push(new_query)
+        }
+    }
+    if parsed.has_fragment {
+        out.push("#")
+        out.push(parsed.fragment)
+    }
+    move out
+}
+
+pub fn login_session_url_complete(raw: str) -> bool {
+    let parsed = login_session_url_parse(raw)
+    if !parsed.valid { return false }
+    if parsed.path.contains("/authorize") && login_session_query_has(parsed.query, "response_type") {
+        return login_session_query_has(parsed.query, "client_id") &&
+            login_session_query_has(parsed.query, "redirect_uri")
+    }
+    if parsed.path.contains("/device") && login_session_query_has(parsed.query, "user_code") {
+        return true
+    }
+    true
+}
+
+priv fn login_session_joined_url_text(buffer: str) -> str {
+    let out = ""
+    let i = 0u64
+    while i < buffer.len() {
+        let b = buffer.byte(i)
+        if login_session_ws_byte(b) {
+            let j = i + 1
+            while j < buffer.len() && login_session_ws_byte(buffer.byte(j)) { j += 1 }
+            let next: u8 = if j < buffer.len() { buffer.byte(j) } else { 0u8 }
+            let drop = next == 47 || next == 63 || next == 35 || next == 38 || next == 61
+            if !drop { out.push(buffer[i..j].clone()) }
+            i = j
+        } else {
+            let cp = std.text.decode_char(buffer, i)
+            let end = i + cp.len
+            out.push(buffer[i..end].clone())
+            i = end
+        }
+    }
+    move out
+}
+
+priv fn login_session_trailing_punct(b: u8) -> bool {
+    b == 41 || b == 44 || b == 46 || b == 59 || b == 58 || b == 33 || b == 63
+}
+
+priv fn login_session_open_one(mut capture: LoginSessionUrlCapture, policy: LoginSessionUrlPolicy, raw: str) -> Option<str> {
+    if !protocol.external_link(raw) || login_session_url_loopback(raw) { return .None }
+    let normalized = login_session_url_normalize(raw, policy)
+    if capture.opened.contains(normalized.clone()) { return .None }
+    if !login_session_url_complete(normalized) || !protocol.external_link(normalized) { return .None }
+    capture.opened.push(normalized.clone())
+    .Some(normalized)
+}
+
+/// Scan the current buffer and return newly opened, normalized URLs.
+pub fn login_session_url_scan(mut capture: LoginSessionUrlCapture, policy: LoginSessionUrlPolicy) -> Vec<str> {
+    let added: Vec<str> = []
+    if capture.done || !policy.intercept || capture.buffer.is_empty() { return added }
+    let text = login_session_joined_url_text(capture.buffer)
+    let i = 0u64
+    while i < text.len() {
+        let scheme_len = login_session_scheme_at(text, i)
+        if scheme_len == 0 {
+            let cp = std.text.decode_char(text, i)
+            i += cp.len
+            continue
+        }
+        let start = i
+        let mut_j = i + scheme_len
+        while mut_j < text.len() {
+            let b = text.byte(mut_j)
+            if login_session_ws_byte(b) || b == 34 || b == 39 || b == 60 || b == 62 || b == 96 { break }
+            let cp = std.text.decode_char(text, mut_j)
+            mut_j += cp.len
+        }
+        let end = mut_j
+        let trimmed = end
+        while trimmed > start && login_session_trailing_punct(text.byte(trimmed - 1)) {
+            trimmed -= 1
+        }
+        if trimmed > start {
+            let raw = text[start..trimmed].clone()
+            if login_session_open_one(mut capture, policy, raw) is .Some(url) {
+                added.push(move url)
+            }
+        }
+        i = if end > start { end } else { start + 1 }
+    }
+    move added
+}
+
+/// Consume output into the bounded buffer and schedule the 250ms debounce.
+pub fn login_session_url_consume(mut capture: LoginSessionUrlCapture, data: str, now_ms: u64) {
+    if capture.done { return }
+    if now_ms >= capture.deadline {
+        capture.done = true
+        capture.flush_at = 0
+        return
+    }
+    let plain = project_path_strip_ansi(data)
+    let clean = plain.replace("\r\n", "\n").replace("\r", "\n")
+    let combined = capture.buffer.clone()
+    combined.push(clean)
+    if combined.len() > 8192 {
+        let cut = combined.floor_char_boundary(combined.len() - 8192)
+        capture.buffer = combined[cut..].clone()
+    } else {
+        capture.buffer = move combined
+    }
+    capture.flush_at = now_ms.saturating_add(250)
+}
+
+/// Advance URL timers: flush a due debounce or expire the ten-minute watcher.
+pub fn login_session_url_due(mut capture: LoginSessionUrlCapture, policy: LoginSessionUrlPolicy, now_ms: u64) -> Vec<str> {
+    let none: Vec<str> = []
+    if capture.done { return none }
+    if now_ms >= capture.deadline {
+        capture.done = true
+        capture.flush_at = 0
+        return none
+    }
+    if capture.flush_at != 0 && now_ms >= capture.flush_at {
+        capture.flush_at = 0
+        return login_session_url_scan(mut capture, policy)
+    }
+    none
+}
+
+/// Stop URL interception. A command completion flushes pending output first;
+/// cancellation drops pending unflushed output.
+pub fn login_session_url_stop(mut capture: LoginSessionUrlCapture, policy: LoginSessionUrlPolicy, flush_pending: bool) -> Vec<str> {
+    let none: Vec<str> = []
+    if capture.done { return none }
+    let out = none
+    if flush_pending { out = login_session_url_scan(mut capture, policy) }
+    capture.done = true
+    capture.flush_at = 0
+    move out
+}

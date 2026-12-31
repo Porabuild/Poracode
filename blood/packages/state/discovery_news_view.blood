@@ -1,0 +1,67 @@
+namespace state
+
+priv fn discovery_news_card_view(s: DiscoveryNewsState) -> Option<std.Box<DiscoveryNewsCardView>> {
+    let .Some(open_id) = s.open_highlight else { return .None }
+    if !s.mounted || !s.enabled { return .None }
+    let pool = s.pool.view()
+    let index: i64 = -1i64
+    for i in 0..pool.highlights.len() {
+        if pool.highlights[i].id == open_id { index = i.to_i64(); break }
+    }
+    if index < 0i64 { return .None }
+    let highlight = pool.highlights[index.to_u64()]
+    let next_id = ""
+    let has_next = false
+    if pool.highlights.len() > 1u64 {
+        let next_index = (index.to_u64() + 1u64) % pool.highlights.len()
+        next_id = pool.highlights[next_index].id.clone()
+        has_next = true
+    }
+    let card = DiscoveryNewsCardView {
+        id: highlight.id.clone(), version: highlight.version.clone(), kind: highlight.kind.clone()
+        label: highlight.label.clone(), text: highlight.text.clone(), headline: highlight.headline.clone()
+        position: highlight.position, total: highlight.total, next_id, has_next
+    }
+    if !highlight.feature.is_empty() {
+        if discovery_find_feature(highlight.feature) is .Some(feature) {
+            card.feature_id = feature.id.clone()
+            card.feature_action_key = feature.action_key.clone()
+        }
+    }
+    .Some(std.Box.new(move card))
+}
+
+pub fn discovery_news_view(s: DiscoveryNewsState) -> DiscoveryNewsView {
+    let view = DiscoveryNewsView {
+        enabled: s.mounted && s.enabled
+        index: s.current_index
+        entry_count: s.entries.len()
+        entrance_count: s.entrance_count
+        focus_request: s.focus_request
+    }
+    view.dot_count = std.num.min(5u64, view.entry_count)
+    view.position = if view.dot_count > 0u64 { view.index % view.dot_count } else { 0u64 }
+    view.pause_pressed = s.visit.view().paused
+    view.pause_label_key = if view.pause_pressed { "Resume news" } else { "Pause news" }
+    view.paused = discovery_news_paused(s)
+    view.aria_live = if view.paused { "polite" } else { "off" }
+    view.rotate_ms = discovery_news_rotate_ms(s)
+    view.deadline_ms = if s.typing && s.typing_deadline != 0u64 { .Some(s.typing_deadline) }
+        else if s.has_rotation_deadline && !view.paused { .Some(s.rotation_deadline) }
+        else { .None }
+    if s.mounted && s.enabled && s.current is .Some(current_box) {
+        let item = current_box.get()
+        view.has_item = true
+        view.show_controls = s.entries.len() > 1u64
+        view.can_prev = view.show_controls && view.index > 0u64
+        if item.highlight is .Some(_) && item.action is .Some(action) {
+            let updated = action.clone()
+            updated.expanded = s.open_highlight.is_some()
+            item.action = .Some(updated)
+        }
+        view.item = .Some(std.Box.new(move item))
+        view.slot_key = s.current_slot_key.clone()
+    }
+    view.card = discovery_news_card_view(s)
+    move view
+}

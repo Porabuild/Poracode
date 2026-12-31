@@ -1,0 +1,230 @@
+namespace state
+
+priv const DOCS_GLOBAL:str=r#"{"id":"documentation","name":"Docs","description":"global","enabled":true,"timeoutMs":30000,"transport":{"type":"stdio","command":"example","args":[],"env":{}}}"#
+priv const DOCS_LOCAL:str=r#"{"id":"workspace","name":"docs","enabled":false,"timeoutMs":30000,"description":"project","transport":{"type":"stdio","command":"example","args":[],"env":{"TOKEN":"«redacted»"}}}"#
+priv const OTHER_GLOBAL:str=r#"{"id":"extra","name":"IssueTracker","description":"untouched","enabled":true,"timeoutMs":30000,"transport":{"type":"stdio","command":"example","args":[],"env":{}}}"#
+
+priv fn server_menu(mut c:Connection) -> ComposerServers fails {protocol.Rejection} {
+    let list=ComposerServers {}
+    c.scopes=protocol.ALL_SCOPES
+    list.open(mut c,"project-fixture-001")
+    let .Some(global)=c.take() else {fail .Invalid}
+    assert global.operation=="mcp-settings-read" && global.method=="GET"
+    assert c.accept(global,200,"{\"servers\":[$DOCS_GLOBAL,$OTHER_GLOBAL]}","")
+    list.update(mut c)
+    assert !list.loaded && list.rows.is_empty()
+    let .Some(local)=c.take() else {fail .Invalid}
+    assert local.operation=="project-settings" && local.path=="/api/projects/project-fixture-001/settings"
+    assert c.accept(local,200,"{\"mcpServers\":[$DOCS_LOCAL]}","")
+    list.update(mut c)
+    assert list.rows.len()==2 && list.rows[0].name=="docs" && list.rows[0].project && !list.rows[0].enabled
+    assert list.rows[1].id=="extra" && list.rows[1].enabled && !list.rows[1].project
+    move list
+}
+
+test "composer switches a project server against the current list and checks project state after a global acknowledgement" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let list=server_menu(mut c)?
+    assert !list.switch_server(mut c,0,list.revision+1)
+    assert list.switch_server(mut c,0,list.revision)
+    let .Some(reload)=c.take() else {assert false;return}
+    assert reload.operation=="project-settings" && reload.method=="GET"
+    let current=DOCS_LOCAL.replace("project","renamed elsewhere")
+    assert c.accept(reload,200,"{\"mcpServers\":[$current]}","")
+    list.update(mut c)
+    let .Some(write)=c.take() else {assert false;return}
+    assert write.operation=="mcp-settings-command" && write.method=="POST"
+    let request=std.json.Cursor.new(write.body)
+    assert request.field("kind")?.as_str()?=="compare-and-set-project"
+    assert request.field("scope")?.field("projectId")?.as_str()?=="project-fixture-001"
+    assert request.field("serverId")?.as_str()?=="workspace" && !write.body.contains("untouched")
+    for field in ["expected","desired"] {
+        let row=request.field(field)?
+        assert row.field("enabled")?.as_bool()?==(field=="desired")
+        assert row.field("description")?.as_str()?=="renamed elsewhere"
+        assert row.field("transport")?.field("env")?.field("TOKEN")?.as_str()?=="«redacted»"
+    }
+    assert c.accept(write,200,"{\"servers\":[$DOCS_GLOBAL,$OTHER_GLOBAL]}","")
+    list.update(mut c)
+    assert list.busy() && !list.rows[0].enabled
+    let .Some(back)=c.take() else {assert false;return}
+    assert back.operation=="project-settings"
+    let latest=current.replace("false","true")
+    assert c.accept(back,200,"{\"mcpServers\":[$latest]}","")
+    list.update(mut c)
+    assert list.loaded && !list.busy() && list.rows[0].enabled && !list.failed
+    assert c.jobs.is_empty() && c.take().is_none() && c.retained==0
+}
+
+test "composer toggles a global row in order, never drops an overlapping edit and reports a refused save" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let list=server_menu(mut c)?
+    assert list.switch_server(mut c,1,list.revision) && list.switch_server(mut c,1,list.revision)
+    let latest=OTHER_GLOBAL.replace("untouched","fresh")
+    for turn in 0..2 {
+        let .Some(read)=c.take() else {assert false;return}
+        assert read.operation=="mcp-settings-read" && c.take().is_none()
+        assert c.accept(read,200,"{\"servers\":[$DOCS_GLOBAL,$latest]}","")
+        list.update(mut c)
+        let .Some(change)=c.take() else {assert false;return}
+        let input=std.json.Cursor.new(change.body)
+        assert input.field("kind")?.as_str()?=="upsert"
+        assert input.field("scope")?.field("kind")?.as_str()?=="global"
+        assert !change.body.contains("documentation")
+        let row=input.field("server")?
+        assert row.field("enabled")?.as_bool()?==(turn>0)
+        assert row.field("description")?.as_str()?==if turn==0 {"fresh"} else {"another edit"}
+        if turn==0 {
+            latest=latest.replace("true","false")
+            assert c.accept(change,200,"{\"servers\":[$DOCS_GLOBAL,$latest]}","")
+            list.update(mut c)
+            assert !list.rows[1].enabled && list.busy()
+            latest=latest.replace("fresh","another edit")
+        } else {
+            assert c.accept(change,409,"{}","")
+            list.update(mut c)
+        }
+    }
+    assert list.failed && !list.loaded && !list.busy() && c.take().is_none()
+}
+
+test "the composer never mutates an unloaded project scope or accepts a reply after reconnect" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let list=ComposerServers {}
+    list.open(mut c,"project-fixture-001")
+    assert c.take().is_none() && !list.loaded && !list.switch_server(mut c,0,0)
+    list=server_menu(mut c)?
+    assert list.switch_server(mut c,0,list.revision)
+    let .Some(read)=c.take() else {assert false;return}
+    assert c.accept(read,200,r#"{"mcpServers":[]}"#,"")
+    list.update(mut c)
+    assert list.failed && !list.loaded && c.take().is_none()
+    list.open(mut c,"project-fixture-001")
+    let .Some(late)=c.take() else {assert false;return}
+    c.disconnect()
+    list.update(mut c)
+    assert !c.accept(late,200,"{\"servers\":[$DOCS_GLOBAL]}","")
+    assert list.rows.is_empty() && !list.busy() && !list.loaded
+}
+
+test "launch bindings freeze names and overrides for just that run and disappear on a switch or lost grant" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let list=server_menu(mut c)?
+    let thread=c.timeline.thread.clone()
+    let project=c.workspace.projects[0].id.clone()
+    let choice=c.workspace.threads[0].selection()
+    let labels=Catalog.source()
+    let menu=ToolMenu {}
+    let original=list.launch(c,project,"{}")
+    assert original.len()==1 && original[0].name=="IssueTracker"
+    list.rows.push(ComposerTool {id:"reserved",name:"BROWSER",enabled:true})
+    let selected=list.launch(c,project,r#"{"mcpServerOverrides":{"workspace":true,"extra":false}}"#)
+    assert selected.len()==1 && selected[0].name=="docs" && selected[0].enabled
+    list.remember(c,thread,choice.provider,move selected)
+    list.rows.clear()
+    menu.bind(c,choice,project,thread,false,labels)
+    menu.project_servers(list,c)
+    assert menu.servers.len()==1 && menu.servers[0].name=="docs" && menu.servers_badge=="1"
+    menu.pane=.Servers
+    assert !menu.change_server(mut list,mut c,0,menu.server_revision)
+    assert c.take().is_none()
+    c.workspace.threads[0].provider="next"
+    c.revision+=1
+    list.update(mut c)
+    menu.project_servers(list,c)
+    assert menu.servers.is_empty() && menu.servers_badge.is_empty()
+    c.workspace.threads[0].provider=choice.provider.clone()
+    c.revision+=1
+    list.update(mut c)
+    menu.project_servers(list,c)
+    assert menu.servers.is_empty() && !list.sessions.contains(thread)
+    list.remember(c,thread,choice.provider,move original)
+    assert list.sessions.contains(thread)
+    c.scopes=1
+    list.update(mut c)
+    menu.project_servers(list,c)
+    assert menu.servers.is_empty() && !list.loaded && c.take().is_none()
+}
+
+test "adapter-owned custom servers filter disabled rows and never grant a toggle to a paired desktop" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let list=server_menu(mut c)?
+    let project=c.workspace.projects[0].id.clone()
+    let choice=c.workspace.threads[0].selection()
+    c.providers[0].surfaces[0].raw=r#"{"mcpConfigSource":"agentSettings"}"#
+    let menu=ToolMenu {}
+    menu.bind(c,choice,project,"",false,Catalog.source())
+    menu.project_servers(list,c)
+    assert menu.owner && menu.servers.len()==1 && menu.servers[0].name=="IssueTracker"
+    menu.pane=.Servers
+    assert !menu.change_server(mut list,mut c,0,list.revision)
+    menu.project_settings=false
+    menu.project_servers(list,c)
+    assert menu.servers.is_empty() && c.take().is_none()
+}
+
+test "a pending button from one project cannot cross a project change or enqueue another host's request" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let list=server_menu(mut c)?
+    let menu=ToolMenu {}
+    menu.bind(c,c.workspace.threads[0].selection(),list.project,"",true,Catalog.source())
+    menu.project_servers(list,c)
+    menu.pane=.Servers
+    let oldRevision=list.revision
+    assert menu.change_server(mut list,mut c,1,oldRevision)
+    let .Some(first)=c.take() else {assert false;return}
+    list.open(mut c,"other")
+    assert !menu.change_server(mut list,mut c,1,oldRevision)
+    assert c.accept(first,200,"{\"servers\":[$OTHER_GLOBAL]}","")
+    list.update(mut c)
+    let .Some(next)=c.take() else {assert false;return}
+    assert next.operation=="mcp-settings-read" && !list.loaded && list.rows.is_empty()
+    assert c.accept(next,403,"{}","")
+    list.update(mut c)
+    assert list.failed && c.take().is_none() && c.jobs.is_empty() && c.retained==0
+}
+
+test "overlapping project switches read the previous save and preserve a concurrent addition" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.scopes=protocol.ALL_SCOPES
+    let list=ComposerServers {}
+    list.open(mut c,"project-fixture-001")
+    let .Some(global)=c.take() else {assert false;return}
+    assert c.accept(global,200,r#"{"servers":[]}"#,"")
+    list.update(mut c)
+    let .Some(project)=c.take() else {assert false;return}
+    let first=DOCS_LOCAL.clone()
+    let second=OTHER_GLOBAL.replace("true","false")
+    assert c.accept(project,200,"{\"mcpServers\":[$first,$second]}","")
+    list.update(mut c)
+    assert list.rows.len()==2 && !list.rows[0].enabled && !list.rows[1].enabled
+    assert list.switch_server(mut c,0,list.revision)
+    assert list.switch_server(mut c,1,list.revision)
+    let third=DOCS_GLOBAL.replace("Docs","Other")
+    for step in 0..2 {
+        let .Some(current)=c.take() else {assert false;return}
+        assert current.operation=="project-settings" && c.take().is_none()
+        assert c.accept(current,200,"{\"mcpServers\":[$first,$second,$third]}","")
+        list.update(mut c)
+        let .Some(save)=c.take() else {assert false;return}
+        assert save.operation=="mcp-settings-command" && c.take().is_none()
+        let input=std.json.Cursor.new(save.body)
+        assert input.field("kind")?.as_str()?=="compare-and-set-project"
+        assert input.field("scope")?.field("projectId")?.as_str()?=="project-fixture-001"
+        assert input.field("serverId")?.as_str()?==if step==0 {"workspace"} else {"extra"}
+        let expected=std.text.from_utf8_slice(input.field("expected")?.raw()?)??""
+        assert expected==if step==0 {first} else {second}
+        let changed=std.text.from_utf8_slice(input.field("desired")?.raw()?)??""
+        assert changed==merge(expected,r#"{"enabled":true}"#)?
+        if step==0 {first=move changed} else {second=move changed}
+        assert c.accept(save,200,r#"{"servers":[]}"#,"")
+        list.update(mut c)
+        let .Some(readback)=c.take() else {assert false;return}
+        assert readback.operation=="project-settings" && c.take().is_none()
+        assert c.accept(readback,200,"{\"mcpServers\":[$first,$second,$third]}","")
+        list.update(mut c)
+        assert list.rows[0].enabled && list.rows[1].enabled==(step==1)
+    }
+    assert list.rows.len()==3 && list.rows[2].id=="documentation" && list.rows[2].enabled
+    assert !list.busy() && list.loaded && !list.failed && c.jobs.is_empty() && c.take().is_none()
+}

@@ -1,0 +1,136 @@
+/// Pure trigger context assembly for shared shortcuts. Focus facts come from
+/// the UI adapter; all project/view/thread/editor ownership is derived from
+/// portable state so eligibility never depends on the active locale.
+namespace state
+
+@derive(Copy)
+pub struct KeyCatalogFocus {
+    pub palette_open: bool = false
+    pub input: bool = false
+    pub editor: bool = false
+    pub terminal: bool = false
+    pub composer: bool = false
+    pub panel: bool = false
+    pub sidebar: bool = false
+    pub browser: bool = false
+}
+
+pub fn key_catalog_labels(catalog: Catalog) -> protocol.KeyCatalogLabels {
+    let contexts: Vec<protocol.KeyCatalogLabel> = []
+    for id in protocol.key_catalog_contexts() {
+        contexts.push(protocol.KeyCatalogLabel {
+            id: id.clone(),
+            label: catalog.text(protocol.key_catalog_context_label(id)).to_owned()
+        })
+    }
+    let sections: Vec<protocol.KeyCatalogLabel> = []
+    let definitions = protocol.key_catalog_sections()
+    for i in 0..definitions.len() {
+        let id = definitions[i].id.clone()
+        sections.push(protocol.KeyCatalogLabel {
+            id: id.clone(),
+            label: catalog.text(protocol.key_catalog_section_label(id)).to_owned()
+        })
+    }
+    protocol.KeyCatalogLabels { contexts, sections }
+}
+
+/// Project/view guard context matching the renderer's command availability
+/// keys. Editor ownership comes from the real FileTabs state; terminal palette
+/// and other focus facts are supplied by the client shell.
+pub fn key_catalog_context_json(
+    view: QuickDraftView,
+    projects: Vec<Project>,
+    threads: Vec<Thread>,
+    file_tabs: FileTabs,
+    terminal_open: bool,
+    focus: KeyCatalogFocus,
+) -> str {
+    let active_pane = ""
+    if view.kind == "thread" {
+        let focused: Option<str> = if view.focused_pane_id.is_empty() { .None } else { .Some(view.focused_pane_id.clone()) }
+        active_pane = pane_focus_resolve_active_pane_id(view.panes, focused) ?? ""
+    }
+    let draft_project_id = ""
+    let has_thread = false
+    let thread_project = ""
+    let presentation = ""
+    let worktree = false
+    if view.kind == "thread" && !active_pane.is_empty() {
+        let draft_candidate = ""
+        if active_pane.starts_with("draft:") {
+            draft_candidate = quick_draft_view_project_id(view, threads)
+        }
+        if !draft_candidate.is_empty() {
+            draft_project_id = draft_candidate.clone()
+        } else {
+            for thread in threads.clone() {
+                if thread.id == active_pane {
+                    has_thread = true
+                    thread_project = thread.project.clone()
+                    presentation = thread.presentation.clone()
+                    worktree = !thread.worktree.is_empty()
+                    break
+                }
+            }
+        }
+    }
+    let project_id = ""
+    if !draft_project_id.is_empty() {
+        project_id = draft_project_id.clone()
+    } else if has_thread {
+        project_id = thread_project.clone()
+    } else {
+        project_id = quick_draft_view_project_id(view, threads)
+    }
+    let has_project = false
+    if !project_id.is_empty() {
+        for project in projects {
+            if project.id == project_id {
+                has_project = true
+                break
+            }
+        }
+    }
+    let home_view = view.kind == "home"
+    let draft_view = view.kind == "draft" || !draft_project_id.is_empty()
+    let thread_view = view.kind == "thread"
+    let gui_thread = has_thread && presentation == "gui"
+    let terminal_thread = if has_thread { presentation.is_empty() || presentation == "terminal" } else { true }
+    let active_path = if file_tabs.active is .Some(path) { path.clone() } else { "" }
+    let markdown_active = !active_path.is_empty() && protocol.file_tabs_is_markdown(active_path)
+    let editor_surface_open = file_tabs.root is .Some(_) && file_tabs.overlay != .None
+    let editor_open = !active_path.is_empty() || file_tabs.root is .Some(_)
+
+    let fields = "{\"paletteOpen\":${focus.palette_open}"
+    fields.push(",\"inputFocus\":${focus.input}")
+    fields.push(",\"editorFocus\":${focus.editor}")
+    fields.push(",\"markdownActive\":$markdown_active")
+    fields.push(",\"editorSurfaceOpen\":$editor_surface_open")
+    fields.push(",\"composerFocus\":${focus.composer}")
+    fields.push(",\"editorOpen\":$editor_open")
+    fields.push(",\"terminalFocus\":${focus.terminal}")
+    fields.push(",\"terminalOpen\":$terminal_open")
+    fields.push(",\"panelFocus\":${focus.panel}")
+    fields.push(",\"sidebarFocus\":${focus.sidebar}")
+    fields.push(",\"browserFocus\":${focus.browser}")
+    fields.push(",\"hasProject\":$has_project")
+    fields.push(",\"hasThread\":$has_thread")
+    fields.push(",\"view\":${std.json.encode(view.kind)}")
+    fields.push(",\"homeView\":$home_view")
+    fields.push(",\"draftView\":$draft_view")
+    fields.push(",\"threadView\":$thread_view")
+    fields.push(",\"guiThread\":$gui_thread")
+    fields.push(",\"terminalThread\":$terminal_thread")
+    fields.push(",\"worktree\":$worktree")
+    fields.push("}")
+    move fields
+}
+
+pub fn key_catalog_command_available(command: protocol.KeyCatalogCommand, context_json: str) -> bool {
+    protocol.key_catalog_when_eligible(command.when, context_json)
+}
+
+pub fn key_catalog_binding_eligible(binding: protocol.Shortcut, context_json: str) -> bool {
+    protocol.key_catalog_when_eligible(binding.condition, context_json)
+}

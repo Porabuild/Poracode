@@ -1,0 +1,356 @@
+/// Keyed environment image readiness. Subscribers survive real client
+/// rebuilds, are rebound and re-requested when they still have demand, or
+/// rebound passively without history requests. Snapshots stay pure reads.
+namespace state
+
+pub fn environment_scope_readiness_available(
+    sessions: EnvironmentScopeSessions, connection_key: str,
+) -> bool {
+    let found = environment_scope_find_server(sessions, connection_key)
+    let .Some(server) = found else { return false }
+    environment_scope_is_environment(server)
+}
+
+priv fn environment_scope_ensure_readiness_session(
+    mut sessions: EnvironmentScopeSessions, connection_key: str,
+) -> Option<u64> {
+    let found = environment_scope_find_server(sessions, connection_key)
+    let .Some(server) = found else { return .None }
+    if !environment_scope_is_environment(server) { return .None }
+    environment_scope_session_for_server(mut sessions, server)
+}
+
+pub fn environment_scope_readiness_resolve_ref(
+    mut sessions: EnvironmentScopeSessions, connection_key: str,
+    thread_id: str, item_id: str, path_json: str, variant: str,
+) -> str {
+    let key = protocol.environment_scope_image_ref_key(thread_id, item_id, path_json, variant)
+    environment_scope_readiness_url(mut sessions, connection_key, key)
+}
+
+pub fn environment_scope_readiness_resolve_path(
+    mut sessions: EnvironmentScopeSessions, connection_key: str, path: str, variant: str,
+) -> str {
+    let key = protocol.environment_scope_image_local_key(path, variant)
+    environment_scope_readiness_url(mut sessions, connection_key, key)
+}
+
+priv fn environment_scope_readiness_url(
+    mut sessions: EnvironmentScopeSessions, connection_key: str, key: str,
+) -> str {
+    let session_opt = environment_scope_ensure_readiness_session(mut sessions, connection_key)
+    let .Some(session_id) = session_opt else { return "" }
+    let .Some(index) = environment_scope_child_index_by_id(sessions, session_id) else { return "" }
+    let resolutions = sessions.children[index].resolutions.clone()
+    for resolution in resolutions {
+        if resolution.key == key && !resolution.pending {
+            return resolution.url.clone()
+        }
+    }
+    ""
+}
+
+pub fn environment_scope_readiness_subscribe_ref(
+    mut sessions: EnvironmentScopeSessions, connection_key: str,
+    thread_id: str, item_id: str, path_json: str, listener_id: u64,
+    priority: str, variant: str, request_on_rebind: bool,
+) -> u64 {
+    let found = environment_scope_find_server(sessions, connection_key)
+    let .Some(server) = found else { return 0 }
+    if !environment_scope_is_environment(server) { return 0 }
+    let key = protocol.environment_scope_image_ref_key(thread_id, item_id, path_json, variant)
+    let session_opt = environment_scope_session_for_server(mut sessions, server)
+    let client_id = if session_opt is .Some(id) { id } else { 0u64 }
+    let binding_id = environment_scope_next_id(mut sessions)
+    let binding = EnvironmentScopeImageBinding {
+        id: binding_id, connection_key: connection_key.clone(), key: key.clone(),
+        client_session_id: client_id, listener_id: listener_id, has_target: request_on_rebind,
+        target_kind: if request_on_rebind { "ref" } else { "" },
+        ref_thread_id: if request_on_rebind { thread_id.clone() } else { "" },
+        ref_item_id: if request_on_rebind { item_id.clone() } else { "" },
+        ref_path_json: if request_on_rebind { path_json.clone() } else { "" },
+        local_path: "", priority: priority.clone(), variant: variant.clone()
+    }
+    sessions.bindings.push(binding)
+    if client_id != 0 {
+        let _ = environment_scope_client_add_subscription(
+            mut sessions, client_id, binding_id, key, priority, listener_id)
+    }
+    binding_id
+}
+
+pub fn environment_scope_readiness_subscribe_path(
+    mut sessions: EnvironmentScopeSessions, connection_key: str, path: str,
+    listener_id: u64, priority: str, variant: str, request_on_rebind: bool,
+) -> u64 {
+    let found = environment_scope_find_server(sessions, connection_key)
+    let .Some(server) = found else { return 0 }
+    if !environment_scope_is_environment(server) { return 0 }
+    let key = protocol.environment_scope_image_local_key(path, variant)
+    let session_opt = environment_scope_session_for_server(mut sessions, server)
+    let client_id = if session_opt is .Some(id) { id } else { 0u64 }
+    let binding_id = environment_scope_next_id(mut sessions)
+    let binding = EnvironmentScopeImageBinding {
+        id: binding_id, connection_key: connection_key.clone(), key: key.clone(),
+        client_session_id: client_id, listener_id: listener_id, has_target: request_on_rebind,
+        target_kind: if request_on_rebind { "path" } else { "" },
+        ref_thread_id: "", ref_item_id: "", ref_path_json: "",
+        local_path: if request_on_rebind { path.clone() } else { "" },
+        priority: priority.clone(), variant: variant.clone()
+    }
+    sessions.bindings.push(binding)
+    if client_id != 0 {
+        let _ = environment_scope_client_add_subscription(
+            mut sessions, client_id, binding_id, key, priority, listener_id)
+    }
+    binding_id
+}
+
+pub fn environment_scope_readiness_request_ref(
+    mut sessions: EnvironmentScopeSessions, connection_key: str,
+    thread_id: str, item_id: str, path_json: str, priority: str, variant: str,
+    rank: Option<u64>,
+) -> bool {
+    let found = environment_scope_find_server(sessions, connection_key)
+    let .Some(server) = found else { return false }
+    if !environment_scope_is_environment(server) { return false }
+    let session_opt = environment_scope_session_for_server(mut sessions, server)
+    let .Some(client_id) = session_opt else { return false }
+    let key = protocol.environment_scope_image_ref_key(thread_id, item_id, path_json, variant)
+    environment_scope_record_image_request(
+        mut sessions, client_id, EnvironmentScopeImageSpec {
+            kind: "ref", key: key.clone(), priority: priority.clone(), variant: variant.clone(), rank,
+            thread_id: thread_id.clone(), item_id: item_id.clone(), path_json: path_json.clone(), local_path: ""
+        })
+}
+
+pub fn environment_scope_readiness_request_path(
+    mut sessions: EnvironmentScopeSessions, connection_key: str,
+    path: str, priority: str, variant: str, rank: Option<u64>,
+) -> bool {
+    let found = environment_scope_find_server(sessions, connection_key)
+    let .Some(server) = found else { return false }
+    if !environment_scope_is_environment(server) { return false }
+    let session_opt = environment_scope_session_for_server(mut sessions, server)
+    let .Some(client_id) = session_opt else { return false }
+    let key = protocol.environment_scope_image_local_key(path, variant)
+    environment_scope_record_image_request(
+        mut sessions, client_id, EnvironmentScopeImageSpec {
+            kind: "path", key: key.clone(), priority: priority.clone(), variant: variant.clone(), rank,
+            thread_id: "", item_id: "", path_json: "", local_path: path.clone()
+        })
+}
+
+priv fn environment_scope_client_add_subscription(
+    mut sessions: EnvironmentScopeSessions, client_id: u64, binding_id: u64,
+    key: str, priority: str, listener_id: u64,
+) -> bool {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, client_id) else { return false }
+    if sessions.children[index].disposed { return false }
+    sessions.children[index].subscriptions.push(EnvironmentScopeClientSubscription {
+        binding_id: binding_id, key: key.clone(), priority: priority.clone(), listener_id: listener_id
+    })
+    sessions.children[index].calls.push(EnvironmentScopeClientCall {
+        kind: "subscribe", key: key.clone(), priority: priority.clone(), listener_id: listener_id
+    })
+    true
+}
+
+priv fn environment_scope_client_remove_subscription(
+    mut sessions: EnvironmentScopeSessions, client_id: u64, binding_id: u64,
+) -> bool {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, client_id) else { return false }
+    let previous = sessions.children[index].subscriptions.clone()
+    let kept: Vec<EnvironmentScopeClientSubscription> = []
+    for subscription in previous {
+        if subscription.binding_id != binding_id { kept.push(subscription.clone()) }
+    }
+    sessions.children[index].subscriptions = move kept
+    true
+}
+
+priv struct EnvironmentScopeImageSpec {
+    kind: str
+    key: str
+    priority: str
+    variant: str
+    rank: Option<u64> = .None
+    thread_id: str = ""
+    item_id: str = ""
+    path_json: str = ""
+    local_path: str = ""
+}
+
+priv fn environment_scope_record_image_request(
+    mut sessions: EnvironmentScopeSessions, client_id: u64, spec: EnvironmentScopeImageSpec,
+) -> bool {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, client_id) else { return false }
+    if sessions.children[index].disposed { return false }
+    let has_rank = false
+    let rank_value = 0u64
+    if spec.rank is .Some(value) {
+        has_rank = true
+        rank_value = value
+    }
+    sessions.children[index].requests.push(EnvironmentScopeImageRequest {
+        kind: spec.kind.clone(), key: spec.key.clone(), priority: spec.priority.clone(),
+        variant: spec.variant.clone(), rank: rank_value, has_rank: has_rank,
+        thread_id: spec.thread_id.clone(), item_id: spec.item_id.clone(),
+        path_json: spec.path_json.clone(), local_path: spec.local_path.clone()
+    })
+    let call_kind = if spec.kind == "ref" { "request_ref" } else { "request_path" }
+    let call_path = if spec.kind == "ref" { "" } else { spec.local_path.clone() }
+    sessions.children[index].calls.push(EnvironmentScopeClientCall {
+        kind: call_kind, key: spec.key.clone(), priority: spec.priority.clone(), variant: spec.variant.clone(), path: call_path
+    })
+    true
+}
+
+/// Rebinds mounted subscribers to a replacement client, re-requesting stored
+/// demand and scheduling continuation notification for the platform pump.
+pub fn environment_scope_rebind_images(
+    mut sessions: EnvironmentScopeSessions, connection_key: str, client_session_id: u64,
+) {
+    let count = sessions.bindings.len()
+    let i = 0u64
+    while i < count {
+        if sessions.bindings[i].connection_key == connection_key &&
+            sessions.bindings[i].client_session_id != client_session_id {
+            let binding = sessions.bindings[i].clone()
+            if binding.client_session_id != 0 {
+                let _ = environment_scope_client_remove_subscription(
+                    mut sessions, binding.client_session_id, binding.id)
+            }
+            sessions.bindings[i].client_session_id = client_session_id
+            let _ = environment_scope_client_add_subscription(
+                mut sessions, client_session_id, binding.id, binding.key,
+                binding.priority, binding.listener_id)
+            if binding.has_target {
+                if binding.target_kind == "ref" {
+                    let _ = environment_scope_record_image_request(
+                        mut sessions, client_session_id, EnvironmentScopeImageSpec {
+                            kind: "ref", key: binding.key.clone(), priority: binding.priority.clone(),
+                            variant: binding.variant.clone(), thread_id: binding.ref_thread_id.clone(),
+                            item_id: binding.ref_item_id.clone(), path_json: binding.ref_path_json.clone()
+                        })
+                } else if binding.target_kind == "path" {
+                    let _ = environment_scope_record_image_request(
+                        mut sessions, client_session_id, EnvironmentScopeImageSpec {
+                            kind: "path", key: binding.key.clone(), priority: binding.priority.clone(),
+                            variant: binding.variant.clone(), local_path: binding.local_path.clone()
+                        })
+                }
+            }
+            sessions.notifications.push(binding.id)
+        }
+        i += 1
+    }
+}
+
+pub fn environment_scope_image_ready(
+    mut sessions: EnvironmentScopeSessions, child_id: u64, key: str, url: str,
+) -> bool {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, child_id) else { return false }
+    if sessions.children[index].disposed { return false }
+    let found = false
+    let i = 0u64
+    while i < sessions.children[index].resolutions.len() {
+        if sessions.children[index].resolutions[i].key == key {
+            sessions.children[index].resolutions[i].url = url.clone()
+            sessions.children[index].resolutions[i].pending = false
+            found = true
+            break
+        }
+        i += 1
+    }
+    if !found {
+        sessions.children[index].resolutions.push(EnvironmentScopeImageResolution {
+            key: key.clone(), url: url.clone(), pending: false
+        })
+    }
+    let connection_key = sessions.children[index].connection_key.clone()
+    for i in 0..sessions.bindings.len() {
+        if sessions.bindings[i].client_session_id == child_id &&
+            sessions.bindings[i].connection_key == connection_key &&
+            sessions.bindings[i].key == key {
+            let binding_id = sessions.bindings[i].id
+            sessions.notifications.push(binding_id)
+        }
+    }
+    true
+}
+
+pub fn environment_scope_readiness_unsubscribe(
+    mut sessions: EnvironmentScopeSessions, binding_id: u64,
+) -> bool {
+    let index_opt = sessions.bindings.find_index { binding => binding.id == binding_id }
+    let .Some(index) = index_opt else { return false }
+    let binding = sessions.bindings[index].clone()
+    let _ = sessions.bindings.try_remove(index)
+    if binding.client_session_id != 0 {
+        let _ = environment_scope_client_remove_subscription(
+            mut sessions, binding.client_session_id, binding_id)
+    }
+    let kept: Vec<u64> = []
+    for notification in sessions.notifications {
+        if notification != binding_id { kept.push(notification) }
+    }
+    sessions.notifications = move kept
+    true
+}
+
+pub fn environment_scope_forget_bindings(
+    mut sessions: EnvironmentScopeSessions, connection_key: str,
+) {
+    let i = 0u64
+    while i < sessions.bindings.len() {
+        if sessions.bindings[i].connection_key == connection_key {
+            let binding = sessions.bindings[i].clone()
+            if binding.client_session_id != 0 {
+                let _ = environment_scope_client_remove_subscription(
+                    mut sessions, binding.client_session_id, binding.id)
+            }
+            let _ = sessions.bindings.try_remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+pub fn environment_scope_drain_notifications(
+    mut sessions: EnvironmentScopeSessions,
+) -> Vec<u64> {
+    std.mem.replace(mut sessions.notifications, [])
+}
+
+pub fn environment_scope_client_subscription_count(
+    sessions: EnvironmentScopeSessions, child_id: u64, key: str,
+) -> u64 {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, child_id) else { return 0 }
+    let subscriptions = sessions.children[index].subscriptions.clone()
+    let count = 0u64
+    for subscription in subscriptions {
+        if subscription.key == key { count += 1 }
+    }
+    count
+}
+
+pub fn environment_scope_admit_uploaded_local_image(
+    mut sessions: EnvironmentScopeSessions, connection_key: str, path: str,
+    bytes: Vec<u8>, content_type: str,
+) -> bool {
+    let found = environment_scope_find_server(sessions, connection_key)
+    let .Some(server) = found else { return false }
+    if !environment_scope_is_environment(server) { return false }
+    let session_opt = environment_scope_session_for_server(mut sessions, server)
+    let .Some(client_id) = session_opt else { return false }
+    let .Some(index) = environment_scope_child_index_by_id(sessions, client_id) else { return false }
+    let byte_count = bytes.len()
+    sessions.children[index].admitted.push(EnvironmentScopeAdmittedImage {
+        path: path.clone(), bytes: bytes.clone(), content_type: content_type.clone()
+    })
+    sessions.children[index].calls.push(EnvironmentScopeClientCall {
+        kind: "admit", path: path.clone(), content_type: content_type.clone(), byte_count: byte_count
+    })
+    true
+}

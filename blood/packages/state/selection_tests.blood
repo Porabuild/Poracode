@@ -1,0 +1,122 @@
+namespace state
+
+priv fn selection_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = paired()?
+    let _ = c.take()
+    c.nonce = "device"
+    c.phase = .Live
+    c.timeline = Timeline.new(c.workspace.threads[0].id,c.nonce)
+    c.workspace.threads[0].provider = "sample"
+    c.workspace.threads[0].presentation = "gui"
+    c.workspace.threads[0].config = "{\"model\":\"basic\",\"effort\":\"low\",\"mode\":\"agent\",\"approvalPolicy\":\"read-only\",\"thinking\":false,\"crew\":null,\"mcpServerOverrides\":{\"docs\":false}}"
+    for kind in ["sample","second"] {
+        let wire = "{\"kind\":\"$kind\",\"installed\":true,\"label\":\"Fixture\",\"capabilities\":{\"presentationMode\":\"gui\",\"modes\":[\"agent\",\"plan\"],\"models\":[{\"id\":\"basic\"},{\"id\":\"advanced\"}],\"efforts\":[\"low\",\"high\"],\"fastModels\":[\"advanced\"],\"thinkingModels\":[\"advanced\"]}}"
+        c.providers.push(agent(std.json.Cursor.new(wire))?)
+    }
+    c.refresh_picker()?
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    move c
+}
+
+test "edited selections follow host config, preserve restrictions and cannot overwrite a concurrent unrelated choice" {
+    let s = provide { std.sys.Host } { selection_connection()? }
+    let choice = s.workspace.threads[0].selection()
+    choice.effort = "high"
+    choice.edits = EDIT_EFFORT
+    let updated = s.workspace.threads[0].config.replace("\"thinking\":false","\"thinking\":true")
+    s.workspace.threads[0].config = move updated
+    assert s.send_selection("Next",choice)
+    let .Some(req) = s.take() else { assert false; return }
+    assert req.operation == "thread-send" && req.path == "/api/threads/thread-fixture-001/send"
+    let raw = std.json.Cursor.new(req.body)
+    let config = raw.field("config")?
+    assert config.field("model")?.as_str()? == "basic" && config.field("effort")?.as_str()? == "high"
+    assert config.field("approvalPolicy")?.as_str()? == "read-only" && config.field("thinking")?.as_bool()?
+    assert !config.field("mcpServerOverrides")?.field("docs")?.as_bool()? && config.field("crew")?.kind()? is .Null
+    assert raw.get_field("modelSwitchItemId")?.is_none()
+    assert s.accept(req,200,"{\"ok\":true}","")
+    choice.model = "advanced"
+    choice.edits = EDIT_MODEL
+    choice.fast = .Some(false)
+    assert s.send_selection("New model",choice)
+    let .Some(change) = s.take() else { assert false; return }
+    let body = std.json.Cursor.new(change.body)
+    assert !body.field("modelSwitchItemId")?.as_str()?.is_empty()
+    let applied = body.field("config")?
+    assert applied.field("model")?.as_str()? == "advanced" && !applied.field("fast")?.as_bool()?
+    assert applied.field("approvalPolicy")?.as_str()? == "read-only"
+    assert s.accept(change,409,"{}","")
+    assert s.pending_prompt == "New model" && s.send_failed
+    choice.edits = EDIT_EFFORT
+    assert !s.send_selection("stale",choice)
+    choice.edits = EDIT_MODEL
+    choice.distro = "another"
+    assert !s.send_selection("wrong machine",choice) && s.take().is_none()
+    assert s.workspace.threads[0].config.contains("basic")
+}
+
+test "provider handoff uses a fresh existing-thread launch, never transfers old session data and refuses a downgrade" {
+    let s = provide { std.sys.Host } { selection_connection()? }
+    let choice = Selection { provider:"second",presentation:"gui",model:"advanced",edits:EDIT_MODEL }
+    assert !s.send_selection("do not relax",choice) && s.take().is_none()
+    s.workspace.threads[0].config = "{\"model\":\"basic\"}"
+    assert s.send_selection("Continue here",choice)
+    let .Some(req) = s.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert req.operation == "thread-start-existing" && req.path == "/api/threads/start"
+    assert req.command.starts_with("thread-start-item:") && req.command != body.field("userMessageItemId")?.as_str()?
+    assert body.field("threadId")?.as_str()? == s.timeline.thread && body.field("agentKind")?.as_str()? == "second"
+    assert body.field("providerSwitch")?.field("fromAgentKind")?.as_str()? == "sample"
+    assert body.field("providerSwitch")?.field("contextStrategy")?.as_str()? == "thread-transcript"
+    assert body.get_field("sessionRef")?.is_none() && body.field("config")?.field("model")?.as_str()? == "advanced"
+    assert s.workspace.threads[0].provider == "sample"
+    assert s.accept(req,400,"{\"code\":\"not_ready\"}","") && s.send_failed && s.pending_prompt == "Continue here"
+    s.timeline.open_turn = "active"
+    assert !s.send_selection("blocked while a turn is active",choice) && s.take().is_none()
+}
+
+test "runtime variants and crew bindings must cross the advertised endpoint or refuse without losing the subscription" {
+    let s = provide { std.sys.Host } { selection_connection()? }
+    for (config,explicit) in [
+        ("{}",false),("{\"runtimeVariant\":\"alt\"}",true),("{\"crew\":{\"version\":1}}",false)
+        ("{\"crew\":{\"version\":2}}",true),("{\"crew\":{\"version\":3}}",true),("{\"crew\":{\"version\":4}}",false)
+    ] { assert explicit_runtime("{\"config\":$config}") == explicit }
+    s.providers[0].surfaces[0].runtime = "alt"
+    let original = s.timeline.thread.clone()
+    let draft = Draft { project:"project-fixture-001",provider:"sample",presentation:"gui",model:"basic",prompt:"new",runtime:"alt" }
+    assert !s.start_thread(draft) && s.take().is_none() && s.timeline.thread == original
+    let .Some(env) = std.mem.replace(mut s.descriptor,.None) else { assert false; return }
+    env.runtime_selection = true
+    s.descriptor = .Some(move env)
+    let raw = start_body(draft,"test-message")?
+    assert (try s.project_command("thread-command",raw)).is_err()
+    assert s.start_thread(draft)
+    let .Some(follow) = s.take() else { assert false; return }
+    let .Some(req) = s.take() else { assert false; return }
+    assert follow.body.contains(s.timeline.thread)
+    assert req.operation == "thread-runtime-command" && req.path == "/api/v1/thread-runtime/${s.timeline.thread}/command"
+    assert std.json.Cursor.new(req.body).field("config")?.field("runtimeVariant")?.as_str()? == "alt"
+    assert s.accept(req,403,"{}","")
+    assert s.send_failed && s.pending_prompt == "new"
+}
+
+test "composer preferences project exact family markers, WSL scope and no unrelated settings into the request" {
+    let env = "{\"kind\":\"wsl\",\"distro\":\"Ubuntu-22.04\"}"
+    let raw = "{\"model\":\"exact\",\"effort\":\"\",\"fast\":false,\"thinking\":false,\"contextSize\":\"\",\"executionEnvironment\":$env,\"approvalPolicy\":\"read-only\",\"agentKind\":\"sample\",\"worktreeMode\":true}"
+    let source = "{\"providerConfigs\":{\"sample\":$raw},\"providerModelPreferences\":{},\"agentSettings\":{\"not-for-composer\":{}},\"privacy\":true}"
+    let retained = protocol.composer_preferences(source)?
+    assert !retained.contains("privacy") && !retained.contains("agentSettings")
+    let draft = Draft {
+        project:"p",provider:"sample",model:"exact",environment:"wsl",distro:"Ubuntu-22.04",presentation:"terminal"
+        prompt:"draft",saved:raw.clone(),context:.Some(""),fast:.Some(false),thinking:.Some(false)
+    }
+    let request = start_body(draft,"message")?
+    let config = std.json.Cursor.new(request).field("config")?
+    assert protocol.execution_distro(config)? == "Ubuntu-22.04"
+    assert config.field("effort")?.as_str()?.is_empty() && config.field("contextSize")?.as_str()?.is_empty()
+    assert !config.field("fast")?.as_bool()? && !config.field("thinking")?.as_bool()?
+    assert config.field("approvalPolicy")?.as_str()? == "read-only"
+    assert config.get_field("agentKind")?.is_none() && config.get_field("worktreeMode")?.is_none()
+}

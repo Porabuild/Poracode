@@ -1,0 +1,265 @@
+namespace protocol
+
+test "git-flow rules: commit action availability and sticky primary choice match every availability case" {
+    let none = GitFlowCommitAvailability { has_remote: false, can_create_pr: false }
+    let remote = GitFlowCommitAvailability { has_remote: true, can_create_pr: false }
+    let full = GitFlowCommitAvailability { has_remote: true, can_create_pr: true }
+
+    assert git_flow_available_commit_actions(none) == [.Commit]
+    assert git_flow_available_commit_actions(remote) == [.Commit, .CommitPush]
+    assert git_flow_available_commit_actions(full) == [.Commit, .CommitPush, .CommitPushPr]
+
+    assert git_flow_primary_commit_action(.CommitPushPr, full) == .CommitPushPr
+    assert git_flow_primary_commit_action(.CommitPushPr, remote) == .CommitPush
+    assert git_flow_primary_commit_action(.CommitPush, none) == .Commit
+    assert git_flow_primary_commit_action(.CommitPushPr, none) == .Commit
+    assert git_flow_primary_commit_action(.Commit, full) == .Commit
+    assert git_flow_primary_commit_action(.CommitPush, full) == .CommitPush
+
+    assert GitFlowCommitAction.Commit.id() == "commit"
+    assert GitFlowCommitAction.CommitPush.id() == "commit-push"
+    assert GitFlowCommitAction.CommitPushPr.id() == "commit-push-pr"
+    assert GitFlowCommitAction.parse("commit") == .Some(.Commit)
+    assert GitFlowCommitAction.parse("commit-push") == .Some(.CommitPush)
+    assert GitFlowCommitAction.parse("commit-push-pr") == .Some(.CommitPushPr)
+    assert GitFlowCommitAction.parse("other") is .None
+    assert GitFlowCommitAction.CommitPushPr.push_after() && GitFlowCommitAction.CommitPushPr.creates_pr()
+    assert GitFlowCommitAction.Commit.msgid() == "Commit"
+    assert GitFlowCommitAction.CommitPush.msgid() == "Commit & Push"
+    assert GitFlowCommitAction.CommitPushPr.msgid() == "Commit & Create PR"
+}
+
+test "git-flow rules: panel step picks commit, push, sync, PR or nothing across every status row" {
+    let pushed = GitFlowPanelStepInput {
+        has_any_changes: false, has_remote: true, has_tracking: true, ahead: 0, behind: 0
+        commits_ahead: 2, pr_eligible: true, has_active_pr: false
+    }
+    let row = pushed
+    row.has_any_changes = true
+    row.has_active_pr = true
+    assert git_flow_panel_step(row) == .Some(.Commit)
+
+    let row = pushed
+    row.ahead = 1
+    assert git_flow_panel_step(row) == .Some(.PushPr)
+
+    let row = pushed
+    row.has_tracking = false
+    assert git_flow_panel_step(row) == .Some(.PushPr)
+
+    let row = pushed
+    row.ahead = 1
+    row.pr_eligible = false
+    row.has_active_pr = true
+    assert git_flow_panel_step(row) == .Some(.Push)
+
+    let row = pushed
+    row.ahead = 1
+    row.behind = 1
+    assert git_flow_panel_step(row) == .Some(.Sync)
+
+    let row = pushed
+    assert git_flow_panel_step(row) == .Some(.CreatePr)
+
+    let row = pushed
+    row.pr_eligible = false
+    row.has_active_pr = true
+    assert git_flow_panel_step(row) == .Some(.PullRequest)
+
+    let row = pushed
+    row.behind = 1
+    row.pr_eligible = false
+    row.has_active_pr = true
+    assert git_flow_panel_step(row) == .Some(.PullRequest)
+
+    let row = pushed
+    row.behind = 1
+    row.commits_ahead = 0
+    assert git_flow_panel_step(row) == .Some(.Sync)
+
+    let row = pushed
+    row.commits_ahead = 0
+    assert git_flow_panel_step(row) == .None
+
+    let row = pushed
+    row.has_tracking = false
+    row.commits_ahead = 0
+    assert git_flow_panel_step(row) == .None
+
+    let row = pushed
+    row.has_remote = false
+    assert git_flow_panel_step(row) == .None
+
+    assert GitFlowPanelStep.Commit.id() == "commit" && GitFlowPanelStep.PushPr.id() == "push-pr"
+    assert GitFlowPanelStep.PullRequest.id() == "pull-request" && GitFlowPanelStep.CreatePr.id() == "create-pr"
+}
+
+test "git-flow rules: sync control derives labels, actions, alternatives, repository naming and phase visibility" {
+    let synced = GitFlowSyncControlInput { has_remote: true, has_tracking: true }
+    let view = git_flow_sync_control(synced)
+    assert view.visible && !view.pending && !view.disabled
+    assert view.label == "Synced" && view.accessible_label == "Sync"
+    assert view.primary_action == "sync" && view.command == .Some(.Sync) && !view.pushes
+    assert view.alternatives.is_empty() && !view.more_options && !view.phase_visible
+
+    let pushes = git_flow_sync_control(GitFlowSyncControlInput {
+        has_remote: true, has_tracking: true, ahead: 2
+    })
+    assert pushes.label == "↑2" && pushes.accessible_label == "Push (2)"
+    assert pushes.primary_action == "push" && pushes.command == .Some(.Push) && pushes.pushes
+
+    let behind = git_flow_sync_control(GitFlowSyncControlInput {
+        has_remote: true, has_tracking: true, behind: 3
+        pull_source: .Some(GitFlowPullSource { branch: "main", ahead: 4 })
+    })
+    assert behind.alternatives.len() == 3
+    assert behind.alternatives[0].label == "Pull (3)" && behind.alternatives[0].command == .Some(.Pull)
+    assert behind.alternatives[1].label == "Pull Rebase (3)" && behind.alternatives[1].command == .Some(.PullRebase)
+    assert behind.alternatives[2].label == "Pull from main (4)" && behind.alternatives[2].branch == "main"
+    assert behind.alternatives[2].kind == .PullFromSource && behind.alternatives[2].command is .None
+    assert behind.more_options
+
+    let named = git_flow_sync_control(GitFlowSyncControlInput {
+        repository_name: .Some("api"), has_remote: true, has_tracking: true, ahead: 1, behind: 3
+        pull_source: .Some(GitFlowPullSource { branch: "main", ahead: 4 })
+    })
+    assert named.label == "↓3 ↑1" && named.named_label == "↓3 ↑1 · api"
+    assert named.accessible_label == "Sync ↓3 ↑1 · api"
+    assert named.alternatives.len() == 5
+    assert named.alternatives[0].named_label == "Pull (3) · api"
+    assert named.alternatives[1].named_label == "Pull Rebase (3) · api"
+    assert named.alternatives[2].named_label == "Push (1) · api"
+    assert named.alternatives[3].named_label == "Sync (Rebase) · api"
+    assert named.alternatives[4].named_label == "Pull from main (4) · api"
+
+    let in_flight = git_flow_sync_control(GitFlowSyncControlInput {
+        has_remote: true, has_tracking: true, is_syncing: true, action_phase: .Some(.Pulling)
+    })
+    assert in_flight.pending && in_flight.disabled
+    assert in_flight.phase_visible && in_flight.phase_msgid == "Pulling…"
+    assert in_flight.accessible_label == "Sync"
+
+    let footer = git_flow_sync_control(GitFlowSyncControlInput {
+        has_remote: true, has_tracking: true, ahead: 1, is_syncing: true
+        action_phase: .Some(.Pushing), show_phase: false
+    })
+    assert !footer.phase_visible && footer.phase_msgid == "" && footer.label == "↑1"
+    assert footer.pending && footer.disabled
+
+    let local = git_flow_sync_control(GitFlowSyncControlInput {
+        has_remote: false, pull_source: .Some(GitFlowPullSource { branch: "main", ahead: 4 })
+    })
+    assert local.visible && local.primary == .PullFromSource && local.primary_action == "pull-from-source"
+    assert local.command is .None && local.label == "Pull from main (4)" && local.accessible_label == "Pull from main (4)"
+    assert local.alternatives.is_empty() && !local.more_options
+
+    let hidden = git_flow_sync_control(GitFlowSyncControlInput { has_remote: false, has_tracking: false })
+    assert !hidden.visible && hidden.alternatives.is_empty()
+    assert git_flow_format_sync_counts(1, 3) == "↓3 ↑1"
+    assert git_flow_format_sync_counts(0, 0) == ""
+    assert git_flow_with_repository_name("Sync", .Some("api")) == "Sync · api"
+    assert git_flow_with_repository_name("Sync", .None) == "Sync"
+    assert git_flow_derive_sync_action(true, 1, 1) == "sync"
+    assert git_flow_derive_sync_action(true, 1, 0) == "push"
+    assert git_flow_derive_sync_action(true, 0, 2) == "pull"
+    assert git_flow_derive_sync_action(false, 0, 0) == "push"
+}
+
+test "git-flow rules: commit panel derives idle caption, phase captions, generate-only isolation and busy disabling" {
+    let idle = git_flow_commit_view(GitFlowCommitViewInput {
+        can_commit_staged: true, has_staged_changes: false
+    })
+    assert idle.primary_action == .Commit && idle.primary_label_msgid == "Commit"
+    assert idle.available_actions == [.Commit] && idle.alternatives.is_empty()
+    assert !idle.commit_pending && idle.commit_phase is .None && idle.phase_msgid == ""
+    assert idle.can_run_commit_action && idle.add_all && !idle.message_disabled
+
+    let phases: Vec<GitFlowPhase> = [.GeneratingMessage, .Committing, .Pushing, .CreatingPr]
+    let texts = ["Generating…", "Committing…", "Pushing…", "Creating PR…"]
+    for i in 0..phases.len() {
+        let view = git_flow_commit_view(GitFlowCommitViewInput {
+            can_commit_staged: true, is_committing: true, action_phase: .Some(phases[i])
+        })
+        assert view.commit_pending && view.commit_phase == .Some(phases[i])
+        assert view.phase_msgid == texts[i] && view.message_disabled
+    }
+
+    let generating = git_flow_commit_view(GitFlowCommitViewInput {
+        can_commit_staged: true, can_generate_message: true, is_generating: true
+        action_phase: .Some(.GeneratingMessage)
+    })
+    assert generating.primary_action == .Commit && !generating.commit_pending
+    assert generating.commit_phase is .None && generating.phase_msgid == ""
+    assert generating.generate_disabled && generating.can_generate_message
+
+    let busy = git_flow_commit_view(GitFlowCommitViewInput {
+        can_commit_staged: true, action_phase: .Some(.CreatingPr), is_busy: true
+    })
+    assert !busy.can_run_commit_action && busy.generate_disabled
+
+    let pr_pending = git_flow_commit_view(GitFlowCommitViewInput {
+        preferred_action: .CommitPushPr, availability: GitFlowCommitAvailability { has_remote: true, can_create_pr: true }
+        can_commit_staged: true, has_staged_changes: true, is_creating_pr: true
+        action_phase: .Some(.CreatingPr)
+    })
+    assert pr_pending.primary_action == .CommitPushPr && pr_pending.available_actions.len() == 3
+    assert pr_pending.alternatives == [.Commit, .CommitPush]
+    assert pr_pending.commit_pending && pr_pending.commit_phase == .Some(.CreatingPr)
+    assert pr_pending.phase_msgid == "Creating PR…" && !pr_pending.add_all && pr_pending.pr_loading
+
+    let fallback = git_flow_commit_view(GitFlowCommitViewInput {
+        preferred_action: .CommitPushPr, availability: GitFlowCommitAvailability { has_remote: true, can_create_pr: false }
+        can_commit_staged: true
+    })
+    assert fallback.primary_action == .CommitPush && fallback.alternatives == [.Commit]
+    assert fallback.primary_label_msgid == "Commit & Push"
+}
+
+test "git-flow rules: phase identities, labels and dirty pull detection cover every variant" {
+    let phases: Vec<GitFlowPhase> = [
+        .GeneratingMessage, .Committing, .Pushing, .Pulling, .Syncing, .CreatingPr, .GeneratingPrSummary
+    ]
+    let ids = [
+        "generating-message", "committing", "pushing", "pulling", "syncing", "creating-pr", "generating-pr-summary"
+    ]
+    let labels = [
+        "Generating…", "Committing…", "Pushing…", "Pulling…", "Syncing…", "Creating PR…", "Summarizing…"
+    ]
+    for i in 0..phases.len() {
+        assert phases[i].id() == ids[i]
+        assert phases[i].msgid() == labels[i]
+        assert GitFlowPhase.parse(ids[i]) == .Some(phases[i])
+    }
+    assert GitFlowPhase.parse("missing") is .None
+
+    assert GitFlowSyncCommand.Pull.id() == "pull" && GitFlowSyncCommand.Pull.procedure() == "gitPull"
+    assert GitFlowSyncCommand.PullRebase.id() == "pullRebase" && GitFlowSyncCommand.PullRebase.procedure() == "gitPullRebase"
+    assert GitFlowSyncCommand.Push.id() == "push" && GitFlowSyncCommand.Push.procedure() == "gitPush"
+    assert GitFlowSyncCommand.Sync.id() == "sync" && GitFlowSyncCommand.Sync.procedure() == "gitSync"
+    assert GitFlowSyncCommand.SyncRebase.id() == "syncRebase" && GitFlowSyncCommand.SyncRebase.procedure() == "gitSyncRebase"
+    assert GitFlowSyncCommand.Pull.phase() == .Pulling && GitFlowSyncCommand.PullRebase.phase() == .Pulling
+    assert GitFlowSyncCommand.Push.phase() == .Pushing
+    assert GitFlowSyncCommand.Sync.phase() == .Syncing && GitFlowSyncCommand.SyncRebase.phase() == .Syncing
+    assert GitFlowSyncCommand.Pull.retry_command() == .Some(.Pull)
+    assert GitFlowSyncCommand.PullRebase.retry_command() == .Some(.PullRebase)
+    assert GitFlowSyncCommand.Sync.retry_command() == .Some(.Pull)
+    assert GitFlowSyncCommand.Push.retry_command() is .None
+    assert GitFlowSyncCommand.SyncRebase.retry_command() is .None
+    assert GitFlowSyncCommand.parse("pullRebase") == .Some(.PullRebase)
+    assert GitFlowSyncCommand.parse("other") is .None
+    assert GitFlowSyncPrimary.Sync.id() == "sync" && GitFlowSyncPrimary.PullFromSource.id() == "pull-from-source"
+    assert GitFlowSyncAlternativeKind.SyncRebase.id() == "syncRebase"
+
+    assert git_flow_is_pull_dirty_error("Git pull failed: Command failed: git pull --no-rebase origin\nYour local changes would be overwritten by merge")
+    assert git_flow_is_pull_dirty_error("Git  pull origin\nYour local changes would be overwritten")
+    assert git_flow_is_pull_dirty_error("git\npull origin\nlocal changes")
+    assert git_flow_is_pull_dirty_error("cannot pull with unstaged changes; please stash")
+    assert git_flow_is_pull_dirty_error("local changes during pull need attention")
+    assert git_flow_is_pull_dirty_error("please commit or stash them before merge")
+    assert !git_flow_is_pull_dirty_error("local changes would be overwritten")
+    assert !git_flow_is_pull_dirty_error("ugit pull local changes")
+    assert !git_flow_is_pull_dirty_error("git pullx local changes")
+    assert !git_flow_is_pull_dirty_error("Git switch failed: Your local changes would be overwritten by checkout")
+    assert !git_flow_is_pull_dirty_error("network timeout")
+    assert !git_flow_is_pull_dirty_error("network timeout\x00__LC_DETAILS__\x00git pull: local changes")
+}

@@ -1,0 +1,89 @@
+namespace protocol
+
+/// One host-declared base model id alias. The shared formatter never invents a
+/// family-specific migration; the host supplies the mapping with its catalog.
+pub struct ChoiceIndexLabelAlias {
+    pub from: str
+    pub to: str
+}
+
+/// One host-declared canonical model base label. Providers own model-family
+/// naming; the portable menu only falls back to segment humanization here.
+pub struct ChoiceIndexLabelEntry {
+    pub id: str
+    pub label: str
+}
+
+/// Host-declared text rules for one provider surface. `canonical_labels` and
+/// `aliases` replace every provider-named formatting branch in shared code.
+pub struct ChoiceIndexLabelRules {
+    pub aliases: Vec<ChoiceIndexLabelAlias> = []
+    pub canonical_labels: Vec<ChoiceIndexLabelEntry> = []
+    pub shortcut_bracket_hints: bool = false
+}
+
+/// Label rules keyed by a host-declared base provider kind.
+pub struct ChoiceIndexKindLabelRules {
+    pub kind: str
+    pub rules: ChoiceIndexLabelRules = ChoiceIndexLabelRules {}
+}
+
+/// One separately priced token stream inside a parsed model description.
+pub struct ChoiceIndexPriceComponent {
+    pub label_key: str
+    pub terms: ChoiceIndexPriceTerms
+}
+
+/// Parsed per-million input/output price bounds for one model description,
+/// including optional localized stream label keys and separately priced
+/// component streams. Labels are msgids resolved through the active Catalog.
+pub struct ChoiceIndexPriceTerms {
+    pub input_min: f64 = 0.0
+    pub input_max: f64 = 0.0
+    pub output_min: f64 = 0.0
+    pub output_max: f64 = 0.0
+    pub free: bool = false
+    pub label_key: Option<str> = .None
+    pub components: Vec<ChoiceIndexPriceComponent> = []
+}
+
+/// One resolved localized label text passed to the pure price formatter.
+pub struct ChoiceIndexPriceLabel {
+    pub key: str
+    pub text: str
+}
+
+/// Host-declared formatter fact for one provider kind and raw model
+/// description: exact compact hint plus optional complete parsed price terms.
+/// Non-price exact hints keep their own text and carry `.None` price terms.
+pub struct ChoiceIndexDescriptionFact {
+    pub kind: str
+    pub description: str
+    pub hint: str
+    pub price: Option<ChoiceIndexPriceTerms> = .None
+}
+
+/// Persisted favorite/recent model reference. Presentation and runtime scope
+/// stay explicit so aliases never cross surfaces.
+@derive(Eq)
+pub struct ChoiceIndexRef {
+    pub agent_kind: str
+    pub model_id: str
+    pub presentation_mode: Option<str> = .None
+    pub runtime_variant: Option<str> = .None
+    pub last_used_at: Option<u64> = .None
+}
+
+/// One raw capability model entry, preserving exact ids and optional text.
+pub struct ChoiceIndexModelEntry {
+    pub id: str
+    pub label: str
+    pub description: Option<str> = .None
+    pub tooltip_description: Option<str> = .None
+}
+
+/// A host-declared sub-provider grouping id and display label.
+pub struct ChoiceIndexSubProvider {
+    pub id: str
+    pub label: str
+}

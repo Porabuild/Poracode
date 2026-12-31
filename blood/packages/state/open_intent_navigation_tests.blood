@@ -1,0 +1,687 @@
+namespace state
+
+priv fn oin_thread(
+    id: str,
+    presentation: str,
+    status: str,
+    can_resume: bool,
+    session_ref: bool,
+    remote_server: str,
+    group_id: str,
+) -> Thread {
+    let resume = if can_resume { "true" } else { "false" }
+    let remote = if remote_server.is_empty() { "" } else {
+        ",\"remoteServerId\":${std.json.encode(remote_server)},\"remoteId\":\"paired\""
+    }
+    let group = if group_id.is_empty() { "" } else { ",\"groupId\":${std.json.encode(group_id)}" }
+    let session = if session_ref { ",\"sessionRef\":{\"providerSessionId\":\"session-1\",\"discoveredAt\":\"2026-03-22T00:00:00.000Z\"}" } else { "" }
+    let raw = "{\"id\":${std.json.encode(id)},\"projectId\":\"project-1\",\"title\":\"Persisted thread\",\"agentKind\":\"sample\",\"config\":{\"model\":\"fixture-model\"},\"status\":${std.json.encode(status)},\"attention\":\"none\",\"canResumeWithConfig\":$resume,\"presentationMode\":${std.json.encode(presentation)},\"archived\":false,\"done\":false,\"starred\":false,\"createdAt\":\"2026-03-22T00:00:00.000Z\",\"updatedAt\":\"2026-03-22T00:00:00.000Z\"$remote$group$session}"
+    Thread {
+        id: id.clone(),
+        project: "project-1",
+        title: "Persisted thread",
+        provider: "sample",
+        presentation: presentation.clone(),
+        status: status.clone(),
+        attention: "none",
+        updated: "2026-03-22T00:00:00.000Z",
+        raw: raw,
+    }
+}
+
+priv fn oin_state(threads: Vec<Thread>) -> OpenIntentState {
+    let state = open_intent_state_new()
+    state.threads = threads.clone()
+    move state
+}
+
+priv fn oin_project(id: str, workspace_id: str) -> Project {
+    let location = "{\"kind\":\"posix\",\"path\":\"/repo-$id\"}"
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":\"Repo\",\"location\":$location,\"workspaceId\":${std.json.encode(workspace_id)}}"
+    Project {
+        id: id.clone(),
+        name: "Repo",
+        path: "/repo-$id",
+        location: location,
+        raw: raw,
+    }
+}
+
+priv fn oin_view_thread(s: OpenIntentState, panes: Vec<str>, focused: str) -> bool {
+    if s.view.kind != "thread" || s.view.focused_pane_id != focused ||
+        s.view.panes.len() != panes.len() {
+        return false
+    }
+    for i in 0..panes.len() {
+        if s.view.panes[i] != panes[i] { return false }
+    }
+    true
+}
+
+priv fn oin_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(source) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-a"
+    c.endpoint = "https://host.example.test/tunnels/a"
+    c.nonce = "client-a"
+    c.grant.access = "token-a"
+    c.scopes = protocol.ALL_SCOPES
+    move c
+}
+
+priv fn oin_check_cached_gui(remote: bool) {
+    let remote_server = if remote { "host" } else { "" }
+    let thread = oin_thread("cached", "gui", "inactive", true, false, remote_server, "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0 && state.pending_active is .Some(active) && active == thread.id
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert open_intent_pending_launch(state, thread.id).is_none()
+    assert open_intent_history_ready(mut state, token, true)
+    assert open_intent_pending_launch(state, thread.id) is .Some(prompt) && prompt.is_empty()
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, thread.id) == 1
+    open_intent_open_home(mut state)
+    assert open_intent_effect_count(state, .ReleaseHistoryOwner, "") == 1
+}
+
+priv fn oin_check_slow_history(remote: bool) {
+    let remote_server = if remote { "host" } else { "" }
+    let thread = oin_thread("slow-gui", "gui", "inactive", true, false, remote_server, "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0 && state.view.kind == "home"
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert state.pending_active.is_none()
+    assert open_intent_pending_launch(state, thread.id).is_none()
+    assert open_intent_history_ready(mut state, token, true)
+    assert open_intent_pending_launch(state, thread.id) is .Some(prompt) && prompt.is_empty()
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert state.pending_active.is_none()
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, thread.id) == 1
+}
+
+priv fn oin_check_held_cached(remote: bool, succeeds: bool) {
+    let remote_server = if remote { "host" } else { "" }
+    let thread = oin_thread("preview", "gui", "inactive", true, false, remote_server, "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert state.pending_active.is_none()
+    assert open_intent_pending_launch(state, thread.id).is_none()
+    assert open_intent_effect_count(state, .ReleaseHistoryOwner, "") == 0
+    assert open_intent_history_ready(mut state, token, succeeds)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert state.pending_active.is_none()
+    if succeeds {
+        assert open_intent_pending_launch(state, thread.id) is .Some(prompt) && prompt.is_empty()
+    } else {
+        assert open_intent_pending_launch(state, thread.id).is_none()
+    }
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, thread.id) == 1
+    assert open_intent_effect_count(state, .ReleaseHistoryOwner, "") == 0
+    open_intent_open_home(mut state)
+    assert open_intent_effect_count(state, .ReleaseHistoryOwner, "") == 1
+}
+
+priv fn oin_check_resident(remote: bool) {
+    let remote_server = if remote { "host" } else { "" }
+    let thread = oin_thread("resident", "gui", "inactive", true, false, remote_server, "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert state.pending_active.is_none()
+    assert open_intent_pending_launch(state, thread.id).is_none()
+    assert open_intent_effect_count(state, .ReleaseHistoryOwner, "") == 0
+    assert open_intent_history_ready(mut state, token, true)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert open_intent_pending_launch(state, thread.id) is .Some(prompt) && prompt.is_empty()
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, thread.id) == 1
+    open_intent_open_home(mut state)
+    assert open_intent_effect_count(state, .ReleaseHistoryOwner, "") == 1
+}
+
+priv fn oin_check_unheld(remote: bool) {
+    let remote_server = if remote { "host" } else { "" }
+    let thread = oin_thread("unheld", "gui", "idle", false, false, remote_server, "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert !open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    let _ = open_intent_history_ready(mut state, token, true)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+}
+
+priv fn oin_check_first_frame(remote: bool) {
+    let remote_server = if remote { "host" } else { "" }
+    let thread = oin_thread("no-preview", "gui", "idle", false, false, remote_server, "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert state.pending_active.is_none()
+    assert open_intent_history_ready(mut state, token, false)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert state.pending_active.is_none()
+    assert open_intent_pending_launch(state, thread.id).is_none()
+}
+
+priv fn oin_check_late_baseline(remote: bool) {
+    let remote_server = if remote { "host" } else { "" }
+    let first = oin_thread("late", "gui", "inactive", true, false, remote_server, "")
+    let second = oin_thread("after-late", "terminal", "idle", false, false, "", "")
+    let state = oin_state([first.clone(), second.clone()])
+    let token = open_intent_open_thread(mut state, first.id, OpenIntentOptions {})
+    assert token != 0
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [first.id.clone()], first.id)
+    let _ = open_intent_open_thread(mut state, second.id, OpenIntentOptions {})
+    assert open_intent_effect_count(state, .ReleaseHistoryOwner, "") == 1
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [second.id.clone()], second.id)
+    assert state.pending_focus is .Some(focus) && focus == second.id
+    assert !open_intent_history_ready(mut state, token, true)
+    assert oin_view_thread(state, [second.id.clone()], second.id)
+    assert open_intent_pending_launch(state, first.id).is_none()
+    assert open_intent_effect_count(state, .ReleaseHistoryOwner, "") == 1
+    assert state.continuations.is_empty()
+}
+
+priv fn oin_check_reopen_after_history(remote: bool, loaded: bool) {
+    let remote_server = if remote { "host" } else { "" }
+    let suffix = if loaded { "loaded" } else { "unloaded" }
+    let thread = oin_thread("thread-$suffix", "gui", "inactive", true, true, remote_server, "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert open_intent_pending_launch(state, thread.id).is_none()
+    assert open_intent_history_ready(mut state, token, loaded)
+    if loaded {
+        assert open_intent_pending_launch(state, thread.id) is .Some(prompt) && prompt.is_empty()
+    } else {
+        assert open_intent_pending_launch(state, thread.id).is_none()
+    }
+    // History may settle before the paint-first frame: the frame still decides reconnect.
+    let early = oin_state([thread.clone()])
+    let early_token = open_intent_open_thread(mut early, thread.id, OpenIntentOptions {})
+    assert early_token != 0 && early.view.kind == "home"
+    assert open_intent_history_ready(mut early, early_token, loaded)
+    assert open_intent_pending_launch(early, thread.id).is_none()
+    assert open_intent_frame_due(mut early)
+    assert oin_view_thread(early, [thread.id.clone()], thread.id)
+    if loaded {
+        assert open_intent_pending_launch(early, thread.id) is .Some(prompt) && prompt.is_empty()
+    } else {
+        assert open_intent_pending_launch(early, thread.id).is_none()
+    }
+}
+
+test "does not restart an inactive thread before startup snapshots reconcile" {
+    let thread = oin_thread("thread-1", "terminal", "inactive", false, false, "", "")
+    let state = oin_state([thread.clone()])
+    open_intent_set_reopen_enabled(mut state, false)
+    let _ = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert open_intent_pending_launch(state, thread.id).is_none()
+    open_intent_set_reopen_enabled(mut state, true)
+    assert open_intent_reopen_pane_threads(mut state) == 1
+    assert open_intent_pending_launch(state, thread.id) is .Some(prompt) && prompt.is_empty()
+}
+
+test "opens the destination immediately while the first GUI chunk gates agent reconnect" {
+    let thread = oin_thread("thread-gui", "gui", "inactive", true, false, "", "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0 && state.pending_active is .Some(active) && active == thread.id
+    assert open_intent_effect_count(state, .StartPromptOutline, thread.id) == 1
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, thread.id) == 1
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert state.pending_active.is_none()
+    assert open_intent_pending_launch(state, thread.id).is_none()
+    assert open_intent_connecting_token(state, thread.id).is_none()
+    assert open_intent_history_ready(mut state, token, true)
+    assert open_intent_pending_launch(state, thread.id) is .Some(prompt) && prompt.is_empty()
+    assert open_intent_connecting_token(state, thread.id) is .Some(connecting) && !connecting.is_empty()
+    assert state.pending_focus is .Some(focus) && focus == thread.id
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, thread.id) == 1
+    assert state.continuations.len() == 1
+}
+
+test "prepares the prompt outline in parallel without delaying a history-ready pane" {
+    let thread = oin_thread("thread-gui", "gui", "idle", false, false, "", "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0
+    assert open_intent_effect_count(state, .StartPromptOutline, thread.id) == 1
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, thread.id) == 1
+    assert open_intent_history_ready(mut state, token, true)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert open_intent_effect_count(state, .StartPromptOutline, thread.id) == 1
+    assert open_intent_pending_launch(state, thread.id).is_none()
+}
+
+test "starts paired history without competing with an unmounted prompt rail" {
+    let thread = oin_thread("thread-paired", "gui", "idle", false, false, "host", "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0
+    assert open_intent_effect_count(state, .StartPromptOutline, "") == 0
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, thread.id) == 1
+    assert state.pending_active is .Some(active) && active == thread.id
+    assert open_intent_track_remote_lookup(mut state, thread.id)
+    assert !open_intent_frame_due(mut state)
+    assert state.view.kind == "home"
+    assert state.pending_active is .Some(active) && active == thread.id
+    assert open_intent_effect_count(state, .StartPromptOutline, "") == 0
+    assert open_intent_remote_lookup_resolved(mut state, thread.id)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert open_intent_effect_count(state, .StartPromptOutline, "") == 0
+    assert open_intent_history_ready(mut state, token, true)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+}
+
+test "opens cached GUI history on the next frame while the host refreshes for remote=false" {
+    oin_check_cached_gui(false)
+}
+
+test "opens cached GUI history on the next frame while the host refreshes for remote=true" {
+    oin_check_cached_gui(true)
+}
+
+test "retires a prepared navigation after pane adoption without releasing the pane's reader" {
+    let thread = oin_thread("thread-gui", "gui", "idle", false, false, "", "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert open_intent_pane_adopted(mut state, token)
+    assert state.pending_active.is_none()
+    let serial = open_intent_open_new_thread(mut state, .None, "page", "")
+    assert serial == state.navigation_serial
+    assert state.view.kind == "home"
+    assert open_intent_effect_count(state, .ReleaseHistoryOwner, "") == 0
+    assert state.pending_active.is_none()
+}
+
+test "allows a thread open to opt out of composer focus" {
+    let thread = oin_thread("thread-1", "terminal", "idle", false, false, "", "")
+    let state = oin_state([thread.clone()])
+    let options = OpenIntentOptions {}
+    options.focus_composer = false
+    let _ = open_intent_open_thread(mut state, thread.id, options)
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert state.pending_focus.is_none()
+    assert open_intent_effect_count(state, .RequestComposerFocus, "") == 0
+}
+
+test "switches to the thread project's workspace when requested" {
+    let project = oin_project("project-1", "workspace-thread")
+    let workspaces: Vec<SidebarRowsWorkspace> = [
+        SidebarRowsWorkspace { id: "workspace-current", name: "Current" },
+        SidebarRowsWorkspace { id: "workspace-thread", name: "Thread workspace" },
+    ]
+    let target = open_intent_switch_workspace_target(
+        [project.clone()],
+        workspaces,
+        "workspace-current",
+        project.id,
+    )
+    assert target is .Some(id) && id == "workspace-thread"
+    let thread = oin_thread("thread-1", "terminal", "idle", false, false, "", "")
+    let state = oin_state([thread.clone()])
+    state.active_workspace = "workspace-current"
+    let options = OpenIntentOptions {}
+    options.switch_workspace = true
+    options.switch_workspace_target = target ?? ""
+    let _ = open_intent_open_thread(mut state, thread.id, options)
+    assert state.active_workspace == "workspace-thread"
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+}
+
+test "keeps the active workspace for ordinary thread navigation" {
+    let project = oin_project("project-1", "workspace-thread")
+    let workspaces: Vec<SidebarRowsWorkspace> = [
+        SidebarRowsWorkspace { id: "workspace-current", name: "Current" },
+        SidebarRowsWorkspace { id: "workspace-thread", name: "Thread workspace" },
+    ]
+    let target = open_intent_switch_workspace_target(
+        [project.clone()],
+        workspaces,
+        "workspace-current",
+        project.id,
+    )
+    assert target is .Some(id) && id == "workspace-thread"
+    let thread = oin_thread("thread-1", "terminal", "idle", false, false, "", "")
+    let state = oin_state([thread.clone()])
+    state.active_workspace = "workspace-current"
+    let _ = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert state.active_workspace == "workspace-current"
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+}
+
+test "does not let an older GUI open override a newer thread open" {
+    let first = oin_thread("thread-gui", "gui", "idle", false, false, "", "")
+    let second = oin_thread("thread-terminal", "terminal", "idle", false, false, "", "")
+    let state = oin_state([first.clone(), second.clone()])
+    let old_token = open_intent_open_thread(mut state, first.id, OpenIntentOptions {})
+    let _ = open_intent_open_thread(mut state, second.id, OpenIntentOptions {})
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [second.id.clone()], second.id)
+    assert !open_intent_history_ready(mut state, old_token, true)
+    assert oin_view_thread(state, [second.id.clone()], second.id)
+}
+
+test "opens the destination while slow history loads and waits to reconnect for remote=false" {
+    oin_check_slow_history(false)
+}
+
+test "opens the destination while slow history loads and waits to reconnect for remote=true" {
+    oin_check_slow_history(true)
+}
+
+test "opens the destination with held cached rows but reconnects only after baseline success for remote=false success=false" {
+    oin_check_held_cached(false, false)
+}
+
+test "opens the destination with held cached rows but reconnects only after baseline success for remote=false success=true" {
+    oin_check_held_cached(false, true)
+}
+
+test "opens the destination with held cached rows but reconnects only after baseline success for remote=true success=false" {
+    oin_check_held_cached(true, false)
+}
+
+test "opens the destination with held cached rows but reconnects only after baseline success for remote=true success=true" {
+    oin_check_held_cached(true, true)
+}
+
+test "opens a resident destination while its held read validates for remote=false" {
+    oin_check_resident(false)
+}
+
+test "opens a resident destination while its held read validates for remote=true" {
+    oin_check_resident(true)
+}
+
+test "does not delay navigation for an unheld resident window for remote=false" {
+    oin_check_unheld(false)
+}
+
+test "does not delay navigation for an unheld resident window for remote=true" {
+    oin_check_unheld(true)
+}
+
+test "opens the destination on the first frame independently of later cached rows for remote=false" {
+    oin_check_first_frame(false)
+}
+
+test "opens the destination on the first frame independently of later cached rows for remote=true" {
+    oin_check_first_frame(true)
+}
+
+test "a late baseline after another navigation cannot restart the departed thread for remote=false" {
+    oin_check_late_baseline(false)
+}
+
+test "a late baseline after another navigation cannot restart the departed thread for remote=true" {
+    oin_check_late_baseline(true)
+}
+
+test "cancels an older slow open when search claims navigation before resolving its row" {
+    let old = oin_thread("old-open", "gui", "idle", false, false, "", "")
+    let latest = oin_thread("latest-search", "gui", "idle", false, false, "", "")
+    let state = oin_state([old.clone(), latest.clone()])
+    let token = open_intent_open_thread(mut state, old.id, OpenIntentOptions {})
+    let serial = open_intent_claim_navigation(mut state)
+    assert open_intent_navigation_owned(state, serial)
+    assert open_intent_effect_count(state, .ReleaseHistoryOwner, "") == 1
+    assert state.pending_active.is_none()
+    assert !open_intent_history_ready(mut state, token, true)
+    assert !open_intent_frame_due(mut state)
+    assert state.view.kind == "home"
+    assert open_intent_navigation_owned(state, serial)
+    let options = OpenIntentOptions {}
+    options.reopen_runtime = false
+    let _ = open_intent_open_thread(mut state, latest.id, options)
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [latest.id.clone()], latest.id)
+    assert !open_intent_navigation_owned(state, serial)
+}
+
+test "opens a slow saved search result without relaunching its provider" {
+    let thread = oin_thread("search-gui", "gui", "inactive", true, false, "", "")
+    let state = oin_state([thread.clone()])
+    let options = OpenIntentOptions {}
+    options.reopen_runtime = false
+    options.focus_composer = false
+    let token = open_intent_open_thread(mut state, thread.id, options)
+    assert token != 0
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert open_intent_history_ready(mut state, token, true)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    assert open_intent_pending_launch(state, thread.id).is_none()
+    assert open_intent_is_suppressed(state, thread.id)
+}
+
+test "does not reconnect or refocus a slow GUI pane after a newer navigation" {
+    let first = oin_thread("departed-gui", "gui", "inactive", true, false, "", "")
+    let second = oin_thread("next-thread", "terminal", "idle", false, false, "", "")
+    let state = oin_state([first.clone(), second.clone()])
+    let token = open_intent_open_thread(mut state, first.id, OpenIntentOptions {})
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [first.id.clone()], first.id)
+    let _ = open_intent_open_thread(mut state, second.id, OpenIntentOptions {})
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [second.id.clone()], second.id)
+    assert !open_intent_history_ready(mut state, token, true)
+    assert oin_view_thread(state, [second.id.clone()], second.id)
+    assert state.pending_focus is .Some(focus) && focus == second.id
+    assert open_intent_pending_launch(state, first.id).is_none()
+}
+
+test "releases a stalled first history read immediately when navigation leaves" {
+    let thread = oin_thread("thread-gui", "gui", "idle", false, false, "", "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0 && state.pending_active is .Some(active) && active == thread.id
+    open_intent_open_home(mut state)
+    assert open_intent_effect_count(state, .ReleaseHistoryOwner, "") == 1
+    assert state.pending_active.is_none()
+    assert !open_intent_history_ready(mut state, token, true)
+    assert state.view.kind == "home"
+}
+
+test "cancels a first history read when its target is removed" {
+    let thread = oin_thread("thread-gui", "gui", "idle", false, false, "", "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0 && state.pending_active is .Some(active) && active == thread.id
+    assert open_intent_remove_thread(mut state, thread.id)
+    assert open_intent_effect_count(state, .ReleaseHistoryOwner, "") == 1
+    assert state.pending_active.is_none()
+    assert !open_intent_history_ready(mut state, token, true)
+    assert state.view.kind == "home"
+}
+
+test "prepares the selected grouped GUI pane without waiting for its siblings" {
+    let first = oin_thread("thread-group-a", "gui", "idle", false, false, "", "group-1")
+    let second = oin_thread("thread-group-b", "gui", "idle", false, false, "", "group-1")
+    let state = oin_state([first.clone(), second.clone()])
+    let options = OpenIntentOptions {}
+    options.focus_composer = false
+    let token = open_intent_open_thread(mut state, second.id, options)
+    assert token != 0
+    assert state.view.kind == "home"
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, second.id) == 1
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, first.id) == 0
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [first.id.clone(), second.id.clone()], second.id)
+    assert state.view.active_group_id == "group-1"
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, second.id) == 1
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, first.id) == 0
+    assert state.pending_focus.is_none()
+}
+
+test "prepares an experiment candidate without hydrating or mounting its siblings" {
+    let first = oin_thread("thread-experiment-a", "gui", "idle", false, false, "", "experiment-1")
+    let second = oin_thread("thread-experiment-b", "gui", "idle", false, false, "", "experiment-1")
+    let state = oin_state([first.clone(), second.clone()])
+    let options = OpenIntentOptions {}
+    options.standalone = true
+    let token = open_intent_open_thread(mut state, first.id, options)
+    assert token != 0
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [first.id.clone()], first.id)
+    assert state.view.active_group_id.is_empty()
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, first.id) == 1
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, second.id) == 0
+}
+
+test "reopens an inactive thread on the desktop's own host only after its history loads" {
+    oin_check_reopen_after_history(false, true)
+    oin_check_reopen_after_history(false, false)
+}
+
+test "reopens an inactive thread on a paired host only after its history loads" {
+    oin_check_reopen_after_history(true, true)
+    oin_check_reopen_after_history(true, false)
+}
+
+test "open intent navigation: adopted reader baseline can still reconnect while its pane stays current" {
+    let thread = oin_thread("thread-gui", "gui", "inactive", true, false, "", "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0
+    assert open_intent_frame_due(mut state)
+    assert open_intent_pane_adopted(mut state, token)
+    assert open_intent_pending_launch(state, thread.id).is_none()
+    assert open_intent_history_ready(mut state, token, true)
+    assert open_intent_pending_launch(state, thread.id) is .Some(prompt) && prompt.is_empty()
+    open_intent_open_home(mut state)
+    assert open_intent_effect_count(state, .ReleaseHistoryOwner, "") == 0
+}
+
+test "open intent navigation: authority epoch change invalidates a pending baseline and releases the reader" {
+    let c = provide { std.sys.Host } { oin_connection()? }
+    let thread = oin_thread("thread-gui", "gui", "inactive", true, false, "", "")
+    let state = oin_state([thread.clone()])
+    assert open_intent_bind_connection(mut state, c)
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0
+    assert open_intent_frame_due_authorized(mut state, c)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    c.epoch += 1
+    assert !open_intent_history_ready_authorized(mut state, token, true, c)
+    assert open_intent_pending_launch(state, thread.id).is_none()
+    assert open_intent_connecting_token(state, thread.id).is_none()
+    assert state.continuations.is_empty()
+    assert state.threads[0].status == "inactive"
+    assert open_intent_effect_count(state, .ReleaseHistoryOwner, "") == 1
+    let other = provide { std.sys.Host } { oin_connection()? }
+    let second = oin_state([thread.clone()])
+    assert open_intent_bind_connection(mut second, other)
+    let _ = open_intent_open_thread(mut second, thread.id, OpenIntentOptions {})
+    other.nonce = "client-b"
+    assert !open_intent_frame_due_authorized(mut second, other)
+    assert second.view.kind == "home"
+    assert second.pending_active.is_none()
+    assert open_intent_effect_count(second, .ReleaseHistoryOwner, "") == 1
+}
+
+test "open intent navigation: timeout fallback opens a parked frame and drains effects once" {
+    let thread = oin_thread("thread-gui", "gui", "idle", false, false, "host", "")
+    let state = oin_state([thread.clone()])
+    let token = open_intent_open_thread(mut state, thread.id, OpenIntentOptions {})
+    assert token != 0
+    assert open_intent_track_remote_lookup(mut state, thread.id)
+    assert !open_intent_frame_due(mut state)
+    assert state.view.kind == "home"
+    assert open_intent_timeout_due(mut state)
+    assert oin_view_thread(state, [thread.id.clone()], thread.id)
+    let drained = open_intent_take_effects(mut state)
+    assert drained.len() == 3
+    assert open_intent_effect_count(state, .PrepareHistoryOwner, "") == 0
+}
+
+test "open intent navigation: malformed non-resumable GUI rows and missing targets never launch" {
+    let malformed = Thread {
+        id: "malformed-gui",
+        project: "project-1",
+        title: "Malformed",
+        provider: "sample",
+        presentation: "gui",
+        status: "inactive",
+        attention: "none",
+        updated: "2026-03-22T00:00:00.000Z",
+        raw: "{oops",
+    }
+    let state = oin_state([malformed.clone()])
+    let token = open_intent_open_thread(mut state, malformed.id, OpenIntentOptions {})
+    assert token != 0
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, [malformed.id.clone()], malformed.id)
+    assert open_intent_history_ready(mut state, token, true)
+    assert open_intent_pending_launch(state, malformed.id).is_none()
+    assert state.continuations.is_empty()
+    assert state.threads[0].status == "inactive"
+    let empty_rows: Vec<Thread> = []
+    let missing = oin_state(empty_rows)
+    let missing_token = open_intent_open_thread(mut missing, "missing", OpenIntentOptions {})
+    assert missing_token == 0
+    assert open_intent_frame_due(mut missing)
+    assert missing.view.kind == "thread" && missing.view.panes[0] == "missing"
+    assert missing.continuations.is_empty()
+}
+
+
+test "open intent navigation: keeps active group panes and leaves the group for an outside thread" {
+    let a = oin_thread("group-a", "gui", "idle", false, false, "", "group-1")
+    let b = oin_thread("group-b", "gui", "idle", false, false, "", "group-1")
+    let c = oin_thread("group-c", "gui", "idle", false, false, "", "group-1")
+    let d = oin_thread("other-d", "gui", "idle", false, false, "", "group-2")
+    let e = oin_thread("other-e", "gui", "idle", false, false, "", "group-2")
+    let state = oin_state([a.clone(), b.clone(), c.clone(), d.clone(), e.clone()])
+    state.view = OpenIntentView {
+        kind: "thread",
+        panes: ["group-a"],
+        focused_pane_id: "group-a",
+        active_group_id: "group-1",
+    }
+    let options = OpenIntentOptions {}
+    options.focus_composer = false
+    let first = open_intent_open_thread(mut state, "group-c", options)
+    assert first != 0
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, ["group-a", "group-c"], "group-c")
+    assert state.view.active_group_id == "group-1"
+    let outside = OpenIntentOptions {}
+    outside.focus_composer = false
+    let second = open_intent_open_thread(mut state, "other-d", outside)
+    assert second != 0
+    assert open_intent_frame_due(mut state)
+    assert oin_view_thread(state, ["other-d"], "other-d")
+    assert state.view.active_group_id.is_empty()
+}

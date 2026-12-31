@@ -1,0 +1,94 @@
+namespace protocol
+
+test "client-composer-preferences: preserve exact family carriers and overlay only model-scoped ordinary choices" {
+    let raw = provide { std.sys.Host } { fixture("client-composer-preferences")? }
+    let source = std.json.Cursor.new(raw)
+    assert source.field("version")?.as_u64()? == 1
+    let capabilities = field_json(source,"capabilities")?
+    let rows = source.field("cases")?
+    let count = 0u64
+    while rows.next_elem()? is .Some(entry) {
+        let context = SavedConfig {
+            kind:"fixture", project:field_json(entry,"project")?, provider:field_json(entry,"provider")?
+            preferences:field_json(entry,"preferences")?, capabilities:capabilities.clone()
+        }
+        let result = saved_config(context)?
+        assert same_json(std.json.Cursor.new(result),entry.field("expected")?)?
+        count += 1
+    }
+    assert count == 8
+}
+
+test "thread-config-execution-environment: parse a selected WSL distro without treating other targets as equivalent" {
+    let raw = provide { std.sys.Host } { fixture("thread-config-execution-environment")? }
+    let sample = std.json.Cursor.new(raw)
+    assert required(sample,"model")? == "fixture-model" && required(sample,"effort")? == "medium"
+    assert execution_distro(sample)? == "Ubuntu-22.04"
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let config = find_property(schema,"procedure.startThread.request","config")
+    assert config > 0
+    let reader = Visit {}
+    let parsed = validate_value(schema,config,sample,mut reader)?
+    assert same_json(std.json.Cursor.new(parsed),std.json.Cursor.new("{\"model\":\"fixture-model\",\"effort\":\"medium\",\"executionEnvironment\":{\"kind\":\"wsl\",\"distro\":\"Ubuntu-22.04\"}}"))?
+    let other = parsed.replace("Ubuntu-22.04","Debian")
+    assert execution_distro(std.json.Cursor.new(other))? != execution_distro(sample)?
+    assert execution_distro(std.json.Cursor.new("{\"model\":\"test\"}"))? == ""
+    for value in ["null","{}","{\"kind\":\"wsl\",\"distro\":\"\"}","{\"kind\":\"other\",\"distro\":\"A\"}"] {
+        let record = "{\"model\":\"fixture-model\",\"executionEnvironment\":$value}"
+        let validated: Option<str> = try validate_value(schema,config,std.json.Cursor.new(record),mut reader)
+        assert validated.is_none()
+        let distro: Option<str> = try execution_distro(std.json.Cursor.new(record))
+        assert distro.is_none()
+    }
+}
+
+test "saved model restoration preserves explicit project context, known family semantics and plan normalization on both branches" {
+    let source = provide { std.sys.Host } { fixture("client-composer-preferences")? }
+    let capabilities = field_json(std.json.Cursor.new(source),"capabilities")?
+    let preset = "{\"model\":\"plain\",\"contextSize\":\"400k\",\"effort\":\"medium\",\"fast\":false}"
+    let project = "{\"agentKind\":\"sample\",\"model\":\"plain\",\"effort\":\"high\"}"
+    let inputs = SavedConfig { kind:"sample",project:move project,provider:move preset }
+    let legacy = saved_config(inputs)?
+    let expected = "{\"agentKind\":\"sample\",\"model\":\"plain\",\"contextSize\":\"400k\",\"effort\":\"medium\",\"fast\":false}"
+    assert same_json(std.json.Cursor.new(legacy), std.json.Cursor.new(expected))?
+    inputs.project = "{\"agentKind\":\"sample\",\"model\":\"other\",\"effort\":\"low\",\"fast\":false}"
+    inputs.provider = "{\"model\":\"plain\",\"effort\":\"high\",\"fast\":false}"
+    inputs.preferences = "{\"other\":{\"effort\":\"max\",\"fast\":true},\"plain\":{\"effort\":\"high\",\"fast\":false}}"
+    let current = saved_config(inputs)?
+    assert same_json(std.json.Cursor.new(current),std.json.Cursor.new("{\"agentKind\":\"sample\",\"model\":\"other\",\"effort\":\"max\",\"fast\":true}"))?
+    inputs.project = "{\"agentKind\":\"sample\",\"model\":\"plain\",\"contextSize\":\"1m\"}"
+    inputs.provider = "{\"model\":\"plain\",\"contextSize\":\"400k\"}"
+    inputs.preferences = ""
+    assert same_json(std.json.Cursor.new(saved_config(inputs)?), std.json.Cursor.new(inputs.project))?
+    inputs.capabilities = capabilities.clone()
+    inputs.project = "{\"agentKind\":\"sample\",\"model\":\"fusion-a-b\",\"effort\":\"\",\"fast\":false}"
+    inputs.provider = "{\"model\":\"fusion-a-b\",\"contextSize\":\"400k\"}"
+    inputs.preferences = "{\"fusion-a-b\":{\"effort\":\"high\",\"fast\":true}}"
+    let family = saved_config(inputs)?
+    assert same_json(std.json.Cursor.new(family),std.json.Cursor.new("{\"agentKind\":\"sample\",\"model\":\"fusion-a-b\",\"contextSize\":\"400k\",\"effort\":\"\",\"fast\":false}"))?
+    inputs.capabilities = ""
+    inputs.provider = ""
+    let plain = saved_config(inputs)?
+    assert same_json(std.json.Cursor.new(plain), std.json.Cursor.new("{\"agentKind\":\"sample\",\"model\":\"fusion-a-b\",\"effort\":\"high\",\"fast\":true}"))?
+    inputs.capabilities = capabilities.clone()
+    inputs.provider = "{\"model\":\"fusion-a-b\",\"effort\":\"\",\"fast\":false}"
+    inputs.project = ""
+    assert same_json(std.json.Cursor.new(saved_config(inputs)?), std.json.Cursor.new(inputs.provider))?
+    inputs.project = "{\"agentKind\":\"sample\",\"model\":\"fusion-a-b\",\"effort\":\"\",\"fast\":false,\"contextSize\":\"\"}"
+    inputs.provider = "{\"model\":\"fusion-a-b\",\"contextSize\":\"400k\"}"
+    assert same_json(std.json.Cursor.new(saved_config(inputs)?),std.json.Cursor.new(inputs.project))?
+    for model in ["plain","fusion-a-b"] {
+        let config = "{\"model\":\"$model\",\"mode\":\"plan\",\"contextSize\":\"1m\",\"approvalPolicy\":\"never\"}"
+        let own = config.replace("{","{\"agentKind\":\"sample\",")
+        for is_project in [true,false] {
+            let item = SavedConfig {
+                kind:"sample",capabilities:capabilities.clone()
+                project: if is_project { own.clone() } else { "" }
+                provider: if is_project { "" } else { config.clone() }
+            }
+            let expected_mode = if is_project { own.replace("\"plan\"","\"agent\"") } else { config.replace("\"plan\"","\"agent\"") }
+            assert same_json(std.json.Cursor.new(saved_config(item)?), std.json.Cursor.new(expected_mode))?
+        }
+    }
+}

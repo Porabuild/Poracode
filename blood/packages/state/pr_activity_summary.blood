@@ -1,0 +1,286 @@
+/// Summary-tab view model, stack isolation/targets and activity/timeline view
+/// filters. All values are derived from the shared `PullRequests` owner plus
+/// the activity controller; nothing here performs host calls.
+namespace state
+
+@derive(Copy, Eq)
+pub enum PrActivitySummaryPhase { Loading, LoadError, Empty, Ready }
+
+pub struct PrActivitySummary {
+    pub phase: PrActivitySummaryPhase = .Loading
+    pub description: str = ""
+    pub has_description: bool = false
+    pub additions: i64 = 0
+    pub deletions: i64 = 0
+    pub changed_files: i64 = 0
+    pub size_label: str = ""
+    pub files_label: str = ""
+    pub comment_count: u64 = 0
+    pub comment_count_label: str = ""
+    pub readiness: protocol.PrReadiness = protocol.PrReadiness { admin_merge: false, status_label: "Open" }
+    pub block_reason: str = ""
+    pub in_merge_queue: bool = false
+    pub queue_position: Option<u64> = .None
+    pub queue_message: str = ""
+    pub queue_eta: str = ""
+    pub show_merge_removal: bool = false
+    pub merge_removal_notice: str = ""
+    pub merge_removal_sentence: str = ""
+    pub stack: Option<protocol.StackInfo> = .None
+    pub stack_layer_count: u64 = 0
+    pub read_only: bool = false
+}
+
+pub struct PrActivityReviewTarget {
+    pub project_id: str = ""
+    pub pr_number: u64 = 0
+    pub pr_key: str = ""
+    pub worktree_path: str = ""
+    pub skip_local_sync: bool = false
+}
+
+/// The details phase shown by the summary and timeline tabs: loading until
+/// content is ready, an empty/could-not-load phase once content is ready with
+/// no review, and ready once a source-matching details payload exists.
+pub fn PrActivityState.detail_phase(a: PrActivityState, p: PullRequests) -> PrActivitySummaryPhase {
+    if p.details is .Some(details) {
+        let identity_matches = protocol.source_identity(details.source) == protocol.source_identity(p.detail_source)
+        if identity_matches { return .Ready }
+    }
+    if !p.load_error.is_empty() { return .LoadError }
+    if p.content_ready { return .Empty }
+    .Loading
+}
+
+/// Empty-state copy when content is ready without a review.
+pub fn pr_activity_summary_empty_message() -> str { "This pull request could not be loaded." }
+
+/// Whether the activity controller is waiting for review content.
+pub fn pr_activity_summary_loading(a: PrActivityState, p: PullRequests) -> bool {
+    a.detail_phase(p) == .Loading
+}
+
+fn pa_state_plural(count: u64, one: str, many: str) -> str {
+    if count == 1 { one.clone() } else { "${count} ${many}" }
+}
+
+/// Build the summary/rail view model for the selected review.
+pub fn PrActivityState.summary(a: PrActivityState, p: PullRequests, locale: str) -> PrActivitySummary {
+    let summary = PrActivitySummary {
+        phase: .Loading, readiness: p.readiness(), read_only: p.read_only()
+    }
+    let phase = a.detail_phase(p)
+    summary.phase = phase
+    if phase != .Ready { return summary }
+    let .Some(details) = p.details else { return summary }
+    summary.description = protocol.trim_js(details.body)
+    summary.has_description = !summary.description.is_empty()
+    summary.additions = details.additions
+    summary.deletions = details.deletions
+    summary.changed_files = details.changed_files
+    summary.size_label = "${details.additions} additions and ${details.deletions} deletions"
+    summary.files_label = pa_state_plural(details.changed_files.to_u64(), "1 file", "files")
+    let comments = details.comments.len()
+    let mut_count = 0u64
+    for thread in details.threads { mut_count += thread.comments.len() }
+    summary.comment_count = comments + mut_count
+    summary.comment_count_label = pa_state_plural(summary.comment_count, "1 comment", "comments")
+    let readiness = p.readiness()
+    summary.readiness = readiness.clone()
+    summary.block_reason = readiness.block_reason.clone()
+    let details_in_queue = details.is_in_merge_queue
+    let in_queue = if a.extras.in_merge_queue is .Some(value) { value }
+        else if details_in_queue is .Some(value) { value }
+        else if p.pr is .Some(pr) { pr.is_in_merge_queue }
+        else { false }
+    summary.in_merge_queue = in_queue
+    let queue: Option<protocol.MergeQueue> = if a.extras.queue is .Some(value) { .Some(value.clone()) }
+        else if details.merge_queue is .Some(value) { .Some(value.clone()) } else { .None }
+    if in_queue {
+        if queue is .Some(entry) {
+            summary.queue_position = entry.position
+            if !entry.state.is_empty() {
+                summary.queue_message = protocol.queue_state_message(entry.state)
+            }
+            if entry.eta is .Some(seconds) {
+                if seconds > 0 {
+                    summary.queue_eta = "ETA ${queue_eta(seconds.to_f64(), locale)}"
+                }
+            }
+        }
+    }
+    let removed = a.extras.merge_queue_removed || details.merge_queue_removed
+    let reason = if !a.extras.merge_queue_removal_reason.is_empty() {
+        a.extras.merge_queue_removal_reason.clone()
+    } else if !details.merge_queue_removal_reason.is_empty() {
+        details.merge_queue_removal_reason.clone()
+    } else if a.extras.merge_queue_removal is .Some(removal) { removal.reason.clone() }
+    else { "" }
+    if removed && !in_queue {
+        summary.show_merge_removal = true
+        summary.merge_removal_notice = protocol.queue_removed_message(reason, false)
+        summary.merge_removal_sentence = protocol.queue_removed_message(reason, true)
+    }
+    let stack_option: Option<protocol.StackInfo> = if p.detail_stack is .Some(value) { .Some(value.clone()) }
+        else if details.stack is .Some(value) { .Some(value.clone()) } else { .None }
+    if stack_option is .Some(stack) {
+        if pr_activity_isolate_stack(stack, p.detail_number) is .Some(isolated) {
+            if isolated.layers.len() >= 2 {
+                summary.stack_layer_count = isolated.layers.len()
+                summary.stack = .Some(isolated)
+            }
+        }
+    }
+    move summary
+}
+
+// ---- Stack isolation and layer navigation ----
+
+priv fn pa_state_shared_branch(name: str) -> bool {
+    let lower = std.text.lower(name)
+    match lower {
+        "main" | "master" | "trunk" | "dev" | "develop" | "development" | "next" |
+        "staging" | "production" | "release" | "releases" => true
+        _ => {
+            for prefix in ["release/", "release-", "releases/", "releases-"] {
+                if lower.starts_with(prefix) && lower.len() > prefix.len() { return true }
+            }
+            false
+        }
+    }
+}
+
+/// The part of a stack containing `pr_number`: native stacks and branch-less
+/// stacks are kept whole; derived stacks linked only through a shared branch
+/// (main, release/*, ...) are trimmed to the chain the review belongs to.
+pub fn pr_activity_isolate_stack(stack: protocol.StackInfo, pr_number: u64) -> Option<protocol.StackInfo> {
+    if stack.layers.len() < 2 { return .None }
+    let has_branches = stack.layers.any { layer => !layer.base_branch.is_empty() }
+    if stack.kind == "native" || !has_branches { return .Some(stack.clone()) }
+    let linked: Vec<u64> = [pr_number]
+    let changed = true
+    while changed {
+        changed = false
+        let count = stack.layers.len()
+        let ci = 0u64
+        while ci < count {
+            let number = stack.layers[ci].number
+            if !linked.contains(number) {
+                let candidate_base = stack.layers[ci].base_branch.clone()
+                let candidate_head = stack.layers[ci].head_branch.clone()
+                let related = stack.layers.any { other =>
+                    linked.contains(other.number) && (
+                        (!candidate_base.is_empty() && candidate_base == other.head_branch &&
+                            !pa_state_shared_branch(other.head_branch)) ||
+                        (!other.base_branch.is_empty() && other.base_branch == candidate_head &&
+                            !pa_state_shared_branch(candidate_head))
+                    )
+                }
+                if related {
+                    linked.push(number)
+                    changed = true
+                }
+            }
+            ci += 1
+        }
+    }
+    if linked.len() < 2 { return .None }
+    if linked.len() == stack.layers.len() { return .Some(stack.clone()) }
+    let layers: Vec<protocol.StackLayer> = []
+    for layer in stack.layers {
+        if linked.contains(layer.number) { layers.push(layer.clone()) }
+    }
+    if layers.len() < 2 { return .None }
+    let base = if !layers[0].base_branch.is_empty() { layers[0].base_branch.clone() } else { stack.base.clone() }
+    .Some(protocol.StackInfo {
+        kind: stack.kind.clone(), number: stack.number, id: stack.id.clone(), url: stack.url.clone()
+        base, layers: move layers
+    })
+}
+
+/// Where clicking a stack layer opens its review. The checked-out branch's own
+/// row keeps using its worktree context; any other layer opens in its own
+/// `__review:<project>#<number>` row with local sync skipped.
+pub fn pr_activity_stack_layer_target(project_id: str, worktree_path: str,
+    branch_pr_number: Option<u64>, layer_number: u64) -> PrActivityReviewTarget {
+    if branch_pr_number is .Some(number) {
+        if number == layer_number {
+            let target = PrActivityReviewTarget { project_id: project_id.clone(), pr_number: layer_number }
+            if !worktree_path.is_empty() { target.worktree_path = worktree_path.clone() }
+            return move target
+        }
+    }
+    PrActivityReviewTarget {
+        project_id: project_id.clone(), pr_number: layer_number
+        pr_key: "__review:${project_id}#${layer_number}", skip_local_sync: true
+    }
+}
+
+/// Navigation intent for the summary files link: switch to Changes and clear
+/// any focused file.
+pub fn pr_activity_changes_nav() -> protocol.PrActivityNav {
+    protocol.PrActivityNav { tab: "changes" }
+}
+
+/// Navigation intent for review/comment excerpts: return to the summary.
+pub fn pr_activity_summary_nav() -> protocol.PrActivityNav {
+    protocol.PrActivityNav { tab: "summary" }
+}
+
+// ---- Activity and timeline view state ----
+
+/// Set the activity filter (all/comments/reviews).
+pub fn PrActivityState.set_activity_filter(mut a: PrActivityState, filter: str) {
+    a.activity_filter = filter.clone()
+    a.revision += 1
+}
+
+/// Toggle activity order oldest/newest.
+pub fn PrActivityState.toggle_activity_order(mut a: PrActivityState) {
+    a.activity_order = if a.activity_order == "oldest" { "newest" } else { "oldest" }
+    a.revision += 1
+}
+
+/// Set the timeline filter (all/events/commits/reviews).
+pub fn PrActivityState.set_timeline_filter(mut a: PrActivityState, filter: str) {
+    a.timeline_filter = filter.clone()
+    a.revision += 1
+}
+
+/// Toggle timeline order oldest/newest.
+pub fn PrActivityState.toggle_timeline_order(mut a: PrActivityState) {
+    a.timeline_order = if a.timeline_order == "oldest" { "newest" } else { "oldest" }
+    a.revision += 1
+}
+
+/// Filtered/ordered conversation entries for the activity feed.
+pub fn PrActivityState.activity_entries(a: PrActivityState, p: PullRequests) -> Vec<protocol.PrActivityActivityEntry> {
+    let built = protocol.pr_activity_build_activity(p.details)
+    protocol.pr_activity_filter_activity(built.view_of(), a.activity_filter, a.activity_order)
+}
+
+/// Empty-state copy for the current filtered activity feed.
+pub fn PrActivityState.activity_empty_message(a: PrActivityState, p: PullRequests) -> str {
+    if !a.activity_entries(p).is_empty() { return "" }
+    protocol.pr_activity_activity_empty_message(a.activity_filter)
+}
+
+/// Chronological timeline entries before view filtering.
+pub fn PrActivityState.timeline_all(a: PrActivityState, p: PullRequests) -> Vec<protocol.PrActivityTimelineEntry> {
+    let .Some(details) = p.details else { return [] }
+    let source = protocol.pr_activity_timeline_from_detailed(details, a.extras)
+    protocol.pr_activity_build_timeline(.Some(source))
+}
+
+/// Filtered/ordered timeline entries for the timeline tab.
+pub fn PrActivityState.timeline_entries(a: PrActivityState, p: PullRequests) -> Vec<protocol.PrActivityTimelineEntry> {
+    let all = a.timeline_all(p)
+    let filtered = protocol.pr_activity_filter_timeline(all.view_of(), a.timeline_filter)
+    protocol.pr_activity_order_timeline(filtered.view_of(), a.timeline_order)
+}
+
+/// Empty-state copy for the current filtered timeline.
+pub fn PrActivityState.timeline_empty_message(a: PrActivityState, p: PullRequests) -> str {
+    if !a.timeline_entries(p).is_empty() { return "" }
+    protocol.pr_activity_timeline_empty_message(!a.timeline_all(p).is_empty())
+}

@@ -1,0 +1,279 @@
+namespace poradrag
+
+/// Builds a no-op outcome for an item's current location.
+priv fn sortable_noop(
+    groups: Vec<SortableGroup>,
+    location: ItemLocation,
+    group_id: str,
+) -> Result<ReorderOutcome, ReorderError> {
+    .Ok(ReorderOutcome {
+        groups: groups.clone(),
+        moved: false,
+        from_group: group_id.clone(),
+        to_group: group_id.clone(),
+        from_index: location.item_index,
+        to_index: location.item_index,
+    })
+}
+
+/// Clones the items of a group with the item at `index` removed.
+priv fn sortable_without_item(items: [SortableItem], index: u64) -> Vec<SortableItem> {
+    let out: Vec<SortableItem> = []
+    for i in 0..items.len() {
+        if i != index { out.push(items[i].clone()) }
+    }
+    out
+}
+
+/// Inserts a cloned source relative to a target that is present in `items`.
+priv fn sortable_insert_relative(
+    items: [SortableItem],
+    target_id: str,
+    placement: Placement,
+    source_item: SortableItem,
+) -> (Vec<SortableItem>, u64) {
+    let target_index = 0u64
+    let found = false
+    for i in 0..items.len() {
+        if !found && items[i].id == target_id {
+            target_index = i
+            found = true
+        }
+    }
+    let insert_at = if placement == .Before { target_index } else { target_index + 1 }
+    let out: Vec<SortableItem> = []
+    for i in 0..items.len() + 1 {
+        if i == insert_at { out.push(source_item.clone()) }
+        if i < items.len() { out.push(items[i].clone()) }
+    }
+    (out, insert_at)
+}
+
+/// Moves one item within a group and reports its final index.
+priv fn sortable_move_within(
+    items: [SortableItem],
+    source_index: u64,
+    target_index: u64,
+    placement: Placement,
+) -> (Vec<SortableItem>, u64) {
+    let source_item = items[source_index].clone()
+    let target_id = items[target_index].id.clone()
+    let remaining = sortable_without_item(items, source_index)
+    sortable_insert_relative(remaining, target_id, placement, source_item)
+}
+
+/// Applies a move intent to an unmodified board, returning the complete new
+/// board or the reason no move was applied.
+///
+/// A no-op (same target, adjacent placement that already holds, `.Index` equal
+/// to the source index, `.End` on an item already last, or `.None`) returns
+/// `moved == false` with groups equal to the input. Locked items reject moves
+/// as sources and as targets. Invalid boards with duplicate IDs are rejected.
+/// Non-moved items keep their relative order in every group.
+pub fn apply_move(
+    groups: Vec<SortableGroup>,
+    source_id: str,
+    intent: MoveIntent,
+    rules: ReorderRules,
+) -> Result<ReorderOutcome, ReorderError> {
+    validate_groups(groups)?
+    let .Some(source_loc) = locate_item(groups, source_id) else {
+        return .Err(.MissingSource)
+    }
+    let source_group_index = source_loc.group_index
+    let source_index = source_loc.item_index
+    if groups[source_group_index].items[source_index].disabled {
+        return .Err(.DisabledItem)
+    }
+    let source_group_id = groups[source_group_index].id.clone()
+    match intent.kind {
+        .None => sortable_noop(groups, source_loc, source_group_id),
+        .Item => {
+            let .Some(target_loc) = locate_item(groups, intent.target_id) else {
+                return .Err(.MissingTarget)
+            }
+            let target_group_index = target_loc.group_index
+            let target_index = target_loc.item_index
+            if groups[target_group_index].items[target_index].disabled {
+                return .Err(.DisabledItem)
+            }
+            if target_group_index == source_group_index {
+                let count = groups[source_group_index].items.len()
+                if relative_index(count, source_index, target_index, intent.placement).is_none() {
+                    return sortable_noop(groups, source_loc, source_group_id)
+                }
+                let next = groups.clone()
+                let (next_items, next_index) = sortable_move_within(
+                    groups[source_group_index].items,
+                    source_index,
+                    target_index,
+                    intent.placement,
+                )
+                next[source_group_index].items = next_items
+                .Ok(ReorderOutcome {
+                    groups: next,
+                    moved: true,
+                    from_group: source_group_id.clone(),
+                    to_group: source_group_id,
+                    from_index: source_index,
+                    to_index: next_index,
+                })
+            } else {
+                if !rules.allow_cross_group { return .Err(.CrossGroupForbidden) }
+                let source_item = groups[source_group_index].items[source_index].clone()
+                let target_group_id = groups[target_group_index].id.clone()
+                let next = groups.clone()
+                next[source_group_index].items =
+                    sortable_without_item(groups[source_group_index].items, source_index)
+                let inserted = sortable_insert_relative(
+                    groups[target_group_index].items,
+                    intent.target_id,
+                    intent.placement,
+                    source_item,
+                )
+                next[target_group_index].items = inserted.0
+                .Ok(ReorderOutcome {
+                    groups: next,
+                    moved: true,
+                    from_group: source_group_id,
+                    to_group: target_group_id,
+                    from_index: source_index,
+                    to_index: inserted.1,
+                })
+            }
+        }
+        .Index => {
+            let count = groups[source_group_index].items.len()
+            let target_index = intent.index
+            if target_index >= count { return .Err(.IndexOutOfRange) }
+            if target_index == source_index {
+                return sortable_noop(groups, source_loc, source_group_id)
+            }
+            if groups[source_group_index].items[target_index].disabled {
+                return .Err(.DisabledItem)
+            }
+            let placement: Placement =
+                if source_index < target_index { .After } else { .Before }
+            let next = groups.clone()
+            let (next_items, next_index) = sortable_move_within(
+                groups[source_group_index].items,
+                source_index,
+                target_index,
+                placement,
+            )
+            next[source_group_index].items = next_items
+            .Ok(ReorderOutcome {
+                groups: next,
+                moved: true,
+                from_group: source_group_id.clone(),
+                to_group: source_group_id,
+                from_index: source_index,
+                to_index: next_index,
+            })
+        }
+        .End => {
+            let destination_id = intent.group.clone()
+            let destination_index = 0u64
+            let found = false
+            for gi in 0..groups.len() {
+                if !found && groups[gi].id == destination_id {
+                    destination_index = gi
+                    found = true
+                }
+            }
+            if !found { return .Err(.MissingTarget) }
+            if destination_index != source_group_index && !rules.allow_cross_group {
+                return .Err(.CrossGroupForbidden)
+            }
+            let destination_group_id = groups[destination_index].id.clone()
+            if destination_index == source_group_index {
+                let count = groups[source_group_index].items.len()
+                if source_index + 1 == count {
+                    return sortable_noop(groups, source_loc, source_group_id)
+                }
+                let source_item = groups[source_group_index].items[source_index].clone()
+                let next = groups.clone()
+                let remaining =
+                    sortable_without_item(groups[source_group_index].items, source_index)
+                let final_items: Vec<SortableItem> = []
+                for item in remaining { final_items.push(item.clone()) }
+                final_items.push(source_item)
+                next[source_group_index].items = final_items
+                .Ok(ReorderOutcome {
+                    groups: next,
+                    moved: true,
+                    from_group: source_group_id,
+                    to_group: destination_group_id,
+                    from_index: source_index,
+                    to_index: count - 1,
+                })
+            } else {
+                let source_item = groups[source_group_index].items[source_index].clone()
+                let next = groups.clone()
+                next[source_group_index].items =
+                    sortable_without_item(groups[source_group_index].items, source_index)
+                let final_items: Vec<SortableItem> = []
+                for item in groups[destination_index].items {
+                    final_items.push(item.clone())
+                }
+                final_items.push(source_item)
+                let destination_length = final_items.len()
+                next[destination_index].items = final_items
+                .Ok(ReorderOutcome {
+                    groups: next,
+                    moved: true,
+                    from_group: source_group_id,
+                    to_group: destination_group_id,
+                    from_index: source_index,
+                    to_index: destination_length - 1,
+                })
+            }
+        }
+    }
+}
+
+/// Resolves the effective move for a drop from a hovered item target and a
+/// sortable index fallback.
+///
+/// A usable hovered target wins even when the sortable index did not change.
+/// A hovered target is unusable when it is absent, locked, is the source
+/// itself, or lies in another group while `allow_cross_group` is false. When
+/// no hovered target is usable, `index_fallback` resolves only if
+/// `allow_index_fallback` is true; otherwise the result is `MoveIntent.none`.
+/// A locked or missing source, ambiguous identity or unusable fallback
+/// always resolves to an empty intent.
+pub fn resolve_drop_intent(
+    groups: Vec<SortableGroup>,
+    source_id: str,
+    hovered: Option<HoverTarget>,
+    index_fallback: Option<u64>,
+    rules: DropResolutionRules,
+) -> MoveIntent {
+    if validate_groups(groups).is_err() {return MoveIntent.none()}
+    let .Some(source_loc) = locate_item(groups, source_id) else {
+        return MoveIntent.none()
+    }
+    if groups[source_loc.group_index].items[source_loc.item_index].disabled {
+        return MoveIntent.none()
+    }
+    if hovered is .Some(target) {
+        if locate_item(groups, target.target_id) is .Some(target_loc) {
+            let same_item = target_loc.group_index == source_loc.group_index &&
+                target_loc.item_index == source_loc.item_index
+            let cross_group = target_loc.group_index != source_loc.group_index
+            let locked = groups[target_loc.group_index].items[target_loc.item_index].disabled
+            let group_allowed = !cross_group || rules.allow_cross_group
+            if !same_item && !locked && group_allowed {
+                return MoveIntent.item(target.target_id, target.placement)
+            }
+        }
+    }
+    if rules.allow_index_fallback {
+        if index_fallback is .Some(index) {
+            let items=groups[source_loc.group_index].items
+            if index>=items.len() || items[index].disabled {return MoveIntent.none()}
+            return MoveIntent.at_index(index)
+        }
+    }
+    MoveIntent.none()
+}

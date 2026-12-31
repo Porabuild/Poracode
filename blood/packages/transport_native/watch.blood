@@ -1,0 +1,32 @@
+namespace transport_native
+
+/// The shell owns one watch and lends it to the worker only inside its task
+/// scope. Dropping the owner after joining releases every native wait handle.
+pub linear struct Watch { priv handle: u64 }
+
+pub fn Watch.open(lease: u32, backend: u32) -> Watch needs { Network } fails { Failure } {
+    let handle = Network.watch(lease, backend)
+    if handle == 0 { fail .Offline }
+    Watch { handle }
+}
+
+pub fn Watch.close(move watch: Watch) needs { Network } {
+    let Watch { handle } = move watch
+    Network.drop_watch(handle)
+}
+
+pub fn Watch.signal(watch: Watch) needs { Network } { Network.notify(watch.handle) }
+
+@derive(Copy)
+pub struct Observer { priv handle: u64 }
+
+pub fn Watch.observer(watch: Watch) -> Observer { Observer { handle: watch.handle } }
+
+pub fn Observer.wait(watch: Observer, ms: u32) -> u32 needs { Network } {
+    Network.wait(watch.handle, 0, ms)
+}
+
+pub fn Observer.socket(watch: Observer, ws: Socket) -> u32 needs { Network } {
+    if ws.reader.start < ws.reader.end { return 2 }
+    Network.wait(watch.handle, ws.stream.handle, 0)
+}

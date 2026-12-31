@@ -1,0 +1,438 @@
+namespace state
+
+priv fn rpf_plan() -> str {
+    "# Plan\n1. Add the flag\n2. Wire it up"
+}
+
+priv fn rpf_options() -> str {
+    "[{\"optionId\":\"deny\",\"label\":\"No, keep planning\"},{\"optionId\":\"default\",\"label\":\"Yes, and manually approve edits\"}]"
+}
+
+priv fn rpf_payload(plan: str) -> str {
+    "{\"summary\":\"Proposed plan\",\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{\"plan\":${std.json.encode(plan)}}},\"options\":${rpf_options()}}"
+}
+
+priv fn rpf_request_in(thread: str, request_id: str, plan: str) -> protocol.RequestPlanRequest {
+    protocol.request_plan_request_from_payload(protocol.RequestPlanRequestInput {
+        thread_id: thread.clone(), request_id: request_id.clone(), request_type: "tool_user_input", payload: rpf_payload(plan)
+    })
+}
+
+priv fn rpf_request(plan: str) -> protocol.RequestPlanRequest {
+    rpf_request_in("plan-thread", "plan-review", plan)
+}
+
+priv fn rpf_owner() -> RequestPlanOwner {
+    RequestPlanOwner { host: "host-a", endpoint: "https://example.test", client: "client-a", epoch: 1 }
+}
+
+priv fn rpf_state(plan: str, has_sender: bool) -> RequestPlanState {
+    let s = request_plan_state_new()
+    let _ = s.request_plan_attach(rpf_owner(), "plan-thread", rpf_request(plan), has_sender)
+    s
+}
+
+priv fn rpf_state_default() -> RequestPlanState {
+    rpf_state("# Plan\n1. Add the flag\n2. Wire it up", true)
+}
+
+priv fn rpf_click(mut s: RequestPlanState, line: u64) {
+    let _ = s.request_plan_line_mouse_down(RequestPlanLinePress { line: line })
+    let _ = s.request_plan_mouse_up()
+}
+
+priv fn rpf_add(mut s: RequestPlanState, text: str) {
+    s.request_plan_comment_body(text)
+    assert s.request_plan_submit_comment()
+}
+
+priv fn rpf_shift_select(mut s: RequestPlanState, from: u64, to: u64) {
+    rpf_click(mut s, from)
+    assert s.request_plan_line_mouse_down(RequestPlanLinePress { line: to, shift: true })
+    let _ = s.request_plan_mouse_up()
+}
+
+test "request plan flow: keeps local drafts then answers the review and sends one follow-up" {
+    let s = rpf_state_default()
+    assert s.request_plan_open_review()
+    rpf_click(mut s, 2)
+    rpf_add(mut s, "name the flag")
+    rpf_shift_select(mut s, 2, 3)
+    assert s.request_plan_range_label() == "Lines 2–3"
+    rpf_add(mut s, "cover errors too")
+    let notes = s.request_plan_notes()
+    assert notes.len() == 2
+    assert notes[0].text == "name the flag" && notes[0].start_line == 2 && notes[0].end_line == 2
+    assert notes[1].text == "cover errors too" && notes[1].start_line == 2 && notes[1].end_line == 3
+    assert notes[0].id != notes[1].id
+    assert s.request_plan_status_label() == "2 comments"
+    assert s.request_plan_notes_at(2).len() == 1
+    assert s.request_plan_notes_at(3)[0].text == "cover errors too"
+    assert s.request_plan_take_flow_effects().is_empty()
+    assert s.request_plan_request_revision()
+    let resolve_effects = s.request_plan_take_flow_effects()
+    assert resolve_effects.len() == 1
+    let resolve = resolve_effects[0].clone()
+    assert resolve.kind == .Resolve && resolve.ticket == 1
+    assert resolve.thread_id == "plan-thread" && resolve.request_id == "plan-review"
+    assert resolve.request_type == "tool_user_input" && resolve.method == "requestPermission"
+    assert resolve.option_id == "deny" && resolve.outcome == "declined"
+    assert s.request_plan_busy() && !s.open && s.request_plan_notes().len() == 2
+    assert s.request_plan_resolve_result(1, true)
+    let send_effects = s.request_plan_take_flow_effects()
+    assert send_effects.len() == 1
+    let sent = send_effects[0].clone()
+    assert sent.kind == .SendFeedback && sent.ticket == 1 && sent.thread_id == "plan-thread"
+    assert sent.request_id == "plan-review" && sent.text == s.pending_message
+    assert sent.text.contains("Line 2:\n```\n1. Add the flag\n```\nFeedback: name the flag")
+    assert sent.text.contains("Lines 2-3:\n```\n1. Add the flag\n2. Wire it up\n```\nFeedback: cover errors too")
+    assert sent.text.ends_with("Respond with a complete revised plan.")
+    assert !s.drafts.request_plan_has_draft("plan-thread", "plan-review")
+    assert s.request_plan_notes().is_empty()
+    assert !s.request_plan_resolve_result(1, true)
+    assert s.request_plan_take_flow_effects().is_empty()
+    assert s.request_plan_feedback_result(1, .Succeeded)
+    assert s.request_plan_take_flow_effects().is_empty()
+    assert !s.request_plan_busy() && s.phase == .Idle
+    assert !s.request_plan_feedback_result(1, .Succeeded)
+}
+
+test "request plan flow: sends overall feedback without any line comments" {
+    let s = rpf_state_default()
+    assert s.request_plan_open_review()
+    s.request_plan_overall_feedback("Split this into two PRs")
+    assert s.request_plan_can_request_revision()
+    assert s.request_plan_request_revision()
+    let resolve_effects = s.request_plan_take_flow_effects()
+    assert resolve_effects.len() == 1 && resolve_effects[0].kind == .Resolve
+    assert s.request_plan_resolve_result(1, true)
+    let effects = s.request_plan_take_flow_effects()
+    assert effects.len() == 1 && effects[0].kind == .SendFeedback
+    assert effects[0].text == "Please revise the plan you proposed.\n\nOverall feedback:\nSplit this into two PRs\n\nRespond with a complete revised plan."
+    assert s.request_plan_feedback_result(1, .Succeeded)
+}
+
+test "request plan flow: does not send feedback when answering the review fails" {
+    let s = rpf_state_default()
+    assert s.request_plan_open_review()
+    rpf_click(mut s, 1)
+    rpf_add(mut s, "note")
+    assert s.request_plan_request_revision()
+    let _ = s.request_plan_take_flow_effects()
+    assert s.request_plan_busy() && !s.request_plan_open_review()
+    assert s.request_plan_resolve_result(1, false)
+    assert !s.request_plan_busy() && s.phase == .Idle
+    assert s.request_plan_take_flow_effects().is_empty()
+    assert s.request_plan_notes().len() == 1 && s.request_plan_notes()[0].text == "note"
+    assert !s.request_plan_resolve_result(1, true)
+    assert s.request_plan_open_review()
+    assert s.request_plan_notes_at(1).len() == 1
+    assert s.request_plan_status_label() == "1 comment"
+    assert s.request_plan_request_revision()
+    let retry = s.request_plan_take_flow_effects()
+    assert retry.len() == 1 && retry[0].ticket == 2 && retry[0].kind == .Resolve
+    assert !s.request_plan_resolve_result(1, true)
+    assert s.request_plan_resolve_result(2, true)
+    let sent = s.request_plan_take_flow_effects()
+    assert sent.len() == 1 && sent[0].kind == .SendFeedback && sent[0].ticket == 2
+    assert sent[0].text.contains("Feedback: note")
+    assert s.request_plan_feedback_result(2, .Succeeded)
+}
+
+test "request plan flow: restores the notes as a composer draft when the follow-up fails to send" {
+    let s = rpf_state_default()
+    assert s.request_plan_open_review()
+    rpf_click(mut s, 1)
+    rpf_add(mut s, "note")
+    assert s.request_plan_request_revision()
+    let _ = s.request_plan_take_flow_effects()
+    assert s.request_plan_resolve_result(1, true)
+    let sent = s.request_plan_take_flow_effects()
+    assert sent.len() == 1 && sent[0].kind == .SendFeedback
+    let message = sent[0].text.clone()
+    assert s.request_plan_feedback_result(1, .Failed)
+    let restore = s.request_plan_take_flow_effects()
+    assert restore.len() == 1
+    assert restore[0].kind == .EnqueueComposerDraft && restore[0].ticket == 1
+    assert restore[0].thread_id == "plan-thread" && restore[0].request_id == "plan-review"
+    assert restore[0].text == message && restore[0].text.contains("Feedback: note")
+    assert s.feedback_failed && !s.request_plan_busy()
+    assert s.request_plan_take_flow_effects().is_empty()
+    assert !s.request_plan_feedback_result(1, .Failed)
+    assert s.request_plan_take_flow_effects().is_empty()
+}
+
+test "request plan flow: keeps drafts when answering the review fails and the panel remounts" {
+    let s = rpf_state_default()
+    assert s.request_plan_open_review()
+    rpf_click(mut s, 2)
+    rpf_add(mut s, "keep me")
+    s.request_plan_overall_feedback("and me")
+    rpf_click(mut s, 3)
+    s.request_plan_comment_body("unposted too")
+    assert s.request_plan_request_revision()
+    let resolve_effects = s.request_plan_take_flow_effects()
+    assert resolve_effects.len() == 1 && resolve_effects[0].kind == .Resolve
+    let pending = s.request_plan_notes()
+    assert pending.len() == 2
+    assert pending[0].text == "keep me" && pending[1].text == "unposted too"
+    assert s.request_plan_overall() == "and me"
+    assert s.request_plan_resolve_result(1, false)
+    s.request_plan_reset_view()
+    assert !s.open && !s.request_plan_form_open() && s.body.is_empty()
+    assert s.tab_line == 1 && s.request_plan_range().is_none()
+    let kept = s.request_plan_notes()
+    assert kept.len() == 2 && s.request_plan_overall() == "and me"
+    assert s.request_plan_take_flow_effects().is_empty()
+    assert s.request_plan_open_review()
+    assert s.request_plan_notes_at(2).len() == 1 && s.request_plan_notes_at(2)[0].text == "keep me"
+    assert s.request_plan_notes_at(3).len() == 1 && s.request_plan_notes_at(3)[0].text == "unposted too"
+    assert s.request_plan_status_label() == "2 comments"
+}
+
+test "request plan flow: clears the drafts once the revision request is answered" {
+    let s = rpf_state_default()
+    assert s.request_plan_open_review()
+    rpf_click(mut s, 2)
+    rpf_add(mut s, "sent once")
+    assert s.request_plan_request_revision()
+    let _ = s.request_plan_take_flow_effects()
+    assert s.request_plan_resolve_result(1, true)
+    let _ = s.request_plan_take_flow_effects()
+    assert !s.drafts.request_plan_has_draft("plan-thread", "plan-review")
+    assert s.request_plan_notes().is_empty()
+    assert s.request_plan_feedback_result(1, .Succeeded)
+    let _ = s.request_plan_attach(rpf_owner(), "plan-thread", rpf_request(rpf_plan()), true)
+    assert s.request_plan_open_review()
+    assert s.request_plan_notes().is_empty() && s.request_plan_notes_at(2).is_empty()
+    assert s.request_plan_status_label() == "0 comments"
+    assert s.request_plan_request_revision() == false
+}
+
+test "request plan flow: does not queue a duplicate when the send outcome is uncertain" {
+    let s = rpf_state_default()
+    assert s.request_plan_open_review()
+    rpf_click(mut s, 1)
+    rpf_add(mut s, "note")
+    assert s.request_plan_request_revision()
+    let _ = s.request_plan_take_flow_effects()
+    assert s.request_plan_resolve_result(1, true)
+    let sent = s.request_plan_take_flow_effects()
+    assert sent.len() == 1 && sent[0].kind == .SendFeedback
+    assert s.request_plan_feedback_result(1, .Uncertain)
+    assert s.request_plan_take_flow_effects().is_empty()
+    assert s.feedback_uncertain && !s.feedback_failed && !s.request_plan_busy()
+    assert !s.request_plan_feedback_result(1, .Failed)
+    assert s.request_plan_take_flow_effects().is_empty()
+    assert !s.request_plan_resolve_result(1, true)
+    assert s.request_plan_take_flow_effects().is_empty()
+}
+
+test "request plan flow: includes text still in the open form when requesting a revision" {
+    let s = rpf_state_default()
+    assert s.request_plan_open_review()
+    rpf_click(mut s, 2)
+    s.request_plan_comment_body("typed but not posted")
+    assert s.request_plan_notes().is_empty()
+    assert s.request_plan_can_request_revision()
+    assert s.request_plan_request_revision()
+    let stored = s.request_plan_notes()
+    assert stored.len() == 1 && stored[0].text == "typed but not posted"
+    assert stored[0].start_line == 2 && stored[0].end_line == 2
+    let _ = s.request_plan_take_flow_effects()
+    assert s.request_plan_resolve_result(1, true)
+    let sent = s.request_plan_take_flow_effects()
+    assert sent.len() == 1 && sent[0].kind == .SendFeedback
+    assert sent[0].text.contains("Line 2:\n```\n1. Add the flag\n```\nFeedback: typed but not posted")
+    assert s.request_plan_feedback_result(1, .Succeeded)
+}
+
+test "request plan flow: offers no review without plan text, a revision option, or a sender" {
+    let missing = protocol.request_plan_request_from_payload(protocol.RequestPlanRequestInput {
+        thread_id: "plan-thread", request_id: "plan-review", request_type: "tool_user_input"
+        payload: "{\"summary\":\"Proposed plan\",\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{}},\"options\":${rpf_options()}}"
+    })
+    let s = request_plan_state_new()
+    assert !s.request_plan_attach(rpf_owner(), "plan-thread", missing, true)
+    assert !s.review_available && !s.request_plan_open_review()
+    assert !s.request_plan_request_revision() && s.request_plan_take_flow_effects().is_empty()
+    let accept_only = protocol.request_plan_request_from_payload(protocol.RequestPlanRequestInput {
+        thread_id: "plan-thread", request_id: "plan-review", request_type: "tool_user_input"
+        payload: "{\"summary\":\"Proposed plan\",\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{\"plan\":\"P\"}},\"options\":[{\"optionId\":\"default\",\"label\":\"Yes, and manually approve edits\"}]}"
+    })
+    let s2 = request_plan_state_new()
+    assert !s2.request_plan_attach(rpf_owner(), "plan-thread", accept_only, true)
+    assert !s2.review_available && !s2.request_plan_open_review()
+    assert !s2.request_plan_request_revision()
+    let s3 = rpf_state(rpf_plan(), false)
+    assert !s3.review_available && !s3.request_plan_open_review()
+    assert !s3.request_plan_request_revision() && s3.request_plan_take_flow_effects().is_empty()
+    let invalid = protocol.request_plan_request_from_payload(protocol.RequestPlanRequestInput {
+        thread_id: "plan-thread", request_id: "plan-review", request_type: "tool_user_input", payload: "not json"
+    })
+    let s4 = request_plan_state_new()
+    assert !s4.request_plan_attach(rpf_owner(), "plan-thread", invalid, true)
+    assert !s4.review_available
+    let s5 = rpf_state_default()
+    assert s5.review_available && s5.request_plan_open_review()
+    rpf_click(mut s5, 1)
+    rpf_add(mut s5, "draft")
+    assert !s5.request_plan_attach(rpf_owner(), "plan-thread", rpf_request(rpf_plan()), false)
+    assert !s5.review_available && !s5.open
+    assert !s5.request_plan_request_revision()
+    assert s5.request_plan_notes().len() == 1
+}
+
+test "request plan flow: guards stale replies, owner replacement and payload conflicts" {
+    let s = rpf_state_default()
+    assert s.request_plan_open_review()
+    rpf_click(mut s, 2)
+    rpf_add(mut s, "old note")
+    assert s.request_plan_request_revision()
+    let _ = s.request_plan_take_flow_effects()
+    let replacement = RequestPlanOwner { host: "host-a", endpoint: "https://example.test", client: "client-a", epoch: 2 }
+    s.request_plan_set_owner(replacement)
+    assert !s.request_plan_busy() && s.phase == .Idle && !s.open
+    assert s.request_plan_notes().len() == 1
+    assert !s.request_plan_resolve_result(1, true)
+    assert s.request_plan_take_flow_effects().is_empty()
+    assert s.request_plan_open_review()
+    assert s.request_plan_request_revision()
+    assert s.request_plan_resolve_result(2, true)
+    let _ = s.request_plan_take_flow_effects()
+    let other = RequestPlanOwner { host: "host-a", endpoint: "https://example.test", client: "client-a", epoch: 3 }
+    s.request_plan_set_owner(other)
+    assert !s.request_plan_feedback_result(2, .Failed)
+    assert s.request_plan_take_flow_effects().is_empty()
+    let conflicted = rpf_state_default()
+    assert conflicted.request_plan_open_review()
+    rpf_click(mut conflicted, 1)
+    rpf_add(mut conflicted, "anchored")
+    assert conflicted.request_plan_request_revision()
+    let _ = conflicted.request_plan_take_flow_effects()
+    assert conflicted.request_plan_resolve_result(1, true)
+    let sent = conflicted.request_plan_take_flow_effects()
+    assert sent.len() == 1 && sent[0].kind == .SendFeedback
+    let changed = rpf_request_in("plan-thread", "plan-review", "different plan")
+    assert conflicted.request_plan_attach(rpf_owner(), "plan-thread", changed, true)
+    assert !conflicted.request_plan_busy() && conflicted.phase == .Idle
+    assert conflicted.plan == "different plan" && conflicted.lines.len() == 1
+    assert !conflicted.drafts.request_plan_has_draft("plan-thread", "plan-review")
+    assert conflicted.request_plan_notes().is_empty()
+    assert !conflicted.request_plan_feedback_result(1, .Failed)
+    assert conflicted.request_plan_take_flow_effects().is_empty()
+    let stable = rpf_state_default()
+    assert stable.request_plan_open_review()
+    rpf_click(mut stable, 1)
+    rpf_add(mut stable, "note")
+    assert stable.request_plan_request_revision()
+    let _ = stable.request_plan_take_flow_effects()
+    assert stable.request_plan_attach(rpf_owner(), "plan-thread", rpf_request(rpf_plan()), true)
+    assert stable.request_plan_busy() && stable.phase == .Resolving
+    assert stable.request_plan_resolve_result(1, true)
+    let stable_send = stable.request_plan_take_flow_effects()
+    assert stable_send.len() == 1 && stable_send[0].kind == .SendFeedback
+    assert stable.request_plan_feedback_result(1, .Succeeded)
+}
+
+test "request plan flow: isolates requests per thread and invalidates external resolutions" {
+    let s = rpf_state_default()
+    assert s.request_plan_open_review()
+    rpf_click(mut s, 2)
+    rpf_add(mut s, "old request note")
+    let next = rpf_request_in("plan-thread", "plan-2", rpf_plan())
+    assert s.request_plan_attach(rpf_owner(), "plan-thread", next, true)
+    assert !s.open && s.request_plan_notes().is_empty()
+    assert s.drafts.request_plan_has_draft("plan-thread", "plan-review")
+    assert s.request_plan_open_review()
+    assert s.request_plan_notes_at(2).is_empty()
+    rpf_click(mut s, 2)
+    rpf_add(mut s, "new request note")
+    assert s.request_plan_notes()[0].text == "new request note"
+    assert !s.drafts.request_plan_has_draft("plan-thread", "plan-review")
+    assert s.drafts.slots.len() == 1
+    let other = rpf_state_default()
+    assert other.request_plan_open_review()
+    rpf_click(mut other, 1)
+    rpf_add(mut other, "held")
+    assert !other.request_plan_handle_resolved("plan-thread", "other-request")
+    assert other.request_plan_notes().len() == 1
+    assert other.request_plan_handle_resolved("plan-thread", "plan-review")
+    assert other.request_plan_notes().is_empty()
+    assert !other.drafts.request_plan_has_draft("plan-thread", "plan-review")
+    assert !other.open && !other.request_plan_busy()
+    assert other.request_plan_handle_resolved("plan-thread", "plan-review")
+    let in_flight = rpf_state_default()
+    assert in_flight.request_plan_open_review()
+    rpf_click(mut in_flight, 1)
+    rpf_add(mut in_flight, "note")
+    assert in_flight.request_plan_request_revision()
+    let _ = in_flight.request_plan_take_flow_effects()
+    assert in_flight.request_plan_handle_resolved("plan-thread", "plan-review")
+    assert !in_flight.request_plan_resolve_result(1, true)
+    assert in_flight.request_plan_take_flow_effects().is_empty()
+    assert !in_flight.drafts.request_plan_has_draft("plan-thread", "plan-review")
+}
+
+test "request plan flow: principal replacement drops drafts while same-connection epoch keeps them" {
+    let s = rpf_state_default()
+    assert s.request_plan_open_review()
+    rpf_click(mut s, 1)
+    rpf_add(mut s, "local note")
+    let epoch_owner = RequestPlanOwner {
+        host: "host-a", endpoint: "https://example.test", client: "client-a", epoch: 9
+    }
+    s.request_plan_set_owner(epoch_owner)
+    assert s.request_plan_notes().len() == 1 && !s.open
+    assert s.request_plan_attach(epoch_owner, "plan-thread", rpf_request(rpf_plan()), true)
+    assert s.request_plan_notes().len() == 1
+    let other_host = RequestPlanOwner {
+        host: "host-b", endpoint: "https://example.test", client: "client-a", epoch: 9
+    }
+    s.request_plan_set_owner(other_host)
+    assert s.request_plan_notes().is_empty() && !s.review_available
+    assert s.drafts.slots.is_empty() && s.request_id.is_empty()
+    let other_endpoint = RequestPlanOwner {
+        host: "host-b", endpoint: "https://other.example.test", client: "client-a", epoch: 9
+    }
+    s.request_plan_set_owner(other_endpoint)
+    assert s.drafts.slots.is_empty()
+    let attached = rpf_state_default()
+    assert attached.request_plan_open_review()
+    rpf_click(mut attached, 2)
+    rpf_add(mut attached, "principal draft")
+    let replacement = RequestPlanOwner {
+        host: "host-a", endpoint: "https://example.test", client: "client-b", epoch: 1
+    }
+    assert attached.request_plan_attach(replacement, "plan-thread", rpf_request(rpf_plan()), true)
+    assert attached.request_plan_notes().is_empty() && attached.drafts.slots.is_empty()
+}
+
+test "request plan flow: arbitrary many notes stay ordered and only one follow-up is emitted" (seed: u64) {
+    let s = rpf_state_default()
+    assert s.request_plan_open_review()
+    let count = 1 + seed % 4
+    let expected: Vec<str> = []
+    for i in 0..count {
+        let line = 1 + (seed + i * 3) % 3
+        rpf_click(mut s, line)
+        let text = "feedback $i line $line 🚀"
+        rpf_add(mut s, text)
+        expected.push(text)
+    }
+    let stored = s.request_plan_notes()
+    assert stored.len() == count
+    assert s.request_plan_status_label() == protocol.request_plan_comment_status(count)
+    assert s.request_plan_ordered_notes().len() == count
+    assert s.request_plan_request_revision()
+    let resolves = s.request_plan_take_flow_effects()
+    assert resolves.len() == 1 && resolves[0].kind == .Resolve
+    assert s.request_plan_resolve_result(1, true)
+    let sends = s.request_plan_take_flow_effects()
+    assert sends.len() == 1 && sends[0].kind == .SendFeedback
+    for text in expected { assert sends[0].text.contains("Feedback: ${text}") }
+    assert !s.request_plan_request_revision()
+    assert s.request_plan_take_flow_effects().is_empty()
+    assert s.request_plan_feedback_result(1, .Succeeded)
+    assert s.request_plan_take_flow_effects().is_empty()
+}

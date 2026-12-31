@@ -1,0 +1,243 @@
+namespace protocol
+
+priv fn xp_entry(pattern: str, enabled: bool) -> ExcludeEntry {
+    ExcludeEntry { pattern: pattern.clone(), enabled: enabled }
+}
+
+
+priv fn xp_empty() -> Vec<ExcludeEntry> {
+    let out: Vec<ExcludeEntry> = []
+    move out
+}
+
+priv fn xp_one(pattern: str, enabled: bool) -> Vec<ExcludeEntry> {
+    let out: Vec<ExcludeEntry> = []
+    out.push(xp_entry(pattern, enabled))
+    move out
+}
+
+priv fn xp_two(a: str, av: bool, b: str, bv: bool) -> Vec<ExcludeEntry> {
+    let out: Vec<ExcludeEntry> = []
+    out.push(xp_entry(a, av))
+    out.push(xp_entry(b, bv))
+    move out
+}
+
+priv fn xp_has(rows: Vec<ExcludeRow>, pattern: str) -> Option<ExcludeRow> {
+    for row in rows {
+        if row.pattern == pattern { return .Some(row.clone()) }
+    }
+    .None
+}
+
+test "exclude prefs match locked defaults, ordered maps, add/remove/reset and merge rules" {
+    assert search_locked() == ["**/.git"]
+    assert search_exclude_locked("**/.git") && !search_exclude_locked("**/dist") && !search_exclude_locked("")
+    let defaults = search_defaults()
+    let expected = [
+        "**/node_modules", "**/dist", "**/build", "**/.next", "**/.turbo",
+        "**/.venv", "**/__pycache__", "**/coverage", "**/.DS_Store"
+    ]
+    assert defaults.len() == expected.len()
+    for i in 0..defaults.len() {
+        assert defaults[i].pattern == expected[i] && defaults[i].enabled
+    }
+
+    let parsed = search_exclude_entries("{\"**/node_modules\":true,\"**/generated\":true}")
+    let .Some(entries) = parsed else { assert false; return }
+    assert entries.len() == 2 && entries[0].pattern == "**/node_modules" && entries[0].enabled
+    assert entries[1].pattern == "**/generated" && entries[1].enabled
+    assert search_exclude_encode(entries) == "{\"**/node_modules\":true,\"**/generated\":true}"
+    let reordered: Vec<ExcludeEntry> = []
+    reordered.push(xp_entry("**/generated", true))
+    reordered.push(xp_entry("**/node_modules", true))
+    assert search_exclude_equal(entries, reordered)
+    assert !search_exclude_equal(entries, xp_one("**/node_modules", true))
+    assert !search_exclude_equal(entries, xp_two("**/node_modules", false, "**/generated", true))
+    let parsed_false = search_exclude_entries("{\"**/node_modules\":true,\"**/dist\":false}")
+    let .Some(with_false) = parsed_false else { assert false; return }
+    assert with_false.len() == 2 && with_false[1].pattern == "**/dist" && !with_false[1].enabled
+    assert search_exclude_encode(with_false) == "{\"**/node_modules\":true,\"**/dist\":false}"
+    for bad in ["", "[]", "{\"a\":1}", "{\"a\":\"true\"}", "{\"a\":true} trailing", "{oops"] {
+        assert search_exclude_entries(bad) is .None
+    }
+    assert search_exclude_entries("{}") is .Some(_)
+
+    let rows = search_exclude_rows(defaults, entries)
+    assert rows.len() == 11
+    assert rows[0].pattern == "**/.git" && rows[0].inherited && rows[0].locked
+    assert rows[1].pattern == "**/node_modules" && !rows[1].inherited && !rows[1].locked
+    for i in 2..10 {
+        assert rows[i].pattern == expected[i - 1] && rows[i].inherited && !rows[i].locked
+    }
+    assert rows[10].pattern == "**/generated" && !rows[10].inherited && !rows[10].locked
+    assert xp_has(rows, "**/dist") is .Some(ExcludeRow { pattern: "**/dist", inherited: true, locked: false })
+
+    let disabled_value: Vec<ExcludeEntry> = []
+    disabled_value.push(xp_entry("**/node_modules", true))
+    disabled_value.push(xp_entry("**/dist", false))
+    disabled_value.push(xp_entry("**/generated", true))
+    let disabled = search_exclude_rows(defaults, disabled_value)
+    assert disabled.len() == 10 && xp_has(disabled, "**/dist") is .None
+    assert xp_has(disabled, "**/generated") is .Some(ExcludeRow { pattern: "**/generated", inherited: false, locked: false })
+
+    let inherited_removed = search_exclude_remove(entries, defaults, "**/dist")
+    assert inherited_removed.changed
+    assert search_exclude_lookup(inherited_removed.value, "**/dist") == .Some(false)
+    assert search_exclude_encode(inherited_removed.value).ends_with("\"**/dist\":false}")
+    assert xp_has(search_exclude_rows(defaults, inherited_removed.value), "**/dist") is .None
+
+    let own_removed = search_exclude_remove(entries, defaults, "**/generated")
+    assert own_removed.changed && search_exclude_lookup(own_removed.value, "**/generated") is .None
+    assert own_removed.value.len() == 1
+
+    let overridden_removed = search_exclude_remove(entries, defaults, "**/node_modules")
+    assert overridden_removed.changed && search_exclude_lookup(overridden_removed.value, "**/node_modules") is .None
+    let restored = search_exclude_rows(defaults, overridden_removed.value)
+    assert xp_has(restored, "**/node_modules") is .Some(ExcludeRow { pattern: "**/node_modules", inherited: true, locked: false })
+
+    let locked = search_exclude_remove(entries, defaults, "**/.git")
+    assert !locked.changed && search_exclude_equal(locked.value, entries)
+    let unknown = search_exclude_remove(entries, defaults, "**/missing")
+    assert !unknown.changed && search_exclude_equal(unknown.value, entries)
+
+    let added = search_exclude_add(xp_one("**/node_modules", true), " \t**/vendor\n")
+    assert added.changed && added.value.len() == 2
+    assert added.value[1].pattern == "**/vendor" && added.value[1].enabled
+    let duplicate = search_exclude_add(added.value, "**/node_modules")
+    assert !duplicate.changed && search_exclude_equal(duplicate.value, added.value)
+    let empty = search_exclude_add(added.value, "   ")
+    assert !empty.changed && search_exclude_equal(empty.value, added.value)
+    let default_added = search_exclude_add(xp_empty(), " **/dist ")
+    assert default_added.changed && default_added.value[0].pattern == "**/dist" && default_added.value[0].enabled
+    let reenabled = search_exclude_add(xp_two("**/dist", false, "**/x", true), "**/dist")
+    assert reenabled.changed && reenabled.value.len() == 2
+    assert reenabled.value[0].pattern == "**/dist" && reenabled.value[0].enabled && reenabled.value[1].pattern == "**/x"
+
+    let reset = search_exclude_reset_override(entries, "**/node_modules")
+    assert reset.changed && search_exclude_lookup(reset.value, "**/node_modules") is .None
+    assert reset.value.len() == 1
+    let reset_missing = search_exclude_reset_override(entries, "**/ghost")
+    assert !reset_missing.changed && search_exclude_equal(reset_missing.value, entries)
+
+    let case1 = search_merge_patterns(xp_one("**/foo", true), xp_one("**/bar", true), xp_empty())
+    assert case1 == ["**/.git", "**/foo", "**/bar"]
+    let case2 = search_merge_patterns(
+        xp_two("**/node_modules", true, "**/dist", true),
+        xp_one("**/node_modules", false), xp_empty())
+    assert case2 == ["**/.git", "**/dist"]
+    let case3 = search_merge_patterns(
+        xp_one("**/node_modules", true), xp_one("**/node_modules", false),
+        xp_one("**/node_modules", true))
+    assert case3 == ["**/.git", "**/node_modules"]
+    let case4 = search_merge_patterns(xp_empty(), xp_one("**/foo", true), xp_one("**/foo", false))
+    assert case4 == ["**/.git"]
+    let case5 = search_merge_patterns(xp_empty(), xp_one("**/.git", false), xp_one("**/.git", false))
+    assert case5 == ["**/.git"]
+
+    let config = search_resolve_config(true, xp_two("**/node_modules", false, "**/extra", true), .Some(false),
+        xp_two("**/extra", false, "**/vendor", true))
+    assert !config.use_ignore_files
+    assert config.exclude_patterns.contains("**/vendor") && !config.exclude_patterns.contains("**/extra")
+    assert !config.exclude_patterns.contains("**/node_modules")
+    assert config.exclude_patterns.len() == 10 && config.exclude_patterns[0] == "**/.git"
+    let inherit = search_resolve_config(false, xp_empty(), .None, xp_empty())
+    assert !inherit.use_ignore_files && inherit.exclude_patterns.contains("**/dist") && inherit.exclude_patterns.len() == 10
+}
+
+test "exclude prefs project host fields, rich copy and deterministic map sweeps" {
+    let none = search_host_fields("")
+    assert none is .None
+    assert search_host_fields("{}") is .Some(SearchHostFields {})
+    let parsed = search_host_fields("{\"searchUseIgnoreFiles\":false,\"searchExclude\":{\"**/node_modules\":true,\"**/generated\":false},\"other\":1}")
+    let .Some(fields) = parsed else { assert false; return }
+    assert fields.has_use_ignore_files && !fields.use_ignore_files
+    assert fields.has_exclude && fields.exclude.len() == 2
+    assert fields.exclude[0].pattern == "**/node_modules" && fields.exclude[0].enabled
+    assert fields.exclude[1].pattern == "**/generated" && !fields.exclude[1].enabled
+    for bad in ["[]", "{\"searchUseIgnoreFiles\":\"false\"}", "{\"searchExclude\":[]}", "{\"searchExclude\":{\"a\":1}}", "{oops"] {
+        assert search_host_fields(bad) is .None
+    }
+
+    let local_empty = search_project("{}", false)
+    assert local_empty.available && local_empty.use_ignore_files && local_empty.exclude.is_empty()
+    assert !local_empty.has_use_ignore_files && !local_empty.has_exclude
+    let local_bad = search_project("[]", false)
+    assert local_bad.available && local_bad.use_ignore_files && local_bad.exclude.is_empty()
+    let remote_empty = search_project("{}", true)
+    assert !remote_empty.available
+    let remote_empty_raw = search_project("", true)
+    assert !remote_empty_raw.available
+    let remote_missing_one = search_project("{\"searchUseIgnoreFiles\":true}", true)
+    assert !remote_missing_one.available
+    let remote_ok = search_project("{\"searchUseIgnoreFiles\":true,\"searchExclude\":{\"**/vendor\":true}}", true)
+    assert remote_ok.available && remote_ok.use_ignore_files && remote_ok.has_exclude
+    assert remote_ok.exclude.len() == 1 && remote_ok.exclude[0].pattern == "**/vendor"
+    let local_partial = search_project("{\"searchExclude\":{\"**/vendor\":true}}", false)
+    assert local_partial.available && local_partial.use_ignore_files && local_partial.exclude.len() == 1
+
+    assert search_note_plain("When enabled, search respects <0>.gitignore</0> entries.") == "When enabled, search respects .gitignore entries."
+    assert search_note_plain("有効にすると、検索では <0>.gitignore</0> エントリが尊重されます。") == "有効にすると、検索では .gitignore エントリが尊重されます。"
+    assert search_note_plain("plain 1 < 2 > 0") == "plain 1 < 2 > 0"
+    assert search_note_plain("<0>a</0><12>b</12>") == "ab"
+    let parts = search_note_parts("When enabled, search respects <0>.gitignore</0> entries.")
+    assert parts.len() == 3
+    assert parts[0].text == "When enabled, search respects " && !parts[0].code
+    assert parts[1].text == ".gitignore" && parts[1].code
+    assert parts[2].text == " entries." && !parts[2].code
+    let bare = search_note_parts("plain 1 < 2 > 0")
+    assert bare.len() == 1 && bare[0].text == "plain 1 < 2 > 0" && !bare[0].code
+
+    let seed = 4242u64
+    for _i in 0..96u64 {
+        seed = (seed * 1103515245u64 + 12345u64) & 0x7fffffffu64
+        let mask = seed % 512u64
+        let defaults = search_defaults()
+        let value: Vec<ExcludeEntry> = []
+        for bit in 0..9u64 {
+            let choice = (mask >> bit) & 3u64
+            if choice == 0 { continue }
+            let entry = defaults[bit]
+            if choice == 1 { value.push(xp_entry(entry.pattern, true)) }
+            else if choice == 2 { value.push(xp_entry(entry.pattern, false)) }
+            else { value.push(xp_entry(entry.pattern, true)) }
+        }
+        if (mask & 256u64) != 0 { value.push(xp_entry("**/generated", true)) }
+        if (mask & 128u64) != 0 { value.push(xp_entry("**/extra-$mask", false)) }
+        let encoded = search_exclude_encode(value)
+        let parsed_back = search_exclude_entries(encoded)
+        let .Some(roundtrip) = parsed_back else { assert false; return }
+        assert search_exclude_equal(value, roundtrip)
+        let rows = search_exclude_rows(defaults, value)
+        assert !rows.is_empty() && rows[0].pattern == "**/.git" && rows[0].locked && rows[0].inherited
+        let seen = Set.new<str>()
+        for row in rows.clone() {
+            assert seen.insert(row.pattern.clone())
+            if row.locked {
+                assert row.pattern == "**/.git"
+            } else {
+                let own = search_exclude_lookup(value, row.pattern)
+                assert own != .Some(false)
+                assert row.inherited == (own is .None)
+            }
+        }
+        let hash = seed % 9u64
+        let own_before = search_exclude_lookup(value, defaults[hash].pattern.clone())
+        let remove = search_exclude_remove(value, defaults, defaults[hash].pattern.clone())
+        if remove.changed {
+            let lookup = search_exclude_lookup(remove.value, defaults[hash].pattern.clone())
+            if own_before is .None {
+                assert lookup == .Some(false)
+            } else {
+                assert lookup is .None
+            }
+        }
+        let added = search_exclude_add(value, " **/loop-$hash ")
+        assert added.changed
+        let added_row = search_exclude_lookup(added.value, "**/loop-$hash")
+        assert added_row == .Some(true)
+        let removed_new = search_exclude_remove(added.value, defaults, "**/loop-$hash")
+        assert removed_new.changed && search_exclude_lookup(removed_new.value, "**/loop-$hash") is .None
+        assert search_exclude_lookup(removed_new.value, defaults[hash].pattern.clone()) == search_exclude_lookup(value, defaults[hash].pattern.clone())
+    }
+}

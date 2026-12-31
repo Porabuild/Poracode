@@ -1,0 +1,264 @@
+namespace state
+
+/// A repository view is a projection. Only a host receipt followed by a host
+/// read can move files between staged and unstaged or change the current HEAD.
+pub struct Repository {
+    pub host: str = ""
+    pub project: str = ""
+    pub worktree: str = ""
+    pub location: str = ""
+    pub snapshot: protocol.RepoSnapshot = protocol.RepoSnapshot {}
+    pub patch: Patch = Patch {}
+    pub revision: u64 = 0
+    pub loading: bool = false
+    pub activity: str = ""
+    pub failure: str = ""
+    pub status: u64 = 0
+    pub commit_hash: str = ""
+    pub commit_message: str = ""
+    pub created: str = ""
+    pub generated: str = ""
+    pub active: u64 = 0
+    pub refreshing: bool = false
+    pub dirty: bool = false
+    priv selected: str = ""
+    priv staged: bool = false
+    priv owner: u64 = 0
+    priv journal_epoch: u64 = 0
+    priv bound: u64 = 0
+}
+
+/// Drop a projection without cancelling a command that the user already
+/// submitted. Old reads must not keep a receipt or repaint the new project.
+pub fn Repository.detach(mut repo:Repository,mut s:Connection) {
+    if repo.active!=0 && repo.host==s.host_id {
+        if repo.journal_epoch!=s.epoch {s.retire_epoch(repo.active,repo.journal_epoch)}
+        else if repo.refreshing {let _=s.retract(repo.active)}
+        else {s.release_read(repo.active)}
+    }
+    repo=Repository {}
+}
+
+pub fn Repository.target(mut repo: Repository, host: str, project: Project, worktree: str)
+    fails { std.json.Bad, protocol.Rejection } {
+    if project.id.is_empty() || host.is_empty() { fail .Invalid }
+    if repo.host == host && repo.project == project.id && repo.worktree == worktree { return }
+    let place = protocol.location(std.json.Cursor.new(project.location))?
+    let address = project.location.clone()
+    if !worktree.is_empty() && worktree != place.path {
+        if place.kind == "wsl" {
+            if !worktree.starts_with("/") || !place.unc.ends_with(place.path.replace("/", "\\")) { fail .Invalid }
+            let prefix = place.unc[0..place.unc.len() - place.path.len()].clone()
+            let unc = move prefix
+            unc.push(worktree.replace("/", "\\"))
+            address = merge(address, "{\"linuxPath\":${std.json.encode(worktree)},\"uncPath\":${std.json.encode(unc)}}")?
+        } else {
+            address = merge(address, "{\"path\":${std.json.encode(worktree)}}")?
+        }
+    }
+    let active = if host == repo.host { repo.active } else { 0u64 }
+    repo = Repository {
+        host: host.clone(), project: project.id.clone(), worktree: worktree.clone(), location: move address
+        bound: repo.bound + 1, active, loading: active != 0, dirty: true, revision: repo.revision + 1
+        journal_epoch: if active==0 {0u64} else {repo.journal_epoch}
+    }
+}
+
+priv fn operate(mut repo: Repository, mut s: Connection, operation: str, fields: str)
+    -> bool {
+    if repo.host != s.host_id || repo.project.is_empty() || repo.active != 0 || !s.can_call(operation) { return false }
+    let payload = "{\"projectLocation\":${repo.location}$fields}"
+    let ticket: Option<u64> = try s.call(operation, payload)
+    let .Some(token) = ticket else { return false }
+    repo.owner = repo.bound
+    repo.journal_epoch = s.epoch
+    repo.active = token
+    repo.loading = true
+    repo.activity = operation.clone()
+    repo.failure = ""
+    repo.status = 0
+    true
+}
+
+pub fn Repository.refresh(mut repo: Repository, mut s: Connection) -> bool {
+    if !operate(mut repo, mut s, "gitProjectSnapshot", ",\"includeGhCheck\":false") { return false }
+    repo.refreshing = true
+    repo.dirty = false
+    true
+}
+
+pub fn Repository.diff(mut repo: Repository, mut s: Connection, file: protocol.FileChange) -> bool {
+    if file.path.is_empty() { return false }
+    if !operate(mut repo, mut s, "getGitDiff", ",\"filePath\":${std.json.encode(file.path)},\"staged\":${std.json.encode(file.staged)}") { return false }
+    repo.selected = file.path.clone()
+    repo.staged = file.staged
+    true
+}
+
+/// Fetch matching sources only on demand. A client cannot supply an
+/// arbitrary path or replace the selected staged side while this is pending.
+pub fn Repository.expand(mut repo:Repository,mut s:Connection,revision:u64) -> bool {
+    if revision!=repo.revision || repo.loading || repo.dirty || !repo.patch.has_hidden_context() ||
+        repo.journal_epoch!=s.epoch || repo.host!=s.host_id {return false}
+    if !repo.patch.doc.partial {
+        let version=repo.patch.doc.revision
+        return repo.patch.doc.expand_unchanged(version)??false
+    }
+    let path=repo.patch.path
+    let staged=repo.patch.staged
+    let fields=",\"filePath\":${std.json.encode(path)},\"staged\":${std.json.encode(staged)}"
+    operate(mut repo,mut s,"getGitFileContent",fields)
+}
+
+pub fn Repository.toggle(mut repo: Repository, mut s: Connection, file: protocol.FileChange) -> bool {
+    if file.path.is_empty() { return false }
+    let name = if file.staged { "gitUnstage" } else { "gitStage" }
+    operate(mut repo, mut s, name, ",\"filePath\":${std.json.encode(file.path)}")
+}
+
+pub fn Repository.all(mut repo: Repository, mut s: Connection, stage: bool) -> bool {
+    operate(mut repo, mut s, if stage { "gitStageAll" } else { "gitUnstageAll" }, "")
+}
+
+pub fn Repository.commit(mut repo: Repository, mut s: Connection, message: str, add_all: bool) -> bool {
+    let current = repo.snapshot.status
+    if message.trim_view().is_empty() || !current.conflicts.is_empty() ||
+        (current.staged.is_empty() && (!add_all || current.unstaged.is_empty())) { return false }
+    operate(mut repo, mut s, "gitCommit", ",\"message\":${std.json.encode(message)},\"addAll\":${std.json.encode(add_all)}")
+}
+
+pub fn Repository.revert(mut repo: Repository, mut s: Connection, file: str) -> bool {
+    if file.is_empty() { return operate(mut repo, mut s, "gitRevertAll", "") }
+    operate(mut repo, mut s, "gitRevert", ",\"filePath\":${std.json.encode(file)}")
+}
+
+pub fn Repository.generate(mut repo: Repository, mut s: Connection, provider: str, selection: str) -> bool {
+    if provider.is_empty() { return false }
+    let opts = ",\"agentKind\":${std.json.encode(provider)}"
+    if !selection.is_empty() {
+        let valid: Option<std.json.Value> = try std.json.Value.parse(selection)
+        let .Some(choice) = valid else { return false }
+        if !choice.is_object() { return false }
+        opts.push(",\"selection\":${choice.encode()}")
+    }
+    repo.generated = ""
+    operate(mut repo, mut s, "generateCommitMessage", opts)
+}
+
+pub fn Repository.checkout(mut repo: Repository, mut s: Connection, branch: str, create: bool) -> bool {
+    if branch.trim_view().is_empty() { return false }
+    operate(mut repo, mut s, "gitSwitchBranch", ",\"branch\":${std.json.encode(branch)},\"createNew\":${std.json.encode(create)}")
+}
+
+pub fn Repository.add_worktree(mut repo: Repository, mut s: Connection, options: protocol.NewWorktree) -> bool {
+    let .Ok(fields) = try options.fields() else { return false }
+    operate(mut repo, mut s, "gitAddWorktree", fields)
+}
+
+pub fn Repository.remove_worktree(mut repo: Repository, mut s: Connection, tree: protocol.Worktree) -> bool {
+    if tree.main || tree.path.is_empty() || tree.name.is_empty() || repo.worktree == tree.path { return false }
+    let path = std.json.encode(tree.path)
+    let name = std.json.encode(tree.name)
+    operate(mut repo, mut s, "gitRemoveWorktree", ",\"path\":$path,\"expectedBranch\":$name,\"force\":false,\"deleteBranch\":false")
+}
+
+pub fn Repository.sync_action(mut repo: Repository, mut s: Connection, name: str) -> bool {
+    match name {
+        "gitFetch" | "gitPull" | "gitPullRebase" | "gitPush" | "gitSync" | "gitSyncRebase" | "gitInit" =>
+            operate(mut repo, mut s, name, "")
+        _ => false
+    }
+}
+
+priv fn publish(mut repo: Repository, receipt: Receipt) fails { std.json.Bad, protocol.Rejection } {
+    let body = std.json.Cursor.new(receipt.data)
+    match receipt.name {
+        "gitProjectSnapshot" => {
+            repo.snapshot = protocol.project_snapshot(body)?
+            if repo.snapshot.status.repo && !repo.snapshot.status.full { repo.refreshing = true }
+        }
+        "getGitStatus" => repo.snapshot.status = protocol.git_status(body)?
+        "getGitDiff" => repo.patch = Patch.parse(repo.selected, repo.staged, body.field("diff")?.as_str()?)?
+        "getGitFileContent" => {
+            if repo.dirty || !repo.patch.doc.partial {fail .Stale}
+            repo.patch.hydrate(body)?
+        }
+        "generateCommitMessage" => repo.generated = body.field("message")?.as_str()?
+        "gitCommit" => {
+            let hash = protocol.required(body, "hash")?
+            let message = body.field("message")?.as_str()?
+            repo.commit_hash = move hash
+            repo.commit_message = move message
+            repo.patch = Patch {}
+            repo.dirty = true
+        }
+        "gitAddWorktree" => { repo.created = protocol.required(body, "path")?; repo.dirty = true }
+        "gitStage" | "gitUnstage" | "gitStageAll" | "gitUnstageAll" | "gitRevert" | "gitRevertAll" |
+        "gitSwitchBranch" | "gitRemoveWorktree" | "gitPull" | "gitPullRebase" | "gitFetch" |
+        "gitPush" | "gitSync" | "gitSyncRebase" | "gitInit" => {
+            repo.patch = Patch {}
+            repo.dirty = true
+        }
+        _ => fail .Invalid
+    }
+    repo.revision += 1
+}
+
+/// Process at most one completion per delivery. Authoritative re-reads may
+/// follow mutations. Transport errors never trigger automatic write retries.
+pub fn Repository.update(mut repo: Repository, mut s: Connection) {
+    if repo.host.is_empty() || repo.host != s.host_id { return }
+    // A re-pair can reuse a request ID. Retire only old receipts and
+    // rebuild the projection from this connection, never replay a write.
+    if repo.journal_epoch!=0 && repo.journal_epoch!=s.epoch {
+        s.retire_epoch(repo.active,repo.journal_epoch)
+        repo.active=0
+        repo.activity=""
+        repo.loading=false
+        repo.refreshing=false
+        repo.snapshot=protocol.RepoSnapshot {}
+        repo.patch=Patch {}
+        repo.generated=""
+        repo.commit_hash=""
+        repo.commit_message=""
+        repo.revision+=1
+        repo.bound+=1
+        repo.dirty=true
+        repo.journal_epoch=s.epoch
+    }
+    if repo.active != 0 {
+        let .Some(result) = s.receipt(repo.active) else { return }
+        repo.active = 0
+        repo.loading = false
+        repo.refreshing = false
+        repo.activity = ""
+        if repo.owner == repo.bound {
+            repo.status = result.code
+            if result.ok() {
+                repo.failure=""
+                let saved: Option<()> = try publish(mut repo, result)
+                if saved.is_none() {
+                    if repo.dirty {let _=repo.refresh(mut s)}
+                    repo.failure = "invalid-result"
+                    return
+                }
+            } else {
+                repo.dirty = repo.dirty || (result.possibly_applied() && result.name!="getGitStatus" &&
+                    result.name!="gitProjectSnapshot" && result.name!="getGitDiff" && result.name!="getGitFileContent" && result.name!="generateCommitMessage")
+                // The event loop sleeps on idle. Queue the read immediately
+                // and retain the original failure until the reply arrives.
+                if repo.dirty {let _=repo.refresh(mut s)}
+                repo.failure=result.error.clone()
+                repo.status=result.code
+                return
+            }
+        }
+    }
+    if repo.dirty {
+        let _ = repo.refresh(mut s)
+    } else if repo.refreshing {
+        repo.refreshing = operate(mut repo, mut s, "getGitStatus", ",\"detail\":\"full\"")
+    }
+}
+
+pub fn Repository.new() -> Repository { Repository {} }

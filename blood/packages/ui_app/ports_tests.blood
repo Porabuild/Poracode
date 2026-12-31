@@ -1,0 +1,221 @@
+namespace ui_app
+
+priv fn ports_fixture(surface:Surface,mode:str) -> Model needs {std.sys.Fs}
+    fails {protocol.InvalidLink,protocol.Rejection,std.sys.IoError,std.Malformed,std.json.Bad} {
+    let m=attachment_editor(surface)?
+    m.connection.scopes=protocol.ALL_SCOPES
+    if mode=="readonly" {m.connection.scopes=m.connection.scopes & (protocol.ALL_SCOPES ^ protocol.scope_bit("ports:forward"))}
+    if m.connection.descriptor is .Some(host) {
+        let copy=host.clone()
+        copy.browser_forward=.Some(mode!="unavailable")
+        m.connection.descriptor=.Some(move copy)
+    }
+    m.managed=mode=="local"
+    m.remote_session=!m.managed
+    m.port_action(.Show(mode=="phone"))
+    move m
+}
+
+priv const PORT_BASIC:str=r#"{"detected":[{"port":3000,"protocol":"http","label":"Frontend"}],"forwards":[]}"#
+priv const PORT_ACTIVE:str=r#"{"detected":[{"port":3000,"protocol":"http","label":"Frontend"}],"forwards":[{"id":"one","targetPort":3000,"listenPort":4400,"createdAt":13}]}"#
+priv const PORT_LOCAL:str=r#"{"ports":[{"port":9000,"address":"127.0.0.1","url":"http://127.0.0.1:9000","pid":211,"processName":"Preview","processStartedAt":"birth","canClose":true},{"port":9500,"address":"::1","url":"http://[::1]:9500","pid":null,"processName":null,"processStartedAt":null,"canClose":false}]}"#
+
+priv fn port_snapshot(mut m:Model,raw:str) -> bool {
+    let .Some(read)=m.connection.take() else {return false}
+    assert read.operation=="ports-read" && read.path=="/api/ports"
+    if !m.connection.accept(read,200,raw,"") {return false}
+    m.reconcile_ports()
+    true
+}
+
+test "compact forwarding exposes bottom actions, replaces detected rows and mints a fresh entry per gesture" {
+    let m=provide {std.sys.Host} {ports_fixture(.Browser,"phone")?}
+    assert m.ports.open && !m.ports.local && m.ports.header.refresh.loading
+    assert port_snapshot(mut m,PORT_BASIC)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
+    h.redraw()
+    let base="surface/ports"
+    let path="$base/panel/body"
+    let .Some(refresh)=h.find("$base/bottom/refresh/action") else {assert false;return}
+    let .Some(add)=h.find("$base/bottom/forward/action") else {assert false;return}
+    assert refresh.x<20.0 && refresh.y>760.0 && add.x>320.0 && add.y==refresh.y && refresh.w==44.0 && add.w==44.0
+    assert h.find("$base/panel/top/refresh/action").is_none()
+    let key="$path/detected/#0/row/target"
+    assert h.speak(key).contains("localhost:3000") && h.click(key)
+    let .Some(req)=h.model.connection.take() else {assert false;return}
+    assert req.operation=="port-forward" && req.body==r#"{"targetPort":3000}"#
+    let forward=r#"{"forward":{"id":"one","targetPort":3000,"listenPort":4400,"createdAt":13},"enterPath":"/forward/one/enter?fwt=first","connectTicket":"unused"}"#
+    assert h.model.connection.accept(req,200,forward,"")
+    h.model.reconcile_ports()
+    let .Some(.OpenExternalBrowser {id,url})=h.model.ports.take_effect(h.model.connection) else {assert false;return}
+    assert url=="https://example.test/relay/forward/one/enter?fwt=first"
+    h.model.port_result(id,.Open,false)
+    assert h.model.ports.data.forward.forwards.len()==1 && !h.model.ports.toast.is_empty()
+    h.model.port_action(.DismissToast)
+    assert port_snapshot(mut h.model,PORT_ACTIVE)
+    h.redraw()
+    assert h.find(key).is_none() && h.model.ports.take_effect(h.model.connection).is_none()
+    let active="$path/active/#0"
+    assert h.speak("$active/row/target").contains("Port 3000")
+    assert h.click("$active/options/action")
+    h.redraw()
+    let _=h.settle(220)
+    let menu="surface/port-actions/place/panel"
+    assert h.find("$menu/raw/action").is_none()
+    assert !port_menu_command(poraui.scene.id("$menu/copy/action"))
+    assert h.click("$menu/copy/action")
+    assert h.model.ports.data.forward.copying_id=="one"
+    let .Some(fresh)=h.model.connection.take() else {assert false;return}
+    assert fresh.operation=="port-enter" && fresh.body==r#"{"id":"one"}"#
+    assert h.model.connection.accept(fresh,200,r#"{"enterPath":"/forward/one/enter?fwt=second"}"#,"")
+    h.model.reconcile_ports()
+    let .Some(.CopyText {id:second,text})=h.model.ports.take_effect(h.model.connection) else {assert false;return}
+    assert text=="https://example.test/relay/forward/one/enter?fwt=second" && second!=id
+    h.model.port_result(second,.Copy,true)
+    assert h.model.ports.toast=="Copied" && h.model.ports.modal()
+    h.model.port_action(.DismissToast)
+    h.redraw()
+    let _=h.settle(220)
+    assert h.click("$menu/stop/action")
+    let .Some(stop)=h.model.connection.take() else {assert false;return}
+    assert stop.operation=="port-unforward" && stop.body==r#"{"id":"one"}"#
+    assert h.model.connection.accept(stop,200,r#"{"ok":true}"#,"")
+    h.model.reconcile_ports()
+    assert !h.model.ports.modal() && port_snapshot(mut h.model,PORT_BASIC)
+    h.redraw()
+    let _=h.settle(220)
+    assert h.find(key).is_some() && h.click("$base/top/back/action")
+    assert !h.model.ports.open && h.model.connection.receipts_idle()
+}
+
+test "header refresh and manual forwarding stay on the paired desktop panel with validated numeric input" {
+    let m=provide {std.sys.Host} {ports_fixture(.Browser,"paired")?}
+    assert port_snapshot(mut m,PORT_BASIC)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+    h.redraw()
+    let base="surface/workspace/ports"
+    let .Some(panel)=h.find(base) else {assert false;return}
+    assert panel.x==960.0 && panel.w==480.0
+    assert h.find("$base/bottom").is_none()
+    assert h.click("$base/panel/top/refresh/action")
+    assert h.model.ports.header.refresh.loading && port_snapshot(mut h.model,PORT_ACTIVE)
+    h.redraw()
+    assert h.click("$base/panel/top/forward/action")
+    h.redraw()
+    let sheet="surface/forward/place/panel"
+    let input="$sheet/port/edit"
+    let submit="$sheet/buttons/submit/action"
+    let _=h.settle(200)
+    assert h.find(input).is_some() && h.find(submit).is_some()
+    for bad in ["0","65536","1e3","no port","3 002"] {
+        h.model.port_action(.Edit(bad.clone()))
+        h.redraw()
+        assert !h.model.ports.remote_view.manual.valid
+        assert ((h.flags(submit)??0u8)&ui.DISABLED)!=0
+        assert h.model.connection.take().is_none()
+    }
+    h.model.port_action(.Edit("8080"))
+    h.redraw()
+    assert ((h.flags(submit)??255u8)&ui.DISABLED)==0
+    h.input(.Focus(poraui.scene.id(input)))
+    h.input(.Key {key:.Enter})
+    let .Some(req)=h.model.connection.take() else {assert false;return}
+    assert req.operation=="port-forward" && req.body==r#"{"targetPort":8080}"#
+    assert !h.model.ports.modal() && !h.model.git.visible
+}
+
+test "scope narrowing and session replacement clear controls and never turn a stale pointer into a host mutation" {
+    let m=provide {std.sys.Host} {ports_fixture(.Browser,"readonly")?}
+    assert m.ports.remote_view.kind==.NoScope && !m.ports.local
+    assert m.ports.header.forward.is_none() && m.ports.header.refresh.disabled
+    assert m.connection.take().is_none()
+    let action=state.PortTarget {revision:m.ports.revision,operation:.Manual}
+    assert !m.ports.act(mut m.connection,m.catalog,action)
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.port_action(.Show(true))
+    assert port_snapshot(mut m,PORT_ACTIVE)
+    let old=state.PortTarget {revision:m.ports.revision,operation:.Menu}
+    m.port_action(.Act(state.PortTarget {revision:m.ports.revision,operation:.Refresh}))
+    assert port_snapshot(mut m,PORT_ACTIVE)
+    assert !m.ports.act(mut m.connection,m.catalog,old)
+    assert !m.ports.modal()
+    let current=state.PortTarget {revision:m.ports.revision,operation:.Open}
+    m.port_action(.Act(current))
+    let .Some(read)=m.connection.take() else {assert false;return}
+    assert read.operation=="port-enter"
+    m.connection.nonce="replacement"
+    m.reconcile_ports()
+    assert !m.ports.open && m.ports.take_effect(m.connection).is_none()
+    assert m.connection.take().is_none()
+}
+
+test "a managed listener requires confirmation with a stable identity and a failed close requests another scan" {
+    let m=provide {std.sys.Host} {ports_fixture(.Desktop,"local")?}
+    let .Some(read)=m.ports.next_device(m.connection) else {assert false;return}
+    assert read.kind==.List && m.ports.header.forward.is_none() && m.connection.take().is_none()
+    assert m.ports.device_result(m.connection,read.id,.List,PORT_LOCAL)
+    m.reconcile_ports()
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+    h.redraw()
+    let base="surface/workspace/ports/panel/body/active"
+    let target="surface/port-actions/place/panel/items/close/action"
+    assert h.speak("$base/#0/row/target").contains("127.0.0.1:9000")
+    assert h.click("$base/#1/options/action")
+    h.redraw()
+    let _=h.settle(200)
+    assert port_menu_command(poraui.scene.id(target))
+    assert h.model.ports.local_view.menu_items.len()==4
+    assert h.model.ports.local_view.menu_items[3].disabled && h.find(target).is_some()
+    assert ((h.flags(target)??0u8)&ui.DISABLED)!=0
+    h.input(.Key {key:.Escape})
+    h.redraw()
+    assert h.click("$base/#0/options/action")
+    h.redraw()
+    let _=h.settle(200)
+    assert h.click(target)
+    h.redraw()
+    let _=h.settle(200)
+    let modal="surface/close-port/place/panel"
+    assert h.speak("$modal/description").contains("Preview (PID 211)")
+    assert h.model.ports.next_device(h.model.connection).is_none()
+    assert h.click("$modal/buttons/confirm/action")
+    let .Some(close)=h.model.ports.next_device(h.model.connection) else {assert false;return}
+    assert close.kind==.Close && close.target.port==9000 && close.target.pid==211
+    assert close.target.address=="127.0.0.1" && close.target.process_started_at=="birth"
+    assert h.model.ports.device_result(h.model.connection,close.id,.Close,"retained")
+    h.model.reconcile_ports()
+    assert h.model.ports.severity==.Warning && h.model.ports.header.refresh.loading
+    assert h.model.ports.local_view.rows.len()==2
+    let .Some(verify)=h.model.ports.next_device(h.model.connection) else {assert false;return}
+    assert verify.kind==.List && verify.id!=read.id
+    h.model.port_action(.Close)
+    assert !h.model.ports.device_result(h.model.connection,verify.id,.List,PORT_LOCAL)
+    assert h.model.connection.take().is_none()
+}
+
+test "a document stays in the center while opening, refreshing and hiding the Ports panel" {
+    let model=provide {std.sys.Host} {ports_fixture(.Browser,"paired")?}
+    assert port_snapshot(mut model,PORT_BASIC)
+    model.open_editor("README.md",.Modal)
+    let .Some(read)=model.connection.take() else {assert false;return}
+    assert protocol.call_name(read.body)?=="readProjectFile"
+    assert model.connection.accept(read,200,r#"{"result":{"path":"README.md","status":"ready","content":"unsaved text","modifiedAtMs":12}}"#,"")
+    model.update_editor()
+    assert model.explorer.session.ready() && model.ports.open
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    h.redraw()
+    let _=h.settle(110)
+    let pane="surface/workspace/ports"
+    let .Some(center)=h.find("surface/workspace/body/source") else {assert false;return}
+    let .Some(side)=h.find(pane) else {assert false;return}
+    assert center.x==350.0 && center.x+center.w==side.x && side.x+side.w==1440.0
+    assert h.click("$pane/panel/top/refresh/action")
+    assert h.model.ports.header.refresh.loading && port_snapshot(mut h.model,PORT_ACTIVE)
+    h.redraw()
+    assert h.model.explorer.session.ready() && h.model.explorer.editor.value()=="unsaved text"
+    assert h.click("$pane/tabs/end/close/action")
+    h.redraw()
+    assert !h.model.ports.open && h.model.explorer.session.ready()
+    let .Some(wide)=h.find("surface/workspace/body/source") else {assert false;return}
+    assert wide.x==center.x && wide.w==1090.0
+}

@@ -1,0 +1,239 @@
+namespace state
+
+priv fn li_item_id(mut s: LaunchIntent, tag: str) -> str {
+    let value = if s.scope.is_empty() { "${tag}-${s.next_item}" } else { "${tag}-${s.scope}-${s.next_item}" }
+    s.next_item += 1
+    move value
+}
+
+priv fn li_command_id(mut s: LaunchIntent, tag: str) -> str {
+    let value = if s.scope.is_empty() { "launch-${tag}-${s.next_command}" } else { "launch-${tag}-${s.scope}-${s.next_command}" }
+    s.next_command += 1
+    move value
+}
+
+priv fn li_thread_can_resume(thread: Thread) -> bool {
+    if thread.raw.is_empty() { return false }
+    let row = std.json.Cursor.new(thread.raw)
+    row.bool_or("canResumeWithConfig", false) ?? false
+}
+
+priv fn li_thread_can_resume_option(thread: Thread) -> Option<bool> {
+    if thread.raw.is_empty() { return .None }
+    let row = std.json.Cursor.new(thread.raw)
+    let field_opt = row.get_field("canResumeWithConfig") catch { std.json.Bad { .. } => .None }
+    let .Some(field) = field_opt else { return .None }
+    let kind = field.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Bool) { return .None }
+    let value = field.as_bool() catch { std.json.Bad { .. } => return .None }
+    .Some(value)
+}
+
+priv fn li_has_sendable(prompt: str, segments: Vec<protocol.PromptSegment>) -> bool {
+    if !protocol.trim_js(prompt).is_empty() { return true }
+    segments.any { segment => segment.kind == "attachment" }
+}
+
+priv fn li_content_json(prompt: str, segments: Vec<protocol.PromptSegment>) -> str {
+    let out = "["
+    let added = false
+    if segments.is_empty() {
+        if !protocol.trim_js(prompt).is_empty() {
+            out.push("{\"kind\":\"text\",\"text\":${std.json.encode(prompt)}}")
+            added = true
+        }
+    } else {
+        for segment in segments {
+            let block = ""
+            if segment.kind == "text" {
+                if !segment.content.is_empty() {
+                    block = "{\"kind\":\"text\",\"text\":${std.json.encode(segment.content)}}"
+                }
+            } else if segment.kind == "thread" {
+                block = "{\"kind\":\"thread\",\"threadId\":${std.json.encode(segment.thread_id)},\"title\":${std.json.encode(segment.title)}}"
+            } else if segment.kind == "attachment" {
+                let extra = if segment.has_mime || !segment.mime_type.is_empty() {
+                    ",\"mimeType\":${std.json.encode(segment.mime_type)}"
+                } else { "" }
+                block = "{\"kind\":\"file\",\"path\":${std.json.encode(segment.path)}$extra}"
+            } else if segment.kind == "file" {
+                block = "{\"kind\":\"file\",\"path\":${std.json.encode(segment.path)}}"
+            }
+            if block.is_empty() { continue }
+            if added { out.push(",") }
+            out.push(block)
+            added = true
+        }
+        if !added && !protocol.trim_js(prompt).is_empty() {
+            out.push("{\"kind\":\"text\",\"text\":${std.json.encode(prompt)}}")
+        }
+    }
+    out.push("]")
+    move out
+}
+
+priv fn li_config_model(config: str) -> str {
+    protocol.model_choice_config_parse(config).model
+}
+
+priv fn li_emit_optimistic(mut s: LaunchIntent, thread_id: str, item_id: str, prompt: str,
+    segments: Vec<protocol.PromptSegment>, config: str, automatic: bool) {
+    let content = li_content_json(prompt, segments)
+    let model = li_config_model(config)
+    let payload = "{\"content\":$content"
+    if !model.is_empty() { payload.push(",\"model\":${std.json.encode(model)}") }
+    if automatic { payload.push(",\"automatic\":true") }
+    payload.push("}")
+    let started = "{\"type\":\"item.started\",\"threadId\":${std.json.encode(thread_id)},\"itemId\":${std.json.encode(item_id)},\"itemType\":\"user_message\",\"payload\":$payload}"
+    let completed = "{\"type\":\"item.completed\",\"threadId\":${std.json.encode(thread_id)},\"itemId\":${std.json.encode(item_id)}}"
+    s.effects.events.push(LaunchOptimisticEvent {
+        thread: thread_id.clone(), kind: "item.started", item_id: item_id.clone(),
+        item_type: "user_message", payload_json: payload, json: started
+    })
+    s.effects.events.push(LaunchOptimisticEvent {
+        thread: thread_id.clone(), kind: "item.completed", item_id: item_id.clone(), json: completed
+    })
+}
+
+priv fn li_emit_working(mut s: LaunchIntent, thread_id: str, thread: Thread,
+    session_ref: str) {
+    let can_resume = li_thread_can_resume_option(thread)
+    s.effects.runtime_updates.push(LaunchRuntimeUpdate {
+        thread: thread_id.clone(), status: "working", attention: "working",
+        can_resume_with_config: can_resume, session_ref: session_ref.clone()
+    })
+}
+
+priv fn li_recent_model(mut s: LaunchIntent, host: LaunchHost, agent_kind: str,
+    config: str, presentation: str) {
+    let parsed = protocol.model_choice_config_parse(config)
+    if parsed.model.is_empty() { return }
+    let crew_id = ""
+    let has_crew = false
+    if host.kind != .Paired && parsed.crew is .Some(crew) {
+        let binding = protocol.crew_policy_binding_from_config(crew)
+        if binding is .Some(bound) {
+            if bound.crew_id is .Some(id) {
+                crew_id = id.clone()
+                has_crew = true
+            }
+        }
+    }
+    let effort = parsed.effort.clone() ?? ""
+    let has_effort = parsed.effort is .Some(_)
+    let fast = parsed.fast ?? false
+    let has_fast = parsed.fast is .Some(_)
+    s.effects.recent_models.push(LaunchRecentModel {
+        agent_kind: agent_kind.clone(), model: parsed.model.clone(), presentation: presentation.clone(),
+        effort: effort, has_effort: has_effort, fast: fast, has_fast: has_fast,
+        crew_id: crew_id, has_crew: has_crew
+    })
+}
+
+priv fn li_note(mut s: LaunchIntent, code: str, message: str) {
+    s.effects.notices.push(LaunchNotice {
+        kind: "warning", code: code.clone(), message: message.clone()
+    })
+}
+
+priv fn li_mark_thread_failed(mut s: LaunchIntent, thread_id: str, message: str,
+    current: Option<Thread>) {
+    let can_resume = false
+    if current is .Some(thread) {
+        let has_session = !handoff_outcome_thread_session_ref_json(thread).is_empty()
+        can_resume = li_thread_can_resume(thread) && has_session
+    }
+    let json = "{\"type\":\"error\",\"threadId\":${std.json.encode(thread_id)},\"message\":${std.json.encode(message)}}"
+    s.effects.events.push(LaunchOptimisticEvent {
+        thread: thread_id.clone(), kind: "error", message: message.clone(), json: json
+    })
+    s.effects.runtime_updates.push(LaunchRuntimeUpdate {
+        thread: thread_id.clone(), status: "error", attention: "error",
+        error_message: message.clone(), can_resume_with_config: .Some(can_resume)
+    })
+}
+
+priv fn li_mark_episode_failed(mut s: LaunchIntent, thread_id: str, message: str,
+    status: u64, code: str) {
+    s.episode.error_status = status
+    s.episode.error_code = code.clone()
+    s.episode.error_message = message.clone()
+    s.episode.uncertain = false
+    s.episode.may_have_committed = false
+    s.episode.status = "failed"
+    s.episode.request_token = 0
+    let _ = thread_id
+}
+
+pub fn launch_intent_draft_title_prompt(input: LaunchDraftInput) -> str {
+    protocol.launch_intent_title_prompt(input.prompt, input.segments, input.title_commands)
+}
+
+pub fn launch_intent_draft_thread_title(input: LaunchDraftInput) -> str {
+    let prompt = launch_intent_draft_title_prompt(input)
+    let bounded = protocol.launch_intent_title_from_prompt(prompt)
+    if bounded.is_empty() { protocol.LAUNCH_INTENT_DEFAULT_TITLE.clone() } else { bounded }
+}
+
+/// Merge a host/workspace-confirmed row (including its sessionRef and
+/// canResumeWithConfig) into the active draft before failure is painted.
+pub fn launch_intent_sync_draft_thread(mut s: LaunchIntent, c: Connection) {
+    if !s.draft.active { return }
+    let view_id = s.draft.thread.id.clone()
+    let host_id = s.draft.thread.host_thread_id.clone()
+    let remote_id = s.draft.thread.remote_id.clone()
+    for row in c.workspace.threads {
+        let matched = row.id == view_id ||
+            (!host_id.is_empty() && row.id == host_id) ||
+            (!remote_id.is_empty() && row.id == remote_id)
+        if !matched { continue }
+        let current = row.clone()
+        if current.id != view_id { current.id = view_id.clone() }
+        if s.episode.active && s.episode.view_id == view_id {
+            s.episode.thread = .Some(current.clone())
+        }
+        s.draft.thread_value = .Some(current)
+        return
+    }
+}
+
+priv fn li_draft_thread_value(project: Project, identity: LaunchThreadRow, input: LaunchDraftInput,
+    worktree_path: str, worktree_branch: str, archived: bool) -> Option<Thread> {
+    let title = launch_intent_draft_thread_title(input)
+    let raw = "{\"id\":${std.json.encode(identity.id)},\"projectId\":${std.json.encode(project.id)},\"title\":${std.json.encode(title)},\"agentKind\":${std.json.encode(input.agent_kind)},\"config\":${input.config},\"status\":\"launching\",\"attention\":\"none\",\"presentationMode\":${std.json.encode(input.presentation)},\"archived\":${if archived { "true" } else { "false" }},\"canResumeWithConfig\":false,\"worktreePath\":${std.json.encode(worktree_path)},\"worktreeBranch\":${std.json.encode(worktree_branch)},\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\""
+    if !identity.remote_server_id.is_empty() {
+        raw.push(",\"remoteServerId\":${std.json.encode(identity.remote_server_id)}")
+        raw.push(",\"remoteId\":${std.json.encode(identity.remote_id)}")
+    }
+    raw.push("}")
+    let parsed: Option<Thread> = try thread(std.json.Cursor.new(raw))
+    let parsed_opt = parsed
+    let .Some(parsed_thread) = parsed_opt else { return .None }
+    let value = parsed_thread
+    value.archived = archived
+    value.worktree = worktree_path.clone()
+    .Some(value)
+}
+
+priv fn li_draft_title_emit(mut s: LaunchIntent, project: Project, thread_id: str,
+    title_prompt: str, fallback_title: str) {
+    if s.draft.title_emitted || protocol.trim_js(title_prompt).is_empty() { return }
+    s.draft.title_emitted = true
+    s.effects.titles.push(LaunchTitleRequest {
+        thread_id: thread_id.clone(), location: project.location.clone(),
+        agent_statuses_json: "[]", prompt: title_prompt.clone(), fallback_title: fallback_title.clone()
+    })
+}
+
+priv fn li_draft_worktree_request(mut s: LaunchIntent, project: Project, thread_id: str,
+    input: LaunchDraftInput) {
+    let start_point = input.worktree_base_branch.clone()
+    let has_start = !start_point.is_empty()
+    let transfer = input.worktree_transfer_uncommitted
+    s.effects.worktree_requests.push(LaunchWorktreeRequest {
+        project: project.clone(), thread_id: thread_id.clone(), project_id: project.id.clone(),
+        branch: input.worktree_branch.clone(), start_point: start_point,
+        has_start_point: has_start, create_branch: input.worktree_is_new_branch,
+        transfer_uncommitted: transfer, keep_changes_in_source: transfer
+    })
+}

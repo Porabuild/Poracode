@@ -1,0 +1,130 @@
+namespace ui_app
+
+// Miniatures are painted from the actual light and dark palette tokens.
+// A system swatch shows two clipped halves of the same layout.
+priv fn mini_line(mut ctx:ui.canvas.Ctx,x:f32,y:f32,w:f32,h:f32,tint:poraui.core.RgbaColor,round:bool) {
+    if w<=0.0 || h<=0.0 {return}
+    let inset=if round {std.f32.min(h*0.5,w*0.5)} else {0.0}
+    let style=ui.canvas.StrokeStyle {width:h,ink:poraui.ink(tint)}
+    if round {style.caps=ui.CAP_ROUND}
+    ctx.line(ui.canvas.Pt.new(x+inset,y+h*0.5),ui.canvas.Pt.new(x+w-inset,y+h*0.5),style)
+}
+
+priv fn mini_app(mut ctx:ui.canvas.Ctx,colors:protocol.ThemeTokens,width:f32,height:f32,swatch:bool) {
+    let edge=if swatch {width/3.0} else {width*0.30}
+    let pad=if swatch {6.0f32} else {8.0f32}
+    let side=std.f32.max(1.0,edge-2.0*pad-1.0)
+    let main=std.f32.max(1.0,width-edge-2.0*pad)
+    let start=edge+pad
+    let fg=rgb_color(colors.foreground)
+    let muted=rgb_color(colors.muted)
+    let accent=rgb_color(colors.accent)
+    let border=rgb_color(colors.border)
+    mini_line(mut ctx,0.0,0.0,width,height,rgb_color(colors.content),false)
+    mini_line(mut ctx,0.0,0.0,edge,height,rgb_color(colors.sidebar_base),false)
+    mini_line(mut ctx,edge-1.0,0.0,1.0,height,border,false)
+    mini_line(mut ctx,pad,pad,side*0.75,6.0,poraui.core.with_alpha(muted,if swatch {1.0} else {0.75}),true)
+    mini_line(mut ctx,pad,pad+12.0,side*0.5,6.0,poraui.core.with_alpha(muted,if swatch {0.6} else {0.45}),true)
+    mini_line(mut ctx,start,pad,main*2.0/3.0,6.0,fg,true)
+    mini_line(mut ctx,start,pad+12.0,main*0.5,6.0,poraui.core.with_alpha(muted,if swatch {0.65} else {0.60}),true)
+    if swatch {
+        mini_line(mut ctx,start,pad+26.0,std.f32.min(28.0,main),10.0,accent,false)
+    } else {
+        mini_line(mut ctx,pad,pad+24.0,side*2.0/3.0,6.0,poraui.core.with_alpha(muted,0.45),true)
+        let y=height-pad-18.0
+        mini_line(mut ctx,start,y,main,18.0,border,false)
+        mini_line(mut ctx,start+1.0,y+1.0,main-2.0,16.0,rgb_color(colors.surface),false)
+        mini_line(mut ctx,start+7.0,y+7.0,(main-14.0)*0.5,4.0,poraui.core.with_alpha(muted,0.50),true)
+        mini_line(mut ctx,start+main-15.0,y+5.0,8.05,8.0,accent,true)
+    }
+}
+
+priv fn palette_preview(s:Model,mut v:ui.View<Msg>,file:protocol.ThemeFile,mode:str,w:f32,h:f32,swatch:bool) {
+    let t=page_theme(s)
+    let p=s.appearance_ui.css.view().paint
+    let edge=css_over(t.surface,poraui.core.rgba32(p.hairline))
+    let split_edge=css_over(t.surface,poraui.core.rgba32(p.hairline_strong))
+    let side=std.f32.max(1.0,w-2.0)
+    let high=h-2.0
+    v.col("preview",ui.Box {w:.Fixed(w),h:.Fixed(h),pad:ui.Insets.all(1.0),style:v.style(ui.Style {
+        bg:.Some(poraui.ink(edge)),radius:6.0,clip_children:true
+    })}) {mut v=>
+        v.decorative()
+        v.col("inside",ui.Box {h:.Fill,style:v.style(ui.Style {clip_children:true,radius:5.0})}) {mut v=>
+            v.canvas_static("sample",ui.Size {w:side,h:high}) {mut ctx=>
+                let split=mode=="system"
+                if mode!="dark" {
+                    if split {ctx.set_clip(ui.Rect.new(0.0,0.0,side*0.5,high))}
+                    mini_app(mut ctx,protocol.theme_tokens(file.light,false),side,high,swatch)
+                }
+                if mode!="light" {
+                    if split {ctx.set_clip(ui.Rect.new(side*0.5,0.0,side*0.5,high))}
+                    mini_app(mut ctx,protocol.theme_tokens(file.dark,true),side,high,swatch)
+                }
+                if split {
+                    ctx.clear_clip()
+                    mini_line(mut ctx,side*0.5,0.0,1.0,high,split_edge,false)
+                }
+            }
+        }
+    }
+}
+
+priv fn option_surface(mut v:ui.View<Msg>,t:poraui.theme.Theme,edge:poraui.core.RgbaColor,selected:bool,label:str,move event:Msg) {
+    let style=ui.Style {
+        color:.Some(ui.Color.clear()),bg:.Some(poraui.ink(t.surface)),radius:8.0,pad:ui.Insets.zero()
+        border:.Some(poraui.ink(if selected {t.accent} else {edge}))
+        border_w:if selected {2.0} else {1.0}
+        hover_bg:.Some(poraui.ink(poraui.core.mix_oklab(t.surface,t.surface_foreground,0.08)))
+    }
+    v.button_box("action",label,.Fill,.Fill,v.style(style),move event)
+    v.describe(if selected {ui.SELECTABLE|ui.SELECTED} else {ui.SELECTABLE},if selected {"Selected"} else {""})
+}
+
+priv fn scheme_card(s:Model,mut v:ui.View<Msg>,id:str,label:str,w:f32,h:f32) {
+    let t=page_theme(s)
+    let file=s.appearance.current_theme()
+    v.stack("card",ui.Box {w:.Fixed(w),h:.Fixed(h)}) {mut v=>
+        option_surface(mut v,t,content_edge(s),s.appearance.mode==id,label,.Appearance(.Mode {value:id.clone()}))
+        v.col("body",ui.Box {h:.Fill,pad:ui.Insets.all(11.0),gap:8.0,align:.Center}) {mut v=>
+            v.decorative()
+            palette_preview(s,mut v,file,id,w-22.0,80.0,false)
+            poraui.text(mut v,"label",label,t,poraui.Text {size:12.0,line_height:16.0,face:ui.FACE_MEDIUM,align:.Center,width:.Fill})
+        }
+    }
+}
+
+fn color_scheme_section(s:Model,mut v:ui.View<Msg>,width:f32) {
+    let narrow=v.width()<640.0
+    let cols:u64=if narrow {1} else {3}
+    let gap=12.0f32
+    let cell_w=std.f32.max(80.0,(width-gap*(cols-1).to_f32())/cols.to_f32())
+    let cell_h:f32=if compact(s.surface,v.width()) {125.0} else {126.0}
+    let tracks:[ui.GridTrack;3]=[ui.GridTrack.fixed(cell_w),ui.GridTrack.fixed(cell_w),ui.GridTrack.fixed(cell_w)]
+    v.col("scheme",ui.Box {gap:8.0}) {mut v=>
+        section_heading(s,mut v,"heading","Color scheme")
+        v.grid("cards",ui.Box {gap},tracks[0..cols]) {mut v=>
+            for (i,key,text) in [(0u64,"system","System"),(1u64,"light","Light"),(2u64,"dark","Dark")] {
+                v.col_ix(i,ui.Box {}) {mut v=>scheme_card(s,mut v,key,s.catalog.text(text),cell_w,cell_h)}
+            }
+        }
+    }
+}
+
+fn theme_card(s:Model,mut v:ui.View<Msg>,file:protocol.ThemeFile,cell_w:f32,cell_h:f32) {
+    let t=page_theme(s)
+    let selected=s.appearance.preset==file.id
+    v.stack("card",ui.Box {w:.Fixed(cell_w),h:.Fixed(cell_h)}) {mut v=>
+        option_surface(mut v,t,content_edge(s),selected,file.name,.Appearance(.SelectTheme {id:file.id.clone()}))
+        v.col("body",ui.Box {h:.Fill,gap:8.0,pad:ui.Insets.all(9.0)}) {mut v=>
+            v.decorative()
+            palette_preview(s,mut v,file,appearance_mode_name(s),cell_w-18.0,58.0,true)
+            v.row("caption",ui.Box {h:.Fixed(16.0),align:.Center,gap:8.0,pad:ui.Insets.xy(2.0,0.0)}) {mut v=>
+                v.text_box("name",file.name,.Fill,.Fixed(16.0),v.style(ui.Style {
+                    font:ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true},color:.Some(poraui.ink(t.foreground)),text_trim:.Cap
+                }))
+                if selected {draw_icon(mut v,"check",.Check,14.0,t.accent,"")}
+            }
+        }
+    }
+}

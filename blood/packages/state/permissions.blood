@@ -1,0 +1,111 @@
+namespace state
+
+/// The host can withdraw a policy or change its companion settings between
+/// presenting a choice and the operator accepting it. Refuse stale choices.
+pub fn Connection.pick_permission(c:Connection,mut selection:Selection,slot:Slot,index:u64) -> bool {
+    c.set_runtime_permission(mut selection,c.runtime_for(slot),index)
+}
+
+pub fn Connection.set_runtime_permission(c:Connection,mut selection:Selection,slot:RuntimeKey,index:u64) -> bool {
+    if !c.owns_runtime(selection,slot) {return false}
+    let surface=c.providers[slot.provider].surfaces[slot.surface]
+    if !surface.installed || index>=surface.approvals.len() ||
+        surface.permission_pair(selection,c.show_all_permissions)!=.Separate {return false}
+    let id=surface.approvals[index]
+    let control=surface.permissions.control(surface.approvals,selection.approval,c.show_all_permissions)
+    if control.toggle {
+        if control.next!=.Some(index) {return false}
+    } else if !surface.permissions.offered(id,selection.approval,c.show_all_permissions) {return false}
+    let next=surface.permissions.for_policy(id)
+    if surface.permissions.kind(id)==.Native && surface.permissions.sandbox_ids.contains(selection.sandbox) {
+        next.sandbox=selection.sandbox.clone()
+    }
+    if !surface.accepts_permission(next) {return false}
+    selection.approval=move next.policy
+    selection.reviewer=move next.reviewer
+    selection.sandbox=move next.sandbox
+    selection.edits=selection.edits|EDIT_APPROVAL
+    true
+}
+
+/// Only explicit sandbox choices on a retained native policy can change
+/// this axis independently. Composite postures keep their companion data.
+pub fn Connection.pick_sandbox(c:Connection,mut choice:Selection,slot:Slot,index:u64) -> bool {
+    c.set_runtime_sandbox(mut choice,c.runtime_for(slot),index)
+}
+
+pub fn Connection.set_runtime_sandbox(c:Connection,mut choice:Selection,slot:RuntimeKey,index:u64) -> bool {
+    if !c.owns_runtime(choice,slot) {return false}
+    let s=c.providers[slot.provider].surfaces[slot.surface]
+    if !s.installed || index>=s.sandboxes.len() || s.permissions.kind(choice.approval)!=.Native ||
+        s.permission_pair(choice,c.show_all_permissions)!=.Separate {return false}
+    let next=choice.permission()
+    next.sandbox=s.sandboxes[index].id.clone()
+    if !s.accepts_permission(next) {return false}
+    choice.sandbox=move next.sandbox
+    choice.edits=choice.edits|EDIT_APPROVAL
+    true
+}
+
+pub fn Selection.permission(choice:Selection) -> protocol.PermissionConfig {
+    protocol.PermissionConfig {
+        policy:choice.approval.clone(),reviewer:choice.reviewer.clone(),sandbox:choice.sandbox.clone()
+    }
+}
+
+fn RuntimeSurface.accepts_permission(surface:RuntimeSurface,policy:protocol.PermissionConfig) -> bool {
+    let rules=surface.permissions
+    if !policy.sandbox.is_empty() && !rules.sandbox_ids.is_empty() && !rules.sandbox_ids.contains(policy.sandbox) {return false}
+    if !rules.unrestricted_pair.policy.is_empty() {
+        if (policy==protocol.PermissionConfig {}) {return true}
+        if policy==rules.unrestricted_pair {return surface.approvals.contains(policy.policy)}
+    }
+    if policy.policy.is_empty() {
+        return !policy.sandbox.is_empty() && rules.sandbox_ids.contains(policy.sandbox) &&
+            policy.reviewer==rules.defaults.reviewer
+    }
+    if !surface.approvals.contains(policy.policy) {return policy==rules.defaults && surface.approvals.is_empty()}
+    if rules.kind(policy.policy)==.Native && !rules.sandbox_ids.is_empty() {
+        return policy.reviewer==rules.defaults.reviewer
+    }
+    rules.for_policy(policy.policy)==policy || rules.defaults==policy
+}
+
+fn append_permission(mut config:str,policy:protocol.PermissionConfig) {
+    if !policy.policy.is_empty() {config.push(",\"approvalPolicy\":${std.json.encode(policy.policy)}")}
+    if !policy.reviewer.is_empty() {config.push(",\"approvalsReviewer\":${std.json.encode(policy.reviewer)}")}
+    if !policy.sandbox.is_empty() {config.push(",\"sandboxMode\":${std.json.encode(policy.sandbox)}")}
+}
+
+/// Some hosts provide independently selectable approval and sandbox
+/// options. When the menu is collapsed, a partial match stays Custom.
+@derive(Copy,Eq)
+pub enum PermissionPair { Separate, Default, Custom, Trusted }
+
+@budget(max_heap_allocs: 0)
+pub fn RuntimeSurface.permission_pair(s:RuntimeSurface,choice:Selection,all:bool) -> PermissionPair {
+    let pair=s.permissions.unrestricted_pair
+    if all || pair.policy.is_empty() {return .Separate}
+    if choice.approval==pair.policy && choice.sandbox==pair.sandbox {return .Trusted}
+    if choice.approval.is_empty() && choice.sandbox.is_empty() && choice.reviewer.is_empty() {return .Default}
+    .Custom
+}
+
+/// Only a current gesture, bound to this exact inventory and posture,
+/// can choose full access. Disabling it clears all three companion fields.
+pub fn Connection.switch_pair(c:Connection,mut choice:Selection,slot:Slot,expected:PermissionPair) -> bool {
+    c.set_runtime_pair(mut choice,c.runtime_for(slot),expected)
+}
+
+pub fn Connection.set_runtime_pair(c:Connection,mut choice:Selection,slot:RuntimeKey,expected:PermissionPair) -> bool {
+    if expected==.Separate || !c.owns_runtime(choice,slot) {return false}
+    let s=c.providers[slot.provider].surfaces[slot.surface]
+    if !s.installed || s.permission_pair(choice,c.show_all_permissions)!=expected {return false}
+    let next=if expected==.Trusted {protocol.PermissionConfig {}} else {s.permissions.unrestricted_pair.clone()}
+    if !s.accepts_permission(next) {return false}
+    choice.approval=move next.policy
+    choice.sandbox=move next.sandbox
+    choice.reviewer=move next.reviewer
+    choice.edits=choice.edits|EDIT_APPROVAL
+    true
+}

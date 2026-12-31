@@ -1,0 +1,214 @@
+namespace state
+
+priv fn to_v_conn() -> Connection {
+    let c = Connection.new()
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.epoch = 7
+    c.nonce = "device"
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    move c
+}
+
+priv fn to_v_root(id: str) -> TreeOpsRoot {
+    TreeOpsRoot {
+        project_id: id.clone(), worktree_path: "", remote_server_id: "paired-host",
+        location: "{\"kind\":\"posix\",\"path\":${std.json.encode("/fixture/$id")},\"remoteServerId\":\"paired-host\"}"
+    }
+}
+
+priv fn to_v_view(ops: TreeOps, view_id: u64) -> u64 { ops.view_index(view_id) ?? 0u64 }
+
+test "compact view: closes and clears search when the input blurs" {
+    let c = to_v_conn()
+    let ops = TreeOps.new()
+    let view = ops.mount(mut c, to_v_root("compact-blur"), true, 0)
+    ops.compact_search_toggle(mut c, view, 0)
+    let vi = to_v_view(ops, view)
+    assert ops.views[vi].compact_search_open
+    let flags = TreeOpsCompactFlags { compact: true }
+    assert ops.compact_search_blur(view, flags, false)
+    assert ops.views[vi].compact_search_blur_pending
+    assert ops.compact_search_blur_timeout(mut c, view, false)
+    assert !ops.views[vi].compact_search_open
+    assert ops.views[vi].search_query == "" && !ops.views[vi].search_loading
+    assert ops.views[vi].search_results.is_empty()
+    assert ops.tree.committed_search == ""
+    assert tree_ops_toolbar_visible(TreeOpsToolbarState { compact: true, search_open: false }) == false
+}
+
+test "compact view: closes and clears search when the keyboard hides without blur" {
+    let c = to_v_conn()
+    let ops = TreeOps.new()
+    let view = ops.mount(mut c, to_v_root("compact-keyboard"), true, 0)
+    ops.compact_search_toggle(mut c, view, 0)
+    let vi = to_v_view(ops, view)
+    let flags = TreeOpsCompactFlags { compact: true }
+    assert !ops.compact_search_keyboard(mut c, view, flags, true)
+    assert ops.views[vi].compact_search_keyboard_seen && ops.views[vi].compact_search_open
+    assert ops.compact_search_keyboard(mut c, view, flags, false)
+    assert !ops.views[vi].compact_search_open
+    assert ops.views[vi].search_query == "" && ops.views[vi].search_results.is_empty()
+    ops.compact_search_toggle(mut c, view, 0)
+    ops.set_search_query(mut c, view, "README", 0)
+    assert !ops.compact_search_keyboard(mut c, view, flags, true)
+    assert !ops.compact_search_keyboard(mut c, view, flags, false)
+    assert ops.views[vi].compact_search_open && ops.views[vi].search_query == "README"
+    assert ops.views[vi].compact_search_keyboard_seen
+}
+
+test "compact view: puts file creation in the add menu and hides collapse all" {
+    let c = to_v_conn()
+    let ops = TreeOps.new()
+    let view = ops.mount(mut c, to_v_root("compact-menu"), true, 0)
+    let action = tree_ops_compact_add_action("file")
+    assert action == "new-file"
+    assert tree_ops_compact_add_action("directory") == "new-folder"
+    let token = ops.handle_root_action(mut c, view, action, 0)
+    assert token == 0
+    let vi = to_v_view(ops, view)
+    let .Some(draft) = ops.views[vi].draft.clone() else { assert false; return }
+    assert draft.mode == "create" && draft.entry_type == "file" && draft.parent_path == "" && draft.value == ""
+    let compact = TreeOpsCompactFlags { compact: true }
+    assert !tree_ops_show_collapse_all(compact)
+    assert tree_ops_show_collapse_all(TreeOpsCompactFlags { compact: false })
+    assert !tree_ops_show_collapse_all(TreeOpsCompactFlags { compact: false, hide_collapse_button: true })
+    assert !tree_ops_toolbar_visible(TreeOpsToolbarState { compact: true, search_open: false })
+    assert tree_ops_toolbar_visible(TreeOpsToolbarState { compact: true, search_open: true })
+    assert tree_ops_toolbar_visible(TreeOpsToolbarState { compact: false, search_open: false })
+}
+
+test "compact view: keeps non-empty search open on blur and closes it on mobile back" {
+    let c = to_v_conn()
+    let ops = TreeOps.new()
+    let view = ops.mount(mut c, to_v_root("compact-back"), true, 0)
+    let vi = to_v_view(ops, view)
+    let flags = TreeOpsCompactFlags { compact: true }
+    ops.compact_search_toggle(mut c, view, 0)
+    ops.set_search_query(mut c, view, "README", 0)
+    assert !ops.compact_search_blur(view, flags, false)
+    assert ops.views[vi].compact_search_open && ops.views[vi].search_query == "README"
+    assert !ops.views[vi].compact_search_blur_pending
+    assert tree_ops_back_handler_active(TreeOpsBackState {
+        compact: true, search_open: true, visible: true, compact_actions_visible: true
+    })
+    assert !tree_ops_back_handler_active(TreeOpsBackState {
+        compact: true, search_open: true, visible: false, compact_actions_visible: true
+    })
+    assert !tree_ops_back_handler_active(TreeOpsBackState {
+        compact: true, search_open: true, visible: true, compact_actions_visible: false
+    })
+    assert ops.compact_search_back(mut c, view, flags)
+    assert !ops.views[vi].compact_search_open && ops.views[vi].search_query == ""
+    ops.compact_search_toggle(mut c, view, 0)
+    assert !ops.compact_search_blur(view, flags, true)
+    assert ops.compact_search_blur(view, flags, false)
+    assert !ops.compact_search_blur_timeout(mut c, view, true)
+    assert ops.views[vi].compact_search_open && !ops.views[vi].compact_search_blur_pending
+    assert ops.compact_search_blur(view, flags, false)
+    assert ops.compact_search_blur_timeout(mut c, view, false)
+    assert !ops.views[vi].compact_search_open
+}
+
+test "compact view: omits folder chevrons and dragging on compact rows only" {
+    let dir = protocol.FileEntry { name: "src", path: "src", folder: true, children: true }
+    let leaf_dir = protocol.FileEntry { name: "empty", path: "empty", folder: true, children: false }
+    let file = protocol.FileEntry { name: "a.txt", path: "a.txt", folder: false, children: false }
+    assert !tree_ops_entry_chevron(true, dir)
+    assert tree_ops_entry_chevron(false, dir)
+    assert !tree_ops_entry_chevron(false, leaf_dir)
+    assert !tree_ops_entry_chevron(false, file)
+    assert !tree_ops_row_draggable(true)
+    assert tree_ops_row_draggable(false)
+}
+
+test "panel: opens the existing fullscreen editor from the compact file tree" {
+    assert tree_ops_open_mode(true) == "fullscreen"
+    assert tree_ops_panel_tree_visible(TreeOpsPanelState { overlay_mode: "modal", compact: true })
+    assert !tree_ops_panel_tree_visible(TreeOpsPanelState { overlay_mode: "fullscreen", compact: true })
+}
+
+test "panel: preserves inline file opening for the desktop panel" {
+    assert tree_ops_open_mode(false) == "modal"
+    assert tree_ops_panel_tree_visible(TreeOpsPanelState { overlay_mode: "modal", compact: false })
+}
+
+test "panel: preserves panel and compact-tab visibility while inline editor is open" {
+    let visible = tree_ops_panel_tree_visible(TreeOpsPanelState { overlay_mode: "", panel_visible: true, visible: true, compact: false })
+    assert visible
+    assert !tree_ops_panel_tree_visible(TreeOpsPanelState { overlay_mode: "", panel_visible: true, visible: false, compact: false })
+    assert !tree_ops_panel_tree_visible(TreeOpsPanelState {
+        overlay_mode: "", panel_visible: true, visible: true, compact: true, compact_actions_visible: false
+    })
+    assert tree_ops_panel_tree_visible(TreeOpsPanelState {
+        overlay_mode: "", panel_visible: true, visible: true, compact: true, compact_actions_visible: true
+    })
+    assert tree_ops_panel_tree_visible(TreeOpsPanelState {
+        overlay_mode: "modal", panel_visible: true, visible: true, compact: true, compact_actions_visible: true
+    })
+    assert !tree_ops_panel_tree_visible(TreeOpsPanelState { overlay_mode: "modal", panel_visible: true, visible: false, compact: true })
+    assert tree_ops_panel_tree_visible(TreeOpsPanelState { overlay_mode: "modal", panel_visible: true, visible: true, compact: true })
+    assert tree_ops_panel_tree_visible(TreeOpsPanelState { overlay_mode: "", panel_visible: true, visible: true, compact: true })
+}
+
+test "panel: keeps the visible tree active when opening a file activates the inline editor" {
+    let before = TreeOpsPanelState { overlay_mode: "", panel_visible: true, visible: true }
+    assert tree_ops_panel_tree_visible(before)
+    let after = TreeOpsPanelState { overlay_mode: "modal", panel_visible: true, visible: true }
+    assert tree_ops_panel_tree_visible(after)
+}
+
+test "panel: suspends the retained panel during its exit animation" {
+    assert !tree_ops_panel_tree_visible(TreeOpsPanelState { overlay_mode: "", panel_visible: false, visible: true })
+    assert !tree_ops_panel_tree_visible(TreeOpsPanelState { overlay_mode: "", panel_visible: false, visible: true, compact: true })
+    assert tree_ops_panel_tree_visible(TreeOpsPanelState { overlay_mode: "", panel_visible: true, visible: true })
+}
+
+test "panel: suspends the covered tree until fullscreen closes" {
+    for compact in [false, true] {
+        let covered = TreeOpsPanelState {
+            overlay_mode: "fullscreen", panel_visible: true, visible: true, compact,
+            compact_actions_visible: true
+        }
+        assert !tree_ops_panel_tree_visible(covered)
+        let open = TreeOpsPanelState {
+            overlay_mode: "", panel_visible: true, visible: true, compact,
+            compact_actions_visible: true
+        }
+        assert tree_ops_panel_tree_visible(open)
+        let mode = tree_ops_open_mode(compact)
+        assert mode == (if compact { "fullscreen" } else { "modal" })
+    }
+}
+
+test "view: flattens tree rows with drafts and empty loading directories" {
+    let tree = TreeOpsTree.new()
+    tree.put_entries("", [
+        protocol.FileEntry { name: "src", path: "src", folder: true, children: true },
+        protocol.FileEntry { name: "a.txt", path: "a.txt", folder: false, children: false }
+    ])
+    tree.put_entries("src", [
+        protocol.FileEntry { name: "b.txt", path: "src/b.txt", folder: false, children: false }
+    ])
+    tree.set_expanded("src", true)
+    let draft = TreeOpsDraft { mode: "create", entry_type: "file", parent_path: "src", path: .None, value: "new" }
+    let rows = tree_ops_flatten_rows(tree, .Some(draft))
+    assert rows.len() == 4
+    assert rows[0].kind == .Entry && rows[0].path == "src" && rows[0].depth == 0
+    assert rows[1].kind == .Draft && rows[1].parent_path == "src" && rows[1].depth == 1
+    assert rows[2].kind == .Entry && rows[2].path == "src/b.txt" && rows[2].depth == 1
+    assert rows[3].kind == .Entry && rows[3].path == "a.txt" && rows[3].depth == 0
+    let loading = TreeOpsTree.new()
+    loading.put_entries("", [protocol.FileEntry { name: "empty", path: "empty", folder: true, children: true }])
+    loading.put_entries("empty", [])
+    loading.set_expanded("empty", true)
+    loading.set_loading("empty", true)
+    let loading_rows = tree_ops_flatten_rows(loading, .None)
+    assert loading_rows.len() == 2
+    assert loading_rows[1].kind == .Loading && loading_rows[1].parent_path == "empty" && loading_rows[1].depth == 1
+    tree.set_expanded("src", false)
+    let collapsed = tree_ops_flatten_rows(tree, .None)
+    assert collapsed.len() == 2 && collapsed[1].path == "a.txt"
+}

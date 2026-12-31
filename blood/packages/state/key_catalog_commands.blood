@@ -1,0 +1,21 @@
+/// Pure outcomes of registered catalog commands whose side effects belong to
+/// the client/host adapter. Message keys are the exact shared catalog msgids.
+namespace state
+
+pub struct KeyCatalogThreadStarPlan {
+    pub thread_id: str
+    pub pinned: bool
+    pub message_key: str
+}
+
+/// Toggle target and success message for `thread.star` on an active thread.
+/// The caller submits the host/local thread mutation and displays the
+/// localized message keyed by `message_key`.
+pub fn key_catalog_thread_star(thread: Thread) -> KeyCatalogThreadStarPlan {
+    let pinned = !thread.starred
+    KeyCatalogThreadStarPlan {
+        thread_id: thread.id.clone(),
+        pinned,
+        message_key: if pinned { "Chat pinned to top" } else { "Chat unpinned" }
+    }
+}

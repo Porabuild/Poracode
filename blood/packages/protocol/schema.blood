@@ -1,0 +1,105 @@
+namespace protocol
+
+@derive(std.Json)
+pub struct Property {
+    pub name: str
+    pub rule: u64
+    pub required: bool
+}
+
+@derive(std.Json)
+pub struct Root {
+    pub name: str
+    pub rule: u64
+}
+
+@derive(std.Json)
+pub struct ProtectedFields {
+    pub name: str
+    pub fields: Vec<str>
+}
+
+@derive(std.Json)
+pub struct Rule {
+    pub kind: str
+    pub fields: Vec<Property> = []
+    pub literals: Vec<str> = []
+    pub variants: Vec<u64> = []
+    pub exclusive: bool = false
+    pub tag: str = ""
+    pub tags: Vec<Vec<str>> = []
+    pub item: u64 = 0
+    pub keys: u64 = 0
+    pub extra: u64 = 0
+    pub unknown: str = "strip"
+    pub fallback: str = ""
+    pub transforms: Vec<str> = []
+    pub semantic: Vec<str> = []
+    pub pattern: str = ""
+    pub format: str = ""
+    pub minimum: Option<f64> = .None
+    pub maximum: Option<f64> = .None
+    @std.Json(rename: "exclusiveMinimum") pub above: Option<f64> = .None
+    @std.Json(rename: "exclusiveMaximum") pub below: Option<f64> = .None
+    @std.Json(rename: "minLength") pub shortest: u64 = 0
+    @std.Json(rename: "maxLength") pub longest: u64 = 67108864
+    @std.Json(rename: "minItems") pub fewest: u64 = 0
+    @std.Json(rename: "maxItems") pub most: u64 = 67108864
+}
+
+@derive(std.Json)
+pub struct Rules {
+    pub format: u64
+    pub source: str
+    pub manifest: str
+    pub sensitive: Vec<ProtectedFields>
+    pub zones: Vec<str>
+    pub roots: Vec<Root>
+    pub rules: Vec<Rule>
+}
+
+pub struct Schema {
+    priv document: Rules
+    priv entries: std.OrderedMap<str, u64>
+    priv patterns: Vec<regex.PcreMatcher>
+    priv slots: Vec<u64>
+}
+
+/// Only compile the checked-in graph bound to the executable at generation.
+/// These local bytes never come from the connected host.
+pub fn Schema.load(text: str) -> Schema fails { std.json.Bad, Rejection } {
+    if text.len() > 4194304 { fail .Limit }
+    if sha256_hex(text) != SCHEMA_HASH { fail .Version }
+    let rules = std.json.decode<Rules>(text)?
+    if rules.format != 1 || rules.source != SOURCE_HASH || rules.manifest != MANIFEST_HASH { fail .Version }
+    let entries = std.OrderedMap.new<str, u64>()
+    for root in rules.roots {
+        if root.rule == 0 || root.rule > rules.rules.len() || entries.contains(root.name) { fail .Version }
+        entries.insert(root.name.clone(), root.rule)
+    }
+    let slots: Vec<u64> = []
+    let compiled: Vec<regex.PcreMatcher> = []
+    for rule in rules.rules {
+        if rule.pattern.is_empty() { slots.push(0); continue }
+        let .Ok(pattern) = try regex.compile_pcre(rule.pattern) else { fail .Version }
+        compiled.push(move pattern)
+        slots.push(compiled.len())
+    }
+    Schema { document: move rules, entries: move entries, patterns: move compiled, slots: move slots }
+}
+
+pub fn Schema.len(s: Schema) -> u64 { s.entries.len() }
+pub fn Schema.has(s: Schema, name: str) -> bool { s.entries.contains(name) }
+
+pub fn Schema.protected(s: Schema, owner: str, key: str) -> bool {
+    for record in s.document.sensitive {
+        if record.name == owner { return record.fields.contains(key) }
+    }
+    false
+}
+
+pub fn Schema.pattern(s: Schema, id: u64, text: str) -> bool {
+    if id == 0 || id > s.slots.len() { return false }
+    let position = s.slots[id - 1]
+    position == 0 || s.patterns[position - 1].is_match(text)
+}

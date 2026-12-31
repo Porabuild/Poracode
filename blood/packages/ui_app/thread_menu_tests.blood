@@ -1,0 +1,187 @@
+namespace ui_app
+
+priv const TM_MENU: str = "surface/context-menu/place/panel/items"
+
+/// A live host with one idle conversation, or one that owns a worktree.
+priv fn tm_model(surface: Surface, extra: str = "", contract: bool = true) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = prepared_composer_model(surface, contract)?
+    model.connection.scopes = protocol.ALL_SCOPES
+    let raw = "{\"id\":\"t1\",\"title\":\"First chat\",\"projectId\":\"p1\",\"presentationMode\":\"gui\",\"status\":\"idle\"$extra}"
+    model.connection.workspace.projects = [state.Project { id: "p1", name: "Repo", path: "/repo", location: r#"{"kind":"posix","path":"/repo"}"#, raw: "{\"id\":\"p1\"}" }]
+    model.connection.workspace.threads = [state.thread(std.json.Cursor.new(raw))?]
+    model.connection.workspace.index_threads()
+    model.side_changed()
+    model.reconcile()
+    move model
+}
+
+priv fn tm_open(mut h: poraui.scene.Harness<Model, Msg>) -> bool {
+    let row = "surface/workspace/sidebar/list/threads/thread:t1/row/open"
+    if h.find(row).is_none() { return false }
+    h.input(.Focus(poraui.scene.id(row)))
+    h.input(.Key { key: .F { n: 10 }, mods: ui.Mods { shift: true } })
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    h.model.context_menu_open()
+}
+
+priv fn tm_write(mut h: poraui.scene.Harness<Model, Msg>, operation: str) -> Option<protocol.Request> {
+    for _ in 0..12 {
+        let .Some(next) = h.model.connection.take() else { return .None }
+        if next.operation == operation { return .Some(move next) }
+        if next.method != "SEND" { let _ = h.model.connection.accept(next, 200, "{}", "") }
+    }
+    .None
+}
+
+test "a conversation's menu names its commands and leaves out what an experiment owns" {
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { tm_model(.Desktop)? }, 1280.0, 800.0, true)
+    h.redraw()
+    assert tm_open(mut h)
+    let labels: Vec<str> = []
+    for entry in h.model.context_menu.entries { if !entry.separator { labels.push(entry.label.clone()) } }
+    assert labels == ["Rename", "Unload Thread", "Mark Done", "Pin to top", "Fork thread", "Archive Thread", "Delete Thread"]
+    assert h.speak("$TM_MENU/archive/action").contains("Archive Thread")
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert !h.model.context_menu_open()
+}
+
+test "an unloaded conversation cannot be unloaded again and says why" {
+    let model = provide { std.sys.Host } { tm_model(.Desktop)? }
+    model.connection.workspace.threads[0].status = "inactive"
+    let entries = thread_menu_entries(model, "t1")
+    let .Some(i) = entries.find_index { entry => entry.id == "unload" } else { assert false; return }
+    assert entries[i].disabled && entries[i].reason == "Thread is already unloaded."
+    model.connection.workspace.threads[0].status = "launching"
+    let starting = thread_menu_entries(model, "t1")
+    assert starting[i].disabled && starting[i].reason == "Wait for the thread to finish starting."
+}
+
+test "renaming edits the title in the row, keeps the old title on Escape and saves a trimmed one on Enter" {
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { tm_model(.Desktop)? }, 1280.0, 800.0, true)
+    h.redraw()
+    let field = "surface/workspace/sidebar/list/threads/thread:t1/row/item/info/first/rename"
+    assert tm_open(mut h)
+    assert h.click("$TM_MENU/rename/action")
+    h.redraw()
+    assert h.scene.focused() == poraui.scene.id(field)
+    h.input(.Commit { text: "Nope" })
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert h.find(field).is_none() && h.model.connection.workspace.threads[0].title == "First chat"
+    assert tm_open(mut h)
+    assert h.click("$TM_MENU/rename/action")
+    h.redraw()
+    h.input(.Commit { text: "  Second name " })
+    h.input(.Key { key: .Enter, mods: ui.Mods {} })
+    h.redraw()
+    assert h.find(field).is_none() && h.model.connection.workspace.threads[0].title == "Second name"
+    let .Some(write) = tm_write(mut h, "thread-command") else { assert false; return }
+    assert write.path == "/api/threads/t1/command" && write.body.contains("\"title\":\"Second name\"")
+    assert h.model.connection.accept(write, 500, r#"{"code":"failed","message":"Failed"}"#, "")
+    h.model.reconcile_thread_commands()
+    assert h.model.connection.workspace.threads[0].title == "First chat"
+}
+
+test "deleting asks first, and only the confirmation sends the command" {
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { tm_model(.Desktop)? }, 1280.0, 800.0, true)
+    h.redraw()
+    assert tm_open(mut h)
+    assert h.click("$TM_MENU/delete/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    let body = "surface/delete-thread/place/panel/body"
+    assert h.speak("$body/title").contains("Delete thread?")
+    assert h.speak("$body/message").contains("This will permanently delete the thread.")
+    assert h.model.connection.workspace.threads.len() == 1
+    assert h.click("$body/actions/delete/action")
+    h.redraw()
+    assert !h.model.thread_removal.asking
+    // The row leaves the list at once; the host's answer removes it for good.
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("surface/workspace/sidebar/list/threads/thread:t1").is_none()
+    let .Some(write) = tm_write(mut h, "thread-command") else { assert false; return }
+    assert write.path == "/api/threads/t1/command" && write.body.contains("delete")
+}
+
+test "a worktree with unpushed work is always asked about and its loss is confirmed to the host" {
+    let model = provide { std.sys.Host } {
+        tm_model(.Desktop, ",\"worktreePath\":\"/repo/wt\",\"worktreeBranch\":\"feature\"", true)?
+    }
+    model.prefs.local = r#"{"confirmThreadDelete":false}"#
+    let row = model.connection.workspace.threads[0].clone()
+    model.request_thread_removal(row, ui.Rect.zero(), ui.Id.none())
+    assert !model.thread_removal.asking && model.thread_removal.loss.busy()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let .Some(list) = tm_write(mut h, "procedure-call") else { assert false; return }
+    assert list.body.contains("listProjectRepositories") || list.path.contains("listProjectRepositories")
+    assert h.model.connection.accept(list, 200, r#"{"result":{"projectId":"p1","layout":"separate","repositories":[{"id":"r1","name":"web","location":{"kind":"posix","path":"/repo/web"},"source":"root","submodule":false,"hidden":false,"state":"ready"},{"id":"r2","name":"api","location":{"kind":"posix","path":"/repo/api"},"source":"found","submodule":false,"hidden":false,"state":"ready"}],"truncated":false}}"#, "")
+    h.model.reconcile_thread_removal()
+    let .Some(check) = tm_write(mut h, "procedure-call") else { assert false; return }
+    assert h.model.connection.accept(check, 200, r#"{"result":[{"repositoryId":"r1","name":"web","uncommitted":2,"unpushed":1},{"repositoryId":"r2","name":"api","uncommitted":0,"unpushed":0}]}"#, "")
+    h.model.reconcile_thread_removal()
+    assert h.model.thread_removal.asking && h.model.connection.workspace.threads.len() == 1
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    let body = "surface/delete-thread/place/panel/body"
+    assert h.speak("$body/message").contains("remove worktree feature")
+    assert h.speak("$body/risk").contains("This work has not been pushed.")
+    assert h.speak("$body/repositories/#0/work").contains("1 commit, 2 changed files")
+    assert h.click("$body/actions/delete/action")
+    let .Some(remove) = tm_write(mut h, "thread-command") else { assert false; return }
+    assert remove.path == "/api/threads/t1/command" && remove.body.contains("\"kind\":\"delete-worktree-group\"")
+    assert remove.body.contains("\"confirmedRepositoryWork\"") && remove.body.contains("\"r1\"") && !remove.body.contains("\"r2\"")
+}
+
+test "the menu closes when its conversation goes away" {
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { tm_model(.Desktop)? }, 1280.0, 800.0, true)
+    h.redraw()
+    assert tm_open(mut h)
+    h.model.connection.workspace.threads = []
+    h.model.connection.revision += 1
+    h.model.reconcile_context_menu()
+    assert !h.model.context_menu_open()
+}
+
+test "a worktree's menus start another conversation in the same checkout" {
+    let model = provide { std.sys.Host } { tm_model(.Desktop, ",\"worktreePath\":\"/repo/wt\",\"worktreeBranch\":\"feature\"", true)? }
+    assert thread_menu_entries(model, "t1")[0].label == "New Thread in Worktree"
+    let cmds = ui.Cmds.new<Msg>()
+    model.thread_menu_choice("t1", "new-in-worktree", ui.Rect.zero(), ui.Id.none(), mut cmds)
+    assert model.page == .Draft && model.selected_project == "p1"
+    let picked = model.checkout_choice()
+    assert picked.path == "/repo/wt" && picked.branch == "feature"
+    let plain = provide { std.sys.Host } { tm_model(.Desktop)? }
+    assert !(thread_menu_entries(plain, "t1").any { entry => entry.id == "new-in-worktree" })
+}
+
+test "a phone conversation's header opens its own actions and renames in place" {
+    let model = provide { std.sys.Host } { tm_model(.Browser)? }
+    model.connection.timeline.thread = "t1"
+    model.title = "First chat"
+    model.selected_project = "p1"
+    model.page = .Conversation
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    let top = "surface/workspace/body/top"
+    assert h.click("$top/more/action")
+    h.redraw()
+    let _ = h.settle(300)
+    h.redraw()
+    let labels: Vec<str> = []
+    for entry in h.model.context_menu.entries { labels.push(entry.label.clone()) }
+    assert labels == ["Rename", "Notes & to-dos", "Files", "Git", "Open terminal", "Mark Done", "Pin to top", "Archive Thread", "Delete Thread"]
+    assert h.click("$TM_MENU/rename/action")
+    h.redraw()
+    assert h.scene.focused() == poraui.scene.id("$top/summary/rename")
+    h.input(.Commit { text: "Phone name" })
+    h.input(.Key { key: .Enter, mods: ui.Mods {} })
+    h.redraw()
+    assert h.find("$top/summary/rename").is_none() && h.model.connection.workspace.threads[0].title == "Phone name"
+}

@@ -1,0 +1,61 @@
+namespace state
+
+/// An inbox is owned by a single paired composer session. Waiting batches
+/// are keyed by pane ID, or by the worktree until a matching pane exists.
+pub struct ComposerInbox {
+    entries:std.OrderedMap<str,Vec<Vec<protocol.PromptSegment>>> = std.OrderedMap.new<str,Vec<Vec<protocol.PromptSegment>>>()
+}
+
+pub struct PromptInsertion {
+    pub segments:Vec<protocol.PromptSegment>
+    pub at_end:bool=true
+    pub focus:bool=false
+}
+
+pub fn ComposerInbox.empty(inbox:ComposerInbox)->bool {inbox.entries.is_empty()}
+
+pub fn ComposerInbox.count(inbox:ComposerInbox,keys:Vec<str>)->u64 {
+    let count=0u64
+    for key in keys {
+        if inbox.entries.get_view(key) is .Some(groups) {
+            for i in 0..groups.len() {count+=groups[i].len()}
+        }
+    }
+    count
+}
+
+pub fn ComposerInbox.contains(inbox:ComposerInbox,key:str)->bool {
+    inbox.entries.contains(key)
+}
+
+pub fn ComposerInbox.enqueue(mut inbox:ComposerInbox,key:str,move batch:Vec<protocol.PromptSegment>) {
+    if key.is_empty() || batch.is_empty() {return}
+    let list=inbox.entries.remove(key)??[]
+    list.push(move batch)
+    inbox.entries.insert(key.clone(),move list)
+}
+
+pub fn ComposerInbox.drain(mut inbox:ComposerInbox,key:str)->Vec<Vec<protocol.PromptSegment>> {
+    inbox.entries.remove(key)??[]
+}
+
+/// Append to an existing editor without transferring keyboard focus.
+/// Consume each queue once even when two aliases resolve to one key.
+pub fn ComposerInbox.take(mut inbox:ComposerInbox,keys:Vec<str>,occupied:bool)->Vec<PromptInsertion> {
+    let out:Vec<PromptInsertion>=[]
+    let separate=occupied
+    for key in keys {
+        let list=inbox.drain(key)
+        for item in mut list {
+            let batch=std.mem.replace(mut item,[])
+            if separate {
+                let prefixed:Vec<protocol.PromptSegment>=[protocol.prompt_text("\n\n")]
+                for part in mut batch {prefixed.push(std.mem.replace(mut part,protocol.PromptSegment {kind:"text"}))}
+                batch=move prefixed
+            }
+            out.push(PromptInsertion {segments:move batch})
+            separate=true
+        }
+    }
+    move out
+}

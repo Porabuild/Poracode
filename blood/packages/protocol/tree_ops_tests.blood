@@ -1,0 +1,219 @@
+namespace protocol
+
+priv fn to_same_json(a: std.json.Cursor, b: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let kind = a.kind()?
+    if b.kind()? != kind { return false }
+    match kind {
+        .Null => true,
+        .Bool => a.as_bool()? == b.as_bool()?,
+        .Number => a.as_f64()? == b.as_f64()?,
+        .Str => a.as_str()? == b.as_str()?,
+        .Array => {
+            let source = a
+            let to = b
+            while source.next_elem()? is .Some(item) {
+                let .Some(other) = to.next_elem()? else { return false }
+                if !to_same_json(item, other)? { return false }
+            }
+            to.next_elem()?.is_none()
+        }
+        .Object => {
+            let source = a
+            let to = b
+            let keys = Set.new<str>()
+            while source.next_field()? is .Some(entry) {
+                let key = entry.key_str()?
+                let .Some(other) = to.get_field(key)? else { return false }
+                if !keys.insert(key.clone()) || !to_same_json(entry.value, other)? { return false }
+            }
+            while to.next_field()? is .Some(entry) {
+                if !keys.remove(entry.key_str()?) { return false }
+            }
+            keys.is_empty()
+        }
+    }
+}
+
+priv fn to_same(a: str, b: str) -> bool fails { std.json.Bad } {
+    to_same_json(std.json.Cursor.new(a), std.json.Cursor.new(b))?
+}
+
+test "tree ops parent path helper" {
+    assert tree_ops_parent_path("src/a.txt") == "src"
+    assert tree_ops_parent_path("a.txt") == ""
+    assert tree_ops_parent_path("a/b/c") == "a/b"
+}
+
+test "tree ops basename child path and entry type helpers" {
+    assert tree_ops_basename("src/a.txt") == "a.txt"
+    assert tree_ops_basename("src\\a.txt") == "a.txt"
+    assert tree_ops_basename("plain") == "plain"
+    assert tree_ops_basename("trailing/") == ""
+    assert tree_ops_child_path("", "a.txt") == "a.txt"
+    assert tree_ops_child_path("src", "a.txt") == "src/a.txt"
+    let folder = FileEntry { name: "src", path: "src", folder: true, children: true }
+    let file = FileEntry { name: "a.txt", path: "a.txt", folder: false, children: false }
+    assert tree_ops_entry_type(folder) == "directory"
+    assert tree_ops_entry_type(file) == "file"
+}
+
+test "tree ops missing path matches ENOENT code and word-bounded messages" {
+    assert tree_ops_missing_path("ENOENT", "")
+    assert tree_ops_missing_path("host_error", "Error: ENOENT: no such file or directory")
+    assert tree_ops_missing_path("", "open a.txt: ENOENT.")
+    assert !tree_ops_missing_path("EACCES", "permission denied")
+    assert !tree_ops_missing_path("", "ENOENTX failed")
+    assert !tree_ops_missing_path("", "XENOENT failed")
+    assert !tree_ops_missing_path("", "MY_ENOENT")
+}
+
+test "tree ops location parsing validates all three kinds and project keys" {
+    let posix = "{\"kind\":\"posix\",\"path\":\"/repo/project/\",\"remoteServerId\":\"paired\"}"
+    let loc = tree_ops_location(posix)?
+    assert loc.kind == "posix" && loc.path == "/repo/project/" && loc.remote_server_id == "paired"
+    assert tree_ops_project_key(posix)? == "paired:posix:/repo/project"
+    assert tree_ops_project_key("{\"kind\":\"posix\",\"path\":\"/repo//project\"}")? == "local:posix:/repo/project"
+    assert tree_ops_project_key("{\"kind\":\"posix\",\"path\":\"/\"}")? == "local:posix:/"
+    let wsl = "{\"kind\":\"wsl\",\"distro\":\" Ubuntu-24.04 \",\"linuxPath\":\"/home/dev/repo/\",\"uncPath\":\"\\\\\\\\wsl.localhost\\\\Ubuntu-24.04\\\\home\\\\dev\\\\repo\"}"
+    let parsed = tree_ops_location(wsl)?
+    assert parsed.kind == "wsl" && parsed.distro == " Ubuntu-24.04 " && parsed.linux_path == "/home/dev/repo/"
+    assert tree_ops_project_key(wsl)? == "local:wsl:ubuntu-24.04:/home/dev/repo"
+    let windows = "{\"kind\":\"windows\",\"path\":\"C:\\\\Work\\\\Repo\\\\\",\"remoteServerId\":\"win-host\"}"
+    assert tree_ops_project_key(windows)? == "win-host:windows:c:/work/repo"
+    assert tree_ops_project_key("{\"kind\":\"windows\",\"path\":\"C:\\\\\"}")? == "local:windows:c:/"
+    assert tree_ops_project_key("{\"kind\":\"windows\",\"path\":\"\\\\\\\\Server\\\\Share\\\\\"}")? == "local:windows://server/share"
+    let invalid = ["", "[]", "{\"kind\":\"posix\"}", "{\"kind\":\"posix\",\"path\":\"\"}", "{\"kind\":\"other\",\"path\":\"/x\"}", "{\"kind\":\"wsl\",\"distro\":\"D\",\"linuxPath\":\"/x\"}"]
+    for value in invalid {
+        let result: Option<TreeOpsProjectLocation> = try tree_ops_location(value)
+        assert result.is_none()
+    }
+}
+
+test "tree ops absolute path matches location separators" {
+    let posix = "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+    assert tree_ops_absolute_path(posix, "src/a.txt")? == "/repo/src/a.txt"
+    assert tree_ops_absolute_path("{\"kind\":\"posix\",\"path\":\"/repo/\"}", "src/a.txt")? == "/repo/src/a.txt"
+    assert tree_ops_absolute_path(posix, "")? == "/repo"
+    let windows = "{\"kind\":\"windows\",\"path\":\"C:\\\\Work\"}"
+    assert tree_ops_absolute_path(windows, "src/a.txt")? == "C:\\Work\\src\\a.txt"
+    assert tree_ops_absolute_path(windows, "")? == "C:\\Work"
+    let wsl = "{\"kind\":\"wsl\",\"distro\":\"Ubuntu\",\"linuxPath\":\"/home/dev/\",\"uncPath\":\"\\\\\\\\wsl.localhost\\\\Ubuntu\\\\home\\\\dev\"}"
+    assert tree_ops_absolute_path(wsl, "/nested//a.txt")? == "/home/dev/nested/a.txt"
+}
+
+test "tree ops exclude map and settings parsing preserve order and tolerate invalid input" {
+    let entries = tree_ops_parse_exclude_map("{\"**/dist\":false,\"**/gen\":true}")
+    assert entries.len() == 2 && entries[0].pattern == "**/dist" && !entries[0].enabled && entries[1].enabled
+    assert tree_ops_parse_exclude_map("").is_empty()
+    assert tree_ops_parse_exclude_map("not-json").is_empty()
+    assert tree_ops_parse_exclude_map("[]").is_empty()
+    let settings = "{\"searchUseIgnoreFiles\":false,\"searchExclude\":{\"**/dist\":false,\"**/tmp\":true}}"
+    assert !tree_ops_settings_bool(settings, "searchUseIgnoreFiles", true)
+    assert tree_ops_settings_bool(settings, "missing", true)
+    assert tree_ops_settings_bool("not-json", "missing", true)
+    let excludes = tree_ops_settings_excludes(settings)
+    assert excludes.len() == 2 && excludes[0].pattern == "**/dist" && excludes[1].pattern == "**/tmp"
+    assert tree_ops_settings_excludes("{\"searchExclude\":null}").is_empty()
+    assert tree_ops_settings_excludes("bad").is_empty()
+}
+
+test "tree ops project search reads optional overrides from project raw JSON" {
+    let raw = "{\"id\":\"p1\",\"searchSettings\":{\"useIgnoreFiles\":false,\"exclude\":{\"**/gen\":true}}}"
+    let search = tree_ops_project_search(raw)
+    assert search.has_use_ignore && !search.use_ignore_files
+    assert search.exclude.len() == 1 && search.exclude[0].pattern == "**/gen" && search.exclude[0].enabled
+    let sparse = tree_ops_project_search("{\"id\":\"p1\"}")
+    assert !sparse.has_use_ignore && sparse.exclude.is_empty()
+    assert tree_ops_project_search("{\"searchSettings\":{\"useIgnoreFiles\":true}}").use_ignore_files
+    assert tree_ops_project_search("{}").exclude.is_empty()
+    assert tree_ops_project_search("bad").exclude.is_empty()
+}
+
+test "tree ops resolve search config merges defaults global and project layers in order" {
+    let global: Vec<TreeOpsExcludeEntry> = [
+        TreeOpsExcludeEntry { pattern: "**/dist", enabled: false },
+        TreeOpsExcludeEntry { pattern: "**/custom", enabled: true }
+    ]
+    let project_excludes: Vec<TreeOpsExcludeEntry> = [
+        TreeOpsExcludeEntry { pattern: "**/.git", enabled: false },
+        TreeOpsExcludeEntry { pattern: "**/build", enabled: false },
+        TreeOpsExcludeEntry { pattern: "**/custom", enabled: false },
+        TreeOpsExcludeEntry { pattern: "**/extra", enabled: true }
+    ]
+    let project = TreeOpsProjectSearch {
+        has_use_ignore: true, use_ignore_files: false, exclude: project_excludes
+    }
+    let config = tree_ops_resolve_search_config(true, move global, move project)
+    assert !config.use_ignore_files
+    let expected: Vec<str> = ["**/.git", "**/node_modules", "**/.next", "**/.turbo", "**/.venv", "**/__pycache__", "**/coverage", "**/.DS_Store", "**/extra"]
+    assert config.exclude_patterns == expected
+    let empty: Vec<TreeOpsExcludeEntry> = []
+    let fallback = tree_ops_resolve_search_config(false, move empty, TreeOpsProjectSearch {})
+    assert !fallback.use_ignore_files
+    assert fallback.exclude_patterns[0] == "**/.git" && fallback.exclude_patterns.len() == 10
+}
+
+test "tree ops payload builders reject invalid paths and types" {
+    let location = "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+    let bad_list: Option<str> = try tree_ops_list_payload(location, "../escape")
+    assert bad_list.is_none()
+    let bad_create: Option<str> = try tree_ops_create_payload(location, "", "file")
+    assert bad_create.is_none()
+    let bad_type: Option<str> = try tree_ops_create_payload(location, "a", "folder")
+    assert bad_type.is_none()
+    let bad_rename: Option<str> = try tree_ops_rename_payload(location, "a", "")
+    assert bad_rename.is_none()
+    let bad_move: Option<str> = try tree_ops_move_payload(location, "a", "../outside")
+    assert bad_move.is_none()
+    let bad_delete: Option<str> = try tree_ops_delete_payload(location, "/absolute")
+    assert bad_delete.is_none()
+    let bad_search: Option<str> = try tree_ops_search_payload(location, "q", 0, TreeOpsSearchConfig { use_ignore_files: true })
+    assert bad_search.is_none()
+    let bad_location: Option<str> = try tree_ops_list_payload("{}", "")
+    assert bad_location.is_none()
+}
+
+test "tree ops payload builders emit exact JSON shapes" {
+    let location = "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+    assert tree_ops_list_payload(location, "")? == "{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/repo\"},\"directoryPath\":\"\"}"
+    assert tree_ops_list_payload(location, "src")? == "{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/repo\"},\"directoryPath\":\"src\"}"
+    assert tree_ops_create_payload(location, "src/a.txt", "file")? == "{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/repo\"},\"path\":\"src/a.txt\",\"type\":\"file\"}"
+    assert tree_ops_rename_payload(location, "src/a.txt", "b.txt")? == "{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/repo\"},\"path\":\"src/a.txt\",\"nextName\":\"b.txt\"}"
+    assert tree_ops_move_payload(location, "a.txt", "src")? == "{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/repo\"},\"path\":\"a.txt\",\"nextParentPath\":\"src\"}"
+    assert tree_ops_delete_payload(location, "a.txt")? == "{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/repo\"},\"path\":\"a.txt\"}"
+    let config = TreeOpsSearchConfig { use_ignore_files: false, exclude_patterns: ["**/.git", "**/dist"] }
+    let search = tree_ops_search_payload(location, "read \"me\"", 50, config)?
+    assert to_same(search, r#"{"projectLocation":{"kind":"posix","path":"/repo"},"query":"read \"me\"","limit":50,"searchConfig":{"useIgnoreFiles":false,"excludePatterns":["**/.git","**/dist"]}}"#)?
+}
+
+test "tree ops payloads and parsers project through the checked-in contract" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    let schema = Schema.load(source)?
+    let location = "{\"kind\":\"wsl\",\"distro\":\"Ubuntu-24.04\",\"linuxPath\":\"/home/dev/repo\",\"uncPath\":\"\\\\\\\\wsl.localhost\\\\Ubuntu-24.04\\\\home\\\\dev\\\\repo\"}"
+    let cases: Vec<(str, str)> = [
+        ("listProjectTree", tree_ops_list_payload(location, "src")?),
+        ("searchProjectTree", tree_ops_search_payload(location, "query", 50, TreeOpsSearchConfig { use_ignore_files: true, exclude_patterns: ["**/.git"] })?),
+        ("createProjectEntry", tree_ops_create_payload(location, "new.txt", "file")?),
+        ("renameProjectEntry", tree_ops_rename_payload(location, "a.txt", "b.txt")?),
+        ("moveProjectEntry", tree_ops_move_payload(location, "a.txt", "src")?),
+        ("deleteProjectEntry", tree_ops_delete_payload(location, "a.txt")?)
+    ]
+    for case in cases {
+        let name = case.0
+        let payload = case.1
+        let body = schema.procedure_body(call_body(name, payload)?)?
+        assert call_name(body)? == name
+    }
+    let list = schema.procedure_result("listProjectTree", "{\"result\":{\"directoryPath\":\"src\",\"entries\":[{\"name\":\"a.txt\",\"path\":\"src/a.txt\",\"type\":\"file\"},{\"name\":\"lib\",\"path\":\"src/lib\",\"type\":\"directory\",\"hasChildren\":true}]}}")?
+    let entries = tree_ops_parse_list(list, "src")?
+    assert entries.len() == 2 && entries[0].path == "src/a.txt" && !entries[0].folder
+    assert entries[1].folder && entries[1].children
+    let search = schema.procedure_result("searchProjectTree", "{\"result\":{\"entries\":[{\"name\":\"a.txt\",\"path\":\"a.txt\",\"type\":\"file\"}],\"provisional\":true}}")?
+    assert tree_ops_parse_search(search)?.len() == 1
+    let wrong: Option<Vec<FileEntry>> = try tree_ops_parse_list(list, "other")
+    assert wrong.is_none()
+    let escaped: Option<Vec<FileEntry>> = try tree_ops_parse_list("{\"directoryPath\":\"src\",\"entries\":[{\"name\":\"..\",\"path\":\"../escape\",\"type\":\"file\"}]}", "src")
+    assert escaped.is_none()
+    let bad_kind: Option<Vec<FileEntry>> = try tree_ops_parse_search("{\"entries\":[{\"name\":\"x\",\"path\":\"x\",\"type\":\"other\"}]}")
+    assert bad_kind.is_none()
+}

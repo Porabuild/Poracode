@@ -1,0 +1,298 @@
+namespace state
+
+/// Lifecycle resume evidence is coalesced into one pass; stronger evidence
+/// outranks weaker evidence inside the same burst. The platform shell owns the
+/// event listeners and microtask, draining this state once per pass.
+@derive(Copy, Eq)
+pub enum SocketResumeReason { Visible, Online, Bfcache }
+
+@derive(Copy)
+pub struct SocketResumeSignal {
+    pub reason: SocketResumeReason
+    pub force_transport_reconnect: bool
+}
+
+@derive(Copy)
+pub struct SocketResumeLifecycle {
+    priv hidden: bool = false
+    priv disposed: bool = false
+    priv scheduled: bool = false
+    priv pending: Option<SocketResumeReason> = .None
+}
+
+pub fn SocketResumeLifecycle.new() -> SocketResumeLifecycle { SocketResumeLifecycle {} }
+
+priv fn socket_resume_severity(reason: SocketResumeReason) -> u64 {
+    match reason {
+        .Visible => 0
+        .Online => 1
+        .Bfcache => 2
+    }
+}
+
+priv fn SocketResumeLifecycle.request(mut l: SocketResumeLifecycle, reason: SocketResumeReason) {
+    if l.disposed { return }
+    if l.pending is .Some(current) {
+        if socket_resume_severity(reason) > socket_resume_severity(current) {
+            l.pending = .Some(reason)
+        }
+    } else {
+        l.pending = .Some(reason)
+    }
+    if l.hidden || l.scheduled { return }
+    l.scheduled = true
+}
+
+pub fn SocketResumeLifecycle.page_show(mut l: SocketResumeLifecycle, persisted: bool) {
+    if persisted { l.request(.Bfcache) }
+}
+
+pub fn SocketResumeLifecycle.online(mut l: SocketResumeLifecycle) { l.request(.Online) }
+
+pub fn SocketResumeLifecycle.visibility(mut l: SocketResumeLifecycle, visible: bool) {
+    l.hidden = !visible
+    if visible { l.request(.Visible) }
+}
+
+pub fn SocketResumeLifecycle.is_scheduled(l: SocketResumeLifecycle) -> bool { l.scheduled }
+
+pub fn SocketResumeLifecycle.dispose(mut l: SocketResumeLifecycle) {
+    l.disposed = true
+    l.pending = .None
+    l.scheduled = false
+}
+
+/// Drain the coalesced pass the platform's scheduled microtask would take.
+pub fn SocketResumeLifecycle.take(mut l: SocketResumeLifecycle) -> Option<SocketResumeSignal> {
+    if !l.scheduled { return .None }
+    l.scheduled = false
+    let pending = std.mem.replace(mut l.pending, .None)
+    if l.disposed || l.hidden { return .None }
+    let .Some(reason) = pending else { return .None }
+    .Some(SocketResumeSignal { reason: reason, force_transport_reconnect: reason == .Bfcache })
+}
+
+/// Retains the exact broker-bound relay receipt for one pairing generation and
+/// endpoint. Socket replacement replays those references; a refusal or pairing
+/// change retires them without minting a substitute.
+pub const SOCKET_RELAY_RECEIPT_LIMIT: u64 = 4096
+
+pub struct SocketRelayReceipt {
+    pub target: str
+    pub reference: str
+}
+
+pub struct SocketRelayReceipts {
+    pub generation: u64 = 0
+    pub endpoint: str = ""
+    priv receipts: Vec<SocketRelayReceipt> = []
+}
+
+pub fn SocketRelayReceipts.new(generation: u64, endpoint: str) -> SocketRelayReceipts {
+    SocketRelayReceipts { generation: generation, endpoint: endpoint.clone() }
+}
+
+pub fn SocketRelayReceipts.remember(mut r: SocketRelayReceipts, target: str, reference: str) -> bool {
+    if target.is_empty() || reference.is_empty() || target.len() > 4096 || reference.len() > 65536 { return false }
+    for item in r.receipts {
+        if item.target == target && item.reference == reference { return true }
+    }
+    if r.receipts.len() >= SOCKET_RELAY_RECEIPT_LIMIT { return false }
+    r.receipts.push(SocketRelayReceipt { target: target.clone(), reference: reference.clone() })
+    true
+}
+
+pub fn SocketRelayReceipts.contains(r: SocketRelayReceipts, target: str, reference: str) -> bool {
+    for item in r.receipts {
+        if item.target == target && item.reference == reference { return true }
+    }
+    false
+}
+
+pub fn SocketRelayReceipts.restore(r: SocketRelayReceipts) -> Vec<SocketRelayReceipt> {
+    let out: Vec<SocketRelayReceipt> = []
+    for item in r.receipts { out.push(item.clone()) }
+    move out
+}
+
+/// Keep receipts only for the same host-session pairing generation and endpoint.
+pub fn SocketRelayReceipts.rebind(mut r: SocketRelayReceipts, generation: u64, endpoint: str) -> bool {
+    if r.generation == generation && r.endpoint == endpoint { return true }
+    r.generation = generation
+    r.endpoint = endpoint.clone()
+    r.receipts.clear()
+    false
+}
+
+/// Accept a replay only when the broker returned the exact original receipt.
+/// A refusal or anything else retires the receipt; no substitute is recorded.
+pub fn SocketRelayReceipts.complete_replay(mut r: SocketRelayReceipts, target: str, reference: str, issued: str) -> bool {
+    let .Some(index)=r.receipts.find_index {entry=>
+        entry.target==target && entry.reference==reference
+    } else {return false}
+    if issued == reference && !issued.is_empty() { return true }
+    let _ = r.receipts.try_remove(index)
+    false
+}
+
+/// Reconnect backoff grows across socket opens and only the host's validated
+/// readiness frame resets the ladder.
+pub const SOCKET_RECONNECT_BASE_MS: u64 = 1000
+pub const SOCKET_RECONNECT_MAX_MS: u64 = 20000
+
+@derive(Copy)
+pub struct SocketReconnectRetry {
+    pub attempts: u64 = 0
+    pub base_ms: u64 = SOCKET_RECONNECT_BASE_MS
+    pub max_ms: u64 = SOCKET_RECONNECT_MAX_MS
+}
+
+pub fn SocketReconnectRetry.new() -> SocketReconnectRetry { SocketReconnectRetry {} }
+
+pub fn SocketReconnectRetry.ceiling_ms(r: SocketReconnectRetry) -> u64 {
+    let ceiling = std.num.min(r.base_ms, r.max_ms)
+    let i = 0u64
+    while i < r.attempts && ceiling < r.max_ms {
+        if ceiling > r.max_ms / 2 {
+            ceiling = r.max_ms
+        } else {
+            ceiling = ceiling * 2
+            if ceiling > r.max_ms { ceiling = r.max_ms }
+        }
+        i += 1
+    }
+    std.num.min(ceiling, r.max_ms)
+}
+
+pub fn SocketReconnectRetry.next_ceiling_ms(mut r: SocketReconnectRetry) -> u64 {
+    let ceiling = r.ceiling_ms()
+    r.attempts += 1
+    ceiling
+}
+
+pub fn SocketReconnectRetry.ready(mut r: SocketReconnectRetry) {
+    r.attempts = 0
+}
+
+/// Unauthorized ticket refusal policy: without a held grant the session retires;
+/// a held grant keeps retrying offline and slows repeated refusals. Non-auth
+/// failures remain retryable and count separately.
+@derive(Copy, Eq)
+pub enum SocketFailureAction { Retire, Retry }
+
+@derive(Copy, Eq)
+pub enum SocketFailureStatus { Error, Offline }
+
+@derive(Copy)
+pub struct SocketFailureOutcome {
+    pub action: SocketFailureAction
+    pub status: SocketFailureStatus
+    pub slow_down: bool = false
+}
+
+pub const SOCKET_UNAUTHORIZED_RECONNECT_MS: u64 = 60000
+pub const SOCKET_UNAUTHORIZED_SLOWDOWN_ATTEMPTS: u64 = 3
+
+@derive(Copy)
+pub struct SocketFailurePolicy {
+    pub unauthorized_attempts: u64 = 0
+    pub failed_attempts: u64 = 0
+}
+
+pub fn SocketFailurePolicy.new() -> SocketFailurePolicy { SocketFailurePolicy {} }
+
+pub fn SocketFailurePolicy.on_ready(mut p: SocketFailurePolicy) {
+    p.unauthorized_attempts = 0
+    p.failed_attempts = 0
+}
+
+pub fn SocketFailurePolicy.unauthorized(mut p: SocketFailurePolicy, grant_held: bool) -> SocketFailureOutcome {
+    if !grant_held {
+        return SocketFailureOutcome { action: .Retire, status: .Error, slow_down: false }
+    }
+    p.unauthorized_attempts += 1
+    SocketFailureOutcome {
+        action: .Retry,
+        status: .Offline,
+        slow_down: p.unauthorized_attempts >= SOCKET_UNAUTHORIZED_SLOWDOWN_ATTEMPTS
+    }
+}
+
+pub fn SocketFailurePolicy.unauthorized_delay_ms(p: SocketFailurePolicy) -> u64 {
+    if p.unauthorized_attempts >= SOCKET_UNAUTHORIZED_SLOWDOWN_ATTEMPTS { SOCKET_UNAUTHORIZED_RECONNECT_MS } else { 0 }
+}
+
+pub fn SocketFailurePolicy.transport_failure(mut p: SocketFailurePolicy, transport: bool) -> SocketFailureOutcome {
+    p.failed_attempts += 1
+    p.unauthorized_attempts = 0
+    let status: SocketFailureStatus = if transport { .Offline } else { .Error }
+    SocketFailureOutcome { action: .Retry, status: status, slow_down: false }
+}
+
+pub fn socket_epochs_version_mismatch() -> SocketFailureOutcome {
+    SocketFailureOutcome { action: .Retire, status: .Error, slow_down: false }
+}
+
+/// Activation refresh scope after a recovered socket becomes live.
+@derive(Copy, Eq)
+pub enum SocketActivationRefresh { Idle, StatusesOnly, CatalogAndStatuses }
+
+pub fn socket_epochs_activation_refresh(previous_status: str, detecting: bool) -> SocketActivationRefresh {
+    if previous_status == "offline" || previous_status == "error" { return .CatalogAndStatuses }
+    if detecting { return .StatusesOnly }
+    .Idle
+}
+
+/// Per-connection bounded catalog changes declaration gate. The current fresh
+/// descriptor verdict overwrites stale state; a legacy catalog reader or a
+/// malformed descriptor never declares.
+@derive(Copy)
+pub struct SocketCatalogDeclaration {
+    priv verdict: Option<bool> = .None
+    priv consumer_owned: bool = false
+}
+
+pub fn SocketCatalogDeclaration.new() -> SocketCatalogDeclaration { SocketCatalogDeclaration {} }
+
+pub fn SocketCatalogDeclaration.attach_consumer(mut d: SocketCatalogDeclaration) {
+    d.consumer_owned = true
+}
+
+/// Record the descriptor verdict for this connection. A malformed descriptor
+/// clears any previous authorization and returns false.
+pub fn SocketCatalogDeclaration.record_descriptor(mut d: SocketCatalogDeclaration, environment_json: str) -> bool {
+    let supported: Option<bool> = try protocol.socket_epochs_catalog_changes_supported(environment_json)
+    let .Some(value) = supported else {
+        d.verdict = .Some(false)
+        return false
+    }
+    d.verdict = .Some(value)
+    true
+}
+
+pub fn SocketCatalogDeclaration.declares(d: SocketCatalogDeclaration, legacy: bool) -> bool {
+    if !d.consumer_owned || legacy { return false }
+    if d.verdict is .Some(supported) { return supported }
+    false
+}
+
+/// Arm the declaration for the next upgrade path built by Connection.open_socket
+/// or update an already queued socket request. When a socket request is already
+/// queued only that request changes; the one-shot opt-in stays off for later
+/// reconnects until a fresh descriptor re-authorizes it.
+pub fn Connection.socket_catalog_changes(mut s: Connection, declared: bool) fails { protocol.Rejection } {
+    let applied = false
+    for req in mut s.queue {
+        if req.operation == "socket" {
+            req.path = protocol.socket_epochs_catalog_changes_path(req.path.clone(), declared)?
+            applied = true
+        }
+    }
+    s.catalog_changes = if applied { false } else { declared }
+}
+
+pub fn Connection.apply_socket_catalog_declaration(mut s: Connection, d: SocketCatalogDeclaration, legacy: bool)
+    fails { protocol.Rejection } {
+    let declared = d.declares(legacy)
+    s.socket_catalog_changes(declared)?
+}

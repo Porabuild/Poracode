@@ -1,0 +1,408 @@
+namespace protocol
+
+priv fn pfl_close(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.001 }
+
+priv fn pfl_same_sizes(actual: Vec<f64>, expected: Vec<f64>) -> bool {
+    if actual.len() != expected.len() { return false }
+    for i in 0..expected.len() { if !pfl_close(actual[i], expected[i]) { return false } }
+    true
+}
+
+priv fn pfl_three() -> PaneFocusLayout {
+    let children: Vec<PaneFocusLayout> = [pane_focus_leaf_id("a"), pane_focus_leaf_id("b"), pane_focus_leaf_id("c")]
+    pane_focus_layout_split(.Vertical, children)
+}
+
+priv fn pfl_rect() -> PaneFocusRect { PaneFocusRect { left: 0.0, top: 0.0, width: 1000.0, height: 600.0 } }
+
+priv fn pfl_two_store() -> PaneFocusSizeStore {
+    let store = PaneFocusSizeStore {}
+    let layout = pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("p1"), pane_focus_leaf_id("p2")])
+    pane_focus_size_store_write(mut store, pane_focus_split_storage_key(layout, .Vertical), [50.0, 50.0])
+    move store
+}
+
+// suite 238 paneLayoutGeometry
+
+test "paneLayoutGeometry: handles a single leaf pane" {
+    assert pane_focus_top_right_pane_id(pane_focus_leaf_id("a")) == "a"
+}
+
+test "paneLayoutGeometry: identifies top-right pane across vertical splits" {
+    let ids: Vec<str> = ["a", "b", "c"]
+    let rows: Vec<u64> = []
+    let .Some(layout) = pane_focus_layout_from_legacy(ids, rows) else { assert false; return }
+    assert pane_focus_top_right_pane_id(layout) == "c"
+}
+
+test "paneLayoutGeometry: identifies top-right pane across horizontal and nested splits" {
+    let children: Vec<PaneFocusLayout> = [
+        pane_focus_leaf_id("a"),
+        pane_focus_layout_split(.Horizontal, [pane_focus_leaf_id("b"), pane_focus_leaf_id("c")])
+    ]
+    let layout = pane_focus_layout_split(.Vertical, children)
+    assert pane_focus_top_right_pane_id(layout) == "b"
+}
+
+test "paneLayoutGeometry: walks horizontal root split to top row before vertical right child" {
+    let ids: Vec<str> = ["a", "b", "c", "d"]
+    let rows: Vec<u64> = [2, 2]
+    let .Some(layout) = pane_focus_layout_from_legacy(ids, rows) else { assert false; return }
+    assert pane_focus_top_right_pane_id(layout) == "b"
+}
+
+// suite 237 paneInsertZone
+
+test "paneInsertZone: matches the divider zone id when hovering the pane edge before it" {
+    let layout = pfl_three()
+    let computed = pane_focus_compute_layout(layout, pfl_rect(), PaneFocusSizeStore {})
+    assert computed.dividers.len() == 2
+    let .Some(target) = pane_focus_resolve_sibling_insert_target(layout, "b", .Left) else { assert false; return }
+    assert target.zone_id == computed.dividers[0].zone_id
+    assert target.target.axis == .Vertical && target.target.index == 1 && target.target.path.len() == 0
+}
+
+test "paneInsertZone: matches the divider zone id when hovering the pane edge after it" {
+    let layout = pfl_three()
+    let computed = pane_focus_compute_layout(layout, pfl_rect(), PaneFocusSizeStore {})
+    let .Some(target) = pane_focus_resolve_sibling_insert_target(layout, "b", .Right) else { assert false; return }
+    assert target.zone_id == computed.dividers[1].zone_id
+    assert target.target.axis == .Vertical && target.target.index == 2 && target.target.path.len() == 0
+}
+
+test "paneInsertZone: has no sibling divider on the outer edges or across axes" {
+    let layout = pfl_three()
+    assert pane_focus_resolve_sibling_insert_target(layout, "a", .Left).is_none()
+    assert pane_focus_resolve_sibling_insert_target(layout, "c", .Right).is_none()
+    assert pane_focus_resolve_sibling_insert_target(layout, "b", .Top).is_none()
+    assert pane_focus_resolve_sibling_insert_target(layout, "b", .Bottom).is_none()
+}
+
+// suite 239 paneSizeStorage
+
+test "paneSizeStorage: a missing or corrupt stored entry" {
+    let store = PaneFocusSizeStore {}
+    let key = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("a"), pane_focus_leaf_id("b")]), .Vertical)
+    assert pfl_same_sizes(pane_focus_size_store_read(store, key, 2), [50.0, 50.0])
+    let bad: Vec<str> = ["{not json", "{\"sizes\":[70,30]}", "[70,30,10]", "[5,95]", "[15,1000]", "[50,1e999]"]
+    for raw in bad {
+        store.entries.insert(key.clone(), raw.clone())
+        assert pfl_same_sizes(pane_focus_size_store_read(store, key, 2), [50.0, 50.0])
+    }
+}
+
+test "paneSizeStorage: renames a single pane id in the storage key while preserving sizes" {
+    let store = PaneFocusSizeStore {}
+    let old_key = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("draft-a"), pane_focus_leaf_id("thread-x")]), .Vertical)
+    pane_focus_size_store_write(mut store, old_key, [70.0, 30.0])
+    pane_focus_migrate_pane_size_storage(mut store, "draft-a", "thread-a")
+    let old = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("draft-a"), pane_focus_leaf_id("thread-x")]), .Vertical)
+    let renamed = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("thread-a"), pane_focus_leaf_id("thread-x")]), .Vertical)
+    assert pfl_same_sizes(pane_focus_size_store_read(store, old, 2), [50.0, 50.0])
+    assert pfl_same_sizes(pane_focus_size_store_read(store, renamed, 2), [70.0, 30.0])
+}
+
+test "paneSizeStorage: is a no-op when old and new ids are equal" {
+    let store = PaneFocusSizeStore {}
+    let key = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("a"), pane_focus_leaf_id("b")]), .Vertical)
+    pane_focus_size_store_write(mut store, key, [60.0, 40.0])
+    pane_focus_migrate_pane_size_storage(mut store, "a", "a")
+    assert pfl_same_sizes(pane_focus_size_store_read(store, key, 2), [60.0, 40.0])
+}
+
+test "paneSizeStorage: leaves unrelated keys untouched" {
+    let store = PaneFocusSizeStore {}
+    let ab = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("a"), pane_focus_leaf_id("b")]), .Vertical)
+    let cd = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("c"), pane_focus_leaf_id("d")]), .Vertical)
+    pane_focus_size_store_write(mut store, ab, [70.0, 30.0])
+    pane_focus_size_store_write(mut store, cd, [25.0, 75.0])
+    pane_focus_migrate_pane_size_storage(mut store, "a", "z")
+    let zb = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("z"), pane_focus_leaf_id("b")]), .Vertical)
+    assert pfl_same_sizes(pane_focus_size_store_read(store, zb, 2), [70.0, 30.0])
+    assert pfl_same_sizes(pane_focus_size_store_read(store, cd, 2), [25.0, 75.0])
+}
+
+test "paneSizeStorage: swaps two pane ids in a single split, preserving slot sizes" {
+    let store = PaneFocusSizeStore {}
+    let before = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("A"), pane_focus_leaf_id("X"), pane_focus_leaf_id("Y")]), .Vertical)
+    let after = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("Y"), pane_focus_leaf_id("X"), pane_focus_leaf_id("A")]), .Vertical)
+    pane_focus_size_store_write(mut store, before, [20.0, 30.0, 50.0])
+    pane_focus_swap_pane_ids_in_storage(mut store, "A", "Y")
+    assert pfl_same_sizes(pane_focus_size_store_read(store, after, 3), [20.0, 30.0, 50.0])
+    assert store.entries.get_view(before).is_none()
+}
+
+test "paneSizeStorage: swaps pane ids across two different splits, preserving each slot's size" {
+    let store = PaneFocusSizeStore {}
+    let v_before = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("A"), pane_focus_leaf_id("X"), pane_focus_leaf_id("Y")]), .Vertical)
+    let h_before = pane_focus_split_storage_key(pane_focus_layout_split(.Horizontal, [pane_focus_leaf_id("P"), pane_focus_leaf_id("Q"), pane_focus_leaf_id("B")]), .Horizontal)
+    let v_after = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("B"), pane_focus_leaf_id("X"), pane_focus_leaf_id("Y")]), .Vertical)
+    let h_after = pane_focus_split_storage_key(pane_focus_layout_split(.Horizontal, [pane_focus_leaf_id("P"), pane_focus_leaf_id("Q"), pane_focus_leaf_id("A")]), .Horizontal)
+    pane_focus_size_store_write(mut store, v_before, [20.0, 30.0, 50.0])
+    pane_focus_size_store_write(mut store, h_before, [40.0, 35.0, 25.0])
+    pane_focus_swap_pane_ids_in_storage(mut store, "A", "B")
+    assert pfl_same_sizes(pane_focus_size_store_read(store, v_after, 3), [20.0, 30.0, 50.0])
+    assert pfl_same_sizes(pane_focus_size_store_read(store, h_after, 3), [40.0, 35.0, 25.0])
+}
+
+test "paneSizeStorage: is a no-op when the two ids are equal" {
+    let store = PaneFocusSizeStore {}
+    let key = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("a"), pane_focus_leaf_id("b")]), .Vertical)
+    pane_focus_size_store_write(mut store, key, [60.0, 40.0])
+    pane_focus_swap_pane_ids_in_storage(mut store, "a", "a")
+    assert pfl_same_sizes(pane_focus_size_store_read(store, key, 2), [60.0, 40.0])
+}
+
+test "paneSizeStorage: leaves keys that contain neither id untouched" {
+    let store = PaneFocusSizeStore {}
+    let key = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("c"), pane_focus_leaf_id("d")]), .Vertical)
+    pane_focus_size_store_write(mut store, key, [70.0, 30.0])
+    pane_focus_swap_pane_ids_in_storage(mut store, "a", "b")
+    assert pfl_same_sizes(pane_focus_size_store_read(store, key, 2), [70.0, 30.0])
+}
+
+test "paneSizeStorage: keeps ancestor split sizes when a pane is inserted inside one child" {
+    let store = PaneFocusSizeStore {}
+    let previous = pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("left"), pane_focus_leaf_id("right")])
+    let next = pane_focus_layout_split(.Vertical, [
+        pane_focus_leaf_id("left"),
+        pane_focus_layout_split(.Horizontal, [pane_focus_leaf_id("right"), pane_focus_leaf_id("new")])
+    ])
+    let prev_key = pane_focus_split_storage_key(previous, .Vertical)
+    pane_focus_size_store_write(mut store, prev_key, [38.0, 62.0])
+    pane_focus_preserve_pane_size_storage(mut store, previous, next)
+    let next_key = pane_focus_split_storage_key(next, .Vertical)
+    assert pfl_same_sizes(pane_focus_size_store_read(store, next_key, 2), [38.0, 62.0])
+}
+
+test "paneSizeStorage: gives an inserted sibling an equal share and shrinks the others proportionally" {
+    let store = PaneFocusSizeStore {}
+    let previous = pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("a"), pane_focus_leaf_id("b")])
+    let next = pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("a"), pane_focus_leaf_id("new"), pane_focus_leaf_id("b")])
+    let prev_key = pane_focus_split_storage_key(previous, .Vertical)
+    pane_focus_size_store_write(mut store, prev_key, [50.0, 50.0])
+    pane_focus_preserve_pane_size_storage(mut store, previous, next)
+    let sizes = pane_focus_size_store_read(store, pane_focus_split_storage_key(next, .Vertical), 3)
+    assert pfl_same_sizes(sizes, [100.0 / 3.0, 100.0 / 3.0, 100.0 / 3.0])
+}
+
+test "paneSizeStorage: keeps the existing panes' relative proportions when a sibling is inserted" {
+    let store = PaneFocusSizeStore {}
+    let previous = pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("a"), pane_focus_leaf_id("b")])
+    let next = pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("a"), pane_focus_leaf_id("b"), pane_focus_leaf_id("new")])
+    let prev_key = pane_focus_split_storage_key(previous, .Vertical)
+    pane_focus_size_store_write(mut store, prev_key, [70.0, 30.0])
+    pane_focus_preserve_pane_size_storage(mut store, previous, next)
+    let sizes = pane_focus_size_store_read(store, pane_focus_split_storage_key(next, .Vertical), 3)
+    assert pfl_close(sizes[2], 100.0 / 3.0)
+    assert pfl_close(sizes[0] / sizes[1], 70.0 / 30.0)
+}
+
+test "paneSizeStorage: keeps ancestor split sizes when a pane is removed inside one child" {
+    let store = PaneFocusSizeStore {}
+    let previous = pane_focus_layout_split(.Vertical, [
+        pane_focus_leaf_id("left"),
+        pane_focus_layout_split(.Horizontal, [pane_focus_leaf_id("top"), pane_focus_leaf_id("bottom")])
+    ])
+    let next = pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("left"), pane_focus_leaf_id("top")])
+    let prev_key = pane_focus_split_storage_key(previous, .Vertical)
+    pane_focus_size_store_write(mut store, prev_key, [42.0, 58.0])
+    pane_focus_preserve_pane_size_storage(mut store, previous, next)
+    let sizes = pane_focus_size_store_read(store, pane_focus_split_storage_key(next, .Vertical), 2)
+    assert pfl_same_sizes(sizes, [42.0, 58.0])
+}
+
+test "paneSizeStorage: does not borrow sizes across axes when a nested split flips axis" {
+    let store = PaneFocusSizeStore {}
+    let previous = pane_focus_layout_split(.Vertical, [
+        pane_focus_layout_split(.Horizontal, [pane_focus_leaf_id("x"), pane_focus_leaf_id("y")]),
+        pane_focus_leaf_id("z")
+    ])
+    let next = pane_focus_layout_split(.Horizontal, [
+        pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("x"), pane_focus_leaf_id("y")]),
+        pane_focus_leaf_id("z")
+    ])
+    pane_focus_size_store_write(mut store, pane_focus_split_storage_key(previous, .Vertical), [60.0, 40.0])
+    let inner_h = pane_focus_layout_split(.Horizontal, [pane_focus_leaf_id("x"), pane_focus_leaf_id("y")])
+    pane_focus_size_store_write(mut store, pane_focus_split_storage_key(inner_h, .Horizontal), [25.0, 75.0])
+    pane_focus_preserve_pane_size_storage(mut store, previous, next)
+    let root_h = pane_focus_split_storage_key(next, .Horizontal)
+    let inner_v = pane_focus_split_storage_key(pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("x"), pane_focus_leaf_id("y")]), .Vertical)
+    assert pfl_same_sizes(pane_focus_size_store_read(store, root_h, 2), [25.0, 75.0])
+    assert pfl_same_sizes(pane_focus_size_store_read(store, inner_v, 2), [60.0, 40.0])
+}
+
+// suite 233 SplitPaneContainer pure layout projection cases
+
+test "SplitPaneContainer: emits a single full-rect pane for a leaf layout" {
+    let layout = pane_focus_leaf_id("p1")
+    let result = pane_focus_compute_layout(layout, pfl_rect(), PaneFocusSizeStore {})
+    assert result.dividers.len() == 0 && result.panes.len() == 1 && result.panes[0].pane_id == "p1"
+    let rect = result.panes[0].rect
+    assert rect.left == 0.0 && rect.top == 0.0 && rect.width == 1000.0 && rect.height == 600.0
+}
+
+test "SplitPaneContainer: splits a vertical layout into adjacent panes separated by dividers" {
+    let children: Vec<PaneFocusLayout> = [pane_focus_leaf_id("p1"), pane_focus_leaf_id("p2")]
+    let layout = pane_focus_layout_split(.Vertical, children)
+    let result = pane_focus_compute_layout(layout, pfl_rect(), PaneFocusSizeStore {})
+    assert result.panes.len() == 2 && result.dividers.len() == 1
+    let p1 = result.panes[0]
+    let p2 = result.panes[1]
+    let divider = result.dividers[0]
+    assert p1.rect.top == 0.0 && p1.rect.height == 600.0 && p2.rect.top == 0.0 && p2.rect.height == 600.0
+    assert pfl_close(p1.rect.width + divider.rect.width + p2.rect.width, 1000.0)
+    assert divider.parent_axis == .Vertical && pfl_close(divider.rect.left, p1.rect.width)
+    assert divider.rect.top == 0.0 && divider.rect.height == 600.0
+    assert divider.divider_index == 1 && divider.child_count == 2
+}
+
+test "SplitPaneContainer: splits a horizontal layout into stacked panes" {
+    let children: Vec<PaneFocusLayout> = [pane_focus_leaf_id("top"), pane_focus_leaf_id("bottom")]
+    let layout = pane_focus_layout_split(.Horizontal, children)
+    let result = pane_focus_compute_layout(layout, pfl_rect(), PaneFocusSizeStore {})
+    let top = result.panes[0]
+    let bottom = result.panes[1]
+    let divider = result.dividers[0]
+    assert top.rect.left == 0.0 && bottom.rect.left == 0.0 && top.rect.width == 1000.0 && bottom.rect.width == 1000.0
+    assert divider.parent_axis == .Horizontal && divider.rect.left == 0.0 && divider.rect.width == 1000.0
+    assert pfl_close(divider.rect.top, top.rect.height)
+    assert pfl_close(top.rect.height + divider.rect.height + bottom.rect.height, 600.0)
+}
+
+test "SplitPaneContainer: uses caller-provided sizes to weight the split" {
+    let children: Vec<PaneFocusLayout> = [pane_focus_leaf_id("p1"), pane_focus_leaf_id("p2")]
+    let layout = pane_focus_layout_split(.Vertical, children)
+    let store = PaneFocusSizeStore {}
+    pane_focus_size_store_write(mut store, pane_focus_split_storage_key(layout, .Vertical), [75.0, 25.0])
+    let result = pane_focus_compute_layout(layout, pfl_rect(), store)
+    assert pfl_close(result.panes[0].rect.width, 744.0)
+    assert pfl_close(result.panes[1].rect.width, 248.0)
+}
+
+test "SplitPaneContainer: recurses through nested splits with paths and zone IDs reflecting depth" {
+    let children: Vec<PaneFocusLayout> = [
+        pane_focus_leaf_id("left"),
+        pane_focus_layout_split(.Horizontal, [pane_focus_leaf_id("right-top"), pane_focus_leaf_id("right-bottom")])
+    ]
+    let layout = pane_focus_layout_split(.Vertical, children)
+    let result = pane_focus_compute_layout(layout, pfl_rect(), PaneFocusSizeStore {})
+    assert result.panes.len() == 3 && result.panes[0].pane_id == "left" && result.panes[1].pane_id == "right-top" && result.panes[2].pane_id == "right-bottom"
+    assert result.dividers.len() == 2
+    let outer = result.dividers[0]
+    let inner = result.dividers[1]
+    assert outer.parent_axis == .Vertical && outer.path.len() == 0
+    assert inner.parent_axis == .Horizontal && inner.path.len() == 1 && inner.path[0] == 1
+    assert inner.zone_id.contains("horizontal:1:1")
+    assert outer.zone_id == "pane-insert:vertical::1" && inner.zone_id == "pane-insert:horizontal:1:1"
+}
+
+test "SplitPaneContainer: returns an empty layout when the container has zero area is handled by caller" {
+    let children: Vec<PaneFocusLayout> = [pane_focus_leaf_id("p1"), pane_focus_leaf_id("p2")]
+    let layout = pane_focus_layout_split(.Vertical, children)
+    let result = pane_focus_compute_layout(layout, PaneFocusRect { left: 0.0, top: 0.0, width: 0.0, height: 0.0 }, PaneFocusSizeStore {})
+    assert result.panes.len() == 2
+    for pane in result.panes {
+        assert pane.rect.width >= 0.0 && std.f64.is_finite(pane.rect.width)
+        assert pane.rect.height >= 0.0 && std.f64.is_finite(pane.rect.height)
+    }
+}
+
+test "SplitPaneContainer: renders and reorders a restored colliding layout with stable slots" {
+    let children: Vec<PaneFocusLayout> = [
+        pane_focus_leaf("b", .Some("a")),
+        pane_focus_leaf_id("a"),
+        pane_focus_leaf_id("c")
+    ]
+    let old_layout = pane_focus_layout_split(.Vertical, children)
+    let normalized = pane_focus_normalize_slots(old_layout)
+    assert pane_focus_find_slot_id(normalized, "b") is .Some("a")
+    assert pane_focus_find_slot_id(normalized, "a") is .Some("a:1")
+    assert pane_focus_find_slot_id(normalized, "c") is .Some("c")
+    let swapped = pane_focus_swap_pane_ids(normalized, "a", "b")
+    assert pane_focus_find_slot_id(swapped, "a") is .Some("a:1")
+    assert pane_focus_find_slot_id(swapped, "b") is .Some("a")
+    let removed = pane_focus_remove_pane(swapped, "b") ?? normalized
+    assert pane_focus_collect_pane_ids(removed).len() == 2
+    assert pane_focus_find_slot_id(removed, "a") is .Some("a:1")
+}
+
+test "SplitPaneContainer: does not render outer drop zones as resize handles or reserve space for them" {
+    let children: Vec<PaneFocusLayout> = [pane_focus_leaf_id("first"), pane_focus_leaf_id("second")]
+    let layout = pane_focus_layout_split(.Vertical, children)
+    let result = pane_focus_compute_layout(layout, pfl_rect(), PaneFocusSizeStore {})
+    assert result.dividers.len() == 1
+    let second = result.panes[1].rect
+    assert second.top == 0.0 && second.height == 600.0
+    assert pfl_close(second.left, 504.0) && pfl_close(second.width, 496.0)
+    assert pfl_close(second.left + second.width, 1000.0)
+    let leaf = pane_focus_compute_layout(pane_focus_leaf_id("only"), pfl_rect(), PaneFocusSizeStore {})
+    assert leaf.dividers.len() == 0 && leaf.panes[0].rect.left == 0.0 && leaf.panes[0].rect.top == 0.0
+    assert leaf.panes[0].rect.width == 1000.0 && leaf.panes[0].rect.height == 600.0
+}
+
+test "SplitPaneContainer: updates an existing divider position when panes are added at the same container size" {
+    let two = pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("p1"), pane_focus_leaf_id("p2")])
+    let three = pane_focus_layout_split(.Vertical, [pane_focus_leaf_id("p1"), pane_focus_leaf_id("p2"), pane_focus_leaf_id("p3")])
+    let first = pane_focus_compute_layout(two, pfl_rect(), PaneFocusSizeStore {})
+    let second = pane_focus_compute_layout(three, pfl_rect(), PaneFocusSizeStore {})
+    assert first.dividers[0].zone_id == second.dividers[0].zone_id
+    assert first.dividers[0].zone_id == "pane-insert:vertical::1"
+    assert pfl_close(first.dividers[0].rect.left, 496.0)
+    assert pfl_close(second.dividers[0].rect.left, 984.0 / 3.0)
+}
+
+
+
+
+
+// extra: layout edit invariants and seeded property check
+
+test "pane layout edits maintain unique slots and stable replacement/split/insert/remove behaviour" {
+    let ids: Vec<str> = ["a", "b", "c"]
+    let rows: Vec<u64> = []
+    let .Some(base) = pane_focus_layout_from_legacy(ids, rows) else { assert false; return }
+    let replaced = pane_focus_replace_pane_id(base, "b", "d")
+    assert pane_focus_collect_pane_ids(replaced) == ["a", "d", "c"]
+    assert pane_focus_find_slot_id(replaced, "d") is .Some("b")
+    let split = pane_focus_split_pane(replaced, "a", "e", .Right, .None)
+    let split_ids = pane_focus_collect_pane_ids(split)
+    assert split_ids == ["a", "e", "d", "c"]
+    assert pane_focus_find_align(split, "a") == .Right && pane_focus_find_align(split, "c") == .Left
+    let inserted = pane_focus_insert_pane(split, PaneFocusInsertTarget { path: [], axis: .Vertical, index: 1 }, "f", .None)
+    assert pane_focus_collect_pane_ids(inserted) == ["a", "f", "e", "d", "c"]
+    let removed = pane_focus_remove_pane(inserted, "e") ?? inserted
+    assert pane_focus_collect_pane_ids(removed) == ["a", "f", "d", "c"]
+    let adjusted = pane_focus_adjust_insert_target_for_removal(removed, "f", PaneFocusInsertTarget { path: [], axis: .Vertical, index: 2 })
+    assert adjusted.index == 1
+}
+
+test "pane layout seeded edits keep every pane reachable and slots unique" (seed: u64) {
+    let ids: Vec<str> = ["p0", "p1", "p2", "p3"]
+    let rows: Vec<u64> = []
+    let .Some(base) = pane_focus_layout_from_legacy(ids, rows) else { assert false; return }
+    let state = seed % 1_000_003
+    let layout = pane_focus_insert_pane(base, PaneFocusInsertTarget { path: [], axis: .Vertical, index: state % 4 }, "p4", .None)
+    let ids_now = pane_focus_collect_pane_ids(layout)
+    assert ids_now.len() == 5
+    let slots: Vec<str> = []
+    for id in ids_now.clone() {
+        assert pane_focus_find_path(layout, id) is .Some(_)
+        let .Some(slot) = pane_focus_find_slot_id(layout, id) else { assert false; return }
+        assert !slots.contains(slot)
+        slots.push(slot)
+    }
+    let target = ids_now[state % 5].clone()
+    let other = ids_now[(state + 2) % 5].clone()
+    let swapped = pane_focus_swap_pane_ids(layout, target, other)
+    assert pane_focus_collect_pane_ids(swapped).len() == 5
+    let removed = pane_focus_remove_pane(swapped, target)
+    if removed is .Some(rest) { assert pane_focus_collect_pane_ids(rest).len() == 4 }
+    let normalized = pane_focus_normalize_slots(pane_focus_swap_pane_ids(layout, "p0", "p4"))
+    let check_slots: Vec<str> = []
+    for id in pane_focus_collect_pane_ids(normalized) {
+        let .Some(slot) = pane_focus_find_slot_id(normalized, id) else { assert false; return }
+        if check_slots.contains(slot) { assert false }
+        check_slots.push(slot)
+    }
+}

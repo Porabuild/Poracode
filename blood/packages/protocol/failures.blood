@@ -1,0 +1,52 @@
+namespace protocol
+
+/// Host failures carry a machine-readable code and separate display text.
+/// Keep only these two values. In particular, do not persist response
+/// bodies, debug fields or authentication metadata with a receipt.
+pub struct HostFailure {
+    pub code:str="request_failed"
+    pub message:str=""
+}
+
+priv fn checked_failure(source:str) -> HostFailure fails {std.json.Bad,Rejection} {
+    let checked=std.json.Cursor.new(source)
+    checked.skip_value()?
+    if !checked.at_end() {fail .Invalid}
+    let root=std.json.Cursor.new(source)
+    if root.get_field("error")? is .Some(details) {
+        return HostFailure {code:required(details,"code")?,message:required(details,"message")?}
+    }
+    // Older operation handlers returned a flat code, sometimes without
+    // display text. A malformed nested envelope cannot use this fallback.
+    HostFailure {code:required(root,"code")?,message:root.str_or("message","")?}
+}
+
+pub fn host_failure(status:u64,source:str) -> HostFailure {
+    if status==0 {return HostFailure {code:"network"}}
+    if source.is_empty() || source.len()>DECODE_LIMIT {return HostFailure {}}
+    let decoded:Option<HostFailure> = try checked_failure(source)
+    decoded??HostFailure {}
+}
+
+@derive(Copy,Eq)
+pub enum RequestPhase { Presend,Dispatched }
+
+/// Mutating clients must reconcile an ambiguous result with the owner.
+/// An admission refusal proves that dispatch did not take place.
+pub fn uncertain_mutation(status:u64,code:str,phase:RequestPhase) -> bool {
+    if status==409 && code=="command_outcome_uncertain" {return true}
+    if phase==.Presend {return false}
+    if code=="cancelled" {return true}
+    if status==503 && code=="host_busy" {return false}
+    if status>=400 && status<500 {return false}
+    status==0 || status>=500 || code=="invalid_response" || code=="response_too_large"
+}
+
+/// A protected resource can reject an access token after a successful
+/// rotation. Only an explicit rejection from the refresh endpoint itself
+/// is evidence that the stored grant is no longer usable.
+pub fn definitive_refresh_grant_refusal(status:u64,body:str) -> bool {
+    if status!=400 && status!=401 {return false}
+    let code=host_failure(status,body).code
+    code=="invalid_grant" || code=="invalid_refresh_token" || code=="refresh_token_reused"
+}

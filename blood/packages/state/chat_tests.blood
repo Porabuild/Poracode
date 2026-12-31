@@ -1,0 +1,216 @@
+namespace state
+
+priv fn delta_envelope(seq: u64, a: str, b: str) -> str {
+    let id = "thread-fixture-001"
+    let prefix = "{\"threadId\":\"$id\",\"events\":[{\"type\":\"content.delta\",\"threadId\":\"$id\",\"itemId\":\"item-fixture-assistant\",\"stream\":\"assistant_text\",\"delta\":"
+    let first = "$prefix${std.json.encode(a)}}]}"
+    let second = "$prefix${std.json.encode(b)}}]}"
+    "{\"type\":\"event\",\"seq\":$seq,\"event\":{\"type\":\"thread-runtime-events-multi\",\"batches\":[$first,$second]}}"
+}
+
+test "replay only the suffix beyond the history cut, preserving two batches with the same sequence" {
+    let s = provide { std.sys.Host } { paired()? }
+    let .Some(ws) = s.take() else { assert false; return }
+    s.phase = .Live
+    s.select_thread("thread-fixture-001")?
+    let .Some(interest) = s.take() else { assert false; return }
+    assert interest.method == "SEND" && interest.serial == ws.serial
+    assert interest.body == "{\"type\":\"thread-item-interests\",\"threadIds\":[\"thread-fixture-001\"]}"
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.operation == "thread-history"
+    assert s.accept(ws, 101, delta_envelope(43, "already", "included"), "")
+    assert s.accept(ws, 101, delta_envelope(44, " first", " second"), "")
+    assert s.timeline.loading && s.timeline.items.is_empty()
+    let data = provide { std.sys.Host } { read_case("thread-history")? }
+    assert s.accept(read, 200, data.replace("42", "43"), "")
+    assert !s.timeline.loading && s.timeline.seq == 44 && s.timeline.cut == 43
+    assert s.timeline.items[0].body() == "Fixture response first second"
+    assert s.accept(ws, 101, delta_envelope(44, "discard", "repeat"), "")
+    assert s.accept(ws, 101, delta_envelope(45, " 3", " 4"), "")
+    assert s.timeline.items[0].body() == "Fixture response first second 3 4"
+    assert s.cursor == 45 && s.timeline.seq == 45
+}
+
+test "selection while loading, token rotation, abandoned sockets and foreign approvals preserve the current thread" {
+    let s = provide { std.sys.Host } { paired()? }
+    let .Some(ws) = s.take() else { assert false; return }
+    s.phase = .Live
+    s.grant.refresh = "first"
+    s.select_thread("old")?
+    let _ = s.take()
+    let .Some(old) = s.take() else { assert false; return }
+    let requests = provide { std.sys.Host } { read_case("rich-request-events")? }
+    let raw = protocol.field_json(std.json.Cursor.new(requests), "opened")?
+    let event = "{\"type\":\"event\",\"seq\":43,\"event\":{\"type\":\"thread-runtime-events\",\"threadId\":\"thread-rich\",\"events\":$raw}}"
+    assert s.accept(ws, 101, event, "")
+    assert !s.requests.is_empty() && s.timeline.requests.is_empty()
+    s.select_thread("thread-rich")?
+    let _ = s.take()
+    assert s.accept(old, 200, "{}", "")
+    let .Some(next) = s.take() else { assert false; return }
+    assert s.accept(next, 401, "{}", "")
+    let .Some(rotate) = s.take() else { assert false; return }
+    assert rotate.operation == "token-exchange"
+    let grant = provide { std.sys.Host } { read_case("pairing-token-response")? }
+    assert s.accept(rotate, 200, grant, "")
+    let .Some(retry) = s.take() else { assert false; return }
+    assert retry.path == next.path && retry.serial != next.serial
+    let history_data = provide { std.sys.Host } { read_case("thread-history")? }
+    assert s.accept(retry, 200, history_data.replace("thread-fixture-001", "thread-rich"), "")
+    assert s.timeline.thread == "thread-rich" && !s.timeline.loading
+    assert s.timeline.requests.len() == s.requests.len() && s.requests[0].request == "request-command"
+    s.reconnect(true)?
+    assert !s.accept(ws, 101, event, "")
+    let .Some(read) = s.take() else { assert false; return }
+    let shell = provide { std.sys.Host } { read_case("shell-snapshot")? }
+    assert s.accept(read, 200, shell, "")
+    assert s.requests.is_empty() && s.timeline.requests.is_empty()
+    s.disconnect()
+    assert s.timeline.thread.is_empty() && s.timeline.items.is_empty()
+}
+
+test "only launch installed models, keep the prompt on rejection, and never redirect the next thread" {
+    let s = provide { std.sys.Host } { paired()? }
+    let _ = s.take()
+    s.nonce = "client"
+    s.phase = .Live
+    let draft = Draft {
+        project: "project-fixture-001", provider: "custom", presentation: "gui"
+        model: "selected", prompt: "Quoted \"hello\"\n☃", effort: "high", mode: "plan"
+    }
+    assert !s.start_thread(draft)
+    s.providers.push(agent(std.json.Cursor.new("{\"kind\":\"custom\",\"label\":\"New\",\"installed\":true,\"capabilities\":{\"presentationMode\":\"gui\",\"modes\":[\"plan\"],\"efforts\":[\"high\"],\"models\":[{\"id\":\"selected\"}]}}"))?)
+    assert s.start_thread(draft)
+    assert !s.start_thread(draft) && !s.send_prompt("again")
+    let _ = s.take()
+    let .Some(command) = s.take() else { assert false; return }
+    assert command.operation == "thread-command" && command.command == "thread-start:${s.timeline.thread}"
+    let body = std.json.Cursor.new(command.body)
+    assert body.field("prompt")?.as_str()? == draft.prompt
+    assert body.field("agentKind")?.as_str()? == "custom"
+    assert body.field("config")?.field("model")?.as_str()? == "selected"
+    assert body.field("config")?.field("effort")?.as_str()? == "high"
+    assert body.field("config")?.field("mode")?.as_str()? == "plan"
+    assert s.accept(command, 409, "{}", "")
+    assert s.pending_prompt == draft.prompt && s.send_failed && !s.sending
+    assert s.start_thread(draft)
+    let _ = s.take()
+    let .Some(second) = s.take() else { assert false; return }
+    assert second.command != command.command
+    s.select_thread("thread-fixture-001")?
+    let _ = s.take()
+    assert s.accept(second, 200, "{\"ok\":true}", "")
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.path == "/api/threads/thread-fixture-001/history?runtimePage=1"
+    let data = provide { std.sys.Host } { read_case("thread-history")? }
+    assert s.accept(read, 200, data, "")
+    assert s.take().is_none()
+    assert !s.send_failed && !s.sending && s.pending_prompt.is_empty()
+    assert s.send_prompt("Next")
+    let .Some(send) = s.take() else { assert false; return }
+    assert send.operation == "thread-send" && send.path == "/api/threads/thread-fixture-001/send"
+    assert std.json.Cursor.new(send.body).field("userMessageItemId")?.as_str()? == send.command
+    assert s.accept(send, 400, "{}", "")
+    assert s.phase == .Live && s.pending_prompt == "Next" && s.send_failed
+}
+
+priv fn truncation_envelope(seq:u64,item:str) -> str {
+    let thread="thread-fixture-001"
+    "{\"type\":\"event\",\"seq\":$seq,\"event\":{\"type\":\"thread-runtime-events\",\"threadId\":\"$thread\",\"events\":[{\"type\":\"runtime.truncated\",\"threadId\":\"$thread\",\"itemId\":${std.json.encode(item)},\"removedCompletedTurnAnchors\":[]}]}}"
+}
+
+test "unknown live checkpoints trigger one owned read and stale pages cannot resurrect a deleted tail" {
+    let c=provide {std.sys.Host} {paired()?}
+    let .Some(ws)=c.take() else {assert false;return}
+    c.phase=.Live
+    let id="thread-fixture-001"
+    let page=provide {std.sys.Host} {read_case("thread-history")?}
+    c.timeline=history(page,c.nonce)?
+    c.timeline.history_cursor="old-page"
+    c.timeline.append(Item {id:"old",kind:"assistant_message",text:"old",status:"completed"})?
+    assert c.accept(ws,101,truncation_envelope(43,"unloaded"),"")
+    assert c.timeline.loading && c.timeline.items.len()==2 && c.timeline.history_cursor=="null"
+    let .Some(first)=c.take() else {assert false;return}
+    assert first.operation=="thread-history" && first.path.contains(id) && c.take().is_none()
+    assert c.accept(ws,101,truncation_envelope(44,"newer"),"")
+    assert c.take().is_none() && c.backlog.required_cut==44
+    assert c.accept(first,200,page.replace("\"snapshotSeq\": 42","\"snapshotSeq\": 43"),"")
+    assert c.timeline.loading && c.timeline.index("old").is_some()
+    let .Some(newer)=c.take() else {assert false;return}
+    assert newer.operation=="thread-history" && newer.serial!=first.serial
+    assert c.accept(ws,101,delta_envelope(45," latest"," line"),"")
+    assert c.accept(newer,200,page.replace("\"snapshotSeq\": 42","\"snapshotSeq\": 44"),"")
+    assert !c.timeline.loading && c.timeline.cut==44 && c.timeline.seq==45
+    assert c.timeline.items.len()==1 && c.timeline.index("old").is_none()
+    assert c.timeline.items[0].body()=="Fixture response latest line"
+    assert c.backlog.required_cut==0 && c.take().is_none()
+}
+
+test "loaded live checkpoints remain indexed and drop just the suffix without rereading history" {
+    let c=provide {std.sys.Host} {paired()?}
+    let .Some(ws)=c.take() else {assert false;return}
+    c.phase=.Live
+    let page=provide {std.sys.Host} {read_case("thread-history")?}
+    c.timeline=history(page,c.nonce)?
+    c.timeline.append(Item {id:"old",kind:"assistant_message",text:"old",status:"completed"})?
+    assert c.accept(ws,101,truncation_envelope(43,"item-fixture-assistant"),"")
+    assert c.timeline.items.len()==1 && c.timeline.index("item-fixture-assistant")==.Some(0)
+    assert c.timeline.index("old").is_none() && c.timeline.items[0].body()=="Fixture response"
+    assert c.timeline.history_cursor=="null" && !c.timeline.loading && c.take().is_none()
+    assert c.accept(ws,101,delta_envelope(44," still"," here"),"")
+    assert c.timeline.items[0].body()=="Fixture response still here"
+}
+
+test "two stale history replies after an unknown checkpoint stop locally and retain the pairing" {
+    let c=provide {std.sys.Host} {paired()?}
+    let .Some(ws)=c.take() else {assert false;return}
+    c.phase=.Live
+    let token=c.grant.access.clone()
+    let page=provide {std.sys.Host} {read_case("thread-history")?}
+    c.timeline=history(page,c.nonce)?
+    assert c.accept(ws,101,truncation_envelope(43,"unloaded"),"")
+    for _ in 0..2 {
+        let .Some(stale)=c.take() else {assert false;return}
+        assert stale.operation=="thread-history"
+        assert c.accept(stale,200,page,"")
+    }
+    assert !c.timeline.loading && c.timeline.last_error=="history" && c.timeline.items.is_empty()
+    assert c.socket==ws.serial && c.phase==.Live && c.grant.access==token
+    assert c.history_read==0 && c.backlog.required_cut==0 && c.take().is_none()
+}
+
+test "remote thread forwards thread-state and delays empty thread-item-interests release by 250ms" {
+    let s = provide { std.sys.Host } { paired()? }
+    let .Some(ws) = s.take() else { assert false; return }
+    s.phase = .Live
+    let row = thread(std.json.Cursor.new(r#"{"id":"rt-1","projectId":"project-fixture-001","title":"Remote rt-1","status":"working","attention":"none"}"#))?
+    s.workspace.threads.push(move row)
+    s.select_thread("rt-1")?
+    let .Some(interest) = s.take() else { assert false; return }
+    assert interest.method == "SEND" && interest.serial == ws.serial
+    assert interest.body == "{\"type\":\"thread-item-interests\",\"threadIds\":[\"rt-1\"]}"
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.operation == "thread-history"
+    let page = provide { std.sys.Host } { read_case("thread-history")? }
+    assert s.accept(read, 200, page.replace("thread-fixture-001", "rt-1"), "")
+    assert !s.timeline.loading && s.timeline.thread == "rt-1" && s.socket == ws.serial
+    let state_event = r#"{"type":"event","seq":43,"event":{"type":"thread-state","threadId":"rt-1","status":"idle","attention":"none"}}"#
+    assert s.accept(ws, 101, state_event, "")
+    let .Some(idx) = s.workspace.threads.find_index { item => item.id == "rt-1" } else { assert false; return }
+    assert s.workspace.threads[idx].status == "idle" && s.thread_seq == 43
+    assert s.socket == ws.serial
+    s.select_thread("")?
+    assert s.timeline.thread.is_empty() && s.interest_release_deadline() == 250
+    assert s.take().is_none()
+    s.advance(249)
+    s.tick_interest_release()?
+    assert s.interest_release_deadline() == 250 && s.take().is_none()
+    assert s.socket == ws.serial && s.phase == .Live
+    s.advance(251)
+    s.tick_interest_release()?
+    assert s.interest_release_deadline() == 0
+    let .Some(release) = s.take() else { assert false; return }
+    assert release.method == "SEND" && release.serial == ws.serial
+    assert release.body == "{\"type\":\"thread-item-interests\",\"threadIds\":[]}"
+    assert s.socket == ws.serial && s.phase == .Live && s.timeline.thread.is_empty()
+}

@@ -1,0 +1,244 @@
+/// Pure durable-record schema and transaction decisions for the browser
+/// metadata cache. The host adapter performs the physical transaction; this
+/// module owns the format version gate, compare-and-set revision rule,
+/// aggregate budget check, and one-time legacy migration fingerprint.
+namespace protocol
+
+/// One persisted metadata record. `format_version` versions the record shape
+/// independently of any application store version so unknown future records
+/// can be preserved untouched.
+pub struct MetadataOpsRecord {
+    pub key: str = ""
+    pub format_version: u64 = 1
+    pub revision: u64 = 0
+    pub updated_at: u64 = 0
+    pub bytes: u64 = 0
+    pub value: std.json.Value = .Null
+    pub migrated_from: Option<str> = .None
+    pub migrated_fingerprint: Option<str> = .None
+    pub migrated_at: Option<u64> = .None
+    pub truncated: bool = false
+    pub dropped_thread_count: u64 = 0
+}
+
+/// Input to one compare-and-set record write.
+pub struct MetadataOpsRecordWriteInput {
+    pub key: str = ""
+    pub value: std.json.Value = .Null
+    pub bytes: u64 = 0
+    pub expected_revision: u64 = 0
+    pub total_budget_bytes: u64 = METADATA_OPS_MAX_TOTAL_BYTES
+    pub migrated_from: Option<str> = .None
+    pub migrated_fingerprint: Option<str> = .None
+    pub truncated: bool = false
+    pub dropped_thread_count: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum MetadataOpsWriteReplyKind { Committed, Preserved, Stale, OverBudget, Failed }
+
+/// Result of one durable write attempt.
+@derive(Copy, Eq)
+pub struct MetadataOpsWriteReply {
+    pub kind: MetadataOpsWriteReplyKind = .Stale
+    pub revision: u64 = 0
+    pub format_version: u64 = 0
+    pub total_bytes: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum MetadataOpsDeleteReplyKind { Deleted, Missing, Preserved, Failed }
+
+/// Result of one durable delete attempt.
+@derive(Copy, Eq)
+pub struct MetadataOpsDeleteReply {
+    pub kind: MetadataOpsDeleteReplyKind = .Missing
+    pub format_version: u64 = 0
+}
+
+/// Reply paired with the record the host transaction should store, if any.
+pub struct MetadataOpsRecordCommitResult {
+    pub reply: MetadataOpsWriteReply = MetadataOpsWriteReply {}
+    pub record: Option<MetadataOpsRecord> = .None
+}
+
+/// Fingerprint (length + two 32-bit hashes) of a legacy localStorage payload.
+/// The migration marker stores it so cleanup deletes the key only while its
+/// bytes are still the migrated ones. Hashes UTF-16 code units with wrapping
+/// 32-bit arithmetic to match the renderer migration marker exactly.
+pub fn metadata_ops_legacy_fingerprint(raw: str) -> str {
+    let fnv = 0x811c9dc5u32
+    let djb2 = 5381u32
+    for cp in raw.chars() {
+        if cp >= 65536u32 {
+            let pair = cp - 65536u32
+            let high = 0xd800u32 + (pair >> 10u32)
+            fnv = (fnv ^ high).wrapping_mul(0x01000193u32)
+            djb2 = djb2.wrapping_mul(33u32) ^ high
+            let low = 0xdc00u32 + (pair & 0x3ffu32)
+            fnv = (fnv ^ low).wrapping_mul(0x01000193u32)
+            djb2 = djb2.wrapping_mul(33u32) ^ low
+        } else {
+            fnv = (fnv ^ cp).wrapping_mul(0x01000193u32)
+            djb2 = djb2.wrapping_mul(33u32) ^ cp
+        }
+    }
+    let out = "${utf16_len(raw)}:"
+    mops_push_hex32(mut out, fnv)
+    out.push(":")
+    mops_push_hex32(mut out, djb2)
+    move out
+}
+
+priv fn mops_push_hex32(mut out: str, value: u32) {
+    let started = false
+    let index = 8u32
+    while index > 0 {
+        index -= 1
+        let digit = ((value >> (index * 4u32)) & 15u32).to_u8()
+        if digit != 0 || started || index == 0 {
+            started = true
+            let code = if digit < 10u8 { 48u8 + digit } else { 87u8 + digit }
+            std.text.push_scalar(mut out, code.to_u32())
+        }
+    }
+}
+
+/// Zustand-style persist payload shape: `{ state: object, version?: number }`.
+/// Only these payloads are cached durably; arrays are objects in JS and are
+/// accepted for `state` just like the renderer predicate.
+pub fn metadata_ops_is_persisted_state_value(value: std.json.Value) -> bool {
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == "state" {
+                    return values[i].is_object() || values[i].is_array()
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+/// Default legacy payload parser: JSON parse only; shape validation remains in
+/// `metadata_ops_is_persisted_state_value` / `metadata_ops_parse_legacy_payload`.
+pub fn metadata_ops_parse_legacy_json(raw: str) -> Option<std.json.Value> {
+    let parsed = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return .None }
+    .Some(parsed)
+}
+
+/// Default legacy parser including the persisted-payload shape gate.
+pub fn metadata_ops_parse_legacy_payload(raw: str) -> Option<std.json.Value> {
+    let parsed = metadata_ops_parse_legacy_json(raw)
+    if parsed is .None { return .None }
+    let .Some(value) = parsed else { return .None }
+    if !metadata_ops_is_persisted_state_value(value) { return .None }
+    .Some(value)
+}
+
+/// Build a record write input from a bounded projection. Only unchanged or
+/// truncated projections are valid cache writes; oversized values stay in
+/// memory and never reach the durable record layer (`None`).
+pub fn metadata_ops_record_write_input(
+    key: str,
+    projection: MetadataOpsProjection,
+    expected_revision: u64,
+    total_budget_bytes: u64,
+    migrated_from: Option<str>,
+    migrated_fingerprint: Option<str>,
+) -> Option<MetadataOpsRecordWriteInput> {
+    if projection.kind == .Oversized { return .None }
+    .Some(MetadataOpsRecordWriteInput {
+        key: key.clone(),
+        value: projection.value.clone(),
+        bytes: projection.bytes,
+        expected_revision: expected_revision,
+        total_budget_bytes: total_budget_bytes,
+        migrated_from: migrated_from.clone(),
+        migrated_fingerprint: migrated_fingerprint.clone(),
+        truncated: projection.kind == .Truncated,
+        dropped_thread_count: projection.dropped_thread_count
+    })
+}
+
+/// Decide one compare-and-set record write inside a serialized transaction.
+/// A future-format record is preserved untouched; a moved revision returns
+/// `Stale` with the winning revision; aggregate budget overflow returns
+/// `OverBudget` with nothing written; otherwise the next revision is produced.
+pub fn metadata_ops_record_commit(
+    existing: Option<MetadataOpsRecord>,
+    input: MetadataOpsRecordWriteInput,
+    other_bytes: u64,
+    now_ms: u64,
+) -> MetadataOpsRecordCommitResult {
+    if existing is .Some(record) {
+        if record.format_version != METADATA_OPS_RECORD_FORMAT_VERSION {
+            return MetadataOpsRecordCommitResult {
+                reply: MetadataOpsWriteReply {
+                    kind: .Preserved,
+                    format_version: record.format_version
+                },
+                record: .None
+            }
+        }
+        if record.revision != input.expected_revision {
+            return MetadataOpsRecordCommitResult {
+                reply: MetadataOpsWriteReply { kind: .Stale, revision: record.revision },
+                record: .None
+            }
+        }
+    }
+    let total_bytes = other_bytes.saturating_add(input.bytes)
+    if total_bytes > input.total_budget_bytes {
+        return MetadataOpsRecordCommitResult {
+            reply: MetadataOpsWriteReply { kind: .OverBudget, total_bytes: total_bytes },
+            record: .None
+        }
+    }
+    let previous = if existing is .Some(record) { record.revision } else { 0u64 }
+    let revision = previous + 1
+    let has_migration = if input.migrated_from is .Some(source) { !source.is_empty() } else { false }
+    let migrated_from_value: Option<str> = if has_migration { input.migrated_from.clone() } else { .None }
+    let migrated_fingerprint_value: Option<str> = if has_migration { input.migrated_fingerprint.clone() } else { .None }
+    let record = MetadataOpsRecord {
+        key: input.key.clone(),
+        format_version: METADATA_OPS_RECORD_FORMAT_VERSION,
+        revision: revision,
+        updated_at: now_ms,
+        bytes: input.bytes,
+        value: input.value.clone(),
+        migrated_from: migrated_from_value,
+        migrated_fingerprint: migrated_fingerprint_value,
+        migrated_at: if has_migration { .Some(now_ms) } else { .None },
+        truncated: input.truncated,
+        dropped_thread_count: input.dropped_thread_count
+    }
+    MetadataOpsRecordCommitResult {
+        reply: MetadataOpsWriteReply {
+            kind: .Committed,
+            revision: revision,
+            format_version: METADATA_OPS_RECORD_FORMAT_VERSION,
+            total_bytes: total_bytes
+        },
+        record: .Some(record)
+    }
+}
+
+/// Decide one delete. Only records of the known format version may be
+/// deleted; unknown future formats are preserved and reported.
+pub fn metadata_ops_record_delete(existing: Option<MetadataOpsRecord>) -> MetadataOpsDeleteReply {
+    if existing is .Some(record) {
+        if record.format_version != METADATA_OPS_RECORD_FORMAT_VERSION {
+            return MetadataOpsDeleteReply { kind: .Preserved, format_version: record.format_version }
+        }
+        return MetadataOpsDeleteReply { kind: .Deleted }
+    }
+    MetadataOpsDeleteReply { kind: .Missing }
+}
+
+/// A record written by another schema version is readable data we must not
+/// reinterpret or overwrite.
+pub fn metadata_ops_record_is_future(record: MetadataOpsRecord) -> bool {
+    record.format_version != METADATA_OPS_RECORD_FORMAT_VERSION
+}

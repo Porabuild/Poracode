@@ -1,0 +1,348 @@
+namespace protocol
+
+/// Persisted Home project id shared with workspace scope rules.
+pub const FILE_TABS_HOME_PROJECT: str = "__lightcode_home__"
+
+/// One host read decoded from `readProjectFile` or `readExternalFile`.
+pub struct FileTabsRead {
+    pub path: str = ""
+    pub status: str = ""
+    pub modified_at: str = ""
+    pub content: str = ""
+    pub line_ending: str = "lf"
+    pub bom: bool = false
+    pub binary: Option<str> = .None
+    pub size_bytes: Option<u64> = .None
+}
+
+/// A single optional revision row returned for a clean text buffer.
+pub struct FileTabsRevision {
+    pub path: str = ""
+    pub modified_at: str = ""
+    pub sha256: str = ""
+}
+
+/// Keyboard step across the open tab strip.
+pub struct FileTabsTabStep {
+    pub path: str = ""
+    pub index: u64 = 0
+}
+
+priv struct FileTabsLabelItem {
+    path: str = ""
+    dirs: Vec<str> = []
+}
+
+priv struct FileTabsLabelGroup {
+    name: str = ""
+    items: Vec<FileTabsLabelItem> = []
+}
+
+/// True for the direct Home project id and the mirrored remote Home row id.
+pub fn file_tabs_is_home_project_id(project_id: str) -> bool {
+    if project_id == FILE_TABS_HOME_PROJECT { return true }
+    project_id.starts_with("remote:") && project_id.ends_with(":project:__lightcode_home__")
+}
+
+/// Home never mounts the project file tree; projects always retain it.
+pub fn file_tabs_show_project_tree(project_id: str) -> bool {
+    !file_tabs_is_home_project_id(project_id)
+}
+
+/// Absolute host paths bypass project-relative file procedures.
+pub fn file_tabs_is_external_path(path: str) -> bool {
+    if path.starts_with("/") { return true }
+    if path.len() >= 3 && file_tabs_ascii_letter(path.byte(0)) && path.byte(1) == 58 &&
+        (path.byte(2) == 47 || path.byte(2) == 92) { return true }
+    false
+}
+
+priv fn file_tabs_ascii_letter(value: u8) -> bool {
+    (value >= 65 && value <= 90) || (value >= 97 && value <= 122)
+}
+
+/// Whether a path contains a `..` segment after normalizing separators.
+pub fn file_tabs_contains_traversal(path: str) -> bool {
+    let normalized = path.replace("\\", "/")
+    if normalized == ".." || normalized.starts_with("../") || normalized.ends_with("/..") ||
+        normalized.contains("/../") { return true }
+    false
+}
+
+priv fn file_tabs_collapse_slashes(value: str) -> str {
+    let out = ""
+    let slash = false
+    for cp in value.chars() {
+        if cp == 47 {
+            if slash { continue }
+            slash = true
+        } else { slash = false }
+        out.push_char(cp)
+    }
+    move out
+}
+
+/// Resolve a user-opened relative traversal against the active project root.
+/// The location is the raw ProjectLocation JSON; normal project paths and
+/// already-absolute paths pass through unchanged.
+pub fn file_tabs_resolve_open_path(location: str, raw: str) -> str {
+    if location.is_empty() || file_tabs_is_external_path(raw) ||
+        !file_tabs_contains_traversal(raw) { return raw.clone() }
+    let row = std.json.Cursor.new(location)
+    let kind = row.opt_str("kind") catch { std.json.Bad { .. } => return raw.clone() } ?? "posix"
+    if kind == "wsl" {
+        let linux = row.opt_str("linuxPath") catch { std.json.Bad { .. } => return raw.clone() } ?? ""
+        if linux.is_empty() { return raw.clone() }
+        let joined = if raw.is_empty() { linux.clone() } else { "${linux}/$raw" }
+        return file_tabs_collapse_slashes(joined)
+    }
+    let base = row.opt_str("path") catch { std.json.Bad { .. } => return raw.clone() } ?? ""
+    if kind == "windows" {
+        let sep = if base.ends_with("\\") || base.ends_with("/") { "" } else { "\\" }
+        if raw.is_empty() { return base }
+        let tail = raw.replace("/", "\\")
+        return "${base}${sep}${tail}"
+    }
+    let sep = if base.ends_with("/") { "" } else { "/" }
+    if raw.is_empty() { return base }
+    "${base}${sep}${raw}"
+}
+
+/// Last path segment, accepting both forward and backward separators.
+pub fn file_tabs_basename(path: str) -> str {
+    let start: Option<u64> = .None
+    for i in 0..path.len() {
+        let byte = path.byte(i)
+        if byte == 47 || byte == 92 { start = .Some(i + 1) }
+    }
+    if start is .Some(index) { return path[index..path.len()].clone() }
+    path.clone()
+}
+
+/// Lower-case extension of the final path segment, matching file media rules.
+pub fn file_tabs_extension(path: str) -> str {
+    let name = file_tabs_basename(path)
+    let dot: Option<u64> = .None
+    for i in 0..name.len() {
+        if name.byte(i) == 46 { dot = .Some(i) }
+    }
+    if dot is .Some(index) {
+        return std.text.ascii_lower_str(name[index + 1..name.len()].clone())
+    }
+    ""
+}
+
+/// Whether the path names an editable Markdown source file.
+pub fn file_tabs_is_markdown(path: str) -> bool {
+    let dot: Option<u64> = .None
+    for i in 0..path.len() {
+        if path.byte(i) == 46 { dot = .Some(i) }
+    }
+    if dot is .Some(index) {
+        let ext = std.text.ascii_lower_str(path[index + 1..path.len()].clone())
+        return ext == "md" || ext == "mdx"
+    }
+    false
+}
+
+/// Whether the path names an SVG source/preview file.
+pub fn file_tabs_is_svg(path: str) -> bool {
+    if path.len() < 4 { return false }
+    let tail = std.text.ascii_lower_str(path[path.len() - 4..path.len()].clone())
+    tail == ".svg"
+}
+
+/// Viewer media extensions that refresh even when the editor cannot open them.
+pub fn file_tabs_is_media_path(path: str) -> bool {
+    match file_tabs_extension(path) {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "avif" |
+        "mp3" | "wav" | "m4a" | "ogg" | "oga" | "flac" | "aac" | "opus" |
+        "mp4" | "webm" | "mov" | "ogv" | "mkv" => true
+        _ => false
+    }
+}
+
+/// Shortest disambiguating trailing directory labels for duplicate basenames.
+/// Keys are the original tab paths; values end with `/`.
+pub fn file_tabs_parent_labels(paths: Vec<str>) -> std.OrderedMap<str, str> {
+    let groups: Vec<FileTabsLabelGroup> = []
+    for path in paths {
+        let normalized = path.replace("\\", "/")
+        let parts = normalized.split("/")
+        let segments: Vec<str> = []
+        for part in parts {
+            if !part.is_empty() { segments.push(part.clone()) }
+        }
+        let basename = if segments.is_empty() { path.clone() } else { segments[segments.len() - 1].clone() }
+        let dirs: Vec<str> = []
+        if segments.len() > 1 {
+            for i in 0..segments.len() - 1 { dirs.push(segments[i].clone()) }
+        }
+        let found: Option<u64> = .None
+        for i in 0..groups.len() {
+            if groups[i].name == basename { found = .Some(i); break }
+        }
+        if found is .Some(index) {
+            groups[index].items.push(FileTabsLabelItem { path: path.clone(), dirs: move dirs })
+        } else {
+            let items: Vec<FileTabsLabelItem> = []
+            items.push(FileTabsLabelItem { path: path.clone(), dirs: move dirs })
+            groups.push(FileTabsLabelGroup { name: move basename, items: move items })
+        }
+    }
+    let labels = std.OrderedMap.new<str, str>()
+    for group in groups {
+        if group.items.len() <= 1 { continue }
+        let mut_depth = 1u64
+        let max_depth: u64 = group.items[0].dirs.len()
+        let mut_max = max_depth
+        for item in group.items {
+            if item.dirs.len() > mut_max { mut_max = item.dirs.len() }
+        }
+        while mut_depth < mut_max {
+            let seen = Set.new<str>()
+            let all_unique = for item in group.items {
+                let suffix = file_tabs_dir_suffix(item.dirs, mut_depth)
+                if seen.contains(suffix) { break false }
+                let _ = seen.insert(suffix)
+            } else { true }
+            if all_unique { break }
+            mut_depth += 1
+        }
+        for item in group.items {
+            if item.dirs.is_empty() { continue }
+            let suffix = file_tabs_dir_suffix(item.dirs, mut_depth)
+            if !suffix.is_empty() {
+                labels.insert(item.path.clone(), "${suffix}/")
+            }
+        }
+    }
+    move labels
+}
+
+priv fn file_tabs_dir_suffix(dirs: Vec<str>, depth: u64) -> str {
+    if dirs.is_empty() || depth == 0 { return "" }
+    let start = if depth >= dirs.len() { 0u64 } else { dirs.len() - depth }
+    let out = ""
+    for i in start..dirs.len() {
+        if i > start { out.push("/") }
+        out.push(dirs[i])
+    }
+    move out
+}
+
+/// Decode one file read result without retaining unknown host fields.
+pub fn file_tabs_read_result(row: std.json.Cursor) -> FileTabsRead fails { std.json.Bad, Rejection } {
+    let path = required(row, "path")?
+    let status = required(row, "status")?
+    if status != "ready" && status != "unsupported" && status != "binary" &&
+        status != "too_large" && status != "missing" { fail .Invalid }
+    let time = modified(row)?
+    // A missing payload cannot authorize editing an apparently empty file.
+    let content = if status=="ready" {row.field("content")?.as_str()?} else {""}
+    let ending = row.opt_str("lineEnding")? ?? "lf"
+    if ending != "lf" && ending != "crlf" { fail .Invalid }
+    let bom = row.opt_bool("hasBom")? ?? false
+    let binary: Option<str> = if row.get_field("contentBase64")? is .Some(value) {
+        .Some(value.as_str()?)
+    } else { .None }
+    let size: Option<u64> = if row.get_field("sizeBytes")? is .Some(value) {
+        let number = value.as_u64()?
+        if number > 9007199254740991 { fail .Invalid }
+        .Some(number)
+    } else { .None }
+    FileTabsRead {
+        path: move path, status: move status, modified_at: time, content: move content
+        line_ending: move ending, bom, binary: move binary, size_bytes: move size
+    }
+}
+
+/// Decode and validate the host write acknowledgment timestamp.
+pub fn file_tabs_write_result(row: std.json.Cursor) -> str fails { std.json.Bad, Rejection } {
+    let time = modified(row)?
+    time
+}
+
+/// Build the batched clean-buffer revision query carried by the procedure
+/// envelope extension. An empty path list queries nothing.
+pub fn file_tabs_revision_envelope(location: str, paths: Vec<str>) -> str {
+    if paths.is_empty() { return "" }
+    let body = "{\"procedure\":\"readProjectFile\",\"payload\":{\"projectLocation\":${location},\"path\":${std.json.encode(paths[0])}},\"fileRevisions\":{\"version\":1,\"paths\":["
+    let separator = false
+    for path in paths {
+        if separator { body.push(",") }
+        body.push(std.json.encode(path))
+        separator = true
+    }
+    body.push("]}}")
+    move body
+}
+
+priv fn file_tabs_parse_revisions(data: str) -> Vec<Option<FileTabsRevision>> fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(data)
+    let result = root.field("result")?
+    if result.field("version")?.as_u64()? != 1 { fail .Invalid }
+    let list = result.field("revisions")?
+    let out: Vec<Option<FileTabsRevision>> = []
+    while list.next_elem()? is .Some(item) {
+        if item.kind()? is .Null { out.push(.None); continue }
+        let path = required(item, "path")?
+        let time = modified(item)?
+        let digest = required(item, "sha256")?
+        if digest.len() != 64 { fail .Invalid }
+        out.push(.Some(FileTabsRevision { path: move path, modified_at: move time, sha256: move digest }))
+    }
+    move out
+}
+
+/// Parse a host revision response; malformed envelopes return None so callers
+/// fall back to reading every body.
+pub fn file_tabs_revisions_result(data: str) -> Option<Vec<Option<FileTabsRevision>>> {
+    let parsed: Option<Vec<Option<FileTabsRevision>>> = try file_tabs_parse_revisions(data)
+    parsed
+}
+
+/// Text-only clean paths grouped into the host's 32-path revision batches.
+pub fn file_tabs_revision_batches(paths: Vec<str>) -> Vec<Vec<str>> {
+    let text: Vec<str> = []
+    for path in paths {
+        if !file_tabs_is_external_path(path) && !file_tabs_is_media_path(path) {
+            text.push(path.clone())
+        }
+    }
+    let batches: Vec<Vec<str>> = []
+    if text.len() < 2 { return move batches }
+    let index = 0u64
+    while index < text.len() {
+        let end = std.num.min(index + 32, text.len())
+        let batch: Vec<str> = []
+        for i in index..end { batch.push(text[i].clone()) }
+        batches.push(move batch)
+        index = end
+    }
+    move batches
+}
+
+/// SHA-256 hex digest of saved text used to prove a clean buffer is unchanged.
+pub fn file_tabs_saved_digest(text: str) -> str {
+    sha256_hex(text)
+}
+
+/// Roving tablist keyboard navigation; only a known active tab and a known
+/// arrow/Home/End key produce a target.
+pub fn file_tabs_tab_navigation(tabs: Vec<str>, current: str, key: str) -> Option<FileTabsTabStep> {
+    if tabs.len() < 2 { return .None }
+    let found: Option<u64> = .None
+    for i in 0..tabs.len() {
+        if tabs[i] == current { found = .Some(i); break }
+    }
+    let .Some(index) = found else { return .None }
+    let next_index = match key {
+        "ArrowLeft" => if index == 0 { tabs.len() - 1 } else { index - 1 }
+        "ArrowRight" => if index + 1 >= tabs.len() { 0u64 } else { index + 1 }
+        "Home" => 0u64
+        "End" => tabs.len() - 1
+        _ => return .None
+    }
+    .Some(FileTabsTabStep { path: tabs[next_index].clone(), index: next_index })
+}

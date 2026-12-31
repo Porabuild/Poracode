@@ -1,0 +1,288 @@
+namespace state
+
+/// Normalized form of a chat path together with its project-relative remainder
+/// when the path lies inside one of the project location's roots.
+pub struct ChatWindowPathRelativization {
+    pub normalized: str = ""
+    pub relative: Option<str> = .None
+}
+
+priv fn chat_window_ascii_letter(value: u8) -> bool {
+    (value >= 65 && value <= 90) || (value >= 97 && value <= 122)
+}
+
+/// Remove the URL-style leading slash from an absolute Windows drive path.
+pub fn chat_window_normalize_windows_drive_path(path: str) -> str {
+    if path.len() >= 4 && path.byte(0) == 47 && chat_window_ascii_letter(path.byte(1)) &&
+        path.byte(2) == 58 && (path.byte(3) == 47 || path.byte(3) == 92) {
+        return path[1..path.len()].clone()
+    }
+    path.clone()
+}
+
+priv fn chat_window_collapse_slashes(value: str) -> str {
+    let out = ""
+    let slash = false
+    for cp in value.chars() {
+        if cp == 47 {
+            if slash { continue }
+            slash = true
+        } else {
+            slash = false
+        }
+        out.push_char(cp)
+    }
+    move out
+}
+
+priv fn chat_window_strip_leading_slashes(value: str) -> str {
+    let start = 0u64
+    while start < value.len() && value.byte(start) == 47 { start += 1 }
+    if start == 0 { return value.clone() }
+    value[start..value.len()].clone()
+}
+
+priv fn chat_window_strip_trailing_slashes(value: str) -> str {
+    let end = value.len()
+    while end > 0 && value.byte(end - 1) == 47 { end -= 1 }
+    if end == value.len() { return value.clone() }
+    value[0..end].clone()
+}
+
+priv fn chat_window_hex_digit(byte: u8) -> bool {
+    (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 70) || (byte >= 97 && byte <= 102)
+}
+
+priv fn chat_window_file_url_authority_valid(authority: str) -> bool {
+    let i = 0u64
+    while i < authority.len() {
+        let byte = authority.byte(i)
+        if byte <= 32 || byte == 127 || byte == 91 || byte == 93 { return false }
+        if byte == 37 {
+            if i + 2 >= authority.len() || !chat_window_hex_digit(authority.byte(i + 1)) ||
+                !chat_window_hex_digit(authority.byte(i + 2)) { return false }
+            i += 3
+            continue
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn chat_window_file_dot_segment_kind(segment: str) -> u64 {
+    let lower = std.text.ascii_lower_str(segment)
+    if lower == "." || lower == "%2e" { return 1 }
+    if lower == ".." || lower == ".%2e" || lower == "%2e." || lower == "%2e%2e" { return 2 }
+    0
+}
+
+priv fn chat_window_percent_encode_file_path(path: str) -> str {
+    let out = ""
+    let hex = "0123456789ABCDEF"
+    for i in 0..path.len() {
+        let byte = path.byte(i)
+        let encode = byte < 32 || byte == 127 || byte == 32 || byte == 34 || byte == 35 ||
+            byte == 60 || byte == 62 || byte == 63 || byte == 96 || byte == 123 ||
+            byte == 125 || byte >= 128
+        if encode {
+            out.push_byte('%')
+            let high = byte >> 4
+            let low = byte & 15
+            std.text.push_scalar(mut out, hex.byte(high.to_u64()).to_u32())
+            std.text.push_scalar(mut out, hex.byte(low.to_u64()).to_u32())
+        } else {
+            out.push_scalar(byte.to_u32())
+        }
+    }
+    move out
+}
+
+priv fn chat_window_normalize_file_url_path(path: str) -> str {
+    let normalized = path.clone()
+    if normalized.len() >= 3 && normalized.byte(0) == 47 &&
+        chat_window_ascii_letter(normalized.byte(1)) && normalized.byte(2) == 124 {
+        let letter = normalized[1..2].clone()
+        let tail = normalized[3..normalized.len()].clone()
+        let rebuilt = "/${letter}:$tail"
+        normalized = rebuilt
+    }
+    if normalized.len() <= 1 { return "/" }
+    let segments: Vec<str> = []
+    let start = 1u64
+    let i = 1u64
+    while i <= normalized.len() {
+        if i == normalized.len() || normalized.byte(i) == 47 {
+            segments.push(normalized[start..i].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    let out: Vec<str> = []
+    let trailing_dot = false
+    for idx in 0..segments.len() {
+        let segment = segments[idx].clone()
+        let last = idx + 1 == segments.len()
+        let kind = chat_window_file_dot_segment_kind(segment)
+        if kind == 1 {
+            if last { trailing_dot = true }
+            continue
+        }
+        if kind == 2 {
+            if !out.is_empty() { let _ = out.try_remove(out.len() - 1) }
+            if last { trailing_dot = true }
+            continue
+        }
+        trailing_dot = false
+        out.push(segment)
+    }
+    if trailing_dot && (out.is_empty() || !out[out.len() - 1].is_empty()) { out.push("") }
+    let joined = std.text.join(out, "/")
+    chat_window_percent_encode_file_path("/$joined")
+}
+
+/// Extract the normalized pathname of a `file://` URL, mirroring the
+/// reference WHATWG URL parser's authority, backslash, percent-encoding and
+/// dot-segment handling. Malformed URLs return none so the caller keeps the
+/// original text.
+priv fn chat_window_file_url_pathname(value: str) -> Option<str> {
+    let rest = value[7..value.len()].clone()
+    let end = rest.len()
+    for i in 0..rest.len() {
+        let byte = rest.byte(i)
+        if byte == 63 || byte == 35 {
+            end = i
+            break
+        }
+    }
+    let trimmed = rest[0..end].clone()
+    let normalized = trimmed.replace("\\", "/")
+    let slash = normalized.find("/") ?? normalized.len()
+    let authority = normalized[0..slash].clone()
+    let path_raw = if slash < normalized.len() {
+        normalized[slash..normalized.len()].clone()
+    } else { "/" }
+    let lowered_authority = std.text.ascii_lower_str(authority)
+    if !authority.is_empty() && lowered_authority != "localhost" {
+        if !chat_window_file_url_authority_valid(authority) { return .None }
+    }
+    if authority.len() >= 2 && chat_window_ascii_letter(authority.byte(0)) &&
+        (authority.byte(1) == 58 || authority.byte(1) == 124) &&
+        lowered_authority != "localhost" {
+        let letter = authority[0..1].clone()
+        let drive_path = "/${letter}:$path_raw"
+        return .Some(chat_window_normalize_file_url_path(drive_path))
+    }
+    .Some(chat_window_normalize_file_url_path(path_raw))
+}
+
+/// Normalize a model or markdown path the way chat project paths are matched.
+/// `preserve_absolute` keeps absolute and network roots; otherwise leading
+/// slashes are stripped for project-relative editor paths.
+pub fn chat_window_normalize_chat_path(raw: str, preserve_absolute: bool) -> str {
+    let s = protocol.trim_js(raw)
+    if s.is_empty() { return s }
+    if s.starts_with("file://") {
+        let parsed = chat_window_file_url_pathname(s)
+        if parsed is .Some(pathname) {
+            s = pathname
+            if s.len() >= 3 && s.byte(0) == 47 && chat_window_ascii_letter(s.byte(1)) &&
+                s.byte(2) == 58 {
+                s = s[1..s.len()].clone()
+            } else if !preserve_absolute && !s.is_empty() && s.byte(0) == 47 {
+                s = s[1..s.len()].clone()
+            }
+        }
+    }
+    s = chat_window_normalize_windows_drive_path(s)
+    if s.len() >= 2 && s.byte(0) == 46 && s.byte(1) == 47 {
+        s = s[2..s.len()].clone()
+    }
+    s = s.replace("\\", "/")
+    let collapsed = chat_window_collapse_slashes(s)
+    if preserve_absolute && s.len() >= 3 && s.byte(0) == 47 && s.byte(1) == 47 &&
+        s.byte(2) != 47 {
+        let out = "/"
+        out.push(collapsed)
+        return move out
+    }
+    if preserve_absolute { return collapsed }
+    chat_window_strip_leading_slashes(collapsed)
+}
+
+priv fn chat_window_path_starts_with_root(path: str, root: str) -> bool {
+    let normalized_root = chat_window_strip_trailing_slashes(root)
+    if normalized_root.is_empty() { return false }
+    let lower_path = std.text.lower(path)
+    let lower_root = std.text.lower(normalized_root)
+    if protocol.utf16_len(path) == protocol.utf16_len(normalized_root) {
+        return lower_path == lower_root
+    }
+    let with_slash = "${lower_root}/"
+    lower_path.starts_with(with_slash) ||
+        path.starts_with("${normalized_root}/")
+}
+
+priv fn chat_window_project_roots(location: protocol.ProjectOptionsLocation) -> Vec<str> {
+    let roots: Vec<str> = []
+    if location.kind == "windows" {
+        roots.push(location.path.clone())
+    } else if location.kind == "wsl" {
+        roots.push(location.linux_path.clone())
+        roots.push(location.unc_path.clone())
+    } else if location.kind == "posix" {
+        roots.push(location.path.clone())
+    }
+    move roots
+}
+
+/// Relativize a raw path against the active project roots. The normalized
+/// absolute form is always returned so out-of-root paths keep their root.
+pub fn chat_window_relativize_against_project_roots(
+    raw: str,
+    location: protocol.ProjectOptionsLocation,
+) -> ChatWindowPathRelativization {
+    let normalized = chat_window_normalize_chat_path(raw, true)
+    let roots = chat_window_project_roots(location)
+    for root in roots {
+        let candidate = chat_window_normalize_chat_path(root, true)
+        if !chat_window_path_starts_with_root(normalized, candidate) { continue }
+        let root_units = protocol.utf16_len(candidate)
+        let cut = protocol.byte_offset(normalized, root_units) ?? normalized.len()
+        if cut <= normalized.len() {
+            let remainder = chat_window_strip_leading_slashes(normalized[cut..normalized.len()].clone())
+            return ChatWindowPathRelativization {
+                normalized: normalized,
+                relative: .Some(move remainder)
+            }
+        }
+        return ChatWindowPathRelativization { normalized: move normalized, relative: .Some("") }
+    }
+    ChatWindowPathRelativization { normalized: move normalized, relative: .None }
+}
+
+/// Normalize model / markdown paths to a project-relative path, preserving
+/// the normalized absolute form when the path lies outside the project.
+pub fn chat_window_normalize_project_path(
+    raw: str,
+    location: protocol.ProjectOptionsLocation,
+) -> str {
+    let result = chat_window_relativize_against_project_roots(raw, location)
+    match result.relative {
+        .Some(relative) => relative,
+        .None => result.normalized
+    }
+}
+
+/// Display helper for chat tool-call rows: relativize paths inside the project
+/// working directory, and keep out-of-root paths with their original
+/// separators. The working directory itself renders as `.`.
+pub fn chat_window_to_project_relative_display_path(
+    raw: str,
+    location: protocol.ProjectOptionsLocation,
+) -> str {
+    let result = chat_window_relativize_against_project_roots(raw, location)
+    match result.relative {
+        .Some(relative) => if relative.is_empty() { "." } else { relative },
+        .None => chat_window_normalize_windows_drive_path(raw)
+    }
+}

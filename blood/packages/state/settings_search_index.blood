@@ -1,0 +1,127 @@
+namespace state
+
+pub struct SettingsSearchEntry {
+    pub section: str
+    pub anchor: str
+    pub title: str
+    pub description: str = ""
+    pub keywords: str = ""
+    pub dev_only: bool = false
+    pub desktop_only: bool = false
+    pub windows_only: bool = false
+}
+
+@derive(Copy)
+pub struct SettingsSearchOptions {
+    pub dev_mode: bool = false
+    pub remote_session: bool = false
+    pub windows: bool = false
+}
+
+pub struct SettingsSearchHit {
+    pub section: str
+    pub anchor: str
+    pub title: str
+    pub snippet: Option<str> = .None
+}
+
+priv fn truncate_snippet(text: str, max_len: u64 = 64) -> str {
+    if text.len() <= max_len { return text.clone() }
+    let end = max_len
+    while end > 0 && (text.byte(end - 1) & 0xC0) == 0x80 { end -= 1 }
+    let prefix = text[0..end].trim_end()
+    "$prefix…"
+}
+
+pub fn settings_search_entry_available(entry: SettingsSearchEntry, opts: SettingsSearchOptions) -> bool {
+    (!entry.dev_only || opts.dev_mode) &&
+    (!entry.desktop_only || !opts.remote_session) &&
+    (!entry.windows_only || opts.windows)
+}
+
+/// Static index of Settings rows powering sidebar "Search settings".
+pub fn settings_search_catalog() -> Vec<SettingsSearchEntry> {
+    [
+        SettingsSearchEntry { section: "remoteAccess", anchor: "remoteAccess.enabled", title: "Remote Access", keywords: "pair devices phone browser connection enable", desktop_only: true }
+        SettingsSearchEntry { section: "remoteAccess", anchor: "remoteAccess.lan", title: "Local network access", description: "Allow connections on your LAN (HTTP unless TLS or Tailscale is configured).", keywords: "lan wifi subnet plaintext http security local network", desktop_only: true }
+        SettingsSearchEntry { section: "general", anchor: "general.language", title: "Language", description: "Interface display language.", keywords: "locale display interface translation ui" }
+        SettingsSearchEntry { section: "general", anchor: "general.defaultNewThread", title: "Default new thread", description: "Open new threads as a full page or a side-by-side panel.", keywords: "thread mode full page panel side-by-side layout" }
+        SettingsSearchEntry { section: "general", anchor: "general.rightPanelFollowsThread", title: "Sync right panel to active thread", description: "Follow the focused thread's project and worktree.", keywords: "right panel sidebar lock unlock detached follow active thread sync project worktree" }
+        SettingsSearchEntry { section: "general", anchor: "general.homeScope", title: "Home scope", description: "Show a projectless Home scope for OS-level agent sessions.", keywords: "projectless os-level agent session global" }
+        SettingsSearchEntry { section: "general", anchor: "general.preventSleep", title: "Prevent system sleep", description: "Keep the system awake while selected conditions are active.", keywords: "sleep awake wake idle power system server connection remote always computer use automation", desktop_only: true }
+        SettingsSearchEntry { section: "general", anchor: "general.preventScreenLock", title: "Prevent screen lock", description: "Keep the display awake while selected conditions are active.", keywords: "screen lock locking unlock display monitor awake idle screensaver power computer use remote always", desktop_only: true }
+        SettingsSearchEntry { section: "general", anchor: "general.closeToTray", title: "Close to tray", description: "Keep running in the system tray when closing the window.", keywords: "tray minimize background quit close window exit", desktop_only: true }
+        SettingsSearchEntry { section: "general", anchor: "general.editorLsp", title: "Editor LSP", description: "Language server completions, types, and diagnostics.", keywords: "language server protocol type checking completion diagnostics intellisense", desktop_only: true }
+        SettingsSearchEntry { section: "audio", anchor: "audio.showVoiceInputButton", title: "Show voice input button", description: "Show the microphone button in the composer.", keywords: "mic microphone dictation speech composer" }
+        SettingsSearchEntry { section: "audio", anchor: "audio.microphoneDevice", title: "Microphone", description: "Input device for voice dictation.", keywords: "mic input device audio source" }
+        SettingsSearchEntry { section: "audio", anchor: "audio.voiceInputModel", title: "Voice input model", description: "Trade speed for transcription accuracy.", keywords: "whisper transcription speech model tiny base quality speed" }
+        SettingsSearchEntry { section: "appearance", anchor: "appearance.mode", title: "Color scheme", description: "Match your system, or force light or dark.", keywords: "mode theme light dark appearance system auto color scheme" }
+        SettingsSearchEntry { section: "appearance", anchor: "appearance.translucentSidebar", title: "Translucent sidebar", keywords: "transparency blur vibrancy acrylic glass frosted material translucent" }
+        SettingsSearchEntry { section: "appearance", anchor: "appearance.sidebarFrosting", title: "Sidebar frosting", keywords: "tint glass blur opacity translucency slider acrylic vibrancy", desktop_only: true }
+        SettingsSearchEntry { section: "appearance", anchor: "appearance.colorfulProjectBadges", title: "Colorful project badges", description: "Tint default project badges instead of using neutral tiles.", keywords: "project icon avatar badge monogram letter color colorful tint neutral sidebar" }
+        SettingsSearchEntry { section: "privacy", anchor: "privacy.nativeCrashDumps", title: "Include native crash dumps", description: "Sends memory snapshots to Sentry that may contain sensitive data.", keywords: "native crash dump minidump memory snapshot sentry diagnostics sensitive", desktop_only: true }
+        SettingsSearchEntry { section: "terminal", anchor: "terminal.terminalPosition", title: "Terminal position", description: "Where the terminal panel appears.", keywords: "terminal panel location placement layout bottom right" }
+        SettingsSearchEntry { section: "terminal", anchor: "terminal.autoShowTerminalPanel", title: "Auto-show terminal panel", description: "Open the terminal panel when running commands or creating worktrees.", keywords: "auto open reveal terminal panel commands worktree automatic" }
+        SettingsSearchEntry { section: "terminal", anchor: "terminal.cliPickerTarget", title: "Browser pick target (CLI threads)", description: "Destination for browser picks when the CLI composer is expanded.", keywords: "browser pick target cli element picker selection terminal" }
+        SettingsSearchEntry { section: "terminal", anchor: "terminal.windowsShell", title: "Terminal panel shell", description: "Shell for interactive terminal sessions.", keywords: "windows terminal shell pwsh powershell command prompt cmd version executable", windows_only: true }
+        SettingsSearchEntry { section: "terminal", anchor: "terminal.windowsInternalShell", title: "Internal commands and agents", description: "Shell for agents, installs, and internal commands.", keywords: "windows terminal shell internal commands agents authentication install pwsh powershell executable", windows_only: true }
+        SettingsSearchEntry { section: "terminal", anchor: "terminal.windowsShellArguments", title: "Terminal shell arguments", description: "Extra flags passed to new terminal shells.", keywords: "windows terminal shell arguments argv flags options profile logo", windows_only: true }
+        SettingsSearchEntry { section: "threads", anchor: "threads.followUpBehavior", title: "Follow-up behavior", keywords: "chat message agent working steer queue follow-up current response next response shortcut ctrl enter cmd enter" }
+        SettingsSearchEntry { section: "threads", anchor: "threads.defaultThreadRemoval", title: "Default thread removal", description: "Action for the quick-remove button on sidebar threads.", keywords: "default thread removal delete archive quick remove sidebar" }
+        SettingsSearchEntry { section: "threads", anchor: "threads.confirmThreadDelete", title: "Confirm before deleting threads", description: "Show a confirmation before permanently deleting a thread.", keywords: "confirm delete thread worktree remove ask warning" }
+        SettingsSearchEntry { section: "threads", anchor: "threads.unloadIdleThreadsAfter", title: "Unload idle threads after", description: "Minutes before unloading hidden idle threads (0 disables).", keywords: "unload idle thread memory sweep stale resumable minutes" }
+        SettingsSearchEntry { section: "threads", anchor: "threads.autoArchiveDoneAfter", title: "Auto-archive done threads after", description: "Days before archiving untouched done threads on launch (0 disables).", keywords: "auto archive done complete days cleanup launch" }
+        SettingsSearchEntry { section: "threads", anchor: "threads.maxActiveAgentSessions", title: "Max active agent sessions", description: "Concurrent agent sessions on this host (0 = unlimited).", keywords: "resource admission execution slots limit concurrency capacity host agent sessions" }
+        SettingsSearchEntry { section: "threads", anchor: "threads.maxActiveTerminalShells", title: "Max active terminal shells", description: "Concurrent terminal shells on this host (0 = unlimited).", keywords: "resource admission execution slots limit concurrency capacity host terminal shells" }
+        SettingsSearchEntry { section: "threads", anchor: "threads.maxActiveGenerationHelpers", title: "Max active generation helpers", description: "Concurrent title, commit, and conflict helpers (0 = unlimited).", keywords: "resource admission execution slots limit concurrency capacity host generation helpers titles commits conflict resolution" }
+        SettingsSearchEntry { section: "git", anchor: "git.gitReviewMode", title: "Git review mode", description: "Open git review as a right-side panel or a full page.", keywords: "diff code review panel page layout" }
+        SettingsSearchEntry { section: "browser", anchor: "browser.allowDataAccess", title: "Allow agents to read/write cookies and storage", keywords: "cookies storage localstorage session tokens auth data access read write agent", desktop_only: true }
+        SettingsSearchEntry { section: "skills", anchor: "skills.manage", title: "Skills", description: "Manage shared skills across global and project scopes.", keywords: "skills shared agents instructions import enable disable global project provider" }
+        SettingsSearchEntry { section: "mcpServers", anchor: "mcpServers.manage", title: "MCP Servers", description: "Global MCP servers added to supported agents.", keywords: "mcp model context protocol tools server stdio http sse workspace user built-in crossagent routing crossagents subagent delegate delegation guide instructions spawn agent model" }
+        SettingsSearchEntry { section: "mcpServers", anchor: "mcpServers.projects", title: "Project MCP servers", description: "Open per-project MCP overrides.", keywords: "mcp project workspace scope per-project move override" }
+        SettingsSearchEntry { section: "plugins", anchor: "plugins.marketplace", title: "Plugins", description: "Install bundles of skills and MCP servers built for the Agent Plugins specification.", keywords: "plugins marketplace extensions apps mcp skills bundles install computer use locked unlock dim brightness" }
+        SettingsSearchEntry { section: "usage", anchor: "usage.displayMode", title: "Quota display", description: "Display quotas as amount used or remaining.", keywords: "remaining left used increase decrease count up down direction meter progress bar ring percentage quota" }
+        SettingsSearchEntry { section: "usage", anchor: "usage.autoRefreshMinutes", title: "Default auto-refresh (minutes)", description: "Background refresh interval in minutes (0 = manual, min 2).", keywords: "automatic update poll interval background fetch refresh frequency default per provider" }
+        SettingsSearchEntry { section: "dev", anchor: "dev.disableCliHookPlugin", title: "Disable CLI hook plugin (L1)", description: "Drop L1 hook envelopes so agents fall back to L2 (OSC 9;4) without restarting.", keywords: "cli hook plugin supervisor l1 l2 osc progress envelope iterm2 fallback", dev_only: true }
+    ]
+}
+
+priv fn search_terms(query: str) -> Vec<str> {
+    let terms: Vec<str> = []
+    let lowered = std.text.lower(protocol.trim_js(query))
+    if lowered.is_empty() { return move terms }
+    for part in lowered.split(" ") {
+        let t = part.trim()
+        if !t.is_empty() { terms.push(t) }
+    }
+    move terms
+}
+
+priv fn all_terms_match(terms: Vec<str>, haystack: str) -> bool {
+    for term in terms {
+        if !haystack.contains(term) { return false }
+    }
+    true
+}
+
+/// Match every whitespace-delimited query term against localized title,
+/// description, and search keywords.
+pub fn search_settings(query: str, catalog: Catalog, opts: SettingsSearchOptions = SettingsSearchOptions {}) -> Vec<SettingsSearchHit> {
+    let terms = search_terms(query)
+    if terms.is_empty() { return [] }
+    let hits: Vec<SettingsSearchHit> = []
+    for entry in settings_search_catalog() {
+        if !settings_search_entry_available(entry, opts) { continue }
+        let title = catalog.text(entry.title).to_owned()
+        let desc = if entry.description.is_empty() { "" } else { catalog.text(entry.description).to_owned() }
+        let title_lower = std.text.lower(title)
+        let combined = "$title_lower ${std.text.lower(desc)} ${std.text.lower(entry.keywords)}"
+        if !all_terms_match(terms, combined) { continue }
+        let title_hit = all_terms_match(terms, title_lower)
+        let snippet: Option<str> = if title_hit || desc.is_empty() { .None } else { .Some(truncate_snippet(desc)) }
+        hits.push(SettingsSearchHit {
+            section: entry.section.clone(), anchor: entry.anchor.clone(), title: move title, snippet: move snippet
+        })
+    }
+    move hits
+}

@@ -1,0 +1,162 @@
+/// Exact v3 request bodies, procedure payloads and response projections for
+/// the add-folder / create / clone project flow.
+namespace protocol
+
+/// Clone source matching the v3 `CloneRepoSource` contract union.
+pub enum ProjectCreateCloneSource {
+    Url { url: str }
+    Github { name_with_owner: str, host: str, login: str }
+}
+
+/// A clone URL source (passed through verbatim after validation).
+pub fn project_create_clone_source_url(url: str) -> ProjectCreateCloneSource {
+    .Url { url: url.clone() }
+}
+
+/// A GitHub repository source bound to one account.
+pub fn project_create_clone_source_github(
+    name_with_owner: str, host: str, login: str,
+) -> ProjectCreateCloneSource {
+    .Github { name_with_owner: name_with_owner.clone(), host: host.clone(), login: login.clone() }
+}
+
+/// Serialize a clone source union arm with the contract field names.
+pub fn project_create_clone_source_json(source: ProjectCreateCloneSource) -> str fails { Rejection } {
+    match source {
+        .Url { url } => {
+            if trim_js(url).is_empty() { fail .Invalid }
+            "{\"kind\":\"url\",\"url\":${std.json.encode(url)}}"
+        }
+        .Github { name_with_owner, host, login } => {
+            if trim_js(name_with_owner).is_empty() || trim_js(host).is_empty() ||
+                trim_js(login).is_empty() { fail .Invalid }
+            "{\"kind\":\"github\",\"nameWithOwner\":${std.json.encode(name_with_owner)},\"account\":{\"host\":${std.json.encode(host)},\"login\":${std.json.encode(login)}}}"
+        }
+    }
+}
+
+/// Exact `project-command` body for registering an existing folder. Empty
+/// `name` and `workspace_id` are omitted instead of sent blank.
+pub fn project_create_add_existing_body(path: str, name: str, workspace_id: str) -> str fails { Rejection } {
+    if path.is_empty() { fail .Invalid }
+    let trimmed = trim_js(name)
+    let out = "{\"kind\":\"add-existing\",\"path\":${std.json.encode(path)}"
+    if !trimmed.is_empty() { out.push(",\"name\":${std.json.encode(trimmed)}") }
+    if !workspace_id.is_empty() { out.push(",\"workspaceId\":${std.json.encode(workspace_id)}") }
+    out.push("}")
+    move out
+}
+
+/// Exact `project-command` body for creating and registering a new folder.
+pub fn project_create_create_body(parent_path: str, name: str) -> str fails { Rejection } {
+    let trimmed = trim_js(name)
+    if parent_path.is_empty() || trimmed.is_empty() { fail .Invalid }
+    "{\"kind\":\"create\",\"parentPath\":${std.json.encode(parent_path)},\"name\":${std.json.encode(trimmed)}}"
+}
+
+/// Exact `project-command` body for cloning and registering a repository.
+pub fn project_create_clone_body(
+    parent_path: str, name: str, source: ProjectCreateCloneSource,
+) -> str fails { Rejection } {
+    let trimmed = trim_js(name)
+    if parent_path.is_empty() || trimmed.is_empty() { fail .Invalid }
+    let source_json = project_create_clone_source_json(source)?
+    "{\"kind\":\"clone\",\"parentPath\":${std.json.encode(parent_path)},\"name\":${std.json.encode(trimmed)},\"source\":$source_json}"
+}
+
+/// Exact `createProjectFromFolders` procedure payload. `workspace_id` is
+/// omitted for a paired machine (the host owns local workspaces).
+pub fn project_create_from_folders_payload(
+    name: str, paths: Vec<str>, workspace_id: str,
+) -> str fails { Rejection } {
+    let trimmed = trim_js(name)
+    if trimmed.is_empty() || paths.is_empty() || paths.len() > 10000 { fail .Invalid }
+    for path in paths.clone() {
+        if path.is_empty() || trim_js(path).is_empty() { fail .Invalid }
+    }
+    let out = "{\"name\":${std.json.encode(trimmed)},\"paths\":${std.json.encode(paths)}"
+    if !workspace_id.is_empty() { out.push(",\"workspaceId\":${std.json.encode(workspace_id)}") }
+    out.push("}")
+    move out
+}
+
+/// Exact `cloneRepo` procedure payload (parent location drives the runtime).
+pub fn project_create_clone_repo_payload(
+    parent_location: ProjectOptionsLocation, name: str, source: ProjectCreateCloneSource,
+) -> str fails { std.json.Bad, Rejection } {
+    let trimmed = trim_js(name)
+    if parent_location.raw.is_empty() || trimmed.is_empty() { fail .Invalid }
+    let row = std.json.Cursor.new(parent_location.raw)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let source_json = project_create_clone_source_json(source)?
+    "{\"parentLocation\":${parent_location.raw},\"name\":${std.json.encode(trimmed)},\"source\":$source_json}"
+}
+
+/// Exact `browseHostDirectory` procedure payload.
+pub fn project_create_browse_payload(path: str) -> str {
+    "{\"path\":${std.json.encode(path)}}"
+}
+
+/// Parsed response of `POST /api/projects/command`. Full responses include
+/// `projects`; bounded responses include `ok: true`. The affected `project`
+/// and `created` marker are optional on both arms.
+pub struct ProjectCreateCommandResult {
+    pub has_project: bool = false
+    pub project_raw: str = ""
+    pub created: Option<bool> = .None
+    pub projects_present: bool = false
+    pub projects_raw: str = ""
+    pub bounded: bool = false
+}
+
+/// Project the project-command response union without losing the affected row.
+pub fn project_create_command_result(data: str) -> ProjectCreateCommandResult fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let result = ProjectCreateCommandResult {}
+    if row.get_field("projects")? is .Some(projects) {
+        if !(projects.kind()? is .Array) { fail .Invalid }
+        result.projects_present = true
+        result.projects_raw = field_json(row, "projects")?
+    }
+    if row.get_field("project")? is .Some(project) {
+        match project.kind()? {
+            .Null => ()
+            .Object => {
+                result.has_project = true
+                result.project_raw = field_json(row, "project")?
+            }
+            _ => fail .Invalid
+        }
+    }
+    if row.get_field("created")? is .Some(created) {
+        if !(created.kind()? is .Bool) { fail .Invalid }
+        result.created = .Some(created.as_bool()?)
+    }
+    if row.get_field("ok")? is .Some(ok) {
+        if !(ok.kind()? is .Bool) { fail .Invalid }
+        if !ok.as_bool()? { fail .Invalid }
+        result.bounded = true
+    }
+    if !result.projects_present && !result.bounded { fail .Invalid }
+    move result
+}
+
+/// Extract the cloned folder path from a `cloneRepo` result object.
+pub fn project_create_clone_result(data: str) -> str fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    required(row, "path")?
+}
+
+/// Stable display text for a host failure code when no host message exists.
+pub fn project_create_failure_text(code: str) -> str {
+    if code.is_empty() { return "Request failed" }
+    match code {
+        "unavailable" | "network" => "Host unreachable"
+        "permission_denied" | "forbidden" | "scopes" => "Permission denied"
+        "not_found" => "Not found"
+        "invalid-response" | "invalid-result" | "invalid-envelope" => "Invalid response"
+        _ => code.clone()
+    }
+}

@@ -1,0 +1,52 @@
+namespace state
+
+test "switching Git owners retires old callbacks even when both projects have the same id" {
+    let world=gt_world([gt_project("p1")])
+    let g=git_refresh_new("first",1)
+    let options=GitRefreshOptions {has_worktree_paths:true,worktree_paths:[],include_main_status:.Some(true)}
+    let old=gt_call1(git_refresh_refresh_project(mut g,world.projects[0],.Watcher,.Status,options,world,0),.GitStatus)
+    let _=git_refresh_set_authority(mut g,"replacement",1)
+    let next=gt_call1(git_refresh_refresh_project(mut g,world.projects[0],.Watcher,.Status,options,world,10),.GitStatus)
+    let stale=gt_status()
+    stale.behind=19
+    let response=git_refresh_complete_call(mut g,old.id,gt_status_reply(stale),world,11)
+    git_refresh_apply(mut world,response)
+    assert world.statuses.is_empty() && response.calls.is_empty()
+    assert old.id!=next.id && next.host=="replacement"
+    let current=gt_status()
+    current.behind=3
+    let receipt=git_refresh_complete_call(mut g,next.id,gt_status_reply(current),world,12)
+    git_refresh_apply(mut world,receipt)
+    let .Some(status)=world.statuses.get_view("p1") else {assert false;return}
+    assert status.behind==3
+}
+
+test "Git owner binding fences a replaced client, a changed endpoint, reconnect and permission loss" {
+    let world=gt_world([gt_project("p1")])
+    let g=git_refresh_new("",0)
+    let c=Connection.new()
+    c.phase=.Live
+    c.grant.access="session"
+    c.scopes=protocol.ALL_SCOPES
+    c.host_id="same"
+    c.endpoint="https://first.example.test"
+    c.nonce="first"
+    c.epoch=42
+    let opts=GitRefreshOptions {has_worktree_paths:true,worktree_paths:[],include_main_status:.Some(true)}
+    let last=0u64
+    for change in 0..4u64 {
+        assert g.bind(c)
+        let old=gt_call1(git_refresh_refresh_project(mut g,world.projects[0],.Watcher,.Status,opts,world,change),.GitStatus)
+        assert old.id>last && g.bind(c) && git_refresh_refreshing(g,"p1")
+        last=old.id
+        if change==0 {c.nonce="second"}
+        else if change==1 {c.endpoint="https://next.example.test"}
+        else if change==2 {c.epoch+=1}
+        else {c.scopes=0}
+        assert g.bind(c)==(change!=3)
+        assert !git_refresh_refreshing(g,"p1") && git_refresh_deadline(g).is_none()
+        let stale=git_refresh_complete_call(mut g,old.id,gt_status_reply(gt_status()),world,change+11)
+        git_refresh_apply(mut world,stale)
+        assert world.statuses.is_empty() && stale.calls.is_empty()
+    }
+}

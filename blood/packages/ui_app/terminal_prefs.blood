@@ -1,0 +1,55 @@
+namespace ui_app
+
+pub enum TerminalPrefsAction {
+    SetPosition { value:str }
+    SetAutoShow { value:bool }
+    SetCollapse { value:bool }
+    SetCliPicker { value:str }
+    SetAgentFontSize { value:u64 }
+    SetPanelFontSize { value:u64 }
+    SetScrollSpeed { value:u64 }
+    Picker { kind:str, event:poraui.PickerEvent }
+    FontToggle
+    FontDraft { value:str }
+    FontComposing { text:str }
+    FontImeCommit { text:str }
+    FontBlur
+    FontPick { id:str }
+    ScrollFonts {offset:f32}
+    FontEnter
+    FontArrow { up:bool }
+    FontCancel
+    FontLoad
+    FontToggleDefault
+    ShellPick { target:str, path:str }
+    ShellArgs { value:str }
+}
+
+pub struct TerminalUi {
+    pub position:poraui.PickerState
+    pub cli:poraui.PickerState
+    pub agent_size:poraui.PickerState
+    pub panel_size:poraui.PickerState
+    pub scroll:poraui.PickerState
+    pub shell:poraui.PickerState
+    pub internal_shell:poraui.PickerState
+    pub values_revision:u64 = 0
+    pub shell_revision:u64 = 0
+    pub locale:str = ""
+    pub synced:bool = false
+    pub device_face:bool=false
+    pub agent_advance:f32=0.0
+    pub panel_advance:f32=0.0
+    pub font_offset:f32=0.0
+    pub font_anchor:ui.Rect = ui.Rect.new(0.0,0.0,240.0,36.0)
+    pub feed_runtime: std.Box<TerminalFeedRuntimeUi> = std.Box.new(terminal_feed_runtime_new())
+    pub reads:std.Box<state.TerminalReads> = std.Box.new(state.TerminalReads.new())
+}
+
+pub fn TerminalUi.new() -> TerminalUi {
+    TerminalUi {
+        position:empty_picker(),cli:empty_picker(),agent_size:empty_picker()
+        panel_size:empty_picker(),scroll:empty_picker(),shell:empty_picker()
+        internal_shell:empty_picker()
+    }
+}

@@ -1,0 +1,211 @@
+/// Pure editable-state mutations and effect emission shared by the action and
+/// completion modules. The live mirror stays authoritative for guards and
+/// updates only when an adapter effect applies a fallback edit.
+namespace state
+
+priv fn ea_push_focus(mut s: EditActionsSession, key: str) {
+    s.effects.push(EditActionEffect.FocusEditable { key: key.clone() })
+}
+
+/// Restores focus and the snapshot selection for an editable target.
+pub fn edit_actions_restore_editable(
+    mut s: EditActionsSession,
+    target: protocol.EditEditableTarget,
+) -> bool {
+    let .Some(live) = s.live.clone() else { return false }
+    if live.key != target.key { return false }
+    ea_push_focus(mut s, target.key)
+    if target.kind == "input" {
+        s.effects.push(EditActionEffect.RestoreInputSelection {
+            key: target.key.clone(), start: target.start, end: target.end,
+            direction: target.direction.clone(),
+        })
+        live.start = target.start
+        live.end = target.end
+        live.direction = target.direction.clone()
+    } else if target.range_present {
+        s.effects.push(EditActionEffect.RestoreRichSelection {
+            key: target.key.clone(), start: target.start, end: target.end,
+        })
+        live.start = target.start
+        live.end = target.end
+        live.selection_inside = true
+    }
+    s.live = .Some(live)
+    s.revision += 1
+    true
+}
+
+/// Ensures a contenteditable live selection lies inside the owner, collapsing
+/// a UTF-16 caret at the text end when it does not. Returns the updated live mirror.
+pub fn edit_actions_ensure_rich_selection(
+    mut s: EditActionsSession,
+) -> Option<protocol.EditEditableState> {
+    let .Some(live) = s.live.clone() else { return .None }
+    if live.kind != "contenteditable" { return .Some(live) }
+    if !live.selection_inside {
+        let offset = protocol.edit_actions_utf16_len(live.value)
+        live.start = offset
+        live.end = offset
+        live.selection_inside = true
+        s.effects.push(EditActionEffect.CollapseRichSelection {
+            key: live.key.clone(), offset,
+        })
+        s.revision += 1
+    }
+    s.live = .Some(live.clone())
+    .Some(live)
+}
+
+/// Replaces an input/textarea UTF-16 range, updating the live mirror and emitting
+/// the effect that applies the native value setter, input event, and caret restore.
+pub fn edit_actions_replace_input_range(
+    mut s: EditActionsSession,
+    start: u64,
+    end: u64,
+    insert: str,
+) -> bool {
+    let .Some(live) = s.live.clone() else { return false }
+    if live.kind != "input" { return false }
+    let current = live.value.clone()
+    let a = protocol.edit_actions_clamp_utf16(current, start)
+    let b = protocol.edit_actions_clamp_utf16(current, end)
+    let lo = std.num.min(a, b)
+    let hi = std.num.max(a, b)
+    let next_value = protocol.edit_actions_text_replace_range(current, lo, hi, insert)
+    let caret = lo + protocol.edit_actions_utf16_len(insert)
+    live.value = next_value.clone()
+    live.start = caret
+    live.end = caret
+    live.direction = "none"
+    let key = live.key.clone()
+    s.live = .Some(live)
+    s.effects.push(EditActionEffect.ReplaceInputRange {
+        key, start: lo, end: hi, insert: insert.clone(), value: next_value, caret,
+    })
+    s.revision += 1
+    true
+}
+
+/// Deletes a contenteditable range, updates the live mirror, and emits the
+/// range-deletion effect with the resulting input-event type.
+pub fn edit_actions_delete_rich_range(
+    mut s: EditActionsSession,
+    start: u64,
+    end: u64,
+    input_type: str,
+) -> bool {
+    let .Some(live) = s.live.clone() else { return false }
+    if live.kind != "contenteditable" { return false }
+    let current = live.value.clone()
+    let a = protocol.edit_actions_clamp_utf16(current, start)
+    let b = protocol.edit_actions_clamp_utf16(current, end)
+    let lo = std.num.min(a, b)
+    let hi = std.num.max(a, b)
+    let next_value = protocol.edit_actions_text_replace_range(current, lo, hi, "")
+    live.value = next_value.clone()
+    live.start = lo
+    live.end = lo
+    live.selection_inside = true
+    let key = live.key.clone()
+    s.live = .Some(live)
+    s.effects.push(EditActionEffect.DeleteRichRange {
+        key, start: lo, end: hi, value: next_value, input_type: input_type.clone(),
+    })
+    s.revision += 1
+    true
+}
+
+/// Replaces a contenteditable range with text, updates the live mirror, and
+/// emits the range-insertion effect with the resulting input-event type.
+pub fn edit_actions_insert_rich_text(
+    mut s: EditActionsSession,
+    start: u64,
+    end: u64,
+    text: str,
+    input_type: str,
+) -> bool {
+    let .Some(live) = s.live.clone() else { return false }
+    if live.kind != "contenteditable" { return false }
+    let current = live.value.clone()
+    let a = protocol.edit_actions_clamp_utf16(current, start)
+    let b = protocol.edit_actions_clamp_utf16(current, end)
+    let lo = std.num.min(a, b)
+    let hi = std.num.max(a, b)
+    let next_value = protocol.edit_actions_text_replace_range(current, lo, hi, text)
+    let caret = lo + protocol.edit_actions_utf16_len(text)
+    live.value = next_value.clone()
+    live.start = caret
+    live.end = caret
+    live.selection_inside = true
+    let key = live.key.clone()
+    s.live = .Some(live)
+    s.effects.push(EditActionEffect.InsertRichText {
+        key, start: lo, end: hi, text: text.clone(), value: next_value,
+        input_type: input_type.clone(),
+    })
+    s.revision += 1
+    true
+}
+
+/// Selects all text of an input/textarea and emits focus plus range effects.
+pub fn edit_actions_select_all_input(mut s: EditActionsSession) -> bool {
+    let .Some(live) = s.live.clone() else { return false }
+    if live.kind != "input" { return false }
+    let end = protocol.edit_actions_utf16_len(live.value)
+    let key = live.key.clone()
+    ea_push_focus(mut s, key)
+    s.effects.push(EditActionEffect.SelectAllInput { key, start: 0, end })
+    live.start = 0
+    live.end = end
+    s.live = .Some(live)
+    s.revision += 1
+    true
+}
+
+/// Selects all content of a contenteditable owner and updates the live range.
+pub fn edit_actions_select_rich_contents(mut s: EditActionsSession) -> bool {
+    let .Some(live) = s.live.clone() else { return false }
+    if live.kind != "contenteditable" { return false }
+    let end = protocol.edit_actions_utf16_len(live.value)
+    live.start = 0
+    live.end = end
+    live.selection_inside = true
+    let key = live.key.clone()
+    s.live = .Some(live)
+    s.effects.push(EditActionEffect.SelectRichContents { key })
+    s.revision += 1
+    true
+}
+
+/// Replaces contenteditable children with empty content and emits the
+/// `deleteContentBackward` input event effect.
+pub fn edit_actions_clear_rich_content(mut s: EditActionsSession) -> bool {
+    let .Some(live) = s.live.clone() else { return false }
+    if live.kind != "contenteditable" { return false }
+    live.value = ""
+    live.html = ""
+    live.start = 0
+    live.end = 0
+    live.selection_inside = true
+    let key = live.key.clone()
+    s.live = .Some(live)
+    s.effects.push(EditActionEffect.ClearRichContent {
+        key, input_type: "deleteContentBackward",
+    })
+    s.revision += 1
+    true
+}
+
+/// True when a snapshot target is mutable against the live mirror: the
+/// snapshot was not read-only, the target identity matches, and live state is
+/// connected and not disabled/read-only.
+pub fn edit_actions_target_mutable(
+    request: protocol.EditContextMenu,
+    live: protocol.EditEditableState,
+) -> bool {
+    let .Some(target) = request.editable.clone() else { return false }
+    if target.read_only { return false }
+    if live.key != target.key { return false }
+    edit_actions_live_mutable(live)
+}

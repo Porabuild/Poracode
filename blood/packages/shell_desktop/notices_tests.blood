@@ -1,0 +1,92 @@
+namespace shell_desktop
+
+test "an OS answer names its ticket and whether the user opened it" {
+    assert notice_answer(0).is_none() && notice_answer(1).is_none()
+    let .Some(opened)=notice_answer(19) else {assert false;return}
+    assert opened.id==9 && opened.clicked
+    let .Some(closed)=notice_answer(20) else {assert false;return}
+    assert closed.id==10 && !closed.clicked
+}
+
+test "the newest focus event in a batch decides, and a batch without one changes nothing" {
+    let batch=[ui.engine.HostEvent {kind:0,mods:0,a:0,b:0,t_ns:0}; 4]
+    assert focus_change(batch).is_none()
+    batch[0].kind=ui.engine.EV_BLUR
+    assert focus_change(batch)==.Some(false)
+    batch[2].kind=ui.engine.EV_FOCUS
+    assert focus_change(batch)==.Some(true)
+    batch[3].kind=ui.engine.EV_BLUR
+    assert focus_change(batch)==.Some(false)
+}
+
+test "tickets of a lost connection are retired once and a late click never raises the window" {
+    let model=ui_app.new(.Desktop,true)
+    let notices=DesktopNotices {host:4,shown:[7,8]}
+    let stale=notices.retire(model)
+    assert stale.len()==2 && stale[0]==7 && stale[1]==8 && notices.shown.is_empty()
+    assert notices.retire(model).is_empty()
+    notices.shown.push(9)
+    assert !notices.answer(mut model,NoticeAnswer {id:9,clicked:true})
+    assert notices.shown.is_empty()
+}
+
+priv fn finished_thread(mut m:ui_app.Model) -> str fails {protocol.Rejection,std.json.Bad} {
+    let id=m.connection.workspace.threads[0].id.clone()
+    let event="{\"type\":\"remote-user-notification\",\"threadId\":${std.json.encode(id)},\"category\":\"done\",\"status\":\"finished\",\"projectName\":\"Repo\",\"threadTitle\":\"Thread\"}"
+    assert m.connection.apply(std.json.Cursor.new(event),m.connection.cursor+1)?
+    m.update_notices()
+    move id
+}
+
+test "a background notice becomes one ticket and clicking it opens its own thread" {
+    let model=provide {std.sys.Host} {ui_app.prepared_composer_model(.Desktop,true)?}
+    model.notices.focused=false
+    model.notices.available=true
+    let thread=finished_thread(mut model)?
+    assert model.notices.foreground.is_empty()
+    let .Some(effect)=model.notices.take_effect(model.connection) else {assert false;return}
+    assert effect.id!=0 && effect.title=="Repo" && effect.body.contains("Thread")
+    let notices=DesktopNotices {host:4,shown:[effect.id]}
+    assert notices.retire(model).is_empty() && notices.shown.len()==1
+    assert notices.answer(mut model,NoticeAnswer {id:effect.id,clicked:true})
+    assert notices.shown.is_empty()
+    assert model.page==.Conversation && model.connection.timeline.thread==thread
+    assert !notices.answer(mut model,NoticeAnswer {id:effect.id,clicked:true})
+}
+
+test "dismissing a background notice opens nothing, and one without an OS service is not queued" {
+    let model=provide {std.sys.Host} {ui_app.prepared_composer_model(.Desktop,true)?}
+    model.notices.focused=false
+    model.notices.available=true
+    let _=finished_thread(mut model)?
+    let .Some(effect)=model.notices.take_effect(model.connection) else {assert false;return}
+    let notices=DesktopNotices {host:4,shown:[effect.id]}
+    assert !notices.answer(mut model,NoticeAnswer {id:effect.id,clicked:false})
+    assert model.page!=.Conversation && !model.notices.current(model.connection,effect.id)
+    model.notices.available=false
+    let _=finished_thread(mut model)?
+    assert model.notices.take_effect(model.connection).is_none()
+}
+
+test "focused window suppresses OS notification queuing while local notificationSound controls the sound flag" {
+    let model=provide {std.sys.Host} {ui_app.prepared_composer_model(.Desktop,true)?}
+    model.notices.available=true
+    model.notices.focused=true
+    model.prefs.local="{\"notificationSound\":true}"
+    let _=finished_thread(mut model)?
+    // Focused window shows an in-app toast instead of queuing a desktop OS notification ticket.
+    assert !model.notices.foreground.is_empty()
+    let .Some(chime)=model.notices.take_effect(model.connection) else {assert false;return}
+    assert chime.id==0 && chime.sound
+
+    model.notices.focused=false
+    model.prefs.local="{\"notificationSound\":false}"
+    let _=finished_thread(mut model)?
+    let .Some(silent)=model.notices.take_effect(model.connection) else {assert false;return}
+    assert silent.id!=0 && !silent.sound
+
+    model.prefs.local="{\"notificationSound\":true}"
+    let _=finished_thread(mut model)?
+    let .Some(loud)=model.notices.take_effect(model.connection) else {assert false;return}
+    assert loud.id!=0 && loud.sound
+}

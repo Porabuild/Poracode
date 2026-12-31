@@ -1,0 +1,150 @@
+namespace ui_app
+
+pub fn panel_width(s: Model, width: f32, sidebar: f32) -> f32 {
+    let body = width - sidebar
+    if s.devices.open || s.notes.open {
+        if compact(s.surface,width) {return body}
+        if body-520.0<540.0 {return 0.0}
+        return 520.0
+    }
+    if !s.thread_docks.panel.is_empty() || s.side_chat_open() {
+        if body-480.0<540.0 {return 0.0}
+        return 480.0
+    }
+    if !s.git.visible && !s.ports.open {return 0.0}
+    if (s.git.maximized && !s.explorer.session.active()) || compact(s.surface, width) { return body }
+    if body - 480.0 < 540.0 { return 0.0 }
+    480.0
+}
+
+pub fn git_overlay(s: Model, mut v: ui.View<Msg>) {
+    // Use the drawer's effective width for every child, so a narrow
+    // desktop retains a reachable left edge and complete controls.
+    let width=std.f32.clamp(v.width()-32.0,1.0,480.0)
+    app_drawer(s, mut v, "review-panel", .Right, poraui.Panel {
+        width, padding: 0.0, gap: 0.0, close_button: false
+    }, Msg.Git(.Hide)) { mut v => git_panel(s, mut v, width) }
+}
+
+pub fn patch_lines(s: Model, mut v: ui.View<Msg>, width:f32) {
+    let t = page_theme(s)
+    let clipped = ui.Style { bg: .Some(poraui.ink(t.surface)), radius: 8.0, clip_children: true }
+    v.col("patch", ui.Box { style: v.style(clipped) }) { mut v =>
+        git_patch_body(s,mut v,t,width,false)
+    }
+}
+
+priv fn file_row(s: Model, mut v: ui.View<Msg>, file: protocol.FileChange, slot: FileSlot, width:f32) {
+    let t = page_theme(s)
+    let diff = s.git.repo.patch
+    let open = diff.path == file.path && diff.staged == file.staged
+    let blocked = s.git.repo.loading
+    let row_style = if open {
+        v.style(ui.Style { bg: .Some(poraui.ink(content_fill(s))), radius: 8.0 })
+    } else { ui.StyleId.none() }
+    v.row("bar", ui.Box { h: .Fixed(28.0), align: .Center, gap: 4.0, style: row_style }) { mut v =>
+        panel_file(s,mut v,"file",file.path,t,file.path,file.status,file.counts,PanelFileStyle {
+            width:std.f32.max(1.0,width-56.0),selected:false,disabled:blocked
+        },.Git(.Review(slot)))
+        action(mut v,"edit",s.catalog.text("Open in editor"),"",t,ActionStyle {
+            icon:.Some(.Pencil),height:24.0,width:24.0,glyph:14.0,center:true,label:false,inset:0.0,muted:true
+            disabled:blocked || !s.connection.can_call("readProjectFile")
+        },.Git(.OpenChange(slot)))
+        let name = s.catalog.text(if file.staged { "Unstage" } else { "Stage" })
+        let available = s.connection.can_call(if file.staged { "gitUnstage" } else { "gitStage" })
+        action(mut v, "stage", name, "", t, ActionStyle {
+            icon: .Some(if file.staged { .Minus } else { .Plus }), height: 24.0, width: 24.0
+            center: true, label: false, inset: 0.0, muted: true, disabled: blocked || !available
+        }, .Git(.ToggleFile(slot)))
+    }
+    if open { patch_lines(s, mut v,width) }
+}
+
+priv fn file_group(s: Model, mut v: ui.View<Msg>, staged: bool, files: Vec<protocol.FileChange>,width:f32) {
+    let repo = s.git.repo
+    if files.is_empty() { return }
+    let t = page_theme(s)
+    let key = if staged { "staged" } else { "changes" }
+    v.col(key, ui.Box { gap: 2.0 }) { mut v =>
+        v.row("header", ui.Box { h: .Fixed(26.0), align: .Center, gap: 4.0 }) { mut v =>
+            draw_icon(mut v, "expand", .ChevronDown, 12.0, t.muted, "")
+            let title = s.catalog.text(if staged { "Staged" } else { "Changes" })
+            poraui.text(mut v, "label", title, t, poraui.Text { muted: true, size: 12.0, face: ui.FACE_MEDIUM, width: .Fill })
+            let name = s.catalog.text(if staged { "Unstage all" } else { "Stage all" })
+            action(mut v, "all", name, name, t, ActionStyle {
+                muted: true, size: 11.0, height: 24.0, width: 94.0, center: true
+                disabled: repo.loading || !s.connection.can_call(if staged { "gitUnstageAll" } else { "gitStageAll" })
+            }, .Git(.StageAll(!staged)))
+        }
+        for i in 0..files.len() {
+            let slot = FileSlot { revision: repo.revision, staged, index: i }
+            v.col_ix(i, ui.Box {}) { mut v => file_row(s, mut v, files[i], slot,width) }
+        }
+    }
+}
+
+pub fn repo_title(s: Model) -> view str from { s } {
+    if s.panel_project() is .Some(i) { return s.connection.workspace.projects[i].name }
+    s.catalog.text("Git")
+}
+
+pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
+    if s.git.files { desktop_files(s, mut v, width); return }
+    let t = right_panel_theme(s)
+    let git = s.git
+    let repo = git.repo
+    let status = repo.snapshot.status
+    let box = ui.Style { bg: .Some(poraui.ink(t.overlay)), radius: 8.0 }
+    let edge = css_over(t.overlay, poraui.core.rgba32(s.appearance_ui.css.view().paint.right_panel_border))
+    let sheet = ui.Style { bg: .Some(poraui.ink(t.overlay)), radius: 10.0, border: .Some(poraui.ink(edge)), border_w: 1.0 }
+    v.col("git", ui.Box { h: .Fill, w: .Fixed(width), pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 }, style: v.style(sheet) }) { mut v =>
+        v.row("tabs", ui.Box { h: .Fixed(44.0), align: .Center, gap: 4.0 }) { mut v =>
+            compact_action(mut v, "files", s.catalog.text("Files"), .FolderOpen, t, 28.0, .Git(.ChangeTab(true)))
+            ports_tab(s,mut v,28.0)
+            compact_action(mut v, "branch", s.catalog.text("Branches"), .GitBranch, t, 28.0, .Git(.Show(.Branch)))
+            compact_action(mut v, "trees", s.catalog.text("Worktrees"), .GitMerge, t, 28.0, .Git(.Show(.Worktrees)))
+            compact_action(mut v, "refresh", s.catalog.text("Refresh"), .RefreshCw, t, 28.0, .Git(.Refresh))
+            v.spacer("space", .Fill, .Hug)
+            rail_glyph(s,mut v, "close", s.catalog.text("Hide panel"), .PanelRightClose, t, 28.0, .Git(.Hide))
+        }
+        v.col("review", ui.Box { h: .Fill, gap:4.0,pad:ui.Insets {left:9.0,right:9.0,top:9.0,bottom:7.0},style:v.style(box) }) { mut v =>
+            v.row("bar", ui.Box { h: .Fixed(24.0), align: .Center, gap: 4.0 }) { mut v =>
+                poraui.text(mut v, "project", repo_title(s), t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                git_layout(s,mut v,width-34.0)
+                compact_action(mut v, "maximize", s.catalog.text(if git.maximized { "Restore" } else { "Maximize" }),if git.maximized {.Minimize2} else {.Maximize2},t,24.0,.Git(.Maximize))
+            }
+            if !repo.failure.is_empty() || git.invalid {
+                v.row("failure", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    poraui.field_error(mut v, "error", s.catalog.text("Failed to load"), t)
+                    app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
+                        poraui.Button { variant: .Ghost, size: .Sm }, .Git(.Refresh))
+                }
+            }
+            if !status.repo {
+                if repo.loading { poraui.text(mut v, "busy", s.catalog.text("Loading…"), t, poraui.Text { muted: true }) }
+                else if s.connection.can_call("gitInit") && !repo.location.is_empty() && repo.failure.is_empty() {
+                    app_button(s,mut v, "init", s.catalog.text("Initialize Repository"), t,
+                        poraui.Button { variant: .Tertiary, full_width: true }, .Git(.Sync(4)))
+                }
+                return
+            }
+            v.row("branch", ui.Box { h: .Fixed(28.0), align: .Center }) { mut v =>
+                let branch_pill = poraui.theme.Theme { default: control_tint(t.overlay, t.foreground, 0.04), ..t }
+                action(mut v, "switch", s.catalog.text("Switch branch"), status.branch, branch_pill, ActionStyle {
+                    width: 174.0, height: 24.0, radius: 12.0, active: true, icon: .Some(.GitBranch), muted: true
+                }, .Git(.Show(.Branch)))
+                v.spacer("gap", .Fill, .Hug)
+                compact_action(mut v, "options", s.catalog.text("More branch options"), .Ellipsis, t, 24.0, .Git(.Show(.Options)))
+            }
+            if !status.remote_problem.is_empty() { poraui.field_error(mut v, "warning", status.remote_problem, t) }
+            v.scroll("files", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                file_group(s, mut v, true, status.staged,width-34.0)
+                file_group(s, mut v, false, status.unstaged,width-34.0)
+                if status.staged.is_empty() && status.unstaged.is_empty() {
+                    poraui.text(mut v, "empty", s.catalog.text("No changes"), t, poraui.Text { muted: true, size: 12.0, width: .Fill })
+                }
+            }
+            commit_panel(s,mut v,t,false)
+        }
+    }
+}

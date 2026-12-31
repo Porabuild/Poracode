@@ -1,0 +1,96 @@
+/// Machine scope selector trigger styling and option projection.
+/// Mirrors `MachineSelect.tsx`: desktop floating pill uses elevated frosted
+/// bubble treatment; compact mobile sheet keeps standard field sizing.
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum MachineSelectTreatment {
+    ElevatedBubble
+    StandardField
+}
+
+pub struct MachineSelectItem {
+    pub id: str = ""
+    pub label: str = ""
+    pub status: str = "online"
+    pub remote: bool = false
+}
+
+pub fn machine_select_treatment(compact_mobile: bool) -> MachineSelectTreatment {
+    if compact_mobile { .StandardField } else { .ElevatedBubble }
+}
+
+pub fn machine_select_accessible_label(
+    catalog: state.Catalog,
+    machines: Vec<MachineSelectItem>,
+    selected_id: str,
+) -> str {
+    let prefix = catalog.text("Select machine").to_owned()
+    for machine in machines {
+        if machine.id == selected_id && !machine.label.is_empty() {
+            return "$prefix: ${machine.label}"
+        }
+    }
+    move prefix
+}
+
+pub fn machine_select_option_disabled(machine: MachineSelectItem) -> bool {
+    machine.status == "offline"
+}
+
+pub fn machine_select_option_detail(catalog: state.Catalog, machine: MachineSelectItem) -> str {
+    if machine.status == "connecting" {
+        return catalog.text("Connecting…").to_owned()
+    }
+    ""
+}
+
+/// Renders the machine scope trigger using elevated bubble material on desktop
+/// or standard field styling inside compact mobile sheets.
+pub fn machine_select_trigger(
+    s: Model,
+    mut v: ui.View<Msg>,
+    key: str,
+    machines: Vec<MachineSelectItem>,
+    selected_id: str,
+    compact_mobile: bool,
+    move on_press: Msg,
+) {
+    let treatment = machine_select_treatment(compact_mobile)
+    let t = if treatment == .ElevatedBubble { floating_theme(s, page_theme(s)) } else { page_theme(s) }
+    let aria_label = machine_select_accessible_label(s.catalog, machines, selected_id)
+    let shown = ""
+    for machine in machines {
+        if machine.id == selected_id {
+            shown = machine.label.clone()
+            break
+        }
+    }
+    if shown.is_empty() { shown = s.catalog.text("Local").to_owned() }
+    let style = if treatment == .ElevatedBubble {
+        elevation_style(s, ui.Style {
+            bg: .Some(poraui.ink(t.overlay))
+            border: .Some(poraui.ink(t.border)), border_w: 1.0
+            radius: 999.0
+        }, s.appearance_ui.css.view().effects.popover)
+    } else {
+        ui.Style {
+            bg: .Some(poraui.ink(t.surface))
+            border: .Some(poraui.ink(t.border)), border_w: 1.0
+            radius: t.radius
+        }
+    }
+    let h_dim = if treatment == .ElevatedBubble { 28.0 } else { 36.0 }
+    v.row(key, ui.Box {
+        w: .Hug, h: .Fixed(h_dim), align: .Center, gap: 6.0
+        pad: ui.Insets.xy(10.0, 0.0), style: v.style(style)
+    }) { mut v =>
+        v.button_box("trigger", aria_label, .Hug, .Fill, v.style(ui.Style {
+            color: .Some(poraui.ink(t.foreground))
+            pad: ui.Insets.zero()
+        }), move on_press)
+        poraui.text(mut v, "value", shown, t, poraui.Text {
+            size: if treatment == .ElevatedBubble { 12.0 } else { 13.0 }
+        })
+    }
+}

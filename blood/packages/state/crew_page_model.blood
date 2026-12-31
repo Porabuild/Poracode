@@ -1,0 +1,224 @@
+namespace state
+
+/// Provider-neutral crew settings inputs: installed lead providers with host
+/// visibility applied, helper options composed from host declarations, and
+/// selection edits shared with the composer roster.
+pub fn crew_page_hidden_lookup(settings_json: str, key: str) -> Option<Vec<str>> {
+    let text = if settings_json.is_empty() { "{}" } else { settings_json }
+    let root = std.json.Cursor.new(text)
+    let map_opt: Option<std.json.Cursor> = root.opt_field("hiddenModels") catch { std.json.Bad { .. } => .None }
+    let .Some(map) = map_opt else { return .None }
+    let kind_opt: Option<std.json.Kind> = try map.kind()
+    let .Some(.Object) = kind_opt else { return .None }
+    let values_opt: Option<std.json.Cursor> = map.opt_field(key) catch { std.json.Bad { .. } => .None }
+    let .Some(values) = values_opt else { return .None }
+    let values_kind: Option<std.json.Kind> = try values.kind()
+    let .Some(.Array) = values_kind else { return .None }
+    let out: Vec<str> = []
+    let it = values
+    loop {
+        let next = it.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(item) = next else { break }
+        if out.len() >= 512 { break }
+        let kind: Option<std.json.Kind> = try item.kind()
+        if kind is .Some(.Str) {
+            let text_value: Option<str> = try item.as_str()
+            let .Some(value) = text_value else { continue }
+            out.push(move value)
+        }
+    }
+    .Some(move out)
+}
+
+fn cpm_default_hidden(caps_json: str) -> Vec<str> {
+    let parsed: Option<Vec<str>> = try protocol.crew_policy_capability_default_hidden(caps_json)
+    parsed ?? []
+}
+
+fn cpm_filter_lead_caps(caps_json: str, hidden: Vec<str>, current_model: str) -> str {
+    if hidden.is_empty() { return caps_json.clone() }
+    let filtered: Option<str> = try protocol.crew_policy_capability_filter_hidden(caps_json, hidden)
+    let base = filtered ?? caps_json.clone()
+    if current_model.is_empty() { return base }
+    let visible: Option<str> = try protocol.crew_policy_capability_with_model_visible(base, caps_json, current_model)
+    visible ?? base
+}
+
+fn cpm_variant_providers(status: Agent) -> Vec<CrewPolicyMenuProvider> {
+    let out: Vec<CrewPolicyMenuProvider> = []
+    if status.raw.is_empty() { return move out }
+    let raw = std.json.Cursor.new(status.raw)
+    let variants_opt: Option<std.json.Cursor> = raw.opt_field("runtimeVariants") catch { std.json.Bad { .. } => .None }
+    let .Some(variants) = variants_opt else { return move out }
+    let kind_opt: Option<std.json.Kind> = try variants.kind()
+    let .Some(.Object) = kind_opt else { return move out }
+    let it = variants
+    loop {
+        let next = it.next_field() catch { std.json.Bad { .. } => break }
+        let .Some(pair) = next else { break }
+        if out.len() >= 64 { break }
+        let key_opt: Option<str> = try pair.key_str()
+        let .Some(variant_key) = key_opt else { continue }
+        let variant = pair.value
+        let mode: str = variant.str_or("presentationMode", "") catch { std.json.Bad { .. } => continue }
+        let installed: bool = variant.bool_or("installed", false) catch { std.json.Bad { .. } => continue }
+        let auth: str = variant.str_or("authState", "") catch { std.json.Bad { .. } => continue }
+        if mode != "gui" || !installed || auth != "authenticated" { continue }
+        let caps_opt: Option<std.json.Cursor> = variant.opt_field("capabilities") catch { std.json.Bad { .. } => .None }
+        let .Some(caps_cursor) = caps_opt else { continue }
+        let raw_opt: Option<[u8]> = try caps_cursor.raw()
+        let .Some(raw_bytes) = raw_opt else { continue }
+        let caps_json: Option<str> = try std.text.from_utf8_slice(raw_bytes)
+        let .Some(caps) = caps_json else { continue }
+        let leads: Option<bool> = try protocol.crew_policy_capability_can_lead(caps, "gui")
+        let .Some(can_lead) = leads else { continue }
+        if !can_lead { continue }
+        out.push(CrewPolicyMenuProvider {
+            kind: status.kind.clone(), label: status.name.clone(), icon: "",
+            presentation_mode: "gui", runtime_variant: variant_key.clone(),
+            grouped_runtime_label: std.text.upper(variant_key),
+            capabilities: caps
+        })
+    }
+    move out
+}
+
+fn cpm_lead_provider_key(provider: CrewPolicyMenuProvider, settings_json: str) -> str {
+    if !provider.runtime_variant.is_empty() {
+        return "${provider.kind}-${std.text.lower(provider.runtime_variant)}"
+    }
+    let structured_key = "${provider.kind}-acp"
+    if crew_page_hidden_lookup(settings_json, structured_key).is_some() { return structured_key }
+    provider.kind.clone()
+}
+
+fn cpm_unfiltered_lead_providers(statuses: Vec<Agent>) -> Vec<CrewPolicyMenuProvider> {
+    let out: Vec<CrewPolicyMenuProvider> = []
+    for status in statuses {
+        if !status.installed { continue }
+        let variants = cpm_variant_providers(status)
+        if !variants.is_empty() {
+            for provider in variants { out.push(provider.clone()) }
+            continue
+        }
+        let has_variants = if status.raw.is_empty() {
+            false
+        } else {
+            let raw = std.json.Cursor.new(status.raw)
+            let opt: Option<std.json.Cursor> = raw.opt_field("runtimeVariants") catch { std.json.Bad { .. } => .None }
+            if opt is .Some(value) {
+                let kind: Option<std.json.Kind> = try value.kind()
+                kind is .Some(.Object)
+            } else { false }
+        }
+        if has_variants { continue }
+        let presented: Option<str> = try protocol.crew_policy_capability_presented(status.capabilities, "gui")
+        let .Some(gui_caps) = presented else { continue }
+        let leads: Option<bool> = try protocol.crew_policy_capability_can_lead(gui_caps, "gui")
+        let .Some(can_lead) = leads else { continue }
+        if !can_lead { continue }
+        out.push(CrewPolicyMenuProvider {
+            kind: status.kind.clone(), label: status.name.clone(), icon: "",
+            presentation_mode: "gui", capabilities: gui_caps
+        })
+    }
+    move out
+}
+
+/// Lead providers in host order with hidden models removed. A current lead
+/// model is re-admitted into its own provider so an existing crew stays
+/// editable after the model is hidden.
+pub fn crew_page_lead_providers(c: Connection, current_lead: Option<protocol.CrewPolicySelection>) -> Vec<CrewPolicyMenuProvider> {
+    let pins = protocol.crew_page_string_list_field(c.settings, "providerOrder")
+    let raw = cpm_unfiltered_lead_providers(c.providers)
+    let order: Vec<u64> = []
+    for i in 0..raw.len() { order.push(i) }
+    let ranks: Vec<u64> = []
+    for provider in raw.clone() {
+        let pin = pins.find_index { kind => kind == provider.kind } ?? std.num.min(pins.len(), 65535u64)
+        ranks.push(pin * 65536u64)
+    }
+    order.sort_by_key { i => ranks[i] + i }
+    let unfiltered: Vec<CrewPolicyMenuProvider> = []
+    for i in order { unfiltered.push(raw[i].clone()) }
+    let out: Vec<CrewPolicyMenuProvider> = []
+    for provider in unfiltered {
+        let key = cpm_lead_provider_key(provider, c.settings)
+        let explicit = crew_page_hidden_lookup(c.settings, key)
+        let hidden = if explicit is .Some(values) { values } else { cpm_default_hidden(provider.capabilities) }
+        let current_model = if current_lead is .Some(lead) {
+            if lead.agent_kind == provider.kind &&
+                (lead.runtime_variant is .None || lead.runtime_variant == .Some(provider.runtime_variant.clone())) {
+                lead.model.clone()
+            } else { "" }
+        } else { "" }
+        let next = provider.clone()
+        next.capabilities = cpm_filter_lead_caps(provider.capabilities, hidden, current_model)
+        out.push(move next)
+    }
+    move out
+}
+
+pub fn crew_page_default_lead(c: Connection) -> Option<protocol.CrewPolicySelection> {
+    let providers = crew_page_lead_providers(c, .None)
+    for provider in providers {
+        let models: Option<Vec<protocol.CrewPolicyModelChoice>> = try protocol.crew_policy_capability_models(provider.capabilities)
+        let .Some(list) = models else { continue }
+        if list.is_empty() { continue }
+        let model = list[0]
+        let selection = protocol.CrewPolicySelection {
+            agent_kind: provider.kind.clone(), model: model.id.clone(),
+            runtime_variant: if provider.runtime_variant.is_empty() { .None } else { .Some(provider.runtime_variant.clone()) },
+            effort: .None, fast: .None, context_size: .None
+        }
+        let picked: Option<protocol.CrewPolicyModelSelection> = try protocol.crew_policy_capability_model_selection(provider.capabilities, model.id)
+        if picked is .Some(value) { selection.effort = value.default_effort }
+        return .Some(move selection)
+    }
+    .None
+}
+
+pub fn crew_page_helper_options(c: Connection) -> CrewPolicyHelperOptions {
+    crew_policy_connection_helper_options(c, .None, .None)
+}
+
+pub fn crew_page_default_helper(c: Connection, lead: protocol.CrewPolicySelection) -> Option<protocol.CrewPolicySelection> {
+    let options = crew_page_helper_options(c)
+    options.default_selection_for(CrewPolicyHelperLead { agent_kind: lead.agent_kind.clone(), model: .Some(lead.model.clone()) })
+}
+
+pub fn crew_page_helper_selection(options: CrewPolicyHelperOptions, agent_kind: str, model: str, intent: CrewPickIntent, runtime_variant: str) -> Option<protocol.CrewPolicySelection> {
+    options.selection_for(agent_kind, model, intent, runtime_variant)
+}
+
+pub fn crew_page_find_provider(providers: Vec<CrewPolicyMenuProvider>, agent_kind: str, runtime_variant: str) -> Option<CrewPolicyMenuProvider> {
+    for provider in providers.clone() {
+        if provider.kind != agent_kind { continue }
+        if !runtime_variant.is_empty() && provider.runtime_variant != runtime_variant { continue }
+        return .Some(provider.clone())
+    }
+    for provider in providers {
+        if provider.kind == agent_kind { return .Some(provider.clone()) }
+    }
+    .None
+}
+
+pub fn crew_page_edit_member(providers: Vec<CrewPolicyMenuProvider>, current: protocol.CrewPolicySelection, edit: CrewPolicyMemberEdit, target_kind: str, runtime_variant: str) -> Option<protocol.CrewPolicySelection> {
+    let provider = crew_page_find_provider(providers, target_kind, runtime_variant)
+    let .Some(found) = provider else { return .None }
+    let resolved = crew_policy_resolve_member_edit(found.capabilities, current, edit, target_kind, .None)
+    let .Some(value) = resolved else { return .None }
+    let next = value.clone()
+    if edit.kind == "model" {
+        next.runtime_variant = if found.runtime_variant.is_empty() { .None } else { .Some(found.runtime_variant.clone()) }
+    }
+    .Some(move next)
+}
+
+pub fn crew_page_pick_lead_model(providers: Vec<CrewPolicyMenuProvider>, current: protocol.CrewPolicySelection, agent_kind: str, model: str, runtime_variant: str, intent: CrewPickIntent) -> Option<protocol.CrewPolicySelection> {
+    let edit = CrewPolicyMemberEdit {
+        kind: "model", model: model.clone(), selection_intent: if intent == .Family { "family" } else { "exact" },
+        value: "", fast_value: false
+    }
+    crew_page_edit_member(providers, current, edit, agent_kind, runtime_variant)
+}

@@ -1,0 +1,243 @@
+namespace ui_app
+
+pub enum EditorAction {
+    Enter
+    Expand
+    Tree
+    Retry
+    Back {small:bool}
+    TogglePreview
+    Query {text:str}
+    Pick {index:u64,generation:u64}
+    Select {index:u64,revision:u64}
+    Pin {index:u64,revision:u64}
+    CloseTab {index:u64,revision:u64}
+    Cycle {next:bool}
+    More {index:u64,revision:u64}
+    Menu {action:str}
+    Refresh
+    Collapse
+    Confirm
+    Cancel
+}
+
+pub struct EditorSurface {
+    pub tabs:Vec<poraui.Item>=[]
+    pub menu_path:str=""
+    pub list_open:bool=false
+    pub tree_toggled:bool=false
+    pub shown:u64=0
+    pub selected:u64=0
+    pub preview:Option<state.Markdown>=.None
+    pub preview_owner:str=""
+    pub cache:std.OrderedMap<str,poraui.TextAreaState>=std.OrderedMap.new<str,poraui.TextAreaState>()
+    pub active_instance:u64=0
+}
+
+/// A loaded document has one native edit history. A background read can
+/// update the strip, but cannot reset the selection in a different file.
+pub fn Explorer.project_edits(mut e:Explorer) {
+    if !e.session.active() {
+        if e.open_path.is_empty() && e.ui.shown==0 {return}
+        e.ui=EditorSurface {}
+        e.generation+=1
+        e.editor=poraui.TextAreaState.new("")
+        e.open_path=""
+        e.active=""
+        e.lines=""
+        return
+    }
+    let tabs=e.session.tabs
+    if e.ui.shown!=tabs.revision {
+        e.ui.shown=tabs.revision
+        e.ui.tabs.clear()
+        e.ui.selected=0
+        for row in e.session.headers {
+            let label=row.basename.clone()
+            if row.parent_label is .Some(parent) {label.push("  $parent")}
+            if row.dirty {label.push(" •")}
+            if row.active {e.ui.selected=row.index}
+            e.ui.tabs.push(poraui.Item {key:row.path.clone(),label:move label})
+        }
+    }
+    if e.ui.active_instance!=0 && e.ui.shown==tabs.revision && e.ui.preview.is_some()==e.session.preview() && tabs.active is .Some(active) && active==e.open_path && tabs.buffer(active) is .Some(b) && b.instance==e.ui.active_instance {return}
+    let next=if tabs.active is .Some(path) {path.clone()} else {""}
+    if next!=e.open_path {
+        if !e.open_path.is_empty() && tabs.tab_index(e.open_path).is_some() && e.ui.active_instance!=0 {
+            e.ui.cache.insert(e.open_path.clone(),std.mem.replace(mut e.editor,poraui.TextAreaState.new("")))
+        }
+        let removed:Vec<str>=[]
+        e.ui.cache.for_each {path,_doc=>if tabs.tab_index(path).is_none() {removed.push(path.clone())}}
+        for path in removed {let _=e.ui.cache.remove(path)}
+        e.open_path=next.clone()
+        e.active=protocol.file_tabs_basename(next)
+        e.generation+=1
+        e.ui.active_instance=0
+        e.editor=e.ui.cache.remove(next)??poraui.TextAreaState.new("")
+        e.lines=""
+        e.ui.preview=.None
+    }
+    let .Some(buffer)=tabs.buffer(next) else {return}
+    if buffer.awaiting_owner || buffer.loading || buffer.status!="ready" {return}
+    if e.ui.active_instance!=buffer.instance {
+        if e.editor.value()!=buffer.text {
+            e.editor=poraui.TextAreaState.new(buffer.text.clone())
+            e.generation+=1
+            e.lines=""
+            e.ui.preview=.None
+        }
+        if e.lines.is_empty() {e.lines=line_numbers(buffer.text)}
+        e.ui.active_instance=buffer.instance
+    }
+    if e.session.preview() && e.ui.preview.is_none() {
+        e.ui.preview=.Some(state.Markdown.parse(buffer.text))
+        e.ui.preview_owner="editor:${e.generation}:${e.ui.shown}"
+    } else if !e.session.preview() {
+        e.ui.preview=.None
+        e.ui.preview_owner=""
+    }
+}
+
+pub fn Model.open_editor(mut s:Model,path:str,mode:state.FileTabsOverlay) {
+    s.open_editor_tab(path,mode,true)
+}
+
+/// A file tree click opens a replaceable preview. Direct links and
+/// newly created files get durable tabs, preserving any earlier preview.
+fn Model.open_editor_tab(mut s:Model,path:str,mode:state.FileTabsOverlay,preview:bool) {
+    let repo=s.git.repo
+    if repo.host!=s.connection.host_id || repo.project.is_empty() {return}
+    if s.explorer.session.active() {
+        if !s.explorer.session.current(s.connection) {return}
+        let .Some(scope)=s.explorer.session.tabs.root else {return}
+        if scope.project!=repo.project || scope.location!=repo.location || scope.worktree!=repo.worktree {
+            let _=s.explorer.session.back(mut s.connection,false)
+            s.explorer.project_edits()
+            return
+        }
+        if !path.is_empty() {s.explorer.session.open_path(mut s.connection,path,preview)}
+        if mode==.Fullscreen {s.explorer.session.expand(mut s.connection)}
+        s.explorer.ui.tree_toggled=false
+        s.update_editor()
+        return
+    }
+    let name=for item in s.connection.workspace.projects {
+        if item.id==repo.project {break item.name.clone()}
+    } else {protocol.file_tabs_basename(repo.worktree)}
+    let root=state.FileTabsRoot {
+        host:repo.host.clone(),project:repo.project.clone(),location:repo.location.clone()
+        project_name:name.clone(),root_label:name,worktree:repo.worktree.clone()
+        remote:s.surface!=.Desktop || s.remote_session || !s.managed
+    }
+    if !s.explorer.session.start(mut s.connection,root,path,mode) {
+        s.explorer.data.invalid="path"
+        return
+    }
+    if !preview && !path.is_empty() {s.explorer.session.tabs.pin(path);s.update_editor()}
+    // Inline mode reuses the active panel, if any. Its own tree is
+    // mounted only by an explicit fullscreen expansion.
+    if s.connection.demand.editor_project!=root.project || s.connection.demand.editor_path!=root.worktree {
+        s.connection.watch_editor(root.project,root.worktree)
+    }
+    s.explorer.dialog=.Closed
+    s.explorer.data.invalid=""
+    s.explorer.project_edits()
+}
+
+pub fn Model.update_editor(mut s:Model) {
+    s.explorer.abs_read.update(mut s.connection)
+    if !s.explorer.session.active() {return}
+    let saved=s.explorer.session.saved
+    s.explorer.session.update(mut s.connection)
+    if saved!=s.explorer.session.saved {s.git.repo.dirty=true}
+    s.explorer.project_edits()
+}
+
+/// Request an absolute file read scoped to the active project location (`readAbsoluteFile`).
+pub fn Model.read_absolute_file(mut s:Model,location:str,absolute_path:str) -> bool {
+    let loc=if !location.is_empty() {location.clone()} else {s.git.repo.location.clone()}
+    s.explorer.abs_read.request(mut s.connection,loc,absolute_path)
+}
+
+/// Resolve a Git merge conflict block in the open file editor buffer.
+pub fn Model.editor_resolve_merge_conflict(mut s:Model,block_index:u64,choice:state.MergeConflictChoice) -> bool {
+    if s.explorer.open_path.is_empty() {return false}
+    let path=s.explorer.open_path.clone()
+    if !s.explorer.session.resolve_merge_conflict(path,block_index,choice) {return false}
+    s.explorer.project_edits()
+    true
+}
+
+/// Resolve row and tab actions against the model that issued them. The
+/// receipt from an older client can never grant access to this editor.
+pub fn Model.editor_action(mut s:Model,action:EditorAction) {
+    if action is .Enter {s.open_editor("",.Fullscreen);return}
+    if !s.explorer.session.current(s.connection) {return}
+    let generation=s.explorer.session.tabs.revision
+    match action {
+        .Enter=>()
+        .Expand=>{
+            s.explorer.ui.tree_toggled=false
+            s.explorer.session.expand(mut s.connection)
+        }
+        .Tree=>s.explorer.ui.tree_toggled=!s.explorer.ui.tree_toggled
+        .Retry=>{let _=s.explorer.session.tabs.refresh(mut s.connection,s.explorer.session.tabs.active.clone())}
+        .Back(small)=>{let _=s.explorer.session.back(mut s.connection,small)}
+        .Query(text)=>s.explorer.session.search(mut s.connection,text)
+        .TogglePreview=>s.explorer.session.tabs.toggle_markdown_preview()
+        .Pick {index,generation:row}=>{
+            let file=s.explorer.session.entry(index,row) is .Some(entry) && !entry.folder
+            s.explorer.session.activate(mut s.connection,index,row)
+            if file {s.explorer.ui.tree_toggled=false}
+        }
+        .Refresh=>s.explorer.session.tree_action(mut s.connection,"refresh")
+        .Collapse=>s.explorer.session.tree_action(mut s.connection,"collapse-all")
+        .Select {index,revision}=>{
+            s.explorer.session.select(index,revision)
+            s.explorer.ui.list_open=false
+        }
+        .Cycle(next)=>s.explorer.session.tabs.cycle_tab(if next {.Next} else {.Previous})
+        .Pin {index,revision}=>{
+            if revision!=generation || index>=s.explorer.session.tabs.tabs.len() {return}
+            let path=s.explorer.session.tabs.tabs[index].clone()
+            s.explorer.session.tabs.pin(path)
+        }
+        .CloseTab {index,revision}=>{
+            if revision!=generation || index>=s.explorer.session.tabs.tabs.len() {return}
+            let path=s.explorer.session.tabs.tabs[index].clone()
+            s.explorer.session.request_close([move path])
+        }
+        .More {index,revision}=>{
+            if revision!=generation || index>=s.explorer.session.tabs.tabs.len() {return}
+            s.explorer.ui.menu_path=s.explorer.session.tabs.tabs[index].clone()
+        }
+        .Menu(name)=>{
+            if name=="list" {s.explorer.ui.list_open=true;return}
+            let path=std.mem.replace(mut s.explorer.ui.menu_path,"")
+            if s.explorer.session.tabs.tab_index(path).is_none() {return}
+            if name=="pin" {s.explorer.session.tabs.pin(path)}
+            else if name=="copy" {s.selection.offer("editor-path",.None,move path)}
+            else {
+                let targets:Vec<str>=match name {
+                    "others"=>s.explorer.session.tabs.close_others(path)
+                    "right"=>s.explorer.session.tabs.close_right(path)
+                    "all"=>s.explorer.session.tabs.tabs.clone()
+                    "close"=>[move path]
+                    _=>[]
+                }
+                s.explorer.session.request_close(targets)
+            }
+        }
+        .Cancel=>{
+            s.explorer.ui.list_open=false
+            s.explorer.ui.menu_path=""
+            s.explorer.session.cancel()
+        }
+        .Confirm=>{let _=s.explorer.session.confirm(mut s.connection)}
+    }
+    if !s.explorer.session.active() && (!s.git.visible || !s.git.files) {
+        s.connection.watch_editor("","")
+    }
+    s.update_editor()
+    s.explorer.project_edits()
+}

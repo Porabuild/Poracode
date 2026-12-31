@@ -1,0 +1,8 @@
+namespace protocol
+
+test "model choice capability helpers resolve effort fast and context declarations" {
+    let caps = r#"{"models":[{"id":"a","label":"A"},{"id":"b","label":"B"}],"efforts":["low","high"],"modelEfforts":{"a":["low","high"],"b":["high"]},"modelContextSizes":{"a":["128k","256k"],"b":["128k"]},"defaultContextSize":"128k","fastModels":["a"],"thinkingModels":["b"],"presentationMode":"gui"}"#
+    let patch = model_choice_patch_config_for_model_change(caps, "b", ModelChoiceCurrentConfig { effort: .Some("high"), context_size: .Some("256k"), fast: .Some(true) }, ModelChoiceProviderSpec {})
+    assert patch.model == .Some("b") && patch.effort == .Some("high") && patch.context_size == .Some("128k")
+    assert patch.fast == .Some(false) && patch.thinking == .Some(true)
+}

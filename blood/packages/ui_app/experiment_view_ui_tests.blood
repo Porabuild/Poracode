@@ -1,0 +1,166 @@
+namespace ui_app
+
+test "experiment view renders desktop header vs compact touch toolbar, running discard, saved results, and title migration" {
+    assert experiment_migrate_candidate_title("Alpha · Model 5", "Alpha", "Model 5") == "Model 5 · Alpha"
+    assert experiment_migrate_candidate_title("Alpha · Model 5 · High", "Alpha", "Model 5") == "Model 5 · Alpha · High"
+    assert experiment_migrate_candidate_title("Model 5 · Alpha", "Alpha", "Model 5") == "Model 5 · Alpha"
+
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.page = .Draft
+    m.experiment_hub_open(ExperimentHubUi {
+        experiment_id: "exp-1",
+        title: "Compare architectures",
+        has_saved_results: true,
+        saved_results_open: false,
+        cards: [
+            ExperimentCardRow {
+                thread_id: "t-1",
+                model_label: "Model 5 · High",
+                provider_label: "Alpha",
+                status: "running",
+                stats_ready: true,
+                stats_refreshing: true,
+                insertions: 42u64,
+                deletions: 7u64,
+                files: 3u64,
+            },
+            ExperimentCardRow {
+                thread_id: "t-2",
+                model_label: "Model 6",
+                provider_label: "Beta",
+                status: "done",
+                pr_creating: true,
+            },
+            ExperimentCardRow {
+                thread_id: "t-3",
+                model_label: "Model 7",
+                provider_label: "Gamma",
+                status: "done",
+                pr_url: "https://example.test/pr/19",
+                pr_number: 19u64,
+            },
+            ExperimentCardRow {
+                thread_id: "t-4",
+                model_label: "Model 8",
+                provider_label: "Delta",
+                status: "running",
+                stats_failed: true,
+            },
+        ],
+    })
+
+    // Desktop layout uses desktop-header (with right-controls clearance) and both AI judge + View results.
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 900.0, true)
+    h.redraw()
+    let root = "surface/workspace/body/stage/experiment-view"
+    assert h.find("$root/desktop-header").is_some()
+    assert h.find("$root/touch-toolbar").is_none()
+    assert h.find("$root/desktop-header/ai-judge").is_some()
+    assert h.find("$root/desktop-header/saved-results").is_some()
+
+    // Candidate cards show model-first primary label, provider secondary, PR progress vs PR status,
+    // stale-while-revalidating stats, and enabled Discard even while running.
+    let p0 = h.speak("$root/cards/card/#0/top/identity/primary")
+    assert p0.contains("Model 5") && p0.contains("High")
+    assert h.speak("$root/cards/card/#0/top/identity/secondary").contains("Alpha")
+    assert h.find("$root/cards/card/#0/top/discard").is_some()
+    let st0 = h.speak("$root/cards/card/#0/stats")
+    assert st0.contains("+42 -7") && st0.contains("3 files")
+    assert h.speak("$root/cards/card/#1/top/pr-progress").contains("Creating PR")
+    assert h.speak("$root/cards/card/#2/top/pr-status").contains("PR #19")
+    assert h.speak("$root/cards/card/#3/stats-error").contains("retrying")
+
+    // Active failed card retries stats; reopening saved results exposes scrollable rationale.
+    assert h.model.experiment_hub_retry_card_stats("t-4")
+    assert !h.model.experiment_hub_retry_card_stats("t-2")
+    assert h.model.experiment_hub_reopen_results()
+
+    // Compact mobile width uses wrapping touch toolbar instead of desktop titlebar.
+    let mobile = provide { std.sys.Host } { ready_model(.Browser)? }
+    mobile.page = .Conversation
+    mobile.experiment_hub_open(ExperimentHubUi {
+        experiment_id: "exp-1",
+        title: "Compact check",
+        has_saved_results: true,
+        saved_results_open: true,
+        judge_capturing_responses: true,
+        judge_captured_count: 1u64,
+        judge_total_count: 2u64,
+        judge_omitted_files: 4u64,
+        judge_winner_rationale: "Model 5 covers every edge case.",
+    })
+    let hm = poraui.scene.Harness.open<Model, Msg>(move mobile, 390.0, 844.0, true)
+    hm.redraw()
+    assert hm.find("$root/touch-toolbar").is_some()
+    assert hm.find("$root/desktop-header").is_none()
+    assert hm.speak("$root/judge/capture-progress").contains("1/2")
+    assert hm.speak("$root/judge/omitted-warning").contains("4 change files")
+    assert hm.speak("$root/judge/winner-results/rationale").contains("Model 5 covers every edge case.")
+}
+
+test "experiment rename authority enforces offline refusal, optimistic paint, confirmed projection, and rollback" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.host_id = "host-exp"
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.connection.descriptor = .Some(protocol.Environment {
+        id: "host-exp", label: "Host", mode: "desktop", version: "3.0.0",
+        platform: "darwin", scopes: [], terminal_input: true, terminal_sync: 1u64,
+        tool_presentation: "", experiments: true
+    })
+    m.connection.phase = .Live
+    m.trials.bind(mut m.connection)
+    let raw = r#"{"id":"exp-rename","projectId":"proj-1","title":"Before","prompt":"Compare","baseBranch":"main","baseCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","candidates":[{"threadId":"cand-1","agentKind":"alpine","agentLabel":"Alpha","model":"m1","worktreeBranch":"b1","worktreeOwnerToken":"experiment:cand-1","worktreeState":"pending"},{"threadId":"cand-2","agentKind":"boreal","agentLabel":"Beta","model":"m2","worktreeBranch":"b2","worktreeOwnerToken":"experiment:cand-2","worktreeState":"pending"}],"status":"running","createdAt":"2026-09-21","updatedAt":"2026-09-21"}"#
+    let exp = protocol.experiment_record(std.json.Cursor.new(raw))?
+    m.trials.install(exp)
+    m.trials.status = .Ready
+    m.trials.revision = "rev-1"
+
+    // 1. Disconnected authority refuses rename and clears stale cache without painting.
+    m.connection.phase = .Disconnected
+    let refused = m.trials.dispatch(mut m.connection, state.ExperimentIntent {
+        kind: .Rename, experiment_id: "exp-rename", title: "Should Not Paint", at: "2026-09-22"
+    })
+    assert !refused
+    assert m.trials.records.is_empty()
+
+    // 2. Unsupported capability refuses rename without painting or losing records.
+    m.connection.phase = .Live
+    m.connection.descriptor = .Some(protocol.Environment {
+        id: "host-exp", label: "Host", mode: "desktop", version: "3.0.0",
+        platform: "darwin", scopes: [], terminal_input: true, terminal_sync: 1u64,
+        tool_presentation: "", experiments: false
+    })
+    m.trials.bind(mut m.connection)
+    m.trials.install(exp.clone())
+    m.trials.status = .Ready
+    m.trials.revision = "rev-1"
+    let unsupported = m.trials.dispatch(mut m.connection, state.ExperimentIntent {
+        kind: .Rename, experiment_id: "exp-rename", title: "Should Not Paint", at: "2026-09-22"
+    })
+    assert !unsupported
+    assert m.trials.records.len() == 1u64 && m.trials.records[0].title == "Before"
+
+    // 3. Live authoritative rename paints optimistically and rolls back on host refusal.
+    m.connection.descriptor = .Some(protocol.Environment {
+        id: "host-exp", label: "Host", mode: "desktop", version: "3.0.0",
+        platform: "darwin", scopes: [], terminal_input: true, terminal_sync: 1u64,
+        tool_presentation: "", experiments: true
+    })
+    m.trials.bind(mut m.connection)
+    m.trials.install(exp.clone())
+    m.trials.status = .Ready
+    m.trials.revision = "rev-1"
+    while m.connection.take() is .Some(pre_req) {
+        let _ = m.connection.accept(pre_req, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+    }
+    let sent = m.trials.dispatch(mut m.connection, state.ExperimentIntent {
+        kind: .Rename, experiment_id: "exp-rename", title: "After", at: "2026-09-22"
+    })
+    assert sent
+    assert m.trials.records[0].title == "After"
+    let .Some(req) = m.connection.take() else { assert false; return }
+    assert req.body.contains("cand-1") && req.body.contains("cand-2")
+    assert m.connection.accept(req, 409, r#"{"error":{"code":"conflict","message":"stale"}}"#, "")
+    m.trials.update(mut m.connection)
+    assert m.trials.records[0].title == "Before"
+}

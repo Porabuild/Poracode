@@ -1,0 +1,409 @@
+namespace state
+
+priv fn gfs_conn() -> Connection {
+    let c = Connection.new()
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-fixture"
+    c.endpoint = "https://host.test"
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.nonce = "device"
+    move c
+}
+
+priv fn gfs_location() -> str {
+    "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+}
+
+priv fn gfs_file_json(path: str, status: str, staged: bool, additions: i64, deletions: i64) -> str {
+    "{\"path\":${std.json.encode(path)},\"status\":${std.json.encode(status)},\"staged\":${std.json.encode(staged)},\"insertions\":$additions,\"deletions\":$deletions}"
+}
+
+priv fn gfs_status_json(ahead: i64, branch: str, staged: str, unstaged: str, conflicts: str) -> str {
+    "{\"result\":{\"isRepo\":true,\"branch\":${std.json.encode(branch)},\"headSha\":\"0123456789abcdef0123456789abcdef01234567\",\"tracking\":\"origin/main\",\"hasRemote\":true,\"remoteInfo\":null,\"ahead\":$ahead,\"behind\":0,\"staged\":$staged,\"unstaged\":$unstaged,\"conflictFiles\":$conflicts,\"totalInsertions\":0,\"totalDeletions\":0}}"
+}
+
+priv fn gfs_status(ahead: i64, branch: str, staged: Vec<protocol.FileChange>, unstaged: Vec<protocol.FileChange>) -> protocol.GitStatus {
+    protocol.GitStatus {
+        repo: true, full: true, branch: branch.clone(), tracking: "origin/main", has_remote: true
+        remote: "", ahead, behind: 0, staged: staged.clone(), unstaged: unstaged.clone()
+        staged_label: "${staged.len()}", unstaged_label: "${unstaged.len()}"
+    }
+}
+
+priv fn gfs_file(path: str, status: str, staged: bool, additions: i64, deletions: i64) -> protocol.FileChange {
+    protocol.FileChange { path: path.clone(), old_path: "", status: status.clone(), staged, additions, deletions, counts: protocol.change_count(additions, deletions) }
+}
+
+priv fn gfs_take(mut c: Connection) -> protocol.Request {
+    let .Some(req) = c.take() else {
+        assert false
+        return protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    }
+    move req
+}
+
+priv fn gfs_call_name(req: protocol.Request) -> str {
+    let name: Option<str> = try protocol.call_name(req.body)
+    name ?? ""
+}
+
+priv fn gfs_payload(req: protocol.Request) -> std.json.Cursor {
+    let parsed: Option<std.json.Cursor> = try { .Some(std.json.Cursor.new(req.body).field("payload")?) } catch { std.json.Bad { .. } => .None }
+    parsed ?? std.json.Cursor.new("{}")
+}
+
+priv fn gfs_error(code: str, message: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+}
+
+test "git-flow status: single reconcile fetch applies the host status once" {
+    let r = git_flow_review_new()
+    let c = gfs_conn()
+    assert r.reconcile_status(mut c, "p1", gfs_location(), false)
+    assert c.queue.len() == 1
+    let req = gfs_take(mut c)
+    assert gfs_call_name(req) == "getGitStatus"
+    assert gfs_payload(req).field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert c.accept(req, 200, gfs_status_json(3, "main", "[]", "[]", "[]"), "")
+    assert r.update(mut c)
+    let .Some(status) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert status.ahead == 3 && status.branch == "main"
+    assert r.reconcile.is_empty() && c.jobs.is_empty() && c.retained == 0 && c.queue.is_empty()
+}
+
+test "git-flow status: rapid reconcile requests coalesce into one initial and one trailing fetch" {
+    let r = git_flow_review_new()
+    let c = gfs_conn()
+    assert r.reconcile_status(mut c, "p1", gfs_location(), false)
+    assert r.reconcile_status(mut c, "p1", gfs_location(), false)
+    assert r.reconcile_status(mut c, "p1", gfs_location(), false)
+    assert c.queue.len() == 1
+    let first = gfs_take(mut c)
+    assert c.accept(first, 200, gfs_status_json(1, "main", "[]", "[]", "[]"), "")
+    assert r.update(mut c)
+    let .Some(initial) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert initial.ahead == 1
+    assert c.queue.len() == 1
+    let second = gfs_take(mut c)
+    assert gfs_call_name(second) == "getGitStatus"
+    assert c.accept(second, 200, gfs_status_json(2, "main", "[]", "[]", "[]"), "")
+    assert r.update(mut c)
+    let .Some(final) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert final.ahead == 2 && r.reconcile.is_empty() && c.jobs.is_empty() && c.retained == 0
+}
+
+test "git-flow status: reconcile swallows errors, preserves cache and recovers on the next call" {
+    let r = git_flow_review_new()
+    let c = gfs_conn()
+    assert git_flow_status_cache_set(mut r.status, "p1", gfs_status(9, "main", [], []), false)
+    assert r.reconcile_status(mut c, "p1", gfs_location(), false)
+    let req = gfs_take(mut c)
+    assert c.accept(req, 500, gfs_error("host_busy", "bridge down"), "")
+    r.update(mut c)
+    assert role_cache_ahead(r.status, "p1", 9)
+    assert r.reconcile.is_empty() && r.reconcile_errors == 1 && c.jobs.is_empty() && c.retained == 0
+    assert r.reconcile_status(mut c, "p1", gfs_location(), false)
+    let again = gfs_take(mut c)
+    assert gfs_call_name(again) == "getGitStatus"
+    assert c.accept(again, 200, gfs_status_json(5, "main", "[]", "[]", "[]"), "")
+    assert r.update(mut c)
+    assert role_cache_ahead(r.status, "p1", 5)
+    assert r.reconcile.is_empty() && c.jobs.is_empty() && c.retained == 0
+}
+
+priv fn role_cache_ahead(cache: GitFlowStatusCache, key: str, ahead: i64) -> bool {
+    if git_flow_status_cache_get(cache, key, false) is .Some(status) { return status.ahead == ahead }
+    false
+}
+
+test "git-flow status: permission refusals and epoch changes fence reconcile calls and late replies" {
+    let r = git_flow_review_new()
+    let c = gfs_conn()
+    c.scopes = 0
+    assert !r.reconcile_status(mut c, "p1", gfs_location(), false)
+    assert c.queue.is_empty() && r.reconcile.is_empty()
+    c.scopes = protocol.ALL_SCOPES
+    assert r.reconcile_status(mut c, "p1", gfs_location(), false)
+    let pending = gfs_take(mut c)
+    // A reconnect with a new epoch aborts the in-flight fetch before a reply arrives.
+    let next = gfs_conn()
+    next.epoch = 2
+    assert r.sync_authority(mut next)
+    assert r.reconcile.is_empty() && r.generation == 2
+    assert !next.accept(pending, 200, gfs_status_json(7, "main", "[]", "[]", "[]"), "")
+    r.update(mut next)
+    assert git_flow_status_cache_get(r.status, "p1", false) is .None
+    assert r.reconcile_status(mut next, "p1", gfs_location(), false)
+    let fresh = gfs_take(mut next)
+    assert c.accept(pending, 200, gfs_status_json(7, "main", "[]", "[]", "[]"), "")
+    r.update(mut next)
+    assert git_flow_status_cache_get(r.status, "p1", false) is .None
+    assert next.accept(fresh, 200, gfs_status_json(4, "main", "[]", "[]", "[]"), "")
+    assert r.update(mut next)
+    assert role_cache_ahead(r.status, "p1", 4)
+}
+
+test "git-flow revert: removing a file row is optimistic and success reconciles host status" {
+    let r = git_flow_review_new()
+    let c = gfs_conn()
+    let status = gfs_status(0, "main", [gfs_file("a.ts", "M", true, 1, 0)], [gfs_file("a.ts", "M", false, 2, 1), gfs_file("b.ts", "?", false, 3, 0)])
+    assert git_flow_status_cache_set(mut r.status, "p1", status, false)
+    assert r.revert_changes(mut c, .Some("p1"), gfs_location(), false, .Some("a.ts"))
+    let .Some(optimistic) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert optimistic.unstaged.len() == 1 && optimistic.unstaged[0].path == "b.ts" && optimistic.staged.len() == 1
+    assert c.queue.len() == 1
+    let req = gfs_take(mut c)
+    assert gfs_call_name(req) == "gitRevert"
+    let payload = gfs_payload(req)
+    assert payload.field("filePath")?.as_str()? == "a.ts" && payload.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert c.accept(req, 200, "{}", "")
+    assert r.update(mut c)
+    assert c.queue.len() == 1
+    let reconcile = gfs_take(mut c)
+    assert gfs_call_name(reconcile) == "getGitStatus"
+    assert c.accept(reconcile, 200, gfs_status_json(0, "main",
+        "[${gfs_file_json("a.ts", "M", true, 1, 0)}]",
+        "[${gfs_file_json("b.ts", "?", false, 3, 0)}]", "[]"), "")
+    assert r.update(mut c)
+    let .Some(final) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert final.unstaged.len() == 1 && final.unstaged[0].path == "b.ts" && final.staged.len() == 1
+    assert r.status_jobs.is_empty() && r.reconcile.is_empty() && c.jobs.is_empty() && c.retained == 0
+    for event in r.events { assert event.kind != "refresh" }
+}
+
+test "git-flow revert: revert all clears every unstaged row immediately and reconciles" {
+    let r = git_flow_review_new()
+    let c = gfs_conn()
+    let status = gfs_status(0, "main", [gfs_file("a.ts", "M", true, 1, 0)], [gfs_file("a.ts", "M", false, 2, 1), gfs_file("b.ts", "?", false, 3, 0)])
+    assert git_flow_status_cache_set(mut r.status, "p1", status, false)
+    assert r.revert_changes(mut c, .Some("p1"), gfs_location(), false, .None)
+    let .Some(optimistic) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert optimistic.unstaged.is_empty() && optimistic.staged.len() == 1
+    let req = gfs_take(mut c)
+    assert gfs_call_name(req) == "gitRevertAll"
+    let payload = gfs_payload(req)
+    assert payload.get_field("filePath")?.is_none()
+    assert c.accept(req, 200, "{}", "")
+    assert r.update(mut c)
+    let reconcile = gfs_take(mut c)
+    assert gfs_call_name(reconcile) == "getGitStatus"
+    assert c.accept(reconcile, 200, gfs_status_json(0, "main",
+        "[${gfs_file_json("a.ts", "M", true, 1, 0)}]", "[]", "[]"), "")
+    assert r.update(mut c)
+    let .Some(final) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert final.unstaged.is_empty() && final.staged.len() == 1
+}
+
+test "git-flow revert: failure restores the previous status, emits one error and requests refresh without fetching" {
+    let r = git_flow_review_new()
+    let c = gfs_conn()
+    let status = gfs_status(0, "main", [gfs_file("a.ts", "M", true, 1, 0)], [gfs_file("a.ts", "M", false, 2, 1), gfs_file("b.ts", "?", false, 3, 0)])
+    assert git_flow_status_cache_set(mut r.status, "p1", status, false)
+    assert r.revert_changes(mut c, .Some("p1"), gfs_location(), false, .Some("a.ts"))
+    let req = gfs_take(mut c)
+    assert c.accept(req, 500, gfs_error("permission_denied", "permission denied"), "")
+    assert r.update(mut c)
+    let .Some(current) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert git_flow_status_equal(current, status)
+    let errors = 0u64
+    let refreshes = 0u64
+    for event in r.events {
+        if event.kind == "error" { errors += 1 }
+        if event.kind == "refresh" { refreshes += 1 }
+    }
+    assert errors == 1 && refreshes == 1
+    assert c.queue.is_empty() && c.take().is_none() && c.jobs.is_empty() && c.retained == 0
+    assert r.status_jobs.is_empty() && r.reconcile.is_empty()
+}
+
+test "git-flow revert: failure spares a newer status that arrived while the revert was in flight" {
+    let r = git_flow_review_new()
+    let c = gfs_conn()
+    let status = gfs_status(0, "main", [gfs_file("a.ts", "M", true, 1, 0)], [gfs_file("a.ts", "M", false, 2, 1), gfs_file("b.ts", "?", false, 3, 0)])
+    assert git_flow_status_cache_set(mut r.status, "p1", status, false)
+    assert r.revert_changes(mut c, .Some("p1"), gfs_location(), false, .Some("a.ts"))
+    let req = gfs_take(mut c)
+    let newer = gfs_status(0, "other", [gfs_file("a.ts", "M", true, 1, 0)], [gfs_file("a.ts", "M", false, 2, 1), gfs_file("b.ts", "?", false, 3, 0)])
+    assert git_flow_status_cache_set(mut r.status, "p1", newer, false)
+    assert c.accept(req, 500, gfs_error("permission_denied", "permission denied"), "")
+    assert r.update(mut c)
+    let .Some(current) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert git_flow_status_equal(current, newer) && current.branch == "other"
+    let errors = 0u64
+    for event in r.events { if event.kind == "error" { errors += 1 } }
+    assert errors == 1
+}
+
+test "git-flow revert: no cached status key falls back to refresh after success" {
+    let r = git_flow_review_new()
+    let c = gfs_conn()
+    let status = gfs_status(0, "main", [], [gfs_file("a.ts", "M", false, 2, 1)])
+    assert git_flow_status_cache_set(mut r.status, "p1", status, false)
+    assert r.revert_changes(mut c, .None, gfs_location(), false, .Some("a.ts"))
+    let req = gfs_take(mut c)
+    assert gfs_call_name(req) == "gitRevert" && c.accept(req, 200, "{}", "")
+    assert r.update(mut c)
+    let refreshes = 0u64
+    for event in r.events { if event.kind == "refresh" { refreshes += 1 } }
+    assert refreshes == 1 && c.queue.is_empty() && r.reconcile.is_empty()
+    let .Some(current) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert git_flow_status_equal(current, status)
+}
+
+test "git-flow staging: optimistic stage and unstage update immediately, reconcile on success and retry after failure" {
+    let r = git_flow_review_new()
+    let c = gfs_conn()
+    let status = gfs_status(0, "main", [gfs_file("a.ts", "M", true, 1, 0)], [gfs_file("a.ts", "M", false, 2, 1), gfs_file("b.ts", "?", false, 3, 0)])
+    assert git_flow_status_cache_set(mut r.status, "p1", status, false)
+    assert r.stage_file(mut c, "p1", gfs_location(), false, "b.ts")
+    let .Some(painted) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert painted.unstaged.len() == 1 && painted.unstaged[0].path == "a.ts"
+    assert painted.staged.len() == 2 && painted.staged[1].path == "b.ts" && painted.staged[1].status == "A"
+    let req = gfs_take(mut c)
+    assert gfs_call_name(req) == "gitStage"
+    assert gfs_payload(req).field("filePath")?.as_str()? == "b.ts"
+    assert c.accept(req, 500, gfs_error("permission_denied", "denied"), "")
+    assert r.update(mut c)
+    let .Some(restored) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert git_flow_status_equal(restored, status)
+    // Retrying the same explicit action succeeds and reconciles authoritative status.
+    assert r.stage_file(mut c, "p1", gfs_location(), false, "b.ts")
+    let retry = gfs_take(mut c)
+    assert gfs_call_name(retry) == "gitStage" && c.accept(retry, 200, "{}", "")
+    assert r.update(mut c)
+    let reconcile = gfs_take(mut c)
+    assert gfs_call_name(reconcile) == "getGitStatus"
+    assert c.accept(reconcile, 200, gfs_status_json(0, "main",
+        "[${gfs_file_json("a.ts", "M", true, 1, 0)},${gfs_file_json("b.ts", "A", true, 3, 0)}]", "[]", "[]"), "")
+    assert r.update(mut c)
+    let .Some(final) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert final.unstaged.is_empty() && final.staged.len() == 2
+
+    // Unstage moves the staged row into unstaged; unstage-all/stage-all mirror it.
+    assert r.unstage_file(mut c, "p1", gfs_location(), false, "a.ts")
+    let unstage = gfs_take(mut c)
+    assert gfs_call_name(unstage) == "gitUnstage"
+    assert c.accept(unstage, 500, gfs_error("denied", "no"), "")
+    assert r.update(mut c)
+    assert r.stage_all(mut c, "p1", gfs_location(), false)
+    let stage_all = gfs_take(mut c)
+    assert gfs_call_name(stage_all) == "gitStageAll"
+    assert c.accept(stage_all, 500, gfs_error("denied", "no"), "")
+    assert r.update(mut c)
+    assert r.unstage_all(mut c, "p1", gfs_location(), false)
+    let unstage_all = gfs_take(mut c)
+    assert gfs_call_name(unstage_all) == "gitUnstageAll"
+    assert c.accept(unstage_all, 500, gfs_error("denied", "no"), "")
+    assert r.update(mut c)
+    let .Some(after) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert git_flow_status_equal(after, final)
+    assert c.queue.is_empty() && c.jobs.is_empty() && c.retained == 0 && r.status_jobs.is_empty()
+}
+
+test "git-flow staging: conflict rows move to staged with modified status and toggle uses the row flag" {
+    let r = git_flow_review_new()
+    let c = gfs_conn()
+    let status = protocol.GitStatus {
+        repo: true, full: true, branch: "main", has_remote: true, tracking: "origin/main"
+        conflicts: [gfs_file("conflict.ts", "UU", false, 2, 2)]
+        unstaged: [gfs_file("clean.ts", "?", false, 1, 0)]
+        staged: [gfs_file("old.ts", "M", true, 1, 1)]
+    }
+    assert git_flow_status_cache_set(mut r.status, "p1", status, false)
+    assert r.toggle_stage(mut c, "p1", gfs_location(), false, gfs_file("conflict.ts", "UU", false, 2, 2))
+    let .Some(staged) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert staged.conflicts.is_empty()
+    assert staged.staged.len() == 2 && staged.staged[1].path == "conflict.ts" && staged.staged[1].status == "M"
+    let req = gfs_take(mut c)
+    assert gfs_call_name(req) == "gitStage"
+    assert c.accept(req, 200, "{}", "")
+    assert r.update(mut c)
+    let reconcile = gfs_take(mut c)
+    assert gfs_call_name(reconcile) == "getGitStatus"
+    assert c.accept(reconcile, 200, gfs_status_json(0, "main", "[]", "[]", "[]"), "")
+    assert r.update(mut c)
+
+    // A staged toggle chooses gitUnstage and moves the row into unstaged.
+    let status2 = gfs_status(0, "main", [gfs_file("old.ts", "M", true, 1, 1)], [])
+    assert git_flow_status_cache_set(mut r.status, "p1", status2, false)
+    assert r.toggle_stage(mut c, "p1", gfs_location(), false, gfs_file("old.ts", "M", true, 1, 1))
+    let unstage = gfs_take(mut c)
+    assert gfs_call_name(unstage) == "gitUnstage"
+    let .Some(moved) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert moved.staged.is_empty() && moved.unstaged.len() == 1 && moved.unstaged[0].path == "old.ts"
+    assert c.accept(unstage, 200, "{}", "")
+}
+
+test "git-flow revert: retry after a failure succeeds and reconciles authoritative status" {
+    let r = git_flow_review_new()
+    let c = gfs_conn()
+    let status = gfs_status(0, "main", [gfs_file("a.ts", "M", true, 1, 0)], [gfs_file("a.ts", "M", false, 2, 1), gfs_file("b.ts", "?", false, 3, 0)])
+    assert git_flow_status_cache_set(mut r.status, "p1", status, false)
+    assert r.revert_changes(mut c, .Some("p1"), gfs_location(), false, .Some("a.ts"))
+    let failed = gfs_take(mut c)
+    assert c.accept(failed, 500, gfs_error("permission_denied", "denied"), "")
+    r.update(mut c)
+    let .Some(restored) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert git_flow_status_equal(restored, status)
+    assert r.revert_changes(mut c, .Some("p1"), gfs_location(), false, .Some("a.ts"))
+    let retry = gfs_take(mut c)
+    assert gfs_call_name(retry) == "gitRevert"
+    assert c.accept(retry, 200, "{}", "")
+    r.update(mut c)
+    let reconcile = gfs_take(mut c)
+    assert gfs_call_name(reconcile) == "getGitStatus"
+    assert c.accept(reconcile, 200, gfs_status_json(0, "main",
+        "[${gfs_file_json("a.ts", "M", true, 1, 0)}]",
+        "[${gfs_file_json("b.ts", "?", false, 3, 0)}]", "[]"), "")
+    r.update(mut c)
+    let .Some(final) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert final.unstaged.len() == 1 && final.unstaged[0].path == "b.ts"
+    assert c.jobs.is_empty() && c.retained == 0 && r.status_jobs.is_empty() && r.reconcile.is_empty()
+}
+
+test "git-flow status: worktree revert and reconcile target only the linked checkout bucket" {
+    let r = git_flow_review_new()
+    let c = gfs_conn()
+    let wt_loc = "{\"kind\":\"posix\",\"path\":\"/repo-wt\"}"
+    let main_status = gfs_status(0, "main", [], [gfs_file("main.ts", "M", false, 1, 0)])
+    let wt_status = gfs_status(0, "feature/wt", [], [gfs_file("wt.ts", "M", false, 2, 0)])
+    assert git_flow_status_cache_set(mut r.status, "p1", main_status, false)
+    assert git_flow_status_cache_set(mut r.status, "/repo-wt", wt_status, true)
+    assert r.revert_changes(mut c, .Some("/repo-wt"), wt_loc, true, .Some("wt.ts"))
+    let .Some(optimistic) = git_flow_status_cache_get(r.status, "/repo-wt", true) else { assert false; return }
+    assert optimistic.unstaged.is_empty()
+    let req = gfs_take(mut c)
+    assert gfs_call_name(req) == "gitRevert"
+    assert gfs_payload(req).field("projectLocation")?.field("path")?.as_str()? == "/repo-wt"
+    assert c.accept(req, 200, "{}", "")
+    r.update(mut c)
+    let reconcile = gfs_take(mut c)
+    assert gfs_call_name(reconcile) == "getGitStatus"
+    assert gfs_payload(reconcile).field("projectLocation")?.field("path")?.as_str()? == "/repo-wt"
+    assert c.accept(reconcile, 200, gfs_status_json(0, "feature/wt", "[]", "[]", "[]"), "")
+    r.update(mut c)
+    let .Some(main_after) = git_flow_status_cache_get(r.status, "p1", false) else { assert false; return }
+    assert git_flow_status_equal(main_after, main_status)
+    let .Some(wt_after) = git_flow_status_cache_get(r.status, "/repo-wt", true) else { assert false; return }
+    assert wt_after.branch == "feature/wt"
+    assert r.reconcile_status(mut c, "/repo-wt", wt_loc, true)
+    let again = gfs_take(mut c)
+    assert gfs_call_name(again) == "getGitStatus"
+    assert gfs_payload(again).field("projectLocation")?.field("path")?.as_str()? == "/repo-wt"
+    assert c.accept(again, 200, gfs_status_json(0, "feature/wt", "[]", "[]", "[]"), "")
+    r.update(mut c)
+    assert r.reconcile.is_empty() && c.jobs.is_empty() && c.retained == 0
+}
+
+test "git-flow status: publication copies cached status into the existing Repository snapshot" {
+    let r = git_flow_review_new()
+    let status = gfs_status(2, "main", [], [])
+    assert git_flow_status_cache_set(mut r.status, "p1", status, false)
+    let repo = Repository.new()
+    assert r.publish_repository_status(mut repo, "p1", false)
+    assert repo.snapshot.status.ahead == 2 && repo.revision == 1
+    assert !repo.git_flow_apply_status(status)
+    assert !r.publish_repository_status(mut repo, "missing", false)
+}

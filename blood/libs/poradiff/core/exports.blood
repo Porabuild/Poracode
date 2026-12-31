@@ -1,0 +1,32 @@
+namespace poradiff
+
+const ABI_VERSION: u32 = 1u32
+
+/// Native and Wasm ABI revision. Do not retain borrowed memory across calls.
+@export("poradiff_abi_version")
+pub fn abi_version() -> u32 {ABI_VERSION}
+
+/// Count changed source lines in byte slices. The upper 32 bits hold
+/// deletions, the lower 32 bits additions. MAX indicates a rejected size.
+@export("poradiff_stat")
+pub fn change_stat(before:[u8],after:[u8]) -> u64 {
+    if before.len()>67108864 || after.len()>67108864-before.len() {return std.u64.MAX}
+    let edits=diff.diff_lines(before,after)
+    let stats=diff.stats(edits)
+    (stats.deleted<<32u64) | stats.added
+}
+
+/// Return the counts in a unified patch without copying source text.
+/// The packing and refusal sentinel are identical to change_stat.
+@export("poradiff_patch_rows")
+pub fn patch_stat(source:[u8]) -> u64 {
+    if source.len()>67108864 {return std.u64.MAX}
+    let old=0u64
+    let fresh=0u64
+    let rows=diff.patch_rows(source)
+    while rows.next() is .Some(row) {
+        if row is .Add {..} {fresh+=1}
+        if row is .Delete {..} {old+=1}
+    }
+    (old<<32u64) | fresh
+}

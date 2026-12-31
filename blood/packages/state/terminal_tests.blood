@@ -1,0 +1,149 @@
+namespace state
+
+priv fn action_name(action: Action) -> str {
+    match action {
+        .Ignore => "ignore"
+        .Replace => "replace"
+        .Append => "append"
+        .Buffer => "buffer"
+        .Resync => "resync"
+        .Suffix => "append-unseen-suffix"
+        .Stopped => "error"
+    }
+}
+
+test "terminal-cursor-sequence: stale watches, duplicates, overlaps, gaps, resets and replace-only snapshots" {
+    let text = provide { std.sys.Host } { read_case("terminal-cursor-sequence")? }
+    let root = std.json.Cursor.new(text)
+    assert root.field("consumerConvention")?.as_str()?.contains("not encoded by the wire schema")
+    let cases = root.field("steps")?
+    let names = ["pre-baseline", "baseline", "duplicate", "overlap", "gap", "generation-change", "null-generation", "stale-watch"]
+    let decisions = ["buffer", "replace", "ignore", "append-unseen-suffix", "resync", "resync", "replace", "ignore"]
+    let count = 0u64
+    while cases.next_elem()? is .Some(step) {
+        let msg = protocol.terminal_frame(protocol.field_json(step, "message")?)?
+        let t = Tape.open(msg.id, step.field("currentWatchId")?.as_str()?)
+        let expected = step.field("expected")?
+        if step.opt_field("previous")? is .Some(previous) {
+            t.generation = previous.field("generation")?.as_str()?
+            t.cursor = previous.field("toCursor")?.as_u64()?
+            t.ready = true
+        }
+        assert step.field("id")?.as_str()? == names[count]
+        assert expected.field("consumerAction")?.as_str()? == decisions[count]
+        assert (msg.watch != t.watch) == expected.field("stale")?.as_bool()?
+        assert (!t.ready || compatible(t.generation, t.cursor, msg)) == expected.field("appendCompatible")?.as_bool()?
+        assert action_name(t.apply(move msg)) == expected.field("consumerAction")?.as_str()?
+        if step.field("id")?.as_str()? == "overlap" { assert t.plain() == "xy" }
+        count += 1
+    }
+    assert count == 8
+}
+
+test "terminal-column-replay: replay every resize at the matching historical cursor" {
+    let text = provide { std.sys.Host } { read_case("terminal-column-replay")? }
+    let cases = std.json.Cursor.new(text).field("cases")?
+    let count = 0u64
+    while cases.next_elem()? is .Some(row) {
+        let t = Tape.open("fixture", "current")
+        t.replay(row.field("input")?.as_str()?, protocol.field_json(row, "columnChanges")?, 0)?
+        let expected = std.text.join(row.field("expectedTail")?.decode<Vec<str>>()?, "\n")
+        let output = t.plain()
+        assert output.ends_with(expected)
+        count += 1
+    }
+    assert count == 3
+}
+
+test "terminal-unicode-projection: wide overwrites, combining marks, OSC and redraw visibility" {
+    let text = provide { std.sys.Host } { read_case("terminal-unicode-projection")? }
+    let root = std.json.Cursor.new(text)
+    assert root.field("unicodeVersion")?.as_str()? == "11"
+    let cases = root.field("cases")?
+    let count = 0u64
+    while cases.next_elem()? is .Some(row) {
+        let t = Tape.open("fixture", "current")
+        feed(mut t, row.field("input")?.as_str()?, false)
+        let expected = row.field("expected")?.as_str()?
+        let actual = t.plain()
+        assert actual == expected
+        count += 1
+    }
+    assert count == 15
+}
+
+test "terminal baseline suppresses historical queries and releases only live suffix replies" {
+    let tape = Tape.open("a", "watch")
+    let body = "\x1b[5n\x1b[5n"
+    let baseline = protocol.TerminalFrame {
+        id: "a", watch: "watch", generation: "one", baseline: true, version: 1
+        data: body.clone(), start: 5, end: 13, replies: 9, running: true
+    }
+    assert tape.apply(move baseline) == .Replace
+    assert tape.replies == "\x1b[0n"
+    tape.replies = ""
+    let output = protocol.TerminalFrame {
+        id: "a", watch: "watch", generation: "one", version: 1, data: body.clone(), start: 13, end: 21
+    }
+    assert tape.apply(move output) == .Append
+    assert tape.replies == "\x1b[0n\x1b[0n"
+}
+
+test "terminal split points preserve output, overlap reconciliation and complete Unicode scalars" (seed: u64) {
+    let t = Tape.open("id", "active")
+    let body = "rose 😀 漢字 ñ é end"
+    let cut = body.floor_char_boundary(seed % (body.len() + 1))
+    let baseline = protocol.TerminalFrame {
+        id: "id", watch: "active", generation: "one", version: 1, baseline: true
+        data: body[0..cut].clone(), start: 0, end: protocol.utf16_len(body[0..cut]), replies: protocol.utf16_len(body[0..cut])
+    }
+    let output = protocol.TerminalFrame {
+        id: "id", watch: "active", generation: "one", version: 1, data: body.clone(), start: 0, end: protocol.utf16_len(body)
+    }
+    assert t.apply(output.clone()) == .Buffer
+    assert t.apply(move baseline) == .Replace
+    assert t.plain() == body
+    assert t.cursor == output.end
+    assert t.apply(move output) == .Ignore
+    assert t.plain() == body
+}
+
+test "pre-baseline live buffer admits 4096 nonempty frames and resyncs at either actual bound" {
+    let tape=Tape.open("t","w")
+    let row=protocol.TerminalFrame { id:"t",watch:"w",version:1,generation:"g" }
+    for _ in 0..4100 { assert tape.apply(row.clone())==.Ignore }
+    assert tape.pending.is_empty() && tape.pending_units==0
+    row.data="x"
+    for i in 0..4096u64 {
+        row.start=i
+        row.end=i+1
+        assert tape.apply(row.clone())==.Buffer
+    }
+    assert tape.pending.len()==4096 && tape.pending_units==4096
+    row.start=4096
+    row.end=4097
+    assert tape.apply(row.clone())==.Resync
+    assert tape.pending.is_empty() && tape.pending_units==0
+    row.start=0
+    row.end=200000
+    row.data=std.text.repeat("x",200000)
+    assert tape.apply(row.clone())==.Buffer
+    assert tape.pending.len()==1 && tape.pending_units==200000
+    row.data="a"
+    row.start=200000
+    row.end=200001
+    assert tape.apply(move row)==.Resync
+    assert tape.pending.is_empty() && tape.pending_units==0
+}
+
+test "with historical column spans only the live suffix answers terminal queries" {
+    let tape=Tape.open("s","w")
+    let data="\x1b[5n\x1b[5n"
+    let frame=protocol.TerminalFrame {
+        id:"s", watch:"w", version:2, generation:"a", baseline:true, running:true,
+        data,start:30,end:38,replies:34,
+        history:r#"[{"fromCursor":30,"columns":80},{"fromCursor":34,"columns":90}]"#
+    }
+    assert tape.apply(move frame)==.Replace
+    assert tape.replies=="\x1b[0n" && tape.cursor==38 && tape.grid.cols()==90
+}

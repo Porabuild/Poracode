@@ -1,0 +1,44 @@
+namespace poradrag
+
+test "flat IDs keep the same storage and order on adjacent or unresolved drops" {
+    let ids:Vec<str> = ["a","b","c"]
+    assert !reorder_ids(mut ids,"a","b",.Before)
+    assert !reorder_ids(mut ids,"c","b",.After)
+    assert !reorder_ids(mut ids,"a","a",.After)
+    assert !reorder_ids(mut ids,"missing","c",.After)
+    assert !reorder_ids(mut ids,"a","missing",.Before)
+    assert ids==["a","b","c"]
+    assert reorder_ids(mut ids,"a","c",.After)
+    assert ids==["b","c","a"]
+    assert !reorder_ids(mut ids,"a","c",.After)
+    let other:Vec<str> = ["a","b","c"]
+    assert reorder_ids(mut other,"c","a",.Before)
+    assert other==["c","a","b"]
+}
+
+test "relative destination agrees with the checked board for all placements and rejects invalid indices" {
+    let values:Vec<str> = ["a","b","c","d","e"]
+    let board:Vec<SortableGroup> = [SortableGroup.from_ids("set",values.view_of())]
+    for i in 0..values.len() {
+        for j in 0..values.len() {
+            for side in [Placement.Before,Placement.After] {
+                let ids=values.clone()
+                let moved=reorder_ids(mut ids,values[i],values[j],side)
+                let .Ok(result)=apply_move(board,values[i],MoveIntent.item(values[j],side),ReorderRules {}) else {
+                    assert false
+                    return
+                }
+                let index=relative_index(values.len(),i,j,side)
+                assert moved==result.moved && moved==index.is_some()
+                assert (index??i)==result.to_index
+                assert ids[result.to_index]==values[i]
+                for k in 0..ids.len() {assert ids[k]==result.groups[0].items[k].id}
+            }
+        }
+    }
+    assert relative_index(0,0,0,.Before).is_none()
+    assert relative_index(2,0,2,.After).is_none()
+    assert relative_index(2,2,1,.Before).is_none()
+    assert relative_index(std.u64.MAX,std.u64.MAX-1,0,.Before)==.Some(0)
+    assert relative_index(std.u64.MAX,0,std.u64.MAX-1,.After)==.Some(std.u64.MAX-1)
+}

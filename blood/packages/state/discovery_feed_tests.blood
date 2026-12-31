@@ -1,0 +1,110 @@
+namespace state
+
+priv fn feed_t_raw() -> str {
+    r#"{"version":1,"items":[{"id":"hello","kind":"announcement","text":{"en":"Hello","pt-br":"Olá"},"action":{"type":"url","url":"https://poracode.com/docs","label":{"en":"Read","pt-br":"Ler"}}}]}"#
+}
+
+priv fn feed_t_allowed_route(url: str, browser: bool) -> bool {
+    discovery_external_route(url, browser) is .Some(.OpenExternal { .. })
+}
+
+test "newsline feed: target window, version, platform and used conditions fail closed" {
+    let raw = r#"{"version":1,"items":[
+        {"id":"not-yet","kind":"announcement","text":{"en":"x"},"start":"2026-11-11"},
+        {"id":"expired","kind":"announcement","text":{"en":"x"},"end":"2026-11-01"},
+        {"id":"needs-newer","kind":"announcement","text":{"en":"x"},"minAppVersion":"1.9.0"},
+        {"id":"too-new","kind":"announcement","text":{"en":"x"},"maxAppVersion":"1.8.1"},
+        {"id":"mac-only","kind":"announcement","text":{"en":"x"},"platforms":["darwin"]},
+        {"id":"live","kind":"announcement","text":{"en":"x"},"start":"2026-11-01","end":"2026-11-30","platforms":["win32"],"maxAppVersion":"1.8.2","minAppVersion":"1.8.2"},
+        {"id":"try-crews","kind":"announcement","text":{"en":"x"},"unlessUsed":["crews"]},
+        {"id":"crew-tips","kind":"announcement","text":{"en":"x"},"onlyIfUsed":["crews"]},
+        {"id":"try-schedules","kind":"announcement","text":{"en":"x"},"unlessUsed":["schedules"]},
+        {"id":"unknown","kind":"announcement","text":{"en":"x"},"unlessUsed":["teleport"]} ]}"#
+    let feed = protocol.Feed.parse(raw)?
+    let parsed = std.time.parse_rfc3339("2026-11-01T00:00:00Z")?
+    let context = protocol.Audience {
+        now: parsed.ns / 1000000, version: "1.8.2", platform: "win32", locale: "en", used: Map.new()
+    }
+    let fresh = feed.select(context)
+    assert fresh.len() == 1u64 && fresh[0].id == "live"
+    context.used.insert("crews", true)
+    context.used.insert("schedules", false)
+    context.used.insert("teleport", false)
+    let selected = feed.select(context)
+    assert selected.len() == 3u64 && selected[0].id == "live" && selected[1].id == "crew-tips" && selected[2].id == "try-schedules"
+    let paused = protocol.Feed.parse(r#"{"version":1,"paused":true,"items":[{"id":"live","kind":"announcement","text":{"en":"x"}}]}"#)?
+    assert paused.select(context).is_empty()
+    let localized = protocol.Feed.parse(r#"{"version":1,"items":[{"id":"low","kind":"announcement","text":{"en":"English","pt-br":"Olá"},"action":{"type":"url","url":"https://poracode.com/docs","label":{"en":"Read","pt-br":"Ler"}}},{"id":"high","kind":"announcement","weight":3,"text":{"en":"Higher","pt-br":"Alto"}}]}"#)?
+    let audience = protocol.Audience {
+        now: 0i64, version: "1.8.2", platform: "win32", locale: "pt-BR", used: Map.new()
+    }
+    let lines = localized.select(audience)
+    assert lines.len() == 2u64 && lines[0].id == "high" && lines[0].text == "Alto"
+    assert lines[1].text == "Olá" && lines[1].caption == "Ler"
+}
+
+test "newsline feed: cache revalidation clamps future times and keeps failed cached data" {
+    let now = 1_800_000_000_000u64
+    let raw = feed_t_raw()
+    let written = discovery_feed_cache_write(raw, now)
+    let .Some(document) = written else { assert false; return }
+    let cache = discovery_feed_cache_read(document, now + 100u64)
+    assert cache.fetched_at == now && cache.feed.is_some()
+    let .Some(feed) = cache.feed.clone() else { assert false; return }
+    assert feed.entries.len() == 1u64 && feed.entries[0].id == "hello"
+    let future = "{\"fetchedAt\":${now + 999999u64},\"feed\":$raw}"
+    let clamped = discovery_feed_cache_read(future, now)
+    assert clamped.fetched_at == now && clamped.feed.is_some()
+    assert discovery_feed_cache_write("not a feed", now).is_none()
+    assert discovery_feed_cache_read("{\"feed\":$raw}", now).fetched_at == 0u64
+    assert discovery_feed_cache_read("not json", now).feed.is_none()
+    let invalid_feed = discovery_feed_cache_read("{\"fetchedAt\":10,\"feed\":{\"bad\":true}}", now)
+    assert invalid_feed.feed.is_none() && invalid_feed.fetched_at == 10u64
+    let stale = DiscoveryFeedCache { feed: cache.feed.clone(), fetched_at: 1u64, failed_at: 0u64 }
+    let failed = discovery_feed_complete(stale, .Failed, now)
+    assert failed.feed.is_some()
+    assert failed.failed_at == now && failed.fetched_at == 1u64 && !failed.in_flight
+    let unusable = discovery_feed_complete(stale, .Usable { raw: "{}" }, now)
+    assert unusable.feed.is_some() && unusable.failed_at == now
+    let updated = discovery_feed_complete(stale, .Usable { raw }, now)
+    assert updated.feed.is_some() && updated.fetched_at == now && updated.failed_at == 0u64
+}
+
+test "newsline feed: refresh throttle, retry backoff, force and one in-flight request" {
+    let now = 1_800_000_000_000u64
+    let fresh = DiscoveryFeedCache { fetched_at: now, failed_at: 0u64 }
+    assert !discovery_feed_should_refresh(fresh, now, false)
+    assert !discovery_feed_should_refresh(fresh, now + DISCOVERY_FEED_REFRESH_MS - 1u64, false)
+    assert discovery_feed_should_refresh(fresh, now + DISCOVERY_FEED_REFRESH_MS, false)
+    let failed = DiscoveryFeedCache { fetched_at: 0u64, failed_at: now }
+    assert !discovery_feed_should_refresh(failed, now + DISCOVERY_FEED_RETRY_MS - 1u64, false)
+    assert discovery_feed_should_refresh(failed, now + DISCOVERY_FEED_RETRY_MS, false)
+    assert discovery_feed_should_refresh(fresh, now, true)
+    let busy = DiscoveryFeedCache { fetched_at: 0u64, failed_at: 0u64, in_flight: true }
+    assert !discovery_feed_should_refresh(busy, now, false)
+    assert !discovery_feed_should_refresh(busy, now, true)
+}
+
+test "newsline routing: only allowlisted public links route externally for both clients" {
+    for link in ["https://poracode.com/changelog", "https://www.poracode.com/", "https://x.com/poracode",
+        "https://github.com/Porabuild/Poracode/issues", "HTTPS://GITHUB.COM/porabuild/docs?subject=x@y"] {
+        for browser in [false, true] {
+            assert feed_t_allowed_route(link, browser)
+        }
+    }
+    for link in ["https://github.com/someone-else/repo", "http://poracode.com/", "https://user:pass@poracode.com/",
+        "https://poracode.com.evil.example/", "https://github.com/Porabuild/%2E%2e/other",
+        "https://github.com/porabuild/repo/../..%2fother/../../evil", "javascript:alert(1)",
+        "https://example.com@poracode.com", "https://github.com//porabuild/docs", "🚀🚀🚀", ""] {
+        for browser in [false, true] {
+            assert !feed_t_allowed_route(link, browser)
+        }
+    }
+    let raw = r#"{"version":1,"items":[{"id":"ok","kind":"announcement","text":{"en":"OK"}},{"id":"bad","kind":"announcement","text":{"en":"Never shown"},"action":{"type":"url","url":"https://evil.example/"}}]}"#
+    let feed = protocol.Feed.parse(raw)?
+    assert feed.entries.len() == 1u64 && feed.entries[0].id == "ok"
+    let platform = discovery_news_platform(true, "darwin")
+    assert platform == "web" && discovery_news_platform(false, "darwin") == "darwin"
+    assert discovery_news_platform(false, "win32") == "win32" && discovery_news_platform(false, "freebsd") == "linux"
+    assert discovery_news_platform(false, "web") == "web"
+}

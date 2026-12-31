@@ -1,0 +1,75 @@
+namespace ui_app
+
+pub enum PortsAction {
+    Show {compact:bool}
+    Close
+    DismissToast
+    Act {target:state.PortTarget}
+    Edit {value:str}
+}
+
+fn Model.ports_available(s:Model) -> bool {
+    s.surface!=.ChatSidebar && !s.quick_drawing && s.connection.phase==.Live
+}
+
+priv fn ports_managed(s:Model) -> bool {
+    s.surface==.Desktop && s.managed && !s.remote_session
+}
+
+pub fn Model.reconcile_ports(mut s:Model) {
+    if !s.ports.open || s.quick_drawing {return}
+    if !s.ports_available() || s.ports.local!=ports_managed(s) || s.page==.Settings ||
+        s.automations.open || s.pullreq.view().open || s.project_options.open || s.gh_actions.open || s.workflow.open ||
+        s.usage_rail.open || s.git.visible {
+        s.ports.close(mut s.connection)
+    } else {s.ports.refresh(mut s.connection,s.catalog)}
+}
+
+pub fn Model.port_action(mut s:Model,event:PortsAction) {
+    if s.quick_drawing {return}
+    match event {
+        .Show(small)=>{
+            if !s.ports_available() || (s.ports.owns(s.connection) && s.ports.local==ports_managed(s)) {return}
+            let local=ports_managed(s)
+            s.close_thread_tool_panel()
+            s.close_navigation()
+            s.clear_usage_hint()
+            s.usage_rail.open=false
+            s.usage_rail.chooser=false
+            if s.workflow.open {s.workflow_action(.Close)}
+            if s.git.visible {s.repository_action(.Hide)}
+            s.ports.compact=small && s.surface==.Browser
+            s.ports.show(mut s.connection,local,s.catalog)
+        }
+        .Close=>s.ports.close(mut s.connection)
+        .DismissToast=>s.ports.clear_notice()
+        .Act(target)=>{let _=s.ports.act(mut s.connection,s.catalog,target)}
+        .Edit(text)=>s.ports.edit(s.connection,s.catalog,text)
+    }
+}
+
+pub fn Model.port_result(mut s:Model,id:u64,kind:state.PortEffectKind,ok:bool) {
+    if s.ports.finish(s.connection,id,kind,ok) {s.reconcile_ports()}
+}
+
+pub struct PortForwardEnter {
+    pub forward_id: str = ""
+    pub forward_token: str = ""
+}
+
+/// Validates and enqueues a `GET /forward/{forwardId}/enter?fwt=...` entry
+/// request (`http:forward-enter`) for opening a forwarded port session.
+pub fn Model.port_forward_enter_request(
+    mut s: Model,
+    req: PortForwardEnter,
+) -> bool {
+    if req.forward_id.is_empty() || req.forward_id.contains("/") || req.forward_id.contains("..") ||
+        req.forward_token.is_empty() {
+        return false
+    }
+    let path = "/forward/${protocol.encode_param(req.forward_id)}/enter?fwt=${protocol.encode_param(req.forward_token)}"
+    if (try s.connection.enqueue("forward-enter", state.Command { path })) is .Err(_) {
+        return false
+    }
+    true
+}

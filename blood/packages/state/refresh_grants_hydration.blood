@@ -1,0 +1,214 @@
+namespace state
+
+pub fn refresh_grants_hydrate_legacy(mut g: RefreshGrants, subject: protocol.RefreshSubject,
+    direct_connection_ids: Vec<str>) -> u64 {
+    if subject.kind != .RemoteEnvironment { return 0 }
+    let alias = protocol.legacy_remote_environment_direct_alias(subject)
+    if direct_connection_ids.contains(alias.clone()) { return 0 }
+    let current_key = protocol.refresh_subject_vault_key(subject)
+    let legacy_key = protocol.legacy_remote_environment_vault_key(subject)
+    if legacy_key.is_empty() || legacy_key == current_key { return 0 }
+    refresh_prune_terminal_hydrations(mut g)
+    if g.hydrations.len() >= REFRESH_FLOW_LIMIT { return 0 }
+    let flow_id = refresh_next_id(mut g)
+    let effect_id = refresh_next_id(mut g)
+    let owner = refresh_owner(g, current_key)
+    let authority = refresh_authority(g, current_key)
+    let revision = refresh_revision(g, current_key)
+    let existing = g.tokens.lookup(current_key.clone())
+    if existing is .Some(_) {
+        g.hydrations.push(RefreshHydration {
+            id: flow_id, current_key: current_key.clone(), legacy_key: legacy_key.clone(),
+            owner: owner, authority: authority, revision: revision,
+            pending: effect_id, phase: .DeletingLegacy, migrated: true
+        })
+        g.effects.push(RefreshGrantEffect { id: effect_id, kind: .RetireLegacyGrant, key: legacy_key })
+        return flow_id
+    }
+    g.hydrations.push(RefreshHydration {
+        id: flow_id, current_key: current_key.clone(), legacy_key: legacy_key,
+        owner: owner, authority: authority, revision: revision,
+        pending: effect_id, phase: .ReadingCurrent
+    })
+    g.effects.push(RefreshGrantEffect { id: effect_id, kind: .ReadRefreshGrant, key: current_key })
+    flow_id
+}
+
+priv fn refresh_hydration_live(g: RefreshGrants, key: str, owner: u64, authority: u64, revision: u64) -> bool {
+    !refresh_revoked(g, key) && refresh_owner(g, key) == owner &&
+        refresh_authority(g, key) == authority && refresh_revision(g, key) == revision
+}
+
+priv fn refresh_hydration_inert(mut g: RefreshGrants, index: u64) {
+    g.hydrations[index].phase = .Inert
+    g.hydrations[index].pending = 0
+    g.hydrations[index].token = ""
+    g.hydrations[index].migrated = false
+    g.hydrations[index].retryable = false
+    g.hydrations[index].legacy_retired = false
+}
+
+pub fn refresh_grants_hydration_read_reply(mut g: RefreshGrants, effect_id: u64,
+    status: RefreshSlotReadStatus, token: str) -> RefreshHydrationPhase {
+    if effect_id == 0 { return .Inert }
+    let .Some(index) = g.hydrations.find_index { flow => flow.pending == effect_id } else { return .Inert }
+    let phase = g.hydrations[index].phase
+    if phase == .WritingLegacy || phase == .DeletingLegacy || phase == .Done || phase == .Inert {
+        return .Inert
+    }
+    let current_key = g.hydrations[index].current_key.clone()
+    let legacy_key = g.hydrations[index].legacy_key.clone()
+    let owner = g.hydrations[index].owner
+    let authority = g.hydrations[index].authority
+    let revision = g.hydrations[index].revision
+    if !refresh_hydration_live(g, current_key, owner, authority, revision) {
+        refresh_hydration_inert(mut g, index)
+        return .Inert
+    }
+    let _ = refresh_remove_effect(mut g, effect_id)
+    let malformed = status == .Ok && (token.is_empty() || !protocol.header_value(token))
+    if phase == .ReadingCurrent {
+        if status == .Failed || malformed {
+            g.failed_reads.insert(current_key.clone(),true)
+            g.hydrations[index].phase = .Done
+            g.hydrations[index].pending = 0
+            g.hydrations[index].token = ""
+            g.hydrations[index].retryable = true
+            return .Done
+        }
+        if status == .Unavailable {
+            g.hydrations[index].phase = .Done
+            g.hydrations[index].pending = 0
+            g.hydrations[index].token = ""
+            return .Done
+        }
+        let _ = g.failed_reads.remove(current_key.clone())
+        if status == .Ok {
+            if (g.tokens.lookup(current_key.clone()) ?? "") != token {
+                g.tokens.insert(current_key.clone(), token.clone())
+                let _ = refresh_bump_revision(mut g, current_key)
+            }
+            let current_revision = refresh_revision(g, current_key)
+            let next = refresh_next_id(mut g)
+            g.hydrations[index].revision = current_revision
+            g.hydrations[index].pending = next
+            g.hydrations[index].phase = .DeletingLegacy
+            g.hydrations[index].migrated = true
+            g.hydrations[index].token = ""
+            g.effects.push(RefreshGrantEffect { id: next, kind: .RetireLegacyGrant, key: legacy_key })
+            return .DeletingLegacy
+        }
+        let next = refresh_next_id(mut g)
+        g.hydrations[index].pending = next
+        g.hydrations[index].phase = .ReadingLegacy
+        g.hydrations[index].token = ""
+        g.effects.push(RefreshGrantEffect { id: next, kind: .ReadRefreshGrant, key: legacy_key })
+        return .ReadingLegacy
+    }
+    if phase == .ReadingLegacy {
+        if status != .Ok || malformed {
+            g.hydrations[index].phase = .Done
+            g.hydrations[index].pending = 0
+            g.hydrations[index].token = ""
+            if status == .Failed || malformed { g.hydrations[index].retryable = true }
+            return .Done
+        }
+        g.hydrations[index].token = token.clone()
+        g.hydrations[index].phase = .WritingLegacy
+        let job = refresh_start_write_key(mut g, current_key, token, owner)
+        let .Some(job_id) = job else {
+            g.hydrations[index].phase = .Done
+            g.hydrations[index].pending = 0
+            g.hydrations[index].token = ""
+            g.hydrations[index].retryable = true
+            return .Done
+        }
+        g.hydrations[index].pending = job_id
+        return .WritingLegacy
+    }
+    .Inert
+}
+
+priv fn refresh_hydration_write_done(mut g: RefreshGrants, job_id: u64,
+    effective: RefreshWriteOutcome) {
+    let .Some(index) = g.hydrations.find_index { flow => flow.pending == job_id && flow.phase == .WritingLegacy } else { return }
+    let current_key = g.hydrations[index].current_key.clone()
+    let legacy_key = g.hydrations[index].legacy_key.clone()
+    let owner = g.hydrations[index].owner
+    let authority = g.hydrations[index].authority
+    let revision = g.hydrations[index].revision
+    if !refresh_hydration_live(g, current_key, owner, authority, revision) {
+        refresh_hydration_inert(mut g, index)
+        return
+    }
+    if effective != .Committed {
+        g.hydrations[index].phase = .Done
+        g.hydrations[index].pending = 0
+        g.hydrations[index].token = ""
+        g.hydrations[index].retryable = true
+        return
+    }
+    let token = g.hydrations[index].token.clone()
+    g.tokens.insert(current_key.clone(), token)
+    let _ = refresh_bump_revision(mut g, current_key)
+    let next = refresh_next_id(mut g)
+    let new_revision = refresh_revision(g, current_key)
+    g.hydrations[index].revision = new_revision
+    g.hydrations[index].phase = .DeletingLegacy
+    g.hydrations[index].pending = next
+    g.hydrations[index].migrated = true
+    g.hydrations[index].token = ""
+    g.effects.push(RefreshGrantEffect { id: next, kind: .RetireLegacyGrant, key: legacy_key })
+}
+
+pub fn refresh_grants_hydration_retire_reply(mut g: RefreshGrants, effect_id: u64,
+    deleted: bool) -> RefreshHydrationPhase {
+    if effect_id == 0 { return .Inert }
+    let .Some(index) = g.hydrations.find_index { flow => flow.pending == effect_id && flow.phase == .DeletingLegacy } else {
+        return .Inert
+    }
+    let current_key = g.hydrations[index].current_key.clone()
+    let owner = g.hydrations[index].owner
+    let authority = g.hydrations[index].authority
+    let revision = g.hydrations[index].revision
+    if !refresh_hydration_live(g, current_key, owner, authority, revision) {
+        refresh_hydration_inert(mut g, index)
+        return .Inert
+    }
+    g.hydrations[index].phase = .Done
+    g.hydrations[index].pending = 0
+    g.hydrations[index].token = ""
+    g.hydrations[index].legacy_retired = deleted
+    if !deleted { g.hydrations[index].retryable = true }
+    .Done
+}
+
+pub fn refresh_hydration_phase(g: RefreshGrants, flow_id: u64) -> RefreshHydrationPhase {
+    let found = g.hydrations.find_index { flow => flow.id == flow_id }
+    let .Some(index) = found else { return .Done }
+    g.hydrations[index].phase
+}
+
+pub fn refresh_hydration_pending(g: RefreshGrants, flow_id: u64) -> u64 {
+    let found = g.hydrations.find_index { flow => flow.id == flow_id }
+    let .Some(index) = found else { return 0 }
+    g.hydrations[index].pending
+}
+
+pub fn refresh_hydration_migrated(g: RefreshGrants, flow_id: u64) -> bool {
+    let found = g.hydrations.find_index { flow => flow.id == flow_id }
+    let .Some(index) = found else { return false }
+    g.hydrations[index].migrated
+}
+
+pub fn refresh_hydration_retryable(g: RefreshGrants, flow_id: u64) -> bool {
+    let found = g.hydrations.find_index { flow => flow.id == flow_id }
+    let .Some(index) = found else { return false }
+    g.hydrations[index].retryable
+}
+
+pub fn refresh_hydration_legacy_retired(g: RefreshGrants, flow_id: u64) -> bool {
+    let found = g.hydrations.find_index { flow => flow.id == flow_id }
+    let .Some(index) = found else { return false }
+    g.hydrations[index].legacy_retired
+}

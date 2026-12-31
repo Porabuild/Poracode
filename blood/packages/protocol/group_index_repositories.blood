@@ -1,0 +1,43 @@
+/// Repository projection extension for repository selection. The repository
+/// list validator stays in `project_options_repositories`; this wrapper adds
+/// the optional `lastSelection` field thread composers read and writes none of
+/// the host's repository state.
+namespace protocol
+
+pub struct GroupIndexRepositories {
+    pub project_id: str = ""
+    pub layout: str = "single"
+    pub repositories: Vec<ProjectOptionsRepository> = []
+    pub last_selection: Option<Vec<str>> = .None
+    pub truncated: bool = false
+}
+
+priv fn group_index_repositories_last_selection(row: std.json.Cursor) -> Option<Vec<str>> fails { std.json.Bad, Rejection } {
+    let .Some(entry) = row.get_field("lastSelection")? else { return .None }
+    let list = entry
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let ids: Vec<str> = []
+    while list.next_elem()? is .Some(item) {
+        if ids.len() >= 100000 { fail .Limit }
+        if !(item.kind()? is .Str) { fail .Invalid }
+        let id = item.as_str()?
+        if id.len() > 4096 { fail .Invalid }
+        ids.push(move id)
+    }
+    .Some(move ids)
+}
+
+/// Reuse the existing repository validator, then read `lastSelection` with the
+/// same strictness (optional array of repository ids, never null).
+pub fn group_index_repositories(project_id: str, raw: str) -> GroupIndexRepositories fails { std.json.Bad, Rejection } {
+    let base = project_options_repositories(project_id, raw)?
+    let row = std.json.Cursor.new(raw)
+    let last_selection = group_index_repositories_last_selection(row)?
+    GroupIndexRepositories {
+        project_id: base.project_id.clone()
+        layout: base.layout.clone()
+        repositories: base.repositories.clone()
+        last_selection: move last_selection
+        truncated: base.truncated
+    }
+}

@@ -1,0 +1,193 @@
+namespace state
+
+priv struct ProfileTokenProviderAcc {
+    provider:str
+    label:str
+    tokens:u64
+    estimated_cost_usd:Option<f64>
+    order:u64
+}
+
+priv fn add_token_providers(mut acc:Vec<ProfileTokenProviderAcc>, list:[protocol.ProfileTokenProvider]) {
+    for entry in list {
+        let found:Option<u64> = .None
+        for i in 0u64..acc.len() {
+            if acc[i].provider == entry.provider { found = .Some(i); break }
+        }
+        if found is .Some(index) {
+            acc[index].tokens += entry.tokens
+            if entry.estimated_cost_usd is .Some(value) {
+                let prior = acc[index].estimated_cost_usd ?? 0.0
+                acc[index].estimated_cost_usd = .Some(prior + value)
+            }
+        } else {
+            acc.push(ProfileTokenProviderAcc {
+                provider:entry.provider.clone(), label:entry.label.clone(), tokens:entry.tokens
+                estimated_cost_usd:entry.estimated_cost_usd, order:acc.len()
+            })
+        }
+    }
+}
+
+priv fn token_providers_result(acc:Vec<ProfileTokenProviderAcc>, lifetime:u64) -> Vec<protocol.ProfileTokenProvider> {
+    let sorted = acc.clone()
+    sorted.sort_by { a, b =>
+        if a.tokens > b.tokens { .Less }
+        else if a.tokens < b.tokens { .Greater }
+        else if a.order < b.order { .Less }
+        else if a.order > b.order { .Greater }
+        else { .Equal }
+    }
+    let out:Vec<protocol.ProfileTokenProvider> = []
+    for item in sorted {
+        out.push(protocol.ProfileTokenProvider {
+            provider:item.provider.clone(), label:item.label.clone(), tokens:item.tokens
+            percent:if lifetime > 0u64 { merge_round1(item.tokens.to_f64() / lifetime.to_f64() * 100.0) } else { 0.0 }
+            estimated_cost_usd:item.estimated_cost_usd
+        })
+    }
+    move out
+}
+
+priv fn merge_token_period_snapshots(snapshots:[protocol.ProfileTokenPeriodSnapshot]) -> protocol.ProfileTokenPeriodSnapshot {
+    if snapshots.len() == 1u64 { return snapshots[0].clone() }
+    if snapshots.is_empty() { return protocol.ProfileTokenPeriodSnapshot {} }
+    let tokens = 0u64
+    let estimated_usd = 0.0f64
+    let input_tokens = 0u64
+    let output_tokens = 0u64
+    let cache_read = 0u64
+    let cache_write = 0u64
+    let observed:Vec<protocol.ProfileMoney> = []
+    let providers:Vec<ProfileTokenProviderAcc> = []
+    let models:Vec<ProfileBreakdownAcc> = []
+    for snap in snapshots {
+        tokens += snap.tokens
+        estimated_usd += snap.estimated_usd
+        input_tokens += snap.input_tokens
+        output_tokens += snap.output_tokens
+        cache_read += snap.cache_read_tokens
+        cache_write += snap.cache_write_tokens
+        for money in snap.observed {
+            if (observed.find_index { item => item.currency == money.currency }) is .Some(index) {
+                observed[index].amount += money.amount
+            } else {
+                observed.push(protocol.ProfileMoney { amount:money.amount, currency:money.currency.clone() })
+            }
+        }
+        add_token_providers(mut providers, snap.providers)
+        add_breakdown(mut models, snap.models)
+    }
+    observed.sort_by { a, b => std.text.cmp(a.currency, b.currency) }
+    protocol.ProfileTokenPeriodSnapshot {
+        tokens, estimated_usd, observed:move observed, input_tokens, output_tokens,
+        cache_read_tokens:cache_read, cache_write_tokens:cache_write
+        providers:token_providers_result(providers, tokens), models:breakdown_result(models, tokens.to_f64())
+    }
+}
+
+priv fn merge_token_recent_field(blobs:[protocol.ProfileTokenStats], field:str) -> Option<protocol.ProfileTokenPeriodSnapshot> {
+    let list:Vec<protocol.ProfileTokenPeriodSnapshot> = []
+    for blob in blobs {
+        let recent = blob.recent.clone()
+        let .Some(rec) = recent else { continue }
+        match field {
+            "today" => list.push(rec.today.clone())
+            "yesterday" => list.push(rec.yesterday.clone())
+            "last7d" => list.push(rec.last_7d.clone())
+            "prev7d" => list.push(rec.prev_7d.clone())
+            "last30d" => list.push(rec.last_30d.clone())
+            "prev30d" => list.push(rec.prev_30d.clone())
+            _ => ()
+        }
+    }
+    if list.is_empty() { return .None }
+    let merged = merge_token_period_snapshots(list)
+    .Some(move merged)
+}
+
+priv fn merge_token_recent_activity(blobs:[protocol.ProfileTokenStats]) -> Option<protocol.ProfileRecentTokenActivity> {
+    let has = false
+    for blob in blobs { if blob.recent.is_some() { has = true } }
+    if !has { return .None }
+    .Some(protocol.ProfileRecentTokenActivity {
+        today:merge_token_recent_field(blobs, "today") ?? protocol.ProfileTokenPeriodSnapshot {}
+        yesterday:merge_token_recent_field(blobs, "yesterday") ?? protocol.ProfileTokenPeriodSnapshot {}
+        last_7d:merge_token_recent_field(blobs, "last7d") ?? protocol.ProfileTokenPeriodSnapshot {}
+        prev_7d:merge_token_recent_field(blobs, "prev7d") ?? protocol.ProfileTokenPeriodSnapshot {}
+        last_30d:merge_token_recent_field(blobs, "last30d") ?? protocol.ProfileTokenPeriodSnapshot {}
+        prev_30d:merge_token_recent_field(blobs, "prev30d") ?? protocol.ProfileTokenPeriodSnapshot {}
+    })
+}
+
+pub fn merge_profile_token_stats(blobs:[protocol.ProfileTokenStats], device_override:Option<protocol.ProfileDevice>) -> protocol.ProfileTokenStats {
+    if blobs.is_empty() {
+        return protocol.ProfileTokenStats {
+            device:protocol.ProfileDevice {}, token_heatmap:protocol.ProfileHeatmap {}
+        }
+    }
+    if blobs.len() == 1u64 {
+        let out = blobs[0].clone()
+        out.scope = "all"
+        if device_override is .Some(value) { out.device = value.clone() }
+        return move out
+    }
+    let lifetime = 0u64
+    let generated = blobs[0].generated_at
+    let window_days = 0u64
+    let unavailable:Vec<str> = []
+    let cost_blobs:Vec<protocol.ProfileCostStats> = []
+    let heatmaps:Vec<protocol.ProfileHeatmap> = []
+    let provider_acc:Vec<ProfileTokenProviderAcc> = []
+    let account_acc:Vec<ProfileTokenProviderAcc> = []
+    let models_acc:Vec<ProfileBreakdownAcc> = []
+    let incomplete_peak = false
+    for blob in blobs {
+        lifetime += blob.lifetime_tokens
+        if blob.generated_at > generated { generated = blob.generated_at }
+        if blob.window_days > window_days { window_days = blob.window_days }
+        for key in blob.unavailable_providers {
+            if !unavailable.contains(key) { unavailable.push(key.clone()) }
+        }
+        if blob.costs is .Some(cost) { cost_blobs.push(cost.clone()) }
+        add_token_providers(mut provider_acc, blob.providers)
+        add_token_providers(mut account_acc, blob.accounts)
+        add_breakdown(mut models_acc, blob.models)
+        heatmaps.push(blob.token_heatmap.clone())
+        let known = 0u64
+        if blob.costs is .Some(cost) {
+            for day in cost.days { known += day.totals.tokens }
+        } else {
+            for cell in blob.token_heatmap.cells { known += cell.count }
+        }
+        if known != blob.lifetime_tokens { incomplete_peak = true }
+    }
+    unavailable.sort_by { a, b => std.text.cmp(a, b) }
+    let merged_heat = merge_heatmaps(heatmaps)
+    let merged_costs:Option<protocol.ProfileCostStats> = .None
+    if !cost_blobs.is_empty() { merged_costs = .Some(merge_cost_stats(cost_blobs)) }
+    let merged_recent = merge_token_recent_activity(blobs)
+    let peak_day = ""
+    let peak_day_tokens = 0u64
+    for cell in merged_heat.heatmap.cells {
+        if cell.count > peak_day_tokens { peak_day_tokens = cell.count; peak_day = cell.day.clone() }
+    }
+    if merged_costs is .Some(cost) {
+        for day in cost.days {
+            if day.totals.tokens > peak_day_tokens { peak_day_tokens = day.totals.tokens; peak_day = day.day.clone() }
+        }
+    }
+    let final_peak_tokens = if incomplete_peak { 0u64 } else { peak_day_tokens }
+    let final_peak_day = if incomplete_peak { "" } else { peak_day }
+    let device = if device_override is .Some(value) { value.clone() } else { blobs[0].device.clone() }
+    protocol.ProfileTokenStats {
+        costs:move merged_costs, recent:move merged_recent, available:lifetime > 0u64, scope:"all"
+        device:move device, generated_at:generated, timezone_offset_minutes:blobs[0].timezone_offset_minutes
+        window_days:window_days, lifetime_tokens:lifetime, peak_day_tokens:final_peak_tokens, peak_day:final_peak_day
+        providers:token_providers_result(provider_acc, lifetime)
+        accounts:token_providers_result(account_acc, lifetime)
+        models:breakdown_result(models_acc, lifetime.to_f64())
+        token_heatmap:move merged_heat.heatmap, unavailable_providers:move unavailable
+        incomplete_peak:incomplete_peak
+    }
+}

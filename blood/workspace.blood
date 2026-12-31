@@ -1,0 +1,6 @@
+Workspace {
+    toolchain: "0.0.28"
+    // UPSTREAM(blood/workspace-pattern): Workspace.members repeats each two-level library path for discovery.
+    // v0.0.25 only expands a wildcard in the last path segment.
+    members: ["libs/*/*", "libs/poradiff/*", "libs/kodaqr/*", "libs/poraicons/*", "libs/poradrag/*", "libs/strumdown/*", "libs/miramath/*", "libs/koralist/*", "libs/poraintl/*", "packages/*", "tests/live"]
+}

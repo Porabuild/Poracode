@@ -1,0 +1,80 @@
+namespace state
+
+/// Paint fields on one row, then ask its host to store them. The reconcile
+/// step keeps or restores exactly the fields written here.
+priv fn cl_write_fields(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    row: Thread,
+    kind: str,
+    fields: Vec<str>,
+    values: Vec<Option<str>>,
+    body: str,
+) -> bool {
+    let reason = cl_host_command_reason(c, s, row)
+    if !reason.is_empty() {
+        cl_error_effect(mut s, row.id, reason)
+        return false
+    }
+    let revision = cl_register_fields(mut s, row.id, row.raw, fields)
+    for i in 0..fields.len() { cl_patch_row(mut c, row.id, fields[i], values[i].clone()) }
+    let job = CommandLifecycleJob {
+        id: s.next_id
+        kind: kind.clone()
+        thread_id: row.id.clone()
+        host_thread_id: handoff_outcome_thread_host_id(row)
+        revision
+        fields: fields.clone()
+    }
+    s.next_id += 1
+    let token = cl_request_thread_command(mut c, job.host_thread_id.clone(), body)
+    let .Some(value) = token else {
+        cl_fail_job(mut c, mut s, job, "request-rejected")
+        return false
+    }
+    job.token = value
+    job.owner = .Some(CatalogAuthority.capture(c))
+    s.jobs.push(job)
+    s.revision += 1
+    true
+}
+
+/// Rename a conversation. Empty and unchanged names are ignored.
+pub fn command_lifecycle_rename(mut c: Connection, mut s: CommandLifecycle, thread_id: str, title: str) -> bool {
+    let .Some(row) = cl_lookup(c, thread_id) else { return false }
+    let name = protocol.trim_js(title)
+    if name.is_empty() || name == row.title { return false }
+    cl_write_fields(mut c, mut s, row, "rename", ["title"], [.Some(std.json.encode(name))],
+        catalog_walk_thread_rename_body(name))
+}
+
+/// Give one member of a group the group's new name. Every member carries it.
+pub fn command_lifecycle_name_group(mut c: Connection, mut s: CommandLifecycle, thread_id: str, name: str) -> bool {
+    let .Some(row) = cl_lookup(c, thread_id) else { return false }
+    let group = cl_raw_string(row.raw, "groupId", "")
+    let title = protocol.trim_js(name)
+    if group.is_empty() || title.is_empty() || title == cl_raw_string(row.raw, "groupName", "") { return false }
+    let id = std.json.encode(group)
+    let label = std.json.encode(title)
+    let body = "{\"kind\":\"set-group\",\"groupId\":$id,\"groupName\":$label}"
+    cl_write_fields(mut c, mut s, row, "set-group", ["groupId", "groupName"], [.Some(id), .Some(label)], body)
+}
+
+/// Take a conversation out of its group. The host also dissolves a group that
+/// is left with one conversation, so that row is painted the same way.
+pub fn command_lifecycle_ungroup(mut c: Connection, mut s: CommandLifecycle, thread_id: str) -> bool {
+    let .Some(row) = cl_lookup(c, thread_id) else { return false }
+    let group = cl_raw_string(row.raw, "groupId", "")
+    if group.is_empty() { return false }
+    let left: Vec<str> = []
+    for other in c.workspace.threads {
+        if other.id != thread_id && cl_raw_string(other.raw, "groupId", "") == group { left.push(other.id.clone()) }
+    }
+    if !cl_write_fields(mut c, mut s, row, "clear-group", ["groupId", "groupName"], [.None, .None],
+        "{\"kind\":\"clear-group\"}") { return false }
+    if left.len() == 1 {
+        cl_patch_row(mut c, left[0], "groupId", .None)
+        cl_patch_row(mut c, left[0], "groupName", .None)
+    }
+    true
+}

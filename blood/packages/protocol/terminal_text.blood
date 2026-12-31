@@ -1,0 +1,104 @@
+namespace protocol
+
+priv fn control_end(text: str, start: u64) -> u64 {
+    let i = start
+    while i < text.len() && text.byte(i) >= 48 && text.byte(i) <= 63 { i += 1 }
+    while i < text.len() && text.byte(i) >= 32 && text.byte(i) <= 47 { i += 1 }
+    if i < text.len() && text.byte(i) >= 64 && text.byte(i) <= 126 { return i }
+    text.len()
+}
+
+/// Interpret CUP and CUF for display only. Strip OSC first so the title or
+/// hyperlink body cannot leak through as plain text in the command output.
+pub fn terminal_text(move text: str) -> str fails { Rejection } {
+    if !text.contains("\x1b") { return move text }
+    let out = ""
+    let i = 0u64
+    let no_terminator = false
+    while i < text.len() {
+        let start = text.find_from("\x1b", i) ?? text.len()
+        if start > i { out.push(text[i..start]) }
+        if start + 1 >= text.len() {
+            if start < text.len() { out.push("\x1b") }
+            break
+        }
+        let ch = text.byte(start + 1)
+        if ch == 93 && !no_terminator {
+            let at = start + 2
+            let end = 0u64
+            while at < text.len() {
+                if text.byte(at) == 7 { end = at + 1; break }
+                if text.byte(at) == 27 && at + 1 < text.len() && text.byte(at + 1) == 92 { end = at + 2; break }
+                at += 1
+            }
+            if end != 0 { i = end; continue }
+            no_terminator = true
+        }
+        if (ch >= 64 && ch <= 90) || (ch >= 92 && ch <= 95) { i = start + 2; continue }
+        if ch == 91 {
+            let first = start + 2
+            let end = control_end(text, first)
+            if end < text.len() {
+                let code = text.byte(end)
+                if code == 67 || code == 72 || code == 102 {
+                    let allowed = true
+                    let advance = 0u64
+                    for j in first..end {
+                        let digit = text.byte(j)
+                        if digit == 59 && code != 67 { continue }
+                        if !std.text.is_ascii_digit(digit) { allowed = false; break }
+                        advance = std.num.min(8192u64, advance * 10 + digit.to_u64() - 48)
+                    }
+                    if allowed {
+                        if code != 67 { out.push("\n") }
+                        else {
+                            let n = std.num.max(1u64, advance)
+                            if out.len() + n > DECODE_LIMIT { fail .Limit }
+                            out.push(std.text.repeat(" ", n))
+                        }
+                    }
+                }
+                i = end + 1
+                continue
+            }
+        }
+        out.push("\x1b")
+        i = start + 1
+    }
+    move out
+}
+
+priv fn diff_range(line: str, offset: u64) -> u64 {
+    let i = offset
+    while i < line.len() && std.text.is_ascii_digit(line.byte(i)) { i += 1 }
+    if i == offset { return line.len() }
+    if i < line.len() && line.byte(i) == 44 {
+        let start = i + 1
+        i = start
+        while i < line.len() && std.text.is_ascii_digit(line.byte(i)) { i += 1 }
+        if i == start { return line.len() }
+    }
+    i
+}
+
+pub fn unified_diff(text: str) -> bool {
+    if !text.contains("diff --git ") || !text.contains("@@ -") { return false }
+    let git = false
+    let hunk = false
+    let at = 0u64
+    while at < text.len() {
+        let end = text.find_from("\n", at) ?? text.len()
+        let row = text[at..end]
+        if row.starts_with("diff --git ") && row.len() > 11 { git = true }
+        if row.starts_with("@@ -") {
+            let old = diff_range(row, 4)
+            if old + 2 < row.len() && row[old..old + 2] == " +" {
+                let after = diff_range(row, old + 2)
+                if after + 3 <= row.len() && row[after..after + 3] == " @@" { hunk = true }
+            }
+        }
+        if git && hunk { return true }
+        at = end + 1
+    }
+    false
+}

@@ -1,0 +1,299 @@
+/// Side chat panel, narrow drawer, compact full-page surface, floating
+/// reopen bubble, independent composer controls and model picker.
+namespace ui_app
+
+priv fn side_chat_composer_controls(s: Model, mut v: ui.View<Msg>, width: f32, disabled: bool) {
+    let t = page_theme(s)
+    let sel = s.side_chat.selection.view()
+    let slot = s.connection.control_key(sel)
+    let button = ActionStyle { center: true, height: 28.0, trailing: .Some(.ChevronDown), inset: 5.0, disabled }
+    if slot is .Some(key) {
+        let surface = s.connection.providers[key.provider].surfaces[key.surface]
+        let label: view str = if key.choice is .Some(i) { surface.choices[i].label } else { sel.model }
+        let agent = s.connection.providers[key.provider]
+        let narrow = width < 260.0
+        let face = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
+        let model_w = if narrow { 28.0f32 } else { std.f32.clamp(std.f32.ceil(advance(s, mut v, label, face)) + 48.0, 72.0, 156.0) }
+        action_with_leading(mut v, "model", s.catalog.text("Select model"), label, t, ActionStyle {
+            width: model_w, label: !narrow, trailing: if narrow { .None } else { .Some(.ChevronDown) }
+            active: s.side_chat.menu == .Models, ..button
+        }, .SideChat(.OpenMenu { menu: .Models })) { mut v => agent_mark(s, mut v, "icon", agent.kind, 14.0, t.foreground) }
+        let levels = surface.reasoning(key, sel.model)
+        if levels.len() > 1 && width >= 220.0 {
+            let chosen: view str = if sel.effort.is_empty() { surface.preferred_reasoning(key) } else { sel.effort }
+            let level = state.effort_indicator(levels.view_of(), chosen)
+            action_with_leading(mut v, "effort", s.catalog.text("Effort and context"), effort_name(s, chosen), t, ActionStyle {
+                width: 28.0, label: false, trailing: .None, active: s.side_chat.menu == .Effort, ..button
+            }, .SideChat(.OpenMenu { menu: .Effort })) { mut v => effort_icon(mut v, "icon", level, 14.0, t.foreground) }
+        }
+        if !surface.modes.is_empty() && width >= 260.0 {
+            action(mut v, "mode", s.catalog.text("Mode"), mode_name(s, sel.mode), t, ActionStyle {
+                icon: .Some(if sel.mode == "plan" { .ClipboardList } else { .Hammer }), width: 28.0
+                label: false, trailing: .None, active: s.side_chat.menu == .Mode, ..button
+            }, .SideChat(.OpenMenu { menu: .Mode }))
+        }
+    } else {
+        action(mut v, "model", s.catalog.text("Select model"), s.catalog.text("Select model"), t,
+            ActionStyle { icon: .Some(.Bot), width: 112.0, ..button }, .SideChat(.OpenMenu { menu: .Models }))
+    }
+}
+
+priv fn side_chat_composer_view(s: Model, mut v: ui.View<Msg>, width: f32, small: bool) {
+    let t = page_theme(s)
+    let running = s.side_chat_running()
+    let doc = s.side_chat.doc
+    let gen = s.side_chat.generation
+    let card_w = std.f32.max(1.0, width - 16.0)
+    let panel = composer_frame(s, mut v, .Standalone)
+    let fill = if panel.bg is .Some(bg) { poraui.core.RgbaColor { r: bg.r, g: bg.g, b: bg.b, a: bg.a } } else { app_composer_color(s) }
+    let field = poraui.theme.Theme {
+        field: fill, fill, fill_hover: fill, surface: fill,
+        field_foreground: t.foreground, field_border_width: 0.0, field_radius: panel.radius, ..t
+    }
+    let rows = editor_rows(doc.value(), small)
+    let input_h = 36.0 + 18.0 * (rows - 1).to_f32()
+    v.col("compose", ui.Box { w: .Fill, pad: ui.Insets { left: 8.0, right: 8.0, top: 4.0, bottom: 8.0 }, gap: 4.0 }) { mut v =>
+        if !s.side_chat.error.is_empty() {
+            poraui.field_error(mut v, "error", s.catalog.text(s.side_chat.error), t)
+        }
+        v.col("card", ui.Box { w: .Fixed(card_w), style: v.style(panel), pad: ui.Insets.all(6.0), gap: 4.0 }) { mut v =>
+            v.col_at("entry", gen, ui.Box { h: .Fixed(input_h) }) { mut v =>
+                let hint = s.catalog.text("Ask a side question")
+                poraui.text_area(mut v, "prompt", hint, doc, input_h, field, poraui.Input { disabled: running, secondary: true }) { move change =>
+                    .SideChat(.Edit { generation: gen, change: move change })
+                }
+                if !running && !small {
+                    let first = v.decl.keys.len()
+                    v.on_key(.Enter, ui.Mods {}, .SideChat(.Submit))
+                    keys_belong(mut v, first, v.scope_id().child("prompt"))
+                }
+            }
+            v.row("tools", ui.Box { h: .Fixed(30.0), align: .Center, gap: 4.0 }) { mut v =>
+                side_chat_composer_controls(s, mut v, std.f32.max(1.0, card_w - 44.0), running)
+                v.spacer("space", .Fill, .Hug)
+                if running {
+                    app_button(s, mut v, "stop", s.catalog.text("Stop"), t,
+                        poraui.Button { variant: .Tertiary, size: .Sm, icon_only: true, icon: .Some(.Square), radius: .Lg },
+                        .SideChat(.Stop), .Composer)
+                } else {
+                    let can_send = s.connection.phase == .Live && !doc.value().trim_view().is_empty()
+                    app_button(s, mut v, "send", s.catalog.text("Send"), t,
+                        poraui.Button { size: .Sm, icon_only: true, icon: .Some(.ArrowUp), disabled: !can_send, radius: if small { .Full } else { .Lg } },
+                        .SideChat(.Submit), .Composer)
+                }
+            }
+        }
+    }
+}
+
+priv fn side_chat_body(s: Model, mut v: ui.View<Msg>, entry: protocol.SideChatBootstrap, width: f32, small: bool) {
+    let t = page_theme(s)
+    v.col("body", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(t.background)) }) }) { mut v =>
+        if !small {
+            if !s.side_chat.model_caption.is_empty() {
+                v.row("model-bar", ui.Box { h: .Fixed(26.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    poraui.text(mut v, "model", s.side_chat.model_caption, t, poraui.Text { size: 11.0, muted: true, width: .Fill })
+                }
+            }
+            v.row("title-row", ui.Box { h: .Fixed(36.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                poraui.text(mut v, "title", entry.title, t, poraui.Text { size: 13.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                let busy = s.side_chat_running()
+                action(mut v, "detach", s.catalog.text("Detach side chat"), "", t, ActionStyle {
+                    icon:.Some(.PictureInPicture2), width: 28.0, height: 28.0, glyph: 14.0, label: false, center: true, muted: true
+                    disabled: busy || !s.side_chat.can_detach
+                }, .SideChat(.Detach))
+                action(mut v, "delete", s.catalog.text("Delete side chat"), "", t, ActionStyle {
+                    icon: .Some(.Trash2), width: 28.0, height: 28.0, glyph: 14.0, label: false, center: true, muted: true
+                }, .SideChat(.Delete))
+                icon_button(s, mut v, "hide", s.catalog.text("Hide side chat"), .X, t, .SideChat(.Hide))
+            }
+            content_divider(s, mut v, "rule")
+        }
+        let has_messages = !entry.existing_thread_id.is_empty() || !s.side_chat.transcript.view().timeline.items.is_empty()
+        if has_messages {
+            draw_aux_transcript(s, mut v, s.side_chat.transcript.view(), FEED_SIDE_CHAT, width, .SideChat(.RetryHistory))
+        } else {
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.all(20.0) }) { mut v =>
+                draw_lucide(mut v, "icon", .Builtin(.MessagesSquare), 22.0, t.muted)
+                poraui.text(mut v, "prompt", s.catalog.text("Ask a side question"), t, poraui.Text { size: 13.0, muted: true, align: .Center })
+            }
+        }
+        side_chat_composer_view(s, mut v, width, small)
+    }
+}
+
+pub fn side_chat_panel_desktop(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let .Some(entry) = s.side_chat.actions.view().panels.entry else { return }
+    let t = right_panel_theme(s)
+    v.col("side-chat-panel", ui.Box {
+        w: .Fixed(width), h: .Fill, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 }
+        style: v.style(ui.Style { bg: .Some(poraui.ink(t.background)) })
+    }) { mut v =>
+        thread_panel_tabs(s, mut v, .SideChat, width)
+        let sheet_style = v.style(ui.Style { clip_children: true })
+        content_panel(s, mut v, "sheet", ui.Box { h: .Fill, w: .Fill, style: sheet_style }) { mut v =>
+            side_chat_body(s, mut v, entry, std.f32.max(1.0, width - 18.0), false)
+        }
+    }
+}
+
+pub fn side_chat_overlay(s: Model, mut v: ui.View<Msg>) {
+    let width = std.f32.clamp(v.width() - 32.0, 1.0, 480.0)
+    app_drawer(s, mut v, "side-chat-overlay", .Right, poraui.Panel {
+        width, padding: 0.0, gap: 0.0, close_button: false
+    }, .SideChat(.Hide)) { mut v =>
+        side_chat_panel_desktop(s, mut v, width)
+    }
+}
+
+pub fn side_chat_compact_page(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let .Some(entry) = s.side_chat.actions.view().panels.entry else { return }
+    let t = phone_theme(s)
+    v.col("side-chat-page", ui.Box {
+        w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(t.background)) })
+    }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .SideChat(.Hide))
+        v.row("header", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets { left: 3.2, right: 11.2 } }) { mut v =>
+            action(mut v, "back", s.catalog.text("Back"), "", t, ActionStyle {
+                icon: .Some(.ChevronLeft), width: 44.0, height: 44.0, glyph: 20.0, label: false, center: true
+            }, .SideChat(.Hide))
+            v.col("heading", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                poraui.text(mut v, "title", entry.title, t, poraui.Text { size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill, line_height: 20.0 })
+                if !s.side_chat.model_caption.is_empty() {
+                    poraui.text(mut v, "model", s.side_chat.model_caption, t, poraui.Text { size: 10.0, muted: true, width: .Fill, line_height: 14.0 })
+                }
+            }
+            action(mut v, "delete", s.catalog.text("Delete side chat"), "", t, ActionStyle {
+                icon: .Some(.Trash2), width: 44.0, height: 44.0, glyph: 18.0, label: false, center: true, muted: true
+            }, .SideChat(.Delete))
+        }
+        content_divider(s, mut v, "rule")
+        side_chat_body(s, mut v, entry, width, true)
+    }
+}
+
+/// Floating reopen bubble beside the main composer when the active thread has a
+/// retained side chat. Displays running or unread state via an indicator dot.
+/// True when the open conversation has a side chat to return to.
+fn side_chat_offered(s: Model) -> bool {
+    s.page == .Conversation && !s.connection.timeline.thread.is_empty() &&
+        state.side_chat_find_entry(s.side_chat.actions.view().panels, s.connection.timeline.thread).is_some()
+}
+
+pub fn side_chat_bubble(s: Model, mut v: ui.View<Msg>) {
+    if !side_chat_offered(s) { return }
+    let active_thread = s.connection.timeline.thread
+    let t = page_theme(s)
+    let selected = s.side_chat.actions.view().panels.entry is .Some(e) && e.source.id == active_thread
+    let pressed = selected && s.side_chat_open()
+    let running = selected && s.side_chat_running()
+    let unread = selected && s.side_chat.unread
+    let style = ui.Style {
+        bg: .Some(poraui.ink(if pressed { t.default } else { t.surface })), radius: 14.0
+        border: .Some(poraui.ink(t.border)), border_w: 1.0
+    }
+    v.stack("side-chat-bubble", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: v.style(style) }) { mut v =>
+        let clear = ui.Color.clear()
+        v.button_box("action", s.catalog.text("Side chat"), .Fill, .Fill, v.style(ui.Style {
+            color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: 14.0
+        }), .SideChat(.ToggleBubble))
+        let detail = if running { s.catalog.text("Running").to_owned() } else { "" }
+        v.describe(ui.SELECTABLE | (if pressed { ui.SELECTED } else { 0u8 }), detail)
+        v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_lucide(mut v, "icon", .Builtin(.MessagesSquare), 14.0, if pressed { t.foreground } else { t.muted })
+        }
+        if running || unread {
+            v.col("badge", ui.Box { h: .Fill, w: .Fill, align: .End, justify: .Start, pad: ui.Insets { top: 3.0, right: 3.0 } }) { mut v =>
+                v.decorative()
+                v.rect("dot", ui.Box {
+                    w: .Fixed(6.0), h: .Fixed(6.0)
+                    style: v.style(ui.Style { bg: .Some(poraui.ink(if running { t.accent } else { t.warning })), radius: 3.0 })
+                })
+            }
+        }
+    }
+}
+
+priv fn side_chat_picker_rows(s: Model, mut v: ui.View<Msg>, height: f32) {
+    let t = page_theme(s)
+    let menu = s.side_chat.menu
+    let sel = s.side_chat.selection.view()
+    let small = compact(s.surface, v.width())
+    let row_style = menu_row_style(s, small)
+    v.scroll("items", ui.Box { max_h: std.f32.max(1.0, height - 16.0), gap: 2.0 }) { mut v =>
+        if menu == .Models {
+            for i in 0..s.connection.picker.len() {
+                let slot = s.connection.picker[i]
+                let agent = s.connection.providers[slot.provider]
+                let surface = agent.surfaces[slot.surface]
+                if surface.presentation != "gui" { continue }
+                let choice = surface.choices[slot.choice]
+                let active = sel.provider == agent.kind && sel.model == choice.id
+                let label = if choice.label.is_empty() { choice.id.clone() } else { choice.label.clone() }
+                v.col_at("model", i, ui.Box {}) { mut v =>
+                    action(mut v, "pick", label, label, t, ActionStyle {
+                        active, trailing: if active { .Some(.Check) } else { .None }, ..row_style
+                    }, .SideChat(.ChooseModel { slot }))
+                }
+            }
+            return
+        }
+        let .Some(key) = s.connection.control_key(sel) else { return }
+        let surface = s.connection.providers[key.provider].surfaces[key.surface]
+        if menu == .Effort {
+            let levels = surface.reasoning(key, sel.model)
+            for i in 0..levels.len() {
+                let lvl = levels[i]
+                let active = sel.effort == lvl || (sel.effort.is_empty() && surface.preferred_reasoning(key) == lvl)
+                let label = effort_name(s, lvl)
+                v.col_at("effort", i, ui.Box {}) { mut v =>
+                    action(mut v, "pick", label, label, t, ActionStyle {
+                        active, trailing: if active { .Some(.Check) } else { .None }, ..row_style
+                    }, .SideChat(.ChooseEffort { target: key, index: i }))
+                }
+            }
+        } else if menu == .Mode {
+            for i in 0..surface.modes.len() {
+                let mode = surface.modes[i]
+                let active = sel.mode == mode
+                let label = mode_name(s, mode)
+                v.col_at("mode", i, ui.Box {}) { mut v =>
+                    action(mut v, "pick", label, label, t, ActionStyle {
+                        active, trailing: if active { .Some(.Check) } else { .None }, ..row_style
+                    }, .SideChat(.ChooseMode { target: key, index: i }))
+                }
+            }
+        }
+    }
+}
+
+pub fn side_chat_picker_layer(s: Model, mut v: ui.View<Msg>) {
+    if !s.side_chat_open() || s.side_chat.menu == .Closed { return }
+    let t = page_theme(s)
+    let title = match s.side_chat.menu {
+        .Effort => s.catalog.text("Effort and context")
+        .Mode => s.catalog.text("Mode")
+        _ => s.catalog.text("Select model")
+    }
+    let height = std.f32.clamp(220.0, 96.0, std.f32.max(96.0, v.height() - 48.0))
+    if compact(s.surface, v.width()) {
+        compact_layer(s, mut v, "side-chat-picker", title, t,
+            poraui.Panel { width: 320.0, height, padding: 12.0, gap: 6.0, dismiss_outside: true },
+            true, .SideChat(.CloseMenu)) { mut v =>
+            side_chat_picker_rows(s, mut v, height - 64.0)
+        }
+    } else {
+        let anchor = match s.side_chat.menu {
+            .Effort => s.side_chat.effort_anchor
+            .Mode => s.side_chat.mode_anchor
+            _ => s.side_chat.model_anchor
+        }
+        let resolved = if anchor.w > 0.0 { anchor } else { ui.Rect.new(std.f32.max(16.0, v.width() - 320.0), std.f32.max(40.0, v.height() - 90.0), 120.0, 28.0) }
+        app_popover(s, mut v, "side-chat-picker", popover_theme(s, t), poraui.Popover {
+            anchor: resolved, placement: .TopStart, offset: 6.0, width: 260.0, height, padding: 6.0
+        }, .SideChat(.CloseMenu)) { mut v =>
+            side_chat_picker_rows(s, mut v, height)
+        }
+    }
+}

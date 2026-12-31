@@ -1,0 +1,45 @@
+namespace app_web
+
+@export("poracode_servers_job")
+pub fn servers_job(handle:u64) -> u64 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    s.model.server_page.take_document()
+}
+
+@export("poracode_servers_limit")
+pub fn servers_limit() -> u32 {protocol.MCP_MAX_JSON.to_u32()}
+
+@export("poracode_servers_import")
+pub fn servers_import(handle:u64,id:u64,status:u32,bytes:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let data=if status==1 && bytes.len()<=protocol.MCP_MAX_JSON {std.text.from_utf8_slice(bytes)??""} else {""}
+    if !s.model.server_page.import_document(mut s.model.connection,id,status,data) {return false}
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_servers_export")
+pub fn servers_export(handle:u64,mut out:[u8]) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if !s.model.server_page.active {return 0}
+    let size=s.model.server_page.document.download.len()
+    if out.len()==0 {return size.to_u32()}
+    if out.len()<size {return 0}
+    let data=std.mem.replace(mut s.model.server_page.document.download,"")
+    for i in 0..size {out[i]=data.byte(i)}
+    size.to_u32()
+}
+
+@export("poracode_servers_authorization")
+pub fn servers_authorization(handle:u64,mut out:[u8]) -> u32 {
+    if out.len()<16384 {return 0}
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let value=s.model.server_page.take_authorization(s.model.connection)
+    if value.len()>out.len() {return 0}
+    for i in 0..value.len() {out[i]=value.byte(i)}
+    value.len().to_u32()
+}

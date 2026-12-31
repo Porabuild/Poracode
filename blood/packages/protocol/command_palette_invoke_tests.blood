@@ -1,0 +1,197 @@
+namespace protocol
+
+priv fn pal_inv_t_skill(id: str, label: str, name: str, path: str, invocation: str,
+    provider: str, scope: str) -> SlashCommand {
+    SlashCommand {
+        id: id.clone(),
+        label: label.clone(),
+        section: "skills",
+        skill_name: .Some(name.clone()),
+        skill_path: .Some(path.clone()),
+        skill_invocation: .Some(invocation.clone()),
+        skill_provider: .Some(provider.clone()),
+        skill_scope: scope.clone()
+    }
+}
+
+priv fn pal_inv_t_fallback(name: str) -> str {
+    "Use the $name skill."
+}
+
+priv fn pal_inv_t_rebind_once(plugin_name: str, command_plugin_id: str) -> PromptSegment {
+    let source = PromptSegment {
+        kind: "skill",
+        name: "review-code",
+        skill_path: "/old/SKILL.md",
+        invocation: "$$review-code",
+        provider: "Sample A",
+        scope: "global",
+        plugin_id: "review-tools"
+    }
+    if !plugin_name.is_empty() { source.plugin_name = plugin_name.clone() }
+    let command = pal_inv_t_skill("review-code", "review-code", "review-code",
+        "/project/skills/review-code/SKILL.md", "/review-code", "Sample B", "project")
+    if !command_plugin_id.is_empty() { command.plugin_id = .Some(command_plugin_id.clone()) }
+    let out = command_palette_rebind_skill_segments([source], [command], pal_inv_t_fallback)
+    assert out.len() == 1
+    let rebound = out[0].clone()
+    assert rebound.kind == "skill" && rebound.name == "review-code"
+    assert rebound.skill_path == "/project/skills/review-code/SKILL.md"
+    assert rebound.invocation == "/review-code"
+    assert rebound.provider == "Sample B" && rebound.scope == "project"
+    rebound
+}
+
+test "rebinds a saved skill chip to the currently selected provider" {
+    let source = PromptSegment {
+        kind: "skill",
+        name: "review-code",
+        skill_path: "/old/SKILL.md",
+        invocation: "$$review-code",
+        provider: "Sample A",
+        scope: "global"
+    }
+    let command = pal_inv_t_skill("review-code", "review-code", "review-code",
+        "/project/skills/review-code/SKILL.md", "/review-code", "Sample B", "project")
+    let rebound = command_palette_rebind_skill_segments([source], [command],
+        pal_inv_t_fallback)
+    assert rebound.len() == 1
+    let segment = rebound[0].clone()
+    assert segment.kind == "skill"
+    assert segment.name == "review-code"
+    assert segment.skill_path == "/project/skills/review-code/SKILL.md"
+    assert segment.invocation == "/review-code"
+    assert segment.provider == "Sample B"
+    assert segment.scope == "project"
+    assert segment.plugin_id.is_empty() && segment.plugin_name.is_empty()
+}
+
+test "rebinds $pluginId with plugin label $pluginName to $expectedPluginName" {
+    let kept = pal_inv_t_rebind_once("Review", "review-tools")
+    assert kept.plugin_id == "review-tools" && kept.plugin_name == "Review"
+
+    let unlabeled = pal_inv_t_rebind_once("", "review-tools")
+    assert unlabeled.plugin_id == "review-tools" && unlabeled.plugin_name.is_empty()
+
+    let other_plugin = pal_inv_t_rebind_once("Review", "other-plugin")
+    assert other_plugin.plugin_id == "other-plugin" && other_plugin.plugin_name.is_empty()
+
+    let no_plugin = pal_inv_t_rebind_once("Review", "")
+    assert no_plugin.plugin_id.is_empty() && no_plugin.plugin_name.is_empty()
+}
+
+test "binds typed leading skill text to a skill segment with the provider invocation" {
+    let command = pal_inv_t_skill("skill-creator", "skill-creator", "skill-creator",
+        "/bundled/skill-creator/SKILL.md", "Use the skill-creator skill.",
+        "Poracode built-ins", "global")
+    let segments: Vec<PromptSegment> = [
+        PromptSegment { kind: "text", content: "/skill-creator Create a new managed skill." }
+    ]
+    let bound = command_palette_bind_leading_skill(segments, [command])
+    assert bound.len() == 2
+    let skill = bound[0].clone()
+    assert skill.kind == "skill"
+    assert skill.name == "skill-creator"
+    assert skill.skill_path == "/bundled/skill-creator/SKILL.md"
+    assert skill.invocation == "Use the skill-creator skill."
+    assert skill.provider == "Poracode built-ins"
+    assert skill.scope == "global"
+    assert skill.plugin_id.is_empty() && skill.plugin_name.is_empty()
+    let rest = bound[1].clone()
+    assert rest.kind == "text" && rest.content == " Create a new managed skill."
+    let expected: Vec<PromptSegment> = [
+        PromptSegment {
+            kind: "skill",
+            name: "skill-creator",
+            skill_path: "/bundled/skill-creator/SKILL.md",
+            invocation: "Use the skill-creator skill.",
+            provider: "Poracode built-ins",
+            scope: "global"
+        },
+        PromptSegment { kind: "text", content: " Create a new managed skill." }
+    ]
+    assert encode_prompt_segments(bound) == encode_prompt_segments(expected)
+}
+
+test "leaves segments alone when no skill matches or a skill chip is already present" {
+    let no_match: Vec<PromptSegment> = [
+        PromptSegment { kind: "text", content: "/unknown do something" }
+    ]
+    let unchanged = command_palette_bind_leading_skill(no_match, [])
+    assert encode_prompt_segments(unchanged) == encode_prompt_segments(no_match)
+
+    let with_chip: Vec<PromptSegment> = [
+        PromptSegment {
+            kind: "skill",
+            name: "review-code",
+            skill_path: "/skills/review-code/SKILL.md",
+            invocation: "/review-code",
+            provider: "Shared",
+            scope: "global"
+        },
+        PromptSegment { kind: "text", content: "/skill-creator too" }
+    ]
+    let command = pal_inv_t_skill("skill-creator", "skill-creator", "skill-creator",
+        "/bundled/skill-creator/SKILL.md", "/skill-creator", "Poracode built-ins", "global")
+    let unchanged_chip = command_palette_bind_leading_skill(with_chip.clone(), [command])
+    assert encode_prompt_segments(unchanged_chip) == encode_prompt_segments(with_chip)
+}
+
+test "bind leading skill keeps whitespace separator and drops leading whitespace" {
+    let command = pal_inv_t_skill("skill-creator", "skill-creator", "skill-creator",
+        "/bundled/skill-creator/SKILL.md", "Use the skill-creator skill.",
+        "Poracode built-ins", "global")
+    let segments: Vec<PromptSegment> = [
+        PromptSegment { kind: "text", content: "  $$skill-creator rest" }
+    ]
+    let bound = command_palette_bind_leading_skill(segments, [command.clone()])
+    assert bound.len() == 2
+    assert bound[0].kind == "skill" && bound[0].name == "skill-creator"
+    assert bound[1].kind == "text" && bound[1].content == " rest"
+
+    let split: Vec<PromptSegment> = [
+        PromptSegment { kind: "text", content: "  " },
+        PromptSegment { kind: "text", content: "$$skill-creator rest" }
+    ]
+    let kept_prefix = command_palette_bind_leading_skill(split, [command])
+    assert kept_prefix.len() == 3
+    assert kept_prefix[0].kind == "text" && kept_prefix[0].content == "  "
+    assert kept_prefix[1].kind == "skill" && kept_prefix[1].name == "skill-creator"
+    assert kept_prefix[2].kind == "text" && kept_prefix[2].content == " rest"
+}
+
+test "rebind converts unmatched and incomplete skills to fallback text" {
+    let segments: Vec<PromptSegment> = [
+        PromptSegment { kind: "text", content: "keep" },
+        PromptSegment {
+            kind: "skill",
+            name: "missing",
+            invocation: "/missing",
+            provider: "Shared",
+            scope: "global"
+        },
+        PromptSegment {
+            kind: "skill",
+            name: "incomplete",
+            invocation: "/incomplete",
+            provider: "Shared",
+            scope: "global"
+        }
+    ]
+    let incomplete = pal_inv_t_skill("incomplete", "incomplete", "incomplete",
+        "/skills/incomplete/SKILL.md", "/incomplete", "", "global")
+    let rebound = command_palette_rebind_skill_segments(segments, [incomplete],
+        pal_inv_t_fallback)
+    assert rebound.len() == 3
+    assert rebound[0].kind == "text" && rebound[0].content == "keep"
+    assert rebound[1].kind == "text" && rebound[1].content == "Use the missing skill."
+    assert rebound[2].kind == "text" && rebound[2].content == "Use the incomplete skill."
+}
+
+test "skill invocation formats all four forms and rejects unknown kinds" {
+    assert command_palette_format_skill_invocation("dollar", "review-code") == "$$review-code"
+    assert command_palette_format_skill_invocation("skill", "review-code") == "/skill:review-code"
+    assert command_palette_format_skill_invocation("prompt", "review-code") == "Use the review-code skill."
+    assert command_palette_format_skill_invocation("slash", "review-code") == "/review-code"
+    assert command_palette_format_skill_invocation("unknown", "review-code").is_empty()
+}

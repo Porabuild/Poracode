@@ -1,0 +1,101 @@
+namespace state
+
+/// The ordered tab list belongs to the caller. This mask records which
+/// slots to move into More, leaving both presentations in that same order.
+/// Close is always present, and side chat never folds.
+@derive(Copy,Eq)
+pub struct PanelOverflow {
+    pub trigger:bool=false
+    pub shown:u64=0
+    priv hidden:u64=0
+}
+
+priv const FOLD_ORDER:[PaneFocusTab;10]=[
+    .Browser,.Notes,.Ports,.Usage,.Terminal,.Files,.Git,.Devices,.Subagent,.Docks
+]
+
+@budget(max_heap_allocs:0)
+priv fn fold_bit(tab:PaneFocusTab)->u64 {
+    match tab {
+        .Browser=>1,.Notes=>2,.Ports=>4,.Usage=>8,.Terminal=>16,.Files=>32,
+        .Git=>64,.Devices=>128,.Subagent=>256,.Docks=>512,.SideChat=>0
+    }
+}
+
+@budget(max_heap_allocs:0)
+pub fn PanelOverflow.folded(o:PanelOverflow,tab:PaneFocusTab) -> bool {
+    (o.hidden&fold_bit(tab))!=0
+}
+
+/// A collapsed or unmeasured row has no width yet. The inset of each
+/// detached element includes the adjacent flex gap only while present.
+@derive(Copy)
+pub struct PanelMeasure {
+    pub row:f32
+    pub left:f32=0.0
+    pub right:f32=0.0
+    pub leading:f32=0.0
+    pub accessory:f32=0.0
+}
+
+@budget(max_heap_allocs:0)
+pub fn PanelMeasure.available(m:PanelMeasure) -> Option<f32> {
+    if !m.row.is_finite() || m.row<=0.0 {return .None}
+    let start=if m.leading>0.0 {m.leading+6.0} else {0.0f32}
+    let end=if m.accessory>0.0 {m.accessory+6.0} else {0.0f32}
+    .Some(std.f32.max(0.0,m.row-m.left-m.right-start-end-26.0))
+}
+
+/// Compute the capacity of two pill groups. Each tab claims 22px and
+/// a 2px internal gap. The outside row returns the last 6px gap.
+@budget(max_heap_allocs:0)
+pub fn panel_overflow(tabs:[PaneFocusTab],width:Option<f32>) -> PanelOverflow {
+    let count=tabs.len()
+    let all=PanelOverflow {shown:count}
+    let .Some(w)=width else {return all}
+    if !w.is_finite() {return all}
+    let capacity=std.f32.floor(std.f32.clamp((w+6.0)/24.0,0.0,12.0)).to_u64()
+    if count+1<=capacity {return all}
+    let pinned=1u64
+    let present=0u64
+    for tab in tabs {
+        if tab==.SideChat {pinned+=1}
+        present=present|fold_bit(tab)
+    }
+    let trigger=capacity>pinned
+    let room=capacity.saturating_sub(pinned+(if trigger {1u64} else {0u64}))
+    let remove=(count+1).saturating_sub(pinned+room)
+    let hidden=0u64
+    for tab in FOLD_ORDER {
+        if remove==0 {break}
+        let bit=fold_bit(tab)
+        if (present&bit)==0 {continue}
+        hidden=hidden|bit
+        remove-=1
+    }
+    PanelOverflow {trigger,shown:room+pinned-1,hidden}
+}
+
+/// Dropping an empty left group frees 10px for the trigger and Close.
+@budget(max_heap_allocs:0)
+pub fn PanelMeasure.layout(m:PanelMeasure,tabs:[PaneFocusTab]) -> PanelOverflow {
+    let available=m.available()
+    let first=panel_overflow(tabs,available)
+    if first.shown==0 && !first.trigger && available is .Some(width) {
+        return panel_overflow(tabs,.Some(width+10.0))
+    }
+    first
+}
+
+/// Thread Info and the active subagent share one slot. Both the overflow
+/// indicator and the visible tab highlight follow the actual displayed page.
+pub fn PaneFocusTab.header_slot(t:PaneFocusTab) -> PaneFocusTab {
+    if t==.Subagent {.Docks} else {t}
+}
+
+pub fn PanelOverflow.active(o:PanelOverflow,primary:PaneFocusTab,split:Option<PaneFocusTab>,docked:[PaneFocusTab]) -> bool {
+    if o.folded(primary.header_slot()) {return true}
+    if split is .Some(second) && o.folded(second.header_slot()) {return true}
+    for tab in docked {if o.folded(tab.header_slot()) {return true}}
+    false
+}

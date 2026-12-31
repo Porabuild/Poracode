@@ -1,0 +1,184 @@
+namespace state
+
+/// A sidebar list's collapse state lives in one map: worktree groups default
+/// collapsed, manual thread groups default expanded, Done starts collapsed.
+pub fn sidebar_rows_is_group_collapsed(
+    collapsed_worktrees: std.OrderedMap<str, bool>,
+    key: str,
+) -> bool {
+    if collapsed_worktrees.get_cloned(key) is .Some(value) { return value }
+    !key.starts_with("group:")
+}
+
+/// Collapse-map key for one list's Done section.
+pub fn sidebar_rows_done_section_key(list_id: str) -> str {
+    "done:$list_id"
+}
+
+/// Drag-and-drop sort group of one sidebar list.
+pub fn sidebar_rows_sort_group(list_id: str) -> str {
+    "project-entries:$list_id"
+}
+
+/// Localized "Done ({doneCount})" header text from the active catalog.
+pub fn sidebar_rows_done_label(catalog: Catalog, done_count: u64) -> str {
+    let template = catalog.text(SIDEBAR_ROWS_DONE_MSGID).to_owned()
+    template.replace("{doneCount}", "${done_count}")
+}
+
+/// Inputs for one sidebar list: the row builder reads only these fields.
+pub struct SidebarRowsInput {
+    pub project_id: str
+    pub project_threads: Vec<SidebarRowsThread> = []
+    pub sort_mode: SidebarRowsSortMode = .Updated
+    pub collapsed_worktrees: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    pub expand_all_groups: bool = false
+    pub visible_limit: u64 = SIDEBAR_ROWS_PAGE_SIZE
+    pub live_background_thread_ids: Vec<str> = []
+    pub open_thread_ids: Vec<str> = []
+    pub experiment_candidate_order: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    pub done_visible_limit: Option<u64> = .None
+    pub can_reorder_thread: Option<fn(SidebarRowsThread) -> bool> = .None
+}
+
+priv struct SidebarRowsDatedEntry {
+    entry: SidebarRowsEntry
+    updated_at: str
+}
+
+priv struct SidebarRowsSectionPlan {
+    live_visible: Vec<SidebarRowsEntry> = []
+    done_visible: Vec<SidebarRowsEntry> = []
+    main_hidden: u64 = 0
+    done_hidden: u64 = 0
+    shares_main: bool = false
+}
+
+priv fn sidebar_rows_is_collapsed(
+    collapsed: std.OrderedMap<str, bool>,
+    expand_all: bool,
+    key: str,
+) -> bool {
+    if expand_all { return false }
+    sidebar_rows_is_group_collapsed(collapsed, key)
+}
+
+priv fn sidebar_rows_sort_date_desc(
+    threads: Vec<SidebarRowsThread>,
+    created: bool,
+) -> Vec<SidebarRowsThread> {
+    let indices: Vec<u64> = []
+    for i in 0..threads.len() { indices.push(i) }
+    indices.sort_by { a, b =>
+        let order = if created {
+            std.text.cmp(threads[b].created_at, threads[a].created_at)
+        } else {
+            std.text.cmp(threads[b].updated_at, threads[a].updated_at)
+        }
+        if order != .Equal { order }
+        else if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let out: Vec<SidebarRowsThread> = []
+    for i in indices { out.push(threads[i].clone()) }
+    move out
+}
+
+priv fn sidebar_rows_sort_starred_first(threads: Vec<SidebarRowsThread>) -> Vec<SidebarRowsThread> {
+    let indices: Vec<u64> = []
+    for i in 0..threads.len() { indices.push(i) }
+    indices.sort_by { a, b =>
+        let left = threads[a].starred
+        let right = threads[b].starred
+        if left != right { if left { .Less } else { .Greater } }
+        else if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let out: Vec<SidebarRowsThread> = []
+    for i in indices { out.push(threads[i].clone()) }
+    move out
+}
+
+priv fn sidebar_rows_candidate_comparison(
+    threads: Vec<SidebarRowsThread>,
+    candidate_order: std.OrderedMap<str, u64>,
+    a: u64,
+    b: u64,
+) -> std.Ordering {
+    let left = candidate_order.get_cloned(threads[a].id)
+    let right = candidate_order.get_cloned(threads[b].id)
+    if left is .Some(li) && right is .Some(ri) {
+        if li < ri { return .Less }
+        if li > ri { return .Greater }
+    }
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn sidebar_rows_sort_by_candidates(
+    threads: Vec<SidebarRowsThread>,
+    candidate_order: std.OrderedMap<str, u64>,
+) -> Vec<SidebarRowsThread> {
+    let indices: Vec<u64> = []
+    for i in 0..threads.len() { indices.push(i) }
+    indices.sort_by { a, b => sidebar_rows_candidate_comparison(threads, candidate_order, a, b) }
+    let out: Vec<SidebarRowsThread> = []
+    for i in indices { out.push(threads[i].clone()) }
+    move out
+}
+
+priv fn sidebar_rows_sort_done_date(threads: Vec<SidebarRowsThread>) -> Vec<SidebarRowsThread> {
+    let indices: Vec<u64> = []
+    for i in 0..threads.len() { indices.push(i) }
+    indices.sort_by { a, b =>
+        let order = std.text.cmp(threads[b].updated_at, threads[a].updated_at)
+        if order != .Equal { order }
+        else if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let out: Vec<SidebarRowsThread> = []
+    for i in indices { out.push(threads[i].clone()) }
+    move out
+}
+
+priv fn sidebar_rows_order_manual_candidates(
+    threads: Vec<SidebarRowsThread>,
+    candidate_order: std.OrderedMap<str, u64>,
+) -> Vec<SidebarRowsThread> {
+    if candidate_order.len() == 0 { return threads.clone() }
+    let grouped: std.OrderedMap<str, Vec<SidebarRowsThread>> =
+        std.OrderedMap.new<str, Vec<SidebarRowsThread>>()
+    for thread in threads {
+        if thread.group_id.is_empty() || !candidate_order.contains(thread.id) { continue }
+        let list = grouped.remove(thread.group_id) ?? []
+        list.push(thread.clone())
+        grouped.insert(thread.group_id.clone(), move list)
+    }
+    let sorted_groups: std.OrderedMap<str, Vec<SidebarRowsThread>> =
+        std.OrderedMap.new<str, Vec<SidebarRowsThread>>()
+    for key in grouped.keys() {
+        if grouped.get_cloned(key) is .Some(list) {
+            sorted_groups.insert(key.clone(), sidebar_rows_sort_by_candidates(list, candidate_order))
+        }
+    }
+    let emitted = Set.new<str>()
+    let ordered: Vec<SidebarRowsThread> = []
+    for thread in threads {
+        if thread.group_id.is_empty() || !candidate_order.contains(thread.id) {
+            ordered.push(thread.clone())
+            continue
+        }
+        if emitted.contains(thread.group_id) { continue }
+        let _ = emitted.insert(thread.group_id.clone())
+        if sorted_groups.get_cloned(thread.group_id) is .Some(list) {
+            for item in list { ordered.push(item.clone()) }
+        }
+    }
+    move ordered
+}
+
+priv fn sidebar_rows_order_group_candidates(
+    threads: Vec<SidebarRowsThread>,
+    candidate_order: std.OrderedMap<str, u64>,
+) -> Vec<SidebarRowsThread> {
+    if candidate_order.len() == 0 { return threads.clone() }
+    let has_candidate = threads.any { thread => candidate_order.contains(thread.id) }
+    if !has_candidate { return threads.clone() }
+    sidebar_rows_sort_by_candidates(threads, candidate_order)
+}

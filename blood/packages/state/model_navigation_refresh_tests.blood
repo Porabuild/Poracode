@@ -1,0 +1,302 @@
+namespace state
+
+priv fn mnh_connection(host: str, epoch: u64, nonce: str) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(source)
+    c.phase = .Live
+    c.host_id = host.clone()
+    c.endpoint = "https://fixture.test"
+    c.epoch = epoch
+    c.nonce = nonce.clone()
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    move c
+}
+
+priv fn mnh_models_ab() -> str {
+    "[{\"id\":\"model-a\",\"label\":\"Model A\"},{\"id\":\"model-b\",\"label\":\"Model B\"}]"
+}
+
+priv fn mnh_models_b() -> str {
+    "[{\"id\":\"model-b\",\"label\":\"Model B\"}]"
+}
+
+priv fn mnh_variant_caps(runtime_label: str, models_json: str) -> str {
+    "{\"models\":$models_json,\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"settingDefs\":[],\"runtimeLabel\":${std.json.encode(runtime_label)}}"
+}
+
+priv fn mnh_agent_json(sdk_auth: str, models_json: str) -> str {
+    let acp_caps = mnh_variant_caps("ACP", models_json)
+    let sdk_caps = mnh_variant_caps("SDK", models_json)
+    "{\"kind\":\"fixture\",\"label\":\"Fixture\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":{\"models\":$models_json,\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"settingDefs\":[]},\"runtimeVariants\":{\"acp\":{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":\"authenticated\",\"authUsesProviderLogin\":true,\"capabilities\":$acp_caps},\"sdk\":{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":${std.json.encode(sdk_auth)},\"authUsesProviderLogin\":false,\"capabilities\":$sdk_caps}}}"
+}
+
+priv fn mnh_response(sdk_auth: str, models_json: str) -> str {
+    let descriptor = mnh_agent_json(sdk_auth, models_json)
+    "{\"windows\":[$descriptor],\"wsl\":[],\"updatedAt\":\"2026-11-04T00:00:00Z\"}"
+}
+
+priv fn mnh_options() -> ModelChoiceMenuOptions {
+    ModelChoiceMenuOptions {
+        include_runtime_variants: .Some(true),
+        specs: [protocol.ModelChoiceProviderSpec {
+            kind: "fixture",
+            group_picker_runtimes: true,
+            legacy_gui_runtime_variant: "acp"
+        }]
+    }
+}
+
+priv fn mnh_initial_rows(options: ModelChoiceMenuOptions) -> Vec<ChoiceIndexItem> {
+    let descriptor = mnh_agent_json("missing", mnh_models_ab())
+    model_navigation_rows_from_agents(
+        [descriptor], options, [],
+        ChoiceIndexMenuInput {
+            current_agent_kind: "fixture",
+            current_provider_key: "fixture:gui:acp",
+            current_model: "model-a"
+        },
+        Catalog.source()
+    )
+}
+
+priv fn mnh_row_by_model(items: Vec<ChoiceIndexItem>, model_id: str) -> Option<ChoiceIndexItem> {
+    for item in items {
+        if item.kind is .Model && item.model_id == model_id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn mnh_accept_refresh(mut host: ModelNavigationHost, mut c: Connection, sdk_auth: str, models_json: str) -> bool {
+    if !model_navigation_host_refresh(mut host, mut c) { return false }
+    let .Some(req) = c.take() else { return false }
+    if req.operation != "agent-statuses" || req.method != "GET" ||
+        req.path != "/api/agent-statuses" { return false }
+    if !c.accept(req, 200, mnh_response(sdk_auth, models_json), "") { return false }
+    model_navigation_host_apply(mut host, mut c)
+}
+
+test "model navigation refresh builds auth-aware menu rows and resolves a pending row after receipt" {
+    let c = provide { std.sys.Host } { mnh_connection("host-1", 7, "client-a")? }
+    let options = mnh_options()
+    let host = model_navigation_host_new(options, [])
+    let initial = mnh_initial_rows(options)
+    let row = mnh_row_by_model(initial, "model-a")
+    let .Some(chosen) = row else { assert false; return }
+    assert model_navigation_host_choose(mut host, mut c, chosen)
+    let .Some(choice) = host.pending.clone() else { assert false; return }
+    assert choice.identity.model_id == "model-a"
+    assert choice.identity.provider_key == "fixture:gui:acp"
+    assert choice.identity.hidden_models_key == "fixture-acp"
+    assert model_navigation_host_refresh(mut host, mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "agent-statuses" && req.method == "GET"
+    assert req.path == "/api/agent-statuses" && req.body.is_empty()
+    assert c.take().is_none()
+    assert c.accept(req, 200, mnh_response("authenticated", mnh_models_ab()), "")
+    assert model_navigation_host_apply(mut host, mut c)
+    assert host.providers.len() == 2
+    assert host.pending.is_none()
+    let .Some(resolved) = host.resolved.clone() else { assert false; return }
+    assert resolved.kind is .Model && resolved.agent_kind == "fixture"
+    assert resolved.model == "model-a" && resolved.presentation_mode == .Some("gui")
+    assert resolved.runtime_variant == .Some("acp") && resolved.selection_intent == "exact"
+    assert resolved.close_menu
+    assert c.receipts_idle()
+    let taken = model_navigation_host_take(mut host)
+    assert taken is .Some(first) && first.model == "model-a"
+    assert model_navigation_host_take(mut host).is_none()
+    let rows = model_navigation_host_rows(
+        host,
+        ChoiceIndexMenuInput {
+            current_agent_kind: "fixture",
+            current_provider_key: "fixture:gui:acp",
+            current_model: "model-a"
+        },
+        Catalog.source()
+    )
+    let acp_row = mnh_row_by_model(rows, "model-a")
+    let .Some(acp) = acp_row else { assert false; return }
+    assert acp.runtime_label == "ACP"
+    let mut_has_sdk = false
+    for item in rows.clone() {
+        if item.kind is .Model && item.model_id == "model-b" && item.runtime_label == "SDK" {
+            mut_has_sdk = true
+        }
+    }
+    assert mut_has_sdk
+    let selected = model_navigation_selected_keys(ModelNavigationCurrent {
+        agent_kind: "fixture", model: "model-a",
+        provider_key: "fixture:gui:acp", runtime_variant: "acp"
+    })
+    assert selected.contains(acp.id)
+    for item in rows {
+        if item.kind is .Model && item.runtime_label == "SDK" {
+            assert !selected.contains(item.id)
+        }
+    }
+}
+
+test "model navigation keeps an early choice until live refresh and rechecks scope and grant" {
+    let c = provide { std.sys.Host } { mnh_connection("host-1", 7, "client-a")? }
+    let options = mnh_options()
+    let host = model_navigation_host_new(options, [])
+    let initial = mnh_initial_rows(options)
+    let row = mnh_row_by_model(initial, "model-a")
+    let .Some(chosen) = row else { assert false; return }
+    c.phase = .Synchronizing
+    assert model_navigation_host_choose(mut host, mut c, chosen)
+    assert host.pending is .Some(_)
+    assert !model_navigation_host_refresh(mut host, mut c)
+    assert host.refresh.failed && host.refresh.last_error == "not_live"
+    assert host.pending is .Some(_) && host.resolved.is_none()
+    assert c.take().is_none()
+    c.phase = .Live
+    assert model_navigation_host_refresh(mut host, mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, mnh_response("authenticated", mnh_models_ab()), "")
+    c.scopes = 0
+    assert model_navigation_host_apply(mut host, mut c)
+    assert host.pending is .Some(_) && host.resolved.is_none()
+    assert !c.permits("agent-statuses")
+    assert !model_navigation_host_refresh(mut host, mut c)
+    assert host.refresh.failed && host.refresh.last_error == "permission_denied"
+    assert c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = ""
+    assert !model_navigation_host_refresh(mut host, mut c)
+    assert host.refresh.failed && host.refresh.last_error == "rejected"
+    assert c.take().is_none()
+    c.grant.access = "token"
+    assert mnh_accept_refresh(mut host, mut c, "authenticated", mnh_models_ab())
+    assert host.pending.is_none()
+    let .Some(selection) = host.resolved.clone() else { assert false; return }
+    assert selection.model == "model-a" && selection.runtime_variant == .Some("acp")
+    assert c.receipts_idle()
+}
+
+test "model navigation refresh retries failures and rejects a missing pending row" {
+    let c = provide { std.sys.Host } { mnh_connection("host-1", 7, "client-a")? }
+    let options = mnh_options()
+    let host = model_navigation_host_new(options, [])
+    let initial = mnh_initial_rows(options)
+    let row = mnh_row_by_model(initial, "model-a")
+    let .Some(chosen) = row else { assert false; return }
+    assert model_navigation_host_choose(mut host, mut c, chosen)
+    assert model_navigation_host_refresh(mut host, mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 500, "{\"code\":\"host_error\",\"message\":\"Host refused\"}", "")
+    assert !model_navigation_host_apply(mut host, mut c)
+    assert host.refresh.failed && host.refresh.last_error == "Host refused"
+    assert host.pending is .Some(_) && host.resolved.is_none()
+    assert model_navigation_host_take(mut host).is_none()
+    assert c.receipts_idle()
+    assert mnh_accept_refresh(mut host, mut c, "missing", mnh_models_b())
+    assert host.rejected && host.rejection == "row_unavailable"
+    assert host.pending.is_none() && host.resolved.is_none()
+    assert model_navigation_host_take(mut host).is_none()
+    let rows = model_navigation_host_rows(
+        host,
+        ChoiceIndexMenuInput {
+            current_agent_kind: "fixture",
+            current_provider_key: "fixture:gui:acp",
+            current_model: "model-b"
+        },
+        Catalog.source()
+    )
+    assert mnh_row_by_model(rows, "model-b").is_some()
+    assert mnh_row_by_model(rows, "model-a").is_none()
+}
+
+test "model navigation refresh rejects malformed responses and retries cleanly" {
+    let c = provide { std.sys.Host } { mnh_connection("host-1", 7, "client-a")? }
+    let options = mnh_options()
+    let host = model_navigation_host_new(options, [])
+    let initial = mnh_initial_rows(options)
+    let row = mnh_row_by_model(initial, "model-b")
+    let .Some(chosen) = row else { assert false; return }
+    assert model_navigation_host_choose(mut host, mut c, chosen)
+    assert model_navigation_host_refresh(mut host, mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{\"windows\":[]}", "")
+    assert !model_navigation_host_apply(mut host, mut c)
+    assert host.refresh.failed && host.refresh.last_error == "invalid-response"
+    assert host.pending is .Some(_) && host.resolved.is_none()
+    assert mnh_accept_refresh(mut host, mut c, "missing", mnh_models_ab())
+    assert host.pending.is_none()
+    let .Some(selection) = host.resolved.clone() else { assert false; return }
+    assert selection.model == "model-b" && selection.runtime_variant == .Some("acp")
+}
+
+test "model navigation cancels a previous choice and fences late replies across epochs" {
+    let c = provide { std.sys.Host } { mnh_connection("host-1", 7, "client-a")? }
+    let options = mnh_options()
+    let host = model_navigation_host_new(options, [])
+    let initial = mnh_initial_rows(options)
+    let row_a = mnh_row_by_model(initial, "model-a")
+    let row_b = mnh_row_by_model(initial, "model-b")
+    let .Some(a) = row_a else { assert false; return }
+    let .Some(b) = row_b else { assert false; return }
+    assert model_navigation_host_choose(mut host, mut c, a)
+    assert model_navigation_host_refresh(mut host, mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert model_navigation_host_choose(mut host, mut c, b)
+    let .Some(pending) = host.pending.clone() else { assert false; return }
+    assert pending.identity.model_id == "model-b"
+    assert pending.sequence == 2
+    assert c.accept(req, 200, mnh_response("missing", mnh_models_ab()), "")
+    assert model_navigation_host_apply(mut host, mut c)
+    let .Some(selected) = host.resolved.clone() else { assert false; return }
+    assert selected.model == "model-b"
+    let taken = model_navigation_host_take(mut host)
+    assert taken is .Some(one) && one.model == "model-b"
+    assert c.receipts_idle()
+
+    let host2 = model_navigation_host_new(options, [])
+    let initial2 = mnh_initial_rows(options)
+    let row2 = mnh_row_by_model(initial2, "model-a")
+    let .Some(a2) = row2 else { assert false; return }
+    assert model_navigation_host_choose(mut host2, mut c, a2)
+    assert model_navigation_host_refresh(mut host2, mut c)
+    let .Some(req2) = c.take() else { assert false; return }
+    model_navigation_host_cancel(mut host2, mut c)
+    assert host2.pending.is_none() && host2.resolved.is_none()
+    let _ = c.accept(req2, 200, mnh_response("missing", mnh_models_ab()), "")
+    assert !model_navigation_host_apply(mut host2, mut c)
+    assert model_navigation_host_take(mut host2).is_none()
+    assert c.receipts_idle()
+
+    let c2 = provide { std.sys.Host } { mnh_connection("host-1", 7, "client-a")? }
+    let host3 = model_navigation_host_new(options, [])
+    let initial3 = mnh_initial_rows(options)
+    let row3 = mnh_row_by_model(initial3, "model-a")
+    let .Some(a3) = row3 else { assert false; return }
+    assert model_navigation_host_choose(mut host3, mut c2, a3)
+    assert model_navigation_host_refresh(mut host3, mut c2)
+    let .Some(old_req) = c2.take() else { assert false; return }
+    c2.disconnect()
+    c2.phase = .Live
+    c2.host_id = "host-1"
+    c2.endpoint = "https://fixture.test"
+    c2.epoch = 8
+    c2.nonce = "client-b"
+    c2.grant.access = "token"
+    c2.scopes = protocol.ALL_SCOPES
+    c2.settings = "{}"
+    assert !model_navigation_host_apply(mut host3, mut c2)
+    assert host3.pending.is_none() && host3.resolved.is_none()
+    assert host3.providers.is_empty() && host3.has_owner
+    assert host3.owner.host == "host-1" && host3.owner.client == "client-b"
+    assert host3.owner.epoch == 8
+    assert !c2.accept(old_req, 200, mnh_response("authenticated", mnh_models_ab()), "")
+    assert model_navigation_host_refresh(mut host3, mut c2)
+    let .Some(fresh) = c2.take() else { assert false; return }
+    assert fresh.epoch == 8
+    assert c2.accept(fresh, 200, mnh_response("authenticated", mnh_models_ab()), "")
+    assert model_navigation_host_apply(mut host3, mut c2)
+    assert host3.providers.len() == 2 && host3.resolved.is_none()
+    assert c2.receipts_idle()
+}

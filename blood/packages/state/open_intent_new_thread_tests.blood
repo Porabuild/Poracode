@@ -1,0 +1,31 @@
+namespace state
+
+test "discards the replaced draft when starting a sidebar draft for another project" {
+    let ui = sidebar_rows_ui_state()
+    ui.view = .Draft { project_id: "project-a" }
+    sidebar_rows_ui_save_draft(mut ui, "project-a", "old draft")
+    let opened = open_intent_new_thread_open(mut ui, "project-b", "page", "draft:project-b#1")
+    assert opened
+    assert ui.view == SidebarRowsView.Draft { project_id: "project-b" }
+    assert !sidebar_rows_ui_has_draft(ui, "project-a")
+    assert sidebar_rows_ui_consume_discard(mut ui, "project-a")
+    assert !sidebar_rows_ui_consume_discard(mut ui, "project-a")
+    assert !sidebar_rows_ui_consume_discard(mut ui, "project-b")
+}
+
+test "keeps visible draft panes when starting a sidebar draft as a panel" {
+    let draft_pane = "draft:project-a#existing"
+    let panes: Vec<str> = ["thread-visible", draft_pane]
+    let ui = sidebar_rows_ui_state()
+    ui.view = .Thread { panes: panes, focused: "thread-visible" }
+    sidebar_rows_ui_save_draft(mut ui, "project-a", "old draft")
+    let opened = open_intent_new_thread_open(mut ui, "project-b", "panel", "draft:project-b#new")
+    assert opened
+    assert ui.view == SidebarRowsView.Thread {
+        panes: ["thread-visible", "draft:project-a#existing", "draft:project-b#new"],
+        focused: "thread-visible",
+    }
+    assert sidebar_rows_ui_has_draft(ui, "project-a")
+    assert !ui.draft_discard_requests.contains("project-a")
+    assert open_intent_draft_pane_id("project-b", "new") == "draft:project-b#new"
+}

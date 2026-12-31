@@ -1,0 +1,86 @@
+/// Authenticated-session boundary for the pure metadata cache:
+/// logout/account-switch purge clears every per-host slot, drops pending
+/// effects (late replies become ignored), clears legacy fingerprint bindings
+/// and failure/report-once flags, and settles pending callers so no promise
+/// hangs or observes the previous session's snapshot.
+namespace state
+
+/// Purge one host/session from a shared cache. Returns cancellations for every
+/// pending caller: pending reads settle with `has_value: false`, pending
+/// writes/removals settle with `.Superseded`. Pending effects for other hosts
+/// and all durable records are untouched (the host adapter owns durable purge).
+pub fn metadata_ops_cache_purge_host(mut cache: MetadataOpsCache, host: str) -> MetadataOpsCacheOutput {
+    let out = MetadataOpsCacheOutput {}
+    let kept_pending: Vec<MetadataOpsPending> = []
+    for i in 0..cache.pending.len() {
+        let pending = cache.pending[i].clone()
+        if pending.scope.host != host {
+            kept_pending.push(pending)
+            continue
+        }
+        if pending.kind == .ReadRecord || pending.kind == .DegradedRead ||
+            pending.kind == .MigrateRead || pending.kind == .LegacyRemoveAfterRead ||
+            pending.kind == .LegacyRemoveAfterMigration {
+            mops_push_read_settlement(mut out, pending.request_id, false, .Null, 0)
+        }
+    }
+    cache.pending = move kept_pending
+
+    let purged_wait_ids: Vec<u64> = []
+    let kept_waits: Vec<MetadataOpsInternalWait> = []
+    for i in 0..cache.internal_waits.len() {
+        let wait = cache.internal_waits[i].clone()
+        if wait.scope.host == host {
+            mops_push_read_settlement(mut out, wait.request_id, false, .Null, 0)
+            purged_wait_ids.push(wait.id)
+        } else {
+            kept_waits.push(wait)
+        }
+    }
+    cache.internal_waits = move kept_waits
+
+    let kept_slots: Vec<MetadataOpsSlot> = []
+    for i in 0..cache.slots.len() {
+        let slot = cache.slots[i].clone()
+        if slot.scope.host != host {
+            kept_slots.push(slot)
+            continue
+        }
+        if slot.active is .Some(active_op) {
+            for w in 0..active_op.waiters.len() {
+                let waiter = active_op.waiters[w]
+                if !purged_wait_ids.contains(waiter) {
+                    mops_push_write_settlement(mut out, waiter, .Superseded)
+                }
+            }
+        }
+        for q in 0..slot.queue.len() {
+            for w in 0..slot.queue[q].waiters.len() {
+                let waiter = slot.queue[q].waiters[w]
+                if !purged_wait_ids.contains(waiter) {
+                    mops_push_write_settlement(mut out, waiter, .Superseded)
+                }
+            }
+        }
+    }
+    cache.slots = move kept_slots
+
+    let kept_hosts: Vec<MetadataOpsHostState> = []
+    for i in 0..cache.hosts.len() {
+        if cache.hosts[i].host != host { kept_hosts.push(cache.hosts[i].clone()) }
+    }
+    cache.hosts = move kept_hosts
+
+    let kept_outbox: Vec<MetadataOpsEffect> = []
+    for i in 0..cache.outbox.len() {
+        if cache.outbox[i].scope.host != host { kept_outbox.push(cache.outbox[i].clone()) }
+    }
+    cache.outbox = move kept_outbox
+    if !host.is_empty() && !cache.purged_hosts.contains(host.clone()) {
+        if cache.purged_hosts.len() >= 64u64 {
+            let _ = cache.purged_hosts.try_remove(0)
+        }
+        cache.purged_hosts.push(host.clone())
+    }
+    out
+}

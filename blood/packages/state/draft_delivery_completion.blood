@@ -1,0 +1,267 @@
+namespace state
+
+/// Drain probe outcomes. A missing staged attachment is proven gone by a
+/// full read only at import time; an existing attachment uses key lookup only.
+pub fn draft_delivery_complete_probe(mut d: DraftDelivery, token: u64, exists: bool) -> bool {
+    for i in 0..d.preserves.len() {
+        if d.preserves[i].done { continue }
+        for j in 0..d.preserves[i].imports.len() {
+            if d.preserves[i].imports[j].probe_pending &&
+                d.preserves[i].imports[j].probe_token == token {
+                d.preserves[i].imports[j].probe_pending = false
+                d.preserves[i].imports[j].probe_token = 0
+                if exists {
+                    d.preserves[i].imports[j].done = true
+                    dd_preserve_advance(mut d, i)
+                } else {
+                    let read_token = dd_next_token(mut d)
+                    let path = d.preserves[i].imports[j].path.clone()
+                    let source_path = d.preserves[i].imports[j].source_path.clone()
+                    let name = d.preserves[i].imports[j].name.clone()
+                    let mime_type = d.preserves[i].imports[j].mime_type.clone()
+                    let op_id = d.preserves[i].op
+                    d.preserves[i].imports[j].read_token = read_token
+                    d.preserves[i].imports[j].read_pending = true
+                    d.intents.push(DraftDeliveryIntent {
+                        token: read_token, op: op_id, kind: .ReadAsset, purpose: "import",
+                        path: path, source_path: source_path, name: name, mime_type: mime_type
+                    })
+                }
+                return true
+            }
+        }
+        for j in 0..d.preserves[i].admission_probes.len() {
+            if d.preserves[i].admission_probes[j].pending &&
+                d.preserves[i].admission_probes[j].token == token {
+                d.preserves[i].admission_probes[j].pending = false
+                if !exists {
+                    dd_preserve_fail(mut d, i, draft_delivery_failure_persistence())
+                    return true
+                }
+                d.preserves[i].admission_probes[j].done = true
+                if dd_admission_probes_done(d.preserves[i]) {
+                    dd_preserve_admit(mut d, i)
+                }
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn dd_has_preview(d: DraftDelivery, path: str) -> bool {
+    for preview in d.previews {
+        if preview.path == path && !preview.url.is_empty() { return true }
+    }
+    false
+}
+
+priv fn dd_set_preview(mut d: DraftDelivery, path: str, url: str) {
+    for i in 0..d.previews.len() {
+        if d.previews[i].path == path {
+            d.previews[i].url = url.clone()
+            return
+        }
+    }
+    d.previews.push(DraftDeliveryPreview { path: path.clone(), url: url.clone() })
+}
+
+/// Complete one asset read for an import proof, preview warm, or materialize
+/// task. A failed import/materialize read reports the device persistence copy;
+/// a failed preview read only skips warming.
+pub fn draft_delivery_complete_read(mut d: DraftDelivery, token: u64, ok: bool, name: str,
+    mime_type: str, data: Vec<u8>) -> bool {
+    for i in 0..d.preserves.len() {
+        if d.preserves[i].done { continue }
+        for j in 0..d.preserves[i].imports.len() {
+            if d.preserves[i].imports[j].read_pending &&
+                d.preserves[i].imports[j].read_token == token {
+                d.preserves[i].imports[j].read_pending = false
+                d.preserves[i].imports[j].read_token = 0
+                if !ok {
+                    dd_preserve_fail(mut d, i, draft_delivery_failure_persistence())
+                    return true
+                }
+                d.preserves[i].imports[j].done = true
+                dd_preserve_advance(mut d, i)
+                return true
+            }
+        }
+        for j in 0..d.preserves[i].previews.len() {
+            if d.preserves[i].previews[j].stage == "read" &&
+                d.preserves[i].previews[j].read_token == token {
+                if !ok {
+                    d.preserves[i].previews[j].stage = "done"
+                    d.preserves[i].previews[j].read_token = 0
+                    if dd_previews_all_done(d.preserves[i]) {
+                        dd_preserve_finish(mut d, i)
+                    }
+                    return true
+                }
+                let create_token = dd_next_token(mut d)
+                let path = d.preserves[i].previews[j].path.clone()
+                let op_id = d.preserves[i].op
+                d.preserves[i].previews[j].name = name.clone()
+                d.preserves[i].previews[j].mime_type = mime_type.clone()
+                d.preserves[i].previews[j].read_token = 0
+                d.preserves[i].previews[j].create_token = create_token
+                d.preserves[i].previews[j].stage = "create"
+                d.intents.push(DraftDeliveryIntent {
+                    token: create_token, op: op_id, kind: .CreatePreviewUrl, purpose: "preview",
+                    path: path, name: name.clone(), mime_type: mime_type.clone(), data: data.clone()
+                })
+                return true
+            }
+        }
+    }
+    dd_materialize_complete_read(mut d, token, ok, name, mime_type, data)
+}
+
+/// Complete one object-URL creation for a warmed image preview. Failures are
+/// ignored and leave the preview unresolved.
+pub fn draft_delivery_complete_preview(mut d: DraftDelivery, token: u64, ok: bool, url: str) -> bool {
+    for i in 0..d.preserves.len() {
+        if d.preserves[i].done { continue }
+        for j in 0..d.preserves[i].previews.len() {
+            if d.preserves[i].previews[j].stage == "create" &&
+                d.preserves[i].previews[j].create_token == token {
+                d.preserves[i].previews[j].create_token = 0
+                let path = d.preserves[i].previews[j].path.clone()
+                d.preserves[i].previews[j].stage = "done"
+                if ok && !url.is_empty() { dd_set_preview(mut d, path, url) }
+                if dd_previews_all_done(d.preserves[i]) {
+                    dd_preserve_finish(mut d, i)
+                }
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Complete a cross-host legacy image fetch and request local staging of its
+/// bytes. A successful fetch must be followed by `StageAsset`.
+pub fn draft_delivery_complete_legacy_fetch(mut d: DraftDelivery, token: u64, ok: bool,
+    data: Vec<u8>, error_message: str) -> bool {
+    for i in 0..d.preserves.len() {
+        if d.preserves[i].done { continue }
+        for j in 0..d.preserves[i].imports.len() {
+            if !d.preserves[i].imports[j].fetch_pending ||
+                d.preserves[i].imports[j].fetch_token != token { continue }
+            d.preserves[i].imports[j].fetch_pending = false
+            d.preserves[i].imports[j].fetch_token = 0
+            if !ok {
+                let message = if error_message.is_empty() {
+                    DRAFT_DELIVERY_MSG_PERSISTENCE_FAILED.clone()
+                } else { error_message.clone() }
+                dd_preserve_fail(mut d, i, DraftDeliveryFailure {
+                    code: DRAFT_DELIVERY_CODE_COMMAND_FAILED, message: message
+                })
+                return true
+            }
+            let stage_token = dd_next_token(mut d)
+            let path = d.preserves[i].imports[j].imported_path.clone()
+            let name = d.preserves[i].imports[j].name.clone()
+            let mime_type = d.preserves[i].imports[j].stage_mime.clone()
+            let op_id = d.preserves[i].op
+            d.preserves[i].imports[j].stage_token = stage_token
+            d.preserves[i].imports[j].stage_pending = true
+            d.intents.push(DraftDeliveryIntent {
+                token: stage_token, op: op_id, kind: .StageAsset, purpose: "import",
+                path: path, name: name, mime_type: mime_type, data: data.clone()
+            })
+            return true
+        }
+    }
+    false
+}
+
+/// Complete device staging of fetched legacy image bytes at the reserved
+/// client asset path.
+pub fn draft_delivery_complete_stage_asset(mut d: DraftDelivery, token: u64, ok: bool,
+    error_message: str) -> bool {
+    for i in 0..d.preserves.len() {
+        if d.preserves[i].done { continue }
+        for j in 0..d.preserves[i].imports.len() {
+            if !d.preserves[i].imports[j].stage_pending ||
+                d.preserves[i].imports[j].stage_token != token { continue }
+            d.preserves[i].imports[j].stage_pending = false
+            d.preserves[i].imports[j].stage_token = 0
+            if !ok {
+                let message = if error_message.is_empty() {
+                    DRAFT_DELIVERY_MSG_PERSISTENCE_FAILED.clone()
+                } else { error_message.clone() }
+                dd_preserve_fail(mut d, i, DraftDeliveryFailure {
+                    code: DRAFT_DELIVERY_CODE_PERSISTENCE_FAILED, message: message
+                })
+                return true
+            }
+            d.preserves[i].imports[j].done = true
+            dd_preserve_advance(mut d, i)
+            return true
+        }
+    }
+    false
+}
+
+/// Complete one attachment upload for an in-flight materialization task.
+pub fn draft_delivery_complete_upload(mut d: DraftDelivery, token: u64, ok: bool, path: str,
+    error_message: str) -> bool {
+    dd_materialize_complete_upload(mut d, token, ok, path, error_message)
+}
+
+/// Complete one image-cache admission attempt. Admission failures are
+/// swallowed by the materialization flow.
+pub fn draft_delivery_complete_admission(mut d: DraftDelivery, token: u64, ok: bool) -> bool {
+    dd_materialize_complete_admission(mut d, token, ok)
+}
+
+/// Checkpoint captured immediately when preservation began. Callers that
+/// retain active draft assets can use this before the upload/import phase
+/// settles.
+pub fn draft_delivery_preserve_checkpoint(d: DraftDelivery, op: u64) -> Option<DraftDeliveryCheckpoint> {
+    for i in 0..d.preserves.len() {
+        if d.preserves[i].op == op { return .Some(d.preserves[i].checkpoint.clone()) }
+    }
+    .None
+}
+
+pub fn draft_delivery_preserve_result(d: DraftDelivery, op: u64) -> Option<DraftDeliveryPreserveResult> {
+    for i in 0..d.preserves.len() {
+        if d.preserves[i].op == op {
+            if !d.preserves[i].done { return .None }
+            return .Some(DraftDeliveryPreserveResult {
+                op: op, ok: d.preserves[i].ok, failure: d.preserves[i].failure.clone(),
+                submission: d.preserves[i].submission.clone()
+            })
+        }
+    }
+    .None
+}
+
+pub fn draft_delivery_accept_begin(mut d: DraftDelivery, id: str,
+    checkpoint: DraftDeliveryCheckpoint) -> DraftDeliveryAcceptResult {
+    let _ = d.outbox.update(id, "accepted")
+    if !d.drafts.matches(checkpoint) {
+        let record = d.outbox.read(id)
+        let _ = d.outbox.discard_by_id(id)
+        if record is .Some(stored) {
+            d.outbox.queue_reclamation(stored.assets)
+        }
+        return DraftDeliveryAcceptResult { done: true, acknowledged: false, retired: false }
+    }
+    let token = dd_next_token(mut d)
+    let op = DraftDeliveryAcceptOp {
+        token: token, id: id.clone(), kind: checkpoint.kind.clone(), owner_id: checkpoint.owner_id.clone(),
+        draft_id: checkpoint.draft_id.clone(), revision: checkpoint.revision,
+        pending: true,
+        result: DraftDeliveryAcceptResult { done: false, pending: true, token: token }
+    }
+    d.accepts.push(op)
+    d.intents.push(DraftDeliveryIntent {
+        token: token, op: token, kind: .RemoveDraftStorage, purpose: "accept",
+        draft_kind: checkpoint.kind.clone(), draft_owner_id: checkpoint.owner_id.clone(),
+        draft_id: checkpoint.draft_id.clone(), revision: checkpoint.revision
+    })
+    DraftDeliveryAcceptResult { done: false, pending: true, token: token }
+}

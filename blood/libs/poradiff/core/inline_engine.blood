@@ -1,0 +1,156 @@
+/// Span construction for inline diffs, following `@pierre/diffs`'
+/// `pushOrJoinSpan` behavior over token diff runs supplied by `pkg/diff`.
+namespace poradiff
+
+/// Kind of one grouped change item, mirroring a jsdiff change object.
+@derive(Copy, Eq)
+priv enum InlineItemKind {
+    Equal
+    Removed
+    Added
+}
+
+/// One grouped token range. Equal items advance both sides; removed items
+/// cover tokens in the old line; added items cover tokens in the new line.
+@derive(Copy)
+priv struct InlineItem {
+    priv kind: InlineItemKind
+    priv a0: u64
+    priv a1: u64
+    priv b0: u64
+    priv b1: u64
+}
+
+/// One mutable span while ranges are assembled; `changed == false` spans are
+/// unchanged regions that word-alt may absorb when only one character long.
+@derive(Copy)
+priv struct InlineSpan {
+    priv changed: bool
+    priv start: u64
+    priv end: u64
+}
+
+/// Append one span to a side, joining neutral/neutral or changed/changed spans
+/// when word-alt joining is enabled, and absorbing a single unchanged UTF-16
+/// code unit following a change. The final change item always starts a new
+/// span, matching `pushOrJoinSpan`'s `isLastItem` guard in `@pierre/diffs`.
+priv fn inline_push_span(mut spans: Vec<InlineSpan>, changed: bool, start: u64, end: u64,
+                         join: bool, is_last: bool, single_unit: bool) {
+    if spans.len() == 0 {
+        spans.push(InlineSpan { changed: changed, start: start, end: end })
+        return
+    }
+    if is_last || !join {
+        spans.push(InlineSpan { changed: changed, start: start, end: end })
+        return
+    }
+    let last = spans.len() - 1
+    let last_changed = spans[last].changed
+    let neutral = !changed
+    let same_kind = neutral == !last_changed
+    if same_kind || (neutral && single_unit && last_changed) {
+        spans[last].end = end
+        return
+    }
+    spans.push(InlineSpan { changed: changed, start: start, end: end })
+}
+
+/// Group a `pkg/diff` edit script into maximal equal runs and, per change gap,
+/// one removed item followed by one added item. Removing before adding matches
+/// jsdiff's change-object order so word-alt joining sees the same last item.
+priv fn inline_collect_items(edits: [diff.Edit]) -> Vec<InlineItem> {
+    let items: Vec<InlineItem> = []
+    let i = 0u64
+    while i < edits.len() {
+        let e = edits[i]
+        if e.op == diff.EditOp.Equal {
+            let a0 = e.a_start
+            let b0 = e.b_start
+            let a_len = 0u64
+            let b_len = 0u64
+            while i < edits.len() && edits[i].op == diff.EditOp.Equal {
+                a_len += edits[i].a_len
+                b_len += edits[i].b_len
+                i += 1
+            }
+            items.push(InlineItem { kind: InlineItemKind.Equal, a0: a0, a1: a0 + a_len, b0: b0, b1: b0 + b_len })
+        } else {
+            let a0 = 0u64
+            let b0 = 0u64
+            let has_a = false
+            let has_b = false
+            let a_len = 0u64
+            let b_len = 0u64
+            while i < edits.len() && edits[i].op != diff.EditOp.Equal {
+                let part = edits[i]
+                if part.a_len > 0 {
+                    if !has_a { a0 = part.a_start }
+                    has_a = true
+                    a_len += part.a_len
+                }
+                if part.b_len > 0 {
+                    if !has_b { b0 = part.b_start }
+                    has_b = true
+                    b_len += part.b_len
+                }
+                i += 1
+            }
+            if a_len > 0 {
+                items.push(InlineItem { kind: InlineItemKind.Removed, a0: a0, a1: a0 + a_len, b0: b0, b1: b0 })
+            }
+            if b_len > 0 {
+                items.push(InlineItem { kind: InlineItemKind.Added, a0: a0, a1: a0, b0: b0, b1: b0 + b_len })
+            }
+        }
+    }
+    move items
+}
+
+/// Keep only changed spans with non-empty ranges.
+priv fn inline_changed_spans(spans: Vec<InlineSpan>) -> Vec<Highlight> {
+    let out: Vec<Highlight> = []
+    for i in 0..spans.len() {
+        let span = spans[i]
+        if span.changed && span.end > span.start {
+            out.push(Highlight { start: span.start, end: span.end })
+        }
+    }
+    move out
+}
+
+/// Diff tokenized lines with `pkg/diff` and build deletion/addition byte ranges.
+priv fn inline_highlight(before: str, after: str, ta: InlineTokens, tb: InlineTokens,
+                         join: bool) -> InlineDiff {
+    let edits = diff.diff_lines(ta.encoded.view_of(), tb.encoded.view_of())
+    let items = inline_collect_items(edits.view_of())
+    let a_spans: Vec<InlineSpan> = []
+    let b_spans: Vec<InlineSpan> = []
+    for k in 0..items.len() {
+        let item = items[k]
+        let is_last = k + 1 == items.len()
+        match item.kind {
+            .Equal => {
+                let a0 = ta.bounds[item.a0]
+                let a1 = ta.bounds[item.a1]
+                let b0 = tb.bounds[item.b0]
+                let b1 = tb.bounds[item.b1]
+                let single = inline_utf16_range(before, a0, a1) == 1
+                inline_push_span(mut a_spans, false, a0, a1, join, is_last, single)
+                inline_push_span(mut b_spans, false, b0, b1, join, is_last, single)
+            },
+            .Removed => {
+                let a0 = ta.bounds[item.a0]
+                let a1 = ta.bounds[item.a1]
+                inline_push_span(mut a_spans, true, a0, a1, join, is_last, false)
+            },
+            .Added => {
+                let b0 = tb.bounds[item.b0]
+                let b1 = tb.bounds[item.b1]
+                inline_push_span(mut b_spans, true, b0, b1, join, is_last, false)
+            },
+        }
+    }
+    let deletions = inline_changed_spans(a_spans)
+    let additions = inline_changed_spans(b_spans)
+    InlineDiff { deletions: move deletions, additions: move additions }
+}

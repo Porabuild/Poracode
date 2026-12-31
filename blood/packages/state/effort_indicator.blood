@@ -1,0 +1,26 @@
+namespace state
+
+/// A provider's ordered choices define the scale. The off position never
+/// occupies a bar. Fold longer scales into the five visible positions.
+@derive(Copy,Eq)
+pub struct EffortIndicator {
+    pub bars:u64
+    pub lit:u64
+}
+
+@budget(max_heap_allocs:0)
+pub fn effort_indicator(choices:[str],value:str)->EffortIndicator {
+    let index:Option<u64>=.None
+    let offset=0u64
+    for i in 0..choices.len() {
+        if choices[i]=="none" {offset=1}
+        if index.is_none() && choices[i]==value && value!="none" {index=.Some(i)}
+    }
+    let count=choices.len().saturating_sub(offset)
+    let bars=std.num.max(1u64,std.num.min(5u64,count))
+    let .Some(at)=index else {return EffortIndicator {bars,lit:0}}
+    let steps=std.num.max(1u64,count.saturating_sub(1))
+    let position=at.saturating_sub(offset)
+    let active=1+(position*(bars-1)+steps/2)/steps
+    EffortIndicator {bars,lit:std.num.min(bars,active)}
+}

@@ -1,0 +1,426 @@
+/// Wasm bridge for the pure host+key scoped browser metadata cache
+/// (`state.MetadataOpsCache`).
+///
+/// The browser adapter (`browser/metadata-cache.js`) owns IndexedDB
+/// `"poracode-renderer-cache"` / `"records"` and enforces an explicit allow/deny
+/// guard keeping `poracode-composer-draft-*` and every existing localStorage
+/// owner key untouched.
+namespace app_web
+
+priv const METADATA_CACHE_REPLY_LIMIT: u64 = 16777216u64
+priv const METADATA_CACHE_SCOPE_LIMIT: u64 = 512u64
+
+priv struct MetadataCacheReadReply {
+    existing: Option<protocol.MetadataOpsRecord> = .None
+    failed: bool = false
+    message: str = ""
+}
+
+priv fn mcache_has_output(out: state.MetadataOpsCacheOutput) -> bool {
+    !out.effects.is_empty() || !out.write_settlements.is_empty() ||
+        !out.read_settlements.is_empty() || !out.reports.is_empty() ||
+        !out.scheduled.is_empty()
+}
+
+priv fn mcache_opt_str(root: std.json.Cursor, key: str) -> Option<str> {
+    let found: Option<str> = try {
+        match root.get_field(key)? {
+            .Some(value) => .Some(value.as_str()?)
+            .None => .None
+        }
+    } catch { std.json.Bad { .. } => .None }
+    found
+}
+
+priv fn mcache_opt_u64(root: std.json.Cursor, key: str) -> Option<u64> {
+    let found: Option<u64> = try {
+        match root.get_field(key)? {
+            .Some(value) => .Some(value.as_u64()?)
+            .None => .None
+        }
+    } catch { std.json.Bad { .. } => .None }
+    found
+}
+
+priv fn mcache_value_field(root: std.json.Cursor, key: str) -> std.json.Value {
+    let found: Option<std.json.Value> = try {
+        match root.get_field(key)? {
+            .Some(value) => .Some(value.decode<std.json.Value>()?)
+            .None => .None
+        }
+    } catch { std.json.Bad { .. } => .None }
+    match found {
+        .Some(value) => move value
+        .None => .Null
+    }
+}
+
+priv fn mcache_parse_record_fields(rec: std.json.Cursor) -> Option<protocol.MetadataOpsRecord> {
+    let parsed: Option<protocol.MetadataOpsRecord> = try {
+        .Some(protocol.MetadataOpsRecord {
+            key: rec.str_or("key", "")?,
+            format_version: rec.u64_or("formatVersion", protocol.METADATA_OPS_RECORD_FORMAT_VERSION)?,
+            revision: rec.u64_or("revision", 0u64)?,
+            updated_at: rec.u64_or("updatedAt", 0u64)?,
+            bytes: rec.u64_or("bytes", 0u64)?,
+            value: mcache_value_field(rec, "value"),
+            migrated_from: mcache_opt_str(rec, "migratedFrom"),
+            migrated_fingerprint: mcache_opt_str(rec, "migratedFingerprint"),
+            migrated_at: mcache_opt_u64(rec, "migratedAt"),
+            truncated: rec.bool_or("truncated", false)?,
+            dropped_thread_count: rec.u64_or("droppedThreadCount", 0u64)?
+        })
+    } catch { std.json.Bad { .. } => .None }
+    parsed
+}
+
+priv fn mcache_parse_read_reply(root: std.json.Cursor) -> Option<MetadataCacheReadReply> {
+    let parsed: Option<MetadataCacheReadReply> = try {
+        let failed = root.bool_or("failed", false)?
+        let message = root.str_or("message", "")?
+        let kind = root.str_or("kind", "")?
+        if failed || kind == "failed" {
+            .Some(MetadataCacheReadReply { failed: true, message: move message })
+        } else if kind == "missing" {
+            .Some(MetadataCacheReadReply {})
+        } else if kind == "future" {
+            let version = root.u64_or("formatVersion", 0u64)?
+            .Some(MetadataCacheReadReply {
+                existing: .Some(protocol.MetadataOpsRecord { format_version: version })
+            })
+        } else if kind == "record" {
+            match root.get_field("record")? {
+                .Some(rec) => match mcache_parse_record_fields(rec) {
+                    .Some(record) => .Some(MetadataCacheReadReply { existing: .Some(move record) })
+                    .None => .None
+                }
+                .None => .None
+            }
+        } else {
+            .None
+        }
+    } catch { std.json.Bad { .. } => .None }
+    parsed
+}
+
+priv fn mcache_parse_write_reply(root: std.json.Cursor) -> Option<(protocol.MetadataOpsWriteReply, bool, str)> {
+    let parsed: Option<(protocol.MetadataOpsWriteReply, bool, str)> = try {
+        let failed = root.bool_or("failed", false)?
+        let message = root.str_or("message", "")?
+        let kind_name = root.str_or("kind", "")?
+        let kind_opt: Option<protocol.MetadataOpsWriteReplyKind> = if failed || kind_name == "failed" {
+            .Some(.Failed)
+        } else if kind_name == "committed" {
+            .Some(.Committed)
+        } else if kind_name == "preserved" {
+            .Some(.Preserved)
+        } else if kind_name == "stale" {
+            .Some(.Stale)
+        } else if kind_name == "over-budget" {
+            .Some(.OverBudget)
+        } else {
+            .None
+        }
+        match kind_opt {
+            .Some(kind) => {
+                let reply = protocol.MetadataOpsWriteReply {
+                    kind: kind,
+                    revision: root.u64_or("revision", 0u64)?,
+                    format_version: root.u64_or("formatVersion", 0u64)?,
+                    total_bytes: root.u64_or("totalBytes", 0u64)?
+                }
+                .Some((reply, failed || kind == .Failed, move message))
+            }
+            .None => .None
+        }
+    } catch { std.json.Bad { .. } => .None }
+    parsed
+}
+
+priv fn mcache_parse_delete_reply(root: std.json.Cursor) -> Option<(protocol.MetadataOpsDeleteReply, bool, str)> {
+    let parsed: Option<(protocol.MetadataOpsDeleteReply, bool, str)> = try {
+        let failed = root.bool_or("failed", false)?
+        let message = root.str_or("message", "")?
+        let kind_name = root.str_or("kind", "")?
+        let kind_opt: Option<protocol.MetadataOpsDeleteReplyKind> = if failed || kind_name == "failed" {
+            .Some(.Failed)
+        } else if kind_name == "deleted" {
+            .Some(.Deleted)
+        } else if kind_name == "missing" {
+            .Some(.Missing)
+        } else if kind_name == "preserved" {
+            .Some(.Preserved)
+        } else {
+            .None
+        }
+        match kind_opt {
+            .Some(kind) => {
+                let reply = protocol.MetadataOpsDeleteReply {
+                    kind: kind,
+                    format_version: root.u64_or("formatVersion", 0u64)?
+                }
+                .Some((reply, failed || kind == .Failed, move message))
+            }
+            .None => .None
+        }
+    } catch { std.json.Bad { .. } => .None }
+    parsed
+}
+
+priv fn mcache_parse_legacy_reply(root: std.json.Cursor) -> Option<state.MetadataOpsLegacyReadReply> {
+    let parsed: Option<state.MetadataOpsLegacyReadReply> = try {
+        let has_raw = root.bool_or("hasRaw", false)?
+        let raw = if has_raw { root.str_or("raw", "")? } else { "" }
+        let json: Option<std.json.Value> = if has_raw { protocol.metadata_ops_parse_legacy_json(raw) } else { .None }
+        .Some(state.MetadataOpsLegacyReadReply { has_raw: has_raw, raw: move raw, parsed: move json })
+    } catch { std.json.Bad { .. } => .None }
+    parsed
+}
+
+/// Report whether IndexedDB is available in this browser session.
+@export("poracode_metadata_cache_available")
+pub fn metadata_cache_available(handle: u64, ok: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    {
+        let cache = s.model.metadata_cache.view_of_mut()
+        state.metadata_ops_cache_set_available(mut cache[0], ok)
+    }
+    true
+}
+
+priv fn mcache_effect_kind_name(kind: state.MetadataOpsEffectKind) -> str {
+    match kind {
+        .ReadRecord => "ReadRecord"
+        .WriteRecord => "WriteRecord"
+        .DeleteRecord => "DeleteRecord"
+        .ReadLegacy => "ReadLegacy"
+        .RemoveLegacyIfMatch => "RemoveLegacyIfMatch"
+    }
+}
+
+priv fn mcache_encode_write_input(input: protocol.MetadataOpsRecordWriteInput) -> str {
+    let out = "{\"key\":${std.json.encode(input.key)},\"value\":${input.value.encode()},\"bytes\":${input.bytes},\"expectedRevision\":${input.expected_revision},\"totalBudgetBytes\":${input.total_budget_bytes},\"truncated\":${input.truncated},\"droppedThreadCount\":${input.dropped_thread_count}"
+    if input.migrated_from is .Some(source) {
+        out.push(",\"migratedFrom\":${std.json.encode(source)}")
+    }
+    if input.migrated_fingerprint is .Some(fp) {
+        out.push(",\"migratedFingerprint\":${std.json.encode(fp)}")
+    }
+    out.push("}")
+    move out
+}
+
+priv fn mcache_encode_effect(effect: state.MetadataOpsEffect) -> str {
+    let scope = "{\"host\":${std.json.encode(effect.scope.host)},\"name\":${std.json.encode(effect.scope.name)}}"
+    let out = "{\"id\":${effect.id},\"kind\":${std.json.encode(mcache_effect_kind_name(effect.kind))},\"scope\":$scope"
+    if effect.kind == .WriteRecord {
+        out.push(",\"writeInput\":${mcache_encode_write_input(effect.write_input)}")
+    } else if effect.kind == .RemoveLegacyIfMatch {
+        out.push(",\"fingerprint\":${std.json.encode(effect.fingerprint)}")
+    }
+    out.push("}")
+    move out
+}
+
+priv struct MetadataCachePacked {
+    payload: str = ""
+    has_payload: bool = false
+    consumed: u64 = 0u64
+    failed: Vec<state.MetadataOpsEffect> = []
+}
+
+priv fn mcache_pack_batch(
+    purged: Vec<str>,
+    effects: Vec<state.MetadataOpsEffect>,
+    limit: u64,
+) -> MetadataCachePacked {
+    let payload = "["
+    let first = true
+    for i in 0..purged.len() {
+        if !first { payload.push(",") }
+        first = false
+        payload.push("{\"id\":0,\"kind\":\"PurgeHost\",\"scope\":{\"host\":${std.json.encode(purged[i])},\"name\":\"\"}}")
+    }
+    let packed = 0u64
+    let consumed = 0u64
+    let failed: Vec<state.MetadataOpsEffect> = []
+    for i in 0..effects.len() {
+        let encoded = mcache_encode_effect(effects[i])
+        let sep = if first { 0u64 } else { 1u64 }
+        if payload.len() + sep + encoded.len() + 1u64 <= limit {
+            if !first { payload.push(",") }
+            first = false
+            payload.push(encoded)
+            packed += 1u64
+            consumed += 1u64
+        } else if packed == 0u64 && encoded.len() + 2u64 > limit {
+            failed.push(effects[i].clone())
+            consumed += 1u64
+        } else {
+            break
+        }
+    }
+    payload.push("]")
+    let has_payload = !purged.is_empty() || packed > 0u64
+    MetadataCachePacked {
+        payload: move payload,
+        has_payload,
+        consumed,
+        failed: move failed,
+    }
+}
+
+priv fn mcache_fail_dropped_effects(mut cache: state.MetadataOpsCache, effects: Vec<state.MetadataOpsEffect>) {
+    let message = "Metadata cache effect exceeded bridge limit."
+    for i in 0..effects.len() {
+        let effect = effects[i]
+        match effect.kind {
+            .ReadRecord => {
+                let _ = state.metadata_ops_cache_complete_record_read(mut cache, effect.id, .None, true, message)
+            }
+            .WriteRecord => {
+                let reply = protocol.MetadataOpsWriteReply { kind: .Failed }
+                let _ = state.metadata_ops_cache_complete_record_write(mut cache, effect.id, reply, true, message)
+            }
+            .DeleteRecord => {
+                let reply = protocol.MetadataOpsDeleteReply { kind: .Failed }
+                let _ = state.metadata_ops_cache_complete_record_delete(mut cache, effect.id, reply, true, message)
+            }
+            .ReadLegacy => {
+                let _ = state.metadata_ops_cache_complete_legacy_read(
+                    mut cache, effect.id, state.MetadataOpsLegacyReadReply {})
+            }
+            .RemoveLegacyIfMatch => {
+                let _ = state.metadata_ops_cache_complete_legacy_remove(mut cache, effect.id)
+            }
+        }
+    }
+}
+
+/// Drain pending serialized metadata cache effects and host purges for the
+/// browser adapter. Idle frames return `0` without allocating.
+@export("poracode_metadata_cache_effects")
+pub fn metadata_cache_effects(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.metadata_cache_outgoing.is_empty() {
+        let has_work = {
+            let cache = s.model.metadata_cache.view()
+            state.metadata_ops_cache_has_outbox(cache)
+        }
+        if !has_work { return 0u32 }
+        let more_work = false
+        let staged = ""
+        let has_payload = false
+        {
+            let cache = s.model.metadata_cache.view_of_mut()
+            state.metadata_ops_cache_pump_ready(mut cache[0])
+            let purged = state.metadata_ops_cache_purged_hosts(cache[0])
+            let effects = state.metadata_ops_cache_outbox(cache[0])
+            if purged.is_empty() && effects.is_empty() { return 0u32 }
+            let had_purged = !purged.is_empty()
+            let batch = mcache_pack_batch(purged, effects, METADATA_CACHE_REPLY_LIMIT)
+            if had_purged {
+                state.metadata_ops_cache_clear_purged_hosts(mut cache[0])
+            }
+            if batch.consumed > 0u64 {
+                state.metadata_ops_cache_drop_outbox_prefix(mut cache[0], batch.consumed)
+            }
+            if !batch.failed.is_empty() {
+                mcache_fail_dropped_effects(mut cache[0], batch.failed)
+            }
+            more_work = state.metadata_ops_cache_has_outbox(cache[0])
+            has_payload = batch.has_payload
+            staged = move batch.payload
+        }
+        if more_work { invalidate_frame(mut s) }
+        if !has_payload { return 0u32 }
+        s.metadata_cache_outgoing = move staged
+    }
+    let n = s.metadata_cache_outgoing.len()
+    if out.len() >= n {
+        for i in 0..n { out[i] = s.metadata_cache_outgoing.byte(i) }
+        s.metadata_cache_outgoing = ""
+    }
+    n.to_u32()
+}
+
+/// Deliver an adapter reply for one issued effect:
+/// 1 = ReadRecord, 2 = WriteRecord, 3 = DeleteRecord,
+/// 4 = ReadLegacy, 5 = RemoveLegacyIfMatch.
+@export("poracode_metadata_cache_reply")
+pub fn metadata_cache_reply(handle: u64, mode: u32, effect_id: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > METADATA_CACHE_REPLY_LIMIT { return false }
+    let changed = false
+    if mode == 5u32 {
+        let cache = s.model.metadata_cache.view_of_mut()
+        let out = state.metadata_ops_cache_complete_legacy_remove(mut cache[0], effect_id)
+        changed = mcache_has_output(out)
+    } else {
+        let .Ok(text) = try std.text.from_utf8_slice(bytes) else { return false }
+        let root = std.json.Cursor.new(text)
+        let ok = match mode {
+            1u32 => {
+                let .Some(parsed) = mcache_parse_read_reply(root) else { return false }
+                let cache = s.model.metadata_cache.view_of_mut()
+                let out = state.metadata_ops_cache_complete_record_read(
+                    mut cache[0], effect_id, parsed.existing, parsed.failed, parsed.message)
+                changed = mcache_has_output(out)
+                true
+            }
+            2u32 => {
+                let .Some((reply, failed, message)) = mcache_parse_write_reply(root) else { return false }
+                let cache = s.model.metadata_cache.view_of_mut()
+                let out = state.metadata_ops_cache_complete_record_write(
+                    mut cache[0], effect_id, reply, failed, message)
+                changed = mcache_has_output(out)
+                true
+            }
+            3u32 => {
+                let .Some((reply, failed, message)) = mcache_parse_delete_reply(root) else { return false }
+                let cache = s.model.metadata_cache.view_of_mut()
+                let out = state.metadata_ops_cache_complete_record_delete(
+                    mut cache[0], effect_id, reply, failed, message)
+                changed = mcache_has_output(out)
+                true
+            }
+            4u32 => {
+                let .Some(reply) = mcache_parse_legacy_reply(root) else { return false }
+                let cache = s.model.metadata_cache.view_of_mut()
+                let out = state.metadata_ops_cache_complete_legacy_read(
+                    mut cache[0], effect_id, reply)
+                changed = mcache_has_output(out)
+                true
+            }
+            _ => false
+        }
+        if !ok { return false }
+    }
+    if changed { invalidate_frame(mut s) }
+    true
+}
+
+/// Pump one scheduled metadata cache drain for `(host, name)`.
+@export("poracode_metadata_cache_pump")
+pub fn metadata_cache_pump(handle: u64, host: [u8], name: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if host.is_empty() || host.len() > METADATA_CACHE_SCOPE_LIMIT { return false }
+    if name.is_empty() || name.len() > METADATA_CACHE_SCOPE_LIMIT { return false }
+    let .Ok(host_text) = try std.text.from_utf8_slice(host) else { return false }
+    let .Ok(name_text) = try std.text.from_utf8_slice(name) else { return false }
+    let changed = false
+    {
+        let cache = s.model.metadata_cache.view_of_mut()
+        let out = state.metadata_ops_cache_pump(
+            mut cache[0],
+            state.MetadataOpsScope { host: move host_text, name: move name_text },
+        )
+        changed = mcache_has_output(out)
+    }
+    if changed { invalidate_frame(mut s) }
+    changed
+}

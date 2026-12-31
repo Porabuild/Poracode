@@ -1,0 +1,239 @@
+namespace state
+
+priv fn cln_test_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    let rules = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(rules) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-fixture-001"
+    c.endpoint = "https://host.test"
+    c.nonce = "client-fixture"
+    c.grant.access = "token-a"
+    c.scopes = protocol.ALL_SCOPES
+    c.wall_ms = 2000000000000i64
+    move c
+}
+
+priv fn cln_test_connection_with(
+    threads: Vec<Thread>,
+    projects: Vec<Project>,
+) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = cln_test_connection()?
+    c.workspace.threads = threads.clone()
+    c.workspace.projects = projects.clone()
+    c.workspace.index_threads()
+    c.revision += 1
+    move c
+}
+
+priv fn cln_view_panes(s: CommandLifecycle) -> Vec<str> {
+    match s.view.clone() {
+        .Thread { panes, .. } => panes,
+        _ => []
+    }
+}
+
+test "opens the next thread in sidebar order and wraps at the end" {
+    let a = cl_local_thread("a")?
+    let b = cl_local_thread("b")?
+    let c = cl_local_thread("c")?
+    let conn = provide { std.sys.Host } {
+        cln_test_connection_with([a, b, c], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("")
+    s.sort_mode = .Manual
+    assert command_lifecycle_switch_adjacent_project(mut conn, mut s, "b", .Next)
+    assert cln_view_panes(s) == ["c"]
+    assert s.pane_layout.is_none()
+    assert command_lifecycle_switch_adjacent_project(mut conn, mut s, "c", .Next)
+    assert cln_view_panes(s) == ["a"]
+    let .Some(layout) = s.pane_layout.clone() else { assert false; return }
+    assert layout.pane_id == "a" && layout.slot_id == "c"
+}
+
+test "opens the previous thread and wraps at the start" {
+    let a = cl_local_thread("a")?
+    let b = cl_local_thread("b")?
+    let c = cl_local_thread("c")?
+    let conn = provide { std.sys.Host } {
+        cln_test_connection_with([a, b, c], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("")
+    s.sort_mode = .Manual
+    assert command_lifecycle_switch_adjacent_project(mut conn, mut s, "b", .Previous)
+    assert cln_view_panes(s) == ["a"]
+    assert command_lifecycle_switch_adjacent_project(mut conn, mut s, "a", .Previous)
+    assert cln_view_panes(s) == ["c"]
+    let .Some(layout) = s.pane_layout.clone() else { assert false; return }
+    assert layout.pane_id == "c" && layout.slot_id == "a"
+}
+
+test "stays within the current thread's project" {
+    let a = cl_local_thread("a", "p1")?
+    let x = cl_local_thread("x", "p2")?
+    let b = cl_local_thread("b", "p1")?
+    let conn = provide { std.sys.Host } {
+        cln_test_connection_with(
+            [a, x, b],
+            [cl_test_project("p1"), cl_test_project("p2")],
+        )?
+    }
+    let s = command_lifecycle_new("")
+    s.sort_mode = .Manual
+    assert command_lifecycle_switch_adjacent_project(mut conn, mut s, "a", .Next)
+    assert cln_view_panes(s) == ["b"]
+}
+
+test "does nothing when the project has a single thread" {
+    let only = cl_local_thread("only")?
+    let conn = provide { std.sys.Host } {
+        cln_test_connection_with([only], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("")
+    s.sort_mode = .Manual
+    s.view = .Home
+    assert !command_lifecycle_switch_adjacent_project(mut conn, mut s, "only", .Next)
+    assert s.view == SidebarRowsView.Home
+}
+
+test "skips Home threads filed under other workspaces but keeps untagged ones" {
+    let a = cl_test_thread(ClTestThreadSpec { id: "a", project: SIDEBAR_ROWS_HOME_ID.clone(), workspace: "w1" })?
+    let hidden = cl_test_thread(ClTestThreadSpec { id: "hidden", project: SIDEBAR_ROWS_HOME_ID.clone(), workspace: "w2" })?
+    let b = cl_test_thread(ClTestThreadSpec { id: "b", project: SIDEBAR_ROWS_HOME_ID.clone() })?
+    let conn = provide { std.sys.Host } {
+        cln_test_connection_with([a, hidden, b], [])?
+    }
+    let s = command_lifecycle_new("")
+    s.sort_mode = .Manual
+    s.workspaces = [
+        SidebarRowsWorkspace { id: "w1", name: "Work" },
+        SidebarRowsWorkspace { id: "w2", name: "Side" },
+    ]
+    s.active_workspace = "w1"
+    assert command_lifecycle_switch_adjacent_project(mut conn, mut s, "a", .Next)
+    assert cln_view_panes(s) == ["b"]
+}
+
+test "cycles across two projects in flat sidebar order and wraps at the ends" {
+    let a1 = cl_local_thread("a1", "alpha")?
+    let b1 = cl_local_thread("b1", "beta")?
+    let a2 = cl_local_thread("a2", "alpha")?
+    let b2 = cl_local_thread("b2", "beta")?
+    let conn = provide { std.sys.Host } {
+        cln_test_connection_with(
+            [a1, b1, a2, b2], [cl_test_project("alpha"), cl_test_project("beta")],
+        )?
+    }
+    let s = command_lifecycle_new("")
+    s.sort_mode = .Manual
+    s.list_layout = "flat"
+    assert command_lifecycle_switch_adjacent_workspace(mut conn, mut s, "a1", .Next)
+    assert cln_view_panes(s) == ["b1"]
+    assert command_lifecycle_switch_adjacent_workspace(mut conn, mut s, "b2", .Next)
+    assert cln_view_panes(s) == ["a1"]
+    assert command_lifecycle_switch_adjacent_workspace(mut conn, mut s, "a1", .Previous)
+    assert cln_view_panes(s) == ["b2"]
+}
+
+test "respects project order when the grouped-by-project layout is selected" {
+    let a1 = cl_local_thread("a1", "alpha")?
+    let b1 = cl_local_thread("b1", "beta")?
+    let a2 = cl_local_thread("a2", "alpha")?
+    let b2 = cl_local_thread("b2", "beta")?
+    let conn = provide { std.sys.Host } {
+        cln_test_connection_with(
+            [a1, b1, a2, b2], [cl_test_project("alpha"), cl_test_project("beta")],
+        )?
+    }
+    let s = command_lifecycle_new("")
+    s.sort_mode = .Manual
+    s.list_layout = "grouped"
+    assert command_lifecycle_switch_adjacent_workspace(mut conn, mut s, "a2", .Next)
+    assert cln_view_panes(s) == ["b1"]
+}
+
+test "skips archived, auxiliary, disabled-project, and out-of-workspace rows" {
+    let a1 = cl_local_thread("a1", "alpha")?
+    let archived = cl_test_thread(ClTestThreadSpec { id: "archived", project: "alpha", archived: true })?
+    let hidden = cl_local_thread("hidden", "alpha")?
+    let disabled = cl_local_thread("disabled", "disabled")?
+    let foreign = cl_local_thread("foreign", "foreign")?
+    let a2 = cl_local_thread("a2", "alpha")?
+    let b1 = cl_local_thread("b1", "beta")?
+    let conn = provide { std.sys.Host } {
+        cln_test_connection_with(
+            [a1, archived, hidden, disabled, foreign, a2, b1],
+            [
+                cl_test_project("alpha"), cl_test_project("beta"),
+                cl_test_project("disabled", "", true),
+                cl_test_project("foreign", "ws-other"),
+            ],
+        )?
+    }
+    let s = command_lifecycle_new("")
+    s.sort_mode = .Manual
+    s.list_layout = "flat"
+    s.workspaces = [
+        SidebarRowsWorkspace { id: "ws-active", name: "Active" },
+        SidebarRowsWorkspace { id: "ws-other", name: "Other" },
+    ]
+    s.active_workspace = "ws-active"
+    s.hidden = ["hidden"]
+    assert command_lifecycle_switch_adjacent_workspace(mut conn, mut s, "a1", .Next)
+    assert cln_view_panes(s) == ["a2"]
+    assert command_lifecycle_switch_adjacent_workspace(mut conn, mut s, "b1", .Next)
+    assert cln_view_panes(s) == ["a1"]
+}
+
+test "honours the active flat-list project filter" {
+    let a1 = cl_local_thread("a1", "alpha")?
+    let a2 = cl_local_thread("a2", "alpha")?
+    let b1 = cl_local_thread("b1", "beta")?
+    let conn = provide { std.sys.Host } {
+        cln_test_connection_with(
+            [a1, a2, b1], [cl_test_project("alpha"), cl_test_project("beta")],
+        )?
+    }
+    let s = command_lifecycle_new("")
+    s.sort_mode = .Manual
+    s.list_layout = "flat"
+    s.flat_filter = .Some(["alpha"])
+    assert command_lifecycle_switch_adjacent_workspace(mut conn, mut s, "a2", .Next)
+    assert cln_view_panes(s) == ["a1"]
+}
+
+test "does nothing when the workspace has fewer than two valid threads" {
+    let only = cl_local_thread("only", "alpha")?
+    let conn = provide { std.sys.Host } {
+        cln_test_connection_with([only], [cl_test_project("alpha")])?
+    }
+    let s = command_lifecycle_new("")
+    s.sort_mode = .Manual
+    s.list_layout = "flat"
+    s.view = .Home
+    assert !command_lifecycle_switch_adjacent_workspace(mut conn, mut s, "only", .Next)
+    assert s.view == SidebarRowsView.Home
+}
+
+test "adjacent navigation ignores an unknown current thread and keeps the view" {
+    let a = cl_local_thread("a")?
+    let b = cl_local_thread("b")?
+    let conn = provide { std.sys.Host } {
+        cln_test_connection_with([a, b], [cl_test_project("project-1")])?
+    }
+    let s = command_lifecycle_new("")
+    s.sort_mode = .Manual
+    s.view = .Home
+    assert !command_lifecycle_switch_adjacent_project(mut conn, mut s, "missing", .Next)
+    assert s.view == SidebarRowsView.Home
+    let input = CommandLifecycleNavInput {
+        projects: conn.workspace.projects.clone(),
+        threads: conn.workspace.threads.clone(),
+        sort_mode: .Manual,
+        layout: "flat",
+    }
+    assert command_lifecycle_next_in_workspace(input, "missing", .Next).is_none()
+}

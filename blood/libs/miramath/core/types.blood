@@ -6,24 +6,41 @@ priv const MAX_DEPTH: u32 = 48
 priv const MAX_ROWS: u64 = 256
 
 // Stable display-list opcodes. Coordinates are in em, y grows downward.
+/// Display-list opcode carrying formula width, ascent, and descent in em.
 pub const METRICS: u32 = 0
+/// Display-list opcode placing a single math font glyph.
 pub const GLYPH: u32 = 1
+/// Display-list opcode drawing a filled axis-aligned rule rectangle.
 pub const RULE: u32 = 2
+/// Display-list opcode stroking a straight vector line segment.
 pub const LINE: u32 = 3
+/// Display-list opcode stroking a cubic Bezier curve segment.
 pub const CUBIC: u32 = 4
 
 // Math-list tags. Groups link to their leftmost child. Zero is null.
+/// Math-list node tag for a horizontal sequence of child nodes.
 pub const ROW: u32 = 5
+/// Math-list node tag for a numerator-over-denominator fraction.
 pub const FRACTION: u32 = 6
+/// Math-list node tag attaching subscript and/or superscript to a base.
 pub const SCRIPTS: u32 = 7
+/// Math-list node tag for a square or nth root.
 pub const RADICAL: u32 = 8
+/// Math-list node tag for a grid/matrix environment.
 pub const MATRIX: u32 = 9
+/// Math-list node tag for a diacritic accent positioned over a base.
 pub const ACCENT: u32 = 10
+/// Math-list node tag for explicit horizontal spacing.
 pub const SPACE: u32 = 11
+/// Math-list node tag for delimiter-fenced content.
 pub const FENCED: u32 = 12
+/// Math-list node tag for large operators with above/below limits.
 pub const LIMITS: u32 = 13
+/// Math-list node tag for upright embedded text runs.
 pub const TEXT: u32 = 14
+/// Math-list node tag for vertically or horizontally extensible symbols.
 pub const STRETCH: u32 = 15
+/// Math-list node tag for named math operators.
 pub const OPERATOR: u32 = 16
 
 // TeX math atom classes, in spacing-table order.
@@ -37,23 +54,40 @@ priv const PUNCT: u32 = 6
 priv const INNER: u32 = 7
 
 // Font ids match benchmarks/generate.mjs and the public ABI.
+/// Math font id for upright Roman glyphs.
 pub const MAIN: u32 = 0
+/// Math font id for math italic glyphs.
 pub const ITALIC: u32 = 1
+/// Math font id for AMS blackboard and symbol glyphs.
 pub const AMS: u32 = 2
+/// Math font id for calligraphic uppercase glyphs.
 pub const CAL: u32 = 3
+/// Math font id for bold upright glyphs.
 pub const BOLD: u32 = 4
+/// Math font id for text-mode italic glyphs.
 pub const TEXT_ITALIC: u32 = 5
+/// Math font id for Fraktur glyphs.
 pub const FRAKTUR: u32 = 6
+/// Math font id for sans-serif glyphs.
 pub const SANS: u32 = 7
+/// Math font id for monospace glyphs.
 pub const MONO: u32 = 8
+/// Math font id for Size1 delimiter variants.
 pub const SIZE1: u32 = 9
+/// Math font id for Size2 delimiter variants.
 pub const SIZE2: u32 = 10
+/// Math font id for Size3 delimiter variants.
 pub const SIZE3: u32 = 11
+/// Math font id for Size4 delimiter variants.
 pub const SIZE4: u32 = 12
+/// Math font id for bold math italic glyphs.
 pub const BOLD_ITALIC: u32 = 13
+/// Math font id for script glyphs.
 pub const SCRIPT: u32 = 14
+/// Math font id for bold text-italic glyphs.
 pub const MAIN_BOLD_ITALIC: u32 = 15
 priv const AUTO: u32 = 16
+/// Default RGBA tint used to highlight malformed TeX tokens.
 pub const ERROR_COLOR: u32 = 0xcc0000ff
 
 /// Positioned math-list node. Child x and y are relative to the parent

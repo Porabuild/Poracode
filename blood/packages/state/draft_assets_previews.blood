@@ -1,0 +1,325 @@
+/// Pure client draft asset preview lifecycle.
+///
+/// Mirrors the browser preview cache: one object URL per asset path, deferred
+/// load for unwarmed persisted assets, subscriber reference counting, a 30 s
+/// grace release after the last unmount, immediate explicit/reclamation
+/// revocation, and LRU eviction above 64 retained entries that never evicts a
+/// newly warmed path. Asset reads, URL creation/revocation, timers and listener
+/// notifications are ordered typed effects for the UI adapter.
+namespace state
+
+@derive(Copy, Eq)
+pub enum DraftAssetsPreviewEffectKind {
+    ReadAsset
+    CreateObjectUrl
+    RevokeObjectUrl
+    ScheduleReleaseTimer
+    ClearReleaseTimer
+    NotifyListener
+}
+
+pub struct DraftAssetsPreviewEffect {
+    pub kind: DraftAssetsPreviewEffectKind = .ReadAsset
+    pub token: u64 = 0
+    pub timer_token: u64 = 0
+    pub path: str = ""
+    pub url: str = ""
+    pub listener: u64 = 0
+    pub delay_ms: u64 = 0
+    pub asset: protocol.DraftAssetsAsset = protocol.DraftAssetsAsset {}
+}
+
+pub struct DraftAssetsPreviewEntry {
+    pub entry_id: u64 = 0
+    pub path: str = ""
+    pub url: str = ""
+    pub ref_count: u64 = 0
+    pub listeners: Vec<u64> = []
+    pub pending_read: u64 = 0
+    pub pending_create: u64 = 0
+    pub release_timer: u64 = 0
+}
+
+pub struct DraftAssetsPreviewSubscription {
+    pub token: u64 = 0
+    pub path: str = ""
+    pub listener: u64 = 0
+    pub entry_id: u64 = 0
+    pub active: bool = false
+}
+
+pub struct DraftAssetsPreviewRequest {
+    pub accepted: bool = false
+    pub url: str = ""
+    pub pending_token: u64 = 0
+    pub queued_read: bool = false
+}
+
+pub struct DraftAssetsPreviewHook {
+    pub token: u64 = 0
+    pub path: str = ""
+    pub has_path: bool = false
+    pub enabled: bool = false
+    pub listener: u64 = 0
+    pub mounted: bool = false
+    pub rendered_url: str = ""
+}
+
+pub struct DraftAssetsPreviews {
+    pub entries: Vec<DraftAssetsPreviewEntry> = []
+    pub subscriptions: Vec<DraftAssetsPreviewSubscription> = []
+    pub effects: Vec<DraftAssetsPreviewEffect> = []
+    pub next_token: u64 = 0
+    pub next_entry_id: u64 = 0
+    pub create_object_url_available: bool = true
+}
+
+pub fn draft_assets_previews_new() -> DraftAssetsPreviews {
+    DraftAssetsPreviews {}
+}
+
+pub fn draft_assets_previews_set_create_url_available(mut previews: DraftAssetsPreviews,
+    available: bool) {
+    previews.create_object_url_available = available
+}
+
+pub fn draft_assets_previews_take_effects(mut previews: DraftAssetsPreviews)
+    -> Vec<DraftAssetsPreviewEffect> {
+    let out: Vec<DraftAssetsPreviewEffect> = std.mem.replace(mut previews.effects, [])
+    move out
+}
+
+priv fn da_previews_next_token(mut previews: DraftAssetsPreviews) -> u64 {
+    previews.next_token += 1
+    previews.next_token
+}
+
+priv fn da_previews_find(previews: DraftAssetsPreviews, path: str) -> Option<u64> {
+    for i in 0..previews.entries.len() {
+        if previews.entries[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+priv fn da_previews_touch(mut previews: DraftAssetsPreviews, path: str) {
+    match da_previews_find(previews, path) {
+        .Some(index) => {
+            let entry = previews.entries[index].clone()
+            let _ = previews.entries.try_remove(index)
+            previews.entries.push(entry)
+        }
+        .None => ()
+    }
+}
+
+priv fn da_previews_get_or_create(mut previews: DraftAssetsPreviews, path: str) -> u64 {
+    match da_previews_find(previews, path) {
+        .Some(index) => {
+            let entry = previews.entries[index].clone()
+            let _ = previews.entries.try_remove(index)
+            previews.entries.push(entry)
+            previews.entries.len() - 1
+        }
+        .None => {
+            previews.next_entry_id += 1
+            let id = previews.next_entry_id
+            previews.entries.push(DraftAssetsPreviewEntry {
+                entry_id: id,
+                path: path.clone()
+            })
+            previews.entries.len() - 1
+        }
+    }
+}
+
+priv fn da_previews_clear_timer(mut previews: DraftAssetsPreviews, path: str) {
+    match da_previews_find(previews, path) {
+        .Some(index) => {
+            let timer = previews.entries[index].release_timer
+            if timer != 0 {
+                previews.entries[index].release_timer = 0
+                let path_out = previews.entries[index].path.clone()
+                previews.effects.push(DraftAssetsPreviewEffect {
+                    kind: .ClearReleaseTimer,
+                    timer_token: timer,
+                    path: move path_out
+                })
+            }
+        }
+        .None => ()
+    }
+}
+
+priv fn da_previews_schedule_grace(mut previews: DraftAssetsPreviews, path: str) {
+    da_previews_clear_timer(mut previews, path)
+    match da_previews_find(previews, path) {
+        .Some(index) => {
+            let token = da_previews_next_token(mut previews)
+            previews.entries[index].release_timer = token
+            let path_out = previews.entries[index].path.clone()
+            previews.effects.push(DraftAssetsPreviewEffect {
+                kind: .ScheduleReleaseTimer,
+                timer_token: token,
+                path: move path_out,
+                delay_ms: protocol.DRAFT_ASSETS_PREVIEW_GRACE_MS
+            })
+        }
+        .None => ()
+    }
+}
+
+priv fn da_previews_prune_idle(mut previews: DraftAssetsPreviews, path: str) {
+    match da_previews_find(previews, path) {
+        .Some(index) => {
+            let idle = previews.entries[index].ref_count == 0 &&
+                previews.entries[index].url.is_empty() &&
+                previews.entries[index].pending_read == 0 &&
+                previews.entries[index].pending_create == 0 &&
+                previews.entries[index].listeners.is_empty()
+            if idle {
+                let timer = previews.entries[index].release_timer
+                if timer != 0 {
+                    let path_out = previews.entries[index].path.clone()
+                    previews.effects.push(DraftAssetsPreviewEffect {
+                        kind: .ClearReleaseTimer,
+                        timer_token: timer,
+                        path: move path_out
+                    })
+                }
+                let _ = previews.entries.try_remove(index)
+            }
+        }
+        .None => ()
+    }
+}
+
+/// Clear any grace timer, invalidate pending work, optionally remove a mounted
+/// entry only on full reset, revoke its URL and notify every attached listener.
+priv fn da_previews_revoke_entry(mut previews: DraftAssetsPreviews, path: str,
+    remove_even_with_listeners: bool) {
+    match da_previews_find(previews, path) {
+        .Some(index) => {
+            let entry = previews.entries[index].clone()
+            if entry.release_timer != 0 {
+                previews.effects.push(DraftAssetsPreviewEffect {
+                    kind: .ClearReleaseTimer,
+                    timer_token: entry.release_timer,
+                    path: entry.path.clone()
+                })
+            }
+            if remove_even_with_listeners || entry.listeners.is_empty() {
+                let _ = previews.entries.try_remove(index)
+            } else {
+                previews.entries[index].release_timer = 0
+                previews.entries[index].pending_read = 0
+                previews.entries[index].pending_create = 0
+                previews.entries[index].url = ""
+            }
+            if !entry.url.is_empty() {
+                previews.effects.push(DraftAssetsPreviewEffect {
+                    kind: .RevokeObjectUrl,
+                    path: entry.path.clone(),
+                    url: entry.url.clone()
+                })
+            }
+            for listener in entry.listeners {
+                previews.effects.push(DraftAssetsPreviewEffect {
+                    kind: .NotifyListener,
+                    listener: listener,
+                    path: entry.path.clone(),
+                    url: ""
+                })
+            }
+        }
+        .None => ()
+    }
+}
+
+/// Pure snapshot read for subscribers and initial hook render; never starts a
+/// read, creates an entry, or schedules a timer.
+pub fn draft_assets_previews_resolve(previews: DraftAssetsPreviews, path: str) -> str {
+    match da_previews_find(previews, path) {
+        .Some(index) => previews.entries[index].url.clone(),
+        .None => ""
+    }
+}
+
+/// Subscribe one listener to a client asset path. Non-asset paths return an
+/// inactive subscription with no effects, matching the noop store subscriber.
+pub fn draft_assets_previews_subscribe(mut previews: DraftAssetsPreviews, path: str,
+    listener: u64) -> DraftAssetsPreviewSubscription {
+    if !protocol.draft_delivery_is_client_asset(path) {
+        return DraftAssetsPreviewSubscription {}
+    }
+    let index = da_previews_get_or_create(mut previews, path)
+    let entry_id = previews.entries[index].entry_id
+    da_previews_clear_timer(mut previews, path)
+    match da_previews_find(previews, path) {
+        .Some(current) => {
+            previews.entries[current].ref_count += 1
+            if !previews.entries[current].listeners.contains(listener) {
+                previews.entries[current].listeners.push(listener)
+            }
+        }
+        .None => return DraftAssetsPreviewSubscription {}
+    }
+    let token = da_previews_next_token(mut previews)
+    previews.subscriptions.push(DraftAssetsPreviewSubscription {
+        token: token,
+        path: path.clone(),
+        listener: listener,
+        entry_id: entry_id,
+        active: true
+    })
+    DraftAssetsPreviewSubscription {
+        token: token,
+        path: path.clone(),
+        listener: listener,
+        entry_id: entry_id,
+        active: true
+    }
+}
+
+/// Unsubscribe one subscription token idempotently. The entry is pruned when
+/// idle, or starts its 30 s grace retention when a URL remains.
+pub fn draft_assets_previews_unsubscribe(mut previews: DraftAssetsPreviews, token: u64) -> bool {
+    if token == 0 { return false }
+    let sub_index: Option<u64> = .None
+    for i in 0..previews.subscriptions.len() {
+        if previews.subscriptions[i].token == token && previews.subscriptions[i].active {
+            sub_index = .Some(i)
+            break
+        }
+    }
+    let .Some(index) = sub_index else { return false }
+    previews.subscriptions[index].active = false
+    let path = previews.subscriptions[index].path.clone()
+    let listener = previews.subscriptions[index].listener
+    let entry_id = previews.subscriptions[index].entry_id
+    match da_previews_find(previews, path) {
+        .Some(current) => {
+            if previews.entries[current].entry_id != entry_id { return true }
+            for j in 0..previews.entries[current].listeners.len() {
+                if previews.entries[current].listeners[j] == listener {
+                    let _ = previews.entries[current].listeners.try_remove(j)
+                    break
+                }
+            }
+            if previews.entries[current].ref_count > 0 {
+                previews.entries[current].ref_count -= 1
+            }
+            if previews.entries[current].ref_count > 0 { return true }
+            let has_url = !previews.entries[current].url.is_empty()
+            let pending = previews.entries[current].pending_read != 0 ||
+                previews.entries[current].pending_create != 0
+            let no_listeners = previews.entries[current].listeners.is_empty()
+            if !has_url && !pending && no_listeners {
+                da_previews_prune_idle(mut previews, path)
+                return true
+            }
+            if has_url { da_previews_schedule_grace(mut previews, path) }
+            true
+        }
+        .None => true
+    }
+}

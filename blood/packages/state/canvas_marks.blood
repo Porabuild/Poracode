@@ -1,0 +1,236 @@
+namespace state
+
+/// Height of one unwrapped canvas text line as a multiple of the text size.
+pub const CANVAS_TEXT_LINE_HEIGHT: f64 = 1.25
+/// Font weight used when the canvas renders annotation text.
+pub const CANVAS_TEXT_WEIGHT: u64 = 600
+
+/// A point in natural image pixels.
+@derive(Copy, Eq)
+pub struct CanvasPoint {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+}
+
+/// Natural image dimensions in pixels.
+@derive(Copy, Eq)
+pub struct CanvasImageSize {
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+}
+
+/// An axis-aligned rectangle in natural image pixels.
+@derive(Copy, Eq)
+pub struct CanvasRect {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+}
+
+/// Annotation tool selected in the image canvas editor.
+@derive(Copy, Eq)
+pub enum CanvasTool { Pen, Arrow, Rectangle, Text, Prompt }
+
+/// An annotation drawn over an image. Every coordinate and size is in natural
+/// image pixels.
+@derive(Eq)
+pub enum CanvasMark {
+    Pen { color: str, width: f64, points: Vec<CanvasPoint> }
+    Arrow { color: str, width: f64, from: CanvasPoint, to: CanvasPoint }
+    Rectangle { color: str, width: f64, from: CanvasPoint, to: CanvasPoint }
+    Text { color: str, size: f64, at: CanvasPoint, text: str }
+}
+
+/// A numbered prompt box over part of the image, in natural image pixels.
+/// Attaching sends the pixels inside it together with the prompt.
+@derive(Eq)
+pub struct CanvasArea {
+    pub id: str
+    pub prompt: str
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+}
+
+/// Wrapped text layout positioned inside the image.
+@derive(Eq)
+pub struct CanvasTextLayout {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub width: f64 = 0.0
+    pub lines: Vec<str> = []
+}
+
+/// A regular expression-free split on `\n` that preserves empty lines and a
+/// trailing empty segment, matching `text.split("\n")`.
+priv fn canvas_marks_split_lines(text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) == 10 {
+            lines.push(text[start..i].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    lines.push(text[start..text.len()].clone())
+    move lines
+}
+
+/// Whether every scalar in `text` is a JavaScript regular-expression space.
+/// The empty string counts as all spaces, matching `/^\s*$/`.
+priv fn canvas_marks_all_space(text: str) -> bool {
+    for cp in text.chars() {
+        if !protocol.js_space(cp) { return false }
+    }
+    true
+}
+
+/// Tokenizes one line like `line.split(/(\s+)/)`: maximal whitespace runs are
+/// captured, and empty segments before a leading run or after a trailing run
+/// are preserved.
+priv fn canvas_marks_line_tokens(line: str) -> Vec<str> {
+    let tokens: Vec<str> = []
+    if line.is_empty() {
+        tokens.push("")
+        return move tokens
+    }
+    let pos = 0u64
+    while pos < line.len() {
+        let scan = pos
+        while scan < line.len() {
+            let step = std.text.decode_char(line, scan)
+            if protocol.js_space(step.c) { break }
+            scan += step.len
+        }
+        if scan >= line.len() {
+            tokens.push(line[pos..line.len()].clone())
+            return move tokens
+        }
+        tokens.push(line[pos..scan].clone())
+        let whitespace_start = scan
+        let end = scan
+        while end < line.len() {
+            let step = std.text.decode_char(line, end)
+            if !protocol.js_space(step.c) { break }
+            end += step.len
+        }
+        tokens.push(line[whitespace_start..end].clone())
+        pos = end
+    }
+    tokens.push("")
+    move tokens
+}
+
+/// Wraps one line at `width`, keeping whitespace runs hanging past the edge
+/// and splitting a word wider than the available room.
+priv fn canvas_marks_wrap_line(line: str, width: f64, measure: str -> f64) -> Vec<str> {
+    let wrapped: Vec<str> = []
+    let current = ""
+    let tokens = canvas_marks_line_tokens(line)
+    for token in tokens {
+        let candidate = "${current}${token}"
+        if measure(candidate) <= width {
+            current.push(token)
+            continue
+        }
+        if canvas_marks_all_space(token) {
+            current.push(token)
+            continue
+        }
+        if !canvas_marks_all_space(current) {
+            wrapped.push(current.clone())
+            current = ""
+        }
+        let j = 0u64
+        while j < token.len() {
+            let step = std.text.decode_char(token, j)
+            let next = j + step.len
+            let piece = token[j..next]
+            let combined = "${current}${piece}"
+            if !current.is_empty() && measure(combined) > width {
+                wrapped.push(current.clone())
+                current = ""
+            }
+            current.push(piece)
+            j = next
+        }
+    }
+    wrapped.push(current)
+    move wrapped
+}
+
+/// Wraps text at the image's right edge and moves its block back inside the
+/// image. The text field being typed in and the drawn mark share this layout,
+/// so committing text does not move it. `measure` returns a token's pixel
+/// width with the active canvas font.
+pub fn canvas_layout_text(
+    text: str,
+    at: CanvasPoint,
+    size: f64,
+    image: CanvasImageSize,
+    measure: str -> f64,
+) -> CanvasTextLayout {
+    let min_width = canvas_marks_js_min(image.width, size * 6.0)
+    let x = canvas_marks_js_max(0.0, canvas_marks_js_min(at.x, image.width - min_width))
+    let width = image.width - x
+    let lines: Vec<str> = []
+    let source_lines = canvas_marks_split_lines(text)
+    for line in source_lines {
+        let wrapped = canvas_marks_wrap_line(line, width, measure)
+        for item in wrapped { lines.push(item.clone()) }
+    }
+    let height = lines.len().to_f64() * size * CANVAS_TEXT_LINE_HEIGHT
+    let y = canvas_marks_js_max(0.0, canvas_marks_js_min(at.y, image.height - height))
+    CanvasTextLayout { x, y, width, lines: move lines }
+}
+
+/// Converts a pointer position in viewport CSS pixels into natural image
+/// pixels for a canvas drawn at `scale` with its top-left at `(left, top)`.
+pub fn canvas_image_point(
+    client_x: f64,
+    client_y: f64,
+    left: f64,
+    top: f64,
+    scale: f64,
+) -> CanvasPoint {
+    CanvasPoint { x: (client_x - left) / scale, y: (client_y - top) / scale }
+}
+
+/// The whole natural image pixels between two corners, or `None` when no
+/// pixel lies inside the image. Coordinates are clipped to the image bounds
+/// and covered pixels are rounded outwards in any drag direction.
+pub fn canvas_area_bounds(from: CanvasPoint, to: CanvasPoint, image: CanvasImageSize) -> Option<CanvasRect> {
+    let x = canvas_marks_js_max(0.0, std.f64.floor(canvas_marks_js_min(from.x, to.x)))
+    let y = canvas_marks_js_max(0.0, std.f64.floor(canvas_marks_js_min(from.y, to.y)))
+    let width = canvas_marks_js_min(image.width, std.f64.ceil(canvas_marks_js_max(from.x, to.x))) - x
+    let height = canvas_marks_js_min(image.height, std.f64.ceil(canvas_marks_js_max(from.y, to.y))) - y
+    if width > 0.0 && height > 0.0 {
+        return .Some(CanvasRect { x, y, width, height })
+    }
+    .None
+}
+
+/// The smallest area containing `point`; edges are inclusive and equal-sized
+/// overlapping areas keep their input order.
+pub fn canvas_area_at(areas: Vec<CanvasArea>, point: CanvasPoint) -> Option<CanvasArea> {
+    let found = false
+    let best = 0u64
+    let best_pixels = 0.0
+    for i in 0..areas.len() {
+        let area = areas[i]
+        if point.x >= area.x && point.y >= area.y &&
+            point.x <= area.x + area.width && point.y <= area.y + area.height {
+            let pixels = area.width * area.height
+            if !found || pixels < best_pixels {
+                found = true
+                best = i
+                best_pixels = pixels
+            }
+        }
+    }
+    if found { .Some(areas[best].clone()) } else { .None }
+}

@@ -1,0 +1,195 @@
+namespace state
+
+/// The host moves a folder on disable. Neither its absolute path nor its
+/// entry ID survives a toggle. Length prefixes keep host-supplied components
+/// distinct even for project IDs and Windows paths containing delimiters.
+priv fn skill_toggle_key(target:str, skill:protocol.SkillEntry) -> str {
+    let identity = "${target.len()}:$target"
+    identity.push("${skill.scope.len()}:${skill.scope}${skill.origin.len()}:${skill.origin}")
+    identity.push("${skill.provider_id.len()}:${skill.provider_id}${skill.root_path.len()}:${skill.root_path}")
+    identity.push("${skill.folder_name.len()}:${skill.folder_name}${skill.name.len()}:${skill.name}")
+    move identity
+}
+
+priv fn toggle_destination_matches(p:SkillPage, job:SkillToggle) -> bool {
+    p.active && p.target.id == job.destination && p.target.location == job.location && p.target.wsl == job.wsl
+}
+
+/// Optimistically flip a mutable skill and serialize writes per logical row.
+pub fn SkillPage.toggle(mut p:SkillPage, mut c:Connection, skill:protocol.SkillEntry, workspace:Workspace) -> bool {
+    if !skill.mutable || skill.id.is_empty() { return false }
+    let target = skill_resolve_target(p.destination,workspace,p.discovered)
+    if !p.active || !p.owns(c) || !c.can_call("setSkillEnabled") || target.id != p.target.id ||
+        target.scope != skill.scope || target.location != p.target.location || target.wsl != p.target.wsl {
+        p.failure = "Couldn't update the skill."
+        p.revision += 1
+        return false
+    }
+    let desired = !p.effective(skill)
+    let key = skill_toggle_key(p.target.id,skill)
+    let locate = false
+    let seq = p.seq + 1
+    p.seq = seq
+    if (p.overrides.find_index { item => item.key == key }) is .Some(i) {
+        locate = true
+        p.overrides[i].enabled = desired
+        p.overrides[i].seq = seq
+    } else {
+        p.overrides.push(SkillOverride { key:key.clone(), enabled:desired, seq })
+    }
+    p.toggles.push(SkillToggle {
+        key:key, path:skill.absolute_path.clone(), locate, enabled:desired, seq
+        destination:p.target.id.clone(), location:p.target.location.clone(), wsl:p.target.wsl.clone()
+    })
+    p.revision += 1
+    p.send_toggles(mut c)
+    true
+}
+
+priv fn toggle_active(p:SkillPage, key:str) -> bool {
+    for job in p.toggles {
+        if job.key == key && job.ticket != 0 { return true }
+    }
+    false
+}
+
+priv fn latest_toggle_seq(p:SkillPage, key:str) -> u64 {
+    let latest = 0u64
+    for job in p.toggles {
+        if job.key == key && job.seq > latest { latest = job.seq }
+    }
+    latest
+}
+
+priv fn remove_override_seq(mut p:SkillPage, key:str, seq:u64) {
+    if (p.overrides.find_index { item => item.key == key }) is .Some(i) {
+        if p.overrides[i].seq == seq { let _ = p.overrides.try_remove(i) }
+    }
+}
+
+priv fn skill_toggle_path(job:SkillToggle,scan:protocol.SkillScan) -> Option<str> {
+    let found = ""
+    for row in scan.skills {
+        if row.scope.is_empty() || skill_toggle_key(job.destination,row) != job.key { continue }
+        // Never pick the first from two conflicting enabled/disabled folders.
+        if !found.is_empty() || !row.mutable || row.absolute_path.is_empty() || (job.enabled && !row.valid) {
+            return .None
+        }
+        found = row.absolute_path.clone()
+    }
+    if found.is_empty() { return .None }
+    .Some(move found)
+}
+
+priv fn toggle_failed(mut p:SkillPage,mut c:Connection,job:SkillToggle) {
+    p.failure = "Couldn't update the skill."
+    remove_override_seq(mut p,job.key,job.seq)
+    // An earlier change may already be durable. Reconcile from the host
+    // instead of rolling the visible row back to the original, now stale path.
+    if (job.locate || job.resolved) && toggle_destination_matches(p,job) && job.seq == latest_toggle_seq(p,job.key) {
+        let _ = p.reload(mut c)
+    }
+    p.revision += 1
+}
+
+priv fn SkillPage.send_toggles(mut p:SkillPage, mut c:Connection) {
+    let i = 0u64
+    while i < p.toggles.len() {
+        if p.toggles[i].ticket != 0 || toggle_active(p, p.toggles[i].key) {
+            i += 1
+            continue
+        }
+        let job = p.toggles[i].clone()
+        let result:Option<u64> = if !toggle_destination_matches(p,job) || !c.can_call("setSkillEnabled") {
+            .None
+        } else if job.locate {
+            try c.call("scanSkills",protocol.skill_scan_payload(job.location,job.wsl))
+        } else {
+            let body = protocol.skill_toggle_payload(job.path,job.enabled,job.location,job.wsl)
+            try c.call("setSkillEnabled",body)
+        }
+        if result is .Some(token) {
+            p.toggles[i].ticket = token
+            i += 1
+        } else {
+            toggle_failed(mut p,mut c,job)
+            let _ = p.toggles.try_remove(i)
+        }
+    }
+}
+
+/// A queued click must resolve the folder against the same authority. This
+/// lookup is private so the visible switch retains its optimistic state.
+/// Only the final committed write requests a visible page refresh.
+priv fn SkillPage.publish_toggle(mut p:SkillPage, mut c:Connection, index:u64) -> bool {
+    let job = p.toggles[index].clone()
+    let .Some(reply) = c.receipt(job.ticket) else { return false }
+    if !toggle_destination_matches(p,job) {
+        let _ = p.toggles.try_remove(index)
+        remove_override_seq(mut p,job.key,job.seq)
+        return true
+    }
+    if reply.ok() && job.locate {
+        let parsed:Option<protocol.SkillScan> = try protocol.skill_scan(reply.data)
+        if parsed is .Some(scan) && skill_toggle_path(job,scan) is .Some(path) {
+            p.toggles[index].path = move path
+            p.toggles[index].ticket = 0
+            p.toggles[index].locate = false
+            p.toggles[index].resolved = true
+            return true
+        }
+    }
+    if !reply.ok() || job.locate {
+        toggle_failed(mut p,mut c,job)
+    } else if job.seq == latest_toggle_seq(p,job.key) {
+        if p.reload(mut c) {
+            p.settles.push(SkillSettle { key:job.key.clone(), seq:job.seq })
+        } else {
+            remove_override_seq(mut p,job.key,job.seq)
+        }
+    }
+    let _ = p.toggles.try_remove(index)
+    p.revision += 1
+    true
+}
+
+/// Process a scan reply if it still belongs to the active authority and run.
+pub fn SkillPage.publish_scan(mut p:SkillPage, mut c:Connection) {
+    if p.scan_token == 0 { return }
+    let token = p.scan_token
+    if !p.owns(c) { return }
+    let .Some(reply) = c.receipt(token) else { return }
+    p.scan_token = 0
+    p.loading = false
+    let key = p.scan_key.clone()
+    if reply.ok() {
+        let parsed:Option<protocol.SkillScan> = try protocol.skill_scan(reply.data)
+        if parsed is .Some(scan) {
+            skill_page_skill_store_cache(mut p, key, scan.clone())
+            p.scan = .Some(move scan)
+            p.scan_target = p.destination.clone()
+            p.error = false
+        } else {
+            p.error = true
+        }
+    } else {
+        p.error = true
+    }
+    for i in 0..p.settles.len() {
+        let key = p.settles[i].key.clone()
+        let seq = p.settles[i].seq
+        remove_override_seq(mut p, key, seq)
+    }
+    p.settles.clear()
+    p.revision += 1
+}
+
+pub fn SkillPage.process_toggles(mut p:SkillPage, mut c:Connection) {
+    if p.toggles.is_empty() || !p.owns(c) { return }
+    let i = 0u64
+    while i < p.toggles.len() {
+        if p.toggles[i].ticket != 0 && p.publish_toggle(mut c, i) { continue }
+        i += 1
+    }
+    p.send_toggles(mut c)
+}

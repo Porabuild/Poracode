@@ -1,0 +1,126 @@
+namespace protocol
+
+priv fn tpp_task_json(id: str, kind: str, description: str, extra: str = "") -> str {
+    "{\"taskId\":${std.json.encode(id)},\"kind\":${std.json.encode(kind)},\"description\":${std.json.encode(description)}$extra}"
+}
+
+test "task progress parses bounded background tasks, actions and outputs and rejects malformed data" {
+    let stop_json = "{\"id\":\"stop.v1\",\"payload\":{\"token\":\"t1\",\"taskId\":\"build\"}}"
+    let output_json = "{\"id\":\"out.v1\",\"payload\":{\"run\":\"o1\"}}"
+    let raw = "{\"taskId\":\"build\",\"kind\":\"command\",\"category\":\"monitor\",\"description\":\"Build\",\"command\":\"pnpm build\",\"startedAt\":1000,\"lastProgressAt\":1500,\"progress\":\"Compiling\",\"stopAction\":$stop_json,\"outputAction\":$output_json,\"unknown\":true}"
+    let parsed = task(std.json.Cursor.new(raw))?
+    assert parsed.task_id == "build" && parsed.kind == "command"
+    let .Some(category) = parsed.category.clone() else { assert false; return }
+    assert category == "monitor"
+    let .Some(command) = parsed.command.clone() else { assert false; return }
+    assert command == "pnpm build"
+    let .Some(started) = parsed.started_at else { assert false; return }
+    let .Some(progressed) = parsed.last_progress_at else { assert false; return }
+    assert started == 1000.0 && progressed == 1500.0
+    let .Some(progress) = parsed.progress.clone() else { assert false; return }
+    assert progress == "Compiling"
+    let .Some(stop) = parsed.stop_action.clone() else { assert false; return }
+    assert task_action_key(stop) == "[\"stop.v1\",[[\"taskId\",\"build\"],[\"token\",\"t1\"]]]"
+    let .Some(output) = parsed.output_action.clone() else { assert false; return }
+    assert output.id == "out.v1"
+    let legacy = task(std.json.Cursor.new(
+        "{\"taskId\":\"old\",\"kind\":\"other\",\"description\":\"Legacy task\"}"))?
+    assert legacy.category.is_none() && legacy.command.is_none() && legacy.started_at.is_none()
+    assert legacy.last_progress_at.is_none() && legacy.progress.is_none()
+    assert legacy.stop_action.is_none() && legacy.output_action.is_none()
+}
+
+test "task progress action keys sort opaque payload fields and keep request shape" {
+    let action = TaskAction {
+        id: "a"
+        payload: [
+            TaskActionField { key: "b", value: "2" },
+            TaskActionField { key: "a", value: "1" }
+        ]
+    }
+    assert task_action_key(action) == "[\"a\",[[\"a\",\"1\"],[\"b\",\"2\"]]]"
+    assert task_action_request("thread-1", action) == "{\"threadId\":\"thread-1\",\"actionId\":\"a\",\"payload\":{\"a\":\"1\",\"b\":\"2\"}}"
+    let empty = TaskAction { id: "out" }
+    assert task_action_key(empty) == "[\"out\",[]]"
+    assert task_action_request("t", empty) == "{\"threadId\":\"t\",\"actionId\":\"out\",\"payload\":{}}"
+}
+
+test "task progress truncation stays on UTF-16 boundaries and bounded parsers reject malformed rows" {
+    let high = "${std.text.repeat("a", 511)}😀"
+    assert utf16_len(high) == 513
+    let clipped = task_progress_truncate_utf16(high, 512)
+    assert clipped.len() == 511 && utf16_len(clipped) == 511
+    assert task_progress_truncate_utf16("a😀b", 2) == "a"
+    assert task_progress_truncate_utf16("a😀b", 3) == "a😀"
+    assert task_progress_truncate_utf16("abc", 2) == "ab"
+    assert task_progress_truncate_utf16("abc", 0).is_empty()
+
+    for bad in [
+        "[]",
+        "{}",
+        "{\"kind\":\"command\",\"description\":\"x\"}",
+        "{\"taskId\":\"\",\"kind\":\"command\",\"description\":\"x\"}",
+        "{\"taskId\":\"x\",\"kind\":\"bogus\",\"description\":\"x\"}",
+        "{\"taskId\":\"x\",\"kind\":\"command\",\"description\":null}",
+        "{\"taskId\":\"x\",\"kind\":\"command\",\"description\":\"x\",\"category\":\"bogus\"}",
+        "{\"taskId\":\"x\",\"kind\":\"command\",\"description\":\"x\",\"startedAt\":-1}",
+        "{\"taskId\":\"x\",\"kind\":\"command\",\"description\":\"x\",\"startedAt\":\"1\"}",
+        "{\"taskId\":\"x\",\"kind\":\"command\",\"description\":\"x\",\"stopAction\":null}",
+        "{\"taskId\":\"x\",\"kind\":\"command\",\"description\":\"x\",\"stopAction\":{\"id\":\"\",\"payload\":{}}}",
+        "{\"taskId\":\"x\",\"kind\":\"command\",\"description\":\"x\",\"outputAction\":{\"id\":\"o\",\"payload\":{\"k\":1}}}"
+    ] {
+        let rejected: Option<Task> = try task(std.json.Cursor.new(bad))
+        assert rejected.is_none()
+    }
+    let long_command = tpp_task_json("x", "command", "x",
+        ",\"command\":${std.json.encode(std.text.repeat("c", 16385))}")
+    let rejected_command: Option<Task> = try task(std.json.Cursor.new(long_command))
+    assert rejected_command.is_none()
+    let long_progress = tpp_task_json("x", "command", "x",
+        ",\"progress\":${std.json.encode(std.text.repeat("p", 4097))}")
+    let rejected_progress: Option<Task> = try task(std.json.Cursor.new(long_progress))
+    assert rejected_progress.is_none()
+
+    let list = task_list_payload("[${tpp_task_json("a", "command", "A")},${tpp_task_json("b", "other", "B")}]")?
+    assert list.len() == 2 && list[0].task_id == "a" && list[1].kind == "other"
+    let rejected_list: Option<Vec<Task>> = try task_list_payload("[{\"taskId\":\"a\"}]")
+    assert rejected_list.is_none()
+    let rejected_array: Option<Vec<Task>> = try task_list_payload("{}")
+    assert rejected_array.is_none()
+
+    let valid_output = task_output(
+        "{\"output\":\"  \\n\\t\",\"totalBytes\":4,\"truncated\":true}")?
+    assert valid_output.output == "  \n\t" && valid_output.total_bytes == 4 && valid_output.truncated
+    for bad in [
+        "{\"output\":\"\",\"totalBytes\":0}",
+        "{\"output\":42,\"totalBytes\":6,\"truncated\":false}",
+        "{\"output\":\"x\",\"totalBytes\":-1,\"truncated\":false}",
+        "{\"output\":\"x\",\"totalBytes\":1.5,\"truncated\":false}",
+        "{\"output\":\"x\",\"totalBytes\":9007199254740992,\"truncated\":false}",
+        "{\"output\":\"x\",\"totalBytes\":1,\"truncated\":\"no\"}",
+        "[]"
+    ] {
+        let rejected_output: Option<TaskOutput> = try task_output(bad)
+        assert rejected_output.is_none()
+    }
+    let too_long = "{\"output\":${std.json.encode(std.text.repeat("o", 16385))},\"totalBytes\":1,\"truncated\":false}"
+    let rejected_long: Option<TaskOutput> = try task_output(too_long)
+    assert rejected_long.is_none()
+
+    let finished = finished_task(std.json.Cursor.new(
+        "{\"id\":\"ok:1\",\"taskId\":\"ok\",\"kind\":\"command\",\"category\":\"bogus\",\"description\":${std.json.encode(high)},\"command\":${std.json.encode(std.text.repeat("x", 1500))},\"startedAt\":\"bad\",\"finishedAt\":100,\"lastProgressAt\":-5,\"progress\":\"p\",\"status\":\"completed\",\"stopAction\":{\"id\":\"drop\",\"payload\":{}}}"))?
+    assert finished.id == "ok:1" && finished.category.is_none() && finished.started_at.is_none()
+    assert finished.last_progress_at.is_none() && finished.status == "completed"
+    assert utf16_len(finished.description) == 511
+    let .Some(cmd) = finished.command.clone() else { assert false; return }
+    assert cmd.len() == 1024
+    for bad in [
+        "{\"id\":\"\",\"taskId\":\"x\",\"kind\":\"command\",\"description\":\"x\",\"finishedAt\":1,\"status\":\"completed\"}",
+        "{\"id\":\"a\",\"taskId\":\"x\",\"kind\":\"bogus\",\"description\":\"x\",\"finishedAt\":1,\"status\":\"completed\"}",
+        "{\"id\":\"a\",\"taskId\":\"x\",\"kind\":\"command\",\"description\":\"x\",\"finishedAt\":-1,\"status\":\"completed\"}",
+        "{\"id\":\"a\",\"taskId\":\"x\",\"kind\":\"command\",\"description\":\"x\",\"finishedAt\":1,\"status\":\"running\"}"
+    ] {
+        let rejected_finished: Option<FinishedTask> = try finished_task(std.json.Cursor.new(bad))
+        assert rejected_finished.is_none()
+    }
+}

@@ -1,0 +1,304 @@
+/// Pull-request question chat controller. Binds `state.PrAskSession` to the
+/// selected PR review, loads its transcript through `AuxTranscript`, sends
+/// launch/follow-up/interrupt requests through `Connection` and handles
+/// "Open as thread".
+namespace ui_app
+
+pub enum PrAskAction {
+    Open
+    Close
+    Edit { generation: u64, change: ui.FieldChange }
+    Submit
+    AskWithContext { prompt: str, context: str }
+    Retry
+    Stop
+    OpenAsThread
+    RetryHistory
+}
+
+pub struct PrAskUi {
+    pub session: state.PrAskSession = state.PrAskSession.new()
+    pub transcript: AuxTranscript = AuxTranscript {}
+    pub doc: poraui.TextAreaState = poraui.TextAreaState.new("")
+    pub generation: u64 = 1
+    pub synced_key: str = ""
+    pub last_pr_rev: u64 = 0
+    pub last_conn_rev: u64 = 0
+    pub last_model_rev: u64 = 0
+    pub last_open: bool = false
+    pub last_thread_id: str = ""
+    pub pending_seq: u64 = 0
+    pub pending_text: str = ""
+    pub pending_msg_id: str = ""
+    pub interrupt_token: u64 = 0
+    pub interrupt_host: str = ""
+    pub interrupt_epoch: u64 = 0
+    pub interrupt_client: str = ""
+    pub notice: str = ""
+}
+
+pub fn Model.pr_ask_open(s: Model) -> bool {
+    s.pullreq.view().open && s.pullreq.view().selected && s.pr_ask.session.open
+}
+
+pub fn pr_ask_prompt_id(s: Model, surface_kind: u64) -> ui.Id {
+    let root = ui.Id.root().child("surface")
+    let host = if surface_kind == 2 {
+        root.child("pullreq").child("compact").child("pr-ask-page")
+    } else if surface_kind == 1 {
+        root.child("pr-ask-drawer").child("place").child("panel").child("pr-ask-panel")
+    } else {
+        root.child("pullreq").child("desktop").child("pr-ask-panel")
+    }
+    host.child("body").child("compose").child("card").child("entry").index(s.pr_ask.generation).child("prompt")
+}
+
+pub fn Model.is_pr_ask_input(s: Model, id: ui.Id) -> bool {
+    if !s.pr_ask_open() { return false }
+    id == pr_ask_prompt_id(s, 0) || id == pr_ask_prompt_id(s, 1) || id == pr_ask_prompt_id(s, 2)
+}
+
+priv fn Model.pr_ask_focus_prompt(s: Model, mut cmds: ui.Cmds<Msg>) {
+    let kind = if s.workspace_phone { 2u64 } else { 0u64 }
+    cmds.focus(pr_ask_prompt_id(s, kind))
+}
+
+priv fn pr_ask_build_inputs(s: Model) -> (Option<state.PrAskScope>, Option<protocol.PrAskAgentSelection>, state.PrAskReviewData) {
+    let p = s.pullreq.view()
+    if !p.open || !p.selected || p.detail_project.is_empty() || p.detail_number == 0 {
+        return (.None, .None, state.PrAskReviewData {})
+    }
+    let project: Option<state.Project> = .None
+    for row in s.connection.workspace.projects {
+        if row.id == p.detail_project { project = .Some(row.clone()); break }
+    }
+    let source = if p.details is .Some(d) && d.source.is_some() { d.source.clone() }
+        else if p.pr is .Some(pr) && pr.source.is_some() { pr.source.clone() }
+        else { p.detail_source.clone() }
+    let head = if !p.detail_head.is_empty() { p.detail_head.clone() }
+        else if p.pr is .Some(pr) { pr.head_sha.clone() }
+        else { "" }
+    let scope = state.PrAskScope {
+        project_id: p.detail_project.clone(), pr_key: p.detail_pr_key.clone()
+        cache_key: p.detail_cache_key.clone(), pr_number: p.detail_number
+        worktree_path: p.detail_worktree.clone(), source, head_sha: head
+        read_only: p.read_only()
+    }
+    let selection: Option<protocol.PrAskAgentSelection> = match project {
+        .Some(proj) => state.pr_ask_resolve_agent_for_project(s.connection.providers, s.connection.settings, proj)
+        .None => .None
+    }
+    let title = if p.details is .Some(d) && !d.title.is_empty() { d.title.clone() }
+        else if p.pr is .Some(pr) { pr.title.clone() } else { "" }
+    let description = if p.details is .Some(d) { d.body.clone() } else { "" }
+    let base_branch = if p.details is .Some(d) && !d.base_branch.is_empty() { d.base_branch.clone() }
+        else if p.pr is .Some(pr) { pr.base_branch.clone() } else { "" }
+    let url = if p.pr is .Some(pr) { pr.url.clone() } else { "" }
+    let cross = if p.pr is .Some(pr) { pr.is_cross_repository } else { false }
+    let worktrees = if s.git.repo.project == p.detail_project && s.git.repo.host == s.connection.host_id {
+        state.pr_ask_worktrees_from_repo(s.git.repo.snapshot.worktrees)
+    } else { [] }
+    let review = state.PrAskReviewData {
+        title, description, base_branch, url, files: p.detail_files.clone()
+        is_cross_repository: cross, worktrees
+    }
+    (.Some(move scope), move selection, move review)
+}
+
+pub fn Model.pr_ask_sync_now(mut s: Model) {
+    let (scope, selection, review) = pr_ask_build_inputs(s)
+    let reachable = s.connection.phase == .Live
+    state.pr_ask_sync(mut s.pr_ask.session, s.connection, scope, selection, reachable, review)
+    s.pr_ask.last_pr_rev = s.pullreq.view().revision
+    s.pr_ask.last_conn_rev = s.connection.revision
+    s.pr_ask.last_model_rev = s.connection.model_revision
+    s.pr_ask.last_open = s.pullreq.view().open
+    if s.pr_ask.session.key != s.pr_ask.synced_key {
+        s.pr_ask.synced_key = s.pr_ask.session.key.clone()
+        s.pr_ask.doc = poraui.TextAreaState.new(s.pr_ask.session.draft.clone())
+        s.pr_ask.generation += 1
+        s.pr_ask.pending_seq = 0
+        s.pr_ask.pending_text = ""
+        s.pr_ask.pending_msg_id = ""
+        s.pr_ask.notice = ""
+    }
+}
+
+pub fn Model.pr_ask_action(mut s: Model, action: PrAskAction, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        .Open => {
+            s.pr_ask_sync_now()
+            if !s.pr_ask.session.available { return }
+            state.pr_ask_set_open(mut s.pr_ask.session, true)
+            s.pr_ask.notice = ""
+            if !s.pr_ask.session.thread_id.is_empty() && s.pr_ask.session.error.is_none() {
+                let reattach = !s.connection.aux_following(s.pr_ask.session.thread_id)
+                s.pr_ask.transcript.bind(mut s.connection, s.pr_ask.session.thread_id)
+                if reattach && !s.pr_ask.transcript.loading {
+                    let _ = s.pr_ask.transcript.load(mut s.connection)
+                }
+            }
+            s.pr_ask_focus_prompt(mut cmds)
+        }
+        .Close => {
+            state.pr_ask_set_open(mut s.pr_ask.session, false)
+            if !s.pr_ask.transcript.thread_id.is_empty() {
+                s.connection.unfollow_aux(s.pr_ask.transcript.thread_id)
+            }
+        }
+        .Edit { generation, change } => {
+            if generation != s.pr_ask.generation { return }
+            let _ = s.pr_ask.doc.apply(change)
+            state.pr_ask_set_draft(mut s.pr_ask.session, s.pr_ask.doc.value().to_owned())
+        }
+        .Submit => {
+            s.pr_ask_sync_now()
+            if s.pullreq.view().read_only() || !s.pr_ask.session.available || s.pr_ask.session.starting ||
+                s.pr_ask.session.busy || s.pr_ask.session.error.is_some() { return }
+            let text = protocol.trim_js(s.pr_ask.doc.value().to_owned())
+            if text.is_empty() { return }
+            let res = state.pr_ask_send(mut s.pr_ask.session, mut s.connection, text, .None)
+            if res.started {
+                s.pr_ask.pending_seq = res.seq
+                s.pr_ask.pending_text = text.clone()
+                let msg_id = "pr-ask-opt-${res.seq}"
+                s.pr_ask.pending_msg_id = msg_id.clone()
+                s.pr_ask.transcript.append_optimistic_user(msg_id, text, s.code_wrap)
+                s.pr_ask.doc = poraui.TextAreaState.new("")
+                s.pr_ask.generation += 1
+                state.pr_ask_set_draft(mut s.pr_ask.session, "")
+                s.pr_ask_focus_prompt(mut cmds)
+            }
+        }
+        .AskWithContext { prompt, context } => {
+            s.pr_ask_sync_now()
+            if s.pullreq.view().read_only() || !s.pr_ask.session.available || s.pr_ask.session.starting || s.pr_ask.session.busy { return }
+            let res = state.pr_ask_send(mut s.pr_ask.session, mut s.connection, prompt, .Some(context.clone()))
+            if res.started {
+                s.pr_ask.pending_seq = res.seq
+                s.pr_ask.pending_text = prompt.clone()
+                let msg_id = "pr-ask-opt-${res.seq}"
+                s.pr_ask.pending_msg_id = msg_id.clone()
+                s.pr_ask.transcript.append_optimistic_user(msg_id, prompt, s.code_wrap)
+                s.pr_ask_focus_prompt(mut cmds)
+            }
+        }
+        .Retry => {
+            s.pr_ask_sync_now()
+            let res = state.pr_ask_retry(mut s.pr_ask.session, mut s.connection)
+            if res.started { s.pr_ask.pending_seq = res.seq }
+        }
+        .Stop => {
+            let tid = s.pr_ask.session.thread_id.clone()
+            if tid.is_empty() || s.connection.phase != .Live || !s.connection.permits("thread-interrupt") { return }
+            let path = "/api/threads/${protocol.encode_param(tid)}/interrupt"
+            let issued: Option<u64> = try s.connection.request_json("thread-interrupt", state.Command { path: move path, body: "{}" })
+            if issued is .Some(token) {
+                s.pr_ask.interrupt_token = token
+                s.pr_ask.interrupt_host = s.connection.host_id.clone()
+                s.pr_ask.interrupt_epoch = s.connection.epoch
+                s.pr_ask.interrupt_client = s.connection.nonce.clone()
+            }
+        }
+        .OpenAsThread => {
+            s.pr_ask_sync_now()
+            if !state.pr_ask_open_as_thread(mut s.pr_ask.session, s.connection) { return }
+            s.pr_ask_apply_effects(mut cmds)
+        }
+        .RetryHistory => {
+            let _ = s.pr_ask.transcript.load(mut s.connection)
+        }
+    }
+}
+
+priv fn Model.pr_ask_apply_effects(mut s: Model, mut cmds: ui.Cmds<Msg>) {
+    let effects = state.pr_ask_take_effects(mut s.pr_ask.session)
+    if effects.open_thread.is_empty() { return }
+    let tid = effects.open_thread.clone()
+    if effects.close_mobile_utility_page { let _ = state.mobile_pages_close(mut s.mobile_pages) }
+    if effects.close_overlay { s.close_pullreq() }
+    let idx = s.connection.workspace.threads.find_index { row => row.id == tid }
+    if idx is .Some(i) {
+        s.conversation(i)
+    } else if s.connection.phase == .Live && (try s.connection.select_thread(tid)).is_ok() {
+        s.page = .Conversation
+        s.composer.switch("thread:$tid")
+    }
+    if effects.focus_composer { cmds.focus(s.prompt_id()) }
+}
+
+pub fn Model.pr_ask_close_all(mut s: Model) {
+    if !s.pr_ask.session.open && s.pr_ask.session.current_retain.is_empty() &&
+        s.pr_ask.session.deliveries.is_empty() && s.pr_ask.transcript.thread_id.is_empty() {
+        return
+    }
+    state.pr_ask_close_overlay(mut s.pr_ask.session, mut s.connection)
+    s.pr_ask.transcript.reset(mut s.connection)
+    s.pr_ask.last_open = false
+    s.pr_ask.last_thread_id = ""
+    s.pr_ask.pending_seq = 0
+    s.pr_ask.pending_text = ""
+    s.pr_ask.pending_msg_id = ""
+    s.pr_ask.notice = ""
+}
+
+pub fn Model.reconcile_pr_ask(mut s: Model) {
+    if !s.pullreq.view().open {
+        s.pr_ask_close_all()
+        return
+    }
+    let dirty = !s.pr_ask.last_open || s.pullreq.view().revision != s.pr_ask.last_pr_rev ||
+        s.connection.revision != s.pr_ask.last_conn_rev || s.connection.model_revision != s.pr_ask.last_model_rev
+    if dirty { s.pr_ask_sync_now() }
+    let progressed = state.pr_ask_update(mut s.pr_ask.session, mut s.connection)
+    if progressed && s.pr_ask.pending_seq != 0 {
+        if state.pr_ask_outcome(s.pr_ask.session, s.pr_ask.pending_seq) is .Some(out) {
+            s.pr_ask.pending_seq = 0
+            if out.accepted && !out.thread_id.is_empty() {
+                s.pr_ask.transcript.bind(mut s.connection, out.thread_id)
+                if !s.pr_ask.transcript.loading {
+                    let _ = s.pr_ask.transcript.load(mut s.connection)
+                }
+            } else if !out.accepted && !out.uncertain {
+                if !s.pr_ask.pending_msg_id.is_empty() {
+                    let _ = s.pr_ask.transcript.timeline.remove_item(s.pr_ask.pending_msg_id)
+                }
+                if s.pr_ask.doc.value().is_empty() && !s.pr_ask.pending_text.is_empty() {
+                    s.pr_ask.doc = poraui.TextAreaState.new(s.pr_ask.pending_text.clone())
+                    s.pr_ask.generation += 1
+                    state.pr_ask_set_draft(mut s.pr_ask.session, s.pr_ask.pending_text.clone())
+                }
+            }
+            s.pr_ask.pending_text = ""
+            s.pr_ask.pending_msg_id = ""
+        }
+    }
+    let notices = state.pr_ask_take_notices(mut s.pr_ask.session)
+    if !notices.is_empty() {
+        let last = notices[notices.len() - 1]
+        if !last.detail.is_empty() { s.pr_ask.notice = last.detail.clone() }
+    }
+    if s.pr_ask.interrupt_token != 0 {
+        let bound = s.pr_ask.interrupt_host == s.connection.host_id &&
+            s.pr_ask.interrupt_epoch == s.connection.epoch && s.pr_ask.interrupt_client == s.connection.nonce
+        if !bound { s.pr_ask.interrupt_token = 0 }
+        else if s.connection.receipt(s.pr_ask.interrupt_token).is_some() { s.pr_ask.interrupt_token = 0 }
+    }
+    if s.pr_ask.session.open && !s.pr_ask.session.thread_id.is_empty() && s.pr_ask.session.error.is_none() {
+        if s.pr_ask.last_thread_id != s.pr_ask.session.thread_id {
+            s.pr_ask.last_thread_id = s.pr_ask.session.thread_id.clone()
+            s.pr_ask.transcript.bind(mut s.connection, s.pr_ask.session.thread_id)
+        }
+        let place = s.call_place()
+        let _ = s.pr_ask.transcript.update(mut s.connection, s.catalog, place, s.code_wrap)
+        if s.pr_ask.transcript.loaded && !s.pr_ask.transcript.thread_status.is_empty() {
+            if state.pr_ask_book_find_index(s.pr_ask.session.book, s.pr_ask.session.thread_id) is .Some(i) {
+                if !s.pr_ask.session.book.threads[i].host_seen &&
+                    s.pr_ask.session.book.threads[i].status != s.pr_ask.transcript.thread_status {
+                    s.pr_ask.session.book.threads[i].status = s.pr_ask.transcript.thread_status.clone()
+                    s.pr_ask_sync_now()
+                }
+            }
+        }
+    }
+}

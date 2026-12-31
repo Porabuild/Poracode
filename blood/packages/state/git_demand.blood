@@ -1,0 +1,86 @@
+namespace state
+
+/// Watch requests are scoped to one Connection. They are never carried to
+/// a different host, even if both hosts use the same project and thread IDs.
+pub struct GitDemand {
+    pub selected: str = ""
+    pub watched: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new<str, Vec<str>>()
+    pub editor_project: str = ""
+    pub editor_path: str = ""
+    pub tree_revision: u64 = 0
+    pub explicit: Vec<protocol.Interest> = []
+    pub dirty: bool = false
+    priv sent: str = ""
+    priv socket: u64 = 0
+}
+
+pub fn Connection.focus_git(mut s: Connection, id: str) {
+    if id == s.demand.selected { return }
+    s.demand.selected = id.clone()
+    s.demand.dirty = true
+}
+
+pub fn Connection.watch_git(mut s: Connection, project: str, paths: Option<Vec<str>>) -> bool {
+    if !(s.workspace.projects.any { p => p.id == project }) { return false }
+    if paths is .Some(worktrees) {
+        if worktrees.len() > 500 { return false }
+        s.demand.watched.insert(project.clone(), worktrees.clone())
+    } else { let _ = s.demand.watched.remove(project) }
+    s.demand.dirty = true
+    true
+}
+
+pub fn Connection.watch_editor(mut s: Connection, project: str, worktree: str) {
+    s.demand.editor_project = project.clone()
+    s.demand.editor_path = worktree.clone()
+    s.demand.dirty = true
+}
+
+pub fn GitDemand.tree_signal(mut d: GitDemand, git: GitState) fails { std.json.Bad } {
+    if d.editor_project.is_empty() || git.tree_changed.is_empty() || git.revision <= d.tree_revision { return }
+    let tree = std.json.Cursor.new(git.tree_changed)
+    if tree.str_or("projectId", "")? == d.editor_project && tree.str_or("worktreePath", "")? == d.editor_path {
+        d.tree_revision = git.revision
+    }
+}
+
+priv fn append_watch(mut targets: Vec<protocol.Interest>, project: str, worktree: str) {
+    if targets.len() >= 500 || project.is_empty() { return }
+    if (targets.any { t => t.kind == "target" && t.project == project && t.path == worktree }) { return }
+    targets.push(protocol.Interest { project: project.clone(), path: worktree.clone() })
+}
+
+pub fn Connection.git_targets(s: Connection) -> Vec<protocol.Interest> {
+    let own = Set.new<str>()
+    for project in s.workspace.projects { let _ = own.insert(project.id.clone()) }
+    let ordered: Vec<u64> = []
+    for i in 0..s.workspace.threads.len() {
+        let row = s.workspace.threads[i]
+        if row.archived || row.updated.is_empty() || !own.contains(row.project) { continue }
+        if row.id == s.demand.selected || row.active() { ordered.push(i) }
+    }
+    let result = prioritize_git(s.workspace.threads, move ordered, s.demand.selected, TARGET_LIMIT)
+    if own.contains(s.demand.editor_project) { append_watch(mut result, s.demand.editor_project, s.demand.editor_path) }
+    s.demand.watched.for_each { id, paths =>
+        if own.contains(id) {
+            append_watch(mut result, id, "")
+            for path in paths { append_watch(mut result, id, path) }
+        }
+    }
+    for item in s.demand.explicit {
+        if own.contains(item.project) && result.len() < 500 { result.push(item.clone()) }
+    }
+    move result
+}
+
+pub fn Connection.sync_git(mut s: Connection) fails { protocol.Rejection } {
+    if s.phase != .Live || s.socket == 0 || !s.permits("shell-snapshot") { return }
+    let targets = s.git_targets()
+    let message = protocol.interest_message(targets)?
+    if s.demand.socket != s.socket || s.demand.sent != message {
+        if !targets.is_empty() || s.demand.socket == s.socket { s.send_frame(message.clone())? }
+        s.demand.sent = move message
+        s.demand.socket = s.socket
+    }
+    s.demand.dirty = false
+}

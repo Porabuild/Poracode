@@ -1,0 +1,70 @@
+namespace state
+
+pub struct SkillDestination {
+    pub id:str = "user"
+    pub kind:str = "global"
+    pub scope:str = "global"
+    pub project_id:str = ""
+    pub name:str = ""
+    pub location:str = ""
+    pub wsl:str = ""
+}
+
+pub fn skill_global_msgid(platform:str) -> str {
+    if platform == "darwin" { "Global (macOS)" }
+    else if platform == "linux" { "Global (Linux)" }
+    else { "Global (Windows)" }
+}
+
+priv fn skill_location_distro(location:str) -> str {
+    let parsed:Option<protocol.Location> = try protocol.location(std.json.Cursor.new(location))
+    if parsed is .Some(place) && place.kind == "wsl" { return place.distro.clone() }
+    ""
+}
+
+/// Destinations offered by the scope dropdown: the host global scope, WSL
+/// distros from project data or the local discoverer, and non-Home projects.
+pub fn skill_destinations(workspace:Workspace, discovered:Vec<str>) -> Vec<SkillDestination> {
+    let out:Vec<SkillDestination> = []
+    out.push(SkillDestination { id:"user", kind:"global", scope:"global" })
+    let distros:Vec<str> = []
+    for i in 0..workspace.projects.len() {
+        let distro = skill_location_distro(workspace.projects[i].location)
+        if !distro.is_empty() && !distros.contains(distro.clone()) { distros.push(distro.clone()) }
+    }
+    for distro in discovered {
+        if !distro.is_empty() && !distros.contains(distro.clone()) { distros.push(distro.clone()) }
+    }
+    for distro in distros {
+        out.push(SkillDestination { id:"wsl:$distro", kind:"wsl", scope:"global", wsl:distro.clone() })
+    }
+    for i in 0..workspace.projects.len() {
+        let project = workspace.projects[i]
+        if project.id == SKILL_HOME_ID { continue }
+        out.push(SkillDestination {
+            id:"project:${project.id}", kind:"project", scope:"project", project_id:project.id.clone()
+            name:project.name.clone(), location:project.location.clone()
+            wsl:skill_location_distro(project.location)
+        })
+    }
+    move out
+}
+
+pub fn skill_resolve_target(id:str, workspace:Workspace, discovered:Vec<str>) -> SkillTarget {
+    let list = skill_destinations(workspace, discovered)
+    for item in list {
+        if item.id != id { continue }
+        return SkillTarget {
+            id:item.id.clone(), scope:item.scope.clone(), project_id:item.project_id.clone()
+            project_name:item.name.clone(), location:item.location.clone()
+            wsl:if item.kind == "wsl" { item.wsl.clone() } else { "" }
+        }
+    }
+    SkillTarget {}
+}
+
+pub fn skill_destination_label(target:SkillTarget, platform:str) -> str {
+    if target.scope == "project" { return target.project_name.clone() }
+    if !target.wsl.is_empty() { return target.wsl.clone() }
+    skill_global_msgid(platform)
+}

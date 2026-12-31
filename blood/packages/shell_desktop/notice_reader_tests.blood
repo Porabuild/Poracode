@@ -1,0 +1,16 @@
+namespace shell_desktop
+
+test "inline alerts announce changed text once and forget removed owners" {
+    let reader=NoticeReader {}
+    let first=ui.Id.root().child("first")
+    let other=ui.Id.root().child("other")
+    assert changed_notice(mut reader,first,19)
+    assert !changed_notice(mut reader,first,19)
+    assert changed_notice(mut reader,other,19)
+    assert changed_notice(mut reader,first,18)
+    forget_notices(mut reader,[first])
+    assert !changed_notice(mut reader,other,19)
+    assert changed_notice(mut reader,first,18)
+    forget_notices(mut reader,[first,other])
+    assert reader.lines.is_empty()
+}

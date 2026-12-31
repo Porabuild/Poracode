@@ -1,0 +1,271 @@
+namespace state
+
+priv fn rct_live_row(id: str) -> RootCatalogRow {
+    RootCatalogRow {
+        id: id.clone(), title: "Live", agent_kind: "test-agent", status: "idle",
+        provider_session_id: "session-a", execution_identity: "execution-scope-1",
+        has_session_ref: true, has_inventory: true, inventory_tag: "mode:fast,effort:high",
+    }
+}
+
+priv fn rct_durable_page(id: str) -> RootCatalogPageRow {
+    RootCatalogPageRow {
+        id: id.clone(), title: "Durable refresh", agent_kind: "test-agent", status: "idle",
+        provider_session_id: "session-a", execution_identity: "execution-scope-1",
+        has_session_ref: true, inventory_patch: .Omitted,
+    }
+}
+
+// --- rootCatalogRows.test.ts (8/8) ---
+
+test "root catalog keeps local launching status when host row lands before creation is marked" {
+    let res = RootCatalogRow { id: "thread-pending", title: "Local", status: "launching", pending_launch: true }
+    let out = apply_root_catalog_thread_rows(
+        [res],
+        [RootCatalogPageRow { id: "thread-pending", title: "Host row", status: "inactive" }],
+    )
+    assert out[0].status == "launching" && out[0].title == "Host row"
+}
+
+test "root catalog applies an inactive host status when no launch is pending" {
+    let res = RootCatalogRow { id: "thread-settled", title: "Local", status: "launching", pending_launch: false }
+    let out = apply_root_catalog_thread_rows(
+        [res],
+        [RootCatalogPageRow { id: "thread-settled", title: "Settled", status: "inactive" }],
+    )
+    assert out[0].status == "inactive"
+}
+
+test "root catalog carries a resident inventory through a page refresh that omits the field" {
+    let p1 = rct_durable_page("thread-focused")
+    let p2 = RootCatalogPageRow { title: "Other refresh", ..rct_durable_page("thread-background") }
+    let out = apply_root_catalog_thread_rows([rct_live_row("thread-focused"), rct_live_row("thread-background")], [p1, p2])
+    assert out[0].has_inventory && out[0].inventory_tag == "mode:fast,effort:high"
+    assert out[1].has_inventory && out[1].inventory_tag == "mode:fast,effort:high" && out[1].title == "Other refresh"
+}
+
+test "root catalog lets an explicit page inventory win over the resident one" {
+    let nulled = apply_root_catalog_thread_rows(
+        [rct_live_row("t-null")],
+        [RootCatalogPageRow { inventory_patch: .Null, ..rct_durable_page("t-null") }],
+    )
+    assert !nulled[0].has_inventory && nulled[0].inventory_is_null
+    let emptied = apply_root_catalog_thread_rows(
+        [rct_live_row("t-empty")],
+        [RootCatalogPageRow { inventory_patch: .Present, inventory_tag: "", ..rct_durable_page("t-empty") }],
+    )
+    assert emptied[0].has_inventory && emptied[0].inventory_tag.is_empty()
+}
+
+test "root catalog does not carry inventory to a page owned by a new session or provider" {
+    let sw = apply_root_catalog_thread_rows(
+        [rct_live_row("t-prov")],
+        [RootCatalogPageRow { agent_kind: "other-agent", ..rct_durable_page("t-prov") }],
+    )
+    assert !sw[0].has_inventory
+    let ns = apply_root_catalog_thread_rows(
+        [rct_live_row("t-sess")],
+        [RootCatalogPageRow { provider_session_id: "session-b", ..rct_durable_page("t-sess") }],
+    )
+    assert !ns[0].has_inventory
+    let ni = apply_root_catalog_thread_rows(
+        [rct_live_row("t-id")],
+        [RootCatalogPageRow { execution_identity: "execution-scope-2", ..rct_durable_page("t-id") }],
+    )
+    assert !ni[0].has_inventory
+    let un = apply_root_catalog_thread_rows(
+        [rct_live_row("t-unowned")],
+        [RootCatalogPageRow { has_session_ref: false, ..rct_durable_page("t-unowned") }],
+    )
+    assert !un[0].has_inventory
+}
+
+test "root catalog does not resurrect inventory on an inactive or archived page row" {
+    let exited = apply_root_catalog_thread_rows(
+        [rct_live_row("t-exit")],
+        [RootCatalogPageRow { status: "inactive", ..rct_durable_page("t-exit") }],
+    )
+    assert !exited[0].has_inventory
+    let archived = apply_root_catalog_thread_rows(
+        [rct_live_row("t-arch")],
+        [RootCatalogPageRow { archived: true, ..rct_durable_page("t-arch") }],
+    )
+    assert !archived[0].has_inventory
+}
+
+test "root catalog keeps inventory carry for an error-status page row" {
+    let errored = apply_root_catalog_thread_rows(
+        [rct_live_row("t-err")],
+        [RootCatalogPageRow { status: "error", ..rct_durable_page("t-err") }],
+    )
+    assert errored[0].has_inventory && errored[0].inventory_tag == "mode:fast,effort:high"
+}
+
+test "root catalog treats a done page row as still session-eligible" {
+    let done = apply_root_catalog_thread_rows(
+        [rct_live_row("t-done")],
+        [RootCatalogPageRow { done: true, status: "finished", ..rct_durable_page("t-done") }],
+    )
+    assert done[0].has_inventory && done[0].inventory_tag == "mode:fast,effort:high"
+}
+
+// --- rootCatalogSeqLedger.test.ts (3/3) ---
+
+test "root catalog seq ledger feeds from loopback space only never desktop-internal ipc space" {
+    let l = root_catalog_seq_ledger_new()
+    l.record(5u64, ["t-a"], .Loopback)
+    l.record(900u64, ["t-a"], .Ipc)
+    assert l.connection_seq == 5u64 && l.applied_thread_seq("t-a") == .Some(5u64)
+    l.record(901u64, ["t-b"], .Ipc)
+    assert l.applied_thread_seq("t-b").is_none() && l.connection_seq == 5u64
+    l.record(6u64, ["t-a"], .Loopback)
+    assert l.connection_seq == 6u64 && l.applied_thread_seq("t-a") == .Some(6u64)
+}
+
+test "root catalog seq ledger records each thread in a shared runtime batch" {
+    let l = root_catalog_seq_ledger_new()
+    l.record(6u64, ["t-a", "t-b"], .Loopback)
+    assert l.applied_thread_seq("t-a") == .Some(6u64)
+    assert l.applied_thread_seq("t-b") == .Some(6u64)
+}
+
+test "root catalog seq ledger does not carry pre-restart guards into replacement activation" {
+    let l = root_catalog_seq_ledger_new()
+    l.record(500u64, ["t-a"], .Loopback)
+    l.reset_for_activation()
+    l.record(1u64, ["t-a"], .Loopback)
+    assert l.connection_seq == 1u64 && l.applied_thread_seq("t-a") == .Some(1u64)
+}
+
+// --- rootProjectCommandResults.test.ts (4/4) ---
+
+test "root project command declares bounded result mode with explicit command id when advertised" {
+    let opt = resolve_root_project_command_options(RootProjectCommandQuery {
+        connected: true, kind: "update", supports_bounded_results: true, command_id: "cmd-1",
+    })
+    assert opt.ok && opt.result_mode == .Some("bounded") && opt.command_id == .Some("cmd-1")
+}
+
+test "root project command keeps complete legacy request when bounded results are unadvertised" {
+    let opt = resolve_root_project_command_options(RootProjectCommandQuery {
+        connected: true, kind: "update", supports_bounded_results: false, command_id: "cmd-2",
+    })
+    assert opt.ok && opt.result_mode.is_none() && opt.command_id.is_none()
+}
+
+test "root project command always gives catalog kinds a receipt identity declared or not" {
+    let opt = resolve_root_project_command_options(RootProjectCommandQuery {
+        connected: true, kind: "reorder", supports_bounded_results: false, command_id: "cmd-3",
+    })
+    assert opt.ok && opt.command_id == .Some("cmd-3") && opt.result_mode.is_none()
+}
+
+test "root project command refuses locally when desktop server is not connected" {
+    let opt = resolve_root_project_command_options(RootProjectCommandQuery {
+        connected: false, kind: "update", supports_bounded_results: true, command_id: "cmd-4",
+    })
+    assert !opt.ok && opt.error.contains("not connected")
+}
+
+// --- projectCache.test.ts (4/4) ---
+
+test "remote project cache persists only offline sidebar fields and skips unchanged writes" {
+    let c = remote_project_cache_new()
+    let p = CachedRemoteProject {
+        id: "p1", name: "Remote App", icon: .Some("lucide:rocket:blue"),
+        path: "/srv/app", remote_server_id: "desktop-1", disabled: true,
+        created_at: "2026-08-02T00:00:00.000Z",
+    }
+    assert c.replace("desktop-1", [p.clone()])
+    assert c.revision == 1u64
+    assert !c.replace("desktop-1", [p])
+    assert c.revision == 1u64
+}
+
+test "remote project cache handles pre-upgrade entries without icon and preserves omitted vs none" {
+    let c = remote_project_cache_new()
+    let legacy = CachedRemoteProject {
+        id: "p1", name: "Remote App", icon: .None, path: "/srv/app",
+        remote_server_id: "desktop-1", disabled: true, created_at: "2026-08-02T00:00:00.000Z",
+    }
+    assert c.replace("desktop-1", [legacy.clone()])
+    assert !c.replace("desktop-1", [legacy.clone()])
+    assert c.hosts[0].projects[0].icon.is_none()
+    let with_icon = CachedRemoteProject { icon: .Some("lucide:rocket:blue"), ..legacy.clone() }
+    assert c.replace("desktop-1", [with_icon]) && c.hosts[0].projects[0].icon == .Some("lucide:rocket:blue")
+    let none_icon = CachedRemoteProject { icon: .Some("none"), ..legacy.clone() }
+    assert c.replace("desktop-1", [none_icon]) && c.hosts[0].projects[0].icon == .Some("none")
+    assert c.replace("desktop-1", [legacy]) && c.hosts[0].projects[0].icon.is_none()
+}
+
+test "remote project cache removes one host without rewriting an unchanged cache" {
+    let c = remote_project_cache_new()
+    assert c.replace("desktop-1", [CachedRemoteProject { id: "p1", name: "App" }])
+    let rev = c.revision
+    assert !c.remove_host("missing") && c.revision == rev
+    assert c.remove_host("desktop-1") && c.hosts.is_empty() && c.revision == rev + 1u64
+}
+
+test "remote project cache keeps persisted offline rows isolated from live runtime machinery" {
+    let c = remote_project_cache_new()
+    assert c.replace("desktop-1", [CachedRemoteProject { id: "p1", name: "App", remote_server_id: "desktop-1" }])
+    assert c.hosts.len() == 1u64 && c.hosts[0].projects.len() == 1u64
+    assert c.hosts[0].projects[0].id == "p1"
+}
+
+// --- pairedItemInterests.test.ts (2/2) ---
+
+test "paired item interests reports overflow and re-baselines a thread re-admitted when a slot frees" {
+    let t = paired_item_interest_tracker_new()
+    for i in 0..(MANAGED_ITEM_INTERESTS_MAX + 1u64) {
+        t.retained.push("remote:pc:thread:thread-$i")
+    }
+    t.reconcile(true)
+    assert t.dropped_count == 1u64 && t.rebaseline_threads.is_empty()
+    let _ = t.retained.try_remove(t.retained.len() - 1u64)
+    t.reconcile(true)
+    assert t.dropped_count == 0u64
+    assert t.rebaseline_threads == ["remote:pc:thread:thread-0"]
+}
+
+test "paired item interests clears its overflow once the connection goes down" {
+    let t = paired_item_interest_tracker_new()
+    for i in 0..(MANAGED_ITEM_INTERESTS_MAX + 1u64) {
+        t.retained.push("remote:pc:thread:thread-$i")
+    }
+    t.reconcile(true)
+    assert t.dropped_count == 1u64
+    t.reconcile(false)
+    assert t.dropped_count == 0u64
+}
+
+// --- pendingRemoteThreadOpens.test.ts (3/3) ---
+
+test "pending remote thread opens only waits for current thread local lookup and releases on failure" {
+    let p = pending_remote_thread_opens_new()
+    p.track_lookup("view-1", 1u64)
+    p.track_lookup("view-1", 2u64)
+    assert p.lookup_for("view-1") == .Some(2u64)
+    assert p.lookup_for("view-2").is_none()
+    p.settle_lookup("view-1", 1u64)
+    assert p.lookup_for("view-1") == .Some(2u64)
+    p.settle_lookup("view-1", 2u64)
+    assert p.lookup_for("view-1").is_none()
+}
+
+test "pending remote thread opens exposes an open until it settles" {
+    let p = pending_remote_thread_opens_new()
+    p.track_open("view-1", 10u64)
+    assert p.open_for("view-1") == .Some(10u64)
+    assert p.open_for("view-2").is_none()
+    p.settle_open("view-1", 10u64)
+    assert p.open_for("view-1").is_none()
+}
+
+test "pending remote thread opens keeps newer open when older one for same thread settles" {
+    let p = pending_remote_thread_opens_new()
+    p.track_open("view-1", 10u64)
+    p.track_open("view-1", 11u64)
+    p.settle_open("view-1", 10u64)
+    assert p.open_for("view-1") == .Some(11u64)
+}

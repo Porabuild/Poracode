@@ -1,0 +1,135 @@
+namespace protocol
+
+/// Gitignore-style patterns, one per line. Blank lines and comments drop out.
+pub fn project_options_copy_patterns(text: str) -> Vec<str> {
+    let result: Vec<str> = []
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") { continue }
+        result.push(trimmed)
+    }
+    move result
+}
+
+pub fn project_options_actions_json(actions: Vec<ProjectOptionsAction>) -> str {
+    let out = "["
+    let first = true
+    for action in actions {
+        if !first { out.push(",") }
+        first = false
+        out.push("{\"id\":${std.json.encode(action.id)},\"name\":${std.json.encode(action.name)},\"command\":${std.json.encode(action.command)}")
+        if !action.icon.is_empty() { out.push(",\"icon\":${std.json.encode(action.icon)}") }
+        out.push("}")
+    }
+    out.push("]")
+    move out
+}
+
+pub fn project_options_bool_map_json(fields: Vec<ProjectOptionsBoolField>) -> str {
+    let out = "{"
+    let first = true
+    for field in fields {
+        if !first { out.push(",") }
+        first = false
+        out.push("${std.json.encode(field.id)}:${if field.value { "true" } else { "false" }}")
+    }
+    out.push("}")
+    move out
+}
+
+fn checked_update_patch(patch: str) -> str fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(patch)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    patch.clone()
+}
+
+pub fn project_options_name_patch(name: str) -> str fails { Rejection } {
+    let trimmed = name.trim()
+    if trimmed.is_empty() || trimmed.len() > 4096 { fail .Invalid }
+    "{\"name\":${std.json.encode(trimmed)}}"
+}
+
+pub fn project_options_icon_patch(icon: str, clear: bool) -> str fails { Rejection } {
+    if clear || icon.is_empty() { return "{\"icon\":null}" }
+    if icon.len() > 4096 { fail .Invalid }
+    for i in 0..icon.len() {
+        let c = icon.byte(i)
+        if c < 32 || c == 127 { fail .Invalid }
+    }
+    "{\"icon\":${std.json.encode(icon)}}"
+}
+
+pub fn project_options_scripts_patch(
+    setup: Option<str>, cleanup: Option<str>,
+    patterns: Vec<str>, actions: Vec<ProjectOptionsAction>,
+) -> str fails { Rejection } {
+    if patterns.len() > 4096 || actions.len() > 500 { fail .Limit }
+    for item in patterns { if item.is_empty() { fail .Invalid } }
+    let out = "{\"scripts\":{\"actions\":${project_options_actions_json(actions)}"
+    if setup is .Some(before) { if before.len()>1048576 {fail .Limit};out.push(",\"setupScript\":${std.json.encode(before)}") }
+    if cleanup is .Some(after) { if after.len()>1048576 {fail .Limit};out.push(",\"cleanupScript\":${std.json.encode(after)}") }
+    if !patterns.is_empty() { out.push(",\"worktreeCopyPatterns\":${std.json.encode(patterns)}") }
+    out.push("}}")
+    move out
+}
+
+pub fn project_options_worktree_location_patch(clear: bool, mode: str, base_path: str) -> str fails { Rejection } {
+    if clear { return "{\"worktreeLocation\":null}" }
+    if mode != "" && mode != "global" && mode != "project-relative" { fail .Invalid }
+    if base_path.len() > 4096 { fail .Invalid }
+    let out = "{\"worktreeLocation\":{"
+    let first = true
+    if !mode.is_empty() {
+        out.push("\"mode\":${std.json.encode(mode)}")
+        first = false
+    }
+    if !base_path.is_empty() {
+        if !first { out.push(",") }
+        out.push("\"basePath\":${std.json.encode(base_path)}")
+    }
+    out.push("}}")
+    move out
+}
+
+pub fn project_options_worktree_branch_patch(branch: str) -> str fails { Rejection } {
+    if branch.is_empty() { return "{\"worktreeBaseBranch\":null}" }
+    if branch.len() > 4096 { fail .Invalid }
+    "{\"worktreeBaseBranch\":${std.json.encode(branch)}}"
+}
+
+pub fn project_options_search_patch(
+    clear: bool, preference: Option<bool>,
+    exclude: Vec<ProjectOptionsBoolField>,
+) -> str fails { Rejection } {
+    if exclude.len() > 4096 { fail .Limit }
+    if clear { return "{\"searchSettings\":null}" }
+    let out = "{\"searchSettings\":{"
+    let first = true
+    if preference is .Some(use_ignore) {
+        out.push("\"useIgnoreFiles\":${if use_ignore { "true" } else { "false" }}")
+        first = false
+    }
+    if !exclude.is_empty() {
+        if !first { out.push(",") }
+        out.push("\"exclude\":${project_options_bool_map_json(exclude)}")
+    }
+    out.push("}}")
+    move out
+}
+
+pub fn project_options_plugins_patch(clear: bool, overrides: Vec<ProjectOptionsBoolField>) -> str fails { Rejection } {
+    if overrides.len() > 4096 { fail .Limit }
+    if clear { return "{\"pluginOverrides\":null}" }
+    "{\"pluginOverrides\":${project_options_bool_map_json(overrides)}}"
+}
+
+pub fn project_options_update_body(project_id: str, patch: str) -> str fails { std.json.Bad, Rejection } {
+    if project_id.is_empty() { fail .Invalid }
+    let clean = checked_update_patch(patch)?
+    "{\"kind\":\"update\",\"projectId\":${std.json.encode(project_id)},\"patch\":$clean}"
+}
+
+pub fn project_options_relocate_body(project_id: str, path: str) -> str fails { Rejection } {
+    if project_id.is_empty() || path.is_empty() { fail .Invalid }
+    "{\"kind\":\"relocate\",\"projectId\":${std.json.encode(project_id)},\"path\":${std.json.encode(path)}}"
+}

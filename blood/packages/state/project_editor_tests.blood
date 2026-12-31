@@ -1,0 +1,96 @@
+namespace state
+
+priv fn editor_demo_root() -> FileTabsRoot {
+    file_tabs_host_root("demo",r#"{"kind":"posix","path":"/repo"}"#,true)
+}
+
+test "expanded editor uses one tree, a compact file subpage, dirty confirmation and a shared preview" {
+    let c=provide {std.sys.Host} {file_tabs_host_connection()?}
+    let e=ProjectEditor {}
+    assert e.start(mut c,editor_demo_root(),"",.Fullscreen)
+    let .Some(list)=c.take() else {assert false;return}
+    assert protocol.call_name(list.body)?=="listProjectTree"
+    let entries=to_listing("",[to_entry_json("README.md",false,false),to_entry_json("a.txt",false,false)])
+    assert c.accept(list,200,entries,"")
+    e.update(mut c)
+    assert e.rows.len()==2 && e.showing_tree && e.started_in_tree && c.take().is_none()
+    let slot=e.rows.find_index {file=>file.path=="README.md"}??20
+    assert slot<2
+    let generation=e.row_generation
+    e.activate(mut c,slot,generation+1)
+    assert c.take().is_none()
+    e.activate(mut c,slot,generation)
+    let .Some(load)=c.take() else {assert false;return}
+    assert protocol.call_name(load.body)?=="readProjectFile" && !e.showing_tree
+    assert !e.set_text("README.md","stale editor callback")
+    assert !e.ready() && e.tabs.buffers[0].text.is_empty()
+    assert c.accept(load,200,file_tabs_host_ready_response("README.md","# Hello","1.5"),"")
+    e.update(mut c)
+    assert e.ready() && e.tabs.active==.Some("README.md") && e.tabs.preview==.Some("README.md")
+    assert !e.save(mut c)
+    e.tabs.toggle_markdown_preview()
+    assert e.preview() && !e.set_text("README.md","hidden")
+    e.tabs.toggle_markdown_preview()
+    assert !e.preview() && e.set_text("README.md","# Updated")
+    assert e.headers[0].dirty && e.tabs.preview.is_none()
+    assert !e.back(mut c,true) && e.showing_tree && e.tabs.has_dirty_buffers()
+    assert !e.back(mut c,true) && e.pending_exit
+    e.cancel()
+    assert !e.pending_exit && e.tabs.buffers[0].text=="# Updated"
+    e.activate(mut c,1-slot,e.row_generation)
+    let .Some(open)=c.take() else {assert false;return}
+    assert c.accept(open,200,file_tabs_host_ready_response("a.txt","Other","2"),"")
+    e.update(mut c)
+    assert e.headers.len()==2 && e.headers[0].dirty && e.headers[1].active && !e.showing_tree
+    assert !e.set_text("README.md","wrong target")
+    e.select(0,e.tabs.revision)
+    assert e.save(mut c)
+    let .Some(write)=c.take() else {assert false;return}
+    let payload=std.json.Cursor.new(write.body).field("payload")?
+    assert payload.field("baseModifiedAtMs")?.as_f64()?==1.5
+    assert payload.field("content")?.as_str()?=="# Updated"
+    assert !e.back(mut c,false) && e.active() && !e.pending_exit
+    assert c.accept(write,200,file_tabs_host_write_ok("2.7"),"")
+    e.update(mut c)
+    assert !e.headers[0].dirty && e.saved==1 && e.tabs.outcomes.is_empty()
+    assert e.back(mut c,false) && !e.active() && e.tabs.buffers.is_empty() && c.receipts_idle()
+}
+
+test "modal tab close checks all unsaved buffers and refuses a foreign connection" {
+    let c=provide {std.sys.Host} {file_tabs_host_connection()?}
+    let e=ProjectEditor {}
+    assert !e.start(mut c,editor_demo_root(),"../outside",.Modal) && c.take().is_none()
+    assert e.start(mut c,editor_demo_root(),"note.txt",.Modal)
+    let .Some(open)=c.take() else {assert false;return}
+    assert c.accept(open,200,file_tabs_host_ready_response("note.txt","first","1"),"")
+    e.update(mut c)
+    assert e.set_text("note.txt","kept")
+    assert !e.back(mut c,true) && e.pending_exit && !e.showing_tree
+    e.cancel()
+    e.request_close(["note.txt"])
+    assert e.pending_close==["note.txt"] && e.headers[0].dirty
+    e.cancel()
+    assert e.tabs.buffers[0].text=="kept"
+    c.epoch+=1
+    assert !e.current(c) && !e.save(mut c)
+    e.update(mut c)
+    assert e.current(c) && e.tabs.buffers[0].text=="kept"
+    assert c.take().is_none()
+    c.endpoint="https://another.example.test"
+    assert !e.save(mut c) && !e.confirm(mut c)
+    e.update(mut c)
+    assert !e.active() && e.tabs.buffers.is_empty() && e.rows.is_empty()
+    assert c.take().is_none()
+}
+
+test "expanded editor cannot install a response for a different file" {
+    let c=provide {std.sys.Host} {file_tabs_host_connection()?}
+    let e=ProjectEditor {}
+    assert e.start(mut c,editor_demo_root(),"note.txt",.Modal)
+    let .Some(open)=c.take() else {assert false;return}
+    assert c.accept(open,200,file_tabs_host_ready_response("other.txt","another file","5"),"")
+    e.update(mut c)
+    assert !e.ready() && !e.error.is_empty() && e.tabs.buffers.is_empty()
+    assert !e.set_text("note.txt","new content") && !e.save(mut c)
+    assert c.take().is_none()
+}

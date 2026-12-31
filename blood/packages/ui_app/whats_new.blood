@@ -1,0 +1,108 @@
+namespace ui_app
+
+@derive(Copy)
+pub enum ReleaseAction { Open, Dismiss, History, More, Refresh }
+
+pub fn Model.release_action(mut s:Model, event:ReleaseAction) {
+    match event {
+        .Open => { s.close_navigation(); s.releases.show() }
+        .Dismiss => s.releases.acknowledge(true)
+        .History => {
+            s.releases.acknowledge(s.releases.open)
+            s.open_options("changelog",true)
+        }
+        .More => s.directory.limit+=4
+        .Refresh => s.releases.reload=true
+    }
+}
+
+pub fn release_link(s:Model, mut v:ui.View<Msg>, compact_row:bool) {
+    let t=page_theme(s)
+    if !s.releases.visible() { return }
+    let label=s.catalog.text("What's New")
+    let width:ui.Sizing=if compact_row { .Fixed(32.0) } else { .Fill }
+    let parent=v.scope_id()
+    v.row("news",ui.Box { w:width,h:.Fixed(32.0),align:.Center }) { mut v =>
+        action(mut v,"open",label,label,t,ActionStyle {
+            icon:.Some(.Megaphone),height:32.0,glyph:16.0,size:14.0,muted:true
+            center:compact_row,label:!compact_row
+        },.Releases(.Open))
+        if s.releases.announce {
+            v.col("unread",ui.Box { w:.Fixed(8.0),h:.Fixed(8.0),style:v.style(ui.Style {
+                bg:.Some(poraui.ink(t.accent)),radius:4.0
+            }) }) { mut _v => }
+        }
+        if !compact_row && v.hover_within(parent) {
+            compact_action(mut v,"hide",s.catalog.text("Hide"),.X,t,24.0,.Releases(.Dismiss))
+        }
+    }
+}
+
+priv fn release_block(s:Model,mut v:ui.View<Msg>,index:u64) {
+    let log=s.releases
+    if index>=log.releases.len() || index>=log.notes.len() { return }
+    let release=log.releases[index]
+    let notes=log.notes[index]
+    let t=page_theme(s)
+    let small=compact(s.surface,v.width())
+    v.col_at("entry",index,ui.Box { gap:12.0 }) { mut v =>
+        if small {
+            poraui.text(mut v,"title",release.title,t,poraui.Text { face:ui.FACE_SEMIBOLD,size:16.0,width:.Fill })
+        }
+        v.row("version",ui.Box { gap:10.0,align:.Center }) { mut v =>
+            if !small {
+                poraui.text(mut v,"title",release.title,t,poraui.Text { face:ui.FACE_SEMIBOLD,size:16.0,width:.Fill })
+            }
+            poraui.text(mut v,"tag",notes.tag,t,poraui.Text { size:12.0,face:ui.FACE_MEDIUM,muted:true })
+            poraui.text(mut v,"date",release.date,t,poraui.Text { size:12.0,muted:true })
+        }
+        poraui.text(mut v,"summary",release.summary,t,poraui.Text { size:14.0,line_height:22.0,muted:true,width:.Fill })
+        for i in 0..notes.groups.len() {
+            let group=notes.groups[i]
+            v.col_at("kind",i,ui.Box { gap:6.0 }) { mut v =>
+                let (title,icon) = match group.kind {
+                    "added" => ("New",poraui.theme.IconName.Plus)
+                    "improved" => ("Improved",poraui.theme.IconName.ArrowUp)
+                    _ => ("Fixed",poraui.theme.IconName.Wrench)
+                }
+                v.row("name",ui.Box { gap:6.0,align:.Center }) { mut v =>
+                    draw_icon(mut v,"icon",icon,14.0,if group.kind=="fixed" {t.muted} else if group.kind=="added" {t.success} else {t.accent},"")
+                    poraui.text(mut v,"label",s.catalog.text(title),t,poraui.Text { size:12.0,face:ui.FACE_SEMIBOLD,muted:true })
+                }
+                for j in 0..group.rows.len() {
+                    v.row_ix(j,ui.Box { gap:9.0,align:.Start,pad:ui.Insets { left:7.0 } }) { mut v =>
+                        poraui.text(mut v,"bullet","•",t,poraui.Text { size:14.0,muted:true,line_height:22.0 })
+                        poraui.text(mut v,"change",group.rows[j],t,poraui.Text { size:14.0,width:.Fill,line_height:22.0 })
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn release_history(s:Model,mut v:ui.View<Msg>) {
+    let available=s.releases.releases.len()
+    let count=std.num.min(available,s.directory.limit)
+    for i in 0..count { release_block(s,mut v,i) }
+    if count<available {
+        app_button(s,mut v,"more",s.catalog.text("Show more"),s.theme,poraui.Button {variant:.Tertiary},.Releases(.More))
+    }
+}
+
+pub fn whats_new(s:Model,mut v:ui.View<Msg>) {
+    let t=page_theme(s)
+    let spec=poraui.Panel { header_icon:.Some(.Sparkles),width:512.0 }
+    let small=compact(s.surface,v.width())
+    let height=std.f32.max(64.0,std.f32.min(v.height()*0.6,v.height()-174.0))
+    let dismiss=Msg.Releases(.Dismiss)
+    modal(s,mut v,"whats-new",s.catalog.text("What's New"),t,spec,dismiss) { mut v =>
+        v.scroll("releases",ui.Box {h:if small {.Fill} else {.Fixed(height)},gap:36.0}) { mut v =>
+            if s.releases.unseen.is_empty() { release_block(s,mut v,0) }
+            else { for index in s.releases.unseen { release_block(s,mut v,index) } }
+        }
+        v.row("footer",ui.Box { gap:8.0,justify:.End }) { mut v =>
+            app_button(s,mut v,"all",s.catalog.text("View full changelog"),t,poraui.Button {variant:.Tertiary},.Releases(.History))
+            app_button(s,mut v,"got",s.catalog.text("Got it"),t,poraui.Button {},.Releases(.Dismiss))
+        }
+    }
+}

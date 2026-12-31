@@ -1,0 +1,93 @@
+namespace state
+
+/// Explicit user-issued engine install. Allowed for a missing/error engine or
+/// a managed update; refused for external installations, unsupported hosts,
+/// while installing or preparing, and while another action is in flight.
+pub fn speech_setup_install(mut s: SpeechSetupController, mut c: Connection) -> bool {
+    if !s.booted || s.busy || s.action_pending.token != 0 || s.refresh_pending.token != 0 {
+        return false
+    }
+    if !speech_setup_priv_sync_owner(mut s, mut c) { return false }
+    if !speech_setup_can_call(c) { return false }
+    let .Some(info) = s.setup else { return false }
+    if info.engine.state == .Installing || info.engine.state == .Unsupported { return false }
+    if speech_setup_priv_preparing(s.setup) { return false }
+    let installed = info.engine.state == .Installed
+    let update = installed && info.engine.source == .Managed && speech_setup_priv_update_available(info)
+    if installed && !update { return false }
+    let payload = protocol.speech_setup_request_install()
+    speech_setup_priv_issue_action(mut s, mut c, .Install, .Engine, payload, "")
+}
+
+/// Cancel an active managed installation. The host keeps the previous engine
+/// state when cancellation is refused; errors stay under the engine step.
+pub fn speech_setup_cancel_install(mut s: SpeechSetupController, mut c: Connection) -> bool {
+    if !s.booted || s.busy || s.action_pending.token != 0 || s.refresh_pending.token != 0 {
+        return false
+    }
+    if !speech_setup_priv_sync_owner(mut s, mut c) { return false }
+    if !speech_setup_can_call(c) { return false }
+    let .Some(info) = s.setup else { return false }
+    if info.engine.state != .Installing { return false }
+    let payload = protocol.speech_setup_request_cancel_install()
+    speech_setup_priv_issue_action(mut s, mut c, .CancelInstall, .Engine, payload, "")
+}
+
+/// Confirm removal of the managed engine. Never issues removal for an
+/// external installation; on failure the confirmation stays open and the
+/// error is attributed to the engine step.
+pub fn speech_setup_confirm_remove(mut s: SpeechSetupController, mut c: Connection) -> bool {
+    if !s.booted || s.busy || s.action_pending.token != 0 || s.refresh_pending.token != 0 {
+        return false
+    }
+    if !s.confirm_remove { return false }
+    if !speech_setup_priv_sync_owner(mut s, mut c) { return false }
+    let .Some(info) = s.setup else { return false }
+    if info.engine.state != .Installed || info.engine.source != .Managed ||
+        speech_setup_priv_preparing(s.setup) {
+        s.confirm_remove = false
+        s.revision += 1
+        return false
+    }
+    if !speech_setup_can_call(c) {
+        speech_setup_priv_action_fail(mut s, .Engine, speech_setup_blocked_code(c))
+        return false
+    }
+    let payload = protocol.speech_setup_request_remove_engine()
+    speech_setup_priv_issue_action(mut s, mut c, .RemoveEngine, .Engine, payload, "")
+}
+
+/// Explicit user-issued model preparation. The caller supplies a fresh random
+/// UUID; prep is allowed only for an installed engine and a selected catalog
+/// model that is not already installed and verified.
+pub fn speech_setup_prepare(mut s: SpeechSetupController, mut c: Connection, id: str,
+    model: str) -> bool {
+    if !s.booted || s.busy || s.action_pending.token != 0 || s.refresh_pending.token != 0 {
+        return false
+    }
+    if !speech_setup_priv_sync_owner(mut s, mut c) { return false }
+    if !speech_setup_can_call(c) { return false }
+    let .Some(info) = s.setup else { return false }
+    if info.engine.state != .Installed || speech_setup_priv_preparing(s.setup) { return false }
+    let .Some(selected) = speech_setup_selected_model(s, model) else { return false }
+    if selected.installed && selected.verified { return false }
+    let .Some(payload) = protocol.speech_setup_request_prepare(id, model, s.language) else {
+        return false
+    }
+    speech_setup_priv_issue_action(mut s, mut c, .Prepare, .Model, payload, id)
+}
+
+/// Cancel the host-owned preparation identified by the current setup
+/// snapshot. Errors remain under the model step.
+pub fn speech_setup_cancel_preparation(mut s: SpeechSetupController, mut c: Connection) -> bool {
+    if !s.booted || s.busy || s.action_pending.token != 0 || s.refresh_pending.token != 0 {
+        return false
+    }
+    if !speech_setup_priv_sync_owner(mut s, mut c) { return false }
+    if !speech_setup_can_call(c) { return false }
+    let .Some(info) = s.setup else { return false }
+    let .Some(prep) = info.preparation else { return false }
+    if prep.phase != .Preparing { return false }
+    let .Some(payload) = protocol.speech_setup_request_cancel(prep.id) else { return false }
+    speech_setup_priv_issue_action(mut s, mut c, .CancelPreparation, .Model, payload, "")
+}

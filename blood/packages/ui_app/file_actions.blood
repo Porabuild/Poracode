@@ -1,0 +1,188 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum FileDialog { Closed, Add, NewFile, NewFolder, Actions, Rename, Delete }
+
+pub enum FileMessage {
+    Show { dialog: FileDialog }
+    Dismiss
+    Open { index: u64, revision: u64, wide:bool }
+    Editor {action:EditorAction}
+    Actions { index: u64, revision: u64 }
+    Up
+    Refresh
+    Search
+    Query { value: str }
+    Input { change: ui.FieldChange }
+    Name { value: str }
+    Confirm {small:bool}
+    Save
+    Close
+}
+
+pub struct Explorer {
+    pub data: state.Files = state.Files.new()
+    pub editor: poraui.TextAreaState = poraui.TextAreaState.new("")
+    pub session:state.ProjectEditor=state.ProjectEditor.new()
+    pub abs_read:state.AbsoluteFileRead=state.AbsoluteFileRead.new()
+    pub ui:EditorSurface=EditorSurface {}
+    pub open_path: str = ""
+    pub active: str = ""
+    pub dialog: FileDialog = .Closed
+    pub name: str = ""
+    pub record: Option<protocol.FileEntry> = .None
+    pub created_compact:bool=false
+    pub searching: bool = false
+    pub generation: u64 = 0
+    pub lines: str = ""
+    pub lsp: state.LspOrchestrator = state.LspOrchestrator {}
+}
+
+pub fn Explorer.dirty(explorer: Explorer) -> bool {
+    explorer.session.tabs.has_dirty_buffers()
+}
+
+pub fn Explorer.can_edit(e: Explorer) -> bool {
+    e.session.ready() && !e.session.preview() && e.dialog==.Closed && !e.session.pending_exit &&
+        e.session.pending_close.is_empty() && e.session.conflict.is_empty() && e.ui.menu_path.is_empty() && !e.ui.list_open
+}
+
+priv fn line_numbers(text: str) -> str {
+    let labels = "1"
+    let offset = 0u64
+    let number = 1u64
+    while offset < text.len() {
+        let n = text.find_from("\n", offset) ?? text.len()
+        if n == text.len() || number == 100000 { break }
+        number += 1
+        labels.push("\n$number")
+        offset = n + 1
+    }
+    move labels
+}
+
+pub fn Explorer.edit(mut e: Explorer, change: ui.FieldChange) -> bool {
+    if !e.can_edit() || !e.editor.apply(change) { return false }
+    if !(change.operation is .Select) {
+        let value=e.editor.value().to_owned()
+        if !e.session.set_text(e.open_path,value) {return false}
+        e.lines=line_numbers(value)
+        for i in 0..e.lsp.sessions.len() {
+            if e.lsp.sessions[i].phase == .Ready {
+                e.lsp.sessions[i].doc_sync.on_model_change(1, e.open_path, value)
+            }
+        }
+        e.project_edits()
+    }
+    true
+}
+
+pub fn Model.show_files(mut s: Model) {
+    if s.git.repo.host != s.connection.host_id || s.git.repo.project.is_empty() { return }
+    if s.explorer.session.active() && s.explorer.session.tabs.overlay==.Fullscreen {return}
+    s.explorer.data.bind(s.git.repo)
+    s.connection.watch_editor(s.git.repo.project, s.git.repo.worktree)
+    s.explorer.data.update(mut s.connection)
+}
+
+pub fn Model.open_file(mut s:Model,path:str) {
+    if !s.git.repo.project.is_empty() && !path.is_empty() {
+        let loc = state.LspProjectLocation { path: s.git.repo.worktree.clone() }
+        if s.explorer.lsp.ensure_server_begin(s.git.repo.project, loc, path) is .Some(epoch) {
+            if s.explorer.lsp.ensure_server_finish(s.git.repo.project, path, epoch, true) {
+                s.explorer.searching = false
+            }
+        }
+    }
+    s.open_editor(path,.Fullscreen)
+}
+
+pub fn Model.refresh_files(mut s:Model) {
+    s.explorer.abs_read.update(mut s.connection)
+    if s.explorer.session.active() {
+        s.update_editor()
+        if s.explorer.session.tabs.overlay==.Fullscreen || !s.git.files || !s.git.visible {return}
+    }
+    if s.explorer.data.host.is_empty() {return}
+    s.explorer.data.update(mut s.connection)
+    if !s.explorer.data.created_path.is_empty() {
+        let path=std.mem.replace(mut s.explorer.data.created_path,"")
+        if s.git.files && s.git.visible && s.explorer.data.location==s.git.repo.location {
+            s.open_editor_tab(path,if s.explorer.created_compact {.Fullscreen} else {.Modal},false)
+        }
+    }
+}
+
+priv fn confirm_file(mut s: Model) {
+    let dialog = s.explorer.dialog
+    match dialog {
+        .NewFile | .NewFolder | .Rename | .Delete => {
+            let item = s.explorer.record
+            let name = s.explorer.name.trim()
+            let chosen = if item is .Some(row) { row.path.clone() } else { "" }
+            let created = match dialog {
+                .NewFile | .NewFolder => s.explorer.data.create(mut s.connection, name, dialog == .NewFolder)
+                .Delete => s.explorer.data.remove(mut s.connection, chosen)
+                .Rename => s.explorer.data.rename(mut s.connection, chosen, name)
+                _ => false
+            }
+            if created { s.explorer.dialog = .Closed; s.explorer.name = "" }
+            else { s.explorer.data.invalid = "entry" }
+        }
+        _ => ()
+    }
+}
+
+pub fn Model.file_action(mut s: Model, msg: FileMessage) {
+    match msg {
+        .Show(dialog) => { s.explorer.dialog = dialog; s.explorer.name = "" }
+        .Dismiss => { s.explorer.dialog = .Closed; s.explorer.name = "" }
+        .Input(edit) => {
+            if s.explorer.session.current(s.connection) && s.connection.can_call("writeProjectFile") {
+                let _=s.explorer.edit(edit)
+            }
+        }
+        .Name(value) => s.explorer.name = value.clone()
+        .Confirm(small) => {
+            if s.explorer.dialog==.NewFile {s.explorer.created_compact=small}
+            confirm_file(mut s)
+        }
+        .Save => {
+            if s.explorer.session.current(s.connection) && s.connection.can_call("writeProjectFile") {
+                let _=s.explorer.session.save(mut s.connection)
+                s.update_editor()
+            }
+        }
+        .Close => s.editor_action(.Back {small:false})
+        .Editor(action) => s.editor_action(action)
+        .Up => { s.explorer.data.up(); s.explorer.data.update(mut s.connection) }
+        .Refresh => { s.explorer.data.need_listing = true; s.explorer.data.update(mut s.connection) }
+        .Search => {
+            s.explorer.searching = !s.explorer.searching
+            if !s.explorer.searching {
+                s.explorer.data.query = ""
+                s.explorer.data.need_listing = true
+                s.explorer.data.update(mut s.connection)
+            }
+        }
+        .Query(value) => {
+            s.explorer.data.query = value.clone()
+            s.explorer.data.need_listing = true
+            s.explorer.data.update(mut s.connection)
+        }
+        .Open { index, revision, wide } => {
+            let e = s.explorer.data
+            if revision != e.revision || index >= e.rows.len() { return }
+            let path = e.rows[index].path.clone()
+            if e.rows[index].folder {
+                s.explorer.searching = false
+                if s.explorer.data.browse(path) { s.explorer.data.update(mut s.connection) }
+            } else { s.open_editor(path,if wide {.Modal} else {.Fullscreen}) }
+        }
+        .Actions { index, revision } => {
+            if revision != s.explorer.data.revision || index >= s.explorer.data.rows.len() { return }
+            s.explorer.record = .Some(s.explorer.data.rows[index].clone())
+            s.explorer.dialog = .Actions
+        }
+    }
+}

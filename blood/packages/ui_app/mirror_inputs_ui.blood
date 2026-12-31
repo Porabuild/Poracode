@@ -1,0 +1,148 @@
+/// Live browser mirror sync bridge and hidden textarea IME/keyboard proxy
+/// controller wired behind `TranscriptRuntimeUi.mirror_inputs` without
+/// steady-state frame allocations.
+namespace ui_app
+
+pub struct MirrorInputsUi {
+    pub sync: state.MirrorInputsSync = state.MirrorInputsSync.new()
+    pub panel: state.MirrorInputsBrowserPanel = state.MirrorInputsBrowserPanel.new()
+    pub focus: state.PaneFocusPanelState = state.PaneFocusPanelState {}
+    pub text: state.MirrorInputsText = state.MirrorInputsText.new()
+    pub active_ticket: Option<state.MirrorInputsSyncTicket> = .None
+    pub last_actions: Vec<state.MirrorInputsSyncAction> = []
+    pub last_effect: state.MirrorInputsEffect = state.MirrorInputsEffect {}
+}
+
+pub fn mirror_inputs_ui_new() -> MirrorInputsUi {
+    MirrorInputsUi {}
+}
+
+/// Start a browser mirror bridge subscription and store its generation ticket.
+pub fn Model.mirror_sync_start(mut s: Model, available: bool) -> Option<state.MirrorInputsSyncTicket> {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mi = rt[0].mirror_inputs.view_of_mut()
+    let ticket = mi[0].sync.start(available)
+    mi[0].active_ticket = ticket
+    ticket
+}
+
+/// Stop the active browser mirror bridge subscription.
+pub fn Model.mirror_sync_stop(mut s: Model, ticket: state.MirrorInputsSyncTicket) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mi = rt[0].mirror_inputs.view_of_mut()
+    mi[0].sync.stop(ticket)
+    if mi[0].active_ticket == .Some(ticket) {
+        mi[0].active_ticket = .None
+    }
+}
+
+/// Adopt a one-shot startup browser snapshot when fenced by `ticket`.
+pub fn Model.mirror_sync_accept_startup(
+    mut s: Model,
+    ticket: state.MirrorInputsSyncTicket,
+    move br_state: protocol.BrowserState,
+    extracted: bool,
+) -> bool {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mi = rt[0].mirror_inputs.view_of_mut()
+    let sync = std.mem.replace(mut mi[0].sync, state.MirrorInputsSync.new())
+    let panel = std.mem.replace(mut mi[0].panel, state.MirrorInputsBrowserPanel.new())
+    let ok = state.mirror_inputs_sync_accept_startup(mut sync, mut panel, ticket, move br_state, extracted)
+    mi[0].sync = move sync
+    mi[0].panel = move panel
+    ok
+}
+
+/// Apply one authoritative browser state bridge event and record panel calls.
+pub fn Model.mirror_sync_state_event(
+    mut s: Model,
+    ticket: state.MirrorInputsSyncTicket,
+    move event: state.MirrorInputsSyncStateEvent,
+) -> state.MirrorInputsSyncOutcome {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mi = rt[0].mirror_inputs.view_of_mut()
+    let sync = std.mem.replace(mut mi[0].sync, state.MirrorInputsSync.new())
+    let panel = std.mem.replace(mut mi[0].panel, state.MirrorInputsBrowserPanel.new())
+    let focus = std.mem.replace(mut mi[0].focus, state.PaneFocusPanelState {})
+    let outcome = state.mirror_inputs_sync_state_event(mut sync, mut panel, mut focus, ticket, move event)
+    mi[0].sync = move sync
+    mi[0].panel = move panel
+    mi[0].focus = move focus
+    mi[0].last_actions = outcome.actions.clone()
+    move outcome
+}
+
+/// Resolve an `open-panel` bridge request into ordered panel-store actions.
+pub fn Model.mirror_sync_open_panel(
+    mut s: Model,
+    request: state.MirrorInputsSyncOpenPanelRequest,
+) -> Vec<state.MirrorInputsSyncAction> {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mi = rt[0].mirror_inputs.view_of_mut()
+    let panel = std.mem.replace(mut mi[0].panel, state.MirrorInputsBrowserPanel.new())
+    let focus = std.mem.replace(mut mi[0].focus, state.PaneFocusPanelState {})
+    let actions = state.mirror_inputs_sync_open_panel(panel, mut focus, request)
+    mi[0].panel = move panel
+    mi[0].focus = move focus
+    mi[0].last_actions = actions.clone()
+    move actions
+}
+
+/// Forward a keydown event through the remote browser text proxy.
+pub fn Model.mirror_text_key_down(mut s: Model, event: state.MirrorInputsKeyEvent) -> state.MirrorInputsEffect {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mi = rt[0].mirror_inputs.view_of_mut()
+    let eff = state.mirror_inputs_text_key_down(mut mi[0].text, event)
+    mi[0].last_effect = eff.clone()
+    move eff
+}
+
+/// Forward a textarea `beforeinput` event through the remote browser text proxy.
+pub fn Model.mirror_text_before_input(mut s: Model, input_type: str) -> state.MirrorInputsEffect {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mi = rt[0].mirror_inputs.view_of_mut()
+    let eff = state.mirror_inputs_text_before_input(mut mi[0].text, input_type)
+    mi[0].last_effect = eff.clone()
+    move eff
+}
+
+/// Forward a textarea `input` event through the remote browser text proxy.
+pub fn Model.mirror_text_input(mut s: Model, event: state.MirrorInputsTextEvent) -> state.MirrorInputsEffect {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mi = rt[0].mirror_inputs.view_of_mut()
+    let eff = state.mirror_inputs_text_input(mut mi[0].text, event)
+    mi[0].last_effect = eff.clone()
+    move eff
+}
+
+/// Begin/end IME composition and flush microtask suppression tokens.
+pub fn Model.mirror_text_composition_start(mut s: Model) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mi = rt[0].mirror_inputs.view_of_mut()
+    state.mirror_inputs_text_composition_start(mut mi[0].text)
+}
+
+pub fn Model.mirror_text_composition_end(mut s: Model, data: str, value: str) -> state.MirrorInputsEffect {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mi = rt[0].mirror_inputs.view_of_mut()
+    let eff = state.mirror_inputs_text_composition_end(mut mi[0].text, data, value)
+    mi[0].last_effect = eff.clone()
+    move eff
+}
+
+pub fn Model.mirror_text_flush(mut s: Model) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mi = rt[0].mirror_inputs.view_of_mut()
+    state.mirror_inputs_text_flush(mut mi[0].text)
+}

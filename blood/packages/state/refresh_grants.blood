@@ -1,0 +1,221 @@
+/// Refresh-grant custody state: subject ownership, connection incarnations,
+/// per-slot persistence ordering and compare-and-set commit fences, legacy slot
+/// migration, shared credential adoption and definitive refusal handling.
+/// Platform storage owns ciphertext, encryption and durability; this module
+/// only emits typed effects, consumes opaque outcomes, fences late replies by
+/// owner/authority/revision/slot epoch, retires stale work, and clears
+/// credential strings on every terminal path.
+namespace state
+
+pub const REFRESH_JOB_LIMIT: u64 = 256
+
+pub const REFRESH_RESULT_LIMIT: u64 = 256
+
+pub const REFRESH_FLOW_LIMIT: u64 = 256
+
+@derive(Copy, Eq)
+pub enum RefreshSlotReadStatus { Ok, Failed, Unavailable, Missing }
+
+@derive(Copy, Eq)
+pub enum RefreshWriteOutcome { Pending, Committed, Failed, Conflict, Unavailable }
+
+@derive(Copy, Eq)
+pub enum RefreshGrantEffectKind {
+    ReadRefreshSlot
+    ReadRefreshGrant
+    ReadSharedCredential
+    WriteGrant
+    DeleteGrant
+    CommitCredential
+    RetireLegacyGrant
+    PersistMetadata
+    ExchangeRefresh
+}
+
+pub struct RefreshGrantEffect {
+    pub id: u64 = 0
+    pub kind: RefreshGrantEffectKind = .ReadRefreshSlot
+    pub key: str = ""
+    pub connection_id: str = ""
+    pub endpoint: str = ""
+    pub token: str = ""
+    pub expected: str = ""
+    pub bearer_key: str = ""
+    pub bearer: str = ""
+    pub owner: u64 = 0
+    pub epoch: u64 = 0
+    pub supersede: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum RefreshJobKind { Write, Delete, Commit }
+
+priv struct RefreshJob {
+    id: u64 = 0
+    kind: RefreshJobKind = .Write
+    key: str = ""
+    epoch: u64 = 0
+    revision: u64 = 0
+    owner: u64 = 0
+    token: str = ""
+    expected: str = ""
+    bearer_key: str = ""
+    bearer: str = ""
+    flow: u64 = 0
+    started: bool = false
+    retired: bool = false
+    supersede: bool = false
+    rotate: bool = false
+    keep_token: bool = false
+}
+
+priv struct RefreshPendingRead {
+    id: u64 = 0
+    key: str = ""
+    owner: u64 = 0
+    authority: u64 = 0
+    revision: u64 = 0
+}
+
+priv struct RefreshSharedRead {
+    id: u64 = 0
+    key: str = ""
+    owner: u64 = 0
+    authority: u64 = 0
+    revision: u64 = 0
+    require_owner: bool = false
+    bearer_key: str = ""
+    can_adopt: bool = false
+}
+
+priv struct RefreshExchange {
+    id: u64 = 0
+    key: str = ""
+    bearer_key: str = ""
+    owner: u64 = 0
+    authority: u64 = 0
+    revision: u64 = 0
+    expected: str = ""
+    joins: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum RefreshPairingPhase { Idle, Reading, Committing, Persisting, Online, Error, Inert }
+
+priv struct RefreshPairingFlow {
+    id: u64 = 0
+    connection_id: str = ""
+    endpoint: str = ""
+    key: str = ""
+    owner: u64 = 0
+    authority: u64 = 0
+    revision: u64 = 0
+    access_token: str = ""
+    refresh_token: str = ""
+    pending: u64 = 0
+    status: RefreshPairingPhase = .Idle
+    published: bool = false
+    error: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum RefreshHydrationPhase { ReadingCurrent, ReadingLegacy, WritingLegacy, DeletingLegacy, Done, Inert }
+
+priv struct RefreshHydration {
+    id: u64 = 0
+    current_key: str = ""
+    legacy_key: str = ""
+    owner: u64 = 0
+    authority: u64 = 0
+    revision: u64 = 0
+    token: str = ""
+    pending: u64 = 0
+    phase: RefreshHydrationPhase = .ReadingCurrent
+    migrated: bool = false
+    retryable: bool = false
+    legacy_retired: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum RefreshFailureOutcome { Dropped, Retained, Inert, DeleteRejected }
+
+@derive(Copy, Eq)
+pub enum RefreshAdoptDecision { Keep, Adopted, Refused, Unavailable, Inert }
+
+@derive(Copy, Eq)
+pub enum RefreshExchangeOutcome { Rotated, Retained, Dropped, Inert, Invalid, CommitRejected, DropRejected }
+
+pub struct RefreshGrants {
+    priv next_id: u64 = 0
+    priv next_owner: u64 = 0
+    priv owners: Map<str, u64> = Map.new()
+    priv authorities: Map<str, u64> = Map.new()
+    priv revisions: Map<str, u64> = Map.new()
+    priv tokens: Map<str, str> = Map.new()
+    priv bearers: Map<str, str> = Map.new()
+    priv epochs: Map<str, u64> = Map.new()
+    priv observed: Map<str, str> = Map.new()
+    priv failed_reads: Map<str, bool> = Map.new()
+    priv dead: Map<str, bool> = Map.new()
+    priv revoked: Map<str, bool> = Map.new()
+    priv results: Map<u64, RefreshWriteOutcome> = Map.new()
+    priv result_order: Vec<u64> = []
+    priv jobs: Vec<RefreshJob> = []
+    priv effects: Vec<RefreshGrantEffect> = []
+    priv pairings: Vec<RefreshPairingFlow> = []
+    priv reads: Vec<RefreshPendingRead> = []
+    priv shared_reads: Vec<RefreshSharedRead> = []
+    priv exchanges: Vec<RefreshExchange> = []
+    priv hydrations: Vec<RefreshHydration> = []
+}
+
+pub fn refresh_grants_new() -> RefreshGrants { RefreshGrants {} }
+
+/// Drain queued platform effects in emission order.
+pub fn take_refresh_grant_effects(mut g: RefreshGrants) -> Vec<RefreshGrantEffect> {
+    std.mem.replace(mut g.effects, [])
+}
+
+pub fn refresh_grants_result(g: RefreshGrants, id: u64) -> Option<RefreshWriteOutcome> {
+    g.results.lookup(id)
+}
+
+/// Consume one stored job result. Consumed results are removed from the
+/// bounded ledger and a second take returns none.
+pub fn refresh_grants_take_result(mut g: RefreshGrants, id: u64) -> Option<RefreshWriteOutcome> {
+    let out = g.results.remove(id)
+    g.result_order.retain { item => item != id }
+    out
+}
+
+pub fn refresh_grants_result_count(g: RefreshGrants) -> u64 { g.results.len() }
+
+pub fn refresh_grants_job_count(g: RefreshGrants) -> u64 { g.jobs.len() }
+
+pub fn refresh_grants_pairing_count(g: RefreshGrants) -> u64 { g.pairings.len() }
+
+pub fn refresh_hydration_count(g: RefreshGrants) -> u64 { g.hydrations.len() }
+
+pub fn refresh_pairing_credentials_held(g: RefreshGrants, flow_id: u64) -> u64 {
+    let found = g.pairings.find_index { flow => flow.id == flow_id }
+    let .Some(index) = found else { return 0 }
+    g.pairings[index].access_token.len() + g.pairings[index].refresh_token.len()
+}
+
+pub fn refresh_hydration_credentials_held(g: RefreshGrants, flow_id: u64) -> u64 {
+    let found = g.hydrations.find_index { flow => flow.id == flow_id }
+    let .Some(index) = found else { return 0 }
+    g.hydrations[index].token.len()
+}
+
+pub fn refresh_grants_job_credentials_held(g: RefreshGrants) -> u64 {
+    let held = 0u64
+    for job in g.jobs { held += job.token.len() + job.bearer.len() }
+    held
+}
+
+priv fn refresh_next_id(mut g: RefreshGrants) -> u64 {
+    g.next_id += 1
+    if g.next_id == 0 { g.next_id = 1 }
+    g.next_id
+}

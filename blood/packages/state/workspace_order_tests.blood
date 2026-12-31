@@ -1,0 +1,117 @@
+namespace state
+
+priv fn cycle_row(id:str,project:str) -> SidebarRowsThread {
+    SidebarRowsThread {id:id.clone(),project_id:project.clone(),title:id.clone()}
+}
+
+priv fn cycle_rows() -> SidebarRowsFlatInput {
+    SidebarRowsFlatInput {
+        projects:[SidebarRowsProject {id:"alpha",name:"Alpha"},SidebarRowsProject {id:"beta",name:"Beta"}]
+        threads:[cycle_row("a1","alpha"),cycle_row("b1","beta"),cycle_row("a2","alpha"),cycle_row("b2","beta")]
+        sort_mode:.Manual
+    }
+}
+
+test "next and previous chat wrap at both ends within the current project" {
+    let source=cycle_rows()
+    let ui=SidebarRowsUiState {}
+    source.threads.push(cycle_row("a3","alpha"))
+    assert adjacent_thread(source,ui,.Project,"a2",true)==.Some("a3")
+    assert adjacent_thread(source,ui,.Project,"a3",true)==.Some("a1")
+    assert adjacent_thread(source,ui,.Project,"a2",false)==.Some("a1")
+    assert adjacent_thread(source,ui,.Project,"a1",false)==.Some("a3")
+    assert adjacent_thread(source,ui,.Project,"a1",true)==.Some("a2")
+    source.hidden_thread_ids=["a2","a3"]
+    assert adjacent_thread(source,ui,.Project,"a1",true).is_none()
+    assert adjacent_thread(source,ui,.Project,"gone",false).is_none()
+}
+
+test "Home navigation skips other workspaces and keeps untagged threads" {
+    let source=cycle_rows()
+    source.workspaces=[SidebarRowsWorkspace {id:"work"},SidebarRowsWorkspace {id:"side"}]
+    source.projects.push(SidebarRowsProject {id:SIDEBAR_ROWS_HOME_ID,name:"Home"})
+    let home=cycle_row("home",SIDEBAR_ROWS_HOME_ID)
+    home.workspace_id="work"
+    let other=cycle_row("other",SIDEBAR_ROWS_HOME_ID)
+    other.workspace_id="side"
+    source.threads.push(move home)
+    source.threads.push(move other)
+    source.threads.push(cycle_row("free",SIDEBAR_ROWS_HOME_ID))
+    let ui=SidebarRowsUiState {active_workspace:"work"}
+    assert adjacent_thread(source,ui,.Project,"home",true)==.Some("free")
+    assert adjacent_thread(source,ui,.Project,"other",true).is_none()
+    assert workspace_thread_order(source,ui,true)==["home","free","a1","a2","b1","b2"]
+    source.home_scope_enabled=false
+    assert workspace_thread_order(source,ui,true)==["a1","a2","b1","b2"]
+}
+
+test "next chat in workspace follows flat sidebar order and wraps in both directions" {
+    let source=cycle_rows()
+    let ui=SidebarRowsUiState {}
+    assert adjacent_thread(source,ui,.Flat,"a1",true)==.Some("b1")
+    assert adjacent_thread(source,ui,.Flat,"b2",true)==.Some("a1")
+    assert adjacent_thread(source,ui,.Flat,"a1",false)==.Some("b2")
+}
+
+test "workspace navigation follows project sections only in grouped desktop layout" {
+    let source=cycle_rows()
+    let ui=SidebarRowsUiState {}
+    assert adjacent_thread(source,ui,.Grouped,"a2",true)==.Some("b1")
+    assert adjacent_thread(source,ui,.Grouped,"a1",false)==.Some("b2")
+    source.compact=true
+    assert adjacent_thread(source,ui,.Grouped,"a1",true)==.Some("b1")
+}
+
+test "workspace navigation excludes auxiliary archived disabled offline and foreign rows" {
+    let source=cycle_rows()
+    let ui=SidebarRowsUiState {active_workspace:"work"}
+    source.workspaces=[SidebarRowsWorkspace {id:"work"},SidebarRowsWorkspace {id:"side"}]
+    source.projects.push(SidebarRowsProject {id:"off",name:"Disabled",disabled:true})
+    source.projects.push(SidebarRowsProject {id:"side",name:"Side",workspace_id:"side"})
+    source.projects.push(SidebarRowsProject {id:"other",name:"Machine",remote_server:"box"})
+    let archived=cycle_row("archived","alpha")
+    archived.archived=true
+    source.threads=[cycle_row("a1","alpha"),move archived,cycle_row("hidden","alpha"),cycle_row("disabled","off"),
+        cycle_row("foreign","side"),cycle_row("remote","other"),cycle_row("a2","alpha"),cycle_row("b1","beta")]
+    source.hidden_thread_ids=["hidden"]
+    assert workspace_thread_order(source,ui,false)==["a1","a2","b1"]
+    assert adjacent_thread(source,ui,.Flat,"a1",true)==.Some("a2")
+    assert adjacent_thread(source,ui,.Flat,"b1",true)==.Some("a1")
+    assert adjacent_thread(source,ui,.Flat,"foreign",true).is_none()
+    source.runtime.insert("box","connecting")
+    assert workspace_thread_order(source,ui,false)==["a1","remote","a2","b1"]
+}
+
+test "the active flat filter applies to navigation and ignores stale selections" {
+    let source=cycle_rows()
+    let ui=SidebarRowsUiState {flat_filter:.Some(["alpha"])}
+    assert adjacent_thread(source,ui,.Flat,"a2",true)==.Some("a1")
+    assert adjacent_thread(source,ui,.Grouped,"a2",true)==.Some("b1")
+    ui.flat_filter=.Some(["missing"])
+    assert adjacent_thread(source,ui,.Flat,"a2",true)==.Some("b2")
+    ui.flat_filter=.Some(["alpha","beta","missing"])
+    assert adjacent_thread(source,ui,.Flat,"a1",true)==.Some("b1")
+}
+
+test "single workspace thread does not reopen the same thread" {
+    let source=cycle_rows()
+    source.threads=[cycle_row("only","alpha")]
+    assert adjacent_thread(source,SidebarRowsUiState {},.Flat,"only",true).is_none()
+    assert adjacent_thread(source,SidebarRowsUiState {},.Grouped,"only",false).is_none()
+}
+
+test "workspace shortcuts expand collapsed worktrees and include overflow rows" {
+    let source=cycle_rows()
+    source.threads.clear()
+    for i in 0..103 {
+        let row=cycle_row("t-$i","alpha")
+        row.worktree_path="/work/topic"
+        source.threads.push(move row)
+    }
+    source.threads.push(cycle_row("end","beta"))
+    let ui=SidebarRowsUiState {}
+    ui.collapsed_worktrees.insert("/work/topic",true)
+    let rows=workspace_thread_order(source,ui,true)
+    assert rows.len()==104 && rows.contains("t-102") && rows.contains("end")
+    assert adjacent_thread(source,ui,.Grouped,"end",true)==.Some(rows[0].clone())
+}

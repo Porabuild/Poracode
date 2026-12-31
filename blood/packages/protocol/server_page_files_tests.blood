@@ -1,0 +1,39 @@
+namespace protocol
+
+test "paired files never export raw credentials even if the host omitted its own mask" {
+    let stdio=McpServer {name:"tool",transport:McpTransport {
+        command:"example",args:["--id=public","--api-key=hidden-one","--password","hidden-two"],
+        env:[McpPair {key:"SESSION",value:"hidden-three"}]
+    }}
+    let remote=McpServer {name:"docs",transport:McpTransport {kind:"http",url:"https://example.test/api?x=hidden-four&y=hidden-five#hidden-six",
+        headers:[McpPair {key:"Authorization",value:"hidden-seven"}]
+    }}
+    let servers:Vec<McpServer>=[move stdio,remote.clone()]
+    let file=mcp_export_json(servers,true)
+    assert !file.contains("hidden-") && file.contains("--id=public") && file.contains("«redacted»")
+    assert !mcp_export_json(servers,false).contains("«redacted»")
+    assert mcp_export_json(servers,false).contains("hidden-three")
+    let checked=std.json.Cursor.new(file).field("mcpServers")?
+    let tool=checked.field("tool")?
+    assert tool.field("env")?.field("SESSION")?.as_str()?=="«redacted»"
+    assert tool.field("args")?.index(1)?.as_str()?=="--api-key=«redacted»"
+    assert tool.field("args")?.index(3)?.as_str()?=="«redacted»"
+    let docs=checked.field("docs")?
+    assert docs.field("headers")?.field("Authorization")?.as_str()?=="«redacted»"
+    assert docs.field("url")?.as_str()?=="https://example.test/api?x=«redacted»&y=«redacted»"
+    for marker in ["<redacted>","«redacted»","%C2%ABredacted%C2%BB","%3Credacted%3E"] {
+        let server=remote.clone()
+        server.transport.url="https://example.test/?q=$marker"
+        assert mcp_redacted(server)
+    }
+}
+
+test "plugin ownership is supplied by the active inventory and unknown built-in ids are ignored" {
+    let owners=mcp_plugin_owners(r#"{"plugins":[{"name":"browser-tools","poracode":{"builtInMcpServerIds":["browser","unknown"]}},{"name":"addon","poracode":{"builtInMcpServerIds":["browser"],"title":"Tools"}}]}"#)?
+    assert owners.len()==1 && owners[0].key=="browser" && owners[0].value=="Tools"
+    assert mcp_built_ins().len()==5
+    for item in mcp_built_ins() {
+        let expected=match item.id {"browser"=>47u64,"crossagents"=>13u64,"chrome"=>39u64,"computer-use"=>18u64,"app-controls"=>163u64,_=>0u64}
+        assert expected==item.tools.len() && expected>0
+    }
+}

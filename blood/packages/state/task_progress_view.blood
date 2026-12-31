@@ -1,0 +1,369 @@
+namespace state
+
+// Pure task presentation semantics: category/label/progress derivation,
+// frozen/live elapsed formatting, row detail flags, finished/live output
+// body states, preview cap, and dock disclosure/auto-collapse projection.
+// User-facing strings stay as catalog msgids for the UI layer.
+
+pub const TASK_PROGRESS_PREVIEW_LIMIT: u64 = 8
+pub const TASK_PROGRESS_IDLE_INLINE_FINISHED: u64 = 4
+pub const TASK_PROGRESS_BACKGROUND_TASK_LABEL: str = "Background task"
+pub const TASK_PROGRESS_CATEGORY_COMMAND: str = "Command"
+pub const TASK_PROGRESS_CATEGORY_MONITOR: str = "Monitor"
+pub const TASK_PROGRESS_CATEGORY_TOOL: str = "Tool"
+pub const TASK_PROGRESS_CATEGORY_AGENT: str = "Agent"
+pub const TASK_PROGRESS_CATEGORY_WORKFLOW: str = "Workflow"
+pub const TASK_PROGRESS_CATEGORY_OTHER: str = "Other"
+pub const TASK_PROGRESS_RUNNING_FOR_KEY: str = "Running for {elapsed}"
+pub const TASK_PROGRESS_RAN_FOR_KEY: str = "Ran for {elapsed}"
+pub const TASK_PROGRESS_LAST_PROGRESS_KEY: str = "Last progress {elapsed} ago"
+
+pub struct TaskLabelView {
+    pub category: str = ""
+    pub category_label: str = ""
+    pub description: str = ""
+    pub command: Option<str> = .None
+    pub label: str = ""
+    pub command_is_label: bool = false
+    pub label_is_command: bool = false
+    pub genuine_progress: Option<str> = .None
+}
+
+pub fn task_progress_category(task: protocol.Task) -> str {
+    if task.category is .Some(value) && protocol.task_category_valid(value) {
+        return value.clone()
+    }
+    if task.kind == "command" { "command" } else { "other" }
+}
+
+pub fn task_progress_category_label(category: str) -> str {
+    match category {
+        "command" => TASK_PROGRESS_CATEGORY_COMMAND.clone(),
+        "monitor" => TASK_PROGRESS_CATEGORY_MONITOR.clone(),
+        "tool" => TASK_PROGRESS_CATEGORY_TOOL.clone(),
+        "agent" => TASK_PROGRESS_CATEGORY_AGENT.clone(),
+        "workflow" => TASK_PROGRESS_CATEGORY_WORKFLOW.clone(),
+        _ => TASK_PROGRESS_CATEGORY_OTHER.clone()
+    }
+}
+
+pub fn task_progress_label_view(task: protocol.Task) -> TaskLabelView {
+    let category = task_progress_category(task)
+    let category_label = task_progress_category_label(category)
+    let view = TaskLabelView { category, category_label }
+    view.description = protocol.trim_js(task.description)
+    if task.command is .Some(raw) { view.command = .Some(protocol.trim_js(raw)) }
+    let command_present = false
+    let command_text = ""
+    if view.command is .Some(value) {
+        command_present = true
+        command_text = value.clone()
+    }
+    if !view.description.is_empty() { view.label = view.description.clone() }
+    else if command_present && !command_text.is_empty() { view.label = command_text.clone() }
+    else { view.label = TASK_PROGRESS_BACKGROUND_TASK_LABEL.clone() }
+    view.command_is_label = command_present &&
+        (view.description.is_empty() || view.description == command_text)
+    view.label_is_command = command_present && view.label == command_text
+    let progress_text = ""
+    let has_progress = false
+    if task.progress is .Some(raw) {
+        let trimmed = protocol.trim_js(raw)
+        if !trimmed.is_empty() {
+            progress_text = trimmed
+            has_progress = true
+        }
+    }
+    if has_progress && progress_text != view.label &&
+        !(command_present && progress_text == command_text) {
+        view.genuine_progress = .Some(progress_text)
+    }
+    move view
+}
+
+pub fn task_progress_elapsed_text(started_at: f64, ended_at: f64) -> str {
+    let delta = ended_at - started_at
+    if delta <= 0.0 { return elapsed(0) }
+    elapsed(std.f64.floor(delta / 1000.0).to_u64())
+}
+
+pub fn task_progress_live_elapsed_text(started_at: f64, now_ms: f64) -> str {
+    task_progress_elapsed_text(started_at, now_ms)
+}
+
+pub fn task_progress_frozen_elapsed_text(started_at: f64, finished_at: f64) -> str {
+    task_progress_elapsed_text(started_at, finished_at)
+}
+
+pub struct TaskRowSemantics {
+    pub category: str = ""
+    pub category_label: str = ""
+    pub label: str = ""
+    pub label_is_command: bool = false
+    pub command_is_label: bool = false
+    pub genuine_progress: Option<str> = .None
+    pub command_in_metadata: bool = false
+    pub title: str = ""
+    pub show_details_command: bool = false
+    pub show_details_description: bool = false
+    pub show_summary_progress: bool = false
+    pub show_details_progress: bool = false
+    pub clamp_two_lines: bool = false
+    pub disclosure_auto_height: bool = false
+    pub can_stop: bool = false
+    pub can_read_output: bool = false
+    pub has_timing: bool = false
+    pub progress_age_visible: bool = false
+    pub finished_status: Option<str> = .None
+}
+
+/// Row flags for a live or finished task. `no_hover` is the UI's compact or
+/// coarse-pointer adaptation predicate; placement is "right" for the panel.
+priv fn task_progress_row_semantics(task: protocol.Task, expanded: bool,
+    in_panel: bool, no_hover: bool, finished_status: Option<str>) -> TaskRowSemantics {
+    let labels = task_progress_label_view(task)
+    let description = labels.description.clone()
+    let command_present = labels.command is .Some(_)
+    let command_is_label = labels.command_is_label
+    let finished = finished_status is .Some(_)
+    let result = TaskRowSemantics {
+        category: labels.category.clone(), category_label: labels.category_label.clone()
+        label: labels.label.clone(), label_is_command: labels.label_is_command
+        command_is_label, genuine_progress: labels.genuine_progress.clone()
+        finished_status: match finished_status {
+            .Some(value) => .Some(value.clone()),
+            .None => .None
+        }
+    }
+    result.command_in_metadata = in_panel && command_is_label
+    result.title = if result.command_in_metadata { result.category_label.clone() }
+        else { result.label.clone() }
+    result.show_details_command = command_present && (!command_is_label || no_hover || in_panel)
+    result.show_details_description = no_hover && !command_is_label && !description.is_empty()
+    result.show_summary_progress = in_panel && result.genuine_progress is .Some(_)
+    result.show_details_progress = !in_panel && result.genuine_progress is .Some(_)
+    result.clamp_two_lines = !in_panel && expanded
+    result.disclosure_auto_height = in_panel || expanded
+    result.can_stop = !finished && task.stop_action is .Some(_)
+    result.can_read_output = !finished && task.output_action is .Some(_)
+    result.has_timing = task.started_at is .Some(_)
+    result.progress_age_visible = result.show_details_progress && !finished &&
+        task.last_progress_at is .Some(_)
+    move result
+}
+
+pub struct TaskOutputBodyView {
+    /// "unavailable", "body", or "idle".
+    pub state: str = "unavailable"
+    pub output: str = ""
+    pub total_bytes: u64 = 0
+    pub truncated: bool = false
+    pub empty: bool = true
+    /// "no-output" for finished empty cached output, "no-output-yet" for live.
+    pub empty_label_kind: str = ""
+}
+
+pub fn task_progress_finished_output_body(cached: Option<protocol.TaskOutput>) -> TaskOutputBodyView {
+    match cached {
+        .Some(output) => TaskOutputBodyView {
+            state: "body", output: output.output.clone(),
+            total_bytes: output.total_bytes, truncated: output.truncated,
+            empty: output.output.is_empty(), empty_label_kind: "no-output"
+        },
+        .None => TaskOutputBodyView { state: "unavailable" }
+    }
+}
+
+pub fn task_progress_live_output_body(output: protocol.TaskOutput) -> TaskOutputBodyView {
+    TaskOutputBodyView {
+        state: "body", output: output.output.clone(),
+        total_bytes: output.total_bytes, truncated: output.truncated,
+        empty: output.output.is_empty(), empty_label_kind: "no-output-yet"
+    }
+}
+
+pub struct TaskPreviewItem {
+    pub task_id: str = ""
+    pub category: str = ""
+    pub category_label: str = ""
+    pub label: str = ""
+    pub label_is_command: bool = false
+    pub command: Option<str> = .None
+    pub command_visible: bool = false
+    pub progress: Option<str> = .None
+    pub started_at: Option<f64> = .None
+}
+
+pub struct TaskPreviewView {
+    pub items: Vec<TaskPreviewItem> = []
+    pub total: u64 = 0
+    pub hidden: u64 = 0
+}
+
+pub fn task_progress_preview(tasks: [protocol.Task]) -> TaskPreviewView {
+    let total = tasks.len()
+    let view = TaskPreviewView { total }
+    let limit = std.num.min(total, TASK_PROGRESS_PREVIEW_LIMIT)
+    for i in 0..limit {
+        let task = tasks[i].clone()
+        let labels = task_progress_label_view(task)
+        let item = TaskPreviewItem {
+            task_id: task.task_id.clone(), category: labels.category.clone()
+            category_label: labels.category_label.clone(), label: labels.label.clone()
+            label_is_command: labels.label_is_command, command: labels.command.clone()
+            progress: labels.genuine_progress.clone(), started_at: task.started_at
+        }
+        item.command_visible = labels.command is .Some(value) && !value.is_empty() &&
+            !labels.label_is_command
+        view.items.push(move item)
+    }
+    if total > limit { view.hidden = total - limit }
+    move view
+}
+
+pub struct TaskDockViewState {
+    pub initialized: bool = false
+    pub last_thread: str = ""
+    pub last_had_active: bool = false
+    pub idle_expanded_thread: str = ""
+    pub expanded_finished: Vec<str> = []
+}
+
+pub struct TaskDockProjection {
+    pub visible: bool = false
+    pub has_active: bool = false
+    pub active: Vec<protocol.Task> = []
+    pub finished: Vec<protocol.FinishedTask> = []
+    pub variant: str = "more"
+    pub inline_finished: Vec<protocol.FinishedTask> = []
+    pub hidden_finished: Vec<protocol.FinishedTask> = []
+    pub collapsed: bool = false
+    pub can_collapse: bool = false
+    pub show_last_active_only: bool = false
+    pub header_count: u64 = 0
+    pub is_idle_right_card: bool = false
+}
+
+pub fn task_progress_visible_active(s: TaskProgress, thread: str) -> Vec<protocol.Task> {
+    let tasks = task_progress_active_tasks(s, thread)
+    if tasks.is_empty() { return [] }
+    if task_progress_dismissed_tasks_key(s, thread) is .Some(key) &&
+        key == task_progress_tasks_key(tasks) { return [] }
+    move tasks
+}
+
+priv fn task_progress_active_dismissal_matches(s: TaskProgress, thread: str) -> bool {
+    let live = task_progress_active_tasks(s, thread)
+    if live.is_empty() { return false }
+    let .Some(key) = task_progress_dismissed_tasks_key(s, thread) else { return false }
+    key == task_progress_tasks_key(live)
+}
+
+pub fn task_progress_visible_finished(s: TaskProgress, thread: str) -> Vec<protocol.FinishedTask> {
+    let finished = task_progress_finished_for_thread(s, thread)
+    if finished.is_empty() { return [] }
+    if task_progress_active_dismissal_matches(s, thread) {
+        if task_progress_dismissed_finished_key(s, thread) is .Some(key) &&
+            key == task_progress_finished_key(finished) { return [] }
+    }
+    move finished
+}
+
+/// Pure dock auto-expand/idle-card sync matching the reference layout effect.
+pub fn task_progress_dock_sync(mut p: TaskProgress, mut view: TaskDockViewState,
+    thread: str, placement: str) {
+    let active = task_progress_visible_active(p, thread)
+    let has_active = !active.is_empty()
+    if !view.idle_expanded_thread.is_empty() &&
+        (view.idle_expanded_thread != thread || has_active) {
+        view.idle_expanded_thread = ""
+    }
+    if !view.initialized {
+        view.initialized = true
+        view.last_thread = thread.clone()
+        view.last_had_active = has_active
+        return
+    }
+    if placement == "right" && view.last_thread == thread &&
+        !view.last_had_active && has_active && p.collapsed {
+        task_progress_set_collapsed(mut p, false)
+    }
+    view.last_thread = thread.clone()
+    view.last_had_active = has_active
+}
+
+pub fn task_progress_dock_projection(s: TaskProgress, view: TaskDockViewState,
+    thread: str, placement: str) -> TaskDockProjection {
+    let active = task_progress_visible_active(s, thread)
+    let finished: Vec<protocol.FinishedTask> = if placement == "composer" { [] }
+        else { task_progress_visible_finished(s, thread) }
+    let result = TaskDockProjection {}
+    if active.is_empty() && finished.is_empty() { return move result }
+    result.visible = true
+    result.active = active
+    result.finished = finished.clone()
+    result.has_active = !result.active.is_empty()
+    result.variant = if result.has_active { "older" } else { "more" }
+    let inline_limit = if result.has_active { 0u64 }
+        else { std.num.min(result.finished.len(), TASK_PROGRESS_IDLE_INLINE_FINISHED) }
+    for i in 0..result.finished.len() {
+        if i < inline_limit { result.inline_finished.push(result.finished[i].clone()) }
+        else { result.hidden_finished.push(result.finished[i].clone()) }
+    }
+    result.is_idle_right_card = placement == "right" && !result.has_active
+    result.can_collapse = result.is_idle_right_card ||
+        result.active.len() + result.finished.len() > 1
+    let idle_expanded = view.idle_expanded_thread == thread
+    result.collapsed = result.can_collapse && if result.is_idle_right_card {
+        !idle_expanded
+    } else { s.collapsed }
+    result.header_count = if result.has_active { result.active.len() }
+        else { result.finished.len() }
+    result.show_last_active_only = result.collapsed && result.has_active
+    move result
+}
+
+pub fn task_progress_dock_toggle(mut p: TaskProgress, mut view: TaskDockViewState,
+    thread: str, placement: str) {
+    let projection = task_progress_dock_projection(p, view, thread, placement)
+    if !projection.visible || !projection.can_collapse { return }
+    if projection.is_idle_right_card {
+        if view.idle_expanded_thread == thread { view.idle_expanded_thread = "" }
+        else { view.idle_expanded_thread = thread.clone() }
+        return
+    }
+    task_progress_set_collapsed(mut p, !projection.collapsed)
+}
+
+pub fn task_progress_dock_close(mut p: TaskProgress, mut view: TaskDockViewState,
+    thread: str, placement: str) {
+    let active = task_progress_visible_active(p, thread)
+    if !active.is_empty() {
+        let finished: Vec<protocol.FinishedTask> = if placement == "right" {
+            task_progress_visible_finished(p, thread)
+        } else { [] }
+        task_progress_dismiss(mut p, thread, active, finished)
+        return
+    }
+    view.idle_expanded_thread = ""
+    task_progress_clear_finished(mut p, thread)
+}
+
+priv fn task_progress_finished_row_key(thread: str, id: str) -> str {
+    "[${std.json.encode(thread)},${std.json.encode(id)}]"
+}
+
+pub fn task_progress_dock_toggle_finished_row(mut view: TaskDockViewState, thread: str, id: str) {
+    let key = task_progress_finished_row_key(thread, id)
+    if view.expanded_finished.contains(key) {
+        view.expanded_finished.retain { row => row != key }
+    } else {
+        if view.expanded_finished.len() >= 64 { let _ = view.expanded_finished.try_remove(0) }
+        view.expanded_finished.push(key)
+    }
+}
+
+pub fn task_progress_dock_finished_expanded(view: TaskDockViewState, thread: str, id: str) -> bool {
+    let key = task_progress_finished_row_key(thread, id)
+    view.expanded_finished.contains(key)
+}

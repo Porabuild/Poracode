@@ -1,0 +1,37 @@
+namespace protocol
+
+test "session import environment capabilities parse advertised versions and fail closed" {
+    let both = std.json.Cursor.new(r#"{"sessionImport":{"versions":[1]},"projectCommandResults":{"versions":[1]}}"#)
+    let caps = session_import_capabilities_from_caps(both)?
+    assert caps.session_import && caps.project_command_results
+    let only_import = std.json.Cursor.new(r#"{"sessionImport":{"versions":[1,2]},"projectCommandResults":{"versions":[2]}}"#)
+    let partial = session_import_capabilities_from_caps(only_import)?
+    assert partial.session_import && !partial.project_command_results
+    let wrong = std.json.Cursor.new(r#"{"sessionImport":{"versions":[2]},"projectCommandResults":"yes"}"#)
+    let none = session_import_capabilities_from_caps(wrong)?
+    assert !none.session_import && !none.project_command_results
+    let empty = std.json.Cursor.new("[]")
+    let closed = session_import_capabilities_from_caps(empty)?
+    assert !closed.session_import && !closed.project_command_results
+    let env = session_import_capabilities_from_environment(r#"{"capabilities":{"sessionImport":{"versions":[1]}}}"#)
+    assert env.session_import && !env.project_command_results
+}
+
+test "environment descriptor carries session import capabilities into the connection contract" {
+    let raw = provide { std.sys.Host } {
+        std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?
+    }
+    let plain = environment(raw)?
+    assert !plain.session_import && !plain.project_command_results
+    let with_caps = raw.replace("\"auth\": {", "\"capabilities\":{\"sessionImport\":{\"versions\":[1]},\"projectCommandResults\":{\"versions\":[1]}},\"auth\": {")
+    assert with_caps.contains("\"capabilities\"")
+    let host = environment(with_caps)?
+    assert host.session_import && host.project_command_results
+    let music = session_import_host_name(.None, "")
+    assert music == "Local"
+    assert session_import_host_name(.Some("pc"), "Poracode on PC") == "PC"
+    assert session_import_host_name(.None, "Poracode on Studio Mac") == "Studio Mac"
+    assert SESSION_IMPORT_LABEL_PAGE_TITLE == "Import sessions"
+    assert SESSION_IMPORT_LABEL_PAGE_DESCRIPTION == "Import existing CLI conversations as Poracode threads."
+    assert SESSION_IMPORT_LABEL_OPEN_THREAD == "Open {heading}"
+}

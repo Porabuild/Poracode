@@ -1,0 +1,312 @@
+namespace state
+
+/// Find tool reads whose picture a later completed answer embeds, newest first.
+/// A read only matches while it is the last read before the answer in the same
+/// turn, with nothing after it that names the same file.
+pub fn gallery_items_collect_embedded_reads(
+    items: [Item],
+    project_root: str,
+    extra_roots: [str],
+) -> Vec<GalleryItemsEmbeddedRead> fails { GalleryItemsResolveError } {
+    let reads: Vec<GalleryItemsEmbeddedRead> = []
+    let awaited: Vec<GalleryItemsAwaitedScope> = []
+    let index = items.len()
+    while index > 0 {
+        index -= 1
+        let item = items[index]
+        let scope = item.parent.clone()
+        if item.kind == "user_message" {
+            awaited.retain { entry => entry.scope != scope }
+            continue
+        }
+        if item.kind == "assistant_message" {
+            if item.status != "completed" { continue }
+            let paths = gallery_items_embedded_image_paths(item, project_root, extra_roots)?
+            if paths.is_empty() { continue }
+            let scope_index = gallery_items_awaited_scope_index(mut awaited, scope)
+            for path in paths {
+                gallery_items_awaited_add_message(mut awaited, scope_index, item.id, path)
+            }
+            continue
+        }
+        if item.kind == "reasoning" || awaited.is_empty() { continue }
+        let targets_result: Option<Option<Vec<str>>> = try {
+            let row = std.json.Cursor.new(item.payload)
+            .Some(gallery_items_read_image_target_paths(row)?)
+        } catch { std.json.Bad { .. } => .None }
+        let targets_opt = targets_result ?? .None
+        let .Some(targets) = targets_opt else {
+            gallery_items_drop_rewritten_paths(mut awaited, gallery_items_touched_files_text(item))
+            continue
+        }
+        if targets.is_empty() { continue }
+        let path = targets[0].clone()
+        let all_same = for target in targets {
+            if target != path { break false }
+        } else { true }
+        if !all_same { continue }
+        if !gallery_items_image_view_renders_inline(item.payload, []) { continue }
+        let scope_index = gallery_items_find_awaited_scope(awaited, scope)
+        let .Some(si) = scope_index else { continue }
+        let path_index = gallery_items_find_awaited_path(awaited[si].paths, path)
+        let .Some(pi) = path_index else { continue }
+        let message_ids = awaited[si].paths[pi].message_ids.clone()
+        reads.push(GalleryItemsEmbeddedRead {
+            read_id: item.id.clone(), path: path.clone(), message_ids,
+        })
+        let _ = awaited[si].paths.try_remove(pi)
+    }
+    move reads
+}
+
+priv fn gallery_items_awaited_scope_index(
+    mut awaited: Vec<GalleryItemsAwaitedScope>,
+    scope: str,
+) -> u64 {
+    for i in 0..awaited.len() {
+        if awaited[i].scope == scope { return i }
+    }
+    let index = awaited.len()
+    awaited.push(GalleryItemsAwaitedScope { scope: scope.clone() })
+    index
+}
+
+priv fn gallery_items_find_awaited_scope(awaited: Vec<GalleryItemsAwaitedScope>, scope: str) -> Option<u64> {
+    for i in 0..awaited.len() {
+        if awaited[i].scope == scope { return .Some(i) }
+    }
+    .None
+}
+
+priv fn gallery_items_find_awaited_path(paths: Vec<GalleryItemsAwaitedPath>, path: str) -> Option<u64> {
+    for i in 0..paths.len() {
+        if paths[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+priv fn gallery_items_awaited_add_message(
+    mut awaited: Vec<GalleryItemsAwaitedScope>,
+    scope_index: u64,
+    message_id: str,
+    path: str,
+) {
+    for i in 0..awaited[scope_index].paths.len() {
+        if awaited[scope_index].paths[i].path == path {
+            awaited[scope_index].paths[i].message_ids.push(message_id.clone())
+            return
+        }
+    }
+    let ids: Vec<str> = [message_id.clone()]
+    awaited[scope_index].paths.push(GalleryItemsAwaitedPath {
+        path: path.clone(), message_ids: move ids,
+    })
+}
+
+priv fn gallery_items_push_image(
+    mut images: Vec<GalleryItemsImage>,
+    mut seen: Set<str>,
+    move image: GalleryItemsImage,
+) {
+    if image.src.is_empty() && image.resource.is_none() { return }
+    let key = gallery_items_image_key(image)
+    if seen.contains(key.clone()) { return }
+    let _ = seen.insert(key)
+    images.push(move image)
+}
+
+priv fn gallery_items_gallery_image_from_source(
+    source: GalleryItemsImageViewSource,
+    resolvers: GalleryItemsResolvers,
+    origin: GalleryItemsOrigin,
+) -> GalleryItemsImage {
+    let strip: Option<str> = if !source.preview.is_empty() {
+        .Some(source.preview.clone())
+    } else { .None }
+    let resource: Option<GalleryItemsResource> = if resolvers.lightbox_readiness &&
+        source.remote_ref is .Some(ref) {
+        .Some(gallery_items_resource_from_ref(ref))
+    } else { .None }
+    GalleryItemsImage {
+        src: source.src.clone(),
+        alt: source.alt.clone(),
+        file_name: source.file_name.clone(),
+        mime: source.mime.clone(),
+        preview_src: .None,
+        strip_preview_src: strip,
+        source_url: .None,
+        resource,
+        origin: origin.clone(),
+    }
+}
+
+/// Collect every renderable image newest-first. Later items and later display
+/// positions come first; sub-agent children (parent set) are skipped; errored
+/// tool rows are skipped; host refs without a resolver are not rendered, while
+/// a resolver returning `""` marks them pending and keeps them in
+/// `pending_remote_refs` for readiness subscription.
+pub fn gallery_items_collect(
+    items: [Item],
+    resolvers: GalleryItemsResolvers,
+) -> GalleryItemsCollection fails { GalleryItemsResolveError } {
+    let images: Vec<GalleryItemsImage> = []
+    let seen: Set<str> = Set.new<str>()
+    let readiness = gallery_items_readiness_new()
+    let user_paths = gallery_items_collect_user_attachment_paths(items)
+    let embedded_reads = gallery_items_collect_embedded_reads(
+        items, resolvers.project_root, resolvers.extra_roots,
+    )?
+    let unresolved: Vec<str> = []
+    let unloadable: Set<str> = Set.new<str>()
+    for i in 0..embedded_reads.len() {
+        let read = embedded_reads[i].clone()
+        if gallery_items_list_contains(resolvers.unloadable_read_ids, read.read_id) {
+            for message_id in read.message_ids {
+                let _ = unloadable.insert("$message_id\x00${read.path}")
+            }
+        }
+    }
+    let index = items.len()
+    while index > 0 {
+        index -= 1
+        let item = items[index]
+        if !item.parent.is_empty() { continue }
+        if item.kind == "user_message" {
+            let attachments = gallery_items_user_image_attachments(item)
+            let mut_j = attachments.len()
+            while mut_j > 0 {
+                mut_j -= 1
+                let attachment = attachments[mut_j].clone()
+                let mut_src = ""
+                if resolvers.image_url_for_path is .Some(resolve) {
+                    match resolve(attachment.path) {
+                        .Ok(value) => { mut_src = value.clone() }
+                        .Err(error) => fail GalleryItemsResolveError { message: error.message.clone() }
+                    }
+                } else {
+                    mut_src = gallery_items_to_local_file_url(attachment.path)
+                }
+                gallery_items_readiness_record_path(mut readiness, attachment.path, mut_src)
+                let resource: Option<GalleryItemsResource> = if resolvers.lightbox_readiness &&
+                    (mut_src.is_empty() || mut_src.starts_with("blob:")) {
+                    .Some(gallery_items_resource_from_path(attachment.path))
+                } else { .None }
+                let mime = if !attachment.mime_type.is_empty() {
+                    attachment.mime_type.clone()
+                } else {
+                    gallery_items_mime_for_path(attachment.path)
+                }
+                let alt = if !attachment.name.is_empty() { attachment.name.clone() } else { "" }
+                let file_name = if !attachment.name.is_empty() { attachment.name.clone() } else { "" }
+                let image = GalleryItemsImage {
+                    src: move mut_src,
+                    alt: move alt,
+                    file_name: move file_name,
+                    mime,
+                    preview_src: .None,
+                    strip_preview_src: .None,
+                    source_url: .None,
+                    resource,
+                    origin: GalleryItemsOrigin {
+                        kind: if attachment.is_file_block { .UserFileAttachment } else { .Attachment },
+                        item_id: item.id.clone(),
+                        item_kind: item.kind.clone(),
+                        block_index: mut_j,
+                    },
+                }
+                gallery_items_push_image(mut images, mut seen, move image)
+            }
+        } else if item.kind == "assistant_message" {
+            let blocks = gallery_items_assistant_image_blocks(item)
+            let mut_j = blocks.len()
+            let block_index = blocks.len()
+            while mut_j > 0 {
+                mut_j -= 1
+                block_index -= 1
+                let block = blocks[mut_j].clone()
+                let source_opt = gallery_items_image_block_source(
+                    block.data_url_json, block.name, resolvers,
+                )?
+                let .Some(source) = source_opt else { continue }
+                if source.remote_ref is .Some(ref) {
+                    gallery_items_readiness_record_ref(mut readiness, ref, source.src)
+                }
+                let image = gallery_items_gallery_image_from_source(
+                    source, resolvers,
+                    GalleryItemsOrigin {
+                        kind: .AssistantBlock, item_id: item.id.clone(),
+                        item_kind: item.kind.clone(), block_index,
+                    },
+                )
+                gallery_items_push_image(mut images, mut seen, move image)
+            }
+            if item.status == "completed" {
+                let text = find_assistant_display_text(item)
+                if !text.is_empty() {
+                    let markdown = gallery_items_extract_markdown_internal(
+                        text, resolvers, item.id, mut readiness, mut unresolved, true,
+                        item.id, item.kind,
+                    )?
+                    let mut_m = markdown.len()
+                    while mut_m > 0 {
+                        mut_m -= 1
+                        let image = markdown[mut_m].clone()
+                        if !unloadable.is_empty() {
+                            if gallery_items_normalize_attachment_image_path(image.src) is .Some(path) {
+                                if unloadable.contains("${item.id}\x00$path") { continue }
+                            }
+                        }
+                        gallery_items_push_image(mut images, mut seen, move image)
+                    }
+                }
+            }
+        } else if item.kind == "image_view" || item.kind == "tool_call" ||
+            item.kind == "mcp_tool_call" || item.kind == "dynamic_tool_call" {
+            let status: Option<Option<str>> = try {
+                let row = std.json.Cursor.new(item.payload)
+                if !(row.kind()? is .Object) {
+                    .Some(.None)
+                } else {
+                    .Some(gallery_items_read_opt_str(row, "status")?)
+                }
+            } catch { std.json.Bad { .. } => .None }
+            if status is .Some(inner) {
+                if inner is .Some(value) && value == "error" { continue }
+            }
+            let embedded = gallery_items_find_embedded_read(embedded_reads, item.id)
+            if embedded is .Some(read) {
+                if !unresolved.contains(read.path.clone()) &&
+                    !gallery_items_list_contains(resolvers.unloadable_read_ids, item.id) {
+                    continue
+                }
+            }
+            let sources = gallery_items_image_sources_from_payload(
+                item.payload, resolvers, true, user_paths,
+            )?
+            let mut_s = sources.len()
+            while mut_s > 0 {
+                mut_s -= 1
+                let source = sources[mut_s].clone()
+                if source.remote_ref is .Some(ref) {
+                    gallery_items_readiness_record_ref(mut readiness, ref, source.src)
+                }
+                let image = gallery_items_gallery_image_from_source(
+                    source, resolvers,
+                    GalleryItemsOrigin {
+                        kind: .ToolImage, item_id: item.id.clone(),
+                        item_kind: item.kind.clone(), block_index: mut_s,
+                    },
+                )
+                gallery_items_push_image(mut images, mut seen, move image)
+            }
+        }
+    }
+    GalleryItemsCollection {
+        images: move images,
+        pending_remote_refs: move readiness.pending_remote_refs,
+        pending_remote_paths: move readiness.pending_remote_paths,
+        ready_remote_refs: move readiness.ready_remote_refs,
+        ready_remote_paths: move readiness.ready_remote_paths,
+        scope: resolvers.scope.clone(),
+    }
+}

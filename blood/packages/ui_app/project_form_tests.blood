@@ -1,0 +1,283 @@
+namespace ui_app
+
+priv fn new_project_model(surface:Surface,managed:bool)->Model needs {std.sys.Fs}
+    fails {protocol.Rejection,protocol.InvalidLink,std.Malformed,std.sys.IoError,std.json.Bad} {
+    let m=prepared_composer_model(surface,true)?
+    m.managed=managed
+    m.remote_session=!managed
+    m.connection.scopes=protocol.ALL_SCOPES
+    // Granting all scopes activates both composer reads for the selected project.
+    m.reconcile()
+    for (operation,data) in [("mcp-settings-read",r#"{"servers":[]}"#),("project-settings",r#"{"mcpServers":[]}"#)] {
+        let .Some(read)=m.connection.take() else {fail .Invalid}
+        assert read.operation==operation && read.method=="GET"
+        assert m.connection.accept(read,200,data,"")
+        m.reconcile()
+    }
+    assert m.servers.loaded && m.connection.take().is_none()
+    m.open_create_menu()
+    move m
+}
+
+test "managed add menu opens a new project with one location preview and the complete named target" {
+    let m=provide {std.sys.Host} {new_project_model(.Desktop,true)?}
+    assert m.prefs.accept_local(r#"{"lastUsedProjectDirs":{"native":"/projects"}}"#)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    let _=h.settle(110)
+    let menu="surface/project-menu/place/panel/choices"
+    for (key,label) in [("new","New project"),("clone","Clone a repository"),("existing","Add folder"),("remote","Add remote connection")] {
+        let path=if key=="existing" {"$menu/$key/item/action"} else {"$menu/$key/action"}
+        assert h.speak(path).contains(label)
+    }
+    assert h.click("$menu/new/action")
+    h.redraw()
+    let _=h.settle(110)
+    let dialog="surface/project-dialog/place/panel"
+    assert h.model.project_form.page==.New && h.model.project_form.parent=="/projects"
+    assert h.find("$dialog/fields/runtime").is_none()
+    assert h.find("$dialog/fields/destination/path/parent/action").is_some()
+    assert !h.model.project_form.valid
+    h.model.create_action(.Name("one/../two"))
+    h.redraw()
+    assert !h.model.project_form.valid && h.model.project_form.preview.tail=="/projects"
+    h.model.create_action(.Name("Fresh"))
+    h.redraw()
+    assert h.model.project_form.valid
+    assert h.speak("$dialog/fields/destination/path/parent/action").contains("Browse for parent folder")
+    assert h.model.project_form.preview.head=="/projects" && h.model.project_form.preview.tail=="/Fresh"
+    assert h.click("$dialog/fields/destination/path/parent/action")
+    h.redraw()
+    let .Some(folder)=std.mem.replace(mut h.model.project_form.dialog,.None) else {assert false;return}
+    assert folder.initial=="/projects" && folder.purpose==.Parent
+    h.model.project_form.folder_result(mut h.model.connection,folder,.Some("/chosen"))
+    h.model.device_values()
+    assert h.model.project_form.parent=="/chosen" && h.model.project_form.name=="Fresh"
+    h.redraw()
+    assert h.click("$dialog/actions/commit/action")
+    h.redraw()
+    let .Some(create)=h.model.connection.take() else {assert false;return}
+    assert create.operation=="project-command" && create.body==r#"{"kind":"create","parentPath":"/chosen","name":"Fresh"}"#
+    assert h.model.connection.accept(create,409,r#"{"code":"conflict","message":"Already exists"}"#,"")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.add_project && !h.model.project_form.submitted && h.model.project_form.name=="Fresh"
+    assert !h.model.project_form.controller.error.is_empty()
+}
+
+test "managed clone modal falls back to URL mode, keeps a chosen folder name and locks its in-flight request" {
+    let m=provide {std.sys.Host} {new_project_model(.Desktop,true)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    let _=h.settle(110)
+    assert h.click("surface/project-menu/place/panel/choices/clone/action")
+    h.redraw()
+    assert h.model.project_form.page==.Clone
+    let .Some(home)=h.model.connection.take() else {assert false;return}
+    assert protocol.call_name(home.body)?=="browseHostDirectory"
+    let listing=r#"{"result":{"path":"/code","parentPath":"/","homePath":"/code","entries":[],"truncated":false}}"#
+    assert h.model.connection.accept(home,200,listing,"")
+    h.model.reconcile()
+    let .Some(accounts)=h.model.connection.take() else {assert false;return}
+    assert protocol.call_name(accounts.body)?=="ghListAccounts"
+    assert h.model.connection.accept(accounts,200,r#"{"result":{"accounts":[]}}"#,"")
+    h.model.reconcile()
+    h.redraw()
+    let dialog="surface/project-dialog/place/panel"
+    assert h.model.project_form.sources.by_url && h.find("$dialog/fields/runtime").is_none()
+    h.model.create_action(.CloneUrl("https://example.test/team/work.git"))
+    h.redraw()
+    assert h.model.project_form.name=="work" && h.model.project_form.valid
+    h.model.create_action(.Name("private"))
+    h.model.create_action(.CloneUrl("git@example.test:org/other.git"))
+    h.redraw()
+    let _=h.settle(110)
+    assert h.model.project_form.name=="private" && h.model.project_form.valid
+    assert h.click("$dialog/actions/commit/action")
+    h.redraw()
+    assert h.model.project_form.submitted
+    assert h.find("$dialog/progress/action").is_some()
+    h.model.create_action(.Abort)
+    h.model.create_action(.Submit)
+    assert h.model.add_project
+    let .Some(req)=h.model.connection.take() else {assert false;return}
+    assert protocol.call_name(req.body)?=="cloneRepo" && req.body.contains("other.git") && req.body.contains("private")
+    assert h.model.connection.accept(req,409,r#"{"code":"conflict","message":"Already exists"}"#,"")
+    h.model.reconcile()
+    assert h.model.project_form.name=="private" && !h.model.project_form.submitted && h.model.add_project
+    assert h.model.connection.take().is_none()
+}
+
+test "paired add menu selects the host folder browser directly and excludes local targets at both widths" {
+    for width in [390.0f32,1280.0f32] {
+        let m=provide {std.sys.Host} {new_project_model(.Browser,false)?}
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,width,844.0,true)
+        h.redraw()
+        let _=h.settle(110)
+        let root="surface/project-menu/place/panel"
+        let menu=if width<768.0 {root.clone()} else {"$root/choices"}
+        assert h.find("$menu/new/action").is_none() && h.find("$menu/clone/action").is_none()
+        assert h.click("$menu/existing/item/action")
+        h.redraw()
+        assert h.model.project_form.browser.open && h.model.project_form.dialog.is_none()
+        let .Some(browse)=h.model.connection.take() else {assert false;return}
+        assert protocol.call_name(browse.body)?=="browseHostDirectory"
+        let listing=r#"{"result":{"path":"/remote","parentPath":"/","homePath":"/remote","entries":[],"truncated":false}}"#
+        assert h.model.connection.accept(browse,200,listing,"")
+        h.model.reconcile()
+        h.redraw()
+        assert h.model.project_form.browser.selectable()==.Some("/remote")
+        h.model.create_folder_action(.CloseBrowser)
+        h.redraw()
+        assert !h.model.add_project
+        assert h.model.connection.take().is_none()
+    }
+}
+
+test "the only native target opens the real folder intent and a cancelled choice leaves the current draft unchanged" {
+    let m=provide {std.sys.Host} {new_project_model(.Desktop,true)?}
+    assert m.prefs.accept_local(r#"{"lastUsedProjectDirs":{"native":"/work"}}"#)
+    m.composer.current.doc=poraui.TextAreaState.new("Do not drop")
+    m.create_action(.Begin(.Existing))
+    let .Some(request)=std.mem.replace(mut m.project_form.dialog,.None) else {assert false;return}
+    assert request.initial=="/work" && request.purpose==.Existing
+    m.project_form.folder_result(mut m.connection,request,.None)
+    m.update_create_menu()
+    assert !m.add_project && m.composer.current.doc.value()=="Do not drop" && m.connection.take().is_none()
+}
+
+test "remote environments remains available when the selected owner cannot create projects" {
+    let m=provide {std.sys.Host} {new_project_model(.Browser,false)?}
+    m.connection.scopes=protocol.scope_bit("session:read")
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    let menu="surface/project-menu/place/panel/choices"
+    assert h.find("$menu/existing/item/action").is_none()
+    assert h.click("$menu/remote/action")
+    h.redraw()
+    assert h.model.page==.Settings && h.model.directory.active=="remoteServers" && !h.model.add_project
+}
+
+test "Enter in an add folder dialog belongs to the focused control even with a matching first search result" {
+    for control in ["actions/use/action","actions/cancel/action","folder/edit","search-row/search/input/edit"] {
+        let m=provide {std.sys.Host} {new_project_model(.Browser,false)?}
+        m.create_action(.Begin(.Existing))
+        let .Some(browse)=m.connection.take() else {assert false;return}
+        let listing=r#"{"result":{"path":"/projects","parentPath":"/","homePath":"/projects","entries":[{"name":"First","path":"/projects/First","type":"directory"}],"truncated":false}}"#
+        assert m.connection.accept(browse,200,listing,"")
+        m.reconcile()
+        m.create_action(.Path("/projects/Second"))
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+        h.redraw()
+        let _=h.settle(110)
+        let path="surface/add-project/place/panel/body/$control"
+        assert h.find(path).is_some()
+        let id=poraui.scene.id(path)
+        h.input(.Focus(id))
+        h.redraw()
+        assert h.scene.focused()==id
+        if control.starts_with("search") { h.input(.Commit {text:"First"});h.redraw() }
+        h.key(.Enter)
+        h.redraw()
+        let req=h.model.connection.take()
+        if control=="actions/cancel/action" {
+            assert req.is_none() && !h.model.add_project
+        } else {
+            let .Some(job)=req else {assert false;return}
+            if control.starts_with("search") {
+                assert protocol.call_name(job.body)?=="browseHostDirectory" && job.body.contains("/projects/First")
+            } else {
+                assert h.model.workspaces.filter.current(false)=="ws-per-device-work"
+                assert job.operation=="project-command" && job.body==r#"{"kind":"add-existing","path":"/projects/Second"}"#
+            }
+        }
+        assert h.model.connection.take().is_none()
+    }
+}
+
+priv fn clone_shape(h:poraui.scene.Harness<Model,Msg>) -> (f32,f32,f32,f32) {
+    let path="surface/project-dialog/place/panel"
+    let .Some(box)=h.find(path) else {assert false;return (0.0,0.0,0.0,0.0)}
+    let .Some(input)=h.find("$path/fields/destination/name/edit/edit") else {assert false;return (0.0,0.0,0.0,0.0)}
+    (box.y,box.h,input.y,input.h)
+}
+
+test "clone keeps the dialog and folder name stationary while loading, filtering, switching source and reporting an error" {
+    for w in [1200.0f32,600.0f32,390.0f32] {
+        let m=provide {std.sys.Host} {new_project_model(.Desktop,true)?}
+        m.create_action(.Begin(.Clone))
+        let .Some(home)=m.connection.take() else {assert false;return}
+        let listing=r#"{"result":{"path":"/code","parentPath":"/","homePath":"/code","entries":[],"truncated":false}}"#
+        assert m.connection.accept(home,200,listing,"")
+        m.reconcile()
+        let .Some(who)=m.connection.take() else {assert false;return}
+        assert protocol.call_name(who.body)?=="ghListAccounts"
+        assert m.connection.accept(who,200,r#"{"result":{"accounts":[{"host":"git.example","login":"entry","active":true}]}}"#,"")
+        m.reconcile()
+        let .Some(read)=m.connection.take() else {assert false;return}
+        assert protocol.call_name(read.body)?=="ghListRepos"
+        // Exercise the standalone compact form geometry as the browser
+        // component test does. A paired menu cannot request a local clone.
+        let small=w==390.0
+        if small {m.surface=.Browser}
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,w,if small {780.0} else {900.0},true)
+        h.redraw()
+        let _=h.settle(110)
+        let path="surface/project-dialog/place/panel"
+        let shape=clone_shape(h)
+        let .Some(box)=h.find(path) else {assert false;return}
+        assert box.h==if small {780.0} else {640.0}
+        assert box.w==if small {390.0} else {560.0}
+        assert h.find("$path/fields/repos/busy").is_some()
+        let repo=r#"{"nameWithOwner":"team/project","owner":"team","name":"project","description":"Entry Point","isFork":false,"isPrivate":true,"sshUrl":"","httpsUrl":"","pushedAt":""}"#
+        let other=repo.replace("project","other")
+        let response="{\"result\":{\"repos\":[$repo,$other]}}"
+        assert h.model.connection.accept(read,200,response,"")
+        h.model.reconcile()
+        h.redraw()
+        let _=h.settle(110)
+        let pick="$path/fields/repos/rows/repo/#0/select"
+        let .Some(row)=h.find(pick) else {assert false;return}
+        assert row.h>30.0 && row.x>=box.x && row.x+row.w<=box.x+box.w
+        let .Some(footer)=h.find("$path/actions/commit/action") else {assert false;return}
+        assert footer.y+footer.h<=box.y+box.h
+        let ctl:f32=if small {44.0} else if w<768.0 {40.0} else {36.0}
+        let .Some(folder)=h.find("$path/fields/destination/name/edit/edit") else {assert false;return}
+        let .Some(parent)=h.find("$path/fields/destination/path/parent/action") else {assert false;return}
+        assert footer.h==ctl && folder.h==ctl && parent.h==ctl
+        if w>=640.0 {assert folder.y==parent.y && parent.x>=folder.x+folder.w+11.9}
+        else {assert parent.y>folder.y+folder.h && parent.x==folder.x}
+        for key in ["destination/name/edit/edit","destination/path/parent/action","source","search"] {
+            let .Some(bounds)=h.find("$path/fields/$key") else {assert false;return}
+            assert bounds.x>=box.x && bounds.x+bounds.w<=box.x+box.w
+        }
+        if small {continue}
+        assert clone_shape(h)==shape
+        h.model.create_action(.Filter("absent"))
+        h.redraw()
+        assert h.speak("$path/fields/repos/empty").contains("No matches.") && clone_shape(h)==shape
+        h.model.create_action(.Filter(""))
+        h.input(.Focus(project_source_id(0)))
+        h.key(.Right)
+        h.redraw()
+        assert h.find("$path/fields/url").is_some() && clone_shape(h)==shape
+        assert h.scene.focused()==project_source_id(1)
+        h.key(.Left)
+        h.redraw()
+        assert h.scene.focused()==project_source_id(0) && !h.model.project_form.sources.by_url
+        let _=h.settle(110)
+        assert h.click(pick)
+        h.redraw()
+        assert h.model.project_form.valid && h.model.project_form.name=="project"
+        assert h.click("$path/actions/commit/action")
+        h.redraw()
+        let .Some(commit)=h.model.connection.take() else {assert false;return}
+        assert protocol.call_name(commit.body)?=="cloneRepo" && commit.body.contains("team/project")
+        assert h.model.connection.accept(commit,409,r#"{"code":"conflict","message":"Already exists"}"#,"")
+        h.model.reconcile()
+        h.redraw()
+        let _=h.settle(110)
+        assert !h.model.project_form.submitted && h.find("$path/fields/error").is_some()
+        assert clone_shape(h)==shape
+    }
+}

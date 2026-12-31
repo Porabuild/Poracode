@@ -1,0 +1,89 @@
+/// First-launch desktop welcome gate and Home-scope selection.
+/// Mirrors `WelcomeOverlay.tsx` and `welcomeGateStore.ts`: browser clients
+/// never show the desktop onboarding overlay and release background work
+/// immediately; desktop prefers local canonical Home over mirrored Homes.
+namespace state
+
+pub const WELCOME_SEEN_STORAGE_KEY: str = "poracode-welcome-seen-v16"
+
+pub struct WelcomeGateState {
+    pub active: bool = false
+    pub welcome_seen: bool = true
+    pub background_work_released: bool = true
+    pub mounted: bool = false
+    pub visible: bool = false
+    pub local_backend: bool = true
+    pub home_scope_enabled: bool = true
+    pub opened_draft_project: str = ""
+    pub opened_remote_settings: bool = false
+}
+
+pub fn welcome_gate_new() -> WelcomeGateState {
+    WelcomeGateState {}
+}
+
+@derive(Copy, Eq)
+pub struct WelcomeLaunchSurface {
+    pub browser_client: bool = false
+    pub local_backend: bool = true
+}
+
+/// Initializes a first-launch welcome session on the given surface.
+pub fn WelcomeGateState.start_first_launch(
+    mut w: WelcomeGateState,
+    surface: WelcomeLaunchSurface,
+) {
+    w.active = true
+    w.local_backend = surface.local_backend
+    w.opened_draft_project = ""
+    w.opened_remote_settings = false
+    if surface.browser_client {
+        w.welcome_seen = false
+        w.background_work_released = true
+        w.mounted = false
+        w.visible = false
+        return
+    }
+    w.welcome_seen = false
+    w.background_work_released = false
+    w.mounted = true
+    w.visible = true
+}
+
+pub fn WelcomeGateState.release_background_work(mut w: WelcomeGateState) {
+    w.background_work_released = true
+}
+
+pub fn WelcomeGateState.mark_welcome_seen(mut w: WelcomeGateState) {
+    w.welcome_seen = true
+    w.background_work_released = true
+    w.visible = false
+}
+
+pub fn WelcomeGateState.finish_transition(mut w: WelcomeGateState) {
+    if !w.visible {
+        w.mounted = false
+    }
+}
+
+pub fn WelcomeGateState.should_render(w: WelcomeGateState, browser_client: bool) -> bool {
+    w.active && !browser_client && w.mounted
+}
+
+/// Desktop with a local backend prefers canonical local Home over a paired
+/// machine's mirrored Home. When only mirrored Homes exist, picks the first.
+pub fn welcome_select_home_project(projects: Vec<Project>, local_backend: bool) -> Option<str> {
+    if local_backend {
+        for p in projects {
+            if p.id == SIDEBAR_ROWS_HOME_ID {
+                return .Some(p.id.clone())
+            }
+        }
+    }
+    for p in projects {
+        if sidebar_rows_is_home_id(p.id) {
+            return .Some(p.id.clone())
+        }
+    }
+    .None
+}

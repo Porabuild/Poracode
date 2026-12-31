@@ -1,0 +1,192 @@
+namespace ui_app
+
+/// OKLab uses unit coordinates. Compare squared distance in the 0..100
+/// scale used by uidiff and check opacity independently from hue.
+priv fn css_matches(actual:poraui.core.RgbaColor,reference:u32) -> bool {
+    let a=actual.oklab()
+    let b=poraui.core.rgba32(reference).oklab()
+    let l=a.l-b.l
+    let x=a.a-b.a
+    let y=a.b-b.b
+    let de2=(l*l+x*x+y*y)*10000.0
+    de2<=0.25 && (actual.packed()&255u32)==(reference&255u32)
+}
+
+test "CSS foundation resolves every semantic paint for each renderer and scheme within 0.5 OKLab" {
+    for surface in [protocol.ThemeSurface.Electron,protocol.ThemeSurface.DesktopPwa,protocol.ThemeSurface.MobilePwa] {
+        let compact_view=surface==.MobilePwa
+        for dark in [true,false] {
+            let model=new(if surface==.Electron {.Desktop} else {.Browser},dark)
+            let _=model.theme_viewport(if compact_view {390.0} else {1280.0})
+            model.apply_theme()
+            let t=model.theme
+            let p=protocol.theme_paint(surface,dark)
+            assert std.json.encode(model.appearance_ui.css.view().paint)==std.json.encode(p)
+            assert t.is_dark()==dark
+            assert css_matches(t.background,p.background)
+            assert css_matches(t.surface,p.surface)
+            assert css_matches(t.surface_secondary,p.surface_secondary)
+            assert css_matches(t.surface_tertiary,p.surface_tertiary)
+            assert css_matches(t.overlay,p.overlay)
+            assert css_matches(t.overlay_foreground,p.overlay_foreground)
+            assert css_matches(t.foreground,p.foreground)
+            assert css_matches(t.muted,p.muted)
+            assert css_matches(t.accent,p.accent)
+            assert css_matches(t.accent_foreground,p.accent_foreground)
+            assert css_matches(t.success,p.success)
+            assert css_matches(t.danger,p.danger)
+            assert css_matches(t.warning,p.warning)
+            assert css_matches(t.default,p.default)
+            assert css_matches(t.field,p.field_background)
+            assert css_matches(t.field_border,p.field_border)
+            assert css_matches(t.field_placeholder,p.field_placeholder)
+            assert css_matches(t.field_foreground,p.field_foreground)
+            assert css_matches(t.focus,p.focus_ring)
+            assert css_matches(t.border,p.border)
+            assert css_matches(t.separator,p.separator)
+            assert css_matches(t.backdrop,p.backdrop_scrim)
+            assert css_matches(dialog_theme(model,t).backdrop,p.modal_backdrop)
+            assert css_matches(drawer_theme(model).backdrop,p.drawer_scrim)
+            assert (p.lightbox_backdrop&255u32)>0u32
+            assert css_matches(dialog_theme(model,t).muted,p.modal_muted)
+            assert css_matches(app_composer_color(model),p.composer_surface)
+            assert css_matches(page_theme(model).background,p.content_background)
+            assert css_matches(page_theme(model).surface,p.content_surface_fill)
+            assert css_matches(right_panel_theme(model).overlay,p.right_panel)
+            assert css_matches(switch_theme(model,t).default,p.switch_track)
+            assert p.surface!=p.content_surface_fill && p.overlay!=p.right_panel
+            let metrics=model.appearance_ui.css.view().metrics
+            assert metrics.card_radius==8.0 && metrics.switch_width==40.0 && metrics.switch_height==20.0
+            assert (metrics.modal_radius==0.0)==compact_view
+            assert metrics.disabled_opacity==t.disabled_opacity && t.disabled_opacity==0.5
+            assert metrics.button_sm_height==metrics.input_sm_height
+            assert metrics.button_md_height==metrics.input_md_height
+            assert metrics.button_lg_height==metrics.input_lg_height
+            if compact_view {
+                assert metrics.button_sm_height==44.0 && metrics.button_md_height==44.0 && metrics.button_lg_height==44.0
+                assert metrics.icon_sm_width==44.0 && metrics.icon_md_width==44.0 && metrics.icon_lg_width==44.0
+            } else {
+                assert metrics.button_sm_height==32.0 && metrics.button_md_height==36.0 && metrics.button_lg_height==40.0
+                assert metrics.narrow_button_sm_height==36.0 && metrics.narrow_button_md_height==40.0 && metrics.narrow_button_lg_height==44.0
+            }
+            assert t.font_xs==metrics.text_xs.size && t.font_sm==metrics.text_sm.size
+            assert t.font_md==metrics.text_base.size && t.font_lg==metrics.text_lg.size
+            assert t.field_radius==metrics.field_radius && t.radius==metrics.radius
+        }
+    }
+}
+
+test "CSS foundation keeps native narrow, mobile, desktop web and custom surfaces independent on resize" {
+    for dark in [true,false] {
+        let desk=new(.Desktop,dark)
+        assert !desk.theme_viewport(390.0)
+        assert css_matches(desk.theme.background,protocol.theme_paint(.Electron,dark).background)
+        let web=new(.Browser,dark)
+        assert !web.theme_viewport(768.0)
+        let initial=web.theme.background
+        assert web.theme_viewport(767.5)
+        assert css_matches(web.theme.background,protocol.theme_paint(.MobilePwa,dark).background)
+        assert !web.theme_viewport(390.0)
+        assert web.theme_viewport(768.0)
+        assert web.theme.background==initial && web.theme.is_dark()==dark
+        let mode=if dark {"dark"} else {"light"}
+        web.appearance.sync("{\"themePreset\":\"monokai\",\"themeMode\":\"$mode\"}","example",1)
+        assert web.appearance.preset=="monokai"
+        web.apply_theme()
+        let custom=web.theme.background
+        assert custom!=initial && custom==rgb_color(protocol.rgb(web.appearance.current_palette(dark).bg))
+        assert web.theme_viewport(390.0) && web.theme.background==custom
+        assert web.theme_viewport(1280.0) && web.theme.background==custom
+    }
+}
+
+test "CSS foundation density and all 61 interface contrast steps select exact generated washes" {
+    for surface in [protocol.ThemeSurface.Electron,protocol.ThemeSurface.DesktopPwa,protocol.ThemeSurface.MobilePwa] {
+        for density in ["compact","comfortable","spacious"] {
+            let metrics=protocol.theme_metrics(surface,density)
+            assert metrics.settings_row_px>0.0 && metrics.settings_row_py>0.0
+            assert metrics.tooltip_limit>2.0*metrics.tooltip_inset && metrics.tooltip_inset>0.0
+            assert metrics.tooltip_label.size>0.0 && metrics.tooltip_label.line_height>=metrics.tooltip_label.size
+            if surface!=.MobilePwa {
+                assert metrics.rail_side==32.0 && metrics.rail_glyph==14.0 && metrics.rail_footer_glyph==16.0
+            }
+            assert metrics.settings_section_gap==if density=="compact" {14.0} else if density=="spacious" {28.0} else {20.0}
+            for contrast in 80..141 {
+                let css=protocol.theme_defaults(surface,false,density,contrast)
+                let (soft,regular,strong)=css.lines
+                assert soft<regular && regular<strong
+                let p=css.paint
+                assert (p.hairline_soft&255u32)==(soft*2.55+0.50001).to_u32()
+                assert (p.hairline&255u32)==(regular*2.55+0.50001).to_u32()
+                assert (p.hairline_strong&255u32)==(strong*2.55+0.50001).to_u32()
+                assert (p.hairline>>8)==(p.foreground>>8)
+                assert css.metrics.settings_row_px==metrics.settings_row_px
+            }
+        }
+    }
+}
+
+test "CSS foundation applies one dimming wash over the whole scene while preserving remote authority" {
+    for dark in [true,false] {
+        let model=for_platform(.Desktop,dark,"darwin")
+        model.native_material=true
+        model.remote_session=true
+        assert !glass_enabled(model)
+        model.appearance_ui.capture_material=true
+        assert glass_enabled(model) && appearance_remote(model) && model.remote_session
+        let t=page_theme(model)
+        let scrim=dialog_theme(model,t).backdrop
+        let gpu=poraui.for_blend(scrim,t.background)
+        assert gpu.a>0.0 && gpu.a<1.0 && scrim.a>0.0
+        let dimmed=poraui.core.RgbaColor {
+            r:t.background.r*(1.0-gpu.a)+gpu.r*gpu.a
+            g:t.background.g*(1.0-gpu.a)+gpu.g*gpu.a
+            b:t.background.b*(1.0-gpu.a)+gpu.b*gpu.a
+        }
+        let expected=css_over(t.background,scrim)
+        assert css_matches(dimmed,expected.packed())
+        assert dimmed.r<t.background.r && dimmed.g<t.background.g && dimmed.b<t.background.b
+        model.appearance_ui.capture_material=false
+        assert !glass_enabled(model) && appearance_remote(model)
+    }
+}
+
+test "CSS foundation resolves select and input breakpoints independently from the compact client" {
+    for width in [390.0f32,639.0,640.0,767.0,768.0,1280.0] {
+        let desktop=protocol.control_metrics(.Electron,width,"comfortable")
+        let browser=protocol.control_metrics(if width<768.0 {.MobilePwa} else {.DesktopPwa},width,"comfortable")
+        let size:f32=if width<640.0 {16.0} else {14.0}
+        assert desktop.form_input.size==size && desktop.form_select.size==size
+        assert browser.form_select.size==size
+        if width<640.0 {assert desktop.trigger_height==40.0} else {assert desktop.trigger_height==36.0}
+        if width<768.0 {
+            assert desktop.input_md_height==40.0
+            assert browser.trigger_height==44.0 && browser.input_md_height==44.0 && browser.form_input.size==16.0
+        } else {
+            assert desktop.input_md_height==36.0
+            assert browser.trigger_height==36.0 && browser.input_md_height==36.0 && browser.form_input.size==14.0
+        }
+    }
+}
+
+test "sidebar tooltip keeps its authored wash across background and foreground on native and browser" {
+    for dark in [true,false] {
+        let desktop=new(.Desktop,dark)
+        let browser=new(.Browser,dark)
+        let t=page_theme(desktop)
+        let authored=poraui.core.rgba32(desktop.appearance_ui.css.view().paint.popover_surface)
+        let source=poraui.core.with_alpha(t.overlay,authored.a)
+        let native=tooltip_paint(desktop,t)
+        assert native.a>0.0 && native.a<1.0
+        assert tooltip_paint(browser,page_theme(browser)).a==authored.a
+        for base in [t.background,t.foreground] {
+            let through=1.0-native.a
+            let composite=poraui.core.RgbaColor {
+                r:native.r*native.a+base.r*through
+                g:native.g*native.a+base.g*through
+                b:native.b*native.a+base.b*through
+            }
+            assert css_matches(composite,css_over(base,source).packed())
+        }
+    }
+}

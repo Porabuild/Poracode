@@ -1,0 +1,1024 @@
+namespace state
+
+priv fn rg_read_case(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn rg_paired() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, rg_read_case("environment")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, rg_read_case("pairing-token-response")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, rg_read_case("shell-snapshot")?, "")?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    move s
+}
+
+priv fn rg_refused_grant() -> str {
+    "{\"error\":{\"code\":\"invalid_refresh_token\",\"message\":\"Invalid grant.\"}}"
+}
+
+priv fn rg_rotated(scopes: str) -> str {
+    "{\"tokenType\":\"Bearer\",\"accessToken\":\"access-1\",\"expiresAt\":\"2099-01-01T00:00:00Z\",\"refreshToken\":\"refresh-1\",\"scopes\":$scopes}"
+}
+
+test "refresh grants finish an accepted save after temporary owner release and strict read restores it" {
+    let managed = protocol.managed_environment_refresh_subject("host-desktop", "11111111-1111-4111-8111-111111111111")
+    let g = refresh_grants_new()
+    let owner = acquire_refresh_ownership(mut g, managed)
+    let .Some(job) = refresh_grants_write(mut g, managed, "accepted-grant", owner) else { assert false; return }
+    let effects = take_refresh_grant_effects(mut g)
+    assert effects.len() == 1 && effects[0].kind == .WriteGrant
+    assert effects[0].key == "managedEnvironment.host-desktop.11111111-1111-4111-8111-111111111111"
+    release_refresh_ownership(mut g, managed, owner)
+    assert refresh_grants_complete(mut g, job, .Committed, "cipher-accepted")
+    let fresh = refresh_grants_new()
+    let read = refresh_grants_read_grant(mut fresh, managed)
+    let reads = take_refresh_grant_effects(mut fresh)
+    assert reads.len() == 1 && reads[0].kind == .ReadRefreshGrant
+    assert reads[0].key == effects[0].key
+    assert refresh_grants_read_reply(mut fresh, read, .Ok, "accepted-grant")
+    assert refresh_token_for(fresh, managed) == .Some("accepted-grant")
+}
+
+test "refresh grants preserve a re-pair after older writes and deletion resume" {
+    for owned in [true, false] {
+        let subject = protocol.connection_refresh_subject("direct-connection")
+        let g = refresh_grants_new()
+        let owner = acquire_refresh_ownership(mut g, subject)
+        let .Some(seed) = refresh_grants_write(mut g, subject, "old-grant", owner) else { assert false; return }
+        assert refresh_grants_complete(mut g, seed, .Committed, "cipher-old")
+        let _ = take_refresh_grant_effects(mut g)
+        let old_owner = if owned { owner } else { 0 }
+        let .Some(old_write) = refresh_grants_write(mut g, subject, "retired-grant", old_owner) else { assert false; return }
+        let older = take_refresh_grant_effects(mut g)
+        assert older.len() == 1 && older[0].owner == owner && older[0].id == old_write
+        let old_delete = refresh_grants_delete(mut g, subject)
+        assert old_delete != 0
+        assert take_refresh_grant_effects(mut g).is_empty()
+        let flow = refresh_grants_pairing_begin(mut g, "direct-connection", "https://paired.example/",protocol.Tokens {access:"fresh-access",refresh:"fresh-grant"})
+        assert flow != 0
+        let reads = take_refresh_grant_effects(mut g)
+        assert reads.len() == 1 && reads[0].kind == .ReadRefreshSlot
+        assert refresh_grants_pairing_read_reply(mut g, reads[0].id, .Ok, true, "cipher-old") == .Committing
+        let commits = take_refresh_grant_effects(mut g)
+        assert commits.len() == 1 && commits[0].kind == .CommitCredential && commits[0].supersede
+        assert commits[0].token == "fresh-grant" && commits[0].bearer == "fresh-access"
+        assert refresh_grants_complete(mut g, commits[0].id, .Committed, "cipher-fresh")
+        let metadata = take_refresh_grant_effects(mut g)
+        assert metadata.len() == 1 && metadata[0].kind == .PersistMetadata
+        assert refresh_grants_pairing_metadata_reply(mut g, metadata[0].id, true) == .Online
+        assert !refresh_grants_complete(mut g, old_write, .Committed, "cipher-stale")
+        assert take_refresh_grant_effects(mut g).is_empty()
+        assert refresh_token_for(g, subject) == .Some("fresh-grant")
+        assert refresh_bearer_for(g, "direct-connection") == .Some("fresh-access")
+    }
+}
+
+test "refresh grants fence replaced owners and removed grants against delayed writes" {
+    let remote = protocol.remote_environment_refresh_subject("parent-connection", "11111111-1111-4111-8111-111111111111")
+    let g = refresh_grants_new()
+    let first = acquire_refresh_ownership(mut g, remote)
+    let second = acquire_refresh_ownership(mut g, remote)
+    assert !owns_refresh_subject(g, remote, first) && owns_refresh_subject(g, remote, second)
+    assert refresh_grants_write(mut g, remote, "stale", first).is_none()
+    assert refresh_grants_write(mut g, remote, "stale-implicit", 0).is_none()
+    let .Some(current) = refresh_grants_write(mut g, remote, "current", second) else { assert false; return }
+    assert refresh_grants_complete(mut g, current, .Committed, "cipher-current")
+    remember_refresh_token(mut g, remote, "current")
+    assert refresh_token_for(g, remote) == .Some("current")
+    let delete_job = refresh_grants_delete(mut g, remote)
+    assert refresh_token_for(g, remote).is_none()
+    assert refresh_grants_write(mut g, remote, "stale", second).is_none()
+    assert refresh_token_for(g, remote).is_none()
+    assert refresh_grants_complete(mut g, delete_job, .Committed, "")
+    let repaired = acquire_refresh_ownership(mut g, remote)
+    let .Some(write) = refresh_grants_write(mut g, remote, "repaired", repaired) else { assert false; return }
+    assert refresh_grants_complete(mut g, write, .Committed, "cipher-repaired")
+}
+
+test "refresh grants release only clears the releasing owner's own claim" {
+    let managed = protocol.managed_environment_refresh_subject("host-desktop", "environment-id")
+    let g = refresh_grants_new()
+    let first = acquire_refresh_ownership(mut g, managed)
+    let second = acquire_refresh_ownership(mut g, managed)
+    release_refresh_ownership(mut g, managed, first)
+    assert owns_refresh_subject(g, managed, second)
+    revoke_refresh_ownership(mut g, managed)
+    assert !owns_refresh_subject(g, managed, second)
+}
+
+test "refresh grants share one incarnation across live writers and fence re-pair and removal" {
+    let parent = "parent-connection"
+    let subject = protocol.connection_refresh_subject(parent)
+    let g = refresh_grants_new()
+    let first = ensure_connection_incarnation(mut g, parent)
+    assert ensure_connection_incarnation(mut g, parent) == first
+    assert connection_incarnation_owner(g, parent) == .Some(first)
+    let .Some(one) = refresh_grants_write(mut g, subject, "one", first) else { assert false; return }
+    assert refresh_grants_complete(mut g, one, .Committed, "cipher-one")
+    let repaired = acquire_connection_incarnation(mut g, parent)
+    assert repaired != first && !owns_connection_incarnation(g, parent, first)
+    assert refresh_grants_write(mut g, subject, "stale", first).is_none()
+    let .Some(fresh) = refresh_grants_write(mut g, subject, "fresh", repaired) else { assert false; return }
+    assert refresh_grants_complete(mut g, fresh, .Committed, "cipher-fresh")
+    let delete_job = refresh_grants_delete(mut g, subject)
+    assert connection_incarnation_owner(g, parent).is_none()
+    assert refresh_grants_write(mut g, subject, "resurrected", repaired).is_none()
+    assert refresh_grants_complete(mut g, delete_job, .Committed, "")
+    let fresh_state = refresh_grants_new()
+    let read = refresh_grants_read_grant(mut fresh_state, subject)
+    assert !refresh_grants_read_reply(mut fresh_state, read, .Missing, "")
+    assert refresh_token_for(fresh_state, subject).is_none()
+}
+
+test "refresh grants revoke explicitly so a later establishment can acquire again" {
+    let subject = protocol.connection_refresh_subject("incarnation-connection")
+    let g = refresh_grants_new()
+    let owner = ensure_connection_incarnation(mut g, "incarnation-connection")
+    revoke_connection_incarnation(mut g, "incarnation-connection")
+    assert connection_incarnation_owner(g, "incarnation-connection").is_none()
+    assert refresh_grants_write(mut g, subject, "stale", owner).is_none()
+    let next = acquire_connection_incarnation(mut g, "incarnation-connection")
+    assert next != owner
+    let .Some(write) = refresh_grants_write(mut g, subject, "next", next) else { assert false; return }
+    assert refresh_grants_complete(mut g, write, .Committed, "cipher-next")
+}
+
+test "refresh grants settle failed hydration and recover once the vault key restores" {
+    let direct = protocol.connection_refresh_subject("direct-connection")
+    let g = refresh_grants_new()
+    let read = refresh_grants_read_grant(mut g, direct)
+    assert refresh_grants_pending_reads(g) == 1
+    assert !refresh_grants_read_reply(mut g, read, .Failed, "")
+    assert refresh_grants_pending_reads(g) == 0
+    assert refresh_token_hydration_failed(g, direct)
+    assert refresh_token_for(g, direct).is_none()
+    assert refresh_grants_write(mut g, direct, "replacement", 0).is_none()
+    let retry = refresh_grants_read_grant(mut g, direct)
+    assert refresh_grants_read_reply(mut g, retry, .Ok, "direct-token")
+    assert !refresh_token_hydration_failed(g, direct)
+    assert refresh_token_for(g, direct) == .Some("direct-token")
+}
+
+test "refresh grants resolve an unavailable save as failed and never remember it" {
+    let direct = protocol.connection_refresh_subject("direct-connection")
+    let g = refresh_grants_new()
+    let read = refresh_grants_read_grant(mut g, direct)
+    assert !refresh_grants_read_reply(mut g, read, .Unavailable, "")
+    let _ = take_refresh_grant_effects(mut g)
+    let .Some(job) = refresh_grants_write(mut g, direct, "replacement", 0) else { assert false; return }
+    assert !refresh_grants_complete(mut g, job, .Unavailable, "")
+    assert refresh_grants_result(g, job) == .Some(.Unavailable)
+    assert refresh_token_for(g, direct).is_none()
+    assert !refresh_token_hydration_failed(g, direct)
+}
+
+test "refresh grants migrate only an unambiguous legacy slot after a strict write then retire it" {
+    let remote = protocol.remote_environment_refresh_subject("parent-connection", "11111111-1111-4111-8111-111111111111")
+    let g = refresh_grants_new()
+    let flow = refresh_grants_hydrate_legacy(mut g, remote, [])
+    assert flow != 0
+    let reads_current = take_refresh_grant_effects(mut g)
+    assert reads_current.len() == 1 && reads_current[0].kind == .ReadRefreshGrant
+    assert reads_current[0].key == "environmentRefresh.parent-connection.11111111-1111-4111-8111-111111111111"
+    assert refresh_grants_hydration_read_reply(mut g, reads_current[0].id, .Missing, "") == .ReadingLegacy
+    let reads_legacy = take_refresh_grant_effects(mut g)
+    assert reads_legacy.len() == 1 && reads_legacy[0].kind == .ReadRefreshGrant
+    assert reads_legacy[0].key == "refresh.environment.parent-connection.11111111-1111-4111-8111-111111111111"
+    assert refresh_grants_hydration_read_reply(mut g, reads_legacy[0].id, .Ok, "legacy-token") == .WritingLegacy
+    let writes = take_refresh_grant_effects(mut g)
+    assert writes.len() == 1 && writes[0].kind == .WriteGrant && writes[0].token == "legacy-token"
+    assert writes[0].key == "environmentRefresh.parent-connection.11111111-1111-4111-8111-111111111111"
+    assert refresh_grants_complete(mut g, writes[0].id, .Committed, "cipher-migrated")
+    assert refresh_token_for(g, remote) == .Some("legacy-token")
+    let retires = take_refresh_grant_effects(mut g)
+    assert retires.len() == 1 && retires[0].kind == .RetireLegacyGrant
+    assert retires[0].key == "refresh.environment.parent-connection.11111111-1111-4111-8111-111111111111"
+    assert refresh_grants_hydration_retire_reply(mut g, retires[0].id, true) == .Done
+    assert refresh_hydration_phase(g, flow) == .Done && refresh_hydration_migrated(g, flow)
+    assert refresh_hydration_legacy_retired(g, flow) && !refresh_hydration_retryable(g, flow)
+}
+
+test "refresh grants leave an ambiguous legacy slot alone and preserve the direct grant" {
+    let remote = protocol.remote_environment_refresh_subject("parent-connection", "11111111-1111-4111-8111-111111111111")
+    let alias = protocol.legacy_remote_environment_direct_alias(remote)
+    let direct = protocol.connection_refresh_subject(alias)
+    let g = refresh_grants_new()
+    remember_refresh_token(mut g, direct, "shared-direct-token")
+    let flow = refresh_grants_hydrate_legacy(mut g, remote, [alias])
+    assert flow == 0 && take_refresh_grant_effects(mut g).is_empty()
+    assert refresh_token_for(g, remote).is_none()
+    assert refresh_token_for(g, direct) == .Some("shared-direct-token")
+}
+
+test "refresh grants keep the legacy slot when a migration write fails and retry it later" {
+    let remote = protocol.remote_environment_refresh_subject("parent-connection", "11111111-1111-4111-8111-111111111111")
+    let g = refresh_grants_new()
+    let flow = refresh_grants_hydrate_legacy(mut g, remote, [])
+    let reads_current = take_refresh_grant_effects(mut g)
+    assert refresh_grants_hydration_read_reply(mut g, reads_current[0].id, .Missing, "") == .ReadingLegacy
+    let reads_legacy = take_refresh_grant_effects(mut g)
+    assert refresh_grants_hydration_read_reply(mut g, reads_legacy[0].id, .Ok, "legacy-token") == .WritingLegacy
+    let writes = take_refresh_grant_effects(mut g)
+    assert writes.len() == 1 && writes[0].kind == .WriteGrant
+    assert !refresh_grants_complete(mut g, writes[0].id, .Failed, "")
+    assert refresh_token_for(g, remote).is_none()
+    assert refresh_hydration_phase(g, flow) == .Done && refresh_hydration_retryable(g, flow)
+    assert !refresh_hydration_migrated(g, flow) && !refresh_hydration_legacy_retired(g, flow)
+    assert take_refresh_grant_effects(mut g).is_empty()
+    let retry = refresh_grants_hydrate_legacy(mut g, remote, [])
+    assert retry != 0 && retry != flow
+    let reads_current2 = take_refresh_grant_effects(mut g)
+    assert refresh_grants_hydration_read_reply(mut g, reads_current2[0].id, .Missing, "") == .ReadingLegacy
+    let reads_legacy2 = take_refresh_grant_effects(mut g)
+    assert refresh_grants_hydration_read_reply(mut g, reads_legacy2[0].id, .Ok, "legacy-token") == .WritingLegacy
+    let writes2 = take_refresh_grant_effects(mut g)
+    assert refresh_grants_complete(mut g, writes2[0].id, .Committed, "cipher-migrated")
+    assert refresh_token_for(g, remote) == .Some("legacy-token")
+    let retires = take_refresh_grant_effects(mut g)
+    assert retires.len() == 1 && retires[0].kind == .RetireLegacyGrant
+    assert refresh_grants_hydration_retire_reply(mut g, retires[0].id, true) == .Done
+    assert refresh_hydration_legacy_retired(g, retry) && refresh_hydration_migrated(g, retry)
+}
+
+test "refresh grants write new roots without creating a legacy slot and older direct sweeps cannot purge them" {
+    let parent = "parent-connection"
+    let env = "11111111-1111-4111-8111-111111111111"
+    let host = "host-desktop"
+    let remote = protocol.remote_environment_refresh_subject(parent, env)
+    let managed = protocol.managed_environment_refresh_subject(host, env)
+    let g = refresh_grants_new()
+    let .Some(remote_job) = refresh_grants_write(mut g, remote, "remote-token", 0) else { assert false; return }
+    let .Some(managed_job) = refresh_grants_write(mut g, managed, "managed-token", 0) else { assert false; return }
+    let writes = take_refresh_grant_effects(mut g)
+    assert writes.len() == 2
+    assert writes[0].key == "environmentRefresh.${parent}.${env}" && writes[1].key == "managedEnvironment.${host}.${env}"
+    for write in writes {
+        assert write.kind == .WriteGrant && !write.key.starts_with("refresh.")
+    }
+    assert refresh_grants_complete(mut g, remote_job, .Committed, "cipher-remote")
+    assert refresh_grants_complete(mut g, managed_job, .Committed, "cipher-managed")
+    let _ = take_refresh_grant_effects(mut g)
+    let remote_key = protocol.refresh_subject_vault_key(remote)
+    let managed_key = protocol.refresh_subject_vault_key(managed)
+    let legacy_key = protocol.legacy_remote_environment_vault_key(remote)
+    remember_refresh_token(mut g, remote, "remote-token")
+    remember_refresh_token(mut g, managed, "managed-token")
+    let jobs: Vec<u64> = []
+    for id in [legacy_key.clone(), parent, env, host] {
+        let direct = protocol.connection_refresh_subject(id)
+        let job = refresh_grants_delete(mut g, direct)
+        assert job != 0 && !jobs.contains(job)
+        jobs.push(job)
+    }
+    // Consume every platform operation before acknowledging its result.
+    let deletes = take_refresh_grant_effects(mut g)
+    assert deletes.len() == 4 && jobs.len() == 4
+    for i in 0..deletes.len() {
+        let deleted=deletes[i]
+        assert deleted.id == jobs[i]
+        assert deleted.kind == .DeleteGrant && deleted.key.starts_with("refresh.")
+        assert deleted.key != remote_key && deleted.key != managed_key
+        assert refresh_grants_complete(mut g, deleted.id, .Committed, "")
+    }
+    assert take_refresh_grant_effects(mut g).is_empty() && refresh_grants_job_count(g)==0
+    assert refresh_token_for(g, remote) == .Some("remote-token")
+    assert refresh_token_for(g, managed) == .Some("managed-token")
+}
+
+test "refresh grants commit both pairing credentials before publishing a green connection" {
+    let connection = "paired-connection"
+    let subject = protocol.connection_refresh_subject(connection)
+    let g = refresh_grants_new()
+    let flow = refresh_grants_pairing_begin(mut g, connection, "https://paired.example/",protocol.Tokens {access:"fresh-access",refresh:"fresh-grant"})
+    assert flow != 0 && refresh_pairing_status(g, flow) == .Reading
+    assert !refresh_pairing_published(g, flow) && refresh_pairing_owner(g, flow) != 0
+    let reads = take_refresh_grant_effects(mut g)
+    assert reads.len() == 1 && reads[0].kind == .ReadRefreshSlot && reads[0].key == "refresh.paired-connection"
+    assert refresh_grants_pairing_read_reply(mut g, reads[0].id, .Ok, false, "") == .Committing
+    let commits = take_refresh_grant_effects(mut g)
+    assert commits.len() == 1 && commits[0].kind == .CommitCredential
+    assert commits[0].token == "fresh-grant" && commits[0].bearer_key == connection
+    assert commits[0].bearer == "fresh-access" && commits[0].supersede && commits[0].expected == "a:"
+    assert refresh_grants_complete(mut g, commits[0].id, .Committed, "cipher-one")
+    assert refresh_token_for(g, subject) == .Some("fresh-grant")
+    assert refresh_bearer_for(g, connection) == .Some("fresh-access")
+    assert refresh_pairing_status(g, flow) == .Persisting && !refresh_pairing_published(g, flow)
+    let metadata = take_refresh_grant_effects(mut g)
+    assert metadata.len() == 1 && metadata[0].kind == .PersistMetadata
+    assert metadata[0].connection_id == connection && metadata[0].endpoint == "https://paired.example/"
+    assert refresh_grants_pairing_metadata_reply(mut g, metadata[0].id, true) == .Online
+    assert refresh_pairing_status(g, flow) == .Online && refresh_pairing_published(g, flow)
+    assert refresh_pairing_error(g, flow).is_empty()
+}
+
+test "refresh grants stay connecting until the first pairing metadata is durable" {
+    let connection = "paired-connection"
+    let g = refresh_grants_new()
+    let flow = refresh_grants_pairing_begin(mut g, connection, "https://paired.example/",protocol.Tokens {access:"fresh-access",refresh:"fresh-grant"})
+    let reads = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_read_reply(mut g, reads[0].id, .Ok, false, "") == .Committing
+    let commits = take_refresh_grant_effects(mut g)
+    assert refresh_grants_complete(mut g, commits[0].id, .Committed, "cipher-one")
+    assert refresh_pairing_status(g, flow) == .Persisting && !refresh_pairing_published(g, flow)
+    let metadata = take_refresh_grant_effects(mut g)
+    assert metadata.len() == 1 && refresh_pairing_pending(g, flow) == metadata[0].id
+    assert refresh_grants_pairing_metadata_reply(mut g, metadata[0].id, false) == .Error
+    assert refresh_pairing_status(g, flow) == .Error && !refresh_pairing_published(g, flow)
+    assert refresh_pairing_error(g, flow) == "metadata-unconfirmed" && refresh_pairing_pending(g, flow) == 0
+}
+
+test "refresh grants persist a re-pair after its first metadata save failed" {
+    let connection = "paired-connection"
+    let subject = protocol.connection_refresh_subject(connection)
+    let g = refresh_grants_new()
+    let first = refresh_grants_pairing_begin(mut g, connection, "https://paired.example/",protocol.Tokens {access:"access-one",refresh:"grant-one"})
+    let reads = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_read_reply(mut g, reads[0].id, .Ok, false, "") == .Committing
+    let commits = take_refresh_grant_effects(mut g)
+    assert refresh_grants_complete(mut g, commits[0].id, .Committed, "cipher-one")
+    let metadata = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_metadata_reply(mut g, metadata[0].id, false) == .Error
+    assert !refresh_pairing_published(g, first)
+    let second = refresh_grants_pairing_begin(mut g, connection, "https://paired.example/",protocol.Tokens {access:"access-two",refresh:"grant-two"})
+    assert second != first && refresh_pairing_owner(g, second) != refresh_pairing_owner(g, first)
+    let reads2 = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_read_reply(mut g, reads2[0].id, .Ok, false, "") == .Committing
+    let commits2 = take_refresh_grant_effects(mut g)
+    assert refresh_grants_complete(mut g, commits2[0].id, .Committed, "cipher-two")
+    let metadata2 = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_metadata_reply(mut g, metadata2[0].id, true) == .Online
+    assert refresh_pairing_published(g, second) && !refresh_pairing_published(g, first)
+    assert refresh_token_for(g, subject) == .Some("grant-two")
+    assert refresh_bearer_for(g, connection) == .Some("access-two")
+}
+
+test "refresh grants do not publish a pairing when its encrypted credential commit fails" {
+    let connection = "paired-connection"
+    let subject = protocol.connection_refresh_subject(connection)
+    let g = refresh_grants_new()
+    let flow = refresh_grants_pairing_begin(mut g, connection, "https://paired.example/",protocol.Tokens {access:"fresh-access",refresh:"fresh-grant"})
+    let reads = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_read_reply(mut g, reads[0].id, .Ok, false, "") == .Committing
+    let commits = take_refresh_grant_effects(mut g)
+    assert !refresh_grants_complete(mut g, commits[0].id, .Failed, "")
+    assert refresh_pairing_status(g, flow) == .Error && !refresh_pairing_published(g, flow)
+    assert refresh_pairing_error(g, flow) == "credentials-unconfirmed"
+    assert refresh_token_for(g, subject).is_none() && refresh_bearer_for(g, connection).is_none()
+    assert take_refresh_grant_effects(mut g).is_empty()
+}
+
+test "refresh grants preserve the saved pair when the pairing credential slot cannot be read" {
+    let connection = "paired-connection"
+    let subject = protocol.connection_refresh_subject(connection)
+    let g = refresh_grants_new()
+    let saved = refresh_grants_pairing_begin(mut g, connection, "https://paired.example/",protocol.Tokens {access:"saved-access",refresh:"saved-refresh"})
+    let reads = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_read_reply(mut g, reads[0].id, .Ok, false, "") == .Committing
+    let commits = take_refresh_grant_effects(mut g)
+    assert refresh_grants_complete(mut g, commits[0].id, .Committed, "cipher-saved")
+    let metadata = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_metadata_reply(mut g, metadata[0].id, true) == .Online
+    assert refresh_token_for(g, subject) == .Some("saved-refresh")
+    assert refresh_bearer_for(g, connection) == .Some("saved-access")
+    let retry = refresh_grants_pairing_begin(mut g, connection, "https://paired.example/",protocol.Tokens {access:"replacement-access",refresh:"replacement-refresh"})
+    assert retry != 0 && retry != saved
+    let retry_reads = take_refresh_grant_effects(mut g)
+    assert retry_reads.len() == 1 && retry_reads[0].kind == .ReadRefreshSlot
+    assert refresh_grants_pairing_read_reply(mut g, retry_reads[0].id, .Failed, false, "") == .Error
+    assert refresh_pairing_status(g, retry) == .Error && !refresh_pairing_published(g, retry)
+    assert refresh_pairing_status(g, saved) == .Online && refresh_pairing_published(g, saved)
+    assert refresh_token_for(g, subject) == .Some("saved-refresh")
+    assert refresh_bearer_for(g, connection) == .Some("saved-access")
+    assert take_refresh_grant_effects(mut g).is_empty()
+    assert refresh_grants_pairing_begin(mut g, "", "https://paired.example/",protocol.Tokens {access:"a",refresh:"b"}) == 0
+    assert refresh_grants_pairing_begin(mut g, connection, "http://192.168.1.10/",protocol.Tokens {access:"a",refresh:"b"}) == 0
+}
+
+test "refresh grants use the current bearer only for a captured endpoint that still matches" {
+    assert refresh_captured_bearer("https://paired.example/", "expired-access", true,
+        "https://paired.example/", "access-1") == "access-1"
+    assert refresh_captured_bearer("https://paired.example/", "expired-access", true,
+        "https://replacement.example/", "replacement-access") == "expired-access"
+    assert refresh_captured_bearer("https://paired.example/", "expired-access", false, "", "") == "expired-access"
+}
+
+test "refresh grants refuse failed shared reads and adopt a changed slot only for the matching endpoint" {
+    let direct = protocol.connection_refresh_subject("direct-connection")
+    let g = refresh_grants_new()
+    let owner = acquire_refresh_ownership(mut g, direct)
+    remember_refresh_token(mut g, direct, "refresh-0")
+    remember_refresh_bearer(mut g, "direct-connection", "access-0")
+    let read_failed = refresh_grants_read_shared(mut g, direct, owner,"direct-connection",SharedReadPolicy {require_owner:true,can_adopt:true})
+    let effects = take_refresh_grant_effects(mut g)
+    assert effects.len() == 1 && effects[0].kind == .ReadSharedCredential
+    assert refresh_grants_shared_read_reply(mut g, read_failed, .Failed, "", "", false, "") == .Refused
+    assert refresh_token_for(g, direct) == .Some("refresh-0")
+    assert refresh_bearer_for(g, "direct-connection") == .Some("access-0")
+    let read_changed = refresh_grants_read_shared(mut g, direct, owner,"direct-connection",SharedReadPolicy {require_owner:true,can_adopt:true})
+    assert refresh_grants_shared_read_reply(mut g, read_changed, .Ok, "refresh-1", "access-1", true, "cipher-1") == .Adopted
+    assert refresh_token_for(g, direct) == .Some("refresh-1")
+    assert refresh_bearer_for(g, "direct-connection") == .Some("access-1")
+    let read_other = refresh_grants_read_shared(mut g, direct, owner,"direct-connection",SharedReadPolicy {require_owner:true,can_adopt:false})
+    assert refresh_grants_shared_read_reply(mut g, read_other, .Ok, "refresh-2", "access-2", true, "cipher-2") == .Refused
+    assert refresh_token_for(g, direct) == .Some("refresh-1")
+    assert refresh_bearer_for(g, "direct-connection") == .Some("access-1")
+    let new_owner = acquire_refresh_ownership(mut g, direct)
+    let read_stale = refresh_grants_read_shared(mut g, direct, new_owner,"direct-connection",SharedReadPolicy {require_owner:true,can_adopt:true})
+    let _ = acquire_refresh_ownership(mut g, direct)
+    assert refresh_grants_shared_read_reply(mut g, read_stale, .Ok, "refresh-3", "access-3", true, "cipher-3") == .Inert
+    assert refresh_token_for(g, direct) == .Some("refresh-1")
+}
+
+test "refresh grants preserve single-flight rotation for concurrent callers" {
+    let direct = protocol.connection_refresh_subject("direct-connection")
+    let g = refresh_grants_new()
+    let owner = acquire_refresh_ownership(mut g, direct)
+    remember_refresh_token(mut g, direct, "refresh-0")
+    let .Some(first) = refresh_grants_begin_exchange(mut g, direct, owner, "direct-connection") else { assert false; return }
+    for _ in 0..8 {
+        let .Some(joined) = refresh_grants_begin_exchange(mut g, direct, owner, "direct-connection") else { assert false; return }
+        assert joined == first
+    }
+    assert refresh_exchange_joins(g, first) == 8
+    assert refresh_exchange_pending(g, direct) == .Some(first)
+    let effects = take_refresh_grant_effects(mut g)
+    assert effects.len() == 1 && effects[0].kind == .ExchangeRefresh && effects[0].token == "refresh-0"
+    assert refresh_grants_exchange_reply(mut g, first, 200, rg_rotated("[\"session:read\"]")) == .Rotated
+    assert refresh_exchange_pending(g, direct).is_none()
+    assert refresh_token_for(g, direct) == .Some("refresh-1")
+    assert refresh_bearer_for(g, "direct-connection") == .Some("access-1")
+    let commits = take_refresh_grant_effects(mut g)
+    assert commits.len() == 1 && commits[0].kind == .CommitCredential && commits[0].token == "refresh-1"
+    assert refresh_grants_complete(mut g, commits[0].id, .Committed, "cipher-1")
+    let .Some(next) = refresh_grants_begin_exchange(mut g, direct, owner, "direct-connection") else { assert false; return }
+    assert next != first && refresh_exchange_pending(g, direct) == .Some(next)
+    let next_effects = take_refresh_grant_effects(mut g)
+    assert next_effects.len() == 1 && next_effects[0].kind == .ExchangeRefresh && next_effects[0].token == "refresh-1"
+}
+
+test "refresh grants drop a definitively refused grant from memory and vault so a dead pairing cannot loop" {
+    let direct = protocol.connection_refresh_subject("direct-connection")
+    let g = refresh_grants_new()
+    let owner = acquire_refresh_ownership(mut g, direct)
+    remember_refresh_token(mut g, direct, "refresh-0")
+    remember_refresh_bearer(mut g, "direct-connection", "access-0")
+    assert refresh_grants_handle_unauthorized(mut g, direct, owner, 401, rg_refused_grant()) == .Dropped
+    assert refresh_token_for(g, direct).is_none()
+    assert !owns_refresh_subject(g, direct, owner)
+    assert refresh_grants_needs_pairing(g, direct)
+    let effects = take_refresh_grant_effects(mut g)
+    assert effects.len() == 1 && effects[0].kind == .DeleteGrant && effects[0].key == "refresh.direct-connection"
+    let delete_job = effects[0].id
+    assert refresh_grants_write(mut g, direct, "resurrected", owner).is_none()
+    assert refresh_grants_complete(mut g, delete_job, .Committed, "")
+    let fresh = refresh_grants_new()
+    let read = refresh_grants_read_grant(mut fresh, direct)
+    assert !refresh_grants_read_reply(mut fresh, read, .Missing, "")
+    assert refresh_token_for(fresh, direct).is_none()
+}
+
+test "refresh grants keep the grant when a refresh fails transport-class with 429" {
+    let direct = protocol.connection_refresh_subject("direct-connection")
+    let g = refresh_grants_new()
+    let owner = acquire_refresh_ownership(mut g, direct)
+    remember_refresh_token(mut g, direct, "refresh-0")
+    let body = "{\"error\":{\"code\":\"rate_limited\",\"message\":\"Too many attempts.\"}}"
+    assert refresh_grants_handle_unauthorized(mut g, direct, owner, 429, body) == .Retained
+    assert refresh_token_for(g, direct) == .Some("refresh-0")
+    assert owns_refresh_subject(g, direct, owner) && !refresh_grants_needs_pairing(g, direct)
+    assert take_refresh_grant_effects(mut g).is_empty()
+}
+
+test "refresh grants keep the grant when the refresh exchange is refused by policy not the grant" {
+    let direct = protocol.connection_refresh_subject("direct-connection")
+    let g = refresh_grants_new()
+    let owner = acquire_refresh_ownership(mut g, direct)
+    remember_refresh_token(mut g, direct, "refresh-0")
+    let body = "{\"error\":{\"code\":\"origin_not_allowed\",\"message\":\"Origin refused.\"}}"
+    assert refresh_grants_handle_unauthorized(mut g, direct, owner, 403, body) == .Retained
+    assert refresh_token_for(g, direct) == .Some("refresh-0")
+    assert owns_refresh_subject(g, direct, owner) && !refresh_grants_needs_pairing(g, direct)
+    assert take_refresh_grant_effects(mut g).is_empty()
+}
+
+test "refresh grants keep the granted rotation when a retried request still returns 401" {
+    let direct = protocol.connection_refresh_subject("direct-connection")
+    let g = refresh_grants_new()
+    let owner = acquire_refresh_ownership(mut g, direct)
+    remember_refresh_token(mut g, direct, "refresh-0")
+    let .Some(exchange) = refresh_grants_begin_exchange(mut g, direct, owner, "direct-connection") else { assert false; return }
+    let _ = take_refresh_grant_effects(mut g)
+    assert refresh_grants_exchange_reply(mut g, exchange, 200, rg_rotated("[\"session:read\"]")) == .Rotated
+    let commits = take_refresh_grant_effects(mut g)
+    assert refresh_grants_complete(mut g, commits[0].id, .Committed, "cipher-1")
+    assert refresh_token_for(g, direct) == .Some("refresh-1")
+    let body = "{\"error\":{\"code\":\"invalid_access_token\",\"message\":\"Expired bearer.\"}}"
+    assert refresh_grants_handle_unauthorized(mut g, direct, owner, 401, body) == .Retained
+    assert refresh_token_for(g, direct) == .Some("refresh-1")
+    assert owns_refresh_subject(g, direct, owner) && !refresh_grants_needs_pairing(g, direct)
+    assert take_refresh_grant_effects(mut g).is_empty()
+}
+
+test "refresh grants keep a re-pair durable bearer when a rotation was already committing" {
+    let connection = "paired-connection"
+    let subject = protocol.connection_refresh_subject(connection)
+    let g = refresh_grants_new()
+    let saved = refresh_grants_pairing_begin(mut g, connection, "https://paired.example/",protocol.Tokens {access:"live",refresh:"grant-1"})
+    let reads = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_read_reply(mut g, reads[0].id, .Ok, false, "") == .Committing
+    let commits = take_refresh_grant_effects(mut g)
+    assert refresh_grants_complete(mut g, commits[0].id, .Committed, "cipher-1")
+    let metadata = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_metadata_reply(mut g, metadata[0].id, true) == .Online
+    let owner = refresh_pairing_owner(g, saved)
+    let .Some(exchange) = refresh_grants_begin_exchange(mut g, subject, owner, connection) else { assert false; return }
+    let _ = take_refresh_grant_effects(mut g)
+    assert refresh_grants_exchange_reply(mut g, exchange, 200,
+        "{\"tokenType\":\"Bearer\",\"accessToken\":\"orphaned-access\",\"expiresAt\":\"2099-01-01T00:00:00Z\",\"refreshToken\":\"orphaned-grant\",\"scopes\":[\"session:read\"]}") == .Rotated
+    let orphan_commit = take_refresh_grant_effects(mut g)
+    assert orphan_commit.len() == 1 && orphan_commit[0].kind == .CommitCredential && orphan_commit[0].supersede == false
+    assert refresh_token_for(g, subject) == .Some("orphaned-grant")
+    let repaired = refresh_grants_pairing_begin(mut g, connection, "https://paired.example/",protocol.Tokens {access:"fresh-access",refresh:"fresh-grant"})
+    let repair_reads = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_read_reply(mut g, repair_reads[0].id, .Ok, true, "cipher-1") == .Committing
+    let repair_commits = take_refresh_grant_effects(mut g)
+    assert refresh_grants_complete(mut g, repair_commits[0].id, .Committed, "cipher-2")
+    let repair_metadata = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_metadata_reply(mut g, repair_metadata[0].id, true) == .Online
+    assert refresh_pairing_published(g, repaired)
+    assert !refresh_grants_complete(mut g, orphan_commit[0].id, .Committed, "cipher-orphan")
+    assert refresh_token_for(g, subject) == .Some("fresh-grant")
+    assert refresh_bearer_for(g, connection) == .Some("fresh-access")
+}
+
+test "refresh grants fence a removed connection including its in-flight vault commit" {
+    let connection = "paired-connection"
+    let subject = protocol.connection_refresh_subject(connection)
+    let g = refresh_grants_new()
+    let saved = refresh_grants_pairing_begin(mut g, connection, "https://paired.example/",protocol.Tokens {access:"live",refresh:"grant-1"})
+    let reads = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_read_reply(mut g, reads[0].id, .Ok, false, "") == .Committing
+    let commits = take_refresh_grant_effects(mut g)
+    assert refresh_grants_complete(mut g, commits[0].id, .Committed, "cipher-1")
+    let metadata = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_metadata_reply(mut g, metadata[0].id, true) == .Online
+    let owner = refresh_pairing_owner(g, saved)
+    let .Some(exchange) = refresh_grants_begin_exchange(mut g, subject, owner, connection) else { assert false; return }
+    let _ = take_refresh_grant_effects(mut g)
+    assert refresh_grants_exchange_reply(mut g, exchange, 200,
+        "{\"tokenType\":\"Bearer\",\"accessToken\":\"live-2\",\"expiresAt\":\"2099-01-01T00:00:00Z\",\"refreshToken\":\"grant-2\",\"scopes\":[\"session:read\"]}") == .Rotated
+    let in_flight = take_refresh_grant_effects(mut g)
+    assert in_flight.len() == 1 && in_flight[0].kind == .CommitCredential
+    let delete_job = refresh_grants_delete(mut g, subject)
+    assert delete_job != 0 && refresh_token_for(g, subject).is_none()
+    assert connection_incarnation_owner(g, connection).is_none()
+    assert take_refresh_grant_effects(mut g).is_empty()
+    assert refresh_grants_begin_exchange(mut g, subject, owner, connection).is_none()
+    assert refresh_grants_handle_unauthorized(mut g, subject, owner, 401, rg_refused_grant()) == .Inert
+    assert refresh_grants_write(mut g, subject, "resurrected", owner).is_none()
+    assert !refresh_grants_complete(mut g, in_flight[0].id, .Committed, "cipher-stale")
+    assert refresh_grants_result(g, in_flight[0].id) == .Some(.Conflict)
+    let deletes = take_refresh_grant_effects(mut g)
+    assert deletes.len() == 1 && deletes[0].kind == .DeleteGrant && deletes[0].id == delete_job
+    assert refresh_grants_complete(mut g, delete_job, .Committed, "")
+    assert refresh_token_for(g, subject).is_none()
+    let fresh = refresh_grants_new()
+    let read = refresh_grants_read_grant(mut fresh, subject)
+    assert !refresh_grants_read_reply(mut fresh, read, .Missing, "")
+    assert refresh_token_for(fresh, subject).is_none()
+}
+
+test "refresh grants retire a captured incarnation on re-pair before its commit" {
+    let connection = "parent-desktop"
+    let subject = protocol.connection_refresh_subject(connection)
+    let g = refresh_grants_new()
+    let first = refresh_grants_pairing_begin(mut g, connection, "http://127.0.0.1:49153/",protocol.Tokens {access:"old-access",refresh:"old-grant"})
+    let reads = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_read_reply(mut g, reads[0].id, .Ok, false, "") == .Committing
+    let commits = take_refresh_grant_effects(mut g)
+    assert refresh_grants_complete(mut g, commits[0].id, .Committed, "cipher-old")
+    let metadata = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_metadata_reply(mut g, metadata[0].id, true) == .Online
+    let retired = refresh_pairing_owner(g, first)
+    assert owns_connection_incarnation(g, connection, retired)
+    let repaired = refresh_grants_pairing_begin(mut g, connection, "http://127.0.0.1:49153/",protocol.Tokens {access:"fresh-access",refresh:"fresh-grant"})
+    assert repaired != first && !owns_connection_incarnation(g, connection, retired)
+    assert refresh_grants_write(mut g, subject, "stale", retired).is_none()
+    assert refresh_grants_begin_exchange(mut g, subject, retired, connection).is_none()
+    assert refresh_grants_handle_unauthorized(mut g, subject, retired, 401, rg_refused_grant()) == .Inert
+    let new_reads = take_refresh_grant_effects(mut g)
+    assert new_reads.len() == 1 && new_reads[0].kind == .ReadRefreshSlot
+    assert refresh_grants_pairing_read_reply(mut g, new_reads[0].id, .Ok, false, "") == .Committing
+    let new_commits = take_refresh_grant_effects(mut g)
+    assert refresh_grants_complete(mut g, new_commits[0].id, .Committed, "cipher-new")
+    let new_metadata = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_metadata_reply(mut g, new_metadata[0].id, true) == .Online
+    assert refresh_token_for(g, subject) == .Some("fresh-grant")
+    assert refresh_bearer_for(g, connection) == .Some("fresh-access")
+}
+
+test "refresh grants narrow rotated scopes and retry only the original request once" {
+    let s = provide { std.sys.Host } { rg_paired()? }
+    let _ = s.take()
+    s.grant.refresh = "first"
+    s.phase = .Live
+    s.scopes = protocol.ALL_SCOPES
+    s.nonce = "single-use"
+    assert s.add_folder("/tmp/project")
+    s.enqueue("shell-snapshot", Command {})?
+    let .Some(first) = s.take() else { assert false; return }
+    assert !first.command.is_empty()
+    s.answer(first.epoch, first.serial, 401, "{}", "")?
+    let .Some(rotate) = s.take() else { assert false; return }
+    assert rotate.operation == "token-exchange" && rotate.bearer.is_empty()
+    assert rotate.body == "{\"grantType\":\"refresh_token\",\"refreshToken\":\"first\"}"
+    s.answer(rotate.epoch, rotate.serial, 200,
+        "{\"tokenType\":\"Bearer\",\"accessToken\":\"next\",\"expiresAt\":\"soon\",\"refreshToken\":\"second\",\"scopes\":[\"projects:manage\",\"session:read\",\"future:observe\"]}", "")?
+    let expected_scopes = protocol.scope_bit("projects:manage") | protocol.scope_bit("session:read")
+    assert s.scopes == expected_scopes && s.permits("project-command") && !s.permits("thread-command")
+    let .Some(retry) = s.take() else { assert false; return }
+    assert retry.command == first.command && retry.body == first.body && retry.bearer == "next"
+    assert retry.serial != first.serial && retry.operation == first.operation
+    // A retried resource denial does not revoke the newly committed grant.
+    assert s.accept(retry, 401, "{}", "")
+    assert s.phase == .Live && !s.mutating
+    assert s.grant.refresh == "second" && s.grant.access == "next" && s.scopes == expected_scopes
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.operation == "shell-snapshot" && read.bearer == "next"
+    assert s.take().is_none()
+}
+
+test "refresh grants refuse a rotation grant with no surviving negotiated scope" {
+    let s = provide { std.sys.Host } { rg_paired()? }
+    let _ = s.take()
+    s.grant.refresh = "first"
+    s.phase = .Live
+    s.scopes = protocol.scope_bit("session:read")
+    s.nonce = "single-use"
+    s.enqueue("shell-snapshot", Command {})?
+    let .Some(first) = s.take() else { assert false; return }
+    s.answer(first.epoch, first.serial, 401, "{}", "")?
+    let .Some(rotate) = s.take() else { assert false; return }
+    assert rotate.operation == "token-exchange"
+    assert !s.accept(rotate, 200,
+        "{\"tokenType\":\"Bearer\",\"accessToken\":\"next\",\"expiresAt\":\"soon\",\"refreshToken\":\"second\",\"scopes\":[\"future:observe\"]}", "")
+    assert s.phase == .Refused && s.take().is_none()
+    assert !s.permits("project-command")
+}
+
+test "refresh grants reject stale exchange replies after delete and re-pair including anonymous" {
+    let subject = protocol.connection_refresh_subject("direct-connection")
+    let g = refresh_grants_new()
+    let owner = acquire_refresh_ownership(mut g, subject)
+    remember_refresh_token(mut g, subject, "refresh-0")
+    remember_refresh_bearer(mut g, "direct-connection", "access-0")
+    let .Some(exchange) = refresh_grants_begin_exchange(mut g, subject, owner, "direct-connection") else { assert false; return }
+    let effects = take_refresh_grant_effects(mut g)
+    assert effects.len() == 1 && effects[0].kind == .ExchangeRefresh
+    let delete_job = refresh_grants_delete(mut g, subject)
+    assert delete_job != 0
+    assert refresh_token_for(g, subject).is_none() && refresh_bearer_for(g, "direct-connection").is_none()
+    assert refresh_grants_exchange_reply(mut g, exchange, 401, rg_refused_grant()) == .Inert
+    assert refresh_grants_exchange_reply(mut g, exchange, 200, rg_rotated("[\"session:read\"]")) == .Inert
+    assert refresh_token_for(g, subject).is_none() && refresh_bearer_for(g, "direct-connection").is_none()
+    assert !refresh_grants_needs_pairing(g, subject)
+    let deletes = take_refresh_grant_effects(mut g)
+    assert deletes.len() == 1 && deletes[0].kind == .DeleteGrant
+    assert refresh_grants_complete(mut g, delete_job, .Committed, "")
+    let anon = protocol.connection_refresh_subject("anonymous-connection")
+    remember_refresh_token(mut g, anon, "anon-refresh")
+    remember_refresh_bearer(mut g, "anonymous-connection", "anon-access")
+    let .Some(anon_exchange) = refresh_grants_begin_exchange(mut g, anon, 0, "anonymous-connection") else { assert false; return }
+    let anon_effects = take_refresh_grant_effects(mut g)
+    assert anon_effects.len() == 1 && anon_effects[0].kind == .ExchangeRefresh && anon_effects[0].token == "anon-refresh"
+    let new_owner = acquire_connection_incarnation(mut g, "anonymous-connection")
+    assert refresh_grants_begin_exchange(mut g, anon, 0, "anonymous-connection").is_none()
+    assert refresh_grants_exchange_reply(mut g, anon_exchange, 200, rg_rotated("[\"session:read\"]")) == .Inert
+    assert refresh_token_for(g, anon) == .Some("anon-refresh")
+    assert refresh_bearer_for(g, "anonymous-connection") == .Some("anon-access")
+    assert owns_connection_incarnation(g, "anonymous-connection", new_owner)
+    let .Some(next) = refresh_grants_begin_exchange(mut g, anon, new_owner, "anonymous-connection") else { assert false; return }
+    assert next != anon_exchange
+}
+
+test "refresh grants fence stale shared reads and late hydration and grant reads" {
+    let subject = protocol.connection_refresh_subject("shared-connection")
+    let g = refresh_grants_new()
+    remember_refresh_token(mut g, subject, "refresh-0")
+    remember_refresh_bearer(mut g, "shared-connection", "access-0")
+    let anon_read = refresh_grants_read_shared(mut g, subject, 0,"shared-connection",SharedReadPolicy {require_owner:false,can_adopt:true})
+    assert anon_read != 0
+    let effects = take_refresh_grant_effects(mut g)
+    assert effects.len() == 1 && effects[0].kind == .ReadSharedCredential
+    let owner = acquire_refresh_ownership(mut g, subject)
+    assert refresh_grants_shared_read_reply(mut g, anon_read, .Ok, "refresh-1", "access-1", true, "cipher-1") == .Inert
+    assert refresh_token_for(g, subject) == .Some("refresh-0")
+    assert refresh_bearer_for(g, "shared-connection") == .Some("access-0")
+    assert refresh_slot_untouched(g, subject, false, "")
+    let read = refresh_grants_read_shared(mut g, subject, owner,"shared-connection",SharedReadPolicy {require_owner:true,can_adopt:true})
+    let _ = take_refresh_grant_effects(mut g)
+    let delete_job = refresh_grants_delete(mut g, subject)
+    assert delete_job != 0
+    assert refresh_grants_shared_read_reply(mut g, read, .Ok, "refresh-2", "access-2", true, "cipher-2") == .Inert
+    assert refresh_token_for(g, subject).is_none()
+    let _ = take_refresh_grant_effects(mut g)
+    let remote = protocol.remote_environment_refresh_subject("parent", "env")
+    let h = refresh_grants_new()
+    let flow = refresh_grants_hydrate_legacy(mut h, remote, [])
+    assert flow != 0
+    let reads = take_refresh_grant_effects(mut h)
+    assert reads.len() == 1 && reads[0].kind == .ReadRefreshGrant
+    let _ = acquire_refresh_ownership(mut h, remote)
+    assert refresh_grants_hydration_read_reply(mut h, reads[0].id, .Ok, "legacy-token") == .Inert
+    assert refresh_grants_hydration_read_reply(mut h, 0, .Ok, "invalid") == .Inert
+    assert refresh_grants_hydration_retire_reply(mut h, reads[0].id, true) == .Inert
+    assert refresh_grants_hydration_retire_reply(mut h, 0, true) == .Inert
+    assert refresh_token_for(h, remote).is_none()
+    assert refresh_hydration_phase(h, flow) == .Inert
+    assert refresh_hydration_credentials_held(h, flow) == 0
+    let h2 = refresh_grants_new()
+    let flow2 = refresh_grants_hydrate_legacy(mut h2, remote, [])
+    let rc = take_refresh_grant_effects(mut h2)
+    assert refresh_grants_hydration_read_reply(mut h2, rc[0].id, .Missing, "") == .ReadingLegacy
+    let rl = take_refresh_grant_effects(mut h2)
+    assert refresh_grants_hydration_read_reply(mut h2, rl[0].id, .Ok, "legacy-token") == .WritingLegacy
+    let wr = take_refresh_grant_effects(mut h2)
+    assert wr.len() == 1 && wr[0].kind == .WriteGrant
+    let delete_job2 = refresh_grants_delete(mut h2, remote)
+    assert delete_job2 != 0
+    assert refresh_hydration_phase(h2, flow2) == .Inert && refresh_hydration_credentials_held(h2, flow2) == 0
+    assert !refresh_grants_complete(mut h2, wr[0].id, .Committed, "cipher-late")
+    assert refresh_token_for(h2, remote).is_none()
+    let late_effects = take_refresh_grant_effects(mut h2)
+    assert late_effects.len() == 1 && late_effects[0].kind == .DeleteGrant
+    let h3 = refresh_grants_new()
+    let direct = protocol.connection_refresh_subject("late-read")
+    let read_late = refresh_grants_read_grant(mut h3, direct)
+    let _ = take_refresh_grant_effects(mut h3)
+    let _ = acquire_refresh_ownership(mut h3, direct)
+    assert !refresh_grants_read_reply(mut h3, read_late, .Ok, "late-token")
+    assert refresh_token_for(h3, direct).is_none()
+}
+
+test "refresh grants release sensitive strings on terminal pairing and hydration paths" {
+    let connection = "paired-connection"
+    let g = refresh_grants_new()
+    let fail = refresh_grants_pairing_begin(mut g, connection, "https://paired.example/",protocol.Tokens {access:"access-x",refresh:"refresh-x"})
+    assert refresh_pairing_credentials_held(g, fail) > 0
+    let reads = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_read_reply(mut g, reads[0].id, .Failed, false, "") == .Error
+    assert refresh_pairing_credentials_held(g, fail) == 0 && refresh_grants_job_credentials_held(g) == 0
+    let ok = refresh_grants_pairing_begin(mut g, connection, "https://paired.example/",protocol.Tokens {access:"access-y",refresh:"refresh-y"})
+    let reads2 = take_refresh_grant_effects(mut g)
+    assert refresh_grants_pairing_read_reply(mut g, reads2[0].id, .Ok, false, "") == .Committing
+    assert refresh_pairing_credentials_held(g, ok) == 0
+    let commits = take_refresh_grant_effects(mut g)
+    assert commits.len() == 1 && commits[0].kind == .CommitCredential
+    let superseded = refresh_grants_pairing_begin(mut g, connection, "https://paired.example/",protocol.Tokens {access:"access-z",refresh:"refresh-z"})
+    assert superseded != 0 && superseded != ok
+    assert refresh_pairing_status(g, ok) == .Inert && refresh_pairing_credentials_held(g, ok) == 0
+    assert refresh_grants_job_credentials_held(g) == 0
+    let new_reads = take_refresh_grant_effects(mut g)
+    assert new_reads.len() == 1 && new_reads[0].kind == .ReadRefreshSlot
+    assert refresh_grants_pairing_read_reply(mut g, new_reads[0].id, .Ok, false, "") == .Committing
+    let new_commits = take_refresh_grant_effects(mut g)
+    assert new_commits.len() == 1 && new_commits[0].kind == .CommitCredential
+    assert refresh_grants_complete(mut g, new_commits[0].id, .Committed, "cipher-z")
+    assert refresh_pairing_credentials_held(g, superseded) == 0
+    let metadata = take_refresh_grant_effects(mut g)
+    assert metadata.len() == 1 && metadata[0].kind == .PersistMetadata
+    let _ = metadata
+    let delete_job = refresh_grants_delete(mut g, protocol.connection_refresh_subject(connection))
+    assert delete_job != 0
+    assert refresh_pairing_status(g, superseded) == .Inert && !refresh_pairing_published(g, superseded)
+    assert refresh_pairing_credentials_held(g, superseded) == 0
+    assert refresh_bearer_for(g, connection).is_none()
+    assert refresh_grants_job_credentials_held(g) == 0
+    let remote = protocol.remote_environment_refresh_subject("parent-h", "env-h")
+    let h = refresh_grants_new()
+    let flow = refresh_grants_hydrate_legacy(mut h, remote, [])
+    let hr = take_refresh_grant_effects(mut h)
+    assert refresh_grants_hydration_read_reply(mut h, hr[0].id, .Missing, "") == .ReadingLegacy
+    let hl = take_refresh_grant_effects(mut h)
+    assert refresh_grants_hydration_read_reply(mut h, hl[0].id, .Ok, "legacy-token") == .WritingLegacy
+    assert refresh_hydration_credentials_held(h, flow) > 0
+    let hw = take_refresh_grant_effects(mut h)
+    assert refresh_grants_complete(mut h, hw[0].id, .Committed, "cipher-h")
+    assert refresh_hydration_credentials_held(h, flow) == 0
+    let retire = take_refresh_grant_effects(mut h)
+    assert refresh_grants_hydration_retire_reply(mut h, retire[0].id, true) == .Done
+    assert refresh_hydration_credentials_held(h, flow) == 0
+    let fail_remote = protocol.remote_environment_refresh_subject("fail-parent", "fail-env")
+    let fail_h = refresh_grants_hydrate_legacy(mut h, fail_remote, [])
+    let fr = take_refresh_grant_effects(mut h)
+    assert refresh_grants_hydration_read_reply(mut h, fr[0].id, .Failed, "") == .Done
+    assert refresh_hydration_credentials_held(h, fail_h) == 0
+}
+
+test "refresh grants clear only the connection bearer on delete and preserve unrelated subjects" {
+    let g = refresh_grants_new()
+    let connection = protocol.connection_refresh_subject("shared-id")
+    let remote = protocol.remote_environment_refresh_subject("shared-id", "env-id")
+    let managed = protocol.managed_environment_refresh_subject("other-host", "env-id")
+    remember_refresh_token(mut g, connection, "connection-refresh")
+    remember_refresh_token(mut g, remote, "remote-refresh")
+    remember_refresh_token(mut g, managed, "managed-refresh")
+    remember_refresh_bearer(mut g, "shared-id", "shared-access")
+    remember_refresh_bearer(mut g, "other-host", "other-access")
+    let remote_delete = refresh_grants_delete(mut g, remote)
+    assert remote_delete != 0
+    assert refresh_bearer_for(g, "shared-id") == .Some("shared-access")
+    assert refresh_bearer_for(g, "other-host") == .Some("other-access")
+    assert refresh_token_for(g, remote).is_none()
+    assert refresh_token_for(g, connection) == .Some("connection-refresh")
+    assert refresh_token_for(g, managed) == .Some("managed-refresh")
+    let connection_delete = refresh_grants_delete(mut g, connection)
+    assert connection_delete != 0
+    assert refresh_bearer_for(g, "shared-id").is_none()
+    assert refresh_bearer_for(g, "other-host") == .Some("other-access")
+    assert refresh_token_for(g, connection).is_none()
+    assert refresh_token_for(g, managed) == .Some("managed-refresh")
+}
+
+test "refresh grants fail visibly under queue saturation without claiming durable success" {
+    let g = refresh_grants_new()
+    for i in 0..REFRESH_JOB_LIMIT {
+        let subject = protocol.connection_refresh_subject("filler-${i}")
+        let .Some(job) = refresh_grants_write(mut g, subject, "refresh-${i}", 0) else { assert false; return }
+        assert job != 0
+    }
+    assert refresh_grants_job_count(g) == REFRESH_JOB_LIMIT
+    let _ = take_refresh_grant_effects(mut g)
+    let extra = protocol.connection_refresh_subject("overflow")
+    assert refresh_grants_write(mut g, extra, "overflow-token", 0).is_none()
+    assert refresh_token_for(g, extra).is_none()
+    let pending = refresh_grants_pairing_begin(mut g, "overflow-pairing", "https://paired.example/",protocol.Tokens {access:"access-p",refresh:"refresh-p"})
+    assert pending != 0
+    let reads = take_refresh_grant_effects(mut g)
+    assert reads.len() == 1 && reads[0].kind == .ReadRefreshSlot
+    assert refresh_grants_pairing_read_reply(mut g, reads[0].id, .Ok, false, "") == .Error
+    assert refresh_pairing_error(g, pending) == "queue-full"
+    assert refresh_pairing_credentials_held(g, pending) == 0
+    assert !refresh_pairing_published(g, pending)
+    assert refresh_token_for(g, protocol.connection_refresh_subject("overflow-pairing")).is_none()
+    assert take_refresh_grant_effects(mut g).is_empty()
+    remember_refresh_token(mut g, extra, "kept-token")
+    remember_refresh_bearer(mut g, "overflow", "kept-bearer")
+    let delete_job = refresh_grants_delete(mut g, extra)
+    assert delete_job == 0
+    assert refresh_token_for(g, extra).is_none() && refresh_bearer_for(g, "overflow").is_none()
+    assert take_refresh_grant_effects(mut g).is_empty()
+    let drop_subject = protocol.connection_refresh_subject("drop-overflow")
+    let drop_owner = acquire_refresh_ownership(mut g, drop_subject)
+    remember_refresh_token(mut g, drop_subject, "drop-token")
+    assert refresh_grants_handle_unauthorized(mut g, drop_subject, drop_owner, 401, rg_refused_grant()) == .DeleteRejected
+    assert refresh_token_for(g, drop_subject).is_none() && refresh_grants_needs_pairing(g, drop_subject)
+    assert take_refresh_grant_effects(mut g).is_empty()
+    let ex_subject = protocol.connection_refresh_subject("exchange-overflow")
+    let ex_owner = acquire_refresh_ownership(mut g, ex_subject)
+    remember_refresh_token(mut g, ex_subject, "ex-refresh")
+    remember_refresh_bearer(mut g, "exchange-overflow", "ex-access")
+    let .Some(exchange) = refresh_grants_begin_exchange(mut g, ex_subject, ex_owner, "exchange-overflow") else { assert false; return }
+    let ex_effects = take_refresh_grant_effects(mut g)
+    assert ex_effects.len() == 1 && ex_effects[0].kind == .ExchangeRefresh
+    assert refresh_grants_exchange_reply(mut g, exchange, 200, rg_rotated("[\"session:read\"]")) == .CommitRejected
+    assert refresh_token_for(g, ex_subject).is_none()
+    assert refresh_grants_needs_pairing(g, ex_subject)
+    assert take_refresh_grant_effects(mut g).is_empty()
+    let fail_subject = protocol.connection_refresh_subject("exchange-refused")
+    let fail_owner = acquire_refresh_ownership(mut g, fail_subject)
+    remember_refresh_token(mut g, fail_subject, "fail-refresh")
+    let .Some(refusal) = refresh_grants_begin_exchange(mut g, fail_subject, fail_owner, "exchange-refused") else { assert false; return }
+    let refusal_effects = take_refresh_grant_effects(mut g)
+    assert refusal_effects.len() == 1 && refusal_effects[0].kind == .ExchangeRefresh
+    assert refresh_grants_exchange_reply(mut g, refusal, 401, rg_refused_grant()) == .DropRejected
+    assert refresh_token_for(g, fail_subject).is_none() && refresh_grants_needs_pairing(g, fail_subject)
+    assert take_refresh_grant_effects(mut g).is_empty()
+}
+
+test "refresh grants bound retained results and repeated terminal flows" {
+    let g = refresh_grants_new()
+    let subject = protocol.connection_refresh_subject("bounded-results")
+    let first_job = 0u64
+    let last_job = 0u64
+    for i in 0..300 {
+        let .Some(job) = refresh_grants_write(mut g, subject, "token-${i}", 0) else { assert false; return }
+        if i == 0 { first_job = job }
+        last_job = job
+        let effects = take_refresh_grant_effects(mut g)
+        assert effects.len() == 1 && effects[0].kind == .WriteGrant
+        assert refresh_grants_complete(mut g, job, .Committed, "cipher-${i}")
+    }
+    assert refresh_grants_result_count(g) == REFRESH_RESULT_LIMIT
+    assert refresh_grants_result(g, first_job).is_none()
+    assert refresh_grants_result(g, last_job) == .Some(.Committed)
+    assert refresh_grants_take_result(mut g, last_job) == .Some(.Committed)
+    assert refresh_grants_take_result(mut g, last_job).is_none()
+    assert refresh_grants_result_count(g) == REFRESH_RESULT_LIMIT - 1
+    let p = refresh_grants_new()
+    for i in 0..300 {
+        let flow = refresh_grants_pairing_begin(mut p, "repeat-${i}", "https://paired.example/",protocol.Tokens {access:"access-${i}",refresh:"refresh-${i}"})
+        assert flow != 0
+        let reads = take_refresh_grant_effects(mut p)
+        assert reads.len() == 1 && reads[0].kind == .ReadRefreshSlot
+        assert refresh_grants_pairing_read_reply(mut p, reads[0].id, .Ok, false, "") == .Committing
+        let commits = take_refresh_grant_effects(mut p)
+        assert commits.len() == 1 && commits[0].kind == .CommitCredential
+        assert refresh_grants_complete(mut p, commits[0].id, .Committed, "cipher-p-${i}")
+        assert refresh_pairing_credentials_held(p, flow) == 0
+        let metadata = take_refresh_grant_effects(mut p)
+        assert metadata.len() == 1 && metadata[0].kind == .PersistMetadata
+        assert refresh_grants_pairing_metadata_reply(mut p, metadata[0].id, true) == .Online
+    }
+    assert refresh_grants_pairing_count(p) == REFRESH_FLOW_LIMIT
+    let h = refresh_grants_new()
+    for i in 0..300 {
+        let remote = protocol.remote_environment_refresh_subject("parent-flow", "env-${i}")
+        let flow = refresh_grants_hydrate_legacy(mut h, remote, [])
+        assert flow != 0
+        let r1 = take_refresh_grant_effects(mut h)
+        assert r1.len() == 1 && r1[0].kind == .ReadRefreshGrant
+        assert refresh_grants_hydration_read_reply(mut h, r1[0].id, .Missing, "") == .ReadingLegacy
+        let r2 = take_refresh_grant_effects(mut h)
+        assert r2.len() == 1 && r2[0].kind == .ReadRefreshGrant
+        assert refresh_grants_hydration_read_reply(mut h, r2[0].id, .Ok, "token-${i}") == .WritingLegacy
+        assert refresh_hydration_credentials_held(h, flow) > 0
+        let w = take_refresh_grant_effects(mut h)
+        assert w.len() == 1 && w[0].kind == .WriteGrant
+        assert refresh_grants_complete(mut h, w[0].id, .Committed, "cipher-h-${i}")
+        assert refresh_hydration_credentials_held(h, flow) == 0
+        let ret = take_refresh_grant_effects(mut h)
+        assert ret.len() == 1 && ret[0].kind == .RetireLegacyGrant
+        assert refresh_grants_hydration_retire_reply(mut h, ret[0].id, true) == .Done
+    }
+    assert refresh_hydration_count(h) == REFRESH_FLOW_LIMIT
+}
+
+test "refresh grants reject ownerless writes after revocation and on later establishment" {
+    let subject = protocol.connection_refresh_subject("ownerless-connection")
+    let g = refresh_grants_new()
+    remember_refresh_token(mut g, subject, "refresh-0")
+    let .Some(inflight) = refresh_grants_write(mut g, subject, "old-grant", 0) else { assert false; return }
+    let effects = take_refresh_grant_effects(mut g)
+    assert effects.len() == 1 && effects[0].kind == .WriteGrant
+    revoke_connection_incarnation(mut g, "ownerless-connection")
+    assert refresh_grants_write(mut g, subject, "late-ownerless", 0).is_none()
+    assert !refresh_grants_complete(mut g, inflight, .Committed, "cipher-old")
+    assert refresh_grants_result(g, inflight) == .Some(.Conflict)
+    assert take_refresh_grant_effects(mut g).is_empty()
+    let owner = acquire_connection_incarnation(mut g, "ownerless-connection")
+    assert refresh_grants_write(mut g, subject, "late-ownerless-2", 0).is_none()
+    let .Some(owned) = refresh_grants_write(mut g, subject, "owned-next", owner) else { assert false; return }
+    assert refresh_grants_complete(mut g, owned, .Committed, "cipher-owned")
+    let delete_job = refresh_grants_delete(mut g, subject)
+    assert delete_job != 0
+    assert refresh_grants_write(mut g, subject, "late-delete", 0).is_none()
+    assert refresh_grants_handle_unauthorized(mut g, subject, 0, 401, rg_refused_grant()) == .Inert
+    let _ = refresh_grants_complete(mut g, delete_job, .Committed, "")
+    let fresh = refresh_grants_new()
+    assert refresh_grants_write(mut fresh, subject, "anonymous-before", 0).is_some()
+}
+
+test "refresh grants cancel untaken stale effects on authority change" {
+    let subject = protocol.connection_refresh_subject("cancel-connection")
+    let g = refresh_grants_new()
+    let owner = acquire_refresh_ownership(mut g, subject)
+    remember_refresh_token(mut g, subject, "refresh-0")
+    remember_refresh_bearer(mut g, "cancel-connection", "access-0")
+    let .Some(exchange) = refresh_grants_begin_exchange(mut g, subject, owner, "cancel-connection") else { assert false; return }
+    let read = refresh_grants_read_shared(mut g, subject, owner,"cancel-connection",SharedReadPolicy {require_owner:true,can_adopt:true})
+    let delete_job = refresh_grants_delete(mut g, subject)
+    assert delete_job != 0
+    let effects = take_refresh_grant_effects(mut g)
+    assert effects.len() == 1 && effects[0].kind == .DeleteGrant && effects[0].id == delete_job
+    assert refresh_grants_exchange_reply(mut g, exchange, 200, rg_rotated("[\"session:read\"]")) == .Inert
+    assert refresh_grants_shared_read_reply(mut g, read, .Ok, "refresh-2", "access-2", true, "cipher-2") == .Inert
+    let p = refresh_grants_new()
+    let flow = refresh_grants_pairing_begin(mut p, "cancel-pairing", "https://paired.example/",protocol.Tokens {access:"access-p",refresh:"refresh-p"})
+    assert flow != 0
+    let p_read = refresh_grants_pairing_begin(mut p, "cancel-pairing", "https://paired.example/",protocol.Tokens {access:"access-q",refresh:"refresh-q"})
+    assert p_read != 0 && p_read != flow
+    assert refresh_pairing_status(p, flow) == .Inert && refresh_pairing_credentials_held(p, flow) == 0
+    let pending_effects = take_refresh_grant_effects(mut p)
+    assert pending_effects.len() == 1 && pending_effects[0].kind == .ReadRefreshSlot
+    let h = refresh_grants_new()
+    let remote = protocol.remote_environment_refresh_subject("cancel-parent", "cancel-env")
+    let h_flow = refresh_grants_hydrate_legacy(mut h, remote, [])
+    assert h_flow != 0
+    let _ = acquire_refresh_ownership(mut h, remote)
+    assert refresh_hydration_phase(h, h_flow) == .Inert && refresh_hydration_credentials_held(h, h_flow) == 0
+    assert take_refresh_grant_effects(mut h).is_empty()
+    let h2 = refresh_grants_new()
+    let read_late = refresh_grants_read_grant(mut h2, subject)
+    let _ = acquire_refresh_ownership(mut h2, subject)
+    assert take_refresh_grant_effects(mut h2).is_empty()
+    assert !refresh_grants_read_reply(mut h2, read_late, .Ok, "late-token")
+    assert refresh_token_for(h2, subject).is_none()
+}

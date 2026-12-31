@@ -1,0 +1,56 @@
+namespace ui_app
+
+test "terminal font selection keeps device and code faces separate and updates the caret, cell pitch and resize dimensions" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    let fixture=terminal_fixture()
+    model.connection.scopes=protocol.ALL_SCOPES
+    model.connection.active_terminal=fixture.connection.active_terminal.clone()
+    model.connection.terminals=fixture.connection.terminals.clone()
+    model.terminal_open=true
+    model.prefs.local=r#"{"terminalPanelFontSize":20,"agentTerminalFontSize":10,"scrollSpeed":3,"terminalFontFamily":"Example Mono","codeFontFamily":"Code Only"}"#
+    model.device_values()
+    let cell=terminal_cell(model)
+    assert cell.face==ui.FACE_MONO && cell.size==20.0 && cell.height==26.0 && cell.advance==12.0
+    model.terminal_ui.device_face=true
+    assert terminal_cell(model).face==TERMINAL_FACE
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    h.redraw()
+    let path="surface/workspace/body/terminal/grid"
+    let .Some(box)=h.find(path) else {assert false;return}
+    let .Some(bar)=h.find("$path/caret/bar") else {assert false;return}
+    assert bar.h==26.0
+    assert (h.scene.slab.v.decl.font.any {f=>f.face==TERMINAL_FACE && f.size_pt==20.0})
+    h.model.fit_terminal(h.scene)
+    assert h.model.connection.terminals[0].tape.size_cols==(box.w/12.0).to_u64()
+    assert h.model.connection.terminals[0].tape.size_rows==(box.h/26.0).to_u64()
+    h.redraw()
+    let before=std.perf.heap_allocs()
+    redraw_terminal(mut h)
+    assert std.perf.heap_allocs()==before
+    h.model.connection.timeline.thread=h.model.connection.active_terminal.clone()
+    let thread=terminal_cell(h.model)
+    assert thread.size==10.0 && thread.height==13.0 && thread.advance==6.0
+    h.model.terminal_ui.device_face=false
+    h.model.surface=.Browser
+    assert terminal_cell(h.model).face==TERMINAL_FACE
+}
+
+test "terminal face remeasurement updates the correct pitch, retires old sizes and never issues shell input" {
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    model.prefs.local=r#"{"agentTerminalFontSize":14,"terminalPanelFontSize":12,"terminalFontFamily":"Example Mono"}"#
+    model.device_values()
+    assert model.terminal_metrics(8.7,7.4)
+    assert !model.terminal_metrics(8.7,7.4)
+    assert !model.terminal_metrics(0.0,7.4) && !model.terminal_metrics(8.7,120.0)
+    assert terminal_cell(model).advance==7.4
+    model.connection.active_terminal="live-pane"
+    model.connection.timeline.thread="live-pane"
+    assert terminal_cell(model).advance==8.7
+    model.prefs.local=r#"{"agentTerminalFontSize":14,"terminalPanelFontSize":12,"terminalFontFamily":"Example Mono","scrollSpeed":8}"#
+    model.device_values()
+    assert terminal_cell(model).advance==8.7
+    model.prefs.local=r#"{"agentTerminalFontSize":14,"terminalPanelFontSize":12,"terminalFontFamily":"New Mono"}"#
+    model.device_values()
+    assert model.terminal_ui.agent_advance==0.0 && model.terminal_ui.panel_advance==0.0
+    assert model.connection.take().is_none()
+}

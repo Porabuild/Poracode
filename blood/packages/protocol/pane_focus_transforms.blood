@@ -1,0 +1,244 @@
+namespace protocol
+
+pub fn pane_focus_swap_pane_ids(layout: PaneFocusLayout, first_pane_id: str, second_pane_id: str) -> PaneFocusLayout {
+    let .Some(first) = pane_focus_find_leaf(layout, first_pane_id) else { return layout.clone() }
+    let .Some(second) = pane_focus_find_leaf(layout, second_pane_id) else { return layout.clone() }
+    pane_focus_map_leaves(layout, first, second)
+}
+
+priv fn pane_focus_map_leaves(layout: PaneFocusLayout, first: PaneFocusLayout, second: PaneFocusLayout) -> PaneFocusLayout {
+    if layout.kind == .Leaf {
+        if layout.pane_id == first.pane_id { return second.clone() }
+        if layout.pane_id == second.pane_id { return first.clone() }
+        return layout.clone()
+    }
+    let children: Vec<PaneFocusLayout> = []
+    for child in layout.children { children.push(pane_focus_map_leaves(child, first, second)) }
+    pane_focus_normalize_layout(PaneFocusLayout { kind: .Split, pane_id: "", slot_id: .None, axis: layout.axis, children: move children })
+}
+
+priv fn pane_focus_unique_slot(layout: PaneFocusLayout, slot_id: str) -> str {
+    let slots: Vec<str> = []
+    pane_focus_slots_of(layout, mut slots)
+    let reserved = Set.new<str>()
+    for slot in slots { let _ = reserved.insert(slot.clone()) }
+    pane_focus_available_slot(reserved, slot_id)
+}
+
+pub fn pane_focus_split_pane(layout: PaneFocusLayout, target_pane_id: str, new_pane_id: str, side: PaneFocusSide, slot_id: Option<str>) -> PaneFocusLayout {
+    let base_slot = match slot_id {
+        .Some(value) => value.clone(),
+        .None => new_pane_id.clone()
+    }
+    let unique = pane_focus_unique_slot(layout, base_slot)
+    let new_pane = PaneFocusLayout { kind: .Leaf, pane_id: new_pane_id.clone(), slot_id: .Some(unique.clone()), axis: .Vertical, children: [] }
+    let axis = if side == .Left || side == .Right { PaneFocusAxis.Vertical } else { PaneFocusAxis.Horizontal }
+    pane_focus_split_inner(layout, target_pane_id, move new_pane, axis, side)
+}
+
+priv fn pane_focus_split_inner(layout: PaneFocusLayout, target_pane_id: str, move new_pane: PaneFocusLayout, axis: PaneFocusAxis, side: PaneFocusSide) -> PaneFocusLayout {
+    if layout.kind == .Leaf {
+        if layout.pane_id != target_pane_id { return layout.clone() }
+        let children: Vec<PaneFocusLayout> = []
+        if side == .Left || side == .Top {
+            children.push(new_pane)
+            children.push(layout.clone())
+        } else {
+            children.push(layout.clone())
+            children.push(new_pane)
+        }
+        return pane_focus_make_split(axis, move children)
+    }
+    let children: Vec<PaneFocusLayout> = []
+    for child in layout.children { children.push(pane_focus_split_inner(child, target_pane_id, new_pane.clone(), axis, side)) }
+    pane_focus_normalize_layout(PaneFocusLayout { kind: .Split, pane_id: "", slot_id: .None, axis: layout.axis, children: move children })
+}
+
+pub fn pane_focus_remove_pane(layout: PaneFocusLayout, pane_id: str) -> Option<PaneFocusLayout> {
+    if layout.kind == .Leaf {
+        if layout.pane_id == pane_id { return .None }
+        return .Some(layout.clone())
+    }
+    let kept: Vec<PaneFocusLayout> = []
+    for child in layout.children {
+        if pane_focus_remove_pane(child, pane_id) is .Some(remaining) { kept.push(remaining) }
+    }
+    if kept.is_empty() { return .None }
+    if kept.len() == 1 { return .Some(kept[0].clone()) }
+    let normalized = pane_focus_normalize_layout(PaneFocusLayout { kind: .Split, pane_id: "", slot_id: .None, axis: layout.axis, children: move kept })
+    .Some(normalized)
+}
+
+pub fn pane_focus_insert_pane(layout: PaneFocusLayout, target: PaneFocusInsertTarget, pane_id: str, slot_id: Option<str>) -> PaneFocusLayout {
+    let base_slot = match slot_id {
+        .Some(value) => value.clone(),
+        .None => pane_id.clone()
+    }
+    let unique = pane_focus_unique_slot(layout, base_slot)
+    let leaf = PaneFocusLayout { kind: .Leaf, pane_id: pane_id.clone(), slot_id: .Some(unique), axis: .Vertical, children: [] }
+    pane_focus_insert_path(layout, target, leaf)
+}
+
+priv fn pane_focus_insert_path(layout: PaneFocusLayout, target: PaneFocusInsertTarget, leaf: PaneFocusLayout) -> PaneFocusLayout {
+    if target.path.is_empty() { return pane_focus_insert_node(layout, target.axis, target.index, leaf) }
+    if layout.kind != .Split { return layout.clone() }
+    let head = target.path[0]
+    if head >= layout.children.len() { return layout.clone() }
+    let tail_path: Vec<u64> = if target.path.len() <= 1 { [] } else { target.path.slice(1, target.path.len()) }
+    let next_target = PaneFocusInsertTarget { path: move tail_path, axis: target.axis, index: target.index }
+    let children: Vec<PaneFocusLayout> = []
+    for i in 0..layout.children.len() {
+        if i == head { children.push(pane_focus_insert_path(layout.children[i], next_target, leaf)) }
+        else { children.push(layout.children[i].clone()) }
+    }
+    pane_focus_normalize_layout(PaneFocusLayout { kind: .Split, pane_id: "", slot_id: .None, axis: layout.axis, children: move children })
+}
+
+priv fn pane_focus_insert_node(layout: PaneFocusLayout, axis: PaneFocusAxis, index: u64, leaf: PaneFocusLayout) -> PaneFocusLayout {
+    if layout.kind == .Split && layout.axis == axis {
+        let children: Vec<PaneFocusLayout> = []
+        let at = std.num.min(index, layout.children.len())
+        for i in 0..layout.children.len() + 1 {
+            if i == at { children.push(leaf.clone()) }
+            if i < layout.children.len() { children.push(layout.children[i].clone()) }
+        }
+        return pane_focus_normalize_layout(PaneFocusLayout { kind: .Split, pane_id: "", slot_id: .None, axis, children: move children })
+    }
+    let children: Vec<PaneFocusLayout> = []
+    if index == 0 {
+        children.push(leaf.clone())
+        children.push(layout.clone())
+    } else {
+        children.push(layout.clone())
+        children.push(leaf.clone())
+    }
+    pane_focus_make_split(axis, move children)
+}
+
+pub fn pane_focus_adjust_insert_target_for_removal(layout: PaneFocusLayout, pane_id: str, move target: PaneFocusInsertTarget) -> PaneFocusInsertTarget {
+    let .Some(path) = pane_focus_find_path(layout, pane_id) else { return target }
+    if path.len() == 0 { return target }
+    let parent_path = path.slice(0, path.len() - 1)
+    let child_index = path[path.len() - 1]
+    if !pane_focus_path_equal(parent_path, target.path) || child_index >= target.index { return target }
+    PaneFocusInsertTarget { path: target.path.clone(), axis: target.axis, index: target.index - 1 }
+}
+
+priv fn pane_focus_find_align_inner(layout: PaneFocusLayout, pane_id: str) -> Option<PaneFocusAlign> {
+    if layout.kind == .Leaf {
+        if layout.pane_id == pane_id { return .Some(.Center) }
+        return .None
+    }
+    for i in 0..layout.children.len() {
+        if pane_focus_find_align_inner(layout.children[i], pane_id) is .Some(child_align) {
+            if layout.axis == .Vertical {
+                if layout.children.len() <= 1 { return .Some(.Center) }
+                if i == 0 { return .Some(.Right) }
+                if i == layout.children.len() - 1 { return .Some(.Left) }
+            }
+            return .Some(child_align)
+        }
+    }
+    .None
+}
+
+pub fn pane_focus_find_align(layout: PaneFocusLayout, pane_id: str) -> PaneFocusAlign {
+    pane_focus_find_align_inner(layout, pane_id) ?? .Center
+}
+
+pub fn pane_focus_insert_zone_id(axis: PaneFocusAxis, path: Vec<u64>, index: u64) -> str {
+    let out = "pane-insert:${axis.id()}:"
+    for i in 0..path.len() {
+        if i > 0 { out.push("-") }
+        out.push("${path[i]}")
+    }
+    out.push(":$index")
+    move out
+}
+
+pub fn pane_focus_resolve_sibling_insert_target(layout: PaneFocusLayout, pane_id: str, side: PaneFocusSide) -> Option<PaneFocusSiblingTarget> {
+    let .Some(pane_path) = pane_focus_find_path(layout, pane_id) else { return .None }
+    if pane_path.len() == 0 { return .None }
+    let parent_path = pane_path.slice(0, pane_path.len() - 1)
+    let .Some(parent) = pane_focus_node_at_path(layout, parent_path) else { return .None }
+    if parent.kind != .Split { return .None }
+    let child_index = pane_path[pane_path.len() - 1]
+    let axis = if side == .Left || side == .Right { PaneFocusAxis.Vertical } else { PaneFocusAxis.Horizontal }
+    if parent.axis != axis { return .None }
+    let is_before = side == .Left || side == .Top
+    if is_before && child_index == 0 { return .None }
+    if !is_before && child_index + 1 == parent.children.len() { return .None }
+    let index = if is_before { child_index } else { child_index + 1 }
+    let target = PaneFocusInsertTarget { path: parent_path.clone(), axis, index }
+    .Some(PaneFocusSiblingTarget { target, zone_id: pane_focus_insert_zone_id(axis, parent_path, index) })
+}
+
+/// Stored split proportions keyed by the full pane-id list (raw JSON strings,
+/// mirroring localStorage values without depending on DOM storage).
+pub struct PaneFocusSizeStore {
+    pub entries: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+}
+
+pub fn pane_focus_equal_sizes(count: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if count == 0 { return out }
+    let share = 100.0 / count.to_f64()
+    for _i in 0..count { out.push(share) }
+    move out
+}
+
+pub fn pane_focus_split_storage_key(layout: PaneFocusLayout, axis: PaneFocusAxis) -> str {
+    let out = "${PANE_FOCUS_SPLIT_SIZE_PREFIX}:${axis.id()}:"
+    let ids = pane_focus_collect_pane_ids(layout)
+    for i in 0..ids.len() {
+        if i > 0 { out.push("\0") }
+        out.push(ids[i].clone())
+    }
+    move out
+}
+
+pub fn pane_focus_normalize_sizes(raw: Vec<f64>, count: u64) -> Option<Vec<f64>> {
+    if raw.len() != count { return .None }
+    let total = 0.0
+    for value in raw {
+        if !std.f64.is_finite(value) || value < PANE_FOCUS_MIN_PANE_PERCENT { return .None }
+        total += value
+    }
+    if total <= 0.0 { return .None }
+    let normalized: Vec<f64> = []
+    for value in raw {
+        let scaled = (value / total) * 100.0
+        if scaled < PANE_FOCUS_MIN_PANE_PERCENT { return .None }
+        normalized.push(scaled)
+    }
+    .Some(move normalized)
+}
+
+fn pane_focus_sizes_json(sizes: Vec<f64>) -> str {
+    let out = "["
+    for i in 0..sizes.len() {
+        if i > 0 { out.push(",") }
+        out.push("${sizes[i]}")
+    }
+    out.push("]")
+    move out
+}
+
+pub fn pane_focus_size_store_write(mut store: PaneFocusSizeStore, key: str, sizes: Vec<f64>) {
+    store.entries.insert(key.clone(), pane_focus_sizes_json(sizes))
+}
+
+pub fn pane_focus_size_store_read(store: PaneFocusSizeStore, key: str, count: u64) -> Vec<f64> {
+    let .Some(raw_view) = store.entries.get_view(key) else { return pane_focus_equal_sizes(count) }
+    let raw = raw_view.to_owned()
+    if raw.is_empty() { return pane_focus_equal_sizes(count) }
+    let parsed = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return pane_focus_equal_sizes(count) }
+    if !parsed.is_array() { return pane_focus_equal_sizes(count) }
+    let values: Vec<f64> = []
+    for i in 0..parsed.len() {
+        let .Some(item) = parsed.at_view(i) else { return pane_focus_equal_sizes(count) }
+        let .Some(number) = item.as_f64() else { return pane_focus_equal_sizes(count) }
+        values.push(number)
+    }
+    pane_focus_normalize_sizes(values, count) ?? pane_focus_equal_sizes(count)
+}

@@ -1,0 +1,289 @@
+namespace ui_app
+
+pub enum AppearanceAction {
+    Mode { value:str }
+    SelectTheme { id:str }
+    Expand
+    Restore
+    ChatWidth { value:str }
+    Density { value:str }
+    MoveOption {width:bool,index:u64}
+    Contrast { value:f32 }
+    Badges { value:bool }
+    Translucent { value:bool }
+    WordWrap { value:bool }
+    Tint { value:f32 }
+    ResetTint
+    Picker { kind:str, event:poraui.PickerEvent }
+    Create
+    Import
+    Edit
+    DeleteOpen { id:str }
+    DeleteClose
+    DeleteConfirm
+    EditorClose
+    EditorName { value:str }
+    EditorColor { key:str, value:str }
+    EditorFill { value:bool }
+    EditorSave
+    EditorExport
+    ColorOpen { key:str }
+    ColorClose
+    ColorSet { key:str, value:poraui.core.PickerColor }
+    ColorHex { key:str, event:poraui.ColorEvent }
+    ContrastToggle
+    FontOpen { kind:str }
+    FontClose
+    FontEdit { value:str }
+    FontSave
+    FontCommit {kind:str}
+}
+
+pub struct AppearanceUi {
+    pub phone:bool=false
+    /// The offscreen native renderer can project the desktop owner's
+    /// material without acquiring its session or local privileges.
+    pub capture_material:bool=false
+    pub css:std.Box<protocol.ThemeDefaults>
+    pub held:ui.Id=ui.Id.none()
+    pub editor_trigger:ui.Id=ui.Id.none()
+    pub faces:u16=0
+    pub sidebar_color:Option<poraui.core.RgbaColor> = .None
+    pub system_dark:bool = true
+    pub font_ui:poraui.PickerState
+    pub font_code:poraui.PickerState
+    pub font_size:poraui.PickerState
+    pub palette_mode:poraui.PickerState
+    pub picker_ready:bool = false
+    pub picker_locale:str = ""
+    pub color_key:str = ""
+    pub color_state:Option<poraui.ColorPickerState> = .None
+}
+
+pub fn AppearanceUi.new() -> AppearanceUi {
+    AppearanceUi {
+        css:std.Box.new(protocol.theme_defaults(.Electron,true,"comfortable",protocol.INTERFACE_CONTRAST_DEFAULT)),
+        font_ui:empty_picker(),font_code:empty_picker(),font_size:empty_picker(),palette_mode:empty_picker()
+    }
+}
+
+pub fn AppearanceUi.pick_font_ui(mut u:AppearanceUi, event:poraui.PickerEvent, mut cmds:ui.Cmds<Msg>) -> Option<str> {
+    let state=std.mem.replace(mut u.font_ui,empty_picker())
+    let key=picker_key(mut state,event,mut cmds)
+    u.font_ui=state
+    move key
+}
+
+pub fn AppearanceUi.pick_font_code(mut u:AppearanceUi, event:poraui.PickerEvent, mut cmds:ui.Cmds<Msg>) -> Option<str> {
+    let state=std.mem.replace(mut u.font_code,empty_picker())
+    let key=picker_key(mut state,event,mut cmds)
+    u.font_code=state
+    move key
+}
+
+pub fn AppearanceUi.pick_font_size(mut u:AppearanceUi, event:poraui.PickerEvent, mut cmds:ui.Cmds<Msg>) -> Option<str> {
+    let state=std.mem.replace(mut u.font_size,empty_picker())
+    let key=picker_key(mut state,event,mut cmds)
+    u.font_size=state
+    move key
+}
+
+pub fn AppearanceUi.pick_palette(mut u:AppearanceUi, event:poraui.PickerEvent, mut cmds:ui.Cmds<Msg>) -> Option<str> {
+    let state=std.mem.replace(mut u.palette_mode,empty_picker())
+    let key=picker_key(mut state,event,mut cmds)
+    u.palette_mode=state
+    move key
+}
+
+priv fn font_ui_key(value:str) -> str {
+    if value.is_empty() {"default"} else {"font:$value"}
+}
+
+priv fn font_code_key(value:str) -> str {
+    if value.is_empty() {"default"} else {"font:$value"}
+}
+
+priv fn font_ui_items(s:Model) -> Vec<poraui.Item> {
+    let items:Vec<poraui.Item> = []
+    items.push(poraui.Item {key:"default",label:s.catalog.text("Geist (Default)").to_owned()})
+    items.push(poraui.Item {key:"font:system",label:s.catalog.text("System UI").to_owned()})
+    for name in ["Inter","Segoe UI","SF Pro Text","IBM Plex Sans","Roboto"] {
+        items.push(poraui.Item {key:"font:$name",label:name.clone()})
+    }
+    if !s.appearance.ui_font.is_empty() && s.appearance.ui_font!="system" &&
+        s.appearance.ui_font!="Inter" && s.appearance.ui_font!="Segoe UI" &&
+        s.appearance.ui_font!="SF Pro Text" && s.appearance.ui_font!="IBM Plex Sans" &&
+        s.appearance.ui_font!="Roboto" {
+        items.push(poraui.Item {key:"font:${s.appearance.ui_font}",label:s.appearance.ui_font.clone()})
+    }
+    items.push(poraui.Item {key:"other",label:s.catalog.text("Other").to_owned()})
+    move items
+}
+
+priv fn font_code_items(s:Model) -> Vec<poraui.Item> {
+    let items:Vec<poraui.Item> = []
+    items.push(poraui.Item {key:"default",label:s.catalog.text("Geist Mono (Default)").to_owned()})
+    for name in ["JetBrains Mono","Cascadia Code","Fira Code","SF Mono","Consolas","Menlo"] {
+        items.push(poraui.Item {key:"font:$name",label:name.clone()})
+    }
+    if !s.appearance.code_font.is_empty() && s.appearance.code_font!="JetBrains Mono" &&
+        s.appearance.code_font!="Cascadia Code" && s.appearance.code_font!="Fira Code" &&
+        s.appearance.code_font!="SF Mono" && s.appearance.code_font!="Consolas" &&
+        s.appearance.code_font!="Menlo" {
+        items.push(poraui.Item {key:"font:${s.appearance.code_font}",label:s.appearance.code_font.clone()})
+    }
+    items.push(poraui.Item {key:"other",label:s.catalog.text("Other").to_owned()})
+    move items
+}
+
+priv fn font_size_items(s:Model) -> Vec<poraui.Item> {
+    let items:Vec<poraui.Item> = []
+    for n in 8..=20 {
+        items.push(poraui.Item {key:"$n",label:"${n}px"})
+    }
+    move items
+}
+
+priv fn palette_items(s:Model) -> Vec<poraui.Item> {
+    let items:Vec<poraui.Item> = []
+    items.push(poraui.Item {key:"light",label:s.catalog.text("Light").to_owned()})
+    items.push(poraui.Item {key:"dark",label:s.catalog.text("Dark").to_owned()})
+    move items
+}
+
+pub fn Model.appearance_sync_pickers(mut s:Model) {
+    let font_ui=font_ui_items(s)
+    let ui_key=font_ui_key(s.appearance.ui_font)
+    s.appearance_ui.font_ui=make_picker(move font_ui,ui_key)
+    let font_code=font_code_items(s)
+    let code_key=font_code_key(s.appearance.code_font)
+    s.appearance_ui.font_code=make_picker(move font_code,code_key)
+    let sizes=font_size_items(s)
+    s.appearance_ui.font_size=make_picker(move sizes,"${s.appearance.gui_font}")
+    let palettes=palette_items(s)
+    let mode = if s.appearance.editor is .Some(editor) {editor.mode.clone()} else {s.appearance.palette_mode.clone()}
+    let mode_key=if mode=="light" {"light"} else {"dark"}
+    s.appearance_ui.palette_mode=make_picker(move palettes,mode_key)
+    s.appearance_ui.picker_ready=true
+    s.appearance_ui.picker_locale=s.catalog.locale.clone()
+}
+
+pub fn Model.appearance_activate(mut s:Model) {
+    s.appearance_values()
+    s.appearance_ui.color_key=""
+    s.appearance_ui.color_state=.None
+}
+
+pub fn Model.appearance_editor_ui(mut s:Model) {
+    s.appearance_ui.color_key=""
+    s.appearance_ui.color_state=.None
+    s.appearance_sync_pickers()
+}
+
+pub fn Model.appearance_leave(mut s:Model) {
+    s.appearance_ui.editor_trigger=ui.Id.none()
+    s.appearance.close_editor()
+    s.appearance.close_font()
+    s.appearance.delete_id=""
+    s.appearance.import_awaiting=false
+    s.appearance.import_error=false
+    s.appearance_ui.color_key=""
+    s.appearance_ui.color_state=.None
+}
+
+pub fn appearance_mode_name(s:Model) -> str {
+    if appearance_dark(s) {"dark"} else {"light"}
+}
+
+pub fn appearance_theme_filename() -> str {
+    protocol.THEME_EXPORT_NAME
+}
+
+/// Integration hook: deliver file-picker content for the pending import token.
+pub fn Model.appearance_import_file(mut s:Model, generation:u64, source:str) -> bool {
+    if !s.appearance.import_awaiting || generation!=s.appearance.import_generation {return false}
+    let mode=appearance_mode_name(s)
+    if s.appearance.import_file(generation,source,mode) {
+        s.appearance_editor_ui()
+        return true
+    }
+    false
+}
+
+/// Integration hook: the platform file picker or read failed.
+pub fn Model.appearance_import_failed(mut s:Model, generation:u64) -> bool {
+    s.appearance.import_failed(generation)
+}
+
+/// Integration hook: the platform file picker was cancelled without an error.
+pub fn Model.appearance_import_cancelled(mut s:Model, generation:u64) -> bool {
+    s.appearance.import_cancelled(generation)
+}
+
+/// Integration hook: consume the pending versioned export document.
+pub fn Model.appearance_take_export(mut s:Model) -> str {
+    s.appearance.take_export()
+}
+
+pub fn Model.appearance_values(mut s:Model) {
+    s.appearance.sync(s.prefs.local,s.connection.host_id,s.connection.epoch)
+    if s.prefs.failed {
+        s.appearance.queue.clear()
+    } else if !s.appearance.queue.is_empty() {
+        s.appearance.pump(mut s.prefs,mut s.connection)
+    }
+    let wrap=s.appearance.code_wrap
+    s.chat_width=s.appearance.chat_width.clone()
+    s.chat_size=std.f32.clamp(s.appearance.gui_font.to_f32(),8.0,20.0)
+    s.apply_theme()
+    if wrap!=s.code_wrap {
+        s.code_wrap=wrap
+        for item in mut s.connection.timeline.items {
+            item.rich=.None
+            item.typeset_at=.None
+            item.typeset(wrap)
+        }
+    }
+    s.appearance_sync_pickers()
+}
+
+fn parse_picker_color(raw:str) -> poraui.core.PickerColor {
+    if protocol.hex_color(raw) {
+        if poraui.core.PickerColor.from_hex(raw) is .Some(color) {return color}
+    }
+    poraui.core.PickerColor.hsb(0.0,0.0,0.5)
+}
+
+pub fn editor_color_value(a:state.Appearance,key:str) -> str {
+    let .Some(editor)=a.editor else {return ""}
+    let palette=editor.palette()
+    match key {
+        "bg"=>palette.bg,"surface"=>palette.surface,"fg"=>palette.fg,"accent"=>palette.accent
+        "accentFg"=>palette.accent_fg,"border"=>palette.border,"sidebar"=>palette.sidebar
+        "content"=>palette.content,"composer"=>palette.composer,"sidebarRowActive"=>palette.active
+        _=>""
+    }
+}
+
+pub fn Model.appearance_color_sync(mut s:Model, key:str) {
+    if s.appearance_ui.color_key!=key {return}
+    let raw=editor_color_value(s.appearance,key)
+    let state:Option<poraui.ColorPickerState> = .Some(poraui.ColorPickerState {value:parse_picker_color(raw),draft:.None,invalid:false})
+    s.appearance_ui.color_state=state
+}
+
+pub fn Model.appearance_update_editor(mut s:Model, key:str, value:str) {
+    let editor=std.mem.replace(mut s.appearance.editor,.None)
+    if editor is .Some(ed) {
+        ed.set_color(key,value)
+        s.appearance.editor=.Some(move ed)
+    }
+}
+
+pub fn Model.appearance_set_color(mut s:Model, key:str, value:str) {
+    s.appearance_update_editor(key,value)
+    if s.appearance_ui.color_key==key {
+        let state:Option<poraui.ColorPickerState> = .Some(poraui.ColorPickerState {value:parse_picker_color(value),draft:.None,invalid:false})
+        s.appearance_ui.color_state=state
+    }
+}

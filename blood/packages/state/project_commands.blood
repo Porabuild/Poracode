@@ -1,0 +1,464 @@
+/// Project and thread command reconciliation on the owning host connection.
+/// Commands use the shared receipt lifecycle (`request_json` / `receipt` /
+/// `release_read` / `retract` / `retire_epoch`), exact descriptor capability
+/// negotiation for the bounded project-command result declaration, and the
+/// existing catalog-walk membership refresh scheduler for convergence after
+/// a refused command or an update. No transport or UI state lives here.
+namespace state
+
+@derive(Copy, Eq)
+pub enum ProjectCommandFamily {
+    Project
+    Thread
+}
+
+/// The last failed command, retained so a retry of the same user action
+/// reuses the same command id instead of minting a fresh effect identity.
+pub struct ProjectCommandRetry {
+    pub family: ProjectCommandFamily = .Project
+    pub operation: str = ""
+    pub path: str = ""
+    pub body: str = ""
+    pub command_id: str = ""
+    pub thread_id: str = ""
+}
+
+pub struct ProjectCommandPending {
+    pub job_id: u64 = 0
+    pub token: u64 = 0
+    pub family: ProjectCommandFamily = .Project
+    pub operation: str = ""
+    pub path: str = ""
+    pub body: str = ""
+    pub command_id: str = ""
+    pub command_kind: str = ""
+    pub bounded: bool = false
+    pub declaration: Option<protocol.ProjectCommandDeclaration> = .None
+    pub host_id: str = ""
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub seq: u64 = 0
+    pub thread_id: str = ""
+}
+
+pub struct ProjectCommandStart {
+    pub job_id: u64 = 0
+    pub token: u64 = 0
+    pub command_id: str = ""
+    pub bounded: bool = false
+    pub declaration: Option<protocol.ProjectCommandDeclaration> = .None
+    pub error: str = ""
+}
+
+pub struct ProjectCommandOutcome {
+    pub job_id: u64 = 0
+    pub ok: bool = false
+    pub error: str = ""
+    pub message: str = ""
+    pub code: u64 = 0
+    pub stale: bool = false
+    pub possibly_applied: bool = false
+    pub bounded: bool = false
+    pub has_project: bool = false
+    pub project_raw: str = ""
+    pub created: Option<bool> = .None
+    pub applied_projects: bool = false
+    pub refreshed_projects: bool = false
+    pub refresh_catalog: bool = false
+}
+
+pub struct ProjectCommands {
+    pub initialized: bool = false
+    pub generation: u64 = 0
+    pub host_id: str = ""
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+    pub client_id: str = "project-command"
+    pub next_command: u64 = 0
+    pub next_job: u64 = 1
+    pub pending: Vec<ProjectCommandPending> = []
+    pub outcomes: Vec<ProjectCommandOutcome> = []
+    pub retry: Option<ProjectCommandRetry> = .None
+    pub stale_rejected: u64 = 0
+}
+
+pub fn ProjectCommands.new() -> ProjectCommands { ProjectCommands {} }
+
+/// The descriptor parsed from the host's exact environment response is the
+/// only source of the bounded result gate; a missing descriptor or another
+/// advertised version fails closed to the complete legacy result.
+pub fn project_commands_bounded_supported(c: Connection) -> bool {
+    if c.descriptor is .Some(host) { host.project_command_results } else { false }
+}
+
+priv fn pc_body_kind(body: str) -> str {
+    let row = std.json.Cursor.new(body)
+    row.str_or("kind", "") ?? ""
+}
+
+priv fn pc_send_error(c: Connection, operation: str) -> str {
+    if c.phase != .Live { return "offline" }
+    if !c.permits(operation) { return "permission_denied" }
+    if c.contract.is_none() { return "contract" }
+    "rejected"
+}
+
+priv fn pc_retire_token(mut c: Connection, job: ProjectCommandPending) {
+    if job.token == 0 { return }
+    if job.host_id == c.host_id && job.nonce == c.nonce && job.endpoint == c.endpoint {
+        if job.epoch == c.epoch {
+            let _ = c.retract(job.token)
+        } else {
+            c.retire_epoch(job.token, job.epoch)
+        }
+    }
+}
+
+priv fn pc_remember_retry(mut s: ProjectCommands, move job: ProjectCommandPending) {
+    s.retry = .Some(ProjectCommandRetry {
+        family: job.family, operation: job.operation, path: job.path,
+        body: job.body, command_id: job.command_id, thread_id: job.thread_id
+    })
+}
+
+priv fn pc_mint_command_id(mut s: ProjectCommands, c: Connection) -> str {
+    let number = s.next_command + 1
+    s.next_command = number
+    "${s.client_id}-${c.nonce}-${c.epoch}-$number"
+}
+
+priv fn pc_sync_authority(mut s: ProjectCommands, mut c: Connection) {
+    if !s.initialized {
+        s.initialized = true
+        s.generation = 1
+        s.host_id = c.host_id.clone()
+        s.nonce = c.nonce.clone()
+        s.endpoint = c.endpoint.clone()
+        s.epoch = c.epoch
+        return
+    }
+    if s.host_id == c.host_id && s.nonce == c.nonce &&
+        s.endpoint == c.endpoint && s.epoch == c.epoch {
+        return
+    }
+    let same_owner = s.host_id == c.host_id && s.nonce == c.nonce && s.endpoint == c.endpoint
+    let old: Vec<ProjectCommandPending> = std.mem.replace(mut s.pending, [])
+    for job in old {
+        pc_retire_token(mut c, job)
+        s.outcomes.push(ProjectCommandOutcome {
+            job_id: job.job_id, ok: false, error: "stale", stale: true,
+            possibly_applied: true, refresh_catalog: true
+        })
+        s.stale_rejected += 1
+        if same_owner { pc_remember_retry(mut s, job.clone()) }
+    }
+    if !same_owner { s.retry = .None }
+    s.generation += 1
+    s.host_id = c.host_id.clone()
+    s.nonce = c.nonce.clone()
+    s.endpoint = c.endpoint.clone()
+    s.epoch = c.epoch
+}
+
+/// Send one project-command body. The bounded result mode is declared only
+/// when the live descriptor advertises `projectCommandResults` v1; legacy
+/// hosts receive the complete result path with no unsupported declaration.
+/// A catalog mutation always carries an explicit command id, and a bounded
+/// declaration reuses the same id so a receipt-guarded retry replays safely.
+pub fn ProjectCommands.run_project_command(
+    mut s: ProjectCommands, mut c: Connection, body: str, explicit_command_id: str,
+) -> ProjectCommandStart {
+    pc_sync_authority(mut s, mut c)
+    let kind = pc_body_kind(body)
+    let bounded = project_commands_bounded_supported(c)
+    let mode = if bounded { protocol.ProjectCommandResultMode.Bounded }
+        else { protocol.ProjectCommandResultMode.Complete }
+    let needs_id = bounded || catalog_walk_project_command_is_catalog(kind)
+    let command_id = if !explicit_command_id.is_empty() {
+        explicit_command_id.clone()
+    } else if needs_id {
+        pc_mint_command_id(mut s, c)
+    } else { "" }
+    let declaration = protocol.project_command_result_declaration(mode, command_id)
+    let sent: Option<u64> = try c.request_json("project-command", Command {
+        body: body.clone(), id: command_id.clone()
+    })
+    let .Some(token) = sent else {
+        let error = pc_send_error(c, "project-command")
+        s.outcomes.push(ProjectCommandOutcome {
+            job_id: 0, ok: false, error: error.clone(), refresh_catalog: true
+        })
+        s.retry = .Some(ProjectCommandRetry {
+            family: .Project, operation: "project-command", path: "",
+            body: body.clone(), command_id: command_id.clone(), thread_id: ""
+        })
+        return ProjectCommandStart {
+            command_id: command_id, bounded: bounded, error: error
+        }
+    }
+    let job_id = s.next_job
+    s.next_job = job_id + 1
+    s.pending.push(ProjectCommandPending {
+        job_id, token, family: .Project, operation: "project-command",
+        path: "", body:body.clone(), command_id: command_id.clone(), command_kind: kind,
+        bounded, declaration: declaration.clone(), host_id: c.host_id.clone(),
+        nonce: c.nonce.clone(), endpoint: c.endpoint.clone(), epoch: c.epoch,
+        generation: s.generation, seq: c.project_seq
+    })
+    s.retry = .None
+    ProjectCommandStart {
+        job_id, token, command_id, bounded, declaration, error: ""
+    }
+}
+
+/// Send one thread command body to the exact host thread route. Thread
+/// commands never use the project-command result declaration; catalog thread
+/// mutations still mint an explicit command id and every settled command
+/// requests a catalog refresh because the host's thread projection may have
+/// diverged on either success or refusal.
+pub fn ProjectCommands.run_thread_command(
+    mut s: ProjectCommands, mut c: Connection, thread_id: str, body: str,
+    explicit_command_id: str,
+) -> ProjectCommandStart {
+    pc_sync_authority(mut s, mut c)
+    if thread_id.is_empty() {
+        let error = "invalid_request"
+        s.outcomes.push(ProjectCommandOutcome {
+            job_id: 0, ok: false, error: error.clone(), refresh_catalog: true
+        })
+        return ProjectCommandStart { error: error }
+    }
+    let kind = pc_body_kind(body)
+    let needs_id = catalog_walk_thread_command_is_catalog(kind)
+    let command_id = if !explicit_command_id.is_empty() {
+        explicit_command_id.clone()
+    } else if needs_id {
+        pc_mint_command_id(mut s, c)
+    } else { "" }
+    let path = protocol.catalog_walk_thread_command_path(thread_id)
+    let sent: Option<u64> = try c.request_json("thread-command", Command {
+        path: path.clone(), body: body.clone(), id: command_id.clone()
+    })
+    let .Some(token) = sent else {
+        let error = pc_send_error(c, "thread-command")
+        s.outcomes.push(ProjectCommandOutcome {
+            job_id: 0, ok: false, error: error.clone(), refresh_catalog: true
+        })
+        s.retry = .Some(ProjectCommandRetry {
+            family: .Thread, operation: "thread-command", path,
+            body:body.clone(), command_id: command_id.clone(), thread_id:thread_id.clone()
+        })
+        return ProjectCommandStart { command_id: command_id, error: error }
+    }
+    let job_id = s.next_job
+    s.next_job = job_id + 1
+    s.pending.push(ProjectCommandPending {
+        job_id, token, family: .Thread, operation: "thread-command",
+        path, body:body.clone(), command_id: command_id.clone(), command_kind: kind,
+        host_id: c.host_id.clone(), nonce: c.nonce.clone(), endpoint: c.endpoint.clone(),
+        epoch: c.epoch, generation: s.generation, seq: c.project_seq, thread_id:thread_id.clone()
+    })
+    s.retry = .None
+    ProjectCommandStart {
+        job_id, token, command_id, error: ""
+    }
+}
+
+/// Pending result declaration for the exact request command id. The parent
+/// transport attaches this header only while the matching command job is in
+/// flight; it disappears on settlement, cancellation or authority change.
+pub fn ProjectCommands.pending_declaration(
+    s: ProjectCommands, command_id: str,
+) -> Option<protocol.ProjectCommandDeclaration> {
+    if command_id.is_empty() { return .None }
+    let i = 0u64
+    while i < s.pending.len() {
+        let job = s.pending[i]
+        if job.family == .Project && job.command_id == command_id &&
+            job.declaration is .Some(declaration) {
+            return .Some(declaration.clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Drain completed or queued command outcomes.
+pub fn ProjectCommands.take_outcomes(mut s: ProjectCommands) -> Vec<ProjectCommandOutcome> {
+    std.mem.replace(mut s.outcomes, [])
+}
+
+/// Consume completed receipts under the current connection authority.
+/// A late reply after a reconnect, owner change or removal is retired and
+/// reported as stale without applying any project row. Refusals and malformed
+/// 2xx replies surface as failed outcomes with `possibly_applied` set when the
+/// mutation may have reached the host, and all failures request convergence.
+pub fn ProjectCommands.poll(
+    mut s: ProjectCommands, mut c: Connection,
+) -> Vec<ProjectCommandOutcome> {
+    pc_sync_authority(mut s, mut c)
+    let results: Vec<ProjectCommandOutcome> = std.mem.replace(mut s.outcomes, [])
+    let i = 0u64
+    while i < s.pending.len() {
+        let job = s.pending[i].clone()
+        let receipt_opt = c.receipt(job.token)
+        if receipt_opt is .None {
+            if !(c.jobs.any { entry => entry.token == job.token }) {
+                let _ = s.pending.try_remove(i)
+                results.push(ProjectCommandOutcome {
+                    job_id: job.job_id, ok: false, error: "stale", stale: true,
+                    possibly_applied: true, refresh_catalog: true
+                })
+                s.stale_rejected += 1
+                continue
+            }
+            i += 1
+            continue
+        }
+        let .Some(reply) = receipt_opt else { i += 1; continue }
+        let _ = s.pending.try_remove(i)
+        if reply.ok() {
+            if job.family == .Project {
+                let mode = if job.bounded { protocol.ProjectCommandResultMode.Bounded }
+                    else { protocol.ProjectCommandResultMode.Complete }
+                let parsed: Option<protocol.ProjectCommandReply> = try protocol.project_command_reply(
+                    reply.data, mode)
+                let .Some(command_reply) = parsed else {
+                    let outcome = ProjectCommandOutcome {
+                        job_id: job.job_id, ok: false, error: "invalid-response",
+                        code: reply.code, possibly_applied: true, bounded: job.bounded,
+                        refresh_catalog: true
+                    }
+                    pc_remember_retry(mut s, job)
+                    results.push(outcome)
+                    continue
+                }
+                let protocol.ProjectCommandReply {
+                    bounded: reply_bounded, has_project, project_raw,
+                    projects_present, projects_raw, created
+                } = command_reply
+                let applied = false
+                if !reply_bounded && projects_present {
+                    let rows_opt: Option<Vec<Project>> = try project_list(
+                        std.json.Cursor.new(projects_raw))
+                    let .Some(rows) = rows_opt else {
+                        let outcome = ProjectCommandOutcome {
+                            job_id: job.job_id, ok: false, error: "invalid-response",
+                            code: reply.code, possibly_applied: true, bounded: job.bounded,
+                            refresh_catalog: true
+                        }
+                        pc_remember_retry(mut s, job)
+                        results.push(outcome)
+                        continue
+                    }
+                    if c.project_seq <= job.seq {
+                        let merged = project_settings_catalog_rows(ProjectSettings.new(), c, rows)
+                        c.workspace.projects = move merged
+                        c.project_generation += 1
+                        c.workspace.index_threads()
+                        c.revision += 1
+                        applied = true
+                    }
+                }
+                let outcome = ProjectCommandOutcome {
+                    job_id: job.job_id, ok: true, bounded: reply_bounded,
+                    has_project, project_raw, created, applied_projects: applied
+                }
+                if job.command_kind == "update" {
+                    outcome.refresh_catalog = true
+                } else if c.bounded && c.permits("project-list") &&
+                    (try c.refresh_projects(c.cursor)).is_ok() {
+                    outcome.refreshed_projects = true
+                } else {
+                    outcome.refresh_catalog = true
+                }
+                s.retry = .None
+                results.push(outcome)
+                continue
+            }
+            let outcome = ProjectCommandOutcome {
+                job_id: job.job_id, ok: true, refresh_catalog: true
+            }
+            s.retry = .None
+            results.push(outcome)
+            continue
+        }
+        let error = if !reply.error.is_empty() { reply.error.clone() }
+            else if reply.code == 200 { "invalid-response" }
+            else { "request_failed" }
+        let message = if !reply.explanation().is_empty() { reply.explanation().to_owned() }
+            else { reply.error.clone() }
+        let outcome = ProjectCommandOutcome {
+            job_id: job.job_id, ok: false, error, message, code: reply.code,
+            possibly_applied: reply.possibly_applied(), bounded: job.bounded,
+            refresh_catalog: true
+        }
+        pc_remember_retry(mut s, job)
+        results.push(outcome)
+    }
+    move results
+}
+
+/// Poll receipts and route every convergence request through the shared
+/// catalog-walk membership scheduler, which owns the debounce, attempt and
+/// resync fences for the connection key.
+pub fn ProjectCommands.reconcile(
+    mut s: ProjectCommands, mut c: Connection, mut walk: CatalogWalk, key: str,
+) -> Vec<ProjectCommandOutcome> {
+    let outcomes = s.poll(mut c)
+    for i in 0..outcomes.len() {
+        if outcomes[i].refresh_catalog {
+            walk.note_membership_event(key, "remote-projects-changed")
+        }
+    }
+    move outcomes
+}
+
+/// Retry the last failed or interrupted action with the same body and command
+/// id. The exact identity lets a receipt-guarded host replay instead of
+/// applying a duplicate mutation.
+pub fn ProjectCommands.retry(
+    mut s: ProjectCommands, mut c: Connection,
+) -> ProjectCommandStart {
+    pc_sync_authority(mut s, mut c)
+    let retry_opt = std.mem.replace(mut s.retry, .None)
+    let .Some(retry) = retry_opt else {
+        return ProjectCommandStart { error: "no-retry" }
+    }
+    match retry.family {
+        .Project => s.run_project_command(mut c, retry.body, retry.command_id)
+        .Thread => s.run_thread_command(mut c, retry.thread_id, retry.body, retry.command_id)
+    }
+}
+
+/// Cancel one pending command and release its receipt on the owning
+/// authority. The declaration is removed with the job.
+pub fn ProjectCommands.cancel(
+    mut s: ProjectCommands, mut c: Connection, job_id: u64,
+) -> bool {
+    let index = s.pending.find_index { job => job.job_id == job_id }
+    let .Some(slot) = index else { return false }
+    let job = s.pending[slot].clone()
+    let _ = s.pending.try_remove(slot)
+    pc_retire_token(mut c, job)
+    true
+}
+
+/// Release every pending receipt and forget owner-bound state on removal or
+/// disposal. A fresh connection generation starts without declarations or a
+/// retry from the retired owner.
+pub fn ProjectCommands.dispose(mut s: ProjectCommands, mut c: Connection) {
+    let jobs: Vec<ProjectCommandPending> = std.mem.replace(mut s.pending, [])
+    for job in jobs { pc_retire_token(mut c, job) }
+    s.outcomes.clear()
+    s.retry = .None
+    s.initialized = false
+    s.generation += 1
+    s.host_id = ""
+    s.nonce = ""
+    s.endpoint = ""
+    s.epoch = 0
+}

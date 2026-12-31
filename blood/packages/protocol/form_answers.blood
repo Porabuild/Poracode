@@ -1,0 +1,466 @@
+/// Portable message reply-form contract: typed form/answer metadata, fallback
+/// text hiding, legacy prompt recovery, and typed submission composition.
+/// Shared code stays provider-agnostic and fails closed on malformed payloads.
+namespace protocol
+
+@derive(Eq)
+pub struct MessageReplyFormOption {
+    pub option_id: str = ""
+    pub label: str = ""
+}
+
+@derive(Eq)
+pub struct MessageReplyFormQuestion {
+    pub id: str = ""
+    pub question: str = ""
+    /// True when the payload supplied an options array (including empty).
+    /// Options omitted or null render as a free-text question.
+    pub has_options: bool = false
+    pub options: Vec<MessageReplyFormOption> = []
+}
+
+@derive(Eq)
+pub struct MessageReplyForm {
+    pub questions: Vec<MessageReplyFormQuestion> = []
+}
+
+@derive(Eq)
+pub struct MessageReplyAnswerSelection {
+    pub label: str = ""
+    pub description: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct MessageReplyAnswerEntry {
+    pub header: str = ""
+    pub question: str = ""
+    pub selected: Vec<MessageReplyAnswerSelection> = []
+    pub custom_answer: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct MessageReplyAnswerPayload {
+    pub source_item_id: Option<str> = .None
+    pub questions: Vec<MessageReplyAnswerEntry> = []
+}
+
+@derive(Eq)
+pub struct MessageReplyFormSubmission {
+    pub prompt: str = ""
+    pub question_answer: MessageReplyAnswerPayload = MessageReplyAnswerPayload {}
+}
+
+const FA_PARSE_LIMIT: u64 = 4096
+
+priv fn fa_required_string(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(field) = row.get_field(key)? else { return .None }
+    if !(field.kind()? is .Str) { return .None }
+    .Some(field.as_str()?)
+}
+
+/// Outer none rejects a present non-string field; inner none is an absent field.
+priv fn fa_optional_string(row: std.json.Cursor, key: str) -> Option<Option<str>> fails { std.json.Bad } {
+    let .Some(field) = row.get_field(key)? else { return .Some(.None) }
+    if !(field.kind()? is .Str) { return .None }
+    .Some(.Some(field.as_str()?))
+}
+
+priv fn fa_decode_form(form: std.json.Cursor) -> Option<MessageReplyForm> fails { std.json.Bad } {
+    if !(form.kind()? is .Object) { return .None }
+    let .Some(questions) = form.get_field("questions")? else { return .None }
+    if !(questions.kind()? is .Array) { return .None }
+    let out: Vec<MessageReplyFormQuestion> = []
+    let entries = questions
+    while entries.next_elem()? is .Some(entry) {
+        if out.len() >= FA_PARSE_LIMIT { return .None }
+        if !(entry.kind()? is .Object) { return .None }
+        let .Some(id) = fa_required_string(entry, "id")? else { return .None }
+        let .Some(question) = fa_required_string(entry, "question")? else { return .None }
+        let options: Vec<MessageReplyFormOption> = []
+        let has_options = false
+        let options_field = entry.get_field("options")?
+        if options_field is .Some(raw_options) {
+            let kind = raw_options.kind()?
+            if kind is .Array {
+                has_options = true
+                let option_entries = raw_options
+                while option_entries.next_elem()? is .Some(option) {
+                    if options.len() >= FA_PARSE_LIMIT { return .None }
+                    if !(option.kind()? is .Object) { return .None }
+                    let .Some(option_id) = fa_required_string(option, "optionId")? else { return .None }
+                    let .Some(label) = fa_required_string(option, "label")? else { return .None }
+                    options.push(MessageReplyFormOption { option_id, label })
+                }
+            } else if !(kind is .Null) {
+                return .None
+            }
+        }
+        out.push(MessageReplyFormQuestion { id, question, has_options, options })
+    }
+    if out.is_empty() { return .None }
+    .Some(MessageReplyForm { questions: out })
+}
+
+priv fn fa_decode_question_answer(raw: std.json.Cursor) -> Option<MessageReplyAnswerPayload> fails { std.json.Bad } {
+    if !(raw.kind()? is .Object) { return .None }
+    let source: Option<str> = .None
+    let .Some(source_value) = fa_optional_string(raw, "sourceItemId")? else { return .None }
+    if source_value is .Some(text) {
+        if text.is_empty() { return .None }
+        source = .Some(text.clone())
+    }
+    let .Some(questions) = raw.get_field("questions")? else { return .None }
+    if !(questions.kind()? is .Array) { return .None }
+    let out: Vec<MessageReplyAnswerEntry> = []
+    let entries = questions
+    while entries.next_elem()? is .Some(entry) {
+        if out.len() >= FA_PARSE_LIMIT { return .None }
+        if !(entry.kind()? is .Object) { return .None }
+        let .Some(header) = fa_required_string(entry, "header")? else { return .None }
+        let .Some(question) = fa_required_string(entry, "question")? else { return .None }
+        let .Some(selected_raw) = entry.get_field("selected")? else { return .None }
+        if !(selected_raw.kind()? is .Array) { return .None }
+        let selected: Vec<MessageReplyAnswerSelection> = []
+        let selected_entries = selected_raw
+        while selected_entries.next_elem()? is .Some(choice) {
+            if selected.len() >= FA_PARSE_LIMIT { return .None }
+            if !(choice.kind()? is .Object) { return .None }
+            let .Some(label) = fa_required_string(choice, "label")? else { return .None }
+            let .Some(description) = fa_optional_string(choice, "description")? else { return .None }
+            selected.push(MessageReplyAnswerSelection { label, description })
+        }
+        let .Some(custom_answer) = fa_optional_string(entry, "customAnswer")? else { return .None }
+        out.push(MessageReplyAnswerEntry { header, question, selected, custom_answer })
+    }
+    .Some(MessageReplyAnswerPayload { source_item_id: source, questions: out })
+}
+
+/// Parse the reply form carried by a message payload. Malformed form metadata
+/// fails closed so it cannot create a reply dock or hide assistant text.
+pub fn form_answers_read_reply_form(payload: str) -> Option<MessageReplyForm> {
+    if trim_js(payload).is_empty() { return .None }
+    fa_read_reply_form(payload) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn fa_read_reply_form(payload: str) -> Option<MessageReplyForm> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(payload)
+    if !(root.kind()? is .Object) { return .None }
+    let .Some(form) = root.get_field("replyForm")? else { return .None }
+    fa_decode_form(form)?
+}
+
+/// Parse the durable structured answer carried by a message payload.
+pub fn form_answers_read_question_answer(payload: str) -> Option<MessageReplyAnswerPayload> {
+    if trim_js(payload).is_empty() { return .None }
+    fa_read_question_answer(payload) catch { std.json.Bad { .. } => .None }
+}
+
+/// Parse a payload that is itself the answer record, as in an answered
+/// question of the transcript.
+pub fn form_answers_read_record(payload: str) -> Option<MessageReplyAnswerPayload> {
+    if trim_js(payload).is_empty() { return .None }
+    fa_decode_question_answer(std.json.Cursor.new(payload)) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn fa_read_question_answer(payload: str) -> Option<MessageReplyAnswerPayload> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(payload)
+    if !(root.kind()? is .Object) { return .None }
+    let .Some(raw) = root.get_field("questionAnswer")? else { return .None }
+    fa_decode_question_answer(raw)?
+}
+
+/// Read the renderer-only optimistic delivery marker. Unknown or malformed
+/// values behave as an ordinary accepted reply.
+pub fn form_answers_read_delivery(payload: str) -> str {
+    if trim_js(payload).is_empty() { return "" }
+    let delivery:Option<str> = try fa_read_delivery(payload)
+    delivery ?? ""
+}
+
+priv fn fa_read_delivery(payload: str) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(payload)
+    if !(root.kind()? is .Object) { return "" }
+    let .Some(delivery) = fa_optional_string(root, "clientInputDelivery")? else { return "" }
+    if delivery is .Some(value) {
+        if value == "pending" || value == "accepted" || value == "failed" || value == "uncertain" {
+            return value.clone()
+        }
+    }
+    ""
+}
+
+/// Generated composer fallback text: one question line followed by `- label`
+/// option lines, with blank lines between questions.
+pub fn form_answers_form_text(form: MessageReplyForm) -> str {
+    let out = ""
+    for i in 0..form.questions.len() {
+        if i > 0 { out.push("\n\n") }
+        let question = form.questions[i].clone()
+        out.push(question.question)
+        for option in question.options {
+            out.push("\n- ")
+            out.push(option.label)
+        }
+    }
+    move out
+}
+
+/// True when the assistant display text is blank or equals the generated form
+/// fallback, meaning the question-only message belongs to the composer.
+pub fn form_answers_is_fallback_text(form: Option<MessageReplyForm>, text: str) -> bool {
+    let .Some(parsed) = form else { return false }
+    let trimmed = trim_js(text)
+    if trimmed.is_empty() { return true }
+    trimmed == trim_js(form_answers_form_text(parsed))
+}
+
+priv fn fa_video_path(path: str) -> bool {
+    let end = path.len()
+    let i = 0u64
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == 63 || b == 35 { end = i; break }
+        i += 1
+    }
+    let dot = false
+    let dot_at = 0u64
+    i = 0
+    while i < end {
+        let b = path.byte(i)
+        if b == 47 || b == 92 {
+            dot = false
+        } else if b == 46 && i + 1 < end {
+            dot = true
+            dot_at = i
+        }
+        i += 1
+    }
+    if !dot || dot_at + 1 >= end { return false }
+    let ext = std.text.ascii_lower_str(path[dot_at + 1..end].clone())
+    ext == "mp4" || ext == "webm" || ext == "mov" || ext == "ogv" || ext == "mkv"
+}
+
+/// Mirror the shared chat-video guard: only standard media schemes may make a
+/// file block count as playable video media for reply-form visibility.
+priv fn fa_chat_video_source(src: str, mime: str) -> bool {
+    if src.is_empty() { return false }
+    let i = 0u64
+    while i < src.len() {
+        if src.byte(i) < 32 { return false }
+        i += 1
+    }
+    let first = src.byte(0)
+    let drive = src.len() >= 3 &&
+        ((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) &&
+        src.byte(1) == 58 && (src.byte(2) == 47 || src.byte(2) == 92)
+    let has_scheme = false
+    if (first >= 65 && first <= 90) || (first >= 97 && first <= 122) {
+        let j = 1u64
+        while j < src.len() {
+            let b = src.byte(j)
+            if b == 58 { has_scheme = true; break }
+            let valid = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+                (b >= 48 && b <= 57) || b == 43 || b == 45 || b == 46
+            if !valid { break }
+            j += 1
+        }
+    }
+    if has_scheme && !drive {
+        let lower = std.text.lower(src)
+        if !lower.starts_with("http://") && !lower.starts_with("https://") &&
+            !lower.starts_with("file://") && !lower.starts_with("poracode-local://local/") {
+            return false
+        }
+    }
+    mime.starts_with("video/") || fa_video_path(src)
+}
+
+priv fn fa_payload_has_media_read(payload: str) -> bool fails { std.json.Bad } {
+    let root = std.json.Cursor.new(payload)
+    if !(root.kind()? is .Object) { return false }
+    let .Some(content) = root.get_field("content")? else { return false }
+    if !(content.kind()? is .Array) { return false }
+    let entries = content
+    while entries.next_elem()? is .Some(block) {
+        if !(block.kind()? is .Object) { continue }
+        let kind = block.str_or("kind", "")?
+        if kind == "image" { return true }
+        if kind == "file" {
+            let path = block.str_or("path", "")?
+            let mime = block.str_or("mimeType", "")?
+            if fa_chat_video_source(path, mime) { return true }
+        }
+    }
+    false
+}
+
+priv fn fa_payload_has_media(payload: str) -> bool {
+    fa_payload_has_media_read(payload) catch { std.json.Bad { .. } => false }
+}
+
+/// Shared Item fallback check from raw payload and display text. Child-agent
+/// questions, non-assistant rows and media-bearing messages keep their text
+/// and media instead of being hidden.
+pub fn form_answers_hidden_fallback(
+    item_type: str,
+    parent_item_id: str,
+    payload: str,
+    display_text: str,
+) -> bool {
+    if item_type != "assistant_message" || !parent_item_id.is_empty() { return false }
+    if fa_payload_has_media(payload) { return false }
+    let form = form_answers_read_reply_form(payload)
+    form_answers_is_fallback_text(form, display_text)
+}
+
+/// Structured legacy correlation compares only question text and order.
+pub fn form_answers_answer_matches_form(
+    form: MessageReplyForm,
+    answer: MessageReplyAnswerPayload,
+) -> bool {
+    if form.questions.len() != answer.questions.len() { return false }
+    for i in 0..form.questions.len() {
+        if form.questions[i].question != answer.questions[i].question { return false }
+    }
+    true
+}
+
+/// Build the typed answer payload from one raw answer per form question.
+/// A matching option id becomes a selected label; everything else is custom
+/// text. Missing answers produce an empty custom answer like the reference.
+pub fn form_answers_build_answer(
+    form: MessageReplyForm,
+    answers: Vec<str>,
+) -> MessageReplyAnswerPayload {
+    let out: Vec<MessageReplyAnswerEntry> = []
+    for i in 0..form.questions.len() {
+        let question = form.questions[i].clone()
+        let answer = if i < answers.len() { answers[i].clone() } else { "" }
+        let selected: Vec<MessageReplyAnswerSelection> = []
+        let matched = for option in question.options {
+            if trim_js(option.option_id) == answer {
+                selected.push(MessageReplyAnswerSelection {
+                    label: option.label.clone(),
+                    description: .None,
+                })
+                break true
+            }
+        } else { false }
+        let custom: Option<str> = if matched { .None } else { .Some(answer.clone()) }
+        out.push(MessageReplyAnswerEntry {
+            header: "",
+            question: question.question,
+            selected,
+            custom_answer: custom,
+        })
+    }
+    MessageReplyAnswerPayload { source_item_id: .None, questions: out }
+}
+
+/// Build the prompt used for ordinary thread input: each question and its
+/// answer on consecutive lines, with a blank line between questions.
+pub fn form_answers_prompt(form: MessageReplyForm, answers: Vec<str>) -> str {
+    let out = ""
+    for i in 0..form.questions.len() {
+        if i > 0 { out.push("\n\n") }
+        let question = form.questions[i].clone()
+        out.push(question.question)
+        out.push("\n")
+        if i < answers.len() { out.push(answers[i]) }
+    }
+    move out
+}
+
+/// Trim and validate one answer per question, then compose the typed prompt
+/// and self-contained answer metadata for submission.
+pub fn form_answers_compose_submission(
+    form: MessageReplyForm,
+    source_item_id: str,
+    answers: Vec<str>,
+) -> Option<MessageReplyFormSubmission> {
+    if form.questions.is_empty() { return .None }
+    let trimmed: Vec<str> = []
+    for i in 0..form.questions.len() {
+        let raw = if i < answers.len() { answers[i].clone() } else { "" }
+        let value = trim_js(raw)
+        if value.is_empty() { return .None }
+        trimmed.push(move value)
+    }
+    let prompt = form_answers_prompt(form, trimmed)
+    let payload = form_answers_build_answer(form, trimmed)
+    if !source_item_id.is_empty() {
+        payload.source_item_id = .Some(source_item_id.clone())
+    }
+    .Some(MessageReplyFormSubmission { prompt, question_answer: payload })
+}
+
+/// Recover an old plain-text reply in the exact question/answer prompt format.
+/// Ambiguous duplicate question separators are rejected so custom text is not
+/// assigned to the wrong question.
+pub fn form_answers_read_answer(form: MessageReplyForm, prompt: str) -> Option<MessageReplyAnswerPayload> {
+    if form.questions.is_empty() { return .None }
+    let answers: Vec<str> = []
+    let remaining = prompt.clone()
+    for i in 0..form.questions.len() {
+        let question = form.questions[i].clone()
+        let prefix = "${question.question}\n"
+        if !remaining.starts_with(prefix) { return .None }
+        remaining = remaining[prefix.len()..remaining.len()].clone()
+        let boundary = ""
+        let end = remaining.len()
+        if i + 1 < form.questions.len() {
+            let next_question = form.questions[i + 1].question.clone()
+            boundary = "\n\n${next_question}\n"
+            end = remaining.find(boundary) ?? return .None
+            let second = remaining.find_from(boundary, end + boundary.len()) ?? remaining.len()
+            if second < remaining.len() { return .None }
+        }
+        let answer = remaining[0..end].clone()
+        if answer.is_empty() || answer != trim_js(answer) { return .None }
+        answers.push(move answer)
+        if !boundary.is_empty() {
+            remaining = remaining[end + 2..remaining.len()].clone()
+        }
+    }
+    if answers.is_empty() { return .None }
+    .Some(form_answers_build_answer(form, answers))
+}
+
+/// Deterministic JSON for the answer metadata embedded in a user message.
+pub fn form_answers_question_answer_json(answer: MessageReplyAnswerPayload) -> str {
+    let out = "{"
+    if answer.source_item_id is .Some(source) {
+        out.push("\"sourceItemId\":")
+        out.push(std.json.encode(source))
+        out.push(",")
+    }
+    out.push("\"questions\":[")
+    for i in 0..answer.questions.len() {
+        if i > 0 { out.push(",") }
+        let question = answer.questions[i].clone()
+        out.push("{\"header\":")
+        out.push(std.json.encode(question.header))
+        out.push(",\"question\":")
+        out.push(std.json.encode(question.question))
+        out.push(",\"selected\":[")
+        for j in 0..question.selected.len() {
+            if j > 0 { out.push(",") }
+            let choice = question.selected[j].clone()
+            out.push("{\"label\":")
+            out.push(std.json.encode(choice.label))
+            if choice.description is .Some(description) {
+                out.push(",\"description\":")
+                out.push(std.json.encode(description))
+            }
+            out.push("}")
+        }
+        out.push("]")
+        if question.custom_answer is .Some(custom) {
+            out.push(",\"customAnswer\":")
+            out.push(std.json.encode(custom))
+        }
+        out.push("}")
+    }
+    out.push("]}")
+    move out
+}

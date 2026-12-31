@@ -1,0 +1,123 @@
+namespace state
+
+pub fn PullRequests.read_only(p: PullRequests) -> bool {
+    !p.selected || !p.content_ready || p.loading_detail || !p.load_error.is_empty() || p.details is .None
+}
+
+pub fn PullRequests.current_head(p: PullRequests) -> str {
+    if p.pr is .Some(value) { value.head_sha.clone() } else { "" }
+}
+
+pub fn PullRequests.can_pin(p:PullRequests) -> bool {
+    let .Some(pr)=p.pr else {return false}
+    if pr.number!=p.detail_number || pr.state!="open" || pr.is_draft || !protocol.object_id(pr.head_sha) ||
+        pr.head_sha!=p.detail_head || protocol.source_identity(pr.source)!=protocol.source_identity(p.detail_source) {return false}
+    if p.detail_source is .Some(source) && !source.capabilities.expected_head_merge {return false}
+    true
+}
+
+pub fn PullRequests.active_merge_method(p: PullRequests) -> str {
+    if p.merge_method.is_empty() || !p.selected { return "" }
+    if p.merge_head != p.current_head() { return "" }
+    p.merge_method.clone()
+}
+
+pub fn PullRequests.merge_uses_queue(p: PullRequests) -> bool {
+    let ready = p.readiness()
+    ready.supports_merge_queue && ready.uses_queue
+}
+
+pub fn PullRequests.will_enqueue(p: PullRequests) -> bool {
+    let ready = p.readiness()
+    if !ready.supports_merge_queue || p.merge_bypass { return false }
+    if ready.uses_queue { return true }
+    !p.active_merge_method().is_empty() && p.merge_enqueue
+}
+
+pub fn PullRequests.enqueue_disabled(p: PullRequests) -> bool {
+    !p.can_pin() || p.busy() || p.read_only() || p.readiness().is_enqueue_blocked
+}
+
+pub fn PullRequests.merge_disabled(p: PullRequests) -> bool {
+    let ready = p.readiness()
+    !p.can_pin() || p.busy() || p.read_only() || ready.merge_methods.is_empty() || (ready.is_blocked && !p.merge_bypass)
+}
+
+pub fn PullRequests.merge_trigger_disabled(p: PullRequests) -> bool {
+    let ready = p.readiness()
+    !p.can_pin() || p.busy() || p.read_only() || ready.merge_methods.is_empty() || (ready.is_blocked && !ready.can_bypass)
+}
+
+pub fn PullRequests.confirm_disabled(p: PullRequests) -> bool {
+    let ready = p.readiness()
+    if p.will_enqueue() { return p.enqueue_disabled() || p.busy() }
+    let method = p.active_merge_method()
+    let chosen = if method.is_empty() { ready.preferred.clone() } else { method }
+    p.merge_disabled() || !ready.merge_methods.contains(chosen)
+}
+
+pub fn PullRequests.ask_merge(mut p: PullRequests, method: str) -> bool {
+    if p.merge_trigger_disabled() { return false }
+    let ready = p.readiness()
+    if !ready.merge_methods.contains(method) { return false }
+    p.merge_menu = false
+    p.merge_method = method.clone()
+    p.merge_head = p.current_head()
+    p.merge_enqueue = false
+    let uses_queue = ready.uses_queue
+    p.merge_bypass = uses_queue && ready.can_bypass
+    p.action_error = ""
+    p.retry_admin = false
+    p.revision += 1
+    true
+}
+
+pub fn PullRequests.ask_enqueue(mut p: PullRequests) -> bool {
+    if p.enqueue_disabled() { return false }
+    let ready = p.readiness()
+    if !ready.supports_merge_queue { return false }
+    p.merge_menu = false
+    p.merge_method = ready.preferred.clone()
+    p.merge_head = p.current_head()
+    p.merge_enqueue = true
+    p.merge_bypass = false
+    p.action_error = ""
+    p.retry_admin = false
+    p.revision += 1
+    true
+}
+
+pub fn PullRequests.toggle_merge_bypass(mut p: PullRequests) {
+    let ready = p.readiness()
+    if !ready.is_blocked || !ready.can_bypass { return }
+    p.merge_bypass = !p.merge_bypass
+    p.revision += 1
+}
+
+pub fn PullRequests.dismiss_merge(mut p: PullRequests) {
+    p.merge_method = ""
+    p.merge_bypass = false
+    p.merge_enqueue = false
+    p.merge_head = ""
+    p.merge_menu = false
+    p.revision += 1
+}
+
+pub fn PullRequests.confirm_merge(mut p: PullRequests, mut c: Connection) -> bool {
+    let method = p.active_merge_method()
+    if method.is_empty() || p.confirm_disabled() { return false }
+    let enqueue = p.will_enqueue()
+    let admin = p.merge_bypass
+    p.merge_method = ""
+    p.merge_bypass = false
+    p.merge_enqueue = false
+    p.merge_head = ""
+    if enqueue { return p.request_enqueue(mut c) }
+    p.request_merge(mut c, method, admin)
+}
+
+fn bypass_message(message: str) -> bool {
+    let lower = std.text.lower(message)
+    lower.contains("--admin") || lower.contains("base branch policy") || lower.contains("not mergeable") ||
+        lower.contains("branch_protection") || lower.contains("branch-policy") || lower == "not_mergeable"
+}

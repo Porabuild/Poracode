@@ -1,0 +1,146 @@
+/// Pure URL validation, normalization, and host/credential/dot-segment rules
+/// for edit-menu links. No system URL parser is used.
+namespace protocol
+
+/// True when `text` is an absolute supported-scheme URL with a nonempty authority.
+pub fn edit_actions_url_absolute(raw: str) -> bool {
+    let input = trim_js(raw)
+    if input.is_empty() { return false }
+    let colon = input.find(":") ?? input.len()
+    if colon >= input.len() { return false }
+    let scheme = std.text.lower(input[0..colon].clone())
+    let rest = input[colon + 1..input.len()].clone()
+    if scheme == "mailto" { return true }
+    if scheme != "http" && scheme != "https" { return false }
+    if !rest.starts_with("//") { return false }
+    let after = rest[2..rest.len()].clone()
+    if after.is_empty() { return false }
+    let slash = after.find("/") ?? after.len()
+    let query = after.find("?") ?? after.len()
+    let hash = after.find("#") ?? after.len()
+    let cut = std.num.min(slash, std.num.min(query, hash))
+    let authority = after[0..cut].clone()
+    if authority.is_empty() || authority.starts_with(":") { return false }
+    if authority.contains(" ") || authority.contains("\t") || authority.contains("\n") ||
+        authority.contains("\r") { return false }
+    true
+}
+
+/// True when a normalized URL uses the http or https scheme.
+pub fn edit_actions_url_http(url: str) -> bool {
+    let lower = std.text.lower(url)
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+priv fn edit_actions_url_dot_kind(segment: str) -> u64 {
+    let lower = std.text.lower(segment)
+    if lower == "." || lower == "%2e" { return 1u64 }
+    if lower == ".." || lower == "%2e%2e" || lower == "%2e." || lower == ".%2e" { return 2u64 }
+    0u64
+}
+
+priv fn edit_actions_url_normalize_path(path: str) -> str {
+    if path.is_empty() { return "/" }
+    let raw = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
+    let segments = raw.split("/")
+    let count = segments.len()
+    let out: Vec<str> = []
+    for index in 0..count {
+        let segment = segments[index].clone()
+        let kind = edit_actions_url_dot_kind(segment)
+        if kind == 1u64 { continue }
+        if kind == 2u64 {
+            if out.len() > 0 { let _ = out.try_remove(out.len() - 1) }
+            continue
+        }
+        out.push(segment)
+    }
+    let mut_trailing = path.ends_with("/")
+    if count > 0 {
+        let last_kind = edit_actions_url_dot_kind(segments[count - 1])
+        if last_kind > 0 { mut_trailing = true }
+    }
+    if mut_trailing && out.len() > 0 && !out[out.len() - 1].is_empty() {
+        out.push("")
+    }
+    let joined = std.text.join(out, "/")
+    let result = "/"
+    result.push(joined)
+    move result
+}
+
+/// Normalizes an absolute http, https, or mailto URL without system URL access.
+/// Userinfo case and percent escapes are preserved; host/port lowercases, default
+/// ports drop, backslashes normalize, and dot segments resolve like browser URL.
+pub fn edit_actions_normalize_url(raw: str) -> Option<str> {
+    let input = trim_js(raw)
+    if input.is_empty() { return .None }
+    let colon = input.find(":") ?? input.len()
+    if colon >= input.len() { return .None }
+    let scheme = std.text.lower(input[0..colon].clone())
+    let rest = input[colon + 1..input.len()].clone()
+    if scheme == "mailto" {
+        let out = "mailto:"
+        out.push(rest)
+        return .Some(move out)
+    }
+    if scheme != "http" && scheme != "https" { return .None }
+    let normalized_rest = rest.replace("\\", "/")
+    let after = if normalized_rest.starts_with("//") {
+        normalized_rest[2..normalized_rest.len()].clone()
+    } else {
+        let start = 0u64
+        while start < normalized_rest.len() &&
+            normalized_rest[start..normalized_rest.len()].starts_with("/") {
+            start += 1
+        }
+        normalized_rest[start..normalized_rest.len()].clone()
+    }
+    if after.is_empty() { return .None }
+    let slash = after.find("/") ?? after.len()
+    let query = after.find("?") ?? after.len()
+    let hash = after.find("#") ?? after.len()
+    let cut = std.num.min(slash, std.num.min(query, hash))
+    let authority_raw = after[0..cut].clone()
+    let tail = after[cut..after.len()].clone()
+    if authority_raw.is_empty() || authority_raw.contains(" ") || authority_raw.contains("\t") ||
+        authority_raw.contains("\n") || authority_raw.contains("\r") { return .None }
+    let parts = authority_raw.split("@")
+    let userinfo = ""
+    let hostport_raw = authority_raw.clone()
+    if parts.len() > 1 {
+        for index in 0..parts.len() - 1 {
+            if index > 0 { userinfo.push("@") }
+            userinfo.push(parts[index].clone())
+        }
+        userinfo.push("@")
+        hostport_raw = parts[parts.len() - 1].clone()
+    }
+    let authority_host = std.text.lower(hostport_raw)
+    if scheme == "http" && authority_host.ends_with(":80") {
+        authority_host = authority_host[0..authority_host.len() - 3].clone()
+    } else if scheme == "https" && authority_host.ends_with(":443") {
+        authority_host = authority_host[0..authority_host.len() - 4].clone()
+    }
+    if authority_host.is_empty() { return .None }
+    let authority = userinfo
+    authority.push(authority_host)
+    let query_at = tail.find("?") ?? tail.len()
+    let hash_at = tail.find("#") ?? tail.len()
+    let suffix_at = std.num.min(query_at, hash_at)
+    let path_raw = tail[0..suffix_at].clone()
+    let suffix = tail[suffix_at..tail.len()].clone()
+    let path = if path_raw.is_empty() {
+        "/"
+    } else if path_raw.starts_with("/") {
+        path_raw
+    } else {
+        let with_slash = "/"
+        with_slash.push(path_raw)
+        move with_slash
+    }
+    let path_norm = edit_actions_url_normalize_path(path)
+    let out = "${scheme}://${authority}${path_norm}"
+    out.push(suffix)
+    .Some(move out)
+}

@@ -1,0 +1,33 @@
+--- a/pkg/ui/web/surface.blood
++++ b/pkg/ui/web/surface.blood
+@@ -534,6 +534,22 @@
+     draw: |A, mut ui.View<Msg>| -> () from { draw },
+     on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { s, on },
+ ) -> FrameHeader {
++    s.step_with_text(mut app, now_ns, kind, mods, a, b, ui.OutlineText {}, draw, on)
++}
++
++/// Drive one web frame using application-provided text measurement.
++pub fn Surface.step_with_text<A, T: ui.engine.TextSystem, Msg: std.Clone + std.Storable>(
++    mut s: Surface<Msg>,
++    mut app: A,
++    now_ns: u64,
++    kind: u32,
++    mods: u32,
++    a: i32,
++    b: i32,
++    text: T,
++    draw: |A, mut ui.View<Msg>| -> () from { draw },
++    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { s, on },
++) -> FrameHeader {
+     let snap = begin_step(mut s, now_ns, kind, mods, a, b)
+     let alive = ui.engine.route_event_tick_with(snap.ev, mut s.win, mut app, draw, on)
+     let outcome: StepOutcome = if !alive {
+@@ -545,6 +561,6 @@
+         .Idle
+     }
+     let .Some(changed) = settle_step_event(mut s, snap, outcome) else { return quit_header() }
+-    let _ = s.win.step_with(app, mut s.shell, ui.OutlineText {}, draw)
++    let _ = s.win.step_with(app, mut s.shell, text, draw)
+     finish_step(mut s, changed)
+ }

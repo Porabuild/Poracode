@@ -1,0 +1,340 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum SidebarMenu { Closed, Search, More, Overflow }
+
+pub struct Navigation {
+    pub menu: SidebarMenu = .Closed
+    pub query: str = ""
+    pub done: bool = false
+    pub visible: u64 = 80
+    pub expanded_overlay: bool = false
+    pub skip:u64=0
+    pub project_settings:bool=true
+    pub palette: state.KeyCatalogPalette = state.KeyCatalogPalette {}
+    pub memory: state.SidebarMemoryUiStore = state.sidebar_memory_ui_store_new()
+    pub file_search: state.FileSearchState = state.FileSearchState {}
+    pub conversation_search: state.ConversationSearchState = state.ConversationSearchState {}
+    pub search_jump: state.ConversationJumpController = state.ConversationJumpController {}
+    pub window_session: state.ThreadWindowSession = state.ThreadWindowSession {}
+    pub diagnostics: state.SentryDiagnosticsState = state.SentryDiagnosticsState {}
+    pub perf_diag: state.RendererPerfDiagnostics = state.RendererPerfDiagnostics {}
+    pub chat_header: state.ChatSidebarHeaderState = state.ChatSidebarHeaderState {}
+    pub browser_focus: state.BrowserFocusController = state.BrowserFocusController {}
+    pub sidebar_policy: state.SidebarTransportPolicy = state.SidebarTransportPolicy {}
+}
+
+pub fn sidebar_width(viewport: f32, expanded: bool) -> f32 {
+    if !expanded || viewport < 890.0 { return 48.0 }
+    350.0
+}
+
+pub fn thread_mark(s:Model,mut v: ui.View<Msg>, row: state.Thread, t: poraui.theme.Theme) {
+    let tint=status_ink(s,t,row.tone())
+    if row.starred { draw_icon(mut v,"mark",.Star,16.0,tint,"") }
+    else if row.presentation == "terminal" {terminal_icon(mut v,"mark",row.tone()==.Working,16.0,tint,s.indicator_clock)}
+    else {status_mark(s,mut v,"mark",row.provider,row.tone(),16.0,t)}
+}
+
+fn thread_link(s:Model,mut v:ui.View<Msg>,i:u64,small:bool,position:Option<u64> = .None) {
+    let t=if small {phone_theme(s)} else {page_theme(s)}
+    let row = s.connection.workspace.threads[i]
+    let active = s.page == .Conversation && s.connection.timeline.thread == row.id
+    let bg = if small { poraui.ink(t.surface) } else if active { poraui.ink(sidebar_row_active_color(s)) } else { ui.Color.clear() }
+    let style = if small {mobile_thread_style(s,t,false)} else {ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(poraui.ink(t.default))
+        pressed_bg: .Some(poraui.ink(t.default)), pad: ui.Insets.zero(), radius:6.0
+    }}
+    let m=control_metrics(s,v.width())
+    let (mobile,project_ink)=mobile_thread_inks(s,active)
+    let box=ui.Box {h:.Fixed(if small {m.thread_row_height} else {46.0})}
+    if small {box.style=v.style(mobile_thread_base(s,t))}
+    v.stack_at("thread",position??i,box) { mut v =>
+        v.button_box("open", row.title, .Fill, .Fill, v.style(style), .Thread(i))
+        v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), row.project_name)
+        menu_trigger(mut v, .Thread { id: row.id.clone() }, v.scope_id())
+        v.row("item", ui.Box {
+            h: .Fill, align: .Center, gap: if small { m.thread_row_gap } else { 7.0 }
+            pad: ui.Insets.xy(if small { m.thread_row_pad } else { 7.0 }, if small {8.0} else {3.0}), style: v.style(ui.Style { clip_children: true })
+        }) { mut v =>
+            let renaming = s.thread_rename.thread == row.id
+            if !renaming {v.decorative()}
+            thread_mark(s,mut v, row, t)
+            let height=if small {m.thread_caption_height} else {14.0}
+            v.col("info", ui.Box { gap: if small { 2.0 } else { 3.0 } }) { mut v =>
+                v.row("first", ui.Box { align: .Center, h: .Fixed(if small {height} else {17.0}), gap: 8.0 }) { mut v =>
+                    let face = ui.Font { size_pt: 12.0, explicit_face: true, face: ui.FACE_MEDIUM }
+                    let color=if small {mobile} else if active {t.foreground} else {t.muted}
+                    let ink=ui.Style { font: face, color: .Some(poraui.ink(color)) }
+                    if renaming {thread_rename_field(s,mut v,ink,17.0)}
+                    else {v.text_box("name", row.title, .Fill, .Fixed(17.0), v.style(ink))}
+                    poraui.text(mut v, "age", row.age, t, poraui.Text { size: 10.0, muted: true, width: .Fixed(48.0), align: .Right })
+                }
+                v.row("project", ui.Box {gap:4.0,h:.Fixed(height),align:.Center}) {mut v=>
+                    if small {
+                        v.row("caption",ui.Box {w:.Hug,h:.Fill,gap:4.0,align:.Start}) {mut v=>
+                            thread_project_caption(s,mut v,row.project_slot,row.project,row.project_name,t,project_ink,true)
+                        }
+                    } else {thread_project_caption(s,mut v,row.project_slot,row.project,row.project_name,t,t.muted,false)}
+                    if s.surface != .Desktop {
+                        draw_icon(mut v, "host", .Server, 10.0, t.muted, "")
+                        poraui.text(mut v, "server", s.connection.label, t, poraui.Text { size: 10.0, muted: true, width: .Fixed(90.0) })
+                    }
+                    v.spacer("space", .Fill, .Hug)
+                    let changes = thread_changes(s, row.id)
+                    if !changes.is_empty() {
+                        poraui.text(mut v, "changes", changes, t, poraui.Text { size: 10.0, face: ui.FACE_MEDIUM, color: .Some(t.success) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn thread_rows(s: Model, mut v: ui.View<Msg>, small: bool) {
+    let t = page_theme(s)
+    let threads = s.connection.workspace.threads
+    let search = s.navigation.menu == .Search
+    let count = 0u64
+    for i in 0..threads.len() {
+        let row = threads[i]
+        if row.archived || s.is_auxiliary_thread(row.id) || (!search && !s.workspaces.thread_visible(row,small)) { continue }
+        if search {
+            if !s.navigation.query.is_empty() && !row.search.contains(s.navigation.query) { continue }
+        } else {
+            if row.done != s.navigation.done { continue }
+            if s.mobile_ui.flat_filter is .Some(ids) && !ids.contains(row.project) { continue }
+        }
+        if count == s.navigation.visible {
+            app_button(s,mut v, "more", s.catalog.text("See more"), t, poraui.Button { variant: .Ghost, full_width: true }, .MoreThreads)
+            break
+        }
+        thread_link(s, mut v, i, small)
+        count += 1
+    }
+    if count == 0 {
+        let label = if search { "No results" } else { "No threads yet." }
+        poraui.text(mut v, "empty", s.catalog.text(label), t, poraui.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
+    }
+}
+
+priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
+    let t = page_theme(s)
+    let side = s.appearance_ui.css.view().metrics.rail_side
+    v.col("sidebar", ui.Box { w:.Fixed(48.0),h:.Fill,style:v.style(sidebar_style(s)), pad: ui.Insets { top: if has_inset_chrome(s) {32.0} else {8.0}, bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
+        rail_button(s,mut v,"home",.Home,t,.Home)
+        rail_button(s,mut v,"search",.Search,t,.Navigate(.Search))
+        if s.browser.available(s.connection) {
+            rail_button(s,mut v,"browser",.Browser,t,.Browser(.Toggle(s.browser.target())),
+                RailAppearance {active:s.browser.requested})
+        }
+        if s.surface==.Desktop {
+            rail_button(s,mut v,"terminal",.Terminal,t,.TerminalHub(.ToggleGlobal),
+                RailAppearance {active:s.terminal_hub_open() && s.terminal_hub.tabs.dev.source==.Global})
+        }
+        let draft=s.page==.Draft || (s.surface==.Desktop && s.page==.Start)
+        rail_button(s,mut v,"new",.NewThread,t,.NewThread,RailAppearance {active:draft})
+        v.scroll("threads", ui.Box { h: .Fill, w:.Fixed(32.0), align: .Center, gap:2.0,pad:ui.Insets {top:6.0} }) { mut v =>
+            let visible=0u64
+            for i in 0..s.connection.workspace.threads.len() {
+                if visible>=s.navigation.visible {break}
+                let row = s.connection.workspace.threads[i]
+                if row.status=="inactive" || row.done || row.archived || s.is_auxiliary_thread(row.id) || !s.workspaces.thread_visible(row,false) {continue}
+                visible+=1
+                let active=s.page==.Conversation && row.id==s.connection.timeline.thread
+                v.col_ix(i, ui.Box {w:.Fixed(side)}) {mut v=>
+                    action_with_leading(mut v,"open",row.title,"",t,ActionStyle {
+                        width:side,height:side,label:false,center:true,active,inset:0.0
+                    },.Thread(i)) {mut v=>thread_mark(s,mut v,row,t)}
+                }
+            }
+        }
+        let show_remote=show_remote_access(s)
+        let remote_active=s.page==.Settings && s.directory.active=="remoteAccess"
+        let settings_active=s.page==.Settings && !remote_active
+        let fixed=if s.surface==.Desktop {342.0f32} else {318.0f32}
+        let height=std.f32.max(0.0,v.height()-fixed).to_i64()
+        let budget=state.rail_budget(state.RailInput {
+            middle:.Some(height),threads:s.connection.workspace.threads.len(),
+            items:link_count(s)+(if show_remote {1u64} else {0u64})
+            accounts:s.usage_rail.indices.len(),machines:s.usage_rail.visible && s.usage_rail.remote
+        })
+        quota_rail(s,mut v,.Some(budget))
+        // Preserve the link's keyed path as the rail folds. Each shortcut
+        // keeps its own 32pt hit area on the 36pt pitch.
+        if s.releases.announce {
+            release_link(s,mut v,true)
+            v.spacer("news-gap",.Fixed(1.0),.Fixed(0.0))
+        }
+        let rail_remote=show_remote && !budget.more
+        let link_slots=if rail_remote {
+            budget.count.saturating_sub(1u64)
+        } else {
+            budget.count+(if budget.more {1u64} else {0u64})
+        }
+        pinned_links(s,mut v,true,link_slots)
+        if !s.releases.announce && s.releases.visible() {
+            release_link(s,mut v,true)
+            v.spacer("news-gap",.Fixed(1.0),.Fixed(0.0))
+        }
+        if rail_remote {
+            rail_button(s,mut v,"remote-access",.RemoteAccess,t,.OpenSettingsSection {section:"remoteAccess"},
+                RailAppearance {active:remote_active})
+        }
+        v.spacer("footer-inset",.Fixed(1.0),.Fixed(21.0))
+        rail_button(s,mut v,"settings",.Settings,t,.Settings,RailAppearance {active:settings_active})
+        v.spacer("footer-gap",.Fixed(1.0),.Fixed(0.0))
+        let reveal=if v.width()<890.0 {Msg.ExpandRail} else {Msg.Sidebar}
+        rail_button(s,mut v,"expand",.ShowSidebar,t,move reveal)
+    }
+}
+
+/// The inset top edge and eight points above the first navigation row
+/// belong to the shared sidebar footer. Account for the parent row gap.
+priv fn sidebar_footer_edge(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, gap: f32 = 0.0) {
+    let ink = surface_edge(s, sidebar_color(s), t.foreground, false)
+    v.col("footer-inset", ui.Box { h: .Fixed(9.0 - gap) }) { mut v =>
+        v.rect("edge", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(poraui.ink(ink)) }) })
+    }
+}
+
+pub fn rail(s: Model, mut v: ui.View<Msg>) {
+    let width = sidebar_width(v.width(), s.sidebar)
+    if width == 48.0 { slim_rail(s, mut v); return }
+    expanded_sidebar(s,mut v,width,false)
+}
+
+/// Both desktop widths use the same commands and project rows when the
+/// sidebar is expanded. The overlay has a separate dismiss action.
+fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
+    let t = page_theme(s)
+    v.col("sidebar", ui.Box {
+        w: .Fixed(width), h: .Fill, style: v.style(sidebar_style(s, floating)),
+        pad: ui.Insets { left: 8.0, right: 9.0, bottom: 8.0 }
+    }) { mut v =>
+        let web = s.surface != .Desktop
+        let margin=s.appearance_ui.css.view().metrics.unit
+        let browser=s.browser.available(s.connection)
+        let inset=has_inset_chrome(s) && !floating
+        let pad=if inset {ui.Insets {left:78.0,top:6.0}} else {ui.Insets.zero()}
+        let count=3.0f32+(if browser {1.0} else {0.0})+(if web {0.0} else {2.0})
+        let title_width=s.appearance_ui.css.view().metrics.chrome_wordmark_width
+        let title_space=width-17.0-pad.left-count*30.0
+        v.row("actions",ui.Box {h:.Fixed(32.0),align:.Center,gap:6.0,pad}) {mut v=>
+            if title_space<title_width {
+                header_action(s,mut v,"brand",s.catalog.text("Poracode"),.Builtin(.House),t,false,.Home)
+            } else {brand_control(s,mut v,t,false,.Home)}
+            header_action(s,mut v,"search",s.catalog.text("Search"),.Builtin(.Search),t,false,.Navigate(.Search))
+            header_action(s,mut v,"add",s.catalog.text("Add Project"),.Builtin(.FolderPlus),t,false,.AddProject)
+            let order:Lucide=if !s.side.grouped {.Builtin(.List)} else {match s.mobile_sort {
+                .Updated=>.Builtin(.ArrowDownUp), .Created=>.Builtin(.CalendarClock), .Manual=>.Builtin(.GripVertical)
+            }}
+            header_action(s,mut v,"list",s.catalog.text("List options"),order,t,false,
+                .Side(.Options {button:v.scope_id().child("list").child("action")}))
+            if browser {
+                let name=s.catalog.text(if s.browser.requested {"Hide browser"} else {"Open browser"})
+                header_action(s,mut v,"browser",name,.Builtin(.Globe),t,false,.Browser(.Toggle(s.browser.target())))
+            }
+            if !web {
+                let selected=s.terminal_hub_open() && s.terminal_hub.tabs.dev.source==.Global && !s.browser.requested
+                header_action(s,mut v,"terminal",s.catalog.text("Terminal"),.Builtin(.SquareTerminal),t,false,
+                    .TerminalHub(.ToggleGlobal),.Some(selected))
+            }
+        }
+        let new_active = s.page == .Draft || (s.page == .Start && !web)
+        // Resolve against the opaque sidebar token when native translucency drops alpha below 1.0,
+        // avoiding linear-light GPU blending on the 85% foreground label.
+        let new_ground = control_ground(mut v, poraui.core.rgba32(s.appearance_ui.css.view().paint.sidebar_panel_background))
+        // Two or more projects are needed for a filter to choose between.
+        if s.side.filtered && !s.side.grouped {v.row("filter", ui.Box { h: .Fixed(32.0), gap: 4.0 }) { mut v =>
+            let button = v.scope_id().child("all").child("action")
+            action(mut v, "all", s.catalog.text("Filter by project"), s.side.filter_name, t,
+                ActionStyle { muted: true, icon: .Some(.ListFilter), trailing: .Some(.ChevronsUpDown), expanded: s.context_menu.target is .Filter }, .Side(.Filter { button }))
+            let label = s.catalog.text("New thread")
+            let btn_t = if new_active || v.is_hovered(v.scope_id().child("new").child("action")) { t } else {
+                poraui.theme.Theme { foreground: grouped_ink(poraui.core.with_alpha(t.foreground, 0.85), new_ground), ..t }
+            }
+            action(mut v, "new", label, label, btn_t,
+                ActionStyle { center: true, width: 100.0, inset: 3.0, glyph: 12.0, icon: .Some(.Plus), active: new_active }, .NewThread)
+        }}
+        else if !s.side.grouped {
+            let label=s.catalog.text("New thread")
+            let btn_t = if new_active || v.is_hovered(v.scope_id().child("new").child("action")) { t } else {
+                poraui.theme.Theme { foreground: grouped_ink(poraui.core.with_alpha(t.foreground, 0.85), new_ground), ..t }
+            }
+            action(mut v,"new",label,label,btn_t,ActionStyle {icon:.Some(.Plus),glyph:14.0,active:new_active},.NewThread)
+        }
+        side_list(s,mut v)
+        quota_rail(s,mut v,.None)
+        v.spacer("footer-margin",.Hug,.Fixed(margin))
+        sidebar_footer_edge(s, mut v, t)
+        let entry=sidebar_entry(s,ActionStyle {})
+        let actions=chrome_row_theme(s,t,true)
+        let short=v.height()<500.0
+        if short || s.workspaces_ui.footer_compact {
+            compact_footer(s,mut v,width-17.0,short,floating)
+            return
+        }
+        workspace_switcher(s, mut v, false)
+        if s.workspaces.filter.names.len()>1 {v.spacer("workspace-gap",.Hug,.Fixed(margin))}
+        let room=std.f32.max(1.0,std.f32.floor((v.height()-341.0)/36.0)).to_u64()
+        release_link(s,mut v,false)
+        if s.releases.visible() {v.spacer("release-gap",.Hug,.Fixed(margin))}
+        pinned_links(s,mut v,false,room)
+        let show_remote=show_remote_access(s)
+        let remote_active=s.page==.Settings && s.directory.active=="remoteAccess"
+        let settings_active=s.page==.Settings && !remote_active
+        if show_remote {
+            v.row("settings-row",ui.Box {h:.Fixed(32.0),gap:4.0,align:.Center}) {mut v=>
+                action(mut v,"settings",s.catalog.text("Settings"),s.catalog.text("Settings"),actions,
+                    ActionStyle {icon:.Some(.Settings2),active:settings_active,..entry},.Settings)
+                rail_button(s,mut v,"remote-access",.RemoteAccess,t,.OpenSettingsSection {section:"remoteAccess"},
+                    RailAppearance {active:remote_active})
+            }
+        } else {
+            action(mut v,"settings",s.catalog.text("Settings"),s.catalog.text("Settings"),actions,
+                ActionStyle {icon:.Some(.Settings2),active:settings_active,..entry},.Settings)
+        }
+        v.spacer("bottom-gap",.Hug,.Fixed(margin))
+        v.row("bottom",ui.Box {h:.Fixed(32.0),gap:4.0,align:.Center}) {mut v=>
+            action(mut v, "hide", s.catalog.text("Hide sidebar"), s.catalog.text("Hide sidebar"), actions,
+                ActionStyle {icon:.Some(.PanelLeftClose),..entry}, if floating {.Dismiss} else {.Sidebar})
+            rail_button(s,mut v,"feedback",.Feedback,t,.Feedback(.Open))
+            rail_button(s,mut v,"collapse",.CollapseFooter,t,.Workspaces(.ToggleFooter))
+        }
+    }
+}
+
+/// A short expanded sidebar has a horizontal footer. The standalone
+/// vertical rail keeps its own thread, account and shortcut budget.
+priv fn compact_footer(s:Model,mut v:ui.View<Msg>,width:f32,forced:bool,floating:bool) {
+    let t=page_theme(s)
+    let side=s.appearance_ui.css.view().metrics.rail_side
+    let gap=s.appearance_ui.css.view().metrics.unit
+    let show_remote=show_remote_access(s)
+    let remote_active=s.page==.Settings && s.directory.active=="remoteAccess"
+    let settings_active=s.page==.Settings && !remote_active
+    let slots=std.f32.floor(std.f32.max(0.0,width+gap)/(side+gap)).to_u64()
+    let reserved=3u64+(if forced {0u64} else {1u64})+(if show_remote {1u64} else {0u64})+
+        (if s.workspaces.filter.names.len()>1 {1u64} else {0u64})+
+        (if s.releases.visible() {1u64} else {0u64})
+    let room=slots.saturating_sub(reserved)
+    v.row("footer",ui.Box {h:.Fixed(side),gap,align:.Center}) {mut v=>
+        chrome_nav_row(s,mut v,"hide",s.catalog.text("Hide sidebar"),"",t,ActionStyle {
+            width:side,height:side,glyph:16.0,inset:0.0,icon:.Some(.PanelLeftClose),label:false,center:true,muted:true
+        },true,if floating {.Dismiss} else {.Sidebar})
+        workspace_switcher(s,mut v,true)
+        release_link(s,mut v,true)
+        pinned_links(s,mut v,true,room)
+        rail_button(s,mut v,"settings",.Settings,t,.Settings,RailAppearance {active:settings_active})
+        if show_remote {
+            rail_button(s,mut v,"remote-access",.RemoteAccess,t,.OpenSettingsSection {section:"remoteAccess"},
+                RailAppearance {active:remote_active})
+        }
+        rail_button(s,mut v,"feedback",.Feedback,t,.Feedback(.Open))
+        if !forced {
+            v.spacer("space",.Fill,.Hug)
+            rail_button(s,mut v,"expand",.ExpandFooter,t,.Workspaces(.ToggleFooter))
+        }
+    }
+}

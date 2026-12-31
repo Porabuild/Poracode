@@ -1,0 +1,139 @@
+namespace protocol
+
+/// Schema-versioned host declaration that an existing GUI thread was retargeted
+/// in place to another provider. The payload names the target owner and config
+/// only; shared code never branches on a provider identity.
+pub const RUNTIME_SWITCH_EVENT_TYPE: str = "thread-provider-switch"
+pub const RUNTIME_SWITCH_SCHEMA_VERSION: u64 = 1
+pub const RUNTIME_SWITCH_MAX_EVENT_BYTES: u64 = 1048576
+
+pub struct RuntimeSwitchProvider {
+    pub from_agent_kind: str = ""
+    pub handoff_item_id: str = ""
+    pub context_strategy: str = ""
+    pub previous_status: str = ""
+    pub has_previous_status: bool = false
+}
+
+pub struct RuntimeSwitchEvent {
+    pub schema_version: u64 = 0
+    pub thread_id: str = ""
+    pub agent_kind: str = ""
+    pub agent_instance_id: str = ""
+    pub config: str = "{}"
+    pub presentation: str = "gui"
+    pub provider_switch: RuntimeSwitchProvider = RuntimeSwitchProvider {}
+}
+
+pub fn runtime_switch_context_strategy_valid(value: str) -> bool {
+    value == "thread-transcript" || value == "context-file"
+}
+
+pub fn runtime_switch_status_valid(value: str) -> bool {
+    value == "inactive" || value == "launching" || value == "working" || value == "idle" ||
+        value == "finished" || value == "needs_approval" || value == "needs_reply" ||
+        value == "error"
+}
+
+priv fn runtime_switch_instance_valid(value: str) -> bool {
+    if value.is_empty() || utf16_len(value) > 120 { return false }
+    let first = value.byte(0)
+    if !(std.text.is_ascii_alpha(first) || std.text.is_ascii_digit(first)) { return false }
+    for i in 1..value.len() {
+        let ch = value.byte(i)
+        if std.text.is_ascii_alpha(ch) || std.text.is_ascii_digit(ch) ||
+            ch == 95 || ch == 45 || ch == 58 || ch == 46 { continue }
+        return false
+    }
+    true
+}
+
+priv fn runtime_switch_config_check(raw: str) -> bool fails { std.json.Bad } {
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return false }
+    let .Some(model) = row.get_field("model")? else { return false }
+    if !(model.kind()? is .Str) { return false }
+    !model.as_str()?.is_empty()
+}
+
+pub fn runtime_switch_config_valid(raw: str) -> bool {
+    let result: Option<bool> = try runtime_switch_config_check(raw)
+    result ?? false
+}
+
+pub fn runtime_switch_event_valid(event: RuntimeSwitchEvent) -> bool {
+    if event.schema_version != RUNTIME_SWITCH_SCHEMA_VERSION || event.thread_id.is_empty() ||
+        event.agent_kind.is_empty() || event.presentation != "gui" ||
+        event.provider_switch.from_agent_kind.is_empty() { return false }
+    if !event.agent_instance_id.is_empty() &&
+        !runtime_switch_instance_valid(event.agent_instance_id) { return false }
+    if !runtime_switch_config_valid(event.config) { return false }
+    if !event.provider_switch.context_strategy.is_empty() &&
+        !runtime_switch_context_strategy_valid(event.provider_switch.context_strategy) {
+        return false
+    }
+    if event.provider_switch.has_previous_status {
+        if !runtime_switch_status_valid(event.provider_switch.previous_status) { return false }
+    } else if !event.provider_switch.previous_status.is_empty() { return false }
+    true
+}
+
+/// Parse the full host event JSON text. Rejects missing/future schema versions,
+/// non-GUI switches, empty identities, a malformed config, and any attempt to
+/// carry a previous session reference alongside a provider switch.
+pub fn runtime_switch_event_parse(text: str) -> RuntimeSwitchEvent fails { std.json.Bad, Rejection } {
+    if text.len() > RUNTIME_SWITCH_MAX_EVENT_BYTES { fail .Limit }
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    if required(root, "type")? != RUNTIME_SWITCH_EVENT_TYPE { fail .Invalid }
+    let version = root.field("schemaVersion")?.as_u64()?
+    if version != RUNTIME_SWITCH_SCHEMA_VERSION { fail .Version }
+    let thread_id = required(root, "threadId")?
+    let agent_kind = required(root, "agentKind")?
+    if agent_kind.len() > 128 { fail .Invalid }
+    let agent_instance_id = ""
+    if root.get_field("agentInstanceId")? is .Some(value) {
+        if !(value.kind()? is .Str) { fail .Invalid }
+        let instance = value.as_str()?
+        if !runtime_switch_instance_valid(instance) { fail .Invalid }
+        agent_instance_id = move instance
+    }
+    let config_field = root.field("config")?
+    if !(config_field.kind()? is .Object) { fail .Invalid }
+    let config = field_json(root, "config")?
+    let presentation = required(root, "presentationMode")?
+    if presentation != "gui" { fail .Invalid }
+    let switch_row = root.field("providerSwitch")?
+    if !(switch_row.kind()? is .Object) { fail .Invalid }
+    let provider = RuntimeSwitchProvider {
+        from_agent_kind: required(switch_row, "fromAgentKind")?
+    }
+    if switch_row.get_field("handoffItemId")? is .Some(value) {
+        if !(value.kind()? is .Str) { fail .Invalid }
+        let handoff = value.as_str()?
+        if handoff.is_empty() { fail .Invalid }
+        provider.handoff_item_id = move handoff
+    }
+    if switch_row.get_field("contextStrategy")? is .Some(value) {
+        if !(value.kind()? is .Str) { fail .Invalid }
+        let strategy = value.as_str()?
+        if !runtime_switch_context_strategy_valid(strategy) { fail .Invalid }
+        provider.context_strategy = move strategy
+    }
+    if switch_row.get_field("previousStatus")? is .Some(value) {
+        if !(value.kind()? is .Str) { fail .Invalid }
+        let previous = value.as_str()?
+        if !runtime_switch_status_valid(previous) { fail .Invalid }
+        provider.previous_status = move previous
+        provider.has_previous_status = true
+    }
+    if root.get_field("sessionRef")? is .Some(value) {
+        if !(value.kind()? is .Null) { fail .Invalid }
+    }
+    let event = RuntimeSwitchEvent {
+        schema_version: version, thread_id, agent_kind, agent_instance_id,
+        config, presentation, provider_switch: provider.clone()
+    }
+    if !runtime_switch_event_valid(event) { fail .Invalid }
+    move event
+}

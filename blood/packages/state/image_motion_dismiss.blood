@@ -1,0 +1,272 @@
+namespace state
+
+/// Dismiss phases mirrored to the dialog's `data-dismiss` attribute.
+@derive(Copy, Eq)
+pub enum ImageMotionDismissPhase { Idle, Dragging, Settling, Closing }
+
+/// What a pending dismiss settle will do when it finishes.
+@derive(Copy, Eq)
+pub enum ImageMotionDismissSettleKind { Close, SnapBack }
+
+@derive(Copy, Eq)
+pub struct ImageMotionDismissPending {
+    pub token: u64 = 0,
+    pub kind: ImageMotionDismissSettleKind = .SnapBack
+}
+
+/// Numeric replacement for the dismiss custom properties: the image's offset
+/// and scale, backdrop and chrome opacity, and the transition that drives them.
+@derive(Copy, Eq)
+pub struct ImageMotionDismissFrame {
+    pub y: f64 = 0.0
+    pub scale: f64 = 1.0
+    pub backdrop_opacity: f64 = 1.0
+    pub chrome_opacity: f64 = 1.0
+    pub duration_ms: f64 = 0.0
+    pub easing: ImageMotionEasingMode = .Linear
+}
+
+/// Environment flags for a dismiss release.
+@derive(Copy, Eq)
+pub struct ImageMotionDismissReleaseOptions {
+    pub reduced_motion: bool = false,
+    pub has_confirm: bool = false,
+}
+
+/// Result of releasing a dismiss drag.
+@derive(Copy, Eq)
+pub struct ImageMotionDismissRelease {
+    /// The release closes the lightbox (now under reduced motion, or when the
+    /// close settle's transition/timer ends otherwise).
+    pub accepted: bool = false,
+    /// The close callback runs in this call (reduced motion).
+    pub close_now: bool = false,
+    /// A close settle was armed; the close callback runs when it ends.
+    pub close_deferred: bool = false,
+    /// The caller's confirm handler runs instead of closing.
+    pub confirm: bool = false
+}
+
+/// Swipe-down-to-close state. A drag writes its frame on every sample without
+/// changing render revision; only arming a settle bumps `render_revision`.
+pub struct ImageMotionDismiss {
+    pub page_key: str = ""
+    pub phase: ImageMotionDismissPhase = .Idle
+    /// Displayed offset at the latest drag sample; a cancel settles from here.
+    pub offset: f64 = 0.0
+    /// Dialog height at the latest drag sample.
+    pub height: f64 = 0.0
+    /// False at rest: the attribute and all custom properties are absent.
+    pub frame_active: bool = false
+    pub frame: ImageMotionDismissFrame = ImageMotionDismissFrame {}
+    pub settle_token: u64 = 0
+    pub settle_since_ms: f64 = 0.0
+    pub pending: Option<ImageMotionDismissPending> = .None
+    pub render_revision: u64 = 0
+}
+
+/// Initial dismiss state at rest for `page_key`.
+pub fn image_motion_dismiss_initial(page_key: str) -> ImageMotionDismiss {
+    ImageMotionDismiss { page_key: page_key.clone() }
+}
+
+/// Transition duration text for the dismiss frame, in milliseconds.
+pub fn image_motion_dismiss_duration_text(frame: ImageMotionDismissFrame) -> str {
+    "${protocol.number_label(frame.duration_ms)}ms"
+}
+
+/// CSS easing text for the dismiss frame.
+pub fn image_motion_dismiss_easing_text(frame: ImageMotionDismissFrame) -> str {
+    image_motion_easing_text(frame.easing)
+}
+
+/// Whether a dragging, settling or closing frame is currently written.
+pub fn image_motion_dismiss_frame_active(dismiss: ImageMotionDismiss) -> bool {
+    dismiss.frame_active
+}
+
+priv fn image_motion_dismiss_rest_now(mut dismiss: ImageMotionDismiss) {
+    dismiss.pending = .None
+    dismiss.phase = .Idle
+    dismiss.offset = 0.0
+    dismiss.frame_active = false
+    dismiss.frame = ImageMotionDismissFrame {}
+}
+
+priv fn image_motion_dismiss_snap_back(
+    mut dismiss: ImageMotionDismiss,
+    from_offset: f64,
+    now_ms: f64,
+    reduced_motion: bool,
+) {
+    if reduced_motion || std.f64.abs(from_offset) < IMAGE_MOTION_SETTLE_MIN_TRAVEL_PX {
+        image_motion_dismiss_rest_now(mut dismiss)
+        return
+    }
+    dismiss.settle_token += 1
+    dismiss.pending = .Some(ImageMotionDismissPending {
+        token: dismiss.settle_token,
+        kind: .SnapBack,
+    })
+    dismiss.phase = .Settling
+    dismiss.frame_active = true
+    dismiss.frame = ImageMotionDismissFrame {
+        y: 0.0,
+        scale: 1.0,
+        backdrop_opacity: 1.0,
+        chrome_opacity: 1.0,
+        duration_ms: DISMISS_SNAP_BACK_MS.to_f64(),
+        easing: .SnapBack,
+    }
+    dismiss.settle_since_ms = now_ms
+    dismiss.render_revision += 1
+}
+
+/// Follows the finger for a raw vertical drag of `dy` in a viewport `height`
+/// tall. The frame follows the finger downward, stretches upward at a quarter
+/// rate capped at 48 px, shrinks and fades; a close already committed ignores
+/// new drags.
+pub fn image_motion_dismiss_drag(
+    mut dismiss: ImageMotionDismiss,
+    dy: f64,
+    height: f64,
+) {
+    if dismiss.phase == .Closing { return }
+    if !(height > 0.0) { return }
+    if dismiss.phase != .Dragging {
+        // A drag that starts over a snap-back takes it over.
+        dismiss.pending = .None
+        dismiss.phase = .Dragging
+    }
+    dismiss.height = height
+    let offset = dismiss_offset(dy)
+    dismiss.offset = offset
+    let visuals = dismiss_visuals(dismiss_progress(offset, height))
+    dismiss.frame_active = true
+    dismiss.frame = ImageMotionDismissFrame {
+        y: offset,
+        scale: visuals.scale,
+        backdrop_opacity: visuals.backdrop_opacity,
+        chrome_opacity: visuals.chrome_opacity,
+        duration_ms: 0.0,
+        easing: .Linear,
+    }
+}
+
+/// Releases a drag of raw `dy` at downward `velocity` (px/ms). A commit closes
+/// (or asks the caller's confirm handler when `has_confirm` is set); a fizzled
+/// release snaps back. Reduced motion closes immediately without moving the
+/// frame to its off-screen end.
+pub fn image_motion_dismiss_release(
+    mut dismiss: ImageMotionDismiss,
+    dy: f64,
+    velocity: f64,
+    now_ms: f64,
+    options: ImageMotionDismissReleaseOptions,
+) -> ImageMotionDismissRelease {
+    let reduced_motion = options.reduced_motion
+    let has_confirm = options.has_confirm
+    if dismiss.phase != .Dragging { return ImageMotionDismissRelease {} }
+    let offset = dismiss_offset(dy)
+    if !should_commit_dismiss(offset, velocity, dismiss.height) {
+        image_motion_dismiss_snap_back(mut dismiss, offset, now_ms, reduced_motion)
+        return ImageMotionDismissRelease {}
+    }
+    if has_confirm {
+        image_motion_dismiss_snap_back(mut dismiss, offset, now_ms, reduced_motion)
+        return ImageMotionDismissRelease { confirm: true }
+    }
+    if reduced_motion {
+        dismiss.pending = .None
+        dismiss.phase = .Closing
+        return ImageMotionDismissRelease {
+            accepted: true,
+            close_now: true,
+        }
+    }
+    dismiss.settle_token += 1
+    dismiss.pending = .Some(ImageMotionDismissPending {
+        token: dismiss.settle_token,
+        kind: .Close,
+    })
+    dismiss.phase = .Closing
+    dismiss.frame_active = true
+    let visuals = dismiss_visuals(1.0)
+    dismiss.frame = ImageMotionDismissFrame {
+        y: dismiss.height,
+        scale: visuals.scale,
+        backdrop_opacity: 0.0,
+        chrome_opacity: 0.0,
+        duration_ms: DISMISS_CLOSE_MS.to_f64(),
+        easing: .Commit,
+    }
+    dismiss.settle_since_ms = now_ms
+    dismiss.render_revision += 1
+    ImageMotionDismissRelease { accepted: true, close_deferred: true }
+}
+
+/// Abandons a drag (second finger, cancel, lost capture): snap back from the
+/// last displayed offset.
+pub fn image_motion_dismiss_cancel(
+    mut dismiss: ImageMotionDismiss,
+    now_ms: f64,
+    reduced_motion: bool,
+) {
+    if dismiss.phase != .Dragging { return }
+    let from_offset = dismiss.offset
+    image_motion_dismiss_snap_back(mut dismiss, from_offset, now_ms, reduced_motion)
+}
+
+priv fn image_motion_dismiss_finish(
+    mut dismiss: ImageMotionDismiss,
+    token: u64,
+) -> bool {
+    let .Some(pending) = dismiss.pending else { return false }
+    if pending.token != token { return false }
+    dismiss.pending = .None
+    if pending.kind == .Close {
+        // A closed lightbox keeps its final frame until the caller unmounts it.
+        return true
+    }
+    image_motion_dismiss_rest_now(mut dismiss)
+    false
+}
+
+/// The dialog's own backdrop transition ended. Only the dialog's
+/// `background-color` transition counts; other transitions and bubbled
+/// transitions are ignored. Returns true when the pending close should call
+/// its close callback now.
+pub fn image_motion_dismiss_transition_end(
+    mut dismiss: ImageMotionDismiss,
+    self_target: bool,
+    property: str,
+) -> bool {
+    if !self_target || property != "background-color" { return false }
+    let .Some(pending) = dismiss.pending else { return false }
+    image_motion_dismiss_finish(mut dismiss, pending.token)
+}
+
+/// Fallback timer for a settle whose transition never ends. Stale tokens and
+/// early callbacks do nothing; a due callback completes the settle once.
+pub fn image_motion_dismiss_timeout(
+    mut dismiss: ImageMotionDismiss,
+    token: u64,
+    now_ms: f64,
+) -> bool {
+    let .Some(pending) = dismiss.pending else { return false }
+    if pending.token != token { return false }
+    if !(now_ms >= dismiss.settle_since_ms + IMAGE_MOTION_SETTLE_FALLBACK_MS) { return false }
+    image_motion_dismiss_finish(mut dismiss, token)
+}
+
+/// The open page changed. A committed close survives; a drag or snap-back is
+/// abandoned at rest so a later transition or timer cannot close the lightbox.
+pub fn image_motion_dismiss_page_changed(
+    mut dismiss: ImageMotionDismiss,
+    page_key: str,
+) {
+    if dismiss.page_key == page_key { return }
+    dismiss.page_key = page_key.clone()
+    if dismiss.phase == .Closing { return }
+    image_motion_dismiss_rest_now(mut dismiss)
+}

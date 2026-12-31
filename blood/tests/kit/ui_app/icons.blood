@@ -1,0 +1,65 @@
+namespace ui_app
+
+priv fn strip_symbol(row:u64,column:u64) -> Option<Lucide> {
+    match row {
+        0=>Lucide.parse(["Plus","Plus","Plus","Plus","Plus","Plus","Sparkles","Settings2"][column])
+        1=>Lucide.parse(["Plus","Sparkles","X","QrCode","CalendarClock","FolderGit2","Globe","SquareTerminal"][column])
+        2=>Lucide.parse(["PanelLeftClose","PanelLeftOpen","PanelRightClose","PanelRightOpen","PanelsTopLeft","Minimize2","AudioLines","FileDiff"][column])
+        3=>Lucide.parse(["FileCode2","GitPullRequestClosed","GitPullRequestDraft","GitBranchPlus","GitBranchMinus","MonitorSmartphone","PinOff","PowerOff"][column])
+        _=>Lucide.parse(["Webhook","SearchCode","SquareArrowOutUpRight","Flame","Waves","CircleCheck","ArrowDown","House"][column])
+    }
+}
+
+fn kit_chrome(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    match s.kit.spec.variant {
+        "main"=>kit_chrome_main(s,mut v,t)
+        "indicators"=>kit_indicators(s,mut v,t)
+        "filemarks"=>kit_filemarks(s,mut v,t)
+        "artmarks"=>kit_artmarks(s,mut v,t)
+        "icons"=>kit_icon_strip(s,mut v,t)
+        "projects"|"colorful"=>kit_projects(s,mut v,t)
+        _=>()
+    }
+}
+
+fn kit_icon_strip(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let p=s.appearance_ui.css.view().paint
+    let m=s.appearance_ui.css.view().metrics
+    let step=m.unit*10.0
+    let size=m.unit*6.0
+    let weight=[1.5f32,1.75,2.0,2.5,3.0,4.0,1.75,2.0]
+    v.col("icons",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center}) {mut v=>
+        for row in 0..5u64 {
+            let ink=if row==1 {poraui.core.with_alpha(t.muted,poraui.core.rgba32(p.icon_button_subtle).a)}
+                else if row==4 {t.muted} else {t.foreground}
+            v.row_ix(row,ui.Box {w:.Hug,h:.Fixed(step),align:.Center}) {mut v=>
+                for column in 0..8u64 {
+                    let .Some(mark)=strip_symbol(row,column) else {continue}
+                    v.row_ix(column,ui.Box {w:.Fixed(step),h:.Fill,justify:.Center,align:.Center}) {mut v=>
+                        draw_lucide(mut v,"icon",mark,size,ink,"",if row==0 {weight[column]} else {2.0})
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "isolated kit draws every icon slot on a fixed grid and keeps the crossing and stroke controls distinct" {
+    let model=new(.Browser,true)
+    assert model.kit_open(KitSpec {scene:"kit-chrome",variant:"icons"},390.0)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    let decl=h.scene.slab.v.decl
+    assert decl.canvases.len()==40
+    for i in 0..40u64 {
+        let rec=decl.canvases[i]
+        assert rec.dropped==0 && rec.to>rec.from
+        let box=h.scene.rect_of(decl.id[rec.node.to_u64()])
+        let .Some(area)=box else {assert false;return}
+        assert area.w==24.0 && area.h==24.0 && area.x>=0.0 && area.x+area.w<=390.0
+        if i<6 {
+            let widths=[1.5f32,1.75,2.0,2.5,3.0,4.0]
+            assert std.simd.f32x4.to_array(decl.strokes[rec.from.to_u64()].end_w)[2]*2.0==widths[i]
+        }
+    }
+}

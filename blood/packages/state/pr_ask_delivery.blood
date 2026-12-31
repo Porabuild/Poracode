@@ -1,0 +1,358 @@
+namespace state
+
+priv fn pr_ask_delivery_index(s: PrAskSession, key: str) -> Option<u64> {
+    for i in 0..s.deliveries.len() {
+        if s.deliveries[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn pr_ask_remove_delivery(mut s: PrAskSession, key: str) {
+    let index = pr_ask_delivery_index(s, key)
+    match index {
+        .Some(i) => { let _ = s.deliveries.try_remove(i) }
+        .None => ()
+    }
+}
+
+priv fn pr_ask_push_notice(mut s: PrAskSession, kind: str, code: str, detail: str) {
+    s.notices.push(PrAskNotice { kind: kind.clone(), code: code.clone(), detail: detail.clone() })
+}
+
+priv fn pr_ask_push_outcome(mut s: PrAskSession, seq: u64, key: str, accepted: bool,
+    uncertain: bool, message: str, code: str, thread_id: str) {
+    s.outcomes.push(PrAskOutcome {
+        seq, key: key.clone(), accepted, uncertain, message: message.clone(),
+        code: code.clone(), thread_id: thread_id.clone()
+    })
+    while s.outcomes.len() > 128 { let _ = s.outcomes.try_remove(0) }
+}
+
+pub fn pr_ask_outcome(s: PrAskSession, seq: u64) -> Option<PrAskOutcome> {
+    for i in 0..s.outcomes.len() {
+        if s.outcomes[i].seq == seq { return .Some(s.outcomes[i].clone()) }
+    }
+    .None
+}
+
+pub fn pr_ask_last_outcome(s: PrAskSession) -> Option<PrAskOutcome> {
+    if s.outcomes.is_empty() { return .None }
+    .Some(s.outcomes[s.outcomes.len() - 1].clone())
+}
+
+pub fn pr_ask_take_notices(mut s: PrAskSession) -> Vec<PrAskNotice> {
+    std.mem.replace(mut s.notices,[])
+}
+
+pub fn pr_ask_take_effects(mut s: PrAskSession) -> PrAskEffects {
+    let taken = s.effects.clone()
+    s.effects = PrAskEffects {}
+    move taken
+}
+
+pub fn pr_ask_clear_effects(mut s: PrAskSession) {
+    s.effects = PrAskEffects {}
+}
+
+priv fn pr_ask_refresh(mut s: PrAskSession, c: Connection) {
+    let key = ""
+    if s.scope is .Some(scope) {
+        key = protocol.pr_ask_chat_key(scope.project_id, scope.source, scope.pr_number)
+    }
+    s.key = key.clone()
+    let available = false
+    if s.scope is .Some(scope) {
+        let project_exists = c.workspace.projects.any { p => p.id == scope.project_id }
+        available = project_exists && s.selection is .Some(_) && s.reachable
+    }
+    s.available = available
+    s.open = !key.is_empty() && s.open_key == key
+    let thread_id = ""
+    let entry = pr_ask_thread_lookup(s, key)
+    if entry is .Some(item) {
+        if pr_ask_thread_exists(s, c, item.thread_id) { thread_id = item.thread_id.clone() }
+    }
+    s.thread_id = thread_id.clone()
+    let starting = false
+    let error: Option<PrAskFailure> = .None
+    let delivery_index = pr_ask_delivery_index(s, key)
+    if delivery_index is .Some(index) {
+        let delivery = s.deliveries[index].clone()
+        if delivery.phase == "starting" {
+            starting = true
+        } else if delivery.phase == "failed" {
+            error = .Some(PrAskFailure {
+                message: delivery.message.clone(), code: delivery.code.clone(), uncertain: delivery.uncertain
+            })
+        }
+    }
+    s.starting = starting
+    s.error = error
+    let draft = ""
+    for item in s.drafts {
+        if item.key == key { draft = item.value.clone(); break }
+    }
+    s.draft = draft
+    let busy = false
+    if !thread_id.is_empty() {
+        let status = pr_ask_effective_status(s, c, thread_id)
+        busy = status == "working" || status == "launching"
+    }
+    s.busy = busy
+    pr_ask_update_retention(mut s, c)
+}
+
+/// Bind the session to the current review, resolved agent, reachability and
+/// review data. Call on every client reconcile before reading projections.
+pub fn pr_ask_sync(mut s: PrAskSession, c: Connection, scope: Option<PrAskScope>,
+    selection: Option<protocol.PrAskAgentSelection>, reachable: bool, review: PrAskReviewData) {
+    if !s.host.is_empty() && !pr_ask_binding_matches(s.host,s.epoch,s.client,s.endpoint,c) {
+        // A forge/project/number key is only unique inside one pairing.
+        // On recovery retain unsent text and keep only threads confirmed
+        // by the new snapshot. Never replay a launch ticket after a reset.
+        let same=s.host==c.host_id && s.client==c.nonce && s.endpoint==c.endpoint
+        let fresh=PrAskSession {revision:s.revision+1,next_seq:s.next_seq}
+        if same {
+            fresh.open_key=move s.open_key
+            fresh.drafts=move s.drafts
+            for entry in s.threads {
+                if pr_ask_host_thread(c,entry.thread_id).is_some() {
+                    let confirmed=entry.clone()
+                    confirmed.host_seen=true
+                    fresh.threads.push(move confirmed)
+                }
+            }
+        }
+        s=move fresh
+    }
+    s.host = c.host_id.clone()
+    s.epoch = c.epoch
+    s.client = c.nonce.clone()
+    s.endpoint = c.endpoint.clone()
+    s.scope = scope.clone()
+    s.selection = selection.clone()
+    s.reachable = reachable
+    s.review = review.clone()
+    pr_ask_reconcile_threads(mut s, c)
+    pr_ask_refresh(mut s, c)
+    s.revision += 1
+}
+
+/// Open or close the chat panel for the current review.
+pub fn pr_ask_set_open(mut s: PrAskSession, open: bool) {
+    s.open_key = if open && !s.key.is_empty() { s.key.clone() } else { "" }
+    s.open = open && !s.key.is_empty() && s.open_key == s.key
+    s.revision += 1
+}
+
+/// Keep the unsent question per review in a 20-review LRU; empty removes it.
+pub fn pr_ask_set_draft(mut s: PrAskSession, value: str) {
+    if s.key.is_empty() { return }
+    pr_ask_draft_store(mut s, s.key.clone(), value)
+    s.draft = value.clone()
+    s.revision += 1
+}
+
+priv fn pr_ask_deliver(mut s: PrAskSession, mut c: Connection, key: str, question: str,
+    context: Option<str>, retry_prompt: Option<str>, seq: u64) -> PrAskAction {
+    let scope_opt = s.scope.clone()
+    let .Some(scope) = scope_opt else {
+        pr_ask_push_outcome(mut s, seq, key, false, false, "No review is open.", "unavailable", "")
+        return PrAskAction { started: false, seq, reason: "unavailable" }
+    }
+    let project_index = c.workspace.projects.find_index { p => p.id == scope.project_id }
+    let .Some(p_index) = project_index else {
+        pr_ask_push_outcome(mut s, seq, key, false, false, "Project is no longer available.", "unavailable", "")
+        return PrAskAction { started: false, seq, reason: "unavailable" }
+    }
+    let project = c.workspace.projects[p_index].clone()
+    let selection_opt = s.selection.clone()
+    let .Some(selection) = selection_opt else {
+        pr_ask_push_outcome(mut s, seq, key, false, false, "No agent can start a chat.", "unavailable", "")
+        return PrAskAction { started: false, seq, reason: "unavailable" }
+    }
+    pr_ask_reconcile_threads(mut s, c)
+    let entry_opt = pr_ask_thread_lookup(s, key)
+    let existing_id = ""
+    let existing_launched = false
+    if entry_opt is .Some(entry) {
+        if pr_ask_thread_exists(s, c, entry.thread_id) {
+            existing_id = entry.thread_id.clone()
+            existing_launched = entry.launched
+        } else {
+            pr_ask_thread_forget(mut s, key)
+            let _ = pr_ask_book_remove(mut s.book, entry.thread_id)
+        }
+    }
+    if !existing_id.is_empty() && existing_launched {
+        let status = pr_ask_effective_status(s, c, existing_id)
+        if status == "working" || status == "launching" {
+            pr_ask_push_notice(mut s, "warning", "agent_busy", "")
+            pr_ask_push_outcome(mut s, seq, key, false, false, "The agent is still answering.", "busy", existing_id)
+            return PrAskAction { started: false, seq, reason: "busy" }
+        }
+        let row_project = pr_ask_effective_project(s, c, existing_id)
+        let project_exists = c.workspace.projects.any { p => p.id == row_project }
+        if !project_exists {
+            pr_ask_push_notice(mut s, "danger", "thread_unavailable", "")
+            pr_ask_push_outcome(mut s, seq, key, false, false, "The chat thread is no longer available.", "thread_unavailable", existing_id)
+            return PrAskAction { started: false, seq, reason: "thread_unavailable" }
+        }
+        pr_ask_remove_delivery(mut s, key)
+        let context_text = (context ?? "").clone()
+        let prompt_text = protocol.pr_ask_build_follow_up(question, context_text)
+        let config = pr_ask_effective_config(s, c, existing_id)
+        let message_id = c.identity("message")
+        let body = protocol.side_chat_send_payload(config, prompt_text, Vec.new<protocol.PromptSegment>(), false, "", message_id)
+        let path = "/api/threads/${protocol.encode_param(existing_id)}/send"
+        let issued: Option<u64> = try c.request_json("thread-send", Command { path: move path, body: move body })
+        let .Some(token) = issued else {
+            let detail = if !c.permits("thread-send") || c.phase != .Live {
+                "Thread send is unavailable."
+            } else {
+                "The message could not be sent."
+            }
+            pr_ask_push_notice(mut s, "danger", "send_failed", detail)
+            pr_ask_push_outcome(mut s, seq, key, false, false, detail, "send_failed", existing_id)
+            return PrAskAction { started: false, seq, reason: "send_failed" }
+        }
+        s.deliveries.push(PrAskDelivery {
+            key: key.clone(), seq, phase: "starting", mode: "followup",
+            host: c.host_id.clone(), epoch: c.epoch, client: c.nonce.clone(), endpoint: c.endpoint.clone(),
+            token, thread_id: existing_id.clone(), temp_retain: ""
+        })
+        return PrAskAction { started: true, seq, reason: "" }
+    }
+    let windows = pr_ask_project_windows(project)
+    let checkout = protocol.pr_ask_checkout_resolve(protocol.PrAskCheckoutInput {
+        worktree_path: scope.worktree_path.clone(), head_sha: scope.head_sha.clone(),
+        windows, worktrees: s.review.worktrees.clone(),
+        is_cross_repository: s.review.is_cross_repository
+    })
+    let prompt_text = ""
+    if retry_prompt is .Some(value) {
+        prompt_text = value.clone()
+    } else {
+        let files: Vec<protocol.PrAskFile> = []
+        for file in s.review.files.clone() {
+            files.push(protocol.PrAskFile {
+                path: file.path.clone(), additions: file.additions, deletions: file.deletions
+            })
+        }
+        let repository = if scope.source is .Some(source) { source.repository.clone() } else { "" }
+        let context_text = (context ?? "").clone()
+        let prompt_input = protocol.PrAskPromptInput {
+            repository, url: s.review.url.clone(), pr_number: scope.pr_number,
+            head_sha: scope.head_sha.clone(), base_branch: s.review.base_branch.clone(),
+            title: s.review.title.clone(), description: s.review.description.clone(),
+            files, checkout, question: question.clone(), context: context_text
+        }
+        prompt_text = protocol.pr_ask_build_prompt(prompt_input)
+    }
+    let title = protocol.pr_ask_thread_title(scope.pr_number, s.review.title)
+    let existing_arg = existing_id.clone()
+    let launch_input = PrAskLaunchInput {
+        project: project.clone(), selection: selection.clone(), title, prompt: prompt_text.clone(),
+        worktree_path: scope.worktree_path.clone(), existing_thread_id: existing_arg
+    }
+    let launch = PrAskLaunch {}
+    let issued = pr_ask_launch_start(mut s.book, mut launch, mut c, launch_input)
+    if !launch.thread_id.is_empty() {
+        pr_ask_thread_remember(mut s, key, launch.thread_id)
+    }
+    let temp_id = launch.thread_id.clone()
+    if !temp_id.is_empty() { pr_ask_retain_thread(mut s, temp_id) }
+    pr_ask_remove_delivery(mut s, key)
+    if issued {
+        s.deliveries.push(PrAskDelivery {
+            key: key.clone(), seq, phase: "starting", mode: "launch",
+            host: launch.host.clone(), epoch: launch.epoch, client: launch.client.clone(),
+            endpoint: launch.endpoint.clone(), token: launch.token,
+            thread_id: launch.thread_id.clone(), prompt: launch.prompt.clone(),
+            temp_retain: temp_id.clone(), launch: launch.clone()
+        })
+        return PrAskAction { started: true, seq, reason: "" }
+    }
+    if !temp_id.is_empty() { pr_ask_release_thread(mut s, temp_id) }
+    s.deliveries.push(PrAskDelivery {
+        key: key.clone(), seq, phase: "failed", mode: "launch",
+        host: launch.host.clone(), epoch: launch.epoch, client: launch.client.clone(),
+        endpoint: launch.endpoint.clone(), token: 0, thread_id: launch.thread_id.clone(),
+        prompt: launch.prompt.clone(), message: launch.error.clone(),
+        code: launch.error_code.clone(), uncertain: launch.uncertain,
+        temp_retain: "", launch: launch.clone()
+    })
+    pr_ask_push_outcome(mut s, seq, key, false, launch.uncertain,
+        launch.error, launch.error_code, launch.thread_id)
+    PrAskAction { started: false, seq, reason: "launch_failed" }
+}
+
+/// Send a question or follow-up. Returns pending when a host request was
+/// issued (its outcome arrives through pr_ask_update) and a refusal outcome
+/// otherwise. A blank question, unavailable chat or in-flight launch refuses
+/// without touching the host.
+pub fn pr_ask_send(mut s: PrAskSession, mut c: Connection, prompt: str, context: Option<str>) -> PrAskAction {
+    if !pr_ask_binding_matches(s.host,s.epoch,s.client,s.endpoint,c) {
+        return PrAskAction {started:false,seq:0,reason:"unavailable"}
+    }
+    pr_ask_reconcile_threads(mut s, c)
+    pr_ask_refresh(mut s, c)
+    let seq = s.next_seq
+    s.next_seq += 1
+    let key = s.key.clone()
+    if !s.available || protocol.trim_js(prompt).is_empty() {
+        let reason = if !s.available { "unavailable" } else { "empty" }
+        pr_ask_push_outcome(mut s, seq, key, false, false, "", reason, "")
+        s.revision += 1
+        return PrAskAction { started: false, seq, reason: reason.clone() }
+    }
+    s.open_key = key.clone()
+    s.open = true
+    let delivery_index = pr_ask_delivery_index(s, key)
+    if delivery_index is .Some(index) {
+        if s.deliveries[index].phase == "starting" {
+            pr_ask_push_outcome(mut s, seq, key, false, false, "", "in_flight", s.thread_id.clone())
+            pr_ask_refresh(mut s, c)
+            s.revision += 1
+            return PrAskAction { started: false, seq, reason: "in_flight" }
+        }
+    }
+    let action = pr_ask_deliver(mut s, mut c, key, prompt, context, .None, seq)
+    pr_ask_refresh(mut s, c)
+    s.revision += 1
+    move action
+}
+
+/// Opens the chat and sends `prompt`; the typed result is available through
+/// the outcome queue after pr_ask_update.
+pub fn pr_ask_ask(mut s: PrAskSession, mut c: Connection, prompt: str, context: Option<str>) {
+    let _ = pr_ask_send(mut s, mut c, prompt, context)
+}
+
+/// Retry the failed launch with its exact original prompt on the same row.
+pub fn pr_ask_retry(mut s: PrAskSession, mut c: Connection) -> PrAskAction {
+    if !pr_ask_binding_matches(s.host,s.epoch,s.client,s.endpoint,c) {
+        return PrAskAction {started:false,seq:0,reason:"unavailable"}
+    }
+    pr_ask_reconcile_threads(mut s, c)
+    pr_ask_refresh(mut s, c)
+    let key = s.key.clone()
+    if !s.available || key.is_empty() {
+        return PrAskAction { started: false, seq: 0, reason: "unavailable" }
+    }
+    let index_opt = pr_ask_delivery_index(s, key)
+    let .Some(index) = index_opt else {
+        return PrAskAction { started: false, seq: 0, reason: "not_failed" }
+    }
+    let delivery = s.deliveries[index].clone()
+    if delivery.phase != "failed" {
+        return PrAskAction { started: false, seq: 0, reason: "not_failed" }
+    }
+    let seq = s.next_seq
+    s.next_seq += 1
+    let retry_prompt = delivery.prompt.clone()
+    let action = pr_ask_deliver(mut s, mut c, key, "", .None, .Some(retry_prompt), seq)
+    pr_ask_refresh(mut s, c)
+    s.revision += 1
+    move action
+}

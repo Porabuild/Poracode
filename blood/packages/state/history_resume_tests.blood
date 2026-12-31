@@ -1,0 +1,854 @@
+namespace state
+
+priv fn hr_list(items: Vec<str>) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        out.push(items[i].clone())
+    }
+    out.push("]")
+    move out
+}
+
+priv fn hr_ev_started(thread_id: str, item_id: str) -> str {
+    "{\"type\":\"item.started\",\"threadId\":${std.json.encode(thread_id)},\"itemId\":${std.json.encode(item_id)},\"itemType\":\"assistant_message\"}"
+}
+
+priv fn hr_ev_delta(thread_id: str, item_id: str, delta: str) -> str {
+    "{\"type\":\"content.delta\",\"threadId\":${std.json.encode(thread_id)},\"itemId\":${std.json.encode(item_id)},\"stream\":\"assistant_text\",\"delta\":${std.json.encode(delta)}}"
+}
+
+priv fn hr_ev_completed(thread_id: str, item_id: str) -> str {
+    "{\"type\":\"item.completed\",\"threadId\":${std.json.encode(thread_id)},\"itemId\":${std.json.encode(item_id)}}"
+}
+
+priv fn hr_ev_turn_completed(thread_id: str, turn_id: str) -> str {
+    "{\"type\":\"turn.completed\",\"threadId\":${std.json.encode(thread_id)},\"turnId\":${std.json.encode(turn_id)},\"state\":\"completed\"}"
+}
+
+priv fn hr_batch(seq: u64, events: Vec<str>) -> str {
+    "{\"seq\":$seq,\"events\":${hr_list(events)}}"
+}
+
+priv fn hr_events_json(thread_id: str, seq: u64, cursor: str, batches: Vec<str>) -> str {
+    let thread = br_thread_json(thread_id, "idle")
+    let batch_list = hr_list(batches)
+    "{\"kind\":\"events\",\"snapshotSeq\":$seq,\"runtimeResumeCursor\":${std.json.encode(cursor)},\"thread\":$thread,\"completedTurns\":[],\"completedTurnsNextCursor\":null,\"contextUsage\":null,\"backgroundTasks\":[],\"batches\":$batch_list}"
+}
+
+priv fn hr_snapshot_json(thread_id: str, seq: u64, items: Vec<str>, cursor: Option<str>) -> str {
+    let snap = br_snapshot(thread_id, "idle", seq, .None, items, [], true, .None)
+    if cursor is .Some(value) {
+        let end = snap.len() - 1u64
+        let head = snap[0..end].clone()
+        return "${head},\"runtimeResumeCursor\":${std.json.encode(value)}}"
+    }
+    move snap
+}
+
+priv fn hr_snapshot_body(thread_id: str, seq: u64, items: Vec<str>, cursor: Option<str>) -> str {
+    let snap = hr_snapshot_json(thread_id, seq, items, cursor)
+    "{\"kind\":\"snapshot\",\"snapshot\":$snap}"
+}
+
+priv fn hr_snapshot_items(count: u64, prefix: str) -> Vec<str> {
+    let items: Vec<str> = []
+    for i in 0..count {
+        items.push(br_test_item("${prefix}-$i", "row $i"))
+    }
+    move items
+}
+
+priv fn hr_seed_baseline(mut store: BoundedHistoryStore, mut r: HistoryResumeStore,
+    mut c: Connection, view_thread_id: str, host_thread_id: str, seq: u64, cursor: str,
+    items: Vec<str>) -> bool {
+    let snap = hr_snapshot_json(host_thread_id, seq, items, .Some(cursor.clone()))
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    history_resume_install_baseline_snapshot(mut store, mut r, mut c, view_thread_id,
+        host_thread_id, snap, owner, origin, HistoryResumeInstallOptions {}) == .Installed
+}
+
+priv fn hr_seed_baseline_default(mut store: BoundedHistoryStore, mut r: HistoryResumeStore,
+    mut c: Connection, view_thread_id: str, host_thread_id: str, seq: u64, cursor: str) -> bool {
+    hr_seed_baseline(mut store, mut r, mut c, view_thread_id, host_thread_id, seq, cursor,
+        [br_test_item("row-1", "existing")])
+}
+
+priv fn hr_set_row(mut c: Connection, thread_id: str, status: str) -> bool {
+    let parsed: Option<Thread> = try thread(std.json.Cursor.new(br_thread_json(thread_id, status)))
+    let .Some(row) = parsed else { return false }
+    for i in 0..c.workspace.threads.len() {
+        if c.workspace.threads[i].id == thread_id {
+            c.workspace.threads[i] = row.clone()
+            c.workspace.index_threads()
+            return true
+        }
+    }
+    c.workspace.threads.push(move row)
+    c.workspace.index_threads()
+    true
+}
+
+test "history resume: resumes a quiet thread with an empty independent replay" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    assert hr_seed_baseline_default(mut store, mut r, mut c, view, host, 42u64, "hr1.cursor")
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let .Some(baseline) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert baseline.cursor == "hr1.cursor" && baseline.applied_seq == 42u64
+    assert baseline.control_seq == 42u64 && !baseline.coverage_lost && !baseline.unsafe
+    let before_items = c.timeline.items.len()
+    let before_revision = c.timeline.revision
+    let handle = history_resume_handle_new()
+    assert history_resume_request(mut handle, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "thread-history-changes" && request.method == "GET"
+    assert request.path == "/api/threads/thread-fixture-001/history/changes?reads=bounded-v1&notices=v1&cursor=hr1.cursor&afterSeq=42&projection=details-v1&deferBodies=file_change&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert request.body.is_empty() && request.command.is_empty()
+    let reply = hr_events_json(host, 50u64, "hr1.next", [])
+    assert c.accept(request, 200u64, reply, "")
+    assert history_resume_poll(mut handle, mut store, mut r, mut c) == .Events
+    assert handle.applied && handle.batches_applied == 0u64 && handle.events_applied == 0u64
+    assert handle.control_events_skipped == 0u64 && handle.discard_through == 50u64
+    assert handle.snapshot_seq == 50u64 && handle.runtime_resume_cursor == "hr1.next"
+    let .Some(next) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert next.cursor == "hr1.next" && next.applied_seq == 50u64 && next.control_seq == 50u64
+    assert !next.coverage_lost && !next.unsafe
+    assert c.timeline.items.len() == before_items && c.timeline.revision == before_revision
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "history resume: replays missed output once and falls back to a bounded snapshot after durable replacement" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    assert hr_seed_baseline_default(mut store, mut r, mut c, view, host, 42u64, "hr1.cursor")
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let .Some(captured) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    let handle = history_resume_handle_new()
+    assert history_resume_request(mut handle, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    let started = hr_ev_started(host, "reply")
+    let delta = hr_ev_delta(host, "reply", "Recovered output")
+    let completed = hr_ev_completed(host, "reply")
+    let batch = hr_batch(43u64, [started, delta, completed])
+    let reply = hr_events_json(host, 43u64, "hr1.after-replay", [batch])
+    let .Some(decoded_reply) = history_resume_decode_response(reply, host) else {
+        assert false; return
+    }
+    assert c.accept(request, 200u64, reply, "")
+    assert history_resume_poll(mut handle, mut store, mut r, mut c) == .Events
+    assert handle.applied && handle.batches_applied == 1u64 && handle.events_applied == 3u64
+    let .Some(item) = br_item_by_id(c, "reply") else { assert false; return }
+    assert br_item_text(item, "assistant_text") == "Recovered output"
+    let duplicate = history_resume_install(mut store, mut r, mut c, view, host,
+        owner, origin, captured.id, decoded_reply,
+        HistoryResumeInstallOptions {})
+    assert !duplicate.applied && duplicate.stale
+    let .Some(item_after) = br_item_by_id(c, "reply") else { assert false; return }
+    assert br_item_text(item_after, "assistant_text") == "Recovered output"
+    let .Some(next) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert next.cursor == "hr1.after-replay" && next.applied_seq == 43u64
+    let replacement_handle = history_resume_handle_new()
+    assert history_resume_request(mut replacement_handle, mut store, mut r, mut c,
+        view, host, HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request2) = c.take() else { assert false; return }
+    assert request2.path.contains("cursor=hr1.after-replay") && request2.path.contains("afterSeq=43")
+    let items = hr_snapshot_items(40u64, "replaced")
+    let fresh = hr_snapshot_body(host, 45u64, items, .Some("hr1.replacement"))
+    assert c.accept(request2, 200u64, fresh, "")
+    assert history_resume_poll(mut replacement_handle, mut store, mut r, mut c) == .Snapshot
+    assert replacement_handle.snapshot_seq == 45u64
+    assert replacement_handle.runtime_resume_cursor == "hr1.replacement"
+    assert replacement_handle.discard_through == 45u64
+    assert history_resume_apply_snapshot(mut replacement_handle, mut store, mut r, mut c) == .Installed
+    assert c.timeline.items.len() == 40u64
+    let .Some(rebased) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert rebased.cursor == "hr1.replacement" && rebased.applied_seq == 45u64
+    assert history_resume_baseline_covers(r, store, view, owner, origin, 45u64)
+    assert !history_resume_baseline_covers(r, store, view, owner, origin, 46u64)
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "history resume: requires a fresh baseline after a partial frame and advances immediate recovery delivery" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    assert hr_seed_baseline(mut store, mut r, mut c, view, host, 42u64, "hr1.cursor",
+        [br_test_item("reply", "x")])
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let .Some(baseline) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert history_resume_note_applied(mut r, view, owner, origin,
+        .None, true, true)
+    assert history_resume_read(store, r, view, owner, origin).is_none()
+    assert history_resume_transcript_prefix(store, r, view, owner, origin) ==
+        .Some(baseline.applied_seq)
+    let seq = baseline.applied_seq + 1u64
+    assert history_resume_note_applied(mut r, view, owner, origin,
+        .Some(seq), true, true)
+    assert history_resume_read(store, r, view, owner, origin).is_none()
+    let .Some(unsafe_entry) = history_resume_entry(r, view) else { assert false; return }
+    assert unsafe_entry.unsafe && unsafe_entry.control_seq == seq
+    let fence = history_resume_view_fence(store, view)
+    let read_id = history_resume_begin_snapshot_read(mut r, view, host, owner,
+        origin, fence.removed_epoch)
+    assert history_resume_finish_snapshot_read(mut r, store, view, read_id,
+        .Some("fresh-baseline"), seq)
+    let .Some(fresh) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert fresh.cursor == "fresh-baseline" && fresh.applied_seq == seq
+    assert fresh.control_seq == seq && !fresh.coverage_lost && !fresh.unsafe
+    let delta = hr_ev_delta(host, "reply", "z")
+    let events = "[$delta]"
+    c.runtime_batch(host, seq + 1u64, events)?
+    assert history_resume_note_applied(mut r, view, owner, origin,
+        .Some(seq + 1u64), true, true)
+    let .Some(final_entry) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert final_entry.applied_seq == seq + 1u64 && final_entry.control_seq == seq + 1u64
+    let .Some(item) = br_item_by_id(c, "reply") else { assert false; return }
+    assert br_item_text(item, "assistant_text") == "xz"
+}
+
+test "history resume: replays hidden content without replaying delivered turn controls" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    assert hr_seed_baseline_default(mut store, mut r, mut c, view, host, 42u64, "hr1.cursor")
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let .Some(baseline) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    let handle = history_resume_handle_new()
+    assert history_resume_request(mut handle, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    let started = hr_ev_started(host, "hidden-reply")
+    let delta = hr_ev_delta(host, "hidden-reply", "Missed reply")
+    let completed = hr_ev_completed(host, "hidden-reply")
+    let turn = hr_ev_turn_completed(host, "hidden-turn")
+    let batch = hr_batch(44u64, [started, delta, completed, turn.clone()])
+    let reply = hr_events_json(host, 44u64, "hr1.next", [batch])
+    assert c.accept(request, 200u64, reply, "")
+    history_resume_note_delivery_gap(mut r, view)
+    let control_events = "[$turn]"
+    c.runtime_batch(host, 44u64, control_events)?
+    assert history_resume_note_applied(mut r, view, owner, origin,
+        .Some(44u64), false, false)
+    let .Some(gapped) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert gapped.applied_seq == baseline.applied_seq && gapped.control_seq == 44u64
+    assert gapped.coverage_lost && !gapped.unsafe
+    assert history_resume_poll(mut handle, mut store, mut r, mut c) == .Events
+    assert handle.applied && handle.batches_applied == 1u64
+    assert handle.events_applied == 3u64 && handle.control_events_skipped == 1u64
+    let .Some(item) = br_item_by_id(c, "hidden-reply") else { assert false; return }
+    assert br_item_text(item, "assistant_text") == "Missed reply"
+    let .Some(advanced) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert advanced.cursor == "hr1.next" && advanced.applied_seq == 44u64
+    assert advanced.control_seq == 44u64 && !advanced.coverage_lost && !advanced.unsafe
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "history resume: recovers a filtered future frame after a held response" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    assert hr_seed_baseline_default(mut store, mut r, mut c, view, host, 42u64, "hr1.cursor")
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let handle = history_resume_handle_new()
+    assert history_resume_request(mut handle, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions { last_seen_event_seq: .Some(44u64) }) == .Pending
+    let .Some(request1) = c.take() else { assert false; return }
+    let reply1 = hr_events_json(host, 42u64, "hr1.one", [])
+    assert c.accept(request1, 200u64, reply1, "")
+    history_resume_note_delivery_gap(mut r, view)
+    let turn = hr_ev_turn_completed(host, "future-turn")
+    let control_events = "[$turn]"
+    c.runtime_batch(host, 44u64, control_events)?
+    assert history_resume_note_applied(mut r, view, owner, origin,
+        .Some(44u64), false, false)
+    assert history_resume_poll(mut handle, mut store, mut r, mut c) == .Events
+    assert handle.applied && handle.events_applied == 0u64 && handle.batches_applied == 0u64
+    assert !handle.metadata_applied && handle.discard_through == 42u64
+    let .Some(first) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert first.cursor == "hr1.one" && first.applied_seq == 42u64
+    assert first.control_seq == 44u64 && !first.coverage_lost
+    assert history_resume_transcript_prefix(store, r, view, owner, origin) ==
+        .Some(42u64)
+    let second = history_resume_handle_new()
+    assert history_resume_request(mut second, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions { last_seen_event_seq: .Some(44u64) }) == .Pending
+    let .Some(request2) = c.take() else { assert false; return }
+    assert request2.path.contains("cursor=hr1.one") && request2.path.contains("afterSeq=42")
+    let started = hr_ev_started(host, "future-reply")
+    let delta = hr_ev_delta(host, "future-reply", "Future missed reply")
+    let completed = hr_ev_completed(host, "future-reply")
+    let turn2 = hr_ev_turn_completed(host, "future-turn")
+    let batch = hr_batch(44u64, [started, delta, completed, turn2])
+    let reply2 = hr_events_json(host, 44u64, "hr1.two", [batch])
+    assert c.accept(request2, 200u64, reply2, "")
+    assert history_resume_poll(mut second, mut store, mut r, mut c) == .Events
+    assert second.applied && second.events_applied == 3u64 && second.control_events_skipped == 1u64
+    let .Some(item) = br_item_by_id(c, "future-reply") else { assert false; return }
+    assert br_item_text(item, "assistant_text") == "Future missed reply"
+    let .Some(final_entry) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert final_entry.cursor == "hr1.two" && final_entry.applied_seq == 44u64
+    assert final_entry.control_seq == 44u64
+    assert handle.status == .Events && second.status == .Events
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "history resume: preserves newer live thread state while applying an older replay prefix" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    assert hr_seed_baseline_default(mut store, mut r, mut c, view, host, 42u64, "hr1.cursor")
+    assert hr_set_row(mut c, host, "working")
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let handle = history_resume_handle_new()
+    assert history_resume_request(mut handle, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions { last_seen_event_seq: .Some(44u64) }) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    let started = hr_ev_started(host, "prefix-reply")
+    let delta = hr_ev_delta(host, "prefix-reply", "Older prefix")
+    let completed = hr_ev_completed(host, "prefix-reply")
+    let batch = hr_batch(43u64, [started, delta, completed])
+    let reply = hr_events_json(host, 43u64, "hr1.live", [batch])
+    assert c.accept(request, 200u64, reply, "")
+    assert history_resume_poll(mut handle, mut store, mut r, mut c) == .Events
+    assert handle.applied && !handle.metadata_applied && handle.events_applied == 3u64
+    let .Some(item) = br_item_by_id(c, "prefix-reply") else { assert false; return }
+    assert br_item_text(item, "assistant_text") == "Older prefix"
+    let .Some(index) = c.workspace.threads.find_index { row => row.id == host } else {
+        assert false; return
+    }
+    assert c.workspace.threads[index].status == "working"
+    let .Some(entry) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert entry.cursor == "hr1.live" && entry.applied_seq == 43u64
+    assert entry.control_seq == 43u64
+}
+
+test "history resume: rejects a replay cursor after deletion and recreation of the same thread id" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    assert hr_seed_baseline_default(mut store, mut r, mut c, view, host, 42u64, "hr1.cursor")
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let .Some(old) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    let handle = history_resume_handle_new()
+    assert history_resume_request(mut handle, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.path.contains("cursor=hr1.cursor")
+    let items = hr_snapshot_items(40u64, "recreated")
+    let fresh = hr_snapshot_body(host, 43u64, items, .Some("hr1.recreated"))
+    assert c.accept(request, 200u64, fresh, "")
+    assert history_resume_poll(mut handle, mut store, mut r, mut c) == .Snapshot
+    assert handle.status == .Snapshot && handle.snapshot_seq == 43u64
+    assert history_resume_apply_snapshot(mut handle, mut store, mut r, mut c) == .Installed
+    assert c.timeline.items.len() == 40u64
+    let .Some(recreated) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert recreated.id != old.id && recreated.cursor == "hr1.recreated"
+    assert recreated.applied_seq == 43u64
+    let .Some(tail) = bounded_reads_read_tail(mut store, c, view) else { assert false; return }
+    assert tail.snapshot_seq == 43u64 && tail.thread_id == host
+    let c2 = provide { std.sys.Host } { br_connection()? }
+    let store2 = BoundedHistoryStore {}
+    let r2 = history_resume_store_new()
+    assert hr_seed_baseline_default(mut store2, mut r2, mut c2, view, host, 42u64, "hr1.cursor")
+    let owner2 = CatalogAuthority.capture(c2)
+    let origin2 = c2.origin.clone()
+    bounded_reads_remove_confirmed(mut store2, mut c2, view, host)
+    assert history_resume_read(store2, r2, view, owner2, origin2).is_none()
+    assert history_resume_view_fence(store2, view).removed_epoch == 1u64
+    let removed_handle = history_resume_handle_new()
+    assert history_resume_request(mut removed_handle, mut store2, mut r2, mut c2, view, host,
+        HistoryResumeRequestOptions {}) == .Stale
+    assert removed_handle.stale
+    assert c2.take().is_none() && c2.receipts_idle()
+}
+
+test "history resume: installs the fresh tail a refused resume serves without another history read" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    assert hr_seed_baseline(mut store, mut r, mut c, view, host, 5u64, "hr1.cursor",
+        [br_test_item("row-1", "old row")])
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let handle = history_resume_handle_new()
+    assert history_resume_request(mut handle, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    let fresh = hr_snapshot_body(host, 9u64, [br_test_item("row-1", "fresh row")],
+        .Some("hr1.fresh"))
+    assert c.accept(request, 200u64, fresh, "")
+    assert history_resume_poll(mut handle, mut store, mut r, mut c) == .Snapshot
+    assert handle.snapshot_seq == 9u64 && handle.discard_through == 9u64
+    assert c.take().is_none() && c.receipts_idle()
+    assert history_resume_apply_snapshot(mut handle, mut store, mut r, mut c) == .Installed
+    let .Some(item) = br_item_by_id(c, "row-1") else { assert false; return }
+    assert br_item_text(item, "assistant_text") == "fresh row"
+    let .Some(tail) = bounded_reads_read_tail(mut store, c, view) else { assert false; return }
+    assert tail.snapshot_seq == 9u64
+    let .Some(entry) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert entry.cursor == "hr1.fresh"
+    assert history_resume_baseline_covers(r, store, view, owner, origin, 9u64)
+    assert !history_resume_baseline_covers(r, store, view, owner, origin, 10u64)
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "history resume: reads by the host id and installs the tail under the store id recording its continuation" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "view-thread"
+    let host = "host-thread"
+    assert hr_seed_baseline(mut store, mut r, mut c, view, host, 5u64, "hr1.cursor",
+        [br_test_item("row-1", "existing")])
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let .Some(entry) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert entry.cursor == "hr1.cursor"
+    let .Some(tail) = bounded_reads_read_tail(mut store, c, view) else { assert false; return }
+    assert tail.view_thread_id == view && tail.thread_id == host && tail.snapshot_seq == 5u64
+    assert history_resume_baseline_covers(r, store, view, owner, origin, 5u64)
+    assert !history_resume_baseline_covers(r, store, view, owner, origin, 6u64)
+    let .Some(view_state) = bounded_reads_view(store, view) else { assert false; return }
+    assert view_state.baseline_seq == .Some(5u64)
+    let handle = history_resume_handle_new()
+    assert history_resume_request(mut handle, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions { target_timeline_entry_count: .Some(10u64) }) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.path == "/api/threads/host-thread/history/changes?reads=bounded-v1&notices=v1&cursor=hr1.cursor&afterSeq=5&projection=details-v1&deferBodies=file_change&targetTimelineEntryCount=10&maxBytes=33554432&maxDecodeBytes=67108864"
+    let reply = hr_events_json(host, 6u64, "hr1.resumed", [])
+    assert c.accept(request, 200u64, reply, "")
+    assert history_resume_poll(mut handle, mut store, mut r, mut c) == .Events
+    let .Some(updated) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert updated.cursor == "hr1.resumed" && updated.applied_seq == 6u64
+    let .Some(tail2) = bounded_reads_read_tail(mut store, c, view) else { assert false; return }
+    assert tail2.thread_id == host && tail2.view_thread_id == view && tail2.snapshot_seq == 5u64
+}
+
+test "history resume: freezes transcript coverage across a lost interest gap while retaining controls" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    assert hr_seed_baseline_default(mut store, mut r, mut c, view, host, 10u64, "hr1.cursor")
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    history_resume_note_delivery_gap(mut r, view)
+    assert history_resume_note_applied(mut r, view, owner, origin,
+        .Some(12u64), false, false)
+    let .Some(entry) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert entry.applied_seq == 10u64 && entry.control_seq == 12u64
+    assert entry.coverage_lost && !entry.unsafe
+    assert history_resume_note_applied(mut r, view, owner, origin,
+        .Some(13u64), true, true)
+    assert history_resume_read(store, r, view, owner, origin).is_none()
+    let .Some(unsafe_entry) = history_resume_entry(r, view) else { assert false; return }
+    assert unsafe_entry.unsafe && unsafe_entry.applied_seq == 10u64
+    assert unsafe_entry.control_seq == 13u64
+    assert history_resume_transcript_prefix(store, r, view, owner, origin) ==
+        .Some(10u64)
+    let fence = history_resume_view_fence(store, view)
+    let read_id = history_resume_begin_snapshot_read(mut r, view, host, owner,
+        origin, fence.removed_epoch)
+    assert history_resume_finish_snapshot_read(mut r, store, view, read_id, .Some("fresh"), 13u64)
+    let .Some(fresh) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert fresh.applied_seq == 13u64 && fresh.control_seq == 13u64
+    assert !fresh.coverage_lost && !fresh.unsafe
+}
+
+test "history resume: keeps a snapshot read honest about controls beyond its pinned prefix" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let fence = history_resume_view_fence(store, view)
+    let read_id = history_resume_begin_snapshot_read(mut r, view, host, owner,
+        origin, fence.removed_epoch)
+    assert history_resume_note_applied(mut r, view, owner, origin,
+        .Some(12u64), false, false)
+    assert history_resume_finish_snapshot_read(mut r, store, view, read_id, .Some("page-2"), 10u64)
+    let .Some(entry) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert entry.applied_seq == 10u64 && entry.control_seq == 12u64
+    assert entry.coverage_lost && !entry.unsafe
+}
+
+test "history resume: fences late replies across replaced authority, event epoch and confirmed removal" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    assert hr_seed_baseline_default(mut store, mut r, mut c, view, host, 42u64, "hr1.cursor")
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let handle = history_resume_handle_new()
+    assert history_resume_request(mut handle, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    c.origin = "epoch-2"
+    let reply = hr_events_json(host, 50u64, "hr1.next", [])
+    assert c.accept(request, 200u64, reply, "")
+    assert history_resume_poll(mut handle, mut store, mut r, mut c) == .Stale
+    assert handle.stale && handle.token == 0u64
+    assert history_resume_read(store, r, view, owner, origin).is_some()
+    assert history_resume_read(store, r, view, owner, c.origin).is_none()
+    assert c.receipts_idle() && c.take().is_none()
+    let c2 = provide { std.sys.Host } { br_connection()? }
+    let store2 = BoundedHistoryStore {}
+    let r2 = history_resume_store_new()
+    assert hr_seed_baseline_default(mut store2, mut r2, mut c2, view, host, 42u64, "hr1.cursor")
+    let handle2 = history_resume_handle_new()
+    assert history_resume_request(mut handle2, mut store2, mut r2, mut c2, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request2) = c2.take() else { assert false; return }
+    assert c2.accept(request2, 200u64, reply, "")
+    let before_epoch = c2.epoch
+    c2.epoch = before_epoch + 1u64
+    assert history_resume_poll(mut handle2, mut store2, mut r2, mut c2) == .Stale
+    assert handle2.stale && c2.receipts_idle() && c2.take().is_none()
+    assert c2.timeline.items.len() == 1u64
+    let c3 = provide { std.sys.Host } { br_connection()? }
+    let store3 = BoundedHistoryStore {}
+    let r3 = history_resume_store_new()
+    assert hr_seed_baseline_default(mut store3, mut r3, mut c3, view, host, 42u64, "hr1.cursor")
+    let handle3 = history_resume_handle_new()
+    assert history_resume_request(mut handle3, mut store3, mut r3, mut c3, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request3) = c3.take() else { assert false; return }
+    assert c3.accept(request3, 200u64, reply, "")
+    bounded_reads_remove_confirmed(mut store3, mut c3, view, host)
+    assert history_resume_poll(mut handle3, mut store3, mut r3, mut c3) == .Stale
+    assert handle3.stale && c3.receipts_idle() && c3.take().is_none()
+    assert c3.timeline.thread.is_empty()
+}
+
+test "history resume: enforces scopes, phase and contract and releases cancelled receipts" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    assert hr_seed_baseline_default(mut store, mut r, mut c, view, host, 42u64, "hr1.cursor")
+    let denied = history_resume_handle_new()
+    c.scopes = protocol.scope_bit("session:operate")
+    assert history_resume_request(mut denied, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Failed
+    assert denied.error_code == "scopes" && c.take().is_none() && c.receipts_idle()
+    c.scopes = protocol.ALL_SCOPES
+    let no_contract = history_resume_handle_new()
+    let saved_contract = std.mem.replace(mut c.contract, .None)
+    assert history_resume_request(mut no_contract, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Failed
+    assert no_contract.error_code == "contract"
+    c.contract = saved_contract
+    let offline = history_resume_handle_new()
+    c.phase = .Disconnected
+    assert history_resume_request(mut offline, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Failed
+    assert offline.error_code == "phase"
+    c.phase = .Live
+    let loaded = history_resume_handle_new()
+    c.timeline = Timeline.new("other-thread", c.nonce)
+    assert history_resume_request(mut loaded, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Stale
+    assert loaded.error_code == "not-loaded" && loaded.stale
+    assert c.take().is_none() && c.receipts_idle()
+    let c2 = provide { std.sys.Host } { br_connection()? }
+    let store2 = BoundedHistoryStore {}
+    let r2 = history_resume_store_new()
+    assert hr_seed_baseline_default(mut store2, mut r2, mut c2, view, host, 42u64, "hr1.cursor")
+    let queued = history_resume_handle_new()
+    assert history_resume_request(mut queued, mut store2, mut r2, mut c2, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    history_resume_cancel(mut queued, mut c2)
+    assert queued.status == .Failed && queued.error_code == "cancelled"
+    assert c2.take().is_none() && c2.receipts_idle()
+    let inflight = history_resume_handle_new()
+    assert history_resume_request(mut inflight, mut store2, mut r2, mut c2, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request) = c2.take() else { assert false; return }
+    history_resume_cancel(mut inflight, mut c2)
+    assert inflight.token == 0u64 && inflight.status == .Failed
+    let reply = hr_events_json(host, 50u64, "hr1.next", [])
+    let _ = c2.accept(request, 200u64, reply, "")
+    assert c2.receipts_idle() && c2.take().is_none()
+    assert history_resume_entry(r2, view).is_some()
+    let .Some(unchanged) = history_resume_read(store2, r2, view,
+        CatalogAuthority.capture(c2), c2.origin) else { assert false; return }
+    assert unchanged.cursor == "hr1.cursor" && unchanged.applied_seq == 42u64
+}
+
+test "history resume: retries after a typed refusal and fails closed on malformed replies" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    assert hr_seed_baseline_default(mut store, mut r, mut c, view, host, 42u64, "hr1.cursor")
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let handle = history_resume_handle_new()
+    assert history_resume_request(mut handle, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 503u64, br_error_body("persistence_contaminated"), "")
+    assert history_resume_poll(mut handle, mut store, mut r, mut c) == .Failed
+    assert handle.error_code == "persistence_contaminated"
+    assert handle.error_message == "Read refused"
+    assert c.receipts_idle()
+    let .Some(held) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert held.cursor == "hr1.cursor" && held.applied_seq == 42u64
+    assert history_resume_request(mut handle, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request2) = c.take() else { assert false; return }
+    let started = hr_ev_started(host, "retry-reply")
+    let delta = hr_ev_delta(host, "retry-reply", "Retry output")
+    let completed = hr_ev_completed(host, "retry-reply")
+    let batch = hr_batch(43u64, [started, delta, completed])
+    let reply = hr_events_json(host, 43u64, "hr1.retried", [batch])
+    assert c.accept(request2, 200u64, reply, "")
+    assert history_resume_poll(mut handle, mut store, mut r, mut c) == .Events
+    let .Some(item) = br_item_by_id(c, "retry-reply") else { assert false; return }
+    assert br_item_text(item, "assistant_text") == "Retry output"
+    let malformed = history_resume_handle_new()
+    assert history_resume_request(mut malformed, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request3) = c.take() else { assert false; return }
+    assert c.accept(request3, 200u64, "{\"kind\":\"events\"", "")
+    assert history_resume_poll(mut malformed, mut store, mut r, mut c) == .Failed
+    assert malformed.error_code == "invalid-response"
+    let .Some(after_malformed) = history_resume_read(store, r, view, owner,
+        origin) else { assert false; return }
+    assert after_malformed.cursor == "hr1.retried" && after_malformed.applied_seq == 43u64
+    let foreign = history_resume_handle_new()
+    assert history_resume_request(mut foreign, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request4) = c.take() else { assert false; return }
+    let foreign_batch = hr_batch(44u64, [hr_ev_delta("other-thread", "retry-reply", "bad")])
+    let foreign_reply = hr_events_json(host, 44u64, "hr1.bad", [foreign_batch])
+    assert c.accept(request4, 200u64, foreign_reply, "")
+    assert history_resume_poll(mut foreign, mut store, mut r, mut c) == .Failed
+    assert foreign.error_code == "invalid-response"
+    let .Some(after_foreign) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert after_foreign.applied_seq == 43u64 && c.receipts_idle()
+    let route = history_resume_handle_new()
+    assert history_resume_request(mut route, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request5) = c.take() else { assert false; return }
+    assert c.accept(request5, 404u64, br_error_body("route_not_found"), "")
+    assert history_resume_poll(mut route, mut store, mut r, mut c) == .Unsupported
+    assert route.error_code == "route_not_found" && c.receipts_idle()
+    let absent = history_resume_handle_new()
+    assert history_resume_request(mut absent, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request6) = c.take() else { assert false; return }
+    assert c.accept(request6, 404u64, br_error_body("thread_not_found"), "")
+    assert history_resume_poll(mut absent, mut store, mut r, mut c) == .Failed
+    assert absent.error_code == "thread_not_found"
+}
+
+test "history resume: declines a snapshot older than an applied live sequence" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    assert hr_seed_baseline_default(mut store, mut r, mut c, view, host, 42u64, "hr1.cursor")
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let handle = history_resume_handle_new()
+    assert history_resume_request(mut handle, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions { last_seen_event_seq: .Some(50u64) }) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    let items = hr_snapshot_items(40u64, "stale")
+    let fresh = hr_snapshot_body(host, 45u64, items, .Some("hr1.stale"))
+    assert c.accept(request, 200u64, fresh, "")
+    assert history_resume_poll(mut handle, mut store, mut r, mut c) == .Snapshot
+    assert history_resume_apply_snapshot(mut handle, mut store, mut r, mut c) == .Declined
+    assert handle.error_code == "declined" && !handle.applied
+    assert c.timeline.items.len() == 1u64
+    let .Some(item) = br_item_by_id(c, "row-1") else { assert false; return }
+    assert br_item_text(item, "assistant_text") == "existing"
+    let .Some(entry) = history_resume_read(store, r, view, owner, origin) else {
+        assert false; return
+    }
+    assert entry.cursor == "hr1.cursor" && entry.applied_seq == 42u64
+}
+
+test "history resume: declines a fallback snapshot older than live applied events" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let view = "thread-fixture-001"
+    let host = "thread-fixture-001"
+    assert hr_seed_baseline_default(mut store, mut r, mut c, view, host, 42u64, "hr1.cursor")
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let handle = history_resume_handle_new()
+    assert history_resume_request(mut handle, mut store, mut r, mut c, view, host,
+        HistoryResumeRequestOptions {}) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    let items = hr_snapshot_items(2u64, "stale")
+    let fresh = hr_snapshot_body(host, 45u64, items, .Some("hr1.stale"))
+    assert c.accept(request, 200u64, fresh, "")
+    assert history_resume_note_applied(mut r, view, owner, origin,
+        .Some(50u64), true, true)
+    assert history_resume_poll(mut handle, mut store, mut r, mut c) == .Snapshot
+    assert history_resume_apply_snapshot(mut handle, mut store, mut r, mut c) == .Declined
+    assert handle.error_code == "declined" && !handle.applied
+    assert c.timeline.items.len() == 1u64
+    let .Some(item) = br_item_by_id(c, "row-1") else { assert false; return }
+    assert br_item_text(item, "assistant_text") == "existing"
+    let .Some(entry) = history_resume_read(store, r, view, owner, origin) else {
+        assert false;
+        return
+    }
+    assert entry.cursor == "hr1.cursor" && entry.applied_seq == 50u64
+}
+
+test "history resume: bounds resume entries and cleans reads on forget and cancel" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let r = history_resume_store_new()
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    for i in 0..257u64 {
+        let name = "view-$i"
+        let host = "host-$i"
+        let fence = history_resume_view_fence(store, name)
+        let read_id = history_resume_begin_snapshot_read(mut r, name, host, owner,
+            origin, fence.removed_epoch)
+        assert history_resume_finish_snapshot_read(mut r, store, name, read_id,
+            .Some("hr1.cursor-$i"), 1u64)
+    }
+    assert r.resumes.len() == 256u64
+    assert history_resume_read(store, r, "view-0", owner, origin).is_none()
+    let .Some(last) = history_resume_read(store, r, "view-256", owner, origin) else {
+        assert false; return
+    }
+    assert last.cursor == "hr1.cursor-256"
+    let fence_last = history_resume_view_fence(store, "view-256")
+    let read_id2 = history_resume_begin_snapshot_read(mut r, "view-256", "host-256",
+        owner, origin, fence_last.removed_epoch)
+    assert history_resume_finish_snapshot_read(mut r, store, "view-256", read_id2, .None, 2u64)
+    assert history_resume_entry(r, "view-256").is_none()
+    let fence_x = history_resume_view_fence(store, "view-x")
+    let id_a = history_resume_begin_snapshot_read(mut r, "view-x", "host-x", owner,
+        origin, fence_x.removed_epoch)
+    let id_b = history_resume_begin_snapshot_read(mut r, "view-x", "host-x", owner,
+        origin, fence_x.removed_epoch)
+    assert id_a != id_b
+    assert !history_resume_finish_snapshot_read(mut r, store, "view-x", id_a,
+        .Some("stale"), 1u64)
+    assert history_resume_finish_snapshot_read(mut r, store, "view-x", id_b,
+        .Some("fresh"), 1u64)
+    assert !history_resume_cancel_snapshot_read(mut r, "view-x", id_b)
+    assert history_resume_entry(r, "view-x").is_some()
+    assert history_resume_forget_view(mut r, "view-x")
+    assert history_resume_entry(r, "view-x").is_none()
+    let fence_cancel = history_resume_view_fence(store, "view-cancel")
+    let cancel_id = history_resume_begin_snapshot_read(mut r, "view-cancel", "host-cancel",
+        owner, origin, fence_cancel.removed_epoch)
+    assert history_resume_cancel_snapshot_read(mut r, "view-cancel", cancel_id)
+    assert !history_resume_finish_snapshot_read(mut r, store, "view-cancel", cancel_id,
+        .Some("lost"), 1u64)
+    assert history_resume_entry(r, "view-cancel").is_none()
+    assert !history_resume_cancel_snapshot_read(mut r, "view-cancel", cancel_id)
+    let other_owner = CatalogAuthority { client:"other-client", host:"host-fixture-001",
+        endpoint:"https://host.example.test", epoch:7u64 }
+    history_resume_note_baseline(mut r, mut store, "view-other", "host-other",
+        other_owner, origin, 5u64)
+    let fence_other = history_resume_view_fence(store, "view-other")
+    let other_read = history_resume_begin_snapshot_read(mut r, "view-other", "host-other",
+        other_owner, origin, fence_other.removed_epoch)
+    assert history_resume_finish_snapshot_read(mut r, store, "view-other", other_read,
+        .Some("hr1.other"), 5u64)
+    assert history_resume_forget_authority(mut r, owner, origin)
+    assert history_resume_entry(r, "view-other").is_some()
+    assert history_resume_baseline_covers(r, store, "view-other", other_owner,
+        origin, 5u64)
+    assert history_resume_forget_authority(mut r, other_owner, origin)
+    assert history_resume_entry(r, "view-other").is_none()
+    assert !history_resume_baseline_covers(r, store, "view-other", other_owner,
+        origin, 5u64)
+}

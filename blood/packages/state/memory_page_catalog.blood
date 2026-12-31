@@ -1,0 +1,197 @@
+namespace state
+
+// Remote memory catalog v1 commands, local filtering and editor state.
+// Every command carries a receipt token and is scoped to this page's host
+// and epoch. Reads are only applied while the request generation is current.
+
+pub const MEMORY_CATALOG_PAGE_SIZE: u64 = 100
+
+priv fn mp_cancel_kind(mut s: MemoryPageState, mut c: Connection, kind: MemoryRequestKind) {
+    let i = 0u64
+    while i < s.pending.len() {
+        if s.pending[i].kind == kind {
+            let token = s.pending[i].token
+            let _ = s.pending.try_remove(i)
+            if token != 0 { c.release_read(token) }
+        } else { i += 1 }
+    }
+}
+
+pub fn MemoryPageState.start_status(mut s: MemoryPageState, mut c: Connection) {
+    if !s.active || c.phase != .Live || !c.permits("memory-catalog") { return }
+    mp_cancel_kind(mut s, mut c, .Status)
+    s.status_generation += 1
+    let generation = s.status_generation
+    let body = protocol.memory_catalog_status_body(s.project_id)
+    let .Ok(token) = try c.request_json("memory-catalog", Command { body }) else {
+        s.status_error = true
+        s.status_loading = false
+        s.status_started = true
+        return
+    }
+    s.status_started = true
+    s.status_loading = s.status.is_none()
+    s.pending.push(MemoryPending { token, kind: .Status, host: c.host_id.clone(),
+        epoch: c.epoch, generation })
+}
+
+priv fn mp_request_list(mut s: MemoryPageState, mut c: Connection) {
+    if !s.catalog_open || c.phase != .Live || !c.permits("memory-catalog") { return }
+    mp_cancel_kind(mut s, mut c, .List)
+    s.list_generation += 1
+    let generation = s.list_generation
+    let body = protocol.memory_catalog_list_body(s.project_id)
+    let .Ok(token) = try c.request_json("memory-catalog", Command { body }) else {
+        s.catalog_error = true
+        s.catalog_loading = false
+        return
+    }
+    s.catalog_loading = s.entries.is_none()
+    s.pending.push(MemoryPending { token, kind: .List, host: c.host_id.clone(),
+        epoch: c.epoch, generation })
+}
+
+priv fn mp_refresh_after_change(mut s: MemoryPageState, mut c: Connection) {
+    if s.catalog_open { mp_request_list(mut s, mut c) }
+    s.start_status(mut c)
+}
+
+pub fn MemoryPageState.refresh_catalog(mut s: MemoryPageState, mut c: Connection) {
+    mp_refresh_after_change(mut s, mut c)
+}
+
+pub fn MemoryPageState.open_catalog(mut s: MemoryPageState, mut c: Connection) -> bool {
+    if !s.active || c.phase != .Live || !c.permits("memory-catalog") { return false }
+    s.catalog_open = true
+    s.entries = .None
+    s.query = ""
+    s.search_term = ""
+    s.scope_filter = "__all__"
+    s.active_scope = "__all__"
+    s.filter_key = ""
+    s.page_key = ""
+    s.page_limit = MEMORY_CATALOG_PAGE_SIZE
+    s.visible_indices = []
+    s.labels = []
+    s.visible_count = 0
+    s.total_count = 0
+    s.labels_ready = false
+    s.filtered_active = false
+    s.focus_revealed = .None
+    s.mobile_search_open = false
+    s.editor = .None
+    s.saving_editor = false
+    s.editor_error = false
+    s.mobile_actions_id = ""
+    s.mobile_confirm_delete = false
+    s.delete_confirm_id = ""
+    s.delete_error = false
+    s.catalog_error = false
+    s.catalog_loading = true
+    s.return_focus_kind = ""
+    s.return_focus_id = ""
+    mp_request_list(mut s, mut c)
+    true
+}
+
+pub fn MemoryPageState.close_catalog(mut s: MemoryPageState, mut c: Connection) -> bool {
+    if !s.catalog_open || s.editor is .Some(_) { return false }
+    s.catalog_open = false
+    mp_cancel_kind(mut s, mut c, .List)
+    s.entries = .None
+    s.query = ""
+    s.search_term = ""
+    s.scope_filter = "__all__"
+    s.active_scope = "__all__"
+    s.filter_key = ""
+    s.page_key = ""
+    s.page_limit = MEMORY_CATALOG_PAGE_SIZE
+    s.visible_indices = []
+    s.labels = []
+    s.visible_count = 0
+    s.total_count = 0
+    s.labels_ready = false
+    s.filtered_active = false
+    s.focus_revealed = .None
+    s.mobile_search_open = false
+    s.mobile_actions_id = ""
+    s.mobile_confirm_delete = false
+    s.delete_confirm_id = ""
+    s.delete_error = false
+    s.catalog_error = false
+    s.catalog_loading = false
+    s.editor_error = false
+    true
+}
+
+pub fn MemoryPageState.set_query(mut s: MemoryPageState, c: Connection, query: str) {
+    s.query = query.clone()
+    s.page_key = s.filter_key.clone()
+    s.page_limit = MEMORY_CATALOG_PAGE_SIZE
+    s.refilter(c)
+}
+
+pub fn MemoryPageState.clear_search(mut s: MemoryPageState, c: Connection) {
+    s.query = ""
+    s.page_key = s.filter_key.clone()
+    s.page_limit = MEMORY_CATALOG_PAGE_SIZE
+    s.refilter(c)
+}
+
+pub fn MemoryPageState.clear_filters(mut s: MemoryPageState, c: Connection) {
+    s.query = ""
+    s.scope_filter = "__all__"
+    s.page_key = s.filter_key.clone()
+    s.page_limit = MEMORY_CATALOG_PAGE_SIZE
+    s.refilter(c)
+}
+
+pub fn MemoryPageState.set_scope_filter(mut s: MemoryPageState, c: Connection, id: str) {
+    s.scope_filter = id.clone()
+    s.page_key = s.filter_key.clone()
+    s.page_limit = MEMORY_CATALOG_PAGE_SIZE
+    s.refilter(c)
+}
+
+pub fn MemoryPageState.set_mobile_search(mut s: MemoryPageState, open: bool) {
+    s.mobile_search_open = open
+}
+
+pub fn MemoryPageState.show_more(mut s: MemoryPageState, c: Connection) {
+    let limit = s.visible_limit()
+    let next = limit + MEMORY_CATALOG_PAGE_SIZE
+    if next >= s.visible_indices.len() { s.focus_revealed = .Some(limit) }
+    s.page_key = s.filter_key.clone()
+    s.page_limit = next
+    s.refilter(c)
+}
+
+pub fn MemoryPageState.set_active_scope(mut s: MemoryPageState, mut c: Connection, kind: str, index: u64) {
+    if kind == "scope-filter" {
+        let options = memory_scope_options(s, c)
+        if index < options.len() {
+            let id = options[index].id.clone()
+            s.set_scope_filter(c, id)
+        }
+    } else if kind == "editor-scope" {
+        let options = memory_editor_scope_options(s, c)
+        if index < options.len() {
+            s.set_editor_scope(options[index].id.clone())
+        }
+    }
+    s.close_picker()
+}
+
+pub fn MemoryPageState.set_editor_scope(mut s: MemoryPageState, value: str) {
+    if s.saving_editor { return }
+    let .Some(editor) = s.editor.clone() else { return }
+    editor.scope_value = value.clone()
+    s.editor = .Some(editor)
+}
+
+pub fn MemoryPageState.set_editor_pinned(mut s: MemoryPageState, pinned: bool) {
+    if s.saving_editor { return }
+    let .Some(editor) = s.editor.clone() else { return }
+    editor.pinned = pinned
+    s.editor = .Some(editor)
+}

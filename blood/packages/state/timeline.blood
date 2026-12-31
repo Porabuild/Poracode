@@ -1,0 +1,381 @@
+namespace state
+
+pub struct Item {
+    pub id: str
+    pub parent: str = ""
+    pub kind: str
+    pub status: str
+    pub payload: str = ""
+    pub text: str = ""
+    pub caption: str = ""
+    pub elapsed: str = ""
+    pub answer: Answer = .None
+    pub timestamp: str = ""
+    pub turn_start: str = ""
+    pub turn_end: str = ""
+    pub worked_label: str = ""
+    pub streams: Vec<Stream> = []
+    pub blocks: Vec<protocol.Block> = []
+    pub tool: Option<ToolView> = .None
+    pub rich: Option<Markdown> = .None
+    pub typeset_at: Option<u64> = .None
+    /// Revision whose pictures were looked for, and whether it has any.
+    pub pictures_at: Option<u64> = .None
+    pub pictured: bool = false
+    pub authoritative: bool = false
+    pub details_deferred: bool = false
+    pub revision: u64 = 0
+    pub observed_live: bool = false
+    /// A long prompt shows all of its text instead of the first lines.
+    pub unfolded: bool = false
+    /// Files sent with a prompt, read once per revision.
+    pub files: Vec<protocol.PromptFile> = []
+    /// One quiet line of a thought, and the same line for a grouped row.
+    pub preview: str = ""
+    pub preview_dotted: str = ""
+    pub previewed_at: Option<u64> = .None
+    /// A marker, plan or answer card, and the revision it was read from.
+    pub note: Option<NoteRow> = .None
+    pub noted_at: Option<u64> = .None
+    /// Height this row, or the open group it starts, had when last drawn.
+    pub drawn_h: f32 = 0.0
+}
+
+pub struct Turn {
+    pub start: str = ""
+    pub end: str = ""
+    pub anchor: str = ""
+    pub raw: str = ""
+}
+
+pub struct Timeline {
+    pub thread: str = ""
+    /// Language and checkout the call rows were last titled for.
+    pub titled_for: str = ""
+    /// Language, checkout and provider names the notes were written for.
+    pub noted_for: str = ""
+    pub revision: u64 = 0
+    /// One change per batch that changes list membership or item structure.
+    pub structural_version: u64 = 0
+    priv next_notice: u64 = 0
+    pub seq: u64 = 0
+    pub cut: u64 = 0
+    pub history_cursor: str = ""
+    pub items: Vec<Item> = []
+    pub turns: Vec<Turn> = []
+    pub requests: Vec<protocol.RuntimeEvent> = []
+    pub awaiting:bool=false
+    pub context: str = ""
+    pub tasks: str = ""
+    pub open_turn: str = ""
+    pub turn_state: str = ""
+    pub last_error: str = ""
+    pub warning: str = ""
+    pub warning_presentation: str = ""
+    pub pending_steer: Option<protocol.Staged> = .None
+    /// Sequence of the newest host pending-steer event applied to this view.
+    pub pending_steer_seq: u64 = 0
+    pub followups: Option<protocol.QueueState> = .None
+    /// Sequence of the newest host queue event applied to this view.
+    pub followup_seq: u64 = 0
+    pub last_top: Option<u64> = .None
+    pub latest: Option<u64> = .None
+    pub pending_time: bool = false
+    pub groups: Vec<ToolGroup> = []
+    pub groups_dirty: bool = false
+    pub needs_advice: bool = false
+    priv changed_items: Vec<str> = []
+    pub loading: bool = false
+    priv positions: std.OrderedMap<str, u64>
+}
+
+pub fn Timeline.new(thread: str, _seed: str) -> Timeline {
+    // An ordered tree index is unconditionally immune to hash-collision DoS
+    // without depending on a keyed hash map.
+    Timeline { thread: thread.clone(), positions: std.OrderedMap.new<str, u64>() }
+}
+
+pub fn Timeline.index(t: Timeline, id: str) -> Option<u64> {
+    if t.positions.get_view(id) is .Some(i) { return .Some(i) }
+    .None
+}
+
+pub fn Timeline.append(mut t: Timeline, move item: Item) fails { protocol.Rejection } {
+    if t.items.len() >= 100000 { fail .Limit }
+    if t.positions.contains(item.id) { return }
+    if item.kind == "reasoning" { t.groups_dirty = true }
+    if tool_candidate(item.kind) { t.changed_items.push(item.id.clone()) }
+    t.positions.insert(item.id.clone(), t.items.len())
+    t.items.push(move item)
+    t.note_answer(t.items.len() - 1)
+    t.structural_version += 1
+    t.revision += 1
+}
+
+/// Put earlier rows before the loaded ones, in page order. Rows already here
+/// keep their state. False when the page holds nothing new or does not fit.
+pub fn Timeline.prepend(mut t: Timeline, rows: Vec<Item>) -> bool {
+    let next: Vec<Item> = []
+    let seen = Set.new<str>()
+    for row in rows {
+        if t.positions.contains(row.id) || !seen.insert(row.id.clone()) { continue }
+        next.push(row.clone())
+    }
+    if next.is_empty() || next.len() + t.items.len() > 100000 { return false }
+    for i in 0..next.len() {
+        if tool_candidate(next[i].kind) { t.changed_items.push(next[i].id.clone()) }
+    }
+    let loaded = std.mem.replace(mut t.items, [])
+    for item in move loaded { next.push(move item) }
+    t.items = move next
+    for i in 0..t.items.len() { t.positions.insert(t.items[i].id.clone(), i) }
+    for turn in t.turns {
+        let .Some(i) = t.index(turn.anchor) else { continue }
+        if !t.items[i].turn_end.is_empty() { continue }
+        t.items[i].turn_start = turn.start.clone()
+        t.items[i].turn_end = turn.end.clone()
+        t.pending_time = true
+        let time = elapsed_seconds(turn.start, turn.end)
+        if time > 0 { t.items[i].elapsed = elapsed(time) }
+    }
+    t.groups_dirty = true
+    t.reindex_answers()
+    t.structural_version += 1
+    t.revision += 1
+    true
+}
+
+fn drop_item(mut t: Timeline, position: u64) {
+    t.groups_dirty = true
+    let _ = t.positions.remove(t.items[position].id)
+    let _ = t.items.try_remove(position)
+    for i in position..t.items.len() { t.positions.insert(t.items[i].id.clone(), i) }
+    t.reindex_answers()
+    t.structural_version += 1
+    t.revision += 1
+}
+
+pub fn Timeline.remove_item(mut t: Timeline, id: str) -> bool {
+    let .Some(position) = t.index(id) else { return false }
+    drop_item(mut t, position)
+    true
+}
+
+pub fn Item.output(item: Item, role: str) -> view str from { item } {
+    for i in 0..item.streams.len() {
+        if item.streams[i].role == role { return item.streams[i].tail() }
+    }
+    ""
+}
+
+pub fn Item.body(item: Item) -> view str from { item } {
+    if item.status == "completed" && item.authoritative { return item.text }
+    let stream = match item.kind {
+        "reasoning" => "reasoning_text"
+        "plan" => "plan_text"
+        "command_execution" => "command_output"
+        "file_change" => "file_change_output"
+        _ => "assistant_text"
+    }
+    for i in 0..item.streams.len() {
+        if item.streams[i].role == stream { return item.streams[i].tail() }
+    }
+    item.text
+}
+
+priv fn delta(mut item: Item, e: protocol.RuntimeEvent) {
+    for stream in mut item.streams {
+        if stream.role == e.stream {
+            if e.replace { stream.replace(e.delta) }
+            else { stream.append(e.delta) }
+            return
+        }
+    }
+    let stream = Stream.new(e.stream)
+    if e.replace { stream.replace(e.delta) }
+    else { stream.append(e.delta) }
+    item.streams.push(move stream)
+}
+
+priv fn object_fields(row: std.json.Cursor, mut fields: std.OrderedMap<str, str>) fails { std.json.Bad, protocol.Rejection } {
+    let it = row
+    if row.kind()? is .Array {
+        let i = 0u64
+        while it.next_elem()? is .Some(element) {
+            if i >= 65536 { fail .Limit }
+            fields.insert("$i", std.text.from_utf8_slice(element.raw()?) ?? "")
+            i += 1
+        }
+    } else {
+        while it.next_field()? is .Some(field) {
+            if fields.len() >= 65536 { fail .Limit }
+            fields.insert(field.key_str()?, std.text.from_utf8_slice(field.value.raw()?) ?? "")
+        }
+    }
+}
+
+/// Shallow replacement of top-level properties only. A JSON null differs from
+/// the absent payload on a completion. Arrays spread their integer indices.
+pub fn merge(previous: str, next: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    if next.is_empty() { return previous.clone() }
+    if previous.is_empty() { return next.clone() }
+    let before = std.json.Cursor.new(previous)
+    let after = std.json.Cursor.new(next)
+    if !(before.kind()? is .Object | .Array) || !(after.kind()? is .Object | .Array) { return next.clone() }
+    let fields = std.OrderedMap.new<str, str>()
+    object_fields(before, mut fields)?
+    object_fields(after, mut fields)?
+    let result = "{"
+    fields.for_each { key, value =>
+        if result.len() > 1 { result.push(",") }
+        result.push(std.json.encode(key))
+        result.push(":")
+        result.push(value)
+    }
+    result.push("}")
+    move result
+}
+
+pub fn Item.present(mut item: Item) fails { std.json.Bad, protocol.Rejection } {
+    item.text = ""
+    item.caption = ""
+    item.blocks.clear()
+    item.authoritative = false
+    if item.payload.is_empty() { return }
+    let p = std.json.Cursor.new(item.payload)
+    if !(p.kind()? is .Object) { return }
+    if item.kind == "user_message" || item.kind == "assistant_message" {
+        item.authoritative = p.bool_or("displayAuthoritative", false)?
+        if p.opt_field("content")? is .Some(list) {
+            let blocks = list
+            while blocks.next_elem()? is .Some(entry) {
+                if item.blocks.len() >= 16384 { fail .Limit }
+                let block = protocol.block(entry)?
+                if block.kind == "text" { item.text.push(block.text) }
+                item.blocks.push(move block)
+            }
+        }
+        item.caption = p.str_or("model", "")?
+    } else if item.kind == "reasoning" {
+        item.text = p.str_or("summary", "")?
+    } else if item.kind == "model_switch" {
+        item.text = p.str_or("toModel", "")?
+    } else {
+        item.caption = p.str_or("name", "")?
+        item.text = p.str_or("text", "")?
+    }
+}
+
+priv fn apply_item(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.json.Bad, protocol.Rejection } {
+    if e.kind == "item.started" {
+        if t.positions.contains(e.item) { return }
+        let item = Item {
+            id: e.item.clone(), parent: e.parent.clone(), kind: e.category.clone()
+            status: "started", payload: e.payload.clone(), observed_live: true
+        }
+        item.present()?
+        t.append(move item)?
+        return
+    }
+    let .Some(index) = t.index(e.item) else { return }
+    if e.kind == "content.delta" {
+        // Only a late assistant delta can reveal or suppress a completed
+        // row. Live text streaming leaves the list structure untouched.
+        let late = e.stream=="assistant_text" && t.items[index].kind=="assistant_message" &&
+            t.items[index].status=="completed" && !t.items[index].authoritative
+        let visible = late && transcript_images_item_visible(t.items[index])
+        delta(mut t.items[index], e)
+        if late && visible!=transcript_images_item_visible(t.items[index]) { t.structural_version+=1 }
+    } else if !e.payload.is_empty() {
+        let payload = merge(t.items[index].payload, e.payload)?
+        // Presentation validates nested content and can fail independently
+        // of the event header. Publish the entire projection together.
+        let rendered=Item {id:"",kind:t.items[index].kind.clone(),status:"",payload:move payload}
+        rendered.present()?
+        t.items[index].payload=move rendered.payload
+        t.items[index].text=move rendered.text
+        t.items[index].blocks=move rendered.blocks
+        t.items[index].caption=move rendered.caption
+        t.items[index].authoritative=rendered.authoritative
+    }
+    if e.kind == "item.completed" {
+        if t.items[index].kind == "reasoning" && t.items[index].output("reasoning_text").trim().is_empty() {
+            drop_item(mut t, index)
+            return
+        }
+        t.items[index].status = "completed"
+        if !t.items[index].turn_start.is_empty() { t.latest_answer() }
+    } else if t.items[index].status != "completed" { t.items[index].status = "updated" }
+    if t.items[index].kind == "reasoning" { t.groups_dirty = true }
+    if tool_candidate(t.items[index].kind) { t.changed_items.push(e.item.clone()) }
+    t.items[index].revision += 1
+    if e.kind!="content.delta" { t.structural_version+=1 }
+    t.revision += 1
+}
+
+pub fn Timeline.apply(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.json.Bad, protocol.Rejection } {
+    if t.thread != e.thread { fail .Stale }
+    match e.kind {
+        "item.started" | "item.updated" | "item.completed" | "content.delta" => apply_item(mut t, e)?
+        "session.started" => {}
+        "session.exited" => {t.open_turn = ""; t.requests.clear(); t.tasks=""}
+        "turn.started" => { t.open_turn = e.turn.clone(); t.turn_state = "" }
+        "turn.completed" => {
+            if t.open_turn.is_empty() || t.open_turn == e.turn {
+                t.open_turn = ""
+                t.turn_state = e.outcome.clone()
+                if e.outcome == "interrupted" || e.outcome == "cancelled" {
+                    stream_projection_prune_trailing_reasoning(mut t)
+                }
+            }
+        }
+        "context.updated" => t.context = stream_projection_context_usage(t.context, e.payload)?
+        // The host persists usage. Only context.updated drives this client.
+        "usage.spent" => {}
+        "background_tasks.changed" => t.tasks = e.payload.clone()
+        "request.opened" => {
+            t.requests.retain { prior => prior.request != e.request }
+            if t.requests.len() >= 1024 { fail .Limit }
+            t.requests.push(e.clone())
+        }
+        "request.resolved" => t.requests.retain { prior => prior.request != e.request }
+        "runtime.truncated" => {
+            let removed = std.json.decode<Vec<str>>(e.payload)?
+            let changed = t.items.len()
+            let turns = t.turns.len()
+            // The checkpoint is the last surviving row. An older page cursor
+            // was issued against a different history and cannot be reused.
+            t.history_cursor = "null"
+            if t.index(e.item) is .Some(i) && i + 1 < t.items.len() {
+                let first_removed = i + 1
+                for j in first_removed..t.items.len() { let _ = t.positions.remove(t.items[j].id) }
+                t.items.truncate(first_removed)
+                t.groups_dirty = true
+            }
+            t.turns.retain { turn => !removed.contains(turn.anchor) }
+            for id in removed {
+                if t.index(id) is .Some(i) {
+                    t.items[i].turn_start = ""
+                    t.items[i].turn_end = ""
+                    t.items[i].worked_label = ""
+                    t.items[i].elapsed = ""
+                    t.items[i].timestamp = ""
+                }
+            }
+            if t.items.len()!=changed || t.turns.len()!=turns {
+                t.reindex_answers()
+                t.revision += 1
+                t.structural_version += 1
+            }
+        }
+        "warning" | "error" => t.append_notice(e)?
+        _ => fail .Invalid
+    }
+}
+
+pub fn Timeline.batch(mut t: Timeline, events: std.json.Cursor) fails { std.json.Bad, protocol.Rejection } {
+    let decoded: Vec<protocol.RuntimeEvent> = []
+    runtime_rows(t.thread,events,mut decoded)?
+    t.validate_packet(decoded)?
+    t.apply_selected(decoded)?
+}

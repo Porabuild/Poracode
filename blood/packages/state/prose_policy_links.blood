@@ -1,0 +1,361 @@
+namespace state
+
+priv struct ProsePolicyUrlParts {
+    host: str
+    host_text: str
+    path: str
+    segments: Vec<str>
+}
+
+priv struct ProsePolicyGitHubWorkItem {
+    owner: str
+    repo: str
+    number: str
+}
+
+priv fn prose_policy_ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+priv fn prose_policy_is_digit_byte(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn prose_policy_is_ascii_alpha(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn prose_policy_is_ascii_alnum(b: u8) -> bool {
+    prose_policy_is_ascii_alpha(b) || prose_policy_is_digit_byte(b)
+}
+
+priv fn prose_policy_is_ascii_hex(b: u8) -> bool {
+    prose_policy_is_digit_byte(b) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+}
+
+priv fn prose_policy_is_digits(value: str) -> bool {
+    if value.is_empty() { return false }
+    for i in 0..value.len() {
+        if !prose_policy_is_digit_byte(value.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn prose_policy_is_hex_length(value: str, minimum: u64, maximum: u64) -> bool {
+    if value.len() < minimum || value.len() > maximum { return false }
+    for i in 0..value.len() {
+        if !prose_policy_is_ascii_hex(value.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn prose_policy_matches_ascii_ci(text: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > text.len() { return false }
+    for i in 0..needle.len() {
+        if prose_policy_ascii_lower_byte(text.byte(at + i)) !=
+            prose_policy_ascii_lower_byte(needle.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn prose_policy_decode_segment(segment: str) -> str {
+    let decoded = ""
+    std.url.decode_segment(segment, mut decoded) catch {
+        std.Malformed { .. } => return segment.clone()
+    }
+    move decoded
+}
+
+priv fn prose_policy_url_parts(href: str) -> Option<ProsePolicyUrlParts> {
+    let parsed = std.url.parse(href) catch { std.Malformed { .. } => return .None }
+    let host = std.text.ascii_lower_str(parsed.host)
+    let host_text = if parsed.port is .Some(port) { "${host}:$port" } else { host.clone() }
+    let segments: Vec<str> = []
+    for raw in parsed.path.split("/") {
+        if raw.is_empty() { continue }
+        segments.push(prose_policy_decode_segment(raw))
+    }
+    .Some(ProsePolicyUrlParts {
+        host: move host, host_text: move host_text, path: parsed.path.clone(), segments: move segments
+    })
+}
+
+priv fn prose_policy_github_work_item(href: str) -> Option<ProsePolicyGitHubWorkItem> {
+    let .Some(parts) = prose_policy_url_parts(href) else { return .None }
+    if parts.host != "github.com" || parts.segments.len() < 4 { return .None }
+    let kind = parts.segments[2]
+    let number = parts.segments[3]
+    if kind != "pull" && kind != "issues" { return .None }
+    if !prose_policy_is_digits(number) { return .None }
+    .Some(ProsePolicyGitHubWorkItem {
+        owner: parts.segments[0].clone(), repo: parts.segments[1].clone(), number: number.clone()
+    })
+}
+
+priv fn prose_policy_atlassian_ticket(path: str) -> Option<str> {
+    let marker = "/browse/"
+    let n = path.len()
+    let i = 0u64
+    while i + marker.len() <= n {
+        if prose_policy_matches_ascii_ci(path, i, marker) {
+            let ticket_start = i + marker.len()
+            let p = ticket_start
+            if p < n && prose_policy_is_ascii_alpha(path.byte(p)) {
+                let tail = p + 1
+                let mut_p = tail
+                while mut_p < n && prose_policy_is_ascii_alnum(path.byte(mut_p)) { mut_p += 1 }
+                if mut_p > tail && mut_p < n && path.byte(mut_p) == 45 {
+                    let digits = mut_p + 1
+                    let mut_q = digits
+                    while mut_q < n && prose_policy_is_digit_byte(path.byte(mut_q)) { mut_q += 1 }
+                    if mut_q > digits { return .Some(path[ticket_start..mut_q].clone()) }
+                }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn prose_policy_humanize_segment(segment: str) -> str {
+    let n = segment.len()
+    if n == 0 { return segment.clone() }
+    let is_ticket = if prose_policy_is_ascii_alpha(segment.byte(0)) &&
+        segment.byte(0) >= 65 && segment.byte(0) <= 90 {
+        let p = 1u64
+        while p < n && (prose_policy_is_digit_byte(segment.byte(p)) ||
+            (segment.byte(p) >= 65 && segment.byte(p) <= 90)) { p += 1 }
+        if p > 1 && p + 1 < n && segment.byte(p) == 45 {
+            let q = p + 1
+            let mut_q = q
+            while mut_q < n && prose_policy_is_digit_byte(segment.byte(mut_q)) { mut_q += 1 }
+            mut_q > q && mut_q == n
+        } else { false }
+    } else { false }
+    if is_ticket { return segment.clone() }
+    let without_extension = segment.clone()
+    let dot = segment.rfind(".") ?? n
+    if dot < n && dot + 1 < n {
+        let mut_ok = true
+        for i in dot + 1..n {
+            if !prose_policy_is_ascii_alnum(segment.byte(i)) { mut_ok = false }
+        }
+        if mut_ok { without_extension = segment[0..dot].clone() }
+    }
+    let spaced = ""
+    let gap = false
+    for cp in without_extension.chars() {
+        if cp == '-' || cp == '_' {
+            if !gap {
+                spaced.push(" ")
+                gap = true
+            }
+        } else {
+            spaced.push_char(cp)
+            gap = false
+        }
+    }
+    let words = protocol.trim_js(spaced)
+    if words.is_empty() { return segment.clone() }
+    let first = std.text.decode_char(words, 0)
+    let out = ""
+    out.push_char(std.text.upper_char(first.c))
+    if first.len < words.len() { out.push(words[first.len..words.len()].clone()) }
+    move out
+}
+
+pub fn prose_policy_fallback_link_label(href: str) -> str {
+    let .Some(parts) = prose_policy_url_parts(href) else { return href.clone() }
+    if parts.host.ends_with(".atlassian.net") {
+        if prose_policy_atlassian_ticket(parts.path) is .Some(ticket) { return ticket.clone() }
+    }
+    if parts.host == "github.com" && parts.segments.len() >= 2 {
+        let owner = parts.segments[0]
+        let repo = parts.segments[1]
+        if parts.segments.len() >= 4 {
+            let kind = parts.segments[2]
+            let number = parts.segments[3]
+            if (kind == "pull" || kind == "issues") && prose_policy_is_digits(number) {
+                return "#${number} · ${owner}/${repo}"
+            }
+            if kind == "commit" && prose_policy_is_hex_length(number, 7, 40) {
+                return "${owner}/${repo}@${number[0..7]}"
+            }
+        }
+        return "${owner}/${repo}"
+    }
+    if parts.host == "gitlab.com" {
+        let index: Option<u64> = .None
+        for i in 0..parts.segments.len() {
+            if parts.segments[i] == "merge_requests" {
+                index = .Some(i)
+                break
+            }
+        }
+        if index is .Some(at) && at > 0 && at + 1 < parts.segments.len() {
+            let number = parts.segments[at + 1]
+            if prose_policy_is_digits(number) {
+                let prefix: Vec<str> = []
+                for i in 0..at - 1 { prefix.push(parts.segments[i].clone()) }
+                let joined = std.text.join(prefix, "/")
+                return "!${number} · $joined"
+            }
+        }
+    }
+    if parts.host == "linear.app" {
+        let issue_index=for i in 0..parts.segments.len() {
+            if parts.segments[i]=="issue" {break i+1}
+        } else {0u64}
+        if issue_index < parts.segments.len() && !parts.segments[issue_index].is_empty() {
+            return parts.segments[issue_index].clone()
+        }
+    }
+    if !parts.segments.is_empty() {
+        let last = parts.segments[parts.segments.len() - 1]
+        if !last.is_empty() { return prose_policy_humanize_segment(last) }
+    }
+    parts.host_text.clone()
+}
+
+pub fn prose_policy_resolved_link_label(title: Option<str>, href: str) -> str {
+    let cleaned = ""
+    if title is .Some(value) { cleaned = prose_policy_collapse_js_space(value) }
+    if !cleaned.is_empty() {
+        let item = prose_policy_github_work_item(href)
+        if item is .Some(work) {
+            let root = prose_policy_git_hub_title_root(cleaned)
+            if !root.is_empty() { return "#${work.number} · $root" }
+        }
+    }
+    if protocol.utf16_len(cleaned) >= 5 { return move cleaned }
+    prose_policy_fallback_link_label(href)
+}
+
+pub fn prose_policy_should_resolve_link_title(label: str, href: str) -> bool {
+    let text = prose_policy_collapse_js_space(label)
+    if text == href { return true }
+    let .Some(work) = prose_policy_github_work_item(href) else { return false }
+    let lower = std.text.lower(text)
+    let reference = prose_policy_strip_issue_prefix(lower)
+    let hash_ref = "#${work.number}"
+    if std.text.lower(hash_ref) == reference { return true }
+    let repo_ref = "${work.repo}#${work.number}"
+    if std.text.lower(repo_ref) == reference { return true }
+    let owner_ref = "${work.owner}/${work.repo}#${work.number}"
+    std.text.lower(owner_ref) == reference
+}
+
+priv fn prose_policy_collapse_js_space(text: str) -> str {
+    let out = ""
+    let spaced = false
+    for cp in text.chars() {
+        if protocol.js_space(cp) {
+            if !spaced {
+                out.push(" ")
+                spaced = true
+            }
+        } else {
+            out.push_char(cp)
+            spaced = false
+        }
+    }
+    protocol.trim_js(out)
+}
+
+priv fn prose_policy_skip_js_space(text: str, from: u64) -> u64 {
+    let i = from
+    while i < text.len() {
+        let step = std.text.decode_char(text, i)
+        if !protocol.js_space(step.c) { break }
+        i += step.len
+    }
+    i
+}
+
+priv fn prose_policy_word_boundary(text: str, at: u64) -> bool {
+    if at >= text.len() { return true }
+    let b = text.byte(at)
+    !prose_policy_is_ascii_alnum(b) && b != 95
+}
+
+priv fn prose_policy_strip_issue_prefix(text: str) -> str {
+    let pull = "pull request"
+    if text.starts_with(pull) && prose_policy_word_boundary(text, pull.len()) {
+        let rest = prose_policy_skip_js_space(text, pull.len())
+        return text[rest..text.len()].clone()
+    }
+    let issue = "issue"
+    if text.starts_with(issue) && prose_policy_word_boundary(text, issue.len()) {
+        let rest = prose_policy_skip_js_space(text, issue.len())
+        return text[rest..text.len()].clone()
+    }
+    let pr = "pr"
+    if text.starts_with(pr) && prose_policy_word_boundary(text, pr.len()) {
+        let rest = prose_policy_skip_js_space(text, pr.len())
+        return text[rest..text.len()].clone()
+    }
+    text.clone()
+}
+
+priv fn prose_policy_git_hub_title_root(title: str) -> str {
+    let n = title.len()
+    let marker = " · "
+    let pull_marker = " · Pull Request #"
+    let issue_marker = " · Issue #"
+    let github_suffix = " · GitHub"
+    let search = 0u64
+    while search < n {
+        let at = title.find_from(marker, search) ?? n
+        if at >= n { break }
+        let pull = std.text.matches_at(title, at, pull_marker)
+        let issue = std.text.matches_at(title, at, issue_marker)
+        if !pull && !issue {
+            search = at + marker.len()
+            continue
+        }
+        let marker_len = if pull { pull_marker.len() } else { issue_marker.len() }
+        let mut_p = at + marker_len
+        let digits = mut_p
+        while mut_p < n && prose_policy_is_digit_byte(title.byte(mut_p)) { mut_p += 1 }
+        if mut_p == digits || mut_p >= n || !std.text.matches_at(title, mut_p, marker) {
+            search = at + marker.len()
+            continue
+        }
+        mut_p += marker.len()
+        let mut_end = n
+        if title.ends_with(github_suffix) && n >= mut_p + github_suffix.len() {
+            mut_end = n - github_suffix.len()
+        }
+        if mut_end <= mut_p {
+            search = at + marker.len()
+            continue
+        }
+        let repo = title[mut_p..mut_end]
+        let mut_repo_ok = repo.contains("/") && !repo.starts_with("/") && !repo.ends_with("/")
+        if mut_repo_ok {
+            for cp in repo.chars() {
+                if protocol.js_space(cp) || cp == 183u32 { mut_repo_ok = false }
+            }
+        }
+        if !mut_repo_ok {
+            search = at + marker.len()
+            continue
+        }
+        let mut_root = title[0..at].clone()
+        if pull {
+            let by = mut_root.rfind(" by ") ?? mut_root.len()
+            if by < mut_root.len() {
+                let author = mut_root[by + 4..mut_root.len()].clone()
+                let mut_author_ok = !author.is_empty()
+                if mut_author_ok {
+                    for cp in author.chars() {
+                        if protocol.js_space(cp) { mut_author_ok = false }
+                    }
+                }
+                if mut_author_ok { mut_root = mut_root[0..by].clone() }
+            }
+        }
+        return protocol.trim_js(mut_root)
+    }
+    title.clone()
+}

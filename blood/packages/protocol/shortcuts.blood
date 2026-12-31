@@ -1,0 +1,194 @@
+namespace protocol
+
+pub struct Shortcut {
+    pub command: str
+    pub key: str = ""
+    pub mac: str = ""
+    pub windows: str = ""
+    pub linux: str = ""
+    pub condition: str = ""
+    pub arguments: str = ""
+}
+
+pub struct ShortcutDocument {
+    pub entries: Vec<Shortcut>
+    pub changed: bool = false
+}
+
+pub fn shortcuts(text: str) -> Vec<Shortcut> fails { std.json.Bad, Rejection } {
+    let ShortcutDocument { entries, .. } = shortcut_document(text, false)?
+    move entries
+}
+
+pub fn shortcut_document(text: str, desktop: bool) -> ShortcutDocument fails { std.json.Bad, Rejection } {
+    let changed = false
+    let source = std.json.Cursor.new(text)
+    let .Some(file) = source.next_doc()? else { fail .Invalid }
+    if !(file.kind()? is .Object) { fail .Invalid }
+    if file.get_field("version")? is .Some(v) && v.as_f64()? != 1.0 { fail .Version }
+    let entries: Vec<Shortcut> = []
+    if file.get_field("keybindings")? is .Some(list) {
+        let it = list
+        while it.next_elem()? is .Some(item) {
+            let id = required(item, "command")?
+            if id == "thread.search.open" { changed = true }
+            let args = if item.get_field("args")? is .Some(value) { value.decode<std.json.Value>()?.encode() } else { "" }
+            entries.push(Shortcut {
+                command: if id == "thread.search.open" { "palette.open" } else { move id }
+                key: optional_name(item, "key")?, mac: optional_name(item, "mac")?
+                linux: optional_name(item, "linux")?, windows: optional_name(item, "windows")?
+                condition: optional_name(item, "when")?, arguments: move args
+            })
+        }
+    }
+    if source.next_doc()?.is_some() { fail .Invalid }
+    if desktop {
+        let backfill = std.json.decode<Vec<str>>(BACKFILL_COMMAND_IDS)?
+        let missing = Set.new<str>()
+        for id in backfill {
+            if !(entries.any { x => x.command == id }) { let _ = missing.insert(id.clone()) }
+        }
+        if !missing.is_empty() {
+            for entry in shortcuts(DEFAULT_KEYBINDINGS)? {
+                if missing.contains(entry.command) { entries.push(entry.clone()); changed = true }
+            }
+        }
+        let legacy = std.json.Cursor.new(TOGGLE_FAST_LEGACY_DEFAULT)
+        let current = std.json.Cursor.new(TOGGLE_FAST_DEFAULT)
+        for binding in mut entries {
+            if binding.command == "composer.toggle-fast" && binding.key == required(legacy, "key")? &&
+                binding.mac == required(legacy, "mac")? {
+                binding.key = required(current, "key")?
+                binding.mac = required(current, "mac")?
+                changed = true
+            }
+        }
+    }
+    ShortcutDocument { entries: move entries, changed }
+}
+
+pub fn shortcut_file(bindings: Vec<Shortcut>) -> str {
+    let result = "{\"version\":1,\"keybindings\":["
+    for i in 0..bindings.len() {
+        let binding = bindings[i]
+        if i > 0 { result.push(",") }
+        let entry = "{"
+        append_pair(mut entry, "command", std.json.encode(binding.command))
+        for (name, value) in [("key", binding.key.clone()), ("mac", binding.mac.clone()), ("windows", binding.windows.clone()),
+            ("linux", binding.linux.clone()), ("when", binding.condition.clone())] {
+            if !value.is_empty() { append_pair(mut entry, name, std.json.encode(value)) }
+        }
+        if !binding.arguments.is_empty() { append_pair(mut entry, "args", binding.arguments) }
+        entry.push("}")
+        result.push(entry)
+    }
+    result.push("]}")
+    move result
+}
+
+pub fn Shortcut.binding(s: Shortcut, platform: str) -> view str from { s } {
+    if platform == "darwin" {
+        if !s.mac.is_empty() { return s.mac }
+    } else if platform == "win32" {
+        if !s.windows.is_empty() { return s.windows }
+    } else if !s.linux.is_empty() { return s.linux }
+    s.key
+}
+
+priv fn key_part(part: str, mac: bool) -> str {
+    let key = std.text.lower(part.replace("İ", "i̇"))
+    match key {
+        "cmd" | "command" | "super" | "win" => "meta"
+        "control" => "ctrl"
+        "option" => "alt"
+        "mod" => if mac { "meta" } else { "ctrl" }
+        " " => "space", "escape" => "esc"
+        "arrowup" => "up", "arrowdown" => "down", "arrowleft" => "left", "arrowright" => "right"
+        "~" => "\x60", "!" => "1", "@" => "2", "#" => "3", "\x24" => "4", "%" => "5", "^" => "6"
+        "&" => "7", "*" => "8", "(" => "9", ")" => "0", "_" => "-", "+" => "=", "{" => "[", "}" => "]"
+        "|" => "\\", ":" => ";", "\"" => "'", "<" => ",", ">" => ".", "?" => "/"
+        _ => move key
+    }
+}
+
+@derive(Copy)
+pub struct Modifiers {
+    pub ctrl: bool = false
+    pub meta: bool = false
+    pub alt: bool = false
+    pub shift: bool = false
+}
+
+priv fn Modifiers.add(mut mods: Modifiers, key: str) -> bool {
+    match key {
+        "ctrl" => mods.ctrl = true
+        "meta" => mods.meta = true
+        "alt" => mods.alt = true
+        "shift" => mods.shift = true
+        _ => return false
+    }
+    true
+}
+
+priv fn assemble(mods: Modifiers, parts: Vec<str>) -> str {
+    let all: Vec<str> = []
+    if mods.ctrl { all.push("ctrl") }
+    if mods.meta { all.push("meta") }
+    if mods.alt { all.push("alt") }
+    if mods.shift { all.push("shift") }
+    for item in parts { all.push(item.clone()) }
+    std.text.join(all, "+")
+}
+
+pub fn canonical_shortcut(chord: str, platform: str) -> str {
+    let mods = Modifiers {}
+    let parts: Vec<str> = []
+    for sample in chord.split("+") {
+        let part = key_part(trim_js(sample), platform == "darwin")
+        if !part.is_empty() && !mods.add(part) { parts.push(move part) }
+    }
+    assemble(mods, parts)
+}
+
+pub fn key_event(key: str, mods: Modifiers, platform: str) -> str {
+    let part = key_part(key, platform == "darwin")
+    let active = mods
+    if part.is_empty() || active.add(part) { return "" }
+    assemble(mods, [move part])
+}
+
+pub fn capitalize(s: str) -> str {
+    if s.is_empty() { return "" }
+    let c = std.text.decode_char(s, 0)
+    if c.c > 65535 { return s.clone() }
+    let first = expanded_upper(c.c)
+    if first.is_empty() { first = std.text.upper(s[0..c.len].clone()) }
+    first.push(s[c.len..s.len()])
+    move first
+}
+
+pub fn display_shortcut(chord: str, platform: str) -> str {
+    let normalized = canonical_shortcut(chord, platform)
+    if normalized.is_empty() { return chord.clone() }
+    let mac = platform == "darwin"
+    let label = ""
+    for key in normalized.split("+") {
+        if !mac && !label.is_empty() { label.push("+") }
+        let value = match key {
+            "ctrl" => if mac { "⌃" } else { "Ctrl" }
+            "meta" => if mac { "⌘" } else { "Meta" }
+            "alt" => if mac { "⌥" } else { "Alt" }
+            "shift" => if mac { "⇧" } else { "Shift" }
+            _ => capitalize(key)
+        }
+        label.push(value)
+    }
+    move label
+}
+
+pub fn command_hint(bindings: Vec<Shortcut>, name: str, platform: str) -> str {
+    for entry in bindings {
+        if entry.command == name { return display_shortcut(entry.binding(platform).to_owned(), platform) }
+    }
+    ""
+}

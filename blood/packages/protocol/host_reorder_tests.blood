@@ -1,0 +1,59 @@
+namespace protocol
+
+test "host reorder wire builders: exact project, thread and flat payloads pass the v3 contract" {
+    assert host_reorder_valid_placement("before")
+    assert host_reorder_valid_placement("after")
+    assert !host_reorder_valid_placement("")
+    assert !host_reorder_valid_placement("around")
+    assert !host_reorder_valid_placement("After")
+
+    let project = host_reorder_project_body("p1", "p2", "after")?
+    assert project == "{\"kind\":\"reorder\",\"placement\":\"after\",\"projectId\":\"p1\",\"targetProjectId\":\"p2\"}"
+    let thread = host_reorder_thread_body("p1", ["t1"], "t2", "before")?
+    assert thread == "{\"kind\":\"reorder\",\"placement\":\"before\",\"projectId\":\"p1\",\"targetThreadId\":\"t2\",\"threadIds\":[\"t1\"]}"
+    let flat = host_reorder_flat_thread_body("p1", "t3", "before")?
+    assert flat == "{\"kind\":\"reorder-flat\",\"placement\":\"before\",\"projectId\":\"p1\",\"targetThreadId\":\"t3\"}"
+
+    let rules = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    let schema = Schema.load(rules)?
+    let checked_project = schema.project("route.project-command.request", project)?
+    assert std.json.Cursor.new(checked_project).str_or("kind", "")? == "reorder"
+    assert std.json.Cursor.new(checked_project).str_or("targetProjectId", "")? == "p2"
+    let checked_thread = schema.project("route.thread-command.request", thread)?
+    let thread_row = std.json.Cursor.new(checked_thread)
+    assert thread_row.str_or("kind", "")? == "reorder"
+    assert thread_row.str_or("targetThreadId", "")? == "t2"
+    assert thread_row.get_field("threadIds")?.is_some()
+    let checked_flat = schema.project("route.thread-command.request", flat)?
+    let flat_row = std.json.Cursor.new(checked_flat)
+    assert flat_row.str_or("kind", "")? == "reorder-flat"
+    assert flat_row.str_or("projectId", "")? == "p1"
+    assert flat_row.get_field("threadIds")?.is_none()
+
+    let bad_project: Option<str> = try host_reorder_project_body("p1", "p2", "middle")
+    assert bad_project.is_none()
+    let missing_project: Option<str> = try host_reorder_project_body("", "p2", "after")
+    assert missing_project.is_none()
+    let missing_target: Option<str> = try host_reorder_project_body("p1", "", "before")
+    assert missing_target.is_none()
+    let missing_moved: Option<str> = try host_reorder_project_body("p1", "p2", "")
+    assert missing_moved.is_none()
+}
+
+test "host reorder wire builders: malformed thread inputs stay client-side" {
+    let empty_ids: Vec<str> = []
+    let no_threads: Option<str> = try host_reorder_thread_body("p1", empty_ids, "t2", "before")
+    assert no_threads.is_none()
+    let blank_thread: Option<str> = try host_reorder_thread_body("p1", [""], "t2", "before")
+    assert blank_thread.is_none()
+    let blank_target: Option<str> = try host_reorder_thread_body("p1", ["t1"], "", "before")
+    assert blank_target.is_none()
+    let bad_placement: Option<str> = try host_reorder_thread_body("p1", ["t1"], "t2", "inside")
+    assert bad_placement.is_none()
+    let flat_bad: Option<str> = try host_reorder_flat_thread_body("p1", "t3", "inside")
+    assert flat_bad.is_none()
+    let flat_missing: Option<str> = try host_reorder_flat_thread_body("", "t3", "before")
+    assert flat_missing.is_none()
+    let flat_target: Option<str> = try host_reorder_flat_thread_body("p1", "", "before")
+    assert flat_target.is_none()
+}

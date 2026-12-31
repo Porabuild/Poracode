@@ -1,0 +1,252 @@
+namespace ui_app
+
+pub fn server_page_content(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = page_theme(s)
+    let small = compact(s.surface, v.width())
+    let local = !appearance_remote(s)
+    let gap_title:f32=if small {10.0} else {20.0}
+    v.col("mcp-servers", ui.Box { gap: gap_title }) { mut v =>
+        poraui.text(mut v, "description", s.catalog.text("Global MCP servers added to supported agents."), t,
+            poraui.Text {
+                size: if small { 11.0 } else { 12.0 }, line_height: if small { 15.4 } else { 16.0 }
+                muted: true, width: .Fill
+            })
+        v.col("sections", ui.Box { gap: 20.0 }) { mut v =>
+            server_page_project_group(s, mut v, width, small)
+            server_page_manager(s, mut v, width, small, local)
+        }
+    }
+}
+
+priv fn server_page_project_group(s: Model, mut v: ui.View<Msg>, width: f32, small: bool) {
+    let t = page_theme(s)
+    let projects = state.ServerPage.project_rows(s.connection)
+    let px: f32 = if small { 14.0 } else { 16.0 }
+    let py: f32 = if small { 11.0 } else { 12.0 }
+    v.col("projects", ui.Box { gap: 0.0, style: v.style(server_page_surface(t)) }) { mut v =>
+        let row=if small {v.open_col("row",ui.Box {gap:10.0,pad:ui.Insets.xy(15.0,12.0)})}
+            else {v.open_row("row",ui.Box {gap:16.0,align:.Center,pad:ui.Insets.xy(px+1.0,py+1.0)})}
+        v.col("text",ui.Box {gap:2.0}) {mut v=>
+            poraui.text(mut v,"title",s.catalog.text("Project MCP servers"),t,poraui.Text {
+                size:server_page_body_text(small),line_height:server_page_body_line(small),face:ui.FACE_MEDIUM,width:.Fill
+            })
+            poraui.text(mut v,"detail",s.catalog.text("Open per-project MCP overrides."),t,poraui.Text {
+                size:server_page_small_text(small),line_height:server_page_small_line(small),muted:true,width:.Fill
+            })
+        }
+        server_page_pill_button(s,mut v,"choose",s.catalog.text("Open a project's MCP settings"),s.catalog.text("Choose project"),
+            t,small,projects.is_empty(),.ServerPage(.ToggleProjectMenu))
+        v.end(row)
+    }
+}
+
+priv fn server_page_manager(s: Model, mut v: ui.View<Msg>, width: f32, small: bool, local: bool) {
+    let p = s.server_page
+    let t = page_theme(s)
+    let load_error = p.load_error()
+    if !load_error.is_empty() {
+        let message = p.error_message(s.catalog, load_error)
+        poraui.text(mut v, "error", message, t,
+            poraui.Text { size: server_page_body_text(small) - 1.0, line_height: 20.0, color: .Some(t.danger), width: .Fill })
+        v.describe(poraui.INVALID | ui.READ_ONLY,"")
+        v.row("retry-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            app_button(s,mut v, "retry", s.catalog.text("Retry"), t, poraui.Button { variant: .Tertiary, size: .Sm }, .ServerPage(.Retry))
+        }
+        return
+    }
+    if !p.loaded && (p.loading || p.wants_read || p.read_token != 0) {
+        poraui.text(mut v, "loading", s.catalog.text("Loading…"), t,
+            poraui.Text { size: server_page_body_text(small), line_height: 20.0, muted: true, width: .Fill })
+        return
+    }
+    let busy = p.write.active || p.import.busy
+    v.col("manager", ui.Box { gap: 20.0 }) { mut v =>
+        let scheme=settings_controls(s)
+        let h=small_action_size(s.surface,v.width())
+        let field=poraui.theme.Theme {field:t.surface,field_radius:5.0,field_border_width:0.0,..t}
+        let style=ActionStyle {height:h,width:h,inset:0.0,active:true,radius:5.0,center:true,label:false,glyph:16.0,disabled:busy}
+        let add=s.catalog.text("Add MCP server")
+        let add_width=std.f32.max(139.0,advance(s,mut v,add,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+44.0)
+        let inline=width>=add_width+2.0*h+74.0
+        let group=if inline {v.open_row("toolbar",ui.Box {gap:8.0,align:.Center})}
+            else {v.open_col("toolbar",ui.Box {gap:8.0})}
+        let narrow=small || v.width()<768.0
+        app_input(s,mut v,"search",s.catalog.text("Search MCP servers"),p.query,field,
+            poraui.Input {icon:.Some(.Search),size:if narrow {.Lg} else {.Md}}) {move value=>
+            .ServerPage(.Search {value:move value})
+        }
+        if inline {server_page_toolbar(s,mut v,scheme,style,add_width,local)}
+        else {
+            v.row("buttons",ui.Box {gap:8.0,align:.Center}) {mut v=>
+                server_page_toolbar(s,mut v,scheme,style,std.f32.min(add_width,width-2.0*h-16.0),local)
+            }
+        }
+        v.end(group)
+        if !p.oauth_error.is_empty() && !p.oauth_flow.active {
+            poraui.field_error(mut v,"authorization-error",s.catalog.text("Connection failed."),t)
+            v.describe(poraui.INVALID | ui.READ_ONLY,"")
+        }
+        if !p.write_error.is_empty() {
+            poraui.field_error(mut v, "write-error", p.error_message(s.catalog, p.write_error), t)
+        }
+        if !p.import.import_error.is_empty() && !p.import.open {
+            poraui.field_error(mut v, "import-error", p.error_message(s.catalog, p.import.import_error), t)
+        }
+        let rows = p.configured(s.connection, p.query)
+        if !rows.is_empty() {
+            v.col("configured", ui.Box { gap: 8.0 }) { mut v =>
+                v.row("heading", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    poraui.text(mut v, "title", s.catalog.text("Configured MCP servers"), t,
+                        poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), face: ui.FACE_SEMIBOLD })
+                    poraui.text(mut v, "count", "${rows.len()}", t,
+                        poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true })
+                }
+                v.col("list", ui.Box { gap: 0.0, style: v.style(server_page_surface(t)) }) { mut v =>
+                    let divider_h = s.appearance_ui.css.view().metrics.group_divider
+                    let divider_style = v.style(ui.Style { bg: .Some(poraui.ink(content_edge(s))) })
+                    for i in 0..rows.len() {
+                        if i > 0 { v.row_at("divider", i, ui.Box { w: .Fill, h: .Fixed(divider_h), style: divider_style }) { mut _v => () } }
+                        server_page_configured_row(s, mut v, i, rows[i].scope.clone(), rows[i].server.clone(), width, small)
+                    }
+                }
+            }
+        } else if p.global.is_empty() && p.project_servers.is_empty() && protocol.trim_js(p.query).is_empty() {
+            server_page_empty_box(s, mut v, small)
+        }
+        if local && !p.project_scope {
+            let builtins = p.filtered_builtins(p.query)
+            let plugins=!builtins.is_empty() && !(builtins.any {row=>p.plugin_title(row.id).is_empty()})
+            v.col("builtins", ui.Box { gap: 8.0 }) { mut v =>
+                v.row("header", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    poraui.text(mut v, "title", s.catalog.text(if plugins {"Plugin servers"} else {"Built-in MCP servers"}), t,
+                        poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), face: ui.FACE_SEMIBOLD })
+                    poraui.text(mut v, "count", "${builtins.len()}", t,
+                        poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true })
+                }
+                poraui.text(mut v, "detail", s.catalog.text(if plugins {"These servers come from plugins. Enable or disable them from Plugins; they cannot be edited here."} else {"Built-in servers are managed by Poracode. They can be disabled globally but cannot be edited or removed."}), t,
+                    poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true, width: .Fill })
+                if !builtins.is_empty() {
+                    v.col("list", ui.Box { gap: 0.0, style: v.style(server_page_surface(t)) }) { mut v =>
+                        let divider_h = s.appearance_ui.css.view().metrics.group_divider
+                        let divider_style = v.style(ui.Style { bg: .Some(poraui.ink(content_edge(s))) })
+                        for i in 0..builtins.len() {
+                            if i > 0 { v.row_at("divider", i, ui.Box { w: .Fill, h: .Fixed(divider_h), style: divider_style }) { mut _v => () } }
+                            server_page_builtin_row(s, mut v, i, builtins[i].clone(), small)
+                        }
+                    }
+                }
+            }
+        }
+        let visible_builtins = local && !p.project_scope && !p.filtered_builtins(p.query).is_empty()
+        if rows.is_empty() && !visible_builtins && !protocol.trim_js(p.query).is_empty() {
+            poraui.text(mut v, "no-results", s.catalog.text("No MCP servers match your search."), t,
+                poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true, width: .Fill, align: .Center })
+        }
+    }
+}
+
+priv fn server_page_empty_box(s: Model, mut v: ui.View<Msg>, small: bool) {
+    let t = page_theme(s)
+    v.col("empty", ui.Box {
+        gap: 4.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, top: 28.0, bottom: 28.0 }
+        style: v.style(ui.Style {
+            radius: 12.0, border_w: 1.0
+            border: .Some(poraui.ink(server_page_hairline(t, 0.15)))
+        })
+    }) { mut v =>
+        poraui.text(mut v, "title", s.catalog.text("No configured MCP servers yet"), t,
+            poraui.Text { size: server_page_body_text(small), line_height: server_page_body_line(small), width: .Fill, align: .Center })
+        poraui.text(mut v, "detail", s.catalog.text("Add one manually or import from another agent."), t,
+            poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true, width: .Fill, align: .Center })
+    }
+}
+
+priv fn server_page_configured_row(s: Model, mut v: ui.View<Msg>, index: u64, scope: str, server: protocol.McpServer, width: f32, small: bool) {
+    let p = s.server_page
+    let t = page_theme(s)
+    let enabled = p.display_enabled(scope, server)
+    let name = server.name.clone()
+    let fold=width<460.0
+    let row=if fold {v.open_col_at("configured-row",index,ui.Box {gap:4.0,pad:ui.Insets.xy(12.0,8.0)})}
+        else {v.open_row_at("configured-row",index,ui.Box {gap:12.0,align:.Center,pad:ui.Insets.xy(12.0,10.0),min_h:64.0})}
+    if !fold {server_page_circle(mut v,"badge",.Settings2,t,"")}
+        v.col("body", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.row("identity", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let extent=std.f32.min(std.f32.max(52.0,width-170.0),advance(s,mut v,name,ui.Font {size_pt:server_page_body_text(small),face:ui.FACE_MEDIUM})+2.0)
+                v.text_box("name",name,.Fixed(extent),.Fixed(server_page_body_line(small)),v.style(ui.Style {
+                    font:ui.Font {size_pt:server_page_body_text(small),face:ui.FACE_MEDIUM,explicit_face:true},color:.Some(poraui.ink(t.foreground))
+                }))
+                let scope_label = if scope.is_empty() { s.catalog.text("Global").to_owned() } else { state.ServerPage.project_label(s.connection, scope.clone()) }
+                server_page_badge(mut v, "scope", scope_label, t)
+                server_page_badge(mut v, "transport", std.text.upper(server.transport.kind.clone()), t)
+            }
+            poraui.text(mut v, "summary", protocol.mcp_transport_summary(server.transport), t,
+                poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true, width: .Fill, face: ui.FACE_MONO })
+            if !server.description.is_empty() {
+                poraui.text(mut v, "description", server.description, t,
+                    poraui.Text { size: server_page_small_text(small), line_height: server_page_small_line(small), muted: true, width: .Fill })
+            }
+            server_page_probe_status(s,mut v,scope,server,small)
+        }
+    server_page_configured_controls(s,mut v,scope,server,enabled,small)
+    v.end(row)
+}
+
+priv fn server_page_configured_controls(s: Model, mut v: ui.View<Msg>, scope: str, server: protocol.McpServer, enabled: bool, small: bool) {
+    let p = s.server_page
+    let t = page_theme(s)
+    let name = server.name.clone()
+    let status = p.probe_status(scope, server)
+    let authenticated = p.oauth_authenticated(scope, server.id)
+    let supported = server.transport.kind != "stdio"
+    let busy = p.write.active || p.import.busy
+    let oauth_busy = p.oauth_busy_now()
+    let probe_label = if status == "checking" { s.catalog.text("Checking {serverName}").to_owned().replace("{serverName}", name) }
+        else if status == "auth-required" || status == "unavailable" { s.catalog.text("Retry {serverName}").to_owned().replace("{serverName}", name) }
+        else { s.catalog.text("Check {serverName} again").to_owned().replace("{serverName}", name) }
+    v.row("controls", ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        if supported && !authenticated && status == "auth-required" {
+            app_button(s,mut v, "auth", s.catalog.text("Authenticate"), t,
+                poraui.Button { variant: .Tertiary, size: .Sm, disabled: oauth_busy }, .ServerPage(.OAuthBegin { scope: scope.clone(), server_id: server.id.clone() }))
+        }
+        if authenticated && supported {
+            let signout = s.catalog.text("Sign out of {serverName}").to_owned().replace("{serverName}", name.clone())
+            server_page_ghost_icon(mut v, "signout", signout, .LogOut, t, t.foreground, oauth_busy, .ServerPage(.OAuthSignOut { scope: scope.clone(), server_id: server.id.clone() }))
+        }
+        server_page_ghost_icon(mut v, "probe", probe_label, .RefreshCw, t, t.foreground, !enabled || status == "checking", .ServerPage(.Probe { scope: scope.clone(), server_id: server.id.clone() }))
+        app_switch(s, mut v, "toggle", if enabled { s.catalog.text("Disable {serverName}").to_owned().replace("{serverName}", name.clone()) } else { s.catalog.text("Enable {serverName}").to_owned().replace("{serverName}", name.clone()) },
+            enabled, t, poraui.Choice { compact: true, disabled: busy },
+            .ServerPage(.Toggle { scope: scope.clone(), server_id: server.id.clone(), enabled: !enabled }))
+        let edit_label = s.catalog.text("Edit {serverName}").to_owned().replace("{serverName}", name.clone())
+        server_page_ghost_icon(mut v, "edit", edit_label, .Pencil, t, t.foreground, busy, .ServerPage(.Edit { scope: scope.clone(), server_id: server.id.clone() }))
+        let delete_label = s.catalog.text("Delete {serverName}").to_owned().replace("{serverName}", name.clone())
+        server_page_ghost_icon(mut v, "delete", delete_label, .Trash2, t, t.danger, busy, .ServerPage(.Delete { scope: scope.clone(), server_id: server.id.clone() }))
+    }
+}
+
+priv fn server_page_toolbar_theme(s:Model,t:poraui.theme.Theme,disabled:bool) -> poraui.theme.Theme {
+    let p=s.appearance_ui.css.view().paint
+    let raw_fill=css_over(t.background,poraui.core.rgba32(p.button_bg))
+    let alpha=t.disabled_opacity.to_f64()
+    poraui.theme.Theme {
+        default:if disabled {control_tint(t.background,raw_fill,alpha)} else {raw_fill}
+        default_hover:.Some(css_over(t.background,poraui.core.rgba32(p.button_bg_hover)))
+        surface_secondary:css_over(t.background,poraui.core.rgba32(p.button_bg_pressed))
+        muted:if disabled {control_tint(t.background,t.foreground,alpha)} else {t.muted}
+        disabled_opacity:if disabled {1.0} else {t.disabled_opacity}
+        ..t
+    }
+}
+
+fn server_page_toolbar(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,style:ActionStyle,width:f32,local:bool) {
+    let title=s.catalog.text("Add MCP server")
+    let action_t=server_page_toolbar_theme(s,t,style.disabled)
+    action(mut v,"add",title,title,action_t,ActionStyle {
+        width,label:true,size:12.0,icon:.Some(.Plus),inset:8.0,gap:6.0,..style
+    },.ServerPage(.Add))
+    action(mut v,"import",s.catalog.text("Import MCP servers"),"",action_t,ActionStyle {icon:.Some(.Download),..style},.ServerPage(.ImportOpen))
+    let label=if local {s.catalog.text("Export MCP servers")} else {s.catalog.text("Export MCP servers without secrets")}
+    let empty=if s.server_page.project_scope {s.server_page.project_servers.is_empty()} else {s.server_page.global.is_empty()}
+    let export_disabled=style.disabled || empty
+    action(mut v,"export",label,"",server_page_toolbar_theme(s,t,export_disabled),ActionStyle {icon:.Some(.Upload),disabled:export_disabled,..style},.ServerPage(.Export))
+}

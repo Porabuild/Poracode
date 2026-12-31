@@ -1,0 +1,367 @@
+/// Page-side image thumbnail LRU cache with retain/release URL revocation
+/// (`imageThumbCache`) and runtime-snapshot dock cache with background-thread
+/// change hints (`threadDockCache`).
+namespace state
+
+pub const IMAGE_THUMB_MAX_COUNT: u64 = 96
+pub const IMAGE_THUMB_MAX_SOURCE_CHARS: u64 = 33554432
+
+pub struct ImageThumbEntry {
+    pub id: u64 = 0
+    pub src: str = ""
+    pub request: str = ""
+    pub url: str = ""
+    pub retain_count: u64 = 0
+    pub evicted: bool = false
+}
+
+pub struct ImageThumbCache {
+    pub next_id: u64 = 1
+    pub max_thumbs: u64 = IMAGE_THUMB_MAX_COUNT
+    pub max_source_chars: u64 = IMAGE_THUMB_MAX_SOURCE_CHARS
+    pub entries: std.OrderedMap<u64, ImageThumbEntry> = std.OrderedMap.new()
+    pub by_src: std.OrderedMap<str, std.OrderedMap<str, u64>> = std.OrderedMap.new()
+    pub lru_sources: Vec<str> = []
+    pub thumb_count: u64 = 0
+    pub source_chars: u64 = 0
+    pub revoked_urls: Vec<str> = []
+}
+
+pub fn image_thumb_cache_new() -> ImageThumbCache {
+    ImageThumbCache {}
+}
+
+priv fn itc_touch_lru(mut lru: Vec<str>, src: str) {
+    let idx = lru.find_index { k => k == src }
+    if idx is .Some(i) {
+        let _ = lru.try_remove(i)
+    }
+    lru.push(src.clone())
+}
+
+priv fn itc_revoke_if_unused(mut cache: ImageThumbCache, id: u64) {
+    let found: Option<ImageThumbEntry> = try cache.entries.get(id)
+    let .Some(entry) = found else { return }
+    if entry.evicted && entry.retain_count == 0 {
+        if entry.url.starts_with("blob:") {
+            cache.revoked_urls.push(entry.url.clone())
+        }
+        let _ = cache.entries.remove(id)
+    }
+}
+
+priv fn itc_evict_thumb(mut cache: ImageThumbCache, id: u64) {
+    let found: Option<ImageThumbEntry> = try cache.entries.get(id)
+    let .Some(entry) = found else { return }
+    if !entry.evicted {
+        entry.evicted = true
+        if cache.thumb_count > 0 { cache.thumb_count -= 1 }
+        let _ = cache.entries.insert(id, move entry)
+        itc_revoke_if_unused(mut cache, id)
+    }
+}
+
+priv fn itc_evict_source(mut cache: ImageThumbCache, src: str) {
+    let removed_opt: Option<std.OrderedMap<str, u64>> = cache.by_src.remove(src)
+    let .Some(thumbs) = removed_opt else { return }
+    let lru_idx = cache.lru_sources.find_index { k => k == src }
+    if lru_idx is .Some(i) {
+        let _ = cache.lru_sources.try_remove(i)
+    }
+    let src_len = src.len()
+    if cache.source_chars >= src_len {
+        cache.source_chars -= src_len
+    } else {
+        cache.source_chars = 0
+    }
+    for (_, id) in thumbs.entries() {
+        itc_evict_thumb(mut cache, id)
+    }
+}
+
+/// Pure lookup by source and request key.
+pub fn ImageThumbCache.peek(s: ImageThumbCache, src: str, request: str) -> Option<u64> {
+    let bucket_opt: Option<std.OrderedMap<str, u64>> = try s.by_src.get(src)
+    let .Some(bucket) = bucket_opt else { return .None }
+    let id_opt: Option<u64> = try bucket.get(request)
+    id_opt
+}
+
+/// Read the URL for a live or retained thumbnail handle.
+pub fn ImageThumbCache.url_of(s: ImageThumbCache, id: u64) -> Option<str> {
+    let entry_opt: Option<ImageThumbEntry> = try s.entries.get(id)
+    let .Some(entry) = entry_opt else { return .None }
+    .Some(entry.url.clone())
+}
+
+/// Store a finished thumbnail URL under `(src, request)`, updating source LRU
+/// and evicting oldest sources past `max_thumbs` or `max_source_chars`.
+pub fn ImageThumbCache.store(mut s: ImageThumbCache, src: str, request: str, url: str) -> u64 {
+    let id = s.next_id
+    s.next_id += 1
+    let entry = ImageThumbEntry { id: id, src: src.clone(), request: request.clone(), url: url.clone() }
+    let _ = s.entries.insert(id, move entry)
+
+    let existing_bucket: Option<std.OrderedMap<str, u64>> = s.by_src.remove(src)
+    let bucket: std.OrderedMap<str, u64> = match existing_bucket {
+        .Some(b) => move b
+        .None => {
+            s.source_chars += src.len()
+            std.OrderedMap.new()
+        }
+    }
+    let replaced: Option<u64> = try bucket.get(request)
+    bucket.insert(request.clone(), id)
+    let _ = s.by_src.insert(src.clone(), move bucket)
+    itc_touch_lru(mut s.lru_sources, src)
+    s.thumb_count += 1
+    if replaced is .Some(old_id) {
+        itc_evict_thumb(mut s, old_id)
+    }
+    while s.lru_sources.len() > 0 && (s.thumb_count > s.max_thumbs || s.source_chars > s.max_source_chars) {
+        let oldest = s.lru_sources[0].clone()
+        if oldest == src { break }
+        itc_evict_source(mut s, oldest)
+    }
+    id
+}
+
+/// Retain a thumbnail while mounted, promoting live sources to MRU.
+pub fn ImageThumbCache.retain(mut s: ImageThumbCache, id: u64) {
+    let found: Option<ImageThumbEntry> = try s.entries.get(id)
+    let .Some(entry) = found else { return }
+    let src = entry.src.clone()
+    let evicted = entry.evicted
+    entry.retain_count += 1
+    let _ = s.entries.insert(id, move entry)
+    if !evicted && s.by_src.contains(src) {
+        itc_touch_lru(mut s.lru_sources, src)
+    }
+}
+
+/// Release a previously retained thumbnail, revoking evicted blob URLs when
+/// the last mounted tile lets go.
+pub fn ImageThumbCache.release(mut s: ImageThumbCache, id: u64) {
+    let found: Option<ImageThumbEntry> = try s.entries.get(id)
+    let .Some(entry) = found else { return }
+    if entry.retain_count > 0 { entry.retain_count -= 1 }
+    let _ = s.entries.insert(id, move entry)
+    itc_revoke_if_unused(mut s, id)
+}
+
+/// Evict every cached source; retained thumbnails stay alive until released.
+pub fn ImageThumbCache.clear(mut s: ImageThumbCache) {
+    let sources: Vec<str> = []
+    for k in s.lru_sources {
+        sources.push(k.clone())
+    }
+    for src in sources {
+        itc_evict_source(mut s, src)
+    }
+}
+
+// ---- threadDockCache: goal & plan runtime snapshot cache ----
+
+pub struct DockStep {
+    pub text: str = ""
+    pub status: str = ""
+}
+
+pub struct DockControl {
+    pub kind: str = ""
+    pub objective: str = ""
+    pub status: str = ""
+    pub steps: Vec<DockStep> = []
+    pub version: u64 = 0
+}
+
+pub struct DockRuntimeItem {
+    pub id: str = ""
+    pub kind: str = ""
+    pub state: str = "completed"
+    pub objective: str = ""
+    pub status: str = ""
+    pub steps: Vec<DockStep> = []
+}
+
+pub struct DockThreadStore {
+    pub outer_id: u64 = 1
+    pub inner_id: u64 = 1
+    pub ids: Vec<str> = []
+    pub items: std.OrderedMap<str, DockRuntimeItem> = std.OrderedMap.new()
+    pub reads: u64 = 0
+}
+
+pub fn DockThreadStore.read_item(mut s: DockThreadStore, id: str) -> Option<DockRuntimeItem> {
+    s.reads += 1
+    let found: Option<DockRuntimeItem> = try s.items.get(id)
+    found
+}
+
+pub struct DockSnapshotHint {
+    pub prev_outer_id: u64 = 0
+    pub next_outer_id: u64 = 0
+    pub changed_threads: Vec<str> = []
+}
+
+pub struct DockCacheEntry {
+    pub outer_id: u64 = 0
+    pub inner_id: u64 = 0
+    pub ids_len: u64 = 0
+    pub result_version: u64 = 0
+    pub value: Option<DockControl> = .None
+}
+
+pub struct ThreadDockSnapshotCache {
+    pub hints: Vec<DockSnapshotHint> = []
+    pub entries: std.OrderedMap<str, DockCacheEntry> = std.OrderedMap.new()
+    pub next_version: u64 = 1
+}
+
+pub fn thread_dock_cache_new() -> ThreadDockSnapshotCache {
+    ThreadDockSnapshotCache {}
+}
+
+pub fn ThreadDockSnapshotCache.record_changes(
+    mut s: ThreadDockSnapshotCache,
+    prev_outer_id: u64,
+    next_outer_id: u64,
+    changed_threads: Vec<str>,
+) {
+    s.hints.push(DockSnapshotHint {
+        prev_outer_id: prev_outer_id,
+        next_outer_id: next_outer_id,
+        changed_threads: changed_threads.clone(),
+    })
+}
+
+priv fn dock_control_equal(a: Option<DockControl>, b: Option<DockControl>) -> bool {
+    match (a, b) {
+        (.None, .None) => true
+        (.Some(x), .Some(y)) => {
+            if x.kind != y.kind || x.objective != y.objective || x.status != y.status { return false }
+            if x.steps.len() != y.steps.len() { return false }
+            let i = 0u64
+            while i < x.steps.len() {
+                if x.steps[i].text != y.steps[i].text || x.steps[i].status != y.steps[i].status {
+                    return false
+                }
+                i += 1
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+priv fn dock_hint_skips_thread(
+    hints: Vec<DockSnapshotHint>,
+    prev_outer_id: u64,
+    next_outer_id: u64,
+    thread_id: str,
+) -> bool {
+    for h in hints {
+        if h.prev_outer_id == prev_outer_id && h.next_outer_id == next_outer_id {
+            let touched = for t in h.changed_threads {
+                if t == thread_id { break true }
+            } else { false }
+            return !touched
+        }
+    }
+    false
+}
+
+/// Select the latest `"goal"` or `"plan"` dock control for `thread_id`,
+/// preserving 0 history reads on unchanged snapshots and consecutive hinted
+/// background updates while rescanning on mutable own-thread or unhinted changes.
+pub fn ThreadDockSnapshotCache.select(
+    mut s: ThreadDockSnapshotCache,
+    dock_kind: str,
+    thread_id: str,
+    mut store: DockThreadStore,
+) -> Option<DockControl> {
+    let key = "$dock_kind:$thread_id"
+    let cached_opt: Option<DockCacheEntry> = try s.entries.get(key)
+    if cached_opt is .Some(cached) {
+        if cached.outer_id == store.outer_id
+            && cached.inner_id == store.inner_id
+            && cached.ids_len == store.ids.len()
+        {
+            return cached.value
+        }
+        if cached.inner_id == store.inner_id
+            && cached.ids_len == store.ids.len()
+            && dock_hint_skips_thread(s.hints, cached.outer_id, store.outer_id, thread_id)
+        {
+            let refreshed = DockCacheEntry {
+                outer_id: store.outer_id,
+                inner_id: store.inner_id,
+                ids_len: store.ids.len(),
+                result_version: cached.result_version,
+                value: cached.value.clone(),
+            }
+            let _ = s.entries.insert(key, move refreshed)
+            return cached.value
+        }
+    }
+
+    let found: Option<DockControl> = .None
+    let idx = store.ids.len()
+    while idx > 0 {
+        idx -= 1
+        let item_id = store.ids[idx].clone()
+        if store.read_item(item_id) is .Some(item) {
+            if item.kind == dock_kind {
+                found = .Some(DockControl {
+                    kind: dock_kind.clone(),
+                    objective: item.objective.clone(),
+                    status: item.status.clone(),
+                    steps: item.steps.clone(),
+                    version: 0,
+                })
+                break
+            }
+        }
+    }
+
+    let prev_entry: Option<DockCacheEntry> = try s.entries.get(key)
+    let prev_val: Option<DockControl> = match prev_entry {
+        .Some(e) => e.value
+        .None => .None
+    }
+    let prev_ver: u64 = match prev_entry {
+        .Some(e) => e.result_version
+        .None => 0
+    }
+    let next_ver = if dock_control_equal(prev_val, found) && prev_ver > 0 {
+        prev_ver
+    } else {
+        let v = s.next_version
+        s.next_version += 1
+        v
+    }
+    let final_val: Option<DockControl> = match found {
+        .Some(ctrl) => {
+            ctrl.version = next_ver
+            .Some(move ctrl)
+        }
+        .None => .None
+    }
+    let _ = s.entries.insert(key, DockCacheEntry {
+        outer_id: store.outer_id,
+        inner_id: store.inner_id,
+        ids_len: store.ids.len(),
+        result_version: next_ver,
+        value: final_val.clone(),
+    })
+    final_val
+}
+
+pub struct ThreadMediaCacheState {
+    pub thumbs: ImageThumbCache = image_thumb_cache_new()
+    pub dock: ThreadDockSnapshotCache = thread_dock_cache_new()
+}
+
+pub fn thread_media_cache_new() -> ThreadMediaCacheState {
+    ThreadMediaCacheState {}
+}

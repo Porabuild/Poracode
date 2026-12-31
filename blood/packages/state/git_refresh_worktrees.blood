@@ -1,0 +1,333 @@
+namespace state
+
+priv fn gr_groups_push(mut map: std.OrderedMap<str, Vec<str>>, key: str, path: str) {
+    let list: Vec<str> = if map.get_view(key) is .Some(found) { found.to_owned() } else { [] }
+    list.push(path.clone())
+    let _ = map.insert(key.clone(), move list)
+}
+
+priv fn gr_refresh_start_worktrees(mut g: GitRefresh, token: u64, project: GitRefreshProject, world: GitRefreshWorld, mut out: GitRefreshOutput) {
+    let run = gr_run_get(g, token)
+    if run.worktree_started || run.finalized { return }
+    let next = run.clone()
+    next.worktree_started = true
+    if next.snap_worktrees is .None {
+        next.worktree_done = true
+        gr_run_put(mut g, next)
+        return
+    }
+    let watched = gr_sync_watched_worktrees(mut g, project.id, world, mut out)
+    let child: Vec<GitRefreshWorktree> = []
+    if next.snap_worktrees is .Some(trees) {
+        for tree in trees.clone() {
+            if !tree.is_main { child.push(tree.clone()) }
+        }
+    }
+    let active_child: Vec<GitRefreshWorktree> = []
+    for tree in child {
+        if watched.contains(tree.path) { active_child.push(tree.clone()) }
+    }
+    let skip_status = (next.reason == "fetch" && (project.location.kind != "wsl" || next.metadata_only)) || watched.is_empty()
+    if !skip_status {
+        let groups = std.OrderedMap.new<str, Vec<str>>()
+        for path in watched.clone() {
+            let detail = if next.reason == "watcher" {
+                gr_watcher_status_detail(world, project.id, path)
+            } else { gr_worktree_detail(next.reason, project.location.kind) }
+            gr_groups_push(mut groups, detail, path)
+        }
+        for detail in groups.keys() {
+            let .Some(paths) = groups.get_view(detail) else { continue }
+            let _ = gr_issue(mut g, mut out
+                GitRefreshCall { kind: .WorktreeStatusBatch, project: project.id.clone(), location: project.location.clone(), paths: paths.to_owned(), detail: .Some(detail.clone()) }
+                "refresh", token, "wt_status", 0)
+            next.wt_status_pending += 1
+        }
+    }
+    let branched: Vec<GrSourceItem> = []
+    for tree in active_child {
+        if !tree.branch.is_empty() {
+            branched.push(GrSourceItem { path: tree.path.clone(), branch: tree.branch.clone() })
+        }
+    }
+    next.source_items = branched.clone()
+    next.source_results = std.OrderedMap.new<str, GitRefreshSourceInfo>()
+    next.source_queue_pos = 0
+    next.source_active = 0
+    if branched.is_empty() {
+        next.source_stage = "done"
+    } else if branched.len() >= 2 && world.source_batch_available {
+        next.source_stage = "batch"
+        let branches: Vec<str> = []
+        for item in branched.clone() { if !branches.contains(item.branch.clone()) { branches.push(item.branch.clone()) } }
+        gr_run_put(mut g, next)
+        let _ = gr_issue(mut g, mut out
+            GitRefreshCall { kind: .WorktreeSourceBatch, project: project.id.clone(), location: project.location.clone(), branches }
+            "refresh", token, "wt_source_batch", 0)
+        return
+    } else {
+        next.source_stage = "individual"
+        gr_run_put(mut g, next)
+        gr_source_pump(mut g, token, world, 0, mut out)
+        return
+    }
+    gr_worktree_maybe_done(mut next)
+    gr_run_put(mut g, next)
+}
+
+priv fn gr_source_pump(mut g: GitRefresh, token: u64, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let run = gr_run_get(g, token)
+    if run.token == 0 || run.source_stage != "individual" { return }
+    let next = run.clone()
+    let .Some(project) = git_refresh_world_project(next.project, world) else { return }
+    while next.source_active < GIT_REFRESH_SOURCE_CONCURRENCY && next.source_queue_pos < next.source_items.len() {
+        let item = next.source_items[next.source_queue_pos]
+        next.source_queue_pos += 1
+        next.source_active += 1
+        gr_run_put(mut g, next.clone())
+        let _ = gr_issue(mut g, mut out
+            GitRefreshCall { kind: .WorktreeSource, project: project.id.clone(), location: project.location.clone(), branch: item.branch.clone() }
+            "refresh", token, "wt_source", 0)
+    }
+    let active_count = next.source_active
+    let queue_pos = next.source_queue_pos
+    gr_run_put(mut g, next)
+    if active_count == 0 && queue_pos >= run.source_items.len() {
+        // All individual reads settled: publish whatever resolved.
+        let current = gr_run_get(g, token)
+        let done = current
+        done.source_stage = "done"
+        gr_refresh_source_publish(mut out, done)
+        gr_worktree_maybe_done(mut done)
+        gr_run_put(mut g, done)
+        gr_refresh_try_finish(mut g, token, world, 0, mut out)
+    }
+}
+
+priv fn gr_refresh_source_publish(mut out: GitRefreshOutput, run: GrRefreshRun) {
+    for item in run.source_items {
+        if run.source_results.get_view(item.branch) is .Some(info) {
+            let _ = out.updates.source_updates.insert(item.path.clone(), info.to_owned())
+        }
+    }
+}
+
+priv fn gr_worktree_maybe_done(mut run: GrRefreshRun) {
+    if !run.worktree_started { return }
+    if run.wt_status_pending > 0 { return }
+    if run.source_stage == "done" { run.worktree_done = true }
+}
+
+// ---- PR fan-out gate ----------------------------------------------------------
+
+priv fn gr_refresh_start_pr(mut g: GitRefresh, token: u64, world: GitRefreshWorld, mut out: GitRefreshOutput) {
+    let run = gr_run_get(g, token)
+    if run.pr_started || run.finalized || !run.snapshot_resolved || !run.prefetch_resolved { return }
+    let next = run.clone()
+    next.pr_started = true
+    let active = git_refresh_active_worktree_paths(next.project, world)
+    let wt: Vec<GrWtThread> = []
+    if !active.is_empty() {
+        for thread in world.threads {
+            if thread.project != next.project || thread.worktree_path.is_empty() ||
+                thread.worktree_branch.is_empty() || !active.contains(thread.worktree_path) { continue }
+            wt.push(GrWtThread { thread: thread.id.clone(), path: thread.worktree_path.clone(), branch: thread.worktree_branch.clone() })
+        }
+    }
+    next.wt_threads = wt.clone()
+    let dedup: Vec<GrWtThread> = []
+    for item in wt {
+        let seen = for existing in dedup { if existing.path == item.path && existing.branch == item.branch { break true } } else { false }
+        if !seen { dedup.push(item.clone()) }
+    }
+    next.wt_pr_threads = dedup.clone()
+    next.wt_pr_queue = []
+    next.wt_pr_next = 0
+    next.wt_pr_active = 0
+    next.wt_prs_done = true
+    next.project_pr_done = true
+    if next.gh_result && !dedup.is_empty() {
+        let missing: Vec<GrWtThread> = []
+        let bulk_opt = next.bulk_prs.clone()
+        for item in dedup {
+            let matched: Option<protocol.GitRefreshPr> = .None
+            if bulk_opt is .Some(bulk) {
+                if bulk.get_view(item.branch) is .Some(pr) { matched = .Some(pr.to_owned()) }
+            }
+            if matched is .Some(pr) {
+                let _ = next.previous_prs.insert(item.path.clone(), git_refresh_world_pr_slot(item.path, world))
+                let _ = next.pr_updates.insert(item.path.clone(), .Current { pr })
+            } else {
+                missing.push(item.clone())
+            }
+        }
+        if !missing.is_empty() {
+            next.wt_pr_queue = missing
+            next.wt_prs_done = false
+        }
+    }
+    let status_branch = if next.status_value is .Some(status) { status.branch.clone() } else { "" }
+    if next.gh_result && !status_branch.is_empty() {
+        let key = git_refresh_branch_pr_key(next.project)
+        let branch = status_branch
+        let _ = next.previous_prs.insert(key.clone(), git_refresh_world_pr_slot(key, world))
+        let matched: Option<protocol.GitRefreshPr> = .None
+        let bulk_opt = next.bulk_prs.clone()
+        if bulk_opt is .Some(bulk) {
+            if bulk.get_view(branch) is .Some(pr) { matched = .Some(pr.to_owned()) }
+        }
+        if matched is .Some(pr) {
+            let _ = next.pr_updates.insert(key, .Current { pr })
+        } else {
+            next.project_pr_done = false
+        }
+    }
+    gr_run_put(mut g, next)
+    gr_wt_pr_pump(mut g, token, world, mut out)
+    // The project branch poll starts after the worktree polls; the total
+    // concurrent branch PR reads stay bounded by 3 worktree + 1 project.
+    let current = gr_run_get(g, token)
+    if !current.gh_result || current.project_pr_done || current.project_pr_started { return }
+    let branch = if current.status_value is .Some(status) { status.branch.clone() } else { "" }
+    if !branch.is_empty() {
+        let key = git_refresh_branch_pr_key(current.project)
+        if current.pr_updates.contains(key) { return }
+        let .Some(project) = git_refresh_world_project(current.project, world) else { return }
+        let updated = current.clone()
+        updated.project_pr_started = true
+        gr_run_put(mut g, updated)
+        let _ = gr_issue(mut g, mut out,
+            GitRefreshCall { kind: .PollPr, project: current.project.clone(), location: project.location.clone(), branch },
+            "refresh", token, "project_pr", 0)
+    }
+}
+
+priv fn gr_wt_pr_pump(mut g: GitRefresh, token: u64, world: GitRefreshWorld, mut out: GitRefreshOutput) {
+    let run = gr_run_get(g, token)
+    if run.token == 0 || run.finalized { return }
+    let next = run.clone()
+    let .Some(project) = git_refresh_world_project(next.project, world) else { return }
+    while next.wt_pr_active < GIT_REFRESH_PR_CONCURRENCY && next.wt_pr_next < next.wt_pr_queue.len() {
+        let item = next.wt_pr_queue[next.wt_pr_next].clone()
+        next.wt_pr_next += 1
+        next.wt_pr_active += 1
+        let _ = next.previous_prs.insert(item.path.clone(), git_refresh_world_pr_slot(item.path, world))
+        gr_run_put(mut g, next.clone())
+        let _ = gr_issue(mut g, mut out
+            GitRefreshCall { kind: .PollPr, project: next.project.clone(), location: project.location.clone(), branch: item.branch.clone(), paths: [item.path.clone()] }
+            "refresh", token, "wt_pr", 0)
+    }
+    gr_run_put(mut g, next)
+}
+
+priv fn gr_wt_pr_maybe_done(mut g: GitRefresh, token: u64, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let run = gr_run_get(g, token)
+    if run.token == 0 { return }
+    let next = run.clone()
+    if next.wt_pr_active == 0 && next.wt_pr_next >= next.wt_pr_queue.len() {
+        next.wt_prs_done = true
+        gr_run_put(mut g, next)
+    } else {
+        gr_wt_pr_pump(mut g, token, world, mut out)
+        let again = gr_run_get(g, token)
+        if again.wt_pr_active == 0 && again.wt_pr_next >= again.wt_pr_queue.len() {
+            let done = again
+            done.wt_prs_done = true
+            gr_run_put(mut g, done)
+        }
+    }
+    gr_refresh_try_finish(mut g, token, world, now_ms, mut out)
+}
+
+// ---- full-refresh finalization ------------------------------------------------
+
+priv fn gr_refresh_try_finish(mut g: GitRefresh, token: u64, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let run = gr_run_get(g, token)
+    if run.token == 0 || run.finalized { return }
+    if run.stage != "full" { return }
+    if !run.snapshot_resolved || !run.prefetch_resolved || !run.worktree_done ||
+        !run.wt_prs_done || !run.project_pr_done { return }
+    if !gr_run_current(g, run) {
+        gr_finish_refresh(mut g, token, world, now_ms, mut out)
+        return
+    }
+    let next = run.clone()
+    next.finalized = true
+    // Remove merged-regression updates before writing any PR rows.
+    let keys = next.pr_updates.keys()
+    for key in keys {
+        let current = git_refresh_world_pr_slot(key, world)
+        let previous: protocol.GitRefreshSlot = if next.previous_prs.get_view(key) is .Some(slot) { slot.to_owned() } else { .Missing }
+        let same_row = protocol.git_refresh_slot_equal(current, previous)
+        let .Some(incoming) = next.pr_updates.get_view(key) else { continue }
+        if protocol.git_refresh_is_merged_regression(current, incoming.clone(), same_row) {
+            let _ = next.pr_updates.remove(key)
+        }
+    }
+    let retained = next.pr_updates.clone()
+    for key in retained.keys() {
+        let .Some(incoming) = retained.get_view(key) else { continue }
+        gr_store_pr(mut out, key, incoming.to_owned(), world, true)
+    }
+    for wt in next.wt_threads.clone() {
+        if wt.path.is_empty() { continue }
+        if retained.get_view(wt.path) is .Some(slot) {
+            let number: Option<u64> = match slot {
+                .Current { pr } => .Some(pr.data.number)
+                _ => .None
+            }
+            let differs = true
+            for thread in world.threads {
+                if thread.id == wt.thread {
+                    differs = thread.pr_number != number
+                    break
+                }
+            }
+            if differs { let _ = out.updates.thread_pr_updates.insert(wt.thread.clone(), number) }
+        }
+    }
+    gr_run_put(mut g, next)
+    gr_finish_refresh(mut g, token, world, now_ms, mut out)
+}
+
+/// End a refresh run (normal, early return, timeout or cleanup). Only the
+/// current token clears coordination state or schedules the queued follow-up.
+priv fn gr_finish_refresh(mut g: GitRefresh, token: u64, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let run = gr_run_get(g, token)
+    if run.token == 0 { return }
+    let _ = g.refresh_runs.remove(token)
+    let current = g.refreshing.get_view(run.project) is .Some(mapped) && mapped == token
+    if current {
+        let _ = g.refreshing.remove(run.project)
+    }
+    if current {
+        let pending_opt: Option<GrWatcherScope> = if g.pending_scopes.get_view(run.project) is .Some(scope) {
+            .Some(scope.to_owned())
+        } else { .None }
+        if pending_opt is .Some(pending) {
+            let _ = g.pending_scopes.remove(run.project)
+            let next_reason: GitRefreshReason = if pending.details { .WatcherDetails } else { .Watcher }
+            let next_mode = gr_watcher_mode_after(run.project, world, out)
+            let options = GitRefreshOptions {
+                run: run.run, has_worktree_paths: !pending.all_worktrees, worktree_paths: pending.paths.clone()
+                include_main_status: .Some(pending.include_main)
+            }
+            if git_refresh_world_project(run.project, world) is .Some(project) {
+                gr_refresh_start(mut g, project, next_reason, next_mode, options, world, now_ms, mut out, 0)
+            }
+        }
+    }
+    if run.job != 0 {
+        gr_job_initial_refresh_done(mut g, run.job, world, now_ms, mut out)
+    }
+}
+
+priv fn gr_watcher_mode_after(project_id: str, world: GitRefreshWorld, out: GitRefreshOutput) -> GitRefreshMode {
+    if out.updates.status_updates.get_view(project_id) is .Some(status) {
+        if !status.repo { return .Full }
+        return .Status
+    }
+    git_refresh_watcher_mode(project_id, world)
+}
+
+// ---- public queries -----------------------------------------------------------

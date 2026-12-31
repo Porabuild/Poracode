@@ -1,0 +1,200 @@
+namespace state
+
+pub struct McpProcedureJob {
+    pub token: u64
+    pub epoch: u64
+    pub host: str
+    pub kind: str
+}
+
+pub struct NativeMcpSetupView {
+    pub supported: bool = false
+    pub config_path: str = ""
+    pub revision: str = ""
+    pub candidate_count: u64 = 0
+    pub installed_names: Vec<str> = []
+    pub modified_names: Vec<str> = []
+}
+
+pub struct McpProceduresState {
+    pub jobs: Vec<McpProcedureJob> = []
+    pub native_setup: Option<NativeMcpSetupView> = .None
+    pub reload_count: u64 = 0
+    pub last_app_result: str = ""
+    pub last_probe_status: str = ""
+    pub last_probe_tools: u64 = 0
+    pub oauth_authenticated_urls: Vec<str> = []
+    pub oauth_status: str = ""
+    pub oauth_flow_id: str = ""
+    pub oauth_redirect_url: str = ""
+    pub oauth_message: str = ""
+    pub oauth_cleared_count: u64 = 0
+    pub last_error: str = ""
+}
+
+priv fn mcp_env_json(env_distro: str) -> str {
+    if env_distro.is_empty() { return "{\"kind\":\"native\"}" }
+    "{\"kind\":\"wsl\",\"distro\":${std.json.encode(env_distro)}}"
+}
+
+priv fn mcp_location_fragment(project_location: str) -> str {
+    if project_location.is_empty() { return "" }
+    "\"projectLocation\":$project_location"
+}
+
+priv fn mcp_enqueue_proc(mut s: McpProceduresState, mut c: Connection, procedure: str, payload: str) -> bool {
+    if c.phase != .Live || !c.can_call(procedure) || s.jobs.len() >= 32 {
+        s.last_error = "permission-denied"
+        return false
+    }
+    let token_opt: Option<u64> = try c.call(procedure, payload)
+    let .Some(token) = token_opt else {
+        s.last_error = "call-failed"
+        return false
+    }
+    s.jobs.push(McpProcedureJob { token, epoch: c.epoch, host: c.host_id.clone(), kind: procedure.clone() })
+    s.last_error = ""
+    true
+}
+
+pub fn McpProceduresState.reset(mut s: McpProceduresState) {
+    s = McpProceduresState {}
+}
+
+pub fn McpProceduresState.get_native_mcp_setup(mut s: McpProceduresState, mut c: Connection, agent_kind: str, env_distro: str = "") -> bool {
+    if agent_kind.is_empty() { return false }
+    let payload = "{\"agentKind\":${std.json.encode(agent_kind)},\"env\":${mcp_env_json(env_distro)}}"
+    mcp_enqueue_proc(mut s, mut c, "getNativeMcpSetup", payload)
+}
+
+pub fn McpProceduresState.apply_native_mcp_setup(
+    mut s: McpProceduresState, mut c: Connection, agent_kind: str, env_distro: str,
+    revision: str, install_ids: Vec<str>, remove_names: Vec<str>,
+) -> bool {
+    if agent_kind.is_empty() || revision.is_empty() { return false }
+    let payload = "{\"agentKind\":${std.json.encode(agent_kind)},\"env\":${mcp_env_json(env_distro)},\"revision\":${std.json.encode(revision)},\"installIds\":${std.json.encode(install_ids)},\"removeNames\":${std.json.encode(remove_names)}}"
+    mcp_enqueue_proc(mut s, mut c, "applyNativeMcpSetup", payload)
+}
+
+pub fn McpProceduresState.reload_agent_mcp_servers(mut s: McpProceduresState, mut c: Connection, agent_kind: str) -> bool {
+    if agent_kind.is_empty() { return false }
+    mcp_enqueue_proc(mut s, mut c, "reloadAgentMcpServers", "{\"agentKind\":${std.json.encode(agent_kind)}}")
+}
+
+pub fn McpProceduresState.control_mcp_app(
+    mut s: McpProceduresState, mut c: Connection, thread_id: str, session_id: str,
+    tool_name: str, resource_uri: str, request_id: str, action_json: str,
+) -> bool {
+    if thread_id.is_empty() || session_id.is_empty() || tool_name.is_empty() || request_id.is_empty() ||
+        !resource_uri.starts_with("ui://") || action_json.is_empty() { return false }
+    let app = "{\"version\":1,\"sessionId\":${std.json.encode(session_id)},\"toolName\":${std.json.encode(tool_name)},\"resourceUri\":${std.json.encode(resource_uri)}}"
+    let payload = "{\"threadId\":${std.json.encode(thread_id)},\"app\":$app,\"requestId\":${std.json.encode(request_id)},\"action\":$action_json}"
+    mcp_enqueue_proc(mut s, mut c, "controlMcpApp", payload)
+}
+
+pub fn McpProceduresState.probe_mcp_server(mut s: McpProceduresState, mut c: Connection, server: protocol.McpServer, project_location: str = "") -> bool {
+    let loc = mcp_location_fragment(project_location)
+    let server_json = protocol.mcp_server_json(server)
+    let payload = if loc.is_empty() { "{\"server\":$server_json}" } else { "{\"server\":$server_json,$loc}" }
+    mcp_enqueue_proc(mut s, mut c, "probeMcpServer", payload)
+}
+
+pub fn McpProceduresState.get_mcp_oauth_status(mut s: McpProceduresState, mut c: Connection, project_location: str = "") -> bool {
+    let loc = mcp_location_fragment(project_location)
+    let payload = if loc.is_empty() { "{}" } else { "{$loc}" }
+    mcp_enqueue_proc(mut s, mut c, "getMcpOauthStatus", payload)
+}
+
+pub fn McpProceduresState.begin_mcp_server_oauth(mut s: McpProceduresState, mut c: Connection, server: protocol.McpServer, project_location: str = "") -> bool {
+    let loc = mcp_location_fragment(project_location)
+    let server_json = protocol.mcp_server_json(server)
+    let payload = if loc.is_empty() { "{\"server\":$server_json}" } else { "{\"server\":$server_json,$loc}" }
+    mcp_enqueue_proc(mut s, mut c, "beginMcpServerOauth", payload)
+}
+
+pub fn McpProceduresState.wait_mcp_server_oauth(
+    mut s: McpProceduresState, mut c: Connection, flow_id: str,
+    callback_url: str = "", server_url: str = "", project_location: str = "",
+) -> bool {
+    if flow_id.is_empty() { return false }
+    let body = "{\"flowId\":${std.json.encode(flow_id)}"
+    if !callback_url.is_empty() && !server_url.is_empty() {
+        body.push(",\"callback\":{\"url\":${std.json.encode(callback_url)},\"serverUrl\":${std.json.encode(server_url)}}")
+    }
+    let loc = mcp_location_fragment(project_location)
+    if !loc.is_empty() { body.push(",$loc") }
+    body.push("}")
+    mcp_enqueue_proc(mut s, mut c, "waitMcpServerOauth", body)
+}
+
+pub fn McpProceduresState.clear_mcp_server_oauth(mut s: McpProceduresState, mut c: Connection, url: str, project_location: str = "") -> bool {
+    if url.is_empty() { return false }
+    let loc = mcp_location_fragment(project_location)
+    let payload = if loc.is_empty() { "{\"url\":${std.json.encode(url)}}" } else { "{\"url\":${std.json.encode(url)},$loc}" }
+    mcp_enqueue_proc(mut s, mut c, "clearMcpServerOauth", payload)
+}
+
+priv fn mcp_parse_native_setup(res: std.json.Cursor) -> NativeMcpSetupView fails { std.json.Bad } {
+    let count = 0u64
+    if res.opt_field("candidates")? is .Some(arr) {
+        let it = arr
+        while it.next_elem()? is .Some(_) { count += 1 }
+    }
+    NativeMcpSetupView {
+        supported: res.bool_or("supported", false)?
+        config_path: res.str_or("configPath", "")?
+        revision: res.str_or("revision", "")?
+        candidate_count: count
+        installed_names: strings(res, "installedNames")?
+        modified_names: strings(res, "modifiedNames")?
+    }
+}
+
+priv fn mcp_apply_proc_reply(mut s: McpProceduresState, kind: str, data: str) fails { std.json.Bad } {
+    if kind == "reloadAgentMcpServers" { s.reload_count += 1; return }
+    if kind == "clearMcpServerOauth" { s.oauth_cleared_count += 1; return }
+    let res = std.json.Cursor.new(data)
+    match kind {
+        "getNativeMcpSetup" | "applyNativeMcpSetup" => s.native_setup = .Some(mcp_parse_native_setup(res)?)
+        "controlMcpApp" => {
+            if res.opt_field("result")? is .Some(inner) {
+                s.last_app_result = std.text.from_utf8_slice(inner.raw()?) ?? ""
+            }
+        }
+        "probeMcpServer" => {
+            s.last_probe_status = res.str_or("status", "")?
+            s.last_probe_tools = res.u64_or("toolCount", 0)?
+        }
+        "getMcpOauthStatus" => s.oauth_authenticated_urls = strings(res, "authenticatedUrls")?
+        "beginMcpServerOauth" => {
+            s.oauth_status = res.str_or("status", "")?
+            s.oauth_flow_id = res.str_or("flowId", "")?
+            s.oauth_redirect_url = res.str_or("authorizationUrl", "")?
+            s.oauth_message = res.str_or("message", "")?
+        }
+        "waitMcpServerOauth" => {
+            s.oauth_status = res.str_or("status", "")?
+            s.oauth_message = res.str_or("message", "")?
+        }
+        _ => ()
+    }
+}
+
+pub fn McpProceduresState.reconcile(mut s: McpProceduresState, mut c: Connection) {
+    let i = 0u64
+    while i < s.jobs.len() {
+        let job = s.jobs[i].clone()
+        if job.epoch != c.epoch || job.host != c.host_id {
+            let _ = s.jobs.try_remove(i)
+            continue
+        }
+        let .Some(reply) = c.receipt(job.token) else { i += 1; continue }
+        let _ = s.jobs.try_remove(i)
+        if !reply.ok() {
+            s.last_error = if reply.error.is_empty() { "failed" } else { reply.error.clone() }
+            continue
+        }
+        let applied: Option<()> = try mcp_apply_proc_reply(mut s, job.kind, reply.data)
+        if applied.is_none() { s.last_error = "invalid-response" } else { s.last_error = "" }
+    }
+}

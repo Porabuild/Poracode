@@ -1,0 +1,149 @@
+namespace state
+
+priv fn row_window_measure_test_row(key: str, index: u64, size: f64) -> RowWindowTimelineMeasurement {
+    RowWindowTimelineMeasurement { key: key.clone(), index, size }
+}
+
+priv fn row_window_measure_test_snapshot(rows: u64, key_length: u64) -> Vec<RowWindowTimelineMeasurement> {
+    let out = Vec.new<RowWindowTimelineMeasurement>()
+    let key = std.text.repeat("k", key_length)
+    for index in 0..rows {
+        out.push(RowWindowTimelineMeasurement { key: key.clone(), index, size: 10.0 + index.to_f64() })
+    }
+    move out
+}
+
+test "row window measurement cache: keeps width and font signatures with the existing maximum content width" {
+    let at_500 = row_window_measurement_signature(.Some(500.0), { => "14px" }, "standard")
+    assert at_500 == .Some("500:14px")
+    let at_1400 = row_window_measurement_signature(.Some(1400.0), { => "14px" }, "standard")
+    assert at_1400 == .Some("920:14px")
+    let wide = row_window_measurement_signature(.Some(1400.0), { => "14px" }, "wide")
+    assert wide == .Some("1160:14px")
+    let full = row_window_measurement_signature(.Some(1400.0), { => "14px" }, "full")
+    assert full == .Some("1400:14px")
+    let larger_font = row_window_measurement_signature(.Some(1400.0), { => "18px" }, "standard")
+    assert larger_font == .Some("920:18px")
+}
+
+test "row window measurement cache: skips computed geometry for a missing or unusable viewport" {
+    let reads = 0u64
+    let missing = row_window_measurement_signature(
+        .None,
+        { => reads += 1; "14px" },
+        "standard",
+    )
+    let unusable = row_window_measurement_signature(
+        .Some(0.0),
+        { => reads += 1; "14px" },
+        "standard",
+    )
+    assert missing.is_none() && unusable.is_none()
+    assert reads == 0
+}
+
+test "row window measurement cache: shares the same state-owned cache with existing component imports" {
+    let cache = RowWindowMeasurementCache.new()
+    let measurement = row_window_measure_test_row("row", 0, 184.0)
+    cache.write("t", .Some("500:14px"), [measurement.clone()])
+    let hit = cache.read("t", .Some("500:14px"))
+    assert hit.len() == 1
+    assert hit[0].key == "row" && hit[0].index == 0 && hit[0].size == 184.0
+    cache.forget("t")
+    assert cache.read("t", .Some("500:14px")).is_empty()
+    cache.write("t", .Some("500:14px"), [measurement.clone()])
+    cache.clear()
+    assert cache.read("t", .Some("500:14px")).is_empty()
+}
+
+test "row window measurement cache: trims the font value and rejects empty signatures or unusable widths" {
+    let spaced = row_window_measurement_signature(.Some(700.0), { => "  16px  " }, "standard")
+    assert spaced == .Some("700:16px")
+    let negative = row_window_measurement_signature(.Some(-1.0), { => "14px" }, "standard")
+    assert negative.is_none()
+    let empty = row_window_measurement_signature(.Some(700.0), { => "" }, "standard")
+    assert empty == .Some("700:")
+    let unknown = row_window_measurement_signature(.Some(1000.0), { => "14px" }, "other")
+    assert unknown == .Some("920:14px")
+}
+
+test "row window measurement cache: rejects snapshots above the row, byte and signature limits and forgets the old entry" {
+    let cache = RowWindowMeasurementCache.new()
+    let base = row_window_measure_test_row("k", 0, 5.0)
+    cache.write("thread", .Some("sig"), [base.clone()])
+    cache.write("thread", .None, [base.clone()])
+    assert cache.read("thread", .Some("sig")).is_empty()
+    cache.write("thread", .Some("sig"), [base.clone()])
+    cache.write("thread", .Some("sig"), [])
+    assert cache.read("thread", .Some("sig")).is_empty()
+    cache.write("thread", .Some("sig"), [base.clone()])
+    cache.write("thread", .Some("sig"), row_window_measure_test_snapshot(1025, 1))
+    assert cache.read("thread", .Some("sig")).is_empty()
+    cache.write("thread", .Some("sig"), [base.clone()])
+    let huge_signature = row_window_measure_test_row("key", 0, 1.0)
+    let cache_ok = RowWindowMeasurementCache.new()
+    cache_ok.write("thread", .Some("sig"), [huge_signature.clone()])
+    assert cache_ok.read("thread", .Some("sig")).len() == 1
+    let huge = std.text.repeat("s", 600000)
+    cache_ok.write("thread", .Some(huge.clone()), [huge_signature.clone()])
+    assert cache_ok.read("thread", .Some(huge.clone())).is_empty()
+    assert cache_ok.read("thread", .Some("sig")).is_empty()
+}
+
+test "row window measurement cache: read touches recency so the oldest untouched entry is evicted at sixteen" {
+    let cache = RowWindowMeasurementCache.new()
+    for i in 0..16 {
+        cache.write("t$i", .Some("sig"), [row_window_measure_test_row("k", i, 10.0)])
+    }
+    assert cache.read("t0", .Some("sig")).len() == 1
+    cache.write("t16", .Some("sig"), [row_window_measure_test_row("k", 16, 10.0)])
+    assert cache.read("t0", .Some("sig")).len() == 1
+    assert cache.read("t1", .Some("sig")).is_empty()
+    assert cache.read("t16", .Some("sig")).len() == 1
+    assert cache.read("t15", .Some("sig")).len() == 1
+    assert cache.read("t0", .Some("wrong")).is_empty()
+    assert cache.read("t0", .Some("sig")).len() == 1
+}
+
+test "row window measurement cache: row budget evicts oldest snapshots while retaining newest" {
+    let cache = RowWindowMeasurementCache.new()
+    for i in 0..5 {
+        cache.write("t$i", .Some("sig"), row_window_measure_test_snapshot(1000, 1))
+    }
+    assert cache.read("t0", .Some("sig")).is_empty()
+    assert cache.read("t1", .Some("sig")).len() == 1000
+    assert cache.read("t2", .Some("sig")).len() == 1000
+    assert cache.read("t3", .Some("sig")).len() == 1000
+    assert cache.read("t4", .Some("sig")).len() == 1000
+}
+
+test "row window measurement cache: byte budget evicts oldest entries and keeps newest snapshots" {
+    let cache = RowWindowMeasurementCache.new()
+    for i in 0..9 {
+        cache.write("t$i", .Some("sig"), row_window_measure_test_snapshot(500, 100))
+    }
+    assert cache.read("t0", .Some("sig")).is_empty()
+    assert cache.read("t1", .Some("sig")).is_empty()
+    assert cache.read("t2", .Some("sig")).len() == 500
+    assert cache.read("t4", .Some("sig")).len() == 500
+    let rows8 = cache.read("t8", .Some("sig"))
+    assert rows8.len() == 500
+    assert rows8[0].index == 0
+    assert rows8[499].index == 499
+}
+
+test "row window measurement cache: entry count is capped at sixteen newest threads" (seed: u64) {
+    let cache = RowWindowMeasurementCache.new()
+    let count = 18u64 + (seed % 4)
+    for i in 0..count {
+        cache.write("t$i", .Some("sig"), [row_window_measure_test_row("k", i, 1.0)])
+    }
+    assert cache.read("t0", .Some("sig")).is_empty()
+    assert cache.read("t1", .Some("sig")).is_empty()
+    let oldest_kept = count - 16
+    let newest = count - 1
+    let oldest_name = "t$oldest_kept"
+    let newest_name = "t$newest"
+    assert cache.read(oldest_name, .Some("sig")).len() == 1
+    assert cache.read(newest_name, .Some("sig")).len() == 1
+}

@@ -1,0 +1,87 @@
+namespace state
+
+/// Read every clean eligible buffer through the owning host. Concurrent
+/// calls while a batch is active coalesce into one follow-up batch.
+pub fn FileTabs.refresh(mut f: FileTabs, mut s: Connection, only_path: Option<str>) -> bool {
+    if file_tabs_coalesce(mut f) { return true }
+    let root = if f.root is .Some(value) { value.clone() } else { return false }
+    if !file_tabs_root_matches(root, s) { return false }
+    let paths = f.refresh_paths(only_path)
+    if paths.is_empty() { return false }
+    file_tabs_start_refresh(mut f, mut s, paths)
+}
+
+/// Refresh after the caller checked host revisions for one text batch. Only
+/// mismatched bodies are read; media and external files are always read.
+pub fn FileTabs.refresh_checked(mut f: FileTabs, mut s: Connection, only_path: Option<str>, revision_data: str) -> bool {
+    if file_tabs_coalesce(mut f) { return true }
+    let root = if f.root is .Some(value) { value.clone() } else { return false }
+    if !file_tabs_root_matches(root, s) { return false }
+    let paths = f.refresh_paths(only_path)
+    if paths.is_empty() { return false }
+    let text: Vec<str> = []
+    for path in paths {
+        if !protocol.file_tabs_is_external_path(path) && !protocol.file_tabs_is_media_path(path) {
+            text.push(path.clone())
+        }
+    }
+    if text.len() < 2 || text.len() > 32 {
+        return file_tabs_start_refresh(mut f, mut s, paths)
+    }
+    let parsed = protocol.file_tabs_revisions_result(revision_data)
+    if parsed is .Some(revisions) && revisions.len() == text.len() {
+        let changed = f.changed_paths(text, revisions)
+        let selected: Vec<str> = []
+        for path in paths {
+            if protocol.file_tabs_is_external_path(path) || protocol.file_tabs_is_media_path(path) {
+                selected.push(path.clone())
+            } else if changed.contains(path) {
+                selected.push(path.clone())
+            }
+        }
+        return file_tabs_start_refresh(mut f, mut s, selected)
+    }
+    file_tabs_start_refresh(mut f, mut s, paths)
+}
+
+/// Refresh an explicit set of paths, used by callers merging 32-path revision
+/// batches for large clean text sets.
+pub fn FileTabs.refresh_selected(mut f: FileTabs, mut s: Connection, paths: Vec<str>) -> bool {
+    if file_tabs_coalesce(mut f) { return true }
+    if f.root is .None { return false }
+    file_tabs_start_refresh(mut f, mut s, paths)
+}
+
+priv fn file_tabs_coalesce(mut f: FileTabs) -> bool {
+    let current = std.mem.replace(mut f.refresh, .None)
+    let .Some(batch) = current else { return false }
+    if batch.session != f.session {
+        f.refresh = .Some(batch)
+        return false
+    }
+    f.refresh = .Some(FileTabsRefreshBatch { session: batch.session, reads: batch.reads, next: true })
+    true
+}
+
+priv fn file_tabs_start_refresh(mut f: FileTabs, mut s: Connection, paths: Vec<str>) -> bool {
+    let root = if f.root is .Some(value) { value.clone() } else { return false }
+    if !file_tabs_root_matches(root,s) || !file_tabs_claim(mut f,s) {return false}
+    let authority = file_tabs_authority(s)
+    let reads: Vec<FileTabsRefreshRead> = []
+    for path in paths {
+        let .Some(index) = file_tabs_buffer_index(f, path) else { continue }
+        let instance = f.buffers[index].instance
+        let token = file_tabs_issue_read(mut s, root, path)
+        if token is .Some(value) {
+            reads.push(FileTabsRefreshRead {
+                path: path.clone(), token: value, instance, done: false, result: .None, authority: authority.clone()
+            })
+        } else {
+            reads.push(FileTabsRefreshRead {
+                path: path.clone(), token: 0, instance, done: true, result: .None, authority: authority.clone()
+            })
+        }
+    }
+    f.refresh = .Some(FileTabsRefreshBatch { session: f.session, reads: move reads, next: false })
+    true
+}

@@ -1,0 +1,107 @@
+/// Programmatic cooperative scheduler for the revision barrier queue. No
+/// timer, frame or wall clock is created: callers advance monotonic time and
+/// report the post-apply cost of their own subscriber work. Each slice drains
+/// ordered contiguous runs, rotates a partially drained thread behind its
+/// waiting peers and yields between slices.
+namespace state
+
+pub struct RevisionAdvance {
+    pub applied_threads: Vec<str> = []
+    pub applied_events: u64 = 0
+    pub has_more: bool = false
+    pub due_ms: Option<u64> = .None
+}
+
+pub fn RevisionBarrier.schedule_background(mut rb: RevisionBarrier, now_ms: u64) {
+    rb.clock_ms = std.num.max(rb.clock_ms, now_ms)
+    let any = for i in 0..rb.threads.len() {
+        if rb.threads[i].queue.len() > 0 && !rb.threads[i].blocked {
+            break true
+        }
+    } else { false }
+    if any {
+        if rb.scheduler_due_ms is .None {
+            rb.scheduler_due_ms = .Some(now_ms + rb.limits.background_delay_ms)
+        }
+    } else { rb.scheduler_due_ms = .None }
+}
+
+priv fn revision_barrier_has_flushable(rb: RevisionBarrier, c: Connection) -> bool {
+    for i in 0..rb.threads.len() {
+        if rb.threads[i].blocked || rb.threads[i].queue.len() == 0 { continue }
+        let thread = rb.threads[i].thread.clone()
+        if c.timeline.thread == thread && c.timeline.loading { continue }
+        return true
+    }
+    false
+}
+
+priv fn revision_barrier_rotate_order(mut rb: RevisionBarrier, thread: str) {
+    let rest: Vec<str> = []
+    for i in 0..rb.order.len() {
+        if rb.order[i] != thread { rest.push(rb.order[i].clone()) }
+    }
+    rest.push(thread.clone())
+    rb.order = move rest
+}
+
+priv fn revision_barrier_drop_order(mut rb: RevisionBarrier, thread: str) {
+    let rest: Vec<str> = []
+    for i in 0..rb.order.len() {
+        if rb.order[i] != thread { rest.push(rb.order[i].clone()) }
+    }
+    rb.order = move rest
+}
+
+pub fn RevisionBarrier.advance(mut rb: RevisionBarrier, mut c: Connection, now_ms: u64,
+    post_apply_cost_ms: u64) -> RevisionAdvance {
+    rb.clock_ms = std.num.max(rb.clock_ms, now_ms)
+    let result = RevisionAdvance {}
+    let .Some(due) = rb.scheduler_due_ms else {
+        result.has_more = revision_barrier_has_flushable(rb, c)
+        return move result
+    }
+    if now_ms < due {
+        result.has_more = revision_barrier_has_flushable(rb, c)
+        result.due_ms = .Some(due)
+        return move result
+    }
+    rb.scheduler_due_ms = .None
+    let ids = rb.order.clone()
+    let remaining = rb.limits.unit_events
+    let elapsed = 0u64
+    let applied_threads: Vec<str> = []
+    let applied_events = 0u64
+    for position in 0..ids.len() {
+        if remaining == 0 { break }
+        if applied_threads.len() > 0 && elapsed >= rb.limits.budget_ms { break }
+        let thread = ids[position].clone()
+        let .Some(index) = revision_barrier_find(rb, thread) else { continue }
+        if rb.threads[index].blocked || rb.threads[index].queue.len() == 0 { continue }
+        if c.timeline.thread == thread && c.timeline.loading { continue }
+        let take = std.num.min(remaining, rb.threads[index].queue.len())
+        let applied: Option<u64> = try revision_barrier_flush_head(mut rb, mut c,
+            thread, take)
+        let .Some(count) = applied else { break }
+        if count == 0 { continue }
+        applied_threads.push(thread.clone())
+        applied_events += count
+        remaining -= count
+        elapsed += post_apply_cost_ms
+        if rb.threads[index].queue.len() == 0 {
+            revision_barrier_drop_order(mut rb, thread)
+        } else {
+            revision_barrier_rotate_order(mut rb, thread)
+        }
+        if elapsed >= rb.limits.budget_ms { break }
+    }
+    let has_more = revision_barrier_has_flushable(rb, c)
+    if has_more {
+        rb.scheduler_due_ms = .Some(now_ms)
+    } else { rb.scheduler_due_ms = .None }
+    result.applied_threads = move applied_threads
+    result.applied_events = applied_events
+    result.has_more = has_more
+    result.due_ms = rb.scheduler_due_ms
+    move result
+}

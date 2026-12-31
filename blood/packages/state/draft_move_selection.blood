@@ -1,0 +1,153 @@
+namespace state
+
+/// Pure outcome of persisting one provider draft cache entry. `changed` is
+/// the write effect: false means the exact previous settings document was
+/// preserved without replacing an equivalent cached config.
+pub struct DraftMoveProviderWrite {
+    pub changed: bool = false
+    pub settings: str = ""
+    pub agent_kind: str = ""
+    pub config_json: str = ""
+}
+
+/// Pure outcome of persisting one project draft selection record.
+pub struct DraftMoveProjectWrite {
+    pub changed: bool = false
+    pub reason: str = ""
+    pub draft_id: str = ""
+    pub revision: u64 = 0
+    pub selection_json: str = ""
+}
+
+priv fn dms_safe_kind(kind: str) -> bool {
+    !kind.is_empty() && kind.len() <= 1024 && kind != "prototype" &&
+        kind != "__proto__" && kind != "constructor"
+}
+
+priv fn dms_cursor_raw(cursor: std.json.Cursor) -> Option<str> {
+    let raw = cursor.raw() catch { std.json.Bad { .. } => return .None }
+    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => return .None }
+    .Some(move text)
+}
+
+priv fn dms_record_index(store: DraftDeliveryDraftStore, kind: str, owner_id: str) -> Option<u64> {
+    for i in 0..store.records.len() {
+        if store.records[i].kind == kind && store.records[i].owner_id == owner_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn dms_project_exists(c: Connection, project_id: str) -> bool {
+    if project_id.is_empty() { return false }
+    for i in 0..c.workspace.projects.len() {
+        if c.workspace.projects[i].id == project_id { return true }
+    }
+    false
+}
+
+/// Write one provider draft config into the existing settings envelope's
+/// `providerConfigs` map, preserving every other top-level setting and entry.
+/// Equivalent configs are a no-op and preserve the original document exactly.
+pub fn draft_move_set_provider_config(settings_json: str, agent_kind: str, config_json: str) -> DraftMoveProviderWrite {
+    if !dms_safe_kind(agent_kind) || !protocol.draft_move_provider_config_accepts(config_json) {
+        return DraftMoveProviderWrite { changed: false, settings: settings_json.clone() }
+    }
+    let source = if protocol.trim_js(settings_json).is_empty() { "{}" } else { settings_json.clone() }
+    let root = std.json.Cursor.new(source)
+    let root_kind = root.kind() catch { std.json.Bad { .. } => return DraftMoveProviderWrite { changed: false, settings: settings_json.clone() } }
+    if !(root_kind is .Object) { return DraftMoveProviderWrite { changed: false, settings: settings_json.clone() } }
+    let maps = root.get_field("providerConfigs") catch { std.json.Bad { .. } => return DraftMoveProviderWrite { changed: false, settings: settings_json.clone() } }
+    let map_raw = "{}"
+    if maps is .Some(field) {
+        let kind = field.kind() catch { std.json.Bad { .. } => return DraftMoveProviderWrite { changed: false, settings: settings_json.clone() } }
+        if !(kind is .Object) { return DraftMoveProviderWrite { changed: false, settings: settings_json.clone() } }
+        let existing = field.get_field(agent_kind) catch { std.json.Bad { .. } => return DraftMoveProviderWrite { changed: false, settings: settings_json.clone() } }
+        if existing is .Some(entry) {
+            let raw = dms_cursor_raw(entry)
+            let .Some(existing_raw) = raw else { return DraftMoveProviderWrite { changed: false, settings: settings_json.clone() } }
+            if protocol.draft_move_provider_config_equal(existing_raw, config_json) {
+                return DraftMoveProviderWrite { changed: false, settings: settings_json.clone() }
+            }
+        }
+        let raw = dms_cursor_raw(field)
+        let .Some(text) = raw else { return DraftMoveProviderWrite { changed: false, settings: settings_json.clone() } }
+        map_raw = move text
+    }
+    let new_map = protocol.model_choice_json_set(map_raw, agent_kind, config_json)
+    let new_settings = protocol.model_choice_json_set(source, "providerConfigs", new_map)
+    DraftMoveProviderWrite {
+        changed: true,
+        settings: move new_settings,
+        agent_kind: agent_kind.clone(),
+        config_json: config_json.clone()
+    }
+}
+
+/// Persist one project draft selection into the client draft checkpoint store.
+/// Equivalent selections are not replaced; new/changed selections keep the
+/// stable draft id, preserve content and legacy metadata, and bump revision.
+pub fn draft_move_store_save_selection(mut store: DraftDeliveryDraftStore, owner_id: str,
+    selection_json: str) -> DraftMoveProjectWrite {
+    if owner_id.is_empty() || !protocol.draft_move_project_config_accepts(selection_json) {
+        return DraftMoveProjectWrite { changed: false, reason: "invalid-config" }
+    }
+    let index = dms_record_index(store, "project", owner_id)
+    if index is .Some(slot) {
+        let record = store.records[slot].clone()
+        if record.format_version != protocol.DRAFT_DELIVERY_CHECKPOINT_FORMAT_VERSION {
+            return DraftMoveProjectWrite { changed: false, reason: "unsupported-draft" }
+        }
+        if record.has_selection && !record.selection_json.is_empty() &&
+            protocol.draft_move_project_config_equal(record.selection_json, selection_json) {
+            return DraftMoveProjectWrite {
+                changed: false,
+                draft_id: record.draft_id.clone(),
+                revision: record.revision,
+                selection_json: record.selection_json.clone()
+            }
+        }
+        let next = record.clone()
+        next.format_version = protocol.DRAFT_DELIVERY_CHECKPOINT_FORMAT_VERSION
+        next.has_selection = true
+        next.selection_json = selection_json.clone()
+        next.revision = record.revision + 1
+        store.records[slot] = next.clone()
+        return DraftMoveProjectWrite {
+            changed: true,
+            draft_id: next.draft_id.clone(),
+            revision: next.revision,
+            selection_json: next.selection_json.clone()
+        }
+    }
+    let seq = store.next_draft_seq + 1
+    store.next_draft_seq = seq
+    let next = DraftDeliveryCheckpoint {
+        format_version: protocol.DRAFT_DELIVERY_CHECKPOINT_FORMAT_VERSION,
+        draft_id: "draft-${seq}",
+        revision: 1,
+        content: protocol.DraftDeliveryContent {},
+        kind: "project",
+        owner_id: owner_id.clone(),
+        has_selection: true,
+        selection_json: selection_json.clone()
+    }
+    store.records.push(next.clone())
+    DraftMoveProjectWrite {
+        changed: true,
+        draft_id: next.draft_id.clone(),
+        revision: next.revision,
+        selection_json: next.selection_json.clone()
+    }
+}
+
+/// Persist one project draft selection for an existing project row. Missing
+/// projects and malformed selections fail closed with no store mutation.
+pub fn DraftDeliveryDraftStore.save_project_selection(mut store: DraftDeliveryDraftStore,
+    c: Connection, project_id: str, selection_json: str) -> DraftMoveProjectWrite {
+    if !dms_project_exists(c, project_id) {
+        return DraftMoveProjectWrite { changed: false, reason: "missing-project" }
+    }
+    draft_move_store_save_selection(mut store, project_id, selection_json)
+}

@@ -1,0 +1,64 @@
+namespace protocol
+
+/// IR string bounds count Unicode scalar values. The host terminal tape uses
+/// JavaScript string indices, so a non-BMP character consumes two cursor units.
+pub fn bounded_length(s: str, minimum: u64, maximum: u64) -> bool {
+    let count = 0u64
+    for _cp in s.chars() {
+        count += 1
+        if count > maximum { return false }
+    }
+    count >= minimum
+}
+
+pub fn utf16_len(s: str) -> u64 {
+    let units = 0u64
+    for cp in s.chars() { units += if cp > 65535 { 2u64 } else { 1u64 } }
+    units
+}
+
+pub fn byte_offset(s: str, cursor: u64) -> Option<u64> {
+    let units = 0u64
+    let pos = 0u64
+    for cp in s.chars() {
+        if cursor == units { return .Some(pos) }
+        units += if cp > 65535 { 2u64 } else { 1u64 }
+        if units > cursor { return .None }
+        pos += if cp <= 127 { 1u64 } else if cp <= 2047 { 2u64 } else if cp <= 65535 { 3u64 } else { 4u64 }
+    }
+    if cursor == units { .Some(pos) } else { .None }
+}
+
+pub fn cursor_range(start: u64, end: u64, data: str) -> bool {
+    end >= start && end <= 9007199254740991 && end - start == utf16_len(data)
+}
+
+pub fn session_ref(row: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if row.field("providerSessionId")?.as_str()?.is_empty() || row.field("discoveredAt")?.as_str()?.is_empty() { return false }
+    if row.get_field("executionIdentity")? is .Some(identity) {
+        return bounded_length(identity.as_str()?, 1, 256)
+    }
+    true
+}
+
+/// ECMAScript WhiteSpace and LineTerminator, including the byte-order mark.
+pub fn js_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) ||
+        c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 || c == 65279
+}
+
+pub fn trim_js(text: str) -> str {
+    let first = text.len()
+    let last = 0u64
+    let offset = 0u64
+    for cp in text.chars() {
+        let size = if cp < 128 { 1u64 } else if cp < 2048 { 2u64 } else if cp < 65536 { 3u64 } else { 4u64 }
+        if !js_space(cp) {
+            if first == text.len() { first = offset }
+            last = offset + size
+        }
+        offset += size
+    }
+    if last < first { return "" }
+    text[first..last].clone()
+}

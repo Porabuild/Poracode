@@ -1,0 +1,148 @@
+namespace state
+
+priv fn find_index_test_assistant(id: str, text: str) -> Item {
+    let streams: Vec<Stream> = []
+    streams.push(Stream.hydrate("assistant_text", text))
+    Item { id: id.clone(), kind: "assistant_message", status: "completed", streams: move streams }
+}
+
+priv fn find_index_test_user(id: str, text: str) -> Item {
+    let payload = "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]}"
+    Item { id: id.clone(), kind: "user_message", status: "completed", payload: move payload }
+}
+
+priv fn find_index_test_stream_item(id: str, status: str, payload: str, role: str, stream_text: str) -> Item {
+    let streams: Vec<Stream> = []
+    if !stream_text.is_empty() { streams.push(Stream.hydrate(role, stream_text)) }
+    Item {
+        id: id.clone(), kind: "assistant_message", status: status.clone(),
+        payload: payload.clone(), streams: move streams
+    }
+}
+
+test "reads assistant text from streams" {
+    let item = find_index_test_assistant("a", "hello")
+    assert get_chat_item_search_text(item) == "hello"
+}
+
+test "reads user text from payload content blocks" {
+    let item = find_index_test_user("u", "a prompt")
+    assert get_chat_item_search_text(item) == "a prompt"
+}
+
+test "searches the displayed text, not a stream a display hook replaced" {
+    let rewritten = find_index_test_stream_item("a", "completed",
+        "{\"content\":[{\"kind\":\"text\",\"text\":\"Rewritten for display\"}],\"displayAuthoritative\":true}",
+        "assistant_text", "Original streamed text")
+    assert get_chat_item_search_text(rewritten) == "Rewritten for display"
+    let interrupted = find_index_test_stream_item("b", "completed",
+        "{\"content\":[{\"kind\":\"text\",\"text\":\"Partial\"}]}",
+        "assistant_text", "Partial but complete stream")
+    assert get_chat_item_search_text(interrupted) == "Partial but complete stream"
+}
+
+test "makes an MCP mention badge findable by its @name directive" {
+    let item = Item {
+        id: "u", kind: "user_message", status: "completed",
+        payload: "{\"content\":[{\"kind\":\"mcp\",\"name\":\"Browser\"},{\"kind\":\"text\",\"text\":\" open\"}]}"
+    }
+    assert get_chat_item_search_text(item) == "@Browser open"
+}
+
+test "emits one match per occurrence with item index and occurrence" {
+    let items: Vec<Item> = []
+    items.push(find_index_test_assistant("a", "hello world hello"))
+    items.push(find_index_test_user("u", "world"))
+    let entries: Vec<FindChatEntry> = []
+    entries.push(FindChatEntry { id: "a" })
+    entries.push(FindChatEntry { id: "u" })
+    entries.push(FindChatEntry { id: "g", item: false })
+    let matches = collect_chat_matches(items, entries, "hello", false)
+    assert matches.len() == 2
+    assert matches[0].item_id == "a" && matches[0].item_index == 0 && matches[0].occurrence == 0
+    assert matches[1].item_id == "a" && matches[1].item_index == 0 && matches[1].occurrence == 1
+}
+
+test "matches across multiple items" {
+    let items: Vec<Item> = []
+    items.push(find_index_test_assistant("a", "hello world hello"))
+    items.push(find_index_test_user("u", "world"))
+    let entries: Vec<FindChatEntry> = []
+    entries.push(FindChatEntry { id: "a" })
+    entries.push(FindChatEntry { id: "u" })
+    entries.push(FindChatEntry { id: "g", item: false })
+    let matches = collect_chat_matches(items, entries, "world", false)
+    assert matches.len() == 2
+    assert matches[0].item_id == "a" && matches[0].item_index == 0 && matches[0].occurrence == 0
+    assert matches[1].item_id == "u" && matches[1].item_index == 1 && matches[1].occurrence == 0
+}
+
+test "skips tool-call groups and returns nothing for an empty query" {
+    let items: Vec<Item> = []
+    items.push(find_index_test_assistant("a", "hello world hello"))
+    let entries: Vec<FindChatEntry> = []
+    entries.push(FindChatEntry { id: "a" })
+    assert collect_chat_matches(items, entries, "", false).is_empty()
+    let grouped: Vec<FindChatEntry> = []
+    grouped.push(FindChatEntry { id: "a", item: false })
+    grouped.push(FindChatEntry { id: "a" })
+    let matches = collect_chat_matches(items, grouped, "hello", false)
+    assert matches.len() == 2
+    assert matches[0].item_id == "a" && matches[0].item_index == 1 && matches[0].occurrence == 0
+    assert matches[1].item_id == "a" && matches[1].item_index == 1 && matches[1].occurrence == 1
+}
+
+test "find chat authoritative payload joins blocks, suppresses whitespace and respects item status" {
+    let joined = find_index_test_stream_item("a", "completed",
+        "{\"content\":[{\"kind\":\"text\",\"text\":\"A\"},{\"kind\":\"text\",\"text\":\"\"},{\"kind\":\"text\",\"text\":\"B\"}],\"displayAuthoritative\":true}",
+        "assistant_text", "old stream")
+    assert get_chat_item_search_text(joined) == "A\nB"
+    let suppressed = find_index_test_stream_item("b", "completed",
+        "{\"content\":[{\"kind\":\"text\",\"text\":\" \\n\\t \"}],\"displayAuthoritative\":true}",
+        "assistant_text", "old stream")
+    assert get_chat_item_search_text(suppressed).is_empty()
+    let updated = find_index_test_stream_item("c", "updated",
+        "{\"content\":[{\"kind\":\"text\",\"text\":\"payload\"}],\"displayAuthoritative\":true}",
+        "assistant_text", "live stream")
+    assert get_chat_item_search_text(updated) == "live stream"
+    let updated_empty = find_index_test_stream_item("d", "updated",
+        "{\"content\":[{\"kind\":\"text\",\"text\":\"payload\"}],\"displayAuthoritative\":true}",
+        "assistant_text", "")
+    assert get_chat_item_search_text(updated_empty) == "payload"
+    let no_text = find_index_test_stream_item("e", "completed",
+        "{\"content\":[{\"kind\":\"mcp\",\"name\":\"Browser\"}],\"displayAuthoritative\":true}",
+        "assistant_text", "stream fallback")
+    assert get_chat_item_search_text(no_text) == "stream fallback"
+    let payload_only = find_index_test_stream_item("f", "completed",
+        "{\"content\":[{\"kind\":\"text\",\"text\":\"one\"},{\"kind\":\"text\",\"text\":\"two\"}]}",
+        "assistant_text", "")
+    assert get_chat_item_search_text(payload_only) == "one\ntwo"
+}
+
+test "find chat blocks include files unless attachments, thread titles and skip unknown blocks" {
+    let payload = "{\"content\":[{\"kind\":\"file\",\"path\":\"src/a.ts\"},{\"kind\":\"file\",\"path\":\"/tmp/secret\",\"source\":\"attachment\"},{\"kind\":\"file\",\"path\":\"src/b.ts\",\"source\":\"mention\"},{\"kind\":\"thread\",\"title\":\"Plan\",\"threadId\":\"t1\"},{\"kind\":\"thread\",\"title\":\"\",\"threadId\":\"t2\"},{\"kind\":\"thread\",\"title\":\"no id\"},{\"kind\":\"image\",\"path\":\"x.png\"},{\"kind\":\"text\",\"text\":\" tail\"}]}"
+    assert find_blocks_to_text(payload) == "src/a.tssrc/b.ts@Plan@t2 tail"
+    assert find_blocks_to_text("[{\"kind\":\"text\",\"text\":\"one\"}]") == "one"
+    assert find_blocks_to_text("not json").is_empty()
+    assert find_blocks_to_text("").is_empty()
+    let item = Item { id: "u", kind: "user_message", status: "completed", payload: payload.clone() }
+    assert get_chat_item_search_text(item) == "src/a.tssrc/b.ts@Plan@t2 tail"
+}
+
+test "find chat reasoning streams are searchable and non-item entries skip missing ids" {
+    let streams: Vec<Stream> = []
+    streams.push(Stream.hydrate("reasoning_text", "why it works"))
+    let reasoning = Item { id: "r", kind: "reasoning", status: "completed", streams: move streams }
+    assert get_chat_item_search_text(reasoning) == "why it works"
+    let items: Vec<Item> = []
+    items.push(find_index_test_assistant("a", "hello world hello"))
+    items.push(reasoning)
+    let entries: Vec<FindChatEntry> = []
+    entries.push(FindChatEntry { id: "a" })
+    entries.push(FindChatEntry { id: "missing" })
+    entries.push(FindChatEntry { id: "r" })
+    let matches = collect_chat_matches(items, entries, "WHY", false)
+    assert matches.len() == 1 && matches[0].item_id == "r" && matches[0].item_index == 2 && matches[0].occurrence == 0
+    assert collect_chat_matches(items, entries, "HELLO", true).is_empty()
+    assert collect_chat_matches(items, entries, "HELLO", false).len() == 2
+}

@@ -1,0 +1,41 @@
+namespace state
+
+@derive(Copy)
+pub struct RowWindowScrollPosition {
+    pub left: f64 = 0.0
+    pub top: f64 = 0.0
+}
+
+/// Relative scroll request: `left`/`top` are the deltas supplied to a relative
+/// scroll; `behavior` is carried through untouched when present.
+pub struct RowWindowScrollDelta {
+    pub behavior: Option<str> = .None
+    pub left: Option<f64> = .None
+    pub top: Option<f64> = .None
+}
+
+pub struct RowWindowScrollTarget {
+    pub behavior: Option<str> = .None
+    pub left: Option<f64> = .None
+    pub top: Option<f64> = .None
+}
+
+/// Absolute scroll target produced by applying a relative scroll request to a
+/// live scroll position. Zero and NaN deltas omit that axis, matching
+/// falsy-axis elision; the behavior option is preserved when present.
+pub fn row_window_absolute_scroll_by(
+    position: RowWindowScrollPosition,
+    move delta: RowWindowScrollDelta,
+) -> RowWindowScrollTarget {
+    let left: Option<f64> = if delta.left is .Some(l) && l != 0.0 && !std.f64.is_nan(l) {
+        .Some(position.left + l)
+    } else {
+        .None
+    }
+    let top: Option<f64> = if delta.top is .Some(t) && t != 0.0 && !std.f64.is_nan(t) {
+        .Some(position.top + t)
+    } else {
+        .None
+    }
+    RowWindowScrollTarget { behavior: delta.behavior, left, top }
+}

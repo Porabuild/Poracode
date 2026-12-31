@@ -1,0 +1,321 @@
+/// Pure state for the thread agent vision panel: a shared stream subscription
+/// with reconnect grace plus fallback `thread-agent-vision` reads through the
+/// real Connection receipt lifecycle. Time is supplied by the caller in
+/// milliseconds; all authority, scope and cleanup work stays on Connection.
+namespace state
+
+pub struct VisionStreamView {
+    pub thread_id: str = ""
+    pub owner: str = ""
+    pub host_id: str = ""
+    pub preview: bool = false
+    pub visible: bool = false
+    pub vision: Option<protocol.Vision> = .None
+    pub reconnecting: bool = false
+    pub revision: u64 = 0
+    priv bound: bool = false
+    priv binding: Option<CatalogAuthority> = .None
+    priv active: bool = false
+    priv snapshot_thread: str = ""
+    priv last_seen_ms: u64 = 0
+    priv poll_due_ms: Option<u64> = .None
+    priv pending: bool = false
+    priv token: u64 = 0
+    priv owner_auth: Option<CatalogAuthority> = .None
+    priv read_generation: u64 = 0
+    priv read_thread: str = ""
+    priv read_host: str = ""
+    priv read_owner: str = ""
+    priv next_stall_ms: Option<u64> = .None
+    priv stream_token: u64 = 0
+    priv stream_updates: u64 = 0
+    pub reads: u64 = 0
+}
+
+pub fn VisionStreamView.new() -> VisionStreamView { VisionStreamView {} }
+
+pub fn vision_stream_view_active(v: VisionStreamView) -> bool { v.active }
+
+priv fn vsv_option_str_same(a: Option<str>, b: Option<str>) -> bool {
+    if a is .Some(left) {
+        if b is .Some(right) { return left == right }
+        return false
+    }
+    b.is_none()
+}
+
+priv fn vsv_option_f64_same(a: Option<f64>, b: Option<f64>) -> bool {
+    if a is .Some(left) {
+        if b is .Some(right) { return left == right }
+        return false
+    }
+    b.is_none()
+}
+
+priv fn vsv_vision_same(a: protocol.Vision, b: protocol.Vision) -> bool {
+    if a.version != b.version || a.source != b.source || a.tool_name != b.tool_name ||
+        a.status != b.status || a.updated_at != b.updated_at || a.stream_version != b.stream_version {
+        return false
+    }
+    vsv_option_str_same(a.target, b.target) && vsv_option_str_same(a.image, b.image) &&
+        vsv_option_f64_same(a.captured_at, b.captured_at)
+}
+
+priv fn vsv_vision_option_same(a: Option<protocol.Vision>, b: Option<protocol.Vision>) -> bool {
+    if a is .Some(left) {
+        if b is .Some(right) { return vsv_vision_same(left, right) }
+        return false
+    }
+    b.is_none()
+}
+
+priv fn vsv_publish(mut v: VisionStreamView, vision: Option<protocol.Vision>, reconnecting: bool) {
+    let same = v.snapshot_thread == v.thread_id && v.reconnecting == reconnecting &&
+        vsv_vision_option_same(v.vision, vision)
+    if same { return }
+    v.snapshot_thread = v.thread_id.clone()
+    v.vision = vision.clone()
+    v.reconnecting = reconnecting
+    v.revision += 1
+}
+
+priv fn vsv_accept(mut v: VisionStreamView, vision: Option<protocol.Vision>, now_ms: u64) {
+    v.last_seen_ms = now_ms
+    vsv_publish(mut v, vision, false)
+}
+
+priv fn vsv_miss(mut v: VisionStreamView, hub: VisionStreamHub, now_ms: u64) {
+    if !v.active { return }
+    if v.stream_token != 0 && hub.listening(v.stream_token) { return }
+    let expired = now_ms >= v.last_seen_ms &&
+        now_ms - v.last_seen_ms >= VISION_STREAM_GRACE_MS
+    let next: Option<protocol.Vision> = if expired { .None } else { v.vision.clone() }
+    let reconnecting = next is .Some(_)
+    vsv_publish(mut v, next, reconnecting)
+}
+
+priv fn vsv_release_read(mut v: VisionStreamView, mut c: Connection) {
+    let token = v.token
+    let auth = v.owner_auth.clone()
+    v.pending = false
+    v.token = 0
+    v.owner_auth = .None
+    v.next_stall_ms = .None
+    if token == 0 { return }
+    let .Some(owner) = auth else { return }
+    if CatalogAuthority.matches(owner, c) {
+        if c.issued_to(token, owner) { c.release_read(token) }
+    } else if owner.host == c.host_id && owner.client == c.nonce &&
+        owner.endpoint == c.endpoint && owner.epoch != c.epoch {
+        c.retire_epoch(token, owner.epoch)
+    }
+}
+
+priv fn vsv_stop_effect(mut v: VisionStreamView, mut c: Connection, mut hub: VisionStreamHub) {
+    v.active = false
+    v.poll_due_ms = .None
+    v.next_stall_ms = .None
+    v.read_generation += 1
+    if v.pending { vsv_release_read(mut v, mut c) }
+    if v.stream_token != 0 {
+        let token = v.stream_token
+        v.stream_token = 0
+        let _ = vision_stream_unsubscribe(mut hub, token, mut c)
+    }
+    v.stream_updates = 0
+}
+
+priv fn vsv_start_poll(mut v: VisionStreamView, mut c: Connection, hub: VisionStreamHub, at: u64) {
+    if !v.active { return }
+    if v.stream_token != 0 && hub.listening(v.stream_token) {
+        // A healthy stream stays silent while the picture is unchanged.
+        v.last_seen_ms = at
+        v.poll_due_ms = .Some(at + VISION_STREAM_POLL_MS)
+        return
+    }
+    if v.host_id.is_empty() {
+        vsv_miss(mut v, hub, at)
+        v.poll_due_ms = .Some(at + VISION_STREAM_POLL_MS)
+        return
+    }
+    let issued = c.request_vision_stream_read(v.host_id, v.preview)
+    let .Some(token) = issued else {
+        vsv_miss(mut v, hub, at)
+        v.poll_due_ms = .Some(at + VISION_STREAM_POLL_MS)
+        return
+    }
+    v.reads += 1
+    v.pending = true
+    v.token = token
+    v.owner_auth = .Some(CatalogAuthority.capture(c))
+    v.read_generation += 1
+    v.read_thread = v.thread_id.clone()
+    v.read_host = v.host_id.clone()
+    v.read_owner = v.owner.clone()
+    v.next_stall_ms = .Some(at + VISION_STREAM_STALL_MS)
+    v.poll_due_ms = .None
+}
+
+priv fn vsv_consume_pending(mut v: VisionStreamView, mut c: Connection, mut hub: VisionStreamHub,
+    now_ms: u64) -> bool {
+    if !v.pending { return false }
+    let token = v.token
+    let auth = v.owner_auth.clone()
+    let .Some(owner) = auth else {
+        v.pending = false
+        v.token = 0
+        v.next_stall_ms = .None
+        if v.active { v.poll_due_ms = .Some(now_ms + VISION_STREAM_POLL_MS) }
+        return true
+    }
+    if !CatalogAuthority.matches(owner, c) || !c.issued_to(token, owner) {
+        vsv_release_read(mut v, mut c)
+        if v.active { v.poll_due_ms = .Some(now_ms + VISION_STREAM_POLL_MS) }
+        return true
+    }
+    let .Some(reply) = c.receipt(token) else {
+        if c.issued_to(token, owner) { return false }
+        v.pending = false
+        v.token = 0
+        v.owner_auth = .None
+        v.next_stall_ms = .None
+        vsv_miss(mut v, hub, now_ms)
+        if v.active { v.poll_due_ms = .Some(now_ms + VISION_STREAM_POLL_MS) }
+        return true
+    }
+    let generation = v.read_generation
+    let read_thread = v.read_thread.clone()
+    let read_host = v.read_host.clone()
+    let read_owner = v.read_owner.clone()
+    v.pending = false
+    v.token = 0
+    v.owner_auth = .None
+    v.next_stall_ms = .None
+    if !v.active || v.read_generation != generation || v.thread_id != read_thread ||
+        v.host_id != read_host || v.owner != read_owner {
+        if v.active { v.poll_due_ms = .Some(now_ms + VISION_STREAM_POLL_MS) }
+        return true
+    }
+    if !reply.ok() {
+        vsv_miss(mut v, hub, now_ms)
+        if v.active { v.poll_due_ms = .Some(now_ms + VISION_STREAM_POLL_MS) }
+        return true
+    }
+    let .Some(graph) = c.contract else {
+        vsv_miss(mut v, hub, now_ms)
+        if v.active { v.poll_due_ms = .Some(now_ms + VISION_STREAM_POLL_MS) }
+        return true
+    }
+    let read_opt: Option<protocol.VisionRead> = try graph.vision_stream_read_response(reply.data)
+    let .Some(read) = read_opt else {
+        vsv_miss(mut v, hub, now_ms)
+        if v.active { v.poll_due_ms = .Some(now_ms + VISION_STREAM_POLL_MS) }
+        return true
+    }
+    let has_stream = if read.vision is .Some(seen) { seen.stream_version.is_some() } else { false }
+    vsv_accept(mut v, read.vision, now_ms)
+    if v.preview && v.stream_token == 0 && has_stream {
+        v.stream_token = vision_stream_subscribe(mut hub, v.owner.clone(), v.host_id.clone(), mut c)
+        v.stream_updates = 0
+    }
+    if v.active { v.poll_due_ms = .Some(now_ms + VISION_STREAM_POLL_MS) }
+    true
+}
+
+/// Rebind the view to its thread/owner/host and visibility/preview inputs.
+/// Changed inputs stop the previous effect, release its shared subscription and
+/// pending read, and start a fresh immediate poll when visible.
+pub fn vision_stream_view_bind(mut v: VisionStreamView, thread_id: str, owner: str, host_id: str,
+    visible: bool, preview: bool, mut c: Connection, mut hub: VisionStreamHub, now_ms: u64) {
+    let same=if v.binding is .Some(old) {
+        old.host==c.host_id && old.endpoint==c.endpoint && old.client==c.nonce
+    } else {false}
+    if same && v.bound && v.thread_id == thread_id && v.owner == owner && v.host_id == host_id &&
+        v.preview == preview && v.visible == visible { return }
+    let thread_changed = !same || !v.bound || v.owner!=owner || v.host_id!=host_id ||
+        v.thread_id!=thread_id || v.snapshot_thread!=thread_id
+    let previous_owner = v.owner.clone()
+    let keep_owner = owner == previous_owner
+    let was_bound = v.bound
+    vsv_stop_effect(mut v, mut c, mut hub)
+    if was_bound && !keep_owner && !vision_stream_owner_used(hub, previous_owner) {
+        vision_stream_detach(mut hub, previous_owner, now_ms)
+    }
+    let had_display = v.vision is .Some(_) || v.reconnecting
+    v.bound = true
+    v.binding=.Some(CatalogAuthority.capture(c))
+    v.thread_id = thread_id.clone()
+    v.owner = owner.clone()
+    v.host_id = host_id.clone()
+    v.preview = preview
+    v.visible = visible
+    v.read_thread = thread_id.clone()
+    v.read_host = host_id.clone()
+    if thread_changed {
+        v.snapshot_thread = thread_id.clone()
+        v.vision = .None
+        v.reconnecting = false
+        if had_display { v.revision += 1 }
+    }
+    v.last_seen_ms = now_ms
+    if visible {
+        v.active = true
+        vsv_start_poll(mut v, mut c, hub, now_ms)
+    }
+}
+
+/// Stop the mounted effect without discarding the input identity. A later bind
+/// with the same inputs re-enters the poll loop normally.
+pub fn vision_stream_view_close(mut v: VisionStreamView, mut c: Connection, mut hub: VisionStreamHub) {
+    vsv_stop_effect(mut v, mut c, mut hub)
+    v.bound = false
+    v.binding=.None
+    v.visible = false
+    let had_display = v.vision is .Some(_) || v.reconnecting
+    v.snapshot_thread = v.thread_id.clone()
+    v.vision = .None
+    v.reconnecting = false
+    if had_display { v.revision += 1 }
+}
+
+/// Apply any new delivery from the shared stream watcher while the sender is
+/// present. A loss expiry null is ignored because the sender is already gone;
+/// the fallback poll owns reconnecting and clearing in that state.
+pub fn vision_stream_view_apply_stream(mut v: VisionStreamView, hub: VisionStreamHub, now_ms: u64) {
+    if !v.active || v.stream_token == 0 { return }
+    let .Some(snapshot) = vision_stream_snapshot(hub, v.stream_token) else { return }
+    if snapshot.updates == v.stream_updates { return }
+    v.stream_updates = snapshot.updates
+    if !vision_stream_has_sender(hub, v.owner) { return }
+    vsv_accept(mut v, snapshot.vision, now_ms)
+}
+
+/// Advance polls, stalled-request checks and completed fallback receipts up to
+/// the supplied logical time. Only the current generation and authority may
+/// publish; late or stale replies are discarded by their receipt release.
+pub fn vision_stream_view_tick(mut v: VisionStreamView, mut c: Connection, mut hub: VisionStreamHub,
+    now_ms: u64) {
+    if !v.active { return }
+    if v.binding is .Some(old) && (old.host!=c.host_id || old.endpoint!=c.endpoint || old.client!=c.nonce) {
+        vision_stream_view_close(mut v,mut c,mut hub)
+        return
+    }
+    vision_stream_view_apply_stream(mut v, hub, now_ms)
+    let guard = 0u64
+    while guard < 4096 {
+        guard += 1
+        if v.pending {
+            if v.next_stall_ms is .Some(stall) && stall <= now_ms {
+                v.next_stall_ms = .Some(stall + VISION_STREAM_STALL_MS)
+                vsv_miss(mut v, hub, stall)
+                continue
+            }
+            if vsv_consume_pending(mut v, mut c, mut hub, now_ms) { continue }
+            break
+        }
+        let .Some(due) = v.poll_due_ms else { break }
+        if due > now_ms { break }
+        v.poll_due_ms = .None
+        vsv_start_poll(mut v, mut c, hub, due)
+    }
+}

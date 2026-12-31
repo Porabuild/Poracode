@@ -1,0 +1,168 @@
+namespace ui_app
+
+priv fn feedback_localized_message(s: Model) -> str {
+    let f = s.feedback
+    if f.message.is_empty() { return "" }
+    if f.progress == "upload" && f.progress_upload > 0 {
+        return s.catalog.text("Uploading attachment {0}…").to_owned()
+            .replace("{0}", "${f.progress_upload}")
+    }
+    s.catalog.text(f.message).to_owned()
+}
+
+priv fn feedback_type_tabs(s: Model, mut v: ui.View<Msg>, locked: bool, t: poraui.theme.Theme) {
+    let bug_active = s.feedback.kind == "bug"
+    let idea_active = s.feedback.kind == "idea"
+    v.row("kind", ui.Box {
+        w: .Hug, h: .Fixed(32.0), gap: 2.0, align: .Center, pad: ui.Insets.all(2.0)
+        style: v.style(ui.Style {
+            bg: .Some(poraui.ink(t.surface)), radius: 8.0
+            border_w: 1.0, border: .Some(poraui.ink(t.border))
+        })
+    }) { mut v =>
+        v.describe(0, s.catalog.text("Type"))
+        let bug_label = s.catalog.text("Bug")
+        action(mut v, "bug", bug_label, bug_label, t, ActionStyle {
+            icon: .Some(.Bug), height: 26.0, size: 12.0, glyph: 14.0
+            active: bug_active, disabled: locked, muted: !bug_active, inset: 8.0, radius: 6.0
+        }, .Feedback(.Kind { kind: "bug" }))
+        v.describe(ui.SELECTABLE | (if bug_active { ui.SELECTED } else { 0u8 }), bug_label)
+        let idea_label = s.catalog.text("Idea")
+        action(mut v, "idea", idea_label, idea_label, t, ActionStyle {
+            icon: .Some(.Lightbulb), height: 26.0, size: 12.0, glyph: 14.0
+            active: idea_active, disabled: locked, muted: !idea_active, inset: 8.0, radius: 6.0
+        }, .Feedback(.Kind { kind: "idea" }))
+        v.describe(ui.SELECTABLE | (if idea_active { ui.SELECTED } else { 0u8 }), idea_label)
+    }
+}
+
+priv fn feedback_attachments_view(s: Model, mut v: ui.View<Msg>, locked: bool, t: poraui.theme.Theme) {
+    v.col("attachments", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        v.row("header", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+            v.row("heading", ui.Box { w: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+                poraui.text(mut v, "title", s.catalog.text("Attachments"), t, poraui.Text {
+                    size: 13.0, line_height: 18.0, face: ui.FACE_MEDIUM
+                })
+                poraui.text(mut v, "optional", s.catalog.text("(optional)"), t, poraui.Text {
+                    size: 11.0, line_height: 16.0, muted: true
+                })
+            }
+            poraui.text(mut v, "limits", s.catalog.text("5 files · 10 MB each"), t, poraui.Text {
+                size: 11.0, line_height: 16.0, muted: true
+            })
+        }
+        for i in 0..s.feedback.files.len() {
+            let file = s.feedback.files[i]
+            let kb = (file.size + 1023) / 1024
+            let size_label = "${if kb == 0 { 1u64 } else { kb }} KB"
+            let remove_label = s.catalog.text("Remove {0}").to_owned().replace("{0}", file.name)
+            v.row_at("file", i, ui.Box {
+                w: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 8.0)
+                style: v.style(ui.Style { bg: .Some(poraui.ink(t.surface_secondary)), radius: 8.0 })
+            }) { mut v =>
+                v.row("thumb", ui.Box {
+                    w: .Fixed(36.0), h: .Fixed(28.0), align: .Center, justify: .Center
+                    style: v.style(ui.Style { bg: .Some(poraui.ink(t.surface)), radius: 4.0 })
+                }) { mut v =>
+                    draw_icon(mut v, "icon", .Paperclip, 14.0, t.muted, "")
+                }
+                v.col("meta", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    poraui.text(mut v, "name", file.name, t, poraui.Text {
+                        size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill
+                    })
+                    poraui.text(mut v, "size", size_label, t, poraui.Text {
+                        size: 10.0, line_height: 14.0, muted: true
+                    })
+                }
+                app_button(s, mut v, "remove", remove_label, t, poraui.Button {
+                    variant: .Ghost, size: .Sm, icon: .Some(.X), icon_only: true, disabled: locked
+                }, .Feedback(.RemoveFile { index: i }))
+            }
+        }
+        v.col("dropzone", ui.Box {
+            w: .Fill
+            style: v.style(ui.Style {
+                border_w: 1.0, border: .Some(poraui.ink(t.border)), radius: 8.0
+            })
+        }) { mut v =>
+            app_button(s, mut v, "add", s.catalog.text("Add files, drop here, or paste an image"), t,
+                poraui.Button { variant: .Ghost, size: .Sm, icon: .Some(.Paperclip), full_width: true, disabled: locked },
+                .Feedback(.PickFiles))
+        }
+    }
+}
+
+pub fn feedback_dialog(s: Model, mut v: ui.View<Msg>) {
+    if !s.feedback.open { return }
+    let t = page_theme(s)
+    let input_t = dialog_input_theme(s, t)
+    let sent = !s.feedback.url.is_empty()
+    let busy = s.feedback.busy
+    let locked = busy || s.feedback.delivery.is_some()
+    let title = if sent { s.catalog.text("Feedback sent") } else { s.catalog.text("Send feedback") }
+    let desc = if sent {
+        s.catalog.text("Your report and attachments are now on GitHub.")
+    } else {
+        s.catalog.text("Report a bug or suggest an idea.")
+    }
+    let panel = poraui.Panel { width: 448.0, gap: 14.0, padding: 20.0 }
+    modal_tone_desc(s, mut v, "feedback-dialog", title, desc, t, panel, .Default, busy, .Feedback(.Close)) { mut v =>
+        if sent {
+            v.row("footer", ui.Box { w: .Fill, gap: 8.0, justify: .End, align: .Center }) { mut v =>
+                dialog_button(s, mut v, "close", s.catalog.text("Close"), t,
+                    poraui.Button { variant: .Ghost }, .Feedback(.Close))
+                dialog_button(s, mut v, "view", s.catalog.text("View GitHub issue"), t,
+                    poraui.Button { variant: .Primary, icon: .Some(.ExternalLink) }, .Feedback(.OpenIssue))
+            }
+            return
+        }
+        let body_max = std.f32.max(160.0, v.height() - 220.0)
+        v.scroll("body", ui.Box { w: .Fill, max_h: body_max, gap: 14.0 }) { mut v =>
+            feedback_type_tabs(s, mut v, locked, t)
+            dialog_field(mut v, "title-field", s.catalog.text("Title"), t) { mut v =>
+                app_input(s, mut v, "title", s.catalog.text("Title"), s.feedback.title, input_t,
+                    poraui.Input { width: .Fill, disabled: locked }) { move value =>
+                    .Feedback(.Title { value: move value })
+                }
+            }
+            let details_label = s.catalog.text(state.feedback_delivery_details_label(s.feedback))
+            dialog_field(mut v, "details-field", details_label, t) { mut v =>
+                app_area(s, mut v, "details", details_label, s.feedback_ui.details_area, input_t,
+                    AreaOptions { rows: 4, input: poraui.Input { width: .Fill, disabled: locked } }) { move change =>
+                    .Feedback(.Details { change: move change })
+                }
+            }
+            feedback_attachments_view(s, mut v, locked, t)
+            v.row("public-notice", ui.Box { w: .Fill, gap: 8.0, align: .Start }) { mut v =>
+                draw_icon(mut v, "globe", .Globe, 14.0, t.muted, "")
+                poraui.text(mut v, "copy",
+                    s.catalog.text("Valid feedback is posted publicly on GitHub with your app version and platform."),
+                    t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            }
+            let status_msg = feedback_localized_message(s)
+            if !status_msg.is_empty() {
+                let tone_color = if s.feedback.enabled { t.muted } else { t.warning }
+                v.row("status", ui.Box { w: .Fill, gap: 8.0, align: .Start }) { mut v =>
+                    v.describe_live_polite()
+                    if !busy {
+                        draw_icon(mut v, "alert", .CircleAlert, 14.0, tone_color, "")
+                    }
+                    poraui.text(mut v, "message", status_msg, t, poraui.Text {
+                        size: 12.0, line_height: 16.0, color: .Some(tone_color), width: .Fill
+                    })
+                }
+            }
+        }
+        let can_send = state.feedback_delivery_can_send(s.feedback)
+        v.row("footer", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            dialog_button(s, mut v, "issues", s.catalog.text("Existing issues"), t,
+                poraui.Button { variant: .Ghost, icon: .Some(.Search) }, .Feedback(.OpenIssues))
+            v.spacer("space", .Fill, .Hug)
+            dialog_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
+                poraui.Button { variant: .Ghost, disabled: busy }, .Feedback(.Close))
+            dialog_button(s, mut v, "send", s.catalog.text("Send"), t, poraui.Button {
+                variant: .Primary, icon: .Some(.Send), pending: busy, disabled: !can_send
+            }, .Feedback(.Send))
+        }
+    }
+}

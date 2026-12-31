@@ -1,0 +1,133 @@
+/// Live project-command, host catalog reorder, group-index store, and
+/// synced project-group operations embedded under `HostRemoteOpsUi`.
+namespace ui_app
+
+pub struct ProjectCatalogOpsUi {
+    pub commands: state.ProjectCommands = state.ProjectCommands.new()
+    pub browse: state.ProjectCommandBrowse = state.ProjectCommandBrowse.new()
+    pub reorder: state.HostReorder = state.HostReorder.managed()
+    pub walk: state.CatalogWalk = state.CatalogWalk {}
+    pub group_store: state.GroupIndexStore = state.group_index_store()
+    pub settings: state.ProjectSettings = state.ProjectSettings.new()
+    pub root_ops: state.RootCatalogOpsState = state.root_catalog_ops_state_new()
+    pub commands_active: bool = false
+    pub browse_active: bool = false
+    pub reorder_active: bool = false
+}
+
+pub fn project_catalog_ops_new() -> ProjectCatalogOpsUi { ProjectCatalogOpsUi {} }
+
+pub fn ProjectCatalogOpsUi.has_work(p: ProjectCatalogOpsUi) -> bool {
+    p.commands_active || p.browse_active || p.reorder_active
+}
+
+pub fn ProjectCatalogOpsUi.reset(mut p: ProjectCatalogOpsUi, mut c: state.Connection) {
+    if p.commands_active {
+        p.commands.dispose(mut c)
+        p.commands_active = false
+    }
+    if p.browse_active {
+        p.browse.cancel(mut c)
+        p.browse_active = false
+    }
+    if p.reorder_active {
+        p.reorder.dispose(mut c, mut p.walk)
+        p.reorder_active = false
+    }
+    p.root_ops.reset()
+}
+
+pub fn ProjectCatalogOpsUi.update(mut p: ProjectCatalogOpsUi, mut c: state.Connection) {
+    if p.commands_active {
+        let _ = p.commands.poll(mut c)
+        let _ = p.commands.reconcile(mut c, mut p.walk, c.host_id)
+    }
+    if p.browse_active {
+        let _ = p.browse.poll(mut c)
+    }
+    if p.reorder_active {
+        let _ = p.reorder.reconcile(mut c, mut p.walk)
+    }
+}
+
+pub fn Model.host_run_project_command(
+    mut s: Model,
+    body: str,
+    explicit_id: str,
+) -> state.ProjectCommandStart {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].catalog.commands_active = true
+    ops[0].catalog.commands.run_project_command(mut s.connection, body, explicit_id)
+}
+
+pub fn Model.host_browse_project_dir(mut s: Model, path: str) -> bool {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].catalog.browse_active = true
+    ops[0].catalog.browse.browse(mut s.connection, path)
+}
+
+pub fn Model.host_project_settings_loaded(s: Model, project_id: str) -> bool {
+    state.project_settings_loaded_for_id(s.host_remote_ops.view().catalog.settings, s.connection, project_id)
+}
+
+pub fn ProjectCatalogOpsUi.reorder_projects(
+    mut p: ProjectCatalogOpsUi, mut c: state.Connection, request: state.HostReorderProjectRequest,
+) -> bool {
+    p.reorder_active = true
+    p.reorder.dispatch_project_reorder(mut c, mut p.walk, request)
+}
+
+pub fn ProjectCatalogOpsUi.reorder_threads(
+    mut p: ProjectCatalogOpsUi, mut c: state.Connection, request: state.HostReorderThreadRequest,
+) -> bool {
+    p.reorder_active = true
+    p.reorder.dispatch_thread_reorder(mut c, mut p.walk, request)
+}
+
+pub fn Model.host_reorder_projects(mut s: Model, request: state.HostReorderProjectRequest) -> bool {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].catalog.reorder_projects(mut s.connection, request)
+}
+
+pub fn Model.host_reorder_threads(mut s: Model, request: state.HostReorderThreadRequest) -> bool {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].catalog.reorder_threads(mut s.connection, request)
+}
+
+pub fn Model.host_group_hydrate(mut s: Model, raw: str) {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].catalog.group_store = state.group_index_store_hydrate(raw)
+}
+
+pub fn Model.host_group_mark_used(mut s: Model, project_id: str, at: f64) -> str {
+    let ops = s.host_remote_ops.view_of_mut()
+    state.group_index_store_mark_project_used(mut ops[0].catalog.group_store, project_id, at)
+}
+
+pub fn host_group_offline_notice(names: str) -> str {
+    state.project_sync_offline_notice(names)
+}
+
+pub fn Model.host_root_record_seq(
+    mut s: Model,
+    seq: u64,
+    thread_ids: Vec<str>,
+    space: state.HostSequenceSpace,
+) {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].catalog.root_ops.seq_ledger.record(seq, thread_ids, space)
+}
+
+pub fn Model.host_root_project_command_opts(
+    s: Model,
+    kind: str,
+    supports_bounded: bool,
+    command_id: str,
+) -> state.RootProjectCommandOptions {
+    state.resolve_root_project_command_options(state.RootProjectCommandQuery {
+        connected: s.connection.phase == .Live,
+        kind: kind.clone(),
+        supports_bounded_results: supports_bounded,
+        command_id: command_id.clone(),
+    })
+}

@@ -1,0 +1,259 @@
+namespace shell_desktop
+
+test "hello probe formats exact schema JSON, validates semver, and checks platform/arch" {
+    assert is_valid_semver(APP_VERSION)
+    assert is_valid_semver("2.0.0")
+    assert is_valid_semver("2.0.0-rc.1")
+    assert is_valid_semver("10.20.30+build.42")
+    assert !is_valid_semver("")
+    assert !is_valid_semver("2.0")
+    assert !is_valid_semver("2.0.0-")
+    assert !is_valid_semver("2.0.0+")
+    assert !is_valid_semver("v2.0.0")
+    assert !is_valid_semver("2.0.0 beta")
+
+    let line = format_hello_json(APP_VERSION, "darwin", "arm64")?
+    assert line.ends_with("\n")
+    assert !line[0..(line.len() - 1)].contains("\n")
+    let rec = std.json.Cursor.new(line.trim())
+    assert rec.field("frontend")?.as_str()? == "poracode-blood-frontend"
+    assert rec.field("frontendVersion")?.as_str()? == APP_VERSION
+    assert rec.field("protocolVersion")?.as_u64()? == 1u64
+    assert rec.field("platform")?.as_str()? == "darwin"
+    assert rec.field("arch")?.as_str()? == "arm64"
+
+    let win_line = format_hello_json("2.1.0-beta.1", "win32", "x64")?
+    let win_rec = std.json.Cursor.new(win_line.trim())
+    assert win_rec.field("platform")?.as_str()? == "win32"
+    assert win_rec.field("arch")?.as_str()? == "x64"
+
+    assert (format_hello_json("bad", "darwin", "arm64") catch { Startup.Install => "err", _ => ? }) == "err"
+    assert (format_hello_json("2.0.0", "", "arm64") catch { Startup.Install => "err", _ => ? }) == "err"
+    assert (format_hello_json("2.0.0", "linux", "unknown") catch { Startup.Install => "err", _ => ? }) == "err"
+
+    assert has_hello_flag(["--hello"])
+    assert has_hello_flag(["--foo", "--hello"])
+    assert !has_hello_flag(["--managed-desktop"])
+
+    // Live C FFI arch detection and --hello stdout emission.
+    provide { Installation, std.sys.Stdio.Capture } {
+        let arch = host_arch()
+        assert arch == "arm64" || arch == "x64"
+        assert run_hello(host_platform())? == 0u8
+        let emitted = std.sys.Stdio.Capture.stdout_text()?
+        assert emitted.ends_with("\n")
+        let parsed = std.json.Cursor.new(emitted.trim())
+        assert parsed.field("frontend")?.as_str()? == "poracode-blood-frontend"
+        assert parsed.field("frontendVersion")?.as_str()? == APP_VERSION
+        assert parsed.field("protocolVersion")?.as_u64()? == 1u64
+        assert parsed.field("platform")?.as_str()? == host_platform()
+        assert parsed.field("arch")?.as_str()? == arch
+    }
+}
+
+test "managed stdin gate signals immediate shutdown without blocking" {
+    provide { ManagedStdin } {
+        let gate = ManagedStdin.open()
+        assert gate != 0
+        defer { ManagedStdin.free(gate) }
+        ManagedStdin.signal(gate)
+        assert ManagedStdin.wait(gate) == 0u32
+    }
+}
+
+test "managed-desktop CLI argument and lease validation enforces protocol v1 and delegated lease" {
+    let full = [
+        "--managed-desktop"
+        "--protocol-version", "1"
+        "--parent-pid", "4242"
+        "--root", "/tmp/poracode.host-v1"
+        "--owner-generation", "12345678-9abc-def0-1234-56789abcdef0"
+        "--profile-namespace", "/tmp/poracode"
+        "--channel", "stable"
+        "--start-hidden"
+    ]
+    let cfg = parse_managed_desktop_args(full, "delegated-client", "")?
+    assert cfg.protocol_version == 1u64
+    assert cfg.parent_pid == 4242u32
+    assert cfg.root == "/tmp/poracode.host-v1"
+    assert cfg.owner_generation == "12345678-9abc-def0-1234-56789abcdef0"
+    assert cfg.profile_namespace == "/tmp/poracode"
+    assert cfg.channel == "stable"
+    assert cfg.start_hidden
+    assert managed_profile_dir(cfg) == "/tmp/poracode"
+
+    // Supports --flag=value form and PORACODE_BLOOD_FRONTEND_START_HIDDEN=1 env var.
+    let inline = [
+        "--managed-desktop"
+        "--protocol-version=1"
+        "--parent-pid=99"
+        "--root=/tmp/r"
+    ]
+    let cfg_env = parse_managed_desktop_args(inline, "delegated-client", "1")?
+    assert cfg_env.start_hidden
+    assert cfg_env.parent_pid == 99u32
+    assert managed_profile_dir(cfg_env) == "/tmp/r"
+
+    // Missing or wrong lease fails closed.
+    assert (try parse_managed_desktop_args(full, "", "")).is_err()
+    assert (try parse_managed_desktop_args(full, "owner", "")).is_err()
+
+    // Missing or mismatched protocol version fails closed.
+    assert (try parse_managed_desktop_args(["--managed-desktop"], "delegated-client", "")).is_err()
+    assert (try parse_managed_desktop_args(["--managed-desktop", "--protocol-version", "2"], "delegated-client", "")).is_err()
+    assert (try parse_managed_desktop_args(["--managed-desktop", "--protocol-version", "v1"], "delegated-client", "")).is_err()
+
+    // Invalid parent-pid fails closed.
+    assert (try parse_managed_desktop_args(["--managed-desktop", "--protocol-version", "1", "--parent-pid", "0"], "delegated-client", "")).is_err()
+    assert (try parse_managed_desktop_args(["--managed-desktop", "--protocol-version", "1", "--parent-pid", "abc"], "delegated-client", "")).is_err()
+}
+
+test "managed-desktop bootstrap parser requires loopback pairing link and protocolVersion 1" {
+    let valid_http = "{\"type\":\"bootstrap\",\"protocolVersion\":1,\"pairingUrl\":\"http://127.0.0.1:43210/#token=secret-tok\"}"
+    let link = parse_managed_bootstrap(valid_http)?
+    assert link.endpoint == "http://127.0.0.1:43210"
+    assert link.token == "secret-tok"
+    assert protocol.loopback(link.endpoint)
+
+    let valid_ipv6 = "{\"type\":\"bootstrap\",\"protocolVersion\":1,\"pairingUrl\":\"http://[::1]:43210/#token=v6-tok\"}"
+    let v6 = parse_managed_bootstrap(valid_ipv6)?
+    assert protocol.loopback(v6.endpoint) && v6.token == "v6-tok"
+
+    // Rejects wrong type, wrong protocolVersion, missing pairingUrl, invalid JSON, and non-loopback endpoints.
+    for bad in [
+        ""
+        "not json"
+        "{\"type\":\"focus\",\"protocolVersion\":1,\"pairingUrl\":\"http://127.0.0.1:43210/#token=a\"}"
+        "{\"type\":\"bootstrap\",\"protocolVersion\":2,\"pairingUrl\":\"http://127.0.0.1:43210/#token=a\"}"
+        "{\"type\":\"bootstrap\",\"protocolVersion\":\"1\",\"pairingUrl\":\"http://127.0.0.1:43210/#token=a\"}"
+        "{\"type\":\"bootstrap\",\"protocolVersion\":1,\"pairingUrl\":\"\"}"
+        "{\"type\":\"bootstrap\",\"protocolVersion\":1,\"pairingUrl\":\"https://example.com/#token=a\"}"
+        "{\"type\":\"bootstrap\",\"protocolVersion\":1,\"pairingUrl\":\"http://192.168.1.10:43210/#token=a\"}"
+        "{\"type\":\"bootstrap\",\"protocolVersion\":1,\"pairingUrl\":\"http://127.0.0.1:43210/?host=https://evil.example#token=a\"}"
+    ] {
+        let parsed: Option<protocol.Pairing> = try parse_managed_bootstrap(bad)
+        assert parsed.is_none()
+    }
+}
+
+test "managed-desktop stdin bootstrap reader preserves pipelined focus lines without blocking for EOF" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(
+            "{\"type\":\"bootstrap\",\"protocolVersion\":1,\"pairingUrl\":\"http://127.0.0.1:5000/#token=abc\"}\n{\"type\":\"focus\"}\n"
+        )
+        let boot = read_managed_bootstrap_line()?
+        assert !boot.eof
+        let link = parse_managed_bootstrap(boot.line)?
+        assert link.endpoint == "http://127.0.0.1:5000"
+        let rem_text = std.text.from_utf8_slice(boot.remainder.view_of())?
+        assert rem_text == "{\"type\":\"focus\"}\n"
+        assert parse_managed_control_command(rem_text) == .Some(.Focus)
+    }
+
+    // Empty stdin (immediate EOF) fails closed.
+    provide { std.sys.Stdio.Capture } {
+        let missing: Option<ManagedBootstrapLine> = try read_managed_bootstrap_line()
+        assert missing.is_none()
+    }
+
+    // Single-line EOF-terminated bootstrap sets eof=true so live loop can exit cleanly.
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(
+            "{\"type\":\"bootstrap\",\"protocolVersion\":1,\"pairingUrl\":\"http://127.0.0.1:5000/#token=eof-tok\"}"
+        )
+        let boot = read_managed_bootstrap_line()?
+        assert boot.eof
+        let link = parse_managed_bootstrap(boot.line)?
+        assert link.token == "eof-tok"
+    }
+
+    // Oversized bootstrap line (>16384 bytes) fails closed.
+    provide { std.sys.Stdio.Capture } {
+        let huge = ""
+        for _ in 0u64..520u64 { huge.push("01234567890123456789012345678901") }
+        huge.push("\n")
+        std.sys.Stdio.Capture.feed_text(huge)
+        let over: Option<ManagedBootstrapLine> = try read_managed_bootstrap_line()
+        assert over.is_none()
+    }
+}
+
+test "ready signal formatting and runtime stdin command parser match Electron contract" {
+    let ready = format_ready_json(12345u32)
+    assert ready.ends_with("\n")
+    let rec = std.json.Cursor.new(ready.trim())
+    assert rec.field("type")?.as_str()? == "ready"
+    assert rec.field("protocolVersion")?.as_u64()? == 1u64
+    assert rec.field("pid")?.as_u64()? == 12345u64
+
+    provide { std.sys.Stdio.Capture } {
+        write_ready_signal(777u32)?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out == "{\"type\":\"ready\",\"protocolVersion\":1,\"pid\":777}\n"
+    }
+
+    assert parse_managed_control_command("{\"type\":\"focus\"}") == .Some(.Focus)
+    assert parse_managed_control_command("  {\"type\":\"focus\"}  \r\n") == .Some(.Focus)
+    assert parse_managed_control_command("{\"type\":\"unknown\"}").is_none()
+    assert parse_managed_control_command("not-json").is_none()
+    assert parse_managed_control_command("").is_none()
+    assert parse_managed_control_command("123").is_none()
+}
+
+test "asset_dir resolves dist/desktop-blood directly and falls back to resources/blood-frontend/assets" {
+    // Standalone dist/desktop-blood and staged macOS/Linux Electron layouts on POSIX.
+    let posix_standalone = asset_dir_candidates(.Posix, "/opt/poracode/dist/desktop-blood")
+    assert posix_standalone.len() == 2
+    assert posix_standalone[0] == "/opt/poracode/dist/desktop-blood"
+    assert posix_standalone[1] == "/opt/poracode/dist/assets"
+
+    let posix_staged = asset_dir_candidates(.Posix, "/App/Contents/Resources/blood-frontend/darwin-arm64")
+    assert posix_staged.len() == 2
+    assert posix_staged[0] == "/App/Contents/Resources/blood-frontend/darwin-arm64"
+    assert posix_staged[1] == "/App/Contents/Resources/blood-frontend/assets"
+
+    // Staged Electron bundle layout on Windows.
+    let win_staged = asset_dir_candidates(.Windows, "C:\\Poracode\\resources\\blood-frontend\\win32-x64")
+    assert win_staged.len() == 2
+    assert win_staged[0] == "C:\\Poracode\\resources\\blood-frontend\\win32-x64"
+    assert win_staged[1] == "C:\\Poracode\\resources\\blood-frontend\\assets"
+
+    // Empty path produces no candidates.
+    assert asset_dir_candidates(.Posix, "").is_empty()
+
+    // Filesystem helper verifies real directory layouts without touching owner manifests.
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let parent = std.path.resolve("../tmp/blood")?
+        let area = std.test.TempDir.new_in(parent, "asset-dir-")?
+        defer { std.test.TempDir.close_quiet(move area) }
+        let target_dir = area.join("darwin-arm64")?
+        let assets_dir = area.join("assets")?
+        std.sys.Fs.make_dir_all(target_dir)?
+        std.sys.Fs.make_dir_all(assets_dir)?
+
+        // Missing contract.json in both direct and parent/assets fails with Startup.Install.
+        let missing: Option<str> = try resolve_asset_dir_fs(target_dir)
+        assert missing.is_none()
+
+        // Falls back to parent/assets when contract.json is only staged there.
+        std.sys.Fs.write_atomic(local_path(assets_dir, "contract.json"), "{}")?
+        assert resolve_asset_dir_fs(target_dir)? == std.path.normalize_in(std.path.host_flavor(), assets_dir)
+
+        // Prefers exe_dir directly when contract.json exists beside the executable (dist/desktop-blood).
+        std.sys.Fs.write_atomic(local_path(target_dir, "contract.json"), "{}")?
+        assert resolve_asset_dir_fs(target_dir)? == std.path.normalize_in(std.path.host_flavor(), target_dir)
+
+        // Delegated profile load must never create .host-owner.json or host-root.json.
+        let prof_ns = area.join("profile")?
+        let prof_root = "$prof_ns.host-v1"
+        let cfg = ManagedDesktopConfig {
+            root: prof_root.clone()
+            profile_namespace: prof_ns.clone()
+        }
+        let m = ui_app.new(.Desktop, true)
+        load_managed_profile_state(mut m, cfg)
+        assert !std.sys.Fs.exists("$prof_ns.host-owner.json")?
+        assert !std.sys.Fs.exists(local_path(prof_root, "host-root.json"))?
+    }
+}

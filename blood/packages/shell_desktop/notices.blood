@@ -1,0 +1,94 @@
+namespace shell_desktop
+
+/// The OS receives a numeric ticket and display text. Thread, project and
+/// host identity stay in the model.
+pub extern service Notifier {
+    fn open(host:u64) -> u32 = "pc_notice_open"
+    fn show(id:u64,title:[u8],body:[u8],sound:u32) -> u32 = "pc_notice_show"
+    fn close(id:u64) = "pc_notice_close"
+    fn shutdown() = "pc_notice_shutdown"
+    fn next(host:u64) -> u64 = "pc_notice_next"
+    fn sound(path:[u8]) -> u32 = "pc_notice_sound"
+}
+
+/// Tickets the OS is showing, oldest first.
+struct DesktopNotices {
+    host:u64=0
+    sound:str=""
+    shown:Vec<u64>=[]
+}
+
+@derive(Copy)
+struct NoticeAnswer {id:u64,clicked:bool}
+
+/// Wire form of one OS answer: id*2, plus one for a click.
+priv fn notice_answer(value:u64) -> Option<NoticeAnswer> {
+    if value<2 {return .None}
+    .Some(NoticeAnswer {id:value/2,clicked:value%2==1})
+}
+
+/// The last focus change in one batch of window events. The caller clears
+/// the batch first, so an event from an earlier poll cannot count again.
+priv fn focus_change(events:[ui.engine.HostEvent]) -> Option<bool> {
+    let focused:Option<bool> = .None
+    for event in events {
+        if event.kind==ui.engine.EV_FOCUS {focused=.Some(true)}
+        if event.kind==ui.engine.EV_BLUR {focused=.Some(false)}
+    }
+    focused
+}
+
+/// The shown tickets whose thread or connection is gone.
+fn DesktopNotices.retire(mut n:DesktopNotices,model:ui_app.Model) -> Vec<u64> {
+    let stale:Vec<u64>=[]
+    for id in n.shown {
+        if !model.notices.current(model.connection,id) {stale.push(id)}
+    }
+    if !stale.is_empty() {n.shown.retain {id=>!(stale.any {gone=>gone==id})}}
+    stale
+}
+
+/// Apply an answer to the model. True asks for the window to come forward.
+fn DesktopNotices.answer(mut n:DesktopNotices,mut model:ui_app.Model,reply:NoticeAnswer) -> bool {
+    n.shown.retain {id=>id!=reply.id}
+    if reply.clicked && model.open_notice(reply.id) {return true}
+    model.notices.dismiss(reply.id)
+    false
+}
+
+priv fn start_notices(mut model:ui_app.Model,host:u64,sound:str) -> DesktopNotices needs {Notifier} {
+    // The first focus event arrives with the window. Until then the app may
+    // have been launched behind another one.
+    model.notices.focused=false
+    model.notices.available=Notifier.open(host)==1
+    DesktopNotices {host,sound:sound.clone()}
+}
+
+/// Deliver what the model queued and take the user's answers. The OS stays
+/// silent: the app plays its own sound, and only for something it showed.
+fn DesktopNotices.pump(mut n:DesktopNotices,mut model:ui_app.Model,mut sh:ui.Window) -> bool needs {Notifier,ui.WindowHost} {
+    let changed=false
+    loop {
+        let .Some(reply)=notice_answer(Notifier.next(n.host)) else {break}
+        if n.answer(mut model,reply) {sh.set_visible(true)}
+        changed=true
+    }
+    let stale=n.retire(model)
+    for id in stale {Notifier.close(id)}
+    while model.notices.take_effect(model.connection) is .Some(effect) {
+        if effect.id!=0 {
+            let title=std.bytes.of_str(effect.title)
+            let body=std.bytes.of_str(effect.body)
+            if Notifier.show(effect.id,title.view_of(),body.view_of(),0)!=1 {
+                model.notices.dismiss(effect.id)
+                continue
+            }
+            n.shown.push(effect.id)
+        }
+        if effect.sound {
+            let file=std.bytes.of_str(n.sound)
+            let _=Notifier.sound(file.view_of())
+        }
+    }
+    changed
+}

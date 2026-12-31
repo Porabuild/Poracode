@@ -1,0 +1,262 @@
+namespace shell_desktop
+
+/// A connected visual audit uses one private grant. Each scene starts from a
+/// fresh copy of the same host-confirmed snapshot, including the Git revision.
+@derive(std.Json)
+priv struct Shot {
+    scene: str
+    file: str
+    tree: str = ""
+    script: str = ""
+    listeners:str=""
+    runtime:str=""
+    theme: str
+    width: u64
+    height: u64
+}
+
+/// A connected page enters its section once, before host reads settle.
+/// Scene copies must never navigate to a different default while capturing.
+fn capture_settings_section(scene:str) -> str {
+    match scene {
+        "settings-profile" | "settings-profile-costs" | "settings-profile-share"=>"profile"
+        "settings-mcp" | "settings-mcp-import"=>"mcpServers"
+        "settings-memory"=>"memory"
+        "settings-skills"=>"skills"
+        "settings-ai"=>"ai"
+        "settings-worktrees"=>"worktrees"
+        "settings-archived"=>"archived"
+        "settings-search"=>"search"
+        "settings-usage"=>"usage"
+        "settings-notifications"=>"notifications"
+        "settings-crews"=>"crews"
+        "settings-workspaces"=>"workspaces"
+        "settings-terminal"=>"terminal"
+        "settings-git"=>"git"
+        "settings-threads"=>"threads"
+        _=>""
+    }
+}
+
+fn capture_section_active(model:ui_app.Model,section:str) -> bool {
+    !section.is_empty() && model.page==.Settings && model.directory.active==section
+}
+
+pub fn prime_layout(mut model: ui_app.Model, size: poraui.capture.Size) fails { Startup } {
+    if size.width == 0 || size.height == 0 || size.width > 8192 || size.height > 8192 { fail .Install }
+    let scene = ui.Scene.open<ui_app.Msg>(1024, size.width.to_f32(), size.height.to_f32())
+    defer scene.close()
+    let window = ui.Window.headless(if model.theme.is_dark() { .Dark } else { .Light })
+    let _ = scene.step_outline_with(model, mut window, ui.OutlineText { advance: 7.0 }) { app, mut v =>
+        ui.App.draw(app, mut v)
+    }
+    model.track_controls(scene)
+}
+
+fn prime_prompt_rail(mut model: ui_app.Model, size: poraui.capture.Size) fails { Startup } {
+    if size.width == 0 || size.height == 0 || size.width > 8192 || size.height > 8192 { fail .Install }
+    let scene = ui.Scene.open<ui_app.Msg>(1024, size.width.to_f32(), size.height.to_f32())
+    defer scene.close()
+    let window = ui.Window.headless(if model.theme.is_dark() { .Dark } else { .Light })
+    for _pass in 0..4u64 {
+        ui_app.prepare_frame(mut model, mut scene)
+        let _ = scene.step_outline_with(model, mut window, ui.OutlineText { advance: 7.0 }) { app, mut v =>
+            ui.App.draw(app, mut v)
+        }
+        let again = model.track_transcript(scene)
+        model.reconcile_prompt_rail()
+        if !again && model.prompt_rail.settled { break }
+    }
+    if size.width >= 768 && !model.coarse_pointer && model.prompt_rail.gutter >= ui_app.PROMPT_RAIL_MIN_GUTTER_PX &&
+        !model.prompt_rail_shown() {
+        fail .Bootstrap
+    }
+}
+
+pub fn capture_set(model: ui_app.Model, input: str) -> u8
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { Startup } {
+    let list = std.json.decode<Vec<Shot>>(input) catch { std.json.Bad { .. } => fail .Install }
+    if list.is_empty() || list.len() > 512 { fail .Install }
+    for shot in list {
+        if (shot.theme != "light" && shot.theme != "dark") || !shot.file.ends_with(".png") { fail .Install }
+        let copy = model.clone()
+        // The native capture attaches to the same desktop owner as Electron.
+        // Project its bundled collector list without enabling local commands.
+        copy.usage_rail.refresh(copy.connection,copy.catalog,true)
+        let dark = shot.theme == "dark"
+        copy.appearance.mode=if dark {"dark"} else {"light"}
+        copy.appearance_ui.system_dark=dark
+        copy.native_material=copy.platform=="darwin" || copy.platform=="win32"
+        copy.appearance_ui.capture_material=copy.native_material
+        copy.apply_theme()
+        let size = poraui.capture.Size { width: shot.width, height: shot.height }
+        if shot.scene == "editor" || shot.scene=="editor-inline" || shot.scene=="editor-git" {
+            if !copy.explorer.session.ready() || !copy.git.visible || copy.git.files==(shot.scene=="editor-git") {fail .Bootstrap}
+        } else if shot.scene == "diff" || shot.scene == "git" || shot.scene=="diff-comment" {
+            if !copy.git.visible { fail .Bootstrap }
+            if shot.scene == "git" { copy.git.repo.patch = state.Patch {} }
+            if shot.scene=="diff-comment" {
+                let repo=copy.git.repo
+                let .Some(index)=repo.patch.doc.lines.find_index {line=>line.kind==.Add && line.new_line==3} else {fail .Bootstrap}
+                copy.review_action(.Open {epoch:copy.connection.epoch,revision:repo.revision,version:repo.patch.doc.revision,index,side:.Additions})
+                if !copy.git.note.active {fail .Bootstrap}
+            }
+        } else {
+            copy.git.visible = false
+            match shot.scene {
+                "settings-ai"=>if copy.directory.active!="ai" {fail .Bootstrap}
+                "settings-worktrees"=>if copy.directory.active!="worktrees" {fail .Bootstrap}
+                "settings-archived"=>if copy.directory.active!="archived" {fail .Bootstrap}
+                "settings-search"=>if copy.directory.active!="search" || !copy.exclude_prefs.available {fail .Bootstrap}
+                "settings-usage"=>if copy.directory.active!="usage" || !copy.usage_prefs.active {fail .Bootstrap}
+                "settings-notifications"=>if !capture_section_active(copy,"notifications") {fail .Bootstrap}
+                "settings-workspaces"=>if !capture_section_active(copy,"workspaces") {fail .Bootstrap}
+                "settings-crews"=>if !capture_section_active(copy,"crews") || !copy.crew_page.state.active {fail .Bootstrap}
+                "settings-terminal"=>if copy.directory.active!="terminal" {fail .Bootstrap}
+                "settings-git"=>if copy.directory.active!="git" {fail .Bootstrap}
+                "settings-threads"=>if copy.directory.active!="threads" || !copy.thread_prefs.active {fail .Bootstrap}
+                "settings-profile" | "settings-profile-costs" | "settings-profile-share"=>if !copy.profile.open {fail .Bootstrap}
+                "settings-skills" | "project-skills"=>if !copy.skill_page.active || copy.skill_page.scan.is_none() ||
+                    (shot.scene=="project-skills" && copy.skill_page.target.scope!="project") {fail .Bootstrap}
+                "settings-memory" | "project-memory"=>if !copy.memory_page.state.active || copy.memory_page.state.status.is_none() {fail .Bootstrap}
+                "settings-mcp"=>if !copy.server_page.loaded {fail .Bootstrap}
+                "settings-mcp-import"=>if !copy.server_page.import.open || copy.server_page.import.status!="success" ||
+                    copy.server_page.import.groups.is_empty() {fail .Bootstrap}
+                "gh-actions"=>if !copy.gh_actions.open {fail .Bootstrap}
+                "project-mcp"=>if !copy.server_page.project_scope || !copy.server_page.loaded {fail .Bootstrap}
+                "project-search"=>if !copy.project_options.open || copy.project_options.section!=.Search {fail .Bootstrap}
+                "project-settings"=>if !copy.project_options.open {fail .Bootstrap}
+                "pull-requests"=>if !copy.pullreq.view().open {fail .Bootstrap}
+                "pr-summary" | "pr-timeline" | "pr-changes"=>{
+                    let review=copy.pullreq.view()
+                    if !review.open || !review.selected || review.detail_number!=7 ||
+                        review.details.is_none() || review.loading_detail ||
+                        (shot.scene=="pr-summary" && review.tab!=.Summary) ||
+                        (shot.scene=="pr-changes" && (review.tab!=.Changes || review.patch.doc.lines.is_empty())) ||
+                        (shot.scene=="pr-timeline" && (review.tab!=.Timeline || copy.pr_events.rows.is_empty())) {fail .Bootstrap}
+                }
+                "quick-composer"=>{
+                    let buffer=ui_app.QuickBuffer {}
+                    buffer.show(mut copy,0)
+                    buffer.exchange(mut copy)
+                    if !copy.quick_drawing || !copy.quick.visible || copy.selected_project.is_empty() {fail .Bootstrap}
+                }
+                "project-add"=>{
+                    if !protocol.loopback(copy.connection.endpoint) {fail .Bootstrap}
+                    let project=copy.selected_project.clone()
+                    copy.draft(project)
+                    copy.managed=true
+                    copy.remote_session=false
+                    if size.width<890 {copy.navigation.expanded_overlay=true}
+                    prime_layout(mut copy,size)?
+                    copy.open_create_menu()
+                    if !copy.add_project || !copy.project_form.local || copy.project_form.page!=.Menu {fail .Bootstrap}
+                }
+                "project-new" | "project-clone"=>{
+                    let expected:state.ProjectFormPage=if shot.scene=="project-new" {.New} else {.Clone}
+                    if !copy.add_project || !copy.project_form.local || copy.project_form.page!=expected ||
+                        copy.project_form.submitted || copy.project_form.sources.pending() ||
+                        copy.project_form.parent!="/projects" {fail .Bootstrap}
+                }
+                "ports" | "ports-actions"=>{
+                    // Only the disposable headless fixture supplies rows.
+                    // This path never has access to a listener worker.
+                    if shot.listeners.is_empty() || shot.listeners.len()>4096 {fail .Bootstrap}
+                    copy.managed=true
+                    copy.remote_session=false
+                    copy.port_action(.Show(false))
+                    let .Some(read)=copy.ports.next_device(copy.connection) else {fail .Bootstrap}
+                    if read.kind!=.List || !copy.ports.device_result(copy.connection,read.id,.List,shot.listeners) {fail .Bootstrap}
+                    copy.reconcile_ports()
+                    if copy.ports.local_view.rows.len()!=2 {fail .Bootstrap}
+                    if shot.scene=="ports-actions" {
+                        prime_layout(mut copy,size)?
+                        copy.port_action(.Act(state.PortTarget {revision:copy.ports.revision,operation:.Menu,index:0}))
+                        if !copy.ports.local_view.menu_open {fail .Bootstrap}
+                    }
+                }
+                "request-approval" | "request-questions" | "request-form" | "request-plan" | "request-review"=>{
+                    let thread=copy.connection.timeline.thread.clone()
+                    let event:Option<protocol.RuntimeEvent> =try protocol.runtime(std.json.Cursor.new(shot.runtime))
+                    let .Some(prompt)=event else {fail .Bootstrap}
+                    if thread!="smoke-fork-source" || prompt.thread!=thread || prompt.kind!="request.opened" ||
+                        prompt.request!="visual-${shot.scene}" {fail .Bootstrap}
+                    let seq=copy.connection.cursor
+                    if (try copy.connection.observe(prompt,seq)).is_err() {fail .Bootstrap}
+                    copy.reconcile()
+                    if !copy.requests.panel.visible() || copy.requests.panel.kind==.Unsupported {fail .Bootstrap}
+                    if shot.scene=="request-review" {
+                        let gen=copy.requests.generation
+                        let _=copy.requests.action(mut copy.connection,mut copy.composer.current.selection,gen,.Review)
+                        copy.reconcile()
+                        if !copy.requests.panel.plan.open {fail .Bootstrap}
+                    }
+                }
+                "automations"=>if !copy.automations.open {fail .Bootstrap}
+                "terminal-panel"=>if !copy.terminal_hub_open() {fail .Bootstrap}
+                "thread-docks"=>if copy.thread_docks.panel!="thread-info" {fail .Bootstrap}
+                "prompt-rail"=>prime_prompt_rail(mut copy,size)?
+                "thread" | "thread-open" | "tools" | "tools-add" | "tools-servers" | "workflow"=>()
+                _=>{
+                    let id = copy.selected_project.clone()
+                    copy.draft(id)
+                }
+            }
+        }
+        if shot.scene=="news-line" || shot.scene=="draft" {
+            // Drive the real visit rather than supplying a prebuilt item.
+            let _=copy.sync_news(size.width.to_f32(),copy.connection.clock())
+            if !copy.news.act(.Pause,copy.news.sequence) {fail .Bootstrap}
+            for _i in 0..96u64 {
+                if copy.news.view.item is .Some(item) && item.view().id=="tip:palette.open" {break}
+                if !copy.news.act(.Next,copy.news.sequence) {fail .Bootstrap}
+            }
+            if !(copy.news.view.item is .Some(item) && item.view().id=="tip:palette.open") {fail .Bootstrap}
+        }
+        let section=capture_settings_section(shot.scene)
+        if shot.scene.starts_with("settings-") && shot.scene!="settings-appearance" && shot.scene!="settings-general" &&
+            section.is_empty() {fail .Install}
+        if shot.scene=="settings" || shot.scene=="settings-general" || shot.scene=="settings-appearance" ||
+            shot.scene=="whats-new" || !section.is_empty() {
+            // The paired capture is a second client of the Electron-owned
+            // desktop. Include the same machine-specific destinations.
+            copy.managed=true
+            copy.remote_session=false
+            if shot.scene=="settings-appearance" {
+                // Exercise the same preference hydration as a real launch.
+                if !copy.prefs.accept_local("{\"themeMode\":${std.json.encode(shot.theme)}}") {fail .Bootstrap}
+                copy.device_values()
+            }
+            if section=="profile" {
+                if shot.scene=="settings-profile-costs" {copy.profile_action(.Tab {index:1})}
+                if shot.scene=="settings-profile-share" {
+                    copy.profile_action(.OpenShare)
+                    if !copy.profile.share_open {fail .Bootstrap}
+                    // Verify the exact clipboard pixels without modifying the
+                    // workstation clipboard during automated inspections.
+                    let .Some(card)=share_card_pixels(copy) else {fail .Install}
+                    let image_bytes:Option<Vec<u8>>=try image.png_encode(card)
+                    let .Some(png)=image_bytes else {fail .Install}
+                    std.sys.Fs.write_atomic("${shot.file}.card.png",png.view_of()) catch {std.sys.IoError {..}=>fail .Install}
+                }
+            } else if shot.scene=="whats-new" {copy.release_action(.Open)}
+            else if shot.scene=="settings" || shot.scene=="settings-general" {copy.open_options("general",shot.scene=="settings-general")}
+            else if shot.scene=="settings-appearance" {copy.open_options("appearance",false)}
+            if !section.is_empty() && !capture_section_active(copy,section) {fail .Bootstrap}
+            if copy.theme.is_dark()!=dark {fail .Bootstrap}
+        }
+        let options = poraui.capture.Options {
+            scene: "remote", size: .Some(size), snap: shot.file.clone(), script: shot.script.clone()
+            dark, scale: 2, motion: .Instant, frames: if shot.script.is_empty() { 1 } else { 5 }
+        }
+        if !shot.script.is_empty() { prime_layout(mut copy, size)? }
+        let status = poraui.capture.run<ui_app.Model, ui_app.Msg>("Poracode", size, options, mut copy)
+        if status != 0 { return status }
+        if !shot.tree.is_empty() {
+            if !shot.tree.ends_with(".json") { fail .Install }
+            write_controls(mut copy,size,shot.tree)?
+        }
+    }
+    0
+}

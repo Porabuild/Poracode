@@ -1,0 +1,66 @@
+namespace protocol
+
+@derive(Eq)
+pub struct FileEntry {
+    pub name: str
+    pub path: str
+    pub folder: bool
+    pub children: bool
+}
+
+pub struct FileContent {
+    pub path: str
+    pub status: str
+    pub text: str
+    pub mtime: str
+    pub bytes: u64
+    pub crlf: bool
+    pub bom: bool
+    pub binary: str
+}
+
+pub fn relative_path(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.starts_with("\\") || path.contains("\x00") { return false }
+    if path.len() > 1 && path.byte(1) == 58 { return false }
+    for part in path.replace("\\", "/").split("/") {
+        if part == ".." || part == "." || part.is_empty() { return false }
+    }
+    true
+}
+
+pub fn file_entries(rows: std.json.Cursor) -> Vec<FileEntry> fails { std.json.Bad, Rejection } {
+    let source = rows
+    let entries: Vec<FileEntry> = []
+    while source.next_elem()? is .Some(row) {
+        let kind = required(row, "type")?
+        let path = required(row, "path")?
+        if kind != "file" && kind != "directory" { fail .Invalid }
+        if !relative_path(path) { fail .Invalid }
+        if entries.len() >= 250000 { fail .Limit }
+        entries.push(FileEntry {
+            name: required(row, "name")?, path: move path, folder: kind == "directory"
+            children: row.bool_or("hasChildren", kind == "directory")?
+        })
+    }
+    move entries
+}
+
+pub fn modified(row: std.json.Cursor) -> str fails { std.json.Bad, Rejection } {
+    let time = row.field("modifiedAtMs")?.as_f64()?
+    if !time.is_finite() || time < 0.0 { fail .Invalid }
+    field_json(row, "modifiedAtMs")?
+}
+
+pub fn file_content(row: std.json.Cursor, path: str) -> FileContent fails { std.json.Bad, Rejection } {
+    if !relative_path(path) || row.field("path")?.as_str()? != path { fail .Stale }
+    let status = required(row, "status")?
+    if status != "ready" && status != "unsupported" && status != "binary" && status != "too_large" { fail .Invalid }
+    let ending = row.str_or("lineEnding", "lf")?
+    if ending != "lf" && ending != "crlf" { fail .Invalid }
+    let text = if status == "ready" { row.field("content")?.as_str()? } else { "" }
+    FileContent {
+        path: path.clone(), status: move status, mtime: modified(row)?, bytes: row.u64_or("sizeBytes", text.len())?
+        text: move text, crlf: ending == "crlf", bom: row.bool_or("hasBom", false)?
+        binary: row.str_or("contentBase64", "")?
+    }
+}

@@ -1,0 +1,342 @@
+namespace state
+
+test "port panel paired: relay endpoint offers only the enter link" {
+    let labels = Catalog.source()
+    let endpoint = "https://relay.example.test/s/desktop-1/"
+    let c = provide { std.sys.Host } { pp_connection(endpoint)? }
+    let server = pp_server(endpoint, .Some(true))
+    let f = PortPanelForward {}
+    pp_load(mut f, mut c, server.clone(), false, pp_snapshot("[]", "[${pp_forward()}]"))?
+    assert f.open_actions_at("forward-1", 1.0, 2.0)
+    let items = port_panel_forward_action_items(f, labels)
+    assert items.len() == 3
+    for item in items { assert item.id != "raw" && item.label != "Copy raw address" }
+    assert !f.copy_raw(mut c, "forward-1")
+    assert c.take().is_none()
+    assert f.open_actions_at("forward-1", 1.0, 2.0)
+    assert f.action(mut c, "copy")
+    let req = pp_accept(mut c, 200, "{\"enterPath\":\"/forward/forward-1/enter?fwt=fresh\"}")?
+    assert req.operation == "port-enter"
+    f.update(mut c, .Some(server), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    let .Some(effect) = f.take_effect() else { assert false; return }
+    match effect {
+        .CopyText { id, text } => {
+            assert text == "https://relay.example.test/s/desktop-1/forward/forward-1/enter?fwt=fresh"
+            assert f.complete_copy(id, true, "")
+        }
+        _ => assert false
+    }
+    let .Some(toast) = f.take_toast() else { assert false; return }
+    assert toast.render(labels) == "Copied"
+}
+
+test "port panel paired: unavailable browser forwarding writes nothing to clipboard" {
+    let labels = Catalog.source()
+    let c = provide { std.sys.Host } { pp_connection("http://192.168.1.10:3200")? }
+    let server = pp_server("http://192.168.1.10:3200", .Some(true))
+    let f = PortPanelForward {}
+    pp_load(mut f, mut c, server.clone(), false, pp_snapshot("[]", "[${pp_forward()}]"))?
+    assert f.open_actions_at("forward-1", 1.0, 2.0)
+    assert f.action(mut c, "copy")
+    let req = pp_accept(mut c, 503,
+        "{\"error\":{\"code\":\"forward_browser_unavailable\",\"message\":\"Browser forwarding is not configured.\"}}")?
+    assert req.operation == "port-enter"
+    f.update(mut c, .Some(server), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    let .Some(toast) = f.take_toast() else { assert false; return }
+    assert toast.level == .Warning && toast.render(labels) == "Browser forwarding isn't set up on this desktop."
+    assert f.take_effect().is_none()
+    assert f.forwards.len() == 1 && f.copying_id.is_empty()
+}
+
+test "port panel paired: browser open failure reports danger and keeps the forward" {
+    let labels = Catalog.source()
+    let c = provide { std.sys.Host } { pp_connection("http://192.168.1.10:3200")? }
+    let server = pp_server("http://192.168.1.10:3200", .Some(true))
+    let f = PortPanelForward {}
+    pp_load(mut f, mut c, server.clone(), false, pp_snapshot("[]", "[${pp_forward()}]"))?
+    assert f.open_forward(mut c, "forward-1")
+    let req = pp_accept(mut c, 200, "{\"enterPath\":\"/forward/forward-1/enter?fwt=fresh\"}")?
+    assert req.operation == "port-enter"
+    f.update(mut c, .Some(server), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    let .Some(effect) = f.take_effect() else { assert false; return }
+    match effect {
+        .OpenExternalBrowser { id, url } => {
+            assert url == "http://192.168.1.10:3200/forward/forward-1/enter?fwt=fresh"
+            assert f.complete_open(id, false, "no browser")
+            assert !f.complete_open(id, false, "no browser")
+        }
+        _ => assert false
+    }
+    let .Some(toast) = f.take_toast() else { assert false; return }
+    assert toast.level == .Danger && toast.render(labels) == "no browser"
+    assert f.forwards.len() == 1 && port_panel_forward_view(f, labels).forward_rows.len() == 1
+    assert c.take().is_none()
+}
+
+test "port panel paired: stop forward removes the row and reloads, failure keeps it" {
+    let labels = Catalog.source()
+    let c = provide { std.sys.Host } { pp_connection("http://192.168.1.10:3200")? }
+    let server = pp_server("http://192.168.1.10:3200", .Some(true))
+    let f = PortPanelForward {}
+    pp_load(mut f, mut c, server.clone(), false, pp_snapshot("[]", "[${pp_forward()}]"))?
+    assert f.open_actions_at("forward-1", 1.0, 2.0)
+    assert f.action(mut c, "stop")
+    let req = pp_accept(mut c, 200, "{\"ok\":true}")?
+    assert req.operation == "port-unforward" && req.path == "/api/ports/unforward"
+    assert req.method == "POST" && req.body == "{\"id\":\"forward-1\"}"
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    assert f.forwards.is_empty() && f.action_forward_id.is_empty() && f.stopping_id.is_empty()
+    let reload = pp_accept(mut c, 200, pp_snapshot("[]", "[]"))?
+    assert reload.operation == "ports-read"
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    let empty = port_panel_forward_view(f, labels)
+    assert empty.kind == .Content && empty.no_detected_title == "No dev servers detected"
+    assert empty.no_detected_hint == "Start a dev server on your desktop, then tap refresh."
+    let f2 = PortPanelForward {}
+    pp_load(mut f2, mut c, server.clone(), false, pp_snapshot("[]", "[${pp_forward()}]"))?
+    assert f2.stop_forward(mut c, "forward-1")
+    let fail = pp_accept(mut c, 503, "{\"error\":{\"code\":\"forward_unavailable\",\"message\":\"Unable to close.\"}}")?
+    assert fail.operation == "port-unforward"
+    f2.update(mut c, .Some(server), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    let .Some(toast) = f2.take_toast() else { assert false; return }
+    assert toast.level == .Danger && toast.render(labels) == "Unable to close."
+    assert f2.forwards.len() == 1 && f2.stopping_id.is_empty()
+}
+
+test "port panel paired: manual forward sheet validates and submits one idempotent forward" {
+    let labels = Catalog.source()
+    let c = provide { std.sys.Host } { pp_connection("http://192.168.1.10:3200")? }
+    let server = pp_server("http://192.168.1.10:3200", .Some(true))
+    let f = PortPanelForward {}
+    pp_load(mut f, mut c, server.clone(), true, pp_snapshot("[]", "[]"))?
+    f.open_manual()
+    f.set_manual_port("0")
+    assert !f.manual_port_valid()
+    let empty = port_panel_forward_view(f, labels)
+    assert empty.manual.open && empty.manual.label == "Forward a port"
+    assert empty.manual.close_label == "Close forward a port" && !empty.manual.valid
+    assert empty.manual.hint == "Enter the port a dev server on your desktop is listening on."
+    assert empty.manual.placeholder == "3000" && empty.manual.submit_label == "Forward"
+    f.set_manual_port("65536")
+    assert !f.manual_port_valid() && !f.submit_manual(mut c)
+    f.set_manual_port("3000")
+    assert f.manual_port_valid() && port_panel_forward_view(f, labels).manual.valid
+    assert f.submit_manual(mut c)
+    assert !f.manual_open && f.manual_port.is_empty()
+    let req = pp_accept(mut c, 200,
+        "{\"forward\":${pp_forward()},\"enterPath\":\"/forward/forward-1/enter?fwt=token\",\"connectTicket\":\"fixture-connect-ticket\"}")?
+    assert req.operation == "port-forward" && req.body == "{\"targetPort\":3000}"
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: true, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    assert f.take_effect().is_some()
+    let _ = pp_accept(mut c, 200, pp_snapshot("[]", "[${pp_forward()}]"))?
+    f.update(mut c, .Some(server), PortPanelForwardUpdate { active: true, compact: true, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    assert port_panel_forward_view(f, labels).forward_rows.len() == 1
+}
+
+test "port panel paired: transport failure retries once after the delay and manual retry surfaces errors" {
+    let labels = Catalog.source()
+    let c = provide { std.sys.Host } { pp_connection("http://192.168.1.10:3200")? }
+    let server = pp_server("http://192.168.1.10:3200", .Some(true))
+    let f = PortPanelForward {}
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 1000 })
+    let first = pp_accept(mut c, 502, "{\"code\":\"offline\",\"message\":\"upstream\"}")?
+    assert first.operation == "ports-read"
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 1000 })
+    assert !f.loading && c.take().is_none()
+    assert !f.notice.key.contains("offline") && f.notice.text.is_empty()
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 1499 })
+    assert c.take().is_none()
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 1500 })
+    let retry = pp_accept(mut c, 503, "{\"error\":{\"code\":\"ports_unavailable\",\"message\":\"Port forwarding is not available.\"}}")?
+    assert retry.operation == "ports-read" && retry.serial != first.serial
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 1600 })
+    let failed = port_panel_forward_view(f, labels)
+    assert failed.kind == .Notice && failed.title == "Can't load ports"
+    assert failed.hint == "Port forwarding isn't available on this desktop."
+    assert !f.loading && f.retry(mut c)
+    let manual = pp_accept(mut c, 404, "{\"error\":{\"code\":\"not_found\",\"message\":\"Route not found.\"}}")?
+    assert manual.operation == "ports-read"
+    f.update(mut c, .Some(server), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 1700 })
+    assert port_panel_forward_view(f, labels).hint == "Update Poracode on your desktop to use port forwarding."
+    assert c.take().is_none()
+}
+
+test "port panel paired: late replies and server switches cannot overwrite the current owner" {
+    let labels = Catalog.source()
+    let c = provide { std.sys.Host } { pp_connection("http://192.168.1.10:3200")? }
+    let server = pp_server("http://192.168.1.10:3200", .Some(true))
+    let f = PortPanelForward {}
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 100 })
+    let .Some(old) = c.take() else { assert false; return }
+    assert old.operation == "ports-read"
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 1, manual_forward_version: 0, now: 100 })
+    assert c.accept(old, 200, pp_snapshot(pp_detected(), "[]"), "")
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 1, manual_forward_version: 0, now: 100 })
+    assert f.detected.is_empty() && f.loading
+    let fresh = pp_accept(mut c, 200, pp_snapshot("[]", "[${pp_forward()}]"))?
+    assert fresh.operation == "ports-read"
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 1, manual_forward_version: 0, now: 100 })
+    assert f.detected.is_empty() && f.forwards.len() == 1 && !f.loading
+    let other = PortPanelServer {
+        key: "desktop-2", label: "Lab", endpoint: "https://lab.example.test",
+        scopes: ["ports:forward"], host_mode: "desktop", browser_forward: .Some(false)
+    }
+    f.update(mut c, .Some(other.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 1, manual_forward_version: 0, now: 200 })
+    assert !f.loaded && f.forwards.is_empty() && f.detected.is_empty()
+    let switched = pp_accept(mut c, 200, pp_snapshot(pp_detected(), "[]"))?
+    assert switched.operation == "ports-read"
+    f.update(mut c, .Some(other), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 1, manual_forward_version: 0, now: 200 })
+    assert f.forwards.is_empty() && f.detected.len() == 1
+    assert port_panel_forward_view(f, labels).detected_rows[0].meta == "Frontend"
+    let c2 = provide { std.sys.Host } { pp_connection("https://elsewhere.example.test")? }
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 1, manual_forward_version: 0, now: 300 })
+    let old_req = pp_accept(mut c, 200, pp_snapshot("[{\"port\":5000,\"protocol\":\"unknown\"}]", "[]"))?
+    assert old_req.operation == "ports-read"
+    f.update(mut c2, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 1, manual_forward_version: 0, now: 300 })
+    assert f.host == "host-1" && f.endpoint == "https://elsewhere.example.test"
+    assert !f.loaded && f.detected.is_empty() && f.forwards.is_empty()
+    let .Some(second_load) = c2.take() else { assert false; return }
+    assert c2.accept(second_load, 200, pp_snapshot(pp_detected(), "[]"), "")
+    f.update(mut c2, .Some(server), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 1, manual_forward_version: 0, now: 300 })
+    assert f.detected.len() == 1 && f.detected[0].port == 3000
+}
+
+test "port panel paired: leave releases receipts and drops ephemeral link effects" {
+    let labels = Catalog.source()
+    let c = provide { std.sys.Host } { pp_connection("http://192.168.1.10:3200")? }
+    let server = pp_server("http://192.168.1.10:3200", .Some(true))
+    let f = PortPanelForward {}
+    pp_load(mut f, mut c, server.clone(), false, pp_snapshot("[]", "[${pp_forward()}]"))?
+    assert f.open_forward(mut c, "forward-1")
+    let _ = pp_accept(mut c, 200, "{\"enterPath\":\"/forward/forward-1/enter?fwt=fresh\"}")?
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    assert !f.effects.is_empty()
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: false, compact: false, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    assert !f.active && f.effects.is_empty() && f.take_effect().is_none()
+    assert f.toasts.is_empty() && f.forwards.is_empty() && f.host.is_empty()
+    assert c.receipts_idle() && c.take().is_none()
+    f.update(mut c, .Some(server), PortPanelForwardUpdate { active: false, compact: false, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    assert port_panel_forward_view(f, labels).kind == .NoServer
+}
+
+test "port panel paired: forward-not-found reloads and server start failures map cleanly" {
+    let labels = Catalog.source()
+    let c = provide { std.sys.Host } { pp_connection("http://192.168.1.10:3200")? }
+    let server = pp_server("http://192.168.1.10:3200", .Some(true))
+    let f = PortPanelForward {}
+    pp_load(mut f, mut c, server.clone(), false, pp_snapshot("[]", "[${pp_forward()}]"))?
+    assert f.open_forward(mut c, "forward-1")
+    let _ = pp_accept(mut c, 404, "{\"error\":{\"code\":\"forward_not_found\",\"message\":\"Port forward not found.\"}}")?
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    assert f.take_toast().is_none() && f.take_effect().is_none()
+    let reload = pp_accept(mut c, 200, pp_snapshot("[]", "[]"))?
+    assert reload.operation == "ports-read"
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    assert f.forwards.is_empty() && f.loaded
+    assert f.retry(mut c)
+    let refresh = pp_accept(mut c, 200, pp_snapshot(pp_detected(), "[]"))?
+    assert refresh.operation == "ports-read"
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    assert f.detected.len() == 1
+    assert f.start_forward(mut c, 3000)
+    let _ = pp_accept(mut c, 503, "{\"error\":{\"code\":\"forward_unavailable\",\"message\":\"Unable to open port forward.\"}}")?
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, refresh_version: 0, manual_forward_version: 0, now: 0 })
+    let .Some(toast) = f.take_toast() else { assert false; return }
+    assert toast.level == .Danger && toast.render(labels) == "Unable to open port forward."
+    assert f.busy_port == 0 && f.forwards.is_empty() && f.detected.len() == 1
+    assert !f.start_forward(mut c, 0) && !f.start_forward(mut c, 65536) && c.take().is_none()
+    assert !f.manual_port_valid()
+}
+
+test "port panel paired: missing connection scope refuses the scan without sending a request" {
+    let labels = Catalog.source()
+    let c = provide { std.sys.Host } { pp_connection("http://192.168.1.10:3200")? }
+    c.scopes = protocol.scope_bit("session:read")
+    let server = pp_server("http://192.168.1.10:3200", .Some(true))
+    let f = PortPanelForward {}
+    f.update(mut c, .Some(server), PortPanelForwardUpdate { active: true, compact: false, now: 0 })
+    assert c.take().is_none()
+    assert !f.loading
+    let view = port_panel_forward_view(f, labels)
+    assert view.kind == .Notice && view.hint == "Permission denied"
+}
+
+test "port panel paired: header manual-forward version opens the manual sheet" {
+    let labels = Catalog.source()
+    let c = provide { std.sys.Host } { pp_connection("http://192.168.1.10:3200")? }
+    let server = pp_server("http://192.168.1.10:3200", .Some(true))
+    let panel = PortPanel.new()
+    assert panel.header_click("forward", false, .Some(server.clone()), labels)
+    assert panel.chrome.manual_forward_version == 1
+    panel.update_forward(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, now: 0 })
+    assert panel.forward.manual_open
+    let loading = port_panel_forward_view(panel.forward, labels)
+    assert loading.kind == .Loading && loading.title == "Looking for dev servers…"
+    assert loading.manual.open
+    let _ = pp_accept(mut c, 200, pp_snapshot("[]", "[]"))?
+    panel.update_forward(mut c, .Some(server), PortPanelForwardUpdate { active: true, compact: false, now: 0 })
+    assert port_panel_forward_view(panel.forward, labels).kind == .Content
+}
+
+test "port panel paired: copy link forward-not-found reloads without writing the clipboard" {
+    let c = provide { std.sys.Host } { pp_connection("http://192.168.1.10:3200")? }
+    let server = pp_server("http://192.168.1.10:3200", .Some(true))
+    let f = PortPanelForward {}
+    pp_load(mut f, mut c, server.clone(), false, pp_snapshot("[]", "[${pp_forward()}]"))?
+    assert f.open_actions_at("forward-1", 1.0, 2.0)
+    assert f.action(mut c, "copy")
+    let req = pp_accept(mut c, 404, "{\"error\":{\"code\":\"forward_not_found\",\"message\":\"Port forward not found.\"}}")?
+    assert req.operation == "port-enter"
+    f.update(mut c, .Some(server.clone()), PortPanelForwardUpdate { active: true, compact: false, now: 0 })
+    assert f.take_toast().is_none() && f.take_effect().is_none() && f.copying_id.is_empty()
+    let reload = pp_accept(mut c, 200, pp_snapshot("[]", "[]"))?
+    assert reload.operation == "ports-read"
+    f.update(mut c, .Some(server), PortPanelForwardUpdate { active: true, compact: false, now: 0 })
+    assert f.forwards.is_empty()
+}
+
+test "port panel paired: malformed host entry paths never open or downgrade" {
+    let labels = Catalog.source()
+    let c = provide { std.sys.Host } { pp_connection("https://relay.example.test/s/desktop-1/")? }
+    let server = pp_server("https://relay.example.test/s/desktop-1/", .Some(true))
+    let f = PortPanelForward {}
+    pp_load(mut f, mut c, server.clone(), false, pp_snapshot("[]", "[${pp_forward()}]"))?
+    assert f.open_forward(mut c, "forward-1")
+    let req = pp_accept(mut c, 200, "{\"enterPath\":\"https://evil.example/forward/x/enter?fwt=token\"}")?
+    assert req.operation == "port-enter"
+    f.update(mut c, .Some(server), PortPanelForwardUpdate { active: true, compact: false, now: 0 })
+    let .Some(toast) = f.take_toast() else { assert false; return }
+    assert toast.level == .Warning && toast.render(labels) == "Browser forwarding isn't set up on this desktop."
+    assert f.take_effect().is_none() && f.forwards.len() == 1
+    assert c.take().is_none()
+}
+
+test "port panel paired: forwarded ports are hidden from detected suggestions" {
+    let c = provide { std.sys.Host } { pp_connection("http://192.168.1.10:3200")? }
+    let server = pp_server("http://192.168.1.10:3200", .Some(true))
+    let f = PortPanelForward {}
+    pp_load(mut f, mut c, server, false, pp_snapshot(pp_detected(), "[${pp_forward()}]"))?
+    assert f.detected.len() == 1 && f.forwards.len() == 1
+    assert f.visible_detected().is_empty()
+    assert port_panel_forward_view(f, Catalog.source()).detected_rows.is_empty()
+}
+
+test "a late entry or a mismatched raw forwarding reply cannot disclose another row's credentials" {
+    let endpoint="http://127.0.0.1:3100"
+    let c=provide {std.sys.Host} {pp_connection(endpoint)?}
+    let f=PortPanelForward {}
+    let server=pp_server(endpoint,.Some(true))
+    pp_load(mut f,mut c,server,false,pp_snapshot("[]","[${pp_forward()}]"))?
+    for operation in ["open","copy","raw"] {
+        assert f.open_actions("forward-1")
+        assert f.action(mut c,operation)
+        let data=if operation=="raw" {
+            r#"{"forward":{"id":"other","targetPort":3000,"listenPort":4100,"createdAt":1},"connectTicket":"foreign"}"#
+        } else {r#"{"enterPath":"/forward/other/enter?fwt=foreign"}"#}
+        let _=pp_accept(mut c,200,data)?
+        f.update(mut c,.Some(server.clone()),PortPanelForwardUpdate {})
+        assert f.take_effect().is_none() && f.copying_id.is_empty() && f.opening_id.is_empty()
+        assert f.take_toast() is .Some(message) && !message.render(Catalog.source()).contains("foreign")
+        assert f.forwards.len()==1 && f.forwards[0].id=="forward-1"
+    }
+}

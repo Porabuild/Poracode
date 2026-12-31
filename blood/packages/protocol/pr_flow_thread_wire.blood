@@ -1,0 +1,194 @@
+namespace protocol
+
+// ---- Link encoding / decoding ----
+
+priv fn prf_tp_opt_u64(row: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Number { return .Some(value.as_u64()?) }
+    }
+    .None
+}
+
+priv fn prf_tp_opt_i64(row: std.json.Cursor, key: str) -> Option<i64> fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Number { return .Some(value.as_i64()?) }
+    }
+    .None
+}
+
+priv fn prf_tp_link_decode(row: std.json.Cursor) -> PrFlowThreadLink fails { std.json.Bad, Rejection } {
+    let project_id = required(row, "projectId")?
+    let repository = required(row, "repository")?
+    let number = row.field("number")?.as_u64()?
+    if number == 0 { fail .Invalid }
+    let url = required(row, "url")?
+    let source = row.str_or("source", "manual")?
+    let state = row.str_or("state", "open")?
+    if state != "open" && state != "draft" && state != "merged" && state != "closed" { fail .Invalid }
+    let mut_queue: Option<PrFlowMergeQueueEntry> = .None
+    if row.opt_field("mergeQueue")? is .Some(item) {
+        if !(item.kind()? is .Null) {
+            let qstate = item.str_or("state", "")?
+            if qstate.is_empty() { fail .Invalid }
+            mut_queue = .Some(PrFlowMergeQueueEntry {
+                state: qstate,
+                position: prf_tp_opt_u64(item, "position")?,
+                estimated_time_to_merge: prf_tp_opt_u64(item, "estimatedTimeToMerge")?
+            })
+        }
+    }
+    let queue = mut_queue
+    let mut_stack: Option<StackMembership> = .None
+    if row.opt_field("stack")? is .Some(item) {
+        if !(item.kind()? is .Null) {
+            let kind = item.str_or("kind", "")?
+            let position = item.field("position")?.as_u64()?
+            let size = item.field("size")?.as_u64()?
+            let base = item.str_or("base", "")?
+            if kind.is_empty() || position == 0 || size == 0 || position > size || base.is_empty() { fail .Invalid }
+            mut_stack = .Some(StackMembership { kind, position, size, base, number: item.u64_or("number", 0)? })
+        }
+    }
+    let stack = mut_stack
+    PrFlowThreadLink {
+        project_id, repository, number, url, source, state
+        head_branch: row.str_or("headBranch", "")?, base_branch: row.str_or("baseBranch", "")?
+        title: row.str_or("title", "")?,
+        is_draft: row.bool_or("isDraft", false)?,
+        is_in_merge_queue: row.bool_or("isInMergeQueue", false)?,
+        merge_queue: move queue,
+        additions: prf_tp_opt_i64(row, "additions")?, deletions: prf_tp_opt_i64(row, "deletions")?,
+        checks_status: row.str_or("checksStatus", "")?,
+        review_decision: row.str_or("reviewDecision", "")?,
+        mergeable: row.str_or("mergeable", "")?,
+        merge_state_status: row.str_or("mergeStateStatus", "")?,
+        stack: move stack,
+        linked_at: row.str_or("linkedAt", "")?, updated_at: row.str_or("updatedAt", "")?
+    }
+}
+
+pub fn pr_flow_thread_link_from_json(data: str) -> Option<PrFlowThreadLink> {
+    let parsed: Option<PrFlowThreadLink> = try prf_tp_link_decode(std.json.Cursor.new(data))
+    parsed
+}
+
+pub fn pr_flow_thread_links_from_thread_raw(raw: str) -> Vec<PrFlowThreadLink> {
+    let out: Vec<PrFlowThreadLink> = []
+    let row = std.json.Cursor.new(raw)
+    let field = row.opt_field("pullRequests") catch { std.json.Bad { .. } => return [] }
+    let .Some(list) = field else { return [] }
+    let kind = list.kind() catch { std.json.Bad { .. } => return [] }
+    if !(kind is .Array) { return [] }
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(item) = next else { break }
+        let link: Option<PrFlowThreadLink> = try prf_tp_link_decode(item)
+        if link is .Some(value) { out.push(value) }
+    }
+    move out
+}
+
+pub fn pr_flow_thread_link_json(link: PrFlowThreadLink) -> str {
+    let source = if link.source.is_empty() { "manual" } else { link.source.clone() }
+    let out = "{\"projectId\":${std.json.encode(link.project_id)},\"repository\":${std.json.encode(link.repository)},\"number\":${link.number},\"url\":${std.json.encode(link.url)},\"source\":${std.json.encode(source)}"
+    out.push(",\"linkedAt\":${std.json.encode(link.linked_at)},\"updatedAt\":${std.json.encode(link.updated_at)}")
+    if !link.head_branch.is_empty() { out.push(",\"headBranch\":${std.json.encode(link.head_branch)}") }
+    if !link.base_branch.is_empty() { out.push(",\"baseBranch\":${std.json.encode(link.base_branch)}") }
+    if !link.title.is_empty() { out.push(",\"title\":${std.json.encode(link.title)}") }
+    if !link.state.is_empty() { out.push(",\"state\":${std.json.encode(link.state)}") }
+    if link.is_draft { out.push(",\"isDraft\":true") } else { out.push(",\"isDraft\":false") }
+    if link.is_in_merge_queue { out.push(",\"isInMergeQueue\":true") }
+    if link.merge_queue is .Some(queue) {
+        let queue_json = "{\"state\":${std.json.encode(queue.state)}"
+        if queue.position is .Some(value) { queue_json.push(",\"position\":$value") }
+        if queue.estimated_time_to_merge is .Some(value) { queue_json.push(",\"estimatedTimeToMerge\":$value") }
+        queue_json.push("}")
+        out.push(",\"mergeQueue\":$queue_json")
+    }
+    if link.additions is .Some(value) { out.push(",\"additions\":$value") }
+    if link.deletions is .Some(value) { out.push(",\"deletions\":$value") }
+    if !link.checks_status.is_empty() { out.push(",\"checksStatus\":${std.json.encode(link.checks_status)}") }
+    if !link.review_decision.is_empty() { out.push(",\"reviewDecision\":${std.json.encode(link.review_decision)}") }
+    if !link.mergeable.is_empty() { out.push(",\"mergeable\":${std.json.encode(link.mergeable)}") }
+    if !link.merge_state_status.is_empty() { out.push(",\"mergeStateStatus\":${std.json.encode(link.merge_state_status)}") }
+    if link.stack is .Some(stack) {
+        let stack_json = "{\"kind\":${std.json.encode(stack.kind)},\"position\":${stack.position},\"size\":${stack.size},\"base\":${std.json.encode(stack.base)}"
+        if stack.number > 0 { stack_json.push(",\"number\":${stack.number}") }
+        stack_json.push("}")
+        out.push(",\"stack\":$stack_json")
+    }
+    out.push("}")
+    move out
+}
+
+pub fn pr_flow_thread_link_command(thread_id: str, link: PrFlowThreadLink, force: bool) -> str {
+    let normalized = link.clone()
+    normalized.repository = std.text.lower(link.repository.trim())
+    let body = "{\"kind\":\"link-pull-request\",\"threadId\":${std.json.encode(thread_id)},\"link\":${pr_flow_thread_link_json(normalized)}"
+    if force { body.push(",\"force\":true") }
+    body.push("}")
+    move body
+}
+
+pub fn pr_flow_thread_unlink_command(thread_id: str, project_id: str, repository: str, pr_number: u64) -> str {
+    let repo = std.text.lower(repository.trim())
+    "{\"kind\":\"unlink-pull-request\",\"threadId\":${std.json.encode(thread_id)},\"projectId\":${std.json.encode(project_id)},\"repository\":${std.json.encode(repo)},\"prNumber\":$pr_number}"
+}
+
+pub fn pr_flow_thread_command_path(thread_id: str) -> str {
+    "/api/threads/${encode_param(thread_id)}/command"
+}
+
+pub fn pr_flow_thread_control_operation(source: Option<Source>, action: PrFlowThreadControlAction, head_sha: str) -> str {
+    match action.kind {
+        "ready" => state_operation(source, "ready")
+        "close" => state_operation(source, "close")
+        "reopen" => state_operation(source, "reopen")
+        "draft" => "forgeConvertPrToDraft"
+        "update-branch" => update_branch_operation(source)
+        "enqueue" => "forgeEnqueuePr"
+        "dequeue" => "forgeDequeuePr"
+        "merge" => {
+            if action.method.is_empty() { return "" }
+            if !head_sha.is_empty() { "forgeMergePrAtHead" }
+            else if source is .Some(_) { "forgeMergePr" } else { "ghMergePr" }
+        }
+        _ => ""
+    }
+}
+
+pub fn pr_flow_thread_control_payload(source: Option<Source>, location: str, pr_number: u64,
+    action: PrFlowThreadControlAction, head_sha: str) -> str fails { Rejection } {
+    if pr_number == 0 || location.is_empty() { fail .Invalid }
+    match action.kind {
+        "ready" | "close" | "reopen" | "draft" => state_payload(source, location, pr_number)?
+        "update-branch" => update_branch_payload(source, location, pr_number, action.rebase)?
+        "enqueue" => {
+            let scope = scope_fields(source)?
+            if head_sha.is_empty() {
+                "{\"projectLocation\":$location,\"prNumber\":$pr_number$scope}"
+            } else {
+                if !object_id(head_sha) { fail .Invalid }
+                "{\"projectLocation\":$location,\"prNumber\":$pr_number,\"expectedHeadSha\":${std.json.encode(head_sha)}$scope}"
+            }
+        }
+        "dequeue" => state_payload(source, location, pr_number)?
+        "merge" => {
+            if action.method != "merge" && action.method != "squash" && action.method != "rebase" { fail .Invalid }
+            let scope = scope_fields(source)?
+            let payload = "{\"projectLocation\":$location,\"prNumber\":$pr_number,\"method\":\"${action.method}\",\"admin\":${action.admin}"
+            if !head_sha.is_empty() {
+                if !object_id(head_sha) { fail .Invalid }
+                payload.push(",\"expectedHeadSha\":${std.json.encode(head_sha)}")
+            }
+            payload.push("$scope}")
+            move payload
+        }
+        _ => fail .Invalid
+    }
+}
+
+pub fn pr_flow_thread_control_scoped_draft_allowed(source: Option<Source>) -> bool {
+    let .Some(src) = source else { return false }
+    src.account.is_some() && src.capabilities.convert_to_draft
+}

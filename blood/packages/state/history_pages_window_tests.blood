@@ -1,0 +1,511 @@
+namespace state
+
+priv const HP_W_MIB: u64 = 1024 * 1024
+
+priv fn hp_w_text(size: u64) -> str {
+    std.text.repeat("x", size)
+}
+
+priv fn hp_w_payload(text: str) -> str {
+    "{\"content\":${std.json.encode(text)}}"
+}
+
+priv fn hp_w_assistant(id: str, size: u64, item_state: str, observed: bool) -> ChatWindowItem {
+    ChatWindowItem {
+        id: id.clone()
+        item_type: "assistant_message"
+        state: item_state.clone()
+        observed_live: observed
+        payload_json: hp_w_payload(hp_w_text(size))
+    }
+}
+
+priv fn hp_w_goal(id: str, action: str, objective: str) -> ChatWindowItem {
+    let payload = "{\"action\":${std.json.encode(action)},\"objective\":${std.json.encode(objective)}}"
+    ChatWindowItem {
+        id: id.clone()
+        item_type: "goal"
+        state: "completed"
+        payload_json: payload
+    }
+}
+
+priv fn hp_w_handoff(id: str) -> ChatWindowItem {
+    ChatWindowItem {
+        id: id.clone()
+        item_type: "provider_handoff"
+        state: "completed"
+        payload_json: "{}"
+    }
+}
+
+priv fn hp_w_tool(id: str, name: str, status: str, subagent: bool, item_state: str,
+    observed: bool, payload_json: str, output: str) -> ChatWindowItem {
+    let item = ChatWindowItem {
+        id: id.clone()
+        item_type: "tool_call"
+        state: item_state.clone()
+        observed_live: observed
+        name: name.clone()
+        status: status.clone()
+        is_subagent: subagent
+        payload_json: payload_json.clone()
+    }
+    if !output.is_empty() { item.streams.command_output = output.clone() }
+    move item
+}
+
+priv fn hp_w_store(thread_id: str, items: Vec<ChatWindowItem>,
+    turns: Vec<ChatWindowCompletedTurn>) -> ChatWindowStore {
+    let thread = history_pages_store_thread_items(thread_id, items)
+    if turns.len() > 0u64 {
+        thread.completed_turns = turns.clone()
+        thread.completed_turns_identity += 1u64
+    }
+    chat_window_store_with_thread(thread)
+}
+
+priv fn hp_w_append(mut store: ChatWindowStore, thread_id: str,
+    items: Vec<ChatWindowItem>) {
+    let .Some(thread) = store.threads.get_cloned(thread_id) else { return }
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        thread.item_ids.push(item.id.clone())
+        thread.items.insert(item.id.clone(), item.clone())
+    }
+    thread.structural_version += 1u64
+    thread.item_ids_identity += 1u64
+    store.threads.insert(thread_id.clone(), thread)
+}
+
+priv fn hp_w_put(mut store: ChatWindowStore, thread_id: str, item: ChatWindowItem) {
+    let .Some(thread) = store.threads.get_cloned(thread_id) else { return }
+    if !thread.items.contains(item.id.clone()) {
+        thread.item_ids.push(item.id.clone())
+    }
+    thread.items.insert(item.id.clone(), item.clone())
+    thread.structural_version += 1u64
+    store.threads.insert(thread_id.clone(), thread)
+}
+
+priv fn hp_w_ids(store: ChatWindowStore, thread_id: str) -> Vec<str> {
+    let .Some(thread) = store.threads.get_cloned(thread_id) else { return [] }
+    thread.item_ids.clone()
+}
+
+priv fn hp_w_bound(mut state: HistoryPagesState, mut store: ChatWindowStore,
+    thread_id: str, ctx: HistoryPagesWindowContext, now_ms: u64) -> HistoryPagesWindowResult {
+    history_pages_bound_thread_window(mut state, mut store, thread_id, ctx, now_ms)
+}
+
+priv fn hp_w_ctx() -> HistoryPagesWindowContext { HistoryPagesWindowContext {} }
+
+priv fn hp_w_content_length(payload_json: str) -> u64 {
+    let parsed: Option<u64> = try {
+        let row = std.json.Cursor.new(payload_json)
+        let content = row.str_or("content", "")?
+        .Some(protocol.utf16_len(content))
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? 0u64
+}
+
+priv fn hp_w_long_tail(count: u64, size: u64) -> Vec<ChatWindowItem> {
+    let items: Vec<ChatWindowItem> = []
+    for index in 0..count {
+        items.push(hp_w_assistant("tail-${index}", size, "completed", false))
+    }
+    move items
+}
+
+priv fn hp_w_payload_item_json(id: str, size: u64) -> str {
+    let text = std.text.repeat("x", size)
+    "{\"id\":${std.json.encode(id)},\"type\":\"assistant_message\",\"state\":\"completed\",\"streams\":{},\"payload\":{\"role\":\"assistant\",\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]}}"
+}
+
+priv fn hp_w_hydrate(mut state: HistoryPagesState, mut bstore: BoundedHistoryStore,
+    mut store: ChatWindowStore, mut c: Connection, thread_id: str,
+    snapshot_json: str) -> bool {
+    let started = history_pages_hydrate_start(mut state, mut bstore, mut store, mut c, thread_id)
+    if started != .Pending { return false }
+    let .Some(request) = c.take() else { return false }
+    if !c.accept(request, 200, snapshot_json, "") { return false }
+    history_pages_hydrate_step(mut state, mut bstore, mut store, mut c, thread_id) == .Installed
+}
+
+test "history pages: trims a live thread's history to a recent byte tail, keeping the newest rows" {
+    let state = HistoryPagesState {}
+    let store = hp_w_store("bounded-live-thread", [hp_w_assistant("seed", 10u64, "completed", false)], [])
+    let live: Vec<ChatWindowItem> = []
+    for index in 0..30u64 {
+        live.push(hp_w_assistant("live-${index}", 256u64 * 1024u64, "completed", false))
+    }
+    hp_w_append(mut store, "bounded-live-thread", live)
+    let _ = hp_w_bound(mut state, mut store, "bounded-live-thread", hp_w_ctx(), 1000u64)
+    let ids = hp_w_ids(store, "bounded-live-thread")
+    assert ids.len() < 31u64 && ids.len() >= 20u64
+    assert ids[ids.len() - 1] == "live-29"
+    assert !ids.contains("seed") && !ids.contains("live-0")
+    let .Some(thread) = store.threads.get_cloned("bounded-live-thread") else {
+        assert false
+        return
+    }
+    let bytes = 0u64
+    for index in 0..ids.len() {
+        let .Some(item) = thread.items.get_cloned(ids[index].clone()) else { continue }
+        bytes += hp_w_content_length(item.payload_json)
+    }
+    assert bytes <= 6u64 * HP_W_MIB + 256u64 * 1024u64
+}
+
+test "history pages: never trims a live (non-completed) row, but trims it once completed" {
+    let state = HistoryPagesState {}
+    let items: Vec<ChatWindowItem> = []
+    for index in 0..20u64 {
+        items.push(hp_w_assistant("done-${index}", 256u64 * 1024u64, "completed", false))
+    }
+    items.push(hp_w_assistant("still-running", 0u64, "started", true))
+    for index in 0..10u64 {
+        items.push(hp_w_assistant("done-2x-${index}", 256u64 * 1024u64, "completed", false))
+    }
+    let store = hp_w_store("bounded-live-row-guard", items, [])
+    let _ = hp_w_bound(mut state, mut store, "bounded-live-row-guard", hp_w_ctx(), 1000u64)
+    let ids = hp_w_ids(store, "bounded-live-row-guard")
+    assert ids.contains("still-running")
+    let .Some(thread) = store.threads.get_cloned("bounded-live-row-guard") else {
+        assert false
+        return
+    }
+    let .Some(live) = thread.items.get_cloned("still-running") else { assert false; return }
+    assert live.state == "started"
+    hp_w_put(mut store, "bounded-live-row-guard",
+        hp_w_assistant("still-running", 256u64 * 1024u64, "completed", true))
+    let more: Vec<ChatWindowItem> = []
+    for index in 0..26u64 {
+        more.push(hp_w_assistant("done-3x-${index}", 256u64 * 1024u64, "completed", false))
+    }
+    hp_w_append(mut store, "bounded-live-row-guard", more)
+    let _ = hp_w_bound(mut state, mut store, "bounded-live-row-guard", hp_w_ctx(), 10000u64)
+    let after = hp_w_ids(store, "bounded-live-row-guard")
+    assert !after.contains("still-running")
+    assert after[after.len() - 1] == "done-3x-25"
+}
+
+test "history pages: keeps explicitly paged history and its intervening suffix contiguous" {
+    let state = HistoryPagesState {}
+    let paged: Vec<ChatWindowItem> = []
+    for id in ["paged-0", "paged-1", "paged-2"] {
+        paged.push(hp_w_assistant(id, 0u64, "completed", false))
+    }
+    let items: Vec<ChatWindowItem> = []
+    for item in paged.view_of() { items.push(item.clone()) }
+    items.push(hp_w_assistant("seed", 10u64, "completed", false))
+    for index in 0..30u64 {
+        items.push(hp_w_assistant("live-${index}", 256u64 * 1024u64, "completed", false))
+    }
+    let store = hp_w_store("bounded-paged-thread", items, [])
+    history_pages_mark_paged(mut state, "bounded-paged-thread", paged.view_of())
+    let _ = hp_w_bound(mut state, mut store, "bounded-paged-thread", hp_w_ctx(), 1000u64)
+    let ids = hp_w_ids(store, "bounded-paged-thread")
+    assert ids[0] == "paged-0" && ids[1] == "paged-1" && ids[2] == "paged-2"
+    assert ids[3] == "seed" && ids.len() == 34u64
+    assert ids[4] == "live-0" && ids[33] == "live-29"
+    for index in 0..30u64 {
+        assert ids[4u64 + index] == "live-${index}"
+    }
+}
+
+test "history pages: drops completed-turn records anchored in trimmed ranges and caps retained records" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let id = "bounded-turns-thread"
+    let turns: Vec<str> = []
+    let turn_time = protocol.parse_ms("2026-01-01T00:00:00.000Z") ?? 0i64
+    let start = protocol.iso_from_ms(turn_time)
+    for index in 0..600u64 {
+        turns.push("{\"startedAt\":\"$start\",\"endedAt\":\"$start\",\"anchorItemId\":\"live-${index}\"}")
+    }
+    let snapshot = br_snapshot(id, "idle", 1u64, .Some(1u64), [
+        "{\"id\":\"seed\",\"type\":\"assistant_message\",\"state\":\"completed\",\"payload\":{},\"streams\":{}}"
+    ], turns, true, .None)
+    assert hp_w_hydrate(mut state, mut bstore, mut store, mut c, id, snapshot)
+    let .Some(thread) = store.threads.get_cloned(id) else { assert false; return }
+    assert thread.completed_turns.len() == 500u64
+    let live: Vec<ChatWindowItem> = []
+    for index in 0..30u64 {
+        live.push(hp_w_assistant("live-${index}", 256u64 * 1024u64, "completed", false))
+    }
+    hp_w_append(mut store, id, live)
+    let _ = hp_w_bound(mut state, mut store, id, hp_w_ctx(), 1000u64)
+    let .Some(after) = store.threads.get_cloned(id) else { assert false; return }
+    assert after.completed_turns.len() <= 500u64
+    let retained = hp_w_ids(store, id)
+    let ever: Vec<str> = ["seed"]
+    for index in 0..30u64 { ever.push("live-${index}") }
+    let trimmed: Vec<str> = []
+    for id_value in ever.view_of() {
+        if !retained.contains(id_value.clone()) { trimmed.push(id_value.clone()) }
+    }
+    for turn in after.completed_turns.view_of() {
+        if turn.anchor_item_id is .Some(anchor) {
+            assert !trimmed.contains(anchor.clone())
+        }
+    }
+}
+
+test "history pages: forgets the window ledger when the thread is evicted" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let id = "bounded-evicted-thread"
+    let snapshot = br_snapshot(id, "idle", 1u64, .Some(1u64), [
+        "{\"id\":\"seed\",\"type\":\"assistant_message\",\"state\":\"completed\",\"payload\":{},\"streams\":{}}"
+    ], [], true, .None)
+    assert hp_w_hydrate(mut state, mut bstore, mut store, mut c, id, snapshot)
+    let _ = hp_w_bound(mut state, mut store, id, hp_w_ctx(), 1000u64)
+    assert state.window_ledgers.contains(id)
+    history_pages_evict_thread(mut state, mut bstore, mut store, mut c, id)
+    assert !state.window_ledgers.contains(id)
+    assert !state.boundaries.contains(id)
+    assert !store.threads.contains(id)
+    let items: Vec<ChatWindowItem> = []
+    for index in 0..10u64 {
+        items.push(hp_w_assistant("live-${index}", 10u64, "completed", false))
+    }
+    let fresh = hp_w_store(id, items, [])
+    history_pages_store_thread(mut store, fresh.threads.get_cloned(id) ?? ChatWindowThreadRuntime { thread_id: id.clone() })
+    let _ = hp_w_bound(mut state, mut store, id, hp_w_ctx(), 1000u64)
+    let ids = hp_w_ids(store, id)
+    assert ids[ids.len() - 1] == "live-9"
+    assert !ids.contains("live--1")
+}
+
+test "history pages: closes ancestry over completed children in the intervening protected suffix" {
+    let state = HistoryPagesState {}
+    let items: Vec<ChatWindowItem> = []
+    items.push(hp_w_assistant("discard", HP_W_MIB, "completed", false))
+    let parent = hp_w_tool("parent", "Delegate", "success", true, "completed", false,
+        "{\"name\":\"Delegate\",\"status\":\"success\",\"isSubAgent\":true}", "")
+    items.push(parent.clone())
+    items.push(hp_w_goal("goal", "set", "keep history"))
+    for item in hp_w_long_tail(30u64, HP_W_MIB / 4u64) { items.push(item.clone()) }
+    let mut_child = hp_w_assistant("child", 10u64, "completed", false)
+    mut_child.parent_item_id = "parent"
+    items.push(mut_child)
+    let store = hp_w_store("window-policy-child", items, [])
+    let _ = hp_w_bound(mut state, mut store, "window-policy-child", hp_w_ctx(), 1000u64)
+    let ids = hp_w_ids(store, "window-policy-child")
+    assert ids[0] == "parent" && ids[1] == "goal"
+    assert ids[ids.len() - 1] == "child"
+    assert ids.contains("tail-29")
+    assert !ids.contains("discard") && !ids.contains("tail-0")
+    assert ids.len() < 34u64
+    let .Some(thread) = store.threads.get_cloned("window-policy-child") else {
+        assert false
+        return
+    }
+    let .Some(parent_after) = thread.items.get_cloned("parent") else { assert false; return }
+    assert history_pages_json_bool(parent_after.payload_json, "isSubAgent")
+    assert parent_after.payload_json == parent.payload_json
+}
+
+test "history pages: preserves completed background workflow rows until their manifest is terminal" {
+    let state = HistoryPagesState {}
+    let workflow_json = "{\"name\":\"Workflow\",\"status\":\"success\",\"workflow\":{\"runId\":\"run\",\"transcriptDir\":\"/tmp/workflow-fixture/subagents/workflows/run\"}}"
+    let workflow = hp_w_tool("background-workflow", "Workflow", "success", false, "completed", true,
+        workflow_json, std.text.repeat("x", HP_W_MIB / 2u64))
+    let items: Vec<ChatWindowItem> = [hp_w_assistant("discard", HP_W_MIB, "completed", false), workflow]
+    for item in hp_w_long_tail(30u64, HP_W_MIB / 4u64) { items.push(item.clone()) }
+    let store = hp_w_store("window-policy-workflow", items, [])
+    let _ = hp_w_bound(mut state, mut store, "window-policy-workflow", hp_w_ctx(), 1000u64)
+    assert hp_w_ids(store, "window-policy-workflow")[0] == "background-workflow"
+    state.workflow_status.insert("background-workflow", "completed")
+    let _ = hp_w_bound(mut state, mut store, "window-policy-workflow", hp_w_ctx(), 10000u64)
+    assert !hp_w_ids(store, "window-policy-workflow").contains("background-workflow")
+}
+
+test "history pages: preserves canonical running tools despite item completion" {
+    let state = HistoryPagesState {}
+    let running = hp_w_tool("background-tool", "Delegate", "running", true, "completed", false,
+        "{\"name\":\"Delegate\",\"status\":\"running\",\"isSubAgent\":true}",
+        std.text.repeat("x", HP_W_MIB / 2u64))
+    let items: Vec<ChatWindowItem> = [hp_w_assistant("discard", HP_W_MIB, "completed", false), running]
+    for item in hp_w_long_tail(30u64, HP_W_MIB / 4u64) { items.push(item.clone()) }
+    let store = hp_w_store("window-policy-tool", items, [])
+    let _ = hp_w_bound(mut state, mut store, "window-policy-tool", hp_w_ctx(), 1000u64)
+    assert hp_w_ids(store, "window-policy-tool")[0] == "background-tool"
+    // Completion patches the existing tool. Its output stream remains
+    // resident until window retention decides it may be evicted.
+    assert chat_window_apply_event(mut store,"window-policy-tool",ChatWindowRuntimeEvent {
+        kind:"item.completed",item_id:"background-tool",
+        payload:ChatWindowItemPatch {
+            name:.Some("Delegate"),status:.Some("success"),is_subagent:.Some(true),
+            payload_json:.Some(r#"{"name":"Delegate","status":"success","isSubAgent":true}"#)
+        }
+    })
+    let .Some(thread)=store.threads.get_view("window-policy-tool") else {assert false;return}
+    let .Some(tool)=thread.items.get_view("background-tool") else {assert false;return}
+    assert tool.status=="success" && tool.streams.command_output.len()==HP_W_MIB/2
+    let _ = hp_w_bound(mut state, mut store, "window-policy-tool", hp_w_ctx(), 10000u64)
+    assert !hp_w_ids(store, "window-policy-tool").contains("background-tool")
+}
+
+test "history pages: drops completed interior rows between a running sub-agent and the bounded tail" {
+    let state = HistoryPagesState {}
+    let running = hp_w_tool("running-subagent", "Delegate", "running", true, "completed", false,
+        "{\"name\":\"Delegate\",\"status\":\"running\",\"isSubAgent\":true}", "")
+    let items: Vec<ChatWindowItem> = [
+        hp_w_assistant("discard", HP_W_MIB, "completed", false),
+        running.clone(),
+        hp_w_assistant("interior-1", 10u64, "completed", false),
+        hp_w_assistant("interior-2", 10u64, "completed", false)
+    ]
+    for item in hp_w_long_tail(30u64, HP_W_MIB / 4u64) { items.push(item.clone()) }
+    let store = hp_w_store("window-policy-interior", items, [])
+    let _ = hp_w_bound(mut state, mut store, "window-policy-interior", hp_w_ctx(), 1000u64)
+    let ids = hp_w_ids(store, "window-policy-interior")
+    assert ids[0] == "running-subagent"
+    assert !ids.contains("interior-1") && !ids.contains("interior-2")
+    assert !ids.contains("discard") && !ids.contains("tail-0")
+    assert ids.contains("tail-29")
+    let .Some(thread) = store.threads.get_cloned("window-policy-interior") else {
+        assert false
+        return
+    }
+    let .Some(tool) = thread.items.get_cloned("running-subagent") else { assert false; return }
+    assert tool.status == "running"
+}
+
+test "history pages: stops pinning delegated-agent rows after the thread terminates" {
+    let state = HistoryPagesState {}
+    let delegated = hp_w_tool("terminated-subagent", "Delegate", "running", true, "completed", true,
+        "{\"name\":\"Delegate\",\"status\":\"running\",\"isSubAgent\":true}",
+        std.text.repeat("x", HP_W_MIB / 2u64))
+    let items: Vec<ChatWindowItem> = [hp_w_assistant("discard", HP_W_MIB, "completed", false), delegated]
+    for item in hp_w_long_tail(30u64, HP_W_MIB / 4u64) { items.push(item.clone()) }
+    let store = hp_w_store("window-policy-terminated", items, [])
+    let _ = hp_w_bound(mut state, mut store, "window-policy-terminated", hp_w_ctx(), 1000u64)
+    assert hp_w_ids(store, "window-policy-terminated")[0] == "terminated-subagent"
+    let ctx = HistoryPagesWindowContext {
+        has_thread: true
+        thread_status: "inactive"
+        open_turn_closed: false
+        interrupted_turn: false
+    }
+    let _ = hp_w_bound(mut state, mut store, "window-policy-terminated", ctx, 10000u64)
+    assert !hp_w_ids(store, "window-policy-terminated").contains("terminated-subagent")
+}
+
+test "history pages: evicts historical handoffs and goals while preserving the latest cleared marker" {
+    let state = HistoryPagesState {}
+    let items: Vec<ChatWindowItem> = [
+        hp_w_assistant("discard", HP_W_MIB, "completed", false),
+        hp_w_goal("old-goal", "set", "Old goal"),
+        hp_w_handoff("handoff")
+    ]
+    let all = items
+    for item in hp_w_long_tail(30u64, HP_W_MIB / 4u64) { all.push(item.clone()) }
+    let store = hp_w_store("window-policy-handoff", all, [])
+    let _ = hp_w_bound(mut state, mut store, "window-policy-handoff", hp_w_ctx(), 1000u64)
+    let ids = hp_w_ids(store, "window-policy-handoff")
+    assert !ids.contains("handoff") && !ids.contains("old-goal")
+    assert history_pages_goal_dock_source(state, store, "window-policy-handoff").is_none()
+    hp_w_append(mut store, "window-policy-handoff", [hp_w_goal("cleared", "cleared", "")])
+    let fresh: Vec<ChatWindowItem> = []
+    for index in 0..30u64 {
+        fresh.push(hp_w_assistant("new-tail-${index}", 256u64 * 1024u64, "completed", false))
+    }
+    hp_w_append(mut store, "window-policy-handoff", fresh)
+    let _ = hp_w_bound(mut state, mut store, "window-policy-handoff", hp_w_ctx(), 10000u64)
+    assert hp_w_ids(store, "window-policy-handoff").contains("cleared")
+    assert history_pages_goal_dock_source(state, store, "window-policy-handoff").is_none()
+}
+
+test "history pages: keeps only the latest authoritative completed goal among many historical goals" {
+    let state = HistoryPagesState {}
+    let items: Vec<ChatWindowItem> = []
+    for index in 0..30u64 {
+        items.push(hp_w_goal("goal-${index}", "set", "Goal ${index}"))
+        items.push(hp_w_assistant("tail-${index}", HP_W_MIB / 4u64, "completed", false))
+    }
+    let store = hp_w_store("window-policy-goals", items, [])
+    let _ = hp_w_bound(mut state, mut store, "window-policy-goals", hp_w_ctx(), 1000u64)
+    let ids = hp_w_ids(store, "window-policy-goals")
+    assert !ids.contains("goal-0")
+    assert ids.contains("goal-29")
+    assert history_pages_goal_dock_source(state, store, "window-policy-goals") == .Some("goal-29")
+    assert ids.len() < 60u64
+}
+
+test "history pages: does not let hydrated or closed-turn unsettled ordinary items pin >6 MiB of history" {
+    let state = HistoryPagesState {}
+    let hydrated_a = hp_w_assistant("hydrated-unsettled-assistant", 0u64, "updated", false)
+    let hydrated_c = ChatWindowItem {
+        id: "hydrated-unsettled-command"
+        item_type: "command_execution"
+        state: "started"
+        payload_json: "{\"command\":\"bun test\",\"status\":\"in_progress\"}"
+    }
+    let hydrated_t = hp_w_tool("hydrated-running-tool", "Read", "running", false, "completed", false,
+        "{\"name\":\"Read\",\"status\":\"running\"}", "")
+    let settled_live = hp_w_assistant("closed-turn-live-assistant", 0u64, "started", true)
+    let items: Vec<ChatWindowItem> = [hydrated_a, hydrated_c, hydrated_t, settled_live]
+    for item in hp_w_long_tail(30u64, HP_W_MIB / 4u64) { let _ = item }
+    let all = items
+    for item in hp_w_long_tail(30u64, HP_W_MIB / 4u64) { all.push(item.clone()) }
+    let turns: Vec<ChatWindowCompletedTurn> = [ChatWindowCompletedTurn {
+        started_at: 1u64
+        ended_at: 2u64
+        anchor_item_id: .Some("tail-0")
+    }]
+    let store = hp_w_store("window-policy-closed-turn", all, turns)
+    let _ = hp_w_bound(mut state, mut store, "window-policy-closed-turn", hp_w_ctx(), 1000u64)
+    let ids = hp_w_ids(store, "window-policy-closed-turn")
+    assert !ids.contains("hydrated-unsettled-assistant")
+    assert !ids.contains("hydrated-unsettled-command")
+    assert !ids.contains("hydrated-running-tool")
+    assert !ids.contains("closed-turn-live-assistant")
+    assert !ids.contains("tail-0")
+    assert ids[ids.len() - 1] == "tail-29"
+}
+
+test "history pages: charges newly paged protection before measurement and keeps one oversized requested row" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let id = "window-paged-charge"
+    let newest = hp_w_assistant("newest", 6u64 * HP_W_MIB - 2000u64, "completed", false)
+    history_pages_store_thread(mut store, history_pages_store_thread_items(id, [newest]))
+    history_pages_retain(mut state, id)
+    assert bounded_reads_record_tail(mut bstore, c, id, id, br_bounded_meta(.None), 1u64)
+    history_pages_seed_cursor_simple(mut state, mut bstore, mut c, id, .Some(100u64), false)
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.path.contains("beforePosition=100")
+    let page_json: Vec<str> = []
+    for index in 0..10u64 { page_json.push(hp_w_payload_item_json("page-${index}", HP_W_MIB / 4u64)) }
+    assert c.accept(request, 200, br_items_page(page_json, .Some(90u64), true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Loaded
+    let _ = hp_w_bound(mut state, mut store, id, hp_w_ctx(), 1000u64)
+    let ids = hp_w_ids(store, id)
+    let expected: Vec<str> = ["page-3", "page-4", "page-5", "page-6", "page-7", "page-8", "page-9", "newest"]
+    assert ids == expected
+
+    let oversized_id = "window-paged-oversized"
+    history_pages_store_thread(mut store, history_pages_store_thread_items(oversized_id,
+        [hp_w_assistant("tail", HP_W_MIB, "completed", false)]))
+    history_pages_retain(mut state, oversized_id)
+    assert bounded_reads_record_tail(mut bstore, c, oversized_id, oversized_id, br_bounded_meta(.None), 1u64)
+    history_pages_seed_cursor_simple(mut state, mut bstore, mut c, oversized_id, .Some(100u64), false)
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, oversized_id, false) == .Pending
+    let .Some(request2) = c.take() else { assert false; return }
+    assert c.accept(request2, 200, br_items_page([
+        hp_w_payload_item_json("oversized-page", 7u64 * HP_W_MIB)
+    ], .None, true, ""), "")
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, oversized_id) == .Loaded
+    let _ = hp_w_bound(mut state, mut store, oversized_id, hp_w_ctx(), 1000u64)
+    assert hp_w_ids(store, oversized_id) == ["oversized-page", "tail"]
+}

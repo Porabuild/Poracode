@@ -1,0 +1,283 @@
+namespace state
+
+// Host-scoped provider usage state. Current-host reads and refreshes travel
+// through real Connection receipts; paired hosts emit typed requests for the
+// multi-host client to execute and complete by connection identity.
+
+pub struct UsageDataState {
+    pub snapshots: Vec<UsageSnapshotData> = []
+    pub initialized: bool = false
+    pub pending: bool = false
+    pub refreshing: bool = false
+    pub failed: bool = false
+    pub update_required: bool = false
+    pub request: u64 = 0
+    pub last_requested_at: u64 = 0
+    pub last_read_at: u64 = 0
+    pub last_read_completed: bool = false
+    pub from_cache: bool = false
+    pub request_partial: Vec<str> = []
+}
+
+pub struct UsageHost {
+    pub id: str
+    pub label: str
+    pub status: str = "online"
+    pub can_read: bool = true
+    pub can_refresh: bool = true
+    pub data: UsageDataState = UsageDataState {}
+    pub read_wanted: bool = false
+    pub agents: Vec<Agent> = []
+}
+
+pub struct UsageHostRequest {
+    pub host: str
+    pub request: u64
+    pub refresh: bool
+    pub provider_ids: Vec<str> = []
+    pub force: bool = false
+}
+
+pub struct UsagePrefs {
+    pub active: bool = false
+    pub scope: Option<str> = .None
+    pub hosts: Vec<UsageHost> = []
+    pub profiles: Vec<UsageIdentity> = []
+    pub aliases: Vec<UsageAccountAlias> = []
+    pub current: UsageDataState = UsageDataState {}
+    pub current_read_wanted: bool = false
+    pub current_fallback_read: bool = false
+    pub refresh_version: u64 = 0
+    pub seen_refresh_version: u64 = 0
+    pub current_status_override: str = ""
+    pub generation: u64 = 0
+    pub view_generation: u64 = 0
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+    pub next_request: u64 = 0
+    pub view_scope: str = ""
+    pub token: u64 = 0
+    pub legacy_token: u64 = 0
+    pub request_kind: str = ""
+    pub token_host: str = ""
+    pub token_client: str = ""
+    pub token_endpoint: str = ""
+    pub token_epoch: u64 = 0
+    pub host_request: Option<UsageHostRequest> = .None
+}
+
+pub fn UsagePrefs.new() -> UsagePrefs { UsagePrefs {} }
+
+pub fn usage_connection_can_read(c: Connection) -> bool {
+    c.permits("provider-usage")
+}
+
+pub fn usage_connection_can_refresh(c: Connection) -> bool {
+    (c.scopes & protocol.scope_bit("session:operate")) == protocol.scope_bit("session:operate")
+}
+
+pub fn usage_phase_status(c: Connection) -> str {
+    match c.phase {
+        .Live => "online"
+        .Discovering | .Pairing | .Synchronizing => "connecting"
+        .Refused => "error"
+        _ => "offline"
+    }
+}
+
+pub fn UsagePrefs.current_status(p: UsagePrefs, c: Connection) -> str {
+    if !p.current_status_override.is_empty() { return p.current_status_override.clone() }
+    usage_phase_status(c)
+}
+
+pub fn UsagePrefs.set_current_status(mut p: UsagePrefs, status: str) {
+    p.current_status_override = status.clone()
+}
+
+pub fn UsagePrefs.request_refresh(mut p: UsagePrefs) {
+    p.refresh_version += 1
+}
+
+pub fn UsagePrefs.set_scope(mut p: UsagePrefs, scope: Option<str>) {
+    if p.scope == scope { return }
+    p.scope = scope.clone()
+    p.generation += 1
+}
+
+pub fn UsagePrefs.effective_scope(p: UsagePrefs, remote_client: bool) -> Option<str> {
+    if remote_client { return .None }
+    p.scope.clone()
+}
+
+pub fn UsagePrefs.selected_host_index(p: UsagePrefs) -> Option<u64> {
+    let .Some(id) = p.scope else { return .None }
+    p.hosts.find_index { host => host.id == id }
+}
+
+pub fn UsagePrefs.selected_host(p: UsagePrefs) -> Option<UsageHost> {
+    let .Some(index) = p.selected_host_index() else { return .None }
+    .Some(p.hosts[index].clone())
+}
+
+pub fn UsagePrefs.set_profiles(mut p: UsagePrefs, profiles: Vec<UsageIdentity>) {
+    p.profiles = profiles.clone()
+    p.generation += 1
+}
+
+pub fn UsagePrefs.set_aliases(mut p: UsagePrefs, aliases: Vec<UsageAccountAlias>) {
+    p.aliases = aliases.clone()
+    p.generation += 1
+}
+
+priv fn usage_host_metadata_changed(a: UsageHost, b: UsageHost) -> bool {
+    a.label != b.label || a.status != b.status || a.can_read != b.can_read || a.can_refresh != b.can_refresh
+}
+
+pub fn UsagePrefs.set_hosts(mut p: UsagePrefs, incoming: Vec<UsageHost>) {
+    let out: Vec<UsageHost> = []
+    let hosts_in = incoming.clone()
+    for host in mut hosts_in {
+        if host.id.is_empty() { continue }
+        let existing = p.hosts.find_index { item => item.id == host.id }
+        if existing is .Some(index) {
+            let previous = p.hosts[index]
+            let changed = usage_host_metadata_changed(previous, host)
+            host.data = previous.data.clone()
+            if changed {
+                if host.data.pending || host.data.refreshing {
+                    host.data.pending = false
+                    host.data.refreshing = false
+                    host.data.request += 1
+                    host.data.request_partial = []
+                    if p.host_request is .Some(pending) && pending.host == host.id {
+                        p.host_request = .None
+                    }
+                }
+                host.read_wanted = previous.read_wanted || (host.status == "online" && host.can_read)
+                if previous.read_wanted && host.status != "online" { host.read_wanted = true }
+            } else {
+                host.read_wanted = previous.read_wanted
+            }
+        } else {
+            host.read_wanted = true
+        }
+        out.push(host.clone())
+    }
+    p.hosts = move out
+    if p.host_request is .Some(pending) {
+        if !(p.hosts.any { host => host.id == pending.host }) {
+            p.host_request = .None
+        }
+    }
+    p.generation += 1
+}
+
+pub fn UsagePrefs.take_host_request(mut p: UsagePrefs) -> Option<UsageHostRequest> {
+    let request = std.mem.replace(mut p.host_request, .None)
+    move request
+}
+
+priv fn usage_release_current(mut p: UsagePrefs, mut c: Connection) {
+    // Tokens are local to a connection. A new endpoint can have the
+    // same epoch and in-flight serial as the one we just disconnected.
+    if p.token_host == c.host_id && p.token_client == c.nonce && p.token_endpoint == c.endpoint {
+        for token in [p.token,p.legacy_token] {
+            if token == 0 {continue}
+            if p.token_epoch != c.epoch { let _ = c.retire_epoch(token, p.token_epoch) }
+            else { let _ = c.retract(token) }
+        }
+    }
+    p.token = 0
+    p.legacy_token = 0
+    p.request_kind = ""
+    p.token_host = ""
+    p.token_client = ""
+    p.token_endpoint = ""
+    p.token_epoch = 0
+    p.current.pending = false
+    p.current.refreshing = false
+    p.current.request_partial = []
+    p.current.request += 1
+}
+
+priv fn usage_cancel_host_request(mut p: UsagePrefs) {
+    if p.host_request is .Some(pending) {
+        let index = p.hosts.find_index { host => host.id == pending.host }
+        if index is .Some(at) {
+            p.hosts[at].data.pending = false
+            p.hosts[at].data.refreshing = false
+            p.hosts[at].data.request += 1
+            p.hosts[at].data.request_partial = []
+        }
+    }
+    p.host_request = .None
+}
+
+priv fn usage_reset_current(mut p: UsagePrefs) {
+    p.current = UsageDataState {}
+    p.token = 0
+    p.legacy_token = 0
+    p.request_kind = ""
+    p.token_host = ""
+    p.token_client = ""
+    p.token_endpoint = ""
+    p.token_epoch = 0
+    p.current_read_wanted = true
+    p.current_fallback_read = false
+}
+
+priv fn usage_bind(mut p: UsagePrefs, mut c: Connection) {
+    let rebound = p.host != c.host_id || p.client != c.nonce || p.endpoint != c.endpoint
+    if rebound {
+        usage_release_current(mut p, mut c)
+        if !p.host.is_empty() || !p.client.is_empty() {
+            p.profiles.clear()
+            p.aliases.clear()
+            p.hosts.clear()
+            p.scope = .None
+        }
+        p.host = c.host_id.clone()
+        p.client = c.nonce.clone()
+        p.endpoint = c.endpoint.clone()
+        p.epoch = c.epoch
+        usage_cancel_host_request(mut p)
+        usage_reset_current(mut p)
+        p.view_scope = ""
+        p.generation += 1
+        p.view_generation += 1
+        return
+    }
+    if p.epoch != c.epoch {
+        usage_release_current(mut p, mut c)
+        p.epoch = c.epoch
+        usage_cancel_host_request(mut p)
+        p.current = UsageDataState {}
+        p.request_kind = ""
+        p.current_read_wanted = true
+        p.current_fallback_read = false
+        p.view_scope = ""
+        p.generation += 1
+        p.view_generation += 1
+    }
+}
+
+pub fn UsagePrefs.activate(mut p: UsagePrefs) {
+    p.active = true
+    p.current_read_wanted = true
+    for host in mut p.hosts { host.read_wanted = true }
+    if p.refresh_version > 0 { p.seen_refresh_version = 0 }
+}
+
+pub fn UsagePrefs.leave(mut p: UsagePrefs, mut c: Connection) {
+    usage_release_current(mut p, mut c)
+    usage_cancel_host_request(mut p)
+    for host in mut p.hosts { host.read_wanted = false }
+    p.current_read_wanted = false
+    p.current_fallback_read = false
+    p.active = false
+    p.view_scope = ""
+    p.view_generation += 1
+    p.generation += 1
+}

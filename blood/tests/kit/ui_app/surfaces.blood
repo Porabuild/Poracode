@@ -1,0 +1,66 @@
+namespace ui_app
+
+priv fn surface_line(mut v: ui.View<Msg>, key: str, value: str, t: poraui.theme.Theme) {
+    poraui.text(mut v, key, value, t, poraui.Text {
+        size: 14.0, line_height: 20.0, color: .Some(t.foreground), width: .Fill
+    })
+}
+
+fn kit_surfaces(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let phone = compact(s.surface, v.width())
+    let width: f32 = if phone { 344.0 } else { 520.0 }
+    v.col("surfaces", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("stage", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+            content_panel(s, mut v, "panel", ui.Box { w: .Fill, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+                surface_line(mut v, "label", "Content surface", t)
+            }
+            content_row(s, mut v, "row", ui.Box { w: .Fill, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+                surface_line(mut v, "label", "Standalone row", t)
+            }
+            content_group(s, mut v, "group", ui.Box { w: .Fill }) { mut v =>
+                v.col("first", ui.Box { w: .Fill, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+                    surface_line(mut v, "label", "First row", t)
+                }
+                content_divider(s, mut v, "divider-1")
+                v.col("second", ui.Box { w: .Fill, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+                    surface_line(mut v, "label", "Second row", t)
+                }
+                content_divider(s, mut v, "divider-2")
+                v.col("last", ui.Box { w: .Fill, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+                    surface_line(mut v, "label", "Last row", t)
+                }
+            }
+            inline_alert(s, mut v, "danger", InlineAlert { tone: .Danger }, ui.Box { w: .Fill }, "Unable to connect")
+            inline_alert(s, mut v, "warning", InlineAlert { tone: .Warning }, ui.Box { w: .Fill }, "Review required")
+            inline_alert(s, mut v, "success", InlineAlert { tone: .Success }, ui.Box { w: .Fill }, "Changes saved")
+            inline_alert(s, mut v, "info", InlineAlert { tone: .Info }, ui.Box { w: .Fill }, "Sync enabled")
+            empty_state(s,mut v,"empty",EmptyState {},width,"No files","This folder is empty.")
+            empty_state(s,mut v,"empty-framed",EmptyState {icon:.Some(.Folder),framed:true},
+                width,"No results","Try a different search.")
+        }
+    }
+}
+
+test "isolated kit surfaces render content panels, alerts and empty states at desktop and compact widths" {
+    let desktop = new(.Desktop, true)
+    assert desktop.kit_open(KitSpec { scene: "kit-surfaces", dark: true }, 1280.0)
+    let h = poraui.scene.Harness.open<Model, Msg>(move desktop, 1280.0, 800.0, true)
+    h.redraw()
+    let .Some(panel) = h.find("kit/surfaces/stage/panel") else { assert false; return }
+    assert panel.w == 520.0 && panel.h == 42.0
+    assert h.find("kit/surfaces/stage/row").is_some()
+    assert h.find("kit/surfaces/stage/group/first").is_some()
+    assert h.find("kit/surfaces/stage/group/divider-1").is_some()
+    assert h.find("kit/surfaces/stage/danger").is_some() && h.find("kit/surfaces/stage/info").is_some()
+    assert h.find("kit/surfaces/stage/empty/title").is_some()
+    let .Some(framed) = h.find("kit/surfaces/stage/empty-framed/frame") else { assert false; return }
+    assert framed.h == 138.0
+    let phone = new(.Browser, true)
+    assert phone.kit_open(KitSpec { scene: "kit-surfaces", dark: true }, 390.0)
+    assert phone.appearance_ui.phone
+    let h2 = poraui.scene.Harness.open<Model, Msg>(move phone, 390.0, 844.0, true)
+    h2.redraw()
+    let .Some(narrow) = h2.find("kit/surfaces/stage/panel") else { assert false; return }
+    assert narrow.w == 344.0
+    assert h2.find("kit/surfaces/stage/empty-framed/content/description").is_some()
+}

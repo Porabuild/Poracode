@@ -1,0 +1,213 @@
+namespace state
+
+priv fn exp_plan_rows(record: protocol.Experiment, title: str) -> str {
+    let rows = "["
+    for i in 0..record.candidates.len() {
+        if i > 0 { rows.push(",") }
+        rows.push(protocol.candidate_row(record.candidates[i].thread_id, "groupName", title))
+    }
+    rows.push("]")
+    move rows
+}
+
+pub fn Experiments.dispatch(mut x: Experiments, mut s: Connection, move intent: ExperimentIntent) -> bool {
+    x.bind(mut s)
+    if x.pending.is_some() {
+        if intent.kind == .Remove && x.queued.is_none() {
+            x.queued = .Some(move intent)
+            return true
+        }
+        x.notice_code = "Another operation for this experiment is still running."
+        return false
+    }
+    if !s.experiment_authority() {
+        if s.phase != .Live || s.descriptor is .None {
+            x.status = .Offline
+            x.error = "The desktop's own server is not connected. The experiment change was not saved."
+        } else {
+            x.status = .Unsupported
+            x.error = "Experiments are unavailable on this host. The change was not saved."
+        }
+        x.notice_code = x.error.clone()
+        return false
+    }
+    if intent.kind != .Create && (x.status != .Ready || x.revision.is_empty()) {
+        x.queued = .Some(move intent)
+        if !x.loading && x.read_token == 0 { x.refresh(mut s) }
+        return true
+    }
+    let base: Option<protocol.Experiment> = if x.find_index(intent.experiment_id) is .Some(i) {
+        .Some(x.records[i].clone())
+    } else { .None }
+    let planned: Option<protocol.Experiment> = .None
+    let baseline: Option<protocol.Experiment> = .None
+    let body = ""
+    let seq = 0u64
+    match intent.kind {
+        .Create => {
+            let .Some(record) = intent.record.clone() else {
+                x.notice_code = "The desktop's own server refused the change."
+                return false
+            }
+            if !x.pending_create.is_empty() && x.pending_create != record.id {
+                x.notice_code = "Another operation for this experiment is still running."
+                return false
+            }
+            let record_json = record.encode()
+            body = protocol.experiment_create_body(record_json, intent.threads)
+            planned = .Some(record.clone())
+            if x.find_index(record.id) is .None { x.install(record) }
+            x.pending_create = record.id.clone()
+        }
+        .Crown => {
+            let .Some(source) = base else {
+                x.notice_code = "The experiment no longer exists on the host."
+                return false
+            }
+            if source.candidate_index(intent.thread_id) is .None {
+                x.notice_code = "The desktop's own server refused the change."
+                return false
+            }
+            let next = source.clone()
+            next.crown = .Some(protocol.ExperimentCrown {
+                source: .User, thread_id: intent.thread_id.clone(), created_at: intent.at.clone()
+            })
+            next.updated_at = intent.at.clone()
+            baseline = .Some(source)
+            planned = .Some(next.clone())
+            body = protocol.replace_body(x.revision.clone(), next.encode(), "")
+            seq = x.optimistic + 1
+            x.optimistic = seq
+            x.install(next)
+            x.revision_seq += 1
+        }
+        .Rename => {
+            let .Some(source) = base else {
+                x.notice_code = "The experiment no longer exists on the host."
+                return false
+            }
+            let title = protocol.trim_js(intent.title)
+            if title.is_empty() {
+                x.notice_code = "The desktop's own server refused the change."
+                return false
+            }
+            if title == source.title { return false }
+            let next = source.clone()
+            next.title = title.clone()
+            next.updated_at = intent.at.clone()
+            baseline = .Some(source.clone())
+            let rows = exp_plan_rows(source, title)
+            planned = .Some(next.clone())
+            body = protocol.replace_body(x.revision.clone(), next.encode(), rows)
+            seq = x.optimistic + 1
+            x.optimistic = seq
+            x.install(next)
+            x.revision_seq += 1
+        }
+        .Remove => {
+            let .Some(source) = base else {
+                x.notice_code = "The experiment no longer exists on the host."
+                return false
+            }
+            let built: Option<str> = try protocol.remove_body(x.revision, intent.disposition)
+            if built is .None {
+                x.notice_code = "The desktop's own server refused the change."
+                return false
+            }
+            body = built ?? ""
+            baseline = .Some(source)
+        }
+        .Cleanup => {
+            let .Some(source) = base else {
+                x.notice_code = "The experiment no longer exists on the host."
+                return false
+            }
+            let next = source.clone()
+            let rows = "["
+            let first = true
+            for i in 0..next.candidates.len() {
+                let thread_id = next.candidates[i].thread_id.clone()
+                if !intent.removed.contains(thread_id) { continue }
+                if next.candidates[i].worktree_state != .Removed {
+                    next.candidates[i].worktree_path = ""
+                    next.candidates[i].worktree_state = .Removed
+                }
+                if !first { rows.push(",") }
+                first = false
+                rows.push("{\"threadId\":${std.json.encode(thread_id)},\"worktree\":null,\"retire\":\"done\"}")
+            }
+            rows.push("]")
+            next.updated_at = intent.at.clone()
+            baseline = .Some(source)
+            planned = .Some(next.clone())
+            body = protocol.replace_body(x.revision.clone(), next.encode(), rows)
+        }
+    }
+    x.pending_rebases = intent.rebases
+    let command_id = s.identity("experiment")
+    let .Ok(token) = try s.request_json("experiment-command", Command {
+        path: exp_path(intent.experiment_id), body: body.clone(), id: command_id.clone()
+    }) else {
+        if seq == x.optimistic && baseline is .Some(old) {
+            let restored = old.clone()
+            x.install(restored)
+        }
+        x.notice_code = "Experiments are unavailable on this host. The change was not saved."
+        return false
+    }
+    x.pending = .Some(ExperimentPending {
+        token, command_id, body, intent: move intent, record: planned, baseline
+        starting_revision: x.revision.clone(), optimistic_seq: seq, rebases: x.pending_rebases
+    })
+    true
+}
+
+pub fn Experiments.crown(mut x: Experiments, mut s: Connection, experiment_id: str, thread_id: str, at: str) -> bool {
+    let allowed = if x.find_index(experiment_id) is .Some(i) {
+        let record = x.records[i].clone()
+        record.status != .Decided && record.candidate_index(thread_id).is_some()
+    } else { false }
+    if !allowed { return false }
+    x.dispatch(mut s, ExperimentIntent {
+        kind: .Crown, experiment_id: experiment_id.clone(), thread_id: thread_id.clone(), at: at.clone()
+    })
+}
+
+pub fn Experiments.rename(mut x: Experiments, mut s: Connection, experiment_id: str, title: str, at: str) -> bool {
+    let trimmed = protocol.trim_js(title)
+    if trimmed.is_empty() { return false }
+    let allowed = if x.find_index(experiment_id) is .Some(i) {
+        x.records[i].title != trimmed
+    } else { false }
+    if !allowed { return false }
+    x.dispatch(mut s, ExperimentIntent {
+        kind: .Rename, experiment_id: experiment_id.clone(), title: trimmed.clone(), at: at.clone()
+    })
+}
+
+pub fn Experiments.discard(mut x: Experiments, mut s: Connection, experiment_id: str) -> bool {
+    if x.record(experiment_id) is .None { return false }
+    x.dispatch(mut s, ExperimentIntent { kind: .Remove, experiment_id: experiment_id.clone(), disposition: "delete" })
+}
+
+pub fn Experiments.release(mut x: Experiments, mut s: Connection, experiment_id: str) -> bool {
+    if x.record(experiment_id) is .None { return false }
+    x.dispatch(mut s, ExperimentIntent { kind: .Remove, experiment_id: experiment_id.clone(), disposition: "release" })
+}
+
+pub fn Experiments.create(mut x: Experiments, mut s: Connection, record: protocol.Experiment, threads: str) -> bool {
+    x.dispatch(mut s, ExperimentIntent {
+        kind: .Create, experiment_id: record.id.clone(), record: .Some(record.clone()), threads: threads.clone()
+    })
+}
+
+pub fn Experiments.cleanup(mut x: Experiments, mut s: Connection, experiment_id: str, removed: Vec<str>, at: str) -> bool {
+    if x.record(experiment_id) is .None { return false }
+    x.dispatch(mut s, ExperimentIntent {
+        kind: .Cleanup, experiment_id: experiment_id.clone(), removed: removed.clone(), at: at.clone()
+    })
+}
+
+pub fn Experiments.clear_notice(mut x: Experiments) {
+    x.notice_code = ""
+}

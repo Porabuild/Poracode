@@ -1,0 +1,253 @@
+namespace state
+
+// ── modelVisibilityGroups (3 exact 1:1 tests) ────────────────────────────────
+
+test "collectHeaderModelGroups carries every exact member id on a projected family row entry" {
+    let groups = collect_header_model_groups([
+        VisibilityGroupItem { kind: "header-provider", id: "provider:agent", hidden_models_key: "agent" }
+        VisibilityGroupItem { kind: "header-sub", id: "sub:agent:fusion", hidden_models_key: "agent" }
+        VisibilityGroupItem { kind: "model", id: "model:agent:pair-a-x", hidden_models_key: "agent", model_id: "pair-a-x", family_model_ids: ["pair-a-x", "pair-a-x-fast", "pair-a-y"] }
+        VisibilityGroupItem { kind: "model", id: "model:agent:solo", hidden_models_key: "agent", model_id: "solo" }
+    ])
+    let fusion = groups.get("sub:agent:fusion") catch { std.NotFound { .. } => [] }
+    assert fusion.len() == 2
+    assert fusion[0].hidden_models_key == "agent" && fusion[0].model_ids == ["pair-a-x", "pair-a-x-fast", "pair-a-y"]
+    assert fusion[1].hidden_models_key == "agent" && fusion[1].model_ids == ["solo"]
+    let provider = groups.get("provider:agent") catch { std.NotFound { .. } => [] }
+    assert provider.len() == 2 && provider[0].model_ids == ["pair-a-x", "pair-a-x-fast", "pair-a-y"]
+    assert provider[1].model_ids == ["solo"]
+}
+
+test "headerGroupState treats a family entry as visible while any member stays visible" {
+    let entries: Vec<VisibilityGroupEntry> = [VisibilityGroupEntry { hidden_models_key: "agent", model_ids: ["a", "b", "c"] }]
+    assert header_group_state(entries, []) == .All
+    assert header_group_state(entries, [("agent", "a"), ("agent", "b")]) == .All
+    assert header_group_state(entries, [("agent", "a"), ("agent", "b"), ("agent", "c")]) == .None
+}
+
+test "headerGroupState keeps mixed states across ordinary and family entries" {
+    let entries: Vec<VisibilityGroupEntry> = [
+        VisibilityGroupEntry { hidden_models_key: "agent", model_ids: ["a", "b"] }
+        VisibilityGroupEntry { hidden_models_key: "agent", model_ids: ["solo"] }
+    ]
+    assert header_group_state(entries, [("agent", "a"), ("agent", "b")]) == .Some
+    assert header_group_state(entries, [("agent", "a"), ("agent", "b"), ("agent", "solo")]) == .None
+    assert header_group_state(entries, [("agent", "solo")]) == .Some
+}
+
+// ── modelSurfaceLabel (7 exact 1:1 tests) ────────────────────────────────────
+
+test "modelSurfaceLabel names the surface after the runtime's declared label even for terminal surfaces" {
+    assert model_surface_label(SurfaceLabelInput {
+        agent_label: "Acme", provider_label: "Acme", presentation_mode: "terminal"
+        runtime_variant: "cli", variant_runtime_label: "CLI"
+    }) == "Acme CLI"
+}
+
+test "modelSurfaceLabel falls back to the Settings runtime slot badge when the runtime declares no label" {
+    assert model_surface_label(SurfaceLabelInput {
+        agent_label: "Acme", provider_label: "Acme", presentation_mode: "gui"
+        runtime_variant: "chat", provider_runtime_label: "ACP", show_runtime_label_in_picker: false
+        slot_badge: "Chat"
+    }) == "Acme Chat"
+}
+
+test "modelSurfaceLabel uses the picker label when the surface is not runtime-scoped" {
+    assert model_surface_label(SurfaceLabelInput {
+        agent_label: "Acme", provider_label: "Acme", presentation_mode: "gui"
+        provider_runtime_label: "SDK"
+    }) == "Acme SDK"
+}
+
+test "modelSurfaceLabel qualifies unnamed presentation surfaces with the localized mode word" {
+    assert model_surface_label(SurfaceLabelInput {
+        agent_label: "Acme", provider_label: "Acme", presentation_mode: "gui"
+    }) == "Acme Chat"
+    assert model_surface_label(SurfaceLabelInput {
+        agent_label: "Acme", provider_label: "Acme", presentation_mode: "terminal"
+    }) == "Acme Terminal"
+    assert model_surface_label(SurfaceLabelInput {
+        agent_label: "Acme", provider_label: "Acme Chat", presentation_mode: "gui"
+    }) == "Acme Chat"
+}
+
+test "modelSurfaceLabel does not repeat the SDK runtime badge in the provider name" {
+    assert model_surface_label(SurfaceLabelInput {
+        agent_label: "Acme SDK", provider_label: "Acme SDK", presentation_mode: "gui"
+        runtime_variant: "sdk", provider_runtime_label: "SDK", variant_runtime_label: "SDK"
+    }) == "Acme SDK"
+}
+
+test "modelSurfaceShortLabel strips the owning provider prefix from runtime and presentation labels" {
+    assert model_surface_short_label(SurfaceLabelInput {
+        agent_label: "Acme", provider_label: "Acme", presentation_mode: "terminal"
+        runtime_variant: "cli", variant_runtime_label: "CLI"
+    }) == "CLI"
+    assert model_surface_short_label(SurfaceLabelInput {
+        agent_label: "Acme", provider_label: "Acme", presentation_mode: "gui"
+        runtime_variant: "chat", provider_runtime_label: "ACP", show_runtime_label_in_picker: false
+        slot_badge: "Chat"
+    }) == "Chat"
+    assert model_surface_short_label(SurfaceLabelInput {
+        agent_label: "Acme", provider_label: "Acme", presentation_mode: "terminal"
+    }) == "Terminal"
+    assert model_surface_short_label(SurfaceLabelInput {
+        agent_label: "Acme", provider_label: "Acme", presentation_mode: "gui"
+    }) == "Chat"
+}
+
+test "modelSurfaceShortLabel falls back to the presentation mode when the agent label already ends with the runtime word" {
+    assert model_surface_short_label(SurfaceLabelInput {
+        agent_label: "Acme SDK", provider_label: "Acme SDK", presentation_mode: "gui"
+        provider_runtime_label: "SDK"
+    }) == "Chat"
+}
+
+// ── authHelpers (11 exact 1:1 tests) ─────────────────────────────────────────
+
+test "unsignedInteractiveRuntimes returns an installed Chat runtime that still needs provider login" {
+    let out = unsigned_interactive_runtimes(AgentAuthStatus {
+        variants: [
+            RuntimeVariantAuth { id: "cli", presentation_mode: "terminal", installed: true, auth_state: "authenticated" }
+            RuntimeVariantAuth { id: "acp", presentation_mode: "gui", installed: true, auth_state: "missing" }
+        ]
+    })
+    assert out.len() == 1 && out[0].presentation_mode == "gui"
+}
+
+test "unsignedInteractiveRuntimes ignores runtimes that do not use provider login" {
+    let out = unsigned_interactive_runtimes(AgentAuthStatus {
+        variants: [
+            RuntimeVariantAuth { id: "sdk", presentation_mode: "gui", installed: true, auth_state: "missing", auth_uses_provider_login: false }
+        ]
+    })
+    assert out.is_empty()
+}
+
+test "statusNeedsInteractiveLogin still needs login when root is signed in but Chat runtime is not" {
+    assert status_needs_interactive_login(AgentAuthStatus {
+        auth_state: "authenticated"
+        variants: [
+            RuntimeVariantAuth { id: "cli", presentation_mode: "terminal", installed: true, auth_state: "authenticated" }
+            RuntimeVariantAuth { id: "acp", presentation_mode: "gui", installed: true, auth_state: "missing" }
+        ]
+    })
+}
+
+test "statusNeedsInteractiveLogin does not need login when every installed runtime is signed in" {
+    assert !status_needs_interactive_login(AgentAuthStatus {
+        auth_state: "authenticated"
+        variants: [
+            RuntimeVariantAuth { id: "cli", presentation_mode: "terminal", installed: true, auth_state: "authenticated" }
+            RuntimeVariantAuth { id: "acp", presentation_mode: "gui", installed: true, auth_state: "authenticated" }
+        ]
+    })
+}
+
+test "statusNeedsInteractiveLogin needs login when the root auth state is missing" {
+    assert status_needs_interactive_login(AgentAuthStatus { auth_state: "missing" })
+}
+
+test "statusHasAuthenticatedLogout does not offer logout for an unsigned Chat runtime when CLI is signed in" {
+    assert !status_has_authenticated_logout(AgentAuthStatus {
+        auth_logout_supported: true
+        variants: [
+            RuntimeVariantAuth { id: "cli", presentation_mode: "terminal", installed: true, auth_state: "authenticated", auth_logout_supported: false }
+            RuntimeVariantAuth { id: "acp", presentation_mode: "gui", installed: true, auth_state: "missing", auth_logout_supported: true }
+        ]
+    }, .None)
+}
+
+test "statusHasAuthenticatedLogout offers logout once a logout-capable runtime is signed in" {
+    assert status_has_authenticated_logout(AgentAuthStatus {
+        auth_logout_supported: true
+        variants: [
+            RuntimeVariantAuth { id: "acp", presentation_mode: "gui", installed: true, auth_state: "authenticated", auth_logout_supported: true }
+        ]
+    }, .None)
+}
+
+test "statusHasAuthenticatedLogout offers logout for a signed-in status when its ACP instance can sign out" {
+    assert status_has_authenticated_logout(AgentAuthStatus { auth_state: "authenticated" }, .Some("acp-instance-1"))
+}
+
+test "statusForRuntimeVariant keeps one runtime's auth and login command off the sibling row" {
+    let cli_methods: Vec<AgentAuthMethodInfo> = [AgentAuthMethodInfo { kind: "terminal", id: "cli-login", name: "CLI login" }]
+    let acp_methods: Vec<AgentAuthMethodInfo> = [AgentAuthMethodInfo { kind: "agent", id: "oauth-personal", name: "Log in with OAuth" }]
+    let current = AgentAuthStatus {
+        auth_state: "authenticated", login_command: "tool", auth_methods: cli_methods.clone()
+        variants: [
+            RuntimeVariantAuth { id: "cli", presentation_mode: "terminal", installed: true, version: "1.1.27", auth_state: "authenticated", login_command: "tool", has_methods: true, auth_methods: move cli_methods }
+            RuntimeVariantAuth { id: "acp", presentation_mode: "gui", installed: true, version: "1.1.1", auth_state: "missing", auth_logout_supported: true, has_methods: true, auth_methods: move acp_methods }
+        ]
+    }
+    let cli = status_for_runtime_variant(current, "cli")
+    assert cli.installed && cli.auth_state == "authenticated" && cli.login_command == "tool"
+    assert cli.auth_methods.len() == 1 && cli.auth_methods[0].id == "cli-login"
+    let acp = status_for_runtime_variant(current, "acp")
+    assert acp.auth_state == "missing" && acp.login_command.is_empty()
+    assert acp.auth_methods.len() == 1 && acp.auth_methods[0].id == "oauth-personal"
+    assert status_needs_interactive_login(acp) && !status_needs_interactive_login(cli)
+}
+
+test "authRowKey keeps the plain environment key for a status that is not runtime-scoped" {
+    let plain = auth_row_key(AgentAuthStatus {})
+    let empty_variants = auth_row_key(AgentAuthStatus { variants: [] })
+    let multi_variants = auth_row_key(AgentAuthStatus {
+        variants: [
+            RuntimeVariantAuth { id: "cli", installed: true, auth_state: "authenticated" }
+            RuntimeVariantAuth { id: "acp", installed: true, auth_state: "authenticated" }
+        ]
+    })
+    assert plain == empty_variants && multi_variants == plain
+}
+
+test "authRowKey separates sibling runtime rows that share one environment" {
+    let current = AgentAuthStatus {
+        env_kind: "windows"
+        variants: [
+            RuntimeVariantAuth { id: "cli", presentation_mode: "terminal", installed: true, auth_state: "authenticated" }
+            RuntimeVariantAuth { id: "acp", presentation_mode: "gui", installed: true, auth_state: "authenticated" }
+        ]
+    }
+    let cli_key = auth_row_key(status_for_runtime_variant(current, "cli"))
+    let acp_key = auth_row_key(status_for_runtime_variant(current, "acp"))
+    assert cli_key != acp_key && cli_key == auth_row_key(status_for_runtime_variant(current, "cli"))
+}
+
+// ── useMachineScopedStatuses (3 exact 1:1 tests) ─────────────────────────────
+
+priv fn test_machine_local_statuses() -> Vec<MachineAgentStatus> {
+    [
+        MachineAgentStatus { kind: "alpha", label: "Local Alpha", env_kind: "windows" }
+        MachineAgentStatus { kind: "beta", label: "Local Beta", env_kind: "windows" }
+        MachineAgentStatus { kind: "alpha", label: "Local Alpha Ubuntu", env_kind: "wsl", env_distro: "Ubuntu" }
+        MachineAgentStatus { kind: "alpha", label: "Local Alpha Debian", env_kind: "wsl", env_distro: "Debian", auth_state: "missing" }
+    ]
+}
+
+priv fn test_machine_remote_statuses() -> Vec<MachineAgentStatus> {
+    [
+        MachineAgentStatus { kind: "alpha", label: "Host Alpha", host_id: "studio", env_kind: "windows" }
+        MachineAgentStatus { kind: "alpha", label: "Host Alpha Ubuntu", host_id: "studio", env_kind: "wsl", env_distro: "Ubuntu" }
+        MachineAgentStatus { kind: "alpha", label: "Host Alpha Debian", host_id: "studio", env_kind: "wsl", env_distro: "Debian" }
+    ]
+}
+
+test "useMachineScopedStatuses scopes a local machine to its own environment of the agent" {
+    let res = machine_scoped_statuses("alpha", MachineScopeRef {}, test_machine_local_statuses(), test_machine_remote_statuses())
+    assert res.scoped.len() == 1 && res.scoped[0].label == "Local Alpha"
+    assert res.others_needing_attention == ["local/wsl:Debian"]
+}
+
+test "useMachineScopedStatuses scopes a remote machine to the paired host's matching environment" {
+    let native = machine_scoped_statuses("alpha", MachineScopeRef { remote: true, desktop_id: "studio" }, test_machine_local_statuses(), test_machine_remote_statuses())
+    assert native.scoped.len() == 1 && native.scoped[0].label == "Host Alpha"
+    let wsl = machine_scoped_statuses("alpha", MachineScopeRef { remote: true, desktop_id: "studio", wsl_distro: "Ubuntu" }, test_machine_local_statuses(), test_machine_remote_statuses())
+    assert wsl.scoped.len() == 1 && wsl.scoped[0].label == "Host Alpha Ubuntu"
+}
+
+test "useMachineScopedStatuses keeps surfacing this device's auth problems while a remote machine is selected" {
+    let res = machine_scoped_statuses("alpha", MachineScopeRef { remote: true, desktop_id: "studio" }, test_machine_local_statuses(), test_machine_remote_statuses())
+    assert res.others_needing_attention == ["local/wsl:Debian"]
+}

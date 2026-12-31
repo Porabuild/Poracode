@@ -1,0 +1,94 @@
+namespace state
+
+/// One advisory host warning displayed outside the composer.
+pub struct TerminalFeedNotice {
+    pub source: str = ""
+    pub thread: str = ""
+    pub message: str = ""
+    pub severity: str = "warning"
+}
+
+/// Per-thread advisory notices. Only warnings explicitly marked
+/// `presentation: "notice"` become notices; unmarked warnings stay hidden.
+/// Dismissing hides by source item id until the thread surface remounts.
+pub struct TerminalFeedNotices {
+    pub items: Vec<TerminalFeedNotice> = []
+    priv dismissed: Vec<str> = []
+    priv next_id: u64 = 0
+}
+
+pub fn TerminalFeedNotices.new() -> TerminalFeedNotices { TerminalFeedNotices {} }
+
+/// Apply one runtime warning. Returns the new notice's source id when it is
+/// shown as an advisory; empty presentation or an older unmarked warning adds
+/// nothing. Consecutive identical warnings for a thread collapse into the
+/// newest source id, matching the error-dock selector.
+pub fn TerminalFeedNotices.apply_warning(
+    mut n: TerminalFeedNotices,
+    thread: str,
+    message: str,
+    presentation: str,
+) -> Option<str> {
+    if presentation != "notice" { return .None }
+    let trimmed = message.trim()
+    if trimmed.is_empty() { return .None }
+    n.next_id += 1
+    let source = "terminal-notice-${n.next_id}"
+    let last_index: Option<u64> = .None
+    for i in 0..n.items.len() {
+        if n.items[i].thread == thread { last_index = .Some(i) }
+    }
+    if last_index is .Some(index) {
+        let previous = n.items[index].clone()
+        if previous.severity == "warning" && previous.message == trimmed {
+            n.items[index].source = source.clone()
+            return .Some(source)
+        }
+    }
+    if n.items.len() >= 64 { return .None }
+    n.items.push(TerminalFeedNotice {
+        source: source.clone()
+        thread: thread.clone()
+        message: move trimmed
+    })
+    .Some(source)
+}
+
+/// A user message ends the visible error/notice block for a thread: earlier
+/// notices no longer render, while later warnings start a fresh block.
+pub fn TerminalFeedNotices.note_user_message(mut n: TerminalFeedNotices, thread: str) {
+    let kept: Vec<TerminalFeedNotice> = []
+    for item in n.items {
+        if item.thread != thread { kept.push(item.clone()) }
+    }
+    n.items = move kept
+}
+
+/// Visible warnings for one thread in arrival order.
+pub fn TerminalFeedNotices.visible(n: TerminalFeedNotices, thread: str) -> Vec<TerminalFeedNotice> {
+    let shown: Vec<TerminalFeedNotice> = []
+    for i in 0..n.items.len() {
+        let item = n.items[i].clone()
+        if item.thread == thread && item.severity == "warning" && !n.dismissed.contains(item.source) {
+            shown.push(item)
+        }
+    }
+    move shown
+}
+
+pub fn TerminalFeedNotices.visible_count(n: TerminalFeedNotices, thread: str) -> u64 {
+    n.visible(thread).len()
+}
+
+/// Dismiss one source item; repeated dismissals are idempotent.
+pub fn TerminalFeedNotices.dismiss(mut n: TerminalFeedNotices, source: str) -> bool {
+    if source.is_empty() || n.dismissed.contains(source) { return false }
+    if n.dismissed.len() >= 256 { let _ = n.dismissed.try_remove(0) }
+    n.dismissed.push(source.clone())
+    true
+}
+
+/// A fresh mount (thread switch) starts with no dismissed ids.
+pub fn TerminalFeedNotices.reset_dismissals(mut n: TerminalFeedNotices) {
+    n.dismissed.clear()
+}

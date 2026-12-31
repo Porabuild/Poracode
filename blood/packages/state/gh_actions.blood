@@ -1,0 +1,356 @@
+/// Host-bound GitHub Actions view state. Requests use the active session host
+/// and epoch, the selected project's location, and the optional account
+/// override. Every host reply is a receipt; cached projections stay bounded
+/// and are only evidence of a previous read, never authority for mutations.
+namespace state
+
+pub const GH_POLL_MS: u64 = 5000
+pub const GH_DISPATCH_TIMEOUT_MS: u64 = 30000
+pub const GH_RUNS_TTL_MS: u64 = 60000
+pub const GH_WORKFLOWS_TTL_MS: u64 = 600000
+pub const GH_DEFINITION_TTL_MS: u64 = 600000
+pub const GH_DETAIL_COMPLETED_TTL_MS: u64 = 600000
+pub const GH_DETAIL_ACTIVE_TTL_MS: u64 = 20000
+pub const GH_ACCOUNTS_TTL_MS: u64 = 300000
+
+@derive(Copy, Eq)
+pub enum GhPage { Workflows, Runs, Run }
+
+@derive(Copy, Eq)
+pub enum GhKind { Workflows, Runs, Definition, RunDetail, Accounts, Dispatch, Rerun, Cancel, Delete }
+
+pub struct GhRequest {
+    pub token: u64 = 0
+    pub kind: GhKind = .Workflows
+    pub epoch: u64 = 0
+    pub host: str = ""
+    pub project: str = ""
+    pub location: str = ""
+    pub account: Option<protocol.AccountRef> = .None
+    pub workflow: u64 = 0
+    pub run: u64 = 0
+    pub ref_name: str = ""
+    pub failed_only: bool = false
+    pub data_key: str = ""
+    pub request_key: str = ""
+}
+
+pub struct GhWorkflowCache {
+    pub key: str = ""
+    pub at: u64 = 0
+    pub workflows: Vec<protocol.Workflow> = []
+}
+
+pub struct GhRunCache {
+    pub key: str = ""
+    pub at: u64 = 0
+    pub runs: Vec<protocol.Run> = []
+}
+
+pub struct GhDefinitionCache {
+    pub key: str = ""
+    pub at: u64 = 0
+    pub definition: protocol.Definition = protocol.Definition { workflow_id: 0 }
+}
+
+pub struct GhDetailCache {
+    pub key: str = ""
+    pub at: u64 = 0
+    pub run: protocol.Run = protocol.Run {}
+}
+
+pub struct GhAccountCache {
+    pub key: str = ""
+    pub at: u64 = 0
+    pub accounts: Vec<protocol.Account> = []
+}
+
+pub struct GhPins {
+    pub project: str = ""
+    pub ids: Vec<u64> = []
+}
+
+pub struct GhAccountOverride {
+    pub project: str = ""
+    pub account: protocol.AccountRef = protocol.AccountRef { host: "", login: "" }
+}
+
+pub struct GhActions {
+    pub open: bool = false
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub project: str = ""
+    pub location: str = ""
+    pub account: Option<protocol.AccountRef> = .None
+    pub resolved_account: Option<protocol.AccountRef> = .None
+    pub accounts: Vec<protocol.Account> = []
+    pub workflows: Vec<protocol.Workflow> = []
+    pub runs: Vec<protocol.Run> = []
+    pub definition: Option<protocol.Definition> = .None
+    pub detail: Option<protocol.Run> = .None
+    pub selected_workflow: u64 = 0
+    pub selected_run: u64 = 0
+    pub definition_ref: str = ""
+    pub definition_error: str = ""
+    pub load_error: str = ""
+    pub loading_workflows: bool = false
+    pub loading_runs: bool = false
+    pub loading_definition: bool = false
+    pub loading_run: bool = false
+    pub dispatching: bool = false
+    pub pending_run: u64 = 0
+    pub delete_run: u64 = 0
+    pub run_actions: u64 = 0
+    pub workflow_menu: u64 = 0
+    pub branch_picker: bool = false
+    pub project_picker: bool = false
+    pub status_filter: protocol.StatusFilter = .All
+    pub branch_filter: str = ""
+    pub run_query: str = ""
+    pub workflow_query: str = ""
+    pub compact_page: GhPage = .Workflows
+    pub sidebar_collapsed: bool = false
+    pub user_picked_workflow: bool = false
+    pub dispatch_open: bool = false
+    pub dispatch_workflow: u64 = 0
+    pub dispatch_ref: str = ""
+    pub dispatch_default_branch: str = ""
+    pub dispatch_values: Vec<protocol.DispatchValue> = []
+    pub dispatch_missing: Vec<str> = []
+    pub dispatch_branch_open: bool = false
+    pub dispatch_choice: Option<u64> = .None
+    pub definition_revision: u64 = 0
+    pub dispatch_sync: bool = true
+    pub dispatch_seen_revision: u64 = 0
+    pub dispatch_waiting: bool = false
+    pub dispatch_known: Vec<u64> = []
+    pub dispatch_deadline: u64 = 0
+    pub detail_failed_only: bool = false
+    pub detail_expanded: Vec<u64> = []
+    pub detail_run: u64 = 0
+    pub hidden: bool = false
+    pub poll_due: u64 = 0
+    pub notice: str = ""
+    pub notice_error: bool = false
+    pub notice_id: u64 = 0
+    pub external_url: str = ""
+    pub pins: Vec<GhPins> = []
+    pub account_overrides: Vec<GhAccountOverride> = []
+    pub workflows_version: u64 = 0
+    pub runs_version: u64 = 0
+    pub definition_version: u64 = 0
+    pub detail_version: u64 = 0
+    pub active_accounts_key: str = ""
+    pub active_workflows_key: str = ""
+    pub active_runs_key: str = ""
+    pub active_definition_key: str = ""
+    pub active_detail_key: str = ""
+    pub runs_seed_key: str = ""
+    pub definition_seed_key: str = ""
+    pub detail_seed_key: str = ""
+    pub requests: Vec<GhRequest> = []
+    pub resume_reads: bool = false
+    pub workflow_cache: Vec<GhWorkflowCache> = []
+    pub run_cache: Vec<GhRunCache> = []
+    pub definition_cache: Vec<GhDefinitionCache> = []
+    pub detail_cache: Vec<GhDetailCache> = []
+    pub account_cache: Vec<GhAccountCache> = []
+}
+
+pub fn GhActions.new() -> GhActions { GhActions {} }
+
+pub fn gh_home_id(id: str) -> bool {
+    id == "__lightcode_home__" ||
+        (id.starts_with("remote:") && id.ends_with(":project:__lightcode_home__"))
+}
+
+priv fn gh_disabled_raw(raw: str) -> bool fails { std.json.Bad } {
+    let row = std.json.Cursor.new(raw)
+    let flag = row.bool_or("disabled", false)?
+    flag
+}
+
+pub fn gh_project_active(p: Project) -> bool {
+    if p.id.is_empty() || gh_home_id(p.id) { return false }
+    if !p.raw.is_empty() && p.raw.len() <= 1048576 {
+        let flag: Option<bool> = try gh_disabled_raw(p.raw)
+        if flag is .Some(value) && value { return false }
+    }
+    true
+}
+
+priv fn gh_active_index(conn: Connection, id: str) -> Option<u64> {
+    for i in 0..conn.workspace.projects.len() {
+        let p = conn.workspace.projects[i]
+        if p.id == id && gh_project_active(p) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn gh_first_active(conn: Connection) -> Option<str> {
+    for p in conn.workspace.projects {
+        if gh_project_active(p) { return .Some(p.id.clone()) }
+    }
+    .None
+}
+
+pub fn gh_scope_key(project: str, location: str, account: Option<protocol.AccountRef>) -> str {
+    let acc = if account is .Some(value) { "${value.host}\x00${value.login}" } else { "auto" }
+    "${project}\x00${location}\x00$acc"
+}
+
+pub fn gh_workflows_key(project: str, location: str, account: Option<protocol.AccountRef>) -> str {
+    "${gh_scope_key(project, location, account)}\x00workflows"
+}
+
+pub fn gh_runs_key(project: str, location: str, account: Option<protocol.AccountRef>, workflow: u64) -> str {
+    "${gh_scope_key(project, location, account)}\x00runs\x00$workflow"
+}
+
+pub fn gh_definition_key(project: str, location: str, account: Option<protocol.AccountRef>, workflow: u64, ref_name: str) -> str {
+    "${gh_scope_key(project, location, account)}\x00definition\x00$workflow\x00$ref_name"
+}
+
+pub fn gh_detail_key(project: str, location: str, account: Option<protocol.AccountRef>, run: u64) -> str {
+    "${gh_scope_key(project, location, account)}\x00run\x00$run"
+}
+
+pub fn gh_accounts_key(project: str, location: str) -> str {
+    "$project\x00$location\x00accounts"
+}
+
+priv fn gh_location_ok(location: str) -> bool {
+    if location.is_empty() || location == "null" || location.len() > 4096 { return false }
+    let parsed: Option<protocol.Location> = try protocol.location(std.json.Cursor.new(location))
+    parsed.is_some()
+}
+
+priv fn gh_account_json(account: Option<protocol.AccountRef>) -> str {
+    if account is .Some(value) {
+        return ",\"ghAccount\":{\"host\":${std.json.encode(value.host)},\"login\":${std.json.encode(value.login)}}"
+    }
+    ""
+}
+
+priv fn gh_payload(location: str, account: Option<protocol.AccountRef>, fields: str) -> str {
+    let body = "{\"projectLocation\":${location}${gh_account_json(account)}"
+    if !fields.is_empty() { body.push(fields) }
+    body.push("}")
+    move body
+}
+
+pub fn gh_failure_text(r: Receipt) -> str {
+    if !r.explanation().is_empty() {return r.explanation().to_owned()}
+    "host-error"
+}
+
+priv fn gh_is_read(kind: GhKind) -> bool {
+    match kind {
+        .Workflows | .Runs | .Definition | .RunDetail | .Accounts => true
+        _ => false
+    }
+}
+
+priv fn gh_find_pins(a: GhActions, project: str) -> Vec<u64> {
+    for row in a.pins {
+        if row.project == project { return row.ids.clone() }
+    }
+    []
+}
+
+pub fn GhActions.pinned_ids(a: GhActions) -> Vec<u64> {
+    if a.project.is_empty() { return [] }
+    gh_find_pins(a, a.project)
+}
+
+pub fn GhActions.is_pinned(a: GhActions, workflow: u64) -> bool {
+    gh_find_pins(a, a.project).contains(workflow)
+}
+
+pub fn GhActions.toggle_pin(mut a: GhActions, workflow: u64) {
+    if a.project.is_empty() || workflow == 0 { return }
+    let project = a.project.clone()
+    for i in 0..a.pins.len() {
+        if a.pins[i].project != project { continue }
+        if a.pins[i].ids.contains(workflow) {
+            a.pins[i].ids.retain { id => id != workflow }
+        } else { a.pins[i].ids.push(workflow) }
+        return
+    }
+    if a.pins.len() >= 64 { let _ = a.pins.try_remove(0) }
+    a.pins.push(GhPins { project: move project, ids: [workflow] })
+}
+
+pub fn GhActions.pins_map(a: GhActions) -> std.OrderedMap<str, Vec<u64>> {
+    let map = std.OrderedMap.new<str, Vec<u64>>()
+    for row in a.pins {
+        if row.project.is_empty() { continue }
+        map.insert(row.project.clone(), row.ids.clone())
+    }
+    move map
+}
+
+pub fn GhActions.set_pins_map(mut a: GhActions, map: std.OrderedMap<str, Vec<u64>>) {
+    let next: Vec<GhPins> = []
+    for project in map.keys() {
+        if next.len() >= 64 { break }
+        if project.is_empty() { continue }
+        let raw_ids: Vec<u64> = map.get_cloned(project.clone()) ?? []
+        let ids: Vec<u64> = []
+        for id in raw_ids {
+            if id == 0 || ids.contains(id) { continue }
+            if ids.len() >= 10000 { break }
+            ids.push(id)
+        }
+        next.push(GhPins { project: project.clone(), ids: move ids })
+    }
+    a.pins = move next
+}
+
+pub fn GhActions.set_account_override(mut a: GhActions, project: str, move account: protocol.AccountRef) {
+    if project.is_empty() || account.host.is_empty() || account.login.is_empty() { return }
+    for i in 0..a.account_overrides.len() {
+        if a.account_overrides[i].project != project { continue }
+        a.account_overrides[i].account = move account
+        return
+    }
+    if a.account_overrides.len() >= 64 { let _ = a.account_overrides.try_remove(0) }
+    a.account_overrides.push(GhAccountOverride { project: project.clone(), account: move account })
+}
+
+pub fn GhActions.clear_account_override(mut a: GhActions, project: str) {
+    a.account_overrides.retain { row => row.project != project }
+}
+
+priv fn gh_override(a: GhActions, project: str) -> Option<protocol.AccountRef> {
+    for row in a.account_overrides {
+        if row.project == project { return .Some(row.account.clone()) }
+    }
+    .None
+}
+
+pub fn GhActions.account_for(a: GhActions, conn: Connection, project: str) -> Option<protocol.AccountRef> {
+    if gh_override(a, project) is .Some(value) { return .Some(value.clone()) }
+    if gh_active_index(conn, project) is .Some(index) {
+        return protocol.project_account(conn.workspace.projects[index].raw)
+    }
+    .None
+}
+
+pub fn GhActions.effective_account(a: GhActions) -> Option<protocol.AccountRef> {
+    if a.account is .Some(value) { return .Some(value.clone()) }
+    if a.resolved_account is .Some(value) { return .Some(value.clone()) }
+    if a.accounts.len() == 1 {
+        let row = a.accounts[0]
+        return .Some(protocol.AccountRef { host: row.host.clone(), login: row.login.clone() })
+    }
+    .None
+}
+
+pub fn GhActions.account_host_ambiguous(a: GhActions) -> bool {
+    let .Some(effective) = a.effective_account() else { return false }
+    for row in a.accounts {
+        if row.login == effective.login && row.host != effective.host { return true }
+    }
+    false
+}

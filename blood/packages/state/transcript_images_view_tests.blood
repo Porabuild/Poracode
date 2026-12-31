@@ -1,0 +1,584 @@
+namespace state
+
+priv const transcript_images_view_test_png: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+priv const transcript_images_view_test_png_body: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+priv const transcript_images_view_test_webp_body: str = "UklGRi4AAABXRUJQVlA4ICIAAABwAQCdASoCAAEAAUAmJZQCdAFAAAD+/DeBV/fU6D4r4AAA"
+priv const transcript_images_view_test_webp: str = "data:image/webp;base64,UklGRi4AAABXRUJQVlA4ICIAAABwAQCdASoCAAEAAUAmJZQCdAFAAAD+/DeBV/fU6D4r4AAA"
+
+priv fn transcript_images_view_test_ref_json(path_index: u64) -> str {
+    "{\"__poracodeImageRef\":{\"threadId\":\"t1\",\"itemId\":\"i1\",\"path\":[\"images\",$path_index],\"mime\":\"image/jpeg\",\"bytes\":4096,\"width\":800,\"height\":600}}"
+}
+
+priv fn transcript_images_view_test_ref_fail(
+    ref: protocol.ImageRef,
+) -> Result<str, GalleryItemsResolveError> {
+    .Err(GalleryItemsResolveError { message: "resolver called" })
+}
+
+priv fn transcript_images_view_test_ref_pending_first(
+    ref: protocol.ImageRef,
+) -> Result<str, GalleryItemsResolveError> {
+    if ref.path == "[\"images\",0]" { .Ok("") } else { .Ok("blob:second") }
+}
+
+priv fn transcript_images_view_test_ref_first_only(
+    ref: protocol.ImageRef,
+) -> Result<str, GalleryItemsResolveError> {
+    if ref.path == "[\"images\",0]" { .Ok("") } else {
+        .Err(GalleryItemsResolveError { message: "later candidate resolved" })
+    }
+}
+
+priv fn transcript_images_view_test_ref_desktop(
+    ref: protocol.ImageRef,
+) -> Result<str, GalleryItemsResolveError> {
+    .Ok("https://desktop.test/img/${ref.item}")
+}
+
+priv fn transcript_images_view_test_ref_remote(
+    ref: protocol.ImageRef,
+) -> Result<str, GalleryItemsResolveError> {
+    .Ok("https://remote.test/img/${ref.item}")
+}
+
+priv fn transcript_images_view_test_ref_empty(
+    ref: protocol.ImageRef,
+) -> Result<str, GalleryItemsResolveError> {
+    .Ok("")
+}
+
+priv fn transcript_images_view_test_ref_later(
+    ref: protocol.ImageRef,
+) -> Result<str, GalleryItemsResolveError> {
+    .Ok("blob:later-image")
+}
+
+priv fn transcript_images_view_test_ref_hostile_fallback(
+    ref: protocol.ImageRef,
+) -> Result<str, GalleryItemsResolveError> {
+    .Ok("https://hostile.test/img/${ref.item}")
+}
+
+priv fn transcript_images_view_test_ref_hostile_fail(
+    ref: protocol.ImageRef,
+) -> Result<str, GalleryItemsResolveError> {
+    .Err(GalleryItemsResolveError { message: "hostile fallback consulted" })
+}
+
+priv fn transcript_images_view_test_hostile_options(
+    pending: bool,
+) -> TranscriptImagesViewOptions {
+    TranscriptImagesViewOptions {
+        pending_as_placeholder: pending,
+        fallback_ref_url: .Some(transcript_images_view_test_ref_hostile_fail),
+    }
+}
+
+priv fn transcript_images_view_test_hostile_url_options(
+    pending: bool,
+) -> TranscriptImagesViewOptions {
+    TranscriptImagesViewOptions {
+        pending_as_placeholder: pending,
+        fallback_ref_url: .Some(transcript_images_view_test_ref_hostile_fallback),
+    }
+}
+
+priv fn transcript_images_view_test_global_empty_options() -> TranscriptImagesViewOptions {
+    TranscriptImagesViewOptions {
+        pending_as_placeholder: true,
+        fallback_ref_url: .Some(transcript_images_view_test_ref_empty),
+    }
+}
+
+test "resolves every tool image while the transcript card keeps its first image" {
+    let first = transcript_images_view_test_png
+    let second = transcript_images_view_test_webp
+    let payload = "{\"images\":[\"$first\",\"$second\"]}"
+    let card = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+    )?
+    let .Some(source) = card else {
+        assert false
+        return
+    }
+    assert source.src == first
+    let sources = transcript_images_resolve_view_sources(
+        .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+    )?
+    let srcs: Vec<str> = []
+    for entry in sources { srcs.push(entry.src.clone()) }
+    assert srcs == [first, second]
+}
+
+test "keeps the card's unresolved first reference without resolving later candidates" {
+    let ref0 = transcript_images_view_test_ref_json(0)
+    let ref1 = transcript_images_view_test_ref_json(1)
+    let payload = "{\"images\":[$ref0,$ref1]}"
+    let card = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .Some(transcript_images_view_test_ref_first_only),
+        TranscriptImagesViewOptions {},
+    )?
+    assert card.is_none()
+    let sources = transcript_images_resolve_view_sources(
+        .Some(payload.clone()), .Some(transcript_images_view_test_ref_pending_first),
+        TranscriptImagesViewOptions {},
+    )?
+    assert sources.len() == 1 && sources[0].src == "blob:second"
+}
+
+test "does not promote external URLs or errored tool images in plural resolution" {
+    let external = transcript_images_resolve_view_sources(
+        .Some("{\"images\":[\"https://example.test/image.png\",\"file:///secret.png\"]}"),
+        .None, TranscriptImagesViewOptions {},
+    )?
+    assert external.is_empty()
+    let errored = "{\"status\":\"error\",\"images\":[\"${transcript_images_view_test_png}\"]}"
+    let errored_sources = transcript_images_resolve_view_sources(
+        .Some(errored), .None, TranscriptImagesViewOptions {},
+    )?
+    assert errored_sources.is_empty()
+}
+
+test "resolves raw base64 PNG from a string result into a data URL" {
+    let payload = "{\"name\":\"imageGeneration\",\"status\":\"success\",\"result\":\"${transcript_images_view_test_png_body}\",\"args\":{\"prompt\":\"A red square\"}}"
+    let source = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.src == transcript_images_view_test_png
+    assert value.mime == "image/png" && value.extension == "png"
+    assert value.file_name == "a-red-square.png" && value.alt == "A red square"
+    assert value.width == .Some(1) && value.height == .Some(1)
+}
+
+test "prefers payload.images (the provider-agnostic channel) over result" {
+    let payload = "{\"name\":\"generate_image\",\"status\":\"success\",\"result\":\"Generated an image of a red square.\",\"images\":[\"${transcript_images_view_test_png}\"]}"
+    let source = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.src == transcript_images_view_test_png
+    assert value.mime == "image/png"
+    assert value.width == .Some(1) && value.height == .Some(1)
+}
+
+test "passes through an existing data: URL result" {
+    let data_url = transcript_images_view_test_png
+    let payload = "{\"name\":\"imageGeneration\",\"result\":\"$data_url\"}"
+    let source = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.src == data_url && value.mime == "image/png"
+    assert value.width == .Some(1) && value.height == .Some(1)
+}
+
+test "strips whitespace/newlines from chunked base64" {
+    let body = transcript_images_view_test_png_body
+    let head = body[0..20].clone()
+    let tail = body[20..].clone()
+    let chunked = "$head\n$tail"
+    let payload = "{\"name\":\"imageGeneration\",\"result\":${std.json.encode(chunked)}}"
+    let source = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.src == transcript_images_view_test_png
+}
+
+test "reads base64 from an object result field (b64_json)" {
+    let payload = "{\"name\":\"imageGeneration\",\"result\":{\"b64_json\":\"${transcript_images_view_test_png_body}\"}}"
+    let source = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.src == transcript_images_view_test_png
+}
+
+test "reads an image entry out of a result array" {
+    let payload = "{\"name\":\"imageGeneration\",\"result\":{\"data\":[{\"b64_json\":\"${transcript_images_view_test_png_body}\"}]}}"
+    let source = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.src == transcript_images_view_test_png
+}
+
+test "detects a JPEG magic prefix" {
+    let payload = "{\"name\":\"imageGeneration\",\"result\":\"/9j/4AAQSkZJRgABAQAAAQABAAD\"}"
+    let source = transcript_images_resolve_view_source(
+        .Some(payload), .None, TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.mime == "image/jpeg" && value.extension == "jpg"
+}
+
+test "repairs a URL-safe body inside a data: URL result" {
+    let body = transcript_images_view_test_png_body
+    let url_safe = body.replace("+", "-").replace("/", "_").replace("=", "")
+    let payload = "{\"name\":\"imageGeneration\",\"images\":[\"data:image/png;base64,$url_safe\"]}"
+    let source = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.src == transcript_images_view_test_png
+    assert value.width == .Some(1) && value.height == .Some(1)
+}
+
+test "corrects a mislabelled format so the download name matches the pixels" {
+    let payload = "{\"name\":\"imageGeneration\",\"args\":{\"prompt\":\"A red square\"},\"images\":[\"data:image/png;base64,${transcript_images_view_test_webp_body}\"]}"
+    let source = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.mime == "image/webp" && value.file_name == "a-red-square.webp"
+}
+
+test "falls back to the accordion for an inline payload that is not an image" {
+    for images in [
+        "[\"data:image/png;base64,\"]",
+        "[\"data:image/png;base64,   \"]",
+    ] {
+        let payload = "{\"status\":\"success\",\"images\":$images}"
+        let source = transcript_images_resolve_view_source(
+            .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+        )?
+        assert source.is_none()
+        assert !transcript_images_image_view_renders_inline(.Some(payload.clone()), [])
+    }
+}
+
+test "still renders a body padded with heavy whitespace" {
+    let spaces = " ".repeat(100000u64)
+    let payload = "{\"status\":\"success\",\"images\":[\"data:image/png;base64,$spaces${transcript_images_view_test_png_body}\"]}"
+    assert transcript_images_image_view_renders_inline(.Some(payload.clone()), [])
+    let source = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.width == .Some(1)
+}
+
+test "does NOT render agent-supplied URLs or file paths (inline-only, no outbound requests)" {
+    let payloads: Vec<str> = [
+        "{\"name\":\"imageGeneration\",\"result\":\"https://attacker.example/p.png\"}",
+        "{\"name\":\"imageGeneration\",\"result\":\"file:///C:/secret.png\"}",
+        "{\"name\":\"imageGeneration\",\"result\":{\"url\":\"poracode-local://local/C:/Users/me/secret.png\"}}",
+        "{\"name\":\"ViewImage\",\"args\":{\"path\":\"/tmp/pic.png\"}}",
+    ]
+    for payload in payloads {
+        let source = transcript_images_resolve_view_source(
+            .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+        )?
+        assert source.is_none()
+    }
+}
+
+test "returns null for non-image text results" {
+    let text_choice = "{\"name\":\"imageGeneration\",\"result\":\"Here is your image description.\"}"
+    let text_source = transcript_images_resolve_view_source(
+        .Some(text_choice), .None, TranscriptImagesViewOptions {},
+    )?
+    assert text_source.is_none()
+    let running = transcript_images_resolve_view_source(
+        .Some("{\"name\":\"imageGeneration\",\"status\":\"running\"}"),
+        .None, TranscriptImagesViewOptions {},
+    )?
+    assert running.is_none()
+    let missing = transcript_images_resolve_view_source(
+        .None, .None, TranscriptImagesViewOptions {},
+    )?
+    assert missing.is_none()
+}
+
+test "falls back to a generic filename/alt when no prompt is present" {
+    let payload = "{\"name\":\"imageGeneration\",\"result\":\"${transcript_images_view_test_png_body}\"}"
+    let source = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.alt == "Generated image" && value.file_name == "generated-image.png"
+}
+
+test "builds a source from a canonical assistant-message image block" {
+    let block = "{\"dataUrl\":\"${transcript_images_view_test_png}\",\"mimeType\":\"image/png\",\"name\":\"diagram\"}"
+    let source = transcript_images_view_source_from_image_block(
+        block, .None, TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.src == transcript_images_view_test_png && value.mime == "image/png"
+    assert value.alt == "diagram" && value.file_name == "diagram.png"
+    assert value.width == .Some(1) && value.height == .Some(1)
+}
+
+test "returns null for a non-image / missing data URL" {
+    for block in [
+        "{\"dataUrl\":\"https://example.com/x.png\"}",
+        "{\"dataUrl\":\"\"}",
+        "{}",
+    ] {
+        let source = transcript_images_view_source_from_image_block(
+            block, .None, TranscriptImagesViewOptions {},
+        )?
+        assert source.is_none()
+    }
+}
+
+test "is true only for a non-errored payload that carries a renderable image" {
+    let plain = "{\"name\":\"imageGeneration\",\"result\":\"${transcript_images_view_test_png_body}\"}"
+    assert transcript_images_image_view_renders_inline(.Some(plain), [])
+    let success = "{\"name\":\"imageGeneration\",\"status\":\"success\",\"result\":\"${transcript_images_view_test_png_body}\"}"
+    assert transcript_images_image_view_renders_inline(.Some(success), [])
+}
+
+test "is false when the tool errored even if a renderable image is present" {
+    let errored = "{\"name\":\"imageGeneration\",\"status\":\"error\",\"result\":\"${transcript_images_view_test_png_body}\"}"
+    assert !transcript_images_image_view_renders_inline(.Some(errored), [])
+}
+
+test "preserves candidate order when projection leaves a small image inline" {
+    let ref = transcript_images_view_test_ref_json(0)
+    let inline_first = "{\"status\":\"success\",\"images\":[\"${transcript_images_view_test_png}\",$ref]}"
+    let first = transcript_images_resolve_view_source(
+        .Some(inline_first), .Some(transcript_images_view_test_ref_fail),
+        TranscriptImagesViewOptions {},
+    )?
+    let .Some(first_value) = first else {
+        assert false
+        return
+    }
+    assert first_value.src == transcript_images_view_test_png
+    let ref_first = "{\"status\":\"success\",\"images\":[$ref,\"${transcript_images_view_test_png}\"]}"
+    let second = transcript_images_resolve_view_source(
+        .Some(ref_first), .Some(transcript_images_view_test_ref_later),
+        TranscriptImagesViewOptions {},
+    )?
+    let .Some(second_value) = second else {
+        assert false
+        return
+    }
+    assert second_value.src == "blob:later-image"
+}
+
+test "resolves a reference through the installed resolver" {
+    let ref = transcript_images_view_test_ref_json(0)
+    let payload = "{\"name\":\"imageView\",\"status\":\"success\",\"images\":[$ref],\"args\":{\"prompt\":\"a cat\"}}"
+    let options = TranscriptImagesViewOptions {
+        fallback_ref_url: .Some(transcript_images_view_test_ref_desktop),
+    }
+    let source = transcript_images_resolve_view_source(.Some(payload.clone()), .None, options)?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.src == "https://desktop.test/img/i1"
+    assert value.mime == "image/jpeg" && value.extension == "jpg"
+    assert value.alt == "a cat" && value.file_name == "a-cat.jpg"
+    assert value.width == .Some(800) && value.height == .Some(600)
+}
+
+test "resolves a reference through the current remote pane" {
+    let ref = transcript_images_view_test_ref_json(0)
+    let payload = "{\"status\":\"success\",\"images\":[$ref]}"
+    let source = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .Some(transcript_images_view_test_ref_remote),
+        TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.src == "https://remote.test/img/i1"
+}
+
+test "resolves a referenced assistant image block through the current remote pane" {
+    let ref = transcript_images_view_test_ref_json(0)
+    let block = "{\"dataUrl\":$ref,\"name\":\"result\"}"
+    let source = transcript_images_view_source_from_image_block(
+        block, .Some(transcript_images_view_test_ref_remote),
+        TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.src == "https://remote.test/img/i1" && value.alt == "result"
+    assert value.width == .Some(800) && value.height == .Some(600)
+}
+
+test "groups as an inline image so the timeline does not demote the row" {
+    let ref = transcript_images_view_test_ref_json(0)
+    let payload = "{\"status\":\"success\",\"images\":[$ref]}"
+    assert transcript_images_image_view_renders_inline(.Some(payload.clone()), [])
+}
+
+test "falls back to the accordion when nothing can resolve the reference" {
+    let ref = transcript_images_view_test_ref_json(0)
+    let payload = "{\"status\":\"success\",\"images\":[$ref]}"
+    let unresolved = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .None, TranscriptImagesViewOptions {},
+    )?
+    assert unresolved.is_none()
+    let empty = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .Some(transcript_images_view_test_ref_empty),
+        TranscriptImagesViewOptions {},
+    )?
+    assert empty.is_none()
+}
+
+test "shows the accordion for an errored payload even with a reference" {
+    let ref = transcript_images_view_test_ref_json(0)
+    let payload = "{\"status\":\"error\",\"images\":[$ref]}"
+    assert !transcript_images_image_view_renders_inline(.Some(payload.clone()), [])
+    let source = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .Some(transcript_images_view_test_ref_desktop),
+        TranscriptImagesViewOptions {},
+    )?
+    assert source.is_none()
+}
+
+test "still renders payloads that kept their inline bytes" {
+    let payload = "{\"result\":\"${transcript_images_view_test_png_body}\"}"
+    let source = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .Some(transcript_images_view_test_ref_desktop),
+        TranscriptImagesViewOptions {},
+    )?
+    let .Some(value) = source else {
+        assert false
+        return
+    }
+    assert value.src.contains("data:image/png;base64,")
+}
+
+test "pending placeholders require the per-record resolver and never consult a hostile fallback" {
+    let ref = transcript_images_view_test_ref_json(0)
+    let payload = "{\"status\":\"success\",\"images\":[$ref]}"
+    let block = "{\"dataUrl\":$ref,\"name\":\"result\"}"
+    let single = transcript_images_resolve_view_source(
+        .Some(payload.clone()),
+        .Some(transcript_images_view_test_ref_empty),
+        transcript_images_view_test_hostile_options(true),
+    )?
+    let .Some(single_value) = single else {
+        assert false
+        return
+    }
+    assert single_value.src == "" && single_value.pending
+    assert single_value.remote_ref.is_some()
+    let plural = transcript_images_resolve_view_sources(
+        .Some(payload.clone()),
+        .Some(transcript_images_view_test_ref_empty),
+        transcript_images_view_test_hostile_options(true),
+    )?
+    assert plural.len() == 1 && plural[0].src == "" && plural[0].pending
+    let block_source = transcript_images_view_source_from_image_block(
+        block.clone(),
+        .Some(transcript_images_view_test_ref_empty),
+        transcript_images_view_test_hostile_options(true),
+    )?
+    let .Some(block_value) = block_source else {
+        assert false
+        return
+    }
+    assert block_value.src == "" && block_value.pending
+    let without_pending = transcript_images_resolve_view_source(
+        .Some(payload.clone()),
+        .Some(transcript_images_view_test_ref_empty),
+        transcript_images_view_test_hostile_options(false),
+    )?
+    assert without_pending.is_none()
+    let plural_without_pending = transcript_images_resolve_view_sources(
+        .Some(payload.clone()),
+        .Some(transcript_images_view_test_ref_empty),
+        transcript_images_view_test_hostile_options(false),
+    )?
+    assert plural_without_pending.is_empty()
+    let block_without_pending = transcript_images_view_source_from_image_block(
+        block.clone(),
+        .Some(transcript_images_view_test_ref_empty),
+        transcript_images_view_test_hostile_options(false),
+    )?
+    assert block_without_pending.is_none()
+    let hostile_single = transcript_images_resolve_view_source(
+        .Some(payload.clone()),
+        .Some(transcript_images_view_test_ref_empty),
+        transcript_images_view_test_hostile_url_options(true),
+    )?
+    let .Some(hostile_single_value) = hostile_single else {
+        assert false
+        return
+    }
+    assert hostile_single_value.src == "" && hostile_single_value.pending
+    let hostile_plural = transcript_images_resolve_view_sources(
+        .Some(payload.clone()),
+        .Some(transcript_images_view_test_ref_empty),
+        transcript_images_view_test_hostile_url_options(true),
+    )?
+    assert hostile_plural.len() == 1 && hostile_plural[0].src == "" && hostile_plural[0].pending
+    let hostile_block = transcript_images_view_source_from_image_block(
+        block,
+        .Some(transcript_images_view_test_ref_empty),
+        transcript_images_view_test_hostile_url_options(true),
+    )?
+    let .Some(hostile_block_value) = hostile_block else {
+        assert false
+        return
+    }
+    assert hostile_block_value.src == "" && hostile_block_value.pending
+}
+
+test "a global resolver returning empty stays inert even with pending placeholders" {
+    let ref = transcript_images_view_test_ref_json(0)
+    let payload = "{\"status\":\"success\",\"images\":[$ref]}"
+    let block = "{\"dataUrl\":$ref,\"name\":\"result\"}"
+    let single = transcript_images_resolve_view_source(
+        .Some(payload.clone()), .None,
+        transcript_images_view_test_global_empty_options(),
+    )?
+    assert single.is_none()
+    let plural = transcript_images_resolve_view_sources(
+        .Some(payload.clone()), .None,
+        transcript_images_view_test_global_empty_options(),
+    )?
+    assert plural.is_empty()
+    let block_source = transcript_images_view_source_from_image_block(
+        block, .None, transcript_images_view_test_global_empty_options(),
+    )?
+    assert block_source.is_none()
+}

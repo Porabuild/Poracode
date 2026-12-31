@@ -1,0 +1,232 @@
+namespace state
+
+/// Result of preparing a terminal feed connection: one socket ticket and the
+/// capability verdict negotiated for that connection only.
+pub struct TerminalFeedPrepared {
+    pub ticket: str = ""
+    pub capabilities: protocol.TerminalFeedCapabilities = protocol.TerminalFeedCapabilities {}
+}
+
+/// One reconnect/initial handshake. A reconnect pass no initial descriptor and
+/// validates a fresh environment in parallel with the ticket; the initial pass
+/// reuses the descriptor it just fetched so it does not repeat the request.
+pub struct TerminalFeedHandshake {
+    pub has_ticket: bool = false
+    pub has_environment: bool = false
+    pub needs_environment: bool = true
+    pub reuse_initial: bool = false
+    pub initial: protocol.TerminalFeedCapabilities = protocol.TerminalFeedCapabilities {}
+    pub ticket: str = ""
+    pub environment: protocol.TerminalFeedCapabilities = protocol.TerminalFeedCapabilities {}
+}
+
+pub fn terminal_feed_handshake(
+    has_initial: bool,
+    initial: protocol.TerminalFeedCapabilities,
+) -> TerminalFeedHandshake {
+    TerminalFeedHandshake {
+        needs_environment: !has_initial
+        reuse_initial: has_initial
+        initial
+    }
+}
+
+/// The ticket request is always bounded by the socket connect deadline.
+pub fn TerminalFeedHandshake.ticket_timeout_ms(h: TerminalFeedHandshake) -> u64 {
+    protocol.TERMINAL_FEED_CONNECT_TIMEOUT_MS
+}
+
+/// The environment read shares the connect deadline. A reused initial
+/// descriptor needs no read (0 means no request).
+pub fn TerminalFeedHandshake.environment_timeout_ms(h: TerminalFeedHandshake) -> u64 {
+    if h.needs_environment { protocol.TERMINAL_FEED_CONNECT_TIMEOUT_MS } else { 0 }
+}
+
+pub fn TerminalFeedHandshake.ready(h: TerminalFeedHandshake) -> bool {
+    h.has_ticket && (!h.needs_environment || h.has_environment)
+}
+
+/// Record the ticket response once; a duplicate or empty ticket changes nothing.
+pub fn TerminalFeedHandshake.supply_ticket(mut h: TerminalFeedHandshake, ticket: str) -> bool {
+    if h.has_ticket || ticket.is_empty() { return false }
+    h.ticket = ticket.clone()
+    h.has_ticket = true
+    true
+}
+
+/// Record the fresh environment response only when this attempt reads one.
+pub fn TerminalFeedHandshake.supply_environment(
+    mut h: TerminalFeedHandshake,
+    capabilities: protocol.TerminalFeedCapabilities,
+) -> bool {
+    if !h.needs_environment || h.has_environment { return false }
+    h.environment = capabilities
+    h.has_environment = true
+    true
+}
+
+/// Complete only after every required response arrived. Reconnect validation
+/// never reuses a previous connection's capabilities.
+pub fn TerminalFeedHandshake.result(h: TerminalFeedHandshake) -> Option<TerminalFeedPrepared> {
+    if !h.ready() { return .None }
+    let capabilities = if h.needs_environment { h.environment } else { h.initial }
+    .Some(TerminalFeedPrepared { ticket: h.ticket.clone(), capabilities })
+}
+
+/// Per-socket sender and capability identity. Capacity is one sender per
+/// socket; `sender` is a stable non-zero identity reused across activations.
+pub struct TerminalFeedConnectionEntry {
+    pub desktop: str = ""
+    pub socket: u64 = 0
+    pub state: u8 = 1
+    pub remembered: bool = false
+    pub stale: bool = false
+    pub has_send: bool = true
+    pub sender: u64 = 0
+    pub capabilities: protocol.TerminalFeedCapabilities = protocol.TerminalFeedCapabilities {}
+}
+
+/// Result of activating a remembered socket. `installed` is false until the
+/// socket is open; `sender` is stable for that socket once created.
+@derive(Copy)
+pub struct TerminalFeedInstall {
+    pub installed: bool = false
+    pub sender: u64 = 0
+    pub capabilities: protocol.TerminalFeedCapabilities = protocol.TerminalFeedCapabilities {}
+}
+
+/// Outgoing terminal feed message. Production sends `payload` over the socket
+/// identified by desktop and handle.
+pub struct TerminalFeedSend {
+    pub desktop: str = ""
+    pub socket: u64 = 0
+    pub sender: u64 = 0
+    pub payload: str = ""
+}
+
+/// Connection-local terminal feed socket registry. Reusing a socket keeps one
+/// sender identity so an ordinary thread switch is not a reconnect; closing,
+/// stale, or non-open sockets reject writes without touching the transport.
+pub struct TerminalFeedConnections {
+    priv entries: Vec<TerminalFeedConnectionEntry> = []
+    priv next_sender: u64 = 0
+}
+
+pub fn TerminalFeedConnections.new() -> TerminalFeedConnections { TerminalFeedConnections {} }
+
+priv fn terminal_feed_entry_index(c: TerminalFeedConnections, desktop: str, socket: u64) -> Option<u64> {
+    for i in 0..c.entries.len() {
+        if c.entries[i].desktop == desktop && c.entries[i].socket == socket { return .Some(i) }
+    }
+    .None
+}
+
+/// Remember a socket's negotiated capabilities. A fresh remember is a new
+/// socket lifetime and clears any sender identity from a previous one.
+pub fn TerminalFeedConnections.remember(
+    mut c: TerminalFeedConnections,
+    desktop: str,
+    socket: u64,
+    capabilities: protocol.TerminalFeedCapabilities,
+) -> bool {
+    if socket == 0 || desktop.is_empty() { return false }
+    let entry = TerminalFeedConnectionEntry {
+        desktop: desktop.clone(), socket, remembered: true, capabilities
+    }
+    if terminal_feed_entry_index(c, desktop, socket) is .Some(i) {
+        c.entries[i] = move entry
+    } else {
+        if c.entries.len() >= 64 { return false }
+        c.entries.push(move entry)
+    }
+    true
+}
+
+/// Activate a remembered socket once it is open. Connecting/closing sockets do
+/// not install. Repeated activations return the same sender and capabilities.
+pub fn TerminalFeedConnections.activate(
+    mut c: TerminalFeedConnections,
+    desktop: str,
+    socket: u64,
+) -> TerminalFeedInstall {
+    let .Some(i) = terminal_feed_entry_index(c, desktop, socket) else { return TerminalFeedInstall {} }
+    if !c.entries[i].remembered || c.entries[i].state != 1 { return TerminalFeedInstall {} }
+    if c.entries[i].sender == 0 {
+        c.next_sender += 1
+        c.entries[i].sender = c.next_sender
+    }
+    TerminalFeedInstall {
+        installed: true
+        sender: c.entries[i].sender
+        capabilities: c.entries[i].capabilities
+    }
+}
+
+/// Send a pre-encoded message only while the remembered socket is current,
+/// open, willing to send, and already activated with a sender identity.
+pub fn TerminalFeedConnections.send(
+    c: TerminalFeedConnections,
+    desktop: str,
+    socket: u64,
+    payload: str,
+) -> Option<TerminalFeedSend> {
+    let .Some(i) = terminal_feed_entry_index(c, desktop, socket) else { return .None }
+    let e = c.entries[i]
+    if !e.remembered || e.stale || !e.has_send || e.state != 1 || e.sender == 0 { return .None }
+    .Some(TerminalFeedSend {
+        desktop: desktop.clone(), socket, sender: e.sender, payload: payload.clone()
+    })
+}
+
+/// Send negotiated low-latency terminal input; unavailable on a v1-only host
+/// or a stale/closing socket.
+pub fn TerminalFeedConnections.send_input(
+    c: TerminalFeedConnections,
+    desktop: str,
+    socket: u64,
+    id: str,
+    data: str,
+) -> Option<TerminalFeedSend> {
+    let .Some(i) = terminal_feed_entry_index(c, desktop, socket) else { return .None }
+    if !c.entries[i].capabilities.terminal_input { return .None }
+    let payload = "{\"type\":\"terminal-input\",\"id\":${std.json.encode(id)},\"data\":${std.json.encode(data)}}"
+    TerminalFeedConnections.send(c, desktop, socket, payload)
+}
+
+pub fn TerminalFeedConnections.supports_input(c: TerminalFeedConnections, desktop: str, socket: u64) -> bool {
+    let .Some(i) = terminal_feed_entry_index(c, desktop, socket) else { return false }
+    c.entries[i].capabilities.terminal_input
+}
+
+/// The socket-level `isCurrent` check turned false (session moved on).
+pub fn TerminalFeedConnections.mark_stale(mut c: TerminalFeedConnections, desktop: str, socket: u64) {
+    if terminal_feed_entry_index(c, desktop, socket) is .Some(i) { c.entries[i].stale = true }
+}
+
+/// Update a socket lifecycle state: 0 connecting, 1 open, 2 closing, 3 closed.
+pub fn TerminalFeedConnections.set_state(
+    mut c: TerminalFeedConnections,
+    desktop: str,
+    socket: u64,
+    state: u8,
+) {
+    if terminal_feed_entry_index(c, desktop, socket) is .Some(i) { c.entries[i].state = state }
+}
+
+pub fn TerminalFeedConnections.set_has_send(
+    mut c: TerminalFeedConnections,
+    desktop: str,
+    socket: u64,
+    has_send: bool,
+) {
+    if terminal_feed_entry_index(c, desktop, socket) is .Some(i) { c.entries[i].has_send = has_send }
+}
+
+/// Release a closed socket's entry; late frames are rejected afterwards.
+pub fn TerminalFeedConnections.forget(mut c: TerminalFeedConnections, desktop: str, socket: u64) -> bool {
+    if terminal_feed_entry_index(c, desktop, socket) is .Some(i) {
+        let _ = c.entries.try_remove(i)
+        return true
+    }
+    false
+}

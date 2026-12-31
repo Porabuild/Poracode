@@ -1,0 +1,387 @@
+/// Shared edit context-menu state, overlay view, and non-DOM effect routing.
+/// Desktop and browser adapters execute DOM, clipboard, and OS-link effects.
+namespace ui_app
+
+pub enum EditMenuEvent {
+    Open { input: protocol.EditContextInput }
+    Choose { id: str }
+    Move { step: MenuMove }
+    Close
+}
+
+priv const EDIT_MENU_WIDTH: f32 = 248.0
+
+pub fn Model.edit_menu_owner(s: Model) -> state.EditActionsOwner {
+    state.EditActionsOwner {
+        host: s.connection.host_id.clone(),
+        endpoint: s.connection.endpoint.clone(),
+        nonce: s.connection.nonce.clone(),
+        epoch: s.connection.epoch,
+    }
+}
+
+pub fn Model.edit_menu_capabilities(s: Model) -> protocol.EditClientCapabilities {
+    protocol.EditClientCapabilities {
+        has_bridge: true,
+        browser_client: s.surface == .Browser,
+        native_shell: s.surface == .Desktop,
+        native_browser_web_contents: false,
+        bridge_show_emoji_panel: false,
+        bridge_open_external: s.surface == .Browser,
+        bridge_open_external_native: s.surface == .Desktop,
+    }
+}
+
+pub fn Model.edit_menu_open(s: Model) -> bool {
+    let sess = s.edit_menu.view()
+    let .Some(req) = sess.request else { return false }
+    !req.entries.is_empty() &&
+        state.edit_actions_owner_valid(sess.owner) &&
+        state.edit_actions_owner_matches(sess.owner, s.edit_menu_owner())
+}
+
+pub fn Model.close_edit_menu(mut s: Model) {
+    let sess = s.edit_menu.view_of_mut()
+    sess[0].request = .None
+    sess[0].live = .None
+}
+
+priv fn Model.edit_menu_threads(s: Model) -> Vec<protocol.EditThreadInfo> {
+    let out: Vec<protocol.EditThreadInfo> = []
+    for row in s.connection.workspace.threads {
+        out.push(protocol.EditThreadInfo {
+            id: row.id.clone(),
+            presentation_mode: row.presentation.clone(),
+            side_chat_openable: s.side_chat_available_for(row.id),
+        })
+    }
+    move out
+}
+
+/// Validates owner binding, overrides spoofable capabilities/thread flags with
+/// authoritative model state, and closes competing menus when opening succeeds.
+pub fn Model.open_edit_menu(mut s: Model, move input: protocol.EditContextInput) -> bool {
+    let owner = s.edit_menu_owner()
+    let prepared = input
+    if prepared.platform.is_empty() || prepared.platform == "unknown" {
+        prepared.platform = s.platform.clone()
+    }
+    prepared.capabilities = s.edit_menu_capabilities()
+    prepared.threads = s.edit_menu_threads()
+    let opened = false
+    {
+        let sess = s.edit_menu.view_of_mut()
+        if !state.edit_actions_bind(mut sess[0], owner) { return false }
+        opened = state.edit_actions_open(mut sess[0], prepared)
+    }
+    if !opened { return false }
+    s.close_context_menu()
+    s.composer.menu = .Closed
+    s.project_context = ProjectContext {}
+    true
+}
+
+priv struct EditMenuSideChatRequest {
+    ticket: u64
+    thread_id: str
+    text: str
+}
+
+priv struct EditMenuPair {
+    first: str
+    second: str
+}
+
+priv fn Model.edit_menu_drain_toasts(mut s: Model) {
+    let toasts: Vec<str> = []
+    {
+        let sess = s.edit_menu.view_of_mut()
+        let notices = state.edit_actions_take_notices(mut sess[0])
+        for notice in notices {
+            if !notice.text.is_empty() { toasts.push(notice.text.clone()) }
+        }
+        let keep: Vec<state.EditActionEffect> = []
+        let taken = state.edit_actions_take_effects(mut sess[0])
+        for effect in move taken {
+            match move effect {
+                .ToastDanger { message } => {
+                    if !message.is_empty() { toasts.push(move message) }
+                }
+                other => keep.push(move other)
+            }
+        }
+        sess[0].effects = move keep
+    }
+    for message in toasts {
+        s.command_feedback = s.catalog.text(message).to_owned()
+    }
+}
+
+/// Routes app-owned effects to live Model owners while leaving DOM, clipboard
+/// reads, and system-browser opens in `s.edit_menu.effects` for the active shell.
+pub fn Model.edit_menu_route_effects(mut s: Model, mut cmds: ui.Cmds<Msg>) {
+    let side_requests: Vec<EditMenuSideChatRequest> = []
+    let enqueue_items: Vec<EditMenuPair> = []
+    let focus_threads: Vec<str> = []
+    let review_items: Vec<EditMenuPair> = []
+    let clipboard_writes: Vec<str> = []
+    let browser = s.surface == .Browser
+    {
+        let sess = s.edit_menu.view_of_mut()
+        let effects = state.edit_actions_take_effects(mut sess[0])
+        let deferred: Vec<state.EditActionEffect> = []
+        for effect in move effects {
+            match move effect {
+                .AddSelectionToSideChat { ticket, thread_id, text } => {
+                    side_requests.push(EditMenuSideChatRequest { ticket, thread_id, text })
+                }
+                .EnqueueComposer { thread_id, text } => {
+                    let _ = sess[0].inbox.drain(thread_id)
+                    enqueue_items.push(EditMenuPair { first: thread_id, second: text })
+                }
+                .FocusComposer { thread_id } => {
+                    focus_threads.push(thread_id)
+                }
+                .OpenReviewPullRequest { url, thread_id } => {
+                    review_items.push(EditMenuPair { first: url, second: thread_id })
+                }
+                .WriteClipboard { text } => {
+                    if browser {
+                        deferred.push(state.EditActionEffect.WriteClipboard { text })
+                    } else {
+                        clipboard_writes.push(text)
+                    }
+                }
+                other => {
+                    deferred.push(move other)
+                }
+            }
+        }
+        sess[0].effects = move deferred
+    }
+    for item in enqueue_items {
+        s.composer.inbox.enqueue(item.first, [protocol.side_chat_selection(item.second)])
+    }
+    for thread_id in focus_threads {
+        if s.connection.timeline.thread == thread_id {
+            cmds.focus(s.prompt_id())
+        }
+    }
+    for item in review_items {
+        if s.connection.phase == .Live && s.connection.timeline.thread == item.second &&
+            (item.first.is_empty() || protocol.edit_actions_url_http(item.first)) {
+            s.open_pullreq()
+        }
+    }
+    for text in clipboard_writes {
+        s.selection.offer("edit-menu", .None, text.clone())
+    }
+    s.edit_menu_drain_toasts()
+    for req in side_requests {
+        let error = ""
+        if s.connection.timeline.thread != req.thread_id ||
+            !s.side_chat_available_for(req.thread_id) {
+            error = s.catalog.text("Error").to_owned()
+        } else {
+            let before = std.mem.replace(mut s.command_feedback, "")
+            s.side_chat_action(.AddSelection { text: req.text.clone() }, mut cmds)
+            if !s.command_feedback.is_empty() {
+                error = s.command_feedback.clone()
+            } else {
+                s.command_feedback = before
+            }
+        }
+        {
+            let sess = s.edit_menu.view_of_mut()
+            let _ = state.edit_actions_complete_host(mut sess[0], req.ticket, error)
+        }
+        s.edit_menu_drain_toasts()
+    }
+}
+
+priv fn edit_menu_panel() -> ui.Id {
+    ui.Id.root().child("surface").child("edit-context-menu").child("place").child("panel").child("items")
+}
+
+priv fn edit_menu_step(items: Vec<state.EditActionsMenuItem>, at: Option<u64>, step: MenuMove) -> Option<str> {
+    let usable: Vec<u64> = []
+    for i in 0..items.len() {
+        if !items[i].separator && items[i].enabled { usable.push(i) }
+    }
+    if usable.is_empty() { return .None }
+    let place: Option<u64> = if at is .Some(index) { usable.find_index { i => i == index } } else { .None }
+    let last = usable.len() - 1
+    let next = match step {
+        .First => 0u64
+        .Last => last
+        .Previous => if place is .Some(p) && p > 0 { p - 1 } else { last }
+        _ => if place is .Some(p) && p < last { p + 1 } else { 0u64 }
+    }
+    .Some(items[usable[next]].id.clone())
+}
+
+fn Model.edit_menu_first_focus(s: Model) -> Option<ui.Id> {
+    let .Some(req) = s.edit_menu.view().request else { return .None }
+    let items = state.edit_actions_menu_items(req.entries, s.platform, s.keys.file, s.catalog)
+    let first = edit_menu_step(items, .None, .First)?
+    .Some(edit_menu_panel().child(first).child("row").child("action"))
+}
+
+/// Runs one action against the live owner-bound edit menu session and closes the
+/// popup while keeping `live` intact for asynchronous command/clipboard replies.
+pub fn Model.edit_menu_run(mut s: Model, action_id: str, mut cmds: ui.Cmds<Msg>) -> bool {
+    if !s.edit_menu_open() {
+        s.close_edit_menu()
+        return false
+    }
+    let ok = false
+    {
+        let sess = s.edit_menu.view_of_mut()
+        ok = state.edit_actions_run(mut sess[0], action_id)
+        if ok { sess[0].request = .None }
+    }
+    if !ok { return false }
+    s.edit_menu_route_effects(mut cmds)
+    true
+}
+
+pub fn Model.edit_menu_event(mut s: Model, event: EditMenuEvent, mut cmds: ui.Cmds<Msg>) {
+    match event {
+        .Open { input } => {
+            if s.open_edit_menu(input.clone()) {
+                if s.edit_menu_first_focus() is .Some(first) { cmds.focus(first) }
+            }
+        }
+        .Choose { id } => { let _ = s.edit_menu_run(id, mut cmds) }
+        .Move { step } => {
+            if !s.edit_menu_open() { return }
+            let items = {
+                let .Some(req) = s.edit_menu.view().request else { return }
+                state.edit_actions_menu_items(req.entries, s.platform, s.keys.file, s.catalog)
+            }
+            let panel = edit_menu_panel()
+            let at = items.find_index { item => !item.separator && panel.child(item.id).child("row").child("action") == s.keys.focus }
+            if edit_menu_step(items, at, step) is .Some(id) {
+                cmds.focus(panel.child(id).child("row").child("action"))
+            }
+        }
+        .Close => s.close_edit_menu()
+    }
+}
+
+priv fn edit_menu_icon(id: str) -> Lucide {
+    match id {
+        "emoji" => .Builtin(.Smile)
+        "voice-input" => .Builtin(.Mic)
+        "undo" => .Builtin(.Undo2)
+        "redo" => .Builtin(.Redo2)
+        "cut" => .Builtin(.Scissors)
+        "copy" => .Builtin(.Copy)
+        "paste" => .Builtin(.ClipboardPaste)
+        "paste-plain" => .Builtin(.ClipboardType)
+        "delete" => .Extra(.Trash)
+        "select-all" => .Builtin(.TextSelect)
+        "clear" => .Builtin(.Eraser)
+        "review-pr" => .Builtin(.GitPullRequest)
+        "open-in-app-browser" => .Builtin(.Globe)
+        "open-in-system-browser" => .Builtin(.ExternalLink)
+        "copy-link" => .Extra(.Link)
+        "add-to-chat" => .Builtin(.MessageSquare)
+        "add-to-side-chat" => .Builtin(.PanelRight)
+        _ => .Builtin(.Copy)
+    }
+}
+
+priv fn edit_menu_height(items: Vec<state.EditActionsMenuItem>, row: f32, gap: f32) -> f32 {
+    let h = 0.0f32
+    for item in items {
+        h += if item.separator { 9.0 } else { row }
+        h += gap
+    }
+    h
+}
+
+priv fn edit_menu_list(
+    s: Model,
+    mut v: ui.View<Msg>,
+    items: Vec<state.EditActionsMenuItem>,
+    phone: bool,
+) {
+    let page = page_theme(s)
+    let t = menu_choice_theme(s, page, phone)
+    let base = menu_row_style(s, phone)
+    v.scroll("items", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Down, ui.Mods {}, .EditMenu(.Move { step: .Next }))
+        v.key(.Up, ui.Mods {}, .EditMenu(.Move { step: .Previous }))
+        v.key(.Home, ui.Mods {}, .EditMenu(.Move { step: .First }))
+        v.key(.End, ui.Mods {}, .EditMenu(.Move { step: .Last }))
+        for i in 0..items.len() {
+            let item = items[i]
+            if item.separator {
+                v.col_ix(i, ui.Box { h: .Fixed(9.0), pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                    v.rect("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(poraui.ink(t.border)) }) })
+                }
+                continue
+            }
+            let mark = t.muted
+            let toggle: Option<bool> = if item.has_active { .Some(item.active) } else { .None }
+            let row_spec = ActionStyle {
+                disabled: !item.enabled, active: item.has_active && item.active, toggle, ..base
+            }
+            v.stack(item.id, ui.Box { w: .Fill, h: .Fixed(base.height) }) { mut v =>
+                action_with_leading(mut v, "row", item.label, item.label, t, row_spec,
+                    Msg.EditMenu(.Choose { id: item.id.clone() })) { mut v =>
+                    draw_lucide(mut v, "icon", edit_menu_icon(item.id), base.glyph, mark)
+                }
+                if !phone && !item.shortcut.is_empty() {
+                    v.row("hint", ui.Box {
+                        w: .Fill, h: .Fill, align: .Center, justify: .End,
+                        pad: ui.Insets.xy(base.inset, 0.0),
+                        style: v.style(ui.Style { blocks_input: false })
+                    }) { mut v =>
+                        v.decorative()
+                        poraui.text(mut v, "shortcut", item.shortcut, t, poraui.Text { size: 11.0, muted: true })
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn edit_menu(s: Model, mut v: ui.View<Msg>) {
+    let entries: Vec<protocol.EditMenuEntry> = []
+    let anchor_x: f32 = 0.0
+    let anchor_y: f32 = 0.0
+    {
+        let .Some(menu) = s.edit_menu.view().request else { return }
+        entries = menu.entries.clone()
+        anchor_x = menu.x.to_f32()
+        anchor_y = menu.y.to_f32()
+    }
+    if entries.is_empty() { return }
+    let items = state.edit_actions_menu_items(entries, s.platform, s.keys.file, s.catalog)
+    let phone = compact(s.surface, v.width())
+    let t = page_theme(s)
+    let m = s.appearance_ui.css.view().metrics
+    let row = menu_row_style(s, phone)
+    let most = std.f32.max(120.0, v.height() - 24.0)
+    if phone {
+        let height = std.f32.min(
+            compact_sheet_insets(m) + edit_menu_height(items, row.height, m.sheet_row_gap) + m.sheet_list_after,
+            most,
+        )
+        compact_layer(s, mut v, "edit-context-menu", s.catalog.text("Actions").to_owned(), t,
+            poraui.Panel { height, padding: 0.0, gap: 0.0 }, true, Msg.EditMenu(.Close)) { mut v =>
+            edit_menu_list(s, mut v, items, true)
+        }
+        return
+    }
+    let anchor = ui.Rect.new(anchor_x, anchor_y, 1.0, 1.0)
+    let height = std.f32.min(edit_menu_height(items, row.height, 0.0) + 2.0 * m.menu_inset, most)
+    app_popover(s, mut v, "edit-context-menu", t, poraui.Popover {
+        anchor, placement: .BottomStart, width: EDIT_MENU_WIDTH, offset: 2.0,
+        padding: m.menu_inset, height,
+    }, Msg.EditMenu(.Close)) { mut v =>
+        edit_menu_list(s, mut v, items, false)
+    }
+}

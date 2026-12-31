@@ -22,6 +22,7 @@ import {
   stageBloodFrontend,
   validateFrontendHello,
   verifyMacBloodFrontendSignatures,
+  verifyUniversalMachoSlices,
 } from "./prepare-blood-frontend.mjs";
 
 function scratch(t) {
@@ -83,6 +84,21 @@ void test("validates --hello identity, version, protocol, platform, and arch", (
     arch: "arm64",
   };
   assert.deepEqual(validateFrontendHello(valid, "darwin", "arm64"), valid);
+  // darwin-universal accepts universal, arm64, and x64 slices (matching runtime hello).
+  for (const arch of ["universal", "arm64", "x64"]) {
+    assert.deepEqual(validateFrontendHello({ ...valid, arch }, "darwin", "universal"), {
+      ...valid,
+      arch,
+    });
+  }
+  assert.deepEqual(validateFrontendHello({ ...valid, arch: "universal" }, "darwin", "arm64"), {
+    ...valid,
+    arch: "universal",
+  });
+  assert.throws(() => validateFrontendHello({ ...valid, arch: "ia32" }, "darwin", "universal"));
+  assert.throws(() =>
+    validateFrontendHello({ ...valid, platform: "linux", arch: "universal" }, "linux", "x64"),
+  );
   for (const patch of [
     { frontend: "other" },
     { frontendVersion: "not-semver" },
@@ -337,4 +353,273 @@ void test("verifies macOS Developer ID signatures before staging and during rele
       }),
     /unsigned Mach-O/u,
   );
+});
+
+void test("stages dist/desktop-blood runtime assets from directory and --bin path while excluding host binaries", (t) => {
+  const root = scratch(t);
+  const desktopBloodDir = join(root, "dist/desktop-blood");
+  mkdirSync(join(desktopBloodDir, "locales"), { recursive: true });
+  mkdirSync(join(desktopBloodDir, "fonts"), { recursive: true });
+  mkdirSync(join(desktopBloodDir, "notices"), { recursive: true });
+  mkdirSync(join(desktopBloodDir, "speech"), { recursive: true });
+  mkdirSync(join(desktopBloodDir, "libexec"), { recursive: true });
+
+  const binPath = join(desktopBloodDir, "Poracode");
+  writeFileSync(binPath, "blood-desktop-binary", { mode: 0o755 });
+  const expectedFiles = [
+    "artwork.json",
+    "provider-commands.json",
+    "file-marks.pack",
+    "usage-catalog.json",
+    "contract.json",
+    "changelog.json",
+    "notification.mp3",
+    "LUCIDE-LICENSE.txt",
+    "MATERIAL-ICON-THEME-LICENSE.txt",
+  ];
+  for (const file of expectedFiles) {
+    writeFileSync(join(desktopBloodDir, file), `fixture:${file}`);
+  }
+  writeFileSync(join(desktopBloodDir, "locales/en.json"), '{"hello":"world"}');
+  writeFileSync(join(desktopBloodDir, "fonts/Geist-Variable.ttf"), "ttf-bytes");
+  writeFileSync(join(desktopBloodDir, "notices/NOTICE.txt"), "notice-text");
+  writeFileSync(join(desktopBloodDir, "speech/model.json"), "{}");
+  // Host helper binaries and stray executables must never enter assets/.
+  writeFileSync(join(desktopBloodDir, "libexec/poracode-hostd"), "hostd-bin");
+  writeFileSync(join(desktopBloodDir, "libexec/poracode-execd"), "execd-bin");
+  writeFileSync(join(desktopBloodDir, "poracode-hostd"), "root-hostd-bin");
+  writeFileSync(join(desktopBloodDir, "poracode-execd"), "root-execd-bin");
+  writeFileSync(join(desktopBloodDir, "sidecarEntry.cjs"), "sidecar");
+  writeFileSync(join(desktopBloodDir, "Poracode.exe"), "win-bin");
+  writeFileSync(join(desktopBloodDir, "poracode-blood-frontend"), "frontend-bin");
+  writeFileSync(join(desktopBloodDir, "speech/poracode-hostd-helper"), "excluded-nested");
+
+  const runHello = () =>
+    JSON.stringify({
+      frontend: "poracode-blood-frontend",
+      frontendVersion: "2.0.0",
+      protocolVersion: 1,
+      platform: "darwin",
+      arch: "arm64",
+    });
+
+  // 1. Directory source (`dist/desktop-blood`) with darwin-universal target + arm64 --hello reply
+  const outFromDir = join(root, "out-from-dir");
+  stageBloodFrontend({
+    sourcePath: desktopBloodDir,
+    outDir: outFromDir,
+    target: "darwin-universal",
+    run: runHello,
+  });
+  assert.equal(existsSync(join(outFromDir, "darwin-universal/poracode-blood-frontend")), true);
+  for (const file of expectedFiles) {
+    assert.equal(readFileSync(join(outFromDir, "assets", file), "utf8"), `fixture:${file}`);
+  }
+  assert.equal(
+    readFileSync(join(outFromDir, "assets/locales/en.json"), "utf8"),
+    '{"hello":"world"}',
+  );
+  assert.equal(
+    readFileSync(join(outFromDir, "assets/fonts/Geist-Variable.ttf"), "utf8"),
+    "ttf-bytes",
+  );
+  assert.equal(readFileSync(join(outFromDir, "assets/notices/NOTICE.txt"), "utf8"), "notice-text");
+  assert.equal(readFileSync(join(outFromDir, "assets/speech/model.json"), "utf8"), "{}");
+  for (const excluded of [
+    "libexec",
+    "poracode-hostd",
+    "poracode-execd",
+    "sidecarEntry.cjs",
+    "Poracode",
+    "Poracode.exe",
+    "poracode-blood-frontend",
+    "speech/poracode-hostd-helper",
+  ]) {
+    assert.equal(existsSync(join(outFromDir, "assets", excluded)), false, excluded);
+  }
+  assert.equal(checkBloodFrontend(outFromDir, "darwin-universal").length, 1);
+
+  // 2. Direct `--bin dist/desktop-blood/Poracode` source also copies sibling runtime assets
+  const outFromBin = join(root, "out-from-bin");
+  stageBloodFrontend({
+    sourcePath: binPath,
+    outDir: outFromBin,
+    target: "darwin-arm64",
+    run: runHello,
+  });
+  assert.equal(
+    readFileSync(join(outFromBin, "assets/contract.json"), "utf8"),
+    "fixture:contract.json",
+  );
+  assert.equal(existsSync(join(outFromBin, "assets/libexec")), false);
+  assert.equal(checkBloodFrontend(outFromBin, "darwin-arm64").length, 1);
+
+  // 3. Windows `Poracode.exe` directory discovery
+  const winOut = join(root, "out-win");
+  stageBloodFrontend({
+    sourcePath: desktopBloodDir,
+    outDir: winOut,
+    target: "win32-x64",
+    run: () =>
+      JSON.stringify({
+        frontend: "poracode-blood-frontend",
+        frontendVersion: "2.0.0",
+        protocolVersion: 1,
+        platform: "win32",
+        arch: "x64",
+      }),
+  });
+  assert.equal(existsSync(join(winOut, "win32-x64/poracode-blood-frontend.exe")), true);
+  assert.equal(existsSync(join(winOut, "assets/contract.json")), true);
+
+  // 4. Symlinks inside runtime assets are rejected during staging
+  if (process.platform !== "win32") {
+    const symlinkDir = join(root, "dist-symlink");
+    mkdirSync(join(symlinkDir, "locales"), { recursive: true });
+    writeFileSync(join(symlinkDir, "Poracode"), "bin", { mode: 0o755 });
+    writeFileSync(join(symlinkDir, "contract.json"), "{}");
+    const outside = join(root, "outside.json");
+    writeFileSync(outside, "{}");
+    symlinkSync(outside, join(symlinkDir, "locales/en.json"));
+    assert.throws(
+      () =>
+        stageBloodFrontend({
+          sourcePath: symlinkDir,
+          outDir: join(root, "out-symlink-fail"),
+          target: "darwin-arm64",
+          run: runHello,
+        }),
+      /symlink/u,
+    );
+  }
+});
+
+void test("pruneForeignBloodFrontend preserves assets/** and verifyBloodFrontend rejects asset symlinks and unknown roots", (t) => {
+  const root = scratch(t);
+  const bundle = join(root, "blood-frontend");
+  const artifacts = {};
+  for (const target of ["darwin-arm64", "darwin-x64"]) {
+    mkdirSync(join(bundle, target), { recursive: true });
+    const data = Buffer.from(`bin-${target}`);
+    writeFileSync(join(bundle, target, "poracode-blood-frontend"), data);
+    artifacts[target] = {
+      relativePath: `${target}/poracode-blood-frontend`,
+      bytes: data.length,
+      sha256: createHash("sha256").update(data).digest("hex"),
+    };
+  }
+  mkdirSync(join(bundle, "assets/locales"), { recursive: true });
+  writeFileSync(join(bundle, "assets/contract.json"), '{"v":3}');
+  writeFileSync(join(bundle, "assets/locales/en.json"), '{"ok":true}');
+  writeFileSync(
+    join(bundle, "manifest.json"),
+    JSON.stringify({
+      formatVersion: 1,
+      frontend: "poracode-blood-frontend",
+      frontendVersion: "2.0.0",
+      protocolVersion: 1,
+      targets: ["darwin-arm64", "darwin-x64"],
+      artifacts,
+    }),
+  );
+
+  const removed = bloodFrontend.pruneForeignBloodFrontend(bundle, "darwin", "arm64");
+  assert.equal(removed.length, 1);
+  assert.equal(existsSync(join(bundle, "darwin-x64")), false);
+  assert.equal(readFileSync(join(bundle, "assets/contract.json"), "utf8"), '{"v":3}');
+  assert.equal(readFileSync(join(bundle, "assets/locales/en.json"), "utf8"), '{"ok":true}');
+  assert.equal(bloodFrontend.verifyBloodFrontend(bundle, "darwin", ["arm64"]).length, 1);
+
+  // Unknown top-level directory is rejected
+  mkdirSync(join(bundle, "stray-dir"));
+  assert.throws(
+    () => bloodFrontend.verifyBloodFrontend(bundle, "darwin", ["arm64"]),
+    /Unexpected Blood frontend resources/u,
+  );
+  rmSync(join(bundle, "stray-dir"), { recursive: true });
+
+  // Stray empty subdirectory inside a declared target directory is rejected
+  mkdirSync(join(bundle, "darwin-arm64/empty-subdir"));
+  assert.throws(
+    () => bloodFrontend.verifyBloodFrontend(bundle, "darwin", ["arm64"]),
+    /Unexpected Blood frontend resources/u,
+  );
+  rmSync(join(bundle, "darwin-arm64/empty-subdir"), { recursive: true });
+
+  // Symlink inside assets/ is rejected
+  if (process.platform !== "win32") {
+    const external = join(root, "outside-asset.json");
+    writeFileSync(external, "{}");
+    symlinkSync(external, join(bundle, "assets/locales/link.json"));
+    assert.throws(
+      () => bloodFrontend.verifyBloodFrontend(bundle, "darwin", ["arm64"]),
+      /Linked Blood frontend resource/u,
+    );
+    rmSync(join(bundle, "assets/locales/link.json"));
+
+    // Symlinked assets root itself is rejected
+    rmSync(join(bundle, "assets"), { recursive: true });
+    symlinkSync(root, join(bundle, "assets"));
+    assert.throws(
+      () => bloodFrontend.verifyBloodFrontend(bundle, "darwin", ["arm64"]),
+      /Invalid Blood frontend assets directory/u,
+    );
+  }
+});
+
+void test("stageBloodFrontend rejects thin darwin-universal binaries and symlinked sourcePath", (t) => {
+  const root = scratch(t);
+  const srcDir = join(root, "dist");
+  mkdirSync(srcDir, { recursive: true });
+  writeFileSync(join(srcDir, "Poracode"), "thin-arm64", { mode: 0o755 });
+  writeFileSync(join(srcDir, "contract.json"), "{}");
+
+  const runHello = () =>
+    JSON.stringify({
+      frontend: "poracode-blood-frontend",
+      frontendVersion: "2.0.0",
+      protocolVersion: 1,
+      platform: "darwin",
+      arch: "arm64",
+    });
+
+  // Thin arm64 binary rejected when staging darwin-universal via lipo check
+  assert.throws(
+    () =>
+      stageBloodFrontend({
+        sourcePath: srcDir,
+        outDir: join(root, "out-thin"),
+        target: "darwin-universal",
+        run: runHello,
+        verifyUniversalSlices: (bin) => verifyUniversalMachoSlices(bin, () => "arm64\n"),
+      }),
+    /both arm64 and x86_64 slices/u,
+  );
+
+  // Fat arm64 + x86_64 binary accepted when staging darwin-universal
+  const fatOut = join(root, "out-fat");
+  stageBloodFrontend({
+    sourcePath: srcDir,
+    outDir: fatOut,
+    target: "darwin-universal",
+    run: runHello,
+    verifyUniversalSlices: (bin) => verifyUniversalMachoSlices(bin, () => "x86_64 arm64\n"),
+  });
+  assert.equal(checkBloodFrontend(fatOut, "darwin-universal").length, 1);
+
+  // Symlinked sourcePath directory is rejected up front
+  if (process.platform !== "win32") {
+    const linkedDir = join(root, "linked-dist");
+    symlinkSync(srcDir, linkedDir);
+    assert.throws(
+      () =>
+        stageBloodFrontend({
+          sourcePath: linkedDir,
+          outDir: join(root, "out-linked"),
+          target: "darwin-arm64",
+          run: runHello,
+        }),
+      /source cannot be a symlink/u,
+    );
+  }
 });

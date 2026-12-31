@@ -1,0 +1,127 @@
+namespace ui_app
+
+priv fn news_walk(mut s:Model,key:str) -> bool {
+    for _i in 0..100u64 {
+        if s.news.view.item is .Some(item_box) {
+            let item=item_box.view()
+            if item.id==key || item.kind==key {return true}
+        }
+        if !s.news.act(.Next,s.news.sequence) {break}
+    }
+    false
+}
+
+priv const NEWS_BUTTON:str="surface/workspace/body/stage/news/rows/banner/open/action"
+
+test "discovery settings actions are selected from the current host and never return as a suggestion after use" {
+    for (id,section) in [
+        ("skills","skills"),("custom-themes","appearance"),("mcp-servers","mcpServers"),
+        ("worktrees","worktrees"),("computer-use","mcpServers"),("crossagents","mcpServers"),("crews","crews")
+    ] {
+        let s=provide {std.sys.Host} {news_model(.Desktop)?}
+        s.managed=true
+        assert s.sync_news(1440.0,100)
+        let world=state.DiscoveryNewsWorld {context:state.DiscoveryContext {ready_agents:2,desktop_host:true}}
+        s.news.present(world,s.catalog)
+        let key="discover:$id"
+        assert news_walk(mut s,key)
+        let model=poraui.scene.Harness.open<Model,Msg>(move s,1440.0,900.0,true)
+        model.redraw()
+        let _=model.settle(330)
+        assert model.click(NEWS_BUTTON)
+        model.redraw()
+        assert model.model.page==.Settings && model.model.directory.active==section
+        assert model.model.news.state.memory.hidden_ids.contains(key)
+        assert model.model.news.device.dirty
+        let serialized=model.model.news.device.encode(model.model.news.state.memory)
+        let restored=state.News {}
+        restored.load(serialized,"",1000,113)
+        restored.present(world,model.model.catalog)
+        assert !(restored.state.pool.view().items.any {row=>row.id==key})
+    }
+}
+
+test "personal activity routes to Profile while the same visit can turn off both insights and limits" {
+    let m=provide {std.sys.Host} {news_model(.Browser)?}
+    let core=provide {std.sys.Host} {profile_fixture_field("profileCoreStats")? ?? ""}
+    assert m.sync_news(1440.0,10)
+    let .Some(snapshot)=protocol.profile_core_stats(core) else {assert false;return}
+    snapshot.totals.current_streak_days=6
+    snapshot.totals.longest_streak_days=11
+    let world=state.DiscoveryNewsWorld {context:state.DiscoveryContext {stats:.Some(move snapshot)}}
+    m.news.present(world,m.catalog)
+    assert news_walk(mut m,"insight")
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+    h.redraw()
+    assert h.speak(NEWS_BUTTON).contains("View profile")
+    assert h.model.news.caption.body=="6 days in a row · your best is 11"
+    assert h.click(NEWS_BUTTON)
+    h.redraw()
+    assert h.model.page==.Settings && h.model.directory.active=="profile" && h.model.profile.open
+    world.activity_enabled=false
+    h.model.news.present(world,h.model.catalog)
+    assert !(h.model.news.state.pool.view().items.any {row=>row.kind=="insight" || row.kind=="usage"})
+    for _i in 0..8u64 {
+        assert h.model.news.act(.Next,h.model.news.sequence)
+        assert !(h.model.news.view.item is .Some(item) && item.view().kind=="insight")
+    }
+}
+
+test "news usage renders remaining capacity and opens the exact matching provider" {
+    let s=provide {std.sys.Host} {news_model(.Desktop)?}
+    assert s.sync_news(1440.0,100)
+    let parsed:Option<state.UsageResponseData>=try state.usage_response(r#"{"fromCache":false,"snapshots":[{"providerId":"alpha","status":"ok","fetchedAt":123,"windows":[{"id":"weekly","label":"Weekly","usedPercent":80}]}]}"#)
+    let .Some(reading)=parsed else {assert false;return}
+    let world=state.DiscoveryNewsWorld {usage_display_mode:"remaining",usage_labels:[state.UsageIdentity {id:"alpha",label:"Alpha"}],
+        usage_snapshots:reading.snapshots.clone()}
+    s.news.fresh_visit()
+    s.news.present(world,s.catalog)
+    assert s.news.caption.body.contains("20% left") && s.news.caption.body.contains("Weekly")
+    let h=poraui.scene.Harness.open<Model,Msg>(move s,1440.0,900.0,true)
+    h.redraw()
+    assert h.speak(NEWS_BUTTON).contains("Usage")
+    assert h.click(NEWS_BUTTON)
+    assert h.model.directory.active=="usage" || (h.model.usage_rail.open && h.model.usage_rail.selected=="alpha")
+}
+
+test "a keyboard tip dispatches the same command as the palette shortcut and its hide survives a restart" {
+    let s=provide {std.sys.Host} {news_model(.Browser)?}
+    assert s.sync_news(1440.0,110)
+    let world=state.DiscoveryNewsWorld {
+        keybinding_platform:"win32",keybindings:[protocol.Shortcut {command:"palette.open",key:"Ctrl+K"}]
+    }
+    s.news.present(world,s.catalog)
+    assert news_walk(mut s,"tip:palette.open") && s.news.caption.spoken.contains("Ctrl+K")
+    let h=poraui.scene.Harness.open<Model,Msg>(move s,1440.0,900.0,true)
+    h.redraw()
+    assert h.click(NEWS_BUTTON)
+    h.redraw()
+    assert h.model.navigation.menu==.Search
+    h.model.close_navigation()
+    h.redraw()
+    assert h.click("surface/workspace/body/stage/news/rows/controls/hide/action")
+    let saved=h.model.news.device.encode(h.model.news.state.memory)
+    let fresh=state.News {}
+    fresh.load(saved,"",1000,109)
+    fresh.present(world,h.model.catalog)
+    assert fresh.state.memory.hidden_ids.contains("tip:palette.open")
+    assert !(fresh.state.pool.view().items.any {item=>item.kind=="tip"})
+}
+
+test "a promotion is consumed once by the correct shell without opening a browser from the reducer" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        let s=provide {std.sys.Host} {news_model(surface)?}
+        assert s.sync_news(1440.0,10)
+        assert news_walk(mut s,"promotion:github-star")
+        let h=poraui.scene.Harness.open<Model,Msg>(move s,1440.0,900.0,true)
+        h.redraw()
+        assert h.speak(NEWS_BUTTON).contains("Star on GitHub")
+        assert h.click(NEWS_BUTTON)
+        assert h.model.take_external_url()=="https://github.com/Porabuild/Poracode"
+        assert h.model.take_external_url().is_empty()
+        assert h.model.prefs.pending && h.model.prefs.key=="dismissedPromotions"
+        assert h.model.prefs.take().contains("github-star") && h.model.prefs.take().is_empty()
+        h.redraw()
+        assert !h.speak(NEWS_BUTTON).contains("Star on GitHub")
+    }
+}

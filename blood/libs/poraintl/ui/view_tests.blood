@@ -34,7 +34,7 @@ priv fn reuse_rich_buffer(mut buf: RichBuffer) {
 }
 
 test "plain prepared message mounts and replays without heap allocation" {
-    let msg = prepare_plain("Hello Poracode — a span well over twenty-three bytes long!", Theme {})
+    let msg = prepare_plain("Hello Poraintl — a span well over twenty-three bytes long!", Theme {})
     assert msg.span_count() == 1
     let scene = ui.Scene.open<u64>(128, 320.0, 120.0)
     let shell = ui.FakeShell {}

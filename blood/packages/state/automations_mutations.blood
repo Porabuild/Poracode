@@ -1,0 +1,85 @@
+namespace state
+
+priv fn automation_write(a:Automations,s:Connection,operation:str) -> bool {
+    a.open && a.host==s.host_id && a.epoch==s.epoch && s.phase==.Live && s.permits(operation) && s.contract.is_some()
+}
+
+pub fn Automations.save_draft(mut a: Automations, mut s: Connection) -> bool {
+    if !a.editing || !protocol.draft_is_valid(a.draft, protocol.draft_recurrence_valid(a.draft), s.wall_ms) { return false }
+    if a.saving || !automation_write(a,s,"schedules-command") {
+        return false
+    }
+    let id = a.draft.id.clone()
+    let body = if id.is_empty() { protocol.create_body(a.draft) } else { protocol.update_body(id, a.draft) }
+    a.error = ""
+    let token = issue_json(mut s, "schedules-command", Command { body: move body })
+    if token == 0 { a.error = "unavailable"; return false }
+    a.saving = true
+    a.jobs.push(MutationJob {
+        token, kind: if id.is_empty() { "create" } else { "update" }, id: move id, epoch: a.epoch,
+        host: a.host.clone(), form: a.form_id
+    })
+    a.revision += 1
+    true
+}
+
+pub fn Automations.run_now(mut a: Automations, mut s: Connection, id: str) -> bool {
+    let .Some(index) = a.find(id) else { return false }
+    if protocol.is_running_task(a.schedules[index]) || (a.jobs.any {job=>job.kind=="run" && job.id==id}) { return false }
+    if !automation_write(a,s,"schedules-command") { return false }
+    a.error = ""
+    let token = issue_json(mut s, "schedules-command", Command { body: protocol.run_body(id) })
+    if token == 0 { a.error = "unavailable"; return false }
+    a.jobs.push(MutationJob { token, kind: "run", id: id.clone(), epoch: a.epoch, host: a.host.clone() })
+    a.revision += 1
+    true
+}
+
+pub fn Automations.delete_task(mut a: Automations, mut s: Connection, id: str) {
+    if a.find(id).is_none() || (a.jobs.any {job=>job.kind=="delete" && job.id==id}) { return }
+    if !automation_write(a,s,"schedules-command") {
+        a.error = "unavailable"
+        a.revision += 1
+        return
+    }
+    a.error = ""
+    let token = issue_json(mut s, "schedules-command", Command { body: protocol.delete_body(id) })
+    if token == 0 { a.error = "unavailable"; a.revision += 1; return }
+    a.jobs.push(MutationJob { token, kind: "delete", id: id.clone(), epoch: a.epoch, host: a.host.clone() })
+    a.deleting = ""
+    a.revision += 1
+}
+
+pub fn Automations.update_run(mut a: Automations, mut s: Connection, id: str, unread: Option<bool>, archived: Option<bool>) {
+    if unread.is_none() && archived.is_none() { return }
+    if !automation_write(a,s,"schedule-run-command") { return }
+    a.error = ""
+    let body = protocol.update_run_state_body(id, unread, archived)
+    let token = issue_json(mut s, "schedule-run-command", Command { body: move body })
+    if token == 0 { a.error = "unavailable"; a.revision += 1; return }
+    a.jobs.push(MutationJob {
+        token, kind: "update-run", run_id: id.clone(), epoch: a.epoch, host: a.host.clone()
+        unread, archived
+    })
+    a.revision += 1
+}
+
+pub fn Automations.cancel_run(mut a: Automations, mut s: Connection, id: str) {
+    if !automation_write(a,s,"schedule-run-command") { return }
+    a.error = ""
+    let token = issue_json(mut s, "schedule-run-command", Command { body: protocol.cancel_run_body(id) })
+    if token == 0 { a.error = "unavailable"; a.revision += 1; return }
+    a.jobs.push(MutationJob { token, kind: "cancel-run", run_id: id.clone(), epoch: a.epoch, host: a.host.clone() })
+    a.revision += 1
+}
+
+fn update_run_local(mut a: Automations, run: protocol.ScheduleRun) {
+    for i in 0..a.runs.len() {
+        if a.runs[i].id == run.id { a.runs[i] = run.clone(); break }
+    }
+    for i in 0..a.history.len() {
+        if a.history[i].id == run.id { a.history[i] = run.clone(); break }
+    }
+    if a.detail is .Some(current) && current.id == run.id { a.detail = .Some(run.clone()) }
+    a.revision += 1
+}

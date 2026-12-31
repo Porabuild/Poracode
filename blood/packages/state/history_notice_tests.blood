@@ -1,0 +1,653 @@
+namespace state
+
+priv fn hn_view() -> str {
+    sidebar_rows_remote_thread_id("desktop-1", "rt-1")
+}
+
+priv fn hn_notice_fields(source: str, reason: str, events: u64, bytes: u64,
+    count: u64, first: u64, last: u64) -> protocol.RuntimeNotice {
+    protocol.RuntimeNotice {
+        source:source.clone(), reason:reason.clone(), refused_events: events, refused_bytes: bytes,
+        acknowledged_count: count, first_acknowledged_at: first, last_acknowledged_at: last
+    }
+}
+
+priv fn hn_notice() -> protocol.RuntimeNotice {
+    hn_notice_fields("exact", "thread-events", 7, 1024, 1, 1, 2)
+}
+
+priv fn hn_gap_desc(token: str, source: str, reason: str, events: u64,
+    bytes: u64, created: u64) -> protocol.HistoryGapDescriptor {
+    protocol.HistoryGapDescriptor {
+        token:token.clone(), source:source.clone(), reason:reason.clone(), refused_events: events, refused_bytes: bytes, created_at: created
+    }
+}
+
+priv fn hn_gap() -> protocol.HistoryGapDescriptor {
+    hn_gap_desc("gap2:e11111111-1111-1111-1111-111111111111", "exact", "thread-events", 7, 1024, 3)
+}
+
+priv fn hn_notice_json_fields(source: str, reason: str, events: u64, bytes: u64,
+    count: u64, first: u64, last: u64) -> str {
+    "{\"kind\":\"history-incomplete\",\"source\":${std.json.encode(source)},\"reason\":${std.json.encode(reason)},\"refusedEvents\":$events,\"refusedBytes\":$bytes,\"acknowledgedCount\":$count,\"firstAcknowledgedAt\":$first,\"lastAcknowledgedAt\":$last}"
+}
+
+priv fn hn_notice_json() -> str {
+    hn_notice_json_fields("exact", "thread-events", 7, 1024, 1, 1, 2)
+}
+
+priv fn hn_gap_json_fields(token: str, source: str, reason: str, events: u64,
+    bytes: u64, created: u64) -> str {
+    "{\"token\":${std.json.encode(token)},\"source\":${std.json.encode(source)},\"reason\":${std.json.encode(reason)},\"refusedEvents\":$events,\"refusedBytes\":$bytes,\"createdAt\":$created}"
+}
+
+priv fn hn_gap_json() -> str {
+    hn_gap_json_fields("gap2:e11111111-1111-1111-1111-111111111111", "exact", "thread-events", 7, 1024, 3)
+}
+
+priv fn hn_gap_read_body(gap: str, notice: str) -> str {
+    "{\"gap\":$gap,\"notice\":$notice}"
+}
+
+priv fn hn_ack_applied(notice: str, gap: str, superseded: u64) -> str {
+    "{\"outcome\":\"applied\",\"notice\":$notice,\"descriptor\":$gap,\"supersededAcceptedEvents\":$superseded}"
+}
+
+priv fn hn_ack_already(notice: str) -> str {
+    "{\"outcome\":\"already\",\"notice\":$notice}"
+}
+
+priv fn hn_ack_stale(current: str) -> str {
+    "{\"outcome\":\"stale\",\"current\":$current}"
+}
+
+priv fn hn_error_body(code: str, message: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn hn_environment(versions: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let base = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?
+    if versions.is_empty() { return move base }
+    base.replace("\"endpoints\":", "\"capabilities\":{\"runtimeHistoryNotices\":{\"versions\":$versions}},\"endpoints\":")
+}
+
+priv fn hn_connection(versions: str, scopes: u64) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let c = Connection.new()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    c.phase = .Live
+    c.epoch = 1
+    c.cursor = 42
+    c.endpoint = "https://host.example.test"
+    c.host_id = "desktop-fixture-001"
+    c.nonce = "client-1"
+    c.origin = "epoch-1"
+    c.socket = 1
+    c.scopes = scopes
+    c.grant = protocol.Tokens { access: "token-1", expires: "2099-01-01T00:00:00Z" }
+    let environment_text = hn_environment(versions)?
+    c.descriptor = .Some(protocol.environment(environment_text)?)
+    move c
+}
+
+test "history notice: clears an unconfirmed recovery warning after a successful history read" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    assert history_notice_note_recovery_needed(mut store, mut state, view,
+        owner, origin)
+    let .Some(pending) = history_notice_read_entry(store, state, view) else {
+        assert false; return
+    }
+    assert pending.needs_review
+    let changes = state.revision
+    let changed = history_notice_record_read(mut store, mut state, view,
+        owner, origin, .None)
+    let .Some(entry) = history_notice_read_entry(store, state, view) else {
+        assert false; return
+    }
+    assert changed && !entry.needs_review && state.revision == changes + 1
+    let again = history_notice_record_read(mut store, mut state, view, owner, origin, .None)
+    assert !again && state.revision == changes + 1
+}
+
+test "history notice: retains a durable notice when a later read omits the field" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    assert history_notice_record_read(mut store, mut state, view,
+        owner, origin, .Some(hn_notice()))
+    assert !history_notice_record_read(mut store, mut state, view,
+        owner, origin, .None)
+    let .Some(entry) = history_notice_read_entry(store, state, view) else {
+        assert false; return
+    }
+    let .Some(held) = entry.notice else { assert false; return }
+    assert held.source == "exact" && held.reason == "thread-events"
+    assert held.refused_events == 7 && held.refused_bytes == 1024
+    assert held.acknowledged_count == 1
+    assert held.first_acknowledged_at == 1 && held.last_acknowledged_at == 2
+    assert !entry.needs_review
+}
+
+test "history notice: clears a cached zero-loss restart notice after a clean read from the upgraded host" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let restart = hn_notice_fields("suspect", "unclean-epoch", 0, 0, 1, 1, 2)
+    assert history_notice_record_read(mut store, mut state, view,
+        owner, origin, .Some(restart))
+    assert history_notice_record_read(mut store, mut state, view,
+        owner, origin, .None)
+    let .Some(entry) = history_notice_read_entry(store, state, view) else {
+        assert false; return
+    }
+    assert entry.notice.is_none() && !entry.needs_review
+}
+
+test "history notice: retains a suspect notice with recorded loss after reconnect (events)" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let confirmed = hn_notice_fields("suspect", "unclean-epoch", 1, 0, 1, 1, 2)
+    assert history_notice_record_read(mut store, mut state, view,
+        owner, origin, .Some(confirmed))
+    assert !history_notice_record_read(mut store, mut state, view,
+        owner, origin, .None)
+    let .Some(entry) = history_notice_read_entry(store, state, view) else {
+        assert false; return
+    }
+    let .Some(held) = entry.notice else { assert false; return }
+    assert held.source == "suspect" && held.reason == "unclean-epoch"
+    assert held.refused_events == 1 && held.refused_bytes == 0
+    assert held.acknowledged_count == 1
+    assert held.first_acknowledged_at == 1 && held.last_acknowledged_at == 2
+    assert !entry.needs_review
+}
+
+test "history notice: retains a suspect notice with recorded loss after reconnect (bytes)" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let confirmed = hn_notice_fields("suspect", "unclean-epoch", 0, 1, 1, 1, 2)
+    assert history_notice_record_read(mut store, mut state, view,
+        owner, origin, .Some(confirmed))
+    assert !history_notice_record_read(mut store, mut state, view,
+        owner, origin, .None)
+    let .Some(entry) = history_notice_read_entry(store, state, view) else {
+        assert false; return
+    }
+    let .Some(held) = entry.notice else { assert false; return }
+    assert held.source == "suspect" && held.reason == "unclean-epoch"
+    assert held.refused_events == 0 && held.refused_bytes == 1
+    assert held.acknowledged_count == 1
+    assert held.first_acknowledged_at == 1 && held.last_acknowledged_at == 2
+    assert !entry.needs_review
+}
+
+test "history notice: clears on authority replacement instead of showing another server's notice" {
+    let c1 = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let c2 = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    c2.nonce = "client-2"
+    c2.origin = "epoch-2"
+    c2.epoch = 2
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let owner1 = CatalogAuthority.capture(c1)
+    let origin1 = c1.origin.clone()
+    let owner2 = CatalogAuthority.capture(c2)
+    let origin2 = c2.origin.clone()
+    assert history_notice_record_read(mut store, mut state, view,
+        owner1, origin1, .Some(hn_notice()))
+    let _ = history_notice_record_gap_read(mut store, mut state, view,
+        owner1, origin1, .Some(hn_gap()))
+    assert history_notice_record_read(mut store, mut state, view,
+        owner2, origin2, .None)
+    let .Some(entry) = history_notice_read_entry(store, state, view) else {
+        assert false; return
+    }
+    assert history_notice_authority_equal(entry.owner, entry.origin, owner2, origin2)
+    assert entry.owner.client == "client-2" && entry.origin == "epoch-2"
+    assert entry.notice.is_none() && entry.gap.is_none() && !entry.needs_review
+}
+
+test "history notice: records a gap descriptor and clears the review flag" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    assert history_notice_note_recovery_needed(mut store, mut state, view,
+        owner, origin)
+    assert history_notice_record_gap_read(mut store, mut state, view,
+        owner, origin, .Some(hn_gap()))
+    let .Some(entry) = history_notice_read_entry(store, state, view) else {
+        assert false; return
+    }
+    let .Some(gap) = entry.gap else { assert false; return }
+    assert gap.token == "gap2:e11111111-1111-1111-1111-111111111111"
+    assert gap.source == "exact" && gap.reason == "thread-events"
+    assert gap.refused_events == 7 && gap.refused_bytes == 1024 && gap.created_at == 3
+    assert !entry.needs_review && entry.notice.is_none()
+}
+
+test "history notice: evicts every notice entry authored by a removed authority" {
+    let c1 = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let c2 = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    c2.nonce = "client-2"
+    c2.origin = "epoch-2"
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let other_view = sidebar_rows_remote_thread_id("desktop-2", "rt-2")
+    let owner1 = CatalogAuthority.capture(c1)
+    let origin1 = c1.origin.clone()
+    let owner2 = CatalogAuthority.capture(c2)
+    let origin2 = c2.origin.clone()
+    assert history_notice_record_read(mut store, mut state, view,
+        owner1, origin1, .Some(hn_notice()))
+    let _ = history_notice_record_gap_read(mut store, mut state, view,
+        owner1, origin1, .Some(hn_gap()))
+    assert history_notice_record_read(mut store, mut state, other_view,
+        owner2, origin2, .Some(hn_notice()))
+    assert history_notice_forget_authority(mut store, mut state, owner1, origin1)
+    assert history_notice_read_entry(store, state, view).is_none()
+    assert state.gaps.is_empty()
+    let .Some(other) = history_notice_read_entry(store, state, other_view) else {
+        assert false; return
+    }
+    assert other.notice.is_some()
+}
+
+test "history notice: gates recovery on the negotiated capability, never optimism" {
+    let base = provide { std.sys.Host } { hn_environment("")? }
+    let plain = protocol.environment(base)?
+    assert !plain.runtime_notices
+    let advertised_text = provide { std.sys.Host } { hn_environment("[1]")? }
+    let advertised = protocol.environment(advertised_text)?
+    assert advertised.runtime_notices
+    let wrong = protocol.environment(base.replace("\"endpoints\":",
+        "\"capabilities\":{\"runtimeHistoryNotices\":{\"versions\":[2]}},\"endpoints\":"))?
+    assert !wrong.runtime_notices
+    let empty = protocol.environment(base.replace("\"endpoints\":",
+        "\"capabilities\":{\"runtimeHistoryNotices\":{\"versions\":[]}},\"endpoints\":"))?
+    assert !empty.runtime_notices
+    let malformed_text = base.replace("\"endpoints\":",
+        "\"capabilities\":{\"runtimeHistoryNotices\":{\"versions\":[\"1\"]}},\"endpoints\":")
+    let malformed: Option<protocol.Environment> = try protocol.environment(malformed_text)
+    assert malformed.is_none()
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    assert bounded_reads_notices_capable(c)
+    c.descriptor = .Some(protocol.environment(base)?)
+    assert !bounded_reads_notices_capable(c)
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let blocked = history_notice_gap_read_new()
+    assert history_notice_request_gap(mut blocked, mut store, mut c, view, "rt-1") == .Unsupported
+    assert c.take().is_none() && c.receipts_idle()
+    c.descriptor = .Some(protocol.environment(advertised_text)?)
+    assert bounded_reads_notices_capable(c)
+    let allowed = history_notice_gap_read_new()
+    assert history_notice_request_gap(mut allowed, mut store, mut c, view, "rt-1") == .Pending
+    history_notice_cancel_gap(mut allowed, mut c)
+    assert c.take().is_none() && c.receipts_idle()
+    assert history_notice_read_entry(store, state, view).is_none()
+    c.disconnect()
+    assert c.descriptor.is_none() && !bounded_reads_notices_capable(c)
+    let blank = Connection.new()
+    assert !bounded_reads_notices_capable(blank)
+}
+
+test "history notice: reads the current gap and acknowledges it with an explicit command id" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let read = history_notice_gap_read_new()
+    assert history_notice_request_gap(mut read, mut store, mut c, view, "rt-1") == .Pending
+    let .Some(gap_req) = c.take() else { assert false; return }
+    assert gap_req.operation == "thread-runtime-gap" && gap_req.method == "GET"
+    assert gap_req.path == "/api/threads/rt-1/runtime/gap?notices=v1"
+    assert gap_req.command.is_empty()
+    assert c.accept(gap_req, 200, hn_gap_read_body(hn_gap_json(), "null"), "")
+    assert history_notice_poll_gap(mut read, mut store, mut state, mut c) == .Ok
+    let .Some(after_gap) = history_notice_read_entry(store, state, view) else {
+        assert false; return
+    }
+    let .Some(gap_seen) = after_gap.gap else { assert false; return }
+    assert gap_seen.token == hn_gap().token
+    let ack = history_notice_acknowledge_new()
+    assert history_notice_acknowledge_start(mut ack, mut store, mut c, view, "rt-1") == .ReadingGap
+    let .Some(recheck) = c.take() else { assert false; return }
+    assert recheck.operation == "thread-runtime-gap" &&
+        recheck.path == "/api/threads/rt-1/runtime/gap?notices=v1"
+    assert c.accept(recheck, 200, hn_gap_read_body(hn_gap_json(), "null"), "")
+    assert history_notice_acknowledge_poll(mut ack, mut store, mut state, mut c) == .ReadingAck
+    let .Some(ack_req) = c.take() else { assert false; return }
+    assert ack_req.operation == "thread-runtime-gap-acknowledge" && ack_req.method == "POST"
+    assert ack_req.path == "/api/threads/rt-1/runtime/gap/acknowledge?notices=v1"
+    let ack_body = std.json.Cursor.new(ack_req.body)
+    assert ack_body.field("episodeToken")?.as_str()? == hn_gap().token
+    assert ack_body.field("threadId")?.as_str()? == "rt-1"
+    assert !ack_req.command.is_empty()
+    assert c.accept(ack_req, 200, hn_ack_applied(hn_notice_json(), hn_gap_json(), 0), "")
+    assert history_notice_acknowledge_poll(mut ack, mut store, mut state, mut c) == .Applied
+    assert ack.rehydrate
+    let .Some(done) = history_notice_read_entry(store, state, view) else {
+        assert false; return
+    }
+    assert done.gap.is_none() && !done.needs_review
+    let .Some(held) = done.notice else { assert false; return }
+    assert held.source == "exact" && held.reason == "thread-events"
+    assert held.refused_events == 7 && held.refused_bytes == 1024
+    assert held.acknowledged_count == 1
+    assert held.first_acknowledged_at == 1 && held.last_acknowledged_at == 2
+    // The acknowledged prefix is re-read once through the shared bounded
+    // history read; no mutation is resent.
+    let .Some(history_req) = c.take() else { assert false; return }
+    assert history_req.operation == "thread-history" && history_req.method == "GET"
+    assert history_req.path.contains("/api/threads/rt-1/history?")
+    assert history_req.path.contains("notices=v1")
+    assert c.take().is_none()
+    bounded_reads_dispose(mut store, mut c)
+    assert c.accept(history_req, 200, "{}", "")
+    assert c.receipts_idle() && c.take().is_none()
+    // No second acknowledgement was queued.
+    assert ack.status == .Applied
+}
+
+test "history notice: updates the descriptor on a stale outcome and never auto-acknowledges the replacement" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let replacement_token = "gap2:e22222222-2222-2222-2222-222222222222"
+    let replacement = hn_gap_json_fields(replacement_token, "exact", "thread-events", 9, 1024, 4)
+    let ack = history_notice_acknowledge_new()
+    assert history_notice_acknowledge_start(mut ack, mut store, mut c, view, "rt-1") == .ReadingGap
+    let .Some(gap_req) = c.take() else { assert false; return }
+    assert c.accept(gap_req, 200, hn_gap_read_body(hn_gap_json(), "null"), "")
+    assert history_notice_acknowledge_poll(mut ack, mut store, mut state, mut c) == .ReadingAck
+    let .Some(ack_req) = c.take() else { assert false; return }
+    assert c.accept(ack_req, 200, hn_ack_stale(replacement), "")
+    assert history_notice_acknowledge_poll(mut ack, mut store, mut state, mut c) == .Stale
+    assert !ack.rehydrate
+    assert c.take().is_none() && c.receipts_idle()
+    let .Some(entry) = history_notice_read_entry(store, state, view) else {
+        assert false; return
+    }
+    let .Some(gap) = entry.gap else { assert false; return }
+    assert gap.token == replacement_token && gap.refused_events == 9
+}
+
+test "history notice: treats already as zero-effect" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let stored = hn_notice_fields("exact", "thread-events", 7, 1024, 2, 1, 2)
+    assert history_notice_record_read(mut store, mut state, view,
+        owner, origin, .Some(stored))
+    let stored_json = hn_notice_json_fields("exact", "thread-events", 7, 1024, 2, 1, 2)
+    let ack = history_notice_acknowledge_new()
+    assert history_notice_acknowledge_start(mut ack, mut store, mut c, view, "rt-1") == .ReadingGap
+    let .Some(gap_req) = c.take() else { assert false; return }
+    assert c.accept(gap_req, 200, hn_gap_read_body("null", stored_json), "")
+    assert history_notice_acknowledge_poll(mut ack, mut store, mut state, mut c) == .Already
+    assert !ack.rehydrate && c.take().is_none() && c.receipts_idle()
+    let .Some(entry) = history_notice_read_entry(store, state, view) else {
+        assert false; return
+    }
+    let .Some(held) = entry.notice else { assert false; return }
+    assert held.refused_events == 7 && held.refused_bytes == 1024
+    assert held.acknowledged_count == 2
+    assert held.first_acknowledged_at == 1 && held.last_acknowledged_at == 2
+    assert entry.gap.is_none()
+}
+
+test "history notice: reuses the same command id when an uncertain acknowledgement is retried" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let first = history_notice_acknowledge_new()
+    assert history_notice_acknowledge_start(mut first, mut store, mut c, view, "rt-1") == .ReadingGap
+    let .Some(gap_req) = c.take() else { assert false; return }
+    assert gap_req.operation == "thread-runtime-gap"
+    assert c.accept(gap_req, 200, hn_gap_read_body(hn_gap_json(), "null"), "")
+    assert history_notice_acknowledge_poll(mut first, mut store, mut state, mut c) == .ReadingAck
+    let .Some(ack_req) = c.take() else { assert false; return }
+    assert ack_req.operation == "thread-runtime-gap-acknowledge"
+    let first_command = ack_req.command.clone()
+    assert !first_command.is_empty()
+    assert c.accept(ack_req, 409,
+        hn_error_body("command_outcome_uncertain", "outcome uncertain"), "")
+    assert history_notice_acknowledge_poll(mut first, mut store, mut state, mut c) == .Uncertain
+    assert !first.rehydrate
+    let .Some(kept) = history_notice_read_entry(store, state, view) else {
+        assert false; return
+    }
+    let .Some(kept_gap) = kept.gap else { assert false; return }
+    assert kept_gap.token == hn_gap().token
+    let second = history_notice_acknowledge_new()
+    assert history_notice_acknowledge_start(mut second, mut store, mut c, view, "rt-1") == .ReadingGap
+    let .Some(gap_req2) = c.take() else { assert false; return }
+    assert gap_req2.operation == "thread-runtime-gap"
+    assert c.accept(gap_req2, 200, hn_gap_read_body(hn_gap_json(), "null"), "")
+    assert history_notice_acknowledge_poll(mut second, mut store, mut state, mut c) == .ReadingAck
+    let .Some(ack_req2) = c.take() else { assert false; return }
+    assert ack_req2.operation == "thread-runtime-gap-acknowledge"
+    assert ack_req2.command == first_command
+    assert c.accept(ack_req2, 200, hn_ack_already(hn_notice_json()), "")
+    assert history_notice_acknowledge_poll(mut second, mut store, mut state, mut c) == .Already
+    assert second.rehydrate
+    let .Some(done) = history_notice_read_entry(store, state, view) else {
+        assert false; return
+    }
+    assert done.gap.is_none() && done.notice.is_some() && !done.needs_review
+    assert state.commands.is_empty()
+    let .Some(history_req) = c.take() else { assert false; return }
+    assert history_req.operation == "thread-history" && history_req.method == "GET"
+    assert history_req.path.contains("/api/threads/rt-1/history?")
+    bounded_reads_dispose(mut store, mut c)
+    assert c.accept(history_req, 200, "{}", "")
+    assert c.receipts_idle() && c.take().is_none()
+}
+
+test "history notice: refuses recovery on a host that does not advertise the capability" {
+    let c = provide { std.sys.Host } { hn_connection("", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let ack = history_notice_acknowledge_new()
+    assert history_notice_acknowledge_start(mut ack, mut store, mut c, view, "rt-1") == .Failed
+    assert c.take().is_none() && c.receipts_idle()
+    assert history_notice_read_entry(store, state, view).is_none()
+}
+
+test "history notice: returns unsupported for a gap read when the capability is absent, never asking the host" {
+    let c = provide { std.sys.Host } { hn_connection("", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let read = history_notice_gap_read_new()
+    assert history_notice_request_gap(mut read, mut store, mut c, view, "rt-1") == .Unsupported
+    assert read.status == .Unsupported
+    assert c.take().is_none() && c.receipts_idle()
+    assert history_notice_read_entry(store, state, view).is_none()
+    c.descriptor = .None
+    let second = history_notice_gap_read_new()
+    assert history_notice_request_gap(mut second, mut store, mut c, view, "rt-1") == .Unsupported
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "history notice: ignores a plain provider error (no fabricated notice)" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let read = history_notice_gap_read_new()
+    assert history_notice_request_gap(mut read, mut store, mut c, view, "rt-1") == .Pending
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 500, hn_error_body("internal_error", "host exploded"), "")
+    assert history_notice_poll_gap(mut read, mut store, mut state, mut c) == .Failed
+    assert read.status == .Failed && c.take().is_none() && c.receipts_idle()
+    assert history_notice_read_entry(store, state, view).is_none()
+}
+
+test "history notice: fences late gap replies across scope, authority, epoch and recovery changes" {
+    let limited = provide { std.sys.Host } {
+        hn_connection("[1]", protocol.scope_bit("session:read"))?
+    }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let ack = history_notice_acknowledge_new()
+    assert history_notice_acknowledge_start(mut ack, mut store, mut limited,
+        view, "rt-1") == .Failed
+    assert limited.take().is_none() && limited.receipts_idle()
+    let read = history_notice_gap_read_new()
+    assert history_notice_request_gap(mut read, mut store, mut limited,
+        view, "rt-1") == .Pending
+    history_notice_cancel_gap(mut read, mut limited)
+    assert read.status == .Failed && limited.take().is_none() && limited.receipts_idle()
+    let body = hn_gap_read_body(hn_gap_json(), "null")
+    let authority = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let read2 = history_notice_gap_read_new()
+    assert history_notice_request_gap(mut read2, mut store, mut authority,
+        view, "rt-1") == .Pending
+    let .Some(req) = authority.take() else { assert false; return }
+    assert authority.accept(req, 200, body, "")
+    authority.nonce = "client-replaced"
+    assert history_notice_poll_gap(mut read2, mut store, mut state, mut authority) == .Failed
+    assert history_notice_read_entry(store, state, view).is_none()
+    assert authority.receipts_idle() && authority.take().is_none()
+    let epoch = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let read3 = history_notice_gap_read_new()
+    assert history_notice_request_gap(mut read3, mut store, mut epoch,
+        view, "rt-1") == .Pending
+    epoch.epoch += 1
+    assert history_notice_poll_gap(mut read3, mut store, mut state, mut epoch) == .Failed
+    assert epoch.take().is_none() && epoch.receipts_idle()
+    let recovering = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let read4 = history_notice_gap_read_new()
+    assert history_notice_request_gap(mut read4, mut store, mut recovering,
+        view, "rt-1") == .Pending
+    let .Some(rec_req) = recovering.take() else { assert false; return }
+    recovering.phase = .Recovering
+    assert history_notice_poll_gap(mut read4, mut store, mut state, mut recovering) == .Failed
+    assert recovering.accept(rec_req, 200, body, "")
+    assert recovering.receipts_idle() && recovering.take().is_none()
+    assert history_notice_read_entry(store, state, view).is_none()
+}
+
+test "history notice: fences a late acknowledgement after confirmed removal and cleans receipts" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let ack = history_notice_acknowledge_new()
+    assert history_notice_acknowledge_start(mut ack, mut store, mut c, view, "rt-1") == .ReadingGap
+    let .Some(gap_req) = c.take() else { assert false; return }
+    assert c.accept(gap_req, 200, hn_gap_read_body(hn_gap_json(), "null"), "")
+    assert history_notice_acknowledge_poll(mut ack, mut store, mut state, mut c) == .ReadingAck
+    let .Some(ack_req) = c.take() else { assert false; return }
+    bounded_reads_remove_confirmed(mut store, mut c, view, "rt-1")
+    let _ = history_notice_forget_view(mut store, mut state, view)
+    assert history_notice_read_entry(store, state, view).is_none()
+    assert state.gaps.is_empty()
+    assert c.accept(ack_req, 200, hn_ack_applied(hn_notice_json(), hn_gap_json(), 0), "")
+    assert history_notice_acknowledge_poll(mut ack, mut store, mut state, mut c) == .Failed
+    assert history_notice_read_entry(store, state, view).is_none()
+    assert state.gaps.is_empty() && c.take().is_none() && c.receipts_idle()
+    assert !ack.rehydrate
+}
+
+test "history notice: rejects malformed gap replies without fabricating notices" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let read = history_notice_gap_read_new()
+    assert history_notice_request_gap(mut read, mut store, mut c, view, "rt-1") == .Pending
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{\"gap\":{},\"notice\":null}", "")
+    assert history_notice_poll_gap(mut read, mut store, mut state, mut c) == .Failed
+    assert history_notice_read_entry(store, state, view).is_none()
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+
+test "history notice: clears notice and gap on an explicit null transcript read while omission retains" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    assert history_notice_record_read(mut store, mut state, view, owner, origin, .Some(hn_notice()))
+    assert history_notice_record_gap_read(mut store, mut state, view, owner, origin, .Some(hn_gap()))
+    assert !history_notice_record_read(mut store, mut state, view, owner, origin, .None)
+    let .Some(retained) = history_notice_read_entry(store, state, view) else { assert false; return }
+    assert retained.notice.is_some() && retained.gap.is_some()
+    assert history_notice_record_read_null(mut store, mut state, view, owner, origin)
+    let .Some(cleared) = history_notice_read_entry(store, state, view) else { assert false; return }
+    assert cleared.notice.is_none() && cleared.gap.is_none() && !cleared.needs_review
+    assert !history_notice_record_read_null(mut store, mut state, view, owner, origin)
+}
+
+test "history notice: keeps acknowledgement command ids separate per host thread" {
+    let c = provide { std.sys.Host } { hn_connection("[1]", protocol.ALL_SCOPES)? }
+    let store = BoundedHistoryStore {}
+    let state = history_notice_state_new()
+    let view = hn_view()
+    let first = history_notice_acknowledge_new()
+    assert history_notice_acknowledge_start(mut first, mut store, mut c, view, "rt-1") == .ReadingGap
+    let .Some(gap_req) = c.take() else { assert false; return }
+    assert c.accept(gap_req, 200, hn_gap_read_body(hn_gap_json(), "null"), "")
+    assert history_notice_acknowledge_poll(mut first, mut store, mut state, mut c) == .ReadingAck
+    let .Some(ack_req) = c.take() else { assert false; return }
+    let first_command = ack_req.command.clone()
+    assert c.accept(ack_req, 409,
+        hn_error_body("command_outcome_uncertain", "outcome uncertain"), "")
+    assert history_notice_acknowledge_poll(mut first, mut store, mut state, mut c) == .Uncertain
+    assert state.commands.len() == 1 && state.commands[0].host_thread_id == "rt-1"
+    let second = history_notice_acknowledge_new()
+    assert history_notice_acknowledge_start(mut second, mut store, mut c, view, "rt-2") == .ReadingGap
+    let .Some(gap_req2) = c.take() else { assert false; return }
+    assert c.accept(gap_req2, 200, hn_gap_read_body(hn_gap_json(), "null"), "")
+    assert history_notice_acknowledge_poll(mut second, mut store, mut state, mut c) == .ReadingAck
+    let .Some(ack_req2) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(ack_req2.body).field("threadId")?.as_str()? == "rt-2"
+    assert ack_req2.command != first_command
+    assert c.accept(ack_req2, 409,
+        hn_error_body("command_outcome_uncertain", "outcome uncertain"), "")
+    assert history_notice_acknowledge_poll(mut second, mut store, mut state, mut c) == .Uncertain
+    assert state.commands.len() == 2
+    assert state.commands[0].host_thread_id == "rt-1" &&
+        state.commands[1].host_thread_id == "rt-2"
+    assert state.commands[0].command_id != state.commands[1].command_id
+    assert c.receipts_idle()
+}

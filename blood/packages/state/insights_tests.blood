@@ -1,0 +1,80 @@
+namespace state
+
+priv fn personal(prompts:u64,current:u64,longest:u64,minutes:u64) -> PersonalStats {
+    PersonalStats {
+        totals:ActivityTotals {totalPrompts:prompts,currentStreakDays:current,longestStreakDays:longest,longestTaskMs:minutes*60000}
+        insights:Metrics {},promptHeatmap:ActivityMap {metric:"prompts",cells:[]}
+    }
+}
+
+test "insight thresholds suppress absent stats and short streaks" {
+    assert insight_facts(.None).is_empty()
+    assert insight_facts(.Some(personal(0,1,0,0))).is_empty()
+}
+
+test "weekly prompt facts discard the eighth day and preserve busiest-day identity" {
+    let source=personal(0,6,11,0)
+    let daily:Vec<u64> = [99,1,2,9,0,3,4,5]
+    for i in 0..daily.len() {
+        source.promptHeatmap.cells.push(DailyValue {day:"2026-10-${26+i}",count:daily[i]})
+    }
+    let facts=insight_facts(.Some(move source))
+    assert facts.len()==2
+    assert insight_json(facts[0])==r#"{"id":"insight:streak","current":6,"longest":11}"#
+    assert insight_json(facts[1])==r#"{"id":"insight:week-prompts","prompts":24,"daily":[1,2,9,0,3,4,5],"busiestDay":"2026-10-29"}"#
+}
+
+test "top model and hour require enough samples and percentages round only after thresholding" {
+    let source=personal(5,0,0,0)
+    source.insights.topModel=.Some(RankedStat {label:"Model X",percent:64.4,count:9.0})
+    source.insights.mostActiveHour=.Some(ActiveHour {hour:22,count:9})
+    assert insight_facts(.Some(source.clone())).is_empty()
+    source.totals.totalPrompts=40
+    let facts=insight_facts(.Some(source.clone()))
+    assert facts.len()==2
+    assert insight_json(facts[0])==r#"{"id":"insight:top-model","label":"Model X","percent":64}"#
+    assert insight_json(facts[1])==r#"{"id":"insight:active-hour","hour":22}"#
+    source.insights.topModel=.Some(RankedStat {label:"Too small",percent:24.9})
+    let rest=insight_facts(.Some(move source))
+    assert rest.len()==1 && rest[0].id()=="insight:active-hour"
+}
+
+test "ten minutes is the minimum rounded longest-task duration" {
+    assert insight_facts(.Some(personal(0,0,0,9))).is_empty()
+    let facts=insight_facts(.Some(personal(0,0,0,47)))
+    assert facts.len()==1 && insight_json(facts[0])==r#"{"id":"insight:longest-task","minutes":47}"#
+}
+
+priv fn news_accounts() -> Vec<Agent> fails {std.json.Bad,protocol.Rejection} {
+    let result:Vec<Agent> = []
+    for (id,name) in [("one","One"),("two","Two")] {
+        let wire="{\"kind\":\"$id\",\"installed\":true,\"label\":\"$name\",\"capabilities\":{\"presentationMode\":\"gui\"}}"
+        result.push(agent(std.json.Cursor.new(wire))?)
+    }
+    move result
+}
+
+test "the most used valid window wins and urgent reminders start at eighty percent" {
+    let data=Usage.read(r#"{"fromCache":false,"snapshots":[
+      {"providerId":"one","fetchedAt":10,"status":"ok","windows":[{"id":"weekly","label":"Week","usedPercent":55}]},
+      {"providerId":"two","fetchedAt":10,"status":"ok","windows":[{"id":"session-5h","label":"Session","usedPercent":30},{"id":"weekly","label":"Week","usedPercent":85}]}]}"#)?
+    let known=news_accounts()?
+    let .Some(fact)=quota_fact(data,[],known) else {assert false;return}
+    assert fact.id=="usage:two:weekly" && fact.label=="Two" && fact.urgent && fact.window.used==85.0
+    data.accounts[1].windows[1].used=80.0
+    let .Some(equal)=quota_fact(data,[],known) else {assert false;return}
+    assert equal.urgent
+    data.accounts[1].windows[1].used=50.0
+    let .Some(low)=quota_fact(data,["one"],known) else {assert false;return}
+    assert !low.urgent && low.window.used==50.0
+}
+
+test "usage ignores non-reporting, disabled, failed and low-usage accounts" {
+    let data=Usage.read(r#"{"fromCache":false,"snapshots":[
+      {"providerId":"one","fetchedAt":10,"status":"ok","windows":[{"id":"weekly","label":"Week","usedPercent":90}]},
+      {"providerId":"unknown","fetchedAt":10,"status":"ok","windows":[{"id":"weekly","label":"Week","usedPercent":90}]},
+      {"providerId":"two","fetchedAt":10,"status":"error","windows":[{"id":"weekly","label":"Week","usedPercent":90}]}]}"#)?
+    assert quota_fact(data,["one"],news_accounts()?).is_none()
+    data.accounts[0].windows[0].used=49.0
+    assert quota_fact(data,[],news_accounts()?).is_none()
+}

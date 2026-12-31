@@ -1,0 +1,456 @@
+/// Quick Composer project resolution, host environment selection and live
+/// agent-status reconciliation. All state is pure and provider-agnostic.
+namespace state
+
+pub const QUICK_DRAFT_OFFLINE_MESSAGE: str = "This project's remote server is offline. Reconnect it to start a thread."
+
+@derive(Copy, Eq)
+pub enum QuickDraftFileAccess { NativeBridge, ClientDraft }
+
+@derive(Copy, Eq)
+pub enum QuickDraftOverlayState { Unavailable, Detecting, Offline, NoAgents, Composer }
+
+/// The app view slice the overlay inspects for its default project. `kind` is
+/// "draft", "experiment", "thread" or any other view.
+pub struct QuickDraftView {
+    pub kind: str = ""
+    pub project_id: str = ""
+    pub panes: Vec<str> = []
+    pub focused_pane_id: str = ""
+}
+
+/// Selected owner of a project row. A paired host is named only when both
+/// projection fields are present, matching the shared owner rule.
+pub struct QuickDraftOwner {
+    pub local: bool = true
+    pub remote_server_id: str = ""
+    pub remote_id: str = ""
+}
+
+/// Local host agent pools with their independent load flags and revision
+/// counters (bulk replacement increments the matching scope revision).
+pub struct QuickDraftHostAgents {
+    pub windows: Vec<Agent> = []
+    pub wsl: Vec<Agent> = []
+    pub windows_loaded: bool = false
+    pub wsl_loaded: bool = false
+    pub native_revision: u64 = 0
+    pub wsl_revision: u64 = 0
+}
+
+/// Paired-host runtime row slice: connection status/message plus that host's
+/// published agent pools.
+pub struct QuickDraftHostRuntime {
+    pub status: str = ""
+    pub message: str = ""
+    pub detecting: bool = false
+    pub windows: Vec<Agent> = []
+    pub wsl: Vec<Agent> = []
+}
+
+/// Host environment for the active project: location-scoped agents, whether
+/// discovery is still pending, and the file access strategy for attachments.
+pub struct QuickDraftEnvironment {
+    pub agent_statuses: Vec<Agent> = []
+    pub is_detecting_agents: bool = false
+    pub file_access: QuickDraftFileAccess = .NativeBridge
+    pub remote_status: str = ""
+    pub remote_message: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum QuickDraftSupervisorKind { AgentDetected, AgentUpdated, WindowsStatuses, WslStatuses }
+
+priv fn qd_raw_cursor(project: Project) -> Option<std.json.Cursor> {
+    if protocol.trim_js(project.raw).is_empty() { return .None }
+    let cursor = std.json.Cursor.new(project.raw)
+    let kind: Option<std.json.Kind> = try cursor.kind()
+    if kind is .Some(.Object) { .Some(cursor) } else { .None }
+}
+
+/// Whether the project row is the canonical or a mirrored Home row.
+pub fn quick_draft_project_is_home(project: Project) -> bool {
+    let id = project.id.clone()
+    let remote = quick_draft_project_remote_id(project)
+    protocol.quick_draft_is_home(id, remote)
+}
+
+/// Host-side project id, empty for a local project.
+pub fn quick_draft_project_remote_id(project: Project) -> str {
+    let .Some(cursor) = qd_raw_cursor(project) else { return "" }
+    let value: Option<str> = cursor.opt_str("remoteId") catch { std.json.Bad { .. } => .None }
+    if value is .Some(text) { text.clone() } else { "" }
+}
+
+/// Connection key for a projected project, empty for a local project.
+pub fn quick_draft_project_remote_server(project: Project) -> str {
+    let .Some(cursor) = qd_raw_cursor(project) else { return "" }
+    let value: Option<str> = cursor.opt_str("remoteServerId") catch { std.json.Bad { .. } => .None }
+    if value is .Some(text) { text.clone() } else { "" }
+}
+
+/// Whether the project row is disabled (mirrored projects can be disabled on
+/// this client without changing the host row).
+pub fn quick_draft_project_disabled(project: Project) -> bool {
+    let .Some(cursor) = qd_raw_cursor(project) else { return false }
+    cursor.bool_or("disabled", false) ?? false
+}
+
+/// Resolve the owning host: paired when both projection fields are set.
+pub fn quick_draft_project_owner(project: Project) -> QuickDraftOwner {
+    let server = quick_draft_project_remote_server(project)
+    let remote = quick_draft_project_remote_id(project)
+    let paired = !server.is_empty() && !remote.is_empty()
+    QuickDraftOwner {
+        local: !paired,
+        remote_server_id: move server,
+        remote_id: move remote
+    }
+}
+
+/// Project location slice (Windows/posix share one pool, WSL is distro-scoped).
+pub fn quick_draft_location_kind(project: Project) -> str {
+    if protocol.trim_js(project.location).is_empty() { return "" }
+    let cursor = std.json.Cursor.new(project.location)
+    cursor.str_or("kind", "") ?? ""
+}
+
+pub fn quick_draft_location_distro(project: Project) -> str {
+    if protocol.trim_js(project.location).is_empty() { return "" }
+    let cursor = std.json.Cursor.new(project.location)
+    cursor.str_or("distro", "") ?? ""
+}
+
+priv fn qd_parse_draft_project_id(pane_id: str) -> str {
+    if !pane_id.starts_with("draft:") { return "" }
+    let rest = pane_id[6..].clone()
+    let sep: Option<u64> = try rest.find("#")
+    if sep is .Some(index) { rest[0..index].clone() } else { rest }
+}
+
+/// Project id addressed by the current view (draft, experiment, or the
+/// focused thread-view pane's draft/thread row), empty when none.
+pub fn quick_draft_view_project_id(view: QuickDraftView, threads: Vec<Thread>) -> str {
+    if view.kind == "draft" || view.kind == "experiment" { return view.project_id.clone() }
+    if view.kind != "thread" || view.panes.is_empty() { return "" }
+    let mut_pane = view.panes[0].clone()
+    if !view.focused_pane_id.is_empty() && view.panes.contains(view.focused_pane_id) {
+        mut_pane = view.focused_pane_id.clone()
+    }
+    let draft = qd_parse_draft_project_id(mut_pane)
+    if !draft.is_empty() { return move draft }
+    for thread in threads {
+        if thread.id == mut_pane { return thread.project.clone() }
+    }
+    ""
+}
+
+priv fn qd_project_by_id(projects: Vec<Project>, id: str) -> Option<Project> {
+    if id.is_empty() { return .None }
+    for project in projects {
+        if project.id == id { return .Some(project.clone()) }
+    }
+    .None
+}
+
+/// Read Home visibility only from the selected host's shared settings.
+pub fn Connection.quick_home_enabled(c:Connection) -> bool {
+    std.json.Cursor.new(c.settings).bool_or("homeScopeEnabled",true) ?? true
+}
+
+pub fn quick_project_usable(project: Project, home_scope_enabled: bool) -> bool {
+    if quick_draft_project_is_home(project) { home_scope_enabled } else { !quick_draft_project_disabled(project) }
+}
+
+/// Resolve the overlay's project: explicitly selected (when usable), then the
+/// viewed project, then the most recent non-archived thread's project, then
+/// the canonical Home row, then the first usable project. Home rows (canonical
+/// or mirrored) are usable only while the Home scope is enabled.
+pub fn quick_draft_resolve_project(projects: Vec<Project>, threads: Vec<Thread>, view: QuickDraftView,
+    home_scope_enabled: bool, selected_project_id: Option<str>) -> Option<Project> {
+    if selected_project_id is .Some(id) {
+        let found = qd_project_by_id(projects, id)
+        if found is .Some(project) && quick_project_usable(project, home_scope_enabled) {
+            return .Some(project)
+        }
+    }
+    let viewed = quick_draft_view_project_id(view, threads)
+    let viewed_project = qd_project_by_id(projects, viewed)
+    if viewed_project is .Some(project) && quick_project_usable(project, home_scope_enabled) {
+        return .Some(project)
+    }
+    for thread in threads {
+        if thread.archived { continue }
+        let recent = qd_project_by_id(projects, thread.project)
+        if recent is .Some(project) && quick_project_usable(project, home_scope_enabled) {
+            return .Some(project)
+        }
+        break
+    }
+    let home = qd_project_by_id(projects, protocol.QUICK_DRAFT_HOME_ID)
+    if home is .Some(project) && quick_project_usable(project, home_scope_enabled) {
+        return .Some(project)
+    }
+    for project in projects {
+        if quick_project_usable(project, home_scope_enabled) { return .Some(project.clone()) }
+    }
+    .None
+}
+
+/// Select the host's agent pool for a project location, optionally narrowed
+/// to installed agents. WSL projects match their exact distro, else rows with
+/// no distro (legacy shared pool).
+pub fn quick_draft_select_location_agents(location_kind: str, location_distro: str,
+    windows: Vec<Agent>, wsl: Vec<Agent>, installed_only: bool) -> Vec<Agent> {
+    let out: Vec<Agent> = []
+    if location_kind == "wsl" {
+        let exact: Vec<Agent> = []
+        for item in wsl.clone() {
+            if item.distro == location_distro { exact.push(item.clone()) }
+        }
+        if !exact.is_empty() {
+            for item in exact {
+                if !installed_only || item.installed { out.push(item.clone()) }
+            }
+            return move out
+        }
+        for item in wsl {
+            if item.distro.is_empty() && (!installed_only || item.installed) { out.push(item.clone()) }
+        }
+        return move out
+    }
+    for item in windows {
+        if !installed_only || item.installed { out.push(item.clone()) }
+    }
+    move out
+}
+
+/// Resolve the host environment for one project. A paired host (both owner
+/// fields present) lists installed agents only and reports connection/detection
+/// from its runtime row; a local host uses the managed pools and environment
+/// load flags. Client-draft file access applies to any paired host and to
+/// browser/remote sessions.
+pub fn quick_draft_environment(project: Project, local: QuickDraftHostAgents,
+    runtime: QuickDraftHostRuntime, is_remote_session: bool) -> QuickDraftEnvironment {
+    let kind = quick_draft_location_kind(project)
+    let distro = quick_draft_location_distro(project)
+    let owner = quick_draft_project_owner(project)
+    let server = quick_draft_project_remote_server(project)
+    let result = QuickDraftEnvironment {}
+    if !owner.local {
+        result.agent_statuses = quick_draft_select_location_agents(kind, distro,
+            runtime.windows, runtime.wsl, true)
+        result.is_detecting_agents = runtime.status == "connecting" || runtime.detecting
+        result.file_access = .ClientDraft
+        result.remote_status = runtime.status.clone()
+        result.remote_message = runtime.message.clone()
+        return move result
+    }
+    result.agent_statuses = quick_draft_select_location_agents(kind, distro,
+        local.windows, local.wsl, false)
+    if kind == "wsl" {
+        result.is_detecting_agents = !local.wsl_loaded
+    } else {
+        result.is_detecting_agents = !local.windows_loaded
+    }
+    if is_remote_session { result.file_access = .ClientDraft }
+    if !server.is_empty() {
+        result.remote_status = runtime.status.clone()
+        result.remote_message = runtime.message.clone()
+    }
+    move result
+}
+
+/// Empty agents count as installed while a submission is pending so a remote
+/// disconnect or refresh cannot replace the submitted form.
+pub fn quick_draft_has_installed_agent(statuses: Vec<Agent>, disabled_agents: Vec<str>,
+    submission_pending: bool) -> bool {
+    if submission_pending { return true }
+    for status in statuses {
+        if status.installed && !disabled_agents.contains(status.kind) { return true }
+    }
+    false
+}
+
+/// Remote offline/error hides the composer unless a submission is pending.
+pub fn quick_draft_remote_unavailable(env: QuickDraftEnvironment, submission_pending: bool) -> bool {
+    if submission_pending { return false }
+    env.remote_status == "offline" || env.remote_status == "error"
+}
+
+/// Host-provided offline reason, else the localized default msgid text.
+pub fn quick_draft_offline_message(env: QuickDraftEnvironment) -> str {
+    if !env.remote_message.is_empty() { return env.remote_message.clone() }
+    QUICK_DRAFT_OFFLINE_MESSAGE.clone()
+}
+
+/// Whether a project shows the offline state with a host-specific reason.
+pub fn quick_draft_offline_is_default(env: QuickDraftEnvironment) -> bool {
+    env.remote_message.is_empty()
+}
+
+/// Quick Composer skips Git refresh for the canonical and mirrored Home scopes.
+pub fn quick_draft_should_refresh_git(project: Project) -> bool {
+    !quick_draft_project_is_home(project)
+}
+
+/// Due to the Home/remote distinction, only the client-owned file picker can
+/// place files where the owning host can read them.
+pub fn quick_draft_file_access_for(project: Project, is_remote_session: bool) -> QuickDraftFileAccess {
+    if is_remote_session || !quick_draft_project_owner(project).local { .ClientDraft } else { .NativeBridge }
+}
+
+priv fn qd_same_agent_target(left: Agent, right: Agent) -> bool {
+    if left.kind != right.kind { return false }
+    if left.environment == "wsl" || right.environment == "wsl" {
+        left.environment == right.environment && left.distro == right.distro
+    } else { true }
+}
+
+priv fn qd_upsert_agent(mut list: Vec<Agent>, status: Agent) {
+    for i in 0..list.len() {
+        if qd_same_agent_target(list[i], status) {
+            list[i] = status.clone()
+            return
+        }
+    }
+    list.push(status.clone())
+}
+
+priv fn qd_agent_index(list: Vec<Agent>, target: Agent) -> Option<u64> {
+    for i in 0..list.len() {
+        if qd_same_agent_target(list[i], target) { return .Some(i) }
+    }
+    .None
+}
+
+/// Replace both pools from a cached RPC read; both scopes become loaded and
+/// their revisions advance.
+pub fn quick_draft_agents_hydrate_cache(mut agents: QuickDraftHostAgents, windows: Vec<Agent>, wsl: Vec<Agent>) {
+    agents.windows = windows.clone()
+    agents.wsl = wsl.clone()
+    agents.windows_loaded = true
+    agents.wsl_loaded = true
+    agents.native_revision += 1
+    agents.wsl_revision += 1
+}
+
+/// Apply an incremental RPC view without rolling back status events or bulk
+/// replacements that arrived while the read was in flight. A row is merged
+/// only when its scope revision is unchanged and the current row still equals
+/// the row captured before the read.
+pub fn quick_draft_agents_apply_partial(mut agents: QuickDraftHostAgents, before: QuickDraftHostAgents,
+    windows: Vec<Agent>, wsl: Vec<Agent>) {
+    let updates: Vec<Agent> = []
+    for item in windows.clone() { updates.push(item.clone()) }
+    for item in wsl.clone() { updates.push(item.clone()) }
+    for status in updates {
+        let is_wsl = status.environment == "wsl"
+        if is_wsl {
+            if agents.wsl_revision != before.wsl_revision { continue }
+        } else {
+            if agents.native_revision != before.native_revision { continue }
+        }
+        let previous = if is_wsl {
+            qd_agent_index(before.wsl, status)
+        } else {
+            qd_agent_index(before.windows, status)
+        }
+        let existing = if is_wsl {
+            qd_agent_index(agents.wsl, status)
+        } else {
+            qd_agent_index(agents.windows, status)
+        }
+        let unchanged = if previous is .None && existing is .None { true }
+            else if previous is .Some(pi) && existing is .Some(ei) {
+                let p = if is_wsl { before.wsl[pi] } else { before.windows[pi] }
+                let e = if is_wsl { agents.wsl[ei] } else { agents.windows[ei] }
+                p.raw == e.raw && p.capabilities == e.capabilities
+            } else { false }
+        if !unchanged { continue }
+        if is_wsl { qd_upsert_agent(mut agents.wsl, status) }
+        else { qd_upsert_agent(mut agents.windows, status) }
+    }
+}
+
+/// Apply one supervisor discovery event. Bulk events replace the matching
+/// pool and mark it loaded + advance its revision; progressive events upsert
+/// one row (detected keeps the pool loading, updated marks the scope loaded).
+pub fn quick_draft_agents_apply_supervisor(mut agents: QuickDraftHostAgents, kind: QuickDraftSupervisorKind,
+    status: Option<Agent>, statuses: Vec<Agent>) {
+    match kind {
+        .AgentDetected => {
+            let .Some(item) = status else { return }
+            if item.environment == "wsl" { qd_upsert_agent(mut agents.wsl, item) }
+            else { qd_upsert_agent(mut agents.windows, item) }
+        }
+        .AgentUpdated => {
+            let .Some(item) = status else { return }
+            if item.environment == "wsl" {
+                qd_upsert_agent(mut agents.wsl, item)
+                agents.wsl_loaded = true
+            } else {
+                qd_upsert_agent(mut agents.windows, item)
+                agents.windows_loaded = true
+            }
+        }
+        .WindowsStatuses => {
+            agents.windows = statuses.clone()
+            agents.windows_loaded = true
+            agents.native_revision += 1
+        }
+        .WslStatuses => {
+            agents.wsl = statuses.clone()
+            agents.wsl_loaded = true
+            agents.wsl_revision += 1
+        }
+    }
+}
+
+priv struct QdSupervisorEvent {
+    kind: QuickDraftSupervisorKind = .AgentDetected
+    status: Option<Agent> = .None
+    statuses: Vec<Agent> = []
+}
+
+priv fn qd_parse_supervisor(text: str) -> QdSupervisorEvent
+    fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(text)
+    let name = protocol.required(row, "type")?
+    let event = QdSupervisorEvent {}
+    if name == "agent-detected" {
+        event.kind = .AgentDetected
+        event.status = .Some(agent(row.field("status")?)?)
+        return move event
+    }
+    if name == "agent-status-updated" {
+        event.kind = .AgentUpdated
+        event.status = .Some(agent(row.field("status")?)?)
+        return move event
+    }
+    if name == "windows-agent-statuses" || name == "wsl-agent-statuses" {
+        event.kind = if name == "wsl-agent-statuses" { .WslStatuses } else { .WindowsStatuses }
+        let list = row.field("statuses")?
+        let items: Vec<Agent> = []
+        loop {
+            let next = list.next_elem()?
+            let .Some(item) = next else { break }
+            if items.len() >= 2048 { fail .Limit }
+            let parsed = agent(item)?
+            if name == "wsl-agent-statuses" && parsed.environment.is_empty() { parsed.environment = "wsl" }
+            items.push(move parsed)
+        }
+        event.statuses = move items
+        return move event
+    }
+    fail .Invalid
+}
+
+/// Parse and apply a raw supervisor event JSON string. Other event types and
+/// malformed payloads return false without mutating the pools.
+pub fn quick_draft_agents_apply_supervisor_json(mut agents: QuickDraftHostAgents, text: str) -> bool {
+    let parsed: Option<QdSupervisorEvent> = try qd_parse_supervisor(text)
+    let .Some(event) = parsed else { return false }
+    quick_draft_agents_apply_supervisor(mut agents, event.kind, event.status, event.statuses)
+    true
+}

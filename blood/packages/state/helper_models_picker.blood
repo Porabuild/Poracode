@@ -1,0 +1,83 @@
+namespace state
+
+pub fn HelperModelsState.open_picker(mut s: HelperModelsState, domain: str, wsl: bool, kind: str) {
+    if !s.active || s.write.active { return }
+    if kind != "model" && kind != "options" { return }
+    s.picker = HelperPickerState { open: true, domain: domain.clone(), wsl, kind: kind.clone(), query: "" }
+    s.revision += 1
+}
+
+pub fn HelperModelsState.close_picker(mut s: HelperModelsState) {
+    if !s.picker.open { return }
+    s.picker = HelperPickerState {}
+    s.revision += 1
+}
+
+pub fn HelperModelsState.picker_query(mut s: HelperModelsState, query: str) {
+    if !s.picker.open || s.picker.query == query { return }
+    s.picker.query = query.clone()
+    s.revision += 1
+}
+
+pub fn HelperModelsState.clear_rejection(mut s: HelperModelsState) {
+    if s.rejection.is_empty() { return }
+    s.rejection = ""
+    s.revision += 1
+}
+
+pub fn helper_models_model_groups(c: Connection, domain: str, wsl: bool, query: str) -> Vec<HelperModelGroup> {
+    let view = helper_models_domain_view(c, domain, wsl)
+    let require_one_shot = protocol.utility_domain_requires_one_shot(domain)
+    let eligible = helper_models_eligible(c.providers, wsl, require_one_shot)
+    let filter = std.text.lower(protocol.trim_js(query))
+    let groups: Vec<HelperModelGroup> = []
+    let presentation_override = if domain == "conflictResolver" { view.presentation_mode.clone() } else { "" }
+    let selected_model = view.selected_model.clone()
+    for agent in eligible {
+        let source_caps = helper_models_presented_caps(agent.capabilities, presentation_override)
+        let filtered = protocol.model_choice_filter_hidden_models(source_caps, .None)
+        let visible = if selected_model.is_empty() { filtered.clone() }
+            else { protocol.model_choice_with_model_visible(filtered, source_caps, selected_model) }
+        let models = helper_models_models(visible)
+        let families = protocol.crew_policy_project_families(visible)
+        let group = HelperModelGroup {
+            agent_kind: agent.kind.clone(), agent_label: agent.name.clone()
+        }
+        let family_members: Vec<str> = []
+        for family in families.clone() {
+            if !(models.any {item=>item.id==family.model}) { continue }
+            let current = view.selected_model == family.model ||
+                family.members.any { member => member.model == view.selected_model }
+            let search_base = "${agent.kind} ${agent.name} ${family.label} ${family.model}"
+            let selector_text = ""
+            for selector in family.selectors {
+                for option in selector.options {
+                    selector_text.push(" ")
+                    selector_text.push(option.label)
+                }
+            }
+            let search = std.text.lower("$search_base$selector_text")
+            for member in family.members {
+                family_members.push(member.model.clone())
+            }
+            if !filter.is_empty() && !search.contains(filter) { continue }
+            group.rows.push(HelperModelRow {
+                agent_kind: agent.kind.clone(), agent_label: agent.name.clone(),
+                model: family.model.clone(), label: family.label.clone(), search, family: true, current
+            })
+        }
+        for model in models {
+            if family_members.contains(model.id.clone()) { continue }
+            let row_label = model.label.clone()
+            let search = std.text.lower("${agent.kind} ${agent.name} ${row_label} ${model.id}")
+            if !filter.is_empty() && !search.contains(filter) { continue }
+            let current = view.selected_model == model.id
+            group.rows.push(HelperModelRow {
+                agent_kind: agent.kind.clone(), agent_label: agent.name.clone(),
+                model: model.id.clone(), label: row_label, search, family: false, current
+            })
+        }
+        if !group.rows.is_empty() { groups.push(move group) }
+    }
+    move groups
+}

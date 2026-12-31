@@ -1,0 +1,287 @@
+namespace state
+
+pub fn TrialLaunch.start_cleanup(mut l: TrialLaunch, purpose: TrialLaunchCleanupPurpose) {
+    let .Some(plan) = l.plan.clone() else { return }
+    let indices: Vec<u64> = if purpose == .FailedPlans { l.failed_indices.clone() } else { l.prepared_indices.clone() }
+    let items: Vec<TrialLaunchCleanupItem> = []
+    for idx in indices {
+        let candidate = plan.candidates[idx].clone()
+        let recorded = if purpose == .PreparedRollback { l.candidate_paths[idx].clone() } else { "" }
+        let thread_path = if l.row_index(candidate.thread_id) is .Some(ri) { l.rows[ri].worktree_path.clone() } else { "" }
+        items.push(TrialLaunchCleanupItem {
+            candidate_index: idx, thread_id: candidate.thread_id, branch: candidate.worktree_branch
+            owner_token: candidate.owner_token, recorded_path: recorded, thread_path
+        })
+    }
+    l.cleanup = TrialLaunchCleanup { active: true, purpose, stage: .List, items, cursor: 0, prepare_cursor: 0 }
+    l.phase = if purpose == .FailedPlans { .CleanupFailed } else { .CleanupPrepared }
+    let payload = protocol.trial_launch_list_worktrees_payload(l.input.project_location)
+    let _ = l.emit(TrialLaunchEffect {
+        kind: .ListWorktrees, wait: true, payload, project_id: l.input.project_id.clone()
+        project_location: l.input.project_location.clone()
+    })
+}
+
+pub fn TrialLaunch.on_list_worktrees(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    status: TrialLaunchEffectStatus, data: str) {
+    if status != .Ok {
+        l.finish_cleanup_all_false(mut c, mut experiments)
+        return
+    }
+    let parsed = protocol.trial_launch_parse_worktrees(data)
+    let .Some(trees) = parsed else {
+        l.finish_cleanup_all_false(mut c, mut experiments)
+        return
+    }
+    l.cleanup.known_worktrees = trees
+    l.cleanup.stage = .Owner
+    l.cleanup.cursor = 0
+    l.cleanup_step(mut c, mut experiments)
+}
+
+priv fn plt_cleanup_path_matches(path: str, recorded: Vec<str>, case_insensitive: bool) -> bool {
+    let key = protocol.trial_launch_normalize_path(path, case_insensitive)
+    for other in recorded {
+        if protocol.trial_launch_normalize_path(other, case_insensitive) == key { return true }
+    }
+    false
+}
+
+pub fn TrialLaunch.cleanup_step(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments) {
+    let case_insensitive = protocol.trial_launch_location_windows(l.input.project_location)
+    if l.cleanup.stage == .Owner {
+        while l.cleanup.cursor < l.cleanup.items.len() {
+            let index = l.cleanup.cursor
+            let item = l.cleanup.items[index].clone()
+            let recorded: Vec<str> = [item.thread_path.clone(), item.recorded_path.clone()]
+            let registered: Vec<u64> = []
+            for wi in 0..l.cleanup.known_worktrees.len() {
+                let tree = l.cleanup.known_worktrees[wi].clone()
+                if plt_cleanup_path_matches(tree.path, recorded, case_insensitive) { registered.push(wi) }
+            }
+            if !registered.is_empty() {
+                let matched = ""
+                for wi in registered {
+                    if l.cleanup.known_worktrees[wi].branch == item.branch { matched = l.cleanup.known_worktrees[wi].path.clone() }
+                }
+                if matched.is_empty() {
+                    item.eligible = false
+                    l.cleanup.items[index] = item
+                    l.cleanup.cursor += 1
+                    continue
+                }
+                item.path = matched.clone()
+                l.cleanup.items[index] = item.clone()
+                let payload = protocol.trial_launch_owner_payload(l.input.project_location, item.branch)
+                let _ = l.emit(TrialLaunchEffect {
+                    kind: .GetWorktreeOwner, wait: true, payload, project_id: l.input.project_id.clone()
+                    project_location: l.input.project_location.clone(), thread_id: item.thread_id.clone()
+                    branch: item.branch.clone()
+                })
+                return
+            }
+            let branch_match = ""
+            for wi in 0..l.cleanup.known_worktrees.len() {
+                if l.cleanup.known_worktrees[wi].branch == item.branch {
+                    branch_match = l.cleanup.known_worktrees[wi].path.clone()
+                    break
+                }
+            }
+            if !branch_match.is_empty() {
+                item.path = branch_match.clone()
+                l.cleanup.items[index] = item.clone()
+                let payload = protocol.trial_launch_owner_payload(l.input.project_location, item.branch)
+                let _ = l.emit(TrialLaunchEffect {
+                    kind: .GetWorktreeOwner, wait: true, payload, project_id: l.input.project_id.clone()
+                    project_location: l.input.project_location.clone(), thread_id: item.thread_id.clone()
+                    branch: item.branch.clone()
+                })
+                return
+            }
+            item.path = ""
+            item.eligible = true
+            item.prepared = true
+            l.cleanup.items[index] = item
+            l.cleanup.prepared_items.push(index)
+            l.cleanup.cursor += 1
+        }
+        l.cleanup.stage = .Prepare
+        l.cleanup.prepare_cursor = 0
+    }
+    if l.cleanup.stage == .Prepare {
+        while l.cleanup.prepare_cursor < l.cleanup.prepared_items.len() {
+            let item_index = l.cleanup.prepared_items[l.cleanup.prepare_cursor]
+            let item = l.cleanup.items[item_index].clone()
+            if item.path.is_empty() {
+                l.cleanup.prepare_cursor += 1
+                continue
+            }
+            let worktree_location = protocol.trial_launch_worktree_location(l.input.project_location, item.path)
+            let payload = protocol.trial_launch_prepare_removal_payload(l.input.project_location, item.path)
+            let _ = l.emit(TrialLaunchEffect {
+                kind: .PrepareWorktreeRemoval, wait: true, payload, project_id: l.input.project_id.clone()
+                project_location: l.input.project_location.clone(), thread_id: item.thread_id.clone()
+                branch: item.branch.clone(), worktree_path: item.path.clone()
+                worktree_location, cleanup_script: l.input.cleanup_script.clone()
+            })
+            return
+        }
+        l.cleanup.stage = .Remove
+    }
+    if l.cleanup.stage == .Remove {
+        if l.cleanup.prepared_items.is_empty() {
+            l.finish_cleanup(mut c, mut experiments)
+            return
+        }
+        let removal: Vec<protocol.TrialLaunchRemovalCandidate> = []
+        for pi in l.cleanup.prepared_items.clone() {
+            let item = l.cleanup.items[pi].clone()
+            removal.push(protocol.TrialLaunchRemovalCandidate {
+                thread_id: item.thread_id, branch: item.branch, owner_token: item.owner_token
+                worktree_path: item.path
+            })
+        }
+        let payload = protocol.trial_launch_remove_worktrees_payload(l.input.project_location, removal)
+        let _ = l.emit(TrialLaunchEffect {
+            kind: .RemoveWorktrees, wait: true, payload, project_id: l.input.project_id.clone()
+            project_location: l.input.project_location.clone()
+        })
+    }
+}
+
+pub fn TrialLaunch.on_worktree_owner(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    status: TrialLaunchEffectStatus, data: str) {
+    let index = l.cleanup.cursor
+    if index >= l.cleanup.items.len() {
+        l.finish_cleanup_all_false(mut c, mut experiments)
+        return
+    }
+    let item = l.cleanup.items[index].clone()
+    let matched = false
+    if status == .Ok {
+        let parsed = protocol.trial_launch_parse_owner_token(data)
+        if parsed is .Some(owner) {
+            if !owner.is_empty() && owner == item.owner_token { matched = true }
+        }
+    }
+    if matched {
+        let found = ""
+        if item.path.is_empty() {
+            for wi in 0..l.cleanup.known_worktrees.len() {
+                if l.cleanup.known_worktrees[wi].branch == item.branch {
+                    found = l.cleanup.known_worktrees[wi].path.clone()
+                    break
+                }
+            }
+        } else {
+            found = item.path.clone()
+        }
+        if !found.is_empty() {
+            item.eligible = true
+            item.prepared = true
+            item.path = found
+            l.cleanup.prepared_items.push(index)
+        } else {
+            item.eligible = false
+        }
+    } else {
+        item.eligible = false
+    }
+    l.cleanup.items[index] = item
+    l.cleanup.cursor += 1
+    l.cleanup.stage = .Owner
+    l.cleanup_step(mut c, mut experiments)
+}
+
+pub fn TrialLaunch.on_prepare_removal(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    status: TrialLaunchEffectStatus, data: str) {
+    let _ = data
+    if status != .Ok {
+        l.finish_cleanup_all_false(mut c, mut experiments)
+        return
+    }
+    l.cleanup.prepare_cursor += 1
+    l.cleanup_step(mut c, mut experiments)
+}
+
+pub fn TrialLaunch.on_remove_worktrees(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    status: TrialLaunchEffectStatus, data: str) {
+    if status != .Ok {
+        l.finish_cleanup_all_false(mut c, mut experiments)
+        return
+    }
+    let parsed = protocol.trial_launch_parse_worktree_batch(data)
+    let .Some(batch) = parsed else {
+        l.finish_cleanup_all_false(mut c, mut experiments)
+        return
+    }
+    for i in 0..l.cleanup.prepared_items.len() {
+        let item_index = l.cleanup.prepared_items[i]
+        if i < batch.len() && batch[i].error.is_empty() {
+            let item = l.cleanup.items[item_index].clone()
+            item.removed = true
+            l.cleanup.items[item_index] = item
+        }
+    }
+    l.finish_cleanup(mut c, mut experiments)
+}
+
+pub fn TrialLaunch.finish_cleanup_all_false(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments) {
+    for i in 0..l.cleanup.items.len() {
+        let item = l.cleanup.items[i].clone()
+        item.removed = false
+        l.cleanup.items[i] = item
+    }
+    l.finish_cleanup(mut c, mut experiments)
+}
+
+pub fn TrialLaunch.mark_candidate_removed(mut l: TrialLaunch, mut experiments: Experiments, thread_id: str) {
+    let .Some(ri) = experiments.find_index(l.experiment_id) else { return }
+    let record = experiments.records[ri].clone()
+    let changed = false
+    for i in 0..record.candidates.len() {
+        if record.candidates[i].thread_id == thread_id {
+            record.candidates[i].worktree_path = ""
+            record.candidates[i].worktree_state = .Removed
+            changed = true
+        }
+    }
+    if changed {
+        record.updated_at = l.input.now.clone()
+        experiments.install(record)
+    }
+}
+
+pub fn TrialLaunch.finish_cleanup(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments) {
+    let items = l.cleanup.items.clone()
+    for item in items {
+        if !item.removed { continue }
+        let thread_id = item.thread_id.clone()
+        if l.row_index(thread_id) is .Some(ri) {
+            let row = l.rows[ri].clone()
+            protocol.trial_launch_row_detach(mut row, l.input.now)
+            l.rows[ri] = row
+        }
+        if !l.cleaned_ids.contains(thread_id.clone()) { l.cleaned_ids.push(thread_id.clone()) }
+        l.mark_candidate_removed(mut experiments, thread_id)
+    }
+    let purpose = l.cleanup.purpose
+    l.cleanup.active = false
+    l.cleanup.stage = .Done
+    if purpose == .FailedPlans {
+        let complete = true
+        for item in l.cleanup.items.clone() { if !item.removed { complete = false } }
+        l.failed_cleanup_complete = complete
+        l.after_failed_plans(mut c, mut experiments)
+    } else if purpose == .PreparedRollback {
+        let removed_all = true
+        for item in l.cleanup.items.clone() { if !item.removed { removed_all = false } }
+        l.cleanup_complete = l.failed_cleanup_complete && removed_all
+        l.mark_all_rows_error()
+        if !l.cleanup_complete {
+            l.send_partial_cleanup(mut c, mut experiments)
+        } else {
+            l.send_remove_command(mut c, mut experiments)
+        }
+    }
+}

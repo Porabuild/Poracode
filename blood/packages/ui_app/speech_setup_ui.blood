@@ -1,0 +1,223 @@
+namespace ui_app
+
+pub const SPEECH_SETUP_DOCS_URL: str = "https://github.com/anomalyco/hex#readme"
+
+pub enum SpeechSetupAction {
+    OpenDialog
+    OpenFromMic
+    OpenAudioSettings
+    CloseDialog
+    Refresh
+    Install
+    CancelInstall
+    RequestRemove
+    CancelRemove
+    ConfirmRemove
+    Prepare
+    CancelPreparation
+    SelectModel { event: poraui.PickerEvent }
+    OpenDocs
+}
+
+pub struct SpeechSetupUi {
+    pub picker: poraui.PickerState = empty_picker()
+    pub picker_revision: u64 = 0
+    pub picker_model: str = ""
+    pub opened_from_mic: bool = false
+    pub external_url: str = ""
+    pub prepare_job: state.SpeechSetupPrepareJob = state.SpeechSetupPrepareJob.new()
+    priv job_seq: u64 = 0
+    priv next_job_id: str = ""
+}
+
+pub fn speech_setup_view_state(s: Model) -> state.SpeechSetupView {
+    state.speech_setup_view(s.speech_setup, s.audio.hexModel, state.SpeechSetupViewContext {
+        remote: s.remote_session
+        has_session: s.connection.phase == .Live
+    })
+}
+
+pub fn Model.speech_setup_ready(s: Model) -> bool {
+    if s.speech_setup.setup.is_none() { return false }
+    speech_setup_view_state(s).ready
+}
+
+pub fn Model.speech_setup_overlay_open(s: Model) -> bool {
+    s.speech_setup.dialog_open || s.speech_setup.confirm_remove || s.speech_setup_ui.picker.overlay.open
+}
+
+pub fn Model.speech_setup_deadline(s: Model) -> u64 {
+    let base = state.speech_setup_next_poll_ms(s.speech_setup)
+    if s.speech_setup_ui.prepare_job.running() && s.speech_setup_ui.prepare_job.deadline_ms > 0 {
+        let prep = s.speech_setup_ui.prepare_job.deadline_ms
+        if base == 0 || prep < base { return prep }
+    }
+    base
+}
+
+pub fn Model.speech_setup_needs_job_id(s: Model) -> bool {
+    s.speech_setup.dialog_open && s.speech_setup_ui.next_job_id.is_empty()
+}
+
+pub fn Model.speech_setup_set_next_job_id(mut s: Model, id: str) {
+    s.speech_setup_ui.next_job_id = id.clone()
+}
+
+pub fn Model.take_speech_setup_external_url(mut s: Model) -> str {
+    std.mem.replace(mut s.speech_setup_ui.external_url, "")
+}
+
+priv fn speech_setup_hex_digit(v: u64) -> str {
+    match v & 15u64 {
+        0 => "0", 1 => "1", 2 => "2", 3 => "3", 4 => "4", 5 => "5", 6 => "6", 7 => "7"
+        8 => "8", 9 => "9", 10 => "a", 11 => "b", 12 => "c", 13 => "d", 14 => "e", _ => "f"
+    }
+}
+
+priv fn speech_setup_hex_pad(v: u64, digits: u64) -> str {
+    let out = ""
+    let i = digits
+    while i > 0 {
+        i -= 1
+        out.push(speech_setup_hex_digit(v >> (i * 4)))
+    }
+    move out
+}
+
+priv fn Model.speech_setup_next_uuid(mut s: Model) -> str {
+    let supplied = std.mem.replace(mut s.speech_setup_ui.next_job_id, "")
+    if protocol.uuid(supplied) { return move supplied }
+    s.speech_setup_ui.job_seq += 1
+    let seq = s.speech_setup_ui.job_seq
+    let clock = s.connection.clock()
+    let p1 = speech_setup_hex_pad(clock, 8)
+    let p2 = speech_setup_hex_pad(s.connection.epoch, 4)
+    let p3 = "4${speech_setup_hex_pad(seq >> 12, 3)}"
+    let p4 = "8${speech_setup_hex_pad(seq, 3)}"
+    let p5 = speech_setup_hex_pad(seq, 12)
+    "$p1-$p2-$p3-$p4-$p5"
+}
+
+pub fn Model.speech_setup_sync_picker(mut s: Model) {
+    if s.speech_setup_ui.picker_revision == s.speech_setup.revision &&
+        s.speech_setup_ui.picker_model == s.audio.hexModel { return }
+    let view = speech_setup_view_state(s)
+    let items: Vec<poraui.Item> = []
+    for opt in view.model_options {
+        items.push(poraui.Item {
+            key: opt.id.clone()
+            label: opt.label.clone()
+            detail: opt.detail.clone()
+        })
+    }
+    s.speech_setup_ui.picker = make_picker(move items, s.audio.hexModel)
+    s.speech_setup_ui.picker_revision = s.speech_setup.revision
+    s.speech_setup_ui.picker_model = s.audio.hexModel.clone()
+}
+
+pub fn Model.speech_setup_enter_audio(mut s: Model) {
+    s.speech_setup_ui.opened_from_mic = false
+    let _ = state.speech_setup_boot(mut s.speech_setup, mut s.connection, s.audio.transcriptionLanguage, false)
+    s.speech_setup_sync_picker()
+}
+
+pub fn Model.speech_setup_leave_audio(mut s: Model) {
+    if !s.speech_setup_ui.opened_from_mic {
+        state.speech_setup_close_dialog(mut s.speech_setup)
+        state.speech_setup_leave(mut s.speech_setup, mut s.connection)
+        s.speech_setup_ui.picker.overlay.open = false
+    }
+}
+
+pub fn Model.speech_setup_open_from_mic(mut s: Model) {
+    s.voice.reset(false)
+    s.speech_setup_ui.opened_from_mic = true
+    let _ = state.speech_setup_boot(mut s.speech_setup, mut s.connection, s.audio.transcriptionLanguage, false)
+    state.speech_setup_open_dialog(mut s.speech_setup)
+    s.speech_setup_sync_picker()
+}
+
+pub fn Model.speech_setup_reconcile(mut s: Model) {
+    if s.speech_setup_ui.prepare_job.running() {
+        let _ = s.speech_setup_ui.prepare_job.update(mut s.connection)
+    }
+    if !s.speech_setup.booted { return }
+    if s.speech_setup.language != s.audio.transcriptionLanguage {
+        let _ = state.speech_setup_set_language(mut s.speech_setup, mut s.connection, s.audio.transcriptionLanguage)
+    }
+    let _ = state.speech_setup_update(mut s.speech_setup, mut s.connection)
+    s.speech_setup_sync_picker()
+}
+
+pub fn Model.speech_setup_action(mut s: Model, action: SpeechSetupAction, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        .OpenDialog => {
+            if !s.speech_setup.booted {
+                let _ = state.speech_setup_boot(mut s.speech_setup, mut s.connection, s.audio.transcriptionLanguage, false)
+            }
+            state.speech_setup_open_dialog(mut s.speech_setup)
+            s.speech_setup_sync_picker()
+        }
+        .OpenFromMic => s.speech_setup_open_from_mic()
+        .OpenAudioSettings => {
+            s.voice.reset(false)
+            s.open_options("audio", true)
+        }
+        .CloseDialog => {
+            s.speech_setup_ui.picker.overlay.open = false
+            state.speech_setup_cancel_remove(mut s.speech_setup)
+            state.speech_setup_close_dialog(mut s.speech_setup)
+            if s.speech_setup_ui.opened_from_mic && !(s.page == .Settings && s.directory.active == "audio") {
+                state.speech_setup_leave(mut s.speech_setup, mut s.connection)
+                s.speech_setup_ui.opened_from_mic = false
+            }
+        }
+        .Refresh => {
+            let _ = state.speech_setup_refresh(mut s.speech_setup, mut s.connection)
+            s.speech_setup_sync_picker()
+        }
+        .Install => {
+            let _ = state.speech_setup_install(mut s.speech_setup, mut s.connection)
+            s.speech_setup_sync_picker()
+        }
+        .CancelInstall => {
+            let _ = state.speech_setup_cancel_install(mut s.speech_setup, mut s.connection)
+            s.speech_setup_sync_picker()
+        }
+        .RequestRemove => {
+            let _ = state.speech_setup_request_remove(mut s.speech_setup)
+        }
+        .CancelRemove => {
+            state.speech_setup_cancel_remove(mut s.speech_setup)
+        }
+        .ConfirmRemove => {
+            let _ = state.speech_setup_confirm_remove(mut s.speech_setup, mut s.connection)
+            s.speech_setup_sync_picker()
+        }
+        .Prepare => {
+            let id = s.speech_setup_next_uuid()
+            let _ = state.speech_setup_prepare(mut s.speech_setup, mut s.connection, id, s.audio.hexModel)
+            s.speech_setup_sync_picker()
+        }
+        .CancelPreparation => {
+            if s.speech_setup_ui.prepare_job.running() {
+                s.speech_setup_ui.prepare_job.cancel(mut s.connection)
+            }
+            let _ = state.speech_setup_cancel_preparation(mut s.speech_setup, mut s.connection)
+            s.speech_setup_sync_picker()
+        }
+        .SelectModel { event } => {
+            if picker_key(mut s.speech_setup_ui.picker, event, mut cmds) is .Some(model_id) {
+                if !model_id.is_empty() && model_id != s.audio.hexModel {
+                    s.audio.hexModel = model_id.clone()
+                    let encoded = std.json.encode(s.audio)
+                    let _ = s.prefs.start(mut s.connection, "audio", encoded)
+                    s.speech_setup_sync_picker()
+                }
+            }
+        }
+        .OpenDocs => {
+            s.speech_setup_ui.external_url = SPEECH_SETUP_DOCS_URL.clone()
+        }
+    }
+}

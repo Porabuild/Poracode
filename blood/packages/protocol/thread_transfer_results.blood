@@ -1,0 +1,268 @@
+// Bounded result decoders for the thread transfer wire contract: source,
+// plan, export, read, commit, acknowledgement, upload receipt and lineage.
+namespace protocol
+
+priv fn thread_transfer_priv_strings(row: std.json.Cursor, key: str) -> Vec<str>
+    fails { std.json.Bad, Rejection } {
+    let out: Vec<str> = []
+    let .Some(list) = row.opt_field(key)? else { return move out }
+    if list.kind()? is .Null { return move out }
+    if !(list.kind()? is .Array) { fail .Invalid }
+    while list.next_elem()? is .Some(item) {
+        if !(item.kind()? is .Str) { fail .Invalid }
+        out.push(item.as_str()?)
+        if out.len() > 8192 { fail .Limit }
+    }
+    move out
+}
+
+priv fn thread_transfer_parse_describe(data: str) -> ThreadTransferSource
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    if root.str_or("kind", "")? != "describe" { fail .Invalid }
+    let source = root.field("source")?
+    let thread_id = required(source, "threadId")?
+    let title = required(source, "title")?
+    let agent_kind = required(source, "agentKind")?
+    let presentation = required(source, "presentationMode")?
+    if presentation != "terminal" && presentation != "gui" { fail .Invalid }
+    let blocker = source.str_or("blocker", "")?
+    if !blocker.is_empty() && blocker != "not_chat" && blocker != "busy" && blocker != "no_history" &&
+        blocker != "unsupported_location" { fail .Invalid }
+    let has_git = false
+    let git = ThreadTransferSourceGit {}
+    let git_field = source.field("git")?
+    if !(git_field.kind()? is .Null) {
+        if !(git_field.kind()? is .Object) { fail .Invalid }
+        has_git = true
+        let branch = git_field.str_or("branch", "")?
+        let head = git_field.str_or("head", "")?
+        if !head.is_empty() && !thread_transfer_valid_commit(head) { fail .Invalid }
+        let changed = git_field.field("changedFiles")?.as_u64()?
+        let identities = thread_transfer_priv_strings(git_field, "repoIdentities")?
+        if identities.len() > THREAD_TRANSFER_REPO_IDENTITIES_MAX { fail .Limit }
+        for identity in identities {
+            if identity.is_empty() || identity.len() > 512 { fail .Invalid }
+        }
+        git = ThreadTransferSourceGit {
+            branch: move branch, head: move head, changed_files: changed, repo_identities: move identities
+        }
+    }
+    ThreadTransferSource {
+        thread_id: move thread_id, title: move title, agent_kind: move agent_kind,
+        presentation_mode: move presentation, blocker: move blocker, has_git, git: move git
+    }
+}
+
+/// Decode a source `describe` command result.
+pub fn thread_transfer_source_from_describe(data: str) -> ThreadTransferSource
+    fails { std.json.Bad, Rejection } {
+    thread_transfer_parse_describe(data)?
+}
+
+priv fn thread_transfer_parse_plan(data: str) -> ThreadTransferPlan
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    if root.str_or("kind", "")? != "plan" { fail .Invalid }
+    let projects: Vec<ThreadTransferPlanProject> = []
+    let list = root.field("projects")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    while list.next_elem()? is .Some(item) {
+        if projects.len() >= THREAD_TRANSFER_PLAN_PROJECTS_MAX { fail .Limit }
+        let project_id = required(item, "projectId")?
+        let name = item.str_or("name", "")?
+        let matched = item.field("matched")?.as_bool()?
+        let git = item.field("git")?.as_bool()?
+        projects.push(ThreadTransferPlanProject {
+            project_id: move project_id, name: move name, matched, git
+        })
+    }
+    let selected = root.str_or("selectedProjectId", "")?
+    let haves = thread_transfer_priv_strings(root, "haves")?
+    if haves.len() > THREAD_TRANSFER_HAVES_MAX { fail .Limit }
+    for have in haves {
+        if !thread_transfer_valid_commit(have) { fail .Invalid }
+    }
+    ThreadTransferPlan {
+        projects: move projects, selected_project_id: move selected, haves: move haves
+    }
+}
+
+/// Decode a target `plan` command result.
+pub fn thread_transfer_plan_from_result(data: str) -> ThreadTransferPlan
+    fails { std.json.Bad, Rejection } {
+    thread_transfer_parse_plan(data)?
+}
+
+priv fn thread_transfer_parse_export(data: str) -> ThreadTransferExport
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    if root.str_or("kind", "")? != "export" { fail .Invalid }
+    let transfer_id = required(root, "transferId")?
+    if !thread_transfer_valid_id(transfer_id) { fail .Invalid }
+    let byte_length = root.field("byteLength")?.as_u64()?
+    if byte_length == 0 || byte_length > THREAD_TRANSFER_PACKAGE_MAX_BYTES { fail .Limit }
+    let sha256 = required(root, "sha256")?
+    if !thread_transfer_valid_sha256(sha256) { fail .Invalid }
+    let summary = root.field("summary")?
+    let item_count = summary.field("itemCount")?.as_u64()?
+    let turn_count = summary.field("turnCount")?.as_u64()?
+    let attachment_count = summary.field("attachmentCount")?.as_u64()?
+    let git_field = summary.field("git")?
+    let has_git = false
+    let git = ThreadTransferExportGit {}
+    if !(git_field.kind()? is .Null) {
+        if !(git_field.kind()? is .Object) { fail .Invalid }
+        has_git = true
+        let branch = git_field.str_or("branch", "")?
+        let head = git_field.str_or("head", "")?
+        if !head.is_empty() && !thread_transfer_valid_commit(head) { fail .Invalid }
+        let changed = git_field.field("changedFiles")?.as_u64()?
+        let basis = git_field.field("basisCount")?.as_u64()?
+        let bundle = git_field.field("bundleBytes")?.as_u64()?
+        git = ThreadTransferExportGit {
+            branch: move branch, head: move head, changed_files: changed,
+            basis_count: basis, bundle_bytes: bundle
+        }
+    }
+    ThreadTransferExport {
+        transfer_id: move transfer_id, byte_length, sha256: move sha256,
+        item_count, turn_count, attachment_count, has_git, git: move git
+    }
+}
+
+/// Decode a source `export` command result.
+pub fn thread_transfer_export_from_result(data: str) -> ThreadTransferExport
+    fails { std.json.Bad, Rejection } {
+    thread_transfer_parse_export(data)?
+}
+
+priv fn thread_transfer_parse_read(data: str) -> ThreadTransferRead
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    if root.str_or("kind", "")? != "read" { fail .Invalid }
+    let offset = root.field("offset")?.as_u64()?
+    let chunk = root.field("data")?.as_str()?
+    if chunk.len() > THREAD_TRANSFER_CHUNK_BASE64_MAX { fail .Limit }
+    ThreadTransferRead { offset, data: move chunk }
+}
+
+/// Decode a source `read` command result.
+pub fn thread_transfer_read_from_result(data: str) -> ThreadTransferRead
+    fails { std.json.Bad, Rejection } {
+    thread_transfer_parse_read(data)?
+}
+
+/// Decode base64 package bytes. Malformed data never reaches an upload.
+pub fn thread_transfer_decode_chunk(data: str) -> Option<Vec<u8>> {
+    if data.len() > THREAD_TRANSFER_CHUNK_BASE64_MAX { return .None }
+    let decoded: Option<Vec<u8>> = try std.enc.base64_decode_vec(data, .Standard)
+    decoded
+}
+
+priv fn thread_transfer_parse_commit(data: str) -> ThreadTransferCommit
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    if root.str_or("kind", "")? != "commit" { fail .Invalid }
+    let thread = root.field("thread")?
+    if !(thread.kind()? is .Object) { fail .Invalid }
+    let thread_id = required(thread, "id")?
+    let project_id = required(thread, "projectId")?
+    let raw = std.text.from_utf8_slice(thread.raw()?) ?? ""
+    let branch = root.str_or("branch", "")?
+    let branch_renamed = root.field("branchRenamed")?.as_bool()?
+    let replayed = root.field("replayed")?.as_bool()?
+    ThreadTransferCommit {
+        thread_id: move thread_id, project_id: move project_id, thread_raw: move raw,
+        branch: move branch, branch_renamed, replayed
+    }
+}
+
+/// Decode a target `commit` command result, including the saved thread row.
+pub fn thread_transfer_commit_from_result(data: str) -> ThreadTransferCommit
+    fails { std.json.Bad, Rejection } {
+    thread_transfer_parse_commit(data)?
+}
+
+/// Accept only the matching acknowledgement result for release or abort.
+pub fn thread_transfer_ack_from_result(data: str, kind: str) -> bool {
+    let root = std.json.Cursor.new(data)
+    if !((root.kind() ?? .Null) is .Object) { return false }
+    if (root.str_or("kind", "") ?? "") != kind { return false }
+    let .Some(flag) = root.opt_field("ok") ?? .None else { return false }
+    (flag.as_bool() ?? false) && ((flag.kind() ?? .Null) is .Bool)
+}
+
+/// Decode the bytes-received count returned by the raw upload route.
+pub fn thread_transfer_upload_received_from_result(data: str) -> Option<u64> {
+    let root = std.json.Cursor.new(data)
+    if !((root.kind() ?? .Null) is .Object) { return .None }
+    let .Some(field) = root.opt_field("received") ?? .None else { return .None }
+    if !((field.kind() ?? .Null) is .Number) { return .None }
+    let value = field.as_u64() ?? return .None
+    .Some(value)
+}
+
+priv fn thread_transfer_parse_history(data: str) -> ThreadTransferLineage
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let thread = root.field("thread")?
+    if !(thread.kind()? is .Object) { fail .Invalid }
+    let thread_id = required(thread, "id")?
+    let project_id = required(thread, "projectId")?
+    let branch = thread.str_or("worktreeBranch", "")?
+    let thread_raw = std.text.from_utf8_slice(thread.raw()?) ?? ""
+    let result = ThreadTransferLineage {
+        thread_id: move thread_id, project_id: move project_id, worktree_branch: move branch,
+        thread_raw: move thread_raw
+    }
+    let .Some(fork) = thread.opt_field("forkedFrom")? else { return move result }
+    if fork.kind()? is .Null { return move result }
+    if !(fork.kind()? is .Object) { fail .Invalid }
+    result.has_fork = true
+    result.fork_thread_id = fork.str_or("threadId", "")?
+    let .Some(transfer) = fork.opt_field("transfer")? else { return move result }
+    if transfer.kind()? is .Null { return move result }
+    if !(transfer.kind()? is .Object) { fail .Invalid }
+    result.has_transfer = true
+    result.transfer_id = transfer.str_or("transferId", "")?
+    result.source_host_id = transfer.str_or("sourceHostId", "")?
+    move result
+}
+
+/// Decode a bounded target history snapshot, keeping only the lineage needed
+/// to confirm a saved transfer.
+pub fn thread_transfer_history_from_result(data: str) -> ThreadTransferLineage
+    fails { std.json.Bad, Rejection } {
+    thread_transfer_parse_history(data)?
+}
+
+/// The five expected identities must all match the returned lineage.
+pub struct ExpectedTransfer {
+    pub thread_id:str
+    pub project_id:str
+    pub source_thread_id:str
+    pub transfer_id:str
+    pub source_host_id:str
+}
+
+/// Whether a target snapshot proves this exact transfer saved this thread in
+/// the expected project.
+pub fn thread_transfer_history_confirms(snapshot: ThreadTransferLineage, options:ExpectedTransfer) -> bool {
+    let expected_thread_id=options.thread_id
+    let expected_project_id=options.project_id
+    let expected_source_thread_id=options.source_thread_id
+    let expected_transfer_id=options.transfer_id
+    let expected_source_host_id=options.source_host_id
+    !expected_thread_id.is_empty() && snapshot.thread_id == expected_thread_id &&
+        snapshot.project_id == expected_project_id && snapshot.has_fork &&
+        snapshot.fork_thread_id == expected_source_thread_id && snapshot.has_transfer &&
+        snapshot.transfer_id == expected_transfer_id &&
+        !expected_source_host_id.is_empty() && snapshot.source_host_id == expected_source_host_id
+}

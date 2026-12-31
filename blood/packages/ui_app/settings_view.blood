@@ -1,0 +1,324 @@
+namespace ui_app
+
+pub enum OptionsAction {
+    Select { index:u64,generation:u64 }
+    Search { query:str }
+    Back
+    Close
+    Pick { index:u64,revision:u64 }
+    Cancel
+    Commit { index:u64,revision:u64,target:u64 }
+    Expand
+    Host, PrivacyPolicy, Support
+    OpenThread { index:u64 }
+}
+
+/// Only the visible section owns its pending reads and draft controls.
+priv fn Model.leave_section(mut s:Model) {
+    if s.directory.active=="appearance" {s.appearance_leave()}
+    if s.directory.active=="terminal" {s.terminal_prefs_leave()}
+    if s.directory.active=="profile" {s.close_profile()}
+    if s.directory.active=="skills" {s.leave_skill_page()}
+    if s.directory.active=="memory" {s.memory_page_leave()}
+    if s.directory.active=="mcpServers" {s.server_page_leave()}
+    if s.directory.active=="crews" {s.crew_page_leave()}
+    if s.directory.active=="threads" {s.thread_prefs_leave()}
+    if s.directory.active=="search" {s.exclude_prefs_leave()}
+    if s.directory.active=="worktrees" {s.tree_prefs_leave()}
+    if s.directory.active=="git" {s.git_prefs_leave()}
+    if s.directory.active=="ai" {s.helper_models_leave()}
+    if s.directory.active=="archived" {s.archive_prefs_leave()}
+    if s.directory.active=="usage" {s.usage_prefs_leave()}
+    if s.directory.active=="notifications" {s.notification_prefs_leave()}
+    if s.directory.active=="workspaces" {s.workspaces_leave()}
+    if s.directory.active=="shortcuts" {s.shortcut_settings_leave()}
+    if s.directory.active=="audio" {s.speech_setup_leave_audio()}
+    if s.directory.active=="import" {s.session_import_leave()}
+}
+
+priv fn Model.enter_section(mut s:Model) {
+    s.form.populate(s.connection,s.prefs,s.directory.active)
+    match s.directory.active {
+        "appearance"=>s.appearance_activate()
+        "terminal"=>s.terminal_prefs_activate()
+        "profile"=>s.open_profile()
+        "skills"=>s.skill_page_sync()
+        "memory"=>s.memory_page_enter()
+        "mcpServers"=>{s.server_page_open();s.update_server_page()}
+        "crews"=>s.crew_page_enter()
+        "threads"=>s.thread_prefs_enter()
+        "search"=>s.exclude_prefs_activate()
+        "worktrees"=>s.tree_prefs_enter()
+        "git"=>s.git_prefs_reconcile()
+        "ai"=>s.helper_models_enter()
+        "archived"=>s.archive_prefs_enter()
+        "usage"=>s.usage_prefs_enter()
+        "notifications"=>s.notification_prefs_enter()
+        "workspaces"=>s.workspaces_enter()
+        "shortcuts"=>s.shortcut_settings_enter()
+        "audio"=>s.speech_setup_enter_audio()
+        "import"=>s.session_import_enter()
+        "changelog"=>s.releases.acknowledge(false)
+        _=>()
+    }
+}
+
+/// Resizing the compact index to a split pane remounts its last section.
+/// Returning to the phone index must still release that section's reads.
+pub fn Model.resume_wide_settings(mut s:Model,scene:ui.Scene<Msg>) -> bool {
+    if s.project_options.open && !s.project_options.compact_section && (s.project_options.section==.Mcp || s.project_options.section==.Memory || s.project_options.section==.Skills) {
+        let detail=ui.Id.root().child("surface").child("project-options").child("shell").child("content")
+        if scene.rect_of(detail).is_some() {
+            s.update_project_options(.Section(s.project_options.section))
+            return true
+        }
+    }
+    if s.page!=.Settings || !s.directory.suspended {return false}
+    let detail=ui.Id.root().child("surface").child("settings").child("detail")
+    if scene.rect_of(detail).is_none() {return false}
+    s.directory.suspended=false
+    s.enter_section()
+    true
+}
+
+pub fn Model.open_options(mut s:Model,section:str,direct:bool) {
+    s.close_navigation()
+    if s.workflow.open { s.workflow_action(.Close) }
+    if s.page!=.Settings {s.return_page=s.page}
+    s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
+    s.links.refresh(s.directory,s.prefs,s.catalog)
+    s.pin_selector.open=false
+    if s.directory.index(section).is_none() {return}
+    if s.page==.Settings && section!=s.directory.active {s.leave_section()}
+    if !s.directory.select(section,direct) {return}
+    if s.news.device.loaded {s.news.device.record("settings:$section",s.news.now)}
+    s.directory.detail=direct
+    s.directory.paired=false
+    s.page=.Settings
+    let _=s.pref_owner_ensure_started()
+    s.enter_section()
+}
+
+pub fn Model.options_action(mut s:Model, action:OptionsAction) {
+    if s.page!=.Settings {return}
+    if s.pin_selector.open {s.pin_selector.open=false;return}
+    match action {
+        .Select { index,generation }=>{
+            if generation!=s.directory.generation || index>=s.directory.pages.len() {return}
+            let id=s.directory.pages[index].id.clone()
+            if s.directory.active!=id {s.leave_section()}
+            let _=s.directory.select(id,false)
+            if s.news.device.loaded {s.news.device.record("settings:$id",s.news.now)}
+            s.enter_section()
+            if id=="changelog" {s.releases.reload=true}
+        }
+        .Host=>if !s.connection.host_id.is_empty() {s.directory.paired=true;s.directory.detail=false}
+        .PrivacyPolicy=>s.directory.link=1
+        .Support=>s.directory.link=2
+        .Search(value)=>s.directory.filter(value)
+        .Cancel=>s.form.pick=.None
+        .Back=>{
+            if s.form.pick.is_some() {s.form.pick=.None}
+            else {
+                s.leave_section()
+                if !s.directory.back() {s.page=s.return_page}
+                else {s.directory.suspended=true}
+            }
+        }
+        .Close=>{if s.pref_owner.view().pending() {let _=s.pref_owner_flush(false)};s.leave_section();s.page=s.return_page;s.form.pick=.None}
+        .Pick {index,revision}=>{
+            if revision==s.form.revision && index<s.form.rows.len() && !s.form.rows[index].read_only {s.form.pick=.Some(index)}
+        }
+        .Commit {index,revision,target}=>{
+            s.form.submit(mut s.prefs,mut s.connection,revision,index,target)
+            s.form.populate(s.connection,s.prefs,s.directory.active)
+        }
+        .Expand=>s.directory.expanded=!s.directory.expanded
+        .OpenThread(index)=>s.conversation(index)
+    }
+}
+
+priv fn option_icon(id:str) -> poraui.theme.IconName {
+    match id {
+        "desktop"=>.MonitorCog, "policy"=>.ShieldCheck, "support"=>.LifeBuoy, "schedules"=>.CalendarClock
+        "profile" => .User, "workspaces" => .Layers, "general" => .Settings2, "appearance" => .Palette
+        "audio" => .Mic, "notifications" => .Bell, "privacy" => .ShieldCheck, "shortcuts" => .Keyboard
+        "terminal" => .SquareTerminal, "threads" => .MessageSquare, "git" => .GitFork, "worktrees" => .FolderGit2
+        "search" => .Search, "browser" => .Globe, "archived" => .Archive, "agentsGeneral" => .Bot
+        "acpRegistry" => .Box, "ai" => .Sparkles, "memory" => .Brain, "skills" => .Package
+        "mcpServers" => .Cable, "plugins" => .Puzzle, "crews" => .Users, "usage" => .Gauge
+        "import" => .Download, "remoteAccess" => .Monitor, "remoteServers" => .Server
+        "changelog" => .Megaphone, "about" => .Info, _ => .Bot
+    }
+}
+
+priv fn option_title(s:Model) -> view str from { s } {
+    if s.directory.index(s.directory.active) is .Some(i) {return s.directory.pages[i].label}
+    s.catalog.text("Settings")
+}
+
+priv fn option_label(s:Model,item:state.Destination) -> view str from {s,item} {
+    if item.id=="agentsGeneral" && s.directory.query.is_empty() {return s.catalog.text("Agents")}
+    item.label
+}
+
+priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
+    let d=s.directory
+    let t=settings_controls(s)
+    let expanded=small || (d.expanded && !(s.surface==.Desktop && v.width()<890.0))
+    if expanded {
+        let field=if s.surface==.Desktop {poraui.theme.Theme {field:poraui.core.with_alpha(t.background,0.0),field_border_width:0.0,field_radius:5.0,field_placeholder:t.muted,..t}}
+            else {poraui.theme.Theme {field:poraui.core.with_alpha(t.surface,0.0),field_border_width:0.0,field_radius:5.0,field_placeholder:t.muted,..t}}
+        sidebar_search(s,mut v,"search",s.catalog.text("Search settings"),d.filter_text,field) {move edit=>
+            .QueryField {field:.Options,edit:move edit}
+        }
+        let search_edit=v.scope_id().child("search").child("edit")
+        if v.decl.find(search_edit) is .Some(index) {
+            let i=index.to_u64()
+            let st=v.decl.styles[v.decl.style[i].to_u64()]
+            let clear=ui.Color.clear()
+            st.bg=.Some(clear)
+            st.hover_bg=.Some(clear)
+            st.pressed_bg=.Some(clear)
+            v.decl.style[i]=v.decl.intern_style(index,st)
+        }
+    }
+    v.scroll("sections",ui.Box { h:.Fill,gap:2.0 }) { mut v =>
+        let shown=0u64
+        let last=0u64
+        for i in 0..d.pages.len() {
+            let item=d.pages[i]
+            if d.query.is_empty() && (item.agent.is_some() || item.id=="acpRegistry") {continue}
+            if !d.query.is_empty() && !item.search.contains(d.query) { continue }
+            let start=shown==0 || d.pages[last].group!=item.group
+            v.col_ix(i,ui.Box {gap:5.0}) { mut v =>
+                if start && !expanded && i>0 { v.spacer("air",.Hug,.Fixed(3.0)) }
+                if start && expanded {
+                    v.spacer("air",.Hug,.Fixed(if small {14.0} else if shown==0 {1.0} else {5.0}))
+                    v.row("heading",ui.Box {pad:ui.Insets {left:8.0}}) {mut v=>
+                        poraui.text(mut v,"header",item.group,t,poraui.Text {size:10.0,line_height:16.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill})
+                    }
+                }
+                let text=option_label(s,item)
+                action(mut v,"open",text,text,t,ActionStyle {
+                    icon:.Some(option_icon(item.id)),trailing:if small {.Some(.ChevronRight)} else {.None}
+                    height:28.0,muted:d.active!=item.id,active:!small && d.active==item.id
+                    label:expanded,center:!expanded,glyph:16.0,size:if small {15.0} else {14.0}
+                    face:if d.active==item.id {ui.FACE_MEDIUM} else {ui.FACE_REGULAR}
+                },.Options(.Select {index:i,generation:d.generation}))
+            }
+            last=i
+            shown+=1
+        }
+        if shown==0 {poraui.text(mut v,"empty",s.catalog.text("No results"),t,poraui.Text { muted:true })}
+    }
+}
+
+priv fn options_header(s:Model,mut v:ui.View<Msg>,small:bool,root:bool) {
+    let t=page_theme(s)
+    let close=if small { Msg.Options(.Back) } else { Msg.Options(.Close) }
+    if small {
+        let title=if !root {option_title(s)} else if s.directory.paired {s.catalog.text("Desktop Settings")} else {s.catalog.text("Settings")}
+        let face=ui.Font {size_pt:14.0,face:ui.FACE_SEMIBOLD,explicit_face:true}
+        let width=std.f32.min(v.width()-6.4,v.measure_text(title,face)+48.0)
+        v.row("header",ui.Box {h:.Fixed(48.0),align:.Center,pad:ui.Insets {left:3.2}}) {mut v=>
+            v.stack("back",ui.Box {h:.Fixed(44.0),w:.Fixed(width)}) {mut v=>
+                action(mut v,"nav",s.catalog.text("Return to app"),title,t,ActionStyle {height:44.0,label:false},close)
+                v.row("body",ui.Box {h:.Fill,gap:12.0,align:.Center,pad:ui.Insets {left:12.0}}) {mut v=>
+                    v.decorative()
+                    draw_icon(mut v,"icon",.ChevronLeft,16.0,t.foreground,"")
+                    poraui.text(mut v,"title",title,t,poraui.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:20.0})
+                }
+            }
+        }
+        return
+    }
+    let expanded=s.directory.expanded && !(s.surface==.Desktop && v.width()<890.0)
+    v.row("header",ui.Box {h:.Fixed(32.0),align:.Center,pad:ui.Insets {left:if s.surface==.Desktop {78.0} else {0.0}}}) {mut v=>
+        if expanded {poraui.text(mut v,"title",s.catalog.text("Settings"),t,poraui.Text {width:.Fill,size:12.0,face:ui.FACE_SEMIBOLD,muted:true})}
+    }
+}
+
+pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
+    let small=compact(s.surface,v.width())
+    let t=if small {phone_theme(s)} else {page_theme(s)}
+    let root=!s.directory.detail
+    let sidebar=if small {v.width()} else if !s.directory.expanded || (s.surface==.Desktop && v.width()<890.0) {48.0f32} else {350.0f32}
+    let view_width=std.f32.max(1.0,if small {v.width()} else {v.width()-sidebar})
+    let glass=glass_enabled(s)
+    if glass {sidebar_backdrop(mut v,sidebar,t)}
+    v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:if glass {.None} else {.Some(poraui.ink(t.background))}}) }) { mut v =>
+        let terminal_picker_open=terminal_picker_active(s)
+        let recording_shortcut=s.directory.active=="shortcuts" && s.shortcut_settings.recording.is_some()
+        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !usage_prefs_overlay_open(s) && !notification_prefs_overlay_open(s) && !crew_overlay(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open && !workspaces_page_overlay_open(s) && !recording_shortcut && !s.speech_setup_overlay_open() && !session_import_overlay_open(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
+        if !small || root {
+            v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
+                style:if small {ui.StyleId.none()} else {v.style(sidebar_style(s))},
+                pad:ui.Insets {left:if small {0.0} else {8.0},right:if small {0.0} else if sidebar==48.0 {8.0} else {9.0}} }) { mut v =>
+                options_header(s,mut v,small,root)
+                if small {phone_settings(s,mut v,t)} else {
+                    options_list(s,mut v,false)
+                    let collapsed=sidebar==48.0
+                    if !collapsed {v.spacer("before-footer",.Hug,.Fixed(12.0))}
+                    sidebar_footer_edge(s, mut v, t)
+                    let label=s.catalog.text("Return to app")
+                    action(mut v,"back",label,label,t,ActionStyle {icon:.Some(.ArrowLeft),height:32.0,label:!collapsed,center:collapsed,muted:true,size:14.0,face:ui.FACE_REGULAR,glyph:16.0,gap:8.0},.Options(.Close))
+                    v.spacer("footer-gap",.Hug,.Fixed(4.0))
+                    let side=if collapsed {s.catalog.text("Show sidebar")} else {s.catalog.text("Hide sidebar")}
+                    action(mut v,"expand",side,side,t,ActionStyle {icon: if collapsed {.Some(.PanelLeftOpen)} else {.Some(.PanelLeftClose)},height:32.0,label:!collapsed,center:collapsed,muted:true,size:14.0,face:ui.FACE_REGULAR,glyph:16.0,gap:8.0},.Options(.Expand))
+                    v.spacer("air",.Hug,.Fixed(8.0))
+                }
+            }
+        }
+        if !small || !root {
+            v.col("detail",ui.Box {h:.Fill,align:.Center,style:v.style(ui.Style {
+                bg:.Some(poraui.ink(t.background))
+            })}) { mut v =>
+                if small {options_header(s,mut v,true,false)}
+                let appearance_page=s.directory.active=="appearance"
+                let terminal_page=s.directory.active=="terminal"
+                let mcp=s.directory.active=="mcpServers"
+                let skills_page=s.directory.active=="skills"
+                let search_page=s.directory.active=="search"
+                let scoped_page=search_page || s.directory.active=="threads" || s.directory.active=="git" || s.directory.active=="worktrees" || s.directory.active=="archived" || s.directory.active=="usage" || s.directory.active=="notifications"
+                let crews_page=s.directory.active=="crews"
+                let workspaces_page=s.directory.active=="workspaces"
+                let shortcuts_page=s.directory.active=="shortcuts"
+                let page_layout=appearance_page || s.directory.active=="profile" || mcp || skills_page || scoped_page || terminal_page || s.directory.active=="ai" || workspaces_page || shortcuts_page
+                let side_pad:f32=if small && (page_layout || crews_page) && !workspaces_page {11.2} else if small {14.0} else {24.0}
+                let top_pad:f32=if small && crews_page {8.0} else if small {if search_page || s.directory.active=="archived" {8.0} else if mcp || scoped_page {10.0} else if page_layout {8.0} else {4.0}} else {16.0}
+                let bottom_pad:f32=if page_layout {if small {if scoped_page {80.0} else {72.0}} else {32.0}} else {side_pad}
+                let width=std.f32.min(view_width,if page_layout {968.0} else {1008.0})
+                let gap:f32=if mcp || skills_page {6.0} else if appearance_page || terminal_page {
+                    if s.appearance.density=="compact" {14.0} else if s.appearance.density=="spacious" {28.0} else {20.0}
+                } else if s.appearance.density=="compact" {12.0} else if s.appearance.density=="spacious" {18.0} else {14.0}
+                if s.directory.active=="archived" {
+                    archive_prefs_page(s,mut v,width,side_pad,top_pad)
+                } else {
+                    v.scroll("page",ui.Box {h:.Fill,w:.Fixed(width),gap,pad:ui.Insets {left:side_pad,right:side_pad,top:top_pad,bottom:bottom_pad}}) { mut v =>
+                        if !small && (!page_layout || mcp || skills_page) && s.directory.active!="crews" {poraui.text(mut v,"title",option_title(s),t,poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:if mcp || skills_page {28.0} else {0.0}})}
+                        settings_content(s,mut v,width-2.0*side_pad)
+                    }
+                }
+            }
+        }
+    }
+    if s.form.pick is .Some(index) { choice_dialog(s,mut v,index) }
+    else if s.pin_selector.open {sidebar_selector(s,mut v)}
+    if s.directory.active=="skills" && !s.directory.suspended {skill_page_modals(s,mut v)}
+    if s.directory.active=="memory" && !s.directory.suspended {memory_page_dialogs(s,mut v)}
+    if s.directory.active=="ai" && !s.directory.suspended {helper_models_modals(s,mut v)}
+    if s.directory.active=="appearance" {appearance_modals(s,mut v)}
+    if s.directory.active=="terminal" {terminal_prefs_modals(s,mut v)}
+    if s.profile.open {profile_modals(s,mut v)}
+    if s.directory.active=="mcpServers" {server_page_modals(s,mut v)}
+    if s.directory.active=="crews" && !s.directory.suspended {crew_page_modals(s,mut v)}
+    if s.directory.active=="threads" {thread_prefs_dialogs(s,mut v)}
+    if s.directory.active=="worktrees" {tree_prefs_modals(s,mut v)}
+    if s.directory.active=="archived" && !s.directory.suspended {archive_prefs_dialogs(s,mut v)}
+    if s.directory.active=="usage" && !s.directory.suspended {usage_prefs_modals(s,mut v)}
+    if s.directory.active=="notifications" && !s.directory.suspended {notification_prefs_modals(s,mut v)}
+    if s.directory.active=="workspaces" && !s.directory.suspended {workspaces_modals(s,mut v)}
+    if s.directory.active=="audio" && !s.directory.suspended {speech_setup_modals(s,mut v)}
+    if s.directory.active=="import" && !s.directory.suspended {session_import_modals(s,mut v)}
+}

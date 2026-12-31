@@ -1,0 +1,86 @@
+namespace state
+
+priv fn po_sync_from_connection(mut s: ProjectOptions, c: Connection) -> bool {
+    let raw = for row in c.workspace.projects {
+        if row.id == s.project_id { break row.raw.clone() }
+    } else { return false }
+    let changed = raw != s.raw || s.data.is_none()
+    s.raw = move raw
+    if changed {
+        let next:Option<protocol.ProjectOptionsData> = try protocol.project_options_data(s.raw)
+        let .Some(data)=move next else {return false}
+        s.apply_data(move data)
+    }
+    true
+}
+
+priv fn ProjectOptions.apply_data(mut s: ProjectOptions, move data: protocol.ProjectOptionsData) {
+    let keep_actions = s.data.is_some() && s.actions_dirty
+    if !s.name_dirty || s.data.is_none() { s.name_draft = data.name.clone() }
+    if !s.setup_dirty || s.data.is_none() { s.setup_draft = data.setup_script.clone() }
+    if !s.cleanup_dirty || s.data.is_none() { s.cleanup_draft = data.cleanup_script.clone() }
+    if !s.copy_dirty || s.data.is_none() { s.copy_draft = display_copy_patterns(data.copy_patterns) }
+    if !s.worktree_path_dirty || s.data.is_none() { s.worktree_path_draft = data.worktree_base_path.clone() }
+    if !keep_actions { s.actions = data.actions.clone() }
+    s.icon_key=""
+    s.icon_tint=""
+    if data.has_icon && protocol.project_icon_parse(.Some(data.icon.clone())) is .Some(.Lucide {name,color}) {
+        s.icon_key="lucide:$name"
+        s.icon_tint=color.clone()
+    }
+    s.data = .Some(data)
+}
+
+priv fn po_owns(s:ProjectOptions,c:Connection) -> bool {
+    s.open && c.phase==.Live && s.host_id==c.host_id && s.epoch==c.epoch &&
+        (c.workspace.projects.any {row=>row.id==s.project_id})
+}
+
+/// Keep local editing subject to the same current-owner scope as the eventual save.
+pub fn ProjectOptions.script_access(p:ProjectOptions,c:Connection,repository:bool) -> bool {
+    po_owns(p,c) && (if repository {c.can_call("updateProjectRepository")} else {c.permits("project-command")})
+}
+
+priv fn po_edit_revision(s:ProjectOptions,field:ProjectField) -> u64 {
+    match field {
+        .Other | .Search=>0
+        .Name=>s.name_edit
+        .Setup=>s.setup_edit
+        .Cleanup=>s.cleanup_edit
+        .CopyFiles=>s.copy_edit
+        .Location=>s.worktree_path_edit
+        .Actions=>s.actions_edit
+    }
+}
+
+/// Clear only the draft submitted by this request. A later keystroke or an
+/// edit to another field belongs to the user even if the request failed.
+priv fn po_finish_edit(mut s:ProjectOptions,c:Connection,op:ProjectOptionsPending,ok:bool) {
+    if op.creating {s.pending_add_action=false}
+    if po_edit_revision(s, op.field)==op.edit {
+        match op.field {
+            .Other | .Search=>()
+            .Name=>s.name_dirty=false
+            .Setup=>s.setup_dirty=false
+            .Cleanup=>s.cleanup_dirty=false
+            .CopyFiles=>s.copy_dirty=false
+            .Location=>s.worktree_path_dirty=false
+            .Actions=>{
+                s.actions_dirty=false
+                if ok && op.creating {
+                    s.new_action_name=""
+                    s.new_action_command=""
+                    s.new_action_icon="play"
+                }
+            }
+        }
+    }
+    let raw=for project in c.workspace.projects {
+        if project.id==s.project_id {break project.raw.clone()}
+    } else {return}
+    let parsed:Option<protocol.ProjectOptionsData> = try protocol.project_options_data(raw)
+    if move parsed is .Some(data) {
+        s.raw=move raw
+        s.apply_data(move data)
+    }
+}

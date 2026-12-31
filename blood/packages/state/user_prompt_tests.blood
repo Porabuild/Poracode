@@ -1,0 +1,29 @@
+namespace state
+
+priv fn prompt_blocks(raw: str) -> Vec<protocol.Block> fails { std.json.Bad, protocol.Rejection } {
+    let out: Vec<protocol.Block> = []
+    let list = std.json.Cursor.new(raw)
+    while list.next_elem()? is .Some(row) { out.push(protocol.block(row)?) }
+    move out
+}
+
+test "a prompt without references is Markdown and one with them keeps its own lines" {
+    let .Some(plain) = prompt_document(prompt_blocks(r#"[{"kind":"text","text":"Intro\n\n- one\n- two"}]"#)?) else { assert false; return }
+    assert plain.blocks.len() == 3 && plain.blocks[1].tight
+    let .Some(mixed) = prompt_document(prompt_blocks(r#"[{"kind":"text","text":"- one\n# see "},{"kind":"mcp","name":"Docs"},{"kind":"text","text":" at https://example.test/a?b=1). ok"}]"#)?) else { assert false; return }
+    assert mixed.blocks.len() == 1 && mixed.blocks[0].lines.len() == 2
+    let line = mixed.blocks[0].lines[1]
+    assert line.parts.len() == 5 && line.parts[0].text == "# see " && line.parts[1].chip == .Some(.Server)
+    assert line.parts[3].link == "https://example.test/a?b=1" && line.parts[4].text == "). ok"
+    assert mixed.links.len() == 1 && prompt_document([]).is_none()
+}
+
+test "a prompt that alone opened a turn takes that turn's start" {
+    let t = Timeline.new("one", "seed")
+    for (id, kind) in [("p1", "user_message"), ("a1", "assistant_message"), ("p2", "user_message"), ("p3", "user_message"), ("a2", "assistant_message")] {
+        t.append(Item { id: id.clone(), kind: kind.clone(), status: "completed" })?
+    }
+    t.turns = [Turn { start: "2026-01-01T10:00:00Z", end: "2026-01-01T10:01:00Z", anchor: "a1" }, Turn { start: "2026-01-01T11:00:00Z", end: "2026-01-01T11:01:00Z", anchor: "a2" }]
+    let found = t.prompt_turns()
+    assert found.len() == 1 && found[0].0 == 0 && found[0].1 == 0
+}

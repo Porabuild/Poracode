@@ -1,0 +1,27 @@
+--- a/pkg/ui/canvas.blood
++++ b/pkg/ui/canvas.blood
+@@ -66,3 +66,7 @@
+     /// The ink's opacity breathes from 1 down to `low` and back every `period_ns`.
+     Breathe { period_ns: u64, low: f32 }
++    /// Periodic opacity with independent rise and fall windows in normalized
++    /// cycle coordinates. Invalid windows preserve the original ink.
++    Envelope { period_ns:u64, origin_ns:u64, low:f32, rise_start:f32, rise_end:f32,
++               fall_start:f32, fall_end:f32, curve:motion.Ease }
+ }
+@@ -673,4 +677,16 @@
+             }
+         }
++        ui.canvas.Drift.Envelope {period_ns,origin_ns,low,rise_start,rise_end,fall_start,fall_end,curve} => {
++            if period_ns==0 || !low.is_finite() ||
++                !(0.0<=rise_start && rise_start<rise_end && rise_end<=fall_start &&
++                  fall_start<fall_end && fall_end<=1.0) {return st}
++            let x=cycle(t_ns.saturating_sub(origin_ns),period_ns)
++            let ramp=if x<rise_start || x>=fall_end {0.0f32}
++                else if x<rise_end {motion.ease_at(curve,(x-rise_start)/(rise_end-rise_start))}
++                else if x<=fall_start {1.0f32}
++                else {1.0-motion.ease_at(curve,(x-fall_start)/(fall_end-fall_start))}
++            let minimum=ui.clamp01(low)
++            scale_alpha(st,minimum+(1.0-minimum)*ramp)
++        }
+         ui.canvas.Drift.Breathe { period_ns, low } => {
+             let lo: f32 = ui.clamp01(low)

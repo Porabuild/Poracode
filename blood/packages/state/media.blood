@@ -1,0 +1,75 @@
+namespace state
+
+/// The device keeps the file bytes. This state only coordinates a chooser
+/// grant scoped to the current editor and releases resources after commit.
+pub struct Media {
+    pub available:bool=false
+    pub menu:bool=false
+    pub preview:u32=0
+    pub chooser:u32=0
+    pub owner:str=""
+    pub generation:u64=0
+    pub epoch:u64=0
+    pub open:bool=false
+    pub reset:bool=false
+    pub release:Vec<u32> = []
+    pub transfer:Transfer=Transfer {}
+    pub committed:Vec<protocol.AttachedFile> = []
+    pub launch:str=""
+}
+
+pub fn Media.issue(mut media:Media,c:Connection,key:str,generation:u64,open:bool) -> u32 {
+    if !media.available || media.transfer.busy() || c.phase!=.Live || key.is_empty() || !c.permits("attachment-upload") {return 0}
+    media.menu=false
+    media.chooser=media.chooser.wrapping_add(1)
+    if media.chooser==0 {media.chooser=1}
+    media.owner=key.clone()
+    media.epoch=c.epoch
+    media.generation=generation
+    media.open=open
+    media.chooser
+}
+
+pub fn Media.clear(mut media:Media,mut c:Connection) {
+    media.transfer.cancel(mut c)
+    media=Media {available:media.available,chooser:media.chooser,reset:true}
+}
+
+pub fn Media.add(mut media:Media,mut files:Attachments,c:Connection,key:str,generation:u64,serial:u32,move file:LocalFile) -> bool {
+    if serial==0 || media.chooser!=serial || media.generation!=generation || media.owner!=key ||
+        c.epoch!=media.epoch || c.phase!=.Live || media.transfer.busy() || !c.permits("attachment-upload") {return false}
+    files.add(move file)
+}
+
+pub fn Media.forget(mut media:Media,mut files:Attachments) {
+    for file in files.files {media.release.push(file.handle)}
+    files=Attachments {revision:files.revision+1}
+    media.preview=0
+}
+
+pub fn Media.pending(mut media:Media) -> u64 {
+    if media.reset {media.reset=false;return 4}
+    if media.transfer.stop.try_remove(0) is .Some(handle) {return handle.to_u64()*8+3}
+    if media.release.try_remove(0) is .Some(handle) {return handle.to_u64()*8+2}
+    if media.open { media.open=false;return media.chooser.to_u64()*8+1 }
+    0
+}
+
+pub fn Media.ready(mut media:Media,mut c:Connection,mut list:Attachments,key:str,generation:u64,revision:u64,active:bool) -> bool {
+    if media.transfer.phase==.Idle {return false}
+    let current=media.transfer.owner==key && media.transfer.generation==generation &&
+        media.transfer.version==list.revision && media.transfer.revision==revision && active
+    if !current && media.transfer.phase!=.Releasing {media.transfer.cancel(mut c)}
+    media.transfer.update(mut c)
+    if media.transfer.phase==.Failed {
+        media.transfer.phase=.Idle
+        list.failed=true
+        return false
+    }
+    if !current || media.transfer.phase!=.Ready {return false}
+    media.launch=media.transfer.thread.clone()
+    media.committed=std.mem.replace(mut media.transfer.uploaded,[])
+    media.transfer.phase=.Idle
+    media.transfer.files.clear()
+    true
+}

@@ -1,0 +1,126 @@
+namespace state
+
+/// Device-local generic feature signals. Nothing here identifies an AI
+/// provider: prefixes describe app surfaces and command ids are allowlisted.
+pub const DISCOVERY_MAX_SIGNALS: u64 = 256
+pub const DISCOVERY_SIGNALS_KEY: str = "poracode-feature-signals"
+
+pub struct DiscoverySignals {
+    pub timestamps: Map<str, f64> = Map.new()
+}
+
+/// Parse stored signals defensively; malformed values start empty.
+pub fn discovery_signals_read(raw: str) -> DiscoverySignals {
+    let out = DiscoverySignals {}
+    if raw.is_empty() { return move out }
+    let root = std.json.Cursor.new(raw)
+    let kind = root.kind() catch { std.json.Bad { .. } => return move out }
+    if kind != .Object { return move out }
+    while (root.next_field() catch { std.json.Bad { .. } => return move out }) is .Some(field) {
+        let key = field.key_str() catch { std.json.Bad { .. } => continue }
+        let value = field.value.as_f64() catch { std.json.Bad { .. } => continue }
+        if value.is_finite() { out.timestamps.insert(key, value) }
+    }
+    move out
+}
+
+pub fn DiscoverySignals.json(signals: DiscoverySignals) -> str {
+    let text = "{"
+    let first = true
+    signals.timestamps.for_each { key, at =>
+        if !first { text.push(",") }
+        text.push("${std.json.encode(key)}:${at}")
+        first = false
+    }
+    text.push("}")
+    move text
+}
+
+pub fn discovery_signals_has(signals: DiscoverySignals, signal: str) -> bool {
+    signals.timestamps.contains(signal)
+}
+
+/// Commands must be allowlisted; surface signals are recorded by their typed
+/// settings/view/panel/command prefix.
+pub fn discovery_signal_tracked(signal: str) -> bool {
+    if !signal.starts_with("command:") { return true }
+    let id = signal[8u64..signal.len()]
+    id == "browser.toggle" || id == "git.open" || id == "composer.start-dictation"
+}
+
+/// Record a new signal once. Existing signals keep their first timestamp.
+/// Returns true only when the map changed.
+pub fn discovery_signal_record(mut signals: DiscoverySignals, signal: str, now_ms: u64) -> bool {
+    if signals.timestamps.contains(signal) || !discovery_signal_tracked(signal) { return false }
+    let rows: Vec<(str, f64, u64)> = []
+    let ordinal = 0u64
+    signals.timestamps.for_each { key, at =>
+        rows.push((key.clone(), at, ordinal))
+        ordinal += 1u64
+    }
+    rows.push((signal.clone(), now_ms.to_f64(), ordinal))
+    rows.sort_by { a, b =>
+        if a.1 > b.1 { .Less }
+        else if a.1 < b.1 { .Greater }
+        else if a.2 < b.2 { .Less }
+        else if a.2 > b.2 { .Greater }
+        else { .Equal }
+    }
+    let next: Map<str, f64> = Map.new()
+    let keep = std.num.min(rows.len(), DISCOVERY_MAX_SIGNALS)
+    for i in 0..keep {
+        next.insert(rows[i].0.clone(), rows[i].1)
+    }
+    signals.timestamps = move next
+    true
+}
+
+pub fn discovery_signals_apply(mut signals: DiscoverySignals, changes: Vec<str>, now_ms: u64) -> bool {
+    let changed = false
+    for signal in changes {
+        if discovery_signal_record(mut signals, signal, now_ms) { changed = true }
+    }
+    changed
+}
+
+/// Snapshot of the panel/settings store relevant to signal tracking.
+pub struct DiscoveryPanelView {
+    pub settings_open: bool = false
+    pub mobile_settings: bool = false
+    pub active_settings_section: str = ""
+    pub automations_overlay_open: bool = false
+    pub right_panel_tab: str = ""
+    pub browser_panel_open: bool = false
+    pub usage_panel_open: bool = false
+}
+
+pub struct DiscoveryAppView {
+    pub view_kind: str = ""
+}
+
+/// Signals emitted by one panel/settings store transition, in the same order
+/// as the reference subscriber. Duplicates are harmless: recording is idempotent.
+pub fn discovery_panel_signals(prev: DiscoveryPanelView, next: DiscoveryPanelView) -> Vec<str> {
+    let out: Vec<str> = []
+    let visible = next.settings_open || next.mobile_settings
+    let was_visible = prev.settings_open || prev.mobile_settings
+    if visible && !next.active_settings_section.is_empty() &&
+        (next.active_settings_section != prev.active_settings_section || !was_visible) {
+        out.push("settings:${next.active_settings_section}")
+    }
+    if next.automations_overlay_open && !prev.automations_overlay_open {
+        out.push("view:schedules")
+    }
+    if next.right_panel_tab != prev.right_panel_tab {
+        out.push("panel:${next.right_panel_tab}")
+    }
+    if next.browser_panel_open && !prev.browser_panel_open { out.push("panel:browser") }
+    if next.usage_panel_open && !prev.usage_panel_open { out.push("panel:usage") }
+    move out
+}
+
+pub fn discovery_app_signals(prev: DiscoveryAppView, next: DiscoveryAppView) -> Vec<str> {
+    let out: Vec<str> = []
+    if next.view_kind != prev.view_kind { out.push("view:${next.view_kind}") }
+    move out
+}

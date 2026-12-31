@@ -1,0 +1,357 @@
+namespace protocol
+
+// Portable launch planning and wire codecs for a managed experiment launch.
+// The engine in `state.project_trials` owns the lifecycle; this module owns
+// the canonical plan, thread row, record payload, bridge payload and reply
+// codecs. Every JSON document is produced from typed fields and every remote
+// reply is parsed fail-closed so a malformed host answer never starts a
+// dependent worktree, provider or cleanup effect.
+
+/// Default candidate terminal columns used by the launch request.
+pub const TRIAL_LAUNCH_TERMINAL_COLS: u64 = 120
+/// Default candidate terminal rows used by the launch request.
+pub const TRIAL_LAUNCH_TERMINAL_ROWS: u64 = 30
+/// Maximum UTF-16 units kept before a generated title is clipped.
+pub const TRIAL_LAUNCH_TITLE_LIMIT: u64 = 120
+
+/// One candidate selected for an experiment launch.
+pub struct TrialLaunchCandidate {
+    pub thread_id: str
+    pub agent_kind: str
+    pub agent_label: str = ""
+    pub agent_instance_id: str = ""
+    pub config_json: str = "{}"
+    pub presentation_mode: str = "terminal"
+    pub model_label: str = ""
+}
+
+/// Complete launch submission owned by the caller (ids are pre-allocated so
+/// the workflow has stable command and ownership identities before any effect).
+pub struct TrialLaunchInput {
+    pub experiment_id: str = ""
+    pub project_id: str = ""
+    pub project_location: str = "{}"
+    pub prompt: str = ""
+    pub base_branch: str = ""
+    pub candidates: Vec<TrialLaunchCandidate> = []
+    pub project_mirrored: bool = false
+    pub project_exists: bool = true
+    pub has_segments: bool = false
+    pub segments_json: str = "[]"
+    pub prepare_segments: bool = false
+    pub setup_script: str = ""
+    pub cleanup_script: str = ""
+    pub copy_ignored_patterns: Vec<str> = []
+    pub worktree_root: str = ""
+    pub worktree_omit_repo_dir: bool = false
+    pub now: str = "2026-01-01T00:00:00.000Z"
+    pub title_generation: bool = false
+    pub acceptance_requested: bool = false
+    pub fallback_title: str = "Experiment"
+}
+
+/// Values copied from a candidate thread config for the durable record.
+pub struct TrialLaunchConfig {
+    pub model: str = ""
+    pub effort: str = ""
+    pub fast: Option<bool> = .None
+}
+
+/// A resolved candidate plan identity. Branch and owner token are frozen here
+/// before the create transaction and reused by every worktree effect.
+pub struct TrialLaunchPlanCandidate {
+    pub thread_id: str
+    pub agent_kind: str
+    pub agent_label: str = ""
+    pub agent_instance_id: str = ""
+    pub config_json: str = "{}"
+    pub model: str = ""
+    pub effort: str = ""
+    pub fast: Option<bool> = .None
+    pub presentation_mode: str = "terminal"
+    pub label: str = ""
+    pub worktree_branch: str = ""
+    pub owner_token: str = ""
+}
+
+/// Local candidate thread row owned by the launch workflow. The reducer or
+/// store projects these rows into the sidebar and rejects candidate actions
+/// through the host's experiment ownership guard.
+pub struct TrialLaunchThreadRow {
+    pub id: str = ""
+    pub project_id: str = ""
+    pub title: str = ""
+    pub agent_kind: str = ""
+    pub agent_instance_id: str = ""
+    pub config_json: str = "{}"
+    pub presentation_mode: str = "terminal"
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub group_id: str = ""
+    pub group_name: str = ""
+    pub status: str = "launching"
+    pub attention: str = "none"
+    pub can_resume_with_config: bool = false
+    pub archived: bool = false
+    pub done: bool = false
+    pub done_at: str = ""
+    pub created_at: str = ""
+    pub updated_at: str = ""
+}
+
+/// Complete validated launch plan: the canonical durable record, candidate
+/// thread creation specs, local rows and frozen candidate identities.
+pub struct TrialLaunchPlan {
+    pub experiment_id: str = ""
+    pub project_id: str = ""
+    pub title: str = ""
+    pub prompt: str = ""
+    pub base_branch: str = ""
+    pub base_commit: str = ""
+    pub has_segments: bool = false
+    pub segments_json: str = "[]"
+    pub now: str = ""
+    pub record: Experiment
+    pub record_json: str = ""
+    pub threads_json: str = "[]"
+    pub candidates: Vec<TrialLaunchPlanCandidate> = []
+    pub rows: Vec<TrialLaunchThreadRow> = []
+}
+
+/// One local branch returned by the branch listing effect.
+pub struct TrialLaunchBranch {
+    pub name: str = ""
+    pub commit: str = ""
+    pub is_remote: bool = false
+    pub current: bool = false
+}
+
+/// One registered worktree returned by the worktree listing effect.
+pub struct TrialLaunchWorktree {
+    pub path: str = ""
+    pub branch: str = ""
+}
+
+/// One result entry from a worktree batch effect, matched by array position.
+pub struct TrialLaunchWorktreeBatchItem {
+    pub thread_id: str = ""
+    pub branch: str = ""
+    pub path: str = ""
+    pub error: str = ""
+}
+
+/// One candidate input for the host worktree removal call.
+pub struct TrialLaunchRemovalCandidate {
+    pub thread_id: str = ""
+    pub branch: str = ""
+    pub owner_token: str = ""
+    pub worktree_path: str = ""
+}
+
+priv fn plt_ascii_allowed(c: u32) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 95 || c == 45
+}
+
+/// Sanitize a branch/title fragment with the shared branch rules: strip one
+/// leading `origin/`, convert invalid characters to `-`, collapse runs and
+/// trim edge dots/dashes. Empty results use `fallback`.
+pub fn trial_launch_sanitize_branch(value: str, fallback: str) -> str {
+    let source = if value.starts_with("origin/") { value[7..value.len()].clone() } else { value.clone() }
+    let out = ""
+    let pending_dash = false
+    let started = false
+    for cp in source.chars() {
+        let valid = cp < 128 && plt_ascii_allowed(cp)
+        if cp == 47 || !valid {
+            if started { pending_dash = true }
+            continue
+        }
+        if !started {
+            if cp == 45 || cp == 46 { continue }
+            started = true
+        }
+        if pending_dash {
+            out.push("-")
+            pending_dash = false
+        }
+        out.push_char(cp)
+    }
+    let end = out.len()
+    while end > 0 {
+        let c = out.byte(end - 1)
+        if c == 45 || c == 46 { end -= 1 } else { break }
+    }
+    let trimmed = if end == 0 { "" } else { out[0..end].clone() }
+    if trimmed.is_empty() { fallback.clone() } else { move trimmed }
+}
+
+/// Slice a prefix by UTF-16 code units without splitting a scalar value.
+pub fn trial_launch_prefix(value: str, max_units: u64) -> str {
+    if utf16_len(value) <= max_units { return value.clone() }
+    let cut = byte_offset(value, max_units)
+    match cut {
+        .Some(at) => value[0..at].clone()
+        .None => value.clone()
+    }
+}
+
+/// Collapse ECMAScript whitespace runs into single spaces and trim the ends.
+pub fn trial_launch_collapse_space(text: str) -> str {
+    let out = ""
+    let pending = false
+    for cp in text.chars() {
+        if js_space(cp) {
+            if !out.is_empty() { pending = true }
+            continue
+        }
+        if pending {
+            out.push(" ")
+            pending = false
+        }
+        out.push_char(cp)
+    }
+    move out
+}
+
+/// Normalize a prompt into a single-line title, clipping long titles to the
+/// shared 120-unit limit with an ellipsis, and fall back when it is blank.
+pub fn trial_launch_make_title(text: str, fallback: str) -> str {
+    let normalized = trial_launch_collapse_space(text)
+    if normalized.is_empty() { return fallback.clone() }
+    if utf16_len(normalized) <= TRIAL_LAUNCH_TITLE_LIMIT { return move normalized }
+    let limit = TRIAL_LAUNCH_TITLE_LIMIT - 3
+    let cut = byte_offset(normalized, limit) ?? normalized.len()
+    "${normalized[0..cut].clone()}..."
+}
+
+priv fn plt_canvas_header_end(text: str, start: u64) -> u64 {
+    let rest = text[start..text.len()]
+    let colon_rel = rest.find(":") catch { std.NotFound { .. } => return start }
+    if colon_rel == 0 || colon_rel > 240 { return start }
+    let head = rest[0..colon_rel]
+    if !head.starts_with("Canvas area ") || !head.contains(" of ") || !head.contains("(") { return start }
+    let end = start + colon_rel + 1
+    while end < text.len() {
+        let cp = std.text.decode_char(text, end)
+        if !js_space(cp.c) { break }
+        end += cp.len
+    }
+    end
+}
+
+priv fn plt_strip_canvas_headers(text: str) -> str {
+    let out = ""
+    let i = 0u64
+    while i < text.len() {
+        if text[i..text.len()].starts_with("Canvas area ") {
+            let end = plt_canvas_header_end(text, i)
+            if end > i {
+                i = end
+                continue
+            }
+        }
+        let next = std.text.next_grapheme(text, i)
+        out.push(text[i..next].clone())
+        i = next
+    }
+    move out
+}
+
+priv fn plt_segment_text(item: std.json.Cursor) -> str fails { std.json.Bad } {
+    let kind = item.str_or("kind", "")?
+    match kind {
+        "text" => item.str_or("content", "")?
+        "file" => {
+            let path = item.str_or("path", "")?
+            "@${path}"
+        }
+        "skill" => item.str_or("invocation", "")?
+        "mcp" => {
+            let name = item.str_or("name", "")?
+            "@${name}"
+        }
+        "thread" => {
+            let title = item.str_or("title", "")?
+            if title.is_empty() {
+                let id = item.str_or("threadId", "")?
+                "@${id}"
+            } else { "@${title}" }
+        }
+        "diff_comment" => {
+            let body = item.str_or("body", "")?
+            if body.is_empty() {
+                let path = item.str_or("path", "")?
+                "@${path}"
+            } else { move body }
+        }
+        _ => ""
+    }
+}
+
+priv fn plt_title_segments(text: str) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Array) { return "" }
+    let out = ""
+    while row.next_elem()? is .Some(item) {
+        if item.kind()? is .Object {
+            let kind = item.str_or("kind", "")?
+            if kind == "attachment" { continue }
+            out.push(plt_segment_text(item)?)
+        }
+    }
+    move out
+}
+
+/// Flatten prompt segments into the title source, dropping attachments and
+/// generated canvas headers and falling back to the prompt when empty.
+pub fn trial_launch_title_from_segments(prompt: str, segments_json: str) -> str {
+    let collected: Option<str> = try plt_title_segments(segments_json)
+    let .Some(text) = collected else { return prompt.clone() }
+    let stripped = plt_strip_canvas_headers(text)
+    let trimmed = trim_js(stripped)
+    if trimmed.is_empty() { return prompt.clone() }
+    move trimmed
+}
+
+/// Parse a candidate thread config into the model fields carried by the
+/// experiment candidate record. Returns none for a non-object document.
+pub fn trial_launch_config(config_json: str) -> Option<TrialLaunchConfig> {
+    if trim_js(config_json).is_empty() { return .None }
+    let row = std.json.Cursor.new(config_json)
+    let kind: Option<std.json.Kind> = try row.kind()
+    if !(kind is .Some(.Object)) { return .None }
+    let parsed: Option<TrialLaunchConfig> = try plt_config_parse(row)
+    parsed
+}
+
+priv fn plt_config_parse(row: std.json.Cursor) -> TrialLaunchConfig fails { std.json.Bad } {
+    let model = row.str_or("model", "")?
+    let effort = row.str_or("effort", "")?
+    let fast: Option<bool> = .None
+    if row.opt_field("fast")? is .Some(value) {
+        let checked: Option<bool> = try value.as_bool()
+        if checked is .Some(flag) { fast = .Some(flag) }
+    }
+    TrialLaunchConfig { model, effort, fast }
+}
+
+/// Format the candidate label shown as its thread title: model detail (model
+/// label or raw id, effort label, optional Fast) followed by the provider
+/// label (explicit label or agent kind), joined with the shared separator.
+pub fn trial_launch_candidate_label(candidate: TrialLaunchCandidate) -> str {
+    let config = trial_launch_config(candidate.config_json) ?? TrialLaunchConfig {}
+    let model = if candidate.model_label.is_empty() { config.model.clone() } else { candidate.model_label.clone() }
+    let provider = if candidate.agent_label.is_empty() { candidate.agent_kind.clone() } else { candidate.agent_label.clone() }
+    let detail = ""
+    if !model.is_empty() { detail = model }
+    if !config.effort.is_empty() {
+        let label = model_choice_effort_label(config.effort)
+        if !detail.is_empty() { detail.push(" · ") }
+        detail.push(label)
+    }
+    if config.fast is .Some(flag) && flag {
+        if !detail.is_empty() { detail.push(" · ") }
+        detail.push("Fast")
+    }
+    if detail.is_empty() { provider } else { "${detail} · ${provider}" }
+}

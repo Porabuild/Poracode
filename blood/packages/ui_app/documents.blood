@@ -1,0 +1,31 @@
+namespace ui_app
+
+/// Dispatch a committed browser edit to the current document only. Focus,
+/// selection revision, disabled state and the live field route are checked
+/// by the surface before this call. Unrecognized fields cannot edit a draft.
+pub fn Model.edit_document(mut s:Model,id:ui.Id,change:ui.FieldChange) -> bool {
+    if id==pair_token_id() {return s.edit_pair_token(change)}
+    if s.requests.panel.visible() && s.request_edit_id(id) is .Some(which) {
+        return s.edit_request(s.requests.generation,which,change)
+    }
+    if id==skill_editor_id() {return s.edit_skill_draft(change)}
+    if id==memory_editor_id() {return s.edit_memory(change)}
+    if s.git.is_note_field(id) {return s.git.note.epoch==s.connection.epoch && s.git.note.doc.apply(change)}
+    if is_commit_field(id.bits) {return s.git.edit_commit(change)}
+    if s.explorer.is_document(id) {
+        return s.explorer.session.current(s.connection) &&
+            s.connection.can_call("writeProjectFile") && s.explorer.edit(change)
+    }
+    if !s.is_prompt(id) && id!=compact_editor() {return s.edit_form_document(id,change)}
+    s.apply_prompt_edit(change)
+}
+
+/// The native editor and browser IME share this commit point. Only a
+/// content edit extends the typing pause.
+fn Model.apply_prompt_edit(mut s:Model,change:ui.FieldChange) -> bool {
+    if !s.can_edit() || !s.composer.current.doc.apply(change) {return false}
+    if !s.quick_drawing && !(change.operation is .Select) {s.news.typing()}
+    s.composer.current.invalid=false
+    s.update_palette()
+    true
+}

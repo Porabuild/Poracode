@@ -1,0 +1,177 @@
+namespace state
+
+// ---- optimistic staging edits ------------------------------------------------
+
+priv fn gc_copy_file(move file: protocol.FileChange) -> protocol.FileChange {
+    protocol.FileChange {
+        path: file.path.clone(), old_path: file.old_path.clone(), status: file.status.clone(),
+        staged: file.staged, additions: file.additions, deletions: file.deletions, counts: file.counts.clone()
+    }
+}
+
+priv fn gc_file_with_counts(move file: protocol.FileChange, additions: i64, deletions: i64) -> protocol.FileChange {
+    let next = gc_copy_file(file)
+    next.additions = additions
+    next.deletions = deletions
+    next.counts = protocol.change_count(additions, deletions)
+    next
+}
+
+priv fn gc_remove_path(files: Vec<protocol.FileChange>, path: str) -> Vec<protocol.FileChange> {
+    let out: Vec<protocol.FileChange> = []
+    for item in files {
+        if item.path != path { out.push(gc_copy_file(item.clone())) }
+    }
+    move out
+}
+
+priv fn gc_upsert_by_path(files: Vec<protocol.FileChange>, move item: protocol.FileChange) -> Vec<protocol.FileChange> {
+    let out: Vec<protocol.FileChange> = []
+    for existing in files {
+        if existing.path != item.path { out.push(gc_copy_file(existing.clone())) }
+    }
+    out.push(item)
+    move out
+}
+
+priv fn gc_upsert_summing(files: Vec<protocol.FileChange>, move item: protocol.FileChange) -> Vec<protocol.FileChange> {
+    let out: Vec<protocol.FileChange> = []
+    let matched = false
+    for existing in files {
+        if existing.path != item.path { out.push(gc_copy_file(existing.clone())); continue }
+        matched = true
+        let merged = gc_copy_file(item.clone())
+        out.push(gc_file_with_counts(merged, existing.additions + item.additions,
+            existing.deletions + item.deletions))
+    }
+    if !matched { out.push(item) }
+    move out
+}
+
+priv fn gc_upsert_many_summing(files: Vec<protocol.FileChange>, items: Vec<protocol.FileChange>) -> Vec<protocol.FileChange> {
+    let current = files.clone()
+    for item in items { current = gc_upsert_summing(current, item.clone()) }
+    move current
+}
+
+priv fn gc_find_file(files: Vec<protocol.FileChange>, path: str) -> Option<protocol.FileChange> {
+    for item in files {
+        if item.path == path { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn gc_has_unstaged(store: GitCacheStore, key: str, is_worktree: bool, path: str) -> bool {
+    let files: Vec<protocol.FileChange> = if is_worktree {
+        if store.state.worktree_statuses.get_view(key) is .Some(value) {
+            value.to_owned().status.unstaged.clone()
+        } else { [] }
+    } else {
+        if store.state.statuses.get_view(key) is .Some(value) {
+            value.to_owned().status.unstaged.clone()
+        } else { [] }
+    }
+    gc_find_file(files, path) is .Some(_)
+}
+
+priv fn gc_store_status(store: GitCacheStore, key: str, is_worktree: bool) -> Option<GitCacheStatus> {
+    if is_worktree {
+        if store.state.worktree_statuses.get_view(key) is .Some(value) { return .Some(value.to_owned()) }
+    } else {
+        if store.state.statuses.get_view(key) is .Some(value) { return .Some(value.to_owned()) }
+    }
+    .None
+}
+
+priv fn gc_put_status(mut store: GitCacheStore, key: str, is_worktree: bool, status: GitCacheStatus) {
+    if is_worktree {
+        let _ = store.state.worktree_statuses.insert(key.clone(), status.clone())
+    } else {
+        let _ = store.state.statuses.insert(key.clone(), status.clone())
+    }
+}
+
+pub fn git_cache_store_stage_file(mut store: GitCacheStore, key: str, path: str, is_worktree: bool) -> bool {
+    let .Some(status) = gc_store_status(store, key, is_worktree) else { return false }
+    let next = status.clone()
+    if gc_find_file(next.status.conflicts, path) is .Some(conflict) {
+        let moved = gc_copy_file(conflict)
+        moved.staged = true
+        moved.status = "M"
+        next.status.staged = gc_upsert_by_path(next.status.staged, moved)
+        next.status.conflicts = gc_remove_path(next.status.conflicts, path)
+        gc_put_status(mut store, key, is_worktree, next)
+        return true
+    }
+    let .Some(file) = gc_find_file(next.status.unstaged, path) else { return false }
+    let moved = gc_copy_file(file)
+    moved.staged = true
+    if moved.status == "?" { moved.status = "A" }
+    next.status.staged = gc_upsert_summing(next.status.staged, moved)
+    next.status.unstaged = gc_remove_path(next.status.unstaged, path)
+    gc_put_status(mut store, key, is_worktree, next)
+    true
+}
+
+pub fn git_cache_store_unstage_file(mut store: GitCacheStore, key: str, path: str, is_worktree: bool) -> bool {
+    let .Some(status) = gc_store_status(store, key, is_worktree) else { return false }
+    let next = status.clone()
+    let .Some(file) = gc_find_file(next.status.staged, path) else { return false }
+    let moved = gc_copy_file(file)
+    moved.staged = false
+    next.status.staged = gc_remove_path(next.status.staged, path)
+    next.status.unstaged = gc_upsert_summing(next.status.unstaged, moved)
+    gc_put_status(mut store, key, is_worktree, next)
+    true
+}
+
+pub fn git_cache_store_stage_all(mut store: GitCacheStore, key: str, is_worktree: bool) -> bool {
+    let .Some(status) = gc_store_status(store, key, is_worktree) else { return false }
+    let next = status.clone()
+    if next.status.unstaged.is_empty() { return false }
+    let moved: Vec<protocol.FileChange> = []
+    for file in next.status.unstaged.clone() {
+        let item = gc_copy_file(file.clone())
+        item.staged = true
+        if item.status == "?" { item.status = "A" }
+        moved.push(item)
+    }
+    next.status.staged = gc_upsert_many_summing(next.status.staged, moved)
+    next.status.unstaged = []
+    gc_put_status(mut store, key, is_worktree, next)
+    true
+}
+
+pub fn git_cache_store_unstage_all(mut store: GitCacheStore, key: str, is_worktree: bool) -> bool {
+    let .Some(status) = gc_store_status(store, key, is_worktree) else { return false }
+    let next = status.clone()
+    if next.status.staged.is_empty() { return false }
+    let moved: Vec<protocol.FileChange> = []
+    for file in next.status.staged.clone() {
+        let item = gc_copy_file(file.clone())
+        item.staged = false
+        moved.push(item)
+    }
+    next.status.staged = []
+    next.status.unstaged = gc_upsert_many_summing(next.status.unstaged, moved)
+    gc_put_status(mut store, key, is_worktree, next)
+    true
+}
+
+pub fn git_cache_store_revert_file(mut store: GitCacheStore, key: str, path: str, is_worktree: bool) -> bool {
+    if !gc_has_unstaged(store, key, is_worktree, path) { return false }
+    let .Some(status) = gc_store_status(store, key, is_worktree) else { return false }
+    let next = status.clone()
+    next.status.unstaged = gc_remove_path(next.status.unstaged, path)
+    gc_put_status(mut store, key, is_worktree, next)
+    true
+}
+
+pub fn git_cache_store_revert_all(mut store: GitCacheStore, key: str, is_worktree: bool) -> bool {
+    let .Some(status) = gc_store_status(store, key, is_worktree) else { return false }
+    let next = status.clone()
+    if next.status.unstaged.is_empty() { return false }
+    next.status.unstaged = []
+    gc_put_status(mut store, key, is_worktree, next)
+    true
+}

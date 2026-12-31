@@ -1,0 +1,206 @@
+/// Live ExperimentView hub, candidate cards, judge progress/results view,
+/// and model-first title migration embedded under boxed `Model.trials_ops`.
+namespace ui_app
+
+pub struct ExperimentCardRow {
+    pub thread_id: str = ""
+    pub model_label: str = ""
+    pub provider_label: str = ""
+    pub status: str = "idle"
+    pub pr_creating: bool = false
+    pub merging_winner: bool = false
+    pub pr_url: str = ""
+    pub pr_number: u64 = 0
+    pub insertions: u64 = 0
+    pub deletions: u64 = 0
+    pub files: u64 = 0
+    pub stats_ready: bool = false
+    pub stats_refreshing: bool = false
+    pub stats_failed: bool = false
+}
+
+pub struct ExperimentHubUi {
+    pub open: bool = false
+    pub experiment_id: str = ""
+    pub title: str = ""
+    pub has_saved_results: bool = false
+    pub saved_results_open: bool = false
+    pub judge_running: bool = false
+    pub judge_capturing_responses: bool = false
+    pub judge_captured_count: u64 = 0
+    pub judge_total_count: u64 = 0
+    pub judge_omitted_files: u64 = 0
+    pub judge_winner_rationale: str = ""
+    pub cards: Vec<ExperimentCardRow> = []
+}
+
+pub fn experiment_hub_ui_new() -> ExperimentHubUi { ExperimentHubUi {} }
+
+/// Migrate a legacy provider-first generated candidate title (`Provider · Model`)
+/// to model-first ordering (`Model · Provider`) while leaving already-migrated
+/// or custom titles unchanged.
+pub fn experiment_migrate_candidate_title(
+    current_title: str, provider_label: str, model_label: str,
+) -> str {
+    if provider_label.is_empty() || model_label.is_empty() { return current_title.clone() }
+    let legacy = "${provider_label} · ${model_label}"
+    let target = "${model_label} · ${provider_label}"
+    if current_title == legacy { return target }
+    if current_title.starts_with("${legacy} · ") {
+        return current_title.replace("${legacy} · ", "${target} · ")
+    }
+    current_title.clone()
+}
+
+pub fn Model.experiment_hub_open(mut s: Model, hub: ExperimentHubUi) {
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].hub = hub.clone()
+    ops[0].hub.open = true
+}
+
+pub fn Model.experiment_hub_close(mut s: Model) {
+    let ops = s.trials_ops.view_of_mut()
+    ops[0].hub = experiment_hub_ui_new()
+}
+
+pub fn Model.experiment_hub_reopen_results(mut s: Model) -> bool {
+    let ops = s.trials_ops.view_of_mut()
+    if !ops[0].hub.has_saved_results { return false }
+    ops[0].hub.saved_results_open = true
+    true
+}
+
+pub fn Model.experiment_hub_retry_card_stats(mut s: Model, thread_id: str) -> bool {
+    let ops = s.trials_ops.view_of_mut()
+    for i in 0..ops[0].hub.cards.len() {
+        if ops[0].hub.cards[i].thread_id != thread_id { continue }
+        if !ops[0].hub.cards[i].stats_failed || ops[0].hub.cards[i].status != "running" {
+            return false
+        }
+        ops[0].hub.cards[i].stats_failed = false
+        ops[0].hub.cards[i].stats_refreshing = true
+        return true
+    }
+    false
+}
+
+priv fn experiment_card_view(s: Model, mut v: ui.View<Msg>, index: u64, card: ExperimentCardRow) {
+    let t = page_theme(s)
+    v.col_at("card", index, ui.Box {
+        w: .Fill, gap: 6.0, pad: ui.Insets.all(10.0)
+        style: v.style(ui.Style {
+            bg: .Some(poraui.ink(t.surface)), border: .Some(poraui.ink(t.border)), border_w: 1.0, radius: 8.0
+        })
+    }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+            v.col("identity", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                poraui.text(mut v, "primary", card.model_label, t, poraui.Text {
+                    size: 13.0, face: ui.FACE_SEMIBOLD, width: .Fill
+                })
+                poraui.text(mut v, "secondary", card.provider_label, t, poraui.Text {
+                    size: 11.0, muted: true, width: .Fill
+                })
+            }
+            if !card.pr_url.is_empty() {
+                poraui.text(mut v, "pr-status", "PR #${card.pr_number}", t, poraui.Text {
+                    size: 11.0, face: ui.FACE_MEDIUM, width: .Hug
+                })
+            } else if card.pr_creating {
+                poraui.text(mut v, "pr-progress", s.catalog.text("Creating PR…"), t, poraui.Text {
+                    size: 11.0, muted: true, width: .Hug
+                })
+            } else if card.merging_winner {
+                poraui.text(mut v, "merge-progress", s.catalog.text("Merging winner…"), t, poraui.Text {
+                    size: 11.0, muted: true, width: .Hug
+                })
+            } else {
+                poraui.text(mut v, "create-pr", s.catalog.text("Create PR"), t, poraui.Text {
+                    size: 11.0, face: ui.FACE_MEDIUM, width: .Hug
+                })
+            }
+            app_button(s, mut v, "discard", s.catalog.text("Discard"), t, poraui.Button {
+                variant: .Ghost, size: .Sm, disabled: false
+            }, .TrialsDraft(.RemoveCandidate { id: card.thread_id.clone() }))
+        }
+        if card.stats_ready {
+            let stats = "+${card.insertions} -${card.deletions} · ${card.files} files"
+            let label = if card.stats_refreshing { "${stats} · ${s.catalog.text("Refreshing…")}" } else { stats }
+            poraui.text(mut v, "stats", label, t, poraui.Text { size: 11.0, muted: true, width: .Fill })
+        } else if card.stats_failed {
+            poraui.text(mut v, "stats-error", s.catalog.text("Diff stats unavailable — retrying"), t, poraui.Text {
+                size: 11.0, muted: true, width: .Fill
+            })
+        }
+    }
+}
+
+priv fn experiment_judge_panel(s: Model, mut v: ui.View<Msg>, hub: ExperimentHubUi) {
+    let t = page_theme(s)
+    v.col("judge", ui.Box {
+        w: .Fill, gap: 6.0, pad: ui.Insets.all(10.0)
+        style: v.style(ui.Style {
+            bg: .Some(poraui.ink(t.surface)), border: .Some(poraui.ink(t.border)), border_w: 1.0, radius: 8.0
+        })
+    }) { mut v =>
+        if hub.judge_capturing_responses {
+            poraui.text(mut v, "capture-progress",
+                "Capturing responses (${hub.judge_captured_count}/${hub.judge_total_count})",
+                t, poraui.Text { size: 12.0, muted: true, width: .Fill })
+        }
+        if hub.judge_omitted_files > 0u64 {
+            poraui.text(mut v, "omitted-warning",
+                "${hub.judge_omitted_files} change files listed without contents",
+                t, poraui.Text { size: 12.0, muted: true, width: .Fill })
+        }
+        if hub.saved_results_open && !hub.judge_winner_rationale.is_empty() {
+            v.scroll("winner-results", ui.Box { w: .Fill, max_h: 220.0 }) { mut v =>
+                poraui.text(mut v, "rationale", hub.judge_winner_rationale, t, poraui.Text {
+                    size: 12.0, width: .Fill
+                })
+            }
+        }
+    }
+}
+
+pub fn experiment_view_hub(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let hub = s.trials_ops.view().hub.clone()
+    let t = page_theme(s)
+    let small = compact(s.surface, v.width())
+    v.col("experiment-view", ui.Box { w: .Fixed(width), gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        if small {
+            v.row("touch-toolbar", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                poraui.text(mut v, "title", hub.title, t, poraui.Text { size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                app_button(s, mut v, "ai-judge", s.catalog.text("Judge with AI"), t, poraui.Button {
+                    variant: .Tertiary, size: .Sm
+                }, .TrialsDraft(.Open))
+                if hub.has_saved_results {
+                    app_button(s, mut v, "saved-results", s.catalog.text("View results"), t, poraui.Button {
+                        variant: .Ghost, size: .Sm
+                    }, .TrialsDraft(.Open))
+                }
+            }
+        } else {
+            v.row("desktop-header", ui.Box {
+                w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { right: 96.0 }
+            }) { mut v =>
+                poraui.text(mut v, "title", hub.title, t, poraui.Text { size: 15.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                app_button(s, mut v, "ai-judge", s.catalog.text("Judge with AI"), t, poraui.Button {
+                    variant: .Tertiary, size: .Sm
+                }, .TrialsDraft(.Open))
+                if hub.has_saved_results {
+                    app_button(s, mut v, "saved-results", s.catalog.text("View results"), t, poraui.Button {
+                        variant: .Ghost, size: .Sm
+                    }, .TrialsDraft(.Open))
+                }
+            }
+        }
+        v.col("cards", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            for i in 0..hub.cards.len() {
+                experiment_card_view(s, mut v, i, hub.cards[i])
+            }
+        }
+        if hub.judge_capturing_responses || hub.judge_omitted_files > 0u64 || hub.saved_results_open {
+            experiment_judge_panel(s, mut v, hub)
+        }
+    }
+}

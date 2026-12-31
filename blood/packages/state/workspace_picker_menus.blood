@@ -1,0 +1,144 @@
+namespace state
+
+/// Open the stacked project context menu for one row at the anchor point.
+/// Returns false for Home rows, missing rows or a closed filter.
+pub fn WorkspacePicker.overflow_open(mut s: WorkspacePicker, row_id: str, x: f64, y: f64) -> bool {
+    if !s.filter_open() { return false }
+    let rows = wp_picker_filter_rows(s)
+    let .Some(row) = wp_picker_find_row(rows, row_id) else { return false }
+    if row.project.meta.home { return false }
+    s.layers.truncate(1)
+    s.layers.push(WorkspacePickerLayer {
+        kind: "project", project_id: row.project.meta.id.clone(), project_name: row.project.meta.name.clone()
+    })
+    s.details_row = ""
+    s.anchor_x = x
+    s.anchor_y = y
+    true
+}
+
+/// Overflow button press: stops the row gesture (no toggle, no focus move)
+/// and opens the stacked menu.
+pub fn WorkspacePicker.overflow_press(mut s: WorkspacePicker, row_id: str, x: f64, y: f64) -> WorkspacePickerOverflowPress {
+    let opened = s.overflow_open(row_id, x, y)
+    WorkspacePickerOverflowPress { opened, swallow: true }
+}
+
+/// Open a nested submenu under the current project menu, replacing any
+/// existing submenu layer and keeping all lower layers open.
+pub fn WorkspacePicker.open_submenu(mut s: WorkspacePicker, submenu_id: str) -> bool {
+    if s.layers.len() < 2 || s.layers[1].kind != "project" || submenu_id.is_empty() { return false }
+    let project_id = s.layers[1].project_id.clone()
+    let project_name = s.layers[1].project_name.clone()
+    if s.layers.len() > 2 { s.layers.truncate(2) }
+    s.layers.push(WorkspacePickerLayer { kind: "submenu", project_id, project_name, submenu_id: submenu_id.clone() })
+    true
+}
+
+/// Close only the topmost stacked layer (desktop context menu backdrop/back).
+pub fn WorkspacePicker.backdrop_press(mut s: WorkspacePicker) -> bool {
+    if s.layers.len() > 1 {
+        s.layers.truncate(s.layers.len() - 1)
+        s.details_row = ""
+        return true
+    }
+    if s.mobile && s.filter_open() {
+        wp_picker_close(mut s)
+        return true
+    }
+    false
+}
+
+/// Blur from a stacked menu; inside any menu (filter menu included) keeps it
+/// open, leaving every menu closes only the stacked overflow.
+pub fn WorkspacePicker.blur_related(mut s: WorkspacePicker, inside_menus: bool) -> bool {
+    if inside_menus { return false }
+    if s.layers.len() > 1 {
+        s.layers.truncate(1)
+        s.details_row = ""
+        return true
+    }
+    false
+}
+
+/// A press outside every menu dismisses both the stacked menu and the filter.
+pub fn WorkspacePicker.press_outside(mut s: WorkspacePicker) -> bool {
+    if s.layers.is_empty() && !s.filter_closing { return false }
+    if s.layers.is_empty() { s.finish_sheet_exit(); return true }
+    wp_picker_close(mut s)
+    true
+}
+
+/// Escape peels the stack top-down: nested submenu, project menu, keyboard
+/// connection details, then the filter itself.
+pub fn WorkspacePicker.escape(mut s: WorkspacePicker) -> bool {
+    if s.layers.len() > 1 {
+        s.layers.truncate(s.layers.len() - 1)
+        s.details_row = ""
+        return true
+    }
+    if s.filter_open() {
+        if !s.details_row.is_empty() {
+            s.details_row = ""
+            return true
+        }
+        wp_picker_close(mut s)
+        return true
+    }
+    false
+}
+
+/// Keyboard focus lands on a row; connection details open only when the row
+/// has a visible connection indicator.
+pub fn WorkspacePicker.focus_row(mut s: WorkspacePicker, row_id: str) -> bool {
+    let rows = wp_picker_filter_rows(s)
+    let .Some(row) = wp_picker_find_row(rows, row_id) else {
+        s.keyboard_row = ""
+        s.details_row = ""
+        return false
+    }
+    s.keyboard_row = row_id.clone()
+    if wp_picker_shows_details(row) {
+        s.details_row = row_id.clone()
+        return true
+    }
+    s.details_row = ""
+    false
+}
+
+/// Row keyboard focus left: dismiss its tooltip and clear its focus mark.
+pub fn WorkspacePicker.blur_row(mut s: WorkspacePicker, row_id: str) {
+    if s.keyboard_row == row_id { s.keyboard_row = "" }
+    if s.details_row == row_id { s.details_row = "" }
+}
+
+/// Pointer hover over a row's connection indicator opens or closes its tooltip.
+pub fn WorkspacePicker.hover_connection(mut s: WorkspacePicker, row_id: str, enter: bool) -> bool {
+    if !enter {
+        if s.details_row == row_id { s.details_row = ""; return true }
+        return false
+    }
+    let rows = wp_picker_filter_rows(s)
+    let .Some(row) = wp_picker_find_row(rows, row_id) else { return false }
+    if !wp_picker_shows_details(row) { return false }
+    s.details_row = row_id.clone()
+    true
+}
+
+priv fn wp_picker_find_entry(rows: WorkspacePickerFilterRows, id: str) -> Option<WorkspacePickerEntry> {
+    for i in 0..rows.available.len() {
+        let row = rows.available[i]
+        if row.project.meta.id == id { return .Some(row.project.clone()) }
+        for j in 0..row.environments.len() {
+            if row.environments[j].meta.id == id { return .Some(row.environments[j].clone()) }
+        }
+    }
+    for i in 0..rows.unavailable.len() {
+        let row = rows.unavailable[i]
+        if row.project.meta.id == id { return .Some(row.project.clone()) }
+        for j in 0..row.environments.len() {
+            if row.environments[j].meta.id == id { return .Some(row.environments[j].clone()) }
+        }
+    }
+    .None
+}

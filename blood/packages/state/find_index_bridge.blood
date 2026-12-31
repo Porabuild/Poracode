@@ -1,0 +1,82 @@
+/// Module-level ownership registrations for Find surfaces that live outside
+/// the generic controller: a focused editor and a focused terminal register an
+/// owner token, and cleanup releases only the registration it still owns.
+namespace state
+
+pub const FIND_EDITOR_ACTION: str = "actions.find"
+
+@derive(Copy, Eq, Show)
+pub enum FindEditorEffect {
+    Focus
+    RunFind
+}
+
+/// Registration state of the focused editor. `owner` is an opaque stable id
+/// assigned by the view to each mounted editor instance.
+@derive(Copy)
+pub struct FindEditorBridge {
+    pub owner: Option<u64> = .None
+}
+
+pub fn set_active_find_editor(mut bridge: FindEditorBridge, owner: Option<u64>) {
+    bridge.owner = owner
+}
+
+/// Retiring an editor must not clear a newer editor's registration.
+pub fn clear_active_find_editor(mut bridge: FindEditorBridge, owner: u64) {
+    if bridge.owner is .Some(current) && current == owner { bridge.owner = .None }
+}
+
+@derive(Eq)
+pub struct FindEditorOpen {
+    pub opened: bool = false
+    pub owner: Option<u64> = .None
+    pub effects: Vec<FindEditorEffect> = []
+}
+
+/// Focus the active editor and run its find action if the editor reports one.
+/// The editor is focused before action lookup, so a missing action still
+/// produces a focus effect and returns `opened = false`.
+pub fn open_editor_find(bridge: FindEditorBridge, has_action: bool) -> FindEditorOpen {
+    let result = FindEditorOpen {}
+    if bridge.owner is .Some(owner) {
+        result.owner = .Some(owner)
+        result.effects.push(FindEditorEffect.Focus)
+        if has_action {
+            result.opened = true
+            result.effects.push(FindEditorEffect.RunFind)
+        }
+    }
+    move result
+}
+
+/// Registration state of the focused terminal's Find controller.
+@derive(Copy)
+pub struct FindTerminalBridge {
+    pub owner: Option<u64> = .None
+}
+
+pub fn set_active_terminal_find(mut bridge: FindTerminalBridge, owner: Option<u64>) {
+    bridge.owner = owner
+}
+
+pub fn clear_active_terminal_find(mut bridge: FindTerminalBridge, owner: u64) {
+    if bridge.owner is .Some(current) && current == owner { bridge.owner = .None }
+}
+
+@derive(Copy, Eq, Show)
+pub struct FindTerminalOpen {
+    pub opened: bool = false
+    pub owner: Option<u64> = .None
+}
+
+/// Ask the active terminal controller to open its Find UI. Returns the owner
+/// that should receive the open call, or `opened = false` when none is active.
+pub fn open_terminal_find(bridge: FindTerminalBridge) -> FindTerminalOpen {
+    let result = FindTerminalOpen {}
+    if bridge.owner is .Some(owner) {
+        result.opened = true
+        result.owner = .Some(owner)
+    }
+    move result
+}

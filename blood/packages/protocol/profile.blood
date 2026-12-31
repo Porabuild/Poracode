@@ -1,0 +1,177 @@
+namespace protocol
+
+// Profile payloads are host-owned projections. Every struct mirrors only the
+// fields declared by the packaged v3 contract; unknown fields never reach
+// application state because Connection.complete_json projects replies first.
+
+@derive(std.Json)
+pub struct ProfileDevice {
+    pub id:str = ""
+    pub label:str = ""
+    pub platform:str = ""
+    @std.Json(rename: "isCurrent") pub is_current:Option<bool> = .None
+    @std.Json(rename: "lastActiveAt") pub last_active_at:Option<i64> = .None
+}
+
+pub fn ProfileDevice.is_current_device(d:ProfileDevice) -> bool { d.is_current is .Some(true) }
+
+@derive(std.Json)
+pub struct ProfileDevices {
+    pub devices:Vec<ProfileDevice> = []
+    @std.Json(rename: "currentDeviceId") pub current_device:str = ""
+}
+
+@derive(std.Json)
+pub struct ProfileIdentity {
+    pub name:str = ""
+    pub handle:str = ""
+    @std.Json(rename: "avatarColor") pub avatar_color:str = ""
+    pub plan:str = ""
+}
+
+@derive(std.Json)
+pub struct ProfileHeatmapCell {
+    pub day:str = ""
+    pub count:u64 = 0
+    pub intensity:u64 = 0
+}
+
+@derive(std.Json)
+pub struct ProfileHeatmap {
+    pub metric:str = ""
+    @std.Json(rename: "windowDays") pub window_days:u64 = 0
+    pub cells:Vec<ProfileHeatmapCell> = []
+    pub max:u64 = 0
+}
+
+@derive(std.Json, Copy)
+pub struct ProfileTotals {
+    @std.Json(rename: "totalThreads") pub total_threads:u64 = 0
+    @std.Json(rename: "totalPrompts") pub total_prompts:u64 = 0
+    @std.Json(rename: "messagesSent") pub messages_sent:u64 = 0
+    @std.Json(rename: "goalsSet") pub goals_set:u64 = 0
+    @std.Json(rename: "longestTaskMs") pub longest_task_ms:u64 = 0
+    @std.Json(rename: "currentStreakDays") pub current_streak_days:u64 = 0
+    @std.Json(rename: "longestStreakDays") pub longest_streak_days:u64 = 0
+    @std.Json(rename: "activeDays") pub active_days:u64 = 0
+}
+
+@derive(std.Json)
+pub struct ProfileBreakdownEntry {
+    pub key:str = ""
+    pub label:str = ""
+    pub count:f64 = 0.0
+    pub percent:f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct ProfileActiveHour {
+    pub hour:u64 = 0
+    pub label:str = ""
+    pub count:u64 = 0
+}
+
+@derive(std.Json)
+pub struct ProfileInsights {
+    @std.Json(rename: "topProvider") pub top_provider:Option<ProfileBreakdownEntry> = .None
+    @std.Json(rename: "topModel") pub top_model:Option<ProfileBreakdownEntry> = .None
+    @std.Json(rename: "topReasoning") pub top_reasoning:Option<ProfileBreakdownEntry> = .None
+    @std.Json(rename: "fastModePercent") pub fast_mode_percent:f64 = 0.0
+    @std.Json(rename: "mostActiveHour") pub most_active_hour:Option<ProfileActiveHour> = .None
+    @std.Json(rename: "skillsExplored") pub skills_explored:u64 = 0
+    @std.Json(rename: "totalSkillsUsed") pub total_skills_used:u64 = 0
+    @std.Json(rename: "workflowRuns") pub workflow_runs:u64 = 0
+    @std.Json(rename: "subagentRuns") pub subagent_runs:u64 = 0
+    @std.Json(rename: "mcpToolCalls") pub mcp_tool_calls:u64 = 0
+}
+
+@derive(std.Json)
+pub struct ProfileSkillUsage {
+    pub name:str = ""
+    @std.Json(rename: "displayName") pub display_name:str = ""
+    pub kind:str = ""
+    @std.Json(rename: "runCount") pub run_count:u64 = 0
+}
+
+@derive(std.Json)
+pub struct ProfileAiAction {
+    @std.Json(rename: "type") pub action_type:str = ""
+    pub label:str = ""
+    pub count:u64 = 0
+    @std.Json(rename: "topProvider") pub top_provider:Option<str> = .None
+    @std.Json(rename: "topModel") pub top_model:Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct ProfileAccountRef {
+    pub key:str = ""
+    pub label:str = ""
+}
+
+@derive(std.Json, Copy)
+pub struct ProfileHourBucket {
+    pub hour:u64 = 0
+    pub count:u64 = 0
+}
+
+@derive(std.Json)
+pub struct ProfilePeriodSnapshot {
+    pub days:u64 = 0
+    @std.Json(rename: "activeDays") pub active_days:u64 = 0
+    pub threads:u64 = 0
+    pub prompts:u64 = 0
+    pub messages:u64 = 0
+    pub goals:u64 = 0
+    @std.Json(rename: "longestTaskMs") pub longest_task_ms:u64 = 0
+    @std.Json(rename: "totalTurnMs") pub total_turn_ms:u64 = 0
+    @std.Json(rename: "fastTurns") pub fast_turns:u64 = 0
+    @std.Json(rename: "effortTurns") pub effort_turns:u64 = 0
+    @std.Json(rename: "skillsUsed") pub skills_used:u64 = 0
+    @std.Json(rename: "workflowRuns") pub workflow_runs:u64 = 0
+    @std.Json(rename: "subagentRuns") pub subagent_runs:u64 = 0
+    @std.Json(rename: "mcpToolCalls") pub mcp_tool_calls:u64 = 0
+    @std.Json(rename: "weekdayPrompts") pub weekday_prompts:u64 = 0
+    @std.Json(rename: "weekendPrompts") pub weekend_prompts:u64 = 0
+    pub providers:Vec<ProfileBreakdownEntry> = []
+    pub models:Vec<ProfileBreakdownEntry> = []
+    pub modes:Vec<ProfileBreakdownEntry> = []
+    pub efforts:Vec<ProfileBreakdownEntry> = []
+    pub hours:Vec<ProfileHourBucket> = []
+    pub skills:Vec<ProfileSkillUsage> = []
+    pub mcps:Vec<ProfileSkillUsage> = []
+    @std.Json(rename: "aiActions") pub ai_actions:Vec<ProfileAiAction> = []
+}
+
+@derive(std.Json)
+pub struct ProfileRecentActivity {
+    pub today:ProfilePeriodSnapshot
+    pub yesterday:ProfilePeriodSnapshot
+    @std.Json(rename: "last7d") pub last_7d:ProfilePeriodSnapshot
+    @std.Json(rename: "prev7d") pub prev_7d:ProfilePeriodSnapshot
+    @std.Json(rename: "last30d") pub last_30d:ProfilePeriodSnapshot
+    @std.Json(rename: "prev30d") pub prev_30d:ProfilePeriodSnapshot
+    @std.Json(rename: "windowHours") pub window_hours:Option<Vec<ProfileHourBucket>> = .None
+}
+
+@derive(std.Json)
+pub struct ProfileCoreStats {
+    pub scope:str = "device"
+    pub device:ProfileDevice
+    @std.Json(rename: "generatedAt") pub generated_at:i64 = 0
+    @std.Json(rename: "timezoneOffsetMinutes") pub timezone_offset_minutes:i64 = 0
+    pub identity:ProfileIdentity
+    pub totals:ProfileTotals
+    @std.Json(rename: "promptHeatmap") pub prompt_heatmap:ProfileHeatmap
+    pub insights:ProfileInsights
+    pub providers:Vec<ProfileBreakdownEntry> = []
+    pub accounts:Vec<ProfileBreakdownEntry> = []
+    pub models:Vec<ProfileBreakdownEntry> = []
+    pub modes:Vec<ProfileBreakdownEntry> = []
+    pub skills:Vec<ProfileSkillUsage> = []
+    pub mcps:Vec<ProfileSkillUsage> = []
+    @std.Json(rename: "aiActions") pub ai_actions:Vec<ProfileAiAction> = []
+    @std.Json(rename: "availableAccounts") pub available_accounts:Vec<ProfileAccountRef> = []
+    pub recent:Option<ProfileRecentActivity> = .None
+    // Derived aggregation flags; never supplied by the host payload.
+    pub incomplete_streaks:bool = false
+}

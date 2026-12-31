@@ -1,0 +1,368 @@
+namespace state
+
+test "workspace picker: selected keys diff toggles rows, selects all and clears overflow" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.open_filter()
+    assert picker.selected_keys() == ["__all__", "a", "b", "c"]
+    assert picker.overflow_open("b", 0.0, 0.0)
+    assert picker.apply_selection_keys(["__all__", "b", "c"], false)
+    assert picker.selection == .Some(["b", "c"]) && picker.layers.len() == 1
+    assert picker.selected_keys() == ["b", "c"]
+    assert picker.apply_selection_keys(["b", "c", "__all__"], false)
+    assert picker.selection.is_none()
+    let before_all = picker.selection_change_seq
+    assert picker.apply_selection_keys(["a", "b", "c"], false)
+    assert picker.selection.is_none() && picker.selection_change_seq == before_all + 1
+    picker.set_selection(wp_test_selection(["b"]))
+    assert picker.apply_selection_keys(["b", "a"], false)
+    assert picker.selection == .Some(["b", "a"])
+    assert picker.apply_selection_keys(["b", "a"], true)
+    assert picker.selection.is_none()
+    picker.set_selection(wp_test_selection(["a"]))
+    assert !picker.apply_selection_keys(["a"], false)
+    assert picker.selection == .Some(["a"])
+}
+
+test "workspace picker: normalized saved filters drop stale ids, expand grouped siblings and scope by workspace" {
+    let a = wp_test_project("a", "Alpha", wp_test_posix("/work/alpha"), wp_test_extra("workspaceId", "w1"))?
+    let r = wp_test_project("r", "Alpha", wp_test_posix_remote("/srv/alpha", "desktop-1"), wp_test_remote_ws("desktop-1", "rp-1", "w1"))?
+    let b = wp_test_project("b", "Beta", wp_test_posix("/work/beta"), wp_test_extra("workspaceId", "w2"))?
+    let unfiled = wp_test_project("u", "Unfiled", wp_test_posix("/work/unfiled"), "")?
+    let home = wp_test_project("__lightcode_home__", "Home", wp_test_posix("/Users/me"), "")?
+    let list: Vec<Project> = [a, r, b, unfiled, home]
+    let index = wp_test_index(list)
+    let visible = wp_test_ids(["a", "r", "b"])
+    assert workspace_picker_normalize_selection(wp_test_selection(["r"]), visible, index) == .Some(["a", "r"])
+    assert workspace_picker_normalize_selection(wp_test_selection(["a", "r"]), visible, index) == .Some(["a", "r"])
+    assert workspace_picker_normalize_selection(wp_test_selection(["b"]), visible, index) == .Some(["b"])
+    assert workspace_picker_normalize_selection(wp_test_selection(["stale"]), visible, index).is_none()
+    assert workspace_picker_normalize_selection(wp_test_selection(["a", "r", "b"]), visible, index).is_none()
+    assert workspace_picker_normalize_selection(.None, visible, index).is_none()
+    assert workspace_picker_normalize_selection(wp_test_selection([]), visible, index).is_none()
+
+    let workspace = WorkspaceFilter {}
+    workspace.install(wp_test_workspaces())?
+    let a_work = wp_test_project("a", "Alpha", wp_test_posix("/work/alpha"), wp_test_extra("workspaceId", "w1"))?
+    let b_side = wp_test_project("b", "Beta", wp_test_posix("/work/beta"), wp_test_extra("workspaceId", "w2"))?
+    let unfiled = wp_test_project("u", "Unfiled", wp_test_posix("/work/u"), "")?
+    let home = wp_test_project("__lightcode_home__", "Home", wp_test_posix("/Users/me"), "")?
+    let scoped_list: Vec<Project> = [a_work, b_side, unfiled, home]
+    assert workspace.select("w2", true)
+    let scoped = workspace_picker_scope_projects(scoped_list, workspace, true)
+    let ids: Vec<str> = []
+    for i in 0..scoped.len() { ids.push(scoped[i].id.clone()) }
+    assert ids == ["b", "u", "__lightcode_home__"]
+    assert workspace_picker_project_in_workspace(scoped_list[1], workspace, true)
+    assert !workspace_picker_project_in_workspace(scoped_list[0], workspace, true)
+    assert workspace_picker_project_in_workspace(scoped_list[2], workspace, true)
+    assert workspace_picker_project_in_workspace(scoped_list[3], workspace, true)
+    assert workspace.select("w1", true)
+    let scoped_w1 = workspace_picker_scope_projects(scoped_list, workspace, true)
+    let ids_w1: Vec<str> = []
+    for i in 0..scoped_w1.len() { ids_w1.push(scoped_w1[i].id.clone()) }
+    assert ids_w1 == ["a", "u", "__lightcode_home__"]
+}
+
+test "workspace picker: group derivation respects environments, repository keys and manual groups" {
+    let a = wp_test_project("a", "Alpha", wp_test_windows("C:\\a"), "")?
+    let r = wp_test_project("r", "Renamed alpha", wp_test_posix_remote("/srv/alpha", "desktop-1"), wp_test_remote("desktop-1", "rp-1"))?
+    let same_env = wp_test_project("a2", "Alpha", wp_test_windows("D:\\alpha"), "")?
+    let empty = wp_test_project("e", " ", wp_test_windows("C:\\empty"), "")?
+    let home = wp_test_project("__lightcode_home__", "Home", wp_test_windows("C:\\Users\\me"), "")?
+    let mirrored_home = wp_test_project("remote:desktop-1:project:__lightcode_home__", "Home", wp_test_posix_remote("/Users/me", "desktop-1"), wp_test_remote("desktop-1", "__lightcode_home__"))?
+    let list: Vec<Project> = [a.clone(), r.clone(), same_env, empty, home, mirrored_home]
+    let repo_keys: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    repo_keys.insert("r", "https://example/repo")
+    let entries = workspace_picker_entries(list, repo_keys)
+    let index = workspace_picker_derive_groups(entries, std.OrderedMap.new<str, str>())
+    assert index.groups.len() == 5
+    let alpha_group = index.group_by_project.get_view("a")
+    assert alpha_group is .Some(gi) && index.groups[gi].members.len() == 1
+    let home_group = index.group_by_project.get_view("__lightcode_home__")
+    assert home_group is .Some(hgi) && index.groups[hgi].members.len() == 2
+    assert index.group_by_project.get_view("e") is .Some(ei) && index.groups[ei].members.len() == 1
+
+    let manual: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    manual.insert("a", "token-1")
+    manual.insert("r", "token-1")
+    manual.insert("e", "token-2")
+    let manual_index = wp_test_index_manual(list, manual)
+    let manual_alpha = manual_index.group_by_project.get_view("a")
+    assert manual_alpha is .Some(mgi) && manual_index.groups[mgi].members.len() == 2
+    assert manual_index.group_by_project.get_view("e") is .Some(mei) && manual_index.groups[mei].members.len() == 1
+    assert manual_index.group_by_project.get_view("__lightcode_home__") is .Some(mhi) && manual_index.groups[mhi].members.len() == 2
+}
+
+test "workspace picker actions: exact project command payloads, echo apply, failure retry and permissions" {
+    let base = wp_test_base()?
+    let disabled_b = wp_test_project("b", "Beta", wp_test_windows("C:\\b"), wp_test_true("disabled"))?
+    let list: Vec<Project> = [base[0].clone(), disabled_b.clone()]
+    let c = provide { std.sys.Host } { wp_test_connection(list)? }
+    let actions = WorkspacePickerActions {}
+    assert actions.set_disabled(mut c, "b", true)
+    assert actions.is_busy() && actions.pending is .Some(pending)
+    let .Some(pending) = actions.pending else { assert false; return }
+    assert pending.kind == "toggle-disabled" && pending.project_id == "b" && pending.disabled
+    assert pending.host_id == "host-1" && pending.epoch == 7
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "project-command" && req.path == "/api/projects/command" && req.method == "POST"
+    assert req.body == "{\"kind\":\"update\",\"projectId\":\"b\",\"patch\":{\"disabled\":true}}"
+    let response = "{\"projects\":[${base[0].raw},${disabled_b.raw}]}"
+    assert c.accept(req, 200, response, "")
+    assert actions.reconcile(mut c)
+    assert actions.applied_count == 1 && actions.last_applied && actions.last_kind == "toggle-disabled"
+    assert actions.last_project == "b" && actions.last_disabled && !actions.is_busy()
+    assert c.workspace.projects.len() == 2 && c.workspace.projects[1].raw == disabled_b.raw
+    assert c.revision == 1
+
+    let enabled_b = wp_test_project("b", "Beta", wp_test_windows("C:\\b"), "")?
+    assert actions.set_disabled(mut c, "a", false)
+    let .Some(fail_req) = c.take() else { assert false; return }
+    assert c.accept(fail_req, 500, "{\"code\":\"host_error\",\"message\":\"Host refused\"}", "")
+    assert actions.reconcile(mut c)
+    assert actions.error == "Host refused" && actions.last_applied == false
+    assert actions.retry is .Some(retry0) && retry0.body == "{\"kind\":\"update\",\"projectId\":\"a\",\"patch\":{\"disabled\":false}}"
+    assert actions.retry(mut c)
+    let .Some(retry_req) = c.take() else { assert false; return }
+    assert retry_req.body == "{\"kind\":\"update\",\"projectId\":\"a\",\"patch\":{\"disabled\":false}}"
+    assert c.accept(retry_req, 200, "{\"projects\":[${base[0].raw},${enabled_b.raw}]}", "")
+    assert actions.reconcile(mut c) && actions.error.is_empty() && actions.retry.is_none()
+    assert actions.applied_count == 2
+
+    c.scopes = protocol.scope_bit("session:read")
+    assert !actions.set_disabled(mut c, "b", false)
+    assert actions.error == "permission_denied" && !actions.is_busy() && c.take().is_none()
+    assert actions.retry is .Some(denied) && denied.kind == "toggle-disabled"
+    assert !actions.retry(mut c) && actions.error == "permission_denied"
+    c.scopes = protocol.ALL_SCOPES
+    assert actions.retry(mut c)
+    let .Some(allow_req) = c.take() else { assert false; return }
+    assert c.accept(allow_req, 200, "{\"projects\":[${base[0].raw},${enabled_b.raw}]}", "")
+    assert actions.reconcile(mut c) && actions.applied_count == 3
+
+    assert actions.remove_project(mut c, "b")
+    let .Some(remove_req) = c.take() else { assert false; return }
+    assert remove_req.body == "{\"kind\":\"remove\",\"projectId\":\"b\"}"
+    assert c.accept(remove_req, 200, "{\"projects\":[${base[0].raw}]}", "")
+    assert actions.reconcile(mut c) && actions.last_kind == "remove-project"
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].id == "a"
+
+    assert actions.set_disabled(mut c, "a", true)
+    let .Some(late_req) = c.take() else { assert false; return }
+    actions.reset(mut c)
+    assert !actions.is_busy() && actions.retry.is_none() && actions.host_id.is_empty()
+    assert c.accept(late_req, 200, response, "") && c.receipts_idle()
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].id == "a"
+    assert !actions.retry(mut c)
+}
+
+test "workspace picker actions: reconnect and host changes reject stale replies and stale project snapshots" {
+    let base = wp_test_base()?
+    let enabled_b = wp_test_project("b", "Beta", wp_test_windows("C:\\b"), "")?
+    let list: Vec<Project> = [base[0].clone(), enabled_b.clone()]
+    let c = provide { std.sys.Host } { wp_test_connection(list)? }
+    let actions = WorkspacePickerActions {}
+    assert actions.set_disabled(mut c, "b", true)
+    assert actions.pending is .Some(first_pending) && first_pending.epoch == 7
+    c.epoch += 1
+    assert actions.reconcile(mut c)
+    assert actions.epoch == 8 && !actions.is_busy()
+    assert actions.error == "connection_changed"
+    let .Some(interrupted) = actions.retry else { assert false; return }
+    assert interrupted.body == "{\"kind\":\"update\",\"projectId\":\"b\",\"patch\":{\"disabled\":true}}"
+    let late = "{\"projects\":[${base[0].raw},${enabled_b.raw}]}"
+    assert !c.receive(7u64, 1u64, false, 200u64, late, "")
+    let _ = actions.reconcile(mut c)
+    assert c.workspace.projects.len() == 2
+    assert actions.retry(mut c)
+    let .Some(new_req) = c.take() else { assert false; return }
+    assert new_req.epoch == 8 && new_req.body.contains("\"disabled\":true")
+    let disabled_b = wp_test_project("b", "Beta", wp_test_windows("C:\\b"), wp_test_true("disabled"))?
+    let fresh = "{\"projects\":[${base[0].raw},${disabled_b.raw}]}"
+    assert c.accept(new_req, 200, fresh, "")
+    assert actions.reconcile(mut c) && actions.last_applied && actions.applied_count == 1
+    assert c.workspace.projects[1].raw == disabled_b.raw
+
+    // A newer project event after dispatch outranks the acknowledgement snapshot.
+    assert actions.set_disabled(mut c, "a", true)
+    let .Some(stale_req) = c.take() else { assert false; return }
+    let newer_event = "{\"type\":\"remote-projects-changed\",\"projects\":[${base[0].raw}]}"
+    assert c.apply(std.json.Cursor.new(newer_event), 9u64)?
+    assert c.project_seq == 9
+    let stale_response = "{\"projects\":[${disabled_b.raw},${base[1].raw}]}"
+    assert c.accept(stale_req, 200, stale_response, "")
+    assert actions.reconcile(mut c)
+    assert actions.last_stale && !actions.last_applied && actions.stale_rejected == 1
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].id == "a"
+    assert actions.applied_count == 1
+
+    // Re-pairing to another host drops the old owner's pending call and retry.
+    assert actions.set_disabled(mut c, "a", false)
+    let .Some(host_req) = c.take() else { assert false; return }
+    let generation = actions.generation
+    c.host_id = "host-2"
+    assert actions.reconcile(mut c)
+    assert actions.host_id == "host-2" && actions.generation == generation + 1
+    assert !actions.is_busy() && actions.retry.is_none() && actions.error.is_empty()
+    assert c.accept(host_req, 200, stale_response, "")
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].id == "a"
+    assert !actions.retry(mut c)
+}
+
+test "workspace picker: selection loops preserve non-empty, incomplete filters and workspace rows stay scoped" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    let ids = ["a", "b", "c"]
+    for seed in 0..24u64 {
+        picker.selection = .None
+        picker.selection_change_seq = 0
+        for step in 0..6u64 {
+            let index = (seed + step * 2u64) % 3u64
+            assert picker.choose_row(ids[index])
+            let selected = picker.selection
+            if selected is .Some(values) {
+                assert !values.is_empty() && values.len() < 3
+                let unique = Set.new<str>()
+                for i in 0..values.len() { assert unique.insert(values[i].clone()) }
+            } else {
+                assert picker.selection_change_seq > 0
+            }
+        }
+    }
+    assert picker.sync_workspaces(wp_test_workspaces())
+    assert !picker.sync_workspaces(wp_test_workspaces())
+    assert picker.sync_workspace_value(.Some("w2"))
+    assert picker.workspace_value() == "w2"
+    assert !picker.sync_workspace_value(.Some("w2"))
+    assert picker.sync_workspace_value(.Some("missing"))
+    assert picker.workspace_value().is_empty()
+    assert picker.select_workspace(.Some("w1"))
+    assert picker.workspace_value() == "w1"
+    assert !picker.select_workspace(.Some("missing"))
+    assert picker.workspace_value() == "w1"
+}
+
+test "workspace picker: run, workspace and machine submenus emit exact action intents and labels" {
+    let a = wp_test_project("a", "Alpha", wp_test_windows("C:\\a"), ",\"workspaceId\":\"w1\",\"scripts\":{\"actions\":[{\"id\":\"test\",\"name\":\"Test\",\"command\":\"bun test\",\"icon\":\"check\"},{\"id\":\"build\",\"name\":\"Build\",\"command\":\"bun build\"}]}")?
+    let r = wp_test_project("r", "Alpha", wp_test_posix_remote("/srv/alpha", "desktop-1"), wp_test_remote_ws("desktop-1", "rp-1", "w1"))?
+    let b = wp_test_project("b", "Beta", r#"{"kind":"wsl","distro":"Ubuntu","linuxPath":"/home/me/beta","uncPath":"\\\\wsl.localhost\\Ubuntu\\home\\me\\beta"}"#, "")?
+    let list: Vec<Project> = [a, r, b]
+    let picker = wp_test_picker(list, wp_test_ids(["a", "r", "b"]))
+    picker.group_index = .Some(wp_test_index(list))
+    picker.servers.push(wp_test_server("desktop-1", "Poracode on MacBook 16", "online"))
+    assert picker.sync_workspaces(wp_test_workspaces())
+    picker.running_actions.push(WorkspacePickerRunningAction { project_id: "a", action_id: "test" })
+    let catalog = Catalog.source()
+    picker.open_filter()
+    let filter_view = picker.view(catalog)
+    let .Some(filter_menu) = filter_view.desktop_menu else { assert false; return }
+    let beta = wp_test_row(filter_menu.filterable, "Beta") ?? WorkspacePickerRowView {}
+    assert beta.connection.indicator && beta.connection.aria_label == "Ubuntu"
+    assert beta.connection.entries[0].machine_kind == "local-wsl"
+    assert beta.connection.entries[0].machine_label == "WSL · Ubuntu"
+    assert beta.connection.entries[0].option_label == "Ubuntu"
+    assert beta.connection.entries[0].path == "/home/me/beta"
+    assert beta.connection.entries[0].status_title_key.is_empty()
+
+    assert picker.overflow_open("a", 0.0, 0.0)
+    let root = picker.view(catalog)
+    let .Some(root_menu) = root.project_menu else { assert false; return }
+    let .Some(run_item) = wp_test_item(root_menu.items, "run") else { assert false; return }
+    let .Some(ws_item) = wp_test_item(root_menu.items, "move-to-workspace") else { assert false; return }
+    let .Some(env_item) = wp_test_item(root_menu.items, "environments") else { assert false; return }
+    assert run_item.has_submenu && run_item.submenu_id == "run"
+    assert ws_item.has_submenu && ws_item.submenu_id == "workspaces"
+    assert env_item.has_submenu && env_item.submenu_id == "environments"
+    assert picker.choose_action("run")
+    let run_view = picker.view(catalog)
+    let .Some(run_menu) = run_view.submenu else { assert false; return }
+    assert run_menu.label == "Run" && run_menu.role == "menu"
+    let .Some(test_item) = wp_test_item(run_menu.items, "action:test") else { assert false; return }
+    assert test_item.label == "Test" && test_item.icon == "check" && !test_item.disabled
+    assert test_item.end_action_id == "stop-action:test" && test_item.end_action_label_key == "Stop {0}"
+    assert test_item.end_action_label == "Stop Test" && !test_item.end_action_disabled
+    let .Some(build_item) = wp_test_item(run_menu.items, "action:build") else { assert false; return }
+    assert build_item.icon == "play" && build_item.end_action_id.is_empty()
+    assert picker.choose_action("stop-action:test")
+    assert picker.last_intent_kind() == "stop-action" && picker.last_intent_project() == "a" && picker.last_intent_action() == "test"
+
+    picker.open_filter()
+    assert picker.overflow_open("a", 0.0, 0.0)
+    assert picker.choose_action("git")
+    let git_view = picker.view(catalog)
+    let .Some(git_menu) = git_view.submenu else { assert false; return }
+    let .Some(review) = wp_test_item(git_menu.items, "git-review") else { assert false; return }
+    let .Some(actions) = wp_test_item(git_menu.items, "github-actions") else { assert false; return }
+    let .Some(sync) = wp_test_item(git_menu.items, "git-sync") else { assert false; return }
+    assert review.label == "Review Changes" && actions.label == "GitHub Actions" && sync.label == "Sync"
+    assert picker.choose_action("git-sync")
+    assert picker.last_intent_kind() == "git-sync" && picker.last_intent_project() == "a"
+    picker.several_repositories.insert("a")
+    picker.open_filter()
+    assert picker.overflow_open("a", 0.0, 0.0)
+    assert picker.choose_action("git")
+    let git_no_sync = picker.view(catalog)
+    let .Some(git_no_sync_menu) = git_no_sync.submenu else { assert false; return }
+    assert wp_test_item(git_no_sync_menu.items, "git-sync").is_none()
+    picker.several_repositories.clear()
+
+    picker.open_filter()
+    assert picker.overflow_open("a", 0.0, 0.0)
+    assert picker.choose_action("move-to-workspace")
+    let ws_view = picker.view(catalog)
+    let .Some(ws_menu) = ws_view.submenu else { assert false; return }
+    assert ws_menu.label == "Move to Workspace"
+    let .Some(w1) = wp_test_item(ws_menu.items, "workspace:w1") else { assert false; return }
+    let .Some(w2) = wp_test_item(ws_menu.items, "workspace:w2") else { assert false; return }
+    let .Some(unfiled) = wp_test_item(ws_menu.items, "workspace:unfiled") else { assert false; return }
+    assert w1.label == "Work" && w1.icon == "workspace" && w1.icon_value == "briefcase" && w1.disabled
+    assert w2.label == "Side Hustle" && !w2.disabled
+    assert unfiled.label == "All workspaces" && !unfiled.disabled
+    assert picker.choose_action("workspace:w2")
+    assert picker.last_intent_kind() == "set-workspace" && picker.last_intent_project() == "a" && picker.last_intent_workspace() == "w2"
+
+    picker.open_filter()
+    assert picker.overflow_open("a", 0.0, 0.0)
+    assert picker.choose_action("environments")
+    let env_view = picker.view(catalog)
+    let .Some(env_menu) = env_view.submenu else { assert false; return }
+    assert env_menu.label == "Machines"
+    let .Some(sep_a) = wp_test_item(env_menu.items, "environment-separate:a") else { assert false; return }
+    let .Some(sep_r) = wp_test_item(env_menu.items, "environment-separate:r") else { assert false; return }
+    let .Some(combine) = wp_test_item(env_menu.items, "environment-combine:b") else { assert false; return }
+    assert sep_a.label == "Show Local as its own project"
+    assert sep_r.label == "Show MacBook 16 as its own project"
+    assert combine.label == "Combine with Beta (WSL · Ubuntu)"
+    assert picker.choose_action("environment-separate:r")
+    assert picker.last_intent_kind() == "separate-environment" && picker.last_intent_project() == "r"
+    picker.open_filter()
+    assert picker.overflow_open("a", 0.0, 0.0)
+    assert picker.choose_action("environments")
+    assert picker.choose_action("environment-combine:b")
+    assert picker.last_intent_kind() == "combine-environment" && picker.last_intent_project() == "a" && picker.last_intent_other() == "b"
+}
+
+test "workspace picker: repository keys established by a matched member keep grouping later siblings" {
+    let p1 = wp_test_project("p1", "Shared", wp_test_windows("C:\\shared"), "")?
+    let p2 = wp_test_project("p2", "Shared", wp_test_posix_remote("/srv/shared", "desktop-1"), wp_test_remote("desktop-1", "rp-shared"))?
+    let p3 = wp_test_project("p3", "Different name", r#"{"kind":"wsl","distro":"Ubuntu","linuxPath":"/home/me/shared"}"#, "")?
+    let p4 = wp_test_project("p4", "Fourth", r#"{"kind":"wsl","distro":"Debian","linuxPath":"/home/me/fourth"}"#, "")?
+    let p5 = wp_test_project("p5", "Fifth", wp_test_posix_remote("/srv/fifth", "desktop-2"), wp_test_remote("desktop-2", "rp-fifth"))?
+    let list: Vec<Project> = [p1, p2, p3, p4, p5]
+    let repo_keys: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    repo_keys.insert("p2", "https://example/repo")
+    repo_keys.insert("p3", "https://example/repo")
+    repo_keys.insert("p4", "https://example/repo")
+    repo_keys.insert("p5", "https://example/repo")
+    let entries = workspace_picker_entries(list, repo_keys)
+    let index = workspace_picker_derive_groups(entries, std.OrderedMap.new<str, str>())
+    assert index.groups.len() == 2
+    let .Some(gi) = index.group_by_project.get_view("p1") else { assert false; return }
+    assert index.groups[gi].members.len() == 3
+    assert index.group_by_project.get_view("p2") == .Some(gi)
+    assert index.group_by_project.get_view("p5") == .Some(gi)
+    let .Some(other) = index.group_by_project.get_view("p3") else { assert false; return }
+    assert other != gi && index.groups[other].members.len() == 2
+    assert index.group_by_project.get_view("p4") == .Some(other)
+}

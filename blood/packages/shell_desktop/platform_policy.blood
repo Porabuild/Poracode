@@ -1,0 +1,171 @@
+namespace shell_desktop
+
+pub struct MockKeychainOptions {
+    pub is_dev: bool = false
+    pub is_packaged: bool = false
+    pub platform: str = ""
+    pub requested_real: str = ""
+    pub forced_mock: str = ""
+}
+
+/// Dev launches on macOS default to the mock keychain; packaged launches NEVER
+/// downgrade via env, and explicit PORACODE_USE_REAL_KEYCHAIN=1 always wins.
+priv fn should_use_mock_keychain(opts: MockKeychainOptions) -> bool {
+    if opts.platform != "darwin" || opts.is_packaged || opts.requested_real == "1" {
+        return false
+    }
+    if opts.is_dev { return true }
+    opts.forced_mock == "1"
+}
+
+pub const SAFE_STORAGE_LATCH_WARNING: str =
+    "[credential-storage] OS-backed secret storage is unavailable (latched for this launch): credentials are session-only until Poracode is relaunched."
+
+@derive(Eq, Show)
+pub enum SafeStorageHealth {
+    Healthy
+    Unavailable
+    InspectionFailed { cause: str }
+}
+
+pub struct SafeStorageProbeInput {
+    pub encryption_available: bool = false
+    pub linux_backend: str = ""
+    pub inspection_error: str = ""
+}
+
+/// Once-per-launch safeStorage health latch; probes once, logs once when
+/// unavailable, and re-probes only on explicit reprobe.
+pub struct SafeStorageLatch {
+    pub latched: Option<SafeStorageHealth> = .None
+    pub warnings: Vec<str> = []
+    pub probe_count: u64 = 0
+}
+
+priv fn safe_storage_probe(
+    mut latch: SafeStorageLatch,
+    platform: str,
+    input: SafeStorageProbeInput,
+) -> SafeStorageHealth {
+    if latch.latched is .Some(existing) { return existing.clone() }
+    latch.probe_count += 1
+    let verdict = if !input.inspection_error.is_empty() {
+        SafeStorageHealth.InspectionFailed { cause: input.inspection_error.clone() }
+    } else if !input.encryption_available {
+        SafeStorageHealth.Unavailable
+    } else if platform == "linux" && input.linux_backend == "basic_text" {
+        SafeStorageHealth.Unavailable
+    } else {
+        SafeStorageHealth.Healthy
+    }
+    if verdict == .Unavailable {
+        latch.warnings.push(SAFE_STORAGE_LATCH_WARNING.clone())
+    }
+    latch.latched = .Some(verdict.clone())
+    verdict
+}
+
+priv fn safe_storage_reprobe(
+    mut latch: SafeStorageLatch,
+    platform: str,
+    input: SafeStorageProbeInput,
+) -> SafeStorageHealth {
+    latch.latched = .None
+    safe_storage_probe(mut latch, platform, input)
+}
+
+/// Detached diagnostic stdout/stderr pipes emit EPIPE; contain only EPIPE
+/// while leaving all unrelated stream failures observable.
+priv fn is_broken_pipe_error(code: str, message: str) -> bool {
+    code == "EPIPE" || message == "write EPIPE"
+}
+
+priv fn token_is_hyprland_or_omarchy(raw: str) -> bool {
+    let low = std.text.ascii_lower_str(raw)
+    let start = 0u64
+    let n = low.len()
+    for i in 0..=n {
+        let sep = if i == n {
+            true
+        } else {
+            let b = low.byte(i)
+            !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95)
+        }
+        if sep {
+            if i > start {
+                let word = low[start..i]
+                if word == "hyprland" || word == "omarchy" { return true }
+            }
+            start = i + 1
+        }
+    }
+    false
+}
+
+priv fn is_hyprland_or_omarchy_session(
+    xdg_current_desktop: str,
+    xdg_session_desktop: str,
+    desktop_session: str,
+) -> bool {
+    token_is_hyprland_or_omarchy(xdg_current_desktop) ||
+        token_is_hyprland_or_omarchy(xdg_session_desktop) ||
+        token_is_hyprland_or_omarchy(desktop_session)
+}
+
+@derive(Eq, Show)
+pub struct DesktopSwitch {
+    pub name: str
+    pub value: str
+}
+
+pub struct LinuxDesktopSwitchInput {
+    pub platform: str = ""
+    pub xdg_current_desktop: str = ""
+    pub xdg_session_desktop: str = ""
+    pub desktop_session: str = ""
+    pub ozone_platform_hint_env: str = ""
+    pub use_mock_keychain: bool = false
+    pub existing_switches: Vec<str> = []
+}
+
+priv fn linux_desktop_switches(input: LinuxDesktopSwitchInput) -> Vec<DesktopSwitch> {
+    if input.platform != "linux" { return [] }
+    let out: Vec<DesktopSwitch> = [
+        DesktopSwitch { name: "enable-features", value: "GlobalShortcutsPortal" }
+    ]
+    let has_ozone = input.existing_switches.contains("ozone-platform") ||
+        input.existing_switches.contains("ozone-platform-hint") ||
+        !input.ozone_platform_hint_env.trim().is_empty()
+    if !has_ozone {
+        out.push(DesktopSwitch { name: "ozone-platform-hint", value: "auto" })
+    }
+    if !input.use_mock_keychain &&
+        !input.existing_switches.contains("use-mock-keychain") &&
+        !input.existing_switches.contains("password-store") &&
+        is_hyprland_or_omarchy_session(
+            input.xdg_current_desktop,
+            input.xdg_session_desktop,
+            input.desktop_session,
+        ) {
+        out.push(DesktopSwitch { name: "password-store", value: "gnome-libsecret" })
+    }
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub struct RendererNavigationEvent {
+    pub is_current: bool
+    pub is_main_frame: bool
+    pub is_same_document: bool
+}
+
+/// Main-frame document navigation, render-process-gone, and destruction invalidate
+/// only the current renderer; subframes, same-document navigations, and retired
+/// renderers preserve readiness and subscriptions.
+priv fn should_invalidate_on_navigation(ev: RendererNavigationEvent) -> bool {
+    ev.is_current && ev.is_main_frame && !ev.is_same_document
+}
+
+priv fn should_invalidate_on_lifecycle_loss(is_current: bool) -> bool {
+    is_current
+}

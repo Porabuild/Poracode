@@ -1,0 +1,250 @@
+namespace state
+
+priv fn up_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn up_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = Connection.new()
+    c.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = c.take() else { fail .Invalid }
+        c.answer(req.epoch, req.serial, 200, up_fixture(name)?, "")?
+    }
+    let .Some(ticket) = c.take() else { fail .Invalid }
+    c.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = c.take()
+    c.nonce = "usage-state"
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    c.wall_ms = 2000000000000i64
+    c.contract = .Some(protocol.Schema.load(std.sys.Fs.read_text("contracts/v3.schema")?)?)
+    move c
+}
+
+priv fn up_settings_response(usage: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = up_fixture("native-settings")?
+    let response_at = raw.find("\"settingsResponse\":") ?? 0u64
+    let usage_at = raw.find_from("\"usage\": {", response_at) ?? 0u64
+    let marker = "        \"selectedRingGroups\": {}\n      }"
+    let marker_at = raw.find_from(marker, usage_at) ?? 0u64
+    let end = marker_at + marker.len()
+    let modified = "${raw[0..usage_at]}\"usage\": $usage${raw[end..raw.len()]}"
+    protocol.field_json(std.json.Cursor.new(modified), "settingsResponse")?
+}
+
+priv fn up_full_usage(disabled: str) -> str {
+    "{\"autoRefresh\":true,\"refreshIntervalMinutes\":5,\"providerRefreshIntervals\":{},\"showEstimatedCost\":false,\"showInSidebar\":true,\"sidebarHiddenProviders\":[],\"disabledProviders\":$disabled,\"providerOrder\":[],\"collapsedProviders\":[],\"selectedRingGroups\":{}}"
+}
+
+priv fn up_call_named(req: protocol.Request, name: str) -> bool {
+    if req.operation != "procedure-call" { return false }
+    (protocol.call_name(req.body) ?? "") == name
+}
+
+priv fn up_agent(kind: str, label: str) -> Agent fails { std.json.Bad, protocol.Rejection } {
+    let source = "{\"kind\":\"$kind\",\"installed\":true,\"label\":\"$label\",\"capabilities\":{\"presentationMode\":\"terminal\"}}"
+    agent(std.json.Cursor.new(source))?
+}
+
+priv fn up_snapshot(raw: str) -> UsageSnapshotData fails { std.json.Bad, protocol.Rejection } {
+    let response = usage_response("{\"fromCache\":false,\"snapshots\":[$raw]}")?
+    response.snapshots[0].clone()
+}
+
+priv fn up_response_ok(raw: str) -> bool {
+    let parsed: Option<UsageResponseData> = try usage_response(raw)
+    parsed.is_some()
+}
+
+priv fn up_host(id: str, label: str, status: str, can_read: bool, can_refresh: bool) -> UsageHost {
+    UsageHost { id: id.clone(), label: label.clone(), status: status.clone(), can_read, can_refresh }
+}
+
+test "usage display preferences keep device values over legacy host defaults and validate fields" {
+    let defaults = usage_display_effective("{}", "{}")
+    assert defaults.show_in_sidebar && !defaults.show_estimated_cost
+    assert defaults.sidebar_hidden_providers.is_empty() && defaults.provider_order.is_empty() &&
+        defaults.collapsed_providers.is_empty()
+    assert usage_display_mode("{}") == "used" && usage_display_mode("{\"usageDisplayMode\":\"remaining\"}") == "remaining"
+    assert usage_display_mode("{\"usageDisplayMode\":\"bogus\"}") == "used"
+
+    let local = "{\"usageDisplay\":{\"showInSidebar\":false,\"showEstimatedCost\":\"yes\",\"sidebarHiddenProviders\":[\"alpha\",\"\",\"alpha\",\"beta\",3],\"providerOrder\":[\"beta\",\"alpha\",\"beta\"],\"collapsedProviders\":[\"gamma\"]}}"
+    let parsed = usage_display_local(local)
+    assert !parsed.show_in_sidebar && !parsed.show_estimated_cost
+    assert parsed.sidebar_hidden_providers == ["alpha", "beta"]
+    assert parsed.provider_order == ["beta", "alpha"] && parsed.collapsed_providers == ["gamma"]
+
+    let legacy = "{\"usage\":{\"showInSidebar\":false,\"showEstimatedCost\":true,\"sidebarHiddenProviders\":[\"legacy\"],\"providerOrder\":[\"alpha\"],\"collapsedProviders\":[\"alpha\"],\"disabledProviders\":[\"beta\"]}}"
+    let inherited = usage_display_effective("{}", legacy)
+    assert !inherited.show_in_sidebar && inherited.show_estimated_cost
+    assert inherited.sidebar_hidden_providers == ["legacy"]
+    assert inherited.provider_order == ["alpha"] && inherited.collapsed_providers == ["alpha"]
+
+    let override = "{\"usageDisplay\":{\"showInSidebar\":true,\"showEstimatedCost\":false,\"sidebarHiddenProviders\":[]}}"
+    let effective = usage_display_effective(override, legacy)
+    assert effective.show_in_sidebar && !effective.show_estimated_cost
+    assert effective.sidebar_hidden_providers.is_empty()
+    assert effective.provider_order == ["alpha"] && effective.collapsed_providers == ["alpha"]
+
+    let invalid = usage_display_raw("{\"usageDisplay\":\"not-an-object\"}")
+    assert invalid == "\"not-an-object\""
+    let ignored = usage_display_local("{\"usageDisplay\":{\"providerOrder\":\"nope\",\"collapsedProviders\":[null]}}")
+    assert ignored.provider_order.is_empty() && ignored.collapsed_providers.is_empty()
+}
+
+test "usage display preferences toggles ordering search and device transactions stay local" {
+    let providers: Vec<UsageIdentity> = [
+        UsageIdentity { id: "alpha", label: "Alpha" },
+        UsageIdentity { id: "beta", label: "Beta" }
+    ]
+    assert usage_display_visibility_toggle([], "alpha") == ["alpha"]
+    assert usage_display_visibility_toggle(["alpha"], "alpha") == []
+    assert usage_display_visibility_toggle([], "") == []
+    assert usage_display_visible_count(providers, ["alpha"]) == 1u64
+    assert usage_display_set_all_hidden(["gone"], providers, true) == ["gone", "alpha", "beta"]
+    assert usage_display_set_all_hidden(["gone", "alpha"], providers, false) == ["gone"]
+    assert usage_display_toggle_collapsed([], "alpha") == ["alpha"]
+    assert usage_display_toggle_collapsed(["alpha", "beta"], "alpha") == ["beta"]
+    let collapsed = usage_display_collapse_all(["gone"], providers, true)
+    assert collapsed == ["gone", "alpha", "beta"]
+    assert usage_display_collapse_all(collapsed, providers, false) == ["gone"]
+    assert usage_display_reorder_providers(["a", "b", "c"], 0, 2) == ["b", "c", "a"]
+    assert usage_display_reorder_providers(["a", "b", "c"], 2, 0) == ["c", "a", "b"]
+    assert usage_display_reorder_providers(["a", "b"], 5, 0) == ["a", "b"]
+    assert usage_search_matches(usage_filter_providers(providers, "  BETA "), "beta")
+    assert usage_visibility_search(providers, "ALP").len() == 1 && usage_visibility_search(providers, "").len() == 2
+    assert usage_clamp_refresh_minutes(0) == 2 && usage_clamp_refresh_minutes(7) == 7 &&
+        usage_clamp_refresh_minutes(999) == 120
+    assert usage_auto_refresh_minutes(0.4) == 0 && usage_auto_refresh_minutes(1.9) == 2 &&
+        usage_auto_refresh_minutes(12.8) == 12 && usage_auto_refresh_minutes(500.0) == 120 &&
+        usage_auto_refresh_minutes(7.5) == 7
+
+    let c = provide { std.sys.Host } { up_connection()? }
+    let p = Preferences {}
+    let display = UsageDisplayPrefs { show_in_sidebar: false, show_estimated_cost: true,
+        sidebar_hidden_providers: ["alpha"], provider_order: ["beta"], collapsed_providers: ["beta"] }
+    assert usage_display_save(mut p, mut c, display)
+    assert p.pending && p.ticket == 0 && p.key == "usageDisplay" && p.base.is_empty()
+    assert c.take().is_none()
+    let taken = p.take()
+    assert taken.contains("\"key\":\"usageDisplay\"")
+    let serialized = display.serialize()
+    assert p.commit_local(p.revision, true, "{\"usageDisplay\":$serialized}")
+    assert !p.pending && !p.failed
+    let saved = usage_display_local(p.local)
+    assert !saved.show_in_sidebar && saved.show_estimated_cost && saved.sidebar_hidden_providers == ["alpha"]
+    assert saved.provider_order == ["beta"] && saved.collapsed_providers == ["beta"]
+    assert usage_display_save(mut p, mut c, display) && !p.pending
+    assert usage_display_mode_save(mut p, mut c, "remaining")
+    assert p.pending && p.key == "usageDisplayMode" && p.take().contains("\"key\":\"usageDisplayMode\"")
+    assert p.commit_local(p.revision, true, "{\"usageDisplay\":$serialized,\"usageDisplayMode\":\"remaining\"}")
+    assert usage_display_mode(p.local) == "remaining"
+    assert !usage_display_mode_save(mut p, mut c, "bogus")
+    let changed = UsageDisplayPrefs { show_in_sidebar: true }
+    assert usage_display_save(mut p, mut c, changed)
+    assert !usage_display_save(mut p, mut c, UsageDisplayPrefs { show_estimated_cost: true }) && p.pending
+    let revision = p.revision
+    assert !p.commit_local(revision, false, "")
+    assert p.failed && usage_display_local(p.local).show_estimated_cost && !usage_display_local(p.local).show_in_sidebar
+    assert p.take().is_empty()
+}
+
+priv fn usage_search_matches(list: Vec<UsageIdentity>, id: str) -> bool {
+    if list.len() != 1u64 { return false }
+    list[0].id == id
+}
+
+test "usage policy parsing merge preserves unrelated host fields and writes use receipts and scope" {
+    let defaults = usage_policy("")
+    assert defaults.auto_refresh && defaults.refresh_interval_minutes == 5 &&
+        defaults.provider_intervals.is_empty() && defaults.disabled_providers.is_empty()
+    let parsed = usage_policy("{\"usage\":{\"autoRefresh\":false,\"refreshIntervalMinutes\":1,\"providerRefreshIntervals\":{\"alpha\":10,\"beta\":1,\"gamma\":30},\"disabledProviders\":[\"alpha\",\"\",\"alpha\"]}}")
+    assert !parsed.auto_refresh && parsed.refresh_interval_minutes == 2
+    assert parsed.provider_minutes("alpha") is .Some(10)
+    assert parsed.provider_minutes("beta") is .None && parsed.provider_minutes("gamma") is .Some(30)
+    assert parsed.disabled_providers == ["alpha"]
+    assert usage_policy("{\"usage\":{\"refreshIntervalMinutes\":999}}").refresh_interval_minutes == 120
+    assert defaults.default_minutes() == 5 && parsed.default_minutes() == 0
+    parsed.set_provider_minutes("alpha", .Some(25))
+    assert parsed.provider_minutes("alpha") is .Some(25)
+    parsed.set_provider_minutes("delta", .Some(8))
+    assert parsed.provider_minutes("delta") is .Some(8)
+    parsed.set_provider_minutes("delta", .None)
+    assert parsed.provider_minutes("delta") is .None
+    parsed.set_provider_minutes("alpha", .Some(1))
+    assert parsed.provider_minutes("alpha") is .None
+
+    let base = "{\"usage\":{\"showInSidebar\":false,\"showEstimatedCost\":true,\"sidebarHiddenProviders\":[\"legacy\"],\"providerOrder\":[\"alpha\"],\"collapsedProviders\":[\"beta\"],\"selectedRingGroups\":{\"alpha\":\"group\"},\"autoRefresh\":false,\"refreshIntervalMinutes\":99,\"providerRefreshIntervals\":{\"alpha\":15},\"disabledProviders\":[\"old\"]}}"
+    let policy = UsagePolicy { auto_refresh: true, refresh_interval_minutes: 7 }
+    policy.disabled_providers = ["beta"]
+    policy.set_provider_minutes("alpha", .Some(10))
+    policy.set_provider_minutes("beta", .Some(30))
+    let merged = usage_policy_json(base, policy)?
+    let row = std.json.Cursor.new(merged)
+    assert row.field("autoRefresh")?.as_bool()? && row.field("refreshIntervalMinutes")?.as_u64()? == 7u64
+    assert row.field("showInSidebar")?.as_bool()? == false && row.field("showEstimatedCost")?.as_bool()? == true
+    let hidden = row.field("sidebarHiddenProviders")?
+    let .Some(first) = hidden.next_elem()? else { assert false; return }
+    assert first.as_str()? == "legacy"
+    let intervals = row.field("providerRefreshIntervals")?
+    assert intervals.field("alpha")?.as_u64()? == 10u64 && intervals.field("beta")?.as_u64()? == 30u64
+    let disabled = row.field("disabledProviders")?
+    let .Some(only) = disabled.next_elem()? else { assert false; return }
+    assert only.as_str()? == "beta"
+    assert row.get_field("selectedRingGroups")?.is_some()
+    let minimal = usage_policy_json("", UsagePolicy { auto_refresh: false, refresh_interval_minutes: 3 })?
+    let min_row = std.json.Cursor.new(minimal)
+    assert min_row.field("autoRefresh")?.as_bool()? == false && min_row.field("refreshIntervalMinutes")?.as_u64()? == 3u64
+    let repaired = usage_policy_json("{\"usage\":42}", UsagePolicy {})?
+    assert repaired.contains("autoRefresh") && repaired.contains("refreshIntervalMinutes")
+
+    let c = provide { std.sys.Host } { up_connection()? }
+    c.settings = "{\"usage\":${up_full_usage("[]")}}"
+    let p = Preferences {}
+    let write_policy = UsagePolicy { auto_refresh: true, refresh_interval_minutes: 7 }
+    write_policy.disabled_providers = ["beta"]
+    write_policy.set_provider_minutes("alpha", .Some(10))
+    assert usage_policy_save(mut p, mut c, write_policy)
+    assert p.pending && p.key == "usage" && p.ticket != 0 && !p.failed
+    assert !usage_policy_save(mut p, mut c, write_policy)
+    let .Some(write) = c.take() else { assert false; return }
+    assert write.operation == "settings-write" && write.method == "POST" && write.path == "/api/settings"
+    let wire = std.json.Cursor.new(write.body)
+    let sent = wire.field("usage")?
+    assert sent.field("refreshIntervalMinutes")?.as_u64()? == 7u64
+    assert sent.field("providerRefreshIntervals")?.field("alpha")?.as_u64()? == 10u64
+    assert sent.field("showInSidebar")?.as_bool()? == true
+    let reply_usage = "{\"autoRefresh\":true,\"refreshIntervalMinutes\":7,\"providerRefreshIntervals\":{\"alpha\":10},\"showEstimatedCost\":false,\"showInSidebar\":true,\"sidebarHiddenProviders\":[],\"disabledProviders\":[\"beta\"],\"providerOrder\":[],\"collapsedProviders\":[],\"selectedRingGroups\":{}}"
+    let response = provide { std.sys.Host } { up_settings_response(reply_usage)? }
+    assert c.accept(write, 200, response, "")
+    p.complete(mut c)
+    assert !p.pending && !p.failed && p.ticket == 0
+    let after = usage_policy(c.settings)
+    assert after.auto_refresh && after.refresh_interval_minutes == 7 && after.provider_minutes("alpha") is .Some(10)
+    assert after.disabled_providers == ["beta"]
+
+    let denied = Preferences {}
+    c.scopes = protocol.scope_bit("session:read")
+    assert !usage_policy_save(mut denied, mut c, after)
+    assert denied.failed && !denied.pending && c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    assert usage_policy_save(mut denied, mut c, after)
+    let .Some(stale_write) = c.take() else { assert false; return }
+    let stale_epoch = c.epoch
+    c.epoch += 1
+    denied.complete(mut c)
+    assert !denied.pending && denied.failed && denied.take().is_empty()
+    assert !c.accept(stale_write, 200, response, "")
+    c.active = .None
+    c.epoch = stale_epoch
+    assert usage_policy_save(mut denied, mut c, after)
+    let .Some(failed_write) = c.take() else { assert false; return }
+    assert c.accept(failed_write, 403, "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Denied\"}}", "")
+    denied.complete(mut c)
+    assert !denied.pending && denied.failed
+    assert usage_policy(c.settings).refresh_interval_minutes == 7
+}

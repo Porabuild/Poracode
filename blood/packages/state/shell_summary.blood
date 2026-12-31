@@ -1,0 +1,63 @@
+namespace state
+
+/// Resolve every command-summary label through the host catalog by exact
+/// msgid. The search template keeps its `{query}` and `{scope}` placeholders.
+pub fn shell_summary_catalog_labels(catalog: Catalog) -> protocol.ShellSummaryLabels {
+    protocol.ShellSummaryLabels {
+        run: catalog.text("Run").to_owned()
+        view: catalog.text("View").to_owned()
+        search: catalog.text("Search").to_owned()
+        list: catalog.text("List").to_owned()
+        check: catalog.text("Check").to_owned()
+        git: catalog.text("Git").to_owned()
+        format_files: catalog.text("Format files").to_owned()
+        package_manager: catalog.text("Package manager").to_owned()
+        install_packages: catalog.text("Install packages").to_owned()
+        list_packages: catalog.text("List packages").to_owned()
+        package_config: catalog.text("Package config").to_owned()
+        search_in: catalog.text("Search: \"{query}\" in {scope}").to_owned()
+    }
+}
+
+/// Localized display for a wrapped shell command line.
+pub fn shell_summary_catalog_command_display(
+    catalog: Catalog,
+    full_command_line: str,
+) -> protocol.ShellSummaryDisplay {
+    protocol.shell_summary_command_display_with(
+        full_command_line,
+        shell_summary_catalog_labels(catalog)
+    )
+}
+
+/// Localized display for a command payload, preferring host-declared actions.
+pub fn shell_summary_catalog_payload_display(
+    catalog: Catalog,
+    payload: std.json.Cursor,
+    command_line: str,
+) -> protocol.ShellSummaryDisplay {
+    protocol.shell_summary_payload_display_with(
+        payload,
+        command_line,
+        shell_summary_catalog_labels(catalog)
+    )
+}
+
+/// Localized display for host-declared actions alone.
+pub fn shell_summary_catalog_actions_display(
+    catalog: Catalog,
+    actions: Option<Vec<protocol.ShellSummaryAction>>,
+) -> Option<protocol.ShellSummaryDisplay> {
+    protocol.shell_summary_actions_display_with(actions, shell_summary_catalog_labels(catalog))
+}
+
+/// Localized one-line title for a wrapped shell command.
+pub fn shell_summary_catalog_title(catalog: Catalog, full_command_line: str) -> str {
+    shell_summary_catalog_command_display(catalog, full_command_line).title
+}
+
+/// Localized `View <lines>: ` prefix using the exact `View` msgid.
+pub fn shell_summary_catalog_view_prefix(catalog: Catalog, lines: Option<str>) -> str {
+    let label = catalog.text("View").to_owned()
+    protocol.shell_summary_format_view_prefix(label, lines)
+}

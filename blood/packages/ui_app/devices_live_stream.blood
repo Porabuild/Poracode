@@ -1,0 +1,233 @@
+/// Live device preview transport and bounded socket adapter wired into
+/// `ui_app.DevicesUi`. Owns `DevicesSurfaceTransport`, `DevicesSurfaceInputSocket`,
+/// and `DevicesSurfaceVideoStream` lifetimes strictly scoped to the active preview.
+namespace ui_app
+
+pub struct DevicesLiveStreamUi {
+    pub preview_id: str = ""
+    pub preview_platform: str = ""
+    pub preview_access: str = ""
+    pub transport: Option<state.DevicesSurfaceTransport> = .None
+    pub input_socket: Option<state.DevicesSurfaceInputSocket> = .None
+    pub video_stream: Option<state.DevicesSurfaceVideoStream> = .None
+    pub pending_ticket_token: u64 = 0
+    pub pending_ticket_channel: str = ""
+    pub pending_ticket_video: bool = false
+    pub last_socket_url: str = ""
+    pub last_fetch_outcome: state.DevicesSurfaceFetchOutcome = .InvalidResource
+    pub last_socket_outcome: state.DevicesSurfaceSocketOutcome = .InvalidResource
+    pub last_ticket_state: state.DevicesSurfaceTicketState = .Pending
+}
+
+pub fn devices_live_stream_new() -> DevicesLiveStreamUi { DevicesLiveStreamUi {} }
+
+priv fn dls_abort_all(mut ls: DevicesLiveStreamUi) {
+    if std.mem.replace(mut ls.transport, .None) is .Some(t) {
+        let cancel_t = t
+        state.devices_surface_transport_cancel(mut cancel_t)
+    }
+    if std.mem.replace(mut ls.input_socket, .None) is .Some(sock) {
+        let abort_s = sock
+        let _ = state.devices_surface_input_socket_abort(mut abort_s)
+    }
+    if std.mem.replace(mut ls.video_stream, .None) is .Some(vid) {
+        let cancel_v = vid
+        let _ = state.devices_surface_video_cancel(mut cancel_v)
+    }
+    ls.preview_id = ""
+    ls.preview_platform = ""
+    ls.preview_access = ""
+    ls.pending_ticket_token = 0
+    ls.pending_ticket_channel = ""
+    ls.pending_ticket_video = false
+    ls.last_socket_url = ""
+}
+
+pub fn Model.devices_live_stream_close(mut s: Model) {
+    let active = {
+        let ls = s.devices.live_stream.view()
+        !ls.preview_id.is_empty() || ls.transport.is_some() ||
+            ls.input_socket.is_some() || ls.video_stream.is_some() || ls.pending_ticket_token != 0
+    }
+    if !active { return }
+    let ls = s.devices.live_stream.view_of_mut()
+    dls_abort_all(mut ls[0])
+}
+
+pub fn Model.devices_live_stream_sync(mut s: Model) {
+    let has_preview = s.devices.open && s.devices.mounted && s.devices.workspace.preview.active.is_some()
+    if !has_preview {
+        s.devices_live_stream_close()
+        return
+    }
+    let .Some(live) = s.devices.workspace.preview.active.clone() else { return }
+    let preview = live.preview.clone()
+    let base_url = if live.base_url.is_empty() { s.connection.endpoint.clone() } else { live.base_url.clone() }
+    let now = s.connection.clock()
+    let same_preview = {
+        let ls = s.devices.live_stream.view()
+        ls.preview_id == preview.id && ls.preview_platform == preview.platform &&
+            ls.preview_access == preview.access && ls.transport.is_some()
+    }
+    if !same_preview {
+        let auth = state.devices_surface_authority(s.connection, s.devices.thread_id)
+        let next = state.devices_surface_transport_new(auth, preview, base_url)
+        let ls = s.devices.live_stream.view_of_mut()
+        dls_abort_all(mut ls[0])
+        if next is .Some(transport) {
+            ls[0].preview_id = preview.id.clone()
+            ls[0].preview_platform = preview.platform.clone()
+            ls[0].preview_access = preview.access.clone()
+            ls[0].transport = .Some(move transport)
+        }
+        return
+    }
+    let ls = s.devices.live_stream.view_of_mut()
+    if ls[0].pending_ticket_token != 0 {
+        let ticket = state.devices_surface_transport_consume_ticket(
+            mut s.connection,
+            ls[0].pending_ticket_token,
+            preview,
+            ls[0].pending_ticket_channel,
+            base_url,
+            now,
+        )
+        ls[0].last_ticket_state = ticket.state
+        if ticket.state != .Pending {
+            ls[0].pending_ticket_token = 0
+            if ticket.state == .Ready {
+                ls[0].last_socket_url = ticket.url.clone()
+                if ls[0].pending_ticket_video {
+                    ls[0].video_stream = .Some(state.devices_surface_video_begin(ticket.url, now))
+                } else {
+                    ls[0].input_socket = .Some(state.devices_surface_input_socket_begin(ticket.url, ticket.control))
+                }
+            }
+            ls[0].pending_ticket_channel = ""
+            ls[0].pending_ticket_video = false
+        }
+    }
+    if std.mem.replace(mut ls[0].input_socket, .None) is .Some(sock) {
+        let tick_s = sock
+        let _ = state.devices_surface_input_socket_tick(mut tick_s, now)
+        ls[0].input_socket = .Some(move tick_s)
+    }
+    if std.mem.replace(mut ls[0].video_stream, .None) is .Some(vid) {
+        let tick_v = vid
+        let _ = state.devices_surface_video_tick(mut tick_v, now)
+        ls[0].video_stream = .Some(move tick_v)
+    }
+}
+
+pub fn Model.devices_preview_fetch(mut s: Model, raw_url: str, method: str) -> state.DevicesSurfaceFetchResult {
+    s.devices_live_stream_sync()
+    let ls = s.devices.live_stream.view_of_mut()
+    let .Some(transport) = std.mem.replace(mut ls[0].transport, .None) else {
+        return state.DevicesSurfaceFetchResult { outcome: .Cancelled }
+    }
+    let result = state.devices_surface_transport_fetch(
+        mut transport, mut s.connection, s.devices.thread_id, raw_url, method,
+    )
+    ls[0].transport = .Some(move transport)
+    ls[0].last_fetch_outcome = result.outcome
+    if result.outcome == .VideoTicket && result.token != 0 {
+        ls[0].pending_ticket_token = result.token
+        ls[0].pending_ticket_channel = result.channel.clone()
+        ls[0].pending_ticket_video = true
+    }
+    move result
+}
+
+pub fn Model.devices_preview_open_socket(mut s: Model, raw_url: str) -> state.DevicesSurfaceSocketResult {
+    s.devices_live_stream_sync()
+    let ls = s.devices.live_stream.view_of_mut()
+    let .Some(transport) = std.mem.replace(mut ls[0].transport, .None) else {
+        return state.DevicesSurfaceSocketResult { outcome: .Cancelled }
+    }
+    let result = state.devices_surface_transport_websocket(
+        mut transport, mut s.connection, s.devices.thread_id, raw_url,
+    )
+    ls[0].transport = .Some(move transport)
+    ls[0].last_socket_outcome = result.outcome
+    if result.outcome == .InputTicket && result.token != 0 {
+        ls[0].pending_ticket_token = result.token
+        ls[0].pending_ticket_channel = result.channel.clone()
+        ls[0].pending_ticket_video = false
+    }
+    move result
+}
+
+pub fn Model.devices_input_socket_resolve(mut s: Model, open: bool, now_ms: u64) -> bool {
+    let ls = s.devices.live_stream.view_of_mut()
+    let .Some(sock) = std.mem.replace(mut ls[0].input_socket, .None) else { return false }
+    let ok = state.devices_surface_input_socket_factory_resolved(mut sock, open, now_ms)
+    ls[0].input_socket = .Some(move sock)
+    ok
+}
+
+pub fn Model.devices_input_socket_connected(mut s: Model, now_ms: u64) -> bool {
+    let ls = s.devices.live_stream.view_of_mut()
+    let .Some(sock) = std.mem.replace(mut ls[0].input_socket, .None) else { return false }
+    let ok = state.devices_surface_input_socket_connected(mut sock, now_ms)
+    ls[0].input_socket = .Some(move sock)
+    ok
+}
+
+pub fn Model.devices_input_socket_message(mut s: Model, payload: state.DevicesSurfaceSocketPayload) -> state.DevicesSurfaceInputMessage {
+    let ls = s.devices.live_stream.view_of_mut()
+    let .Some(sock) = std.mem.replace(mut ls[0].input_socket, .None) else {
+        return state.DevicesSurfaceInputMessage { closed: true }
+    }
+    let outcome = state.devices_surface_input_socket_message(mut sock, payload)
+    let _ = state.devices_surface_input_socket_flush_credit(mut sock)
+    ls[0].input_socket = .Some(move sock)
+    outcome
+}
+
+pub fn Model.devices_input_socket_send(mut s: Model, payload: state.DevicesSurfaceSocketPayload) -> bool {
+    let ls = s.devices.live_stream.view_of_mut()
+    let .Some(sock) = std.mem.replace(mut ls[0].input_socket, .None) else { return false }
+    let ok = state.devices_surface_input_socket_send(mut sock, payload)
+    ls[0].input_socket = .Some(move sock)
+    ok
+}
+
+pub fn Model.devices_video_resolve(mut s: Model, open: bool, now_ms: u64) -> bool {
+    let ls = s.devices.live_stream.view_of_mut()
+    let .Some(vid) = std.mem.replace(mut ls[0].video_stream, .None) else { return false }
+    let ok = state.devices_surface_video_factory_resolved(mut vid, open, now_ms)
+    ls[0].video_stream = .Some(move vid)
+    ok
+}
+
+pub fn Model.devices_video_connected(mut s: Model, now_ms: u64) -> bool {
+    let ls = s.devices.live_stream.view_of_mut()
+    let .Some(vid) = std.mem.replace(mut ls[0].video_stream, .None) else { return false }
+    let ok = state.devices_surface_video_connected(mut vid, now_ms)
+    ls[0].video_stream = .Some(move vid)
+    ok
+}
+
+pub fn Model.devices_video_message(mut s: Model, payload: state.DevicesSurfaceSocketPayload) -> bool {
+    let ls = s.devices.live_stream.view_of_mut()
+    let .Some(vid) = std.mem.replace(mut ls[0].video_stream, .None) else { return false }
+    let ok = state.devices_surface_video_message(mut vid, payload)
+    ls[0].video_stream = .Some(move vid)
+    ok
+}
+
+pub fn Model.devices_video_read(mut s: Model) -> state.DevicesSurfaceVideoRead {
+    let ls = s.devices.live_stream.view_of_mut()
+    let .Some(vid) = std.mem.replace(mut ls[0].video_stream, .None) else { return .Done }
+    let out = state.devices_surface_video_read(mut vid)
+    ls[0].video_stream = .Some(move vid)
+    move out
+}
+
+pub fn Model.devices_video_abort(mut s: Model) -> bool {
+    let ls = s.devices.live_stream.view_of_mut()
+    let .Some(vid) = std.mem.replace(mut ls[0].video_stream, .None) else { return false }
+    let ok = state.devices_surface_video_abort(mut vid)
+    ls[0].video_stream = .Some(move vid)
+    ok
+}

@@ -1,0 +1,117 @@
+namespace state
+
+test "MCP discovery sources bind distribution lists to the visible local owner" {
+    let c=provide {std.sys.Host} {sp_connection()?}
+    let sources=WslSources.new()
+    assert sources.pending(c,false).is_none()
+    let .Some(first)=sources.pending(c,true) else {assert false;return}
+    assert sources.pending(c,true).is_none()
+    c.epoch+=1
+    assert !sources.receive(c,first,"[\"old\"]")
+    let .Some(next)=sources.pending(c,true) else {assert false;return}
+    assert next!=first && !sources.receive(c,first,"[\"old\"]")
+    assert sources.receive(c,next,"[\"North\",\"North\",\"\",\"bad\\nname\",\"South\"]")
+    assert sources.live_for(c)
+    assert sources.names.len()==2 && sources.names[0]=="North" && sources.names[1]=="South"
+    assert !sources.receive(c,next,"[\"unexpected\"]") && sources.pending(c,true).is_none()
+    assert sources.pending(c,false).is_none() && sources.names.is_empty() && !sources.live_for(c)
+    let .Some(third)=sources.pending(c,true) else {assert false;return}
+    c.nonce="replacement"
+    assert !sources.receive(c,third,"[\"old\"]")
+    let .Some(last)=sources.pending(c,true) else {assert false;return}
+    assert !sources.receive(c,last,"{\"distros\":[]}") && sources.names.is_empty()
+    c.host_id="another"
+    assert sources.pending(c,true).is_some()
+}
+
+priv fn source_fixture(label:str) -> str {
+    let servers=sp_stdio("untrusted-source-row","sample",true)
+    "{\"result\":{\"groups\":[{\"providerId\":\"source\",\"providerLabel\":\"$label\",\"sourcePath\":\"/data/config\",\"servers\":[$servers]}]}}"
+}
+
+test "MCP discovery changes source without changing destination, drops stale reads, refreshes and retries" {
+    let c=provide {std.sys.Host} {sp_connection()?}
+    let p=ServerPage {}
+    let pid=c.workspace.projects[0].id.clone()
+    let loc=c.workspace.projects[0].location.clone()
+    sp_load(mut p,mut c,pid,loc,"{\"servers\":[]}","{}",true)
+    p.open_import(mut c)
+    let .Some(stale)=c.take() else {assert false;return}
+    assert protocol.field_json(std.json.Cursor.new(stale.body),"payload")?==protocol.mcp_discovery_payload_user()
+    p.import_source(mut c,"unknown")
+    assert c.take().is_none()
+    p.import_source(mut c,pid)
+    assert p.import.source==pid && p.import.destination.is_empty()
+    // A new scan is pending before the stale response arrives. Transport
+    // serializes requests, including authentication and token rotation.
+    assert p.import.status=="loading" && p.import.token!=0 && c.take().is_none()
+    assert c.accept(stale,200,source_fixture("Old"),"")
+    p.update(mut c,true,pid,loc,.Desktop)
+    assert p.import.status=="loading" && p.import.groups.is_empty()
+    let .Some(scan)=c.take() else {assert false;return}
+    let content=std.json.Cursor.new(scan.body).field("payload")?
+    assert content.field("sourceScope")?.as_str()?=="workspace"
+    assert std.json.format_pretty(protocol.field_json(content,"projectLocation")?)?==std.json.format_pretty(loc)?
+    assert c.accept(scan,200,source_fixture("Workspace"),"")
+    p.update(mut c,true,pid,loc,.Desktop)
+    assert p.import.status=="success" && p.import.groups[0].provider_label=="Workspace"
+    assert !c.accept(stale,200,source_fixture("Old"),"")
+    p.update(mut c,true,pid,loc,.Desktop)
+    assert p.import.groups.len()==1 && p.import.groups[0].provider_label=="Workspace"
+    p.import_toggle_all(c,true)
+    p.import_destination(c,pid)
+    assert c.take().is_none() && p.import.source==pid && p.import.destination==pid && p.import_selected_count(c)==1
+    p.import_refresh(mut c)
+    assert p.import.groups.is_empty() && p.import.picks.is_empty()
+    let .Some(refresh)=c.take() else {assert false;return}
+    assert std.json.format_pretty(protocol.field_json(std.json.Cursor.new(refresh.body),"payload")?)?==std.json.format_pretty(protocol.mcp_discovery_payload_workspace(loc))?
+    assert c.accept(refresh,200,source_fixture("Updated"),"")
+    p.update(mut c,true,pid,loc,.Desktop)
+    assert p.import.groups.len()==1 && p.import.groups[0].provider_label=="Updated"
+    p.import_refresh(mut c)
+    let .Some(bad)=c.take() else {assert false;return}
+    assert c.accept(bad,500,"{\"code\":\"offline\"}","")
+    p.update(mut c,true,pid,loc,.Desktop)
+    assert p.import.status=="error" && p.import.error=="discover-error" && p.import.groups.is_empty()
+    p.import_refresh(mut c)
+    let .Some(retry)=c.take() else {assert false;return}
+    assert c.accept(retry,200,"{\"result\":{\"groups\":[]}}","")
+    p.update(mut c,true,pid,loc,.Desktop)
+    assert p.import.status=="success" && p.import.error.is_empty() && p.import.groups.is_empty()
+    p.import_cancel(mut c)
+    assert !p.import.open
+}
+
+test "MCP discovery keeps explicit default project and writes new canonical definitions only to the chosen scope" {
+    let c=provide {std.sys.Host} {sp_connection()?}
+    let p=ServerPage {}
+    let pid=c.workspace.projects[0].id.clone()
+    let loc=c.workspace.projects[0].location.clone()
+    sp_load(mut p,mut c,pid,loc,"{\"servers\":[]}","{}",true)
+    p.project_scope=true
+    p.open_import(mut c)
+    assert p.import.source==pid && p.import.destination==pid
+    let .Some(first)=c.take() else {assert false;return}
+    assert std.json.format_pretty(protocol.field_json(std.json.Cursor.new(first.body),"payload")?)?==std.json.format_pretty(protocol.mcp_discovery_payload_workspace(loc))?
+    assert c.accept(first,200,source_fixture("First"),"")
+    p.update(mut c,true,pid,loc,.Desktop)
+    p.import_source(mut c,"")
+    assert p.import.destination==pid
+    let .Some(user)=c.take() else {assert false;return}
+    assert c.accept(user,200,source_fixture("User"),"")
+    p.update(mut c,true,pid,loc,.Desktop)
+    assert !p.import_submit(mut c)
+    p.import_toggle_pick(c,"source","untrusted-source-row")
+    assert p.import_submit(mut c)
+    let .Some(read)=c.take() else {assert false;return}
+    assert read.operation=="project-settings" && read.path=="/api/projects/$pid/settings" && read.method=="GET"
+    assert c.accept(read,200,"{}","")
+    p.update(mut c,true,pid,loc,.Desktop)
+    let .Some(write)=c.take() else {assert false;return}
+    assert write.operation=="mcp-settings-command" && write.path=="/api/settings/mcp-servers/command" && write.method=="POST"
+    let command=std.json.Cursor.new(write.body)
+    assert command.field("kind")?.as_str()?=="upsert" && command.field("scope")?.field("kind")?.as_str()?=="project"
+    assert command.field("scope")?.field("projectId")?.as_str()?==pid
+    assert write.body.contains("mcp-${c.nonce}-${c.epoch}-") && write.body.contains("\"name\":\"sample\"")
+    assert !write.body.contains("untrusted-source-row") && c.take().is_none()
+}

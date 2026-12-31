@@ -1,0 +1,60 @@
+namespace poradrag
+
+test "split percentage has a stable origin across pointer samples and commits only on release" {
+    let split=Split.new(SplitPolicy {minimum:20.0})
+    assert split.percent==50.0 && split.committed==50.0
+    assert split.apply(.Start).is_none() && split.dragging
+    assert split.apply(.Drag {delta:10.0,extent:100.0}).is_none()
+    assert split.percent==60.0 && split.committed==50.0
+    assert split.apply(.Drag {delta:10.0,extent:200.0}).is_none()
+    assert split.percent==55.0
+    assert split.apply(.Drag {delta:200.0,extent:100.0}).is_none() && split.percent==80.0
+    assert split.apply(.Finish)==.Some(80.0) && !split.dragging
+    assert split.apply(.Finish).is_none()
+    assert split.apply(.Drag {delta:90.0,extent:100.0}).is_none() && split.percent==80.0
+    assert split.apply(.Start).is_none()
+    assert split.apply(.Drag {delta:-90.0,extent:100.0}).is_none() && split.percent==20.0
+    assert split.apply(.Cancel).is_none() && !split.dragging && split.percent==80.0
+}
+
+test "split percentage respects axis and inversion for arrows, absolute limits for Home and End" {
+    let vertical=Split.new(SplitPolicy {})
+    assert vertical.apply(.Key(.Left)).is_none() && vertical.apply(.Key(.Right)).is_none()
+    assert vertical.apply(.Key(.Up))==.Some(48.0)
+    assert vertical.apply(.Key(.Down))==.Some(50.0)
+    assert vertical.apply(.Key(.Other)).is_none()
+    let horizontal=Split.new(SplitPolicy {axis:.Horizontal,inverted:true},.Some(37.0))
+    assert horizontal.apply(.Key(.Up)).is_none() && horizontal.apply(.Key(.Down)).is_none()
+    assert horizontal.apply(.Key(.Left))==.Some(39.0)
+    assert horizontal.apply(.Key(.Right))==.Some(37.0)
+    assert horizontal.apply(.Key(.Home))==.Some(15.0)
+    assert horizontal.apply(.Key(.End))==.Some(85.0)
+    assert horizontal.apply(.Key(.Left))==.Some(85.0)
+    assert horizontal.apply(.Start).is_none()
+    assert horizontal.apply(.Drag {delta:25.0,extent:100.0}).is_none()
+    assert horizontal.apply(.Finish)==.Some(60.0)
+}
+
+test "split percentage validates corrupted persisted values and unusable bounds" {
+    let nan=std.f64.from_bits(0x7ff8000000000000u64)
+    let invalid=Split.new(SplitPolicy {initial:nan,minimum:nan,step:nan},.Some(nan))
+    assert invalid.percent==50.0 && invalid.policy.minimum==15.0 && invalid.policy.step==2.0
+    assert Split.new(SplitPolicy {},.Some(110.0)).percent==85.0
+    assert Split.new(SplitPolicy {minimum:55.0},.Some(21.0)).percent==50.0
+    assert split_value(50.0,nan,64.0,20.0,0)==50.0
+    assert split_value(50.0,18.0,0.0,20.0,1)==50.0
+    assert split_value(50.0,18.0,100.0,20.0,1)==32.0
+    assert split_value(50.0,18.0,100.0,20.0,0)==68.0
+    assert abi_version()==1u32
+}
+
+test "split percentage has bounded symmetric results on either side" (seed:u64) {
+    let extent=1.0+(seed%4000).to_f64()
+    let delta=((seed>>16)%12000).to_f64()-6000.0
+    let min=((seed>>32)%51).to_f64()
+    let a=split_value(50.0,delta,extent,min,0)
+    let b=split_value(50.0,delta,extent,min,1)
+    assert a>=min && a<=100.0-min
+    assert b>=min && b<=100.0-min
+    assert (a+b-100.0).abs()<0.0000001
+}

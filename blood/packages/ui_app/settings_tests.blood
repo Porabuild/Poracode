@@ -1,0 +1,82 @@
+namespace ui_app
+
+@budget(max_heap_allocs:0)
+priv fn redraw_options(mut h:poraui.scene.Harness<Model,Msg>) {h.redraw()}
+
+test "phone settings separate device values from paired destinations and return through both parents" {
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    model.page=.Home
+    model.open_options("general",false)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    h.redraw()
+    let prefix="surface/settings/sidebar"
+    let host="$prefix/device/option/#6/open/action"
+    assert h.speak(host).contains("Desktop Settings")
+    assert h.find("$prefix/search").is_none()
+    let .Some(box)=h.find(host) else {assert false;return}
+    assert box.h==44.0 && box.w>=350.0 && box.x>=0.0 && box.w+box.x<=390.0
+    let before=std.perf.heap_allocs()
+    redraw_options(mut h)
+    assert std.perf.heap_allocs()==before
+    assert h.click(host)
+    h.redraw()
+    assert h.model.directory.paired && h.find(host).is_none()
+    let item="$prefix/host/option/#1/open/action"
+    assert h.speak(item).contains("Provider Usage")
+    assert h.click(item)
+    h.redraw()
+    assert h.model.directory.active=="usage" && h.model.directory.detail
+    assert h.find(item).is_none()
+    assert h.click("surface/settings/detail/header/back/nav/action")
+    h.redraw()
+    assert h.find(item).is_some() && h.model.directory.paired
+    assert h.click("$prefix/header/back/nav/action")
+    h.redraw()
+    assert !h.model.directory.paired && h.find(host).is_some()
+    assert h.click("$prefix/header/back/nav/action")
+    h.redraw()
+    assert h.model.page==.Home
+}
+
+test "desktop settings keep the split pane as a window narrows and the browser remains compact below 768" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        for width in [390.0f32,767.0f32,768.0f32,1280.0f32] {
+            let model=provide {std.sys.Host} {ready_model(surface)?}
+            model.open_options("appearance",false)
+            let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+            h.redraw()
+            let toggle="surface/settings/detail/page/appearance/sections/typography/rows/word-wrap/toggle/action"
+            let small=surface==.Browser && width<768.0
+            let .Some(pane)=h.find("surface/settings/sidebar") else {assert false;return}
+            if small {
+                assert pane.w==width && h.find(toggle).is_none()
+                assert h.click("surface/settings/sidebar/device/option/#1/open/action")
+                h.redraw()
+            } else if surface==.Desktop && width<890.0 {assert pane.w==48.0}
+            h.input(.Wheel {x:width*0.6,y:420.0,dy:1600.0})
+            h.redraw()
+            let .Some(box)=h.find(toggle) else {assert false;return}
+            assert box.x>=0.0 && box.x+box.w<=width
+            assert h.click(toggle)
+            h.redraw()
+            assert h.model.prefs.pending && h.model.prefs.key=="codeWordWrap"
+            assert !h.model.code_wrap
+            let id=h.model.prefs.revision
+            h.model.device_result(id,true,"{\"codeWordWrap\":true}")
+            h.redraw()
+            assert !h.model.prefs.pending && h.model.code_wrap
+        }
+    }
+}
+
+test "settings detail page keeps one outer scroll container without nested form scrollers" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.open_options("general", false)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 844.0, true)
+    h.redraw()
+    assert h.find("surface/settings/detail/page").is_some()
+    assert h.find("surface/settings/detail/page/language").is_some()
+    assert h.find("surface/settings/detail/page/scroll").is_none()
+    assert h.find("surface/settings/detail/page/language/scroll").is_none()
+}

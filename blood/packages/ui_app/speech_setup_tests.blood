@@ -1,0 +1,210 @@
+namespace ui_app
+
+priv fn speech_setup_test_model(surface: Surface) -> Model needs { std.sys.Fs } fails {
+    protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad
+} {
+    let m = prepared_composer_model(surface, true)?
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.page = .Conversation
+    m.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
+    m.composer.switch("thread:thread-fixture-001")
+    m.audio.transcriptionBackend = "hex"
+    m.audio.hexModel = "parakeet_v3"
+    m.voice.enabled = true
+    m.reconcile()
+    expect_queue_hydration(mut m)?
+    // The settings reply above restores the defaults.
+    m.audio.transcriptionBackend = "hex"
+    m.audio.hexModel = "parakeet_v3"
+    move m
+}
+
+/// Unrelated reads are refused on the way: requests leave one at a time, and an
+/// empty settings reply would clear the chosen model.
+priv fn speech_setup_take_call(mut m: Model) -> Option<protocol.Request> fails { std.json.Bad, protocol.Rejection } {
+    while m.connection.take() is .Some(req) {
+        if req.operation == "procedure-call" && protocol.call_name(req.body)? == "hexVoice" { return .Some(req) }
+        if req.operation != "send" { let _ = m.connection.accept(req, 503, "{}", "") }
+    }
+    .None
+}
+
+priv fn speech_setup_expect_call(mut m: Model, action: str, result: str) -> str
+    fails { std.json.Bad, protocol.Rejection } {
+    let .Some(req) = speech_setup_take_call(mut m)? else { fail .Invalid }
+    let payload = protocol.field_json(std.json.Cursor.new(req.body), "payload")?
+    assert std.json.Cursor.new(payload).field("action")?.as_str()? == action
+    assert m.connection.accept(req, 200, "{\"result\":$result}", "")
+    m.speech_setup_reconcile()
+    move payload
+}
+
+/// The refresh after a step replaces a listing that is already queued, so the
+/// host may see both. Only the last one is kept.
+priv fn speech_setup_answer_lists(mut m: Model, result: str) fails { std.json.Bad, protocol.Rejection } {
+    let answered = 0u64
+    while speech_setup_take_call(mut m)? is .Some(req) {
+        let payload = protocol.field_json(std.json.Cursor.new(req.body), "payload")?
+        assert std.json.Cursor.new(payload).field("action")?.as_str()? == "list"
+        assert m.connection.accept(req, 200, "{\"result\":$result}", "")
+        m.speech_setup_reconcile()
+        answered += 1
+    }
+    assert answered > 0 && !m.speech_setup.models.is_empty() && !m.speech_setup.busy
+}
+
+priv const SS_MISSING: str = r#"{"kind":"setup","setup":{"hostName":"agent-a-host","platform":"linux","arch":"x64","engine":{"state":"missing","source":null,"version":null,"availableVersion":"3.1.1","downloadBytes":69129928},"preparation":null}}"#
+priv const SS_INSTALLING: str = r#"{"kind":"setup","setup":{"hostName":"agent-a-host","platform":"linux","arch":"x64","engine":{"state":"installing","source":null,"version":null,"availableVersion":"3.1.1","downloadBytes":69129928,"progress":42},"preparation":null}}"#
+priv const SS_INSTALLED: str = r#"{"kind":"setup","setup":{"hostName":"agent-a-host","platform":"linux","arch":"x64","engine":{"state":"installed","source":"managed","version":"3.1.1","availableVersion":"3.1.1","downloadBytes":69129928},"preparation":null}}"#
+priv const SS_PREPARING: str = r#"{"kind":"setup","setup":{"hostName":"agent-a-host","platform":"linux","arch":"x64","engine":{"state":"installed","source":"managed","version":"3.1.1","availableVersion":"3.1.1","downloadBytes":69129928},"preparation":{"id":"661068a4-4e15-449e-87c4-602f91f6b9f1","model":"parakeet_v3","language":"en","phase":"preparing","progress":42}}}"#
+priv const SS_CATALOG_UNVERIFIED: str = r#"{"kind":"catalog","models":[{"id":"parakeet_v3","name":"Parakeet v3","installed":false,"verified":false,"downloadBytes":740000000,"languages":["en","es"],"supportsLanguageDetection":true}]}"#
+priv const SS_CATALOG_READY: str = r#"{"kind":"catalog","models":[{"id":"parakeet_v3","name":"Parakeet v3","installed":true,"verified":true,"downloadBytes":740000000,"languages":["en","es"],"supportsLanguageDetection":true}]}"#
+
+@budget(max_heap_allocs: 0)
+priv fn speech_setup_redraw_zero(mut h: poraui.scene.Harness<Model, Msg>) { h.redraw() }
+
+test "speech setup opens from microphone control, tracks install and model download progress, cancel, failure and retry" {
+    let m = provide { std.sys.Host } { speech_setup_test_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    let _ = h.settle(110)
+    h.model.track_controls(h.scene)
+
+    // Press microphone button, simulate host voice failure, then open Hex setup from the microphone prompt.
+    let mic = "surface/workspace/body/stage/compose/card/tools/voice/action"
+    assert h.click(mic)
+    assert h.model.take_voice() == 12
+    assert h.model.voice_result(1, 9, "")
+    h.redraw()
+    let _ = h.settle(110)
+    let err_pop = "surface/voice-error/place/panel"
+    assert h.find("$err_pop/actions/setup/action").is_some()
+    assert h.click("$err_pop/actions/setup/action")
+    h.redraw()
+
+    // Initial setup poll returns missing engine.
+    let _ = speech_setup_expect_call(mut h.model, "setup", SS_MISSING)?
+    h.redraw()
+    // The dialog says nothing until it has faded in.
+    let _ = h.settle(120)
+    let dialog = "surface/speech-setup/place/panel"
+    assert h.speak("$dialog/title/text").contains("Hex setup")
+    assert h.speak("$dialog/body/engine/head/actions/install/action").contains("Install")
+
+    // Click Install -> progress 42% -> Cancel -> failure -> Retry Install -> Installed + catalog.
+    assert h.click("$dialog/body/engine/head/actions/install/action")
+    let _ = speech_setup_expect_call(mut h.model, "install", SS_INSTALLING)?
+    let _ = speech_setup_expect_call(mut h.model, "setup", SS_INSTALLING)?
+    h.redraw()
+    assert h.speak("$dialog/body/engine/detail-wrap/detail").contains("42%")
+    assert h.click("$dialog/body/engine/head/actions/cancel_install/action")
+    let _ = speech_setup_expect_call(mut h.model, "cancel_install", r#"{"kind":"error","code":"download_failed"}"#)?
+    h.redraw()
+    assert h.speak("$dialog/body/engine/detail-wrap/detail").contains("download failed")
+
+    // Recover to missing then retry install to completion.
+    h.model.tick_reads(h.model.connection.clock() + protocol.SPEECH_SETUP_POLL_MS)
+    let _ = speech_setup_expect_call(mut h.model, "setup", SS_MISSING)?
+    h.redraw()
+    assert h.click("$dialog/body/engine/head/actions/install/action")
+    let _ = speech_setup_expect_call(mut h.model, "install", SS_INSTALLED)?
+    let _ = speech_setup_expect_call(mut h.model, "setup", SS_INSTALLED)?
+    speech_setup_answer_lists(mut h.model, SS_CATALOG_UNVERIFIED)?
+    h.redraw()
+
+    // Model download -> preparing 42% -> cancel -> retry -> ready.
+    let job_id = "661068a4-4e15-449e-87c4-602f91f6b9f1"
+    h.model.speech_setup_set_next_job_id(job_id)
+    assert h.click("$dialog/body/model/head/actions/prepare/action")
+    let prep_payload = speech_setup_expect_call(mut h.model, "prepare", r#"{"kind":"job","job":{"id":"661068a4-4e15-449e-87c4-602f91f6b9f1","phase":"preparing","progress":42}}"#)?
+    assert prep_payload.contains("parakeet_v3")
+    let _ = speech_setup_expect_call(mut h.model, "setup", SS_PREPARING)?
+    h.redraw()
+    assert h.speak("$dialog/body/model/detail-wrap/detail").contains("Preparing Parakeet v3")
+    assert h.click("$dialog/body/model/head/actions/cancel_preparation/action")
+    let _ = speech_setup_expect_call(mut h.model, "cancel", r#"{"kind":"cancelled"}"#)?
+    let _ = speech_setup_expect_call(mut h.model, "setup", SS_INSTALLED)?
+    speech_setup_answer_lists(mut h.model, SS_CATALOG_UNVERIFIED)?
+    h.redraw()
+
+    // Retry download and complete ready state.
+    h.model.speech_setup_set_next_job_id(job_id)
+    assert h.click("$dialog/body/model/head/actions/prepare/action")
+    let _ = speech_setup_expect_call(mut h.model, "prepare", r#"{"kind":"job","job":{"id":"661068a4-4e15-449e-87c4-602f91f6b9f1","phase":"done"}}"#)?
+    let _ = speech_setup_expect_call(mut h.model, "setup", SS_INSTALLED)?
+    speech_setup_answer_lists(mut h.model, SS_CATALOG_READY)?
+    h.redraw()
+    assert h.speak("$dialog/body/model/detail-wrap/detail").contains("Ready for dictation.")
+    assert h.click("$dialog/footer/docs/action")
+    assert h.model.take_speech_setup_external_url() == SPEECH_SETUP_DOCS_URL
+
+    // Remove managed engine requires confirmation and issues remove_engine on confirm.
+    assert h.click("$dialog/body/engine/head/actions/remove/action")
+    h.redraw()
+    let confirm = "surface/speech-setup-remove/place/panel"
+    assert h.find("$confirm/footer/confirm/action").is_some()
+    assert h.model.connection.take().is_none()
+    let _ = h.settle(120)
+    h.redraw()
+    assert h.click("$confirm/footer/confirm/action")
+    let _ = speech_setup_expect_call(mut h.model, "remove_engine", SS_MISSING)?
+    let _ = speech_setup_expect_call(mut h.model, "setup", SS_MISSING)?
+    h.redraw()
+    assert h.find(confirm).is_none()
+
+    assert h.click("$dialog/footer/close/action")
+    h.redraw()
+    assert !h.model.speech_setup.dialog_open
+}
+
+test "speech setup works on desktop PWA and compact mobile layouts from microphone control and audio settings" {
+    for (surface, width) in [(Surface.Browser, 1024.0f32), (.Browser, 390.0f32)] {
+        let m = provide { std.sys.Host } { speech_setup_test_model(surface)? }
+        m.open_options("audio", true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move m, width, 844.0, true)
+        h.redraw()
+        let _ = speech_setup_expect_call(mut h.model, "setup", SS_MISSING)?
+        h.redraw()
+        let open_btn = "surface/settings/detail/page/audio-speech/hex-group/hex-row/open/action"
+        assert h.speak(open_btn).contains("Set up")
+        assert h.click(open_btn)
+        h.redraw()
+        let dialog = "surface/speech-setup/place/panel"
+        let .Some(box) = h.find(dialog) else { assert false; return }
+        if width < 768.0 { assert box.w == width }
+        let _ = h.settle(120)
+        assert h.click("$dialog/footer/close/action")
+        h.redraw()
+        assert !h.model.speech_setup.dialog_open
+    }
+}
+
+test "speech setup opens from compact microphone control when hex setup fails" {
+    let m = provide { std.sys.Host } { speech_setup_test_model(.Browser)? }
+    m.composer.expanded = false
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 390.0, 844.0, true)
+    h.redraw()
+    let _ = h.settle(400)
+    h.model.track_controls(h.scene)
+    assert h.click("surface/workspace/body/stage/launch/buttons/voice/action")
+    assert h.model.take_voice() == 12
+    assert h.model.voice_result(1, 9, "")
+    h.redraw()
+    let _ = h.settle(110)
+    assert h.click("surface/voice-error/place/panel/actions/setup/action")
+    h.redraw()
+    let _ = speech_setup_expect_call(mut h.model, "setup", SS_MISSING)?
+    h.redraw()
+    let .Some(panel) = h.find("surface/speech-setup/place/panel") else { assert false; return }
+    assert panel.w == 390.0 && h.model.speech_setup.dialog_open
+}
+
+test "speech setup does no work or allocation per frame when closed" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    h.redraw()
+    let before = std.perf.heap_allocs()
+    speech_setup_redraw_zero(mut h)
+    assert std.perf.heap_allocs() == before
+}

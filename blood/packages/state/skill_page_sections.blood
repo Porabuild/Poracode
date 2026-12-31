@@ -1,0 +1,156 @@
+namespace state
+
+pub fn SkillPage.new() -> SkillPage { SkillPage {} }
+
+pub fn SkillPage.effective(p:SkillPage, skill:protocol.SkillEntry) -> bool {
+    if p.overrides.is_empty() { return skill.enabled }
+    let key = skill_toggle_key(p.target.id,skill)
+    if (p.overrides.find_index { item => item.key == key }) is .Some(i) { return p.overrides[i].enabled }
+    skill.enabled
+}
+
+pub fn SkillPage.is_pending(p:SkillPage, skill_id:str) -> bool {
+    p.pending.contains(skill_id)
+}
+
+pub fn skill_display_name(skill:protocol.SkillEntry) -> str {
+    if !skill.plugin_id.is_empty() {
+        let copy = skill_plugin_copy(skill.plugin_id, skill.folder_name)
+        if !copy.name.is_empty() { return copy.name }
+    }
+    skill.name.clone()
+}
+
+pub fn skill_display_description(skill:protocol.SkillEntry) -> str {
+    if !skill.plugin_id.is_empty() {
+        let copy = skill_plugin_copy(skill.plugin_id, skill.folder_name)
+        if !copy.description.is_empty() { return copy.description }
+    }
+    skill.description.clone()
+}
+
+pub fn skill_section_title(skill:protocol.SkillEntry) -> str {
+    if !skill.plugin_id.is_empty() {
+        let name = skill_plugin_name(skill.plugin_id)
+        if !name.is_empty() { return name }
+        if !skill.plugin_name.is_empty() { return skill.plugin_name.clone() }
+    }
+    if !skill.provider_group_label.is_empty() { return skill.provider_group_label.clone() }
+    skill.provider_label.clone()
+}
+
+pub fn skill_search_text(skill:protocol.SkillEntry) -> str {
+    let copy = if skill.plugin_id.is_empty() { SkillCopy {} } else { skill_plugin_copy(skill.plugin_id, skill.folder_name) }
+    let plugin_name = if skill.plugin_id.is_empty() { "" } else { skill_plugin_name(skill.plugin_id) }
+    let text = "${skill.name} ${skill.description} ${skill.provider_label} ${skill.scope_label} ${skill.absolute_path} $plugin_name ${copy.name} ${copy.description}"
+    std.text.lower(text)
+}
+
+pub fn skill_filter_options() -> Vec<(str,str)> {
+    [("all","All"),("enabled","Enabled"),("disabled","Disabled")]
+}
+
+/// Filter the scan to the selected scope, query and enabled status.
+pub fn SkillPage.target_skills(p:SkillPage) -> Vec<protocol.SkillEntry> {
+    let out:Vec<protocol.SkillEntry> = []
+    let .Some(scan) = p.scan else { return move out }
+    let needle = std.text.lower(protocol.trim_js(p.query))
+    for i in 0..scan.skills.len() {
+        let skill = scan.skills[i].clone()
+        if skill.scope != p.target.scope { continue }
+        if p.filter == "enabled" && !p.effective(skill) { continue }
+        if p.filter == "disabled" && p.effective(skill) { continue }
+        if !needle.is_empty() && !skill_search_text(skill).contains(needle) { continue }
+        out.push(move skill)
+    }
+    move out
+}
+
+/// The visible scan regardless of query/filter (used to decide empty states).
+pub fn SkillPage.scope_skills(p:SkillPage) -> Vec<protocol.SkillEntry> {
+    let out:Vec<protocol.SkillEntry> = []
+    let .Some(scan) = p.scan else { return move out }
+    for i in 0..scan.skills.len() {
+        if scan.skills[i].scope == p.target.scope { out.push(scan.skills[i].clone()) }
+    }
+    move out
+}
+
+pub struct SkillGroup {
+    pub key:str = ""
+    pub title:str = ""
+    pub subtitle:str = ""
+    pub order:i64 = 0
+    pub managed:bool = false
+    pub skills:Vec<protocol.SkillEntry> = []
+}
+
+/// Group visible rows the same way as the reference: negative-order provider
+/// sections, then Shared for managed non-Poracode skills, then positive groups.
+pub fn SkillPage.groups(p:SkillPage) -> Vec<SkillGroup> {
+    let visible = p.target_skills()
+    let managed:Vec<protocol.SkillEntry> = []
+    let provider:Vec<protocol.SkillEntry> = []
+    for i in 0..visible.len() {
+        let skill = visible[i].clone()
+        if skill.origin == "managed" && skill.availability != "poracode" { managed.push(move skill) }
+        else { provider.push(move skill) }
+    }
+    let groups:Vec<SkillGroup> = []
+    for i in 0..provider.len() {
+        let skill = provider[i].clone()
+        let group_id = if !skill.provider_group_id.is_empty() { skill.provider_group_id.clone() } else { skill.provider_id.clone() }
+        let key = "${skill.scope}:$group_id"
+        if (groups.find_index { item => item.key == key }) is .Some(index) {
+            groups[index].skills.push(move skill)
+        } else {
+            let first = move skill
+            let group = SkillGroup {
+                key:key.clone(),title:skill_section_title(first),order:first.provider_group_order
+                subtitle:first.root_path.clone(),skills:[]
+            }
+            group.skills.push(move first)
+            groups.push(move group)
+        }
+    }
+    // Subtitle is only shown when every row shares one root path.
+    for i in 0..groups.len() {
+        let root = groups[i].skills[0].root_path.clone()
+        for j in 1..groups[i].skills.len() {
+            if groups[i].skills[j].root_path != root { groups[i].subtitle = ""; break }
+        }
+    }
+    groups.sort_by { left, right =>
+        if left.order < right.order { .Less }
+        else if left.order > right.order { .Greater }
+        else { std.text.cmp(std.text.lower(left.title), std.text.lower(right.title)) }
+    }
+    let ordered:Vec<SkillGroup> = []
+    for i in 0..groups.len() {
+        if groups[i].order < 0 { ordered.push(groups[i].clone()) }
+    }
+    if !managed.is_empty() {
+        ordered.push(SkillGroup { key:"managed",title:"Shared",managed:true,skills:move managed })
+    }
+    for i in 0..groups.len() {
+        if groups[i].order >= 0 { ordered.push(groups[i].clone()) }
+    }
+    move ordered
+}
+
+pub fn SkillPage.external_count(p:SkillPage) -> u64 {
+    let count = 0u64
+    for skill in p.scope_skills() {
+        if skill.origin == "external" && skill.valid && skill.portable { count += 1 }
+    }
+    count
+}
+
+
+pub fn SkillPage.pending_delete_busy(p:SkillPage) -> bool { p.delete_token != 0 }
+
+pub fn SkillPage.import_destination(p:SkillPage) -> str { p.import_destination.clone() }
+
+pub fn SkillPage.is_active_section(p:SkillPage, host:str, epoch:u64, platform:str) -> bool {
+    p.active && p.host == host && p.epoch == epoch && p.platform == platform
+}

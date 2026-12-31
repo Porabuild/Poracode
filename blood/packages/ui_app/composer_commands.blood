@@ -1,0 +1,298 @@
+/// The slash-command menu above the composer's text, shared by drafts,
+/// threads and the quick composer on every surface.
+namespace ui_app
+
+@derive(Copy)
+pub enum PaletteEvent {
+    Focus { revision: u64, index: u64 }
+    Pick { revision: u64, index: u64 }
+    Dismiss { revision: u64 }
+}
+
+priv const COMMAND_HEADING:f32=26.5
+
+pub fn Model.set_command_registrations(mut s: Model, move regs: state.CommandRegistrations) {
+    s.command_registrations = regs.clone()
+    s.palette.registrations = move regs
+}
+
+/// The project the composer's agent starts in, including a thread's worktree.
+priv fn palette_owner(s:Model,row:Option<u64>) -> state.PaletteOwner {
+    let project=if row is .Some(i) {s.connection.workspace.threads[i].project.clone()} else {s.selected_project.clone()}
+    let place=""
+    for item in s.connection.workspace.projects {if item.id==project {place=item.location.clone();break}}
+    let worktree=if row is .Some(i) {s.connection.workspace.threads[i].worktree.clone()} else {""}
+    if !worktree.is_empty() {place=protocol.launch_intent_project_location(place,worktree)}
+    let thread_id = if row is .Some(i) { s.connection.workspace.threads[i].id.clone() } else { "" }
+    let supports_side_chat = !thread_id.is_empty() && s.side_chat_available_for(thread_id)
+    state.PaletteOwner {
+        composer:s.composer.current.key.clone(),generation:s.composer.generation
+        thread:move thread_id
+        worktree:move worktree,location:move place,supports_side_chat
+    }
+}
+
+/// A collapsed phone composer has no visible text, so it cannot own a menu.
+priv fn Model.palette_editable(s:Model) -> bool {
+    if s.quick_drawing {return s.can_edit()}
+    if s.workspace_phone && s.page==.Conversation && !s.composer.expanded {return false}
+    s.can_edit()
+}
+
+fn Model.update_palette(mut s:Model) {
+    if s.page==.Settings {s.palette.expire()}
+    if s.composer.current.key.is_empty() || s.connection.phase!=.Live {
+        s.palette.dismiss()
+        s.mentions.dismiss(mut s.connection)
+        return
+    }
+    let thread:Option<u64>=if s.page==.Conversation && !s.quick_drawing {
+        s.connection.workspace.threads.find_index {row=>row.id==s.connection.timeline.thread}
+    } else {.None}
+    let worktree:view str=if thread is .Some(i) {s.connection.workspace.threads[i].worktree} else {""}
+    let supports_side_chat = if thread is .Some(i) { s.side_chat_available_for(s.connection.workspace.threads[i].id) } else { false }
+    if !s.palette.follows(s.connection,s.composer.current.key,s.composer.generation,worktree,supports_side_chat) {
+        let owner=palette_owner(s,thread)
+        s.palette.follow(s.connection,move owner)
+    }
+    let range=s.composer.current.doc.range()
+    let editable=s.palette_editable()
+    let place=worktree.to_owned()
+    let opened=s.track_mentions(thread,place,editable)
+    let before=s.palette.revision
+    s.palette.update(mut s.connection,s.composer.current.selection,s.catalog,s.composer.current.doc.value(),
+        s.composer.current.doc.revision(),range.anchor,range.caret,editable)
+    if s.palette.revision!=before && s.palette.open() {s.palette_reveal=true}
+    s.gather_mentions(thread,opened)
+}
+
+fn Model.palette_action(mut s:Model,event:PaletteEvent,mut cmds:ui.Cmds<Msg>) {
+    match event {
+        .Focus {revision,index}=>{
+            s.palette.focus(revision,index)
+            s.palette_reveal=true
+        }
+        .Dismiss {revision}=>if revision==s.palette.revision {s.palette.dismiss()}
+        .Pick {revision,index}=>{
+            let picked=s.palette.pick(revision,index,s.composer.current.doc.value())
+            let .Some(entry)=picked else {return}
+            // One paste keeps the insertion a single undo step.
+            let change=ui.FieldChange {operation:.Paste,text:entry.text.clone(),basis:.Some(s.composer.current.doc.revision())
+                selection:ui.doc.Selection {anchor:entry.start,caret:entry.end}}
+            let _=s.apply_prompt_edit(change)
+            cmds.focus(s.prompt_id())
+        }
+    }
+}
+
+priv fn Model.clear_prompt(mut s:Model) {
+    s.composer.current.doc=poraui.TextAreaState.new("")
+    s.composer.generation+=1
+}
+
+/// Commands such as `/plan` change this client's own controls and are never
+/// sent. False leaves the text to the normal send path.
+fn Model.run_palette_command(mut s:Model,mut cmds:ui.Cmds<Msg>) -> bool {
+    if !s.can_submit() {return false}
+    let typed = s.composer.current.doc.value().to_owned()
+    let found = s.palette.local_action(typed)
+    if found is .None {
+        if s.page == .Conversation && !s.connection.timeline.thread.is_empty() &&
+            s.side_chat_thread_presentation(s.connection.timeline.thread) == "gui" {
+            if protocol.side_chat_command_prompt(typed, "gui", true) is .Some(prompt) {
+                return s.side_chat_handle_btw(prompt, mut cmds)
+            }
+        }
+        return false
+    }
+    let .Some(action) = found else { return false }
+    match action.kind {
+        .SetMode=>{
+            let .Some(key)=s.connection.control_key(s.composer.current.selection) else {return false}
+            let found:Option<u64> = try s.connection.providers[key.provider].surfaces[key.surface].modes.index_of(action.mode)
+            let .Some(index)=found else {return false}
+            if !s.connection.select_mode(mut s.composer.current.selection,key,index) {return false}
+            s.remember_draft_choice()
+            s.clear_prompt()
+            cmds.focus(s.prompt_id())
+        }
+        .ToggleFast=>{
+            let on=s.composer.current.selection.fast is .Some(true)
+            s.composer.current.selection.fast=.Some(!on)
+            s.composer.current.selection.edits=s.composer.current.selection.edits|state.EDIT_FAST
+            s.remember_draft_choice()
+            s.clear_prompt()
+            cmds.focus(s.prompt_id())
+        }
+        .OpenControl=>{
+            // The crew roster is part of the model picker.
+            s.clear_prompt()
+            cmds.send(.Show(if action.target=="effort" {Menu.Effort} else {Menu.Models}))
+        }
+        .OpenSideChat=>{
+            if !s.side_chat_handle_btw(action.prompt, mut cmds) { return false }
+            s.clear_prompt()
+        }
+    }
+    true
+}
+
+priv fn command_list_id(s:Model,small:bool) -> ui.Id {
+    let root=ui.Id.root().child("surface").child("workspace").child("body").child("stage")
+    let owner=if small && s.page==.Draft {root.child("sheet")} else {root}
+    owner.child("compose").child("card").child("commands").child("list")
+}
+
+/// Row top and total height, so the keyboard can bring a row into view
+/// without measuring text.
+priv fn command_extent(s:Model,index:u64) -> (f32,f32) {
+    let h=s.appearance_ui.css.view().metrics.unit*7.0
+    let top=0.0f32
+    let y=0.0f32
+    for i in 0..s.palette.rows.len() {
+        if i==0 || s.palette.rows[i].section!=s.palette.rows[i-1].section {y+=COMMAND_HEADING}
+        if i==index {top=y}
+        y+=h
+    }
+    (top,y)
+}
+
+priv fn command_list_height(s:Model,total:f32,height:f32) -> f32 {
+    std.f32.min(total,std.f32.min(s.appearance_ui.css.view().metrics.unit*48.0,height*0.32))
+}
+
+fn Model.reveal_palette(mut s:Model,mut scene:ui.Scene<Msg>) {
+    if !s.palette_reveal {return}
+    s.palette_reveal=false
+    if !s.palette.open() {return}
+    let (top,total)=command_extent(s,s.palette.active)
+    let area=scene.vp()
+    let view=command_list_height(s,total,area.h)
+    let id=command_list_id(s,compact(s.surface,area.w))
+    let at=scene.eph.scroll_of(id)
+    let row=s.appearance_ui.css.view().metrics.unit*7.0
+    let delta=if top<at {top-at} else if top+row>at+view {top+row-at-view} else {0.0}
+    if delta==0.0 && s.palette.active>0 {return}
+    // The first row shows its heading too.
+    let move_by=if s.palette.active==0 {-at} else {delta}
+    if scene.eph.scroll_by(id,move_by,std.f32.max(0.0,total-view),scene.now_ns) {scene.invalidate()}
+}
+
+/// Bound to the editor itself, ahead of the send key: the first binding for a
+/// key on one node wins.
+fn command_keys(s:Model,mut v:ui.View<Msg>) {
+    let p=s.palette
+    if !p.open() {return}
+    let revision=p.revision
+    let commands=p.rows
+    for (key,name) in [(ui.KeyIn.Down,"ArrowDown"),(ui.KeyIn.Up,"ArrowUp"),(ui.KeyIn.Enter,"Enter"),
+        (ui.KeyIn.Tab,"Tab"),(ui.KeyIn.Space,"Space"),(ui.KeyIn.Escape,"Escape")] {
+        let input=protocol.CommandPaletteKeyInput {key:protocol.command_palette_key_from_name(name)}
+        match protocol.command_palette_key_effect(input,p.query,p.active,commands) {
+            .MoveActive {index}=>v.on_key(key,ui.Mods {},.Palette(.Focus {revision,index}))
+            .Accept {index}=>v.on_key(key,ui.Mods {},.Palette(.Pick {revision,index}))
+            .Dismiss=>v.on_key(key,ui.Mods {},.Palette(.Dismiss {revision}))
+            .Ignore=>()
+        }
+    }
+}
+
+priv fn command_name(s:Model,mut v:ui.View<Msg>,row:protocol.SlashCommand,t:poraui.theme.Theme) {
+    let m=s.appearance_ui.css.view().metrics
+    let font=ui.Font {size_pt:m.text_xs.size,face:ui.FACE_BOLD,explicit_face:true}
+    let name=protocol.slash_command_display_id(row)
+    let prefix=if protocol.is_skill_command(row) {""} else {"/"}
+    let start=0u64
+    let end=0u64
+    if s.palette.query is .Some(query) && !query.is_empty() {
+        if protocol.slash_command_match(row,query) is .Some(found) && found.highlight is .Some(span) {
+            start=protocol.byte_offset(name,span.start) ?? 0
+            end=protocol.byte_offset(name,span.end) ?? start
+        }
+    }
+    let parts=["$prefix${name[0..start]}",name[start..end].clone(),name[end..name.len()].clone()]
+    v.row("name",ui.Box {w:.Hug,align:.Center}) {mut v=>
+        for i in 0..3u64 {
+            if parts[i].is_empty() {continue}
+            v.row_ix(i,ui.Box {w:.Hug}) {mut v=>
+                v.text_box("part",parts[i],.Hug,.Fixed(m.unit*5.0),v.style(ui.Style {
+                    font,color:.Some(poraui.ink(if i==1 {t.accent} else {t.foreground}))
+                }))
+            }
+        }
+    }
+}
+
+priv fn command_row(s:Model,mut v:ui.View<Msg>,index:u64,t:poraui.theme.Theme) {
+    let row=s.palette.rows[index]
+    let m=s.appearance_ui.css.view().metrics
+    let revision=s.palette.revision
+    let active=index==s.palette.active
+    let clear=ui.Color.clear()
+    let base=if active {poraui.core.with_alpha(t.accent,0.1)} else {poraui.core.with_alpha(t.accent,0.0)}
+    let style=ui.Style {bg:.Some(poraui.ink(base)),color:.Some(clear),radius:4.0,pad:ui.Insets.zero()
+        hover_bg:.Some(poraui.ink(if active {base} else {poraui.core.with_alpha(t.foreground,0.05)}))}
+    let name=protocol.slash_command_display_id(row)
+    let label=if row.section=="skills" {s.catalog.text("Skill: {skill}").to_owned().replace("{skill}",name)}
+        else {"/$name"}
+    v.stack_at("row",index,ui.Box {h:.Fixed(m.unit*7.0)}) {mut v=>
+        v.button_box("option",label,.Fill,.Fill,v.style(style),.Palette(.Pick {revision,index}))
+        v.describe(if active {ui.SELECTABLE|ui.SELECTED} else {ui.SELECTABLE},row.description)
+        v.on_input {move e=>match e.kind {
+            .Move=>if active {.Pass} else {.Send(.Palette(.Focus {revision,index}))}
+            _=>.Pass
+        }}
+        v.row("content",ui.Box {h:.Fill,align:.Center,gap:m.unit*3.0,pad:ui.Insets.xy(m.unit*2.0,0.0)}) {mut v=>
+            v.decorative()
+            v.row("label",ui.Box {w:.Hug,align:.Center,gap:m.unit}) {mut v=>
+                if protocol.is_skill_command(row) {draw_icon(mut v,"skill",.Sparkles,m.unit*3.0,t.foreground,"")}
+                command_name(s,mut v,row,t)
+            }
+            v.text_box("description",row.description,.Fill,.Fixed(m.unit*5.0),v.style(ui.Style {
+                font:ui.Font {size_pt:m.text_xs.size,face:ui.FACE_REGULAR,explicit_face:true}
+                color:.Some(poraui.ink(t.muted)),clip_children:true
+            }))
+            let note=if row.section=="skills" && row.skill_provider is .Some(provider) {
+                "$provider · ${s.catalog.text(if row.skill_scope=="project" {"Project"} else {"Global"})}"
+            } else {row.argument_hint.clone()}
+            if !note.is_empty() {
+                poraui.text(mut v,"note",note,t,poraui.Text {size:m.text_xs.size,
+                    color:.Some(poraui.core.with_alpha(t.muted,t.muted.a*0.6))})
+            }
+        }
+    }
+}
+
+fn command_panel(s:Model,mut v:ui.View<Msg>,width:f32) {
+    if !s.palette.open() {return}
+    let t=page_theme(s)
+    let m=s.appearance_ui.css.view().metrics
+    let (_,total)=command_extent(s,0)
+    let height=command_list_height(s,total,v.height())
+    v.col("commands",ui.Box {w:.Fixed(width)}) {mut v=>
+        v.row("header",ui.Box {h:.Fixed(m.unit*8.0),align:.Center,gap:m.unit*2.0,pad:ui.Insets.xy(m.unit*2.0,0.0)}) {mut v=>
+            v.row("mark",ui.Box {w:.Fixed(m.unit*4.0),align:.Center,justify:.Center}) {mut v=>
+                draw_icon(mut v,"icon",.Terminal,m.unit*3.5,t.muted,"")
+            }
+            poraui.text(mut v,"title",s.catalog.text("Slash commands"),t,poraui.Text {size:m.text_xs.size,face:ui.FACE_SEMIBOLD})
+            poraui.text(mut v,"count","${s.palette.rows.len()}",t,poraui.Text {size:m.text_xs.size*0.85,muted:true})
+        }
+        v.scroll("list",ui.Box {h:.Fixed(height),pad:ui.Insets.xy(m.unit,0.0)}) {mut v=>
+            for i in 0..s.palette.rows.len() {
+                let section=s.palette.rows[i].section
+                if i==0 || section!=s.palette.rows[i-1].section {
+                    v.row_at("heading",i,ui.Box {h:.Fixed(COMMAND_HEADING),pad:ui.Insets {
+                        left:m.unit*2.0,right:m.unit*2.0,top:m.unit*2.0,bottom:m.unit}}) {mut v=>
+                        let title=std.text.upper(s.catalog.text(if section=="skills" {"Skills"} else {"Commands"}))
+                        poraui.text(mut v,"title",title,t,poraui.Text {size:m.unit*2.72,face:ui.FACE_SEMIBOLD,
+                            color:.Some(poraui.core.with_alpha(t.muted,t.muted.a*0.7))})
+                    }
+                }
+                command_row(s,mut v,i,t)
+            }
+        }
+        v.spacer("bottom",.Fill,.Fixed(m.unit))
+        let line=ui.Style {bg:.Some(poraui.ink(poraui.core.rgba32(s.appearance_ui.css.view().paint.hairline_soft)))}
+        v.row("rule",ui.Box {h:.Fixed(m.card_border),style:v.style(line)}) {mut _=>()}
+    }
+}

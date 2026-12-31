@@ -1,0 +1,346 @@
+/// Stacked pull-request isolation, merge scope, restack pins, layer display and
+/// host payloads for stack read/merge/restack/link operations.
+namespace protocol
+
+pub struct PrFlowStackPin {
+    pub number: u64
+    pub head_branch: str
+    pub head_sha: str
+}
+
+pub struct PrFlowStackMergeScope {
+    pub position: u64 = 0
+    pub layers: Vec<StackLayer> = []
+    pub expected: Vec<PrFlowStackPin> = []
+    pub blocker: str = ""
+}
+
+pub struct PrFlowStackLayerView {
+    pub number: u64 = 0
+    pub title: str = ""
+    pub label: str = ""
+    pub is_base: bool = false
+    pub is_current: bool = false
+    pub state: str = ""
+    pub is_draft: bool = false
+    pub is_in_merge_queue: bool = false
+}
+
+pub struct PrFlowMergeStackResult {
+    pub status: str = ""
+    pub completed_numbers: Vec<u64> = []
+    pub queued_number: Option<u64> = .None
+}
+
+pub struct PrFlowRestackResult {
+    pub updated_count: u64 = 0
+    pub retargeted_base: bool = false
+    pub stack: Option<StackInfo> = .None
+}
+
+pub fn pr_flow_shared_branch(name: str) -> bool {
+    let lower = std.text.lower(name)
+    if lower == "release" || lower == "releases" { return true }
+    if lower.starts_with("release/") || lower.starts_with("release-") { return true }
+    match lower {
+        "main" | "master" | "trunk" | "dev" | "develop" | "development" | "next" |
+        "staging" | "production" => true
+        _ => false
+    }
+}
+
+pub fn pr_flow_isolate_stack(stack: StackInfo, pr_number: u64) -> Option<StackInfo> {
+    if stack.layers.len() < 2 { return .None }
+    if stack.kind == "native" { return .Some(stack.clone()) }
+    let mut_has_base = for layer in stack.layers.clone() {
+        if !layer.base_branch.is_empty() { break true }
+    } else { false }
+    if !mut_has_base { return .Some(stack.clone()) }
+    let linked: Vec<u64> = [pr_number]
+    for layer in stack.layers.clone() {
+        if linked.contains(layer.number) { continue }
+        let mut_linked = for oi in 0..stack.layers.len() {
+            let other = stack.layers[oi].clone()
+            if !linked.contains(other.number) { continue }
+            let child_of_a = !layer.base_branch.is_empty() && layer.base_branch == other.head_branch &&
+                !pr_flow_shared_branch(other.head_branch)
+            let child_of_b = !other.base_branch.is_empty() && other.base_branch == layer.head_branch &&
+                !pr_flow_shared_branch(layer.head_branch)
+            if child_of_a || child_of_b { break true }
+        } else { false }
+        if mut_linked { linked.push(layer.number) }
+    }
+    if linked.len() < 2 { return .None }
+    if linked.len() == stack.layers.len() { return .Some(stack.clone()) }
+    let layers: Vec<StackLayer> = []
+    for layer in stack.layers.clone() {
+        if linked.contains(layer.number) { layers.push(layer.clone()) }
+    }
+    if layers.is_empty() { return .None }
+    let base = if !layers[0].base_branch.is_empty() { layers[0].base_branch.clone() } else { stack.base.clone() }
+    .Some(StackInfo {
+        kind: stack.kind.clone(), number: stack.number, id: stack.id.clone(), url: stack.url.clone(),
+        base, layers
+    })
+}
+
+pub fn pr_flow_stack_needs_restack(stack: StackInfo) -> bool {
+    for layer in stack.layers.clone() {
+        let state = layer.state.clone()
+        if state != "open" && state != "draft" { continue }
+        if layer.base_branch.is_empty() { continue }
+        let mut_merged_parent = false
+        let mut_open_parent = false
+        for pi in 0..stack.layers.len() {
+            let parent = stack.layers[pi].clone()
+            if parent.number == layer.number { continue }
+            if parent.head_branch != layer.base_branch { continue }
+            let pstate = parent.state.clone()
+            if pstate == "merged" { mut_merged_parent = true }
+            if pstate == "open" || pstate == "draft" { mut_open_parent = true }
+        }
+        if mut_merged_parent && !mut_open_parent { return true }
+    }
+    false
+}
+
+pub fn pr_flow_stack_restack_pins(stack: StackInfo) -> Vec<PrFlowStackPin> {
+    let open: Vec<StackLayer> = []
+    for layer in stack.layers.clone() {
+        if layer.state == "open" || layer.state == "draft" { open.push(layer.clone()) }
+    }
+    let pins: Vec<PrFlowStackPin> = []
+    for layer in open.clone() {
+        if layer.head_sha.is_empty() { continue }
+        pins.push(PrFlowStackPin { number: layer.number, head_branch: layer.head_branch.clone(), head_sha: layer.head_sha.clone() })
+    }
+    if pins.len() != open.len() { return [] }
+    move pins
+}
+
+pub fn pr_flow_compute_stack_merge_scope(stack: StackInfo, target_number: u64) -> PrFlowStackMergeScope {
+    let mut_index = -1i64
+    for i in 0..stack.layers.len() {
+        if stack.layers[i].number == target_number { mut_index = i.to_i64(); break }
+    }
+    if mut_index < 0 {
+        return PrFlowStackMergeScope { blocker: "not-in-stack" }
+    }
+    let index = mut_index.to_u64()
+    let target_layer = stack.layers[index].clone()
+    let mut_has_branch_links = for layer in stack.layers.clone() {
+        if !layer.base_branch.is_empty() { break true }
+    } else { false }
+    let chain: Vec<StackLayer> = []
+    if mut_has_branch_links {
+        let by_head: Vec<StackLayer> = []
+        for layer in stack.layers.clone() {
+            if layer.head_branch.is_empty() { continue }
+            let mut_exists = for existing in by_head.clone() {
+                if existing.head_branch == layer.head_branch { break true }
+            } else { false }
+            if !mut_exists { by_head.push(layer.clone()) }
+        }
+        let visited: Vec<u64> = []
+        let mut_cursor: Option<StackLayer> = .Some(target_layer)
+        while mut_cursor is .Some(cursor) {
+            if visited.contains(cursor.number) { break }
+            visited.push(cursor.number)
+            chain.push(cursor.clone())
+            let mut_next: Option<StackLayer> = .None
+            if !cursor.base_branch.is_empty() && cursor.base_branch != cursor.head_branch {
+                for candidate in by_head.clone() {
+                    if candidate.head_branch == cursor.base_branch {
+                        mut_next = .Some(candidate.clone())
+                        break
+                    }
+                }
+            }
+            mut_cursor = mut_next
+        }
+        // Reverse to bottom-to-top.
+        let reversed: Vec<StackLayer> = []
+        if !chain.is_empty() {
+            let i = chain.len()
+            while i > 0 {
+                i -= 1
+                reversed.push(chain[i].clone())
+            }
+        }
+        chain = reversed
+    } else {
+        for i in 0..=index { chain.push(stack.layers[i].clone()) }
+    }
+    let layers: Vec<StackLayer> = []
+    for layer in chain.clone() {
+        if layer.state != "merged" { layers.push(layer.clone()) }
+    }
+    let expected: Vec<PrFlowStackPin> = []
+    for layer in layers.clone() {
+        if !layer.head_sha.is_empty() {
+            expected.push(PrFlowStackPin { number: layer.number, head_branch: layer.head_branch.clone(), head_sha: layer.head_sha.clone() })
+        }
+    }
+    let mut_blocker = ""
+    let target_state = stack.layers[index].state.clone()
+    let mut_draft = false
+    let mut_closed = false
+    for layer in layers.clone() {
+        if layer.state == "closed" { mut_closed = true }
+        if layer.state == "draft" || layer.is_draft { mut_draft = true }
+    }
+    if target_state != "open" || layers.is_empty() {
+        mut_blocker = "no-open-layers"
+    } else if mut_closed {
+        mut_blocker = "closed-layers"
+    } else if mut_draft {
+        mut_blocker = "draft-layers"
+    } else if expected.len() != layers.len() {
+        mut_blocker = "missing-revisions"
+    }
+    PrFlowStackMergeScope { position: index + 1, layers, expected, blocker: mut_blocker }
+}
+
+pub fn pr_flow_stack_blocker_message(blocker: str) -> str {
+    match blocker {
+        "draft-layers" => "Lower layers include a draft PR."
+        "closed-layers" => "Lower layers include a closed PR."
+        "missing-revisions" => "Refresh to load head commits before merging the stack."
+        _ => ""
+    }
+}
+
+pub fn pr_flow_stack_layers_view(stack: StackInfo, current_pr_number: u64) -> Vec<PrFlowStackLayerView> {
+    let out: Vec<PrFlowStackLayerView> = []
+    if !stack.layers.is_empty() {
+        let i = stack.layers.len()
+        while i > 0 {
+            i -= 1
+            let layer = stack.layers[i].clone()
+            let text = if !layer.title.is_empty() { layer.title.clone() } else { layer.head_branch.clone() }
+            out.push(PrFlowStackLayerView {
+                number: layer.number,
+                title: text.clone(),
+                label: "#${layer.number}$text",
+                is_base: false,
+                is_current: layer.number == current_pr_number,
+                state: layer.state.clone(),
+                is_draft: layer.is_draft,
+                is_in_merge_queue: layer.is_in_merge_queue
+            })
+        }
+    }
+    out.push(PrFlowStackLayerView {
+        number: 0, title: stack.base.clone(), label: stack.base.clone(), is_base: true,
+        is_current: false, state: "base"
+    })
+    move out
+}
+
+pub fn pr_flow_stack_toggle_label(stack: StackInfo, current_pr_number: u64) -> str {
+    let mut_position = 0u64
+    for i in 0..stack.layers.len() {
+        if stack.layers[i].number == current_pr_number { mut_position = i + 1; break }
+    }
+    "Stack ${mut_position}/${stack.layers.len()}"
+}
+
+priv fn prf_stk_opt_json(value: Option<str>) -> str {
+    match value {
+        .Some(text) => std.json.encode(text)
+        .None => "null"
+    }
+}
+
+pub fn pr_flow_stack_request_key(active: bool, cache_key: Option<str>, head_sha: Option<str>,
+    base_branch: Option<str>, source_host: Option<str>, source_repo: Option<str>,
+    location: str, refresh_key: str) -> str {
+    "[$active,${prf_stk_opt_json(cache_key)},${prf_stk_opt_json(head_sha)},${prf_stk_opt_json(base_branch)},${prf_stk_opt_json(source_host)},${prf_stk_opt_json(source_repo)},${std.json.encode(location)},${std.json.encode(refresh_key)}]"
+}
+
+pub fn pr_flow_stack_payload(source: Option<Source>, location: str, pr_number: u64) -> str fails { Rejection } {
+    stack_payload(source, location, pr_number)?
+}
+
+priv fn prf_stk_layers_json(pins: Vec<PrFlowStackPin>) -> str fails { Rejection } {
+    if pins.is_empty() || pins.len() > 30 { fail .Invalid }
+    let out = "["
+    for i in 0..pins.len() {
+        let pin = pins[i].clone()
+        if pin.number == 0 || pin.head_branch.is_empty() || !object_id(pin.head_sha) { fail .Invalid }
+        if i > 0 { out.push(",") }
+        out.push("{\"number\":${pin.number},\"headBranch\":${std.json.encode(pin.head_branch)},\"headSha\":${std.json.encode(pin.head_sha)}}")
+    }
+    out.push("]")
+    move out
+}
+
+pub fn pr_flow_merge_stack_payload(source: Option<Source>, location: str, pr_number: u64,
+    pins: Vec<PrFlowStackPin>, method: str, stack_number: Option<u64>) -> str fails { Rejection } {
+    if location.is_empty() || pr_number == 0 { fail .Invalid }
+    let final_method = if method.is_empty() { "squash" } else { method.clone() }
+    if final_method != "merge" && final_method != "squash" && final_method != "rebase" { fail .Invalid }
+    let layers_json = prf_stk_layers_json(pins)?
+    let out = "{\"projectLocation\":$location,\"prNumber\":$pr_number,\"method\":\"$final_method\",\"expectedLayers\":$layers_json"
+    if stack_number is .Some(value) {
+        if value > 0 { out.push(",\"stackNumber\":$value") }
+    }
+    out.push(scope_fields(source)?)
+    out.push("}")
+    move out
+}
+
+pub fn pr_flow_restack_payload(source: Option<Source>, location: str, pr_number: u64,
+    pins: Vec<PrFlowStackPin>, target_base_branch: str) -> str fails { Rejection } {
+    if location.is_empty() || pr_number == 0 { fail .Invalid }
+    let layers_json = prf_stk_layers_json(pins)?
+    let out = "{\"projectLocation\":$location,\"prNumber\":$pr_number,\"expectedLayers\":$layers_json"
+    if !target_base_branch.is_empty() { out.push(",\"targetBaseBranch\":${std.json.encode(target_base_branch)}") }
+    out.push(scope_fields(source)?)
+    out.push("}")
+    move out
+}
+
+pub fn pr_flow_decode_merge_stack_result(data: str) -> Option<PrFlowMergeStackResult> {
+    if data.len() > DECODE_LIMIT { return .None }
+    let parsed: Option<PrFlowMergeStackResult> = try prf_stk_merge_result(data)
+    parsed
+}
+
+priv fn prf_stk_merge_result(data: str) -> PrFlowMergeStackResult fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    let status = required(row, "status")?
+    let completed: Vec<u64> = []
+    let list = row.field("completedNumbers")?
+    while list.next_elem()? is .Some(item) {
+        let value = item.as_u64()?
+        if value == 0 { fail .Invalid }
+        completed.push(value)
+    }
+    let mut_queued: Option<u64> = .None
+    if row.opt_field("queuedNumber")? is .Some(item) {
+        if !(item.kind()? is .Null) {
+            let value = item.as_u64()?
+            if value == 0 { fail .Invalid }
+            mut_queued = .Some(value)
+        }
+    }
+    PrFlowMergeStackResult { status, completed_numbers: completed, queued_number: mut_queued }
+}
+
+pub fn pr_flow_decode_restack_result(data: str) -> Option<PrFlowRestackResult> {
+    if data.len() > DECODE_LIMIT { return .None }
+    let parsed: Option<PrFlowRestackResult> = try prf_stk_restack_result(data)
+    parsed
+}
+
+priv fn prf_stk_restack_result(data: str) -> PrFlowRestackResult fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    let count = row.field("updatedCount")?.as_u64()?
+    let stack = stack_opt(row, "stack")?
+    PrFlowRestackResult {
+        updated_count: count,
+        retargeted_base: row.bool_or("retargetedBase", false)?,
+        stack
+    }
+}

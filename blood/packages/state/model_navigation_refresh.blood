@@ -1,0 +1,225 @@
+namespace state
+
+/// A model selection captured from one displayed menu row and held until the
+/// host descriptor refresh confirms the same authority and row membership.
+pub struct ModelNavigationPendingChoice {
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub sequence: u64 = 0
+    pub identity: ModelNavigationRowIdentity = ModelNavigationRowIdentity {}
+}
+
+/// Host-bound provider descriptor refresh plus pending model-choice resolution
+/// for the shared composer. Reuses QuickDraftHostRefresh for the real
+/// agent-statuses request, receipt, retry, epoch and release lifecycle.
+pub struct ModelNavigationHost {
+    pub refresh: QuickDraftHostRefresh = QuickDraftHostRefresh {}
+    pub agents: QuickDraftHostAgents = QuickDraftHostAgents {}
+    pub options: ModelChoiceMenuOptions = ModelChoiceMenuOptions {}
+    pub meta: Vec<ModelNavigationProviderMeta> = []
+    pub providers: Vec<ModelChoiceProvider> = []
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub has_owner: bool = false
+    pub generation: u64 = 0
+    pub choice_sequence: u64 = 0
+    pub pending: Option<ModelNavigationPendingChoice> = .None
+    pub resolved: Option<ModelNavigationSelection> = .None
+    pub rejected: bool = false
+    pub rejection: str = ""
+}
+
+pub fn model_navigation_host_new(
+    options: ModelChoiceMenuOptions,
+    meta: Vec<ModelNavigationProviderMeta>,
+) -> ModelNavigationHost {
+    ModelNavigationHost { options: options.clone(), meta: meta.clone() }
+}
+
+priv fn mnh_empty_authority() -> CatalogAuthority {
+    CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+}
+
+priv fn mnh_cancel_pending(mut h: ModelNavigationHost) {
+    h.choice_sequence += 1
+    h.pending = .None
+    h.resolved = .None
+    h.rejected = false
+    h.rejection = ""
+}
+
+priv fn mnh_clear_owner_fields(mut h: ModelNavigationHost, mut c: Connection) {
+    quick_draft_host_refresh_cancel(mut h.refresh, mut c)
+    h.refresh.before = QuickDraftHostAgents {}
+    h.refresh.token = 0
+    h.refresh.pending_generation = 0
+    h.refresh.agent_seq = 0
+    h.refresh.snapshot_revision = 0
+    h.agents = QuickDraftHostAgents {}
+    h.providers.clear()
+    mnh_cancel_pending(mut h)
+    h.generation += 1
+}
+
+priv fn mnh_sync_authority(mut h: ModelNavigationHost, mut c: Connection) -> bool {
+    let current = CatalogAuthority.capture(c)
+    let valid = !current.host.is_empty() && !current.client.is_empty() &&
+        !current.endpoint.is_empty()
+    if !valid {
+        if h.has_owner {
+            mnh_clear_owner_fields(mut h, mut c)
+            h.refresh.host = ""
+            h.refresh.endpoint = ""
+            h.refresh.epoch = 0
+            h.refresh.nonce = ""
+            h.owner = mnh_empty_authority()
+            h.has_owner = false
+        }
+        return false
+    }
+    if !h.has_owner {
+        h.owner = current.clone()
+        h.has_owner = true
+        h.refresh.host = c.host_id.clone()
+        h.refresh.endpoint = c.endpoint.clone()
+        h.refresh.epoch = c.epoch
+        h.refresh.nonce = c.nonce.clone()
+        return false
+    }
+    if CatalogAuthority.matches(h.owner, c) { return false }
+    mnh_clear_owner_fields(mut h, mut c)
+    h.refresh.host = c.host_id.clone()
+    h.refresh.endpoint = c.endpoint.clone()
+    h.refresh.epoch = c.epoch
+    h.refresh.nonce = c.nonce.clone()
+    h.owner = current.clone()
+    true
+}
+
+priv fn mnh_descriptors(agents: QuickDraftHostAgents) -> Vec<str> {
+    let out: Vec<str> = []
+    for agent in agents.windows {
+        if !agent.raw.is_empty() { out.push(agent.raw.clone()) }
+    }
+    for agent in agents.wsl {
+        if !agent.raw.is_empty() { out.push(agent.raw.clone()) }
+    }
+    move out
+}
+
+priv fn mnh_provider_accepts(
+    providers: Vec<ModelChoiceProvider>,
+    specs: Vec<protocol.ModelChoiceProviderSpec>,
+    identity: ModelNavigationRowIdentity,
+) -> bool {
+    let meta: Vec<ModelNavigationProviderMeta> = []
+    for provider in providers {
+        let surface = model_navigation_choice_provider(provider, specs, meta)
+        if surface.kind != identity.provider_kind { continue }
+        if !identity.presentation_mode.is_empty() &&
+            surface.presentation_mode != identity.presentation_mode { continue }
+        if !identity.runtime_variant.is_empty() &&
+            surface.runtime_variant != identity.runtime_variant { continue }
+        if !identity.provider_key.is_empty() &&
+            surface.model_picker_key != identity.provider_key { continue }
+        if !identity.hidden_models_key.is_empty() &&
+            surface.hidden_models_key != identity.hidden_models_key { continue }
+        for entry in protocol.choice_index_capability_models(surface.capabilities) {
+            if entry.id == identity.model_id { return true }
+        }
+    }
+    false
+}
+
+/// Start or retry one host descriptor refresh. Requires a valid owner,
+/// live connection, permission and grant; a failed request keeps the pending
+/// choice available for retry and never resolves from stale descriptors.
+pub fn model_navigation_host_refresh(mut h: ModelNavigationHost, mut c: Connection) -> bool {
+    let _ = mnh_sync_authority(mut h, mut c)
+    if !h.has_owner { return false }
+    h.rejected = false
+    h.rejection = ""
+    quick_draft_host_refresh_request(mut h.refresh, mut c, h.agents.clone())
+}
+
+/// Consume one completed descriptor receipt, rebuild menu providers from the
+/// refreshed host descriptors, and resolve the pending choice only when the
+/// captured host authority, live scope and refreshed row membership still hold.
+pub fn model_navigation_host_apply(mut h: ModelNavigationHost, mut c: Connection) -> bool {
+    let changed = mnh_sync_authority(mut h, mut c)
+    if changed || !h.has_owner { return false }
+    let applied = quick_draft_host_refresh_update(mut h.refresh, mut c, mut h.agents)
+    if !applied { return false }
+    let descriptors = mnh_descriptors(h.agents)
+    h.providers = model_choice_build_provider_menu_providers(descriptors, h.options)
+    h.generation += 1
+    let .Some(choice) = h.pending.clone() else { return true }
+    if !CatalogAuthority.matches(h.owner, c) || c.phase != .Live ||
+        !c.permits("agent-statuses") || c.grant.access.is_empty() {
+        return true
+    }
+    if mnh_provider_accepts(
+        h.providers, h.options.specs, choice.identity
+    ) {
+        h.pending = .None
+        h.resolved = .Some(model_navigation_selection_from_identity(choice.identity))
+        h.rejected = false
+        h.rejection = ""
+    } else {
+        h.pending = .None
+        h.resolved = .None
+        h.rejected = true
+        h.rejection = "row_unavailable"
+    }
+    true
+}
+
+/// Bind one displayed model row to the current host authority; any earlier
+/// pending choice or unconsumed resolution is cancelled first. Accepts rows
+/// during synchronization/recovery while the owner identity is known, but
+/// resolution still waits for live scope and refreshed membership.
+pub fn model_navigation_host_choose(
+    mut h: ModelNavigationHost,
+    mut c: Connection,
+    row: ChoiceIndexItem,
+) -> bool {
+    let .Some(identity) = model_navigation_row_identity(row) else { return false }
+    let changed = mnh_sync_authority(mut h, mut c)
+    if changed || !h.has_owner { return false }
+    mnh_cancel_pending(mut h)
+    h.pending = .Some(ModelNavigationPendingChoice {
+        owner: h.owner.clone(),
+        sequence: h.choice_sequence,
+        identity
+    })
+    true
+}
+
+pub fn model_navigation_host_take(mut h: ModelNavigationHost) -> Option<ModelNavigationSelection> {
+    let taken = h.resolved.clone()
+    h.resolved = .None
+    taken
+}
+
+pub fn model_navigation_host_rows(
+    h: ModelNavigationHost,
+    input: ChoiceIndexMenuInput,
+    catalog: Catalog,
+) -> Vec<ChoiceIndexItem> {
+    model_navigation_rows_from_providers(
+        h.providers, h.options.specs, h.meta, input, catalog
+    )
+}
+
+pub fn model_navigation_host_cancel(mut h: ModelNavigationHost, mut c: Connection) {
+    quick_draft_host_refresh_cancel(mut h.refresh, mut c)
+    mnh_cancel_pending(mut h)
+}
+
+pub fn model_navigation_host_dispose(mut h: ModelNavigationHost, mut c: Connection) {
+    mnh_clear_owner_fields(mut h, mut c)
+    h.refresh.host = ""
+    h.refresh.endpoint = ""
+    h.refresh.epoch = 0
+    h.refresh.nonce = ""
+    h.owner = mnh_empty_authority()
+    h.has_owner = false
+}

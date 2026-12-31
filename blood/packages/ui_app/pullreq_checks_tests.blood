@@ -1,0 +1,145 @@
+namespace ui_app
+
+// Access.speak replaces every non-ASCII byte with a question mark.
+// Assert the actual UTF-8 bytes and role the accessibility tree published.
+// UPSTREAM(blood/utf8-speech): review_text reads the committed semantic value for localized checks.
+priv fn review_text(h:poraui.scene.Harness<Model,Msg>,path:str) -> str {
+    let .Some(node)=h.scene.a11y.node(poraui.scene.id(path)) else {return ""}
+    let bytes=h.scene.a11y.curr.name_bytes()
+    let start=node.label_at.to_u64()
+    let end=start+node.label_len.to_u64()
+    if end>bytes.len() {return ""}
+    let text=std.text.from_utf8_slice(bytes[start..end])??""
+    "$text, ${node.role.name()}"
+}
+
+priv fn review_with_checks() -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model=ui_pr_model(.Desktop)?
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,1260.0,true)
+    h.redraw()
+    ui_pr_accept_list(mut h,ui_pr_vlist([ui_pr_summary(1,"Fix the pixel renderer","fix/pixels","2026-07-13T11:00:00.000Z","")]))
+    assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
+    h.redraw()
+    ui_pr_finish_detail(mut h,1,"Fix the pixel renderer","Renders pixels correctly.","fix/pixels",std.text.repeat("a",40))
+    h.model.connection.wall_ms=protocol.timestamp_ms("2026-07-13T12:00:00Z")
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        let .Some(detail)=pr[0].details.take() else {fail .Invalid}
+        detail.checks=[
+            protocol.Check {name:"Typecheck",state:"COMPLETED",conclusion:"SUCCESS",started_at:"2026-07-13T11:25:03Z",completed_at:"2026-07-13T11:25:49Z",workflow_name:"CI",url:"https://ci.example.com/run/1"},
+            protocol.Check {name:"Windows build",state:"IN_PROGRESS",conclusion:"",started_at:"2026-07-13T11:57:55Z",workflow_name:"Build",url:"https://github.com/owner/repo/actions/runs/501/job/9001"},
+            protocol.Check {name:"E2E",state:"COMPLETED",conclusion:"FAILURE"},
+            protocol.Check {name:"Deploy",state:"COMPLETED",conclusion:"CANCELLED"},
+            protocol.Check {name:"Coverage",state:"COMPLETED",conclusion:"SKIPPED"},
+            protocol.Check {name:"Preview",state:"QUEUED",conclusion:""},
+            protocol.Check {name:"Lint",state:"COMPLETED",conclusion:"SUCCESS"}
+        ]
+        pr[0].details=.Some(detail)
+    }
+    h.model.reconcile()
+    move h.model
+}
+
+priv fn review_check_path() -> str {"surface/pullreq/desktop/detail/detail-pane/content/summary-grid/rail/status/checks"}
+
+test "pullreq rail shows friendly statuses, a live elapsed clock, and all checks on request" {
+    let model=provide {std.sys.Host} {review_with_checks()?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,1260.0,true)
+    h.redraw()
+    let path=review_check_path()
+    assert h.speak("$path/heading/summary")=="2 of 7 passed, text"
+    for (i,name) in [(0u64,"Typecheck"),(1u64,"Windows build"),(2u64,"E2E"),(3u64,"Deploy"),(4u64,"Coverage")] {
+        if i<2 {assert h.speak("$path/#$i/check/name/action").contains("Open check $name")}
+        else {assert h.speak("$path/#$i/check/label")=="$name, text"}
+    }
+    for (i,label) in [(0u64,"46s · Passed"),(1u64,"2m 05s · Running"),(2u64,"Failed"),(3u64,"Cancelled"),(4u64,"Skipped")] {
+        assert review_text(h,"$path/#$i/check/status")=="$label, text"
+    }
+    let now=h.model.connection.clock()
+    assert h.model.deadline()==now+1000
+    h.model.tick_reads(now+1000)
+    h.redraw()
+    assert review_text(h,"$path/#1/check/status")=="2m 06s · Running, text"
+    assert h.model.connection.take().is_none()
+    assert h.find("$path/#5/check/label").is_none() && h.speak("$path/expand/action").contains("Show 2 more")
+    assert h.click("$path/expand/action")
+    h.redraw()
+    assert h.speak("$path/#5/check/label")=="Preview, text" && h.speak("$path/#6/check/label")=="Lint, text"
+    assert h.speak("$path/expand/action").contains("Show fewer") && h.click("$path/expand/action")
+    h.redraw()
+    assert h.find("$path/#5/check/label").is_none()
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        let .Some(five)=pr[0].details.take() else {assert false;return}
+        let _=five.checks.try_remove(6)
+        let _=five.checks.try_remove(5)
+        pr[0].details=.Some(five)
+    }
+    h.redraw()
+    assert h.find("$path/expand/action").is_none() && h.find("$path/#4/check/label").is_some()
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        let .Some(empty)=pr[0].details.take() else {assert false;return}
+        empty.checks.clear()
+        pr[0].details=.Some(empty)
+    }
+    h.model.reconcile()
+    h.redraw()
+    assert h.find(path).is_none() && h.model.deadline()==0
+}
+
+test "pullreq rail opens one external check link and routes an Actions job to the reviewed project" {
+    let model=provide {std.sys.Host} {review_with_checks()?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,1260.0,true)
+    let path=review_check_path()
+    h.redraw()
+    assert h.speak("$path/#0/check/name/action").contains("Open check Typecheck")
+    assert h.click("$path/#0/check/name/action")
+    assert h.model.take_external_url()=="https://ci.example.com/run/1" && h.model.take_external_url().is_empty()
+    assert h.model.pullreq.view().open && h.find("$path/#0/run").is_none()
+    let generation=h.model.pullreq.view().detail_generation
+    for target in ["https://ci.example.com/forged","javascript:void(0)","https://user@ci.example.com/run/1"] {
+        h.model.pullreq_action(.OpenCheck {index:0,generation,target:target.clone(),in_app:false})
+        assert h.model.take_external_url().is_empty()
+    }
+    assert h.click("$path/#0/check/name/action")
+    h.model.pullreq_action(.Tab {tab:.Timeline})
+    assert h.model.take_external_url().is_empty() && h.model.deadline()==0
+    h.model.pullreq_action(.Tab {tab:.Summary})
+    h.redraw()
+    let project=h.model.pullreq.view().detail_project.clone()
+    assert !project.is_empty()
+    h.model.selected_project="unrelated-project"
+    assert h.speak("$path/#1/run/action").contains("Open run in GitHub Actions")
+    assert h.click("$path/#1/run/action")
+    assert !h.model.pullreq.view().open && h.model.gh_actions.open
+    assert h.model.gh_actions.project==project && h.model.gh_actions.selected_run==501
+    assert h.model.take_external_url().is_empty() && h.model.pullreq.view().check_due==0
+}
+
+test "pullreq changes keep every line addressable after the first page and fence delayed controls" {
+    let model=provide {std.sys.Host} {review_with_checks()?}
+    model.pullreq_action(.Tab {tab:.Changes})
+    let patch="diff --git a/new b/new\n--- a/new\n+++ b/new\n@@ -0,0 +1,451 @@\n"
+    for i in 0..451u64 {patch.push("+line $i\n")}
+    {
+        let pr = model.pullreq.view_of_mut()
+        pr[0].patch=state.Patch.parse("",false,move patch)?
+    }
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,1260.0,true)
+    h.redraw()
+    let last=h.model.pullreq.view().patch.doc.lines.len()-1
+    assert last>400 && h.model.pullreq.view().patch.doc.lines[last].text=="+line 450"
+    let path="surface/pullreq/desktop/detail/detail-pane/content/changes/diff-lines"
+    assert h.find("$path/continue/action").is_some() && h.find("$path/#$last/line/source").is_none()
+    let version=h.model.pullreq.view().detail_generation
+    h.model.pullreq_action(.Reveal {section:.Diff,generation:version+1})
+    assert h.model.pullreq.view().limits.diff==400
+    h.model.pullreq_action(.Reveal {section:.Diff,generation:version})
+    h.redraw()
+    assert h.find("$path/continue/action").is_none()
+    assert h.find("$path/#$last/line/source").is_some()
+    assert h.model.pullreq.view().patch.doc.lines[last].after=="451"
+    assert h.model.connection.take().is_none()
+}

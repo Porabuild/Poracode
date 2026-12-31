@@ -1,0 +1,132 @@
+namespace ui_app
+
+priv fn list_head(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, show_title: bool) {
+    let p = s.pullreq.view()
+    if show_title && !small {
+        let title=std.text.upper(s.catalog.text("Pull requests").to_owned())
+        let title_w=std.f32.min(188.0,std.f32.max(114.4,v.measure_text(title,ui.Font {size_pt:12.0,face:ui.FACE_SEMIBOLD})+4.0))
+        v.row("head",ui.Box {h:.Fixed(32.0),align:.Center,gap:6.0,pad:ui.Insets {
+            left:if s.surface==.Desktop {86.0} else {8.0},top:if s.surface==.Desktop {6.0} else {0.0}
+        }}) {mut v=>
+            poraui.text(mut v,"title",title,t,poraui.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fixed(title_w),muted:true})
+            let control=ActionStyle {width:24.0,height:24.0,center:true,label:false,glyph:14.0,inset:0.0,muted:true}
+            action(mut v,"sort",s.catalog.text("Sort pull requests"),"",t,ActionStyle {icon:.Some(.ArrowUpDown),..control},
+                .PullRequests(.OpenMenu {menu:"sort"}))
+            action(mut v,"refresh",s.catalog.text("Refresh"),"",t,ActionStyle {icon:.Some(.RefreshCw),disabled:p.loading,..control},
+                .PullRequests(.RefreshList))
+        }
+    }
+    let count = protocol.filter_badge_count(p.list_state, p.filters)
+    let summary = protocol.PrListState.label(p.list_state)
+    let summary_text = s.catalog.text(match summary {
+        "Open pull requests" => "Open pull requests"
+        "Closed" => "Closed"
+        "Merged pull requests" => "Merged pull requests"
+        _ => "All pull requests"
+    })
+    let count_text = if count == 1 { s.catalog.text("1 filter").to_owned() } else { "${count} filters" }
+    let filter_label = if count > 0 { "$summary_text · $count_text" } else { summary_text.to_owned() }
+    if !small {
+        v.col("controls", ui.Box { gap: 4.0, pad: ui.Insets { left: 8.0, right: 9.0, bottom: 0.0 } }) { mut v =>
+            action(mut v, "filter", filter_label.clone(), filter_label.clone(), t, ActionStyle {
+                icon: .Some(.ListFilter), trailing: .Some(.ChevronsUpDown), height:32.0,size:12.0,glyph:16.0,muted:count==0,face:ui.FACE_REGULAR
+            }, .PullRequests(.OpenMenu { menu: "filter" }))
+            search_box(s, mut v, t, false)
+        }
+    } else if p.search_open || !p.query.is_empty() || p.reference_miss {
+        v.col("searchbar", ui.Box { gap: 2.0, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 4.0 } }) { mut v =>
+            search_box(s, mut v, t, true)
+            action(mut v, "close-search", s.catalog.text("Close search"), "", t, ActionStyle {
+                icon: .Some(.X), label: false, center: true, width: 32.0, height: 28.0, muted: true
+            }, .PullRequests(.CloseSearch))
+        }
+    }
+    if p.reference_miss {
+        poraui.text(mut v, "miss", s.catalog.text("That pull request is not in this list. Try another state filter."), t,
+            poraui.Text { size: 11.0, muted: true, width: .Fill })
+    }
+}
+
+priv fn search_box(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let _ = small
+    let label = s.catalog.text("Search or paste a pull request link")
+    let hint = s.catalog.text("Search or paste a PR link")
+    app_search(s,mut v,"search",label,s.pullreq.view().query,t,poraui.Input {size:.Sm},hint) {move edit=>.QueryField {field:.PullRequests,edit:move edit}}
+    let search_id = v.scope_id().child("search")
+    if t.field_border_width > 0.0 && v.decl.find(search_id) is .Some(index) {
+        let i = index.to_u64()
+        let base = control_ground(mut v, t.background)
+        let field = css_over(base, t.field)
+        let style = v.decl.styles[v.decl.style[i].to_u64()]
+        style.border = .Some(poraui.ink(css_over(field, t.field_border)))
+        style.border_w = t.field_border_width
+        v.decl.style[i] = v.decl.intern_style(index, style)
+    }
+    v.key(.Enter,ui.Mods {},.PullRequests(.SubmitSearch))
+}
+
+priv fn list_body(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
+    let p = s.pullreq.view()
+    let visible = protocol.filter_sort_entries(p.entries, p.query, p.filters, p.sort)
+    let stacks = protocol.stack_positions(p.entries)
+    let groups = protocol.group_entries(visible)
+    let repos: Vec<str> = []
+    for entry in p.entries {
+        if !repos.contains(entry.summary.repository) { repos.push(entry.summary.repository.clone()) }
+    }
+    let show_repo = repos.len() > 1
+    v.col("entries", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+        for i in 0..p.failures.len() {
+            let item = p.failures[i]
+            v.col_at("failure", i, ui.Box { gap: 1.0, pad: ui.Insets.xy(10.0, 4.0) }) { mut v =>
+                let text = s.catalog.text("Could not load pull requests for {project}.").to_owned().replace("{project}", item.project_name)
+                poraui.text(mut v, "title", text, t, poraui.Text { size: 11.0, color: .Some(t.danger), width: .Fill })
+                poraui.text(mut v, "message", item.message, t, poraui.Text { size: 10.5, muted: true, width: .Fill })
+            }
+        }
+        let sections = [("authored", "Authored by me", groups.authored), ("reviewing", "Needs my review", groups.reviewing), ("others", "Others", groups.others)]
+        let section_index = 0u64
+        for (group_id, group_title, group_entries) in sections {
+            if group_entries.is_empty() { continue }
+            let collapsed = p.collapsed.contains(group_id)
+            v.col_at("section", section_index, ui.Box { gap: 1.0 }) { mut v =>
+                let label = s.catalog.text(group_title)
+                let full = "$label ${group_entries.len()}"
+                action(mut v, "toggle", label, full, t, ActionStyle {
+                    icon: .Some(if collapsed { .ChevronRight } else { .ChevronDown })
+                    height: if small { 36.0 } else { 28.0 }, size: 11.0, glyph: 13.0, muted: true
+                    face: ui.FACE_SEMIBOLD
+                }, .PullRequests(.ToggleGroup { group: group_id.clone() }))
+                if !collapsed {
+                    for j in 0..group_entries.len() {
+                        let entry = group_entries[j]
+                        let key = protocol.entry_key(entry)
+                        let stack = protocol.stack_position(stacks, key)
+                        pr_row(s, mut v, entry, j, p.selected_key == key, show_repo, stack, small, t)
+                    }
+                }
+            }
+            section_index += 1
+        }
+        if section_index == 0 {
+            if p.loading && p.loading_rows {
+                poraui.text(mut v, "loading", s.catalog.text("Loading pull requests"), t,
+                    poraui.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
+            } else {
+                let has_projects = s.connection.workspace.projects.any { project => project.id != "__lightcode_home__" && !protocol.parse_project_disabled(project.raw) }
+                let message = if p.projects.is_empty() {
+                    if has_projects { "No reachable projects in this workspace." } else { "Add a project to see pull requests." }
+                } else if p.entries.is_empty() && !p.failures.is_empty() { "Could not load pull requests." }
+                else if p.entries.is_empty() && p.failures.is_empty() { "No pull requests found." }
+                else { "No matching pull requests." }
+                v.col("empty", ui.Box { align:.Center,gap:13.0,pad:ui.Insets {top:if small {40.0} else {38.0}} }) { mut v =>
+                    draw_icon(mut v, "icon", .GitPullRequest, 24.0, t.muted, "")
+                    poraui.text(mut v, "text", s.catalog.text(message), t, poraui.Text { size:12.0,face:ui.FACE_MEDIUM,line_height:16.0,width:.Fill,align:.Center })
+                }
+            }
+        } else if p.loading && p.loading_rows && visible.len() > 0 {
+            poraui.text(mut v, "more-loading", s.catalog.text("Loading pull requests"), t,
+                poraui.Text { size: 11.0, muted: true, width: .Fill, align: .Center })
+        }
+    }
+}

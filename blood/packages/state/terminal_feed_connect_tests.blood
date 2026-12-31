@@ -1,0 +1,98 @@
+namespace state
+
+priv fn terminal_feed_caps_v1() -> protocol.TerminalFeedCapabilities {
+    protocol.TerminalFeedCapabilities { cursor_sync: 1 }
+}
+
+priv fn terminal_feed_caps_v2() -> protocol.TerminalFeedCapabilities {
+    protocol.TerminalFeedCapabilities { cursor_sync: 2, terminal_input: true }
+}
+
+test "terminal-feed-handshake: bounds reconnect reads by the socket connect deadline" {
+    let h = terminal_feed_handshake(false, protocol.TerminalFeedCapabilities {})
+    assert h.needs_environment && !h.reuse_initial
+    assert h.ticket_timeout_ms() == 15000
+    assert h.environment_timeout_ms() == 15000
+    assert h.result().is_none()
+    assert h.supply_ticket("ticket-one")
+    assert h.result().is_none()
+    assert h.supply_environment(terminal_feed_caps_v1())
+    let .Some(prepared) = h.result() else { assert false; return }
+    assert prepared.ticket == "ticket-one" && prepared.capabilities.cursor_sync == 1
+    assert !h.supply_environment(terminal_feed_caps_v2())
+    assert !h.supply_ticket("ticket-two")
+}
+
+test "terminal-feed-handshake: reuses a freshly fetched initial descriptor without a duplicate read" {
+    let h = terminal_feed_handshake(true, terminal_feed_caps_v1())
+    assert !h.needs_environment && h.reuse_initial
+    assert h.environment_timeout_ms() == 0
+    assert h.ticket_timeout_ms() == 15000
+    assert h.supply_environment(terminal_feed_caps_v2()) == false
+    assert h.result().is_none()
+    assert h.supply_ticket("ticket-initial")
+    let .Some(prepared) = h.result() else { assert false; return }
+    assert prepared.ticket == "ticket-initial" && prepared.capabilities.cursor_sync == 1
+}
+
+test "terminal-feed-handshake: fetches capabilities alongside the ticket and drops support after downgrade" {
+    let h = terminal_feed_handshake(false, terminal_feed_caps_v2())
+    assert h.needs_environment && h.ticket_timeout_ms() == 15000 && h.environment_timeout_ms() == 15000
+    assert h.supply_ticket("new-ticket")
+    assert h.result().is_none()
+    assert h.supply_environment(protocol.TerminalFeedCapabilities {})
+    let .Some(prepared) = h.result() else { assert false; return }
+    assert prepared.ticket == "new-ticket"
+    assert prepared.capabilities.cursor_sync == 0 && !prepared.capabilities.terminal_input
+    let h2 = terminal_feed_handshake(false, protocol.TerminalFeedCapabilities {})
+    assert h2.supply_environment(protocol.TerminalFeedCapabilities { cursor_sync: 2, terminal_input: true })
+    assert h2.supply_ticket("ticket-two")
+    let .Some(prepared2) = h2.result() else { assert false; return }
+    assert prepared2.capabilities.cursor_sync == 2
+}
+
+test "terminal-feed-connections: reuses a sender and rejects writes once that socket is stale" {
+    let c = TerminalFeedConnections.new()
+    assert c.remember("host", 11, terminal_feed_caps_v1())
+    assert c.activate("host", 11).installed
+    let first = c.activate("host", 11)
+    let second = c.activate("host", 11)
+    assert first.installed && second.installed && first.sender == second.sender && first.sender > 0
+    let sent: Vec<str> = []
+    if c.send("host", 11, "{\"type\":\"terminal-watch\",\"id\":\"shell\"}") is .Some(msg) {
+        sent.push(msg.payload)
+    }
+    c.mark_stale("host", 11)
+    assert c.send("host", 11, "{\"type\":\"terminal-watch\",\"id\":\"shell\"}").is_none()
+    assert sent.len() == 1
+}
+
+test "terminal-feed-connections: waits for socket open and rejects connecting or closing writes" {
+    let c = TerminalFeedConnections.new()
+    assert c.remember("host", 12, terminal_feed_caps_v2())
+    c.set_state("host", 12, 0)
+    assert !c.activate("host", 12).installed
+    assert c.send("host", 12, "watch").is_none()
+    c.set_state("host", 12, 1)
+    let install = c.activate("host", 12)
+    assert install.installed && install.capabilities.cursor_sync == 2
+    assert c.send("host", 12, "watch").is_some()
+    c.set_state("host", 12, 2)
+    assert c.send("host", 12, "watch").is_none()
+    assert !c.activate("host", 12).installed
+    assert c.supports_input("host", 12)
+    let input = c.send_input("host", 12, "shell", "ls\r")
+    assert input.is_none()
+    c.set_state("host", 12, 1)
+    let live = c.send_input("host", 12, "shell", "ls\r")
+    assert live is .Some(msg) && msg.payload == "{\"type\":\"terminal-input\",\"id\":\"shell\",\"data\":\"ls\\r\"}"
+    let plain = TerminalFeedConnections.new()
+    assert plain.remember("host", 13, terminal_feed_caps_v1())
+    assert plain.activate("host", 13).installed
+    assert plain.send_input("host", 13, "shell", "x").is_none() && !plain.supports_input("host", 13)
+    assert plain.send("host", 13, "watch").is_some()
+    plain.set_has_send("host", 13, false)
+    assert plain.send("host", 13, "watch").is_none()
+    assert plain.forget("host", 13) && !plain.forget("host", 13)
+    assert plain.send("host", 13, "watch").is_none()
+}

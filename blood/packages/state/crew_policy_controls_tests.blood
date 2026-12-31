@@ -1,0 +1,145 @@
+namespace state
+
+priv fn cp_ctrl_roster() -> CrewPolicyRoster {
+    let roles: Vec<protocol.CrewPolicyRole> = [
+        protocol.CrewPolicyRole {
+            id:"reviewer", label:"Reviewer",
+            selection: protocol.CrewPolicySelection { agent_kind:"second", model:"m-2", effort:.Some("low") }
+        }
+    ]
+    CrewPolicyRoster {
+        binding: protocol.CrewPolicyBinding { version:1, policy:"crew-only", roles },
+        lead: protocol.CrewPolicySelection { agent_kind:"sample", model:"m-main", effort:.Some("high") }
+    }
+}
+
+priv fn cp_ctrl_provider() -> CrewPolicyControl {
+    CrewPolicyControl { kind:.ProviderModel, value:"provider" }
+}
+
+priv fn cp_ctrl_effort() -> CrewPolicyControl {
+    CrewPolicyControl { kind:.EffortContext, value:"effort" }
+}
+
+priv fn cp_ctrl_fast() -> CrewPolicyControl {
+    CrewPolicyControl { kind:.Toggle, label:"Fast", is_selected:false, icon_only:true }
+}
+
+priv fn cp_ctrl_plan() -> CrewPolicyControl {
+    CrewPolicyControl { kind:.Toggle, label:"Plan", value:"plan", is_selected:true }
+}
+
+priv fn cp_ctrl_family_caps() -> str {
+    r#"{"models":[{"id":"pair-a","label":"Pair A"},{"id":"pair-a-fast","label":"Pair A Fast"},{"id":"hole-a","label":"Hole A"}],"efforts":[],"modelEfforts":{},"fastModels":[],"modelFamilies":[{"model":"pair-a","label":"Pair","bindings":{"effort":"config","fast":"model"},"selectors":[{"id":"mode","labelKey":"modelSelection.lead","options":[{"id":"only","label":"Only"}]}],"members":[{"model":"pair-a","selections":{"mode":"only"},"fast":false},{"model":"pair-a-fast","selections":{"mode":"only"},"fast":true}]},{"model":"hole-a","label":"Hole","bindings":{"effort":"config","fast":"model"},"selectors":[{"id":"mode","labelKey":"modelSelection.lead","options":[{"id":"only","label":"Only"}]}],"members":[{"model":"hole-a","selections":{"mode":"only"},"fast":false}]}]}"#
+}
+
+priv fn cp_ctrl_crew_control(controls: Vec<CrewPolicyControl>) -> CrewPolicyControl {
+    for control in controls {
+        if control.kind is .Crew { return control.clone() }
+    }
+    CrewPolicyControl {}
+}
+
+test "crew controls add the crew library section to the provider picker" {
+    let section = CrewPolicyCrewSection { entries:[], can_create:true }
+    let controls = crew_policy_apply_controls([cp_ctrl_provider()], section, .None, .None)
+    assert controls.len() == 1 && controls[0].kind is .ProviderModel
+    assert controls[0].crew_section is .Some(attached) && attached.can_create
+}
+
+test "crew controls keep Fast when no crew roster is active" {
+    let controls = crew_policy_apply_controls(
+        [cp_ctrl_provider(), cp_ctrl_effort(), cp_ctrl_fast()],
+        CrewPolicyCrewSection { can_create:true }, .None, .None)
+    assert crew_policy_control_kinds(controls) == ["provider-model", "effort-context", "toggle:Fast"]
+}
+
+test "crew controls remove Fast and replace the effort carrier with one crew control" {
+    let input: Vec<CrewPolicyControl> = [cp_ctrl_provider(), cp_ctrl_effort(), cp_ctrl_fast(), cp_ctrl_plan()]
+    let section = CrewPolicyCrewSection { can_create:true }
+    let controls = crew_policy_apply_controls(input, section, .Some(cp_ctrl_roster()), .None)
+    assert crew_policy_control_kinds(controls) == ["provider-model", "crew", "toggle:Plan"]
+    let crew_count = 0u64
+    for control in controls.clone() { if control.kind is .Crew { crew_count += 1 } }
+    assert crew_count == 1
+    assert controls[0].kind is .ProviderModel && controls[0].crew_section is .Some(attached) && attached.can_create
+    assert controls[2].kind is .Toggle && controls[2].label == "Plan" && controls[2].value == "plan" && controls[2].is_selected
+    assert input.len() == 4 && input[0].crew_section is .None
+}
+
+test "crew controls place the crew control after the provider picker when there is no effort carrier" {
+    let controls = crew_policy_apply_controls(
+        [cp_ctrl_provider(), cp_ctrl_fast(), cp_ctrl_plan()],
+        CrewPolicyCrewSection { can_create:true }, .Some(cp_ctrl_roster()), .None)
+    assert crew_policy_control_kinds(controls) == ["provider-model", "crew", "toggle:Plan"]
+}
+
+test "crew controls append the crew control when the provider picker is absent" {
+    let controls = crew_policy_apply_controls(
+        [cp_ctrl_fast(), cp_ctrl_plan()],
+        CrewPolicyCrewSection { can_create:true }, .Some(cp_ctrl_roster()), .None)
+    assert crew_policy_control_kinds(controls) == ["toggle:Plan", "crew"]
+    let crew_count = 0u64
+    for control in controls { if control.kind is .Crew { crew_count += 1 } }
+    assert crew_count == 1
+}
+
+test "crew controls retain the exact original Fast descriptor on the crew model" {
+    let fast = CrewPolicyControl {
+        kind:.Toggle, label:"Fast", is_selected:true, icon_only:true,
+        fast_actions:[CrewPolicyFastAction { value:true, fast:.Some(true) }]
+    }
+    let controls = crew_policy_apply_controls(
+        [cp_ctrl_provider(), cp_ctrl_effort(), fast],
+        CrewPolicyCrewSection { can_create:true }, .Some(cp_ctrl_roster()), .None)
+    let crew = cp_ctrl_crew_control(controls)
+    let .Some(model) = crew.roster else { assert false; return }
+    let .Some(captured) = model.lead_fast_control else { assert false; return }
+    assert captured.kind is .Toggle && captured.label == "Fast" && captured.is_selected
+    assert captured.fast_actions.len() == 1 && captured.fast_actions[0].value
+    assert captured.fast_actions[0].fast == .Some(true)
+}
+
+test "crew controls keep the GUI family Fast descriptor and its canonical edit after the crew transform" {
+    let caps = cp_ctrl_family_caps()
+    let raw_fast = crew_policy_fast_control(caps, "pair-a", .Some(false), "")
+    assert raw_fast.kind is .Toggle && raw_fast.label == "Fast" && !raw_fast.is_selected
+    let controls = crew_policy_apply_controls(
+        [cp_ctrl_provider(), raw_fast.clone()],
+        CrewPolicyCrewSection { can_create:true }, .Some(cp_ctrl_roster()), .None)
+    let kinds = crew_policy_control_kinds(controls)
+    assert !kinds.contains("toggle:Fast")
+    let crew = cp_ctrl_crew_control(controls)
+    let .Some(model) = crew.roster else { assert false; return }
+    let .Some(captured) = model.lead_fast_control else { assert false; return }
+    assert captured.kind is .Toggle && captured.label == "Fast" && !captured.is_selected
+    let patch = crew_policy_fast_toggle_edit(captured, true)
+    let .Some(applied) = patch else { assert false; return }
+    assert applied.model == .Some("pair-a-fast") && applied.fast == .Some(false)
+    assert applied.effort is .None && applied.origin == "family-resolved"
+}
+
+test "crew controls report encoded Fast from the descriptor even when the saved carrier is false" {
+    let raw_fast = crew_policy_fast_control(cp_ctrl_family_caps(), "pair-a-fast", .Some(false), "")
+    assert raw_fast.kind is .Toggle && raw_fast.is_selected
+    let controls = crew_policy_apply_controls(
+        [cp_ctrl_provider(), raw_fast],
+        CrewPolicyCrewSection { can_create:true }, .Some(cp_ctrl_roster()), .None)
+    let crew = cp_ctrl_crew_control(controls)
+    let .Some(model) = crew.roster else { assert false; return }
+    let .Some(captured) = model.lead_fast_control else { assert false; return }
+    assert captured.is_selected
+}
+
+test "crew controls capture an unavailable Fast descriptor without adding a toolbar toggle" {
+    let raw_fast = crew_policy_fast_control(cp_ctrl_family_caps(), "hole-a", .Some(false), "")
+    assert raw_fast.kind is .Toggle && !raw_fast.is_selected && !raw_fast.disabled_reason.is_empty()
+    let controls = crew_policy_apply_controls(
+        [cp_ctrl_provider(), raw_fast.clone()],
+        CrewPolicyCrewSection { can_create:true }, .Some(cp_ctrl_roster()), .None)
+    assert !crew_policy_control_kinds(controls).contains("toggle:Fast")
+    let crew = cp_ctrl_crew_control(controls)
+    let .Some(model) = crew.roster else { assert false; return }
+    let .Some(captured) = model.lead_fast_control else { assert false; return }
+    assert captured.kind is .Toggle && !captured.is_selected && captured.disabled_reason == raw_fast.disabled_reason
+}

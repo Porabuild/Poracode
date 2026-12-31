@@ -1,0 +1,214 @@
+namespace state
+
+/// Deadline windows for one live-voice attempt (milliseconds).
+pub const CALL_MEDIA_ICE_TIMEOUT_MS: u64 = 8000
+pub const CALL_MEDIA_CONNECT_TIMEOUT_MS: u64 = 40000
+pub const CALL_MEDIA_DISCONNECTED_TIMEOUT_MS: u64 = 8000
+
+@derive(Copy, Eq)
+pub enum CallMediaPhase { Idle, Connecting, Connected }
+
+@derive(Copy, Eq)
+pub enum CallMediaFailure { NoFailure, Microphone, Handoff, ConnectionFailed, ConnectionTimeout, Unavailable, Voice }
+
+@derive(Copy, Eq)
+pub enum CallMediaStage { Idle, AwaitRelease, AwaitMicrophone, AwaitPrepare, AwaitOffer, AwaitLocalDescription, AwaitIce, AwaitAnswer, AwaitRemoteDescription, Negotiating }
+
+@derive(Copy, Eq)
+pub enum CallMediaIceOutcome { Idle, Pending, Complete, Cancelled, Timeout }
+
+/// Exact connection identity captured when a voice attempt is created.
+/// Host RPCs and receipts stay fenced to all four fields.
+pub struct CallMediaAuthority {
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+}
+
+/// Snapshot the selected connection identity for one attempt.
+pub fn call_media_authority(c: Connection) -> CallMediaAuthority {
+    CallMediaAuthority { host: c.host_id.clone(), client: c.nonce.clone(), endpoint: c.endpoint.clone(), epoch: c.epoch }
+}
+
+/// True when host, client nonce, and endpoint identity are all present.
+pub fn call_media_authority_complete(a: CallMediaAuthority) -> bool {
+    !a.host.is_empty() && !a.client.is_empty() && !a.endpoint.is_empty()
+}
+
+/// True only for the exact host, client, endpoint, and epoch tuple.
+pub fn call_media_authority_matches(a: CallMediaAuthority, c: Connection) -> bool {
+    call_media_authority_complete(a) && a.host == c.host_id && a.client == c.nonce &&
+        a.endpoint == c.endpoint && a.epoch == c.epoch
+}
+
+/// Same authenticated channel ignoring the recovery epoch.
+pub fn call_media_authority_channel_matches(a: CallMediaAuthority, c: Connection) -> bool {
+    call_media_authority_complete(a) && a.host == c.host_id && a.client == c.nonce &&
+        a.endpoint == c.endpoint
+}
+
+/// Inputs for one user-initiated live-voice attempt. `scope_id` defaults to
+/// `thread_id` for an existing thread and identifies a draft during handoff.
+pub struct CallMediaStart {
+    pub thread_id: str = ""
+    pub scope_id: str = ""
+    pub connection_id: str = ""
+    pub config: str = ""
+    pub data_channel: str = ""
+    pub microphone_device_id: str = ""
+    pub view_id: u64 = 0
+    pub thread_exists: bool = false
+    pub prepare: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum CallMediaVoiceKind { Closed, Error, Transcript }
+
+/// Supervisor notifications routed by opaque thread and connection ids.
+/// Transcripts stream through the chat timeline and do not mutate voice state.
+pub enum CallMediaSupervisorEvent {
+    ThreadExited { thread_id: str }
+    ThreadReset { thread_id: str }
+    Voice { thread_id: str, connection_id: str, kind: CallMediaVoiceKind, message: str }
+}
+
+@derive(Copy, Eq)
+pub enum CallMediaPeerState { New, Connecting, Connected, Disconnected, Failed, Closed }
+
+@derive(Copy, Eq)
+pub enum CallMediaChannelEvent { Closed, Error }
+
+/// Explicit platform work emitted by the live-voice policy. Intents are
+/// queued in execution order. Request ids, handles, peer ids, and playback ids
+/// are opaque correlation tokens owned by the adapter.
+pub enum CallMediaIntent {
+    RequestMicrophone { request_id: str, thread_id: str, scope_id: str, connection_id: str, device_id: str, echo_cancellation: bool, noise_suppression: bool, auto_gain_control: bool }
+    ReleaseMicrophone { thread_id: str, connection_id: str, handle: str }
+    SetMicrophoneEnabled { thread_id: str, connection_id: str, handle: str, enabled: bool }
+    PrepareThread { request_id: str, thread_id: str, scope_id: str }
+    CreatePeer { peer_id: str, thread_id: str, connection_id: str }
+    CreatePlayback { playback_id: str, autoplay: bool, muted: bool }
+    AddMediaTrack { peer_id: str, handle: str }
+    CreateDataChannel { peer_id: str, label: str }
+    CreateOffer { request_id: str, peer_id: str }
+    SetLocalDescription { request_id: str, peer_id: str, sdp: str }
+    GatherIce { request_id: str, peer_id: str }
+    AbortIce { peer_id: str }
+    SetRemoteDescription { request_id: str, peer_id: str, sdp: str }
+    PlayPlayback { request_id: str, playback_id: str, stream_id: str }
+    SetPlaybackMuted { playback_id: str, muted: bool }
+    ClosePeer { peer_id: str }
+    ReleasePlayback { playback_id: str }
+}
+
+/// One internal attempt. Local media handles and signal descriptions are
+/// cleared as soon as they are no longer needed and are never logged.
+pub struct CallMediaSession {
+    pub thread_id: str = ""
+    pub scope_id: str = ""
+    pub connection_id: str = ""
+    pub authority: CallMediaAuthority = CallMediaAuthority {}
+    pub config: str = ""
+    pub data_channel: str = ""
+    pub microphone_device_id: str = ""
+    pub view_id: u64 = 0
+    pub thread_exists: bool = false
+    pub prepare: bool = false
+    pub stage: CallMediaStage = .Idle
+    pub media_request: str = ""
+    pub media_handle: str = ""
+    pub prepare_request: str = ""
+    pub peer_id: str = ""
+    pub playback_id: str = ""
+    pub offer_request: str = ""
+    pub local_request: str = ""
+    pub ice_request: str = ""
+    pub remote_request: str = ""
+    pub playback_request: str = ""
+    pub offer_sdp: str = ""
+    pub connect_token: u64 = 0
+    pub requested: bool = false
+    pub disconnect_attempted: bool = false
+    pub ice: CallMediaIce = CallMediaIce {}
+    pub connect_deadline_ms: u64 = 0
+    pub disconnected_deadline_ms: u64 = 0
+}
+
+/// One in-flight disconnect barrier entry bound to the issuing authority.
+pub struct CallMediaRelease {
+    pub token: u64 = 0
+    pub authority: CallMediaAuthority = CallMediaAuthority {}
+}
+
+/// A cancelled microphone request whose late platform reply must release its
+/// stream handle without creating any thread or signaling work.
+pub struct CallMediaAbandoned {
+    pub request_id: str = ""
+    pub thread_id: str = ""
+    pub connection_id: str = ""
+}
+
+/// Portable live-voice policy and published view state. No pixels, devices,
+/// sockets, or host traffic are created outside the typed intent queue and the
+/// provided `state.Connection`.
+pub struct CallMediaState {
+    pub thread_id: str = ""
+    pub scope_id: str = ""
+    pub phase: CallMediaPhase = .Idle
+    pub muted: bool = false
+    pub speaker_muted: bool = false
+    pub failure: CallMediaFailure = .NoFailure
+    pub failure_tag: str = ""
+    pub failure_serial: u64 = 0
+    pub now_ms: u64 = 0
+    pub revision: u64 = 0
+    pub intents: Vec<CallMediaIntent> = []
+    priv current: Option<CallMediaSession> = .None
+    priv releases: Vec<CallMediaRelease> = []
+    priv abandoned: Vec<CallMediaAbandoned> = []
+    priv serial: u64 = 0
+    priv generation: u64 = 0
+}
+
+/// An idle live-voice controller with no media or owner.
+pub fn CallMediaState.new() -> CallMediaState { CallMediaState {} }
+
+/// Remove and return the oldest pending platform or handoff intent.
+pub fn CallMediaState.take_intent(mut s: CallMediaState) -> Option<CallMediaIntent> {
+    if s.intents.is_empty() { return .None }
+    let .Some(item) = s.intents.try_remove(0) else { return .None }
+    .Some(move item)
+}
+
+/// Drain every pending intent in execution order.
+pub fn CallMediaState.take_intents(mut s: CallMediaState) -> Vec<CallMediaIntent> {
+    std.mem.replace(mut s.intents, [])
+}
+
+/// True when the current voice owner matches either the thread id or draft
+/// scope. Empty scope ids match nothing.
+pub fn CallMediaState.owns_scope(s: CallMediaState, scope_id: str) -> bool {
+    if s.phase == .Idle || scope_id.is_empty() { return false }
+    s.thread_id == scope_id || s.scope_id == scope_id
+}
+
+/// True while a voice attempt is published as connecting or connected.
+pub fn CallMediaState.active(s: CallMediaState) -> bool { s.phase != .Idle }
+
+/// Exact shared message id for generic failures; empty when the UI should use
+/// the platform error tag or voice message in `failure_tag`.
+pub fn CallMediaState.failure_key(s: CallMediaState) -> str {
+    match s.failure {
+        .ConnectionFailed => "voice.connectionFailed"
+        .ConnectionTimeout => "voice.connectionTimeout"
+        .Unavailable => "voice.unavailable"
+        _ => ""
+    }
+}
+
+/// Saturating deadline arithmetic for explicit logical clocks.
+priv fn call_media_deadline(now_ms: u64, delta_ms: u64) -> u64 {
+    if now_ms > std.u64.MAX - delta_ms { return std.u64.MAX }
+    now_ms + delta_ms
+}

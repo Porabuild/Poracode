@@ -1,0 +1,223 @@
+namespace state
+
+priv fn qdr_connection(host: str, epoch: u64, nonce: str) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(source)
+    c.phase = .Live
+    c.host_id = host.clone()
+    c.epoch = epoch
+    c.nonce = nonce.clone()
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    move c
+}
+
+priv fn qdr_agent_json(kind: str, installed: bool) -> str {
+    let flag = if installed { "true" } else { "false" }
+    "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(kind)},\"installed\":$flag,\"authState\":\"authenticated\",\"envKind\":\"windows\",\"capabilities\":{\"models\":[{\"id\":\"fixture-model\",\"label\":\"Fixture\"}],\"efforts\":[],\"modelEfforts\":{\"fixture-model\":[]},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"settingDefs\":[]}}"
+}
+
+priv fn qdr_response(windows: str, wsl: str) -> str {
+    let w = if windows.is_empty() { "[]" } else { windows.clone() }
+    let s = if wsl.is_empty() { "[]" } else { wsl.clone() }
+    "{\"windows\":${w},\"wsl\":${s},\"updatedAt\":\"2026-11-04T00:00:00Z\"}"
+}
+
+priv fn qdr_agent(kind: str, installed: bool) -> Agent fails { std.json.Bad, protocol.Rejection } {
+    let raw = qdr_agent_json(kind, installed)
+    agent(std.json.Cursor.new(raw))?
+}
+
+test "quick draft host refresh issues scoped agent-statuses request consumes receipt and applies pools" {
+    let c = provide { std.sys.Host } { qdr_connection("host-1", 7, "client-a")? }
+    let r = QuickDraftHostRefresh {}
+    let agents = QuickDraftHostAgents {}
+    assert r.host.is_empty() && r.token == 0
+    assert quick_draft_host_refresh_request(mut r, mut c, agents)
+    assert r.host == "host-1" && r.epoch == 7 && r.nonce == "client-a"
+    assert r.token != 0 && r.generation == 1 && r.pending_generation == 1
+    assert !r.failed && r.last_error.is_empty()
+    assert c.permits("agent-statuses")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "agent-statuses" && req.method == "GET" && req.path == "/api/agent-statuses"
+    assert req.body.is_empty()
+    assert c.take().is_none()
+    let response = qdr_response("[${qdr_agent_json("sample", true)}]", "")
+    assert c.accept(req, 200, response, "")
+    assert quick_draft_host_refresh_update(mut r, mut c, mut agents)
+    assert r.token == 0 && r.pending_generation == 0 && r.applied_count == 1
+    assert !r.failed && r.last_error.is_empty() && c.receipts_idle()
+    assert agents.windows.len() == 1 && agents.windows[0].kind == "sample" && agents.windows[0].installed
+    assert agents.windows_loaded && agents.wsl_loaded && agents.native_revision == 1 && agents.wsl_revision == 1
+    // The receipt is consumed once.
+    assert !quick_draft_host_refresh_update(mut r, mut c, mut agents) && r.applied_count == 1
+    // WSL rows are routed to the WSL pool.
+    assert quick_draft_host_refresh_request(mut r, mut c, agents)
+    let .Some(req2) = c.take() else { assert false; return }
+    let wsl = "{\"kind\":\"wsl-sample\",\"label\":\"WSL\",\"installed\":true,\"authState\":\"authenticated\",\"envKind\":\"wsl\",\"envDistro\":\"Ubuntu\",\"capabilities\":{\"models\":[],\"efforts\":[],\"modelEfforts\":{},\"modes\":[],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":false,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"presentationMode\":\"terminal\",\"presentationModes\":[\"terminal\"],\"settingDefs\":[]}}"
+    assert c.accept(req2, 200, qdr_response("[]", "[$wsl]"), "")
+    assert quick_draft_host_refresh_update(mut r, mut c, mut agents)
+    assert agents.windows.is_empty() && agents.wsl.len() == 1 && agents.wsl[0].distro == "Ubuntu"
+    assert r.applied_count == 2
+}
+
+test "quick draft host refresh merges an unchanged revision response around a live agent update" {
+    let c = provide { std.sys.Host } { qdr_connection("host-1", 7, "client-a")? }
+    let r = QuickDraftHostRefresh {}
+    let old_a = qdr_agent("sample", true)?
+    let agents = QuickDraftHostAgents { windows: [old_a.clone()], windows_loaded: false }
+    assert quick_draft_host_refresh_request(mut r, mut c, agents)
+    let .Some(req) = c.take() else { assert false; return }
+    // A progressive event changes A while the read is in flight (no revision bump).
+    let updated_a_json = qdr_agent_json("sample", false)
+    let event = "{\"type\":\"agent-status-updated\",\"status\":$updated_a_json}"
+    assert c.apply(std.json.Cursor.new(event.clone()), 5)?
+    assert quick_draft_agents_apply_supervisor_json(mut agents, event)
+    assert !agents.windows[0].installed && agents.windows_loaded && agents.native_revision == 0
+    // Response carries old A and a new B; partial apply skips changed A and adds B.
+    let response = qdr_response("[${qdr_agent_json("sample", true)},${qdr_agent_json("sample-b", true)}]", "")
+    assert c.accept(req, 200, response, "")
+    assert quick_draft_host_refresh_update(mut r, mut c, mut agents)
+    assert r.applied_count == 1 && r.failed == false
+    assert agents.windows.len() == 2
+    assert agents.windows[0].kind == "sample" && !agents.windows[0].installed
+    assert agents.windows[1].kind == "sample-b"
+    // A bulk replacement event advances the revision, so the whole stale row set is skipped.
+    let r2 = QuickDraftHostRefresh {}
+    let bulk_agents = QuickDraftHostAgents { windows: [old_a.clone()], windows_loaded: false }
+    assert quick_draft_host_refresh_request(mut r2, mut c, bulk_agents)
+    let .Some(req2) = c.take() else { assert false; return }
+    let bulk_event = "{\"type\":\"windows-agent-statuses\",\"statuses\":[${qdr_agent_json("sample-bulk", true)}]}"
+    assert c.apply(std.json.Cursor.new(bulk_event.clone()), 6)?
+    assert quick_draft_agents_apply_supervisor_json(mut bulk_agents, bulk_event)
+    assert c.accept(req2, 200, qdr_response("[${qdr_agent_json("sample", true)}]", ""), "")
+    assert quick_draft_host_refresh_update(mut r2, mut c, mut bulk_agents)
+    assert bulk_agents.windows.len() == 1 && bulk_agents.windows[0].kind == "sample-bulk"
+    assert bulk_agents.native_revision == 1 && bulk_agents.windows_loaded
+}
+
+test "quick draft host refresh records failures retries permission denial and invalid responses" {
+    let c = provide { std.sys.Host } { qdr_connection("host-1", 7, "client-a")? }
+    let r = QuickDraftHostRefresh {}
+    let agents = QuickDraftHostAgents {}
+    assert quick_draft_host_refresh_request(mut r, mut c, agents)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 500, "{\"code\":\"host_error\",\"message\":\"Host refused\"}", "")
+    assert !quick_draft_host_refresh_update(mut r, mut c, mut agents)
+    assert r.failed && r.last_error == "Host refused" && r.token == 0 && r.applied_count == 0
+    assert agents.windows.is_empty() && !agents.windows_loaded
+    // Retry with the same owner succeeds and clears the failure.
+    assert quick_draft_host_refresh_request(mut r, mut c, agents)
+    let .Some(retry) = c.take() else { assert false; return }
+    assert c.accept(retry, 200, qdr_response("[${qdr_agent_json("sample", true)}]", ""), "")
+    assert quick_draft_host_refresh_update(mut r, mut c, mut agents)
+    assert !r.failed && r.last_error.is_empty() && r.applied_count == 1
+    // Missing scope refuses before queueing.
+    c.scopes = 0
+    assert !quick_draft_host_refresh_request(mut r, mut c, agents)
+    assert r.failed && r.last_error == "permission_denied" && r.token == 0
+    assert c.take().is_none()
+    // Not live refuses before queueing.
+    c.scopes = protocol.ALL_SCOPES
+    c.phase = .Synchronizing
+    assert !quick_draft_host_refresh_request(mut r, mut c, agents)
+    assert r.failed && r.last_error == "not_live" && c.take().is_none()
+    // Invalid response payload is refused without touching pools.
+    c.phase = .Live
+    assert quick_draft_host_refresh_request(mut r, mut c, agents)
+    let .Some(bad) = c.take() else { assert false; return }
+    assert c.accept(bad, 200, "{\"windows\":[]}", "")
+    assert !quick_draft_host_refresh_update(mut r, mut c, mut agents)
+    assert r.failed && r.last_error == "invalid-response" && r.applied_count == 1
+    assert agents.windows.len() == 1
+}
+
+test "quick draft host refresh fences late replies across cancel reconnect and another client" {
+    let c = provide { std.sys.Host } { qdr_connection("host-1", 7, "client-a")? }
+    let r = QuickDraftHostRefresh {}
+    let agents = QuickDraftHostAgents {}
+    let response = qdr_response("[${qdr_agent_json("sample", true)}]", "")
+    // Cancel after dispatch: the late answer is accepted by transport but ignored.
+    assert quick_draft_host_refresh_request(mut r, mut c, agents)
+    let .Some(req) = c.take() else { assert false; return }
+    quick_draft_host_refresh_cancel(mut r, mut c)
+    assert r.token == 0 && r.pending_generation == 0
+    let _ = c.accept(req, 200, response, "")
+    assert !quick_draft_host_refresh_update(mut r, mut c, mut agents)
+    assert agents.windows.is_empty() && r.applied_count == 0
+    // Reconnect changes epoch/nonce: old token is fenced without touching new state.
+    assert quick_draft_host_refresh_request(mut r, mut c, agents)
+    let .Some(epoch_req) = c.take() else { assert false; return }
+    c.disconnect()
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.nonce = "client-b"
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    assert !quick_draft_host_refresh_update(mut r, mut c, mut agents)
+    assert r.token == 0 && r.stale_rejected == 1 && r.epoch == 8 && r.nonce == "client-b"
+    // The polled old epoch request cannot be answered on the new epoch; a fresh request works.
+    assert !c.accept(epoch_req, 200, response, "")
+    assert quick_draft_host_refresh_request(mut r, mut c, agents)
+    let .Some(fresh) = c.take() else { assert false; return }
+    assert fresh.epoch == 8
+    // A different client with the same host/epoch never consumes a coincident token.
+    let other = provide { std.sys.Host } { qdr_connection("host-1", 8, "client-c")? }
+    let other_r = QuickDraftHostRefresh {}
+    let other_agents = QuickDraftHostAgents {}
+    assert quick_draft_host_refresh_request(mut other_r, mut other, other_agents)
+    let .Some(other_req) = other.take() else { assert false; return }
+    // Switch our controller onto the other connection: it resets authority and
+    // does not retract the other client's coincident token.
+    assert !quick_draft_host_refresh_update(mut r, mut other, mut agents)
+    assert r.nonce == "client-c" && r.token == 0 && r.stale_rejected == 2
+    assert other.accept(other_req, 200, response, "")
+    let other_receipt_token = other_r.token
+    let .Some(consumed) = other.receipt(other_receipt_token) else { assert false; return }
+    assert consumed.ok()
+}
+
+test "quick draft host refresh request replacement retracts the older read before dispatch" {
+    let c = provide { std.sys.Host } { qdr_connection("host-1", 7, "client-a")? }
+    let r = QuickDraftHostRefresh {}
+    let agents = QuickDraftHostAgents {}
+    assert quick_draft_host_refresh_request(mut r, mut c, agents)
+    let first_token = r.token
+    assert first_token != 0
+    assert quick_draft_host_refresh_request(mut r, mut c, agents)
+    let second_token = r.token
+    assert second_token != 0 && second_token != first_token
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.serial == second_token
+    assert c.take().is_none()
+    assert c.accept(req, 200, qdr_response("[${qdr_agent_json("sample", true)}]", ""), "")
+    assert quick_draft_host_refresh_update(mut r, mut c, mut agents)
+    assert agents.windows.len() == 1 && r.applied_count == 1 && c.receipts_idle()
+}
+
+test "dismissing a quick draft after re-pairing cannot revoke a fresh request with the old serial" {
+    for different in 0..4 {
+        let c=provide {std.sys.Host} {qdr_connection("host-a",7,"client")?}
+        let other=provide {std.sys.Host} {qdr_connection("host-a",7,"client")?}
+        if different==0 {other.host_id="host-b"}
+        if different==1 {other.endpoint="https://another.example.test/path"}
+        if different==2 {other.nonce="second-client"}
+        if different==3 {other.epoch+=1}
+        let old=QuickDraftHostRefresh {}
+        let fresh=QuickDraftHostRefresh {}
+        let pool=QuickDraftHostAgents {}
+        assert quick_draft_host_refresh_request(mut old,mut c,pool)
+        assert quick_draft_host_refresh_request(mut fresh,mut other,pool)
+        assert old.token==fresh.token && fresh.token!=0
+        quick_draft_host_refresh_cancel(mut old,mut other)
+        let .Some(read)=other.take() else {assert false;return}
+        assert read.operation=="agent-statuses"
+        assert other.accept(read,200,qdr_response("", ""),"")
+        assert quick_draft_host_refresh_update(mut fresh,mut other,mut pool)
+        assert fresh.applied_count==1 && other.receipts_idle()
+    }
+}

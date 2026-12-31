@@ -1,0 +1,149 @@
+namespace state
+
+pub fn ServerPage.update(mut p: ServerPage, mut c: Connection, active: bool, project_id: str, project_location: str, surface: ServerPageSurface) {
+    let local = surface == .Desktop
+    let host = c.host_id.clone()
+    if !p.attached || p.host != host || p.epoch != c.epoch || p.client!=c.nonce {
+        server_page_reset_authority(mut p, c)
+        if active {
+            p.active = true
+            p.wants_read = true
+            p.project_wants_read = !project_id.is_empty()
+        }
+    }
+    if !active {
+        if p.active { p.leave(mut c) }
+        return
+    }
+    if !p.active {
+        p.active = true
+        p.wants_read = true
+        p.failed = false
+        p.error = ""
+        p.project_failed = false
+        p.project_error = ""
+        if !project_id.is_empty() { p.project_wants_read = true }
+    }
+    if p.project_id != project_id {
+        if p.project_token != 0 {
+            if p.project_epoch == c.epoch { c.release_read(p.project_token) }
+            p.project_token = 0
+            p.project_epoch = 0
+        }
+        if !p.project_id.is_empty() { server_page_drop_scope_runtime(mut p, p.project_id.clone()) }
+        p.project_id = project_id.clone()
+        p.project_location = project_location.clone()
+        p.project_servers = []
+        p.project_loaded = false
+        p.project_failed = false
+        p.project_error = ""
+        p.project_loading = false
+        p.project_wants_read = !project_id.is_empty()
+        p.project_revision += 1
+        p.revision += 1
+    } else {
+        p.project_location = project_location.clone()
+    }
+    if p.builtins.is_empty() { p.builtins = protocol.mcp_built_ins() }
+    server_page_sync_settings(mut p, c)
+    // Consume completed responses before issuing new work.
+    server_page_finish_read(mut p, mut c)
+    server_page_finish_project(mut p, mut c)
+    server_page_finish_discovery(mut p, mut c)
+    server_page_finish_import_read(mut p, mut c)
+    server_page_finish_write(mut p, mut c)
+    server_page_finish_jobs(mut p, mut c)
+    p.mcp_procs.reconcile(mut c)
+    p.plugin_procs.reconcile(mut c)
+    // Start reads.
+    if p.wants_read && p.read_token == 0 && c.phase == .Live {
+        server_page_start_read(mut p, mut c)
+    }
+    if p.project_wants_read && p.project_token == 0 && !p.project_id.is_empty() && c.phase == .Live {
+        server_page_start_project_read(mut p, mut c)
+    }
+    // Continue an import batch one write at a time.
+    if p.import.busy && !p.write.active && p.import.read_token == 0 && !p.import.pending_servers.is_empty() {
+        server_page_next_import_write(mut p, mut c)
+    }
+    if p.import.busy && !p.write.active && p.import.read_token == 0 && p.import.pending_servers.is_empty() {
+        p.import.busy = false
+        p.revision += 1
+    }
+    // Reconcile probes and OAuth status only when their inputs changed.
+    if p.synced_global != p.revision || p.synced_project != p.project_revision ||
+        p.synced_project_id != p.project_id || p.synced_auto != local {
+        p.synced_global = p.revision
+        p.synced_project = p.project_revision
+        p.synced_project_id = p.project_id.clone()
+        p.synced_auto = local
+        server_page_sync_probes(mut p, mut c, local)
+        server_page_sync_oauth(mut p, mut c)
+    }
+}
+
+priv fn server_page_sync_settings(mut p: ServerPage, c: Connection) {
+    if p.settings_model == c.model_revision && p.settings_source == c.settings && !p.builtins.is_empty() {
+        return
+    }
+    p.settings_model = c.model_revision
+    p.settings_source = c.settings.clone()
+    let disabled: Vec<protocol.McpPair> = []
+    let tools: Vec<ServerBuiltinTools> = []
+    for item in p.builtins {
+        if protocol.mcp_builtin_disabled(c.settings, item.id) {
+            disabled.push(protocol.McpPair { key: item.id.clone(), value: "true" })
+        }
+        let values = protocol.mcp_builtin_tools_disabled(c.settings, item.id)
+        if !values.is_empty() { tools.push(ServerBuiltinTools { id: item.id.clone(), tools: move values }) }
+    }
+    p.builtin_disabled = move disabled
+    p.builtin_tools_host = move tools
+    p.revision += 1
+}
+
+priv fn server_page_start_read(mut p: ServerPage, mut c: Connection) {
+    if !c.permits("mcp-settings-read") {
+        p.failed = true
+        p.error = "permission-denied"
+        p.wants_read = false
+        p.revision += 1
+        return
+    }
+    let token_opt: Option<u64> = try c.request_json("mcp-settings-read", Command {})
+    let .Some(token) = token_opt else {
+        p.failed = true
+        p.error = "load-failed"
+        p.wants_read = false
+        p.revision += 1
+        return
+    }
+    p.read_token = token
+    p.read_epoch = p.epoch
+    p.loading = true
+    p.revision += 1
+}
+
+priv fn server_page_start_project_read(mut p: ServerPage, mut c: Connection) {
+    if !c.permits("project-settings") {
+        p.project_failed = true
+        p.project_error = "permission-denied"
+        p.project_wants_read = false
+        p.revision += 1
+        return
+    }
+    let path = "/api/projects/${protocol.encode_param(p.project_id)}/settings"
+    let token_opt: Option<u64> = try c.request_json("project-settings", Command { path: move path })
+    let .Some(token) = token_opt else {
+        p.project_failed = true
+        p.project_error = "load-failed"
+        p.project_wants_read = false
+        p.revision += 1
+        return
+    }
+    p.project_token = token
+    p.project_epoch = p.epoch
+    p.project_wants_read = false
+    p.project_loading = true
+    p.revision += 1
+}

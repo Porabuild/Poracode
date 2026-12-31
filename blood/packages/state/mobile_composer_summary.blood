@@ -1,0 +1,233 @@
+/// Compact mobile composer summary label resolution (`ComposerCompactSummary`)
+/// and compact info chips state (`ComposerInfoChips`: active background tasks,
+/// hidden-task restore, control bubble slot handoff, and active goal elapsed
+/// time chip).
+namespace state
+
+/// Resolve the read-only model display label for the compact composer pill:
+/// 1. Negotiated `sessionConfigOptions` entry with `role == "model"` matching
+///    the active model id (or its `currentValue`).
+/// 2. Selected `runtimeVariants[runtimeVariant].capabilities.models` label.
+/// 3. Root `capabilities.models` label.
+/// 4. Raw `config.model` fallback.
+pub fn mobile_composer_summary_model_label(
+    agent_json: str,
+    thread_config_json: str,
+    session_options_json: str,
+) -> str {
+    let model_id = mcs_json_str(thread_config_json, "model")
+    let variant = mcs_json_str(thread_config_json, "runtimeVariant")
+    if !session_options_json.is_empty() {
+        let negotiated = mcs_session_option_label(session_options_json, model_id)
+        if !negotiated.is_empty() { return move negotiated }
+    }
+    if !agent_json.is_empty() {
+        if !variant.is_empty() {
+            let from_variant = mcs_variant_model_label(agent_json, variant, model_id)
+            if !from_variant.is_empty() { return move from_variant }
+        }
+        let from_root = mcs_root_model_label(agent_json, model_id)
+        if !from_root.is_empty() { return move from_root }
+    }
+    move model_id
+}
+
+priv fn mcs_json_str(raw: str, key: str) -> str {
+    if raw.is_empty() { return "" }
+    let parsed: Option<str> = try std.json.Cursor.new(raw).str_or(key, "")
+    parsed ?? ""
+}
+
+priv fn mcs_find_model_label(models: std.json.Cursor, model_id: str) -> str fails { std.json.Bad } {
+    let cur = models
+    while cur.next_elem()? is .Some(entry) {
+        if entry.str_or("id", "")? == model_id {
+            let label = entry.str_or("label", "")?
+            if !label.is_empty() { return move label }
+        }
+    }
+    ""
+}
+
+priv fn mcs_session_option_label(raw: str, model_id: str) -> str {
+    let found: Option<str> = try mcs_session_option_checked(raw, model_id)
+    found ?? ""
+}
+
+priv fn mcs_session_option_checked(raw: str, model_id: str) -> str fails { std.json.Bad } {
+    let cur = std.json.Cursor.new(raw)
+    while cur.next_elem()? is .Some(opt) {
+        if opt.str_or("role", "")? != "model" { continue }
+        let fallback = if model_id.is_empty() { opt.str_or("currentValue", "")? } else { "" }
+        if opt.get_field("values")? is .Some(vals) {
+            let vc = vals
+            while vc.next_elem()? is .Some(v) {
+                let val = v.str_or("value", "")?
+                let matched = if !model_id.is_empty() { val == model_id } else { val == fallback }
+                if matched {
+                    let name = v.str_or("name", "")?
+                    if !name.is_empty() { return move name }
+                }
+            }
+        }
+    }
+    ""
+}
+
+priv fn mcs_variant_model_label(agent_json: str, variant: str, model_id: str) -> str {
+    let found: Option<str> = try mcs_variant_model_checked(agent_json, variant, model_id)
+    found ?? ""
+}
+
+priv fn mcs_variant_model_checked(agent_json: str, variant: str, model_id: str) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(agent_json)
+    let .Some(rv) = root.get_field("runtimeVariants")? else { return "" }
+    let .Some(entry) = rv.get_field(variant)? else { return "" }
+    let .Some(caps) = entry.get_field("capabilities")? else { return "" }
+    let .Some(models) = caps.get_field("models")? else { return "" }
+    mcs_find_model_label(models, model_id)?
+}
+
+priv fn mcs_root_model_label(agent_json: str, model_id: str) -> str {
+    let found: Option<str> = try mcs_root_model_checked(agent_json, model_id)
+    found ?? ""
+}
+
+priv fn mcs_root_model_checked(agent_json: str, model_id: str) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(agent_json)
+    let .Some(caps) = root.get_field("capabilities")? else { return "" }
+    let .Some(models) = caps.get_field("models")? else { return "" }
+    mcs_find_model_label(models, model_id)?
+}
+
+pub struct CompactTaskRow {
+    pub task_id: str = ""
+    pub description: str = ""
+    pub finished: bool = false
+}
+
+pub struct CompactGoalChip {
+    pub visible: bool = false
+    pub active_icon: bool = false
+    pub elapsed_label: str = ""
+}
+
+pub struct MobileComposerInfoChipsState {
+    pub thread_id: str = ""
+    pub sheet_open: bool = false
+    pub dismissed_tasks_key_by_thread: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub control_slot_by_thread: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub has_trailing: bool = false
+}
+
+pub fn mobile_composer_info_chips_new() -> MobileComposerInfoChipsState {
+    MobileComposerInfoChipsState {}
+}
+
+/// Active background task count for the compact chip (strictly ignores
+/// finished-only rows).
+pub fn mobile_composer_active_task_count(tasks: Vec<CompactTaskRow>) -> u64 {
+    let count = 0u64
+    for row in tasks {
+        if !row.finished { count += 1 }
+    }
+    count
+}
+
+/// Descriptions rendered inside the compact background-tasks sheet (active
+/// rows only; omits finished rows and the `Older` disclosure).
+pub fn mobile_composer_active_task_descriptions(tasks: Vec<CompactTaskRow>) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in tasks {
+        if !row.finished { out.push(row.description.clone()) }
+    }
+    move out
+}
+
+priv fn mci_tasks_key(tasks: Vec<CompactTaskRow>) -> str {
+    let out = ""
+    for row in tasks {
+        if row.finished { continue }
+        if !out.is_empty() { out.push("|") }
+        out.push(row.task_id)
+    }
+    move out
+}
+
+/// Open the live background tasks sheet from the compact info chip, restoring
+/// previously dismissed tasks for `thread_id`.
+pub fn MobileComposerInfoChipsState.open_tasks_sheet(
+    mut s: MobileComposerInfoChipsState,
+    thread_id: str,
+    tasks: Vec<CompactTaskRow>,
+) -> bool {
+    if mobile_composer_active_task_count(tasks) == 0 { return false }
+    let _ = s.dismissed_tasks_key_by_thread.remove(thread_id)
+    s.sheet_open = true
+    true
+}
+
+/// Close the background tasks sheet while retaining the compact chip count and
+/// recording the dismissed key for `thread_id`.
+pub fn MobileComposerInfoChipsState.close_tasks_sheet(
+    mut s: MobileComposerInfoChipsState,
+    thread_id: str,
+    tasks: Vec<CompactTaskRow>,
+) {
+    s.sheet_open = false
+    let key = mci_tasks_key(tasks)
+    if !key.is_empty() {
+        let _ = s.dismissed_tasks_key_by_thread.insert(thread_id.clone(), move key)
+    }
+}
+
+/// Publish, hand off across thread switches, or clear the composer control
+/// bubble slot ownership for the active thread.
+pub fn MobileComposerInfoChipsState.sync_control_slot(
+    mut s: MobileComposerInfoChipsState,
+    next_thread_id: str,
+    slot_id: str,
+    has_trailing: bool,
+) {
+    if !s.thread_id.is_empty() && s.thread_id != next_thread_id {
+        let _ = s.control_slot_by_thread.remove(s.thread_id)
+    }
+    s.thread_id = next_thread_id.clone()
+    s.has_trailing = has_trailing
+    if !next_thread_id.is_empty() && !slot_id.is_empty() {
+        let _ = s.control_slot_by_thread.insert(next_thread_id.clone(), slot_id.clone())
+    }
+}
+
+pub fn MobileComposerInfoChipsState.unmount_control_slot(mut s: MobileComposerInfoChipsState) {
+    if !s.thread_id.is_empty() {
+        let _ = s.control_slot_by_thread.remove(s.thread_id)
+    }
+    s.thread_id = ""
+    s.has_trailing = false
+}
+
+pub fn MobileComposerInfoChipsState.has_chips(
+    s: MobileComposerInfoChipsState,
+    tasks: Vec<CompactTaskRow>,
+    goal_visible: bool,
+) -> bool {
+    s.has_trailing || goal_visible || mobile_composer_active_task_count(tasks) > 0
+}
+
+/// Format the active goal chip icon state and compact elapsed time label.
+pub fn mobile_composer_goal_chip(status: str, time_used_seconds: u64) -> CompactGoalChip {
+    if status.is_empty() { return CompactGoalChip {} }
+    let label = if time_used_seconds >= 3600 {
+        "${time_used_seconds / 3600}h"
+    } else if time_used_seconds >= 60 {
+        "${time_used_seconds / 60}m"
+    } else {
+        "${time_used_seconds}s"
+    }
+    CompactGoalChip {
+        visible: true,
+        active_icon: status == "active",
+        elapsed_label: move label,
+    }
+}

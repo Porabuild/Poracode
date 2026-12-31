@@ -1,0 +1,516 @@
+namespace protocol
+
+@derive(Copy)
+priv enum ReCandidateSource { Structured, Mcp, Acp }
+
+priv struct ReSchemaParts {
+    fields: Vec<RequestElicitationField> = []
+    required: Vec<str> = []
+}
+
+priv fn re_valid_json(text: str) -> bool {
+    let probe = std.json.Cursor.new(text)
+    probe.skip_value() catch { std.json.Bad { .. } => return false }
+    probe.at_end()
+}
+
+priv fn re_kind(row: std.json.Cursor) -> std.json.Kind {
+    row.kind() catch { std.json.Bad { .. } => return .Null }
+}
+
+priv fn re_get(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    row.get_field(key) catch { std.json.Bad { .. } => return .None }
+}
+
+priv fn re_str(row: std.json.Cursor) -> Option<str> {
+    let value = row.as_str() catch { std.json.Bad { .. } => return .None }
+    Option<str>.Some(value)
+}
+
+priv fn re_bool(row: std.json.Cursor) -> Option<bool> {
+    let value = row.as_bool() catch { std.json.Bad { .. } => return .None }
+    Option<bool>.Some(value)
+}
+
+priv fn re_f64(row: std.json.Cursor) -> Option<f64> {
+    let value = row.as_f64() catch { std.json.Bad { .. } => return .None }
+    Option<f64>.Some(value)
+}
+
+priv fn re_raw(row: std.json.Cursor) -> Option<str> {
+    let bytes = row.raw() catch { std.json.Bad { .. } => return .None }
+    let value = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .None }
+    Option<str>.Some(value)
+}
+
+priv fn re_field_str(row: std.json.Cursor, key: str) -> Option<str> {
+    let .Some(child) = re_get(row, key) else { return .None }
+    re_str(child)
+}
+
+priv fn re_field_str_or(row: std.json.Cursor, key: str) -> str {
+    re_field_str(row, key) ?? ""
+}
+
+priv fn re_opt_text(row: std.json.Cursor, key: str) -> Option<str> fails { RequestElicitationError } {
+    let .Some(child) = re_get(row, key) else { return .None }
+    if re_kind(child) == .Null { return .None }
+    let .Some(text) = re_str(child) else { fail .InvalidField }
+    if utf16_len(text) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+    .Some(text)
+}
+
+priv fn re_opt_bool(row: std.json.Cursor, key: str) -> Option<bool> fails { RequestElicitationError } {
+    let .Some(child) = re_get(row, key) else { return .None }
+    if re_kind(child) == .Null { return .None }
+    let .Some(value) = re_bool(child) else { fail .InvalidField }
+    .Some(value)
+}
+
+priv fn re_count(child: std.json.Cursor) -> Option<u64> {
+    let .Some(value) = re_f64(child) else { return .None }
+    if !value.is_finite() || value < 0.0 || value.trunc() != value || value > 9_007_199_254_740_991.0 {
+        return .None
+    }
+    .Some(value.to_u64())
+}
+
+priv fn re_http_url(url: str) -> bool {
+    if url.is_empty() { return false }
+    let lower = std.text.ascii_lower_str(url)
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+priv fn re_parse_scalar(child: std.json.Cursor) -> RequestElicitationScalar {
+    match re_kind(child) {
+        .Str => {
+            let .Some(text) = re_str(child) else { return RequestElicitationScalar.Unmatchable }
+            RequestElicitationScalar.Text(text)
+        }
+        .Number => {
+            let .Some(number) = re_f64(child) else { return RequestElicitationScalar.Unmatchable }
+            if number.is_finite() {
+                RequestElicitationScalar.Number(number)
+            } else {
+                RequestElicitationScalar.Unmatchable
+            }
+        }
+        .Bool => {
+            let .Some(flag) = re_bool(child) else { return RequestElicitationScalar.Unmatchable }
+            RequestElicitationScalar.Flag(flag)
+        }
+        _ => RequestElicitationScalar.Unmatchable
+    }
+}
+
+priv fn re_parse_choices(list: std.json.Cursor) -> Vec<RequestElicitationChoice> fails { RequestElicitationError } {
+    let out: Vec<RequestElicitationChoice> = []
+    let cursor = list
+    while (cursor.next_elem() catch { std.json.Bad { .. } => fail .Malformed }) is .Some(item) {
+        if out.len() >= REQUEST_ELICITATION_MAX_CHOICES { fail .TooLarge }
+        if re_kind(item) != .Object { fail .InvalidChoice }
+        let .Some(const_child) = re_get(item, "const") else { fail .InvalidChoice }
+        let .Some(id) = re_str(const_child) else { fail .InvalidChoice }
+        if utf16_len(id) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+        let label = if re_get(item, "title") is .Some(title_child) {
+            let .Some(title) = re_str(title_child) else { fail .InvalidChoice }
+            if utf16_len(title) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+            title
+        } else {
+            id.clone()
+        }
+        out.push(RequestElicitationChoice { id: id, label: label })
+    }
+    move out
+}
+
+priv fn re_parse_options(source: std.json.Cursor) -> Vec<RequestElicitationChoice> fails { RequestElicitationError } {
+    let chosen: Option<std.json.Cursor> = .None
+    let has_choices = false
+    if re_get(source, "oneOf") is .Some(child) {
+        if re_kind(child) == .Array {
+            chosen = .Some(child)
+            has_choices = true
+        }
+    }
+    if !has_choices {
+        if re_get(source, "anyOf") is .Some(child) {
+            if re_kind(child) == .Array {
+                chosen = .Some(child)
+                has_choices = true
+            }
+        }
+    }
+    if has_choices {
+        let .Some(list) = chosen else { return [] }
+        let parsed = re_parse_choices(list)?
+        if !parsed.is_empty() { return parsed }
+    }
+    let .Some(enum_child) = re_get(source, "enum") else { return [] }
+    if re_kind(enum_child) != .Array { fail .InvalidChoice }
+    let names: Vec<str> = []
+    if re_get(source, "enumNames") is .Some(names_child) {
+        if re_kind(names_child) != .Array { fail .InvalidChoice }
+        let name_cursor = names_child
+        while (name_cursor.next_elem() catch { std.json.Bad { .. } => fail .Malformed }) is .Some(item) {
+            if names.len() >= REQUEST_ELICITATION_MAX_CHOICES { fail .TooLarge }
+            let .Some(label) = re_str(item) else { fail .InvalidChoice }
+            if utf16_len(label) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+            names.push(label)
+        }
+    }
+    let out: Vec<RequestElicitationChoice> = []
+    let value_cursor = enum_child
+    while (value_cursor.next_elem() catch { std.json.Bad { .. } => fail .Malformed }) is .Some(item) {
+        let index = out.len()
+        if index >= REQUEST_ELICITATION_MAX_CHOICES { fail .TooLarge }
+        let .Some(value) = re_str(item) else { fail .InvalidChoice }
+        if utf16_len(value) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+        let label = if index < names.len() { names[index].clone() } else { value.clone() }
+        out.push(RequestElicitationChoice { id: value, label: label })
+    }
+    move out
+}
+
+priv fn re_parse_default(
+    field_type: RequestElicitationFieldType,
+    child: std.json.Cursor,
+) -> RequestElicitationValue fails { RequestElicitationError } {
+    match field_type {
+        .Text => {
+            if re_kind(child) != .Str { fail .InvalidDefault }
+            let .Some(text) = re_str(child) else { fail .InvalidDefault }
+            if utf16_len(text) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+            RequestElicitationValue.Text(text)
+        }
+        .Integer | .Number => {
+            if re_kind(child) != .Number { fail .InvalidDefault }
+            let .Some(number) = re_f64(child) else { fail .InvalidDefault }
+            if !number.is_finite() { fail .InvalidDefault }
+            RequestElicitationValue.Number(number)
+        }
+        .Boolean => {
+            if re_kind(child) != .Bool { fail .InvalidDefault }
+            let .Some(flag) = re_bool(child) else { fail .InvalidDefault }
+            RequestElicitationValue.Flag(flag)
+        }
+        .Array => {
+            if re_kind(child) != .Array { fail .InvalidDefault }
+            let items: Vec<str> = []
+            let cursor = child
+            while (cursor.next_elem() catch { std.json.Bad { .. } => fail .Malformed }) is .Some(item) {
+                if items.len() >= REQUEST_ELICITATION_MAX_DEFAULT_ITEMS { fail .TooLarge }
+                let .Some(text) = re_str(item) else { fail .InvalidDefault }
+                if utf16_len(text) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+                items.push(text)
+            }
+            RequestElicitationValue.List(move items)
+        }
+    }
+}
+
+priv fn re_parse_field(id: str, prop: std.json.Cursor) -> RequestElicitationField fails { RequestElicitationError } {
+    if re_kind(prop) != .Object { fail .InvalidField }
+    let .Some(type_child) = re_get(prop, "type") else { fail .UnsupportedFieldType }
+    let .Some(type_name) = re_str(type_child) else { fail .UnsupportedFieldType }
+    let field_type: RequestElicitationFieldType = match type_name {
+        "string" => RequestElicitationFieldType.Text
+        "integer" => RequestElicitationFieldType.Integer
+        "number" => RequestElicitationFieldType.Number
+        "boolean" => RequestElicitationFieldType.Boolean
+        "array" => RequestElicitationFieldType.Array
+        _ => fail .UnsupportedFieldType
+    }
+    let field = RequestElicitationField { id: id.clone(), field_type: field_type }
+    if re_opt_text(prop, "title")? is .Some(title) {
+        field.title = title
+        field.has_title = true
+    }
+    if re_opt_text(prop, "description")? is .Some(description) {
+        field.description = description
+    }
+    if re_opt_text(prop, "placeholder")? is .Some(placeholder) {
+        field.placeholder = placeholder
+        field.has_placeholder = true
+    }
+    if re_opt_text(prop, "pattern")? is .Some(pattern) { field.pattern = pattern }
+    if re_opt_text(prop, "format")? is .Some(format) { field.format = format }
+    if re_opt_bool(prop, "allowCustom")? is .Some(allow) { field.allow_custom = allow }
+    let write_only = if re_opt_bool(prop, "writeOnly")? is .Some(flag) { flag } else { false }
+    let is_secret = if re_opt_bool(prop, "isSecret")? is .Some(flag) { flag } else { false }
+    field.secret = write_only || is_secret || field.format == "password"
+    if re_get(prop, "minimum") is .Some(child) {
+        let .Some(number) = re_f64(child) else { fail .InvalidField }
+        if !number.is_finite() { fail .InvalidField }
+        field.minimum = .Some(number)
+    }
+    if re_get(prop, "maximum") is .Some(child) {
+        let .Some(number) = re_f64(child) else { fail .InvalidField }
+        if !number.is_finite() { fail .InvalidField }
+        field.maximum = .Some(number)
+    }
+    if re_get(prop, "minLength") is .Some(child) {
+        let .Some(value) = re_count(child) else { fail .InvalidField }
+        field.min_length = .Some(value)
+    }
+    if re_get(prop, "maxLength") is .Some(child) {
+        let .Some(value) = re_count(child) else { fail .InvalidField }
+        field.max_length = .Some(value)
+    }
+    if re_get(prop, "minItems") is .Some(child) {
+        let .Some(value) = re_count(child) else { fail .InvalidField }
+        field.min_items = .Some(value)
+    }
+    if re_get(prop, "maxItems") is .Some(child) {
+        let .Some(value) = re_count(child) else { fail .InvalidField }
+        field.max_items = .Some(value)
+    }
+    if re_get(prop, "default") is .Some(child) {
+        if re_kind(child) != .Null {
+            field.default_value = .Some(re_parse_default(field_type, child)?)
+            field.has_default = true
+        }
+    }
+    if field_type == .Array {
+        if re_get(prop, "items") is .Some(items) {
+            if re_kind(items) == .Object {
+                field.options = re_parse_options(items)?
+            } else if re_kind(items) != .Null {
+                fail .InvalidField
+            }
+        }
+    } else {
+        field.options = re_parse_options(prop)?
+    }
+    if re_get(prop, "visibleWhen") is .Some(list_child) {
+        if re_kind(list_child) != .Null {
+            if re_kind(list_child) != .Array { fail .InvalidCondition }
+            let cursor = list_child
+            while (cursor.next_elem() catch { std.json.Bad { .. } => fail .Malformed }) is .Some(item) {
+                if field.visible_when.len() >= REQUEST_ELICITATION_MAX_CONDITIONS { fail .TooLarge }
+                if re_kind(item) != .Object { fail .InvalidCondition }
+                let .Some(field_child) = re_get(item, "field") else { fail .InvalidCondition }
+                let .Some(field_name) = re_str(field_child) else { fail .InvalidCondition }
+                if utf16_len(field_name) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+                let condition = RequestElicitationCondition { field: field_name }
+                if re_get(item, "equals") is .Some(equals_child) {
+                    condition.has_equals = true
+                    condition.equals = re_parse_scalar(equals_child)
+                }
+                if re_get(item, "notEquals") is .Some(not_equals_child) {
+                    condition.has_not_equals = true
+                    condition.not_equals = re_parse_scalar(not_equals_child)
+                }
+                field.visible_when.push(condition)
+            }
+        }
+    }
+    move field
+}
+
+priv fn re_parse_schema(schema: std.json.Cursor) -> ReSchemaParts fails { RequestElicitationError } {
+    if re_kind(schema) != .Object { fail .InvalidSchema }
+    if re_get(schema, "type") is .Some(type_child) {
+        let .Some(type_name) = re_str(type_child) else { fail .InvalidSchema }
+        if type_name != "object" { fail .InvalidSchema }
+    }
+    let parts = ReSchemaParts {}
+    if re_get(schema, "properties") is .Some(props) {
+        if re_kind(props) == .Object {
+            let entries = props
+            while (entries.next_field() catch { std.json.Bad { .. } => fail .Malformed }) is .Some(entry) {
+                if parts.fields.len() >= REQUEST_ELICITATION_MAX_FIELDS { fail .TooLarge }
+                let id = entry.key_str() catch { std.json.Bad { .. } => fail .Malformed }
+                if utf16_len(id) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+                for i in 0..parts.fields.len() {
+                    if parts.fields[i].id == id { fail .InvalidField }
+                }
+                parts.fields.push(re_parse_field(id, entry.value)?)
+            }
+        } else if re_kind(props) != .Null {
+            fail .InvalidSchema
+        }
+    }
+    if re_get(schema, "required") is .Some(required_child) {
+        if re_kind(required_child) == .Array {
+            let cursor = required_child
+            while (cursor.next_elem() catch { std.json.Bad { .. } => fail .Malformed }) is .Some(item) {
+                if parts.required.len() >= 4096 { fail .TooLarge }
+                if re_str(item) is .Some(name) {
+                    if utf16_len(name) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+                    parts.required.push(name)
+                }
+            }
+        }
+    }
+    move parts
+}
+
+priv fn re_parse_links(candidate: std.json.Cursor) -> Vec<RequestElicitationLink> fails { RequestElicitationError } {
+    let links: Vec<RequestElicitationLink> = []
+    if re_get(candidate, "links") is .Some(list_child) {
+        if re_kind(list_child) == .Array {
+            let cursor = list_child
+            while (cursor.next_elem() catch { std.json.Bad { .. } => fail .Malformed }) is .Some(entry) {
+                if re_kind(entry) != .Object { continue }
+                let .Some(url) = re_field_str(entry, "url") else { continue }
+                let .Some(title) = re_field_str(entry, "title") else { continue }
+                if !re_http_url(url) { continue }
+                if links.len() >= REQUEST_ELICITATION_MAX_LINKS { fail .TooLarge }
+                if utf16_len(url) > REQUEST_ELICITATION_MAX_TEXT || utf16_len(title) > REQUEST_ELICITATION_MAX_TEXT {
+                    fail .TooLarge
+                }
+                let description = re_field_str_or(entry, "description")
+                if utf16_len(description) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+                links.push(RequestElicitationLink { url: url, title: title, description: description })
+            }
+        }
+    }
+    move links
+}
+
+priv fn re_parse_candidate(
+    candidate: std.json.Cursor,
+    source_kind: ReCandidateSource,
+) -> RequestElicitationRequest fails { RequestElicitationError } {
+    if re_kind(candidate) != .Object { fail .InvalidMode }
+    let .Some(mode_text) = re_field_str(candidate, "mode") else { fail .InvalidMode }
+    let mode = if mode_text == "form" {
+        RequestElicitationMode.Form
+    } else if mode_text == "url" {
+        RequestElicitationMode.Url
+    } else {
+        fail .InvalidMode
+    }
+    let .Some(message) = re_field_str(candidate, "message") else { fail .MissingMessage }
+    if utf16_len(message) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+    let source_text = match source_kind {
+        .Structured => {
+            let .Some(raw) = re_field_str(candidate, "sourceText") else { fail .MissingSource }
+            if raw.is_empty() { fail .MissingSource }
+            if utf16_len(raw) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+            raw
+        }
+        .Mcp => {
+            let .Some(name) = re_field_str(candidate, "serverName") else { fail .MissingSource }
+            if name.is_empty() { fail .MissingSource }
+            if utf16_len(name) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+            "MCP server \"$name\""
+        }
+        .Acp => {
+            let name = re_field_str_or(candidate, "agentName")
+            if utf16_len(name) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+            if name.is_empty() { "ACP agent" } else { "ACP agent \"$name\"" }
+        }
+    }
+    let meta_json: Option<str> = if re_get(candidate, "_meta") is .Some(meta_child) {
+        let .Some(raw) = re_raw(meta_child) else { fail .Malformed }
+        Option<str>.Some(raw)
+    } else {
+        Option<str>.None
+    }
+    let request = RequestElicitationRequest {
+        mode: mode
+        message: message
+        source_text: source_text
+        meta_json: meta_json
+    }
+    if mode == .Url {
+        let .Some(url) = re_field_str(candidate, "url") else { fail .InvalidUrl }
+        if !re_http_url(url) { fail .InvalidUrl }
+        if utf16_len(url) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+        let .Some(elicitation_id) = re_field_str(candidate, "elicitationId") else { fail .MissingElicitationId }
+        if utf16_len(elicitation_id) > REQUEST_ELICITATION_MAX_TEXT { fail .TooLarge }
+        request.url = url
+        request.elicitation_id = elicitation_id
+        return request
+    }
+    let .Some(schema) = re_get(candidate, "requestedSchema") else { fail .InvalidSchema }
+    let parts = re_parse_schema(schema)?
+    request.fields = move parts.fields
+    request.required = move parts.required
+    request.links = re_parse_links(candidate)?
+    request
+}
+
+priv fn re_parse_details_cursor(root: std.json.Cursor) -> RequestElicitationRequest fails { RequestElicitationError } {
+    if re_kind(root) != .Object { fail .MissingDetails }
+    if re_get(root, "structuredElicitation") is .Some(child) {
+        if re_kind(child) == .Object || re_kind(child) == .Array {
+            return re_parse_candidate(child, ReCandidateSource.Structured)?
+        }
+    }
+    if re_get(root, "mcpElicitation") is .Some(child) {
+        if re_kind(child) == .Object || re_kind(child) == .Array {
+            return re_parse_candidate(child, ReCandidateSource.Mcp)?
+        }
+    }
+    if re_get(root, "acpElicitation") is .Some(child) {
+        if re_kind(child) == .Object || re_kind(child) == .Array {
+            return re_parse_candidate(child, ReCandidateSource.Acp)?
+        }
+    }
+    re_parse_candidate(root, ReCandidateSource.Mcp)?
+}
+
+/// Parse the `details` JSON supplied with a structured request. Recognizes the
+/// structured, MCP and ACP wrappers in that priority order, then a bare form.
+pub fn request_elicitation_parse_details(details_json: str) -> RequestElicitationRequest fails { RequestElicitationError } {
+    if details_json.len() > REQUEST_ELICITATION_MAX_PAYLOAD { fail .TooLarge }
+    if details_json.is_empty() || !re_valid_json(details_json) { fail .Malformed }
+    let root = std.json.Cursor.new(details_json)
+    re_parse_details_cursor(root)?
+}
+
+/// Parse a host request payload JSON object and its `details` field.
+pub fn request_elicitation_parse_payload(payload_json: str) -> RequestElicitationRequest fails { RequestElicitationError } {
+    if payload_json.len() > REQUEST_ELICITATION_MAX_PAYLOAD { fail .TooLarge }
+    if payload_json.is_empty() || !re_valid_json(payload_json) { fail .Malformed }
+    let root = std.json.Cursor.new(payload_json)
+    if re_kind(root) != .Object { fail .MissingDetails }
+    let .Some(details) = re_get(root, "details") else { fail .MissingDetails }
+    if re_kind(details) != .Object { fail .MissingDetails }
+    re_parse_details_cursor(details)?
+}
+
+/// Parse a `request.opened` runtime event. The request id and canonical request
+/// type are validated and retained on the parsed request for the caller's fence.
+pub fn request_elicitation_parse_event(event: RuntimeEvent) -> RequestElicitationRequest fails { RequestElicitationError } {
+    if event.kind != "request.opened" { fail .WrongEventKind }
+    if event.request.is_empty() { fail .MissingRequestId }
+    if event.category.is_empty() || !request_type(event.category) { fail .InvalidRequestType }
+    if event.payload.len() > REQUEST_ELICITATION_MAX_PAYLOAD { fail .TooLarge }
+    if event.payload.is_empty() || !re_valid_json(event.payload) { fail .Malformed }
+    let root = std.json.Cursor.new(event.payload)
+    if re_kind(root) != .Object { fail .MissingDetails }
+    let .Some(details) = re_get(root, "details") else { fail .MissingDetails }
+    if re_kind(details) != .Object { fail .MissingDetails }
+    let parsed = re_parse_details_cursor(details)?
+    parsed.request_id = event.request.clone()
+    parsed.request_type = event.category.clone()
+    move parsed
+}
+
+/// Parse a schema JSON object directly with an explicit message and source.
+pub fn request_elicitation_parse_schema(
+    message: str,
+    source_text: str,
+    schema_json: str,
+) -> RequestElicitationRequest fails { RequestElicitationError } {
+    if source_text.is_empty() { fail .MissingSource }
+    if utf16_len(message) > REQUEST_ELICITATION_MAX_TEXT || utf16_len(source_text) > REQUEST_ELICITATION_MAX_TEXT {
+        fail .TooLarge
+    }
+    if schema_json.len() > REQUEST_ELICITATION_MAX_PAYLOAD { fail .TooLarge }
+    if schema_json.is_empty() || !re_valid_json(schema_json) { fail .Malformed }
+    let root = std.json.Cursor.new(schema_json)
+    let parts = re_parse_schema(root)?
+    let request = RequestElicitationRequest {
+        mode: .Form
+        message: message.clone()
+        source_text: source_text.clone()
+    }
+    request.fields = move parts.fields
+    request.required = move parts.required
+    request
+}

@@ -1,0 +1,538 @@
+/// Preview authority, metadata schemas, and strict endpoint admission.
+/// Every preview route is resolved against the captured host endpoint and
+/// preview lease; response-provided URLs never retarget a shared transport.
+namespace protocol
+
+pub const DEVICE_PREVIEW_VERSION: u64 = 1
+pub const DEVICE_PREVIEW_TICKET_PREFIX: str = "dwp1_"
+pub const DEVICE_PREVIEW_TICKET_TTL_MS: u64 = 30_000
+pub const DEVICE_PREVIEW_MAX_INPUT_BYTES: u64 = 64 * 1024
+pub const DEVICE_PREVIEW_MAX_PACKET_BYTES: u64 = 2 * 1024 * 1024
+pub const DEVICE_PREVIEW_MAX_BUFFER_BYTES: u64 = 4 * 1024 * 1024
+pub const DEVICE_PREVIEW_MAX_QUEUED_PACKETS: u64 = 64
+pub const DEVICE_PREVIEW_MAX_INPUT_CHUNK_BYTES: u64 = 32 * 1024
+pub const DEVICE_PREVIEW_MAX_GEOMETRY_TEXT: u64 = 512
+pub const DEVICE_PREVIEW_HANDSHAKE_TIMEOUT_MS: u64 = 30_000
+pub const DEVICE_PREVIEW_RENEW_INTERVAL_MS: u64 = 20_000
+pub const DEVICE_PREVIEW_STALL_TIMEOUT_MS: u64 = 20_000
+pub const DEVICE_PREVIEW_MAX_FRAME_DIM: u64 = 16384
+pub const DEVICE_PREVIEW_MAX_INPUT_DATA_TEXT: u64 = 48 * 1024
+
+/// One live preview lease minted for a device session.
+pub struct DevicePreview {
+    pub version: u64
+    pub id: str
+    pub generation: str
+    pub session_id: str
+    pub platform: str
+    pub client_device_id: str
+    pub access: str
+    pub mode: str
+    pub expires_at: f64
+}
+
+/// One-use websocket ticket issued for a fixed preview channel.
+pub struct DevicePreviewTicket {
+    pub version: u64
+    pub ticket: str
+    pub expires_at: f64
+}
+
+/// Enumerated preview facade resources; optional SDK features are absent.
+@derive(Copy, Eq)
+pub enum DevicePreviewResource { IosVideo, IosApi, AndroidApi, AndroidDevices, IosConfig }
+
+/// Validated route under the captured preview base URL.
+pub struct DevicesSurfacePreviewRoute {
+    pub url: str
+    pub path: str
+}
+
+/// iOS preview metadata API descriptor.
+pub struct DevicePreviewIosApi {
+    pub device: str
+    pub proxy_helpers: bool
+    pub input_admission: bool
+    pub transport: str
+    pub codec: str
+}
+
+/// iOS helper configuration including optional foldable pose fields.
+pub struct DevicePreviewIosConfig {
+    pub width: u64
+    pub height: u64
+    pub orientation: Option<str> = .None
+    pub input_unavailable: Option<bool> = .None
+    pub screen_id: Option<u64> = .None
+    pub supports_hinge_angle: Option<bool> = .None
+    pub hinge_angle: Option<f64> = .None
+}
+
+/// Android preview metadata API descriptor.
+pub struct DevicePreviewAndroidApi {
+    pub width: u64
+    pub height: u64
+    pub transport: str
+}
+
+/// Android device binding returned by the enumerated facade.
+pub struct DevicePreviewAndroidDevices {
+    pub serial: str
+    pub default_serial: str
+}
+
+priv struct DsParsedUrl {
+    scheme: str
+    host: str
+    path: str
+    query: str
+    fragment: str
+}
+
+priv fn ds_hex(b: u8) -> Option<u64> {
+    if b >= 48 && b <= 57 { return .Some((b - 48).to_u64()) }
+    let lower = std.text.ascii_lower(b)
+    if lower >= 97 && lower <= 102 { return .Some((lower - 87).to_u64()) }
+    .None
+}
+
+priv fn ds_pct_decode(raw: str, plus_space: bool) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i = 0u64
+    while i < raw.len() {
+        let c = raw.byte(i)
+        if c == 37 {
+            if i + 2 >= raw.len() { return .None }
+            let hi = ds_hex(raw.byte(i + 1)) ?? return .None
+            let lo = ds_hex(raw.byte(i + 2)) ?? return .None
+            out.push_byte((hi * 16 + lo).to_u8())
+            i += 3
+        } else {
+            out.push_byte(if c == 43 && plus_space { 32u8 } else { c })
+            i += 1
+        }
+    }
+    let decoded = out.to_str() catch { std.Malformed { .. } => return .None }
+    .Some(decoded)
+}
+
+priv fn ds_parse_url(raw: str) -> Option<DsParsedUrl> {
+    if raw.len() < 8 || raw.len() > 16384 { return .None }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= 32 || b == 92 || b == 127 { return .None }
+    }
+    let sep = raw.find("://") catch { NotFound { .. } => return .None }
+    if sep == 0 { return .None }
+    let scheme = std.text.ascii_lower_str(raw[0..sep].clone())
+    if scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss" { return .None }
+    let rest = raw[sep + 3..raw.len()]
+    let hash_at = rest.find("#") catch { NotFound { .. } => rest.len() }
+    let fragment = if hash_at < rest.len() { rest[hash_at + 1..rest.len()].clone() } else { "" }
+    let before_hash = rest[0..hash_at]
+    let query_at = before_hash.find("?") catch { NotFound { .. } => before_hash.len() }
+    let query = if query_at < before_hash.len() { before_hash[query_at + 1..before_hash.len()].clone() } else { "" }
+    let address = before_hash[0..query_at]
+    let slash = address.find("/") catch { NotFound { .. } => address.len() }
+    let authority_raw = address[0..slash].clone()
+    if authority_raw.is_empty() || authority_raw.contains("@") { return .None }
+    let authority_lower = std.text.ascii_lower_str(authority_raw)
+    let hostname_end = if authority_lower.starts_with("[") {
+        let close = authority_lower.find("]") catch { NotFound { .. } => return .None }
+        if close < 3 { return .None }
+        close + 1
+    } else {
+        authority_lower.find(":") catch { NotFound { .. } => authority_lower.len() }
+    }
+    if hostname_end == 0 { return .None }
+    let hostname = authority_lower[0..hostname_end].clone()
+    if !authority_lower.starts_with("[") {
+        for i in 0..hostname.len() {
+            let b = hostname.byte(i)
+            if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95) {
+                return .None
+            }
+        }
+    }
+    let port_text = if hostname_end < authority_lower.len() {
+        if authority_lower.byte(hostname_end) != 58 { return .None }
+        authority_lower[hostname_end + 1..authority_lower.len()]
+    } else { "" }
+    let default_port = if scheme == "http" || scheme == "ws" { 80u64 } else { 443u64 }
+    let host = if port_text.is_empty() {
+        hostname.clone()
+    } else {
+        let port = std.num.parse_u64(port_text) ?? 0u64
+        if port == 0 || port > 65535 { return .None }
+        if port == default_port { hostname.clone() } else { "${hostname}:$port" }
+    }
+    let path = if slash < address.len() { address[slash..address.len()].clone() } else { "" }
+    .Some(DsParsedUrl { scheme, host, path, query, fragment })
+}
+
+priv fn ds_url_has_traversal(path: str) -> bool {
+    if path.is_empty() { return false }
+    for segment in path.split("/") {
+        if segment.is_empty() { continue }
+        let decoded = ds_pct_decode(segment, false) ?? return true
+        if decoded == "." || decoded == ".." || decoded.contains("/") || decoded.contains("\\") {
+            return true
+        }
+    }
+    false
+}
+
+/// Decode and validate a preview lease descriptor.
+pub fn devices_surface_preview(raw: str) -> Option<DevicePreview> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 1024 * 1024 { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    if (row.opt_u64("version")? ?? 0) != DEVICE_PREVIEW_VERSION { return .None }
+    let .Some(id) = row.opt_str("id")? else { return .None }
+    let .Some(generation) = row.opt_str("generation")? else { return .None }
+    let .Some(session_id) = row.opt_str("sessionId")? else { return .None }
+    let .Some(platform) = row.opt_str("platform")? else { return .None }
+    let .Some(client_device_id) = row.opt_str("clientDeviceId")? else { return .None }
+    let .Some(access) = row.opt_str("access")? else { return .None }
+    let .Some(mode) = row.opt_str("mode")? else { return .None }
+    let .Some(expires_at) = row.opt_f64("expiresAt")? else { return .None }
+    if !uuid(id) || !uuid(generation) || !uuid(session_id) ||
+        (platform != "ios" && platform != "android") ||
+        client_device_id.is_empty() || client_device_id.len() > 256 ||
+        (access != "view" && access != "control") || mode != "h264" ||
+        !std.f64.is_finite(expires_at) { return .None }
+    return .Some(DevicePreview {
+        version: DEVICE_PREVIEW_VERSION, id, generation, session_id, platform,
+        client_device_id, access, mode, expires_at,
+    })
+}
+
+/// Encode the preview-open request bound to the leased session generation.
+pub fn devices_surface_preview_start_body(generation: str) -> Option<str> {
+    if !uuid(generation) { return .None }
+    .Some("{\"version\":$DEVICE_PREVIEW_VERSION,\"generation\":${std.json.encode(generation)}}")
+}
+
+/// Encode a renew or close request for one exact preview id.
+pub fn devices_surface_preview_id_body(preview_id: str) -> Option<str> {
+    if !uuid(preview_id) { return .None }
+    .Some("{\"version\":$DEVICE_PREVIEW_VERSION,\"previewId\":${std.json.encode(preview_id)}}")
+}
+
+/// Encode a ticket request for one preview channel.
+pub fn devices_surface_preview_ticket_body(preview: DevicePreview, channel: str) -> Option<str> {
+    let valid = channel == "android" || channel == "ios" || channel == "ios-video"
+    if !valid { return .None }
+    let platform_channel = if channel == "android" { "android" } else { "ios" }
+    if platform_channel != preview.platform { return .None }
+    .Some("{\"version\":$DEVICE_PREVIEW_VERSION,\"previewId\":${std.json.encode(preview.id)},\"channel\":${std.json.encode(channel)}}")
+}
+
+/// Decode a websocket ticket response.
+pub fn devices_surface_preview_ticket(raw: str) -> Option<DevicePreviewTicket> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 16384 { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    if (row.opt_u64("version")? ?? 0) != DEVICE_PREVIEW_VERSION { return .None }
+    let .Some(ticket) = row.opt_str("ticket")? else { return .None }
+    let .Some(expires_at) = row.opt_f64("expiresAt")? else { return .None }
+    if !std.f64.is_finite(expires_at) { return .None }
+    if ticket.len() != 48 || !ticket.starts_with(DEVICE_PREVIEW_TICKET_PREFIX) { return .None }
+    for i in 5..ticket.len() {
+        let c = ticket.byte(i)
+        let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+            c == 95 || c == 45
+        if !ok { return .None }
+    }
+    .Some(DevicePreviewTicket { version: DEVICE_PREVIEW_VERSION, ticket, expires_at })
+}
+
+/// A ticket is admitted only strictly after issue and before expiry.
+pub fn devices_surface_ticket_valid(ticket: DevicePreviewTicket, now_ms: u64) -> bool {
+    ticket.expires_at > now_ms.to_f64()
+}
+
+/// Renewal must describe the exact same owner and consent as the original.
+pub fn devices_surface_preview_same_owner(original: DevicePreview, renewed: DevicePreview) -> bool {
+    original.id == renewed.id && original.generation == renewed.generation &&
+        original.session_id == renewed.session_id && original.platform == renewed.platform &&
+        original.client_device_id == renewed.client_device_id && original.access == renewed.access
+}
+
+/// Opening a preview must not elevate the session's platform, generation or consent.
+pub fn devices_surface_preview_matches_session(
+    preview: DevicePreview,
+    session_id: str,
+    generation: str,
+    platform: str,
+    access: str,
+) -> bool {
+    preview.session_id == session_id && preview.generation == generation &&
+        preview.platform == platform && preview.access == access
+}
+
+/// Generated v3 route operation for a metadata resource, if enumerated.
+pub fn devices_surface_preview_metadata_op(
+    preview: DevicePreview,
+    resource: DevicePreviewResource,
+) -> Option<str> {
+    let ios = preview.platform == "ios"
+    match resource {
+        .IosVideo => .None
+        .IosApi => if ios { .Some("device-preview-ios-api") } else { .None }
+        .IosConfig => if ios { .Some("device-preview-ios-config") } else { .None }
+        .AndroidApi => if !ios { .Some("device-preview-android-api") } else { .None }
+        .AndroidDevices => if !ios { .Some("device-preview-android-devices") } else { .None }
+    }
+}
+
+/// Map a validated relative facade path to its enumerated resource.
+pub fn devices_surface_preview_resource(path: str, preview: DevicePreview) -> Option<DevicePreviewResource> {
+    let helper = "/helper/${encode_param(preview.client_device_id)}"
+    if preview.platform == "ios" && path == "$helper/stream.avcc" { return .Some(.IosVideo) }
+    if path == "/api" {
+        return .Some(if preview.platform == "ios" { .IosApi } else { .AndroidApi })
+    }
+    if path == "/api/devices" && preview.platform == "android" { return .Some(.AndroidDevices) }
+    if path == "$helper/config" && preview.platform == "ios" { return .Some(.IosConfig) }
+    .None
+}
+
+/// Socket channel used for typed input and its preview geometry epoch.
+pub fn devices_surface_preview_input_channel(preview: DevicePreview) -> str {
+    if preview.platform == "ios" { "ios" } else { "android" }
+}
+
+/// Input sockets are admitted only on the platform's fixed path.
+pub fn devices_surface_preview_socket_path(preview: DevicePreview, path: str) -> bool {
+    if preview.platform == "ios" { path == "/helper/ws" } else { path == "/ws" }
+}
+
+/// iOS input requires control consent; Android gates input per message but
+/// still requires the paired preview channel.
+pub fn devices_surface_preview_socket_control(preview: DevicePreview) -> bool {
+    preview.platform != "ios" || preview.access == "control"
+}
+
+/// Generated v3 base path for one session preview on a host thread.
+pub fn devices_surface_preview_path(host_thread: str, session_id: str) -> Option<str> {
+    if host_thread.is_empty() || session_id.is_empty() { return .None }
+    .Some("/api/threads/${encode_param(host_thread)}/devices/${encode_param(session_id)}/preview/v1")
+}
+
+/// Concrete request path for opening a preview lease.
+pub fn devices_surface_preview_open_path(host_thread: str, session_id: str) -> Option<str> {
+    devices_surface_preview_path(host_thread, session_id)
+}
+
+/// Concrete request path for renewing one preview lease.
+pub fn devices_surface_preview_renew_path(host_thread: str, preview: DevicePreview) -> Option<str> {
+    let base = devices_surface_preview_path(host_thread, preview.session_id)?
+    .Some("$base/renew")
+}
+
+/// Concrete request path for releasing one preview lease.
+pub fn devices_surface_preview_close_path(host_thread: str, preview: DevicePreview) -> Option<str> {
+    let base = devices_surface_preview_path(host_thread, preview.session_id)?
+    .Some("$base/close")
+}
+
+/// Concrete request path for minting one preview connection ticket.
+pub fn devices_surface_preview_ticket_path(host_thread: str, preview: DevicePreview) -> Option<str> {
+    let base = devices_surface_preview_path(host_thread, preview.session_id)?
+    .Some("$base/websocket-ticket")
+}
+
+/// Concrete metadata path bound to the preview id and client device target.
+pub fn devices_surface_preview_metadata_path(
+    host_thread: str,
+    preview: DevicePreview,
+    resource: DevicePreviewResource,
+) -> Option<str> {
+    let compatible = match resource {
+        .IosVideo => false,
+        .IosApi | .IosConfig => preview.platform == "ios",
+        .AndroidApi | .AndroidDevices => preview.platform == "android",
+    }
+    if !compatible { return .None }
+    let base = devices_surface_preview_path(host_thread, preview.session_id)?
+    let vendor = if preview.platform == "ios" { "serve-sim" } else { "serve-emu" }
+    let suffix = match resource {
+        .IosVideo => return .None,
+        .IosApi | .AndroidApi => "/api",
+        .AndroidDevices => "/api/devices",
+        .IosConfig => "/helper/${encode_param(preview.client_device_id)}/config",
+    }
+    let query = "?previewId=${encode_param(preview.id)}&device=${encode_param(preview.client_device_id)}"
+    .Some("$base/vendor/$vendor$suffix$query")
+}
+
+/// Resolve the preview base URL from the captured host endpoint.
+pub fn devices_surface_preview_base_url(
+    endpoint: str,
+    host_thread: str,
+    preview: DevicePreview,
+) -> Option<str> {
+    let parsed = ds_parse_url(endpoint) ?? return .None
+    if parsed.scheme != "https" && parsed.scheme != "http" { return .None }
+    if !parsed.query.is_empty() || !parsed.fragment.is_empty() { return .None }
+    if ds_url_has_traversal(parsed.path) { return .None }
+    let path = devices_surface_preview_path(host_thread, preview.session_id)?
+    let prefix = if parsed.path == "/" { "" } else if parsed.path.ends_with("/") {
+        parsed.path[0..parsed.path.len() - 1].clone()
+    } else { parsed.path.clone() }
+    let vendor = if preview.platform == "ios" { "serve-sim" } else { "serve-emu" }
+    .Some("${parsed.scheme}://${parsed.host}$prefix$path/vendor/$vendor")
+}
+
+/// Admit a facade fetch URL only under the captured base, target and method.
+pub fn devices_surface_preview_route(
+    base_url: str,
+    preview: DevicePreview,
+    raw: str,
+    websocket: bool,
+) -> Option<DevicesSurfacePreviewRoute> {
+    let base = ds_parse_url(base_url) ?? return .None
+    if base.scheme != "https" && base.scheme != "http" { return .None }
+    if !base.query.is_empty() { return .None }
+    if !base.fragment.is_empty() { return .None }
+    if ds_url_has_traversal(base.path) { return .None }
+    let parsed = ds_parse_url(raw) ?? return .None
+    if !parsed.fragment.is_empty() { return .None }
+    let expected = if websocket {
+        if base.scheme == "https" { "wss" } else { "ws" }
+    } else { base.scheme.clone() }
+    if parsed.scheme != expected || parsed.host != base.host { return .None }
+    if parsed.path.len() <= base.path.len() || !parsed.path.starts_with(base.path) { return .None }
+    if parsed.path.byte(base.path.len()) != 47 { return .None }
+    if ds_url_has_traversal(parsed.path) { return .None }
+    let path = parsed.path[base.path.len()..parsed.path.len()].clone()
+    let keys: Vec<str> = []
+    if !parsed.query.is_empty() {
+        for pair in parsed.query.split("&") {
+            if pair.is_empty() { return .None }
+            let eq = pair.find("=") catch { NotFound { .. } => pair.len() }
+            let raw_key = if eq < pair.len() { pair[0..eq] } else { pair }
+            let raw_value = if eq < pair.len() { pair[eq + 1..pair.len()] } else { "" }
+            let key = ds_pct_decode(raw_key, true) ?? return .None
+            let value = ds_pct_decode(raw_value, true) ?? return .None
+            if key.is_empty() || keys.contains(key) { return .None }
+            if key == "device" {
+                if value != preview.client_device_id { return .None }
+            } else if websocket && key == "frame-meta" {
+                if value != "1" { return .None }
+            } else {
+                return .None
+            }
+            keys.push(key)
+        }
+    }
+    .Some(DevicesSurfacePreviewRoute { url: raw.clone(), path })
+}
+
+/// Build the bound socket URL after a ticket has been validated.
+pub fn devices_surface_preview_socket_url(
+    base_url: str,
+    preview: DevicePreview,
+    channel: str,
+    ticket: str,
+) -> Option<str> {
+    let valid_channel = channel == "android" || channel == "ios" || channel == "ios-video"
+    if !valid_channel || ticket.is_empty() { return .None }
+    let platform_channel = if channel == "android" { "android" } else { "ios" }
+    if platform_channel != preview.platform { return .None }
+    let base = ds_parse_url(base_url) ?? return .None
+    if base.scheme != "https" && base.scheme != "http" { return .None }
+    if !base.query.is_empty() || !base.fragment.is_empty() { return .None }
+    let scheme = if base.scheme == "https" { "wss" } else { "ws" }
+    let suffix = if channel == "ios-video" { "/helper/video-ws" } else if channel == "ios" {
+        "/helper/ws"
+    } else { "/ws" }
+    let path = if base.path.ends_with("/") {
+        base.path[0..base.path.len() - 1].clone()
+    } else { base.path.clone() }
+    .Some("$scheme://${base.host}$path$suffix?ticket=${encode_param(ticket)}&device=${encode_param(preview.client_device_id)}")
+}
+
+/// Validate the iOS API metadata response and project only known fields.
+pub fn devices_surface_ios_api(raw: str) -> Option<DevicePreviewIosApi> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 256 * 1024 { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    let .Some(device) = row.opt_str("device")? else { return .None }
+    if device.is_empty() || device.len() > 256 { return .None }
+    let .Some(url) = row.opt_str("url")? else { return .None }
+    let .Some(proxy) = row.opt_bool("proxyHelpers")? else { return .None }
+    let .Some(input) = row.opt_bool("inputAdmission")? else { return .None }
+    if url != "." || !proxy || !input { return .None }
+    let .Some(settings) = row.opt_field("streamSettings")? else { return .None }
+    let .Some(transport) = settings.opt_str("transport")? else { return .None }
+    let .Some(codec) = settings.opt_str("codec")? else { return .None }
+    if transport != "http" || codec != "h264" { return .None }
+    return .Some(DevicePreviewIosApi { device, proxy_helpers: true, input_admission: true, transport, codec })
+}
+
+/// Validate the iOS helper configuration and optional fold pose fields.
+pub fn devices_surface_ios_config(raw: str) -> Option<DevicePreviewIosConfig> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 256 * 1024 { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    let .Some(width) = row.opt_u64("width")? else { return .None }
+    let .Some(height) = row.opt_u64("height")? else { return .None }
+    if width < 1 || width > DEVICE_PREVIEW_MAX_FRAME_DIM || height < 1 || height > DEVICE_PREVIEW_MAX_FRAME_DIM {
+        return .None
+    }
+    let orientation = row.opt_str("orientation")?
+    if orientation is .Some(value) && value != "portrait" && value != "landscape_left" &&
+        value != "portrait_upside_down" && value != "landscape_right" { return .None }
+    let input_unavailable = row.opt_bool("inputUnavailable")?
+    let screen_id = row.opt_u64("screenId")?
+    if screen_id is .Some(value) && value > 64 { return .None }
+    let supports_hinge_angle = row.opt_bool("supportsHingeAngle")?
+    let hinge_angle = row.opt_f64("hingeAngle")?
+    if hinge_angle is .Some(value) && (!std.f64.is_finite(value) || value < 0.0 || value > 180.0) {
+        return .None
+    }
+    return .Some(DevicePreviewIosConfig {
+        width, height, orientation, input_unavailable, screen_id, supports_hinge_angle, hinge_angle,
+    })
+}
+
+/// Validate the Android API metadata response.
+pub fn devices_surface_android_api(raw: str) -> Option<DevicePreviewAndroidApi> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 256 * 1024 { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    let .Some(size) = row.opt_field("size")? else { return .None }
+    let .Some(width) = size.opt_u64("width")? else { return .None }
+    let .Some(height) = size.opt_u64("height")? else { return .None }
+    if width < 1 || width > DEVICE_PREVIEW_MAX_FRAME_DIM || height < 1 || height > DEVICE_PREVIEW_MAX_FRAME_DIM {
+        return .None
+    }
+    let .Some(stream) = row.opt_field("stream")? else { return .None }
+    let .Some(transport) = stream.opt_str("transport")? else { return .None }
+    if transport != "websocket" { return .None }
+    return .Some(DevicePreviewAndroidApi { width, height, transport })
+}
+
+/// Validate the Android device-binding response.
+pub fn devices_surface_android_devices(raw: str) -> Option<DevicePreviewAndroidDevices> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 64 * 1024 { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    let .Some(devices) = row.opt_field("devices")? else { return .None }
+    if !(devices.kind()? is .Array) { return .None }
+    let count = 0u64
+    let serial_found = ""
+    while devices.next_elem()? is .Some(first) {
+        count += 1
+        if count > 1 { return .None }
+        let .Some(serial) = first.opt_str("serial")? else { return .None }
+        if serial.is_empty() || serial.len() > 256 { return .None }
+        serial_found = serial
+    }
+    if count != 1 { return .None }
+    let .Some(default_serial) = row.opt_str("defaultSerial")? else { return .None }
+    if default_serial.is_empty() || default_serial.len() > 256 { return .None }
+    return .Some(DevicePreviewAndroidDevices { serial: serial_found, default_serial })
+}

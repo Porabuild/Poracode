@@ -1,0 +1,342 @@
+namespace shell_desktop
+
+priv linear struct FeedbackLease {
+    id: u64
+    fd: std.os.Fd
+    snapshot: std.sys.Stat
+}
+
+priv linear struct FeedbackFiles {
+    leases: Vec<FeedbackLease>
+    next: u64 = 0
+}
+
+priv fn feedback_file_store() -> std.sync.Mutex<FeedbackFiles> {
+    std.sync.Mutex.new<FeedbackFiles>(FeedbackFiles { leases: Vec.new_linear<FeedbackLease>() })
+}
+
+priv fn drop_feedback_lease(move entry: FeedbackLease) needs { std.sys.Fs } {
+    let FeedbackLease { fd, .. } = move entry
+    std.sys.Fs.close_quiet(move fd)
+}
+
+priv fn close_feedback_files(move store: std.sync.Mutex<FeedbackFiles>) needs { std.sys.Fs } {
+    let FeedbackFiles { leases, .. } = std.sync.Mutex.into_inner(move store)
+    leases.drain_with { move entry => drop_feedback_lease(move entry) }
+}
+
+priv fn admit_feedback_file(store: std.sync.Mutex<FeedbackFiles>, path: str) -> Option<protocol.FeedbackFile>
+    needs { std.sys.Fs } {
+    let name = std.path.file_name_in(std.path.host_flavor(), path) ?? ""
+    if !protocol.feedback_file_name_valid(name) { return .None }
+    let .Ok(fd) = try std.sys.Fs.open(path, .ReadNonBlockNoFollow) else { return .None }
+    let .Ok(info) = try std.sys.Fs.stat_fd(fd) else {
+        std.sys.Fs.close_quiet(move fd)
+        return .None
+    }
+    if info.kind != .File || !protocol.feedback_file_valid(name, info.len) {
+        std.sys.Fs.close_quiet(move fd)
+        return .None
+    }
+    let id = store.with { mut files =>
+        if files.next == std.u64.MAX || files.leases.len() >= 64 { return 0u64 }
+        files.next += 1
+        files.next
+    }
+    if id == 0 {
+        std.sys.Fs.close_quiet(move fd)
+        return .None
+    }
+    let size = info.len
+    store.with { mut files =>
+        files.leases.push_linear(FeedbackLease { id, fd: move fd, snapshot: info })
+    }
+    .Some(protocol.FeedbackFile { handle: id, name: move name, size })
+}
+
+priv fn read_feedback_file(store: std.sync.Mutex<FeedbackFiles>, handle: u64, expected_size: u64)
+    -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if handle == 0 || expected_size < protocol.FEEDBACK_MIN_FILE_BYTES ||
+        expected_size > protocol.FEEDBACK_MAX_FILE_BYTES {
+        return .None
+    }
+    store.with { mut files =>
+        for i in 0..files.leases.len() {
+            if files.leases[i].id != handle { continue }
+            let frozen = files.leases[i].snapshot
+            if frozen.len != expected_size { return .None }
+            let .Ok(before) = try std.sys.Fs.stat_fd(files.leases[i].fd) else { return .None }
+            if !same_snapshot(frozen, before) { return .None }
+            let .Ok(bytes) = try std.sys.Fs.read_exact_at(files.leases[i].fd, 0, expected_size) else { return .None }
+            let .Ok(after) = try std.sys.Fs.stat_fd(files.leases[i].fd) else { return .None }
+            if bytes.len() != expected_size || !same_snapshot(frozen, after) { return .None }
+            return .Some(move bytes)
+        }
+        .None
+    }
+}
+
+priv fn release_feedback_handles(store: std.sync.Mutex<FeedbackFiles>, handles: Vec<u64>) needs { std.sys.Fs } {
+    if handles.is_empty() { return }
+    store.with { mut files =>
+        let i = 0u64
+        while i < files.leases.len() {
+            if handles.contains(files.leases[i].id) {
+                match files.leases.try_remove(i) {
+                    .Some(found) => drop_feedback_lease(move found)
+                    .None => break
+                }
+            } else { i += 1 }
+        }
+    }
+}
+
+priv fn retain_feedback_handles(store: std.sync.Mutex<FeedbackFiles>, active: Vec<protocol.FeedbackFile>)
+    needs { std.sys.Fs } {
+    store.with { mut files =>
+        let i = 0u64
+        while i < files.leases.len() {
+            let keep = active.any { item => item.handle == files.leases[i].id }
+            if !keep {
+                match files.leases.try_remove(i) {
+                    .Some(found) => drop_feedback_lease(move found)
+                    .None => break
+                }
+            } else { i += 1 }
+        }
+    }
+}
+
+priv fn feedback_external_url_allowed(url: str) -> bool {
+    url == ui_app.FEEDBACK_ISSUES_URL || protocol.feedback_issue_url_valid(url)
+}
+
+priv fn feedback_pick_paths(mut model: ui_app.Model, store: std.sync.Mutex<FeedbackFiles>, paths: Vec<str>) -> bool
+    needs { std.sys.Fs } {
+    if paths.is_empty() { return false }
+    let batch: Vec<protocol.FeedbackFile> = []
+    let opened: Vec<u64> = []
+    for path in paths {
+        if admit_feedback_file(store, path) is .Some(file) {
+            opened.push(file.handle)
+            batch.push(move file)
+        } else {
+            let name = std.path.file_name_in(std.path.host_flavor(), path) ?? ""
+            batch.push(protocol.FeedbackFile { handle: 0, name: move name, size: 0 })
+        }
+    }
+    let ok = model.feedback_add_files(batch)
+    if !ok { release_feedback_handles(store, opened) }
+    retain_feedback_handles(store, model.feedback.files)
+    true
+}
+
+priv fn feedback_pick_files(mut model: ui_app.Model, store: std.sync.Mutex<FeedbackFiles>) -> bool
+    needs { Installation, std.sys.Fs } {
+    let raw = Vec.filled<u8>(1048576, 0)
+    let n = Installation.choose(mut raw).to_u64()
+    if n == 0 { return false }
+    if n > raw.len() || raw[n - 1] != 0 {
+        let _ = model.feedback_add_files([protocol.FeedbackFile { handle: 0, name: "", size: 0 }])
+        return true
+    }
+    let paths: Vec<str> = []
+    let start = 0u64
+    for i in 0..n {
+        if raw[i] != 0 { continue }
+        let path = std.text.from_utf8_slice(raw[start..i]) ?? ""
+        start = i + 1
+        if !path.is_empty() { paths.push(move path) }
+    }
+    feedback_pick_paths(mut model, store, paths)
+}
+
+priv fn feedback_blob_error_message(body: str) -> str {
+    if body.is_empty() || body.len() > FEEDBACK_UPLOAD_REPLY_MAX { return "" }
+    let cursor = std.json.Cursor.new(body)
+    let found: Option<str> = try {
+        match cursor.get_field("error")? {
+            .Some(err_obj) => match err_obj.get_field("message")? {
+                .Some(msg) => .Some(msg.as_str()?)
+                .None => .None
+            }
+            .None => .None
+        }
+    } catch { std.json.Bad { .. } => .None }
+    let .Some(msg) = found else { return "" }
+    if protocol.utf16_len(msg) > protocol.FEEDBACK_ERROR_MESSAGE_MAX { return "" }
+    move msg
+}
+
+priv fn feedback_worker_config(request_id: u64, timeout_ms: u64, allowed: () -> bool) -> Delivery
+    needs { transport_native.Network, std.sys.Clock } {
+    let bound = std.num.min(timeout_ms, protocol.FEEDBACK_CONFIG_TIMEOUT_MS)
+    if bound == 0 {
+        return Delivery { epoch: 0, serial: request_id, status: 0, feedback_kind: 1 }
+    }
+    let head = feedback_api_head("GET", 0)
+    let .Ok(reply) = try feedback_exchange(FEEDBACK_API_HOST, head, [], bound, FEEDBACK_CONFIG_MAX_BYTES, allowed) else {
+        return Delivery { epoch: 0, serial: request_id, status: 0, feedback_kind: 1 }
+    }
+    Delivery { epoch: 0, serial: request_id, status: reply.status, feedback_kind: 1, data: move reply.body }
+}
+
+priv fn feedback_worker_api(request_id: u64, body: str, timeout_ms: u64, allowed: () -> bool) -> Delivery
+    needs { transport_native.Network, std.sys.Clock } {
+    let bound = std.num.min(timeout_ms, protocol.FEEDBACK_REQUEST_TIMEOUT_MS)
+    if bound == 0 || body.is_empty() || body.len() > FEEDBACK_REQUEST_BODY_MAX {
+        return Delivery { epoch: 0, serial: request_id, status: 0, feedback_kind: 2 }
+    }
+    let head = feedback_api_head("POST", body.len())
+    let .Ok(reply) = try feedback_exchange(FEEDBACK_API_HOST, head, body, bound, FEEDBACK_REPLY_MAX_BYTES, allowed) else {
+        return Delivery { epoch: 0, serial: request_id, status: 0, feedback_kind: 2 }
+    }
+    Delivery { epoch: 0, serial: request_id, status: reply.status, feedback_kind: 2, data: move reply.body }
+}
+
+priv fn feedback_worker_upload(request_id: u64, grant: protocol.FeedbackGrant, handle: u64,
+    expected_size: u64, timeout_ms: u64, store: std.sync.Mutex<FeedbackFiles>, allowed: () -> bool) -> Delivery
+    needs { transport_native.Network, std.sys.Clock, std.sys.Fs } {
+    let .Some(target) = feedback_upload_target(grant) else {
+        return Delivery { epoch: 0, serial: request_id, status: 0, feedback_kind: 3 }
+    }
+    let .Some(bytes) = read_feedback_file(store, handle, expected_size) else {
+        return Delivery { epoch: 0, serial: request_id, status: 0, feedback_kind: 3 }
+    }
+    let bound = std.num.min(timeout_ms, FEEDBACK_UPLOAD_TIMEOUT_MS)
+    if bound == 0 {
+        return Delivery { epoch: 0, serial: request_id, status: 0, feedback_kind: 3 }
+    }
+    let nonce = [0u8; 8]
+    transport_native.random(mut nonce) catch {
+        transport_native.Failure.Random | transport_native.Failure.Invalid | transport_native.Failure.Limit |
+        transport_native.Failure.Closed | transport_native.Failure.Timeout | transport_native.Failure.Offline |
+        transport_native.Failure.Address | transport_native.Failure.TLS | transport_native.Failure.PinMismatch =>
+            return Delivery { epoch: 0, serial: request_id, status: 0, feedback_kind: 3 }
+    }
+    let now_ms = std.num.max(0i64, std.sys.Clock.wall().ns / 1000000).to_u64()
+    let req_id = "${target.store_id}:${now_ms}:${std.enc.hex_str(nonce)}"
+    let head = feedback_upload_head(target, grant, bytes.len(), req_id)
+    let .Ok(reply) = try feedback_exchange(FEEDBACK_BLOB_HOST, head, bytes.view_of(), bound, FEEDBACK_UPLOAD_REPLY_MAX, allowed) else {
+        return Delivery { epoch: 0, serial: request_id, status: 0, feedback_kind: 3 }
+    }
+    if reply.status >= 200 && reply.status < 300 {
+        return Delivery { epoch: 0, serial: request_id, status: 200, feedback_kind: 3 }
+    }
+    let msg = feedback_blob_error_message(reply.body)
+    Delivery { epoch: 0, serial: request_id, status: 0, feedback_kind: 3, data: move msg }
+}
+
+/// Uploads take minutes, so they never share a worker with settings or drafts.
+priv enum FeedbackJob {
+    Config { request_id: u64, timeout_ms: u64 }
+    Api { request_id: u64, body: str, timeout_ms: u64 }
+    Upload { request_id: u64, grant: protocol.FeedbackGrant, handle: u64, expected_size: u64, timeout_ms: u64 }
+}
+
+priv fn feedback_worker(window: u64, jobs: std.sync.Channel<FeedbackJob>, out: std.sync.Channel<Delivery>,
+    store: std.sync.Mutex<FeedbackFiles>) needs { std.sys.Fs, std.sys.Clock, transport_native.Network, Wake } {
+    loop {
+        let .Ok(job) = try jobs.recv() else { return }
+        if jobs.is_closed() { return }
+        let answer = match job {
+            .Config { request_id, timeout_ms } => feedback_worker_config(request_id, timeout_ms, { => !jobs.is_closed() })
+            .Api { request_id, body, timeout_ms } => feedback_worker_api(request_id, body, timeout_ms, { => !jobs.is_closed() })
+            .Upload { request_id, grant, handle, expected_size, timeout_ms } =>
+                feedback_worker_upload(request_id, grant, handle, expected_size, timeout_ms, store, { => !jobs.is_closed() })
+        }
+        if !jobs.is_closed() { let _ = emit(window, out, move answer) }
+    }
+}
+
+priv fn feedback_dispatch_effects(mut model: ui_app.Model, dispatch: (move FeedbackJob) -> bool) -> bool {
+    if model.feedback.effects.is_empty() { return false }
+    let changed = false
+    for effect in model.take_feedback_effects() {
+        match effect.kind {
+            .FetchConfig => {
+                if !feedback_api_request_valid(effect) ||
+                    !dispatch(.Config { request_id: effect.request_id, timeout_ms: effect.timeout_ms }) {
+                    let _ = model.feedback_config_reply(effect.request_id, 0, "")
+                    changed = true
+                }
+            }
+            .Request => {
+                if !feedback_api_request_valid(effect) ||
+                    !dispatch(.Api { request_id: effect.request_id, body: effect.body.clone(), timeout_ms: effect.timeout_ms }) {
+                    let _ = model.feedback_reply(effect.request_id, 0, "")
+                    changed = true
+                }
+            }
+            .Upload => {
+                let grant_opt = model.feedback_upload_grant(effect.request_id)
+                let size_ok = effect.attachment_index < model.feedback.files.len() &&
+                    model.feedback.files[effect.attachment_index].handle == effect.attachment_handle
+                let sent = if size_ok && grant_opt is .Some(grant) && feedback_upload_target(grant).is_some() {
+                    let expected_size = model.feedback.files[effect.attachment_index].size
+                    dispatch(.Upload {
+                        request_id: effect.request_id,
+                        grant: move grant,
+                        handle: effect.attachment_handle,
+                        expected_size,
+                        timeout_ms: FEEDBACK_UPLOAD_TIMEOUT_MS
+                    })
+                } else { false }
+                if !sent {
+                    let _ = model.feedback_upload_done(effect.request_id, false, "")
+                    changed = true
+                }
+            }
+        }
+    }
+    changed
+}
+
+priv fn feedback_pump(mut model: ui_app.Model, store: std.sync.Mutex<FeedbackFiles>,
+    jobs: std.sync.Channel<FeedbackJob>, mut tracked_files: u64) -> bool
+    needs { Installation, std.sys.Fs } {
+    let active_count = model.feedback.files.len()
+    if tracked_files != active_count {
+        retain_feedback_handles(store, model.feedback.files)
+        tracked_files = active_count
+    }
+    if model.feedback.effects.is_empty() && !model.feedback_ui.pick_files_requested &&
+        model.feedback_ui.external_url.is_empty() {
+        return false
+    }
+    let changed = false
+    if !model.feedback_ui.external_url.is_empty() {
+        let url = model.take_feedback_external_url()
+        if feedback_external_url_allowed(url) {
+            let _ = Installation.open_https(url)
+        }
+    }
+    if model.take_feedback_file_pick() {
+        if feedback_pick_files(mut model, store) {
+            tracked_files = model.feedback.files.len()
+            changed = true
+        }
+    }
+    if (feedback_dispatch_effects(mut model) { move job => jobs.try_send(move job).is_ok() }) {
+        changed = true
+    }
+    changed
+}
+
+priv fn feedback_apply_reply(mut model: ui_app.Model, store: std.sync.Mutex<FeedbackFiles>,
+    reply: Delivery, mut tracked_files: u64) -> bool needs { std.sys.Fs } {
+    let changed = match reply.feedback_kind {
+        1u8 => model.feedback_config_reply(reply.serial, reply.status, reply.data)
+        2u8 => model.feedback_reply(reply.serial, reply.status, reply.data)
+        3u8 => model.feedback_upload_done(reply.serial, reply.status == 200, reply.data)
+        _ => false
+    }
+    if changed {
+        let active_count = model.feedback.files.len()
+        if tracked_files != active_count {
+            retain_feedback_handles(store, model.feedback.files)
+            tracked_files = active_count
+        }
+    }
+    changed
+}

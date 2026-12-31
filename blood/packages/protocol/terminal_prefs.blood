@@ -1,0 +1,191 @@
+namespace protocol
+
+/// Pure terminal preference helpers: font family validation/CSS stack
+/// resolution, bounded installed-font inventory ordering and Windows shell
+/// option projection. Platform inventory and OS calls stay outside this file.
+pub const TERMINAL_FONT_FALLBACK:str="'Geist Mono', 'JetBrains Mono', 'Cascadia Code', monospace"
+pub const TERMINAL_WINDOWS_SHELL_AUTO:str="auto"
+pub const TERMINAL_SHELL_ARGUMENTS_MAX:u64=8192
+pub const TERMINAL_FONT_SIZE_MIN:u64=8
+pub const TERMINAL_FONT_SIZE_MAX:u64=20
+pub const TERMINAL_SCROLL_SPEED_MIN:u64=1
+pub const TERMINAL_SCROLL_SPEED_MAX:u64=10
+pub const TERMINAL_FONT_FAMILY_MAX:u64=256
+
+pub struct WindowsShell {
+    pub kind:str
+    pub path:str
+    pub version:str=""
+}
+
+pub struct WindowsShellChoice {
+    pub id:str
+    pub kind:str
+    pub version:str=""
+    pub detail:str=""
+    pub recommended:bool=false
+}
+
+pub struct WindowsShellControl {
+    pub choices:Vec<WindowsShellChoice>=[]
+    pub selected_id:str=""
+}
+
+/// The picker stores one CSS string even when the family name contains quotes,
+/// commas or control characters. Keep the readable fallback in the stack.
+pub fn terminal_font_valid(value:str) -> bool {
+    valid_font_family(value)
+}
+
+pub fn terminal_font_candidate(draft:str) -> str {
+    trim_js(draft)
+}
+
+/// Normalize one persisted device setting: invalid families fall back to the
+/// bundled default (empty).
+pub fn terminal_font_setting(raw:str) -> str {
+    if terminal_font_valid(raw) {raw.clone()} else {""}
+}
+
+pub fn terminal_font_installable(raw:str) -> bool {
+    !raw.is_empty() && terminal_font_valid(raw)
+}
+
+priv fn push_hex_lower(mut out:str,cp:u32) {
+    let started=false
+    let index=8u64
+    while index>0 {
+        index-=1
+        let digit=((cp >> (index.to_u32()*4u32)) & 15u32).to_u8()
+        if digit!=0 || started || index==0 {
+            started=true
+            if digit<10 {out.push_scalar((48u8+digit).to_u32())} else {out.push_scalar((87u8+digit).to_u32())}
+        }
+    }
+}
+
+/// Quote one family as a CSS font-family token, escaping quotes, backslashes
+/// and controls exactly like the renderer helper.
+pub fn quote_terminal_font_family(family:str) -> str {
+    let out="\""
+    for cp in family.chars() {
+        if cp==92 || cp==34 || cp<=31 || cp==127 {
+            out.push("\\")
+            push_hex_lower(mut out,cp)
+            out.push(" ")
+        } else {out.push_char(cp)}
+    }
+    out.push("\"")
+    move out
+}
+
+pub fn resolve_terminal_font_family(family:str) -> str {
+    if family.is_empty() {return TERMINAL_FONT_FALLBACK.clone()}
+    "${quote_terminal_font_family(family)}, $TERMINAL_FONT_FALLBACK"
+}
+
+pub fn terminal_font_names(family:str) -> Vec<str> {
+    let names:Vec<str>=[]
+    if !family.is_empty() {names.push(family.clone())}
+    names.push("Geist Mono")
+    move names
+}
+
+/// Declared font-load requests (normal and bold for the selected family and
+/// the bundled fallback). The platform performs the actual font loading.
+pub fn terminal_font_load_requests(family:str,size:u64) -> Vec<str> {
+    let requests:Vec<str>=[]
+    for name in terminal_font_names(family) {
+        let quoted=quote_terminal_font_family(name)
+        requests.push("${size}px $quoted")
+        requests.push("700 ${size}px $quoted")
+    }
+    move requests
+}
+
+priv fn font_name_order(a:str,b:str) -> std.Ordering {
+    let primary=std.text.cmp(std.text.lower(a),std.text.lower(b))
+    if primary!=.Equal {return primary}
+    std.text.cmp(a,b)
+}
+
+/// Filter, deduplicate and sort installed families without rewriting spelling.
+pub fn terminal_font_list(values:Vec<str>) -> Vec<str> {
+    let out:Vec<str>=[]
+    for value in values {
+        if !terminal_font_installable(value) {continue}
+        if out.contains(value) {continue}
+        out.push(value.clone())
+    }
+    out.sort_by {left,right=>font_name_order(left,right)}
+    move out
+}
+
+pub fn terminal_font_case_equal(a:str,b:str) -> bool {
+    std.text.lower(a)==std.text.lower(b)
+}
+
+/// Parse the host's declared Windows shell inventory. Malformed entries reject
+/// the whole list so a partial inventory never looks authoritative.
+pub fn windows_shells(raw:str) -> Vec<WindowsShell> fails { std.json.Bad, Rejection } {
+    if raw.len()>1048576 {fail .Limit}
+    let root=std.json.Cursor.new(raw)
+    if !(root.kind()? is .Array) {fail .Invalid}
+    let out:Vec<WindowsShell>=[]
+    while root.next_elem()? is .Some(item) {
+        if out.len()>=256 {fail .Limit}
+        if !(item.kind()? is .Object) {fail .Invalid}
+        let kind=item.str_or("kind","")?
+        if kind!="pwsh" && kind!="powershell" && kind!="cmd" {fail .Invalid}
+        let path=item.str_or("path","")?
+        if path.is_empty() {fail .Invalid}
+        let version=""
+        if item.get_field("version")? is .Some(v) {
+            if v.kind()? is .Str {version=v.as_str()?}
+            else if !(v.kind()? is .Null) {fail .Invalid}
+        }
+        out.push(WindowsShell {kind:kind.clone(),path:path.clone(),version:version.clone()})
+    }
+    move out
+}
+
+/// Build one shell control's options and selection. `configured_path` is the
+/// stored host setting; `auto` selects the first detected shell.
+pub fn windows_shell_control(configured_path:str,shells:Vec<WindowsShell>,ready:bool,target:str) -> WindowsShellControl {
+    let internal=target=="internal"
+    let detected:Vec<WindowsShell>=[]
+    if ready {
+        for shell in shells {
+            if internal && shell.kind=="cmd" {continue}
+            detected.push(shell.clone())
+        }
+    }
+    let found:Option<u64>=.None
+    if ready {
+        for i in 0..detected.len() {
+            if std.text.lower(detected[i].path)==std.text.lower(configured_path) {found=.Some(i);break}
+        }
+    }
+    let choices:Vec<WindowsShellChoice>=[]
+    for i in 0..detected.len() {
+        let shell=detected[i]
+        choices.push(WindowsShellChoice {
+            id:shell.path.clone(),kind:shell.kind.clone(),version:shell.version.clone(),
+            detail:shell.path.clone(),recommended:i==0 && shell.kind=="pwsh"
+        })
+    }
+    if ready && configured_path!=TERMINAL_WINDOWS_SHELL_AUTO && found.is_none() {
+        choices.push(WindowsShellChoice {
+            id:configured_path.clone(),kind:"saved",detail:configured_path.clone()
+        })
+    }
+    let selected=if found is .Some(index) {detected[index].path.clone()}
+        else if configured_path==TERMINAL_WINDOWS_SHELL_AUTO {
+            if ready && !detected.is_empty() {detected[0].path.clone()} else {""}
+        } else {configured_path.clone()}
+    WindowsShellControl {choices:move choices,selected_id:move selected}
+}
+
+pub fn windows_shell_field(target:str) -> str {
+    if target=="internal" {"windowsInternalShellPath"} else {"windowsShellPath"}
+}

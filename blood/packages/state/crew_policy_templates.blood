@@ -1,0 +1,59 @@
+namespace state
+
+/// Localize the portable crew role and template message keys through the
+/// selected host catalog. Source strings double as the English message keys.
+pub fn crew_policy_ready_role_template(descriptor: protocol.CrewPolicyRoleTemplate, catalog: Catalog) -> protocol.CrewPolicyRoleTemplate {
+    let brief: Option<str> = .None
+    if descriptor.brief is .Some(key) {
+        brief = .Some(catalog.text(key).to_owned())
+    }
+    protocol.CrewPolicyRoleTemplate {
+        id: descriptor.id.clone(), label: catalog.text(descriptor.label).to_owned(),
+        brief, no_edits: descriptor.no_edits, tone: descriptor.tone
+    }
+}
+
+pub fn crew_policy_ready_role_templates(catalog: Catalog) -> Vec<protocol.CrewPolicyRoleTemplate> {
+    let templates: Vec<protocol.CrewPolicyRoleTemplate> = []
+    for descriptor in protocol.crew_policy_role_templates() {
+        templates.push(crew_policy_ready_role_template(descriptor, catalog))
+    }
+    move templates
+}
+
+pub fn crew_policy_resolved_crew_template(descriptor: protocol.CrewPolicyCrewTemplateDescriptor, catalog: Catalog) -> protocol.CrewPolicyCrewTemplateDescriptor {
+    protocol.CrewPolicyCrewTemplateDescriptor {
+        id: descriptor.id.clone(), name: catalog.text(descriptor.name).to_owned(),
+        description: catalog.text(descriptor.description).to_owned(),
+        policy: descriptor.policy.clone(), roles: descriptor.roles.clone()
+    }
+}
+
+pub fn crew_policy_ready_crew_templates(catalog: Catalog) -> Vec<protocol.CrewPolicyCrewTemplateDescriptor> {
+    let templates: Vec<protocol.CrewPolicyCrewTemplateDescriptor> = []
+    for descriptor in protocol.crew_policy_templates() {
+        templates.push(crew_policy_resolved_crew_template(descriptor, catalog))
+    }
+    move templates
+}
+
+/// Every template name and ready role label/brief must fit the saved crew
+/// schema in the active locale, and a non-English brief must be translated.
+pub fn crew_policy_localized_templates_valid(catalog: Catalog, locale: str) -> bool {
+    for template in protocol.crew_policy_templates() {
+        let name = catalog.text(template.name)
+        let n = protocol.utf16_len(name)
+        if n < 1 || n > protocol.CREW_POLICY_NAME_MAX { return false }
+    }
+    for role in protocol.crew_policy_role_templates() {
+        let label = catalog.text(role.label)
+        let ln = protocol.utf16_len(label)
+        if ln < 1 || ln > protocol.CREW_POLICY_ROLE_LABEL_MAX { return false }
+        let .Some(source_brief) = role.brief else { return false }
+        let brief = catalog.text(source_brief)
+        let bn = protocol.utf16_len(brief)
+        if bn < 1 || bn > protocol.CREW_POLICY_ROLE_BRIEF_MAX { return false }
+        if locale != "en" && brief == source_brief { return false }
+    }
+    true
+}

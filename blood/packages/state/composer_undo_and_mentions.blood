@@ -1,0 +1,436 @@
+/// Composer undo/redo history with time-windowed edit-group merging and step
+/// capping (`undoHistory`), plus structured composer mention serialization,
+/// flattening, and edited-text segment rebuilding (`serializeMentions`).
+namespace state
+
+// ---- undoHistory ----
+
+pub const COMPOSER_UNDO_MERGE_WINDOW_MS: u64 = 1000
+pub const COMPOSER_UNDO_MAX_STEPS: u64 = 100
+
+pub struct ComposerUndoHistory {
+    pub states: Vec<str> = [""]
+    pub index: u64 = 0
+    pub last_group: Option<str> = .None
+    pub last_record_at: u64 = 0
+    pub discarded: Vec<str> = []
+}
+
+pub fn composer_undo_history_new(initial: str) -> ComposerUndoHistory {
+    ComposerUndoHistory { states: [initial.clone()] }
+}
+
+pub fn ComposerUndoHistory.current(s: ComposerUndoHistory) -> str {
+    if s.index < s.states.len() { return s.states[s.index].clone() }
+    ""
+}
+
+pub fn ComposerUndoHistory.can_undo(s: ComposerUndoHistory) -> bool {
+    s.index > 0
+}
+
+pub fn ComposerUndoHistory.can_redo(s: ComposerUndoHistory) -> bool {
+    s.index + 1 < s.states.len()
+}
+
+pub fn ComposerUndoHistory.record(
+    mut s: ComposerUndoHistory,
+    value: str,
+    group: Option<str>,
+    now_ms: u64,
+) {
+    let elapsed = if now_ms >= s.last_record_at { now_ms - s.last_record_at } else { COMPOSER_UNDO_MERGE_WINDOW_MS }
+    let merge = group.is_some()
+        && group == s.last_group
+        && s.index > 0
+        && elapsed < COMPOSER_UNDO_MERGE_WINDOW_MS
+    if !merge { s.index += 1 }
+    while s.states.len() > s.index {
+        let removed: Option<str> = s.states.try_remove(s.index)
+        if removed is .Some(prev) { s.discarded.push(move prev) }
+    }
+    s.states.push(value.clone())
+    if s.states.len() > COMPOSER_UNDO_MAX_STEPS + 1 {
+        if s.states.try_remove(0) is .Some(oldest) {
+            s.discarded.push(move oldest)
+        }
+        if s.index > 0 { s.index -= 1 }
+    }
+    s.last_group = group.clone()
+    s.last_record_at = now_ms
+}
+
+pub fn ComposerUndoHistory.replace_current(mut s: ComposerUndoHistory, value: str) {
+    if s.index < s.states.len() {
+        s.discarded.push(s.states[s.index].clone())
+        s.states[s.index] = value.clone()
+    }
+    s.last_group = .None
+}
+
+pub fn ComposerUndoHistory.reset(mut s: ComposerUndoHistory, value: str) {
+    for prev in s.states { s.discarded.push(prev.clone()) }
+    s.states = [value.clone()]
+    s.index = 0
+    s.last_group = .None
+}
+
+pub fn ComposerUndoHistory.undo(mut s: ComposerUndoHistory) -> Option<str> {
+    if s.index == 0 { return .None }
+    s.index -= 1
+    s.last_group = .None
+    .Some(s.states[s.index].clone())
+}
+
+pub fn ComposerUndoHistory.redo(mut s: ComposerUndoHistory) -> Option<str> {
+    if s.index + 1 >= s.states.len() { return .None }
+    s.index += 1
+    s.last_group = .None
+    .Some(s.states[s.index].clone())
+}
+
+// ---- serializeMentions ----
+
+@derive(Copy, Eq)
+pub enum ComposerNodeKind {
+    Text
+    Br
+    Block
+    FileChip
+    McpChip
+    ThreadChip
+    SlashChip
+    DiffCommentChip
+    Selection
+}
+
+pub struct ComposerNode {
+    pub kind: ComposerNodeKind = .Text
+    pub text: str = ""
+    pub path: str = ""
+    pub id: str = ""
+    pub name: str = ""
+    pub thread_id: str = ""
+    pub title: str = ""
+    pub slash_command: str = ""
+    pub skill_name: str = ""
+    pub skill_path: str = ""
+    pub skill_invocation: str = ""
+    pub skill_provider: str = ""
+    pub skill_scope: str = ""
+    pub plugin_id: str = ""
+    pub plugin_name: str = ""
+    pub line_number: u64 = 0
+    pub side: str = ""
+    pub staged: bool = false
+    pub body: str = ""
+    pub children: Vec<ComposerNode> = []
+}
+
+@derive(Eq)
+pub struct SerializedSegment {
+    pub kind: str = ""
+    pub content: str = ""
+    pub selection: bool = false
+    pub path: str = ""
+    pub id: str = ""
+    pub name: str = ""
+    pub thread_id: str = ""
+    pub title: str = ""
+    pub invocation: str = ""
+    pub provider: str = ""
+    pub scope: str = ""
+    pub plugin_id: str = ""
+    pub plugin_name: str = ""
+    pub line_number: u64 = 0
+    pub side: str = ""
+    pub staged: bool = false
+    pub body: str = ""
+}
+
+pub struct SlashChipDisplay {
+    pub label: str = ""
+    pub aria_label: str = ""
+    pub has_icon: bool = false
+    pub aria_hidden_icon: bool = true
+    pub target_circles: u64 = 0
+}
+
+pub fn describe_slash_chip(slash_command: str, skill_name: str, plugin_name: str) -> SlashChipDisplay {
+    if slash_command == "goal" {
+        return SlashChipDisplay {
+            label: "goal",
+            aria_label: "goal",
+            has_icon: true,
+            aria_hidden_icon: true,
+            target_circles: 3,
+        }
+    }
+    if !plugin_name.is_empty() {
+        return SlashChipDisplay {
+            label: if !skill_name.is_empty() { skill_name.clone() } else { slash_command.clone() },
+            aria_label: plugin_name.clone(),
+            has_icon: true,
+            aria_hidden_icon: true,
+            target_circles: 0,
+        }
+    }
+    if !skill_name.is_empty() {
+        return SlashChipDisplay {
+            label: skill_name.clone(),
+            aria_label: "Skill: $skill_name",
+            has_icon: true,
+            aria_hidden_icon: true,
+            target_circles: 0,
+        }
+    }
+    SlashChipDisplay { label: slash_command.clone(), aria_label: slash_command.clone() }
+}
+
+priv fn sm_is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn sm_is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        || b == '_' || b == '.' || b == '-' || b == '/' || b == '\\' || b >= 128
+}
+
+priv fn sm_slice(s: str, a: u64, b: u64) -> str {
+    let out = ""
+    if a < b && b <= s.len() { out.push(s[a..b]) }
+    out
+}
+
+/// True when an inline `@token` looks like a local file path rather than a
+/// scoped package name or social handle.
+pub fn is_likely_inline_file_path(path: str) -> bool {
+    if path.is_empty() { return false }
+    if path.starts_with("./") || path.starts_with("../") || path.starts_with(".")
+        || path.starts_with("/") || path.starts_with("~/")
+    {
+        return true
+    }
+    if path.len() >= 3 {
+        let c0 = std.text.ascii_lower(path.byte(0))
+        if c0 >= 'a' && c0 <= 'z' && path.byte(1) == ':' && (path.byte(2) == '/' || path.byte(2) == '\\') {
+            return true
+        }
+    }
+    let slash: Option<u64> = try path.rfind("/")
+    let bslash: Option<u64> = try path.rfind("\\")
+    let cut: Option<u64> = match (slash, bslash) {
+        (.Some(a), .Some(b)) => .Some(if a > b { a } else { b })
+        (.Some(a), .None) => .Some(a)
+        (.None, .Some(b)) => .Some(b)
+        (.None, .None) => .None
+    }
+    let last = if cut is .Some(i) { sm_slice(path, i + 1, path.len()) } else { path.clone() }
+    last.contains(".")
+}
+
+priv fn sm_push_text(mut segs: Vec<SerializedSegment>, content: str) {
+    if content.is_empty() { return }
+    let n = segs.len()
+    if n > 0 && segs[n - 1].kind == "text" && !segs[n - 1].selection {
+        segs[n - 1].content.push(content)
+        return
+    }
+    segs.push(SerializedSegment { kind: "text", content: content.clone() })
+}
+
+priv fn sm_push_text_buffer(mut segs: Vec<SerializedSegment>, content: str) {
+    if content.is_empty() { return }
+    let n = content.len()
+    let cursor = 0u64
+    let i = 0u64
+    while i < n {
+        if content.byte(i) == '@' && (i == 0 || sm_is_ws(content.byte(i - 1))) {
+            let j = i + 1
+            while j < n && !sm_is_ws(content.byte(j)) && content.byte(j) != '@' { j += 1 }
+            let at_end = j == n || sm_is_ws(content.byte(j))
+            if j > i + 1 && at_end {
+                let path = sm_slice(content, i + 1, j)
+                if i > cursor { sm_push_text(mut segs, sm_slice(content, cursor, i)) }
+                if is_likely_inline_file_path(path) {
+                    segs.push(SerializedSegment { kind: "file", path: move path })
+                } else {
+                    sm_push_text(mut segs, sm_slice(content, i, j))
+                }
+                cursor = j
+                i = j
+                continue
+            }
+        }
+        i += 1
+    }
+    if cursor < n { sm_push_text(mut segs, sm_slice(content, cursor, n)) }
+}
+
+priv fn sm_walk_nodes(nodes: Vec<ComposerNode>, mut segs: Vec<SerializedSegment>, mut buf: str) {
+    for node in nodes {
+        match node.kind {
+            .Text => buf.push(node.text)
+            .Br => buf.push("\n")
+            .Block => {
+                if !buf.is_empty() || !segs.is_empty() { buf.push("\n") }
+                sm_walk_nodes(node.children, mut segs, mut buf)
+            }
+            .Selection => {
+                if !buf.is_empty() { sm_push_text_buffer(mut segs, buf); buf = "" }
+                segs.push(SerializedSegment { kind: "text", content: node.text.clone(), selection: true })
+            }
+            .FileChip => {
+                if !buf.is_empty() { sm_push_text_buffer(mut segs, buf); buf = "" }
+                segs.push(SerializedSegment { kind: "file", path: node.path.clone() })
+            }
+            .McpChip => {
+                if !buf.is_empty() { sm_push_text_buffer(mut segs, buf); buf = "" }
+                segs.push(SerializedSegment { kind: "mcp", id: node.id.clone(), name: node.name.clone() })
+            }
+            .ThreadChip => {
+                if !buf.is_empty() { sm_push_text_buffer(mut segs, buf); buf = "" }
+                segs.push(SerializedSegment { kind: "thread", thread_id: node.thread_id.clone(), title: node.title.clone() })
+            }
+            .DiffCommentChip => {
+                if !buf.is_empty() { sm_push_text_buffer(mut segs, buf); buf = "" }
+                segs.push(SerializedSegment {
+                    kind: "diff_comment", path: node.path.clone(), line_number: node.line_number,
+                    side: node.side.clone(), staged: node.staged, body: node.body.clone(),
+                })
+            }
+            .SlashChip => {
+                let is_skill = !node.skill_name.is_empty() && !node.skill_invocation.is_empty()
+                    && !node.skill_provider.is_empty()
+                    && (node.skill_scope == "global" || node.skill_scope == "project")
+                if is_skill {
+                    if !buf.is_empty() { sm_push_text_buffer(mut segs, buf); buf = "" }
+                    segs.push(SerializedSegment {
+                        kind: "skill", name: node.skill_name.clone(), path: node.skill_path.clone(),
+                        invocation: node.skill_invocation.clone(), provider: node.skill_provider.clone(),
+                        scope: node.skill_scope.clone(), plugin_id: node.plugin_id.clone(),
+                        plugin_name: node.plugin_name.clone(),
+                    })
+                } else if !node.slash_command.is_empty() {
+                    buf.push("/${node.slash_command}")
+                }
+            }
+        }
+    }
+}
+
+/// Walk structured composer nodes and produce ordered prompt segments.
+pub fn serialize_to_segments(nodes: Vec<ComposerNode>) -> Vec<SerializedSegment> {
+    let segs: Vec<SerializedSegment> = []
+    let buf = ""
+    sm_walk_nodes(nodes, mut segs, mut buf)
+    if !buf.is_empty() { sm_push_text_buffer(mut segs, buf) }
+    segs
+}
+
+/// Format one non-attachment segment into its inline prompt representation.
+pub fn inline_serialized_segment_text(seg: SerializedSegment) -> str {
+    match seg.kind {
+        "text" => seg.content.clone()
+        "file" => "@${seg.path}"
+        "mcp" => "@${seg.name}"
+        "thread" => {
+            let label = if !seg.title.is_empty() { seg.title.clone() } else { seg.thread_id.clone() }
+            "@$label"
+        }
+        "skill" => seg.invocation.clone()
+        "diff_comment" => {
+            let sign = if seg.side == "old" { "-" } else { "+" }
+            let stage_label = if seg.staged { "staged" } else { "unstaged" }
+            "Review comment on ${seg.path}:$sign${seg.line_number} ($stage_label):\n${seg.body}"
+        }
+        _ => ""
+    }
+}
+
+/// Flatten non-attachment segments into a trimmed prompt string.
+pub fn flatten_serialized_segments(segs: Vec<SerializedSegment>) -> str {
+    let out = ""
+    for s in segs {
+        if s.kind == "attachment" { continue }
+        out.push(inline_serialized_segment_text(s))
+    }
+    out.trim().clone()
+}
+
+/// Serialize composer nodes straight into a trimmed flat prompt string.
+pub fn serialize_composer_content(nodes: Vec<ComposerNode>) -> str {
+    flatten_serialized_segments(serialize_to_segments(nodes))
+}
+
+priv fn sm_token_boundary(content: str, start: u64, len: u64) -> bool {
+    let starts_ok = if start == 0 {
+        true
+    } else {
+        let b = content.byte(start - 1)
+        sm_is_ws(b) || b == '(' || b == '[' || b == '{' || b == '\'' || b == '"' || b == '`'
+    }
+    let end = start + len
+    let ends_ok = if end >= content.len() { true } else { !sm_is_word_byte(content.byte(end)) }
+    starts_ok && ends_ok
+}
+
+/// Rebuild structured prompt segments after editing their flattened display text,
+/// preserving retained attachments and visible structured tokens longest-first.
+pub fn rebuild_edited_prompt_segments(
+    content: str,
+    original: Vec<SerializedSegment>,
+) -> Vec<SerializedSegment> {
+    let attachments: Vec<SerializedSegment> = []
+    let structured: Vec<(str, SerializedSegment)> = []
+    for seg in original {
+        if seg.kind == "attachment" {
+            attachments.push(seg.clone())
+        } else if seg.kind == "file" || seg.kind == "skill" || seg.kind == "thread" {
+            structured.push((inline_serialized_segment_text(seg), seg.clone()))
+        }
+    }
+    // Insertion-sort structured entries descending by token length.
+    let i = 1u64
+    while i < structured.len() {
+        let j = i
+        while j > 0 && structured[j - 1].0.len() < structured[j].0.len() {
+            let tmp = structured[j - 1].clone()
+            structured[j - 1] = structured[j].clone()
+            structured[j] = move tmp
+            j -= 1
+        }
+        i += 1
+    }
+
+    let rebuilt: Vec<SerializedSegment> = []
+    let text_start = 0u64
+    let cursor = 0u64
+    while cursor < content.len() {
+        let matched: Option<(str, SerializedSegment)> = .None
+        for entry in structured {
+            let tok = entry.0
+            if !tok.is_empty() && cursor + tok.len() <= content.len()
+                && content[cursor..(cursor + tok.len())] == tok
+                && sm_token_boundary(content, cursor, tok.len())
+            {
+                matched = .Some(entry.clone())
+                break
+            }
+        }
+        if matched is .Some((tok, seg)) {
+            if cursor > text_start { sm_push_text_buffer(mut rebuilt, sm_slice(content, text_start, cursor)) }
+            rebuilt.push(move seg)
+            cursor += tok.len()
+            text_start = cursor
+        } else {
+            cursor += 1
+        }
+    }
+    if text_start < content.len() { sm_push_text_buffer(mut rebuilt, sm_slice(content, text_start, content.len())) }
+
+    let out: Vec<SerializedSegment> = []
+    for att in attachments { out.push(att.clone()) }
+    for seg in rebuilt { out.push(seg.clone()) }
+    out
+}

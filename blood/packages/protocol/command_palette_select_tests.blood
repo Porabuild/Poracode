@@ -1,0 +1,342 @@
+namespace protocol
+
+priv fn pal_sel_t_command(id: str) -> SlashCommand {
+    SlashCommand { id: id.clone(), label: id.clone() }
+}
+
+priv fn pal_sel_t_skill(id: str, label: str, name: str, path: str, invocation: str,
+    provider: str, scope: str) -> SlashCommand {
+    SlashCommand {
+        id: id.clone(),
+        label: label.clone(),
+        section: "skills",
+        skill_name: .Some(name.clone()),
+        skill_path: .Some(path.clone()),
+        skill_invocation: .Some(invocation.clone()),
+        skill_provider: .Some(provider.clone()),
+        skill_scope: scope.clone()
+    }
+}
+
+priv fn pal_sel_t_section_signature(command: SlashCommand) -> str {
+    if command.section.is_empty() { return "${command.id}:commands" }
+    "${command.id}:${command.section}"
+}
+
+priv fn pal_sel_t_same_command(left: SlashCommand, right: SlashCommand) -> bool {
+    left.id == right.id && left.label == right.label &&
+        left.description == right.description &&
+        left.argument_hint == right.argument_hint &&
+        left.section == right.section &&
+        left.skill_name == right.skill_name &&
+        left.skill_path == right.skill_path &&
+        left.skill_invocation == right.skill_invocation &&
+        left.skill_provider == right.skill_provider &&
+        left.skill_scope == right.skill_scope &&
+        left.plugin_id == right.plugin_id &&
+        left.plugin_name == right.plugin_name
+}
+
+test "filters provider-native disabled skills from local discovery" {
+    let skill = pal_sel_t_skill("review-code", "review-code", "review-code",
+        "/skills/review-code/SKILL.md", "$$review-code", "Sample", "global")
+    let disabled: Vec<str> = ["review-code"]
+    let context = CommandPaletteContext {
+        skill_commands: [skill.clone()],
+        disabled_skill_names: disabled
+    }
+    assert resolve_available_slash_commands(.None, .None, .Some(context)).is_empty()
+
+    let upper: Vec<str> = ["REVIEW-CODE"]
+    let case_context = CommandPaletteContext {
+        skill_commands: [skill],
+        disabled_skill_names: upper
+    }
+    assert resolve_available_slash_commands(.None, .None, .Some(case_context)).is_empty()
+
+    let plain = pal_sel_t_command("review-code")
+    let plain_context = CommandPaletteContext {
+        skill_commands: [plain.clone(), pal_sel_t_skill("review-code", "review-code",
+            "review-code", "/skills/review-code/SKILL.md", "$$review-code", "Sample", "global")],
+        disabled_skill_names: ["review-code"]
+    }
+    let kept = resolve_available_slash_commands(.Some([plain]), .None, .Some(plain_context))
+    assert kept.len() == 1 && kept[0].id == "review-code" && kept[0].section.is_empty()
+}
+
+test "dedupes same-named provider commands and lets the skill entry win the name" {
+    let commands: Vec<SlashCommand> = [
+        SlashCommand {
+            id: "simplify",
+            label: "simplify — Review changed code",
+            description: "Review changed code"
+        },
+        SlashCommand {
+            id: "simplify",
+            label: "simplify — Review changed code (user)",
+            description: "Review changed code (user)"
+        },
+        SlashCommand { id: "security-review", label: "security-review" }
+    ]
+    let skill = pal_sel_t_skill("simplify", "simplify", "simplify",
+        "/skills/simplify/SKILL.md", "/simplify", "Sample", "global")
+    let context = CommandPaletteContext { skill_commands: [skill] }
+    let resolved = resolve_available_slash_commands(.Some(commands), .None, .Some(context))
+    assert resolved.len() == 2
+    assert pal_sel_t_section_signature(resolved[0].clone()) == "security-review:commands"
+    assert pal_sel_t_section_signature(resolved[1].clone()) == "simplify:skills"
+    assert resolved[1].skill_provider == .Some("Sample")
+    assert resolved[1].skill_path == .Some("/skills/simplify/SKILL.md")
+}
+
+test "prefers an ACP-provided skill command over the same locally scanned skill" {
+    let provided = SlashCommand {
+        id: "skill:simplify",
+        label: "skill:simplify — Review changed code",
+        description: "Review changed code",
+        section: "skills",
+        skill_name: .Some("simplify")
+    }
+    let local = pal_sel_t_skill("simplify", "simplify — Local skill", "simplify",
+        "/skills/simplify/SKILL.md", "/simplify", "Shared agents", "project")
+    local.description = "Local skill"
+    let context = CommandPaletteContext { skill_commands: [local] }
+    let resolved = resolve_available_slash_commands(.Some([provided]), .None, .Some(context))
+    assert resolved.len() == 1
+    let command = resolved[0].clone()
+    assert command.id == "skill:simplify"
+    assert command.label == "skill:simplify — Review changed code"
+    assert command.description == "Review changed code"
+    assert command.section == "skills"
+    assert command.skill_name == .Some("simplify")
+    assert command.skill_path is .None
+    assert command.skill_invocation is .None
+    assert command.skill_provider is .None
+    assert command.skill_scope.is_empty()
+    assert command.plugin_id is .None && command.plugin_name is .None
+}
+
+test "keeps the SKILL.md path when a provider reports a locally scanned skill" {
+    let local = pal_sel_t_skill("browser-control", "browser-control — Drive the browser",
+        "browser-control", "/plugins/browser-tools/skills/browser-control/SKILL.md",
+        "Use the browser-control skill.", "Browser", "global")
+    local.description = "Drive the browser"
+    local.plugin_id = .Some("browser-tools")
+    local.plugin_name = .Some("Browser")
+    let reported = SlashCommand {
+        id: "browser-control",
+        label: "browser-control — Drive the browser",
+        description: "Drive the browser",
+        section: "skills",
+        skill_name: .Some("browser-control"),
+        skill_invocation: .Some("Use the browser-control skill."),
+        skill_provider: .Some("Sample"),
+        skill_scope: "global"
+    }
+    let context = CommandPaletteContext { skill_commands: [local] }
+    let resolved = resolve_available_slash_commands(.Some([reported]), .None, .Some(context))
+    assert resolved.len() == 1
+    let command = resolved[0].clone()
+    assert command.id == "browser-control"
+    assert command.label == "browser-control — Drive the browser"
+    assert command.description == "Drive the browser"
+    assert command.section == "skills"
+    assert command.skill_name == .Some("browser-control")
+    assert command.skill_path == .Some("/plugins/browser-tools/skills/browser-control/SKILL.md")
+    assert command.skill_invocation == .Some("Use the browser-control skill.")
+    assert command.skill_provider == .Some("Browser")
+    assert command.skill_scope == "global"
+    assert command.plugin_id == .Some("browser-tools")
+    assert command.plugin_name == .Some("Browser")
+}
+
+test "finds ACP skill commands by their short display name" {
+    let command = SlashCommand {
+        id: "skill:simplify",
+        label: "skill:simplify — Review changed code",
+        description: "Review changed code",
+        section: "skills",
+        skill_name: .Some("simplify")
+    }
+    let by_short = filter_slash_commands([command.clone()], .Some("sim"))
+    assert by_short.len() == 1 && pal_sel_t_same_command(by_short[0].clone(), command)
+    let by_wire = filter_slash_commands([command.clone()], .Some("skill:sim"))
+    assert by_wire.len() == 1 && pal_sel_t_same_command(by_wire[0].clone(), command)
+}
+
+test "finds commands by a later word and ranks prefix matches first" {
+    let setup = pal_sel_t_command("auto-mode-setup")
+    let reset = pal_sel_t_command("reset")
+    let status = pal_sel_t_command("status")
+    let session = pal_sel_t_command("session")
+    let found = filter_slash_commands([setup, reset, status, session], .Some("s"))
+    assert found.len() == 4
+    assert found[0].id == "status" && found[0].label == "status"
+    assert found[1].id == "session" && found[1].label == "session"
+    assert found[2].id == "auto-mode-setup" && found[2].label == "auto-mode-setup"
+    assert found[3].id == "reset" && found[3].label == "reset"
+}
+
+test "selection prefers a present but empty thread catalog over capability fallback" {
+    let thread_commands: Vec<SlashCommand> = [pal_sel_t_command("review")]
+    let capability: Vec<SlashCommand> = [pal_sel_t_command("help")]
+    let from_thread = resolve_available_slash_commands(.Some(thread_commands), .Some(capability.clone()), .None)
+    assert from_thread.len() == 1 && from_thread[0].id == "review"
+    let empty_thread: Vec<SlashCommand> = []
+    assert resolve_available_slash_commands(.Some(empty_thread), .Some(capability.clone()), .None).is_empty()
+    let fallback = resolve_available_slash_commands(.None, .Some(capability), .None)
+    assert fallback.len() == 1 && fallback[0].id == "help"
+}
+
+test "selection adds side chat only on gui and reserves its name" {
+    let btw = pal_sel_t_command("btw")
+    let other = pal_sel_t_command("other")
+    let skill = pal_sel_t_skill("skill:btw", "btw", "btw", "/skills/btw/SKILL.md",
+        "/btw", "Sample", "global")
+    let context = CommandPaletteContext {
+        presentation: "gui",
+        supports_side_chat: true,
+        skill_commands: [skill]
+    }
+    let gui = resolve_available_slash_commands(.Some([btw.clone(), other.clone()]), .None, .Some(context))
+    assert gui.len() == 2
+    assert gui[0].id == "btw"
+    assert gui[0].label == "btw - Ask a question in a separate side chat"
+    assert gui[0].description == "Ask a question in a separate side chat"
+    assert gui[1].id == "other"
+
+    let disabled_context = CommandPaletteContext {
+        presentation: "gui",
+        supports_side_chat: false
+    }
+    let no_side = resolve_available_slash_commands(.Some([btw.clone()]), .None, .Some(disabled_context))
+    assert no_side.len() == 1 && no_side[0].id == "btw"
+
+    let terminal_context = CommandPaletteContext {
+        presentation: "terminal",
+        supports_side_chat: true
+    }
+    let terminal = resolve_available_slash_commands(.Some([btw]), .None, .Some(terminal_context.clone()))
+    assert terminal.len() == 1 && terminal[0].id == "btw"
+    let empty_terminal = resolve_available_slash_commands(.None, .None, .Some(terminal_context))
+    assert empty_terminal.is_empty()
+}
+
+test "selection honours generic registration scope session inclusion and disabled fallback" {
+    let model = pal_sel_t_command("model")
+    let crew = pal_sel_t_command("crew")
+    let summarize = pal_sel_t_command("summarize")
+    let example_skill = pal_sel_t_skill("one", "one", "one", "/skills/one/SKILL.md",
+        "/one", "Sample", "global")
+    let thread_commands: Vec<SlashCommand> = [
+        pal_sel_t_command("model"),
+        summarize.clone(),
+        example_skill.clone()
+    ]
+    let registration = CommandPaletteRegistration {
+        commands: [model.clone(), crew.clone()],
+        include_session_commands: false
+    }
+    let context = CommandPaletteContext {
+        presentation: "gui",
+        local_registration: .Some(registration),
+        skill_commands: [example_skill.clone()]
+    }
+    let local_only = resolve_available_slash_commands(.Some(thread_commands.clone()),
+        .Some([pal_sel_t_command("capability-only")]), .Some(context))
+    assert local_only.len() == 3
+    assert local_only[0].id == "model" && local_only[1].id == "crew"
+    assert local_only[2].id == "one" && local_only[2].section == "skills"
+
+    let session_registration = CommandPaletteRegistration {
+        commands: [model.clone(), crew],
+        include_session_commands: true
+    }
+    let session_context = CommandPaletteContext {
+        presentation: "gui",
+        local_registration: .Some(session_registration),
+        skill_commands: [example_skill.clone()]
+    }
+    let with_session = resolve_available_slash_commands(.Some(thread_commands.clone()),
+        .None, .Some(session_context))
+    assert with_session.len() == 4
+    assert with_session[0].id == "model" && with_session[1].id == "crew"
+    assert with_session[2].id == "summarize"
+    assert with_session[3].id == "one" && with_session[3].section == "skills"
+
+    let disabled_registration = CommandPaletteRegistration {
+        enabled: false,
+        commands: [model.clone()],
+        include_session_commands: true
+    }
+    let disabled_context = CommandPaletteContext {
+        presentation: "gui",
+        local_registration: .Some(disabled_registration),
+        skill_commands: [example_skill.clone()]
+    }
+    let fallback = resolve_available_slash_commands(.Some(thread_commands), .None, .Some(disabled_context))
+    // Disabling a GUI registration does not disable independently
+    // resolved skills. The source appends them after the deduplicated base.
+    assert fallback.len()==3
+    assert fallback[0].id=="model" && fallback[1].id=="summarize"
+    assert fallback[2].id=="one" && fallback[2].section=="skills"
+
+    let terminal_registration = CommandPaletteRegistration {
+        commands: [pal_sel_t_command("terminal-local")],
+        include_session_commands: true
+    }
+    let terminal_context = CommandPaletteContext {
+        presentation: "terminal",
+        local_registration: .Some(terminal_registration),
+        skill_commands: [example_skill]
+    }
+    let terminal = resolve_available_slash_commands(.Some([pal_sel_t_command("thread-command")]),
+        .None, .Some(terminal_context))
+    assert terminal.len()==2 && terminal[0].id=="thread-command"
+    assert terminal[1].id=="one" && terminal[1].section=="skills"
+}
+
+test "filter slash commands keeps tier order within a tier and drops suggestions for null" {
+    let setup = pal_sel_t_command("auto-mode-setup")
+    let reset = pal_sel_t_command("reset")
+    let skill = pal_sel_t_skill("skill:simplify", "simplify", "simplify",
+        "/skills/simplify/SKILL.md", "/simplify", "Sample", "global")
+    let commands: Vec<SlashCommand> = [setup.clone(), reset.clone(), skill]
+    assert filter_slash_commands(commands.clone(), .None).is_empty()
+    let dollar = filter_slash_commands(commands.clone(), .Some("$"))
+    assert dollar.len() == 1 && dollar[0].id == "skill:simplify"
+    let empty_query = filter_slash_commands(commands, .Some(""))
+    assert empty_query.len() == 3
+    assert empty_query[0].id == "auto-mode-setup"
+    assert empty_query[1].id == "reset"
+    assert empty_query[2].id == "skill:simplify"
+}
+
+test "authoritative skill catalog suppresses local discovery only when provider commands win" {
+    let local = pal_sel_t_skill("review-code", "review-code", "review-code",
+        "/skills/review-code/SKILL.md", "/review-code", "Sample", "global")
+    let context = CommandPaletteContext {
+        skill_commands: [local.clone()],
+        skill_catalog_authoritative: true
+    }
+    assert resolve_available_slash_commands(.None, .None, .Some(context)).is_empty()
+
+    let provider = SlashCommand {
+        id: "skill:review-code",
+        label: "review-code — Provided",
+        description: "Provided",
+        section: "skills",
+        skill_name: .Some("review-code"),
+        skill_invocation: .Some("/review-code"),
+        skill_provider: .Some("Sample"),
+        skill_scope: "global"
+    }
+    let authority_context = CommandPaletteContext {
+        skill_commands: [local],
+        skill_catalog_authoritative: true
+    }
+    let resolved = resolve_available_slash_commands(.Some([provider]), .None, .Some(authority_context))
+    assert resolved.len() == 1
+    assert resolved[0].id == "skill:review-code"
+    assert resolved[0].label == "review-code — Provided"
+}

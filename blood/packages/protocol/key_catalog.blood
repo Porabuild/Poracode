@@ -1,0 +1,413 @@
+/// Portable shortcut/command catalog projection. Descriptors carry the
+/// canonical English group token used for section/context routing and an
+/// optional display label resolved by the client catalog; no UI, OS or
+/// provider-specific command data lives here.
+namespace protocol
+
+pub struct KeyCatalogCommand {
+    pub id: str
+    pub title: str
+    pub description: str
+    pub group: str
+    pub group_label: str = ""
+    pub when: str = ""
+    pub keys: Vec<str> = []
+    pub show_in_shortcuts: bool = true
+    pub show_in_palette: bool = true
+    pub keywords: Vec<str> = []
+}
+
+pub struct KeyCatalogFixedCommand {
+    pub id: str
+    pub title: str
+    pub description: str
+}
+
+pub struct KeyCatalogLocalShortcut {
+    pub id: str
+    pub title: str
+    pub description: str
+    pub group: str
+    pub group_label: str = ""
+    pub when: str = ""
+    pub keys: Vec<str> = []
+}
+
+pub struct KeyCatalogLabel {
+    pub id: str
+    pub label: str
+}
+
+pub struct KeyCatalogLabels {
+    pub contexts: Vec<KeyCatalogLabel> = []
+    pub sections: Vec<KeyCatalogLabel> = []
+}
+
+pub struct KeyCatalogSection {
+    pub id: str
+    pub groups: Vec<str>
+}
+
+pub struct KeyCatalogRow {
+    pub id: str
+    pub title: str
+    pub description: str
+    pub group: str
+    pub section: str
+    pub contexts: Vec<str>
+    pub keys: Vec<str>
+    pub search_text: str
+    pub command_id: Option<str> = .None
+    pub editable: bool = false
+    pub bindings: Vec<Shortcut> = []
+    pub default_bindings: Vec<Shortcut> = []
+    pub when_template: Option<str> = .None
+}
+
+priv fn key_catalog_add_unique(mut values: Vec<str>, value: str) {
+    if !values.contains(value) { values.push(value.clone()) }
+}
+
+/// Context tabs in display order. Rows never carry the synthetic `all` tab.
+pub fn key_catalog_contexts() -> Vec<str> {
+    let out: Vec<str> = ["all", "global", "composer", "panel", "editor", "terminal", "browser", "project", "thread"]
+    move out
+}
+
+/// English chapter keys for the shared message catalog.
+pub fn key_catalog_context_label(context: str) -> str {
+    match context {
+        "all" => "All", "global" => "Global", "composer" => "Composer",
+        "panel" => "Panel", "editor" => "Editor", "terminal" => "Terminal",
+        "browser" => "Browser", "project" => "Project", "thread" => "Thread",
+        _ => context.clone()
+    }
+}
+
+/// Sections in render/navigation order, each owning one or more canonical
+/// command group tokens. Unknown groups fall back to `general`.
+pub fn key_catalog_sections() -> Vec<KeyCatalogSection> {
+    let out: Vec<KeyCatalogSection> = [
+        KeyCatalogSection { id: "composer", groups: ["Composer"] },
+        KeyCatalogSection { id: "editor", groups: ["Editor"] },
+        KeyCatalogSection { id: "terminal", groups: ["Terminal"] },
+        KeyCatalogSection { id: "browser", groups: ["Browser"] },
+        KeyCatalogSection { id: "git", groups: ["Git"] },
+        KeyCatalogSection { id: "project", groups: ["Project"] },
+        KeyCatalogSection { id: "thread", groups: ["Thread"] },
+        KeyCatalogSection { id: "scripts", groups: ["Scripts"] },
+        KeyCatalogSection { id: "general", groups: ["Poracode"] },
+        KeyCatalogSection { id: "custom", groups: ["Custom"] }
+    ]
+    move out
+}
+
+pub fn key_catalog_section_label(section: str) -> str {
+    match section {
+        "composer" => "Composer", "editor" => "Editor", "terminal" => "Terminal",
+        "browser" => "Browser", "git" => "Git", "project" => "Project",
+        "thread" => "Thread", "scripts" => "Scripts", "general" => "General",
+        "custom" => "Custom", _ => section.clone()
+    }
+}
+
+pub fn key_catalog_section_for_group(group: str) -> str {
+    let wanted = std.text.lower(trim_js(group))
+    let sections = key_catalog_sections()
+    for si in 0..sections.len() {
+        let section = sections[si]
+        for gi in 0..section.groups.len() {
+            if std.text.lower(trim_js(section.groups[gi])) == wanted { return section.id.clone() }
+        }
+    }
+    "general"
+}
+
+pub fn key_catalog_is_project_script_command_id(command_id: str) -> bool {
+    if !command_id.starts_with("script.") { return false }
+    if !command_id.ends_with(".run") { return false }
+    command_id.len() >= 12
+}
+
+pub fn key_catalog_context_display(labels: KeyCatalogLabels, context: str) -> str {
+    for item in labels.contexts {
+        if item.id == context { return item.label.clone() }
+    }
+    key_catalog_context_label(context)
+}
+
+pub fn key_catalog_section_display(labels: KeyCatalogLabels, section: str) -> str {
+    for item in labels.sections {
+        if item.id == section { return item.label.clone() }
+    }
+    key_catalog_section_label(section)
+}
+
+priv fn key_catalog_boundary(byte: u8) -> bool {
+    !((byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95 || byte == 46 || byte == 45)
+}
+
+priv fn key_catalog_previous_is_bang(text: str, start: u64) -> bool {
+    let prefix = trim_js(text[0..start].clone())
+    if prefix.is_empty() { return false }
+    prefix.ends_with("!")
+}
+
+priv fn key_catalog_has_positive_token(text: str, token: str) -> bool {
+    let at = 0u64
+    loop {
+        let found: Option<u64> = try text.find_from(token, at)
+        let .Some(start) = found else { return false }
+        let end = start + token.len()
+        let before = start == 0 || key_catalog_boundary(text.byte(start - 1))
+        let after = end >= text.len() || key_catalog_boundary(text.byte(end))
+        if before && after && !key_catalog_previous_is_bang(text, start) { return true }
+        at = start + 1
+    }
+    false
+}
+
+/// Context membership derived only from the canonical when clause, canonical
+/// group token and command id, never from a translated display label.
+pub fn key_catalog_contexts_for_when(when: str, group: str, command_id: str) -> Vec<str> {
+    let text = std.text.lower("$when $group $command_id")
+    let contexts: Vec<str> = []
+    if when.is_empty() || text.contains("!inputfocus") { key_catalog_add_unique(mut contexts, "global") }
+    if key_catalog_has_positive_token(text, "composerfocus") || key_catalog_has_positive_token(text, "inputfocus") {
+        key_catalog_add_unique(mut contexts, "composer")
+    }
+    if key_catalog_has_positive_token(text, "panelfocus") || command_id == "files.open" || command_id == "git.open" {
+        key_catalog_add_unique(mut contexts, "panel")
+    }
+    if key_catalog_has_positive_token(text, "editorfocus") || key_catalog_has_positive_token(text, "editoropen") ||
+        group == "Editor" {
+        key_catalog_add_unique(mut contexts, "editor")
+    }
+    if key_catalog_has_positive_token(text, "terminalfocus") || key_catalog_has_positive_token(text, "terminalopen") ||
+        group == "Terminal" {
+        key_catalog_add_unique(mut contexts, "terminal")
+    }
+    if key_catalog_has_positive_token(text, "browserfocus") || group == "Browser" {
+        key_catalog_add_unique(mut contexts, "browser")
+    }
+    if key_catalog_has_positive_token(text, "hasproject") || group == "Project" || group == "Scripts" {
+        key_catalog_add_unique(mut contexts, "project")
+    }
+    if key_catalog_has_positive_token(text, "threadview") || key_catalog_has_positive_token(text, "hasthread") ||
+        group == "Thread" {
+        key_catalog_add_unique(mut contexts, "thread")
+    }
+    if contexts.is_empty() { key_catalog_add_unique(mut contexts, "global") }
+    move contexts
+}
+
+pub fn key_catalog_contexts_for_command(command: KeyCatalogCommand, bindings: Vec<Shortcut>) -> Vec<str> {
+    let when = ""
+    if !command.when.is_empty() { when.push(command.when) }
+    for binding in bindings {
+        if binding.condition.is_empty() { continue }
+        if !when.is_empty() { when.push(" ") }
+        when.push(binding.condition)
+    }
+    key_catalog_contexts_for_when(when, command.group, command.id)
+}
+
+pub fn key_catalog_format_bindings(bindings: Vec<Shortcut>, platform: str) -> Vec<str> {
+    let keys: Vec<str> = []
+    let seen = Set.new<str>()
+    for binding in bindings {
+        let raw = binding.binding(platform).to_owned()
+        let key = display_shortcut(raw, platform)
+        if !key.is_empty() && seen.insert(key.clone()) { keys.push(move key) }
+    }
+    move keys
+}
+
+pub fn key_catalog_command_keys(command: KeyCatalogCommand, bindings: Vec<Shortcut>, platform: str) -> Vec<str> {
+    let bound = key_catalog_format_bindings(bindings, platform)
+    if !bound.is_empty() { return move bound }
+    let keys: Vec<str> = []
+    for raw in command.keys {
+        let key = display_shortcut(raw, platform)
+        if key.is_empty() { key = raw.clone() }
+        keys.push(move key)
+    }
+    move keys
+}
+
+pub fn key_catalog_search_text(
+    title: str,
+    description: str,
+    group: str,
+    keys: Vec<str>,
+    contexts: Vec<str>,
+    keywords: Vec<str>,
+    labels: KeyCatalogLabels,
+) -> str {
+    let context_labels: Vec<str> = []
+    for context in contexts { context_labels.push(key_catalog_context_display(labels, context)) }
+    let parts: Vec<str> = [
+        title.clone(), description.clone(), group.clone(),
+        std.text.join(keys, " "), std.text.join(context_labels, " ")
+    ]
+    for keyword in keywords { parts.push(keyword.clone()) }
+    std.text.lower(std.text.join(parts, " "))
+}
+
+priv fn key_catalog_first_binding_when(bindings: Vec<Shortcut>) -> Option<str> {
+    if bindings.is_empty() || bindings[0].condition.is_empty() { return .None }
+    .Some(bindings[0].condition.clone())
+}
+
+priv fn key_catalog_bindings_for(bindings: Vec<Shortcut>, command_id: str) -> Vec<Shortcut> {
+    let out: Vec<Shortcut> = []
+    for binding in bindings {
+        if binding.command == command_id { out.push(binding.clone()) }
+    }
+    move out
+}
+
+pub fn key_catalog_rows(
+    commands: Vec<KeyCatalogCommand>,
+    composer_commands: Vec<KeyCatalogFixedCommand>,
+    system_commands: Vec<KeyCatalogFixedCommand>,
+    local_shortcuts: Vec<KeyCatalogLocalShortcut>,
+    bindings: Vec<Shortcut>,
+    defaults: Vec<Shortcut>,
+    platform: str,
+    labels: KeyCatalogLabels,
+) -> Vec<KeyCatalogRow> {
+    let rows: Vec<KeyCatalogRow> = []
+    let known = Set.new<str>()
+    for command in commands.clone() { let _ = known.insert(command.id.clone()) }
+    for command in composer_commands.clone() { let _ = known.insert(command.id.clone()) }
+    for command in system_commands.clone() { let _ = known.insert(command.id.clone()) }
+
+    for command in commands {
+        if !command.show_in_shortcuts { continue }
+        let command_bindings = key_catalog_bindings_for(bindings, command.id)
+        let default_bindings = key_catalog_bindings_for(defaults, command.id)
+        let canonical_group = command.group.clone()
+        let display_group = if command.group_label.is_empty() { canonical_group.clone() } else { command.group_label.clone() }
+        let contexts = key_catalog_contexts_for_command(command, command_bindings)
+        let keys = key_catalog_command_keys(command, command_bindings, platform)
+        let when_template:Option<str> = if key_catalog_first_binding_when(command_bindings) is .Some(value) {
+            .Some(value.clone())
+        } else {
+            key_catalog_first_binding_when(default_bindings)
+        }
+        let search_text = key_catalog_search_text(
+            command.title, command.description, display_group,
+            keys, contexts, command.keywords, labels
+        )
+        rows.push(KeyCatalogRow {
+            id: command.id.clone(), title: command.title.clone(), description: command.description.clone(),
+            group: display_group, section: key_catalog_section_for_group(canonical_group), contexts,
+            keys, search_text, command_id: .Some(command.id.clone()), editable: true,
+            bindings: command_bindings, default_bindings, when_template
+        })
+    }
+
+    for binding in bindings.clone() {
+        if known.contains(binding.command) { continue }
+        if key_catalog_is_project_script_command_id(binding.command) { continue }
+        let raw_name = if !binding.key.is_empty() { binding.key.clone() }
+            else if !binding.mac.is_empty() { binding.mac.clone() }
+            else if !binding.windows.is_empty() { binding.windows.clone() }
+            else if !binding.linux.is_empty() { binding.linux.clone() }
+            else { "" }
+        let id = "custom:${binding.command}:$raw_name"
+        let description = key_catalog_section_display(labels, "custom")
+        let contexts = key_catalog_contexts_for_when(binding.condition, "Custom", binding.command)
+        let keys = key_catalog_format_bindings([binding.clone()], platform)
+        let when_template:Option<str> = if binding.condition.is_empty() { .None } else { .Some(binding.condition.clone()) }
+        let search_text = key_catalog_search_text(
+            binding.command, description, "Custom", keys, contexts,
+            Vec.new<str>(), labels
+        )
+        rows.push(KeyCatalogRow {
+            id, title: binding.command.clone(), description, group: "Custom", section: "custom",
+            contexts, keys, search_text, command_id: .Some(binding.command.clone()), editable: true,
+            bindings: [binding.clone()], default_bindings: Vec.new<Shortcut>(), when_template
+        })
+    }
+
+    for command in composer_commands {
+        let command_bindings = key_catalog_bindings_for(bindings, command.id)
+        let default_bindings = key_catalog_bindings_for(defaults, command.id)
+        let bound = key_catalog_format_bindings(command_bindings, platform)
+        let keys = if !bound.is_empty() { bound } else { key_catalog_format_bindings(default_bindings, platform) }
+        let when_template:Option<str> = if key_catalog_first_binding_when(command_bindings) is .Some(value) {
+            .Some(value.clone())
+        } else if key_catalog_first_binding_when(default_bindings) is .Some(value) {
+            .Some(value.clone())
+        } else {
+            .Some("composerFocus")
+        }
+        let contexts = key_catalog_contexts_for_when("composerFocus", "Composer", command.id)
+        let group = key_catalog_section_display(labels, "composer")
+        let search_text = key_catalog_search_text(
+            command.title, command.description, group, keys,
+            contexts, Vec.new<str>(), labels
+        )
+        rows.push(KeyCatalogRow {
+            id: command.id.clone(), title: command.title.clone(), description: command.description.clone(),
+            group, section: "composer", contexts, keys, search_text, command_id: .Some(command.id.clone()),
+            editable: true, bindings: command_bindings, default_bindings, when_template
+        })
+    }
+
+    for command in system_commands {
+        let command_bindings = key_catalog_bindings_for(bindings, command.id)
+        let default_bindings = key_catalog_bindings_for(defaults, command.id)
+        let bound = key_catalog_format_bindings(command_bindings, platform)
+        let keys = if !bound.is_empty() { bound } else { key_catalog_format_bindings(default_bindings, platform) }
+        let contexts: Vec<str> = ["global"]
+        let group = "Poracode"
+        let search_text = key_catalog_search_text(
+            command.title, command.description, group, keys,
+            contexts, Vec.new<str>(), labels
+        )
+        rows.push(KeyCatalogRow {
+            id: command.id.clone(), title: command.title.clone(), description: command.description.clone(),
+            group: group.clone(), section: "general", contexts, keys, search_text,
+            command_id: .Some(command.id.clone()), editable: true, bindings: command_bindings,
+            default_bindings, when_template: .None
+        })
+    }
+
+    for shortcut in local_shortcuts {
+        let canonical_group = shortcut.group.clone()
+        let display_group = if shortcut.group_label.is_empty() { canonical_group.clone() } else { shortcut.group_label.clone() }
+        let contexts = key_catalog_contexts_for_when(shortcut.when, canonical_group, shortcut.id)
+        let keys: Vec<str> = []
+        for raw in shortcut.keys { keys.push(display_shortcut(raw, platform)) }
+        let search_text = key_catalog_search_text(
+            shortcut.title, shortcut.description, display_group, keys,
+            contexts, Vec.new<str>(), labels
+        )
+        rows.push(KeyCatalogRow {
+            id: shortcut.id.clone(), title: shortcut.title.clone(), description: shortcut.description.clone(),
+            group: display_group, section: key_catalog_section_for_group(canonical_group), contexts, keys,
+            search_text, command_id: .None, editable: false, bindings: Vec.new<Shortcut>(),
+            default_bindings: Vec.new<Shortcut>(), when_template: .None
+        })
+    }
+
+    rows.sort_by { left, right =>
+        let by_group = std.text.cmp(std.text.lower(left.group), std.text.lower(right.group))
+        if by_group != .Equal { by_group }
+        else {
+            let by_title = std.text.cmp(std.text.lower(left.title), std.text.lower(right.title))
+            if by_title != .Equal { by_title } else { std.text.cmp(left.id, right.id) }
+        }
+    }
+    move rows
+}
+
+pub fn key_catalog_find(rows: Vec<KeyCatalogRow>, id: str) -> Option<KeyCatalogRow> {
+    for row in rows {
+        if row.id == id { return .Some(row.clone()) }
+    }
+    .None
+}

@@ -1,0 +1,117 @@
+namespace transport_native
+
+test "HTTP parser rejects contradictory lengths, ambiguous transfer and unbounded chunks" {
+    let h = Head { status: status("HTTP/1.1 200 OK")? }
+    parse_header_field(mut h, "CONTENT-Length: 42")?
+    assert h.length == .Some(42)
+    assert (try parse_header_field(mut h, "content-length: 42")).is_err()
+    assert (try parse_header_field(mut h, "transfer-encoding: chunked")).is_err()
+    assert (try parse_header_field(mut h, "content-encoding: gzip")).is_err()
+    let chunked = Head { status: 200 }
+    parse_header_field(mut chunked, "Transfer-Encoding: Chunked")?
+    assert (try parse_header_field(mut chunked, "content-length: 0")).is_err()
+    assert (try parse_header_field(mut chunked, "content-length : 0")).is_err()
+    assert chunk_size("1a;foo=1")? == 26
+    assert (try chunk_size("FFFFFFFFFFFFFFFF")).is_err()
+    assert (try chunk_size("x")).is_err()
+    assert (try status("HTTP/1.1 200x")).is_err()
+}
+
+test "HTTP uses origin form, prefix, protocol header and never sends an injected header" {
+    let req = protocol.Request {
+        endpoint: "https://[::1]:49152/relay", path: "/api/snapshot", method: "GET"
+        bearer: "opaque", operation: "shell-snapshot", serial: 1, epoch: 1
+    }
+    let target = protocol.address(req.endpoint)?
+    assert target.host == "::1" && target.authority == "[::1]:49152" && target.secure
+    let bytes = header(req, target)?
+    assert bytes.starts_with("GET /relay/api/snapshot HTTP/1.1\r\nHost: [::1]:49152\r\n")
+    assert bytes.contains("x-poracode-protocol-version: 17\r\n")
+    assert bytes.ends_with("Authorization: Bearer opaque\r\n\r\n")
+    req.bearer = "opaque\r\nother: yes"
+    assert (try header(req, target)).is_err()
+    req.bearer = ""
+    req.path = "/%2E%2e/test"
+    assert (try header(req, target)).is_err()
+}
+
+test "a public exchange keeps its own byte limit and refuses redirects" {
+    let head = Head { status: status("HTTP/1.1 200 OK")?, limit: 10 }
+    assert (try parse_header_field(mut head, "Content-Length: 20")).is_err()
+    parse_header_field(mut head, "Content-Length: 10")?
+    assert head.length == .Some(10)
+    assert (try parse_header_field(mut head, "Content-Encoding: gzip")).is_err()
+    assert chunk_size("a", 10)? == 10
+    assert (try chunk_size("b", 10)).is_err()
+    for line in ["HTTP/1.1 302 Found", "HTTP/1.1 308 Permanent Redirect"] { assert redirected(status(line)?) }
+    for line in ["HTTP/1.1 200 OK", "HTTP/1.1 404 Not Found"] { assert !redirected(status(line)?) }
+}
+
+test "HTTP allows canonical thread transfer upload headers and rejects mismatched paths or leases" {
+    let sha = std.text.repeat("a", 64)
+    let path = protocol.thread_transfer_upload_path("transfer-01", 0, 6, sha) ?? ""
+    assert !path.is_empty()
+    let target = protocol.address("https://[::1]:49152/relay")?
+    let valid_part = protocol.UploadRange { handle: 7, transfer: true, offset: 0, count: 4, total: 6 }
+    let req = protocol.Request {
+        endpoint: "https://[::1]:49152/relay", path: path.clone(), method: "POST"
+        bearer: "opaque", operation: "thread-transfer-upload", serial: 1, epoch: 1
+        upload: .Some(valid_part)
+    }
+    let bytes = header(req, target)?
+    assert bytes.starts_with("POST /relay${path} HTTP/1.1\r\n")
+    assert bytes.contains("Content-Type: application/octet-stream\r\nContent-Length: 4\r\n")
+
+    let wrong_total = req.clone()
+    wrong_total.path = path.replace("total=6", "total=7")
+    assert (try header(wrong_total, target)).is_err()
+
+    let wrong_prefix = req.clone()
+    wrong_prefix.path = "/api/files/attachment?threadId=t1&name=a.txt"
+    assert (try header(wrong_prefix, target)).is_err()
+
+    let wrong_op = req.clone()
+    wrong_op.operation = "attachment-upload"
+    assert (try header(wrong_op, target)).is_err()
+
+    let file_lease = req.clone()
+    file_lease.upload = .Some(protocol.UploadRange { handle: 7, transfer: false, offset: 0, count: 4, total: 6 })
+    assert (try header(file_lease, target)).is_err()
+
+    let bad_method = req.clone()
+    bad_method.method = "GET"
+    assert (try header(bad_method, target)).is_err()
+
+    let with_body = req.clone()
+    with_body.body = "{}"
+    assert (try header(with_body, target)).is_err()
+}
+
+test "HTTP emits bounded project-command result header and rejects invalid values" {
+    let target = protocol.address("https://[::1]:49152/relay")?
+    let req = protocol.Request {
+        endpoint: "https://[::1]:49152/relay", path: "/api/projects/command", method: "POST"
+        bearer: "opaque", operation: "project-command", serial: 1, epoch: 1
+        command: "session-import-project:1:1", body: "{\"kind\":\"add-existing\",\"path\":\"/repo\"}"
+        project_command_result: protocol.SESSION_IMPORT_PROJECT_RESULT_BOUNDED
+    }
+    let bytes = header(req, target)?
+    assert bytes.contains("x-poracode-command-id: session-import-project:1:1\r\n")
+    assert bytes.contains("x-poracode-project-command-result: bounded-v1\r\n")
+
+    let injected = req.clone()
+    injected.project_command_result = "bounded-v1\r\nother: yes"
+    assert (try header(injected, target)).is_err()
+
+    let unknown = req.clone()
+    unknown.project_command_result = "future-v2"
+    assert (try header(unknown, target)).is_err()
+
+    let no_command = req.clone()
+    no_command.command = ""
+    assert (try header(no_command, target)).is_err()
+
+    let wrong_op = req.clone()
+    wrong_op.operation = "thread-command"
+    assert (try header(wrong_op, target)).is_err()
+}

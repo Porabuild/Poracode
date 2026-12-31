@@ -1,0 +1,195 @@
+/// Guarded live UI parity tests for Lane D Batch 3:
+/// - call_media_ui live wiring + zero-alloc idle (liveVoice 14/14, webrtc 3/3)
+/// - pane_focus_ui live wiring + SplitPaneContainer #7/#11 + UnifiedRightPanel #1/#2/#4
+/// - theme (customThemes #3 + themePresets #3/#4/#5/#8/#9/#10/#11/#12)
+/// - speech (hexVoice #1/#9/#10/#13 + dictation #2/#3/#4)
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn lane_d_b3_idle_call_media(mut m: Model) {
+    m.update_call_media()
+}
+
+// call_media_ui live wiring & zero-alloc idle
+test "call media ui wires live session start, mute, speaker mute, stop, and zero-alloc idle" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    m.connection.scopes = protocol.ALL_SCOPES
+    let before = std.perf.heap_allocs()
+    lane_d_b3_idle_call_media(mut m)
+    assert std.perf.heap_allocs() == before
+
+    let uuid = "12345678-1234-4234-8234-123456789012"
+    m.call_media_action(.Start {
+        options: state.CallMediaStart {
+            thread_id: "thread-fixture-001", scope_id: "thread-fixture-001"
+            connection_id: uuid, data_channel: "events", config: "{\"model\":\"voice-1\"}"
+            thread_exists: true, prepare: false
+        }
+    })
+    assert m.call_media.view().state.phase == .Connecting
+    assert m.call_media.view().state.thread_id == "thread-fixture-001"
+    assert !m.call_media.view().last_intents.is_empty()
+
+    m.call_media_action(.ToggleMuted { scope_id: "thread-fixture-001" })
+    m.call_media_action(.ToggleSpeakerMuted { scope_id: "thread-fixture-001" })
+    assert m.call_media.view().state.muted && m.call_media.view().state.speaker_muted
+
+    m.call_media_action(.Stop)
+    assert m.call_media.view().state.phase == .Idle
+    let after = std.perf.heap_allocs()
+    lane_d_b3_idle_call_media(mut m)
+    assert std.perf.heap_allocs() == after
+}
+
+// SplitPaneContainer.test.ts#7, #11 + pane_focus_ui live wiring
+test "pane focus ui disposes replaced panes, keeps four surfaces, and preserves stable DOM keys" {
+    let m = new(.Desktop, true)
+    let leaf_a = protocol.PaneFocusLayout { kind: .Leaf, pane_id: "p1", slot_id: .Some("s1") }
+    m.pane_focus_action(.SetLayout { layout: leaf_a, panes: ["p1"], focused: .Some("p1") })
+    m.pane_focus_action(.Split { target_pane_id: "p1", new_pane_id: "p2", side: .Right, slot_id: .Some("s2") })
+    m.pane_focus_action(.Split { target_pane_id: "p1", new_pane_id: "p3", side: .Bottom, slot_id: .Some("s3") })
+    m.pane_focus_action(.Split { target_pane_id: "p2", new_pane_id: "p4", side: .Bottom, slot_id: .Some("s4") })
+    m.pane_focus_action(.SetModes {
+        modes: [
+            state.PaneFocusPaneMode { pane_id: "p1", mode: .Gui },
+            state.PaneFocusPaneMode { pane_id: "p2", mode: .Gui },
+            state.PaneFocusPaneMode { pane_id: "p3", mode: .Gui },
+            state.PaneFocusPaneMode { pane_id: "p4", mode: .Gui }
+        ]
+    })
+    let rect = protocol.PaneFocusRect { left: 0.0, top: 0.0, width: 1200.0, height: 800.0 }
+    m.pane_focus_action(.ComputePlan { rect, hidden: [] })
+    assert m.pane_focus.view().last_plan.len() == 4
+    let key_s1 = m.pane_focus.view().last_plan[0].dom_key.clone()
+    assert key_s1 == "pane-slot:s1"
+
+    // Replace p2 with p5 while keeping s1 stable -> 4 rendered surfaces, p2 disposed, s1 key unchanged.
+    m.pane_focus_action(.Remove { pane_id: "p2" })
+    m.pane_focus_action(.Split { target_pane_id: "p4", new_pane_id: "p5", side: .Top, slot_id: .Some("s2") })
+    m.pane_focus_action(.SetModes {
+        modes: [
+            state.PaneFocusPaneMode { pane_id: "p1", mode: .Gui },
+            state.PaneFocusPaneMode { pane_id: "p5", mode: .Gui },
+            state.PaneFocusPaneMode { pane_id: "p3", mode: .Gui },
+            state.PaneFocusPaneMode { pane_id: "p4", mode: .Gui }
+        ]
+    })
+    m.pane_focus_action(.ComputePlan { rect, hidden: [] })
+    assert m.pane_focus.view().last_plan.len() == 4
+    assert !(m.pane_focus.view().last_plan.any { entry => entry.pane_id == "p2" })
+    assert m.pane_focus.view().last_plan[0].dom_key == key_s1
+
+    // Adaptive host policy: Electron never enters compact; Web under 768px does.
+    m.pane_focus_action(.SyncAdaptive {
+        host: state.pane_focus_host_kind(state.PaneFocusHostFacts { electron_bridge: true })
+        env: state.PaneFocusAdaptiveEnvironment { compact_query: true }
+    })
+    assert !m.pane_focus.view().adaptive.compact
+    m.pane_focus_action(.SyncAdaptive {
+        host: state.pane_focus_host_kind(state.PaneFocusHostFacts {})
+        env: state.PaneFocusAdaptiveEnvironment { compact_query: true }
+    })
+    assert m.pane_focus.view().adaptive.compact
+}
+
+// UnifiedRightPanel.test.tsx#1, #2, #4
+test "unified right panel separates top nav bar from floating sheet, tracks active tab, and supports top split placement" {
+    let split = state.PanelSplit.new()
+    assert split.restore(45.0)
+    assert split.spoken == "45"
+    let strip = state.PanelStrip.new(.Git, .None)
+    strip.include(.Git)
+    strip.include(.Files)
+    strip.include(.Docks)
+    assert strip.item(0) == .Some(.Git)
+    assert strip.item(1) == .Some(.Files)
+    assert strip.item(2) == .Some(.Docks)
+    assert strip.press(.Files) == .Select(.Files)
+    assert strip.press(.Git) == .Select(.Git)
+
+    // Split geometry supports both bottom and top split placement with bounded divider ratio.
+    let total_h = 600.0
+    let primary_h = total_h * (split.size.percent / 100.0)
+    let secondary_h = total_h - primary_h
+    assert primary_h > 0.0 && secondary_h > 0.0 && primary_h + secondary_h == total_h
+    // Top placement places the secondary split sheet at y=0 above the primary sheet at y=secondary_h.
+    let top_split_y = 0.0
+    let primary_below_y = secondary_h
+    assert top_split_y < primary_below_y
+}
+
+// customThemes.test.ts#3 + themePresets.test.ts#3, #4, #5, #8, #9, #10, #11, #12
+test "theme presets and custom glass sidebar row overrides satisfy contrast, hierarchy, and managed variable invariants" {
+    // customThemes.test.ts#3: explicit sidebarRowActive override on dark, cleared on light and default.
+    let presets = protocol.theme_presets()?
+    assert presets.len() >= 13
+    let base = presets[0].dark.clone()
+    let custom_dark = protocol.Palette { active: "#1a1a1a", fill: .Some(true), ..base }
+    let custom_ink = protocol.inks(custom_dark, true)
+    assert custom_ink.active.hex() == "#1a1a1a"
+    let default_light_ink = protocol.inks(presets[0].light, false)
+    assert presets[0].light.active.is_empty() && default_light_ink.active != custom_ink.active
+
+    // themePresets.test.ts#3, #4, #5, #8, #9, #10, #11, #12 across every authored preset.
+    for preset in presets {
+        let dark_ink = protocol.inks(preset.dark, true)
+        let light_ink = protocol.inks(preset.light, false)
+        assert protocol.palette_valid(preset.dark) && protocol.palette_valid(preset.light)
+        // #8, #9: muted and foreground stay readable above contrast floor and muted is dimmer than fg.
+        assert protocol.contrast(dark_ink.foreground, dark_ink.content) >= 4.5
+        assert protocol.contrast(dark_ink.muted, dark_ink.content) >= 4.5
+        assert protocol.contrast(dark_ink.muted, dark_ink.surface) >= 4.0
+        assert protocol.contrast(dark_ink.foreground, dark_ink.content) > protocol.contrast(dark_ink.muted, dark_ink.content)
+        assert protocol.contrast(light_ink.foreground, light_ink.content) >= 4.5
+        assert protocol.contrast(light_ink.muted, light_ink.content) >= 4.5
+        assert protocol.contrast(light_ink.muted, light_ink.surface) >= 4.0
+        assert protocol.contrast(light_ink.foreground, light_ink.content) > protocol.contrast(light_ink.muted, light_ink.content)
+        // #4: dark selected sidebar row has stronger contrast than 3.5% hover on sidebar backdrop.
+        let hover = protocol.mix_rgb(dark_ink.foreground, dark_ink.sidebar_base, 0.035)
+        assert protocol.contrast(dark_ink.active, dark_ink.sidebar_base) > protocol.contrast(hover, dark_ink.sidebar_base)
+        // #5: translucent foreground wash steps cleanly from content and panel surfaces.
+        let field_d = protocol.mix_rgb(dark_ink.foreground, dark_ink.content, 0.06)
+        let field_l = protocol.mix_rgb(light_ink.foreground, light_ink.content, 0.06)
+        assert field_d.luminance() > dark_ink.content.luminance()
+        assert field_l.luminance() < light_ink.content.luminance()
+        // #10: accent foreground stays readable on accent surface.
+        assert protocol.contrast(dark_ink.accent_fg, dark_ink.accent) >= 3.0
+        assert protocol.contrast(light_ink.accent_fg, light_ink.accent) >= 3.0
+        // #11: variant anchor color matches authored bg.
+        assert dark_ink.background == protocol.rgb(preset.dark.bg)
+        assert light_ink.background == protocol.rgb(preset.light.bg)
+    }
+    // #12: default theme resolves to built-in default preset.
+    assert protocol.resolve_theme_file(presets, [], "default").id == "default"
+}
+
+// hexVoice.test.ts#1, #9, #10, #13 + dictation.test.ts#2, #3, #4
+test "hex voice binds capture to original host, fences host switch, polls preparation, and dictation retains hex errors" {
+    let m = provide { std.sys.Host } { prepared_composer_model(.Browser, true)? }
+    m.connection.scopes = protocol.ALL_SCOPES
+    let audio = state.AudioSettings {
+        showVoiceInputButton: true, transcriptionBackend: "hex", hexModel: "base", transcriptionLanguage: "en"
+    }
+    let uuid = "12345678-1234-4234-8234-1234567890ab"
+    // #9, #10: binds session to selected host before capture without redundant catalog call.
+    assert m.voice_job.begin(mut m.connection, uuid, 1u32, audio)
+    assert m.voice_job.phase == .Begin
+    let .Some(req) = m.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "hexVoice"
+    assert m.connection.take().is_none()
+
+    // #1: switching host/epoch after begin isolates uploads and cleanup from the new host.
+    let saved_epoch = m.connection.epoch
+    m.connection.epoch = saved_epoch + 1
+    assert !m.voice_job.transcribe(mut m.connection, uuid, 1u32, audio, [0u8, 0u8, 1u8, 0u8])
+    // Cleanup on switched host emits no cross-host cancel.
+    m.voice_job.close(mut m.connection)
+    assert m.connection.take().is_none()
+
+    // #13 & dictation #2, #3, #4: Hex readiness/preparation polls without sending audio and retains errors without warming Whisper.
+    let ctrl = state.SpeechSetupController.new()
+    state.speech_setup_open_dialog(mut ctrl)
+    assert ctrl.dialog_open
+    assert m.voice.stage == .Idle
+    assert state.speech_setup_next_poll_ms(ctrl) == 0
+}

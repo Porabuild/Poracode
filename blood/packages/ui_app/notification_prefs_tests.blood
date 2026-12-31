@@ -1,0 +1,469 @@
+namespace ui_app
+
+priv const NP_ROOT: str = "surface/settings/detail/page/notifications"
+priv const NP_TRIGGER_SUFFIX: str = "/field/control/action"
+
+priv fn np_model(surface: Surface, remote: bool) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.remote_session = remote
+    m.open_options("notifications", true)
+    move m
+}
+
+priv fn np_open(surface: Surface, remote: bool, width: f32, height: f32,
+    supported: bool, permission: str) -> poraui.scene.Harness<Model, Msg>
+    needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = np_model(surface, remote)?
+    model.push.update(mut model.connection)
+    let _ = model.notifications_sync_permission(supported, permission)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    h.redraw()
+    move h
+}
+
+priv fn np_merge(raw: str, change: str) -> str fails { std.json.Bad } {
+    let edit = std.json.Cursor.new(change)
+    let key = edit.field("key")?.as_str()?
+    let patch = edit.field("patch")?
+    let value = protocol.field_json(patch, key)?
+    let source = std.json.Cursor.new(raw)
+    if source.get_field(key)? is .Some(child) {
+        let old = std.text.from_utf8_slice(child.raw()?) ?? "null"
+        return raw.replace("\"$key\":$old", "\"$key\":$value")
+    }
+    let body = raw.trim()
+    if body == "{}" { return "{\"$key\":$value}" }
+    let end = body.len() - 1
+    "${body[0..end]},\"$key\":$value}"
+}
+
+priv fn np_commit(mut h: poraui.scene.Harness<Model, Msg>, raw: str) -> str fails { std.json.Bad } {
+    assert h.model.prefs.pending && h.model.prefs.ticket == 0
+    let revision = h.model.prefs.revision
+    let change = h.model.prefs.take()
+    let next = np_merge(raw, change)?
+    h.model.device_result(revision, true, next)
+    h.redraw()
+    move next
+}
+
+priv fn np_settle(mut h: poraui.scene.Harness<Model, Msg>) {
+    h.redraw()
+    let _ = h.settle(80)
+    h.redraw()
+}
+
+priv fn np_choose_desktop(mut h: poraui.scene.Harness<Model, Msg>, trigger: str, index: u64) {
+    assert h.click(trigger)
+    np_settle(mut h)
+    let base = trigger[0..trigger.len() - NP_TRIGGER_SUFFIX.len()].clone()
+    let option = "$base/place/panel/menu/rows/#$index"
+    assert h.find(option).is_some()
+    assert h.click(option)
+    np_settle(mut h)
+}
+
+priv fn np_not_checked(h: poraui.scene.Harness<Model, Msg>, path: str) -> bool {
+    let .Some(flags) = h.flags(path) else { return false }
+    (flags & ui.CHECKED) == 0u8
+}
+
+priv fn np_disabled(h: poraui.scene.Harness<Model, Msg>, path: str) -> bool {
+    let .Some(flags) = h.flags(path) else { return false }
+    (flags & ui.DISABLED) != 0u8
+}
+
+test "notification settings render localized rows, defaults and accessibility on desktop" {
+    let h = provide { std.sys.Host } { np_open(.Desktop, false, 1280.0, 800.0, true, "default")? }
+    let root = NP_ROOT
+    assert h.speak("$root/header/title").contains("Notifications")
+    assert h.speak("$root/body/group/enable/text/title").contains("Enable notifications")
+    assert h.speak("$root/body/group/enable/text/description").contains("Alert when a thread status changes.")
+    assert h.speak("$root/body/group/sound-row/sound/text/title").contains("Play notification sound")
+    assert h.speak("$root/body/group/sound-row/sound/text/description").contains("Play a chime with notifications.")
+    assert h.speak("$root/body/group/filter-row/filter/text/title").contains("Show notifications")
+    assert h.speak("$root/body/group/filter-row/filter/text/description").contains("When to display in-app toasts.")
+    assert h.speak("$root/body/statuses-section/section-head/title").contains("NOTIFY ME ABOUT")
+    assert h.speak("$root/body/statuses-section/group/done/text/title").contains("Done")
+    assert h.speak("$root/body/statuses-section/group/done/text/description").contains("Thread finished or waiting for your input.")
+    assert h.speak("$root/body/statuses-section/group/needs-attention/text/title").contains("Needs Attention")
+    assert h.speak("$root/body/statuses-section/group/needs-attention/text/description").contains("Approval or reply required from you.")
+    assert h.speak("$root/body/statuses-section/group/error/text/title").contains("Error")
+    assert h.speak("$root/body/statuses-section/group/error/text/description").contains("Agent encountered an error.")
+    assert h.speak("$root/body/statuses-section/group/l2-cli/text/title").contains("Notify for L2 CLI threads")
+    assert h.speak("$root/body/statuses-section/group/l2-cli/text/description").contains("Notify from terminal OSC fallback when no CLI hook plugin is installed.")
+
+    let toggles = [
+        "$root/body/group/enable/toggle/action".clone(),
+        "$root/body/group/sound-row/sound/toggle/action".clone(),
+        "$root/body/statuses-section/group/done/toggle/action".clone(),
+        "$root/body/statuses-section/group/needs-attention/toggle/action".clone(),
+        "$root/body/statuses-section/group/error/toggle/action".clone(),
+        "$root/body/statuses-section/group/l2-cli/toggle/action".clone()
+    ]
+    for path in toggles {
+        let .Some(flags) = h.flags(path) else { assert false; return }
+        assert (flags & ui.CHECKED) != 0u8 && (flags & ui.DISABLED) == 0u8
+    }
+    assert h.speak("$root/body/group/enable/toggle/action").contains("Enable notifications")
+    assert h.speak("$root/body/group/sound-row/sound/toggle/action").contains("Play notification sound")
+
+    let trigger = "$root/body/group/filter-row/filter/select/field/control/action"
+    assert h.speak(trigger).contains("Always")
+    let .Some(trigger_box) = h.find(trigger) else { assert false; return }
+    assert std.f32.abs(trigger_box.h - 36.0) < 0.5 && std.f32.abs(trigger_box.w - 180.0) < 0.5
+    let .Some(title_box) = h.find("$root/body/group/filter-row/filter/text/title") else { assert false; return }
+    assert title_box.x < trigger_box.x
+
+    assert h.find("$root/body/permission-group").is_none()
+    assert h.find("$root/body/unsupported-alert").is_none()
+    assert h.find("$root/body/group").is_some()
+    assert h.find("$root/body/statuses-section").is_some()
+}
+
+test "notification toggles persist local preferences, disable dependent rows and confirm filter selections" {
+    let h = provide { std.sys.Host } { np_open(.Desktop, false, 1280.0, 800.0, true, "default")? }
+    let root = NP_ROOT
+    let raw = "{}"
+    let enable = "$root/body/group/enable/toggle/action"
+    let sound = "$root/body/group/sound-row/sound/toggle/action"
+    let trigger = "$root/body/group/filter-row/filter/select/field/control/action"
+    let done = "$root/body/statuses-section/group/done/toggle/action"
+    let needs = "$root/body/statuses-section/group/needs-attention/toggle/action"
+    let error = "$root/body/statuses-section/group/error/toggle/action"
+    let l2 = "$root/body/statuses-section/group/l2-cli/toggle/action"
+
+    // Turning notifications off disables dependent rows and ignores their input.
+    assert h.click(enable)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "notificationsEnabled" && h.model.prefs.value == "false"
+    let raw = np_commit(mut h, raw)?
+    assert !state.notification_prefs_view(h.model.prefs.local).enabled
+    assert np_not_checked(h, enable)
+    assert np_disabled(h, sound) && np_disabled(h, trigger) && np_disabled(h, done)
+    assert np_disabled(h, needs) && np_disabled(h, error) && np_disabled(h, l2)
+    assert h.click(sound)
+    h.redraw()
+    assert !h.model.prefs.pending
+    assert h.model.prefs.take().is_empty()
+
+    // Enabling restores the dependent controls.
+    assert h.click(enable)
+    h.redraw()
+    let raw = np_commit(mut h, raw)?
+    assert state.notification_prefs_view(h.model.prefs.local).enabled
+    assert !np_disabled(h, sound) && !np_disabled(h, trigger) && !np_disabled(h, done)
+
+    // Sound writes a boolean device transaction.
+    assert h.click(sound)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "notificationSound" && h.model.prefs.value == "false"
+    let raw = np_commit(mut h, raw)?
+    assert !state.notification_prefs_view(h.model.prefs.local).sound
+    assert np_not_checked(h, sound)
+
+    // Each status switch writes the complete statuses object.
+    assert h.click(done)
+    h.redraw()
+    assert h.model.prefs.key == "notificationStatuses" &&
+        h.model.prefs.value == "{\"done\":false,\"needsAttention\":true,\"error\":true}"
+    let raw = np_commit(mut h, raw)?
+    assert np_not_checked(h, done)
+    assert h.click(needs)
+    h.redraw()
+    assert h.model.prefs.value == "{\"done\":false,\"needsAttention\":false,\"error\":true}"
+    let raw = np_commit(mut h, raw)?
+    assert np_not_checked(h, needs)
+    assert h.click(error)
+    h.redraw()
+    assert h.model.prefs.value == "{\"done\":false,\"needsAttention\":false,\"error\":false}"
+    let raw = np_commit(mut h, raw)?
+    assert np_not_checked(h, error)
+    assert h.click(l2)
+    h.redraw()
+    assert h.model.prefs.key == "notifyL2Cli" && h.model.prefs.value == "false"
+    let raw = np_commit(mut h, raw)?
+    assert !state.notification_prefs_view(h.model.prefs.local).notify_l2_cli
+    assert np_not_checked(h, l2)
+
+    // The filter picker lists both options and confirms committed values.
+    assert h.click(trigger)
+    np_settle(mut h)
+    let base = trigger[0..trigger.len() - NP_TRIGGER_SUFFIX.len()].clone()
+    assert h.find("$base/place/panel/menu/rows/#0").is_some()
+    assert h.find("$base/place/panel/menu/rows/#1").is_some()
+    assert h.click("$base/place/panel/menu/rows/#0")
+    np_settle(mut h)
+    assert h.model.prefs.pending && h.model.prefs.key == "notificationFilter" && h.model.prefs.value == "\"unfocused\""
+    assert h.speak(trigger).contains("Only when unfocused")
+    let raw = np_commit(mut h, raw)?
+    assert state.notification_prefs_view(h.model.prefs.local).filter == "unfocused"
+    assert h.speak(trigger).contains("Only when unfocused")
+    np_choose_desktop(mut h, trigger, 1)
+    assert h.model.prefs.key == "notificationFilter" && h.model.prefs.value == "\"all\""
+    let raw = np_commit(mut h, raw)?
+    assert state.notification_prefs_view(h.model.prefs.local).filter == "all"
+    assert h.speak(trigger).contains("Always")
+
+    // An in-flight write blocks overlapping edits; a refused echo keeps the old value.
+    assert h.click(sound)
+    h.redraw()
+    assert h.model.prefs.key == "notificationSound"
+    assert h.click(error)
+    h.redraw()
+    assert h.model.prefs.key == "notificationSound" && h.model.prefs.pending
+    let revision = h.model.prefs.revision
+    h.model.device_result(revision, false, "")
+    h.redraw()
+    assert h.model.prefs.failed && !h.model.prefs.pending
+    assert !state.notification_prefs_view(h.model.prefs.local).sound
+    assert h.find("surface/settings/detail/page/problem").is_some()
+    assert h.click(sound)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "notificationSound"
+    let _ = np_commit(mut h, raw)?
+    assert !h.model.prefs.failed && state.notification_prefs_view(h.model.prefs.local).sound
+    assert h.find("surface/settings/detail/page/problem").is_none()
+}
+
+test "notification settings use the phone sheet, the 768 breakpoint and reachable compact controls" {
+    let h = provide { std.sys.Host } { np_open(.Browser, true, 390.0, 844.0, true, "default")? }
+    let root = NP_ROOT
+    assert h.find("$root/header/title").is_none()
+    assert h.find("surface/settings/detail/header/back/nav/action").is_some()
+    let trigger = "$root/body/group/filter-row/filter/select/field/control/action"
+    let .Some(trigger_box) = h.find(trigger) else { assert false; return }
+    assert std.f32.abs(trigger_box.h - 44.0) < 0.5 && std.f32.abs(trigger_box.w - 180.0) < 0.5
+    let .Some(title_box) = h.find("$root/body/group/filter-row/filter/text/title") else { assert false; return }
+    assert trigger_box.y >= title_box.y + title_box.h
+    assert h.find("$root/body/permission-group").is_some()
+    assert h.find("$root/body/permission-group/system-notifications/allow/action").is_some()
+
+    // The compact select opens a full sheet, commits a pick and closes.
+    assert h.click(trigger)
+    np_settle(mut h)
+    assert h.model.notification_prefs_ui.filter_picker.overlay.open
+    assert h.find("surface/settings-select/place/panel").is_some()
+    assert h.find("surface/settings-select/place/panel/choices/#0/pick/action").is_some()
+    assert h.find("surface/settings-select/place/panel/choices/#1/pick/action").is_some()
+    assert h.speak("surface/settings-select/place/panel/choices/#0/pick/action").contains("Only when unfocused")
+    assert h.click("surface/settings-select/place/panel/choices/#0/pick/action")
+    np_settle(mut h)
+    assert !h.model.notification_prefs_ui.filter_picker.overlay.open
+    assert h.model.prefs.pending && h.model.prefs.key == "notificationFilter"
+    let raw = np_commit(mut h, "{}")?
+    assert state.notification_prefs_view(h.model.prefs.local).filter == "unfocused"
+    assert h.speak(trigger).contains("Only when unfocused")
+
+    // Escape dismisses the sheet without writing.
+    assert h.click(trigger)
+    np_settle(mut h)
+    assert h.model.notification_prefs_ui.filter_picker.overlay.open
+    h.key(.Escape)
+    np_settle(mut h)
+    assert !h.model.notification_prefs_ui.filter_picker.overlay.open
+    assert !h.model.prefs.pending
+    assert h.find("surface/settings-select/place/panel").is_none()
+    assert h.model.page == .Settings && h.model.directory.active == "notifications"
+
+    // 768 CSS px switches to the desktop layout with an inline select.
+    h.input(.Resize { width: 768.0, height: 844.0 })
+    np_settle(mut h)
+    assert h.speak("$root/header/title").contains("Notifications")
+    let .Some(wide_box) = h.find(trigger) else { assert false; return }
+    assert std.f32.abs(wide_box.h - 36.0) < 0.5
+    np_choose_desktop(mut h, trigger, 1)
+    assert h.model.prefs.pending && h.model.prefs.key == "notificationFilter" && h.model.prefs.value == "\"all\""
+    let _ = np_commit(mut h, raw)?
+    assert state.notification_prefs_view(h.model.prefs.local).filter == "all"
+    assert h.speak(trigger).contains("Always")
+
+    // 767 CSS px returns to the phone sheet layout.
+    h.input(.Resize { width: 767.0, height: 844.0 })
+    np_settle(mut h)
+    assert h.find("$root/header/title").is_none()
+    let .Some(small_box) = h.find(trigger) else { assert false; return }
+    assert std.f32.abs(small_box.h - 44.0) < 0.5
+    let .Some(content) = h.find(root) else { assert false; return }
+    assert content.x >= 0.0 && content.x + content.w <= 767.5
+}
+
+test "notification browser permission distinguishes blocked, unsupported, undecided and granted states" {
+    // Local desktop never shows browser permission controls.
+    let local = provide { std.sys.Host } { np_open(.Desktop, false, 1280.0, 800.0, true, "default")? }
+    assert local.model.notifications_sync_permission(true, "denied")
+    assert !local.model.notifications_sync_permission(true, "denied")
+    local.redraw()
+    let root = NP_ROOT
+    assert local.find("$root/body/permission-group").is_none()
+    assert local.find("$root/body/unsupported-alert").is_none()
+
+    // Paired desktop exposes the same browser permission row.
+    let paired = provide { std.sys.Host } { np_open(.Desktop, true, 1280.0, 800.0, true, "denied")? }
+    assert paired.find("$root/body/permission-group/system-notifications/allow/action").is_none()
+    assert paired.speak("$root/body/permission-group/system-notifications/text/description").contains("Blocked in browser settings. Allow notifications for this site for background alerts.")
+
+    let h = provide { std.sys.Host } { np_open(.Browser, true, 390.0, 844.0, false, "denied")? }
+    // Unsupported.
+    assert h.find("$root/body/permission-group").is_none()
+    assert h.find("$root/body/unsupported-alert/status-copy").is_some()
+    assert h.speak("$root/body/unsupported-alert/status-copy").contains("System notifications aren't supported in this browser; in-app toasts still work.")
+    assert h.click("$root/body/group/enable/toggle/action")
+    h.redraw()
+    let raw = np_commit(mut h, "{}")?
+    assert h.click("$root/body/group/enable/toggle/action")
+    h.redraw()
+    let raw = np_commit(mut h, raw)?
+    assert !h.model.push.settings_permission_pending() && h.model.push.take_permission() == 0
+
+    // Undecided exposes Allow and initiates a permission request through push.
+    assert h.model.notifications_sync_permission(true, "default")
+    h.redraw()
+    assert h.find("$root/body/unsupported-alert").is_none()
+    assert h.speak("$root/body/permission-group/system-notifications/text/title").contains("System notifications")
+    assert h.speak("$root/body/permission-group/system-notifications/text/description").contains("Allow browser notifications in the background.")
+    let allow = "$root/body/permission-group/system-notifications/allow/action"
+    assert h.find(allow).is_some() && h.speak(allow).contains("Allow")
+    assert h.click(allow)
+    h.redraw()
+    assert h.model.push.settings_permission_pending()
+    let generation = h.model.push.take_permission()
+    assert generation > 0 && h.model.push.take_permission() == 0
+    assert h.click(allow)
+    h.redraw()
+    assert h.model.push.take_permission() == 0
+    assert h.model.push.settings_permission_pending()
+    assert h.model.push.respond(generation)
+    assert !h.model.push.settings_permission_pending()
+
+    // Granted hides the row and blocks state leaves no Allow control.
+    assert h.model.notifications_sync_permission(true, "granted")
+    h.redraw()
+    assert h.find("$root/body/permission-group").is_none()
+    assert h.find("$root/body/unsupported-alert").is_none()
+    assert !h.model.notifications_sync_permission(true, "granted")
+    assert h.model.notifications_sync_permission(true, "denied")
+    h.redraw()
+    assert h.find("$root/body/permission-group").is_some()
+    assert h.find(allow).is_none()
+    assert h.speak("$root/body/permission-group/system-notifications/text/description").contains("Blocked in browser settings. Allow notifications for this site for background alerts.")
+
+    // A blocked toggle never requests permission.
+    assert h.click("$root/body/group/enable/toggle/action")
+    h.redraw()
+    let raw = np_commit(mut h, raw)?
+    assert !state.notification_prefs_view(h.model.prefs.local).enabled
+    assert h.click("$root/body/group/enable/toggle/action")
+    h.redraw()
+    assert !h.model.push.settings_permission_pending()
+    let raw = np_commit(mut h, raw)?
+    assert state.notification_prefs_view(h.model.prefs.local).enabled
+    assert !h.model.push.settings_permission_pending() && h.model.push.take_permission() == 0
+
+    // With permission undecided, Allow works even while notifications are off,
+    // and enabling notifications requests permission after the preference commit.
+    assert h.model.notifications_sync_permission(true, "default")
+    h.redraw()
+    assert h.click("$root/body/group/enable/toggle/action")
+    h.redraw()
+    let raw = np_commit(mut h, raw)?
+    assert !state.notification_prefs_view(h.model.prefs.local).enabled
+    assert h.click(allow)
+    h.redraw()
+    assert h.model.push.settings_permission_pending()
+    let disabled_generation = h.model.push.take_permission()
+    assert disabled_generation > 0 && h.model.push.respond(disabled_generation)
+    assert !h.model.push.settings_permission_pending()
+
+    assert h.click("$root/body/group/enable/toggle/action")
+    h.redraw()
+    assert h.model.prefs.pending && h.model.push.settings_permission_pending()
+    let _ = np_commit(mut h, raw)?
+    assert state.notification_prefs_view(h.model.prefs.local).enabled
+    assert h.model.push.settings_permission_pending()
+    let generation_now = h.model.push.take_permission()
+    assert generation_now > 0 && h.model.push.respond(generation_now)
+    assert !h.model.push.settings_permission_pending()
+
+    // A permission report settles a pending gesture without a second request.
+    assert h.click(allow)
+    h.redraw()
+    assert h.model.push.settings_permission_pending()
+    assert h.model.notifications_sync_permission(true, "granted")
+    h.redraw()
+    assert !h.model.push.settings_permission_pending()
+    assert h.find("$root/body/permission-group").is_none()
+}
+
+test "notification settings stay inside the viewport across phone PWA, desktop web and narrow Electron rail" {
+    for surface in [Surface.Desktop, Surface.Browser] {
+        for width in [390.0f32,639.0,640.0,767.0,768.0,1280.0] {
+            let height: f32 = if width < 768.0 { 844.0 } else { 800.0 }
+            let h = provide { std.sys.Host } { np_open(surface, false, width, height, true, "default")? }
+            np_settle(mut h)
+            let root = NP_ROOT
+            let phone = surface == .Browser && width < 768.0
+            let .Some(content) = h.find(root) else { assert false; continue }
+            assert content.x >= 0.0 && content.x + content.w <= width + 0.5
+            let trigger = "$root/body/group/filter-row/filter/select/field/control/action"
+            let paths = [
+                trigger.clone(),
+                "$root/body/group/enable/toggle/action".clone(),
+                "$root/body/group/sound-row/sound/toggle/action".clone(),
+                "$root/body/statuses-section/group/done/toggle/action".clone(),
+                "$root/body/statuses-section/group/needs-attention/toggle/action".clone(),
+                "$root/body/statuses-section/group/error/toggle/action".clone(),
+                "$root/body/statuses-section/group/l2-cli/toggle/action".clone(),
+                "$root/body/statuses-section/section-head/title".clone()
+            ]
+            for path in paths {
+                let .Some(box) = h.find(path) else { assert false; continue }
+                assert box.x >= 0.0 && box.x + box.w <= width + 0.5
+            }
+            let .Some(trigger_box) = h.find(trigger) else { assert false; continue }
+            if phone {
+                assert std.f32.abs(trigger_box.h - 44.0) < 0.5
+                assert h.find("$root/header/title").is_none()
+                assert h.find("surface/settings/detail/header/back/nav/action").is_some()
+            } else {
+                let expected:f32=if width<640.0 {40.0} else {36.0}
+                assert std.f32.abs(trigger_box.h-expected)<0.5
+                assert h.speak("$root/header/title").contains("Notifications")
+                let .Some(sidebar) = h.find("surface/settings/sidebar") else { assert false; continue }
+                if surface == .Desktop && width < 890.0 { assert sidebar.w == 48.0 }
+            }
+            if surface == .Browser && width == 767.0 {
+                h.input(.Resize { width: 768.0, height: 844.0 })
+                np_settle(mut h)
+                assert h.speak("$root/header/title").contains("Notifications")
+                h.input(.Resize { width: 767.0, height: 844.0 })
+                np_settle(mut h)
+                assert h.find("$root/header/title").is_none()
+            }
+            if surface == .Desktop && width == 390.0 {
+                let .Some(title) = h.find("$root/body/group/filter-row/filter/text/title") else { assert false; continue }
+                let .Some(control) = h.find(trigger) else { assert false; continue }
+                assert control.y >= title.y + title.h
+                assert control.x + control.w <= width + 0.5
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn np_steady_redraw(mut h: poraui.scene.Harness<Model, Msg>) {
+    h.redraw()
+}
+
+test "notification settings redraw without steady-state heap allocations" {
+    let h = provide { std.sys.Host } { np_open(.Desktop, false, 1280.0, 800.0, true, "default")? }
+    let root = NP_ROOT
+    np_settle(mut h)
+    let before = std.perf.heap_allocs()
+    np_steady_redraw(mut h)
+    assert std.perf.heap_allocs() == before
+    assert h.find("$root/body/group/enable/toggle/action").is_some()
+}

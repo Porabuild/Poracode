@@ -1,0 +1,182 @@
+namespace protocol
+
+priv fn mcn_apply_encoded(config: ModelChoiceConfig, agent_kind: str, caps_json: str, rule: ModelChoiceEncodedRule) -> ModelChoiceConfig {
+    if config.model.is_empty() || mcn_has_model(caps_json, config.model) { return config.clone() }
+    let parsed = mcn_parse_encoded(config.model, rule)
+    let target = parsed.base.clone()
+    let migrated = target
+    let alias_fast: Option<bool> = .None
+    if mcn_encoded_target(rule, agent_kind, parsed.base) is .Some(alias) {
+        migrated = alias.canonical.clone()
+        alias_fast = alias.fast
+    }
+    if migrated.is_empty() || !mcn_has_model(caps_json, migrated) { return config.clone() }
+    let result = config.clone()
+    result.model = move migrated
+    let has_effort = result.effort is .Some(existing) && !existing.is_empty()
+    if parsed.effort is .Some(value) && !has_effort { result.effort = .Some(value.clone()) }
+    let has_context = result.context_size is .Some(existing) && !existing.is_empty()
+    if parsed.context is .Some(value) && !has_context { result.context_size = .Some(value.clone()) }
+    if result.fast is .None {
+        let applied_fast = if alias_fast is .Some(value) { value } else { parsed.fast }
+        result.fast = .Some(applied_fast)
+    }
+    if result.thinking is .None { result.thinking = .Some(parsed.thinking) }
+    move result
+}
+
+priv fn mcn_apply_aliases(config: ModelChoiceConfig, agent_kind: str, spec: ModelChoiceProviderSpec) -> ModelChoiceConfig {
+    let result = config.clone()
+    for alias in spec.normalize.aliases {
+        if !mcn_alias_match(alias, agent_kind, result.model) { continue }
+        result.model = alias.canonical.clone()
+        if result.fast is .None && alias.fast is .Some(value) { result.fast = .Some(value) }
+        break
+    }
+    move result
+}
+
+priv fn mcn_is_variant(model: str, suffix: str) -> bool {
+    model.len() > suffix.len() && model.ends_with(suffix)
+}
+
+priv fn mcn_apply_variants(config: ModelChoiceConfig, caps_json: str, spec: ModelChoiceProviderSpec) -> ModelChoiceConfig {
+    let result = config.clone()
+    for variant in spec.normalize.variants {
+        if variant.suffix.is_empty() || !mcn_is_variant(result.model, variant.suffix) { continue }
+        let standard = result.model[0..result.model.len() - variant.suffix.len()].clone()
+        if mcn_has_model(caps_json, standard) { result.model = move standard }
+        if result.fast is .None { result.fast = .Some(variant.fast) }
+    }
+    move result
+}
+
+priv fn mcn_provider_normalize(config: ModelChoiceConfig, agent_kind: str, caps_json: str, spec: ModelChoiceProviderSpec) -> ModelChoiceConfig {
+    let aliased = mcn_apply_aliases(config, agent_kind, spec)
+    mcn_apply_variants(aliased, caps_json, spec)
+}
+
+priv fn mcn_bracket_fast(value: Option<str>) -> Option<bool> {
+    if value == .Some("true") { return .Some(true) }
+    if value == .Some("false") { return .Some(false) }
+    .None
+}
+
+priv fn mcn_apply_brackets_config(config: ModelChoiceConfig, agent_kind: str, caps_json: str, spec: ModelChoiceProviderSpec) -> ModelChoiceConfig {
+    if config.model.is_empty() || !config.model.contains("[") || mcn_has_model(caps_json, config.model) {
+        return config.clone()
+    }
+    let stripped = mcn_strip_brackets(config.model)
+    if stripped.is_empty() { return config.clone() }
+    let candidate = config.clone()
+    candidate.model = move stripped
+    let normalized_stripped = mcn_provider_normalize(candidate, agent_kind, caps_json, spec)
+    if normalized_stripped.model.is_empty() || !mcn_has_model(caps_json, normalized_stripped.model) {
+        return config.clone()
+    }
+    let params = mcn_parse_brackets(config.model)
+    let raw_effort: Option<str> = if params.reasoning is .Some(value) { .Some(value.clone()) } else { params.effort.clone() }
+    let parsed_effort: Option<str> = if raw_effort is .Some(value) && !value.is_empty() {
+        .Some(crew_policy_effort_canonical(value))
+    } else { .None }
+    let has_effort = normalized_stripped.effort is .Some(existing) && !existing.is_empty()
+    if parsed_effort is .Some(value) && !has_effort { normalized_stripped.effort = .Some(value.clone()) }
+    let has_context = normalized_stripped.context_size is .Some(existing) && !existing.is_empty()
+    if params.context is .Some(value) && !value.is_empty() && !has_context {
+        normalized_stripped.context_size = .Some(value.clone())
+    }
+    if normalized_stripped.fast is .None {
+        let parsed = mcn_bracket_fast(params.fast)
+        if parsed is .Some(value) { normalized_stripped.fast = .Some(value) }
+    }
+    if normalized_stripped.thinking is .None {
+        let parsed = mcn_bracket_fast(params.thinking)
+        if parsed is .Some(value) { normalized_stripped.thinking = .Some(value) }
+    }
+    move normalized_stripped
+}
+
+priv fn mcn_normalize_config_struct(config: ModelChoiceConfig, agent_kind: str, caps_json: str, spec: ModelChoiceProviderSpec) -> ModelChoiceConfig {
+    let after_encoded = config.clone()
+    if mcn_find_encoded(spec, agent_kind, caps_json) is .Some(rule) {
+        after_encoded = mcn_apply_encoded(config, agent_kind, caps_json, rule)
+    }
+    let normalized = mcn_provider_normalize(after_encoded, agent_kind, caps_json, spec)
+    mcn_apply_brackets_config(normalized, agent_kind, caps_json, spec)
+}
+
+/// Normalize a thread/draft config against host catalog and provider-declared
+/// migration, suffix, variant and bracket rules. Untouched config fields stay
+/// verbatim.
+pub fn model_choice_normalize_config(raw_config: str, agent_kind: str, caps_json: str, spec: ModelChoiceProviderSpec) -> str {
+    let original = model_choice_config_parse(raw_config)
+    let normalized = mcn_normalize_config_struct(original, agent_kind, caps_json, spec)
+    let out = if trim_js(raw_config).is_empty() { "{}" } else { raw_config.clone() }
+    let result = out
+    if !normalized.model.is_empty() { result = model_choice_json_set(result, "model", std.json.encode(normalized.model)) }
+    if normalized.effort is .Some(value) { result = model_choice_json_set(result, "effort", std.json.encode(value)) }
+    if normalized.context_size is .Some(value) { result = model_choice_json_set(result, "contextSize", std.json.encode(value)) }
+    if normalized.fast is .Some(value) { result = model_choice_json_set(result, "fast", if value { "true" } else { "false" }) }
+    if normalized.thinking is .Some(value) { result = model_choice_json_set(result, "thinking", if value { "true" } else { "false" }) }
+    move result
+}
+
+/// Provider-declared alias, suffix-variant and bracket normalization without
+/// encoded-id parsing. Used for the stored config view before an explicit edit.
+pub fn model_choice_normalize_provider_config(raw_config: str, agent_kind: str, caps_json: str, spec: ModelChoiceProviderSpec) -> str {
+    let original = model_choice_config_parse(raw_config)
+    let normalized = mcn_provider_normalize(original, agent_kind, caps_json, spec)
+    let with_brackets = mcn_apply_brackets_config(normalized, agent_kind, caps_json, spec)
+    let out = if trim_js(raw_config).is_empty() { "{}" } else { raw_config.clone() }
+    let result = out
+    if !with_brackets.model.is_empty() { result = model_choice_json_set(result, "model", std.json.encode(with_brackets.model)) }
+    if with_brackets.effort is .Some(value) { result = model_choice_json_set(result, "effort", std.json.encode(value)) }
+    if with_brackets.context_size is .Some(value) { result = model_choice_json_set(result, "contextSize", std.json.encode(value)) }
+    if with_brackets.fast is .Some(value) { result = model_choice_json_set(result, "fast", if value { "true" } else { "false" }) }
+    if with_brackets.thinking is .Some(value) { result = model_choice_json_set(result, "thinking", if value { "true" } else { "false" }) }
+    move result
+}
+
+/// Normalize one picked model id into the picked config shape, applying
+/// encoded-id parse, migration, provider suffix variants and bracket hints.
+pub fn model_choice_normalize_picked(picked: ModelChoicePicked, agent_kind: str, caps_json: str, spec: ModelChoiceProviderSpec) -> ModelChoicePicked {
+    let current = picked.clone()
+    if current.model.is_empty() { return current }
+    let after_encoded = current.clone()
+    if mcn_find_encoded(spec, agent_kind, caps_json) is .Some(rule) {
+        if !mcn_has_model(caps_json, current.model) {
+            let parsed = mcn_parse_encoded(current.model, rule)
+            let migrated = parsed.base.clone()
+            let alias_fast: Option<bool> = .None
+            if mcn_encoded_target(rule, agent_kind, parsed.base) is .Some(alias) {
+                migrated = alias.canonical.clone()
+                alias_fast = alias.fast
+            }
+            if !migrated.is_empty() && mcn_has_model(caps_json, migrated) {
+                after_encoded = current.clone()
+                after_encoded.model = move migrated
+                let has_effort = after_encoded.effort is .Some(existing) && !existing.is_empty()
+                if parsed.effort is .Some(value) && !has_effort { after_encoded.effort = .Some(value.clone()) }
+                let has_context = after_encoded.context_size is .Some(existing) && !existing.is_empty()
+                if parsed.context is .Some(value) && !has_context { after_encoded.context_size = .Some(value.clone()) }
+                if after_encoded.fast is .None {
+                    let applied = if alias_fast is .Some(value) { value } else { parsed.fast }
+                    after_encoded.fast = .Some(applied)
+                }
+                if after_encoded.thinking is .None { after_encoded.thinking = .Some(parsed.thinking) }
+            }
+        }
+    }
+    let config = ModelChoiceConfig {
+        model: after_encoded.model.clone(), effort: after_encoded.effort.clone(),
+        context_size: after_encoded.context_size.clone(), fast: after_encoded.fast,
+        thinking: after_encoded.thinking
+    }
+    let normalized = mcn_provider_normalize(config, agent_kind, caps_json, spec)
+    let with_brackets = mcn_apply_brackets_config(normalized, agent_kind, caps_json, spec)
+    ModelChoicePicked {
+        model: with_brackets.model.clone(), effort: with_brackets.effort.clone(),
+        context_size: with_brackets.context_size.clone(), fast: with_brackets.fast,
+        thinking: with_brackets.thinking
+    }
+}

@@ -1,0 +1,175 @@
+namespace protocol
+
+/// Initial and resumed requests share the same receiver credit. Increasing
+/// the window without increasing parser capacity can stall live input.
+pub const TERMINAL_CHUNK_BYTES: u64 = 4096
+pub const TERMINAL_WINDOW_BYTES: u64 = 8192
+
+pub struct Watch {
+    pub id: str
+    pub version: u64 = 0
+    pub watch: str = ""
+    pub chunk: u64 = 0
+    pub window: u64 = 0
+    pub generation: str = ""
+    pub cursor: u64 = 0
+}
+
+pub struct TerminalFrame {
+    pub id: str
+    pub watch: str = ""
+    pub version: u64 = 0
+    pub generation: str = ""
+    pub start: u64 = 0
+    pub end: u64 = 0
+    pub data: str = ""
+    pub baseline: bool = false
+    pub index: u64 = 0
+    pub count: u64 = 1
+    pub resume: bool = false
+    pub running: bool = false
+    pub cols: u64 = 0
+    pub rows: u64 = 0
+    pub width: u64 = 0
+    pub history: str = ""
+    pub boundaries: str = ""
+    pub replies: u64 = 0
+    pub error: str = ""
+    pub reason: str = ""
+    pub retryable: bool = false
+}
+
+pub fn valid_size(cols: u64, rows: u64) -> bool {
+    cols >= 20 && cols <= 400 && rows >= 5 && rows <= 200
+}
+
+pub fn watch_request(text: str) -> Watch fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(text)
+    if required(row, "type")? != "terminal-watch" { fail .Invalid }
+    let watch = Watch { id: required(row, "id")? }
+    if row.get_field("cursorSync")? is .Some(sync) {
+        watch.version = sync.field("version")?.as_u64()?
+        watch.watch = required(sync, "watchId")?
+        if watch.version == 0 { fail .Version }
+        if sync.get_field("maxChunkBytes")? is .Some(size) {
+            watch.chunk = size.as_u64()?
+            if watch.chunk == 0 { fail .Limit }
+        }
+        if sync.get_field("maxWindowBytes")? is .Some(size) {
+            watch.window = size.as_u64()?
+            if watch.window == 0 { fail .Limit }
+        }
+        if sync.get_field("resume")? is .Some(resume) {
+            watch.generation = required(resume, "generation")?
+            watch.cursor = resume.field("cursor")?.as_u64()?
+        }
+    }
+    move watch
+}
+
+pub fn Watch.encode(w: Watch) -> str {
+    let result = "{\"type\":\"terminal-watch\",\"id\":${std.json.encode(w.id)}"
+    if w.version != 0 {
+        result.push(",\"cursorSync\":{\"version\":${w.version},\"watchId\":${std.json.encode(w.watch)}")
+        if w.chunk > 0 { result.push(",\"maxChunkBytes\":${w.chunk}") }
+        if w.window > 0 { result.push(",\"maxWindowBytes\":${w.window}") }
+        if !w.generation.is_empty() {
+            result.push(",\"resume\":{\"generation\":${std.json.encode(w.generation)},\"cursor\":${w.cursor}}")
+        }
+        result.push("}")
+    }
+    result.push("}")
+    move result
+}
+
+pub fn acknowledgement(id: str, watch: str, through: u64) -> str {
+    "{\"type\":\"terminal-watch-baseline-ack\",\"id\":${std.json.encode(id)},\"cursorSync\":{\"version\":2,\"watchId\":${std.json.encode(watch)},\"throughCursor\":$through}}"
+}
+
+pub fn ack_cursor(data: str, id: str, watch: str) -> u64 fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if required(row, "type")? != "terminal-watch-baseline-ack" || required(row, "id")? != id { fail .Invalid }
+    let sync = row.field("cursorSync")?
+    if sync.field("version")?.as_u64()? != 2 || required(sync, "watchId")? != watch { fail .Invalid }
+    sync.field("throughCursor")?.as_u64()?
+}
+
+priv fn span(mut f: TerminalFrame, sync: std.json.Cursor) fails { std.json.Bad, Rejection } {
+    let generation = sync.field("generation")?
+    if generation.kind()? is .Null {
+        if !f.baseline { fail .Invalid }
+    } else {
+        f.generation = generation.as_str()?
+        if f.generation.is_empty() { fail .Invalid }
+    }
+    f.start = sync.field("fromCursor")?.as_u64()?
+    f.end = sync.field("toCursor")?.as_u64()?
+    if !cursor_range(f.start, f.end, f.data) { fail .Invalid }
+    if sync.get_field("terminalColumns")? is .Some(width) {
+        f.width = width.as_u64()?
+        if !valid_size(f.width, 5) { fail .Invalid }
+    }
+}
+
+priv fn baseline(mut f: TerminalFrame, row: std.json.Cursor) fails { std.json.Bad, Rejection } {
+    f.baseline = true
+    f.data = row.field("data")?.as_str()?
+    span(mut f, row)?
+    let process = required(row, "processState")?
+    if process != "running" && process != "exited" { fail .Invalid }
+    f.running = process == "running"
+    let size = row.field("terminalSize")?
+    if !(size.kind()? is .Null) {
+        f.cols = size.field("cols")?.as_u64()?
+        f.rows = size.field("rows")?.as_u64()?
+        if !valid_size(f.cols, f.rows) { fail .Invalid }
+    }
+    let floor=if f.version==2 {0u64} else {f.start}
+    f.replies = std.num.clamp(row.u64_or("repliesFromCursor", f.end)?, floor, f.end)
+    f.history = field_json(row, "columnChanges")?
+    f.boundaries = field_json(row, "generationBoundaries")?
+}
+
+pub fn terminal_frame(text: str) -> TerminalFrame fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(text)
+    let kind = required(row, "type")?
+    let f = TerminalFrame { id: required(row, "id")? }
+    if kind == "terminal-output" {
+        f.data = row.field("data")?.as_str()?
+        if row.get_field("cursorSync")?.is_none() {
+            f.end = utf16_len(f.data)
+            return move f
+        }
+    }
+    let sync = row.field("cursorSync")?
+    f.version = sync.field("version")?.as_u64()?
+    f.watch = required(sync, "watchId")?
+    match kind {
+        "terminal-output" => {
+            if f.version != 1 { fail .Version }
+            span(mut f, sync)?
+        }
+        "terminal-watch-result" => {
+            if f.version != 1 { fail .Version }
+            let result = sync.field("result")?
+            let status = required(result, "status")?
+            if status == "error" {
+                f.error = required(result, "code")?
+                if f.error != "forbidden" && f.error != "not-found" && f.error != "unavailable" { fail .Invalid }
+                f.retryable = result.field("retryable")?.as_bool()?
+                f.reason = result.str_or("reason", "")?
+            } else if status == "ready" { baseline(mut f, result)? }
+            else { fail .Invalid }
+        }
+        "terminal-watch-baseline-chunk" => {
+            if f.version != 2 { fail .Version }
+            f.index = sync.field("chunkIndex")?.as_u64()?
+            f.count = sync.field("chunkCount")?.as_u64()?
+            if f.index >= f.count { fail .Invalid }
+            f.resume = sync.field("resumeServed")?.as_bool()?
+            baseline(mut f, sync)?
+        }
+        _ => fail .Invalid
+    }
+    move f
+}

@@ -1,0 +1,130 @@
+/// Bounded, credential-free HTTPS client for the public feedback API and its
+/// grant-authorized blob upload. Only the fixed reference origins may be
+/// contacted, redirects are refused, and sizes and durations are bounded.
+namespace shell_desktop
+
+priv const FEEDBACK_API_HOST: str = "poracode.com"
+priv const FEEDBACK_API_PATH: str = "/api/feedback"
+priv const FEEDBACK_BLOB_HOST: str = "vercel.com"
+priv const FEEDBACK_BLOB_PATH_PREFIX: str = "/api/blob/?pathname="
+priv const FEEDBACK_BLOB_API_VERSION: str = "13"
+priv const FEEDBACK_CONFIG_MAX_BYTES: u64 = 65536
+priv const FEEDBACK_REPLY_MAX_BYTES: u64 = 1048576
+priv const FEEDBACK_REQUEST_BODY_MAX: u64 = 32768
+priv const FEEDBACK_UPLOAD_REPLY_MAX: u64 = 65536
+priv const FEEDBACK_UPLOAD_TIMEOUT_MS: u64 = 150000
+priv const FEEDBACK_BLOB_PATH_MAX: u64 = 950
+
+priv struct FeedbackHttpReply {
+    status: u64 = 0
+    body: str = ""
+}
+
+priv struct FeedbackUploadTarget {
+    path_query: str = ""
+    store_id: str = ""
+}
+
+priv fn feedback_hex_upper(nibble: u8) -> str {
+    match nibble & 15u8 {
+        0 => "0", 1 => "1", 2 => "2", 3 => "3", 4 => "4", 5 => "5", 6 => "6", 7 => "7"
+        8 => "8", 9 => "9", 10 => "A", 11 => "B", 12 => "C", 13 => "D", 14 => "E", _ => "F"
+    }
+}
+
+priv fn feedback_percent_encode(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let unreserved = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126
+        if unreserved {
+            out.push(text[i..i + 1])
+        } else {
+            out.push("%${feedback_hex_upper(b >> 4u8)}${feedback_hex_upper(b & 15u8)}")
+        }
+    }
+    move out
+}
+
+priv fn feedback_blob_store_id(token: str) -> Option<str> {
+    if !token.starts_with("vercel_blob_client_") || token.len() > 8192 ||
+        !protocol.header_value(token) {
+        return .None
+    }
+    let parts: Vec<str> = []
+    for part in token.split("_") { parts.push(part.clone()) }
+    if parts.len() < 5 { return .None }
+    let store = parts[3].clone()
+    if store.is_empty() || store.len() > 128 { return .None }
+    for i in 0..store.len() {
+        let b = store.byte(i)
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            (b >= 48 && b <= 57) || b == 45
+        if !ok { return .None }
+    }
+    .Some(move store)
+}
+
+priv fn feedback_upload_target(grant: protocol.FeedbackGrant) -> Option<FeedbackUploadTarget> {
+    if grant.path.is_empty() || grant.path.len() > FEEDBACK_BLOB_PATH_MAX ||
+        grant.path.contains("//") || !protocol.feedback_grant_type_valid(grant.content_type) {
+        return .None
+    }
+    for cp in grant.path.chars() {
+        if cp < 32 || cp == 127 { return .None }
+    }
+    let .Some(store_id) = feedback_blob_store_id(grant.token) else { return .None }
+    let encoded = feedback_percent_encode(grant.path)
+    .Some(FeedbackUploadTarget {
+        path_query: "${FEEDBACK_BLOB_PATH_PREFIX}${encoded}"
+        store_id: move store_id
+    })
+}
+
+priv fn feedback_api_request_valid(effect: state.FeedbackEffect) -> bool {
+    if effect.url != protocol.FEEDBACK_URL || effect.credentials != "omit" { return false }
+    if effect.kind == .FetchConfig {
+        return effect.method == "GET" && effect.body.is_empty() &&
+            effect.timeout_ms > 0 && effect.timeout_ms <= protocol.FEEDBACK_CONFIG_TIMEOUT_MS
+    }
+    if effect.kind == .Request {
+        return effect.method == "POST" && effect.content_type == "application/json" &&
+            !effect.body.is_empty() && effect.body.len() <= FEEDBACK_REQUEST_BODY_MAX &&
+            effect.timeout_ms > 0 && effect.timeout_ms <= protocol.FEEDBACK_REQUEST_TIMEOUT_MS
+    }
+    false
+}
+
+priv fn feedback_api_head(method: str, body_len: u64) -> str {
+    let head = "${method} ${FEEDBACK_API_PATH} HTTP/1.1\r\nHost: ${FEEDBACK_API_HOST}\r\nAccept-Encoding: identity\r\nConnection: close\r\n"
+    if method == "POST" {
+        head.push("Content-Type: application/json\r\nContent-Length: ${body_len}\r\n")
+    }
+    head.push("\r\n")
+    move head
+}
+
+priv fn feedback_upload_head(target: FeedbackUploadTarget, grant: protocol.FeedbackGrant,
+    content_len: u64, request_id: str) -> str {
+    let head = "PUT ${target.path_query} HTTP/1.1\r\nHost: ${FEEDBACK_BLOB_HOST}\r\nAccept-Encoding: identity\r\nConnection: close\r\n"
+    head.push("Authorization: Bearer ${grant.token}\r\n")
+    head.push("x-vercel-blob-store-id: ${target.store_id}\r\n")
+    head.push("x-vercel-blob-access: private\r\n")
+    head.push("x-content-type: ${grant.content_type}\r\n")
+    head.push("x-api-version: ${FEEDBACK_BLOB_API_VERSION}\r\n")
+    head.push("x-api-blob-request-id: ${request_id}\r\n")
+    head.push("x-api-blob-request-attempt: 0\r\n")
+    head.push("Content-Length: ${content_len}\r\n\r\n")
+    move head
+}
+
+/// Only the two fixed origins of the feedback flow are ever contacted.
+priv fn feedback_exchange(host: str, head: str, body: [u8], timeout_ms: u64, max_bytes: u64, allowed: () -> bool)
+    -> FeedbackHttpReply needs { transport_native.Network, std.sys.Clock } fails { transport_native.Failure } {
+    if host != FEEDBACK_API_HOST && host != FEEDBACK_BLOB_HOST { fail .Address }
+    let transport_native.Reply { status, body: data, .. } =
+        transport_native.https_public(host, head, body, timeout_ms, max_bytes, allowed)?
+    let text = std.bytes.Bytes.into_str(move data) catch { std.Malformed { .. } => fail .Invalid }
+    FeedbackHttpReply { status, body: move text }
+}

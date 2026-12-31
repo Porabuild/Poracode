@@ -1,0 +1,205 @@
+namespace state
+
+priv fn mig_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let s = Connection.new()
+    if !s.install_contract(source) { fail .Invalid }
+    s.phase = .Live
+    s.socket = 11
+    s.epoch = 4
+    s.host_id = "host-mirror"
+    s.endpoint = "https://mirror.example.test"
+    s.nonce = "client-mirror"
+    s.grant.access = "mirror-access"
+    s.scopes = protocol.scope_bit("session:read") | protocol.scope_bit("session:operate")
+    move s
+}
+
+priv fn mig_activate(mut s: Connection, tab: str) fails { std.json.Bad, protocol.Rejection } {
+    let state = "{\"type\":\"browser-state\",\"state\":{\"tabs\":[{\"tabId\":\"$tab\",\"title\":\"Fixture page\",\"url\":\"https://example.test/\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false}],\"activeTabId\":\"$tab\"}}"
+    let frame = "{\"type\":\"browser-frame\",\"tabId\":\"$tab\",\"data\":\"frame-data\",\"metadata\":{\"deviceWidth\":1000,\"deviceHeight\":500,\"pageScaleFactor\":1,\"offsetTop\":0,\"scrollOffsetX\":0,\"scrollOffsetY\":0}}"
+    let status = "{\"type\":\"browser-mirror-status\",\"status\":{\"status\":\"active\",\"tabId\":\"$tab\"}}"
+    let epoch = s.epoch
+    let socket = s.socket
+    s.message(epoch, socket, state)?
+    s.message(epoch, socket, frame)?
+    s.message(epoch, socket, status)?
+}
+
+priv fn mig_metadata() -> protocol.BrowserMetadata {
+    protocol.BrowserMetadata {
+        width: 1000.0, height: 500.0, scale: 1.0, top: 0.0, scroll_x: 0.0, scroll_y: 0.0
+    }
+}
+
+priv fn mig_bounds() -> protocol.ImageBounds {
+    protocol.ImageBounds { left: 0.0, top: 0.0, width: 1000.0, height: 500.0 }
+}
+
+test "watches the remote browser and forwards mapped pointer input" {
+    let s = provide { std.sys.Host } { mig_connection()? }
+    s.watch_browser(true)?
+    let .Some(watch) = s.take() else { assert false; return }
+    assert watch.method == "SEND" && watch.body == "{\"type\":\"browser-watch\"}"
+    mig_activate(mut s, "tab-1")?
+    assert s.mirror.page.active == .Some("tab-1") && s.mirror.frame.is_some() && s.mirror.status == "active"
+    let gesture = MirrorInputsGesture.new()
+    let bounds = mig_bounds()
+    let metadata = mig_metadata()
+    let down = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Down, pointer_id: 1, client_x: 250.0, client_y: 125.0, now_ms: 10.0
+    })
+    assert down.focus_surface && down.capture_pointer && down.input.is_none() && !down.focus_proxy
+    assert gesture.active()
+    let up = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Up, pointer_id: 1, client_x: 250.0, client_y: 125.0, now_ms: 80.0
+    })
+    assert up.focus_proxy && !up.focus_surface && !gesture.active()
+    let .Some(tap) = up.input.clone() else { assert false; return }
+    assert protocol.mirror_inputs_input_json(tap) == "{\"kind\":\"tap\",\"x\":250,\"y\":125}"
+    assert mirror_inputs_send(mut s, "tab-1", tap)
+    assert !mirror_inputs_send(mut s, "other-tab", .Tap { x: 1.0, y: 2.0 })
+    let .Some(input_frame) = s.take() else { assert false; return }
+    assert input_frame.method == "SEND" && s.take().is_none()
+    let row = std.json.Cursor.new(input_frame.body)
+    assert row.field("type")?.as_str()? == "browser-input"
+    let input = row.field("input")?
+    assert input.field("kind")?.as_str()? == "tap" &&
+        input.field("x")?.as_f64()? == 250.0 && input.field("y")?.as_f64()? == 125.0
+    s.watch_browser(false)?
+    let .Some(stop) = s.take() else { assert false; return }
+    assert stop.method == "SEND" && stop.body == "{\"type\":\"browser-unwatch\"}"
+    assert s.mirror.page.tabs.is_empty() && s.mirror.frame.is_none() && s.mirror.status.is_empty()
+}
+
+test "does not summon the mobile keyboard for a scroll gesture" {
+    let s = provide { std.sys.Host } { mig_connection()? }
+    s.watch_browser(true)?
+    let _ = s.take()
+    mig_activate(mut s, "tab-1")?
+    let gesture = MirrorInputsGesture.new()
+    let bounds = mig_bounds()
+    let metadata = mig_metadata()
+    let down = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Down, pointer_id: 1, client_x: 250.0, client_y: 125.0, now_ms: 0.0
+    })
+    assert down.capture_pointer && down.focus_surface
+    let moved = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Move, pointer_id: 1, client_x: 250.0, client_y: 150.0, now_ms: 20.0
+    })
+    assert !moved.focus_proxy && !moved.focus_surface
+    let .Some(scroll) = moved.input.clone() else { assert false; return }
+    assert protocol.mirror_inputs_input_json(scroll) ==
+        "{\"kind\":\"scroll\",\"x\":250,\"y\":125,\"deltaX\":0,\"deltaY\":-25}"
+    assert mirror_inputs_send(mut s, "tab-1", scroll)
+    let .Some(scroll_frame) = s.take() else { assert false; return }
+    let input = std.json.Cursor.new(scroll_frame.body).field("input")?
+    assert input.field("kind")?.as_str()? == "scroll" &&
+        input.field("x")?.as_f64()? == 250.0 && input.field("y")?.as_f64()? == 125.0 &&
+        input.field("deltaX")?.as_f64()? == 0.0 && input.field("deltaY")?.as_f64()? == -25.0
+    let up = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Up, pointer_id: 1, client_x: 250.0, client_y: 150.0, now_ms: 30.0
+    })
+    assert up.input.is_none() && !up.focus_proxy && !up.focus_surface && !gesture.active()
+    assert s.take().is_none()
+}
+
+test "mirror gesture treats slop, duration, pointer identity and letterbox bounds as limits" {
+    let gesture = MirrorInputsGesture.new()
+    let metadata = protocol.BrowserMetadata {
+        width: 1000.0, height: 500.0, scale: 2.0, top: 24.5, scroll_x: 10.0, scroll_y: 512.25
+    }
+    let bounds = protocol.ImageBounds { left: 0.0, top: 0.0, width: 1200.0, height: 500.0 }
+    let outside = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Down, pointer_id: 1, client_x: 50.0, client_y: 125.0, now_ms: 0.0
+    })
+    assert !outside.focus_surface && !outside.capture_pointer && !gesture.active()
+    let down = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Down, pointer_id: 1, client_x: 350.0, client_y: 125.0, now_ms: 0.0
+    })
+    assert down.focus_surface && down.capture_pointer
+    let wrong_pointer = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Up, pointer_id: 2, client_x: 350.0, client_y: 125.0, now_ms: 5.0
+    })
+    assert wrong_pointer.input.is_none() && gesture.active()
+    let below = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Move, pointer_id: 1, client_x: 357.99, client_y: 125.0, now_ms: 10.0
+    })
+    assert below.input.is_none()
+    let near_tap = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Up, pointer_id: 1, client_x: 357.99, client_y: 125.0, now_ms: 600.0
+    })
+    assert near_tap.focus_proxy
+    let .Some(tap) = near_tap.input.clone() else { assert false; return }
+    assert protocol.mirror_inputs_input_json(tap) == "{\"kind\":\"tap\",\"x\":257.99,\"y\":125}"
+    mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Down, pointer_id: 3, client_x: 350.0, client_y: 125.0, now_ms: 0.0
+    })
+    let edge = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Move, pointer_id: 3, client_x: 358.0, client_y: 125.0, now_ms: 10.0
+    })
+    let .Some(scroll) = edge.input.clone() else { assert false; return }
+    assert protocol.mirror_inputs_input_json(scroll) ==
+        "{\"kind\":\"scroll\",\"x\":250,\"y\":125,\"deltaX\":-8,\"deltaY\":0}"
+    let edge_up = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Up, pointer_id: 3, client_x: 358.0, client_y: 125.0, now_ms: 20.0
+    })
+    assert edge_up.input.is_none() && !edge_up.focus_proxy
+    mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Down, pointer_id: 4, client_x: 350.0, client_y: 125.0, now_ms: 0.0
+    })
+    let late = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Up, pointer_id: 4, client_x: 350.0, client_y: 125.0, now_ms: 600.001
+    })
+    assert late.input.is_none() && !late.focus_proxy && !gesture.active()
+    mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Down, pointer_id: 5, client_x: 350.0, client_y: 125.0, now_ms: 0.0
+    })
+    let cancelled = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Cancel, pointer_id: 5, client_x: 350.0, client_y: 125.0, now_ms: 10.0
+    })
+    assert cancelled.input.is_none() && !gesture.active()
+    let outside_wheel = mirror_inputs_gesture_wheel(bounds, metadata, 50.0, 125.0, 1.0, 2.0)
+    assert !outside_wheel.prevent_default && outside_wheel.input.is_none()
+    let wheel = mirror_inputs_gesture_wheel(bounds, metadata, 350.0, 125.0, 1.5, -2.5)
+    assert wheel.prevent_default
+    let .Some(wheel_input) = wheel.input.clone() else { assert false; return }
+    assert protocol.mirror_inputs_input_json(wheel_input) ==
+        "{\"kind\":\"scroll\",\"x\":250,\"y\":125,\"deltaX\":1.5,\"deltaY\":-2.5}"
+}
+
+test "mirror gesture separates taps and scrolls across the slop boundary" (seed: u64) {
+    let gesture = MirrorInputsGesture.new()
+    let bounds = mig_bounds()
+    let metadata = mig_metadata()
+    let offset = (seed % 17u64).to_f64()
+    let down = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Down, pointer_id: 1, client_x: 100.0, client_y: 100.0, now_ms: 0.0
+    })
+    assert down.focus_surface
+    let moved = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Move, pointer_id: 1, client_x: 100.0 + offset, client_y: 100.0, now_ms: 10.0
+    })
+    let up = mirror_inputs_gesture_pointer(mut gesture, bounds, metadata, MirrorInputsPointerEvent {
+        kind: .Up, pointer_id: 1, client_x: 100.0 + offset, client_y: 100.0, now_ms: 20.0
+    })
+    if offset < MIRROR_INPUTS_TAP_SLOP_PX {
+        assert moved.input.is_none() && up.focus_proxy
+        let .Some(tap) = up.input else { assert false; return }
+        match tap {
+            .Tap { x, y } => assert x == 100.0 + offset && y == 100.0,
+            _ => assert false
+        }
+    } else {
+        let .Some(scroll) = moved.input.clone() else { assert false; return }
+        match scroll {
+            .Scroll { x, y, delta_x, delta_y } => {
+                assert x == 100.0 && y == 100.0 && delta_x == -offset && delta_y == 0.0
+            }
+            _ => assert false
+        }
+        assert up.input.is_none() && !up.focus_proxy
+    }
+    assert !gesture.active()
+}

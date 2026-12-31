@@ -1,0 +1,160 @@
+namespace state
+
+pub fn Automations.update(mut a: Automations, mut s: Connection) {
+    if !a.open { return }
+    if a.host != s.host_id {
+        a = Automations { revision: a.revision + 1 }
+        return
+    }
+    if a.epoch != s.epoch {
+        a.release(mut s)
+        a.epoch=s.epoch
+        a.saving=false
+        a.reload_when_live=true
+        a.supports_options=if s.descriptor is .Some(host) {host.automation_options} else {false}
+    }
+    if s.phase!=.Live {return}
+    if a.reload_when_live {
+        a.reload_when_live=false
+        a.schedules_seq=s.schedules_seq
+        s.schedule_notice=.None
+        a.notify(mut s)
+    } else if s.schedules_seq>a.schedules_seq {
+        a.schedules_seq=s.schedules_seq
+        let id=s.schedule_notice.take()??""
+        schedule_change(mut a,id,s.clock())
+    }
+    if a.snapshot_ticket != 0 { snapshot_state(mut a, mut s) }
+    if a.inbox_ticket != 0 { inbox_page(mut a, mut s) }
+    if a.history_ticket != 0 { history_state(mut a, mut s) }
+    if a.detail_ticket != 0 { detail_state(mut a, mut s) }
+    refresh_due_schedules(mut a,mut s)
+    // Connection receipts are stable
+    // across credential rotation and stale host epochs are ignored.
+    let i = 0u64
+    while i < a.jobs.len() {
+        let job = a.jobs[i].clone()
+        let .Some(reply) = s.receipt(job.token) else { i += 1; continue }
+        let _ = a.jobs.try_remove(i)
+        if job.host != s.host_id || job.epoch != a.epoch { continue }
+        match job.kind {
+            "create" | "update" => {
+                a.saving = false
+                if !reply.ok() {
+                    a.error = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+                    a.revision += 1
+                    continue
+                }
+                let parsed: Option<protocol.SchedulesResponse> = try protocol.parse_schedules_response(reply.data)
+                let .Some(response) = parsed else {
+                    a.error = "invalid-result"
+                    a.revision += 1
+                    continue
+                }
+                let .Some(task) = response.schedule else {
+                    a.error = "invalid-result"
+                    a.revision += 1
+                    continue
+                }
+                if job.kind=="update" && task.id!=job.id {a.error="invalid-result";a.revision+=1;continue}
+                interrupt_snapshot(mut a,mut s,false)
+                let saved_id = task.id.clone()
+                if job.kind == "create" {
+                    let kept: Vec<protocol.ScheduledTask> = []
+                    for row in a.schedules { if row.id != saved_id { kept.push(row.clone()) } }
+                    a.schedules = move kept
+                }
+                a.replace_task(task)
+                if a.editing && a.form_id == job.form {
+                    a.close_editor()
+                    a.opened_run = ""
+                    a.detail = .None
+                    a.detail_error = ""
+                    a.section = "scheduled"
+                    a.selected = saved_id
+                    a.history.clear()
+                    a.history_loaded = false
+                    a.history_schedule = ""
+                    issue_history(mut a, mut s)
+                    a.error = ""
+                }
+                a.revision += 1
+            }
+            "run" => {
+                if !reply.ok() {
+                    a.error = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+                    a.revision += 1
+                    continue
+                }
+                let parsed: Option<protocol.SchedulesResponse> = try protocol.parse_schedules_response(reply.data)
+                let .Some(response) = parsed else { a.error = "invalid-result"; continue }
+                let .Some(task) = response.schedule else { a.error = "invalid-result"; continue }
+                if task.id!=job.id {a.error="invalid-result";a.revision+=1;continue}
+                interrupt_snapshot(mut a,mut s,false)
+                a.replace_task(task)
+                a.revision += 1
+            }
+            "delete" => {
+                if !reply.ok() {
+                    a.error = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+                    a.revision += 1
+                    continue
+                }
+                let kept: Vec<protocol.ScheduledTask> = []
+                for row in a.schedules { if row.id != job.id { kept.push(row.clone()) } }
+                a.schedules = move kept
+                if a.selected == job.id {
+                    a.selected = ""
+                    a.history.clear()
+                    a.history_loaded = false
+                    a.history_schedule = ""
+                    if a.history_ticket != 0 { let _ = s.retract(a.history_ticket); a.history_ticket = 0 }
+                }
+                a.refresh_snapshot(mut s)
+                a.revision += 1
+            }
+            "update-run" => {
+                if !reply.ok() {
+                    a.error = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+                    a.revision += 1
+                    continue
+                }
+                let parsed: Option<protocol.RunCommandResponse> = try protocol.parse_run_command_response(reply.data)
+                let .Some(response) = parsed else { a.error = "invalid-result"; a.revision += 1; continue }
+                let .Some(run) = response.run else {
+                    a.error = "The result is no longer available."
+                    a.revision += 1
+                    continue
+                }
+                let next = run
+                if next.id != job.run_id {
+                    a.error = "invalid-result"
+                    a.revision += 1
+                    continue
+                }
+                update_run_local(mut a, next)
+                if job.archived.is_some() && a.opened_run == job.run_id { a.close_run(mut s) }
+                a.refresh_snapshot(mut s)
+            }
+            "cancel-run" => {
+                if !reply.ok() {
+                    a.error = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+                    a.revision += 1
+                    continue
+                }
+                let parsed: Option<protocol.RunCommandResponse> = try protocol.parse_run_command_response(reply.data)
+                let .Some(response) = parsed else { a.error = "invalid-result"; a.revision += 1; continue }
+                if response.cancelled != .Some(true) {
+                    a.error = "The run could not be cancelled."
+                    a.revision += 1
+                    continue
+                }
+                a.refresh_snapshot(mut s)
+                if !a.selected.is_empty() { issue_history(mut a, mut s) }
+                if !a.opened_run.is_empty() { issue_detail(mut a, mut s) }
+            }
+            "toggle" => finish_toggle(mut a, mut s, job, reply),
+            _ => ()
+        }
+    }
+}

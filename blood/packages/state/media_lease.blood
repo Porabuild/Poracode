@@ -1,0 +1,142 @@
+/// Portable file media ticket lease lifecycle (`src/renderer/components/media/useFileMediaSource.ts`).
+/// One coordinate owns one live grant/URL, renews at expiry - 30s without
+/// reminting or resetting read ownership, retries transient failures with
+/// bounded delays [5s, 10s, 20s], and expires honestly at session caps.
+namespace state
+
+pub const MEDIA_RENEW_MARGIN_MS: u64 = 30000
+
+pub struct FileMediaLeaseGrant {
+    pub coordinate: str = ""
+    pub version: u64 = 0
+    pub reload: u64 = 0
+    pub ticket: str = ""
+    pub url: str = ""
+    pub modified_at_ms: u64 = 0
+    pub expiry_ms: u64 = 0
+}
+
+pub struct FileMediaSourceLease {
+    pub coordinate: str = ""
+    pub reload: u64 = 0
+    pub covered_version: u64 = 0
+    pub ticket: str = ""
+    pub url: str = ""
+    pub expiry_ms: u64 = 0
+    pub renew_at_ms: u64 = 0
+    pub retry_attempt: u64 = 0
+    pub active: bool = false
+    pub failed: bool = false
+    pub released_tickets: Vec<str> = []
+    pub released_bodies: Vec<str> = []
+    pub lightbox_closed_urls: Vec<str> = []
+}
+
+priv fn lease_retry_delay_ms(attempt: u64) -> Option<u64> {
+    match attempt { 0 => .Some(5000), 1 => .Some(10000), 2 => .Some(20000), _ => .None }
+}
+
+pub fn file_media_lease_retire(mut lease: FileMediaSourceLease) {
+    if !lease.active { return }
+    lease.active = false
+    if !lease.url.is_empty() { lease.lightbox_closed_urls.push(lease.url.clone()) }
+    if !lease.ticket.is_empty() {
+        if protocol.file_media_release_request(lease.ticket) is .Some(body) {
+            lease.released_bodies.push(body)
+        }
+        lease.released_tickets.push(lease.ticket.clone())
+    }
+    lease.renew_at_ms = 0
+}
+
+/// Builds a wire ticket request body for `/api/files/media-ticket`.
+pub fn file_media_lease_ticket_body(input: protocol.FileMediaTicketRequestInput) -> Option<str> {
+    protocol.file_media_ticket_request(input)
+}
+
+/// Builds an owner-scoped `/api/files/media?ticket=...` URL for a lease ticket.
+pub fn file_media_lease_media_url(endpoint: str, ticket: str) -> Option<str> {
+    protocol.file_media_url(endpoint, ticket)
+}
+
+/// Builds a wire renewal body for `/api/files/media-renew` from an active lease.
+pub fn file_media_lease_renew_body(lease: FileMediaSourceLease) -> Option<str> {
+    if !lease.active { return .None }
+    protocol.file_media_renew_request(lease.ticket)
+}
+
+/// Builds a wire release body for `/api/files/media-release` from a lease ticket.
+pub fn file_media_lease_release_body(lease: FileMediaSourceLease) -> Option<str> {
+    if lease.ticket.is_empty() { return .None }
+    protocol.file_media_release_request(lease.ticket)
+}
+
+pub fn file_media_lease_needs_load(lease: FileMediaSourceLease, coordinate: str, version: u64, reload: u64) -> bool {
+    if lease.active && lease.coordinate == coordinate && lease.reload == reload && version <= lease.covered_version {
+        return false
+    }
+    true
+}
+
+pub fn file_media_lease_accept(mut lease: FileMediaSourceLease, grant: FileMediaLeaseGrant, now_ms: u64) -> bool {
+    if lease.coordinate != grant.coordinate || lease.reload != grant.reload {
+        if !grant.ticket.is_empty() { lease.released_tickets.push(grant.ticket.clone()) }
+        return false
+    }
+    if grant.expiry_ms <= now_ms {
+        if !grant.url.is_empty() { lease.lightbox_closed_urls.push(grant.url.clone()) }
+        if !grant.ticket.is_empty() { lease.released_tickets.push(grant.ticket.clone()) }
+        lease.active = false
+        lease.failed = true
+        return false
+    }
+    lease.ticket = grant.ticket.clone()
+    lease.url = grant.url.clone()
+    lease.covered_version = if grant.modified_at_ms > grant.version { grant.modified_at_ms } else { grant.version }
+    lease.expiry_ms = grant.expiry_ms
+    lease.retry_attempt = 0
+    lease.active = true
+    lease.failed = false
+    lease.renew_at_ms = if grant.expiry_ms > now_ms + MEDIA_RENEW_MARGIN_MS {
+        grant.expiry_ms - MEDIA_RENEW_MARGIN_MS
+    } else { 0 }
+    true
+}
+
+pub fn file_media_lease_apply_renewal(
+    mut lease: FileMediaSourceLease, ticket: str, next_expiry_ms: u64, now_ms: u64,
+) -> bool {
+    if !lease.active || ticket != lease.ticket || next_expiry_ms <= now_ms { return false }
+    if next_expiry_ms <= lease.expiry_ms {
+        // Honor a shorter authoritative deadline without spinning at the session limit.
+        lease.expiry_ms = next_expiry_ms
+        lease.renew_at_ms = 0
+        return true
+    }
+    lease.expiry_ms = next_expiry_ms
+    lease.retry_attempt = 0
+    lease.renew_at_ms = if next_expiry_ms > now_ms + MEDIA_RENEW_MARGIN_MS {
+        next_expiry_ms - MEDIA_RENEW_MARGIN_MS
+    } else { 0 }
+    true
+}
+
+pub fn file_media_lease_renewal_failed(mut lease: FileMediaSourceLease, now_ms: u64) -> bool {
+    if !lease.active { return false }
+    if lease_retry_delay_ms(lease.retry_attempt) is .Some(delay) {
+        if now_ms + delay < lease.expiry_ms {
+            lease.retry_attempt += 1
+            lease.renew_at_ms = now_ms + delay
+            return true
+        }
+    }
+    lease.renew_at_ms = 0
+    false
+}
+
+pub fn file_media_lease_tick_expiry(mut lease: FileMediaSourceLease, now_ms: u64) -> bool {
+    if !lease.active || now_ms < lease.expiry_ms { return false }
+    file_media_lease_retire(mut lease)
+    lease.failed = true
+    true
+}

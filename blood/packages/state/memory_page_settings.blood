@@ -1,0 +1,140 @@
+namespace state
+
+pub fn MemoryPageState.change_settings(mut s: MemoryPageState, mut c: Connection, mut p: Preferences,
+    change: MemoryChange) -> bool {
+    if !s.active || !s.settings_ready || p.pending {
+        return false
+    }
+    if c.phase != .Live || !c.permits("settings-write") {
+        p.failed = true
+        return false
+    }
+    let next = memory_apply_change(s.settings, change)
+    let encoded = protocol.memory_settings_json(next)
+    if encoded == protocol.memory_settings_json(s.settings) { return true }
+    let started = p.start(mut c, "memory", encoded)
+    if !started { p.failed = true }
+    started
+}
+
+pub fn MemoryPageState.open_picker(mut s: MemoryPageState, kind: str) {
+    s.picker = kind.clone()
+    s.picker_query = ""
+}
+
+pub fn MemoryPageState.close_picker(mut s: MemoryPageState) {
+    s.picker = ""
+    s.picker_query = ""
+}
+
+pub fn MemoryPageState.set_picker_query(mut s: MemoryPageState, query: str) {
+    s.picker_query = query.clone()
+}
+
+pub fn MemoryPageState.picker_model_entries(s: MemoryPageState, purpose: MemoryPickerPurpose) -> Vec<MemoryPickerModel> {
+    let view: Option<MemoryModelPickerView> = if purpose == .Capture { s.capture_view.clone() } else { s.dream_view.clone() }
+    let current_kind = if view is .Some(found) { found.agent_kind.clone() } else { "" }
+    let current_model = if view is .Some(found) { found.model.clone() } else { "" }
+    let all = memory_model_picker_entries(s.agents, s.hidden, current_kind, current_model)
+    if s.picker_query.trim().is_empty() { return move all }
+    let term = std.text.lower(s.picker_query.trim())
+    let out: Vec<MemoryPickerModel> = []
+    for item in all {
+        if item.search.contains(term) || std.text.lower(item.label).contains(term) {
+            out.push(item.clone())
+        }
+    }
+    move out
+}
+
+pub fn MemoryPageState.picker_effort_options(s: MemoryPageState, purpose: MemoryPickerPurpose) -> Vec<MemoryEffortOption> {
+    let view: Option<MemoryModelPickerView> = if purpose == .Capture { s.capture_view.clone() } else { s.dream_view.clone() }
+    let .Some(found) = view else { return [] }
+    memory_effort_options(found)
+}
+
+pub fn MemoryPageState.apply_model_pick(mut s: MemoryPageState, mut c: Connection, mut p: Preferences,
+    purpose: MemoryPickerPurpose, index: u64, family_pick: bool) -> bool {
+    let entries = s.picker_model_entries(purpose)
+    if index >= entries.len() { return false }
+    let target = entries[index]
+    let (provider, model, effort, fast) = if purpose == .Capture {
+        (s.settings.capture_provider.clone(), s.settings.capture_model.clone(),
+         s.settings.capture_effort.clone(), s.settings.capture_fast)
+    } else {
+        (s.settings.dream_provider.clone(), s.settings.dream_model.clone(),
+         s.settings.dream_effort.clone(), s.settings.dream_fast)
+    }
+    let picked = memory_apply_model_pick(s.agents, s.hidden, provider, model,
+        effort, fast, purpose, target.kind, target.model, if family_pick {.Family} else {.Exact})
+    s.close_picker()
+    let .Some(selection) = picked else { return false }
+    let change = if purpose == .Capture {
+        MemoryChange.CaptureModel { provider: selection.provider, model: selection.model,
+            effort: selection.effort, fast: selection.fast }
+    } else {
+        MemoryChange.DreamModel { provider: selection.provider, model: selection.model,
+            effort: selection.effort, fast: selection.fast }
+    }
+    s.change_settings(mut c, mut p, change)
+}
+
+pub fn MemoryPageState.apply_effort_pick(mut s: MemoryPageState, mut c: Connection, mut p: Preferences,
+    purpose: MemoryPickerPurpose, index: u64) -> bool {
+    let options = s.picker_effort_options(purpose)
+    if index >= options.len() { return false }
+    let value = options[index].id.clone()
+    let (provider, model, effort, fast) = if purpose == .Capture {
+        (s.settings.capture_provider.clone(), s.settings.capture_model.clone(),
+         s.settings.capture_effort.clone(), s.settings.capture_fast)
+    } else {
+        (s.settings.dream_provider.clone(), s.settings.dream_model.clone(),
+         s.settings.dream_effort.clone(), s.settings.dream_fast)
+    }
+    let picked = memory_apply_effort_pick(s.agents, s.hidden, provider, model,
+        effort, fast, purpose, value)
+    s.close_picker()
+    let .Some(selection) = picked else { return false }
+    let change = if purpose == .Capture {
+        MemoryChange.CaptureModel { provider: selection.provider, model: selection.model,
+            effort: selection.effort, fast: selection.fast }
+    } else {
+        MemoryChange.DreamModel { provider: selection.provider, model: selection.model,
+            effort: selection.effort, fast: selection.fast }
+    }
+    s.change_settings(mut c, mut p, change)
+}
+
+pub fn MemoryPageState.reset_model(mut s: MemoryPageState, mut c: Connection, mut p: Preferences,
+    purpose: MemoryPickerPurpose) -> bool {
+    s.close_picker()
+    let change = if purpose == .Capture {
+        MemoryChange.CaptureModel { provider: "auto", model: "", effort: "", fast: false }
+    } else {
+        MemoryChange.DreamModel { provider: "auto", model: "", effort: "", fast: false }
+    }
+    s.change_settings(mut c, mut p, change)
+}
+
+pub fn MemoryPageState.set_capture_minutes(mut s: MemoryPageState, mut c: Connection, mut p: Preferences,
+    delta: i64) -> bool {
+    let current = s.settings.capture_custom_minutes.to_i64()
+    let next = std.num.clamp(current + delta, 1i64, 240i64)
+    if next == current { return false }
+    s.change_settings(mut c, mut p, .CaptureMinutes(next.to_u64()))
+}
+
+pub fn MemoryPageState.take_focus_target(mut s: MemoryPageState) -> str {
+    std.mem.replace(mut s.focus_target, "")
+}
+
+pub fn MemoryPageState.take_device_request(mut s: MemoryPageState) -> Option<MemoryDeviceRequest> {
+    if s.device_inflight.len() >= 8 || s.device_queue.is_empty() { return .None }
+    let .Some(request) = s.device_queue.try_remove(0) else { return .None }
+    s.device_inflight.push(request.clone())
+    .Some(request)
+}
+
+pub fn MemoryPageState.device_pending(s: MemoryPageState) -> bool {
+    !s.device_queue.is_empty() || !s.device_inflight.is_empty()
+}

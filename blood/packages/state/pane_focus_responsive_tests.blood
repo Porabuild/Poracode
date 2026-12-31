@@ -1,0 +1,183 @@
+namespace state
+
+test "adaptiveLayout: switches between desktop and compact presentation without remounting" {
+    let a = pfa_adaptive(.Web, false, false, true, 800.0, 800.0)
+    assert !a.compact
+    let to_compact = pane_focus_adaptive_set_compact_query(mut a, true)
+    assert to_compact.compact_changed && a.compact && a.root.compact_layout
+    let to_desktop = pane_focus_adaptive_set_compact_query(mut a, false)
+    assert to_desktop.compact_changed && !a.compact && !a.root.compact_layout
+}
+
+test "adaptiveLayout: keeps narrow Electron windows on the desktop presentation" {
+    let a = pfa_adaptive(.Electron, true, false, true, 600.0, 600.0)
+    let effects = pane_focus_adaptive_initialize(mut a)
+    assert !effects.compact_changed && !a.compact && !a.root.compact_layout
+    assert !a.host.supports_compact()
+}
+
+test "adaptiveLayout: keeps extension-build and sidebar-preview surfaces desktop at narrow widths and after resizing" {
+    assert pane_focus_host_kind(PaneFocusHostFacts { sidebar_surface: true }) == .Sidebar
+    assert pane_focus_host_kind(PaneFocusHostFacts { electron_bridge: true }) == .Electron
+    assert pane_focus_host_kind(PaneFocusHostFacts {}) == .Web
+    let a = pfa_adaptive(.Sidebar, true, false, true, 700.0, 700.0)
+    pane_focus_adaptive_initialize(mut a)
+    assert !a.compact && !a.root.compact_layout
+    let smaller = pane_focus_adaptive_set_compact_query(mut a, false)
+    assert !smaller.compact_changed && !a.compact && !a.root.compact_layout
+    let larger = pane_focus_adaptive_set_compact_query(mut a, true)
+    assert !larger.compact_changed && !a.compact && !a.root.compact_layout
+    assert !larger.writes.contains("attr:data-compact-layout=true")
+}
+
+test "adaptiveLayout: recovers the shared document and layout after a missed viewport event" {
+    let a = pfa_adaptive(.Web, true, false, true, 800.0, 800.0)
+    pane_focus_adaptive_initialize(mut a)
+    assert a.compact && a.root.compact_layout
+    a.compact_query = false
+    let effects = pane_focus_adaptive_pageshow(mut a)
+    assert effects.compact_changed && !a.compact && !a.root.compact_layout
+    assert effects.writes.contains("attr:data-compact-layout=false")
+}
+
+test "adaptiveLayout: waits until a backgrounded PWA is visible before sampling its viewport" {
+    let a = pfa_adaptive(.Web, true, false, true, 800.0, 800.0)
+    pane_focus_adaptive_initialize(mut a)
+    assert a.compact && a.root.compact_layout
+    a.compact_query = false
+    pane_focus_adaptive_set_visible(mut a, false)
+    let hidden = pane_focus_adaptive_visibility_change(mut a)
+    assert !hidden.changed && a.compact && a.root.compact_layout
+    pane_focus_adaptive_set_visible(mut a, true)
+    let visible = pane_focus_adaptive_visibility_change(mut a)
+    assert visible.compact_changed && !a.compact && !a.root.compact_layout
+}
+
+test "adaptiveLayout: skips redundant visualViewport DOM writes and clears keyboard variables when closed" {
+    let a = pfa_adaptive(.Web, true, false, true, 844.0, 844.0)
+    pane_focus_adaptive_initialize(mut a)
+    assert a.compact && a.root.compact_layout
+    assert !a.root.visual_keyboard_open && a.root.visual_viewport_height.is_none() && a.root.visual_viewport_top.is_none()
+    let first = pane_focus_adaptive_set_visual_viewport(mut a, .Some(PaneFocusVisualViewport { height: 844.0, offset_top: 0.0 }))
+    assert first.writes.is_empty()
+    let duplicate = pane_focus_adaptive_set_visual_viewport(mut a, .Some(PaneFocusVisualViewport { height: 844.0, offset_top: 0.0 }))
+    assert duplicate.writes.is_empty()
+    let opened = pane_focus_adaptive_set_visual_viewport(mut a, .Some(PaneFocusVisualViewport { height: 520.0, offset_top: 36.0 }))
+    assert opened.writes.len() == 3 && opened.writes.contains("attr:data-visual-keyboard-open=true")
+    assert opened.writes.contains("style:--m-visual-viewport-height=520px")
+    assert opened.writes.contains("style:--m-visual-viewport-top=36px")
+    assert a.root.visual_keyboard_open && a.root.visual_viewport_height == .Some(520) && a.root.visual_viewport_top == .Some(36)
+    let duplicate_scroll = pane_focus_adaptive_set_visual_viewport(mut a, .Some(PaneFocusVisualViewport { height: 520.0, offset_top: 36.0 }))
+    assert duplicate_scroll.writes.is_empty()
+    let closed = pane_focus_adaptive_set_visual_viewport(mut a, .Some(PaneFocusVisualViewport { height: 844.0, offset_top: 0.0 }))
+    assert closed.writes.len() == 3 && closed.writes.contains("attr:data-visual-keyboard-open=false")
+    assert closed.writes.contains("style:--m-visual-viewport-height=remove")
+    assert closed.writes.contains("style:--m-visual-viewport-top=remove")
+    assert !a.root.visual_keyboard_open && a.root.visual_viewport_height.is_none() && a.root.visual_viewport_top.is_none()
+}
+
+// extra action helpers
+
+test "panelActions extra: notes, ports, browser and compact toggles" {
+    let s = pfa_state()
+    assert pane_focus_open_notes_panel_surface(mut s, .Bottom)
+    assert s.notes_panel_open && s.right_panel_tab == .Notes
+    assert pane_focus_open_notes_panel_surface(mut s, .Bottom)
+    assert !s.notes_panel_open
+    assert pane_focus_open_ports_panel_surface(mut s, .Bottom)
+    assert s.ports_panel_open && s.right_panel_tab == .Ports
+    assert pane_focus_open_ports_panel_surface(mut s, .Bottom)
+    assert !s.ports_panel_open
+    assert pane_focus_toggle_browser_panel_surface(mut s)
+    assert s.browser_panel_open && s.right_panel_tab == .Browser
+    assert pane_focus_toggle_browser_panel_surface(mut s)
+    assert !s.browser_panel_open
+    s.compact_layout = true
+    assert pane_focus_toggle_browser_panel_surface(mut s)
+    assert s.mobile_utility_page == .Some(.Browser)
+    assert pane_focus_toggle_browser_panel_surface(mut s)
+    assert s.mobile_utility_page.is_none()
+}
+
+test "panelActions extra: pane session focus and projection resize commit" {
+    let layout = protocol.pane_focus_layout_split(.Vertical, [protocol.pane_focus_leaf_id("a"), protocol.pane_focus_leaf_id("b")])
+    let ids = protocol.pane_focus_collect_pane_ids(layout)
+    let session = PaneFocusPaneSession { full_layout: layout.clone(), panes: ids, focused_pane_id: .None, compact_layout: false }
+    assert pane_focus_pane_session_active(session) == .Some("a")
+    assert pane_focus_pane_session_focus(mut session, "b")
+    assert pane_focus_pane_session_active(session) == .Some("b")
+    assert !pane_focus_pane_session_focus(mut session, "missing")
+    assert pane_focus_pane_session_set_compact(mut session, true)
+    let .Some(view) = pane_focus_pane_session_view(session) else { assert false; return }
+    assert view.visible_pane_ids == ["b"] && view.hidden_current_pane_ids == ["a"]
+    let projection = PaneFocusPaneProjection.new()
+    let store = protocol.PaneFocusSizeStore {}
+    let key = protocol.pane_focus_split_storage_key(layout, .Vertical)
+    let rect = protocol.PaneFocusRect { left: 0.0, top: 0.0, width: 1008.0, height: 600.0 }
+    // first projection establishes the layout signature; transient resize starts after it
+    let _ = pane_focus_pane_projection_compute(mut projection, layout, rect, store)
+    pane_focus_pane_projection_set_transient(mut projection, key, [70.0, 30.0])
+    let computed = pane_focus_pane_projection_compute(mut projection, layout, rect, store)
+    assert computed.panes[0].rect.width == 700.0 && computed.panes[1].rect.width == 300.0
+    pane_focus_pane_projection_commit_resize(mut projection, mut store, key, [65.0, 35.0])
+    let sizes = protocol.pane_focus_size_store_read(store, key, 2)
+    assert sizes[0] == 65.0 && sizes[1] == 35.0
+    pane_focus_pane_projection_clear_transient(mut projection)
+    assert projection.transient.is_empty()
+}
+
+// suite 233 SplitPaneContainer pure layout projection cases (state-side helpers)
+
+test "SplitPaneContainer: uses each GUI pane's stable slot key" {
+    let gui_key = pane_focus_resolve_pane_dom_key("thread-a", "slot-a", .Gui)
+    assert pane_focus_resolve_pane_dom_key("thread-a-replacement", "slot-a", .Gui) == gui_key
+    assert pane_focus_resolve_pane_dom_key("thread-a", "slot-a", .Terminal) == "thread-a"
+    assert pane_focus_resolve_pane_dom_key("thread-b", "slot-b", .Gui) != gui_key
+}
+
+test "SplitPaneContainer: renders hidden keep-alive panes invisible and keeps them mounted" {
+    let layout = protocol.pane_focus_leaf_id("visible")
+    let modes: Vec<PaneFocusPaneMode> = []
+    let hidden_ids: Vec<str> = ["hidden-a", "hidden-b"]
+    let plan = pane_focus_pane_render_plan(layout, protocol.PaneFocusRect { left: 0.0, top: 0.0, width: 1000.0, height: 600.0 }, hidden_ids, modes, protocol.PaneFocusSizeStore {})
+    assert plan.len() == 3
+    assert plan[0].pane_id == "hidden-a" && plan[0].hidden && plan[0].rect.width == 0.0 && plan[0].rect.height == 0.0
+    assert plan[1].pane_id == "hidden-b" && plan[1].hidden
+    let visible = plan[2]
+    assert visible.pane_id == "visible" && !visible.hidden && visible.rect.width > 0.0
+    let first_hidden_key = plan[0].dom_key.clone()
+    let again = pane_focus_pane_render_plan(layout, protocol.PaneFocusRect { left: 0.0, top: 0.0, width: 1000.0, height: 600.0 }, hidden_ids, modes, protocol.PaneFocusSizeStore {})
+    assert again.len() == 3 && again[0].dom_key == first_hidden_key
+    let remaining: Vec<str> = ["hidden-b"]
+    let trimmed = pane_focus_pane_render_plan(layout, protocol.PaneFocusRect { left: 0.0, top: 0.0, width: 1000.0, height: 600.0 }, remaining, modes, protocol.PaneFocusSizeStore {})
+    assert trimmed.len() == 2 && trimmed[0].pane_id == "hidden-b" && trimmed[0].hidden && trimmed[1].pane_id == "visible" && !trimmed[1].hidden
+}
+
+test "SplitPaneContainer: reuses the same DOM key when a hidden pane becomes visible" {
+    let modes: Vec<PaneFocusPaneMode> = []
+    let hidden_ids: Vec<str> = ["hidden-a"]
+    let hidden_plan = pane_focus_pane_render_plan(protocol.pane_focus_leaf_id("visible"), protocol.PaneFocusRect { left: 0.0, top: 0.0, width: 1000.0, height: 600.0 }, hidden_ids, modes, protocol.PaneFocusSizeStore {})
+    let hidden_entry = hidden_plan[0]
+    assert hidden_entry.pane_id == "hidden-a" && hidden_entry.hidden && hidden_entry.dom_key == "hidden-a"
+    let visible_plan = pane_focus_pane_render_plan(protocol.pane_focus_leaf_id("hidden-a"), protocol.PaneFocusRect { left: 0.0, top: 0.0, width: 1000.0, height: 600.0 }, [], modes, protocol.PaneFocusSizeStore {})
+    assert visible_plan.len() == 1 && visible_plan[0].pane_id == "hidden-a" && !visible_plan[0].hidden
+    assert visible_plan[0].dom_key == hidden_entry.dom_key
+}
+
+test "SplitPaneContainer: rereads projected sizes when returning to a previously cached layout key" {
+    let four = protocol.pane_focus_layout_split(.Vertical, [
+        protocol.pane_focus_layout_split(.Horizontal, [protocol.pane_focus_leaf_id("left-top"), protocol.pane_focus_leaf_id("left-bottom")]),
+        protocol.pane_focus_layout_split(.Horizontal, [protocol.pane_focus_leaf_id("right-top"), protocol.pane_focus_leaf_id("right-bottom")])
+    ])
+    let two = protocol.pane_focus_layout_split(.Vertical, [protocol.pane_focus_leaf_id("left"), protocol.pane_focus_leaf_id("right")])
+    let store = protocol.PaneFocusSizeStore {}
+    protocol.pane_focus_size_store_write(mut store, protocol.pane_focus_split_storage_key(four, .Vertical), [50.0, 50.0])
+    let projection = PaneFocusPaneProjection.new()
+    let first = pane_focus_pane_projection_compute(mut projection, four, protocol.PaneFocusRect { left: 0.0, top: 0.0, width: 1000.0, height: 600.0 }, store)
+    assert pfa_close(first.dividers[1].rect.left, 496.0)
+    let second = pane_focus_pane_projection_compute(mut projection, two, protocol.PaneFocusRect { left: 0.0, top: 0.0, width: 1000.0, height: 600.0 }, store)
+    assert second.dividers.len() == 1
+    protocol.pane_focus_size_store_write(mut store, protocol.pane_focus_split_storage_key(four, .Vertical), [35.0, 65.0])
+    let third = pane_focus_pane_projection_compute(mut projection, four, protocol.PaneFocusRect { left: 0.0, top: 0.0, width: 1000.0, height: 600.0 }, store)
+    assert pfa_close(third.dividers[1].rect.left, 347.2)
+}

@@ -1,0 +1,101 @@
+namespace shell_desktop
+
+/// Only the managed desktop's device worker can enumerate a listener or
+/// stop its recorded owner. No web or paired transport has this service.
+pub shareable extern service LocalListeners {
+    fn list(pid:u32,mut out:[u8]) -> i32 = "pc_listener_list"
+    fn close(pid:u32,birth:u64,port:u32,address:[u8]) -> i32 = "pc_listener_close"
+}
+
+priv const LISTENER_BYTES:u64=384
+
+priv fn listener_text(data:[u8]) -> str {
+    let n=0u64
+    while n<data.len() && data[n]!=0 {
+        if data[n]<32 || data[n]==127 {return ""}
+        n+=1
+    }
+    if n==data.len() {return ""}
+    std.text.from_utf8_slice(data[0..n])??""
+}
+
+priv fn listener_item(data:[u8]) -> Option<str> {
+    if data.len()!=LISTENER_BYTES {return .None}
+    let pid=std.bytes.load_u32_le(data,0)
+    let port=std.bytes.load_u32_le(data,4)
+    let born=std.bytes.load_u64_le(data,8)
+    let flag=std.bytes.load_u32_le(data,16)
+    let host=listener_text(data[20..84])
+    let name=listener_text(data[84..384])
+    if host.is_empty() || port==0 || port>65535 || flag>1 {return .None}
+    let address=if host=="*" || host=="0.0.0.0" {"127.0.0.1"}
+        else if host=="::" {"[::1]"} else if host.contains(":") {"[$host]"} else {host.clone()}
+    let link="http://$address:$port"
+    let url=if (try protocol.address(link)).is_ok() {std.json.encode(link)} else {"null"}
+    let can_close=pid>4 && born!=0 && flag==1 && !name.is_empty()
+    let owner=if pid==0 {"null"} else {"$pid"}
+    let start=if born==0 {"null"} else {"\"$born\""}
+    let label=if name.is_empty() {"null"} else {std.json.encode(name)}
+    .Some("{\"port\":$port,\"address\":${std.json.encode(host)},\"url\":$url,\"pid\":$owner,\"processName\":$label,\"processStartedAt\":$start,\"canClose\":$can_close}")
+}
+
+priv fn listener_snapshot(pid:u32) -> str needs {LocalListeners} {
+    let out=Vec.filled<u8>(4096*LISTENER_BYTES,0)
+    let count=LocalListeners.list(pid,mut out)
+    if count<0 || count>4096 {return ""}
+    let result="{\"ports\":["
+    for i in 0..count.to_u64() {
+        let start=i*LISTENER_BYTES
+        let .Some(item)=listener_item(out[start..start+LISTENER_BYTES]) else {return ""}
+        if i>0 {result.push(",")}
+        result.push(item)
+        if result.len()>4194302 {return ""}
+    }
+    result.push("]}")
+    move result
+}
+
+priv fn stop_listener(target:state.PortPanelLocalTarget) -> str needs {LocalListeners} {
+    if !target.valid() || target.pid>2147483647 {return "retained"}
+    let birth=std.num.parse_u64(target.process_started_at)??0u64
+    if birth==0 || "$birth"!=target.process_started_at {return "retained"}
+    if LocalListeners.close(target.pid.to_u32(),birth,target.port.to_u32(),target.address)==1 {"closed"} else {"retained"}
+}
+
+priv fn listener_job(request:state.PortPanelLocalRequest) -> Delivery needs {LocalListeners} {
+    let raw=if !request.owner.valid() {""}
+        else if request.kind==.List {listener_snapshot(0)}
+        else {stop_listener(request.target)}
+    Delivery {serial:request.id,epoch:request.owner.epoch,status:if raw.is_empty() {0u64} else {200u64},
+        listener:.Some(request.kind),data:move raw}
+}
+
+priv fn listener_reply(mut m:ui_app.Model,reply:Delivery,kind:state.PortPanelLocalCommandKind) -> bool {
+    if !m.managed || m.remote_session || m.connection.epoch!=reply.epoch ||
+        !m.ports.device_result(m.connection,reply.serial,kind,reply.data) {return false}
+    m.reconcile_ports()
+    true
+}
+
+priv fn listener_offers(mut m:ui_app.Model,mut window:ui.Window,jobs:std.sync.Channel<DeviceJob>) -> bool
+    needs {ui.WindowHost,Installation} {
+    if !m.ports.open {return false}
+    let changed=false
+    if jobs.len()<16 && m.managed && !m.remote_session && m.ports.next_device(m.connection) is .Some(request) {
+        let id=request.id
+        let kind=request.kind
+        if jobs.try_send(.Listener(move request)).is_err() {
+            let _=m.ports.device_result(m.connection,id,kind,"")
+            m.reconcile_ports()
+            changed=true
+        }
+    }
+    let .Some(effect)=m.ports.take_effect(m.connection) else {return changed}
+    match effect {
+        .CopyText {id,text}=>m.port_result(id,.Copy,window.clipboard_write(text))
+        .OpenExternalBrowser {id,url}=>m.port_result(id,.Open,Installation.open_authorization(url)!=0)
+        .OpenSystemBrowser {id,url}=>m.port_result(id,.Open,Installation.open_listener(url)!=0)
+        .OpenAppBrowser {id,..}=>m.port_result(id,.Open,false)
+    }
+    true
+}

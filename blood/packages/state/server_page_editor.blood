@@ -1,0 +1,196 @@
+namespace state
+
+pub fn ServerPage.open_add(mut p: ServerPage, c: Connection) {
+    if p.write.active { return }
+    p.next_id += 1
+    let id="mcp-${c.nonce}-${c.epoch}-${p.next_id}"
+    let form = protocol.mcp_default_form(id)
+    let scope=if p.project_scope {p.project_id.clone()} else {""}
+    let names=server_page_names(server_page_existing_for(p,c,scope),"")
+    p.editor = ServerEditorState {
+        open: true, key: "editor-${p.next_id}", form: move form
+        json_text: "{\n  \"my-mcp-server\": {\n    \"type\": \"stdio\",\n    \"command\": \"\",\n    \"args\": [],\n    \"timeoutMs\": 30000\n  }\n}"
+        source_scope:scope.clone(),target_scope:move scope,existing_names:move names
+    }
+    p.write_error = ""
+    p.notice = ""
+}
+
+pub fn ServerPage.open_edit(mut p: ServerPage, c: Connection, scope: str, server: protocol.McpServer) {
+    if p.write.active { return }
+    let form = protocol.mcp_server_to_form(server)
+    let names = server_page_names(server_page_existing_for(p, c, scope), server.id)
+    p.editor = ServerEditorState {
+        open: true, key: "edit-${server.id}", form: move form
+        json_text: protocol.mcp_serialize_json([server.clone()])
+        source_scope: scope.clone(), target_scope: scope.clone()
+        original: .Some(server.clone()), previous_name: server.name.clone(), existing_names: move names
+    }
+    p.write_error = ""
+    p.notice = ""
+}
+
+priv fn server_page_names(list: Vec<protocol.McpServer>, exclude_id: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for item in list {
+        if item.id == exclude_id { continue }
+        names.push(item.name.clone())
+    }
+    move names
+}
+
+pub fn ServerPage.editor_cancel(mut p: ServerPage) {
+    if p.editor.open { p.editor = ServerEditorState {} }
+}
+
+pub fn ServerPage.editor_toggle_env(mut p: ServerPage) {
+    p.editor.env_open = !p.editor.env_open
+}
+
+pub fn ServerPage.editor_toggle_scope_menu(mut p: ServerPage) {
+    p.editor.scope_open = !p.editor.scope_open
+}
+
+pub fn ServerPage.editor_scope(mut p: ServerPage, c: Connection, scope: str) {
+    if !p.editor.open { return }
+    if !scope.is_empty() && !server_page_project_exists(c, scope) { return }
+    p.editor.target_scope = scope.clone()
+    let exclude = if p.editor.original is .Some(original) { original.id.clone() } else { "" }
+    p.editor.existing_names = server_page_names(server_page_existing_for(p, c, scope), exclude)
+    p.editor.scope_open = false
+    p.editor.error = ""
+    server_page_revalidate(mut p)
+}
+
+pub fn ServerPage.editor_set(mut p: ServerPage, field: str, value: str) {
+    if !p.editor.open { return }
+    match field {
+        "name" => p.editor.form.name = value.clone()
+        "description" => p.editor.form.description = value.clone()
+        "timeout" => p.editor.form.timeout_text = value.clone()
+        "command" => p.editor.form.command = value.clone()
+        "args" => p.editor.form.args_text = value.clone()
+        "env" => p.editor.form.env_text = value.clone()
+        "url" => p.editor.form.url = value.clone()
+        "headers" => p.editor.form.headers_text = value.clone()
+        "type" => {
+            if value == "stdio" || value == "http" || value == "sse" { p.editor.form.kind = value.clone() }
+        }
+        "json" => {
+            p.editor.json_text = value.clone()
+            p.editor.json_dirty = true
+            p.editor.json_error = ""
+        }
+        _ => ()
+    }
+    p.editor.error = ""
+    server_page_revalidate(mut p)
+}
+
+priv fn server_page_revalidate(mut p: ServerPage) {
+    if !p.editor.open { return }
+    p.editor.errors = protocol.mcp_validate_form(p.editor.form, p.editor.existing_names, p.editor.previous_name)
+}
+
+pub fn ServerPage.editor_mode(mut p: ServerPage, mode: str) {
+    if !p.editor.open || mode == p.editor.mode || (mode != "form" && mode != "json") { return }
+    if mode == "json" {
+        let checks = protocol.mcp_validate_form(p.editor.form, p.editor.existing_names, p.editor.previous_name)
+        if checks.valid {
+            let server = protocol.mcp_form_to_server(p.editor.form, p.editor.original)
+            p.editor.json_text = protocol.mcp_serialize_json([server])
+            p.editor.json_dirty = false
+        }
+        p.editor.json_error = ""
+        p.editor.mode = "json"
+        p.editor.error = ""
+        return
+    }
+    if p.editor.json_dirty {
+        let parsed = protocol.mcp_parse_json(p.editor.json_text, p.next_id)
+        if parsed.ok && parsed.servers.len() == 1 {
+            let form = protocol.mcp_server_to_form(parsed.servers[0])
+            let checks = protocol.mcp_validate_form(form, p.editor.existing_names, p.editor.previous_name)
+            if checks.name.is_empty() {
+                p.editor.form = move form
+                p.editor.show_errors = false
+                p.editor.json_dirty = false
+                p.editor.json_error = ""
+            } else { p.editor.json_error = checks.name.clone() }
+        } else if !parsed.ok { p.editor.json_error = parsed.error.clone() }
+        else { p.editor.json_error = "invalid-shape" }
+    }
+    p.editor.mode = "form"
+    p.editor.errors = protocol.mcp_validate_form(p.editor.form, p.editor.existing_names, p.editor.previous_name)
+    p.editor.error = ""
+}
+
+pub fn ServerPage.save_editor(mut p: ServerPage, mut c: Connection) -> bool {
+    if !p.editor.open || p.write.active { return false }
+    let original = p.editor.original.clone()
+    let source_scope = p.editor.source_scope.clone()
+    let target_scope = p.editor.target_scope.clone()
+    if !target_scope.is_empty() && !server_page_project_exists(c, target_scope) {
+        p.editor.error = "project-missing"
+        return false
+    }
+    let previous_name = if original is .Some(old) { old.name.clone() } else { "" }
+    let mut_server = protocol.McpServer {}
+    if p.editor.mode == "json" {
+        let parsed = protocol.mcp_parse_json(p.editor.json_text, p.next_id)
+        if !parsed.ok {
+            p.editor.json_error = parsed.error.clone()
+            return false
+        }
+        if parsed.servers.len() != 1 {
+            p.editor.json_error = "invalid-shape"
+            return false
+        }
+        let candidate = parsed.servers[0].clone()
+        let form = protocol.mcp_server_to_form(candidate)
+        let checks = protocol.mcp_validate_form(form, p.editor.existing_names, previous_name)
+        if !checks.name.is_empty() {
+            p.editor.json_error = checks.name.clone()
+            return false
+        }
+        mut_server = candidate
+        mut_server.id = if original is .Some(old) { old.id.clone() } else { p.editor.form.id.clone() }
+        if original is .Some(old) { mut_server.disabled_tools = old.disabled_tools.clone() }
+        p.editor.json_error = ""
+    } else {
+        let checks = protocol.mcp_validate_form(p.editor.form, p.editor.existing_names, previous_name)
+        p.editor.errors = checks.clone()
+        if !checks.valid {
+            p.editor.show_errors = true
+            return false
+        }
+        mut_server = protocol.mcp_form_to_server(p.editor.form, original)
+        if original is .Some(old) { mut_server.id = old.id.clone() }
+    }
+    let moving = original is .Some(_) && source_scope != target_scope
+    let kind = if moving { "move" } else { "upsert" }
+    let server_id = mut_server.id.clone()
+    let body = if moving {
+        let .Some(old) = original else { return false }
+        if protocol.mcp_serialize_json([mut_server.clone()]) != protocol.mcp_serialize_json([old.clone()]) {
+            p.editor.error = "save-before-move"
+            return false
+        }
+        protocol.mcp_command_move(server_page_scope(source_scope), server_page_scope(target_scope), server_id)
+    } else {
+        protocol.mcp_command_upsert(server_page_scope(target_scope), mut_server)
+    }
+    let started = server_page_start_write(mut p, mut c, ServerWriteIntent {
+        kind: kind.clone(), scope: target_scope.clone(), source_scope: source_scope.clone()
+        server_id: server_id.clone(), editor_key: p.editor.key.clone()
+    }, true, false, false, false, false, [], body)
+    if !started {
+        let code = p.write_error.clone()
+        p.editor.error = code
+        return false
+    }
+    p.editor.error = ""
+    true
+}
+
+// Reads, writes and operations

@@ -1,0 +1,354 @@
+/// Guarded tests for inline line highlighting: configuration fallback, word and
+/// word-alt boundaries, grapheme clusters, UTF-8 byte ranges, Unicode and mixed
+/// scripts, repeated tokens, CRLF, line-length caps, and randomized invariants.
+namespace poradiff
+
+priv fn inline_test_clean_end(line: str) -> u64 {
+    let end = line.len()
+    if end == 0 || line.byte(end - 1) != '\n' { return end }
+    let cut = end - 1
+    if cut > 0 && line.byte(cut - 1) == '\r' { return cut - 1 }
+    cut
+}
+
+priv fn inline_test_hl(line: str, ranges: [Highlight]) -> str {
+    let out = ""
+    for i in 0..ranges.len() {
+        if i > 0 { out.push("|") }
+        let r = ranges[i]
+        out.push(line[r.start..r.end])
+    }
+    move out
+}
+
+priv fn inline_test_same_cleaned(a: str, b: str) -> bool {
+    let ae = inline_test_clean_end(a)
+    let be = inline_test_clean_end(b)
+    if ae != be { return false }
+    for i in 0..ae {
+        if a.byte(i) != b.byte(i) { return false }
+    }
+    true
+}
+
+priv fn inline_test_is_grapheme_boundary(line: str, limit: u64, at: u64) -> bool {
+    if at == 0 || at == limit { return true }
+    if at > limit { return false }
+    let pos = 0u64
+    while pos < limit {
+        let next = std.text.next_grapheme(line, pos)
+        if next == at { return true }
+        if next > at { return false }
+        pos = next
+    }
+    false
+}
+
+priv fn inline_test_check_ranges(line: str, limit: u64, ranges: [Highlight], graphemes: bool) {
+    let prev = 0u64
+    for i in 0..ranges.len() {
+        let r = ranges[i]
+        assert r.start < r.end
+        assert r.end <= limit
+        assert r.start >= prev
+        assert std.text.is_char_boundary(line, r.start)
+        assert std.text.is_char_boundary(line, r.end)
+        if graphemes {
+            assert inline_test_is_grapheme_boundary(line, limit, r.start)
+            assert inline_test_is_grapheme_boundary(line, limit, r.end)
+        }
+        prev = r.end
+    }
+}
+
+priv fn inline_test_check(before: str, after: str, mode: LineDiffType, d: InlineDiff) {
+    let be = inline_test_clean_end(before)
+    let ae = inline_test_clean_end(after)
+    let graphemes = mode == LineDiffType.Char
+    inline_test_check_ranges(before, be, d.deletions, graphemes)
+    inline_test_check_ranges(after, ae, d.additions, graphemes)
+}
+
+priv const INLINE_WORD_CASES: [(str, str, str, str); 7] = [
+    ("他喜欢红色汽车", "他喜欢蓝色汽车", "红", "蓝"),
+    ("猫が好きです", "猫も好きです", "が", "も"),
+    ("เขาชอบข้าว", "เขาชอบข่าว", "ข้", "ข่"),
+    ("世界мир", "世界друг", "мир", "друг"),
+    ("привет мир", "привет друг", "мир", "друг"),
+    ("नमस्ते दुनिया", "नमस्ते दोस्त", "दुनिया", "दोस्त"),
+    ("const greeting = \"नमस्ते\";", "const greeting = \"धन्यवाद\";", "नमस्ते", "धन्यवाद"),
+]
+
+priv const INLINE_RANDOM_PARTS: [str; 18] = [
+    "a", "b", "Z", "0", "_", " ", "  ", "(", ")", ";", "é", "e\u{0301}",
+    "你", "я", "न\u{093F}", "\r\n", "\n", "\r",
+]
+
+priv fn inline_test_next(mut state: u64) -> u64 {
+    state = state.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+    state >> 32
+}
+
+priv fn inline_test_line(mut state: u64, parts: [str]) -> str {
+    let out = ""
+    let count = inline_test_next(mut state) % 10
+    for _ in 0..count {
+        let pick = inline_test_next(mut state) % parts.len()
+        out.push(parts[pick])
+    }
+    let tail = inline_test_next(mut state) % 7
+    if tail == 0 { out.push("\n") }
+    else if tail == 1 { out.push("\r\n") }
+    move out
+}
+
+test "configuration names map to modes and invalid values fall back to word-alt" {
+    assert line_diff_type_from_config("word-alt") == LineDiffType.WordAlt
+    assert line_diff_type_from_config("word") == LineDiffType.Word
+    assert line_diff_type_from_config("char") == LineDiffType.Char
+    assert line_diff_type_from_config("none") == LineDiffType.None
+    assert line_diff_type_from_config("") == LineDiffType.WordAlt
+    assert line_diff_type_from_config("word-line") == LineDiffType.WordAlt
+    assert line_diff_type_from_config("WORD") == LineDiffType.WordAlt
+    assert line_diff_type_from_config("bogus") == LineDiffType.WordAlt
+    let fallback = inline_diff("old value", "new thing", line_diff_type_from_config("invalid"))
+    assert inline_test_hl("old value", fallback.deletions) == "old value"
+    assert inline_test_hl("new thing", fallback.additions) == "new |thing"
+    inline_test_check("old value", "new thing", LineDiffType.WordAlt, fallback)
+}
+
+test "word highlights word units and preserves whitespace and punctuation" {
+    let plain = inline_diff("old value", "new thing", LineDiffType.Word)
+    assert inline_test_hl("old value", plain.deletions) == "old|value"
+    assert inline_test_hl("new thing", plain.additions) == "new|thing"
+    inline_test_check("old value", "new thing", LineDiffType.Word, plain)
+
+    let call = inline_diff("foo(bar, baz)", "foo(qux, baz)", LineDiffType.Word)
+    assert inline_test_hl("foo(bar, baz)", call.deletions) == "bar"
+    assert inline_test_hl("foo(qux, baz)", call.additions) == "qux"
+
+    let ident = inline_diff("path/to/old_name.ts", "path/to/new_name.ts", LineDiffType.Word)
+    assert inline_test_hl("path/to/old_name.ts", ident.deletions) == "old_name"
+    assert inline_test_hl("path/to/new_name.ts", ident.additions) == "new_name"
+
+    let assign = inline_diff("x = 1;", "x = 2;", LineDiffType.Word)
+    assert inline_test_hl("x = 1;", assign.deletions) == "1"
+    assert inline_test_hl("x = 2;", assign.additions) == "2"
+
+    let spaces = inline_diff("a  b", "a b", LineDiffType.Word)
+    assert inline_test_hl("a  b", spaces.deletions) == "  "
+    assert inline_test_hl("a b", spaces.additions) == " "
+
+    let punct = inline_diff("a+b", "a-b", LineDiffType.Word)
+    assert inline_test_hl("a+b", punct.deletions) == "+"
+    assert inline_test_hl("a-b", punct.additions) == "-"
+
+    let quick = inline_diff("the quick fox", "the quiet fox", LineDiffType.Word)
+    assert inline_test_hl("the quick fox", quick.deletions) == "quick"
+    assert inline_test_hl("the quiet fox", quick.additions) == "quiet"
+
+    let same = inline_diff("same line", "same line", LineDiffType.Word)
+    assert same.deletions.len() == 0 && same.additions.len() == 0
+    let empty_to_text = inline_diff("", "text", LineDiffType.Word)
+    assert empty_to_text.deletions.len() == 0
+    assert inline_test_hl("text", empty_to_text.additions) == "text"
+    let text_to_empty = inline_diff("text", "", LineDiffType.Word)
+    assert inline_test_hl("text", text_to_empty.deletions) == "text"
+    assert text_to_empty.additions.len() == 0
+}
+
+test "word-alt joins a single unchanged character between changes while word does not" {
+    let alt = inline_diff("old value", "new thing", LineDiffType.WordAlt)
+    assert inline_test_hl("old value", alt.deletions) == "old value"
+    assert inline_test_hl("new thing", alt.additions) == "new |thing"
+    inline_test_check("old value", "new thing", LineDiffType.WordAlt, alt)
+
+    let plain = inline_diff("old value", "new thing", LineDiffType.Word)
+    assert inline_test_hl("old value", plain.deletions) == "old|value"
+    assert inline_test_hl("new thing", plain.additions) == "new|thing"
+
+    let semi = inline_diff("a;c", "b;d", LineDiffType.WordAlt)
+    assert inline_test_hl("a;c", semi.deletions) == "a;c"
+    assert inline_test_hl("b;d", semi.additions) == "b;|d"
+    inline_test_check("a;c", "b;d", LineDiffType.WordAlt, semi)
+
+    let last = inline_diff("a;", "b;", LineDiffType.WordAlt)
+    assert inline_test_hl("a;", last.deletions) == "a"
+    assert inline_test_hl("b;", last.additions) == "b"
+
+    let quick = inline_diff("the quick fox", "the quiet fox", LineDiffType.WordAlt)
+    assert inline_test_hl("the quick fox", quick.deletions) == "quick"
+    assert inline_test_hl("the quiet fox", quick.additions) == "quiet"
+}
+
+test "unicode and mixed scripts keep words and marks whole in word modes" {
+    let modes: [LineDiffType; 2] = [LineDiffType.Word, LineDiffType.WordAlt]
+    for (left, right, removed, added) in INLINE_WORD_CASES {
+        for mi in 0..modes.len() {
+            let mode = modes[mi]
+            let d = inline_diff(left, right, mode)
+            assert d.deletions.len() == 1
+            assert d.additions.len() == 1
+            assert inline_test_hl(left, d.deletions) == removed
+            assert inline_test_hl(right, d.additions) == added
+            inline_test_check(left, right, mode, d)
+        }
+    }
+}
+
+test "char mode highlights changed grapheme clusters" {
+    let simple = inline_diff("abc", "abd", LineDiffType.Char)
+    assert inline_test_hl("abc", simple.deletions) == "c"
+    assert inline_test_hl("abd", simple.additions) == "d"
+    inline_test_check("abc", "abd", LineDiffType.Char, simple)
+
+    let combining = inline_diff("cafe\u{0301}", "café", LineDiffType.Char)
+    assert combining.deletions.len() == 1 && combining.additions.len() == 1
+    assert inline_test_hl("cafe\u{0301}", combining.deletions) == "e\u{0301}"
+    assert inline_test_hl("café", combining.additions) == "é"
+    assert combining.deletions[0].start == 3 && combining.deletions[0].end == 6
+    assert combining.additions[0].start == 3 && combining.additions[0].end == 5
+    inline_test_check("cafe\u{0301}", "café", LineDiffType.Char, combining)
+
+    let emoji = inline_diff("a👩‍💻b", "a👨‍💻b", LineDiffType.Char)
+    assert inline_test_hl("a👩‍💻b", emoji.deletions) == "👩‍💻"
+    assert inline_test_hl("a👨‍💻b", emoji.additions) == "👨‍💻"
+    inline_test_check("a👩‍💻b", "a👨‍💻b", LineDiffType.Char, emoji)
+
+    let none = inline_diff("old value", "new thing", LineDiffType.None)
+    assert none.deletions.len() == 0 && none.additions.len() == 0
+}
+
+test "highlight offsets are UTF-8 bytes and exclude trailing line endings" {
+    let word = inline_diff("é abc", "é abd", LineDiffType.Word)
+    assert word.deletions.len() == 1 && word.additions.len() == 1
+    assert word.deletions[0].start == 3 && word.deletions[0].end == 6
+    assert word.additions[0].start == 3 && word.additions[0].end == 6
+
+    let chars = inline_diff("éabc", "éabd", LineDiffType.Char)
+    assert chars.deletions.len() == 1 && chars.additions.len() == 1
+    assert chars.deletions[0].start == 4 && chars.deletions[0].end == 5
+    assert chars.additions[0].start == 4 && chars.additions[0].end == 5
+
+    let mixed = inline_diff("世界мир", "世界друг", LineDiffType.Word)
+    assert mixed.deletions.len() == 1 && mixed.additions.len() == 1
+    assert mixed.deletions[0].start == 6 && mixed.deletions[0].end == 12
+    assert mixed.additions[0].start == 6 && mixed.additions[0].end == 14
+
+    let crlf = inline_diff("one two\r\n", "one three\r\n", LineDiffType.Word)
+    assert crlf.deletions.len() == 1 && crlf.additions.len() == 1
+    assert crlf.deletions[0].start == 4 && crlf.deletions[0].end == 7
+    assert crlf.additions[0].start == 4 && crlf.additions[0].end == 9
+    assert inline_test_hl("one two\r\n", crlf.deletions) == "two"
+    assert inline_test_hl("one three\r\n", crlf.additions) == "three"
+    inline_test_check("one two\r\n", "one three\r\n", LineDiffType.Word, crlf)
+
+    let trailing_only = inline_diff("abc\r\n", "abc\n", LineDiffType.Word)
+    assert trailing_only.deletions.len() == 0 && trailing_only.additions.len() == 0
+    let trailing = inline_diff("abc\r\n", "abd\r\n", LineDiffType.WordAlt)
+    assert inline_test_hl("abc\r\n", trailing.deletions) == "abc"
+    assert inline_test_hl("abd\r\n", trailing.additions) == "abd"
+
+    let internal = inline_diff("a\r\nb", "a\nb", LineDiffType.Word)
+    assert inline_test_hl("a\r\nb", internal.deletions) == "\r\n"
+    assert inline_test_hl("a\nb", internal.additions) == "\n"
+    let internal_chars = inline_diff("a\r\nb", "a\nb", LineDiffType.Char)
+    assert inline_test_hl("a\r\nb", internal_chars.deletions) == "\r\n"
+    assert inline_test_hl("a\nb", internal_chars.additions) == "\n"
+
+    let lone_cr = inline_diff("a\r", "a", LineDiffType.Word)
+    assert inline_test_hl("a\r", lone_cr.deletions) == "\r"
+    assert lone_cr.additions.len() == 0
+}
+
+test "repeated tokens produce clean ordered change ranges" {
+    let repeated = inline_diff("x x x", "x y x", LineDiffType.Word)
+    assert repeated.deletions.len() == 1 && repeated.additions.len() == 1
+    assert inline_test_hl("x x x", repeated.deletions) == "x"
+    assert inline_test_hl("x y x", repeated.additions) == "y"
+
+    let repeated_alt = inline_diff("x x x", "x y x", LineDiffType.WordAlt)
+    assert inline_test_hl("x x x", repeated_alt.deletions) == "x"
+    assert inline_test_hl("x y x", repeated_alt.additions) == "y"
+
+    let grow = inline_diff("aa aa", "aa aa aa", LineDiffType.Word)
+    assert grow.deletions.len() == 0
+    assert inline_test_hl("aa aa aa", grow.additions) == " aa"
+
+    let punct = inline_diff("(a)(a)", "(a)(b)", LineDiffType.Word)
+    assert inline_test_hl("(a)(a)", punct.deletions) == "a"
+    assert inline_test_hl("(a)(b)", punct.additions) == "b"
+
+    let words = inline_diff("red green red", "red blue red", LineDiffType.WordAlt)
+    assert inline_test_hl("red green red", words.deletions) == "green"
+    assert inline_test_hl("red blue red", words.additions) == "blue"
+
+    let chars = inline_diff("abababa", "ababab", LineDiffType.Char)
+    assert inline_test_hl("abababa", chars.deletions) == "a"
+    assert chars.additions.len() == 0
+    inline_test_check("abababa", "ababab", LineDiffType.Char, chars)
+}
+
+test "lines over the UTF-16 cap return no ranges and 100k adversarial lines stay cheap" {
+    let at_cap = std.text.repeat("a", 1000)
+    let at_cap_changed = "b"
+    at_cap_changed.push(std.text.repeat("a", 999))
+    let ok = inline_diff(at_cap, at_cap_changed, LineDiffType.Char)
+    assert inline_test_hl(at_cap, ok.deletions) == "a"
+    assert inline_test_hl(at_cap_changed, ok.additions) == "b"
+
+    let over_cap = std.text.repeat("a", 1001)
+    let over_cap_changed = "b"
+    over_cap_changed.push(std.text.repeat("a", 1000))
+    let modes: [LineDiffType; 3] = [LineDiffType.WordAlt, LineDiffType.Word, LineDiffType.Char]
+    for mi in 0..modes.len() {
+        let d = inline_diff(over_cap, over_cap_changed, modes[mi])
+        assert d.deletions.len() == 0 && d.additions.len() == 0
+    }
+
+    let emoji_cluster = "👩‍💻"
+    let emoji_line = std.text.repeat(emoji_cluster, 200)
+    let emoji_changed = "👨‍💻"
+    emoji_changed.push(std.text.repeat(emoji_cluster, 199))
+    let emoji_diff = inline_diff(emoji_line, emoji_changed, LineDiffType.Char)
+    assert inline_test_hl(emoji_line, emoji_diff.deletions) == emoji_cluster
+    assert inline_test_hl(emoji_changed, emoji_diff.additions) == "👨‍💻"
+    let emoji_over = std.text.repeat(emoji_cluster, 201)
+    let emoji_over_diff = inline_diff(emoji_over, emoji_line, LineDiffType.Char)
+    assert emoji_over_diff.deletions.len() == 0 && emoji_over_diff.additions.len() == 0
+
+    let huge_a = std.text.repeat("ab", 50000)
+    let huge_b = std.text.repeat("ba", 50000)
+    for mi in 0..modes.len() {
+        let d = inline_diff(huge_a, huge_b, modes[mi])
+        assert d.deletions.len() == 0 && d.additions.len() == 0
+    }
+    let huge_c = "b"
+    huge_c.push(std.text.repeat("a", 99999))
+    let huge_tail = inline_diff(huge_a, huge_c, LineDiffType.Char)
+    assert huge_tail.deletions.len() == 0 && huge_tail.additions.len() == 0
+}
+
+test "randomized lines preserve range invariants across all modes" {
+    let state = 0x9E3779B97F4A7C15u64
+    let modes: [LineDiffType; 4] = [
+        LineDiffType.WordAlt, LineDiffType.Word, LineDiffType.Char, LineDiffType.None,
+    ]
+    for _case in 0..160 {
+        let left = inline_test_line(mut state, INLINE_RANDOM_PARTS)
+        let right = inline_test_line(mut state, INLINE_RANDOM_PARTS)
+        let same = inline_test_same_cleaned(left, right)
+        for mi in 0..modes.len() {
+            let mode = modes[mi]
+            let d = inline_diff(left, right, mode)
+            inline_test_check(left, right, mode, d)
+            if mode == LineDiffType.None || same {
+                assert d.deletions.len() == 0 && d.additions.len() == 0
+            } else {
+                assert d.deletions.len() > 0 || d.additions.len() > 0
+            }
+        }
+        let identical = inline_diff(left, left, LineDiffType.WordAlt)
+        assert identical.deletions.len() == 0 && identical.additions.len() == 0
+    }
+}

@@ -1,0 +1,550 @@
+namespace ui_app
+
+/// Exercise the same chrome controls as the app, with deterministic data
+/// and no transport. Only native desktop offers the global terminal.
+priv fn chrome_sidebar_header(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,native:bool) {
+    let disabled=s.kit.spec.disabled
+    let pad=if native {ui.Insets {left:12.0,right:8.0,top:6.0}} else {ui.Insets.xy(8.0,0.0)}
+    v.row("header",ui.Box {w:.Fill,h:.Fixed(32.0),align:.Center,gap:6.0,pad}) {mut v=>
+        if native {v.spacer("gutter",.Fixed(68.0),.Hug)}
+        brand_control(s,mut v,t,disabled,.Kit(.Activate))
+        header_action(s,mut v,"search","Search",.Builtin(.Search),t,disabled,.Kit(.Activate))
+        header_action(s,mut v,"add","Add project",.Builtin(.FolderPlus),t,disabled,.Kit(.Activate))
+        header_action(s,mut v,"list","List options",.Builtin(.ArrowUpDown),t,disabled,.Kit(.Activate))
+        header_action(s,mut v,"browser","Open browser",.Builtin(.Globe),t,disabled,.Kit(.Activate))
+        if native {header_action(s,mut v,"terminal","Terminal",.Builtin(.SquareTerminal),t,disabled,.Kit(.Activate))}
+    }
+}
+
+priv fn chrome_panel_header(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,native:bool) {
+    let disabled=s.kit.spec.disabled
+    v.row("nav",ui.Box {w:.Fill,h:.Fixed(40.0),align:.Center,gap:6.0,
+        pad:ui.Insets {top:if native {4.0} else {0.0}}}) {mut v=>
+        let strip=state.PanelStrip.new(.Git,if s.kit.placement.is_some() {.Some(.Files)} else {.None})
+        for tab in [state.PaneFocusTab.Terminal,.Files,.Git,.Usage,.Notes,.Browser] {strip.include(tab)}
+        if s.kit.narrow_tabs {strip.include(.Devices);strip.active=.Devices}
+        let measure=if s.kit.narrow_tabs {state.PanelMeasure {row:304.0,leading:150.0,accessory:74.0}}
+            else {state.PanelMeasure {row:464.0}}
+        panel_navigation(s,mut v,t,strip,measure,disabled) {item=>
+            if item is .Select(tab) {Msg.Kit(.PanelTab(tab))} else {Msg.Kit(.Activate)}
+        }
+    }
+}
+
+priv fn chrome_heading(s:Model,mut v:ui.View<Msg>,key:str,name:str,icon:poraui.theme.IconName,
+    t:poraui.theme.Theme) {
+    let shift=if has_inset_chrome(s) {s.appearance_ui.css.view().metrics.sidebar_project_shift} else {0.0f32}
+    v.col(key,ui.Box {h:.Fixed(28.0),pad:ui.Insets {top:shift}}) {mut v=>
+        let row_t=chrome_row_theme(s,t,true)
+        action_with_leading(mut v,"button",name,"",row_t,ActionStyle {disabled:s.kit.spec.disabled,
+            height:28.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,inset:8.0,gap:0.0,label:false,muted:true
+        },Msg.Kit(.Activate)) {mut v=>
+            v.row("lead",ui.Box {h:.Fill,w:.Fill,align:.Center,gap:0.0}) {mut v=>
+                v.decorative()
+                draw_icon(mut v,"chevron",.ChevronDown,14.0,t.muted,"")
+                v.spacer("gap1",.Fixed(8.0),.Hug)
+                draw_icon(mut v,"icon",icon,14.0,t.muted,"")
+                v.spacer("gap2",.Fixed(6.0),.Hug)
+                poraui.text(mut v,"label",name,t,poraui.Text {size:12.0,line_height:16.0,
+                    face:ui.FACE_SEMIBOLD,color:.Some(t.foreground)})
+            }
+        }
+    }
+}
+
+priv fn chrome_thread_row(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Theme,active:bool) {
+    chrome_nav_row(s,mut v,key,label,label,t,ActionStyle {disabled:s.kit.spec.disabled,
+        icon:.Some(.MessageSquare),height:28.0,size:12.0,face:ui.FACE_REGULAR,glyph:14.0,
+        gap:8.0,inset:8.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,muted:!active,active:active
+    },true,Msg.Kit(.Activate))
+}
+
+priv fn chrome_footer_row(s:Model,mut v:ui.View<Msg>,key:str,label:str,spec:ActionStyle,
+    t:poraui.theme.Theme) {
+    chrome_nav_row(s,mut v,key,label,label,t,sidebar_entry(s,ActionStyle {disabled:s.kit.spec.disabled,..spec}),true,.Kit(.Activate))
+}
+
+priv fn chrome_footer(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let p=s.appearance_ui.css.view().paint
+    let side_bg=poraui.core.rgba32(p.sidebar_panel_background)
+    let hairline=css_over(side_bg,poraui.core.rgba32(p.hairline))
+    v.col("footer",ui.Box {w:.Fill,h:.Hug}) {mut v=>
+        v.rect("edge",ui.Box {w:.Fill,h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(poraui.ink(hairline))})})
+        v.col("footer_body",ui.Box {w:.Fill,h:.Hug,pad:ui.Insets {left:0.0,right:0.0,top:8.0,bottom:8.0},gap:4.0}) {mut v=>
+            chrome_nav_row(s,mut v,"workspace","Switch workspace","Work",t,sidebar_entry(s,ActionStyle {disabled:s.kit.spec.disabled,
+                icon:.Some(.Briefcase),trailing:.Some(.ChevronsUpDown),inline_trailing:true,trailing_size:14.0
+            }),true,.Kit(.Activate))
+            v.col("shortcuts",ui.Box {w:.Fill,h:.Hug,gap:4.0}) {mut v=>
+                chrome_footer_row(s,mut v,"pullRequests","Pull requests",
+                    ActionStyle {icon:.Some(.GitPullRequest)},t)
+                chrome_footer_row(s,mut v,"automations","Automations",
+                    ActionStyle {icon:.Some(.CalendarClock)},t)
+            }
+            v.row("settings_row",ui.Box {w:.Fill,h:.Fixed(32.0),align:.Center,gap:4.0}) {mut v=>
+                v.col("settings_grow",ui.Box {w:.Fill,h:.Fill}) {mut v=>
+                    chrome_footer_row(s,mut v,"settings","Settings",
+                        ActionStyle {icon:.Some(.Settings2)},t)
+                }
+            }
+            v.row("bottom_row",ui.Box {w:.Fill,h:.Fixed(32.0),align:.Center,gap:4.0}) {mut v=>
+                v.col("hide_grow",ui.Box {w:.Fill,h:.Fill}) {mut v=>
+                    chrome_nav_row(s,mut v,"hide_sidebar","Hide sidebar","Hide sidebar",t,ActionStyle {disabled:s.kit.spec.disabled,
+                        icon:.Some(.PanelLeftClose),height:32.0,size:14.0,face:ui.FACE_REGULAR,
+                        glyph:16.0,gap:8.0,inset:8.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,muted:true
+                    },true,Msg.Kit(.Activate))
+                }
+                rail_button(s,mut v,"feedback",.Feedback,t,.Kit(.Activate),RailAppearance {disabled:s.kit.spec.disabled})
+                rail_button(s,mut v,"collapse_footer",.CollapseFooter,t,.Kit(.Activate),RailAppearance {disabled:s.kit.spec.disabled})
+            }
+        }
+    }
+}
+
+priv fn chrome_expanded_sidebar(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,native:bool) {
+    let p=s.appearance_ui.css.view().paint
+    let side_bg=poraui.ink(poraui.core.rgba32(p.sidebar_panel_background))
+    v.row("expanded",ui.Box {w:.Fixed(350.0),h:.Fill}) {mut v=>
+        v.col("content",ui.Box {w:.Fixed(350.0),h:.Fill,
+            style:v.style(ui.Style {bg:.Some(side_bg)})}) {mut v=>
+            chrome_sidebar_header(s,mut v,t,native)
+            v.col("body",ui.Box {h:.Fill,w:.Fill}) {mut v=>
+                v.col("column",ui.Box {h:.Fill,w:.Fill,gap:12.0,
+                    pad:ui.Insets {left:8.0,right:8.0,top:0.0,bottom:0.0}}) {mut v=>
+                    v.col("scroll",ui.Box {h:.Fill,w:.Fill}) {mut v=>
+                        v.col("sections",ui.Box {w:.Fill,h:.Hug,gap:16.0}) {mut v=>
+                            v.col("home_section",ui.Box {w:.Fill,h:.Hug,gap:2.0}) {mut v=>
+                                chrome_heading(s,mut v,"home","Home",.House,t)
+                            }
+                            v.col("project_section",ui.Box {w:.Fill,h:.Hug,gap:2.0}) {mut v=>
+                                chrome_heading(s,mut v,"project","Poracode",.Folder,t)
+                                chrome_thread_row(s,mut v,"thread_1","Refine shell chrome",t,true)
+                                chrome_thread_row(s,mut v,"thread_2","Polish file rows",t,false)
+                                chrome_thread_row(s,mut v,"thread_3","Audit compact dock",t,false)
+                            }
+                        }
+                    }
+                    chrome_footer(s,mut v,t)
+                }
+            }
+        }
+    }
+}
+
+priv fn chrome_rail(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,native:bool) {
+    let p=s.appearance_ui.css.view().paint
+    let side_raw=poraui.core.rgba32(p.sidebar_panel_background)
+    let side_bg=poraui.ink(side_raw)
+    let hairline=css_over(side_raw,poraui.core.rgba32(p.hairline))
+    v.row("rail",ui.Box {w:.Fixed(48.0),h:.Fill}) {mut v=>
+        v.col("content",ui.Box {w:.Fixed(48.0),h:.Fill,
+            pad:ui.Insets {left:8.0,right:0.0,top:if native {32.0} else {8.0},bottom:0.0},
+            style:v.style(ui.Style {bg:.Some(side_bg)})}) {mut v=>
+            v.col("top",ui.Box {w:.Hug,h:.Hug,gap:2.0}) {mut v=>
+                let disabled=s.kit.spec.disabled
+                rail_button(s,mut v,"home",.Home,t,.Kit(.Activate),RailAppearance {active:true,disabled})
+                rail_button(s,mut v,"search",.Search,t,.Kit(.Activate),RailAppearance {disabled})
+                rail_button(s,mut v,"browser",.Browser,t,.Kit(.Activate),RailAppearance {disabled})
+                if native {rail_button(s,mut v,"terminal",.Terminal,t,.Kit(.Activate),RailAppearance {disabled})}
+                rail_button(s,mut v,"new",.NewThread,t,.Kit(.Activate),RailAppearance {disabled})
+            }
+            v.spacer("middle",.Fill,.Fill)
+            v.col("rail_footer",ui.Box {w:.Fill,h:.Hug}) {mut v=>
+                v.rect("edge",ui.Box {w:.Fill,h:.Fixed(1.0),
+                    style:v.style(ui.Style {bg:.Some(poraui.ink(hairline))})})
+                v.col("rail_footer_body",ui.Box {w:.Fill,h:.Hug,gap:4.0,
+                    pad:ui.Insets {left:0.0,right:8.0,top:8.0,bottom:8.0}}) {mut v=>
+                    rail_button(s,mut v,"settings",.Settings,t,.Kit(.Activate),RailAppearance {disabled:s.kit.spec.disabled})
+                    rail_button(s,mut v,"show",.ShowSidebar,t,.Kit(.Activate),RailAppearance {disabled:s.kit.spec.disabled})
+                }
+            }
+        }
+    }
+}
+
+priv fn chrome_center(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let p=s.appearance_ui.css.view().paint
+    let content_raw=poraui.core.rgba32(p.content_background)
+    let bg=poraui.ink(content_raw)
+    let slash_ink=t.muted
+    let number_ink=t.muted
+    let action_t=t
+    v.col("center",ui.Box {h:.Fill,w:.Fill,style:v.style(ui.Style {bg:.Some(bg)})}) {mut v=>
+        v.row("topbar",ui.Box {w:.Fill,h:.Fixed(32.0),align:.Center,gap:8.0,
+            pad:ui.Insets {left:8.0,right:8.0,top:0.0,bottom:0.0}}) {mut v=>
+            project_avatar(s,mut v,"project",s.connection.workspace.projects[0],t)
+            poraui.text(mut v,"project_name","Poracode",t,poraui.Text {size:12.0,line_height:16.0,
+                face:ui.FACE_REGULAR,muted:true,width:.Hug})
+            poraui.text(mut v,"slash","/",t,poraui.Text {size:12.0,line_height:16.0,
+                face:ui.FACE_REGULAR,color:.Some(slash_ink),width:.Hug})
+            for kind in s.kit.kinds {
+                if kind.starts_with("brand/") {continue}
+                kit_artmark_mark(s,mut v,"mark",kind,14.0,t)
+                break
+            }
+            poraui.text(mut v,"title","Refine shell chrome",t,poraui.Text {size:12.0,line_height:16.0,
+                face:ui.FACE_MEDIUM,color:.Some(t.foreground),width:.Fill})
+            v.row("actions",ui.Box {w:.Fixed(48.0),h:.Fixed(32.0),align:.Center,gap:0.0,
+                pad:ui.Insets {top:if s.surface==.Desktop {4.0} else {0.0}}}) {mut v=>
+                chrome_nav_row(s,mut v,"done","Mark done","",action_t,ActionStyle {disabled:s.kit.spec.disabled,
+                    icon:.Some(.CircleCheck),width:24.0,height:24.0,glyph:14.0,center:true,label:false,
+                    inset:0.0,gap:0.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,muted:true
+                },false,Msg.Kit(.Activate))
+                chrome_nav_row(s,mut v,"thread_menu","Thread actions","",action_t,ActionStyle {disabled:s.kit.spec.disabled,
+                    icon:.Some(.Ellipsis),width:24.0,height:24.0,glyph:14.0,center:true,label:false,
+                    inset:0.0,gap:0.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,muted:true
+                },false,Msg.Kit(.Activate))
+            }
+        }
+        v.col("editor",ui.Box {h:.Fill,w:.Fill,
+            pad:ui.Insets {left:16.0,right:16.0,top:12.0,bottom:0.0}}) {mut v=>
+            let metrics=s.appearance_ui.css.view().metrics
+            let lines=[
+                "export function shellChrome() {",
+                "  return {",
+                "    sidebar: \"expanded\",",
+                "    rail: \"collapsed\",",
+                "    center: \"editor\",",
+                "    tools: \"right\",",
+                "  };",
+                "}"
+            ]
+            for i in 0..lines.len() {
+                v.row_at("line",i,ui.Box {w:.Fill,h:.Fixed(metrics.code_line.line_height),align:.Center,gap:12.0}) {mut v=>
+                    editor_line(s,mut v,"number","${i+1}",number_ink,.Fixed(28.0),metrics.code_line,metrics.code_cap_baseline,.Right)
+                    editor_line(s,mut v,"code",lines[i],t.foreground,.Fill,metrics.code_line,metrics.code_cap_baseline,.Left)
+                }
+            }
+        }
+    }
+}
+
+priv fn chrome_sheet_file_rows(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    v.col("rows",ui.Box {w:.Fill,h:.Hug,gap:1.0}) {mut v=>
+        panel_file(s,mut v,"f0","sidebarChrome.ts src/renderer/components/layout +7 -2",t,
+            "src/renderer/components/layout/sidebarChrome.ts","M","+7 -2",
+            PanelFileStyle {width:446.0,disabled:s.kit.spec.disabled},.Kit(.Activate))
+        panel_file(s,mut v,"f1","Sidebar.tsx src/renderer/views +18 -4",t,
+            "src/renderer/views/Sidebar.tsx","M","+18 -4",
+            PanelFileStyle {width:446.0,disabled:s.kit.spec.disabled},.Kit(.Activate))
+        panel_file(s,mut v,"f2","styles.css src/renderer +42 -6",t,
+            "src/renderer/styles.css","M","+42 -6",
+            PanelFileStyle {width:446.0,disabled:s.kit.spec.disabled},.Kit(.Activate))
+    }
+}
+
+priv fn chrome_sheet_file_list(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    v.col("rows",ui.Box {w:.Fill,h:.Hug,gap:1.0}) {mut v=>
+        panel_file(s,mut v,"f3","UnifiedRightPanel.tsx src/renderer/components/layout +6 -1",t,
+            "src/renderer/components/layout/UnifiedRightPanel.tsx","M","+6 -1",
+            PanelFileStyle {width:446.0,disabled:s.kit.spec.disabled},.Kit(.Activate))
+        panel_file(s,mut v,"f4","MainPageLayout.tsx src/renderer/views/MainView/parts +2",t,
+            "src/renderer/views/MainView/parts/MainPageLayout.tsx","M","+2",
+            PanelFileStyle {width:446.0,disabled:s.kit.spec.disabled},.Kit(.Activate))
+    }
+}
+
+priv fn chrome_sheet(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,h:f32,first:bool) {
+    let p=s.appearance_ui.css.view().paint
+    let sheet_raw=poraui.core.rgba32(p.right_panel)
+    let sheet_bg=poraui.ink(sheet_raw)
+    let border=poraui.ink(css_over(sheet_raw,poraui.core.rgba32(p.right_panel_border)))
+    let sheet_key=if first {"primary"} else {"split"}
+    v.col(sheet_key,ui.Box {w:.Fill,h:.Fixed(h),
+        pad:ui.Insets.all(1.0),
+        style:v.style(ui.Style {bg:.Some(sheet_bg),radius:10.0,border:.Some(border),border_w:1.0,clip_children:true})}) {mut v=>
+        if first {
+            v.row("sheet_header",ui.Box {w:.Fill,h:.Fixed(32.0),align:.Center,
+                pad:ui.Insets {left:10.0,right:10.0,top:0.0,bottom:0.0}}) {mut v=>
+                let font=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true}
+                let project_w=advance(s,mut v,"Poracode",font)
+                v.stack("project",ui.Box {w:.Fixed(project_w),h:.Fixed(15.0)}) {mut v=>
+                    chrome_title(s,mut v,"Poracode","Poracode",t,s.kit.spec.disabled,.Kit(.Activate))
+                    v.row("content",ui.Box {w:.Fill,h:.Fill,align:.Center}) {mut v=>
+                        v.decorative()
+                        poraui.text(mut v,"project","Poracode",t,poraui.Text {size:12.0,line_height:15.0,
+                            face:ui.FACE_MEDIUM,color:.Some(t.foreground)})
+                    }
+                }
+            }
+            v.col("content",ui.Box {h:.Fill,w:.Fill,
+                pad:ui.Insets {left:8.0,right:8.0,top:4.0,bottom:8.0}}) {mut v=>
+                v.row("group_header",ui.Box {w:.Fill,h:.Fixed(28.0),align:.Center,gap:4.0,
+                    pad:ui.Insets {left:8.0,right:8.0,top:0.0,bottom:0.0}}) {mut v=>
+                    draw_icon(mut v,"chevron",.ChevronDown,12.0,t.muted,"")
+                    poraui.text(mut v,"label","Changes",t,poraui.Text {size:12.0,line_height:16.0,
+                        face:ui.FACE_MEDIUM,muted:true})
+                    poraui.text(mut v,"count","3",t,poraui.Text {size:12.0,line_height:16.0,
+                        face:ui.FACE_REGULAR,color:.Some(t.muted)})
+                }
+                chrome_sheet_file_rows(s,mut v,t)
+            }
+        } else {
+            v.row("sheet_header",ui.Box {w:.Fill,h:.Fixed(32.0),align:.Center,gap:6.0,
+                pad:ui.Insets {left:10.0,right:10.0,top:0.0,bottom:0.0}}) {mut v=>
+                v.stack("lead",ui.Box {w:.Fill,h:.Fixed(16.0)}) {mut v=>
+                    chrome_title(s,mut v,"Move panel","Files",t,s.kit.spec.disabled,.Kit(.Activate))
+                    v.row("content",ui.Box {w:.Fill,h:.Fill,align:.Center,gap:6.0}) {mut v=>
+                        v.decorative()
+                        draw_icon(mut v,"icon",.FolderOpen,12.0,t.muted,"")
+                        poraui.text(mut v,"label","Files",t,poraui.Text {size:12.0,line_height:16.0,
+                            face:ui.FACE_MEDIUM,
+                            color:.Some(css_over(sheet_raw,poraui.core.with_alpha(t.foreground,0.9)))})
+                    }
+                }
+                chrome_nav_row(s,mut v,"close_split","Close Split","",t,ActionStyle {disabled:s.kit.spec.disabled,
+                    icon:.Some(.X),width:22.0,height:22.0,glyph:12.0,center:true,label:false,
+                    inset:0.0,gap:0.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,muted:true
+                },false,Msg.Kit(.Activate))
+            }
+            v.col("content",ui.Box {h:.Fill,w:.Fill,
+                pad:ui.Insets {left:8.0,right:8.0,top:4.0,bottom:8.0}}) {mut v=>
+                chrome_sheet_file_list(s,mut v,t)
+            }
+        }
+    }
+}
+
+priv fn chrome_right(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,native:bool) {
+    let p=s.appearance_ui.css.view().paint
+    let bg=poraui.ink(poraui.core.rgba32(p.content_background))
+    let total=v.height()
+    let split_h=total-8.0-44.0
+    v.col("right",ui.Box {w:.Fixed(480.0),h:.Fill,
+        pad:ui.Insets {left:8.0,right:8.0,top:0.0,bottom:8.0},
+        style:v.style(ui.Style {bg:.Some(bg)})}) {mut v=>
+        chrome_panel_header(s,mut v,t,native)
+        v.spacer("nav_gap",.Hug,.Fixed(4.0))
+        panel_sheets(s,mut v,t,split_h,s.kit.placement,s.kit.spec.disabled) {mut v,sheet,h,primary=>
+            chrome_sheet(s,mut v,sheet,h,primary)
+        }
+    }
+}
+
+priv fn chrome_desktop(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let native=s.surface==.Desktop
+    v.row("chrome",ui.Box {w:.Fill,h:.Fill}) {mut v=>
+        chrome_rail(s,mut v,t,native)
+        chrome_expanded_sidebar(s,mut v,t,native)
+        chrome_center(s,mut v,t)
+        chrome_right(s,mut v,t,native)
+    }
+}
+
+priv fn chrome_compact_row(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:poraui.theme.Theme,active:bool) {
+    let m=s.appearance_ui.css.view().metrics
+    let (row_color,quiet)=mobile_thread_inks(s,active)
+    let style=v.style(mobile_thread_style(s,t,s.kit.spec.disabled))
+    v.stack(key,ui.Box {w:.Fill,h:.Fixed(m.thread_row_height),style:v.style(mobile_thread_base(s,t))}) {mut v=>
+        let project=s.connection.workspace.projects[0]
+        v.button_box("visible-caption","${title} ${project.name}",.Fill,.Fill,style,.Kit(.Activate))
+        v.describe(if s.kit.spec.disabled {ui.DISABLED} else {0u8},"${title} ${project.initial} ${project.name}")
+        v.row("content",ui.Box {w:.Fill,h:.Fill,align:.Center,gap:m.thread_row_gap,
+            pad:ui.Insets.xy(m.thread_row_pad,8.0)}) {mut v=>
+            v.decorative()
+            draw_icon(mut v,"mark",.MessageSquare,14.0,row_color,"")
+            v.col("label",ui.Box {w:.Fill,h:.Fill,gap:2.0}) {mut v=>
+                v.row("line1",ui.Box {w:.Fill,h:.Fixed(m.thread_caption_height),align:.Center}) {mut v=>
+                    poraui.text(mut v,"title",title,t,poraui.Text {size:12.0,line_height:16.0,
+                        color:.Some(row_color),width:.Fill})
+                }
+                v.row("line2",ui.Box {w:.Fill,h:.Fixed(m.thread_caption_height),align:.Start,gap:4.0}) {mut v=>
+                    thread_project_caption(s,mut v,.Some(0),project.id,project.name,t,quiet,true)
+                }
+            }
+        }
+    }
+}
+
+priv fn chrome_compact(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let page=poraui.ink(t.background)
+    let m=s.appearance_ui.css.view().metrics
+    let glass=utility_glass(t)
+    v.col("compact",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {bg:.Some(page)})}) {mut v=>
+        v.row("header",ui.Box {w:.Fill,h:.Fixed(48.0),align:.Center,
+            pad:ui.Insets {left:m.page_inset,right:m.page_inset,top:0.0,bottom:0.0}}) {mut v=>
+            v.spacer("left_balance",.Fixed(44.0),.Hug)
+            v.col("title",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center}) {mut v=>
+                brand_control(s,mut v,t,s.kit.spec.disabled,.Kit(.Activate))
+            }
+            utility_circle(mut v,"filter","Filter threads",.ListFilter,t,glass,false,.Kit(.Activate),s.kit.spec.disabled)
+        }
+        v.col("rows_layer",ui.Box {w:.Fill,h:.Hug,
+            pad:ui.Insets {left:m.page_inset,right:m.page_inset,top:12.0,bottom:0.0}}) {mut v=>
+            v.col("rows",ui.Box {w:.Fill,h:.Hug,gap:8.0}) {mut v=>
+                chrome_compact_row(s,mut v,"row0","Refine shell chrome",t,true)
+                chrome_compact_row(s,mut v,"row1","Draft hero states",t,false)
+                chrome_compact_row(s,mut v,"row2","Tune compact dock",t,false)
+                chrome_compact_row(s,mut v,"row3","Review split panes",t,false)
+            }
+        }
+        v.spacer("middle",.Fill,.Fill)
+        v.row("dock_layer",ui.Box {w:.Fill,h:.Hug,
+            pad:ui.Insets {left:m.page_inset,right:m.page_inset,top:0.0,bottom:12.0}}) {mut v=>
+            v.row("dock",ui.Box {w:.Fill,h:.Fixed(44.0),align:.Center,justify:.SpaceBetween}) {mut v=>
+                utility_circle(mut v,"search","Search",.Search,t,glass,false,.Kit(.Activate),s.kit.spec.disabled)
+                utility_circle(mut v,"more","More",.Ellipsis,t,glass,false,.Kit(.Activate),s.kit.spec.disabled)
+            }
+        }
+    }
+}
+
+fn kit_chrome_main(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    if s.appearance_ui.phone {
+        chrome_compact(s,mut v,phone_theme(s))
+    } else {
+        chrome_desktop(s,mut v,t)
+    }
+}
+
+priv fn chrome_radius(slab:ui.engine.Decl,path:str) -> f32 {
+    let .Some(child)=slab.find(poraui.scene.id(path)) else {return -1.0}
+    slab.styles[slab.style[child.to_u64()].to_u64()].radius
+}
+
+test "isolated kit chrome fills the shell desktop and compact phone without host state" {
+    let source=provide {std.sys.Host} {std.sys.Fs.read_regular_bounded_nofollow("file-marks.pack",8388608)?}
+    let model=new(.Desktop,true)
+    let .Some(art)=isolated_artwork(1,"/////w==") else {assert false;return}
+    model.artwork=move art
+    assert model.install_file_marks(source.view_of())
+    assert model.kit_open(KitSpec {scene:"kit-chrome"},1280.0)
+    let desktop=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    desktop.redraw()
+    assert desktop.find("kit/chrome/rail").is_some()
+    assert desktop.find("kit/chrome/expanded/content/body/column/footer").is_some()
+    assert desktop.find("kit/chrome/center/topbar").is_some()
+    assert desktop.find("kit/chrome/right/primary").is_some()
+    assert desktop.find("kit/chrome/right/splitter").is_some()
+    let metric=desktop.model.appearance_ui.css.view().metrics
+    assert metric.thread_row_radius==6.0 && metric.popover_radius==8.0
+    assert chrome_radius(desktop.scene.slab.v.decl,"kit/chrome/rail/content/top/home/action")==metric.thread_row_radius
+    assert chrome_radius(desktop.scene.slab.v.decl,"kit/chrome/right/nav/group")==metric.popover_radius
+    assert chrome_radius(desktop.scene.slab.v.decl,"kit/chrome/right/nav/group/git/action")==metric.thread_row_radius
+    let .Some(row_node)=desktop.scene.a11y.node(poraui.scene.id("kit/chrome/right/primary/content/rows/f0/action")) else {assert false;return}
+    assert row_node.label_len>0
+    assert row_node.role is .Button
+    assert (row_node.flags & ui.SELECTABLE)==0
+
+    assert desktop.click("kit/chrome/expanded/content/header/browser/action")
+    assert desktop.model.kit.activations==1
+    desktop.redraw()
+    let handle="kit/chrome/right/splitter/split-vertical"
+    let owner=poraui.scene.id(handle)
+    assert split_handle(desktop.scene.slab.v.decl,owner)
+    assert desktop.speak(handle).contains("Resize split")
+    let .Some(split)=desktop.find(handle) else {assert false;return}
+    let .Some(editor)=desktop.find("kit/chrome/center/editor") else {assert false;return}
+    let .Some(primary)=desktop.find("kit/chrome/right/primary") else {assert false;return}
+    let .Some(extra)=desktop.find("kit/chrome/right/split") else {assert false;return}
+    let .Some(nav)=desktop.find("kit/chrome/right/nav") else {assert false;return}
+    assert primary.x>=editor.x+editor.w && extra.x==primary.x
+    assert split.h==10.0 && split.w==primary.w && primary.w==extra.w
+    assert nav.y+nav.h<=primary.y && primary.y+primary.h==split.y && split.y+split.h==extra.y
+    let x=split.x+split.w*0.5
+    let y=split.y+split.h*0.5
+    desktop.input(.Move {x,y})
+    desktop.input(.Down {x,y})
+    desktop.redraw()
+    assert desktop.model.panel_split.size.dragging && desktop.model.panel_split.persist.is_none()
+    desktop.input(.Move {x:x-260.0,y:y+54.0})
+    desktop.redraw()
+    let .Some(shifted)=desktop.find(handle) else {assert false;return}
+    assert (shifted.y-split.y-54.0).abs()<0.1
+    assert desktop.model.panel_split.persist.is_none()
+    desktop.input(.Up {x:x-260.0,y:y+54.0})
+    desktop.redraw()
+    assert !desktop.model.panel_split.size.dragging && desktop.model.panel_split.spoken=="57"
+    assert desktop.model.panel_split.persist.is_some()
+    desktop.input(.Focus(owner))
+    desktop.input(.Key {key:.End,mods:ui.Mods {}})
+    desktop.redraw()
+    assert desktop.model.panel_split.persist==.Some(80.0)
+    desktop.input(.Key {key:.Home,mods:ui.Mods {}})
+    desktop.redraw()
+    assert desktop.model.panel_split.persist==.Some(20.0)
+    let .Some(unchanged)=desktop.find("kit/chrome/center/editor") else {assert false;return}
+    assert unchanged.x==editor.x && unchanged.w==editor.w && unchanged.y==editor.y && unchanged.h==editor.h
+    desktop.model.kit.placement=.Some(.Top)
+    desktop.redraw()
+    let .Some(top)=desktop.find("kit/chrome/right/split") else {assert false;return}
+    let .Some(lower)=desktop.find("kit/chrome/right/primary") else {assert false;return}
+    assert top.y==primary.y && top.y+top.h+split.h==lower.y
+    assert (top.h-0.2*(primary.h+extra.h+split.h)).abs()<0.1
+    assert desktop.find("kit/chrome/right/split/content/rows/f3/action").is_some()
+    assert desktop.find("kit/chrome/right/primary/content/rows/f0/action").is_some()
+    desktop.model.kit.placement=.None
+    desktop.redraw()
+    let .Some(single)=desktop.find("kit/chrome/right/primary") else {assert false;return}
+    assert nav.y+nav.h<=single.y && single.y==primary.y
+    assert single.h==primary.h+split.h+extra.h && single.w==primary.w
+    assert desktop.find("kit/chrome/right/split").is_none() && desktop.find(handle).is_none()
+    assert desktop.find("kit/chrome/right/nav").is_some()
+    assert desktop.model.panel_split.size.percent==20.0
+    let phone=new(.Browser,false)
+    let .Some(phone_art)=isolated_artwork(1,"/////w==") else {assert false;return}
+    phone.artwork=move phone_art
+    assert phone.install_file_marks(source.view_of())
+    assert phone.kit_open(KitSpec {scene:"kit-chrome",dark:false},390.0)
+    assert phone.appearance_ui.phone
+    let compact_view=poraui.scene.Harness.open<Model,Msg>(move phone,390.0,844.0,true)
+    compact_view.redraw()
+    assert compact_view.find("kit/compact/header/title").is_some()
+    assert compact_view.find("kit/compact/dock_layer/dock/search/action").is_some()
+    assert compact_view.find("kit/compact/rows_layer/rows/row0").is_some()
+    assert compact_view.click("kit/compact/dock_layer/dock/more/action")
+    assert compact_view.model.kit.activations==1
+}
+
+test "isolated kit chrome keeps the More trigger actionable and keyboard reachability follows the hidden tabs" {
+    let source=provide {std.sys.Host} {std.sys.Fs.read_regular_bounded_nofollow("file-marks.pack",8388608)?}
+    let model=new(.Browser,true)
+    let .Some(art)=isolated_artwork(1,"/////w==") else {assert false;return}
+    model.artwork=move art
+    assert model.install_file_marks(source.view_of())
+    assert model.kit_open(KitSpec {scene:"kit-chrome"},1280.0)
+    model.kit.narrow_tabs=true
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let root="kit/chrome/right/nav"
+    let owner=poraui.scene.id(root)
+    let trigger="$root/end/more/action"
+    let choices="$root/overflow/place/panel/items"
+    assert h.find(trigger).is_some() && h.find("$root/end/close/action").is_some()
+    assert h.find("$root/group").is_none()
+    assert h.model.panel_menu.track(owner,h.scene)
+    assert h.click(trigger)
+    h.redraw()
+    assert h.settle(120)
+    assert h.model.panel_menu.open
+    assert h.model.panel_menu.track(owner,h.scene)
+    assert h.find("$choices/terminal/action").is_some()
+    assert h.find("$choices/devices/action").is_some()
+    assert h.scene.focused()==poraui.scene.id("$choices/terminal/action")
+    h.input(.Key {key:.Up,mods:ui.Mods {}})
+    h.redraw()
+    assert h.scene.focused()==poraui.scene.id("$choices/devices/action")
+    h.input(.Key {key:.Home,mods:ui.Mods {}})
+    h.redraw()
+    assert h.scene.focused()==poraui.scene.id("$choices/terminal/action")
+    h.input(.Key {key:.Down,mods:ui.Mods {}})
+    h.redraw()
+    assert h.scene.focused()==poraui.scene.id("$choices/files/action")
+    h.input(.Key {key:.Escape,mods:ui.Mods {}})
+    h.redraw()
+    assert h.settle(120)
+    assert !h.model.panel_menu.open && h.scene.focused()==poraui.scene.id(trigger)
+    assert h.click(trigger)
+    h.redraw()
+    assert h.settle(120)
+    assert h.click("$choices/git/action")
+    h.redraw()
+    assert !h.model.panel_menu.open && h.model.kit.selected_tool==.Some(state.PaneFocusTab.Git)
+    assert h.click(trigger)
+    h.redraw()
+    assert h.settle(120)
+    h.model.kit.narrow_tabs=false
+    h.redraw()
+    assert h.find(trigger).is_none() && h.find("$choices/git/action").is_none()
+    h.model.track_panel_menu(h.scene)
+    assert !h.model.panel_menu.open
+}

@@ -1,0 +1,367 @@
+namespace state
+
+// Host-bound follow-up queue controller: snapshot hydration with history
+// guards, optimistic edits, editing draft/notices and the real v3 queue
+// procedures over Connection.call with epoch/credential authority fences.
+
+pub const FOLLOWUP_QUEUE_NOTICE_MISSING: str =
+    "This message is no longer queued. Your edit is still available to copy."
+
+pub const FOLLOWUP_QUEUE_NOTICE_CHANGED: str =
+    "This queued follow-up changed. Reopen it before saving."
+
+@derive(Copy, Eq)
+pub enum FollowUpQueueEditNotice { Missing, Changed }
+
+@derive(Copy, Eq)
+pub enum FollowUpQueueActionKind { Idle, Remove, Reorder, Steer, Pause, Resume, EditSave }
+
+@derive(Copy, Eq)
+pub enum FollowUpQueueEditorRowKind { Text, Attachment, Token }
+
+pub struct FollowUpQueueEditorRow {
+    pub kind: FollowUpQueueEditorRowKind = .Text
+    pub index: u64 = 0
+    pub content: str = ""
+    pub title: str = ""
+}
+
+/// Bound to one live connection generation so replies from an old host or
+/// epoch never consume a new generation's receipt token.
+pub struct FollowUpQueueAuthority {
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub host: str = ""
+    pub epoch: u64 = 0
+}
+
+pub struct FollowUpQueueEditing {
+    pub thread: str = ""
+    pub item: protocol.Staged
+    pub parts: Vec<protocol.Block> = []
+    pub prompt: str = ""
+}
+
+pub struct FollowUpQueueInFlight {
+    pub kind: FollowUpQueueActionKind = .Idle
+    pub thread: str = ""
+    pub id: str = ""
+    pub before_id: Option<str> = .None
+    pub token: u64 = 0
+    pub authority: FollowUpQueueAuthority = FollowUpQueueAuthority {}
+    pub optimistic: u64 = 0
+    pub editing_serial: u64 = 0
+}
+
+priv struct FollowUpQueueRetry {
+    pub kind: FollowUpQueueActionKind = .Idle
+    pub thread: str = ""
+    pub id: str = ""
+    pub before_id: Option<str> = .None
+}
+
+pub struct FollowUpQueueController {
+    pub store: FollowUpQueueStore = FollowUpQueueStore {}
+    pub thread: str = ""
+    pub enabled: bool = true
+    pub editing: Option<FollowUpQueueEditing> = .None
+    pub pending: bool = false
+    pub error: str = ""
+    pub error_serial: u64 = 0
+    pub revision: u64 = 0
+    priv subscription: u64 = 0
+    priv hydrate_token: u64 = 0
+    priv hydrate_guard: FollowUpQueueSnapshotGuard = FollowUpQueueSnapshotGuard {}
+    priv hydrate_authority: FollowUpQueueAuthority = FollowUpQueueAuthority {}
+    priv hydrate_thread: str = ""
+    priv hydrate_pending: bool = false
+    priv hydrate_attempted: bool = false
+    priv action: Option<FollowUpQueueInFlight> = .None
+    priv editing_serial: u64 = 0
+    priv retry: Option<FollowUpQueueRetry> = .None
+}
+
+priv struct FollowUpQueueWireEvent {
+    pub thread: str = ""
+    pub queue: Option<protocol.QueueState> = .None
+}
+
+pub fn followup_queue_controller_new() -> FollowUpQueueController { FollowUpQueueController {} }
+
+/// Connection generation identity for receipts issued in this epoch.
+pub fn followup_queue_authority(s: Connection) -> FollowUpQueueAuthority {
+    FollowUpQueueAuthority {
+        client: s.nonce.clone(), endpoint: s.endpoint.clone(), host: s.host_id.clone(), epoch: s.epoch
+    }
+}
+
+/// Whether an authority still names the same live connection generation.
+pub fn followup_queue_authority_matches(owner: FollowUpQueueAuthority, s: Connection) -> bool {
+    !owner.host.is_empty() && !owner.client.is_empty() && !owner.endpoint.is_empty() &&
+        owner.host == s.host_id && owner.epoch == s.epoch && owner.client == s.nonce && owner.endpoint == s.endpoint
+}
+
+pub fn followup_queue_edit_notice_message(notice: FollowUpQueueEditNotice) -> str {
+    match notice {
+        .Missing => FOLLOWUP_QUEUE_NOTICE_MISSING.clone()
+        .Changed => FOLLOWUP_QUEUE_NOTICE_CHANGED.clone()
+    }
+}
+
+/// Fallback deadline for acknowledged optimistic edits awaiting a host event.
+pub fn followup_queue_controller_deadline(ctl: FollowUpQueueController) -> u64 {
+    followup_queue_store_deadline(ctl.store)
+}
+
+priv fn followup_queue_discard_read(mut c: Connection, token: u64, authority: FollowUpQueueAuthority) {
+    if token == 0 || !followup_queue_authority_matches(authority, c) { return }
+    if c.retract(token) { return }
+    c.release_read(token)
+}
+
+priv fn followup_queue_controller_issue_fetch(mut ctl: FollowUpQueueController, mut c: Connection) -> bool {
+    if ctl.hydrate_pending || !ctl.enabled || ctl.thread.is_empty() { return false }
+    if !followup_queue_can_issue(c, "getThreadFollowUpQueue") { return false }
+    let thread = ctl.thread.clone()
+    let .Some(payload) = protocol.followup_queue_get_payload(thread) else { return false }
+    let .Some(token) = followup_queue_call(mut c, "getThreadFollowUpQueue", payload) else { return false }
+    let guard = followup_queue_capture_guard(ctl.store, thread)
+    let authority = followup_queue_authority(c)
+    ctl.hydrate_token = token
+    ctl.hydrate_guard = guard
+    ctl.hydrate_authority = move authority
+    ctl.hydrate_thread = thread
+    ctl.hydrate_pending = true
+    ctl.hydrate_attempted = true
+    ctl.revision += 1
+    true
+}
+
+/// Request a fresh authoritative queue snapshot for the subscribed thread.
+pub fn followup_queue_controller_refresh(mut ctl: FollowUpQueueController, mut c: Connection) -> bool {
+    if ctl.hydrate_pending { return false }
+    ctl.hydrate_attempted = false
+    followup_queue_controller_issue_fetch(mut ctl, mut c)
+}
+
+/// Open or close queue hydration for one thread (the useThreadFollowUpQueue
+/// effect). Switching away or disabling invalidates and releases the old
+/// snapshot request before it can touch the store.
+pub fn followup_queue_controller_select_thread(mut ctl: FollowUpQueueController, mut c: Connection,
+    thread_id: str, enabled: bool) {
+    if ctl.subscription != 0 && ctl.thread == thread_id && ctl.enabled == enabled { return }
+    followup_queue_discard_read(mut c, ctl.hydrate_token, ctl.hydrate_authority)
+    ctl.subscription += 1
+    ctl.hydrate_token = 0
+    ctl.hydrate_pending = false
+    ctl.hydrate_attempted = false
+    ctl.hydrate_guard = FollowUpQueueSnapshotGuard {}
+    ctl.hydrate_authority = FollowUpQueueAuthority {}
+    ctl.hydrate_thread = ""
+    let changed_thread = ctl.thread != thread_id
+    ctl.thread = thread_id.clone()
+    ctl.enabled = enabled
+    ctl.revision += 1
+    if changed_thread && ctl.editing.is_some() { followup_queue_clear_editing(mut ctl) }
+    if enabled && !thread_id.is_empty() { let _ = followup_queue_controller_issue_fetch(mut ctl, mut c) }
+}
+
+/// Stop the current hydration effect and release its in-flight read.
+pub fn followup_queue_controller_stop_hydration(mut ctl: FollowUpQueueController, mut c: Connection) {
+    followup_queue_discard_read(mut c, ctl.hydrate_token, ctl.hydrate_authority)
+    ctl.subscription += 1
+    ctl.hydrate_token = 0
+    ctl.hydrate_pending = false
+    ctl.hydrate_attempted = false
+    ctl.hydrate_guard = FollowUpQueueSnapshotGuard {}
+    ctl.hydrate_authority = FollowUpQueueAuthority {}
+    ctl.hydrate_thread = ""
+    ctl.revision += 1
+}
+
+priv fn followup_queue_controller_poll_hydration(mut ctl: FollowUpQueueController, mut c: Connection) {
+    if !ctl.hydrate_pending { return }
+    if !followup_queue_authority_matches(ctl.hydrate_authority, c) {
+        ctl.hydrate_token = 0
+        ctl.hydrate_pending = false
+        ctl.hydrate_attempted = false
+        ctl.revision += 1
+        return
+    }
+    let token = ctl.hydrate_token
+    if token == 0 { ctl.hydrate_pending = false; return }
+    let .Some(reply) = c.receipt(token) else { return }
+    ctl.hydrate_pending = false
+    ctl.hydrate_token = 0
+    ctl.revision += 1
+    if !reply.ok() { return }
+    let parsed = protocol.followup_queue_snapshot(reply.data) catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes |
+        protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit |
+        protocol.Rejection.Transport => return
+    }
+    let thread = ctl.hydrate_thread.clone()
+    if thread != ctl.thread { return }
+    let guard = ctl.hydrate_guard
+    let applied = if parsed is .Some(queue) {
+        followup_queue_store_set_queue_guarded(mut ctl.store, thread, guard, .Some(queue.clone()))
+    } else {
+        followup_queue_store_set_queue_guarded(mut ctl.store, thread, guard, .None)
+    }
+    if applied { ctl.revision += 1 }
+}
+
+/// Pump receipts and pending acknowledged-edit deadlines.
+pub fn followup_queue_controller_update(mut ctl: FollowUpQueueController, mut c: Connection) {
+    followup_queue_controller_poll_hydration(mut ctl, mut c)
+    followup_queue_controller_poll_action(mut ctl, mut c)
+    if ctl.subscription != 0 && ctl.enabled && !ctl.thread.is_empty() && !ctl.hydrate_pending &&
+        !ctl.hydrate_attempted {
+        let _ = followup_queue_controller_issue_fetch(mut ctl, mut c)
+    }
+}
+
+/// Advance the acknowledged-edit fallback clock.
+pub fn followup_queue_controller_advance(mut ctl: FollowUpQueueController, now_ms: u64) {
+    if followup_queue_store_advance(mut ctl.store, now_ms) { ctl.revision += 1 }
+}
+
+/// Ingest one host queue event. Missing queue keys and foreign event types are
+/// ignored; a null queue clears; a queue object replaces the thread's layer.
+pub fn followup_queue_controller_apply_queue_event(mut ctl: FollowUpQueueController, text: str) -> bool {
+    let parsed: Option<FollowUpQueueWireEvent> = followup_queue_parse_event(text) catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes |
+        protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit |
+        protocol.Rejection.Transport => .None
+    }
+    let .Some(event) = parsed else { return false }
+    let thread = event.thread.clone()
+    followup_queue_controller_set_host_queue(mut ctl, thread, move event.queue)
+    true
+}
+
+priv fn followup_queue_parse_event(text: str) -> Option<FollowUpQueueWireEvent> fails { std.json.Bad, protocol.Rejection } {
+    let check = std.json.Cursor.new(text)
+    check.skip_value()?
+    if !check.at_end() { fail .Invalid }
+    let row = std.json.Cursor.new(text)
+    if protocol.required(row, "type")? != "thread-follow-up-queue" { return .None }
+    let .Some(field) = row.get_field("queue")? else { return .None }
+    let id = protocol.required(row, "threadId")?
+    if field.kind()? is .Null {
+        return .Some(FollowUpQueueWireEvent { thread: id, queue: .None })
+    }
+    if !(field.kind()? is .Object) { return .None }
+    let queue = protocol.queue_state(field)?
+    .Some(FollowUpQueueWireEvent { thread: id, queue: .Some(move queue) })
+}
+
+/// Replace one thread's host queue layer (event, history or fetch result).
+pub fn followup_queue_controller_set_host_queue(mut ctl: FollowUpQueueController, thread_id: str,
+    move queue: Option<protocol.QueueState>) {
+    if thread_id.is_empty() { return }
+    followup_queue_store_set_queue(mut ctl.store, thread_id, move queue)
+    ctl.revision += 1
+}
+
+/// Apply one captured history snapshot only when its guard is still current.
+pub fn followup_queue_controller_apply_snapshot(mut ctl: FollowUpQueueController, thread_id: str,
+    guard: FollowUpQueueSnapshotGuard, move queue: Option<protocol.QueueState>) -> bool {
+    let applied = followup_queue_store_set_queue_guarded(mut ctl.store, thread_id, guard, move queue)
+    if applied { ctl.revision += 1 }
+    applied
+}
+
+/// Full reset for a host change/remote desktop reset: releases reads, drops
+/// optimistic layers and invalidates every captured snapshot guard.
+pub fn followup_queue_controller_reset(mut ctl: FollowUpQueueController, mut c: Connection) {
+    followup_queue_discard_read(mut c, ctl.hydrate_token, ctl.hydrate_authority)
+    let current = ctl.action.clone()
+    if current is .Some(flight) {
+        if flight.token != 0 && followup_queue_authority_matches(flight.authority, c) {
+            c.release_read(flight.token)
+        }
+        if flight.optimistic != 0 {
+            let _ = followup_queue_store_cancel_edit(mut ctl.store, flight.thread, flight.optimistic)
+        }
+    }
+    ctl.action = .None
+    ctl.pending = false
+    ctl.editing = .None
+    ctl.editing_serial += 1
+    ctl.hydrate_token = 0
+    ctl.hydrate_pending = false
+    ctl.hydrate_attempted = false
+    ctl.hydrate_guard = FollowUpQueueSnapshotGuard {}
+    ctl.hydrate_authority = FollowUpQueueAuthority {}
+    ctl.hydrate_thread = ""
+    ctl.subscription = 0
+    ctl.error = ""
+    ctl.retry = .None
+    followup_queue_store_reset(mut ctl.store)
+    ctl.revision += 1
+}
+
+/// Whether the dock has anything to render, without cloning the queue.
+pub fn followup_queue_controller_has_visible(ctl: FollowUpQueueController, thread_id: str) -> bool {
+    if ctl.editing is .Some(editing) { if editing.thread == thread_id { return true } }
+    let .Some(queue) = followup_queue_store_visible(ctl.store, thread_id) else { return false }
+    !queue.items.is_empty()
+}
+
+/// View: the authoritative queue with optimistic edits layered in order.
+pub fn followup_queue_controller_visible(ctl: FollowUpQueueController, thread_id: str) -> Option<protocol.QueueState> {
+    followup_queue_store_visible(ctl.store, thread_id)
+}
+
+/// View: queue rows, retaining the editing snapshot when another client
+/// removes its item so its dirty draft stays copyable.
+pub fn followup_queue_controller_visible_items(ctl: FollowUpQueueController, thread_id: str)
+    -> Vec<protocol.Staged> {
+    let items: Vec<protocol.Staged> = []
+    let visible = followup_queue_store_visible(ctl.store, thread_id)
+    if visible is .Some(queue) {
+        for item in queue.items { items.push(item.clone()) }
+    }
+    if ctl.editing is .Some(editing) && editing.thread == thread_id {
+        let present = items.any { item => item.id == editing.item.id }
+        if !present { items.push(editing.item.clone()) }
+    }
+    move items
+}
+
+/// View: whether the header should show the explicit Resume action.
+pub fn followup_queue_controller_resume_visible(ctl: FollowUpQueueController, thread_id: str) -> bool {
+    let .Some(queue) = followup_queue_store_visible(ctl.store, thread_id) else { return false }
+    if !queue.paused { return false }
+    followup_queue_controller_visible_items(ctl, thread_id).len() > 0
+}
+
+/// View: resume is blocked while its item is being edited and still queued.
+pub fn followup_queue_controller_resume_disabled(ctl: FollowUpQueueController, thread_id: str) -> bool {
+    if ctl.pending { return true }
+    if ctl.editing is .Some(editing) && editing.thread == thread_id {
+        let visible = followup_queue_store_visible(ctl.store, thread_id)
+        if visible is .Some(queue) {
+            if (queue.items.any { item => item.id == editing.item.id }) { return true }
+        }
+    }
+    false
+}
+
+/// View: row actions are disabled while an editor is open for this row set.
+/// Pending commands keep the row controls focusable for keyboard focus
+/// restoration; the controller rejects overlapping commands until settlement.
+pub fn followup_queue_controller_row_actions_disabled(ctl: FollowUpQueueController, thread_id: str) -> bool {
+    if ctl.editing is .Some(editing) { return editing.thread == thread_id }
+    false
+}
+
+/// View: reorder handle is disabled while editing or under two rows. Pending
+/// reorders keep the handle focusable for keyboard continuation; the drag
+/// reducer rejects new moves until the receipt settles.
+pub fn followup_queue_controller_reorder_disabled(ctl: FollowUpQueueController, thread_id: str) -> bool {
+    if ctl.editing.is_some() { return true }
+    let .Some(queue) = followup_queue_store_visible(ctl.store, thread_id) else { return true }
+    queue.items.len() < 2
+}

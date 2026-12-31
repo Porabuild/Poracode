@@ -1,0 +1,359 @@
+/// Portable context-window usage projection: compact token counts, configured
+/// context-limit inference from the active thread/presentation/runtime
+/// surface, reported usage authority and localized summary labels.
+namespace state
+
+@derive(Eq)
+pub struct ContextBreakdownEntry {
+    pub id: str = ""
+    pub label: str = ""
+    pub tokens: u64 = 0
+}
+
+@derive(Eq)
+pub struct ReportedContext {
+    pub used_tokens: Option<u64> = .None
+    pub max_tokens: Option<u64> = .None
+    pub breakdown: Vec<ContextBreakdownEntry> = []
+}
+
+/// Inputs read from the thread row. `config` is the thread config JSON object;
+/// `presentation` is the thread's presentation mode when set; `session_provider_id`
+/// is `sessionRef.providerSessionId` when the thread is pinned to a session.
+@derive(Eq)
+pub struct ContextSource {
+    pub config: str = ""
+    pub presentation: Option<str> = .None
+    pub session_provider_id: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct ContextUsageSummary {
+    pub used_tokens: Option<u64> = .None
+    pub max_tokens: Option<u64> = .None
+    pub remaining_tokens: Option<u64> = .None
+    pub percent: Option<u64> = .None
+    pub breakdown: Vec<ContextBreakdownEntry> = []
+    pub used_label: str = ""
+    pub max_label: str = ""
+    pub remaining_label: str = ""
+    pub percent_label: str = ""
+    pub headline: str = ""
+    pub detail: str = ""
+}
+
+priv struct ContextLimits {
+    context_sizes: Vec<(str, Option<str>)> = []
+    model_context_sizes: Map<str, Vec<str>> = Map.new()
+    default_context_size: Option<str> = .None
+}
+
+priv fn context_is_ascii_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn context_ascii_word(c: u32) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+priv fn context_skip_space(text: str, start: u64) -> u64 {
+    let at = start
+    while at < text.len() {
+        let step = std.text.decode_char(text, at)
+        if !protocol.js_space(step.c) { break }
+        at += step.len
+    }
+    at
+}
+
+priv fn context_ci_ascii_at(text: str, at: u64, expected: str) -> bool {
+    if at + expected.len() > text.len() { return false }
+    for i in 0..expected.len() {
+        let a = text.byte(at + i)
+        let e = expected.byte(i)
+        let al = if a >= 65 && a <= 90 { a + 32 } else { a }
+        let el = if e >= 65 && e <= 90 { e + 32 } else { e }
+        if al != el { return false }
+    }
+    true
+}
+
+/// Compact token count shared by context, goal and sub-agent indicators:
+/// `595`, `8.4K`, `200K`, `1M`, `1.5M`, `24.8M`.
+pub fn context_token_count(tokens: u64) -> str {
+    if tokens >= 1000000u64 {
+        let tenths = tokens.saturating_add(50000u64) / 100000u64
+        if tenths % 10u64 == 0u64 { return "${tenths / 10u64}M" }
+        return "${tenths / 10u64}.${tenths % 10u64}M"
+    }
+    if tokens >= 1000u64 {
+        if tokens < 10000u64 {
+            let tenths = tokens.saturating_add(50u64) / 100u64
+            if tenths % 10u64 == 0u64 { return "${tenths / 10u64}K" }
+            return "${tenths / 10u64}.${tenths % 10u64}K"
+        }
+        let rounded = tokens.saturating_add(500u64) / 1000u64
+        return "${rounded}K"
+    }
+    "$tokens"
+}
+
+/// First positive `number[kKmM]` token with a word boundary after the unit.
+pub fn parse_context_limit(value: str) -> Option<u64> {
+    if value.is_empty() { return .None }
+    let i = 0u64
+    while i < value.len() {
+        if !context_is_ascii_digit(value.byte(i)) {
+            i += 1
+            continue
+        }
+        let start = i
+        while i < value.len() && context_is_ascii_digit(value.byte(i)) { i += 1 }
+        if i + 1 < value.len() && value.byte(i) == 46 && context_is_ascii_digit(value.byte(i + 1)) {
+            i += 1
+            while i < value.len() && context_is_ascii_digit(value.byte(i)) { i += 1 }
+        }
+        let number_end = i
+        let after_space = context_skip_space(value, number_end)
+        if after_space < value.len() {
+            let unit = value.byte(after_space)
+            if unit == 107 || unit == 75 || unit == 109 || unit == 77 {
+                let boundary_at = after_space + 1
+                let boundary = if boundary_at >= value.len() {
+                    true
+                } else {
+                    !context_ascii_word(std.text.decode_char(value, boundary_at).c)
+                }
+                if boundary {
+                    let amount = std.num.parse_f64(value[start..number_end].clone()) catch {
+                        std.Malformed { .. } => return .None
+                    }
+                    if !amount.is_finite() || amount <= 0.0 { return .None }
+                    let multiplier = if unit == 109 || unit == 77 { 1000000.0 } else { 1000.0 }
+                    let scaled = amount * multiplier
+                    if !scaled.is_finite() || scaled >= 9007199254740992.0 { return .None }
+                    return .Some(std.f64.floor(scaled + 0.5).to_u64())
+                }
+            }
+        }
+        // A shorter suffix of the same number has the same trailing unit.
+        // Continue at the next unexamined character, even on very long ids.
+        i = number_end
+    }
+    .None
+}
+
+/// Context suffix carried by a model id: bracket `context=...` wins, otherwise
+/// a plain context-size bracket such as `[272k]` when it parses as a limit.
+pub fn model_context_suffix(model: str) -> Option<str> {
+    if model.is_empty() { return .None }
+    let search_from = 0u64
+    let bracket = ""
+    let found = false
+    while search_from < model.len() {
+        let open = model.find_from("[", search_from) ?? model.len()
+        if open >= model.len() { break }
+        let close = model.find_from("]", open + 1) ?? model.len()
+        if close >= model.len() { break }
+        if close > open + 1 {
+            bracket = model[open + 1..close].clone()
+            found = true
+            break
+        }
+        search_from = open + 1
+    }
+    if !found { return .None }
+    let at = 0u64
+    let stopped = false
+    while at < bracket.len() && !stopped {
+        let p0 = context_skip_space(bracket, at)
+        if context_ci_ascii_at(bracket, p0, "context") {
+            let p1 = context_skip_space(bracket, p0 + 7)
+            if p1 < bracket.len() && bracket.byte(p1) == 61 {
+                let value_start = context_skip_space(bracket, p1 + 1)
+                if value_start < bracket.len() && bracket.byte(value_start) != 44 {
+                    let comma = bracket.find_from(",", value_start) ?? bracket.len()
+                    let value = protocol.trim_js(bracket[value_start..comma].clone())
+                    if !value.is_empty() { return .Some(value) }
+                    stopped = true
+                } else if value_start > p1 + 1 {
+                    stopped = true
+                }
+            }
+        }
+        if stopped { break }
+        let next_comma = bracket.find_from(",", at) ?? bracket.len()
+        if next_comma >= bracket.len() { break }
+        at = next_comma + 1
+    }
+    let plain = protocol.trim_js(bracket)
+    if parse_context_limit(plain).is_some() { return .Some(plain) }
+    .None
+}
+
+priv fn context_parse_reported(raw: str) -> Option<ReportedContext> fails { std.json.Bad } {
+    if raw.trim_view().is_empty() {return .None}
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return .None }
+    let out = ReportedContext {}
+    out.used_tokens = root.opt_u64("usedTokens")?
+    out.max_tokens = root.opt_u64("maxTokens")?
+    if root.opt_field("breakdown")? is .Some(list) && list.kind()? is .Array {
+        let items = list
+        while items.next_elem()? is .Some(entry) {
+            if !(entry.kind()? is .Object) { continue }
+            out.breakdown.push(ContextBreakdownEntry {
+                id: entry.str_or("id", "")?,
+                label: entry.str_or("label", "")?,
+                tokens: entry.u64_or("tokens", 0)?,
+            })
+        }
+    }
+    .Some(move out)
+}
+
+/// Parse a reported usage object; empty/null input means unreported.
+pub fn reported_context(raw: str) -> Option<ReportedContext> {
+    let parsed = context_parse_reported(raw) catch {
+        std.json.Bad { .. } => .None
+    }
+    parsed
+}
+
+/// Typed check: a reported used-token count (including zero) or a non-empty
+/// breakdown makes usage reportable. A max-only object is not reportable.
+pub fn has_reported_context(usage: Option<ReportedContext>) -> bool {
+    let .Some(value) = usage else { return false }
+    value.used_tokens.is_some() || !value.breakdown.is_empty()
+}
+
+/// JSON form of the reportable check used by thread surfaces.
+pub fn has_context_data(raw: str) -> bool {
+    if raw.trim_view().is_empty() {return false}
+    let result = context_has_reported_json(raw) catch { std.json.Bad { .. } => false }
+    result
+}
+
+priv fn context_has_reported_json(raw: str) -> bool fails { std.json.Bad } {
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return false }
+    if root.get_field("usedTokens")? is .Some(_) { return true }
+    if root.opt_field("breakdown")? is .Some(list) && list.kind()? is .Array {
+        let items = list
+        if items.next_elem()? is .Some(_) { return true }
+    }
+    false
+}
+
+/// Read thread inputs from the raw thread JSON projection.
+pub fn context_source(raw: str) -> ContextSource {
+    let parsed = context_parse_usage_thread(raw) catch {
+        std.json.Bad { .. } => .None
+    }
+    parsed ?? ContextSource {}
+}
+
+priv fn context_parse_usage_thread(raw: str) -> Option<ContextSource> fails { std.json.Bad } {
+    if raw.trim_view().is_empty() {return .None}
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return .None }
+    let out = ContextSource {}
+    out.presentation = root.opt_str("presentationMode")?
+    out.config = protocol.field_json(root, "config")?
+    if root.opt_field("sessionRef")? is .Some(reference) && reference.kind()? is .Object {
+        out.session_provider_id = reference.opt_str("providerSessionId")?
+    }
+    .Some(move out)
+}
+
+/// Resolve the context summary from structured thread inputs and raw agent and
+/// reported-usage JSON. Reported max wins over the selected context intent.
+pub fn context_summary(
+    thread: ContextSource,
+    agent_json: str,
+    reported_json: str,
+    catalog: Catalog,
+) -> ContextUsageSummary {
+    let reported = reported_context(reported_json)
+    let used_tokens: Option<u64> = .None
+    let reported_max: Option<u64> = .None
+    let reported_breakdown: Vec<ContextBreakdownEntry> = []
+    if reported is .Some(usage) {
+        used_tokens = usage.used_tokens
+        reported_max = usage.max_tokens
+        reported_breakdown = usage.breakdown.clone()
+    }
+    let max_tokens: Option<u64> = if reported_max.is_some() {reported_max} else {
+        context_configured_limit(thread,agent_json) catch {std.json.Bad {..}=>.None}
+    }
+    let percent: Option<u64> = .None
+    let remaining: Option<u64> = .None
+    if used_tokens is .Some(used) && max_tokens is .Some(maximum) {
+        remaining = .Some(maximum.saturating_sub(used))
+        if maximum > 0u64 {
+            let ratio = (used.to_f64() / maximum.to_f64()) * 100.0
+            let clamped = std.num.min(100.0, std.f64.floor(ratio + 0.5))
+            percent = .Some(clamped.to_u64())
+        }
+    }
+    let breakdown = reported_breakdown
+    if breakdown.is_empty() && used_tokens is .Some(used) {
+        breakdown.push(ContextBreakdownEntry {
+            id: "used",
+            label: catalog.text("Used").to_owned(),
+            tokens: used,
+        })
+    }
+    let unknown = catalog.text("Unknown").to_owned()
+    let used_label = unknown.clone()
+    if used_tokens is .Some(value) { used_label = context_token_count(value) }
+    let max_label = unknown.clone()
+    if max_tokens is .Some(value) { max_label = context_token_count(value) }
+    let remaining_label = unknown
+    if remaining is .Some(value) { remaining_label = context_token_count(value) }
+    let percent_label = catalog.text("Context").to_owned()
+    if percent is .Some(value) { percent_label = "${value}%" }
+    let headline = catalog.text("Context usage").to_owned()
+    if percent is .Some(value) {
+        let args: Vec<(str, str)> = [("percent", "${value}")]
+        headline = profile_render(catalog, "{percent}% full", args)
+    } else if max_tokens is .Some(_) {
+        let args: Vec<(str, str)> = [("maxLabel", max_label.clone())]
+        headline = profile_render(catalog, "{maxLabel} context", args)
+    }
+    let detail = catalog.text("Provider has not reported token usage.").to_owned()
+    if max_tokens is .Some(_) {
+        let args: Vec<(str, str)> = [
+            ("usedLabel", used_label.clone()),
+            ("maxLabel", max_label.clone()),
+        ]
+        detail = profile_render(catalog, "{usedLabel} / {maxLabel} tokens", args)
+    } else if used_tokens is .Some(_) {
+        let args: Vec<(str, str)> = [("usedLabel", used_label.clone())]
+        detail = profile_render(catalog, "{usedLabel} tokens", args)
+    }
+    ContextUsageSummary {
+        used_tokens,
+        max_tokens,
+        remaining_tokens: remaining,
+        percent,
+        breakdown,
+        used_label,
+        max_label,
+        remaining_label,
+        percent_label,
+        headline,
+        detail,
+    }
+}
+
+/// Raw thread JSON variant for store-facing callers.
+pub fn thread_context_summary(
+    thread_json: str,
+    agent_json: str,
+    reported_json: str,
+    catalog: Catalog,
+) -> ContextUsageSummary {
+    let thread = context_source(thread_json)
+    context_summary(thread, agent_json, reported_json, catalog)
+}

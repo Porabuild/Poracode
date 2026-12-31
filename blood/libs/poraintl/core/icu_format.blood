@@ -420,28 +420,33 @@ priv fn format_core(locale: [u8], pattern: [u8], args: ArgsSource, rich: bool, m
     .Some(RichResult { text_len: st.text_len, run_count: st.run_count })
 }
 
+/// Format an ICU MessageFormat pattern into a caller-provided byte buffer without allocating.
 pub fn format_icu_into(locale: [u8], pattern: [u8], args: [Arg], mut out: [u8]) -> Option<u64> {
     let ef: [FfiArg; 0] = []; let er: [RichRun; 0] = []
     let .Some(r) = format_core(locale, pattern, ArgsSource { use_ffi: false, args, ffi_args: ef, arg_pool: b"" }, false, mut out, mut er) else { return .None }
     .Some(r.text_len)
 }
 
+/// Format an ICU MessageFormat pattern using flat FFI argument records into a caller buffer.
 pub fn format_icu_ffi_into(locale: [u8], pattern: [u8], args: [FfiArg], arg_pool: [u8], mut out: [u8]) -> Option<u64> {
     let ea: [Arg; 0] = []; let er: [RichRun; 0] = []
     let .Some(r) = format_core(locale, pattern, ArgsSource { use_ffi: true, args: ea, ffi_args: args, arg_pool }, false, mut out, mut er) else { return .None }
     .Some(r.text_len)
 }
 
+/// Format an ICU pattern with rich inline tags into caller-provided text and run buffers.
 pub fn format_icu_rich_into(locale: [u8], pattern: [u8], args: [Arg], mut text_out: [u8], mut runs_out: [RichRun]) -> Option<RichResult> {
     let ef: [FfiArg; 0] = []
     format_core(locale, pattern, ArgsSource { use_ffi: false, args, ffi_args: ef, arg_pool: b"" }, true, mut text_out, mut runs_out)
 }
 
+/// Format a rich ICU pattern using flat FFI arguments into caller-provided text and run buffers.
 pub fn format_icu_rich_ffi_into(locale: [u8], pattern: [u8], args: [FfiArg], arg_pool: [u8], mut text_out: [u8], mut runs_out: [RichRun]) -> Option<RichResult> {
     let ea: [Arg; 0] = []
     format_core(locale, pattern, ArgsSource { use_ffi: true, args: ea, ffi_args: args, arg_pool }, true, mut text_out, mut runs_out)
 }
 
+/// Format an ICU MessageFormat pattern and return the formatted string.
 pub fn format_icu(locale: str, pattern: str, args: [Arg]) -> Option<str> {
     let ef: [FfiArg; 0] = []; let er: [RichRun; 0] = []
     let src = ArgsSource { use_ffi: false, args, ffi_args: ef, arg_pool: b"" }

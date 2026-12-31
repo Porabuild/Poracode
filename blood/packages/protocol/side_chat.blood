@@ -1,0 +1,97 @@
+/// Side chat payloads, private context snapshots and composer routing.
+/// Every helper here is data-only: transport and window ownership live in state.
+namespace protocol
+
+pub const SIDE_CHAT_BTW: str = "btw"
+pub const SIDE_CHAT_COMMAND_LABEL: str = "Ask a question in a separate side chat"
+pub const SIDE_CHAT_SNAPSHOT_MAX: u64 = 50000
+pub const SIDE_CHAT_ROW_MAX: u64 = 6000
+pub const SIDE_CHAT_PAGE_MAX: u64 = 100
+pub const SIDE_CHAT_LIMIT: u64 = 500
+pub const SIDE_CHAT_READS: str = "bounded-v1"
+pub const SIDE_CHAT_WIRE_MAX: u64 = 33554432
+pub const SIDE_CHAT_DECODE_MAX: u64 = 67108864
+pub const SIDE_CHAT_CONTEXT_GAP: str = "[earlier turns omitted]\n\n"
+pub const SIDE_CHAT_CONTEXT_GAP_TEXT: str = "[earlier turns omitted]"
+pub const SIDE_CHAT_CONTEXT_HEADER: str = "Current snapshot of the parent conversation, oldest turn first. This replaces earlier parent snapshots and is background for the current side question. Bounded tool output is included; omissions are marked.\n\n"
+pub const SIDE_CHAT_OMIT_MARKER: str = "\n\n[intermediate conversation context omitted]\n\n"
+
+priv fn side_chat_nonwhite(c: u32) -> bool { !js_space(c) }
+
+priv fn side_chat_has_nonwhite(text: str) -> bool {
+    for cp in text.chars() { if side_chat_nonwhite(cp) { return true } }
+    false
+}
+
+priv fn side_chat_slice_units(text: str, start: u64, end: u64) -> str {
+    let total = utf16_len(text)
+    let from = std.num.min(start, total)
+    let to = std.num.min(end, total)
+    if to <= from { return "" }
+    let a = byte_offset(text, from) ?? text.len()
+    let b = byte_offset(text, to) ?? text.len()
+    if b <= a { return "" }
+    text[a..b].clone()
+}
+
+pub fn side_chat_slice_head(text: str, max: u64) -> str {
+    if utf16_len(text) <= max { return text.clone() }
+    side_chat_slice_units(text, 0, max)
+}
+
+pub fn side_chat_slice_tail(text: str, max: u64) -> str {
+    let total = utf16_len(text)
+    if total <= max { return text.clone() }
+    side_chat_slice_units(text, total - max, total)
+}
+
+// ---- slash command routing ----
+
+pub struct SideChatSlashCommand {
+    pub id: str
+    pub label: str
+}
+
+pub fn side_chat_commands(base: Vec<SideChatSlashCommand>, presentation: str, supports: bool) -> Vec<SideChatSlashCommand> {
+    let result: Vec<SideChatSlashCommand> = []
+    if presentation == "gui" && supports {
+        result.push(SideChatSlashCommand { id: SIDE_CHAT_BTW.clone(), label: SIDE_CHAT_COMMAND_LABEL.clone() })
+    }
+    for item in base {
+        if presentation == "gui" && supports && std.text.lower(item.id) == SIDE_CHAT_BTW { continue }
+        result.push(item.clone())
+    }
+    move result
+}
+
+/// Byte offset after the leading whitespace and `/btw` command token, or none
+/// when the text does not begin with the reserved command.
+priv fn side_chat_prefix_end(text: str) -> Option<u64> {
+    let at = 0u64
+    while at < text.len() {
+        let decoded = std.text.decode_char(text, at)
+        if !js_space(decoded.c) { break }
+        at += decoded.len
+    }
+    if at + 4 > text.len() { return .None }
+    if text.byte(at) != 47 { return .None }
+    let b = std.text.ascii_lower(text.byte(at + 1))
+    let t = std.text.ascii_lower(text.byte(at + 2))
+    let w = std.text.ascii_lower(text.byte(at + 3))
+    if b != 98 || t != 116 || w != 119 { return .None }
+    let end = at + 4
+    if end == text.len() { return .Some(end) }
+    let next = std.text.decode_char(text, end)
+    if !js_space(next.c) { return .None }
+    let after = end + next.len
+    .Some(after)
+}
+
+/// Returns the trimmed prompt after `/btw`, including an empty prompt for a
+/// bare command. Terminal surfaces never intercept input.
+pub fn side_chat_command_prompt(input: str, presentation: str, supports: bool) -> Option<str> {
+    if presentation == "terminal" { return .None }
+    if presentation != "gui" || !supports { return .None }
+    let .Some(end) = side_chat_prefix_end(input) else { return .None }
+    .Some(trim_js(input[end..input.len()].clone()))
+}

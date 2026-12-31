@@ -1,0 +1,243 @@
+namespace protocol
+
+priv struct McnModelEntry {
+    id: str
+    raw: str
+}
+
+priv struct McnPair {
+    key: str
+    value: str
+}
+
+priv struct McnBracketParams {
+    reasoning: Option<str> = .None
+    effort: Option<str> = .None
+    context: Option<str> = .None
+    fast: Option<str> = .None
+    thinking: Option<str> = .None
+}
+
+priv struct McnParsedId {
+    base: str
+    effort: Option<str> = .None
+    context: Option<str> = .None
+    fast: bool = false
+    thinking: bool = false
+}
+
+priv fn mcn_raw_strict(row: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed } {
+    let bytes = row.raw()?
+    std.text.from_utf8_slice(bytes)?
+}
+
+priv fn mcn_raw(row: std.json.Cursor) -> str {
+    let value: Option<str> = try mcn_raw_strict(row)
+    value ?? ""
+}
+
+priv fn mcn_kind(row: std.json.Cursor) -> Option<std.json.Kind> {
+    let kind: Option<std.json.Kind> = try row.kind()
+    kind
+}
+
+priv fn mcn_entries(caps_json: str) -> Vec<McnModelEntry> {
+    let entries: Vec<McnModelEntry> = []
+    let caps = std.json.Cursor.new(caps_json)
+    if !(mcn_kind(caps) is .Some(.Object)) { return move entries }
+    let present = caps.opt_field("models") catch { std.json.Bad { .. } => return move entries }
+    let .Some(list) = present else { return move entries }
+    if !(mcn_kind(list) is .Some(.Array)) { return move entries }
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => return move entries }
+        let .Some(item) = next else { break }
+        let kind = mcn_kind(item)
+        let id = ""
+        if kind is .Some(.Str) { id = item.as_str() catch { std.json.Bad { .. } => return move entries } }
+        else if kind is .Some(.Object) { id = item.str_or("id", "") catch { std.json.Bad { .. } => return move entries } }
+        if id.is_empty() { continue }
+        entries.push(McnModelEntry { id: move id, raw: mcn_raw(item) })
+    }
+    move entries
+}
+
+priv fn mcn_has_model(caps_json: str, model: str) -> bool {
+    for entry in mcn_entries(caps_json) {
+        if entry.id == model { return true }
+    }
+    false
+}
+
+priv fn mcn_base_kind(kind: str) -> str {
+    let at = kind.find(":") ?? kind.len()
+    if at == 0 { return kind.clone() }
+    kind[0..at].clone()
+}
+
+priv fn mcn_lower_equal(left: str, right: str) -> bool {
+    std.text.lower(left) == std.text.lower(right)
+}
+
+priv fn mcn_ends_with_ci(value: str, suffix: str) -> bool {
+    if suffix.is_empty() || value.len() < suffix.len() { return false }
+    let start = value.len() - suffix.len()
+    mcn_lower_equal(value[start..value.len()], suffix)
+}
+
+priv fn mcn_strip_brackets(model: str) -> str {
+    let out = ""
+    let rest = model.clone()
+    loop {
+        let start = rest.find("[") ?? rest.len()
+        if start >= rest.len() {
+            out.push(rest)
+            break
+        }
+        let after = rest[start + 1..rest.len()].clone()
+        let close = after.find("]") ?? after.len()
+        if close >= after.len() {
+            out.push(rest)
+            break
+        }
+        out.push(rest[0..start].clone())
+        rest = after[close + 1..after.len()].clone()
+    }
+    move out
+}
+
+priv fn mcn_context_token(part: str) -> bool {
+    if part.len() < 2 { return false }
+    let last = part.byte(part.len() - 1)
+    if last != 107 && last != 109 && last != 75 && last != 77 { return false }
+    let body = part[0..part.len() - 1].clone()
+    if body.is_empty() { return false }
+    let index = 0u64
+    let digits = 0u64
+    while index < body.len() && body.byte(index) >= 48 && body.byte(index) <= 57 {
+        index += 1
+        digits += 1
+    }
+    if digits == 0 { return false }
+    if index < body.len() {
+        if body.byte(index) != 46 { return false }
+        index += 1
+        let fraction = 0u64
+        while index < body.len() && body.byte(index) >= 48 && body.byte(index) <= 57 {
+            index += 1
+            fraction += 1
+        }
+        if fraction == 0 { return false }
+    }
+    index == body.len()
+}
+
+priv fn mcn_parse_brackets(model: str) -> McnBracketParams {
+    let params = McnBracketParams {}
+    let open = model.find("[") ?? model.len()
+    if open >= model.len() { return params }
+    let after = model[open + 1..model.len()].clone()
+    let close = after.find("]") ?? after.len()
+    if close >= after.len() { return params }
+    let raw = trim_js(after[0..close].clone())
+    if raw.is_empty() { return params }
+    for part in raw.split(",") {
+        let trimmed = trim_js(part)
+        if trimmed.is_empty() { continue }
+        let eq = trimmed.find("=") ?? trimmed.len()
+        if eq >= trimmed.len() {
+            if mcn_context_token(trimmed) && params.context is .None {
+                params.context = .Some(trimmed.clone())
+            }
+            continue
+        }
+        let key = trim_js(trimmed[0..eq].clone())
+        let value = trim_js(trimmed[eq + 1..trimmed.len()].clone())
+        if key.is_empty() || value.is_empty() { continue }
+        if key == "reasoning" { params.reasoning = .Some(value.clone()) }
+        else if key == "effort" { params.effort = .Some(value.clone()) }
+        else if key == "context" { params.context = .Some(value.clone()) }
+        else if key == "fast" { params.fast = .Some(value.clone()) }
+        else if key == "thinking" { params.thinking = .Some(value.clone()) }
+    }
+    move params
+}
+
+priv fn mcn_rule_applies(rule: ModelChoiceEncodedRule, agent_kind: str, caps_json: str) -> bool {
+    if !rule.agent_kind.is_empty() && mcn_base_kind(agent_kind) == rule.agent_kind { return true }
+    if !rule.runtime_label.is_empty() {
+        let caps = std.json.Cursor.new(caps_json)
+        let label = caps.str_or("runtimeLabel", "") catch { std.json.Bad { .. } => return false }
+        if label == rule.runtime_label { return true }
+    }
+    false
+}
+
+priv fn mcn_find_encoded(spec: ModelChoiceProviderSpec, agent_kind: str, caps_json: str) -> Option<ModelChoiceEncodedRule> {
+    for rule in spec.normalize.encoded {
+        if mcn_rule_applies(rule, agent_kind, caps_json) { return .Some(rule.clone()) }
+    }
+    .None
+}
+
+priv fn mcn_match_effort_suffix(value: str, tokens: Vec<str>) -> Option<str> {
+    let best: Option<str> = .None
+    for token in tokens {
+        if token.is_empty() { continue }
+        let suffix = "-$token"
+        if suffix.len() > value.len() { continue }
+        let start = value.len() - suffix.len()
+        if !mcn_lower_equal(value[start..value.len()], suffix) { continue }
+        if best is .None { best = .Some(token.clone()) }
+        else if best is .Some(previous) && token.len() > previous.len() { best = .Some(token.clone()) }
+    }
+    move best
+}
+
+priv fn mcn_parse_encoded(model_id: str, rule: ModelChoiceEncodedRule) -> McnParsedId {
+    let params = mcn_parse_brackets(model_id)
+    let without = mcn_strip_brackets(model_id)
+    let fast_suffix = rule.fast_suffix.clone()
+    let fast_present = !fast_suffix.is_empty() && mcn_ends_with_ci(without, fast_suffix) && without.len() > fast_suffix.len()
+    let without_fast = if fast_present { without[0..without.len() - fast_suffix.len()].clone() } else { without.clone() }
+    let thinking_suffix = rule.thinking_suffix.clone()
+    let thinking_present = !thinking_suffix.is_empty() && mcn_ends_with_ci(without_fast, thinking_suffix) &&
+        without_fast.len() > thinking_suffix.len()
+    let effort_end = if thinking_present { without_fast.len() - thinking_suffix.len() } else { without_fast.len() }
+    let prefix = without_fast[0..effort_end].clone()
+    let matched_token = mcn_match_effort_suffix(prefix, rule.effort_suffixes)
+    let suffix_effort: Option<str> = .None
+    if matched_token is .Some(token) { suffix_effort = .Some(crew_policy_effort_canonical(token)) }
+    let raw_effort: Option<str> = .None
+    if params.reasoning is .Some(value) { raw_effort = .Some(value.clone()) }
+    else if params.effort is .Some(value) { raw_effort = .Some(value.clone()) }
+    else if suffix_effort is .Some(value) { raw_effort = .Some(value.clone()) }
+    let effort: Option<str> = .None
+    if raw_effort is .Some(value) { effort = .Some(crew_policy_effort_canonical(value)) }
+    let after_effort = if matched_token is .Some(token) {
+        let suffix = "-$token"
+        let cut_end = effort_end
+        let cut_start = cut_end - suffix.len()
+        let head = without_fast[0..cut_start].clone()
+        let tail = if cut_end < without_fast.len() { without_fast[cut_end..without_fast.len()].clone() } else { "" }
+        "${head}${tail}"
+    } else { without_fast.clone() }
+    let base = if thinking_present && mcn_ends_with_ci(after_effort, thinking_suffix) && after_effort.len() >= thinking_suffix.len() {
+        after_effort[0..after_effort.len() - thinking_suffix.len()].clone()
+    } else { after_effort.clone() }
+    let fast = params.fast == .Some("true") || fast_present
+    let thinking = params.thinking == .Some("true") || thinking_present
+    McnParsedId { base, effort, context: params.context, fast, thinking }
+}
+
+priv fn mcn_alias_match(alias: CrewPolicyModelAlias, agent_kind: str, model: str) -> bool {
+    if alias.model != model { return false }
+    if alias.agent_kind.is_empty() { return true }
+    alias.agent_kind == agent_kind || alias.agent_kind == mcn_base_kind(agent_kind)
+}
+
+priv fn mcn_encoded_target(rule: ModelChoiceEncodedRule, agent_kind: str, base: str) -> Option<CrewPolicyModelAlias> {
+    for alias in rule.migrations {
+        if mcn_alias_match(alias, agent_kind, base) { return .Some(alias.clone()) }
+    }
+    .None
+}

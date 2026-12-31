@@ -1,0 +1,106 @@
+namespace state
+
+/// Mirror of the renderer's shared plugin display copy. Bundled plugin packages
+/// carry English manifest text; these msgids localize their names and skills.
+pub fn skill_plugin_name(plugin_id:str) -> str {
+    match plugin_id {
+        "app-controls" => "Poracode"
+        "terminal" => "Terminal"
+        "devices" => "Devices"
+        "browser-tools" => "Browser"
+        "chrome-tools" => "Chrome"
+        "computer-use" => "Computer Use"
+        "subagent-delegation" => "Crossagents"
+        "github" => "GitHub"
+        "outlook" => "Outlook"
+        _ => ""
+    }
+}
+
+pub struct SkillCopy {
+    pub name:str = ""
+    pub description:str = ""
+}
+
+pub fn skill_plugin_copy(plugin_id:str, folder:str) -> SkillCopy {
+    match "$plugin_id:$folder" {
+        "app-controls:app-controls" => SkillCopy {
+            name:"Poracode", description:"Inspect threads and terminal panes, and drive git, pull requests, and schedules."
+        }
+        "app-controls:commit" => SkillCopy {
+            name:"Commit", description:"Commit the intended current-worktree changes with a clear subject and explanation."
+        }
+        "app-controls:create-pr" => SkillCopy {
+            name:"Create PR", description:"Publish the current worktree with a proper PR description and before/after UI screenshots."
+        }
+        "app-controls:finalize" => SkillCopy {
+            name:"Finalize", description:"Review, manually test, fix, commit, push, create a PR, and merge after checks pass."
+        }
+        "terminal:terminal-inspection" => SkillCopy {
+            name:"Terminal", description:"Read the Terminal panel attached to this worktree and report the evidence."
+        }
+        "devices:device-control" => SkillCopy {
+            name:"Devices", description:"Open, inspect, and control iOS Simulators (including foldable iPhone Duo) and Android Emulators in the panel."
+        }
+        "browser-tools:browser-control" => SkillCopy {
+            name:"Browser Control", description:"Navigate, inspect, and test pages with the in-app Browser MCP."
+        }
+        "chrome-tools:chrome-control" => SkillCopy {
+            name:"Chrome Control", description:"Use Chrome safely when a task needs an existing browser session."
+        }
+        "computer-use:computer-use" => SkillCopy {
+            name:"Computer Use", description:"Operate desktop apps through Poracode's desktop-control tools."
+        }
+        "subagent-delegation:subagent-delegation" => SkillCopy {
+            name:"Crossagents", description:"Choose, brief, and coordinate subagents for parallel work."
+        }
+        "subagent-delegation:parallel-review" => SkillCopy {
+            name:"Parallel Review", description:"Run independent reviews across several agents and reconcile them into one verified verdict."
+        }
+        "browser-tools:web-app-verification" => SkillCopy {
+            name:"Web App Verification", description:"Exercise a web flow in the in-app browser and collect visual, console, and network evidence."
+        }
+        "chrome-tools:signed-in-research" => SkillCopy {
+            name:"Signed-in Research", description:"Read pages that need the user's own Chrome login, without touching the rest of their session."
+        }
+        "computer-use:desktop-app-testing" => SkillCopy {
+            name:"Desktop App Testing", description:"Walk a native app through a flow and verify each step from the window itself."
+        }
+        "github:github" => SkillCopy {
+            name:"GitHub", description:"Inspect PRs, issues, CI, and publish flows."
+        }
+        "github:review-follow-up" => SkillCopy {
+            name:"Review Follow-up", description:"Address actionable PR feedback."
+        }
+        "github:ci-debug" => SkillCopy {
+            name:"CI Debug", description:"Debug failing GitHub Actions checks."
+        }
+        "github:publish-changes" => SkillCopy {
+            name:"Publish Changes", description:"Commit, push, and open a PR."
+        }
+        "outlook:outlook-email" => SkillCopy {
+            name:"Outlook Email", description:"Triage inboxes, summarize threads, and draft replies."
+        }
+        "outlook:outlook-calendar" => SkillCopy {
+            name:"Outlook Calendar", description:"Read your schedule, find times, and manage events."
+        }
+        "outlook:meeting-prep" => SkillCopy {
+            name:"Meeting Prep", description:"Assemble the event, attendees, and mail thread behind an upcoming meeting."
+        }
+        _ => SkillCopy {}
+    }
+}
+
+pub const SKILL_GLOBAL_ID:str = "user"
+pub const SKILL_PROJECT_PREFIX:str = "project:"
+pub const SKILL_WSL_PREFIX:str = "wsl:"
+pub const SKILL_HOME_ID:str = "__lightcode_home__"
+
+pub struct SkillTarget {
+    pub id:str = "user"
+    pub scope:str = "global"
+    pub project_id:str = ""
+    pub project_name:str = ""
+    pub location:str = ""
+    pub wsl:str = ""
+}

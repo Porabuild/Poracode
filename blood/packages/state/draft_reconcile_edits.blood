@@ -1,0 +1,197 @@
+namespace state
+
+/// Save draft content locally and schedule its 250 ms autosave. Unchanged
+/// content keeps the existing checkpoint identity and revision.
+pub fn draft_reconcile_save(mut window: DraftReconcileWindow, kind: str, owner_id: str,
+    content: protocol.DraftDeliveryContent, storage: Vec<DraftReconcileStorageEntry>,
+    journals: Vec<DraftReconcileJournal>) {
+    let index = dr_build_journal_index(journals)
+    let entries = dr_journal_entries(index, kind, owner_id)
+    dr_save_record(mut window, kind, owner_id, content, storage, entries)
+}
+
+/// Capture the exact submitted revision synchronously, before any awaited
+/// storage transaction. The adapter flushes the captured scope afterwards and
+/// delivers this result when that flush settles.
+pub fn draft_reconcile_checkpoint(mut window: DraftReconcileWindow, kind: str, owner_id: str,
+    content: protocol.DraftDeliveryContent, storage: Vec<DraftReconcileStorageEntry>,
+    journals: Vec<DraftReconcileJournal>) -> DraftReconcileCheckpointResult {
+    let index = dr_build_journal_index(journals)
+    let entries = dr_journal_entries(index, kind, owner_id)
+    dr_save_record(mut window, kind, owner_id, content, storage, entries)
+    let captured = dr_read_record(mut window, kind, owner_id, storage, entries)
+    match captured {
+        .Some(checkpoint) => DraftReconcileCheckpointResult {
+            ok: true,
+            checkpoint: move checkpoint
+        },
+        .None => DraftReconcileCheckpointResult {
+            ok: false,
+            failure: dr_failure(DRAFT_RECONCILE_CODE_SAVE_FAILED,
+                DRAFT_RECONCILE_MSG_SAVE_FAILED)
+        }
+    }
+}
+
+/// Load all drafts of one kind, indexing close journals once for the bulk scan.
+/// Exact-base journals and released v1 legacy payloads are adopted safely;
+/// future or malformed records are preserved and omitted.
+pub fn draft_reconcile_load(mut window: DraftReconcileWindow, kind: str,
+    storage: Vec<DraftReconcileStorageEntry>, journals: Vec<DraftReconcileJournal>)
+    -> Vec<DraftReconcileLoaded> {
+    let index = dr_build_journal_index(journals)
+    let ids: Vec<str> = []
+    for entry in storage {
+        if (entry.role == .Record || entry.role == .Legacy) && entry.draft_kind == kind &&
+            !ids.contains(entry.owner_id) {
+            ids.push(entry.owner_id.clone())
+        }
+    }
+    for pending in window.pending {
+        if pending.kind == kind && !ids.contains(pending.owner_id) {
+            ids.push(pending.owner_id.clone())
+        }
+    }
+    for entry in journals {
+        if entry.name_valid && entry.draft_kind == kind && !ids.contains(entry.owner_id) {
+            ids.push(entry.owner_id.clone())
+        }
+    }
+    let out: Vec<DraftReconcileLoaded> = []
+    for owner_id in ids {
+        let entries = dr_journal_entries(index, kind, owner_id)
+        let record = dr_read_record(mut window, kind, owner_id, storage, entries)
+        match record {
+            .Some(checkpoint) => out.push(DraftReconcileLoaded {
+                owner_id: owner_id.clone(),
+                content: checkpoint.content.clone()
+            }),
+            .None => ()
+        }
+    }
+    move out
+}
+
+/// Current durable selection JSON for one draft, if it has one.
+pub fn draft_reconcile_selection(mut window: DraftReconcileWindow, kind: str, owner_id: str,
+    storage: Vec<DraftReconcileStorageEntry>, journals: Vec<DraftReconcileJournal>)
+    -> Option<str> {
+    let index = dr_build_journal_index(journals)
+    let entries = dr_journal_entries(index, kind, owner_id)
+    match dr_read_record(mut window, kind, owner_id, storage, entries) {
+        .Some(checkpoint) => {
+            if checkpoint.has_selection { return .Some(checkpoint.selection_json.clone()) }
+            .None
+        }
+        .None => .None
+    }
+}
+
+/// Persist one validated selection envelope, preserving draft content and
+/// legacy metadata while advancing the revision.
+pub fn draft_reconcile_save_selection(mut window: DraftReconcileWindow, kind: str,
+    owner_id: str, selection_json: str, storage: Vec<DraftReconcileStorageEntry>,
+    journals: Vec<DraftReconcileJournal>) -> bool {
+    if !protocol.draft_reconcile_selection_valid(selection_json) { return false }
+    let index = dr_build_journal_index(journals)
+    let entries = dr_journal_entries(index, kind, owner_id)
+    let previous = dr_read_record(mut window, kind, owner_id, storage, entries)
+    if !dr_observed_has(window, kind, owner_id) {
+        let raw = dr_storage_get(storage, .Record, kind, owner_id)
+        let present = raw.is_some()
+        let value = raw.clone() ?? ""
+        dr_observed_set(mut window, kind, owner_id, present, value)
+    }
+    let has_previous = previous.is_some()
+    let previous_checkpoint = previous.clone() ?? DraftDeliveryCheckpoint {}
+    if has_previous && previous_checkpoint.has_selection &&
+        previous_checkpoint.selection_json == selection_json {
+        return false
+    }
+    let checkpoint = DraftDeliveryCheckpoint {
+        format_version: protocol.DRAFT_RECONCILE_RECORD_FORMAT_VERSION,
+        draft_id: if has_previous {
+            previous_checkpoint.draft_id.clone()
+        } else {
+            dr_new_id(mut window, "draft")
+        },
+        revision: if has_previous { previous_checkpoint.revision + 1 } else { 1 },
+        content: previous_checkpoint.content.clone(),
+        kind: kind.clone(),
+        owner_id: owner_id.clone(),
+        has_selection: true,
+        selection_json: selection_json.clone(),
+        has_legacy_fingerprint: previous_checkpoint.has_legacy_fingerprint,
+        legacy_fingerprint: previous_checkpoint.legacy_fingerprint.clone()
+    }
+    dr_cache_set(mut window, kind, owner_id, false, checkpoint)
+    dr_pending_set(mut window, kind, owner_id, false, checkpoint)
+    dr_schedule(mut window)
+    true
+}
+
+/// Queue removal of one draft. A draft with a saved selection keeps an empty
+/// content record (unless explicitly discarded) so the selection survives.
+pub fn draft_reconcile_remove(mut window: DraftReconcileWindow, kind: str, owner_id: str,
+    discard_selection: bool, storage: Vec<DraftReconcileStorageEntry>,
+    journals: Vec<DraftReconcileJournal>) {
+    let index = dr_build_journal_index(journals)
+    let entries = dr_journal_entries(index, kind, owner_id)
+    let previous = dr_read_record(mut window, kind, owner_id, storage, entries)
+    if previous is .Some(stored) && stored.has_selection && !discard_selection {
+        dr_save_record(mut window, kind, owner_id, protocol.DraftDeliveryContent {}, storage, entries)
+        return
+    }
+    if !dr_observed_has(window, kind, owner_id) {
+        let raw = dr_storage_get(storage, .Record, kind, owner_id)
+        let present = raw.is_some()
+        let value = raw.clone() ?? ""
+        dr_observed_set(mut window, kind, owner_id, present, value)
+    }
+    dr_pending_set(mut window, kind, owner_id, true, DraftDeliveryCheckpoint {})
+    dr_cache_set(mut window, kind, owner_id, true, DraftDeliveryCheckpoint {})
+    dr_moved_delete(mut window, kind, owner_id)
+    dr_schedule(mut window)
+}
+
+/// Forget this window's cached and pending view of one draft so a later read
+/// and write start from the other window's durable record.
+pub fn draft_reconcile_refresh(mut window: DraftReconcileWindow, kind: str, owner_id: str) {
+    dr_pending_delete(mut window, kind, owner_id)
+    dr_cache_delete(mut window, kind, owner_id)
+    dr_observed_delete(mut window, kind, owner_id)
+    dr_legacy_observed_delete(mut window, kind, owner_id)
+}
+
+/// Transfer durable draft identity to a new scope with the next revision.
+pub fn draft_reconcile_transfer_identity(mut window: DraftReconcileWindow, kind: str,
+    from_owner: str, to_owner: str, storage: Vec<DraftReconcileStorageEntry>,
+    journals: Vec<DraftReconcileJournal>) {
+    let index = dr_build_journal_index(journals)
+    let entries = dr_journal_entries(index, kind, from_owner)
+    match dr_read_record(mut window, kind, from_owner, storage, entries) {
+        .Some(source) => window.moved.push(DrMovedIdentity {
+            kind: kind.clone(),
+            owner_id: to_owner.clone(),
+            draft_id: source.draft_id.clone(),
+            revision: source.revision + 1
+        }),
+        .None => ()
+    }
+}
+
+/// Apply a cross-window storage removal event. A cached exact observation is
+/// forgotten only when no local edit is pending; otherwise the write fence
+/// remains anchored to the earlier base.
+pub fn draft_reconcile_storage_removed(mut window: DraftReconcileWindow, kind: str,
+    owner_id: str, old_value: str) -> bool {
+    if dr_find_pending(window, kind, owner_id).is_some() { return false }
+    let observed = dr_observed_get(window, kind, owner_id)
+    if observed.is_none() { return false }
+    let observed_value = observed.clone() ?? ""
+    if observed_value != old_value { return false }
+    dr_cache_delete(mut window, kind, owner_id)
+    dr_observed_set(mut window, kind, owner_id, false, "")
+    dr_legacy_observed_delete(mut window, kind, owner_id)
+    true
+}

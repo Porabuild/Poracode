@@ -1,0 +1,82 @@
+namespace ui_app
+
+test "the virtual row control preserves both diff sides and queues an annotation on the changed line" {
+    let model=provide {std.sys.Host} {commented_patch(.Desktop,false)?}
+    model.git.repo.snapshot.status.unstaged[0].path="f.txt"
+    let text="--- a/f.txt\n+++ b/f.txt\n@@ -1,150 +1,150 @@\n"
+    for i in 1..151u64 {
+        if i==15 {text.push("-line 15\n+line fifteen\n")}
+        else {text.push(" line $i\n")}
+    }
+    model.git.repo.patch=state.Patch.parse("f.txt",false,move text)?
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    h.redraw()
+    let root="surface/workspace/git/review/files/changes/#0/patch"
+    assert h.speak("$root/window/#14/line/source/label").contains("-line 15")
+    assert h.speak("$root/window/#15/line/source/label").contains("+line fifteen")
+    let target="$root/window/#15/notes/new/action"
+    assert h.speak(target).contains("Leave a comment")
+    assert h.click(target)
+    h.redraw()
+    let .Some(frame)=h.find("$root/window") else {assert false;return}
+    let .Some(line)=h.find("$root/window/#15") else {assert false;return}
+    let .Some(panel)=h.find("$root/window/annotation/#1") else {assert false;return}
+    assert line.y+line.h==panel.y && panel.y+panel.h<=frame.y+frame.h
+    fill_comment(mut h,"$root/window/annotation/#1","please rename")
+    assert h.click("$root/window/annotation/#1/actions/submit/action")
+    h.redraw()
+    assert h.model.composer.current.files.notes.len()==1
+    let note=h.model.composer.current.files.notes[0].note
+    assert note.path=="f.txt" && note.line_number==15 && note.side=="new" && !note.staged
+    assert note.kind=="diff_comment" && note.body=="please rename"
+    assert h.model.connection.take().is_none()
+}
+
+test "an uploaded attachment and note share one acknowledgement and never clear a later queued comment" {
+    let model=provide {std.sys.Host} {attachment_editor(.Browser)?}
+    let .Some(a)=protocol.review_note("main.c",5,"old",false,"explain") else {assert false;return}
+    let .Some(b)=protocol.review_note("main.c",5,"new",false,"next") else {assert false;return}
+    let grant=model.request_files(false)
+    assert model.attach(grant,state.LocalFile {handle:3,name:"doc.pdf",mime:"application/pdf",size:77})
+    assert model.composer.current.files.append_note(move a)
+    model.send()
+    let .Some(file)=model.connection.take() else {assert false;return}
+    assert file.operation=="attachment-upload" && model.media.transfer.busy()
+    model.composer.inbox.enqueue("thread-fixture-001",[move b])
+    assert model.connection.accept(file,200,r#"{"path":"/owned/one.pdf"}"#,"")
+    model.reconcile()
+    let .Some(sent)=model.connection.take() else {assert false;return}
+    assert sent.operation=="thread-send"
+    let parts=protocol.segments(std.json.Cursor.new(sent.body))?
+    assert parts.len()==2 && parts[0].kind=="attachment" && parts[0].text=="/owned/one.pdf"
+    assert parts[1].kind=="diff_comment" && parts[1].text=="explain"
+    assert model.composer.inbox.contains("thread-fixture-001")
+    assert model.connection.accept(sent,200,r#"{"ok":true}"#,"")
+    model.reconcile()
+    assert model.composer.inbox.empty() && model.composer.current.files.notes.len()==1
+    assert model.composer.current.files.notes[0].note.body=="next"
+    assert model.composer.current.files.files.is_empty() && model.media.pending()==26 && model.media.pending()==0
+    assert model.can_submit() && model.connection.take().is_none()
+}
+
+test "an editor from a prior host or changed patch cannot place a note in another draft" {
+    let model=provide {std.sys.Host} {commented_patch(.Desktop,false)?}
+    let rev=model.git.repo.revision
+    let version=model.git.repo.patch.doc.revision
+    let epoch=model.connection.epoch
+    model.review_action(.Open {epoch:epoch+1,revision:rev,version,index:4,side:.Additions})
+    assert !model.git.note.active
+    model.review_action(.Open {epoch,revision:rev,version,index:4,side:.Additions})
+    assert model.git.note.active
+    model.git.note.doc=poraui.TextAreaState.new("not for a different version")
+    model.git.repo.revision+=1
+    model.review_action(.Submit(1))
+    assert model.composer.inbox.empty() && model.composer.current.files.empty()
+    model.git.repo.revision=rev
+    model.connection.epoch+=1
+    model.review_action(.Submit(1))
+    assert model.composer.inbox.empty() && model.composer.current.files.empty()
+    model.connection.host_id="another-host"
+    model.reconcile()
+    assert !model.git.note.active && model.composer.inbox.empty() && model.composer.current.files.empty()
+}

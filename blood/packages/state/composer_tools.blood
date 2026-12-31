@@ -1,0 +1,150 @@
+namespace state
+
+/// Modes belong to the selected runtime, including when a previously
+/// chosen model disappeared from the new-thread picker.
+pub fn Connection.can_plan(c:Connection,choice:Selection) -> bool {
+    let .Some(surface)=c.controls(choice) else {return false}
+    surface.modes.contains("plan") && (surface.modes.any {mode=>mode!="plan"})
+}
+
+pub fn Connection.toggle_plan(c:Connection,mut choice:Selection) -> bool {
+    if !c.can_plan(choice) || c.sending || c.phase!=.Live {return false}
+    let .Some(surface)=c.controls(choice) else {return false}
+    let next=if choice.mode=="plan" {
+        let .Some(index)=surface.modes.find_index {entry=>entry!="plan"} else {return false}
+        surface.modes[index].clone()
+    } else {"plan"}
+    choice.mode=move next
+    choice.edits=choice.edits|EDIT_MODE
+    true
+}
+
+@derive(Copy,Eq)
+pub enum AddPane { Root, Memory, Plugins, Servers }
+
+pub struct ComposerTool {
+    pub id:str
+    pub name:str
+    pub enabled:bool
+    pub project:bool=false
+}
+
+pub struct ToolMenu {
+    pub pane:AddPane = .Root
+    pub available:bool=false
+    pub side_chat:bool=false
+    pub active:bool=false
+    pub project_settings:bool=true
+    pub owner:bool=false
+    pub generation:u64=0
+    pub host:str=""
+    pub epoch:u64=0
+    pub project:str=""
+    pub thread:str=""
+    pub model:u64=0
+    pub plugins:Vec<ComposerTool> = []
+    pub server_revision:u64=0
+    pub servers:Vec<ComposerTool> = []
+    pub plugins_badge:str=""
+    pub servers_badge:str=""
+    pub attach:str=""
+    pub learning:ThreadLearning=ThreadLearning {}
+}
+
+priv fn option_count(items:Vec<ComposerTool>) -> str {
+    let n=0u64
+    for item in items {if item.enabled {n+=1}}
+    if n==0 {""} else {"$n"}
+}
+
+pub fn ToolMenu.bind(mut m:ToolMenu,c:Connection,choice:Selection,project:str,thread:str,managed:bool,locale:Catalog) {
+    if m.epoch!=c.epoch || m.host!=c.host_id || m.project!=project || m.thread!=thread {
+        m=ToolMenu {project_settings:m.project_settings,epoch:c.epoch,host:c.host_id.clone(),generation:m.generation+1,thread:thread.clone(),
+            project:project.clone(),learning:ThreadLearning {serial:m.learning.serial+1}}
+    }
+    m.learning.bind(c,managed,thread,locale)
+    m.active=!thread.is_empty()
+    m.available=c.permits("attachment-upload")
+    let file=locale.text("File")
+    let hint=locale.text("Attach")
+    m.attach="$file $hint"
+    m.plugins.clear()
+    if m.model!=c.model_revision {m.generation+=1}
+    m.model=c.model_revision
+    m.owner=false
+    let .Some(surface)=c.controls(choice) else {m.plugins_badge="";return}
+    let rules=protocol.ToolRules.read(surface.raw,surface.presentation)??protocol.ToolRules {}
+    m.owner=rules.settings
+    let current=""
+    if m.active {
+        for row in c.workspace.threads {
+            if row.id==thread { current=row.config.clone();break }
+        }
+    }
+    let kind=project_kind(c,project)
+    let options=std.json.Cursor.new(c.settings)
+    for (id,key,title) in protocol.built_in_tools() {
+        if kind=="wsl" && (id=="chrome" || id=="computer-use") {continue}
+        let enabled=if m.active {
+            std.json.Cursor.new(current).bool_or(key,false)??false
+        } else if rules.settings {
+            m.project_settings && protocol.bound_flag(options,choice.provider,key,surface.raw)
+        } else {
+            protocol.map_flag(options,"enabledMcpServers",id)
+        }
+        if m.active {
+            if !enabled {continue}
+        } else if protocol.map_flag(options,"disabledBuiltInMcpServers",id) ||
+            (rules.settings && !enabled) || (!rules.settings && !rules.available) { continue }
+        m.plugins.push(ComposerTool {id:id.clone(),name:locale.text(title).to_owned(),enabled})
+    }
+    m.plugins_badge=option_count(m.plugins)
+}
+
+priv fn project_kind(c:Connection,project:str) -> str {
+    for row in c.workspace.projects {
+        if row.id==project {return std.json.Cursor.new(row.location).str_or("kind","")??""}
+    }
+    ""
+}
+
+pub fn ToolMenu.toggle(mut m:ToolMenu,mut c:Connection,mut preferences:Preferences,index:u64,generation:u64) -> bool {
+    if m.active || m.owner || m.pane!=.Plugins || generation!=m.generation || index>=m.plugins.len() ||
+        c.epoch!=m.epoch || c.host_id!=m.host || c.model_revision!=m.model {return false}
+    let item=m.plugins[index]
+    let settings=std.json.Cursor.new(c.settings)
+    let previous=protocol.field_json(settings,"enabledMcpServers")??""
+    if previous.is_empty() || protocol.map_flag(settings,"disabledBuiltInMcpServers",item.id) ||
+        protocol.map_flag(settings,"enabledMcpServers",item.id)!=item.enabled {return false}
+    let flag=!item.enabled
+    let patch:Option<str> = try merge(previous,"{${std.json.encode(item.id)}:$flag}")
+    let .Some(next)=patch else {return false}
+    preferences.start(mut c,"enabledMcpServers",next)
+}
+
+/// Replace saved flags before applying a host-bound snapshot so an old
+/// enabled default cannot be restored by a handoff or a new selection.
+priv fn launch_tools(saved:str,flags:str) -> str fails {protocol.Rejection,std.json.Bad} {
+    if saved.is_empty() {return flags.clone()}
+    let row=std.json.Cursor.new(saved)
+    let rest="{"
+    while row.next_field()? is .Some(field) {
+        let key=field.key_str()?
+        if key=="browserMcp" || key=="crossagentMcp" || key=="chromeMcp" || key=="computerUse" {continue}
+        if rest.len()>1 {rest.push(",")}
+        rest.push(std.json.encode(key))
+        rest.push(":")
+        rest.push(std.text.from_utf8_slice(field.value.raw()?)??"")
+    }
+    rest.push("}")
+    merge(rest,flags)?
+}
+
+priv fn tools_for(c:Connection,d:Draft,caps:str) -> str fails {protocol.Rejection,std.json.Bad} {
+    let input=protocol.LaunchTools {
+        capabilities:caps.clone(),presentation:d.presentation.clone()
+        wsl:project_kind(c,d.project)=="wsl"
+        settings:c.settings.clone(),mentions:d.mentions.clone()
+    }
+    launch_tools(d.saved,input.resolve()?)?
+}

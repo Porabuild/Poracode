@@ -1,0 +1,155 @@
+namespace shell_desktop
+
+priv fn launch() -> u8
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks, ManagedStdin }
+    fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, transport_native.Failure } {
+    let args = std.os.args()
+    let platform = host_platform()
+    if has_hello_flag(args) {
+        return run_hello(platform)?
+    }
+    let managed_config: Option<ManagedDesktopConfig> = if has_managed_desktop_flag(args) {
+        .Some(parse_managed_desktop_args(
+            args,
+            std.sys.Env.var("PORACODE_HOST_OWNER_LEASE") ?? "",
+            std.sys.Env.var("PORACODE_BLOOD_FRONTEND_START_HIDDEN") ?? "",
+        )?)
+    } else {
+        .None
+    }
+    let options = if managed_config.is_some() {
+        poraui.capture.Options.parse([], "workspace") catch { poraui.capture.Error { .. } => fail .Install }
+    } else {
+        poraui.capture.Options.parse(args, "workspace") catch { poraui.capture.Error { .. } => fail .Install }
+    }
+    let assets = asset_dir()?
+    let model = ui_app.for_platform(.Desktop, !args.contains("light"), platform)
+    model.remote_session=options.scene=="pair" || options.scene=="remote"
+    model.media.available=true
+    model.voice.enabled=model.audio.showVoiceInputButton
+    model.terminal_prefs_configure_fonts("native","granted")
+    model.device_zone=calendar_zone()
+    model.catalog = dictionary("system")?
+    let releases=local_value(local_path(assets,"changelog.json"),8388608)
+    if !model.releases.replace(releases) { fail .Install }
+    model.releases.boot(APP_VERSION,"")
+    model.feedback_ui.app_version = APP_VERSION
+    if model.remote_session {
+        let stamp=std.num.max(0i64,std.sys.Clock.wall().ns/1000000).to_u64()
+        model.news.load("","",stamp,(stamp&4294967295).to_u32())
+    }
+    let icons = std.sys.Fs.read_regular_bounded_nofollow(local_path(assets, "artwork.json"),1048576)?.to_str()?
+    let installed:Option<ui_app.Artwork> = try ui_app.Artwork.load(icons)
+    let .Some(pack) = installed else { fail .Install }
+    model.artwork = move pack
+    let command_text = std.sys.Fs.read_regular_bounded_nofollow(local_path(assets, "provider-commands.json"), 262144)?.to_str()?
+    let parsed_commands: Option<state.CommandRegistrations> = try state.CommandRegistrations.parse(command_text)
+    let .Some(regs) = parsed_commands else { fail .Install }
+    model.set_command_registrations(move regs)
+    let tiles=std.sys.Fs.read_regular_bounded_nofollow(local_path(assets,"file-marks.pack"),8388608)?
+    if !model.install_file_marks(tiles.view_of()) {fail .Install}
+    let collectors=local_value(local_path(assets,"usage-catalog.json"),1048576)
+    let inventory:Option<Vec<state.UsageIdentity>>=try state.usage_descriptors(collectors)
+    let .Some(entries)=inventory else {fail .Install}
+    model.usage_rail.inventory=move entries
+    let path = local_path(assets, "contract.json")
+    let graph = std.sys.Fs.read_regular_bounded_nofollow(path, 4194304)?.to_str()?
+    if !model.connection.install_contract(graph) { fail .Install }
+    let nonce = [0u8; 16]
+    transport_native.random(mut nonce)?
+    model.connection.nonce = std.enc.hex_str(nonce)
+    model.mount_browser()
+    let remote=std.sync.Mutex.new<Option<transport_native.Stream>>(.None)
+    defer {release_control(move remote)}
+    if managed_config is .Some(cfg) {
+        // Delegated single-owner mode: Electron owns --own-desktop-v2 and
+        // poracode-hostd. Receive the loopback pairing link on private stdin
+        // and never spawn hostd or write owner/root manifests.
+        let boot = read_managed_bootstrap_line()?
+        let link = parse_managed_bootstrap(boot.line)?
+        model.managed = true
+        model.remote_session = false
+        apply_local_home_location(mut model, platform)
+        load_managed_profile_state(mut model, cfg)
+        if (try model.connection.start(move link, "desktop")).is_err() { fail .Bootstrap }
+        let session = ManagedSession {
+            start_hidden: cfg.start_hidden
+            remainder: move boot.remainder
+            eof: boot.eof
+        }
+        return interactive_with_session(mut model, 0, 0, managed_profile_dir(cfg), remote, .Some(move session))?
+    }
+    if options.scene == "pair" {
+        if options.offscreen() {
+            return poraui.capture.run<ui_app.Model, ui_app.Msg>("Poracode", poraui.capture.Size { width: 1440, height: 900 }, options, mut model)
+        }
+        return interactive(mut model, 0, 0,"",remote)?
+    }
+    if options.scene == "remote" {
+        // The automation and capture entry accepts one link through a private
+        // pipe. Normal interactive launches always own and bootstrap hostd.
+        let data = std.sys.Stdio.read_all_bytes(16384)?
+        let link = protocol.parse_pairing(data.to_str()?)?
+        if (try model.connection.start(move link, "desktop")).is_err() { fail .Bootstrap }
+        return run_workspace(mut model, 0, 0,"",remote)?
+    }
+    let paths = Paths.local()?
+    let ownership_path = local_path(paths.root, "side-chat-ownership.json")
+    let ownership_valid = match try side_chat_ownership_load(ownership_path) {
+        .Ok(_) => true
+        .Err(.InvalidSchema) => {
+            std.sys.Stdio.eprintln("[poracode] refusing corrupt side-chat ownership file at $ownership_path")
+            false
+        }
+        .Err(.IoFailed) => false
+    }
+    if !ownership_valid && std.sys.Fs.exists(ownership_path)? {
+        std.sys.Stdio.eprintln("[poracode] side-chat ownership file could not be loaded")
+    }
+    model.managed = true
+    apply_local_home_location(mut model, platform)
+    serve(mut model, paths)?
+}
+
+priv fn refused(message: str) -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    if !is_broken_pipe_error("", message) {
+        let interactive = should_show_startup_failure_dialog(
+            std.sys.Env.var("PORACODE_STARTUP_FAILURE_MODE") ?? "",
+            std.sys.Env.var("CI") ?? "",
+            std.sys.Env.var("PORACODE_CDP_PORT") ?? "",
+        )
+        let line = if interactive {
+            describe_startup_failure_dialog(message).message
+        } else {
+            message.clone()
+        }
+        std.sys.Stdio.eprintln(line)
+    }
+    1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Installation, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.PoolTasks, ManagedStdin } {
+        launch() catch {
+            Startup.AlreadyOwned => refused(describe_single_instance_refusal(
+                std.sys.Env.var("PORACODE_BASE_DIR") ?? "", .None, false
+            ))
+            Startup.Credentials => refused("The profile credential could not be verified.")
+            Startup.Profile => refused("The selected host profile is invalid or requires migration.")
+            Startup.Grant => refused("The host did not acknowledge the desktop control grant.")
+            Startup.Admission | Startup.Registry => refused("The host did not admit this desktop.")
+            Startup.Deadline => refused("The host did not become ready in time.")
+            Startup.IPC => refused("The desktop control channel failed.")
+            Startup.Bootstrap => refused("The host did not provide a loopback endpoint.")
+            Startup.Install => refused("The desktop installation is incomplete.")
+            std.sys.IoError { kind, .. } => refused("Desktop I/O failure ($kind).")
+            std.Malformed { .. } => refused("Invalid desktop data.")
+            std.json.Bad { .. } => refused("Host protocol error.")
+            transport_native.Failure.TLS | transport_native.Failure.PinMismatch => refused("The host certificate could not be verified.")
+            transport_native.Failure.Address | transport_native.Failure.Offline | transport_native.Failure.Timeout |
+            transport_native.Failure.Closed | transport_native.Failure.Invalid | transport_native.Failure.Limit |
+            transport_native.Failure.Random => refused("Desktop connection failed.")
+            protocol.InvalidLink { .. } => refused("Invalid host endpoint.")
+        }
+    }
+}

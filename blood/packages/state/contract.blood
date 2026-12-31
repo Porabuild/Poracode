@@ -1,0 +1,47 @@
+namespace state
+
+/// Both packaged clients install their own generated, checksum-bound contract
+/// before accepting links. A peer can never replace the local validation rules.
+pub fn Connection.install_contract(mut s: Connection, value: str) -> bool {
+    if s.phase != .Disconnected || s.epoch != 0 || s.contract.is_some() { return false }
+    let schema: Option<protocol.Schema> = try protocol.Schema.load(value)
+    if schema.is_none() { return false }
+    s.contract = move schema
+    true
+}
+
+pub fn Connection.project_command(s: Connection, operation: str, source: str) -> str fails { protocol.Rejection } {
+    if source.is_empty() { return "" }
+    if !check_runtime(s,operation,source) { fail .Version }
+    if operation == "settings-write" && s.contract.is_none() { fail .Version }
+    if s.contract is .Some(graph) {
+        if operation == "procedure-call" || operation == "thread-runtime-procedure" {
+            let payload: Option<str> = try graph.procedure_body(source)
+            let .Some(projected) = payload else { fail .Invalid }
+            return move projected
+        }
+        let name = "route.$operation.request"
+        if graph.has(name) {
+            let body: Option<str> = try graph.project(name, source)
+            let .Some(projected) = body else { fail .Invalid }
+            return move projected
+        }
+    }
+    source.clone()
+}
+
+pub fn Connection.publish_settings(mut s: Connection, op: str, data: str) fails { std.json.Bad, protocol.Rejection } {
+    let wire = if s.contract is .Some(graph) {
+        graph.project("route.$op.response", data)?
+    } else {
+        // A bare reducer can project public test or utility preferences. It
+        // must never retain unclassified adapter settings without a policy.
+        let settings = std.json.Cursor.new(data).field("settings")?
+        if settings.get_field("agentSettings")?.is_some() { fail .Version }
+        data.clone()
+    }
+    let clean = protocol.field_json(std.json.Cursor.new(wire), "settings")?
+    let previous = std.mem.replace(mut s.settings, move clean)
+    let accepted: Option<()> = try s.refresh_picker()
+    if accepted.is_none() { s.settings = move previous; fail .Invalid }
+}

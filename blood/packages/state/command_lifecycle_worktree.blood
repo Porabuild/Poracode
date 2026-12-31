@@ -1,0 +1,179 @@
+namespace state
+
+/// Pure worktree ownership, path scoping and dev-terminal cleanup shared by
+/// command acknowledgement and safe close. No filesystem, PTY or UI handle is
+/// touched here: callers execute the recorded effects.
+pub struct CommandLifecycleTerminalTab {
+    pub id: str
+    pub project: str = ""
+    pub worktree: str = ""
+    pub split_id: Option<str> = .None
+}
+
+pub struct CommandLifecycleTerminal {
+    pub is_open: bool = false
+    pub source: str = "project"
+    pub active_project: str = ""
+    pub active_worktree: str = ""
+    pub tabs: Vec<CommandLifecycleTerminalTab> = []
+    pub active_tab: str = ""
+    pub activity: Vec<str> = []
+}
+
+pub struct CommandLifecycleWorktreeGroup {
+    pub project_id: str = ""
+    pub worktree_path: str = ""
+    pub thread_ids: Vec<str> = []
+}
+
+priv fn clw_trim_trailing_slash(value: str) -> str {
+    let end = value.len()
+    while end > 0 && value.byte(end - 1) == 47 { end -= 1 }
+    if end == 0 { return "" }
+    value[0..end].clone()
+}
+
+/// Path identity used for scoped worktree checks: slash normalization and
+/// case folding only on Windows projects, matching worktree removal semantics.
+pub fn command_lifecycle_worktree_path_key(path: str, windows: bool) -> str {
+    let normalized = clw_trim_trailing_slash(path.replace("\\", "/"))
+    if windows { return std.text.ascii_lower_str(normalized) }
+    normalized
+}
+
+pub fn command_lifecycle_project_windows(c: Connection, project_id: str) -> bool {
+    for project in c.workspace.projects {
+        if project.id != project_id { continue }
+        if project.location.is_empty() { return false }
+        let row = std.json.Cursor.new(project.location)
+        let kind = row.str_or("kind", "") catch { std.json.Bad { .. } => return false }
+        return kind == "windows"
+    }
+    false
+}
+
+/// True when no other thread in the catalog names this worktree path.
+pub fn command_lifecycle_owns_worktree_alone(
+    c: Connection,
+    thread_id: str,
+    worktree_path: str,
+) -> bool {
+    if worktree_path.is_empty() { return false }
+    for row in c.workspace.threads {
+        if row.id != thread_id && row.worktree == worktree_path { return false }
+    }
+    true
+}
+
+/// All thread ids linked to one project's worktree, including archived rows,
+/// in catalog order. Path comparison respects the project host's file system.
+pub fn command_lifecycle_linked_worktree_thread_ids(
+    c: Connection,
+    project_id: str,
+    worktree_path: str,
+) -> Vec<str> {
+    let ids: Vec<str> = []
+    if worktree_path.is_empty() { return move ids }
+    let windows = command_lifecycle_project_windows(c, project_id)
+    let wanted = command_lifecycle_worktree_path_key(worktree_path, windows)
+    for row in c.workspace.threads {
+        if row.project != project_id || row.worktree.is_empty() { continue }
+        let key = command_lifecycle_worktree_path_key(row.worktree, windows)
+        if key == wanted { ids.push(row.id.clone()) }
+    }
+    move ids
+}
+
+/// Groups selected threads whose shared worktree has no unselected sibling.
+/// The group carries the first selected thread's project-scoped worktree path.
+pub fn command_lifecycle_collect_owned_worktrees(
+    c: Connection,
+    target_ids: Vec<str>,
+) -> Vec<CommandLifecycleWorktreeGroup> {
+    let groups: Vec<CommandLifecycleWorktreeGroup> = []
+    let handled: Vec<str> = []
+    for target_index in 0..target_ids.len() {
+        let target_id = target_ids[target_index].clone()
+        let target: Option<Thread> = .None
+        for row in c.workspace.threads {
+            if row.id == target_id { target = .Some(row.clone()); break }
+        }
+        let .Some(thread) = target else { continue }
+        if thread.worktree.is_empty() { continue }
+        let windows = command_lifecycle_project_windows(c, thread.project)
+        let normalized = command_lifecycle_worktree_path_key(thread.worktree, windows)
+        let key = "${thread.project}\x00$normalized"
+        if handled.contains(key.clone()) { continue }
+        let siblings = command_lifecycle_linked_worktree_thread_ids(c, thread.project, thread.worktree)
+        if siblings.is_empty() { continue }
+        let owned = for sibling_id in siblings {
+            if !target_ids.contains(sibling_id) { break false }
+        } else { true }
+        if !owned { continue }
+        handled.push(key)
+        groups.push(CommandLifecycleWorktreeGroup {
+            project_id: thread.project.clone(),
+            worktree_path: thread.worktree.clone(),
+            thread_ids: siblings,
+        })
+    }
+    move groups
+}
+
+pub fn command_lifecycle_terminal_open_worktree(
+    mut t: CommandLifecycleTerminal,
+    project_id: str,
+    worktree_path: str,
+) {
+    t.is_open = true
+    t.source = "project"
+    t.active_project = project_id.clone()
+    t.active_worktree = worktree_path.clone()
+}
+
+pub fn command_lifecycle_terminal_open_global(mut t: CommandLifecycleTerminal) {
+    t.is_open = true
+    t.source = "global"
+}
+
+pub fn command_lifecycle_terminal_hide(mut t: CommandLifecycleTerminal) {
+    t.is_open = false
+}
+
+pub fn command_lifecycle_terminal_close_panel(mut t: CommandLifecycleTerminal) {
+    t.is_open = false
+    if t.source == "project" {
+        t.active_project = ""
+        t.active_worktree = ""
+    }
+}
+
+/// Removes one worktree's tabs and split shells, drops their activity flags,
+/// and selects the last remaining tab when the active tab disappeared.
+pub fn command_lifecycle_terminal_remove_worktree(
+    mut t: CommandLifecycleTerminal,
+    worktree_path: str,
+) -> Vec<str> {
+    let removed: Vec<str> = []
+    let kept: Vec<CommandLifecycleTerminalTab> = []
+    for tab in t.tabs {
+        if tab.worktree == worktree_path {
+            removed.push(tab.id.clone())
+            if tab.split_id is .Some(split) { removed.push(split.clone()) }
+        } else {
+            kept.push(tab.clone())
+        }
+    }
+    if removed.is_empty() { return move removed }
+    t.tabs = move kept
+    if removed.contains(t.active_tab.clone()) {
+        if t.tabs.is_empty() { t.active_tab = "" }
+        else { t.active_tab = t.tabs[t.tabs.len() - 1].id.clone() }
+    }
+    let activity: Vec<str> = []
+    for id in t.activity {
+        if !removed.contains(id.clone()) { activity.push(id.clone()) }
+    }
+    t.activity = move activity
+    move removed
+}

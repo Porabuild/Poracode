@@ -1,0 +1,458 @@
+namespace kodaqr
+
+/// Draw one finder pattern with its surrounding separator cleared to light.
+priv fn scan_test_draw_finder(mut cells: Vec<u8>, side: u64, top: u64, left: u64) {
+    let r = 0u64
+    while r < 7 {
+        let c = 0u64
+        while c < 7 {
+            let border = r == 0 || r == 6 || c == 0 || c == 6
+            let center = r >= 2 && r <= 4 && c >= 2 && c <= 4
+            cells[(top + r) * side + left + c] = if border || center { 1 } else { 0 }
+            c += 1
+        }
+        r += 1
+    }
+}
+
+/// Clear an 8x8 finder-plus-separator corner rectangle.
+priv fn scan_test_clear_corner(mut cells: Vec<u8>, side: u64, top: u64, left: u64) {
+    let r = 0u64
+    while r < 8 {
+        let c = 0u64
+        while c < 8 {
+            cells[(top + r) * side + left + c] = 0
+            c += 1
+        }
+        r += 1
+    }
+}
+
+/// Build a deterministic QR-like Model 2 matrix with valid geometry patterns
+/// and pseudo-random data/format cells.
+priv fn scan_test_matrix(side: u64) -> Vec<u8> {
+    let cells = Vec.filled<u8>(side * side, 0)
+    let state = 0x9e37_79b9_7f4a_7c15u64
+    let i = 0u64
+    while i < side * side {
+        state ^= state << 13
+        state ^= state >> 7
+        state ^= state << 17
+        cells[i] = if (state & 1) == 1 { 1 } else { 0 }
+        i += 1
+    }
+    scan_test_clear_corner(mut cells, side, 0, 0)
+    scan_test_clear_corner(mut cells, side, 0, side - 8)
+    scan_test_clear_corner(mut cells, side, side - 8, 0)
+    scan_test_draw_finder(mut cells, side, 0, 0)
+    scan_test_draw_finder(mut cells, side, 0, side - 7)
+    scan_test_draw_finder(mut cells, side, side - 7, 0)
+    let k = 8u64
+    while k <= side - 9 {
+        let bit: u8 = if k % 2 == 0 { 1 } else { 0 }
+        cells[6 * side + k] = bit
+        cells[k * side + 6] = bit
+        k += 1
+    }
+    if side > 21 {
+        let origin = side - 9
+        let r = 0u64
+        while r < 5 {
+            let c = 0u64
+            while c < 5 {
+                let dark = r == 0 || r == 4 || c == 0 || c == 4 || (r == 2 && c == 2)
+                cells[(origin + r) * side + origin + c] = if dark { 1 } else { 0 }
+                c += 1
+            }
+            r += 1
+        }
+    }
+    cells[(side - 8) * side + 8] = 1
+    move cells
+}
+
+/// Build finder-pattern decoys without timing or alignment patterns.
+priv fn scan_test_decoy_matrix(side: u64) -> Vec<u8> {
+    let cells = Vec.filled<u8>(side * side, 0)
+    scan_test_clear_corner(mut cells, side, 0, 0)
+    scan_test_clear_corner(mut cells, side, 0, side - 8)
+    scan_test_clear_corner(mut cells, side, side - 8, 0)
+    scan_test_draw_finder(mut cells, side, 0, 0)
+    scan_test_draw_finder(mut cells, side, 0, side - 7)
+    scan_test_draw_finder(mut cells, side, side - 7, 0)
+    move cells
+}
+
+/// Rasterize a module grid into an opaque RGBA frame.
+priv fn scan_test_render_grid(
+    cells: [u8], side: u64, scale: u64, quiet: u64,
+) -> Vec<u8> {
+    let width = side * scale + quiet * 2
+    let height = width
+    let rgba = Vec.filled<u8>(width * height * 4, 255)
+    let r = 0u64
+    while r < side {
+        let c = 0u64
+        while c < side {
+            if cells[r * side + c] == 1 {
+                let py = 0u64
+                while py < scale {
+                    let px = 0u64
+                    while px < scale {
+                        let x = quiet + c * scale + px
+                        let y = quiet + r * scale + py
+                        let at = (y * width + x) * 4
+                        rgba[at] = 16
+                        rgba[at + 1] = 16
+                        rgba[at + 2] = 16
+                        px += 1
+                    }
+                    py += 1
+                }
+            }
+            c += 1
+        }
+        r += 1
+    }
+    move rgba
+}
+
+/// Rasterize a module grid with a diagonal luminance gradient for both dark
+/// modules and the light background.
+priv fn scan_test_render_gradient(
+    cells: [u8], side: u64, scale: u64, quiet: u64,
+) -> Vec<u8> {
+    let width = side * scale + quiet * 2
+    let height = width
+    let rgba = Vec.filled<u8>(width * height * 4, 255)
+    let y = 0u64
+    while y < height {
+        let x = 0u64
+        while x < width {
+            let dark = false
+            if x >= quiet && y >= quiet {
+                let col = (x - quiet) / scale
+                let row = (y - quiet) / scale
+                if col < side && row < side {
+                    dark = cells[row * side + col] == 1
+                }
+            }
+            let lum_value = if dark {
+                10u64 + (x * 40) / width + (y * 20) / height
+            } else {
+                140u64 + (x * 80) / width + (y * 30) / height
+            }
+            let lum = lum_value.to_u8()
+            let at = (y * width + x) * 4
+            rgba[at] = lum
+            rgba[at + 1] = lum
+            rgba[at + 2] = lum
+            x += 1
+        }
+        y += 1
+    }
+    move rgba
+}
+
+/// Rotate an opaque square RGBA frame 90 degrees clockwise.
+priv fn scan_test_rotate90(rgba: [u8], size: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(rgba.len(), 255)
+    let y = 0u64
+    while y < size {
+        let x = 0u64
+        while x < size {
+            let src = (y * size + x) * 4
+            let nx = size - 1 - y
+            let ny = x
+            let dst = (ny * size + nx) * 4
+            out[dst] = rgba[src]
+            out[dst + 1] = rgba[src + 1]
+            out[dst + 2] = rgba[src + 2]
+            out[dst + 3] = rgba[src + 3]
+            x += 1
+        }
+        y += 1
+    }
+    move out
+}
+
+/// Invert RGB channels while keeping the frame opaque.
+priv fn scan_test_invert(rgba: [u8]) -> Vec<u8> {
+    let out = Vec.filled<u8>(rgba.len(), 255)
+    let pixels = rgba.len() / 4
+    let i = 0u64
+    while i < pixels {
+        let at = i * 4
+        out[at] = 255 - rgba[at]
+        out[at + 1] = 255 - rgba[at + 1]
+        out[at + 2] = 255 - rgba[at + 2]
+        i += 1
+    }
+    move out
+}
+
+/// Rasterize a module grid through a four-corner projective quad in a frame
+/// of the given size. Corners map to the module-grid outer corners.
+priv fn scan_test_render_quad(
+    cells: [u8], side: u64, width: u64, height: u64,
+    q0: scan_point, q1: scan_point, q2: scan_point, q3: scan_point,
+) -> Vec<u8> {
+    let rgba = Vec.filled<u8>(width * height * 4, 255)
+    let sf = side.to_f64()
+    let m0 = scan_point { x: 0.0, y: 0.0 }
+    let m1 = scan_point { x: sf, y: 0.0 }
+    let m2 = scan_point { x: sf, y: sf }
+    let m3 = scan_point { x: 0.0, y: sf }
+    let solved = scan_solve_homography(q0, q1, q2, q3, m0, m1, m2, m3)
+    if solved is .Some(t) {
+        let y = 0u64
+        while y < height {
+            let x = 0u64
+            while x < width {
+                let u = x.to_f64() + 0.5
+                let v = y.to_f64() + 0.5
+                let denom = t.g * u + t.h * v + 1.0
+                if std.f64.abs(denom) > 1.0e-9 {
+                    let mx = (t.a * u + t.b * v + t.c) / denom
+                    let my = (t.d * u + t.e * v + t.f) / denom
+                    if mx >= 0.0 && my >= 0.0 && mx < sf && my < sf {
+                        let col = mx.floor().to_u64()
+                        let row = my.floor().to_u64()
+                        if col < side && row < side && cells[row * side + col] == 1 {
+                            let at = (y * width + x) * 4
+                            rgba[at] = 16
+                            rgba[at + 1] = 16
+                            rgba[at + 2] = 16
+                        }
+                    }
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+    move rgba
+}
+
+/// Copy an opaque RGBA frame into a larger white frame.
+priv fn scan_test_blit(
+    mut dst: Vec<u8>, dst_w: u64, src: [u8], src_w: u64, src_h: u64,
+    at_x: u64, at_y: u64,
+) {
+    let y = 0u64
+    while y < src_h {
+        let x = 0u64
+        while x < src_w {
+            let from = (y * src_w + x) * 4
+            let to = ((at_y + y) * dst_w + at_x + x) * 4
+            dst[to] = src[from]
+            dst[to + 1] = src[from + 1]
+            dst[to + 2] = src[from + 2]
+            dst[to + 3] = src[from + 3]
+            x += 1
+        }
+        y += 1
+    }
+}
+
+/// Whether two byte grids match exactly.
+priv fn scan_test_same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    true
+}
+
+/// Crop an opaque RGBA frame to a top-left sub-rectangle.
+priv fn scan_test_crop(
+    rgba: [u8], width: u64, x0: u64, y0: u64, crop_w: u64, crop_h: u64,
+) -> Vec<u8> {
+    let out = Vec.filled<u8>(crop_w * crop_h * 4, 255)
+    let y = 0u64
+    while y < crop_h {
+        let x = 0u64
+        while x < crop_w {
+            let from = ((y0 + y) * width + x0 + x) * 4
+            let to = (y * crop_w + x) * 4
+            out[to] = rgba[from]
+            out[to + 1] = rgba[from + 1]
+            out[to + 2] = rgba[from + 2]
+            out[to + 3] = rgba[from + 3]
+            x += 1
+        }
+        y += 1
+    }
+    move out
+}
+
+test "scan samples clean grids across scales and quiet-zone crops" {
+    for side in [21u64, 25, 29, 37] {
+        let cells = scan_test_matrix(side)
+        for scale in [1u64, 2, 4] {
+            for quiet_modules in [0u64, 4] {
+                let frame = scan_test_render_grid(
+                    cells, side, scale, quiet_modules * scale,
+                )
+                let width = side * scale + quiet_modules * scale * 2
+                let samples = detect(frame, width, width)
+                assert samples.len() == 1
+                assert samples[0].side == side
+                assert samples[0].cells.len() == side * side
+                assert scan_test_same(samples[0].cells, cells)
+                assert samples[0].cells[0] == 1
+                assert samples[0].cells[1 * side + 1] == 0
+                assert samples[0].cells[3 * side + 3] == 1
+                assert samples[0].cells[6 * side + 8] == 1
+                assert samples[0].cells[6 * side + 9] == 0
+            }
+        }
+    }
+}
+
+test "scan normalizes right-angle rotations and inverted polarity" {
+    let side = 25u64
+    let cells = scan_test_matrix(side)
+    let scale = 4u64
+    let quiet = 8u64
+    let width = side * scale + quiet * 2
+    let frame = scan_test_render_grid(cells, side, scale, quiet)
+    let samples = detect(frame, width, width)
+    assert samples.len() == 1
+    assert scan_test_same(samples[0].cells, cells)
+    let rot1 = scan_test_rotate90(frame, width)
+    let samples1 = detect(rot1, width, width)
+    assert samples1.len() == 1
+    assert samples1[0].side == side
+    assert scan_test_same(samples1[0].cells, cells)
+    let rot2 = scan_test_rotate90(rot1, width)
+    let samples2 = detect(rot2, width, width)
+    assert samples2.len() == 1
+    assert scan_test_same(samples2[0].cells, cells)
+    let rot3 = scan_test_rotate90(rot2, width)
+    let samples3 = detect(rot3, width, width)
+    assert samples3.len() == 1
+    assert scan_test_same(samples3[0].cells, cells)
+    let inverted = scan_test_invert(frame)
+    let samples_inv = detect(inverted, width, width)
+    assert samples_inv.len() == 1
+    assert samples_inv[0].side == side
+    assert scan_test_same(samples_inv[0].cells, cells)
+}
+
+test "scan recovers arbitrary rotation through projective sampling" {
+    let side = 25u64
+    let cells = scan_test_matrix(side)
+    let frame25 = scan_test_render_quad(
+        cells, side, 246, 246,
+        scan_point { x: 108.0, y: 18.0 },
+        scan_point { x: 228.0, y: 108.0 },
+        scan_point { x: 138.0, y: 228.0 },
+        scan_point { x: 18.0, y: 138.0 },
+    )
+    let samples25 = detect(frame25, 246, 246)
+    assert samples25.len() == 1
+    assert samples25[0].side == side
+    assert scan_test_same(samples25[0].cells, cells)
+    let cells21 = scan_test_matrix(21)
+    let frame21 = scan_test_render_quad(
+        cells21, 21, 246, 246,
+        scan_point { x: 110.4, y: 34.8 },
+        scan_point { x: 211.2, y: 110.4 },
+        scan_point { x: 135.6, y: 211.2 },
+        scan_point { x: 34.8, y: 135.6 },
+    )
+    let samples21 = detect(frame21, 246, 246)
+    assert samples21.len() == 1
+    assert samples21[0].side == 21
+    assert scan_test_same(samples21[0].cells, cells21)
+}
+
+test "scan corrects perspective through the alignment pattern" {
+    let side = 25u64
+    let cells = scan_test_matrix(side)
+    let frame = scan_test_render_quad(
+        cells, side, 224, 224,
+        scan_point { x: 40.0, y: 36.0 },
+        scan_point { x: 188.0, y: 44.0 },
+        scan_point { x: 196.0, y: 188.0 },
+        scan_point { x: 28.0, y: 172.0 },
+    )
+    let samples = detect(frame, 224, 224)
+    assert samples.len() == 1
+    assert samples[0].side == side
+    assert scan_test_same(samples[0].cells, cells)
+}
+
+test "scan tracks light gradients in normal and inverted polarity" {
+    let side = 29u64
+    let cells = scan_test_matrix(side)
+    let frame = scan_test_render_gradient(cells, side, 4, 16)
+    let width = side * 4 + 32
+    let samples = detect(frame, width, width)
+    assert samples.len() == 1
+    assert samples[0].side == side
+    assert scan_test_same(samples[0].cells, cells)
+    let inverted = scan_test_invert(frame)
+    let samples_inv = detect(inverted, width, width)
+    assert samples_inv.len() == 1
+    assert samples_inv[0].side == side
+    assert scan_test_same(samples_inv[0].cells, cells)
+}
+
+test "scan locates two separate symbols in one frame" {
+    let cells21 = scan_test_matrix(21)
+    let cells25 = scan_test_matrix(25)
+    let scale = 2u64
+    let quiet = 8u64
+    let w21 = 21 * scale + quiet * 2
+    let w25 = 25 * scale + quiet * 2
+    let frame21 = scan_test_render_grid(cells21, 21, scale, quiet)
+    let frame25 = scan_test_render_grid(cells25, 25, scale, quiet)
+    let width = 6 + w21 + 14 + w25 + 6
+    let height = 8 + w25 + 8
+    let dst = Vec.filled<u8>(width * height * 4, 255)
+    scan_test_blit(mut dst, width, frame21, w21, w21, 6, 8)
+    scan_test_blit(mut dst, width, frame25, w25, w25, 6 + w21 + 14, 8)
+    let samples = detect(dst, width, height)
+    assert samples.len() == 2
+    let found21 = false
+    let found25 = false
+    for sample in samples {
+        if sample.side == 21 && scan_test_same(sample.cells, cells21) { found21 = true }
+        if sample.side == 25 && scan_test_same(sample.cells, cells25) { found25 = true }
+    }
+    assert found21 && found25
+}
+
+test "scan rejects invalid frames, empty scenes, and decoys" {
+    let empty: Vec<u8> = []
+    assert detect(empty, 0, 0).len() == 0
+    assert detect(empty, 0, 10).len() == 0
+    assert detect(empty, 10, 0).len() == 0
+    assert detect(empty, 10, 10).len() == 0
+    let short = Vec.filled<u8>(99, 0)
+    assert detect(short, 5, 5).len() == 0
+    let one_short = Vec.filled<u8>(24 * 24 * 4 - 1, 128)
+    assert detect(one_short, 24, 24).len() == 0
+    assert detect(empty, 1_000_000_000, 1_000_000_000).len() == 0
+    assert detect(empty, 16_384, 16_385).len() == 0
+    assert detect(empty, 16_384, 16_384).len() == 0
+    assert detect(empty, 4_097, 4_097).len() == 0
+    let white = Vec.filled<u8>(64 * 64 * 4, 255)
+    assert detect(white, 64, 64).len() == 0
+    let black = Vec.filled<u8>(64 * 64 * 4, 0)
+    assert detect(black, 64, 64).len() == 0
+    let decoy_cells = scan_test_decoy_matrix(21)
+    let decoy = scan_test_render_grid(decoy_cells, 21, 4, 8)
+    let decoy_width = 21 * 4 + 16
+    assert detect(decoy, decoy_width, decoy_width).len() == 0
+    let side = 25u64
+    let cells = scan_test_matrix(side)
+    let frame = scan_test_render_grid(cells, side, 4, 8)
+    let width = side * 4 + 16
+    let cropped = scan_test_crop(frame, width, 0, 0, width, width / 2)
+    assert detect(cropped, width, width / 2).len() == 0
+}

@@ -1,0 +1,200 @@
+/// Portable renderer runtime diagnostic context and Sentry event scrubbing
+/// (`src/renderer/diagnostics/runtimeContext.ts`, `src/renderer/diagnostics/sentry.ts`).
+namespace state
+
+pub struct RuntimeDiagThread {
+    pub id: str = ""
+    pub provider: str = ""
+    pub presentation: str = ""
+}
+
+pub struct RuntimeDiagContextInput {
+    pub view_kind: str = "home"
+    pub panes: Vec<str> = []
+    pub focused_pane_id: str = ""
+    pub threads: Vec<RuntimeDiagThread> = []
+    pub default_presentation: str = ""
+}
+
+pub struct RuntimeDiagContext {
+    pub provider: str = ""
+    pub presentation: str = "terminal"
+    pub runtime_kind: str = "pty"
+    pub feature_area: str = "thread"
+}
+
+/// Resolves privacy-safe runtime context from the focused visible thread pane
+/// (never exporting threadId or projectId).
+pub fn resolve_runtime_diagnostic_context(input: RuntimeDiagContextInput) -> Option<RuntimeDiagContext> {
+    if input.view_kind != "thread" || input.panes.is_empty() { return .None }
+    let target_pane = if !input.focused_pane_id.is_empty() && input.panes.contains(input.focused_pane_id) {
+        input.focused_pane_id.clone()
+    } else {
+        input.panes[0].clone()
+    }
+    if target_pane.is_empty() || target_pane.starts_with("draft:") { return .None }
+    let found: Option<RuntimeDiagThread> = .None
+    for th in input.threads {
+        if th.id == target_pane {
+            found = .Some(th.clone())
+            break
+        }
+    }
+    let .Some(th) = found else { return .None }
+    let pres = if !th.presentation.is_empty() { th.presentation.clone() }
+        else if !input.default_presentation.is_empty() { input.default_presentation.clone() }
+        else { "terminal" }
+    let runtime_kind = if pres == "gui" { "structured" } else { "pty" }
+    .Some(RuntimeDiagContext {
+        provider: th.provider, presentation: pres, runtime_kind, feature_area: "thread"
+    })
+}
+
+priv fn is_component_ident_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        || (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+priv fn is_safe_component_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    let bytes = std.bytes.of_str(name)
+    let first = bytes[0]
+    let valid_first = (first >= 65u8 && first <= 90u8) || (first >= 97u8 && first <= 122u8) || first == 95u8
+    if !valid_first { return false }
+    for b in bytes {
+        if !is_component_ident_byte(b) { return false }
+    }
+    true
+}
+
+/// Extracts only structural React component names, stripping file paths, URLs,
+/// emails, and user content.
+pub fn extract_safe_react_component_tree(stack: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw_line in stack.split("\n") {
+        let line = raw_line.trim()
+        if !line.starts_with("at ") { continue }
+        let rest = line[3..line.len()].trim()
+        let end = rest.len()
+        if (try rest.find(" ")) is .Ok(sp) { end = sp }
+        if (try rest.find("(")) is .Ok(lp) {
+            if lp < end { end = lp }
+        }
+        let name = rest[0..end].trim().clone()
+        if is_safe_component_name(name) { out.push(name) }
+    }
+    out
+}
+
+pub struct SentryExceptionValue {
+    pub kind: str = ""
+    pub value: str = ""
+    pub has_handled: bool = false
+    pub handled: bool = false
+}
+
+pub struct SentryEventRecord {
+    pub message: str = ""
+    pub feature_area: str = ""
+    pub cause_reason: str = ""
+    pub cause_code: str = ""
+    pub http_status: str = ""
+    pub exceptions: Vec<SentryExceptionValue> = []
+}
+
+priv fn is_unfocused_clipboard_race(ex: SentryExceptionValue) -> bool {
+    ex.kind == "NotAllowedError"
+        && ex.value == "Failed to execute 'writeText' on 'Clipboard': Document is not focused."
+}
+
+priv fn is_handled_stale_editor_file(feature_area: str, ex: SentryExceptionValue) -> bool {
+    if feature_area != "file-editor" || !ex.has_handled || !ex.handled { return false }
+    if !ex.value.starts_with("File not found: ") { return false }
+    !ex.value[16..ex.value.len()].trim().is_empty()
+}
+
+/// Filters audited benign renderer races before Sentry sanitization while
+/// preserving all nearby real failures.
+pub fn prepare_renderer_sentry_event(event: SentryEventRecord) -> Option<SentryEventRecord> {
+    for ex in event.exceptions {
+        if is_unfocused_clipboard_race(ex) { return .None }
+        if is_handled_stale_editor_file(event.feature_area, ex) { return .None }
+    }
+    .Some(event.clone())
+}
+
+pub struct SentryTagUpdate {
+    pub key: str = ""
+    pub value: Option<str> = .None
+}
+
+pub struct SentryCaptureInput {
+    pub message: str = ""
+    pub feature_area: str = ""
+    pub remote_http_status: u64 = 0
+    pub remote_error_code: str = ""
+    pub component_stack: str = ""
+}
+
+pub struct SentryDiagnosticsState {
+    pub build_target: str = "electron"
+    pub host_sentry_enabled: bool = true
+    pub sdk_init_calls: u64 = 0
+    pub sdk_enabled_checks: u64 = 0
+    pub sdk_capture_calls: u64 = 0
+    pub last_event: Option<SentryEventRecord> = .None
+    pub last_react_components: Vec<str> = []
+    pub context_has_path: bool = false
+    pub tag_updates: Vec<SentryTagUpdate> = []
+}
+
+priv fn sentry_allowed_in_build(build_target: str) -> bool {
+    build_target != "web" && build_target != "extension"
+}
+
+pub fn SentryDiagnosticsState.initialize(mut s: SentryDiagnosticsState) -> bool {
+    if !sentry_allowed_in_build(s.build_target) || !s.host_sentry_enabled { return false }
+    s.sdk_init_calls += 1
+    true
+}
+
+pub fn SentryDiagnosticsState.set_runtime_context(
+    mut s: SentryDiagnosticsState, ctx: Option<RuntimeDiagContext>,
+) {
+    if !sentry_allowed_in_build(s.build_target) { return }
+    s.tag_updates.clear()
+    if ctx is .Some(c) {
+        s.tag_updates.push(SentryTagUpdate { key: "poracode.provider", value: .Some(c.provider.clone()) })
+        s.tag_updates.push(SentryTagUpdate { key: "poracode.presentation", value: .Some(c.presentation.clone()) })
+        s.tag_updates.push(SentryTagUpdate { key: "poracode.runtime_kind", value: .Some(c.runtime_kind.clone()) })
+        s.tag_updates.push(SentryTagUpdate { key: "poracode.feature_area", value: .Some(c.feature_area.clone()) })
+    } else {
+        s.tag_updates.push(SentryTagUpdate { key: "poracode.provider", value: .None })
+        s.tag_updates.push(SentryTagUpdate { key: "poracode.presentation", value: .None })
+        s.tag_updates.push(SentryTagUpdate { key: "poracode.runtime_kind", value: .None })
+        s.tag_updates.push(SentryTagUpdate { key: "poracode.feature_area", value: .None })
+    }
+}
+
+pub fn SentryDiagnosticsState.capture_exception(
+    mut s: SentryDiagnosticsState, input: SentryCaptureInput,
+) {
+    if !sentry_allowed_in_build(s.build_target) { return }
+    s.sdk_enabled_checks += 1
+    if !s.host_sentry_enabled { return }
+    s.sdk_capture_calls += 1
+    s.context_has_path = false
+    if !input.component_stack.is_empty() {
+        s.last_react_components = extract_safe_react_component_tree(input.component_stack)
+    } else {
+        s.last_react_components = []
+    }
+    let has_remote = input.remote_http_status > 0
+    s.last_event = .Some(SentryEventRecord {
+        message: input.message.clone()
+        feature_area: input.feature_area.clone()
+        cause_reason: if has_remote { "http" } else { "" }
+        cause_code: input.remote_error_code.clone()
+        http_status: if has_remote { "${input.remote_http_status}" } else { "" }
+    })
+}

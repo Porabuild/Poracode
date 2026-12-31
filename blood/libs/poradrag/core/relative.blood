@@ -1,0 +1,30 @@
+namespace poradrag
+
+/// Resolve an insertion against indices from the original list. The
+/// destination is an index after removing the source. None means there
+/// is no change, including the two adjacent placements already in order.
+@budget(max_heap_allocs:0)
+pub fn relative_index(count:u64,source:u64,target:u64,side:Placement) -> Option<u64> {
+    if source>=count || target>=count || source==target {return .None}
+    let anchor=if source<target {target-1} else {target}
+    let index=if side==.Before {anchor} else {anchor+1}
+    if index==source {.None} else {.Some(index)}
+}
+
+/// Borrow a flat list of unique IDs, returning false for self drops,
+/// missing IDs and placements already in order. Never rebuild a list
+/// or replace any string. Invalid and repeated requests are inert.
+@budget(max_heap_allocs:0)
+pub fn reorder_ids(mut ids:Vec<str>,source:str,target:str,side:Placement) -> bool {
+    if source==target {return false}
+    let .Some(from)=ids.find_index {id=>id==source} else {return false}
+    let .Some(to)=ids.find_index {id=>id==target} else {return false}
+    let .Some(last)=relative_index(ids.len(),from,to,side) else {return false}
+    let current=from
+    while current!=last {
+        let next=if current<last {current+1} else {current-1}
+        ids.swap(current,next)
+        current=next
+    }
+    true
+}

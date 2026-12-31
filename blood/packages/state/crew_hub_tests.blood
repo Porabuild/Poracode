@@ -1,0 +1,131 @@
+namespace state
+
+priv fn crew_hub_page(d: Directory, id: str) -> Option<Destination> {
+    let .Some(i) = d.index(id) else { return .None }
+    .Some(d.pages[i].clone())
+}
+
+test "crew hub settings exposes Audio to PWA clients in the personal group" {
+    let c = Connection.new()
+    let catalog = Catalog.source()
+    let d = Directory {}
+    d.refresh(c, catalog, false)
+    let .Some(audio) = crew_hub_page(d, "audio") else { assert false; return }
+    assert audio.group == "PERSONAL" && audio.label == "Audio"
+    assert settings_section_visible("audio", SettingsClientFlags { remote_session: true, manage_remote_environments: true })
+    assert settings_shortcut_visible("audio", SettingsClientFlags { remote_session: true, manage_remote_environments: true })
+}
+
+test "crew hub settings keeps Crews in the Agents group for remote clients" {
+    let c = Connection.new()
+    let catalog = Catalog.source()
+    let d = Directory {}
+    d.refresh(c, catalog, false)
+    let .Some(crews) = crew_hub_page(d, "crews") else { assert false; return }
+    assert crews.group == "AGENTS" && crews.label == "Crews"
+    assert settings_section_visible("crews", SettingsClientFlags { remote_session: true, manage_remote_environments: true })
+}
+
+test "crew hub settings lists host-backed remote pages in their desktop groups" {
+    let c = Connection.new()
+    let catalog = Catalog.source()
+    let d = Directory {}
+    d.refresh(c, catalog, false)
+    for id in ["agentsGeneral", "acpRegistry", "skills", "mcpServers", "plugins", "search", "threads", "shortcuts"] {
+        assert d.index(id).is_some()
+        assert settings_section_visible(id, SettingsClientFlags { remote_session: true, manage_remote_environments: true })
+    }
+    let expect: Vec<(str, str)> = [
+        ("shortcuts", "PERSONAL"), ("threads", "WORKSPACE"), ("search", "WORKSPACE"),
+        ("skills", "AGENTS"), ("mcpServers", "AGENTS"), ("plugins", "AGENTS")
+    ]
+    for (id, group) in expect {
+        let .Some(page) = crew_hub_page(d, id) else { assert false; return }
+        assert page.group == group
+    }
+}
+
+test "crew hub settings hides desktop-machine pages from remote clients without management capabilities" {
+    for section in ["privacy", "remoteServers", "browser", "about"] {
+        assert !settings_section_visible(section, SettingsClientFlags { remote_session: true })
+        assert settings_section_visible(section, SettingsClientFlags {})
+    }
+    assert !settings_section_visible("remoteAccess", SettingsClientFlags { remote_session: true, manage_remote_environments: true })
+    assert !settings_section_visible("remoteAccess", SettingsClientFlags { manage_remote_environments: true })
+    assert settings_section_visible("remoteAccess", SettingsClientFlags { local_backend: true })
+    assert settings_section_visible("remoteServers", SettingsClientFlags { remote_session: true, manage_remote_environments: true })
+    let c = Connection.new()
+    let catalog = Catalog.source()
+    let d = Directory {}
+    d.refresh(c, catalog, false)
+    for hidden in ["privacy", "remoteAccess", "browser", "about"] {
+        assert d.index(hidden).is_none()
+    }
+    assert d.index("remoteServers").is_some()
+}
+
+test "crew hub settings hides remote-only sections from settings search" {
+    let c = Connection.new()
+    let catalog = Catalog.source()
+    let remote = Directory {}
+    remote.refresh(c, catalog, false)
+    assert settings_search_ids(remote, "crews").contains("crews")
+    assert settings_search_ids(remote, "threads").contains("threads")
+    assert !settings_search_ids(remote, "browser").contains("browser") && settings_search_ids(remote, "browser") == ["terminal"]
+    assert settings_search_ids(remote, "privacy").is_empty()
+    let local = Directory {}
+    local.refresh(c, catalog, true)
+    assert settings_search_ids(local, "browser").contains("browser")
+    assert settings_search_ids(local, "privacy").contains("privacy")
+}
+
+test "crew hub settings titles remote-only pages through the catalog" {
+    let c = Connection.new()
+    let catalog = Catalog.source()
+    let d = Directory {}
+    d.refresh(c, catalog, false)
+    let titles: Vec<(str, str)> = [
+        ("skills", "Skills"), ("mcpServers", "MCP Servers"),
+        ("acpRegistry", "Agent Registry"), ("threads", "Threads")
+    ]
+    for (id, title) in titles {
+        let .Some(page) = crew_hub_page(d, id) else { assert false; return }
+        assert page.label == title
+    }
+}
+
+test "crew hub settings offers visible PWA shortcuts while keeping native shortcuts narrower" {
+    assert settings_shortcut_visible("agentsGeneral", SettingsClientFlags { remote_session: true, manage_remote_environments: true })
+    assert settings_shortcut_visible("agentsGeneral", SettingsClientFlags { local_backend: true, manage_remote_environments: true })
+    assert settings_native_remote_shortcut_visible("agentsGeneral", true)
+    for section in ["agents", "acpRegistry", "skills", "mcpServers", "plugins", "search", "threads", "shortcuts"] {
+        assert settings_shortcut_visible(section, SettingsClientFlags { remote_session: true, manage_remote_environments: true })
+        assert settings_shortcut_visible(section, SettingsClientFlags { local_backend: true, manage_remote_environments: true })
+        assert !settings_native_remote_shortcut_visible(section, true)
+    }
+    for hidden in ["privacy", "browser", "about"] {
+        assert !settings_shortcut_visible(hidden, SettingsClientFlags { remote_session: true, manage_remote_environments: true })
+    }
+    assert settings_native_remote_shortcut_visible("memory", true)
+    assert settings_native_remote_shortcut_visible("crews", true)
+    assert !settings_native_remote_shortcut_visible("remoteServers", false)
+    assert settings_native_remote_shortcut_visible("remoteServers", true)
+}
+
+test "crew hub compact index separates device Audio and Shortcuts from the paired desktop list" {
+    let catalog = Catalog.source()
+    let d = Directory {}
+    d.phone_pages(catalog)
+    assert d.device_pages[2].id == "audio" && d.device_pages[2].title == "Audio"
+    assert d.device_pages[5].id == "shortcuts" && d.device_pages[5].label.contains("Keyboard shortcuts on this device")
+    assert d.device_pages[6].id == "desktop"
+    for page in d.host_pages {
+        assert page.id != "shortcuts" && page.id != "acpRegistry"
+    }
+    let host_ids: Vec<str> = []
+    for page in d.host_pages { host_ids.push(page.id.clone()) }
+    assert host_ids == ["profile", "usage", "schedules", "ai", "skills", "memory", "mcpServers",
+        "plugins", "agentsGeneral", "crews", "import", "git", "worktrees", "threads", "search", "archived"]
+    assert d.host_pages[8].id == "agentsGeneral" && d.host_pages[8].title == "Agents"
+    assert d.host_pages[9].id == "crews" && d.host_pages[9].title == "Crews"
+}

@@ -1,0 +1,42 @@
+namespace state
+
+test "panel split uses the first sheet through placement changes and leaves an unsplit body intact" {
+    let split=PanelSplit {}
+    assert split.restore(36.75)
+    assert split.spoken=="37" && !split.restore(68.0)
+    assert split.take_change()==0.0
+    let single=split.heights(800.0,10.0,.None)
+    assert single.first==800.0 && single.second==0.0 && !single.secondary_first
+    let top=split.heights(800.0,10.0,.Some(.Top))
+    let bottom=split.heights(800.0,10.0,.Some(.Bottom))
+    assert top.secondary_first && !bottom.secondary_first
+    assert top.first==294.0 && top.second==496.0 && top.first==bottom.first && top.second==bottom.second
+    let tiny=split.heights(4.0,10.0,.Some(.Top))
+    assert tiny.first==0.0 && tiny.second==0.0
+}
+
+test "panel split publishes only committed changes and leaves the live preview alone" {
+    let split=PanelSplit {}
+    assert !split.restore(std.f64.NAN)
+    split.update(.Start)
+    split.update(.Drag {delta:54.0,extent:748.0})
+    assert split.spoken=="57" && split.take_change()==0.0
+    assert !split.restore(22.0)
+    split.update(.Finish)
+    let held=split.size.percent
+    assert split.take_change()==held && held>57.0 && held<58.0 && split.take_change()==0.0
+    split.update(.Key(.Right))
+    assert split.take_change()==0.0
+    split.update(.Key(.Down))
+    assert split.take_change()==held+2.0 && split.spoken=="59"
+    split.update(.Start)
+    split.update(.Drag {delta:1000.0,extent:800.0})
+    assert split.spoken=="80" && split.take_change()==0.0
+    split.update(.Cancel)
+    assert split.spoken=="59" && split.take_change()==0.0
+    assert !split.restore(80.0)
+    let fresh=PanelSplit {}
+    assert fresh.restore(-15.0) && fresh.size.percent==20.0
+    let above=PanelSplit {}
+    assert above.restore(105.0) && above.size.percent==80.0
+}

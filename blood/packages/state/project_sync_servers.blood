@@ -1,0 +1,138 @@
+namespace state
+
+/// Start saving a project's MCP server list. Local rows validate the snapshot
+/// and apply immediately; hosted rows send only changed rows with prior
+/// expected values, then reload the owner's confirmed list.
+pub fn ProjectSync.save_mcp_servers(
+    mut s: ProjectSync, mut c: Connection, project_id: str,
+    mcp_servers: Vec<protocol.McpServer>, previous: Vec<protocol.McpServer>,
+) -> ProjectSyncMcpOutcome {
+    ps_owner_sync(mut s, mut c)
+    let found = ps_project_index(c, project_id)
+    let .Some(index) = found else {
+        return ProjectSyncMcpOutcome { error: PROJECT_SYNC_NOT_FOUND }
+    }
+    let source = c.workspace.projects[index].clone()
+    let row = project_sync_row(source)
+    if !ps_target(s, row) { return ProjectSyncMcpOutcome { error: PROJECT_SYNC_CONNECTION_FAILED } }
+    if s.forwarded {
+        let current = project_sync_row_mcp_list(source.raw)
+        if protocol.project_sync_mcp_array_json(current) != protocol.project_sync_mcp_array_json(previous) {
+            return ProjectSyncMcpOutcome { error: PROJECT_SYNC_MCP_CHANGED }
+        }
+        let patch = protocol.project_sync_mcp_servers_patch(mcp_servers)
+        let patched = ps_apply_local_row(source, patch)
+        let .Some(next) = patched else {
+            return ProjectSyncMcpOutcome { error: PROJECT_SYNC_SAVE_ERROR }
+        }
+        let _ = ps_set_row_by_id(mut c, next)
+        return ProjectSyncMcpOutcome { ok: true }
+    }
+    let changes = protocol.project_sync_mcp_changes(mcp_servers, previous)
+    if changes.is_empty() { return ProjectSyncMcpOutcome { ok: true } }
+    let job_id = s.next_job
+    s.next_job += 1
+    s.mcp_jobs.push(ProjectSyncMcpJob {
+        job_id, project_id: project_id.clone(), host_project_id: project_sync_row_host_id(row)
+        changes: move changes, host_id: c.host_id.clone(), nonce: c.nonce.clone()
+        endpoint: c.endpoint.clone(), epoch: c.epoch, generation: s.generation
+    })
+    ps_dispatch_mcp_jobs(mut s, mut c)
+    let still_pending = s.mcp_jobs.any { job => job.job_id == job_id }
+    if still_pending { return ProjectSyncMcpOutcome { job_id, pending: true } }
+    let result_index = s.mcp_results.find_index { result => result.job_id == job_id }
+    let .Some(index) = result_index else { return ProjectSyncMcpOutcome { job_id } }
+    let result = s.mcp_results[index].clone()
+    let _ = s.mcp_results.try_remove(index)
+    ProjectSyncMcpOutcome {
+        job_id, pending: false, ok: result.ok, error: result.error.clone()
+        error_code: result.error_code.clone(), error_status: result.error_status, conflict: result.conflict
+    }
+}
+
+fn ps_finish_mcp_job(mut s: ProjectSync, job_index: u64) {
+    if job_index >= s.mcp_jobs.len() { return }
+    let job = s.mcp_jobs[job_index].clone()
+    s.mcp_results.push(ProjectSyncMcpResult {
+        job_id: job.job_id, project_id: job.project_id.clone(), ok: !job.failed
+        error: job.error.clone(), error_code: job.error_code.clone()
+        error_status: job.error_status, conflict: job.conflict
+    })
+    let _ = s.mcp_jobs.try_remove(job_index)
+}
+
+priv fn ps_mcp_begin_reload(mut s: ProjectSync, mut c: Connection, job_index: u64) {
+    let job = s.mcp_jobs[job_index].clone()
+    let current = job.generation == s.generation && job.host_id == c.host_id &&
+        job.nonce == c.nonce && job.endpoint == c.endpoint && job.epoch == c.epoch
+    let project_exists = ps_project_index(c, job.project_id).is_some()
+    if current && project_exists && c.phase == .Live && c.permits("project-settings") {
+        let path = protocol.project_sync_project_settings_path(job.host_project_id)
+        let token_opt: Option<u64> = try c.request_json("project-settings", Command { path })
+        if token_opt is .Some(token) {
+            s.mcp_jobs[job_index].phase = 2
+            s.mcp_jobs[job_index].token = token
+            return
+        }
+    }
+    ps_finish_mcp_job(mut s, job_index)
+}
+
+fn ps_mcp_fail(mut s: ProjectSync, job_index: u64, message: str, error_code: str, status: u64, conflict: bool) {
+    s.mcp_jobs[job_index].failed = true
+    s.mcp_jobs[job_index].error = message.clone()
+    s.mcp_jobs[job_index].error_code = error_code.clone()
+    s.mcp_jobs[job_index].error_status = status
+    s.mcp_jobs[job_index].conflict = conflict
+}
+
+fn ps_dispatch_mcp_jobs(mut s: ProjectSync, mut c: Connection) {
+    let i = 0u64
+    while i < s.mcp_jobs.len() {
+        if s.mcp_jobs[i].phase != 0 { i += 1; continue }
+        let job = s.mcp_jobs[i].clone()
+        if job.next_change < job.changes.len() {
+            if c.phase != .Live || !c.permits("mcp-settings-command") {
+                // A command cannot be dispatched: keep the job's failure and
+                // still try the owner reload when possible.
+                if !s.mcp_jobs[i].failed {
+                    s.mcp_jobs[i].failed = true
+                    s.mcp_jobs[i].error = PROJECT_SYNC_SAVE_ERROR
+                }
+                s.mcp_jobs[i].next_change = job.changes.len()
+                ps_mcp_begin_reload(mut s, mut c, i)
+                continue
+            }
+            let change = job.changes[job.next_change]
+            let built: Option<str> = try protocol.project_sync_mcp_conditional_body(
+                job.host_project_id, change.server_id,
+                change.expected, change.desired,
+            )
+            let body_opt = built ?? ""
+            if body_opt.is_empty() {
+                if !s.mcp_jobs[i].failed {
+                    s.mcp_jobs[i].failed = true
+                    s.mcp_jobs[i].error = PROJECT_SYNC_SAVE_ERROR
+                }
+                s.mcp_jobs[i].next_change = job.changes.len()
+                ps_mcp_begin_reload(mut s, mut c, i)
+                continue
+            }
+            let token_opt: Option<u64> = try c.request_json("mcp-settings-command", Command { body: body_opt })
+            let .Some(token) = token_opt else {
+                if !s.mcp_jobs[i].failed {
+                    s.mcp_jobs[i].failed = true
+                    s.mcp_jobs[i].error = PROJECT_SYNC_SAVE_ERROR
+                }
+                s.mcp_jobs[i].next_change = job.changes.len()
+                ps_mcp_begin_reload(mut s, mut c, i)
+                continue
+            }
+            s.mcp_jobs[i].phase = 1
+            s.mcp_jobs[i].token = token
+            i += 1
+            continue
+        }
+        ps_mcp_begin_reload(mut s, mut c, i)
+    }
+}

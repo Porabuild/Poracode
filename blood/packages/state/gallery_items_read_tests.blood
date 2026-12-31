@@ -1,0 +1,363 @@
+namespace state
+
+test "gallery items host-only references respect scope and keep tokens out of host choice" {
+    let ref = gallery_items_test_ref_json("other", "i", "[\"images\",0]", "image/png", 1u64, 0u64, 0u64, "")
+    let block = gallery_items_test_assistant_image(ref, "host.png")
+    let items = gallery_items_test_items(gallery_items_test_assistant_item("a1", [block], ""))
+    let scope = GalleryItemsScope { thread_id: "thread", owner_key: "host-a", epoch: 2 }
+    let foreign = gallery_items_collect(items, GalleryItemsResolvers {
+        scope: scope.clone(), remote_image_ref_url: .Some(gallery_items_test_ref_ready),
+    })?
+    assert foreign.images.is_empty() && foreign.pending_remote_refs.is_empty() &&
+        foreign.ready_remote_refs.is_empty()
+    assert foreign.scope.thread_id == "thread" && foreign.scope.owner_key == "host-a"
+    // Matching thread/scope resolves through the bound callback.
+    let matched = gallery_items_test_ref_json("thread", "i", "[\"images\",0]", "image/png", 1u64, 0u64, 0u64, "")
+    let matched_block = gallery_items_test_assistant_image(matched, "host.png")
+    let matched_items = gallery_items_test_items(gallery_items_test_assistant_item("a1", [matched_block], ""))
+    let rendered = gallery_items_collect(matched_items, GalleryItemsResolvers {
+        scope: scope.clone(), remote_image_ref_url: .Some(gallery_items_test_ref_ready),
+    })?
+    assert rendered.images.len() == 1 && rendered.images[0].src == "blob:ready" &&
+        rendered.ready_remote_refs.len() == 1
+    let parsed = protocol.image_ref(std.json.Cursor.new(gallery_items_test_ref_json(
+        "thread", "i", "[\"images\",0]", "image/png", 1u64, 0u64, 0u64, "",
+    )))?
+    assert gallery_items_host_ref_path(parsed) ==
+        "/api/threads/thread/items/i/image?path=%5B%22images%22%2C0%5D"
+    let servers: Vec<GalleryItemsRemoteConnection> = []
+    servers.push(GalleryItemsRemoteConnection {
+        connection_id: .Some("conn-child"), desktop_id: "child-desktop",
+        endpoint: "http://127.0.0.1:49153/api/environments/x/proxy/",
+        access_token: "child-access",
+    })
+    let runtime: Vec<GalleryItemsRemoteRuntime> = []
+    runtime.push(GalleryItemsRemoteRuntime { connection_key: "conn-child", status: "online" })
+    let choice = gallery_items_select_remote_host(servers, runtime, "conn-child")
+    assert choice.found && choice.connection_key == "conn-child" && choice.status == "online"
+    assert choice.endpoint == "http://127.0.0.1:49153/api/environments/x/proxy/"
+    assert choice.endpoint != "child-access" && choice.connection_key != "child-access" &&
+        choice.status != "child-access"
+    let unknown = gallery_items_select_remote_host(servers, runtime, "child-desktop")
+    assert !unknown.found && unknown.endpoint.is_empty() && unknown.status == "offline" &&
+        unknown.connection_key.is_empty()
+    // A remote thread with no live host resolver never falls through to local files.
+    let threads: Vec<GalleryItemsThreadRecord> = []
+    threads.push(GalleryItemsThreadRecord {
+        id: "t-remote", project_id: "p1", remote_server_id: .Some("conn-child"), epoch: 3,
+    })
+    let projects: Vec<GalleryItemsProject> = []
+    projects.push(GalleryItemsProject {
+        id: "p1", location: GalleryItemsProjectLocation { kind: "posix", path: "/srv/work" },
+    })
+    let remote_resolvers = gallery_items_build_resolvers(threads, projects, "t-remote")
+    assert remote_resolvers.scope.owner_key == "conn-child" && remote_resolvers.scope.epoch == 3
+    let remote_items: Vec<Item> = []
+    remote_items.push(gallery_items_test_user_item("u1", [gallery_items_test_user_image("/tmp/a.png", "a.png")]))
+    remote_items.push(gallery_items_test_assistant_item("m1", [], "![local](images/a.png)"))
+    let remote_payload_ref = gallery_items_test_ref_json(
+        "t-remote", "t1", "[\"images\",0]", "image/png", 1u64, 0u64, 0u64, "",
+    )
+    remote_items.push(gallery_items_test_tool_item(
+        "t1", "image_view", "{\"status\":\"success\",\"images\":[$remote_payload_ref]}",
+    ))
+    let remote = gallery_items_collect(remote_items, remote_resolvers)?
+    assert remote.images.is_empty()
+    assert remote.pending_remote_paths.contains("/tmp/a.png")
+    assert remote.pending_remote_paths.contains("/srv/work/images/a.png\x00m1")
+    assert remote.pending_remote_refs.len() == 1
+    assert remote.pending_remote_refs[0].thread == "t-remote"
+    // Missing project/thread records still produce unavailable host refs and no local fallback.
+    let empty_threads: Vec<GalleryItemsThreadRecord> = []
+    let empty_projects: Vec<GalleryItemsProject> = []
+    let missing = gallery_items_build_resolvers(empty_threads, empty_projects, "missing")
+    assert missing.project_root.is_empty() && missing.remote_image_ref_url.is_some()
+    // A present but malformed/empty connection key is still remote: never own-host.
+    let malformed_threads: Vec<GalleryItemsThreadRecord> = []
+    malformed_threads.push(GalleryItemsThreadRecord {
+        id: "t-malformed", project_id: "p1", remote_server_id: .Some(""),
+    })
+    let malformed_resolvers = gallery_items_build_resolvers(
+        malformed_threads, empty_projects, "t-malformed",
+    )
+    assert malformed_resolvers.scope.owner_key == "unavailable"
+    let malformed_items = gallery_items_test_items(gallery_items_test_user_item(
+        "u1", [gallery_items_test_user_image("/tmp/x.png", "x.png")],
+    ))
+    let malformed_collection = gallery_items_collect(malformed_items, malformed_resolvers)?
+    assert malformed_collection.images.is_empty()
+    assert malformed_collection.pending_remote_paths == ["/tmp/x.png"]
+    let location = gallery_items_parse_project_location("{\"kind\":\"posix\",\"path\":\"/work\"}")
+    assert location.kind == "posix" && location.path == "/work"
+    let invalid_location = gallery_items_parse_project_location("not json")
+    assert invalid_location.kind.is_empty() && invalid_location.path.is_empty()
+}
+
+test "gallery items normalizes inline image boundaries" {
+    let .Some(normalized) = gallery_items_normalize_inline_image_data_url(
+        gallery_items_test_png, "",
+    ) else { assert false; return }
+    assert normalized.data_url == gallery_items_test_png && normalized.mime == "image/png"
+    let body = gallery_items_test_png.replace("data:image/png;base64,", "")
+    let .Some(raw) = gallery_items_normalize_inline_image_data_url(body, "") else {
+        assert false; return
+    }
+    assert raw.data_url == "data:image/png;base64,$body" && raw.mime == "image/png"
+    let jpeg = "/9j/4AAQSkZJRg=="
+    let .Some(mislabelled) = gallery_items_normalize_inline_image_data_url(
+        "data:image/png;base64,$jpeg", "image/png",
+    ) else { assert false; return }
+    assert mislabelled.mime == "image/jpeg" &&
+        mislabelled.data_url == "data:image/jpeg;base64,$jpeg"
+    let repaired_source = "data:image/png;base64,${body.replace("+", "-").replace("/", "_").replace("=", "")}"
+    let .Some(repaired) = gallery_items_normalize_inline_image_data_url(
+        repaired_source, "image/png",
+    ) else { assert false; return }
+    assert repaired.mime == "image/png" && repaired.data_url == gallery_items_test_png
+    assert !repaired.data_url.contains("-") && !repaired.data_url.contains("_")
+    let spaced = "data:image/png;base64,\n $body"
+    let .Some(cleaned) = gallery_items_normalize_inline_image_data_url(
+        spaced, "image/png",
+    ) else { assert false; return }
+    assert cleaned.mime == "image/png" && cleaned.data_url == "data:image/png;base64,$body"
+    assert gallery_items_normalize_inline_image_data_url("not an image", "").is_none()
+    assert gallery_items_normalize_inline_image_data_url("<svg></svg>", "image/png").is_none()
+    assert gallery_items_normalize_inline_image_data_url("data:image/png;base64,", "image/png").is_none()
+    assert gallery_items_normalize_inline_image_data_url("data:image/png;base64,   ", "image/png").is_none()
+    let plain_data = gallery_items_normalize_inline_image_data_url(
+        "data:image/png,AAAA", "image/png",
+    )
+    assert plain_data is .Some(plain) && plain.data_url == "data:image/png,AAAA" &&
+        plain.mime == "image/png"
+    assert gallery_items_normalize_inline_image_data_url(
+        "data:image/png;base64,AA=A", "image/png",
+    ).is_none()
+    assert gallery_items_normalize_inline_image_data_url(
+        "data:image/svg+xml;utf8,<svg/>", "",
+    ) is .Some(svg) && svg.mime == "image/svg+xml" && svg.data_url == "data:image/svg+xml;utf8,<svg/>"
+    assert gallery_items_image_view_renders_inline(
+        "{\"status\":\"success\",\"images\":[\"${gallery_items_test_first}\"]}", [],
+    )
+    assert !gallery_items_image_view_renders_inline(
+        "{\"status\":\"error\",\"images\":[\"${gallery_items_test_first}\"]}", [],
+    )
+    assert !gallery_items_image_view_renders_inline(
+        "{\"status\":\"success\",\"result\":\"https://example.test/x.png\"}", [],
+    )
+    let attachment_read = "{\"name\":\"Read\",\"args\":{\"file_path\":\"/Users/me/.poracode-nightly.host-v1/attachments/draft/Image.png\"},\"status\":\"success\",\"images\":[\"${gallery_items_test_png}\"]}"
+    assert gallery_items_payload_reads_user_attachment(attachment_read, [])
+    assert !gallery_items_image_view_renders_inline(attachment_read, [])
+    let plain_read = "{\"name\":\"Read\",\"args\":{\"file_path\":\"/tmp/a.png\"},\"status\":\"success\",\"images\":[\"${gallery_items_test_png}\"]}"
+    assert gallery_items_payload_reads_user_attachment(plain_read, ["/tmp/a.png"])
+    assert !gallery_items_payload_reads_user_attachment(plain_read, [])
+    let small_ref = gallery_items_resource_from_ref(protocol.ImageRef {
+        thread: "t", item: "i", path: "[\"images\",0]", mime: "image/png",
+        bytes: 131072u64, width: 0u64, height: 0u64, preview: "",
+    })
+    assert small_ref.preview_variant.is_empty() &&
+        gallery_items_resource_preview_key(small_ref) == small_ref.key
+    let large_ref = gallery_items_resource_from_ref(protocol.ImageRef {
+        thread: "t", item: "i", path: "[\"images\",0]", mime: "image/png",
+        bytes: 131073u64, width: 0u64, height: 0u64, preview: "",
+    })
+    assert large_ref.preview_variant == "card" &&
+        gallery_items_resource_preview_key(large_ref) ==
+            "ref:t/i/[\"images\",0]#card"
+}
+
+test "gallery items deduplicates embedded reads and keeps stored read when unloadable" {
+    let prompt = gallery_items_test_user_item("u", ["{\"kind\":\"text\",\"text\":\"go\"}"])
+    let read = gallery_items_test_tool_item(
+        "r", "dynamic_tool_call",
+        "{\"name\":\"Read\",\"args\":{\"file_path\":\"/w/a.png\"},\"status\":\"success\",\"result\":\"\",\"images\":[\"${gallery_items_test_png}\"]}",
+    )
+    let answer = gallery_items_test_assistant_item("a", [], "Done\n\n![A](/w/a.png)")
+    let items: Vec<Item> = []
+    items.push(prompt.clone())
+    items.push(read.clone())
+    items.push(answer.clone())
+    let reads = gallery_items_collect_embedded_reads(items, "", [])?
+    assert reads.len() == 1 && reads[0].read_id == "r" && reads[0].path == "/w/a.png"
+    assert reads[0].message_ids == ["a"]
+    let collection = gallery_items_collect(items, GalleryItemsResolvers {})?
+    assert collection.images.len() == 1
+    gallery_items_test_assert_image_fields(
+        collection.images[0], "poracode-local://local/w/a.png?rev=a", "A", "a.png", "image/png",
+    )
+    let unloadable_ids = gallery_items_test_join_fixed(["r"])
+    let kept = gallery_items_collect(items, GalleryItemsResolvers {
+        unloadable_read_ids: move unloadable_ids,
+    })?
+    assert kept.images.len() == 1
+    gallery_items_test_assert_image_fields(
+        kept.images[0], gallery_items_test_png, "Generated image", "generated-image.png", "image/png",
+    )
+    // Relative, file:// and Windows spellings normalize to the same path.
+    let rel_read = gallery_items_test_tool_item(
+        "r-rel", "dynamic_tool_call",
+        "{\"name\":\"Read\",\"args\":{\"file_path\":\"/w/tmp/a.png\"},\"status\":\"success\",\"images\":[\"${gallery_items_test_png}\"]}",
+    )
+    let rel_items: Vec<Item> = []
+    rel_items.push(rel_read)
+    rel_items.push(gallery_items_test_assistant_item("a-rel", [], "![A](tmp/a.png)"))
+    assert gallery_items_collect_embedded_reads(rel_items, "/w", [])?.len() == 1
+    let win_read = gallery_items_test_tool_item(
+        "r-win", "dynamic_tool_call",
+        "{\"name\":\"Read\",\"args\":{\"file_path\":\"C:\\\\w\\\\a.png\"},\"status\":\"success\",\"images\":[\"${gallery_items_test_png}\"]}",
+    )
+    let win_items: Vec<Item> = []
+    win_items.push(win_read)
+    win_items.push(gallery_items_test_assistant_item("a-win", [], "![A](C:/w/a.png)"))
+    assert gallery_items_collect_embedded_reads(win_items, "", [])?.len() == 1
+    // A command naming the file drops the earlier read; a new read matches instead.
+    let command = gallery_items_test_tool_item(
+        "c", "command_execution", "{\"command\":\"sips -Z 800 a.png\",\"status\":\"success\"}",
+    )
+    let rewrite_items: Vec<Item> = []
+    rewrite_items.push(gallery_items_test_tool_item(
+        "r1", "dynamic_tool_call",
+        "{\"name\":\"Read\",\"args\":{\"file_path\":\"/w/a.png\"},\"status\":\"success\",\"images\":[\"${gallery_items_test_png}\"]}",
+    ))
+    rewrite_items.push(command)
+    rewrite_items.push(read.clone())
+    rewrite_items.push(answer.clone())
+    let rewritten = gallery_items_collect_embedded_reads(rewrite_items, "", [])?
+    assert rewritten.len() == 1 && rewritten[0].read_id == "r"
+    // Sub-agent transcripts are scoped separately from the parent answer.
+    let child_read = Item {
+        id: "child-r", parent: "parent", kind: "dynamic_tool_call", status: "completed",
+        payload: "{\"name\":\"Read\",\"args\":{\"file_path\":\"/w/a.png\"},\"status\":\"success\",\"images\":[\"${gallery_items_test_png}\"]}",
+    }
+    let child_items: Vec<Item> = []
+    child_items.push(child_read)
+    child_items.push(answer.clone())
+    assert gallery_items_collect_embedded_reads(child_items, "", [])?.is_empty()
+    // A file change naming the file drops the earlier read; generated images
+    // and multi-file reads never match an embedded single-file read.
+    let changed_items: Vec<Item> = []
+    changed_items.push(read.clone())
+    changed_items.push(Item {
+        id: "f", kind: "file_change", status: "completed",
+        payload: "{\"path\":\"/w/a.png\",\"changeKind\":\"edit\"}",
+    })
+    changed_items.push(answer.clone())
+    assert gallery_items_collect_embedded_reads(changed_items, "", [])?.is_empty()
+    let generated_read = gallery_items_test_tool_item(
+        "g", "dynamic_tool_call",
+        "{\"name\":\"generate_image\",\"args\":{\"path\":\"/w/a.png\"},\"status\":\"success\",\"images\":[\"${gallery_items_test_png}\"]}",
+    )
+    let generated_items: Vec<Item> = []
+    generated_items.push(generated_read)
+    generated_items.push(answer.clone())
+    assert gallery_items_collect_embedded_reads(generated_items, "", [])?.is_empty()
+    let multi_read = gallery_items_test_tool_item(
+        "s", "dynamic_tool_call",
+        "{\"name\":\"Read\",\"args\":{\"paths\":[\"/w/a.png\",\"/w/b.png\"]},\"status\":\"success\",\"images\":[\"${gallery_items_test_png}\",\"${gallery_items_test_png}\"]}",
+    )
+    let multi_items: Vec<Item> = []
+    multi_items.push(multi_read)
+    multi_items.push(answer.clone())
+    assert gallery_items_collect_embedded_reads(multi_items, "", [])?.is_empty()
+}
+
+test "gallery items resolves inline tool image variants" {
+    let png_body = gallery_items_test_png.replace("data:image/png;base64,", "")
+    let raw_png = gallery_items_test_tool_item(
+        "t1", "image_view",
+        "{\"name\":\"imageGeneration\",\"status\":\"success\",\"result\":\"$png_body\",\"args\":{\"prompt\":\"A red square\"}}",
+    )
+    let raw_collection = gallery_items_collect(
+        gallery_items_test_items(raw_png), GalleryItemsResolvers {},
+    )?
+    assert raw_collection.images.len() == 1
+    gallery_items_test_assert_image_fields(
+        raw_collection.images[0], gallery_items_test_png, "A red square",
+        "a-red-square.png", "image/png",
+    )
+    let b64 = gallery_items_test_tool_item(
+        "t2", "image_view",
+        "{\"name\":\"imageGeneration\",\"result\":{\"b64_json\":\"$png_body\"}}",
+    )
+    let b64_collection = gallery_items_collect(
+        gallery_items_test_items(b64), GalleryItemsResolvers {},
+    )?
+    assert b64_collection.images.len() == 1 &&
+        b64_collection.images[0].src == gallery_items_test_png
+    let array_rule = gallery_items_test_tool_item(
+        "t3", "image_view",
+        "{\"name\":\"imageGeneration\",\"result\":{\"data\":[{\"b64_json\":\"$png_body\"}]}}",
+    )
+    let array_collection = gallery_items_collect(
+        gallery_items_test_items(array_rule), GalleryItemsResolvers {},
+    )?
+    assert array_collection.images.len() == 1 &&
+        array_collection.images[0].src == gallery_items_test_png
+    let jpeg_body = "/9j/4AAQSkZJRgABAQAAAQABAAD"
+    let jpeg_direct = gallery_items_normalize_inline_image_data_url(jpeg_body, "image/jpeg")
+    assert jpeg_direct is .Some(direct) && direct.mime == "image/jpeg"
+    let jpeg = gallery_items_test_tool_item(
+        "t4", "image_view",
+        "{\"name\":\"imageGeneration\",\"result\":\"$jpeg_body\"}",
+    )
+    let jpeg_collection = gallery_items_collect(
+        gallery_items_test_items(jpeg), GalleryItemsResolvers {},
+    )?
+    assert jpeg_collection.images.len() == 1 &&
+        jpeg_collection.images[0].mime == "image/jpeg" &&
+        jpeg_collection.images[0].file_name == "generated-image.jpg"
+    let webp_body = "UklGRi4AAABXRUJQVlA4ICIAAABwAQCdASoCAAEAAUAmJZQCdAFAAAD+/DeBV/fU6D4r4AAA"
+    let mislabelled = gallery_items_test_tool_item(
+        "t5", "image_view",
+        "{\"name\":\"imageGeneration\",\"args\":{\"prompt\":\"A red square\"},\"images\":[\"data:image/png;base64,$webp_body\"]}",
+    )
+    let webp_collection = gallery_items_collect(
+        gallery_items_test_items(mislabelled), GalleryItemsResolvers {},
+    )?
+    assert webp_collection.images.len() == 1 && webp_collection.images[0].mime == "image/webp" &&
+        webp_collection.images[0].file_name == "a-red-square.webp"
+    for payload in [
+        "{\"status\":\"success\",\"images\":[\"data:image/png;base64,\"]}",
+        "{\"status\":\"success\",\"images\":[\"data:image/png;base64,   \"]}",
+        "{\"name\":\"imageGeneration\",\"result\":\"https://attacker.example/p.png\"}",
+        "{\"name\":\"imageGeneration\",\"result\":\"file:///C:/secret.png\"}",
+        "{\"name\":\"imageGeneration\",\"result\":{\"url\":\"poracode-local://local/C:/secret.png\"}}",
+        "{\"name\":\"ViewImage\",\"args\":{\"path\":\"/tmp/pic.png\"}}",
+    ] {
+        let empty = gallery_items_test_tool_item("tx", "image_view", payload)
+        let result = gallery_items_collect(gallery_items_test_items(empty), GalleryItemsResolvers {})?
+        assert result.images.is_empty()
+    }
+    let spaces = " ".repeat(100000u64)
+    let padded = gallery_items_test_tool_item(
+        "t6", "image_view",
+        "{\"status\":\"success\",\"images\":[\"data:image/png;base64,$spaces$png_body\"]}",
+    )
+    assert gallery_items_image_view_renders_inline(
+        "{\"status\":\"success\",\"images\":[\"data:image/png;base64,$spaces$png_body\"]}", [],
+    )
+    let padded_collection = gallery_items_collect(
+        gallery_items_test_items(padded), GalleryItemsResolvers {},
+    )?
+    assert padded_collection.images.len() == 1 &&
+        padded_collection.images[0].src == gallery_items_test_png
+    let generic = gallery_items_test_tool_item(
+        "t7", "image_view",
+        "{\"name\":\"imageGeneration\",\"result\":\"$png_body\"}",
+    )
+    let generic_collection = gallery_items_collect(
+        gallery_items_test_items(generic), GalleryItemsResolvers {},
+    )?
+    assert generic_collection.images.len() == 1 &&
+        generic_collection.images[0].alt == "Generated image" &&
+        generic_collection.images[0].file_name == "generated-image.png"
+}
+
+priv fn gallery_items_test_join_fixed(values: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for value in values { out.push(value.clone()) }
+    move out
+}
+
+priv fn gallery_items_test_strip_local_prefix(url: str) -> str {
+    url.replace("poracode-local://local", "")
+}

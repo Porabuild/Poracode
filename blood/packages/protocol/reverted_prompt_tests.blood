@@ -1,0 +1,58 @@
+namespace protocol
+
+priv fn rp_blocks(raw: str) -> Vec<Block> fails { std.json.Bad, Rejection } {
+    let out: Vec<Block> = []
+    let list = std.json.Cursor.new(raw)
+    while list.next_elem()? is .Some(row) { out.push(block(row)?) }
+    move out
+}
+
+priv fn rp_skill(id: str, invocation: str, plugin: str) -> SlashCommand {
+    SlashCommand { id: id.clone(), section: "skills", skill_name: .Some(id.clone()), skill_path: .Some("/skills/$id/SKILL.md")
+        skill_invocation: .Some(invocation.clone()), skill_provider: .Some("Example"), skill_scope: "project"
+        plugin_id: .Some(plugin.clone()) }
+}
+
+test "a sent prompt returns as text, references, notes and files" {
+    let back = reverted_prompt(rp_blocks("[{\"kind\":\"text\",\"text\":\"Look at \"},{\"kind\":\"file\",\"path\":\"src/app.ts\",\"source\":\"mention\"},{\"kind\":\"thread\",\"threadId\":\"other-thread\",\"title\":\"Design review\"},{\"kind\":\"mcp\",\"name\":\"Browser\"},{\"kind\":\"diff_comment\",\"path\":\"src/app.ts\",\"lineNumber\":12,\"side\":\"new\",\"staged\":false,\"body\":\"Why?\"},{\"kind\":\"image\",\"path\":\"C:\\\\tmp\\\\shot\",\"mimeType\":\"image/png\",\"dataUrl\":\"\",\"source\":\"attachment\"},{\"kind\":\"file\",\"path\":\"C:\\\\tmp\\\\notes.md\",\"source\":\"attachment\"}]")?, [])
+    assert back.text == "Look at @src/app.ts @Design review @Browser"
+    let parts = link_prompt_segments(back.text, back.links)
+    assert parts.len() == 6 && parts[1].kind == "file" && parts[1].path == "src/app.ts"
+    assert parts[3].kind == "thread" && parts[3].thread_id == "other-thread" && parts[5].kind == "mcp" && parts[5].id == "Browser"
+    assert back.notes.len() == 1 && back.notes[0].line_number == 12 && back.notes[0].body == "Why?"
+    assert back.files.len() == 2 && back.files[0].path == "C:\\tmp\\shot" && back.files[0].mime == "image/png"
+    assert back.files[1].mime == "text/markdown"
+}
+
+test "skills resolve by plugin and an unavailable one cannot bind another command" {
+    let known = [rp_skill("review", "/skill:review", "review-plugin")]
+    let sent = "{\"kind\":\"skill\",\"name\":\"review\",\"invocation\":\"/review\",\"pluginId\":\"review-plugin\"}"
+    let back = reverted_prompt(rp_blocks("[{\"kind\":\"text\",\"text\":\"Please \"},$sent,$sent]")?, known)
+    let parts = link_prompt_segments(back.text, back.links)
+    assert back.text == "Please /skill:review /skill:review" && parts.len() == 4
+    assert parts[1].kind == "skill" && parts[3].kind == "skill" && parts[3].plugin_id == "review-plugin"
+    assert parts[3].provider == "Example" && parts[3].skill_path == "/skills/review/SKILL.md"
+    let other = reverted_prompt(rp_blocks("[{\"kind\":\"skill\",\"name\":\"review\",\"invocation\":\"/review\",\"pluginId\":\"other-plugin\"}]")?, known)
+    assert other.text == "`/review`" && other.links.is_empty()
+    let named = reverted_prompt(rp_blocks("[{\"kind\":\"skill\",\"name\":\"review\",\"invocation\":\"/review\",\"pluginId\":\"review-plugin\",\"pluginName\":\"Review tools\"}]")?, known)
+    assert named.links[0].plugin_name == "Review tools"
+}
+
+test "canvas area text folds into its image and similar text stays" {
+    let area = "\\n\\nCanvas area 1 of 1 (the last attached image), from https://example.test/a:b:\\nMake it blue\\n"
+    let image = "{\"kind\":\"image\",\"path\":\"/tmp/a.png\",\"mimeType\":\"image/png\",\"dataUrl\":\"\",\"source\":\"attachment\"}"
+    let back = reverted_prompt(rp_blocks("[{\"kind\":\"text\",\"text\":\"Hi\"},$image,{\"kind\":\"text\",\"text\":\"$area\"}]")?, [])
+    assert back.text == "Hi" && back.files.len() == 1
+    assert back.files[0].prompt == "Make it blue" && back.files[0].source == "https://example.test/a:b"
+    let apart = reverted_prompt(rp_blocks("[$image,{\"kind\":\"text\",\"text\":\"Hi\"},{\"kind\":\"text\",\"text\":\"$area\"}]")?, [])
+    assert apart.files[0].prompt.is_empty() && apart.text.contains("Canvas area 1 of 1")
+    let loose = reverted_prompt(rp_blocks("[$image,{\"kind\":\"text\",\"text\":\"Canvas area 1 of 1 (the last attached image): blue\"}]")?, [])
+    assert loose.files[0].prompt.is_empty() && loose.text.starts_with("Canvas area")
+}
+
+test "sending a restored prompt again produces the same blank lines around notes" {
+    let note = "{\"kind\":\"diff_comment\",\"path\":\"a.ts\",\"lineNumber\":1,\"side\":\"new\",\"staged\":false,\"body\":\"One\"}"
+    let gap = "{\"kind\":\"text\",\"text\":\"\\n\\n\"}"
+    let back = reverted_prompt(rp_blocks("[{\"kind\":\"text\",\"text\":\"Fix\\n\\n\"},$note,$gap,$note]")?, [])
+    assert back.text == "Fix" && back.notes.len() == 2
+}

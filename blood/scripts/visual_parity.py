@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Compare the active renderer, native Blood and Wasm against one test host.
+
+Run after build.py. An existing managed mock session may be supplied for
+interactive iteration. The default owns its one mock session through teardown.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+import visual_fixture
+import visual_ports
+
+REPO = Path(__file__).resolve().parents[2]
+CDP = REPO / ".agents/skills/interactive-testing/scripts/poracode-cdp.mjs"
+OUT = REPO / "tmp/pr-shots/blood"
+TMP = REPO / "tmp/blood"
+BROWSER_PAIR = ("pair-browser", "pair-manual", "pair-camera-blocked")
+SCENES = (*BROWSER_PAIR, "request-approval", "request-questions", "request-form", "request-plan", "request-review", "ports", "ports-actions", "quick-composer", "notification-prompt", "project-add", "project-new", "project-clone", "draft", "news-line", "settings-general", "model-picker", "effort", "permissions", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "diff-comment", "editor", "editor-inline", "editor-git", "settings", "settings-appearance", "settings-profile", "settings-profile-costs", "settings-profile-share", "settings-memory", "project-memory", "settings-skills", "project-skills", "settings-ai", "settings-worktrees", "settings-archived", "settings-search", "settings-usage", "settings-notifications", "settings-crews", "settings-terminal", "settings-git", "settings-threads", "settings-mcp", "settings-mcp-import", "tools-add", "tools-servers", "draft-servers", "gh-actions", "project-settings", "project-search", "project-mcp", "automations", "pull-requests", "pr-summary", "pr-timeline", "pr-changes", "terminal-panel", "prompt-rail", "thread-docks")
+KIT_REGISTRY = json.loads((REPO / "blood/tests/kit/registry.json").read_text())
+KIT_SCENES = tuple(KIT_REGISTRY)
+KIT_SURFACES = ("electron", "desktop-pwa", "mobile-pwa")
+SIZES = ("1440x900", "1280x800", "390x844")
+BREAKPOINTS = ("767x844", "768x844", "889x844", "890x844")
+
+
+def run(args, *, env, label):
+    path = TMP / f"visual-{label}.log"
+    with path.open("w") as log:
+        proc = subprocess.run(args, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT)
+    if proc.returncode == 2 and label == "capture":
+        print(path.read_text().strip())
+        raise SystemExit(2)
+    if proc.returncode:
+        raise RuntimeError(f"{label} exited {proc.returncode}. See {path.relative_to(REPO)}")
+
+
+def prepare_reference(env):
+    # A previous build can outlive a renderer fix in the same worktree.
+    # Never use the stale client as the visual reference after a style change.
+    index = TMP / "pwa/index.html"
+    sources = (REPO / "src/renderer", REPO / "src/shared")
+    if not index.is_file() or any(
+        item.stat().st_mtime_ns > index.stat().st_mtime_ns
+        for tree in sources for item in tree.rglob("*")
+        if item.is_file() and item.suffix in {".ts", ".tsx", ".css", ".js", ".svg", ".woff2", ".po"}
+    ):
+        run(["node", "node_modules/vite/bin/vite.js", "build", "--outDir", str(TMP / "pwa")],
+            env={**env, "PORACODE_BUILD_TARGET": "web"}, label="reference-web")
+
+
+def capture_pairing(args, env, scenes):
+    run(["node", "blood/tests/pair-screen-capture.mjs", ",".join(args.size),
+         ",".join(args.theme), ",".join(scenes)], env=env, label="capture")
+    print((TMP / "visual-capture.log").read_text().strip())
+
+
+def compare(args, env, session):
+    data = json.loads(session.read_text())
+    if (data["mode"] != "mock" or data["state"] != "ready" or
+            Path(data["repoRoot"]).resolve() != REPO or
+            Path(data["root"]).resolve() != session.parent or
+            Path(data["baseDir"]).resolve().parent != session.parent or
+            "tmp" not in session.parent.parts):
+        raise ValueError("A managed, isolated mock session from this worktree is required")
+    # A separate native window retains the same dimensions across parent
+    # widths. It is not a desktop PWA or mobile PWA page.
+    if any(scene in ("ports","ports-actions") for scene in args.scene):
+        visual_ports.require(session.parent)
+    quick_failed = False
+    if "quick-composer" in args.scene:
+        try:
+            run(["node","blood/tests/quick-capture.mjs",str(session),",".join(args.theme)],
+                env=env,label="capture")
+        except SystemExit as error:
+            if error.code != 2:
+                raise
+            quick_failed = True
+        path = TMP / "visual-capture.log"
+        (TMP / "visual-quick.log").write_text(path.read_text())
+        if not quick_failed:
+            print(path.read_text().strip())
+        if len(args.scene)==1:
+            if quick_failed:
+                raise SystemExit(2)
+            return
+    if args.browser_only:
+        run(["node","blood/tests/visual.mjs",str(session),"browser-integration","1440x900","dark"],
+            env=env,label="mirror")
+        print((TMP/"visual-mirror.log").read_text().strip())
+        return
+    regular=[scene for scene in args.scene if scene!="quick-composer"]
+    landing = [scene for scene in regular if scene in BROWSER_PAIR]
+    paired = [scene for scene in regular if scene not in BROWSER_PAIR]
+    client_error = quick_failed
+    if landing or paired:
+        prepare_reference(env)
+    if landing:
+        try:
+            capture_pairing(args, env, landing)
+        except SystemExit as error:
+            if error.code != 2:
+                raise
+            client_error = True
+        (TMP / "visual-pair.log").write_text((TMP / "visual-capture.log").read_text())
+    if not paired:
+        if client_error:
+            raise SystemExit(2)
+        return
+    run(["node", "blood/tests/visual.mjs", str(session), ",".join(paired),
+         ",".join(args.size), ",".join(args.theme)], env=env, label="capture")
+    print((TMP / "visual-capture.log").read_text().strip())
+    if client_error:
+        raise SystemExit(2)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--session", type=Path)
+    parser.add_argument("--size", choices=(*SIZES,*BREAKPOINTS), nargs="+")
+    parser.add_argument("--kit", action="store_true", help="compare every isolated kit fixture")
+    parser.add_argument("--surface", choices=KIT_SURFACES, nargs="+")
+    parser.add_argument("--backend", choices=("webgpu", "canvas"), nargs="+")
+    parser.add_argument("--variant", nargs="+", help="capture only these variants of a single kit scene")
+    parser.add_argument("--guard-kit", action="store_true", help="lint and run the fixture guards before capture")
+    parser.add_argument("--theme", choices=("dark", "light"), nargs="+", default=["dark", "light"])
+    parser.add_argument("--scene", choices=(*SCENES, *KIT_SCENES), nargs="+")
+    parser.add_argument("--verify-browser", action="store_true", help="verify the browser panel against the disposable Electron owner")
+    parser.add_argument("--verify-fork", action="store_true", help="exercise the last tools capture against a disposable owner")
+    args = parser.parse_args()
+    args.browser_only = args.verify_browser and args.scene is None
+    if args.verify_browser and (args.session or args.kit or any(s in KIT_SCENES or s=="quick-composer" for s in (args.scene or []))):
+        parser.error("--verify-browser needs its own disposable owner")
+    if args.browser_only:
+        if args.size or args.verify_fork:
+            parser.error("Pass --scene with --size or --verify-fork")
+        args.scene = ["browser-integration"]
+    full_kit = args.kit and not (args.scene or args.size or args.surface or args.backend or args.variant) and set(args.theme) == {"dark", "light"}
+    args.scene = args.scene or (KIT_SCENES if args.kit else SCENES)
+    if args.kit or any(name in KIT_SCENES for name in args.scene):
+        if args.session or args.verify_fork or any(name not in KIT_SCENES for name in args.scene):
+            parser.error("Kit scenes run separately without a live host session")
+        if args.variant and (len(args.scene)!=1 or len(set(args.variant))!=len(args.variant) or
+                             not set(args.variant)<=KIT_REGISTRY[args.scene[0]].keys()):
+            parser.error("--variant requires one scene and distinct registered variant names")
+        import kit_build
+        import kit_gate
+        if full_kit and set(KIT_SCENES) != set(kit_gate.SCENES):
+            parser.error("Incomplete kit. Select one registered scene for a focused run.")
+        kit_build.ensure(guard=args.guard_kit or full_kit)
+        request = dict(scenes=args.scene, variants=args.variant, themes=args.theme, sizes=args.size,
+                       surfaces=args.surface or KIT_SURFACES,
+                       backends=args.backend or ["webgpu", "canvas"])
+        env = dict(os.environ, PORACODE_TELEMETRY_ENABLED="0", DO_NOT_TRACK="1")
+        proc = subprocess.run(["node", "blood/tests/kit/run.mjs", json.dumps(request)], cwd=REPO, env=env)
+        if proc.returncode == 0 and full_kit:
+            kit_gate.publish()
+        raise SystemExit(proc.returncode)
+    if args.surface or args.backend or args.guard_kit or args.variant:
+        parser.error("--surface, --backend, --variant and --guard-kit apply to isolated kit scenes")
+    args.size = args.size or SIZES
+    if args.verify_fork and (args.session or args.scene[-1] != "tools"):
+        parser.error("--verify-fork requires a new disposable owner and tools as the final scene")
+    TMP.mkdir(exist_ok=True, parents=True)
+    OUT.mkdir(exist_ok=True, parents=True)
+    if not args.browser_only:
+        import kit_build
+        kit_build.ensure_pages()
+    env = dict(os.environ, PORACODE_TELEMETRY_ENABLED="0", DO_NOT_TRACK="1",
+               PORACODE_DISABLE_USAGE_COLLECTION="1", PORACODE_DEV_AGENT_STATUS_SEED="")
+    env["PORACODE_BLOOD_VERIFY_BROWSER"] = "1" if args.verify_browser else "0"
+    env["PORACODE_BLOOD_VERIFY_FORK"] = "1" if args.verify_fork else "0"
+    if all(scene in BROWSER_PAIR for scene in args.scene):
+        prepare_reference(env)
+        return capture_pairing(args, env, args.scene)
+    if args.session:
+        session = args.session.resolve(strict=True)
+        return compare(args, {**env, "PORACODE_SMOKE_ROOT": str(session.parent.parent)}, session)
+    # Managed Electron refuses roots under the repo. Resolve /var vs /private/var
+    # before the launcher computes relative build links.
+    base = Path(tempfile.mkdtemp(prefix="poracode-blood-visual-")).resolve()
+    root = base / "tmp" / "smoke"
+    root.mkdir(parents=True)
+    profile = root / "desktop"
+    session = profile / "session.json"
+    seed = base / "agents.json"
+    agent = json.loads((REPO / "protocol/remote/v3/fixtures/thread-history.json").read_text())["thread"]["agentKind"]
+    seed.write_text(json.dumps({"version": 99, "wsl": [], "windows": [
+        {"kind": agent, "installed": True, "version": "1.0.0"}
+    ]}))
+    env.update(PORACODE_SMOKE_ROOT=str(root), PORACODE_DEV_AGENT_STATUS_SEED=str(seed),
+               PORACODE_BASE_DIR=str(base / "tmp/data"))
+    owner = None
+    try:
+        visual_fixture.seed(profile,env,any(scene in args.scene for scene in ("tools","tools-add","tools-servers")),"workflow" in args.scene,any(scene in args.scene for scene in ("draft-servers","settings-mcp","settings-mcp-import","project-mcp")),archived="settings-archived" in args.scene,prompts="prompt-rail" in args.scene)
+        if "settings-usage" in args.scene:
+            visual_fixture.seed_usage_cache(profile / "data")
+            env["PORACODE_DISABLE_USAGE_COLLECTION"] = "0"
+        if any(scene.startswith("pr-") for scene in args.scene):
+            env.update(visual_fixture.seed_review(profile / "home", profile / "project", env))
+        if any(scene in ("ports","ports-actions") for scene in args.scene):
+            visual_ports.prepare(profile,env)
+        owner = visual_fixture.launch(profile, env, TMP / "visual-launch.log")
+        visual_fixture.ready(owner, session)
+        compare(args, env, session)
+    finally:
+        if owner is not None:
+            try:
+                if session.exists() and owner.poll() is None:
+                    data = json.loads(session.read_text())
+                    if data["state"] == "ready" and data["ownerPid"] == owner.pid:
+                        run(["node", str(CDP), "stop", "--session", str(session)], env=env, label="stop")
+            finally:
+                if owner.poll() is None:
+                    owner.terminate()
+                owner.wait(timeout=45)
+        if session.exists() and json.loads(session.read_text())["state"] not in ("failed", "stopped"):
+            raise RuntimeError("The managed session has not stopped")
+        shutil.rmtree(base)
+
+
+if __name__ == "__main__":
+    main()

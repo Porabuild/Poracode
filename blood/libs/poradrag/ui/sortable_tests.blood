@@ -1,0 +1,47 @@
+namespace poradrag.ui
+
+@derive(Copy)
+priv struct SortPage {
+    active:bool=false
+    clicks:u64=0
+    activations:u64=0
+    drops:u64=0
+}
+
+impl ui.App<ui.DragEvent> for SortPage {
+    fn draw(p:SortPage,mut v:ui.View<ui.DragEvent>) {
+        v.row("source",ui.Box {w:.Fixed(80.0),h:.Fixed(40.0)}) {mut v=>
+            poraui.text(mut v,"label","Move",poraui.theme.Theme.light(),poraui.Text {})
+        }
+        on_sortable(mut v,p.active) {e=>e}
+    }
+    fn on(mut p:SortPage,e:ui.DragEvent,mut _cmds:ui.Cmds<ui.DragEvent>) {
+        match e.kind {
+            .Start | .Cancel=>p.active=false
+            .Move=>{p.active=true;p.activations+=1}
+            .End=>{
+                if p.active || crossed(e) {p.drops+=1} else {p.clicks+=1}
+                p.active=false
+            }
+        }
+    }
+}
+
+test "sortable gesture distinguishes threshold clicks from an out-and-back drag" {
+    let h=poraui.scene.Harness.open<SortPage,ui.DragEvent>(SortPage {},240.0,110.0,true)
+    h.redraw()
+    h.input(.Down {x:10.0,y:10.0})
+    h.input(.Move {x:13.0,y:14.0})
+    h.input(.Up {x:13.0,y:14.0})
+    h.redraw()
+    assert h.model.activations==0 && h.model.clicks==1 && h.model.drops==0
+    h.input(.Down {x:10.0,y:10.0})
+    h.input(.Move {x:16.0,y:10.0})
+    h.redraw()
+    assert h.model.active && h.model.activations==1
+    h.input(.Move {x:160.0,y:14.0})
+    h.input(.Move {x:10.0,y:10.0})
+    h.input(.Up {x:10.0,y:10.0})
+    h.redraw()
+    assert !h.model.active && h.model.activations==1 && h.model.clicks==1 && h.model.drops==1
+}

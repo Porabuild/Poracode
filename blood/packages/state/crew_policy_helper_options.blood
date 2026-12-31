@@ -1,0 +1,533 @@
+namespace state
+
+/// Helper roster input built from one host's declared provider descriptors,
+/// visibility settings and optional local routing snapshot. Browser/remote
+/// sessions pass no routing and stay on the host-declared structured catalog.
+pub struct CrewPolicyNameList {
+    pub name: str
+    pub values: Vec<str> = []
+}
+
+pub struct CrewPolicyVisibility {
+    pub disabled_agents: Vec<str> = []
+    pub hidden_models: Vec<CrewPolicyNameList> = []
+    pub paused_providers: Vec<str> = []
+    pub crossagent_hidden_models: Vec<CrewPolicyNameList> = []
+}
+
+pub struct CrewPolicyRoutingProvider {
+    pub kind: str
+    pub label: str
+    pub execution: str = "structured"
+}
+
+pub struct CrewPolicyRankedEntry {
+    pub provider: str
+    pub label: str = ""
+    pub execution: str = "structured"
+    pub rank: u64 = 0
+    pub source: str = ""
+    pub usage_count: u64 = 0
+    pub model_id: str
+    pub model_label: str = ""
+    pub reasoning: str = ""
+    pub fast: bool = false
+}
+
+pub struct CrewPolicyRouting {
+    pub providers: Vec<CrewPolicyRoutingProvider> = []
+    pub ranked: Vec<CrewPolicyRankedEntry> = []
+}
+
+pub struct CrewPolicyMenuProvider {
+    pub kind: str
+    pub label: str
+    pub icon: str = ""
+    pub presentation_mode: str = ""
+    pub runtime_variant: str = ""
+    pub grouped_runtime_label: str = ""
+    pub capabilities: str
+}
+
+pub struct CrewPolicyHelperLead {
+    pub agent_kind: str
+    pub model: Option<str> = .None
+}
+
+pub struct CrewPolicyHelperOptions {
+    pub providers: Vec<CrewPolicyMenuProvider> = []
+    pub ranked: Vec<CrewPolicyRankedEntry> = []
+    pub normalizer: Option<protocol.CrewPolicyModelNormalizer> = .None
+    priv unfiltered: Vec<CrewPolicyMenuProvider> = []
+    priv label_statuses: Vec<Agent> = []
+    priv has_routing: bool = false
+}
+
+pub fn crew_policy_routing_from_json(text: str) -> Option<CrewPolicyRouting> {
+    let parsed: Option<CrewPolicyRouting> = try cp_parse_routing_strict(text)
+    parsed
+}
+
+priv fn cp_parse_routing_strict(text: str) -> CrewPolicyRouting fails { std.json.Bad } {
+    let root = std.json.Cursor.new(text)
+    let providers: Vec<CrewPolicyRoutingProvider> = []
+    if root.opt_field("providers")? is .Some(list) && list.kind()? is .Array {
+        let it = list
+        while it.next_elem()? is .Some(item) {
+            if providers.len() >= 2048 { break }
+            let kind = item.str_or("kind", "")?
+            if kind.is_empty() { continue }
+            providers.push(CrewPolicyRoutingProvider {
+                kind, label: item.str_or("label", "")?,
+                execution: item.str_or("execution", "structured")?
+            })
+        }
+    }
+    let ranked: Vec<CrewPolicyRankedEntry> = []
+    if root.opt_field("ranked")? is .Some(list) && list.kind()? is .Array {
+        let it = list
+        while it.next_elem()? is .Some(item) {
+            if ranked.len() >= 4096 { break }
+            let provider = item.str_or("provider", "")?
+            if provider.is_empty() { continue }
+            let .Some(model) = item.opt_field("model")? else { continue }
+            let model_id = model.str_or("id", "")?
+            if model_id.is_empty() { continue }
+            ranked.push(CrewPolicyRankedEntry {
+                provider, label: item.str_or("label", "")?,
+                execution: item.str_or("execution", "structured")?,
+                rank: item.u64_or("rank", 0)?, source: item.str_or("source", "")?,
+                usage_count: item.u64_or("usageCount", 0)?,
+                model_id, model_label: model.str_or("label", "")?,
+                reasoning: item.str_or("reasoning", "")?, fast: item.bool_or("fast", false)?
+            })
+        }
+    }
+    CrewPolicyRouting { providers: move providers, ranked: move ranked }
+}
+
+fn cp_name_list(field: std.json.Cursor, key: str) -> Vec<CrewPolicyNameList> fails { std.json.Bad } {
+    let out: Vec<CrewPolicyNameList> = []
+    let .Some(map) = field.opt_field(key)? else { return move out }
+    if !(map.kind()? is .Object) { return move out }
+    let it = map
+    while it.next_field()? is .Some(entry) {
+        if out.len() >= 1024 { break }
+        let name = entry.key_str()?
+        let values: Vec<str> = []
+        if entry.value.kind()? is .Array {
+            let list = entry.value
+            while list.next_elem()? is .Some(item) {
+                if values.len() >= 2048 { break }
+                if item.kind()? is .Str { values.push(item.as_str()?) }
+            }
+        }
+        out.push(CrewPolicyNameList { name, values })
+    }
+    move out
+}
+
+pub fn crew_policy_visibility_from_settings(settings_json: str) -> CrewPolicyVisibility {
+    let parsed: Option<CrewPolicyVisibility> = try cp_visibility_strict(settings_json)
+    parsed ?? CrewPolicyVisibility {}
+}
+
+priv fn cp_visibility_strict(settings_json: str) -> CrewPolicyVisibility fails { std.json.Bad } {
+    let root = std.json.Cursor.new(if settings_json.is_empty() { "{}" } else { settings_json })
+    let disabled = protocol.crew_policy_capability_string_list(settings_json, "disabledAgents") catch { std.json.Bad { .. } => [] }
+    let paused = protocol.crew_policy_capability_string_list(settings_json, "crossagentPausedProviders") catch { std.json.Bad { .. } => [] }
+    CrewPolicyVisibility {
+        disabled_agents: disabled, paused_providers: paused,
+        hidden_models: cp_name_list(root, "hiddenModels")?,
+        crossagent_hidden_models: cp_name_list(root, "crossagentHiddenModels")?
+    }
+}
+
+fn cp_name_lookup(table: Vec<CrewPolicyNameList>, name: str) -> Option<Vec<str>> {
+    for entry in table {
+        if entry.name == name { return .Some(entry.values.clone()) }
+    }
+    .None
+}
+
+fn cp_crossagent_enabled(kind: str, visibility: CrewPolicyVisibility) -> bool {
+    !visibility.disabled_agents.contains(kind) && !visibility.paused_providers.contains(kind)
+}
+
+fn cp_visibility_key(kind: str, execution: str, hidden_models: Vec<CrewPolicyNameList>) -> str {
+    let structured_key = "$kind-acp"
+    if execution == "structured" && cp_name_lookup(hidden_models, structured_key) is .Some(_) {
+        return structured_key
+    }
+    kind.clone()
+}
+
+fn cp_filter_hidden_capabilities(caps_json: str, explicit: Option<Vec<str>>, keep_unfiltered: bool) -> str {
+    let hidden: Option<Vec<str>> = if explicit is .Some(values) {
+        .Some(values.clone())
+    } else {
+        let defaults: Option<Vec<str>> = try protocol.crew_policy_capability_default_hidden(caps_json)
+        defaults
+    }
+    let .Some(values) = hidden else { return caps_json.clone() }
+    let result: Option<str> = if keep_unfiltered {
+        try protocol.crew_policy_capability_visible(caps_json, values)
+    } else {
+        try protocol.crew_policy_capability_filter_hidden(caps_json, values)
+    }
+    result ?? caps_json.clone()
+}
+
+fn cp_filter_crossagent(kind: str, execution: str, caps_json: str, visibility: CrewPolicyVisibility) -> str {
+    let key = cp_visibility_key(kind, execution, visibility.hidden_models)
+    let explicit = cp_name_lookup(visibility.hidden_models, key)
+    let global = cp_filter_hidden_capabilities(caps_json, explicit, false)
+    let extra = cp_name_lookup(visibility.crossagent_hidden_models, kind)
+    let .Some(values) = extra else { return global }
+    if values.is_empty() { return global }
+    let filtered: Option<str> = try protocol.crew_policy_capability_filter_hidden(global, values)
+    filtered ?? global
+}
+
+fn cp_presented_crossagent(execution: str, caps_json: str) -> str {
+    if execution == "structured" {
+        let presented: Option<str> = try protocol.crew_policy_capability_presented(caps_json, "gui")
+        if presented is .Some(value) { return value }
+    }
+    caps_json.clone()
+}
+
+fn cp_model_count(caps_json: str) -> u64 {
+    let count: Option<u64> = try cp_models_count(caps_json)
+    count ?? 0
+}
+
+priv fn cp_models_count(caps_json: str) -> u64 fails { std.json.Bad } {
+    protocol.crew_policy_capability_models(caps_json)?.len()
+}
+
+fn cp_selected_models(caps_json: str, allowed: Vec<str>) -> Vec<protocol.CrewPolicyModelChoice> {
+    let selected: Vec<protocol.CrewPolicyModelChoice> = []
+    let parsed: Option<Vec<protocol.CrewPolicyModelChoice>> = try protocol.crew_policy_capability_models(caps_json)
+    let .Some(models) = parsed else { return move selected }
+    for item in models {
+        if allowed.contains(item.id) { selected.push(item.clone()) }
+    }
+    move selected
+}
+
+fn cp_models_json_for(models: Vec<protocol.CrewPolicyModelChoice>) -> str {
+    let out = "["
+    for i in 0..models.len() {
+        if i > 0 { out.push(",") }
+        out.push("{\"id\":${std.json.encode(models[i].id)},\"label\":${std.json.encode(models[i].label)}}")
+    }
+    out.push("]")
+    move out
+}
+
+fn cp_set_models(caps_json: str, models: Vec<protocol.CrewPolicyModelChoice>) -> str {
+    let result: Option<str> = try protocol.crew_policy_capability_set_models(caps_json, cp_models_json_for(models))
+    result ?? caps_json.clone()
+}
+
+priv fn cp_cursor_kind(cursor: std.json.Cursor) -> std.json.Kind fails { std.json.Bad } {
+    cursor.kind()?
+}
+
+fn cp_status_icon(status: Agent) -> str {
+    let icon: Option<str> = try cp_status_icon_inner(status)
+    if icon is .Some(text) { text } else { "" }
+}
+
+priv fn cp_status_icon_inner(status: Agent) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(status.raw).str_or("icon", "")?
+}
+
+fn cp_status_has_runtime_variants(status: Agent) -> bool {
+    let raw = std.json.Cursor.new(status.raw)
+    let present: Option<bool> = try cp_runtime_variants_present(raw)
+    present ?? false
+}
+
+priv fn cp_runtime_variants_present(raw: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if raw.opt_field("runtimeVariants")? is .Some(value) && value.kind()? is .Object { return true }
+    false
+}
+
+fn cp_status_runtime_providers(status: Agent, visibility: CrewPolicyVisibility, unfiltered: bool) -> Vec<CrewPolicyMenuProvider> {
+    let providers: Vec<CrewPolicyMenuProvider> = []
+    let raw = std.json.Cursor.new(status.raw)
+    let variants_opt: Option<std.json.Cursor> = raw.opt_field("runtimeVariants") catch { std.json.Bad { .. } => .None }
+    let .Some(variants) = variants_opt else { return move providers }
+    let kind_opt: Option<std.json.Kind> = try cp_cursor_kind(variants)
+    let .Some(kind) = kind_opt else { return move providers }
+    if !(kind is .Object) { return move providers }
+    let it = variants
+    loop {
+        let next: Option<std.json.Field> = it.next_field() catch { std.json.Bad { .. } => break }
+        let .Some(pair) = next else { break }
+        let key_opt: Option<str> = try pair.key_str()
+        let .Some(runtime_variant) = key_opt else { continue }
+        let variant = pair.value
+        let mode: str = variant.str_or("presentationMode", "") catch { std.json.Bad { .. } => continue }
+        let installed: bool = variant.bool_or("installed", false) catch { std.json.Bad { .. } => continue }
+        let auth: str = variant.str_or("authState", "") catch { std.json.Bad { .. } => continue }
+        if mode != "gui" || !installed || auth != "authenticated" { continue }
+        let caps_opt: Option<std.json.Cursor> = variant.opt_field("capabilities") catch { std.json.Bad { .. } => .None }
+        let .Some(caps_cursor) = caps_opt else { continue }
+        let raw_opt: Option<[u8]> = try caps_cursor.raw()
+        let .Some(raw_bytes) = raw_opt else { continue }
+        let raw_caps: str = std.text.from_utf8_slice(raw_bytes) catch { std.Malformed { .. } => continue }
+        let projected = raw_caps
+        let capabilities = if unfiltered { projected.clone() } else { cp_filter_crossagent(status.kind, "structured", projected, visibility) }
+        if cp_model_count(capabilities) == 0 { continue }
+        providers.push(CrewPolicyMenuProvider {
+            kind: status.kind.clone(), label: status.name.clone(), icon: cp_status_icon(status),
+            presentation_mode: "gui", runtime_variant: runtime_variant.clone(),
+            grouped_runtime_label: std.text.upper(runtime_variant), capabilities
+        })
+    }
+    move providers
+}
+
+fn cp_status_base_provider(status: Agent, capabilities: str, presentation: str) -> CrewPolicyMenuProvider {
+    CrewPolicyMenuProvider {
+        kind: status.kind.clone(), label: status.name.clone(), icon: cp_status_icon(status),
+        presentation_mode: presentation.clone(), capabilities: capabilities.clone()
+    }
+}
+
+fn cp_helper_execution(caps_json: str) -> str {
+    let modes: Option<Vec<str>> = try protocol.crew_policy_capability_presentation_modes(caps_json)
+    let .Some(values) = modes else { return "one-shot" }
+    if values.contains("gui") { "structured" } else { "one-shot" }
+}
+
+fn cp_remember_unfiltered(mut table: Vec<CrewPolicyMenuProvider>, provider: CrewPolicyMenuProvider) {
+    let key = "${provider.kind}\n${provider.runtime_variant}"
+    for i in 0..table.len() {
+        if "${table[i].kind}\n${table[i].runtime_variant}" == key {
+            table[i] = provider.clone()
+            return
+        }
+    }
+    table.push(provider.clone())
+}
+
+fn cp_ranked_has(routing: CrewPolicyRouting, provider: str, model: str) -> bool {
+    for entry in routing.ranked {
+        if entry.provider == provider && entry.model_id == model { return true }
+    }
+    false
+}
+
+fn cp_provider_allowed_models(caps_json: str, allowed: Vec<str>) -> Vec<protocol.CrewPolicyModelChoice> {
+    cp_selected_models(caps_json, allowed)
+}
+
+fn cp_build_helper_options(statuses: Vec<Agent>, label_statuses: Option<Vec<Agent>>, visibility: CrewPolicyVisibility, routing: Option<CrewPolicyRouting>, normalizer: Option<protocol.CrewPolicyModelNormalizer>) -> CrewPolicyHelperOptions {
+    let providers: Vec<CrewPolicyMenuProvider> = []
+    let unfiltered: Vec<CrewPolicyMenuProvider> = []
+    let has_routing = routing is .Some(_)
+    if routing is .Some(local_routing) {
+        for pi in 0..local_routing.providers.len() {
+            let entry = local_routing.providers[pi]
+            let status_index: Option<u64> = .None
+            for si in 0..statuses.len() {
+                if statuses[si].kind == entry.kind { status_index = .Some(si); break }
+            }
+            let .Some(fi) = status_index else { continue }
+            let found = statuses[fi]
+            if !found.installed || (!cp_status_has_runtime_variants(found) && found.auth != "authenticated") ||
+                !cp_crossagent_enabled(entry.kind, visibility) { continue }
+            let execution = entry.execution
+            if execution == "structured" && cp_status_has_runtime_variants(found) {
+                let raw_sources = cp_status_runtime_providers(found, visibility, true)
+                for ci in 0..raw_sources.len() { cp_remember_unfiltered(mut unfiltered, raw_sources[ci].clone()) }
+                let filtered = cp_status_runtime_providers(found, visibility, false)
+                for ci in 0..filtered.len() { providers.push(filtered[ci].clone()) }
+                continue
+            }
+            let presented = cp_presented_crossagent(execution, found.capabilities)
+            let projected = presented
+            let ranked_ids: Vec<str> = []
+            for ri in 0..local_routing.ranked.len() {
+                let item = local_routing.ranked[ri]
+                if item.provider == entry.kind && !ranked_ids.contains(item.model_id) {
+                    ranked_ids.push(item.model_id.clone())
+                }
+            }
+            let unfiltered_models = cp_provider_allowed_models(projected, ranked_ids)
+            let base = cp_status_base_provider(found, projected, "")
+            if !unfiltered_models.is_empty() {
+                let presentation = if execution == "structured" { "gui" } else { "" }
+                let caps = cp_set_models(projected, unfiltered_models)
+                let source = CrewPolicyMenuProvider {
+                    kind: base.kind.clone(), label: base.label.clone(), icon: base.icon.clone(),
+                    presentation_mode: presentation, capabilities: caps
+                }
+                cp_remember_unfiltered(mut unfiltered, source)
+            }
+            let filtered = cp_filter_crossagent(entry.kind, execution, projected, visibility)
+            let models = cp_selected_models(filtered, ranked_ids)
+            if models.is_empty() { continue }
+            let presentation = if execution == "structured" { "gui" } else { "" }
+            providers.push(CrewPolicyMenuProvider {
+                kind: base.kind.clone(), label: base.label.clone(), icon: base.icon.clone(),
+                presentation_mode: presentation, capabilities: cp_set_models(filtered, models)
+            })
+        }
+    } else {
+        for si in 0..statuses.len() {
+            let status = statuses[si]
+            if !status.installed || (!cp_status_has_runtime_variants(status) && status.auth != "authenticated") ||
+                !cp_crossagent_enabled(status.kind, visibility) { continue }
+            let execution = cp_helper_execution(status.capabilities)
+            if execution == "structured" && cp_status_has_runtime_variants(status) {
+                let raw_sources = cp_status_runtime_providers(status, visibility, true)
+                for ci in 0..raw_sources.len() { cp_remember_unfiltered(mut unfiltered, raw_sources[ci].clone()) }
+                let filtered_sources = cp_status_runtime_providers(status, visibility, false)
+                for ci in 0..filtered_sources.len() { providers.push(filtered_sources[ci].clone()) }
+                continue
+            }
+            let presented = cp_presented_crossagent(execution, status.capabilities)
+            let projected = presented
+            let base = cp_status_base_provider(status, projected, "")
+            if cp_model_count(projected) > 0 {
+                let presentation = if execution == "structured" { "gui" } else { "" }
+                let source = CrewPolicyMenuProvider {
+                    kind: base.kind.clone(), label: base.label.clone(), icon: base.icon.clone(),
+                    presentation_mode: presentation, capabilities: projected.clone()
+                }
+                cp_remember_unfiltered(mut unfiltered, source)
+            }
+            let filtered = cp_filter_crossagent(status.kind, execution, projected, visibility)
+            if cp_model_count(filtered) == 0 { continue }
+            let presentation = if execution == "structured" { "gui" } else { "" }
+            providers.push(CrewPolicyMenuProvider {
+                kind: base.kind.clone(), label: base.label.clone(), icon: base.icon.clone(),
+                presentation_mode: presentation, capabilities: filtered
+            })
+        }
+    }
+    let ranked: Vec<CrewPolicyRankedEntry> = []
+    if routing is .Some(local_routing) {
+        for ri in 0..local_routing.ranked.len() {
+            let entry = local_routing.ranked[ri]
+            let matched=for pi in 0..providers.len() {
+                let provider = providers[pi]
+                if provider.kind != entry.provider { continue }
+                let models: Option<Vec<protocol.CrewPolicyModelChoice>> = try protocol.crew_policy_capability_models(provider.capabilities)
+                if models is .Some(list) && (list.any { item => item.id == entry.model_id }) { break true }
+            } else {false}
+            if matched { ranked.push(entry.clone()) }
+        }
+    }
+    let labels = if label_statuses is .Some(values) { values.clone() } else { statuses.clone() }
+    CrewPolicyHelperOptions {
+        providers, ranked, normalizer: normalizer.clone(), unfiltered, label_statuses: labels, has_routing
+    }
+}
+
+pub fn crew_policy_build_helper_options(statuses: Vec<Agent>, label_statuses: Option<Vec<Agent>>, visibility: CrewPolicyVisibility, routing: Option<CrewPolicyRouting>, normalizer: Option<protocol.CrewPolicyModelNormalizer>) -> CrewPolicyHelperOptions {
+    cp_build_helper_options(statuses, label_statuses, visibility, routing, normalizer)
+}
+
+pub fn crew_policy_connection_helper_options(c: Connection, routing: Option<CrewPolicyRouting>, normalizer: Option<protocol.CrewPolicyModelNormalizer>) -> CrewPolicyHelperOptions {
+    let visibility = crew_policy_visibility_from_settings(c.settings)
+    crew_policy_build_helper_options(c.providers, .None, visibility, routing, normalizer)
+}
+
+/// Re-admit one hidden model into its roster surface so an existing selection
+/// row or fallback can still show the model label and controls.
+pub fn CrewPolicyHelperOptions.providers_for(opts: CrewPolicyHelperOptions, selection: protocol.CrewPolicySelection) -> Vec<CrewPolicyMenuProvider> {
+    let runtime = if selection.runtime_variant is .Some(value) { value.clone() } else { "" }
+    let selected_model = selection.model.clone()
+    let source: Option<CrewPolicyMenuProvider> = .None
+    for ci in 0..opts.unfiltered.len() {
+        let candidate = opts.unfiltered[ci]
+        if candidate.kind == selection.agent_kind && candidate.runtime_variant == runtime {
+            source = .Some(candidate.clone())
+            break
+        }
+    }
+    let .Some(origin) = source else { return opts.providers.clone() }
+    let matched=opts.providers.any { provider=>
+        provider.kind==selection.agent_kind && (runtime.is_empty() || provider.runtime_variant==runtime)
+    }
+    if !matched {
+        let empty_caps: Option<str> = try protocol.crew_policy_capability_set_models(origin.capabilities, "[]")
+        let .Some(empty) = empty_caps else { return opts.providers.clone() }
+        let restored: Option<str> = try protocol.crew_policy_capability_with_model_visible(empty, origin.capabilities, selected_model)
+        let .Some(caps) = restored else { return opts.providers.clone() }
+        if cp_model_count(caps) == 0 { return opts.providers.clone() }
+        let result = opts.providers.clone()
+        let mut_origin = origin.clone()
+        mut_origin.capabilities = caps
+        result.push(move mut_origin)
+        return move result
+    }
+    let result: Vec<CrewPolicyMenuProvider> = []
+    for pi in 0..opts.providers.len() {
+        let provider = opts.providers[pi]
+        if provider.kind == selection.agent_kind && (runtime.is_empty() || provider.runtime_variant == runtime) {
+            let shown: Option<str> = try protocol.crew_policy_capability_with_model_visible(provider.capabilities, origin.capabilities, selected_model)
+            let mut_provider = provider.clone()
+            if shown is .Some(caps) { mut_provider.capabilities = caps }
+            result.push(move mut_provider)
+        } else {
+            result.push(provider.clone())
+        }
+    }
+    move result
+}
+
+pub fn CrewPolicyHelperOptions.model_label(opts: CrewPolicyHelperOptions, selection: protocol.CrewPolicySelection) -> str {
+    crew_policy_model_label(opts.label_statuses, selection)
+}
+
+pub fn CrewPolicyHelperOptions.selection_for(opts: CrewPolicyHelperOptions, agent_kind: str, model: str, selection_intent:CrewPickIntent, runtime_variant: str) -> Option<protocol.CrewPolicySelection> {
+    let provider: Option<CrewPolicyMenuProvider> = .None
+    for pi in 0..opts.providers.len() {
+        let candidate = opts.providers[pi]
+        if candidate.kind != agent_kind { continue }
+        if !runtime_variant.is_empty() && candidate.runtime_variant != runtime_variant { continue }
+        provider = .Some(candidate.clone())
+        break
+    }
+    let .Some(found) = provider else { return .None }
+    let selection = crew_policy_initial_member_selection(found.capabilities, selection_intent, agent_kind, model, opts.normalizer)
+    let .Some(value) = selection else { return .None }
+    let result = value.clone()
+    if !found.runtime_variant.is_empty() { result.runtime_variant = .Some(found.runtime_variant.clone()) }
+    .Some(move result)
+}
+
+pub fn CrewPolicyHelperOptions.default_selection_for(opts: CrewPolicyHelperOptions, lead: CrewPolicyHelperLead) -> Option<protocol.CrewPolicySelection> {
+    let candidates: Vec<protocol.CrewPolicyHelperCandidate> = []
+    if opts.has_routing && !opts.ranked.is_empty() {
+        for ri in 0..opts.ranked.len() {
+            let entry = opts.ranked[ri]
+            candidates.push(protocol.CrewPolicyHelperCandidate {
+                agent_kind: entry.provider.clone(), model: entry.model_id.clone(), label: entry.model_label.clone()
+            })
+        }
+    } else {
+        for pi in 0..opts.providers.len() {
+            let provider = opts.providers[pi]
+            let models: Option<Vec<protocol.CrewPolicyModelChoice>> = try protocol.crew_policy_capability_models(provider.capabilities)
+            let .Some(list) = models else { continue }
+            for mi in 0..list.len() {
+                let item = list[mi]
+                candidates.push(protocol.CrewPolicyHelperCandidate {
+                    agent_kind: provider.kind.clone(), model: item.id.clone(), label: item.label.clone(),
+                    runtime_variant: provider.runtime_variant.clone()
+                })
+            }
+        }
+    }
+    let pick = protocol.crew_policy_pick_cheaper_helper(candidates, lead.agent_kind, lead.model)
+    let .Some(chosen) = pick else { return .None }
+    opts.selection_for(chosen.agent_kind, chosen.model, .Exact, chosen.runtime_variant)
+}

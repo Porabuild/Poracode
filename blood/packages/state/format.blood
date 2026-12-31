@@ -1,0 +1,81 @@
+namespace state
+
+/// Use the host timestamp for initial display. Clients may update ages on an
+/// already requested frame without waking the window just to advance a timer.
+pub fn elapsed_seconds(start: str, end: str) -> u64 {
+    let a = std.time.parse_rfc3339(start) catch { std.Malformed { .. } => return 0 }
+    let b = std.time.parse_rfc3339(end) catch { std.Malformed { .. } => return 0 }
+    if b.ns <= a.ns { return 0 }
+    b.ns.saturating_sub(a.ns).to_u64() / 1000000000
+}
+
+pub fn relative(seconds: u64) -> str {
+    let minutes = std.num.max(1u64, seconds / 60)
+    if minutes < 60 { return "${minutes}m" }
+    if minutes < 1440 { return "${minutes / 60}h" }
+    "${minutes / 1440}d"
+}
+
+/// Compute age against the supplied owner clock, without scheduling a
+/// periodic redraw. Future timestamps have the renderer’s one-minute floor.
+pub fn relative_time(iso:str,now_ms:i64)->str {
+    if iso.is_empty() || now_ms<=0 {return ""}
+    let .Some(stamp)=protocol.parse_ms(iso) else {return ""}
+    let elapsed=std.num.max(0i64,now_ms.saturating_sub(stamp))
+    relative(elapsed.to_u64()/1000)
+}
+
+pub fn elapsed(seconds: u64) -> str {
+    if seconds < 60 { return "${seconds}s" }
+    let minutes = seconds / 60
+    let remainder = seconds % 60
+    if minutes < 60 {
+        if remainder < 10 { return "${minutes}m 0${remainder}s" }
+        return "${minutes}m ${remainder}s"
+    }
+    let hours = minutes / 60
+    if minutes % 60 == 0 { return "${hours}h" }
+    "${hours}h ${minutes % 60}m"
+}
+
+pub fn Workspace.index_threads(mut w: Workspace) {
+    let by_id = std.OrderedMap.new<str, u64>()
+    for i in 0..w.projects.len() { by_id.insert(w.projects[i].id.clone(), i) }
+    for entry in mut w.threads {
+        entry.age = relative(elapsed_seconds(entry.updated, w.updated))
+        if by_id.get_view(entry.project) is .Some(index) {
+            entry.project_name=w.projects[index].name.clone()
+            entry.project_slot=.Some(index)
+        } else {
+            entry.project_name=""
+            entry.project_slot=.None
+        }
+        entry.search = std.text.lower("${entry.title}\n${entry.project_name}\n${entry.provider}")
+    }
+}
+
+pub fn Thread.selection(row: Thread) -> Selection {
+    let config = std.json.Cursor.new(row.config)
+    let distro: Option<str> = try protocol.execution_distro(config)
+    let current = distro ?? ""
+    Selection {
+        environment: if current.is_empty() { "" } else { "wsl" }, distro: move current
+        context: config.opt_str("contextSize") ?? .None
+        fast: config.opt_bool("fast") ?? .None, thinking: config.opt_bool("thinking") ?? .None
+        saved: row.config.clone()
+        approval:config.str_or("approvalPolicy","") ?? ""
+        reviewer:config.str_or("approvalsReviewer","") ?? ""
+        sandbox:config.str_or("sandboxMode","") ?? ""
+        provider: row.provider.clone(), model: config.str_or("model", "") ?? ""
+        effort: config.str_or("effort", "") ?? "", mode: config.str_or("mode", "") ?? ""
+        presentation: row.presentation.clone(), runtime: config.str_or("runtimeVariant", "") ?? ""
+    }
+}
+
+test "sidebar ages and turn durations follow the renderer's minute, day and hour boundaries" {
+    assert elapsed_seconds("2026-10-19T15:22:30.000Z", "2026-10-19T15:22:32.000Z") == 2
+    assert relative(0) == "1m" && relative(119) == "1m" && relative(120) == "2m"
+    assert relative(3599) == "59m" && relative(3600) == "1h" && relative(86399) == "23h" && relative(86400) == "1d"
+    assert elapsed(0) == "0s" && elapsed(59) == "59s" && elapsed(65) == "1m 05s"
+    assert elapsed(3599) == "59m 59s" && elapsed(3600) == "1h" && elapsed(3691) == "1h 1m"
+}

@@ -1,0 +1,235 @@
+namespace ui_app
+
+/// Detached menus and dialogs use the renderer overlay, even above a sheet.
+@budget(max_heap_allocs:0)
+fn popover_theme(s:Model,t:poraui.theme.Theme) -> poraui.theme.Theme {
+    let overlay=s.theme.overlay
+    poraui.theme.Theme {radius:s.appearance_ui.css.view().metrics.popover_radius/3.0,overlay,overlay_hairline:overlay,..t}
+}
+
+/// Keep the selected palette as the source for foreground and selection
+/// washes. Only the detached plane composites the CSS popover opacity.
+@budget(max_heap_allocs:0)
+fn floating_theme(s:Model,t:poraui.theme.Theme) -> poraui.theme.Theme {
+    let source=popover_theme(s,t)
+    let alpha=poraui.core.rgba32(s.appearance_ui.css.view().paint.popover_surface).a
+    let overlay=css_over(t.background,poraui.core.with_alpha(source.overlay,alpha))
+    poraui.theme.Theme {overlay,overlay_hairline:overlay,..source}
+}
+
+/// The browser composites its overlay plane in display sRGB. Native
+/// quads blend in linear light. Match the authored wash over both the
+/// page and its foreground, keeping the intermediate tones translucent.
+@budget(max_heap_allocs:0)
+fn tooltip_paint(s:Model,t:poraui.theme.Theme) -> poraui.core.RgbaColor {
+    let source=poraui.core.rgba32(s.appearance_ui.css.view().paint.popover_surface)
+    let paint=poraui.core.with_alpha(s.theme.overlay,source.a)
+    if s.surface==.Browser || paint.a<=0.0 || paint.a>=1.0 {return paint}
+    let page=t.background
+    let fg=t.foreground
+    let spread=poraui.core.luminance(fg)-poraui.core.luminance(page)
+    let surface=css_over(page,paint)
+    if std.f32.abs(spread)<0.0001 {return surface}
+    let over_text=css_over(fg,paint)
+    let ratio=(poraui.core.luminance(over_text)-poraui.core.luminance(surface))/spread
+    let through=std.f32.clamp(ratio,0.0,1.0)
+    let cover=1.0-through
+    if cover<0.0001 {return paint}
+    poraui.core.RgbaColor {
+        r:std.f32.clamp((surface.r-through*page.r)/cover,0.0,1.0)
+        g:std.f32.clamp((surface.g-through*page.g)/cover,0.0,1.0)
+        b:std.f32.clamp((surface.b-through*page.b)/cover,0.0,1.0)
+        a:cover
+    }
+}
+
+/// Selector lists and command menus share the same label line box.
+/// Compact sheets use the renderer's larger touch target and regular face.
+fn menu_row_style(s:Model,phone:bool) -> ActionStyle {
+    let m=s.appearance_ui.css.view().metrics
+    let font=if phone {m.sheet_action} else {m.menu_label}
+    ActionStyle {
+        height:if phone {m.sheet_row_h} else {m.menu_height},
+        size:font.size,line_height:font.line_height,
+        baseline:if s.surface==.Browser && !phone {m.menu_label_baseline} else {0.0}
+        face:if phone {ui.FACE_REGULAR} else {ui.FACE_MEDIUM}
+        glyph:m.unit*(if phone {4.0} else {3.5})
+        inset:if phone {m.sheet_row_px} else {m.menu_px}
+        muted_icon:true,gap:if phone {m.sheet_icon_gap} else {m.menu_gap}
+        radius:if phone {m.card_radius} else {m.menu_radius}
+    }
+}
+
+fn menu_choice_theme(s:Model,t:poraui.theme.Theme,phone:bool) -> poraui.theme.Theme {
+    let p=s.appearance_ui.css.view().paint
+    let fill=if phone {poraui.core.rgba32(p.m_sheet_surface)} else {floating_theme(s,t).overlay}
+    let hover=poraui.core.rgba32(if phone {p.sheet_hover} else {p.row_hover})
+    let press=poraui.core.rgba32(if phone {p.sheet_active} else {p.row_active})
+    poraui.theme.Theme {default_hover:.Some(css_over(fill,hover)),surface_secondary:css_over(fill,press),..t}
+}
+
+fn compact_header_size(m:protocol.ThemeMetrics) -> f32 {
+    m.sheet_grabber+m.sheet_caption_top+m.sheet_title.line_height+m.sheet_caption_bottom
+}
+
+fn compact_sheet_insets(m:protocol.ThemeMetrics) -> f32 {
+    compact_header_size(m)+m.sheet_border+m.sheet_py+m.sheet_bottom
+}
+
+/// The composer measures its scroll viewport in whole points. Reserve
+/// the grabber and heading once and leave the list's trailing pseudo-row
+/// below the last action. Rounding the overall header keeps the bottom
+/// action anchored when the title has a fractional line height.
+fn composer_sheet_insets(m:protocol.ThemeMetrics) -> (f32,f32) {
+    let head=compact_sheet_insets(m)
+    let top=std.f32.ceil(head)
+    (top+m.sheet_list_after+m.sheet_row_gap,top-head)
+}
+
+fn dialog_theme(s:Model,t:poraui.theme.Theme,keep_overlay:bool=false) -> poraui.theme.Theme {
+    let p=s.appearance_ui.css.view().paint
+    let overlay=if keep_overlay {t.overlay} else {s.theme.overlay}
+    let muted=poraui.core.rgba32(p.modal_muted)
+    poraui.theme.Theme {
+        overlay,overlay_hairline:overlay,muted,default_foreground:muted
+        backdrop:poraui.core.rgba32(p.modal_backdrop)
+        default:css_over(overlay,poraui.core.rgba32(p.button_bg)),..t
+    }
+}
+
+fn dialog_icon(s:Model,tone:poraui.core.Color) -> (poraui.core.RgbaColor,poraui.core.RgbaColor) {
+    let p=s.appearance_ui.css.view().paint
+    let (bg,fg)=match tone {
+        .Default=>(p.dialog_icon_default_bg,p.dialog_icon_default_fg)
+        .Accent=>(p.dialog_icon_accent_bg,p.dialog_icon_accent_fg)
+        .Danger=>(p.dialog_icon_danger_bg,p.dialog_icon_danger_fg)
+        .Warning=>(p.dialog_icon_warning_bg,p.dialog_icon_warning_fg)
+        .Success=>(p.dialog_icon_success_bg,p.dialog_icon_success_fg)
+    }
+    (css_over(s.theme.overlay,poraui.core.rgba32(bg)),poraui.core.rgba32(fg))
+}
+
+/// Keep the title in the icon's alignment box. The text node remains
+/// a heading, and long localized titles keep their measured wrap height.
+priv fn dialog_title(mut v:ui.View<Msg>,title:view str,t:poraui.theme.Theme,font:poraui.Text,top:f32) {
+    poraui.text(mut v,"text",title,t,font)
+    v.describe_heading()
+    if v.decl.find(v.scope_id().child("text")) is .Some(node) {
+        let i=node.to_u64()
+        if top>0.0 {v.decl.pad[i]=ui.Insets {top}}
+        let base=v.decl.styles[v.decl.style[i].to_u64()]
+        v.decl.style[i]=v.decl.intern_style(node,ui.Style {text_trim:.Cap,..base})
+    }
+}
+
+/// Application custom header rendered in poraui.modal's body slot (Panel.custom_header: true),
+/// keeping the icon row, optional description, and independently inset close control aligned.
+fn dialog_heading(s:Model,mut v:ui.View<Msg>,title:view str,description:view str,t:poraui.theme.Theme,
+    spec:poraui.Panel,tone:poraui.core.Color,move dismiss:Msg,locked:bool=false) {
+    let labeled=!title.is_empty()
+    let subtitle=!description.is_empty()
+    let visual=spec.header_icon.is_some()
+    if !labeled && !subtitle && !visual && !spec.close_button {return}
+    let phone=compact(s.surface,v.width())
+    let m=control_metrics(s,v.width())
+    let side=m.modal_close_side
+    let label=m.modal_heading
+    let detail=m.modal_subtitle
+    let icon=m.modal_icon_side
+    let row=if visual {icon} else if subtitle || !spec.close_button {label.line_height} else {side}
+    let below=if subtitle && labeled {m.modal_subtitle_gap+detail.line_height} else {0.0}
+    let height=row+below
+    let padding=if phone {m.modal_py} else {spec.padding}
+    let lift=if spec.close_button {std.f32.max(0.0,padding-m.modal_close_top)} else {0.0}
+    if lift>0.0 && v.decl.find(v.scope_id()) is .Some(panel) {
+        v.decl.pad[panel.to_u64()].top=padding-lift
+    }
+    let right=if spec.close_button {std.f32.max(0.0,padding-m.modal_close_right)} else {0.0}
+    let width=if phone {0.0} else {std.f32.max(0.0,std.f32.min(spec.width,v.width()-32.0)-2.0*padding+right)}
+    v.row("title",ui.Box {min_w:width,min_h:height+lift,gap:m.modal_header_gap,align:.Start}) {mut v=>
+        if spec.header_icon is .Some(mark) {
+            let (fill,ink)=dialog_icon(s,tone)
+            v.col("leading",ui.Box {w:.Fixed(icon),pad:ui.Insets {top:lift}}) {mut v=>
+                v.row("icon",ui.Box {
+                    w:.Fixed(icon),h:.Fixed(icon),justify:.Center,align:.Center,
+                    style:v.style(ui.Style {bg:.Some(poraui.ink(fill)),radius:m.modal_icon_radius})
+                }) {mut v=>
+                    draw_icon(mut v,"glyph",mark,m.modal_icon_glyph,ink,"")
+                }
+            }
+        }
+        let center=std.f32.max(0.0,(row-label.line_height)*0.5)
+        let text=poraui.Text {size:label.size,line_height:label.line_height,face:ui.FACE_MEDIUM,width:.Fill}
+        let muted=poraui.Text {size:detail.size,line_height:detail.line_height,muted:true,width:.Fill}
+        if !labeled {
+            if subtitle {poraui.text(mut v,"description",description,t,muted)}
+            else {v.spacer("gap",.Fill,.Hug)}
+        } else if subtitle {
+            v.col("heading",ui.Box {w:.Fill,gap:m.modal_subtitle_gap+center,pad:ui.Insets {top:lift+center}}) {mut v=>
+                dialog_title(mut v,title,t,text,0.0)
+                poraui.text(mut v,"description",description,t,muted)
+            }
+        } else {
+            dialog_title(mut v,title,t,text,lift+center)
+        }
+        if spec.close_button {
+            let close=poraui.theme.Theme {muted:poraui.core.rgba32(s.appearance_ui.css.view().paint.modal_close),..t}
+            action(mut v,"close",s.catalog.text("Close"),"",close,ActionStyle {
+                icon:.Some(.X),height:side,width:side,center:true,label:false,inset:0.0,muted:true,
+                glyph:m.modal_close_glyph,radius:std.f32.min(side*0.5,m.modal_close_radius),disabled:locked
+            },move dismiss)
+        }
+    }
+}
+
+/// Native window width and compact web follow distinct renderer rules.
+fn control_metrics(s:Model,width:f32) -> protocol.ThemeMetrics {
+    protocol.control_metrics(theme_surface(s.surface,compact(s.surface,width)),width,s.appearance.density)
+}
+
+fn shared_button_height(s:Model,width:f32,size:poraui.core.Size) -> f32 {
+    let m=control_metrics(s,width)
+    match size {.Sm=>m.button_sm_height,.Md=>m.button_md_height,.Lg=>m.button_lg_height}
+}
+
+fn dialog_control_height(s:Model,mut v:ui.View<Msg>,size:poraui.core.Size) -> f32 {
+    shared_button_height(s,v.width(),size)
+}
+
+fn dialog_input_min_height(s:Model,mut v:ui.View<Msg>,size:poraui.core.Size) -> f32 {
+    if v.width()<768.0 {dialog_control_height(s,mut v,size)} else {0.0}
+}
+
+/// Keep HeroUI's pending, disabled, focus and press behavior. Only
+/// the hit target grows. Font size and horizontal padding stay constant.
+fn dialog_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Theme,
+    spec:poraui.Button,move click:Msg) {
+    let colors=dialog_theme(s,t)
+    app_button(s,mut v,key,label,colors,spec,move click,.Dialog)
+}
+
+/// Standard text and folder fields resolve on top of the dialog, even
+/// when the underlying page is a tinted workspace or a compact sheet.
+fn dialog_input_theme(s:Model,t:poraui.theme.Theme) -> poraui.theme.Theme {
+    let colors=dialog_theme(s,t)
+    let m=s.appearance_ui.css.view().metrics
+    let fill=css_over(colors.overlay,s.theme.field)
+    poraui.theme.Theme {field:fill,field_border_width:m.input_border,field_radius:m.field_radius,field_placeholder:s.theme.field_placeholder,..colors}
+}
+
+/// Match the dialog's 16-point label line and six-point field gap,
+/// independent of the platform font's trimmed cap metrics.
+/// `View.on_key` listens on the node that holds focus. A field built from parts
+/// ends with its wrapper, so hand the keys added since `first` to the editable part.
+fn keys_belong(mut v:ui.View<Msg>,first:u64,owner:ui.Id) {
+    for at in first..v.decl.keys.len() {v.decl.keys[at].owner=owner;v.decl.keys[at].scope=owner}
+}
+
+fn dialog_field(mut v:ui.View<Msg>,key:str,title:view str,t:poraui.theme.Theme,body:(mut ui.View<Msg>)->()) {
+    v.col(key,ui.Box {gap:6.0}) {mut v=>
+        v.row("caption",ui.Box {align:.Center,h:.Fixed(16.0)}) {mut v=>
+            poraui.label(mut v,"label",title,false,poraui.theme.Theme {font_sm:12.0,foreground:t.muted,..t})
+        }
+        body(mut v)
+    }
+}

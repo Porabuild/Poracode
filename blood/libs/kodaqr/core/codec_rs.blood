@@ -1,0 +1,304 @@
+namespace kodaqr
+
+priv struct Gf {
+    priv exp: Vec<u8>,
+    priv log: Vec<u8>
+}
+
+priv fn gf_new() -> Gf {
+    let exp: Vec<u8> = Vec.filled(512, 0)
+    let log: Vec<u8> = Vec.filled(256, 0)
+    let x: u64 = 1
+    for i in 0..255 {
+        exp[i] = x.to_u8()
+        log[x] = i.to_u8()
+        let doubled = x << 1
+        if (x & 0x80) != 0 {
+            x = doubled ^ 0x11D
+        } else {
+            x = doubled
+        }
+    }
+    for i in 255..512 {
+        exp[i] = exp[i - 255]
+    }
+    Gf { exp, log }
+}
+
+priv fn gf_mul(f: Gf, a: u8, b: u8) -> u8 {
+    if a == 0 || b == 0 {
+        0
+    } else {
+        let la = f.log[a.to_u64()].to_u64()
+        let lb = f.log[b.to_u64()].to_u64()
+        f.exp[la + lb]
+    }
+}
+
+priv fn gf_div(f: Gf, a: u8, b: u8) -> u8 {
+    if a == 0 || b == 0 {
+        0
+    } else {
+        let la = f.log[a.to_u64()].to_u64()
+        let lb = f.log[b.to_u64()].to_u64()
+        f.exp[la + 255 - lb]
+    }
+}
+
+priv fn gf_inv(f: Gf, a: u8) -> u8 {
+    if a == 0 {
+        0
+    } else {
+        let la = f.log[a.to_u64()].to_u64()
+        f.exp[255 - la]
+    }
+}
+
+priv fn rs_generator(f: Gf, ec_len: u64) -> Vec<u8> {
+    let poly: Vec<u8> = [1]
+    for i in 0..ec_len {
+        let root = f.exp[i % 255]
+        let next: Vec<u8> = Vec.filled(poly.len() + 1, 0)
+        for j in 0..poly.len() {
+            let coefficient = poly[j]
+            let upper_slot = next[j + 1]
+            next[j + 1] = upper_slot ^ coefficient
+            let scaled = gf_mul(f, coefficient, root)
+            let lower_slot = next[j]
+            next[j] = lower_slot ^ scaled
+        }
+        poly = next
+    }
+    poly
+}
+
+priv fn rs_parity_with(f: Gf, gen: [u8], data: [u8], ec_len: u64) -> Vec<u8> {
+    if ec_len == 0 {
+        return Vec.new()
+    }
+    let acc: Vec<u8> = Vec.filled(ec_len, 0)
+    for b in data {
+        let factor = acc[0] ^ b
+        for j in 0..ec_len {
+            let next_value = if j + 1 < ec_len { acc[j + 1] } else { 0 }
+            let coefficient = gen[ec_len - 1 - j]
+            acc[j] = next_value ^ gf_mul(f, factor, coefficient)
+        }
+    }
+    acc
+}
+
+priv fn rs_parity(f: Gf, data: [u8], ec_len: u64) -> Vec<u8> {
+    let gen = rs_generator(f, ec_len)
+    rs_parity_with(f, gen, data, ec_len)
+}
+
+priv fn rs_correct_block(mut buf: Vec<u8>, start: u64, len: u64, ec_len: u64, f: Gf) -> u64 fails { QrError } {
+    if ec_len == 0 {
+        return 0
+    }
+    if len < ec_len || start + len > buf.len() {
+        fail QrError.InvalidData
+    }
+    let syndromes: Vec<u8> = Vec.filled(ec_len, 0)
+    let has_error = false
+    for i in 0..ec_len {
+        let root = f.exp[i % 255]
+        let value: u8 = 0
+        for j in 0..len {
+            value = gf_mul(f, value, root) ^ buf[start + j]
+        }
+        syndromes[i] = value
+        if value != 0 {
+            has_error = true
+        }
+    }
+    if !has_error {
+        return 0
+    }
+    let c: Vec<u8> = Vec.filled(ec_len + 1, 0)
+    let b: Vec<u8> = Vec.filled(ec_len + 1, 0)
+    c[0] = 1
+    b[0] = 1
+    let l: u64 = 0
+    let m: u64 = 1
+    let bb: u8 = 1
+    for n_idx in 0..ec_len {
+        let discrepancy = syndromes[n_idx]
+        let bound = if l < n_idx + 1 { l } else { n_idx }
+        for i in 1..(bound + 1) {
+            discrepancy = discrepancy ^ gf_mul(f, c[i], syndromes[n_idx - i])
+        }
+        if discrepancy == 0 {
+            m += 1
+        } else {
+            let previous = c.clone()
+            let coef = gf_div(f, discrepancy, bb)
+            if m <= ec_len {
+                let upper = ec_len + 1 - m
+                for i in 0..upper {
+                    let bi = b[i]
+                    if bi != 0 {
+                        let slot = c[i + m]
+                        c[i + m] = slot ^ gf_mul(f, coef, bi)
+                    }
+                }
+            }
+            if 2 * l <= n_idx {
+                l = n_idx + 1 - l
+                b = previous
+                bb = discrepancy
+                m = 1
+            } else {
+                m += 1
+            }
+        }
+    }
+    if l == 0 || l > ec_len / 2 {
+        fail QrError.Uncorrectable
+    }
+    let positions: Vec<u64> = Vec.new()
+    for j in 0..len {
+        let power = len - 1 - j
+        let pexp = power % 255
+        let x_inv = f.exp[(255 - pexp) % 255]
+        let value = c[l]
+        for step in 0..l {
+            let k = l - 1 - step
+            value = gf_mul(f, value, x_inv) ^ c[k]
+        }
+        if value == 0 {
+            positions.push(j)
+        }
+    }
+    if positions.len() != l {
+        fail QrError.Uncorrectable
+    }
+    let omega: Vec<u8> = Vec.filled(ec_len, 0)
+    for i in 0..ec_len {
+        let s = syndromes[i]
+        if s != 0 {
+            let count = if l + 1 < ec_len - i { l + 1 } else { ec_len - i }
+            for k in 0..count {
+                let slot = omega[i + k]
+                omega[i + k] = slot ^ gf_mul(f, s, c[k])
+            }
+        }
+    }
+    for pi in 0..positions.len() {
+        let j = positions[pi]
+        let power = len - 1 - j
+        let pexp = power % 255
+        let x = f.exp[pexp]
+        let x_inv = f.exp[(255 - pexp) % 255]
+        let omega_value: u8 = 0
+        for step in 0..ec_len {
+            let k = ec_len - 1 - step
+            omega_value = gf_mul(f, omega_value, x_inv) ^ omega[k]
+        }
+        let derivative: u8 = 0
+        for step in 0..l {
+            let k = l - 1 - step
+            let coefficient: u8 = if (k + 1) % 2 == 1 { c[k + 1] } else { 0 }
+            derivative = gf_mul(f, derivative, x_inv) ^ coefficient
+        }
+        if derivative == 0 {
+            fail QrError.Uncorrectable
+        }
+        let ratio = gf_mul(f, omega_value, gf_inv(f, derivative))
+        let magnitude = gf_mul(f, x, ratio)
+        let damaged = buf[start + j]
+        buf[start + j] = damaged ^ magnitude
+    }
+    for i in 0..ec_len {
+        let root = f.exp[i % 255]
+        let value: u8 = 0
+        for j in 0..len {
+            value = gf_mul(f, value, root) ^ buf[start + j]
+        }
+        if value != 0 {
+            fail QrError.Uncorrectable
+        }
+    }
+    positions.len()
+}
+
+priv fn interleave_blocks(f: Gf, data: [u8], version: u64, level: Level) -> Vec<u8> fails { QrError } {
+    let spec = block_spec(version, level)
+    if data.len() != spec.data_total {
+        fail QrError.InvalidData
+    }
+    let gen = rs_generator(f, spec.ec)
+    let parities: Vec<u8> = Vec.filled(spec.blocks * spec.ec, 0)
+    for block in 0..spec.blocks {
+        let offset = block_data_offset(spec, block)
+        let length = block_data_len(spec, block)
+        let parity = rs_parity_with(f, gen, data[offset..offset + length], spec.ec)
+        let base = block * spec.ec
+        for k in 0..spec.ec {
+            parities[base + k] = parity[k]
+        }
+    }
+    let out: Vec<u8> = Vec.with_capacity(spec.data_total + spec.blocks * spec.ec)
+    let max_data = spec.short_data + if spec.long_blocks > 0 { 1 } else { 0 }
+    for i in 0..max_data {
+        for block in 0..spec.blocks {
+            if i < block_data_len(spec, block) {
+                let offset = block_data_offset(spec, block)
+                out.push(data[offset + i])
+            }
+        }
+    }
+    for i in 0..spec.ec {
+        for block in 0..spec.blocks {
+            out.push(parities[block * spec.ec + i])
+        }
+    }
+    out
+}
+
+priv fn deinterleave_and_correct(f: Gf, raw: [u8], version: u64, level: Level) -> Vec<u8> fails { QrError } {
+    let spec = block_spec(version, level)
+    let total = spec.data_total + spec.blocks * spec.ec
+    if raw.len() != total {
+        fail QrError.InvalidData
+    }
+    let flat: Vec<u8> = Vec.filled(total, 0)
+    let position: u64 = 0
+    let max_data = spec.short_data + if spec.long_blocks > 0 { 1 } else { 0 }
+    for i in 0..max_data {
+        for block in 0..spec.blocks {
+            let length = block_data_len(spec, block)
+            if i < length {
+                let base = block_data_offset(spec, block) + block * spec.ec
+                flat[base + i] = raw[position]
+                position += 1
+            }
+        }
+    }
+    for i in 0..spec.ec {
+        for block in 0..spec.blocks {
+            let length = block_data_len(spec, block)
+            let base = block_data_offset(spec, block) + block * spec.ec
+            flat[base + length + i] = raw[position]
+            position += 1
+        }
+    }
+    if position != total {
+        fail QrError.InvalidData
+    }
+    for block in 0..spec.blocks {
+        let length = block_data_len(spec, block)
+        let base = block_data_offset(spec, block) + block * spec.ec
+        rs_correct_block(mut flat, base, length + spec.ec, spec.ec, f)?
+    }
+    let data: Vec<u8> = Vec.with_capacity(spec.data_total)
+    for block in 0..spec.blocks {
+        let length = block_data_len(spec, block)
+        let base = block_data_offset(spec, block) + block * spec.ec
+        for i in 0..length {
+            data.push(flat[base + i])
+        }
+    }
+    data
+}

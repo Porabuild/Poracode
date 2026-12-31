@@ -1,0 +1,710 @@
+namespace state
+
+priv fn rb_connection() -> Connection {
+    let c = Connection.new()
+    c.phase = .Live
+    c.epoch = 7
+    c.cursor = 42
+    c.origin = "epoch-1"
+    c.endpoint = "https://host.example.test"
+    c.host_id = "host-1"
+    c.nonce = "rb-client"
+    c.socket = 1
+    c.scopes = protocol.ALL_SCOPES
+    c.grant = protocol.Tokens { access: "access", expires: "soon" }
+    c.timeline = Timeline.new("thread-1", c.nonce)
+    move c
+}
+
+priv fn rb_bounded_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let c = rb_connection()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    move c
+}
+
+priv fn rb_snapshot(thread: str, seq: u64, items: Vec<str>) -> str {
+    let out = "{\"snapshotSeq\":$seq,\"thread\":{\"id\":${std.json.encode(thread)},\"projectId\":\"project\",\"title\":\"History\",\"agentKind\":\"sample\",\"config\":{\"model\":\"default\"},\"status\":\"idle\",\"attention\":\"none\",\"presentationMode\":\"gui\",\"updatedAt\":\"2026-01-01T00:00:00Z\"},\"runtimeItems\":["
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        out.push(items[i].clone())
+    }
+    out.push("],\"runtimeNextCursor\":null,\"completedTurns\":[],\"contextUsage\":null}")
+    move out
+}
+
+priv fn rb_accept_snapshot(mut c: Connection, request: protocol.Request, thread: str, seq: u64,
+    items: Vec<str>) -> bool {
+    let data = rb_snapshot(thread, seq, items)
+    c.accept(request, 200, data, "")
+}
+
+priv fn rb_accept_failure(mut c: Connection, request: protocol.Request) -> bool {
+    c.accept(request, 500, "{}", "")
+}
+
+priv fn rb_take_read(mut c: Connection) -> Option<protocol.Request> {
+    let .Some(request) = c.take() else { return .None }
+    if request.operation != "thread-history" { return .None }
+    .Some(move request)
+}
+
+priv fn rb_events(items: Vec<str>) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        out.push(items[i].clone())
+    }
+    out.push("]")
+    move out
+}
+
+priv fn rb_item(thread: str, id: str) -> str {
+    "{\"type\":\"item.started\",\"threadId\":${std.json.encode(thread)},\"itemId\":${std.json.encode(id)},\"itemType\":\"assistant_message\"}"
+}
+
+priv fn rb_delta(thread: str, id: str, delta: str) -> str {
+    "{\"type\":\"content.delta\",\"threadId\":${std.json.encode(thread)},\"itemId\":${std.json.encode(id)},\"stream\":\"assistant_text\",\"delta\":${std.json.encode(delta)}}"
+}
+
+priv fn rb_request_open(thread: str, id: str, summary: str) -> str {
+    "{\"type\":\"request.opened\",\"threadId\":${std.json.encode(thread)},\"requestId\":${std.json.encode(id)},\"requestType\":\"command_execution_approval\",\"payload\":{\"summary\":${std.json.encode(summary)}}}"
+}
+
+priv fn rb_request_resolve(thread: str, id: str) -> str {
+    "{\"type\":\"request.resolved\",\"threadId\":${std.json.encode(thread)},\"requestId\":${std.json.encode(id)},\"outcome\":\"declined\"}"
+}
+
+priv fn rb_items_array(thread: str, prefix: str, count: u64) -> str {
+    let out = "["
+    for i in 0..count {
+        if i > 0 { out.push(",") }
+        out.push(rb_item(thread, "$prefix-$i"))
+    }
+    out.push("]")
+    move out
+}
+
+test "queues runtime deltas and applies them on flush" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "item-1")]), .None, .Ipc) == .Queued
+    assert c.timeline.items.is_empty()
+    assert rb.queued_events("thread-1") == 1
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "item-1"
+    assert rb.queued_events("thread-1") == 0
+}
+
+test "delivers an ordered recovery replay without re-entering the bounded queue" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.limits.max_events = 2
+    let events = rb_events([
+        rb_item("thread-1", "item-1"),
+        rb_delta("thread-1", "item-1", "first"),
+        rb_delta("thread-1", "item-1", " second")
+    ])
+    assert rb.deliver_recovery_batch(mut c, "thread-1", events, .None, .Ipc)
+    assert rb.queued_events("thread-1") == 0
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "item-1"
+    assert c.timeline.items[0].body() == "first second"
+}
+
+test "with an overflow recovery in flight, a reset does not resume the queue until the re-read lands" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.limits.max_events = 4
+    rb.policy.preserves_transcript = false
+    rb.policy.preserves_open_requests = false
+    rb.policy.repeat_reads = false
+    rb.policy.refuse_unsequenced = false
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "item", 5), .None, .Ipc) == .Overflowed
+    assert rb.in_recovery("thread-1") && rb.is_blocked("thread-1")
+    assert rb.thread_read_count("thread-1") == 1
+    let .Some(read) = rb_take_read(mut c) else { assert false; return }
+    assert rb.reset_thread(mut c, "thread-1")
+    assert rb.is_blocked("thread-1") && rb.in_recovery("thread-1")
+    assert rb.thread_read_count("thread-1") == 1
+    assert c.take().is_none()
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "item-1")]), .None, .Ipc) == .Queued
+    assert rb.queued_events("thread-1") == 1
+    let _ = rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.is_empty()
+    assert rb_accept_snapshot(mut c, read, "thread-1", 1u64, [])
+    let started = rb.tick(mut c, 0)
+    assert started == 0 && !rb.in_recovery("thread-1") && !rb.is_blocked("thread-1")
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "item-1"
+}
+
+test "local-snapshot flavor: a failed re-read surfaces the retryable hydration failure once retries run out" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.policy.retry_delays_ms.clear()
+    assert rb.reset_thread(mut c, "thread-1")
+    assert rb.in_recovery("thread-1")
+    let .Some(read) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_failure(mut c, read)
+    let _ = rb.tick(mut c, 0)
+    assert rb.hydration("thread-1") == .Failed
+    assert !rb.in_recovery("thread-1") && rb.is_blocked("thread-1")
+    assert c.take().is_none()
+}
+
+test "http-snapshot flavor: a reset resumes the queue immediately (no snapshot to await)" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.policy.reset = .Inline
+    assert rb.reset_thread(mut c, "thread-1")
+    assert !rb.is_blocked("thread-1") && !rb.in_recovery("thread-1")
+    assert c.take().is_none()
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "item-1")]), .None, .Ipc) == .Queued
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "item-1"
+}
+
+test "clears the projection with a default strategy and holds live items until recovery" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.limits.max_events = 4
+    rb.policy.preserves_transcript = false
+    rb.policy.preserves_open_requests = false
+    rb.policy.repeat_reads = false
+    rb.policy.refuse_unsequenced = false
+    c.runtime_batch("thread-1", 1u64,
+        rb_events([rb_item("thread-1", "preexisting")]))?
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "preexisting"
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "item", 5), .None, .Ipc) == .Overflowed
+    assert c.timeline.items.is_empty()
+    assert rb.in_recovery("thread-1") && rb.thread_read_count("thread-1") == 1
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "item-live")]), .None, .Ipc) == .Queued
+    let _ = rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.is_empty()
+    let .Some(read) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, read, "thread-1", 0u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert !rb.is_blocked("thread-1") && !rb.in_recovery("thread-1")
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "item-live"
+}
+
+test "second overflow while recovery is in flight invalidates it without wiping the installed snapshot" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.limits.max_events = 4
+    rb.policy.retry_delays_ms.clear()
+    rb.policy.retry_delays_ms.push(500u64)
+    rb.policy.repeat_reads = false
+    rb.policy.refuse_unsequenced = false
+    c.runtime_batch("thread-1", 1u64,
+        rb_events([rb_item("thread-1", "preexisting")]))?
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "item", 5), .None, .Ipc) == .Overflowed
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "preexisting"
+    let .Some(first_read) = rb_take_read(mut c) else { assert false; return }
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "tail", 5), .None, .Ipc) == .Overflowed
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "preexisting"
+    assert rb.thread_read_count("thread-1") == 1 && rb.hydration("thread-1") == .None
+    assert rb_accept_snapshot(mut c, first_read, "thread-1", 1u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert !rb.in_recovery("thread-1") && rb.is_blocked("thread-1")
+    assert rb.hydration("thread-1") == .None
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "item-live")]), .None, .Ipc) == .Queued
+    let _ = rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.is_empty()
+    let _ = rb.tick(mut c, 500)
+    assert rb.thread_read_count("thread-1") == 2 && rb.in_recovery("thread-1")
+    let .Some(second_read) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, second_read, "thread-1", 2u64, [])
+    let _ = rb.tick(mut c, 500)
+    assert !rb.is_blocked("thread-1") && !rb.in_recovery("thread-1")
+    assert rb.hydration("thread-1") == .None
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "item-live"
+}
+
+test "retries a failed recovery automatically and surfaces a failure only after the last attempt" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.limits.max_events = 4
+    rb.policy.retry_delays_ms.clear()
+    rb.policy.retry_delays_ms.push(500u64)
+    rb.policy.retry_delays_ms.push(2000u64)
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "item", 5), .None, .Ipc) == .Overflowed
+    let .Some(first) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_failure(mut c, first)
+    let _ = rb.tick(mut c, 0)
+    assert rb.hydration("thread-1") == .None && rb.thread_read_count("thread-1") == 1
+    let _ = rb.tick(mut c, 500)
+    assert rb.thread_read_count("thread-1") == 2 && rb.hydration("thread-1") == .Pending
+    let .Some(second) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_failure(mut c, second)
+    let _ = rb.tick(mut c, 500)
+    assert rb.hydration("thread-1") == .Pending
+    let _ = rb.tick(mut c, 2500)
+    assert rb.thread_read_count("thread-1") == 3 && rb.hydration("thread-1") == .Pending
+    let .Some(third) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_failure(mut c, third)
+    let _ = rb.tick(mut c, 2500)
+    assert rb.hydration("thread-1") == .Failed && rb.thread_read_count("thread-1") == 3
+    assert rb.recover_runtime_history(mut c, "thread-1")
+    assert rb.hydration("thread-1") == .Pending
+    let .Some(fourth) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, fourth, "thread-1", 0u64, [])
+    let _ = rb.tick(mut c, 2500)
+    assert rb.hydration("thread-1") == .None && rb.thread_read_count("thread-1") == 4
+}
+
+test "a recovery that settles after clear() schedules no retry" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.limits.max_events = 4
+    rb.policy.retry_delays_ms.clear()
+    rb.policy.retry_delays_ms.push(500u64)
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "item", 5), .None, .Ipc) == .Overflowed
+    let .Some(read) = rb_take_read(mut c) else { assert false; return }
+    rb.clear()
+    assert rb_accept_failure(mut c, read)
+    let _ = rb.tick(mut c, 1000)
+    assert rb.read_count == 1 && rb.thread_read_count("thread-1") == 0
+    assert rb.hydration("thread-1") == .None
+    assert c.take().is_none()
+}
+
+test "an authoritative baseline installed elsewhere resumes the queue and drops a stale failure" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.limits.max_events = 4
+    rb.policy.retry_delays_ms.clear()
+    rb.policy.retry_delays_ms.push(500u64)
+    rb.policy.repeat_reads = false
+    rb.policy.refuse_unsequenced = false
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "item", 5), .None, .Ipc) == .Overflowed
+    let .Some(first_read) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_failure(mut c, first_read)
+    let _ = rb.tick(mut c, 0)
+    assert rb.hydration("thread-1") == .None
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "item-live")]), .None, .Ipc) == .Queued
+    rb.note_authoritative_baselines(["thread-1"])
+    assert !rb.is_blocked("thread-1") && rb.hydration("thread-1") == .None
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "item-live"
+    let _ = rb.tick(mut c, 500)
+    assert rb.thread_read_count("thread-1") == 1
+    rb.policy.retry_delays_ms.clear()
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "more", 5), .None, .Ipc) == .Overflowed
+    let .Some(second_read) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_failure(mut c, second_read)
+    let _ = rb.tick(mut c, 1000)
+    assert rb.hydration("thread-1") == .Failed
+    rb.note_authoritative_baselines(["thread-1"])
+    assert rb.hydration("thread-1") == .None && !rb.is_blocked("thread-1")
+    assert rb.recover_runtime_history(mut c, "thread-1")
+    assert rb.in_recovery("thread-1") && rb.is_blocked("thread-1")
+    rb.note_authoritative_baselines(["thread-1"])
+    assert rb.in_recovery("thread-1") && rb.is_blocked("thread-1")
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "item-held")]), .None, .Ipc) == .Queued
+    let _ = rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "item-live"
+    assert rb.queued_events("thread-1") == 1
+}
+
+test "http-snapshot flavor: the caller's snapshot re-fetch resumes the queue; rejection fails hydration" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.limits.max_events = 4
+    rb.policy.retry_delays_ms.clear()
+    rb.policy.repeat_reads = false
+    rb.policy.refuse_unsequenced = false
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "item", 5), .None, .Ipc) == .Overflowed
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "item-live")]), .None, .Ipc) == .Queued
+    let _ = rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.is_empty()
+    let .Some(first_read) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, first_read, "thread-1", 0u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert !rb.is_blocked("thread-1") && !rb.in_recovery("thread-1")
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "item-live"
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "more", 5), .None, .Ipc) == .Overflowed
+    let .Some(second_read) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_failure(mut c, second_read)
+    let _ = rb.tick(mut c, 0)
+    assert rb.hydration("thread-1") == .Failed
+}
+
+test "a declined overflow recovery resumes immediately and releases the in-flight marker" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.limits.max_events = 4
+    rb.policy.overflow = .Decline
+    rb.policy.reset = .Inline
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "item", 5), .None, .Ipc) == .Overflowed
+    assert !rb.is_blocked("thread-1") && !rb.in_recovery("thread-1")
+    assert rb.hydration("thread-1") == .None && rb.thread_read_count("thread-1") == 0
+    assert c.take().is_none()
+    assert rb.reset_thread(mut c, "thread-1")
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "after-reset")]), .None, .Ipc) == .Queued
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "after-reset"
+}
+
+test "re-runs every in-flight recovery when the transport generation changes" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.limits.max_events = 4
+    rb.policy.retry_delays_ms.clear()
+    rb.policy.retry_delays_ms.push(500u64)
+    rb.policy.repeat_reads = false
+    rb.policy.refuse_unsequenced = false
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "item", 5), .None, .Ipc) == .Overflowed
+    let .Some(first_read) = rb_take_read(mut c) else { assert false; return }
+    rb.invalidate_in_flight_recoveries()
+    assert rb.hydration("thread-1") == .None
+    assert rb_accept_snapshot(mut c, first_read, "thread-1", 0u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert !rb.in_recovery("thread-1") && rb.is_blocked("thread-1")
+    assert rb.hydration("thread-1") == .None && rb.thread_read_count("thread-1") == 1
+    let _ = rb.tick(mut c, 500)
+    assert rb.thread_read_count("thread-1") == 2 && rb.in_recovery("thread-1")
+    let .Some(second_read) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, second_read, "thread-1", 0u64, [])
+    let _ = rb.tick(mut c, 500)
+    assert !rb.is_blocked("thread-1") && !rb.in_recovery("thread-1")
+    assert rb.hydration("thread-1") == .None
+}
+
+test "keeps live requests authoritative when a request is opened during a history-gap read" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_request_open("thread-1", "approval", "Read-only command")]),
+        .Some(43u64), .Ipc) == .Queued
+    assert c.requests.len() == 1 && c.requests[0].request == "approval"
+    assert rb.recover_runtime_history(mut c, "thread-1")
+    assert c.requests.len() == 1
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_request_open("thread-1", "second", "Second approval")]),
+        .Some(44u64), .Ipc) == .Queued
+    assert c.requests.len() == 2 && c.requests[0].request == "approval" &&
+        c.requests[1].request == "second"
+    let .Some(first) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, first, "thread-1", 42u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert rb.thread_read_count("thread-1") == 2
+    let .Some(second) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, second, "thread-1", 42u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert !rb.in_recovery("thread-1") && !rb.is_blocked("thread-1")
+    let _ = rb.flush_sync(mut c, "thread-1")
+    assert c.requests.len() == 2 && c.requests[0].request == "approval" &&
+        c.requests[1].request == "second"
+}
+
+test "keeps live requests authoritative when a request is resolved during a history-gap read" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_request_open("thread-1", "approval", "Read-only command")]),
+        .Some(43u64), .Ipc) == .Queued
+    assert c.requests.len() == 1
+    assert rb.recover_runtime_history(mut c, "thread-1")
+    assert c.requests.len() == 1
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_request_resolve("thread-1", "approval")]),
+        .Some(44u64), .Ipc) == .Queued
+    assert c.requests.is_empty()
+    let .Some(first) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, first, "thread-1", 42u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert rb.thread_read_count("thread-1") == 2
+    let .Some(second) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, second, "thread-1", 42u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert !rb.in_recovery("thread-1") && !rb.is_blocked("thread-1")
+    let _ = rb.flush_sync(mut c, "thread-1")
+    assert c.requests.is_empty()
+}
+
+test "retains a live approval from an oversized mixed transcript envelope" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.limits.max_events = 1
+    let mixed = rb_events([
+        rb_item("thread-1", "one"),
+        rb_item("thread-1", "two"),
+        rb_request_open("thread-1", "approval", "Read-only command")
+    ])
+    assert rb.enqueue_runtime_batch(mut c, "thread-1", mixed, .Some(1u64), .Ipc) == .Overflowed
+    assert c.requests.len() == 1 && c.requests[0].request == "approval"
+    assert c.requests[0].category == "command_execution_approval"
+    assert c.requests[0].message == "Read-only command"
+    assert rb.in_recovery("thread-1") && rb.thread_read_count("thread-1") == 1
+    let .Some(read) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, read, "thread-1", 0u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert c.requests.len() == 1 && c.requests[0].request == "approval"
+}
+
+test "holds newly subscribed deltas behind a history-gap read and resumes without clearing steer" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    let steer_event = "{\"type\":\"thread-pending-steer\",\"threadId\":\"thread-1\",\"pending\":{\"id\":\"pending-steer\",\"prompt\":\"Keep this queued steer\",\"stagedAt\":1}}"
+    assert c.apply(std.json.Cursor.new(steer_event), 1u64)?
+    assert c.timeline.pending_steer.is_some()
+    assert rb.recover_runtime_history(mut c, "thread-1")
+    assert !rb.recover_runtime_history(mut c, "thread-1")
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "covered")]), .Some(2u64), .Loopback) == .Queued
+    let _ = rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.index("covered").is_none()
+    assert rb.thread_read_count("thread-1") == 1
+    let .Some(first) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, first, "thread-1", 1u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert rb.thread_read_count("thread-1") == 2
+    let .Some(second) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, second, "thread-1", 2u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert !rb.in_recovery("thread-1") && !rb.is_blocked("thread-1")
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "after-baseline")]), .Some(3u64), .Loopback) == .Queued
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "after-baseline"
+    let .Some(steer) = c.timeline.pending_steer else { assert false; return }
+    assert steer.id == "pending-steer" && steer.prompt == "Keep this queued steer" &&
+        steer.at == 1.0
+}
+
+test "repeats the local read when sequenced events were observed during it" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.policy.retry_delays_ms.clear()
+    // The recovery event was observed in IPC sequence space.
+    rb.policy.snapshot_space = .Ipc
+    assert rb.recover_runtime_history(mut c, "thread-1")
+    let .Some(first) = rb_take_read(mut c) else { assert false; return }
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "late")]), .Some(7u64), .Ipc) == .Queued
+    assert rb_accept_snapshot(mut c, first, "thread-1", 6u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert rb.thread_read_count("thread-1") == 2 && rb.in_recovery("thread-1")
+    let .Some(second) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, second, "thread-1", 7u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert !rb.in_recovery("thread-1") && !rb.is_blocked("thread-1")
+    assert rb.hydration("thread-1") == .None
+    assert rb.queued_events("thread-1") == 0
+}
+
+test "discards covered loopback deltas after a reset rereads their persisted rows" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    assert rb.reset_thread(mut c, "thread-1")
+    let .Some(first) = rb_take_read(mut c) else { assert false; return }
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "covered")]), .Some(2u64), .Loopback) == .Queued
+    assert rb_accept_snapshot(mut c, first, "thread-1", 1u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert rb.thread_read_count("thread-1") == 2
+    let .Some(second) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, second, "thread-1", 2u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.index("covered").is_none()
+    assert rb.queued_events("thread-1") == 0
+}
+
+test "does not compare loopback cursors against a higher IPC cursor" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.note_sequenced_event("thread-1", 900u64, .Ipc)
+    assert rb.reset_thread(mut c, "thread-1")
+    let .Some(first) = rb_take_read(mut c) else { assert false; return }
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "covered")]), .Some(2u64), .Loopback) == .Queued
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "kept")]), .Some(3u64), .Loopback) == .Queued
+    assert rb_accept_snapshot(mut c, first, "thread-1", 1u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert rb.thread_read_count("thread-1") == 2
+    let .Some(second) = rb_take_read(mut c) else { assert false; return }
+    assert rb_accept_snapshot(mut c, second, "thread-1", 2u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "kept"
+    assert c.timeline.index("covered").is_none()
+}
+
+test "does not discard queued deltas while unsequenced events are pending" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.policy.retry_delays_ms.clear()
+    assert rb.recover_runtime_history(mut c, "thread-1")
+    let .Some(read) = rb_take_read(mut c) else { assert false; return }
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "held")]), .None, .Ipc) == .Queued
+    assert rb.has_unsequenced("thread-1")
+    assert rb_accept_snapshot(mut c, read, "thread-1", 0u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert rb.hydration("thread-1") == .Failed
+    assert !rb.in_recovery("thread-1") && rb.is_blocked("thread-1")
+    assert rb.queued_events("thread-1") == 1 && rb.has_unsequenced("thread-1")
+    let _ = rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.is_empty()
+}
+
+test "discards queued deltas through the applied snapshot sequence" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.policy.repeat_reads = false
+    // Custom IPC-only recovery snapshots cover the IPC sequence space.
+    rb.policy.snapshot_space = .Ipc
+    assert rb.recover_runtime_history(mut c, "thread-1")
+    let .Some(read) = rb_take_read(mut c) else { assert false; return }
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "covered")]), .Some(5u64), .Ipc) == .Queued
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "new")]), .Some(6u64), .Ipc) == .Queued
+    assert rb_accept_snapshot(mut c, read, "thread-1", 5u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert rb.queued_events("thread-1") == 1
+    assert rb.flush_sync(mut c, "thread-1")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "new"
+    assert c.timeline.index("covered").is_none()
+}
+
+test "drains the target thread queue before a non-runtime control enters the connection" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "thread-1-item")]), .None, .Ipc) == .Queued
+    assert rb.enqueue_runtime_batch(mut c, "thread-2",
+        rb_events([rb_delta("thread-2", "other", "held")]), .None, .Ipc) == .Queued
+    assert rb.drain_before_non_runtime(mut c, "thread-1")
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "thread-1-item"
+    assert rb.queued_events("thread-2") == 1
+    let control = "{\"type\":\"thread-state\",\"threadId\":\"thread-1\",\"status\":\"inactive\",\"attention\":\"none\"}"
+    assert c.apply(std.json.Cursor.new(control), 5u64)?
+}
+
+test "rejects malformed runtime batch without applying requests or queueing transcript" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    let malformed = "[${rb_request_open("thread-1", "approval", "Read-only command")},{\"type\":\"content.delta\",\"threadId\":\"thread-1\",\"itemId\":\"x\",\"stream\":\"assistant_text\"}]"
+    assert rb.enqueue_runtime_batch(mut c, "thread-1", malformed, .Some(1u64), .Ipc) == .Rejected
+    assert c.requests.is_empty() && c.timeline.items.is_empty()
+    assert rb.queued_events("thread-1") == 0
+}
+
+test "loopback snapshot recovery keeps queued IPC deltas from the other sequence space" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.policy.repeat_reads = false
+    assert rb.recover_runtime_history(mut c, "thread-1")
+    let .Some(read) = rb_take_read(mut c) else { assert false; return }
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "ipc-kept")]), .Some(2u64), .Ipc) == .Queued
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_events([rb_item("thread-1", "loopback-covered")]), .Some(2u64), .Loopback) == .Queued
+    assert rb.queued_events("thread-1") == 2
+    assert rb_accept_snapshot(mut c, read, "thread-1", 2u64, [])
+    let _ = rb.tick(mut c, 0)
+    assert rb.queued_events("thread-1") == 1
+    assert !rb.in_recovery("thread-1") && !rb.is_blocked("thread-1")
+}
+
+test "reset clears open requests and history-pages state through the shared helper" {
+    let c = provide { std.sys.Host } { rb_bounded_connection()? }
+    let rb = RevisionBarrier.new()
+    rb.policy.reset = .Inline
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let id = "thread-1"
+    assert rb.enqueue_runtime_batch(mut c, id,
+        rb_events([rb_request_open(id, "approval", "Read-only command")]),
+        .Some(43u64), .Ipc) == .Queued
+    assert c.requests.len() == 1 && c.timeline.requests.len() == 1
+    history_pages_set_paging(mut state, id, true)
+    assert state.window_ledgers.contains(id)
+    assert bounded_reads_record_tail(mut bstore, c, id, id, br_bounded_meta(.None), 1u64)
+    history_pages_seed_cursor_simple(mut state, mut bstore, mut c, id, .Some(100u64), false)
+    assert history_pages_load_start(mut state, mut bstore, mut store, mut c, id, false) == .Pending
+    let .Some(load_request) = c.take() else { assert false; return }
+    assert load_request.operation == "thread-history-items"
+    assert rb.reset_thread_with_history(mut state, mut bstore, mut store, mut c, id)
+    assert c.requests.is_empty() && c.timeline.requests.is_empty()
+    assert state.pending_loads.len() == 0u64
+    assert !state.window_ledgers.contains(id)
+    assert history_pages_boundary(state, id).position == .Unknown
+    assert history_pages_boundary(state, id).unlocated_control.is_none()
+    assert history_pages_load_step(mut state, mut bstore, mut store, mut c, id) == .Cancelled
+    assert !store.threads.contains(id)
+    assert c.take().is_none()
+}
+
+test "host recovery fails closed without live authority and records a retryable failure" {
+    let c = rb_connection()
+    c.socket = 0
+    let rb = RevisionBarrier.new()
+    rb.limits.max_events = 4
+    rb.policy.retry_delays_ms.clear()
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "item", 5), .None, .Ipc) == .Overflowed
+    assert rb.hydration("thread-1") == .Failed
+    assert rb.thread_read_count("thread-1") == 0 && rb.is_blocked("thread-1")
+    assert c.take().is_none()
+}
+
+
+test "enforces maxEvents and maxBytes across threads, not only within one thread" {
+    let c = rb_connection()
+    let rb = RevisionBarrier.new()
+    rb.limits.max_events = 3
+    rb.limits.max_bytes = 100000
+    rb.limits.max_thread_bytes = 100000
+    rb.policy.overflow = .Decline
+    assert rb.enqueue_runtime_batch(mut c, "thread-1",
+        rb_items_array("thread-1", "a", 2), .None, .Ipc) == .Queued
+    assert rb.enqueue_runtime_batch(mut c, "thread-2",
+        rb_items_array("thread-2", "b", 2), .None, .Ipc) == .Overflowed
+    assert rb.queued_events("thread-1") == 2 && rb.queued_events("thread-2") == 0
+    assert rb.overflow_count == 1
+    let bytes_conn = rb_connection()
+    let bytes_barrier = RevisionBarrier.new()
+    let item = rb_item("thread-1", "item-0")
+    bytes_barrier.limits.max_events = 100
+    bytes_barrier.limits.max_thread_bytes = 100000
+    bytes_barrier.limits.max_bytes = item.len() + 16
+    bytes_barrier.policy.overflow = .Decline
+    assert bytes_barrier.enqueue_runtime_batch(mut bytes_conn, "thread-1",
+        rb_events([item.clone()]), .None, .Ipc) == .Queued
+    assert bytes_barrier.enqueue_runtime_batch(mut bytes_conn, "thread-2",
+        rb_events([rb_item("thread-2", "item-0")]), .None, .Ipc) == .Overflowed
+    assert bytes_barrier.queued_events("thread-1") == 1 &&
+        bytes_barrier.queued_events("thread-2") == 0
+    assert bytes_barrier.total_queued_bytes < bytes_barrier.limits.max_bytes
+}

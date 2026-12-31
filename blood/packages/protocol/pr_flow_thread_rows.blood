@@ -1,0 +1,216 @@
+namespace protocol
+
+priv fn prf_tp_state_effective(link: PrFlowThreadLink) -> str {
+    if link.state.is_empty() { "open" } else { link.state.clone() }
+}
+
+priv fn prf_tp_link_tone(link: PrFlowThreadLink, queued: bool) -> str {
+    let facts = MergeFacts {
+        state: prf_tp_state_effective(link),
+        checks_status: link.checks_status.clone(),
+        review_decision: link.review_decision.clone(),
+        mergeable: link.mergeable.clone(),
+        merge_state: link.merge_state_status.clone(),
+    }
+    pr_status_tone(facts, queued)
+}
+
+priv fn prf_tp_link_phrase(link: PrFlowThreadLink, queued: bool) -> str {
+    let facts = MergeFacts {
+        state: prf_tp_state_effective(link),
+        checks_status: link.checks_status.clone(),
+        review_decision: link.review_decision.clone(),
+        mergeable: link.mergeable.clone(),
+        merge_state: link.merge_state_status.clone(),
+    }
+    pr_status_phrase(facts, queued)
+}
+
+priv fn prf_tp_decimal(value: i64) -> str {
+    if value < 0 { return "0" }
+    let text = "${value}"
+    let out = ""
+    let n = text.len()
+    for i in 0..n {
+        if i > 0 && (n - i) % 3 == 0 { out.push(",") }
+        out.push(text[i..i + 1].clone())
+    }
+    move out
+}
+
+priv fn prf_tp_repo_display(repository: str, current_repository: str) -> str {
+    let repo = repository.clone()
+    if repo.is_empty() { return "" }
+    let current = current_repository.trim()
+    if current.is_empty() { return repo }
+    let repo_parts = repo.split("/")
+    let cur_parts = current.split("/")
+    if repo_parts.len() < 2 || cur_parts.len() < 1 { return repo }
+    if std.text.lower(repo_parts[0]) != std.text.lower(cur_parts[0]) { return repo }
+    let rest: Vec<str> = []
+    for i in 1..repo_parts.len() { rest.push(repo_parts[i].clone()) }
+    if rest.is_empty() { return repo }
+    let joined = std.text.join(rest, "/")
+    if joined.is_empty() { repo } else { joined }
+}
+
+@derive(Copy)
+pub struct PrFlowThreadListOptions {
+    pub expanded: bool = false
+    pub has_link_pr: bool = false
+}
+
+pub fn pr_flow_thread_list_model(links: Vec<PrFlowThreadLink>, project_id: str,
+    current_repository: str, active_pr_number: Option<u64>,
+    options: PrFlowThreadListOptions) -> PrFlowThreadListModel {
+    let ordered = pr_flow_order_thread_links(links)
+    if ordered.is_empty() { return PrFlowThreadListModel {} }
+    let normalized_current = std.text.lower(current_repository.trim())
+    let distinct_repos: Vec<str> = []
+    let mut_diff_repo = false
+    for row in ordered.clone() {
+        let repo = std.text.lower(row.link.repository.trim())
+        if !repo.is_empty() && !distinct_repos.contains(repo) { distinct_repos.push(repo.clone()) }
+        if !normalized_current.is_empty() && !repo.is_empty() && repo != normalized_current {
+            mut_diff_repo = true
+        }
+    }
+    let show_repository = distinct_repos.len() > 1 || mut_diff_repo
+    let primary = ordered[0].link.clone()
+    let primary_state = prf_tp_state_effective(primary)
+    let primary_queued = primary.is_in_merge_queue && primary_state == "open"
+    let primary_queue_position: Option<u64> = if primary.merge_queue is .Some(value) {
+        value.position
+    } else { .None }
+    let matches_active = match active_pr_number {
+        .Some(value) => primary.number == value,
+        .None => false
+    }
+    let primary_queue_label = if primary_queued {
+        let mut_label = "Queued"
+        if primary_queue_position is .Some(pos) {
+            if pos > 0 { mut_label = "Queued #$pos" }
+        }
+        mut_label
+    } else { "" }
+    let collapsed_queue_label = if primary_queued && !matches_active { primary_queue_label.clone() } else { "" }
+    let collapsed_number_label = if !matches_active && !primary_queued { "#${primary.number}" } else { "" }
+    let collapsed_state_items: Vec<PrFlowThreadStateItem> = []
+    if matches_active {
+        let seen: Vec<str> = []
+        for row in ordered.clone() {
+            let link = row.link.clone()
+            let state_value = prf_tp_state_effective(link)
+            let is_queued = link.is_in_merge_queue && state_value == "open"
+            let is_draft = link.is_draft || state_value == "draft"
+            let key = if is_queued { "queued" } else if is_draft { "draft" } else { state_value.clone() }
+            if seen.contains(key.clone()) { continue }
+            seen.push(key.clone())
+            collapsed_state_items.push(PrFlowThreadStateItem {
+                key, state: state_value, is_draft, is_in_merge_queue: is_queued
+            })
+            if collapsed_state_items.len() >= 3 { break }
+        }
+    }
+    let resolved: Vec<Option<StackMembership>> = []
+    for row in ordered.clone() { resolved.push(pr_flow_thread_stack_display(row)) }
+    let rows: Vec<PrFlowThreadRowModel> = []
+    for i in 0..ordered.len() {
+        let row = ordered[i].clone()
+        let link = row.link.clone()
+        let state_value = prf_tp_state_effective(link)
+        let queued = link.is_in_merge_queue && state_value == "open"
+        let draft = !(state_value == "closed" || state_value == "merged") && (state_value == "draft" || link.is_draft)
+        let is_open = state_value == "open" && !draft
+        let queue_pos: Option<u64> = if link.merge_queue is .Some(value) { value.position } else { .None }
+        let queue_label = if queued {
+            let mut_label = "Queued"
+            if queue_pos is .Some(pos) {
+                if pos > 0 { mut_label = "Queued #$pos" }
+            }
+            mut_label
+        } else { "" }
+        let phrase = prf_tp_link_phrase(link, queued)
+        let tone = prf_tp_link_tone(link, queued)
+        let title_text = if !link.title.is_empty() { link.title.clone() } else { "Pull request #${link.number}" }
+        let stack = resolved[i].clone()
+        let stack_label = if stack is .Some(value) { "${value.position}/${value.size}" } else { "" }
+        let mut_connect_top = false
+        let mut_connect_bottom = false
+        if stack is .Some(current) {
+            if i > 0 {
+                if resolved[i - 1] is .Some(prev) {
+                    let repo = std.text.lower(link.repository.trim())
+                    let prev_repo = std.text.lower(ordered[i - 1].link.repository.trim())
+                    if current.size == prev.size && current.position == prev.position + 1 && prev_repo == repo {
+                        mut_connect_top = true
+                    }
+                }
+            }
+            if i + 1 < ordered.len() {
+                if resolved[i + 1] is .Some(next) {
+                    let repo = std.text.lower(link.repository.trim())
+                    let next_repo = std.text.lower(ordered[i + 1].link.repository.trim())
+                    if current.size == next.size && next.position == current.position + 1 && next_repo == repo {
+                        mut_connect_bottom = true
+                    }
+                }
+            }
+        }
+        let has_diff = state_value != "merged" && (link.additions.is_some() || link.deletions.is_some())
+        let additions = if link.additions is .Some(value) { value } else { 0 }
+        let deletions = if link.deletions is .Some(value) { value } else { 0 }
+        let row_model = PrFlowThreadRowModel {
+            link: link.clone(),
+            title_text,
+            number_text: "#${link.number}",
+            repository_display: if show_repository { prf_tp_repo_display(link.repository, current_repository) } else { "" },
+            show_repository,
+            queue_label,
+            status_label: if queued { "" } else if state_value != "open" || draft || (is_open && tone == "danger") {
+                pr_status_label(phrase)
+            } else { "" },
+            phrase, tone,
+            additions_text: if has_diff { "+${prf_tp_decimal(additions)}" } else { "" },
+            deletions_text: if has_diff { "−${prf_tp_decimal(deletions)}" } else { "" },
+            has_diff,
+            stack_position: if stack is .Some(value) { .Some(value.position) } else { .None },
+            stack_size: if stack is .Some(value) { .Some(value.size) } else { .None },
+            stack_label,
+            stack_connect_top: mut_connect_top,
+            stack_connect_bottom: mut_connect_bottom,
+            inline_action_control: false,
+            row_busy: false,
+            show_actions_button: false,
+            menu_key: pr_flow_thread_identity(link)
+        }
+        rows.push(row_model)
+    }
+    PrFlowThreadListModel {
+        count: ordered.len(), expanded: options.expanded, rows,
+        primary_number: primary.number, primary_queued, primary_queue_position,
+        primary_queue_label, matches_active_pr: matches_active,
+        collapsed_queue_label, collapsed_number_label, collapsed_state_items,
+        link_pr_available: options.has_link_pr
+    }
+}
+
+pub fn pr_flow_thread_menu_key_opens(key: str, shift: bool) -> bool {
+    key == "ContextMenu" || (shift && key == "F10")
+}
+
+pub fn pr_flow_thread_open_target(link: PrFlowThreadLink, project_id: str, worktree_path: str) -> PrFlowThreadOpenTarget {
+    if link.project_id == project_id {
+        return PrFlowThreadOpenTarget {
+            kind: "review", url: link.url.clone(), project_id: project_id.clone(),
+            worktree_path: worktree_path.clone(), pr_number: link.number
+        }
+    }
+    if !link.url.is_empty() {
+        return PrFlowThreadOpenTarget {
+            kind: "external", url: link.url.clone(), project_id: link.project_id.clone(),
+            worktree_path: "", pr_number: link.number
+        }
+    }
+    PrFlowThreadOpenTarget { kind: "none", project_id: link.project_id.clone(), pr_number: link.number }
+}

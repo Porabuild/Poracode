@@ -1,0 +1,404 @@
+namespace ui_app
+
+priv fn up_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn up_usage_json(disabled: str) -> str {
+    up_usage_custom(true, 5u64, disabled, "{}")
+}
+
+priv fn up_usage_custom(auto: bool, minutes: u64, disabled: str, intervals: str) -> str {
+    let auto_text = if auto { "true" } else { "false" }
+    "{\"autoRefresh\":$auto_text,\"refreshIntervalMinutes\":$minutes,\"providerRefreshIntervals\":$intervals,\"showEstimatedCost\":false,\"showInSidebar\":true,\"sidebarHiddenProviders\":[],\"disabledProviders\":$disabled,\"providerOrder\":[],\"collapsedProviders\":[],\"selectedRingGroups\":{}}"
+}
+
+priv fn up_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    up_model_usage(surface, up_usage_json("[]"))?
+}
+
+priv fn up_model_usage(surface: Surface, usage: str) -> Model needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let m = new(surface, true)
+    if !m.connection.install_contract(std.sys.Fs.read_text("contracts/v3.schema")?) { fail .Invalid }
+    m.connection.nonce = "usage-ui"
+    m.connection.start(protocol.parse_pairing("https://example.test/relay#token=test")?,
+        if surface == .Desktop { "desktop" } else { "browser" })?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = m.connection.take() else { fail .Invalid }
+        let data = up_fixture(name)?
+        m.connection.answer(req.epoch, req.serial, 200, data, "")?
+    }
+    let .Some(ticket) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let .Some(socket) = m.connection.take() else { fail .Invalid }
+    m.connection.message(socket.epoch, socket.serial, "{\"type\":\"ready\",\"seq\":42}")?
+    let .Some(agents) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(agents.epoch, agents.serial, 200, "{\"windows\":[],\"wsl\":[]}", "")?
+    let .Some(settings) = m.connection.take() else { fail .Invalid }
+    let response = protocol.field_json(std.json.Cursor.new(up_fixture("native-settings")?), "settingsResponse")?
+    m.connection.answer(settings.epoch, settings.serial, 200, response, "")?
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.connection.phase = .Live
+    m.connection.wall_ms = 2000000000000i64
+    m.connection.advance(1000000u64)
+    m.connection.settings = "{\"usage\":$usage}"
+    m.composer.host = m.connection.host_id.clone()
+    move m
+}
+
+priv fn up_provider_agent(kind: str, label: str) -> state.Agent fails { std.json.Bad, protocol.Rejection } {
+    let source = "{\"kind\":\"$kind\",\"installed\":true,\"label\":\"$label\",\"capabilities\":{\"presentationMode\":\"terminal\"}}"
+    state.agent(std.json.Cursor.new(source))?
+}
+
+priv fn up_catalog() -> Vec<state.UsageIdentity> {
+    let list: Vec<state.UsageIdentity> = [
+        state.UsageIdentity { id: "sample", label: "Sample" },
+        state.UsageIdentity { id: "sample:work", label: "Sample Work" },
+        state.UsageIdentity { id: "alpha", label: "Alpha" },
+        state.UsageIdentity { id: "beta", label: "Beta" },
+        state.UsageIdentity { id: "gamma", label: "Gamma" },
+        state.UsageIdentity { id: "delta", label: "Delta" },
+        state.UsageIdentity { id: "epsilon", label: "Epsilon" },
+        state.UsageIdentity { id: "zeta", label: "Zeta" },
+        state.UsageIdentity { id: "eta", label: "Eta" },
+        state.UsageIdentity { id: "theta", label: "Theta" },
+        state.UsageIdentity { id: "iota", label: "Iota" },
+        state.UsageIdentity { id: "kappa", label: "Kappa" },
+        state.UsageIdentity { id: "lambda", label: "Lambda" },
+        state.UsageIdentity { id: "mu", label: "Mu" },
+        state.UsageIdentity { id: "nu", label: "Nu" },
+        state.UsageIdentity { id: "xi", label: "Xi" },
+        state.UsageIdentity { id: "omicron", label: "Omicron" }
+    ]
+    move list
+}
+
+priv fn up_current_inventory() -> Vec<state.UsageIdentity> {
+    let list: Vec<state.UsageIdentity> = [
+        state.UsageIdentity { id: "alpha", label: "Alpha" },
+        state.UsageIdentity { id: "beta", label: "Beta" },
+        state.UsageIdentity { id: "gamma", label: "Gamma" },
+        state.UsageIdentity { id: "delta", label: "Delta" },
+        state.UsageIdentity { id: "epsilon", label: "Epsilon" },
+        state.UsageIdentity { id: "zeta", label: "Zeta" },
+        state.UsageIdentity { id: "eta", label: "Eta" },
+        state.UsageIdentity { id: "theta", label: "Theta" },
+        state.UsageIdentity { id: "alpha:work", label: "Alpha Work" }
+    ]
+    move list
+}
+
+priv fn up_host(id: str, label: str, status: str, can_read: bool, can_refresh: bool,
+    data: state.UsageDataState, agents: Vec<state.Agent>) -> state.UsageHost {
+    state.UsageHost { id: id.clone(), label: label.clone(), status: status.clone(), can_read, can_refresh, data: data.clone(), read_wanted: false, agents: agents.clone() }
+}
+
+priv fn up_data(snapshots_json: str) -> state.UsageDataState fails { std.json.Bad, protocol.Rejection } {
+    let raw = "{\"fromCache\":false,\"snapshots\":$snapshots_json}"
+    let response = state.usage_response(raw)?
+    state.UsageDataState { snapshots: response.snapshots, initialized: true, last_read_completed: true }
+}
+
+priv fn up_open(model: Model, width: f32, height: f32) -> poraui.scene.Harness<Model, Msg> {
+    let owned = model.clone()
+    owned.open_options("usage", true)
+    let local = owned
+    let h = poraui.scene.Harness.open<Model, Msg>(move local, width, height, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.redraw()
+    h.model.reconcile()
+    h.redraw()
+    h.model.track_controls(h.scene)
+    let _ = h.settle(60)
+    h.redraw()
+    move h
+}
+
+priv fn up_merged_patch(raw: str, change: str) -> str fails { std.json.Bad } {
+    let edit = std.json.Cursor.new(change)
+    let patch = protocol.field_json(edit, "patch")?
+    let merged: Option<str> = try state.merge(raw, patch)
+    let .Some(next) = merged else { return raw.clone() }
+    move next
+}
+
+priv fn up_commit_device(mut h: poraui.scene.Harness<Model, Msg>, raw: str) -> str fails { std.json.Bad } {
+    assert h.model.prefs.pending && h.model.prefs.ticket == 0
+    let revision = h.model.prefs.revision
+    let change = h.model.prefs.take()
+    let next = up_merged_patch(raw, change)?
+    h.model.device_result(revision, true, next)
+    h.model.reconcile()
+    h.redraw()
+    move next
+}
+
+priv fn up_call_named(req: protocol.Request, name: str) -> bool {
+    if req.operation != "procedure-call" { return false }
+    let actual = protocol.call_name(req.body) ?? ""
+    actual == name
+}
+
+priv fn up_take_call(mut h: poraui.scene.Harness<Model, Msg>, name: str) -> protocol.Request {
+    let .Some(req) = h.model.connection.take() else { assert false; return protocol.Request { epoch: 0, serial: 0, operation: "", path: "", endpoint: "", method: "", body: "", pin: "", command: "", required: 0 } }
+    assert up_call_named(req, name)
+    move req
+}
+
+priv fn up_answer_result(mut h: poraui.scene.Harness<Model, Msg>, name: str, result: str) {
+    let req = up_take_call(mut h, name)
+    assert h.model.connection.accept(req, 200, "{\"result\":$result}", "")
+    h.model.reconcile()
+    h.redraw()
+}
+
+priv fn up_initial_read(mut h: poraui.scene.Harness<Model, Msg>, snapshots: str) {
+    up_answer_result(mut h, "getProviderUsage", "{\"snapshots\":$snapshots,\"fromCache\":false}")
+}
+
+priv fn up_settings_response(usage: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = up_fixture("native-settings")?
+    let response_at = raw.find("\"settingsResponse\":") ?? 0u64
+    let usage_at = raw.find_from("\"usage\": {", response_at) ?? 0u64
+    let marker = "        \"selectedRingGroups\": {}\n      }"
+    let marker_at = raw.find_from(marker, usage_at) ?? 0u64
+    let end = marker_at + marker.len()
+    let modified = "${raw[0..usage_at]}\"usage\": $usage${raw[end..raw.len()]}"
+    protocol.field_json(std.json.Cursor.new(modified), "settingsResponse")?
+}
+
+priv fn up_settings_write(mut h: poraui.scene.Harness<Model, Msg>) -> str
+    needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.Malformed } {
+    let .Some(write) = h.model.connection.take() else { assert false; return "{}" }
+    assert write.operation == "settings-write" && write.path == "/api/settings" && write.method == "POST"
+    let usage = protocol.field_json(std.json.Cursor.new(write.body), "usage")?
+    let reply = up_settings_response(usage)?
+    assert h.model.connection.accept(write, 200, reply, "")
+    h.model.reconcile()
+    h.redraw()
+    move usage
+}
+
+priv fn up_replace_input(mut h: poraui.scene.Harness<Model, Msg>, path: str, text: str) {
+    h.input(.Focus(poraui.scene.id(path)))
+    h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
+    if text.is_empty() { h.key(.Backspace) } else { h.input(.Commit { text: text.clone() }) }
+    h.redraw()
+}
+
+priv fn up_choose_option(mut h: poraui.scene.Harness<Model, Msg>, trigger: str, index: u64) {
+    assert h.click(trigger)
+    h.redraw()
+    let _ = h.settle(80)
+    h.redraw()
+    let suffix = "/field/control/action"
+    let base = trigger[0..trigger.len() - suffix.len()].clone()
+    let option = "$base/place/panel/menu/rows/#${index}"
+    assert h.click(option)
+    h.redraw()
+    let _ = h.settle(80)
+    h.redraw()
+}
+
+// UPSTREAM(blood/utf8-speech): up_value reads the raw value without the lossy debug conversion.
+priv fn up_value(h: poraui.scene.Harness<Model, Msg>, path: str) -> str {
+    let .Some(node) = h.scene.a11y.node(poraui.scene.id(path)) else { return "" }
+    let bytes = h.scene.a11y.curr.name_bytes()
+    let start = node.value_at.to_u64()
+    let end = start + node.value_len.to_u64()
+    if end > bytes.len() { return "" }
+    std.text.from_utf8_slice(bytes[start..end]) ?? ""
+}
+
+priv fn up_untracked_count(h: poraui.scene.Harness<Model, Msg>) -> u64 {
+    let providers = usage_ui_providers(h.model)
+    let policy = state.usage_policy(h.model.connection.settings)
+    state.usage_untracked_providers(providers, policy.disabled_providers, h.model.usage_prefs.aliases).len()
+}
+
+priv fn up_host_request(mut h: poraui.scene.Harness<Model, Msg>) -> state.UsageHostRequest {
+    let .Some(req) = h.model.take_usage_host_request() else { assert false; return state.UsageHostRequest { host: "", request: 0, refresh: false } }
+    move req
+}
+
+priv fn up_host_complete(mut h: poraui.scene.Harness<Model, Msg>, host: str, request: u64, snapshots: str) {
+    let raw = "{\"fromCache\":false,\"snapshots\":$snapshots}"
+    assert h.model.usage_prefs_host_complete(host, request, raw)
+    h.model.reconcile()
+    h.redraw()
+}
+
+priv fn up_host_fail(mut h: poraui.scene.Harness<Model, Msg>, host: str, request: u64, update_required: bool) {
+    assert h.model.usage_prefs_host_fail(host, request, update_required)
+    h.model.reconcile()
+    h.redraw()
+}
+
+test "usage settings page shows device and host sections with shared controls" {
+    let model = provide { std.sys.Host } { up_model(.Desktop)? }
+    let h = up_open(model, 1280.0, 1600.0)
+    let root = "surface/settings/detail/page/usage"
+    assert h.find(root).is_some()
+    assert h.speak("$root/header/title-row/title").contains("Provider Usage")
+    assert h.speak("$root/header/description").contains("Track provider quotas and estimated local cost.")
+    assert h.speak("$root/scopes/device/head/title-row/title").contains("THIS DEVICE")
+    assert h.speak("$root/scopes/device/head/description").contains("Applies only to this device.")
+    assert h.speak("$root/scopes/device/display/header/title").contains("DISPLAY")
+    assert h.speak("$root/scopes/device/display/group/display-mode/text/title").contains("Quota display")
+    assert h.speak("$root/scopes/device/display/group/display-mode/text/description").contains("Display quotas as amount used or remaining.")
+    assert h.find("$root/scopes/device/display/group/display-mode/select/field/control/action").is_some()
+    assert h.find("$root/scopes/device/display/group/show-sidebar/toggle/action").is_some()
+    assert h.find("$root/scopes/device/display/group/visibility/control/action").is_some()
+    assert h.speak("$root/scopes/device/display/group/visibility/text/title").contains("Visible in sidebar")
+    assert h.find("$root/scopes/device/display/group/estimated-cost/toggle/action").is_some()
+    assert h.speak("$root/scopes/host/head/title-row/title").contains("HOST")
+    assert h.speak("$root/scopes/host/head/description").contains("Shared across sessions on this host.")
+    assert h.find("$root/scopes/host/body/refresh/group/interval/number/edit").is_some()
+    assert h.speak("$root/scopes/host/body/refresh/group/interval/text/title").contains("Default auto-refresh (minutes)")
+    assert h.speak("$root/scopes/host/body/refresh/group/interval/number/edit").contains("Auto-refresh interval in minutes, 0 to turn off")
+    assert h.speak("$root/scopes/host/body/tracked/header/title-row/title").contains("TRACKED PROVIDERS")
+    assert h.speak("$root/scopes/host/body/tracked/empty/text").contains("No providers are being tracked.")
+    // The current-host page has no host ownership info action; the selected
+    // host page owns it (covered below).
+    assert h.find("$root/header/title-row/actions/info/action").is_none()
+    assert h.find("$root/header/title-row/actions/refresh/action").is_some()
+    assert h.find("surface/usage-about/place/panel").is_none()
+
+    let compact = provide { std.sys.Host } { up_model(.Browser)? }
+    let c = up_open(compact, 390.0, 844.0)
+    assert c.find(root).is_some()
+    assert c.find("$root/header/title-row/title").is_none()
+    assert c.find("$root/header/actions/info/action").is_none()
+    assert c.find("$root/header/actions/refresh/action").is_some()
+    assert c.speak("$root/header/description").contains("Track provider quotas and estimated local cost.")
+    assert c.speak("$root/scopes/device/display/group/visibility/control/action").contains("Visible in sidebar")
+    assert c.find("$root/scopes/device/display/group/display-mode/select/field/control/action").is_some()
+    assert c.find("$root/scopes/host/body/selector").is_none()
+}
+
+test "usage display preferences persist device edits and manage visibility search and bulk actions" {
+    let model = provide { std.sys.Host } { up_model(.Desktop)? }
+    model.usage_rail.inventory = up_catalog()
+    let h = up_open(model, 1280.0, 1600.0)
+    up_initial_read(mut h, "[]")
+    let root = "surface/settings/detail/page/usage"
+    let display = "$root/scopes/device/display/group"
+    let visibility = "$display/visibility/control/action"
+    assert h.speak("$display/visibility/text/title").contains("Visible in sidebar")
+    assert up_value(h, visibility) == "17 / 17"
+    assert h.speak("$display/visibility/control/action").contains("Visible in sidebar")
+    assert h.flags("$display/visibility/control/action") is .Some(_)
+    assert h.speak("$display/show-sidebar/toggle/action").contains("Show circles in sidebar")
+    assert h.speak("$display/estimated-cost/toggle/action").contains("Show estimated cost")
+
+    // Quota display uses the shared select and saves through a device transaction.
+    up_choose_option(mut h, "$display/display-mode/select/field/control/action", 1)
+    assert h.model.prefs.pending && h.model.prefs.key == "usageDisplayMode" && h.model.prefs.ticket == 0
+    let raw = up_commit_device(mut h, "{}")?
+    assert h.model.usage_remaining && state.usage_display_mode(h.model.prefs.local) == "remaining"
+    assert h.speak("$display/display-mode/select/field/control/action").contains("Remaining")
+
+    // Show circles in sidebar and estimated cost are local writes with receipts.
+    assert h.click("$display/show-sidebar/toggle/action")
+    h.redraw()
+    let raw = up_commit_device(mut h, raw)?
+    assert !state.usage_display_effective(h.model.prefs.local, h.model.connection.settings).show_in_sidebar
+    assert (h.flags("$display/show-sidebar/toggle/action") ?? 0u8) & ui.CHECKED == 0u8
+    assert h.click("$display/estimated-cost/toggle/action")
+    h.redraw()
+    let raw = up_commit_device(mut h, raw)?
+    assert state.usage_display_effective(h.model.prefs.local, h.model.connection.settings).show_estimated_cost
+    assert (h.flags("$display/estimated-cost/toggle/action") ?? 0u8) & ui.CHECKED != 0u8
+
+    // Open the visibility popover; search and bulk actions write the device field.
+    assert h.click(visibility)
+    h.redraw()
+    let _ = h.settle(80)
+    h.redraw()
+    let overlay = "surface/usage-visibility/place/panel"
+    let body = "$overlay/body"
+    assert h.find(overlay).is_some()
+    assert h.speak("$body/summary/count").contains("17 of 17 visible")
+    assert h.find("$body/off-note/text").is_some()
+    assert h.speak("$body/off-note/text").contains("Sidebar circles are currently turned off.")
+    assert h.find("$body/search/query/edit").is_some()
+    assert h.find("$body/list/#17/option/action").is_none()
+    assert h.speak("$body/list/#1/option/action").contains("Sample Work")
+    assert h.click("$body/list/#1/option/action")
+    h.redraw()
+    let raw = up_commit_device(mut h, raw)?
+    let after_one = state.usage_display_effective(h.model.prefs.local, h.model.connection.settings)
+    assert after_one.sidebar_hidden_providers == ["sample:work"]
+    assert h.speak("$body/summary/count").contains("16 of 17 visible")
+    assert h.click("$body/summary/actions/hide-all/action")
+    h.redraw()
+    let raw = up_commit_device(mut h, raw)?
+    assert state.usage_display_effective(h.model.prefs.local, h.model.connection.settings).sidebar_hidden_providers.len() == 17u64
+    assert h.speak("$body/summary/count").contains("0 of 17 visible")
+    assert h.click("$body/summary/actions/show-all/action")
+    h.redraw()
+    let _ = up_commit_device(mut h, raw)?
+    assert state.usage_display_effective(h.model.prefs.local, h.model.connection.settings).sidebar_hidden_providers.is_empty()
+    assert h.speak("$body/summary/count").contains("17 of 17 visible")
+
+    // Search filters the option rows and the clear affordance restores them.
+    up_replace_input(mut h, "$body/search/query/edit", "Sample Work")
+    assert h.model.usage_prefs_ui.visibility_query == "Sample Work"
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$body/list/#0/option/action").is_some()
+    assert h.find("$body/list/#1/option/action").is_none()
+    assert h.speak("$body/list/#0/option/action").contains("Sample Work")
+    assert h.find("$body/search/clear/action").is_some()
+    assert h.click("$body/search/clear/action")
+    h.redraw()
+    assert h.model.usage_prefs_ui.visibility_query.is_empty()
+    assert h.find("$body/list/#16/option/action").is_some()
+
+    // Escape closes the overlay without leaving the page.
+    h.key(.Escape)
+    h.redraw()
+    let _ = h.settle(60)
+    h.redraw()
+    assert h.find(overlay).is_none()
+    assert up_value(h, visibility) == "17 / 17"
+    assert h.model.page == .Settings && h.model.directory.active == "usage"
+
+    // A failed device commit reverts the pending choice and reports failure.
+    let before_failed = state.usage_display_effective(h.model.prefs.local, h.model.connection.settings).show_in_sidebar
+    assert h.click("$display/show-sidebar/toggle/action")
+    h.redraw()
+    assert h.model.prefs.pending
+    let revision = h.model.prefs.revision
+    let _ = h.model.prefs.take()
+    h.model.device_result(revision, false, "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.prefs.failed && !h.model.prefs.pending
+    assert state.usage_display_effective(h.model.prefs.local, h.model.connection.settings).show_in_sidebar == before_failed
+
+    // The compact browser uses a full-height visibility sheet and keeps the page.
+    let compact_model = provide { std.sys.Host } { up_model(.Browser)? }
+    compact_model.usage_rail.inventory = up_catalog()
+    let c = up_open(compact_model, 390.0, 844.0)
+    up_initial_read(mut c, "[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1},{\"providerId\":\"beta\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1},{\"providerId\":\"gamma\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1},{\"providerId\":\"delta\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1},{\"providerId\":\"epsilon\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1},{\"providerId\":\"zeta\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1},{\"providerId\":\"eta\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1},{\"providerId\":\"theta\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}]")
+    assert c.click(visibility)
+    c.redraw()
+    let _ = c.settle(80)
+    c.redraw()
+    assert c.find("surface/usage-visibility/place/panel").is_some()
+    assert c.speak("surface/usage-visibility/place/panel/title/header/caption/text").contains("Visible in sidebar")
+    assert c.speak("$body/summary/count").contains("8 of 8 visible")
+    assert c.find("$body/search/query/edit").is_some()
+    c.key(.Escape)
+    c.redraw()
+    let _ = c.settle(60)
+    c.redraw()
+    assert c.find("surface/usage-visibility/place/panel").is_none()
+    assert c.model.page == .Settings && c.model.directory.active == "usage"
+}

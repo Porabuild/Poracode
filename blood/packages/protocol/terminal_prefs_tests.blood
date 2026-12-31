@@ -1,0 +1,52 @@
+namespace protocol
+
+test "terminal font family validation, CSS quoting and fallback stacks match the renderer" {
+    assert resolve_terminal_font_family("")==TERMINAL_FONT_FALLBACK
+    assert resolve_terminal_font_family("Missing font")=="\"Missing font\", $TERMINAL_FONT_FALLBACK"
+    assert quote_terminal_font_family("A\"\\, B\n")=="\"A\\22 \\5c , B\\a \""
+    assert resolve_terminal_font_family("A\", serif, \"B")=="\"A\\22 , serif, \\22 B\", $TERMINAL_FONT_FALLBACK"
+    for value in ["Inter","IBM Plex Sans","ＭＳ ゴシック",""] {
+        assert terminal_font_valid(value) && terminal_font_installable(value)==!value.is_empty()
+    }
+    for value in ["Inter\nBad","Inter\u{0085}","bad\tname",std.text.repeat("x",257)] {
+        assert !terminal_font_valid(value) && !terminal_font_installable(value)
+    }
+    assert terminal_font_setting("Menlo")=="Menlo" && terminal_font_setting("bad\nname").is_empty()
+    assert terminal_font_candidate("  Saved \"Mono\", Other  ")=="Saved \"Mono\", Other"
+    assert terminal_font_load_requests("My Mono",14)==["14px \"My Mono\"","700 14px \"My Mono\"","14px \"Geist Mono\"","700 14px \"Geist Mono\""]
+    assert terminal_font_load_requests("",12)==["12px \"Geist Mono\"","700 12px \"Geist Mono\""]
+    assert terminal_font_names("My Mono")==["My Mono","Geist Mono"] && terminal_font_names("")==["Geist Mono"]
+}
+
+test "installed font inventory sorts and deduplicates while preserving spaces and punctuation" {
+    let listed=terminal_font_list(["Zulu Mono","Alpha","Alpha","A\"font","","bad\nname",std.text.repeat("x",257),"alpha"])
+    assert listed==["A\"font","Alpha","alpha","Zulu Mono"]
+    assert terminal_font_list([]).is_empty()
+    assert terminal_font_case_equal("menlo","Menlo") && !terminal_font_case_equal("menlo","Menlo Pro")
+}
+
+test "windows shell inventory parsing and options project scopes, recommendation and saved overrides" {
+    let raw="[{\"kind\":\"pwsh\",\"path\":\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\",\"version\":\"7.5\"},{\"kind\":\"cmd\",\"path\":\"C:\\\\Windows\\\\System32\\\\cmd.exe\"}]"
+    let shells=windows_shells(raw)?
+    assert shells.len()==2 && shells[0].kind=="pwsh" && shells[0].version=="7.5" && shells[1].version.is_empty()
+    for bad in ["{}","[{\"kind\":\"bash\",\"path\":\"x\"}]","[{\"kind\":\"pwsh\",\"path\":\"\"}]","[{\"kind\":\"pwsh\",\"path\":\"x\",\"version\":1}]"] {
+        let rejected: Option<Vec<WindowsShell>>=try windows_shells(bad)
+        assert rejected.is_none()
+    }
+    let auto=windows_shell_control(TERMINAL_WINDOWS_SHELL_AUTO,shells,true,"panel")
+    assert auto.choices.len()==2 && auto.choices[0].recommended && !auto.choices[1].recommended
+    assert auto.choices[0].kind=="pwsh" && auto.choices[0].version=="7.5" && auto.choices[0].detail==shells[0].path
+    assert auto.selected_id==shells[0].path
+    let internal=windows_shell_control(TERMINAL_WINDOWS_SHELL_AUTO,shells,true,"internal")
+    assert internal.choices.len()==1 && internal.choices[0].recommended && internal.selected_id==shells[0].path
+    let old="C:\\removed\\pwsh.exe"
+    let saved=windows_shell_control(old,shells,true,"panel")
+    assert saved.choices.len()==3 && saved.choices[2].kind=="saved" && saved.choices[2].detail==old && saved.selected_id==old
+    let loading=windows_shell_control(old,shells,false,"panel")
+    assert loading.choices.is_empty() && loading.selected_id==old
+    let casefold=windows_shell_control("c:\\program files\\powershell\\7\\pwsh.exe",shells,true,"panel")
+    assert casefold.choices.len()==2 && casefold.selected_id==shells[0].path
+    let first_pwsh_only=windows_shell_control(TERMINAL_WINDOWS_SHELL_AUTO,[WindowsShell {kind:"powershell",path:"C:\\ps.exe"}],true,"panel")
+    assert first_pwsh_only.choices.len()==1 && !first_pwsh_only.choices[0].recommended
+    assert windows_shell_field("internal")=="windowsInternalShellPath" && windows_shell_field("panel")=="windowsShellPath"
+}

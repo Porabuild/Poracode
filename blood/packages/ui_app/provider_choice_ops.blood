@@ -1,0 +1,202 @@
+/// Live provider/model choice menu, model navigation, usage formatting,
+/// crew policy routing, and ACP agent authentication state embedded under
+/// `HostRemoteOpsUi` (boxed on `Model.host_remote_ops`, zero-alloc idle).
+namespace ui_app
+
+pub struct ProviderChoiceOpsUi {
+    pub nav_host: state.ModelNavigationHost = state.model_navigation_host_new(state.ModelChoiceMenuOptions {}, [])
+    pub crew_routing: state.CrewPolicyRoutingState = state.CrewPolicyRoutingState.new()
+    pub agent_auth: state.LoginSessionAgentState = state.LoginSessionAgentState.new()
+    pub nav_active: bool = false
+}
+
+pub fn provider_choice_ops_new() -> ProviderChoiceOpsUi { ProviderChoiceOpsUi {} }
+
+pub fn ProviderChoiceOpsUi.has_work(p: ProviderChoiceOpsUi) -> bool {
+    p.nav_active || p.crew_routing.pending || p.agent_auth.pending.token != 0u64
+}
+
+pub fn ProviderChoiceOpsUi.reset(mut p: ProviderChoiceOpsUi, mut c: state.Connection) {
+    if p.nav_active {
+        state.model_navigation_host_dispose(mut p.nav_host, mut c)
+        p.nav_active = false
+    }
+    if p.crew_routing.pending || p.crew_routing.initialized {
+        state.crew_policy_routing_release(mut p.crew_routing)
+    }
+    if p.agent_auth.pending.token != 0u64 {
+        p.agent_auth.cancel(mut c)
+    }
+}
+
+pub fn ProviderChoiceOpsUi.update(mut p: ProviderChoiceOpsUi, mut c: state.Connection) {
+    if p.nav_active {
+        let _ = state.model_navigation_host_apply(mut p.nav_host, mut c)
+    }
+    if p.agent_auth.pending.token != 0u64 {
+        let _ = p.agent_auth.update(mut c)
+    }
+}
+
+pub fn Model.choice_build_menu_items(s: Model, input: state.ChoiceIndexMenuInput) -> Vec<state.ChoiceIndexItem> {
+    state.choice_index_build_provider_model_items(input, s.catalog)
+}
+
+pub fn Model.choice_merge_crew_items(
+    s: Model,
+    model_items: Vec<state.ChoiceIndexItem>,
+    crew_rows: Vec<state.ChoiceIndexItem>,
+    new_crew_rows: Vec<state.ChoiceIndexItem>,
+    shortcut_crews: Vec<protocol.CrewPolicySaved>,
+) -> Vec<state.ChoiceIndexItem> {
+    state.choice_index_with_crew_picker_items(model_items, crew_rows, new_crew_rows, shortcut_crews, s.catalog)
+}
+
+pub fn choice_separate_primary_rows(
+    rows: Vec<state.ChoiceIndexItem>,
+    provider_key: str,
+    model_ids: Vec<str>,
+    models_label: str,
+) -> Vec<state.ChoiceIndexItem> {
+    state.choice_index_separate_primary_model_rows(rows, provider_key, model_ids, models_label)
+}
+
+pub fn choice_format_price_hint(
+    terms: protocol.ChoiceIndexPriceTerms,
+    free_label: str,
+    labels: Vec<protocol.ChoiceIndexPriceLabel>,
+) -> str {
+    protocol.choice_index_format_price_hint(terms, free_label, labels)
+}
+
+pub fn choice_capability_models(caps_json: str) -> Vec<protocol.ChoiceIndexModelEntry> {
+    protocol.choice_index_capability_models(caps_json)
+}
+
+pub fn choice_build_picker_controls(input: state.ModelChoicePickerInput) -> Vec<state.ModelChoiceControl> {
+    state.model_choice_build_picker_controls(input)
+}
+
+pub fn choice_picker_edit(
+    input: state.ModelChoicePickerInput,
+    edit: protocol.CrewPolicyFamilyEdit,
+) -> state.ModelChoiceEditOutcome {
+    state.model_choice_picker_edit(input, edit)
+}
+
+pub fn choice_build_menu_providers(
+    agents: Vec<str>,
+    options: state.ModelChoiceMenuOptions,
+) -> Vec<state.ModelChoiceProvider> {
+    state.model_choice_build_provider_menu_providers(agents, options)
+}
+
+pub fn choice_normalize_config(
+    raw_config: str,
+    agent_kind: str,
+    caps_json: str,
+    spec: protocol.ModelChoiceProviderSpec,
+) -> str {
+    protocol.model_choice_normalize_config(raw_config, agent_kind, caps_json, spec)
+}
+
+pub fn choice_config_equal(left: str, right: str) -> bool {
+    protocol.model_choice_config_equal(left, right)
+}
+
+pub fn choice_project_capabilities(spec: protocol.ModelChoiceProviderSpec, caps_json: str) -> str {
+    protocol.model_choice_project_capabilities(spec, caps_json)
+}
+
+pub fn Model.choice_nav_refresh(mut s: Model) -> bool {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].choices.nav_active = true
+    state.model_navigation_host_refresh(mut ops[0].choices.nav_host, mut s.connection)
+}
+
+pub fn Model.choice_nav_rows_from_agents(
+    s: Model,
+    agents: Vec<str>,
+    options: state.ModelChoiceMenuOptions,
+    meta: Vec<state.ModelNavigationProviderMeta>,
+    input: state.ChoiceIndexMenuInput,
+) -> Vec<state.ChoiceIndexItem> {
+    state.model_navigation_rows_from_agents(agents, options, meta, input, s.catalog)
+}
+
+pub fn choice_nav_current_display(
+    agent_kind: str,
+    model_id: str,
+    caps_json: str,
+    spec: protocol.ModelChoiceProviderSpec,
+) -> state.ModelNavigationCurrentModel {
+    state.model_navigation_current_display(agent_kind, model_id, caps_json, spec)
+}
+
+pub fn choice_nav_first_selectable(items: Vec<state.ChoiceIndexItem>) -> Option<str> {
+    state.model_navigation_first_selectable_id(items)
+}
+
+pub fn Model.usage_format_status(
+    s: Model,
+    snapshot: Option<state.UsageSnapshotData>,
+    provider_label: str,
+    provider_id: str,
+    desc: Option<protocol.LoginSessionUsageDescriptor>,
+) -> str {
+    state.usage_format_status_text(snapshot, provider_label, provider_id, desc, s.catalog, usage_wall_now(s))
+}
+
+pub fn usage_format_supports_auth(provider_id: str, desc: protocol.LoginSessionUsageDescriptor) -> bool {
+    protocol.usage_format_supports_api_key(provider_id, desc) ||
+        protocol.usage_format_supports_browser_login(provider_id, desc)
+}
+
+pub fn crew_apply_composer_controls(
+    input: Vec<state.CrewPolicyControl>,
+    section: state.CrewPolicyCrewSection,
+    roster: Option<state.CrewPolicyRoster>,
+    open_signal: Option<u64>,
+) -> Vec<state.CrewPolicyControl> {
+    state.crew_policy_apply_controls(input, section, roster, open_signal)
+}
+
+pub fn Model.crew_routing_bind(mut s: Model) -> Option<u64> {
+    let remote = usage_remote_client(s)
+    let ops = s.host_remote_ops.view_of_mut()
+    state.crew_policy_routing_bind(
+        mut ops[0].choices.crew_routing, s.connection, s.connection.providers, s.connection.settings, remote,
+    )
+}
+
+pub fn Model.crew_routing_complete(mut s: Model, request_id: u64, ok: bool, body: str) -> bool {
+    let ops = s.host_remote_ops.view_of_mut()
+    state.crew_policy_routing_complete(mut ops[0].choices.crew_routing, s.connection, request_id, ok, body)
+}
+
+pub fn Model.agent_auth_start(
+    mut s: Model,
+    status: protocol.LoginSessionAgentStatus,
+    method_id: str,
+    wsl_distros: Vec<str>,
+) -> bool {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].choices.agent_auth.start_authenticate(mut s.connection, status, method_id, wsl_distros)
+}
+
+pub fn Model.agent_auth_logout(mut s: Model, status: protocol.LoginSessionAgentStatus) -> bool {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].choices.agent_auth.start_logout(mut s.connection, status)
+}
+
+pub fn Model.acp_generic_controls(s: Model, input: state.AcpComposerBuildInput) -> Option<Vec<state.AcpComposerControl>> {
+    state.acp_build_composer_controls(input, s.catalog)
+}
+
+pub fn acp_generic_toggle_patch(control: state.AcpComposerControl, selected: bool) -> state.AcpConfigPatch {
+    state.acp_apply_toggle_change(control, selected)
+}
+
+pub fn acp_generic_menu_patch(control: state.AcpComposerControl, value: str) -> state.AcpConfigPatch {
+    state.acp_apply_menu_change(control, value)
+}

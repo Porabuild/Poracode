@@ -1,0 +1,167 @@
+namespace ui_app
+
+test "sidebar tooltip follows the latest live trigger after its own delay" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let model=provide {std.sys.Host} {ready_model(surface)?}
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,820.0,800.0,true)
+        h.redraw()
+        let _=h.settle(90)
+        let .Some(search)=h.find("surface/workspace/sidebar/search/action") else {assert false;return}
+        let .Some(settings)=h.find("surface/workspace/sidebar/settings/action") else {assert false;return}
+        let path="surface/rail-tip/place/panel"
+        h.input(.Move {x:search.x+8.0,y:search.y+8.0})
+        h.redraw()
+        let _=h.frame(149000000)
+        assert h.model.rail_caption.item==.Search && !h.model.rail_caption.visible
+        assert h.find(path).is_none()
+        let old=h.model.rail_caption.owner
+        h.input(.Move {x:settings.x+8.0,y:settings.y+8.0})
+        h.redraw()
+        let _=h.frame(1000000)
+        assert old!=h.model.rail_caption.owner && h.model.rail_caption.item==.Settings
+        assert !h.model.rail_caption.visible && h.find(path).is_none()
+        let _=h.frame(149000000)
+        h.redraw()
+        let _=h.settle(90)
+        assert h.model.rail_caption.visible
+        let .Some(tip)=h.find(path) else {assert false;return}
+        assert tip.x==settings.x+settings.w+3.0 && tip.y+tip.h<=800.0
+        assert h.find("surface/rail-tip/place/panel/text").is_some()
+        h.input(.Move {x:2.0,y:2.0})
+        h.redraw()
+        assert h.model.rail_caption.owner.is_none()
+        let _=h.settle(90)
+        assert h.find(path).is_none()
+    }
+}
+
+test "sidebar tooltip never captures a click or survives entering compact web" {
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,820.0,844.0,true)
+    h.redraw()
+    let owner="surface/workspace/sidebar/settings/action"
+    let .Some(box)=h.find(owner) else {assert false;return}
+    h.input(.Move {x:box.x+8.0,y:box.y+8.0})
+    h.redraw()
+    assert h.model.rail_caption.item==.Settings && !h.model.rail_caption.owner.is_none()
+    assert h.model.theme_viewport(390.0)
+    h.input(.Resize {width:390.0,height:844.0})
+    let _=h.frame(180000000)
+    assert h.model.rail_caption.owner.is_none() && !h.model.rail_caption.visible
+    assert h.find("surface/rail-tip/place/panel").is_none()
+    assert h.model.theme_viewport(820.0)
+    h.input(.Resize {width:820.0,height:844.0})
+    h.redraw()
+    let _=h.settle(90)
+    assert h.click(owner)
+    assert h.model.page==.Settings
+    let _=h.frame(180000000)
+    assert h.model.rail_caption.owner.is_none() && h.find("surface/rail-tip/place/panel").is_none()
+}
+
+test "an expanded native sidebar retires an armed rail hint before a second collapse" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,820.0,844.0,true)
+    h.redraw()
+    let owner="surface/workspace/sidebar/search/action"
+    let .Some(box)=h.find(owner) else {assert false;return}
+    h.input(.Move {x:box.x+8.0,y:box.y+8.0})
+    h.redraw()
+    assert !h.model.rail_caption.owner.is_none()
+    h.input(.Resize {width:1190.0,height:844.0})
+    h.redraw()
+    let _=h.settle(90)
+    h.model.track_controls(h.scene)
+    assert h.find(owner).is_none() && h.model.rail_caption.owner.is_none()
+    h.input(.Resize {width:820.0,height:844.0})
+    let _=h.frame(180000000)
+    assert !h.model.rail_caption.visible && h.find("surface/rail-tip/place/panel").is_none()
+}
+
+test "icon hints preserve exactly one Tab stop on each collapsed sidebar button" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let model=provide {std.sys.Host} {ready_model(surface)?}
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,820.0,800.0,true)
+        h.redraw()
+        let _=h.settle(90)
+        h.input(.Focus(poraui.scene.id("surface/workspace/sidebar/home/action")))
+        h.redraw()
+        assert h.scene.focused()==poraui.scene.id("surface/workspace/sidebar/home/action")
+        let keys:Vec<str> =if surface==.Desktop {["search","terminal","new"]} else {["search","new"]}
+        for key in keys {
+            h.input(.Key {key:.Tab,mods:ui.Mods {}})
+            h.redraw()
+            let expected=ui.Id.root().child("surface").child("workspace").child("sidebar").child(key).child("action")
+            assert h.scene.focused()==expected
+        }
+    }
+}
+
+test "negotiating the mirror puts Browser between search and the local desktop terminal or web new-thread action" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let model=provide {std.sys.Host} {browser_sheet_client(surface)?}
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,820.0,800.0,true)
+        h.redraw()
+        let root=ui.Id.root().child("surface").child("workspace").child("sidebar")
+        h.input(.Focus(root.child("home").child("action")))
+        let keys:Vec<str> =if surface==.Desktop {["search","browser","terminal","new"]} else {["search","browser","new"]}
+        for key in keys {
+            h.input(.Key {key:.Tab,mods:ui.Mods {}})
+            h.redraw()
+            assert h.scene.focused()==root.child(key).child("action")
+        }
+    }
+}
+
+test "remote access button tracks local backend and shortcut pin across expanded footer, compact footer, and collapsed rail" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.managed=true
+    model.reconcile()
+    assert model.directory.index("remoteAccess").is_some()
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let expanded="surface/workspace/sidebar/settings-row/remote-access/action"
+    assert h.find(expanded).is_some()
+    assert h.find("surface/workspace/sidebar/settings-row/settings/action").is_some()
+    assert h.click(expanded)
+    h.redraw()
+    assert h.model.page==.Settings && h.model.directory.active=="remoteAccess"
+    h.model.page=.Home
+    h.redraw()
+    // Compact footer includes Remote Access next to Settings.
+    assert h.click("surface/workspace/sidebar/bottom/collapse/action")
+    h.redraw()
+    assert h.find("surface/workspace/sidebar/footer/remote-access/action").is_some()
+    assert h.click("surface/workspace/sidebar/footer/remote-access/action")
+    h.redraw()
+    assert h.model.page==.Settings && h.model.directory.active=="remoteAccess"
+    h.model.page=.Home
+    h.redraw()
+    assert h.click("surface/workspace/sidebar/footer/expand/action")
+    h.redraw()
+    assert !h.model.workspaces_ui.footer_compact
+    // Collapsed rail places Remote Access in middle items without Add Project.
+    h.input(.Resize {width:820.0,height:800.0})
+    h.redraw()
+    assert h.find("surface/workspace/sidebar/remote-access/action").is_some()
+    assert h.find("surface/workspace/sidebar/add/action").is_none()
+    assert h.click("surface/workspace/sidebar/remote-access/action")
+    h.redraw()
+    assert h.model.page==.Settings && h.model.directory.active=="remoteAccess"
+    // Pinning settings:remoteAccess suppresses the duplicate icon button.
+    h.model.page=.Home
+    assert h.model.prefs.accept_local(r#"{"sidebarShortcutOrder":["settings:remoteAccess"],"sidebarHiddenShortcuts":[]}"#)
+    h.model.reconcile()
+    h.input(.Resize {width:1280.0,height:800.0})
+    h.redraw()
+    assert h.find(expanded).is_none()
+    assert h.find("surface/workspace/sidebar/settings/action").is_some()
+    // Remote / browser clients never show Remote Access.
+    let web=provide {std.sys.Host} {ready_model(.Browser)?}
+    web.managed=false
+    web.reconcile()
+    let hw=poraui.scene.Harness.open<Model,Msg>(move web,1280.0,800.0,true)
+    hw.redraw()
+    assert hw.find(expanded).is_none()
+    assert hw.find("surface/workspace/sidebar/settings/action").is_some()
+}

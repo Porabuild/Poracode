@@ -1,0 +1,188 @@
+namespace state
+
+pub fn Appearance.begin_create(mut a:Appearance, label:str, mode:str) {
+    a.import_generation+=1
+    a.import_awaiting=false
+    a.import_error=false
+    a.delete_id=""
+    let source=if a.active_custom() is .Some(index) {a.custom[index].clone()} else {a.current_theme()}
+    let id=protocol.fresh_theme_id(a.custom,a.custom.len()+1)
+    a.palette_mode=mode.clone()
+    a.editor=.Some(ThemeEditor {id,name:label.clone(),light:source.light,dark:source.dark,mode:mode.clone(),save_error:false})
+}
+
+pub fn Appearance.begin_edit(mut a:Appearance, mode:str) -> bool {
+    let .Some(index)=a.active_custom() else {return false}
+    let file=a.custom[index].clone()
+    a.import_generation+=1
+    a.import_awaiting=false
+    a.import_error=false
+    a.delete_id=""
+    a.palette_mode=mode.clone()
+    a.editor=.Some(ThemeEditor {id:file.id,name:file.name,light:file.light,dark:file.dark,mode:mode.clone(),save_error:false})
+    true
+}
+
+pub fn Appearance.close_editor(mut a:Appearance) {
+    a.import_generation+=1
+    a.import_awaiting=false
+    a.editor=.None
+    a.export_text=""
+    a.export_waiting=false
+    a.export_failed=false
+    if a.export_serial!=0 {a.export_serial+=1}
+    a.revision+=1
+}
+
+pub fn Appearance.begin_import(mut a:Appearance) {
+    a.import_generation+=1
+    a.import_request=a.import_generation
+    a.import_awaiting=true
+    a.import_error=false
+    a.editor=.None
+    a.delete_id=""
+}
+
+pub fn Appearance.take_import(mut a:Appearance) -> u64 {
+    if !a.import_awaiting || a.import_generation!=a.import_request {return 0}
+    std.mem.replace(mut a.import_request,0)
+}
+
+pub fn Appearance.import_file(mut a:Appearance, generation:u64, source:str, mode:str) -> bool {
+    if !a.import_awaiting || generation!=a.import_generation {return false}
+    a.import_awaiting=false
+    if source.len()>protocol.THEME_BYTES {a.import_error=true;return false}
+    let parsed:Option<protocol.ThemeFile> = try protocol.theme_document(source)
+    let .Some(file)=parsed else {
+        a.import_error=true
+        return false
+    }
+    a.import_error=false
+    let id=protocol.fresh_theme_id(a.custom,a.custom.len()+1)
+    a.palette_mode=mode.clone()
+    a.editor=.Some(ThemeEditor {id,name:file.name,light:file.light,dark:file.dark,mode:mode.clone(),save_error:false})
+    true
+}
+
+pub fn Appearance.import_failed(mut a:Appearance, generation:u64) -> bool {
+    if !a.import_awaiting || generation!=a.import_generation {return false}
+    a.import_awaiting=false
+    a.import_error=true
+    true
+}
+
+pub fn Appearance.import_cancelled(mut a:Appearance, generation:u64) -> bool {
+    if !a.import_awaiting || generation!=a.import_generation {return false}
+    a.import_awaiting=false
+    true
+}
+
+pub fn Appearance.save_editor(mut a:Appearance, mut p:Preferences, mut c:Connection) -> bool {
+    if !a.queue.is_empty() || p.pending {return false}
+    let .Some(editor)=a.editor else {return false}
+    if !protocol.theme_draft_valid(editor.id,editor.name,editor.light,editor.dark) {return false}
+    let candidate=protocol.ThemeFile {id:editor.id.clone(),name:protocol.trim_js(editor.name),light:editor.light.clone(),dark:editor.dark.clone()}
+    let .Some(next)=protocol.updated_custom_themes(a.custom,candidate) else {
+        a.editor=.Some(ThemeEditor {save_error:true,..editor.clone()})
+        return false
+    }
+    let encoded=protocol.serialize_themes(next)
+    a.queue.push(QueuedChange {key:"customThemes",value:encoded})
+    a.queue.push(QueuedChange {key:"themePreset",value:std.json.encode(editor.id)})
+    let started=a.pump(mut p,mut c)
+    if started {a.close_editor()}
+    started
+}
+
+pub fn Appearance.delete_theme(mut a:Appearance, mut p:Preferences, mut c:Connection, id:str) -> bool {
+    if !a.queue.is_empty() || p.pending {return false}
+    if protocol.find_theme(a.custom,id) is .None {return false}
+    let next=protocol.remove_custom_theme(a.custom,id)
+    let encoded=protocol.serialize_themes(next)
+    a.queue.push(QueuedChange {key:"customThemes",value:encoded})
+    if a.preset==id {a.queue.push(QueuedChange {key:"themePreset",value:"\"default\""})}
+    a.delete_id=""
+    a.pump(mut p,mut c)
+}
+
+pub fn ThemeEditor.palette(e:ThemeEditor) -> protocol.Palette {
+    if e.mode=="light" {e.light.clone()} else {e.dark.clone()}
+}
+
+pub fn ThemeEditor.other_invalid(e:ThemeEditor) -> bool {
+    if e.mode=="light" {!protocol.palette_valid(e.dark)} else {!protocol.palette_valid(e.light)}
+}
+
+pub fn ThemeEditor.valid(e:ThemeEditor) -> bool {
+    protocol.theme_draft_valid(e.id,e.name,e.light,e.dark)
+}
+
+pub fn ThemeEditor.set_color(mut e:ThemeEditor, key:str, value:str) {
+    if e.mode=="light" {set_palette_color(mut e.light,key,value)} else {set_palette_color(mut e.dark,key,value)}
+}
+
+priv fn set_palette_color(mut p:protocol.Palette, key:str, value:str) {
+    match key {
+        "bg"=>p.bg=value.clone(),"surface"=>p.surface=value.clone(),"fg"=>p.fg=value.clone(),"accent"=>p.accent=value.clone()
+        "accentFg"=>p.accent_fg=value.clone(),"border"=>p.border=value.clone(),"sidebar"=>p.sidebar=value.clone()
+        "content"=>p.content=value.clone(),"composer"=>p.composer=value.clone(),"sidebarRowActive"=>p.active=value.clone()
+        _=>()
+    }
+}
+
+pub fn ThemeEditor.set_fill(mut e:ThemeEditor, value:bool) {
+    if e.mode=="light" {e.light.fill=.Some(value)} else {e.dark.fill=.Some(value)}
+}
+
+pub fn ThemeEditor.fill(e:ThemeEditor) -> bool {
+    let p=e.palette()
+    p.fill??false
+}
+
+pub fn Appearance.export_editor(a:Appearance) -> Option<str> {
+    let .Some(editor)=a.editor else {return .None}
+    protocol.export_theme(editor.id,editor.name,editor.light,editor.dark)
+}
+
+pub fn Appearance.take_export(mut a:Appearance) -> str {
+    let text=std.mem.replace(mut a.export_text,"")
+    a.export_waiting=false
+    move text
+}
+
+pub fn Appearance.queue_export(mut a:Appearance, source:str) -> bool {
+    if source.is_empty() {return false}
+    a.export_text=source.clone()
+    a.export_failed=false
+    a.export_serial+=1
+    a.export_waiting=true
+    true
+}
+
+pub fn Appearance.open_font(mut a:Appearance, kind:str, value:str) {
+    a.font_kind=kind.clone()
+    a.font_draft=value.clone()
+    a.font_error=false
+}
+
+pub fn Appearance.close_font(mut a:Appearance) {
+    a.font_kind=""
+    a.font_draft=""
+    a.font_error=false
+}
+
+pub fn Appearance.save_font(mut a:Appearance, mut p:Preferences, mut c:Connection) -> bool {
+    if a.font_kind.is_empty() || !a.queue.is_empty() || p.pending {return false}
+    let trimmed=protocol.trim_js(a.font_draft)
+    let value=if std.text.ascii_lower_str(trimmed)=="system ui" {protocol.SYSTEM_UI_FONT.clone()} else {trimmed}
+    if !protocol.valid_font_family(value) {
+        a.font_error=true
+        return false
+    }
+    let key=if a.font_kind=="ui" {"uiFontFamily"} else {"codeFontFamily"}
+    if a.save_preference(mut p,mut c,key,std.json.encode(value)) {
+        a.close_font()
+        return true
+    }
+    false
+}

@@ -1,0 +1,198 @@
+namespace ui_app
+
+test "profile enters through the shared sidebar and releases reads without closing workspace panes" {
+    let m=provide {std.sys.Host} {profile_ready(.Desktop)?}
+    m.page=.Draft
+    m.git.visible=true
+    m.terminal_open=true
+    m.open_options("general",false)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    assert h.click("surface/settings/sidebar/sections/#0/open/action")
+    h.redraw()
+    assert h.model.profile.open && h.model.page==.Settings && h.model.directory.active=="profile"
+    assert h.model.return_page==.Draft && h.model.git.visible && h.model.terminal_open
+    assert h.model.profile.data.devices_loading && h.model.profile.data.core_loading
+    let .Some(stale)=h.model.connection.take() else {assert false;return}
+    assert stale.operation=="profile-devices"
+    assert h.click("surface/settings/sidebar/sections/#3/open/action")
+    h.redraw()
+    assert !h.model.profile.open && h.model.directory.active=="appearance"
+    assert !h.model.profile.data.devices_loading && !h.model.profile.data.core_loading
+    let devices=provide {std.sys.Host} {profile_fixture_field("profileDevices")? ?? ""}
+    let _=h.model.connection.accept(stale,200,devices,"")
+    h.model.update_profile()
+    assert h.model.profile.data.devices.is_empty()
+    assert h.click("surface/settings/sidebar/back/action")
+    h.redraw()
+    assert h.model.page==.Draft && h.model.git.visible && h.model.terminal_open
+}
+
+test "only a local desktop can copy a complete activity card with a two-second acknowledgement" {
+    let m=provide {std.sys.Host} {profile_ready(.Desktop)?}
+    m.open_options("profile",true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    let core=provide {std.sys.Host} {profile_fixture_field("profileCoreStats")? ?? ""}
+    let data=protocol.profile_core_stats(core)
+    let .Some(stats)=data else {assert false;return}
+    let base="surface/settings/detail/page/profile/body/content/identity/share/action"
+    h.redraw()
+    assert (h.flags(base)??0u8)&ui.DISABLED!=0
+    h.model.profile_action(.OpenShare)
+    assert !h.model.profile.share_open
+    h.model.profile.data.core=.Some(stats.clone())
+    h.model.profile.data.identity=.Some(stats.identity.clone())
+    h.redraw()
+    assert h.click(base)
+    h.redraw()
+    let panel="surface/profile-share/place/panel"
+    assert h.model.profile.share_open && h.find("$panel/card").is_some()
+    assert h.find("$panel/card/identity/name/name").is_some()
+    let _=h.settle(90)
+    assert h.speak("$panel/card/identity/name/name").contains(stats.identity.name)
+    assert h.speak("$panel/card/totals/tokens/total/value").contains("-")
+    assert h.click("$panel/footer/copy/action")
+    assert h.model.profile.copy_pending
+    h.model.profile_copy_result(false,1000)
+    assert h.model.profile.copied_until==0 && !h.model.profile.copy_pending
+    h.redraw()
+    assert h.click("$panel/footer/copy/action")
+    h.model.profile_copy_result(true,1000)
+    h.redraw()
+    assert h.model.deadline()==3000 && h.speak("$panel/footer/copy/action").contains("Copied to clipboard")
+    h.model.tick_reads(2999)
+    assert h.model.profile.copied_until==3000
+    h.model.tick_reads(3000)
+    h.redraw()
+    assert h.model.profile.copied_until==0 && h.speak("$panel/footer/copy/action").contains("Copy image")
+    h.key(.Escape)
+    h.redraw()
+    assert !h.model.profile.share_open && h.model.profile.open
+    let truncated=stats.clone()
+    truncated.incomplete_streaks=true
+    h.model.profile.data.core=.Some(move truncated)
+    h.model.profile_action(.OpenShare)
+    assert !h.model.profile.share_open
+    h.model.profile.data.core=.Some(stats.clone())
+    h.model.remote_session=true
+    h.redraw()
+    assert h.find(base).is_none() && !h.model.can_share_profile()
+    h.model.remote_session=false
+    h.model.surface=.Browser
+    h.redraw()
+    assert h.find(base).is_none() && !h.model.can_share_profile()
+}
+
+test "profile usage projects both plugin bar widths and host-declared model names with a leading provider mark" {
+    let m=provide {std.sys.Host} {profile_ready(.Desktop)?}
+    m.connection.providers=[state.agent(std.json.Cursor.new(r#"{"kind":"alpha","installed":true,"label":"Alpha","capabilities":{"presentationMode":"gui","models":[{"id":"model-6","label":"Declared Model 6"}]}}"#))?]
+    m.open_options("profile",true)
+    let raw=provide {std.sys.Host} {profile_fixture_field("profileCoreStats")? ?? ""}
+    let .Some(core)=protocol.profile_core_stats(raw) else {assert false;return}
+    core.skills=[protocol.ProfileSkillUsage {kind:"skill",name:"deep-review",display_name:"Deep review",run_count:20},
+        protocol.ProfileSkillUsage {kind:"skill",name:"verify",display_name:"Verify",run_count:5}]
+    core.mcps=core.skills.clone()
+    let .Some(tokens)=protocol.profile_token_stats(profile_rich_tokens()) else {assert false;return}
+    tokens.models=[protocol.ProfileBreakdownEntry {key:"alpha\x1fmodel-6",label:"model-6 (Alpha)",count:1000.0,percent:100.0}]
+    m.profile.data.core=.Some(move core)
+    m.profile.data.tokens=.Some(move tokens)
+    m.profile.data.tokens_loading=false
+    m.profile.data.core_loading=false
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,3000.0,true)
+    h.redraw()
+    let base="surface/settings/detail/page/profile/body/content"
+    for section in ["skills","mcps"] {
+        let item="$base/plugins/$section/list/row"
+        let .Some(track)=h.find("$item/#0/track") else {assert false;return}
+        let .Some(whole)=h.find("$item/#0/track/fill") else {assert false;return}
+        let .Some(quarter)=h.find("$item/#1/track/fill") else {assert false;return}
+        assert whole.w==track.w && quarter.w*4.0==whole.w
+        assert h.find("$item/#2").is_none()
+    }
+    let models="$base/providers-models/models/list/row/#0/line"
+    let .Some(icon)=h.find("$models/provider") else {assert false;return}
+    let .Some(label)=h.find("$models/name") else {assert false;return}
+    assert icon.x+icon.w<=label.x && h.speak("$models/name").contains("Declared Model 6")
+    assert !h.speak("$models/name").contains("model-6") && h.find("$models/suffix").is_none()
+    assert h.find("$base/providers-models/models/footer").is_none()
+}
+
+test "profile highlight pages show six distinct cards, move in both directions and reset for a changed dataset" {
+    let m=provide {std.sys.Host} {profile_ready(.Desktop)?}
+    m.open_options("profile",true)
+    let raw=provide {std.sys.Host} {profile_fixture_field("profileCoreStats")? ?? ""}
+    let .Some(core)=protocol.profile_core_stats(raw) else {assert false;return}
+    m.profile.data.core=.Some(move core)
+    m.profile.data.tokens_loading=false
+    m.profile.data.core_loading=false
+    for i in 0..9u64 {
+        m.profile.data.cards.push(state.ProfileInsightCard {id:"fact-$i",text:"Summary $i"})
+    }
+    m.update_profile()
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,2200.0,true)
+    h.redraw()
+    let base="surface/settings/detail/page/profile/body/content/insights"
+    let page="$base/highlights/cards"
+    assert h.speak("$base/nav/page").contains("1 / 2")
+    assert (h.flags("$base/nav/previous/action")??0u8)&ui.DISABLED!=0
+    assert (h.flags("$base/nav/next/action")??ui.DISABLED)&ui.DISABLED==0
+    for i in 0..6u64 {
+        assert h.speak("$page/row/#${i/2}/card/#$i/line/text").contains("Summary $i")
+    }
+    assert h.find("$page/row/#3").is_none()
+    let .Some(before)=h.find(page) else {assert false;return}
+    assert h.click("$base/nav/next/action")
+    h.redraw()
+    assert h.model.profile.insight_dir==1
+    let .Some(from_right)=h.find(page) else {assert false;return}
+    assert from_right.x>before.x && from_right.w==before.w
+    let _=h.settle(90)
+    assert h.speak("$base/nav/page").contains("2 / 2")
+    assert h.speak("$page/row/#0/card/#6/line/text").contains("Summary 6")
+    assert (h.flags("$base/nav/previous/action")??ui.DISABLED)&ui.DISABLED==0
+    assert h.click("$base/nav/previous/action")
+    h.redraw()
+    assert h.model.profile.insight_dir== -1
+    let .Some(from_left)=h.find(page) else {assert false;return}
+    assert from_left.x<before.x && from_left.w==before.w
+    let _=h.settle(90)
+    assert h.speak("$base/nav/page").contains("1 / 2")
+    assert h.click("$base/nav/next/action")
+    h.redraw()
+    assert h.model.profile.insight_page==1
+    h.model.profile.data.cards[0].id="updated"
+    h.model.update_profile()
+    h.redraw()
+    assert h.model.profile.insight_page==0 && h.model.profile.insight_dir==0
+    assert h.speak("$base/nav/page").contains("1 / 2") && (h.flags("$base/nav/previous/action")??0u8)&ui.DISABLED!=0
+    assert h.find(page)==.Some(before)
+}
+
+test "switching dashboard tabs keeps the toolbar fixed and reverses the panel entrance" {
+    let m=provide {std.sys.Host} {profile_ready(.Desktop)?}
+    m.open_options("profile",true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    let base="surface/settings/detail/page/profile"
+    let .Some(header)=h.find("$base/toolbar") else {assert false;return}
+    let .Some(panel)=h.find("$base/body/content") else {assert false;return}
+    let tabs="$base/toolbar/tabs/views/items"
+    assert h.click("$tabs/#1/tab")
+    h.redraw()
+    let .Some(costs)=h.find("$base/body/content") else {assert false;return}
+    assert costs.x>panel.x && costs.w==panel.w && h.find("$base/toolbar")==.Some(header)
+    assert h.scene.focused()==poraui.scene.id("$tabs/#1/tab")
+    let _=h.settle(90)
+    h.key(.Left)
+    h.redraw()
+    let .Some(activity)=h.find("$base/body/content") else {assert false;return}
+    assert activity.x<panel.x && activity.w==panel.w && h.find("$base/toolbar")==.Some(header)
+    assert h.model.profile.tab==0 && h.scene.focused()==poraui.scene.id("$tabs/#0/tab")
+    let _=h.settle(90)
+    assert h.find("$base/body/content")==.Some(panel)
+    h.scene.prefer(.Reduced)
+    assert h.click("$tabs/#1/tab")
+    h.redraw()
+    let .Some(reduced)=h.find("$base/body/content") else {assert false;return}
+    assert reduced.x==panel.x && reduced.w==panel.w && h.model.profile.tab==1
+}

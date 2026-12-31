@@ -1,0 +1,369 @@
+namespace protocol
+
+pub struct ModelChoiceBindingOwner {
+    pub agent_kind: str
+    pub presentation_mode: str
+    pub agent_instance_id: Option<str> = .None
+}
+
+pub enum ModelChoiceSelectionEvent {
+    FamilyMember { caps_json: str, model: str }
+    ExactModel
+    IndependentCarrier { axes: Vec<str> }
+    NativeAck { axes: Vec<str> }
+    Unrelated
+    OwnerRetarget
+}
+
+pub struct ModelChoiceMutationResult {
+    pub config: str = ""
+    pub refused: bool = false
+    pub reason: str = ""
+}
+
+priv struct McbInertValue {
+    effort: Option<str> = .None
+    fast: Option<bool> = .None
+    thinking: Option<bool> = .None
+    context_size: Option<str> = .None
+}
+
+priv struct McbRecord {
+    agent_kind: str
+    presentation_mode: str
+    agent_instance_id: Option<str> = .None
+    model: str
+    inert: McbInertValue
+}
+
+priv fn mcb_kind(row: std.json.Cursor) -> Option<std.json.Kind> {
+    let kind: Option<std.json.Kind> = try row.kind()
+    kind
+}
+
+priv fn mcb_opt(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    let value = row.get_field(key) catch { std.json.Bad { .. } => return .None }
+    value
+}
+
+priv fn mcb_text(row: std.json.Cursor) -> Option<str> {
+    let value: Option<str> = try row.as_str()
+    value
+}
+
+priv fn mcb_owner_valid(owner: ModelChoiceBindingOwner) -> bool {
+    if owner.agent_kind.is_empty() { return false }
+    if owner.presentation_mode != "terminal" && owner.presentation_mode != "gui" { return false }
+    if owner.agent_instance_id is .Some(value) {
+        if value.is_empty() { return false }
+    }
+    true
+}
+
+priv fn mcb_owner_matches(record_agent: str, record_presentation: str, record_instance: Option<str>, owner: ModelChoiceBindingOwner) -> bool {
+    if record_agent != owner.agent_kind || record_presentation != owner.presentation_mode { return false }
+    let left = record_instance is .Some(value) && !value.is_empty()
+    let right = owner.agent_instance_id is .Some(value) && !value.is_empty()
+    if !left && !right { return true }
+    if left != right { return false }
+    if record_instance is .Some(a) && owner.agent_instance_id is .Some(b) { return a == b }
+    false
+}
+
+priv fn mcb_exact_keys(row: std.json.Cursor, allowed: Vec<str>) -> bool {
+    if !(mcb_kind(row) is .Some(.Object)) { return false }
+    let seen = Set.new<str>()
+    let it = row
+    loop {
+        let next = it.next_field() catch { std.json.Bad { .. } => return false }
+        let .Some(field) = next else { break }
+        let key = field.key_str() catch { std.json.Bad { .. } => return false }
+        if !allowed.contains(key.clone()) || !seen.insert(key.clone()) { return false }
+    }
+    true
+}
+
+priv fn mcb_recognize(raw: str) -> Option<McbRecord> {
+    let row = std.json.Cursor.new(raw)
+    if !mcb_exact_keys(row, ["version", "kind", "owner", "model", "inertValues"]) { return .None }
+    let version = row.opt_field("version") catch { std.json.Bad { .. } => return .None }
+    let .Some(version_row) = version else { return .None }
+    let version_number = version_row.as_u64() catch { std.json.Bad { .. } => return .None }
+    if version_number != 1 { return .None }
+    let kind = row.str_or("kind", "") catch { std.json.Bad { .. } => return .None }
+    if kind != "family-member" { return .None }
+    let model = row.str_or("model", "") catch { std.json.Bad { .. } => return .None }
+    if model.is_empty() { return .None }
+    let owner_opt = row.opt_field("owner") catch { std.json.Bad { .. } => return .None }
+    let .Some(owner_row) = owner_opt else { return .None }
+    if !mcb_exact_keys(owner_row, ["agentKind", "presentationMode", "agentInstanceId"]) { return .None }
+    let agent_kind = owner_row.str_or("agentKind", "") catch { std.json.Bad { .. } => return .None }
+    if agent_kind.is_empty() { return .None }
+    let presentation = owner_row.str_or("presentationMode", "") catch { std.json.Bad { .. } => return .None }
+    if presentation != "terminal" && presentation != "gui" { return .None }
+    let instance_opt = owner_row.get_field("agentInstanceId") catch { std.json.Bad { .. } => return .None }
+    let instance: Option<str> = .None
+    if instance_opt is .Some(value) {
+        let text = value.as_str() catch { std.json.Bad { .. } => return .None }
+        if text.is_empty() { return .None }
+        instance = .Some(text)
+    }
+    let inert_opt = row.opt_field("inertValues") catch { std.json.Bad { .. } => return .None }
+    let .Some(inert_row) = inert_opt else { return .None }
+    if !mcb_exact_keys(inert_row, ["effort", "fast", "thinking", "contextSize"]) { return .None }
+    let inert = McbInertValue {}
+    let count = 0u64
+    if mcb_opt(inert_row, "effort") is .Some(value) {
+        inert.effort = .Some(value.as_str() catch { std.json.Bad { .. } => return .None })
+        count += 1
+    }
+    if mcb_opt(inert_row, "fast") is .Some(value) {
+        inert.fast = .Some(value.as_bool() catch { std.json.Bad { .. } => return .None })
+        count += 1
+    }
+    if mcb_opt(inert_row, "thinking") is .Some(value) {
+        inert.thinking = .Some(value.as_bool() catch { std.json.Bad { .. } => return .None })
+        count += 1
+    }
+    if mcb_opt(inert_row, "contextSize") is .Some(value) {
+        inert.context_size = .Some(value.as_str() catch { std.json.Bad { .. } => return .None })
+        count += 1
+    }
+    if count == 0 { return .None }
+    .Some(McbRecord {
+        agent_kind, presentation_mode: presentation, agent_instance_id: instance,
+        model, inert
+    })
+}
+
+priv fn mcb_field_same_text(config_json: str, key: str, expected: str) -> bool {
+    let .Some(raw) = model_choice_json_get(config_json, key) else { return false }
+    let node = std.json.Cursor.new(raw)
+    if !(mcb_kind(node) is .Some(.Str)) { return false }
+    let value = node.as_str() catch { std.json.Bad { .. } => return false }
+    value == expected
+}
+
+priv fn mcb_field_same_bool(config_json: str, key: str, expected: bool) -> bool {
+    let .Some(raw) = model_choice_json_get(config_json, key) else { return false }
+    let node = std.json.Cursor.new(raw)
+    if !(mcb_kind(node) is .Some(.Bool)) { return false }
+    let value = node.as_bool() catch { std.json.Bad { .. } => return false }
+    value == expected
+}
+
+priv fn mcb_matches(record: McbRecord, owner: ModelChoiceBindingOwner, config_json: str) -> bool {
+    if !mcb_owner_matches(record.agent_kind, record.presentation_mode, record.agent_instance_id, owner) { return false }
+    let .Some(model_raw) = model_choice_json_get(config_json, "model") else { return false }
+    let model_node = std.json.Cursor.new(model_raw)
+    if !(mcb_kind(model_node) is .Some(.Str)) { return false }
+    let model = model_node.as_str() catch { std.json.Bad { .. } => return false }
+    if model != record.model { return false }
+    if record.inert.effort is .Some(expected) && !mcb_field_same_text(config_json, "effort", expected) { return false }
+    if record.inert.fast is .Some(expected) && !mcb_field_same_bool(config_json, "fast", expected) { return false }
+    if record.inert.thinking is .Some(expected) && !mcb_field_same_bool(config_json, "thinking", expected) { return false }
+    if record.inert.context_size is .Some(expected) && !mcb_field_same_text(config_json, "contextSize", expected) { return false }
+    true
+}
+
+priv fn mcb_previous_record(previous_json: str) -> Option<McbRecord> {
+    let .Some(raw) = model_choice_json_get(previous_json, "selectionBinding") else { return .None }
+    mcb_recognize(raw)
+}
+
+priv fn mcb_retained(previous_json: str, owner: ModelChoiceBindingOwner) -> Option<McbRecord> {
+    let .Some(record) = mcb_previous_record(previous_json) else { return .None }
+    if !mcb_matches(record, owner, previous_json) { return .None }
+    .Some(record)
+}
+
+priv fn mcb_record_json(record: McbRecord) -> str {
+    let out = "{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":${std.json.encode(record.agent_kind)},\"presentationMode\":${std.json.encode(record.presentation_mode)}"
+    if record.agent_instance_id is .Some(value) {
+        out.push(",\"agentInstanceId\":${std.json.encode(value)}")
+    }
+    out.push("},\"model\":${std.json.encode(record.model)},\"inertValues\":{")
+    let first = true
+    if record.inert.effort is .Some(value) {
+        if !first { out.push(",") }
+        out.push("\"effort\":${std.json.encode(value)}")
+        first = false
+    }
+    if record.inert.fast is .Some(value) {
+        if !first { out.push(",") }
+        out.push("\"fast\":${if value { "true" } else { "false" }}")
+        first = false
+    }
+    if record.inert.thinking is .Some(value) {
+        if !first { out.push(",") }
+        out.push("\"thinking\":${if value { "true" } else { "false" }}")
+        first = false
+    }
+    if record.inert.context_size is .Some(value) {
+        if !first { out.push(",") }
+        out.push("\"contextSize\":${std.json.encode(value)}")
+        first = false
+    }
+    out.push("}}")
+    move out
+}
+
+priv fn mcb_attach(config_json: str, record: Option<McbRecord>) -> str {
+    let .Some(value) = record else { return model_choice_config_strip_binding(config_json) }
+    model_choice_json_set(model_choice_config_strip_binding(config_json), "selectionBinding", mcb_record_json(value))
+}
+
+priv fn mcb_reduce(record: McbRecord, axes: Vec<str>) -> Option<McbRecord> {
+    let result = record.clone()
+    let changed = false
+    for axis in axes {
+        if axis == "effort" && result.inert.effort is .Some(_) { result.inert.effort = .None; changed = true }
+        else if axis == "fast" && result.inert.fast is .Some(_) { result.inert.fast = .None; changed = true }
+        else if axis == "thinking" && result.inert.thinking is .Some(_) { result.inert.thinking = .None; changed = true }
+        else if axis == "contextSize" && result.inert.context_size is .Some(_) { result.inert.context_size = .None; changed = true }
+    }
+    if !changed { return .Some(record.clone()) }
+    let remaining = result.inert.effort is .Some(_) || result.inert.fast is .Some(_) ||
+        result.inert.thinking is .Some(_) || result.inert.context_size is .Some(_)
+    if !remaining { return .None }
+    .Some(result)
+}
+
+priv fn mcb_axis_event(previous_json: str, stripped: str, owner: ModelChoiceBindingOwner, axes: Vec<str>) -> ModelChoiceMutationResult {
+    let .Some(record) = mcb_retained(previous_json, owner) else {
+        return ModelChoiceMutationResult { config: stripped.clone(), refused: false, reason: "" }
+    }
+    let .Some(reduced) = mcb_reduce(record, axes) else {
+        return ModelChoiceMutationResult { config: stripped.clone(), refused: false, reason: "" }
+    }
+    if mcb_matches(reduced, owner, stripped) {
+        return ModelChoiceMutationResult { config: mcb_attach(stripped, .Some(reduced)), refused: false, reason: "" }
+    }
+    ModelChoiceMutationResult { config: stripped.clone(), refused: false, reason: "" }
+}
+
+priv fn mcb_validated(previous_json: str, next_json: str, owner: ModelChoiceBindingOwner, event: ModelChoiceSelectionEvent) -> ModelChoiceMutationResult {
+    let stripped = model_choice_config_strip_binding(next_json)
+    match event {
+        .FamilyMember { caps_json, model } => {
+            let family = crew_policy_family_for_model(caps_json, model)
+            if family is .None {
+                return ModelChoiceMutationResult { config: stripped.clone(), refused: true, reason: "unresolved-relation" }
+            }
+            let .Some(relation) = family else { return ModelChoiceMutationResult { config: stripped.clone(), refused: true, reason: "unresolved-relation" } }
+            let target = model_choice_config_parse(stripped).model
+            let is_member = false
+            if !target.is_empty() {
+                for item in relation.members {
+                    if item.model == target { is_member = true; break }
+                }
+            }
+            if !is_member {
+                return ModelChoiceMutationResult { config: stripped, refused: true, reason: "unresolved-member" }
+            }
+            if !mcb_owner_valid(owner) {
+                return ModelChoiceMutationResult { config: stripped, refused: true, reason: "invalid-owner" }
+            }
+            let redundancy = model_choice_family_redundancy(caps_json, target)
+            let inert = McbInertValue {}
+            if model_choice_json_get(stripped, "effort") is .Some(raw) {
+                let node = std.json.Cursor.new(raw)
+                if mcb_text(node) is .Some(actual) {
+                    if redundancy.effort.contains(actual) { inert.effort = .Some(actual) }
+                }
+            }
+            if model_choice_json_get(stripped, "fast") is .Some(raw) {
+                let node = std.json.Cursor.new(raw)
+                if mcb_kind(node) is .Some(.Bool) {
+                    let actual = node.as_bool() catch { std.json.Bad { .. } => false }
+                    if redundancy.fast.contains(actual) { inert.fast = .Some(actual) }
+                }
+            }
+            if model_choice_json_get(stripped, "thinking") is .Some(raw) {
+                let node = std.json.Cursor.new(raw)
+                if mcb_kind(node) is .Some(.Bool) {
+                    let actual = node.as_bool() catch { std.json.Bad { .. } => false }
+                    if redundancy.thinking.contains(actual) { inert.thinking = .Some(actual) }
+                }
+            }
+            if model_choice_json_get(stripped, "contextSize") is .Some(raw) {
+                let node = std.json.Cursor.new(raw)
+                if mcb_text(node) is .Some(actual) {
+                    if redundancy.context_size.contains(actual) { inert.context_size = .Some(actual) }
+                }
+            }
+            let has_any = inert.effort is .Some(_) || inert.fast is .Some(_) ||
+                inert.thinking is .Some(_) || inert.context_size is .Some(_)
+            if !has_any { return ModelChoiceMutationResult { config: stripped, refused: false, reason: "" } }
+            let record = McbRecord {
+                agent_kind: owner.agent_kind.clone(), presentation_mode: owner.presentation_mode.clone(),
+                agent_instance_id: owner.agent_instance_id.clone(), model: target.clone(), inert
+            }
+            ModelChoiceMutationResult { config: mcb_attach(stripped, .Some(record)), refused: false, reason: "" }
+        }
+        .ExactModel => ModelChoiceMutationResult { config: stripped, refused: false, reason: "" }
+        .OwnerRetarget => ModelChoiceMutationResult { config: stripped, refused: false, reason: "" }
+        .IndependentCarrier { axes } => mcb_axis_event(previous_json, stripped, owner, axes)
+        .NativeAck { axes } => mcb_axis_event(previous_json, stripped, owner, axes)
+        .Unrelated => {
+            let .Some(record) = mcb_retained(previous_json, owner) else {
+                return ModelChoiceMutationResult { config: stripped, refused: false, reason: "" }
+            }
+            if mcb_matches(record, owner, stripped) {
+                return ModelChoiceMutationResult { config: mcb_attach(stripped, .Some(record)), refused: false, reason: "" }
+            }
+            ModelChoiceMutationResult { config: stripped, refused: false, reason: "" }
+        }
+    }
+}
+
+/// Whether a raw binding record is recognized v1 evidence matching the actual
+/// owner and config selection exactly on every recorded axis.
+pub fn model_choice_selection_binding_matches(binding_json: str, owner: ModelChoiceBindingOwner, config_json: str) -> bool {
+    let .Some(record) = mcb_recognize(binding_json) else { return false }
+    mcb_matches(record, owner, config_json)
+}
+
+/// Single full-config selection mutation: family member edits mint evidence
+/// from the declared redundancy table; exact and owner-retarget edits drop it;
+/// independent-carrier edits revoke only the touched axes; unrelated edits
+/// retain still-matching evidence.
+pub fn model_choice_apply_thread_config_mutation(previous_json: str, next_json: str, owner: ModelChoiceBindingOwner, event: ModelChoiceSelectionEvent) -> ModelChoiceMutationResult {
+    mcb_validated(previous_json, next_json, owner, event)
+}
+
+/// Classify one resolved composer patch and apply the complete-config
+/// selection mutation including the independent-Fast declaration guard.
+pub fn model_choice_apply_composer_mutation(previous_json: str, effective_json: str, patch: ModelChoiceConfigPatch, origin: str, caps_json: str, owner: ModelChoiceBindingOwner) -> ModelChoiceMutationResult {
+    let patch_json = model_choice_config_patch_json(patch)
+    let combined = model_choice_json_overlay(previous_json, effective_json)
+    let with_patch = model_choice_json_overlay(combined, patch_json)
+    let candidate = model_choice_config_strip_binding(with_patch)
+    let config = model_choice_config_parse(candidate)
+    let fast_known = model_choice_json_get(caps_json, "fastModels") is .Some(_) ||
+        model_choice_json_get(caps_json, "fastDisabledReason") is .Some(_)
+    let family = crew_policy_family_for_model(caps_json, config.model)
+    let fast_bound = false
+    if family is .Some(value) { fast_bound = value.fast_bound }
+    if config.fast is .Some(true) && fast_known && !fast_bound &&
+        !model_choice_usable_fast(caps_json, config.model) {
+        candidate = model_choice_json_set(candidate, "fast", "false")
+    }
+    let event: ModelChoiceSelectionEvent = .Unrelated
+    if patch.model is .Some(target_model) {
+        let relation = crew_policy_family_for_model(caps_json, target_model)
+        if origin == "family-resolved" && relation is .Some(_) {
+            event = .FamilyMember { caps_json: caps_json.clone(), model: target_model.clone() }
+        } else {
+            event = .ExactModel
+        }
+    } else {
+        let axes: Vec<str> = []
+        if patch.effort is .Some(_) { axes.push("effort") }
+        if patch.fast is .Some(_) { axes.push("fast") }
+        if patch.thinking is .Some(_) { axes.push("thinking") }
+        if patch.context_size is .Some(_) { axes.push("contextSize") }
+        if !axes.is_empty() { event = .IndependentCarrier { axes } }
+    }
+    mcb_validated(previous_json, candidate, owner, event)
+}

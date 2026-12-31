@@ -1,0 +1,298 @@
+namespace protocol
+
+priv fn pa_project_segment(remote_server_id: str, value: std.json.Value) -> std.json.Value {
+    if !value.is_object() { return value.clone() }
+    let kind_field = procedure_access_value_field(value, "kind")
+    let .Some(kv) = kind_field else { return value.clone() }
+    let .Some(kind) = kv.as_str() else { return value.clone() }
+    if kind != "thread" { return value.clone() }
+    let id_field = procedure_access_value_field(value, "threadId")
+    let .Some(iv) = id_field else { return value.clone() }
+    let .Some(thread_id) = iv.as_str() else { return value.clone() }
+    if procedure_access_is_projected_entity(thread_id, "thread") ||
+        procedure_access_portable_cross_host_reference(thread_id) {
+        return value.clone()
+    }
+    procedure_access_value_replace(value, "threadId",
+        .Str(procedure_access_remote_thread_id(remote_server_id, thread_id)))
+}
+
+priv fn pa_project_segments(remote_server_id: str, value: std.json.Value) -> std.json.Value {
+    match value.clone() {
+        .List(items) => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                std.buf.push(mut out, pa_project_segment(remote_server_id, items[i].clone()))
+            }
+            .List { items: move out }
+        }
+        _ => value.clone()
+    }
+}
+
+priv fn pa_project_payload_content(remote_server_id: str, value: std.json.Value) -> std.json.Value {
+    if !value.is_object() { return value.clone() }
+    let content = procedure_access_value_field(value, "content")
+    let .Some(field) = content else { return value.clone() }
+    if !field.is_array() { return value.clone() }
+    procedure_access_value_replace(value, "content", pa_project_segments(remote_server_id, field))
+}
+
+priv fn pa_project_runtime_event(remote_server_id: str, value: std.json.Value) -> std.json.Value {
+    if !value.is_object() { return value.clone() }
+    let mut_output = value.clone()
+    let thread = procedure_access_value_field(value, "threadId")
+    if thread is .Some(field) {
+        if field.as_str() is .Some(id) {
+            mut_output = procedure_access_value_replace(mut_output, "threadId",
+                .Str(procedure_access_remote_thread_id(remote_server_id, id)))
+        }
+    }
+    let payload = procedure_access_value_field(value, "payload")
+    if payload is .Some(body) {
+        mut_output = procedure_access_value_replace(mut_output, "payload",
+            pa_project_payload_content(remote_server_id, body))
+    }
+    move mut_output
+}
+
+priv fn pa_project_events_record(remote_server_id: str, value: std.json.Value) -> std.json.Value {
+    if !value.is_object() { return value.clone() }
+    let mut_output = value.clone()
+    let thread = procedure_access_value_field(value, "threadId")
+    if thread is .Some(field) {
+        if field.as_str() is .Some(id) {
+            mut_output = procedure_access_value_replace(mut_output, "threadId",
+                .Str(procedure_access_remote_thread_id(remote_server_id, id)))
+        }
+    }
+    let events = procedure_access_value_field(value, "events")
+    if events is .Some(list) {
+        if list.is_array() {
+            match list {
+                .List(items) => {
+                    let out = std.buf.new<std.json.Value>()
+                    for i in 0..items.len() {
+                        std.buf.push(mut out, pa_project_runtime_event(remote_server_id, items[i].clone()))
+                    }
+                    mut_output = procedure_access_value_replace(mut_output, "events",
+                        .List { items: move out })
+                }
+                _ => ()
+            }
+        }
+    }
+    move mut_output
+}
+
+priv fn pa_project_follow_up_queue_value(remote_server_id: str, value: std.json.Value) -> std.json.Value {
+    if !value.is_object() { return .Null }
+    let items_field = procedure_access_value_field(value, "items")
+    let .Some(items_value) = items_field else { return .Null }
+    if !items_value.is_array() { return .Null }
+    match items_value {
+        .List(items) => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                let item = items[i].clone()
+                if !item.is_object() {
+                    std.buf.push(mut out, item)
+                    continue
+                }
+                let segments = procedure_access_value_field(item, "segments")
+                if segments is .Some(parts) {
+                    std.buf.push(mut out, procedure_access_value_replace(item, "segments",
+                        pa_project_segments(remote_server_id, parts)))
+                } else {
+                    std.buf.push(mut out, item)
+                }
+            }
+            procedure_access_value_replace(value, "items", .List { items: move out })
+        }
+        _ => .Null
+    }
+}
+
+priv fn pa_project_pending(remote_server_id: str, value: std.json.Value) -> std.json.Value {
+    if !value.is_object() { return value.clone() }
+    let segments = procedure_access_value_field(value, "segments")
+    if segments is .Some(parts) {
+        return procedure_access_value_replace(value, "segments",
+            pa_project_segments(remote_server_id, parts))
+    }
+    value.clone()
+}
+
+priv fn pa_project_event_object(remote_server_id: str, value: std.json.Value) -> std.json.Value {
+    if !value.is_object() { return value.clone() }
+    let kind_field = procedure_access_value_field(value, "type")
+    let kind = if kind_field is .Some(field) { field.as_str() ?? "" } else { "" }
+    if kind == "thread-runtime-events-multi" {
+        let batches = procedure_access_value_field(value, "batches")
+        if batches is .Some(list) {
+            if list.is_array() {
+                match list {
+                    .List(items) => {
+                        let out = std.buf.new<std.json.Value>()
+                        for i in 0..items.len() {
+                            std.buf.push(mut out, pa_project_events_record(remote_server_id, items[i].clone()))
+                        }
+                        return procedure_access_value_replace(value, "batches", .List { items: move out })
+                    }
+                    _ => ()
+                }
+            }
+        }
+    }
+    if kind == "thread-runtime-event" {
+        let mut_out = pa_project_events_record(remote_server_id, value)
+        let event = procedure_access_value_field(value, "event")
+        if event is .Some(body) {
+            mut_out = procedure_access_value_replace(mut_out, "event",
+                pa_project_runtime_event(remote_server_id, body))
+        }
+        return move mut_out
+    }
+    if kind == "thread-runtime-events" {
+        return pa_project_events_record(remote_server_id, value)
+    }
+    if kind == "thread-follow-up-queue" {
+        let mut_out = value.clone()
+        let thread = procedure_access_value_field(value, "threadId")
+        if thread is .Some(field) {
+            if field.as_str() is .Some(id) {
+                mut_out = procedure_access_value_replace(mut_out, "threadId",
+                    .Str(procedure_access_remote_thread_id(remote_server_id, id)))
+            }
+        }
+        let queue = procedure_access_value_field(value, "queue")
+        let projected_queue: std.json.Value = if queue is .Some(q) {
+            pa_project_follow_up_queue_value(remote_server_id, q)
+        } else { .Null }
+        return procedure_access_value_replace(mut_out, "queue", projected_queue)
+    }
+    if kind == "thread-pending-steer" {
+        let mut_out = value.clone()
+        let thread = procedure_access_value_field(value, "threadId")
+        if thread is .Some(field) {
+            if field.as_str() is .Some(id) {
+                mut_out = procedure_access_value_replace(mut_out, "threadId",
+                    .Str(procedure_access_remote_thread_id(remote_server_id, id)))
+            }
+        }
+        let pending = procedure_access_value_field(value, "pending")
+        if pending is .Some(body) {
+            mut_out = procedure_access_value_replace(mut_out, "pending",
+                pa_project_pending(remote_server_id, body))
+        }
+        return move mut_out
+    }
+    pa_project_runtime_event(remote_server_id, value)
+}
+
+/// Project host-namespace thread ids in live runtime events and queues. Only
+/// previously unprojected host ids are wrapped; already-projected and
+/// portable cross-host mention references stay intact.
+pub fn procedure_access_project_thread_event(remote_server_id: str, event_text: str) -> str
+    fails { std.json.Bad } {
+    let root = std.json.Value.parse(event_text)?
+    if !root.is_object() { return event_text.clone() }
+    pa_project_event_object(remote_server_id, root).encode()
+}
+
+pub fn procedure_access_project_follow_up_queue(remote_server_id: str, queue_text: str) -> str
+    fails { std.json.Bad } {
+    let root = std.json.Value.parse(queue_text)?
+    pa_project_follow_up_queue_value(remote_server_id, root).encode()
+}
+
+priv fn pa_project_runtime_item(remote_server_id: str, item: std.json.Value) -> std.json.Value {
+    if !item.is_object() { return item.clone() }
+    let kind_field = procedure_access_value_field(item, "type")
+    let .Some(kv) = kind_field else { return item.clone() }
+    let .Some(kind) = kv.as_str() else { return item.clone() }
+    if kind != "user_message" { return item.clone() }
+    let payload = procedure_access_value_field(item, "payload")
+    let .Some(body) = payload else { return item.clone() }
+    if !body.is_object() { return item.clone() }
+    let content = procedure_access_value_field(body, "content")
+    let .Some(blocks) = content else { return item.clone() }
+    if !blocks.is_array() { return item.clone() }
+    let next_body = procedure_access_value_replace(body, "content",
+        pa_project_segments(remote_server_id, blocks))
+    procedure_access_value_replace(item, "payload", next_body)
+}
+
+pub fn procedure_access_project_runtime_items(remote_server_id: str, items_text: str) -> str
+    fails { std.json.Bad } {
+    let root = std.json.Value.parse(items_text)?
+    match root.clone() {
+        .List(items) => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                std.buf.push(mut out, pa_project_runtime_item(remote_server_id, items[i].clone()))
+            }
+            let projected: std.json.Value = .List { items: move out }
+            projected.encode()
+        }
+        _ => root.encode()
+    }
+}
+
+priv fn pa_project_items_value(remote_server_id: str, value: std.json.Value) -> std.json.Value {
+    match value.clone() {
+        .List(items) => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                std.buf.push(mut out, pa_project_runtime_item(remote_server_id, items[i].clone()))
+            }
+            .List { items: move out }
+        }
+        _ => value.clone()
+    }
+}
+
+/// Project the result fields the router owns: mention ids in a follow-up queue
+/// or runtime-items page, and the top-level project id for a paired project.
+pub fn procedure_access_project_result(procedure_name: str, result_text: str,
+    projected_project_id: str, remote_server_id: str) -> str fails { std.json.Bad } {
+    if procedure_name == "getThreadFollowUpQueue" {
+        return procedure_access_project_follow_up_queue(remote_server_id, result_text)?
+    }
+    let root = std.json.Value.parse(result_text)?
+    if !root.is_object() { return result_text.clone() }
+    let output = root.clone()
+    let changed = false
+    if !projected_project_id.is_empty() {
+        let project_id = procedure_access_value_field(output, "projectId")
+        if project_id is .Some(field) {
+            if field.as_str() is .Some(id) && id != projected_project_id {
+                output = procedure_access_value_replace(output, "projectId",
+                    .Str(projected_project_id.clone()))
+                changed = true
+            }
+        }
+    }
+    if procedure_name == "dbSetProjectNotes" && !projected_project_id.is_empty() {
+        let notes = procedure_access_value_field(output, "notes")
+        if notes is .Some(body) {
+            if body.is_object() {
+                let next = procedure_access_value_replace(body, "projectId",
+                    .Str(projected_project_id.clone()))
+                output = procedure_access_value_replace(output, "notes", next)
+                changed = true
+            }
+        }
+    }
+    if procedure_name == "dbGetThreadRuntimeItemsPage" {
+        let items = procedure_access_value_field(output, "items")
+        if items is .Some(list) {
+            if list.is_array() {
+                output = procedure_access_value_replace(output, "items",
+                    pa_project_items_value(remote_server_id, list))
+                changed = true
+            }
+        }
+    }
+    if changed { output.encode() } else { result_text.clone() }
+}

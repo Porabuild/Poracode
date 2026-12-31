@@ -1,0 +1,318 @@
+/// Reviewers rail and candidate-search controller. Requested reviewers are
+/// listed first with each person's latest submitted review state; the author
+/// never appears as another reviewer. Candidate searches are debounced by the
+/// view (250 ms via `reviewer_search_due_at`/`tick_reviewer_search`), fence
+/// late replies to the current query, and keep the popover open on refusal.
+namespace state
+
+/// Current requested reviewers in rich form.
+pub fn PrActivityState.reviewer_current_requested(a: PrActivityState, p: PullRequests) -> Vec<protocol.PrActivityReviewer> {
+    if a.extras.requested_reviewers_present {
+        let out: Vec<protocol.PrActivityReviewer> = []
+        for reviewer in a.extras.requested_reviewers { out.push(reviewer.clone()) }
+        return move out
+    }
+    let .Some(details) = p.details else { return [] }
+    protocol.pr_activity_reviewers_from_detail(details.requested_reviewers.view_of())
+}
+
+/// Requested reviewers then other reviewers with latest review state.
+pub fn PrActivityState.reviewer_rows(a: PrActivityState, p: PullRequests) -> Vec<protocol.PrActivityReviewerRow> {
+    let .Some(details) = p.details else { return [] }
+    let requested = a.reviewer_current_requested(p)
+    let author_login: Option<str> = if details.author is .Some(author) { .Some(author.login.clone()) } else { .None }
+    protocol.pr_activity_build_reviewer_rows(requested.view_of(), details.reviews.view_of(), author_login)
+}
+
+/// Whether the account supports reviewer requests.
+pub fn PrActivityState.reviewer_can_edit(a: PrActivityState, p: PullRequests) -> bool {
+    let .Some(source) = pr_activity_scoped_source(p) else { return false }
+    source.capabilities.review_requests
+}
+
+/// Whether the reviewers rail section should render.
+pub fn PrActivityState.reviewer_visible(a: PrActivityState, p: PullRequests) -> bool {
+    if a.reviewer_can_edit(p) { return true }
+    !a.reviewer_rows(p).is_empty()
+}
+
+/// Whether reviewer add/remove controls are disabled.
+pub fn PrActivityState.reviewer_controls_disabled(a: PrActivityState, p: PullRequests) -> bool {
+    p.read_only() || a.reviewer_pending
+}
+
+/// Whether candidate results are still loading for the current query.
+pub fn PrActivityState.reviewer_candidates_loading(a: PrActivityState) -> bool {
+    a.reviewer_picker_open && (!a.reviewer_result_loaded || a.reviewer_result_query != a.reviewer_query)
+}
+
+/// Candidates excluding already requested people and the author.
+pub fn PrActivityState.reviewer_offered(a: PrActivityState, p: PullRequests) -> Vec<protocol.PrActivityReviewer> {
+    let .Some(details) = p.details else { return [] }
+    let requested = a.reviewer_current_requested(p)
+    let author_login: Option<str> = if details.author is .Some(author) { .Some(author.login.clone()) } else { .None }
+    protocol.pr_activity_filter_reviewer_candidates(a.reviewer_candidates.view_of(), requested.view_of(), author_login)
+}
+
+/// Epoch-ms deadline of the pending debounced search, or 0.
+pub fn PrActivityState.reviewer_search_due_at(a: PrActivityState) -> i64 { a.reviewer_search_due }
+
+/// Copy shown when the host truncated candidate results.
+pub fn PrActivityState.reviewer_truncated_text(a: PrActivityState) -> str {
+    "More people match. Refine your search."
+}
+
+priv fn pa_state_release_reviewer_candidate(mut a: PrActivityState, mut c: Connection) {
+    if a.reviewer_candidate_token != 0 {
+        release_activity_request(a,mut c,a.reviewer_candidate_token)
+        a.reviewer_candidate_token = 0
+    }
+    a.reviewer_candidate_generation = 0
+    a.reviewer_candidate_query = ""
+    a.reviewer_open_generation += 1
+}
+
+priv fn pa_state_dispatch_reviewer_search(mut a: PrActivityState, mut p: PullRequests, mut c: Connection,
+    query: str) -> bool {
+    a.reviewer_search_due = 0
+    let generation = a.reviewer_open_generation
+    if query.len() > 200 {
+        a.reviewer_candidates.clear()
+        a.reviewer_result_query = query.clone()
+        a.reviewer_result_loaded = true
+        a.reviewer_truncated = false
+        a.error = "Invalid request"
+        a.revision += 1
+        return false
+    }
+    let .Some(source) = pr_activity_scoped_source(p) else { return false }
+    let payload: Option<str> = try protocol.pr_activity_reviewer_candidates_payload(
+        .Some(source), p.detail_location, p.detail_number, query)
+    let .Some(body) = payload else {
+        a.reviewer_candidates.clear()
+        a.reviewer_result_query = query.clone()
+        a.reviewer_result_loaded = true
+        a.reviewer_truncated = false
+        a.error = "Invalid request"
+        a.revision += 1
+        return false
+    }
+    let ticket: Option<u64> = try c.call("forgeListPrReviewerCandidates", body)
+    if ticket is .Some(token) {
+        a.reviewer_candidate_token = token
+        a.reviewer_candidate_generation = generation
+        a.reviewer_candidate_query = query.clone()
+    } else {
+        a.reviewer_candidates.clear()
+        a.reviewer_result_query = query.clone()
+        a.reviewer_result_loaded = true
+        a.reviewer_truncated = false
+        a.error = "Permission denied"
+        a.revision += 1
+    }
+    a.revision += 1
+    true
+}
+
+/// Open the reviewer search popover. An empty query fetches immediately (the
+/// view schedules a zero-delay fetch); a retained query waits 250 ms.
+pub fn PrActivityState.open_reviewer_picker(mut a: PrActivityState, mut p: PullRequests, mut c: Connection,
+    now_ms: i64) -> bool {
+    if !pa_state_context_current(a, p, c, pa_state_context_of(p)) { return false }
+    if a.reviewer_picker_open || p.read_only() || a.reviewer_pending || !a.reviewer_can_edit(p) { return false }
+    pa_state_release_reviewer_candidate(mut a, mut c)
+    a.reviewer_picker_open = true
+    a.revision += 1
+    if a.reviewer_query.is_empty() {
+        let _ = pa_state_dispatch_reviewer_search(mut a, mut p, mut c, "")
+    } else {
+        a.reviewer_search_due = now_ms + 250
+    }
+    true
+}
+
+/// Change the search text. Older in-flight searches are cancelled and late
+/// answers are ignored; non-empty queries dispatch after the 250 ms debounce.
+pub fn PrActivityState.set_reviewer_query(mut a: PrActivityState, mut p: PullRequests, mut c: Connection,
+    query: str, now_ms: i64) -> bool {
+    if !pa_state_context_current(a, p, c, pa_state_context_of(p)) { return false }
+    if !a.reviewer_picker_open { return false }
+    pa_state_release_reviewer_candidate(mut a, mut c)
+    a.reviewer_query = query.clone()
+    a.reviewer_search_due = 0
+    if query.is_empty() {
+        let _ = pa_state_dispatch_reviewer_search(mut a, mut p, mut c, "")
+    } else {
+        a.reviewer_search_due = now_ms + 250
+    }
+    a.revision += 1
+    true
+}
+
+/// Fire the scheduled candidate search once the debounce deadline arrives.
+pub fn PrActivityState.tick_reviewer_search(mut a: PrActivityState, mut p: PullRequests, mut c: Connection,
+    now_ms: i64) -> bool {
+    if !a.reviewer_picker_open || a.reviewer_search_due == 0 || now_ms < a.reviewer_search_due { return false }
+    if !pa_state_context_current(a, p, c, pa_state_context_of(p)) { return false }
+    pa_state_dispatch_reviewer_search(mut a, mut p, mut c, a.reviewer_query.clone())
+    true
+}
+
+/// Retry the current query immediately after a failure.
+pub fn PrActivityState.retry_reviewer_candidates(mut a: PrActivityState, mut p: PullRequests, mut c: Connection) -> bool {
+    if !a.reviewer_picker_open || !pa_state_context_current(a, p, c, pa_state_context_of(p)) { return false }
+    if p.read_only() || a.reviewer_pending || !a.reviewer_can_edit(p) { return false }
+    pa_state_release_reviewer_candidate(mut a, mut c)
+    pa_state_dispatch_reviewer_search(mut a, mut p, mut c, a.reviewer_query.clone())
+    true
+}
+
+/// Close the reviewer picker and clear its query.
+pub fn PrActivityState.close_reviewer_picker(mut a: PrActivityState, mut c: Connection) {
+    if !a.reviewer_picker_open && a.reviewer_query.is_empty() && a.reviewer_search_due == 0 { return }
+    pa_state_release_reviewer_candidate(mut a, mut c)
+    a.reviewer_picker_open = false
+    a.reviewer_query = ""
+    a.reviewer_search_due = 0
+    a.revision += 1
+}
+
+/// Request the chosen reviewer from the open picker.
+pub fn PrActivityState.select_reviewer(mut a: PrActivityState, mut p: PullRequests, mut c: Connection,
+    reviewer: protocol.PrActivityReviewer) -> bool {
+    if !a.reviewer_picker_open || a.reviewer_controls_disabled(p) || !a.reviewer_can_edit(p) { return false }
+    let add: Vec<protocol.PrActivityReviewer> = [reviewer.clone()]
+    pa_state_request_reviewers(mut a, mut p, mut c, add, [], true)
+}
+
+/// Withdraw one requested reviewer.
+pub fn PrActivityState.remove_reviewer(mut a: PrActivityState, mut p: PullRequests, mut c: Connection,
+    reviewer: protocol.PrActivityReviewer) -> bool {
+    if a.reviewer_controls_disabled(p) || !a.reviewer_can_edit(p) { return false }
+    let remove: Vec<protocol.PrActivityReviewer> = [reviewer.clone()]
+    pa_state_request_reviewers(mut a, mut p, mut c, [], remove, false)
+}
+
+/// Public reviewer request helper for callers that already computed the add
+/// and remove lists (for example retrying a refused request).
+pub fn PrActivityState.request_reviewers(mut a: PrActivityState, mut p: PullRequests, mut c: Connection,
+    add: Vec<protocol.PrActivityReviewer>, remove: Vec<protocol.PrActivityReviewer>) -> bool {
+    if a.reviewer_controls_disabled(p) || !a.reviewer_can_edit(p) { return false }
+    pa_state_request_reviewers(mut a, mut p, mut c, add, remove, false)
+}
+
+priv fn pa_state_reviewer_lists_equal(left: [protocol.PrActivityReviewer], right: [protocol.PrActivityReviewer]) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        let a = left[i]
+        let b = right[i]
+        if a.id != b.id || a.login != b.login || a.name != b.name || a.team != b.team { return false }
+    }
+    true
+}
+
+priv fn pa_state_request_reviewers(mut a: PrActivityState, mut p: PullRequests, mut c: Connection,
+    add: Vec<protocol.PrActivityReviewer>, remove: Vec<protocol.PrActivityReviewer>,
+    close_picker_on_success: bool) -> bool {
+    if !pa_state_context_current(a, p, c, pa_state_context_of(p)) { return false }
+    if p.read_only() || a.reviewer_pending || !a.reviewer_can_edit(p) { return false }
+    let .Some(source) = pr_activity_scoped_source(p) else { return false }
+    let .Some(details) = p.details else { return false }
+    let payload: Option<str> = try protocol.pr_activity_request_reviewers_payload(
+        .Some(source), p.detail_location, p.detail_number, add.view_of(), remove.view_of())
+    let .Some(body) = payload else { a.set_error("Invalid request"); return false }
+    let before_rich = a.reviewer_current_requested(p)
+    let before_detail: Vec<protocol.Reviewer> = []
+    for reviewer in details.requested_reviewers { before_detail.push(reviewer.clone()) }
+    let before_present = a.extras.requested_reviewers_present
+    let optimistic = protocol.pr_activity_apply_reviewer_change(
+        before_rich.view_of(), add.view_of(), remove.view_of())
+    let ticket: Option<u64> = try c.call("forgeRequestPrReviewers", body)
+    let .Some(token) = ticket else { a.set_error("Permission denied"); return false }
+    let context = pa_state_context_of(p)
+    a.reviewer_patch = .Some(PrActivityReviewerPatch {
+        token, context, before_rich: before_rich.clone(), before_detail: before_detail.clone()
+        before_present, optimistic_rich: optimistic.clone(), close_picker_on_success
+    })
+    a.reviewer_pending = true
+    let copy = details.clone()
+    copy.requested_reviewers = protocol.pr_activity_reviewers_to_detail(optimistic.view_of())
+    p.details = .Some(copy)
+    a.extras.requested_reviewers = optimistic.clone()
+    a.extras.requested_reviewers_present = true
+    a.revision += 1
+    true
+}
+
+priv fn pa_state_restore_reviewers(mut a: PrActivityState, mut p: PullRequests,
+    patch: PrActivityReviewerPatch) {
+    let .Some(details) = p.details else { return }
+    let current = a.reviewer_current_requested(p)
+    let unchanged = pa_state_reviewer_lists_equal(current.view_of(), patch.optimistic_rich.view_of())
+    if unchanged || patch.before_present {
+        let copy = details.clone()
+        copy.requested_reviewers = patch.before_detail.clone()
+        p.details = .Some(copy)
+        a.extras.requested_reviewers = patch.before_rich.clone()
+        a.extras.requested_reviewers_present = patch.before_present
+    }
+}
+
+priv fn pr_activity_process_reviewer_receipts(mut a: PrActivityState, mut p: PullRequests, mut c: Connection) {
+    if a.reviewer_candidate_token != 0 {
+        let token = a.reviewer_candidate_token
+        if pa_state_take_receipt(mut c, token) is .Some(result) {
+            let generation = a.reviewer_candidate_generation
+            let query = a.reviewer_candidate_query.clone()
+            a.reviewer_candidate_token = 0
+            a.reviewer_candidate_generation = 0
+            a.reviewer_candidate_query = ""
+            if a.reviewer_picker_open && generation == a.reviewer_open_generation &&
+                pa_state_context_current(a, p, c, pa_state_context_of(p)) {
+                if result.ok() {
+                    let parsed: Option<protocol.PrActivityReviewerCandidates> = try protocol.pr_activity_decode_reviewer_candidates(result.data)
+                    if parsed is .Some(candidates) {
+                        a.reviewer_candidates = candidates.reviewers
+                        a.reviewer_truncated = candidates.truncated
+                        a.reviewer_result_query = query.clone()
+                        a.reviewer_result_loaded = true
+                    } else {
+                        a.reviewer_candidates.clear()
+                        a.reviewer_truncated = false
+                        a.reviewer_result_query = query.clone()
+                        a.reviewer_result_loaded = true
+                        a.error = "Invalid response"
+                    }
+                } else {
+                    a.reviewer_candidates.clear()
+                    a.reviewer_truncated = false
+                    a.reviewer_result_query = query.clone()
+                    a.reviewer_result_loaded = true
+                    a.error = failure_text(result.error)
+                }
+                a.revision += 1
+            }
+        }
+    }
+    if a.reviewer_patch is .Some(patch) {
+        let token = patch.token
+        if pa_state_take_receipt(mut c, token) is .Some(result) {
+            let .Some(active) = std.mem.replace(mut a.reviewer_patch, .None) else { return }
+            a.reviewer_pending = false
+            if !pa_state_context_current(a, p, c, active.context) { return }
+            if result.ok() {
+                if active.close_picker_on_success && a.reviewer_picker_open {
+                    pa_state_release_reviewer_candidate(mut a, mut c)
+                    a.reviewer_picker_open = false
+                    a.reviewer_search_due = 0
+                }
+                let _ = p.reload_detail(mut c)
+                a.revision += 1
+                return
+            }
+            pa_state_restore_reviewers(mut a, mut p, active)
+            a.error = failure_text(result.error)
+            a.revision += 1
+        }
+    }
+}

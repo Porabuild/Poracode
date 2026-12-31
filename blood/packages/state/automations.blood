@@ -1,0 +1,187 @@
+namespace state
+
+pub struct MutationJob {
+    pub token: u64 = 0
+    pub kind: str = ""
+    pub id: str = ""
+    pub run_id: str = ""
+    pub epoch: u64 = 0
+    pub host: str = ""
+    pub form: u64 = 0
+    pub enabled: bool = false
+    pub baseline: bool = false
+    pub unread: Option<bool> = .None
+    pub archived: Option<bool> = .None
+}
+
+pub struct ToggleEdge {
+    pub id: str = ""
+    pub desired: bool = false
+    pub baseline: bool = false
+    pub active: bool = false
+}
+
+/// Automations are host-owned. Reads and writes stay bound to the selected
+/// connection generation, and schedules/runs are never shared between hosts.
+pub struct Automations {
+    pub open: bool = false
+    pub auto_select: bool = true
+    pub auto_selected: bool = false
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub project: str = ""
+    pub supports_options: bool = false
+    pub schedules_seq:u64=0
+    pub reload_when_live:bool=false
+    priv inbox_signal:ScheduleSignal=ScheduleSignal {}
+    priv history_signal:ScheduleSignal=ScheduleSignal {}
+    priv detail_signal:ScheduleSignal=ScheduleSignal {}
+    pub section: str = "scheduled"
+    pub query: str = ""
+    pub result_filter: str = "unread"
+    pub result_query: str = ""
+    pub result_search: str = ""
+    pub selected: str = ""
+    pub opened_run: str = ""
+    pub detail_schedule: str = ""
+    pub schedules: Vec<protocol.ScheduledTask> = []
+    pub runs: Vec<protocol.ScheduleRun> = []
+    pub unread: u64 = 0
+    pub loaded: bool = false
+    pub loading: bool = false
+    pub load_error: str = ""
+    pub error: str = ""
+    pub revision: u64 = 0
+    pub result_key: str = ""
+    pub pages: u64 = 1
+    pub want_pages: u64 = 1
+    pub has_more: bool = false
+    pub snapshot_ticket: u64 = 0
+    pub snapshot_key: str = ""
+    pub snap_filter: str = "unread"
+    pub snap_search: str = ""
+    pub inbox_ticket: u64 = 0
+    priv incoming:Option<protocol.AutomationSnapshot> = .None
+    // Selected task history
+    pub history: Vec<protocol.ScheduleRun> = []
+    pub history_loaded: bool = false
+    pub history_error: str = ""
+    pub history_ticket: u64 = 0
+    pub history_schedule: str = ""
+    // Opened run detail
+    pub detail: Option<protocol.ScheduleRun> = .None
+    pub detail_error: str = ""
+    pub detail_ticket: u64 = 0
+    pub detail_key: str = ""
+    // Editor
+    pub editing: bool = false
+    pub draft: protocol.ScheduleDraft = protocol.ScheduleDraft {}
+    pub initial_key: str = ""
+    pub form_id: u64 = 0
+    pub saving: bool = false
+    pub deleting: str = ""
+    pub leaving: bool = false
+    pub leave_action: str = ""
+    pub leave_arg: str = ""
+    pub pick: str = ""
+    pub pick_revision: u64 = 0
+    pub jobs: Vec<MutationJob> = []
+    pub toggles: Vec<ToggleEdge> = []
+}
+
+pub fn Automations.new() -> Automations { Automations {} }
+
+pub fn Automations.key(a: Automations) -> str {
+    "${a.host}|${a.result_filter}|${a.result_search}"
+}
+
+pub fn Automations.dirty(a: Automations) -> bool {
+    a.editing && !a.initial_key.is_empty() && protocol.draft_key(a.draft) != a.initial_key
+}
+
+pub fn Automations.effective_selected(a: Automations, now_ms: i64) -> str {
+    for task in a.schedules {
+        if task.id == a.selected { return task.id.clone() }
+    }
+    if !a.section.is_empty() && a.section == "results" { return "" }
+    let groups = protocol.group_tasks(a.schedules, a.query, now_ms)
+    for group in groups {
+        if !group.tasks.is_empty() { return group.tasks[0].id.clone() }
+    }
+    if !a.schedules.is_empty() && a.query.is_empty() { return a.schedules[0].id.clone() }
+    ""
+}
+
+pub fn gui_agents(s: Connection) -> Vec<protocol.GuiAgent> {
+    let list: Vec<protocol.GuiAgent> = []
+    for agent in s.providers {
+        let parsed = protocol.gui_agent(agent.raw) catch {
+            std.json.Bad { .. } => .None
+            protocol.Rejection.Version | protocol.Rejection.Invalid | protocol.Rejection.Scopes |
+            protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit |
+            protocol.Rejection.Transport => .None
+        }
+        let .Some(value) = parsed else { continue }
+        list.push(value)
+    }
+    move list
+}
+
+pub fn gui_agent_of(agents: [protocol.GuiAgent], kind: str) -> Option<protocol.GuiAgent> {
+    for i in 0..agents.len() {
+        if agents[i].kind == kind { return .Some(agents[i].clone()) }
+    }
+    .None
+}
+
+pub fn Automations.find(a: Automations, id: str) -> Option<u64> {
+    for i in 0..a.schedules.len() {
+        if a.schedules[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Automations.find_run(runs: [protocol.ScheduleRun], id: str) -> Option<u64> {
+    for i in 0..runs.len() {
+        if runs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Automations.release(mut a: Automations, mut s: Connection) {
+    abandon_snapshot(mut a,mut s)
+    reset_schedule_signals(mut a)
+    if a.history_ticket != 0 { let _ = s.retract(a.history_ticket) }
+    if a.detail_ticket != 0 { let _ = s.retract(a.detail_ticket) }
+    for job in a.jobs { s.release_read(job.token) }
+    a.history_ticket = 0
+    a.detail_ticket = 0
+    a.jobs.clear()
+    a.toggles.clear()
+}
+
+pub fn Automations.close(mut a: Automations, mut s: Connection) {
+    if !a.open { return }
+    a.release(mut s)
+    let supports = a.supports_options
+    let project = a.project.clone()
+    a = Automations { supports_options: supports, project: move project, revision: a.revision + 1 }
+}
+
+pub fn Automations.open_view(mut a: Automations, mut s: Connection, project: str, auto_select: bool) {
+    // A replacement connection can have exactly the same ticket numbers.
+    if a.open && a.host==s.host_id { a.release(mut s) }
+    let supports=if s.descriptor is .Some(host) {host.automation_options} else {false}
+    let revision = a.revision + 1
+    a = Automations {
+        open: true, auto_select, host: s.host_id.clone(), epoch: s.epoch, project: project.clone()
+        schedules_seq:s.schedules_seq, supports_options: supports, revision: move revision, loaded: false, loading: false
+    }
+    s.schedule_notice=.None
+    a.refresh_snapshot(mut s)
+}
+
+priv fn issue_json(mut s: Connection, operation: str, cmd: Command) -> u64 {
+    let .Ok(token) = try s.request_json(operation, cmd) else { return 0u64 }
+    token
+}

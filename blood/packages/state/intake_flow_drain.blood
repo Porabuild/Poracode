@@ -1,0 +1,265 @@
+/// Ordered, bounded drain between the managed loopback socket and the
+/// off-thread frame decoder. Mirrors HostEventDrain without timers or
+/// promises: the caller issues decode requests, completes or fails them by
+/// sequence, and fires the age deadline through `tick`. Every routed result
+/// stays in push order; budgets cover queued, posted and parked results.
+namespace state
+
+@derive(Copy, Eq)
+pub enum IntakeFlowDrainReason { Worker, Overflow, Bytes, Age }
+
+@derive(Copy)
+pub struct IntakeFlowDrainOptions {
+    pub max_pending: u64 = 4096
+    pub max_bytes: u64 = 16777216
+    pub max_age_ms: u64 = 5000
+    pub in_flight: u64 = 8
+}
+
+pub struct IntakeFlowDecodeRequest {
+    pub sequence: u64 = 0
+    pub raw: str = ""
+    pub bytes: u64 = 0
+    pub generation: u64 = 0
+}
+
+priv struct IntakeFlowQueuedFrame {
+    sequence: u64 = 0
+    raw: str = ""
+    bytes: u64 = 0
+    queued_at: u64 = 0
+}
+
+@derive(Copy)
+priv struct IntakeFlowPostedFrame {
+    sequence: u64 = 0
+    bytes: u64 = 0
+    generation: u64 = 0
+}
+
+priv struct IntakeFlowDecodedFrame {
+    sequence: u64 = 0
+    has_frame: bool = false
+    frame: protocol.IntakeFlowFrame = protocol.IntakeFlowFrame {}
+    bytes: u64 = 0
+}
+
+pub struct IntakeFlowDrain {
+    pub options: IntakeFlowDrainOptions = IntakeFlowDrainOptions {}
+    pub unavailable_reason: Option<IntakeFlowDrainReason> = .None
+    pub unavailable: bool = false
+    pub disposed: bool = false
+    pub generation: u64 = 0
+    pub next_sequence: u64 = 0
+    pub next_to_route: u64 = 0
+    pub routed: Vec<protocol.IntakeFlowFrame> = []
+    pub requests: Vec<IntakeFlowDecodeRequest> = []
+    pub renew_count: u64 = 0
+    pub dispose_count: u64 = 0
+    pub unavailable_count: u64 = 0
+    priv queued: Vec<IntakeFlowQueuedFrame> = []
+    priv queued_bytes: u64 = 0
+    priv posted: Vec<IntakeFlowPostedFrame> = []
+    priv outstanding: u64 = 0
+    priv outstanding_bytes: u64 = 0
+    priv decoded: Vec<IntakeFlowDecodedFrame> = []
+    priv decoded_bytes: u64 = 0
+}
+
+pub fn IntakeFlowDrain.new() -> IntakeFlowDrain { IntakeFlowDrain {} }
+
+pub fn intake_flow_drain_pending_count(d: IntakeFlowDrain) -> u64 {
+    d.queued.len() + d.outstanding + d.decoded.len()
+}
+
+pub fn intake_flow_drain_retained_bytes(d: IntakeFlowDrain) -> u64 {
+    d.queued_bytes + d.outstanding_bytes + d.decoded_bytes
+}
+
+pub fn intake_flow_drain_is_unavailable(d: IntakeFlowDrain) -> bool {
+    d.disposed || d.unavailable
+}
+
+pub fn intake_flow_drain_age_deadline(d: IntakeFlowDrain) -> Option<u64> {
+    if d.queued.is_empty() { return .None }
+    .Some(d.queued[0].queued_at + d.options.max_age_ms)
+}
+
+pub fn intake_flow_drain_take_routed(mut d: IntakeFlowDrain) -> Vec<protocol.IntakeFlowFrame> {
+    let frames: Vec<protocol.IntakeFlowFrame> = std.mem.replace(mut d.routed, [])
+    move frames
+}
+
+/// Consume the next pending decode request. Requests are a bounded handoff
+/// queue (at most in-flight posted entries); completions also retire an
+/// unconsumed request so abandoned/adapter-less callers cannot grow it.
+pub fn intake_flow_drain_take_request(mut d: IntakeFlowDrain) -> Option<IntakeFlowDecodeRequest> {
+    d.requests.try_remove(0)
+}
+
+pub fn intake_flow_drain_pending_request_count(d: IntakeFlowDrain) -> u64 {
+    d.requests.len()
+}
+
+priv fn intake_flow_drain_remove_request(mut d: IntakeFlowDrain, generation: u64, sequence: u64) {
+    for i in 0..d.requests.len() {
+        if d.requests[i].generation == generation && d.requests[i].sequence == sequence {
+            let _ = d.requests.try_remove(i)
+            return
+        }
+    }
+}
+
+priv fn intake_flow_drain_mark_unavailable(mut d: IntakeFlowDrain, reason: IntakeFlowDrainReason) {
+    if d.disposed || d.unavailable { return }
+    d.unavailable = true
+    d.unavailable_reason = .Some(reason)
+    d.generation += 1
+    d.queued.clear()
+    d.queued_bytes = 0
+    d.posted.clear()
+    d.outstanding = 0
+    d.outstanding_bytes = 0
+    d.decoded.clear()
+    d.decoded_bytes = 0
+    d.requests.clear()
+    d.renew_count += 1
+    d.unavailable_count += 1
+}
+
+priv fn intake_flow_drain_pump(mut d: IntakeFlowDrain) {
+    while !d.disposed && !d.unavailable && d.outstanding < d.options.in_flight && !d.queued.is_empty() {
+        let .Some(frame) = d.queued.try_remove(0) else { break }
+        d.queued_bytes -= frame.bytes
+        d.outstanding += 1
+        d.outstanding_bytes += frame.bytes
+        d.posted.push(IntakeFlowPostedFrame {
+            sequence: frame.sequence, bytes: frame.bytes, generation: d.generation
+        })
+        d.requests.push(IntakeFlowDecodeRequest {
+            sequence: frame.sequence, bytes: frame.bytes, generation: d.generation
+            raw: frame.raw.clone()
+        })
+    }
+}
+
+priv fn intake_flow_drain_enforce_age(mut d: IntakeFlowDrain, now_ms: u64) {
+    if d.queued.is_empty() { return }
+    let oldest = d.queued[0]
+    if now_ms >= oldest.queued_at && now_ms - oldest.queued_at >= d.options.max_age_ms {
+        intake_flow_drain_mark_unavailable(mut d, .Age)
+    }
+}
+
+pub fn IntakeFlowDrain.push(mut d: IntakeFlowDrain, raw: str, now_ms: u64) {
+    if d.disposed || d.unavailable { return }
+    intake_flow_drain_enforce_age(mut d, now_ms)
+    if d.unavailable { return }
+    let bytes = protocol.utf16_len(raw) * 2
+    if intake_flow_drain_pending_count(d) >= d.options.max_pending {
+        intake_flow_drain_mark_unavailable(mut d, .Overflow)
+        return
+    }
+    if intake_flow_drain_retained_bytes(d) + bytes > d.options.max_bytes {
+        intake_flow_drain_mark_unavailable(mut d, .Bytes)
+        return
+    }
+    d.queued.push(IntakeFlowQueuedFrame {
+        sequence: d.next_sequence, raw: raw.clone(), bytes, queued_at: now_ms
+    })
+    d.next_sequence += 1
+    d.queued_bytes += bytes
+    intake_flow_drain_pump(mut d)
+}
+
+/// Complete one posted decode. A result from an old generation or after a
+/// failure is inert. Parked results keep charging count/bytes until routed.
+pub fn intake_flow_drain_complete(mut d: IntakeFlowDrain, generation: u64, sequence: u64,
+    has_frame: bool, move frame: protocol.IntakeFlowFrame) {
+    if d.disposed || d.unavailable || generation != d.generation { return }
+    let found = false
+    let bytes = 0u64
+    for i in 0..d.posted.len() {
+        if d.posted[i].sequence != sequence || d.posted[i].generation != generation { continue }
+        let entry = d.posted.try_remove(i) ?? IntakeFlowPostedFrame {}
+        found = true
+        bytes = entry.bytes
+        break
+    }
+    if !found { return }
+    intake_flow_drain_remove_request(mut d, generation, sequence)
+    d.outstanding -= 1
+    d.outstanding_bytes -= bytes
+    d.decoded.push(IntakeFlowDecodedFrame {
+        sequence, has_frame, frame: move frame, bytes
+    })
+    d.decoded_bytes += bytes
+    let progressed = true
+    while progressed {
+        progressed = false
+        for i in 0..d.decoded.len() {
+            if d.decoded[i].sequence != d.next_to_route { continue }
+            let slot = d.decoded.try_remove(i) ?? IntakeFlowDecodedFrame {}
+            d.decoded_bytes -= slot.bytes
+            d.next_to_route += 1
+            if slot.has_frame { d.routed.push(slot.frame) }
+            progressed = true
+            break
+        }
+        if d.disposed || d.unavailable { return }
+    }
+    intake_flow_drain_pump(mut d)
+}
+
+/// A worker-side decode rejection fences the whole current generation.
+pub fn intake_flow_drain_fail(mut d: IntakeFlowDrain, generation: u64, sequence: u64,
+    reason: IntakeFlowDrainReason) {
+    if d.disposed || d.unavailable || generation != d.generation { return }
+    let found = d.posted.any {job=>job.sequence==sequence && job.generation==generation}
+    if !found { return }
+    intake_flow_drain_mark_unavailable(mut d, reason)
+}
+
+/// New socket generation: drop old work and fence the decode port.
+pub fn IntakeFlowDrain.reset(mut d: IntakeFlowDrain) {
+    if d.disposed { return }
+    d.generation += 1
+    d.queued.clear()
+    d.queued_bytes = 0
+    d.posted.clear()
+    d.outstanding = 0
+    d.outstanding_bytes = 0
+    d.decoded.clear()
+    d.decoded_bytes = 0
+    d.routed.clear()
+    d.requests.clear()
+    d.next_sequence = 0
+    d.next_to_route = 0
+    d.unavailable = false
+    d.unavailable_reason = .None
+    d.renew_count += 1
+}
+
+pub fn IntakeFlowDrain.dispose(mut d: IntakeFlowDrain) {
+    if d.disposed { return }
+    d.disposed = true
+    d.generation += 1
+    d.queued.clear()
+    d.queued_bytes = 0
+    d.posted.clear()
+    d.outstanding = 0
+    d.outstanding_bytes = 0
+    d.decoded.clear()
+    d.decoded_bytes = 0
+    d.routed.clear()
+    d.requests.clear()
+    d.dispose_count += 1
+}
+
+/// Fire the age-budget timer for the oldest queued frame.
+pub fn IntakeFlowDrain.tick(mut d: IntakeFlowDrain, now_ms: u64) {
+    if d.disposed || d.unavailable { return }
+    intake_flow_drain_enforce_age(mut d, now_ms)
+    if d.disposed || d.unavailable { return }
+    intake_flow_drain_pump(mut d)
+}

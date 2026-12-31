@@ -1,0 +1,83 @@
+/// 1:1 behavioral parity tests for `src/renderer/components/media/useFileMediaSource.test.ts` (6/6 cases).
+namespace state
+
+test "retires a late result from a switched file, hides the previous coordinate and releases on unmount" {
+    let lease = FileMediaSourceLease { coordinate: "file:b", reload: 0 }
+    let accepted = file_media_lease_accept(mut lease, FileMediaLeaseGrant {
+        coordinate: "file:a", version: 1, reload: 0, ticket: "tk-late", url: "http://m/a",
+        modified_at_ms: 1, expiry_ms: 120000
+    }, 0)
+    assert !accepted && !lease.active && lease.released_tickets == ["tk-late"]
+    assert file_media_lease_accept(mut lease, FileMediaLeaseGrant {
+        coordinate: "file:b", version: 1, reload: 0, ticket: "tk-b", url: "http://m/b",
+        modified_at_ms: 1, expiry_ms: 120000
+    }, 0)
+    file_media_lease_retire(mut lease)
+    assert !lease.active && lease.released_tickets == ["tk-late", "tk-b"] && lease.lightbox_closed_urls == ["http://m/b"]
+}
+
+test "renews the same ticket/URL through 90s/180s without reminting, releasing, or resetting metadata/read ownership" {
+    let lease = FileMediaSourceLease { coordinate: "file:1", reload: 0 }
+    assert file_media_lease_accept(mut lease, FileMediaLeaseGrant {
+        coordinate: "file:1", version: 10, reload: 0, ticket: "tk-1", url: "http://m/1",
+        modified_at_ms: 12, expiry_ms: 120000
+    }, 0)
+    assert lease.renew_at_ms == 90000
+    assert file_media_lease_apply_renewal(mut lease, "tk-1", 210000, 90000)
+    assert lease.renew_at_ms == 180000 && lease.ticket == "tk-1" && lease.url == "http://m/1"
+    assert lease.released_tickets.is_empty() && lease.covered_version == 12
+}
+
+test "keeps a valid source through transient/older-host failures, retries with a bound, and retires only at expiry" {
+    let lease = FileMediaSourceLease { coordinate: "file:2", reload: 0 }
+    assert file_media_lease_accept(mut lease, FileMediaLeaseGrant {
+        coordinate: "file:2", version: 1, reload: 0, ticket: "tk-2", url: "http://m/2",
+        modified_at_ms: 1, expiry_ms: 120000
+    }, 0)
+    assert file_media_lease_renewal_failed(mut lease, 90000) && lease.renew_at_ms == 95000 && lease.active
+    assert file_media_lease_renewal_failed(mut lease, 95000) && lease.renew_at_ms == 105000 && lease.active
+    assert !file_media_lease_renewal_failed(mut lease, 105000) && lease.renew_at_ms == 0 && lease.active
+    assert !file_media_lease_tick_expiry(mut lease, 119999) && lease.active
+    assert file_media_lease_tick_expiry(mut lease, 120000) && !lease.active && lease.failed
+}
+
+test "does not spin near a session limit and ignores late renewal after retirement" {
+    let lease = FileMediaSourceLease { coordinate: "file:3", reload: 0 }
+    assert file_media_lease_accept(mut lease, FileMediaLeaseGrant {
+        coordinate: "file:3", version: 1, reload: 0, ticket: "tk-3", url: "http://m/3",
+        modified_at_ms: 1, expiry_ms: 120000
+    }, 0)
+    assert file_media_lease_apply_renewal(mut lease, "tk-3", 110000, 90000)
+    assert lease.renew_at_ms == 0 && lease.expiry_ms == 110000
+    assert file_media_lease_tick_expiry(mut lease, 110000) && !lease.active
+    assert !file_media_lease_apply_renewal(mut lease, "tk-3", 200000, 111000)
+}
+
+test "expires a session-capped preview honestly without auto-remint and recovers only after explicit Reload" {
+    let lease = FileMediaSourceLease { coordinate: "file:4", reload: 0 }
+    assert file_media_lease_accept(mut lease, FileMediaLeaseGrant {
+        coordinate: "file:4", version: 1, reload: 0, ticket: "tk-4", url: "http://m/4",
+        modified_at_ms: 1, expiry_ms: 25000
+    }, 0)
+    assert lease.renew_at_ms == 0
+    assert file_media_lease_tick_expiry(mut lease, 25000) && lease.failed && !lease.active
+    lease.reload = 1
+    assert file_media_lease_needs_load(lease, "file:4", 1, 1)
+    assert file_media_lease_accept(mut lease, FileMediaLeaseGrant {
+        coordinate: "file:4", version: 1, reload: 1, ticket: "tk-4b", url: "http://m/4b",
+        modified_at_ms: 1, expiry_ms: 145000
+    }, 25000)
+    assert lease.active && !lease.failed
+}
+
+test "retires the active source during explicit reload while skipping redundant watcher catch-up" {
+    let lease = FileMediaSourceLease { coordinate: "file:5", reload: 1 }
+    assert file_media_lease_accept(mut lease, FileMediaLeaseGrant {
+        coordinate: "file:5", version: 50, reload: 1, ticket: "tk-5", url: "http://m/5",
+        modified_at_ms: 60, expiry_ms: 120000
+    }, 0)
+    assert !file_media_lease_needs_load(lease, "file:5", 55, 1)
+    assert file_media_lease_needs_load(lease, "file:5", 55, 2)
+    file_media_lease_retire(mut lease)
+    assert !lease.active && lease.released_tickets == ["tk-5"]
+}

@@ -1,0 +1,519 @@
+/// Sticky-prompt publication, memoized rail recompute, jump-through-history
+/// state machine, action dispatcher and frame hooks for the prompt rail.
+namespace ui_app
+
+priv fn prompt_rail_update_sticky(mut s: Model, first_vis: Option<u64>, index_ready: bool, index_unavail: bool) {
+    let thread = s.connection.timeline.thread.clone()
+    let eligible = prompt_rail_surface_eligible(s) && s.prompt_rail.settled &&
+        s.prompt_rail.publish_sticky && !s.find_chat_open()
+    if !eligible || s.connection.timeline.items.is_empty() {
+        if !eligible { s.prompt_rail.sticky.settled_thread = "" }
+        s.prompt_rail.sticky.visible = false
+        s.prompt_rail.sticky.item_id = ""
+        prompt_rail_reset_sticky_chrome(mut s.prompt_rail.sticky)
+        return
+    }
+    let .Some(first) = first_vis else { return }
+    let items = s.connection.timeline.items
+    let found_idx = state.row_window_find_sticky_prompt_index(first, { idx =>
+        if idx >= items.len() { return false }
+        let it = items[idx]
+        state.row_window_prompt_item_visible(state.RowWindowPromptRuntimeItem {
+            kind: it.kind.clone(), has_parent: !it.parent.is_empty(),
+            automatic: protocol.prompt_index_payload_automatic(it.payload)
+        })
+    })
+    let loaded_id = if found_idx is .Some(idx) { items[idx].id.clone() } else { "" }
+    let indexed_prompt: Option<state.RowWindowRailPrompt> = .None
+    if loaded_id.is_empty() && index_ready {
+        let p = s.prompt_rail.prompts.len()
+        while p > 0 {
+            p -= 1
+            if s.prompt_rail.prompts[p].loaded_index.is_none() {
+                indexed_prompt = .Some(s.prompt_rail.prompts[p].clone())
+                break
+            }
+        }
+    }
+    let sticky_id = if !loaded_id.is_empty() { loaded_id.clone() }
+        else if indexed_prompt is .Some(ip) { ip.id.clone() } else { "" }
+    if sticky_id.is_empty() {
+        if first == 0 || index_ready || index_unavail { s.prompt_rail.sticky.settled_thread = thread }
+        s.prompt_rail.sticky.visible = false
+        s.prompt_rail.sticky.item_id = ""
+        prompt_rail_reset_sticky_chrome(mut s.prompt_rail.sticky)
+        return
+    }
+    let key = "$thread:$sticky_id"
+    let summary = if found_idx is .Some(idx) {
+        prompt_rail_item_summary(items[idx])
+    } else if indexed_prompt is .Some(ip) {
+        let ptext = prompt_rail_collapse_prompt_text(ip.text)
+        let has_copy = !protocol.trim_js(ip.text).is_empty()
+        let pieces: Vec<protocol.PromptPiece> = if ptext.is_empty() { [] } else { [protocol.PromptPiece { text: ptext.clone() }] }
+        PromptContentSummary {
+            preview: prompt_rail_clip_utf16(ptext, PROMPT_RAIL_PREVIEW_MAX_LEN)
+            copy_text: if has_copy { ip.text.clone() } else { "" }
+            has_copy_text: has_copy
+            pieces: move pieces
+        }
+    } else { PromptContentSummary {} }
+    let preview = summary.preview.clone()
+    let pieces = summary.pieces.clone()
+    let copy_text = summary.copy_text.clone()
+    let has_copy = summary.has_copy_text
+    if !preview.is_empty() {
+        let entry = StickyPromptPreviewEntry {
+            key: key.clone(), preview: preview.clone(), copy_text: copy_text.clone(),
+            has_copy_text: has_copy, pieces: pieces.clone()
+        }
+        prompt_rail_remember_preview(mut s, key, move entry)
+    } else if prompt_rail_lookup_preview(s, key) is .Some(retained) {
+        preview = retained.preview
+        pieces = retained.pieces
+        copy_text = retained.copy_text
+        has_copy = retained.has_copy_text
+    } else if indexed_prompt.is_some() {
+        preview = s.catalog.text("Prompt").to_owned()
+    }
+    if preview.is_empty() {
+        s.prompt_rail.sticky.visible = false
+        s.prompt_rail.sticky.item_id = ""
+        prompt_rail_reset_sticky_chrome(mut s.prompt_rail.sticky)
+        return
+    }
+    let active_pos = s.prompt_rail.prompts.find_index { p => p.id == sticky_id }
+    let total = s.prompt_rail.prompts.len()
+    let show_ord = total >= 2 && active_pos.is_some()
+    let changed_item = !s.prompt_rail.sticky.visible || s.prompt_rail.sticky.item_id != sticky_id
+    let animate = if changed_item { s.prompt_rail.sticky.settled_thread == thread } else { s.prompt_rail.sticky.animate }
+    s.prompt_rail.sticky.settled_thread = thread
+    if changed_item {
+        s.prompt_rail.sticky.swap_step += 1
+        if s.prompt_rail.sticky.popover_open && !s.prompt_rail.sticky.popover_focus {
+            s.prompt_rail.sticky.popover_open = false
+            s.prompt_rail.sticky.popover_item_id = ""
+        }
+    }
+    s.prompt_rail.sticky.visible = true
+    s.prompt_rail.sticky.item_id = move sticky_id
+    s.prompt_rail.sticky.preview = move preview
+    s.prompt_rail.sticky.copy_text = move copy_text
+    s.prompt_rail.sticky.has_copy_text = has_copy
+    s.prompt_rail.sticky.pieces = move pieces
+    s.prompt_rail.sticky.prompt_number = if show_ord { .Some((active_pos ?? 0u64) + 1u64) } else { .None }
+    s.prompt_rail.sticky.total_prompts = if show_ord { .Some(total) } else { .None }
+    s.prompt_rail.sticky.animate = animate
+}
+
+pub fn Model.prompt_rail_recompute(mut s: Model, now_ms: u64) -> bool {
+    let host_changed = s.connection.host_id != s.prompt_rail.host_id || s.connection.epoch != s.prompt_rail.epoch
+    if host_changed { prompt_rail_reset_host(mut s) }
+    let thread = s.connection.timeline.thread.clone()
+    if thread != s.prompt_rail.thread_id {
+        prompt_rail_cancel_jump(mut s)
+        s.prompt_rail.thread_id = thread.clone()
+        s.prompt_rail.settled = false
+        s.prompt_rail.hovered_position = .None
+        s.prompt_rail.browse_center = .None
+        s.prompt_rail.focus_position = .None
+        s.prompt_rail.wheel_remainder = 0.0
+        s.prompt_rail.wheel_forward_dy = 0.0
+        s.prompt_rail.close_serial += 1
+        s.prompt_rail.prompts.clear()
+        s.prompt_rail.loaded_indexes.clear()
+        s.prompt_rail.active_position = -1
+        s.prompt_rail.rail_visible = false
+        s.prompt_rail.index_cache = state.RowWindowPromptIndexCache.new()
+        s.prompt_rail.prev_item_count = 0
+        s.prompt_rail.cached_thread = ""
+        s.prompt_rail.cached_preview_pos = .None
+        s.prompt_rail.sticky.visible = false
+        s.prompt_rail.sticky.item_id = ""
+        prompt_rail_reset_sticky_chrome(mut s.prompt_rail.sticky)
+    }
+    let small = compact(s.surface, s.prompt_rail.pane_w)
+    let gutter = prompt_rail_compute_gutter(s.appearance.chat_width, s.prompt_rail.pane_w, s.coarse_pointer, small)
+    let has_room = !s.coarse_pointer && !small && gutter >= PROMPT_RAIL_MIN_GUTTER_PX
+    s.prompt_rail.gutter = gutter
+    s.prompt_rail.has_room = has_room
+    let eligible = prompt_rail_surface_eligible(s)
+    let find_open = s.find_chat_open()
+    let settled = s.prompt_rail.settled
+    let first_vis = s.transcript.first_visible
+    let last_vis = s.transcript.last_visible
+    let has_vis = first_vis.is_some() && last_vis.is_some()
+    let sticky_wants = s.prompt_rail.sticky_enabled && s.prompt_rail.publish_sticky &&
+        eligible && settled && !find_open && first_vis.is_some()
+    let wants_index = eligible && ((has_room && !find_open) || sticky_wants)
+    let index_gen = prompt_rail_sync_index(mut s, now_ms, wants_index)
+    if s.prompt_rail.jump.frozen { return false }
+    let index_kind = s.prompt_rail.index_view.kind
+    let struct_ver = s.connection.timeline.structural_version
+    let entry_count = s.connection.timeline.items.len()
+    let unchanged = !host_changed &&
+        s.prompt_rail.cached_thread == thread &&
+        s.prompt_rail.cached_struct_ver == struct_ver &&
+        s.prompt_rail.cached_entry_count == entry_count &&
+        s.prompt_rail.cached_has_vis == has_vis &&
+        s.prompt_rail.cached_first_vis == first_vis &&
+        s.prompt_rail.cached_last_vis == last_vis &&
+        s.prompt_rail.cached_index_kind == index_kind &&
+        s.prompt_rail.cached_index_gen == index_gen &&
+        s.prompt_rail.cached_find_open == find_open &&
+        s.prompt_rail.cached_settled == settled &&
+        s.prompt_rail.cached_has_room == has_room &&
+        s.prompt_rail.cached_publish == s.prompt_rail.publish_sticky &&
+        s.prompt_rail.cached_sticky_enabled == s.prompt_rail.sticky_enabled
+    if unchanged {
+        if s.prompt_rail.hovered_position.is_some() { prompt_rail_sync_hover_preview(mut s) }
+        return false
+    }
+    s.prompt_rail.cached_thread = thread.clone()
+    s.prompt_rail.cached_struct_ver = struct_ver
+    s.prompt_rail.cached_entry_count = entry_count
+    s.prompt_rail.cached_has_vis = has_vis
+    s.prompt_rail.cached_first_vis = first_vis
+    s.prompt_rail.cached_last_vis = last_vis
+    s.prompt_rail.cached_index_kind = index_kind
+    s.prompt_rail.cached_index_gen = index_gen
+    s.prompt_rail.cached_find_open = find_open
+    s.prompt_rail.cached_settled = settled
+    s.prompt_rail.cached_has_room = has_room
+    s.prompt_rail.cached_publish = s.prompt_rail.publish_sticky
+    s.prompt_rail.cached_sticky_enabled = s.prompt_rail.sticky_enabled
+    s.prompt_rail.recompute_count += 1
+    let index_ready = index_kind == .Ready
+    let index_unavail = index_kind == .Unavailable
+    let rail_active = eligible && settled && !find_open && has_room && index_kind != .Loading
+    let need_prompts = rail_active || sticky_wants
+    if !need_prompts {
+        s.prompt_rail.rail_visible = false
+        prompt_rail_update_sticky(mut s, first_vis, index_ready, index_unavail)
+        return true
+    }
+    let entries = prompt_rail_entries(s.connection.timeline)
+    let items_map = prompt_rail_items_map(s.connection.timeline)
+    let selection = state.RowWindowPromptIndexCache.select(mut s.prompt_rail.index_cache, struct_ver, entries, items_map)
+    let host_index: Option<state.RowWindowPromptIndex> = if index_ready { .Some(s.prompt_rail.index_view.index.clone()) } else { .None }
+    let prompts = state.row_window_build_rail_prompts(host_index, entries, selection.indexes)
+    s.prompt_rail.prompt_build_count += 1
+    let loaded_indexes: Vec<Option<u64>> = []
+    for p in prompts { loaded_indexes.push(p.loaded_index) }
+    s.prompt_rail.active_position = state.row_window_find_active_prompt_position(loaded_indexes, last_vis)
+    s.prompt_rail.prompts = move prompts
+    s.prompt_rail.loaded_indexes = move loaded_indexes
+    s.prompt_rail.rail_visible = rail_active && s.prompt_rail.prompts.len() >= 2
+    s.prompt_rail.cached_preview_pos = .None
+    if s.prompt_rail.hovered_position is .Some(hp) && hp >= s.prompt_rail.prompts.len() {
+        s.prompt_rail.hovered_position = .None
+    }
+    prompt_rail_sync_hover_preview(mut s)
+    prompt_rail_update_sticky(mut s, first_vis, index_ready, index_unavail)
+    true
+}
+
+priv fn prompt_rail_advance_paging(mut s: Model) -> bool {
+    if s.prompt_rail.jump.stage != .Paging { return false }
+    if s.connection.timeline.thread != s.prompt_rail.jump.thread_id {
+        prompt_rail_cancel_jump(mut s)
+        return false
+    }
+    if s.connection.timeline.index(s.prompt_rail.jump.target_id).is_some() {
+        s.prompt_rail.jump.stage = .Fading
+        s.prompt_rail.jump.hidden = true
+        s.prompt_rail.jump.fade_at_ns = 0
+        return true
+    }
+    if s.older.loading() { return false }
+    if s.older.failed || !s.older.begin(mut s.connection) {
+        prompt_rail_finish_jump(mut s, true)
+    }
+    false
+}
+
+pub fn Model.reconcile_prompt_rail(mut s: Model) {
+    let _ = s.prompt_rail_recompute(prompt_rail_now_ms(s))
+    let _ = prompt_rail_advance_paging(mut s)
+}
+
+pub fn Model.prompt_rail_tick(mut s: Model, now_ms: u64) {
+    if s.connection.phase != .Live { return }
+    let _ = s.prompt_rail_recompute(now_ms)
+}
+
+priv fn prompt_rail_start_jump(mut s: Model, item_id: str, mut cmds: ui.Cmds<Msg>) {
+    s.prompt_rail.jump.token += 1
+    let token = s.prompt_rail.jump.token
+    let thread = s.connection.timeline.thread.clone()
+    s.transcript.following = false
+    s.transcript.glide_at = 0
+    s.prompt_rail.jump.hidden = false
+    s.prompt_rail.jump.sought = false
+    s.prompt_rail.jump.last_top = -1.0
+    s.prompt_rail.jump.fade_at_ns = 0
+    s.prompt_rail.jump.wait_frames = 0
+    let loaded = s.connection.timeline.index(item_id).is_some()
+    if loaded && !s.prompt_rail.jump.frozen {
+        s.prompt_rail.jump.stage = .Landing
+        s.prompt_rail.jump.thread_id = move thread
+        s.prompt_rail.jump.target_id = item_id.clone()
+        return
+    }
+    if loaded {
+        s.prompt_rail.jump.frozen = false
+        s.prompt_rail.jump.stage = .Releasing
+        s.prompt_rail.jump.thread_id = move thread
+        s.prompt_rail.jump.target_id = item_id.clone()
+        s.prompt_rail.jump.wait_frames = 2
+        return
+    }
+    if !s.prompt_rail.jump.frozen {
+        s.prompt_rail.jump.frozen = true
+        s.prompt_rail.jump.frozen_count = s.connection.timeline.items.len()
+    }
+    s.prompt_rail.jump.stage = .Paging
+    s.prompt_rail.jump.thread_id = move thread
+    s.prompt_rail.jump.target_id = item_id.clone()
+    s.prompt_rail.jump.token = token
+    if prompt_rail_advance_paging(mut s) {
+        cmds.after(std.time.Duration { ns: PROMPT_RAIL_JUMP_FADE_NS.to_i64() }, .PromptRail(.JumpFadeDone { token }))
+    }
+}
+
+pub fn Model.prompt_rail_action(mut s: Model, action: PromptRailAction, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        .HoverTick { position } => {
+            s.prompt_rail.close_serial += 1
+            s.prompt_rail.hovered_position = .Some(position)
+            prompt_rail_sync_hover_preview(mut s)
+        }
+        .LeaveRail | .BlurTick => {
+            s.prompt_rail.close_serial += 1
+            let serial = s.prompt_rail.close_serial
+            cmds.after(std.time.Duration { ns: PROMPT_RAIL_PREVIEW_CLOSE_DELAY_NS.to_i64() }, .PromptRail(.ClosePreviewDue { serial }))
+        }
+        .ClosePreviewDue { serial } => {
+            if serial != s.prompt_rail.close_serial { return }
+            s.prompt_rail.hovered_position = .None
+            s.prompt_rail.browse_center = .None
+            s.prompt_rail.wheel_remainder = 0.0
+            prompt_rail_sync_hover_preview(mut s)
+        }
+        .FocusTick { position } => {
+            s.prompt_rail.close_serial += 1
+            s.prompt_rail.focus_position = .Some(position)
+            s.prompt_rail.hovered_position = .Some(position)
+            prompt_rail_sync_hover_preview(mut s)
+        }
+        .Arrow { down, current } => {
+            let count = s.prompt_rail.prompts.len()
+            if count == 0 { return }
+            let next_i = current.to_i64() + (if down { 1i64 } else { -1i64 })
+            let clamped = std.num.clamp(next_i, 0i64, (count - 1).to_i64()).to_u64()
+            if clamped == current { return }
+            let active = std.num.max(0i64, s.prompt_rail.active_position).to_u64()
+            let win = state.row_window_window_rail_positions(count, s.prompt_rail.browse_center ?? active, state.ROW_WINDOW_MAX_RAIL_TICKS)
+            if clamped < win.start || clamped >= win.end { s.prompt_rail.browse_center = .Some(clamped) }
+            s.prompt_rail.focus_position = .Some(clamped)
+            s.prompt_rail.hovered_position = .Some(clamped)
+            s.prompt_rail.close_serial += 1
+            prompt_rail_sync_hover_preview(mut s)
+            cmds.focus(prompt_rail_tick_id(clamped))
+        }
+        .Wheel { dy, ctrl } => {
+            let count = s.prompt_rail.prompts.len()
+            if count <= state.ROW_WINDOW_MAX_RAIL_TICKS { s.prompt_rail.wheel_forward_dy += dy; return }
+            if ctrl || dy == 0.0 { return }
+            let same_dir = (dy > 0.0 && s.prompt_rail.wheel_remainder >= 0.0) || (dy < 0.0 && s.prompt_rail.wheel_remainder <= 0.0)
+            if !same_dir { s.prompt_rail.wheel_remainder = 0.0 }
+            s.prompt_rail.wheel_remainder += dy
+            let steps = std.f32.trunc(s.prompt_rail.wheel_remainder / PROMPT_RAIL_WHEEL_PX_PER_TICK).to_i64()
+            if steps == 0 { return }
+            s.prompt_rail.wheel_remainder -= steps.to_f32() * PROMPT_RAIL_WHEEL_PX_PER_TICK
+            let active = std.num.max(0i64, s.prompt_rail.active_position).to_u64()
+            let base = (s.prompt_rail.browse_center ?? active).to_i64()
+            let next = std.num.clamp(base + steps, 0i64, (count - 1).to_i64()).to_u64()
+            s.prompt_rail.browse_center = .Some(next)
+        }
+        .Jump { item_id } => prompt_rail_start_jump(mut s, item_id, mut cmds)
+        .JumpFadeDone { token } => {
+            if token != s.prompt_rail.jump.token || s.prompt_rail.jump.stage != .Fading { return }
+            s.prompt_rail.jump.fade_at_ns = 0
+            s.prompt_rail.jump.frozen = false
+            s.prompt_rail.jump.stage = .Releasing
+            s.prompt_rail.jump.wait_frames = 2
+        }
+        .DismissToast => s.prompt_rail.toast_text = ""
+        .StickyPress => {
+            let id = s.prompt_rail.sticky.item_id.clone()
+            prompt_rail_reset_sticky_chrome(mut s.prompt_rail.sticky)
+            if !id.is_empty() { prompt_rail_start_jump(mut s, id, mut cmds) }
+        }
+        .StickyHoverEnter => {
+            s.prompt_rail.sticky.pointer_in_trigger = true
+            s.prompt_rail.sticky.close_serial += 1
+            if s.prompt_rail.sticky.popover_open && s.prompt_rail.sticky.popover_item_id == s.prompt_rail.sticky.item_id { return }
+            s.prompt_rail.sticky.hover_serial += 1
+            s.prompt_rail.sticky.hover_item_id = s.prompt_rail.sticky.item_id.clone()
+            let serial = s.prompt_rail.sticky.hover_serial
+            cmds.after(std.time.Duration { ns: PROMPT_RAIL_HEADER_HOVER_DELAY_NS.to_i64() }, .PromptRail(.StickyHoverShow { serial }))
+        }
+        .StickyHoverShow { serial } => {
+            if serial != s.prompt_rail.sticky.hover_serial || !s.prompt_rail.sticky.pointer_in_trigger { return }
+            if !s.sticky_prompt_shown() || s.prompt_rail.sticky.hover_item_id != s.prompt_rail.sticky.item_id { return }
+            if s.prompt_rail.sticky.popover_focus { return }
+            s.prompt_rail.sticky.popover_open = true
+            s.prompt_rail.sticky.popover_item_id = s.prompt_rail.sticky.item_id.clone()
+        }
+        .StickyHoverLeave => {
+            s.prompt_rail.sticky.pointer_in_trigger = false
+            s.prompt_rail.sticky.hover_serial += 1
+            s.prompt_rail.sticky.close_serial += 1
+            let serial = s.prompt_rail.sticky.close_serial
+            cmds.after(std.time.Duration { ns: PROMPT_RAIL_HEADER_CLOSE_DELAY_NS.to_i64() }, .PromptRail(.StickyHoverClose { serial }))
+        }
+        .StickyHoverClose { serial } => {
+            if serial != s.prompt_rail.sticky.close_serial { return }
+            if s.prompt_rail.sticky.pointer_in_trigger || s.prompt_rail.sticky.pointer_in_popover || s.prompt_rail.sticky.popover_focus { return }
+            s.prompt_rail.sticky.popover_open = false
+            s.prompt_rail.sticky.popover_item_id = ""
+        }
+        .StickyFocus => {
+            if s.prompt_rail.sticky.returning_focus { s.prompt_rail.sticky.returning_focus = false; return }
+            if !s.sticky_prompt_shown() { return }
+            s.prompt_rail.sticky.close_serial += 1
+            s.prompt_rail.sticky.popover_open = true
+            s.prompt_rail.sticky.popover_focus = true
+            s.prompt_rail.sticky.popover_item_id = s.prompt_rail.sticky.item_id.clone()
+        }
+        .StickyBlur => {
+            if s.prompt_rail.sticky.pointer_in_popover { s.prompt_rail.sticky.popover_focus = false; return }
+            prompt_rail_reset_sticky_chrome(mut s.prompt_rail.sticky)
+        }
+        .StickyPopoverEnter => { s.prompt_rail.sticky.pointer_in_popover = true; s.prompt_rail.sticky.close_serial += 1 }
+        .StickyPopoverLeave => {
+            s.prompt_rail.sticky.pointer_in_popover = false
+            s.prompt_rail.sticky.close_serial += 1
+            let serial = s.prompt_rail.sticky.close_serial
+            cmds.after(std.time.Duration { ns: PROMPT_RAIL_HEADER_CLOSE_DELAY_NS.to_i64() }, .PromptRail(.StickyHoverClose { serial }))
+        }
+        .StickyPopoverEscape => {
+            prompt_rail_reset_sticky_chrome(mut s.prompt_rail.sticky)
+            s.prompt_rail.sticky.returning_focus = true
+            cmds.focus(sticky_prompt_trigger_id())
+        }
+        .StickyCopy => {
+            if !s.prompt_rail.sticky.has_copy_text || s.prompt_rail.sticky.copy_text.is_empty() { return }
+            let owner = "sticky-prompt:${s.prompt_rail.sticky.item_id}"
+            s.selection.offer(owner, .None, s.prompt_rail.sticky.copy_text.clone())
+            let serial = s.selection.serial
+            s.prompt_rail.sticky.copy_serial = serial
+            cmds.after(std.time.Duration { ns: PROMPT_RAIL_COPY_CLEAR_NS.to_i64() }, .PromptRail(.StickyCopyClear { serial }))
+        }
+        .StickyCopyClear { serial } => {
+            if s.selection.serial == serial { s.selection = TranscriptSelection { serial } }
+            if s.prompt_rail.sticky.copy_serial == serial { s.prompt_rail.sticky.copy_serial = 0 }
+        }
+    }
+}
+
+pub fn Model.prepare_prompt_rail(mut s: Model, mut scene: ui.Scene<Msg>) {
+    if !prompt_rail_surface_eligible(s) { return }
+    let scroller = transcript_scroller()
+    if s.prompt_rail.wheel_forward_dy != 0.0 {
+        let dy = s.prompt_rail.wheel_forward_dy
+        s.prompt_rail.wheel_forward_dy = 0.0
+        if scene.eph.scroll_by(scroller, dy, s.transcript.most, scene.now_ns) { scene.invalidate() }
+    }
+    if s.prompt_rail.jump.stage == .Idle { return }
+    let cur_top = scene.scroll_of(scroller)
+    if s.prompt_rail.jump.stage == .Paging || s.prompt_rail.jump.stage == .Fading || s.prompt_rail.jump.stage == .Releasing {
+        if s.prompt_rail.jump.last_top >= 0.0 && std.f32.abs(cur_top - s.prompt_rail.jump.last_top) > 1.0 {
+            prompt_rail_cancel_jump(mut s)
+            return
+        }
+        s.prompt_rail.jump.last_top = cur_top
+    }
+    if s.prompt_rail.jump.stage == .Fading {
+        if s.prompt_rail.jump.fade_at_ns == 0 {
+            s.prompt_rail.jump.fade_at_ns = std.num.max(1u64, scene.now_ns)
+            scene.invalidate()
+            return
+        }
+        if scene.now_ns.saturating_sub(s.prompt_rail.jump.fade_at_ns) < PROMPT_RAIL_JUMP_FADE_NS {
+            scene.invalidate()
+            return
+        }
+        s.prompt_rail.jump.fade_at_ns = 0
+        s.prompt_rail.jump.frozen = false
+        s.prompt_rail.jump.stage = .Releasing
+        s.prompt_rail.jump.wait_frames = 2
+        scene.invalidate()
+        return
+    }
+    if s.prompt_rail.jump.stage == .Releasing {
+        if s.prompt_rail.jump.wait_frames > 0 {
+            s.prompt_rail.jump.wait_frames -= 1
+            scene.invalidate()
+            return
+        }
+        s.prompt_rail.jump.stage = .Landing
+        s.prompt_rail.jump.sought = false
+    }
+    if s.prompt_rail.jump.stage == .Landing {
+        let .Some(pos) = s.connection.timeline.index(s.prompt_rail.jump.target_id) else {
+            prompt_rail_finish_jump(mut s, true)
+            return
+        }
+        let transcript = scroller.child("transcript")
+        let target = transcript.child("item").index(pos)
+        if scene.rect_of(target).is_none() {
+            if !s.prompt_rail.jump.sought {
+                s.prompt_rail.jump.sought = true
+                if !s.transcript.seek(s.connection.timeline, true, pos, mut scene, scroller) {
+                    prompt_rail_finish_jump(mut s, true)
+                }
+                return
+            }
+            prompt_rail_finish_jump(mut s, false)
+            return
+        }
+        let .Some(view_rect) = scene.rect_of(scroller) else { return }
+        let .Some(target_rect) = scene.rect_of(target) else { return }
+        let total_h = if scene.rect_of(transcript) is .Some(r) { r.h + s.transcript.foot } else { 0.0 }
+        let max_scroll = std.f32.max(0.0, total_h - view_rect.h)
+        let want = std.f32.clamp(cur_top + (target_rect.y - view_rect.y), 0.0, max_scroll)
+        let delta = want - cur_top
+        if std.f32.abs(delta) >= 0.5 {
+            let _ = scene.eph.scroll_by(scroller, delta, max_scroll, scene.now_ns)
+            s.transcript.top = want
+            s.transcript.following = false
+            s.transcript.hold = ""
+            scene.invalidate()
+        }
+        prompt_rail_finish_jump(mut s, false)
+    }
+}
+
+pub fn Model.track_prompt_rail(mut s: Model, scene: ui.Scene<Msg>) -> bool {
+    if !prompt_rail_surface_eligible(s) { return false }
+    let body_id = ui.Id.root().child("surface").child("workspace").child("body")
+    if scene.rect_of(body_id) is .Some(r) {
+        s.prompt_rail.pane_w = r.w
+        s.prompt_rail.pane_h = r.h
+    }
+    let trigger = sticky_prompt_trigger_id()
+    if scene.rect_of(trigger) is .Some(tr) {
+        s.prompt_rail.sticky.trigger_anchor = tr
+    }
+    let again = false
+    if !s.prompt_rail.settled && s.transcript.thread == s.connection.timeline.thread &&
+        s.transcript.height > 0.0 && !s.connection.timeline.items.is_empty() &&
+        !s.transcript.pinned && s.transcript.glide_at == 0 {
+        s.prompt_rail.settled = true
+        again = true
+    }
+    let changed = s.prompt_rail_recompute(prompt_rail_now_ms(s))
+    again || changed || s.prompt_rail.jump.stage == .Fading || s.prompt_rail.jump.stage == .Releasing || s.prompt_rail.jump.stage == .Landing
+}

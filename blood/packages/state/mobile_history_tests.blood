@@ -1,0 +1,234 @@
+namespace state
+
+priv fn mhs_history_home() -> MobileNavState {
+    let nav = mobile_nav_state()
+    nav.view = MobileViewSnapshot { kind: .Home }
+    move nav
+}
+
+test "mobile history resets stale entries and opens Home on cold start reload in compact browser mode" {
+    let h = mobile_history_state()
+    let nav = mhs_history_home()
+    nav.view = MobileViewSnapshot { kind: .Thread, thread_id: "thread-1" }
+    nav.page = .Settings
+    nav.settings_open = true
+    nav.settings_section = "usage"
+    let effects = mobile_history_start(mut h, mut nav, MobileHistoryStart { compact: true, browser: true })
+    assert effects.reset_home && effects.cleared_transient
+    assert effects.replaces == 1 && effects.pushes == 0
+    assert nav.view.kind == .Home && nav.page == .None && !nav.settings_open
+    assert h.initialized && h.browser_depth == 0 && h.canonical_depth == 0 && h.push_count == 0
+}
+
+test "mobile history preserves explicit push notification thread deep links on launch" {
+    let h = mobile_history_state()
+    let nav = mhs_history_home()
+    nav.view = MobileViewSnapshot { kind: .Thread, thread_id: "thread-1" }
+    let effects = mobile_history_start(mut h, mut nav, MobileHistoryStart { compact: true, browser: true, push_deep_link: true })
+    assert nav.view.kind == .Thread && nav.view.thread_id == "thread-1"
+    assert effects.reset_home == false && effects.cleared_transient == false
+    assert effects.replaces == 1 && effects.pushes == 1
+    assert h.browser_depth == 1 && h.canonical_depth == 1
+    assert h.push_count == 1
+}
+
+test "mobile history replaces lateral thread switches so swipe-back returns straight to Home" {
+    let h = mobile_history_state()
+    let nav = mhs_history_home()
+    let _ = mobile_history_start(mut h, mut nav, MobileHistoryStart { compact: true, browser: true })
+    nav.view = MobileViewSnapshot { kind: .Thread, thread_id: "thread-1" }
+    let first = mobile_history_sync(mut h, nav, true)
+    assert first.pushes == 1 && h.push_count == 1 && h.browser_depth == 1
+    nav.view = MobileViewSnapshot { kind: .Thread, thread_id: "thread-2" }
+    let lateral = mobile_history_sync(mut h, nav, true)
+    assert lateral.pushes == 0 && lateral.replaces == 1
+    assert h.push_count == 1 && h.browser_depth == 1 && h.canonical_depth == 1
+    let marker = mobile_history_marker_at(h, 0)
+    let back = mobile_history_pop(mut h, mut nav, .Some(marker))
+    assert back.navigated && nav.view.kind == .Home
+}
+
+test "mobile history steps sheet utility page thread and Home on swipe-back and ignores forward" {
+    let h = mobile_history_state()
+    let nav = mhs_history_home()
+    let _ = mobile_history_start(mut h, mut nav, MobileHistoryStart { compact: true, browser: true })
+    nav.view = MobileViewSnapshot { kind: .Thread, thread_id: "thread-1" }
+    let _ = mobile_history_sync(mut h, nav, true)
+    nav.page = .Notes
+    let _ = mobile_history_sync(mut h, nav, true)
+    let _ = mobile_back_push(mut nav.back_stack, MobileBackHandlerSpec { id: "sheet" })
+    let added = mobile_history_sync(mut h, nav, true)
+    assert added.pushes == 1 && h.canonical_depth == 3 && h.push_count == 3
+
+    let marker_two = mobile_history_marker_at(h, 2)
+    let dismissed = mobile_history_pop(mut h, mut nav, .Some(marker_two))
+    assert dismissed.handler_called && dismissed.handler_id == "sheet"
+    assert nav.page == .Notes && nav.view.kind == .Thread
+    assert h.canonical_depth == 2
+
+    let marker_three = mobile_history_marker_at(h, 3)
+    let forward = mobile_history_pop(mut h, mut nav, .Some(marker_three))
+    assert forward.go_calls == 1 && forward.gos == -1 && !forward.navigated
+    assert nav.page == .Notes && h.browser_depth == 2
+
+    let marker_one = mobile_history_marker_at(h, 1)
+    let notes = mobile_history_pop(mut h, mut nav, .Some(marker_one))
+    assert notes.navigated && nav.page == .None && nav.view.kind == .Thread
+    assert h.canonical_depth == 1
+
+    let marker_zero = mobile_history_marker_at(h, 0)
+    let home = mobile_history_pop(mut h, mut nav, .Some(marker_zero))
+    assert home.navigated && nav.view.kind == .Home && h.canonical_depth == 0
+
+    let root = mobile_navigate_back(mut nav)
+    assert !root.stepped
+    let at_root = mobile_history_navigate_back(mut h, mut nav)
+    assert !at_root.navigated && at_root.backs == 0 && at_root.go_calls == 0
+}
+
+test "mobile history synchronizes in-app Back closing of workspace without orphan entries" {
+    let h = mobile_history_state()
+    let nav = mhs_history_home()
+    let _ = mobile_history_start(mut h, mut nav, MobileHistoryStart { compact: true, browser: true })
+    nav.view = MobileViewSnapshot { kind: .Thread, thread_id: "thread-1" }
+    let _ = mobile_history_sync(mut h, nav, true)
+    nav.page = .Workspace
+    let _ = mobile_history_sync(mut h, nav, true)
+    assert h.push_count == 2 && h.browser_depth == 2
+    let effects = mobile_history_navigate_back(mut h, mut nav)
+    assert effects.navigated && effects.backs == 1 && effects.pushes == 0
+    assert nav.page == .None && nav.view.kind == .Thread
+    assert h.push_count == 2 && h.back_count == 1 && h.browser_depth == 1
+}
+
+test "mobile history closes terminal state when backing out of the terminal utility page" {
+    let nav = mhs_history_home()
+    nav.page = .Terminal
+    nav.terminal_open = true
+    let step = mobile_navigate_back(mut nav)
+    assert step.stepped && nav.page == .None && !nav.terminal_open
+}
+
+test "mobile history pops nested subagents step by step before leaving the subagent page" {
+    let h = mobile_history_state()
+    let nav = mhs_history_home()
+    let _ = mobile_history_start(mut h, mut nav, MobileHistoryStart { compact: true, browser: true })
+    nav.view = MobileViewSnapshot { kind: .Thread, thread_id: "thread-1" }
+    nav.page = .Subagent
+    nav.subagent_context = .Some(mobile_subagent_context("thread-1", "agent-2"))
+    nav.subagent_stack.push(mobile_subagent_context("thread-1", "agent-1"))
+    let _ = mobile_history_sync(mut h, nav, true)
+    assert h.canonical_depth == 3 && nav.subagent_stack.len() == 1
+
+    let marker_two = mobile_history_marker_at(h, 2)
+    let inner = mobile_history_pop(mut h, mut nav, .Some(marker_two))
+    assert inner.navigated && nav.page == .Subagent
+    assert nav.subagent_stack.is_empty()
+    assert nav.subagent_context is .Some(context) && context.parent_item_id == "agent-1"
+
+    let marker_one = mobile_history_marker_at(h, 1)
+    let page = mobile_history_pop(mut h, mut nav, .Some(marker_one))
+    assert page.navigated && nav.page == .None && nav.subagent_context.is_none()
+    assert nav.view.kind == .Thread
+}
+
+test "mobile history re-pushes the slot when a back handler vetoes dismissal" {
+    let h = mobile_history_state()
+    let nav = mhs_history_home()
+    let _ = mobile_history_start(mut h, mut nav, MobileHistoryStart { compact: true, browser: true })
+    let _ = mobile_back_push(mut nav.back_stack, MobileBackHandlerSpec { id: "sheet", veto: true })
+    let _ = mobile_history_sync(mut h, nav, true)
+    assert h.push_count == 1 && h.canonical_depth == 1
+    let marker_zero = mobile_history_marker_at(h, 0)
+    let vetoed = mobile_history_pop(mut h, mut nav, .Some(marker_zero))
+    assert vetoed.handler_called && vetoed.vetoed && vetoed.handler_id == "sheet"
+    assert vetoed.pushes == 1 && h.push_count == 2
+    assert mobile_back_depth(nav.back_stack) == 1
+}
+
+test "mobile history walks multi-step popstate back without phantom pushes or back calls" {
+    let h = mobile_history_state()
+    let nav = mhs_history_home()
+    let _ = mobile_history_start(mut h, mut nav, MobileHistoryStart { compact: true, browser: true })
+    nav.view = MobileViewSnapshot { kind: .Thread, thread_id: "thread-1" }
+    let _ = mobile_history_sync(mut h, nav, true)
+    nav.page = .Workspace
+    let _ = mobile_history_sync(mut h, nav, true)
+    let push_before = h.push_count
+    let back_before = h.back_count
+    let go_before = h.go_count
+
+    let marker_one = mobile_history_marker_at(h, 1)
+    let first = mobile_history_pop(mut h, mut nav, .Some(marker_one))
+    assert first.navigated && nav.page == .None && nav.view.kind == .Thread
+    let marker_zero = mobile_history_marker_at(h, 0)
+    let second = mobile_history_pop(mut h, mut nav, .Some(marker_zero))
+    assert second.navigated && nav.view.kind == .Home
+    assert h.push_count == push_before && h.back_count == back_before && h.go_count == go_before
+}
+
+test "mobile history does not wedge after a cold-start browser reset when opening a thread next" {
+    let h = mobile_history_state()
+    let nav = mhs_history_home()
+    nav.view = MobileViewSnapshot { kind: .Thread, thread_id: "thread-1" }
+    nav.page = .Settings
+    let first = mobile_history_start(mut h, mut nav, MobileHistoryStart { compact: true, browser: true })
+    assert first.reset_home && nav.view.kind == .Home && h.browser_depth == 0
+    nav.view = MobileViewSnapshot { kind: .Thread, thread_id: "thread-2" }
+    let next = mobile_history_sync(mut h, nav, true)
+    assert next.pushes == 1 && h.push_count == 1 && h.browser_depth == 1
+    assert h.canonical_depth == 1
+}
+
+test "mobile history ignores delayed stale popstate after a new route displaces programmatic back" {
+    let h = mobile_history_state()
+    let nav = mhs_history_home()
+    let _ = mobile_history_start(mut h, mut nav, MobileHistoryStart { compact: true, browser: true })
+    nav.view = MobileViewSnapshot { kind: .Thread, thread_id: "thread-1" }
+    let _ = mobile_history_sync(mut h, nav, true)
+    nav.page = .Notes
+    let _ = mobile_history_sync(mut h, nav, true)
+    let closed = mobile_history_navigate_back(mut h, mut nav)
+    assert closed.backs == 1 && nav.page == .None
+    assert h.programmatic_pending && h.programmatic_target == 1
+    nav.page = .Settings
+    let displaced = mobile_history_sync(mut h, nav, true)
+    assert displaced.pushes == 1 && h.programmatic_displaced
+    assert h.canonical_depth == 2 && h.browser_depth == 2
+
+    let stale = mobile_history_marker_at(h, 1)
+    let ignored = mobile_history_pop(mut h, mut nav, .Some(stale))
+    assert !ignored.navigated && nav.page == .Settings
+    assert nav.view.kind == .Thread && h.browser_depth == 2
+    assert ignored.pushes == 1
+}
+
+test "mobile history skips hidden-pane handlers while allowing portal overlays" {
+    let stack = mobile_back_stack_new()
+    let _ = mobile_back_push(mut stack, MobileBackHandlerSpec { id: "hidden", visible: false })
+    let hidden = mobile_back_consume(mut stack)
+    assert !hidden.handler_called && !hidden.stepped
+    let _ = mobile_back_push(mut stack, MobileBackHandlerSpec { id: "portal", priority: 1i64, respect_visible: false, visible: false })
+    let portal = mobile_back_consume(mut stack)
+    assert portal.handler_called && portal.stepped && portal.handler_id == "portal"
+    let after = mobile_back_consume(mut stack)
+    assert !after.handler_called
+}
+
+test "mobile history consumes an internal settings back handler before closing Settings" {
+    let h = mobile_history_state()
+    let nav = mhs_history_home()
+    let _ = mobile_history_start(mut h, mut nav, MobileHistoryStart { compact: true, browser: true })
+    nav.page = .Settings
+    nav.settings_open = true
+    nav.settings_detail = true
+    let _ = mobile_back_push(mut nav.back_stack, MobileBackHandlerSpec { id: "settings-section" })
+    let _ = mobile_history_sync(mut h, nav, true)
+    let marker_one = mobile_history_marker_at(h, 1)
+    let detail = mobile_history_pop(mut h, mut nav, .Some(marker_one))
+    assert detail.handler_id == "settings-section" && nav.page == .Settings
+    nav.settings_detail = false
+    let marker_zero = mobile_history_marker_at(h, 0)
+    let closed = mobile_history_pop(mut h, mut nav, .Some(marker_zero))
+    assert closed.navigated && nav.page == .None && !nav.settings_open
+}

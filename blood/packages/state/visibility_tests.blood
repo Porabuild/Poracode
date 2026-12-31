@@ -1,0 +1,89 @@
+namespace state
+
+test "client-model-visibility: preserve PWA family, surfaces, defaults and precise edit semantics" {
+    let source = provide { std.sys.Host } { read_case("client-model-visibility")? }
+    let root = std.json.Cursor.new(source)
+    assert root.field("version")?.as_u64()? == 1
+    let agents = root.field("agents")?
+    let providers: Vec<Agent> = []
+    while agents.next_elem()? is .Some(row) { providers.push(agent(row)?) }
+    let order = root.field("providerOrder")?.decode<Vec<str>>()?
+    let v = visibility(providers, order, root.field("savedHidden")?)?
+    let expected = root.field("expectedGroups")?
+    let count = 0u64
+    while expected.next_elem()? is .Some(entry) {
+        let group = v.groups[count]
+        let provider = providers[group.provider]
+        assert provider.kind == entry.field("kind")?.as_str()?
+        let labels: Vec<str> = []
+        let keys: Vec<str> = []
+        for row in group.rows { labels.push(row.label.clone()) }
+        for i in group.surfaces { keys.push(provider.surfaces[i].key.clone()) }
+        assert keys == entry.field("keys")?.decode<Vec<str>>()?
+        assert labels == entry.field("labels")?.decode<Vec<str>>()?
+        count += 1
+    }
+    assert count == v.groups.len() && count == 4
+    let hidden = root.field("expectedEffectiveHidden")?
+    count = 0
+    while hidden.next_field()? is .Some(entry) {
+        let .Some(ids) = v.hidden.get_view(entry.key_str()?) else { assert false; return }
+        let actual = ids.to_owned()
+        let wanted = entry.value.decode<Vec<str>>()?
+        actual.sort()
+        wanted.sort()
+        assert actual == wanted
+        count += 1
+    }
+    assert count == v.hidden.len() && count == 5
+    let family = v.groups[0].rows[0]
+    assert family.targets[0].ids == ["pro","pro-fast"]
+    assert v.check(family) == .All
+    let shared = v.groups[1].rows[0]
+    assert v.check(shared) == .Some
+    let changes = v.toggle(shared, false)
+    let .Some(first) = changes.get_view("named-fixture") else { assert false; return }
+    let .Some(second) = changes.get_view("named-fixture-bridge") else { assert false; return }
+    assert first.to_owned() == ["remote/terminal", "retired-model"]
+    assert second.is_empty() && !changes.contains("unrelated") && changes.len() == 2
+}
+
+test "model effort, presentation and login follow runtime capabilities, including explicit empty arrays" {
+    let data = "{\"kind\":\"added\",\"label\":\"Added\",\"installed\":true,\"capabilities\":{\"presentationModes\":[\"terminal\",\"gui\"],\"presentationMode\":\"terminal\",\"efforts\":[\"high\",\"low\"],\"defaultEffort\":\"high\",\"modelEfforts\":{\"simple\":[]},\"modelDefaultEfforts\":{\"full\":\"low\"},\"modes\":[\"agent\",\"plan\"],\"models\":[\"simple\",\"full\"],\"presentationCapabilities\":{\"gui\":{\"models\":[\"one\"],\"efforts\":[\"minimal\"]}}}}"
+    let a = agent(std.json.Cursor.new(data))?
+    assert a.surfaces.len() == 2
+    let terminal = a.surfaces[0]
+    let gui = a.surfaces[1]
+    assert terminal.choices[0].preferred.is_empty() && terminal.choices[0].efforts.is_empty()
+    assert terminal.choices[1].preferred == "low"
+    assert gui.choices[0].efforts == ["minimal"] && gui.modes == ["agent","plan"]
+    assert gui.supports("one") && !gui.supports("full")
+    assert terminal.supports("full") && !terminal.supports("one")
+}
+
+test "picker excludes hidden models, preserves all-hidden fallback and rejects expired surface slots" {
+    let source = provide { std.sys.Host } { read_case("client-model-visibility")? }
+    let root = std.json.Cursor.new(source)
+    let list = root.field("agents")?
+    let s = Connection.new()
+    while list.next_elem()? is .Some(row) { s.providers.push(agent(row)?) }
+    let order = protocol.field_json(root, "providerOrder")?
+    let hidden = protocol.field_json(root, "savedHidden")?
+    s.settings = "{\"providerOrder\":$order,\"hiddenModels\":$hidden}"
+    s.refresh_picker()?
+    let .Some(first) = s.resolve(Selection {}) else { assert false; return }
+    let .Some(active) = s.selection(first) else { assert false; return }
+    assert active.provider == "family-fixture" && active.model == "pro" && active.presentation == "gui"
+    let sel = Selection {
+        provider: "named-fixture", environment: "posix", runtime: "bridge", model: "remote/shared"
+    }
+    assert s.resolve(sel).is_none()
+    s.settings = "{\"hiddenModels\":{\"named-fixture-bridge\":[\"remote/shared\",\"remote/chat\"]}}"
+    s.refresh_picker()?
+    assert s.selection(first).is_none()
+    let .Some(selected) = s.resolve(sel) else { assert false; return }
+    let .Some(choice) = s.selection(selected) else { assert false; return }
+    assert choice.runtime == "bridge" && choice.model == sel.model
+    let stale = Selection { provider: "removed", ..sel }
+    assert s.resolve(stale).is_none()
+}

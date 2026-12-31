@@ -1,0 +1,127 @@
+namespace state
+
+pub fn draft_delivery_accept_record_begin(mut d: DraftDelivery, id: str) -> DraftDeliveryAcceptResult {
+    let record = d.outbox.read(id)
+    let .Some(stored) = record else {
+        return DraftDeliveryAcceptResult { done: true, acknowledged: false, retired: false }
+    }
+    if stored.state != "accepted" {
+        return DraftDeliveryAcceptResult { done: true, acknowledged: false, retired: false }
+    }
+    draft_delivery_accept_begin(mut d, id, stored.content.checkpoint)
+}
+
+/// Complete the device draft removal requested by acceptance. A failed local
+/// cleanup preserves the accepted receipt and returns the retirement error;
+/// success discards the outbox record once and queues asset reclamation.
+pub fn draft_delivery_complete_remove_draft(mut d: DraftDelivery, token: u64, ok: bool) -> DraftDeliveryAcceptResult {
+    for i in 0..d.accepts.len() {
+        if d.accepts[i].token == token && d.accepts[i].pending {
+            d.accepts[i].pending = false
+            if !ok {
+                let result = DraftDeliveryAcceptResult {
+                    done: true, pending: false, token: token, acknowledged: false,
+                    retired: false, failure: draft_delivery_failure_retirement()
+                }
+                d.accepts[i].result = result.clone()
+                return result
+            }
+            let id = d.accepts[i].id.clone()
+            let kind = d.accepts[i].kind.clone()
+            let owner_id = d.accepts[i].owner_id.clone()
+            let _ = d.drafts.remove(kind, owner_id)
+            let record = d.outbox.read(id)
+            let _ = d.outbox.discard_by_id(id)
+            if record is .Some(stored) {
+                d.outbox.queue_reclamation(stored.assets)
+            }
+            let result = DraftDeliveryAcceptResult {
+                done: true, pending: false, token: token, acknowledged: true, retired: true
+            }
+            d.accepts[i].result = result.clone()
+            return result
+        }
+    }
+    DraftDeliveryAcceptResult { done: true, acknowledged: false, retired: false }
+}
+
+pub fn draft_delivery_accept_result(d: DraftDelivery, token: u64) -> Option<DraftDeliveryAcceptResult> {
+    for op in d.accepts {
+        if op.token == token { return .Some(op.result.clone()) }
+    }
+    .None
+}
+
+/// Claim one preserved submission and recheck target authority before the
+/// caller runs its host mutation.
+pub fn draft_delivery_dispatch_start(mut d: DraftDelivery, submission: DraftDeliverySubmission) -> DraftDeliveryDispatchResult {
+    let token = dd_next_token(mut d)
+    if !draft_delivery_target_ref_current(d.world, submission.target, true) {
+        return DraftDeliveryDispatchResult {
+            token: token, started: false,
+            failure: draft_delivery_failure_remote_server_not_found()
+        }
+    }
+    if !d.outbox.claim(submission.id) {
+        return DraftDeliveryDispatchResult {
+            token: token, started: false, failure: draft_delivery_failure_persistence()
+        }
+    }
+    if !draft_delivery_target_ref_current(d.world, submission.target, true) {
+        let _ = d.outbox.update(submission.id, "failed")
+        return DraftDeliveryDispatchResult {
+            token: token, started: false,
+            failure: draft_delivery_failure_remote_server_not_found()
+        }
+    }
+    d.dispatches.push(DraftDeliveryDispatchOp { token: token, id: submission.id.clone(), active: true })
+    DraftDeliveryDispatchResult { token: token, started: true }
+}
+
+/// Finish the host mutation started by `draft_delivery_dispatch_start`.
+/// Success leaves the dispatcher state intact for acceptance; a definite
+/// failure records `failed` and an ambiguous outcome records `uncertain`.
+pub fn draft_delivery_dispatch_finish(mut d: DraftDelivery, token: u64,
+    settlement: DraftDeliveryDispatchSettlement) -> DraftDeliveryDispatchResult {
+    for i in 0..d.dispatches.len() {
+        if d.dispatches[i].token == token && d.dispatches[i].active {
+            d.dispatches[i].active = false
+            let id = d.dispatches[i].id.clone()
+            if settlement.outcome == .Succeeded {
+                return DraftDeliveryDispatchResult { token: token, started: true }
+            }
+            let uncertain = settlement.outcome == .Uncertain
+            let next_state = if uncertain { "uncertain" } else { "failed" }
+            let _ = d.outbox.update(id, next_state)
+            let code = if uncertain {
+                DRAFT_DELIVERY_CODE_OUTCOME_UNCERTAIN
+            } else {
+                DRAFT_DELIVERY_CODE_COMMAND_FAILED
+            }
+            return DraftDeliveryDispatchResult {
+                token: token, started: true,
+                failure: DraftDeliveryFailure {
+                    code: code, message: settlement.message.clone(),
+                    request_may_have_committed: uncertain
+                }
+            }
+        }
+    }
+    DraftDeliveryDispatchResult {
+        token: token, started: false, failure: draft_delivery_failure_remote_server_not_found()
+    }
+}
+
+/// Retire a definite failure when its observed state is unchanged. Accepted
+/// receipts and uncertain/dispatching project launches are never retired.
+pub fn draft_delivery_retire_failed(mut d: DraftDelivery, id: str) -> bool {
+    let record = d.outbox.read(id)
+    let .Some(stored) = record else { return false }
+    if stored.state == "accepted" { return false }
+    if stored.is_uncertain_project_launch() { return false }
+    let discarded = d.outbox.discard_observed_state(id, stored.state)
+    if discarded {
+        d.outbox.queue_reclamation(stored.assets)
+    }
+    discarded
+}

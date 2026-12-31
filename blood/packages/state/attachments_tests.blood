@@ -1,0 +1,317 @@
+namespace state
+
+priv const FILE_SIZE:u64=20971521
+
+priv fn pending_file(n:u64) -> Attachments {
+    let list=Attachments {}
+    let _=list.add(LocalFile {handle:5,name:"café & #1.png",mime:"image/png",size:n})
+    move list
+}
+
+priv fn file_environment(versions:str,parallel:u64) -> str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    let base=read_case("environment")?.trim()
+    let prefix=base[0..base.len()-1]
+    "$prefix,\"capabilities\":{\"chunkedAttachmentUpload\":{\"versions\":$versions,\"maxBytes\":2147483648,\"chunkBytes\":4194304,\"maxParallelChunks\":$parallel}}}"
+}
+
+priv fn with_file(mut c:Connection,mut t:Transfer,versions:str,parallel:u64) -> bool needs {std.sys.Fs}
+    fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if !t.start(mut c,pending_file(FILE_SIZE),"thread",1,2,false) {return false}
+    let .Some(env)=c.take() else {return false}
+    if env.operation!="environment" || !env.bearer.is_empty() {return false}
+    if !c.accept(env,200,file_environment(versions,parallel)?,"") {return false}
+    t.update(mut c)
+    let .Some(create)=c.take() else {return false}
+    let body=std.json.Cursor.new(create.body)
+    if create.operation!="attachment-upload-create" || body.field("threadId")?.as_str()?!=c.timeline.thread ||
+        body.field("name")?.as_str()?!="café & #1.png" || body.field("size")?.as_u64()?!=FILE_SIZE {return false}
+    if !c.accept(create,200,r#"{"uploadId":"session","chunkBytes":4194304}"#,"") {return false}
+    t.update(mut c)
+    t.phase==.Uploading
+}
+
+test "individual attachments use a single authorized byte range through exactly twenty MiB, never a body string" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    for size in [1u64,1048576,protocol.ATTACHMENT_LIMIT] {
+        let t=Transfer {}
+        let draft=pending_file(size)
+        assert draft.files[0].image()
+        assert c.take().is_none()
+        assert t.start(mut c,draft,"thread",1,2,false)
+        let .Some(req)=c.take() else {assert false;return}
+        assert req.operation=="attachment-upload" && req.method=="POST" && !req.bearer.is_empty()
+        assert req.path=="/api/files/attachment?threadId=${c.timeline.thread}&name=caf%C3%A9%20%26%20%231.png"
+        let .Some(part)=req.upload else {assert false;return}
+        assert part.offset==0 && part.handle==5 && part.count==size && part.total==size && req.body.is_empty()
+        assert c.accept(req,200,r#"{"path":"/owned/attachment.png"}"#,"")
+        t.update(mut c)
+        assert t.phase==.Ready && t.uploaded.len()==1 && t.uploaded[0].path=="/owned/attachment.png"
+        assert t.uploaded[0].mime=="image/png" && c.take().is_none()
+    }
+    let empty=Transfer {}
+    c.scopes=1
+    assert !empty.start(mut c,pending_file(3),"thread",1,2,false)
+    assert c.take().is_none() && !empty.busy()
+}
+
+test "chunk version one checks every offset and received count and caches only a successful capability" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let t=Transfer {}
+    assert provide {std.sys.Host} {with_file(mut c,mut t,"[1]",3)?}
+    assert t.support.parallel==1
+    for i in 0..6 {
+        let .Some(req)=c.take() else {assert false;return}
+        let .Some(part)=req.upload else {assert false;return}
+        let offset=i*protocol.CHUNK_BYTES
+        assert part.offset==offset && req.path=="/api/files/attachment-uploads/session/chunk?offset=$offset"
+        assert part.count==if i<5 {protocol.CHUNK_BYTES} else {1u64}
+        assert c.take().is_none()
+        let n=offset+part.count
+        let result=if i<5 {"{\"received\":$n}"} else {"{\"received\":$n,\"path\":\"/uploaded\"}"}
+        assert c.accept(req,200,result,"")
+        t.update(mut c)
+    }
+    assert t.phase==.Ready && t.uploaded[0].path=="/uploaded" && c.take().is_none()
+    let next=Transfer {}
+    assert next.start(mut c,pending_file(FILE_SIZE),"other",7,8,true)
+    let .Some(create)=c.take() else {assert false;return}
+    assert create.operation=="attachment-upload-create"
+    assert std.json.Cursor.new(create.body).field("threadId")?.as_str()?=="draft-${next.thread}"
+    assert c.accept(create,503,"{}","")
+    next.update(mut c)
+    assert next.phase==.Failed && c.upload_expiry==0
+    assert next.start(mut c,pending_file(FILE_SIZE),"other",7,8,true)
+    let .Some(discover)=c.take() else {assert false;return}
+    assert discover.operation=="environment"
+}
+
+test "parallel batches have four slots, permit out of order completion and bound busy backoff" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let t=Transfer {}
+    c.advance(1)
+    assert provide {std.sys.Host} {with_file(mut c,mut t,"[1,2]",999)?}
+    assert t.support.parallel==4
+    let requests:Vec<protocol.Request> = []
+    for i in 0..4 {
+        let .Some(req)=c.take() else {assert false;return}
+        let .Some(part)=req.upload else {assert false;return}
+        assert part.offset==i*protocol.CHUNK_BYTES
+        requests.push(move req)
+    }
+    assert c.take().is_none()
+    assert c.accept(requests[2],429,r#"{"code":"attachment_upload_busy"}"#,"")
+    t.update(mut c)
+    assert t.deadline()==51 && c.take().is_none()
+    c.advance(50)
+    t.update(mut c)
+    assert c.take().is_none()
+    c.advance(51)
+    t.update(mut c)
+    let .Some(retry)=c.take() else {assert false;return}
+    assert retry.path==requests[2].path && t.deadline()==0
+    for i in [3u64,1] {
+        assert c.accept(requests[i],200,r#"{"received":4194304}"#,"")
+        t.update(mut c)
+        let .Some(extra)=c.take() else {assert false;return}
+        requests.push(move extra)
+    }
+    assert requests[5].path.ends_with("offset=20971520")
+    assert c.accept(retry,200,r#"{"received":12582912}"#,"")
+    t.update(mut c)
+    assert c.accept(requests[4],200,r#"{"received":20971521,"path":"/done"}"#,"")
+    t.update(mut c)
+    assert t.phase==.Ready && t.uploaded.len()==1 && t.stop==[5u32]
+    assert c.accept(requests[5],0,"","") && c.accept(requests[0],0,"","")
+    assert c.take().is_none() && c.jobs.is_empty() && c.retained==0
+}
+
+test "cancel before late create, mismatch, early path, missing final path and oversized replies fail closed" {
+    for mode in 0..5 {
+        let c=provide {std.sys.Host} {selection_connection()?}
+        let t=Transfer {}
+        if mode==0 {
+            assert t.start(mut c,pending_file(FILE_SIZE),"thread",1,2,false)
+            let .Some(env)=c.take() else {assert false;return}
+            let raw=provide {std.sys.Host} {file_environment("[2]",1)?}
+            assert c.accept(env,200,raw,"")
+            t.update(mut c)
+            let .Some(create)=c.take() else {assert false;return}
+            t.cancel(mut c)
+            assert t.phase==.Releasing
+            assert c.accept(create,200,r#"{"uploadId":"session","chunkBytes":4194304}"#,"")
+            t.update(mut c)
+            assert t.phase==.Idle
+        } else {
+            assert provide {std.sys.Host} {with_file(mut c,mut t,"[1]",1)?}
+            for i in 0..6 {
+                let .Some(req)=c.take() else {assert false;return}
+                let n=std.num.min((i+1)*protocol.CHUNK_BYTES,FILE_SIZE)
+                let wire=match mode {
+                    1=>"{\"received\":100}"
+                    2=>"{\"received\":$n,\"path\":\"/early\"}"
+                    3=>"{\"received\":$n}"
+                    _=>"{\"received\":2147483648}"
+                }
+                assert c.accept(req,200,wire,"")
+                t.update(mut c)
+                if t.phase==.Failed {break}
+            }
+            assert t.phase==.Failed && t.uploaded.is_empty()
+        }
+        let .Some(cancel)=c.take() else {assert false;return}
+        assert cancel.path=="/api/files/attachment-uploads/session/cancel" && cancel.body.is_empty()
+        assert c.accept(cancel,200,r#"{"ok":true}"#,"") && c.jobs.is_empty() && c.take().is_none()
+    }
+}
+
+test "missing chunk capability is never cached, changes of host never inherit the file grant" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let t=Transfer {}
+    let data=provide {std.sys.Host} {read_case("environment")?}
+    for _i in 0..2 {
+        assert t.start(mut c,pending_file(FILE_SIZE),"current",1,2,false)
+        let .Some(req)=c.take() else {assert false;return}
+        assert req.operation=="environment" && c.accept(req,200,data,"")
+        t.update(mut c)
+        assert t.phase==.Failed && c.upload_expiry==0 && c.take().is_none()
+    }
+    assert t.start(mut c,pending_file(1024),"current",1,2,false)
+    c.disconnect()
+    t.update(mut c)
+    assert t.phase==.Failed && t.uploaded.is_empty() && c.take().is_none()
+    assert !LocalFile {handle:1,name:"empty",size:0}.valid()
+    assert !LocalFile {handle:2,name:"path/to/file",size:5}.valid()
+    assert !LocalFile {handle:3,name:"huge",size:protocol.MAX_UPLOAD+1}.valid()
+}
+
+test "the CLI upload capability refresh accepts its own host mode only without amending the negotiated grant" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let input=provide {std.sys.Host} {file_environment("[1,2]",4)?}
+    let cli=input.replace("\"hostMode\": \"desktop\"","\"hostMode\": \"cli\"")
+    assert cli!=input
+    let .Some(graph)=c.contract else {assert false;return}
+    let strict:Option<str> = try graph.project("route.environment.response",cli)
+    assert strict.is_none()
+    let fresh=protocol.environment(graph.upload_environment(cli)?)?
+    assert fresh.id==c.host_id && fresh.uploads.parallel==4 && fresh.mode.is_empty()
+    let future:Option<str> = try graph.upload_environment(cli.replace("\"cli\"","\"unknown\""))
+    let invalid:Option<str> = try graph.upload_environment(cli.replace("\"chunkBytes\":4194304","\"chunkBytes\":0"))
+    assert future.is_none() && invalid.is_none()
+    c.scopes=2
+    let batch=Transfer {}
+    assert batch.start(mut c,pending_file(FILE_SIZE),"thread",1,2,false)
+    let .Some(env)=c.take() else {assert false;return}
+    assert c.accept(env,200,cli,"")
+    batch.update(mut c)
+    assert batch.phase==.Create && c.scopes==2 && c.descriptor is .Some(host) && host.mode=="desktop"
+}
+
+test "a cancellation before or during a bearer rotation cannot replay bytes or create a fresh upload" {
+    for large in [false,true] {
+        for late in [false,true] {
+            let c=provide {std.sys.Host} {selection_connection()?}
+            c.grant.refresh="refresh"
+            let t=Transfer {}
+            assert t.start(mut c,pending_file(if large {FILE_SIZE} else {1024u64}),"chosen",2,3,false)
+            if large {
+                let .Some(env)=c.take() else {assert false;return}
+                let wire=provide {std.sys.Host} {file_environment("[2]",4)?}
+                assert c.accept(env,200,wire,"")
+                t.update(mut c)
+            }
+            let .Some(req)=c.take() else {assert false;return}
+            assert req.operation==if large {"attachment-upload-create"} else {"attachment-upload"}
+            if !late {t.cancel(mut c)}
+            assert c.accept(req,401,"{}","")
+            if late {
+                let .Some(auth)=c.take() else {assert false;return}
+                assert auth.operation=="token-exchange"
+                t.cancel(mut c)
+                assert c.accept(auth,200,r#"{"tokenType":"Bearer","accessToken":"new","expiresAt":"soon","scopes":["session:operate","session:read"]}"#,"")
+            }
+            t.update(mut c)
+            assert c.take().is_none() && c.jobs.is_empty() && c.retained==0 && t.phase==.Idle
+        }
+    }
+}
+
+test "parallel authorization errors rotate once and retry only their original ranges with a fresh grant" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.grant.refresh="refresh"
+    let t=Transfer {}
+    assert provide {std.sys.Host} {with_file(mut c,mut t,"[2]",4)?}
+    let first:Vec<protocol.Request> = []
+    for i in 0..4 {
+        let .Some(req)=c.take() else {assert false;return}
+        first.push(move req)
+    }
+    for i in [3u64,1,0,2] {
+        assert c.accept(first[i],401,"{}","")
+        t.update(mut c)
+        if i!=2 {assert c.take().is_none()}
+    }
+    let .Some(rotate)=c.take() else {assert false;return}
+    assert rotate.operation=="token-exchange" && c.take().is_none()
+    assert c.accept(rotate,200,r#"{"tokenType":"Bearer","accessToken":"fresh","refreshToken":"next","expiresAt":"soon","scopes":["session:operate","session:read"]}"#,"")
+    t.update(mut c)
+    let retried:Vec<protocol.Request> = []
+    for i in 0..4 {
+        let .Some(req)=c.take() else {assert false;return}
+        assert req.operation=="attachment-upload-chunk" && req.bearer=="fresh"
+        let .Some(part)=req.upload else {assert false;return}
+        let before=first[part.offset/protocol.CHUNK_BYTES]
+        assert req.serial!=before.serial && req.path==before.path && req.body.is_empty()
+        assert !(retried.any {entry=>entry.path==req.path})
+        retried.push(move req)
+    }
+    assert c.take().is_none()
+    for req in retried {
+        assert c.accept(req,401,"{}","")
+        t.update(mut c)
+    }
+    let .Some(cancel)=c.take() else {assert false;return}
+    assert cancel.operation=="attachment-upload-cancel" && t.phase==.Failed
+    assert c.accept(cancel,200,"{}","") && c.take().is_none() && c.jobs.is_empty()
+}
+
+test "socket loss retires already handed out bytes and retracts unsent chunks before recovering" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let t=Transfer {}
+    assert provide {std.sys.Host} {with_file(mut c,mut t,"[2]",4)?}
+    let .Some(issued)=c.take() else {assert false;return}
+    c.reconnect(false)?
+    t.update(mut c)
+    assert t.stop==[5u32] && t.phase==.Failed
+    assert c.accept(issued,0,"","")
+    let .Some(cancel)=c.take() else {assert false;return}
+    assert cancel.operation=="attachment-upload-cancel"
+    assert c.accept(cancel,200,"{}","")
+    let .Some(reconnect)=c.take() else {assert false;return}
+    assert reconnect.operation=="websocket-ticket" && c.jobs.is_empty() && reconnect.epoch>issued.epoch
+}
+
+test "the real nested busy response retries a parallel range and never retries a different host error" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.advance(1000)
+    let t=Transfer {}
+    assert provide {std.sys.Host} {with_file(mut c,mut t,"[2]",2)?}
+    let .Some(first)=c.take() else {assert false;return}
+    let .Some(next)=c.take() else {assert false;return}
+    let busy=r#"{"error":{"code":"attachment_upload_busy","message":"The upload is busy."}}"#
+    assert c.accept(first,429,busy,"")
+    t.update(mut c)
+    assert t.deadline()==1050 && c.take().is_none()
+    c.advance(1050)
+    t.update(mut c)
+    let .Some(retry)=c.take() else {assert false;return}
+    assert retry.operation=="attachment-upload-chunk" && retry.path==first.path
+    let wrong=r#"{"code":"attachment_upload_busy","error":{"code":"too_many_requests","message":"Other limit."}}"#
+    assert c.accept(next,429,wrong,"")
+    t.update(mut c)
+    assert t.phase==.Failed && t.deadline()==0
+    assert c.accept(retry,0,"","")
+    let .Some(cancel)=c.take() else {assert false;return}
+    assert cancel.operation=="attachment-upload-cancel"
+    assert c.accept(cancel,200,"{}","")
+    assert c.jobs.is_empty() && c.take().is_none()
+}

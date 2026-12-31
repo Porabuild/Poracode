@@ -1,0 +1,367 @@
+namespace ui_app
+
+pub enum CrewPageAction {
+    NewMenuToggle
+    NewMenuClose
+    NewFromTemplate { id: str }
+    Edit { id: str }
+    Duplicate { id: str }
+    DeleteAsk { id: str }
+    DeleteCancel
+    DeleteConfirm
+    EditorClose
+    EditorName { value: str }
+    EditorPolicy { value: str }
+    EditorLeadModelOpen
+    EditorLeadModelPick { agent_kind: str, model: str, runtime_variant: str, intent: str }
+    EditorLeadEffortOpen
+    EditorLeadEffortPick { value: str }
+    EditorLeadFastToggle { value: bool }
+    EditorInfoToggle
+    EditorSave
+    EditorRoleToggle { role_id: str }
+    EditorRoleLabel { role_id: str, value: str }
+    EditorRoleBrief { role_id: str, value: str }
+    EditorRoleNoEdits { role_id: str, value: bool }
+    EditorRoleParallel { role_id: str, value: u64 }
+    EditorRoleRemove { role_id: str }
+    EditorRoleTemplateMenu { role_id: str }
+    EditorRoleTemplateClose
+    EditorRoleApplyTemplate { role_id: str, template_id: str }
+    EditorRoleModelOpen { role_id: str }
+    EditorRoleModelPick { role_id: str, agent_kind: str, model: str, runtime_variant: str, intent: str }
+    EditorRoleEffortOpen { role_id: str }
+    EditorRoleEffortPick { role_id: str, value: str }
+    EditorRoleFastToggle { role_id: str, value: bool }
+    EditorParallelOpen { role_id: str }
+    EditorParallelPick { role_id: str, value: u64 }
+    EditorAddRoleOpen
+    EditorAddRolePick { agent_kind: str, model: str, runtime_variant: str, intent: str }
+    EditorFallbackAdd { role_id: str }
+    EditorFallbackRemove { role_id: str, index: u64 }
+    EditorFallbackOpen { role_id: str, index: u64 }
+    EditorFallbackPick { role_id: str, index: u64, agent_kind: str, model: str, runtime_variant: str, intent: str }
+    EditorPickerClose
+    OpenRouting
+    CloseRouting
+    RoutingFilterOpen
+    RoutingFilterClose
+    RoutingFilterQuery { value: str }
+    RoutingToggleProvider { kind: str, checked: bool }
+    RoutingToggleModel { kind: str, model: str, checked: bool }
+    RoutingHideAll
+    RoutingShowAll
+    RoutingRemoveOverride { index: u64 }
+    RoutingGuideChange { change: ui.FieldChange }
+    RoutingGuideCommit
+    RoutingTagToggle { index: u64 }
+    RoutingTagClose
+    RoutingTagDraft { value: str }
+    RoutingTagRemove { index: u64, tag: str }
+    RoutingTagAdd { index: u64 }
+    RoutingMemoryRemove { index: u64 }
+}
+
+pub struct CrewPage {
+    pub trigger:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+    pub templates:Vec<protocol.CrewPolicyCrewTemplateDescriptor>=[]
+    tip:CrewMenuTip=CrewMenuTip {}
+    pub state: state.CrewPageState = state.CrewPageState.new()
+    pub routing: state.CrewRoutingState = state.CrewRoutingState.new()
+    pub routing_filter_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub guide_doc: poraui.TextAreaState = poraui.TextAreaState.new("")
+    pub guide_rev: u64 = 0
+    pub relaunch: state.CrewSessionRelaunchTracker = state.CrewSessionRelaunchTracker {}
+    pub saved_lead: state.SavedCrewLeadTracker = state.SavedCrewLeadTracker {}
+}
+
+pub fn Model.crew_session_relaunch_check(mut s: Model, input: state.CrewSessionRelaunchInput) -> state.CrewSessionRelaunchOutcome {
+    s.crew_page.relaunch.step(input, .Some(s.catalog.clone()))
+}
+
+pub fn Model.crew_reconcile_saved_lead(
+    mut s: Model,
+    input: state.SavedCrewLeadSyncInput,
+    mut latch: state.SavedCrewLeadLatch,
+) -> Option<state.SavedCrewLeadOutcome> {
+    s.crew_page.saved_lead.reconcile(input, mut latch)
+}
+
+pub fn crew_page_local_owner(s: Model) -> bool {
+    s.managed && !appearance_remote(s)
+}
+
+pub fn crew_page_now(s: Model) -> u64 {
+    if s.connection.wall_ms > 0 { s.connection.wall_ms.to_u64() } else { 1u64 }
+}
+
+pub fn Model.sync_routing_guide(mut s: Model) {
+    let rev = s.crew_page.routing.guide_revision
+    if s.crew_page.guide_rev == rev { return }
+    s.crew_page.guide_rev = rev
+    s.crew_page.guide_doc = poraui.TextAreaState.new(s.crew_page.routing.guide.clone())
+}
+
+pub fn Model.crew_page_enter(mut s: Model) {
+    s.crew_page.state.activate(mut s.connection, appearance_remote(s))
+}
+
+pub fn Model.crew_page_leave(mut s: Model) {
+    if s.crew_page.routing.open_modal {s.close_crew_page_routing()}
+    s.crew_page.templates.clear()
+    s.crew_page.tip=CrewMenuTip {serial:s.crew_page.tip.serial+1}
+    s.crew_page.state.leave(mut s.connection)
+}
+
+pub fn Model.update_crew_page(mut s: Model) {
+    let mounted = s.page == .Settings && s.directory.active == "crews" && !s.directory.suspended
+    if mounted {
+        s.crew_page.state.update(mut s.connection, appearance_remote(s))
+    } else if s.crew_page.state.active {
+        s.crew_page.state.leave(mut s.connection)
+    }
+}
+
+pub fn Model.open_crew_page_routing(mut s: Model) {
+    s.crew_page.routing.activate(mut s.connection, crew_page_local_owner(s))
+    s.sync_routing_guide()
+}
+
+pub fn Model.close_crew_page_routing(mut s: Model) {
+    s.crew_page.routing.deactivate(mut s.connection)
+    s.crew_page.guide_rev = 0
+    s.crew_page.guide_doc = poraui.TextAreaState.new("")
+}
+
+pub fn Model.update_crew_page_routing(mut s: Model) {
+    if !s.crew_page.routing.active { return }
+    let presented=s.crew_page.routing.open_modal && s.page==.Settings && s.directory.active=="crews" &&
+        !s.directory.suspended
+    if !presented && !s.server_page.crossagent_modal {s.close_crew_page_routing();return}
+    let owner = crew_page_local_owner(s)
+    s.crew_page.routing.update(mut s.connection, owner)
+    s.sync_routing_guide()
+}
+
+pub fn Model.crew_page_action(mut s: Model, action: CrewPageAction) {
+    let now = crew_page_now(s)
+    match action {
+        .NewMenuToggle => {
+            if s.crew_page.state.new_menu_open {
+                s.crew_page.state.close_new_menu()
+            } else if s.crew_page.state.can_add(s.connection) {
+                s.crew_page.state.close_picker()
+                s.crew_page.templates=state.crew_policy_ready_crew_templates(s.catalog)
+                s.crew_page.tip=CrewMenuTip {serial:s.crew_page.tip.serial+1}
+                s.crew_page.state.new_menu_open = true
+            }
+        }
+        .NewMenuClose => s.crew_page.state.close_new_menu()
+        .NewFromTemplate { id } => {
+            s.crew_page.state.close_new_menu()
+            let _ = s.crew_page.state.open_template(s.connection, id.clone(), s.catalog, now)
+        }
+        .Edit { id } => {
+            s.crew_page.state.new_menu_open = false
+            let _ = s.crew_page.state.open_edit(id.clone())
+        }
+        .Duplicate { id } => {
+            s.crew_page.state.new_menu_open = false
+            let _ = s.crew_page.state.duplicate(s.connection, id.clone(), now)
+        }
+        .DeleteAsk { id } => {
+            s.crew_page.state.new_menu_open = false
+            let _ = s.crew_page.state.ask_delete(id.clone())
+        }
+        .DeleteCancel => s.crew_page.state.cancel_delete()
+        .DeleteConfirm => {
+            let _ = s.crew_page.state.confirm_delete(mut s.connection)
+        }
+        .EditorClose => {
+            if !s.crew_page.state.picker.is_empty() || !s.crew_page.state.template_role_id.is_empty() {
+                s.crew_page.state.close_picker()
+            } else {
+                let _ = s.crew_page.state.close_editor(mut s.connection)
+            }
+        }
+        .EditorName { value } => s.crew_page.state.editor_set_name(value.clone())
+        .EditorPolicy { value } => s.crew_page.state.editor_set_policy(value.clone())
+        .EditorInfoToggle => s.crew_page.state.editor_toggle_info()
+        .EditorSave => {
+            let _ = s.crew_page.state.save(mut s.connection, now)
+        }
+        .EditorRoleToggle { role_id } => s.crew_page.state.editor_toggle_role_details(role_id.clone())
+        .EditorRoleLabel { role_id, value } => s.crew_page.state.editor_role_label(role_id.clone(), value.clone())
+        .EditorRoleBrief { role_id, value } => s.crew_page.state.editor_role_brief(role_id.clone(), value.clone())
+        .EditorRoleNoEdits { role_id, value } => s.crew_page.state.editor_role_no_edits(role_id.clone(), value)
+        .EditorRoleParallel { role_id, value } => s.crew_page.state.editor_role_parallel(role_id.clone(), value)
+        .EditorRoleRemove { role_id } => s.crew_page.state.editor_role_detach(role_id.clone())
+        .EditorRoleTemplateMenu { role_id } => {
+            if s.crew_page.state.template_role_id == role_id.clone() {
+                s.crew_page.state.template_role_id = ""
+            } else {
+                s.crew_page.state.picker = ""
+                s.crew_page.state.template_role_id = role_id.clone()
+            }
+        }
+        .EditorRoleTemplateClose => s.crew_page.state.template_role_id = ""
+        .EditorRoleApplyTemplate { role_id, template_id } => {
+            let templates = state.crew_policy_ready_role_templates(s.catalog)
+            let .Some(index) = templates.find_index { candidate => candidate.id == template_id.clone() } else { return }
+            let template = templates[index].clone()
+            let applied = s.crew_page.state.editor_role_apply_template(role_id.clone(), template)
+            s.crew_page.state.template_role_id = ""
+            let _ = applied
+        }
+        .EditorLeadModelOpen => {
+            if s.crew_page.state.editor is .Some(_) {
+                s.crew_page.state.template_role_id = ""
+                s.crew_page.state.picker = "lead"
+                s.crew_page.state.picker_role_id = ""
+                s.crew_page.state.picker_fallback_index = 0
+            }
+        }
+        .EditorLeadModelPick { agent_kind, model, runtime_variant, intent } => {
+            if s.crew_page.state.picker != "lead" { return }
+            let pick = if intent == "family" { state.CrewPickIntent.Family } else { state.CrewPickIntent.Exact }
+            let _ = s.crew_page.state.editor_lead_pick_model(s.connection, agent_kind.clone(), model.clone(), runtime_variant.clone(), pick)
+        }
+        .EditorLeadEffortOpen => {
+            if s.crew_page.state.editor is .Some(_) {
+                s.crew_page.state.template_role_id = ""
+                s.crew_page.state.picker = "effort-lead"
+                s.crew_page.state.picker_role_id = ""
+                s.crew_page.state.picker_fallback_index = 0
+            }
+        }
+        .EditorLeadEffortPick { value } => {
+            let edit = state.CrewPolicyMemberEdit { kind: "effort", value: value.clone() }
+            let _ = s.crew_page.state.editor_lead_edit_axis(s.connection, edit)
+        }
+        .EditorLeadFastToggle { value } => {
+            let edit = state.CrewPolicyMemberEdit { kind: "fast", fast_value: value, value: "" }
+            let _ = s.crew_page.state.editor_lead_edit_axis(s.connection, edit)
+        }
+        .EditorRoleModelOpen { role_id } => {
+            if s.crew_page.state.editor is .Some(_) {
+                s.crew_page.state.template_role_id = ""
+                s.crew_page.state.picker = "role-model"
+                s.crew_page.state.picker_role_id = role_id.clone()
+                s.crew_page.state.picker_fallback_index = 0
+            }
+        }
+        .EditorRoleModelPick { role_id, agent_kind, model, runtime_variant, intent } => {
+            if s.crew_page.state.picker != "role-model" { return }
+            let pick = if intent == "family" { state.CrewPickIntent.Family } else { state.CrewPickIntent.Exact }
+            let _ = s.crew_page.state.editor_role_pick_model(s.connection, state.CrewPageRolePick { role_id: role_id.clone(), agent_kind: agent_kind.clone(), model: model.clone(), runtime_variant: runtime_variant.clone() }, pick)
+        }
+        .EditorRoleEffortOpen { role_id } => {
+            if s.crew_page.state.editor is .Some(_) {
+                s.crew_page.state.template_role_id = ""
+                s.crew_page.state.picker = "effort-role"
+                s.crew_page.state.picker_role_id = role_id.clone()
+                s.crew_page.state.picker_fallback_index = 0
+            }
+        }
+        .EditorRoleEffortPick { role_id, value } => {
+            let edit = state.CrewPolicyMemberEdit { kind: "effort", value: value.clone() }
+            let _ = s.crew_page.state.editor_role_edit_axis(s.connection, role_id.clone(), edit)
+            s.crew_page.state.close_picker()
+        }
+        .EditorRoleFastToggle { role_id, value } => {
+            let edit = state.CrewPolicyMemberEdit { kind: "fast", fast_value: value, value: "" }
+            let _ = s.crew_page.state.editor_role_edit_axis(s.connection, role_id.clone(), edit)
+        }
+        .EditorParallelOpen { role_id } => {
+            if s.crew_page.state.editor is .Some(_) {
+                s.crew_page.state.template_role_id = ""
+                s.crew_page.state.picker = "parallel"
+                s.crew_page.state.picker_role_id = role_id.clone()
+                s.crew_page.state.picker_fallback_index = 0
+            }
+        }
+        .EditorParallelPick { role_id, value } => {
+            if s.crew_page.state.picker == "parallel" {
+                s.crew_page.state.editor_role_parallel(role_id.clone(), value)
+                s.crew_page.state.close_picker()
+            }
+        }
+        .EditorAddRoleOpen => {
+            if s.crew_page.state.editor is .Some(_) {
+                s.crew_page.state.template_role_id = ""
+                s.crew_page.state.picker = "add-role"
+                s.crew_page.state.picker_role_id = ""
+                s.crew_page.state.picker_fallback_index = 0
+            }
+        }
+        .EditorAddRolePick { agent_kind, model, runtime_variant, intent } => {
+            if s.crew_page.state.picker != "add-role" { return }
+            let pick = if intent == "family" { state.CrewPickIntent.Family } else { state.CrewPickIntent.Exact }
+            let templates = state.crew_policy_ready_role_templates(s.catalog)
+            let _ = s.crew_page.state.editor_role_add(s.connection, templates, agent_kind.clone(), model.clone(), runtime_variant.clone(), pick)
+        }
+        .EditorFallbackAdd { role_id } => {
+            let _ = s.crew_page.state.editor_fallback_add(s.connection, role_id.clone())
+        }
+        .EditorFallbackRemove { role_id, index } => s.crew_page.state.editor_fallback_remove(role_id.clone(), index)
+        .EditorFallbackOpen { role_id, index } => {
+            if s.crew_page.state.editor is .Some(_) {
+                s.crew_page.state.template_role_id = ""
+                s.crew_page.state.picker = "fallback"
+                s.crew_page.state.picker_role_id = role_id.clone()
+                s.crew_page.state.picker_fallback_index = index
+            }
+        }
+        .EditorFallbackPick { role_id, index, agent_kind, model, runtime_variant, intent } => {
+            if s.crew_page.state.picker != "fallback" { return }
+            let pick = if intent == "family" { state.CrewPickIntent.Family } else { state.CrewPickIntent.Exact }
+            let _ = s.crew_page.state.editor_fallback_select(s.connection, role_id.clone(), index, agent_kind.clone(), model.clone(), runtime_variant.clone(), pick)
+        }
+        .EditorPickerClose => s.crew_page.state.close_picker()
+        .OpenRouting => {
+            s.crew_page.routing.open_modal = true
+            s.crew_page.routing.activate(mut s.connection, crew_page_local_owner(s))
+            s.sync_routing_guide()
+        }
+        .CloseRouting => s.close_crew_page_routing()
+        .RoutingFilterOpen => {
+            if s.crew_page.routing.active {
+                let next = !s.crew_page.routing.filter_open
+                s.crew_page.routing.set_filter_open(next)
+            }
+        }
+        .RoutingFilterClose => s.crew_page.routing.set_filter_open(false)
+        .RoutingFilterQuery { value } => s.crew_page.routing.set_filter_query(value.clone())
+        .RoutingToggleProvider { kind, checked } => {
+            let _ = s.crew_page.routing.toggle_provider(mut s.connection, kind.clone(), checked)
+        }
+        .RoutingToggleModel { kind, model, checked } => {
+            let _ = s.crew_page.routing.toggle_model(mut s.connection, kind.clone(), model.clone(), checked)
+        }
+        .RoutingHideAll => {
+            let _ = s.crew_page.routing.set_all_hidden(mut s.connection, true)
+        }
+        .RoutingShowAll => {
+            let _ = s.crew_page.routing.set_all_hidden(mut s.connection, false)
+        }
+        .RoutingRemoveOverride { index } => {
+            let _ = s.crew_page.routing.remove_override(mut s.connection, index)
+        }
+        .RoutingGuideChange { change } => {let _=s.guide_text(change)}
+        .RoutingGuideCommit => {
+            let _ = s.crew_page.routing.commit_guide(mut s.connection)
+        }
+        .RoutingTagToggle { index } => s.crew_page.routing.toggle_tag_editor(index)
+        .RoutingTagClose => s.crew_page.routing.close_tag_editor()
+        .RoutingTagDraft { value } => s.crew_page.routing.set_tag_draft(value)
+        .RoutingTagRemove { index, tag } => {
+            let _ = s.crew_page.routing.remove_memory_tag(mut s.connection, index, tag.clone())
+        }
+        .RoutingTagAdd { index } => {
+            let _ = s.crew_page.routing.add_memory_tag(mut s.connection, index)
+        }
+        .RoutingMemoryRemove { index } => {
+            let _ = s.crew_page.routing.remove_memory(mut s.connection, index)
+        }
+    }
+}

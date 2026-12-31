@@ -1,0 +1,217 @@
+/// Guarded unit tests for edit context-menu owner fencing, mutual exclusion,
+/// capability overrides, and non-DOM effect routing inside `ui_app`.
+namespace ui_app
+
+priv const EM_CAPS: str = r#"{"conversationSnapshots":{"versions":[1]}}"#
+
+priv const EM_AGENT_JSON: str = r#"{"kind":"agent-a","installed":true,"label":"Agent A","capabilities":{"presentationMode":"gui","modes":["agent"],"models":[{"id":"fast-1","label":"Fast 1"}],"efforts":["low"]}}"#
+
+priv fn em_test_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.connection.scopes = protocol.ALL_SCOPES
+    if m.connection.descriptor is .Some(host) {
+        let next = host.clone()
+        next.capabilities_raw = EM_CAPS
+        m.connection.descriptor = .Some(move next)
+    }
+    m.connection.providers = [state.agent(std.json.Cursor.new(EM_AGENT_JSON))?]
+    m.connection.refresh_picker()?
+    m.connection.workspace.threads[0].provider = "agent-a"
+    m.connection.workspace.threads[0].presentation = "gui"
+    m.connection.workspace.threads[0].config = r#"{"model":"fast-1","mode":"agent"}"#
+    m.page = .Conversation
+    m.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
+    m.composer.switch("thread:thread-fixture-001")
+    m.composer.current.selection = state.Selection { provider: "agent-a", presentation: "gui", model: "fast-1", mode: "agent" }
+    m.reconcile()
+    move m
+}
+
+priv fn em_input_quote(thread_id: str, text: str) -> protocol.EditContextInput {
+    protocol.EditContextInput {
+        x: 24.0,
+        y: 32.0,
+        thread_pane_id: thread_id.clone(),
+        selection: protocol.EditSelectionSnapshot {
+            present: true,
+            range_count: true,
+            collapsed: false,
+            text: text.clone(),
+            has_anchor: true,
+            has_focus: true,
+            anchor_inside_thread: true,
+            focus_inside_thread: true,
+        },
+        capabilities: protocol.EditClientCapabilities {
+            has_bridge: true,
+            native_shell: true,
+            bridge_show_emoji_panel: true,
+            native_browser_web_contents: true,
+        },
+    }
+}
+
+priv fn em_input_link(raw_href: str) -> protocol.EditContextInput {
+    protocol.EditContextInput {
+        x: 16.0,
+        y: 20.0,
+        link: .Some(protocol.EditLinkSnapshot { raw_href: raw_href.clone(), resolved_href: "" }),
+        capabilities: protocol.EditClientCapabilities {
+            has_bridge: true,
+            native_shell: true,
+            native_browser_web_contents: true,
+        },
+    }
+}
+
+test "edit menu binds owner, rejects invalid owner, and fences stale epoch" {
+    let m = provide { std.sys.Host } { em_test_model(.Desktop)? }
+    m.connection.epoch = 0
+    assert !m.open_edit_menu(em_input_link("https://example.com/a"))
+    assert !m.edit_menu_open()
+
+    m.connection.epoch = 7
+    assert m.open_edit_menu(em_input_link("https://example.com/a"))
+    assert m.edit_menu_open()
+    let .Some(req) = m.edit_menu.view().request else { assert false; return }
+    assert !req.capabilities.bridge_show_emoji_panel
+    assert !req.capabilities.native_browser_web_contents
+
+    m.connection.epoch = 8
+    assert !m.edit_menu_open()
+    let cmds = ui.Cmds.new<Msg>()
+    assert !m.edit_menu_run(protocol.EDIT_ACTION_COPY_LINK, mut cmds)
+}
+
+test "edit menu and entity context menu are mutually exclusive" {
+    let m = provide { std.sys.Host } { em_test_model(.Desktop)? }
+    let tid = m.connection.workspace.threads[0].id.clone()
+    assert m.open_context_menu(.Thread { id: tid }, ui.Rect.zero(), ui.Id.none()).is_some()
+    assert m.context_menu_open()
+    assert !m.edit_menu_open()
+
+    assert m.open_edit_menu(em_input_link("https://example.com/b"))
+    assert m.edit_menu_open()
+    assert !m.context_menu_open()
+
+    let tid2 = m.connection.workspace.threads[0].id.clone()
+    assert m.open_context_menu(.Thread { id: tid2 }, ui.Rect.zero(), ui.Id.none()).is_some()
+    assert m.context_menu_open()
+    assert !m.edit_menu_open()
+}
+
+test "edit menu routes EnqueueComposer, WriteClipboard, OpenInSystemBrowser, AddSelectionToSideChat, and ToastDanger" {
+    let m = provide { std.sys.Host } { em_test_model(.Desktop)? }
+    let tid = m.connection.timeline.thread.clone()
+    let cmds = ui.Cmds.new<Msg>()
+
+    assert m.open_edit_menu(em_input_quote(tid, "Quoted snippet"))
+    assert m.edit_menu_run(protocol.EDIT_ACTION_ADD_TO_CHAT, mut cmds)
+    assert m.composer.inbox.contains(tid)
+
+    assert m.open_edit_menu(em_input_link("https://Example.COM:443/docs/../guide"))
+    assert m.edit_menu_run(protocol.EDIT_ACTION_COPY_LINK, mut cmds)
+    assert m.selection.source == "https://example.com/guide"
+
+    assert m.open_edit_menu(em_input_link("https://example.com/open"))
+    assert m.edit_menu_run(protocol.EDIT_ACTION_OPEN_IN_SYSTEM_BROWSER, mut cmds)
+    let saw_open = false
+    for effect in m.edit_menu.view().effects {
+        if effect is .OpenInSystemBrowser { url, method, .. } {
+            assert url == "https://example.com/open" && method == "openExternalNative"
+            saw_open = true
+        }
+    }
+    assert saw_open
+
+    assert m.open_edit_menu(em_input_quote(tid, "Side chat quote"))
+    assert m.edit_menu_run(protocol.EDIT_ACTION_ADD_TO_SIDE_CHAT, mut cmds)
+    assert m.side_chat_has_entry() || !m.command_feedback.is_empty()
+
+    {
+        let sess = m.edit_menu.view_of_mut()
+        state.edit_actions_push_danger(mut sess[0], "Link failed")
+    }
+    m.edit_menu_route_effects(mut cmds)
+    assert m.command_feedback == "Link failed"
+}
+
+test "edit menu steps focus across enabled items and guards shortcuts, can_edit and mobile Back" {
+    let items: Vec<state.EditActionsMenuItem> = [
+        state.EditActionsMenuItem { id: "first", enabled: false },
+        state.EditActionsMenuItem { id: "second", enabled: true },
+        state.EditActionsMenuItem { id: "sep", separator: true },
+        state.EditActionsMenuItem { id: "third", enabled: true }
+    ]
+    assert edit_menu_step(items, .None, .First) == .Some("second")
+    assert edit_menu_step(items, .None, .Last) == .Some("third")
+    assert edit_menu_step(items, .Some(1u64), .Next) == .Some("third")
+    assert edit_menu_step(items, .Some(3u64), .Next) == .Some("second")
+    assert edit_menu_step(items, .Some(1u64), .Previous) == .Some("third")
+
+    let m = provide { std.sys.Host } { em_test_model(.Desktop)? }
+    assert m.can_edit()
+    assert m.open_edit_menu(em_input_link("https://example.com/nav"))
+    assert m.edit_menu_first_focus().is_some()
+    assert !m.can_edit()
+    assert m.key_action("meta+k", ui.Id.none(), false).is_none()
+    let stack = state.mobile_back_stack_new()
+    m.mobile_dismissals(mut stack)
+    assert stack.entries.any { e => e.id == "edit-menu" }
+    m.dismiss_mobile_layer("edit-menu")
+    assert !m.edit_menu_open() && m.can_edit()
+
+    // pr-flow-link guards can_edit, shortcuts and mobile Back (no-op while submitting).
+    {
+        let pf = m.pr_flow.view_of_mut()
+        pf[0].link.open = true
+        pf[0].link.submitting = true
+    }
+    assert !m.can_edit() && m.key_action("meta+k", ui.Id.none(), false).is_none()
+    let link_stack = state.mobile_back_stack_new()
+    m.mobile_dismissals(mut link_stack)
+    assert link_stack.entries.any { e => e.id == "pr-flow-link" }
+    m.dismiss_mobile_layer("pr-flow-link")
+    assert m.pr_flow.view().link.open
+    {
+        let pf = m.pr_flow.view_of_mut()
+        pf[0].link.submitting = false
+    }
+    m.dismiss_mobile_layer("pr-flow-link")
+    assert !m.pr_flow.view().link.open
+
+    // thread-transfer guards can_edit, shortcuts and mobile Back (no-op while busy).
+    {
+        let tt = m.thread_transfer.view_of_mut()
+        tt[0].open = true
+        tt[0].move_state.stage = .Uploading
+    }
+    assert !m.can_edit() && m.key_action("meta+k", ui.Id.none(), false).is_none()
+    let tt_stack = state.mobile_back_stack_new()
+    m.mobile_dismissals(mut tt_stack)
+    assert tt_stack.entries.any { e => e.id == "thread-transfer" }
+    m.dismiss_mobile_layer("thread-transfer")
+    assert m.thread_transfer.view().open
+    {
+        let tt = m.thread_transfer.view_of_mut()
+        tt[0].move_state.stage = .Idle
+    }
+    m.dismiss_mobile_layer("thread-transfer")
+    assert !m.thread_transfer.view().open
+
+    // session-import-picker guards shortcuts and mobile Back in Settings.
+    m.page = .Settings
+    m.directory.active = "import"
+    m.directory.suspended = false
+    {
+        let si = m.session_import.view_of_mut()
+        si[0].picker = .Agent
+    }
+    assert m.key_action("meta+k", ui.Id.none(), false).is_none()
+    let si_stack = state.mobile_back_stack_new()
+    m.mobile_dismissals(mut si_stack)
+    assert si_stack.entries.any { e => e.id == "session-import-picker" }
+    m.dismiss_mobile_layer("session-import-picker")
+    assert !session_import_overlay_open(m)
+}

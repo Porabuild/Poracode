@@ -1,0 +1,189 @@
+/// Portable unified Everything Search file query controller
+/// (`src/renderer/commands/useEverythingFileSearch.ts`).
+namespace state
+
+pub struct FileSearchEntry {
+    pub name: str = ""
+    pub path: str = ""
+    pub is_dir: bool = false
+}
+
+pub struct FileSearchConfig {
+    pub use_ignore_files: bool = true
+    pub exclude_patterns: Vec<str> = []
+}
+
+pub struct FileSearchScope {
+    pub project_id: str = ""
+    pub project_path: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub config: FileSearchConfig = FileSearchConfig {}
+}
+
+pub struct FileSearchInput {
+    pub enabled: bool = false
+    pub query: str = ""
+    pub scope: FileSearchScope = FileSearchScope {}
+}
+
+pub struct FileSearchRequest {
+    pub request_id: u64 = 0
+    pub effective_path: str = ""
+    pub query: str = ""
+    pub provisional: bool = false
+    pub config: FileSearchConfig = FileSearchConfig {}
+}
+
+pub struct FileSearchReply {
+    pub request_id: u64 = 0
+    pub provisional: bool = false
+    pub entries: Vec<FileSearchEntry> = []
+}
+
+pub struct FileSearchState {
+    pub enabled: bool = false
+    pub query: str = ""
+    pub scope: FileSearchScope = FileSearchScope {}
+    pub entries: Vec<FileSearchEntry> = []
+    pub loading: bool = false
+    pub failed: bool = false
+    pub debounce_elapsed_ms: u64 = 0
+    pub pending_dispatch: bool = false
+    pub next_request_id: u64 = 1
+    pub provisional_request_id: u64 = 0
+    pub full_request_id: u64 = 0
+    pub full_completed: bool = false
+}
+
+pub fn file_search_effective_path(scope: FileSearchScope) -> str {
+    if !scope.worktree_path.is_empty() { scope.worktree_path.clone() }
+    else { scope.project_path.clone() }
+}
+
+priv fn same_patterns(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    let i = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn same_search_key(a: FileSearchScope, b: FileSearchScope) -> bool {
+    a.project_id == b.project_id
+        && file_search_effective_path(a) == file_search_effective_path(b)
+        && a.config.use_ignore_files == b.config.use_ignore_files
+        && same_patterns(a.config.exclude_patterns, b.config.exclude_patterns)
+}
+
+/// Applies updated input; ignores non-structural changes such as project rename.
+pub fn FileSearchState.set_input(mut s: FileSearchState, input: FileSearchInput) {
+    let trimmed = input.query.trim().clone()
+    let prev_trimmed = s.query.trim().clone()
+    let key_changed = !same_search_key(s.scope, input.scope)
+    let query_changed = prev_trimmed != trimmed
+    let enabled_changed = s.enabled != input.enabled
+    s.scope = input.scope.clone()
+    s.query = input.query.clone()
+    s.enabled = input.enabled
+    if !input.enabled || trimmed.is_empty() || file_search_effective_path(input.scope).is_empty() {
+        s.entries = []
+        s.loading = false
+        s.failed = false
+        s.pending_dispatch = false
+        s.provisional_request_id = 0
+        s.full_request_id = 0
+        s.full_completed = false
+        return
+    }
+    if key_changed || query_changed || enabled_changed {
+        s.entries = []
+        s.loading = true
+        s.failed = false
+        s.debounce_elapsed_ms = 0
+        s.pending_dispatch = true
+        s.provisional_request_id = 0
+        s.full_request_id = 0
+        s.full_completed = false
+    }
+}
+
+/// Advances the 120ms debounce timer and returns provisional + full requests once elapsed.
+pub fn FileSearchState.advance_ms(mut s: FileSearchState, delta_ms: u64) -> Vec<FileSearchRequest> {
+    if !s.pending_dispatch || !s.enabled { return [] }
+    s.debounce_elapsed_ms += delta_ms
+    if s.debounce_elapsed_ms < 120 { return [] }
+    s.pending_dispatch = false
+    let path = file_search_effective_path(s.scope)
+    let trimmed = s.query.trim().clone()
+    let prov_id = s.next_request_id
+    s.next_request_id += 1
+    let full_id = s.next_request_id
+    s.next_request_id += 1
+    s.provisional_request_id = prov_id
+    s.full_request_id = full_id
+    s.full_completed = false
+    [
+        FileSearchRequest {
+            request_id: prov_id, effective_path: path.clone(), query: trimmed.clone(),
+            provisional: true, config: s.scope.config.clone()
+        },
+        FileSearchRequest {
+            request_id: full_id, effective_path: path, query: trimmed,
+            provisional: false, config: s.scope.config.clone()
+        },
+    ]
+}
+
+/// Applies a provisional or full search reply, dropping stale IDs and filtering directories.
+pub fn FileSearchState.apply_reply(mut s: FileSearchState, reply: FileSearchReply) -> bool {
+    if reply.provisional {
+        if reply.request_id != s.provisional_request_id || s.full_completed { return false }
+    } else if reply.request_id != s.full_request_id {
+        return false
+    }
+    let filtered: Vec<FileSearchEntry> = []
+    for entry in reply.entries {
+        if !entry.is_dir { filtered.push(entry.clone()) }
+    }
+    s.entries = filtered
+    s.failed = false
+    if !reply.provisional {
+        s.loading = false
+        s.full_completed = true
+    }
+    true
+}
+
+pub fn FileSearchState.apply_failure(mut s: FileSearchState, request_id: u64) {
+    if request_id != s.full_request_id && request_id != s.provisional_request_id { return }
+    if request_id == s.full_request_id {
+        s.failed = true
+        s.loading = false
+    }
+}
+
+pub fn FileSearchState.retry(mut s: FileSearchState) {
+    if !s.enabled || s.query.trim().is_empty() { return }
+    s.failed = false
+    s.loading = true
+    s.debounce_elapsed_ms = 0
+    s.pending_dispatch = true
+    s.provisional_request_id = 0
+    s.full_request_id = 0
+    s.full_completed = false
+}
+
+pub fn FileSearchState.reset(mut s: FileSearchState) {
+    s.enabled = false
+    s.query = ""
+    s.entries = []
+    s.loading = false
+    s.failed = false
+    s.pending_dispatch = false
+    s.provisional_request_id = 0
+    s.full_request_id = 0
+    s.full_completed = false
+}

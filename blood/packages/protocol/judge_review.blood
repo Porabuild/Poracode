@@ -1,0 +1,276 @@
+namespace protocol
+
+// Portable wire helpers for experiment judging and bounded response reads.
+// The local desktop blueprint operations stay behind the shell's
+// call-supervisor allowlist; no v3 route is invented here. The bounded page
+// reader reuses the existing `thread-history-items` route and parser.
+
+pub const JUDGE_REVIEW_PAGE_LIMIT: u64 = 500
+pub const JUDGE_REVIEW_PAGE_MAX: u64 = 20
+pub const JUDGE_REVIEW_RESPONSE_TOO_LARGE: str = "This candidate's response is too large to compare. Split the experiment or shorten the transcript."
+
+pub const JUDGE_REVIEW_CAPTURE_PROCEDURE: str = "captureExperimentSnapshot"
+pub const JUDGE_REVIEW_JUDGE_PROCEDURE: str = "judgeExperimentSnapshot"
+pub const JUDGE_REVIEW_CANCEL_PROCEDURE: str = "cancelJudgeExperiment"
+
+pub struct JudgeReviewSelectionValue {
+    pub model: str
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+}
+
+pub struct JudgeReviewResponseValue {
+    pub thread_id: str
+    pub response: str
+}
+
+pub struct JudgeReviewSnapshotCandidateResult {
+    pub thread_id: str
+    pub head_commit: str
+    pub files: u64
+    pub insertions: u64
+    pub deletions: u64
+    pub omitted_files: Option<u64> = .None
+}
+
+pub struct JudgeReviewSnapshotResult {
+    pub hash: str
+    pub candidates: Vec<JudgeReviewSnapshotCandidateResult> = []
+}
+
+pub struct JudgeReviewJudgeResult {
+    pub hash: str
+    pub winner_thread_id: str
+    pub rationale: str
+    pub assessments: Vec<ExperimentAssessment> = []
+}
+
+@derive(Copy, Eq)
+pub enum JudgeReviewProgressKind { Capturing, Captured, CapturedResponse, Judging, Winner }
+
+pub struct JudgeReviewProgressEvent {
+    pub experiment_id: str = ""
+    pub kind: JudgeReviewProgressKind = .Captured
+    pub thread_id: str = ""
+    pub files: u64 = 0
+    pub insertions: u64 = 0
+    pub deletions: u64 = 0
+    pub omitted_files: Option<u64> = .None
+    pub characters: u64 = 0
+}
+
+priv fn jr_bool_text(value: bool) -> str {
+    if value { "true" } else { "false" }
+}
+
+priv fn jr_full_commit(value: str) -> bool {
+    if value.len() != 40 && value.len() != 64 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !((c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)) { return false }
+    }
+    true
+}
+
+priv fn jr_required_string(row: std.json.Cursor, key: str) -> str fails { std.json.Bad, Rejection } {
+    let value = row.field(key)?
+    if !(value.kind()? is .Str) { fail .Invalid }
+    let text = value.as_str()?
+    if text.is_empty() { fail .Invalid }
+    move text
+}
+
+priv fn jr_string_field(row: std.json.Cursor, key: str) -> str fails { std.json.Bad, Rejection } {
+    let value = row.field(key)?
+    if !(value.kind()? is .Str) { fail .Invalid }
+    value.as_str()?
+}
+
+priv fn jr_bool_field(row: std.json.Cursor, key: str) -> bool fails { std.json.Bad, Rejection } {
+    let value = row.field(key)?
+    if !(value.kind()? is .Bool) { fail .Invalid }
+    value.as_bool()?
+}
+
+priv fn jr_u64_field(row: std.json.Cursor, key: str) -> u64 fails { std.json.Bad, Rejection } {
+    let value = row.field(key)?
+    if !(value.kind()? is .Number) { fail .Invalid }
+    value.as_u64()?
+}
+
+priv fn jr_optional_u64(row: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad, Rejection } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    if !(value.kind()? is .Number) { fail .Invalid }
+    .Some(value.as_u64()?)
+}
+
+priv fn jr_optional_string(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad, Rejection } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    if !(value.kind()? is .Str) { fail .Invalid }
+    .Some(value.as_str()?)
+}
+
+priv fn jr_no_unknown(row: std.json.Cursor, allowed: Vec<str>) -> () fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let raw = std.text.from_utf8_slice(row.raw()?) ?? ""
+    let walk = std.json.Cursor.new(raw)
+    while walk.next_field()? is .Some(pair) {
+        let key = pair.key_str()?
+        if !allowed.contains(key) { fail .Invalid }
+    }
+}
+
+priv fn jr_project_location_value(raw: str) -> Option<str> fails { std.json.Bad, Rejection } {
+    if raw.is_empty() || raw.len() > 16384 { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    let kind = jr_required_string(row, "kind")?
+    let remote = jr_optional_string(row, "remoteServerId")?
+    if remote is .Some(value) && value.is_empty() { fail .Invalid }
+    let out = ""
+    if kind == "posix" || kind == "windows" {
+        let path = jr_required_string(row, "path")?
+        out = "{\"kind\":${std.json.encode(kind)},\"path\":${std.json.encode(path)}"
+    } else if kind == "wsl" {
+        let distro = jr_required_string(row, "distro")?
+        let linux = jr_required_string(row, "linuxPath")?
+        let unc = jr_required_string(row, "uncPath")?
+        out = "{\"kind\":\"wsl\",\"distro\":${std.json.encode(distro)},\"linuxPath\":${std.json.encode(linux)},\"uncPath\":${std.json.encode(unc)}"
+    } else {
+        fail .Invalid
+    }
+    if remote is .Some(value) {
+        out.push(",\"remoteServerId\":${std.json.encode(value)}")
+    }
+    out.push("}")
+    .Some(move out)
+}
+
+/// Validate and canonicalize one project location against the TS discriminated
+/// union (`windows` / `wsl` / `posix`). Unknown fields are dropped.
+pub fn judge_review_project_location(raw: str) -> Option<str> {
+    let parsed = jr_project_location_value(raw) catch {
+        std.json.Bad { .. } => return .None
+        Rejection.Version | Rejection.Invalid | Rejection.Scopes | Rejection.Grant |
+            Rejection.Stale | Rejection.Limit | Rejection.Transport => return .None
+    }
+    parsed
+}
+
+priv fn jr_candidate_json(c: ExperimentCandidate) -> Option<str> {
+    if c.thread_id.is_empty() || c.worktree_branch.is_empty() || c.worktree_owner_token.is_empty() ||
+        utf16_len(c.worktree_owner_token) > 128 { return .None }
+    let out = "{\"threadId\":${std.json.encode(c.thread_id)},\"branch\":${std.json.encode(c.worktree_branch)},\"ownerToken\":${std.json.encode(c.worktree_owner_token)}"
+    if !c.worktree_path.is_empty() { out.push(",\"worktreePath\":${std.json.encode(c.worktree_path)}") }
+    out.push("}")
+    .Some(move out)
+}
+
+priv fn jr_snapshot_fields(experiment: Experiment, project_location: str) -> Option<str> fails { std.json.Bad, Rejection } {
+    if experiment.id.is_empty() || !jr_full_commit(experiment.base_commit) { return .None }
+    if experiment.candidates.len() < 2 || experiment.candidates.len() > MAX_EXPERIMENT_CANDIDATES { return .None }
+    let location_opt = jr_project_location_value(project_location)?
+    let .Some(location) = location_opt else { return .None }
+    let ids: Vec<str> = []
+    let items = "["
+    for i in 0..experiment.candidates.len() {
+        let thread_id = experiment.candidates[i].thread_id.clone()
+        for j in 0..ids.len() {
+            if ids[j] == thread_id { return .None }
+        }
+        let item_opt = jr_candidate_json(experiment.candidates[i].clone())
+        let .Some(item) = item_opt else { return .None }
+        if i > 0 { items.push(",") }
+        items.push(item)
+        ids.push(thread_id)
+    }
+    items.push("]")
+    .Some("\"experimentId\":${std.json.encode(experiment.id)},\"projectLocation\":$location,\"baseCommit\":${std.json.encode(experiment.base_commit)},\"candidates\":$items")
+}
+
+/// Build the exact `captureExperimentSnapshot` local-desktop payload.
+pub fn judge_review_capture_payload(experiment: Experiment, project_location: str) -> Option<str> {
+    let fields = jr_snapshot_fields(experiment, project_location) catch {
+        std.json.Bad { .. } => return .None
+        Rejection.Version | Rejection.Invalid | Rejection.Scopes | Rejection.Grant |
+            Rejection.Stale | Rejection.Limit | Rejection.Transport => return .None
+    }
+    let .Some(body) = fields else { return .None }
+    .Some("{$body}")
+}
+
+priv fn jr_selection_json(selection: JudgeReviewSelectionValue) -> str {
+    let out = "{\"model\":${std.json.encode(selection.model)}"
+    if selection.effort is .Some(value) { out.push(",\"effort\":${std.json.encode(value)}") }
+    if selection.fast is .Some(value) { out.push(",\"fast\":${jr_bool_text(value)}") }
+    out.push("}")
+    move out
+}
+
+priv fn jr_responses_json(candidate_ids: Vec<str>, responses: Vec<JudgeReviewResponseValue>, require_match: bool) -> Option<str> {
+    let response_ids: Vec<str> = []
+    let out = "["
+    for i in 0..responses.len() {
+        let entry = responses[i].clone()
+        if entry.thread_id.is_empty() { return .None }
+        if utf16_len(entry.response) > MAX_EXPERIMENT_RESPONSE_LENGTH { return .None }
+        if require_match {
+            for j in 0..response_ids.len() {
+                if response_ids[j] == entry.thread_id { return .None }
+            }
+            if !candidate_ids.contains(entry.thread_id.clone()) { return .None }
+        }
+        if i > 0 { out.push(",") }
+        out.push("{\"threadId\":${std.json.encode(entry.thread_id)},\"response\":${std.json.encode(entry.response)}}")
+        response_ids.push(entry.thread_id.clone())
+    }
+    out.push("]")
+    if require_match {
+        if response_ids.len() != candidate_ids.len() { return .None }
+        for candidate in candidate_ids {
+            if !response_ids.contains(candidate) { return .None }
+        }
+    }
+    .Some(move out)
+}
+
+/// Build the exact `judgeExperimentSnapshot` local-desktop payload. Selection
+/// is carried in the canonical nested `selection` object expected by the TS
+/// validator and host rather than the legacy scalar model/effort/fast triple.
+pub fn judge_review_judge_payload(experiment: Experiment, project_location: str, agent_kind: str,
+    selection: Option<JudgeReviewSelectionValue>, mode: ExperimentJudgeMode,
+    responses: Option<Vec<JudgeReviewResponseValue>>) -> Option<str> {
+    if agent_kind.is_empty() { return .None }
+    if trim_js(experiment.prompt).is_empty() || utf16_len(experiment.prompt) > MAX_EXPERIMENT_PROMPT_LENGTH { return .None }
+    let fields = jr_snapshot_fields(experiment, project_location) catch {
+        std.json.Bad { .. } => return .None
+        Rejection.Version | Rejection.Invalid | Rejection.Scopes | Rejection.Grant |
+            Rejection.Stale | Rejection.Limit | Rejection.Transport => return .None
+    }
+    let .Some(base) = fields else { return .None }
+    let out = "{$base,\"agentKind\":${std.json.encode(agent_kind)}"
+    if selection is .Some(value) {
+        out.push(",\"selection\":${jr_selection_json(value)}")
+    }
+    out.push(",\"mode\":")
+    if mode == .Changes { out.push("\"changes\"") } else { out.push("\"responses\"") }
+    let candidate_ids: Vec<str> = []
+    for i in 0..experiment.candidates.len() {
+        candidate_ids.push(experiment.candidates[i].thread_id.clone())
+    }
+    if responses is .Some(list) {
+        let encoded = jr_responses_json(candidate_ids, list, mode == .Responses)
+        let .Some(encoded_responses) = encoded else { return .None }
+        out.push(",\"responses\":$encoded_responses")
+    } else if mode == .Responses {
+        return .None
+    }
+    out.push(",\"prompt\":${std.json.encode(experiment.prompt)}}")
+    .Some(move out)
+}
+
+/// Build the exact `cancelJudgeExperiment` local-desktop payload.
+pub fn judge_review_cancel_payload(experiment_id: str) -> Option<str> {
+    if experiment_id.is_empty() { return .None }
+    .Some("{\"experimentId\":${std.json.encode(experiment_id)}}")
+}

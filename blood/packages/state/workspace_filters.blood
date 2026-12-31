@@ -1,0 +1,220 @@
+namespace state
+
+/// The browser keeps an independent compact filter. Choosing "All" never
+/// clears the active desktop workspace or a deliberate new-thread target.
+pub struct WorkspaceFilter {
+    pub active:str=""
+    pub compact:str=""
+    pub ids:Set<str> = Set.new<str>()
+    pub names:Vec<WorkspaceName> = []
+    pub picks:std.OrderedMap<str,str> = std.OrderedMap.new<str,str>()
+    pub revision:u64=0
+    pub persist_error:str=""
+}
+
+@derive(std.Json)
+pub struct WorkspaceName {
+    pub id:str
+    pub name:str
+    pub icon:str=""
+    pub createdAt:str=""
+}
+
+priv fn icon_ids() -> [str;12] {
+    ["briefcase","rocket","palette","code","building","graduation","heart","sprout","globe","lightbulb","music","gamepad"]
+}
+
+priv fn free_icon(taken:Set<str>) -> str {
+    for name in icon_ids() {if !taken.contains(name) {return name.clone()}}
+    "briefcase"
+}
+
+/// Parse the complete device list before adopting it. A duplicate id
+/// cannot be silently reattached to a different project.
+pub fn WorkspaceFilter.install(mut w:WorkspaceFilter,raw:str) fails {protocol.Rejection,std.json.Bad} {
+    let ids=Set.new<str>()
+    let icons=Set.new<str>()
+    let values:Vec<WorkspaceName> = []
+    let list=std.json.Cursor.new(raw)
+    while list.next_elem()? is .Some(item) {
+        let id=protocol.required(item,"id")?
+        let name=protocol.required(item,"name")?
+        let date=protocol.required(item,"createdAt")?
+        let selected=item.str_or("icon","")?
+        if !ids.insert(id.clone()) || values.len()>=4096 {fail .Invalid}
+        let valid=for option in icon_ids() {if option==selected {break true}} else {false}
+        let icon=if valid && !icons.contains(selected) {move selected} else {free_icon(icons)}
+        let _=icons.insert(icon.clone())
+        values.push(WorkspaceName {id:move id,name:move name,icon:move icon,createdAt:move date})
+    }
+    w.names=move values
+    w.ids=move ids
+    w.revision+=1
+}
+
+pub fn WorkspaceFilter.current(w:WorkspaceFilter,small:bool) -> view str from {w} {
+    if small {
+        if w.names.len()<2 || !w.ids.contains(w.compact) {return ""}
+        return w.compact
+    }
+    if w.ids.contains(w.active) {return w.active}
+    if w.names.is_empty() {return ""}
+    w.names[0].id
+}
+
+pub fn WorkspaceFilter.select(mut w:WorkspaceFilter,id:str,small:bool) -> bool {
+    if !id.is_empty() && !w.ids.contains(id) {return false}
+    if small {w.compact=id.clone()}
+    if !small || !id.is_empty() {w.active=id.clone()}
+    w.revision+=1
+    true
+}
+
+/// Apply a selection and attempt storage persistence. A rejected write is
+/// recorded on `persist_error` while keeping the updated in-memory selection.
+pub fn WorkspaceFilter.select_persisting(mut w:WorkspaceFilter,id:str,small:bool,write:(str)->Option<str>) -> bool {
+    if !w.select(id,small) {return false}
+    let payload=w.saved()
+    if write(payload) is .Some(err) {
+        w.persist_error=err
+    } else {
+        w.persist_error=""
+    }
+    true
+}
+
+pub fn WorkspaceFilter.contains_project(w:WorkspaceFilter,id:str,assignment:str,small:bool) -> bool {
+    if id=="__lightcode_home__" || assignment.is_empty() || !w.ids.contains(assignment) {return true}
+    let current=w.current(small)
+    (small && current.is_empty()) || current==assignment
+}
+
+pub fn WorkspaceFilter.contains_thread(w:WorkspaceFilter,project:str,assignment:str,small:bool) -> bool {
+    if project!="__lightcode_home__" || assignment.is_empty() || !w.ids.contains(assignment) {return true}
+    let current=w.current(small)
+    (small && current.is_empty()) || current==assignment
+}
+
+pub fn WorkspaceFilter.remember(mut w:WorkspaceFilter,project:str) {
+    let group=w.current(false).to_owned()
+    w.picks.insert(move group,project.clone())
+    w.revision+=1
+}
+
+pub fn WorkspaceFilter.last(w:WorkspaceFilter) -> Option<view str> from {w} {
+    w.picks.get_view(w.current(false))
+}
+
+/// Decode v1 before and after the addition of per-workspace targets.
+pub fn WorkspaceFilter.restore(mut w:WorkspaceFilter,data:str) fails {protocol.Rejection,std.json.Bad} {
+    if data.len()>4194304 {fail .Limit}
+    let root=std.json.Cursor.new(data)
+    if root.field("version")?.as_u64()?!=1 {fail .Version}
+    let ui=root.field("state")?
+    let active=ui.opt_str("activeWorkspaceId")? ?? ""
+    let compact=ui.opt_str("compactWorkspaceFilter")? ?? ""
+    let picks=std.OrderedMap.new<str,str>()
+    if ui.opt_field("lastProjectIdByWorkspace")? is .Some(mapping) {
+        let rows=mapping
+        while rows.next_field()? is .Some(entry) {
+            let key=entry.key_str()?
+            if picks.len()>=4096 || picks.contains(key) {fail .Invalid}
+            picks.insert(move key,entry.value.as_str()?)
+        }
+    }
+    w.active=move active
+    w.compact=move compact
+    w.picks=move picks
+    w.revision+=1
+}
+
+pub fn WorkspaceFilter.saved(w:WorkspaceFilter) -> str {
+    let active=if w.active.is_empty() {"null"} else {std.json.encode(w.active)}
+    let compact=if w.compact.is_empty() {"null"} else {std.json.encode(w.compact)}
+    let value="{\"state\":{\"activeWorkspaceId\":$active,\"compactWorkspaceFilter\":$compact,\"lastProjectIdByWorkspace\":{"
+    let separator=false
+    w.picks.for_each {key,item=>
+        if separator {value.push(",")}
+        value.push(std.json.encode(key))
+        value.push(":")
+        value.push(std.json.encode(item))
+        separator=true
+    }
+    value.push("}},\"version\":1}")
+    move value
+}
+
+/// Append one user-named workspace with the next unused palette icon. The
+/// caller supplies the identity so this remains deterministic and pure.
+pub fn WorkspaceFilter.add(mut w: WorkspaceFilter, id: str, name: str, created_at: str) -> bool {
+    let clean = protocol.trim_js(name)
+    if id.is_empty() || created_at.is_empty() || clean.is_empty() || w.ids.contains(id) || w.names.len() >= 4096 {
+        return false
+    }
+    let taken = Set.new<str>()
+    for workspace in w.names { let _ = taken.insert(workspace.icon.clone()) }
+    let icon = free_icon(taken)
+    let _ = w.ids.insert(id.clone())
+    w.names.push(WorkspaceName { id: id.clone(), name: clean, icon, createdAt: created_at.clone() })
+    w.revision += 1
+    true
+}
+
+pub fn WorkspaceFilter.rename(mut w: WorkspaceFilter, id: str, name: str) -> bool {
+    let clean = protocol.trim_js(name)
+    if clean.is_empty() { return false }
+    for i in 0..w.names.len() {
+        if w.names[i].id == id {
+            if w.names[i].name == clean { return false }
+            w.names[i].name = clean.clone()
+            w.revision += 1
+            return true
+        }
+    }
+    false
+}
+
+/// Remove one workspace, refusing the last one. Returns the surviving
+/// workspace that deleted projects and the active id fall back to.
+pub fn WorkspaceFilter.remove(mut w: WorkspaceFilter, id: str) -> Option<str> {
+    if w.names.len() <= 1 { return .None }
+    let .Some(index) = w.names.find_index { item => item.id == id } else { return .None }
+    let fallback = if index == 0 { w.names[1].id.clone() } else { w.names[0].id.clone() }
+    let _ = w.names.try_remove(index)
+    let _ = w.ids.remove(id)
+    if w.active == id { w.active = fallback.clone() }
+    w.revision += 1
+    .Some(fallback)
+}
+
+/// Seed the two first-run workspaces once, adopting the first as active and
+/// keeping the next unused icons for later creations.
+pub fn WorkspaceFilter.bootstrap(mut w: WorkspaceFilter, prefix: str, created_at: str) -> bool {
+    if !w.names.is_empty() || prefix.is_empty() || created_at.is_empty() { return false }
+    let work = "ws-${prefix}-work"
+    let side = "ws-${prefix}-side"
+    if !w.add(work, "Work", created_at) { return false }
+    if !w.add(side, "Side Hustle", created_at) { return false }
+    let _ = w.select(work, false)
+    true
+}
+
+/// Canonical JSON array stored in the shared `workspaces` preference field.
+pub fn WorkspaceFilter.export_names(w: WorkspaceFilter) -> str {
+    let value = "["
+    for i in 0..w.names.len() {
+        if i > 0 { value.push(",") }
+        let item = w.names[i]
+        value.push("{\"id\":")
+        value.push(std.json.encode(item.id))
+        value.push(",\"name\":")
+        value.push(std.json.encode(item.name))
+        value.push(",\"createdAt\":")
+        value.push(std.json.encode(item.createdAt))
+        value.push(",\"icon\":")
+        value.push(std.json.encode(item.icon))
+        value.push("}")
+    }
+    value.push("]")
+    move value
+}

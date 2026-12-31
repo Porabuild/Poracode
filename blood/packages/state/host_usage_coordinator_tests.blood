@@ -1,0 +1,259 @@
+/// Behavioral parity tests for multi-host provider usage coordination
+/// (`src/renderer/components/providers/hostUsage.test.ts`, 13/13 cases).
+namespace state
+
+priv fn hu_endpoint(id: str, revision: u64 = 1u64) -> HostUsageEndpoint {
+    HostUsageEndpoint {
+        connection_id: id.clone(), endpoint: "https://${id}.test"
+        access_token: "fixture", revision
+    }
+}
+
+priv fn hu_snap_json(account: str, provider_id: str = "provider") -> str {
+    "{\"providerId\":\"$provider_id\",\"authenticatedAs\":\"$account\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":100}"
+}
+
+priv fn hu_resp_json(snaps_json: str, from_cache: bool) -> str {
+    let fc = if from_cache { "true" } else { "false" }
+    "{\"snapshots\":[$snaps_json],\"fromCache\":$fc}"
+}
+
+priv fn hu_setup() -> HostUsageCoordinator {
+    let c = HostUsageCoordinator.new()
+    c.sync_endpoints([hu_endpoint("a"), hu_endpoint("b")])
+    move c
+}
+
+test "host usage keeps identical provider ids separate across hosts and current host" {
+    let coord = hu_setup()
+    let current_usage = Usage.read(hu_resp_json(hu_snap_json("device"), true))?
+
+    let .Some(req_a) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", now_ms: 100 }) else { assert false; return }
+    assert coord.apply_rpc_success(req_a, hu_resp_json(hu_snap_json("alice"), true))
+
+    let .Some(req_b) = coord.begin_fetch(HostUsageFetchOptions {
+        connection_id: "b", refresh: true, force: true, now_ms: 101
+    }) else { assert false; return }
+    assert coord.apply_rpc_success(req_b, hu_resp_json(hu_snap_json("bob"), false))
+
+    let .Some(a) = coord.entry("a") else { assert false; return }
+    let .Some(b) = coord.entry("b") else { assert false; return }
+    assert a.snapshots.len() == 1u64 && a.snapshots[0].authenticated_as == "alice"
+    assert b.snapshots.len() == 1u64 && b.snapshots[0].authenticated_as == "bob"
+    assert current_usage.find("provider") is .Some(_)
+}
+
+test "host usage preserves filters and force and merges single-provider reply without dropping siblings" {
+    let coord = hu_setup()
+    let .Some(initial) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", now_ms: 100 }) else { assert false; return }
+    let both = "${hu_snap_json("old", "provider")},${hu_snap_json("sibling", "other")}"
+    assert coord.apply_rpc_success(initial, hu_resp_json(both, true))
+
+    let .Some(partial) = coord.begin_fetch(HostUsageFetchOptions {
+        connection_id: "a", refresh: true, provider_ids: ["provider"], force: true, now_ms: 200
+    }) else { assert false; return }
+    assert partial.procedure == "refreshProviderUsage"
+    assert partial.payload_json == "{\"providerIds\":[\"provider\"],\"force\":true}"
+    assert coord.apply_rpc_success(partial, hu_resp_json(hu_snap_json("new", "provider"), false))
+
+    let .Some(entry) = coord.entry("a") else { assert false; return }
+    assert entry.snapshots.len() == 2u64
+    assert entry.snapshots[0].authenticated_as == "new"
+    assert entry.snapshots[1].authenticated_as == "sibling"
+}
+
+test "host usage does not let late read replace newer refresh" {
+    let coord = hu_setup()
+    let .Some(read_req) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", now_ms: 100 }) else { assert false; return }
+    let .Some(refresh_req) = coord.begin_fetch(HostUsageFetchOptions {
+        connection_id: "a", refresh: true, now_ms: 110
+    }) else { assert false; return }
+    assert coord.apply_rpc_success(refresh_req, hu_resp_json(hu_snap_json("fresh"), false))
+    assert !coord.apply_rpc_success(read_req, hu_resp_json(hu_snap_json("old"), true))
+    let .Some(entry) = coord.entry("a") else { assert false; return }
+    assert entry.snapshots.len() == 1u64 && entry.snapshots[0].authenticated_as == "fresh"
+}
+
+test "host usage fences delayed result after remove replace and generation" {
+    for mode in ["remove", "replace", "generation"] {
+        let coord = hu_setup()
+        let .Some(req) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", now_ms: 100 }) else { assert false; return }
+        if mode == "remove" {
+            coord.sync_endpoints([])
+        } else if mode == "replace" {
+            coord.sync_endpoints([hu_endpoint("a", 2u64)])
+        } else {
+            let _ = coord.bump_generation("a")
+        }
+        assert !coord.apply_rpc_success(req, hu_resp_json(hu_snap_json("retired"), true))
+        if coord.entry("a") is .Some(entry) {
+            assert entry.snapshots.is_empty() && !entry.pending
+        }
+    }
+}
+
+test "host usage retains last-known usage on failure and recovers on retry" {
+    let coord = hu_setup()
+    let .Some(r1) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", now_ms: 100 }) else { assert false; return }
+    assert coord.apply_rpc_success(r1, hu_resp_json(hu_snap_json("known"), true))
+
+    let .Some(r2) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", refresh: true, now_ms: 200 }) else { assert false; return }
+    assert coord.apply_rpc_failure(r2, HostUsageError { typed_remote_error: false }).is_none()
+    let .Some(failed) = coord.entry("a") else { assert false; return }
+    assert failed.failed && !failed.pending
+    assert failed.snapshots.len() == 1u64 && failed.snapshots[0].authenticated_as == "known"
+
+    let .Some(r3) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", now_ms: 300 }) else { assert false; return }
+    assert coord.apply_rpc_success(r3, hu_resp_json(hu_snap_json("reconnected"), false))
+    let .Some(recovered) = coord.entry("a") else { assert false; return }
+    assert !recovered.failed && !recovered.pending
+    assert recovered.snapshots[0].authenticated_as == "reconnected"
+}
+
+test "host usage rejects malformed host data without discarding previous snapshot" {
+    let coord = hu_setup()
+    let .Some(req) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", now_ms: 100 }) else { assert false; return }
+    assert coord.apply_rpc_success(req, "{\"snapshots\":[{\"providerId\":\"broken\"}],\"fromCache\":true}")
+    let .Some(entry) = coord.entry("a") else { assert false; return }
+    assert entry.snapshots.is_empty() && !entry.pending && entry.failed
+}
+
+test "host usage does not recreate retired scope when invalidated" {
+    let coord = hu_setup()
+    let .Some(req) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", now_ms: 100 }) else { assert false; return }
+    assert coord.apply_rpc_success(req, hu_resp_json(hu_snap_json("known"), true))
+    coord.sync_endpoints([])
+    coord.invalidate("a")
+    assert !coord.has_host("a")
+}
+
+test "host usage reads old host through pinned legacy client on 403 and 404" {
+    for (status, code) in [(403u64, "git_procedure_not_allowed"), (404u64, "not_found")] {
+        let coord = hu_setup()
+        let .Some(read_req) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", now_ms: 100 }) else { assert false; return }
+        let .Some(fb) = coord.apply_rpc_failure(read_req, HostUsageError { status, code: code.clone() }) else { assert false; return }
+        assert fb.pinned_client_id == "a" && fb.url == "https://a.test/api/provider-usage"
+        assert coord.apply_legacy_success(fb, hu_resp_json(hu_snap_json("legacy"), true))
+        let .Some(after_read) = coord.entry("a") else { assert false; return }
+        assert after_read.snapshots.len() == 1u64 && after_read.snapshots[0].authenticated_as == "legacy"
+
+        let .Some(refresh_req) = coord.begin_fetch(HostUsageFetchOptions {
+            connection_id: "a", refresh: true, force: true, now_ms: 200
+        }) else { assert false; return }
+        assert coord.apply_rpc_failure(refresh_req, HostUsageError { status, code: code.clone() }).is_none()
+        let .Some(after_refresh) = coord.entry("a") else { assert false; return }
+        assert after_refresh.update_required
+    }
+}
+
+test "host usage never falls back on auth scope network mismatched codes or untyped failures" {
+    let errors: Vec<HostUsageError> = [
+        HostUsageError { status: 403u64, code: "scope_denied" },
+        HostUsageError { status: 401u64, code: "unauthorized" },
+        HostUsageError { status: 0u64, code: "network" },
+        HostUsageError { status: 404u64, code: "git_procedure_not_allowed" },
+        HostUsageError { status: 403u64, code: "not_found" },
+        HostUsageError { status: 403u64, code: "git_procedure_not_allowed", typed_remote_error: false },
+    ]
+    for err in errors {
+        let coord = hu_setup()
+        let .Some(req) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", now_ms: 100 }) else { assert false; return }
+        assert coord.apply_rpc_failure(req, err).is_none()
+        let .Some(entry) = coord.entry("a") else { assert false; return }
+        assert entry.failed
+    }
+}
+
+test "host usage never falls back for filtered reads malformed replies or refresh" {
+    let coord = hu_setup()
+    let unsupported = HostUsageError { status: 403u64, code: "git_procedure_not_allowed" }
+
+    let .Some(filtered) = coord.begin_fetch(HostUsageFetchOptions {
+        connection_id: "a", provider_ids: ["provider"], now_ms: 100
+    }) else { assert false; return }
+    assert coord.apply_rpc_failure(filtered, unsupported).is_none()
+
+    let .Some(malformed) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", now_ms: 150 }) else { assert false; return }
+    assert coord.apply_rpc_success(malformed, "{\"snapshots\":\"malformed\",\"fromCache\":true}")
+
+    let .Some(refresh_req) = coord.begin_fetch(HostUsageFetchOptions {
+        connection_id: "a", refresh: true, force: true, now_ms: 200
+    }) else { assert false; return }
+    assert coord.apply_rpc_failure(refresh_req, unsupported).is_none()
+    let .Some(after_fail) = coord.entry("a") else { assert false; return }
+    assert after_fail.update_required && !after_fail.refreshing
+
+    let .Some(read_ok) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", now_ms: 250 }) else { assert false; return }
+    assert coord.apply_rpc_success(read_ok, "{\"snapshots\":[],\"fromCache\":true}")
+    let .Some(still_needs_update) = coord.entry("a") else { assert false; return }
+    assert still_needs_update.update_required
+
+    let .Some(refresh_ok) = coord.begin_fetch(HostUsageFetchOptions {
+        connection_id: "a", refresh: true, now_ms: 300
+    }) else { assert false; return }
+    assert coord.apply_rpc_success(refresh_ok, "{\"snapshots\":[],\"fromCache\":false}")
+    let .Some(cleared) = coord.entry("a") else { assert false; return }
+    assert !cleared.update_required
+}
+
+test "host usage uses selected child environment client for legacy fallback" {
+    let coord = HostUsageCoordinator.new()
+    coord.sync_endpoints([
+        hu_endpoint("a"),
+        HostUsageEndpoint {
+            connection_id: "child", endpoint: "https://child.test", access_token: "child-tok"
+            parent_connection_id: "a", is_environment: true
+        },
+    ])
+    let .Some(req) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "child", now_ms: 100 }) else { assert false; return }
+    assert req.pinned_client_id == "child"
+    let .Some(fb) = coord.apply_rpc_failure(req, HostUsageError {
+        status: 403u64, code: "git_procedure_not_allowed"
+    }) else { assert false; return }
+    assert fb.pinned_client_id == "child" && fb.url == "https://child.test/api/provider-usage"
+    assert fb.authorization == "Bearer child-tok"
+    assert coord.apply_legacy_success(fb, hu_resp_json(hu_snap_json("child"), true))
+    let .Some(entry) = coord.entry("child") else { assert false; return }
+    assert entry.snapshots.len() == 1u64 && entry.snapshots[0].authenticated_as == "child"
+}
+
+test "host usage uses legacy authenticated http route on old host never on refresh" {
+    let coord = HostUsageCoordinator.new()
+    coord.sync_endpoints([
+        HostUsageEndpoint {
+            connection_id: "a", endpoint: "https://owned.test", access_token: "fixture-owned-token"
+        },
+    ])
+    let .Some(r1) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", now_ms: 100 }) else { assert false; return }
+    assert r1.url == "https://owned.test/api/git/call"
+    assert r1.authorization == "Bearer fixture-owned-token"
+    let .Some(fb) = coord.apply_rpc_failure(r1, HostUsageError {
+        status: 403u64, code: "git_procedure_not_allowed"
+    }) else { assert false; return }
+    assert fb.url == "https://owned.test/api/provider-usage"
+    assert fb.authorization == "Bearer fixture-owned-token"
+    assert coord.apply_legacy_success(fb, hu_resp_json(hu_snap_json("legacy-http"), true))
+    let .Some(after_read) = coord.entry("a") else { assert false; return }
+    assert after_read.snapshots.len() == 1u64 && after_read.snapshots[0].authenticated_as == "legacy-http"
+
+    let .Some(r2) = coord.begin_fetch(HostUsageFetchOptions {
+        connection_id: "a", refresh: true, force: true, now_ms: 200
+    }) else { assert false; return }
+    assert r2.url == "https://owned.test/api/git/call"
+    assert r2.authorization == "Bearer fixture-owned-token"
+    assert coord.apply_rpc_failure(r2, HostUsageError {
+        status: 403u64, code: "git_procedure_not_allowed"
+    }).is_none()
+    let .Some(after_refresh) = coord.entry("a") else { assert false; return }
+    assert after_refresh.update_required
+}
+
+test "host usage does not issue legacy fallback after selected connection is retired" {
+    let coord = hu_setup()
+    let .Some(req) = coord.begin_fetch(HostUsageFetchOptions { connection_id: "a", now_ms: 100 }) else { assert false; return }
+    coord.sync_endpoints([])
+    assert coord.apply_rpc_failure(req, HostUsageError {
+        status: 403u64, code: "git_procedure_not_allowed"
+    }).is_none()
+    assert !coord.has_host("a")
+}

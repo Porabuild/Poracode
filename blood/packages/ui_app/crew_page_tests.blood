@@ -1,0 +1,1022 @@
+namespace ui_app
+
+priv fn cput_read(name: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn cput_models(entries: Vec<(str, str)>) -> str {
+    let out = "["
+    for i in 0..entries.len() {
+        if i > 0 { out.push(",") }
+        let (id, label) = entries[i]
+        out.push("{\"id\":${std.json.encode(id)},\"label\":${std.json.encode(label)}}")
+    }
+    out.push("]")
+    move out
+}
+
+priv fn cput_agent(kind: str, label: str, models_j: str, auth: str, extra: str) -> str {
+    "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(label)},\"installed\":true,\"authState\":${std.json.encode(auth)},\"envKind\":\"posix\",\"capabilities\":{\"models\":$models_j,\"efforts\":[\"low\",\"high\"],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"mcpScope\":{\"gui\":\"launch\",\"terminal\":\"none\"},\"settingDefs\":[]$extra}}"
+}
+
+priv fn cput_alpha_agent(extra: str) -> str {
+    let models = cput_models([("alpha-model", "Alpha Model"), ("alpha-5", "Alpha Five"), ("alpha-hidden", "Alpha Hidden")])
+    cput_agent("alpha", "Alpha", models, "authenticated", extra)
+}
+
+priv fn cput_alpha_agents() -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(cput_alpha_agent(""))
+    move out
+}
+
+priv fn cput_alpha_retired_agent() -> str {
+    let models = cput_models([("alpha-model", "Alpha Model"), ("alpha-retired", "Alpha Retired")])
+    cput_agent("alpha", "Alpha", models, "authenticated", ",\"defaultHiddenModels\":[\"alpha-retired\"]")
+}
+
+priv fn cput_four_agents(extra: str) -> Vec<str> {
+    cput_four_agents_alpha(cput_models([("alpha-model", "Alpha Model")]), extra)
+}
+
+priv fn cput_four_agents_alpha(alpha_models: str, extra: str) -> Vec<str> {
+    let beta_models = cput_models([("beta-model", "Beta Model")])
+    let gamma_models = cput_models([("gamma-model", "Gamma Model")])
+    let delta_models = cput_models([("delta-model", "Delta Model")])
+    [
+        cput_agent("alpha", "Alpha", alpha_models, "authenticated", extra),
+        cput_agent("beta", "Beta", beta_models, "authenticated", ""),
+        cput_agent("gamma", "Gamma", gamma_models, "authenticated", ""),
+        cput_agent("delta", "Delta", delta_models, "authenticated", "")
+    ]
+}
+
+priv fn cput_response(crews_json: str, hidden_json: str, extra: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = cput_read("native-settings")?
+    let response = protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")?
+    let with_hidden = response.replace("\"hiddenModels\": {}", "\"hiddenModels\": $hidden_json")
+    let middle = if extra.is_empty() { "\"crews\":$crews_json," } else { "\"crews\":$crews_json,$extra," }
+    with_hidden.replace("\"settings\": {", "\"settings\": {$middle")
+}
+
+priv fn cput_response_disabled(crews_json: str, hidden_json: str, disabled_json: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let response = cput_response(crews_json, hidden_json, "")?
+    response.replace("\"disabledAgents\": []", "\"disabledAgents\": $disabled_json")
+}
+
+priv fn cput_model(surface: Surface, remote: bool, crews_json: str, hidden_json: str, extra: str, agents: Vec<str>) -> Model
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let m = new(surface, true)
+    m.managed = surface == .Desktop && !remote
+    m.remote_session = remote
+    let schema = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !m.connection.install_contract(schema) { fail .Invalid }
+    m.connection.nonce = "crew-ui"
+    m.connection.start(protocol.parse_pairing("https://example.test/relay#token=test")?, if surface == .Desktop { "desktop" } else { "browser" })?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = m.connection.take() else { fail .Invalid }
+        m.connection.answer(req.epoch, req.serial, 200, cput_read(name)?, "")?
+    }
+    let .Some(ticket) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let .Some(socket) = m.connection.take() else { fail .Invalid }
+    m.connection.message(socket.epoch, socket.serial, "{\"type\":\"ready\",\"seq\":42}")?
+    let .Some(agents_req) = m.connection.take() else { fail .Invalid }
+    let joined = ""
+    for i in 0..agents.len() {
+        if i > 0 { joined.push(",") }
+        joined.push(agents[i].clone())
+    }
+    m.connection.answer(agents_req.epoch, agents_req.serial, 200, "{\"windows\":[$joined],\"wsl\":[]}", "")?
+    let .Some(settings) = m.connection.take() else { fail .Invalid }
+    let response = cput_response(crews_json, hidden_json, extra)?
+    m.connection.answer(settings.epoch, settings.serial, 200, response, "")?
+    m.composer.host = m.connection.host_id.clone()
+    m.connection.wall_ms = 2000000000000i64
+    move m
+}
+
+priv fn cput_crew(id: str, name: str, policy: str, lead_kind: str, lead_model: str, rolesJson: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"lead\":{\"agentKind\":${std.json.encode(lead_kind)},\"model\":${std.json.encode(lead_model)},\"effort\":\"low\"},\"roles\":$rolesJson,\"policy\":${std.json.encode(policy)},\"updatedAt\":1}"
+}
+
+priv fn cput_base_crew() -> str {
+    let roles = "[{\"id\":\"helper\",\"label\":\"Helper\",\"selection\":{\"agentKind\":\"alpha\",\"model\":\"alpha-model\",\"effort\":\"low\"}}]"
+    cput_crew("remote-crew", "Base crew", "crew-first", "alpha", "alpha-model", roles)
+}
+
+priv fn cput_work_crew() -> str {
+    let roles = "[{\"id\":\"sidekick\",\"label\":\"Sidekick\",\"selection\":{\"agentKind\":\"alpha\",\"model\":\"alpha-model\",\"effort\":\"low\"}}]"
+    cput_crew("crew-work", "Work", "crew-only", "alpha", "alpha-model", roles)
+}
+
+priv fn cput_draw(mut h: poraui.scene.Harness<Model, Msg>) {
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+}
+
+priv fn cput_one_agent_vec(agent: str) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(agent.clone())
+    move out
+}
+
+priv fn cput_open_crews(surface: Surface, remote: bool, width: f32, crews_json: str, hidden_json: str, extra: str, agents: Vec<str>) -> poraui.scene.Harness<Model, Msg>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let model = cput_model(surface, remote, crews_json, hidden_json, extra, agents)?
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 1000.0, true)
+    h.model.open_options("crews", true)
+    cput_draw(mut h)
+    move h
+}
+
+priv fn cput_click(mut h: poraui.scene.Harness<Model, Msg>, path: str) {
+    assert h.click(path)
+    cput_draw(mut h)
+}
+
+priv fn cput_type(mut h: poraui.scene.Harness<Model, Msg>, path: str, text: str) {
+    h.input(.Focus(poraui.scene.id(path)))
+    h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
+    if text.is_empty() {
+        h.input(.Key { key: .Backspace })
+    } else {
+        h.input(.Commit { text: text.clone() })
+    }
+    h.redraw()
+}
+
+priv fn cput_request_crews(body: str) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    let found = root.opt_field("crews")?
+    let .Some(crews) = found else { return "[]" }
+    let bytes = crews.raw()?
+    std.text.from_utf8_slice(bytes) ?? "[]"
+}
+
+priv fn cput_extract_field(body: str, key: str) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    let found = root.opt_field(key)?
+    let .Some(value) = found else { return "" }
+    let bytes = value.raw()?
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+priv fn cput_accept_save(mut h: poraui.scene.Harness<Model, Msg>, crews_json: str, hidden_json: str, extra: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert req.operation == "settings-write"
+    let response = cput_response(crews_json, hidden_json, extra)?
+    assert h.model.connection.accept(req, 200, response, "")
+    h.model.reconcile()
+    cput_draw(mut h)
+}
+
+priv fn cput_save_and_accept(mut h: poraui.scene.Harness<Model, Msg>, hidden_json: str, extra: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    cput_click(mut h, "surface/crew-page-editor/place/panel/footer/save/action")
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert req.operation == "settings-write"
+    let crews = cput_request_crews(req.body)?
+    let response = cput_response(crews, hidden_json, extra)?
+    assert h.model.connection.accept(req, 200, response, "")
+    h.model.reconcile()
+    cput_draw(mut h)
+}
+
+priv const E: str = "surface/crew-page-editor/place/panel"
+priv const NM: str = "surface/crew-page-new-menu/place/panel"
+priv const PK: str = "surface/crew-page-picker/place/panel"
+priv const RTM: str = "surface/crew-page-role-templates/place/panel"
+
+test "crew page disables new crew when the lead has no helper model" {
+    let models = cput_models([("alpha-model", "Alpha Model")])
+    let agent = cput_agent("alpha", "Alpha", models, "signed-out", "")
+    let h = provide { std.sys.Host } { cput_open_crews(.Desktop, false, 1280.0, "[]", "{}", "", cput_one_agent_vec(agent))? }
+    let new_crew = "surface/settings/detail/page/crew-page/inner/header/new-crew/action"
+    assert h.speak(new_crew).contains("New crew")
+    assert (h.flags(new_crew) ?? 0u8) & ui.DISABLED != 0
+    let .Some(lead) = state.crew_page_default_lead(h.model.connection) else { assert false; return }
+    assert lead.agent_kind == "alpha" && lead.model == "alpha-model"
+    assert state.crew_page_default_helper(h.model.connection, lead).is_none()
+    assert !h.model.crew_page.state.can_add(h.model.connection)
+}
+
+test "crew page hides disabled models from the lead picker" {
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, false, 1280.0, "[${cput_work_crew()}]", "{\"alpha\":[\"alpha-hidden\"]}", "", cput_four_agents_alpha(cput_models([("alpha-model", "Alpha Model"), ("alpha-hidden", "Alpha Hidden")]), ""))?
+    }
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/crews.list/card/crew/#0/edit/action")
+    assert h.find("$E/members/members-scroll/member/#0/member-row/text/name-line/model/action").is_some()
+    assert h.speak("$E/members/members-scroll/member/#0/member-row/text/name-line/model/action").contains("Model for Lead")
+    cput_click(mut h, "$E/members/members-scroll/member/#0/member-row/text/name-line/model/action")
+    assert h.find("$PK/providers/provider/#0/models/#0/option/action").is_some()
+    assert h.speak("$PK/providers/provider/#0/models/#0/option/action").contains("Alpha Model")
+    assert h.find("$PK/providers/provider/#0/models/#1/option/action").is_none()
+    assert !h.speak("$PK/providers/provider/#0/models/#0/option/action").contains("Alpha Hidden")
+}
+
+test "crew page keeps a hidden current lead model labeled in the editor" {
+    let crew = cput_crew("crew-work", "Work", "crew-only", "alpha", "alpha-5", "[{\"id\":\"sidekick\",\"label\":\"Sidekick\",\"selection\":{\"agentKind\":\"alpha\",\"model\":\"alpha-model\",\"effort\":\"low\"}}]")
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, false, 1280.0, "[$crew]", "{\"alpha\":[\"alpha-5\",\"alpha-hidden\"]}", "", cput_alpha_agents())?
+    }
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/crews.list/card/crew/#0/edit/action")
+    let model_btn = "$E/members/members-scroll/member/#0/member-row/text/name-line/model/action"
+    assert h.speak(model_btn).contains("Alpha Five")
+    cput_click(mut h, model_btn)
+    assert h.speak("$PK/providers/provider/#0/models/#0/option/action").contains("Alpha Model")
+    assert h.speak("$PK/providers/provider/#0/models/#1/option/action").contains("Alpha Five")
+    assert h.find("$PK/providers/provider/#0/models/#2/option/action").is_none()
+}
+
+test "crew page retains a default-hidden lead model when editing" {
+    let crew = cput_crew("crew-retired", "Legacy Crew", "crew-only", "alpha", "alpha-retired", "[{\"id\":\"sidekick\",\"label\":\"Sidekick\",\"selection\":{\"agentKind\":\"alpha\",\"model\":\"alpha-model\",\"effort\":\"low\"}}]")
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, false, 1280.0, "[$crew]", "{}", "", cput_one_agent_vec(cput_alpha_retired_agent()))?
+    }
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/crews.list/card/crew/#0/edit/action")
+    cput_click(mut h, "$E/members/members-scroll/member/#0/member-row/text/name-line/model/action")
+    assert h.speak("$PK/providers/provider/#0/models/#0/option/action").contains("Alpha Model")
+    assert h.speak("$PK/providers/provider/#0/models/#1/option/action").contains("Alpha Retired")
+}
+
+test "crew page disables new crew when every lead model is hidden" {
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, false, 1280.0, "[]", "{\"alpha\":[\"alpha-model\",\"alpha-5\",\"alpha-hidden\"]}", "", cput_alpha_agents())?
+    }
+    let new_crew = "surface/settings/detail/page/crew-page/inner/header/new-crew/action"
+    assert (h.flags(new_crew) ?? 0u8) & ui.DISABLED != 0
+    assert state.crew_page_default_lead(h.model.connection) is .None
+}
+
+test "crew page skips a lead provider whose models are all hidden" {
+    let alpha_models = cput_models([("alpha-model", "Alpha Model")])
+    let beta_models = cput_models([("beta-model", "Beta Model")])
+    let agents: Vec<str> = [
+        cput_agent("alpha", "Alpha", alpha_models, "authenticated", ""),
+        cput_agent("beta", "Beta", beta_models, "authenticated", "")
+    ]
+    let response = provide { std.sys.Host } { cput_response("[]", "{\"alpha\":[\"alpha-model\"]}", "")? }
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, false, 1280.0, "[]", "{\"alpha\":[\"alpha-model\"]}", "", agents)?
+    }
+    let new_crew = "surface/settings/detail/page/crew-page/inner/header/new-crew/action"
+    assert (h.flags(new_crew) ?? 0u8) & ui.DISABLED == 0
+    cput_click(mut h, new_crew)
+    cput_click(mut h, "$NM/options/option/#8/pick/action")
+    assert h.find("$E") is .Some(_)
+    assert h.speak("$E/members/members-scroll/member/#0/member-row/text/name-line/model/action").contains("Beta Model")
+    assert h.model.crew_page.state.crews.is_empty()
+    cput_click(mut h, "$E/footer/save/action")
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert req.operation == "settings-write"
+    let crews = provide { std.sys.Host } { cput_request_crews(req.body)? }
+    let saved_wire = provide { std.sys.Host } { cput_response(crews, "{\"alpha\":[\"alpha-model\"]}", "")? }
+    assert h.model.connection.accept(req, 200, saved_wire, "")
+    h.model.reconcile()
+    cput_draw(mut h)
+    assert h.find("$E") is .None
+    assert h.model.crew_page.state.crews.len() == 1
+    let crew = h.model.crew_page.state.crews[0]
+    assert crew.lead.agent_kind == "beta" && crew.lead.model == "beta-model"
+    let _ = response
+}
+
+test "crew page creates template crews duplicates with new ids and deletes after confirm" {
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, false, 1280.0, "[]", "{}", "", cput_four_agents(""))?
+    }
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/header/new-crew/action")
+    cput_click(mut h, "$NM/options/option/#6/pick/action")
+    assert h.find("$E") is .Some(_)
+    assert h.model.crew_page.state.crews.is_empty()
+    assert h.model.crew_page.state.editor is .Some(_)
+    let editor = h.model.crew_page.state.editor.clone()
+    let .Some(ed) = editor else { assert false; return }
+    assert ed.draft.name == "Review board"
+    assert ed.draft.lead.agent_kind == "alpha" && ed.draft.lead.model == "alpha-model"
+    cput_type(mut h, "$E/name-field/name/edit", "Board v2")
+    cput_click(mut h, "$E/policy/items/#1")
+    assert h.model.crew_page.state.crews.is_empty()
+    provide { std.sys.Host } { cput_save_and_accept(mut h, "{}", "")? }
+    assert h.find("$E") is .None
+    assert h.model.crew_page.state.crews.len() == 1
+    let original = h.model.crew_page.state.crews[0]
+    assert original.name == "Board v2" && original.policy == "crew-first"
+    assert original.lead.agent_kind == "alpha" && original.lead.model == "alpha-model"
+    assert original.roles.len() == 2
+    assert original.roles[0].id == "reviewer" && original.roles[0].label == "Reviewer"
+    assert original.roles[0].no_edits && original.roles[0].parallel == .Some(2)
+    assert original.roles[1].id == "sidekick" && original.roles[1].label == "Sidekick"
+    let original_id = original.id.clone()
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/crews.list/card/crew/#0/duplicate/action")
+    assert h.model.crew_page.state.editor is .Some(_)
+    assert h.model.crew_page.state.crews.len() == 1
+    let ed = h.model.crew_page.state.editor.clone()
+    let .Some(copy) = ed else { assert false; return }
+    assert copy.draft.name == "Board v2 copy"
+    provide { std.sys.Host } { cput_save_and_accept(mut h, "{}", "")? }
+    assert h.model.crew_page.state.crews.len() == 2
+    let duplicate = h.model.crew_page.state.crews[1]
+    assert duplicate.name == "Board v2 copy" && duplicate.id != original_id
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/crews.list/card/crew/#1/delete/action")
+    assert h.find("surface/crew-page-delete/place/panel") is .Some(_)
+    cput_click(mut h, "surface/crew-page-delete/place/panel/actions/confirm/action")
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    let crews = provide { std.sys.Host } { cput_request_crews(req.body)? }
+    let wire = provide { std.sys.Host } { cput_response(crews, "{}", "")? }
+    assert h.model.connection.accept(req, 200, wire, "")
+    h.model.reconcile()
+    cput_draw(mut h)
+    assert h.model.crew_page.state.crews.len() == 1
+    assert h.model.crew_page.state.crews[0].id == original_id
+}
+
+test "crew page discards unsaved edits on close cancel and duplicate" {
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, false, 1280.0, "[]", "{}", "", cput_four_agents(""))?
+    }
+    let new_crew = "surface/settings/detail/page/crew-page/inner/header/new-crew/action"
+    cput_click(mut h, new_crew)
+    cput_click(mut h, "$NM/options/option/#8/pick/action")
+    cput_type(mut h, "$E/name-field/name/edit", "Throwaway")
+    cput_click(mut h, "$E/header/close/action")
+    assert h.find("$E") is .None && h.model.crew_page.state.crews.is_empty()
+    cput_click(mut h, new_crew)
+    cput_click(mut h, "$NM/options/option/#8/pick/action")
+    cput_type(mut h, "$E/name-field/name/edit", "WoCrew 1")
+    provide { std.sys.Host } { cput_save_and_accept(mut h, "{}", "")? }
+    assert h.model.crew_page.state.crews.len() == 1
+    assert h.model.crew_page.state.crews[0].name == "WoCrew 1"
+    assert h.model.crew_page.state.crews[0].policy == "crew-first"
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/crews.list/card/crew/#0/edit/action")
+    cput_type(mut h, "$E/name-field/name/edit", "Work Crew 1")
+    cput_click(mut h, "$E/policy/items/#0")
+    cput_click(mut h, "$E/header/close/action")
+    assert h.find("$E") is .None
+    assert h.model.crew_page.state.crews[0].name == "WoCrew 1"
+    assert h.model.crew_page.state.crews[0].policy == "crew-first"
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/crews.list/card/crew/#0/edit/action")
+    let .Some(ed) = h.model.crew_page.state.editor.clone() else { assert false; return }
+    assert ed.draft.name == "WoCrew 1"
+    cput_type(mut h, "$E/name-field/name/edit", "Cancelled rename")
+    cput_click(mut h, "$E/footer/cancel/action")
+    assert h.find("$E") is .None
+    assert h.model.crew_page.state.crews[0].name == "WoCrew 1"
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/crews.list/card/crew/#0/duplicate/action")
+    cput_click(mut h, "$E/header/close/action")
+    assert h.find("$E") is .None && h.model.crew_page.state.crews.len() == 1
+}
+
+test "crew page keeps local text edits validates and disables save" {
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, false, 1280.0, "[]", "{}", "", cput_four_agents(""))?
+    }
+    let new_crew = "surface/settings/detail/page/crew-page/inner/header/new-crew/action"
+    cput_click(mut h, new_crew)
+    cput_click(mut h, "$NM/options/option/#8/pick/action")
+    cput_type(mut h, "$E/name-field/name/edit", "WoCrew 1")
+    provide { std.sys.Host } { cput_save_and_accept(mut h, "{}", "")? }
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/crews.list/card/crew/#0/edit/action")
+    let name_input = "$E/name-field/name/edit"
+    cput_type(mut h, name_input, "WorCrew 1")
+    let .Some(ed) = h.model.crew_page.state.editor.clone() else { assert false; return }
+    assert ed.draft.name == "WorCrew 1"
+    assert h.model.connection.take().is_none()
+    assert h.scene.focused() == poraui.scene.id(name_input)
+    cput_type(mut h, name_input, "")
+    let .Some(ed) = h.model.crew_page.state.editor.clone() else { assert false; return }
+    assert ed.draft.name == ""
+    assert (h.flags("$E/footer/save/action") ?? 0u8) & ui.DISABLED != 0
+    cput_type(mut h, name_input, "  Work Crew 1  ")
+    assert (h.flags("$E/footer/save/action") ?? 0u8) & ui.DISABLED == 0
+    cput_click(mut h, "$E/members/members-scroll/member/#1/member-row/controls/details/action")
+    let role_name = "$E/members/members-scroll/member/#1/role-details/head/name-field/role-name/edit"
+    cput_type(mut h, role_name, "")
+    let .Some(ed) = h.model.crew_page.state.editor.clone() else { assert false; return }
+    assert ed.draft.roles[0].label == ""
+    assert (h.flags("$E/footer/save/action") ?? 0u8) & ui.DISABLED != 0
+    cput_type(mut h, role_name, "Code ")
+    let .Some(ed) = h.model.crew_page.state.editor.clone() else { assert false; return }
+    assert ed.draft.roles[0].label == "Code "
+    cput_type(mut h, role_name, "Code Reviewer")
+    assert (h.flags("$E/footer/save/action") ?? 0u8) & ui.DISABLED == 0
+    cput_click(mut h, "$E/members/members-scroll/add-role/trigger/action")
+    assert h.model.crew_page.state.editor is .Some(_)
+    let .Some(ed) = h.model.crew_page.state.editor.clone() else { assert false; return }
+    assert ed.draft.roles.len() == 1
+    // Picker close leaves the role list unchanged.
+    cput_click(mut h, "$PK/providers/provider/#0/models/#0/option/action")
+    let .Some(ed) = h.model.crew_page.state.editor.clone() else { assert false; return }
+    assert ed.draft.roles.len() == 2 && ed.draft.roles[1].id == "builder"
+    assert ed.draft.roles[1].label == "Builder"
+    let new_role_name = "$E/members/members-scroll/member/#2/role-details/head/name-field/role-name/edit"
+    cput_type(mut h, new_role_name, "code reviewer")
+    assert (h.flags("$E/footer/save/action") ?? 0u8) & ui.DISABLED != 0
+    cput_type(mut h, new_role_name, "Builder")
+    assert (h.flags("$E/footer/save/action") ?? 0u8) & ui.DISABLED == 0
+    assert h.model.connection.take().is_none()
+    provide { std.sys.Host } { cput_save_and_accept(mut h, "{}", "")? }
+    let saved = h.model.crew_page.state.crews[0]
+    assert saved.name == "Work Crew 1" && saved.roles.len() == 2
+    assert saved.roles[0].label == "Code Reviewer"
+    assert saved.roles[1].label == "Builder"
+    assert saved.roles[1].selection.agent_kind == "alpha"
+    assert saved.roles[1].selection.model == "alpha-model"
+    assert saved.roles[1].selection.effort == .Some("low")
+}
+
+test "crew page creates lead and sidekick with the default helper model" {
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, false, 1280.0, "[]", "{}", "", cput_four_agents(""))?
+    }
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/header/new-crew/action")
+    cput_click(mut h, "$NM/options/option/#0/pick/action")
+    provide { std.sys.Host } { cput_save_and_accept(mut h, "{}", "")? }
+    let saved = h.model.crew_page.state.crews[0]
+    assert saved.name == "Lead + Sidekick" && saved.policy == "crew-only"
+    assert saved.roles.len() == 1
+    let role = saved.roles[0]
+    assert role.id == "sidekick" && role.label == "Sidekick"
+    assert role.brief == .Some("Explores the codebase, implements the lead's task end to end, runs the narrowest checks, and reports what changed with evidence.")
+    assert role.selection.agent_kind == "beta" && role.selection.model == "beta-model"
+}
+
+test "crew page creates ship crew with scout builder and read-only reviewer" {
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, false, 1280.0, "[]", "{}", "", cput_four_agents(""))?
+    }
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/header/new-crew/action")
+    cput_click(mut h, "$NM/options/option/#1/pick/action")
+    provide { std.sys.Host } { cput_save_and_accept(mut h, "{}", "")? }
+    let saved = h.model.crew_page.state.crews[0]
+    assert saved.name == "Ship crew"
+    assert saved.roles.len() == 3
+    assert saved.roles[0].id == "scout" && saved.roles[0].label == "Scout" && saved.roles[0].no_edits
+    assert saved.roles[1].id == "builder" && saved.roles[1].label == "Builder" && !saved.roles[1].no_edits
+    assert saved.roles[2].id == "reviewer" && saved.roles[2].label == "Reviewer" && saved.roles[2].no_edits
+}
+
+test "crew page applies a predefined role keeping its helper model" {
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, false, 1280.0, "[]", "{}", "", cput_four_agents(""))?
+    }
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/header/new-crew/action")
+    cput_click(mut h, "$NM/options/option/#0/pick/action")
+    provide { std.sys.Host } { cput_save_and_accept(mut h, "{}", "")? }
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/crews.list/card/crew/#0/edit/action")
+    cput_click(mut h, "$E/members/members-scroll/member/#1/member-row/controls/details/action")
+    let predef = "$E/members/members-scroll/member/#1/role-details/head/predefined/action"
+    assert h.speak(predef).contains("Use a predefined role")
+    cput_click(mut h, predef)
+    assert h.find("$RTM/options/option/#1/pick/action") is .Some(_)
+    cput_click(mut h, "$RTM/options/option/#1/pick/action")
+    provide { std.sys.Host } { cput_save_and_accept(mut h, "{}", "")? }
+    let saved = h.model.crew_page.state.crews[0]
+    assert saved.roles[0].id == "designer" && saved.roles[0].label == "Designer"
+    assert saved.roles[0].brief == .Some("Designs and builds UI from the design system and platform guidelines, verifies it in the running app with screenshots, and reports the changes with evidence.")
+    assert saved.roles[0].selection.agent_kind == "beta" && saved.roles[0].selection.model == "beta-model"
+}
+
+test "crew page persists edited roles and caps fallbacks at three" {
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, false, 1280.0, "[]", "{}", "", cput_four_agents(""))?
+    }
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/header/new-crew/action")
+    cput_click(mut h, "$NM/options/option/#8/pick/action")
+    cput_click(mut h, "$E/members/members-scroll/member/#1/member-row/controls/details/action")
+    let fb = "$E/members/members-scroll/member/#1/role-details/fallbacks"
+    assert h.speak("$fb/label").contains("If this agent is unavailable, try:")
+    cput_click(mut h, "$fb/add-fallback/action")
+    cput_click(mut h, "$fb/add-fallback/action")
+    cput_click(mut h, "$fb/add-fallback/action")
+    assert h.find("$fb/add-fallback/action") is .None
+    assert h.model.crew_page.state.crews.is_empty()
+    provide { std.sys.Host } { cput_save_and_accept(mut h, "{}", "")? }
+    let saved = h.model.crew_page.state.crews[0]
+    assert saved.roles[0].id == "helper"
+    assert saved.roles[0].fallbacks.len() == 3
+}
+
+test "crew page moves explanations into the header info toggle" {
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, false, 1280.0, "[]", "{}", "", cput_four_agents(""))?
+    }
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/header/new-crew/action")
+    cput_click(mut h, "$NM/options/option/#8/pick/action")
+    assert h.find("$E/info-panel/p1") is .None
+    let info = "$E/header/info/action"
+    assert h.speak(info).contains("How crews work")
+    assert (h.flags(info) ?? 0u8) & ui.EXPANDED == 0
+    cput_click(mut h, info)
+    assert (h.flags(info) ?? 0u8) & ui.EXPANDED != 0
+    assert h.speak("$E/info-panel/p1").contains("If a role's agent is unavailable, its fallbacks run.")
+    assert h.speak("$E/info-panel/p2").contains("The pencil-off icon marks a role told not to edit files:")
+    cput_click(mut h, info)
+    assert (h.flags(info) ?? 0u8) & ui.EXPANDED == 0
+    assert h.find("$E/info-panel/p1") is .None
+    assert h.find("$E/info-panel/p2") is .None
+}
+
+test "crew page holds typing sends one write on save and closes after host" {
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, true, 1280.0, "[${cput_base_crew()}]", "{}", "", cput_alpha_agents())?
+    }
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/crews.list/card/crew/#0/edit/action")
+    let name_input = "$E/name-field/name/edit"
+    cput_type(mut h, name_input, "Base new crew")
+    cput_type(mut h, name_input, "Base new crew ")
+    let .Some(ed) = h.model.crew_page.state.editor.clone() else { assert false; return }
+    assert ed.draft.name == "Base new crew "
+    cput_click(mut h, "$E/policy/items/#0")
+    assert h.model.connection.take().is_none()
+    assert h.model.crew_page.state.crews[0].name == "Base crew"
+    assert h.model.crew_page.state.crews[0].policy == "crew-first"
+    cput_click(mut h, "$E/footer/save/action")
+    assert h.find("$E") is .Some(_)
+    assert (h.flags("$E/footer/save/action") ?? 0u8) & ui.DISABLED != 0
+    assert h.speak("$E/footer/save/action").contains("Busy")
+    assert (h.flags("$E/header/close/action") ?? 0u8) & ui.DISABLED != 0
+    assert (h.flags("$E/footer/cancel/action") ?? 0u8) & ui.DISABLED != 0
+    h.key(.Escape)
+    h.redraw()
+    assert h.find("$E") is .Some(_)
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert req.operation == "settings-write" && req.path == "/api/settings"
+    let crews = provide { std.sys.Host } { cput_request_crews(req.body)? }
+    let root = std.json.Cursor.new(crews)
+    let .Some(first) = root.next_elem()? else { assert false; return }
+    assert first.field("name")?.as_str()? == "Base new crew"
+    assert first.field("policy")?.as_str()? == "crew-only"
+    let wire = provide { std.sys.Host } { cput_response(crews, "{}", "")? }
+    assert h.model.connection.accept(req, 200, wire, "")
+    h.model.reconcile()
+    cput_draw(mut h)
+    assert h.find("$E") is .None
+    assert h.model.connection.take().is_none()
+    let saved = h.model.crew_page.state.crews[0]
+    assert saved.name == "Base new crew" && saved.policy == "crew-only"
+}
+
+test "crew page keeps draft open on host refusal then saves on retry" {
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, true, 1280.0, "[${cput_base_crew()}]", "{}", "", cput_alpha_agents())?
+    }
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/crews.list/card/crew/#0/edit/action")
+    cput_type(mut h, "$E/name-field/name/edit", "Renamed crew")
+    cput_click(mut h, "$E/footer/save/action")
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(req, 500, "{\"error\":\"failed\"}", "")
+    h.model.reconcile()
+    cput_draw(mut h)
+    assert h.find("$E") is .Some(_)
+    assert h.find("$E/save-error") is .Some(_)
+    assert h.speak("$E/save-error").contains("Couldn't save this change on the host")
+    assert h.model.crew_page.state.crews[0].name == "Base crew"
+    assert (h.flags("$E/footer/save/action") ?? 0u8) & ui.DISABLED == 0
+    cput_click(mut h, "$E/footer/save/action")
+    let .Some(retry) = h.model.connection.take() else { assert false; return }
+    let crews = provide { std.sys.Host } { cput_request_crews(retry.body)? }
+    let wire = provide { std.sys.Host } { cput_response(crews, "{}", "")? }
+    assert h.model.connection.accept(retry, 200, wire, "")
+    h.model.reconcile()
+    cput_draw(mut h)
+    assert h.find("$E") is .None
+    assert h.model.crew_page.state.crews[0].name == "Renamed crew"
+}
+
+test "crew page lets the user leave when the host goes away while saving" {
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, true, 1280.0, "[${cput_base_crew()}]", "{}", "", cput_alpha_agents())?
+    }
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/crews.list/card/crew/#0/edit/action")
+    cput_click(mut h, "$E/footer/save/action")
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert (h.flags("$E/header/close/action") ?? 0u8) & ui.DISABLED != 0
+    let old_epoch = h.model.connection.epoch
+    h.model.connection.epoch += 1
+    h.model.reconcile()
+    cput_draw(mut h)
+    assert h.find("$E") is .Some(_)
+    assert (h.flags("$E/footer/cancel/action") ?? 0u8) & ui.DISABLED == 0
+    assert (h.flags("$E/header/close/action") ?? 0u8) & ui.DISABLED == 0
+    cput_click(mut h, "$E/footer/cancel/action")
+    assert h.find("$E") is .None
+    let old = req
+    old.epoch = old_epoch
+    assert !h.model.connection.accept(old, 200, "{}", "")
+    h.model.reconcile()
+    cput_draw(mut h)
+    assert h.find("$E") is .None
+    assert h.model.crew_page.state.crews[0].name == "Base crew"
+}
+
+test "crew page uses the selected paired host hidden models and session" {
+    let models = cput_models([("alpha-visible", "Alpha Visible"), ("alpha-hidden", "Alpha Hidden")])
+    let agent = cput_agent("alpha", "Alpha", models, "authenticated", "")
+    let crew = cput_crew("crew-work", "Work", "crew-only", "alpha", "alpha-visible", "[{\"id\":\"sidekick\",\"label\":\"Sidekick\",\"selection\":{\"agentKind\":\"alpha\",\"model\":\"alpha-visible\",\"effort\":\"low\"}}]")
+    let h = provide { std.sys.Host } {
+        cput_open_crews(.Desktop, true, 1280.0, "[$crew]", "{\"alpha\":[\"alpha-hidden\"]}", "", cput_one_agent_vec(agent))?
+    }
+    h.model.prefs.local = "{\"hiddenModels\":{\"alpha\":[\"alpha-visible\"]}}"
+    cput_click(mut h, "surface/settings/detail/page/crew-page/inner/crews.list/card/crew/#0/edit/action")
+    cput_click(mut h, "$E/members/members-scroll/member/#0/member-row/text/name-line/model/action")
+    assert h.speak("$PK/providers/provider/#0/models/#0/option/action").contains("Alpha Visible")
+    assert h.find("$PK/providers/provider/#0/models/#1/option/action") is .None
+    assert !h.speak("$PK/providers/provider/#0/models/#0/option/action").contains("Alpha Hidden")
+    assert !h.speak("$PK/providers/provider/#0/models/#0/option/action").contains("Local Only")
+}
+
+test "crew page keeps desktop rails and compact layout geometry across breakpoints" {
+    for surface in [Surface.Desktop, Surface.Browser] {
+        for width in [390.0f32, 767.0f32, 768.0f32, 1280.0f32] {
+            let h = provide { std.sys.Host } {
+                cput_open_crews(surface, false, width, "[]", "{}", "", cput_alpha_agents())?
+            }
+            let new_crew = "surface/settings/detail/page/crew-page/inner/header/new-crew/action"
+            let .Some(button) = h.find(new_crew) else { assert false; return }
+            assert button.w > 0.0 && button.x >= 0.0 && button.x + button.w <= width + 0.5
+            let content = "surface/settings/detail/page/crew-page/inner/header/new-crew/content"
+            let .Some(icon) = h.find("$content/icon") else { assert false; return }
+            let .Some(value) = h.find("$content/value") else { assert false; return }
+            let .Some(end) = h.find("$content/end") else { assert false; return }
+            assert value.x >= icon.x + icon.w + 6.0 && end.x >= value.x + value.w + 6.0
+            let compact_layout = surface == .Browser && width < 768.0
+            assert h.find("surface/settings/detail/page/crew-page/inner/header/title").is_none() == compact_layout
+            assert h.find("surface/settings/detail/page/crew-page/inner/description").is_some()
+            assert h.find("surface/settings/detail/page/crew-page/inner/crews.list/empty/content/title").is_some()
+            if surface == .Desktop {
+                assert h.find("surface/settings/sidebar").is_some()
+                if width < 890.0 {
+                    let .Some(rail) = h.find("surface/settings/sidebar") else { assert false; return }
+                    assert rail.w == 48.0
+                }
+            }
+            if compact_layout {
+                assert h.find("surface/settings/sidebar").is_none()
+                assert h.find("surface/settings/detail/header/back/nav/action").is_some()
+            }
+        }
+    }
+}
+
+test "crew page compact browser navigates to crews from paired desktop settings" {
+    let h = provide { std.sys.Host } {
+        let model = cput_model(.Browser, false, "[]", "{}", "", cput_alpha_agents())?
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+        h.model.open_options("crews", false)
+        cput_draw(mut h)
+        move h
+    }
+    let prefix = "surface/settings/sidebar"
+    cput_click(mut h, "$prefix/device/option/#6/open/action")
+    assert h.model.directory.paired
+    cput_click(mut h, "$prefix/host/option/#9/open/action")
+    assert h.model.directory.active == "crews" && h.model.directory.detail
+    assert h.find("surface/settings/detail/page/crew-page/inner/header/new-crew/action") is .Some(_)
+}
+
+// ---- Crossagent routing settings ----
+
+priv fn cput_routing_agents() -> Vec<str> {
+    let epsilon_models = cput_models([("eps-3", "EPS-3")])
+    let beta_models = cput_models([("beta-pro", "BETA-PRO")])
+    [
+        cput_agent("epsilon", "Epsilon Code", epsilon_models, "authenticated", ""),
+        cput_agent("beta", "Beta Code", beta_models, "authenticated", "")
+    ]
+}
+
+priv fn cput_snapshot(epsilon_visible: bool, epsilon_paused: bool) -> str {
+    let epsilon_entry = "{\"provider\":\"epsilon\",\"label\":\"Epsilon Code\",\"execution\":\"one-shot\",\"rank\":1,\"source\":\"crossagent-usage\",\"usageCount\":4,\"model\":{\"id\":\"eps-3\",\"label\":\"EPS-3\"},\"reasoning\":\"max\",\"fast\":false,\"learnedTags\":[{\"tag\":\"mobile\",\"count\":4},{\"tag\":\"simulator\",\"count\":4}]}"
+    let beta_entry = "{\"provider\":\"beta\",\"label\":\"Beta Code\",\"execution\":\"structured\",\"rank\":${if epsilon_visible { 2u64 } else { 1u64 }},\"source\":\"favorite\",\"usageCount\":0,\"model\":{\"id\":\"beta-pro\",\"label\":\"BETA-PRO\"},\"reasoning\":\"high\",\"fast\":false,\"learnedTags\":[{\"tag\":\"frontend\",\"count\":3}]}"
+    let ranked = if epsilon_visible { "[$epsilon_entry,$beta_entry]" } else { "[$beta_entry]" }
+    let epsilon_provider = "{\"kind\":\"epsilon\",\"label\":\"Epsilon Code\",\"execution\":\"one-shot\",\"paused\":${if epsilon_paused { "true" } else { "false" }}}"
+    let beta_provider = "{\"kind\":\"beta\",\"label\":\"Beta Code\",\"execution\":\"structured\"}"
+    "{\"ranked\":$ranked,\"providers\":[$epsilon_provider,$beta_provider]}"
+}
+
+priv fn cput_routing_settings(guide: str, overrides: str, usage: str) -> str {
+    "{\"crossagentRoutingGuide\":${std.json.encode(guide)},\"crossagentRoutingOverrides\":$overrides,\"crossagentSelectionUsage\":$usage,\"agentSelectionUsage\":[],\"favoriteModels\":[]}"
+}
+
+priv fn cput_open_routing(mut h: poraui.scene.Harness<Model, Msg>, settings_reply: str, snapshot_reply: str) {
+    h.model.crew_page_action(.OpenRouting)
+    h.model.reconcile()
+    let .Some(settings_req) = h.model.crew_page.routing.take_local_request() else { assert false; return }
+    assert settings_req.name == "getCrossagentSettings"
+    assert h.model.crew_page.routing.local_complete(mut h.model.connection, settings_req.id, true, settings_reply)
+    cput_draw(mut h)
+    let .Some(snap_req) = h.model.crew_page.routing.take_local_request() else { assert false; return }
+    assert snap_req.name == "getCrossagentRouting"
+    assert h.model.crew_page.routing.local_complete(mut h.model.connection, snap_req.id, true, snapshot_reply)
+    h.model.reconcile()
+    cput_draw(mut h)
+}
+
+priv fn cput_routing_base() -> poraui.scene.Harness<Model, Msg>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let model = cput_model(.Desktop, false, "[]", "{}", "", cput_routing_agents())?
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 1000.0, true)
+    h.model.open_options("crews", true)
+    cput_draw(mut h)
+    move h
+}
+
+priv const R: str = "surface/crew-page-routing/place/panel/scroll/routing"
+
+test "crew routing shows learned order and refreshes when availability changes" {
+    let overrides = "[{\"tags\":[\"frontend\",\"design\"],\"agentKind\":\"beta\",\"modelId\":\"beta-pro\",\"effort\":\"high\",\"fast\":true,\"updatedAt\":11}]"
+    let usage = "[{\"agentKind\":\"epsilon\",\"modelId\":\"eps-3\",\"effort\":\"max\",\"fast\":false,\"count\":4,\"lastUsedAt\":10}]"
+    let h = provide { std.sys.Host } { cput_routing_base()? }
+    let settings = cput_routing_settings("", overrides, usage)
+    cput_open_routing(mut h, settings, cput_snapshot(true, false))
+    assert h.find(R) is .Some(_)
+    let title = h.speak("$R/order/ranked-scroll/ranked/#0/row/body/title")
+    assert title.contains("Epsilon Code") && title.contains("EPS-3")
+    assert h.speak("$R/order/ranked-scroll/ranked/#0/row/source/source-label/text").contains("Crossagents usage")
+    assert h.speak("$R/order/ranked-scroll/ranked/#0/row/source/uses/text").contains("4 uses")
+    assert h.speak("$R/order/ranked-scroll/ranked/#0/row/body/tags").contains("#mobile (4)")
+    assert h.speak("$R/order/ranked-scroll/ranked/#0/row/body/tags").contains("#simulator (4)")
+    assert h.speak("$R/pinned/card/route/#0/row/text/tags").contains("#frontend + #design")
+    assert h.speak("$R/pinned/card/route/#0/row/text/detail").contains("beta")
+    assert h.speak("$R/pinned/card/route/#0/row/text/detail").contains("beta-pro")
+    assert h.speak("$R/pinned/card/route/#0/row/text/detail").contains("High")
+    assert h.speak("$R/pinned/card/route/#0/row/text/detail").contains("Fast")
+    assert h.speak("$R/order/ranked-scroll/ranked/#0/row/rank").contains("#1")
+    assert h.speak("$R/order/ranked-scroll/ranked/#1/row/rank").contains("#2")
+    let changed = provide { std.sys.Host } { cput_response_disabled("[]", "{}", "[\"epsilon\"]")? }
+    h.model.connection.publish_settings("settings-read", changed)?
+    h.model.reconcile()
+    cput_draw(mut h)
+    let .Some(refresh) = h.model.crew_page.routing.take_local_request() else { assert false; return }
+    assert refresh.name == "getCrossagentRouting"
+    assert h.model.crew_page.routing.local_complete(mut h.model.connection, refresh.id, true, cput_snapshot(false, false))
+    h.model.reconcile()
+    cput_draw(mut h)
+    assert h.find("$R/order/ranked-scroll/ranked/#1") is .None
+    let beta_title = h.speak("$R/order/ranked-scroll/ranked/#0/row/body/title")
+    assert beta_title.contains("Beta Code") && beta_title.contains("BETA-PRO")
+    assert h.speak("$R/order/ranked-scroll/ranked/#0/row/source/source-label/text").contains("Favorite")
+    assert h.speak("$R/order/ranked-scroll/ranked/#0/row/rank").contains("#1")
+}
+
+test "crew routing shows unavailable pinned routes and removes them" {
+    let overrides = "[{\"tags\":[\"review\"],\"agentKind\":\"removed-provider\",\"modelId\":\"gone\",\"updatedAt\":20}]"
+    let h = provide { std.sys.Host } { cput_routing_base()? }
+    cput_open_routing(mut h, cput_routing_settings("", overrides, "[]"), cput_snapshot(true, false))
+    assert h.speak("$R/pinned/card/route/#0/row/text/tags").contains("#review")
+    let detail = h.speak("$R/pinned/card/route/#0/row/text/detail")
+    assert detail.contains("removed-provider") && detail.contains("gone") && detail.contains("Unavailable provider")
+    let remove = "$R/pinned/card/route/#0/row/remove/action"
+    assert h.speak(remove).contains("Remove pinned route for #review")
+    cput_click(mut h, remove)
+    let .Some(req) = h.model.crew_page.routing.take_local_request() else { assert false; return }
+    assert req.name == "removeCrossagentRoutingOverride" && req.payload == "{\"tags\":[\"review\"]}"
+    assert h.model.crew_page.routing.local_complete(mut h.model.connection, req.id, true, "[]")
+    h.model.reconcile()
+    cput_draw(mut h)
+    assert h.find("$R/pinned") is .None
+    assert h.model.crew_page.routing.overrides.is_empty()
+}
+
+test "crew routing pauses a provider in the global filter and resumes it" {
+    let h = provide { std.sys.Host } { cput_routing_base()? }
+    cput_open_routing(mut h, cput_routing_settings("", "[]", "[]"), cput_snapshot(true, false))
+    let filter = "$R/order/head/filter/action"
+    assert h.speak(filter).contains("Crossagents auto-selection")
+    cput_click(mut h, filter)
+    let panel = "$R/order/filter-panel"
+    assert h.find(panel) is .Some(_)
+    let epsilon_head = "$panel/providers/provider-row/#0/head/action"
+    assert h.speak(epsilon_head).contains("Epsilon Code")
+    assert h.speak(epsilon_head).contains("Checked")
+    cput_click(mut h, epsilon_head)
+    let .Some(pause_req) = h.model.connection.take() else { assert false; return }
+    let pause_body = std.json.Cursor.new(pause_req.body)
+    assert pause_body.field("crossagentPausedProviders")?.decode<Vec<str>>()? == ["epsilon"]
+    let wire = provide { std.sys.Host } { cput_response("[]", "{}", "\"crossagentPausedProviders\":[\"epsilon\"]")? }
+    assert h.model.connection.accept(pause_req, 200, wire, "")
+    h.model.reconcile()
+    cput_draw(mut h)
+    assert h.speak(epsilon_head).contains("Unchecked")
+    let .Some(snap_req) = h.model.crew_page.routing.take_local_request() else { assert false; return }
+    assert snap_req.name == "getCrossagentRouting"
+    assert h.model.crew_page.routing.local_complete(mut h.model.connection, snap_req.id, true, cput_snapshot(false, true))
+    h.model.reconcile()
+    cput_draw(mut h)
+    assert h.speak("$R/order/skipped").contains("Skipped by Crossagents: Epsilon Code")
+    assert h.find("$R/order/ranked-scroll/ranked/#1") is .None
+    let beta_title = h.speak("$R/order/ranked-scroll/ranked/#0/row/body/title")
+    assert beta_title.contains("Beta Code") && beta_title.contains("BETA-PRO")
+    cput_click(mut h, epsilon_head)
+    let .Some(resume_req) = h.model.connection.take() else { assert false; return }
+    let resume_body = std.json.Cursor.new(resume_req.body)
+    assert resume_body.field("crossagentPausedProviders")?.decode<Vec<str>>()?.is_empty()
+    let resumed_wire = provide { std.sys.Host } { cput_response("[]", "{}", "\"crossagentPausedProviders\":[]")? }
+    assert h.model.connection.accept(resume_req, 200, resumed_wire, "")
+    h.model.reconcile()
+    cput_draw(mut h)
+    assert h.model.crew_page.routing.overrides.is_empty()
+    let root = std.json.Cursor.new(h.model.connection.settings)
+    assert root.field("crossagentPausedProviders")?.decode<Vec<str>>()?.is_empty()
+}
+
+test "crew routing filters models without touching global visibility" {
+    let h = provide { std.sys.Host } { cput_routing_base()? }
+    cput_open_routing(mut h, cput_routing_settings("", "[]", "[]"), cput_snapshot(true, false))
+    cput_click(mut h, "$R/order/head/filter/action")
+    let model = "$R/order/filter-panel/providers/provider-row/#0/models/#0/row/action"
+    assert h.speak(model).contains("EPS-3") && h.speak(model).contains("Checked")
+    cput_click(mut h, model)
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("crossagentHiddenModels")?.field("epsilon")?.decode<Vec<str>>()? == ["eps-3"]
+    assert body.get_field("hiddenModels")?.is_none()
+    let wire = provide { std.sys.Host } { cput_response("[]", "{}", "\"crossagentHiddenModels\":{\"epsilon\":[\"eps-3\"]}")? }
+    assert h.model.connection.accept(req, 200, wire, "")
+    h.model.reconcile()
+    cput_draw(mut h)
+    let settings = std.json.Cursor.new(h.model.connection.settings)
+    assert settings.field("crossagentHiddenModels")?.field("epsilon")?.decode<Vec<str>>()? == ["eps-3"]
+    assert settings.field("hiddenModels")?.get_field("alpha")?.is_none()
+    assert settings.field("hiddenModels")?.get_field("epsilon")?.is_none()
+    let _ = h.model.crew_page.routing.take_local_request()
+}
+
+test "crew routing treats hide all and show all as inverses" {
+    let h = provide { std.sys.Host } { cput_routing_base()? }
+    cput_open_routing(mut h, cput_routing_settings("", "[]", "[]"), cput_snapshot(true, false))
+    cput_click(mut h, "$R/order/head/filter/action")
+    let hide = "$R/order/filter-panel/summary/hide-all/action"
+    let show = "$R/order/filter-panel/summary/show-all/action"
+    cput_click(mut h, hide)
+    let .Some(hide_req) = h.model.connection.take() else { assert false; return }
+    let hide_body = std.json.Cursor.new(hide_req.body)
+    let hidden_map = hide_body.field("crossagentHiddenModels")?
+    assert hidden_map.get_field("epsilon")?.is_some() && hidden_map.get_field("beta")?.is_some()
+    assert hidden_map.field("epsilon")?.decode<Vec<str>>()? == ["eps-3"]
+    assert hidden_map.field("beta")?.decode<Vec<str>>()? == ["beta-pro"]
+    let mut_paused = hide_body.field("crossagentPausedProviders")?.decode<Vec<str>>()?
+    mut_paused.sort()
+    assert mut_paused == ["beta", "epsilon"]
+    let hide_wire = provide { std.sys.Host } {
+        cput_response("[]", "{}", "\"crossagentHiddenModels\":{\"epsilon\":[\"eps-3\"],\"beta\":[\"beta-pro\"]},\"crossagentPausedProviders\":[\"epsilon\",\"beta\"]")?
+    }
+    assert h.model.connection.accept(hide_req, 200, hide_wire, "")
+    h.model.reconcile()
+    cput_draw(mut h)
+    let settings = std.json.Cursor.new(h.model.connection.settings)
+    let hidden = settings.field("crossagentHiddenModels")?
+    assert hidden.field("epsilon")?.decode<Vec<str>>()? == ["eps-3"]
+    assert hidden.field("beta")?.decode<Vec<str>>()? == ["beta-pro"]
+    let paused = settings.field("crossagentPausedProviders")?.decode<Vec<str>>()?
+    paused.sort()
+    assert paused == ["beta", "epsilon"]
+    let _ = h.model.crew_page.routing.take_local_request()
+    cput_click(mut h, show)
+    let .Some(show_req) = h.model.connection.take() else { assert false; return }
+    let show_body = std.json.Cursor.new(show_req.body)
+    let shown_map = show_body.field("crossagentHiddenModels")?
+    assert shown_map.field("epsilon")?.decode<Vec<str>>()?.is_empty()
+    assert shown_map.field("beta")?.decode<Vec<str>>()?.is_empty()
+    assert show_body.field("crossagentPausedProviders")?.decode<Vec<str>>()?.is_empty()
+    assert show_body.get_field("hiddenModels")?.is_none()
+    let show_wire = provide { std.sys.Host } {
+        cput_response("[]", "{}", "\"crossagentHiddenModels\":{\"epsilon\":[],\"beta\":[]},\"crossagentPausedProviders\":[]")?
+    }
+    assert h.model.connection.accept(show_req, 200, show_wire, "")
+    h.model.reconcile()
+    cput_draw(mut h)
+    let settings = std.json.Cursor.new(h.model.connection.settings)
+    assert settings.field("crossagentHiddenModels")?.field("epsilon")?.decode<Vec<str>>()?.is_empty()
+    assert settings.field("crossagentHiddenModels")?.field("beta")?.decode<Vec<str>>()?.is_empty()
+    assert settings.field("crossagentPausedProviders")?.decode<Vec<str>>()?.is_empty()
+    assert settings.field("hiddenModels")?.get_field("epsilon")?.is_none()
+}
+
+test "crew routing shows a fully filtered provider unchecked" {
+    let model = provide { std.sys.Host } {
+        cput_model(.Desktop, false, "[]", "{}", "\"crossagentHiddenModels\":{\"epsilon\":[\"eps-3\"]}", cput_routing_agents())?
+    }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 1000.0, true)
+    h.model.open_options("crews", true)
+    cput_draw(mut h)
+    cput_open_routing(mut h, cput_routing_settings("", "[]", "[]"), cput_snapshot(true, false))
+    cput_click(mut h, "$R/order/head/filter/action")
+    let epsilon_head = "$R/order/filter-panel/providers/provider-row/#0/head/action"
+    let beta_head = "$R/order/filter-panel/providers/provider-row/#1/head/action"
+    assert h.speak(epsilon_head).contains("Unchecked")
+    assert !h.speak(epsilon_head).contains("Partially checked")
+    assert h.speak(beta_head).contains("Checked")
+    assert h.speak("$R/order/filter-panel/footer/text").contains("Unchecked providers and models are excluded from automatic Crossagents routing, but remain available for manual agent threads.")
+}
+
+test "crew routing edits tags and removes learned memory entries" {
+    let usage = "[{\"agentKind\":\"epsilon\",\"modelId\":\"eps-3\",\"effort\":\"max\",\"fast\":false,\"count\":4,\"lastUsedAt\":10,\"tags\":[\"mobile\",\"simulator\"],\"explicitFields\":{\"provider\":false,\"model\":true,\"effort\":true,\"fast\":false}}]"
+    let h = provide { std.sys.Host } { cput_routing_base()? }
+    cput_open_routing(mut h, cput_routing_settings("", "[]", usage), cput_snapshot(true, false))
+    assert h.speak("$R/learned/head/title").contains("Learned selections")
+    assert h.speak("$R/learned/card/memory/#0/row/text/tags").contains("#mobile")
+    assert h.speak("$R/learned/card/memory/#0/row/text/tags").contains("#simulator")
+    cput_click(mut h, "$R/learned/card/memory/#0/row/edit/action")
+    assert h.find("$R/learned/card/memory/#0/tag-editor") is .Some(_)
+    let remove_tag = "$R/learned/card/memory/#0/tag-editor/tags/tag/#0/remove/action"
+    assert h.speak(remove_tag).contains("Remove tag mobile")
+    cput_click(mut h, remove_tag)
+    let .Some(retag) = h.model.crew_page.routing.take_local_request() else { assert false; return }
+    assert retag.name == "updateCrossagentMemoryEntryTags"
+    let retag_body = std.json.Cursor.new(retag.payload)
+    assert retag_body.field("tags")?.decode<Vec<str>>()? == ["simulator"]
+    let entry = retag_body.field("entry")?
+    assert entry.field("agentKind")?.as_str()? == "epsilon" && entry.field("modelId")?.as_str()? == "eps-3"
+    assert entry.field("explicitFields")?.field("provider")?.as_bool()? == false
+    let updated = "[{\"agentKind\":\"epsilon\",\"modelId\":\"eps-3\",\"effort\":\"max\",\"fast\":false,\"count\":4,\"lastUsedAt\":10,\"tags\":[\"simulator\"],\"explicitFields\":{\"provider\":false,\"model\":true,\"effort\":true,\"fast\":false}}]"
+    assert h.model.crew_page.routing.local_complete(mut h.model.connection, retag.id, true, updated)
+    h.model.reconcile()
+    cput_draw(mut h)
+    assert h.speak("$R/learned/card/memory/#0/row/text/tags").contains("#simulator")
+    assert h.find("$R/learned/card/memory/#0/tag-editor") is .None
+    let .Some(refresh) = h.model.crew_page.routing.take_local_request() else { assert false; return }
+    assert refresh.name == "getCrossagentRouting"
+    assert h.model.crew_page.routing.local_complete(mut h.model.connection, refresh.id, true, cput_snapshot(true, false))
+    h.model.reconcile()
+    cput_draw(mut h)
+    cput_click(mut h, "$R/learned/card/memory/#0/row/remove/action")
+    let .Some(remove) = h.model.crew_page.routing.take_local_request() else { assert false; return }
+    assert remove.name == "removeCrossagentMemoryEntry"
+    assert remove.payload.contains("\"agentKind\":\"epsilon\"") && remove.payload.contains("\"modelId\":\"eps-3\"")
+    assert h.model.crew_page.routing.local_complete(mut h.model.connection, remove.id, true, "[]")
+    h.model.reconcile()
+    cput_draw(mut h)
+    assert h.speak("$R/learned/empty").contains("No learned selections yet.")
+    assert h.find("$R/learned/card") is .None
+}
+
+
+test "crew templates attach to the committed desktop trigger and show descriptions inline only on compact web" {
+    for (surface,width) in [(Surface.Desktop,1280.0f32),(Surface.Desktop,390.0f32),(Surface.Browser,390.0f32)] {
+        let h=provide {std.sys.Host} {cput_open_crews(surface,false,width,"[]","{}","",cput_alpha_agents())?}
+        h.model.track_controls(h.scene)
+        let trigger="surface/settings/detail/page/crew-page/inner/header/new-crew/action"
+        let .Some(add)=h.find(trigger) else {assert false;return}
+        cput_click(mut h,trigger)
+        let first="$NM/options/option/#0/pick"
+        let .Some(choice)=h.find("$first/action") else {assert false;return}
+        assert h.speak("$first/action").contains("Lead + Sidekick")
+        if surface==.Desktop {
+            assert choice.y>add.y+add.h && choice.x<=add.x && choice.w<=282.0
+            assert h.find("$first/content/description").is_none()
+            h.input(.Focus(crew_template_target(0)))
+            h.key(.Down)
+            cput_draw(mut h)
+            assert h.scene.focused()==crew_template_target(1)
+            assert h.model.crew_template_focused(h.scene.focused())
+            h.key(.Home)
+            cput_draw(mut h)
+            assert h.scene.focused()==crew_template_target(0)
+        } else {
+            assert choice.w>300.0 && choice.h>=48.0
+            assert h.find("$first/content/description").is_some()
+        }
+        h.key(.Escape)
+        cput_draw(mut h)
+        assert !crew_overlay(h.model) && h.model.page==.Settings && h.model.directory.active=="crews"
+        assert h.scene.focused()==crew_template_trigger()
+    }
+}
+
+test "crew routing retires private notes and late receipts when leaving Settings or losing desktop ownership" {
+    let h=provide {std.sys.Host} {cput_routing_base()?}
+    let local=cput_routing_settings("private guidance","[]","[]")
+    cput_open_routing(mut h,local,cput_snapshot(true,false))
+    assert h.model.crew_page.guide_doc.value()=="private guidance"
+    h.model.remote_session=true
+    h.model.update_crew_page_routing()
+    assert h.model.crew_page.guide_doc.value().is_empty()
+    assert !h.model.crew_page.routing.local_owner && !h.model.crew_page.routing.snapshot_loaded
+    assert h.model.crew_page.routing.local_inputs.is_empty() && h.model.crew_page.routing.guide.is_empty()
+    assert h.model.crew_page.routing.take_local_request().is_none()
+    h.model.remote_session=false
+    h.model.update_crew_page_routing()
+    let .Some(old)=h.model.crew_page.routing.take_local_request() else {assert false;return}
+    h.model.open_options("general",true)
+    assert !h.model.crew_page.routing.active && h.model.crew_page.guide_doc.value().is_empty()
+    h.model.open_options("crews",true)
+    h.model.crew_page_action(.OpenRouting)
+    let .Some(next)=h.model.crew_page.routing.take_local_request() else {assert false;return}
+    assert next.id!=old.id
+    assert !h.model.crew_page.routing.local_complete(mut h.model.connection,old.id,true,local)
+    assert h.model.crew_page.routing.guide.is_empty()
+    assert h.model.crew_page.routing.local_complete(mut h.model.connection,next.id,true,local)
+    h.model.update_crew_page_routing()
+    assert h.model.crew_page.guide_doc.value()=="private guidance"
+    h.model.crew_page_action(.CloseRouting)
+    assert h.model.crew_page.guide_doc.value().is_empty() && !h.model.crew_page.routing.local_settings_loaded
+    assert h.model.crew_page.routing.take_local_request().is_none()
+}

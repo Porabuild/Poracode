@@ -1,0 +1,354 @@
+namespace state
+
+priv fn pct_environment(capability: str) -> str {
+    let raw = r#"{"protocolVersion":17,"hostMode":"desktop","desktopId":"d1","label":"Server One","appVersion":"1.0","platform":"linux","auth":{"policy":"remote-reachable","bootstrapMethods":["one-time-token"],"sessionMethods":["bearer-access-token"],"scopes":["session:read","projects:manage"]},"endpoints":{"httpBaseUrl":"https://d1.example.test/","wsBaseUrl":"wss://d1.example.test/"},"capabilities":{"boundedReads":{"versions":[1]},"projectCommandResults":{"versions":[1]}}}"#
+    if capability == "future" {
+        return raw.replace("\"projectCommandResults\":{\"versions\":[1]}", "\"projectCommandResults\":{\"versions\":[2]}")
+    }
+    if capability == "legacy" {
+        return raw.replace(",\"projectCommandResults\":{\"versions\":[1]}", "")
+    }
+    raw
+}
+
+priv fn pct_project_raw(id: str, name: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":{\"kind\":\"posix\",\"path\":\"/r/app\"},\"createdAt\":\"2026-01-01T00:00:00.000Z\"}"
+}
+
+priv fn pct_project(id: str, name: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    project_sync_row_from_raw(pct_project_raw(id, name))?
+}
+
+priv fn pct_connection(capability: str, projects: Vec<Project>) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(source)
+    c.phase = .Live
+    c.host_id = "d1"
+    c.nonce = "client-1"
+    c.endpoint = "https://d1.example.test"
+    c.epoch = 1
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.descriptor = .Some(protocol.environment(pct_environment(capability))?)
+    c.workspace.projects = projects.clone()
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn pct_walk() -> CatalogWalk {
+    let w = CatalogWalk.new()
+    w.configure_consumer("paired", ["d1"], false)
+    let shell = w.request_shell("d1") ?? 0
+    assert shell != 0
+    let _ = w.take_request()
+    move w
+}
+
+priv fn pct_assert_refresh_scheduled(mut w: CatalogWalk) {
+    w.tick(600)
+    let projects = false
+    let threads = false
+    loop {
+        let next = w.take_request()
+        let .Some(req) = next else { break }
+        if req.purpose == .Inventory && req.kind == .Projects {
+            assert req.operation == "project-list"
+            projects = true
+        }
+        if req.purpose == .Inventory && req.kind == .Threads {
+            assert req.operation == "thread-list"
+            threads = true
+        }
+    }
+    assert projects && threads
+}
+
+test "project command declares bounded results only for capable paired connections" {
+    let proj = pct_project("p1", "Remote App")?
+    let c = provide { std.sys.Host } { pct_connection("capable", [proj])? }
+    let cmds = ProjectCommands.new()
+    let body = protocol.project_options_update_body("p1", r#"{"name":"Renamed"}"#)?
+    let start = cmds.run_project_command(mut c, body, "")
+    assert start.job_id != 0 && start.token != 0 && start.bounded
+    assert start.command_id != "" && start.declaration is .Some(declaration)
+    let .Some(declaration) = start.declaration else { assert false; return }
+    assert declaration.header == protocol.SESSION_IMPORT_PROJECT_RESULT_HEADER
+    assert declaration.value == protocol.SESSION_IMPORT_PROJECT_RESULT_BOUNDED
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "project-command" && request.method == "POST"
+    assert request.path == "/api/projects/command" && request.body == body
+    assert request.command == start.command_id
+    let pending = cmds.pending_declaration(request.command)
+    assert pending is .Some(active) && active.header == declaration.header && active.value == declaration.value
+    let row = pct_project_raw("p1", "Remote App")
+    assert c.accept(request, 200, "{\"ok\":true,\"project\":$row}", "")
+    let outcomes = cmds.poll(mut c)
+    assert outcomes.len() == 1 && outcomes[0].ok && outcomes[0].bounded
+    assert outcomes[0].has_project
+    assert std.json.Cursor.new(outcomes[0].project_raw).field("id")?.as_str()? == "p1"
+    assert !outcomes[0].applied_projects && outcomes[0].refresh_catalog
+    assert cmds.pending_declaration(start.command_id) is .None
+    assert cmds.pending.is_empty() && c.receipts_idle()
+
+    // A downgraded descriptor stops declaring the bounded mode and keeps the
+    // complete legacy response path without an unsupported header.
+    c.descriptor = .Some(protocol.environment(pct_environment("future"))?)
+    let second = cmds.run_project_command(mut c, body, "")
+    assert second.job_id != 0 && !second.bounded
+    assert second.command_id == "" && second.declaration is .None
+    let .Some(legacy_request) = c.take() else { assert false; return }
+    assert legacy_request.command == "" && legacy_request.body == body
+    assert cmds.pending_declaration(legacy_request.command) is .None
+    let renamed = pct_project_raw("p1", "Renamed")
+    assert c.accept(legacy_request, 200, "{\"projects\":[$renamed]}", "")
+    let second_outcomes = cmds.poll(mut c)
+    assert second_outcomes.len() == 1 && second_outcomes[0].ok && !second_outcomes[0].bounded
+    assert second_outcomes[0].applied_projects && second_outcomes[0].refresh_catalog
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].name == "Renamed"
+    assert cmds.pending.is_empty() && cmds.pending_declaration("") is .None
+}
+
+test "bounded project command refuses an unhonored declaration and retries with the same id" {
+    let proj = pct_project("p1", "Remote App")?
+    let c = provide { std.sys.Host } { pct_connection("capable", [proj])? }
+    let cmds = ProjectCommands.new()
+    let body = protocol.project_options_update_body("p1", r#"{"name":"Renamed"}"#)?
+    let start = cmds.run_project_command(mut c, body, "")
+    let .Some(request) = c.take() else { assert false; return }
+    assert start.bounded && request.command == start.command_id && request.command != ""
+    let renamed = pct_project_raw("p1", "Renamed")
+    assert c.accept(request, 200, "{\"projects\":[$renamed]}", "")
+    let outcomes = cmds.poll(mut c)
+    assert outcomes.len() == 1 && !outcomes[0].ok
+    assert outcomes[0].error == "invalid-response" && outcomes[0].possibly_applied
+    assert outcomes[0].bounded && outcomes[0].refresh_catalog && !outcomes[0].applied_projects
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].name == "Remote App"
+    assert cmds.pending_declaration(start.command_id) is .None
+    let .Some(plan) = cmds.retry else { assert false; return }
+    assert plan.command_id == request.command && plan.body == body && plan.family == .Project
+    let retried = cmds.retry(mut c)
+    assert retried.job_id != 0 && retried.command_id == request.command && retried.bounded
+    assert retried.declaration is .Some(declaration) &&
+        declaration.value == protocol.SESSION_IMPORT_PROJECT_RESULT_BOUNDED
+    let .Some(retry_request) = c.take() else { assert false; return }
+    assert retry_request.command == request.command && retry_request.body == body
+    assert cmds.pending_declaration(retry_request.command) is .Some(active) &&
+        active.value == protocol.SESSION_IMPORT_PROJECT_RESULT_BOUNDED
+    assert c.accept(retry_request, 200, "{\"ok\":true,\"project\":$renamed}", "")
+    let retried_outcomes = cmds.poll(mut c)
+    assert retried_outcomes.len() == 1 && retried_outcomes[0].ok && retried_outcomes[0].bounded
+    assert cmds.retry is .None && cmds.pending.is_empty() && c.receipts_idle()
+}
+
+test "malformed project command success is rejected without applying and schedules refresh" {
+    let proj = pct_project("p1", "Remote App")?
+    let c = provide { std.sys.Host } { pct_connection("legacy", [proj])? }
+    let cmds = ProjectCommands.new()
+    let walk = pct_walk()
+    let body = protocol.project_options_update_body("p1", r#"{"name":"Renamed"}"#)?
+    let start = cmds.run_project_command(mut c, body, "")
+    assert start.job_id != 0 && !start.bounded && start.command_id == ""
+    let .Some(request) = c.take() else { assert false; return }
+    assert start.declaration is .None && request.command == ""
+    assert c.accept(request, 200, "{\"projects\":\"invalid\"}", "")
+    let outcomes = cmds.reconcile(mut c, mut walk, "d1")
+    assert outcomes.len() == 1 && !outcomes[0].ok
+    assert outcomes[0].error == "invalid-response" && outcomes[0].possibly_applied
+    assert outcomes[0].refresh_catalog && !outcomes[0].applied_projects
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].name == "Remote App"
+    assert c.receipts_idle()
+    pct_assert_refresh_scheduled(mut walk)
+}
+
+test "project command schedules a catalog refresh after a rejected paired project command" {
+    let proj = pct_project("p1", "Remote App")?
+    let c = provide { std.sys.Host } { pct_connection("legacy", [proj])? }
+    let cmds = ProjectCommands.new()
+    let walk = pct_walk()
+    let body = protocol.project_create_add_existing_body("/r/two", "", "")?
+    let start = cmds.run_project_command(mut c, body, "")
+    assert start.job_id != 0 && !start.bounded && start.command_id == ""
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "project-command" && request.path == "/api/projects/command"
+    assert request.body == body && request.command == ""
+    let failure = "{\"error\":{\"code\":\"command_refused\",\"message\":\"project command refused\"}}"
+    assert c.accept(request, 409, failure, "")
+    let outcomes = cmds.reconcile(mut c, mut walk, "d1")
+    assert outcomes.len() == 1 && !outcomes[0].ok
+    assert outcomes[0].error == "command_refused" && outcomes[0].message == "project command refused"
+    assert !outcomes[0].possibly_applied && outcomes[0].refresh_catalog
+    assert c.receipts_idle()
+    let .Some(plan) = cmds.retry else { assert false; return }
+    assert plan.body == body && plan.family == .Project
+    pct_assert_refresh_scheduled(mut walk)
+}
+
+test "project command schedules a catalog refresh after a rejected paired thread command" {
+    let proj = pct_project("p1", "Remote App")?
+    let c = provide { std.sys.Host } { pct_connection("legacy", [proj])? }
+    let cmds = ProjectCommands.new()
+    let walk = pct_walk()
+    let body = catalog_walk_thread_delete_body()
+    let start = cmds.run_thread_command(mut c, "t1", body, "")
+    assert start.job_id != 0 && start.token != 0 && start.command_id == ""
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "thread-command" && request.method == "POST"
+    assert request.path == "/api/threads/t1/command" && request.body == body
+    assert request.command == ""
+    let failure = "{\"error\":{\"code\":\"command_refused\",\"message\":\"thread command refused\"}}"
+    assert c.accept(request, 409, failure, "")
+    let outcomes = cmds.reconcile(mut c, mut walk, "d1")
+    assert outcomes.len() == 1 && !outcomes[0].ok
+    assert outcomes[0].error == "command_refused" && outcomes[0].message == "thread command refused"
+    assert !outcomes[0].possibly_applied && outcomes[0].refresh_catalog
+    assert c.receipts_idle()
+    let .Some(plan) = cmds.retry else { assert false; return }
+    assert plan.family == .Thread && plan.thread_id == "t1" && plan.body == body
+    pct_assert_refresh_scheduled(mut walk)
+}
+
+test "project command applies the complete result and schedules a catalog refresh" {
+    let proj = pct_project("p1", "Remote App")?
+    let c = provide { std.sys.Host } { pct_connection("legacy", [proj])? }
+    let cmds = ProjectCommands.new()
+    let walk = pct_walk()
+    let body = protocol.project_create_add_existing_body("/r/two", "", "")?
+    let start = cmds.run_project_command(mut c, body, "")
+    assert start.job_id != 0 && !start.bounded
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "project-command" && request.path == "/api/projects/command"
+    assert request.body == body
+    let row1 = pct_project_raw("p1", "Remote App")
+    let row2 = pct_project_raw("p2", "Second App")
+    assert c.accept(request, 200, "{\"projects\":[$row1,$row2],\"project\":$row2}", "")
+    let outcomes = cmds.reconcile(mut c, mut walk, "d1")
+    assert outcomes.len() == 1 && outcomes[0].ok && !outcomes[0].bounded
+    assert outcomes[0].has_project && outcomes[0].applied_projects
+    assert outcomes[0].refresh_catalog && !outcomes[0].refreshed_projects
+    let returned = std.json.Cursor.new(outcomes[0].project_raw)
+    assert returned.field("id")?.as_str()? == "p2"
+    assert c.workspace.projects.len() == 2 && c.workspace.projects[1].name == "Second App"
+    pct_assert_refresh_scheduled(mut walk)
+}
+
+test "bounded project command success refreshes the project catalog immediately" {
+    let proj = pct_project("p1", "Remote App")?
+    let c = provide { std.sys.Host } { pct_connection("capable", [proj])? }
+    c.bounded = true
+    let cmds = ProjectCommands.new()
+    let body = protocol.project_create_add_existing_body("/r/two", "", "")?
+    let start = cmds.run_project_command(mut c, body, "")
+    assert start.bounded && start.command_id != "" && start.declaration is .Some(declaration)
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "project-command" && request.command == start.command_id
+    let row2 = pct_project_raw("p2", "Second App")
+    assert c.accept(request, 200, "{\"ok\":true,\"project\":$row2}", "")
+    let outcomes = cmds.poll(mut c)
+    assert outcomes.len() == 1 && outcomes[0].ok && outcomes[0].bounded
+    assert outcomes[0].has_project && !outcomes[0].applied_projects
+    assert outcomes[0].refreshed_projects && !outcomes[0].refresh_catalog
+    let .Some(list_request) = c.take() else { assert false; return }
+    assert list_request.operation == "project-list" && list_request.method == "GET"
+    assert list_request.path == protocol.catalog_path(false, "")
+    let row1 = pct_project_raw("p1", "Remote App")
+    let page = "{\"reads\":\"bounded-v1\",\"projects\":[$row1,$row2],\"projectsNextCursor\":null}"
+    assert c.accept(list_request, 200, page, "")
+    assert c.workspace.projects.len() == 2 && c.workspace.projects[1].name == "Second App"
+}
+
+test "project command authority change invalidates declarations and retries with the same id" {
+    let proj = pct_project("p1", "Remote App")?
+    let c = provide { std.sys.Host } { pct_connection("capable", [proj])? }
+    let cmds = ProjectCommands.new()
+    let body = protocol.project_options_update_body("p1", r#"{"name":"Renamed"}"#)?
+    let start = cmds.run_project_command(mut c, body, "")
+    let .Some(request) = c.take() else { assert false; return }
+    assert start.bounded && request.command == start.command_id &&
+        cmds.pending_declaration(request.command) is .Some(active)
+    let old_epoch = c.epoch
+    c.disconnect()
+    assert c.epoch > old_epoch
+    c.phase = .Live
+    c.host_id = "d1"
+    c.endpoint = "https://d1.example.test"
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.descriptor = .Some(protocol.environment(pct_environment("future"))?)
+    assert !c.accept(request, 200, "{\"ok\":true}", "")
+    let stale = cmds.poll(mut c)
+    assert stale.len() == 1 && !stale[0].ok && stale[0].stale
+    assert stale[0].error == "stale" && stale[0].possibly_applied && stale[0].refresh_catalog
+    assert cmds.pending.is_empty() && cmds.pending_declaration(start.command_id) is .None
+    assert cmds.stale_rejected == 1 && c.receipts_idle()
+    let retried = cmds.retry(mut c)
+    assert retried.job_id != 0 && retried.command_id == start.command_id
+    assert !retried.bounded && retried.declaration is .None
+    let .Some(retry_request) = c.take() else { assert false; return }
+    assert retry_request.command == start.command_id && retry_request.body == body
+    let renamed = pct_project_raw("p1", "Renamed")
+    assert c.accept(retry_request, 200, "{\"projects\":[$renamed]}", "")
+    let outcomes = cmds.poll(mut c)
+    assert outcomes.len() == 1 && outcomes[0].ok && outcomes[0].applied_projects
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].name == "Renamed"
+
+    // Cancelling a queued bounded request removes its declaration and releases
+    // the receipt before dispatch.
+    c.descriptor = .Some(protocol.environment(pct_environment("capable"))?)
+    let cancelled = cmds.run_project_command(mut c, body, "")
+    assert cancelled.job_id != 0 && cancelled.declaration is .Some(declaration)
+    assert cmds.cancel(mut c, cancelled.job_id)
+    assert cmds.pending.is_empty() && cmds.pending_declaration(cancelled.command_id) is .None
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project command preflight failure keeps a retry and recovers when the connection returns" {
+    let proj = pct_project("p1", "Remote App")?
+    let c = provide { std.sys.Host } { pct_connection("capable", [proj])? }
+    c.phase = .Disconnected
+    let cmds = ProjectCommands.new()
+    let body = protocol.project_options_update_body("p1", r#"{"name":"Renamed"}"#)?
+    let failed = cmds.run_project_command(mut c, body, "")
+    assert failed.job_id == 0 && failed.token == 0 && failed.error == "offline"
+    assert failed.declaration is .None && c.take().is_none()
+    let outcomes = cmds.poll(mut c)
+    assert outcomes.len() == 1 && !outcomes[0].ok && outcomes[0].error == "offline"
+    assert outcomes[0].refresh_catalog
+    let .Some(plan) = cmds.retry.clone() else { assert false; return }
+    assert plan.body == body && plan.command_id == failed.command_id
+    c.phase = .Live
+    let retried = cmds.retry(mut c)
+    assert retried.job_id != 0 && retried.command_id == plan.command_id && retried.bounded
+    assert retried.declaration.is_some()
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.command == plan.command_id && request.body == body
+    let renamed = pct_project_raw("p1", "Renamed")
+    assert c.accept(request, 200, "{\"ok\":true,\"project\":$renamed}", "")
+    let recovered = cmds.poll(mut c)
+    assert recovered.len() == 1 && recovered[0].ok && recovered[0].bounded
+    assert cmds.pending.is_empty() && c.receipts_idle()
+}
+
+test "complete project command preserves loaded private settings and advances project generation" {
+    let settings_patch = "{\"mcpServers\":[{\"id\":\"memory\",\"name\":\"memory\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:1/mcp\"}}]}"
+    let loaded_raw = protocol.project_sync_apply_local_patch(pct_project_raw("p1", "Remote App"), settings_patch)
+    let loaded = project_sync_row_from_raw(loaded_raw)?
+    let c = provide { std.sys.Host } { pct_connection("legacy", [loaded])? }
+    let cmds = ProjectCommands.new()
+    let before_generation = c.project_generation
+    let body = protocol.project_options_update_body("p1", r#"{"name":"Renamed"}"#)?
+    let start = cmds.run_project_command(mut c, body, "")
+    assert start.job_id != 0 && !start.bounded
+    let .Some(request) = c.take() else { assert false; return }
+    let renamed = pct_project_raw("p1", "Renamed")
+    assert c.accept(request, 200, "{\"projects\":[$renamed]}", "")
+    let outcomes = cmds.poll(mut c)
+    assert outcomes.len() == 1 && outcomes[0].ok && outcomes[0].applied_projects
+    assert c.project_generation == before_generation + 1
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].name == "Renamed"
+    assert project_sync_row_has_mcp_servers(c.workspace.projects[0].raw)
+    let servers = project_sync_row_mcp_list(c.workspace.projects[0].raw)
+    assert servers.len() == 1 && servers[0].id == "memory"
+    assert c.take().is_none() && c.receipts_idle()
+}

@@ -1,0 +1,211 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum HistoryNoticeAckStatus { Idle, ReadingGap, ReadingAck, Applied, Already, Stale, Uncertain, Failed }
+
+pub struct HistoryNoticeAcknowledge {
+    pub view_thread_id: str = ""
+    pub host_thread_id: str = ""
+    pub status: HistoryNoticeAckStatus = .Idle
+    pub rehydrate: bool = false
+    priv token: u64 = 0
+    priv owner: CatalogAuthority = CatalogAuthority {client:"",host:"",endpoint:"",epoch:0}
+    priv origin: str = ""
+    priv removed_epoch: u64 = 0
+    priv episode_token: str = ""
+    priv command_id: str = ""
+}
+
+pub fn history_notice_acknowledge_new() -> HistoryNoticeAcknowledge {
+    HistoryNoticeAcknowledge {}
+}
+
+/// Begin explicit recovery: capability, live ownership, both declared routes'
+/// scopes and the local contract are required before the precondition read.
+pub fn history_notice_acknowledge_start(mut r: HistoryNoticeAcknowledge,
+    mut store: BoundedHistoryStore, mut c: Connection, view_thread_id: str,
+    host_thread_id: str) -> HistoryNoticeAckStatus {
+    if r.token != 0 {
+        history_notice_cancel_receipt(mut c, r.owner, r.token)
+        r.token = 0
+    }
+    r.view_thread_id = view_thread_id.clone()
+    r.host_thread_id = host_thread_id.clone()
+    r.status = .Idle
+    r.rehydrate = false
+    r.owner = CatalogAuthority {client:"",host:"",endpoint:"",epoch:0}
+    r.origin = ""
+    r.removed_epoch = 0
+    r.episode_token = ""
+    r.command_id = ""
+    if view_thread_id.is_empty() || host_thread_id.is_empty() ||
+        !history_notice_owner_valid(c) || c.phase != .Live {
+        r.status = .Failed
+        return .Failed
+    }
+    if !history_notice_capability(c) {
+        r.status = .Failed
+        return .Failed
+    }
+    if !c.permits("thread-runtime-gap") || !c.permits("thread-runtime-gap-acknowledge") ||
+        c.contract.is_none() {
+        r.status = .Failed
+        return .Failed
+    }
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let removed_epoch = history_notice_removed_epoch(store, view_thread_id)
+    let issued = history_notice_issue_gap(mut c, host_thread_id)
+    let .Some(token) = issued else {
+        r.status = .Failed
+        return .Failed
+    }
+    r.owner = owner
+    r.origin = origin
+    r.removed_epoch = removed_epoch
+    r.token = token
+    r.status = .ReadingGap
+    .ReadingGap
+}
+
+/// Advance the acknowledgement state machine: consume the precondition gap
+/// read, then issue one explicit acknowledgement with a stable command id.
+/// A stale outcome updates the shown descriptor without acknowledging the
+/// replacement; an uncertain outcome keeps the descriptor and command id for an
+/// explicit retry; applied/already record the notice and re-read history once
+/// through the shared bounded open hook. Late, foreign or removed-owner replies
+/// are fenced and their receipts released.
+pub fn history_notice_acknowledge_poll(mut r: HistoryNoticeAcknowledge,
+    mut store: BoundedHistoryStore, mut state: HistoryNoticeState,
+    mut c: Connection) -> HistoryNoticeAckStatus {
+    if r.status != .ReadingGap && r.status != .ReadingAck { return r.status }
+    if !history_notice_owned(c, r.owner, r.origin, store, r.view_thread_id, r.removed_epoch) {
+        let had_command = r.status == .ReadingAck && !r.episode_token.is_empty()
+        history_notice_cancel_receipt(mut c, r.owner, r.token)
+        r.token = 0
+        if had_command {
+            history_notice_remove_command(mut state, r.view_thread_id.clone(),
+                r.host_thread_id.clone(), r.owner.clone(),
+                r.origin.clone(), r.episode_token.clone())
+        }
+        r.status = .Failed
+        return .Failed
+    }
+    if r.status == .ReadingGap {
+        let token = r.token
+        let reply_opt:Option<Receipt> = if c.issued_to(token, r.owner) { c.receipt(token) } else { .None }
+        let .Some(reply) = reply_opt else {
+            if c.issued_to(token, r.owner) { return .ReadingGap }
+            history_notice_cancel_receipt(mut c, r.owner, token)
+            r.token = 0
+            r.status = .Failed
+            return .Failed
+        }
+        r.token = 0
+        if !reply.ok() {
+            r.status = .Failed
+            return .Failed
+        }
+        let parsed: Option<protocol.HistoryGapReadResult> = try protocol.history_gap_read_result(reply.data)
+        let .Some(result) = parsed else {
+            r.status = .Failed
+            return .Failed
+        }
+        let _ = history_notice_record_gap_read(mut store, mut state, r.view_thread_id.clone(),
+            r.owner.clone(), r.origin.clone(), result.gap)
+        match result.notice.clone() {
+            .Some(notice) => {
+                let _ = history_notice_record_read(mut store, mut state, r.view_thread_id.clone(),
+                    r.owner.clone(), r.origin.clone(), .Some(notice))
+            }
+            .None => {}
+        }
+        let .Some(current) = result.gap.clone() else {
+            r.status = .Already
+            return .Already
+        }
+        let command_id = if history_notice_lookup_command(state, r.view_thread_id.clone(),
+            r.host_thread_id.clone(), r.owner.clone(), r.origin.clone(),
+            current.token) is .Some(existing) {
+            existing
+        } else {
+            c.identity("history-notice-ack")
+        }
+        let issued = history_notice_issue_ack(mut c, r.host_thread_id.clone(),
+            current.token, command_id)
+        let .Some(ack_token) = issued else {
+            r.status = .Failed
+            return .Failed
+        }
+        r.episode_token = current.token.clone()
+        r.command_id = command_id
+        r.token = ack_token
+        r.status = .ReadingAck
+        return .ReadingAck
+    }
+    let token = r.token
+    let reply_opt:Option<Receipt> = if c.issued_to(token, r.owner) { c.receipt(token) } else { .None }
+    let .Some(reply) = reply_opt else {
+        if c.issued_to(token, r.owner) { return .ReadingAck }
+        history_notice_cancel_receipt(mut c, r.owner, token)
+        r.token = 0
+        r.status = .Failed
+        return .Failed
+    }
+    r.token = 0
+    if !reply.ok() {
+        if reply.possibly_applied() {
+            history_notice_store_command(mut state, r.view_thread_id.clone(),
+                r.host_thread_id.clone(), r.owner.clone(), r.origin.clone(),
+                r.episode_token.clone(), r.command_id.clone())
+            r.status = .Uncertain
+            return .Uncertain
+        }
+        r.status = .Failed
+        return .Failed
+    }
+    let parsed: Option<protocol.HistoryGapAckResult> = try protocol.history_gap_ack_result(reply.data)
+    let .Some(result) = parsed else {
+        r.status = .Failed
+        return .Failed
+    }
+    let episode = r.episode_token.clone()
+    if result.outcome == .Stale {
+        history_notice_remove_command(mut state, r.view_thread_id.clone(),
+            r.host_thread_id.clone(), r.owner.clone(), r.origin.clone(), episode)
+        let _ = history_notice_record_gap_read(mut store, mut state, r.view_thread_id.clone(),
+            r.owner.clone(), r.origin.clone(), result.current)
+        r.status = .Stale
+        return .Stale
+    }
+    history_notice_remove_command(mut state, r.view_thread_id.clone(),
+        r.host_thread_id.clone(), r.owner.clone(), r.origin.clone(), episode)
+    let _ = history_notice_record_gap_read(mut store, mut state, r.view_thread_id.clone(),
+        r.owner.clone(), r.origin.clone(), .None)
+    match result.notice.clone() {
+        .Some(notice) => {
+            let _ = history_notice_record_read(mut store, mut state, r.view_thread_id.clone(),
+                r.owner.clone(), r.origin.clone(), .Some(notice))
+        }
+        .None => {}
+    }
+    // The acknowledged prefix is re-read once through the shared bounded
+    // history read; no mutation is ever resent.
+    let opened = bounded_reads_open_begin(mut store, mut c, r.view_thread_id.clone(),
+        r.host_thread_id.clone(), BoundedOpenOptions {})
+    r.rehydrate = opened.state == .Pending
+    if result.outcome == .Applied {
+        r.status = .Applied
+        return .Applied
+    }
+    r.status = .Already
+    .Already
+}
+
+pub fn history_notice_cancel_acknowledge(mut r: HistoryNoticeAcknowledge, mut c: Connection) {
+    if r.token != 0 {
+        history_notice_cancel_receipt(mut c, r.owner, r.token)
+        r.token = 0
+    }
+    if r.status == .ReadingGap || r.status == .ReadingAck { r.status = .Failed }
+}

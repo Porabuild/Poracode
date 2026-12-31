@@ -1,0 +1,163 @@
+/// Bounded preview wire helpers: upstream AVCC envelope validation, credit
+/// frames, geometry/input envelopes, and strict downstream classification.
+namespace protocol
+
+@derive(Copy, Eq)
+pub enum DevicesSurfaceTextKind { Malformed, Geometry, InvalidGeometry, Other }
+
+@derive(Copy, Eq)
+pub enum DevicesSurfacePacketKind { Malformed, Reset, Other }
+
+/// Streaming validator for the upstream byte envelope. It never decodes or
+/// buffers H264; it rejects an oversized declared frame before demuxing.
+@derive(Copy)
+pub struct DevicesSurfaceAvccGuard {
+    pub failed: bool = false
+    header: u64 = 0
+    header_bytes: u64 = 0
+    remaining: u64 = 0
+    needs_tag: bool = false
+}
+
+/// Start an empty AVCC envelope guard.
+pub fn devices_surface_avcc_new() -> DevicesSurfaceAvccGuard {
+    DevicesSurfaceAvccGuard {}
+}
+
+/// Feed an arbitrary chunk. False means the envelope is malformed; the guard
+/// stays failed and retains no partial frame credit.
+pub fn devices_surface_avcc_push(mut g: DevicesSurfaceAvccGuard, bytes: [u8]) -> bool {
+    if g.failed { return false }
+    let offset = 0u64
+    while offset < bytes.len() {
+        if g.remaining > 0 {
+            if g.needs_tag {
+                let tag = bytes[offset]
+                if tag < 1 || tag > 4 {
+                    g.failed = true
+                    return false
+                }
+                g.needs_tag = false
+            }
+            let available = std.num.min(g.remaining, bytes.len() - offset)
+            offset += available
+            g.remaining -= available
+        } else {
+            g.header = g.header * 256 + bytes[offset].to_u64()
+            offset += 1
+            g.header_bytes += 1
+            if g.header_bytes == 4 {
+                if g.header < 1 || g.header > DEVICE_PREVIEW_MAX_PACKET_BYTES {
+                    g.failed = true
+                    return false
+                }
+                g.remaining = g.header
+                g.needs_tag = true
+                g.header = 0
+                g.header_bytes = 0
+            }
+        }
+    }
+    true
+}
+
+/// True only when no complete or partial envelope remains at stream end.
+pub fn devices_surface_avcc_finish(g: DevicesSurfaceAvccGuard) -> bool {
+    !g.failed && g.header_bytes == 0 && g.remaining == 0
+}
+
+/// Encode a bounded media credit frame.
+pub fn devices_surface_credit_json(bytes: u64, packets: u64) -> Option<str> {
+    if bytes < 1 || bytes > DEVICE_PREVIEW_MAX_BUFFER_BYTES ||
+        packets < 1 || packets > DEVICE_PREVIEW_MAX_QUEUED_PACKETS { return .None }
+    .Some("{\"type\":\"device-preview-credit\",\"version\":$DEVICE_PREVIEW_VERSION,\"bytes\":$bytes,\"packets\":$packets}")
+}
+
+/// Encode a bounded text input envelope for one geometry epoch.
+pub fn devices_surface_input_text_envelope(epoch: str, text: str) -> Option<str> {
+    if !uuid(epoch) { return .None }
+    let json = "{\"version\":$DEVICE_PREVIEW_VERSION,\"epoch\":${std.json.encode(epoch)},\"binary\":false,\"data\":${std.json.encode(text)}}"
+    if json.len() > DEVICE_PREVIEW_MAX_INPUT_BYTES { return .None }
+    .Some(json)
+}
+
+/// Encode a bounded binary input envelope with standard base64 data.
+pub fn devices_surface_input_binary_envelope(epoch: str, bytes: [u8]) -> Option<str> {
+    if !uuid(epoch) || bytes.len() > DEVICE_PREVIEW_MAX_INPUT_CHUNK_BYTES { return .None }
+    let encoded = std.enc.base64_str(bytes, .Standard)
+    let json = "{\"version\":$DEVICE_PREVIEW_VERSION,\"epoch\":${std.json.encode(epoch)},\"binary\":true,\"data\":${std.json.encode(encoded)}}"
+    if json.len() > DEVICE_PREVIEW_MAX_INPUT_BYTES { return .None }
+    .Some(json)
+}
+
+/// Validate the preview geometry envelope and return its epoch.
+pub fn devices_surface_geometry_epoch(text: str) -> Option<str> {
+    return ds_geometry_epoch(text) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn ds_geometry_epoch(text: str) -> Option<str> fails { std.json.Bad } {
+    if text.is_empty() || text.len() > 1024 * 1024 { return .None }
+    let cursor = std.json.Cursor.new(text)
+    let .Some(row) = cursor.next_doc()? else { return .None }
+    let parsed = ds_geometry_row(row)?
+    if cursor.next_doc()?.is_some() { return .None }
+    parsed
+}
+
+priv fn ds_geometry_row(row: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    if !(row.kind()? is .Object) { return .None }
+    let .Some(kind) = row.opt_field("type")? else { return .None }
+    if !(kind.kind()? is .Str) || kind.as_str()? != "device-preview-geometry" { return .None }
+    let .Some(version) = row.opt_field("version")? else { return .None }
+    if !(version.kind()? is .Number) || version.as_u64()? != DEVICE_PREVIEW_VERSION { return .None }
+    let .Some(epoch_field) = row.opt_field("epoch")? else { return .None }
+    if !(epoch_field.kind()? is .Str) { return .None }
+    let epoch = epoch_field.as_str()?
+    if !uuid(epoch) { return .None }
+    .Some(epoch)
+}
+
+/// Classify a short downstream text frame. Valid non-geometry JSON is data;
+/// invalid JSON or an invalid geometry envelope is a protocol failure.
+pub fn devices_surface_text_kind(text: str) -> DevicesSurfaceTextKind {
+    return ds_text_kind(text) catch { std.json.Bad { .. } => .Malformed }
+}
+
+priv fn ds_text_kind(text: str) -> DevicesSurfaceTextKind fails { std.json.Bad } {
+    if text.is_empty() || text.len() > 1024 * 1024 { return .Malformed }
+    let cursor = std.json.Cursor.new(text)
+    let .Some(row) = cursor.next_doc()? else { return .Malformed }
+    let kind = ds_text_row_kind(row)?
+    if cursor.next_doc()?.is_some() { return .Malformed }
+    kind
+}
+
+priv fn ds_text_row_kind(row: std.json.Cursor) -> DevicesSurfaceTextKind fails { std.json.Bad } {
+    if !(row.kind()? is .Object) { return .Other }
+    let .Some(kind) = row.opt_field("type")? else { return .Other }
+    if !(kind.kind()? is .Str) { return .Other }
+    if kind.as_str()? != "device-preview-geometry" { return .Other }
+    let epoch = ds_geometry_row(row) catch { std.json.Bad { .. } => .None }
+    if epoch is .Some(_) { .Geometry } else { .InvalidGeometry }
+}
+
+/// Classify a typed input packet before epoch framing.
+pub fn devices_surface_packet_kind(text: str) -> DevicesSurfacePacketKind {
+    return ds_packet_kind(text) catch { std.json.Bad { .. } => .Malformed }
+}
+
+priv fn ds_packet_kind(text: str) -> DevicesSurfacePacketKind fails { std.json.Bad } {
+    if text.is_empty() || text.len() > 1024 * 1024 { return .Malformed }
+    let cursor = std.json.Cursor.new(text)
+    let .Some(row) = cursor.next_doc()? else { return .Malformed }
+    let kind = ds_packet_row_kind(row)?
+    if cursor.next_doc()?.is_some() { return .Malformed }
+    kind
+}
+
+priv fn ds_packet_row_kind(row: std.json.Cursor) -> DevicesSurfacePacketKind fails { std.json.Bad } {
+    if !(row.kind()? is .Object) { return .Other }
+    let .Some(kind) = row.opt_field("type")? else { return .Other }
+    if !(kind.kind()? is .Str) { return .Other }
+    if kind.as_str()? == "reset-video" { .Reset } else { .Other }
+}

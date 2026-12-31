@@ -1,0 +1,89 @@
+namespace protocol
+
+test "rich-inline-visuals: preserve every ordinary, authored, future and partial fence and exact source" {
+    let source = provide { std.sys.Host } { fixture("rich-inline-visuals")? }
+    let root = std.json.Cursor.new(source)
+    let preview = root.field("preview")?
+    assert preview.field("formatVersion")?.as_u64()? == VISUAL_VERSION
+    assert preview.field("maxPreviewsPerMessage")?.as_u64()? == MAX_PREVIEWS
+    assert preview.field("maxSourceUtf8Bytes")?.as_u64()? == MAX_PREVIEW_BYTES
+    assert preview.field("minHeight")?.as_u64()? == MIN_HEIGHT && preview.field("maxHeight")?.as_u64()? == MAX_HEIGHT
+    assert preview.field("themeVariables")?.decode<Vec<str>>()? == theme_variables()
+    let elision = root.field("elision")?
+    assert elision.field("noticePrefix")?.as_str()? == NOTICE_PREFIX
+    assert elision.field("headUtf16Units")?.as_u64()? == HYDRATED_HEAD
+    let list = root.field("cases")?
+    let count = 0u64
+    while list.next_elem()? is .Some(entry) {
+        let parts = split_visuals(entry.field("text")?.as_str()?)
+        let expected = entry.field("parts")?
+        let i = 0u64
+        while expected.next_elem()? is .Some(row) {
+            assert i < parts.len()
+            let part = parts[i]
+            assert part.kind == row.field("kind")?.as_str()?
+            if part.kind == "markdown" { assert part.source == row.field("text")?.as_str()? }
+            else {
+                assert part.title == row.field("title")?.as_str()?
+                assert part.complete == row.field("complete")?.as_bool()?
+                assert part.version == row.field("version")?.as_u64()?
+                let field = if part.kind == "visual" { "html" } else { "source" }
+                assert part.source == row.field(field)?.as_str()?
+            }
+            i += 1
+        }
+        assert i == parts.len()
+        count += 1
+    }
+    assert count == 27
+}
+
+test "visual elision and unfinished markup stay inert and search never indexes a visual body" {
+    let marker = "~~~poracode-html-v1 Data\nprivate\n~~~"
+    let live = split_visuals(marker)
+    assert live.len() == 1 && live[0].can_preview(true, 0)
+    assert !live[0].can_preview(false, 0) && !live[0].can_preview(true, 4)
+    assert visual_search(live) == "\nData\n"
+    let raw = "${NOTICE_PREFIX}23 characters of earlier output ...]\n$marker"
+    let inert = split_visuals(raw)
+    assert inert.len() == 1 && inert[0].kind == "markdown" && inert[0].source == raw
+    assert !split_visuals("~~~poracode-html-v1\nincomplete")[0].can_preview(true, 0)
+}
+
+test "rich-mcp-apps: live sessions, inert history and unsupported metadata remain distinct" {
+    let source = provide { std.sys.Host } { fixture("rich-mcp-apps")? }
+    let items = std.json.Cursor.new(source).field("runtimeItems")?
+    let live = items.index(0)?.field("payload")?.field("result")?
+    let reference = mcp_reference(live)?
+    assert reference.uri == "ui://fixture/deployment" && reference.tool == "deployment"
+    let content = mcp_resource(live)?
+    assert content.source.contains("Deployment") && content.live && content.session == reference.session
+    let past = items.index(1)?.field("payload")?.field("result")?
+    let old: Option<Resource> = try mcp_reference(past)
+    assert old.is_none()
+    let historical = mcp_resource(past)?
+    assert historical.source.contains("Historical") && !historical.live && historical.session.is_empty()
+    let future: Option<Resource> = try mcp_reference(items.index(2)?.field("payload")?.field("result")?)
+    assert future.is_none()
+}
+
+test "attachment-boundaries: validate names and twenty MiB body limit without allocating payloads" {
+    let source = provide { std.sys.Host } { fixture("attachment-boundaries")? }
+    let root = std.json.Cursor.new(source)
+    let limits = root.field("limits")?
+    assert limits.field("maxBytes")?.as_u64()? == ATTACHMENT_LIMIT
+    assert limits.field("maxNameCharacters")?.as_u64()? == ATTACHMENT_NAME
+    let cases = root.field("cases")?
+    let count = 0u64
+    while cases.next_elem()? is .Some(entry) {
+        let name = ""
+        for _i in 0..entry.field("nameLength")?.as_u64()? { name.push("n") }
+        let result = attachment(name, entry.field("bytes")?.as_u64()?)
+        let expected = entry.field("expected")?
+        assert result.valid == expected.field("queryValid")?.as_bool()?
+        assert result.within == expected.field("bodyWithinLimit")?.as_bool()?
+        assert result.accepted == expected.field("accepted")?.as_bool()?
+        count += 1
+    }
+    assert count == 5
+}

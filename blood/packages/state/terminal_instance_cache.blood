@@ -1,0 +1,93 @@
+/// Keep-alive terminal instance cache & persistence policy.
+/// Mirrors `xtermInstanceCache.ts`: hands the same instance back on `take`
+/// after `stash`, disposes replaced instances and their write queues when
+/// overwriting a key, disposes all cached instances on teardown, and decides
+/// whether an unmounting terminal thread should be persisted or disposed.
+namespace state
+
+@derive(Copy)
+pub struct CachedTerminalInstance {
+    pub instance_id: u64 = 0
+    pub hydrated: bool = true
+    pub write_queue_active: bool = true
+}
+
+priv struct CachedTerminalEntry {
+    thread_id: str
+    instance: CachedTerminalInstance
+}
+
+pub struct TerminalInstanceCache {
+    priv entries: Vec<CachedTerminalEntry> = []
+    pub disposed_terminals: Vec<u64> = []
+    pub disposed_queues: Vec<u64> = []
+}
+
+pub fn TerminalInstanceCache.new() -> TerminalInstanceCache { TerminalInstanceCache {} }
+
+pub fn TerminalInstanceCache.len(c: TerminalInstanceCache) -> u64 { c.entries.len() }
+
+priv fn tic_dispose(mut c: TerminalInstanceCache, instance: CachedTerminalInstance) {
+    c.disposed_terminals.push(instance.instance_id)
+    if instance.write_queue_active {
+        c.disposed_queues.push(instance.instance_id)
+    }
+}
+
+/// Stashes a terminal instance for `thread_id`. If a different instance was
+/// already cached under `thread_id`, the previous instance and its write queue
+/// are disposed before storing the replacement.
+pub fn TerminalInstanceCache.stash(mut c: TerminalInstanceCache, thread_id: str, instance: CachedTerminalInstance) {
+    if thread_id.is_empty() { return }
+    for i in 0..c.entries.len() {
+        if c.entries[i].thread_id == thread_id {
+            let prev = c.entries[i].instance
+            if prev.instance_id != instance.instance_id {
+                tic_dispose(mut c, prev)
+            }
+            c.entries[i].instance = instance
+            return
+        }
+    }
+    c.entries.push(CachedTerminalEntry { thread_id: thread_id.clone(), instance })
+}
+
+/// Removes and returns the cached instance for `thread_id`, if any.
+pub fn TerminalInstanceCache.take(mut c: TerminalInstanceCache, thread_id: str) -> Option<CachedTerminalInstance> {
+    for i in 0..c.entries.len() {
+        if c.entries[i].thread_id == thread_id {
+            if c.entries.try_remove(i) is .Some(entry) {
+                return .Some(entry.instance)
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+/// Disposes every cached terminal instance and clears the cache on teardown.
+pub fn TerminalInstanceCache.dispose_all(mut c: TerminalInstanceCache) {
+    for entry in c.entries {
+        tic_dispose(mut c, entry.instance)
+    }
+    c.entries.clear()
+}
+
+/// Returns whether an unmounting terminal surface for `thread_id` should be
+/// stashed in the keep-alive cache rather than disposed.
+pub fn should_persist_terminal_instance(
+    thread_id: str,
+    keep_alive: [str],
+    threads: [TerminalFeedThread],
+) -> bool {
+    let in_keep_alive = for i in 0..keep_alive.len() {
+        if keep_alive[i] == thread_id { break true }
+    } else { false }
+    if !in_keep_alive { return false }
+    for j in 0..threads.len() {
+        if threads[j].id == thread_id {
+            return !threads[j].archived && !threads[j].done && threads[j].presentation != "gui"
+        }
+    }
+    false
+}

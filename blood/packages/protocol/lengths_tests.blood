@@ -1,0 +1,59 @@
+namespace protocol
+
+test "unicode-string-length: enforce each scalar boundary recipe from the schema fixtures" {
+    let data = provide { std.sys.Host } { fixture("unicode-string-length")? }
+    let groups = std.json.Cursor.new(data)
+    let total = 0u64
+    while groups.next_elem()? is .Some(group) {
+        let minimum = group.field("minLength")?.as_u64()?
+        let maximum = group.field("maxLength")?.as_u64()?
+        let cases = group.field("cases")?
+        while cases.next_elem()? is .Some(item) {
+            let text = ""
+            let unit = item.field("unit")?.as_str()?
+            for _i in 0..item.field("repeat")?.as_u64()? { text.push(unit) }
+            text.push(item.str_or("suffix", "")?)
+            assert bounded_length(text, minimum, maximum) == item.field("valid")?.as_bool()?
+            total += 1
+        }
+    }
+    assert total == 16
+}
+
+test "session reference execution identity accepts exactly 256 non-BMP scalars and refuses 257" {
+    let value = ""
+    for _i in 0..256 { value.push("😀") }
+    let valid = "{\"providerSessionId\":\"session\",\"discoveredAt\":\"now\",\"executionIdentity\":\"${value}\"}"
+    let invalid = "{\"providerSessionId\":\"session\",\"discoveredAt\":\"now\",\"executionIdentity\":\"${value}😀\"}"
+    assert session_ref(std.json.Cursor.new(valid))?
+    assert !session_ref(std.json.Cursor.new(invalid))?
+}
+
+test "live terminal data uses UTF-16 ranges, never a scalar count or a bisected surrogate pair" {
+    let data = provide { std.sys.Host } { fixture("ws-server-terminal-watch-result-live")? }
+    let ready = std.json.Cursor.new(data).field("cursorSync")?.field("result")?
+    assert ready.field("status")?.as_str()? == "ready"
+    assert cursor_range(ready.field("fromCursor")?.as_u64()?, ready.field("toCursor")?.as_u64()?, ready.field("data")?.as_str()?)
+    assert cursor_range(0, 2, "😀")
+    assert !cursor_range(0, 1, "😀")
+    assert byte_offset("A😀B", 2).is_none()
+    assert byte_offset("A😀B", 3) == .Some(5)
+    assert byte_offset("A😀B", 4) == .Some(6)
+    assert !cursor_range(3, 2, "")
+}
+
+test "arbitrary Unicode text maps scalar-aligned UTF-16 offsets back to byte boundaries" (seed: u64) {
+    let alphabet = ["Z", "😀", "👋🏿", "漢字", "\n", "é", "🐾", "Ж"]
+    let text = ""
+    let value = seed
+    for _i in 0..24 {
+        text.push(alphabet[value % 8])
+        value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    }
+    for i in 0..=text.len() {
+        if !text.is_char_boundary(i) { continue }
+        let offset = utf16_len(text[0..i])
+        assert byte_offset(text, offset) == .Some(i)
+    }
+    assert byte_offset(text, utf16_len(text) + 1).is_none()
+}

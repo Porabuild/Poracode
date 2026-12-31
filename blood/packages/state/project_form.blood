@@ -1,0 +1,315 @@
+namespace state
+
+@derive(Copy,Eq)
+pub enum ProjectFormPage { Closed, Menu, Existing, New, Clone }
+
+@derive(Copy,Eq)
+pub enum FolderPurpose { Existing, Parent, Member }
+
+pub struct ProjectFolderRequest {
+    pub owner:TreeAuthority
+    pub purpose:FolderPurpose
+    pub initial:str
+    pub generation:u64
+}
+
+/// The desktop owner checks the saved folder within this distribution
+/// and supplies its user's home when that folder no longer exists.
+pub struct CloneParent {
+    pub id:u64
+    pub epoch:u64
+    pub distro:str
+    pub saved:str
+    priv sent:bool=false
+}
+
+/// The actual picker belongs to the selected machine. A paired project
+/// never gives a path to the desktop file dialog on the viewing device.
+pub struct ProjectForm {
+    pub page:ProjectFormPage = .Closed
+    pub owner:TreeAuthority=TreeAuthority {}
+    pub local:bool=false
+    pub platform:str=""
+    pub runtime:protocol.ProjectCreateChoice=protocol.ProjectCreateChoice {}
+    pub selecting_runtime:bool=false
+    pub selecting_account:bool=false
+    pub parent:str=""
+    pub root:str=""
+    pub preview:protocol.ProjectCreatePathLeaf=protocol.ProjectCreatePathLeaf {}
+    pub name:str=""
+    pub name_edited:bool=false
+    pub location_error:str=""
+    pub valid:bool=false
+    pub members:Vec<str>=[]
+    pub home:u64=0
+    priv checking_parent:Option<CloneParent> = .None
+    pub submitted:bool=false
+    pub generation:u64=0
+    pub dialog:Option<ProjectFolderRequest> = .None
+    pub purpose:FolderPurpose = .Existing
+    pub browser:HostBrowser=HostBrowser {}
+    pub sources:ProjectSources=ProjectSources {}
+    pub controller:ProjectCreateState=ProjectCreateState.new()
+}
+
+pub fn ProjectForm.new() -> ProjectForm {ProjectForm {}}
+
+pub fn ProjectForm.active(s:ProjectForm) -> bool {s.page!=.Closed}
+
+pub fn ProjectForm.available(s:ProjectForm,c:Connection) -> bool {
+    s.active() && tree_authority_matches(s.owner,c) && c.phase==.Live && c.permits("project-command")
+}
+
+pub fn ProjectForm.close(mut s:ProjectForm,mut c:Connection) {
+    if s.home!=0 {retire_project_read(mut c,s.owner,s.home)}
+    s.browser.close(mut c)
+    s.sources.leave(mut c)
+    s.controller.cancel(mut c)
+    s=ProjectForm {generation:s.generation+1}
+}
+
+pub fn ProjectForm.open(mut s:ProjectForm,mut c:Connection,local:bool,platform:str) {
+    s.close(mut c)
+    s.page=.Menu
+    s.local=local
+    s.owner=tree_authority_capture(c)
+    s.platform=if c.descriptor is .Some(host) && !host.platform.is_empty() {host.platform.clone()} else {platform.clone()}
+    s.controller.set_platform(s.platform)
+}
+
+priv fn ProjectForm.update_preview(mut s:ProjectForm) {
+    let name=protocol.trim_js(s.name)
+    let name_ok=protocol.project_create_validate_name(name).is_none()
+    let location=if s.parent.is_empty() {""} else {protocol.project_create_validate_scratch_parent(s.parent,s.runtime)??""}
+    s.location_error=if s.members.is_empty() {location} else {""}
+    let path=if s.page==.New && name_ok && s.location_error.is_empty() && !s.parent.is_empty() {
+        let kind=protocol.project_create_scratch_kind(s.runtime,s.platform)
+        protocol.project_create_build_scratch_target_path(s.parent,name,kind)
+    } else {s.parent.clone()}
+    s.preview=protocol.project_create_split_path_leaf(path)
+    s.valid=if s.page==.New && !s.members.is_empty() {
+        s.members.len()==1 || !name.is_empty()
+    } else if s.page==.Existing {
+        !s.parent.trim_view().is_empty()
+    } else {
+        name_ok && s.location_error.is_empty() && !s.parent.is_empty() &&
+            (s.page==.New || (s.page==.Clone && s.sources.source().is_some()))
+    }
+}
+
+fn last_project_dir(local:str,key:str) -> str {
+    let .Ok(values)=try std.json.Cursor.new(local).field("lastUsedProjectDirs") else {return ""}
+    values.str_or(key,"")??""
+}
+
+pub fn ProjectForm.begin(mut s:ProjectForm,mut c:Connection,page:ProjectFormPage,prefs:Preferences) -> bool {
+    if !s.available(c) || s.page!=.Menu || s.submitted {return false}
+    if page==.New || page==.Clone {
+        if !s.local {return false}
+    } else if page!=.Existing {return false}
+    s.page=page
+    s.selecting_runtime=false
+    if page==.Existing && !s.local {
+        s.parent=""
+        s.browser.begin(mut c,"existing","")
+        s.update_preview()
+        return true
+    }
+    let choice=s.runtime.clone()
+    s.change_runtime(mut c,choice,prefs)
+}
+
+pub fn ProjectForm.change_runtime(mut s:ProjectForm,mut c:Connection,choice:protocol.ProjectCreateChoice,
+    prefs:Preferences) -> bool {
+    if !s.available(c) || !s.local || s.submitted || !protocol.project_create_choice_valid(choice) ||
+        (choice.kind=="wsl" && s.platform!="win32") {return false}
+    if s.home!=0 {retire_project_read(mut c,s.owner,s.home);s.home=0}
+    s.generation+=1
+    s.dialog=.None
+    s.checking_parent=.None
+    s.runtime=choice.clone()
+    s.members.clear()
+    s.selecting_runtime=false
+    s.selecting_account=false
+    s.controller.error=""
+    s.controller.retry=.None
+    let key=protocol.project_create_runtime_key_choice(choice)
+    let saved=last_project_dir(prefs.local,key)
+    s.parent=""
+    s.root=""
+    if s.page==.Existing {
+        return s.controller.add_existing(mut c,choice,if saved.is_empty() {.None} else {.Some(move saved)})
+    }
+    if s.page==.Clone {
+        let value=std.mem.replace(mut s.sources.url,"")
+        let chosen=s.sources.mode_chosen
+        let by_url=s.sources.by_url
+        s.sources.leave(mut c)
+        s.sources.url=move value
+        s.sources.mode_chosen=chosen
+        s.sources.by_url=by_url
+    }
+    if !saved.is_empty() {s.parent=move saved}
+    if choice.kind=="wsl" {
+        s.root=protocol.project_create_wsl_home_dir(choice.distro)
+        if s.page==.Clone {
+            s.checking_parent=.Some(CloneParent {
+                id:s.generation,epoch:c.epoch,distro:choice.distro.clone(),saved:std.mem.replace(mut s.parent,"")
+            })
+        } else if s.parent.is_empty() {s.parent=s.root.clone()}
+    } else if s.parent.is_empty() || s.page==.Clone {
+        let response:Option<u64> =try c.call("browseHostDirectory",protocol.project_create_browse_payload(""))
+        s.home=response??0
+    }
+    if s.home==0 && s.page==.Clone {s.discover_sources(mut c)}
+    s.update_preview()
+    true
+}
+
+priv fn ProjectForm.discover_sources(mut s:ProjectForm,mut c:Connection) {
+    if s.page!=.Clone || !s.available(c) {return}
+    let path=if s.root.is_empty() {s.parent.clone()} else {s.root.clone()}
+    if protocol.project_create_derive_location(path,s.platform) is .Some(location) {
+        s.sources.open(mut c,location)
+    } else {s.sources.unavailable=true}
+}
+
+pub fn ProjectForm.tick(mut s:ProjectForm,mut c:Connection) {
+    if !s.active() {return}
+    if !tree_authority_matches(s.owner,c) {
+        s.close(mut c)
+        return
+    }
+    if s.page==.Menu {return}
+    if s.home!=0 && c.receipt(s.home) is .Some(reply) {
+        s.home=0
+        if reply.ok() {
+            let listing:Option<protocol.HostDirectoryListing>=try protocol.host_directory_listing(reply.data)
+            if listing is .Some(value) {
+                s.root=value.home_path.clone()
+                if s.parent.is_empty() {s.parent=s.root.clone()}
+            }
+        }
+        s.discover_sources(mut c)
+        s.update_preview()
+    }
+    let waiting=s.sources.pending()
+    s.sources.update(mut c)
+    if waiting && !s.sources.pending() {s.update_preview()}
+    if s.browser.open {s.browser.consume(mut c)}
+    let now=c.clock()
+    if s.controller.reconcile(mut c,now) && !s.controller.is_busy() && !s.controller.error.is_empty() {
+        s.submitted=false
+    }
+}
+
+pub fn ProjectForm.edit_name(mut s:ProjectForm,value:str) {
+    if s.submitted {return}
+    s.name=value.clone()
+    s.name_edited=true
+    s.changed()
+}
+
+pub fn ProjectForm.edit_url(mut s:ProjectForm,value:str) {
+    if s.submitted || s.page!=.Clone {return}
+    s.sources.url=value.clone()
+    if !s.name_edited {s.name=protocol.project_create_clone_folder_name_url(value)}
+    s.changed()
+}
+
+pub fn ProjectForm.changed(mut s:ProjectForm) {
+    s.controller.retry=.None
+    s.controller.error=""
+    s.update_preview()
+}
+
+pub fn ProjectForm.pick_repository(mut s:ProjectForm,index:u64,revision:u64) {
+    if s.submitted || !s.sources.pick(index,revision) {return}
+    if !s.name_edited {s.name=protocol.project_create_clone_folder_name_repo(s.sources.rows[index].full_name)}
+    s.changed()
+}
+
+pub fn ProjectForm.browse(mut s:ProjectForm,mut c:Connection,purpose:FolderPurpose) {
+    if !s.available(c) || s.submitted || s.dialog.is_some() {return}
+    s.purpose=purpose
+    if !s.local {
+        s.browser.begin(mut c,"existing",s.parent)
+        return
+    }
+    s.dialog=.Some(ProjectFolderRequest {
+        owner:s.owner.clone(),generation:s.generation,purpose,initial:s.parent.clone()
+    })
+}
+
+pub fn ProjectForm.folder_result(mut s:ProjectForm,mut c:Connection,request:ProjectFolderRequest,path:Option<str>,workspace:str="") {
+    if !s.available(c) || !s.local || s.generation!=request.generation ||
+        !tree_authority_matches(request.owner,c) {return}
+    s.generation+=1
+    if request.purpose==.Existing {
+        let selected=path is .Some(item) && !item.is_empty()
+        let sent=s.controller.pick_folder_result(mut c,path,workspace)
+        s.submitted=sent && selected
+        if !selected {s.close(mut c)}
+        return
+    }
+    let .Some(dir)=path else {return}
+    if dir.is_empty() {return}
+    if request.purpose==.Parent {s.checking_parent=.None;s.parent=dir.clone()}
+    else if !s.members.contains(dir) {s.members.push(dir.clone())}
+    s.changed()
+}
+
+pub fn ProjectForm.submit(mut s:ProjectForm,mut c:Connection,workspace:str) -> bool {
+    if s.submitted || !s.valid || !s.available(c) || s.dialog.is_some() {return false}
+    if s.controller.retry.is_some() {
+        s.submitted=s.controller.retry(mut c)
+        return s.submitted
+    }
+    // Workspace ids are owned by this device. A paired root registers
+    // paths in its own catalog, independent of the window's selection.
+    let filing=if s.local {workspace.clone()} else {""}
+    let selected=s.runtime.clone()
+    let name=s.name.clone()
+    let parent=protocol.trim_js(s.parent)
+    let sent=match s.page {
+        .Existing=>s.controller.commit_create(mut c,"existing",selected,parent,name,filing)
+        .New=>if s.members.is_empty() {
+            s.controller.commit_create(mut c,"scratch",selected,parent,name,filing)
+        } else {
+            s.controller.project_from_folders(mut c,"",selected,name,s.members,filing)
+        }
+        .Clone=>{
+            let .Some(source)=s.sources.source() else {return false}
+            s.controller.clone_project(mut c,selected,parent,name,source,filing)
+        }
+        _=>false
+    }
+    s.submitted=sent
+    sent
+}
+
+pub fn ProjectForm.take_clone_parent(mut s:ProjectForm,c:Connection) -> Option<CloneParent> {
+    if s.page!=.Clone || !s.local || s.platform!="win32" || !s.available(c) {return .None}
+    let .Some(job)=s.checking_parent else {return .None}
+    if job.sent || job.epoch!=c.epoch || job.distro!=s.runtime.distro {return .None}
+    let active=job.clone()
+    active.sent=true
+    s.checking_parent=.Some(active.clone())
+    .Some(move active)
+}
+
+pub fn ProjectForm.accept_clone_parent(mut s:ProjectForm,c:Connection,id:u64,epoch:u64,reply:str) -> bool {
+    if s.page!=.Clone || !s.local || !s.available(c) || c.epoch!=epoch || !s.parent.is_empty() {return false}
+    let .Some(job)=s.checking_parent else {return false}
+    if !job.sent || job.id!=id || job.epoch!=epoch || job.distro!=s.runtime.distro {return false}
+    s.checking_parent=.None
+    if reply.len()<=131072 {
+        let path=std.json.Cursor.new(reply).as_str()??""
+        if !path.contains("\x00") && protocol.wsl_directory(path) is .Some(loc) &&
+            std.text.ascii_lower_str(loc.distro)==std.text.ascii_lower_str(s.runtime.distro) {
+            s.parent=path.clone()
+        }
+    }
+    s.update_preview()
+    true
+}

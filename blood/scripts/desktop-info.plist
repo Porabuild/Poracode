@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.poracode.blood</string>
+    <key>CFBundleName</key>
+    <string>Poracode</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Poracode uses the microphone to transcribe a message when you start voice input.</string>
+</dict>
+</plist>

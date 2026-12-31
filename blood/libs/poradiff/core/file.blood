@@ -1,0 +1,185 @@
+/// A single-file source and diff model. All coordinates refer to one
+/// side of a file and survive changes of presentation or viewport.
+namespace poradiff
+
+/// A display row's relationship to the original and revised sources.
+@derive(Copy, Eq)
+pub enum LineKind { Meta, Header, Hunk, Context, Add, Delete, NoNewline }
+
+/// Source coordinates are one-based. Zero is reserved for the file.
+@derive(Copy, Eq)
+pub enum Side { Deletions, Additions }
+
+/// The same edit script has two independent, cached projections.
+@derive(Copy, Eq)
+pub enum Layout { Unified, Split }
+
+/// Invalid or incomplete input never puts a partially rebuilt document
+/// in place of its previous revision.
+@derive(Copy, Eq)
+pub enum ViewError { Limit, MultiFile, InvalidPatch, ContentMismatch, MissingContents, UnknownGap, UnknownItem, DuplicateKey, Stale }
+
+/// A source line or patch marker. Text retains the patch prefix for
+/// copying. Use code() to display only the source characters.
+pub struct Line {
+    pub kind:LineKind
+    pub text:str
+    pub before:str=""
+    pub after:str=""
+    pub old_line:u64=0
+    pub new_line:u64=0
+    pub tokens:Vec<syntax.Span>=[]
+    pub highlights:Vec<Highlight>=[]
+    pub prefix:u64=0
+}
+
+/// Borrow the unprefixed contents. No allocation occurs when painting.
+@budget(max_heap_allocs:0)
+pub fn Line.code(row:Line) -> view str from {row} {
+    row.text[row.prefix..row.text.len()]
+}
+
+/// A logical line number on a given side. Missing sides have no number.
+pub fn Line.number(row:Line,side:Side) -> Option<u64> {
+    let n=if side==.Deletions {row.old_line} else {row.new_line}
+    if n==0 {.None} else {.Some(n)}
+}
+
+/// Resource bounds limit untrusted patch text, source rows, and syntax
+/// output. Long rows remain visible as plain text above the lexical limit.
+@derive(Copy)
+pub struct Limits {
+    pub lines:u64=500000
+    pub bytes:u64=67108864
+    pub token_line:u64=8192
+    pub tokens:u64=2000000
+}
+
+/// Identifies a patch hunk and its original range in the edit script.
+@derive(Copy)
+pub struct Hunk {
+    pub row:u64
+    pub old_start:u64
+    pub new_start:u64
+    pub old_count:u64
+    pub new_count:u64
+}
+
+/// Ownership of one patch or complete input pair and both presentations.
+/// The name is a display key and is never opened as a local path.
+pub struct FileDiff {
+    pub name:str=""
+    pub language:str=""
+    pub partial:bool=false
+    pub source:str=""
+    pub lines:Vec<Line>=[]
+    pub hunks:Vec<Hunk>=[]
+    pub sections:Vec<PatchSection>=[]
+    /// Maximum line-number digit count across both sides, including hidden rows.
+    pub digits:u64=0
+    pub additions:u64=0
+    pub deletions:u64=0
+    pub context:u64=3
+    pub line_diff_type:LineDiffType=.WordAlt
+    pub limits:Limits=Limits {}
+    pub view:Projection=Projection {}
+    pub revision:u64=1
+}
+
+fn new_row(kind:LineKind,move text:str,old_line:u64,new_line:u64,prefix:u64) -> Line {
+    Line {
+        kind,text:move text,old_line,new_line,prefix,
+        before:if old_line==0 {""} else {"$old_line"}
+        after:if new_line==0 {""} else {"$new_line"}
+    }
+}
+
+fn FileDiff.finish(mut f:FileDiff) {
+    let old=syntax.start(f.language)
+    let fresh=syntax.start(f.language)
+    let discarded:Vec<syntax.Span>=[]
+    let remaining=f.limits.tokens
+    let index=0u64
+    let part=0u64
+    f.digits=0
+    for row in mut f.lines {
+        f.digits=std.num.max(f.digits,std.num.max(row.before.len(),row.after.len()))
+        if part<f.sections.len() && index==f.sections[part].first {
+            let language=f.sections[part].language
+            old=syntax.start(language)
+            fresh=syntax.start(language)
+            part+=1
+        }
+        index+=1
+        if row.kind==.Hunk {old.reset();fresh.reset();continue}
+        if remaining==0 {continue}
+        if row.text.len()>f.limits.token_line {
+            if row.old_line!=0 {old.reset()}
+            if row.new_line!=0 {fresh.reset()}
+            continue
+        }
+        let spans:Vec<syntax.Span>=[]
+        if row.new_line!=0 {
+            syntax.lex_line(mut fresh,row.code(),mut spans)
+            if row.old_line!=0 {syntax.lex_line(mut old,row.code(),mut discarded)}
+        } else if row.old_line!=0 {
+            syntax.lex_line(mut old,row.code(),mut spans)
+        }
+        if spans.len()>remaining {remaining=0;continue}
+        remaining-=spans.len()
+        row.tokens=move spans
+    }
+    f.view.index(f.lines,f.partial,f.context)
+    f.highlight_pairs()
+}
+
+/// Select a small built-in lexer from a path or language hint. Explicit
+/// grammar selection through the constructor takes precedence.
+pub fn language_for(path:str) -> str {
+    let pos=path.len()
+    while pos>0 && path.byte(pos-1)!=46 && path.byte(pos-1)!=47 && path.byte(pos-1)!=92 {pos-=1}
+    let suffix=std.text.ascii_lower_str(path[pos..path.len()].clone())
+    match suffix {
+        "mjs" | "cjs" | "jsx" | "tsx" | "mts" | "cts" | "ts" | "js"=>"typescript"
+        "yaml" | "yml"=>"yaml"
+        "sh" | "bash" | "zsh"=>"shell"
+        "py" | "pyi"=>"python"
+        "rs"=>"rust"
+        "kt" | "kts"=>"kotlin"
+        "c" | "h" | "hpp" | "cpp"=>"c"
+        "patch"=>"diff"
+        _=>move suffix
+    }
+}
+
+/// A plain code file uses the same syntax, coordinates and annotations
+/// as a diff, with every line visible and no diff indicators.
+pub fn FileDiff.code(name:str,contents:str,language:str="",limits:Limits=Limits {}) -> FileDiff fails {ViewError} {
+    let f=FileDiff {name:name.clone(),language:if language.is_empty() {language_for(name)} else {language.clone()},limits,context:std.u64.MAX}
+    if contents.len()>limits.bytes {fail .Limit}
+    let rows=source_spans(contents,limits.lines)?
+    for i in 0..rows.len() {
+        let span=rows[i]
+        f.lines.push(new_row(.Context,contents[span.start..span.end].clone(),i+1,i+1,0))
+    }
+    f.finish()
+    move f
+}
+
+priv fn FileDiff.highlight_pairs(mut f:FileDiff) {
+    for pair in f.view.split {
+        if pair.left is .Some(i) && pair.right is .Some(j) && i!=j {
+            let spans=inline_diff(f.lines[i].code(),f.lines[j].code(),f.line_diff_type)
+            f.lines[i].highlights=spans.deletions
+            f.lines[j].highlights=spans.additions
+        }
+    }
+}
+
+/// Change inline granularity on paired replacement rows. Switching
+/// between layouts afterwards reuses these cached byte ranges.
+pub fn FileDiff.set_line_diff_type(mut f:FileDiff,mode:LineDiffType) {
+    if mode==f.line_diff_type {return}
+    f.line_diff_type=mode
+    f.highlight_pairs()
+}

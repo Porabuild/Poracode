@@ -1,0 +1,137 @@
+namespace shell_desktop
+
+test "appQuitCleanup and backendShutdownBudget preserve bounded shutdown timings" {
+    assert BACKEND_HOST_DISPOSE_TIMEOUT_MS == 8000
+    assert BACKEND_HOST_FORCE_KILL_GRACE_MS == 2000
+    assert BACKEND_HOST_DISPOSAL_FORCE_KILL_RESERVE_MS == 4000
+    assert APP_QUIT_CLEANUP_TIMEOUT_MS == 10000
+    assert settles_within_timeout(true, 100, APP_QUIT_CLEANUP_TIMEOUT_MS) == .Settled
+    assert settles_within_timeout(true, 0, 1000) == .Settled
+    assert settles_within_timeout(false, 999, 1000) == .Settled
+    assert settles_within_timeout(false, 1000, 1000) == .TimedOut
+    assert settles_within_timeout(false, APP_QUIT_CLEANUP_TIMEOUT_MS, APP_QUIT_CLEANUP_TIMEOUT_MS) == .TimedOut
+}
+
+test "updateErrorPolicy classifies transient HTTP, wrapped causes, permanent refusals, manifests, disk and integrity" {
+    for status in [408u64, 429, 500, 502, 503, 504] {
+        let node = UpdateErrorNode { message: "Update service request failed.", status_code: .Some(status) }
+        assert classify_update_failure([node.clone()], .Check, "nightly") ==
+            ClassifiedUpdateFailure { kind: .TransientNetwork, retryable: true }
+        assert classify_update_failure([node], .Download, "stable") ==
+            ClassifiedUpdateFailure { kind: .TransientNetwork, retryable: true }
+    }
+
+    // Wrapped cause status code.
+    let wrapped: Vec<UpdateErrorNode> = [
+        UpdateErrorNode { message: "Update request failed." }
+        UpdateErrorNode { message: "Gateway timeout.", status_code: .Some(504) }
+    ]
+    assert classify_update_failure(wrapped, .Check, "nightly") ==
+        ClassifiedUpdateFailure { kind: .TransientNetwork, retryable: true }
+
+    // Permanent HTTP refusals are never retried.
+    for status in [400u64, 401, 403, 404, 501, 505] {
+        let node = UpdateErrorNode { message: "Update request refused.", status_code: .Some(status) }
+        assert classify_update_failure([node], .Check, "nightly") ==
+            ClassifiedUpdateFailure { kind: .Unexpected, retryable: false }
+    }
+
+    // Manifest 404, disk, and integrity classifications.
+    let manifest_404: Vec<UpdateErrorNode> = [UpdateErrorNode { message: "HttpError: 404 latest-mac.yml", status_code: .Some(404) }]
+    assert classify_update_failure(manifest_404, .Check, "nightly") ==
+        ClassifiedUpdateFailure { kind: .OptionalManifestMissing, retryable: false }
+    assert classify_update_failure(manifest_404, .Check, "stable") ==
+        ClassifiedUpdateFailure { kind: .RequiredManifestMissing, retryable: false }
+    assert classify_update_failure([UpdateErrorNode { code: "ENOSPC" }], .Download, "stable") ==
+        ClassifiedUpdateFailure { kind: .Disk, retryable: false }
+    assert classify_update_failure([UpdateErrorNode { message: "sha512 hash mismatch" }], .Download, "stable") ==
+        ClassifiedUpdateFailure { kind: .ArtifactIntegrity, retryable: false }
+    assert update_diagnostic_origin(.Check, .TransientNetwork) == "updater.check.transient-network"
+}
+
+test "processGone drops clean exits and intentional kills while normalizing failure buckets" {
+    assert classify_renderer_process_gone("clean-exit", "darwin", .None).is_none()
+    assert classify_renderer_process_gone("killed", "darwin", .Some("app-shutdown")).is_none()
+    assert classify_renderer_process_gone("killed", "win32", .Some("reload")).is_none()
+    assert classify_renderer_process_gone("killed", "linux", .Some("window-close")).is_none()
+
+    let cases: Vec<(str, str)> = [
+        ("crashed", "crash")
+        ("oom", "memory-pressure")
+        ("memory-eviction", "memory-pressure")
+        ("abnormal-exit", "abnormal-exit")
+        ("launch-failed", "launch-failure")
+        ("integrity-failure", "integrity-failure")
+        ("killed", "unexpected-kill")
+    ]
+    for pair in cases {
+        let diag = classify_renderer_process_gone(pair.0, "linux", .None)
+        assert diag == .Some(ProcessGoneDiagnostic {
+            bucket: pair.1.clone()
+            fingerprint: ["poracode-renderer-process-gone", "linux", pair.1.clone()]
+        })
+    }
+}
+
+test "nativeCrash and mainEvent filter Xcode swift-frontend, Windows teardown codes and exact network changes" {
+    // External Xcode swift-frontend dropped; Poracode native crash kept.
+    let swift = MainSentryEvent {
+        platform_kind: "native", event_process: "unknown"
+        stack_dump: "0.\tProgram arguments: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend -frontend\n1.\tApple Swift"
+    }
+    assert classify_native_crash_event(swift, "darwin") == NativeCrashTreatment { drop: true }
+
+    let own = MainSentryEvent {
+        platform_kind: "native", event_process: "unknown"
+        stack_dump: "0.\tProgram arguments: /Applications/Poracode.app/Contents/MacOS/Poracode"
+    }
+    assert classify_native_crash_event(own, "darwin") == NativeCrashTreatment { drop: false }
+
+    let gpu = MainSentryEvent {
+        platform_kind: "native", event_process: "browser"
+        log_fatal: "gpu_data_manager_impl_private.cc:416: GPU process isn't usable. Goodbye."
+    }
+    assert classify_native_crash_event(gpu, "linux") == NativeCrashTreatment {
+        drop: false, fingerprint: ["poracode-native-crash", "linux", "gpu-fatal"]
+    }
+
+    let oom = MainSentryEvent { platform_kind: "native", event_process: "renderer", exit_reason: "oom" }
+    assert classify_native_crash_event(oom, "win32") == NativeCrashTreatment {
+        drop: false, fingerprint: ["poracode-native-crash", "win32", "out-of-memory"]
+    }
+
+    // Windows system teardown codes dropped only on win32 + main process.
+    for msg in [
+        "Backend host exited with code 3221226091."
+        "Backend host exited with code 1073807364."
+        "Supervisor exited with code 3221226091"
+        "Supervisor exited with code 1073807364"
+        "Windows job object helper failed: helper exited with code 3221226091 before assignment."
+    ] {
+        let ev = MainSentryEvent { process_tag: "main", exception_type: "Error", exception_value: msg.clone() }
+        assert prepare_main_sentry_event(ev, "win32").is_none()
+        assert prepare_main_sentry_event(ev, "linux").is_some()
+    }
+    for kept in [
+        "Backend host exited with code 0."
+        "Backend host exited with code 3221225781."
+        "Supervisor exited with code 1"
+        "Windows job object helper failed: helper exited with code 1 before assignment."
+        "Unexpected failure: Backend host exited with code 3221226091."
+    ] {
+        let ev = MainSentryEvent { process_tag: "main", exception_type: "Error", exception_value: kept.clone() }
+        assert prepare_main_sentry_event(ev, "win32").is_some()
+    }
+    let renderer = MainSentryEvent {
+        process_tag: "renderer", exception_type: "Error"
+        exception_value: "Backend host exited with code 3221226091."
+    }
+    assert prepare_main_sentry_event(renderer, "win32").is_some()
+
+    // Exact net::ERR_NETWORK_CHANGED dropped; nearby failures kept.
+    assert prepare_main_sentry_event(MainSentryEvent { message: "net::ERR_NETWORK_CHANGED" }, "darwin").is_none()
+    assert prepare_main_sentry_event(MainSentryEvent { exception_value: "net::ERR_NETWORK_CHANGED" }, "darwin").is_none()
+    assert prepare_main_sentry_event(MainSentryEvent { message: "net::ERR_INTERNET_DISCONNECTED" }, "darwin").is_some()
+    assert prepare_main_sentry_event(MainSentryEvent { exception_value: "Navigation failed: net::ERR_NETWORK_CHANGED" }, "darwin").is_some()
+    assert prepare_main_sentry_event(MainSentryEvent { exception_value: "net::ERR_NETWORK_CHANGED " }, "darwin").is_some()
+}

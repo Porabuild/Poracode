@@ -1,0 +1,175 @@
+namespace state
+
+priv fn revision_barrier_parse_events(thread: str, events: str, seq: Option<u64>,
+    space: RevisionSpace) -> Vec<RevisionQueuedEvent>
+    fails { std.json.Bad, protocol.Rejection } {
+    let rows: Vec<protocol.RuntimeEvent> = []
+    runtime_rows(thread, std.json.Cursor.new(events), mut rows)?
+    let out: Vec<RevisionQueuedEvent> = []
+    let cursor = std.json.Cursor.new(events)
+    let index = 0u64
+    while cursor.next_elem()? is .Some(element) {
+        if index >= rows.len() { fail .Invalid }
+        let raw = std.text.from_utf8_slice(element.raw()?) ?? ""
+        let bytes = raw.len()
+        let kind = rows[index].kind.clone()
+        let item = rows[index].item.clone()
+        out.push(RevisionQueuedEvent {
+            raw: move raw, kind: move kind, item: move item,
+            seq: seq, space: space, bytes: bytes
+        })
+        index += 1
+    }
+    if index != rows.len() { fail .Invalid }
+    move out
+}
+
+priv fn revision_barrier_entries_json(entries: [RevisionQueuedEvent], start: u64, end: u64) -> str {
+    let out = "["
+    for i in start..end {
+        if i > start { out.push(",") }
+        out.push(entries[i].raw.clone())
+    }
+    out.push("]")
+    move out
+}
+
+priv fn revision_barrier_thread_events_json(rb: RevisionBarrier, index: u64, start: u64,
+    end: u64) -> str {
+    let out = "["
+    for i in start..end {
+        if i > start { out.push(",") }
+        out.push(rb.threads[index].queue[i].raw.clone())
+    }
+    out.push("]")
+    move out
+}
+
+/// Apply one ordered group through the existing Connection/Timeline core. A
+/// sequenced group uses the wire-preserving runtime_batch path (validation,
+/// atomic envelope, request observation and snapshot backlog stay in one
+/// place). Unsequenced groups reuse Timeline.batch and Connection.observe.
+priv fn revision_barrier_apply_group(mut c: Connection, thread: str, events: str,
+    seq: Option<u64>) fails { std.json.Bad, protocol.Rejection } {
+    if seq is .Some(value) {
+        c.runtime_batch(thread, value, events)?
+        return
+    }
+    let selected = c.timeline.thread == thread && !c.timeline.loading
+    if selected {
+        c.timeline.batch(std.json.Cursor.new(events))?
+        c.timeline.project_tools(c.tools)
+    }
+    let rows = std.json.Cursor.new(events)
+    while rows.next_elem()? is .Some(row) {
+        let event = protocol.runtime(row)?
+        if runtime_observed(event) {
+            let order = if selected { c.timeline.seq } else { c.cursor }
+            c.observe(event, order)?
+        }
+    }
+}
+
+priv fn revision_barrier_clear_steer(mut c: Connection, thread: str) {
+    if c.timeline.thread == thread { c.timeline.pending_steer = .None }
+    for i in 0..c.controls.len() {
+        if c.controls[i].thread != thread { continue }
+        c.controls[i].steer = .None
+        c.controls[i].steer_seq = 0
+        break
+    }
+}
+
+priv fn revision_barrier_clear_projection(mut c: Connection, thread: str,
+    keep_transcript: bool, keep_open_requests: bool) {
+    if c.timeline.thread == thread {
+        if !keep_transcript {
+            c.timeline = Timeline.new(thread, c.nonce)
+            c.revision += 1
+        } else if !keep_open_requests {
+            c.timeline.requests.clear()
+        }
+    }
+    if !keep_open_requests {
+        c.requests.retain { request => request.thread != thread }
+    }
+    if c.timeline.thread == thread { c.refresh_control() }
+}
+
+priv fn revision_barrier_unaccount(mut rb: RevisionBarrier, bytes: u64, events: u64) {
+    if rb.total_queued_events >= events {
+        rb.total_queued_events -= events
+    } else { rb.total_queued_events = 0 }
+    if rb.total_queued_bytes >= bytes {
+        rb.total_queued_bytes -= bytes
+    } else { rb.total_queued_bytes = 0 }
+}
+
+priv fn revision_barrier_remove_entries(mut rb: RevisionBarrier, index: u64, count: u64) -> u64 {
+    let removed_bytes = 0u64
+    let removed_events = 0u64
+    for _ in 0..count {
+        let .Some(entry) = rb.threads[index].queue.try_remove(0) else { break }
+        removed_bytes += entry.bytes
+        removed_events += 1
+    }
+    if rb.threads[index].queued_events >= removed_events {
+        rb.threads[index].queued_events -= removed_events
+    } else { rb.threads[index].queued_events = 0 }
+    if rb.threads[index].queued_bytes >= removed_bytes {
+        rb.threads[index].queued_bytes -= removed_bytes
+    } else { rb.threads[index].queued_bytes = 0 }
+    revision_barrier_unaccount(mut rb, removed_bytes, removed_events)
+    removed_bytes
+}
+
+priv fn revision_barrier_clear_queue(mut rb: RevisionBarrier, index: u64) {
+    let events = rb.threads[index].queued_events
+    let bytes = rb.threads[index].queued_bytes
+    rb.threads[index].queue.clear()
+    rb.threads[index].queued_events = 0
+    rb.threads[index].queued_bytes = 0
+    revision_barrier_unaccount(mut rb, bytes, events)
+}
+
+pub fn RevisionBarrier.discard_queued(mut rb: RevisionBarrier, thread: str) -> u64 {
+    let .Some(index) = revision_barrier_find(rb, thread) else { return 0 }
+    let removed = rb.threads[index].queued_events
+    revision_barrier_clear_queue(mut rb, index)
+    removed
+}
+
+priv fn revision_barrier_discard_space(mut rb: RevisionBarrier, index: u64, sequence: u64,
+    space: RevisionSpace) -> u64 {
+    let kept: Vec<RevisionQueuedEvent> = []
+    let removed = 0u64
+    let removed_bytes = 0u64
+    for i in 0..rb.threads[index].queue.len() {
+        let entry = rb.threads[index].queue[i].clone()
+        let covered = entry.space == space && entry.seq is .Some(value) && value <= sequence
+        if covered {
+            removed += 1
+            removed_bytes += entry.bytes
+        } else { kept.push(move entry) }
+    }
+    rb.threads[index].queue = move kept
+    if rb.threads[index].queued_events >= removed {
+        rb.threads[index].queued_events -= removed
+    } else { rb.threads[index].queued_events = 0 }
+    if rb.threads[index].queued_bytes >= removed_bytes {
+        rb.threads[index].queued_bytes -= removed_bytes
+    } else { rb.threads[index].queued_bytes = 0 }
+    revision_barrier_unaccount(mut rb, removed_bytes, removed)
+    removed
+}
+
+pub fn RevisionBarrier.discard_through_sequence(mut rb: RevisionBarrier, thread: str,
+    sequence: u64, space: RevisionSpace) -> u64 {
+    let .Some(index) = revision_barrier_find(rb, thread) else { return 0 }
+    revision_barrier_discard_space(mut rb, index, sequence, space)
+}
+
+priv fn revision_barrier_discard_through_snapshot(mut rb: RevisionBarrier, index: u64,
+    sequence: u64) -> u64 {
+    revision_barrier_discard_space(mut rb, index, sequence, rb.policy.snapshot_space)
+}

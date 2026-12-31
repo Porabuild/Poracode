@@ -1,0 +1,324 @@
+namespace ui_app
+
+/// Use the actual layout surface. A narrow Electron window keeps its
+/// desktop input rules even at the same width as the compact browser.
+priv fn input_height(s:Model,width:f32,size:poraui.core.Size) -> f32 {
+    let m=control_metrics(s,width)
+    match size {.Sm=>m.input_sm_height,.Md=>m.input_md_height,.Lg=>m.input_lg_height}
+}
+
+priv fn control_height_at(mut v:ui.View<Msg>,id:ui.Id,height:f32) {
+    if v.decl.find(id) is .Some(i) {v.decl.h[i.to_u64()]=.Fixed(height)}
+}
+
+priv fn field_surface(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,font:f32) -> poraui.theme.Theme {
+    let m=s.appearance_ui.css.view().metrics
+    let base=control_ground(mut v,t.background)
+    let clear=t.field.a<=0.0
+    let field=if clear {t.field} else {css_over(base,t.field)}
+    let border_base=if clear {base} else {field}
+    poraui.theme.Theme {
+        font_sm:font,surface:base,field,field_border:css_over(border_base,t.field_border),
+        field_border_width:m.input_border,..t
+    }
+}
+
+/// Preserve HeroUI's editor, selection, clear affordance and validation.
+/// A transparent rest hairline reserves the same geometry for hover and
+/// keyboard focus. Update the declaration's slot without changing peers.
+priv fn field_material(s:Model,mut v:ui.View<Msg>,id:ui.Id,t:poraui.theme.Theme,spec:poraui.Input,
+    inset:ui.Insets,height:f32,plain:bool=false) {
+    let .Some(index)=v.decl.find(id) else {return}
+    let i=index.to_u64()
+    let p=s.appearance_ui.css.view().paint
+    let m=s.appearance_ui.css.view().metrics
+    let style=v.decl.styles[v.decl.style[i].to_u64()]
+    style.shadow_alpha=0.0
+    style.shadow_blur=0.0
+    style.shadow_dy=0.0
+    style.pad=inset
+    if !spec.invalid {
+        let fill=if spec.secondary {css_over(t.surface,t.fill)} else {t.field}
+        let clear=fill.a<=0.0
+        let edge_base=if clear {t.surface} else {fill}
+        style.bg=.Some(if clear {ui.Color.clear()} else {poraui.ink(fill)})
+        style.hover_bg=style.bg
+        let pressed_fill=if clear || plain || spec.disabled {fill} else {css_over(fill,poraui.core.with_alpha(t.foreground,0.03))}
+        style.pressed_bg=.Some(if clear {ui.Color.clear()} else {poraui.ink(pressed_fill)})
+        let edge=if plain || spec.disabled {edge_base} else {css_over(edge_base,poraui.core.rgba32(p.field_edge_hover))}
+        style.border=.Some(if clear {ui.Color.clear()} else {poraui.ink(fill)})
+        style.hover_border=.Some(if clear && (plain || spec.disabled) {ui.Color.clear()} else {poraui.ink(edge)})
+        style.pressed_border=style.border
+        style.border_w=if plain {0.0} else {m.card_border}
+        style.focus_for=ui.Id.none()
+    }
+    v.decl.pad[i]=inset
+    v.decl.h[i]=.Fixed(height)
+    v.decl.style[i]=v.decl.intern_style(index,style)
+}
+
+/// Keep the same HeroUI field owner, including marked text and undo,
+/// while matching the CSS contenteditable line and padding on each surface.
+/// The composer's own type and padding. The `@` menu uses the same numbers to
+/// find the caret's line.
+@derive(Copy)
+struct ComposerText {
+    side:f32
+    top:f32
+    line:f32
+    first:f32
+    font:ui.Font
+}
+
+fn composer_text(s:Model,width:f32,draft:bool) -> ComposerText {
+    let m=control_metrics(s,width)
+    let weight=if draft {m.composer_draft_weight} else {m.composer_reply_weight}
+    let line=if draft {m.composer_draft_line} else {m.composer_reply_line}
+    ComposerText {
+        side:if draft {m.composer_draft_inset} else {m.composer_reply_inset}
+        top:if draft {m.composer_draft_top} else {m.composer_reply_top}
+        line,first:if draft {m.composer_draft_height} else {m.composer_reply_height}
+        font:ui.Font {size_pt:if draft {m.composer_draft_font} else {m.composer_reply_font},line_height:line,explicit_face:true,
+            face:if weight>=600.0 {ui.FACE_SEMIBOLD} else if weight>=500.0 {ui.FACE_MEDIUM} else {ui.FACE_REGULAR}}
+    }
+}
+
+fn composer_edit(s:Model,mut v:ui.View<Msg>,draft:bool,hint:view str,name:view str,
+    doc:poraui.TextAreaState,height:f32,t:poraui.theme.Theme,spec:poraui.Input,generation:u64) {
+    let look=composer_text(s,v.width(),draft)
+    let font=look.font
+    let inset=ui.Insets {left:look.side,right:look.side,top:look.top,bottom:std.f32.max(0.0,look.first-look.top-look.line)}
+    let id=v.scope_id().child("prompt")
+    poraui.text_area_with_hint(mut v,"prompt",name,hint,doc,height,t,spec) {move change=>
+        .Edit {generation,change:move change}
+    }
+    field_material(s,mut v,id,t,spec,inset,height,true)
+    if v.decl.find(id) is .Some(index) {
+        let i=index.to_u64()
+        let style=v.decl.styles[v.decl.style[i].to_u64()]
+        style.font=font
+        style.color=.Some(poraui.ink(if doc.value().is_empty() {t.field_placeholder} else {t.field_foreground}))
+        v.decl.font[i]=font
+        v.decl.style[i]=v.decl.intern_style(index,style)
+    }
+}
+
+pub fn app_input(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui.theme.Theme,
+    spec:poraui.Input,send:(move str)->Msg) {
+    let width=v.width()
+    let m=control_metrics(s,width)
+    let font=m.form_input
+    let theme=field_surface(s,mut v,t,font.size)
+    let h=input_height(s,width,spec.size)
+    if spec.min_height.is_finite() && spec.min_height>h {h=spec.min_height}
+    let config=poraui.Input {min_height:h,..spec}
+    let base=v.scope_id().child(key)
+    poraui.input(mut v,key,label,value,theme,config,send)
+    let id=base.child("edit")
+    if v.decl.find(id) is .Some(index) {
+        let original=v.decl.styles[v.decl.style[index.to_u64()].to_u64()].pad
+        let inset=match spec.size {.Sm=>m.input_sm_inset,.Md=>m.input_md_inset,.Lg=>m.input_lg_inset}
+        let pad=if spec.icon.is_some() || spec.clearable {original} else {ui.Insets.xy(inset,0.0)}
+        let trailing=spec.clearable && !spec.disabled && !value.is_empty()
+        field_material(s,mut v,id,theme,config,pad,h,trailing)
+        if trailing {field_material(s,mut v,base,theme,config,ui.Insets.zero(),h)}
+    }
+}
+
+/// Borderless single-line input inside an existing surface (such as the find bar).
+/// Keeps the HeroUI edit owner and its `key/edit` node path intact without overriding
+/// the caller's custom height, font size, or transparent surface theme.
+pub fn app_inline_input(mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui.theme.Theme,
+    spec:poraui.Input,height:f32,pad:ui.Insets,send:(move str)->Msg) {
+    let clear=ui.Color.clear()
+    poraui.input(mut v,key,label,value,t,spec,send)
+    let edit_id=v.scope_id().child(key).child("edit")
+    if v.decl.find(edit_id) is .Some(index) {
+        let i=index.to_u64()
+        let st=v.decl.styles[v.decl.style[i].to_u64()]
+        st.bg=.Some(clear)
+        st.hover_bg=.Some(clear)
+        st.pressed_bg=.Some(clear)
+        st.border=.None
+        st.hover_border=.None
+        st.pressed_border=.None
+        st.border_w=0.0
+        st.pad=pad
+        v.decl.pad[i]=pad
+        v.decl.h[i]=.Fixed(height)
+        v.decl.style[i]=v.decl.intern_style(index,st)
+    }
+}
+
+@derive(Copy, Eq)
+pub enum QueryField { Options, PullRequests, Skills, Marketplace }
+
+/// A clear action removes its own button. Restore focus to the edit
+/// owner in the same dispatch, for pointer and keyboard activation.
+pub struct SearchChange {
+    pub value:str
+    pub restore:ui.Id=ui.Id.none()
+}
+
+fn SearchChange.focus(change:SearchChange,mut cmds:ui.Cmds<Msg>) {
+    if !change.restore.is_none() {cmds.focus(change.restore)}
+}
+
+/// Sidebar filters focus on the whole empty row, including its magnifier.
+/// HeroUI moves padding into a leading slot when the clear action appears.
+/// A clear returns focus to the same edit leaf, including on the web.
+fn sidebar_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui.theme.Theme,
+    send:(move SearchChange)->Msg) {
+    let owner=v.scope_id().child(key).child("edit")
+    let field=poraui.Input {size:.Sm,icon:.Some(.Search),clearable:true}
+    app_input(s,mut v,key,label,value,t,field) {move next=>
+        let restore=if next.is_empty() {owner} else {ui.Id.none()}
+        send(SearchChange {value:move next,restore})
+    }
+}
+
+/// The magnifier and clear button live outside the editor hit box. Keep
+/// their slots stable when text appears, clears, or arrives from the host.
+pub fn app_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui.theme.Theme,
+    spec:poraui.Input,hint:str,send:(move SearchChange)->Msg) {
+    let width=v.width()
+    let m=control_metrics(s,width)
+    let p=s.appearance_ui.css.view().paint
+    let font=m.form_search
+    let h=if spec.size!=.Md {input_height(s,width,spec.size)}
+        else {m.search_height}
+    let ft=field_surface(s,mut v,t,font.size)
+    let placeholder=css_over(ft.field,poraui.core.rgba32(p.search_placeholder))
+    let base=v.scope_id().child(key)
+    let id=base.child("search-input").child("edit")
+    let root=ui.Style {bg:.Some(if ft.field.a<=0.0 {ui.Color.clear()} else {poraui.ink(ft.field)}),radius:ft.field_radius}
+    v.row(key,ui.Box {w:spec.width,h:.Fixed(h),align:.Center,style:v.style(root)}) {mut v=>
+        v.row("leading",ui.Box {w:.Fixed(m.search_leading),h:.Fill,align:.Center,justify:.End,
+            pad:ui.Insets {left:m.search_icon_start}}) {mut v=>
+            v.decorative()
+            draw_icon(mut v,"icon",.Search,m.search_icon_side,poraui.core.rgba32(p.search_glyph),"")
+        }
+        let editor=poraui.theme.Theme {field_placeholder:placeholder,field_radius:0.0,..ft}
+        let config=poraui.Input {width:.Fill,min_height:h,icon:.None,clearable:false,..spec}
+        poraui.input(mut v,"search-input",label,value,editor,config) {move next=>send(SearchChange {value:move next})}
+        // The clipped search input can extend above its 36px group when
+        // narrow. Keep its painted baseline aligned with the visible hit.
+        let overflow=m.search_overflow
+        let inset=ui.Insets {left:m.search_inset,right:m.search_inset,bottom:overflow}
+        field_material(s,mut v,id,editor,config,inset,h)
+        // UPSTREAM(bloodheroui/composite-labels): poraui.input still lacks a separate name+hint overload for single-line inputs.
+        if value.is_empty() && !hint.is_empty() && label!=hint {label_control(mut v,id,hint)}
+        if !spec.disabled && !value.is_empty() {v.on_key(.Escape,ui.Mods {},send(SearchChange {value:"",restore:id}))}
+        v.row("trailing",ui.Box {w:.Fixed(m.search_end),h:.Fill,align:.Center}) {mut v=>
+            if !spec.disabled && !value.is_empty() {
+                icon_button(s,mut v,"clear",s.catalog.text("Clear search"),.X,ft,send(SearchChange {value:"",restore:id}),
+                    IconOptions {size:.Xs,tone:.Muted})
+            }
+        }
+    }
+}
+
+/// A drag belongs to a mounted field, independently of its document.
+@derive(Copy)
+pub struct AreaSize {
+    pub owner:ui.Id
+    pub current:f32
+    pub start:f32
+    pub origin:f32
+    pub active:bool=false
+}
+
+fn Model.resize_area(mut s:Model,id:ui.Id,kind:ui.DragKind,y:f32,initial:f32) {
+    if !initial.is_finite() || !y.is_finite() {return}
+    let hit=s.area_sizes.len()
+    for i in 0..hit {if s.area_sizes[i].owner==id {hit=i;break}}
+    if kind==.Start {
+        let next=AreaSize {owner:id,current:initial,start:initial,origin:y,active:true}
+        if hit==s.area_sizes.len() {s.area_sizes.push(next)} else {s.area_sizes[hit]=next}
+        return
+    }
+    if hit==s.area_sizes.len() || !s.area_sizes[hit].active {return}
+    let anchor=s.area_sizes[hit].start
+    let height=anchor+y-s.area_sizes[hit].origin
+    s.area_sizes[hit].current=if kind==.Cancel {anchor}
+        else {std.f32.max(s.appearance_ui.css.view().metrics.area_min_height,height)}
+    s.area_sizes[hit].active=kind==.Move
+}
+
+priv fn resize_gesture(edge:f32,resizing:bool,ev:ui.InputEvent) -> Option<ui.DragKind> {
+    if ev.kind is .Down {button:.Left,..} && ev.x>=ev.rect.w-edge && ev.y>=ev.rect.h-edge {
+        return .Some(.Start)
+    }
+    if !resizing {return .None}
+    match ev.kind {
+        .Move=>.Some(.Move)
+        .Up {..}=>.Some(.End)
+        .Cancel | .Blur=>.Some(.Cancel)
+        _=>.None
+    }
+}
+
+priv fn area_grip(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let metric=s.appearance_ui.css.view().metrics
+    let size=metric.area_grip_size
+    v.row("resize",ui.Box {w:.Fill,h:.Fill,align:.End,justify:.End}) {mut v=>
+        v.canvas_static("grip",ui.Size {w:size,h:size}) {mut ctx=>
+            let pen=ui.canvas.StrokeStyle {width:metric.card_border,ink:poraui.ink(t.field_placeholder)}
+            let edge=size-2.5*metric.card_border
+            for n in [2.0f32,1.0] {
+                let from=size-metric.unit*n
+                ctx.line(ui.canvas.Pt.new(edge,from),ui.canvas.Pt.new(from,edge),pen)
+            }
+        }
+        v.decorative()
+    }
+}
+
+/// Stable field identity is separate from the text revision. Changing
+/// the record resets its resize state and rejects late browser edits.
+@derive(Copy)
+pub struct AreaOptions {
+    pub rows:u64=3
+    pub stamp:Option<u64>=.None
+    pub mono:bool=false
+    pub commit_blur:bool=false
+    pub input:poraui.Input=poraui.Input {}
+}
+
+pub fn app_area(s:Model,mut v:ui.View<Msg>,key:str,label:str,area:poraui.TextAreaState,
+    t:poraui.theme.Theme,options:AreaOptions,send:(move ui.FieldChange)->Msg) {
+    let m=control_metrics(s,v.width())
+    let spec=options.input
+    let font=if spec.size==.Sm && !s.appearance_ui.phone && v.width()>=640.0 {m.text_xs} else {m.form_area}
+    let group=v.scope_id().child(key)
+    let id=if options.stamp is .Some(stamp) {group.index(stamp).child("field")} else {group.child("field")}
+    let h=std.f32.max(m.area_min_height,options.rows.to_f32()*font.line_height+2.0*m.area_py)
+    for size in s.area_sizes {if size.owner==id {h=std.f32.max(size.current,m.area_min_height);break}}
+    let theme=field_surface(s,mut v,t,font.size)
+    let box=ui.Box {w:spec.width,h:.Fixed(h)}
+    let start=if options.stamp is .Some(stamp) {v.open_stack_at(key,stamp,box)} else {v.open_stack(key,box)}
+    // The text area is the single keyboard, IME and resize owner.
+    // A separate decorative drag node still enters Blood's Tab cycle.
+    let edge=m.area_grip_size
+    let resizing=s.area_sizes.any {extent=>extent.active && extent.owner==id}
+    let commit_blur=options.commit_blur
+    poraui.text_area_with_events(mut v,"field",label,label,area,h,theme,poraui.Input {width:.Fill,..spec},send) {ev=>
+        if resize_gesture(edge,resizing,ev) is .Some(gesture) {
+            return .Send(.AreaSize {owner:id,kind:gesture,y:ev.rect.y+ev.y,initial:h})
+        }
+        if commit_blur && (ev.kind is .Blur) {
+            return .Send(.CommitArea(id))
+        }
+        .Pass
+    }
+    field_material(s,mut v,id,theme,spec,ui.Insets.xy(m.area_px,m.area_py),h)
+    if options.mono && v.decl.find(id) is .Some(index) {
+        let i=index.to_u64()
+        let style=v.decl.styles[v.decl.style[i].to_u64()]
+        style.font=ui.Font {size_pt:font.size,line_height:font.line_height,face:ui.FACE_MONO,explicit_face:true}
+        v.decl.font[i]=style.font
+        v.decl.style[i]=v.decl.intern_style(index,style)
+    }
+    if !spec.disabled {area_grip(s,mut v,t)}
+    v.end(start)
+}
